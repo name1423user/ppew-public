@@ -283,3 +283,8 @@
 - 見積もりの係数（5s29、PR #5）: 確保の切り上げ分として ELEMENT_COST・ATTR_COST に 32B ずつ足した（MAX_TREE_BYTES はそのまま、同じ部品が前より早く上限に当たる）。実メモリで 1.5 倍以内かの計測はしていない。
 - 残りは ROADMAP の SH-M5-5s31。
 - 覆すとき: crates/ppew-sml/src/guard.rs・pivot/mod.rs・edit/validation.rs、crates/ppew-ooxml/src/pml/mod.rs・save_pml/mod.rs・xml.rs・raw.rs。
+
+## D-104 ミュータント検査は GitHub の手動ワークフローで回す（決定（るりあ）、2026-12-03）
+- 決めたこと: `.github/workflows/mutants.yml`（workflow_dispatch）で cargo mutants を回す。対象は GPUI に依存しない ppew-core・ppew-ooxml・ppew-sml、ubuntu-latest で `--shard` に分けて最大16並列。成果物は上げず、missed の一覧（コードの場所だけ）をログと Summary に出す。
+- 理由: Mac では重いものを回さない（D-102）。ppew-public は公開リポジトリなので Actions の時間に上限がない（るりあ）。Linux 向けのアプリのビルドはしない方針（D-101）だが、GPUI を含まないライブラリの検査は Linux で回せる。
+- 覆すとき: `.github/workflows/mutants.yml`、CLAUDE.md 4章。

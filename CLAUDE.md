@@ -125,6 +125,7 @@ ppew-public/            作業するリポジトリ（公開）。非公開の p
 - 見本を使うテスト: `PPEW_FIXTURES=~/forma-fixtures cargo test -p ppew-ooxml --test roundtrip`
 - 開く速さ: `cargo run --release --bin bench-open -- <file>`
 - タスクを終えたら、PLAN のそのタスクの「検証コマンド」を実行して結果を報告する。
+- **ミュータント検査は GitHub で回す（D-104）**: `gh workflow run mutants.yml -f package=<ppew-sml|ppew-ooxml|ppew-core> -f files="<対象のファイル>" -f shards=8`。ubuntu で分けて並べ、missed の一覧は実行の Summary（`gh run view <id>`）に出る。公開リポジトリなので時間の上限は気にしない。
 - `cargo mutants`（ミュータント検査）は**保存・読み込み（ファイルを書き換える・解釈する所: ppew-ooxml の save 系、ppew-sml の save.rs・guard.rs・読み込み、ppew-core::package など）を変えたときだけ**、そのファイルに絞って grader に回させ、missed を担当に振り分ける。マイルストーンごとの全体の検査はしない。版上げは `bash scripts/check.sh` の合格で行う（2026-11-29 るりあ、D-052。前は区切りごと）。
 - **CI（`.github/workflows/ci.yml`、D-101）**: PR（main 向け）・main への push・手動で回る。`privacy`（privacy_check の自己テスト・ツリー・コミット）と `docs`（compliance・project_check）は毎回、`macos`（macos-15）と `windows`（windows-latest）の `bash scripts/check.sh` は docs 以外を変えたときだけ。Linux 向けのビルドはしない（対応 OS は Mac と Windows）。**CI で回らないもの**: 見本を使うテスト（roundtrip・calc_match・ppt_open は見本が無いので飛ぶ。CI の緑はこれらの合格を意味しない）、見本との照合、GPUI の画面の目視、実機での計測。これらはローカル（Mac）で回す。CI のログは `gh run view --log-failed` で読める。
 - クラウドの Linux コンテナでは画面を目で確かめられない。GPUI のウィンドウ確認・PowerPoint との目視比較・Mac / Windows での計測は「手動確認待ち」として `docs/PROGRESS.md` に残す。
