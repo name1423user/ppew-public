@@ -195,7 +195,8 @@ impl<'b> Tree<'b> {
         root
     }
 
-    /// 引いた額（木の見積もり）。
+    /// 引いた額（木の見積もり。テストだけが使う）。
+    #[cfg(test)]
     pub fn cost(&self) -> usize {
         self.charge.cost
     }
