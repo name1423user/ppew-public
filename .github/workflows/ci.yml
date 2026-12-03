@@ -118,6 +118,8 @@ jobs:
         shell: bash
     env:
       CARGO_BUILD_JOBS: "4"
+      # Windows の画面は cp1252 で、Python のスクリプトが日本語を出すと落ちるため
+      PYTHONUTF8: "1"
       PPEW_PRIVACY_DENYLIST: ${{ secrets.PPEW_PRIVACY_DENYLIST }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
