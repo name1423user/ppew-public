@@ -547,6 +547,10 @@ def self_test() -> int:
 
 
 def main(argv: list[str]) -> int:
+    # Windows の CI の画面は cp1252 で、日本語を出すと落ちるため
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     try:
         if argv == ["--tree"]:
             return run_tree()
