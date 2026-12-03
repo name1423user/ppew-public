@@ -222,7 +222,7 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn no_player_on_this_os() {
-        assert!(!AVAILABLE);
+        const { assert!(!AVAILABLE) };
         assert!(Player::open(Path::new("x.mp4"), true).is_none());
     }
 }

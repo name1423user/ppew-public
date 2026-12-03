@@ -320,9 +320,14 @@ const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(24 * 360
 
 /// 自分だけが読み書きできる一時ディレクトリを作る（unix は 0700）。
 fn create_private_dir(d: &Path) -> std::io::Result<()> {
-    let mut b = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    let b = {
+        let mut b = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        b
+    };
+    #[cfg(not(unix))]
+    let b = std::fs::DirBuilder::new();
     b.create(d)
 }
 
