@@ -1,0 +1,93 @@
+# ミュータント検査（cargo mutants）を GitHub で回す（D-104。Mac では回さない＝D-102）。
+# 手動で起動する: gh workflow run mutants.yml -f package=ppew-sml -f files="crates/ppew-sml/src/save.rs" -f shards=8
+# GPUI に依存しない crate（ppew-core・ppew-ooxml・ppew-sml）だけを ubuntu で回す。
+# 公開リポジトリなので成果物は上げず、missed の一覧（コードの場所だけ）をログと Summary に出す。
+name: mutants
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "crate（ppew-core / ppew-ooxml / ppew-sml）"
+        required: true
+        type: choice
+        options: [ppew-sml, ppew-ooxml, ppew-core]
+      files:
+        description: "対象のファイル（空白区切り、-f に渡す。空なら crate 全体）"
+        required: false
+        default: ""
+      shards:
+        description: "並べる数（1〜16）"
+        required: false
+        default: "8"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutants-${{ inputs.package }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.p.outputs.shards }}
+    steps:
+      - id: p
+        env:
+          N: ${{ inputs.shards }}
+        run: |
+          case "$N" in ''|*[!0-9]*) N=8;; esac
+          [ "$N" -lt 1 ] && N=1; [ "$N" -gt 16 ] && N=16
+          echo "shards=$(python3 -c "import json;print(json.dumps(list(range($N))))")" >> "$GITHUB_OUTPUT"
+
+  mutants:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust（rust-toolchain.toml のとおり）
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.152
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: mutants-${{ inputs.package }}
+          save-if: false
+      - name: cargo mutants
+        env:
+          PKG: ${{ inputs.package }}
+          FILES: ${{ inputs.files }}
+          SHARD: ${{ matrix.shard }}
+          TOTAL: ${{ strategy.job-total }}
+        run: |
+          args=(--package "$PKG" --shard "$SHARD/$TOTAL" --no-shuffle --output target/mut)
+          for f in $FILES; do args+=(-f "$f"); done
+          set +e
+          cargo mutants "${args[@]}"
+          code=$?
+          set -e
+          out=target/mut/mutants.out
+          {
+            echo "### $PKG shard $SHARD/$TOTAL（終了コード $code）"
+            for k in caught missed timeout unviable; do
+              [ -f "$out/$k.txt" ] && echo "- $k: $(wc -l < "$out/$k.txt")"
+            done
+            if [ -s "$out/missed.txt" ]; then echo; echo '```'; cat "$out/missed.txt"; echo '```'; fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          # 2 = missed あり。それ以外の失敗（ビルドできない等）はジョブを落とす
+          if [ "$code" -ne 0 ] && [ "$code" -ne 2 ] && [ "$code" -ne 3 ]; then exit "$code"; fi
