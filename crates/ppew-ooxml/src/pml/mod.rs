@@ -2062,13 +2062,14 @@ mod budget_tests {
         assert_eq!(left_after(1) - left_after(2), cost);
     }
 
-    /// H-2（5s27）: 2つ目の写しの予算のちょうどでは2つの枠とも読め、1つ足りなければ2つ目の枠だけ未対応の
-    /// 枠になって警告する（資料は開く）。
+    /// H-2（5s27）: 写しの予算のちょうどでは全部の枠が読め、1つ足りなければ最後の枠が未対応の枠になって
+    /// 警告する（資料は開く）。枠を多くして、最初の木の読み込みより写しの合計が予算を決めるようにする。
     #[test]
     fn smartart_copy_budget_exact_and_one_short() {
-        let pkg = smartart_frames(2);
+        const N: usize = 50;
+        let pkg = smartart_frames(N);
         let load = |b: usize| load_presentation_in(&pkg, &Budget::new(b), MAX);
-        let good = |b: usize| load(b).is_ok_and(|p| diagrams(&p) == [Some(3), Some(3)]);
+        let good = |b: usize| load(b).is_ok_and(|p| diagrams(&p) == [Some(3); N]);
         let (mut lo, mut hi) = (0, Budget::default().left());
         assert!(good(hi));
         while hi - lo > 1 {
@@ -2076,10 +2077,11 @@ mod budget_tests {
             if good(mid) { hi = mid } else { lo = mid }
         }
         let exact = load(hi).unwrap(); // allow-compliance
-        assert_eq!(diagrams(&exact), [Some(3), Some(3)]);
+        assert_eq!(diagrams(&exact), [Some(3); N]);
         let short = load(hi - 1).unwrap(); // allow-compliance
-        assert_eq!(diagrams(&short), [Some(3), None]);
-        // 後で読むノートの既定も同じ予算切れで警告する
+        let d = diagrams(&short);
+        assert_eq!(d.last(), Some(&None));
+        assert_eq!(d.iter().filter(|x| x.is_none()).count(), 1);
         assert!(short.warnings.contains(&LoadWarning {
             kind: LoadWarningKind::BrokenDiagram,
             slide: Some(1),
