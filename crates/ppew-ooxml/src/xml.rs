@@ -28,8 +28,10 @@ const MAX_DEPTH: usize = 256;
 /// 繰り返す項目の両方）がおよそ100万個で当たる。項目つきなら値はおよそ50万点で、D-092 の枠（100万）より先に当たる。
 const MAX_TREE_BYTES: usize = 256 << 20;
 /// 見積もりの1要素・1属性の固定分（構造体の大きさ）。
-const ELEMENT_COST: usize = std::mem::size_of::<Element>();
-const ATTR_COST: usize = std::mem::size_of::<(String, String)>();
+/// 中身のある String・Vec の確保は小さくても16〜32B に切り上がるので、確保1つにつき16B を足して数える
+/// （要素は名前と属性の Vec で2つ、属性は名前と値で2つ。`b="1"` のような短い属性で係数が1.5を超えないように）。
+const ELEMENT_COST: usize = std::mem::size_of::<Element>() + 32;
+const ATTR_COST: usize = std::mem::size_of::<(String, String)>() + 32;
 
 const PREFIXES: &[(&[u8], &str)] = &[
     (
@@ -224,7 +226,8 @@ pub(crate) fn validate(bytes: &[u8]) -> Result<(), LoadError> {
     let mut depth = 0usize;
     loop {
         match reader.read_event().map_err(bad)? {
-            Event::Start(_) => {
+            Event::Start(e) => {
+                check_attrs(&e)?;
                 if depth >= MAX_DEPTH {
                     return Err(LoadError::TooDeep);
                 }
@@ -236,7 +239,12 @@ pub(crate) fn validate(bytes: &[u8]) -> Result<(), LoadError> {
                     return Ok(());
                 }
             }
-            Event::Empty(_) if depth == 0 => return Ok(()),
+            Event::Empty(e) => {
+                check_attrs(&e)?;
+                if depth == 0 {
+                    return Ok(());
+                }
+            }
             Event::Text(t) => {
                 t.xml10_content().map_err(|_| bad_enc())?;
             }
@@ -254,6 +262,16 @@ pub(crate) fn validate(bytes: &[u8]) -> Result<(), LoadError> {
             _ => {}
         }
     }
+}
+
+/// 属性の壊れ（引用符なし・同じ名前の重複）と、値の中の未定義の実体を断る。
+fn check_attrs(e: &BytesStart<'_>) -> Result<(), LoadError> {
+    for a in e.attributes() {
+        a.map_err(|_| bad_enc())?
+            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+            .map_err(|_| bad_enc())?;
+    }
+    Ok(())
 }
 
 /// `left` は木の見積もりの残り（バイト）。使い切ったら `PartTooLarge`。返すのは木と、引いた額。
@@ -491,6 +509,17 @@ mod tests {
             Err(LoadError::Open(OpenError::DtdForbidden))
         ));
         assert!(validate(b"<a>&foo;</a>").is_err());
+        // 属性: 未定義の実体・重複・引用符なし
+        assert!(validate(br#"<a b="&amp;&#65;"/>"#).is_ok());
+        for x in [
+            &br#"<a b="&foo;"/>"#[..],
+            br#"<a b="1" b="2"/>"#,
+            b"<a b=1/>",
+            br#"<a><c d="&foo;"></c></a>"#,
+        ] {
+            assert!(validate(x).is_err(), "{}", String::from_utf8_lossy(x));
+            assert!(parse(x).is_err());
+        }
         assert!(validate(b"<a><b></a>").is_err());
         assert!(validate(b"<a>").is_err());
         assert!(validate(b"").is_err());
@@ -558,6 +587,12 @@ mod tests {
         }
         v.extend_from_slice(b"/>");
         measure(v);
+    }
+
+    #[test]
+    #[ignore]
+    fn big_short_attr() {
+        measure(big(r#"<a b="1"/>"#));
     }
 
     #[test]

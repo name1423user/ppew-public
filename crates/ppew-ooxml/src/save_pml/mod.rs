@@ -123,7 +123,11 @@ struct RelsDoc {
     dirty: bool,
     /// Id → 関係（初めて引くときに作る。書き換えたら捨てる）。
     index: std::cell::RefCell<Option<HashMap<String, Rel>>>,
+    /// `add` 用: （種類, 先, 外部か）→ 最初の Id と、使われている Id（初めて足すときに作る。書き換えたら捨てる）。
+    add_index: Option<AddIndex>,
 }
+
+type AddIndex = (HashMap<(String, String, bool), String>, HashSet<String>);
 
 #[derive(Clone)]
 pub(crate) struct Rel {
@@ -140,6 +144,7 @@ impl RelsDoc {
             doc,
             dirty,
             index: std::cell::RefCell::new(None),
+            add_index: None,
         }
     }
 
@@ -186,20 +191,37 @@ impl RelsDoc {
 
     /// 同じ関係があればその Id、無ければ足して新しい Id。
     fn add(&mut self, rel: &Rel) -> String {
-        if let Some(id) = self.rels().find_map(|e| {
-            let same = e.attr("Type") == Some(rel.ty.as_str())
-                && e.attr("Target").map(unescape).as_deref() == Some(rel.target.as_str())
-                && (e.attr("TargetMode") == Some("External")) == rel.external;
-            same.then(|| e.attr("Id").map(str::to_owned)).flatten()
-        }) {
-            return id;
+        if self.add_index.is_none() {
+            let mut same = HashMap::new();
+            let mut used = HashSet::new();
+            for e in self.rels() {
+                let Some(id) = e.attr("Id") else { continue };
+                used.insert(id.to_owned());
+                if let (Some(ty), Some(t)) = (e.attr("Type"), e.attr("Target")) {
+                    let key = (
+                        ty.to_owned(),
+                        unescape(t),
+                        e.attr("TargetMode") == Some("External"),
+                    );
+                    same.entry(key).or_insert_with(|| id.to_owned());
+                }
+            }
+            self.add_index = Some((same, used));
         }
-        let used: HashSet<&str> = self.rels().filter_map(|e| e.attr("Id")).collect();
+        let key = (rel.ty.clone(), rel.target.clone(), rel.external);
+        let Some((same, used)) = self.add_index.as_mut() else {
+            return String::new(); // 直前に作ったので起きない
+        };
+        if let Some(id) = same.get(&key) {
+            return id.clone();
+        }
         let mut n = used.len() + 1;
-        while used.contains(format!("rId{n}").as_str()) {
+        while used.contains(&format!("rId{n}")) {
             n += 1;
         }
         let id = format!("rId{n}");
+        used.insert(id.clone());
+        same.insert(key, id.clone());
         let mut e = El::new("Relationship")
             .with("Id", &id)
             .with("Type", &rel.ty)
@@ -218,6 +240,7 @@ impl RelsDoc {
             .root
             .kids
             .retain(|k| !matches!(k, Kid::El(e) if e.attr("Id") == Some(id)));
+        self.add_index = None;
         self.dirty = true;
         *self.index.get_mut() = None;
     }
@@ -229,6 +252,7 @@ impl RelsDoc {
             Some(e) => {
                 if e.attr("Target").map(unescape).as_deref() != Some(target) {
                     e.set("Target", Some(target.to_owned()));
+                    self.add_index = None;
                     self.dirty = true;
                     *self.index.get_mut() = None;
                 }

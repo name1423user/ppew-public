@@ -14,8 +14,9 @@ use crate::xml::Budget;
 /// 入れ子の深さの上限（読み込みと同じ）。
 const MAX_DEPTH: usize = 256;
 /// 見積もりの1要素・1つの生の文字の固定分（`kids` の1枠）と1属性の固定分。
-const KID_COST: usize = std::mem::size_of::<Kid>();
-const ATTR_COST: usize = std::mem::size_of::<(String, String)>();
+/// 確保1つにつき16B の切り上げを足して数える（xml.rs の `ELEMENT_COST` と同じ考え）。
+const KID_COST: usize = std::mem::size_of::<Kid>() + 32;
+const ATTR_COST: usize = std::mem::size_of::<(String, String)>() + 32;
 pub(crate) const TOO_LARGE: &str = "XML の部品が大きすぎます";
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -82,7 +83,14 @@ impl Doc {
                     }
                 }
                 Event::End(_) => {
-                    let el = stack.pop().ok_or(SaveError::Broken)?;
+                    let mut el = stack.pop().ok_or(SaveError::Broken)?;
+                    // Vec の伸びしろを返す（結果は同じでメモリだけ）
+                    el.kids.shrink_to_fit(); // mutants: equivalent — メモリだけ
+                    for k in &mut el.kids {
+                        if let Kid::Raw(r) = k {
+                            r.shrink_to_fit(); // mutants: equivalent — メモリだけ
+                        }
+                    }
                     match stack.last_mut() {
                         Some(p) => p.kids.push(Kid::El(el)),
                         None => return Ok(Doc { prolog, root: el }),
@@ -152,6 +160,7 @@ fn start(
             String::from_utf8(a.value.to_vec()).map_err(broken)?,
         ));
     }
+    attrs.shrink_to_fit(); // mutants: equivalent — メモリだけ
     Ok(El {
         name,
         attrs,
