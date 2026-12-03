@@ -197,16 +197,13 @@ fn fidelity_smartart_broken_drawing_warns() {
         );
         assert_eq!(p.warnings, vec![BROKEN_DIAGRAM], "{}", edit.0);
         let saved = save_presentation_to_vec(&pkg, &p, &p);
-        if edit.0.ends_with(".rels") {
-            // 壊れた関係の部品がある資料は、保存で辿れる部品を数えられないので保存を断る（消さない）
-            assert!(saved.is_err());
-            continue;
-        }
         let saved = open_package_bytes(saved.expect(edit.0), &Limits::default()).unwrap();
+        // 壊れた関係の部品は辿らず、そのまま残す（5s28）
         for part in [
             "/ppt/slides/slide2.xml",
             "/ppt/diagrams/data1.xml",
             "/ppt/diagrams/drawing1.xml",
+            "/ppt/diagrams/_rels/drawing1.xml.rels",
         ] {
             assert_eq!(
                 saved.read_part(part).ok(),
@@ -248,4 +245,31 @@ fn fidelity_smartart_without_drawing_is_silent() {
     ));
     assert!(p.warnings.is_empty(), "{:?}", p.warnings);
     assert!(load().warnings.is_empty());
+}
+
+/// SH-M5-5s28: sldIdLst に同じ r:id の項目が2つあると、読み込みは2つ目を飛ばして警告し、並べ替えの保存でも
+/// 元の2つ目の項目を消さない。
+#[test]
+fn fidelity_duplicate_slide_entry_survives_reorder() {
+    let dup: fn(&str) -> String = |s| {
+        s.replace(
+            r#"<p:sldId id="257" r:id="rId8"/>"#,
+            r#"<p:sldId id="257" r:id="rId8"/><p:sldId id="258" r:id="rId8"/>"#,
+        )
+    };
+    let pkg = open_patched(&[("ppt/presentation.xml", dup)]);
+    let p = load_presentation(&pkg).unwrap();
+    assert_eq!(p.slides.len(), 2);
+    assert!(
+        p.warnings
+            .iter()
+            .any(|w| w.kind == LoadWarningKind::DuplicateSlide)
+    );
+    let mut moved = p.clone();
+    moved.slides.reverse();
+    let saved = save_presentation_to_vec(&pkg, &p, &moved).unwrap();
+    let saved = open_package_bytes(saved, &Limits::default()).unwrap();
+    let xml =
+        String::from_utf8(saved.read_part("/ppt/presentation.xml").unwrap().to_vec()).unwrap();
+    assert_eq!(xml.matches(r#"r:id="rId8""#).count(), 2, "{xml}");
 }

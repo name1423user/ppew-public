@@ -61,6 +61,14 @@ pub fn warnings_message(warnings: &[LoadWarning]) -> Option<String> {
             "SmartArt の一部が読めないため、図として表示できないものがあります（保存しても元のデータはそのまま残ります）"
                 .to_string()
         }
+        (LoadWarningKind::TooManyShapes, _) => {
+            "図形が多すぎるため一部しか読めませんでした（保存しても元のデータはそのまま残ります）"
+                .to_string()
+        }
+        (LoadWarningKind::DuplicateSlide, _) => {
+            "同じスライドを指す項目があるため、2つ目以降は読みませんでした（保存しても元の項目は残ります）"
+                .to_string()
+        }
         _ => "資料の一部が壊れているため読めませんでした".to_string(),
     };
     Some(match warnings.len() - 1 {
