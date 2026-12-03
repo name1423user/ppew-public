@@ -469,6 +469,69 @@ fn count_shapes(shapes: &[Shape]) -> usize {
         .fold(0, usize::saturating_add)
 }
 
+/// 図形の木が資料モデルに残るメモリの見積もり（バイト。SmartArt の枠ごとの写しを予算から引く）。
+/// 画像の中身は `Arc` で共有なので数えない。
+fn shapes_cost(shapes: &[Shape]) -> usize {
+    use std::mem::size_of;
+    let text = |t: &TextBody| {
+        size_of::<TextBody>()
+            + t.paragraphs
+                .iter()
+                .map(|p| {
+                    size_of::<Paragraph>()
+                        + p.runs
+                            .iter()
+                            .map(|r| {
+                                size_of::<Run>()
+                                    + r.text.len()
+                                    + r.props.latin_font.len()
+                                    + r.props.east_asian_font.len()
+                            })
+                            .sum::<usize>()
+                })
+                .sum::<usize>()
+    };
+    shapes
+        .iter()
+        .map(|s| {
+            let own = size_of::<Shape>()
+                + s.name.len()
+                + s.source.part.len()
+                + s.source.path.len() * size_of::<u32>()
+                + s.hyperlink.as_ref().map_or(0, String::len);
+            own + match &s.kind {
+                ShapeKind::Geometry(g) => {
+                    g.preset.as_ref().map_or(0, String::len)
+                        + g.adjust.iter().map(|(n, _)| n.len() + 16).sum::<usize>()
+                        + g.custom_path.len() * size_of::<PathCommand>()
+                        + g.text.as_ref().map_or(0, text)
+                }
+                ShapeKind::Picture(p) => p.image.part.len(),
+                ShapeKind::Table(t) => t
+                    .rows
+                    .iter()
+                    .map(|r| {
+                        size_of::<TableRow>()
+                            + r.cells
+                                .iter()
+                                .map(|c| size_of::<TableCell>() + text(&c.text))
+                                .sum::<usize>()
+                    })
+                    .sum::<usize>(),
+                ShapeKind::Group { children, .. } | ShapeKind::Diagram { children } => {
+                    shapes_cost(children)
+                }
+                ShapeKind::Chart(c) => {
+                    c.part.len() + c.chart.as_ref().map_or(0, crate::chart::chart_cost)
+                }
+                ShapeKind::Unsupported { fallback } => {
+                    fallback.as_ref().map_or(0, |i| i.part.len())
+                }
+            }
+        })
+        .fold(0, usize::saturating_add)
+}
+
 /// 図形を読むときの部品ごとの文脈。
 struct PartCtx<'a> {
     part: &'a str,
@@ -566,7 +629,11 @@ impl<'a> Loader<'a> {
             self.warn(LoadWarningKind::TooManyShapes);
             Vec::new()
         } else if show_master_shapes(&root) {
-            self.decor(&layout)
+            // 飾りの警告はスライドごとに重ねず、まとめて slide=None に積む（D-098）
+            self.reading_slide.set(None);
+            let d = self.decor(&layout);
+            self.reading_slide.set(Some(index));
+            d
         } else {
             Vec::new()
         };
@@ -1343,8 +1410,6 @@ impl<'a> Loader<'a> {
         #[cfg(test)]
         DIAGRAM_READS.with(|n| n.set(n.get() + 1));
         let mut root = self.budget.read(self.pkg, drawing)?;
-        // shortcut: 写しの見積もりは描画の木の見積もりで代用する。図形モデルの見積もりは 5s28 の H-3 で
-        let cost = root.cost();
         // dsp:sp などは p:sp と同じ形なので、名前をそろえて図形の読み取りを使い回す
         rename_ns(&mut root, NS_DSP, "p:");
         let rels = Rels::read_in(self.pkg, drawing, self.budget)?;
@@ -1360,7 +1425,9 @@ impl<'a> Loader<'a> {
             return Ok(None);
         };
         // shortcut: 文字の枠（dsp:txXfrm）は使わず図形の枠に置く。ずれが目立つ見本が出たら足す
-        Ok(Some((self.children(&dctx, tree, &path, false), cost)))
+        let shapes = self.children(&dctx, tree, &path, false);
+        let cost = shapes_cost(&shapes);
+        Ok(Some((shapes, cost)))
     }
 
     fn graphic_frame(&self, ctx: &PartCtx<'_>, el: &Element) -> ShapeKind {
@@ -1986,11 +2053,11 @@ mod budget_tests {
             load_presentation_in(&smartart_frames(frames), &budget, MAX).unwrap(); // allow-compliance
             budget.left()
         };
-        let pkg = smartart_frames(1);
-        let cost = Budget::default()
-            .read(&pkg, "/ppt/diagrams/drawing1.xml")
-            .unwrap() // allow-compliance
-            .cost();
+        let p1 = load_presentation(&smartart_frames(1)).unwrap(); // allow-compliance
+        let ShapeKind::Diagram { children } = &p1.slides[1].shapes[0].kind else {
+            panic!("not a diagram"); // allow-compliance
+        };
+        let cost = shapes_cost(children);
         assert!(cost > 0);
         assert_eq!(left_after(1) - left_after(2), cost);
     }
@@ -2080,18 +2147,58 @@ mod budget_tests {
     }
 
     /// M-2（5s28）: 終わりまで持つ Rels の表の見積もりを読み込みの予算から引く（戻さない）。
+    /// 関係を1件足すと、読み込みで減る額がちょうど表の見積もりの増えた分だけ増える。
     #[test]
     fn kept_rels_tables_are_charged_to_the_budget() {
-        let pkg = fidelity(&[]);
-        let rels = Rels::read(&pkg, "/ppt/presentation.xml").unwrap(); // allow-compliance
-        assert!(rels.cost() > 0);
-        assert!(Rels::default().cost() == 0);
-        let budget = Budget::default();
-        let trees = {
-            // 木だけの額（Rels の表を除く）: 表の額を除いた予算でも同じ資料が開ける最小値より大きい
-            load_presentation_in(&pkg, &budget, MAX).unwrap(); // allow-compliance
-            Budget::default().left() - budget.left()
+        let extra = |s: &str| {
+            s.replace(
+                "</Relationships>",
+                r#"<Relationship Id="rId99" Type="http://example.com/t" Target="slides/slide1.xml"/></Relationships>"#,
+            )
         };
-        assert!(trees >= rels.cost());
+        let base = fidelity(&[]);
+        let more = fidelity(&[("ppt/_rels/presentation.xml.rels", &extra)]);
+        let cost = |p: &Package| Rels::read(p, "/ppt/presentation.xml").unwrap().cost(); // allow-compliance
+        let used = |p: &Package| {
+            let b = Budget::default();
+            load_presentation_in(p, &b, MAX).unwrap(); // allow-compliance
+            Budget::default().left() - b.left()
+        };
+        let delta = cost(&more) - cost(&base);
+        assert!(delta > 0);
+        assert_eq!(used(&more) - used(&base), delta);
+        assert_eq!(Rels::default().cost(), 0);
+    }
+
+    /// D-098: マスター・レイアウトの飾りの壊れた SmartArt の警告は、それを敷くスライドごとに重ねず1件にする。
+    #[test]
+    fn broken_smartart_in_layout_warns_once() {
+        let layout = |s: &str| {
+            let frame = r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="100" name="SA"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram"><dgm:relIds xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:dm="rId3" r:lo="" r:qs="" r:cs=""/></a:graphicData></a:graphic></p:graphicFrame>"#;
+            s.replace("</p:spTree>", &format!("{frame}</p:spTree>"))
+        };
+        let rels = |s: &str| {
+            s.replace(
+                "</Relationships>",
+                r#"<Relationship Id="rId2" Type="http://schemas.microsoft.com/office/2007/relationships/diagramDrawing" Target="../diagrams/drawing1.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData" Target="../diagrams/data1.xml"/></Relationships>"#,
+            )
+        };
+        let broken = |_: &str| "<broken".to_owned();
+        let pkg = fidelity(&[
+            ("ppt/slideLayouts/slideLayout7.xml", &layout),
+            ("ppt/slideLayouts/_rels/slideLayout7.xml.rels", &rels),
+            ("ppt/diagrams/drawing1.xml", &broken),
+        ]);
+        let p = load_presentation(&pkg).unwrap(); // allow-compliance
+        let from = |slide: Option<usize>| {
+            p.warnings
+                .iter()
+                .filter(|w| w.kind == LoadWarningKind::BrokenDiagram && w.slide == slide)
+                .count()
+        };
+        assert_eq!(from(None), 1);
+        assert_eq!(from(Some(0)), 0);
+        // 2枚目は自分の枠の分だけ（飾りの分は重ねない）
+        assert_eq!(from(Some(1)), 1);
     }
 }

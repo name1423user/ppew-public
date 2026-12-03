@@ -4,6 +4,7 @@
 //! 編集は部品を木から書き出し直さず、変える値のバイト範囲だけを差し替える
 //! （触っていない要素は読み込み時のまま。CLAUDE.md 0章）。
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use ppew_core::edit::Change;
@@ -445,7 +446,14 @@ fn set_value(
         return Err(ChartEditError::NoWorkbook);
     }
     let workbook = current(pkg, changes, &embed, false)?;
-    let workbook = set_workbook_cell(workbook, &pkg.nested_limits(), &sheet, &cell, &text)?;
+    // shortcut: 中の Excel は open_package_bytes が Vec を取るので、編集済みなら1回写す（失敗しても元は残る）
+    let workbook = set_workbook_cell(
+        workbook.into_owned(),
+        &pkg.nested_limits(),
+        &sheet,
+        &cell,
+        &text,
+    )?;
 
     let mut new_chart = Vec::with_capacity(chart_xml.len() + text.len());
     new_chart.extend_from_slice(&chart_xml[..found.value.start]);
@@ -459,24 +467,25 @@ fn set_value(
 
 /// 編集中の中身（`changes` にあればそれ、無ければパッケージの部品）。`xml` なら XML の部品の上限と
 /// DTD の検査（`read_xml_part`）を通す（中の Excel は zip なので `read_part`）。
-fn current(
+fn current<'a>(
     pkg: &Package,
-    changes: &PartChanges,
+    changes: &'a PartChanges,
     part: &str,
     xml: bool,
-) -> Result<Vec<u8>, ChartEditError> {
+) -> Result<Cow<'a, [u8]>, ChartEditError> {
     let key = ppew_core::package::part_key(part);
+    // 編集済みの中身は借りるだけ（`changes` から外さないので、後の失敗で失わない）
     if let Some((_, v)) = changes
         .iter()
         .find(|(k, _)| ppew_core::package::part_key(k) == key)
     {
-        return Ok(v.clone());
+        return Ok(Cow::Borrowed(v));
     }
-    Ok(if xml {
+    Ok(Cow::Owned(if xml {
         pkg.read_xml_part(part)?
     } else {
         pkg.read_part(part)?
-    })
+    }))
 }
 
 /// Excel が書くのと同じ形の数値（指数表記を使わない最短の表現）。
