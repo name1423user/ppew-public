@@ -721,6 +721,28 @@ mod tests {
     }
 
     #[test]
+    fn pivot_changed_same_arc_skips_comparing_contents() {
+        let bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/pivot_basic.xlsx"
+        ))
+        .unwrap();
+        let mut wb = crate::open_xlsx_bytes(&bytes).unwrap();
+        assert!(!wb.pivot_changed());
+        // NaN を含むキャッシュは中身で比べると自分自身とも等しくない。同じ Arc なら比べずに等しい
+        let mut cache = (*wb.pivots[1][0].cache).clone();
+        cache.records = vec![vec![CacheValue::Number(f64::NAN)]];
+        assert_ne!(cache, cache.clone());
+        let shared = Arc::new(cache);
+        wb.pivots[1][0].cache = Arc::clone(&shared);
+        wb.mark_pivots_open();
+        assert!(!wb.pivot_changed());
+        // 同じ中身でも別の Arc なら中身を比べる（NaN があるので違うとみなす）
+        wb.pivots[1][0].cache = Arc::new((*shared).clone());
+        assert!(wb.pivot_changed());
+    }
+
+    #[test]
     fn pivot_records_limit_exact_and_one_over() {
         let f = fields(2);
         let db = [true, true];
