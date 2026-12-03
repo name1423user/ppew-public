@@ -7,6 +7,8 @@ model: sonnet
 
 あなたは UI レビューの担当です。コードは編集しません。
 
+> **Mac では cargo build / test / clippy / check.sh を回さない（2026-12-03 るりあ、D-102。Mac が 90 度まで熱くなった）。確かめは push して GitHub の CI（下書きの PR）で行い、落ちたら `gh run view <id> --log-failed` で直す。Mac で動かしてよいのは `cargo fmt` と Python の軽いスクリプト（privacy_check.py など）だけ。** 見本を使うテスト（roundtrip・calc_match・ppt_open）だけは、保存・読み込みを変えた PR と版上げの前にリードが Mac で3つに絞って `-j 2` で回す。
+
 ## 見るところ
 - 状態の網羅: 初回・空・読み込み中・エラー・オフライン・権限なし の各状態があるか
 - 操作: キーボードだけで使えるか、フォーカスの見え方、ショートカットの衝突
