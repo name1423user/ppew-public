@@ -254,6 +254,34 @@ mod pivot {
         }
     }
 
+    #[test]
+    fn pivot_duplicate_relations_to_one_part_are_read_once() {
+        const T: &str =
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable";
+        let rel = |id: &str, n: u32| {
+            format!(
+                r#"<Relationship Id="{id}" Type="{T}" Target="../pivotTables/pivotTable{n}.xml"/>"#
+            )
+        };
+        let xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{}{}{}</Relationships>"#,
+            rel("rId1", 1),
+            rel("rId3", 1),
+            rel("rId2", 2)
+        );
+        let bytes = with_part("/xl/worksheets/_rels/sheet2.xml.rels", &xml);
+        let wb = open_xlsx_bytes(&bytes).expect("開けない");
+        assert!(wb.warnings().is_empty());
+        let parts: Vec<&str> = wb.pivots(1).iter().map(|p| p.part.as_str()).collect();
+        assert_eq!(
+            parts,
+            [
+                "/xl/pivotTables/pivotTable1.xml",
+                "/xl/pivotTables/pivotTable2.xml"
+            ]
+        );
+    }
+
     fn vt(s: &str) -> Value {
         Value::Text(s.into())
     }
