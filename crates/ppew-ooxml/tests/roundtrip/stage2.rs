@@ -63,7 +63,7 @@ assert r.font.bold and r.font.size.pt == 24 and str(r.font.color.rgb) == "C00000
     );
 }
 
-/// 見本（`PPEW_FIXTURES`）で、最初の文字の当たりを置換して保存（AC-043）。書き直すのはスライドの部品だけ。
+/// 見本（`PPEW_FIXTURES`）で、最初の文字の当たりを置換して保存（AC-043）。書き直すのはスライドとノートの部品だけ（PowerPoint のすべて置換もノートを対象にする）。
 #[test]
 fn find_replace_external_fixtures() {
     for path in common::external_fixtures("find_replace_external_fixtures") {
@@ -82,7 +82,9 @@ fn find_replace_external_fixtures() {
         assert_same_model(&pres, &reloaded);
         for p in changed_parts(&pkg, &after) {
             assert!(
-                p.starts_with("/ppt/slides/slide") && p.ends_with(".xml"),
+                (p.starts_with("/ppt/slides/slide")
+                    || p.starts_with("/ppt/notesSlides/notesSlide"))
+                    && p.ends_with(".xml"),
                 "{}: {p}",
                 path.display()
             );

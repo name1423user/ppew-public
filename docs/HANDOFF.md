@@ -3,9 +3,9 @@
 新しいセッションは、まずこのファイルを読んでから `docs/ROADMAP.md`（全アプリの順番と、止まって聞く関門）→ `CLAUDE.md` → `docs/CHECKS.md` → `docs/DECISIONS.md` の順に読む。
 **作業のたびに更新し、細かくコミット・push する**（るりあの指示 2026-11-21: トークンがいつ切れても続きから再開できるように）。
 
-最終更新: 2026-12-02 昼（5時間の枠 89% で締め）／2026-12-01 夕（週の枠 96% で締めた。SH-M5-4f・4e1・4e2・4c2・5r1〜5r5（5r2 は a だけ）と release 監査を済ませた）／前々回 2026-11-30 夜（るりあの指示で締めた。今日の午後に SH-M5-1f2・2c・5s2f・5u2a〜5u6c・5s3・5s4・5s4b・4b・4c 前半・4d を済ませた）／前回 2026-11-24（SH-M2-11 済み）
+最終更新: 2026-12-03（Mac の Excel・PowerPoint で見本がそろった。roundtrip 54 合格・calc_match 不一致 42/25,305＝D-100）／2026-12-02 昼（5時間の枠 89% で締め）／2026-12-01 夕（週の枠 96% で締めた。SH-M5-4f・4e1・4e2・4c2・5r1〜5r5（5r2 は a だけ）と release 監査を済ませた）／前々回 2026-11-30 夜（るりあの指示で締めた。今日の午後に SH-M5-1f2・2c・5s2f・5u2a〜5u6c・5s3・5s4・5s4b・4b・4c 前半・4d を済ませた）／前回 2026-11-24（SH-M2-11 済み）
 ブランチ: main（1機能1ブランチ `claude/<機能名>` を切り、終わったら PR なしで main にマージ。upbeat-johnson までの履歴は main に入った）
-版: `VERSION` 1.5.5（台帳と一致、2026-11-30 照合。1.5.1 = Sheets M0 … 1.5.5 = Sheets M4）。PPEW Slides は 1.5.0（M10 まで。M8 の保存は見本待ち）。
+版: `VERSION` 1.6.0（台帳と一致、2026-12-03 照合。1.5.1 = Sheets M0 … 1.5.5 = Sheets M4、1.6.0 = 名前を PPEW に（D-099））。PPEW Slides は 1.5.0（M10 まで。M8 の保存はコメントの見本が届いたので着手できる）。
 
 ## いまの位置
 
@@ -42,9 +42,11 @@
 - マージ済みの `origin/worktree-agent-*` はプロキシの都合で消せない（GitHub の画面で消してもらう）。
 
 ### 待っていること
-- 実物の Sheets の見本が届いたら、名前の探す手間の予算（SmlLimits::max_name_work 20 億、D-097）を実物で測り直す。
-- **るりあの Sheets の見本**（G-14: 待たずに自作見本で進める。届いたら実物で再判定）: Excel で保存した実物の .xlsx 10個（数式・書式・グラフ・ピボット・入力規則・条件付き書式が入ったもの）と 5000 行の `5000rows.xlsx`、.xls 3個・.xlsm 2個・CSV（UTF-8 と Shift_JIS）・TSV・Google スプレッドシートの書き出し .xlsx。置き場所 `~/ppew-fixtures/sheets/`。
-- **るりあの見本**: PowerPoint でコメント（返信・解決済み・位置指定・できれば作者2人）を付けた .pptx。2026-11-22 に届いた1つ目はコメントが入っていなかった（ノートのみ、Mac の PowerPoint 16）。届いたらリポジトリの外で展開し、p:ext の uri・pos の単位・作者の userId/providerId・部品名・新旧の併記を docs/vendor/ooxml-comments/API-NOTES.md の6章に書く（資料の文字列は書かない）。それまで M8-T02c（書く）に着手しない（D-025）。
+- **見本はそろった（2026-12-03、Mac の Excel・PowerPoint で保存、中身は架空）。置き場所は `~/forma-fixtures/`（`PPEW_FIXTURES=~/forma-fixtures`。作者欄に本名が入るのでリポジトリに入れない）。**
+  - Slides（直下）: .pptx 10個（01_basic〜10_mixed）、50枚・約40MB の 50slides_large.pptx、コメント入りの comments_powerpoint.pptx（新しい形式・返信・解決済み・図形に付けたもの。作者は1人）。roundtrip は見本ありで 54 件すべて合格。
+  - Sheets（`sheets/`）: Excel で保存した .xlsx 10個（01_sales〜10_inventory）・ピボット入り 11_pivot.xlsx・5000rows.xlsx、.xlsm 2個、.xls 3個、CSV 2個（UTF-8 BOM と Shift_JIS、=+-@ で始まる値入り）、TSV 1個（Shift_JIS）。calc_match は数式 25,305 のうち不一致 42（すべて 02_budget の日本語の名前、D-100）。
+- 見本を使ってまだしていないこと（作業として残る）: コメントの見本を展開して p:ext の uri・pos の単位・作者の userId/providerId・部品名を docs/vendor/ooxml-comments/API-NOTES.md の6章に書く（資料の文字列は書かない）→ M8-T02c（書く、D-025）。名前の探す手間の予算（SmlLimits::max_name_work、D-097）・5000 行の再計算の速さ（AC-009）を実物で測り直す。POC-001・Sheets の見本待ちの AC を実物で判定し直す。
+- **るりあの手作業で残るのは2つだけ:** (1) コメントの作者2人（別のアカウント名で PowerPoint を開き、comments_powerpoint.pptx にコメントか返信を1つ足して保存）、(2) Google スプレッドシートの書き出し .xlsx（`~/forma-fixtures/sheets/` に置く）。
 
 | タスク | 状態 | メモ |
 |---|---|---|
