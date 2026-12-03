@@ -7,8 +7,7 @@ use std::path::Path;
 
 use ppew_core::package::{Limits, Package, open_package};
 use ppew_ooxml::{
-    SaveError, load_presentation, save_presentation, save_presentation_new, save_presentation_with,
-    save_unchanged,
+    SaveError, load_presentation, save_presentation_new, save_presentation_with, save_unchanged,
 };
 
 fn pkg() -> Package {
@@ -181,7 +180,7 @@ mod unix {
         fs::set_permissions(&out, fs::Permissions::from_mode(0o604)).unwrap();
         let pkg = pkg();
         let base = load_presentation(&pkg).unwrap();
-        save_presentation(&pkg, &base, &base, &out).unwrap();
+        ppew_ooxml::save_presentation(&pkg, &base, &base, &out).unwrap();
         assert_eq!(mode(&out), 0o604);
         let _ = fs::remove_dir_all(&dir);
     }
