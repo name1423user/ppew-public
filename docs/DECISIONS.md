@@ -251,6 +251,7 @@
 
 ## D-099 名前を Forma から PPEW（ぺう）に変える（決定（るりあ）、2026-12-03）
 - 決めたこと: プロジェクトの名前を PPEW（ぺう）にする。由来は Pages・Presentations・Equations・Words（PDF・スライド・表計算・文書）。crate は ppew-*（ppew-core・ppew-ooxml・ppew-ui・ppew-slides・ppew-sml・ppew-sheets）、アプリ名は PPEW Slides・PPEW Sheets。bundle id は io.github.name1423user.ppew.slides / .sheets、環境変数は PPEW_*（例: PPEW_FIXTURES）、アプリのデータのフォルダは PPEWSheets・PPEWSlides。README に由来を書いた。
+- 版: 1.6.0（途中の節目。るりあが選んだ。前の名前のデータが見えなくなる互換の切れ目だが、計画の「段階の完了で MAJOR」に合わせて 2.0.0 にはしない）。
 - 理由: るりあの「Forma じゃなくしたい」（2026-12-03）。Forma は同じ名前のアプリが多い。PPEW で探して同じ名前のアプリは見つからなかった。ソースを公開するので、名前がぶつからないうちに変える。
 - 捨てた案: rForma（Forma と紛れる）。PPEW を PDF・PowerPoint・Excel・Word の略とする案（他社の製品名を由来にしない）。
 - 変わること: 前の名前で保存したアプリの設定・自動保存（FormaSheets・FormaSlides のフォルダ）は新しい名前のアプリから見えない。必要なら手で移す。環境変数 FORMA_* は読まない。

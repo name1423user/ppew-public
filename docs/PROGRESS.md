@@ -2,6 +2,7 @@
 
 | 日時 | 版 | 合格/総数 | スコア | メモ |
 |---|---|---|---|---|
+| 2026-12-03 JST | 1.6.0 | cargo check --workspace --all-targets・test（core・ooxml・sml 全部合格）・fmt・compliance・project_check OK（clippy は Linux の media_backend.rs の既存の指摘で止まる） | - | **名前を Forma から PPEW（ぺう）に変える（D-099）。** crate・アプリ名・bundle id・環境変数・データのフォルダが変わる。版は途中の節目として 1.6.0（るりあの選択。計画の「段階の完了で 2.0.0」はそのまま）。 |
 | 2026-12-02 JST | 1.5.5 | check.sh 終了コード0（1718） | - | **手動確認待ち（SH-M5-5s24 長いシート名）:** 長い名前のタブの見た目（幅の広い字が多いと 180px を少し超えることがある）／漢字 85 字の名前を変更するときの欄（約 1190px で帯からはみ出し、末尾のカーソルが見えなくなることがある）。切った名前の全文のツールチップは無い。 |
 | 2026-12-02 JST | 1.5.5 | check.sh 終了コード0（1712） | - | **手動確認待ち（SH-M5-5s30 読めないノート）:** BrokenNotes のスライドで欄に読めなかった旨が出るか／クリックしても編集に入らないか／カーソルが文字入力の形にならないか。既知: スライド番号の無い BrokenNotes の警告では欄は書けるまま（保存で Unsupported に止まり、データは消えない）。 |
 | 2026-12-01 JST | 1.5.5 | fuzz 289,183 回・失敗0（check.sh は今回走らせず） | - | **SH-M5-5s9（Sheets AC-029 の fuzz）。** `CARGO_BUILD_JOBS=3 cargo +nightly fuzz run open_xlsx_bytes -- -max_total_time=600 -jobs=1 -workers=1`（Mac、ASan あり、-s none は不要でそのままビルド・リンクできた）。601 秒・289,183 回（約480回/秒）、**クラッシュ・panic・タイムアウト・OOM なし（artifacts/open_xlsx_bytes 空）**。カバレッジ cov 17730→18978・ft 38352→45917、corpus 54→1105 件（63MB）、最大 rss 886MB。種は make_xlsx_corpus.py の 34 件（security.rs の h1〜m2 と同じ形）＋tests/fixtures の .xlsx 20 件（corpus は .gitignore で git 外、リポジトリには足していない）。CHECKS の Sheets AC-029 を一部合格→合格（自動）に。 |

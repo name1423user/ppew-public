@@ -242,7 +242,7 @@ dependencies = [
 
 [[package]]
 name = "crc32fast"
-version = "1.5.5"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b929dd2a135771f40afabd1073f85eed59c800b7c61901e5c254270497dad64"
 dependencies = [
@@ -420,7 +420,7 @@ dependencies = [
 
 [[package]]
 name = "ppew-core"
-version = "1.5.5"
+version = "1.6.0"
 dependencies = [
  "krilla",
  "parley",
@@ -440,7 +440,7 @@ dependencies = [
 
 [[package]]
 name = "ppew-ooxml"
-version = "1.5.5"
+version = "1.6.0"
 dependencies = [
  "ppew-core",
  "office_oxide",
@@ -450,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "ppew-sml"
-version = "1.5.5"
+version = "1.6.0"
 dependencies = [
  "csv",
  "encoding_rs",
