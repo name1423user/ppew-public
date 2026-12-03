@@ -47,7 +47,13 @@ fn page_count(path: &Path) -> usize {
 
 fn pdftotext(path: &Path) -> Option<String> {
     let out = Command::new("pdftotext")
-        .args([path.as_os_str(), "-".as_ref()])
+        // Windows の pdftotext は指定しないと Latin-1 で出して日本語を落とす
+        .args([
+            "-enc".as_ref(),
+            "UTF-8".as_ref(),
+            path.as_os_str(),
+            "-".as_ref(),
+        ])
         .output()
         .ok()?;
     out.status
