@@ -276,3 +276,10 @@
 - 例外: 見本（~/forma-fixtures、作者欄に本名が入るので GitHub に置けない）を使う roundtrip・calc_match・ppt_open は CI で飛ぶため、保存・読み込みを変えた PR と版上げの前だけ、リードが Mac で3つに絞って -j 2 で回す（るりあの選択）。
 - 理由: 担当2人が別々の作業フォルダで同時に cargo test を回し、Mac が 90 度まで熱くなった（2026-12-03）。
 - 覆すとき: CLAUDE.md 4章・8章「担当を並列で動かすときの決まり」、.claude/agents/*.md の冒頭の一文。前の決まり（6コアまで・ビルドする担当は2人まで）はこれで実質なくなる。
+
+## D-103 再監査の直しで決めた上限（仮決め（自走）、2026-12-03、SH-M5-5s23・5s28・5s29）
+- Sheets（5s23、PR #3）: SmlLimits::max_tree_bytes を新設、既定は部品ごとに 256MB（見積もりは1要素 112＋名前の長さ、1属性 48＋キーと値の長さ、文字は長さ）、超えたら TooManyCells で断る。dataValidation は1シート 65,536 件まで（超えた分は読まず「読めなかった」に数える、ファイルには残る）。ピボットの表の pivotField・item・field・pageField・dataField を1件ずつ予算から引く（pivot_basic で上限ちょうど 76）。同じ pivotTable 部品は2回目から読まない。
+- Slides（5s28、PR #2）: 資料モデルの図形の総数は 200,000（.ppt の MAX_SHAPES と同じ、グループ・SmartArt の子も数える）、超えたら後ろを切って TooManyShapes を警告。sldIdLst の同じ部品の2つ目以降は読まずに DuplicateSlide を警告し、保存では元の項目を残す。Rels の表は1件 3×String＋48＋文字数で見積もる。保存の reachable は流し読みにし、読めない関係の先は辿らずそのまま残す（壊れた SmartArt の drawing があっても触らなければ保存できる、D-098 の危うさを解消）。
+- 見積もりの係数（5s29、PR #5）: 確保の切り上げ分として ELEMENT_COST・ATTR_COST に 32B ずつ足した（MAX_TREE_BYTES はそのまま、同じ部品が前より早く上限に当たる）。実メモリで 1.5 倍以内かの計測はしていない。
+- 残りは ROADMAP の SH-M5-5s31。
+- 覆すとき: crates/ppew-sml/src/guard.rs・pivot/mod.rs・edit/validation.rs、crates/ppew-ooxml/src/pml/mod.rs・save_pml/mod.rs・xml.rs・raw.rs。
