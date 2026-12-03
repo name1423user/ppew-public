@@ -75,6 +75,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
           TOTAL: ${{ strategy.job-total }}
         run: |
+          mkdir -p target/mut
           args=(--package "$PKG" --shard "$SHARD/$TOTAL" --no-shuffle --output target/mut)
           for f in $FILES; do args+=(-f "$f"); done
           set +e
