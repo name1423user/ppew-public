@@ -1,5 +1,7 @@
 # 引き継ぎメモ（HANDOFF）
 
+> **作業の場所が公開の `name1423user/ppew-public` に移った（2026-12-03、D-101）。非公開の ppew は保管庫で触らない。最初に `gh pr list` と main の CI の結果（`gh run list --branch main -L 3`）を見て、赤なら先に直す。push の前は CLAUDE.md 0章「push 前の確認」。**
+
 新しいセッションは、まずこのファイルを読んでから `docs/ROADMAP.md`（全アプリの順番と、止まって聞く関門）→ `CLAUDE.md` → `docs/CHECKS.md` → `docs/DECISIONS.md` の順に読む。
 **作業のたびに更新し、細かくコミット・push する**（るりあの指示 2026-11-21: トークンがいつ切れても続きから再開できるように）。
 

@@ -262,3 +262,11 @@
 - 決めたこと: 直さずに既知の制限とする。IronCalc は fork しない（D-040）。ppew-sml 側で名前を ASCII の別名に置き換えて保存で戻す案は、式の書き換えと往復保存の両方に手を入れる大きな変更なので MVP の後に回す。
 - 影響: 日本語の名前を使う式は #ERROR! と表示される。保存では元の式と名前をそのまま書き戻す（データは消えない）。見本全体の不一致は 42 / 25,305（0.17%、AC の 1% 未満は満たす）。
 - 覆すとき: IronCalc が名前の1文字目に英字以外（is_alphabetic）を許したら、版を上げて 02_budget を calc_match で再確認する。
+
+## D-101 作業場所を ppew-public に、CI と個人情報の検査を入れた（決定（るりあ）、2026-12-03）
+- 決めたこと: これからの作業は公開リポジトリ `name1423user/ppew-public` で行う。非公開の `name1423user/ppew` は古い履歴の保管庫にして公開しない（履歴に Mac のユーザー名入りのパスが残るため）。ppew の main（049c233）の作業ツリーだけを履歴なしで写した。
+- 個人情報の検査: `scripts/privacy_check.py`（標準ライブラリだけ、許可リストは `privacy.json`）を check.sh の最初・pre-commit・pre-push・CI で回す。禁止語の一覧はローカル `~/.config/ppew/privacy-denylist.txt`・CI の secret `PPEW_PRIVACY_DENYLIST`。一覧が無い・空なら落とす。見本（`~/forma-fixtures`・`~/ppew-fixtures`）との一致はローカルだけ。自作の見本 `tests/fixtures/5000rows.xlsx` は見本と名前だけ同じなので名前の照合から外した（中身と作者欄は検査する）。
+- CI: `.github/workflows/ci.yml`。privacy・docs は ubuntu で毎回、macos-15・windows-latest で check.sh を docs 以外の変更のときだけ。Linux 向けのビルドはしない。成果物は上げない、action は SHA で固定、pull_request_target は使わない。見本を使うテストは CI では飛ぶ。
+- Git: PR なしで main にマージするやり方（2026-11-21）をやめ、`claude/<機能名>` を push → `gh pr create` → `gh pr merge --auto --merge`。必須チェック privacy・docs・macos・windows は main の Ruleset で設定する（るりあ）。
+- 理由: ソースを公開する（D-099）にあたり、本名・ユーザー名・見本（作者欄に本名）の誤った公開を機械で止めるため。
+- 覆すとき: CLAUDE.md 冒頭・0章・4章・5章・8章、ROADMAP 0章・4章・6章、`scripts/privacy_check.py`・`privacy.json`・`.githooks/`・`.github/workflows/ci.yml`。

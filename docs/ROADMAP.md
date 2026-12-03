@@ -11,8 +11,8 @@
 2. version-registry スキルで台帳と `VERSION` を照らし合わせる（CLAUDE.md 5章）。
 3. 下のチェックリストから、まだ `[ ]` の最初の手順を取る（⏸ の手順は飛ばす）。🛑 の手順は 2章の既定の答えで仮決めして進む（下の「自走の決まり」）。
 4. 手順の「担当」を、下の「サブエージェントへの振り分け」の表の `subagent_type` に振る。依頼の文はひな形を埋める。節の頭に「⇉ 並列」の行があれば、そこに書いた組を同時に振る。
-5. 担当の報告を受けたら、手順の「検証」を回し、続けて `bash scripts/check.sh` を回す。**緑になるまで main にマージしない。**
-6. `claude/<手順ID>` を main にマージして push する。このファイルの `[ ]` を `[x]` にし、HANDOFF の「いまの位置」を直して push する。
+5. 担当の報告を受けたら、手順の「検証」を回し、続けて `bash scripts/check.sh` を回す。**緑になるまで PR を作らない。**
+6. CLAUDE.md 0章「push 前の確認」をしてから `claude/<手順ID>` を push し、`gh pr create` → `gh pr merge --auto --merge`（必須チェック privacy・docs・macos・windows が通れば自動でマージ。CI を待って見張らない。D-101）。このファイルの `[ ]` を `[x]` にし、HANDOFF の「いまの位置」を直して push する。
 7. **3 に戻る。** 「本当に止まる条件」に当たるまで、ターンを終えずに次の手順へ進む。
 
 ### 自走の決まり（D-026、2026-11-23 るりあ。CLAUDE.md の「止まって聞く」より優先）
@@ -86,7 +86,7 @@
 
 #### ブランチは短命にする（CLAUDE.md 8章、2026-11-21 るりあの指示）
 - **1手順＝1ブランチ。** `claude/<手順ID>`（例 `claude/SL-M8-5`）を、その手順を始める直前に main の最新から切る。
-- 手順の検証と check.sh が通ったら、**その日のうちに** main にマージして push し、ブランチは手元もリモートも消す（PR は作らない）。
+- 手順の検証と check.sh が通ったら、**その日のうちに** PR を作って自動マージに回し、マージされたらブランチは手元もリモートも消す（D-101。前は PR なしで main にマージ）。
 - 長く生きる作業ブランチ（マイルストーンごと・アプリごとのブランチなど）は作らない。次の手順は、マージ後の main から新しく切る。
 - 手順が終わらずにセッションを閉じるときは、途中まででもコミットして push し、HANDOFF の「いまの位置」にブランチ名を書く。次のセッションはそれをマージしてから進める。
 
@@ -800,6 +800,9 @@
 
 ## 4. 自動で見張っていること（`bash scripts/check.sh`）
 
+- `scripts/privacy_check.py --tree`（check.sh の最初、pre-commit・pre-push のフック）: 個人情報・見本・置いてはいけないファイル（CLAUDE.md 0章「公開リポジトリの縛り」）。落ちたら check.sh は先に進まない。
+- CI（`.github/workflows/ci.yml`）: PR と main への push で privacy・docs を毎回、macos・windows の check.sh を docs 以外の変更のときに回す。見本を使うテストは CI では飛ぶ（CLAUDE.md 4章）。次のセッションの最初に `gh pr list` と `gh run list --branch main -L 3` を見る。
+
 - `scripts/project_check.py`: `VERSION` と `Cargo.toml` の `[workspace.package] version` が同じこと。各アプリの SPEC にある AC-xxx が、すべて同じアプリの PLAN に出てくること。
 - `compliance.json`: ppew-core と ppew-ooxml の `Cargo.toml` に gpui が入っていないこと（CLAUDE.md 3章）。
 - `crates/ppew-core/tests/shared_contract.rs`: Sheets・Writer が使う共用の部品が、Slides 以外の形でも動くこと（.xlsx・.docx の形の zip を上限つきで開ける、DTD 付きの XML を断る、A4 の縦横が混ざった PDF を作れる）。**ここが落ちたら、Slides の作業で共用部品を Slides 専用にしてしまった印。**
@@ -856,7 +859,9 @@ CLAUDE.md 8章の「環境の知見」はクラウドの Linux コンテナの�
 - Rust は `rust-toolchain.toml` の 1.98.1 が自動で選ばれる（rustup）。
 - GPUI のビルドに Xcode の Metal Toolchain が要る（`xcodebuild -downloadComponent MetalToolchain`、入れ済み）。
 - PDF のテストは `pdfinfo`・`pdftotext` があれば使う（`brew install poppler`、入れ済み。無くても通る）。
-- `~/ppew-fixtures` はまだ無い。`PPEW_FIXTURES` を使うテストは飛ばされる。
+- 見本は `~/forma-fixtures`（2026-12-03 にそろった）。見本を使うテストは `PPEW_FIXTURES=~/forma-fixtures` を付けて回す。リポジトリには絶対に入れない。
+- 禁止語の一覧 `~/.config/ppew/privacy-denylist.txt`（るりあが作る。Claude は読まない）。無いと privacy_check と check.sh が落ちる。
+- clone したら一度だけ `git config core.hooksPath .githooks` でフックを有効にする（るりあが行うか、許可を求めてから）。
 - 画面はこの Mac で直接開ける（`cargo run -p ppew-slides`）。「手動確認待ち」のうち Mac の画面で済むものは、るりあと一緒にここで確かめられる。
 - Windows 向けの確認は、この Mac では `rustup target add x86_64-pc-windows-gnu` と `brew install mingw-w64` を入れれば `cargo check --target x86_64-pc-windows-gnu` まで（未導入。入れるときは依頼の中で）。
 
