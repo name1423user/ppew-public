@@ -121,6 +121,8 @@ struct RelsDoc {
     part: String,
     doc: Doc,
     dirty: bool,
+    /// Id → 関係（初めて引くときに作る。書き換えたら捨てる）。
+    index: std::cell::RefCell<Option<HashMap<String, Rel>>>,
 }
 
 #[derive(Clone)]
@@ -132,17 +134,42 @@ pub(crate) struct Rel {
 }
 
 impl RelsDoc {
+    fn new(part: String, doc: Doc, dirty: bool) -> Self {
+        Self {
+            part,
+            doc,
+            dirty,
+            index: std::cell::RefCell::new(None),
+        }
+    }
+
     fn rels(&self) -> impl Iterator<Item = &El> {
         self.doc.root.els().filter(|e| e.local() == "Relationship")
     }
 
     fn get(&self, id: &str) -> Option<Rel> {
-        let e = self.rels().find(|e| e.attr("Id") == Some(id))?;
-        Some(Rel {
-            ty: e.attr("Type")?.to_owned(),
-            target: unescape(e.attr("Target")?),
-            external: e.attr("TargetMode") == Some("External"),
-        })
+        let mut index = self.index.borrow_mut();
+        let map = index.get_or_insert_with(|| {
+            let mut map = HashMap::new();
+            for e in self.rels() {
+                let rel = (|| {
+                    Some((
+                        e.attr("Id")?.to_owned(),
+                        Rel {
+                            ty: e.attr("Type")?.to_owned(),
+                            target: unescape(e.attr("Target")?),
+                            external: e.attr("TargetMode") == Some("External"),
+                        },
+                    ))
+                })();
+                // 同じ Id が複数あれば最初のもの
+                if let Some((id, rel)) = rel {
+                    map.entry(id).or_insert(rel);
+                }
+            }
+            map
+        });
+        map.get(id).cloned()
     }
 
     /// 内部の関係先（解決した部品名）。パッケージの外を指すものは除く（AC-025）。
@@ -182,6 +209,7 @@ impl RelsDoc {
         }
         self.doc.root.kids.push(Kid::El(e));
         self.dirty = true;
+        *self.index.get_mut() = None;
         id
     }
 
@@ -191,6 +219,7 @@ impl RelsDoc {
             .kids
             .retain(|k| !matches!(k, Kid::El(e) if e.attr("Id") == Some(id)));
         self.dirty = true;
+        *self.index.get_mut() = None;
     }
 
     /// 種類が `ty` の最初の関係の Target を置き換える（無ければ足す）。
@@ -201,6 +230,7 @@ impl RelsDoc {
                 if e.attr("Target").map(unescape).as_deref() != Some(target) {
                     e.set("Target", Some(target.to_owned()));
                     self.dirty = true;
+                    *self.index.get_mut() = None;
                 }
             }
             None => {
@@ -293,6 +323,8 @@ pub(crate) struct Writer<'a> {
     new_media: HashMap<String, String>,
     /// この保存で読む木（`docs`・`rels`・`content_types` と、その写し）の見積もりの合計（D-094）。
     pub(crate) budget: Budget,
+    /// 1つのスライドを書く間だけ持つ写し（`clone_root`）の額。書き終えたら `release` で戻す。
+    lease: usize,
 }
 
 impl<'a> Writer<'a> {
@@ -345,6 +377,7 @@ impl<'a> Writer<'a> {
             orig_reachable: HashSet::new(),
             new_media: HashMap::new(),
             budget: Budget::default(),
+            lease: 0,
         };
         w.orig_reachable = w.reachable()?;
         Ok(w)
@@ -365,6 +398,33 @@ impl<'a> Writer<'a> {
         let d = Rc::new(Doc::parse_in(&bytes, &self.budget)?);
         self.docs.insert(key, d.clone());
         Ok(d)
+    }
+
+    /// 木の写し。見積もりを保存の予算から引き、`release` まで持つ（写しの数を数えないと、元の木と写しで
+    /// 予算の倍使う）。
+    pub(crate) fn clone_root(&mut self, d: &Doc) -> Result<El, SaveError> {
+        let n = d.cost();
+        self.budget
+            .take(n)
+            .map_err(|_| SaveError::Unsupported(crate::raw::TOO_LARGE))?;
+        self.lease = self.lease.saturating_add(n);
+        Ok(d.root.clone())
+    }
+
+    /// スライド1枚を書き終えたとき: 写しの額を戻し、そのスライド・ノートの元の木のキャッシュを捨てて額を戻す。
+    fn release(&mut self) {
+        self.budget.give(std::mem::take(&mut self.lease));
+        let drop_keys: Vec<String> = self
+            .docs
+            .keys()
+            .filter(|k| k.starts_with("/ppt/slides/") || k.starts_with("/ppt/notesslides/"))
+            .cloned()
+            .collect();
+        for k in drop_keys {
+            if let Some(d) = self.docs.remove(&k) {
+                self.budget.give(d.cost());
+            }
+        }
     }
 
     /// [`Writer::doc`] と同じだが、読めない部品は `None`（呼び手が資料モデルから書く）。保存の予算切れだけは
@@ -408,14 +468,8 @@ impl<'a> Writer<'a> {
                     root: El::new("Relationships").with("xmlns", NS_RELS),
                 }
             };
-            self.rels.insert(
-                key.clone(),
-                RelsDoc {
-                    part: part.to_owned(),
-                    doc,
-                    dirty: false,
-                },
-            );
+            self.rels
+                .insert(key.clone(), RelsDoc::new(part.to_owned(), doc, false));
         }
         self.rels.get_mut(&key).ok_or(SaveError::Broken)
     }
@@ -548,14 +602,8 @@ impl<'a> Writer<'a> {
                 r.set("Target", Some(t));
             }
         }
-        self.rels.insert(
-            part_key(&name),
-            RelsDoc {
-                part: name.clone(),
-                doc,
-                dirty: true,
-            },
-        );
+        self.rels
+            .insert(part_key(&name), RelsDoc::new(name.clone(), doc, true));
         Ok(name)
     }
 
@@ -585,7 +633,7 @@ impl<'a> Writer<'a> {
         if new == old {
             return Ok(data.to_owned());
         }
-        let mut root = doc.root.clone();
+        let mut root = self.clone_root(&doc)?;
         root.walk_mut(&mut |e| {
             if e.local() == "dataModelExt" {
                 e.set("relId", Some(new.clone()));
@@ -631,14 +679,8 @@ impl<'a> Writer<'a> {
             }
             rels.root.kids.push(Kid::El(r));
         }
-        self.rels.insert(
-            part_key(&name),
-            RelsDoc {
-                part: name.clone(),
-                doc: rels,
-                dirty: true,
-            },
-        );
+        self.rels
+            .insert(part_key(&name), RelsDoc::new(name.clone(), rels, true));
         Ok(name)
     }
 
@@ -730,6 +772,7 @@ impl<'a> Writer<'a> {
                 }
                 _ => order.push(self.new_slide(slide)?),
             }
+            self.release();
         }
         let base_order: Vec<&str> = self
             .base
@@ -769,6 +812,31 @@ impl<'a> Writer<'a> {
             .ok_or(SaveError::Broken)
     }
 
+    /// 部品 `part` の関係の内部の関係先。キャッシュに無い関係は読んで関係先だけ取り出し、木はすぐ捨てる
+    /// （全部の `.rels` を保存の終わりまで持たない）。読めない関係は辿らない（その先の部品はそのまま残る）。
+    /// 木が大きすぎるときは `Err`（届く部品を決められないまま消さないため）。
+    fn rel_targets(&mut self, part: &str) -> Result<Vec<String>, SaveError> {
+        if let Some(r) = self.rels.get(&part_key(part)) {
+            return Ok(r.internal_targets().into_iter().map(|(_, t)| t).collect());
+        }
+        let name = rels_name(part);
+        if !self.pkg.contains(&name) {
+            return Ok(Vec::new());
+        }
+        let Ok(bytes) = self.pkg.read_xml_part(&name) else {
+            return Ok(Vec::new());
+        };
+        // 木は今だけの一時なので、残りの額と同じだけの別の予算で読む
+        match Doc::parse_in(&bytes, &Budget::new(self.budget.left())) {
+            Ok(doc) => {
+                let r = RelsDoc::new(part.to_owned(), doc, false);
+                Ok(r.internal_targets().into_iter().map(|(_, t)| t).collect())
+            }
+            Err(e @ SaveError::Unsupported(_)) => Err(e),
+            Err(_) => Ok(Vec::new()),
+        }
+    }
+
     /// パッケージの根から関係を辿って届く部品（`part_key`）。
     fn reachable(&mut self) -> Result<HashSet<String>, SaveError> {
         let mut seen = HashSet::new();
@@ -780,7 +848,7 @@ impl<'a> Writer<'a> {
             if !exists || self.removed.contains(&part_key(&part)) {
                 continue;
             }
-            for (_, t) in self.rels_doc(&part)?.internal_targets() {
+            for t in self.rel_targets(&part)? {
                 if seen.insert(part_key(&t)) {
                     queue.push_back(t);
                 }
@@ -857,7 +925,7 @@ impl<'a> Writer<'a> {
             None => None,
         };
         let mut root = match &orig_doc {
-            Some(d) => d.root.clone(),
+            Some(d) => self.clone_root(d)?,
             None => minimal_slide(),
         };
         ensure_ns(&mut root)?;
@@ -995,8 +1063,9 @@ impl<'a> Writer<'a> {
     /// 目的別スライドショーの参照とセクションも合わせる。
     fn write_slide_list(&mut self, order: &[String]) -> Result<(), SaveError> {
         let main = self.main_part()?;
-        let doc = self.current_doc(&main)?;
-        let mut root = doc.root.clone();
+        let mut doc = self.current_doc(&main)?;
+        let cost = doc.cost();
+        let mut root = std::mem::take(&mut doc.root);
         let rels = self.rels_doc(&main)?;
         // スライドの部品 → 関係の Id
         let by_part: HashMap<String, String> = rels
@@ -1009,6 +1078,13 @@ impl<'a> Writer<'a> {
             .child("p:sldIdLst")
             .map(|l| l.els().cloned().collect())
             .unwrap_or_default();
+        // r:id → 最初の項目（スライドの数の二乗にならないように）
+        let mut orig_by_rid: HashMap<&str, &El> = HashMap::new();
+        for e in &orig {
+            if let Some(r) = e.attr("r:id") {
+                orig_by_rid.entry(r).or_insert(e);
+            }
+        }
         let sld_id = |e: &El| e.attr("id").and_then(|v| v.parse::<u32>().ok());
         let mut next_id = orig.iter().filter_map(sld_id).max().unwrap_or(255).max(255);
         let mut used_rids = HashSet::new();
@@ -1018,9 +1094,9 @@ impl<'a> Writer<'a> {
         for part in order {
             let key = part_key(part);
             let existing = by_part.get(&key).and_then(|rid| {
-                orig.iter()
-                    .find(|e| e.attr("r:id") == Some(rid.as_str()))
-                    .map(|e| (rid.clone(), e.clone()))
+                orig_by_rid
+                    .get(rid.as_str())
+                    .map(|e| (rid.clone(), (*e).clone()))
             });
             let (rid, el) = match existing {
                 Some((rid, el)) if !self.new_parts.contains(&key) => (rid, el),
@@ -1044,8 +1120,14 @@ impl<'a> Writer<'a> {
         // 読めなかったスライド（外部を指すなど）の項目は、理解しないものとして後ろに残す
         let slide_rids: HashSet<&String> = by_part.values().collect();
         let mut removed_rids = HashSet::new();
+        let mut first_seen = HashSet::new();
         for e in &orig {
+            let dup = e.attr("r:id").is_some_and(|r| !first_seen.insert(r));
             match e.attr("r:id") {
+                // 同じ r:id の2つ目以降（読み込みで飛ばした重複）は、スライドが残るなら項目も残す
+                Some(rid) if dup && used_rids.contains(rid) => {
+                    list.push(Kid::El(e.clone()));
+                }
                 Some(rid) if slide_rids.contains(&rid.to_owned()) => {
                     if !used_rids.contains(rid) {
                         removed_rids.insert(rid.to_owned());
@@ -1073,6 +1155,7 @@ impl<'a> Writer<'a> {
             }
             .to_bytes(),
         );
+        self.budget.give(cost);
         Ok(())
     }
 
@@ -1458,6 +1541,35 @@ mod tests {
         let mut w = Writer::new(&pkg, &base).unwrap(); // allow-compliance
         w.budget = Budget::new(0);
         assert!(too_large(&w.run(&pres)));
+    }
+
+    /// 5s28: スライドを書き終えると、元の木のキャッシュと写しの額は予算に戻る（残る額は関係の木だけ）。
+    #[test]
+    fn written_slide_trees_are_returned_to_the_budget() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/basic.pptx"
+        );
+        let bytes = std::fs::read(path).unwrap(); // allow-compliance
+        let pkg =
+            ppew_core::package::open_package_bytes(bytes, &ppew_core::package::Limits::default())
+                .unwrap(); // allow-compliance
+        let base = crate::load_presentation(&pkg).unwrap(); // allow-compliance
+        let mut pres = base.clone();
+        let shape = pres.slides[0]
+            .shapes
+            .iter_mut()
+            .find(|s| !s.inherited)
+            .unwrap(); // allow-compliance
+        shape.transform.rotation += 1;
+        let mut w = Writer::new(&pkg, &base).unwrap(); // allow-compliance
+        let rels_cost = |w: &Writer<'_>| w.rels.values().map(|r| r.doc.cost()).sum::<usize>();
+        let (left0, rels0) = (w.budget.left(), rels_cost(&w));
+        w.run(&pres).unwrap(); // allow-compliance
+        assert!(!w.out.is_empty());
+        assert_eq!(w.lease, 0);
+        assert!(w.docs.keys().all(|k| !k.starts_with("/ppt/slides/")));
+        assert_eq!(left0 - w.budget.left(), rels_cost(&w) - rels0);
     }
 
     #[test]

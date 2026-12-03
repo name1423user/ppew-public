@@ -62,6 +62,15 @@ fn load_presentation_in(
     budget: &Budget,
     chart_points: usize,
 ) -> Result<Presentation, LoadError> {
+    load_presentation_with(pkg, budget, chart_points, MAX_SHAPES)
+}
+
+fn load_presentation_with(
+    pkg: &Package,
+    budget: &Budget,
+    chart_points: usize,
+    max_shapes: usize,
+) -> Result<Presentation, LoadError> {
     let root_rels = Rels::read_in(pkg, "/", budget)?;
     let main = root_rels
         .by_type(REL_OFFICE_DOCUMENT)
@@ -69,6 +78,7 @@ fn load_presentation_in(
         .to_owned();
     let pres = budget.read(pkg, &main)?;
     let pres_rels = Rels::read_in(pkg, &main, budget)?;
+    budget.take(pres_rels.cost())?; // 読み込みの終わりまで持つ
     let mut warnings = Vec::new();
     let mut authors = HashMap::new();
     for read in [comment_authors, legacy_comment_authors] {
@@ -95,6 +105,7 @@ fn load_presentation_in(
         diagrams: RefCell::default(),
         chart_points: Cell::new(chart_points),
         reading_slide: Cell::new(None),
+        shapes_left: Cell::new(max_shapes),
     };
     let size = pres.child("p:sldSz");
     let dim = |n: &str, d: i64| Emu(size.and_then(|s| s.attr_i64(n)).unwrap_or(d));
@@ -128,6 +139,7 @@ fn load_presentation_in(
         }
     }
     let mut slides = Vec::new();
+    let mut seen_slides = std::collections::HashSet::new();
     for id in pres
         .child("p:sldIdLst")
         .into_iter()
@@ -136,6 +148,14 @@ fn load_presentation_in(
         let Some(part) = id.attr("r:id").and_then(|r| pres_rels.target(r)) else {
             continue; // 外部・不正な関係先のスライドは読まない
         };
+        // 同じ部品を指す項目の2回目以降は読まない（保存は元の sldIdLst の項目を残す）
+        if !seen_slides.insert(part) {
+            loader.warnings.borrow_mut().push(LoadWarning {
+                kind: LoadWarningKind::DuplicateSlide,
+                slide: None,
+            });
+            continue;
+        }
         slides.push(loader.slide(part, slides.len(), &mut layout_parts)?);
     }
     loader.reading_slide.set(None);
@@ -297,6 +317,35 @@ impl Rels {
         Ok(rels)
     }
 
+    /// 表の大きさの見積もり（バイト）。終わりまで持つ表を予算から引くのに使う。
+    pub(crate) fn cost(&self) -> usize {
+        const ENTRY: usize = 3 * std::mem::size_of::<String>() + 48; // 鍵・型・先の3つ＋表の管理
+        let strings = |it: &mut dyn Iterator<Item = usize>| it.sum::<usize>();
+        self.map
+            .iter()
+            .map(|(k, (t, v))| ENTRY + k.len() + t.len() + v.len())
+            .sum::<usize>()
+            + strings(
+                &mut self
+                    .order
+                    .iter()
+                    .map(|s| s.len() + std::mem::size_of::<String>()),
+            )
+            + strings(
+                &mut self
+                    .hyperlinks
+                    .iter()
+                    .map(|(k, v)| ENTRY + k.len() + v.len()),
+            )
+            + strings(
+                &mut self
+                    .rejected
+                    .iter()
+                    .map(|s| s.len() + std::mem::size_of::<String>()),
+            )
+            + strings(&mut self.externals.iter().map(|s| s.len() + 48))
+    }
+
     pub(crate) fn target(&self, id: &str) -> Option<&str> {
         self.map.get(id).map(|(_, t)| t.as_str())
     }
@@ -400,6 +449,24 @@ struct Loader<'a> {
     chart_points: Cell<usize>,
     /// いま読んでいるスライド（0 始まり）。図形の奥で積む警告の `slide` に使う。
     reading_slide: Cell<Option<usize>>,
+    /// パッケージ全体で資料モデルに入れられる図形（グループの子も数える）の残り。マスター・レイアウトの飾りは
+    /// スライドごとに作り直すので、スライド数×飾りの数で膨らむのを止める（`MAX_SHAPES`）。
+    shapes_left: Cell<usize>,
+}
+
+/// 資料モデル全体の図形の上限（.ppt の `MAX_SHAPES` と同じ値）。
+const MAX_SHAPES: usize = 200_000;
+
+fn count_shapes(shapes: &[Shape]) -> usize {
+    shapes
+        .iter()
+        .map(|s| match &s.kind {
+            ShapeKind::Group { children, .. } | ShapeKind::Diagram { children } => {
+                1usize.saturating_add(count_shapes(children))
+            }
+            _ => 1,
+        })
+        .fold(0, usize::saturating_add)
 }
 
 /// 図形を読むときの部品ごとの文脈。
@@ -451,6 +518,26 @@ impl<'a> Loader<'a> {
         }
     }
 
+    /// 図形を残りの枠から引く。入りきらない分は後ろから切り捨てて警告する。
+    fn admit(&self, shapes: &mut Vec<Shape>) {
+        let mut left = self.shapes_left.get();
+        let mut keep = 0;
+        for s in shapes.iter() {
+            let n = count_shapes(std::slice::from_ref(s));
+            if n > left {
+                break;
+            }
+            left -= n;
+            keep += 1;
+        }
+        if keep < shapes.len() {
+            shapes.truncate(keep);
+            left = 0;
+            self.warn(LoadWarningKind::TooManyShapes);
+        }
+        self.shapes_left.set(left);
+    }
+
     /// スライドを読む。使うレイアウトが `layout_parts` に無ければ足す。
     fn slide(
         &self,
@@ -474,7 +561,11 @@ impl<'a> Loader<'a> {
         };
         let master = &layout.master;
         // マスター・レイアウトのプレースホルダ以外の図形（飾り）を後ろに敷く
-        let mut shapes = if show_master_shapes(&root) {
+        let exhausted = self.shapes_left.get() == 0;
+        let mut shapes = if exhausted {
+            self.warn(LoadWarningKind::TooManyShapes);
+            Vec::new()
+        } else if show_master_shapes(&root) {
             self.decor(&layout)
         } else {
             Vec::new()
@@ -493,7 +584,10 @@ impl<'a> Loader<'a> {
                 slide: Some(index),
             });
         }
-        shapes.extend(self.tree(&ctx, &root, false));
+        if !exhausted {
+            shapes.extend(self.tree(&ctx, &root, false));
+        }
+        self.admit(&mut shapes);
         let own_bg = root.path(&["p:cSld", "p:bg"]).and_then(|bg| {
             self.background(
                 bg,
@@ -814,7 +908,11 @@ impl<'a> Loader<'a> {
                 .to_owned(),
             part: layout.part.clone(),
             background: self.layout_background(layout),
-            decor: self.decor(layout),
+            decor: {
+                let mut d = self.decor(layout);
+                self.admit(&mut d);
+                d
+            },
             placeholders,
         }
     }
@@ -829,6 +927,8 @@ impl<'a> Loader<'a> {
             .by_type(REL_SLIDE_MASTER)
             .ok_or(LoadError::Missing("slideMaster"))?;
         let master = self.master(master)?;
+        // 表も終わりまで持つので予算から引く（木の `keep` の前に引き、足りなければ木は戻る）
+        self.budget.take(rels.cost())?;
         let layout = Rc::new(Layout {
             part: part.to_owned(),
             root: root.keep(),
@@ -848,9 +948,9 @@ impl<'a> Loader<'a> {
         let root = self.budget.read(self.pkg, part)?;
         let rels = Rels::read_in(self.pkg, part, self.budget)?;
         let theme = rels.by_type(REL_THEME).ok_or(LoadError::Missing("theme"))?;
-        let theme = Theme {
-            root: self.budget.read(self.pkg, theme)?.keep(),
-        };
+        let theme = self.budget.read(self.pkg, theme)?;
+        self.budget.take(rels.cost())?;
+        let theme = Theme { root: theme.keep() };
         let master = Rc::new(Master {
             part: part.to_owned(),
             root: root.keep(),
@@ -1923,5 +2023,75 @@ mod budget_tests {
                 .iter()
                 .any(|w| w.kind == LoadWarningKind::BrokenDiagram)
         );
+    }
+
+    /// H-3（5s28）: 図形の総数（マスター・レイアウトの飾りをスライドごとに作り直した分を含む）の上限は
+    /// ちょうどなら全部読め、1つ超えると警告して切り捨てる。
+    #[test]
+    fn total_shape_limit_exact_and_one_over() {
+        let pkg = fidelity(&[]);
+        let total = |p: &Presentation| {
+            p.slides
+                .iter()
+                .map(|s| count_shapes(&s.shapes))
+                .chain(p.layouts.iter().map(|l| count_shapes(&l.decor)))
+                .sum::<usize>()
+        };
+        let full = load_presentation(&pkg).unwrap(); // allow-compliance
+        let n = total(&full);
+        assert!(n > 2);
+        let load = |max| load_presentation_with(&pkg, &Budget::default(), MAX, max).unwrap(); // allow-compliance
+        let exact = load(n);
+        assert_eq!(total(&exact), n);
+        assert!(
+            !exact
+                .warnings
+                .iter()
+                .any(|w| w.kind == LoadWarningKind::TooManyShapes)
+        );
+        let over = load(n - 1);
+        assert!(total(&over) < n);
+        assert!(
+            over.warnings
+                .iter()
+                .any(|w| w.kind == LoadWarningKind::TooManyShapes)
+        );
+        let none = load(0);
+        assert_eq!(total(&none), 0);
+        assert_eq!(none.slides.len(), 2);
+    }
+
+    /// H-3（5s28）: sldIdLst の同じ部品の重複は2回目以降を飛ばして警告する。
+    #[test]
+    fn duplicate_slide_entries_are_skipped_with_warning() {
+        let dup = |s: &str| {
+            s.replace(
+                r#"<p:sldId id="257" r:id="rId8"/>"#,
+                r#"<p:sldId id="257" r:id="rId8"/><p:sldId id="258" r:id="rId8"/>"#,
+            )
+        };
+        let p = load_presentation(&fidelity(&[("ppt/presentation.xml", &dup)])).unwrap(); // allow-compliance
+        assert_eq!(p.slides.len(), 2);
+        assert!(
+            p.warnings
+                .iter()
+                .any(|w| w.kind == LoadWarningKind::DuplicateSlide)
+        );
+    }
+
+    /// M-2（5s28）: 終わりまで持つ Rels の表の見積もりを読み込みの予算から引く（戻さない）。
+    #[test]
+    fn kept_rels_tables_are_charged_to_the_budget() {
+        let pkg = fidelity(&[]);
+        let rels = Rels::read(&pkg, "/ppt/presentation.xml").unwrap(); // allow-compliance
+        assert!(rels.cost() > 0);
+        assert!(Rels::default().cost() == 0);
+        let budget = Budget::default();
+        let trees = {
+            // 木だけの額（Rels の表を除く）: 表の額を除いた予算でも同じ資料が開ける最小値より大きい
+            load_presentation_in(&pkg, &budget, MAX).unwrap(); // allow-compliance
+            Budget::default().left() - budget.left()
+        };
+        assert!(trees >= rels.cost());
     }
 }

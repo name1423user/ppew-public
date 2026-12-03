@@ -142,7 +142,11 @@ impl Budget {
         Ok(())
     }
 
-    #[cfg(test)]
+    /// 先に引いた額を戻す（使い終えた木の分。保存側で、木の持ち主が `Charge` を持てないとき）。
+    pub fn give(&self, n: usize) {
+        self.left.set(self.left.get().saturating_add(n));
+    }
+
     pub fn left(&self) -> usize {
         self.left.get()
     }

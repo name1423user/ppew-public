@@ -67,7 +67,7 @@ impl<'a> Writer<'a> {
                     return Err(SaveError::Unsupported(NOTES_UNREAD));
                 }
                 Some(d) => {
-                    let root = d.root.clone();
+                    let root = self.clone_root(&d)?;
                     (np, Some(d), root, base.and_then(|b| b.notes.as_ref()))
                 }
                 // 読めなかったノート（開いた時に None にしたもの）は新しく書き直す
@@ -175,7 +175,7 @@ impl<'a> Writer<'a> {
         let Some(doc) = self.doc_or_none(&np)? else {
             return Ok(None);
         };
-        let mut root = doc.root.clone();
+        let mut root = self.clone_root(&doc)?;
         let ctx = Ctx {
             target: name.to_owned(),
             root_ns: Vec::new(),
@@ -250,6 +250,7 @@ impl<'a> Writer<'a> {
         self.add_internal_rel(&name, &rel_type("theme"), &theme)?;
         let rid = self.add_internal_rel(&main, &rel_type("notesMaster"), &name)?;
         let mut doc = self.current_doc(&main)?;
+        let cost = doc.cost();
         let list =
             El::new("p:notesMasterIdLst").child_el(El::new("p:notesMasterId").with("r:id", &rid));
         doc.root
@@ -261,6 +262,7 @@ impl<'a> Writer<'a> {
             doc.root.put(&["p:notesSz"], Some(sz), PRES_ORDER);
         }
         self.out.insert(main, doc.to_bytes());
+        self.budget.give(cost);
         Ok(name)
     }
 }
