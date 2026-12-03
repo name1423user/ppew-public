@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# push するコミットの範囲と、追跡中のファイル全部を検査する。落ちたら push しない。
+set -euo pipefail
+top="$(git rev-parse --show-toplevel)"
+z=0000000000000000000000000000000000000000
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+  [ "$local_sha" = "$z" ] && continue
+  python3 "$top/scripts/privacy_check.py" --push "$remote_sha" "$local_sha"
+done
+exec python3 "$top/scripts/privacy_check.py" --tree
