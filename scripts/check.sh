@@ -15,6 +15,8 @@ mkdir -p "$OUT"
 TEST_CMD="cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace"
 # ===============================================================
 
+echo "== 個人情報の検査 =="
+python3 "$REPO/scripts/privacy_check.py" --tree || { echo "個人情報の検査で不合格。直すまで先に進みません。"; exit 1; }
 echo "== 規約チェック =="
 python3 "$REPO/scripts/compliance.py" | tee "$OUT/compliance.log"
 compliance=${PIPESTATUS[0]}

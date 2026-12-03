@@ -4,6 +4,8 @@
 成功の判定（Slides）: `docs/slides/SPEC.md` 4章「MVPの完成条件」（AC-001〜032 合格、`bash scripts/check.sh` 合格、見本10個中8個以上で崩れなし）
 締切: なし
 
+**作業するリポジトリは公開の `name1423user/ppew-public`（2026-12-03 るりあ、D-101）。非公開の `name1423user/ppew` は古い履歴の保管庫で、触らない（clone・push・`git remote add` をしない）。公開なので 0章「公開リポジトリの縛り」と「push 前の確認」を必ず守る。**
+
 仕様と順序はアプリごとに `docs/<app>/SPEC.md`・`docs/<app>/PLAN.md`（`<app>` は slides / sheets / writer / pdf）。MVP と段階は作る順番であり、Office と同等の機能は最終的にすべて実装する（各 SPEC 3章）。**SPEC.md・PLAN.md・このファイルが食い違ったら、作業を止めてるりあに確認する。**
 
 > **自走モード（D-026、2026-11-23 るりあ）がこのファイルの「止まって聞く」「先に確認する」より優先する。** 食い違い・方針の分かれ目・依存の追加・公開 API の変更・PoC の不合格・次のアプリへの着手は、`docs/ROADMAP.md` 2章の「既定の答え」で仮決めして進み、`docs/DECISIONS.md` に「仮決め（自走）」として残す。止まるのは ROADMAP 0章「本当に止まる条件」だけ。0章「どのプロジェクトでも守ること」と「このプロジェクト固有のルール」のうち秘密情報・強制 push・マクロ・ネットワーク・元ファイルの保護・unwrap 禁止は、自走でも絶対に守る。
@@ -16,7 +18,7 @@
 ## ディレクトリ配置
 
 ```
-ppew/
+ppew-public/            作業するリポジトリ（公開）。非公開の ppew は保管庫で触らない
   Cargo.toml             workspace（全アプリ共通）
   VERSION                版番号（リポジトリで1つ）
   crates/
@@ -32,7 +34,7 @@ ppew/
     slides/ sheets/ writer/ pdf/   各アプリの SPEC・PLAN・下書き
     CHECKS.md PROGRESS.md DECISIONS.md
     vendor/              fresh-docs で取り込んだ GPUI などの公式資料
-~/ppew-fixtures/        人からもらった見本（リポジトリ外。環境変数 PPEW_FIXTURES）
+~/forma-fixtures/       人からもらった見本・Office で保存した見本（リポジトリ外。環境変数 PPEW_FIXTURES。作者欄に本名が入るので絶対にリポジトリに入れない）
 ```
 
 ---
@@ -55,8 +57,23 @@ ppew/
 - 文字の配置は parley で自前で行う。OS の文字配置に頼らない。
 - 人からもらった資料をリポジトリに入れない。ログに資料の文字列を書かない。
 - 依存の追加、GPUI の固定コミットの変更、ppew-core / ppew-ooxml の公開 API の変更は、先にるりあに確認する（PLAN のタスクと SPEC 8章の技術スタックに明記された依存の導入は確認済みとみなす）。
-- Sheets 固有: CSV を開くとき値を数式として評価しない。計算は IronCalc で、手を入れる方法（fork など）は `docs/DECISIONS.md` に記録する。見本は `~/ppew-fixtures/sheets/`（環境変数 PPEW_FIXTURES）。
+- Sheets 固有: CSV を開くとき値を数式として評価しない。計算は IronCalc で、手を入れる方法（fork など）は `docs/DECISIONS.md` に記録する。見本は `~/forma-fixtures/sheets/`（環境変数 PPEW_FIXTURES）。
 - 共用 crate（ppew-core / ppew-ooxml）は、どのアプリの都合で変えるときも他のアプリの SPEC と矛盾しないようにする。
+
+### 公開リポジトリの縛り（2026-12-03 るりあ、D-101。自走モードでも絶対に守る）
+- 見本ファイル（`~/forma-fixtures/`・`~/ppew-fixtures/` の中身）を、写し・一部・改名したものも含めてリポジトリに入れない。中身の文字列をログ・docs・コミットメッセージに書かない。
+- 非公開の ppew の履歴を持ち込まない（ppew のコミットを push しない、`git remote add` で ppew を足さない）。
+- `--no-verify`・`-n`・`core.hooksPath` の書き換えで検査を飛ばさない。強制 push しない。検査が落ちたら直すまで push しない。何に当たったか分からないときは止まってるりあに聞く。
+- 検査は `scripts/privacy_check.py`（許可リストは `privacy.json`）。規則: 置いてはいけないファイル（.DS_Store・._*・.env*・鍵・target/ など）／1 MiB 超（許可したフォント以外）／Office・PDF・CSV は tests/fixtures/ の下だけ／Office の作者欄が許可リスト外／JPEG・HEIC・TIFF／ホームのパス（`/Users/<名前>` など。`~/` で書く）／許可外のメールアドレス（example.com・.test・noreply だけ）／禁止語（denylist）／見本と同じ中身・名前（ローカルだけ）／コミットの作者が noreply でない。
+- 禁止語の一覧はローカルが `~/.config/ppew/privacy-denylist.txt`、CI が secret `PPEW_PRIVACY_DENYLIST`。**Claude は中身を読まない・聞かない**（検査スクリプトだけが読む）。当たったときの報告は「ファイル:行・規則名（denylist の何行目か）」だけで、当たった文字列を画面・ログ・ファイルに出さない。
+- フックは `.githooks/`（pre-commit で `--tree`、pre-push で `--push` と `--tree`）。clone したら一度だけ `git config core.hooksPath .githooks`（るりあが行うか、許可を求めてから）。clone の作者は `git config user.name name1423user`・`git config user.email 145320271+name1423user@users.noreply.github.com`（その clone だけ）。
+
+### push 前の確認（毎回この順で）
+1. `python3 scripts/privacy_check.py --tree` が合格。
+2. `git diff --stat origin/main...HEAD` を見て、意図しないファイル（Office・PDF・画像・大きなファイル）が無い。
+3. docs に書いた文に、ホームのパス・本名・メールアドレスが無い。
+4. `git log --format='%ae %ce' origin/main..HEAD` の作者・コミッターがすべて noreply。
+5. pre-push フックが通る（落ちたら直す。飛ばさない）。
 
 ## 1. 作業の進め方（この順番を守る）
 
@@ -104,10 +121,11 @@ ppew/
 
 - 検証コマンド: `bash scripts/check.sh`（中身は `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`、加えて規約チェック）
 - 規約チェック: `python3 scripts/compliance.py`（設定は `compliance.json`）
-- 見本を使うテスト: `PPEW_FIXTURES=~/ppew-fixtures cargo test -p ppew-ooxml --test roundtrip`
+- 見本を使うテスト: `PPEW_FIXTURES=~/forma-fixtures cargo test -p ppew-ooxml --test roundtrip`
 - 開く速さ: `cargo run --release --bin bench-open -- <file>`
 - タスクを終えたら、PLAN のそのタスクの「検証コマンド」を実行して結果を報告する。
 - `cargo mutants`（ミュータント検査）は**保存・読み込み（ファイルを書き換える・解釈する所: ppew-ooxml の save 系、ppew-sml の save.rs・guard.rs・読み込み、ppew-core::package など）を変えたときだけ**、そのファイルに絞って grader に回させ、missed を担当に振り分ける。マイルストーンごとの全体の検査はしない。版上げは `bash scripts/check.sh` の合格で行う（2026-11-29 るりあ、D-052。前は区切りごと）。
+- **CI（`.github/workflows/ci.yml`、D-101）**: PR（main 向け）・main への push・手動で回る。`privacy`（privacy_check の自己テスト・ツリー・コミット）と `docs`（compliance・project_check）は毎回、`macos`（macos-15）と `windows`（windows-latest）の `bash scripts/check.sh` は docs 以外を変えたときだけ。Linux 向けのビルドはしない（対応 OS は Mac と Windows）。**CI で回らないもの**: 見本を使うテスト（roundtrip・calc_match・ppt_open は見本が無いので飛ぶ。CI の緑はこれらの合格を意味しない）、見本との照合、GPUI の画面の目視、実機での計測。これらはローカル（Mac）で回す。CI のログは `gh run view --log-failed` で読める。
 - クラウドの Linux コンテナでは画面を目で確かめられない。GPUI のウィンドウ確認・PowerPoint との目視比較・Mac / Windows での計測は「手動確認待ち」として `docs/PROGRESS.md` に残す。
 
 ## 依存ライブラリの参照
@@ -125,7 +143,7 @@ ppew/
 - **最初の編集の前に version-registry スキルで台帳 `ruria-versions-registry` と照合する。** 未登録なら新規登録する。
 - 節目で版を上げる（いまは Slides の計画に従う）: M0 完了 0.1.0 / M1 完了 0.2.0 / M2 完了 0.3.0 / M3 完了 0.4.0 / M4（Slides MVP）完了 1.0.0。Sheets 以降の版の付け方は着手時に決めて `docs/DECISIONS.md` に書く。
 - 上げたら、版番号ファイルと台帳をスキルの手順でまとめて更新する。
-- Git: main で直接作業しない（1機能1ブランチを切り、終わったら PR なしで main にマージ。8章）。強制 push しない。
+- Git: main で直接作業しない。1機能1ブランチ `claude/<機能名>` を push → `gh pr create` → `gh pr merge --auto --merge`（必須チェックが通れば自動でマージ。8章、D-101）。強制 push しない。
 
 ## 6. リリース・提出
 
@@ -150,8 +168,8 @@ ppew/
 - 方針の分かれ目（PoC 不合格・ライブラリで足りない等）は、代わりの案を A/B/C と推奨つきで並べて止まり、るりあの返事を待つ。返事は `docs/DECISIONS.md` に D-xxx で残す。
 - 応答は短く。担当の報告をそのまま貼らず、要点だけ伝える。
 - **るりあへの報告は1手順ごとに1〜2行**（何が済んだか・次に何をしているか）。仮決め・止まる理由など判断が要ることだけ詳しく書く（2026-11-29 るりあ。トークンの節約）。
-- **ブランチは短命に。1機能につき1ブランチ（`claude/<機能名>`）を main から切り、実装・検証できたら main にマージして push する（PR は作らない）。** 長く生きる作業ブランチは作らない（2026-11-21 るりあの指示）。
-- **タスクはできるだけ細かく砕いて渡す（1担当1回の依頼は数十分で終わる大きさ。PLAN のタスクも必要なら a/b/c に分けて `docs/ROADMAP.md` のチェックリストに書く）。担当の作業ブランチ（worktree）は1依頼ごとに切り、報告を受けたらすぐ main にマージして消す**（2026-11-22 るりあの指示。トークンが途中で切れても続きから再開できるように）。
+- **ブランチは短命に。1機能につき1ブランチ（`claude/<機能名>`）を main から切り、実装・検証できたら「push 前の確認」（0章）をして push → `gh pr create` → `gh pr merge --auto --merge`。必須チェックが通れば自動でマージされる。CI の結果を待って見張らない（トークンの無駄）。次のセッションの最初に `gh pr list` と main の最新の CI の結果（`gh run list --branch main -L 3`）を見て、赤なら先に直す。** 長く生きる作業ブランチは作らない（2026-11-21 るりあ、PR と自動マージは 2026-12-03 るりあ D-101。前は PR なしで main にマージ）。
+- **タスクはできるだけ細かく砕いて渡す（1担当1回の依頼は数十分で終わる大きさ。PLAN のタスクも必要なら a/b/c に分けて `docs/ROADMAP.md` のチェックリストに書く）。担当の作業ブランチ（worktree）は1依頼ごとに切り、報告を受けたらすぐ PR を作って自動マージに回し、消す**（2026-11-22 るりあの指示。トークンが途中で切れても続きから再開できるように）。
 - **担当の報告を受けるたびに `docs/HANDOFF.md` の表と `docs/ROADMAP.md` のチェックリスト（細かい手順）を更新して push する**（トークンがいつ尽きても続きから再開できるように。2026-11-21 るりあの指示）。
 - **プランの使用量（5時間の枠）が 95% に達したら、新しい担当への依頼・テスト・mutants をすべて止めて締め作業をする**: 動いている担当があれば報告を待たずに止め、途中のブランチはコミットして push する。`docs/ROADMAP.md` の `[ ]`/`[x]` と、`docs/HANDOFF.md` の「いまの位置」（途中のブランチ名・次にやること）を更新して push してから、るりあに短く報告する。使用量は手順の区切りごとに `get_usage` で確かめる（2026-11-27 るりあの指示）。
 
@@ -165,6 +183,10 @@ ppew/
 - ミュータント検査（cargo mutants）は保存・読み込みを変えたときだけ回す（D-052）。結果が変わらない変異には `// mutants: equivalent — 理由`、今は試せないものには `// mutants: untested — 理由` の印を付け、一覧を `docs/MUTANTS.md` に置く。次の検査では印のある行を報告から外す。
 - 座標や寸法の計算は、件数を数えるテストでは変異を捕まえられない。描画命令のスナップショット（`crates/ppew-core/tests/snapshots/`）で数値を固定する。上限の判定は「ちょうど」と「1つ超え」の両方をテストする。
 - 外部ツールでも確かめる: 保存した .pptx は python-pptx・openpyxl で、PDF は pdfinfo・pdftotext・pdffonts で読めるかを見る。.ppt の見本は soffice で自作の .pptx から変換して作る。
+
+### CI のランナー（GitHub Actions、公開リポジトリは無料）
+- Windows（windows-latest）: 4コア・16GB・SSD 14GB。macOS（macos-15）: M1 3コア・7GB・14GB。Linux 向けのビルドはしない（privacy・docs の Python の検査だけ ubuntu-latest）。
+- ディスクとメモリが少ないので `CARGO_PROFILE_DEV_DEBUG=0`・`CARGO_INCREMENTAL=0`。キャッシュは Swatinem/rust-cache で main のときだけ保存。action はコミットの SHA で固定し、上げるときは公式リポジトリのリリースから SHA を調べる（記憶で書かない）。
 
 ### 環境の知見（クラウドのコンテナ）
 - ディスクが少ない（250GB 中、残り10GB 前後）。`target/` が30GB を超えやすい。`CARGO_PROFILE_DEV_DEBUG=0` を使い、足りなければ `target/debug/incremental` と `target/release` を消す（作り直せる）。担当に自分用の target を作らせない。cargo mutants は `--jobs 1`・範囲を絞る・残り2GB で止める。

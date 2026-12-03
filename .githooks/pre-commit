@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# 個人情報・見本・置いてはいけないファイルの検査（CLAUDE.md 0章「公開リポジトリの縛り」）
+set -euo pipefail
+exec python3 "$(git rev-parse --show-toplevel)/scripts/privacy_check.py" --tree

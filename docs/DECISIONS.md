@@ -256,3 +256,17 @@
 - 捨てた案: rForma（Forma と紛れる）。PPEW を PDF・PowerPoint・Excel・Word の略とする案（他社の製品名を由来にしない）。
 - 変わること: 前の名前で保存したアプリの設定・自動保存（FormaSheets・FormaSlides のフォルダ）は新しい名前のアプリから見えない。必要なら手で移す。環境変数 FORMA_* は読まない。
 - 残したもの: tests/fixtures の見本ファイルに埋め込んだ文字（「Forma 見本」「Forma Missing Font」「urn:forma-test」「xmlns:forma」など）と、それを作る scripts/make_fixtures.py・それを確かめる試験の文字、検索の試験（crates/ppew-core/src/search/tests.rs）の見本の語は変えない（見本を作り直さずに済むように。中身の文字列なので動作に関係しない）。
+
+## D-100 日本語の名前（定義された名前）は IronCalc で計算できない（記録（自走）、2026-12-03）
+- 分かったこと: Excel で保存した見本 02_budget.xlsx の #ERROR!（数式 44 のうち 42 が不一致）は、日本語の名前（定義された名前）が原因。日本語のシート名は原因ではない（`=前提!B4` は一致、`前提!$B$2` を指す ASCII の名前も計算できる）。IronCalc 0.9.1 の `is_valid_a1_identifier`（ironcalc_base src/expressions/utils/mod.rs:228）が名前の1文字目を ASCII の英字・`_`・`\` に限っており、`new_defined_name` は「Invalid defined name」で断り、読み込んだ名前もセルの式から引けない。
+- 決めたこと: 直さずに既知の制限とする。IronCalc は fork しない（D-040）。ppew-sml 側で名前を ASCII の別名に置き換えて保存で戻す案は、式の書き換えと往復保存の両方に手を入れる大きな変更なので MVP の後に回す。
+- 影響: 日本語の名前を使う式は #ERROR! と表示される。保存では元の式と名前をそのまま書き戻す（データは消えない）。見本全体の不一致は 42 / 25,305（0.17%、AC の 1% 未満は満たす）。
+- 覆すとき: IronCalc が名前の1文字目に英字以外（is_alphabetic）を許したら、版を上げて 02_budget を calc_match で再確認する。
+
+## D-101 作業場所を ppew-public に、CI と個人情報の検査を入れた（決定（るりあ）、2026-12-03）
+- 決めたこと: これからの作業は公開リポジトリ `name1423user/ppew-public` で行う。非公開の `name1423user/ppew` は古い履歴の保管庫にして公開しない（履歴に Mac のユーザー名入りのパスが残るため）。ppew の main（049c233）の作業ツリーだけを履歴なしで写した。
+- 個人情報の検査: `scripts/privacy_check.py`（標準ライブラリだけ、許可リストは `privacy.json`）を check.sh の最初・pre-commit・pre-push・CI で回す。禁止語の一覧はローカル `~/.config/ppew/privacy-denylist.txt`・CI の secret `PPEW_PRIVACY_DENYLIST`。一覧が無い・空なら落とす。見本（`~/forma-fixtures`・`~/ppew-fixtures`）との一致はローカルだけ。自作の見本 `tests/fixtures/5000rows.xlsx` は見本と名前だけ同じなので名前の照合から外した（中身と作者欄は検査する）。
+- CI: `.github/workflows/ci.yml`。privacy・docs は ubuntu で毎回、macos-15・windows-latest で check.sh を docs 以外の変更のときだけ。Linux 向けのビルドはしない。成果物は上げない、action は SHA で固定、pull_request_target は使わない。見本を使うテストは CI では飛ぶ。
+- Git: PR なしで main にマージするやり方（2026-11-21）をやめ、`claude/<機能名>` を push → `gh pr create` → `gh pr merge --auto --merge`。必須チェック privacy・docs・macos・windows は main の Ruleset で設定する（るりあ）。
+- 理由: ソースを公開する（D-099）にあたり、本名・ユーザー名・見本（作者欄に本名）の誤った公開を機械で止めるため。
+- 覆すとき: CLAUDE.md 冒頭・0章・4章・5章・8章、ROADMAP 0章・4章・6章、`scripts/privacy_check.py`・`privacy.json`・`.githooks/`・`.github/workflows/ci.yml`。

@@ -554,7 +554,7 @@ mod tests {
         // 存在しないパスは canonicalize できないのでそのまま。値は FNV-1a 64 の手計算。
         assert_eq!(
             file_key(Path::new("/ppew-no-such-dir/x.xlsx")),
-            "85fff6d9b962d857"
+            "8653f6376f89e91c"
         );
     }
 

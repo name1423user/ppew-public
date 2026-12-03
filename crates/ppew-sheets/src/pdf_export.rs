@@ -1030,6 +1030,7 @@ mod tests {
         let p = std::env::temp_dir().join(format!("ppew-sheets-hidden-{}.pdf", std::process::id()));
         std::fs::write(&p, &bytes).unwrap();
         let out = std::process::Command::new("pdftotext")
+            .args(["-enc", "UTF-8"])
             .arg(&p)
             .arg("-")
             .output();
@@ -1281,6 +1282,7 @@ mod tests {
         let p = std::env::temp_dir().join(format!("ppew-sheets-{}.pdf", std::process::id()));
         std::fs::write(&p, &bytes).unwrap();
         let out = std::process::Command::new("pdftotext")
+            .args(["-enc", "UTF-8"])
             .arg(&p)
             .arg("-")
             .output();

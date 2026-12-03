@@ -1,0 +1,4 @@
+# Windows でも改行を LF のまま取り出す（スナップショットなど、テストの期待値のファイルを比べるため）
+* text=auto eol=lf
+# .reg は Windows の regedit が読むので、中身をそのまま（CRLF）残す
+*.reg -text

@@ -9,6 +9,7 @@ model: sonnet
 
 ## 手順
 1. `bash scripts/check.sh` を実行する（中身がおかしければ、直し方をリードに報告する）。
+   - CI（GitHub Actions）の結果も見てよい: `gh run list -L 5`・`gh run view <id> --log-failed`。公開リポジトリなので、ログやファイルから個人情報・見本の中身を報告に写さない（CLAUDE.md 0章「公開リポジトリの縛り」）。privacy_check の当たりは「ファイル:行・規則名」だけを書く。
 2. 出力から、合格数/総数・スコア（あれば）・性能の数値（あれば）を抜き出す。
 3. 失敗した項目ごとに、テストや仕様の該当箇所を読み、期待と実際の差を1〜2行で書く。
 4. `docs/CHECKS.md` の状態欄を `PASS` / `FAIL(理由)` / `TODO` に更新する。

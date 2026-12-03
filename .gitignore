@@ -10,3 +10,11 @@ __pycache__/
 /*.xlsx
 /*.docx
 /*.pdf
+._*
+Thumbs.db
+desktop.ini
+/*.ppt
+/*.xls
+/*.doc
+/*.csv
+/*.tsv
