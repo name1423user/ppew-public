@@ -60,6 +60,11 @@ pub struct SmlLimits {
     pub max_name_work: u64,
     /// workbook.xml の `<definedName>` の数。
     pub max_names: usize,
+    /// IronCalc の XML の木（`XmlNode::parse`。styles・sharedStrings・theme・docProps・コメント・表ほか、
+    /// 予算なしで木を作る）の見積もりの、部品ごとの上限（バイト）。要素・属性の構造体の大きさ＋名前・値・
+    /// 文字の長さで数える（ppew-ooxml の xml.rs と同じ考え）。部品は 64MB まで読むので、256MB は
+    /// 木1本が 64MB＋256MB 程度に収まる量。
+    pub max_tree_bytes: u64,
 }
 
 impl Default for SmlLimits {
@@ -82,6 +87,7 @@ impl Default for SmlLimits {
             max_chart_bytes: 256 * 1024 * 1024,
             max_name_work: 2_000_000_000,
             max_names: 100_000,
+            max_tree_bytes: 256 * 1024 * 1024,
         }
     }
 }
@@ -241,6 +247,42 @@ fn walk(
         depth.leave(&ev);
         buf.clear();
     }
+}
+
+/// IronCalc の `XmlNode` の1要素の固定分（名前・属性・文字・子の 4 本で約 104 バイト）と、
+/// 1属性（キーと値の String 2本）の固定分。
+const NODE_COST: u64 = 112;
+const ATTR_COST: u64 = 48;
+
+/// `walk` の事象1つが IronCalc の木に足す見積もり（要素は固定分＋名前＋属性、文字は長さ）。
+fn tree_cost(ev: &Event) -> u64 {
+    match ev {
+        Event::Start(e) | Event::Empty(e) => {
+            let attrs: u64 = e
+                .attributes()
+                .flatten()
+                .map(|a| ATTR_COST + (a.key.as_ref().len() + a.value.len()) as u64)
+                .sum();
+            NODE_COST + e.name().as_ref().len() as u64 + attrs
+        }
+        Event::Text(t) => t.len() as u64,
+        Event::CData(t) => t.len() as u64,
+        _ => 0,
+    }
+}
+
+/// `walk` に、木の見積もりを部品ごとの上限で切る検査を足す。
+fn walk_tree(
+    xml: &[u8],
+    l: &SmlLimits,
+    mut f: impl FnMut(&Event, usize) -> Result<(), OpenError>,
+) -> Result<(), OpenError> {
+    let mut used = 0u64;
+    walk(xml, l, |ev, d| {
+        used = used.saturating_add(tree_cost(ev));
+        over(used, l.max_tree_bytes)?;
+        f(ev, d)
+    })
 }
 
 /// 要素の段の数え方（walk と scan_book で同じにする）。
@@ -599,7 +641,7 @@ fn scan_sheet(
 /// sharedStrings の `<si>` を数える。
 fn scan_sst(xml: &[u8], l: &SmlLimits) -> Result<(), OpenError> {
     let mut n = 0u64;
-    walk(xml, l, |ev, _| {
+    walk_tree(xml, l, |ev, _| {
         if let Event::Start(e) | Event::Empty(e) = ev
             && e.local_name().as_ref() == b"si"
         {
@@ -612,6 +654,14 @@ fn scan_sst(xml: &[u8], l: &SmlLimits) -> Result<(), OpenError> {
 /// 深さだけを見る（中身を使わない部品）。壊れた XML は通す: IronCalc はテーマ・docProps の
 /// 失敗を無視し、壊れたグラフは「壊れたグラフ」として表示する。木はそこまでしか作られない。
 fn scan_plain(xml: &[u8], l: &SmlLimits) -> Result<(), OpenError> {
+    match walk_tree(xml, l, |_, _| Ok(())) {
+        Err(e @ (OpenError::XmlTooDeep | OpenError::TooManyCells)) => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// 深さだけを見る。IronCalc が木にしない部品（ピボット・その他。ppew-sml が流し読みする）用。
+fn scan_depth(xml: &[u8], l: &SmlLimits) -> Result<(), OpenError> {
     match walk(xml, l, |_, _| Ok(())) {
         Err(OpenError::XmlTooDeep) => Err(OpenError::XmlTooDeep),
         _ => Ok(()),
@@ -926,7 +976,7 @@ pub fn check_package(pkg: &Package, l: &SmlLimits) -> Result<(), OpenError> {
         if part_key(&n).contains("/charts/") {
             scan_chart(&x, l)?;
         } else {
-            scan_plain(&x, l)?;
+            scan_depth(&x, l)?;
         }
     }
     Ok(())
@@ -1427,5 +1477,33 @@ mod tests {
             scan_book(&book(3), &l),
             Err(OpenError::TooManySheets)
         ));
+    }
+
+    #[test]
+    fn tree_bytes_exact_and_one_over() {
+        // 要素 112＋名前 1、属性 48＋キー 1＋値 2、文字 3
+        let cases: [(&[u8], u64); 3] = [
+            (b"<a/>", 113),
+            (br#"<a k="vv"/>"#, 164),
+            (b"<a>xyz</a>", 116),
+        ];
+        for (xml, cost) in cases {
+            let l = |n| SmlLimits {
+                max_tree_bytes: n,
+                ..SmlLimits::default()
+            };
+            assert!(scan_plain(xml, &l(cost)).is_ok());
+            assert!(matches!(
+                scan_plain(xml, &l(cost - 1)),
+                Err(OpenError::TooManyCells)
+            ));
+        }
+        // 兄弟は足し算（子 113 ずつ＋親 113）
+        let l = SmlLimits {
+            max_tree_bytes: 339,
+            ..SmlLimits::default()
+        };
+        assert!(scan_plain(b"<a><b/><c/></a>", &l).is_ok());
+        assert!(scan_plain(b"<a><b/><c/><d/></a>", &l).is_err());
     }
 }

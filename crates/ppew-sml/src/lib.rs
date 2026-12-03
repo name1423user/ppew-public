@@ -287,7 +287,13 @@ pub fn open_xlsx_bytes(bytes: &[u8]) -> Result<Workbook, OpenError> {
 
 /// 上限を指定して開く（テストで小さくできる）。
 pub fn open_xlsx_bytes_with(bytes: &[u8], limits: &SmlLimits) -> Result<Workbook, OpenError> {
-    let pkg = open_package_bytes(bytes.to_vec(), &Limits::default()).map_err(OpenError::Package)?;
+    open_xlsx_vec_with(bytes.to_vec(), limits)
+}
+
+/// バイト列を渡して開く（`open_xlsx_bytes_with` と同じ。写しを作らない）。
+pub fn open_xlsx_vec_with(bytes: Vec<u8>, limits: &SmlLimits) -> Result<Workbook, OpenError> {
+    let pkg = open_package_bytes(bytes, &Limits::default()).map_err(OpenError::Package)?;
+    let bytes = pkg.raw_bytes();
     guard::check_package(&pkg, limits)?;
     let r = catch_unwind(AssertUnwindSafe(|| {
         let wb = ironcalc::import::load_from_xlsx_bytes(bytes, "book", "en", "UTC")

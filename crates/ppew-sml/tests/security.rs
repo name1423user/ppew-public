@@ -1514,8 +1514,8 @@ fn s12_cf_area_exact_and_one_over() {
 
 #[test]
 fn s12_pivot_budget_is_one_for_all_tables_exact_and_one_over() {
-    // pivot_basic のキャッシュ1つ（共有項目 9 + レコード 5×フィールド 5 = 34）を表2つ（各フィールド 5）が
-    // 使う = 44。セルの数（guard も max_cells で見る）に掛からないよう sheetData を空にする
+    // pivot_basic のキャッシュ1つ（共有項目 9 + レコード 5×フィールド 5 = 34）を表2つ（各フィールド 5 と、
+    // 表の中の要素 19・13）が使う = 76。セルの数（guard も max_cells で見る）に掛からないよう sheetData を空にする
     let orig = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/pivot_basic.xlsx"
@@ -1533,9 +1533,9 @@ fn s12_pivot_budget_is_one_for_all_tables_exact_and_one_over() {
         }
     });
     let open = |n| open_xlsx_bytes_with(&b, &cells(n)).expect("開けない");
-    let wb = open(44);
+    let wb = open(76);
     assert_eq!((wb.pivots(1).len(), wb.warnings().len()), (2, 0));
-    let wb = open(43);
+    let wb = open(75);
     assert_eq!(wb.pivots(1).len(), 1);
     assert!(wb.warnings().iter().any(|w| w.contains("ピボットテーブル")));
 }

@@ -142,7 +142,7 @@ impl Default for PivotLayout {
 }
 
 /// シートの上の1つのピボットテーブル。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct PivotTable {
     /// 部品名（`/xl/pivotTables/pivotTable1.xml`）。
     pub part: String,
@@ -169,6 +169,45 @@ pub struct PivotTable {
     pub cache: Arc<PivotCache>,
 }
 
+/// キャッシュは同じ `Arc` なら中身を比べない（保存のたびに全レコードを比べない）。
+/// 欄を足したらここも足す（分解で漏れをコンパイラが教える）。
+impl PartialEq for PivotTable {
+    fn eq(&self, o: &Self) -> bool {
+        let PivotTable {
+            part,
+            name,
+            location,
+            first_header_row,
+            first_data_row,
+            first_data_col,
+            rows,
+            cols,
+            pages,
+            data,
+            hidden,
+            order,
+            subtotals,
+            layout,
+            cache,
+        } = self;
+        *part == o.part
+            && *name == o.name
+            && *location == o.location
+            && *first_header_row == o.first_header_row
+            && *first_data_row == o.first_data_row
+            && *first_data_col == o.first_data_col
+            && *rows == o.rows
+            && *cols == o.cols
+            && *pages == o.pages
+            && *data == o.data
+            && *hidden == o.hidden
+            && *order == o.order
+            && *subtotals == o.subtotals
+            && *layout == o.layout
+            && (Arc::ptr_eq(cache, &o.cache) || **cache == *o.cache)
+    }
+}
+
 impl Workbook {
     /// シート `sheet` のピボットテーブル（シートの関係の並び）。範囲外のシートは空。
     pub fn pivots(&self, sheet: u32) -> &[PivotTable] {
@@ -183,11 +222,13 @@ impl Workbook {
         let mut caches = HashMap::new();
         let mut budget = Budget::new(l);
         let mut broken = false;
+        // 同じ表の部品を指す関係が複数あっても1回だけ読む（部品名ごと）
+        let mut seen = std::collections::HashSet::new();
         let mut all = Vec::with_capacity(paths.len());
         for sheet in &paths {
             let mut list = Vec::new();
             for (_, part, ty) in rels(pkg, sheet) {
-                if !ty.ends_with("/pivotTable") {
+                if !ty.ends_with("/pivotTable") || !seen.insert(part.clone()) {
                     continue;
                 }
                 match read_table(pkg, &part, l, &mut caches, &mut budget) {
@@ -251,7 +292,7 @@ fn read_table(
     // 表ごとにフィールドの数だけの欄（hidden・order・subtotals）を作る。キャッシュを共有しても表ごとに数える
     budget.take(cache.fields.len().max(1) as u64)?;
     let xml = pkg.read_xml_part(part).ok()?;
-    parse_table(&xml, part, cache).filter(|t| location_fits(t.location, l))
+    parse_table(&xml, part, cache, budget).filter(|t| location_fits(t.location, l))
 }
 
 /// 置き場所（1 始まり）が行・列の上限に収まり、面積が `max_cells` 以下か（M4）。
@@ -443,7 +484,12 @@ fn read_records(
     Some(out)
 }
 
-fn parse_table(xml: &[u8], part: &str, cache: Arc<PivotCache>) -> Option<PivotTable> {
+fn parse_table(
+    xml: &[u8],
+    part: &str,
+    cache: Arc<PivotCache>,
+    budget: &mut Budget,
+) -> Option<PivotTable> {
     let n = cache.fields.len();
     let mut t = PivotTable {
         part: part.to_string(),
@@ -495,6 +541,7 @@ fn parse_table(xml: &[u8], part: &str, cache: Arc<PivotCache>) -> Option<PivotTa
                 has_location = true;
             }
             ("pivotField", _) => {
+                budget.take(1)?;
                 let i = field_no.map_or(0, |i| i + 1);
                 field_no = Some(i);
                 if let Some(s) = t.subtotals.get_mut(i) {
@@ -502,6 +549,7 @@ fn parse_table(xml: &[u8], part: &str, cache: Arc<PivotCache>) -> Option<PivotTa
                 }
             }
             ("item", _) if path.iter().any(|p| p == "pivotField") => {
+                budget.take(1)?;
                 if let Some(list) = field_no.and_then(|i| field_items.get_mut(i)) {
                     list.get_or_insert_with(Vec::new).push(index(a, "x"));
                 }
@@ -516,6 +564,7 @@ fn parse_table(xml: &[u8], part: &str, cache: Arc<PivotCache>) -> Option<PivotTa
                 }
             }
             ("field", Some(p @ ("rowFields" | "colFields"))) => {
+                budget.take(1)?;
                 let x: i32 = get(a, "x")?.trim().parse().ok()?;
                 let f = if x == -2 {
                     AxisField::Values
@@ -529,8 +578,12 @@ fn parse_table(xml: &[u8], part: &str, cache: Arc<PivotCache>) -> Option<PivotTa
                 }
                 .push(f);
             }
-            ("pageField", _) => pages.push((field(a, "fld")?, index(a, "item"))),
+            ("pageField", _) => {
+                budget.take(1)?;
+                pages.push((field(a, "fld")?, index(a, "item")));
+            }
             ("dataField", _) => {
+                budget.take(1)?;
                 let subtotal = match get(a, "subtotal").unwrap_or("sum") {
                     "sum" => Subtotal::Sum,
                     "count" => Subtotal::Count,
@@ -644,7 +697,7 @@ mod tests {
 
     #[test]
     fn pivot_budget_counts_fields_per_table() {
-        // pivot_basic: キャッシュ1つ（共有項目 9 + レコード 5×フィールド 5 = 34）を表2つ（各フィールド 5）が使う
+        // pivot_basic: キャッシュ1つ（共有項目 9 + レコード 5×フィールド 5 = 34）を表2つが使う（表の中の要素も1件ずつ引く）
         let bytes = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../tests/fixtures/pivot_basic.xlsx"
@@ -659,8 +712,11 @@ mod tests {
             wb.read_pivots(&pkg, &lim(1_048_576, 16_384, cells));
             (wb.pivots(1).len(), wb.warnings.len())
         };
-        assert_eq!(read(44), (2, 0));
-        assert_eq!(read(43), (1, 1));
+        // キャッシュ 34 ＋ 表1（欄 5・pivotField 5・item 6・field 2・pageField 1・dataField 5 = 24）＋ 表2（18）
+        assert_eq!(read(76), (2, 0));
+        assert_eq!(read(75), (1, 1));
+        assert_eq!(read(58), (1, 1));
+        assert_eq!(read(57), (0, 1));
         assert_eq!(read(Budget::new(&SmlLimits::default()).cells), (2, 0));
     }
 
@@ -813,7 +869,15 @@ mod tests {
     fn pivot_table_out_of_range_indices_are_rejected() {
         let loc = r#"<location ref="A3:C5" firstHeaderRow="1" firstDataRow="1" firstDataCol="1"/>"#;
         let ok = format!(r#"<p>{loc}<rowFields><field x="1"/></rowFields></p>"#);
-        assert!(parse_table(ok.as_bytes(), "p", cache(2)).is_some());
+        assert!(
+            parse_table(
+                ok.as_bytes(),
+                "p",
+                cache(2),
+                &mut Budget::new(&SmlLimits::default())
+            )
+            .is_some()
+        );
         for body in [
             r#"<rowFields><field x="2"/></rowFields>"#,
             r#"<colFields><field x="-1"/></colFields>"#,
@@ -823,7 +887,16 @@ mod tests {
             r#"<pivotFields><pivotField><items><item x="1" h="1"/></items></pivotField></pivotFields>"#,
         ] {
             let xml = format!("<p>{loc}{body}</p>");
-            assert_eq!(parse_table(xml.as_bytes(), "p", cache(2)), None, "{body}");
+            assert_eq!(
+                parse_table(
+                    xml.as_bytes(),
+                    "p",
+                    cache(2),
+                    &mut Budget::new(&SmlLimits::default())
+                ),
+                None,
+                "{body}"
+            );
         }
         // pageField の item は pivotField の items の位置（並べ替えた順）
         let items = r#"<pivotFields><pivotField><items><item x="1"/><item x="0"/><item t="default"/></items></pivotField></pivotFields>"#;
@@ -833,7 +906,13 @@ mod tests {
             );
             let mut c = (*cache(2)).clone();
             c.fields[0].items.push(CacheValue::Text("b".into()));
-            parse_table(xml.as_bytes(), "p", Arc::new(c)).map(|t| t.pages)
+            parse_table(
+                xml.as_bytes(),
+                "p",
+                Arc::new(c),
+                &mut Budget::new(&SmlLimits::default()),
+            )
+            .map(|t| t.pages)
         };
         let want = |x| {
             Some(vec![PageField {
@@ -846,11 +925,25 @@ mod tests {
         assert_eq!(page(2), None);
         assert_eq!(page(3), None);
         // location が無い表は読まない
-        assert_eq!(parse_table(b"<p/>", "p", cache(2)), None);
+        assert_eq!(
+            parse_table(
+                b"<p/>",
+                "p",
+                cache(2),
+                &mut Budget::new(&SmlLimits::default())
+            ),
+            None
+        );
         // dataField の fld はフィールドの数ちょうどで範囲外、1つ手前は読める
         let data = |f: u32| {
             let xml = format!(r#"<p>{loc}<dataFields><dataField fld="{f}"/></dataFields></p>"#);
-            parse_table(xml.as_bytes(), "p", cache(2)).map(|t| t.data[0].field)
+            parse_table(
+                xml.as_bytes(),
+                "p",
+                cache(2),
+                &mut Budget::new(&SmlLimits::default()),
+            )
+            .map(|t| t.data[0].field)
         };
         assert_eq!(data(1), Some(1));
         assert_eq!(data(2), None);
@@ -900,7 +993,13 @@ mod tests {
     fn pivot_table_layout_flags() {
         let t = |attrs: &str| {
             let xml = format!("<pivotTableDefinition {attrs}>{LOC}</pivotTableDefinition>");
-            parse_table(xml.as_bytes(), "p", cache(2)).map(|t| t.layout)
+            parse_table(
+                xml.as_bytes(),
+                "p",
+                cache(2),
+                &mut Budget::new(&SmlLimits::default()),
+            )
+            .map(|t| t.layout)
         };
         let l = |compact, outline, row, col| PivotLayout {
             compact,
@@ -933,7 +1032,13 @@ mod tests {
         // pivotField の外の item は読まない
         let stray = r#"<extLst><ext><item x="0" h="1"/></ext></extLst>"#;
         let xml = format!("<pivotTableDefinition>{LOC}{fields}{stray}</pivotTableDefinition>");
-        let t = parse_table(xml.as_bytes(), "p", c).unwrap();
+        let t = parse_table(
+            xml.as_bytes(),
+            "p",
+            c,
+            &mut Budget::new(&SmlLimits::default()),
+        )
+        .unwrap();
         // 範囲外の x=2 と小計の行は並びに入れない
         assert_eq!(t.order, vec![vec![1, 0], vec![0]]);
         assert_eq!(t.hidden, vec![vec![1], vec![]]);
@@ -945,7 +1050,29 @@ mod tests {
         let xml = format!(
             r#"<p>{LOC}<pivotFields><pivotField/><pivotField/><pivotField><items><item x="0" h="1"/></items></pivotField></pivotFields></p>"#
         );
-        let t = parse_table(xml.as_bytes(), "p", cache(2)).unwrap();
+        let t = parse_table(
+            xml.as_bytes(),
+            "p",
+            cache(2),
+            &mut Budget::new(&SmlLimits::default()),
+        )
+        .unwrap();
         assert_eq!(t.hidden, vec![Vec::<u32>::new(), vec![]]);
+    }
+
+    #[test]
+    fn table_children_take_budget_exact_and_one_over() {
+        let loc = r#"<location ref="A3:C5" firstHeaderRow="1" firstDataRow="1" firstDataCol="1"/>"#;
+        // pivotField・item・field・pageField・dataField が1件ずつ
+        let xml = format!(
+            r#"<p>{loc}<pivotFields><pivotField><items><item x="0"/></items></pivotField></pivotFields><rowFields><field x="0"/></rowFields><pageFields><pageField fld="0"/></pageFields><dataFields><dataField fld="0"/></dataFields></p>"#
+        );
+        let run = |cells| {
+            let mut b = Budget { cells, copied: 0 };
+            let t = parse_table(xml.as_bytes(), "p", cache(2), &mut b);
+            (t.is_some(), b.cells)
+        };
+        assert_eq!(run(5), (true, 0));
+        assert!(!run(4).0);
     }
 }

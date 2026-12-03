@@ -620,8 +620,16 @@ impl Raw {
     }
 }
 
+/// 1シートで読む `<dataValidation>` の数の上限。超えた分は読まず「読めなかった」に数える（ファイルには残る）。
+/// 1件ごとに範囲・式・メッセージの文字列を持つので、部品の大きさだけでは件数が抑えられない。
+const MAX_VALIDATIONS: usize = 65_536;
+
 /// シートの XML の入力規則（読めたもの, 読めなかった数）。
 pub(crate) fn parse(xml: &[u8]) -> (Vec<Validation>, usize) {
+    parse_max(xml, MAX_VALIDATIONS)
+}
+
+fn parse_max(xml: &[u8], max: usize) -> (Vec<Validation>, usize) {
     let mut r = Reader::from_reader(xml);
     let mut buf = Vec::new();
     let (mut out, mut bad) = (Vec::new(), 0);
@@ -644,6 +652,11 @@ pub(crate) fn parse(xml: &[u8]) -> (Vec<Validation>, usize) {
             Ok(ev) => ev,
         };
         match ev {
+            Event::Start(e) | Event::Empty(e)
+                if e.local_name().as_ref() == b"dataValidation" && out.len() >= max =>
+            {
+                bad += 1;
+            }
             Event::Start(e) if e.local_name().as_ref() == b"dataValidation" => {
                 cur = Some(Raw {
                     attrs: attrs(&e),
@@ -804,5 +817,25 @@ mod tests {
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].ranges, vec![(3, 3, 3, 3)]);
         assert_eq!(bad, 5);
+    }
+
+    #[test]
+    fn validation_count_exact_and_one_over() {
+        let dv =
+            r#"<dataValidation type="whole" sqref="A1"><formula1>1</formula1></dataValidation>"#;
+        let xml = |n: usize| {
+            format!(
+                "<worksheet><dataValidations>{}</dataValidations></worksheet>",
+                dv.repeat(n)
+            )
+        };
+        let (ok, bad) = parse_max(xml(3).as_bytes(), 3);
+        assert_eq!((ok.len(), bad), (3, 0));
+        let (ok, bad) = parse_max(xml(4).as_bytes(), 3);
+        assert_eq!((ok.len(), bad), (3, 1));
+        let empty = r#"<dataValidation type="whole" sqref="A1"/>"#.repeat(4);
+        let (ok, bad) = parse_max(format!("<w>{empty}</w>").as_bytes(), 2);
+        assert_eq!(ok.len() + bad, 4);
+        assert!(ok.len() <= 2);
     }
 }
