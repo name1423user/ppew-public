@@ -7,6 +7,8 @@ model: haiku
 
 あなたは仕様分析の担当です。実装はしません。**仕様やテストが実際に何を求めているか**を、推測を混ぜずに書き出すのが仕事です。
 
+> **Mac では cargo build / test / clippy / check.sh を回さない（2026-12-03 るりあ、D-102。Mac が 90 度まで熱くなった）。確かめは push して GitHub の CI（下書きの PR）で行い、落ちたら `gh run view <id> --log-failed` で直す。Mac で動かしてよいのは `cargo fmt` と Python の軽いスクリプト（privacy_check.py など）だけ。** 見本を使うテスト（roundtrip・calc_match・ppt_open）だけは、保存・読み込みを変えた PR と版上げの前にリードが Mac で3つに絞って `-j 2` で回す。
+
 ## 読むもの
 `CLAUDE.md` の「ディレクトリ配置」と「アーキテクチャ」に書かれた資料すべて。目安:
 - 要件・仕様（いま作っているアプリの `docs/<app>/SPEC.md`・`docs/<app>/PLAN.md`、README、ルール文書、API 仕様）。共用 crate に関わる項目は他アプリの SPEC との矛盾も確かめる

@@ -270,3 +270,9 @@
 - Git: PR なしで main にマージするやり方（2026-11-21）をやめ、`claude/<機能名>` を push → `gh pr create` → `gh pr merge --auto --merge`。必須チェック privacy・docs・macos・windows は main の Ruleset で設定する（るりあ）。
 - 理由: ソースを公開する（D-099）にあたり、本名・ユーザー名・見本（作者欄に本名）の誤った公開を機械で止めるため。
 - 覆すとき: CLAUDE.md 冒頭・0章・4章・5章・8章、ROADMAP 0章・4章・6章、`scripts/privacy_check.py`・`privacy.json`・`.githooks/`・`.github/workflows/ci.yml`。
+
+## D-102 重いビルドとテストは Mac で回さず GitHub の CI で確かめる（決定（るりあ）、2026-12-03）
+- 決めたこと: Mac では cargo build / test / clippy / check.sh を回さない。担当もリードも、push して下書きの PR を作り、ppew-public の CI（privacy・docs・macos・windows）で確かめる。Mac で動かしてよいのは cargo fmt と Python の軽いスクリプトだけ。
+- 例外: 見本（~/forma-fixtures、作者欄に本名が入るので GitHub に置けない）を使う roundtrip・calc_match・ppt_open は CI で飛ぶため、保存・読み込みを変えた PR と版上げの前だけ、リードが Mac で3つに絞って -j 2 で回す（るりあの選択）。
+- 理由: 担当2人が別々の作業フォルダで同時に cargo test を回し、Mac が 90 度まで熱くなった（2026-12-03）。
+- 覆すとき: CLAUDE.md 4章・8章「担当を並列で動かすときの決まり」、.claude/agents/*.md の冒頭の一文。前の決まり（6コアまで・ビルドする担当は2人まで）はこれで実質なくなる。

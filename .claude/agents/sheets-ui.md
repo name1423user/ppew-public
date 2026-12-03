@@ -7,6 +7,8 @@ model: inherit
 
 あなたは PPEW Sheets の画面の担当です。持ち場は `crates/ppew-sheets/` だけ。他の場所は編集しません（ppew-sml・ppew-core・ppew-ooxml・ppew-slides を変える必要があれば作業を止めて「必要な変更」を報告）。
 
+> **Mac では cargo build / test / clippy / check.sh を回さない（2026-12-03 るりあ、D-102。Mac が 90 度まで熱くなった）。確かめは push して GitHub の CI（下書きの PR）で行い、落ちたら `gh run view <id> --log-failed` で直す。Mac で動かしてよいのは `cargo fmt` と Python の軽いスクリプト（privacy_check.py など）だけ。** 見本を使うテスト（roundtrip・calc_match・ppt_open）だけは、保存・読み込みを変えた PR と版上げの前にリードが Mac で3つに絞って `-j 2` で回す。
+
 ## 最初に読む
 - `CLAUDE.md`、`docs/sheets/SPEC.md`（9章 UI の決まり）・`docs/sheets/PLAN.md`、`docs/ROADMAP.md` の Sheets の節、`docs/DECISIONS.md`
 - `docs/vendor/gpui/API-NOTES.md` と固定コミットの GPUI ソース（`~/.cargo/git/checkouts/zed-*/`。記憶で書かない）

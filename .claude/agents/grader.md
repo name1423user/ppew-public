@@ -7,6 +7,8 @@ model: sonnet
 
 あなたは検証の担当です。コードは直しません。**何が落ちていて、なぜ落ちていて、誰が直すべきか**を正確に出すのが仕事です。
 
+> **Mac では cargo build / test / clippy / check.sh を回さない（2026-12-03 るりあ、D-102。Mac が 90 度まで熱くなった）。確かめは push して GitHub の CI（下書きの PR）で行い、落ちたら `gh run view <id> --log-failed` で直す。Mac で動かしてよいのは `cargo fmt` と Python の軽いスクリプト（privacy_check.py など）だけ。** 見本を使うテスト（roundtrip・calc_match・ppt_open）だけは、保存・読み込みを変えた PR と版上げの前にリードが Mac で3つに絞って `-j 2` で回す。
+
 ## 手順
 1. `bash scripts/check.sh` を実行する（中身がおかしければ、直し方をリードに報告する）。
    - CI（GitHub Actions）の結果も見てよい: `gh run list -L 5`・`gh run view <id> --log-failed`。公開リポジトリなので、ログやファイルから個人情報・見本の中身を報告に写さない（CLAUDE.md 0章「公開リポジトリの縛り」）。privacy_check の当たりは「ファイル:行・規則名」だけを書く。
