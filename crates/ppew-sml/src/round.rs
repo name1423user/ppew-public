@@ -1,0 +1,211 @@
+//! 表示の丸めを Excel に合わせる（SH-M3-4a2）。IronCalc 0.9.1 の `format_number` は小数桁で
+//! 偶数への丸め（1234.5 → 1,234）をするので、固定小数の書式だけ先に Excel と同じ丸め
+//! （有効数字15桁にしてから、書式の小数桁で 0 から遠い方へ四捨五入）をしてから渡す。
+//! 負のセクションが無い書式の負の符号も自前で付ける（SH-M3-4a3）。
+
+use ironcalc::base::formatter::format::format_number;
+use ironcalc::base::formatter::parser::{ParsePart, Parser, TextToken};
+use ironcalc::base::locale::Locale;
+
+/// 書式 `fmt` での数値の表示（Excel と同じ丸めと符号）。
+pub(crate) fn format_text(v: f64, fmt: &str, locale: &Locale) -> String {
+    // 負のセクションが無い数値の書式は、絶対値で書式化して先頭に `-` を付ける。IronCalc は
+    // `値 < -10^-小数桁` で負を判定し、-1 単位ちょうど（-1 を `0` で 1）や 0 に丸まる値で符号を
+    // 落とす。Excel は通貨などのリテラルより前に付け（-¥1,235）、0 に丸まる値も -0.00 と出す。
+    if v < 0.0 && single_number_section(fmt) {
+        let t = format_number(round_for_format(-v, fmt), fmt, locale).text;
+        return format!("-{t}");
+    }
+    format_number(round_for_format(v, fmt), fmt, locale).text
+}
+
+/// セクションが1つで、それが数値の書式（標準・日付ではない）か。
+fn single_number_section(fmt: &str) -> bool {
+    let mut parser = Parser::new(fmt);
+    parser.parse();
+    matches!(parser.parts.as_slice(), [ParsePart::Number(_)])
+}
+
+/// 書式 `fmt` で表示する前に `v` を Excel と同じに丸めた値。丸めが要らない書式
+/// （標準・日付・指数・分数・書式の誤り）と非有限の値は `v` のまま。
+pub(crate) fn round_for_format(v: f64, fmt: &str) -> f64 {
+    if !v.is_finite() {
+        return v;
+    }
+    let mut parser = Parser::new(fmt);
+    parser.parse();
+    // セクションの選び方は IronCalc の format_number と同じ（条件 [>100] は IronCalc も見ない）。
+    let idx = match parser.parts.len() {
+        2 if v < 0.0 => 1,
+        3 | 4 if v < 0.0 => 1,
+        3 | 4 if v == 0.0 => 2,
+        1..=4 => 0,
+        _ => return v,
+    };
+    let Some(ParsePart::Number(p)) = parser.parts.get(idx) else {
+        return v;
+    };
+    let is_fraction = p
+        .tokens
+        .iter()
+        .any(|t| matches!(t, TextToken::Literal('/')));
+    if p.is_scientific || is_fraction {
+        return v;
+    }
+    // `%` と末尾の `,` は値を掛け割りせず、丸める桁をずらす（掛け算の誤差を入れない）。
+    let dec = p.precision + 2 * p.percent - 3 * p.comma;
+    let r = round_half_away(v, dec);
+    // 0 になる丸めは IronCalc の丸めと同じ結果なので元の値を渡す（0 のセクションに移さない）。
+    if r == 0.0 { v } else { r }
+}
+
+/// 有効数字15桁にしてから、小数 `dec` 桁（負なら十の位などで）で 0 から遠い方へ四捨五入する。
+/// 10 進の数字の列で丸める（`v * 10^dec` の誤差で 1.005 → 1.00 にならないように）。
+fn round_half_away(v: f64, dec: i32) -> f64 {
+    let s = format!("{:.14e}", v.abs());
+    let Some((mant, exp)) = s.split_once('e') else {
+        return v;
+    };
+    let Ok(exp) = exp.parse::<i32>() else {
+        return v;
+    };
+    let digits: Vec<u8> = mant.bytes().filter(u8::is_ascii_digit).collect();
+    // 残す桁の数（先頭の桁は 10^exp の位）。
+    let keep = exp + 1 + dec;
+    let n = digits.len() as i32;
+    let (kept, up) = if keep >= n {
+        (digits.as_slice(), false)
+    } else if keep < 0 {
+        return 0.0;
+    } else {
+        let k = keep as usize;
+        (&digits[..k], digits.get(k).is_some_and(|d| *d >= b'5'))
+    };
+    let mut m: u64 = kept.iter().fold(0, |a, d| a * 10 + u64::from(d - b'0'));
+    if up {
+        m += 1;
+    }
+    let scale = exp + 1 - kept.len() as i32;
+    let Ok(r) = format!("{m}e{scale}").parse::<f64>() else {
+        return v;
+    };
+    if v < 0.0 { -r } else { r }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::round_for_format;
+    use crate::Value;
+    use crate::tests::blank;
+    use ironcalc::base::formatter::format::format_number;
+    use ironcalc::base::locale::get_locale;
+
+    /// IronCalc だけで書式化した表示（丸めを足す前の値）。
+    fn raw(v: f64, fmt: &str) -> String {
+        let Ok(l) = get_locale("en") else {
+            panic!("en locale");
+        };
+        format_number(v, fmt, l).text
+    }
+
+    /// セルに値と書式を入れて画面の表示を得る。
+    fn shown(input: &str, fmt: &str) -> String {
+        let mut wb = blank();
+        wb.set_input(0, 1, 1, input).unwrap();
+        let mut st = wb.model.get_style_for_cell(0, 1, 1).unwrap();
+        st.num_fmt = fmt.to_string();
+        wb.model.set_cell_style(0, 1, 1, &st).unwrap();
+        wb.cell_text(0, 1, 1)
+    }
+
+    const YEN: &str = "\"¥\"#,##0";
+
+    #[test]
+    fn number_format_ironcalc_baseline_rounds_half_to_even() {
+        assert_eq!(raw(1234.5, YEN), "¥1,234");
+        assert_eq!(raw(-1234.0, YEN), "-¥1,234");
+        assert_eq!(raw(2.675, "0.00"), "2.67");
+        assert_eq!(raw(0.5, "0"), "1"); // 整数部が 0 のときは丸めがずれない
+    }
+
+    #[test]
+    fn number_format_rounds_half_away_from_zero() {
+        assert_eq!(shown("1234.5", YEN), "¥1,235");
+        assert_eq!(shown("-1234.5", YEN), "-¥1,235");
+        assert_eq!(shown("2.675", "0.00"), "2.68");
+        assert_eq!(shown("1.005", "0.00"), "1.01");
+        assert_eq!(shown("0.5", "0"), "1");
+        assert_eq!(shown("-1.5", "0"), "-2");
+        assert_eq!(shown("-0.015", "0.00"), "-0.02");
+        assert_eq!(shown("0.4", "0"), "0");
+        assert_eq!(shown("2.5", "#,##0"), "3");
+        assert_eq!(shown("1234.5", crate::NUM_FMT_NUMBER), "1,234.50");
+    }
+
+    #[test]
+    fn number_format_negative_keeps_sign() {
+        // IronCalc だけでは -1 単位ちょうどで符号が落ちる。
+        assert_eq!(raw(-1.0, "0"), "1");
+        assert_eq!(shown("-1", "0"), "-1");
+        assert_eq!(shown("-0.5", "0"), "-1");
+        assert_eq!(shown("-0.005", "0.00"), "-0.01");
+        assert_eq!(shown("-0.012", "0.00"), "-0.01");
+        assert_eq!(shown("-1234.5", YEN), "-¥1,235");
+        assert_eq!(shown("-1", "0%"), "-100%");
+        assert_eq!(shown("-0.0012", "0.0%"), "-0.1%");
+        assert_eq!(shown("-10", "0E+00"), "-1E+01");
+        // 0 に丸まる負の数は Excel と同じく -0.00。
+        assert_eq!(shown("-0.004", "0.00"), "-0.00");
+        // 負のセクションがある書式はそのセクションの見た目のまま。
+        assert_eq!(shown("-2.5", "0.00;(0)"), "(3)");
+        assert_eq!(shown("-1", "0;[Red]-0"), "-1");
+        assert_eq!(shown("-0.004", "0.00;(0.00)"), "(0.00)");
+        // 標準・正の数・0 は今どおり。
+        assert_eq!(shown("-1.5", "general"), "-1.5");
+        assert_eq!(shown("1", "0"), "1");
+        assert_eq!(shown("0", "0.00"), "0.00");
+        assert_eq!(shown("0.004", "0.00"), "0.00");
+    }
+
+    #[test]
+    fn number_format_percent_and_thousands_shift_the_digit() {
+        assert_eq!(shown("0.125", "0.0%"), "12.5%");
+        assert_eq!(shown("0.1235", "0.0%"), "12.4%");
+        assert_eq!(shown("0.005", "0%"), "1%");
+        assert_eq!(round_for_format(2500.0, "0,"), 3000.0);
+    }
+
+    #[test]
+    fn number_format_scientific_and_fraction_stay_as_ironcalc() {
+        assert_eq!(shown("1.5", "0.00E+00"), raw(1.5, "0.00E+00"));
+        assert_eq!(round_for_format(1.25, "0.0E+00"), 1.25);
+        assert_eq!(round_for_format(1.5, "# ?/?"), 1.5);
+        assert_eq!(round_for_format(1.5, "general"), 1.5);
+        assert_eq!(round_for_format(1.5, "yyyy/m/d"), 1.5);
+        assert!(round_for_format(f64::NAN, "0").is_nan());
+    }
+
+    #[test]
+    fn number_format_literals_and_sections_do_not_count_as_decimals() {
+        // 文字列リテラル・エスケープの中の 0 や . は小数桁に数えない。
+        assert_eq!(shown("1234.5", "\"0.00\"#,##0"), "0.001,235");
+        assert_eq!(shown("2.5", "0\\.\\0"), raw(3.0, "0\\.\\0"));
+        assert_eq!(shown("2.5", "0\" pt.00\""), "3 pt.00");
+        // 負のセクションは小数なし、正は2桁。
+        assert_eq!(shown("-2.5", "0.00;(0)"), "(3)");
+        assert_eq!(shown("2.345", "0.00;(0)"), "2.35");
+        // 0 に丸まる値は 0 のセクションに移さない（IronCalc と同じ選び方）。
+        assert_eq!(shown("0.4", "0;-0;\"zero\""), "0");
+    }
+
+    #[test]
+    fn number_format_round_and_text_functions_are_ironcalc_values() {
+        let mut wb = blank();
+        wb.set_input(0, 1, 1, "=ROUND(2.5,0)").unwrap();
+        wb.set_input(0, 2, 1, "=ROUND(-2.5,0)").unwrap();
+        wb.set_input(0, 3, 1, "=TEXT(1234.5,\"#,##0\")").unwrap();
+        assert_eq!(wb.value(0, 1, 1), Value::Number(3.0));
+        assert_eq!(wb.value(0, 2, 1), Value::Number(-3.0));
+        assert_eq!(wb.value(0, 3, 1), Value::Text("1,234".into()));
+    }
+}

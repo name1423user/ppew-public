@@ -1,0 +1,14 @@
+size 960x540 fonts=1 images=1
+transform [1 0 0 1 72 72]
+  image #0 at (0,0) 240x135
+  stroke #a0a0a0ff w=1 M(0,0) L(240,0) L(240,135) L(0,135) Z
+  transform [1 0 0 1 0 111]
+    fill #000000a0 M(0,0) L(240,0) L(240,24) L(0,24) Z
+    glyphs font#0 12pt #ffffffff at (7.2,3.31) "外部" n=2 first=(40.98,13.92) last=(52.98,13.92)
+    glyphs font#0 12pt #ffffffff at (7.2,3.31) "の" n=1 first=(64.98,13.92) last=(64.98,13.92)
+    glyphs font#0 12pt #ffffffff at (7.2,3.31) "音声" n=2 first=(76.98,13.92) last=(88.98,13.92)
+    glyphs font#0 12pt #ffffffff at (7.2,3.31) "は" n=1 first=(100.98,13.92) last=(100.98,13.92)
+    glyphs font#0 12pt #ffffffff at (7.2,3.31) "再生" n=2 first=(112.98,13.92) last=(124.98,13.92)
+    glyphs font#0 12pt #ffffffff at (7.2,3.31) "しません" n=4 first=(136.98,13.92) last=(172.62,13.92)
+  pop
+pop

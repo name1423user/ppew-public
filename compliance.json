@@ -1,0 +1,70 @@
+{
+  "_説明": "scripts/compliance.py の設定。/adapt がプロジェクトの制約に合わせて書き換える。null は上限なし。forbidden の level は error か warn、in は source（source_globs のファイル）か all。行末に allow-compliance と書いた行は除外される。",
+  "exclude_dirs": [
+    ".git",
+    "node_modules",
+    "target",
+    ".venv",
+    "venv",
+    "__pycache__",
+    "dist",
+    "build",
+    ".check"
+  ],
+  "max_total_mib": null,
+  "max_file_mib": null,
+  "required_files": [
+    "README.md",
+    "VERSION",
+    "CLAUDE.md"
+  ],
+  "source_globs": [
+    "crates/**/*.rs"
+  ],
+  "forbidden": [
+    {
+      "pattern": "\\{\\{[A-Z_]+\\}\\}",
+      "message": "テンプレの穴埋め（{{...}}）が残っています",
+      "level": "warn",
+      "in": "all",
+      "files": [
+        "CLAUDE.md",
+        ".claude/agents/*.md",
+        "scripts/check.sh"
+      ]
+    },
+    {
+      "pattern": "TEMPLATE-STATE",
+      "message": "CLAUDE.md がテンプレの状態のままです（/adapt を実行）",
+      "level": "warn",
+      "in": "all",
+      "files": [
+        "CLAUDE.md"
+      ]
+    },
+    {
+      "pattern": "^\\s*gpui",
+      "message": "ppew-core・ppew-ooxml は GPUI に依存しない（CLAUDE.md 3章。PDF 書き出しと他のアプリが頼る）",
+      "level": "error",
+      "in": "all",
+      "files": [
+        "crates/ppew-core/Cargo.toml",
+        "crates/ppew-ooxml/Cargo.toml"
+      ]
+    },
+    {
+      "pattern": "\\.(unwrap|expect)\\(",
+      "message": "ライブラリのコードで unwrap/expect を使わない（テストは行末に allow-compliance）",
+      "level": "warn",
+      "in": "source",
+      "files": [
+        "crates/ppew-core/src/**",
+        "crates/ppew-ooxml/src/**",
+        "crates/ppew-sml/src/**",
+        "crates/ppew-sheets/src/**",
+        "crates/ppew-ui/src/**"
+      ]
+    }
+  ],
+  "secret_scan_max_mib": 2
+}

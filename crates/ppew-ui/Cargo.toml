@@ -1,0 +1,11 @@
+[package]
+name = "ppew-ui"
+description = "PPEW の各アプリで共用する GPUI の画面部品（D-041）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ppew-core.workspace = true
+gpui.workspace = true

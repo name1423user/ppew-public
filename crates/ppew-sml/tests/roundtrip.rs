@@ -1,0 +1,477 @@
+//! POC-002: 往復保存。IronCalc が保持しない部品・要素が、保存後も元のまま残ること。
+
+use ppew_core::package::{Limits, open_package_bytes};
+use ppew_sml::{open_xlsx_bytes, save_xlsx_preserving};
+use std::collections::BTreeMap;
+
+fn fixture() -> Vec<u8> {
+    let p = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/preserve_parts.xlsx"
+    );
+    std::fs::read(p).expect("見本を読めない")
+}
+
+/// 部品名 → 中身。
+fn parts(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
+    let pkg = open_package_bytes(bytes.to_vec(), &Limits::default()).expect("開けない");
+    let names: Vec<String> = pkg.part_names().map(str::to_string).collect();
+    names
+        .into_iter()
+        .map(|n| {
+            let d = pkg.read_part(&n).expect("部品を読めない");
+            (n, d)
+        })
+        .collect()
+}
+
+/// `PPEW_DUMP_TMP=<フォルダ>` があるとき、編集後の出力をそこへ書く（scripts/check_xlsx_external.py 用）。
+fn dump(name: &str, bytes: &[u8]) {
+    if let Some(d) = std::env::var_os("PPEW_DUMP_TMP") {
+        std::fs::write(std::path::Path::new(&d).join(name), bytes).expect("書き出せない");
+    }
+}
+
+const SHEET1: &str = "/xl/worksheets/sheet1.xml";
+
+#[test]
+fn unchanged_save_keeps_every_part_byte_for_byte() {
+    let orig = fixture();
+    let wb = open_xlsx_bytes(&orig).expect("開けない");
+    let out = save_xlsx_preserving(&orig, &wb).expect("保存できない");
+    assert_eq!(parts(&orig), parts(&out));
+}
+
+#[test]
+fn editing_one_cell_changes_only_that_sheet() {
+    let orig = fixture();
+    let mut wb = open_xlsx_bytes(&orig).expect("開けない");
+    wb.set_input(0, 1, 1, "42").expect("入力できない");
+    let out = save_xlsx_preserving(&orig, &wb).expect("保存できない");
+    dump("edit_one_cell.xlsx", &out);
+    let (a, b) = (parts(&orig), parts(&out));
+    assert_eq!(a.keys().collect::<Vec<_>>(), b.keys().collect::<Vec<_>>());
+    for (name, data) in &a {
+        if name != SHEET1 {
+            assert_eq!(Some(data), b.get(name), "{name} が変わった");
+        }
+    }
+    let new = r#"<c r="A1"><v>42</v></c>"#;
+    let xml = String::from_utf8(b[SHEET1].clone()).expect("UTF-8");
+    assert!(xml.contains(new), "{xml}");
+    // 同じシートの他の要素と他のセルは元のまま（A1 だけが違う）。
+    let old = String::from_utf8(a[SHEET1].clone()).expect("UTF-8");
+    // 依存する A2（=A1*2）の保存値だけ 20 -> 84 に更新される。
+    let back = xml
+        .replace(new, r#"<c r="A1"><v>10</v></c>"#)
+        .replace("<f>A1*2</f><v>84</v>", "<f>A1*2</f><v>20</v>");
+    assert_eq!(back, old);
+    // 保存したものを開き直せる。
+    let again = open_xlsx_bytes(&out).expect("開き直せない");
+    assert_eq!(again.formula_cells().len(), 1);
+}
+
+#[test]
+fn preserved_parts_survive_edits() {
+    let orig = fixture();
+    let mut wb = open_xlsx_bytes(&orig).expect("開けない");
+    // 既存セルの置き換え・文字列・新しい行・新しい列。
+    wb.set_input(0, 1, 2, "a<b&c").expect("入力できない");
+    wb.set_input(0, 5, 3, "=A1+1").expect("入力できない");
+    wb.set_input(0, 2, 3, "true").expect("入力できない");
+    let out = save_xlsx_preserving(&orig, &wb).expect("保存できない");
+    dump("edit_inputs.xlsx", &out);
+    let b = parts(&out);
+    let xml = String::from_utf8(b[SHEET1].clone()).expect("UTF-8");
+    for kept in [
+        "<dataValidations count=\"1\">",
+        "<conditionalFormatting sqref=\"A1:A2\">",
+        "<drawing r:id=\"rId1\"/>",
+    ] {
+        assert!(xml.contains(kept), "{kept} が消えた: {xml}");
+    }
+    assert!(xml.contains("a&lt;b&amp;c"), "{xml}");
+    assert!(
+        xml.contains(r#"<row r="5"><c r="C5"><f>A1+1</f><v>11</v></c></row>"#),
+        "{xml}"
+    );
+    assert!(xml.contains(r#"<c r="C2" t="b"><v>1</v></c>"#), "{xml}");
+    // IronCalc が保持しない部品は全て元と同じバイト。
+    let a = parts(&orig);
+    for name in [
+        "/xl/charts/chart1.xml",
+        "/xl/drawings/drawing1.xml",
+        "/xl/drawings/_rels/drawing1.xml.rels",
+        "/xl/worksheets/_rels/sheet1.xml.rels",
+        "/xl/vbaProject.bin",
+        "/xl/workbook.xml",
+        "/xl/styles.xml",
+        "/xl/sharedStrings.xml",
+        "/xl/worksheets/sheet2.xml",
+    ] {
+        assert!(a.contains_key(name), "見本に {name} が無い");
+        assert_eq!(a.get(name), b.get(name), "{name} が変わった");
+    }
+    // 開き直せて、数式がある。
+    let again = open_xlsx_bytes(&out).expect("開き直せない");
+    assert!(again.formula_cells().iter().any(|c| c.formula == "=A1+1"));
+}
+
+#[test]
+fn recalculated_formula_values_are_written_back() {
+    let orig = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/calc_basic.xlsx"
+    ))
+    .expect("見本を読めない");
+    let mut wb = open_xlsx_bytes(&orig).expect("開けない");
+    // A1=10,B1=3 -> A1=-1,B1=0: A2=-1(数), D2=#DIV/0!(数->エラー), B3="small"(文字列),
+    // D9=FALSE(真偽), A3=SUM=-1, E2(1/0)は変わらず元のまま。
+    wb.set_input(0, 1, 1, "-1").expect("入力できない");
+    wb.set_input(0, 1, 2, "0").expect("入力できない");
+    let out = save_xlsx_preserving(&orig, &wb).expect("保存できない");
+    dump("recalc.xlsx", &out);
+    let xml = String::from_utf8(parts(&out)[SHEET1].clone()).expect("UTF-8");
+    for want in [
+        r#"<c r="A2"><f>A1+B1</f><v>-1</v></c>"#,
+        r#"<c r="D2" t="e"><f>A1/B1</f><v>#DIV/0!</v></c>"#,
+        r#"<c r="B3" t="str"><f>IF(A1&gt;B1,"big","small")</f><v>small</v></c>"#,
+        r#"<c r="D9" t="b"><f>A1&gt;B1</f><v>0</v></c>"#,
+        r#"<c r="E2" t="e"><f>1/0</f><v>#DIV/0!</v></c>"#,
+    ] {
+        assert!(xml.contains(want), "{want} が無い: {xml}");
+    }
+    // 値が変わらない数式セルは元のバイトのまま（A8 は文字列 "two"）。
+    let old = String::from_utf8(parts(&orig)[SHEET1].clone()).expect("UTF-8");
+    let a8 = r#"<c r="A8" t="str"><f>VLOOKUP(2,A5:B7,2,FALSE)</f><v>two</v></c>"#;
+    assert!(old.contains(a8) && xml.contains(a8));
+}
+
+// ---- SH-M5-1a 列の幅・行の高さ・非表示の保存 ----
+
+use ppew_sml::{Edit, Workbook, save_xlsx_preserving_with_heights};
+
+fn read_fixture(name: &str) -> Vec<u8> {
+    let p = format!("{}/../../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read(p).expect("見本を読めない")
+}
+
+fn sheet_xml(bytes: &[u8]) -> String {
+    String::from_utf8(parts(bytes)[SHEET1].clone()).expect("UTF-8")
+}
+
+fn apply(wb: &mut Workbook, e: Edit) {
+    wb.apply(e).expect("操作できない");
+}
+
+fn width(first: i32, last: i32, width: f64) -> Edit {
+    Edit::SetColumnWidth {
+        sheet: 0,
+        first,
+        last,
+        width,
+    }
+}
+
+fn height(first: i32, last: i32, height: f64) -> Edit {
+    Edit::SetRowHeight {
+        sheet: 0,
+        first,
+        last,
+        height,
+    }
+}
+
+fn hide_cols(first: i32, last: i32, hidden: bool) -> Edit {
+    Edit::HideColumns {
+        sheet: 0,
+        first,
+        last,
+        hidden,
+    }
+}
+
+fn hide_rows(first: i32, last: i32, hidden: bool) -> Edit {
+    Edit::HideRows {
+        sheet: 0,
+        first,
+        last,
+        hidden,
+    }
+}
+
+type Layout = (Vec<(u32, f64)>, Vec<(u32, f64)>, Vec<u32>);
+
+/// 表示に使う幅・高さ・手で決めた行（保存して開き直しても同じであるべきもの）。
+fn layout(wb: &Workbook) -> Layout {
+    (wb.col_widths(0), wb.row_heights(0), wb.fixed_rows(0))
+}
+
+const STYLE_COLS: &str =
+    r#"<cols><col min="2" max="3" width="20.7109375" customWidth="1"/></cols>"#;
+
+#[test]
+fn layout_save_rewrites_only_cols_and_row_attributes() {
+    let orig = read_fixture("style_basic.xlsx");
+    let mut wb = open_xlsx_bytes(&orig).expect("開けない");
+    apply(&mut wb, width(3, 3, 12.0)); // B:C の範囲を分ける
+    apply(&mut wb, hide_cols(5, 5, true)); // 設定の無い列
+    apply(&mut wb, height(2, 2, 40.0)); // 手で決めた高さを変える
+    apply(&mut wb, hide_rows(3, 3, true)); // 属性の無い行
+    apply(&mut wb, height(6, 6, 25.5)); // <row> の無い行（中身の後ろ）
+    let out = save_xlsx_preserving(&orig, &wb).expect("保存できない");
+    dump("layout_edit.xlsx", &out);
+    let (a, b) = (parts(&orig), parts(&out));
+    for (name, data) in &a {
+        if name != SHEET1 {
+            assert_eq!(Some(data), b.get(name), "{name} が変わった");
+        }
+    }
+    let xml = sheet_xml(&out);
+    let cols = concat!(
+        r#"<cols><col min="2" max="2" width="20.7109375" customWidth="1"/>"#,
+        r#"<col min="3" max="3" width="12.7109375" customWidth="1"/>"#,
+        r#"<col min="5" max="5" width="9.140625" hidden="1"/></cols>"#
+    );
+    assert!(xml.contains(cols), "{xml}");
+    let rows = [
+        (
+            r#"<row r="2" ht="40" customHeight="1">"#,
+            r#"<row r="2" ht="30" customHeight="1">"#,
+        ),
+        (r#"<row r="3" hidden="1">"#, r#"<row r="3">"#),
+        (
+            r#"<row r="6" ht="25.5" customHeight="1"/></sheetData>"#,
+            "</sheetData>",
+        ),
+    ];
+    let mut back = xml.replace(cols, STYLE_COLS);
+    for (new, old) in rows {
+        assert!(xml.contains(new), "{new} が無い: {xml}");
+        back = back.replace(new, old);
+    }
+    assert_eq!(back, sheet_xml(&orig), "変えた所のほかが変わった");
+    // 開き直すと同じ幅・高さ・非表示。
+    let again = open_xlsx_bytes(&out).expect("開き直せない");
+    assert_eq!(layout(&again), layout(&wb));
+    assert_eq!(
+        again.col_widths(0),
+        vec![(1, 145.0), (2, 89.0), (4, 0.0)],
+        "B=20 字・C=12 字（×7+5 px）・E は非表示"
+    );
+    assert_eq!(again.fixed_rows(0), vec![1, 2, 5]);
+    // 全部元に戻すと全部品が元のバイト。
+    for _ in 0..5 {
+        wb.undo().expect("戻せない");
+    }
+    assert_eq!(
+        parts(&save_xlsx_preserving(&orig, &wb).expect("保存できない")),
+        a
+    );
+}
+
+#[test]
+fn column_width_is_saved_with_padding_like_excel() {
+    // Excel の既定 8.43 字はファイルに 9.140625 で書かれ、64px で表示される（ECMA-376 Part 1 18.3.1.13）。
+    let orig = fixture();
+    let mut wb = open_xlsx_bytes(&orig).expect("開けない");
+    apply(&mut wb, width(1, 1, 8.43));
+    apply(&mut wb, width(2, 2, 10.0));
+    let out = save_xlsx_preserving(&orig, &wb).expect("保存できない");
+    let xml = sheet_xml(&out);
+    assert!(
+        xml.contains(concat!(
+            r#"<cols><col min="1" max="1" width="9.140625" customWidth="1"/>"#,
+            r#"<col min="2" max="2" width="10.7109375" customWidth="1"/></cols>"#
+        )),
+        "{xml}"
+    );
+    let again = open_xlsx_bytes(&out).expect("開き直せない");
+    assert_eq!(
+        again.col_widths(0),
+        vec![(1, 75.0)],
+        "A は既定の 64px、B=10 字は 75px"
+    );
+    assert_eq!(layout(&again), layout(&wb));
+}
+
+#[test]
+fn layout_save_merges_adjacent_equal_columns() {
+    let orig = read_fixture("style_basic.xlsx");
+    let mut wb = open_xlsx_bytes(&orig).expect("開けない");
+    // 画面の 20 字はファイルの 20.7109375（B:C と同じ）
+    apply(&mut wb, width(4, 5, 20.0));
+    let xml = sheet_xml(&save_xlsx_preserving(&orig, &wb).expect("保存できない"));
+    assert!(
+        xml.contains(r#"<cols><col min="2" max="5" width="20.7109375" customWidth="1"/></cols>"#),
+        "{xml}"
+    );
+    // 真ん中を隠すと分かれ、再表示すると1つに戻る。
+    apply(&mut wb, hide_cols(3, 4, true));
+    let xml = sheet_xml(&save_xlsx_preserving(&orig, &wb).expect("保存できない"));
+    assert!(
+        xml.contains(concat!(
+            r#"<cols><col min="2" max="2" width="20.7109375" customWidth="1"/>"#,
+            r#"<col min="3" max="4" width="20.7109375" customWidth="1" hidden="1"/>"#,
+            r#"<col min="5" max="5" width="20.7109375" customWidth="1"/></cols>"#
+        )),
+        "{xml}"
+    );
+    apply(&mut wb, hide_cols(3, 4, false));
+    let xml = sheet_xml(&save_xlsx_preserving(&orig, &wb).expect("保存できない"));
+    assert!(
+        xml.contains(r#"<cols><col min="2" max="5" width="20.7109375" customWidth="1"/></cols>"#),
+        "{xml}"
+    );
+    for _ in 0..3 {
+        wb.undo().expect("戻せない");
+    }
+    assert_eq!(
+        parts(&save_xlsx_preserving(&orig, &wb).expect("保存できない")),
+        parts(&orig)
+    );
+}
+
+#[test]
+fn layout_save_inserts_cols_before_sheet_data_and_rows_in_place() {
+    let orig = fixture(); // preserve_parts: <cols> が無い
+    let mut wb = open_xlsx_bytes(&orig).expect("開けない");
+    apply(&mut wb, width(1, 1, 15.25));
+    apply(&mut wb, hide_rows(2, 2, true));
+    apply(&mut wb, hide_rows(1, 1, true));
+    apply(&mut wb, height(1, 1, 18.75)); // 隠したまま高さも決める
+    let out = save_xlsx_preserving(&orig, &wb).expect("保存できない");
+    dump("layout_insert.xlsx", &out);
+    let xml = sheet_xml(&out);
+    let back = xml
+        .replace(
+            r#"<cols><col min="1" max="1" width="15.9609375" customWidth="1"/></cols><sheetData>"#,
+            "<sheetData>",
+        )
+        .replace(
+            r#"<row r="1" ht="18.75" customHeight="1" hidden="1">"#,
+            r#"<row r="1">"#,
+        )
+        .replace(r#"<row r="2" hidden="1">"#, r#"<row r="2">"#);
+    assert_eq!(back, sheet_xml(&orig), "{xml}");
+    let again = open_xlsx_bytes(&out).expect("開き直せない");
+    assert_eq!(layout(&again), layout(&wb));
+    assert_eq!(again.fixed_rows(0), vec![0, 1]);
+    assert_eq!(again.cell_text(0, 1, 1), "10", "隠した行の中身は残る");
+}
+
+#[test]
+fn layout_save_limits_exact() {
+    let orig = fixture();
+    let mut wb = open_xlsx_bytes(&orig).expect("開けない");
+    apply(&mut wb, width(2, 2, ppew_sml::COL_WIDTH_MAX));
+    apply(&mut wb, height(3, 3, ppew_sml::ROW_HEIGHT_MAX));
+    apply(&mut wb, hide_cols(16_384, 16_384, true));
+    apply(&mut wb, hide_rows(1_048_576, 1_048_576, true));
+    // 1つ超えは操作で断る（保存まで来ない）。
+    assert!(
+        wb.apply(width(2, 2, ppew_sml::COL_WIDTH_MAX + 0.01))
+            .is_err()
+    );
+    assert!(
+        wb.apply(height(2, 2, ppew_sml::ROW_HEIGHT_MAX + 0.01))
+            .is_err()
+    );
+    assert!(wb.apply(hide_cols(16_385, 16_385, true)).is_err());
+    assert!(wb.apply(hide_rows(1_048_577, 1_048_577, true)).is_err());
+    let out = save_xlsx_preserving(&orig, &wb).expect("保存できない");
+    dump("layout_limits.xlsx", &out);
+    let xml = sheet_xml(&out);
+    for want in [
+        r#"<cols><col min="2" max="2" width="255.7109375" customWidth="1"/>"#,
+        r#"<col min="16384" max="16384" width="9.140625" hidden="1"/></cols>"#,
+        r#"<row r="3" ht="409" customHeight="1"/>"#,
+        r#"<row r="1048576" hidden="1"/></sheetData>"#,
+    ] {
+        assert!(xml.contains(want), "{want} が無い: {xml}");
+    }
+    let again = open_xlsx_bytes(&out).expect("開き直せない");
+    assert_eq!(layout(&again), layout(&wb));
+    assert_eq!(again.col_widths(0)[0], (1, 1790.0));
+    assert!(again.row_heights(0).contains(&(2, 409.0 * 96.0 / 72.0)));
+}
+
+#[test]
+fn layout_save_with_format_change() {
+    let orig = read_fixture("style_basic.xlsx");
+    let mut wb = open_xlsx_bytes(&orig).expect("開けない");
+    apply(&mut wb, width(3, 3, 12.0));
+    apply(
+        &mut wb,
+        Edit::SetFormat {
+            sheet: 0,
+            range: (1, 1, 1, 1),
+            change: ppew_sml::FormatChange {
+                bold: Some(false),
+                ..Default::default()
+            },
+        },
+    );
+    // 幅と書式を一緒に保存できる（SH-M5-1d）。A1 は太字を外すと元の xf 0 と同じ（s を書かない）
+    let out = save_xlsx_preserving(&orig, &wb).expect("保存できない");
+    let again = open_xlsx_bytes(&out).expect("開き直せない");
+    assert_eq!(layout(&again), layout(&wb));
+    assert!(!again.cell_style(0, 0, 0).bold);
+    assert!(
+        sheet_xml(&out).contains(r#"<c r="A1" t="inlineStr">"#),
+        "{}",
+        sheet_xml(&out)
+    );
+    let mut wb = open_xlsx_bytes(&orig).expect("開けない");
+    apply(&mut wb, hide_rows(2, 2, true));
+    apply(
+        &mut wb,
+        Edit::InsertRows {
+            sheet: 0,
+            at: 1,
+            count: 1,
+        },
+    );
+    // 行の挿入は保存できる（SH-M5-1c）。隠した行も一緒に動く。
+    let out = save_xlsx_preserving(&orig, &wb).expect("保存できない");
+    let again = open_xlsx_bytes(&out).expect("開き直せない");
+    assert_eq!(layout(&again), layout(&wb));
+    assert!(
+        sheet_xml(&out).contains(r#"<row r="3" ht="30" customHeight="1" hidden="1">"#),
+        "{}",
+        sheet_xml(&out)
+    );
+}
+
+#[test]
+fn layout_save_auto_heights_only_on_edited_rows() {
+    let orig = read_fixture("style_basic.xlsx");
+    // 編集が無ければ、画面の広げた高さを渡しても全部品が元のバイト（B1 は 14pt で ht が無い）。
+    let wb = open_xlsx_bytes(&orig).expect("開けない");
+    let grown = [(0, 0, 27.0), (0, 1, 60.0), (0, 2, 30.0)];
+    let out = save_xlsx_preserving_with_heights(&orig, &wb, &grown).expect("保存できない");
+    assert_eq!(parts(&out), parts(&orig));
+    // 1 行目と 2 行目（手で決めた高さ）を編集: 1 行目だけ ht を customHeight なしで書く。
+    let mut wb = open_xlsx_bytes(&orig).expect("開けない");
+    wb.set_input(0, 1, 3, "6").expect("入力できない");
+    wb.set_input(0, 2, 1, "2").expect("入力できない");
+    let out = save_xlsx_preserving_with_heights(&orig, &wb, &grown).expect("保存できない");
+    dump("layout_auto.xlsx", &out);
+    let xml = sheet_xml(&out);
+    assert!(xml.contains(r#"<row r="1" ht="20.25">"#), "{xml}");
+    assert!(
+        xml.contains(r#"<row r="2" ht="30" customHeight="1">"#),
+        "{xml}"
+    );
+    assert!(
+        xml.contains(r#"<row r="3">"#),
+        "編集していない行は書かない: {xml}"
+    );
+    let again = open_xlsx_bytes(&out).expect("開き直せない");
+    assert_eq!(
+        again.fixed_rows(0),
+        vec![1],
+        "自動の高さは手で決めた扱いにならない"
+    );
+    assert!(again.row_heights(0).contains(&(0, 27.0)));
+}

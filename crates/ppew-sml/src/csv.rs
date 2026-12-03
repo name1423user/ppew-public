@@ -1,0 +1,484 @@
+//! CSV / TSV の読み込みと保存（D-038）。値は数式として評価しない。
+
+use crate::{OpenError, SmlLimits, Workbook};
+use ironcalc::base::Model;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// 文字コード。自動で判定するのは UTF-8（BOM の有無）と Shift_JIS だけ。他は呼び出し側のダイアログで選ばせる。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CsvEncoding {
+    Utf8,
+    /// BOM 付き UTF-8（保存でも BOM を付ける）。
+    Utf8Bom,
+    ShiftJis,
+    EucJp,
+    Gb18030,
+    Big5,
+    EucKr,
+    Windows1252,
+}
+
+impl CsvEncoding {
+    /// ダイアログで選べる順。
+    pub const ALL: [CsvEncoding; 8] = [
+        Self::Utf8,
+        Self::Utf8Bom,
+        Self::ShiftJis,
+        Self::EucJp,
+        Self::Gb18030,
+        Self::Big5,
+        Self::EucKr,
+        Self::Windows1252,
+    ];
+
+    /// ダイアログに出す名前。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Utf8 => "UTF-8",
+            Self::Utf8Bom => "UTF-8（BOM 付き）",
+            Self::ShiftJis => "Shift_JIS",
+            Self::EucJp => "EUC-JP",
+            Self::Gb18030 => "GB18030（簡体字中国語）",
+            Self::Big5 => "Big5（繁体字中国語）",
+            Self::EucKr => "EUC-KR（韓国語）",
+            Self::Windows1252 => "Windows-1252（西欧）",
+        }
+    }
+
+    fn encoding(self) -> &'static encoding_rs::Encoding {
+        match self {
+            Self::Utf8 | Self::Utf8Bom => encoding_rs::UTF_8,
+            Self::ShiftJis => encoding_rs::SHIFT_JIS,
+            Self::EucJp => encoding_rs::EUC_JP,
+            Self::Gb18030 => encoding_rs::GB18030,
+            Self::Big5 => encoding_rs::BIG5,
+            Self::EucKr => encoding_rs::EUC_KR,
+            Self::Windows1252 => encoding_rs::WINDOWS_1252,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CsvOptions {
+    /// None なら BOM → 厳密な UTF-8 → Shift_JIS の順に判定する。
+    pub encoding: Option<CsvEncoding>,
+    /// None なら先頭行から判定する（`,` タブ `;`）。
+    pub delimiter: Option<u8>,
+    /// 読めないバイトを U+FFFD に置き換えて読む（false なら NeedEncoding）。
+    /// encoding が None で判定できなければ UTF-8 として置き換える。置き換えたら警告を足す。
+    pub replace_invalid: bool,
+}
+
+/// 元の文字コードと区切り。保存で使う。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CsvSaveInfo {
+    pub encoding: CsvEncoding,
+    pub delimiter: u8,
+    /// 読み込みで U+FFFD に置き換えた文字の数（0 でなければ上書きしない。[`check_csv_overwrite`]）。
+    pub replaced: usize,
+    /// 行の上限で途中までしか読めなかった（上書きすると残りが消える）。
+    pub truncated: bool,
+}
+
+const BOM: &[u8] = b"\xEF\xBB\xBF";
+/// 1つのセルの文字数の上限（Excel と同じ 32,767）。長いフィールドはここで切り、上書きを断る。
+pub const CELL_MAX_CHARS: usize = 32_767;
+/// フィールドを [`CELL_MAX_CHARS`] で切ったときの警告。
+pub const MSG_CSV_CELL_CUT: &str =
+    "32,767 文字を超えるセルは、超えた分を読み込んでいません（上書きはできません）";
+const MAX_ROWS: usize = 1_048_576;
+/// 置き換えて読んだ CSV の上書きを断る理由（元の文字が失われるため）。
+pub const MSG_CSV_REPLACED: &str = "読めない文字を置き換えて開いた CSV には上書きしません（元の文字が失われます）。別名で保存してください";
+
+/// 上書きしてよいか。置き換えて読んだものは断る（別名保存は呼び出し側で .xlsx に）。
+pub fn check_csv_overwrite(info: &CsvSaveInfo) -> Result<(), crate::SaveError> {
+    if info.replaced > 0 {
+        return Err(crate::SaveError::Unsupported(MSG_CSV_REPLACED));
+    }
+    Ok(())
+}
+
+/// 読めないバイトを U+FFFD にして読む。戻り値は（文字列、置き換えた数、最初に置き換えた行）。
+fn decode_lossy(bytes: &[u8], enc: &'static encoding_rs::Encoding) -> (String, usize, usize) {
+    use encoding_rs::DecoderResult;
+    let mut d = enc.new_decoder_without_bom_handling();
+    let (mut out, mut rest) = (String::new(), bytes);
+    let (mut n, mut first_line) = (0, 0);
+    loop {
+        let need = d
+            .max_utf8_buffer_length_without_replacement(rest.len())
+            .unwrap_or(rest.len().saturating_mul(3))
+            .saturating_add(4);
+        out.reserve(need);
+        let (r, read) = d.decode_to_string_without_replacement(rest, &mut out, true);
+        rest = &rest[read..];
+        match r {
+            DecoderResult::InputEmpty => break,
+            DecoderResult::OutputFull => {}
+            DecoderResult::Malformed(..) => {
+                if n == 0 {
+                    first_line = out.matches('\n').count() + 1;
+                }
+                n += 1;
+                out.push('\u{FFFD}');
+            }
+        }
+    }
+    (out, n, first_line)
+}
+
+/// 戻り値は（文字列、文字コード、置き換えた数、最初に置き換えた行）。
+fn decode(
+    bytes: &[u8],
+    opts: &CsvOptions,
+) -> Result<(String, CsvEncoding, usize, usize), OpenError> {
+    use CsvEncoding::*;
+    let (enc, body) = match (opts.encoding, bytes.strip_prefix(BOM)) {
+        (Some(e @ (Utf8 | Utf8Bom)), Some(rest)) => (e, rest),
+        (None, Some(rest)) => (Utf8Bom, rest),
+        (Some(e), _) => (e, bytes),
+        (None, None) => (Utf8, bytes),
+    };
+    let strict = |e: CsvEncoding| {
+        e.encoding()
+            .decode_without_bom_handling_and_without_replacement(body)
+            .map(|s| (s.into_owned(), e, 0, 0))
+    };
+    let auto_sjis = opts.encoding.is_none() && enc == Utf8;
+    if let Some(r) = strict(enc).or_else(|| auto_sjis.then(|| strict(ShiftJis)).flatten()) {
+        return Ok(r);
+    }
+    if !opts.replace_invalid {
+        return Err(OpenError::NeedEncoding);
+    }
+    let (s, n, line) = decode_lossy(body, enc.encoding());
+    Ok((s, enc, n, line))
+}
+
+fn sniff_delimiter(text: &str) -> u8 {
+    let line = text.lines().next().unwrap_or("");
+    b",\t;"
+        .iter()
+        .copied()
+        .max_by_key(|d| (line.bytes().filter(|b| b == d).count(), *d == b','))
+        .unwrap_or(b',')
+}
+
+/// 数値は「文字に戻しても同じ」ものだけ数値にする（先頭ゼロ・長い数字列・`+5`・`1.50` は文字のまま）。
+fn as_number(s: &str) -> Option<f64> {
+    let n: f64 = s.parse().ok()?;
+    (n.is_finite() && n.to_string() == s).then_some(n)
+}
+
+pub fn open_csv_bytes(
+    bytes: &[u8],
+    opts: &CsvOptions,
+) -> Result<(Workbook, CsvSaveInfo), OpenError> {
+    open_csv_bytes_limited(bytes, opts, MAX_ROWS)
+}
+
+/// 行の上限を指定して開く（テストで小さくできる）。
+pub fn open_csv_bytes_limited(
+    bytes: &[u8],
+    opts: &CsvOptions,
+    max_rows: usize,
+) -> Result<(Workbook, CsvSaveInfo), OpenError> {
+    open_csv_inner(bytes, opts, max_rows, &SmlLimits::default())
+}
+
+fn open_csv_inner(
+    bytes: &[u8],
+    opts: &CsvOptions,
+    max_rows: usize,
+    limits: &SmlLimits,
+) -> Result<(Workbook, CsvSaveInfo), OpenError> {
+    let (text, encoding, replaced, first_line) = decode(bytes, opts)?;
+    let delimiter = opts.delimiter.unwrap_or_else(|| sniff_delimiter(&text));
+    let mut model = Model::new_empty("book", "en", "UTC", "en").map_err(OpenError::Xlsx)?;
+    let mut rd = csv::ReaderBuilder::new()
+        .has_headers(false)
+        .flexible(true)
+        .delimiter(delimiter)
+        .from_reader(text.as_bytes());
+    let (mut cells, mut warnings, mut truncated) = (0u64, Vec::new(), false);
+    let mut truncated_cell = false;
+    if replaced > 0 {
+        warnings.push(format!(
+            "読めない文字を{replaced}文字「\u{FFFD}」に置き換えました（最初は{first_line}行目あたり）"
+        ));
+    }
+    for (i, rec) in rd.records().enumerate() {
+        let rec = rec.map_err(|e| OpenError::Xlsx(e.to_string()))?;
+        if i >= max_rows {
+            truncated = true;
+            warnings.push(format!(
+                "行が多すぎるため、{}行目以降は読み込んでいません",
+                max_rows + 1
+            ));
+            break;
+        }
+        if rec.len() as u64 > limits.max_cols {
+            return Err(OpenError::TooManyCols);
+        }
+        for (j, f) in rec.iter().enumerate() {
+            if f.is_empty() {
+                continue;
+            }
+            cells += 1;
+            if cells > limits.max_cells {
+                return Err(OpenError::TooManyCells);
+            }
+            let f = match f.char_indices().nth(CELL_MAX_CHARS) {
+                Some((cut, _)) => {
+                    if !truncated_cell {
+                        truncated_cell = true;
+                        warnings.push(MSG_CSV_CELL_CUT.to_string());
+                    }
+                    &f[..cut]
+                }
+                None => f,
+            };
+            let (r, c) = (i as i32 + 1, j as i32 + 1);
+            match as_number(f) {
+                Some(n) => model.update_cell_with_number(0, r, c, n),
+                // 文字は quote 付きで入るので "=1+1" も式にならない。
+                None => model.update_cell_with_text(0, r, c, f),
+            }
+            .map_err(OpenError::Xlsx)?;
+        }
+    }
+    let wb = Workbook {
+        model,
+        dirty: BTreeSet::new(),
+        frozen: BTreeMap::new(),
+        prints: Vec::new(),
+        history: Default::default(),
+        charts: Vec::new(),
+        pivots: Vec::new(),
+        warnings,
+    };
+    Ok((
+        wb,
+        CsvSaveInfo {
+            encoding,
+            delimiter,
+            replaced,
+            truncated: truncated || truncated_cell,
+        },
+    ))
+}
+
+/// 保存前の警告（CSV は1枚目の値だけ保存する）。
+pub fn csv_save_warning(_wb: &Workbook) -> Option<String> {
+    Some("書式や2枚目以降のシートは保存されません".to_string())
+}
+
+/// 元の文字コードに無い文字があるときに上書きを断る理由（数値文字参照に化けるため）。
+pub const MSG_CSV_UNMAPPABLE: &str =
+    "元の文字コードに無い文字があるため CSV には上書きしません。別名で保存してください";
+
+/// 1枚目のシートを区切りで書いた文字。数式セルは計算結果。書き出せなければ Err。
+fn csv_text(wb: &Workbook, info: &CsvSaveInfo) -> Result<String, crate::SaveError> {
+    use crate::Value;
+    const FAIL: crate::SaveError = crate::SaveError::Broken("CSV を書き出せません");
+    let (rows, _) = wb.sheet_dims(0);
+    let ws = wb.model.workbook.worksheet(0).map_err(|_| FAIL)?;
+    let mut w = csv::WriterBuilder::new()
+        .delimiter(info.delimiter)
+        .terminator(csv::Terminator::CRLF)
+        .flexible(true)
+        .from_writer(Vec::new());
+    // 数値だけは表示の丸めを避けて全桁で書く。文字・TRUE / FALSE・エラーは cell_text と同じ
+    let field = |r, c| match wb.value(0, r, c) {
+        Value::Number(n) => n.to_string(),
+        _ => wb.cell_text(0, r, c),
+    };
+    for r in 1..=rows {
+        // 行ごとに値のある最後の列まで（離れた2セルで 行×全列 を書かない。書式だけのセルは数えない）
+        let last = ws
+            .sheet_data
+            .columns_in_row(r)
+            .into_iter()
+            .rev()
+            .find(|&c| !field(r, c).is_empty())
+            .unwrap_or(0);
+        // 空の行は csv が `""` と書く（読むとき空の行は飛ばされるので、行の位置が保たれる）
+        w.write_record((1..=last).map(|c| field(r, c)))
+            .map_err(|_| FAIL)?;
+    }
+    let bytes = w.into_inner().map_err(|_| FAIL)?;
+    String::from_utf8(bytes).map_err(|_| FAIL)
+}
+
+/// 上書き保存のバイト列（元の文字コード・区切り）。[`check_csv_overwrite`] で断るもの、元の文字コードに
+/// 無い文字があるもの（[`MSG_CSV_UNMAPPABLE`]）、書き出せないものは Err（黙って化けさせない）。
+pub fn save_csv_checked(wb: &Workbook, info: &CsvSaveInfo) -> Result<Vec<u8>, crate::SaveError> {
+    check_csv_overwrite(info)?;
+    let text = csv_text(wb, info)?;
+    let (body, _, unmappable) = info.encoding.encoding().encode(&text);
+    if unmappable {
+        return Err(crate::SaveError::Unsupported(MSG_CSV_UNMAPPABLE));
+    }
+    Ok(match info.encoding {
+        CsvEncoding::Utf8Bom => [BOM, &body].concat(),
+        _ => body.into_owned(),
+    })
+}
+
+/// 1枚目のシートを元の文字コード・区切りで書く。数式セルは計算結果。
+/// その文字コードに無い文字は数値文字参照になり、書き出しの失敗は空になる。上書きには
+/// [`save_csv_checked`] を使う（こちらは置き換えまでの互換）。
+pub fn save_csv(wb: &Workbook, info: &CsvSaveInfo) -> Vec<u8> {
+    let text = csv_text(wb, info).unwrap_or_default();
+    let body = info.encoding.encoding().encode(&text).0;
+    match info.encoding {
+        CsvEncoding::Utf8Bom => [BOM, &body].concat(),
+        _ => body.into_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lim(cols: u64, cells: u64) -> SmlLimits {
+        SmlLimits {
+            max_cols: cols,
+            max_cells: cells,
+            ..SmlLimits::default()
+        }
+    }
+
+    fn open(text: &str, l: &SmlLimits) -> Result<Workbook, OpenError> {
+        open_csv_inner(text.as_bytes(), &CsvOptions::default(), MAX_ROWS, l).map(|r| r.0)
+    }
+
+    #[test]
+    fn comma_wins_ties() {
+        assert_eq!(sniff_delimiter("abc\r\n"), b',');
+        assert_eq!(sniff_delimiter("a;b,c\r\n"), b',');
+        assert_eq!(sniff_delimiter("a;b;c,d\r\n"), b';');
+    }
+
+    #[test]
+    fn column_limit_exact_and_one_over() {
+        assert!(open("1,2\r\n", &lim(2, 100)).is_ok());
+        assert!(matches!(
+            open("1,2,3\r\n", &lim(2, 100)),
+            Err(OpenError::TooManyCols)
+        ));
+    }
+
+    #[test]
+    fn cell_limit_exact_and_one_over_skips_empty_fields() {
+        assert!(open("1,,2\r\n3\r\n", &lim(100, 3)).is_ok());
+        assert!(matches!(
+            open("1,2\r\n3,4\r\n", &lim(100, 3)),
+            Err(OpenError::TooManyCells)
+        ));
+    }
+
+    #[test]
+    fn numbers_are_saved_with_full_precision() {
+        let text = "0.30000000000000004,TRUE,FALSE,x,001,=1+1\r\n";
+        let (mut wb, info) = open_csv_bytes(text.as_bytes(), &CsvOptions::default()).unwrap();
+        assert_eq!(wb.cell_text(0, 1, 1), "0.3");
+        assert_eq!(save_csv(&wb, &info), text.as_bytes());
+        // CSV の TRUE は文字のまま。真偽値は数式の結果でだけ出る
+        wb.set_input(0, 1, 7, "=1=1").unwrap();
+        wb.set_input(0, 1, 8, "=1=2").unwrap();
+        assert_eq!(wb.value(0, 1, 7), crate::Value::Bool(true));
+        assert_eq!(
+            save_csv(&wb, &info),
+            b"0.30000000000000004,TRUE,FALSE,x,001,=1+1,TRUE,FALSE\r\n"
+        );
+        assert_eq!(
+            save_csv_checked(&wb, &info).ok().as_deref(),
+            Some(&b"0.30000000000000004,TRUE,FALSE,x,001,=1+1,TRUE,FALSE\r\n"[..])
+        );
+    }
+
+    #[test]
+    fn csv_overwrite_refuses_characters_missing_from_the_encoding() {
+        let sjis = |text: &str| {
+            let (body, _, bad) = encoding_rs::SHIFT_JIS.encode(text);
+            assert!(!bad);
+            body.into_owned()
+        };
+        let opts = CsvOptions {
+            encoding: Some(CsvEncoding::ShiftJis),
+            ..CsvOptions::default()
+        };
+        let (mut wb, info) = open_csv_bytes(&sjis("あ,1\r\n"), &opts).unwrap();
+        assert_eq!(info.encoding, CsvEncoding::ShiftJis);
+        assert_eq!(save_csv_checked(&wb, &info).ok(), Some(sjis("あ,1\r\n")));
+        // 絵文字は Shift_JIS に無い。互換の save_csv は数値文字参照に化ける
+        wb.set_input(0, 1, 2, "😀").unwrap();
+        assert!(matches!(
+            save_csv_checked(&wb, &info),
+            Err(crate::SaveError::Unsupported(m)) if m == MSG_CSV_UNMAPPABLE
+        ));
+        assert_eq!(save_csv(&wb, &info), b"\x82\xa0,&#128512;\r\n");
+        // 置き換えて読んだものも断る（check_csv_overwrite と同じ）
+        let replaced = CsvSaveInfo {
+            replaced: 1,
+            ..info
+        };
+        assert!(matches!(
+            save_csv_checked(&wb, &replaced),
+            Err(crate::SaveError::Unsupported(m)) if m == MSG_CSV_REPLACED
+        ));
+        // UTF-8 にはどの文字もある
+        let utf8 = CsvSaveInfo {
+            encoding: CsvEncoding::Utf8,
+            ..info
+        };
+        assert_eq!(
+            save_csv_checked(&wb, &utf8).ok(),
+            Some("あ,😀\r\n".as_bytes().to_vec())
+        );
+    }
+
+    #[test]
+    fn csv_save_writes_each_row_up_to_its_last_value() {
+        let (mut wb, info) = open_csv_bytes(b"1,,2\r\n3\r\n", &CsvOptions::default()).unwrap();
+        // 離れたセル（XFD3）と、書式だけのセル（A1 の行の Z 列）
+        wb.set_input(0, 4, 16_384, "x").unwrap();
+        wb.apply(crate::Edit::SetFormat {
+            sheet: 0,
+            range: (1, 26, 1, 26),
+            change: crate::FormatChange {
+                bold: Some(true),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+        let want = format!("1,,2\r\n3\r\n\"\"\r\n{}x\r\n", ",".repeat(16_383));
+        let out = save_csv_checked(&wb, &info).unwrap();
+        assert_eq!(String::from_utf8(out.clone()).unwrap(), want);
+        // 開き直しても同じ位置（空の行は `""` で残る）
+        let (back, _) = open_csv_bytes(&out, &CsvOptions::default()).unwrap();
+        assert_eq!(back.value(0, 1, 3), crate::Value::Number(2.0));
+        assert_eq!(back.value(0, 2, 1), crate::Value::Number(3.0));
+        assert_eq!(back.value(0, 4, 16_384), crate::Value::Text("x".into()));
+        assert_eq!(back.sheet_dims(0), (4, 16_384));
+    }
+
+    #[test]
+    fn csv_cell_length_exact_and_one_over() {
+        let exact = "あ".repeat(CELL_MAX_CHARS);
+        let (wb, info) =
+            open_csv_bytes(format!("{exact},1\r\n").as_bytes(), &CsvOptions::default()).unwrap();
+        assert_eq!(wb.cell_text(0, 1, 1), exact);
+        assert!(!info.truncated && wb.warnings().is_empty());
+        assert!(save_csv_checked(&wb, &info).is_ok());
+        // 1文字超え: 32,767 文字に切り、警告を出し、上書きを断る印を付ける（2つ目の長いセルでも警告は1つ）
+        let over = format!("{exact}い,1,{exact}う\r\n");
+        let (wb, info) = open_csv_bytes(over.as_bytes(), &CsvOptions::default()).unwrap();
+        assert_eq!(wb.cell_text(0, 1, 1), exact);
+        assert_eq!(wb.cell_text(0, 1, 3), exact);
+        assert_eq!(wb.value(0, 1, 2), crate::Value::Number(1.0));
+        assert!(info.truncated);
+        assert_eq!(wb.warnings(), [MSG_CSV_CELL_CUT.to_string()]);
+    }
+}

@@ -1,0 +1,23 @@
+Windows Registry Editor Version 5.00
+
+[HKEY_CURRENT_USER\Software\Classes\PPEWSlides.Presentation]
+@="PPEW Slides Presentation"
+
+[HKEY_CURRENT_USER\Software\Classes\PPEWSlides.Presentation\shell\open\command]
+@="\"C:\\Program Files\\PPEW Slides\\ppew-slides.exe\" \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\.pptx\OpenWithProgids]
+"PPEWSlides.Presentation"=""
+
+[HKEY_CURRENT_USER\Software\Classes\.ppt\OpenWithProgids]
+"PPEWSlides.Presentation"=""
+
+[HKEY_CURRENT_USER\Software\Classes\Applications\ppew-slides.exe]
+"FriendlyAppName"="PPEW Slides"
+
+[HKEY_CURRENT_USER\Software\Classes\Applications\ppew-slides.exe\shell\open\command]
+@="\"C:\\Program Files\\PPEW Slides\\ppew-slides.exe\" \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\Applications\ppew-slides.exe\SupportedTypes]
+".pptx"=""
+".ppt"=""

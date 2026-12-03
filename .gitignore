@@ -1,0 +1,12 @@
+.check/
+.env
+.env.*
+/target/
+mutants.out/
+__pycache__/
+.DS_Store
+# 人からもらった資料をルートに置いたときに入れない（CLAUDE.md 0章）
+/*.pptx
+/*.xlsx
+/*.docx
+/*.pdf

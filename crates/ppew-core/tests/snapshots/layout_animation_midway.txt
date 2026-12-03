@@ -1,0 +1,13 @@
+size 960x540 fonts=0 images=0
+transform [1 0 0 1 -50 100]
+  fill #0000c8ff M(0,0) L(200,0) L(200,100) L(0,100) Z
+  stroke #000000ff w=1 M(0,0) L(200,0) L(200,100) L(0,100) Z
+pop
+transform [1 0 0 1 150 125]
+  fill #0000c8ff M(0,0) L(100,0) L(100,50) L(0,50) Z
+  stroke #000000ff w=1 M(0,0) L(100,0) L(100,50) L(0,50) Z
+pop
+transform [1 0 0 1 340 100]
+  fill #0000c8ff M(0,0) L(200,0) L(200,100) L(0,100) Z
+  stroke #000000ff w=1 M(0,0) L(200,0) L(200,100) L(0,100) Z
+pop

@@ -1,0 +1,257 @@
+# 設計判断の記録（リードが書く）
+
+1件ずつ: 日付・決めたこと・理由・捨てた案。
+
+- D-001 2026-11-20: PPEW Slides / Sheets / Writer / PDF を、この `ppew` リポジトリの1つの Cargo workspace に同居させる。ppew-core・ppew-ooxml は path 依存。理由: るりあの指示（用意したリポジトリが1つ）。共用 crate の変更を全アプリで同時に検証できる。捨てた案: アプリごとに別リポジトリ＋ppew-core を git 依存（各 SPEC の当初案）。これで Slides 以外の SPEC の「ppew-core を別リポジトリにするか」（Sheets TBD-001 / Writer TBD-002 / PDF TBD-003）は解消。
+- D-002 2026-11-20: 版番号は `VERSION` をリポジトリで1つ持ち、台帳には `ppew` で登録。当面は Slides の PLAN の節目で上げる。理由: 台帳が1リポジトリ1行。捨てた案: アプリごとに版番号ファイルと台帳の行を分ける（Sheets 着手時に再検討）。
+- D-003 2026-11-20: GPUI は Zed のタグ v1.29.2（コミット 2de9e435a5d98657f35c260b5f4dd0979df659e6）に固定する（Slides TBD-001 の解消）。`gpui_platform` も同じ rev。Rust は Zed に合わせて 1.98.1（`rust-toolchain.toml`）。理由: M0 時点の Zed の最新リリース（2026-11-20 に `git ls-remote` で確認、プレリリースを除く）。gpui-component は M0 では使わない（必要になったら確認する）。捨てた案: crates.io の gpui 0.2 系（更新停止）。
+- D-004 2026-11-20: M1-T01 のため `zip` と `quick-xml` を直接の依存に加える（るりあ許可済み、2026-11-20）。版は ooxmlsdk が使う版（zip 9.2 系・quick-xml 0.41 系）にそろえ、重複させない。M1 で SPEC 8章の parley・krilla・ooxmlsdk・office_oxide も導入する。
+- D-005 2026-11-20: CHECKS 作成時に見つかった PLAN の書き方のずれを、次のとおり読み替える（PLAN 本文は直さない）。
+  - 往復保存テストは `crates/ppew-ooxml/tests/roundtrip.rs` に置く（ルートは package の無い workspace なので、ルートの `tests/` はビルドされない）。自作見本はルートの `tests/fixtures/`。
+  - `cargo test -p X a b` のように絞り込みを2つ書いた検証コマンドは、`cargo test -p X -- a b` として実行する。
+  - `cargo fuzz` は nightly が要る。stable 固定の check.sh には入れず、fuzz ターゲットはビルドできる形で置き、実行は nightly がある環境で行う。
+  - check.sh は `tests/fixtures/` の自作見本で往復保存を必ず確かめる。`PPEW_FIXTURES` が無いときは実物の見本を使うテストを skip する。
+  - `bench-input`（M4-T05）は perf-engineer が作る。
+- D-006 2026-11-20: フォントの代わりの最後の砦として Noto Sans JP（可変フォント、SIL OFL 1.1）を `assets/fonts/` に同梱する（SPEC 7章）。出典: google/fonts の `ofl/notosansjp/`。
+- D-007 2026-11-20: パッケージ読み込みの上限のうち SPEC に数字が無いものを、部品数 10,000、展開率を当てはめない最小の大きさ 1 MiB とする（io-engineer の案を採用）。部品名の `:`・UTF-8 以外の名前、UTF-16 の XML は拒否する（Office は使わない。他ソフト製のファイルで問題が出たら見直す）。
+- D-008 2026-11-21: 往復保存（TBD-002）は ooxmlsdk の保存をやめ、自前の保存層にする。変えた部品だけ書き直し、他の zip 項目は `zip::ZipWriter::raw_copy_file` で元の圧縮データのまま写す。理由: ooxmlsdk は `[Content_Types].xml` と全 `.rels` を毎回書き直す（属性順・宣言の引用符が変わり、OPC 外の拡張が消えうる）。製品として「触っていない部品はバイト単位で同じ」を保証したい。M4-T01（変えた所だけ書き換える）にもそのまま使える。読み込みも ooxmlsdk の型を使わず quick-xml の小さな木で行っている（SourceRef の正確さと上限の扱いのため）。ooxmlsdk は当面、検証用（テストで PowerPoint 互換の構造かを確かめる）に残し、不要になれば外す。
+- D-009 2026-11-21: ppew-ooxml が workspace の `quick-xml` を依存に、`zip` を dev-dependency に使うことを承認（D-004 の範囲。新しい crate ではない）。
+- D-010 2026-11-21: マスター・レイアウト由来の飾りの図形は、スライドの `shapes` の先頭に入れ、`Shape::inherited = true` で区別する（UI は選べない・編集できないものとして扱う）。改行（`a:br`）は Run の文字 `"\n"` で表す。
+- D-011 2026-11-21（るりあ）: .ppt の読み込み（M2-T05）は案 A。文字・画像・表は office_oxide で読み、図形の位置・大きさとスライドの大きさは `office_oxide::cfb::CfbReader` で取り出したストリームのレコード（anchor など）を自前で読む。office_oxide 0.1.17 の公開 API に位置が無いため（docs/vendor/office_oxide/API-NOTES.md）。
+- D-012 2026-11-21（るりあ）: .ppt を開いた資料の保存は .pptx で別名保存させる形でよい。文言は「.ppt には上書きできません。.pptx として保存してください」（SPEC 5章の表）。保存するまで自動保存しない。実装は M4-T02 で `save_target` を使う。
+- D-013 2026-11-21（io-engineer 案をリードが採用）: スライドの複製・レイアウトから追加の保存方針。新しいスライドはスライドの `source` を空にし（新しい部品として書く印）、図形の `source` は「写す元」として残す（複製は元のスライドの要素、レイアウトから追加はレイアウトの `p:sp`）。M4-T01 の保存は、`source` が空のスライドを新しい部品 `slideN.xml` として書き、図形は `source` の要素を写して変えた所だけ書き換える（レイアウトのプレースホルダは `p:nvPr/p:ph` を写し、`p:spPr` の位置は書かずに継承させる）。関係（画像・グラフ）は元の部品の関係を辿って新しい部品の関係として足す（グラフ・埋め込み Excel は部品ごと複製し、元と共有しない）。`slide.layout` の番号で `Presentation::layouts[i].part` への slideLayout の関係を書く。理由: 図形の `source` を空にすると、理解しない要素（拡張・効果）を複製で失う（AC-011 の「理解しない要素も消さない」）。UI の `slide_ops::duplicate` は既にこの形（スライドの `source` だけ空）。捨てた案: 複製時に図形の `source` も空にして資料モデルから一から書く（理解しない要素が消える）。
+- D-014 2026-11-21（るりあ）: SPEC 5章にあって PLAN にタスクの無い「スライド一覧の右クリックメニュー」「道具バーの挿入ボタン（文字・図形・画像・表・グラフ）」は M4（MVP 1.0.0）の後に回す。M3 はこれらを含めずに 0.4.0 とする。
+- D-015 2026-11-21（るりあ、io-engineer 案）: 保存（M4-T01）は `edit::Change` を受け取らず、`ppew_ooxml::save_presentation(pkg, base, pres, path)` が開いた時の資料モデル `base` と今の資料モデルを比べて、違う部品だけ書き直す（D-008 を補う）。画面は開いている間 `Package` と `base` を持ち続け、保存後も差し替えず履歴も消さない（SourceRef が有効なまま、元に戻すが保存をまたぐ）。公開 API の変更: `save_presentation`・`save_presentation_to_vec` の公開、`SaveError` に `Broken`・`Unsupported(&'static str)`・`Chart` を追加。未対応（新しいグラフ・写し元の無い SmartArt など）は `Unsupported` で断る。捨てた案: Change を受け取る（保存のたびに take_changes すると前回分が漏れる）。
+- D-016 2026-11-21（るりあ）: 開いている資料が外で消された・移動されたときの文言は「このファイルが見つかりません（移動または削除されました）。自分の編集を別名で保存してください」（SPEC に無い分。M4-T03 の external.rs）。
+- D-017 2026-11-21（るりあ）: ライセンスは Cargo.toml の記載どおり MIT OR Apache-2.0 とし、LICENSE-MIT・LICENSE-APACHE を置く。fuzz（AC-023/024/028）は MVP 前にクラウドで nightly を一時的に入れて各入口を一度回す（check.sh・rust-toolchain は stable のまま、D-003）。MVP 1.0.0 は UI・保存の安全性の修正後に、手動確認・実機計測を「待ち」として記録して上げる。
+- D-018 2026-11-21（るりあ、io-engineer 案）: MVP 前の security 監査の修正に伴う公開 API の追加（既存の形は変えない）。ppew-ooxml に `save_presentation_with(pkg, base, pres, path, before_replace)`（差し替え直前に呼ぶ確認の口。Err で取りやめ、一時ファイルを消す。D-015 の延長）。ppew-core に `Limits::max_xml_part_size`（既定 64 MiB、`read_xml_part` で当てる）と `Package::nested_limits()`（グラフの中の Excel を外側の残りの上限で開く。D-007 の延長）。保存は一時ファイル（create_new・0600・ランダムな名前）へ直接書き、元の権限を写し、シンボリックリンクは指す先に保存する。
+- D-019 2026-11-21（るりあ）: 第2段階（SPEC:51、TBD-003）は7項目（検索と置換・アニメーションの再生と編集・画面切り替えの編集・動画と音声の再生・発表者ツール・ノートの編集・コメント）をまとめて SPEC・PLAN に書き、M6 から順に並列で進める。完了で 2.0.0（PLAN:316）。途中の節目は 1.x を上げる。台帳の旧形式（project.toml 無し）は今は移行しない。
+- D-020 2026-11-21（るりあ）: 第2段階の未決事項を推奨どおりに決定。TBD-004 動画・音声は A（OS の再生部品: macOS AVFoundation・Windows Media Foundation。依存の追加は M10-T00 で crate 名を出して確認）。TBD-005 は A（公式資料を fresh-docs で docs/vendor に取り込み全種類）。TBD-006 は A（2ウィンドウ。GPUI で表示先を指定できなければ B）。TBD-007 は A（新しい形式で読み書き、従来は表示・保持）。TBD-008 は A（settings.toml の作者名、空なら入力）。TBD-009 は A（文字・ラベル・ノート、正規表現なし、大文字小文字を区別しない）。TBD-010 は A（保存時に最小のノートマスターを作る）。M6 の公開 API の追加（ppew-core の search モジュール・display_list の一致の強調・Op::SetTransition）を承認。
+- D-021 2026-11-22（るりあ）: M7 の公開 API の追加（ppew-core の `Slide.notes: Option<TextBody>`・`Op::SetNotes`・`Change::Notes`）を承認。M7-T00 の TBD-006・010 は D-020 で決定済み。GPUI の表示先の指定ができるかは M7-T04 の最初に ui-engineer が gpui のソースで確かめる（できなければ B: 1ウィンドウ内）。 追加で `TextTarget::notes(slide)`・`is_notes()`（shape.path が空ならノート）をリードが事後承認（既存の形は変えない補助）。
+- D-022 2026-11-22（るりあ）: 公開 API の追加（既存の形は変えない）。(1) 新しいノートの書式は、ppew-ooxml が読み込み時にノートの既定の書式（ノートマスターの本文の第1段）を `Presentation` の欄に入れ、ui はそれでノートを作る（RunProps を Option にする案は捨てた: 変更が大きい）。(2) 読み込み時の警告の一覧を `Presentation` に足し、壊れたノートなど資料全体は開けたが読めなかった部品を画面の通知バーで知らせる（コメント・アニメーションの壊れた部品にも使う）。
+- D-023 2026-11-22（るりあ「そのまま M8 まで進めて」）: M8 の PLAN に書いた公開 API の追加（`Slide.comments: Vec<Comment>`・`Op::InsertComment`・`Op::DeleteComment`・`Op::SetCommentResolved`・`Change::Comments`）を、M8 まで進める指示に含まれるものとして承認と扱う。返信の追加など PLAN に無い Op が要るときは追加だけなら同じ扱い、既存の形を変えるときは確認する。コメントの形式の出典は learn.microsoft.com がプロキシで拒否されるため、承認済みの依存 ooxmlsdk 0.15.0 の生成スキーマを使う（docs/vendor/ooxml-comments/）。
+- D-024 2026-11-22（リード。D-020 の TBD-007=A の範囲の実装の決め事）: (1) 新しい形式（p188）のコメントがあればそれを読む。無いスライドだけ従来の形式を読み、表示のみ（編集不可）、従来の部品は触らずバイト単位で残す。(2) 解決は bool: status の resolved・closed を true とし、書くときは resolved。読んだ closed は変えなければそのまま残す。(3) 返信は Comment の返信の列で持つ（従来の形式には返信が無い）。(4) 作者の userId・providerId、p:ext の uri、pos の単位は出典を調べてから決める（spec-analyst が POI などのオープンソース実装と LibreOffice の出力で確認中。分からないままなら PowerPoint での手動確認待ちとして仮の値で実装し、shortcut の印を付ける）。
+- D-025 2026-11-22（リード。D-024 (1) の修正）: 従来の形式だけのスライドに新しいコメントを足すと、D-024 (1) の読み方では次に開いたとき従来のコメントが見えなくなる。そのため、読むときは新旧の両方を読む（従来の分は legacy の印つきで表示のみ、部品はそのまま残す）。両方が同じコメントを指す可能性は PowerPoint の見本（るりあが送る）で確かめる。新しい形式を書く細部（p:ext の uri・pos の単位・作者の userId/providerId）も、その見本で確定するまで M8-T02c（書く）に着手しない。
+- D-026 2026-11-23（るりあ）: 自走モード。プロンプトを1回渡したら、ロードマップの最後まで止まらずに進める。確認作業（検証・監査・外部ツールでの確認）はしてよいが、判断のたびに止まらない。判断の分かれ目（docs/ROADMAP.md の 🛑）は、ROADMAP 2章の「既定の答え」で仮決めして進め、D-xxx に「仮決め（自走）」と書き、HANDOFF「仮決めしたこと」に足す（るりあが後でまとめて見て、覆すなら直す）。るりあの物が要る手順（見本など）は ⏸ にして飛ばし、先へ進む。止まるのは ROADMAP 0章「本当に止まる条件」だけ。CLAUDE.md の「止まって聞く」「先に確認する」は、この決まりで読み替える（0章の絶対ルールは除く）。版は終わった順に上げる（M8 が見本待ちで後になれば、先に終わったマイルストーンが次の番号を取る）。
+- D-027 2026-11-23（仮決め（自走）。アドバイザーに確認）: M7 の mutants で、(1) save_pml/notes.rs:52 の早期 return を equivalent と印を付けようとしたが、変異すると壊れたノートが保存で失われる副作用があると分かり、印を取り下げてテスト `notes_untouched_when_only_slide_changes` で殺した。(2) notes_pane.rs の `needed > min_h` も、min_h が小数になりうるため equivalent をやめ、境界のテストで殺した。印を認める前に副作用と前提を確かめる決まりとする。GPUI・OS 時計に依存する presenter.rs・clock.rs の12件は `untested`（docs/MUTANTS.md）。覆すとき: 該当の印とテスト。Windows の `cargo check`（clock.rs 改修後）は rust のターゲットが Mac に無く、取得はダウンロードなので入れていない → PROGRESS の手動確認待ち。
+- D-028 2026-11-23（仮決め（自走）。アドバイザーに確認）: G-01 = A。M8 の「書く」（SL-M8-9〜13）は、るりあの PowerPoint の見本（SL-M8-8）が届くまで ⏸ にして M9 へ進む。M9 が先に終わるので 1.4.0 は M9、M8 は後で 1.5.0 以降（PLAN の版番号とずれる）。M8 の画面（追加・削除・返信・解決）は保存が未対応の間 SaveError::Unsupported で守る（SL-M8-5b）。`p:pos` の単位が分かったら、換算は ppew-ooxml の読み込みだけで直し、ui の `marker_emu` は触らない（二重に換算しない）。覆すとき: ROADMAP の ⏸ を外す。
+- D-029 2026-11-23（仮決め（自走）。アドバイザーに確認）: G-02（SL-M9-1）。出典は、ooxmlsdk 0.15.0 のソースがこの Mac に無い（どの crate も使っておらず、取得はダウンロードになる）ため、Microsoft Learn の Open XML SDK リファレンス（DocumentFormat.OpenXml 3.0.1）の公開ページに替えた。最初に担当が ECMA-376 の記憶で書いた資料は「推測で仕様を作らない」に反するので捨て、全行に出典 URL を付けて作り直した（`docs/vendor/ooxml-animation/API-NOTES.md`）。範囲は動作の要素（animEffect・anim・set・animMotion・animScale・animRot・animClr・cmd）と presetClass・nodeType の値で決める。presetID と見た目の対応は公式の出典が無いので往復用に持つだけにし、見た目は動作の木から描く（知らない preset も再生できる）。**実行しない決まり: presetClass `verb` と動作要素 `cmd`（verb・call・evt）は往復用に持つだけで、何も実行しない（マクロを実行しないのと同じ理由）。`mediacall` は M10。** 新しい公開 enum は `#[non_exhaustive]` で `Other` を残し、後から見つかる種類は足すだけにする。filter・prst のような文字列属性は「既知の値＋生の文字列」で持つ。照合できなかった部分は SL-M9-1b で埋め、まだ不明なものは生のまま保持して「表示のみ」にする。M9 の置き場所は `crates/ppew-core/src/layout/animation.rs`（render の持ち場。新しい最上位 module は作らない）。覆すとき: ROADMAP の SL-M9-1b 以降と API-NOTES。
+- D-030 2026-11-23（仮決め（自走）。アドバイザーに確認）: SL-M9-2 公開 API の追加（足すだけ。Slides だけが使う型で、Sheets・Writer・PDF の SPEC は使わない）。ppew-core::model: `EffectClass` に Emphasis・Path、`EffectKind` に Appear・Spin{by}・Scale{by_x,by_y}・ColorChange・Motion（presetID でなく動作の要素から決める。単位は出典 U21・U22 のまま）、`Effect` に start（EffectStart: OnClick・WithPrevious・AfterPrevious）・motion_path・preset（EffectPreset: id・subtype・group。書き戻し用）、`AnimationStep.trigger_shape`、`TransitionKind::Cover(EightDirection)`（8 方向は出典 U23 で確認済みの cover だけ）。`EffectClass`・`EffectKind`・`EffectStart`・`TransitionKind` は `#[non_exhaustive]`。edit: `Op::SetAnimation{slide,steps}`（逆操作は元の手順。スライドに無い図形を指す手順は WrongTarget）。属性が未確認の切り替え（cut・dissolve・pull・split ほか）と filter 系の効果（wipe など）は足さず、SL-M9-10・9-8 で io が確かめてからリードが足す（持つ値の形が出典と合うまで足さない。後から値を持たせると壊れる変更になるため）。リードが他の持ち場に触ったのは、コンパイルを通すための初期化の追加（timing/mod.rs・slideshow/mod.rs のテスト）、view.rs の `_` の表示のみ、slide_ops.rs の Op の分類、save_pml/transition.rs の Cover の書き出しだけ。覆すとき: model の該当 enum。
+- D-031 2026-11-23（仮決め（自走））: SL-M9-10b。`TransitionKind` に、出典（docs/vendor/ooxml-animation の 3.4・3.5、Learn の U24〜U26）で属性と型が確かめられた p: の切り替えを足した: Pull(EightDirection)・Cut{thru_black}・Dissolve・Circle・Diamond・Newsflash・Plus・Random・Wedge・Blinds/Checker/Comb/RandomBar(Orient)・Zoom(InOut)・Split{orient,dir}・Strips(EightDirection)・Wheel{spokes}。足した型 `Orient`・`InOut`（足すだけ）。8 方向（cover・pull）と ripple の dir は出典では文字列属性なので、既知の 8 値だけを `EightDirection` に入れ、それ以外の値は `Other(要素名)` のまま元の XML を残す。**p14・p15 の切り替え（vortex・switch・flip・ripple ほか 20 種）は M9 では `Other`（表示のみ・元の XML を保つ。編集・再生はしない）**とし、PLAN の「残りの種類」の一部を第3段階以降に回す。理由: p14 は `mc:AlternateContent` で包まれ、書き方の確認に PowerPoint の実物が要る。覆すとき: ROADMAP に手順を足して TransitionKind に variant を足す（`non_exhaustive` なので足すだけ）。
+- D-032 2026-11-23（仮決め（自走）。アドバイザーに確認）: M9（1.4.0）の既知の差。(1) Spin（回転）は画面から足せて PowerPoint 向けに正しく保存するが、PPEW のスライドショーでは回転して描かない（`paint_layer` が回転を持たない。GPUI のソース（rev 2de9e435）を調べた結果: 回転できるのは `paint_svg` の単色 SVG（`TransformationMatrix`）だけで、`paint_quad`・`paint_image`・`paint_glyph`・`paint_surface` に変形は無い。パス（`PathBuilder::rotate`）は形を自分で回して作れば回せる。図形・画像・文字をそのまま回して描く手段は無い）。(2) モーションパスの単位は出典で確定できておらず、スライド寸法に対する相対と仮定している（`shortcut:` の印つき）。(3) 図形の種類で動く切り替えは近似で描く。(4) p14・p15 の切り替えは D-031 のとおり表示のみ。(5) 1.4.0 には M8 のコメント画面も入るが、保存は `SaveError::Unsupported` で守る（D-028。PowerPoint の見本待ち）。(6) wipe の `y < 0.0` の equivalent は、全方向が (0,0) にならない不変条件をテスト `direction_vectors_never_zero` で固定した。覆すとき: 該当箇所と PROGRESS の手動確認待ち。
+- D-033 2026-11-23（仮決め（自走）。アドバイザーに確認）: G-03（SL-M10-1）動画・音声の依存。GPUI のソースで確認: macOS は `Window::paint_surface`（CVPixelBuffer、CPU コピー無し。macOS・iOS のみ）があり、Windows には動画のフレームを描く専用の手段が無い（`RenderImage`＋`paint_image` を毎フレーム作り直す方法のみ。atlas の回収は未確認）。決め: (1) macOS: `objc2` 0.6・`objc2-foundation`・`objc2-core-foundation`・`objc2-core-video`・`objc2-core-media` は GPUI と同じ `=0.3.2` に揃え（型の不一致と二重ビルドを避ける）、`objc2-av-foundation` を足す（AVPlayer で音声、`AVPlayerItemVideoOutput` でフレームを CVPixelBuffer にして `paint_surface`）。(2) 置き場所は `crates/ppew-slides/Cargo.toml` の `[target.'cfg(target_os = "macos")'.dependencies]` だけ。ppew-core・ppew-ooxml にプラットフォームの依存を入れない。(3) **ネットワークを使わない**: 再生器に渡すのはローカルの一時ファイルのパス（`fileURLWithPath`）だけ。文書の中の URL 文字列は渡さない。外部を指す関係は再生器に届かない（AC-045）。埋め込みの動画は上限つきで一時ファイルに出し、スライドショーの終了で消す。(4) **Windows は今回は再生しない**: Rust の Windows ターゲットがこの Mac に無く、コンパイルの確認ができないコード（Media Foundation）は書かない（D-027 と同じ）。Windows では動画も音声もポスターと「この動画は再生できません」の枠で出し、PROGRESS の手動確認待ち・既知の差に載せる（`windows` 0.62.2 は GPUI が既に使う版なので、後で足すときはその版に揃える）。SL-M10-7 はこの形に縮める。(5) 型の置き場所は SL-M10-1b の出典調査を見て SL-M10-2 で決める。覆すとき: この D-033 と SL-M10-6・7。
+- D-034 2026-11-23（仮決め（自走））: SL-M10-2 公開 API の追加（足すだけ）。`Picture.media: Option<Media>`、`Media{kind: MediaKind(Video|Audio, non_exhaustive), part: Option<String>, external: bool}`。`Shape` でなく `Picture` に付けた（動画・音声は p:pic で、出典の例は全て p:pic。struct の初期化が壊れる範囲も小さい）。再生設定（trim・fade・音量・ループ）は持たず元の XML のまま残す。出典調査（docs/vendor/ooxml-media）で未確認の点（p14:media の ext の uri・関係の Type URI・wavAudioFile・ポスターの位置）があるため、読み込みは uri や Type URI に頼らず**要素名**（a:videoFile・a:audioFile・a:quickTimeFile・p14:media）で見つけ、外部かどうかは関係の `TargetMode="External"`（OPC の決まり）だけで決める。実物の PowerPoint の見本での確認は手動確認待ち。覆すとき: model の Media。
+- D-035 2026-11-23（仮決め（自走）。アドバイザーに確認）: M10（動画・音声）は **1.5.0** に上げ、2.0.0 は上げない。理由: PLAN の 2.0.0 は AC-033〜046 の全項目が自動合格が条件で、AC-041・043（コメントの保存）が PowerPoint の見本待ち（D-028）で未達のため。版は終わった順に上げる（D-026）。2.0.0 は M8 の書き込み（SL-M8-8〜13）と AC-041・043 の再判定の後。macOS は動画・音声を再生、Windows は再生しない（D-033）。覆すとき: ROADMAP SL-M10-13・SL-M8-14。
+- D-036 2026-11-23（仮決め（自走））: G-04（SL-M10-14）。Slides は 1.5.0 で M10 まで完了（2.0.0 は M8 の保存の後。D-035）。次は ROADMAP の順番どおり Sheets → Writer → PDF の MVP を先にする（Slides の第3段階は全アプリの MVP の後）。覆すとき: ROADMAP の順番。
+- D-037 2026-11-23（仮決め（自走））: Sheets に着手（G-10: Slides の ⏸ を除く手順が終わったので着手）。G-11=A（`VERSION` は1つのまま。Sheets の節目ごとに小さい番号、Sheets の MVP 完成で真ん中の番号を上げる）。G-12 の読み替えに従い、`crates/ppew-sml`・`crates/ppew-sheets` を同じ workspace に足す。担当 `sheets-engine`・`sheets-ui` を `.claude/agents/` に作り、CLAUDE.md 2章の表に足した（Sheets の実物の見本 `~/ppew-fixtures/sheets/` はまだ無い。G-14: 待たずに自作見本で進め、見本が来たら実物で再判定）。覆すとき: ROADMAP の SH-M0。
+- D-038 2026-11-23（仮決め（自走））: SH-M0-4（docs/vendor/ironcalc/API-NOTES.md の結論）。(1) 依存は `ironcalc` 0.9.1（`ironcalc::base` でエンジンも出る）と `csv` 1.4.0・`encoding_rs` 0.8.44。ライセンスは MIT OR Apache-2.0（encoding_rs は BSD-3 を含む → compliance の許可を確認）、ネットワーク系の依存なし、zip は PPEW と同じ 1 つに統合。依存は ppew-sml だけに足す（`[workspace.dependencies]` で版を固定）。(2) 読み込みはバイト列版 `load_from_xlsx_bytes` を使い、**先に `ppew_core::package::open_package_bytes` で検証してから同じバイト列を渡す**（IronCalc の zip 展開には上限が無いため。SH-M2-1 の「上限つき」はこの形で満たす）。パス版・`save_to_xlsx`（unwrap あり）は使わない。(3) **保存は IronCalc に任せない**: IronCalc は xlsx をゼロから組み直し、グラフ・ピボット・入力規則・VBA・印刷設定を落とすので「触っていない部品はそのまま書き戻す」に反する。IronCalc は計算とメモリ上のモデルに使い、保存は元のパッケージを保持して、変えたシートの XML（と必要な sharedStrings・styles）だけを書き換える（Slides の D-015 と同じ考え方。SH-M1-3・4 で部品の一覧とテスト）。(4) 関数の追加は `language.bin` を変える必要があり、IronCalc のソースをリポジトリに取り込んで path 依存にする fork 方式（SH-M2-7 の既定。ライセンス表記を残す）。(5) 文字コードの自動判定は無いので、BOM → 厳密な UTF-8 → Shift_JIS（エラーなら失敗）→ ダイアログ、の順で判定する。検出用の追加 crate は足さない。(6) csv は列数の違う行を許す `flexible(true)` にする。覆すとき: ROADMAP の SH-M1-3・4、SH-M2-1・2。
+- D-039 2026-11-23（仮決め（自走）。アドバイザーに確認）: SH-M1-7 Sheets M1 の PoC 判定は**仮の合格（1.5.2）**。個別: POC-001（IronCalc が Excel と一致するか）は**未判定**（実物の見本待ち。自作見本 calc_basic の `<v>` は手書きなので Excel との一致の証拠にならない。AS-003 の賭けのまま。実物が来たら SH-M1-2 で判定し、不合格なら G-15）。POC-002（往復保存）は**一部確認**: 何も変えない保存は全部品が同一バイト、1セル編集の出力は openpyxl で読めて入力規則も残る（外部ツールで確認）。Excel で修復ダイアログが出ないかは手動確認待ち。POC-003（開く速さ）は**合格（参考値）**: 5000行×10列で 81.8ms（基準 1 秒）、最大 RSS 14.8MB（AC は 20 列なので実物で再確認、再計算は値が変わらない再実行で代表的でない）。`panic = "abort"` はどの profile にも無く、IronCalc の panic の `catch_unwind` はリリースでも働く。決め: (1) 関数の fork（SH-M2-7）は、IronCalc の関数表から 7 分類の足りない関数を先に一覧にし、空でなければ・実物の見本で不一致が出たときだけソースを取り込む。(2) 編集後の数式セルの保存値（`<v>`）が古いままになるのは正しさの不具合なので、保存を画面に配線する前に「IronCalc の再計算結果で変わった数式セルの `<v>` を書く」手順を入れる（SH-M2-9a）。(3) G-11=A の「小さい番号」は naming-rules の MINOR と食い違うが、ROADMAP の既定に従い patch で上げている（覆すとき: D-037）。覆すとき: SH-M1-2・G-15。
+- D-040 2026-11-23（仮決め（自走））: SH-M2-7（関数の足し方）。IronCalc 0.9.1 に無いのは調べた 7 分類 288 関数のうち 6 個だけ（AGGREGATE、JIS・PHONETIC・BAHTTEXT、GETPIVOTDATA・RTD。docs/sheets/MISSING_FUNCTIONS.md。候補名は記憶で並べたので網羅は要確認）。**fork（ソースの取り込み）はしない**（D-039 の決め）。SH-M2-8（7 分類を足す）は IronCalc に既にあるので「足す」作業は無く、足りない 6 個は実物の見本で不一致が出てから（AGGREGATE を優先）。RTD は外部通信になるので作らない。SH-M2-8 は SH-M2-9 の「未対応の関数は保存値を表示して印」で受ける。覆すとき: MISSING_FUNCTIONS.md と ROADMAP SH-M2-8。
+- D-041 2026-11-26（るりあ）: 画面の共通部品の crate `crates/ppew-ui` を作る（案 A。B: 既製の GPUI 部品集は固定 rev との相性と依存の大きさで捨てた。C: アプリごとに作るは手間が4倍で捨てた）。ppew-core は GPUI に依存させない（CLAUDE.md 3章）ので、GPUI を使う部品だけを ppew-ui に置く。先回りで一式は作らない: Slides にあって Sheets M3 ですぐ使う部品（ボタン・配色・コマンド検索・文字の入力・パネル・通知）を移し、新しい部品は2つ目のアプリが要るときに足す。移すときは Slides の振る舞いを変えない（check.sh）。持ち場は ui-engineer。手順は ROADMAP の SH-M3-0a〜0c（SH-M3-2 の前）。
+- D-042 2026-11-26（仮決め（自走）。アドバイザーに確認）: mutants の印の範囲。関数の宣言（または `///`）の直前の印はその関数全体に掛かる（cargo-mutants の span と同じ）。`impl` の前の印はブロック全体に掛けない。関数全体の untested でも座標・寸法・境界の計算は純粋な関数に切り出してテストする（SH-M2-12 で main.rs の計算を `sheet_view.rs` へ）。捨てた案: 印の次の行だけ（関数の前の印が何も外さない）、impl 全体（キー操作・座標まで外れる）。覆すとき: docs/MUTANTS.md の「grader の手順」2。
+- D-043 2026-11-27（仮決め（自走））: SH-M3-1 Sheets の元に戻すは IronCalc の UserModel の履歴を使わず、ppew-sml の `Edit` と自前の履歴（200回、edit.rs）で持つ。変更箇所は開いた時のセルと比べる（D-015 に倣う。全部戻せば保存はバイト単位で同じ）。理由: UserModel の履歴は pub(crate)・上限なし、set_user_input が行の高さを自動で変え保存が追えない、PPEW 側の frozen・dirty を載せられない。捨てた案: UserModel を使う。注意: 保存の original は開いた時のバイト列を渡し続ける（画面の配線で守る）。行・列の挿入削除（SH-M3-5）は履歴・dirty の位置を付け直す。覆すとき: crates/ppew-sml/src/edit.rs。
+- D-044 2026-11-27（仮決め（自走）。アドバイザーに確認）: SH-M3-4a2 IronCalc の数値の表示の偶数丸め（1234.5 を ¥1,234）は fork せず、ppew-sml の表示の経路で値を先に丸めて（有効15桁→書式の小数桁で 0 から遠い方へ）Excel と同じにした。TEXT 関数の偶数丸め（TEXT(1234.5,"#,##0")="1,234"）は計算の結果で外から直せないので既知の差として残す（fork は実物の見本の後で判断。消費税の .5 はよく出るので軽く扱わない）。捨てた案: 直さず既知の差として記録するだけ（私の最初の案）、IronCalc を fork。覆すとき: crates/ppew-sml/src/round.rs。
+- D-045 2026-11-27（仮決め（自走））: SH-M3-5a 行・列の挿入削除の元に戻すは、操作の前のブック全体（IronCalc の Workbook と PPEW の frozen・dirty・base・書式の控え）を控えて戻す（逆の操作では削除で #REF! になった参照や消えたセルを戻せないため）。範囲の端を消したときの縮め（SUM(A1:#REF!)→SUM(A1:A4)）・名前の定義の移動・動かした定数セルの置き直し（IronCalc の移動で文字の 0012 などが数値に化ける）は fork せず ppew-sml で前後に処理。挿入削除が当たっている間と、構造の歩が200歩の履歴から落ちたセッションは保存を断る（SH-M5-1 で書く）。捨てた案: 逆の操作で戻す、IronCalc を fork。注意: 1歩ごとにブックを複製するので大きな表で重い（shortcut 印）。覆すとき: crates/ppew-sml/src/edit.rs。
+- D-046 2026-11-29（仮決め（自走））: SH-M3-6a コピー貼り付け。(1) 他のアプリから貼るタブ区切りの文字は利用者のセルの入力と同じに扱う（`=` で始まれば数式）。CLAUDE.md の「CSV を数式として評価しない」はファイルを開く話で、貼り付けは利用者の操作（Excel も同じ）。既存の SetInputs を通るので数式の長さ・入れ子の上限がかかり、IronCalc に通信する関数は無い。(2) 参照のずらしは IronCalc の `extend_copied_value`（最後の行を超えても #REF! にしない）・切り取りの関数（pub(crate)・別シートを追わない）を使わず、ppew-sml で数式の木を書き直す（fork しない）。既知の差: 切り取りで名前の定義・条件付き書式・リンク・コメント・入力規則の参照は追従しない、結合を含む範囲の別シートへの切り取り・配列数式は断る。捨てた案: 貼った文字を数式として評価しない（Excel と違い、表計算どうしの貼り付けが壊れる）。覆すとき: crates/ppew-sml/src/edit/clipboard.rs と `paste_text_edit`。
+- D-047 2026-11-29（仮決め（自走））: SH-M3-7a オートフィルは IronCalc の `auto_fill_rows`・`auto_fill_columns` を使わず ppew-sml（edit/autofill.rs）に自前で書いた。理由: UserModel を使わない（D-043）、連続の判定 `detect_progression` は pub(crate)、数値が等差のときしか進まず1セルの日付や「Item 1」も進まない（Excel と違う）、日本語の曜日・月の名前が無い。参照のずらしは clipboard.rs と共通。既知の差: 結合が掛かると断る（Excel は同じ形なら繰り返す）、月ずつは日が全部同じときだけ、時刻だけのセルも1日ずつ進む（Excel は1時間ずつ）、全角数字は連番にしない。捨てた案: IronCalc の auto_fill を使う。覆すとき: crates/ppew-sml/src/edit/autofill.rs。
+- D-048 2026-11-29（仮決め（自走））: SH-M3-8a 並べ替えとオートフィルター。IronCalc 0.9.1 にシートの並べ替え・オートフィルターの API が無い（SORT 関数とテーブルの autoFilter だけ）ので ppew-sml（edit/sort_filter.rs）に自前で書いた（fork しない）。並べ替えは clipboard.rs の `commit_plan`・`moved_formula` を使い回す。フィルターの状態とフィルターで隠した行は PPEW 側（History）に持ち、手で隠した行と分ける。並べ替えは隠れた行を動かさない（Excel の決まり。出典は記憶の Microsoft サポート記事で要確認）。ファイルで隠れていた行は ws.rows の hidden も残す（開いただけで SUBTOTAL が変わらないように）。フィルターの保存は SH-M5-1 まで Unsupported。既知の差: 文字の順はコードポイント順、`*`・`?` のワイルドカード無し、IronCalc の SUBTOTAL はこのフィルターで隠した行を無視しない、編集で再適用しない、隠れた行もコピーされる、列の並べ替え無し。覆すとき: crates/ppew-sml/src/edit/sort_filter.rs。
+- D-049 2026-11-29（仮決め（自走））: SH-M3-9a 検索・置換と枠の固定。ワイルドカード（`*`・`?`・`~`）の照合は自前（regex を足さない）。複数シートへの1歩の入力に `Edit::SetInputsInBook` を足した。置換は入力し直すのと同じ扱い（"abc1" から abc を消すと数値 1）で、値だけで当たったセルと配列数式は置換しない。置換の結果には数式でなくても入力の上限（check_formula）をかける。全件の一覧とすべて置換の上限は 10 万（FIND_MAX_CELLS）。枠の固定は IronCalc の `set_frozen_rows/columns` を使い SheetSnap で元に戻す、保存は SH-M5-1 まで Unsupported。既知の差: 全角半角を常に区別、`*` は左から最長、8,192 文字を超えるセルがあるとすべて置換を断る、空の検索語は何にも当たらない、sheetView が複数・frozenSplit は固定なしに見える、行列の挿入削除での固定の追従は未確認。覆すとき: crates/ppew-sml/src/edit/find.rs。
+- D-050 2026-11-29（仮決め（自走））: SH-M3-10a 条件付き書式と入力規則の編集。(1) 条件付き書式は IronCalc の API（add・update・delete・raise・lower）を使う（fork しない）。IronCalc の中の優先順位は大きいほど勝つ（読み込みで `max+1-p` に裏返す。ironcalc-0.9.1 import/conditional_formatting.rs:727）ので、PPEW の一覧は Excel の向き（1 が先）に直して返す。元に戻すはシートの控えに CF の一覧を足して入れ替える。(2) 入力規則は IronCalc が読まないので、PPEW が開くときにシートの XML（`<dataValidations>` と x14 の extLst）から読み、シートごとに履歴側に持つ。判定は Excel の判定を数式にし、ブックの写しに入力を入れて一時的な条件付き書式として評価する（公開 API にセルの位置で数式を評価する入口が無い。重いので shortcut 印）。(3) 変更が残る間の保存は Unsupported（SH-M5-1。読めなかった規則・x14 由来・imeMode などはモデルに無いので、保存は元の XML に合わせ込む）。記憶で決めた値（要確認）: 直書きのリストの 255 文字、上位下位の 1000・% の 100、日本語の既定のエラー文、リストの照合は大文字小文字を区別しない。既知の差: 貼り付け・切り取り・並べ替え・オートフィルで規則が付いて行かない、行列の挿入削除で入力規則の中の数式は動かない、重なる入力規則は断る、条件付き書式で黒い文字にできない（Dxf::apply_to が #000000 を重ねない）。覆すとき: crates/ppew-sml/src/edit/cond.rs・validation.rs。
+- D-051 2026-11-29（仮決め（自走）。アドバイザーに確認）: SH-M4-1 Sheets のグラフの表示に、共有の層へ足すだけの公開 API を入れる。(1) ppew-core model: `ChartKind::Area`（enum は non_exhaustive でないので、ppew-ooxml の網羅的な match（save_pml/new_chart.rs）を同じ手順で直す）。(2) ppew-ooxml: `pub fn read_chart_part(pkg: &Package, part: &str) -> Result<(Chart, Vec<SeriesRefs>, Vec<String>), LoadError>`（SeriesRefs{name,cat,val,x: Option<String>} は Chart::series と同じ並び・同じ数。最後は plotArea の中のグラフの要素名の全部＝3D・組み合わせの判断用）、`kind()` で areaChart→Area。model の Series に欄を足さないのは他の crate の初期化を壊さないため。(3) ppew-core chart: `&Chart` と `Size` から描画命令を返す公開の入口と、折れ線・円・散布図・面の描画（いまは棒だけで、Slides でもこれらは枠だった。Slides の見た目が変わるので snapshot を意図して更新し、PowerPoint との見比べを手動確認待ちへ）。`&Package`＋部品名の形は Writer の .docx のグラフ（同じ c:chartSpace）でもそのまま使え、Writer・PDF の SPEC と食い違わない。それまで ppew-sml は種類名だけを仮に判定する（shortcut）。手順は ROADMAP の SH-M4-1a〜1e。覆すとき: ppew-ooxml/src/chart.rs と ppew-core/src/chart/。
+- D-052 2026-11-29（るりあ）: cargo mutants はマイルストーンごとの全体の検査をやめ、保存・読み込み（ファイルを書き換える・解釈する所: ppew-ooxml の save 系、ppew-sml の save.rs・guard.rs・読み込み、ppew-core::package など）を変えたときだけ、そのファイルに絞って回す。版上げは check.sh の合格で行う。理由: M3 の範囲が 4,755 件で半日〜1日かかり、自分専用のアプリでは表示・操作の細かいテストの穴は使いながら直せるが、保存でファイルが壊れるのは痛いため。SH-M3-13 の途中で止めた結果（target/mut/m3-*）は使わない。覆すとき: CLAUDE.md 4章・ROADMAP 5章。
+- D-053 2026-11-29（仮決め（自走）。アドバイザーに確認）: Slides の canvas（walk・paint・face・FontRegistry）を ppew-ui に移して Slides と Sheets で共用する（SH-M4-1g）。そのため ppew-ui が ppew-core に path 依存する（ppew-core・ppew-ooxml は GPUI に依存しないまま。CLAUDE.md 3章と矛盾しない）。公開するのは Slides と Sheets が呼ぶものだけ。理由: SH-M4-1f で Sheets が paint を写し、face.rs を `#[path]` で Slides から読み込んでおり、face.rs が `crate::` を使うと Sheets のビルドが壊れるため。覆すとき: crates/ppew-ui/Cargo.toml と canvas の移動。
+- D-054 2026-11-29（仮決め（自走））: SH-M4-3 ピボットの読み込み。上限を超えた・壊れたピボットは読まずに飛ばし、警告を1つ出してファイルは開く（表示は保存されたセルの値のまま、部品は元のバイトのまま書き戻す）。上限は SmlLimits の既存の欄を使い回す（レコード数≦max_rows、フィールド数≦max_cols、値の数と共有項目の合計≦max_cells）。フィルターの item はそのフィールドの `<items>` の並びの位置として読み、共有項目の番号に引き直す（仕様書の原文では未確認）。覆すとき: crates/ppew-sml/src/pivot/mod.rs。
+- D-055 2026-11-29（仮決め（自走））: SH-M4-4 ピボットの集計と「更新」。(1) `compact` 属性の無い表はコンパクト形式（ECMA-376 の既定値が true で Excel は true のとき書かない。依頼の「分からなければ表形式」より仕様を優先）。(2) 見出しの既定の文言は日本語版 Excel（行ラベル・列ラベル・総計・「〇〇 集計」・(空白)・(すべて)・値）、ファイルに属性があればそれを使う。(3) 隠した項目（h="1"）は軸に無いフィールドでもレコードから除く。(4) 更新は見出しの名前（大文字小文字を区別しない）でフィールドを対応させ古い共有項目を引き継ぐ。列が無い・見出しが空なら断る。(5) 行・列の挿入削除の後の更新・差し替えは断る（location と元の範囲をずらさないため）。定義・キャッシュを変えたピボットの保存は Unsupported（SH-M5-1）。覆すとき: crates/ppew-sml/src/pivot/calc.rs（PivotLayout::default）・edit/pivot.rs。
+- D-056 2026-11-29（仮決め（自走））: SH-M4-5 ピボットの画面。(1)「Σ 値」は箱に出さず動かせない（ppew-sml が列の最後に置き直すので、Σ を行に置いたファイルは最初の変更で列へ移る）。(2) 値に足した・集計を変えたフィールドの名前は「合計 / 列名」の形に付け直す。(3) 値に足すときは数値だけの列なら合計、それ以外は個数。(4) 値の箱から行・列・フィルターへはコピーでなく移す。(5) フィルターは1項目か (すべて) だけ。覆すとき: crates/ppew-sheets/src/pivot_ui.rs。
+- D-057 2026-11-29（仮決め（自走））: SH-M4-2a グラフの編集。データ範囲は「1行目が系列名、1列目が分類（散布図は x）、残りの列が1列ずつ系列」（2行・2列以上）。読み込んだグラフの範囲は参照を全部囲む範囲として出し、変えない限り元の参照を使う。軸のタイトルは位置で決める（下=x・左=y、円は無し）。MoveChart は置き方（2セル・1セル・絶対）を変えない。色の不透明度は捨てる。c:f のシート名は常に '…' で囲む。空のタイトルは「無し」で autoTitleDeleted=1。種類か範囲を変えると plotArea のグラフ要素と軸を作り直す（データラベル・軸の書式・gapWidth は消える）。覆すとき: crates/ppew-sml/src/edit/chart.rs・chart_save.rs。
+- D-058 2026-11-29（仮決め（自走）。アドバイザーに確認）: ppew-ooxml に部品の追加・削除ができる保存の入口 `save_with_parts_to_vec(pkg, changes, removed)` を公開する（中身は既存の pub(crate) write_zip を allow_new=true で包むだけ。save_presentation* と同じ使い方）。理由: Sheets のグラフの作成・削除で chart・drawing・rels の部品と Content_Types の Override を足し外す必要があり、いまの save_with_changes_to_vec は新しい部品を UnknownPart で断る。.pptx の new_chart の書き手は埋め込み Excel 前提で Sheets には使えない。覆すとき: crates/ppew-ooxml/src/lib.rs。
+- D-059 2026-11-29（仮決め（自走））: SH-M5-3 自動保存。(1) ppew-ui に GPUI に依存しない `files`（控え・外での変更の検出・一時ファイルに書いて差し替える write_unless_changed）を置き Slides と共用（ppew-ui の「GPUI の部品だけ」の例外）。(2) 外での変更の選択肢は Sheets が「読み直す / このまま上書き / 別名で保存」、Slides は「読み直す / 自分の編集を別名で保存」で食い違う（SPEC 5章は「Slides と同じ」）。Sheets の3つの方が上書きの前に外の版も控えに取るので安全で、Slides を合わせる方向で後で揃える（ui-engineer）。(3) 保存のバイト列は主スレッドで作る（Workbook を別スレッドへ渡せない、shortcut）。(4) .xls は上書きせず自動保存も止める（.xlsx での別名保存は SH-M5-3b・3c）。覆すとき: crates/ppew-ui/src/files.rs・crates/ppew-sheets/src/autosave.rs。
+- D-060 2026-11-29（仮決め（自走））: SH-M4-6 でピボットを新しく作る操作が無いと分かった（AC-022 の「作る」、PLAN M4 の終わりの状態）。SH-M4-7a（ppew-sml の Edit）・7b（画面の入口）を M4 に足し、終わってから M4 の版（1.5.5）を上げる。変えた・作ったピボットの保存は SH-M5-1 の範囲に入れる（M4 では Unsupported のまま）。
+- D-061 2026-11-29（仮決め（自走））: SH-M5-3b 元の zip が無いとき（.xls・.csv を開いた後の .xlsx での別名保存）は `save_xlsx_new(wb)` で IronCalc の書き出し（save_xlsx_to_writer、catch_unwind で包む）を使う。元の部品が無いので D-038 の「部品を落とす」理由は当てはまらない。PPEW だけが持つ中身（グラフ・ピボット・入力規則・オートフィルター・既定から変えた印刷設定・外部参照の保存値）が1つでもあれば Unsupported で断る（shortcut）。行列の挿入削除やシートの変更の後でも断らない。覆すとき: crates/ppew-sml/src/save.rs。
+- D-062 2026-11-29（仮決め（自走））: SH-M4-7a ピボットの作成。`Edit::AddPivot{source_sheet,source,dest: PivotDest{NewSheet|Cell},rows,cols,pages,data}`。新しい表の名前は「ピボットテーブルN」、新しいシートでは A3（フィルターが2つ以上なら「フィルターの数＋2」行目）、作るたびに別のキャッシュ、行列の挿入削除の後は作成も断る。sheet_charts.xlsx はわざと壊した chart8.xml と関係の無い rId77 があるので openpyxl では開けないままで正しい（外部ツールでの確認は別の見本で）。覆すとき: crates/ppew-sml/src/edit/pivot.rs。
+- D-063 2026-11-29（仮決め（自走））: SH-M5-3c CSV。先頭バイトで .xlsx/.xls と分かればそちらで開き、拡張子が .csv/.tsv のときだけ CSV として開く。上書き保存は元の文字コードと区切りのまま。行の上限で途中までしか読めなかった CSV は上書きを断る（別名保存はできる。切れたかは警告の有無で判定、shortcut）。文字コードを選ぶダイアログは ppew-sml に置き換えありの読み込みが無いので SH-M5-3e へ。覆すとき: crates/ppew-sheets/src/csv_open.rs。
+- D-064 2026-11-29（仮決め（自走））: SH-M5-1a 幅・高さ・非表示の保存。変えたシートだけ `<cols>`（変えた所の境目で分け、他の属性を写し、隣の同じ片はまとめる）と `<row>`（違う行だけ ht・customHeight・hidden）を書き換える。自動で広げた行の高さは customHeight なしで ht だけ、編集したセルのある行だけ（根拠 ironcalc-0.9.1 import/sheet_data.rs:306-308、ECMA-376 §18.3.1.73 は未確認）。新しい `<col>` の width はモデルの値。覆すとき: crates/ppew-sml/src/layout_save.rs。
+- D-065 2026-11-29（仮決め（自走））: SH-M5-3e CSV の文字コード。置き換えて読んだ（U+FFFD）ファイルの上書きは警告でなく断る（元の文字が失われるため、MSG_CSV_REPLACED）。文字コードを指定せず置き換えを選ぶと UTF-8 として置き換える。UTF-16 は encoding_rs が書けないので入れない。覆すとき: crates/ppew-sml/src/csv.rs。
+
+## D-066 列の幅の単位・行列の挿入削除の保存（仮決め（自走）、2026-11-29）
+- 列の幅: モデルとファイルはどちらも余白込みの値（ファイルの width）で持つ。換算は画面へ出すとき（col_widths）と文字数で受け取るとき（SetColumnWidth）だけ。式は ECMA-376 Part 1 §18.3.1.13（文字数→width `Truncate([{n×7+5}/7]×256)/256`、width→px `Truncate(((256×w+Truncate(128/7))/256)×7)`）。最大桁幅は Calibri 11 の 7px に固定（既定の文字が違う本でも。shortcut 印）。見本 style_basic・style_fonts の B:C を 20.7109375 に。
+- 行・列の挿入削除の保存（SH-M5-1c、struct_save.rs）: 元の XML を操作順に動かす。式は開き直したブックと今の式を比べて違うものだけ書く。理解できないもの（ピボット・同じ向きの改ページ・sqref を含む extLst・知らない関係・コメントのあるセルの削除・テーブル列の中・式の変わる配列数式など）が影響を受けるときは黙って壊さず Unsupported で保存を断る。calcChain は外す。
+
+## D-067 自動保存・控え・外での変更の共通化の置き場所（仮決め（自走）、2026-11-30）
+- SH-M5-2（🛑）: 既定の答えは「ppew-slides の実装を ppew-core に移す」だが、D-059 で GPUI に依存しない `crates/ppew-ui/src/files.rs` に共通化済み（ppew-slides の autosave.rs・external.rs・open.rs も `ppew_ui::files` を使い、二重の実装は無い。各アプリの autosave.rs は保存の時機の状態だけ）。ppew-ui のまま済みにする。理由: 使う側（Slides・Sheets・Writer・PDF）はすべて GPUI アプリで ppew-ui に依存する、ppew-core に移すと公開 API が変わり SH-M5-5s5（files.rs の修正）とぶつかる、後で機械的に移せる。捨てた案: ppew-core へ移す。アドバイザーに確認。
+- 外での変更の選択肢の食い違い（D-059 (2)、SPEC 5章「Slides と同じ」）は SH-M5-2b で Slides を Sheets の3つに揃える。覆すとき: crates/ppew-ui/src/files.rs を ppew-core へ移し、各アプリの use を直す。
+
+## D-068 書式の保存（仮決め（自走）、2026-11-30、SH-M5-1d）
+- 元の styles.xml の numFmt・font・fill・border・xf はそのまま残し、新しい書式だけを末尾に足して count を合わせる。新しい書式は開いた時の xf の XML を写して変わった所だけ差し替える（10.5pt・charset・二重下線・protection・indent を残すため）。元にある xf の番号は開いた時と違っても元の XML ごと使う（並べ替え・書式の貼り付けで動いた xf を運ぶため）。新しい numFmt の番号は 164 以上の空き番号。罫線の種類名は自前の対応表（IronCalc の Display が仕様と違う綴りを返す）。History.broken の本は保存を Unsupported で断る。
+- 既知の差: 10.5pt は画面で 11（IronCalc が "10.5" を整数で読めない）。IronCalc が同じ見た目の元の xf を選ぶと読み落とした中身は戻らない（shortcut 印）。書式を外したセルは空の `<c/>` で残る。覆すとき: crates/ppew-sml/src/style_save.rs。
+
+## D-069 枠の固定・オートフィルター・並べ替えの保存（仮決め（自走）、2026-11-30、SH-M5-1e1）
+- 並べ替えはセルの保存だけで、シート直下の `<sortState>` は元のまま（Excel で古い矢印が出ることがある＝既知の差）。
+- `<autoFilter>` を書き直すとき、元の sortState は範囲が同じときだけ残し extLst はいつも残す。xr:uid・hiddenButton・showButton は引き継がない。PPEW が読めない列の条件（色・上位など）がある元のフィルターを変えて保存すると Unsupported（解除は保存できる）。文字の条件の `*`・`?`・`~` は `~` を付けて書く（読み込みでは読めず、開き直すと「読めない条件」）。`_xlnm._FilterDatabase` は足しも直しも消しもしない（既知の差）。
+- 枠の固定: 区画を指す selection を外し、固定した区画の selection を1つ書く。sheetView が2つ以上のシートは Unsupported（IronCalc が固定なしと読む）。CT_Worksheet の scenarios・sortState・dataConsolidate・customSheetViews の位置は要確認。覆すとき: crates/ppew-sml/src/view_save.rs。
+
+## D-070 道具バーの並びと貼り付けのボタン（仮決め（自走）、2026-11-30、SH-M5-5u7）
+- 幅 1280 に収めるため、道具バーを SPEC 9章（SPEC:103）の並び（書式 → 昇順・降順 → フィルター → グラフ → ピボット → PDF、検索は右端）にし、表示形式の6ボタン（右パネルに残る）と値だけ・書式だけの貼り付けの2ボタン（SPEC の並びに無い）を外した。貼り付けの2つはコマンド検索からだけ使える。捨てた案: 2段の道具バー・ボタンを小さくする。覆すとき: crates/ppew-sheets/src/ui_layout.rs の `Tool`。
+- 循環参照の文言は SPEC:155 の「循環参照があります: Sheet1!A1」（複数は「… ほか n か所」）。
+
+## D-071 閉じるときの保存（仮決め（自走）、2026-11-30、SH-M5-5u8）
+- ⌘W・⌘Q・閉じるボタンで、書ける本の残りの編集は書いてから閉じ、保存中は書き終わるまで待つ。書けない本（上書きしない・外で変わって止まった・書けない場所・控えを作れない・まだ保存できない編集・前の保存が失敗）は問いを出す。見出し「保存していない変更があります」、ボタン「別名で保存 / 保存せずに閉じる / やめる」（SPEC に文言が無いので仮）。答えずに閉じた・知らない番号は「やめる」。前の保存が失敗した本は閉じるときにもう一度は書かずに聞く（Dock の終了・ログアウトだけは `on_app_quit` で一度書く。200ms しか待たれないので同期で書く。その時に裏で保存中なら後の編集は残らない＝shortcut）。保存先の無い本（--demo）はそのまま閉じる。覆すとき: crates/ppew-sheets/src/autosave.rs の `on_close`・save_view.rs。
+
+## D-072 入力規則の保存（仮決め（自走）、2026-11-30、SH-M5-1e2）
+- 規則を変えたシートだけ `<dataValidations>` を書き直す。元の規則を読み直して今の規則と同じものは元の XML のまま（imeMode など）、読めない規則も元の文字のまま、新しい・変えた規則は後ろに足して count を合わせる。開始タグの属性は残し、0個なら要素ごと外し、元に無ければ CT_Worksheet の順に入れる。x14（extLst）の規則は触らず、変えた・消したときは Unsupported。挿入削除をしたシートの規則を変えたときも Unsupported（規則の式が動かないため）。
+- 既知の差: 変えた規則の imeMode などは落ちる、開き直すと並びが「本体の後に x14」、日付は `DATE(y,m,d)` で書く、`9:30` は文字で書く、シート名の変更で規則の中のシート名は直らない、題・文の長さに上限なし。覆すとき: crates/ppew-sml/src/view_save.rs。
+
+## D-073 開く・読み直す前の確認（仮決め（自走）、2026-11-30、SH-M5-5u8b）
+- ⌘O で別のファイルを開くときは D-071 と同じ決まり（書ける本は書いてから、書けない本は「別名で保存 / 保存せずに開く / やめる」）。「読み直す」は外の版を採る操作なので同じ場所へは書かず、編集があれば必ず聞く（見出し「読み直すと、保存していない変更は消えます」、ボタン「別名で保存 / 保存せずに読み直す / やめる」）。途中で別名で保存しても読み直すのは元の場所。文言は SPEC に無いので仮。
+- 重なった頼みは「終了 > 閉じる > 開く・読み直す」で強い方を残し、2つ目の開く・読み直すは捨てる。待つ間は通知に「保存中…（書き終えてから続けます）」。既知: 問いの最中に ⌘Q が来て「やめる」を選ぶと終了の頼みも消える、「保存せずに開く」の後で開けなかったとき前の本は戻らない。覆すとき: crates/ppew-sheets/src/autosave.rs の `Leave`、save_view.rs の request_close・finish_close。
+
+## D-074 条件付き書式の保存（仮決め（自走）、2026-11-30、SH-M5-1e3。D-050 (3) の条件付き書式の Unsupported を置き換える）
+- 変えたシートだけ書き直す。元の XML を IronCalc と同じ順（本体 → x14 の expression・iconSet）に歩いて開いた時の規則に当て、数・範囲・種類が合わなければ Unsupported。同じ規則は元の XML のまま priority だけ付け直し、読めない規則は元の文字のまま。新しい・変えた規則は本体の最後の `<conditionalFormatting>` の後に足す（セルの値・上位下位・データバー・カラースケール・数式の5種類。ほかは Unsupported）。priority は IronCalc の番号の大きい順に 1..N（D-050 の向き）、x14 の priority も同じ並びで書き換える。x14 の規則・x14 の id でつながったデータバーを変えた・消したら Unsupported、挿入削除と同じシートでの変更も Unsupported。新しい dxf は `<dxfs>` の末尾に足し番号は「ファイルの dxf 数 + j」、同じ見た目はまとめる。
+- 既知の差: 新しいデータバーは Excel 2007 の形（x14 なし）、読めない規則が上にあると足した規則と同じ番号になり足した方を先にする、`<b val="0"/>` を IronCalc が太字と読む、変えた規則の余分な属性は引き継がない。覆すとき: crates/ppew-sml/src/cond_save.rs。
+
+## D-075 Slides の外での変更の選択肢を Sheets と揃える（仮決め（自走）、2026-11-30、SH-M5-2b。D-067 の続き）
+- Slides の通知バーを「読み直す / このまま上書き / 別名で保存」にした（前は「読み直す / 自分の編集を別名で保存」）。このまま上書きは外の版を控えに写してから書き、写す前後で形が変わった・控えが作れない・消えたときは書かない。.ppt・パッケージの無い資料・閲覧モードでは出さない。読み直す前の問いは D-073 と同じ文言。slides/SPEC.md・CHECKS.md の AC-020 の文言を直した。新しい文言（MSG_OVERWRITE_NO_BACKUP ほか）は仮。ppew-ui の MSG_MISSING は前のまま。覆すとき: crates/ppew-slides/src/external.rs・viewer/save.rs と SPEC の AC-020。
+
+## D-076 既存のピボットの保存（仮決め（自走）、2026-11-30、SH-M5-1f1）
+- 開いた時の控えと比べて変えた表とキャッシュの部品だけを書き直す（変えていないものは元のバイト）。書き直した表からは rowItems・colItems を外し、そのキャッシュに refreshOnLoad="1" を付けて Excel に開くとき作り直させる（同じキャッシュの触っていない表も開くとき集計し直される）。共有項目は元の並びの後ろに足すだけ（隠した項目・並び・フィルターの番号を守る）。共有項目を並べるのは元から並べていた・軸やフィルターに置いた・隠した項目や並びがあるフィールドだけで、ほかはレコードに値を直接書く。項目の sd・n は付け直さない（shortcut）。ピボットのあるシートの削除は保存できる（表はシートと消え、キャッシュは残る）。
+- まだ Unsupported: 行・列の挿入削除と一緒、新しく作った表（1f2）、fieldGroup・OLAP のあるキャッシュ、元データから列が無くなった更新、書式・ラベルの絞り込みのある表でフィールドの並びが動く変更。覆すとき: crates/ppew-sml/src/pivot/write.rs。
+
+## D-077 新しいピボットの保存（仮決め（自走）、2026-11-30、SH-M5-1f2）
+- 新しく作った表は保存のとき `free_name` で空いた部品番号を取り、骨組みを書いてから 1f1 の write_table・write_cache で中身を入れる（表・キャッシュ・レコード・関係・Content_Types・workbook.xml の pivotCaches）。
+- 元データのシート名の変更は「直す」: 名前の変更でメモリ上のキャッシュの元シート名も追い、保存ではキャッシュの worksheetSource の sheet だけ書き換える（グラフの参照と同じ考え。元に戻すは whole_snap）。捨てた案: Unsupported にする。
+- ピボットのある本での行・列の挿入削除は Unsupported のまま（struct_save::guard が断る。location・元の範囲・pivotArea の3部品にまたがるため）。捨てた案: ずらして書く。
+- 既知: 表を消して残ったキャッシュは名前変更を追わない。項目の sd・n は書かない（shortcut）。覆すとき: crates/ppew-sml/src/pivot/write.rs・edit/pivot.rs の rename_pivot_sources・edit.rs の run_sheet。
+
+## D-078 未対応の関数の綴りと入力した印（仮決め（自走）、2026-11-30、SH-M5-5u3b）
+- IronCalc が小文字で返す未対応の関数は、数式バー・formula_cells・保存の `<f>` で大文字に戻す。保存では AGGREGATE にだけ `_xlfn.` を付ける（付けないと Excel が #NAME?）。ユーザー定義の関数は式の綴り（行列の挿入で IronCalc が読み直すと小文字に戻る、shortcut）。
+- 開いた後に入力した未対応の関数のセルは「評価しないセル」の控えに FrozenKind::Typed を足して印を付ける（元に戻す・移動・コピーに付いていく）。値は IronCalc の結果。1x1 の動的配列になるそのセルだけ普通の `<f>` で書く。save_xlsx_new が断るのは保存値を持つ外部参照・Web 関数のセルだけに狭めた。
+- 捨てた案: 知らない関数を含む 1x1 の動的配列を全部普通の式で書く（5u3c で扱う）。覆すとき: crates/ppew-sml/src/fn_case.rs・save.rs の render_cell・fix_new_formulas。
+
+## D-079 関数の保存の綴りを IronCalc の書き出しに揃える（仮決め（自走）、2026-11-30、SH-M5-5u3c）
+- 元の .xlsx を残す保存の `<f>` は IronCalc 自身の `to_excel_string` で作る（`_xlfn.`・LET の `_xlpm.` が付く。一覧の出典は ironcalc_base 0.9.1 functions/mod.rs の to_xlsx_string、MS-XLSX の原文とは未照合）。IronCalc が CEILING にも `_xlfn.` を付けるので保存で外す（CEILING.MATH などは残す）。
+- 知らない関数を含む 1x1 の動的配列は普通の `<f>` で書く（D-078 で捨てた案を採った。打ち間違い1つで本全体が保存できなくなるため）。SEQUENCE などの本当の配列は断るまま。
+- 残り: 元を残す保存で LET を入れると断る、名前の定義・条件付き書式・入力規則の式は `_xlfn.` なし、開き直すと知らない関数は小文字。覆すとき: crates/ppew-sml/src/fn_case.rs・save.rs の render_cell。
+
+## D-080 新しい表（仮決め（自走）、2026-11-30、SH-M5-5u2b）
+- 新しい表は file なし・題名「無題」で、保存するまで自動保存と見張りを止める。⌘S は別名保存へ（ホーム・無題.xlsx）。起動画面からはそのウィンドウ、編集画面からは新しいウィンドウ。起動引数 `--new`。
+- D-071 を広げ、編集のある新しい表は閉じる前に「別名で保存 / 保存せずに閉じる / やめる」を聞く。編集のある新しい表で「開く」は断って通知、編集が無ければそのまま置き換える。文言（「この表はまだ保存していません」ほか）は仮。
+- shortcut: 問いを出せない終了（Dock・ログアウト）では新しい表の編集は残らない。覆すとき: crates/ppew-sheets/src/save_view.rs・sheet_view.rs。
+
+## D-081 ピボットの読み込みの上限（仮決め（自走）、2026-11-30、SH-M5-5s3）
+- H5: 共有項目からレコードへ写す文字（Text・Error・Date）の合計を `max_cells × 16` バイト（既定 160MB）までにし、超えたキャッシュは読まずに警告（D-054 と同じ）。捨てた案: CacheValue::Text を Arc<str> に（ppew-sheets の pivot_ui.rs が壊れる）。係数 16 は値1つの大きさ（約32バイト）との釣り合いで決めた仮の値。
+- M4: location が i32 に入らない・max_rows / max_cols / max_cells を超える表は飛ばして警告。print.rs の parse_cell の列の桁あふれも直した（5s4 の L1 は済み）。覆すとき: crates/ppew-sml/src/pivot/mod.rs の read_records・location_fits。
+
+## D-082 非表示のシートとタブの色（仮決め（自走）、2026-11-30、SH-M5-5u6b）
+- 全部のシートが非表示の壊れたファイルは全部見せる。非表示のシートが残り見えるシートが1枚のときは削除を断る（Excel と同じ。文言「見えているシートが1枚だけのため削除できません」は仮）。色つきタブの文字は TEXT と BACKGROUND のうちコントラストの高い方。
+- 残り: 検索・置換が非表示のシートに当たるとそのシートを出す（Excel は探さない。ppew-sml の検索側で飛ばす）。覆すとき: crates/ppew-sheets/src/sheet_tabs.rs。
+
+## D-083 数式の演算子の上限と計算のスタック（仮決め（自走）、2026-11-30、SH-M5-5s4）
+- SmlLimits.max_formula_ops = 1,024（debug で1段約 6.5KB、64MB のスタックで約8倍の余裕）。読み込み・入力・貼り付け・置換・入力規則・条件付き書式の式すべてで check_formula が数え、1つでも超えればファイル全体を断る。数え方は多め（`1E-5` の `-`・`<=` の2文字・引用符のシート名の中も数える）。捨てた案: 構文木を作って深さを測る。
+- `on_calc_stack`（64MB のスレッド、thread::scope）を ppew-sml に置き、画面からの差し替えは sheets-ui（5s4b）。CSV の上書きは save_csv_checked（元の文字コードに無い文字は MSG_CSV_UNMAPPABLE で断る）。
+- 5u6c: ブック全体の検索・置換は非表示のシートを飛ばす（全部非表示のファイルと今のシートだけの検索は探す）。覆すとき: crates/ppew-sml/src/guard.rs の check_formula・lib.rs の on_calc_stack・edit/find.rs の scan。
+
+## D-084 画面から計算のスタックを使う形（仮決め（自走）、2026-11-30、SH-M5-5s4b）
+- 深い再帰が起きる操作（開く・入力・元に戻す・写しの cell_input・検索置換・入力規則の判定・保存・本を捨てる）を呼ぶたびに on_calc_stack で包む（1回の確定でスレッド最大3本）。捨てた案: Workbook を持つスレッドを1本立てる（doc.wb を読む所が多く変更が大きい）。スレッドを作る費用は AC-032 の計測（SH-M5-4）で見る。
+- CalcPanicked: 本を変える操作なら Doc.broken を立てて以後の編集と保存を断る、読むだけなら通知だけ。
+- 元の文字コードに無い文字で CSV の上書きを一度断ると、別名で保存するまで断ったまま（置き換えた CSV と同じ）。覆すとき: crates/ppew-sheets/src/sheet_view.rs の Doc::calc・csv_open.rs の save_bytes。
+
+## D-085 挿入削除の元に戻すの控えを to_bytes で詰める（仮決め（自走）、2026-11-30、SH-M5-4d・4f）
+- D-045 の whole_snap を IronCalc の Model::to_bytes（bitcode）にし、戻すときは from_bytes で作り直す。5000行で挿入200歩の RSS が +1430MB → +257MB、速さは同じ（挿入200歩 130秒・戻す 47秒は前から遅い）。run_structure は操作の前に対象のシートだけ一時的に複製する。
+- 4f: 計算が落ちた本の文言は ppew_sml::CALC_BROKEN_MSG（既存の edit::BROKEN、SPEC に文言なし）に揃え、refuse_broken もこれで断る。覆すとき: crates/ppew-sml/src/edit.rs の whole_snap・restore_structure。
+
+## D-086 AC-010 の「更新」は MVP の後へ（仮決め（自走）、2026-12-01、SH-M5-5r3）
+- 決めたこと: AC-010 を (a)「保存済みの値を出し、他のファイルを読まない」と (b)「確認して更新したときだけ外部ブックを読む」に分ける。(a) は満たしている（`ppew_sml::Workbook::external_ref_cells` は FrozenKind::External で凍らせたセル）。(b) は MVP の後に回す。CHECKS の AC-010 は「一部合格」に直す（SH-M5-6 で grader）。
+- 理由: IronCalc は外部リンク（externalLink）を読まない（docs/vendor/ironcalc/API-NOTES.md:76）。「更新」で直せるのは externalLink のキャッシュだけで、それを参照する数式は再計算されないため、MVP の1手順で済まない（自前の評価か fork が要る）。アドバイザーに確認。
+- 捨てた案: いま engine → ui で「更新」を作る（キャッシュの値を差し替えるだけで、式の結果は変わらず中途半端）。
+- 将来作るときの条件: externalLink の Target が URL・UNC（`http:`・`\\server`）なら断る（ネットワーク禁止）。読む外部ファイルにも guard と上限をかける。
+- 覆すとき: ROADMAP の SH-M5-5r3、docs/CHECKS.md の AC-010。
+
+## D-087 AC-005 の警告は開いたときに1回（仮決め（自走）、2026-12-01、SH-M5-5r5）
+- 決めたこと: .xls・.csv の「保存すると失われるものがある」警告は、保存の前ではなく開いたときに1回出す（crates/ppew-sheets/src/csv_open.rs:484）。
+- 理由: 自動保存があり「保存の前」に毎回聞けないため。開いた時点で知らせれば、編集する前に判断できる（release 監査 指摘11）。
+- 覆すとき: crates/ppew-sheets/src/csv_open.rs。
+
+## D-088 広い範囲の書式は長方形で持つ（仮決め（自走）、2026-12-01、SH-M5-4c2）
+- 決めたこと: 65,536 セル以上の範囲への書式は、セルを作らずシートごとの重ならない長方形と書式番号で持つ（crates/ppew-sml/src/edit/wide.rs、シートあたり 4,096 個まで、超えたらセルを作る）。効く順はセル＞範囲の書式＞行＞列＞既定。結合・貼り付け・オートフィル・並べ替え・ピボット・狭い範囲の書式は、掛かる所をセルにしてから当てる。動的配列がこぼれたら、そのシートの長方形を全部セルにしてやり直す。
+- 理由: A1:Z100000 の書式で 260 万セルを作り apply 1.64秒・RSS +1.1GB だった（AC-032・メモリ）。長方形で 27ms・+22MB。同じ操作22種を前のやり方と比べる試験で同じ結果を確かめた（tests/wide_format.rs）。
+- 捨てた案: 全セルを作る（今まで）、行・列の書式で近似する（範囲の外まで効いてしまう）。
+- 既知の差: 長方形の所の空のセルで行が広がらない件は SH-M5-4c3 で解消（ppew-sheets の wide_need）。こぼれの見直しはセルの操作のときだけ（挿入削除で配列に変わると合わない。こぼれのある表は保存を断る）。materialize で分けた長方形は上限と比べていない（shortcut 印）。
+- 覆すとき: crates/ppew-sml/src/edit/wide.rs（`set_wide_min_cells(i64::MAX)` で前のやり方に戻る）。
+
+## D-089 印刷設定の改ページ・fitToPage（仮決め（自走）、2026-12-01、SH-M5-5r2b）
+- 決めたこと: PrintSetupInfo に fit_to_page・fit_to_width_pages（属性なし=1、0=None）・row_breaks・col_breaks（手動 man="1" だけ、id＝新しいページの先頭の行・列 0 始まり、昇順・重複なし）を足す（足すだけの公開 API の変更）。上限は行・列それぞれ 1,026（crate 内の定数 MAX_PAGE_BREAKS。Excel の公表の上限、手元の資料では未確認）、超えた分は無視。
+- 理由: AC-026 の手動の改ページと「N ページに合わせる」（release 監査の指摘）。自動の改ページは Excel が印刷のたびに計算し直すので読まない。
+- 捨てた案: SmlLimits の欄にする（read_print_setups が SmlLimits を受け取らない）。
+- 既知の差: 改ページ・fitToPage（自動・自動）だけのシートを含む本も「印刷設定のある本は新しい .xlsx に保存できない」の断りに当たるようになった（前は黙って捨てていた）。行・列の挿入削除で改ページはずれない（元の XML はそのまま保存）。
+- 覆すとき: crates/ppew-sml/src/print.rs。
+
+## D-090 保存の写し save_copy の費用は受け入れる（仮決め（自走）、2026-12-01、SH-M5-4e3、アドバイザーに確認）
+- 決めたこと: `Workbook::save_copy()`（IronCalc の workbook を clone して Model::from_workbook で作り直し、PPEW 側の控えを写し、undo/redo は空）で保存を裏のスレッドに移す。写しを作る費用（共有の式で約 2〜3ms、1つずつ違う式 5 万個で約 57〜75ms）は画面のスレッドに残るが受け入れる。
+- 理由: 費用の大半は IronCalc が式を読み直す時間で、詰めるには IronCalc に手を入れる必要がある（D-040: fork しない）。自動保存のときだけの一時的な止まりで、AC-032 の入力の経路ではない。
+- 捨てた案: IronCalc を fork して式の木を写す。
+- 覆すとき: ui 側の計測で目に見える止まりが出たら crates/ppew-sml/src/lib.rs の save_copy を見直す。
+
+## D-091 PDF 書き出しの上限（仮決め（自走）、2026-12-01、SH-M5-5s6）
+- 決めたこと: PDF は 1万ページ（MAX_PDF_PAGES）・100万セル（MAX_PDF_CELLS）を超えたら書き出しを断り「印刷範囲を狭めてください」と出す。内容の幅・高さは最低 72pt（余白の方を縮める、負・NaN・無限大の余白は 0）。非表示の行・列にかかる行・列全体の書式は印刷しない（Excel と同じ。非表示の行のセルの中身は今までどおり描く）。一時ファイルは pid＋通し番号、sync_all の後に閉じて rename。断る文言は ppew-core の PdfError::Encode を借りる（専用の種類は後で）。
+- 理由: security 監査 H-1（悪意のある .xlsx で約105万ページ・数千万ページになり画面が固まる）・L-1。
+- 捨てた案: 上限なしで裏のスレッドに逃がすだけ（メモリが尽きる）。
+- 覆すとき: crates/ppew-sheets/src/pdf_export.rs の定数。
+- 追記（2026-12-01 SH-M5-5u9）: D-091 の「非表示の行のセルの中身は描く」は取り消し。高さ 0 の行・幅 0 の列にかかるセルは描かない（結合はセル全体の大きさで判定）。断る文言は「PDF に書き出せません。ページ数が上限（1万ページ）を超えます。Excel で印刷範囲か拡大縮小を設定し直してください」の形（pdf_export::error_text）。D-073: 待つ間は「保存中…（書き終えてから続けます。やめるには Esc）」、Esc で離れるのをやめられる（保存は続く）。D-071: ⌘Q を通らない終了で裏の保存中なら、後の編集を今のスレッドで書き直す（Autosave::quit_rewrite。裏の保存が確かめてから差し替えるまでの隙間は shortcut 印の既知の差）。D-090: 写し・スレッドを作れないときは MSG_FAILED で次の編集で再試行、新しい表の初めての保存も裏で書く。保存中の表示は Slides・Sheets とも「保存中…」（ppew-ui Status::label）。
+
+## D-092 グラフの系列と点の上限（仮決め（自走）、2026-12-01、SH-M5-5s14）
+- 決めたこと: ppew-ooxml の chart.rs で、系列は 255 まで（ppew-sml の CHART_MAX_SERIES と同じ）、グラフ1つの点の枠は合計 1,000,000（各列の長さ＝ptCount と実際の idx の最大＋1 の大きい方を確保の前に枠から引く。1系列 100,000 は今のまま）。超えたら LoadError::Open(OpenError::PartTooLarge)（Slides はグラフ無し扱い、Sheets は Broken）。ptCount は末尾の空の点を数えるので長さには使い続ける。
+- 理由: security 全体監査 H-2（ptCount だけで巨大な確保、系列の数に上限なし）。
+- 捨てた案: ptCount で確保しない（末尾が空のセルの普通のグラフで軸の数が変わる）。Excel 2007 の「1グラフ 256,000 点」は出典未確認のため使わない。
+- 覆すとき: crates/ppew-ooxml/src/chart.rs の MAX_SERIES・MAX_CHART_POINTS。
+
+## D-093 結合の索引と IronCalc 0.9.1 への依り（仮決め（自走）、2026-12-01、SH-M5-4c5）
+- 決めたこと: Edit::Merge の重なり判定を PPEW 側の索引で行い、IronCalc の merge_cells には結合の一覧を mem::take で外して渡す（1万個 112ms→19ms、10万個 10秒→171ms）。元に戻す用の控えは一覧の長さだけ持つ。
+- 理由: 結合を1つずつ当てると件数の2乗。IronCalc 0.9.1 は一覧を重なりと隠れるセルの判定にしか使わない（行・列の挿入で IronCalc 自身も同じことをしている）。
+- 危うさ: IronCalc を上げると前提が崩れうる。版は `=0.9.1` 固定で、tests の merge_indexed_same_as_ironcalc が気づく。数式のあるシートでは操作ごとの全セル走査（circular_cells・has_spill）が残る（shortcut の印）。
+- 覆すとき: crates/ppew-sml/src/edit/merge.rs。
+
+## D-094 XML の木のメモリ上限 256MB（仮決め（自走）、2026-12-01、SH-M5-5s15）
+- 決めたこと: ppew-ooxml xml.rs で、木の見積もり（要素・属性・文字）を確保の前に引き、MAX_TREE_BYTES = 256MB を超えたら LoadError::Open(OpenError::PartTooLarge)。閉じた要素は shrink_to_fit。64MB の部品のピークは 1.1〜2.0GB → 380〜450MB（debug・parse 単体）。
+- 理由: security 監査 L-3。根拠は Slides AC-024・AC-030（500MB 以下、docs/slides/SPEC.md:149,155）、Sheets AC-033（docs/sheets/SPEC.md:146）。実メモリは見積もりの最大 1.5 倍。
+- 影響: 項目つきのグラフは値がおよそ 50 万点で D-092 の 100 万枠より先にこの上限に当たる（普通のグラフには無関係）。上限超えのノートのマスター・drawing・テーマが黙って「無い」扱いになる所は 5s16 で直す。
+- 覆すとき: crates/ppew-ooxml/src/xml.rs の MAX_TREE_BYTES。
+
+## D-095 空のセルははみ出さない・結合の索引（仮決め（自走）、2026-12-01、SH-M5-5s10）
+- 決めたこと: ppew-sheets render_format.rs の overflow_cols で、空のセルは右へはみ出さない。描く表で幅 0 の列の空のセルは書式を引く前に外す。結合は MergeIndex（始めの行の順＋終わりの行の最大）で引き、答えは前の線形の merge_at と同じ。
+- 理由: 空のセルが右の空の列を全部なめて列の数の2乗（2,000 列で 1.6 秒）。Excel でも空のセルははみ出さない。結合10万個のスクロール 152.88ms → 0.25ms。
+- 変わる見た目: 幅 8px 未満の列の空のセルの塗り・選択の色が右の列へ広がらない。試験の本で図形 74,002 → 76。手動確認待ちに残した。
+- 覆すとき: crates/ppew-sheets/src/render_format.rs の overflow_cols。
+
+## D-096 Writer・PDF の手順を細かくしたときの仮決め（仮決め（自走）、2026-12-01）
+- 決めたこと: docs/writer/STEPS.md（137 手順）と docs/pdf/STEPS.md（129 手順）を ROADMAP 1章の Writer・PDF 節に置き換えた（旧 ID との対応は各 STEPS の表）。その中の分かれ目は既定の案で:
+  - Writer: .docx は ppew-wml が読み、保存は ppew-ooxml の既存の入口（ppew-ooxml の公開 API は変えない。XML の木の上限は ppew-wml 側に持つ）。版は G-11=A（番号は Sheets MVP の後で）。自作の見本は Python zipfile で XML を直接書く。ページ割りの持ち場（G-20）と ppew-ui への文字入力の移し替えは WR-M0-3・WR-M3-0 で決める。
+  - PDF: 担当は ROADMAP 側の3人（pdf-engine・pdf-ocr・pdf-ui）、文書モデルと編集の型は pdf-engine。PDF の上限は ppew-pdfcore に持つ。テスト用の証明書はテストの中で毎回作りコミットしない（compliance.py が秘密鍵として止めるため）。AC-026 の「送信」は作らず、URL は確認の後に OS のブラウザへ（Slides の link.rs と同じ）。自動保存は ppew-ui files.rs（D-067）を使う。描画の流し方（PD-M1-2a）と依存の実名（PD-M0-4e）はその手順の 🛑 で決める。
+- 理由: るりあの「手順を細かくしておく」（2026-12-01）。決めないと ROADMAP に入れられない所だけ既定で埋め、PoC の結果が要る所はその手順に残した。
+- 覆すとき: docs/writer/STEPS.md の A 章・docs/pdf/STEPS.md の B・C 章。
+
+## D-097 読み込みの上限を足す（ハイパーリンク・名前・結合・sheet の id）（仮決め（自走）、2026-12-01、SH-M5-5s11）
+- 決めたこと: ppew-sml guard.rs で開く前に断る。ハイパーリンクの ref の面積を cells に足す（IronCalc の MAX_HYPERLINK_RANGE_CELLS と同じ: 1万以下はその面積、超えは 1。読めない ref は 1万）。tooltip・location・シートの rels の Target は 2,083 字まで、シート名 31 字・定義名 255 字まで（超えたら `Xlsx("名前か文字が長すぎる")`）。写すセル数×(tooltip＋location＋1＋最長の Target) の合計を SmlLimits::max_copy_bytes（256MiB）まで。(シート名＋名前と数式のバイト)×ワークシート数 256MB まで。シートごとの結合 SmlLimits::max_merges（10万）まで。局所名が id の属性が2つ以上の sheet は broken。
+- 理由: security 全体監査 H-1・H-4・M-1・M-3。面積と長さだけでは 1万セル×1000個で約 60GB 写せるため写す量の合計も見る。
+- 危うさ: 31・255・2,083 は Excel の仕様の値として書いた（出典未確認、コードのコメントにも明記）。日本語の URL が %エンコードで書かれると早く 2,083 に届くかもしれない（未確認）。SmlLimits に公開の欄が2つ増えた（既存は ..default() で壊れない）。
+- 覆すとき: crates/ppew-sml/src/guard.rs の check_len・SmlLimits::default。
+- 直し（2026-12-02、SH-M5-5s19）: シートの rels の Target の 2,083 字・シート名 31 字・定義名 255 字の断りはやめた（32 字・1000 字のシート名と 256 字の名前は IronCalc で開ける）。Target は写す量の予算だけで見て、数えるのは Type が hyperlink の関係だけ。量は「名前のバイト×ワークシート数 ≦ 256MB」で抑える。結合は1シート 10 万に加え、各シートの件数の2乗の本全体の合計を SmlLimits::max_merge_work（20 億）まで（実質 1シート 44,721）。ハイパーリンクで広げるセルの本全体の合計を SmlLimits::max_link_cells（100 万）まで。`f`・`formula`・`definedName`・`xm:sqref` の入れ子は broken。tooltip・location の 2,083 字は残す。長いシート名はそのままタブに届く（画面の切り詰めは SH-M5-5s24）。覆すときは max_merge_work・max_link_cells も見る。
+- 直し（2026-12-02、SH-M5-5s25）: シート名は 255 バイトまでに戻した（31 字を超える名前は通したまま）。IronCalc が数式のセルごとに `シート名!セル` を作り、名前の定義を読み直すたびに全シートの名前を写すため、量が「数式の数×名前の長さ」になる。`conditionalFormatting` の入れ子は broken。sqref は大文字にしてから面積を数える。名前の定義の数を SmlLimits::max_names（10 万）まで、探す手間を SmlLimits::max_name_work（20 億。単位は「識別子の（バイト＋1）の合計×名前の数＋識別子の数×名前の（バイト＋1）の合計」。共有数式の子は IronCalc が解析しないので数えない）まで。release の実測: 手間 1.8×10^8 で約 3.5〜3.9 秒、1.8×10^7 で 0.38 秒、名前だけ 10 万個で 0.43 秒。20 億は最悪約 38 秒（わざと作ったファイルだけ。データは失わない）。2 億（約 4 秒）に下げる案は、普通の本（名前 500 個×数式 20 万）を誤って断るので捨てた（SPEC の 1 秒は普通の規模の話。アドバイザーに確認）。既知の制限: 名前 500 個×数式 20 万の本は 20 億でも断られる。数式の文字列・シート名の引用は閉じたものだけを外して数える（mask_literals。シート名の `"` で後ろを隠さない）。覆すときは guard.rs の MAX_SHEET_NAME_BYTES・Refs・mask_literals・SmlLimits::default。
+
+- D-094 の追記（2026-12-01、SH-M5-5s20）: 「64MB の部品1本で 450MB 以下」は1本の木の話で、Slides の読み込み・保存では木が同時に何本も残るため 500MB の根拠としては成り立たない（pml/mod.rs のマスター・レイアウトのキャッシュ、raw.rs の予算なし）。5s21 で Loader 全体の予算にして直す。
+
+- D-094 の直し（2026-12-02、SH-M5-5s21）: ppew-ooxml の xml.rs に Budget を作り、Slides の読み込み全体・保存全体でそれぞれ1つを共有する。根拠は「1回の読み込み・保存で同時に生きている XML の木（読み込みではグラフのモデルのキャッシュと写しも）の見積もりの合計が 256MB 以下。実メモリは最大 1.5 倍で約 384MB、解析中の部品のバイト列（64MB 以下）を足して約 450MB」。予算の外: Package の zip のバイト列・画像の Arc キャッシュ・資料モデル本体と Rels の表・Writer の出力・ppew-sml 側。AC-030 の 500MB は D-094 だけでは言い切れない（計測は手動確認待ち）。グラフは枠ごとに clone して予算から引く（本当の共有は ppew_core::model::ChartRef.chart を Option<Arc<Chart>> にする公開 API の変更が要る。いまは見送り、仮決め（自走）: 変える範囲が小さい案）。保存の予算切れは SaveError::Unsupported（variant は足さない）、予算切れで知らない要素を落とさないよう doc_or_none で Err にする。
+
+## D-098 SmartArt の drawing が読めないときは警告して開く（仮決め（自走）、2026-12-02、SH-M5-5s18）
+- 決めたこと: ppew_core::model::LoadWarningKind に BrokenDiagram を足す（公開 API に足すだけ、non_exhaustive）。データ・描画の部品・描画の関係が読めない、または読み込みの予算（D-094）が尽きたときは、その SmartArt を未対応の枠（代わりの画像があればそれ）で出して警告し、資料全体は開く。drawing を持たない普通の SmartArt は黙ったまま。同じスライド・同じ種類の警告は1件にまとめる。
+- 理由: ノート・コメントの「壊れている・上限を超える」を警告にして開く既存の決まり（D-022a）に合わせた。変える範囲が一番小さい。
+- 危うさ: 描画の関係が壊れた資料は保存の Writer::reachable() が全部の関係を読むため触らなくても保存できない（SaveError::Broken。データは消えない。SH-M5-5s28 で直す）。文言の「保存しても元のデータはそのまま残ります」はこの場合言い過ぎ。レイアウト・マスターの壊れた SmartArt は警告が重なる。
+- 覆すとき: crates/ppew-ooxml/src/pml/mod.rs の diagram・graphic_frame、crates/ppew-slides/src/open.rs の warnings_message。
+
+- D-098 の追記（2026-12-02、SH-M5-5s27）: SmartArt の描画の中では diagram() を辿らない（自己参照の再帰を断つ）。部品名でキャッシュし写しを予算から引く。読み込みで notes=None になった（壊れた・予算切れ）スライドのノートを変えて保存すると、部品が読めて本文があるときは SaveError::Unsupported で断る（元の文を消さない、AC-011）。ノートの継承でマスター・テーマが予算に入らないときも Unsupported。壊れたマスター・テーマは従来どおり書式を全部書いて保存を続ける。
+
+## D-099 名前を Forma から PPEW（ぺう）に変える（決定（るりあ）、2026-12-03）
+- 決めたこと: プロジェクトの名前を PPEW（ぺう）にする。由来は Pages・Presentations・Equations・Words（PDF・スライド・表計算・文書）。crate は ppew-*（ppew-core・ppew-ooxml・ppew-ui・ppew-slides・ppew-sml・ppew-sheets）、アプリ名は PPEW Slides・PPEW Sheets。bundle id は io.github.name1423user.ppew.slides / .sheets、環境変数は PPEW_*（例: PPEW_FIXTURES）、アプリのデータのフォルダは PPEWSheets・PPEWSlides。README に由来を書いた。
+- 理由: るりあの「Forma じゃなくしたい」（2026-12-03）。Forma は同じ名前のアプリが多い。PPEW で探して同じ名前のアプリは見つからなかった。ソースを公開するので、名前がぶつからないうちに変える。
+- 捨てた案: rForma（Forma と紛れる）。PPEW を PDF・PowerPoint・Excel・Word の略とする案（他社の製品名を由来にしない）。
+- 変わること: 前の名前で保存したアプリの設定・自動保存（FormaSheets・FormaSlides のフォルダ）は新しい名前のアプリから見えない。必要なら手で移す。環境変数 FORMA_* は読まない。
+- 残したもの: tests/fixtures の見本ファイルに埋め込んだ文字（「Forma 見本」「Forma Missing Font」「urn:forma-test」「xmlns:forma」など）と、それを作る scripts/make_fixtures.py・それを確かめる試験の文字、検索の試験（crates/ppew-core/src/search/tests.rs）の見本の語は変えない（見本を作り直さずに済むように。中身の文字列なので動作に関係しない）。

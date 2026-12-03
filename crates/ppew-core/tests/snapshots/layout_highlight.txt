@@ -1,0 +1,18 @@
+size 960x540 fonts=0 images=0
+transform [1 0 0 1 20 20]
+  highlight (7.2,3.6) 36x26.06 #ffd6005a
+  highlight (204.3,3.6) 36x26.06 #ff8c0096
+pop
+transform [0 1 -1 0 630 -20]
+  highlight (79.2,3.6) 36x26.06 #ffd6005a
+pop
+transform [0.5 0 0 0.5 100 320]
+  highlight (96.12,3.6) 36x26.06 #ffd6005a
+pop
+transform [1 0 0 1 500 360]
+  highlight (43.2,3.6) 36x26.06 #ffd6005a
+pop
+transform [1 0 0 1 20 100]
+  highlight (43.2,3.6) 36x26.06 #ffd6005a
+  highlight (7.2,29.66) 36x26.06 #ffd6005a
+pop

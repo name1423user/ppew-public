@@ -1,0 +1,18 @@
+[package]
+name = "ppew-core"
+description = "PPEW 共通部品: パッケージ読み込み・資料モデル・文字配置・描画命令・PDF"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zip.workspace = true
+quick-xml.workspace = true
+parley.workspace = true
+# PDF 書き出し（SPEC 8章、M2-T02）
+krilla = "0.8.2"
+
+[dev-dependencies]
+# 見本の .pptx を開いて PDF に書き出すテスト用（tests/pdf.rs）
+ppew-ooxml.workspace = true

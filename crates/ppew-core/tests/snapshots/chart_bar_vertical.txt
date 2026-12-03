@@ -1,0 +1,160 @@
+size 960x540 fonts=1 images=0
+transform [1 0 0 1 72 72]
+  transform [1 0 0 1 0 6]
+    glyphs font#0 14pt #595959ff at (0,1.06) "売上" n=2 first=(226,16.24) last=(240,16.24)
+  pop
+  fill #4472c4ff M(195.2,301.4) L(202.4,301.4) L(202.4,308.6) L(195.2,308.6) Z
+  transform [1 0 0 1 206.4 296]
+    glyphs font#0 9pt #595959ff at (0,2.48) "2024" n=4 first=(0,10.44) last=(14.99,10.44)
+  pop
+  fill #ed7d31ff M(240,301.4) L(247.2,301.4) L(247.2,308.6) L(240,308.6) Z
+  transform [1 0 0 1 251.2 296]
+    glyphs font#0 9pt #595959ff at (0,2.48) "2025" n=4 first=(0,10.44) last=(14.99,10.44)
+  pop
+  stroke #d9d9d9ff w=0.75 M(46.5,279.8) L(474,279.8)
+  transform [1 0 0 1 6 271.7]
+    glyphs font#0 9pt #595959ff at (0,1.58) "-1" n=2 first=(28.38,10.44) last=(31.51,10.44)
+  pop
+  stroke #d9d9d9ff w=0.75 M(46.5,230.42) L(474,230.42)
+  transform [1 0 0 1 6 222.32]
+    glyphs font#0 9pt #595959ff at (0,1.58) "0" n=1 first=(31.51,10.44) last=(31.51,10.44)
+  pop
+  stroke #d9d9d9ff w=0.75 M(46.5,181.04) L(474,181.04)
+  transform [1 0 0 1 6 172.94]
+    glyphs font#0 9pt #595959ff at (0,1.58) "1" n=1 first=(31.51,10.44) last=(31.51,10.44)
+  pop
+  stroke #d9d9d9ff w=0.75 M(46.5,131.66) L(474,131.66)
+  transform [1 0 0 1 6 123.56]
+    glyphs font#0 9pt #595959ff at (0,1.58) "2" n=1 first=(31.51,10.44) last=(31.51,10.44)
+  pop
+  stroke #d9d9d9ff w=0.75 M(46.5,82.28) L(474,82.28)
+  transform [1 0 0 1 6 74.18]
+    glyphs font#0 9pt #595959ff at (0,1.58) "3" n=1 first=(31.51,10.44) last=(31.51,10.44)
+  pop
+  stroke #d9d9d9ff w=0.75 M(46.5,32.9) L(474,32.9)
+  transform [1 0 0 1 6 24.8]
+    glyphs font#0 9pt #595959ff at (0,1.58) "4" n=1 first=(31.51,10.44) last=(31.51,10.44)
+  pop
+  fill #4472c4ff M(77.04,181.04) L(117.75,181.04) L(117.75,230.42) L(77.04,230.42) Z
+  fill #ed7d31ff M(117.75,106.97) L(158.46,106.97) L(158.46,230.42) L(117.75,230.42) Z
+  transform [1 0 0 1 46.5 281.8]
+    glyphs font#0 9pt #595959ff at (0,1.58) "A" n=1 first=(68.51,10.44) last=(68.51,10.44)
+  pop
+  fill #4472c4ff M(219.54,131.66) L(260.25,131.66) L(260.25,230.42) L(219.54,230.42) Z
+  fill #ed7d31ff M(260.25,230.42) L(300.96,230.42) L(300.96,279.8) L(260.25,279.8) Z
+  transform [1 0 0 1 189 281.8]
+    glyphs font#0 9pt #595959ff at (0,1.58) "B" n=1 first=(68.29,10.44) last=(68.29,10.44)
+  pop
+  fill #4472c4ff M(362.04,82.28) L(402.75,82.28) L(402.75,230.42) L(362.04,230.42) Z
+  fill #ed7d31ff M(402.75,32.9) L(443.46,32.9) L(443.46,230.42) L(402.75,230.42) Z
+  transform [1 0 0 1 331.5 281.8]
+    glyphs font#0 9pt #595959ff at (0,1.58) "C" n=1 first=(68.38,10.44) last=(68.38,10.44)
+  pop
+  stroke #bfbfbfff w=0.75 M(46.5,230.42) L(474,230.42)
+pop
+----
+size 960x540 fonts=1 images=0
+transform [1 0 0 1 72 72]
+  stroke #d9d9d9ff w=0.75 M(46.5,297.8) L(474,297.8)
+  transform [1 0 0 1 6 289.7]
+    glyphs font#0 9pt #595959ff at (0,1.58) "-1" n=2 first=(28.38,10.44) last=(31.51,10.44)
+  pop
+  stroke #d9d9d9ff w=0.75 M(46.5,240.34) L(474,240.34)
+  transform [1 0 0 1 6 232.24]
+    glyphs font#0 9pt #595959ff at (0,1.58) "0" n=1 first=(31.51,10.44) last=(31.51,10.44)
+  pop
+  stroke #d9d9d9ff w=0.75 M(46.5,182.88) L(474,182.88)
+  transform [1 0 0 1 6 174.78]
+    glyphs font#0 9pt #595959ff at (0,1.58) "1" n=1 first=(31.51,10.44) last=(31.51,10.44)
+  pop
+  stroke #d9d9d9ff w=0.75 M(46.5,125.42) L(474,125.42)
+  transform [1 0 0 1 6 117.32]
+    glyphs font#0 9pt #595959ff at (0,1.58) "2" n=1 first=(31.51,10.44) last=(31.51,10.44)
+  pop
+  stroke #d9d9d9ff w=0.75 M(46.5,67.96) L(474,67.96)
+  transform [1 0 0 1 6 59.86]
+    glyphs font#0 9pt #595959ff at (0,1.58) "3" n=1 first=(31.51,10.44) last=(31.51,10.44)
+  pop
+  stroke #d9d9d9ff w=0.75 M(46.5,10.5) L(474,10.5)
+  transform [1 0 0 1 6 2.4]
+    glyphs font#0 9pt #595959ff at (0,1.58) "4" n=1 first=(31.51,10.44) last=(31.51,10.44)
+  pop
+  fill #4472c4ff M(77.04,182.88) L(117.75,182.88) L(117.75,240.34) L(77.04,240.34) Z
+  fill #ed7d31ff M(117.75,96.69) L(158.46,96.69) L(158.46,240.34) L(117.75,240.34) Z
+  transform [1 0 0 1 46.5 299.8]
+    glyphs font#0 9pt #595959ff at (0,1.58) "A" n=1 first=(68.51,10.44) last=(68.51,10.44)
+  pop
+  fill #4472c4ff M(219.54,125.42) L(260.25,125.42) L(260.25,240.34) L(219.54,240.34) Z
+  fill #ed7d31ff M(260.25,240.34) L(300.96,240.34) L(300.96,297.8) L(260.25,297.8) Z
+  transform [1 0 0 1 189 299.8]
+    glyphs font#0 9pt #595959ff at (0,1.58) "B" n=1 first=(68.29,10.44) last=(68.29,10.44)
+  pop
+  fill #4472c4ff M(362.04,67.96) L(402.75,67.96) L(402.75,240.34) L(362.04,240.34) Z
+  fill #ed7d31ff M(402.75,10.5) L(443.46,10.5) L(443.46,240.34) L(402.75,240.34) Z
+  transform [1 0 0 1 331.5 299.8]
+    glyphs font#0 9pt #595959ff at (0,1.58) "C" n=1 first=(68.38,10.44) last=(68.38,10.44)
+  pop
+  stroke #bfbfbfff w=0.75 M(46.5,240.34) L(474,240.34)
+pop
+----
+size 960x540 fonts=1 images=0
+transform [1 0 0 1 72 72]
+  transform [1 0 0 1 0 6]
+    glyphs font#0 14pt #595959ff at (0,1.06) "売上" n=2 first=(226,16.24) last=(240,16.24)
+  pop
+  fill #4472c4ff M(172.8,301.4) L(180,301.4) L(180,308.6) L(172.8,308.6) Z
+  transform [1 0 0 1 184 296]
+    glyphs font#0 9pt #595959ff at (0,2.48) "前年度" n=3 first=(0,10.44) last=(18,10.44)
+  pop
+  fill #ed7d31ff M(223,301.4) L(230.2,301.4) L(230.2,308.6) L(223,308.6) Z
+  transform [1 0 0 1 234.2 296]
+    glyphs font#0 9pt #595959ff at (0,2.48) "2025" n=4 first=(0,10.44) last=(14.99,10.44)
+  pop
+  fill #a5a5a5ff M(267.8,301.4) L(275,301.4) L(275,308.6) L(267.8,308.6) Z
+  transform [1 0 0 1 279 296]
+    glyphs font#0 9pt #595959ff at (0,2.48) "ccc" n=3 first=(0,10.44) last=(8.69,10.44)
+  pop
+  stroke #d9d9d9ff w=0.75 M(46.5,279.8) L(474,279.8)
+  transform [1 0 0 1 6 271.7]
+    glyphs font#0 9pt #595959ff at (0,1.58) "-1" n=2 first=(28.38,10.44) last=(31.51,10.44)
+  pop
+  stroke #d9d9d9ff w=0.75 M(46.5,230.42) L(474,230.42)
+  transform [1 0 0 1 6 222.32]
+    glyphs font#0 9pt #595959ff at (0,1.58) "0" n=1 first=(31.51,10.44) last=(31.51,10.44)
+  pop
+  stroke #d9d9d9ff w=0.75 M(46.5,181.04) L(474,181.04)
+  transform [1 0 0 1 6 172.94]
+    glyphs font#0 9pt #595959ff at (0,1.58) "1" n=1 first=(31.51,10.44) last=(31.51,10.44)
+  pop
+  stroke #d9d9d9ff w=0.75 M(46.5,131.66) L(474,131.66)
+  transform [1 0 0 1 6 123.56]
+    glyphs font#0 9pt #595959ff at (0,1.58) "2" n=1 first=(31.51,10.44) last=(31.51,10.44)
+  pop
+  stroke #d9d9d9ff w=0.75 M(46.5,82.28) L(474,82.28)
+  transform [1 0 0 1 6 74.18]
+    glyphs font#0 9pt #595959ff at (0,1.58) "3" n=1 first=(31.51,10.44) last=(31.51,10.44)
+  pop
+  stroke #d9d9d9ff w=0.75 M(46.5,32.9) L(474,32.9)
+  transform [1 0 0 1 6 24.8]
+    glyphs font#0 9pt #595959ff at (0,1.58) "4" n=1 first=(31.51,10.44) last=(31.51,10.44)
+  pop
+  fill #4472c4ff M(70.25,181.04) L(101.92,181.04) L(101.92,230.42) L(70.25,230.42) Z
+  fill #ed7d31ff M(101.92,106.97) L(133.58,106.97) L(133.58,230.42) L(101.92,230.42) Z
+  fill #a5a5a5ff M(133.58,205.73) L(165.25,205.73) L(165.25,230.42) L(133.58,230.42) Z
+  transform [1 0 0 1 46.5 281.8]
+    glyphs font#0 9pt #595959ff at (0,1.58) "A" n=1 first=(68.51,10.44) last=(68.51,10.44)
+  pop
+  fill #4472c4ff M(212.75,131.66) L(244.42,131.66) L(244.42,230.42) L(212.75,230.42) Z
+  fill #ed7d31ff M(244.42,230.42) L(276.08,230.42) L(276.08,279.8) L(244.42,279.8) Z
+  fill #a5a5a5ff M(276.08,156.35) L(307.75,156.35) L(307.75,230.42) L(276.08,230.42) Z
+  transform [1 0 0 1 189 281.8]
+    glyphs font#0 9pt #595959ff at (0,1.58) "B" n=1 first=(68.29,10.44) last=(68.29,10.44)
+  pop
+  fill #4472c4ff M(355.25,82.28) L(386.92,82.28) L(386.92,230.42) L(355.25,230.42) Z
+  fill #ed7d31ff M(386.92,32.9) L(418.58,32.9) L(418.58,230.42) L(386.92,230.42) Z
+  fill #a5a5a5ff M(418.58,218.07) L(450.25,218.07) L(450.25,230.42) L(418.58,230.42) Z
+  transform [1 0 0 1 331.5 281.8]
+    glyphs font#0 9pt #595959ff at (0,1.58) "C" n=1 first=(68.38,10.44) last=(68.38,10.44)
+  pop
+  stroke #bfbfbfff w=0.75 M(46.5,230.42) L(474,230.42)
+pop

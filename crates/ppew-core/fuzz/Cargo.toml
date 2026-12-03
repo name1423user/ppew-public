@@ -1,0 +1,53 @@
+# cargo-fuzz の入口。workspace には入れない（libFuzzer は nightly が要るため）。
+# 実行: cd crates/ppew-core && cargo fuzz run open_package -- -max_total_time=300
+#       （.ppt は open_ppt、.pptx を資料モデルまで読むのは load_pptx、
+#         .xlsx を IronCalc まで開くのは open_xlsx_bytes）
+# open_xlsx_bytes の種は `python3 fuzz/make_xlsx_corpus.py` で fuzz/corpus/open_xlsx_bytes/ に書き出す
+# （ppew-sml/tests/security.rs の h1〜m2 の再現ファイルと同じ形）。
+# libfuzzer-sys の panic フックは catch_unwind より先に止めるので、IronCalc 内の panic も crash として出る。
+# open_ppt は見本が大きく、libFuzzer が持つ見本集と ASan の保留領域で rss 500MB を超える。
+# 対象の測定には `cargo fuzz run -s none open_ppt -- -fork=3 -rss_limit_mb=500` を使う。
+[package]
+name = "ppew-core-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ppew-core = { path = ".." }
+ppew-ooxml = { path = "../../ppew-ooxml" }
+ppew-sml = { path = "../../ppew-sml" }
+
+[workspace]
+
+[[bin]]
+name = "open_package"
+path = "fuzz_targets/open_package.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "open_ppt"
+path = "fuzz_targets/open_ppt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "load_pptx"
+path = "fuzz_targets/load_pptx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "open_xlsx_bytes"
+path = "fuzz_targets/open_xlsx_bytes.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,12 @@
+//! PPEW 共通部品。パッケージ読み込み・資料モデル・文字配置・描画命令・PDF を持つ（中身は M1 から）。
+//! GPUI に依存しない（CLAUDE.md 3章）。
+
+pub mod chart;
+pub mod display_list;
+pub mod edit;
+pub mod layout;
+pub mod model;
+pub mod pdf;
+pub mod search;
+
+pub mod package;

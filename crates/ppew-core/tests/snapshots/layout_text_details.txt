@@ -1,0 +1,39 @@
+size 960x540 fonts=1 images=0
+transform [1 0 0 1 0 0]
+  stroke #000000ff w=1 M(0,0) L(300,0) L(300,600) L(0,600) Z
+pop
+transform [1 0 0 1 0 0]
+  glyphs font#0 10pt #000000ff at (27.2,366.76) "•" n=1 first=(0,10.88) last=(0,10.88)
+  glyphs font#0 10pt #000000ff at (37.2,345) "小" n=1 first=(0,32.63) last=(0,32.63)
+  glyphs font#0 30pt #000000ff at (37.2,345) "大" n=1 first=(10,32.63) last=(10,32.63)
+  glyphs font#0 18pt #000000ff at (17.2,393.1) "-" n=1 first=(0,19.58) last=(0,19.58)
+  glyphs font#0 18pt #000000ff at (7.2,393.1) "字下" n=2 first=(16.25,19.58) last=(34.25,19.58)
+  glyphs font#0 18pt #000000ff at (7.2,393.1) "げ" n=1 first=(52.25,19.58) last=(52.25,19.58)
+  glyphs font#0 12pt #000000ff at (7.2,416.56) "z)" n=2 first=(0,13.05) last=(5.7,13.05)
+  glyphs font#0 12pt #000000ff at (7.2,416.56) "z" n=1 first=(9.76,13.05) last=(9.76,13.05)
+  glyphs font#0 12pt #000000ff at (7.2,432.2) "aa)" n=3 first=(0,13.05) last=(13.51,13.05)
+  glyphs font#0 12pt #000000ff at (7.2,432.2) "aa" n=2 first=(17.57,13.05) last=(24.32,13.05)
+  glyphs font#0 12pt #000000ff at (7.2,447.84) "A." n=2 first=(0,13.05) last=(7.3,13.05)
+  glyphs font#0 12pt #000000ff at (7.2,447.84) "A" n=1 first=(10.63,13.05) last=(10.63,13.05)
+  glyphs font#0 12pt #000000ff at (7.2,463.47) "A." n=2 first=(0,13.05) last=(7.3,13.05)
+  glyphs font#0 12pt #000000ff at (7.2,463.47) "A2" n=2 first=(10.63,13.05) last=(17.93,13.05)
+  glyphs font#0 12pt #000000ff at (7.2,479.11) "番号" n=2 first=(0,13.05) last=(12,13.05)
+  glyphs font#0 12pt #000000ff at (7.2,479.11) "なし" n=2 first=(24,13.05) last=(36,13.05)
+  glyphs font#0 12pt #000000ff at (7.2,494.75) "B." n=2 first=(0,13.05) last=(7.88,13.05)
+  glyphs font#0 12pt #000000ff at (7.2,494.75) "B2" n=2 first=(11.22,13.05) last=(19.1,13.05)
+  glyphs font#0 18pt #000000ff at (27.2,510.39) "Over" n=4 first=(0,19.58) last=(32.58,19.58)
+  glyphs font#0 18pt #000000ff at (27.2,510.39) "Under" n=5 first=(39.56,19.58) last=(84.65,19.58)
+  fill #000000ff M(66.76,532.22) L(118.84,532.22) L(118.84,533.12) L(66.76,533.12) Z
+  glyphs font#0 12pt #000000ff at (7.2,533.85) "行間0" n=3 first=(0,13.05) last=(24,13.05)
+  glyphs font#0 18pt #000000ff at (107.2,549.48) "折" n=1 first=(0,19.58) last=(0,19.58)
+  glyphs font#0 18pt #000000ff at (107.2,549.48) "り" n=1 first=(18,19.58) last=(18,19.58)
+  glyphs font#0 18pt #000000ff at (107.2,549.48) "返" n=1 first=(36,19.58) last=(36,19.58)
+  glyphs font#0 18pt #000000ff at (107.2,549.48) "しのある" n=4 first=(54,19.58) last=(108,19.58)
+  glyphs font#0 18pt #000000ff at (107.2,549.48) "長" n=1 first=(126,19.58) last=(126,19.58)
+  glyphs font#0 18pt #000000ff at (107.2,549.48) "い" n=1 first=(144,19.58) last=(144,19.58)
+  glyphs font#0 18pt #000000ff at (107.2,549.48) "段" n=1 first=(162,19.58) last=(162,19.58)
+  glyphs font#0 18pt #000000ff at (107.2,549.48) "落" n=1 first=(0,43.03) last=(0,43.03)
+  glyphs font#0 18pt #000000ff at (107.2,549.48) "の" n=1 first=(18,43.03) last=(18,43.03)
+  glyphs font#0 18pt #000000ff at (107.2,549.48) "文章" n=2 first=(36,43.03) last=(54,43.03)
+  glyphs font#0 18pt #000000ff at (107.2,549.48) "です。" n=3 first=(72,43.03) last=(106.2,43.03)
+pop

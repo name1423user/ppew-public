@@ -1,0 +1,11 @@
+# OOXML コメント（PowerPoint の新旧の形式）
+- 版: 形式の版は不明（ECMA-376 と [MS-PPTX] の版を確かめる手段がない）。出典のコードの版は下記。
+- 取得日: 2026-11-21
+- 出典（手元で読んだもの。すべてリポジトリの外で展開）:
+  - ooxmlsdk 0.15.0 の生成スキーマ（crates.io の `ooxmlsdk-0.15.0.crate` を `/tmp/claude-0/ooxmlsdk-src/` に展開して読んだ。読むだけで中のスクリプトは実行していない）。`ooxmlsdk-0.15.0/src/schemas/schemas_microsoft_com_office_powerpoint_2018_8_main.rs`、`schemas_openxmlformats_org_presentationml_2006_main.rs`、`src/parts.rs`、`src/parts/*.rs`、`src/namespaces.rs`
+  - office_oxide 0.1.17 のソース（`~/.cargo/registry/src/*/office_oxide-0.1.17/src/pptx/`）。読み込みの実装。ECMA と MS-PPTX の条文を引いているが、その条文は手元に無い
+  - ooxmlsdk の既存メモ: `docs/vendor/ooxmlsdk/VERSION.md`・`API-NOTES.md`（この版の API の前提）
+- 追加（2026-11-21）: Apache POI 5.2.5（Maven Central の sources jar）、pptxgenjs（npm）、python-pptx 1.0.2（手元）、LibreOffice 24.2.7.2（手元の soffice の結果）。展開先は /tmp/claude-0/ooxml-research/（リポジトリの外）
+- 取り込めなかったもの: Microsoft Learn（learn.microsoft.com はプロキシで拒否）。ECMA-376 Part 1 と [MS-PPTX] の原文。このため、下の項目の多くは「SDK の型と読み込みコードからの読み」であり、仕様の原文との突き合わせはまだ。
+- 手元のソース: 上の展開先と `~/.cargo/registry/src/*/office_oxide-0.1.17/`
+- 使う場所: ppew-ooxml（M8-T02 の読み書き）、ppew-core の資料モデル（M8-T01）

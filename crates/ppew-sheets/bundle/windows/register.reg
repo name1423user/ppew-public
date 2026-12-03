@@ -1,0 +1,35 @@
+Windows Registry Editor Version 5.00
+
+[HKEY_CURRENT_USER\Software\Classes\PPEWSheets.Workbook]
+@="PPEW Sheets Workbook"
+
+[HKEY_CURRENT_USER\Software\Classes\PPEWSheets.Workbook\shell\open\command]
+@="\"C:\\Program Files\\PPEW Sheets\\ppew-sheets.exe\" \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\.xlsx\OpenWithProgids]
+"PPEWSheets.Workbook"=""
+
+[HKEY_CURRENT_USER\Software\Classes\.xlsm\OpenWithProgids]
+"PPEWSheets.Workbook"=""
+
+[HKEY_CURRENT_USER\Software\Classes\.xls\OpenWithProgids]
+"PPEWSheets.Workbook"=""
+
+[HKEY_CURRENT_USER\Software\Classes\.csv\OpenWithProgids]
+"PPEWSheets.Workbook"=""
+
+[HKEY_CURRENT_USER\Software\Classes\.tsv\OpenWithProgids]
+"PPEWSheets.Workbook"=""
+
+[HKEY_CURRENT_USER\Software\Classes\Applications\ppew-sheets.exe]
+"FriendlyAppName"="PPEW Sheets"
+
+[HKEY_CURRENT_USER\Software\Classes\Applications\ppew-sheets.exe\shell\open\command]
+@="\"C:\\Program Files\\PPEW Sheets\\ppew-sheets.exe\" \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\Applications\ppew-sheets.exe\SupportedTypes]
+".xlsx"=""
+".xlsm"=""
+".xls"=""
+".csv"=""
+".tsv"=""

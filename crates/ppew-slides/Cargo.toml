@@ -1,0 +1,24 @@
+[package]
+name = "ppew-slides"
+description = "PPEW Slides: 自分専用の .pptx エディタ"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+default-run = "ppew-slides"
+
+[dependencies]
+ppew-core.workspace = true
+ppew-ooxml.workspace = true
+ppew-ui.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+
+# 動画・音声の再生（D-033）。GPUI と同じ =0.3.2 に揃える。再生器に渡すのはローカルの一時ファイルのパスだけ。
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSURL", "NSString", "NSArray", "NSDictionary", "NSValue", "NSObject"] }
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std"] }
+objc2-core-video = { version = "=0.3.2", default-features = false, features = ["std", "CVPixelBuffer", "CVBuffer", "CVImageBuffer"] }
+objc2-core-media = { version = "=0.3.2", default-features = false, features = ["std", "CMTime"] }
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "AVAsset", "AVAsynchronousKeyValueLoading", "AVMediaFormat", "AVVideoSettings", "objc2-core-media", "objc2-core-video"] }

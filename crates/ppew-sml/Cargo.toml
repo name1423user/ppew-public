@@ -1,0 +1,20 @@
+[package]
+name = "ppew-sml"
+description = "PPEW Sheets の計算（IronCalc）との橋渡し・往復保存の補強"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ppew-core.workspace = true
+ppew-ooxml.workspace = true
+ironcalc.workspace = true
+csv.workspace = true
+quick-xml.workspace = true
+encoding_rs.workspace = true
+# .xls の読み込み（SPEC 8章・D-011。ppew-ooxml と同じ版）
+office_oxide = "0.1.17"
+
+[dev-dependencies]
+zip.workspace = true

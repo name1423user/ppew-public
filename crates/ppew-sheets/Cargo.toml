@@ -1,0 +1,15 @@
+[package]
+name = "ppew-sheets"
+description = "PPEW Sheets: 自分専用の .xlsx エディタ"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+default-run = "ppew-sheets"
+
+[dependencies]
+ppew-core.workspace = true
+ppew-sml.workspace = true
+ppew-ui.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true

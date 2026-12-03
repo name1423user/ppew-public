@@ -1,0 +1,403 @@
+//! 1行の入力欄（コマンド検索・右パネルの数値・閲覧モードの検索）の中身。
+//!
+//! カーソルは1つ（範囲選択は持たない）。左右・Home・End で文字の単位（書記素のおおよそ）に動き、
+//! 打った文字はカーソル位置に入る。日本語入力（IME）の変換中の文字は `marked` に持つ。
+//! IME とのやり取りは UTF-16 の位置、GPUI の文字の配置（ShapedLine）はバイト位置なので、ここで変換する。
+
+use std::ops::Range;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LineInput {
+    text: String,
+    /// 変換中の文字のバイト範囲（確定前）。
+    marked: Option<Range<usize>>,
+    /// カーソルのバイト位置（いつも文字の境目）。変換中は変換中の文字の後ろ。
+    cursor: usize,
+}
+
+/// 前の文字にくっつく文字（結合文字・濁点・異体字セレクタ・肌の色・囲み・ZWJ）。
+// shortcut: Unicode の書記素の規則のおおよそ（よく出るものだけ）。足りなくなったら unicode-segmentation（Cargo.lock に 1.13.3 がある）に替える。
+fn extends(c: char) -> bool {
+    matches!(c as u32,
+        0x0300..=0x036F | 0x3099..=0x309A | 0xFE00..=0xFE0F | 0xE0100..=0xE01EF
+        | 0x1F3FB..=0x1F3FF | 0x20E3 | 0x200D | 0xE0020..=0xE007F)
+}
+
+fn regional(c: char) -> bool {
+    matches!(c as u32, 0x1F1E6..=0x1F1FF)
+}
+
+/// `i`（境目）の次の書記素の境目。末尾なら `s.len()`。
+fn next_boundary(s: &str, i: usize) -> usize {
+    let Some(rest) = s.get(i..) else {
+        return s.len();
+    };
+    let mut it = rest.char_indices().peekable();
+    let Some((_, first)) = it.next() else {
+        return s.len();
+    };
+    let mut prev = first;
+    let mut pair = regional(first);
+    while let Some(&(j, c)) = it.peek() {
+        let joins = extends(c) || prev == '\u{200D}' || (pair && regional(c));
+        if !joins {
+            return i + j;
+        }
+        pair = false;
+        prev = c;
+        it.next();
+    }
+    s.len()
+}
+
+/// `i` より前の書記素の境目（先頭なら 0）。
+fn prev_boundary(s: &str, i: usize) -> usize {
+    let mut b = 0;
+    while b < s.len() {
+        let n = next_boundary(s, b);
+        if n >= i {
+            break;
+        }
+        b = n;
+    }
+    b
+}
+
+/// UTF-16 の位置 → バイト位置（文字の途中・範囲外は近い境目に寄せる）。
+fn byte_of(s: &str, utf16: usize) -> usize {
+    let mut n = 0;
+    for (i, c) in s.char_indices() {
+        if n >= utf16 {
+            return i;
+        }
+        n += c.len_utf16();
+    }
+    s.len()
+}
+
+fn utf16_of(s: &str, byte: usize) -> usize {
+    s.get(..byte).map_or(0, |p| p.encode_utf16().count())
+}
+
+impl LineInput {
+    pub fn new(text: impl Into<String>) -> Self {
+        let text = text.into();
+        Self {
+            cursor: text.len(),
+            text,
+            marked: None,
+        }
+    }
+
+    /// 確定した文字と変換中の文字をつないだもの（画面に出す文字）。
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// 変換中の文字を除いた、確定した文字。
+    pub fn committed(&self) -> String {
+        match &self.marked {
+            Some(r) => {
+                let mut s = self.text.clone();
+                s.replace_range(r.clone(), "");
+                s
+            }
+            None => self.text.clone(),
+        }
+    }
+
+    pub fn marked_utf16(&self) -> Option<Range<usize>> {
+        let r = self.marked.as_ref()?;
+        Some(utf16_of(&self.text, r.start)..utf16_of(&self.text, r.end))
+    }
+
+    pub fn len_utf16(&self) -> usize {
+        self.text.encode_utf16().count()
+    }
+
+    pub fn text_for_utf16(&self, r: Range<usize>) -> (String, Range<usize>) {
+        let (a, b) = (byte_of(&self.text, r.start), byte_of(&self.text, r.end));
+        let (a, b) = (a.min(b), b.max(a));
+        (
+            self.text.get(a..b).unwrap_or_default().to_string(),
+            utf16_of(&self.text, a)..utf16_of(&self.text, b),
+        )
+    }
+
+    /// カーソルのバイト位置（GPUI の `ShapedLine::x_for_index` に渡す）。
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    /// カーソルの UTF-16 の位置（`EntityInputHandler::selected_text_range` に返す）。
+    pub fn cursor_utf16(&self) -> usize {
+        utf16_of(&self.text, self.cursor)
+    }
+
+    /// バイト位置（`ShapedLine::closest_index_for_x` の値）を書記素の境目に寄せて、UTF-16 の位置にする
+    /// （`EntityInputHandler::character_index_for_point` に返す）。
+    pub fn utf16_of_byte(&self, byte: usize) -> usize {
+        utf16_of(&self.text, self.snap(byte))
+    }
+
+    /// カーソルをバイト位置へ（クリック）。書記素の境目に寄せる。変換中は何もしない。
+    pub fn set_cursor_byte(&mut self, byte: usize) {
+        if self.marked.is_none() {
+            self.cursor = self.snap(byte);
+        }
+    }
+
+    /// `byte` 以下で一番近い書記素の境目。
+    fn snap(&self, byte: usize) -> usize {
+        if byte >= self.text.len() {
+            return self.text.len();
+        }
+        prev_boundary(&self.text, byte + 1)
+    }
+
+    /// 1文字左へ。変換中は何もしない（IME に任せる）。
+    pub fn move_left(&mut self) {
+        if self.marked.is_none() {
+            self.cursor = prev_boundary(&self.text, self.cursor);
+        }
+    }
+
+    /// 1文字右へ。変換中は何もしない。
+    pub fn move_right(&mut self) {
+        if self.marked.is_none() {
+            self.cursor = next_boundary(&self.text, self.cursor);
+        }
+    }
+
+    /// 先頭へ。変換中は何もしない。
+    pub fn home(&mut self) {
+        if self.marked.is_none() {
+            self.cursor = 0;
+        }
+    }
+
+    /// 末尾へ。変換中は何もしない。
+    pub fn end(&mut self) {
+        if self.marked.is_none() {
+            self.cursor = self.text.len();
+        }
+    }
+
+    /// 置き換える範囲。指定が無ければ変換中の文字、それも無ければカーソル位置。
+    fn target(&self, range: Option<Range<usize>>) -> Range<usize> {
+        match range {
+            Some(r) => {
+                let (a, b) = (byte_of(&self.text, r.start), byte_of(&self.text, r.end));
+                a.min(b)..b.max(a)
+            }
+            None => self.marked.clone().unwrap_or(self.cursor..self.cursor),
+        }
+    }
+
+    /// 確定した文字を入れる（IME の確定・ふつうの入力）。改行は入れない。
+    pub fn replace(&mut self, range: Option<Range<usize>>, text: &str) {
+        let r = self.target(range);
+        let text: String = text.chars().filter(|c| !c.is_control()).collect();
+        self.cursor = r.start + text.len();
+        self.text.replace_range(r, &text);
+        self.marked = None;
+    }
+
+    /// 変換中の文字を置く。空なら変換の取り消し。
+    pub fn set_marked(&mut self, range: Option<Range<usize>>, text: &str) {
+        let r = self.target(range);
+        let start = r.start;
+        self.text.replace_range(r, text);
+        self.marked = (!text.is_empty()).then(|| start..start + text.len());
+        self.cursor = start + text.len();
+    }
+
+    /// 変換中の文字をそのまま確定する。
+    pub fn unmark(&mut self) {
+        self.marked = None;
+    }
+
+    /// カーソルの前の1文字（書記素）を消す。変換中なら何もしない（IME に任せる）。
+    pub fn backspace(&mut self) {
+        if self.marked.is_none() {
+            let a = prev_boundary(&self.text, self.cursor);
+            self.text.replace_range(a..self.cursor, "");
+            self.cursor = a;
+        }
+    }
+
+    /// カーソルの後ろの1文字（書記素）を消す。変換中なら何もしない。
+    pub fn delete(&mut self) {
+        if self.marked.is_none() {
+            let b = next_boundary(&self.text, self.cursor);
+            self.text.replace_range(self.cursor..b, "");
+        }
+    }
+
+    pub fn is_composing(&self) -> bool {
+        self.marked.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_input_typing_and_ime() {
+        let mut l = LineInput::default();
+        l.replace(None, "pd");
+        l.replace(None, "f\n");
+        assert_eq!(l.text(), "pdf");
+        l.backspace();
+        assert_eq!(l.committed(), "pd");
+        // 変換中: 「ひだり」→「左」で確定
+        l.set_marked(None, "ひだり");
+        assert!(l.is_composing());
+        assert_eq!(l.text(), "pdひだり");
+        assert_eq!(l.committed(), "pd");
+        assert_eq!(l.marked_utf16(), Some(2..5));
+        l.backspace(); // 変換中は IME に任せる
+        assert_eq!(l.text(), "pdひだり");
+        l.replace(None, "左");
+        assert_eq!(l.text(), "pd左");
+        assert!(!l.is_composing());
+        // UTF-16 の範囲で置き換え（絵文字は2単位）
+        let mut e = LineInput::new("a😀b");
+        assert_eq!(e.len_utf16(), 4);
+        assert_eq!(e.text_for_utf16(1..3), ("😀".into(), 1..3));
+        e.replace(Some(1..3), "x");
+        assert_eq!(e.text(), "axb");
+        // 範囲外は末尾に寄せる
+        e.replace(Some(9..9), "!");
+        assert_eq!(e.text(), "axb!");
+        e.set_marked(None, "か");
+        e.set_marked(None, "");
+        assert_eq!(e.text(), "axb!");
+        assert!(!e.is_composing());
+        e.set_marked(None, "き");
+        e.unmark();
+        assert_eq!(e.committed(), "axb!き");
+    }
+
+    #[test]
+    fn line_input_cursor_moves_and_edges() {
+        let mut l = LineInput::new("abc");
+        assert_eq!((l.cursor(), l.cursor_utf16()), (3, 3));
+        l.move_right(); // 末尾でさらに右
+        assert_eq!(l.cursor(), 3);
+        l.move_left();
+        assert_eq!(l.cursor(), 2);
+        l.home();
+        assert_eq!(l.cursor(), 0);
+        l.move_left(); // 先頭でさらに左
+        assert_eq!(l.cursor(), 0);
+        l.move_right();
+        assert_eq!(l.cursor(), 1);
+        l.end();
+        assert_eq!(l.cursor(), 3);
+        let mut e = LineInput::default();
+        e.move_left();
+        e.move_right();
+        e.backspace();
+        e.delete();
+        assert_eq!((e.text(), e.cursor()), ("", 0));
+    }
+
+    #[test]
+    fn line_input_insert_backspace_delete_at_cursor() {
+        let mut l = LineInput::new("ac");
+        l.move_left();
+        l.replace(None, "b\t");
+        assert_eq!((l.text(), l.cursor()), ("abc", 2));
+        l.backspace();
+        assert_eq!((l.text(), l.cursor()), ("ac", 1));
+        l.delete();
+        assert_eq!((l.text(), l.cursor()), ("a", 1));
+        l.delete(); // 末尾で Delete
+        assert_eq!(l.text(), "a");
+        l.home();
+        l.backspace(); // 先頭で Backspace
+        assert_eq!((l.text(), l.cursor()), ("a", 0));
+        l.delete();
+        assert_eq!((l.text(), l.cursor()), ("", 0));
+        // 範囲の置き換えの後はカーソルが入れた文字の後ろ
+        let mut r = LineInput::new("hello");
+        r.home();
+        r.replace(Some(1..3), "EE");
+        assert_eq!((r.text(), r.cursor()), ("hEElo", 3));
+    }
+
+    #[test]
+    fn line_input_japanese_and_emoji_boundaries() {
+        let mut l = LineInput::new("あい😀う");
+        l.move_left();
+        assert_eq!((l.cursor(), l.cursor_utf16()), (10, 4));
+        l.move_left(); // 絵文字は1歩（4バイト・UTF-16 で2）
+        assert_eq!((l.cursor(), l.cursor_utf16()), (6, 2));
+        l.delete();
+        assert_eq!(l.text(), "あいう");
+        l.backspace();
+        assert_eq!((l.text(), l.cursor()), ("あう", 3));
+        // 肌の色つき・国旗・ZWJ の家族・濁点の結合文字は1文字として動き、消える
+        for g in [
+            "👍🏽",
+            "🇯🇵",
+            "👨\u{200D}👩\u{200D}👧",
+            "か\u{3099}",
+            "e\u{301}",
+        ] {
+            let mut x = LineInput::new(format!("a{g}b"));
+            x.move_left();
+            x.move_left();
+            assert_eq!(x.cursor(), 1, "{g}");
+            x.move_right();
+            assert_eq!(x.cursor(), 1 + g.len(), "{g}");
+            x.backspace();
+            assert_eq!(x.text(), "ab", "{g}");
+        }
+        // 国旗が2つ並ぶと2文字
+        let mut f = LineInput::new("🇯🇵🇺🇸");
+        f.move_left();
+        assert_eq!(f.cursor(), 8);
+        // バイト位置（クリック）は境目に寄せる
+        let mut c = LineInput::new("a😀b");
+        assert_eq!(c.utf16_of_byte(3), 1);
+        assert_eq!(c.utf16_of_byte(5), 3);
+        assert_eq!(c.utf16_of_byte(99), 4);
+        c.set_cursor_byte(2);
+        assert_eq!(c.cursor(), 1);
+        c.set_cursor_byte(99);
+        assert_eq!(c.cursor(), 6);
+    }
+
+    #[test]
+    fn line_input_marked_text_at_cursor() {
+        let mut l = LineInput::new("pdf");
+        l.move_left();
+        l.move_left();
+        l.set_marked(None, "ひだり");
+        assert_eq!(l.text(), "pひだりdf");
+        assert_eq!(l.committed(), "pdf");
+        assert_eq!(l.marked_utf16(), Some(1..4));
+        assert_eq!(l.cursor_utf16(), 4);
+        // 変換中の移動・消去・クリックは IME に任せる
+        l.move_left();
+        l.home();
+        l.end();
+        l.backspace();
+        l.delete();
+        l.set_cursor_byte(0);
+        assert_eq!((l.text(), l.cursor_utf16()), ("pひだりdf", 4));
+        l.replace(None, "左");
+        assert_eq!((l.text(), l.cursor()), ("p左df", 4));
+        // 取り消し（空）はカーソルを元の位置へ
+        l.set_marked(None, "か");
+        l.set_marked(None, "");
+        assert_eq!((l.text(), l.cursor()), ("p左df", 4));
+        // そのまま確定
+        l.set_marked(None, "き");
+        l.unmark();
+        assert_eq!((l.committed().as_str(), l.cursor()), ("p左きdf", 7));
+    }
+}

@@ -1,0 +1,251 @@
+//! M2-T01: 表示の再現度（影・グラデーション・切り抜き・形・弧・SmartArt・無いフォント）。
+//! 見本は `scripts/make_fixtures.py` の `fidelity()` が作る。
+
+mod common;
+
+use ppew_core::display_list::DisplayItem;
+use ppew_core::layout::{FontSystem, layout_slide};
+use ppew_core::model::{
+    Emu, Fill, Geometry, LoadWarning, LoadWarningKind, PathCommand, Presentation, Shape, ShapeKind,
+};
+use ppew_core::package::{Limits, Package, open_package, open_package_bytes};
+use ppew_ooxml::{load_presentation, save_presentation_to_vec, save_unchanged_to_vec};
+
+fn load() -> Presentation {
+    let pkg = open_package(common::fixture("fidelity.pptx"), &Limits::default()).unwrap();
+    load_presentation(&pkg).unwrap()
+}
+
+fn geom(s: &Shape) -> &Geometry {
+    match &s.kind {
+        ShapeKind::Geometry(g) => g,
+        k => panic!("図形ではありません: {k:?}"),
+    }
+}
+
+#[test]
+fn fidelity_shadow_gradient_crop_presets() {
+    let p = load();
+    let shapes = &p.slides[0].shapes;
+
+    // 影: dist 3pt・右下45度・ぼかし 4pt・不透明度40%
+    let sh = geom(&shapes[0]).shadow.unwrap();
+    assert_eq!((sh.offset_x, sh.offset_y), (Emu(26_941), Emu(26_941)));
+    assert_eq!(sh.blur, Emu(50_800));
+    assert_eq!(sh.color.a, 102);
+    // 自分の指定が無い図形は、テーマの効果の様式（effectRef idx=2: 真下に dist 23000）
+    let theme = geom(&shapes[3]).shadow.unwrap();
+    assert_eq!((theme.offset_x, theme.offset_y), (Emu(0), Emu(23_000)));
+
+    assert!(matches!(
+        &geom(&shapes[1]).fill,
+        Some(Fill::LinearGradient { stops, angle: 16_200_000 }) if stops.len() == 2
+    ));
+
+    let ShapeKind::Picture(pic) = &shapes[2].kind else {
+        panic!("画像ではありません");
+    };
+    assert_eq!(pic.crop, [10_000, 0, 10_000, 0]);
+
+    assert_eq!(geom(&shapes[3]).preset.as_deref(), Some("chevron"));
+    assert_eq!(geom(&shapes[4]).preset.as_deref(), Some("rightArrow"));
+    assert_eq!(geom(&shapes[5]).preset.as_deref(), Some("bentConnector3"));
+
+    // 弧（arcTo）はベジェになり、終点は右下（半円）
+    let arc = &geom(&shapes[6]).custom_path;
+    let curves: Vec<_> = arc
+        .iter()
+        .filter_map(|c| match c {
+            PathCommand::CubicTo(.., x, y) => Some((x.0, y.0)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(curves.len(), 2);
+    assert_eq!(curves[1], (1_828_800, 914_400));
+}
+
+#[test]
+fn fidelity_missing_font_is_reported_and_kept() {
+    let p = load();
+    assert!(p.fonts_used.iter().any(|f| f == "Forma Missing Font"));
+    let mut fonts = FontSystem::bundled_only();
+    layout_slide(&p.slides[0], p.slide_size, &mut fonts);
+    assert_eq!(
+        fonts
+            .substitutions()
+            .get("Forma Missing Font")
+            .map(String::as_str),
+        Some("Noto Sans JP")
+    );
+    assert_eq!(
+        fonts
+            .substitutions()
+            .get("Forma Missing EA")
+            .map(String::as_str),
+        Some("Noto Sans JP")
+    );
+    // 資料モデルの名前は元のまま（保存は触っていない部品をそのまま書き戻す）
+    let text = geom(&p.slides[0].shapes[7]).text.as_ref().unwrap();
+    assert_eq!(
+        text.paragraphs[0].runs[0].props.latin_font,
+        "Forma Missing Font"
+    );
+}
+
+/// AC-019: 無いフォントを代わりで表示したあと何も変えずに保存しても、XML の typeface は元の名前のまま。
+#[test]
+fn fidelity_missing_font_name_survives_save() {
+    let pkg = open_package(common::fixture("fidelity.pptx"), &Limits::default()).unwrap();
+    let pres = load_presentation(&pkg).unwrap();
+    let mut fonts = FontSystem::bundled_only();
+    layout_slide(&pres.slides[0], pres.slide_size, &mut fonts);
+    assert!(!fonts.substitutions().is_empty());
+    let saved = save_unchanged_to_vec(&pkg).unwrap();
+    let again = open_package_bytes(saved, &Limits::default()).unwrap();
+    let xml = String::from_utf8(again.read_part("/ppt/slides/slide1.xml").unwrap()).unwrap();
+    assert!(xml.contains(r#"<a:latin typeface="Forma Missing Font"/>"#));
+    assert!(xml.contains(r#"<a:ea typeface="Forma Missing EA"/>"#));
+    assert!(!xml.contains("Noto Sans JP"));
+}
+
+#[test]
+fn fidelity_smartart_uses_drawn_shapes() {
+    let p = load();
+    let frame = &p.slides[1].shapes[0];
+    let ShapeKind::Diagram { children } = &frame.kind else {
+        panic!(
+            "SmartArt が描画済みの図形になっていません: {:?}",
+            frame.kind
+        );
+    };
+    assert_eq!(children.len(), 3);
+    assert_eq!(children[1].transform.rect.x, Emu(1_600_000));
+    assert_eq!(geom(&children[0]).preset.as_deref(), Some("chevron"));
+    assert_eq!(children[0].source.part, "/ppt/diagrams/drawing1.xml");
+
+    let list = layout_slide(&p.slides[1], p.slide_size, &mut FontSystem::bundled_only());
+    let texts: Vec<&str> = list
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::Glyphs { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts.concat(), "手順1手順2手順3");
+}
+
+type Edit = (&'static str, fn(&str) -> String);
+
+/// 見本の部品を書き換える（無い部品は空の文字列から作って足す）。
+fn patch_zip(src: &[u8], edits: &[Edit]) -> Vec<u8> {
+    use std::io::{Cursor, Read, Write};
+    let mut zin = zip::ZipArchive::new(Cursor::new(src)).unwrap();
+    let mut zout = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut done = Vec::new();
+    for i in 0..zin.len() {
+        let mut file = zin.by_index(i).unwrap();
+        let n = file.name().unwrap().into_owned();
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).unwrap();
+        if let Some((name, f)) = edits.iter().find(|(name, _)| *name == n) {
+            data = f(std::str::from_utf8(&data).unwrap()).into_bytes();
+            done.push(*name);
+        }
+        zout.start_file(n, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zout.write_all(&data).unwrap();
+    }
+    for (name, f) in edits.iter().filter(|(name, _)| !done.contains(name)) {
+        zout.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zout.write_all(f("").as_bytes()).unwrap();
+    }
+    zout.finish().unwrap().into_inner()
+}
+
+fn open_patched(edits: &[Edit]) -> Package {
+    let src = std::fs::read(common::fixture("fidelity.pptx")).unwrap();
+    open_package_bytes(patch_zip(&src, edits), &Limits::default()).unwrap()
+}
+
+fn half(s: &str) -> String {
+    s[..s.len() / 2].to_owned()
+}
+
+const BROKEN_DIAGRAM: LoadWarning = LoadWarning {
+    kind: LoadWarningKind::BrokenDiagram,
+    slide: Some(1),
+};
+
+/// SH-M5-5s18: SmartArt のデータ・描画の部品か描画の関係が壊れていたら、未対応の枠で開いて警告を1件積む
+/// （資料は開く）。触らずに保存すれば元の部品のまま。
+#[test]
+fn fidelity_smartart_broken_drawing_warns() {
+    let rels: fn(&str) -> String = |_| "<Relationships".to_owned();
+    for edit in [
+        ("ppt/diagrams/drawing1.xml", half as fn(&str) -> String),
+        ("ppt/diagrams/data1.xml", half),
+        ("ppt/diagrams/_rels/drawing1.xml.rels", rels),
+    ] {
+        let pkg = open_patched(&[edit]);
+        let p = load_presentation(&pkg).unwrap();
+        assert!(
+            matches!(p.slides[1].shapes[0].kind, ShapeKind::Unsupported { .. }),
+            "{}",
+            edit.0
+        );
+        assert_eq!(p.warnings, vec![BROKEN_DIAGRAM], "{}", edit.0);
+        let saved = save_presentation_to_vec(&pkg, &p, &p);
+        if edit.0.ends_with(".rels") {
+            // 壊れた関係の部品がある資料は、保存で辿れる部品を数えられないので保存を断る（消さない）
+            assert!(saved.is_err());
+            continue;
+        }
+        let saved = open_package_bytes(saved.expect(edit.0), &Limits::default()).unwrap();
+        for part in [
+            "/ppt/slides/slide2.xml",
+            "/ppt/diagrams/data1.xml",
+            "/ppt/diagrams/drawing1.xml",
+        ] {
+            assert_eq!(
+                saved.read_part(part).ok(),
+                pkg.read_part(part).ok(),
+                "{part}"
+            );
+        }
+    }
+}
+
+/// 同じスライドに壊れた SmartArt が2つあっても警告は1件。
+#[test]
+fn fidelity_smartart_broken_twice_warns_once() {
+    let twice: fn(&str) -> String = |s| {
+        let start = s.find("<p:graphicFrame>").unwrap();
+        let end = s.find("</p:graphicFrame>").unwrap() + "</p:graphicFrame>".len();
+        let frame = &s[start..end];
+        s.replace(frame, &format!("{frame}{frame}"))
+    };
+    let pkg = open_patched(&[
+        ("ppt/slides/slide2.xml", twice),
+        ("ppt/diagrams/drawing1.xml", half),
+    ]);
+    let p = load_presentation(&pkg).unwrap();
+    assert_eq!(p.slides[1].shapes.len(), 2);
+    assert_eq!(p.warnings, vec![BROKEN_DIAGRAM]);
+}
+
+/// 描画（dataModelExt）を持たない普通の SmartArt は、警告なしで未対応の枠になる。
+#[test]
+fn fidelity_smartart_without_drawing_is_silent() {
+    let pkg = open_patched(&[("ppt/diagrams/data1.xml", |s| {
+        s.replace("dsp:dataModelExt", "dsp:otherExt")
+    })]);
+    let p = load_presentation(&pkg).unwrap();
+    assert!(matches!(
+        p.slides[1].shapes[0].kind,
+        ShapeKind::Unsupported { .. }
+    ));
+    assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+    assert!(load().warnings.is_empty());
+}

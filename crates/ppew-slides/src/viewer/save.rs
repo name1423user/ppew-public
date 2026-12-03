@@ -1,0 +1,486 @@
+//! 保存・自動保存・控え（PLAN M4-T02、AC-012・AC-013、D-012・D-015）の画面側。
+//!
+//! 決まり（いつ保存するか・文言・控えの数）は `ppew_slides::autosave`。ここは裏の仕事に渡すだけ。
+//! 外での変更（AC-020、M4-T03）: 1秒ごとにファイルの形を見て、変わったら通知バーで
+//! 「読み直す / このまま上書き / 別名で保存」を選ばせる（Sheets と同じ）。選ぶまで保存しない（決まりは `ppew_slides::external`）。
+//! 保存は開いた時の `Package` と `base` を使い続け、保存後も差し替えない（履歴も消さない）。
+
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use gpui::{Context, PromptButton, PromptLevel, SharedString, Window, prelude::*};
+use ppew_slides::autosave::{self as au, classify};
+use ppew_slides::external::{self as ex, Saved, Stamp};
+
+use super::{Phase, Viewer};
+use crate::theme;
+
+impl Viewer {
+    /// 開いた時点の元ファイルを控えフォルダへ写す（裏で）。できるまで上書きしない。
+    pub(super) fn start_backup(&mut self, cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        if doc.legacy {
+            return; // 元の .ppt は上書きしないので控えは要らない。
+        }
+        let path = doc.path.clone();
+        cx.spawn(async move |this, cx| {
+            let src = path.clone();
+            let ok = cx
+                .background_executor()
+                .spawn(async move { au::make_backup(&src) })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                let Phase::Ready(doc) = &mut v.phase else {
+                    return;
+                };
+                if doc.path != path {
+                    return; // 別の資料を開き直した
+                }
+                doc.autosave.backup_done(ok);
+                if !ok {
+                    v.notify(au::MSG_NO_BACKUP, true, cx);
+                }
+                v.schedule_autosave(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// 編集の後（`after_edit` から）。手が止まって2秒後の自動保存を予約し直す。
+    pub(super) fn mark_edited(&mut self, cx: &mut Context<Self>) {
+        if let Phase::Ready(doc) = &mut self.phase {
+            doc.autosave.edited(Instant::now());
+        }
+        self.schedule_autosave(cx);
+    }
+
+    /// 次の自動保存を予約する（前の予約は捨てる）。閲覧モード中・止めている間は予約しない（AC-032）。
+    pub(super) fn schedule_autosave(&mut self, cx: &mut Context<Self>) {
+        let wait = match &self.phase {
+            Phase::Ready(doc) if !self.reading() => doc.autosave.wait(Instant::now()),
+            _ => None,
+        };
+        self.autosave_task = wait.map(|wait| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |v, cx| {
+                    let due = matches!(&v.phase, Phase::Ready(d) if d.autosave.due(Instant::now()));
+                    if due && !v.reading() {
+                        v.save_now(cx);
+                    } else {
+                        v.schedule_autosave(cx);
+                    }
+                });
+            })
+        });
+        cx.notify();
+    }
+
+    /// 今の資料を元のファイルへ保存する（裏で。一時ファイルに書いて差し替える）。
+    fn save_now(&mut self, cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &mut self.phase else {
+            return;
+        };
+        let Some(pkg) = doc.package.clone() else {
+            return;
+        };
+        let token = doc.autosave.begin();
+        let job = (
+            pkg,
+            doc.base.clone(),
+            doc.presentation.clone(),
+            doc.path.clone(),
+            doc.watcher.known(),
+        );
+        let path = doc.path.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let (pkg, base, pres, path, known) = job;
+                    ex::save_unless_changed(known, &path, |check| {
+                        ppew_ooxml::save_presentation_with(&pkg, &base, &pres, &path, check)
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                let Phase::Ready(doc) = &mut v.phase else {
+                    return;
+                };
+                if doc.path != path {
+                    return;
+                }
+                match result {
+                    Ok(Saved::Done(stamp)) => {
+                        let was_failing = doc.autosave.status() == au::Status::Failed;
+                        doc.watcher.saved(stamp);
+                        doc.autosave.finished(token, Ok(()));
+                        // 失敗が解けたら、残しておいた失敗の知らせを下げる。
+                        if was_failing && v.notice.as_ref().is_some_and(|(_, e)| *e) {
+                            v.notice = None;
+                        }
+                    }
+                    Ok(Saved::External(now)) => {
+                        doc.autosave.cancelled();
+                        doc.watcher.check(now);
+                        doc.autosave.hold(doc.watcher.state().message());
+                    }
+                    Err(e) => {
+                        if let Some(msg) = doc.autosave.finished(token, Err(classify(&e))) {
+                            v.notify(msg, true, cx);
+                        }
+                    }
+                }
+                v.schedule_autosave(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// ⌘S / Ctrl+S・コマンド検索の「保存」。.ppt から開いた資料は .pptx の別名保存へ（D-012）。
+    pub(super) fn save_manual(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        if doc.legacy || doc.package.is_none() {
+            self.notify(au::MSG_PPT, false, cx);
+            self.save_as(window, cx);
+            return;
+        }
+        if let Err(why) = doc.autosave.manual_allowed() {
+            let why = why.to_string();
+            self.notify(why, true, cx);
+            return;
+        }
+        self.save_now(cx);
+    }
+
+    /// 別名保存。.ppt から開いた資料は .pptx として書いて開き直す（D-012）。
+    /// それ以外（外での変更の後の「別名で保存」）は、保存先を今の資料の場所にして
+    /// 編集を続ける（履歴・Package・base はそのまま。D-015）。
+    pub(super) fn save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_as_then(None, window, cx);
+    }
+
+    /// 別名保存。書けたら `reload`（元の場所）を開き直す（読み直す前の「別名で保存」。D-073）。
+    // mutants: untested — GPUI の保存先の選択画面と spawn_in の配線。書き方は external_change_stops_autosave_until_choice、同じ場所の判定は same_file（external_change_save_as_same_place）でテスト済み
+    fn save_as_then(
+        &mut self,
+        reload: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let reopen = doc.legacy || doc.package.is_none();
+        let dir = doc.path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let name = if reopen {
+            au::pptx_path(doc.path.with_extension(""))
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        } else {
+            copy_name(&doc.path)
+        };
+        let orig = doc.path.clone();
+        let rx = cx.prompt_for_new_path(&dir, name.as_deref());
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match rx.await {
+                Ok(Ok(Some(path))) => au::pptx_path(path),
+                Ok(Err(e)) => {
+                    eprintln!("保存先の選択画面を出せませんでした: {e:#}");
+                    let _ = this.update(cx, |v, cx| {
+                        v.notify("保存先の選択画面を出せませんでした", true, cx)
+                    });
+                    return;
+                }
+                _ => return, // 取り消した
+            };
+            // 元のファイルと同じ場所を選んだ: 「このまま上書き」と同じ流れ（外の版を控えに取ってから書く）。
+            // 外で変わっていなければふつうの保存。上書きしてよくない（閲覧モードなど）なら保存の側が断る。
+            let (o, p) = (orig.clone(), path.clone());
+            let same = !reopen
+                && cx
+                    .background_executor()
+                    .spawn(async move { ex::same_file(&o, &p) })
+                    .await;
+            if same {
+                let _ = this.update_in(cx, |v, window, cx| {
+                    if !matches!(&v.phase, Phase::Ready(d) if d.path == orig) {
+                        return;
+                    }
+                    if v.can_overwrite() {
+                        v.overwrite(cx);
+                    } else {
+                        v.save_manual(window, cx);
+                    }
+                });
+                return;
+            }
+            let Ok(Some((token, job))) = this.update(cx, |v, _| match &mut v.phase {
+                Phase::Ready(d) if !d.autosave.saving() => Some((
+                    d.autosave.begin(),
+                    (d.package.clone(), d.base.clone(), d.presentation.clone()),
+                )),
+                _ => None,
+            }) else {
+                return;
+            };
+            let target = path.clone();
+            let result =
+                cx.background_executor()
+                    .spawn(async move {
+                        let (pkg, base, pres) = job;
+                        match pkg {
+                            // 名前だけ .ppt の .pptx: 元のパッケージから書く。
+                            Some(pkg) => ppew_ooxml::save_presentation(&pkg, &base, &pres, &target)
+                                .map(|()| 0),
+                            None => ppew_ooxml::save_presentation_new(&pres, &target),
+                        }
+                        .map(|omitted| (omitted, Stamp::read(&target)))
+                    })
+                    .await;
+            let _ = this.update_in(cx, |v, window, cx| {
+                let Phase::Ready(doc) = &mut v.phase else {
+                    return;
+                };
+                match result {
+                    Ok((omitted, _)) if reopen => {
+                        v.open(reload.unwrap_or(path), window, cx);
+                        if let Some(msg) = au::omitted_message(omitted) {
+                            v.notify(msg, true, cx);
+                        }
+                    }
+                    Ok((_, _)) if reload.is_some() => {
+                        doc.autosave.finished(token, Ok(()));
+                        if let Some(orig) = reload {
+                            v.open(orig, window, cx);
+                        }
+                    }
+                    Ok((_, stamp)) => {
+                        if let Some(name) = path.file_name() {
+                            window.set_window_title(&name.to_string_lossy());
+                        }
+                        doc.path = path;
+                        doc.watcher.saved(stamp);
+                        doc.autosave.hold(None);
+                        doc.autosave.finished(token, Ok(()));
+                        v.start_watch(cx);
+                        v.schedule_autosave(cx);
+                    }
+                    Err(e) => {
+                        let f = classify(&e);
+                        let msg = f.message.clone();
+                        doc.autosave.finished(token, Err(f));
+                        v.notify(msg, true, cx);
+                        v.schedule_autosave(cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 保存の表示（道具バーの右）と、失敗中か。
+    pub(super) fn save_label(&self) -> Option<(&'static str, bool)> {
+        match &self.phase {
+            Phase::Ready(doc) => {
+                let s = doc.autosave.status();
+                Some((s.label(), s == au::Status::Failed))
+            }
+            _ => None,
+        }
+    }
+
+    /// 保存に失敗し続けている（その間はエラーの知らせを他の知らせで上書きしない）。
+    pub(super) fn save_failing(&self) -> bool {
+        matches!(&self.phase, Phase::Ready(d) if d.autosave.status() == au::Status::Failed)
+    }
+
+    /// 開いているファイルを1秒ごとに見る（読むのは裏で）。開き直す・保存先が変わると前のものは捨てる。
+    pub(super) fn start_watch(&mut self, cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let path = doc.path.clone();
+        self.watch_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(ex::POLL).await;
+                // 保存中は見ない。読んでいる間に自分の保存が済んだら、その読みは捨てる。
+                let before = match this.update(cx, |v, _| match &v.phase {
+                    Phase::Ready(d) if d.path == path && !d.autosave.saving() => {
+                        Some(d.watcher.known())
+                    }
+                    _ => None,
+                }) {
+                    Err(_) => break,
+                    Ok(None) => continue,
+                    Ok(Some(before)) => before,
+                };
+                let p = path.clone();
+                let now = cx
+                    .background_executor()
+                    .spawn(async move { Stamp::read(&p) })
+                    .await;
+                let seen = this.update(cx, |v, cx| {
+                    let Phase::Ready(d) = &mut v.phase else {
+                        return;
+                    };
+                    if d.path != path || d.autosave.saving() || d.watcher.known() != before {
+                        return;
+                    }
+                    if d.watcher.check(now) {
+                        d.autosave.hold(d.watcher.state().message());
+                        v.schedule_autosave(cx);
+                    }
+                });
+                if seen.is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// 「読み直す」: 外で変わったファイルを開き直す（Package と base も新しく持つ。D-015）。
+    /// 自分の編集と履歴は捨てる。書いていない編集があれば先に聞く（D-073）。
+    // mutants: untested — GPUI の問いの画面と spawn_in の配線。文言と答えの読み方は external_change_reload_choice でテスト済み
+    pub(super) fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let path = doc.path.clone();
+        if !doc.autosave.dirty() {
+            self.open(path, window, cx);
+            return;
+        }
+        // Return は「別名で保存」、Esc は「やめる」（捨てる側をどちらのキーにも割り当てない）。
+        let [save_as, discard, cancel] = ex::RELOAD_BUTTONS;
+        let buttons = [
+            PromptButton::ok(save_as),
+            PromptButton::new(discard),
+            PromptButton::cancel(cancel),
+        ];
+        let rx = window.prompt(
+            PromptLevel::Warning,
+            ex::RELOAD_ASK,
+            Some(ex::RELOAD_DETAIL),
+            &buttons,
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = rx.await.ok();
+            let _ = this.update_in(cx, |v, window, cx| match ex::reload_choice(answer) {
+                ex::ReloadChoice::SaveAs => v.save_as_then(Some(path), window, cx),
+                ex::ReloadChoice::Discard => v.open(path, window, cx),
+                ex::ReloadChoice::Cancel => {}
+            });
+        })
+        .detach();
+    }
+
+    /// 「このまま上書き」を出してよいか（閲覧モードでは書かない。AC-032）。
+    // mutants: untested — 閲覧モード・保存中の判定の配線。中身は ex::can_overwrite（external_change_can_overwrite）と available（external_change_commands_in_palette）でテスト済み
+    pub(super) fn can_overwrite(&self) -> bool {
+        matches!(&self.phase, Phase::Ready(d)
+            if !self.reading()
+                && !d.autosave.saving()
+                && ex::can_overwrite(d.watcher.state(), d.legacy, d.package.is_some()))
+    }
+
+    /// 「このまま上書き」: 外で変わった版の控えを取ってから（控えなしで上書きしない）、自分の編集で上書きする。
+    // mutants: untested — cx.spawn と裏の仕事の受け渡し。控えと覚え直しは external_change_overwrite_* でテスト済み
+    pub(super) fn overwrite(&mut self, cx: &mut Context<Self>) {
+        if !self.can_overwrite() {
+            return;
+        }
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let path = doc.path.clone();
+        cx.spawn(async move |this, cx| {
+            let src = path.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { ex::backup_for_overwrite(&src, au::make_backup) })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                let Phase::Ready(doc) = &mut v.phase else {
+                    return;
+                };
+                if doc.path != path {
+                    return;
+                }
+                match result {
+                    Ok(now) => {
+                        ex::overwrite(&mut doc.watcher, &mut doc.autosave, now);
+                        v.save_now(cx);
+                    }
+                    Err(why) => v.notify(why, true, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 外での変更の通知バー（SPEC 5章・9章「通知バー」）。変更が無ければ `None`。
+    // mutants: untested — GPUI の要素の組み立て。出す条件と文言は External::message・can_reload・ex::can_overwrite でテスト済み
+    pub(super) fn external_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let Phase::Ready(doc) = &self.phase else {
+            return None;
+        };
+        let state = doc.watcher.state();
+        let text = state.message()?;
+        let button = |id: &'static str, label: &'static str| {
+            super::button(id)
+                .flex_none()
+                .px_2()
+                .rounded_sm()
+                .bg(theme::HOVER)
+                .hover(|s| s.bg(theme::ACCENT))
+                .child(label)
+        };
+        Some(
+            ppew_ui::notice::bar()
+                .id("external-change")
+                .text_color(theme::ERROR)
+                .child(ppew_ui::notice::body(SharedString::from(text)))
+                .children(state.can_reload().then(|| {
+                    button("external-reload", ex::RELOAD)
+                        .text_color(theme::TEXT)
+                        .on_click(cx.listener(|v, _, window, cx| {
+                            // 帯ごとボタンが消えるので、焦点はキャンバスへ戻す。
+                            window.focus(&v.focus, cx);
+                            v.reload(window, cx)
+                        }))
+                }))
+                .children(self.can_overwrite().then(|| {
+                    button("external-overwrite", ex::OVERWRITE)
+                        .text_color(theme::TEXT)
+                        .on_click(cx.listener(|v, _, window, cx| {
+                            window.focus(&v.focus, cx);
+                            v.overwrite(cx)
+                        }))
+                }))
+                .child(
+                    button("external-save-as", ex::SAVE_AS)
+                        .text_color(theme::TEXT)
+                        .on_click(cx.listener(|v, _, window, cx| {
+                            window.focus(&v.focus, cx);
+                            v.save_as(window, cx)
+                        })),
+                ),
+        )
+    }
+}
+
+/// 別名保存の初めの名前（`資料 のコピー.pptx`）。
+fn copy_name(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_string_lossy();
+    let ext = path
+        .extension()
+        .map_or_else(|| "pptx".into(), |e| e.to_string_lossy());
+    Some(format!("{stem} のコピー.{ext}"))
+}

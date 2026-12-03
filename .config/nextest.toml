@@ -1,0 +1,3 @@
+# 6 コアまで・cargo 1本は 3 並列（.cargo/config.toml と同じ決まり）。
+[profile.default]
+test-threads = 3

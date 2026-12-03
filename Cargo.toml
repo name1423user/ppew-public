@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = ["crates/ppew-core", "crates/ppew-ooxml", "crates/ppew-ui", "crates/ppew-slides", "crates/ppew-sml", "crates/ppew-sheets"]
+
+[workspace.package]
+version = "1.5.5"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+ppew-core = { path = "crates/ppew-core" }
+ppew-ooxml = { path = "crates/ppew-ooxml" }
+ppew-ui = { path = "crates/ppew-ui" }
+# zip と quick-xml は ooxmlsdk 0.15 と同じ版・機能にそろえる（docs/DECISIONS.md D-004）
+zip = { version = "9.2.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+quick-xml = "0.41.0"
+ooxmlsdk = "0.15.0"
+# Sheets の計算（D-038）。ppew-sml だけが使う
+ironcalc = "=0.9.1"
+csv = "=1.4.0"
+encoding_rs = "=0.8.44"
+ppew-sml = { path = "crates/ppew-sml" }
+# 文字の配置（SPEC 8章）。日本語の改行に complex-scripts が要る
+parley = { version = "0.13.0", features = ["complex-scripts"] }
+# GPUI は Zed v1.29.2 に固定（docs/DECISIONS.md D-003）。変更は先にるりあに確認
+gpui = { git = "https://github.com/zed-industries/zed", rev = "2de9e435a5d98657f35c260b5f4dd0979df659e6" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "2de9e435a5d98657f35c260b5f4dd0979df659e6", default-features = false, features = ["font-kit", "wayland", "x11"] }
+
+# cargo mutants 専用（.cargo/mutants.toml）。デバッグ情報を出さず、ビルドとリンクを軽くする。
+[profile.mutants]
+inherits = "dev"
+debug = "none"

@@ -1,0 +1,6 @@
+# cargo mutants の共通設定（docs/ROADMAP.md 5章）。速さのため: デバッグ情報なしの profile・nextest・lint を緩める・計測用 bin は検査しない。
+profile = "mutants"
+test_tool = "nextest"
+cap_lints = true
+timeout_multiplier = 3.0
+exclude_globs = ["crates/*/src/bin/**"]

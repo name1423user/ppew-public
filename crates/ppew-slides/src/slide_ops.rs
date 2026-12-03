@@ -1,0 +1,604 @@
+//! スライドの追加・複製・削除・並べ替え（PLAN M3-T08、AC-010）と、編集のあと描き直す枚の決まり。
+//!
+//! 資料の変更はすべて `ppew_core::edit::Op` を作って `History` に渡す。ここはウィンドウなしでテストできる。
+//! `Effects` は、`History` の1回分ごとに「スライド一覧のどこが変わったか」を同じ順で覚え、
+//! 元に戻す・やり直しのあとで配置済みの絵（サムネイル）を同じように並べ替えるのに使う。
+
+use std::collections::VecDeque;
+
+use ppew_core::edit::{EditError, Op, UNDO_LIMIT, new_slide_from_layout_op};
+use ppew_core::model::{Presentation, Slide, SourceRef};
+
+/// 「追加」の操作と、足したスライドの番号。`current` の次（0枚なら先頭）に入れる。
+/// `layout` を選べばそのレイアウト、無ければ今のスライドのレイアウト（.ppt などレイアウトの一覧が
+/// 無い資料では、今のスライドの飾りだけを写した空のスライド）。
+pub fn add_slide_op(
+    pres: &Presentation,
+    current: usize,
+    layout: Option<usize>,
+) -> Result<(Op, usize), EditError> {
+    let index = if pres.slides.is_empty() {
+        0
+    } else {
+        (current + 1).min(pres.slides.len())
+    };
+    let base = pres.slides.get(current);
+    let valid = |l: &usize| *l < pres.layouts.len();
+    let layout = layout
+        .filter(valid)
+        .or_else(|| base.and_then(|s| s.layout).filter(valid))
+        .or_else(|| (base.is_none() && !pres.layouts.is_empty()).then_some(0));
+    let op = match layout {
+        Some(l) => new_slide_from_layout_op(pres, l, index)?,
+        None => Op::InsertSlide {
+            index,
+            slide: Box::new(new_slide_like(base)),
+        },
+    };
+    Ok((op, index))
+}
+
+/// `base` と同じ背景とマスター・レイアウトの飾りを持つ、空のスライド（レイアウトの一覧が無い資料用）。
+pub fn new_slide_like(base: Option<&Slide>) -> Slide {
+    let Some(base) = base else {
+        return Slide::default();
+    };
+    Slide {
+        background: base.background.clone(),
+        shapes: base
+            .shapes
+            .iter()
+            .filter(|s| s.inherited)
+            .cloned()
+            .collect(),
+        ..Slide::default()
+    }
+}
+
+/// 複製。新しい部品として保存されるよう、スライドの `source` だけ空にする
+/// （図形の `source` は元の XML を写す手がかりとして残す）。
+pub fn duplicate(slide: &Slide) -> Slide {
+    Slide {
+        source: SourceRef::default(),
+        // 保存側が複製のコメントを黙って落とすので、持ち越さない（SL-M8-5c）。
+        comments: Default::default(),
+        ..slide.clone()
+    }
+}
+
+/// 一覧で `from` を `to` の行に落としたときの操作。動かないなら `None`。
+pub fn move_op(from: usize, to: usize, count: usize) -> Option<Op> {
+    (from != to && from < count && to < count).then_some(Op::MoveSlide { from, to })
+}
+
+/// 削除した後に見るスライド（同じ位置、最後を消したら1つ前）。
+pub fn after_delete(index: usize, remaining: usize) -> usize {
+    index.min(remaining.saturating_sub(1))
+}
+
+/// スライド一覧の右クリックメニューの1行（PLAN M5-T01）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuItem {
+    /// 新しいスライド（`None` は今のスライドと同じレイアウト）。
+    New(Option<usize>),
+    Duplicate,
+    Delete,
+}
+
+/// 右クリックメニューで押したキーの結果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuKey {
+    /// 選ぶ行が動いた・何もしない。
+    Stay,
+    Close,
+    Run(MenuItem),
+}
+
+/// スライド一覧の右クリックメニュー。開いたときの位置（ウィンドウの座標）と、キーで選んでいる行。
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlideMenu {
+    pub at: (f32, f32),
+    pub items: Vec<MenuItem>,
+    pub selected: usize,
+}
+
+impl SlideMenu {
+    /// `layouts` 個のレイアウトがある資料で開く。レイアウトが無ければ「新しいスライド」は1行。
+    /// スライドが無ければ複製・削除は出さない。
+    pub fn new(at: (f32, f32), layouts: usize, slides: usize) -> Self {
+        let mut items: Vec<MenuItem> = if layouts == 0 {
+            vec![MenuItem::New(None)]
+        } else {
+            (0..layouts).map(|l| MenuItem::New(Some(l))).collect()
+        };
+        if slides > 0 {
+            items.extend([MenuItem::Duplicate, MenuItem::Delete]);
+        }
+        Self {
+            at,
+            items,
+            selected: 0,
+        }
+    }
+
+    /// ↑↓ で選ぶ（端で回る）、Home / End、Enter / Space で実行、Esc で閉じる。
+    pub fn key(&mut self, key: &str) -> MenuKey {
+        let n = self.items.len();
+        match key {
+            "escape" => return MenuKey::Close,
+            "enter" | "space" => {
+                return self
+                    .items
+                    .get(self.selected)
+                    .map_or(MenuKey::Close, |&i| MenuKey::Run(i));
+            }
+            _ if n == 0 => {}
+            "down" => self.selected = (self.selected + 1) % n,
+            "up" => self.selected = (self.selected + n - 1) % n,
+            "home" => self.selected = 0,
+            "end" => self.selected = n - 1,
+            _ => {}
+        }
+        MenuKey::Stay
+    }
+}
+
+/// スライド一覧への影響（前向き）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Insert(usize),
+    Remove(usize),
+    Move(usize, usize),
+    /// 中身が変わった（描き直す）。
+    Dirty(usize),
+    /// ノートだけが変わった（スライドの絵は描き直さない。M7-T03）。
+    Notes(usize),
+}
+
+impl Effect {
+    pub fn of(op: &Op) -> Effect {
+        match op {
+            Op::InsertSlide { index, .. } => Effect::Insert(*index),
+            Op::DeleteSlide { index } => Effect::Remove(*index),
+            Op::MoveSlide { from, to } => Effect::Move(*from, *to),
+            Op::SetSlideBackground { index, .. }
+            | Op::SetSlideLayout { index, .. }
+            | Op::ReplaceSlide { index, .. }
+            | Op::SetTransition { slide: index, .. }
+            | Op::SetAnimation { slide: index, .. } => Effect::Dirty(*index),
+            Op::SetNotes { slide, .. } => Effect::Notes(*slide),
+            // コメントの印はスライド上に出るので描き直す（専用の扱いは M8-T03 で決める）。
+            Op::InsertComment { slide, .. }
+            | Op::DeleteComment { slide, .. }
+            | Op::SetCommentResolved { slide, .. }
+            | Op::InsertCommentReply { slide, .. }
+            | Op::DeleteCommentReply { slide, .. } => Effect::Dirty(*slide),
+            Op::SetTransform { shape, .. }
+            | Op::ReplaceShape { shape, .. }
+            | Op::DeleteShape { shape }
+            | Op::ReplaceTable { shape, .. }
+            | Op::SetChartValue { shape, .. }
+            | Op::SetChartXValue { shape, .. } => Effect::Dirty(shape.slide),
+            Op::InsertShape { at, .. } => Effect::Dirty(at.slide),
+            Op::InsertText { target, .. }
+            | Op::DeleteText { target, .. }
+            | Op::ReplaceParagraph { target, .. }
+            | Op::ReplaceTextBody { target, .. } => {
+                if target.is_notes() {
+                    Effect::Notes(target.shape.slide)
+                } else {
+                    Effect::Dirty(target.shape.slide)
+                }
+            }
+        }
+    }
+
+    fn inverse(self) -> Effect {
+        match self {
+            Effect::Insert(i) => Effect::Remove(i),
+            Effect::Remove(i) => Effect::Insert(i),
+            Effect::Move(a, b) => Effect::Move(b, a),
+            Effect::Dirty(i) => Effect::Dirty(i),
+            Effect::Notes(i) => Effect::Notes(i),
+        }
+    }
+
+    /// 一覧 `v` に同じ変化を起こす。足した枠は `new()`、変わった枠には `dirty` を呼ぶ。範囲外は無視する。
+    pub fn apply_to<T>(self, v: &mut Vec<T>, new: impl FnOnce() -> T, dirty: impl FnOnce(&mut T)) {
+        match self {
+            Effect::Insert(i) if i <= v.len() => v.insert(i, new()),
+            Effect::Remove(i) if i < v.len() => {
+                v.remove(i);
+            }
+            Effect::Move(a, b) if a < v.len() && b < v.len() => {
+                let x = v.remove(a);
+                v.insert(b, x);
+            }
+            Effect::Dirty(i) => {
+                if let Some(x) = v.get_mut(i) {
+                    dirty(x);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `History` と同じ規則（200回・新しい編集でやり直しを捨てる）で、1回分ごとの影響を覚える。
+/// 呼び出し側は `History` が成功したときだけ同じ名前の関数を呼ぶ。
+#[derive(Debug, Default)]
+pub struct Effects {
+    undo: VecDeque<Vec<Effect>>,
+    redo: Vec<Vec<Effect>>,
+}
+
+impl Effects {
+    /// 適用した1回分（空なら `History` も記録しないので何もしない）。適用する順の影響を返す。
+    pub fn applied(&mut self, ops: &[Op]) -> Vec<Effect> {
+        let e: Vec<Effect> = ops.iter().map(Effect::of).collect();
+        if !e.is_empty() {
+            self.undo.push_back(e.clone());
+            if self.undo.len() > UNDO_LIMIT {
+                self.undo.pop_front();
+            }
+            self.redo.clear();
+        }
+        e
+    }
+
+    /// 直前の1回分に足した（`History::apply_merged` と同じ規則。直前が無い・やり直しが残っているなら新しい1回分）。
+    pub fn merged(&mut self, ops: &[Op]) -> Vec<Effect> {
+        if !self.redo.is_empty() || self.undo.is_empty() {
+            return self.applied(ops);
+        }
+        let e: Vec<Effect> = ops.iter().map(Effect::of).collect();
+        if let Some(last) = self.undo.back_mut() {
+            last.extend(e.iter().copied());
+        }
+        e
+    }
+
+    /// 元に戻した。起きた影響を順に返す。
+    pub fn undone(&mut self) -> Vec<Effect> {
+        let Some(e) = self.undo.pop_back() else {
+            return Vec::new();
+        };
+        let out = e.iter().rev().map(|x| x.inverse()).collect();
+        self.redo.push(e);
+        out
+    }
+
+    /// やり直した。
+    pub fn redone(&mut self) -> Vec<Effect> {
+        let Some(e) = self.redo.pop() else {
+            return Vec::new();
+        };
+        self.undo.push_back(e.clone());
+        e
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ppew_core::edit::{History, ShapeAddr};
+    use ppew_core::model::{Color, Emu, Fill, LayoutInfo, Shape, ShapeKind, Transform};
+
+    fn shape(inherited: bool) -> Shape {
+        Shape {
+            id: 1,
+            name: String::new(),
+            transform: Transform::default(),
+            kind: ShapeKind::Unsupported { fallback: None },
+            source: SourceRef {
+                part: "/ppt/slides/slide1.xml".into(),
+                path: vec![0],
+            },
+            inherited,
+            hyperlink: None,
+            placeholder: None,
+        }
+    }
+
+    fn pres(n: usize) -> Presentation {
+        Presentation {
+            slide_size: (Emu(100), Emu(100)),
+            slides: (0..n)
+                .map(|i| Slide {
+                    source: SourceRef {
+                        part: format!("/ppt/slides/slide{}.xml", i + 1),
+                        path: Vec::new(),
+                    },
+                    shapes: vec![shape(true), shape(false)],
+                    background: Some(Fill::Solid(Color::WHITE)),
+                    hidden: i == 4,
+                    ..Default::default()
+                })
+                .collect(),
+            fonts_used: Vec::new(),
+            layouts: Vec::new(),
+            ..Presentation::default()
+        }
+    }
+
+    #[test]
+    fn slide_context_menu_items_and_keys() {
+        // レイアウトが無い資料: 新しいスライド・複製・削除
+        let mut m = SlideMenu::new((10.0, 20.0), 0, 5);
+        assert_eq!(
+            m.items,
+            [MenuItem::New(None), MenuItem::Duplicate, MenuItem::Delete]
+        );
+        assert_eq!(m.key("enter"), MenuKey::Run(MenuItem::New(None)));
+        assert_eq!(m.key("down"), MenuKey::Stay);
+        assert_eq!(m.key("space"), MenuKey::Run(MenuItem::Duplicate));
+        m.key("down");
+        m.key("down");
+        assert_eq!(m.selected, 0, "端で回る");
+        m.key("up");
+        assert_eq!(m.key("enter"), MenuKey::Run(MenuItem::Delete));
+        m.key("home");
+        assert_eq!(m.selected, 0);
+        m.key("end");
+        assert_eq!(m.selected, 2);
+        assert_eq!(m.key("a"), MenuKey::Stay);
+        assert_eq!(m.key("escape"), MenuKey::Close);
+        // レイアウトを選んで追加。0枚なら複製・削除は無い
+        let m = SlideMenu::new((0.0, 0.0), 2, 0);
+        assert_eq!(m.items, [MenuItem::New(Some(0)), MenuItem::New(Some(1))]);
+        let mut empty = SlideMenu {
+            items: Vec::new(),
+            ..m
+        };
+        assert_eq!(empty.key("down"), MenuKey::Stay);
+        assert_eq!(empty.key("enter"), MenuKey::Close);
+    }
+
+    /// メニューの項目を実際の操作に通して、5枚の資料で追加・複製・削除が揃うか（AC-010）。
+    #[test]
+    fn slide_context_menu_runs_slide_ops() -> Result<(), EditError> {
+        let mut p = pres(5);
+        p.layouts.push(LayoutInfo {
+            name: "白紙".into(),
+            part: String::new(),
+            background: None,
+            decor: Vec::new(),
+            placeholders: Vec::new(),
+        });
+        let mut h = History::new();
+        let m = SlideMenu::new((0.0, 0.0), p.layouts.len(), p.slides.len());
+        for item in m.items {
+            let op = match item {
+                MenuItem::New(l) => add_slide_op(&p, 1, l)?.0,
+                MenuItem::Duplicate => Op::InsertSlide {
+                    index: 2,
+                    slide: Box::new(duplicate(&p.slides[1])),
+                },
+                MenuItem::Delete => Op::DeleteSlide { index: 0 },
+            };
+            h.apply(&mut p, op)?;
+        }
+        assert_eq!(p.slides.len(), 6);
+        assert_eq!(p.slides[0].source.part, "/ppt/slides/slide2.xml");
+        assert!(p.slides[1].source.part.is_empty() && p.slides[1].layout.is_none());
+        assert_eq!(p.slides[2].layout, Some(0));
+        Ok(())
+    }
+
+    #[test]
+    fn slide_ops_duplicate_drops_comments() {
+        let mut s = Slide::default();
+        s.comments.push(Default::default());
+        assert!(duplicate(&s).comments.is_empty());
+    }
+
+    #[test]
+    fn slide_ops_new_slide_keeps_layout_decor_only() {
+        let p = pres(5);
+        let s = new_slide_like(p.slides.get(4));
+        assert_eq!(s.shapes.len(), 1);
+        assert!(s.shapes[0].inherited);
+        assert_eq!(s.background, p.slides[4].background);
+        assert!(!s.hidden && s.source.part.is_empty());
+        assert_eq!(new_slide_like(None), Slide::default());
+        let d = duplicate(&p.slides[1]);
+        assert!(d.source.part.is_empty());
+        assert_eq!(d.shapes, p.slides[1].shapes);
+    }
+
+    #[test]
+    fn slide_ops_add_uses_layout() -> Result<(), EditError> {
+        let mut p = pres(2);
+        // レイアウトが無い資料: 今のスライドの飾りだけ
+        let (op, i) = add_slide_op(&p, 1, None)?;
+        assert_eq!(i, 2);
+        assert!(matches!(&op, Op::InsertSlide { slide, .. } if slide.shapes.len() == 1));
+        p.layouts = (0..2)
+            .map(|n| LayoutInfo {
+                name: format!("L{n}"),
+                part: String::new(),
+                background: None,
+                decor: Vec::new(),
+                placeholders: Vec::new(),
+            })
+            .collect();
+        p.slides[0].layout = Some(1);
+        // 選ばなければ今のスライドのレイアウト、選べばそれ
+        let (op, i) = add_slide_op(&p, 0, None)?;
+        assert_eq!(i, 1);
+        assert!(matches!(&op, Op::InsertSlide { slide, .. } if slide.layout == Some(1)));
+        let (op, _) = add_slide_op(&p, 0, Some(0))?;
+        assert!(matches!(&op, Op::InsertSlide { slide, .. } if slide.layout == Some(0)));
+        assert!(add_slide_op(&p, 0, Some(9)).is_ok_and(
+            |(op, _)| matches!(&op, Op::InsertSlide { slide, .. } if slide.layout == Some(1))
+        ));
+        // 0枚: 先頭に、最初のレイアウトで
+        p.slides.clear();
+        let (op, i) = add_slide_op(&p, 0, None)?;
+        assert_eq!(i, 0);
+        assert!(matches!(&op, Op::InsertSlide { slide, .. } if slide.layout == Some(0)));
+        let mut h = History::new();
+        h.apply(&mut p, op)?;
+        assert_eq!(p.slides.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn slide_ops_move_and_delete_positions() {
+        assert_eq!(move_op(0, 3, 5), Some(Op::MoveSlide { from: 0, to: 3 }));
+        assert_eq!(move_op(2, 2, 5), None);
+        assert_eq!(move_op(0, 5, 5), None);
+        assert_eq!(after_delete(4, 4), 3);
+        assert_eq!(after_delete(1, 4), 1);
+        assert_eq!(after_delete(0, 0), 0);
+    }
+
+    /// 5枚で 追加・複製・削除・並べ替え をして、配置済みの一覧が資料と同じ順に揃い続けるか。
+    #[test]
+    fn slide_ops_effects_follow_history() -> Result<(), EditError> {
+        let mut p = pres(5);
+        let orig = p.clone();
+        let mut h = History::new();
+        let mut fx = Effects::default();
+        // 配置済みの絵の代わりに部品名を並べる（足した枠は空）。
+        let mut thumbs: Vec<String> = p.slides.iter().map(|s| s.source.part.clone()).collect();
+        let check = |p: &Presentation, t: &[String]| {
+            let parts: Vec<&str> = p.slides.iter().map(|s| s.source.part.as_str()).collect();
+            assert_eq!(parts, t.iter().map(String::as_str).collect::<Vec<_>>());
+        };
+        let run = |ops: Vec<Op>,
+                   p: &mut Presentation,
+                   h: &mut History,
+                   fx: &mut Effects,
+                   t: &mut Vec<String>|
+         -> Result<(), EditError> {
+            h.apply_group(p, ops.clone())?;
+            for e in fx.applied(&ops) {
+                e.apply_to(t, String::new, |_| {});
+            }
+            Ok(())
+        };
+        let added = new_slide_like(p.slides.get(1));
+        run(
+            vec![Op::InsertSlide {
+                index: 2,
+                slide: Box::new(added),
+            }],
+            &mut p,
+            &mut h,
+            &mut fx,
+            &mut thumbs,
+        )?;
+        let dup = duplicate(&p.slides[0]);
+        run(
+            vec![Op::InsertSlide {
+                index: 1,
+                slide: Box::new(dup),
+            }],
+            &mut p,
+            &mut h,
+            &mut fx,
+            &mut thumbs,
+        )?;
+        run(
+            vec![Op::DeleteSlide { index: 4 }],
+            &mut p,
+            &mut h,
+            &mut fx,
+            &mut thumbs,
+        )?;
+        let mv = move_op(5, 0, p.slides.len()).into_iter().collect();
+        run(mv, &mut p, &mut h, &mut fx, &mut thumbs)?;
+        let dirty = vec![Op::SetTransform {
+            shape: ShapeAddr::top(0, 1),
+            transform: Transform::default(),
+        }];
+        run(dirty, &mut p, &mut h, &mut fx, &mut thumbs)?;
+        assert_eq!(p.slides.len(), 6);
+        check(&p, &thumbs);
+        // 元に戻す（中身を「戻した」印に変える）
+        let mut redone = 0;
+        while h.undo(&mut p)? {
+            for e in fx.undone() {
+                e.apply_to(&mut thumbs, || "?".into(), |_| {});
+            }
+            redone += 1;
+        }
+        assert_eq!(redone, 5);
+        assert_eq!(p, orig);
+        // 削除を戻した枠は描き直しが要る（"?"）。部品名で揃うのは消していない枠。
+        let mut want = orig_parts(&orig);
+        want[2] = "?".into();
+        assert_eq!(thumbs, want);
+        while h.redo(&mut p)? {
+            for e in fx.redone() {
+                e.apply_to(&mut thumbs, String::new, |_| {});
+            }
+        }
+        assert_eq!(p.slides.len(), 6);
+        assert_eq!(thumbs.len(), 6);
+        Ok(())
+    }
+
+    fn orig_parts(p: &Presentation) -> Vec<String> {
+        p.slides.iter().map(|s| s.source.part.clone()).collect()
+    }
+
+    #[test]
+    fn slide_ops_effects_limit_and_redo_cleared() {
+        let mut fx = Effects::default();
+        let op = Op::MoveSlide { from: 0, to: 1 };
+        for _ in 0..UNDO_LIMIT + 5 {
+            fx.applied(std::slice::from_ref(&op));
+        }
+        assert!(fx.applied(&[]).is_empty());
+        let mut n = 0;
+        while !fx.undone().is_empty() {
+            n += 1;
+        }
+        assert_eq!(n, UNDO_LIMIT);
+        assert_eq!(fx.redone(), vec![Effect::Move(0, 1)]);
+        fx.applied(std::slice::from_ref(&op));
+        assert!(fx.redone().is_empty());
+        let mut v = vec![1, 2, 3];
+        Effect::Dirty(1).apply_to(&mut v, || 0, |x| *x = 9);
+        Effect::Remove(7).apply_to(&mut v, || 0, |_| {});
+        Effect::Move(0, 2).apply_to(&mut v, || 0, |_| {});
+        assert_eq!(v, vec![9, 3, 1]);
+    }
+
+    #[test]
+    fn slide_ops_layout_and_background_mark_slide_dirty() -> Result<(), EditError> {
+        let mut p = pres(3);
+        p.layouts.push(LayoutInfo {
+            name: "L".into(),
+            part: String::new(),
+            background: None,
+            decor: Vec::new(),
+            placeholders: Vec::new(),
+        });
+        let ops = [
+            Op::SetSlideLayout {
+                index: 2,
+                layout: 0,
+            },
+            Op::SetSlideBackground {
+                index: 1,
+                fill: None,
+            },
+        ];
+        let mut h = History::new();
+        let mut fx = Effects::default();
+        h.apply_group(&mut p, ops.to_vec())?;
+        assert_eq!(fx.applied(&ops), [Effect::Dirty(2), Effect::Dirty(1)]);
+        // 逆操作（スライドの置き換え）も同じスライドを描き直す
+        assert!(h.undo(&mut p)?);
+        assert_eq!(fx.undone(), [Effect::Dirty(1), Effect::Dirty(2)]);
+        let back = Op::ReplaceSlide {
+            index: 0,
+            slide: Box::default(),
+        };
+        assert_eq!(Effect::of(&back), Effect::Dirty(0));
+        Ok(())
+    }
+}

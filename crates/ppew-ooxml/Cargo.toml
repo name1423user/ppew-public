@@ -1,0 +1,14 @@
+[package]
+name = "ppew-ooxml"
+description = "PPEW 共通部品: OOXML の往復保存・.ppt の読み込み"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ppew-core.workspace = true
+quick-xml.workspace = true
+zip.workspace = true
+# .ppt の読み込み（SPEC 8章・D-011）。CFB と文字・画像
+office_oxide = "0.1.17"

@@ -1,0 +1,874 @@
+//! 往復保存（D-038）。IronCalc の書き出しは使わず、元の zip を保持して、
+//! 変えたシートの `<c>` だけ書き換える。他の部品・要素は読み込み時のまま。
+
+use crate::Workbook;
+use crate::style_save::StyleMap;
+use ironcalc::base::types::{ArrayKind, Cell, FormulaValue};
+use ppew_core::package::{Limits, Package, open_package_bytes, resolve_target};
+use ppew_ooxml::{PartChanges, save_with_parts_to_vec};
+use quick_xml::Reader;
+use quick_xml::events::Event;
+use std::collections::HashMap;
+
+/// 保存に失敗した理由。
+#[derive(Debug)]
+pub enum SaveError {
+    /// 元のバイト列を開けない。
+    Package(ppew_core::package::OpenError),
+    /// zip の書き出しに失敗した。
+    Write(ppew_ooxml::SaveError),
+    /// 元の XML を解釈できない（中身は短い理由）。
+    Broken(&'static str),
+    /// まだ書き換えられない中身（配列数式など）。
+    Unsupported(&'static str),
+}
+
+/// `original` の zip を保ち、`wb` で変えたセルだけ書き換えた .xlsx を返す。
+/// 変更が無ければ全部品が元と同じバイト。
+///
+/// `original` は開いた時のバイト列を Workbook が生きている間ずっと渡す（保存後に差し替えない。D-015）。
+/// 変更箇所は開いた時のセルと比べて決めるので、差し替えると「保存→元に戻す」の戻した値が書かれない。
+///
+/// 再計算で値が変わった数式セルは `<v>` と `t` だけ書き戻す。文字列は sharedStrings を触らず inlineStr で書く。
+pub fn save_xlsx_preserving(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, SaveError> {
+    save_xlsx_preserving_with_heights(original, wb, &[])
+}
+
+/// `save_xlsx_preserving` に、文字に合わせて広げた行の高さ（画面の計算。シート, 0 始まりの行, px）を
+/// 足して書く。高さは編集したセルのある行で、高さを手で決めていない・隠していない行だけ、
+/// `customHeight` を付けずに `ht`（pt = px × 72 / 96）で書く。customHeight は手で決めた高さの印で、
+/// 付けない ht は自動で決まった高さ（ironcalc-0.9.1 import/sheet_data.rs:306-308 の読み方。
+/// ECMA-376 Part 1 18.3.1.73 row の customHeight は要確認）。編集していない行は書かない
+/// （何も変えない保存をバイト単位で同じに保つため）。
+pub fn save_xlsx_preserving_with_heights(
+    original: &[u8],
+    wb: &Workbook,
+    auto_heights: &[(u32, u32, f64)],
+) -> Result<Vec<u8>, SaveError> {
+    // 文字列の位置計算の見落とし・IronCalc の unwrap で落ちても、アプリを落とさず保存の失敗にする
+    // mutants: untested — 今は保存で panic する入力が見つかっていない（見つかったら直して試験に足す）
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        save_preserving(original, wb, auto_heights)
+    }))
+    .unwrap_or(Err(SaveError::Broken("保存の途中で内部の不具合が起きた")))
+}
+
+fn save_preserving(
+    original: &[u8],
+    wb: &Workbook,
+    auto_heights: &[(u32, u32, f64)],
+) -> Result<Vec<u8>, SaveError> {
+    refuse_broken(wb)?;
+    crate::struct_save::guard(wb)?;
+    let pkg =
+        open_package_bytes(original.to_vec(), &Limits::default()).map_err(SaveError::Package)?;
+    let mut changes = PartChanges::new();
+    let mut removed = Vec::new();
+    // シートの操作があれば workbook.xml・関係・足した・消した部品をここで決める（SH-M5-1b）
+    let map = crate::sheet_save::plan(&pkg, wb, &mut changes, &mut removed)?;
+    let mut layout = wb.layout_changed_sheets();
+    // 枠の固定・オートフィルターが開いた時と違うシート（SH-M5-1e）。フィルターで隠した行は
+    // `<row>` の hidden なので、行の設定も書く
+    let freeze_sheets = wb.freeze_changed_sheets();
+    let filter_sheets = wb.filter_changed_sheets();
+    layout.extend(filter_sheets.iter().copied());
+    // 入力規則が開いた時と違うシート（SH-M5-1e2）
+    let dv_sheets = wb.validation_changed_sheets();
+    // 列・行の書式と結合が開いた時と違うシート（SH-M5-1d）
+    let fmt_sheets = wb.format_changed_sheets();
+    layout.extend(fmt_sheets.iter().copied());
+    // 範囲の書式の長方形のあるシート（SH-M5-4c2。長方形の所に空のセルを書く）
+    let wide_sheets = wb.wide_sheets();
+    let styles = crate::style_save::plan(&pkg, wb, &mut changes, &fmt_sheets)?;
+    // 条件付き書式が開いた時と違うシートと、足す dxf（SH-M5-1e3）
+    let cf_sheets = wb.cond_changed_sheets();
+    let cf_dxfs = crate::cond_save::plan_dxfs(&pkg, wb, &mut changes, &cf_sheets)?;
+    // 行・列の挿入削除があれば、元のバイト列を開き直して式を比べる（SH-M5-1c）
+    // 式を動かす構文解析の器は保存1回で1つ（SH-M5-5s26 M-3）
+    let mut orig = if wb.structure_changed() {
+        Some((
+            crate::open_xlsx_bytes(original)
+                .map_err(|_| SaveError::Broken("元のブックを開き直せない"))?,
+            crate::edit::Displacer::new(&wb.model)
+                .map_err(|_| SaveError::Broken("式を読む準備ができない"))?,
+        ))
+    } else {
+        None
+    };
+    if !wb.dirty.is_empty()
+        || !layout.is_empty()
+        || !freeze_sheets.is_empty()
+        || !dv_sheets.is_empty()
+        || !cf_sheets.is_empty()
+        || map.changed
+        || orig.is_some()
+        || !wide_sheets.is_empty()
+    {
+        // 依存先が別シートにもあるので、全シートの数式セルの保存値を見直す。
+        for (sheet, path) in map.parts.iter().enumerate() {
+            let is_new = map.orig.get(sheet).is_some_and(Option::is_none);
+            let sheet = sheet as u32;
+            let has_layout = layout.contains(&sheet);
+            let has_freeze = freeze_sheets.contains(&sheet);
+            let has_dv = dv_sheets.contains(&sheet);
+            let has_cf = cf_sheets.contains(&sheet);
+            let has_wide = wide_sheets.contains(&sheet);
+            if wb.dirty.is_empty()
+                && !has_wide
+                && !has_layout
+                && !has_freeze
+                && !has_dv
+                && !has_cf
+                && !map.changed
+                && orig.is_none()
+            {
+                continue;
+            }
+            let bytes = match changes.get(path) {
+                Some(b) => b.clone(),
+                None => pkg
+                    .read_xml_part(path)
+                    .map_err(|_| SaveError::Broken("シートを読めない"))?,
+            };
+            let mut xml =
+                String::from_utf8(bytes).map_err(|_| SaveError::Broken("UTF-8 ではない"))?;
+            let mut touched = has_layout || has_freeze || has_dv || has_cf || is_new;
+            if !is_new {
+                touched |= crate::sheet_save::rename_formulas(&mut xml, wb, sheet, &map.stale)?;
+            }
+            if let Some((o, d)) = &mut orig {
+                touched |= crate::struct_save::patch_sheet(&mut xml, wb, o, d, sheet)?;
+            }
+            if has_freeze {
+                xml = crate::view_save::fix_freeze(&xml, wb, sheet)?;
+            }
+            if filter_sheets.contains(&sheet) {
+                xml = crate::view_save::fix_filter(&xml, wb, sheet)?;
+            }
+            if has_dv {
+                xml = crate::view_save::fix_validations(&xml, wb, sheet)?;
+            }
+            if has_cf {
+                xml = crate::cond_save::fix_cond(&xml, wb, sheet, &cf_dxfs)?;
+            }
+            if fmt_sheets.contains(&sheet) {
+                let fixed = crate::struct_save::fix_merges(&xml, wb, sheet)?;
+                touched |= fixed != xml;
+                xml = fixed;
+            }
+            let mut cells: Vec<(i32, i32)> = wb
+                .dirty
+                .iter()
+                .filter(|d| d.0 == sheet)
+                .map(|d| (d.1, d.2))
+                .collect();
+            if has_wide {
+                cells.extend(wb.wide_cells(sheet).into_iter().map(|(r, c, _)| (r, c)));
+                cells.sort_unstable();
+                cells.dedup();
+            }
+            patch_cells(&mut xml, wb, &styles, sheet, &cells)?;
+            touched |= !cells.is_empty();
+            let auto: Vec<(u32, f64)> = auto_heights
+                .iter()
+                .filter(|h| h.0 == sheet)
+                .map(|h| (h.1, h.2))
+                .collect();
+            // 高さを書くのは編集したセルのある行だけなので、ここで touched は変わらない。
+            crate::layout_save::patch_layout(&mut xml, wb, &styles, sheet, has_layout, &auto)?;
+            if refresh_formula_values(&mut xml, wb, sheet) || touched {
+                changes.insert(path.clone(), xml.into_bytes());
+            }
+        }
+    }
+    crate::chart_save::chart_changes(&pkg, wb, &mut changes, &mut removed, &map)?;
+    crate::sheet_save::rename_chart_refs(&pkg, wb, &mut changes, &removed, &map)?;
+    // 定義を変えた・更新したピボットの部品（SH-M5-1f）。セルの出力は上の patch_cells で書いた
+    crate::pivot::pivot_changes(&pkg, wb, &mut changes, &removed, &map)?;
+    if let Some((o, d)) = &mut orig {
+        crate::struct_save::patch_parts(&pkg, wb, o, d, &mut changes, &mut removed, &map.parts)?;
+    }
+    save_with_parts_to_vec(&pkg, &changes, &removed).map_err(SaveError::Write)
+}
+
+/// 元の zip が無いブック（.xls・.csv を開いたもの）を新しい .xlsx にする（.xlsx で別名保存）。
+///
+/// 落とす部品が無いので IronCalc の書き出しを使う（D-038 の理由は元の zip がある時だけ）。
+/// IronCalc が書かない PPEW 側の中身（グラフ・ピボット・入力規則・オートフィルター・印刷設定・
+/// 評価しないセルの保存値）がある間は、黙って落とさず `Unsupported` で断る。
+pub fn save_xlsx_new(wb: &Workbook) -> Result<Vec<u8>, SaveError> {
+    refuse_broken(wb)?;
+    // shortcut: PPEW だけが持つ中身を新しい部品に書けない（SH-M5-1 の書き出しができたら足す）
+    let refuse = [
+        (
+            wb.charts.iter().any(|c| !c.is_empty()),
+            "グラフのあるブックは、まだ新しい .xlsx に保存できません",
+        ),
+        (
+            wb.pivots.iter().any(|p| !p.is_empty()),
+            "ピボットテーブルのあるブックは、まだ新しい .xlsx に保存できません",
+        ),
+        (
+            wb.has_validations(),
+            "入力規則のあるブックは、まだ新しい .xlsx に保存できません",
+        ),
+        (
+            wb.has_filters(),
+            "フィルターのあるブックは、まだ新しい .xlsx に保存できません",
+        ),
+        (
+            wb.prints.iter().any(|p| *p != Default::default()),
+            "印刷設定のあるブックは、まだ新しい .xlsx に保存できません",
+        ),
+        (
+            wb.frozen
+                .values()
+                .any(|(_, k)| *k != crate::FrozenKind::Typed),
+            "外部参照・Web 関数のあるブックは、まだ新しい .xlsx に保存できません",
+        ),
+    ];
+    if let Some((_, why)) = refuse.iter().find(|(has, _)| *has) {
+        return Err(SaveError::Unsupported(why));
+    }
+    // IronCalc の書き出しには unwrap がある（API-NOTES）ので panic を Err にする。
+    // 範囲の書式の長方形は IronCalc の書き出しが知らないので、セルにした写しを書く（SH-M5-4c2）
+    let wide = wb
+        .model_with_wide_cells()
+        .map_err(|_| SaveError::Broken("新しい .xlsx を書けない"))?;
+    let model = wide.as_ref().unwrap_or(&wb.model);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ironcalc::export::save_xlsx_to_writer(model, std::io::Cursor::new(Vec::new()))
+    }));
+    match r {
+        Ok(Ok(c)) => fix_new_formulas(wb, c.into_inner()),
+        Ok(Err(_)) | Err(_) => Err(SaveError::Broken("新しい .xlsx を書けない")),
+    }
+}
+
+/// IronCalc の書き出しは知らない関数名を小文字で `<f>` に書き、CEILING に `_xlfn.` を付ける（fn_case.rs）。直す。
+fn fix_new_formulas(wb: &Workbook, out: Vec<u8>) -> Result<Vec<u8>, SaveError> {
+    let all = || wb.model.parsed_formulas.iter().flatten();
+    let names: Vec<String> = all()
+        .flat_map(|(n, _)| crate::fn_case::fn_names(n))
+        .collect();
+    if names.is_empty() && !all().any(|(n, _)| crate::fn_case::has_legacy_prefixed(n)) {
+        return Ok(out);
+    }
+    let pkg = open_package_bytes(out, &Limits::default()).map_err(SaveError::Package)?;
+    let mut changes = PartChanges::new();
+    for path in sheet_paths(&pkg)? {
+        let raw = pkg.read_xml_part(&path);
+        let xml = raw.map_err(|_| SaveError::Broken("書き出したシートを読めない"))?;
+        let xml = String::from_utf8(xml).map_err(|_| SaveError::Broken("シートが UTF-8 でない"))?;
+        let (mut new, mut pos) = (String::with_capacity(xml.len()), 0);
+        while let Some(i) = find_markup(&xml, pos, "<f") {
+            let Some(gt) = xml[i..].find('>').map(|j| i + j + 1) else {
+                break;
+            };
+            let open = &xml[i..gt];
+            let Some(end) = (open == "<f>" || open.starts_with("<f ") && !open.ends_with("/>"))
+                .then(|| xml[gt..].find("</f>").map(|j| gt + j))
+                .flatten()
+            else {
+                new.push_str(&xml[pos..gt]);
+                pos = gt;
+                continue;
+            };
+            let body = quick_xml::escape::unescape(&xml[gt..end])
+                .map_err(|_| SaveError::Broken("書き出した式を読めない"))?;
+            new.push_str(&xml[pos..gt]);
+            new.push_str(&esc(&crate::fn_case::restore(
+                &body,
+                || names.clone(),
+                true,
+            )));
+            pos = end;
+        }
+        new.push_str(&xml[pos..]);
+        if new != xml {
+            changes.insert(path, new.into_bytes());
+        }
+    }
+    save_with_parts_to_vec(&pkg, &changes, &[]).map_err(SaveError::Write)
+}
+
+/// 計算の panic で前の状態に戻せなかったブック（`History.broken`）は、中身が途中の状態かもしれないので保存しない。
+fn refuse_broken(wb: &Workbook) -> Result<(), SaveError> {
+    match wb.is_broken() {
+        true => Err(SaveError::Unsupported(crate::edit::BROKEN)),
+        false => Ok(()),
+    }
+}
+
+/// シートの番号（IronCalc の並び＝ワークシートだけ）→ 部品名。
+pub(crate) fn sheet_paths(pkg: &Package) -> Result<Vec<String>, SaveError> {
+    Ok(book_sheet_paths(pkg)?.into_iter().flatten().collect())
+}
+
+/// workbook.xml の `<sheet>` の並び（definedName の localSheetId の番号）→ ワークシートの部品名。
+/// グラフシートなどワークシートでないものは `None`。
+pub(crate) fn book_sheet_paths(pkg: &Package) -> Result<Vec<Option<String>>, SaveError> {
+    let broken = |_| SaveError::Broken("workbook を読めない");
+    let wbx = pkg.read_xml_part("/xl/workbook.xml").map_err(broken)?;
+    let rels = pkg
+        .read_xml_part("/xl/_rels/workbook.xml.rels")
+        .map_err(broken)?;
+    // 関係の Id → (Target, ワークシートか)
+    let mut targets: HashMap<String, (String, bool)> = HashMap::new();
+    for_each_element(&rels, |name, attrs| {
+        if name == "Relationship"
+            && let (Some(id), Some(t)) = (attrs.get("Id"), attrs.get("Target"))
+        {
+            let ws = attrs
+                .get("Type")
+                .is_some_and(|ty| ty.ends_with("worksheet"));
+            targets.insert(id.clone(), (t.clone(), ws));
+        }
+    })?;
+    let mut ids = Vec::new();
+    for_each_element(&wbx, |name, attrs| {
+        if name == "sheet" {
+            // 局所名で引いてよい: 開くときの検査（guard.rs scan_book）が、局所名 id の属性を1つまでにし、
+            // それが関係の名前空間のものでなければ断っている
+            ids.push(attrs.get("id").cloned());
+        }
+    })?;
+    let mut out = Vec::new();
+    for id in ids {
+        let (t, ws) = id
+            .and_then(|i| targets.get(&i))
+            .ok_or(SaveError::Broken("シートの関係が無い"))?;
+        // IronCalc はワークシートだけをシートにする（グラフシートは飛ばす。
+        // ironcalc-0.9.1 import/worksheets.rs:1033）。sheet_paths で同じに飛ばす
+        out.push(match ws {
+            true => Some(
+                resolve_target("/xl/workbook.xml", t)
+                    .map_err(|_| SaveError::Broken("関係先が不正"))?,
+            ),
+            false => None,
+        });
+    }
+    Ok(out)
+}
+
+/// 各要素の（局所名, 属性の局所名 → 値）を渡す。
+fn for_each_element(
+    xml: &[u8],
+    mut f: impl FnMut(&str, &HashMap<String, String>),
+) -> Result<(), SaveError> {
+    let bad = |_| SaveError::Broken("XML を読めない");
+    let mut r = Reader::from_reader(xml);
+    let mut buf = Vec::new();
+    loop {
+        match r.read_event_into(&mut buf).map_err(bad)? {
+            Event::Start(e) | Event::Empty(e) => {
+                let mut attrs = HashMap::new();
+                for a in e.attributes().flatten() {
+                    let k = String::from_utf8_lossy(a.key.local_name().as_ref()).into_owned();
+                    let v = a
+                        .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                        .map_err(bad)?
+                        .into_owned();
+                    attrs.insert(k, v);
+                }
+                f(&String::from_utf8_lossy(e.local_name().as_ref()), &attrs);
+            }
+            Event::Eof => return Ok(()),
+            _ => {}
+        }
+        buf.clear();
+    }
+}
+
+pub(crate) fn col_name(mut col: i32) -> String {
+    let mut s = Vec::new();
+    while col > 0 {
+        s.push(b'A' + ((col - 1) % 26) as u8);
+        col = (col - 1) / 26;
+    }
+    s.reverse();
+    String::from_utf8_lossy(&s).into_owned()
+}
+
+/// 列の文字 → 番号（A=1）。長すぎる列は i32::MAX に止める（壊れたファイルで桁あふれしない。
+/// 呼び出し側の in_grid などが範囲外として扱う）。
+pub(crate) fn col_index(r: &str) -> i32 {
+    r.bytes()
+        .take_while(u8::is_ascii_alphabetic)
+        .fold(0i32, |a, b| {
+            a.saturating_mul(26)
+                .saturating_add((b.to_ascii_uppercase() - b'A' + 1) as i32)
+        })
+}
+
+/// 開始タグ文字列から属性値を取る（` name="..."`）。
+pub(crate) fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let key = format!(" {name}=\"");
+    let i = tag.find(&key)? + key.len();
+    Some(&tag[i..i + tag[i..].find('"')?])
+}
+
+pub(crate) fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// セルの `<c>`。`s` はモデルの書式番号を `styles` で書く番号に付け直したもの（0 なら書かない）。
+fn render_cell(
+    wb: &Workbook,
+    styles: &StyleMap,
+    sheet: u32,
+    row: i32,
+    col: i32,
+) -> Result<String, SaveError> {
+    let r = format!("{}{row}", col_name(col));
+    let ws = wb
+        .model
+        .workbook
+        .worksheet(sheet)
+        .map_err(|_| SaveError::Broken("シートが無い"))?;
+    let cell = ws.cell(row, col);
+    let pos = (sheet, row, col);
+    // セルの無い所は範囲の書式の長方形（セルを作るやり方で作られた空のセルと同じに書く）
+    let (k, origin) = match (cell.as_deref(), wb.wide_at(sheet, row, col)) {
+        (None, Some(w)) => (w.s, Some(wb.wide_origin(pos))),
+        (c, _) => (c.map_or(0, Cell::get_style), wb.open_cell_style(pos)),
+    };
+    let s = match styles.out(k, origin) {
+        0 => String::new(),
+        s => format!(" s=\"{s}\""),
+    };
+    let value =
+        |f: &str, ty: &str, v: &str| format!("<c r=\"{r}\"{s}{ty}>{f}<v>{}</v></c>", esc(v));
+    Ok(match cell.as_deref() {
+        None | Some(Cell::EmptyCell { .. }) => format!("<c r=\"{r}\"{s}/>"),
+        Some(Cell::NumberCell { v, .. }) => value("", "", &v.to_string()),
+        Some(Cell::BooleanCell { v, .. }) => value("", " t=\"b\"", if *v { "1" } else { "0" }),
+        Some(Cell::ErrorCell { ei, .. }) => value("", " t=\"e\"", &ei.to_string()),
+        Some(Cell::SharedString { si, .. }) => {
+            let text = wb.model.workbook.shared_strings.get(*si as usize);
+            let text = text.ok_or(SaveError::Broken("文字列の番号が不正"))?;
+            format!(
+                "<c r=\"{r}\"{s} t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
+                esc(text)
+            )
+        }
+        // IronCalc は知らない関数（打ち間違いの `SUMM` も）の入力を動的配列にする（r は常に (1, 1)）。
+        // Excel と同じ普通の式で書く。こぼれた式は、こぼれた先の SpillCell が下の `Some(_)` で断られる
+        Some(Cell::CellFormula { v, .. })
+        | Some(Cell::ArrayFormula {
+            v,
+            kind: ArrayKind::Dynamic,
+            r: (1, 1),
+            ..
+        }) if matches!(cell.as_deref(), Some(Cell::CellFormula { .. }))
+            || wb
+                .cell_node(sheet, row, col)
+                .is_some_and(|n| !crate::fn_case::fn_names(n).is_empty()) =>
+        {
+            let f = wb
+                .formula_text(sheet, row, col, true)
+                .ok_or(SaveError::Broken("数式を取れない"))?;
+            let f = format!("<f>{}</f>", esc(f.trim_start_matches('=')));
+            match v {
+                FormulaValue::Unevaluated => format!("<c r=\"{r}\"{s}>{f}</c>"),
+                FormulaValue::Number(n) => value(&f, "", &n.to_string()),
+                FormulaValue::Boolean(b) => value(&f, " t=\"b\"", if *b { "1" } else { "0" }),
+                FormulaValue::Text(t) => value(&f, " t=\"str\"", t),
+                FormulaValue::Error { ei, .. } => value(&f, " t=\"e\"", &ei.to_string()),
+            }
+        }
+        Some(_) => {
+            return Err(SaveError::Unsupported("配列数式のセルは書き換えられない"));
+        }
+    })
+}
+
+/// 編集していない数式セルのうち、再計算で値が変わったものの `<v>` と `t` だけ書き換える
+/// （`<f>` など他の要素は元のまま）。変わったものがあれば true。
+fn refresh_formula_values(xml: &mut String, wb: &Workbook, sheet: u32) -> bool {
+    let Ok(ws) = wb.model.workbook.worksheet(sheet) else {
+        return false;
+    };
+    let mut changed = false;
+    let mut pos = 0;
+    while let Some(start) = find_markup(xml, pos, "<c ") {
+        let Some(tag_end) = xml[start..].find('>').map(|j| start + j) else {
+            break;
+        };
+        if xml[..tag_end].ends_with('/') {
+            pos = tag_end;
+            continue;
+        }
+        let Some(end) = find_markup(xml, tag_end, "</c>") else {
+            break;
+        };
+        pos = end;
+        let tag = xml[start..=tag_end].to_string();
+        // 値の中の `>` で切れたタグ（`"` が奇数）や `'` の属性は、t を正しく書き換えられないので触らない
+        if tag.matches('"').count() % 2 == 1 || tag.contains('\'') {
+            continue;
+        }
+        let body = xml[tag_end + 1..end].to_string();
+        // コメント・CDATA は生の `<v>`・`</v>` を含められ、文字列探しでは位置を誤る。古い値のまま残す
+        let Some(r) = attr(&tag, "r").filter(|_| {
+            body.contains("<f") && !body.contains("<!--") && !body.contains("<![CDATA[")
+        }) else {
+            continue;
+        };
+        let row = r
+            .trim_start_matches(|c: char| c.is_ascii_alphabetic())
+            .parse::<i32>()
+            .unwrap_or(0);
+        let col = col_index(r);
+        if wb.dirty.contains(&(sheet, row, col)) || wb.is_frozen(sheet, row, col) {
+            continue;
+        }
+        let Some(Cell::CellFormula { v, .. }) = ws.cell(row, col).as_deref().cloned() else {
+            continue;
+        };
+        let (ty, text) = match &v {
+            FormulaValue::Unevaluated => continue,
+            FormulaValue::Number(n) => ("", n.to_string()),
+            FormulaValue::Boolean(b) => ("b", (if *b { "1" } else { "0" }).to_string()),
+            FormulaValue::Text(t) => ("str", t.clone()),
+            FormulaValue::Error { ei, .. } => ("e", ei.to_string()),
+        };
+        let v_span = body
+            .find("<v>")
+            .and_then(|a| body[a..].find("</v>").map(|b| (a, a + b)));
+        let old_v = v_span.map(|(a, b)| &body[a + 3..b]);
+        let same_num = |o: &str| ty.is_empty() && o.parse::<f64>().ok() == text.parse::<f64>().ok();
+        if attr(&tag, "t").unwrap_or("") == ty
+            && old_v.is_some_and(|o| o == esc(&text) || same_num(o))
+        {
+            continue;
+        }
+        let mut new_tag = tag.clone();
+        if let Some(k) = new_tag.find(" t=\"") {
+            let Some(e) = new_tag[k + 4..].find('"').map(|j| k + 4 + j) else {
+                continue;
+            };
+            new_tag.replace_range(k..=e, "");
+        }
+        if !ty.is_empty() {
+            new_tag.insert_str(new_tag.len() - 1, &format!(" t=\"{ty}\""));
+        }
+        let mut new_body = match v_span {
+            Some((a, b)) => format!("{}{}", &body[..a], &body[b + 4..]),
+            None => body,
+        };
+        new_body.push_str(&format!("<v>{}</v>", esc(&text)));
+        let rep = format!("{new_tag}{new_body}");
+        pos = start + rep.len();
+        xml.replace_range(start..end, &rep);
+        changed = true;
+    }
+    changed
+}
+
+/// `<sheetData>` の中の `cells`（(行, 列) の昇順）を、モデルの現在の値で置き換える（無ければ足す）。
+/// 全体を1回なめて作り直す（1セルずつ頭から探すと、列全体の書式で数万セルのとき遅い）。
+fn patch_cells(
+    xml: &mut String,
+    wb: &Workbook,
+    styles: &StyleMap,
+    sheet: u32,
+    cells: &[(i32, i32)],
+) -> Result<(), SaveError> {
+    if cells.is_empty() {
+        return Ok(());
+    }
+    let no_data = || SaveError::Broken("sheetData が無い");
+    let sd = find_markup(xml, 0, "<sheetData").ok_or_else(no_data)?;
+    let mut sd_tag_end = xml[sd..].find('>').map(|i| sd + i).ok_or_else(no_data)?;
+    if xml[..sd_tag_end].ends_with('/') {
+        xml.replace_range(sd..=sd_tag_end, "<sheetData></sheetData>");
+        sd_tag_end = sd + "<sheetData".len();
+    }
+    // 閉じタグは開始タグの後から探す（前にあるコメント内の `</sheetData>` で範囲が逆になると panic する）
+    // mutants: equivalent — `+ 1` を `- 1`・`* 1` にしても探し始めが `>` かその手前になるだけで、そこから `<row ` は始まらない
+    let mut pos = sd_tag_end + 1;
+    let sd_end = find_markup(xml, pos, "</sheetData>").ok_or_else(no_data)?;
+    let bad = || SaveError::Broken("row の形が不正");
+    let mut out = String::with_capacity(xml.len() + cells.len() * 32);
+    out.push_str(&xml[..pos]);
+    // 行 `row` の分の `cells[i..]` の終わり
+    let run = |i: usize, row: i32| i + cells[i..].iter().take_while(|c| c.0 == row).count();
+    let new_row = |i: usize, j: usize| -> Result<String, SaveError> {
+        let row = cells[i].0;
+        let mut r = format!("<row r=\"{row}\">");
+        for &(_, col) in &cells[i..j] {
+            r.push_str(&render_cell(wb, styles, sheet, row, col)?);
+        }
+        r.push_str("</row>");
+        Ok(r)
+    };
+    let mut i = 0;
+    while let Some(start) = find_markup(xml, pos, "<row ").filter(|&s| s < sd_end) {
+        let tag_end = start + xml[start..].find('>').ok_or_else(bad)?;
+        let tag = &xml[start..=tag_end];
+        let rn: i32 = attr(tag, "r")
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(bad)?;
+        let selfclosed = tag.ends_with("/>");
+        let row_end = if selfclosed {
+            tag_end + 1
+        } else {
+            find_markup(xml, tag_end, "</row>")
+                .filter(|&e| e < sd_end)
+                .ok_or_else(bad)?
+                + 6
+        };
+        out.push_str(&xml[pos..start]);
+        while i < cells.len() && cells[i].0 < rn {
+            let j = run(i, cells[i].0);
+            out.push_str(&new_row(i, j)?);
+            i = j;
+        }
+        let j = run(i, rn);
+        if i < j {
+            let mut r = if selfclosed {
+                format!("{}></row>", tag.trim_end_matches("/>"))
+            } else {
+                xml[start..row_end].to_string()
+            };
+            for &(_, col) in &cells[i..j] {
+                patch_in_row(&mut r, wb, styles, sheet, rn, col)?;
+            }
+            out.push_str(&r);
+            i = j;
+        } else {
+            out.push_str(&xml[start..row_end]);
+        }
+        pos = row_end;
+    }
+    out.push_str(&xml[pos..sd_end]);
+    while i < cells.len() {
+        let j = run(i, cells[i].0);
+        out.push_str(&new_row(i, j)?);
+        i = j;
+    }
+    out.push_str(&xml[sd_end..]);
+    *xml = out;
+    Ok(())
+}
+
+/// `from` から `pat` を探す。コメント・CDATA・処理命令の中は飛ばす（中の `<sheetData` などを本物と誤らない）。
+pub(crate) fn find_markup(xml: &str, from: usize, pat: &str) -> Option<usize> {
+    const SKIP: [(&str, &str); 3] = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")];
+    let mut pos = from;
+    loop {
+        let i = pos + xml.get(pos..)?.find(pat)?;
+        let skip = SKIP
+            .iter()
+            .filter_map(|&(o, c)| xml[pos..i].find(o).map(|k| (pos + k + o.len(), c)))
+            .min_by_key(|s| s.0);
+        let Some((body, close)) = skip else {
+            return Some(i);
+        };
+        pos = body + xml[body..].find(close)? + close.len();
+    }
+}
+
+/// 1行の `<row …>…</row>` の中でセルを置き換える・足す。
+fn patch_in_row(
+    xml: &mut String,
+    wb: &Workbook,
+    styles: &StyleMap,
+    sheet: u32,
+    row: i32,
+    col: i32,
+) -> Result<(), SaveError> {
+    let bad = || SaveError::Broken("c の形が不正");
+    // mutants: equivalent — 探し始めを `>` やその1つ前にしても、そこから `<c ` は始まらない
+    let mut pos = xml.find('>').ok_or_else(bad)? + 1;
+    let to = xml.len().checked_sub(6).ok_or_else(bad)?;
+    while let Some(start) = find_markup(xml, pos, "<c ").filter(|&s| s < to) {
+        let tag_end = start + xml[start..].find('>').ok_or_else(bad)?;
+        let tag = &xml[start..=tag_end];
+        let c = col_index(attr(tag, "r").ok_or_else(bad)?);
+        if c > col {
+            let cell = render_cell(wb, styles, sheet, row, col)?;
+            xml.insert_str(start, &cell);
+            return Ok(());
+        }
+        let end = if tag.ends_with("/>") {
+            tag_end + 1
+        } else {
+            find_markup(xml, tag_end, "</c>")
+                .filter(|&e| e < to)
+                .ok_or_else(bad)?
+                + 4
+        };
+        if c == col {
+            let cell = render_cell(wb, styles, sheet, row, col)?;
+            xml.replace_range(start..end, &cell);
+            return Ok(());
+        }
+        pos = end;
+    }
+    let cell = render_cell(wb, styles, sheet, row, col)?;
+    xml.insert_str(to, &cell);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn book(inputs: &[(i32, i32, &str)]) -> Workbook {
+        let mut wb = crate::tests::blank();
+        for &(r, c, t) in inputs {
+            wb.set_input(0, r, c, t).unwrap();
+        }
+        wb.dirty.clear();
+        wb
+    }
+
+    #[test]
+    fn patch_cell_inserts_and_replaces_in_order() {
+        let wb = book(&[
+            (1, 2, "2"),
+            (1, 3, "3"),
+            (1, 5, "7"),
+            (2, 1, "5"),
+            (3, 1, "6"),
+            (5, 1, "8"),
+        ]);
+        let mut xml = concat!(
+            r#"<sheetData> <row r="1"> <c r="A1"><v>1</v></c> <c r="B1" s="1"/> "#,
+            r#"<c r="D1"><v>4</v></c></row> <row r="2"/> <row r="4"><c r="A4"><v>9</v></c></row></sheetData>"#
+        )
+        .to_string();
+        let cells = [(1, 2), (1, 3), (1, 5), (2, 1), (3, 1), (5, 1)];
+        patch_cells(&mut xml, &wb, &StyleMap::default(), 0, &cells).unwrap();
+        assert_eq!(
+            xml,
+            concat!(
+                r#"<sheetData> <row r="1"> <c r="A1"><v>1</v></c> <c r="B1"><v>2</v></c> "#,
+                r#"<c r="C1"><v>3</v></c><c r="D1"><v>4</v></c><c r="E1"><v>7</v></c></row> "#,
+                r#"<row r="2"><c r="A2"><v>5</v></c></row> <row r="3"><c r="A3"><v>6</v></c></row>"#,
+                r#"<row r="4"><c r="A4"><v>9</v></c></row><row r="5"><c r="A5"><v>8</v></c></row></sheetData>"#
+            )
+        );
+    }
+
+    #[test]
+    fn patch_cell_opens_empty_sheet_data() {
+        let wb = book(&[(1, 1, "1")]);
+        let mut xml = "<worksheet><sheetData/></worksheet>".to_string();
+        patch_cells(&mut xml, &wb, &StyleMap::default(), 0, &[(1, 1)]).unwrap();
+        assert_eq!(
+            xml,
+            r#"<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>"#
+        );
+    }
+
+    #[test]
+    fn refresh_leaves_up_to_date_values_alone() {
+        let wb = book(&[(1, 1, "2"), (1, 2, "=\"x\"&A1"), (1, 3, "=A1+1")]);
+        let orig = concat!(
+            r#"<sheetData><row r="1"><c r="A1"><v>2</v></c>"#,
+            r#"<c r="B1" t="str"><f>"x"&amp;A1</f><v>x2</v></c>"#,
+            r#"<c r="C1"><f>A1+1</f><v>3.0</v></c></row></sheetData>"#
+        );
+        let mut xml = orig.to_string();
+        assert!(!refresh_formula_values(&mut xml, &wb, 0));
+        assert_eq!(xml, orig);
+    }
+
+    #[test]
+    fn refresh_rewrites_stale_value_and_type() {
+        let wb = book(&[(1, 1, "=1+2")]);
+        let mut xml =
+            r#"<sheetData><row r="1"><c r="A1" t="str"><f>1+2</f><v>old</v></c><c r="B1" t="str"><f>1+2</f><v>old</v></c></row></sheetData>"#
+                .to_string();
+        assert!(refresh_formula_values(&mut xml, &wb, 0));
+        assert_eq!(
+            xml,
+            r#"<sheetData><row r="1"><c r="A1"><f>1+2</f><v>3</v></c><c r="B1" t="str"><f>1+2</f><v>old</v></c></row></sheetData>"#
+        );
+    }
+
+    #[test]
+    fn refresh_skips_cells_with_comment_or_cdata() {
+        // コメント・CDATA は生の `</v>` を含められる。古い値でも触らない（壊すより残す）
+        let wb = book(&[(1, 1, "=1+2"), (1, 2, "=1+2")]);
+        let orig = concat!(
+            r#"<sheetData><row r="1"><c r="A1"><!-- </v> --><f>1+2</f><v>1</v></c>"#,
+            r#"<c r="B1"><f><![CDATA[1+2</v>]]></f><v>1</v></c></row></sheetData>"#
+        );
+        let mut xml = orig.to_string();
+        assert!(!refresh_formula_values(&mut xml, &wb, 0));
+        assert_eq!(xml, orig);
+    }
+
+    #[test]
+    fn refresh_handles_empty_and_odd_type_attribute() {
+        let wb = book(&[(1, 1, "=1+2")]);
+        let mut xml = r#"<c r="A1" t="" s="1"><f>1+2</f><v>old</v></c>"#.to_string();
+        assert!(refresh_formula_values(&mut xml, &wb, 0));
+        assert_eq!(xml, r#"<c r="A1" s="1"><f>1+2</f><v>3</v></c>"#);
+        let mut xml = r#"<c r="A1" t=""><f>1+2</f><v>old</v></c>"#.to_string();
+        assert!(refresh_formula_values(&mut xml, &wb, 0));
+        assert_eq!(xml, r#"<c r="A1"><f>1+2</f><v>3</v></c>"#);
+        // 属性値の中の `>` で開きタグの終わりを見誤る形は触らない（panic しない）
+        // `'` の属性も触らない（t を見つけられず古い型が残る）
+        for orig in [
+            r#"<c r="A1" t=">x"><f>1+2</f><v>old</v></c>"#,
+            r#"<c r="A1" s=">" t="str"><f>1+2</f><v>old</v></c>"#,
+            r#"<c r="A1" t='str'><f>1+2</f><v>old</v></c>"#,
+        ] {
+            let mut xml = orig.to_string();
+            assert!(!refresh_formula_values(&mut xml, &wb, 0));
+            assert_eq!(xml, orig);
+        }
+    }
+
+    #[test]
+    fn refresh_skips_cells_inside_comments() {
+        let wb = book(&[(1, 1, "=1+2")]);
+        let mut xml =
+            r#"<!-- <c r="A1" t="str"><f>1+2</f><v>old</v></c> --><c r="A1" t="str"><f>1+2</f><v>old</v></c>"#
+                .to_string();
+        assert!(refresh_formula_values(&mut xml, &wb, 0));
+        assert_eq!(
+            xml,
+            r#"<!-- <c r="A1" t="str"><f>1+2</f><v>old</v></c> --><c r="A1"><f>1+2</f><v>3</v></c>"#
+        );
+    }
+
+    #[test]
+    fn broken_book_is_not_saved() {
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/style_basic.xlsx"
+        );
+        let orig = std::fs::read(p).unwrap();
+        let mut wb = crate::open_xlsx_bytes(&orig).unwrap();
+        assert!(save_xlsx_preserving(&orig, &wb).is_ok());
+        assert!(save_xlsx_new(&wb).is_ok());
+        wb.mark_broken();
+        for r in [save_xlsx_preserving(&orig, &wb), save_xlsx_new(&wb)] {
+            match r {
+                Err(SaveError::Unsupported(m)) => assert_eq!(m, crate::CALC_BROKEN_MSG),
+                other => panic!("断らない: {:?}", other.map(|v| v.len())),
+            }
+        }
+    }
+
+    #[test]
+    fn column_names_roundtrip() {
+        for (n, s) in [(1, "A"), (26, "Z"), (27, "AA"), (702, "ZZ"), (703, "AAA")] {
+            assert_eq!(col_name(n), s);
+            assert_eq!(col_index(s), n);
+        }
+        // i32 に入る最後（FXSHRXW = 2^31-1）と1つ超え・もっと長い列は止まる（panic しない）
+        assert_eq!(col_index("FXSHRXW1"), i32::MAX);
+        assert_eq!(col_index("FXSHRXV"), i32::MAX - 1);
+        assert_eq!(col_index("FXSHRXX"), i32::MAX);
+        assert_eq!(col_index(&"Z".repeat(40)), i32::MAX);
+    }
+}
