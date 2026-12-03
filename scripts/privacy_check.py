@@ -379,7 +379,9 @@ def check_commit_meta(c: str, cfg: Config, rep: Report, deny: Denylist | None):
     an, ae, cn, ce, msg = git("show", "-s", f"--format={fmt}", c).decode("utf-8", "replace").split("\0", 4)
     where = f"commit {c[:12]}"
     for role, email in (("作者", ae), ("コミッター", ce)):
-        if not email.lower().endswith("@users.noreply.github.com"):
+        e = email.lower()
+        # GitHub のマージボタンで作るコミットはコミッターが noreply@github.com になる
+        if not (e.endswith("@users.noreply.github.com") or (role == "コミッター" and e == "noreply@github.com")):
             rep.hit(where, 0, f"{role}のメールが noreply ではない")
     if deny is not None:
         for n in deny.find_text(an + "\n" + cn):

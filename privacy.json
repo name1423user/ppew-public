@@ -8,5 +8,5 @@
   "authors_allow": ["", "python-pptx", "Steve Canny", "openpyxl", "山田 花子", "Bob", "me"],
   "home_names_allow": ["mac:a", "win:a", "linux:runner", "win:runneradmin"],
   "email_allow_suffixes": ["@example.com", "@example.invalid", ".test", "@users.noreply.github.com"],
-  "email_allow_exact": ["noreply@anthropic.com"]
+  "email_allow_exact": ["noreply@anthropic.com", "noreply@github.com"]
 }
