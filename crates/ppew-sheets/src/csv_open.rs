@@ -174,18 +174,19 @@ fn is_csv_path(path: &Path) -> bool {
 
 /// 中身で .xlsx / .xlsm / .xls と分かればそれとして、分からず拡張子が .csv / .tsv なら CSV として開く。
 /// `max` は読んだバイト数の上限（それを超えたら途中で切れているので開かない）。
+/// .xlsx / .xlsm は `bytes` をそのまま ppew-sml に渡す（写しを作らない）。
 pub fn open(
     path: &Path,
-    bytes: &[u8],
+    bytes: Vec<u8>,
     max: u64,
     opts: &CsvOptions,
 ) -> Result<(Workbook, Option<CsvFile>), String> {
-    match ppew_sml::detect_format(bytes) {
+    let opened = match ppew_sml::detect_format(&bytes) {
         Err(OpenError::UnknownFormat) if is_csv_path(path) => {
             if bytes.len() as u64 > max {
                 return Err(OPEN_ERROR_TEXT.to_string());
             }
-            let (wb, info) = ppew_sml::open_csv_bytes(bytes, opts).map_err(|e| match e {
+            let (wb, info) = ppew_sml::open_csv_bytes(&bytes, opts).map_err(|e| match e {
                 OpenError::NeedEncoding => MSG_NEED_ENCODING.to_string(),
                 _ => OPEN_ERROR_TEXT.to_string(),
             })?;
@@ -193,12 +194,16 @@ pub fn open(
                 info,
                 warned: false,
             };
-            Ok((wb, Some(csv)))
+            return Ok((wb, Some(csv)));
         }
-        _ => ppew_sml::open_bytes(bytes)
-            .map(|wb| (wb, None))
-            .map_err(|e| open_error_text(&e).to_string()),
-    }
+        Ok(ppew_sml::Format::Zip) => {
+            ppew_sml::open_xlsx_vec_with(bytes, &ppew_sml::SmlLimits::default())
+        }
+        _ => ppew_sml::open_bytes(&bytes),
+    };
+    opened
+        .map(|wb| (wb, None))
+        .map_err(|e| open_error_text(&e).to_string())
 }
 
 /// 開けなかったときの文言。パスワード付きだけは理由を言う（SPEC の文言。ほかは汎用の文言）。
@@ -698,10 +703,12 @@ mod tests {
         let x = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/calc_basic.xlsx");
         let bytes = std::fs::read(&x).unwrap_or_default();
         let o = CsvOptions::default();
-        let r = open(Path::new("x.csv"), &bytes, u64::MAX, &o);
+        let r = open(Path::new("x.csv"), bytes, u64::MAX, &o);
         assert!(r.is_ok_and(|(_, c)| c.is_none()));
         assert_eq!(
-            open(Path::new("x.csv"), b"a,b", 2, &o).err().as_deref(),
+            open(Path::new("x.csv"), b"a,b".to_vec(), 2, &o)
+                .err()
+                .as_deref(),
             Some(OPEN_ERROR_TEXT)
         );
     }
