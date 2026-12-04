@@ -612,6 +612,7 @@ pub(crate) fn rename_formulas(
         let Some(close) = xml[tag_end..].find("</f>").map(|j| tag_end + j) else {
             break;
         };
+        // mutants: equivalent — `+ 1` を `* 1` にしても raw の頭に `>` が付くだけで、`<` の有無もシート名の一致も変わらない（`- 1` は試験で捕まえる）
         let raw = &xml[tag_end + 1..close];
         // コメント・CDATA は位置を誤るので書き直さない
         if raw.contains('<') {
@@ -779,6 +780,100 @@ mod tests {
         let mut x = r#"<c r="A1"><f>Other!A1</f><f t="shared" si="0"/></c>"#.to_string();
         assert!(!rename_formulas(&mut x, &wb, 0, &stale).unwrap());
         assert_eq!(x, r#"<c r="A1"><f>Other!A1</f><f t="shared" si="0"/></c>"#);
+    }
+
+    // ---- SH-M5-1m-f: mutants の missed を値で捕まえる ----
+
+    #[test]
+    fn mut_rename_and_quote_edges() {
+        // 閉じない ' は名前にしない（末尾まで読んで止まる）
+        assert_eq!(rename_in_ref("'Data", "Data", "New"), None);
+        assert_eq!(quote_sheet("1abc"), "'1abc'");
+        assert_eq!(quote_sheet("_x"), "_x");
+        assert_eq!(quote_sheet("Data"), "Data");
+        assert_eq!(quote_sheet("a_b.c"), "a_b.c");
+    }
+
+    #[test]
+    fn mut_patch_workbook_defined_names() {
+        let mut wb = crate::tests::blank();
+        wb.model
+            .workbook
+            .defined_names
+            .push(ironcalc::base::types::DefinedName {
+                name: "Z".to_string(),
+                formula: "Sheet1!$C$1".to_string(),
+                sheet_id: None,
+            });
+        let book = [BookSheet {
+            id: 1,
+            name: "Sheet1".to_string(),
+            rid: "rId1".to_string(),
+            part: "/xl/worksheets/sheet1.xml".to_string(),
+            worksheet: true,
+        }];
+        let head = r#"<workbook><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets><definedNames>"#;
+        // A: 読めない localSheetId は残す。B: 番号が同じなら ' のまま。C: 消えたシートを指し、今のブックに無い名前は消す
+        let a = r#"<definedName name="A" localSheetId="x">Old!$A$1</definedName>"#;
+        let b = r#"<definedName name="B" localSheetId='0'>Sheet1!$A$1</definedName>"#;
+        let c = r#"<definedName name="C">Old!$B$1</definedName>"#;
+        let xml = format!("{head}{a}{b}{c}</definedNames></workbook>");
+        let out = patch_workbook(
+            &xml,
+            &wb,
+            &book,
+            &[Some(0)],
+            &[],
+            &[Some(0)],
+            &["Old".to_string()],
+        )
+        .unwrap();
+        assert_eq!(out, format!("{head}{a}{b}</definedNames></workbook>"));
+    }
+
+    #[test]
+    fn mut_rename_formulas_positions() {
+        // 開始タグの `>` の前が多バイト文字でも中身の範囲を誤らない
+        let wb = crate::tests::blank();
+        let mut x = r#"<c r="A1"><f xあ>Old!A1</f></c>"#.to_string();
+        assert!(matches!(
+            rename_formulas(&mut x, &wb, 0, &["Old".to_string()]),
+            Err(SaveError::Unsupported(_))
+        ));
+        // 書き直した式の後から探し続ける（式の末尾が多バイト文字でも）
+        let mut wb = crate::tests::blank();
+        wb.set_input(0, 1, 1, "=Sheet1!B1+売上").unwrap();
+        let mut x = r#"<c r="A1"><f>Old!B1+売上</f></c><c r="A2"><f>B1</f></c>"#.to_string();
+        assert!(rename_formulas(&mut x, &wb, 0, &["Old".to_string()]).unwrap());
+        assert_eq!(
+            x,
+            r#"<c r="A1"><f>Sheet1!B1+売上</f></c><c r="A2"><f>B1</f></c>"#
+        );
+    }
+
+    #[test]
+    fn mut_app_titles_with_sheet_group_second() {
+        let xml = concat!(
+            r#"<Properties xmlns:vt="v"><HeadingPairs><vt:vector size="4" baseType="variant">"#,
+            r#"<vt:variant><vt:lpstr>名前付き一覧</vt:lpstr></vt:variant><vt:variant><vt:i4>1</vt:i4></vt:variant>"#,
+            r#"<vt:variant><vt:lpstr>ワークシート</vt:lpstr></vt:variant><vt:variant><vt:i4>2</vt:i4></vt:variant>"#,
+            r#"</vt:vector></HeadingPairs><TitlesOfParts><vt:vector size="3" baseType="lpstr">"#,
+            r#"<vt:lpstr>A!Print_Area</vt:lpstr><vt:lpstr>A</vt:lpstr><vt:lpstr>B</vt:lpstr>"#,
+            r#"</vt:vector></TitlesOfParts></Properties>"#
+        );
+        let out = patch_app(
+            xml,
+            &["A".to_string(), "B".to_string()],
+            &["A".to_string(), "C".to_string()],
+            &[
+                ("A".into(), Some("A".into())),
+                ("B".into(), Some("C".into())),
+            ],
+        );
+        assert_eq!(
+            out,
+            Some(xml.replace("<vt:lpstr>B</vt:lpstr>", "<vt:lpstr>C</vt:lpstr>"))
+        );
     }
 
     #[test]

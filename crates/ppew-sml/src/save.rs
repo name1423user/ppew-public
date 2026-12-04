@@ -617,6 +617,7 @@ fn patch_cells(
             tag_end + 1
         } else {
             find_markup(xml, tag_end, "</row>")
+                // mutants: equivalent — sd_end は `</sheetData>` の位置で、そこから `</row>` は始まらない
                 .filter(|&e| e < sd_end)
                 .ok_or_else(bad)?
                 + 6
@@ -685,6 +686,7 @@ fn patch_in_row(
     // mutants: equivalent — 探し始めを `>` やその1つ前にしても、そこから `<c ` は始まらない
     let mut pos = xml.find('>').ok_or_else(bad)? + 1;
     let to = xml.len().checked_sub(6).ok_or_else(bad)?;
+    // mutants: equivalent — to は行の末尾の `</row>` の位置で、そこから `<c ` は始まらない
     while let Some(start) = find_markup(xml, pos, "<c ").filter(|&s| s < to) {
         let tag_end = start + xml[start..].find('>').ok_or_else(bad)?;
         let tag = &xml[start..=tag_end];
@@ -698,6 +700,7 @@ fn patch_in_row(
             tag_end + 1
         } else {
             find_markup(xml, tag_end, "</c>")
+                // mutants: equivalent — to は行の末尾の `</row>` の位置で、そこから `</c>` は始まらない
                 .filter(|&e| e < to)
                 .ok_or_else(bad)?
                 + 4
@@ -764,6 +767,24 @@ mod tests {
             xml,
             r#"<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>"#
         );
+    }
+
+    /// SH-M5-1m-f: 書き換えるセルの無い空要素の行はそのまま残す。
+    #[test]
+    fn patch_cell_keeps_untouched_empty_rows() {
+        let wb = book(&[(2, 1, "5")]);
+        let mut xml = r#"<sheetData><row r="1"/><row r="2"/></sheetData>"#.to_string();
+        patch_cells(&mut xml, &wb, &StyleMap::default(), 0, &[(2, 1)]).unwrap();
+        assert_eq!(
+            xml,
+            r#"<sheetData><row r="1"/><row r="2"><c r="A2"><v>5</v></c></row></sheetData>"#
+        );
+    }
+
+    /// SH-M5-1m-f: コメントの中の一致は飛ばし、閉じの後から探し直す。
+    #[test]
+    fn find_markup_resumes_after_comment() {
+        assert_eq!(find_markup("<!--<x>-->a<x>", 0, "<x"), Some(11));
     }
 
     #[test]
