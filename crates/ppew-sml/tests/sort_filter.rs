@@ -720,3 +720,81 @@ fn sort_filter_save_inserts_before_custom_sheet_views() {
     let back = open_xlsx_bytes(&out).unwrap();
     assert_eq!(back.auto_filter(0).unwrap().range, (5, 1, 7, 2));
 }
+
+#[test]
+fn sort_filter_one_data_row_still_refuses_merges() {
+    let (_, mut wb) = book();
+    set(&mut wb, 20, 1, "h");
+    set(&mut wb, 21, 1, "x");
+    wb.apply(Edit::Merge {
+        sheet: 0,
+        range: (21, 1, 21, 2),
+    })
+    .unwrap();
+    // 見出しの下が1行だけでも、結合に掛かれば断る
+    let e = wb
+        .apply(sort((20, 1, 21, 2), &[(1, false)], true))
+        .unwrap_err();
+    assert_eq!(e, "結合したセルを含む範囲は並べ替えできません");
+    // 見出しだけ（データ行なし）は何もしない
+    assert!(wb.apply(sort((20, 1, 20, 2), &[(1, false)], true)).is_ok());
+}
+
+#[test]
+fn sort_filter_filtered_row_with_own_height_is_zero() {
+    let (_, mut wb) = book();
+    table(&mut wb);
+    wb.apply(Edit::SetRowHeight {
+        sheet: 0,
+        first: 21,
+        last: 21,
+        height: 30.0,
+    })
+    .unwrap();
+    cond(&mut wb, 2, Some(FilterCond::Number(NumberFilter::Gt(10.0))));
+    // 高さを持つ行でも、フィルターで隠れていれば 0（30pt = 40px ではない）
+    let h = wb.row_heights(0);
+    assert_eq!(h.iter().find(|x| x.0 == 20), Some(&(20, 0.0)));
+    assert_eq!(hidden(&wb), [21, 23, 24, 25]);
+}
+
+/// `b` のシート1の XML の文字を `pairs`（前, 後）で置き換えたもの。
+fn sheet1_replaced(b: &[u8], pairs: &[(&str, &str)]) -> Vec<u8> {
+    use std::io::{Cursor, Read, Write};
+    let mut zin = zip::ZipArchive::new(Cursor::new(b.to_vec())).unwrap();
+    let mut zout = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..zin.len() {
+        let mut f = zin.by_index(i).unwrap();
+        let name = f.name().unwrap().to_string();
+        let mut data = Vec::new();
+        f.read_to_end(&mut data).unwrap();
+        if name == "xl/worksheets/sheet1.xml" {
+            let mut s = String::from_utf8(data).unwrap();
+            for (from, to) in pairs {
+                assert!(s.contains(from), "{from}");
+                s = s.replace(from, to);
+            }
+            data = s.into_bytes();
+        }
+        zout.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zout.write_all(&data).unwrap();
+    }
+    zout.finish().unwrap().into_inner()
+}
+
+#[test]
+fn sort_filter_hidden_header_row_is_not_a_filtered_row() {
+    // 見出しの行（5行目）が隠れていても、フィルターで隠した行はデータ行（6行目）だけ
+    let b = sheet1_replaced(
+        &filtered_book(),
+        &[
+            (r#"ref="A4:B7""#, r#"ref="A5:B7""#),
+            (r#"<row r="5">"#, r#"<row r="5" hidden="1">"#),
+        ],
+    );
+    let wb = open_xlsx_bytes(&b).unwrap();
+    let f = wb.auto_filter(0).unwrap();
+    assert_eq!(f.range, (5, 1, 7, 2));
+    assert_eq!(f.hidden.iter().copied().collect::<Vec<_>>(), [6]);
+}

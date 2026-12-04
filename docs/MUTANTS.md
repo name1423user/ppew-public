@@ -137,3 +137,8 @@
 | crates/ppew-sml/src/save.rs | `patch_in_row`（`<c ` の `s < to`・`</c>` の `e < to` を `<=`） | equivalent | to は行の末尾の `</row>` の位置で、そこから `<c `・`</c>` は始まらない（SH-M5-1m-f） |
 | crates/ppew-sml/src/sheet_save.rs | `rename_formulas`（中身の始まり `tag_end + 1` を `* 1`） | equivalent | raw の頭に `>` が付くだけで、`<` の有無もシート名の一致も変わらない。`- 1` は `mut_rename_formulas_positions` で捕まえる（SH-M5-1m-f） |
 | crates/ppew-sml/src/struct_save.rs | `rewrite_formulas`（元の式のセルが消えたときの `g.0 \|=` を `&=`） | equivalent | 消える（None）のは操作したシートだけで、そのとき残る従うセルは structured で必ず g.0 を真にする（残らなければほどく物が無い）（SH-M5-1m-f） |
+| crates/ppew-sml/src/edit/sort_filter.rs | `run_sort`（`None if ws.cell(dr, c).is_none()` を常に偽） | equivalent | 空の行き先を Remove しても空のままで、commit_plan が変わらないセルとして控えから外す（SH-M5-1m-e） |
+| crates/ppew-sml/src/edit/sort_filter.rs | `run_filter`（`Edit::ClearAutoFilter` の腕を消す） | equivalent | `_ => None` に落ち、フィルターが無ければ `new == snap.filter` で同じく何もせず返る（SH-M5-1m-e） |
+| crates/ppew-sml/src/chart_save.rs | `axis_titles`（`!start && name.is_none()` の `!` を消す） | equivalent | 対の無い終了タグは quick_xml が Err にするので、End で stack が空にならない（SH-M5-1m-e） |
+| crates/ppew-sml/src/chart_save.rs | `chart_rid`（`a.idx + 1` を `*`） | equivalent | アンカー自身から見るだけで、アンカーの名前は chart・Fallback でない（SH-M5-1m-e） |
+| crates/ppew-sml/src/edit/validation.rs | `resolve_range`（循環の `t == s` を `!=`） | equivalent | 同じ名前は同じシートからいつも同じ定義に解決するので、循環を見逃しても深さの上限で同じく None（SH-M5-1m-e） |

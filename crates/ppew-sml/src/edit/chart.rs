@@ -308,5 +308,43 @@ mod tests {
                 x: None,
             }]
         );
+        // 始まりだけ表の外でも断る
+        assert_eq!(wb.refs_from((0, (0, 1, 5, 3))), Err(BAD_RANGE.to_string()));
+    }
+
+    #[test]
+    fn chart_edit_one_cell_anchor_needs_all_parts() {
+        let one = |from, cx, cy| check_anchor(&ChartAnchor::OneCell { from, cx, cy });
+        assert!(one(at(1, 1, 0), 1, 1).is_ok());
+        assert!(one(at(0, 1, 0), 1, 1).is_err());
+        assert!(one(at(1, 1, 0), 0, 1).is_err());
+        assert!(one(at(1, 1, 0), 1, 0).is_err());
+    }
+
+    #[test]
+    fn chart_edit_add_to_book_without_chart_list() {
+        // 新しい本はシートごとのグラフの控えを持たない（足すときに伸ばす）
+        let mut wb = crate::tests::blank();
+        assert!(wb.charts.is_empty());
+        wb.apply(Edit::AddChart {
+            sheet: 0,
+            anchor: ChartAnchor::Absolute {
+                x: 0,
+                y: 0,
+                cx: 10,
+                cy: 10,
+            },
+            spec: ChartSpec {
+                kind: ChartKind::Bar,
+                title: None,
+                legend: true,
+                x_title: None,
+                y_title: None,
+                colors: vec![],
+                data: Some((0, (1, 1, 3, 2))),
+            },
+        })
+        .unwrap();
+        assert_eq!(wb.charts(0).len(), 1);
     }
 }
