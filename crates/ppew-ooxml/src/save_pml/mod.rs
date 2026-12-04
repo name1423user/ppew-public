@@ -37,7 +37,7 @@ pub use new::{save_presentation_new, save_presentation_new_to_vec};
 use crate::SaveError;
 use crate::chart::chart_diff;
 use crate::raw::{Doc, El, Kid};
-use crate::save::{PartChanges, write_atomically, write_zip};
+use crate::save::{PartChanges, SharedParts, write_atomically, write_zip};
 use crate::xml::Budget;
 
 pub(crate) const NS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
@@ -337,6 +337,8 @@ pub(crate) struct Writer<'a> {
     docs: HashMap<String, Rc<Doc>>,
     /// 書き直す・新しく足す部品の中身。
     out: PartChanges,
+    /// 新しく足す画像の部品（資料モデルの中身を共有して写さない）。
+    media: SharedParts,
     rels: HashMap<String, RelsDoc>,
     content_types: Option<(Doc, bool)>,
     /// 新しく足した部品（`part_key`）。
@@ -394,6 +396,7 @@ impl<'a> Writer<'a> {
             base_charts,
             docs: HashMap::new(),
             out: PartChanges::new(),
+            media: SharedParts::new(),
             rels: HashMap::new(),
             content_types: None,
             new_parts: HashSet::new(),
@@ -747,7 +750,8 @@ impl<'a> Writer<'a> {
             .map(|(_, e)| e.to_owned())
             .unwrap_or_default();
         self.add_default(&ext, image_content_type(&ext.to_ascii_lowercase()))?;
-        self.add_part(&name, img.data.to_vec(), None)?;
+        self.new_parts.insert(part_key(&name));
+        self.media.insert(name.clone(), img.data.clone());
         self.new_media.insert(key, name.clone());
         Ok(name)
     }
@@ -821,7 +825,7 @@ impl<'a> Writer<'a> {
             self.out
                 .insert("/[Content_Types].xml".to_owned(), doc.to_bytes());
         }
-        write_zip(self.pkg, &self.out, &self.removed, true, out)
+        write_zip(self.pkg, &self.out, &self.media, &self.removed, true, out)
     }
 
     fn main_part(&mut self) -> Result<String, SaveError> {
@@ -898,6 +902,7 @@ impl<'a> Writer<'a> {
             self.removed.insert(key.clone());
             self.removed.insert(part_key(&rels_name(key)));
             self.out.retain(|k, _| part_key(k) != *key);
+            self.media.retain(|k, _| part_key(k) != *key);
         }
         let (doc, dirty) = self.content_types()?;
         doc.root.kids.retain(|k| {

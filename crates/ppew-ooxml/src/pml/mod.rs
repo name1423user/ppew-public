@@ -2172,6 +2172,75 @@ mod budget_tests {
         assert_eq!(Rels::default().cost(), 0);
     }
 
+    /// M-2（5s28）の続き: マスター・レイアウトの Rels の表も、終わりまで持つ分として読み込みの予算から
+    /// ちょうど引く（関係を1件足すと、減る額がちょうど表の見積もりの増えた分だけ増える）。
+    #[test]
+    fn kept_master_and_layout_rels_are_charged_exactly() {
+        let extra = |s: &str| {
+            s.replace(
+                "</Relationships>",
+                r#"<Relationship Id="rId99" Type="http://example.com/t" Target="x.xml"/></Relationships>"#,
+            )
+        };
+        let used = |p: &Package| {
+            let b = Budget::default();
+            load_presentation_in(p, &b, MAX).unwrap(); // allow-compliance
+            Budget::default().left() - b.left()
+        };
+        let base = fidelity(&[]);
+        for (rels, part) in [
+            (
+                "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+                "/ppt/slideMasters/slideMaster1.xml",
+            ),
+            (
+                "ppt/slideLayouts/_rels/slideLayout7.xml.rels",
+                "/ppt/slideLayouts/slideLayout7.xml",
+            ),
+        ] {
+            let more = fidelity(&[(rels, &extra)]);
+            let cost = |p: &Package| Rels::read(p, part).unwrap().cost(); // allow-compliance
+            let delta = cost(&more) - cost(&base);
+            assert!(delta > 0, "{part}");
+            assert_eq!(used(&more) - used(&base), delta, "{part}");
+        }
+    }
+
+    /// Rels の表の額を固定する: どの欄（内部の関係・順・外部のリンク・辿らない関係・外部の Id）も持つ表の
+    /// 見積もりは手で数えた値ちょうど。予算がちょうどなら引けて残りは0、1バイト足りなければ引かずに断る。
+    #[test]
+    fn rels_cost_is_pinned_and_budget_boundary_is_exact() {
+        let table = |_: &str| {
+            concat!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+                r#"<Relationship Id="rId1" Type="t" Target="slides/slide1.xml"/>"#,
+                r#"<Relationship Id="rId2" Type="x/hyperlink" Target="https://example.com/" TargetMode="External"/>"#,
+                r#"<Relationship Id="rId3" Type="u" Target="../../out.xml"/>"#,
+                "</Relationships>"
+            )
+            .to_owned()
+        };
+        let pkg = fidelity(&[("ppt/_rels/presentation.xml.rels", &table)]);
+        let rels = Rels::read(&pkg, "/ppt/presentation.xml").unwrap(); // allow-compliance
+        assert_eq!(rels.target("rId1"), Some("/ppt/slides/slide1.xml"));
+        let s = std::mem::size_of::<String>();
+        let entry = 3 * s + 48;
+        let want = (entry + "rId1".len() + "t".len() + "/ppt/slides/slide1.xml".len())
+            + ("rId1".len() + s)
+            + (entry + "rId2".len() + "https://example.com/".len())
+            + ("u".len() + s)
+            + ("rId2".len() + 48);
+        let cost = rels.cost();
+        assert_eq!(cost, want);
+
+        let exact = Budget::new(cost);
+        assert!(exact.take(cost).is_ok());
+        assert_eq!(exact.left(), 0);
+        let short = Budget::new(cost - 1);
+        assert!(short.take(cost).is_err());
+        assert_eq!(short.left(), cost - 1);
+    }
+
     /// D-098: マスター・レイアウトの飾りの壊れた SmartArt の警告は、それを敷くスライドごとに重ねず1件にする。
     #[test]
     fn broken_smartart_in_layout_warns_once() {

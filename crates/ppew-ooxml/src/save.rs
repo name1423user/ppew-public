@@ -9,6 +9,7 @@ use std::fs::{self, File, OpenOptions};
 use std::hash::{BuildHasher, Hasher};
 use std::io::{self, Cursor, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ppew_core::package::{Package, normalize_part_name, part_key};
@@ -21,6 +22,9 @@ use crate::save_pml::unescape;
 
 /// 書き直す部品（正規化した部品名 → 新しい中身）。部品名は `/ppt/slides/slide1.xml` の形。
 pub type PartChanges = BTreeMap<String, Vec<u8>>;
+
+/// 新しく足す部品のうち、資料モデルと中身を共有するもの（画像。写さずに書く。L-3）。
+pub(crate) type SharedParts = BTreeMap<String, Arc<[u8]>>;
 
 /// 検査済みのパッケージを何も変えずに `path` へ保存する。
 ///
@@ -42,7 +46,7 @@ pub fn save_with_changes(
 ) -> Result<(), SaveError> {
     write_atomically(
         path.as_ref(),
-        |f| write_zip(pkg, changes, &HashSet::new(), false, f).map(drop),
+        |f| write_zip(pkg, changes, &SharedParts::new(), &HashSet::new(), false, f).map(drop),
         |_| Ok(()),
     )
 }
@@ -55,7 +59,15 @@ pub fn save_with_changes_to_vec(
     changes: &PartChanges,
 ) -> Result<Vec<u8>, SaveError> {
     let out = Cursor::new(Vec::with_capacity(pkg.raw_bytes().len()));
-    Ok(write_zip(pkg, changes, &HashSet::new(), false, out)?.into_inner())
+    Ok(write_zip(
+        pkg,
+        changes,
+        &SharedParts::new(),
+        &HashSet::new(),
+        false,
+        out,
+    )?
+    .into_inner())
 }
 
 /// 部品の書き直しに加えて、部品の追加・削除もできる保存（D-058）。結果の zip をバイト列で返す。
@@ -158,7 +170,7 @@ pub fn save_with_parts_to_vec(
         out.insert("/[Content_Types].xml".to_owned(), ct.to_bytes());
     }
     let w = Cursor::new(Vec::with_capacity(pkg.raw_bytes().len()));
-    Ok(write_zip(pkg, &out, &gone, true, w)?.into_inner())
+    Ok(write_zip(pkg, &out, &SharedParts::new(), &gone, true, w)?.into_inner())
 }
 
 /// 呼ぶ側の部品名（`/` 始まり）を検査して正規化する。zip にパッケージの外を指す名前を書かないため。
@@ -169,17 +181,22 @@ fn checked_name(name: &str) -> Result<String, SaveError> {
 }
 
 /// zip を書く。`removed`（`part_key` の集合）の部品は写さない。`allow_new` なら、パッケージに無い
-/// `changes` の部品を新しい項目として末尾に足す（偽なら `SaveError::UnknownPart`）。
+/// `changes`・`shared` の部品を新しい項目として末尾に足す（偽なら `SaveError::UnknownPart`）。
 /// 全体をメモリに溜めず `out` へ直接書く。
 pub(crate) fn write_zip<W: Write + Seek>(
     pkg: &Package,
     changes: &PartChanges,
+    shared: &SharedParts,
     removed: &HashSet<String>,
     allow_new: bool,
     out: W,
 ) -> Result<W, SaveError> {
-    let mut pending: HashMap<String, (&String, &Vec<u8>)> =
-        changes.iter().map(|(k, v)| (part_key(k), (k, v))).collect();
+    let mut pending: HashMap<String, (&String, &[u8])> = changes
+        .iter()
+        .map(|(k, v)| (k, v.as_slice()))
+        .chain(shared.iter().map(|(k, v)| (k, &v[..])))
+        .map(|(k, v)| (part_key(k), (k, v)))
+        .collect();
     let mut src = ZipArchive::new(Cursor::new(pkg.raw_bytes()))?;
     let mut out = ZipWriter::new(out);
     let opts = |len: usize| {

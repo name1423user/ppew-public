@@ -205,6 +205,9 @@ impl Package {
             .by_index(part.index)
             .map_err(|_| OpenError::CorruptPart)?;
         let mut out = Vec::new();
+        // 検査済みの宣言の大きさ（+1）だけ先に取り、読みながら伸ばして写し直さない（L-3）。
+        // 取れなければ読みながら伸ばす（失敗にしない）
+        let _ = out.try_reserve_exact(usize::try_from(part.size.saturating_add(1)).unwrap_or(0));
         // 宣言より1バイト多く読もうとして、超過を検出する（読み切ると CRC も検査される）。
         file.take(part.size.saturating_add(1))
             .read_to_end(&mut out)

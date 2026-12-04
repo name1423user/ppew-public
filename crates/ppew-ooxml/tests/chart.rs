@@ -198,6 +198,68 @@ fn chart_edit_errors_leave_changes_untouched() {
     assert!(changes.is_empty());
 }
 
+/// L-4: 編集済みの中の Excel を使う編集が中の Excel の途中（シートが無い）で失敗しても、
+/// 先に重ねた編集（グラフの XML と中の Excel の両方）を失わない。
+#[test]
+fn chart_edit_failure_keeps_earlier_edits() {
+    let before = pkg();
+    let mut changes = PartChanges::new();
+    set_chart_value(&before, &mut changes, CHART1, 0, 0, 1.0).unwrap();
+    // 2つ目の系列の参照式だけ無いシートにする（編集済みのグラフの XML を元にさせる）
+    let chart = String::from_utf8(changes[CHART1].clone()).unwrap();
+    assert!(chart.contains("Sheet1!$C$2:$C$4"));
+    changes.insert(
+        CHART1.to_owned(),
+        chart
+            .replace("Sheet1!$C$2:$C$4", "Nope!$C$2:$C$4")
+            .into_bytes(),
+    );
+    let snapshot = changes.clone();
+    assert!(matches!(
+        set_chart_value(&before, &mut changes, CHART1, 1, 0, 5.0),
+        Err(ChartEditError::SheetNotFound)
+    ));
+    assert_eq!(changes, snapshot);
+    assert_eq!(cell_value(changes[EMBED1].clone(), "B2"), "1");
+}
+
+/// 1つのグラフの複数の値をまとめて書き直す（中の Excel は1回で書く）と、どの値も両方に入る。
+/// 途中に空にする値があれば何も書かない。
+#[test]
+fn chart_part_changes_writes_many_points_at_once() {
+    use ppew_core::edit::Change;
+    let before = pkg();
+    let mut pres = load_presentation(&before).unwrap();
+    let (addr, part) = chart_addrs(&pres).remove(0);
+    assert_eq!(part, CHART1);
+    let set = |pres: &mut Presentation, s: usize, i: usize, v: Option<f64>| {
+        if let ShapeKind::Chart(c) = &mut pres.slides[addr.slide].shapes[addr.path[0]].kind {
+            c.chart.as_mut().unwrap().series[s].values[i] = v;
+        }
+    };
+    set(&mut pres, 0, 0, Some(1.5));
+    set(&mut pres, 0, 2, Some(2.5));
+    set(&mut pres, 1, 1, Some(-4.0));
+    let changed = [Change::Chart { part: part.clone() }];
+    let changes = chart_part_changes(&before, &pres, &changed).unwrap();
+    assert_eq!(changes.len(), 2, "{:?}", changes.keys());
+    let bytes = save_with_changes_to_vec(&before, &changes).unwrap();
+    let after = open_package_bytes(bytes, &Limits::default()).unwrap();
+    let chart = chart_of(&after, &part);
+    assert_eq!(chart.series[0].values, [Some(1.5), Some(20.0), Some(2.5)]);
+    assert_eq!(chart.series[1].values, [Some(8.0), Some(-4.0), Some(15.0)]);
+    let xlsx = after.read_part(EMBED1).unwrap();
+    assert_eq!(cell_value(xlsx.clone(), "B2"), "1.5");
+    assert_eq!(cell_value(xlsx.clone(), "B4"), "2.5");
+    assert_eq!(cell_value(xlsx, "C3"), "-4");
+
+    set(&mut pres, 1, 2, None);
+    assert!(matches!(
+        chart_part_changes(&before, &pres, &changed),
+        Err(ChartEditError::InvalidValue)
+    ));
+}
+
 #[test]
 fn save_rejects_unknown_part() {
     let mut changes = PartChanges::new();
