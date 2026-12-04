@@ -344,6 +344,7 @@ impl Workbook {
                         frozen,
                     ),
                     Some(cell) => Write::Cell(cell, frozen),
+                    // mutants: equivalent — 空の行き先を Remove しても空のままで、commit_plan が変わらないセルとして控えから外す
                     None if ws.cell(dr, c).is_none() => continue,
                     None => Write::Remove,
                 };
@@ -376,6 +377,7 @@ impl Workbook {
                     hidden: BTreeSet::new(),
                 })
             }
+            // mutants: equivalent — 腕を消しても `_ => None` に落ち、フィルターが無ければ下の new == snap.filter で同じく何もせず返る
             Edit::ClearAutoFilter { .. } => {
                 if snap.filter.is_none() {
                     return Ok((Vec::new(), None));
@@ -806,5 +808,52 @@ mod tests {
         assert!(NumberFilter::Between(5.0, 2.0).test(&Value::Number(2.0)));
         assert!(NumberFilter::Between(5.0, 2.0).test(&Value::Number(5.0)));
         assert!(!NumberFilter::Between(5.0, 2.0).test(&Value::Number(5.5)));
+    }
+
+    #[test]
+    fn sort_filter_between_check_needs_both_ends_finite() {
+        let check = |a, b| FilterCond::Number(NumberFilter::Between(a, b)).check();
+        assert!(check(1.0, 2.0).is_ok());
+        assert!(check(f64::NAN, 2.0).is_err());
+        assert!(check(1.0, f64::INFINITY).is_err());
+    }
+
+    #[test]
+    fn sort_filter_custom_number_ops_and_between_needs_and() {
+        let one = |op: &str| custom_cond(&[(op.into(), "3".into())], false);
+        let num = |f| Some(FilterCond::Number(f));
+        assert_eq!(one("equal"), num(NumberFilter::Eq(3.0)));
+        assert_eq!(one("lessThanOrEqual"), num(NumberFilter::Le(3.0)));
+        let two = |o1: &str, o2: &str, and| {
+            custom_cond(&[(o1.into(), "2".into()), (o2.into(), "5".into())], and)
+        };
+        assert_eq!(
+            two("greaterThanOrEqual", "lessThanOrEqual", true),
+            num(NumberFilter::Between(2.0, 5.0))
+        );
+        // 「または」・ほかの演算子の組は読まない
+        assert_eq!(two("greaterThanOrEqual", "lessThanOrEqual", false), None);
+        assert_eq!(two("greaterThan", "lessThanOrEqual", true), None);
+    }
+
+    #[test]
+    fn sort_filter_parse_reads_only_direct_columns_of_its_own_auto_filter() {
+        let col = r#"<filterColumn colId="0"><filters><filter val="a"/></filters></filterColumn>"#;
+        let none = Some(((1, 1, 3, 3), BTreeMap::new(), false));
+        // 空の autoFilter・閉じた autoFilter の後ろの列は読まない
+        for af in [
+            r#"<autoFilter ref="A1:C3"/>"#,
+            r#"<autoFilter ref="A1:C3"></autoFilter>"#,
+        ] {
+            let xml = format!("<worksheet>{af}<x>{col}</x></worksheet>");
+            assert_eq!(parse(xml.as_bytes()), none, "{af}");
+        }
+        // autoFilter の孫の filterColumn は列ではない
+        let xml =
+            format!(r#"<worksheet><autoFilter ref="A1:C3"><x>{col}</x></autoFilter></worksheet>"#);
+        assert_eq!(parse(xml.as_bytes()), none);
+        // 読めない要素のある列・filters も customFilter も無い列は条件にしない
+        let xml = br#"<worksheet><autoFilter ref="A1:C3"><filterColumn colId="0"><filters><filter val="a"/></filters><extLst/></filterColumn><filterColumn colId="1"><customFilters/></filterColumn></autoFilter></worksheet>"#;
+        assert_eq!(parse(xml), Some(((1, 1, 3, 3), BTreeMap::new(), true)));
     }
 }

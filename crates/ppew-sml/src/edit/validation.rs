@@ -274,7 +274,9 @@ impl Workbook {
     /// [`LIST_NAME_DEPTH`] 段までたどり、同じ名前に戻ったら（循環）`None`。
     fn resolve_range(&self, sheet: u32, f: &str) -> Option<(u32, CellRange)> {
         let names = self.model.workbook.get_defined_names_with_scope();
-        let scope = self.model.workbook.worksheet(sheet).ok()?.sheet_id;
+        // 名前の範囲（get_defined_names_with_scope の2つ目）はシートの番号で、sheet_id ではない
+        self.model.workbook.worksheet(sheet).ok()?;
+        let scope = sheet;
         let mut f = f.trim();
         let mut seen: Vec<(&str, Option<u32>)> = Vec::new();
         // 名前はシートの名前を先に、無ければブックの名前
@@ -283,6 +285,7 @@ impl Workbook {
             .filter(|(n, s, _)| n.eq_ignore_ascii_case(f) && (s.is_none() || *s == Some(scope)))
             .max_by_key(|(_, s, _)| s.is_some())
         {
+            // mutants: equivalent — 同じ名前は同じシートからいつも同じ定義に解決するので、`t != s` で循環を見逃しても深さの上限で同じく None
             if seen.len() >= LIST_NAME_DEPTH
                 || seen
                     .iter()
@@ -837,5 +840,44 @@ mod tests {
         let (ok, bad) = parse_max(format!("<w>{empty}</w>").as_bytes(), 2);
         assert_eq!(ok.len() + bad, 4);
         assert!(ok.len() <= 2);
+    }
+
+    #[test]
+    fn validation_two_values_only_for_between() {
+        let mut v = Validation::new(vec![(1, 1, 1, 1)], ValidationKind::Whole);
+        assert!(v.two());
+        v.op = ValidationOp::NotBetween;
+        assert!(v.two());
+        v.op = ValidationOp::Equal;
+        assert!(!v.two());
+    }
+
+    #[test]
+    fn validation_literal_and_value_eq() {
+        assert_eq!(literal_value(" true "), Value::Bool(true));
+        assert_eq!(literal_value("False"), Value::Bool(false));
+        assert_eq!(literal_value("x"), Value::Text("x".into()));
+        assert_eq!(literal_value("2"), Value::Number(2.0));
+        assert!(value_eq(&Value::Bool(true), &Value::Bool(true)));
+        assert!(!value_eq(&Value::Bool(true), &Value::Bool(false)));
+        assert!(!value_eq(&Value::Bool(true), &Value::Number(1.0)));
+    }
+
+    #[test]
+    fn validation_resolve_range_scope_and_spaces() {
+        let mut wb = crate::tests::blank();
+        let (second, _) = wb.model.new_sheet();
+        wb.model
+            .new_defined_name("L", None, "Sheet1!$B$1:$B$3")
+            .unwrap();
+        wb.model
+            .new_defined_name("L", Some(1), &format!("{second}!$A$1:$A$2"))
+            .unwrap();
+        // シートの名前はそのシートだけ。ほかのシートはブックの名前
+        assert_eq!(wb.resolve_range(0, "L"), Some((0, (1, 2, 3, 2))));
+        assert_eq!(wb.resolve_range(1, "L"), Some((1, (1, 1, 2, 1))));
+        assert_eq!(wb.resolve_range(0, "$A$1:$A$3"), Some((0, (1, 1, 3, 1))));
+        // 空白で区切った範囲（読めない片を含む）は1つの範囲ではない
+        assert_eq!(wb.resolve_range(0, "$A$1:$A$3 x"), None);
     }
 }

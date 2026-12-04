@@ -1732,6 +1732,43 @@ fn s13_chart_bytes_exact_and_one_over() {
 }
 
 #[test]
+fn s13_chart_bytes_exact_value_for_broken_frames() {
+    use ppew_sml::{ChartContent, MSG_TOO_MANY_CHARTS};
+    // drawing の関係を全部外すと、どのグラフも部品の無い枠（見積もりは 1 つ 256）になる
+    let orig = build_from(sheet_charts_book(), |p| {
+        for (n, d) in p.iter_mut() {
+            if n.starts_with("xl/drawings/_rels/") {
+                *d = br#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>"#.to_vec();
+            }
+        }
+    });
+    let open = |n| {
+        let l = SmlLimits {
+            max_chart_bytes: n,
+            ..SmlLimits::default()
+        };
+        open_xlsx_bytes_with(&orig, &l).expect("開けない")
+    };
+    let warned = |n| {
+        open(n)
+            .warnings()
+            .contains(&MSG_TOO_MANY_CHARTS.to_string())
+    };
+    let full = open(u64::MAX);
+    let n = chart_count(&full) as u64;
+    assert!(n > 0);
+    for s in 0..full.sheet_names().len() as u32 {
+        assert!(
+            full.charts(s)
+                .iter()
+                .all(|c| c.content == ChartContent::Broken)
+        );
+    }
+    assert!(!warned(256 * n));
+    assert!(warned(256 * n - 1));
+}
+
+#[test]
 fn s25_nested_conditional_formatting_is_refused() {
     // 前は内側の終わりで数えが閉じ、外の規則 2 つ×10 セルを数えずに上限 0 でも開いた
     let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/><conditionalFormatting sqref="A1:A10"><conditionalFormatting sqref="A1"></conditionalFormatting><cfRule type="expression" dxfId="0" priority="1"><formula>TRUE</formula></cfRule><cfRule type="expression" dxfId="0" priority="2"><formula>TRUE</formula></cfRule></conditionalFormatting></worksheet>"#;
