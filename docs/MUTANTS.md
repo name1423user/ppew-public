@@ -124,6 +124,10 @@
 | crates/ppew-sml/src/edit.rs | `Workbook::cells_in`（`r1 - r0 < 4_096`） | equivalent | どちらの枝も範囲の行を昇順に引く。分け目は速さだけ（SH-M5-1m-b） |
 | crates/ppew-sml/src/edit.rs | `Workbook::open_col_styles`（重なりの `&&`→`\|\|`・`min < at`→`<=`） | equivalent | 重ならない列の端は `min < at <= max` で外れる。at == min は先頭の書式と同じで dedup で消える（SH-M5-1m-b） |
 | crates/ppew-sml/src/edit.rs | `shrink_range`（`x2 > b`・`x1 < a` の境界） | equivalent | 境界に当たると両端とも消える範囲で、手前の `#REF!` の枝で返している（SH-M5-1m-b） |
+| crates/ppew-ooxml/src/save_pml/shape.rs | `patch_ppr`（既定の段落の `line_spacing: 1.0` の欄の削除。SH-M5-1m-c） | equivalent | 既定の段落は新しい段落（fresh）のときだけ使い、行間を比べる条件は fresh で常に真 |
+| crates/ppew-ooxml/src/save_pml/shape.rs | `Writer::rebuild_tree`（`s.source.path.len() > n` の `>`→`>=`。SH-M5-1m-c） | equivalent | 長さ n の path は `get(n)` が None なので同じ。同じ行の `&&`・`<`・`==` は `rebuild_tree_*` で捕まえる |
+| crates/ppew-ooxml/src/save_pml/shape.rs | `Writer::rebuild_tree`（`cross && !part.is_empty()` の `&&`→`\|\|`。SH-M5-1m-c） | equivalent | src_doc（祖先）は cross のときの remap にしか使わない。`!` の削除は `rebuild_tree_from_another_part_declares_namespaces` で捕まえる |
+| crates/ppew-ooxml/src/save_pml/shape.rs | `Writer::patch_shape`（画像の腕の `bp != np` を常に真。SH-M5-1m-c） | equivalent | 同じ画像なら patch_picture の条件はどれも偽で何も書かない。`!=`→`==`・常に偽は `patch_shape_touches_only_what_changed` で捕まえる |
 | crates/ppew-sml/src/layout_save.rs | `patch_cols`（`None if !out.is_empty()` を常に真） | equivalent | 変えた片が1つ以上あるときだけここへ来て、どの片も out に書くので out は空にならない（SH-M5-1m-a） |
 | crates/ppew-sml/src/layout_save.rs | `patch_rows`（`s < sd_end` を `<=`） | equivalent | sd_end は `</sheetData>` の位置で、そこから `<row ` は始まらない（SH-M5-1m-a） |
 | crates/ppew-sml/src/cond_save.rs | `fix_cond`（挿す位置の `**n != "conditionalFormatting"` を `==`） | equivalent | after に conditionalFormatting が混ざるだけで、この枝はシート直下にその要素が無いときだけ通る（SH-M5-1m-a） |
