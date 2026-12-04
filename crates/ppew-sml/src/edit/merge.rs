@@ -319,4 +319,104 @@ mod tests {
         assert_eq!(errs, 3, "中身が2つ・重なる・1セル");
         assert_eq!(cells(&a).1.len(), 7);
     }
+
+    fn mc(row: i32, column: i32, width: i32, height: i32) -> MergedCell {
+        MergedCell {
+            row,
+            column,
+            width,
+            height,
+        }
+    }
+
+    /// 升と範囲の計算の値（索引が一覧を全部なめる形に崩れても結果は同じなので、値で確かめる。SH-M5-1m-i）。
+    #[test]
+    fn merge_index_buckets_and_spans_are_exact() {
+        assert_eq!(span(&mc(3, 5, 2, 4)), (3, 5, 6, 6));
+        // 升の境界（64 行・16 列）
+        assert_eq!(buckets((1, 1, 1, 1), 1), Some(vec![(0, 0)]));
+        assert_eq!(buckets((2, 2, 2, 2), 1), Some(vec![(0, 0)]));
+        assert_eq!(buckets((64, 16, 64, 16), 1), Some(vec![(0, 0)]));
+        assert_eq!(buckets((65, 17, 65, 17), 1), Some(vec![(1, 1)]));
+        // 正しくない範囲
+        for r in [(0, 1, 1, 1), (1, 0, 1, 1), (2, 1, 1, 1), (1, 2, 1, 1)] {
+            assert_eq!(buckets(r, 99), None, "{r:?}");
+        }
+        // 行の升 1..=3 × 列の升 1..=2 の 6 個。上限ちょうどは引け、1つ超えは None
+        let r = (65, 17, 200, 40);
+        let want = vec![(1, 1), (1, 2), (2, 1), (2, 2), (3, 1), (3, 2)];
+        assert_eq!(buckets(r, 6), Some(want));
+        assert_eq!(buckets(r, 5), None);
+    }
+
+    /// 索引の中身: 升に入る結合・広い結合・引いた候補（SH-M5-1m-i）。
+    #[test]
+    fn merge_index_candidates_are_only_the_touched_buckets() {
+        let list = [
+            mc(1, 1, 2, 2),
+            mc(1, 70, 1, 1),
+            mc(500, 1, 16_384, 1_000), // 升 17×1,024 個で BUCKET_MAX を超える
+        ];
+        let idx = MergeIdx::new(0, &list);
+        assert_eq!(idx.len, 3);
+        assert_eq!(idx.big, vec![2]);
+        assert_eq!(idx.buckets.get(&(0, 0)), Some(&vec![0]));
+        assert_eq!(idx.buckets.get(&(0, 4)), Some(&vec![1]));
+        assert_eq!(idx.buckets.len(), 2);
+        assert_eq!(idx.candidates((1, 1, 1, 1)), vec![0, 2]);
+        // 1列×最終行（升 16,384 個）は QUERY_MAX に収まるので升で引く
+        assert_eq!(
+            idx.candidates((1, 70, super::super::LAST_ROW, 70)),
+            vec![1, 2]
+        );
+    }
+
+    /// 索引はシートごと。同じ件数の別のシートの索引を使わない。結合したら索引に足す（SH-M5-1m-i）。
+    #[test]
+    fn merge_index_is_per_sheet_and_grows_with_merges() {
+        let mut wb = crate::new_workbook().unwrap();
+        let (_, s1) = wb.model.new_sheet();
+        push(&mut wb, 1, 1, 2, 2);
+        wb.model
+            .workbook
+            .worksheet_mut(s1)
+            .unwrap()
+            .merged_cells
+            .push(mc(500, 1, 2, 2));
+        assert_eq!(wb.merge_hit(0, (1, 1, 1, 1)).unwrap(), Some(mc(1, 1, 2, 2)));
+        assert_eq!(
+            wb.merge_hit(s1, (500, 1, 500, 1)).unwrap(),
+            Some(mc(500, 1, 2, 2))
+        );
+        assert_eq!(wb.merge_hit(0, (500, 1, 500, 1)).unwrap(), None);
+        // 結合した分は作り直さずに索引へ足す
+        wb.merge_indexed(&area((10, 1, 11, 2))).unwrap();
+        let idx = wb.history.merge_idx.as_ref().unwrap();
+        assert_eq!((idx.sheet, idx.len), (0, 2));
+        assert_eq!(idx.buckets.get(&(0, 0)), Some(&vec![0, 1]));
+    }
+
+    /// 重なりは結合する範囲ちょうどで判定する。1列・1行の範囲も重なりを調べる（SH-M5-1m-i）。
+    #[test]
+    fn merge_indexed_checks_the_exact_range() {
+        let mut wb = crate::new_workbook().unwrap();
+        push(&mut wb, 3, 3, 2, 2); // C3:D4
+        // すぐ上・すぐ左は重ならない
+        assert_eq!(wb.merge_indexed(&area((1, 3, 2, 4))), Ok(()));
+        assert_eq!(wb.merge_indexed(&area((3, 1, 4, 2))), Ok(()));
+        let hit = Err("Range intersects the merged cell at row 3, column 3".to_string());
+        assert_eq!(wb.merge_indexed(&area((5, 3, 6, 3))), Ok(()));
+        assert_eq!(wb.merge_indexed(&area((4, 3, 5, 3))), hit, "1列×2行");
+        assert_eq!(wb.merge_indexed(&area((4, 2, 4, 3))), hit, "2列×1行");
+        let ws = wb.model.workbook.worksheet(0).unwrap();
+        assert_eq!(
+            ws.merged_cells,
+            vec![
+                mc(3, 3, 2, 2),
+                mc(1, 3, 2, 2),
+                mc(3, 1, 2, 2),
+                mc(5, 3, 1, 2)
+            ]
+        );
+    }
 }
