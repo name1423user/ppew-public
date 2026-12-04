@@ -153,3 +153,5 @@
 | crates/ppew-sml/src/edit/autofill.rs | `month_step`（月数の `- 1` を `+ 1`・`/ 1`） | equivalent | 全部の月が同じだけずれ、使うのは差だけ（SH-M5-1m-h） |
 | crates/ppew-sml/src/edit/autofill.rs | `run_autofill`（向きの6つの枝の `>`・`<` を `>=`・`<=`） | equivalent | 増えるのは to == from だけで、手前で返している（SH-M5-1m-h） |
 | crates/ppew-sml/src/edit/autofill.rs | `run_autofill`（連続の切れ目の `s < n` を `<=`） | equivalent | s == n の回は `take(n + 1).skip(n)` が空で何も変えない（SH-M5-1m-h） |
+| crates/ppew-sml/src/edit/find.rs | `Pattern::spans`（`Some(e) if e > i` を `true`・`>=`） | equivalent | i < t.len() で一致があれば e > i（空に一致するのは `*` だけの検索語で、末尾まで伸びる）（SH-M5-1m-i） |
+| crates/ppew-sml/src/edit/find.rs | `find_next`（`k < n`・`k < w` を `<=`、`k > n`・`k > w` を `>=`） | equivalent | 同じキーは同じセルなので置き換えても結果は同じ。同じ行の `==` はテストで殺す（SH-M5-1m-i） |

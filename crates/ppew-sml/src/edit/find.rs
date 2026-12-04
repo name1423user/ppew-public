@@ -209,6 +209,7 @@ impl Pattern {
                 continue;
             }
             match self.longest_from(t, i) {
+                // mutants: equivalent — i < t.len() で一致があれば e > i（空の一致は `*` だけの検索語で、それは末尾まで伸びる）。`true`・`>=` にしても同じ
                 Some(e) if e > i => {
                     out.push((i, e));
                     i = e;
@@ -334,16 +335,20 @@ impl Workbook {
         self.scan(&p, opts, from.0, |pos| {
             let k = order_key(pos, opts);
             if forward {
+                // mutants: equivalent — `k < n` を `<=` にしても同じキーは同じセルなので置き換えても結果は同じ。同じ行の `==` は find_next_by_columns_takes_the_nearest_not_the_first_read で殺す
                 if k > now && near.is_none_or(|n| k < n) {
                     near = Some(k);
                 }
+                // mutants: equivalent — `k < w` を `<=` にしても同じキーは同じセルなので置き換えても結果は同じ。同じ行の `==` は find_next_by_columns_takes_the_nearest_not_the_first_read で殺す
                 if wrap.is_none_or(|w| k < w) {
                     wrap = Some(k);
                 }
             } else {
+                // mutants: equivalent — `k > n` を `>=` にしても同じキーは同じセルなので置き換えても結果は同じ
                 if k < now && near.is_none_or(|n| k > n) {
                     near = Some(k);
                 }
+                // mutants: equivalent — `k > w` を `>=` にしても同じキーは同じセルなので置き換えても結果は同じ
                 if wrap.is_none_or(|w| k > w) {
                     wrap = Some(k);
                 }
@@ -599,6 +604,28 @@ mod tests {
         assert_eq!(
             wb.replace_all_limited("x", "y", &o, 0, 2).err().as_deref(),
             Some(TOO_MANY)
+        );
+    }
+
+    /// 列順では読む順（行順）の最初の当たりが一番近いとは限らない（SH-M5-1m-i）。
+    #[test]
+    fn find_next_by_columns_takes_the_nearest_not_the_first_read() {
+        let mut wb = crate::tests::blank();
+        let cells = vec![(1, 3, "x".to_string()), (2, 2, "x".to_string())];
+        wb.apply(Edit::SetInputs { sheet: 0, cells }).unwrap();
+        let o = FindOptions {
+            by_columns: true,
+            ..Default::default()
+        };
+        // 行順では C1 を先に読むが、列順で A1 の次は B2
+        assert_eq!(
+            wb.find_next("x", &o, (0, 1, 1), true).unwrap(),
+            Some((0, 2, 2))
+        );
+        // 後ろに無ければ列順の先頭（B2）へ折り返す
+        assert_eq!(
+            wb.find_next("x", &o, (0, 1, 9), true).unwrap(),
+            Some((0, 2, 2))
         );
     }
 }

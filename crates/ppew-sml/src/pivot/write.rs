@@ -1094,4 +1094,310 @@ mod tests {
             r##"<x:sharedItems containsMixedTypes="1" count="3"><x:s v="x&quot;&lt;&amp;&#10;"/><x:b v="1"/><x:e v="#N/A"/></x:sharedItems>"##
         );
     }
+
+    // ---- SH-M5-1m-i: mutants の missed を値で捕まえる ----
+
+    use crate::pivot::{DataField, PageField};
+    use crate::{Edit, PivotDest};
+    use ppew_core::package::{Limits, open_package_bytes};
+    use std::sync::Arc;
+
+    const CACHE: &str = "/xl/pivotCache/pivotCacheDefinition1.xml";
+    const CACHE2: &str = "/xl/pivotCache/pivotCacheDefinition2.xml";
+    const T2: &str = "/xl/pivotTables/pivotTable2.xml";
+
+    fn fixture() -> Vec<u8> {
+        std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/pivot_basic.xlsx"
+        ))
+        .unwrap()
+    }
+
+    fn part(bytes: &[u8], name: &str) -> String {
+        let pkg = open_package_bytes(bytes.to_vec(), &Limits::default()).unwrap();
+        String::from_utf8(pkg.read_part(name).unwrap()).unwrap()
+    }
+
+    /// 部品 `name` の `from` を `to` に替えた .xlsx。
+    fn edited(bytes: &[u8], name: &str, from: &str, to: &str) -> Vec<u8> {
+        let xml = part(bytes, name);
+        assert!(xml.contains(from), "{from}");
+        let pkg = open_package_bytes(bytes.to_vec(), &Limits::default()).unwrap();
+        let mut ch = PartChanges::new();
+        ch.insert(name.to_string(), xml.replacen(from, to, 1).into_bytes());
+        ppew_ooxml::save_with_changes_to_vec(&pkg, &ch).unwrap()
+    }
+
+    fn data(name: &str, field: u32, subtotal: Subtotal) -> DataField {
+        DataField {
+            name: name.into(),
+            field,
+            subtotal,
+        }
+    }
+
+    /// Data の `c0` 列目から D6 までの表（行=最初の列・値=Sales の合計）を Data!F3 に作る。
+    fn add_pivot(c0: i32) -> Edit {
+        Edit::AddPivot {
+            source_sheet: 0,
+            source: (1, c0, 6, 4),
+            dest: PivotDest::Cell {
+                sheet: 0,
+                row: 3,
+                col: 6,
+            },
+            rows: vec![AxisField::Field(0)],
+            cols: vec![],
+            pages: vec![],
+            data: vec![data("S", (3 - c0) as u32, Subtotal::Sum)],
+        }
+    }
+
+    /// 見本の表2の XML を `edits` で替え、表を `change` で変えて write_table で書いた XML。
+    fn table2(
+        edits: &[(&str, &str)],
+        change: impl FnOnce(&mut PivotTable),
+    ) -> Result<String, SaveError> {
+        let mut bytes = fixture();
+        for (from, to) in edits {
+            bytes = edited(&bytes, T2, from, to);
+        }
+        let wb = crate::open_xlsx_bytes(&bytes).unwrap();
+        let o = wb.pivots(1)[1].clone();
+        let mut t = o.clone();
+        change(&mut t);
+        let pkg = open_package_bytes(bytes, &Limits::default()).unwrap();
+        let mut ch = PartChanges::new();
+        let items = shared_items(&t.cache, &[&t]);
+        write_table(&pkg, &mut ch, &t, &o, &items)?;
+        Ok(String::from_utf8(ch.get(T2).cloned().unwrap_or_default()).unwrap())
+    }
+
+    fn unsupported(r: Result<String, SaveError>) -> &'static str {
+        match r {
+            Err(SaveError::Unsupported(m)) => m,
+            other => panic!("断るはず: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pivot_drop_attr_skips_a_prefixed_name_and_finds_the_next() {
+        assert_eq!(
+            drop_attr(r#"<a x:axis="1" axis="2"/>"#, "axis"),
+            r#"<a x:axis="1"/>"#
+        );
+    }
+
+    #[test]
+    fn pivot_shared_items_date_or_blank_with_other_kinds() {
+        let x = |v: &[CacheValue]| shared_xml("", v.iter(), None);
+        let d = CacheValue::Date("2024-01-01T00:00:00".into());
+        let dd = r#"minDate="2024-01-01T00:00:00" maxDate="2024-01-01T00:00:00""#;
+        assert_eq!(
+            x(&[CacheValue::Error("#N/A".into())]),
+            r#"<sharedItems containsString="0"/>"#
+        );
+        assert_eq!(
+            x(&[CacheValue::Missing]),
+            r#"<sharedItems containsString="0" containsBlank="1"/>"#
+        );
+        assert_eq!(
+            x(&[d.clone(), CacheValue::Number(3.0)]),
+            format!(
+                r#"<sharedItems containsSemiMixedTypes="0" containsDate="1" containsString="0" containsMixedTypes="1" containsNumber="1" containsInteger="1" minValue="3" maxValue="3" {dd}/>"#
+            )
+        );
+        for other in [CacheValue::Bool(true), CacheValue::Error("#N/A".into())] {
+            assert_eq!(
+                x(&[d.clone(), other]),
+                format!(
+                    r#"<sharedItems containsDate="1" containsString="0" containsMixedTypes="1" {dd}/>"#
+                )
+            );
+        }
+    }
+
+    /// 共有項目の無い数値のフィールド（売上）でも、フィルター・隠した項目・並びのどれか1つで並べる。
+    #[test]
+    fn pivot_shared_items_for_a_field_used_only_by_page_hidden_or_order() {
+        let wb = crate::open_xlsx_bytes(&fixture()).unwrap();
+        let o = wb.pivots(1)[1].clone();
+        let sales = |t: &PivotTable| {
+            shared_items(&t.cache, &[t])
+                .get(2)
+                .and_then(Option::as_ref)
+                .map(|s| s.values.clone())
+        };
+        assert_eq!(sales(&o), None);
+        let all: Vec<CacheValue> = [10.0, 20.0, 30.0, 40.0, 50.0]
+            .into_iter()
+            .map(CacheValue::Number)
+            .collect();
+        let mut t = o.clone();
+        t.pages = vec![PageField {
+            field: 2,
+            item: None,
+        }];
+        assert_eq!(sales(&t), Some(all.clone()), "フィルター");
+        let mut t = o.clone();
+        t.hidden = vec![vec![], vec![], vec![0]];
+        assert_eq!(sales(&t), Some(all.clone()), "隠した項目");
+        let mut t = o.clone();
+        t.order = vec![vec![], vec![], vec![1, 0]];
+        assert_eq!(sales(&t), Some(all), "並び");
+    }
+
+    /// 表だけの変更ではキャッシュのバイトを変えない（`refreshOnLoad` が `'1'`・`"true"` でも、
+    /// 元データの `sheet` が `'…'` でも）。
+    #[test]
+    fn pivot_table_only_change_keeps_the_cache_bytes() {
+        let cases: [&[(&str, &str)]; 2] = [
+            &[
+                (r#"refreshOnLoad="1""#, "refreshOnLoad='1'"),
+                (r#"sheet="Data""#, "sheet='Data'"),
+            ],
+            &[(r#"refreshOnLoad="1""#, r#"refreshOnLoad="true""#)],
+        ];
+        for edits in cases {
+            let mut orig = fixture();
+            for (from, to) in edits {
+                orig = edited(&orig, CACHE, from, to);
+            }
+            let mut wb = crate::open_xlsx_bytes(&orig).unwrap();
+            let d = wb.pivots(1)[1].data.clone();
+            wb.apply(Edit::SetPivotFields {
+                sheet: 1,
+                index: 1,
+                rows: vec![AxisField::Field(0)],
+                cols: vec![],
+                pages: vec![],
+                data: d,
+            })
+            .unwrap();
+            let out = crate::save_xlsx_preserving(&orig, &wb).unwrap();
+            assert_eq!(part(&out, CACHE), part(&orig, CACHE), "{edits:?}");
+            assert_ne!(part(&out, T2), part(&orig, T2), "{edits:?}");
+        }
+    }
+
+    /// 元データのシートの名前を変えると、そのシートを指すキャッシュは全部書き換える。
+    #[test]
+    fn pivot_rename_follows_every_cache_of_the_sheet() {
+        let first = fixture();
+        let mut wb = crate::open_xlsx_bytes(&first).unwrap();
+        wb.apply(add_pivot(1)).unwrap();
+        let orig = crate::save_xlsx_preserving(&first, &wb).unwrap();
+        let mut wb = crate::open_xlsx_bytes(&orig).unwrap();
+        wb.apply(Edit::RenameSheet {
+            sheet: 0,
+            name: "Src".into(),
+        })
+        .unwrap();
+        let out = crate::save_xlsx_preserving(&orig, &wb).unwrap();
+        for c in [CACHE, CACHE2] {
+            let x = part(&out, c);
+            assert!(x.contains(r#"sheet="Src""#), "{c}: {x}");
+        }
+    }
+
+    /// 元データが B 列からでも、列の数（3）とレコードに書くフィールドの数が合えば保存できる。
+    #[test]
+    fn pivot_source_not_from_column_a_is_saved() {
+        let orig = fixture();
+        let mut wb = crate::open_xlsx_bytes(&orig).unwrap();
+        wb.apply(add_pivot(2)).unwrap();
+        let out = crate::save_xlsx_preserving(&orig, &wb).unwrap();
+        let x = part(&out, CACHE2);
+        assert!(x.contains(r#"<cacheFields count="3">"#), "{x}");
+    }
+
+    /// 開いた時の表を1つ消した変更は断る（ほかに表が2つ残っていても）。
+    #[test]
+    fn pivot_removed_table_is_refused_with_two_left() {
+        let orig = fixture();
+        let mut wb = crate::open_xlsx_bytes(&orig).unwrap();
+        wb.apply(add_pivot(1)).unwrap();
+        wb.pivots[1].truncate(1);
+        match crate::save_xlsx_preserving(&orig, &wb) {
+            Err(SaveError::Unsupported(m)) => assert!(m.contains("消す"), "{m}"),
+            other => panic!("断るはず: {:?}", other.map(|_| ())),
+        }
+    }
+
+    const FORMATS: (&str, &str) = (
+        "</dataFields>",
+        r#"</dataFields><formats count="1"><format><pivotArea type="all"/></format></formats>"#,
+    );
+
+    fn filter_on(fld: u32) -> String {
+        format!(
+            r#"</dataFields><filters count="1"><filter fld="{fld}" type="count" id="1"><autoFilter ref="A1"/></filter></filters>"#
+        )
+    }
+
+    /// 書式のある表: 列の並びが同じなら書ける、並びが変わる（数は同じ）なら断る。
+    #[test]
+    fn pivot_formats_refuse_only_a_moved_field_order() {
+        assert!(table2(&[FORMATS], |_| {}).is_ok());
+        let r = table2(&[FORMATS], |t| {
+            let mut c = (*t.cache).clone();
+            c.fields.swap(0, 1);
+            for r in &mut c.records {
+                r.swap(0, 1);
+            }
+            t.cache = Arc::new(c);
+        });
+        assert!(unsupported(r).contains("書式"));
+    }
+
+    /// ラベルの絞り込み: 軸に置いたフィールド（中に子の要素あり）なら書ける、軸に無いフィールドなら断る。
+    #[test]
+    fn pivot_label_filter_must_be_on_an_axis() {
+        let on_rows = filter_on(1);
+        assert!(table2(&[("</dataFields>", on_rows.as_str())], |_| {}).is_ok());
+        let off = filter_on(0);
+        let r = table2(&[("</dataFields>", off.as_str())], |_| {});
+        assert!(unsupported(r).contains("絞り込み"));
+    }
+
+    /// 並びの番号は範囲内・重複なしだけを使う（範囲の端ちょうど 2 は外す）。
+    #[test]
+    fn pivot_order_skips_out_of_range_and_repeated_items() {
+        let xml = table2(&[], |t| t.order = vec![vec![], vec![1, 1, 2]]).unwrap();
+        assert!(
+            xml.contains(r#"<pivotField showAll="0" axis="axisRow"><items count="3"><item x="1"/><item x="0"/><item t="default"/></items></pivotField>"#),
+            "{xml}"
+        );
+    }
+
+    /// 元に無い名前の値は新しい dataField にする（元の要素を名前違いで使わない）。
+    #[test]
+    fn pivot_new_data_field_name_is_a_new_element() {
+        let xml = table2(&[], |t| {
+            t.data = vec![data("Max of Sales", 2, Subtotal::Max)];
+        })
+        .unwrap();
+        assert!(
+            xml.contains(r#"<dataFields count="1"><dataField name="Max of Sales" fld="2" subtotal="max" baseField="0" baseItem="0"/></dataFields>"#),
+            "{xml}"
+        );
+    }
+
+    /// 「Σ 値」の位置は列の並びでの位置。
+    #[test]
+    fn pivot_data_position_is_the_values_position_in_cols() {
+        let xml = table2(
+            &[(
+                r#"name="PivotTable2""#,
+                r#"name="PivotTable2" dataPosition="0""#,
+            )],
+            |t| {
+                t.cols = vec![AxisField::Field(0), AxisField::Values];
+                t.data.push(data("Max of Sales", 2, Subtotal::Max));
+            },
+        )
+        .unwrap();
+        assert!(xml.contains(r#"dataPosition="1""#), "{xml}");
+    }
 }
