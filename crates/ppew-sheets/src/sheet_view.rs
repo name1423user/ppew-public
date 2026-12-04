@@ -52,7 +52,12 @@ fn load_bytes(
     max: u64,
     opts: &ppew_sml::CsvOptions,
 ) -> Result<Loaded, String> {
-    let (wb, mut csv) = csv_open::open(path, &bytes, max, opts)?;
+    // .xlsx / .xlsm だけ往復保存の元として持つ（.xls は上書きしない）。CSV は Zip と判定されない。
+    // 開くほうへは Vec をそのまま渡すので、元の控えはここで1回だけ写す。
+    let original: Option<std::sync::Arc<[u8]>> =
+        matches!(ppew_sml::detect_format(&bytes), Ok(ppew_sml::Format::Zip))
+            .then(|| bytes.as_slice().into());
+    let (wb, mut csv) = csv_open::open(path, bytes, max, opts)?;
     let mut fonts = FontSystem::new();
     let grids = book::SheetGrid::from_workbook(&wb, &mut fonts);
     // CSV で落ちるものは開いたとき（保存の前）に一度だけ知らせる（AC-005）。
@@ -69,10 +74,7 @@ fn load_bytes(
         .collect();
     let warnings = wb.warnings().to_vec();
     let mut doc = Doc::new(wb, fonts);
-    // .xlsx / .xlsm だけ往復保存の元として持つ（.xls は上書きしない）。
-    if csv.is_none() && matches!(ppew_sml::detect_format(&bytes), Ok(ppew_sml::Format::Zip)) {
-        doc.original = Some(bytes.into());
-    }
+    doc.original = original;
     doc.csv = csv;
     Ok((grids, warnings, fonts_note, prints, doc))
 }
