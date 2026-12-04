@@ -6,10 +6,11 @@
 
 use std::borrow::Cow;
 use std::ops::Range;
+use std::sync::Arc;
 
 use ppew_core::edit::Change;
 use ppew_core::model::{Chart, ChartKind, ChartSeries, Color, Presentation, Shape, ShapeKind};
-use ppew_core::package::{Limits, OpenError, Package, open_package_bytes};
+use ppew_core::package::{Limits, OpenError, Package, open_package_shared, part_key};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{NsReader, name::ResolveResult};
 
@@ -451,7 +452,7 @@ fn set_value(
 }
 
 /// グラフ `chart_part` の値をまとめて変える。中の Excel は1回だけ開いて書き直す。
-/// 失敗したときは `changes` を変えない（編集済みの中身は借りるだけで、最後にまとめて差し替える）。
+/// 失敗したときは `changes` を変えない（グラフの XML は借りて写し、中の Excel は外して開いて、失敗したら戻す）。
 fn set_values(
     pkg: &Package,
     changes: &mut PartChanges,
@@ -462,7 +463,7 @@ fn set_values(
         return Ok(());
     }
     // グラフの XML は小さいので値ごとに作り直す（中の Excel だけを1回にまとめる）
-    let mut chart_xml = current(pkg, changes, chart_part, true)?.into_owned();
+    let mut chart_xml = current(pkg, changes, chart_part)?.into_owned();
     let mut cells = Vec::with_capacity(edits.len());
     let mut embed = None;
     for e in edits {
@@ -482,14 +483,29 @@ fn set_values(
         return Ok(());
     };
 
-    // 中の Excel を作ってから差し替える（失敗したらグラフの XML も変えない）
-    let workbook = current(pkg, changes, &embed, false)?;
-    // shortcut: 編集済みの中の Excel は open_package_bytes が Vec を取るので1回写す（失敗しても元は残る）。
-    // 写さずに済ませるには ppew-core に Arc で開く入口が要る（SH-M5-5s31-b の報告）
-    let workbook = set_workbook_cells(workbook.into_owned(), &pkg.nested_limits(), &cells)?;
-    changes.insert(chart_part.to_owned(), chart_xml);
-    changes.insert(embed, workbook);
-    Ok(())
+    // 中の Excel を作ってから差し替える（失敗したらグラフの XML も変えない）。
+    // 編集済みの中の Excel は写さずに `changes` から外して共有で開き、失敗したら同じ鍵で戻す（L-4）
+    let key = part_key(&embed);
+    let edited = changes.keys().find(|k| part_key(k) == key).cloned();
+    let bytes = match edited.as_ref().and_then(|k| changes.remove(k)) {
+        Some(b) => b,
+        None => pkg.read_part(&embed)?,
+    };
+    let shared = Arc::new(bytes);
+    match set_workbook_cells(Arc::clone(&shared), &pkg.nested_limits(), &cells) {
+        Ok(workbook) => {
+            changes.insert(chart_part.to_owned(), chart_xml);
+            changes.insert(embed, workbook);
+            Ok(())
+        }
+        Err(e) => {
+            if let Some(k) = edited {
+                // 開いた包みは捨ててあるので写さずに戻る（残っていれば写して戻す）
+                changes.insert(k, Arc::unwrap_or_clone(shared));
+            }
+            Err(e)
+        }
+    }
 }
 
 /// グラフの `c:externalData` が指す中の Excel の部品名。
@@ -511,27 +527,19 @@ fn embedded_workbook(
     Ok(embed)
 }
 
-/// 編集中の中身（`changes` にあればそれ、無ければパッケージの部品）。`xml` なら XML の部品の上限と
-/// DTD の検査（`read_xml_part`）を通す（中の Excel は zip なので `read_part`）。
+/// 編集中の XML の部品（`changes` にあればそれ、無ければパッケージの部品を XML の部品の上限と
+/// DTD の検査（`read_xml_part`）を通して読む）。
 fn current<'a>(
     pkg: &Package,
     changes: &'a PartChanges,
     part: &str,
-    xml: bool,
 ) -> Result<Cow<'a, [u8]>, ChartEditError> {
-    let key = ppew_core::package::part_key(part);
+    let key = part_key(part);
     // 編集済みの中身は借りるだけ（`changes` から外さないので、後の失敗で失わない）
-    if let Some((_, v)) = changes
-        .iter()
-        .find(|(k, _)| ppew_core::package::part_key(k) == key)
-    {
+    if let Some((_, v)) = changes.iter().find(|(k, _)| part_key(k) == key) {
         return Ok(Cow::Borrowed(v));
     }
-    Ok(Cow::Owned(if xml {
-        pkg.read_xml_part(part)?
-    } else {
-        pkg.read_part(part)?
-    }))
+    Ok(Cow::Owned(pkg.read_xml_part(part)?))
 }
 
 /// Excel が書くのと同じ形の数値（指数表記を使わない最短の表現）。
@@ -751,12 +759,12 @@ pub(crate) fn column_name(mut col: u32) -> String {
 
 /// 中の Excel（.xlsx のバイト列）の `cells`（シート名・セル・数値の文字）を書き換えた .xlsx を返す。
 fn set_workbook_cells(
-    xlsx: Vec<u8>,
+    xlsx: Arc<Vec<u8>>,
     limits: &Limits,
     cells: &[(String, String, String)],
 ) -> Result<Vec<u8>, ChartEditError> {
     // 中の Excel も敵対的な入力として、外側の残りに合わせた上限で検査する（AC-023）
-    let book = open_package_bytes(xlsx, limits)?;
+    let book = open_package_shared(xlsx, limits)?;
     let root_rels = Rels::read(&book, "/").map_err(|_| ChartEditError::NoWorkbook)?;
     let main = root_rels
         .by_type("/officeDocument")
@@ -899,6 +907,7 @@ fn splice(bytes: &[u8], range: Range<usize>, with: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ppew_core::package::open_package_bytes;
 
     #[test]
     fn cell_reference() {

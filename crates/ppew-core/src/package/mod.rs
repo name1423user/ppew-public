@@ -103,6 +103,14 @@ pub fn open_package(path: impl AsRef<Path>, limits: &Limits) -> Result<Package, 
 
 /// バイト列から開いて検査する。
 pub fn open_package_bytes(bytes: Vec<u8>, limits: &Limits) -> Result<Package, OpenError> {
+    open_package_shared(Arc::new(bytes), limits)
+}
+
+/// 共有のバイト列から開いて検査する（[`open_package_bytes`] と同じ検査）。
+///
+/// 呼ぶ側は `Arc` の写しを持ったまま渡せるので、開けなくても元のバイト列を失わない
+/// （`Package` を捨てれば `Arc::try_unwrap` で `Vec` に戻せる）。
+pub fn open_package_shared(bytes: Arc<Vec<u8>>, limits: &Limits) -> Result<Package, OpenError> {
     let file_len = bytes.len() as u64;
     if file_len > limits.max_total_size {
         return Err(OpenError::TotalTooLarge);
@@ -111,7 +119,7 @@ pub fn open_package_bytes(bytes: Vec<u8>, limits: &Limits) -> Result<Package, Op
     if max_declared_entries(&bytes) > limits.max_parts as u64 {
         return Err(OpenError::TooManyParts);
     }
-    let bytes = SharedBytes(Arc::new(bytes));
+    let bytes = SharedBytes(bytes);
     let mut archive =
         ZipArchive::new(Cursor::new(bytes.clone())).map_err(|_| OpenError::InvalidZip)?;
     // mutants: equivalent — `==` にしても手前の宣言項目数の `>` が先に止める
@@ -216,6 +224,27 @@ impl Package {
             return Err(OpenError::CorruptPart);
         }
         Ok(out)
+    }
+
+    /// [`Package::read_part`] と同じ検査で、部品の中身を `Arc<[u8]>` に直接読む
+    /// （画像などを `Vec` から写し直さずに共有するため）。
+    pub fn read_part_shared(&self, name: &str) -> Result<Arc<[u8]>, OpenError> {
+        let part = self.entry(name).ok_or(OpenError::PartNotFound)?;
+        let len = usize::try_from(part.size).map_err(|_| OpenError::PartTooLarge)?;
+        let mut archive = self.archive.clone();
+        let mut file = archive
+            .by_index(part.index)
+            .map_err(|_| OpenError::CorruptPart)?;
+        // 宣言の大きさ（検査済み）だけ確保して、そこへ直接読む
+        let mut out: Arc<[u8]> = std::iter::repeat_n(0u8, len).collect();
+        let buf = Arc::get_mut(&mut out).ok_or(OpenError::CorruptPart)?;
+        file.read_exact(buf).map_err(|_| OpenError::CorruptPart)?;
+        // 宣言より長ければ失敗、ちょうど終わりなら読み切りで CRC が検査される
+        let mut extra = [0u8; 1];
+        match file.read(&mut extra) {
+            Ok(0) => Ok(out),
+            _ => Err(OpenError::CorruptPart),
+        }
     }
 
     /// XML 部品を読み、DTD が無いことを確かめてから返す（AC-024）。

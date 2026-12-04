@@ -1064,7 +1064,7 @@ impl<'a> Loader<'a> {
                 data: data.clone(),
             });
         }
-        let data: Arc<[u8]> = self.pkg.read_part(part).ok()?.into();
+        let data = self.pkg.read_part_shared(part).ok()?;
         self.images
             .borrow_mut()
             .insert(part.to_owned(), data.clone());
