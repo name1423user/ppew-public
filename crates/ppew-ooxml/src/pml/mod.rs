@@ -1873,6 +1873,7 @@ fn arc_to(
 }
 
 fn saturate(v: i128) -> i64 {
+    // mutants: equivalent — `<=` が違うのは v == 0 だけで、0 は i64 に収まるので使われない（同じ行の `==`・`>` はテストで殺す）
     i64::try_from(v).unwrap_or(if v < 0 { i64::MIN } else { i64::MAX })
 }
 
@@ -2327,5 +2328,345 @@ mod budget_tests {
         assert_eq!(from(Some(0)), 0);
         // 2枚目は自分の枠の分だけ（飾りの分は重ねない）
         assert_eq!(from(Some(1)), 1);
+    }
+}
+
+/// SH-M5-1m-j: 読み込みの小さな関数の値を固定する（ミュータント検査の missed）。
+#[cfg(test)]
+mod value_tests {
+    use std::mem::size_of;
+
+    use super::*;
+
+    fn shape(name: &str, kind: ShapeKind) -> Shape {
+        Shape {
+            id: 1,
+            name: name.into(),
+            transform: Transform::default(),
+            kind,
+            source: SourceRef::default(),
+            inherited: false,
+            hyperlink: None,
+            placeholder: None,
+        }
+    }
+
+    fn el(name: &str, attrs: &[(&str, &str)], children: Vec<Element>) -> Element {
+        Element {
+            name: name.into(),
+            attrs: attrs
+                .iter()
+                .map(|(a, v)| ((*a).to_owned(), (*v).to_owned()))
+                .collect(),
+            children,
+            text: String::new(),
+        }
+    }
+
+    fn run(text: &str, latin: &str, ea: &str) -> Run {
+        Run {
+            text: text.into(),
+            props: RunProps {
+                latin_font: latin.into(),
+                east_asian_font: ea.into(),
+                ..RunProps::default()
+            },
+        }
+    }
+
+    #[test]
+    fn count_shapes_counts_group_and_diagram_children() {
+        let leaf = || shape("a", ShapeKind::Unsupported { fallback: None });
+        let group = shape(
+            "g",
+            ShapeKind::Group {
+                child_rect: Rect::default(),
+                children: vec![leaf(), leaf()],
+            },
+        );
+        let diagram = shape(
+            "d",
+            ShapeKind::Diagram {
+                children: vec![leaf()],
+            },
+        );
+        assert_eq!(count_shapes(std::slice::from_ref(&group)), 3);
+        assert_eq!(count_shapes(std::slice::from_ref(&diagram)), 2);
+        assert_eq!(count_shapes(&[group, diagram, leaf()]), 6);
+    }
+
+    #[test]
+    fn shapes_cost_is_pinned() {
+        let body = TextBody {
+            paragraphs: vec![
+                Paragraph {
+                    runs: vec![
+                        run("abcde", "Arial", "MS"),
+                        run("xyz", "Calibri", "Yu Gothic"),
+                    ],
+                    ..Paragraph::default()
+                },
+                Paragraph {
+                    runs: vec![run("q", "Fo", "Ea")],
+                    ..Paragraph::default()
+                },
+            ],
+            ..TextBody::default()
+        };
+        let (tb, p, r) = (
+            size_of::<TextBody>(),
+            size_of::<Paragraph>(),
+            size_of::<Run>(),
+        );
+        let body_cost = tb + (p + (r + 5 + 5 + 2) + (r + 3 + 7 + 9)) + (p + (r + 1 + 2 + 2));
+        let s = size_of::<Shape>();
+
+        // 図形: 名前7・部品22・道3×4・リンク20、形4・調整(3+16)+(4+16)・パス3・文字
+        let mut geo = shape(
+            "Shape A",
+            ShapeKind::Geometry(Geometry {
+                preset: Some("rect".into()),
+                adjust: vec![("adj".into(), 5), ("adj2".into(), 9)],
+                custom_path: vec![PathCommand::Close; 3],
+                text: Some(body.clone()),
+                ..Geometry::default()
+            }),
+        );
+        geo.source = SourceRef {
+            part: "/ppt/slides/slide1.xml".into(),
+            path: vec![1, 2, 3],
+        };
+        geo.hyperlink = Some("https://example.com/".into());
+        let geo_cost = s
+            + 7
+            + 22
+            + 3 * size_of::<u32>()
+            + 20
+            + (4 + (3 + 16) + (4 + 16) + 3 * size_of::<PathCommand>() + body_cost);
+        assert_eq!(shapes_cost(std::slice::from_ref(&geo)), geo_cost);
+
+        // 表: 2行（2セルと1セル）
+        let cell = |t: &TextBody| TableCell {
+            text: t.clone(),
+            ..TableCell::default()
+        };
+        let table = shape(
+            "Tbl",
+            ShapeKind::Table(Table {
+                rows: vec![
+                    TableRow {
+                        cells: vec![cell(&body), cell(&TextBody::default())],
+                        ..TableRow::default()
+                    },
+                    TableRow {
+                        cells: vec![cell(&body)],
+                        ..TableRow::default()
+                    },
+                ],
+                ..Table::default()
+            }),
+        );
+        let (row, tc) = (size_of::<TableRow>(), size_of::<TableCell>());
+        let table_cost = s + 3 + (row + (tc + body_cost) + (tc + tb)) + (row + (tc + body_cost));
+        assert_eq!(shapes_cost(std::slice::from_ref(&table)), table_cost);
+
+        // グラフ: 部品名22＋中身
+        let chart = Chart {
+            title: Some("Title".into()),
+            ..Chart::default()
+        };
+        let chart_shape = shape(
+            "C",
+            ShapeKind::Chart(ChartRef {
+                part: "/ppt/charts/chart1.xml".into(),
+                chart: Some(chart.clone()),
+            }),
+        );
+        let chart_cost = s + 1 + (22 + crate::chart::chart_cost(&chart));
+        assert_eq!(shapes_cost(std::slice::from_ref(&chart_shape)), chart_cost);
+
+        assert_eq!(
+            shapes_cost(&[geo, table, chart_shape]),
+            geo_cost + table_cost + chart_cost
+        );
+    }
+
+    #[test]
+    fn master_kind_maps_placeholder_types() {
+        let kind = |k: &str| {
+            Placeholder {
+                kind: k.into(),
+                idx: None,
+            }
+            .master_kind()
+            .to_owned()
+        };
+        assert_eq!(kind("title"), "title");
+        assert_eq!(kind("ctrTitle"), "title");
+        for k in ["dt", "ftr", "sldNum", "hdr"] {
+            assert_eq!(kind(k), k);
+        }
+        assert_eq!(kind("obj"), "body");
+        assert_eq!(kind("body"), "body");
+    }
+
+    #[test]
+    fn show_master_shapes_reads_the_flag() {
+        let root = |v: Option<&str>| match v {
+            Some(v) => el("p:sld", &[("showMasterSp", v)], Vec::new()),
+            None => el("p:sld", &[], Vec::new()),
+        };
+        assert!(show_master_shapes(&root(None)));
+        assert!(show_master_shapes(&root(Some("1"))));
+        assert!(show_master_shapes(&root(Some("true"))));
+        assert!(!show_master_shapes(&root(Some("0"))));
+        assert!(!show_master_shapes(&root(Some("false"))));
+    }
+
+    #[test]
+    fn find_blip_returns_the_first_embed() {
+        let nested = el(
+            "p:blipFill",
+            &[("r:embed", "rIdOuter")],
+            vec![el(
+                "a:other",
+                &[],
+                vec![el("a:blip", &[("r:embed", "rId5")], Vec::new())],
+            )],
+        );
+        assert_eq!(find_blip(&nested), Some("rId5"));
+        let own = el(
+            "a:blip",
+            &[("r:embed", "rId7")],
+            vec![el("a:blip", &[("r:embed", "rId9")], Vec::new())],
+        );
+        assert_eq!(find_blip(&own), Some("rId7"));
+        assert_eq!(find_blip(&el("p:spPr", &[], Vec::new())), None);
+    }
+
+    #[test]
+    fn custom_path_reads_each_command() {
+        let pt = |x: &str, y: &str| el("a:pt", &[("x", x), ("y", y)], Vec::new());
+        // w・h が 0 のときは割らずにそのまま（0 で割らない）
+        let path = el(
+            "a:path",
+            &[("w", "0"), ("h", "0")],
+            vec![
+                el("a:moveTo", &[], vec![pt("0", "0")]),
+                el(
+                    "a:cubicBezTo",
+                    &[],
+                    vec![pt("10", "20"), pt("30", "40"), pt("50", "60")],
+                ),
+                el("a:lnTo", &[], vec![pt("300", "600")]),
+                el("a:quadBezTo", &[], vec![pt("900", "1500"), pt("1200", "0")]),
+                el("a:close", &[], Vec::new()),
+            ],
+        );
+        let cust = el("a:custGeom", &[], vec![el("a:pathLst", &[], vec![path])]);
+        let r = Rect {
+            width: Emu(5000),
+            height: Emu(7000),
+            ..Rect::default()
+        };
+        let e = Emu;
+        assert_eq!(
+            custom_path(&cust, r),
+            [
+                PathCommand::MoveTo(e(0), e(0)),
+                PathCommand::CubicTo(e(10), e(20), e(30), e(40), e(50), e(60)),
+                PathCommand::LineTo(e(300), e(600)),
+                // 制御点 = 端点 + 2/3 (q - 端点)。始点は直前の lnTo の (300, 600)
+                PathCommand::CubicTo(e(700), e(1200), e(1000), e(1000), e(1200), e(0)),
+                PathCommand::Close,
+            ]
+        );
+    }
+
+    /// 楕円（横 2000・縦 1000）の弧の制御点を固定する（値は同じ式を別に計算して丸めたもの）。
+    #[test]
+    fn arc_to_is_pinned() {
+        let from = (Emu(10_000), Emu(5_000));
+        let arc = |st: f64, sw: f64| {
+            let mut out = Vec::new();
+            let end = arc_to(
+                &mut out,
+                from,
+                2000.0,
+                1000.0,
+                st.to_radians(),
+                sw.to_radians(),
+            );
+            let pts: Vec<[i64; 6]> = out
+                .iter()
+                .map(|c| match *c {
+                    PathCommand::CubicTo(a, b, c, d, e, f) => [a.0, b.0, c.0, d.0, e.0, f.0],
+                    _ => panic!("{c:?}"), // allow-compliance
+                })
+                .collect();
+            ((end.0.0, end.1.0), pts)
+        };
+        // 正の回転
+        assert_eq!(
+            arc(30.0, 135.0),
+            (
+                (6928, 4716),
+                vec![
+                    [9541, 5199, 8925, 5283, 8328, 5227],
+                    [7730, 5172, 7215, 4984, 6928, 4716],
+                ]
+            )
+        );
+        // 負の回転で媒介変数の差が正になる（1周引く）
+        assert_eq!(
+            arc(30.0, -300.0),
+            (
+                (8691, 5244),
+                vec![
+                    [10731, 4683, 10905, 4150, 10411, 3734],
+                    [9917, 3318, 8899, 3138, 7992, 3307],
+                    [7085, 3476, 6551, 3945, 6722, 4422],
+                    [6894, 4898, 7723, 5244, 8691, 5244],
+                ]
+            )
+        );
+        // 正の回転で媒介変数の差が負になる（1周足す）
+        assert_eq!(
+            arc(30.0, 300.0),
+            (
+                (10000, 3488),
+                vec![
+                    [9193, 5349, 7980, 5320, 7243, 4934],
+                    [6507, 4548, 6507, 3940, 7243, 3554],
+                    [7980, 3168, 9193, 3139, 10000, 3488],
+                ]
+            )
+        );
+        // 0 は何も足さず、今の点のまま
+        assert_eq!(arc(30.0, 0.0), ((10000, 5000), vec![]));
+        // 1周以上は1周（負の向き）で元の点に戻る
+        assert_eq!(
+            arc(30.0, -400.0),
+            (
+                (10000, 5000),
+                vec![
+                    [10835, 4638, 10926, 4007, 10203, 3589],
+                    [9479, 3172, 8216, 3127, 7381, 3488],
+                    [6546, 3850, 6456, 4481, 7179, 4899],
+                    [7902, 5316, 9165, 5362, 10000, 5000],
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn saturate_clamps_both_ends() {
+        assert_eq!(saturate(5), 5);
+        assert_eq!(saturate(-5), -5);
+        assert_eq!(saturate(0), 0);
+        assert_eq!(saturate(i128::from(i64::MAX) + 1), i64::MAX);
+        assert_eq!(saturate(i128::from(i64::MIN) - 1), i64::MIN);
+        assert_eq!(saturate(i128::MIN), i64::MIN);
+        assert_eq!(saturate(i128::MAX), i64::MAX);
     }
 }
