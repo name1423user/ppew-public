@@ -180,6 +180,7 @@ fn month_step(ys: &[f64]) -> Option<((i64, i64, i64), i64)> {
         return None;
     }
     let ds: Vec<(i64, i64, i64)> = ys.iter().map(|v| serial_to_ymd(*v as i64)).collect();
+    // mutants: equivalent — `- 1` を `+ 1`・`/ 1` にしても全部の月が同じだけずれ、使うのは差だけ
     let months: Vec<i64> = ds.iter().map(|(y, m, _)| y * 12 + m - 1).collect();
     let step = months[1] - months[0];
     let same_day = ds.iter().all(|d| d.2 == ds[0].2);
@@ -257,16 +258,22 @@ impl Workbook {
         let same_cols = (to.1, to.3) == (from.1, from.3);
         let same_rows = (to.0, to.2) == (from.0, from.2);
         // 向き: (縦か, 先へ（下・右）か)。縮めるときは消す範囲
+        // mutants: equivalent — `to.2 > from.2` の `>=`（to == from は手前で返す）
         let (vertical, forward, clear) = if same_cols && to.0 == from.0 && to.2 > from.2 {
             (true, true, None)
+        // mutants: equivalent — `to.0 < from.0` の `<=`（to == from は手前で返す）
         } else if same_cols && to.2 == from.2 && to.0 < from.0 {
             (true, false, None)
+        // mutants: equivalent — `to.3 > from.3` の `>=`（to == from は手前で返す）
         } else if same_rows && to.1 == from.1 && to.3 > from.3 {
             (false, true, None)
+        // mutants: equivalent — `to.1 < from.1` の `<=`（to == from は手前で返す）
         } else if same_rows && to.3 == from.3 && to.1 < from.1 {
             (false, false, None)
+        // mutants: equivalent — `to.2 < from.2` の `<=`（to == from は手前で返す）
         } else if same_cols && to.0 == from.0 && to.2 < from.2 {
             (true, true, Some((to.2 + 1, from.1, from.2, from.3)))
+        // mutants: equivalent — `to.3 < from.3` の `<=`（to == from は手前で返す）
         } else if same_rows && to.1 == from.1 && to.3 < from.3 {
             (false, true, Some((from.0, to.3 + 1, from.2, from.3)))
         } else {
@@ -362,6 +369,7 @@ impl Workbook {
             // 連続の切れ目: 各位置の (連続の始め, 長さ)
             let mut group = vec![(0usize, 1usize); n];
             let mut s = 0;
+            // mutants: equivalent — `<=` で増える s == n の回は take(n + 1).skip(n) が空で何も変えない
             while s < n {
                 let mut e = s + 1;
                 while e < n && kinds[s].joins(&kinds[e]) {
@@ -479,5 +487,38 @@ mod tests {
         assert_eq!(case_like("tue", "Mon"), "Tue");
         assert_eq!(case_like("tue", "mon"), "tue");
         assert_eq!(round15(0.1 + 0.2), 0.3);
+    }
+
+    /// SH-M5-1m-h: 連続の切れ目・大文字小文字・直線・日付の計算を値で確かめる。
+    #[test]
+    fn autofill_helpers_values() {
+        // 前が同じでも後ろが違う番号付きの文字は別の連続
+        let t = |p: &str, n, s: &str| Kind::Tagged(p.into(), n, 1, s.into());
+        assert!(t("a", 1, "x").joins(&t("a", 2, "x")));
+        assert!(!t("a", 1, "x").joins(&t("a", 2, "y")));
+        assert!(!t("a", 1, "x").joins(&t("b", 2, "x")));
+        // 英字1文字の大文字の見本は先頭だけ大文字（全部大文字にするのは2文字から）
+        assert_eq!(case_like("monday", "M"), "Monday");
+        assert_eq!(case_like("monday", "MO"), "MONDAY");
+        // 最小二乗の直線: 1, 3 の次は 5。大きな値でも平均を引いてから掛ける
+        // （1e16 + {0, 2, 6} の位置 3 は 1e16 + 8.67 に一番近い 1e16 + 8）
+        assert_eq!(trend(&[1.0, 3.0], 2.0, 0.0), 5.0);
+        assert_eq!(trend(&[1e16, 1e16 + 2.0, 1e16 + 6.0], 3.0, 0.0), 1e16 + 8.0);
+        // 400 年の区切りの最後の日（2000/2/29 = 36585）と、世紀の年の 1999/3/1 = 36220
+        assert_eq!(serial_to_ymd(36_585), (2000, 2, 29));
+        assert_eq!(ymd_to_serial(2000, 2, 29), 36_585);
+        assert_eq!(ymd_to_serial(1999, 3, 1), 36_220);
+    }
+
+    /// SH-M5-1m-h: 月ずつの判定（小数・61 の境目・2か月ずつ）。
+    #[test]
+    fn autofill_month_step_values() {
+        // 2024/1/15 = 45306、2024/2/15 = 45337、2024/3/15 = 45366。小数のある日付は月ずつにしない
+        assert_eq!(month_step(&[45_306.5, 45_337.5]), None);
+        assert_eq!(month_step(&[45_306.0, 45_337.0]), Some(((2024, 1, 15), 1)));
+        assert_eq!(month_step(&[45_306.0, 45_366.0]), Some(((2024, 1, 15), 2)));
+        // 61（1900/3/1）ちょうどから月ずつ、60 は外す
+        assert_eq!(month_step(&[61.0, 92.0]), Some(((1900, 3, 1), 1)));
+        assert_eq!(month_step(&[60.0, 92.0]), None);
     }
 }

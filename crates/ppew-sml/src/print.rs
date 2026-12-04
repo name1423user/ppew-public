@@ -276,6 +276,15 @@ mod tests {
         assert_eq!(p.col_breaks, vec![3]);
     }
 
+    /// SH-M5-1m-h: 並びの終わりのタグでだけ並びを抜ける（中の `</brk>` では抜けず、後ろの brk は数えない）。
+    #[test]
+    fn breaks_end_only_at_the_list_end_tag() {
+        let p = sheet(
+            r#"<rowBreaks><brk id="2" man="1"></brk><brk id="5" man="1"/></rowBreaks><x><brk id="3" man="1"/></x>"#,
+        );
+        assert_eq!((p.row_breaks, p.col_breaks), (vec![2, 5], vec![]));
+    }
+
     #[test]
     fn no_breaks_is_empty() {
         let p = sheet(r#"<rowBreaks/><brk id="4" man="1"/><colBreaks count="0"/>"#);

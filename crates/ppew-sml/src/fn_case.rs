@@ -161,4 +161,34 @@ mod tests {
         let panics = || -> Vec<String> { panic!("引かない") };
         assert_eq!(restore("SUM(A1)+'x'!B2", panics, true), "SUM(A1)+'x'!B2");
     }
+
+    /// SH-M5-1m-h: 文字列・引用したシート名・構造化参照の中の記号は、外の状態を変えない。
+    #[test]
+    fn functions_case_restore_quotes_and_brackets_nest_correctly() {
+        let r = |f: &str| restore(f, none, false);
+        // シート名の中の `"`、文字列の中の `'`・`[` は数えない
+        assert_eq!(r("'a\"b'!A1+jis(1)"), "'a\"b'!A1+JIS(1)");
+        assert_eq!(r("\"it's\"&jis(1)"), "\"it's\"&JIS(1)");
+        assert_eq!(r("\"[\"&jis(1)"), "\"[\"&JIS(1)");
+        assert_eq!(r("'[x'!A1&jis(1)"), "'[x'!A1&JIS(1)");
+        // 構造化参照の中の文字列の `]` で括弧を閉じない
+        assert_eq!(r("T[\"]\"jis(1)]"), "T[\"]\"jis(1)]");
+    }
+
+    /// SH-M5-1m-h: 保存で `_xlfn.` を外す CEILING を含む式だけを見つける。
+    #[test]
+    fn functions_case_legacy_prefixed_is_only_ceiling() {
+        let mut wb = crate::tests::blank();
+        let hit = |wb: &crate::Workbook| {
+            wb.model
+                .parsed_formulas
+                .iter()
+                .flatten()
+                .any(|(n, _)| has_legacy_prefixed(n))
+        };
+        wb.set_input(0, 1, 1, "=CEILING.MATH(2.5)+SUM(1)").unwrap();
+        assert!(!hit(&wb));
+        wb.set_input(0, 2, 1, "=1+CEILING(2.5,1)").unwrap();
+        assert!(hit(&wb));
+    }
 }
