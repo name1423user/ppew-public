@@ -161,13 +161,7 @@ pub(crate) fn patch_layout(
     } else {
         wb.wide_rows(sheet)
     };
-    // 区間は昇順で重ならないので、r 以下で始まる最後の区間だけ見ればよい
-    let in_wide = |r: i32| {
-        let i = wide.partition_point(|&(a, _)| a <= r);
-        i.checked_sub(1)
-            .and_then(|j| wide.get(j))
-            .is_some_and(|x| x.1 >= r)
-    };
+    let in_wide = |r: i32| in_spans(&wide, r);
     let auto: BTreeMap<i32, f64> = auto
         .iter()
         .filter_map(|&(r, px)| {
@@ -197,6 +191,15 @@ pub(crate) fn patch_layout(
         }
     }
     patch_rows(xml, &rows, layout, &auto, styles)
+}
+
+/// 行 `r` が区間（昇順で重ならない（始め, 終わり））のどれかに入るか。
+fn in_spans(spans: &[(i32, i32)], r: i32) -> bool {
+    // r 以下で始まる最後の区間だけ見ればよい
+    let i = spans.partition_point(|&(a, _)| a <= r);
+    i.checked_sub(1)
+        .and_then(|j| spans.get(j))
+        .is_some_and(|x| x.1 >= r)
 }
 
 /// 列の区切り（1 列ずつの小区間）ごとの1片。
@@ -357,6 +360,7 @@ fn patch_cols(xml: &mut String, cols: &[Col], styles: &StyleMap) -> Result<(), S
             };
             xml.replace_range(s..e, &rep);
         }
+        // mutants: equivalent — 変えた片が1つ以上あるとここへ来て、どの片も out に書くので out は空にならない
         None if !out.is_empty() => {
             // CT_Worksheet では cols は sheetData の直前。
             let at = crate::save::find_markup(xml, 0, "<sheetData")
@@ -427,6 +431,7 @@ fn patch_rows(
     }
     let sd_end = crate::save::find_markup(xml, sd_open_end, "</sheetData>").ok_or_else(no_data)?;
     let mut pos = sd_open_end;
+    // mutants: equivalent — sd_end は `</sheetData>` の位置なので、そこから `<row ` は始まらない（`<=` でも同じ）
     while let Some(start) = crate::save::find_markup(xml, pos, "<row ").filter(|&s| s < sd_end) {
         let (tag_end, mut a, empty) = read_tag(xml, start)?;
         let rn: i32 = get(&a, "r")
@@ -687,5 +692,110 @@ mod tests {
         )
         .unwrap();
         assert_eq!(xml, r#"<sheetData><row r="2" hidden="1"/></sheetData>"#);
+    }
+
+    #[test]
+    fn layout_unchanged_row_keeps_original_ht_string() {
+        // ht="20.0" を読み違えると書き直して "20" になる
+        let orig = r#"<sheetData><row r="1" ht="20.0" customHeight="1"/></sheetData>"#;
+        let mut xml = orig.to_string();
+        patch_rows(
+            &mut xml,
+            &[row(1, 20.0, true, false)],
+            true,
+            &BTreeMap::new(),
+            &StyleMap::default(),
+        )
+        .unwrap();
+        assert_eq!(xml, orig);
+    }
+
+    #[test]
+    fn layout_rows_untouched_without_layout() {
+        // layout が偽なら、モデルと違う行（非表示）でも書き換えない
+        let orig = r#"<sheetData><row r="1" spans="1:1"/></sheetData>"#;
+        let mut xml = orig.to_string();
+        patch_rows(
+            &mut xml,
+            &[row(1, 14.5, false, true)],
+            false,
+            &BTreeMap::new(),
+            &StyleMap::default(),
+        )
+        .unwrap();
+        assert_eq!(xml, orig);
+    }
+
+    #[test]
+    fn layout_unchanged_col_style_is_not_rewritten() {
+        // style="3" を読み違えると書き直して `/>` の前の空白が消える
+        let orig = r#"<cols><col min="1" max="1" width="9" style="3" /></cols><sheetData/>"#;
+        let mut xml = orig.to_string();
+        let c = Col {
+            style: Some(3),
+            ..col(1, 1, 9.0, false, false)
+        };
+        patch_cols(&mut xml, &[c], &StyleMap::default()).unwrap();
+        assert_eq!(xml, orig);
+    }
+
+    #[test]
+    fn layout_cols_and_cols_with_attributes_are_refused() {
+        let mut xml =
+            r#"<cols><col min="1" max="1" width="9"/></cols><cols x="1"></cols><sheetData/>"#
+                .to_string();
+        assert!(matches!(
+            patch_cols(
+                &mut xml,
+                &[col(1, 1, 9.0, true, false)],
+                &StyleMap::default()
+            ),
+            Err(SaveError::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn layout_col_with_end_tag_is_copied_whole() {
+        let mut xml = concat!(
+            r#"<cols><col min="1" max="1" width="9"></col><col min="2" max="2" width="9"/></cols>"#,
+            r#"<sheetData/>"#
+        )
+        .to_string();
+        let cols = [col(1, 1, 9.0, false, false), col(2, 2, 9.0, false, true)];
+        patch_cols(&mut xml, &cols, &StyleMap::default()).unwrap();
+        assert_eq!(
+            xml,
+            concat!(
+                r#"<cols><col min="1" max="1" width="9"></col><col min="2" max="2" width="9" hidden="1"/></cols>"#,
+                r#"<sheetData/>"#
+            )
+        );
+    }
+
+    #[test]
+    fn layout_split_and_rejoined_col_keeps_original_string() {
+        // モデルで 1 と 2〜3 に分かれていても、同じ設定なら元の <col>（空白つき）のまま
+        let mut xml = r#"<cols><col min="1" max="3" width="9" /></cols><sheetData/>"#.to_string();
+        let cols = [
+            col(1, 1, 9.0, false, false),
+            col(2, 3, 9.0, false, false),
+            col(5, 5, 9.0, false, true),
+        ];
+        patch_cols(&mut xml, &cols, &StyleMap::default()).unwrap();
+        assert_eq!(
+            xml,
+            concat!(
+                r#"<cols><col min="1" max="3" width="9" /><col min="5" max="5" width="9" hidden="1"/></cols>"#,
+                r#"<sheetData/>"#
+            )
+        );
+    }
+
+    #[test]
+    fn layout_in_spans_checks_both_ends() {
+        let spans = [(2, 4), (7, 7)];
+        let got: Vec<i32> = (0..10).filter(|&r| in_spans(&spans, r)).collect();
+        assert_eq!(got, [2, 3, 4, 7]);
+        assert!(!in_spans(&[], 1));
     }
 }

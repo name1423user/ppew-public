@@ -124,3 +124,8 @@
 | crates/ppew-ooxml/src/save_pml/shape.rs | `Writer::rebuild_tree`（`s.source.path.len() > n` の `>`→`>=`。SH-M5-1m-c） | equivalent | 長さ n の path は `get(n)` が None なので同じ。同じ行の `&&`・`<`・`==` は `rebuild_tree_*` で捕まえる |
 | crates/ppew-ooxml/src/save_pml/shape.rs | `Writer::rebuild_tree`（`cross && !part.is_empty()` の `&&`→`\|\|`。SH-M5-1m-c） | equivalent | src_doc（祖先）は cross のときの remap にしか使わない。`!` の削除は `rebuild_tree_from_another_part_declares_namespaces` で捕まえる |
 | crates/ppew-ooxml/src/save_pml/shape.rs | `Writer::patch_shape`（画像の腕の `bp != np` を常に真。SH-M5-1m-c） | equivalent | 同じ画像なら patch_picture の条件はどれも偽で何も書かない。`!=`→`==`・常に偽は `patch_shape_touches_only_what_changed` で捕まえる |
+| crates/ppew-sml/src/layout_save.rs | `patch_cols`（`None if !out.is_empty()` を常に真） | equivalent | 変えた片が1つ以上あるときだけここへ来て、どの片も out に書くので out は空にならない（SH-M5-1m-a） |
+| crates/ppew-sml/src/layout_save.rs | `patch_rows`（`s < sd_end` を `<=`） | equivalent | sd_end は `</sheetData>` の位置で、そこから `<row ` は始まらない（SH-M5-1m-a） |
+| crates/ppew-sml/src/cond_save.rs | `fix_cond`（挿す位置の `**n != "conditionalFormatting"` を `==`） | equivalent | after に conditionalFormatting が混ざるだけで、この枝はシート直下にその要素が無いときだけ通る（SH-M5-1m-a） |
+| crates/ppew-sml/src/view_save.rs | `fix_validations`（`Some(r) if bad == 0` を常に真） | equivalent | 1つの dataValidation の文字を読むと、読めた規則か bad のどちらか1つだけが立つ（SH-M5-1m-a） |
+| crates/ppew-sml/src/view_save.rs | `fix_validations`（`None if n == 0` を常に偽） | equivalent | 本体が無く n == 0 なのは今の規則が x14 の元の規則と同じときで、並べ替えの操作が無いので規則は開いた時と同じ＝保存はここを呼ばない（SH-M5-1m-a） |
