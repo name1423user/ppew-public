@@ -285,3 +285,104 @@ fn theme() -> String {
         font("Calibri")
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::sync::Arc;
+
+    use ppew_core::model::{Chart, ChartKind, ChartRef, Emu, Image, Rect};
+
+    use super::*;
+
+    fn template() -> Shape {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/basic.pptx"
+        );
+        let pkg = ppew_core::package::open_package(path, &Limits::default()).unwrap(); // allow-compliance
+        load_presentation(&pkg).unwrap().slides[0].shapes[0].clone() // allow-compliance
+    }
+
+    fn chart(kind: Option<ChartKind>) -> Shape {
+        let mut s = template();
+        s.kind = ShapeKind::Chart(ChartRef {
+            part: "/ppt/charts/chart1.xml".into(),
+            chart: kind.map(|kind| Chart {
+                kind,
+                ..Chart::default()
+            }),
+        });
+        s
+    }
+
+    /// 読めたグラフ（面を除く）だけ残して部品名を外し、他のグラフはグループの中も含めて省いて数える。
+    #[test]
+    fn prepare_keeps_only_writable_charts() {
+        let mut group = template();
+        group.kind = ShapeKind::Group {
+            child_rect: Rect::default(),
+            children: vec![chart(Some(ChartKind::Unsupported("x".into())))],
+        };
+        let shapes = vec![
+            chart(Some(ChartKind::Line)),
+            chart(Some(ChartKind::Area)),
+            chart(None),
+            group,
+        ];
+        let mut omitted = 0;
+        let out = prepare(shapes, &mut HashMap::new(), &mut omitted);
+        assert_eq!(omitted, 3);
+        assert_eq!(out.len(), 2);
+        assert!(
+            matches!(&out[0].kind, ShapeKind::Chart(c) if c.part.is_empty()
+            && c.chart.as_ref().is_some_and(|c| c.kind == ChartKind::Line))
+        );
+        assert!(matches!(&out[1].kind, ShapeKind::Group { children, .. } if children.is_empty()));
+    }
+
+    /// 画像は `/ppt/media/imageN.ext` に付け替え、元の部品名が同じなら同じ部品にする。塗りの画像も同じ。
+    #[test]
+    fn images_are_renamed_once_per_part() {
+        let png: Arc<[u8]> = Arc::from(&b"\x89PNG\r\n\x1a\n.."[..]);
+        let img = |part: &str| Image {
+            part: part.into(),
+            data: png.clone(),
+        };
+        let mut images = HashMap::new();
+        let (mut a, mut b) = (img("/ppt/media/a.gif"), img("/ppt/media/a.gif"));
+        rename(&mut a, &mut images);
+        rename(&mut b, &mut images);
+        let mut fill = Fill::Image(img("/x/b.bin"));
+        media(&mut fill, &mut images);
+        assert_eq!(a.part, "/ppt/media/image1.png");
+        assert_eq!(b.part, "/ppt/media/image1.png");
+        assert!(matches!(&fill, Fill::Image(i) if i.part == "/ppt/media/image2.png"));
+        assert_eq!(images.len(), 2);
+        assert_eq!(images["/x/b.bin"].0, "/ppt/media/image2.png");
+    }
+
+    /// 骨組みの目次: 画像の拡張子の Default を足し、rels・xml は重ねない。
+    #[test]
+    fn skeleton_declares_image_extensions() {
+        let data: Arc<[u8]> = Arc::from(&b"x"[..]);
+        let images = HashMap::from([
+            (
+                "a".to_owned(),
+                ("/ppt/media/image1.png".to_owned(), data.clone()),
+            ),
+            ("b".to_owned(), ("/ppt/media/image2.xml".to_owned(), data)),
+        ]);
+        let zip = skeleton((Emu(100), Emu(200)), &images).unwrap(); // allow-compliance
+        let mut archive = zip::ZipArchive::new(Cursor::new(zip)).unwrap(); // allow-compliance
+        let mut ct = String::new();
+        archive
+            .by_name("[Content_Types].xml")
+            .unwrap() // allow-compliance
+            .read_to_string(&mut ct)
+            .unwrap(); // allow-compliance
+        assert!(ct.contains(r#"<Default Extension="png" ContentType="image/png"/>"#));
+        assert_eq!(ct.matches(r#"Extension="xml""#).count(), 1);
+        assert_eq!(ct.matches(r#"Extension="rels""#).count(), 1);
+    }
+}

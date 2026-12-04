@@ -293,6 +293,7 @@ fn not_a_file() -> SaveError {
 
 /// 差し替え（rename）をディスクに残すため親フォルダを fsync する。
 /// 差し替えは済んでいるので失敗は無視する（fsync できないファイルシステムがある）。
+// mutants: untested — 親フォルダの fsync は電源断のあとにしか効かず、テストで観測できない
 #[cfg(unix)]
 fn sync_parent(target: &Path) {
     if let Some(dir) = target.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -307,9 +308,18 @@ fn sync_parent(_target: &Path) {}
 
 /// `target` と同じフォルダに、まだ無い名前の一時ファイルを新しく作る。
 fn create_temp(target: &Path) -> Result<(PathBuf, File), SaveError> {
+    create_temp_with(target, temp_path)
+}
+
+/// `name` が返す名前でファイルを新しく作る。名前が使われていれば16回まで別の名前で試す
+/// （名前を差し替えられるのはテストで重なりを起こすため）。
+fn create_temp_with(
+    target: &Path,
+    mut name: impl FnMut(&Path) -> PathBuf,
+) -> Result<(PathBuf, File), SaveError> {
     let mut last = None;
     for _ in 0..16 {
-        let tmp = temp_path(target);
+        let tmp = name(target);
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -339,4 +349,79 @@ fn temp_path(path: &Path) -> PathBuf {
         h.write_u128(t.as_nanos());
     }
     path.with_file_name(format!(".{name}.ppew-{:016x}.tmp", h.finish()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ppew-save-{test}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap(); // allow-compliance
+        dir
+    }
+
+    fn io_kind<T>(r: Result<T, SaveError>) -> Option<io::ErrorKind> {
+        match r {
+            Err(SaveError::Io(e)) => Some(e.kind()),
+            _ => None,
+        }
+    }
+
+    /// 名前が使われているときだけ別の名前で試し、他の失敗はすぐ返す（16回で諦める）。
+    #[test]
+    fn create_temp_retries_only_taken_names() {
+        let dir = temp_dir("create_temp");
+        let taken = dir.join("taken");
+        fs::write(&taken, b"x").unwrap(); // allow-compliance
+        let target = dir.join("a.pptx");
+        let mut calls = 0;
+        let (tmp, _f) = create_temp_with(&target, |_| {
+            calls += 1;
+            if calls == 1 {
+                taken.clone()
+            } else {
+                dir.join("fresh")
+            }
+        })
+        .unwrap(); // allow-compliance
+        assert_eq!((tmp, calls), (dir.join("fresh"), 2));
+        assert_eq!(fs::read(&taken).unwrap(), b"x"); // allow-compliance
+        let mut calls = 0;
+        let r = create_temp_with(&target, |_| {
+            calls += 1;
+            dir.join("missing").join("x")
+        });
+        assert_eq!((io_kind(r), calls), (Some(io::ErrorKind::NotFound), 1));
+        let mut calls = 0;
+        let r = create_temp_with(&target, |_| {
+            calls += 1;
+            taken.clone()
+        });
+        assert_eq!(
+            (io_kind(r), calls),
+            (Some(io::ErrorKind::AlreadyExists), 16)
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// 指す先の無いリンクは「普通のファイルではない」、他の開けない理由はそのまま返す。
+    #[cfg(unix)]
+    #[test]
+    fn write_atomically_reports_why_it_cannot_open() {
+        let dir = temp_dir("atomic_kinds");
+        let link = dir.join("link.pptx");
+        std::os::unix::fs::symlink(dir.join("missing.pptx"), &link).unwrap(); // allow-compliance
+        let save = |p: &Path| write_atomically(p, |_| Ok(()), |_| Ok(()));
+        assert_eq!(io_kind(save(&link)), Some(io::ErrorKind::InvalidInput));
+        let plain = dir.join("plain");
+        fs::write(&plain, b"x").unwrap(); // allow-compliance
+        let kind = io_kind(save(&plain.join("a.pptx")));
+        assert!(
+            kind.is_some_and(|k| k != io::ErrorKind::InvalidInput && k != io::ErrorKind::NotFound),
+            "{kind:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

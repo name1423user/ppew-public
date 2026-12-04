@@ -1510,6 +1510,7 @@ fn fix_sections(root: &mut El, ids: &[u32], new_after: &HashMap<u32, Option<u32>
         for &id in ids {
             let mut s = member.get(&id).copied().unwrap_or_else(|| {
                 match new_after.get(&id).copied().flatten() {
+                    // mutants: equivalent — 割り当て済みの区分けはどれも prev 以下なので、どれを見つけても下の `.max(prev)` で prev になる
                     Some(p) => assigned.iter().find(|(i, _)| *i == p).map_or(prev, |a| a.1),
                     None => prev,
                 }
@@ -1731,5 +1732,567 @@ mod tests {
             v
         };
         assert_eq!(ids, ["1", "3", "10", "9", "9"]);
+    }
+
+    // ===== SH-M5-1m-k: missed の変異を値で捕まえる =====
+
+    const BASIC: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/basic.pptx"
+    );
+
+    type Edit<'e> = (&'e str, &'e dyn Fn(&str) -> String);
+
+    /// basic.pptx の部品を `edits` で書き換えたパッケージ。
+    fn patched(edits: &[Edit<'_>]) -> Package {
+        use std::io::Read;
+        let src = std::fs::read(BASIC).unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(src)).unwrap();
+        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        for i in 0..archive.len() {
+            let mut f = archive.by_index(i).unwrap();
+            let name = f.name().unwrap().into_owned();
+            let mut data = Vec::new();
+            f.read_to_end(&mut data).unwrap();
+            if let Some((_, edit)) = edits.iter().find(|(n, _)| *n == name) {
+                let edited = edit(std::str::from_utf8(&data).unwrap());
+                assert_ne!(edited.as_bytes(), &data[..], "{name} が変わっていない");
+                data = edited.into_bytes();
+            }
+            out.start_file(name, opts).unwrap();
+            out.write_all(&data).unwrap();
+        }
+        let bytes = out.finish().unwrap().into_inner();
+        ppew_core::package::open_package_bytes(bytes, &ppew_core::package::Limits::default())
+            .unwrap()
+    }
+
+    fn basic() -> (Package, Presentation) {
+        let pkg = patched(&[]);
+        let base = crate::load_presentation(&pkg).unwrap();
+        (pkg, base)
+    }
+
+    fn rels_of(part: &str, items: &[(&str, &str, &str, bool)]) -> RelsDoc {
+        let mut s = format!(r#"<Relationships xmlns="{NS_RELS}">"#);
+        for (id, ty, t, ext) in items {
+            let mode = if *ext {
+                r#" TargetMode="External""#
+            } else {
+                ""
+            };
+            s += &format!(r#"<Relationship Id="{id}" Type="{ty}" Target="{t}"{mode}/>"#);
+        }
+        s += "</Relationships>";
+        RelsDoc::new(part.to_owned(), Doc::parse(s.as_bytes()).unwrap(), false)
+    }
+
+    fn attr_list(e: &El, name: &str) -> Vec<String> {
+        let mut v = Vec::new();
+        e.walk(&mut |x| v.extend(x.attr(name).map(str::to_owned)));
+        v
+    }
+
+    /// 同じ関係（外部かどうかも含めて）は同じ Id、新しい関係は使われていない最小の `rId{件数+1}` 以上。
+    #[test]
+    fn rels_add_reuses_same_and_skips_used_ids() {
+        let mut r = rels_of(
+            "/ppt/slides/slide1.xml",
+            &[
+                ("rId1", REL_HYPERLINK, "https://a.example.com/", true),
+                ("rId3", REL_IMAGE, "../media/x.png", false),
+            ],
+        );
+        let rel = |ty: &str, target: &str, external: bool| Rel {
+            ty: ty.into(),
+            target: target.into(),
+            external,
+        };
+        assert_eq!(
+            r.add(&rel(REL_HYPERLINK, "https://a.example.com/", true)),
+            "rId1"
+        );
+        assert_eq!(r.add(&rel(REL_IMAGE, "../media/x.png", false)), "rId3");
+        assert!(!r.dirty);
+        // 2件使われているので rId3 から探し、rId3 は使われているので rId4
+        assert_eq!(r.add(&rel(REL_IMAGE, "../media/y.png", false)), "rId4");
+        assert_eq!(r.add(&rel(REL_HYPERLINK, "../media/x.png", false)), "rId5");
+        assert!(r.dirty);
+        assert_eq!(
+            attr_list(&r.doc.root, "Id"),
+            ["rId1", "rId3", "rId4", "rId5"]
+        );
+        assert_eq!(
+            r.get("rId4").map(|g| g.target),
+            Some("../media/y.png".to_owned())
+        );
+    }
+
+    #[test]
+    fn path_of_follows_named_children() {
+        let root = El::new("r")
+            .child_el(El::new("x"))
+            .child_el(El::new("b"))
+            .child_el(El::new("c").child_el(El::new("y")).child_el(El::new("d")));
+        assert_eq!(path_of(&root, &["c", "d"]), Some(vec![2, 1]));
+        assert_eq!(path_of(&root, &["b"]), Some(vec![1]));
+        assert_eq!(path_of(&root, &[]), Some(vec![]));
+        assert_eq!(path_of(&root, &["c", "z"]), None);
+    }
+
+    /// 内容の種類: Override は部品名（大文字小文字を区別しない）で引き、Default は無い拡張子だけ足す。
+    #[test]
+    fn content_types_override_and_default() {
+        let (pkg, base) = basic();
+        let mut w = Writer::new(&pkg, &base).unwrap();
+        let ct = br#"<Types xmlns="t"><Default Extension="PNG" ContentType="image/png"/><Override PartName="/ppt/A.xml" ContentType="ca"/><Override PartName="/ppt/b.xml" ContentType="cb"/></Types>"#;
+        w.content_types = Some((Doc::parse(ct).unwrap(), false));
+        assert_eq!(w.override_of("/ppt/a.xml").unwrap().as_deref(), Some("ca"));
+        assert_eq!(w.override_of("/PPT/B.xml").unwrap().as_deref(), Some("cb"));
+        assert_eq!(w.override_of("/ppt/c.xml").unwrap(), None);
+        w.add_default("png", "image/x").unwrap();
+        let defaults = |w: &Writer<'_>| {
+            w.content_types
+                .as_ref()
+                .map(|(d, dirty)| (attr_list(&d.root, "Extension"), *dirty))
+        };
+        assert_eq!(defaults(&w), Some((vec!["PNG".to_owned()], false)));
+        w.add_default("gif", "image/gif").unwrap();
+        assert_eq!(
+            defaults(&w),
+            Some((vec!["PNG".to_owned(), "gif".to_owned()], true))
+        );
+        let ct = w
+            .content_types
+            .as_ref()
+            .map(|(d, _)| d.root.clone())
+            .unwrap();
+        assert_eq!(attr_list(&ct, "ContentType")[3], "image/gif");
+    }
+
+    /// SmartArt のデータ: 最初の dataModelExt の関係を書き出す部品に足し（内部は相対を付け替える）、
+    /// Id が変わるときだけ dataModelExt の relId を直した写しにする。
+    #[test]
+    fn diagram_data_copies_with_the_new_rel_id() {
+        let (pkg, base) = basic();
+        let mut w = Writer::new(&pkg, &base).unwrap();
+        let (src, data) = ("/ppt/slides/slide9.xml", "/ppt/diagrams/data9.xml");
+        w.rels.insert(
+            part_key(src),
+            rels_of(
+                src,
+                &[
+                    (
+                        "rId1",
+                        "t/diagramDrawing",
+                        "../diagrams/drawing9.xml",
+                        false,
+                    ),
+                    ("rId2", "t/other", "../diagrams/other.xml", false),
+                ],
+            ),
+        );
+        let xml = br#"<dgm:dataModel xmlns:dgm="d" xmlns:dsp="s"><dgm:extLst><dsp:dataModelExt relId="rId1"/><dsp:dataModelExt relId="rId2"/></dgm:extLst><dgm:x relId="rId1"/></dgm:dataModel>"#;
+        w.docs
+            .insert(part_key(data), Rc::new(Doc::parse(xml).unwrap()));
+        // 書き出す部品の rId1 は別の関係なので、足した関係は rId2 になる
+        let target = "/ppt/a/b/slide10.xml";
+        w.rels.insert(
+            part_key(target),
+            rels_of(target, &[("rId1", "t/y", "z.xml", false)]),
+        );
+        let ctx = |t: &str| Ctx {
+            target: t.to_owned(),
+            root_ns: Vec::new(),
+        };
+        let name = w.diagram_data(&ctx(target), src, data).unwrap();
+        assert_eq!(name, "/ppt/diagrams/data1.xml");
+        let added = w.rels[&part_key(target)].get("rId2").unwrap();
+        assert_eq!(
+            (added.ty.as_str(), added.target.as_str()),
+            ("t/diagramDrawing", "../../diagrams/drawing9.xml")
+        );
+        let copy = Doc::parse(&w.out[&name]).unwrap();
+        assert_eq!(attr_list(&copy.root, "relId"), ["rId2", "rId2", "rId1"]);
+        // 同じ Id になるときは元のデータの部品をそのまま使う
+        let other = "/ppt/c/slide11.xml";
+        assert_eq!(w.diagram_data(&ctx(other), src, data).unwrap(), data);
+        assert_eq!(
+            w.rels[&part_key(other)].get("rId1").map(|r| r.target),
+            Some("../diagrams/drawing9.xml".to_owned())
+        );
+    }
+
+    /// 消した部品の先は辿らない。
+    #[test]
+    fn reachable_does_not_follow_removed_parts() {
+        let (pkg, base) = basic();
+        let mut w = Writer::new(&pkg, &base).unwrap();
+        let (main, slide) = ("/ppt/presentation.xml", "/ppt/slides/slide1.xml");
+        assert!(w.orig_reachable.contains(&part_key(slide)));
+        w.removed.insert(part_key(main));
+        let now = w.reachable().unwrap();
+        assert!(now.contains(&part_key(main)));
+        assert!(!now.contains(&part_key(slide)));
+    }
+
+    /// 使われなかった新しい画像の部品は消し、他の画像は残す。
+    #[test]
+    fn garbage_drops_only_unused_new_media() {
+        let (pkg, base) = basic();
+        let mut w = Writer::new(&pkg, &base).unwrap();
+        let unused = "/ppt/media/new1.png";
+        let kept = "/ppt/media/image1.png";
+        w.media.insert(unused.into(), Arc::from(&b"x"[..]));
+        w.media.insert(kept.into(), Arc::from(&b"y"[..]));
+        w.new_parts.insert(part_key(unused));
+        w.collect_garbage().unwrap();
+        assert_eq!(w.media.keys().collect::<Vec<_>>(), [kept]);
+        assert!(w.removed.contains(&part_key(unused)));
+    }
+
+    fn saved_part(pkg: &Package, base: &Presentation, pres: &Presentation, part: &str) -> String {
+        let out = save_presentation_to_vec(pkg, base, pres).unwrap();
+        let out =
+            ppew_core::package::open_package_bytes(out, &ppew_core::package::Limits::default())
+                .unwrap();
+        String::from_utf8(out.read_part(part).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn hiding_a_slide_writes_show_0() {
+        let (pkg, base) = basic();
+        let mut pres = base.clone();
+        pres.slides[1].hidden = true;
+        assert!(saved_part(&pkg, &base, &pres, "/ppt/slides/slide2.xml").contains(r#"show="0""#));
+    }
+
+    /// レイアウトの一覧が無い資料の新しいスライドは、写し元のスライドと同じレイアウトを指す。
+    #[test]
+    fn new_slide_without_layouts_uses_the_template_layout() {
+        let (pkg, base) = basic();
+        let mut bare = base.clone();
+        bare.layouts.clear();
+        let mut w = Writer::new(&pkg, &bare).unwrap();
+        let name = w.new_slide(&base.slides[0]).unwrap();
+        assert_eq!(name, "/ppt/slides/slide6.xml");
+        let layout = w.rels[&part_key(&name)]
+            .rels()
+            .find(|e| e.attr("Type") == Some(REL_LAYOUT))
+            .and_then(|e| e.attr("Target"))
+            .map(str::to_owned);
+        assert_eq!(layout.as_deref(), Some("../slideLayouts/slideLayout1.xml"));
+    }
+
+    /// 図形を変えて書き直すスライドでも、変えていない背景（理解しない bgRef）と、図形の間の
+    /// 理解しない要素の位置はそのまま。
+    #[test]
+    fn rewritten_slide_keeps_background_and_unknown_element_in_place() {
+        let edit = |s: &str| {
+            s.replace(
+                "<p:cSld><p:spTree>",
+                r#"<p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg2"/></p:bgRef></p:bg><p:spTree>"#,
+            )
+            .replace("</p:sp><p:sp>", r#"</p:sp><x:k xmlns:x="urn:x"/><p:sp>"#)
+        };
+        let pkg = patched(&[("ppt/slides/slide1.xml", &edit)]);
+        let base = crate::load_presentation(&pkg).unwrap();
+        let mut pres = base.clone();
+        let shape = pres.slides[0]
+            .shapes
+            .iter_mut()
+            .find(|s| !s.inherited)
+            .unwrap();
+        shape.transform.rotation += 1;
+        let xml = saved_part(&pkg, &base, &pres, "/ppt/slides/slide1.xml");
+        assert!(xml.contains(r#"<p:bgRef idx="1001">"#) && xml.contains(r#"val="bg2""#));
+        assert!(!xml.contains("p:bgPr"));
+        let at = |s: &str| xml.find(s).unwrap();
+        assert!(at("Title 1") < at("<x:k") && at("<x:k") < at("Subtitle 2"));
+    }
+
+    /// スライドの並び: 残るスライドは元の項目、新しいスライドは新しい番号、読めない項目は後ろに残し、
+    /// 消したスライドの関係と目的別スライドショーの参照を外す。
+    #[test]
+    fn slide_list_keeps_entries_and_drops_removed_references() {
+        let pres_edit = |s: &str| {
+            s.replace(
+                "</p:sldIdLst>",
+                r#"<p:sldId id="300" r:id="rId20"/><p:sldId id="400" r:id="rId99"/></p:sldIdLst>"#,
+            )
+            .replace(
+                "<p:defaultTextStyle>",
+                r#"<p:custShowLst><p:custShow name="c" id="0"><p:sldLst><p:sld r:id="rId9"/><p:sld r:id="rId8"/></p:sldLst></p:custShow></p:custShowLst><p:defaultTextStyle>"#,
+            )
+        };
+        // 部品の無いスライドへの関係（新しいスライドの名前と重なる）
+        let rels_edit = |s: &str| {
+            s.replace(
+                "</Relationships>",
+                &format!(r#"<Relationship Id="rId20" Type="{REL_SLIDE}" Target="slides/slide6.xml"/></Relationships>"#),
+            )
+        };
+        let pkg = patched(&[
+            ("ppt/presentation.xml", &pres_edit),
+            ("ppt/_rels/presentation.xml.rels", &rels_edit),
+        ]);
+        let base = basic().1;
+        let mut w = Writer::new(&pkg, &base).unwrap();
+        let new = w.new_part_name("/ppt/slides/", "slide", ".xml");
+        assert_eq!(new, "/ppt/slides/slide6.xml");
+        w.new_parts.insert(part_key(&new));
+        let order: Vec<String> = [2, 1, 4, 5]
+            .iter()
+            .map(|n| format!("/ppt/slides/slide{n}.xml"))
+            .chain([new])
+            .collect();
+        w.write_slide_list(&order).unwrap();
+        let main = "/ppt/presentation.xml";
+        let root = Doc::parse(&w.out[main]).unwrap().root;
+        let list: Vec<(String, String)> = root
+            .child("p:sldIdLst")
+            .unwrap()
+            .els()
+            .map(|e| {
+                (
+                    e.attr("id").unwrap_or_default().to_owned(),
+                    e.attr("r:id").unwrap_or_default().to_owned(),
+                )
+            })
+            .collect();
+        let want = [
+            ("257", "rId8"),
+            ("256", "rId7"),
+            ("259", "rId10"),
+            ("260", "rId11"),
+            ("401", "rId20"),
+            ("400", "rId99"),
+        ]
+        .map(|(a, b)| (a.to_owned(), b.to_owned()));
+        assert_eq!(list, want);
+        let shows = root.child("p:custShowLst").unwrap();
+        assert_eq!(attr_list(shows, "r:id"), ["rId8"]);
+        let rels = &w.rels[&part_key(main)];
+        assert!(rels.get("rId9").is_none());
+        assert!(rels.get("rId8").is_some());
+    }
+
+    /// 写す要素: 祖先の名前空間宣言は、要素にも書き出す部品のルートにも同じ宣言が無いときだけ足す。
+    /// 関係の Id として付け替えるのは `r:` の属性だけ。
+    #[test]
+    fn remap_declares_missing_namespaces_and_only_follows_r_attrs() {
+        let (pkg, base) = basic();
+        let mut w = Writer::new(&pkg, &base).unwrap();
+        let (src, target) = ("/ppt/slides/slide8.xml", "/ppt/slides/slide9.xml");
+        w.rels.insert(
+            part_key(src),
+            rels_of(
+                src,
+                &[
+                    ("rId1", REL_IMAGE, "../media/a.png", false),
+                    ("rId2", REL_IMAGE, "../media/b.png", false),
+                ],
+            ),
+        );
+        let anc = El::new("p:sld")
+            .with("xmlns:x", "urn:x")
+            .with("xmlns:a", NS_A)
+            .with("xmlns:y", "urn:y")
+            .with("xmlns:q", "urn:q");
+        let ctx = Ctx {
+            target: target.into(),
+            root_ns: vec![
+                ("xmlns:a".into(), NS_A.into()),
+                ("xmlns:y".into(), "urn:other".into()),
+            ],
+        };
+        let mut el = El::new("x:a")
+            .with("xmlns:q", "urn:q2")
+            .with("name", "rId1")
+            .child_el(El::new("x:b").with("r:embed", "rId2"));
+        w.remap(&ctx, src, &mut el, None, &[&anc]).unwrap();
+        let attrs: Vec<(&str, &str)> = el
+            .attrs
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            attrs,
+            [
+                ("xmlns:q", "urn:q2"),
+                ("name", "rId1"),
+                ("xmlns:x", "urn:x"),
+                ("xmlns:y", "urn:y")
+            ]
+        );
+        let rels = &w.rels[&part_key(target)];
+        assert_eq!(rels.rels().count(), 1);
+        let id = el.child("x:b").and_then(|b| b.attr("r:embed")).unwrap();
+        assert_eq!(
+            rels.get(id).map(|r| r.target),
+            Some("../media/b.png".to_owned())
+        );
+    }
+
+    #[test]
+    fn find_chart_matches_the_part_inside_groups() {
+        let (_, base) = basic();
+        let chart = |part: &str, title: &str| {
+            let mut s = base.slides[0].shapes[0].clone();
+            s.kind = ShapeKind::Chart(ppew_core::model::ChartRef {
+                part: part.into(),
+                chart: Some(Chart {
+                    title: Some(title.into()),
+                    ..Chart::default()
+                }),
+            });
+            s
+        };
+        let one = chart("/ppt/charts/chart1.xml", "one");
+        let mut group = base.slides[0].shapes[0].clone();
+        group.kind = ShapeKind::Group {
+            child_rect: ppew_core::model::Rect::default(),
+            children: vec![one.clone(), chart("/ppt/charts/chart2.xml", "two")],
+        };
+        let title = |s: &Shape, p: &str| find_chart(s, p).and_then(|c| c.title.clone());
+        assert_eq!(
+            title(&group, "/PPT/charts/chart2.xml").as_deref(),
+            Some("two")
+        );
+        assert_eq!(
+            title(&one, "/ppt/charts/chart1.xml").as_deref(),
+            Some("one")
+        );
+        assert_eq!(title(&one, "/ppt/charts/chart2.xml"), None);
+    }
+
+    #[test]
+    fn same_els_ignores_only_whitespace_text() {
+        let a = El::new("a")
+            .with("x", 1)
+            .child_el(El::new("b").child_el(El::new("c")))
+            .child_el(El::new("d"));
+        assert!(same_els(&a, &a.clone()));
+        let changed = |f: &dyn Fn(&mut El)| {
+            let mut b = a.clone();
+            f(&mut b);
+            same_els(&a, &b)
+        };
+        assert!(!changed(&|b| b.name = "z".into()));
+        assert!(!changed(&|b| b.set("x", Some("2".into()))));
+        assert!(!changed(&|b| b.kids.push(Kid::El(El::new("e")))));
+        assert!(!changed(&|b| {
+            if let Some(Kid::El(c)) = b.kids.first_mut() {
+                c.name = "q".into();
+            }
+        }));
+        assert!(changed(&|b| b.kids.push(Kid::Raw(b" \r\n\t".to_vec()))));
+        assert!(!changed(&|b| b.kids.push(Kid::Raw(b"t".to_vec()))));
+    }
+
+    #[test]
+    fn ensure_ns_adds_standard_prefixes_and_rejects_others() {
+        let mut root = El::new("p:sld").with("xmlns:p", NS_P);
+        ensure_ns(&mut root).unwrap();
+        assert_eq!(root.attr("xmlns:a"), Some(NS_A));
+        assert_eq!(root.attr("xmlns:p"), Some(NS_P));
+        assert_eq!(root.attr("xmlns:r"), Some(NS_R));
+        let mut other = El::new("p:sld").with("xmlns:a", "urn:other");
+        assert!(matches!(
+            ensure_ns(&mut other),
+            Err(SaveError::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn minimal_slide_has_the_tree_header() {
+        let names = |kids: &[Kid]| -> Vec<String> {
+            kids.iter()
+                .filter_map(|k| match k {
+                    Kid::El(e) => Some(e.name.clone()),
+                    Kid::Raw(_) => None,
+                })
+                .collect()
+        };
+        let header = minimal_tree_header();
+        assert_eq!(names(&header), ["p:nvGrpSpPr", "p:grpSpPr"]);
+        let Some(Kid::El(nv)) = header.first() else {
+            panic!("p:nvGrpSpPr が無い");
+        };
+        assert_eq!(nv.child("p:cNvPr").and_then(|c| c.attr("id")), Some("1"));
+        let Some(Kid::El(gr)) = header.get(1) else {
+            panic!("p:grpSpPr が無い");
+        };
+        let xfrm = gr.child("a:xfrm").unwrap();
+        assert_eq!(names(&xfrm.kids), ["a:off", "a:ext", "a:chOff", "a:chExt"]);
+        let slide = minimal_slide();
+        assert_eq!(slide.name, "p:sld");
+        assert_eq!(
+            (
+                slide.attr("xmlns:a"),
+                slide.attr("xmlns:p"),
+                slide.attr("xmlns:r")
+            ),
+            (Some(NS_A), Some(NS_P), Some(NS_R))
+        );
+        let tree = slide
+            .child("p:cSld")
+            .and_then(|c| c.child("p:spTree"))
+            .unwrap();
+        assert_eq!(tree.kids, header);
+        assert!(
+            slide
+                .child("p:clrMapOvr")
+                .and_then(|c| c.child("a:masterClrMapping"))
+                .is_some()
+        );
+    }
+
+    /// 同じクリックの効果のうち無くなった図形の分だけ外し、効果でない入れ物（p:excl）と残る図形の
+    /// 組み立ての指定は残す。何も外さないときは組み立ての指定にも触らない。
+    #[test]
+    fn timing_drops_only_missing_effects() {
+        let effect = |id: u32, spid: u32| {
+            format!(
+                r#"<p:par><p:cTn id="{id}" presetClass="entr"><p:childTnLst><p:set><p:cBhvr><p:tgtEl><p:spTgt spid="{spid}"/></p:tgtEl></p:cBhvr></p:set></p:childTnLst></p:cTn></p:par>"#
+            )
+        };
+        let xml = format!(
+            r#"<p:sld xmlns:p="p"><p:timing><p:tnLst><p:par><p:cTn id="1"><p:childTnLst><p:seq><p:cTn id="2" nodeType="mainSeq"><p:childTnLst><p:par><p:cTn id="3"><p:childTnLst><p:par><p:cTn id="4"><p:childTnLst>{}{}</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:seq><p:excl><p:cTn id="20"><p:childTnLst/></p:cTn></p:excl></p:childTnLst></p:cTn></p:par></p:tnLst><p:bldLst><p:bldP spid="7" grpId="0"/><p:bldP spid="8" grpId="0"/><p:bldP spid="9" grpId="0"/></p:bldLst></p:timing></p:sld>"#,
+            effect(5, 7),
+            effect(6, 8)
+        );
+        let ids = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<HashSet<_>>();
+        let mut root = parse(&xml);
+        let keep = root.clone();
+        fix_timing(&mut root, &ids(&["7", "8"]));
+        assert_eq!(root, keep);
+        fix_timing(&mut root, &ids(&["8", "9"]));
+        let timing = root.child("p:timing").unwrap();
+        assert_eq!(attr_list(timing.child("p:tnLst").unwrap(), "spid"), ["8"]);
+        assert_eq!(
+            attr_list(timing.child("p:bldLst").unwrap(), "spid"),
+            ["8", "9"]
+        );
+        let mut excl = 0;
+        timing.walk(&mut |e| excl += usize::from(e.name == "p:excl"));
+        assert_eq!(excl, 1);
+    }
+
+    #[test]
+    fn sections_change_only_the_first_section_list() {
+        let list = r#"<p14:sectionLst><p14:section name="A"><p14:sldIdLst><p14:sldId id="256"/><p14:sldId id="257"/></p14:sldIdLst></p14:section></p14:sectionLst>"#;
+        let mut root = parse(&format!(
+            r#"<p:presentation xmlns:p="p" xmlns:p14="q"><p:extLst><p:ext>{list}</p:ext><p:ext>{list}</p:ext></p:extLst></p:presentation>"#
+        ));
+        fix_sections(&mut root, &[257], &HashMap::new());
+        let mut lists = Vec::new();
+        root.walk(&mut |e| {
+            if e.local() == "sldIdLst" {
+                lists.push(attr_list(e, "id"));
+            }
+        });
+        assert_eq!(lists, [vec!["257"], vec!["256", "257"]]);
     }
 }
