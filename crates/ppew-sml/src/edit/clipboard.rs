@@ -587,6 +587,7 @@ impl Workbook {
                         continue;
                     };
                     if plan.contains_key(&(i, r, c))
+                        // mutants: equivalent — この行の `||`→`&&`: 計画にある位置は元の範囲か貼り付け先だけなので `(計画 && 元) || 先` と同じ
                         || (i == from_sheet && contains(from, r, c))
                         || (i == sheet && contains(rect, r, c))
                     {
@@ -885,5 +886,287 @@ mod tests {
     fn clipboard_size_check_exact_and_one_over() {
         assert!(check_size(PASTE_MAX_CELLS).is_ok());
         assert!(check_size(PASTE_MAX_CELLS + 1).is_err());
+    }
+
+    // ---- SH-M5-1m-g: mutants run 47263643359 の missed を値で捕まえる ----
+
+    use crate::{Edit, FormatChange};
+
+    fn run(
+        wb: &mut Workbook,
+        from: CellRange,
+        to: CellRange,
+        kind: PasteKind,
+        cut: bool,
+    ) -> Result<Done, String> {
+        wb.run_paste(0, from, 0, to, kind, cut)
+    }
+
+    fn merge(wb: &mut Workbook, sheet: u32, range: CellRange) {
+        wb.apply(Edit::Merge { sheet, range }).unwrap();
+    }
+
+    fn sorted(mut v: Vec<(u32, u32, u32, u32)>) -> Vec<(u32, u32, u32, u32)> {
+        v.sort_unstable();
+        v
+    }
+
+    #[test]
+    fn mut_1m_g_bad_range_is_refused() {
+        let mut wb = blank();
+        wb.set_input(0, 1, 1, "1").unwrap();
+        for from in [(0, 1, 0, 1), (2, 1, 1, 1)] {
+            let r = run(&mut wb, from, (3, 3, 3, 3), PasteKind::All, false);
+            assert_eq!(
+                r.err().as_deref(),
+                Some("範囲が正しくありません"),
+                "{from:?}"
+            );
+        }
+        assert_eq!(wb.value(0, 3, 3), Value::Empty);
+    }
+
+    #[test]
+    fn mut_1m_g_cut_to_same_cell_of_other_sheet_moves() {
+        let mut wb = blank();
+        wb.apply(Edit::AddSheet {
+            at: 1,
+            name: Some("T".into()),
+        })
+        .unwrap();
+        wb.set_input(0, 1, 1, "5").unwrap();
+        wb.run_paste(0, (1, 1, 1, 1), 1, (1, 1, 1, 1), PasteKind::All, true)
+            .unwrap();
+        assert_eq!(wb.value(1, 1, 1), Value::Number(5.0));
+        assert_eq!(wb.cell_input(0, 1, 1), "");
+    }
+
+    #[test]
+    fn mut_1m_g_merge_partly_in_source_is_not_copied() {
+        let mut wb = blank();
+        wb.set_input(0, 1, 1, "a").unwrap();
+        merge(&mut wb, 0, (1, 2, 1, 3));
+        run(&mut wb, (1, 1, 1, 2), (5, 1, 5, 1), PasteKind::All, false).unwrap();
+        assert_eq!(wb.merges(0), vec![(0, 1, 0, 2)]);
+    }
+
+    #[test]
+    fn mut_1m_g_work_counts_cells_plus_merges_exact_and_one_over() {
+        let mut wb = blank();
+        wb.set_input(0, 1, 1, "x").unwrap();
+        let ws = wb.model.workbook.worksheet_mut(0).unwrap();
+        // 元の結合 A1:B1（セルは A1 だけ）と、貼り付け先に一部だけ掛かる結合 B3:C3
+        for (row, column) in [(1, 1), (3, 2)] {
+            ws.merged_cells.push(MergedCell {
+                row,
+                column,
+                width: 2,
+                height: 1,
+            });
+        }
+        // 1回に書くのは (セル 1 + 結合 1) × 繰り返しの回数
+        let half = (PASTE_MAX_CELLS / 2) as i32;
+        let exact = run(
+            &mut wb,
+            (1, 1, 1, 2),
+            (2, 1, 1 + half, 2),
+            PasteKind::All,
+            false,
+        );
+        assert_eq!(
+            exact.err().as_deref(),
+            Some(MERGE_PART),
+            "ちょうどは大きさで断らない"
+        );
+        let over = run(
+            &mut wb,
+            (1, 1, 1, 2),
+            (2, 1, 2 + half, 2),
+            PasteKind::All,
+            false,
+        );
+        assert_eq!(over.err().as_deref(), Some(TOO_MANY), "1つ超え");
+    }
+
+    #[test]
+    fn mut_1m_g_cut_merge_within_sheet_moves_it() {
+        let mut wb = blank();
+        wb.set_input(0, 1, 1, "m").unwrap();
+        merge(&mut wb, 0, (1, 1, 1, 2));
+        run(&mut wb, (1, 1, 1, 2), (3, 1, 3, 1), PasteKind::All, true).unwrap();
+        assert_eq!(wb.merges(0), vec![(2, 0, 2, 1)]);
+        assert_eq!(wb.cell_input(0, 3, 1), "m");
+    }
+
+    #[test]
+    fn mut_1m_g_one_cell_tiled_over_merge_corner_is_refused() {
+        let mut wb = blank();
+        wb.set_input(0, 1, 1, "1").unwrap();
+        merge(&mut wb, 0, (1, 4, 1, 5));
+        // 1セルを D1:D2 へ繰り返す。D1:E1 の結合は左上が同じでも一部だけ掛かる
+        let r = run(&mut wb, (1, 1, 1, 1), (1, 4, 2, 4), PasteKind::All, false);
+        assert_eq!(r.err().as_deref(), Some(MERGE_PART));
+        assert_eq!(wb.merges(0), vec![(0, 3, 0, 4)]);
+    }
+
+    #[test]
+    fn mut_1m_g_tiled_merges_land_at_each_tile() {
+        let mut wb = blank();
+        wb.set_input(0, 1, 1, "m").unwrap();
+        merge(&mut wb, 0, (1, 1, 2, 2));
+        // A1:B2 を D4:G7 へ（2×2 回）
+        run(&mut wb, (1, 1, 2, 2), (4, 4, 7, 7), PasteKind::All, false).unwrap();
+        assert_eq!(
+            sorted(wb.merges(0)),
+            vec![
+                (0, 0, 1, 1),
+                (3, 3, 4, 4),
+                (3, 5, 4, 6),
+                (5, 3, 6, 4),
+                (5, 5, 6, 6)
+            ]
+        );
+        for (r, c) in [(4, 4), (4, 6), (6, 4), (6, 6)] {
+            assert_eq!(wb.cell_input(0, r, c), "m", "{r},{c}");
+        }
+    }
+
+    #[test]
+    fn mut_1m_g_tiled_values_land_at_each_tile() {
+        let mut wb = blank();
+        wb.set_input(0, 1, 1, "1").unwrap();
+        wb.set_input(0, 1, 2, "2").unwrap();
+        run(&mut wb, (1, 1, 1, 2), (1, 4, 1, 7), PasteKind::All, false).unwrap();
+        let row: Vec<Value> = (4..=7).map(|c| wb.value(0, 1, c)).collect();
+        let n = Value::Number;
+        assert_eq!(row, vec![n(1.0), n(2.0), n(1.0), n(2.0)]);
+        wb.set_input(0, 2, 1, "3").unwrap();
+        run(&mut wb, (1, 1, 2, 1), (4, 1, 7, 1), PasteKind::All, false).unwrap();
+        let col: Vec<Value> = (4..=7).map(|r| wb.value(0, r, 1)).collect();
+        assert_eq!(col, vec![n(1.0), n(3.0), n(1.0), n(3.0)]);
+    }
+
+    #[test]
+    fn mut_1m_g_values_skip_hidden_cells_of_merge() {
+        let mut wb = blank();
+        wb.set_input(0, 1, 1, "1").unwrap();
+        wb.set_input(0, 1, 2, "2").unwrap();
+        merge(&mut wb, 0, (1, 4, 1, 5));
+        run(
+            &mut wb,
+            (1, 1, 1, 2),
+            (1, 4, 1, 4),
+            PasteKind::Values,
+            false,
+        )
+        .unwrap();
+        assert_eq!(wb.value(0, 1, 4), Value::Number(1.0), "結合の左上には書く");
+        assert_eq!(wb.value(0, 1, 5), Value::Empty, "隠れたセルには書かない");
+        assert_eq!(wb.merges(0), vec![(0, 3, 0, 4)]);
+    }
+
+    fn flags(wb: &Workbook, r: i32, c: i32) -> (bool, bool, bool) {
+        let f = wb.cell_style(0, r as u32 - 1, c as u32 - 1);
+        (f.bold, f.italic, f.underline)
+    }
+
+    fn style(wb: &mut Workbook, range: CellRange, k: usize) {
+        let mut change = FormatChange::default();
+        match k {
+            0 => change.bold = Some(true),
+            1 => change.italic = Some(true),
+            _ => change.underline = Some(true),
+        }
+        wb.apply(Edit::SetFormat {
+            sheet: 0,
+            range,
+            change,
+        })
+        .unwrap();
+    }
+
+    const B: (bool, bool, bool) = (true, false, false);
+    const I: (bool, bool, bool) = (false, true, false);
+    const U: (bool, bool, bool) = (false, false, true);
+
+    #[test]
+    fn mut_1m_g_empty_source_rows_style_the_matching_dest_row() {
+        let mut wb = blank();
+        // 元 B2:B4 はセルが無く、行の書式だけ（2 太字・3 斜体・4 下線）
+        for k in 0..3 {
+            let r = 2 + k as i32;
+            style(&mut wb, (r, 1, r, LAST_COL), k);
+        }
+        for r in 5..=7 {
+            wb.set_input(0, r, 5, "x").unwrap();
+        }
+        run(&mut wb, (2, 2, 4, 2), (5, 5, 7, 5), PasteKind::All, false).unwrap();
+        let got: Vec<_> = (5..=7).map(|r| flags(&wb, r, 5)).collect();
+        assert_eq!(got, vec![B, I, U]);
+        assert_eq!(wb.cell_input(0, 5, 5), "");
+    }
+
+    #[test]
+    fn mut_1m_g_empty_source_cols_style_the_matching_dest_col() {
+        let mut wb = blank();
+        for k in 0..3 {
+            let c = 2 + k as i32;
+            style(&mut wb, (1, c, LAST_ROW, c), k);
+        }
+        for c in 5..=7 {
+            wb.set_input(0, 5, c, "x").unwrap();
+        }
+        run(&mut wb, (2, 2, 2, 4), (5, 5, 5, 7), PasteKind::All, false).unwrap();
+        let got: Vec<_> = (5..=7).map(|c| flags(&wb, 5, c)).collect();
+        assert_eq!(got, vec![B, I, U]);
+    }
+
+    #[test]
+    fn mut_1m_g_cut_removes_source_formula_inside_moved_range() {
+        let mut wb = blank();
+        wb.set_input(0, 1, 1, "=B1").unwrap();
+        wb.set_input(0, 1, 2, "1").unwrap();
+        run(&mut wb, (1, 1, 1, 2), (5, 1, 5, 1), PasteKind::All, true).unwrap();
+        assert_eq!(wb.cell_input(0, 1, 1), "");
+        assert_eq!(wb.cell_input(0, 5, 1), "=B5");
+        assert_eq!(wb.value(0, 5, 1), Value::Number(1.0));
+    }
+
+    #[test]
+    fn mut_1m_g_cut_follows_reference_from_other_sheet_at_dest_coords() {
+        let mut wb = blank();
+        wb.apply(Edit::AddSheet {
+            at: 1,
+            name: Some("T".into()),
+        })
+        .unwrap();
+        wb.set_input(0, 1, 1, "5").unwrap();
+        // 別のシートの、貼り付け先と同じ番地のセル
+        wb.set_input(1, 3, 1, "=Sheet1!A1").unwrap();
+        run(&mut wb, (1, 1, 1, 1), (3, 1, 3, 1), PasteKind::All, true).unwrap();
+        assert_eq!(wb.value(1, 3, 1), Value::Number(5.0));
+        assert_eq!(wb.cell_input(1, 3, 1), "=Sheet1!A3");
+    }
+
+    #[test]
+    fn mut_1m_g_check_arrays_bounds() {
+        let mut wb = blank();
+        wb.set_input(0, 1, 1, "1").unwrap();
+        wb.set_input(0, 2, 1, "2").unwrap();
+        // B1:B2 の配列数式
+        wb.model
+            .set_user_array_formula(0, 1, 2, 1, 2, "=A1:A2*10")
+            .unwrap();
+        wb.recalculate().unwrap();
+        let part = Err(ARRAY_PART.to_string());
+        // 配列のすぐ下・すぐ右は掛からない
+        assert_eq!(wb.check_arrays(0, (3, 2, 3, 2)), Ok(()));
+        assert_eq!(wb.check_arrays(0, (1, 3, 2, 3)), Ok(()));
+        assert_eq!(wb.check_arrays(0, (1, 2, 2, 2)), Ok(()));
+        assert_eq!(wb.check_arrays(0, (1, 1, 3, 3)), Ok(()));
+        // 上だけ・下だけに掛かる
+        assert_eq!(wb.check_arrays(0, (1, 2, 1, 2)), part);
+        assert_eq!(wb.check_arrays(0, (2, 2, 2, 2)), part);
+        assert_eq!(wb.check_arrays(0, (2, 1, 5, 5)), part);
     }
 }

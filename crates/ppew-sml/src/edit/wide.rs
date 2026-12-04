@@ -565,6 +565,7 @@ impl Workbook {
 
     /// 長方形を作りうる操作か（広い範囲の書式）。
     fn may_go_wide(&self, edit: &Edit) -> bool {
+        // mutants: equivalent — `true` にしても、長方形が無ければ前後の処理は何もせず `run` と同じ結果を返す（分け目は速さだけ）
         matches!(edit, Edit::SetFormat { range, .. }
             if super::fmt_mode(*range) == super::Mode::Cells && area(*range) >= self.wide_min())
     }
@@ -638,6 +639,7 @@ impl Workbook {
             rc.insert(r + 1);
         }
         for &(a, b, _) in &look.cols {
+            // mutants: equivalent — `&&`→`||`: 範囲に重ならない列の書式の切れ目は範囲の外か端で、範囲の中の片を切らない
             if a <= range.3 && b >= range.1 {
                 cc.insert(a);
                 cc.insert(b.saturating_add(1));
@@ -901,5 +903,265 @@ mod tests {
         let (r, c) = edge_cuts(one);
         let e = edges_of(split(one, &r, &c)[1], one);
         assert!(e.top && e.bottom && !e.left && !e.right);
+    }
+
+    // ---- SH-M5-1m-g: mutants run 47263643359 の missed を値で捕まえる ----
+
+    fn set(v: &[i32]) -> BTreeSet<i32> {
+        v.iter().copied().collect()
+    }
+
+    fn wide(range: CellRange, s: i32) -> Wide {
+        Wide {
+            range,
+            s,
+            style: Style::default(),
+        }
+    }
+
+    #[test]
+    fn mut_1m_g_edge_cuts_values() {
+        assert_eq!(
+            edge_cuts((2, 2, 5, 10)),
+            (set(&[2, 3, 5, 6]), set(&[2, 3, 10, 11]))
+        );
+    }
+
+    #[test]
+    fn mut_1m_g_plan_len_sums_all_parts() {
+        let e = Edges {
+            top: false,
+            bottom: false,
+            left: false,
+            right: false,
+        };
+        let w = wide((1, 1, 1, 1), 1);
+        let plan = Plan {
+            keep: vec![w.clone(); 2],
+            restyle: vec![((1, 1, 1, 1), w, e); 3],
+            fresh: vec![((1, 1, 1, 1), 0, e); 1],
+        };
+        assert_eq!(plan.len(), 6);
+    }
+
+    #[test]
+    fn mut_1m_g_wide_min_zero_means_default() {
+        let mut wb = crate::new_workbook().unwrap();
+        wb.set_wide_min_cells(1);
+        assert_eq!(wb.wide_min(), 1);
+        wb.set_wide_min_cells(0);
+        assert_eq!(wb.wide_min(), WIDE_MIN_CELLS);
+        wb.set_wide_min_cells(-1);
+        assert_eq!(wb.wide_min(), WIDE_MIN_CELLS);
+    }
+
+    #[test]
+    fn mut_1m_g_wide_origin_reads_mark() {
+        let mut wb = crate::new_workbook().unwrap();
+        wb.history.fmt_cells.insert((0, 1, 1), 7);
+        assert_eq!(wb.wide_origin((0, 1, 1)), 7);
+        assert_eq!(wb.wide_origin((0, 2, 2)), 0);
+    }
+
+    #[test]
+    fn mut_1m_g_wide_uses_counts_unmarked_cells() {
+        let mut wb = crate::new_workbook().unwrap();
+        // 長方形 A1:B2 の A1・A2・B2 はセル、B1 だけが長方形に頼る
+        for (r, c) in [(1, 1), (2, 1), (2, 2)] {
+            wb.set_input(0, r, c, "x").unwrap();
+        }
+        wb.history.wide.insert(0, vec![wide((1, 1, 2, 2), 5)]);
+        // A1 はセルがあり、E1 は長方形の外（並びでは範囲に入る）
+        wb.history.fmt_cells.insert((0, 1, 1), 9);
+        wb.history.fmt_cells.insert((0, 1, 2), 3);
+        wb.history.fmt_cells.insert((0, 1, 5), 6);
+        // 頼る位置 1 つ = 控えた 1 つ（ちょうど）なら (s, 0) は足さない
+        assert_eq!(wb.wide_uses(0), BTreeSet::from([(5, 3)]));
+        // 控えが無ければ 1 つ超え
+        wb.history.fmt_cells.remove(&(0, 1, 2));
+        assert_eq!(wb.wide_uses(0), BTreeSet::from([(5, 0)]));
+    }
+
+    fn bold_book(range: CellRange) -> Workbook {
+        let mut wb = crate::new_workbook().unwrap();
+        wb.set_wide_min_cells(1);
+        bold(&mut wb, range);
+        assert!(!wb.wide_list(0).is_empty());
+        wb
+    }
+
+    fn is_bold(wb: &Workbook, r: i32, c: i32) -> bool {
+        wb.cell_style(0, r as u32 - 1, c as u32 - 1).bold
+    }
+
+    fn has_cell(wb: &Workbook, r: i32, c: i32) -> bool {
+        wb.model
+            .workbook
+            .worksheet(0)
+            .is_ok_and(|ws| ws.cell(r, c).is_some())
+    }
+
+    #[test]
+    fn mut_1m_g_inputs_in_book_keep_wide_format() {
+        let mut wb = bold_book((1, 1, 10, 5));
+        wb.apply(Edit::SetInputsInBook {
+            cells: vec![(0, 3, 3, "v".into())],
+        })
+        .unwrap();
+        assert_eq!(wb.cell_input(0, 3, 3), "v");
+        assert!(is_bold(&wb, 3, 3));
+    }
+
+    fn paste_values(from: CellRange, to: CellRange) -> Edit {
+        Edit::Paste {
+            from_sheet: 0,
+            from,
+            sheet: 0,
+            to,
+            kind: crate::PasteKind::Values,
+            cut: false,
+        }
+    }
+
+    #[test]
+    fn mut_1m_g_paste_to_one_cell_materializes_source_size() {
+        let mut wb = bold_book((1, 1, 20, 20));
+        for (r, c) in [(1, 1), (1, 2), (2, 1), (2, 2)] {
+            wb.set_input(0, r, c, "1").unwrap();
+        }
+        wb.apply(paste_values((1, 1, 2, 2), (4, 4, 4, 4))).unwrap();
+        for (r, c) in [(4, 4), (4, 5), (5, 4), (5, 5)] {
+            assert!(is_bold(&wb, r, c), "{r},{c}");
+            assert_eq!(wb.cell_input(0, r, c), "1");
+        }
+        // 貼り付け先のすぐ外はセルにしない
+        for (r, c) in [(6, 4), (6, 5), (4, 6), (5, 6), (6, 6)] {
+            assert!(!has_cell(&wb, r, c), "{r},{c}");
+            assert!(wb.wide_at(0, r, c).is_some());
+        }
+    }
+
+    #[test]
+    fn mut_1m_g_paste_to_one_row_range_materializes_the_range() {
+        let mut wb = bold_book((1, 1, 20, 20));
+        wb.set_input(0, 1, 1, "1").unwrap();
+        wb.apply(paste_values((1, 1, 1, 1), (4, 4, 4, 5))).unwrap();
+        for c in [4, 5] {
+            assert!(is_bold(&wb, 4, c), "{c}");
+            assert_eq!(wb.cell_input(0, 4, c), "1");
+        }
+        assert!(!has_cell(&wb, 5, 4));
+    }
+
+    #[test]
+    fn mut_1m_g_autofill_materializes_range() {
+        let mut wb = bold_book((1, 1, 10, 5));
+        wb.set_input(0, 1, 1, "1").unwrap();
+        wb.apply(Edit::AutoFill {
+            sheet: 0,
+            from: (1, 1, 1, 1),
+            to: (1, 1, 3, 1),
+        })
+        .unwrap();
+        for r in 1..=3 {
+            assert!(wb.wide_at(0, r, 1).is_none(), "{r}");
+            assert!(is_bold(&wb, r, 1), "{r}");
+        }
+        assert!(wb.wide_at(0, 4, 1).is_some());
+    }
+
+    #[test]
+    fn mut_1m_g_sort_materializes_range() {
+        let mut wb = bold_book((1, 1, 10, 5));
+        wb.set_input(0, 1, 1, "2").unwrap();
+        wb.set_input(0, 2, 1, "1").unwrap();
+        wb.apply(Edit::Sort {
+            sheet: 0,
+            range: (1, 1, 2, 1),
+            keys: vec![crate::SortKey {
+                col: 1,
+                descending: false,
+            }],
+            header: false,
+        })
+        .unwrap();
+        assert_eq!(wb.cell_input(0, 1, 1), "1");
+        assert!(wb.wide_at(0, 1, 1).is_none());
+        assert!(wb.wide_at(0, 2, 1).is_none());
+        assert!(wb.wide_at(0, 3, 1).is_some());
+    }
+
+    #[test]
+    fn mut_1m_g_add_pivot_materializes_all_wide_sheets() {
+        let mut wb = bold_book((20, 1, 30, 5));
+        for (r, k, v) in [(1, "k", "v"), (2, "a", "1"), (3, "b", "2")] {
+            wb.set_input(0, r, 1, k).unwrap();
+            wb.set_input(0, r, 2, v).unwrap();
+        }
+        wb.apply(Edit::AddPivot {
+            source_sheet: 0,
+            source: (1, 1, 3, 2),
+            dest: crate::PivotDest::NewSheet { at: 1, name: None },
+            rows: vec![],
+            cols: vec![],
+            pages: vec![],
+            data: vec![crate::DataField {
+                name: "合計 / v".into(),
+                field: 1,
+                subtotal: crate::Subtotal::Sum,
+            }],
+        })
+        .unwrap();
+        assert!(wb.wide_list(0).is_empty());
+        assert!(is_bold(&wb, 25, 3));
+        assert!(has_cell(&wb, 25, 3));
+    }
+
+    #[test]
+    fn mut_1m_g_shift_wide_keeps_last_row_exact_and_drops_one_over() {
+        let mut wb = crate::new_workbook().unwrap();
+        let st = |count| Structure {
+            sheet: 0,
+            cols: false,
+            insert: true,
+            at: 1,
+            count,
+        };
+        let w = wide((LAST_ROW - 1, 1, LAST_ROW, 1), 1);
+        wb.history.wide.insert(0, vec![w.clone()]);
+        wb.shift_wide(&st(1));
+        let ranges: Vec<CellRange> = wb.wide_list(0).iter().map(|w| w.range).collect();
+        assert_eq!(
+            ranges,
+            vec![(LAST_ROW, 1, LAST_ROW, 1)],
+            "最後の行ちょうどは残す"
+        );
+        wb.history.wide.insert(0, vec![w]);
+        wb.shift_wide(&st(2));
+        assert!(wb.wide_list(0).is_empty(), "最後の行を1つ超えたら捨てる");
+    }
+
+    #[test]
+    fn mut_1m_g_column_style_inside_range_splits_wide() {
+        let mut wb = crate::new_workbook().unwrap();
+        wb.set_wide_min_cells(1);
+        wb.apply(Edit::SetFormat {
+            sheet: 0,
+            range: (1, 3, LAST_ROW, 3),
+            change: FormatChange {
+                italic: Some(true),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+        bold(&mut wb, (1, 1, 10, 5));
+        assert!(!wb.wide_list(0).is_empty());
+        let f = |c: i32| {
+            let s = wb.cell_style(0, 4, c as u32 - 1);
+            (s.bold, s.italic)
+        };
+        assert_eq!(f(2), (true, false));
+        assert_eq!(f(3), (true, true), "列 C の書式（斜体）を残す");
+        assert_eq!(f(4), (true, false));
     }
 }

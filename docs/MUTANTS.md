@@ -133,3 +133,6 @@
 | crates/ppew-sml/src/cond_save.rs | `fix_cond`（挿す位置の `**n != "conditionalFormatting"` を `==`） | equivalent | after に conditionalFormatting が混ざるだけで、この枝はシート直下にその要素が無いときだけ通る（SH-M5-1m-a） |
 | crates/ppew-sml/src/view_save.rs | `fix_validations`（`Some(r) if bad == 0` を常に真） | equivalent | 1つの dataValidation の文字を読むと、読めた規則か bad のどちらか1つだけが立つ（SH-M5-1m-a） |
 | crates/ppew-sml/src/view_save.rs | `fix_validations`（`None if n == 0` を常に偽） | equivalent | 本体が無く n == 0 なのは今の規則が x14 の元の規則と同じときで、並べ替えの操作が無いので規則は開いた時と同じ＝保存はここを呼ばない（SH-M5-1m-a） |
+| crates/ppew-sml/src/edit/clipboard.rs | `Workbook::run_paste`（切り取りで数式を直す所の1つ目の `\|\|`→`&&`） | equivalent | 計画にある位置は元の範囲か貼り付け先だけで、元の範囲のセルはすべて計画にあるので `(計画 && 元) \|\| 先` と同じ（SH-M5-1m-g） |
+| crates/ppew-sml/src/edit/wide.rs | `Workbook::may_go_wide`（常に真） | equivalent | 長方形が無ければ前後の処理は何もせず、`run` と同じ結果を返す。分け目は速さだけ（SH-M5-1m-g） |
+| crates/ppew-sml/src/edit/wide.rs | `Workbook::wide_plan`（列の書式の重なり `a <= range.3 && b >= range.1` の `&&`→`\|\|`） | equivalent | 範囲に重ならない列の書式の切れ目は範囲の外か左端で、範囲の中の片を切らない。`<=`・`>=` の変異は `mut_1m_g_column_style_inside_range_splits_wide` で捕まえる（SH-M5-1m-g） |
