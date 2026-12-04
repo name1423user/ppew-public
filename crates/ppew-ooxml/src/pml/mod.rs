@@ -424,7 +424,12 @@ struct Layout {
     master: Rc<Master>,
 }
 
-type DiagramCache = RefCell<HashMap<(String, String), Result<Option<(Vec<Shape>, usize)>, ()>>>;
+/// 読んだ SmartArt の描画と、読む間に積まれた警告の種類（キャッシュから写す枠でも積み直す）。
+type DiagramEntry = (
+    Result<Option<(Vec<Shape>, usize)>, ()>,
+    Vec<LoadWarningKind>,
+);
+type DiagramCache = RefCell<HashMap<(String, String), DiagramEntry>>;
 
 struct Loader<'a> {
     pkg: &'a Package,
@@ -1376,6 +1381,8 @@ impl<'a> Loader<'a> {
         };
         let key = (drawing, ctx.master.part.clone());
         if !self.diagrams.borrow().contains_key(&key) {
+            // 描画の中で積まれた警告を別に集める（キャッシュから写す別のスライドでも積み直すため）
+            let outer = std::mem::take(&mut *self.warnings.borrow_mut());
             // 読んだ図形はキャッシュとして終わりまで持つので、1つ分を予算から引いて戻さない
             let read = self.read_diagram(ctx, &key.0).and_then(|d| {
                 if let Some((_, cost)) = &d {
@@ -1383,17 +1390,18 @@ impl<'a> Loader<'a> {
                 }
                 Ok(d)
             });
+            let inner = std::mem::replace(&mut *self.warnings.borrow_mut(), outer);
+            let kinds = inner.into_iter().map(|w| w.kind).collect();
             self.diagrams
                 .borrow_mut()
-                .insert(key.clone(), read.map_err(|_| ()));
+                .insert(key.clone(), (read.map_err(|_| ()), kinds));
         }
         let diagrams = self.diagrams.borrow();
-        let Some((shapes, cost)) = diagrams
-            .get(&key)
-            .ok_or_else(broken)?
-            .as_ref()
-            .map_err(|()| broken())?
-        else {
+        let (read, kinds) = diagrams.get(&key).ok_or_else(broken)?;
+        for &k in kinds {
+            self.warn(k);
+        }
+        let Some((shapes, cost)) = read.as_ref().map_err(|()| broken())? else {
             return Ok(None);
         };
         // 枠ごとの写しも資料モデルに残る
@@ -1401,7 +1409,7 @@ impl<'a> Loader<'a> {
         Ok(Some(shapes.clone()))
     }
 
-    /// SmartArt の描画の部品 `drawing` の図形と、その見積もり（描画の木の見積もり）。
+    /// SmartArt の描画の部品 `drawing` の図形と、1つの写しの見積もり（図形モデルの見積もり `shapes_cost`）。
     fn read_diagram(
         &self,
         ctx: &PartCtx<'_>,
@@ -1409,6 +1417,10 @@ impl<'a> Loader<'a> {
     ) -> Result<Option<(Vec<Shape>, usize)>, LoadError> {
         #[cfg(test)]
         DIAGRAM_READS.with(|n| n.set(n.get() + 1));
+        #[cfg(test)]
+        if let Some(k) = DIAGRAM_WARN.with(Cell::get) {
+            self.warn(k);
+        }
         let mut root = self.budget.read(self.pkg, drawing)?;
         // dsp:sp などは p:sp と同じ形なので、名前をそろえて図形の読み取りを使い回す
         rename_ns(&mut root, NS_DSP, "p:");
@@ -1868,6 +1880,8 @@ fn saturate(v: i128) -> i64 {
 thread_local! {
     /// SmartArt の描画を読んだ回数（試験用）。
     static DIAGRAM_READS: Cell<usize> = const { Cell::new(0) };
+    /// SmartArt の描画を読む間に積む警告（試験用。いまは描画の中で警告が出る道が無いため差し込む）。
+    static DIAGRAM_WARN: Cell<Option<LoadWarningKind>> = const { Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -2239,6 +2253,48 @@ mod budget_tests {
         let short = Budget::new(cost - 1);
         assert!(short.take(cost).is_err());
         assert_eq!(short.left(), cost - 1);
+    }
+
+    /// 5s31 (b): 描画を読む間に積まれた警告は、キャッシュから写す別のスライドにも積む。
+    #[test]
+    fn diagram_warnings_are_replayed_for_cached_copies() {
+        let frame = |s: &str| {
+            let f = r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="100" name="SA"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram"><dgm:relIds xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" r:dm="rId3" r:lo="" r:qs="" r:cs=""/></a:graphicData></a:graphic></p:graphicFrame>"#;
+            s.replace("</p:spTree>", &format!("{f}</p:spTree>"))
+        };
+        // slide1 にも slide2 と同じ SmartArt を置く（画像の rId2 は描画の関係に譲る）
+        let rels = |s: &str| {
+            s.replace(r#"Id="rId2""#, r#"Id="rId7""#).replace(
+                "</Relationships>",
+                r#"<Relationship Id="rId2" Type="http://schemas.microsoft.com/office/2007/relationships/diagramDrawing" Target="../diagrams/drawing1.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData" Target="../diagrams/data1.xml"/></Relationships>"#,
+            )
+        };
+        let pkg = fidelity(&[
+            ("ppt/slides/slide1.xml", &frame),
+            ("ppt/slides/_rels/slide1.xml.rels", &rels),
+        ]);
+        DIAGRAM_READS.with(|n| n.set(0));
+        DIAGRAM_WARN.with(|w| w.set(Some(LoadWarningKind::TooManyShapes)));
+        let p = load_presentation(&pkg);
+        DIAGRAM_WARN.with(|w| w.set(None));
+        let p = p.unwrap(); // allow-compliance
+        assert_eq!(DIAGRAM_READS.with(Cell::get), 1);
+        assert!(
+            p.slides[0]
+                .shapes
+                .iter()
+                .any(|s| matches!(s.kind, ShapeKind::Diagram { .. }))
+        );
+        for slide in [Some(0), Some(1)] {
+            assert!(
+                p.warnings.contains(&LoadWarning {
+                    kind: LoadWarningKind::TooManyShapes,
+                    slide,
+                }),
+                "{slide:?} {:?}",
+                p.warnings
+            );
+        }
     }
 
     /// D-098: マスター・レイアウトの飾りの壊れた SmartArt の警告は、それを敷くスライドごとに重ねず1件にする。
