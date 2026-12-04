@@ -452,6 +452,45 @@ mod validation {
         );
     }
 
+    /// 見本から読めない規則を外した本（本体の規則を全部消すと `<dataValidations>` が空になる）。
+    fn without_unread_rule() -> Vec<u8> {
+        use std::io::{Cursor, Read, Write};
+        let mut zin = zip::ZipArchive::new(Cursor::new(read("validation.xlsx"))).unwrap();
+        let mut zout = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..zin.len() {
+            let mut f = zin.by_index(i).unwrap();
+            let name = f.name().unwrap().to_string();
+            let mut data = Vec::new();
+            f.read_to_end(&mut data).unwrap();
+            if name == "xl/worksheets/sheet1.xml" {
+                let s = String::from_utf8(data).unwrap();
+                assert!(s.contains(UNREAD_RULE));
+                data = s.replacen(UNREAD_RULE, "", 1).into_bytes();
+            }
+            zout.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zout.write_all(&data).unwrap();
+        }
+        zout.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn validation_save_delete_all_removes_empty_element() {
+        let orig = without_unread_rule();
+        let mut wb = open_xlsx_bytes(&orig).unwrap();
+        assert_eq!(wb.validations(0).len(), 9);
+        for _ in 0..8 {
+            wb.apply(Edit::DeleteValidation { sheet: 0, index: 0 })
+                .unwrap();
+        }
+        let saved = save_xlsx_preserving(&orig, &wb).unwrap();
+        let x = sheet1(&saved);
+        // 本体の規則が無くなったら要素ごと消す（空の <dataValidations> は書かない）。x14 は残る
+        assert!(!x.contains("<dataValidations"), "{x}");
+        assert!(x.contains("<x14:dataValidations"), "{x}");
+        assert_eq!(open_xlsx_bytes(&saved).unwrap().validations(0).len(), 1);
+    }
+
     #[test]
     fn validation_save_refuses_x14_change() {
         let (orig, mut wb) = open();

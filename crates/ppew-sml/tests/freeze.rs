@@ -174,3 +174,34 @@ fn freeze_save_two_sheet_views_is_unsupported() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn freeze_save_two_sheet_views_elements_is_unsupported() {
+    let orig = views_book(concat!(
+        r#"<sheetViews><sheetView workbookViewId="0"/></sheetViews>"#,
+        r#"<sheetViews><sheetView workbookViewId="0"/></sheetViews>"#
+    ));
+    let mut wb = open_xlsx_bytes(&orig).unwrap();
+    wb.apply(freeze(2, 1, 1)).unwrap();
+    match save_xlsx_preserving(&orig, &wb) {
+        Err(SaveError::Unsupported(m)) => assert!(m.contains("枠の固定"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn freeze_save_keeps_selection_without_pane() {
+    // 区画を指さない <selection> は残す
+    let orig = views_book(
+        r#"<sheetViews><sheetView workbookViewId="0"><selection activeCell="B2" sqref="B2"/></sheetView></sheetViews>"#,
+    );
+    let mut wb = open_xlsx_bytes(&orig).unwrap();
+    wb.apply(freeze(2, 2, 0)).unwrap();
+    let out = save_xlsx_preserving(&orig, &wb).unwrap();
+    let s = sheet_xml(&out, 3);
+    assert!(
+        s.contains(r#"<selection activeCell="B2" sqref="B2"/></sheetView>"#),
+        "{s}"
+    );
+    assert!(s.contains(r#"state="frozen"/>"#), "{s}");
+}

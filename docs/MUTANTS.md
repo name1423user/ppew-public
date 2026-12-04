@@ -124,3 +124,8 @@
 | crates/ppew-sml/src/edit.rs | `Workbook::cells_in`（`r1 - r0 < 4_096`） | equivalent | どちらの枝も範囲の行を昇順に引く。分け目は速さだけ（SH-M5-1m-b） |
 | crates/ppew-sml/src/edit.rs | `Workbook::open_col_styles`（重なりの `&&`→`\|\|`・`min < at`→`<=`） | equivalent | 重ならない列の端は `min < at <= max` で外れる。at == min は先頭の書式と同じで dedup で消える（SH-M5-1m-b） |
 | crates/ppew-sml/src/edit.rs | `shrink_range`（`x2 > b`・`x1 < a` の境界） | equivalent | 境界に当たると両端とも消える範囲で、手前の `#REF!` の枝で返している（SH-M5-1m-b） |
+| crates/ppew-sml/src/layout_save.rs | `patch_cols`（`None if !out.is_empty()` を常に真） | equivalent | 変えた片が1つ以上あるときだけここへ来て、どの片も out に書くので out は空にならない（SH-M5-1m-a） |
+| crates/ppew-sml/src/layout_save.rs | `patch_rows`（`s < sd_end` を `<=`） | equivalent | sd_end は `</sheetData>` の位置で、そこから `<row ` は始まらない（SH-M5-1m-a） |
+| crates/ppew-sml/src/cond_save.rs | `fix_cond`（挿す位置の `**n != "conditionalFormatting"` を `==`） | equivalent | after に conditionalFormatting が混ざるだけで、この枝はシート直下にその要素が無いときだけ通る（SH-M5-1m-a） |
+| crates/ppew-sml/src/view_save.rs | `fix_validations`（`Some(r) if bad == 0` を常に真） | equivalent | 1つの dataValidation の文字を読むと、読めた規則か bad のどちらか1つだけが立つ（SH-M5-1m-a） |
+| crates/ppew-sml/src/view_save.rs | `fix_validations`（`None if n == 0` を常に偽） | equivalent | 本体が無く n == 0 なのは今の規則が x14 の元の規則と同じときで、並べ替えの操作が無いので規則は開いた時と同じ＝保存はここを呼ばない（SH-M5-1m-a） |
