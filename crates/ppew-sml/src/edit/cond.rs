@@ -560,3 +560,170 @@ impl Workbook {
             .collect();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::blank;
+
+    // ---- SH-M5-1m-g: mutants run 47263643359 の missed を値で捕まえる ----
+
+    fn add(wb: &mut Workbook, rule: CfRuleSpec) -> Result<(), String> {
+        wb.apply(Edit::AddCondFormat {
+            sheet: 0,
+            ranges: vec![(1, 1, 3, 1)],
+            rule,
+        })
+        .map(|_| ())
+    }
+
+    fn cell_value(op: CfOp, value: &str, value2: Option<&str>, style: CfStyle) -> CfRuleSpec {
+        CfRuleSpec::CellValue {
+            op,
+            value: value.into(),
+            value2: value2.map(Into::into),
+            style,
+        }
+    }
+
+    #[test]
+    fn mut_1m_g_underline_is_kept() {
+        let mut wb = blank();
+        let style = CfStyle {
+            underline: Some(true),
+            ..Default::default()
+        };
+        add(&mut wb, cell_value(CfOp::Equal, "1", None, style)).unwrap();
+        let Some(CfRuleSpec::CellValue { style: got, .. }) = wb.cond_formats(0)[0].rule.clone()
+        else {
+            panic!("セルの値の規則にならない");
+        };
+        assert_eq!(got.underline, Some(true));
+    }
+
+    #[test]
+    fn mut_1m_g_cell_value_checks_formula_size_and_empty_values() {
+        let mut wb = blank();
+        let long = format!("={}1", "1+".repeat(5000));
+        let e = add(
+            &mut wb,
+            cell_value(CfOp::Equal, &long, None, CfStyle::default()),
+        );
+        assert_eq!(e, Err("数式が長すぎるか、入れ子が深すぎます".to_string()));
+        let e = add(
+            &mut wb,
+            cell_value(CfOp::Equal, "  ", None, CfStyle::default()),
+        );
+        assert_eq!(e, Err("値を入れてください".to_string()));
+        let e = add(
+            &mut wb,
+            cell_value(CfOp::Between, "1", Some(""), CfStyle::default()),
+        );
+        assert_eq!(e, Err("値を入れてください".to_string()));
+        assert!(wb.cond_formats(0).is_empty());
+    }
+
+    #[test]
+    fn mut_1m_g_two_color_scale_reads_back() {
+        let mut wb = blank();
+        let rule = CfRuleSpec::ColorScale {
+            colors: vec![0xFF0000, 0x00FF00],
+        };
+        add(&mut wb, rule.clone()).unwrap();
+        assert_eq!(wb.cond_formats(0)[0].rule, Some(rule));
+    }
+
+    #[test]
+    fn mut_1m_g_top_bottom_reads_back() {
+        let mut wb = blank();
+        let rule = CfRuleSpec::TopBottom {
+            bottom: true,
+            rank: 3,
+            percent: false,
+            style: CfStyle {
+                bold: Some(true),
+                ..Default::default()
+            },
+        };
+        add(&mut wb, rule).unwrap();
+        assert!(matches!(
+            wb.cond_formats(0)[0].rule,
+            Some(CfRuleSpec::TopBottom {
+                bottom: true,
+                rank: 3,
+                percent: false,
+                ..
+            })
+        ));
+    }
+
+    fn stop_at(wb: &Workbook, index: usize) -> bool {
+        wb.cf_at(0, index).map(|c| stop_of(&c.cf_rule)).unwrap()
+    }
+
+    #[test]
+    fn mut_1m_g_update_keeps_stop_if_true() {
+        let mut wb = blank();
+        for stop in [true, false] {
+            wb.model
+                .add_conditional_formatting(
+                    0,
+                    "A1:A3",
+                    CfRuleInput::Formula {
+                        formula: "A1>0".into(),
+                        format: Dxf::default(),
+                        stop_if_true: stop,
+                    },
+                )
+                .unwrap();
+        }
+        let list = wb.cond_formats(0);
+        assert_eq!(list.len(), 2);
+        let mut seen = Vec::new();
+        for info in list {
+            let before = stop_at(&wb, info.index);
+            seen.push(before);
+            wb.apply(Edit::UpdateCondFormat {
+                sheet: 0,
+                index: info.index,
+                ranges: vec![(1, 1, 5, 1)],
+                rule: CfRuleSpec::Formula {
+                    formula: "=A1>1".into(),
+                    style: CfStyle::default(),
+                },
+            })
+            .unwrap();
+            assert_eq!(stop_at(&wb, info.index), before);
+        }
+        seen.sort_unstable();
+        assert_eq!(seen, vec![false, true]);
+    }
+
+    #[test]
+    fn mut_1m_g_data_bar_with_set_bounds_is_not_editable() {
+        let mut wb = blank();
+        let bar = |min, max| CfRuleInput::DataBar {
+            min,
+            max,
+            positive_color: color(0x638EC6),
+            negative_color: color(0xFF0000),
+            is_gradient: true,
+            show_value: true,
+        };
+        for (min, max) in [
+            (None, Some(Cfvo::Number(10.0))),
+            (Some(Cfvo::Number(1.0)), None),
+            (Some(Cfvo::Min), Some(Cfvo::Max)),
+        ] {
+            wb.model
+                .add_conditional_formatting(0, "A1:A3", bar(min, max))
+                .unwrap();
+        }
+        // 一覧は後から足したものが先
+        let rules: Vec<_> = wb.cond_formats(0).into_iter().map(|i| i.rule).collect();
+        assert_eq!(
+            rules,
+            vec![Some(CfRuleSpec::DataBar { color: 0x638EC6 }), None, None]
+        );
+    }
+}
