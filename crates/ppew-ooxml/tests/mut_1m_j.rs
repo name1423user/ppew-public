@@ -61,12 +61,20 @@ fn table_cell_anchor_bottom() {
 /// スライドの使うレイアウトの番号は `layouts` の中の、そのスライドの関係先のレイアウトを指す。
 #[test]
 fn slide_layout_index_points_to_its_layout() {
-    let p = load_presentation(
-        &open_package(common::fixture("basic.pptx"), &Limits::default()).unwrap(),
-    )
-    .unwrap();
+    // マスターの sldLayoutIdLst を外し、スライドで初めて出会ったレイアウトを順に足させる
+    let master = part_text("basic.pptx", "ppt/slideMasters/slideMaster1.xml");
+    let (a, b) = (
+        master.find("<p:sldLayoutIdLst>").unwrap(),
+        master.find("</p:sldLayoutIdLst>").unwrap() + "</p:sldLayoutIdLst>".len(),
+    );
+    let master = format!("{}{}", &master[..a], &master[b..]);
+    let p = load_patched(
+        "basic.pptx",
+        &[("ppt/slideMasters/slideMaster1.xml", &master)],
+    );
     let layout = |i: usize| p.layouts[p.slides[i].layout.unwrap()].part.clone();
     // 1枚目は slideLayout1（最初に足すので 0 番）、2枚目は slideLayout7（1 番）
+    assert_eq!(p.layouts.len(), 2);
     assert_eq!(p.slides[0].layout, Some(0));
     assert_eq!(layout(0), "/ppt/slideLayouts/slideLayout1.xml");
     assert_eq!(p.slides[1].layout, Some(1));
