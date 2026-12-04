@@ -637,4 +637,48 @@ mod tests {
         );
         assert_eq!(one(&fallback), Vec::<String>::new());
     }
+
+    #[test]
+    fn chart_render_part_weight_is_fixed() {
+        let s = |t: &str| Some(t.to_string());
+        let read = PartRead {
+            content: ChartContent::Chart(Chart {
+                title: s("T"),
+                categories: vec!["c1".into()],
+                series: vec![ppew_core::model::ChartSeries {
+                    name: "s".into(),
+                    values: vec![Some(1.0), None],
+                    x_values: vec![Some(2.0)],
+                    color: None,
+                }],
+                ..Chart::default()
+            }),
+            refs: vec![SeriesRefs {
+                name: s("ab"),
+                cat: s("abc"),
+                val: s("abcd"),
+                x: s("abcde"),
+            }],
+            titles: (s("x"), s("yy")),
+        };
+        // 256 + 参照 (2+3+4+5+64) + 題 1 + 分類 (2+24) + 系列 (1+64+16*3) + 軸の題 1+2
+        assert_eq!(read.weight(), 256 + 78 + 1 + 26 + 113 + 1 + 2);
+        assert_eq!(PartRead::broken().weight(), 256);
+    }
+
+    #[test]
+    fn chart_render_data_range_over_two_sheets_is_none() {
+        let mut wb = crate::tests::blank();
+        let (second, _) = wb.model.new_sheet();
+        let r = |name: &str, cat: &str, val: &str| SeriesRefs {
+            name: Some(name.into()),
+            cat: Some(cat.into()),
+            val: Some(val.into()),
+            x: None,
+        };
+        let one = r("Sheet1!B1", "Sheet1!A2:A4", "Sheet1!B2:B4");
+        assert_eq!(wb.data_range(&[one]), Some((0, (1, 1, 4, 2))));
+        let two = r("Sheet1!B1", "Sheet1!A2:A4", &format!("{second}!B2:B4"));
+        assert_eq!(wb.data_range(&[two]), None);
+    }
 }
