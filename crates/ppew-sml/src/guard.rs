@@ -1338,6 +1338,8 @@ mod tests {
         assert_eq!(sq_area("XFD1048576:A1", &l), 16_384 * 1_048_576);
         // IronCalc が読まないもの（列だけ・0 行）は数えない
         assert_eq!(sq_area("A:A A0 x", &l), 0);
+        // 片方の端だけ 0 行でも数えない（右の C3 の 1 だけ）
+        assert_eq!(sq_area("A0:B2 A1:B0 C3", &l), 1);
         // 上限の外は上限で切る
         assert_eq!(sq_area("A1:A2000000", &l), 1_048_576);
     }
@@ -1419,6 +1421,8 @@ mod tests {
         assert_eq!(r("=ab (1)"), (1, 3));
         // 逃がし（`''`・`""`）は閉じない
         assert_eq!(r(r#"='a''b'!A1+"c""d"&ef"#), (1, 3));
+        // 小文字のセル参照は名前として数える
+        assert_eq!(r("=a1+B2"), (1, 3));
     }
 
     #[test]
@@ -1482,10 +1486,11 @@ mod tests {
     #[test]
     fn tree_bytes_exact_and_one_over() {
         // 要素 112＋名前 1、属性 48＋キー 1＋値 2、文字 3
-        let cases: [(&[u8], u64); 3] = [
+        let cases: [(&[u8], u64); 4] = [
             (b"<a/>", 113),
             (br#"<a k="vv"/>"#, 164),
             (b"<a>xyz</a>", 116),
+            (b"<a><![CDATA[xyz]]></a>", 116),
         ];
         for (xml, cost) in cases {
             let l = |n| SmlLimits {
@@ -1505,5 +1510,115 @@ mod tests {
         };
         assert!(scan_plain(b"<a><b/><c/></a>", &l).is_ok());
         assert!(scan_plain(b"<a><b/><c/><d/></a>", &l).is_err());
+    }
+
+    #[test]
+    fn empty_string_literal_then_string_hides_bracket() {
+        // `""` は空の文字列（次の字の `&` で閉じる）。後ろの `"("` も文字列
+        let masked: String = mask_literals(r#"""&"(""#).into_iter().collect();
+        assert_eq!(masked, "  &   ");
+        assert!(check_formula(r#"=""&"(""#, &lim(100, 0)).is_ok());
+    }
+
+    #[test]
+    fn reversed_area_is_unreadable() {
+        let l = SmlLimits::default();
+        assert_eq!(area("B1:A2", &l).ok(), Some(None));
+        assert_eq!(area("A2:B1", &l).ok(), Some(None));
+        assert_eq!(area("A1:B2", &l).ok(), Some(Some(4)));
+    }
+
+    #[test]
+    fn cf_rule_and_sqref_outside_conditional_formatting_are_ignored() {
+        // 空要素の条件付き書式の後ろの cfRule は数えない（範囲 10 × 規則 0）
+        let xml = r#"<conditionalFormatting sqref="A1:A10"/><cfRule/>"#;
+        assert_eq!(cf_total(xml, 100).ok(), Some(0));
+        // 条件付き書式の外の sqref は入れ子でも断らない
+        let xml = r#"<sqref><sqref>A1</sqref></sqref>"#;
+        assert_eq!(cf_total(xml, 100).ok(), Some(0));
+    }
+
+    #[test]
+    fn sqref_reads_only_its_own_text() {
+        // 子要素の文字は sqref に混ぜない（混ぜると `A1:A10B1:B100` で読めなくなる）
+        let xml = r#"<conditionalFormatting><cfRule/><sqref>A1:A10<x>B1:B100</x></sqref></conditionalFormatting>"#;
+        assert_eq!(cf_total(xml, 10).ok(), Some(10));
+        assert!(matches!(cf_total(xml, 9), Err(OpenError::TooManyCells)));
+    }
+
+    #[test]
+    fn link_target_counts_only_with_rid_exact_and_one_over() {
+        let run = |xml: &str, max| {
+            let l = SmlLimits {
+                max_copy_bytes: max,
+                ..SmlLimits::default()
+            };
+            let mut t = Totals::default();
+            scan_sheet(xml.as_bytes(), &l, &mut t, 100).map(|_| t.copied)
+        };
+        // r:id あり: 1 ＋ 関係の Target 100
+        let with = r#"<hyperlink ref="A1" r:id="rId1"/>"#;
+        assert_eq!(run(with, 101).ok(), Some(101));
+        assert!(matches!(run(with, 100), Err(OpenError::TooManyCells)));
+        // r:id なし: location 1 ＋ 1
+        let without = r#"<hyperlink ref="A1" location="x"/>"#;
+        assert_eq!(run(without, 2).ok(), Some(2));
+        assert!(matches!(run(without, 1), Err(OpenError::TooManyCells)));
+    }
+
+    #[test]
+    fn empty_formula_elements_do_not_open() {
+        // 空の `<formula/>`・`<formula1/>` の後の同じ要素を入れ子と見ない
+        let l = SmlLimits::default();
+        for xml in [
+            r#"<cfRule><formula/><formula>1</formula></cfRule>"#,
+            r#"<dataValidation><formula1/><formula1>1</formula1></dataValidation>"#,
+        ] {
+            assert!(scan(xml, &l).is_ok(), "{xml}");
+        }
+    }
+
+    #[test]
+    fn cfvo_value_is_a_formula_only_with_formula_type() {
+        let l = lim(100, 1);
+        assert!(scan(r#"<cfvo type="num" val="((1))"/>"#, &l).is_ok());
+        assert!(matches!(
+            scan(r#"<cfvo type="formula" val="((1))"/>"#, &l),
+            Err(OpenError::FormulaTooComplex)
+        ));
+    }
+
+    #[test]
+    fn scan_depth_refuses_only_too_deep() {
+        let l = SmlLimits {
+            max_xml_depth: 2,
+            ..SmlLimits::default()
+        };
+        assert!(scan_depth(b"<a><b/></a>", &l).is_ok());
+        assert!(matches!(
+            scan_depth(b"<a><b><c/></b></a>", &l),
+            Err(OpenError::XmlTooDeep)
+        ));
+        // 壊れた XML は通す
+        assert!(scan_depth(b"<a></b>", &l).is_ok());
+    }
+
+    #[test]
+    fn chart_formula_is_only_the_direct_text_of_f() {
+        let l = lim(100, 1);
+        // f の外の文字は数式ではない
+        assert!(scan_chart(b"<r><c:v>((1))</c:v></r>", &l).is_ok());
+        // 子要素が閉じても f は続く（後ろの括弧も数える）
+        assert!(matches!(
+            scan_chart(b"<r><c:f>1<b></b>((1))</c:f></r>", &l),
+            Err(OpenError::FormulaTooComplex)
+        ));
+    }
+
+    #[test]
+    fn defined_name_child_text_is_not_measured() {
+        let xml = br#"<workbook><definedNames><definedName name="x">1<y>((1))</y></definedName></definedNames></workbook>"#;
+        let b = scan_book(xml, &lim(100, 1));
+        assert_eq!(b.map(|b| b.refs).ok(), Some(Refs::default()));
     }
 }

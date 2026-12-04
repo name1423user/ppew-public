@@ -694,6 +694,7 @@ impl Workbook {
     /// 変えるセルが無い操作（空の `SetInputs`）は履歴に積まない。
     pub fn apply(&mut self, edit: Edit) -> Result<Applied, String> {
         self.check_broken()?;
+        // mutants: equivalent — 索引を使うのは結合だけ。`!` を消すと結合のたびに索引を作り直すだけで結果は同じ（速さだけ）
         if !matches!(edit, Edit::Merge { .. }) {
             self.history.merge_idx = None;
         }
@@ -1310,6 +1311,7 @@ impl Workbook {
         let ws = self.model.workbook.worksheet(sheet)?;
         let mut out = Vec::new();
         // 行の少ない範囲は行を直接引く（シートの全部の行を並べない。続けて結合すると行が増えて2乗になる）
+        // mutants: equivalent — どちらの枝も行の順で範囲の行だけを引く（rows() は昇順）。分け目は速さだけ
         let rows: Vec<i32> = if r1 - r0 < 4_096 {
             (r0..=r1).collect()
         } else {
@@ -2076,9 +2078,11 @@ impl Workbook {
     pub(crate) fn open_col_styles(&self, sheet: u32, min: i32, max: i32) -> Vec<Option<i32>> {
         let mut out = vec![self.open_line_style(sheet, true, min)];
         if let Some((cols, _, _)) = self.history.fmt_sheets.get(&sheet) {
+            // mutants: equivalent — `&&`→`||`: 重ならない列の端は下の min < at <= max で必ず外れる
             for &(a, b, _) in cols.iter().filter(|c| c.0 <= max && c.1 >= min) {
                 for at in [a, b.saturating_add(1)]
                     .into_iter()
+                    // mutants: equivalent — `min <`→`<=`: at == min は先頭に入れた min の書式と同じ（dedup で消える）
                     .filter(|&at| min < at && at <= max)
                 {
                     out.push(self.open_line_style(sheet, true, at));
@@ -2476,8 +2480,10 @@ fn shrink_range(node: &mut Node, st: Structure, base: i32) -> bool {
         *node = Node::ErrorKind(token::Error::REF);
         return true;
     }
+    // mutants: equivalent — `x2 > b`→`>=`: x2 == b なら両端とも消える範囲で、上で返している
     let (n1, n2) = if (a..=b).contains(&x1) && x2 > b {
         (b + 1, x2)
+    // mutants: equivalent — `x1 < a`→`<=`: x1 == a なら両端とも消える範囲で、上で返している
     } else if (a..=b).contains(&x2) && x1 < a {
         (x1, a - 1)
     } else {
@@ -2900,5 +2906,509 @@ mod tests {
         wb.redo().unwrap().unwrap();
         wb.undo().unwrap().unwrap();
         assert_eq!(wb.model.workbook.worksheets, model);
+    }
+
+    fn fixture(name: &str) -> Workbook {
+        let p = format!("{}/../../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+        crate::open_xlsx_bytes(&std::fs::read(p).unwrap()).unwrap()
+    }
+
+    fn new_book() -> Workbook {
+        crate::new_workbook().unwrap()
+    }
+
+    fn err(wb: &mut Workbook, e: Edit) -> Result<(), String> {
+        wb.apply(e).map(|_| ())
+    }
+
+    fn col(min: i32, max: i32) -> Col {
+        Col {
+            min,
+            max,
+            width: 10.0,
+            custom_width: true,
+            hidden: false,
+            style: None,
+        }
+    }
+
+    fn bold() -> FormatChange {
+        FormatChange {
+            bold: Some(true),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn fill_down_and_right_copy_the_first_line_or_the_one_before() {
+        let paste = |from, to| Edit::Paste {
+            from_sheet: 0,
+            from,
+            sheet: 0,
+            to,
+            kind: PasteKind::All,
+            cut: false,
+        };
+        assert_eq!(
+            Edit::fill_down(0, (2, 1, 4, 3)),
+            paste((2, 1, 2, 3), (3, 1, 4, 3))
+        );
+        assert_eq!(
+            Edit::fill_down(0, (3, 1, 3, 3)),
+            paste((2, 1, 2, 3), (3, 1, 3, 3))
+        );
+        assert_eq!(
+            Edit::fill_right(0, (1, 2, 3, 4)),
+            paste((1, 2, 3, 2), (1, 3, 3, 4))
+        );
+        assert_eq!(
+            Edit::fill_right(0, (1, 3, 2, 3)),
+            paste((1, 2, 2, 2), (1, 3, 2, 3))
+        );
+    }
+
+    #[test]
+    fn fmt_mode_exact_and_one_over() {
+        // 上に外れる行（h - 1）と範囲の行（LAST_ROW - h + 1）が同じなら列の書式
+        let h = (LAST_ROW + 2) / 2;
+        assert_eq!(fmt_mode((h, 1, LAST_ROW, 1)), Mode::Cols);
+        assert_eq!(fmt_mode((h + 1, 1, LAST_ROW, 1)), Mode::Cells);
+        let w = (LAST_COL + 2) / 2;
+        assert_eq!(fmt_mode((1, w, 1, LAST_COL)), Mode::Rows);
+        assert_eq!(fmt_mode((1, w + 1, 1, LAST_COL)), Mode::Cells);
+    }
+
+    #[test]
+    fn layout_key_joins_only_adjacent_columns() {
+        let w = Some(10f64.to_bits());
+        let (ck, _) = layout_key(&[col(3, 4), col(1, 2)], &[]);
+        assert_eq!(ck, vec![(1, 4, w, false)]);
+        let (ck, _) = layout_key(&[col(1, 2), col(4, 5)], &[]);
+        assert_eq!(ck, vec![(1, 2, w, false), (4, 5, w, false)]);
+    }
+
+    #[test]
+    fn edit_cols_splits_at_both_ends() {
+        let run = |cols: Vec<Col>| {
+            let mut cols = cols;
+            edit_cols(&mut cols, 2, 3, false, |c| c.hidden = true);
+            cols.iter()
+                .map(|c| (c.min, c.max, c.hidden))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            run(vec![col(1, 5)]),
+            [(1, 1, false), (2, 3, true), (4, 5, false)]
+        );
+        assert_eq!(run(vec![col(2, 5)]), [(2, 3, true), (4, 5, false)]);
+    }
+
+    #[test]
+    fn walk_ranges_reports_a_change_in_any_child() {
+        let hit = || Box::new(Node::NumberKind(1.0));
+        let miss = || Node::NumberKind(0.0);
+        let mut cases = vec![
+            Node::LambdaCallKind {
+                lambda: hit(),
+                args: vec![miss()],
+            },
+            Node::LambdaCallKind {
+                lambda: Box::new(miss()),
+                args: vec![*hit()],
+            },
+            Node::LambdaDefKind {
+                parameters: Vec::new(),
+                body: hit(),
+            },
+            Node::ImplicitIntersection {
+                automatic: false,
+                child: hit(),
+            },
+            Node::SpillRangeOperator { child: hit() },
+            Node::UnaryKind {
+                kind: token::OpUnary::Minus,
+                right: hit(),
+            },
+        ];
+        for n in &mut cases {
+            let mut f = |n: &mut Node| matches!(n, Node::NumberKind(x) if *x == 1.0);
+            assert!(walk_ranges(n, &mut f), "{n:?}");
+        }
+    }
+
+    #[test]
+    fn default_style_skips_column_and_row_styles() {
+        let mut wb = fixture("calc_basic.xlsx");
+        let style = |wb: &Workbook| {
+            let look = StyleLookup::new(wb.model.workbook.worksheet(0).unwrap());
+            wb.default_style(0, &look).unwrap()
+        };
+        let plain = wb.model.get_style_for_cell(0, 100, 100).unwrap();
+        assert_ne!(plain, Style::default());
+        // A 列の書式（と A1 のセルの書式）は使わない
+        for range in [(1, 1, LAST_ROW, 1), (1, 1, 1, 1)] {
+            wb.apply(Edit::SetFormat {
+                sheet: 0,
+                range,
+                change: bold(),
+            })
+            .unwrap();
+        }
+        assert!(wb.model.get_style_for_cell(0, 4, 1).unwrap().font.b);
+        assert_eq!(style(&wb), plain);
+        let b = wb.model.get_cell_style_index(0, 4, 1).unwrap();
+        let styled = |min, max| Col {
+            style: Some(b),
+            ..col(min, max)
+        };
+        // 重なる列の書式（A:C と B:E）の先の F 列
+        wb.model.workbook.worksheet_mut(0).unwrap().cols = vec![styled(1, 3), styled(2, 5)];
+        assert_eq!(style(&wb), plain);
+        // 行の書式のある 4 行目は使わない
+        wb.model.workbook.worksheet_mut(0).unwrap().cols = Vec::new();
+        wb.apply(Edit::SetFormat {
+            sheet: 0,
+            range: (4, 1, 4, LAST_COL),
+            change: bold(),
+        })
+        .unwrap();
+        assert_eq!(style(&wb), plain);
+        // 全部の列に書式があれば IronCalc の既定
+        wb.model.workbook.worksheet_mut(0).unwrap().cols = vec![styled(1, LAST_COL)];
+        assert_eq!(style(&wb), Style::default());
+    }
+
+    #[test]
+    fn merge_keeps_frozen_value_of_the_top_left_cell() {
+        let mut wb = fixture("calc_special.xlsx");
+        assert_eq!(wb.external_ref_cells(), vec![(0, 4, 1)]);
+        wb.apply(Edit::Merge {
+            sheet: 0,
+            range: (4, 1, 4, 2),
+        })
+        .unwrap();
+        assert_eq!(wb.external_ref_cells(), vec![(0, 4, 1)]);
+        assert_eq!(wb.value(0, 4, 1), Value::Number(42.0));
+    }
+
+    #[test]
+    fn insert_rows_up_to_the_last_row_exact_and_one_over() {
+        let ins = |count| Edit::InsertRows {
+            sheet: 0,
+            at: 1,
+            count,
+        };
+        let book = || {
+            let mut wb = new_book();
+            wb.set_input(0, 1000, 1, "x").unwrap();
+            wb
+        };
+        let mut wb = book();
+        assert_eq!(err(&mut wb, ins(LAST_ROW - 1000)), Ok(()));
+        assert_eq!(wb.cell_input(0, LAST_ROW, 1), "x");
+        let mut wb = book();
+        assert_eq!(
+            err(&mut wb, ins(LAST_ROW - 999)),
+            Err("最後の行まで中身があるため、これ以上行を挿入できません".to_string())
+        );
+        // 削除は最後の行の中身を見ない
+        let mut wb = book();
+        let del = Edit::DeleteRows {
+            sheet: 0,
+            at: 1,
+            count: LAST_ROW - 999,
+        };
+        assert_eq!(err(&mut wb, del), Ok(()));
+        assert_eq!(wb.sheet_dims(0), (0, 0));
+    }
+
+    #[test]
+    fn structure_errors_name_array_formulas_only_for_them() {
+        let mut wb = new_book();
+        wb.model
+            .set_user_array_formula(0, 2, 1, 1, 3, "=1")
+            .unwrap();
+        let ins = Edit::InsertRows {
+            sheet: 0,
+            at: 3,
+            count: 1,
+        };
+        assert_eq!(
+            err(&mut wb, ins),
+            Err("配列数式の一部だけが動くため、この行は挿入・削除できません".to_string())
+        );
+        // 空のシートでも IronCalc は 1 行目を使用範囲と見て断る（配列数式ではない）
+        let mut wb = new_book();
+        let ins = Edit::InsertRows {
+            sheet: 0,
+            at: 1,
+            count: LAST_ROW,
+        };
+        assert_eq!(
+            err(&mut wb, ins),
+            Err("この行は挿入・削除できません".to_string())
+        );
+    }
+
+    #[test]
+    fn structure_keeps_user_changed_filter_and_format_as_changed() {
+        let mut wb = new_book();
+        for r in 1..=3 {
+            wb.set_input(0, r, 1, &r.to_string()).unwrap();
+        }
+        wb.apply(Edit::SetAutoFilter {
+            sheet: 0,
+            range: (1, 1, 3, 1),
+        })
+        .unwrap();
+        wb.apply(Edit::Merge {
+            sheet: 0,
+            range: (5, 1, 5, 2),
+        })
+        .unwrap();
+        assert_eq!(wb.filter_changed_sheets(), [0]);
+        assert_eq!(wb.format_changed_sheets(), [0]);
+        wb.apply(Edit::InsertRows {
+            sheet: 0,
+            at: 1,
+            count: 1,
+        })
+        .unwrap();
+        assert_eq!(wb.filter_changed_sheets(), [0]);
+        assert_eq!(wb.format_changed_sheets(), [0]);
+    }
+
+    #[test]
+    fn delete_rows_shrinks_and_drops_conditional_formats() {
+        let mut wb = fixture("cond_basic.xlsx");
+        let ranges = |wb: &Workbook| {
+            let ws = wb.model.workbook.worksheet(0).unwrap();
+            let mut v: Vec<String> = ws
+                .conditional_formatting
+                .iter()
+                .map(|c| c.range.clone())
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(ranges(&wb), ["A1:A4", "B1:B3", "C1:C3", "D1:D3"]);
+        let del = |at, count| Edit::DeleteRows {
+            sheet: 0,
+            at,
+            count,
+        };
+        wb.apply(del(4, 1)).unwrap();
+        assert_eq!(ranges(&wb), ["A1:A3", "B1:B3", "C1:C3", "D1:D3"]);
+        wb.apply(del(1, 3)).unwrap();
+        assert_eq!(ranges(&wb), Vec::<String>::new());
+    }
+
+    #[test]
+    fn sheet_ops_on_a_missing_sheet_are_refused() {
+        let mut wb = new_book();
+        let bad = Err("シートが正しくありません".to_string());
+        for e in [
+            Edit::MoveSheet { sheet: 1, to: 1 },
+            Edit::DeleteSheet { sheet: 1 },
+            Edit::RenameSheet {
+                sheet: 1,
+                name: "x".into(),
+            },
+            Edit::MoveSheet { sheet: 1, to: 0 },
+            Edit::MoveSheet { sheet: 0, to: 1 },
+        ] {
+            assert_eq!(err(&mut wb, e.clone()), bad, "{e:?}");
+        }
+        assert_eq!(wb.sheet_names(), ["Sheet1"]);
+    }
+
+    #[test]
+    fn freeze_counts_exact_and_one_over() {
+        let mut wb = new_book();
+        let f = |rows, cols| Edit::SetFreeze {
+            sheet: 0,
+            rows,
+            cols,
+        };
+        let bad = Err("固定する行・列の数が正しくありません".to_string());
+        assert_eq!(err(&mut wb, f(0, LAST_COL)), bad);
+        assert_eq!(err(&mut wb, f(LAST_ROW, 0)), bad);
+        assert_eq!(err(&mut wb, f(LAST_ROW - 1, LAST_COL - 1)), Ok(()));
+        assert_eq!(wb.freeze_panes(0), (LAST_ROW - 1, LAST_COL - 1));
+    }
+
+    #[test]
+    fn whole_applied_names_the_sheet_to_show() {
+        let mut wb = new_book();
+        for at in [1, 2] {
+            wb.apply(Edit::AddSheet { at, name: None }).unwrap();
+        }
+        let a = wb.apply(Edit::AddSheet { at: 1, name: None }).unwrap();
+        assert_eq!(a.structure, Some(1));
+        // 戻すと足した位置の前のシート
+        let a = wb.undo().unwrap().unwrap();
+        assert_eq!(a.structure, Some(0));
+        let a = wb.apply(Edit::DeleteSheet { sheet: 1 }).unwrap();
+        assert_eq!(a.structure, Some(1));
+        let a = wb
+            .apply(Edit::RenameSheet {
+                sheet: 1,
+                name: "X".into(),
+            })
+            .unwrap();
+        assert_eq!(a.structure, Some(1));
+
+        // ピボットを新しいシートに作る
+        let mut wb = fixture("pivot_basic.xlsx");
+        let a = wb
+            .apply(Edit::AddPivot {
+                source_sheet: 0,
+                source: (1, 1, 6, 4),
+                dest: PivotDest::NewSheet { at: 1, name: None },
+                rows: vec![AxisField::Field(0)],
+                cols: vec![AxisField::Field(1)],
+                pages: vec![],
+                data: vec![DataField {
+                    name: "合計 / Sales".into(),
+                    field: 2,
+                    subtotal: crate::pivot::Subtotal::Sum,
+                }],
+            })
+            .unwrap();
+        assert_eq!(a.structure, Some(1));
+        let a = wb.undo().unwrap().unwrap();
+        assert_eq!(a.structure, Some(0));
+    }
+
+    #[test]
+    fn has_validations_ignores_empty_lists() {
+        let mut wb = new_book();
+        assert!(!wb.has_validations());
+        wb.history.validations.insert(0, Vec::new());
+        assert!(!wb.has_validations());
+        assert!(fixture("validation.xlsx").has_validations());
+    }
+
+    #[test]
+    fn open_line_and_col_styles_read_the_open_key() {
+        let mut wb = new_book();
+        wb.history.fmt_sheets.insert(
+            0,
+            (
+                vec![(2, 3, 5), (4, 4, 8), (6, 6, 9)],
+                vec![(4, 7)],
+                Vec::new(),
+            ),
+        );
+        assert_eq!(wb.open_line_style(0, true, 2), Some(5));
+        assert_eq!(wb.open_line_style(0, true, 1), None);
+        assert_eq!(wb.open_line_style(0, false, 4), Some(7));
+        assert_eq!(wb.open_line_style(0, false, 2), None);
+        assert_eq!(wb.open_line_style(1, true, 2), None);
+        // 範囲の外（4 列目の 8）は入らない
+        assert_eq!(wb.open_col_styles(0, 1, 3), vec![None, Some(5)]);
+        assert_eq!(
+            wb.open_col_styles(0, 1, 6),
+            vec![None, Some(5), Some(8), Some(9)]
+        );
+    }
+
+    #[test]
+    fn restore_clears_the_spill_of_a_dynamic_array() {
+        let mut wb = new_book();
+        wb.set_input(0, 1, 1, "=SEQUENCE(3,3)").unwrap();
+        assert_eq!(wb.cell_text(0, 3, 3), "9");
+        wb.restore(
+            (0, 1, 1),
+            Slot {
+                cell: None,
+                frozen: None,
+            },
+        )
+        .unwrap();
+        // cell_clear_contents は書式の空セルを残すので、こぼれ（SpillCell）が残らないことを見る
+        let ws = wb.model.workbook.worksheet(0).unwrap();
+        let left: Vec<(i32, i32)> = (1..=3)
+            .flat_map(|r| (1..=3).map(move |c| (r, c)))
+            .filter(|&(r, c)| {
+                matches!(
+                    ws.cell(r, c).as_deref(),
+                    Some(Cell::SpillCell { .. } | Cell::ArrayFormula { .. })
+                )
+            })
+            .collect();
+        assert_eq!(left, vec![]);
+        assert_eq!(wb.cell_text(0, 3, 3), "");
+    }
+
+    #[test]
+    fn delete_sheet_drops_only_its_local_names() {
+        let mut wb = new_book();
+        wb.apply(Edit::AddSheet {
+            at: 1,
+            name: Some("B".into()),
+        })
+        .unwrap();
+        wb.model.new_defined_name("g", None, "Sheet1!$A$1").unwrap();
+        wb.model.new_defined_name("loc", Some(1), "B!$A$1").unwrap();
+        wb.apply(Edit::DeleteSheet { sheet: 1 }).unwrap();
+        let names: Vec<&str> = wb
+            .model
+            .workbook
+            .defined_names
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(names, ["g"]);
+    }
+
+    #[test]
+    fn delete_rows_shrinks_defined_names() {
+        let mut wb = new_book();
+        wb.model
+            .new_defined_name("rng", None, "Sheet1!$A$1:$A$5")
+            .unwrap();
+        wb.apply(Edit::DeleteRows {
+            sheet: 0,
+            at: 5,
+            count: 1,
+        })
+        .unwrap();
+        let f: Vec<&str> = wb
+            .model
+            .workbook
+            .defined_names
+            .iter()
+            .map(|d| d.formula.as_str())
+            .collect();
+        assert_eq!(f, ["Sheet1!$A$1:$A$4"]);
+    }
+
+    #[test]
+    fn displace_shrinks_ranges_like_excel() {
+        let wb = new_book();
+        let mut d = Displacer::new(&wb.model).unwrap();
+        let del = |at| {
+            Edit::DeleteRows {
+                sheet: 0,
+                at,
+                count: 1,
+            }
+            .structure()
+            .unwrap()
+        };
+        let cases = [
+            ("SUM($A$1:A5)", 5, "SUM($A$1:A4)"),
+            ("SUM($A$2:$A$5)", 5, "SUM($A$2:$A$4)"),
+            ("SUM($A$1:$A$5)", 5, "SUM($A$1:$A$4)"),
+            ("SUM($A$2:$A$1048576)", LAST_ROW, "SUM($A$2:$A$1048575)"),
+        ];
+        for (f, at, want) in cases {
+            assert_eq!(
+                d.displace(f, (0, 10, 2), del(at)),
+                Ok(Some(want.to_string())),
+                "{f}"
+            );
+        }
     }
 }

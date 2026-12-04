@@ -1769,6 +1769,18 @@ fn s13_chart_bytes_exact_value_for_broken_frames() {
 }
 
 #[test]
+fn non_xml_parts_are_not_read_as_xml() {
+    // 印刷設定などの XML でない部品（先頭に 0 のバイト）は XML として読まない
+    let b = build(|p| {
+        p.push((
+            "xl/printerSettings/printerSettings1.bin".to_string(),
+            vec![0u8; 16],
+        ))
+    });
+    assert!(err(&b).is_none());
+}
+
+#[test]
 fn s25_nested_conditional_formatting_is_refused() {
     // 前は内側の終わりで数えが閉じ、外の規則 2 つ×10 セルを数えずに上限 0 でも開いた
     let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/><conditionalFormatting sqref="A1:A10"><conditionalFormatting sqref="A1"></conditionalFormatting><cfRule type="expression" dxfId="0" priority="1"><formula>TRUE</formula></cfRule><cfRule type="expression" dxfId="0" priority="2"><formula>TRUE</formula></cfRule></conditionalFormatting></worksheet>"#;
