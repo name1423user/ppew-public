@@ -133,6 +133,10 @@
 | crates/ppew-sml/src/cond_save.rs | `fix_cond`（挿す位置の `**n != "conditionalFormatting"` を `==`） | equivalent | after に conditionalFormatting が混ざるだけで、この枝はシート直下にその要素が無いときだけ通る（SH-M5-1m-a） |
 | crates/ppew-sml/src/view_save.rs | `fix_validations`（`Some(r) if bad == 0` を常に真） | equivalent | 1つの dataValidation の文字を読むと、読めた規則か bad のどちらか1つだけが立つ（SH-M5-1m-a） |
 | crates/ppew-sml/src/view_save.rs | `fix_validations`（`None if n == 0` を常に偽） | equivalent | 本体が無く n == 0 なのは今の規則が x14 の元の規則と同じときで、並べ替えの操作が無いので規則は開いた時と同じ＝保存はここを呼ばない（SH-M5-1m-a） |
+| crates/ppew-sml/src/save.rs | `patch_cells`（`</row>` を探す `e < sd_end` を `<=`） | equivalent | sd_end は `</sheetData>` の位置で、そこから `</row>` は始まらない（SH-M5-1m-f） |
+| crates/ppew-sml/src/save.rs | `patch_in_row`（`<c ` の `s < to`・`</c>` の `e < to` を `<=`） | equivalent | to は行の末尾の `</row>` の位置で、そこから `<c `・`</c>` は始まらない（SH-M5-1m-f） |
+| crates/ppew-sml/src/sheet_save.rs | `rename_formulas`（中身の始まり `tag_end + 1` を `* 1`） | equivalent | raw の頭に `>` が付くだけで、`<` の有無もシート名の一致も変わらない。`- 1` は `mut_rename_formulas_positions` で捕まえる（SH-M5-1m-f） |
+| crates/ppew-sml/src/struct_save.rs | `rewrite_formulas`（元の式のセルが消えたときの `g.0 \|=` を `&=`） | equivalent | 消える（None）のは操作したシートだけで、そのとき残る従うセルは structured で必ず g.0 を真にする（残らなければほどく物が無い）（SH-M5-1m-f） |
 | crates/ppew-sml/src/edit/sort_filter.rs | `run_sort`（`None if ws.cell(dr, c).is_none()` を常に偽） | equivalent | 空の行き先を Remove しても空のままで、commit_plan が変わらないセルとして控えから外す（SH-M5-1m-e） |
 | crates/ppew-sml/src/edit/sort_filter.rs | `run_filter`（`Edit::ClearAutoFilter` の腕を消す） | equivalent | `_ => None` に落ち、フィルターが無ければ `new == snap.filter` で同じく何もせず返る（SH-M5-1m-e） |
 | crates/ppew-sml/src/chart_save.rs | `axis_titles`（`!start && name.is_none()` の `!` を消す） | equivalent | 対の無い終了タグは quick_xml が Err にするので、End で stack が空にならない（SH-M5-1m-e） |

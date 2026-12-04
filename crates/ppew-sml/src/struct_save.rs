@@ -260,6 +260,7 @@ fn rewrite_formulas(
             }
             match now {
                 // 元の式を置いたセルが消えた・書き換わるなら、従うセルが元を失う
+                // mutants: equivalent — 消える（None）のは操作したシートだけで、そのとき残る従うセルは structured で必ず g.0 を真にする（残らなければほどく物が無い）
                 None => g.0 |= el.attr("ref").is_some(),
                 Some(n) if wb.dirty.contains(&n) => g.0 = true,
                 Some(n) => {
@@ -1138,5 +1139,282 @@ mod tests {
             "コメントの列を消すのは断る"
         );
         assert!(shift_vml("<ClientData/>", &st(true, false, 2, 1)).is_err());
+    }
+
+    // ---- SH-M5-1m-f: mutants の missed を値で捕まえる ----
+
+    fn sheet(xml: &str, s: Structure) -> Result<String, SaveError> {
+        let wb = crate::new_workbook().unwrap();
+        let mut d = Displacer::new(&wb.model).unwrap();
+        shift_sheet(xml, &mut d, 0, &s)
+    }
+
+    #[test]
+    fn mut_parse_cell_bounds() {
+        assert_eq!(parse_cell("ABC1"), Some((1, 731)));
+        assert_eq!(parse_cell("$B$2"), Some((2, 2)));
+        // 列の文字は3つまで（ちょうど 3 は読む、4 は読まない）
+        assert_eq!(parse_cell("ABCD1"), None);
+        // 数字以外（`+1` は parse で読めてしまう）・0 行
+        assert_eq!(parse_cell("A+1"), None);
+        assert_eq!(parse_cell("A0"), None);
+    }
+
+    #[test]
+    fn mut_remove_attr_and_apply() {
+        // 前の空白は全部外す
+        assert_eq!(remove_attr(r#"<row  spans="1:3">"#, "spans"), "<row>");
+        // 前が空白でない（接頭辞つきの）同じ名前は飛ばして次を外す
+        assert_eq!(
+            remove_attr(r#"<row x14ac:spans="2" spans="1">"#, "spans"),
+            r#"<row x14ac:spans="2">"#
+        );
+        // 末尾ちょうどまでの書き換えも当てる
+        assert_eq!(apply("abc", vec![(2..3, "X".to_string())]), "abX");
+    }
+
+    #[test]
+    fn mut_shift_sheet_kids_guard() {
+        let (rows, cols) = (st(false, true, 1, 1), st(true, true, 1, 1));
+        let w = |k: &str| format!("<worksheet><sheetData/>{k}</worksheet>");
+        assert!(sheet(&w("<colBreaks/>"), cols).is_err());
+        assert_eq!(sheet(&w("<colBreaks/>"), rows).unwrap(), w("<colBreaks/>"));
+        // 拡張の式（`:f>`）だけでも断る。中身の無い extLst は通す
+        let ext = w(r#"<extLst><ext uri="u"><x14:f>A1</x14:f></ext></extLst>"#);
+        assert!(sheet(&ext, rows).is_err());
+        let plain = w(r#"<extLst><ext uri="u"/></extLst>"#);
+        assert_eq!(sheet(&plain, rows).unwrap(), plain);
+        assert!(sheet(&w("<oleObjects/>"), rows).is_err());
+    }
+
+    #[test]
+    fn mut_shift_sheet_rows_cells_and_shared_ref() {
+        // 動かない行・セルの番号は触らない（' のまま）。共有の式の ref は動かす。何も消えない親は残す
+        let xml = concat!(
+            r#"<worksheet><sheetData><row r='1'><c r='A1'><f t="shared" ref="A1:A3" si="0">B1</f></c></row>"#,
+            r#"<row r="2"><c r="A2"/></row></sheetData>"#,
+            r#"<hyperlinks><hyperlink ref="A1"/><hyperlink ref="B1"/></hyperlinks></worksheet>"#
+        );
+        assert_eq!(
+            sheet(xml, st(false, true, 2, 1)).unwrap(),
+            concat!(
+                r#"<worksheet><sheetData><row r='1'><c r='A1'><f t="shared" ref="A1:A4" si="0">B1</f></c></row>"#,
+                r#"<row r="3"><c r="A3"/></row></sheetData>"#,
+                r#"<hyperlinks><hyperlink ref="A1"/><hyperlink ref="B1"/></hyperlinks></worksheet>"#
+            )
+        );
+    }
+
+    #[test]
+    fn mut_shift_sheet_counts_after_removal() {
+        // 入力規則の count だけを残りの数にする（ほかの親の count は触らない）
+        let xml = concat!(
+            r#"<worksheet><sheetData/><dataValidations count="2"><dataValidation sqref="A1"/>"#,
+            r#"<dataValidation sqref="B3"/></dataValidations>"#,
+            r#"<hyperlinks count="9"><hyperlink ref="A1"/><hyperlink ref="C3"/></hyperlinks></worksheet>"#
+        );
+        assert_eq!(
+            sheet(xml, st(false, false, 1, 1)).unwrap(),
+            concat!(
+                r#"<worksheet><sheetData/><dataValidations count="1"><dataValidation sqref="B2"/></dataValidations>"#,
+                r#"<hyperlinks count="9"><hyperlink ref="C2"/></hyperlinks></worksheet>"#
+            )
+        );
+        // 何も消えなければ count は元のまま（合っていなくても）
+        let xml = r#"<worksheet><sheetData/><dataValidations count="5"><dataValidation sqref="A1"/></dataValidations></worksheet>"#;
+        assert_eq!(sheet(xml, st(false, false, 9, 1)).unwrap(), xml);
+    }
+
+    #[test]
+    fn mut_shift_sheet_cfvo_filter_and_errors() {
+        let xml = concat!(
+            r#"<worksheet><sheetData/><conditionalFormatting sqref="A5"><cfRule type="colorScale" priority="1">"#,
+            r#"<colorScale><cfvo type="formula" val="$A$1"/><cfvo type="max"/></colorScale></cfRule></conditionalFormatting>"#,
+            r#"<ignoredErrors><ignoredError sqref="A1:B2" numberStoredAsText="1"/></ignoredErrors></worksheet>"#
+        );
+        assert_eq!(
+            sheet(xml, st(false, true, 1, 1)).unwrap(),
+            concat!(
+                r#"<worksheet><sheetData/><conditionalFormatting sqref="A6"><cfRule type="colorScale" priority="1">"#,
+                r#"<colorScale><cfvo type="formula" val="$A$2"/><cfvo type="max"/></colorScale></cfRule></conditionalFormatting>"#,
+                r#"<ignoredErrors><ignoredError sqref="A2:B3" numberStoredAsText="1"/></ignoredErrors></worksheet>"#
+            )
+        );
+        // オートフィルターと並べ替え。動かない並べ替えの条件（逆順の範囲）は書き直さない
+        let xml = r#"<worksheet><sheetData/><autoFilter ref="A1:B3"><sortState ref="A2:B3"><sortCondition ref="A2:A1"/></sortState></autoFilter></worksheet>"#;
+        assert_eq!(
+            sheet(xml, st(false, true, 3, 1)).unwrap(),
+            r#"<worksheet><sheetData/><autoFilter ref="A1:B4"><sortState ref="A2:B4"><sortCondition ref="A2:A1"/></sortState></autoFilter></worksheet>"#
+        );
+        // 列の削除: 消えた列の filterColumn を外し、残りの colId を新しい左端から数え直す。
+        // 変わらない colId（"00"）は書き直さない
+        let xml = r#"<worksheet><sheetData/><autoFilter ref="C1:G5"><filterColumn colId="00"/><filterColumn colId="1"/><filterColumn colId="3"/></autoFilter></worksheet>"#;
+        assert_eq!(
+            sheet(xml, st(true, false, 4, 1)).unwrap(),
+            r#"<worksheet><sheetData/><autoFilter ref="C1:F5"><filterColumn colId="00"/><filterColumn colId="2"/></autoFilter></worksheet>"#
+        );
+    }
+
+    #[test]
+    fn mut_shift_refs_and_table() {
+        let c = "<comments><comment ref='A1'/></comments>";
+        assert_eq!(shift_refs(c, &st(false, true, 5, 1), "comment").unwrap(), c);
+        // 表の中への列の挿入は断る（autoFilter が無くても）
+        assert!(shift_table(r#"<table ref="A1:C5"/>"#, &st(true, true, 2, 1)).is_err());
+        // 列の削除が表の左端に掛かるのは断る。1つ手前で終わる削除は表ごと動く
+        assert!(shift_table(r#"<table ref="B1:D5"/>"#, &st(true, false, 1, 2)).is_err());
+        assert_eq!(
+            shift_table(r#"<table ref="B1:D5"/>"#, &st(true, false, 1, 1)).unwrap(),
+            r#"<table ref="A1:C5"/>"#
+        );
+        let t = "<table ref='A1:C5'/>";
+        assert_eq!(shift_table(t, &st(false, true, 10, 1)).unwrap(), t);
+    }
+
+    fn formulas(inputs: &[(i32, i32, &str)]) -> Workbook {
+        let mut wb = crate::new_workbook().unwrap();
+        for &(r, c, t) in inputs {
+            wb.set_input(0, r, c, t).unwrap();
+        }
+        wb.dirty.clear();
+        wb
+    }
+
+    #[test]
+    fn mut_rewrite_formulas_shared_groups() {
+        let xml = concat!(
+            r#"<worksheet><sheetData><row r="1"><c r="A1"><f t="shared" ref="A1:A2" si="0">B1</f></c></row>"#,
+            r#"<row r="2"><c r="A2"><f t="shared" si="0"/></c></row></sheetData></worksheet>"#
+        );
+        let orig = formulas(&[(1, 1, "=B1"), (2, 1, "=B2")]);
+        // 式が同じなら組をほどかない
+        let same = formulas(&[(1, 1, "=B1"), (2, 1, "=B2")]);
+        assert_eq!(rewrite_formulas(xml, &same, &orig, 0, &[]).unwrap(), xml);
+        // 書き換えたセルは従うセルに数えず（式でなくても断らず）、残りをほどく
+        let mut wb = formulas(&[(1, 1, "=B1"), (2, 1, "5")]);
+        wb.dirty.insert((0, 2, 1));
+        assert_eq!(
+            rewrite_formulas(xml, &wb, &orig, 0, &[]).unwrap(),
+            concat!(
+                r#"<worksheet><sheetData><row r="1"><c r="A1"><f>B1</f></c></row>"#,
+                r#"<row r="2"><c r="A2"><f t="shared" si="0"/></c></row></sheetData></worksheet>"#
+            )
+        );
+        // 番地は深さ 4 の c から取る（中の c は見ない）
+        let xml = r#"<worksheet><sheetData><row r="1"><c r="A1"><is><c r="Z9"/></is><f>C1</f></c></row></sheetData></worksheet>"#;
+        let wb = formulas(&[(1, 1, "=B1")]);
+        assert_eq!(
+            rewrite_formulas(xml, &wb, &crate::new_workbook().unwrap(), 0, &[]).unwrap(),
+            xml.replace("<f>C1</f>", "<f>B1</f>")
+        );
+    }
+
+    fn fixture() -> (Vec<u8>, Package) {
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/struct_save.xlsx"
+        );
+        let b = std::fs::read(p).unwrap();
+        let pkg = ppew_core::package::open_package_bytes(
+            b.clone(),
+            &ppew_core::package::Limits::default(),
+        )
+        .unwrap();
+        (b, pkg)
+    }
+
+    fn inserted(b: &[u8]) -> Workbook {
+        let mut wb = crate::open_xlsx_bytes(b).unwrap();
+        wb.apply(crate::Edit::InsertRows {
+            sheet: 0,
+            at: 3,
+            count: 1,
+        })
+        .unwrap();
+        wb
+    }
+
+    const CHART: &str = "/xl/charts/chart1.xml";
+
+    fn chart_with(pkg: &Package, f: &str) -> PartChanges {
+        let x = String::from_utf8(pkg.read_part(CHART).unwrap()).unwrap();
+        let mut changes = PartChanges::new();
+        changes.insert(
+            CHART.to_string(),
+            x.replace("Data!$A$1:$A$5", f).into_bytes(),
+        );
+        changes
+    }
+
+    #[test]
+    fn mut_patch_parts_unreadable_chart_refs() {
+        let (b, pkg) = fixture();
+        let wb = inserted(&b);
+        let orig = crate::open_xlsx_bytes(&b).unwrap();
+        let parts: Vec<String> = ["/xl/worksheets/sheet1.xml", "/xl/worksheets/sheet2.xml"]
+            .map(String::from)
+            .to_vec();
+        // 読めない参照が動いたシート（Data）を指すなら断る
+        let mut d = Displacer::new(&wb.model).unwrap();
+        let mut changes = chart_with(&pkg, "SUM(Data!A1");
+        let r = patch_parts(
+            &pkg,
+            &wb,
+            &orig,
+            &mut d,
+            &mut changes,
+            &mut Vec::new(),
+            &parts,
+        );
+        assert!(
+            matches!(r, Err(SaveError::Unsupported(m)) if m.contains("グラフの読めない参照")),
+            "{r:?}"
+        );
+        // 動いたシートを指さない読めない参照はそのまま残す
+        let mut changes = chart_with(&pkg, "SUM(A1");
+        let names = ["Data".to_string()];
+        patch_charts(&pkg, &wb, &mut d, &mut changes, &names).unwrap();
+        assert!(
+            String::from_utf8(changes[CHART].clone())
+                .unwrap()
+                .contains("<c:f>SUM(A1</c:f>")
+        );
+    }
+
+    #[test]
+    fn mut_patch_names_compares_by_scope_and_name() {
+        let (b, pkg) = fixture();
+        let wb = crate::open_xlsx_bytes(&b).unwrap();
+        let orig = crate::open_xlsx_bytes(&b).unwrap();
+        // 元と同じなら workbook.xml を書かない
+        let mut changes = PartChanges::new();
+        patch_names(&pkg, &wb, &orig, &mut changes, &["Data".to_string()]).unwrap();
+        assert!(changes.is_empty());
+        // 元のブックで読めない名前は、動いたシートを指すときだけ断る
+        let blank = crate::new_workbook().unwrap();
+        let r = patch_names(&pkg, &wb, &blank, &mut changes, &["Data".to_string()]);
+        assert!(matches!(r, Err(SaveError::Unsupported(_))), "{r:?}");
+        patch_names(&pkg, &wb, &blank, &mut changes, &["Zzz".to_string()]).unwrap();
+        assert!(changes.is_empty());
+        // 名前は範囲（シート）と名前の両方で引く（先頭の別の名前に当てない）
+        let extra = || ironcalc::base::types::DefinedName {
+            name: "Aaa".to_string(),
+            formula: "Data!$A$1".to_string(),
+            sheet_id: None,
+        };
+        let (mut wb, mut orig) = (wb, orig);
+        wb.model.workbook.defined_names.insert(0, extra());
+        orig.model.workbook.defined_names.insert(0, extra());
+        for dn in &mut wb.model.workbook.defined_names {
+            if dn.name == "Total" {
+                dn.formula = "Data!$A$9".to_string();
+            }
+        }
+        patch_names(&pkg, &wb, &orig, &mut changes, &["Data".to_string()]).unwrap();
+        let x = String::from_utf8(changes[WORKBOOK].clone()).unwrap();
+        assert!(
+            x.contains(r#"<definedName name="Total">Data!$A$9</definedName>"#),
+            "{x}"
+        );
     }
 }
