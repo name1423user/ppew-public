@@ -3326,12 +3326,19 @@ mod tests {
             },
         )
         .unwrap();
+        // cell_clear_contents は書式の空セルを残すので、こぼれ（SpillCell）が残らないことを見る
         let ws = wb.model.workbook.worksheet(0).unwrap();
         let left: Vec<(i32, i32)> = (1..=3)
             .flat_map(|r| (1..=3).map(move |c| (r, c)))
-            .filter(|&(r, c)| ws.cell(r, c).is_some())
+            .filter(|&(r, c)| {
+                matches!(
+                    ws.cell(r, c).as_deref(),
+                    Some(Cell::SpillCell { .. } | Cell::ArrayFormula { .. })
+                )
+            })
             .collect();
         assert_eq!(left, vec![]);
+        assert_eq!(wb.cell_text(0, 3, 3), "");
     }
 
     #[test]
