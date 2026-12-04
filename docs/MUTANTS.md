@@ -155,3 +155,4 @@
 | crates/ppew-sml/src/edit/autofill.rs | `run_autofill`（連続の切れ目の `s < n` を `<=`） | equivalent | s == n の回は `take(n + 1).skip(n)` が空で何も変えない（SH-M5-1m-h） |
 | crates/ppew-sml/src/edit/find.rs | `Pattern::spans`（`Some(e) if e > i` を `true`・`>=`） | equivalent | i < t.len() で一致があれば e > i（空に一致するのは `*` だけの検索語で、末尾まで伸びる）（SH-M5-1m-i） |
 | crates/ppew-sml/src/edit/find.rs | `find_next`（`k < n`・`k < w` を `<=`、`k > n`・`k > w` を `>=`） | equivalent | 同じキーは同じセルなので置き換えても結果は同じ。同じ行の `==` はテストで殺す（SH-M5-1m-i） |
+| crates/ppew-ooxml/src/pml/mod.rs | `saturate`（`v < 0` を `<=`） | equivalent | 違うのは v == 0 だけで、0 は i64 に収まるので使われない。同じ行の `==`・`>` はテストで殺す（SH-M5-1m-j） |
