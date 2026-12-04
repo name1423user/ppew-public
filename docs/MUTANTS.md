@@ -136,6 +136,10 @@
 | crates/ppew-sml/src/edit/clipboard.rs | `Workbook::run_paste`（切り取りで数式を直す所の1つ目の `\|\|`→`&&`） | equivalent | 計画にある位置は元の範囲か貼り付け先だけで、元の範囲のセルはすべて計画にあるので `(計画 && 元) \|\| 先` と同じ（SH-M5-1m-g） |
 | crates/ppew-sml/src/edit/wide.rs | `Workbook::may_go_wide`（常に真） | equivalent | 長方形が無ければ前後の処理は何もせず、`run` と同じ結果を返す。分け目は速さだけ（SH-M5-1m-g） |
 | crates/ppew-sml/src/edit/wide.rs | `Workbook::wide_plan`（列の書式の重なり `a <= range.3 && b >= range.1` の `&&`→`\|\|`） | equivalent | 範囲に重ならない列の書式の切れ目は範囲の外か左端で、範囲の中の片を切らない。`<=`・`>=` の変異は `mut_1m_g_column_style_inside_range_splits_wide` で捕まえる（SH-M5-1m-g） |
+| crates/ppew-sml/src/save.rs | `patch_cells`（`</row>` を探す `e < sd_end` を `<=`） | equivalent | sd_end は `</sheetData>` の位置で、そこから `</row>` は始まらない（SH-M5-1m-f） |
+| crates/ppew-sml/src/save.rs | `patch_in_row`（`<c ` の `s < to`・`</c>` の `e < to` を `<=`） | equivalent | to は行の末尾の `</row>` の位置で、そこから `<c `・`</c>` は始まらない（SH-M5-1m-f） |
+| crates/ppew-sml/src/sheet_save.rs | `rename_formulas`（中身の始まり `tag_end + 1` を `* 1`） | equivalent | raw の頭に `>` が付くだけで、`<` の有無もシート名の一致も変わらない。`- 1` は `mut_rename_formulas_positions` で捕まえる（SH-M5-1m-f） |
+| crates/ppew-sml/src/struct_save.rs | `rewrite_formulas`（元の式のセルが消えたときの `g.0 \|=` を `&=`） | equivalent | 消える（None）のは操作したシートだけで、そのとき残る従うセルは structured で必ず g.0 を真にする（残らなければほどく物が無い）（SH-M5-1m-f） |
 | crates/ppew-sml/src/edit/sort_filter.rs | `run_sort`（`None if ws.cell(dr, c).is_none()` を常に偽） | equivalent | 空の行き先を Remove しても空のままで、commit_plan が変わらないセルとして控えから外す（SH-M5-1m-e） |
 | crates/ppew-sml/src/edit/sort_filter.rs | `run_filter`（`Edit::ClearAutoFilter` の腕を消す） | equivalent | `_ => None` に落ち、フィルターが無ければ `new == snap.filter` で同じく何もせず返る（SH-M5-1m-e） |
 | crates/ppew-sml/src/chart_save.rs | `axis_titles`（`!start && name.is_none()` の `!` を消す） | equivalent | 対の無い終了タグは quick_xml が Err にするので、End で stack が空にならない（SH-M5-1m-e） |
