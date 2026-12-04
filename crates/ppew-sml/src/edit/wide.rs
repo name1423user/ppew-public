@@ -1101,7 +1101,12 @@ mod tests {
         wb.apply(Edit::AddPivot {
             source_sheet: 0,
             source: (1, 1, 3, 2),
-            dest: crate::PivotDest::NewSheet { at: 1, name: None },
+            // 新しいシートに置く形は run_whole を通るので、同じシートに置く
+            dest: crate::PivotDest::Cell {
+                sheet: 0,
+                row: 40,
+                col: 10,
+            },
             rows: vec![],
             cols: vec![],
             pages: vec![],
