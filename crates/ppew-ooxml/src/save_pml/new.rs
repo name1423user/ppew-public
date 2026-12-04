@@ -234,16 +234,19 @@ accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folH
     ]
     .into_iter()
     .map(|(n, s)| (n.to_owned(), [PROLOG, s.as_bytes()].concat()))
-    .chain(
-        images
-            .values()
-            .map(|(n, d)| (n.trim_start_matches('/').to_owned(), d.to_vec())),
-    )
     .collect();
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    for (name, data) in parts {
+    // 画像は資料モデルの中身を写さずに書く（L-3）
+    let pictures = images
+        .values()
+        .map(|(n, d)| (n.trim_start_matches('/'), &d[..]));
+    for (name, data) in parts
+        .iter()
+        .map(|(n, d)| (n.as_str(), &d[..]))
+        .chain(pictures)
+    {
         zip.start_file(name, SimpleFileOptions::default())?;
-        zip.write_all(&data)?;
+        zip.write_all(data)?;
     }
     Ok(zip.finish()?.into_inner())
 }

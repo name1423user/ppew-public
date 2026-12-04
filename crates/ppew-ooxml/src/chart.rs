@@ -384,6 +384,7 @@ pub(crate) fn chart_diff(
     now: &Chart,
     out: &mut PartChanges,
 ) -> Result<(), ChartEditError> {
+    let mut edits = Vec::new();
     for (si, (a, b)) in orig.series.iter().zip(&now.series).enumerate() {
         for (x, old, new) in [
             (false, &a.values, &b.values),
@@ -394,11 +395,17 @@ pub(crate) fn chart_diff(
                     continue;
                 }
                 let v = n.ok_or(ChartEditError::InvalidValue)?;
-                set_value(pkg, out, part, si, pi, v, x)?;
+                edits.push(PointEdit {
+                    series: si,
+                    point: pi,
+                    value: v,
+                    x,
+                });
             }
         }
     }
-    Ok(())
+    // グラフ1つ分をまとめて書く（中の Excel を値ごとに写して開き直さない。L-4）
+    set_values(pkg, out, part, &edits)
 }
 
 fn find_model_chart<'a>(pres: &'a Presentation, part: &str) -> Option<&'a Chart> {
@@ -417,6 +424,14 @@ fn find_model_chart<'a>(pres: &'a Presentation, part: &str) -> Option<&'a Chart>
         .find_map(|s| walk(&s.shapes, part))
 }
 
+/// 値1つの編集（`x` なら散布図の x の値）。
+struct PointEdit {
+    series: usize,
+    point: usize,
+    value: f64,
+    x: bool,
+}
+
 fn set_value(
     pkg: &Package,
     changes: &mut PartChanges,
@@ -426,15 +441,63 @@ fn set_value(
     value: f64,
     x: bool,
 ) -> Result<(), ChartEditError> {
-    if !value.is_finite() {
-        return Err(ChartEditError::InvalidValue);
-    }
-    let text = format_number(value);
-    let chart_xml = current(pkg, changes, chart_part, true)?;
-    let found = find_chart_value(&chart_xml, series, point, x)?;
-    let (sheet, cell) = cell_for_point(&found.formula, point)?;
+    let edit = PointEdit {
+        series,
+        point,
+        value,
+        x,
+    };
+    set_values(pkg, changes, chart_part, &[edit])
+}
 
-    // 中の Excel を先に作る（失敗したらグラフの XML も変えない）
+/// グラフ `chart_part` の値をまとめて変える。中の Excel は1回だけ開いて書き直す。
+/// 失敗したときは `changes` を変えない（編集済みの中身は借りるだけで、最後にまとめて差し替える）。
+fn set_values(
+    pkg: &Package,
+    changes: &mut PartChanges,
+    chart_part: &str,
+    edits: &[PointEdit],
+) -> Result<(), ChartEditError> {
+    if edits.is_empty() {
+        return Ok(());
+    }
+    // グラフの XML は小さいので値ごとに作り直す（中の Excel だけを1回にまとめる）
+    let mut chart_xml = current(pkg, changes, chart_part, true)?.into_owned();
+    let mut cells = Vec::with_capacity(edits.len());
+    let mut embed = None;
+    for e in edits {
+        if !e.value.is_finite() {
+            return Err(ChartEditError::InvalidValue);
+        }
+        let text = format_number(e.value);
+        let found = find_chart_value(&chart_xml, e.series, e.point, e.x)?;
+        let (sheet, cell) = cell_for_point(&found.formula, e.point)?;
+        if embed.is_none() {
+            embed = Some(embedded_workbook(pkg, chart_part, &found)?);
+        }
+        chart_xml = splice(&chart_xml, found.value, &text);
+        cells.push((sheet, cell, text));
+    }
+    let Some(embed) = embed else {
+        return Ok(());
+    };
+
+    // 中の Excel を作ってから差し替える（失敗したらグラフの XML も変えない）
+    let workbook = current(pkg, changes, &embed, false)?;
+    // shortcut: 編集済みの中の Excel は open_package_bytes が Vec を取るので1回写す（失敗しても元は残る）。
+    // 写さずに済ませるには ppew-core に Arc で開く入口が要る（SH-M5-5s31-b の報告）
+    let workbook = set_workbook_cells(workbook.into_owned(), &pkg.nested_limits(), &cells)?;
+    changes.insert(chart_part.to_owned(), chart_xml);
+    changes.insert(embed, workbook);
+    Ok(())
+}
+
+/// グラフの `c:externalData` が指す中の Excel の部品名。
+fn embedded_workbook(
+    pkg: &Package,
+    chart_part: &str,
+    found: &FoundValue,
+) -> Result<String, ChartEditError> {
     let rels = Rels::read(pkg, chart_part).map_err(|_| ChartEditError::NoWorkbook)?;
     let embed = found
         .external_rid
@@ -445,24 +508,7 @@ fn set_value(
     if !embed.to_ascii_lowercase().ends_with(".xlsx") {
         return Err(ChartEditError::NoWorkbook);
     }
-    let workbook = current(pkg, changes, &embed, false)?;
-    // shortcut: 中の Excel は open_package_bytes が Vec を取るので、編集済みなら1回写す（失敗しても元は残る）
-    let workbook = set_workbook_cell(
-        workbook.into_owned(),
-        &pkg.nested_limits(),
-        &sheet,
-        &cell,
-        &text,
-    )?;
-
-    let mut new_chart = Vec::with_capacity(chart_xml.len() + text.len());
-    new_chart.extend_from_slice(&chart_xml[..found.value.start]);
-    new_chart.extend_from_slice(text.as_bytes());
-    new_chart.extend_from_slice(&chart_xml[found.value.end..]);
-
-    changes.insert(chart_part.to_owned(), new_chart);
-    changes.insert(embed, workbook);
-    Ok(())
+    Ok(embed)
 }
 
 /// 編集中の中身（`changes` にあればそれ、無ければパッケージの部品）。`xml` なら XML の部品の上限と
@@ -703,13 +749,11 @@ pub(crate) fn column_name(mut col: u32) -> String {
     String::from_utf8_lossy(&s).into_owned()
 }
 
-/// 中の Excel（.xlsx のバイト列）のシート `sheet` のセル `cell` を数値 `text` にした .xlsx を返す。
-fn set_workbook_cell(
+/// 中の Excel（.xlsx のバイト列）の `cells`（シート名・セル・数値の文字）を書き換えた .xlsx を返す。
+fn set_workbook_cells(
     xlsx: Vec<u8>,
     limits: &Limits,
-    sheet: &str,
-    cell: &str,
-    text: &str,
+    cells: &[(String, String, String)],
 ) -> Result<Vec<u8>, ChartEditError> {
     // 中の Excel も敵対的な入力として、外側の残りに合わせた上限で検査する（AC-023）
     let book = open_package_bytes(xlsx, limits)?;
@@ -719,28 +763,39 @@ fn set_workbook_cell(
         .ok_or(ChartEditError::NoWorkbook)?
         .to_owned();
     // ブックと関係の木は1つの予算で読み、シートの部品名を引いたら捨てる（シートを読む前に）
-    let sheet_part = {
+    let parts = {
         let budget = Budget::default();
         let wb = budget
             .read(&book, &main)
             .map_err(|_| ChartEditError::NoWorkbook)?;
         let wb_rels =
             Rels::read_in(&book, &main, &budget).map_err(|_| ChartEditError::NoWorkbook)?;
-        wb.children
+        let sheet_part = |sheet: &str| {
+            wb.children
+                .iter()
+                .find(|c| c.name.ends_with("sheets"))
+                .into_iter()
+                .flat_map(|s| s.children.iter())
+                .find(|s| s.attr("name") == Some(sheet))
+                .and_then(|s| s.attr("r:id"))
+                .and_then(|id| wb_rels.target(id))
+                .map(str::to_owned)
+                .ok_or(ChartEditError::SheetNotFound)
+        };
+        cells
             .iter()
-            .find(|c| c.name.ends_with("sheets"))
-            .into_iter()
-            .flat_map(|s| s.children.iter())
-            .find(|s| s.attr("name") == Some(sheet))
-            .and_then(|s| s.attr("r:id"))
-            .and_then(|id| wb_rels.target(id))
-            .ok_or(ChartEditError::SheetNotFound)?
-            .to_owned()
+            .map(|(sheet, cell, text)| Ok((sheet_part(sheet.as_str())?, cell, text)))
+            .collect::<Result<Vec<_>, ChartEditError>>()?
     };
-    let sheet_xml = book.read_xml_part(&sheet_part)?;
-    let new_sheet = replace_cell(&sheet_xml, cell, text)?;
     let mut changes = PartChanges::new();
-    changes.insert(sheet_part, new_sheet);
+    for (sheet_part, cell, text) in parts {
+        let sheet_xml = match changes.remove(&sheet_part) {
+            Some(edited) => edited,
+            None => book.read_xml_part(&sheet_part)?,
+        };
+        let new_sheet = replace_cell(&sheet_xml, cell, text)?;
+        changes.insert(sheet_part, new_sheet);
+    }
     Ok(save_with_changes_to_vec(&book, &changes)?)
 }
 
