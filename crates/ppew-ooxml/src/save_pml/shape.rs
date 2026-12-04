@@ -322,6 +322,7 @@ fn spacing_pts(name: &str, v: Emu) -> El {
 /// 段落の書式（`a:pPr`）を、元の段落 `tp`（`None` は新しい段落＝全部書く）と違う所だけ書く。
 fn patch_ppr(ppr: &mut Option<El>, tp: Option<&Paragraph>, p: &Paragraph) {
     let def = Paragraph {
+        // mutants: equivalent — def は fresh のときだけ使い、行間を比べる条件は fresh で常に真
         line_spacing: 1.0,
         ..Paragraph::default()
     };
@@ -410,6 +411,7 @@ impl Writer<'_> {
         let n = path.len();
         let direct = |s: &Shape| -> Option<usize> {
             let same = part_key(&s.source.part) == part_key(part)
+                // mutants: equivalent — `>=` にしても長さ n の path は get(n) が None で同じ（同じ行の `&&`・`<`・`==` はテストで捕まえる）
                 && s.source.path.len() > n
                 && s.source.path.get(..n) == Some(path);
             if same {
@@ -419,6 +421,7 @@ impl Writer<'_> {
             }
         };
         let cross = part_key(part) != part_key(&ctx.target);
+        // mutants: equivalent — `||` にしても src_doc は cross のときしか使わない（`!` の削除はテストで捕まえる）
         let src_doc = if cross && !part.is_empty() {
             self.doc_or_none(part)?
         } else {
@@ -542,6 +545,7 @@ impl Writer<'_> {
             (ShapeKind::Geometry(bg), ShapeKind::Geometry(ng)) if bg != ng => {
                 self.patch_geometry(ctx, el, Some(bg), ng)?;
             }
+            // mutants: equivalent — 条件を常に真にしても、同じ画像なら patch_picture は何も書かない（`!=`・常に偽はテストで捕まえる）
             (ShapeKind::Picture(bp), ShapeKind::Picture(np)) if bp != np => {
                 self.patch_picture(ctx, el, Some(bp), np)?;
             }
@@ -1295,4 +1299,996 @@ fn cell_at<'e>(
 ) -> Option<(&'e El, &'e TableCell)> {
     let tc = rows.get(rs)?.els().filter(|e| e.name == "a:tc").nth(cs)?;
     Some((tc, bt.rows.get(rs)?.cells.get(cs)?))
+}
+
+#[cfg(test)]
+mod tests {
+    //! SH-M5-1m-c: 書き出す XML の断片（属性の値・並び）を固定する。
+    use std::io::{Cursor, Read, Write};
+    use std::sync::Arc;
+
+    use ppew_core::model::{Image, Presentation, Rect, Run, SourceRef, TableRow};
+    use ppew_core::package::{Limits, Package, open_package_bytes};
+
+    use super::*;
+    use crate::raw::Doc;
+
+    const SLIDE1: &str = "/ppt/slides/slide1.xml";
+    const TC: &str = "<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody></a:tc>";
+    const PIC: &str = concat!(
+        r#"<p:pic><p:nvPicPr><p:cNvPr id="2" name="P"/></p:nvPicPr>"#,
+        r#"<p:blipFill><a:blip r:embed="rId99"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>"#,
+        "<p:spPr/></p:pic>"
+    );
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nppew";
+
+    fn fixture_bytes() -> Vec<u8> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/basic.pptx"
+        );
+        std::fs::read(path).unwrap()
+    }
+
+    fn load(bytes: Vec<u8>) -> (Package, Presentation) {
+        let pkg = open_package_bytes(bytes, &Limits::default()).unwrap();
+        let pres = crate::load_presentation(&pkg).unwrap();
+        (pkg, pres)
+    }
+
+    /// basic.pptx の slide2 を `slide2` に差し替えた zip。
+    fn with_slide2(slide2: &str) -> Vec<u8> {
+        let mut zin = zip::ZipArchive::new(Cursor::new(fixture_bytes())).unwrap();
+        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..zin.len() {
+            let mut f = zin.by_index(i).unwrap();
+            let name = f.name().unwrap().into_owned();
+            let mut data = Vec::new();
+            f.read_to_end(&mut data).unwrap();
+            if name == "ppt/slides/slide2.xml" {
+                data = slide2.as_bytes().to_vec();
+            }
+            out.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            out.write_all(&data).unwrap();
+        }
+        out.finish().unwrap().into_inner()
+    }
+
+    fn ctx(target: &str) -> Ctx {
+        Ctx {
+            target: target.to_owned(),
+            root_ns: Vec::new(),
+        }
+    }
+
+    fn xml(e: &El) -> String {
+        let mut out = Vec::new();
+        e.write(&mut out);
+        String::from_utf8(out).unwrap()
+    }
+
+    fn parse(s: &str) -> El {
+        Doc::parse(s.as_bytes()).unwrap().root
+    }
+
+    fn shape(name: &str, kind: ShapeKind) -> Shape {
+        Shape {
+            id: 2,
+            name: name.to_owned(),
+            transform: Transform::default(),
+            kind,
+            source: SourceRef::default(),
+            inherited: false,
+            hyperlink: None,
+            placeholder: None,
+        }
+    }
+
+    /// `default_body` と同じ値（変異の影響を受けないように書き下す）。
+    fn body() -> TextBody {
+        TextBody {
+            insets: [Emu(91_440), Emu(45_720), Emu(91_440), Emu(45_720)],
+            anchor: VerticalAnchor::Top,
+            wrap: true,
+            autofit: AutoFit::None,
+            paragraphs: Vec::new(),
+        }
+    }
+
+    /// `default_cell` と同じ値。
+    fn cell() -> TableCell {
+        let line = Some(Line {
+            color: Color::BLACK,
+            width: Emu(9_525),
+        });
+        TableCell {
+            text: body(),
+            fill: None,
+            borders: [line.clone(), line.clone(), line.clone(), line],
+            grid_span: 1,
+            row_span: 1,
+            merged: false,
+            source: None,
+        }
+    }
+
+    fn para() -> Paragraph {
+        Paragraph {
+            line_spacing: 1.0,
+            ..Paragraph::default()
+        }
+    }
+
+    fn shadow100() -> Shadow {
+        Shadow {
+            color: Color::BLACK,
+            offset_x: Emu(100),
+            offset_y: Emu(0),
+            blur: Emu(0),
+        }
+    }
+
+    fn pic(part: &str, data: &[u8]) -> Picture {
+        Picture {
+            image: Image {
+                part: part.to_owned(),
+                data: Arc::from(data),
+            },
+            crop: [0; 4],
+            shadow: None,
+            media: None,
+        }
+    }
+
+    // ===== 純粋な関数 =====
+
+    fn ppr(tp: Option<&Paragraph>, p: &Paragraph) -> Option<String> {
+        let mut el = None;
+        patch_ppr(&mut el, tp, p);
+        el.as_ref().map(xml)
+    }
+
+    fn changed(f: impl Fn(&mut Paragraph)) -> Option<String> {
+        let mut p = para();
+        f(&mut p);
+        ppr(Some(&para()), &p)
+    }
+
+    #[test]
+    fn ppr_new_paragraph_writes_everything() {
+        assert_eq!(
+            ppr(None, &para()).as_deref(),
+            Some(concat!(
+                r#"<a:pPr algn="l" marL="0" indent="0">"#,
+                r#"<a:lnSpc><a:spcPct val="100000"/></a:lnSpc>"#,
+                r#"<a:spcBef><a:spcPts val="0"/></a:spcBef>"#,
+                r#"<a:spcAft><a:spcPts val="0"/></a:spcAft>"#,
+                "<a:buNone/></a:pPr>"
+            ))
+        );
+        assert_eq!(ppr(Some(&para()), &para()), None);
+    }
+
+    #[test]
+    fn ppr_writes_only_what_changed() {
+        assert_eq!(
+            changed(|p| p.align = Align::Center).as_deref(),
+            Some(r#"<a:pPr algn="ctr"/>"#)
+        );
+        assert_eq!(
+            changed(|p| p.level = 2).as_deref(),
+            Some(r#"<a:pPr lvl="2"/>"#)
+        );
+        assert_eq!(
+            changed(|p| p.line_spacing = 1.5).as_deref(),
+            Some(r#"<a:pPr><a:lnSpc><a:spcPct val="150000"/></a:lnSpc></a:pPr>"#)
+        );
+        assert_eq!(
+            changed(|p| p.line_spacing_points = Some(Emu(228_600))).as_deref(),
+            Some(r#"<a:pPr><a:lnSpc><a:spcPts val="1800"/></a:lnSpc></a:pPr>"#)
+        );
+        assert_eq!(
+            changed(|p| {
+                p.space_before = Emu(7_620);
+                p.space_after = Emu(12_700);
+            })
+            .as_deref(),
+            Some(concat!(
+                r#"<a:pPr><a:spcBef><a:spcPts val="60"/></a:spcBef>"#,
+                r#"<a:spcAft><a:spcPts val="100"/></a:spcAft></a:pPr>"#
+            ))
+        );
+        let numbered = |start_at: u32| {
+            changed(move |p| {
+                p.bullet = Some(Bullet::AutoNumber {
+                    scheme: "arabicPeriod".to_owned(),
+                    start_at,
+                });
+            })
+        };
+        assert_eq!(
+            numbered(3).as_deref(),
+            Some(r#"<a:pPr><a:buAutoNum type="arabicPeriod" startAt="3"/></a:pPr>"#)
+        );
+        assert_eq!(
+            numbered(1).as_deref(),
+            Some(r#"<a:pPr><a:buAutoNum type="arabicPeriod"/></a:pPr>"#)
+        );
+    }
+
+    fn body_pr(base: Option<&TextBody>, now: &TextBody, cell: bool) -> String {
+        let mut bp = El::new("a:bodyPr");
+        patch_body_pr(&mut bp, base, now, cell);
+        xml(&bp)
+    }
+
+    #[test]
+    fn body_pr_new_text_writes_everything() {
+        assert_eq!(
+            body_pr(None, &body(), false),
+            concat!(
+                r#"<a:bodyPr lIns="91440" tIns="45720" rIns="91440" bIns="45720" anchor="t" wrap="square">"#,
+                "<a:noAutofit/></a:bodyPr>"
+            )
+        );
+        assert_eq!(
+            body_pr(None, &body(), true),
+            r#"<a:bodyPr wrap="square"><a:noAutofit/></a:bodyPr>"#
+        );
+        assert_eq!(body_pr(Some(&body()), &body(), false), "<a:bodyPr/>");
+    }
+
+    #[test]
+    fn body_pr_shrink_scales_in_hundred_thousandths() {
+        let shrink = |font_scale: f32, line_spacing_reduction: f32| TextBody {
+            autofit: AutoFit::Shrink {
+                font_scale,
+                line_spacing_reduction,
+            },
+            ..body()
+        };
+        assert_eq!(
+            body_pr(Some(&body()), &shrink(0.5, 0.2), false),
+            r#"<a:bodyPr><a:normAutofit fontScale="50000" lnSpcReduction="20000"/></a:bodyPr>"#
+        );
+        assert_eq!(
+            body_pr(Some(&body()), &shrink(1.0, 0.0), false),
+            "<a:bodyPr><a:normAutofit/></a:bodyPr>"
+        );
+    }
+
+    #[test]
+    fn effect_direction_is_in_sixty_thousandths_of_a_degree() {
+        let dir = |x: i64, y: i64| -> Option<String> {
+            let s = Shadow {
+                offset_x: Emu(x),
+                offset_y: Emu(y),
+                ..shadow100()
+            };
+            effect_el(Some(&s))
+                .child("a:outerShdw")
+                .and_then(|o| o.attr("dir"))
+                .map(str::to_owned)
+        };
+        assert_eq!(
+            xml(&effect_el(Some(&shadow100()))),
+            concat!(
+                r#"<a:effectLst><a:outerShdw blurRad="0" dist="100" dir="0" algn="tl" rotWithShape="0">"#,
+                r#"<a:srgbClr val="000000"/></a:outerShdw></a:effectLst>"#
+            )
+        );
+        assert_eq!(dir(0, 100).as_deref(), Some("5400000"));
+        assert_eq!(dir(0, -100).as_deref(), Some("16200000"));
+        assert_eq!(xml(&effect_el(None)), "<a:effectLst/>");
+    }
+
+    #[test]
+    fn small_helpers() {
+        let alt = |inner: &str| {
+            parse(&format!(
+                "<mc:AlternateContent><mc:Choice/><mc:Fallback>{inner}</mc:Fallback></mc:AlternateContent>"
+            ))
+        };
+        assert!(is_model_shape(&alt("<p:sp/>")));
+        assert!(!is_model_shape(&alt("<x:other/>")));
+        let r = renamed(&El::new("a:rPr").with("lang", "ja-JP"), "a:endParaRPr");
+        assert_eq!(xml(&r), r#"<a:endParaRPr lang="ja-JP"/>"#);
+        let mut sp = parse(r#"<p:sp><p:nvSpPr><p:cNvPr id="5" name="N"/></p:nvSpPr></p:sp>"#);
+        let c = c_nv_pr(&mut sp).cloned();
+        assert_eq!(
+            c.as_ref().map(xml).as_deref(),
+            Some(r#"<p:cNvPr id="5" name="N"/>"#)
+        );
+        assert_eq!(
+            xml(&spacing_pts("a:spcBef", Emu(1_270))),
+            r#"<a:spcBef><a:spcPts val="10"/></a:spcBef>"#
+        );
+    }
+
+    #[test]
+    fn cell_at_counts_only_cells() {
+        let tr = parse(r#"<a:tr><a:tc id="a"/><a:tc id="b"/><a:extLst/></a:tr>"#);
+        let t = Table {
+            rows: vec![TableRow {
+                cells: vec![
+                    cell(),
+                    TableCell {
+                        grid_span: 2,
+                        ..cell()
+                    },
+                ],
+                ..TableRow::default()
+            }],
+            ..Table::default()
+        };
+        let rows = [&tr];
+        let (e, c) = cell_at(&rows, &t, 0, 1).unwrap();
+        assert_eq!(e.attr("id"), Some("b"));
+        assert_eq!(c.grid_span, 2);
+        assert!(cell_at(&rows, &t, 0, 2).is_none());
+    }
+
+    // ===== Writer を通すもの =====
+
+    #[test]
+    fn cell_el_writes_only_what_differs() {
+        let (pkg, pres) = load(fixture_bytes());
+        let mut w = Writer::new(&pkg, &pres).unwrap();
+        let cx = ctx(SLIDE1);
+        let fresh = w.cell_el(&cx, None, false, &cell(), false, false).unwrap();
+        assert_eq!(
+            xml(&fresh),
+            concat!(
+                "<a:tc><a:txBody>",
+                r#"<a:bodyPr wrap="square"><a:noAutofit/></a:bodyPr>"#,
+                "<a:lstStyle/><a:p/></a:txBody><a:tcPr/></a:tc>"
+            )
+        );
+        let span = TableCell {
+            grid_span: 2,
+            row_span: 3,
+            ..cell()
+        };
+        let e = w.cell_el(&cx, None, false, &span, false, false).unwrap();
+        assert_eq!(
+            e.attrs,
+            [
+                ("gridSpan".to_owned(), "2".to_owned()),
+                ("rowSpan".to_owned(), "3".to_owned())
+            ]
+        );
+        let src = parse(TC);
+        let same = w
+            .cell_el(&cx, Some((&src, &cell())), true, &cell(), false, false)
+            .unwrap();
+        assert_eq!(same, src);
+    }
+
+    #[test]
+    fn write_text_keeps_missing_list_style_missing() {
+        let (pkg, pres) = load(fixture_bytes());
+        let mut w = Writer::new(&pkg, &pres).unwrap();
+        let mut tx = parse("<a:txBody><a:bodyPr/><a:p/></a:txBody>");
+        w.write_text(&ctx(SLIDE1), &mut tx, Some(&body()), &body(), false)
+            .unwrap();
+        assert_eq!(xml(&tx), "<a:txBody><a:bodyPr/><a:p/></a:txBody>");
+    }
+
+    fn run(text: &str, props: RunProps) -> Run {
+        Run {
+            text: text.to_owned(),
+            props,
+        }
+    }
+
+    #[test]
+    fn paragraph_el_copies_format_of_first_run() {
+        let (pkg, pres) = load(fixture_bytes());
+        let mut w = Writer::new(&pkg, &pres).unwrap();
+        let cx = ctx(SLIDE1);
+        let raw = parse(
+            r#"<a:p><a:r><a:rPr lang="ja-JP"/><a:t>x</a:t></a:r><a:endParaRPr lang="en-US"/></a:p>"#,
+        );
+        let tp = Paragraph {
+            runs: vec![run("x", RunProps::default())],
+            ..para()
+        };
+        let bold = RunProps {
+            bold: true,
+            ..RunProps::default()
+        };
+        let p = Paragraph {
+            runs: vec![run("y\nz", bold)],
+            ..para()
+        };
+        let out = w
+            .paragraph_el(&cx, &p, Some((Some(&raw), &tp)), &[])
+            .unwrap();
+        assert_eq!(
+            xml(&out),
+            concat!(
+                r#"<a:p><a:r><a:rPr lang="ja-JP" b="1"/><a:t>y</a:t></a:r>"#,
+                r#"<a:br><a:rPr lang="ja-JP" b="1"/></a:br>"#,
+                r#"<a:r><a:rPr lang="ja-JP" b="1"/><a:t>z</a:t></a:r>"#,
+                r#"<a:endParaRPr lang="en-US"/></a:p>"#
+            )
+        );
+        // 段落の終わりの書式だけ変えた
+        let p = Paragraph {
+            end_props: RunProps {
+                size: 2400,
+                ..RunProps::default()
+            },
+            ..tp.clone()
+        };
+        let out = w
+            .paragraph_el(&cx, &p, Some((Some(&raw), &tp)), &[])
+            .unwrap();
+        assert_eq!(
+            xml(&out),
+            concat!(
+                r#"<a:p><a:r><a:rPr lang="ja-JP"/><a:t>x</a:t></a:r>"#,
+                r#"<a:endParaRPr lang="en-US" sz="2400"/></a:p>"#
+            )
+        );
+    }
+
+    #[test]
+    fn paragraph_el_without_raw_compares_with_first_run() {
+        let (pkg, pres) = load(fixture_bytes());
+        let mut w = Writer::new(&pkg, &pres).unwrap();
+        let big = RunProps {
+            size: 2400,
+            ..RunProps::default()
+        };
+        let tp = Paragraph {
+            runs: vec![run("x", big.clone())],
+            ..para()
+        };
+        let p = Paragraph {
+            runs: vec![run("y", RunProps { bold: true, ..big })],
+            ..para()
+        };
+        let out = w
+            .paragraph_el(&ctx(SLIDE1), &p, Some((None, &tp)), &[])
+            .unwrap();
+        assert_eq!(
+            xml(&out),
+            r#"<a:p><a:r><a:rPr b="1"/><a:t>y</a:t></a:r><a:endParaRPr/></a:p>"#
+        );
+    }
+
+    #[test]
+    fn rpr_el_keeps_same_link_and_adds_new_link() {
+        let (pkg, pres) = load(fixture_bytes());
+        let mut w = Writer::new(&pkg, &pres).unwrap();
+        let cx = ctx(SLIDE1);
+        let linked = RunProps {
+            hyperlink: Some("https://example.com/".to_owned()),
+            ..RunProps::default()
+        };
+        let tpl: RunTpl = (
+            Some(parse(
+                r#"<a:rPr lang="ja-JP"><a:hlinkClick r:id="rId77"/></a:rPr>"#,
+            )),
+            Some(linked.clone()),
+        );
+        let want = RunProps {
+            bold: true,
+            ..linked.clone()
+        };
+        let r = w.rpr_el(&cx, "a:rPr", &want, &[], &tpl).unwrap().unwrap();
+        assert_eq!(
+            xml(&r),
+            r#"<a:rPr lang="ja-JP" b="1"><a:hlinkClick r:id="rId77"/></a:rPr>"#
+        );
+        let r = w
+            .rpr_el(&cx, "a:rPr", &linked, &[], &(None, None))
+            .unwrap()
+            .unwrap();
+        let id = r.child("a:hlinkClick").and_then(|h| h.attr("r:id"));
+        assert!(id.is_some_and(|id| id.starts_with("rId")));
+    }
+
+    fn geometry(w: &mut Writer<'_>, el: &str, b: Option<&Geometry>, n: &Geometry) -> String {
+        let mut el = parse(el);
+        w.patch_geometry(&ctx(SLIDE1), &mut el, b, n).unwrap();
+        xml(&el)
+    }
+
+    #[test]
+    fn patch_geometry_writes_only_changes() {
+        let (pkg, pres) = load(fixture_bytes());
+        let mut w = Writer::new(&pkg, &pres).unwrap();
+        let rect = Geometry {
+            preset: Some("rect".to_owned()),
+            ..Geometry::default()
+        };
+        let base =
+            r#"<p:sp><p:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:sp>"#;
+        // 新しい図形: 塗り・線・影が無ければ書かない（継承させる）
+        assert_eq!(
+            geometry(&mut w, "<p:sp><p:spPr/></p:sp>", None, &Geometry::default()),
+            base
+        );
+        let oval = Geometry {
+            preset: Some("ellipse".to_owned()),
+            ..rect.clone()
+        };
+        assert_eq!(
+            geometry(&mut w, base, Some(&rect), &oval),
+            base.replace(r#"prst="rect""#, r#"prst="ellipse""#)
+        );
+        let adjusted = Geometry {
+            adjust: vec![("adj".to_owned(), 5000)],
+            ..rect.clone()
+        };
+        assert_eq!(
+            geometry(&mut w, base, Some(&rect), &adjusted),
+            base.replace(
+                "<a:avLst/>",
+                r#"<a:avLst><a:gd name="adj" fmla="val 5000"/></a:avLst>"#
+            )
+        );
+        let shadowed = Geometry {
+            shadow: Some(shadow100()),
+            ..rect.clone()
+        };
+        assert_eq!(
+            geometry(&mut w, base, Some(&rect), &shadowed),
+            base.replace(
+                "</p:spPr>",
+                &format!("{}</p:spPr>", xml(&effect_el(Some(&shadow100()))))
+            )
+        );
+    }
+
+    fn embed(el: &El) -> Option<String> {
+        el.child("p:blipFill")
+            .and_then(|b| b.child("a:blip"))
+            .and_then(|b| b.attr("r:embed"))
+            .map(str::to_owned)
+    }
+
+    fn has_effect(el: &El) -> bool {
+        el.child("p:spPr")
+            .and_then(|s| s.child("a:effectLst"))
+            .is_some()
+    }
+
+    #[test]
+    fn patch_picture_crop_image_and_shadow() {
+        let (pkg, pres) = load(fixture_bytes());
+        let mut w = Writer::new(&pkg, &pres).unwrap();
+        let cx = ctx(SLIDE1);
+        let old = pic("/ppt/media/image1.png", b"x");
+        // 切り抜きだけ: 画像の関係と影はそのまま
+        let mut el = parse(PIC);
+        let cropped = Picture {
+            crop: [1000, 0, 2000, 0],
+            ..old.clone()
+        };
+        w.patch_picture(&cx, &mut el, Some(&old), &cropped).unwrap();
+        assert_eq!(
+            xml(&el),
+            PIC.replace(
+                "<a:stretch>",
+                r#"<a:srcRect l="1000" r="2000"/><a:stretch>"#
+            )
+        );
+        // 画像と影を変えた
+        let new = Picture {
+            shadow: Some(shadow100()),
+            ..pic("", PNG)
+        };
+        let mut el = parse(PIC);
+        w.patch_picture(&cx, &mut el, Some(&old), &new).unwrap();
+        assert!(embed(&el).is_some_and(|id| id != "rId99"));
+        assert!(has_effect(&el));
+        // 元の無い画像でも影は書く
+        let mut el = parse(PIC);
+        w.patch_picture(&cx, &mut el, None, &new).unwrap();
+        assert!(has_effect(&el));
+    }
+
+    #[test]
+    fn placeholder_shape_writes_position_only_when_moved() {
+        let (pkg, pres) = load(fixture_bytes());
+        let mut w = Writer::new(&pkg, &pres).unwrap();
+        let cx = ctx(SLIDE1);
+        let layout = parse(concat!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="L"/><p:cNvSpPr/>"#,
+            r#"<p:nvPr><p:ph type="title" hasCustomPrompt="1"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>"#
+        ));
+        let b = shape(
+            "S",
+            ShapeKind::Geometry(Geometry {
+                preset: Some("rect".to_owned()),
+                ..Geometry::default()
+            }),
+        );
+        let out = w.placeholder_shape(&cx, &layout, &b, &b).unwrap();
+        assert_eq!(
+            xml(&out),
+            concat!(
+                r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="S"/>"#,
+                r#"<p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>"#,
+                r#"<p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>"#
+            )
+        );
+        let moved = Shape {
+            transform: Transform {
+                rect: Rect {
+                    x: Emu(5),
+                    ..Rect::default()
+                },
+                ..Transform::default()
+            },
+            ..b.clone()
+        };
+        let out = w.placeholder_shape(&cx, &layout, &b, &moved).unwrap();
+        assert_eq!(
+            out.child("p:spPr").map(xml).as_deref(),
+            Some(r#"<p:spPr><a:xfrm><a:off x="5" y="0"/><a:ext cx="0" cy="0"/></a:xfrm></p:spPr>"#)
+        );
+    }
+
+    #[test]
+    fn patch_shape_group_name_id_and_child_rect() {
+        let (pkg, pres) = load(fixture_bytes());
+        let mut w = Writer::new(&pkg, &pres).unwrap();
+        let src = concat!(
+            r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="2" name="G"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>"#,
+            r#"<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="10" cy="10"/>"#,
+            r#"<a:chOff x="0" y="0"/><a:chExt cx="10" cy="10"/></a:xfrm></p:grpSpPr></p:grpSp>"#
+        );
+        let r10 = Rect {
+            width: Emu(10),
+            height: Emu(10),
+            ..Rect::default()
+        };
+        let b = shape(
+            "G",
+            ShapeKind::Group {
+                child_rect: r10,
+                children: Vec::new(),
+            },
+        );
+        let s = Shape {
+            id: 9,
+            name: "G2".to_owned(),
+            kind: ShapeKind::Group {
+                child_rect: Rect {
+                    x: Emu(5),
+                    y: Emu(6),
+                    width: Emu(7),
+                    height: Emu(8),
+                },
+                children: Vec::new(),
+            },
+            ..b.clone()
+        };
+        let mut el = parse(src);
+        w.patch_shape(&ctx(SLIDE1), &mut el, &b, &s, false).unwrap();
+        assert_eq!(
+            xml(&el),
+            src.replace(r#"id="2" name="G""#, r#"id="9" name="G2""#)
+                .replace(
+                    r#"<a:chOff x="0" y="0"/><a:chExt cx="10" cy="10"/>"#,
+                    r#"<a:chOff x="5" y="6"/><a:chExt cx="7" cy="8"/>"#
+                )
+        );
+    }
+
+    #[test]
+    fn patch_shape_touches_only_what_changed() {
+        let (pkg, pres) = load(fixture_bytes());
+        let mut w = Writer::new(&pkg, &pres).unwrap();
+        let cx = ctx(SLIDE1);
+        // 名前だけ変えた図形: 形の要素（p:spPr）が無くても足さない
+        let src = r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="S"/></p:nvSpPr></p:sp>"#;
+        let b = shape("S", ShapeKind::Geometry(Geometry::default()));
+        let s = Shape {
+            name: "S2".to_owned(),
+            ..b.clone()
+        };
+        let mut el = parse(src);
+        w.patch_shape(&cx, &mut el, &b, &s, false).unwrap();
+        assert_eq!(xml(&el), src.replace(r#"name="S""#, r#"name="S2""#));
+        // 画像の切り抜き
+        let b = shape("P", ShapeKind::Picture(pic("/ppt/media/image1.png", b"x")));
+        let s = Shape {
+            kind: ShapeKind::Picture(Picture {
+                crop: [1, 0, 0, 0],
+                ..pic("/ppt/media/image1.png", b"x")
+            }),
+            ..b.clone()
+        };
+        let mut el = parse(PIC);
+        w.patch_shape(&cx, &mut el, &b, &s, false).unwrap();
+        assert_eq!(
+            xml(&el),
+            PIC.replace("<a:stretch>", r#"<a:srcRect l="1"/><a:stretch>"#)
+        );
+        // 表は同じで名前だけ変えた: 表の要素（行の中の空白も）はそのまま
+        let b = shape("T", ShapeKind::Table(table(&[100], 1)));
+        let s = Shape {
+            name: "T2".to_owned(),
+            ..b.clone()
+        };
+        let mut el = frame(&format!(
+            "<a:tbl><a:tblGrid><a:gridCol w=\"100\"/></a:tblGrid><a:tr h=\"10\">\n  {TC}\n</a:tr></a:tbl>"
+        ));
+        let want = xml(&el).replace(r#"name="T""#, r#"name="T2""#);
+        w.patch_shape(&cx, &mut el, &b, &s, false).unwrap();
+        assert_eq!(xml(&el), want);
+    }
+
+    fn frame(tbl: &str) -> El {
+        parse(&format!(
+            r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="T"/></p:nvGraphicFramePr><a:graphic><a:graphicData uri="u">{tbl}</a:graphicData></a:graphic></p:graphicFrame>"#
+        ))
+    }
+
+    fn tbl_of(el: &El) -> Option<&El> {
+        el.child("a:graphic")?
+            .child("a:graphicData")?
+            .child("a:tbl")
+    }
+
+    /// 幅 `widths` の列と `rows` 行の表。行・列・セルは元の同じ番号を指す。
+    fn table(widths: &[i64], rows: usize) -> Table {
+        Table {
+            column_widths: widths.iter().map(|&w| Emu(w)).collect(),
+            column_sources: (0..widths.len()).map(|i| u32::try_from(i).ok()).collect(),
+            rows: (0..rows)
+                .map(|r| TableRow {
+                    height: Emu(10),
+                    cells: (0..widths.len())
+                        .map(|c| TableCell {
+                            source: u32::try_from(c).ok(),
+                            ..cell()
+                        })
+                        .collect(),
+                    source: u32::try_from(r).ok(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn patch_table_keeps_unchanged_cells_and_columns() {
+        let (pkg, pres) = load(fixture_bytes());
+        let mut w = Writer::new(&pkg, &pres).unwrap();
+        let tbl = format!(
+            r#"<a:tbl><a:tblPr firstRow="1"/><a:tblGrid><a:gridCol w="100"><a:extLst><a:ext uri="c0"/></a:extLst></a:gridCol><a:gridCol w="200"/></a:tblGrid><a:tr h="10">{TC}{TC}</a:tr></a:tbl>"#
+        );
+        let b = table(&[100, 200], 1);
+        let mut n = b.clone();
+        n.column_widths[1] = Emu(300);
+        n.rows[0].cells[1].fill = Some(Fill::Solid(Color::WHITE));
+        let mut el = frame(&tbl);
+        w.patch_table(&ctx(SLIDE1), &mut el, Some(&b), &n).unwrap();
+        let tc1 = concat!(
+            "<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p/></a:txBody>",
+            r#"<a:tcPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></a:tcPr></a:tc>"#
+        );
+        let want = tbl
+            .replace(r#"<a:gridCol w="200"/>"#, r#"<a:gridCol w="300"/>"#)
+            .replace(&format!("{TC}</a:tr>"), &format!("{tc1}</a:tr>"));
+        assert_eq!(tbl_of(&el).map(xml), Some(want));
+    }
+
+    #[test]
+    fn patch_table_adds_missing_grid_after_tbl_pr() {
+        let (pkg, pres) = load(fixture_bytes());
+        let mut w = Writer::new(&pkg, &pres).unwrap();
+        let t = table(&[100], 1);
+        let mut el = frame(&format!(
+            r#"<a:tbl><a:tblPr/><a:tr h="10">{TC}</a:tr></a:tbl>"#
+        ));
+        w.patch_table(&ctx(SLIDE1), &mut el, Some(&t), &t).unwrap();
+        assert_eq!(
+            tbl_of(&el).map(xml),
+            Some(format!(
+                r#"<a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="100"/></a:tblGrid><a:tr h="10">{TC}</a:tr></a:tbl>"#
+            ))
+        );
+    }
+
+    #[test]
+    fn patch_table_vertical_merge_is_not_horizontal() {
+        let (pkg, pres) = load(fixture_bytes());
+        let mut w = Writer::new(&pkg, &pres).unwrap();
+        let b = table(&[100], 2);
+        let mut n = b.clone();
+        n.rows[0].cells[0].row_span = 2;
+        n.rows[1].cells[0].merged = true;
+        let mut el = frame(&format!(
+            r#"<a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="100"/></a:tblGrid><a:tr h="10">{TC}</a:tr><a:tr h="10">{TC}</a:tr></a:tbl>"#
+        ));
+        w.patch_table(&ctx(SLIDE1), &mut el, Some(&b), &n).unwrap();
+        let tcs: Vec<&El> = tbl_of(&el)
+            .unwrap()
+            .els()
+            .filter(|e| e.name == "a:tr")
+            .filter_map(|r| r.child("a:tc"))
+            .collect();
+        assert_eq!(tcs.len(), 2);
+        assert_eq!(tcs[0].attrs, [("rowSpan".to_owned(), "2".to_owned())]);
+        assert_eq!(tcs[1].attrs, [("vMerge".to_owned(), "1".to_owned())]);
+    }
+
+    // ===== 図形の並び =====
+
+    fn geo_at(name: &str, part: &str, path: &[u32]) -> Shape {
+        Shape {
+            source: SourceRef {
+                part: part.to_owned(),
+                path: path.to_vec(),
+            },
+            ..shape(name, ShapeKind::Geometry(Geometry::default()))
+        }
+    }
+
+    fn label(k: &Kid) -> String {
+        match k {
+            Kid::El(e) => e
+                .child("p:nvSpPr")
+                .and_then(|n| n.child("p:cNvPr"))
+                .and_then(|c| c.attr("name"))
+                .unwrap_or(e.name.as_str())
+                .to_owned(),
+            Kid::Raw(_) => "raw".to_owned(),
+        }
+    }
+
+    /// slide1 の木に見立てた並びを組み立て直す。`target` が空なら同じ部品へ書く。
+    fn tree(target: &str) -> Vec<Kid> {
+        let (pkg, pres) = load(fixture_bytes());
+        let part = pres.slides[0].source.part.clone();
+        let mut w = Writer::new(&pkg, &pres).unwrap();
+        let orig = parse(concat!(
+            "<p:spTree><p:nvGrpSpPr/><p:grpSpPr/><x:k1/><x:k2/><x:k3/><x:k4/>",
+            "<p:sp/><x:k5/><p:sp/><x:k6/></p:spTree>"
+        ));
+        let shapes = [
+            geo_at("O", "/ppt/slides/other.xml", &[0, 0, 9]),
+            geo_at("A", &part, &[0, 0, 6]),
+            geo_at("B", &part, &[0, 0, 8]),
+        ];
+        let target = if target.is_empty() {
+            part.clone()
+        } else {
+            target.to_owned()
+        };
+        w.rebuild_tree(&ctx(&target), &orig, &part, &[0, 0], &shapes)
+            .unwrap()
+    }
+
+    const TREE: [&str; 11] = [
+        "p:nvGrpSpPr",
+        "p:grpSpPr",
+        "x:k1",
+        "x:k2",
+        "x:k3",
+        "x:k4",
+        "O",
+        "A",
+        "x:k5",
+        "B",
+        "x:k6",
+    ];
+
+    fn kept<'k>(kids: &'k [Kid], name: &str) -> Option<&'k El> {
+        kids.iter().find_map(|k| match k {
+            Kid::El(e) if e.name == name => Some(e),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn rebuild_tree_keeps_unknown_elements_in_place() {
+        let kids = tree("");
+        assert_eq!(kids.iter().map(label).collect::<Vec<_>>(), TREE);
+        // 同じ部品へ書くときは写さない（名前空間を足さない）
+        assert!(kept(&kids, "x:k5").is_some_and(|e| e.attrs.is_empty()));
+    }
+
+    #[test]
+    fn rebuild_tree_from_another_part_declares_namespaces() {
+        let kids = tree("/ppt/slides/slide9.xml");
+        assert_eq!(kids.iter().map(label).collect::<Vec<_>>(), TREE);
+        assert!(kept(&kids, "x:k5").is_some_and(|e| e.attr("xmlns:a").is_some()));
+    }
+
+    fn sp_xml(id: u32, name: &str) -> String {
+        format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="{name}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="10" cy="10"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:sp>"#
+        )
+    }
+
+    fn alt_xml(id: u32, name: &str) -> String {
+        let s = sp_xml(id, name);
+        format!(
+            r#"<mc:AlternateContent><mc:Choice Requires="a">{s}</mc:Choice><mc:Fallback>{s}</mc:Fallback></mc:AlternateContent>"#
+        )
+    }
+
+    /// プレースホルダ（p:style つき）と、Fallback に図形のある AlternateContent 2つのスライド。
+    fn alt_slide() -> String {
+        format!(
+            concat!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
+                r#"<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" "#,
+                r#"xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" "#,
+                r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" "#,
+                r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">"#,
+                r#"<p:cSld><p:spTree xmlns:x="urn:ppew-test">"#,
+                r#"<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>"#,
+                r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="PH"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>"#,
+                r#"<p:spPr><a:xfrm><a:off x="1" y="2"/><a:ext cx="3" cy="4"/></a:xfrm></p:spPr>"#,
+                r#"<p:style><a:fontRef idx="minor"/></p:style></p:sp>"#,
+                "{}{}",
+                "</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>"
+            ),
+            alt_xml(3, "A"),
+            alt_xml(4, "B")
+        )
+    }
+
+    #[test]
+    fn shape_el_copies_alternate_content_once() {
+        let (pkg, pres) = load(with_slide2(&alt_slide()));
+        let slide = pres
+            .slides
+            .iter()
+            .find(|s| s.source.part.ends_with("slide2.xml"))
+            .unwrap();
+        let by = |n: &str| slide.shapes.iter().find(|s| s.name == n).unwrap();
+        for target in [slide.source.part.as_str(), "/ppt/slides/slide9.xml"] {
+            let mut w = Writer::new(&pkg, &pres).unwrap();
+            let cx = ctx(target);
+            let mut done = HashSet::new();
+            let a = w.shape_el(&cx, by("A"), &mut done).unwrap().unwrap();
+            assert!(w.shape_el(&cx, by("A"), &mut done).unwrap().is_none());
+            let b = w.shape_el(&cx, by("B"), &mut done).unwrap().unwrap();
+            for (el, id, name) in [(&a, 3, "A"), (&b, 4, "B")] {
+                if target == slide.source.part {
+                    assert_eq!(*el, parse(&alt_xml(id, name)));
+                } else {
+                    // 別の部品へ写すときは祖先（p:spTree まで）の名前空間宣言を足す
+                    assert_eq!(el.name, "mc:AlternateContent");
+                    assert_eq!(el.attr("xmlns:x"), Some("urn:ppew-test"));
+                    assert_eq!(el.kids, parse(&alt_xml(id, name)).kids);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shape_el_copies_slide_placeholder_as_is() {
+        let (pkg, pres) = load(with_slide2(&alt_slide()));
+        let slide = pres
+            .slides
+            .iter()
+            .find(|s| s.source.part.ends_with("slide2.xml"))
+            .unwrap();
+        let ph = slide.shapes.iter().find(|s| s.name == "PH").unwrap();
+        let mut w = Writer::new(&pkg, &pres).unwrap();
+        let src = w
+            .doc(&slide.source.part)
+            .unwrap()
+            .root
+            .at(&ph.source.path)
+            .cloned()
+            .unwrap();
+        let out = w
+            .shape_el(&ctx(&slide.source.part), ph, &mut HashSet::new())
+            .unwrap()
+            .unwrap();
+        assert!(out.child("p:style").is_some());
+        assert_eq!(out, src);
+    }
 }
