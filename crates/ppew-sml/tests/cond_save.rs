@@ -379,4 +379,85 @@ mod cond_save {
         let saved = save_xlsx_preserving(&orig, &wb).unwrap();
         assert_eq!(rules(&open_xlsx_bytes(&saved).unwrap(), 0), rules(&wb, 0));
     }
+
+    /// 見本の sheet1.xml の `from` を `to` に置き換えた本。
+    fn patched(name: &str, from: &str, to: &str) -> Vec<u8> {
+        use std::io::Write;
+        let mut zin = zip::ZipArchive::new(Cursor::new(read(name))).unwrap();
+        let mut zout = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..zin.len() {
+            let mut f = zin.by_index(i).unwrap();
+            let name = f.name().unwrap().to_string();
+            let mut data = Vec::new();
+            f.read_to_end(&mut data).unwrap();
+            if name == "xl/worksheets/sheet1.xml" {
+                let s = String::from_utf8(data).unwrap();
+                assert!(s.contains(from), "{s}");
+                data = s.replacen(from, to, 1).into_bytes();
+            }
+            zout.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zout.write_all(&data).unwrap();
+        }
+        zout.finish().unwrap().into_inner()
+    }
+
+    fn add_bar(wb: &mut Workbook) {
+        wb.apply(add(0, vec![(1, 6, 2, 6)], CfRuleSpec::DataBar { color: 1 }))
+            .unwrap();
+    }
+
+    #[test]
+    fn cond_save_group_with_read_and_unread_rules_is_kept() {
+        let rule = r#"<formula>10</formula></cfRule>"#;
+        let orig = patched(
+            "cond_basic.xlsx",
+            rule,
+            r#"<formula>10</formula></cfRule><cfRule type="futureKind" priority="5"/>"#,
+        );
+        let mut wb = open_xlsx_bytes(&orig).unwrap();
+        add_bar(&mut wb);
+        let saved = save_xlsx_preserving(&orig, &wb).unwrap();
+        let s = part(&saved, "xl/worksheets/sheet1.xml");
+        // 読める規則と読めない規則が1つずつ残る群は、群ごと残す
+        assert!(
+            s.contains(
+                r#"<conditionalFormatting sqref="A1:A4"><cfRule type="cellIs" dxfId="0" priority=""#
+            ),
+            "{s}"
+        );
+        assert!(
+            s.contains(r#"<formula>10</formula></cfRule><cfRule type="futureKind" priority=""#),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn cond_save_x14_range_read_differently_is_refused() {
+        // IronCalc は文字参照を戻して D1:D3 と読むが、XML の文字は D1:D&#51; のまま。ずれは断る
+        let orig = patched(
+            "cond_x14.xlsx",
+            "<xm:sqref>D1:D3</xm:sqref>",
+            "<xm:sqref>D1:D&#51;</xm:sqref>",
+        );
+        let mut wb = open_xlsx_bytes(&orig).unwrap();
+        add_bar(&mut wb);
+        unsupported(save_xlsx_preserving(&orig, &wb), "読み方");
+    }
+
+    #[test]
+    fn cond_save_other_ext_with_cf_like_children_is_left_alone() {
+        // extLst の深さ 5 にあっても conditionalFormatting でない要素は規則として読まない
+        let other = r#"<ext uri="{PPEW-TEST}"><bar><baz><sqref>A1</sqref><cfRule type="expression" priority="9"/></baz></bar></ext>"#;
+        let orig = patched(
+            "cond_x14.xlsx",
+            "</extLst></worksheet>",
+            &format!("{other}</extLst></worksheet>"),
+        );
+        let mut wb = open_xlsx_bytes(&orig).unwrap();
+        add_bar(&mut wb);
+        let saved = save_xlsx_preserving(&orig, &wb).unwrap();
+        let s = part(&saved, "xl/worksheets/sheet1.xml");
+        assert!(s.contains(other), "{s}");
+    }
 }
