@@ -249,6 +249,7 @@ pub(crate) fn axis_titles(xml: &[u8]) -> (Option<String>, Option<String>) {
         if end {
             let depth = stack.len();
             let name = stack.pop();
+            // mutants: equivalent — 対の無い終了タグは quick_xml が Err にする（allow_unmatched_ends が既定で偽）ので、End で stack が空になることはない
             if !start && name.is_none() {
                 return (None, None);
             }
@@ -686,6 +687,7 @@ fn chart_anchors(els: &[El]) -> Vec<&El> {
 /// アンカーの中のグラフの r:id（Fallback の中は見ない。アンカー自身が Fallback の中に無いことは
 /// chart_anchors が確かめる）。
 fn chart_rid<'a>(els: &'a [El], a: &El) -> Option<&'a str> {
+    // mutants: equivalent — `a.idx * 1` でもアンカー自身から見るだけで、アンカーの名前は chart・Fallback でない
     let mut i = a.idx + 1;
     while let Some(e) = els.get(i).filter(|_| i < a.end) {
         if e.name() == "Fallback" {
@@ -1640,5 +1642,62 @@ mod tests {
             r#"<c:catAx><c:axId val="500000001"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/>"#
         ));
         assert!(out.contains(r#"<c:valAx><c:axId val="500000002"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/>"#));
+    }
+
+    #[test]
+    fn chart_edit_el_contains_only_strict_descendants() {
+        let x = "<r><a><b/></a><c/></r>";
+        let els = elements(x.as_bytes()).unwrap();
+        let (r, a, b, c) = (&els[0], &els[1], &els[2], &els[3]);
+        // 最初の子・最後の子（中身の端ちょうど）は含む
+        assert!(r.contains(a));
+        assert!(a.contains(b));
+        assert!(r.contains(c));
+        assert!(!a.contains(c));
+        assert!(!b.contains(a));
+        assert!(!a.contains(a));
+    }
+
+    #[test]
+    fn chart_edit_axis_titles_ignore_other_plot_areas() {
+        let wrap = |inner: &str| {
+            format!(
+                r#"<c:chartSpace xmlns:c="c" xmlns:a="a"><c:chart>{inner}</c:chart></c:chartSpace>"#
+            )
+        };
+        let t = |v: &str| {
+            format!(
+                r#"<c:title><c:tx><c:rich><a:p><a:r><a:t>{v}</a:t></a:r></a:p></c:rich></c:tx></c:title>"#
+            )
+        };
+        // 2つ目の plotArea の横軸は見ない
+        let x = wrap(&format!(
+            r#"<c:plotArea><c:valAx>{}</c:valAx></c:plotArea><c:plotArea><c:catAx><c:axPos val="b"/>{}</c:catAx></c:plotArea>"#,
+            t("縦"),
+            t("後")
+        ));
+        assert_eq!(axis_titles(x.as_bytes()), (None, Some("縦".into())));
+        // plotArea の直下でも軸でない要素の題は見ない
+        let x = wrap(&format!(
+            r#"<c:plotArea><c:x>{}</c:x><c:valAx>{}</c:valAx></c:plotArea>"#,
+            t("違う"),
+            t("縦")
+        ));
+        assert_eq!(axis_titles(x.as_bytes()), (None, Some("縦".into())));
+        // chart の外の深い plotArea は見ない
+        let x = format!(
+            r#"<c:chartSpace xmlns:c="c" xmlns:a="a"><x><y><c:plotArea><c:valAx>{}</c:valAx></c:plotArea></y></x><c:chart><c:plotArea><c:valAx>{}</c:valAx></c:plotArea></c:chart></c:chartSpace>"#,
+            t("偽"),
+            t("縦")
+        );
+        assert_eq!(axis_titles(x.as_bytes()), (None, Some("縦".into())));
+    }
+
+    #[test]
+    fn chart_edit_anchor_without_chart_does_not_take_next_sibling() {
+        let x = r#"<xdr:wsDr><xdr:absoluteAnchor><xdr:sp/></xdr:absoluteAnchor><c:chart r:id="rZ"/></xdr:wsDr>"#;
+        let els = elements(x.as_bytes()).unwrap();
+        assert!(chart_anchors(&els).is_empty());
+        assert_eq!(chart_rid(&els, &els[1]), None);
     }
 }
