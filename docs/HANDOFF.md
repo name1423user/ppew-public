@@ -2,7 +2,7 @@
 
 > **作業の場所が公開の `name1423user/ppew-public` に移った（2026-12-03、D-101）。非公開の ppew は保管庫で触らない。最初に `gh pr list` と main の CI の結果（`gh run list --branch main -L 3`）を見て、赤なら先に直す。push の前は CLAUDE.md 0章「push 前の確認」。**
 
-> **次の順（2026-12-04 午後、5時間枠 85% で締め）:** 5s31・5s32 は main に入った（見本3テスト合格）。いまは SH-M5-1m の途中（ROADMAP の 1m の行の「途中」）。PR #19・#20・#21 は自動マージ待ち、1m-e は作業中だった。Windows 機で見本3テストを回すときは CARGO_TARGET_DIR=~/ppew-target が必須（OneDrive の削除禁止 ACL）。次: 1m の残り → SH-M5-6 → Writer。
+> **次の順（2026-12-04 午後、5時間枠 85% で締め）:** 5s31・5s32 は main に入った（見本3テスト合格）。いまは SH-M5-1m の途中（ROADMAP の 1m の行の「途中」）。#18・#19 は main に入った。#20・#21・#23 は CI 待ち（自動マージ設定済み。次のセッションは最初に gh pr list で残っていないか見て、赤なら gh run view --log-failed で直す）。sml の mutants 回し直し run 47263643359・47263647430 の結果も次のセッションで読む。いま動いている担当はなし。Windows 機で見本3テストを回すときは CARGO_TARGET_DIR=~/ppew-target が必須（OneDrive の削除禁止 ACL）。次: 1m の残り → SH-M5-6 → Writer。
 
 > **前の次の順（2026-12-04 昼、Windows 機）:** 5s31 は PR #13・#14・#15（自動マージ待ち）。見本は Windows 機の `~/forma-fixtures` にも取り込んだ（PPEW_FIXTURES は未設定、見本の .ppt は無し）。#13・#15 は開く・保存を変えたので見本の3テストが要る（どこで回すかるりあ待ち）。次: 5s32（公開 API の追加の確認）→ 1m → SH-M5-6 → Writer。
 
