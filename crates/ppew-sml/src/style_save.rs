@@ -179,12 +179,22 @@ pub(crate) fn plan(
         num_fmts: kids("numFmts"),
     };
     // 元の一覧の数より前の番号は元の XML の番号と同じ、の前提を確かめる
-    if st.fonts.len() < src.fonts.len()
-        || st.borders.len() < src.borders.len()
-        || st.fills.len() < kids("fills").len()
-        || st.cell_xfs.len() < src.xfs.len()
-        || st.num_fmts.len() < src.num_fmts.len()
-    {
+    if !covers(
+        [
+            st.fonts.len(),
+            st.borders.len(),
+            st.fills.len(),
+            st.cell_xfs.len(),
+            st.num_fmts.len(),
+        ],
+        [
+            src.fonts.len(),
+            src.borders.len(),
+            kids("fills").len(),
+            src.xfs.len(),
+            src.num_fmts.len(),
+        ],
+    ) {
         return Err(SaveError::Unsupported(
             "書式の一覧を読み違えているので、書式の変更を保存できません",
         ));
@@ -197,13 +207,12 @@ pub(crate) fn plan(
         n_fills: kids("fills").len() as i32,
         n_borders: src.borders.len() as i32,
         n_xfs: n,
-        next_fmt: src
-            .num_fmts
-            .iter()
-            .filter_map(|e| e.attr("numFmtId")?.trim().parse::<i32>().ok())
-            .chain(st.num_fmts.iter().map(|f| f.num_fmt_id))
-            .max()
-            .map_or(164, |m| (m + 1).max(164)),
+        next_fmt: first_free_fmt(
+            src.num_fmts
+                .iter()
+                .filter_map(|e| e.attr("numFmtId")?.trim().parse::<i32>().ok())
+                .chain(st.num_fmts.iter().map(|f| f.num_fmt_id)),
+        ),
         added: Default::default(),
         index: Default::default(),
         fmt_ids: HashMap::new(),
@@ -215,6 +224,16 @@ pub(crate) fn plan(
     let xml = b.write(&els, root)?;
     changes.insert(STYLES.to_string(), xml.into_bytes());
     Ok(map)
+}
+
+/// IronCalc が読んだ一覧の数（`model`）が、どれも元の XML の要素の数（`xml`）以上か。
+fn covers(model: [usize; 5], xml: [usize; 5]) -> bool {
+    model.iter().zip(xml).all(|(m, x)| *m >= x)
+}
+
+/// 足す数値の書式の最初の番号（使っている番号の次で、164 以上）。
+fn first_free_fmt(ids: impl Iterator<Item = i32>) -> i32 {
+    ids.max().map_or(164, |m| (m + 1).max(164))
 }
 
 /// 元の styles.xml の要素。
@@ -433,6 +452,7 @@ impl Builder<'_> {
             if el.attr("count").is_some() {
                 tag = set_attr(&tag, "count", &total.to_string());
             }
+            // 中身の無い `<fonts count="0"></fonts>` は開始タグを差し替えて後ろに足す（`/>` で終わらない）
             if el.inner.is_empty() && tag.ends_with("/>") {
                 let open = format!("{}>", tag.trim_end_matches("/>").trim_end());
                 edits.push((el.span.clone(), close(&open, &el.qname, &add)));
@@ -668,6 +688,7 @@ fn alignment_xml(p: &str, orig: Option<&str>, a: Option<&Alignment>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ironcalc::base::types::NumFmt;
 
     #[test]
     fn style_save_key_keeps_original_xf_when_unchanged() {
@@ -709,6 +730,269 @@ mod tests {
         assert_eq!(
             alignment_xml("x:", Some(r#"<x:alignment wrapText="1"/>"#), None),
             ""
+        );
+    }
+
+    fn src_of<'a>(xml: &'a str, els: &'a [El]) -> Src<'a> {
+        let kids = |n: &str| -> Vec<&'a El> {
+            els.iter()
+                .find(|e| e.name() == n)
+                .map_or(Vec::new(), |p| children(els, p).collect())
+        };
+        Src {
+            xml,
+            els,
+            fonts: kids("fonts"),
+            borders: kids("borders"),
+            xfs: kids("cellXfs"),
+            num_fmts: kids("numFmts"),
+        }
+    }
+
+    fn builder<'a>(st: &'a Styles, src: &'a Src<'a>) -> Builder<'a> {
+        Builder {
+            p: String::new(),
+            st,
+            src,
+            n_fonts: src.fonts.len() as i32,
+            n_fills: 2,
+            n_borders: src.borders.len() as i32,
+            n_xfs: src.xfs.len() as i32,
+            next_fmt: 200,
+            added: Default::default(),
+            index: Default::default(),
+            fmt_ids: HashMap::new(),
+        }
+    }
+
+    fn thin() -> BorderItem {
+        BorderItem {
+            style: BorderStyle::Thin,
+            color: Color::None,
+        }
+    }
+
+    fn medium() -> BorderItem {
+        BorderItem {
+            style: BorderStyle::Medium,
+            color: Color::None,
+        }
+    }
+
+    #[test]
+    fn style_save_out_falls_back_to_default_for_unknown_new_xf() {
+        let m = StyleMap {
+            n: 5,
+            map: HashMap::from([((6, None), 9)]),
+        };
+        assert_eq!(m.out(3, None), 3);
+        assert_eq!(m.out(6, None), 9);
+        // 集めそこねた新しい番号（ちょうど n と n を超えるもの）は既定の 0
+        assert_eq!(m.out(5, None), 0);
+        assert_eq!(m.out(7, Some(2)), 0);
+    }
+
+    #[test]
+    fn style_save_covers_and_first_free_fmt() {
+        assert!(covers([3, 2, 2, 5, 0], [3, 2, 2, 5, 0]));
+        // どれか1つでも IronCalc の数が少なければ断る
+        for model in [
+            [2, 2, 2, 5, 1],
+            [3, 1, 2, 5, 1],
+            [3, 2, 1, 5, 1],
+            [3, 2, 2, 4, 1],
+            [3, 2, 2, 5, 0],
+        ] {
+            assert!(!covers(model, [3, 2, 2, 5, 1]), "{model:?}");
+        }
+        assert_eq!(first_free_fmt([170, 10].into_iter()), 171);
+        assert_eq!(first_free_fmt([10].into_iter()), 164);
+        assert_eq!(first_free_fmt(std::iter::empty()), 164);
+    }
+
+    #[test]
+    fn style_save_color_xml_writes_tint_only_when_not_zero() {
+        assert_eq!(
+            color_xml("", "color", &Color::Theme(3, 0.0)),
+            r#"<color theme="3"/>"#
+        );
+        assert_eq!(
+            color_xml("", "color", &Color::Theme(3, 0.5)),
+            r#"<color theme="3" tint="0.5"/>"#
+        );
+    }
+
+    #[test]
+    fn style_save_font_xml_replaces_only_changed_children() {
+        let xml = r#"<font><strike/><u val="double"/><sz val="10.5"/><color theme="1"/><name val="A"/><family val="2"/><scheme val="minor"/></font>"#;
+        let els = elements(xml.as_bytes()).unwrap();
+        let src = src_of(xml, &els);
+        let m = Font {
+            strike: true,
+            u: true,
+            sz: 10,
+            color: Color::Theme(1, 0.0),
+            name: "A".into(),
+            ..Font::default()
+        };
+        // 何も変えなければ元の子のまま（10.5・二重下線・scheme も残る）
+        assert_eq!(font_xml("", &m, Some((&m, &els[0], &src))), xml);
+        let f = Font {
+            sz: 12,
+            color: Color::Rgb("#FF0000".into()),
+            name: "B".into(),
+            ..Font::default()
+        };
+        // 取り消し線・下線を外し、大きさ・色・名前を差し替え、名前を変えたので scheme も外す
+        assert_eq!(
+            font_xml("", &f, Some((&m, &els[0], &src))),
+            r#"<font><sz val="12"/><color rgb="FFFF0000"/><name val="B"/><family val="2"/></font>"#
+        );
+    }
+
+    #[test]
+    fn style_save_border_xml_start_end_follow_left_right() {
+        let xml = r#"<border><start style="thin"/><end style="thin"/><top/><bottom/><diagonal/></border>"#;
+        let els = elements(xml.as_bytes()).unwrap();
+        let src = src_of(xml, &els);
+        let m = Border {
+            left: Some(thin()),
+            right: Some(thin()),
+            ..Border::default()
+        };
+        let left = Border {
+            left: Some(medium()),
+            ..m.clone()
+        };
+        assert_eq!(
+            border_xml("", &left, Some((&m, &els[0], &src))),
+            r#"<border><end style="thin"/><left style="medium"></left><top/><bottom/><diagonal/></border>"#
+        );
+        let right = Border {
+            right: Some(medium()),
+            ..m.clone()
+        };
+        assert_eq!(
+            border_xml("", &right, Some((&m, &els[0], &src))),
+            r#"<border><start style="thin"/><right style="medium"></right><top/><bottom/><diagonal/></border>"#
+        );
+    }
+
+    const BOOK: &str = r#"<styleSheet><fonts><font><sz val="11"/></font><font><b/><sz val="11"/></font></fonts><borders><border/><border><left style="thin"/></border></borders></styleSheet>"#;
+
+    fn book_styles() -> Styles {
+        Styles {
+            fonts: vec![
+                Font::default(),
+                Font {
+                    b: true,
+                    ..Font::default()
+                },
+                Font {
+                    i: true,
+                    ..Font::default()
+                },
+            ],
+            borders: vec![
+                Border::default(),
+                Border {
+                    left: Some(thin()),
+                    ..Border::default()
+                },
+                Border {
+                    right: Some(thin()),
+                    ..Border::default()
+                },
+            ],
+            num_fmts: vec![
+                NumFmt {
+                    num_fmt_id: 164,
+                    format_code: "0.0".into(),
+                },
+                NumFmt {
+                    num_fmt_id: 165,
+                    format_code: "0.00".into(),
+                },
+            ],
+            ..Styles::default()
+        }
+    }
+
+    fn xf(font_id: i32, border_id: i32) -> CellXfs {
+        CellXfs {
+            font_id,
+            border_id,
+            ..CellXfs::default()
+        }
+    }
+
+    #[test]
+    fn style_save_builder_font_adds_only_new_fonts() {
+        let els = elements(BOOK.as_bytes()).unwrap();
+        let src = src_of(BOOK, &els);
+        let st = book_styles();
+        let mut b = builder(&st, &src);
+        // 元にある番号はそのまま
+        assert_eq!(b.font(&xf(0, 0), None).ok(), Some(0));
+        assert!(b.added[1].is_empty());
+        // 元の数ちょうどの番号は IronCalc が足したものなので書き足す
+        assert_eq!(b.font(&xf(2, 0), None).ok(), Some(2));
+        assert_eq!(b.added[1].len(), 1);
+        // 開いた時と違う元の番号は、開いた時のフォントを元に作り直す
+        let mut b = builder(&st, &src);
+        assert_eq!(b.font(&xf(1, 0), Some(&xf(0, 0))).ok(), Some(2));
+        assert_eq!(b.added[1].len(), 1);
+    }
+
+    #[test]
+    fn style_save_builder_border_adds_only_new_borders() {
+        let els = elements(BOOK.as_bytes()).unwrap();
+        let src = src_of(BOOK, &els);
+        let st = book_styles();
+        let mut b = builder(&st, &src);
+        assert_eq!(b.border(&xf(0, 0), None).ok(), Some(0));
+        assert!(b.added[3].is_empty());
+        assert_eq!(b.border(&xf(0, 2), None).ok(), Some(2));
+        assert_eq!(b.added[3].len(), 1);
+        let mut b = builder(&st, &src);
+        assert_eq!(b.border(&xf(0, 1), Some(&xf(0, 0))).ok(), Some(2));
+        assert_eq!(b.added[3].len(), 1);
+    }
+
+    #[test]
+    fn style_save_builder_num_fmt_numbers_from_next_free() {
+        let els = elements(BOOK.as_bytes()).unwrap();
+        let src = src_of(BOOK, &els);
+        let st = book_styles();
+        let mut b = builder(&st, &src);
+        assert_eq!(b.num_fmt(164), 200);
+        assert_eq!(b.num_fmt(165), 201);
+        assert_eq!(b.num_fmt(164), 200);
+        assert_eq!(b.num_fmt(14), 14);
+        assert_eq!(
+            b.added[0],
+            [
+                r#"<numFmt numFmtId="200" formatCode="0.0"/>"#,
+                r#"<numFmt numFmtId="201" formatCode="0.00"/>"#
+            ]
+        );
+    }
+
+    #[test]
+    fn style_save_write_opens_empty_pools_and_adds_num_fmts() {
+        let xml = r#"<styleSheet><fonts count="0"></fonts><cellXfs count="0"/></styleSheet>"#;
+        let els = elements(xml.as_bytes()).unwrap();
+        let src = src_of(xml, &els);
+        let st = Styles::default();
+        let mut b = builder(&st, &src);
+        b.added[0].push(r#"<numFmt numFmtId="164" formatCode="0"/>"#.into());
+        b.added[1].push("<font/>".into());
+        b.added[4].push("<xf/>".into());
+        assert_eq!(
+            b.write(&els, &els[0]).ok().as_deref(),
+            Some(
+                r#"<styleSheet><numFmts count="1"><numFmt numFmtId="164" formatCode="0"/></numFmts><fonts count="1"><font/></fonts><cellXfs count="1"><xf/></cellXfs></styleSheet>"#
+            )
         );
     }
 }

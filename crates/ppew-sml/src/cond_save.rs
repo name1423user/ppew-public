@@ -477,6 +477,7 @@ pub(crate) fn fix_cond(
                 // CT_Worksheet では conditionalFormatting は phoneticPr の後、dataValidations などの前
                 let after: Vec<&str> = AFTER_MERGES
                     .iter()
+                    // mutants: equivalent — `==` にすると after に conditionalFormatting が混ざるだけで、ここはその子が無いときだけ通る
                     .skip_while(|n| **n != "conditionalFormatting")
                     .skip(1)
                     .copied()
@@ -791,5 +792,64 @@ mod tests {
             matching(&[a.clone(), b.clone()], &[b, a2.clone(), a2]),
             [Some(1), Some(0), None]
         );
+    }
+
+    #[test]
+    fn cond_save_in_ext_lst_ignores_other_wrappers() {
+        let x = r#"<w><r3><x><id/></x></r3></w>"#;
+        let els = crate::chart_save::elements(x.as_bytes()).unwrap();
+        let r3 = els.iter().find(|e| e.name() == "r3").unwrap();
+        assert!(!in_ext_lst(&els, r3, "id"));
+    }
+
+    #[test]
+    fn cond_save_dxf_xml_refuses_each_unsupported_part() {
+        use ironcalc::base::types::{Alignment, Border, NumFmt};
+        let only = [
+            Dxf {
+                border: Some(Border::default()),
+                ..Default::default()
+            },
+            Dxf {
+                num_fmt: Some(NumFmt::default()),
+                ..Default::default()
+            },
+            Dxf {
+                alignment: Some(Alignment::default()),
+                ..Default::default()
+            },
+        ];
+        for d in only {
+            assert!(
+                matches!(dxf_xml("", &d), Err(SaveError::Unsupported(_))),
+                "{d:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn cond_save_ic_reads_icon_sets_by_name() {
+        let reads = |x: &str| {
+            let els = crate::chart_save::elements(x.as_bytes()).unwrap();
+            ic_reads(&els, &els[0])
+        };
+        // 3Arrows は星・評価の一覧に無く、アイコンの表で読む
+        assert!(reads(
+            r#"<cfRule type="iconSet"><iconSet iconSet="3Arrows"/></cfRule>"#
+        ));
+        assert!(!reads(
+            r#"<cfRule type="iconSet"><iconSet iconSet="9None"/></cfRule>"#
+        ));
+    }
+
+    #[test]
+    fn cond_save_fits_checks_the_type() {
+        let f = CfRule::Formula {
+            formula: "1".into(),
+            dxf_id: 0,
+            stop_if_true: false,
+        };
+        assert!(fits(&f, "expression"));
+        assert!(!fits(&f, "cellIs"));
     }
 }

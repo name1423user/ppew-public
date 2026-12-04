@@ -352,6 +352,7 @@ pub(crate) fn fix_validations(xml: &str, wb: &Workbook, sheet: u32) -> Result<St
     let mut take = |raw: &str| {
         let (read, bad) = parse_validations(format!("<worksheet>{raw}</worksheet>").as_bytes());
         match read.first() {
+            // mutants: equivalent — 1つの dataValidation の文字を読むと、読めた規則か bad のどちらか1つだけが立つ
             Some(r) if bad == 0 => Some(
                 want.iter_mut()
                     .find(|w| **w == Some(r))
@@ -389,6 +390,7 @@ pub(crate) fn fix_validations(xml: &str, wb: &Workbook, sheet: u32) -> Result<St
             let open = tag.trim_end_matches("/>").trim_end_matches('>').trim_end();
             (m.span.clone(), format!("{open}>{body}</{}>", m.qname))
         }
+        // mutants: equivalent — 本体が無く n == 0 なのは今の規則が x14 の元の規則と同じときで、並べ替えの操作は無いので保存はここを呼ばない
         None if n == 0 => return Ok(xml.to_string()),
         None => {
             // CT_Worksheet では dataValidations は conditionalFormatting の後、hyperlinks などの前
@@ -571,6 +573,26 @@ mod tests {
         assert_eq!(
             cond_xml("", &c),
             r#"<customFilters><customFilter operator="equal" val="a~*~?~~*"/></customFilters>"#
+        );
+    }
+
+    #[test]
+    fn view_save_list_values_quote_only_literals() {
+        let list = |v: &str| {
+            let mut d = Validation::new(vec![(1, 1, 1, 1)], ValidationKind::List);
+            d.value1 = v.into();
+            rule_xml("", &d)
+        };
+        // 数字だけの直書きのリストも文字の並び、`=` で始まる参照は式のまま
+        assert!(
+            list("7").ends_with(r#"<formula1>"7"</formula1></dataValidation>"#),
+            "{}",
+            list("7")
+        );
+        assert!(
+            list("=$A$1:$A$4").ends_with("<formula1>$A$1:$A$4</formula1></dataValidation>"),
+            "{}",
+            list("=$A$1:$A$4")
         );
     }
 }
