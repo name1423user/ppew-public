@@ -557,4 +557,24 @@ mod tests {
         set(&mut wb, 5, 1, |s| s.font.b = true);
         assert_eq!(wb.styled_cells(0), vec![(0, 0), (1, 0), (2, 0), (3, 0)]);
     }
+
+    /// SH-M5-1m-h: 幅の px（128 / 7 の切り捨ては 18）と、min > max の壊れた列の書式を外すこと。
+    #[test]
+    fn file_width_px_and_broken_col_ranges() {
+        // (320 + 18) / 256 * 7 = 9.24 → 9（余りの 2 なら 8.80 → 8）
+        assert_eq!(file_width_px(1.25), 9.0);
+        let mut wb = crate::tests::blank();
+        let col = |min, max| ironcalc::base::types::Col {
+            min,
+            max,
+            width: 10.0,
+            custom_width: true,
+            hidden: false,
+            style: Some(0),
+        };
+        // 後ろの正しい列（C）が同じ min でも、壊れた列（C〜B）は出さない
+        wb.model.workbook.worksheets[0].cols = vec![col(3, 2), col(3, 3)];
+        let got: Vec<(u32, u32)> = wb.col_formats(0).iter().map(|x| (x.0, x.1)).collect();
+        assert_eq!(got, vec![(2, 2)]);
+    }
 }

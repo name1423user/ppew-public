@@ -36,8 +36,11 @@ pub(crate) fn round_for_format(v: f64, fmt: &str) -> f64 {
     parser.parse();
     // セクションの選び方は IronCalc の format_number と同じ（条件 [>100] は IronCalc も見ない）。
     let idx = match parser.parts.len() {
+        // mutants: equivalent — `<` を `<=` にして増えるのは v == 0 だけで、0 はどのセクションでも丸めが 0 になり元の v を返す
         2 if v < 0.0 => 1,
+        // mutants: equivalent — `<` を `<=` にしたときだけ。上と同じく v == 0 は元の v を返す
         3 | 4 if v < 0.0 => 1,
+        // mutants: equivalent — 常に偽にしたときだけ。v == 0 がセクション 0 に行っても元の v を返す
         3 | 4 if v == 0.0 => 2,
         1..=4 => 0,
         _ => return v,
@@ -89,6 +92,7 @@ fn round_half_away(v: f64, dec: i32) -> f64 {
     let Ok(r) = format!("{m}e{scale}").parse::<f64>() else {
         return v;
     };
+    // mutants: equivalent — v == 0 は r == 0 で、-0.0 == 0.0 なので round_for_format が元の v を返す
     if v < 0.0 { -r } else { r }
 }
 
@@ -183,6 +187,22 @@ mod tests {
         assert_eq!(round_for_format(1.5, "general"), 1.5);
         assert_eq!(round_for_format(1.5, "yyyy/m/d"), 1.5);
         assert!(round_for_format(f64::NAN, "0").is_nan());
+    }
+
+    /// SH-M5-1m-h: セクションの選び方と、残す桁が 0 桁ちょうど（先頭の桁で切り上げ）の丸め。
+    #[test]
+    fn number_format_round_picks_the_section_and_rounds_at_zero_digits() {
+        // 3 セクション: 正は 0 番（2 桁）、負は 1 番（0 桁）、0 番以外の 2 番は 0 だけ
+        assert_eq!(round_for_format(2.345, "0.00;(0);0"), 2.35);
+        assert_eq!(round_for_format(-2.5, "0.00;(0);0"), -3.0);
+        assert_eq!(round_for_format(-2.345, "0.00;(0.0);0"), -2.3);
+        // 2 セクション: 正は 0 番
+        assert_eq!(round_for_format(2.345, "0.00;(0)"), 2.35);
+        // 残す桁が 0 桁ちょうど（0.6 を整数に）は先頭の桁で切り上げる。それより下は 0 で元の値
+        assert_eq!(round_for_format(0.6, "0"), 1.0);
+        assert_eq!(round_for_format(0.06, "0.0"), 0.1);
+        assert_eq!(round_for_format(0.004, "0"), 0.004);
+        assert_eq!(round_for_format(-0.6, "0"), -1.0);
     }
 
     #[test]

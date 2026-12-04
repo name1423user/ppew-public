@@ -398,6 +398,18 @@ mod tests {
         );
     }
 
+    /// SH-M5-1m-h: BOM 付きで読んだ CSV は、上書きでも BOM を付ける。
+    #[test]
+    fn csv_checked_save_keeps_the_bom() {
+        let text = [&b"\xEF\xBB\xBF"[..], b"a,1\r\n"].concat();
+        let (wb, info) = open_csv_bytes(&text, &CsvOptions::default()).unwrap();
+        assert_eq!(info.encoding, CsvEncoding::Utf8Bom);
+        assert_eq!(
+            save_csv_checked(&wb, &info).ok().as_deref(),
+            Some(&text[..])
+        );
+    }
+
     #[test]
     fn csv_overwrite_refuses_characters_missing_from_the_encoding() {
         let sjis = |text: &str| {

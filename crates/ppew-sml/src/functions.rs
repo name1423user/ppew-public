@@ -41,6 +41,8 @@ impl FunctionInfo {
     pub fn accepts(&self, k: usize) -> bool {
         let group = self.args.iter().filter(|a| a.repeat).count();
         let base = self.args.len() - group;
+        // mutants: equivalent — `group > 0` を `>=` にしても、group == 0 では k > base なので
+        // `(k - base).is_multiple_of(0)`（0 のときだけ真）が偽
         k >= self.min_args() && (k <= base || (group > 0 && (k - base).is_multiple_of(group)))
     }
 }
