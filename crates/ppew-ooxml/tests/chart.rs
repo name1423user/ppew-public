@@ -223,6 +223,29 @@ fn chart_edit_failure_keeps_earlier_edits() {
     assert_eq!(cell_value(changes[EMBED1].clone(), "B2"), "1");
 }
 
+/// L-4: 編集済みの中の Excel が開けない（壊れている）ときも、`changes` の中身をそのまま戻す
+/// （写さずに外して開くので、失敗の道で戻し忘れると失う）。直せば続きの編集を重ねられる。
+#[test]
+fn chart_edit_open_failure_restores_edited_workbook() {
+    let before = pkg();
+    let mut changes = PartChanges::new();
+    set_chart_value(&before, &mut changes, CHART1, 0, 0, 1.0).unwrap();
+    let good = changes[EMBED1].clone();
+    changes.insert(EMBED1.to_owned(), b"broken workbook".to_vec());
+    let snapshot = changes.clone();
+    assert!(matches!(
+        set_chart_value(&before, &mut changes, CHART1, 0, 1, 2.0),
+        Err(ChartEditError::Open(_))
+    ));
+    assert_eq!(changes, snapshot);
+
+    changes.insert(EMBED1.to_owned(), good);
+    set_chart_value(&before, &mut changes, CHART1, 0, 1, 2.0).unwrap();
+    let xlsx = changes[EMBED1].clone();
+    assert_eq!(cell_value(xlsx.clone(), "B2"), "1");
+    assert_eq!(cell_value(xlsx, "B3"), "2");
+}
+
 /// 1つのグラフの複数の値をまとめて書き直す（中の Excel は1回で書く）と、どの値も両方に入る。
 /// 途中に空にする値があれば何も書かない。
 #[test]

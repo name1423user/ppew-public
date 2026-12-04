@@ -288,3 +288,9 @@
 - 決めたこと: `.github/workflows/mutants.yml`（workflow_dispatch）で cargo mutants を回す。対象は GPUI に依存しない ppew-core・ppew-ooxml・ppew-sml、ubuntu-latest で `--shard` に分けて最大16並列。成果物は上げず、missed の一覧（コードの場所だけ）をログと Summary に出す。
 - 理由: Mac では重いものを回さない（D-102）。ppew-public は公開リポジトリなので Actions の時間に上限がない（るりあ）。Linux 向けのアプリのビルドはしない方針（D-101）だが、GPUI を含まないライブラリの検査は Linux で回せる。
 - 覆すとき: `.github/workflows/mutants.yml`、CLAUDE.md 4章。
+
+## D-105 ppew-core に read_part_shared・open_package_shared を追加（決定（るりあ承認）、2026-12-04、SH-M5-5s32）
+- 決めたこと: 公開 API に `Package::read_part_shared(&self, name) -> Result<Arc<[u8]>, OpenError>` と `open_package_shared(bytes: Arc<Vec<u8>>, limits) -> Result<Package, OpenError>` を足す（既存の関数のシグネチャは変えない。`open_package_bytes` は `open_package_shared` を呼ぶ）。検査は `read_part`・`open_package_bytes` と同じ。
+- 使い道: 画像は宣言の大きさの `Arc<[u8]>` に直接読む（Vec→Arc の写しを消す、L-3）。グラフの中の Excel は編集済みの中身を `changes` から外して共有で開き、失敗したら同じ鍵で写さずに戻す（L-4、失敗時に編集を失わない）。
+- 理由: security 再監査 L-3・L-4（SH-M5-5s29・5s31）。共用 crate への追加だけなので、他のアプリの SPEC と矛盾しない。
+- 覆すとき: crates/ppew-core/src/package/mod.rs、crates/ppew-ooxml/src/pml/mod.rs・chart.rs。

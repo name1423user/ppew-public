@@ -3,6 +3,7 @@
 use super::*;
 use std::error::Error;
 use std::io::Write;
+use std::sync::Arc;
 use zip::CompressionMethod;
 use zip::write::{SimpleFileOptions, ZipWriter};
 
@@ -730,5 +731,91 @@ fn nested_limits_shrink_to_outer_rest() -> TestResult {
     assert_eq!(n.max_total_size, 500);
     assert_eq!(n.max_part_size, 500);
     assert_eq!(n.max_xml_part_size, 500);
+    Ok(())
+}
+
+// ---- 共有で開く・読む（D-105） ----
+
+#[test]
+fn read_part_shared_matches_read_part() -> TestResult {
+    let data: Vec<u8> = (0..3000u32).map(|i| (i % 13) as u8).collect();
+    let pkg = open(build_deflated(&[
+        ("ppt/a.bin", data.clone()),
+        ("e.bin", Vec::new()),
+    ])?)?;
+    assert_eq!(&pkg.read_part_shared("/ppt/a.bin")?[..], &data[..]);
+    assert_eq!(pkg.read_part_shared("/PPT/A.BIN")?.len(), data.len());
+    assert!(pkg.read_part_shared("/e.bin")?.is_empty());
+    assert!(matches!(
+        pkg.read_part_shared("/none.bin"),
+        Err(OpenError::PartNotFound)
+    ));
+    Ok(())
+}
+
+#[test]
+fn read_part_shared_rejects_corrupt_parts() -> TestResult {
+    let mut longer = raw("ppt/a.xml", b"<aaaaaaaa/>");
+    longer.declared_size = Some(3);
+    let mut shorter = raw("ppt/b.xml", b"<a/>");
+    shorter.declared_size = Some(400);
+    let mut crc = raw("ppt/c.xml", b"<a/>");
+    crc.crc = Some(0xDEAD_BEEF);
+    let pkg = open(build_raw(&[longer, shorter, crc]))?;
+    for part in ["/ppt/a.xml", "/ppt/b.xml", "/ppt/c.xml"] {
+        let r = pkg.read_part_shared(part);
+        assert!(matches!(r, Err(OpenError::CorruptPart)), "{part}: {r:?}");
+    }
+    Ok(())
+}
+
+/// 1部品の上限ちょうどは共有でも読め、1つ超えは開く時点で断る。
+#[test]
+fn read_part_shared_exact_part_limit_and_one_over() -> TestResult {
+    let limit = small().max_part_size as usize;
+    let pkg = open(build_raw(&[raw("a.bin", &vec![7u8; limit])]))?;
+    let got = pkg.read_part_shared("/a.bin")?;
+    assert_eq!(got.len(), limit);
+    assert!(got.iter().all(|&b| b == 7));
+
+    let mut e = raw("a.bin", &[7u8; 16]);
+    e.declared_size = Some(limit as u32 + 1);
+    let mut limits = small();
+    limits.max_ratio = 1_000_000;
+    let r = open_package_shared(Arc::new(build_raw(&[e])), &limits);
+    assert!(matches!(r, Err(OpenError::PartTooLarge)), "{r:?}");
+    Ok(())
+}
+
+/// 合計の上限ちょうどは共有でも開け、1バイト超えは断る。断っても呼ぶ側のバイト列は残り、
+/// 開いた `Package` を捨てれば写さずに `Vec` に戻せる。
+#[test]
+fn open_package_shared_exact_total_limit_and_one_over() -> TestResult {
+    let bytes = Arc::new(build_raw(&[raw("a.bin", &[1u8; 200])]));
+    let mut limits = small();
+    limits.max_total_size = bytes.len() as u64;
+    let pkg = open_package_shared(Arc::clone(&bytes), &limits)?;
+    assert_eq!(pkg.raw_bytes(), &bytes[..]);
+    assert_eq!(pkg.read_part_shared("/a.bin")?.len(), 200);
+    drop(pkg);
+    assert_eq!(Arc::strong_count(&bytes), 1);
+
+    limits.max_total_size -= 1;
+    let before = bytes.to_vec();
+    let r = open_package_shared(Arc::clone(&bytes), &limits);
+    assert!(matches!(r, Err(OpenError::TotalTooLarge)), "{r:?}");
+    let back = Arc::try_unwrap(bytes).map_err(|_| "まだ共有されている")?;
+    assert_eq!(back, before);
+    Ok(())
+}
+
+/// 壊れた zip で失敗しても、呼ぶ側のバイト列はそのまま戻せる。
+#[test]
+fn open_package_shared_failure_keeps_bytes() -> TestResult {
+    let bytes = Arc::new(b"not a zip at all".to_vec());
+    let r = open_package_shared(Arc::clone(&bytes), &small());
+    assert!(matches!(r, Err(OpenError::InvalidZip)), "{r:?}");
+    let back = Arc::try_unwrap(bytes).map_err(|_| "まだ共有されている")?;
+    assert_eq!(back, b"not a zip at all");
     Ok(())
 }
