@@ -219,7 +219,8 @@ fn base_color(el: &Element, ph: Option<Color>) -> Option<Color> {
             Some(Color::rgb(c("r"), c("g"), c("b")))
         }
         "a:hslClr" => {
-            let h = el.attr_i64("hue").unwrap_or(0) as f32 / 60_000.0;
+            // 色相は 1/60000 度。from_hsl は 0〜6（60 度ずつ）で受ける
+            let h = el.attr_i64("hue").unwrap_or(0) as f32 / 3_600_000.0;
             let s = el.attr_i64("sat").unwrap_or(0) as f32 / 100_000.0;
             let l = el.attr_i64("lum").unwrap_or(0) as f32 / 100_000.0;
             Some(from_hsl(h, s, l, 255))
@@ -342,5 +343,163 @@ mod tests {
         )
         .unwrap(); // allow-compliance
         assert_eq!(apply_mods(Color::WHITE, &el), Color::rgb(128, 128, 128));
+    }
+
+    /// `<w>` で包んで名前空間を付け、最初の子を返す。
+    fn x(inner: &str) -> Element {
+        let doc = format!(
+            r#"<w xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">{inner}</w>"#
+        );
+        let w = crate::xml::parse(doc.as_bytes()).unwrap(); // allow-compliance
+        w.children.into_iter().next().unwrap() // allow-compliance
+    }
+
+    fn theme() -> Theme {
+        Theme {
+            root: x(r#"<a:theme><a:themeElements><a:clrScheme>
+                <a:dk1><a:srgbClr val="010101"/></a:dk1>
+                <a:lt1><a:srgbClr val="020202"/></a:lt1>
+                <a:dk2><a:srgbClr val="030303"/></a:dk2>
+                <a:lt2><a:srgbClr val="040404"/></a:lt2>
+                </a:clrScheme></a:themeElements></a:theme>"#),
+        }
+    }
+
+    fn base(s: &str) -> Option<Color> {
+        base_color(&x(s), Some(Color::rgb(9, 9, 9)))
+    }
+
+    #[test]
+    fn scheme_colors_default_map() {
+        let t = theme();
+        let cc = ColorCtx {
+            theme: &t,
+            clr_map: None,
+        };
+        let get = |v: &str| cc.color(&x(&format!(r#"<a:schemeClr val="{v}"/>"#)), None);
+        assert_eq!(get("bg1"), Some(Color::rgb(2, 2, 2)));
+        assert_eq!(get("tx1"), Some(Color::rgb(1, 1, 1)));
+        assert_eq!(get("bg2"), Some(Color::rgb(4, 4, 4)));
+        assert_eq!(get("tx2"), Some(Color::rgb(3, 3, 3)));
+    }
+
+    #[test]
+    fn fills_and_lines() {
+        let t = theme();
+        let cc = ColorCtx {
+            theme: &t,
+            clr_map: None,
+        };
+        let img = Image {
+            part: "/ppt/media/image1.png".into(),
+            data: vec![1u8, 2].into(),
+        };
+        let image = |id: &str| (id == "rId1").then(|| img.clone());
+        let fill = |s: &str| cc.fill_element(&x(s), None, &image);
+        assert_eq!(fill("<a:noFill/>"), Some(None));
+        assert_eq!(
+            fill(r#"<a:blipFill><a:blip r:embed="rId1"/></a:blipFill>"#),
+            Some(Some(Fill::Image(img.clone())))
+        );
+        assert_eq!(
+            fill(r#"<a:pattFill><a:fgClr><a:srgbClr val="112233"/></a:fgClr></a:pattFill>"#),
+            Some(Some(Fill::Solid(Color::rgb(0x11, 0x22, 0x33))))
+        );
+        // 色でない子は飛ばして、最初の色の要素を使う
+        assert_eq!(
+            fill(r#"<a:solidFill><a:extLst/><a:srgbClr val="445566"/></a:solidFill>"#),
+            Some(Some(Fill::Solid(Color::rgb(0x44, 0x55, 0x66))))
+        );
+        let ln = x(
+            r#"<a:ln w="25400"><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="778899"/></a:gs></a:gsLst></a:gradFill></a:ln>"#,
+        );
+        assert_eq!(
+            cc.line(&ln, None),
+            Some(Some(Line {
+                color: Color::rgb(0x77, 0x88, 0x99),
+                width: Emu(25_400),
+            }))
+        );
+    }
+
+    #[test]
+    fn base_colors() {
+        assert_eq!(base(r#"<a:sysClr val="window"/>"#), Some(Color::WHITE));
+        assert_eq!(base(r#"<a:sysClr val="windowText"/>"#), Some(Color::BLACK));
+        // 100000 ちょうど → 255、半分 → 127（切り捨て）、上限を1つ超えても 255
+        assert_eq!(
+            base(r#"<a:scrgbClr r="100000" g="50000" b="100001"/>"#),
+            Some(Color::rgb(255, 127, 255))
+        );
+        // 色相 240 度・彩度 50%・明度 50% → くすんだ青
+        assert_eq!(
+            base(r#"<a:hslClr hue="14400000" sat="50000" lum="50000"/>"#),
+            Some(Color::rgb(64, 64, 191))
+        );
+        for (name, c) in [
+            ("black", Color::rgb(0, 0, 0)),
+            ("white", Color::rgb(255, 255, 255)),
+            ("red", Color::rgb(255, 0, 0)),
+            ("green", Color::rgb(0, 128, 0)),
+            ("blue", Color::rgb(0, 0, 255)),
+            ("yellow", Color::rgb(255, 255, 0)),
+            ("gray", Color::rgb(128, 128, 128)),
+        ] {
+            assert_eq!(
+                base(&format!(r#"<a:prstClr val="{name}"/>"#)),
+                Some(c),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            base(r#"<a:schemeClr val="phClr"/>"#),
+            Some(Color::rgb(9, 9, 9))
+        );
+        assert_eq!(base(r#"<a:schemeClr val="accent1"/>"#), None);
+    }
+
+    #[test]
+    fn color_mods_values() {
+        let m = |c: Color, s: &str| apply_mods(c, &x(&format!("<a:srgbClr>{s}</a:srgbClr>")));
+        let grey = Color::rgb(100, 100, 100);
+        assert_eq!(
+            m(grey, r#"<a:tint val="50000"/>"#),
+            Color::rgb(178, 178, 178)
+        );
+        assert_eq!(
+            m(Color::rgb(200, 100, 0), r#"<a:shade val="50000"/>"#),
+            Color::rgb(100, 50, 0)
+        );
+        assert_eq!(
+            m(Color::BLACK, r#"<a:lumOff val="50000"/>"#),
+            Color::rgb(128, 128, 128)
+        );
+        assert_eq!(
+            m(Color::rgb(255, 0, 0), r#"<a:satMod val="50000"/>"#),
+            Color::rgb(191, 64, 64)
+        );
+    }
+
+    #[test]
+    fn hsl_values() {
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-3, "{a} != {b}");
+        // 赤が最大で緑 < 青（rem_euclid で 6 に回る）
+        let (h, s, l) = to_hsl(Color::rgb(204, 51, 102));
+        near(h, 5.0 + 2.0 / 3.0);
+        near(s, 0.6);
+        near(l, 0.5);
+        // 緑が最大
+        let (h, _, _) = to_hsl(Color::rgb(51, 204, 102));
+        near(h, 2.0 + 1.0 / 3.0);
+        for (h, c) in [
+            (0.5, Color::rgb(255, 128, 0)),
+            (1.5, Color::rgb(128, 255, 0)),
+            (2.5, Color::rgb(0, 255, 128)),
+            (3.5, Color::rgb(0, 128, 255)),
+            (4.5, Color::rgb(128, 0, 255)),
+            (5.5, Color::rgb(255, 0, 128)),
+        ] {
+            assert_eq!(from_hsl(h, 1.0, 0.5, 255), c, "{h}");
+        }
     }
 }

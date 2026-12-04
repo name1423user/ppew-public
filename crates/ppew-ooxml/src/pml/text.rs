@@ -246,3 +246,133 @@ fn run_props(chain: &[&Element], cc: &ColorCtx<'_>, fonts: &mut Vec<String>) -> 
     }
     props
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::Rels;
+    use super::super::color::Theme;
+    use super::*;
+
+    /// `<w>` で包んで名前空間を付け、最初の子を返す。
+    fn x(inner: &str) -> Element {
+        let doc = format!(
+            r#"<w xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">{inner}</w>"#
+        );
+        let w = crate::xml::parse(doc.as_bytes()).unwrap(); // allow-compliance
+        w.children.into_iter().next().unwrap() // allow-compliance
+    }
+
+    fn body(tx: &str, body_prs: &[&str], fonts: &mut Vec<String>) -> TextBody {
+        let theme = Theme {
+            root: Element::default(),
+        };
+        let cc = ColorCtx {
+            theme: &theme,
+            clr_map: None,
+        };
+        let rels = Rels::default();
+        let layers = TextLayers {
+            rels: &rels,
+            own: None,
+            font_ref: None,
+            inherited: Vec::new(),
+        };
+        let prs: Vec<Element> = body_prs.iter().map(|b| x(b)).collect();
+        let prs: Vec<&Element> = prs.iter().collect();
+        text_body(&x(tx), &prs, &layers, &cc, fonts)
+    }
+
+    #[test]
+    fn font_ref_to_def_rpr() {
+        let r = font_ref_props(&x(
+            r#"<a:fontRef idx="major"><a:schemeClr val="tx1"/></a:fontRef>"#,
+        ));
+        assert_eq!(r.name, "a:defRPr");
+        let names: Vec<&str> = r.children.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["a:solidFill", "a:latin", "a:ea"]);
+        assert_eq!(r.children[0].children[0].name, "a:schemeClr");
+        assert_eq!(r.children[1].attr("typeface"), Some("+mj-lt"));
+        assert_eq!(r.children[2].attr("typeface"), Some("+mj-ea"));
+        let r = font_ref_props(&x(r#"<a:fontRef idx="minor"/>"#));
+        assert_eq!(r.children[0].attr("typeface"), Some("+mn-lt"));
+        assert_eq!(r.children[1].attr("typeface"), Some("+mn-ea"));
+        let r = font_ref_props(&x(r#"<a:fontRef idx="none"/>"#));
+        assert!(r.children.is_empty());
+    }
+
+    #[test]
+    fn body_anchor_and_autofit() {
+        let tx = "<a:txBody/>";
+        let b = body(
+            tx,
+            &[
+                r#"<a:bodyPr anchor="b"><a:normAutofit fontScale="62500" lnSpcReduction="20000"/></a:bodyPr>"#,
+            ],
+            &mut Vec::new(),
+        );
+        assert_eq!(b.anchor, VerticalAnchor::Bottom);
+        assert_eq!(
+            b.autofit,
+            AutoFit::Shrink {
+                font_scale: 0.625,
+                line_spacing_reduction: 0.2,
+            }
+        );
+        // 近い層の noAutofit が遠い層の spAutoFit より勝つ
+        let b = body(
+            tx,
+            &[
+                "<a:bodyPr><a:noAutofit/></a:bodyPr>",
+                "<a:bodyPr><a:spAutoFit/></a:bodyPr>",
+            ],
+            &mut Vec::new(),
+        );
+        assert_eq!(b.autofit, AutoFit::None);
+        let b = body(
+            tx,
+            &["<a:bodyPr><a:spAutoFit/></a:bodyPr>"],
+            &mut Vec::new(),
+        );
+        assert_eq!(b.autofit, AutoFit::ResizeShape);
+    }
+
+    #[test]
+    fn paragraph_props() {
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-4 * b, "{a} != {b}");
+        let mut fonts = Vec::new();
+        let b = body(
+            r#"<a:txBody>
+            <a:p><a:pPr algn="r"><a:lnSpc><a:spcPct val="150000"/></a:lnSpc><a:buAutoNum type="romanUcPeriod" startAt="3"/></a:pPr>
+              <a:r><a:rPr sz="2000"><a:latin typeface="Arial"/></a:rPr><a:t>A</a:t></a:r><a:br/>
+              <a:r><a:rPr><a:latin typeface="Arial"/></a:rPr><a:t>B</a:t></a:r></a:p>
+            <a:p><a:pPr algn="just"><a:lnSpc><a:spcPts val="3600"/></a:lnSpc></a:pPr><a:r><a:rPr sz="2000"/><a:t>C</a:t></a:r></a:p>
+            <a:p><a:pPr algn="dist"><a:lnSpc><a:spcPts val="3600"/></a:lnSpc></a:pPr><a:r><a:rPr sz="0"/><a:t>D</a:t></a:r></a:p>
+            <a:p><a:pPr><a:lnSpc><a:spcPts val="3600"/></a:lnSpc></a:pPr><a:r><a:rPr sz="1"/><a:t>E</a:t></a:r></a:p>
+            </a:txBody>"#,
+            &[],
+            &mut fonts,
+        );
+        let p = &b.paragraphs;
+        assert_eq!(p[0].align, Align::Right);
+        near(p[0].line_spacing, 1.5);
+        assert_eq!(
+            p[0].bullet,
+            Some(Bullet::AutoNumber {
+                scheme: "romanUcPeriod".into(),
+                start_at: 3,
+            })
+        );
+        let texts: Vec<&str> = p[0].runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, ["A", "\n", "B"]);
+        // 空の名前も重複も足さない
+        assert_eq!(fonts, ["Arial"]);
+        assert_eq!(p[1].align, Align::Justify);
+        // 固定 36pt ÷（20pt × 1.2）
+        near(p[1].line_spacing, 1.5);
+        assert_eq!(p[2].align, Align::Justify);
+        // 大きさ 0 ちょうどは倍率にしない
+        assert_eq!(p[2].line_spacing, 1.0);
+        // 大きさ 1（0 を1つ超え）は 3600 ÷ 1.2
+        near(p[3].line_spacing, 3000.0);
+    }
+}
