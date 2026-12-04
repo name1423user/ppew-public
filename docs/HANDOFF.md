@@ -2,7 +2,7 @@
 
 > **作業の場所が公開の `name1423user/ppew-public` に移った（2026-12-03、D-101）。非公開の ppew は保管庫で触らない。最初に `gh pr list` と main の CI の結果（`gh run list --branch main -L 3`）を見て、赤なら先に直す。push の前は CLAUDE.md 0章「push 前の確認」。**
 
-> **次の順（2026-12-04 夕、Windows 機）:** #23・#26 は main に入った、#25 は自動マージ待ち。sml の mutants 回し直し run 47263643359 の shard 0・4（ランナー切れ）を再実行中、run 47263647430 も実行中。結果の missed はログの MISSED 行から集める（注釈は1ジョブ10件で切れる）。るりあ判断待ち: ooxml の mutants を回し直すか（sml の回し直しが終わってから聞く。おすすめは #17 の後に変わった5ファイルだけ）。次: 1m の残り → SH-M5-6 → Writer。
+> **次の順（2026-12-04 夕、Windows 機）:** #23・#25・#26・#28 は main に入った（1m-f・g・h）。sml の mutants 回し直し run 47263643359 の shard 0・4（ランナー切れ）を再実行中、run 47263647430 も実行中。結果の missed はログの MISSED 行から集める（注釈は1ジョブ10件で切れる）。るりあ判断待ち: ooxml の mutants を回し直すか（sml の回し直しが終わってから聞く。おすすめは #17 の後に変わった5ファイルだけ）。次: 1m の残り → SH-M5-6 → Writer。
 
 > **次の順（2026-12-04 午後、5時間枠 85% で締め）:** 5s31・5s32 は main に入った（見本3テスト合格）。いまは SH-M5-1m の途中（ROADMAP の 1m の行の「途中」）。#18・#19 は main に入った。#20・#21・#23 は CI 待ち（自動マージ設定済み。次のセッションは最初に gh pr list で残っていないか見て、赤なら gh run view --log-failed で直す）。sml の mutants 回し直し run 47263643359・47263647430 の結果も次のセッションで読む。いま動いている担当はなし。Windows 機で見本3テストを回すときは CARGO_TARGET_DIR=~/ppew-target が必須（OneDrive の削除禁止 ACL）。次: 1m の残り → SH-M5-6 → Writer。
 
