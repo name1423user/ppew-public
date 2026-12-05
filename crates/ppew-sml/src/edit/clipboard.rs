@@ -230,7 +230,8 @@ pub fn parse_tsv(text: &str) -> Vec<Vec<String>> {
             _ => close[p + 1],
         };
     }
-    loop {
+    // 値の数は区切りの数＋1 以下なので n+1 回で必ず読み終わる（回数を決めておき、壊れても止まる）
+    for _ in 0..=n {
         // 1つの値を読む。`"` で始まり、閉じる `"` の後がタブ・改行・終わりなら囲みとして読む
         let mut field = String::new();
         let mut quoted = false;
@@ -238,20 +239,21 @@ pub fn parse_tsv(text: &str) -> Vec<Vec<String>> {
             && let Some(j) = close[i + 1]
             && matches!(chars.get(j + 1), None | Some('\t' | '\n' | '\r'))
         {
-            // 中身の `"` は `""` の組だけ（close の作り方から）
-            let mut k = i + 1;
-            while k < j {
-                field.push(chars[k]);
-                k += if chars[k] == '"' { 2 } else { 1 };
-            }
+            // 中身の `"` は前から組んだ `""` だけ（close の作り方から）なので replace と同じ組み方
+            field = chars[i + 1..j]
+                .iter()
+                .collect::<String>()
+                .replace("\"\"", "\"");
             quoted = true;
             i = j + 1;
         }
         if !quoted {
-            while i < n && !matches!(chars[i], '\t' | '\n' | '\r') {
-                field.push(chars[i]);
-                i += 1;
-            }
+            let end = chars[i..]
+                .iter()
+                .position(|c| matches!(c, '\t' | '\n' | '\r'))
+                .map_or(n, |p| i + p);
+            field.extend(&chars[i..end]);
+            i = end;
         }
         row.push(field);
         match chars.get(i) {
