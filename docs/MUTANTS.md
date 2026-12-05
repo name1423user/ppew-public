@@ -144,12 +144,10 @@
 | crates/ppew-sml/src/edit/sort_filter.rs | `run_filter`（`Edit::ClearAutoFilter` の腕を消す） | equivalent | `_ => None` に落ち、フィルターが無ければ `new == snap.filter` で同じく何もせず返る（SH-M5-1m-e） |
 | crates/ppew-sml/src/chart_save.rs | `axis_titles`（`!start && name.is_none()` の `!` を消す） | equivalent | 対の無い終了タグは quick_xml が Err にするので、End で stack が空にならない（SH-M5-1m-e） |
 | crates/ppew-sml/src/chart_save.rs | `chart_rid`（`a.idx + 1` を `*`） | equivalent | アンカー自身から見るだけで、アンカーの名前は chart・Fallback でない（SH-M5-1m-e） |
-| crates/ppew-sml/src/edit/validation.rs | `resolve_range`（循環の `t == s` を `!=`） | equivalent | 同じ名前は同じシートからいつも同じ定義に解決するので、循環を見逃しても深さの上限で同じく None（SH-M5-1m-e） |
 | crates/ppew-sml/src/round.rs | `round_for_format`（2 セクションの `v < 0.0` を `<=`） | equivalent | 増えるのは v == 0 だけで、0 はどのセクションでも丸めが 0 になり元の v を返す（SH-M5-1m-h） |
 | crates/ppew-sml/src/round.rs | `round_for_format`（3・4 セクションの `v < 0.0` を `<=`） | equivalent | 同上（SH-M5-1m-h） |
 | crates/ppew-sml/src/round.rs | `round_for_format`（3・4 セクションの `v == 0.0` を常に偽） | equivalent | v == 0 がセクション 0 に行っても元の v を返す（SH-M5-1m-h） |
 | crates/ppew-sml/src/round.rs | `round_half_away`（符号の `v < 0.0` を `<=`） | equivalent | v == 0 は r == 0 で、-0.0 == 0.0 なので元の v を返す（SH-M5-1m-h） |
-| crates/ppew-sml/src/functions.rs | `FunctionInfo::accepts`（`group > 0` を `>=`） | equivalent | group == 0 では k > base なので `is_multiple_of(0)` が偽（SH-M5-1m-h） |
 | crates/ppew-sml/src/edit/autofill.rs | `month_step`（月数の `- 1` を `+ 1`・`/ 1`） | equivalent | 全部の月が同じだけずれ、使うのは差だけ（SH-M5-1m-h） |
 | crates/ppew-sml/src/edit/autofill.rs | `run_autofill`（向きの6つの枝の `>`・`<` を `>=`・`<=`） | equivalent | 増えるのは to == from だけで、手前で返している（SH-M5-1m-h） |
 | crates/ppew-sml/src/edit/autofill.rs | `run_autofill`（連続の切れ目の `s < n` を `<=`） | equivalent | s == n の回は `take(n + 1).skip(n)` が空で何も変えない（SH-M5-1m-h） |

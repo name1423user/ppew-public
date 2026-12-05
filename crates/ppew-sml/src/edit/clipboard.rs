@@ -220,38 +220,40 @@ pub fn parse_tsv(text: &str) -> Vec<Vec<String>> {
     if n == 0 {
         return rows;
     }
-    loop {
+    // close[p]: p から読む囲みの中身を閉じる `"`（`""` は飛ばす）の位置。後ろから一度で求めて、
+    // 値ごとに先を読み直さない（全体を一度だけ見るので、どの文字でも長さに比例して終わる）
+    let mut close = vec![None; n + 1];
+    for p in (0..n).rev() {
+        close[p] = match (chars[p], chars.get(p + 1)) {
+            ('"', Some('"')) => close[p + 2],
+            ('"', _) => Some(p),
+            _ => close[p + 1],
+        };
+    }
+    // 値の数は区切りの数＋1 以下なので n+1 回で必ず読み終わる（回数を決めておき、壊れても止まる）
+    for _ in 0..=n {
         // 1つの値を読む。`"` で始まり、閉じる `"` の後がタブ・改行・終わりなら囲みとして読む
         let mut field = String::new();
         let mut quoted = false;
-        if chars.get(i) == Some(&'"') {
-            let mut j = i + 1;
-            let mut buf = String::new();
-            while j < n {
-                if chars[j] == '"' {
-                    if chars.get(j + 1) == Some(&'"') {
-                        buf.push('"');
-                        j += 2;
-                        continue;
-                    }
-                    if matches!(chars.get(j + 1), None | Some('\t' | '\n' | '\r')) {
-                        quoted = true;
-                    }
-                    break;
-                }
-                buf.push(chars[j]);
-                j += 1;
-            }
-            if quoted {
-                field = buf;
-                i = j + 1;
-            }
+        if chars.get(i) == Some(&'"')
+            && let Some(j) = close[i + 1]
+            && matches!(chars.get(j + 1), None | Some('\t' | '\n' | '\r'))
+        {
+            // 中身の `"` は前から組んだ `""` だけ（close の作り方から）なので replace と同じ組み方
+            field = chars[i + 1..j]
+                .iter()
+                .collect::<String>()
+                .replace("\"\"", "\"");
+            quoted = true;
+            i = j + 1;
         }
         if !quoted {
-            while i < n && !matches!(chars[i], '\t' | '\n' | '\r') {
-                field.push(chars[i]);
-                i += 1;
-            }
+            let end = chars[i..]
+                .iter()
+                .position(|c| matches!(c, '\t' | '\n' | '\r'))
+                .map_or(n, |p| i + p);
+            field.extend(&chars[i..end]);
+            i = end;
         }
         row.push(field);
         match chars.get(i) {
