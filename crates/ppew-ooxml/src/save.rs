@@ -293,8 +293,8 @@ fn not_a_file() -> SaveError {
 
 /// 差し替え（rename）をディスクに残すため親フォルダを fsync する。
 /// 差し替えは済んでいるので失敗は無視する（fsync できないファイルシステムがある）。
-// mutants: untested — 親フォルダの fsync は電源断のあとにしか効かず、テストで観測できない
 #[cfg(unix)]
+// mutants: untested — 親フォルダの fsync は電源断のあとにしか効かず、テストで観測できない
 fn sync_parent(target: &Path) {
     if let Some(dir) = target.parent().filter(|d| !d.as_os_str().is_empty()) {
         let _ = File::open(dir).and_then(|d| d.sync_all());
