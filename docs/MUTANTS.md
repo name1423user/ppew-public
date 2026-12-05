@@ -156,5 +156,5 @@
 | crates/ppew-sml/src/edit/find.rs | `Pattern::spans`（`Some(e) if e > i` を `true`・`>=`） | equivalent | i < t.len() で一致があれば e > i（空に一致するのは `*` だけの検索語で、末尾まで伸びる）（SH-M5-1m-i） |
 | crates/ppew-sml/src/edit/find.rs | `find_next`（`k < n`・`k < w` を `<=`、`k > n`・`k > w` を `>=`） | equivalent | 同じキーは同じセルなので置き換えても結果は同じ。同じ行の `==` はテストで殺す（SH-M5-1m-i） |
 | crates/ppew-ooxml/src/pml/mod.rs | `saturate`（`v < 0` を `<=`） | equivalent | 違うのは v == 0 だけで、0 は i64 に収まるので使われない。同じ行の `==`・`>` はテストで殺す（SH-M5-1m-j） |
-| crates/ppew-ooxml/src/save.rs | `sync_parent`（関数全体） | untested | 親フォルダの fsync は電源断のあとにしか効かず、テストで観測できない（SH-M5-1m-k） |
+| crates/ppew-ooxml/src/save.rs | `sync_parent`（関数全体） | untested | 親フォルダの fsync は電源断のあとにしか効かず、テストで観測できない（SH-M5-1m-k。1m-l で印を `#[cfg(unix)]` の後・`fn` の直前へ移した。`delete !` も開くフォルダが変わるだけで観測できない） |
 | crates/ppew-ooxml/src/save_pml/mod.rs | `fix_sections`（直前のスライドの区分けを探す `*i == p`） | equivalent | 割り当て済みの区分けはどれも prev 以下なので、どれを見つけても `.max(prev)` で prev になる（SH-M5-1m-k） |

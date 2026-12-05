@@ -2120,6 +2120,30 @@ mod tests {
         assert_eq!(tcs[1].attrs, [("vMerge".to_owned(), "1".to_owned())]);
     }
 
+    #[test]
+    fn patch_table_horizontal_merge_is_not_vertical() {
+        let (pkg, pres) = load(fixture_bytes());
+        let mut w = Writer::new(&pkg, &pres).unwrap();
+        let b = table(&[100, 100], 1);
+        let mut n = b.clone();
+        n.rows[0].cells[0].grid_span = 2;
+        n.rows[0].cells[1].merged = true;
+        let mut el = frame(&format!(
+            r#"<a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="100"/><a:gridCol w="100"/></a:tblGrid><a:tr h="10">{TC}{TC}</a:tr></a:tbl>"#
+        ));
+        w.patch_table(&ctx(SLIDE1), &mut el, Some(&b), &n).unwrap();
+        let tcs: Vec<&El> = tbl_of(&el)
+            .unwrap()
+            .child("a:tr")
+            .unwrap()
+            .els()
+            .filter(|e| e.name == "a:tc")
+            .collect();
+        assert_eq!(tcs.len(), 2);
+        assert_eq!(tcs[0].attrs, [("gridSpan".to_owned(), "2".to_owned())]);
+        assert_eq!(tcs[1].attrs, [("hMerge".to_owned(), "1".to_owned())]);
+    }
+
     // ===== 図形の並び =====
 
     fn geo_at(name: &str, part: &str, path: &[u32]) -> Shape {
