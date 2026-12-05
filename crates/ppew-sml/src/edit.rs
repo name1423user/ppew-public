@@ -3001,6 +3001,11 @@ mod tests {
             [(1, 1, false), (2, 3, true), (4, 5, false)]
         );
         assert_eq!(run(vec![col(2, 5)]), [(2, 3, true), (4, 5, false)]);
+        // create でも、設定の左端ちょうどから始まるなら手前に空の隙間（min > max）を作らない
+        let mut cols = vec![col(2, 5)];
+        edit_cols(&mut cols, 2, 3, true, |c| c.hidden = true);
+        let got: Vec<_> = cols.iter().map(|c| (c.min, c.max, c.hidden)).collect();
+        assert_eq!(got, [(2, 3, true), (4, 5, false)]);
     }
 
     #[test]

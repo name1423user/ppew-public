@@ -278,22 +278,18 @@ impl Workbook {
         self.model.workbook.worksheet(sheet).ok()?;
         let scope = sheet;
         let mut f = f.trim();
-        let mut seen: Vec<(&str, Option<u32>)> = Vec::new();
+        // 同じ名前はいつも同じ（名前, 範囲）に解決するので、名前だけで循環を見る
+        let mut seen: Vec<&str> = Vec::new();
         // 名前はシートの名前を先に、無ければブックの名前
-        while let Some((n, s, def)) = names
+        while let Some((n, _, def)) = names
             .iter()
             .filter(|(n, s, _)| n.eq_ignore_ascii_case(f) && (s.is_none() || *s == Some(scope)))
             .max_by_key(|(_, s, _)| s.is_some())
         {
-            // mutants: equivalent — 同じ名前は同じシートからいつも同じ定義に解決するので、`t != s` で循環を見逃しても深さの上限で同じく None
-            if seen.len() >= LIST_NAME_DEPTH
-                || seen
-                    .iter()
-                    .any(|(m, t)| m.eq_ignore_ascii_case(n) && t == s)
-            {
+            if seen.len() >= LIST_NAME_DEPTH || seen.iter().any(|m| m.eq_ignore_ascii_case(n)) {
                 return None;
             }
-            seen.push((n.as_str(), *s));
+            seen.push(n.as_str());
             f = def.trim_start_matches('=').trim();
         }
         let (sh, rng) = match f.rsplit_once('!') {

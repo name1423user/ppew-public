@@ -271,6 +271,34 @@ fn clipboard_cut_onto_referenced_cell_makes_ref() {
 }
 
 #[test]
+fn clipboard_cut_ref_only_for_overwritten_cells() {
+    let (mut wb, s, t) = book();
+    set(&mut wb, s, 1, 1, "5");
+    set(&mut wb, s, 2, 1, "6");
+    // 行き先と同じ番地でも別のシートのセル、端だけ行き先に掛かる範囲は上書きされていないのでそのまま
+    set(&mut wb, t, 1, 1, "=C1");
+    set(&mut wb, s, 1, 5, "=SUM(B1:C1)");
+    wb.apply(cut(s, (1, 1, 2, 1), (1, 3, 2, 3))).unwrap();
+    assert_eq!(wb.cell_input(t, 1, 1), "=C1");
+    assert_eq!(wb.cell_input(s, 1, 5), "=SUM(B1:C1)");
+    assert_eq!(wb.value(s, 1, 5), Value::Number(5.0));
+    // 別のシートへ切り取る: 行き先と元が同じ番地でも、行き先を指していた参照は #REF!
+    set(&mut wb, t, 1, 3, "9");
+    set(&mut wb, s, 2, 5, "=T!C1");
+    wb.apply(paste(
+        s,
+        (1, 3, 2, 3),
+        t,
+        (1, 3, 1, 3),
+        PasteKind::All,
+        true,
+    ))
+    .unwrap();
+    assert_eq!(wb.cell_input(s, 2, 5), "=#REF!");
+    assert_eq!(wb.cell_input(t, 1, 3), "5");
+}
+
+#[test]
 fn clipboard_overlapping_same_sheet() {
     let (mut wb, s, _) = book();
     for r in 1..=3 {
@@ -527,6 +555,11 @@ fn clipboard_text_parse() {
     // 閉じていない・閉じた後に文字が続く " は文字のまま
     assert_eq!(parse_tsv("\"ab\tc"), vec![vec!["\"ab", "c"]]);
     assert_eq!(parse_tsv("\"a\"b\tc"), vec![vec!["\"a\"b", "c"]]);
+    // 囲みの中の `""` とタブ・改行。`"` で始まらない値は囲みとして読まない
+    assert_eq!(
+        parse_tsv("\"a\"\"\tb\"\tx\"\t\"\"\"\"\n"),
+        vec![vec!["a\"\tb", "x\"", "\""]]
+    );
 }
 
 #[test]
