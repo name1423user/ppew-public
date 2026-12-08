@@ -326,6 +326,7 @@ impl Workbook {
         let h = rows.len() as i64;
         let w = rows.iter().map(Vec::len).max().unwrap_or(0) as i64;
         check_size((h * w) as u64)?;
+        // mutants: equivalent — `||`→`&&`: parse_tsv は空の入力で0行、各行は値が1つ以上（tests/clipboard.rs の parse_tsv の試験）なので h と w は同時にだけ 0
         if h == 0 || w == 0 {
             return Ok(super::Edit::SetInputs {
                 sheet,
@@ -589,8 +590,9 @@ impl Workbook {
                         continue;
                     };
                     if plan.contains_key(&(i, r, c))
-                        // mutants: equivalent — この行の `||`→`&&`: 計画にある位置は元の範囲か貼り付け先だけなので `(計画 && 元) || 先` と同じ
+                        // mutants: equivalent — この行の `||`→`&&`: 切り取りでは元の範囲と貼り付け先の数式セルは全部計画にあり、計画はその外に無いので、どれも「計画にある」と同じ
                         || (i == from_sheet && contains(from, r, c))
+                        // mutants: equivalent — この行の `||`→`&&`: 上の行と同じ理由
                         || (i == sheet && contains(rect, r, c))
                     {
                         continue;
