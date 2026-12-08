@@ -307,3 +307,6 @@
 ## D-108 .docx の読みは ppew-wml、保存は ppew-ooxml の今の公開 API（仮決め（自走）、2026-12-08、WR-M0-1c）
 - 決めたこと: 読みは ppew-wml（`ppew_core::package` と workspace の quick-xml 0.41。版は増やさない＝依存の追加は ppew-wml への1行）、保存は `save_unchanged_to_vec`・`save_with_changes_to_vec`・`save_with_parts_to_vec`。ppew-ooxml の公開 API は変えない。アドバイザーに確認。
 - 捨てた案: 読みを ppew-ooxml に置く。覆すとき: crates/ppew-wml。
+
+## D-109 Mac でテストを回してよい。mutants は GitHub（決定（るりあ）、2026-12-08）
+- 決めたこと: D-102 の「Mac では cargo build / test / clippy / check.sh を回さない」を解き、並列を抑えて（`-j 3`・`nice`、ビルドする担当は2人まで）回してよい。cargo mutants は Mac で回さず GitHub（D-104）。
