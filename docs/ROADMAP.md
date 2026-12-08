@@ -140,14 +140,16 @@
 - [x] **SL-M8-5** T03c-a コメントの追加と削除（`Op::InsertComment`・`Op::DeleteComment` を通す。閲覧モードでは出さない。AC-042）｜担当 ui｜検証 `cargo test -p ppew-slides comments_panel`
 - [x] **SL-M8-6** T03c-b 返信と解決（`Op::SetCommentResolved` ほか）。従来の形式のコメントは `EditError::CommentLocked` の文言を出す｜担当 ui｜検証 同上
 - [x] **SL-M8-7** T03d スライド上の印（クリックで一覧の該当へ）と ⌘K への登録（AC-044）｜担当 ui｜検証 `cargo test -p ppew-slides comments_panel command_palette`
-- [ ] ⏸ **SL-M8-8** るりあの見本（PowerPoint でコメント・返信・解決済み・位置指定を付けた .pptx）を待つ（G-01）。届いたらリポジトリの外で展開し、p:ext の uri・pos の単位・作者の userId/providerId・部品名・新旧の併記を `docs/vendor/ooxml-comments/API-NOTES.md` の6章に書く（資料の文字列は書かない）｜担当 lead（調べ物は Explore）
+- [x] **SL-M8-8** るりあの見本（PowerPoint でコメント・返信・解決済み・位置指定を付けた .pptx）を待つ（G-01）。届いたらリポジトリの外で展開し、p:ext の uri・pos の単位・作者の userId/providerId・部品名・新旧の併記を `docs/vendor/ooxml-comments/API-NOTES.md` の6章に書く（資料の文字列は書かない）｜担当 lead（調べ物は Explore）
+- [ ] **SL-M8-8b**（D-118）自作の見本 `scripts/make_fixtures.py` のコメントを実物の形に直し（API-NOTES 7章。pos のある変種は1つ残す）、コメントのモデルに付け先の図形の番号を足して読む｜担当 io（今回に限り ppew-core の model の欄の追加を許可）｜検証 `cargo test -p ppew-ooxml comments`
+- [ ] **SL-M8-7b**（D-118、AC-044）pos の無いコメントにも印を出す（図形の右上／スライドの右上）｜担当 ui（8b の後）｜検証 `cargo test -p ppew-slides comments_panel`
 - [x] **SL-M8-5b** 保存でコメントの編集（Change::Comments）を黙って落とさない: 書く実装（SL-M8-9・10）まで、save_pml は `SaveError::Unsupported`（コメントを保存できない旨）を返す。comments.pptx で InsertComment・DeleteComment・InsertCommentReply・SetCommentResolved を各々適用して保存し、Unsupported か完全な読み戻しのどちらかになるテスト、コメント以外の編集は保存できるテスト。画面の保存失敗の文言がコメントのせいと分かること（ui が要るなら別手順）｜担当 io｜検証 `cargo test -p ppew-ooxml comments_unsupported`
 - [x] **SL-M8-5c** 保存できないコメント編集の扱い（ui）: 自動保存・⌘S が `SaveError::Unsupported`（コメント）で失敗したとき、2秒ごとに失敗を繰り返さず（同じ編集の状態で再試行しない）、利用者に「コメントの追加・変更・削除はまだ保存できません。コメントを使わない編集は保存されます」と分かる通知を出す。コメント付きスライドの複製（new_slide の経路）でコメントが黙って落ちる件は、複製時にコメントを複製先へ持ち越さない旨をテストで固定する（io の保存は触らない）｜担当 ui｜検証 `cargo test -p ppew-slides autosave comments_panel`
-- [ ] ⏸ **SL-M8-9** T02c-a 変えたコメントの部品だけを書き直す（D-015 の base 比較に乗せる）｜担当 io｜検証 `cargo test -p ppew-ooxml comments_roundtrip`
-- [ ] ⏸ **SL-M8-10** T02c-b コメントが無かったスライドに、新しいコメントの部品・作者の部品・関係・`[Content_Types].xml` を作る｜担当 io｜検証 同上
-- [ ] ⏸ **SL-M8-11** 書いた .pptx を python-pptx と unzip で読み返す（外部ツールの確認。CLAUDE.md 8章）。PowerPoint での表示は手動確認待ちへ｜担当 grader
-- [ ] ⏸ **SL-M8-12** T04 M8 の検証（check.sh・AC-041〜044・mutants の範囲は M8 で変えたファイル）→ missed を担当へ振り分けて殺すまで｜担当 grader（missed は io / ui）｜検証 `bash scripts/check.sh`
-- [ ] ⏸ **SL-M8-13** 1.4.0 に上げる｜担当 lead
+- [ ] **SL-M8-9** T02c-a 変えたコメントの部品だけを書き直す（D-015 の base 比較に乗せる）｜担当 io｜検証 `cargo test -p ppew-ooxml comments_roundtrip`
+- [ ] **SL-M8-10** T02c-b コメントが無かったスライドに、新しいコメントの部品・作者の部品・関係・`[Content_Types].xml` を作る｜担当 io｜検証 同上
+- [ ] **SL-M8-11** 書いた .pptx を python-pptx と unzip で読み返す（外部ツールの確認。CLAUDE.md 8章）。PowerPoint での表示は手動確認待ちへ｜担当 grader
+- [ ] **SL-M8-12** T04 M8 の検証（check.sh・AC-041〜044・mutants の範囲は M8 で変えたファイル）→ missed を担当へ振り分けて殺すまで｜担当 grader（missed は io / ui）｜検証 `bash scripts/check.sh`
+- [ ] **SL-M8-13** 版を上げる（0章「終わった順に次の番号」。1.4.0 は古い）｜担当 lead
 
 ### Slides M9 アニメーション → 1.5.0（slides/PLAN.md M9）
 
@@ -633,7 +635,7 @@
 - [ ] **PD-M1-1f** fuzz を回して PROGRESS に記録（`cargo +nightly fuzz run <入口> -- -max_total_time=600 -jobs=1 -rss_limit_mb=500`。SH-M5-5s9 の前例 RM:402）。落ちたら再現ファイルを残し pdf-engine へ｜担当 grader｜検証 PROGRESS に回数・時間・落ちた数
 - [ ] **PD-M1-1g** security-auditor: 1b〜1d の読み込みの監査（上限の抜け・panic の経路・`unwrap`・ログに資料の文字列を出していないか）。指摘は pdf-engine へ（AC-025、SPEC:170）｜担当 security → pdf-engine｜検証 指摘の一覧（高・中は手順を足す）
 - [ ] **PD-M1-1h**（D-052）1b〜1d の読み込みの mutants（`-f crates/ppew-pdfcore/src/load/...` に絞る）→ missed を pdf-engine へ｜担当 grader｜検証 印の無い missed 0件
-- [ ] 🛑 **PD-M1-2a** T01-d 描画の流し方の棚卸し: hayro-interpret の描画先の呼び出し（4b の資料）と ppew-core の `DisplayItem`（display_list/mod.rs:85-120）を対照表にし、足りない物（ソフトマスク・シェーディング・合成モードなど）を数える。結論の案は A: DisplayItem に足す（共用 crate の公開 API の追加。RM:580 の「足すだけ」で、Slides・Sheets・Writer の SPEC と食い違わないことを確かめる）、B: hayro の画像化をページの画像としてキャッシュし、注釈など PPEW が描く物だけ描画命令にする。AC-003（低解像度で先に出す、SPEC:115）と合わせて決める（SPEC:190、PLAN:34）（B-1）｜担当 lead（調べ物は Explore）｜検証 DECISIONS に D-xxx
+- [x] 🛑 **PD-M1-2a**（D-117: 案 B） T01-d 描画の流し方の棚卸し: hayro-interpret の描画先の呼び出し（4b の資料）と ppew-core の `DisplayItem`（display_list/mod.rs:85-120）を対照表にし、足りない物（ソフトマスク・シェーディング・合成モードなど）を数える。結論の案は A: DisplayItem に足す（共用 crate の公開 API の追加。RM:580 の「足すだけ」で、Slides・Sheets・Writer の SPEC と食い違わないことを確かめる）、B: hayro の画像化をページの画像としてキャッシュし、注釈など PPEW が描く物だけ描画命令にする。AC-003（低解像度で先に出す、SPEC:115）と合わせて決める（SPEC:190、PLAN:34）（B-1）｜担当 lead（調べ物は Explore）｜検証 DECISIONS に D-xxx
 - [ ] **PD-M1-2b** T01-e 2a の形で1ページを描く関数（ページ番号を指定して描ける＝1ページ目を最優先にできる形）（PLAN:34, AC-001）｜担当 pdf-engine（DisplayItem を足すなら先に lead／render）｜検証 `cargo test -p ppew-pdfcore render_page`（案）
 - [ ] **PD-M1-2c** T01-f ppew-pdf でファイルを開いて1ページ目を表示（`crates/ppew-pdf/src/page_view/`。PLAN:33）。開けないファイルは「このファイルは開けません」（SPEC:137）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf page_view`（案）、`cargo run -p ppew-pdf`（目視）
 - [ ] **PD-M1-2d** T01-g 開く時間の計測 bin `pdf-bench-open`（開く〜1ページ目まで、5回の中央値。C-3・C-15、SPEC:113）｜担当 pdf-ui｜検証 `cargo run -p ppew-pdf --release --bin pdf-bench-open -- ~/ppew-fixtures/pdf/100pages.pdf`（見本が無ければ 2e の自作で）

@@ -105,3 +105,19 @@ D-020 の決定: TBD-007 = A（新しい形式で読み書き。従来は読ん�
 - LO 24.2 の取り込み（従来の形式）: 作者は commentAuthors.xml の cmAuthor、位置は p:pos、本文は p:text、日時は dt。`officeooo:annotation` として読み込まれる。
 - 取り込めなかったこと: 手書きの flat ODP（.fodp）に `office:annotation` を入れて Impress で読ませる試みは、Writer では読めたが Impress では「source file could not be loaded」で失敗（原因は未特定）。このため LO の新形式の書き出しは確かめられていない（従来の pptx を経由して確かめた）。
 - PPEW の使い方への影響: (b) が決まるまで、従来の pos の換算（EMU か 1/576 インチか）は固定しない。M8-T02 で PowerPoint の実ファイルを一つ用意して確かめるのが要る（手動確認待ち）。
+
+## 7. PowerPoint の実物で確かめたこと（2026-12-09、SL-M8-8。Mac 版 PowerPoint 16 が保存した自分の見本1つ、作者1人）
+
+6章の「不明」より、この章が正しい。資料の文字列と作者の値は書かない。
+
+- 部品: `ppt/comments/modernComment_<sldId の16進>_<p14:creationId の16進8桁>.xml`（大文字の16進。コメントのあるスライドごとに1つ）と `ppt/authors.xml`（関係は presentation.xml.rels）。ContentType と関係の Type は1章のとおり。
+- スライド側: `p:sld` の最後の `p:extLst/p:ext uri="{6950BFC3-D8DA-4A85-94F7-54DA5524770B}"` の中に `p188:commentRel r:id`。`p14:creationId` は `p:cSld/p:extLst/p:ext uri="{BB962C8B-B14F-4D97-AF65-F5344CB8AC3E}"`。
+- `p188:cm` の子の順: 位置の指定 → `replyLst`（返信があるときだけ）→ `txBody`。
+  - スライドに付けた: `pc:sldMkLst`（`pc:docMk`、`pc:sldMk cId="<creationId の10進>" sldId="<p:sldId/@id>"`）
+  - 図形に付けた: `ac:deMkLst`（`pc:docMk`、`pc:sldMk`、`ac:spMk id="<p:cNvPr/@id>" creationId="<図形の a16:creationId>"`）
+  - `pc`・`ac` の名前空間はルートではなく各要素で宣言する。
+- `p188:pos` は1つも書かれていない（単位は不明のまま）。
+- 解決済み: `status="resolved" complete="100000"` が対。未解決は両方省く。返信に status・位置は無い。
+- `created`: `YYYY-MM-DDThh:mm:ss.fff`（Z なし、UTC）。
+- 作者: `p188:author id name initials userId providerId`。この見本の userId は16文字の小文字16進、providerId は "Windows Live"。
+- 従来の形式（commentAuthors.xml・comment*.xml）は併記されない。mc:Ignorable も無い。
