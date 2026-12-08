@@ -56,3 +56,7 @@
 - null の戻り値は Rust では Err になる見込み（未確認）
 - 出典 https://microsoft.github.io/windows-docs-rs/doc/windows/Media/Ocr/struct.OcrEngine.html 、https://docs.rs/windows-future/latest/windows_future/
 - Cargo.lock には windows 0.57.0 / 0.61.3 / 0.62.2 が既にある（Cargo.lock:6200-6224）。揃えるなら 0.62.2 が候補（0.62 で上の API・feature 名が同じかは未確認）
+
+## 実際に確かめたこと（2026-12-08、PD-M1-9）
+- パッケージ ID の無い exe から Windows.Media.Ocr の `RecognizeAsync` まで CI の windows で動いた（MSIX は要らない。上の「不明」を置き換える）。ランナーの OCR 言語は en-US だけ。
+- 言語は `IsLanguageSupported` で先に調べる（日本語が無ければ `Error::NoJapanese`）。

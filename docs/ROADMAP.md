@@ -654,7 +654,7 @@
 - [x] **PD-M1-8a**（PR #59） T05-a Mac の Vision で認識し、文字と枠（ページ上の位置）を返す（ppew-ocr は認識だけ。言語は日本語・英語）（AC-018、PLAN:55-59、SPEC:130）｜担当 pdf-ocr｜検証 `cargo test -p ppew-ocr ocr_japanese`
 - [ ] **PD-M1-8b** T05-b 8a の結果を見えない文字の層としてページに足す（7a の土台を使う。見た目は変わらない）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore text_layer`（案）
 - [ ] **PD-M1-8c** T05-c 文字の層を足した PDF で目的の語が見つかる（`pdftotext` と、M2 の検索ができたら ppew-pdfcore の検索でも）。1ページの時間を測る（POC-004、SPEC:74）｜担当 grader｜検証 PROGRESS に結果
-- [ ] **PD-M1-9** T05-d Windows.Media.Ocr（`windows` クレート）。この Mac では cross の `cargo check` まで、精度は手動確認待ち（G-30、RM:588）｜担当 pdf-ocr｜検証 `cargo check --target x86_64-pc-windows-gnu -p ppew-ocr`
+- [x] **PD-M1-9**（PR #61。日本語の精度は手動確認待ち） T05-d Windows.Media.Ocr（`windows` クレート）。この Mac では cross の `cargo check` まで、精度は手動確認待ち（G-30、RM:588）｜担当 pdf-ocr｜検証 `cargo check --target x86_64-pc-windows-gnu -p ppew-ocr`
 - [ ] **PD-M1-10a** T06-a POC-001〜004 の結果を PROGRESS に（自作の見本なら「仮」、見本待ちは「手動確認待ち」）（PLAN:61-64）｜担当 grader｜検証 PROGRESS に4行
 - [ ] **PD-M1-10b** T06-b security-auditor: 署名の検証（5b）と OCR の層（8b）の読み込みの監査（1g の続き）｜担当 security → 担当｜検証 指摘の一覧
 - [ ] 🛑 **PD-M1-10c** T06-c PoC の判定（仮の判定でもよい）。不合格なら PoC の不合格の既定の答え（RM:582-583）と G-30 で進む（PDFium は B-4）。M1 の版（G-11=A）｜担当 lead（アドバイザーに確認、RM:35）｜検証 `bash scripts/check.sh`
