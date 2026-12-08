@@ -2,6 +2,8 @@
 
 > **作業の場所が公開の `name1423user/ppew-public` に移った（2026-12-03、D-101）。非公開の ppew は保管庫で触らない。最初に `gh pr list` と main の CI の結果（`gh run list --branch main -L 3`）を見て、赤なら先に直す。push の前は CLAUDE.md 0章「push 前の確認」。**
 
+> **次の順（2026-12-08 昼、Mac）:** Sheets は 1.6.2 で締めた（残りは ⏸ SH-M5-7）。るりあの指示で Writer より PDF が先（D-110）。PD-M0-4b〜4d の下調べは済み。次は PD-M0-1（advisor の後に仮決め）→ 4a の D-xxx → 4e → 2・2b・3 → 5a〜5c → 6。Windows.Media.Ocr は MSIX のアプリ向けと文書にあるので POC-004 の最初に確かめる。テストは Mac で回してよい（D-109）、mutants は GitHub。
+
 > **次の順（2026-12-08 朝、Mac）:** 1m-n（PR #39、run 47513396042 の印なし missed 4件）はマージ済み。残りの確認は mutants run 47952709939（clipboard・cond）と 47953669127（save.rs の確認）で印なし missed 0 なら 1m を [x]（shard 6 の途中終了分は save.rs の回し直しで見る）。見本テスト3本は 64ce148 以降の main で合格（roundtrip 54・ppt_open 4・calc_match 3）。SH-M5-6b（AC-004・023・024・030 の見本テスト、claude/SH-M5-6b）を実行中。版は release 監査の意見どおり AC が残るなら 1.6.2（D-035 の前例）、決める前に advisor。その後 Writer。
 
 > **次の順（2026-12-05 夕、Mac。るりあの指示で再起動のため締め）:** 1m の確かめ run 47312287922（ooxml）・47312293977（sml）の印なし missed 8件は PR #35（1m-l、ooxml 3件）・#37（1m-m、sml 5件＋parse_tsv が変異で止まらない作りを直した）で片付けた（自動マージ待ち。次のセッションは最初に gh pr list で残っていないか見る）。run 47312293977 の shard 6（print.rs・round.rs・save.rs）はログが無く、run 47513396042（8分割）で回し直し中＝結果の MISSED を読む。shard 11（clipboard.rs・cond.rs）はランナーが落ちて途中まで＝#37 が入った後に `gh workflow run mutants.yml -f package=ppew-sml -f files="crates/ppew-sml/src/edit/clipboard.rs crates/ppew-sml/src/edit/cond.rs" -f shards=4` で回し直す。この2つで印なし 0 なら 1m を [x]。SH-M5-6 の前半（grader の AC 判定: 合格23・一部7・手動待ち5・未達0、EXCEL_PARITY.md）は PR #36。後半（版）はアドバイザーに確認してから: VERSION は既に 1.6.1（HANDOFF の 1.6.0 は古い）。一部合格の AC-004・023・024・030 は PPEW_FIXTURES で動く開く・往復・更新のテストを sheets-engine が足せば「見本で合格」にできる。fuzz（AC-029）は 5s12〜5s32 の後に回し直していない。POC-001 は不一致の原因が関数でなく日本語の名前（D-100）。sml の印が「次の行」に当たらない形（複数行のコメント・if の頭）が他にもありうる。動いている担当はなし。
@@ -21,7 +23,7 @@
 
 最終更新: 2026-12-03（Mac の Excel・PowerPoint で見本がそろった。roundtrip 54 合格・calc_match 不一致 42/25,305＝D-100）／2026-12-02 昼（5時間の枠 89% で締め）／2026-12-01 夕（週の枠 96% で締めた。SH-M5-4f・4e1・4e2・4c2・5r1〜5r5（5r2 は a だけ）と release 監査を済ませた）／前々回 2026-11-30 夜（るりあの指示で締めた。今日の午後に SH-M5-1f2・2c・5s2f・5u2a〜5u6c・5s3・5s4・5s4b・4b・4c 前半・4d を済ませた）／前回 2026-11-24（SH-M2-11 済み）
 ブランチ: main（1機能1ブランチ `claude/<機能名>` を切り、終わったら PR と自動マージ（D-101）。upbeat-johnson までの履歴は main に入った）
-版: `VERSION` 1.6.1（台帳と一致、2026-12-05 照合。1.5.1 = Sheets M0 … 1.5.5 = Sheets M4、1.6.0 = 名前を PPEW に（D-099））。PPEW Slides は 1.5.0（M10 まで。M8 の保存はコメントの見本が届いたので着手できる）。
+版: `VERSION` 1.6.2（2026-12-08、Sheets M5・MVP 判定は保留＝D-106。1.5.1 = Sheets M0 … 1.5.5 = Sheets M4、1.6.0 = 名前を PPEW に（D-099））。PPEW Slides は 1.5.0（M10 まで。M8 の保存はコメントの見本が届いたので着手できる）。
 
 ## いまの位置
 
