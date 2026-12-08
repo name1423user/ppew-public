@@ -2,7 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hayro_syntax::object::{Dict as HDict, Object as HObject};
+use hayro_syntax::object::{Dict as HDict, Object as HObject, Stream as HStream};
+use hayro_syntax::reader::{Reader, ReaderContext, ReaderExt};
 use lopdf::{DecompressError, Dictionary, Document, Object, ObjectId, Stream, dictionary};
 
 use super::{Limit, Limits, OpenError};
@@ -420,29 +421,72 @@ pub(super) fn hayro(pdf: &hayro_syntax::Pdf, limits: &Limits) -> Result<(), Open
         if let (Some(w), Some(h)) = (width, height) {
             meter.image(w.into(), h.into())?;
         }
-        let early_change = dict
-            .get::<HDict<'_>>(b"DecodeParms")
-            .and_then(|p| p.get::<u8>(b"EarlyChange"))
-            != Some(0);
-        let filters: Vec<Filter> = stream
-            .filters()
-            .iter()
-            .filter_map(|f| {
-                use hayro_syntax::Filter as H;
-                Some(match f {
-                    H::FlateDecode => Filter::Flate,
-                    H::LzwDecode => Filter::Lzw { early_change },
-                    H::Ascii85Decode => Filter::Ascii85,
-                    H::AsciiHexDecode => Filter::AsciiHex,
-                    H::RunLengthDecode => Filter::RunLength,
-                    H::CcittFaxDecode | H::DctDecode | H::Jbig2Decode | H::JpxDecode => {
-                        Filter::Image
-                    }
-                    H::Crypt => return None,
-                })
+        measure(&mut meter, &stream)?;
+    }
+    Ok(())
+}
+
+/// hayro の読んだストリーム1本を、上限つきで展開してみる。
+fn measure(meter: &mut Meter<'_>, stream: &HStream<'_>) -> Result<(), OpenError> {
+    let early_change = stream
+        .dict()
+        .get::<HDict<'_>>(b"DecodeParms")
+        .and_then(|p| p.get::<u8>(b"EarlyChange"))
+        != Some(0);
+    let filters: Vec<Filter> = stream
+        .filters()
+        .iter()
+        .filter_map(|f| {
+            use hayro_syntax::Filter as H;
+            Some(match f {
+                H::FlateDecode => Filter::Flate,
+                H::LzwDecode => Filter::Lzw { early_change },
+                H::Ascii85Decode => Filter::Ascii85,
+                H::AsciiHexDecode => Filter::AsciiHex,
+                H::RunLengthDecode => Filter::RunLength,
+                H::CcittFaxDecode | H::DctDecode | H::Jbig2Decode | H::JpxDecode => Filter::Image,
+                H::Crypt => return None,
             })
-            .collect();
-        meter.expand(&filters, &stream.raw_data())?;
+        })
+        .collect();
+    meter.expand(&filters, &stream.raw_data())?;
+    Ok(())
+}
+
+/// 生のバイトの `<<` から始まるストリームを全部測る。hayro は xref が壊れると走査で見つけた
+/// オブジェクトストリームを、壊れていなくても指された先を `/Type` を見ずに、上限なしで展開する
+/// （xref.rs の `fallback_xref_map_inner`・`ObjectStream::new`）。hayro と同じ読み方を使うので、
+/// 上書きされた定義や他のストリームの中に隠した物も数える。
+// shortcut: 暗号化した物の中身と、間接参照の /Filter は測れない。要るなら読み込みを別プロセスにする
+pub(super) fn raw(data: &[u8], limits: &Limits) -> Result<(), OpenError> {
+    let mut meter = Meter { limits, total: 0 };
+    let mut read = 0usize;
+    let ctx = ReaderContext::dummy();
+    // ストリームは後ろに endstream が要る。最後のものより先は読ませない（探し直しが二乗になる）。
+    const END: &[u8] = b"endstream";
+    let end = data.windows(END.len()).rposition(|w| w == END);
+    let data = data
+        .get(..end.map_or(0, |at| at + END.len()))
+        .unwrap_or_default();
+    for (at, pair) in data.windows(2).enumerate() {
+        if pair != b"<<" {
+            continue;
+        }
+        let rest = data.get(at..).unwrap_or_default();
+        let Some(stream) = Reader::new(rest).read_indirect::<HStream<'_>>(&ctx) else {
+            continue;
+        };
+        // 読んだ量にも累計の上限をかける（遠い endstream を何度も探させる形を止める）。
+        read = read.saturating_add(stream.raw_data().len());
+        if read > limits.max_total_bytes {
+            return Err(OpenError::TooLarge(Limit::Total));
+        }
+        // 展開の失敗は、使われていない古い定義や壊れた切れ端でも起きるので見逃す。
+        match measure(&mut meter, &stream) {
+            Err(e @ OpenError::TooLarge(_)) => return Err(e),
+            Err(e) if stream.filters().len() > Stream::MAX_FILTERS => return Err(e),
+            _ => {}
+        }
     }
     Ok(())
 }
