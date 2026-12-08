@@ -2,6 +2,8 @@
 
 > **作業の場所が公開の `name1423user/ppew-public` に移った（2026-12-03、D-101）。非公開の ppew は保管庫で触らない。最初に `gh pr list` と main の CI の結果（`gh run list --branch main -L 3`）を見て、赤なら先に直す。push の前は CLAUDE.md 0章「push 前の確認」。**
 
+> **次の順（2026-12-08 午後、PDF M1 の途中）:** 動いている担当: pdf-engine が PD-M1-1b〜1d（claude/PD-M1-1b）、pdf-ocr が PD-M1-9（claude/PD-M1-9）。PD-M1-8a は PR #59。次は 1e 以降（pdf-engine の列）、pdf-ui の 2c→2d は 2b の後。8b は 7a の後。起動直後の Vision の初回は約28秒かかった（AC-018 は初回と2回目を分けて測る）。
+
 > **次の順（2026-12-08 昼、PDF M0 完了 1.6.3）:** 次は PDF の M1（PD-M1-1a は 🛑＝advisor の後に仮決め）。pdf-engine の列（1a→…）と pdf-ocr の列（8a→9）を並べる。見本は自作で仮の判定（G-14）。担当の種類 pdf-engine・pdf-ocr・pdf-ui は 2026-12-08 に定義したので、読み込まれていないセッションでは general-purpose に `.claude/agents/pdf-*.md` を読ませて振る。D-112・113 の照合は依存を最初に足す手順で。
 
 > **次の順（2026-12-08 昼、Mac）:** Sheets は 1.6.2 で締めた（残りは ⏸ SH-M5-7）。るりあの指示で Writer より PDF が先（D-110）。PD-M0-4b〜4d の下調べは済み。次は PD-M0-1（advisor の後に仮決め）→ 4a の D-xxx → 4e → 2・2b・3 → 5a〜5c → 6。Windows.Media.Ocr は MSIX のアプリ向けと文書にあるので POC-004 の最初に確かめる。テストは Mac で回してよい（D-109）、mutants は GitHub。
@@ -93,6 +95,7 @@
 
 自走中に 🛑 の既定の答えで決めたものを1行ずつ足す: 日付・手順 ID・決めたこと・D 番号・覆すときに直す場所。
 
+- 2026-12-08 PD-M1-1a: PDF の読み込みの上限（入力128MiB ほか、D-114）。覆すとき: crates/ppew-pdfcore の load/limits。
 - 2026-12-08 PD-M0-1: PDF に着手、版は小さい番号・テストは各 crate（D-111）。覆すとき: DECISIONS D-111。
 - 2026-12-08 PD-M0-4a: PDF は hayro（版固定・外側の上限）と lopdf（D-112）。覆すとき: crates/ppew-pdfcore。
 - 2026-12-08 PD-M0-4e: PDF の OCR・画像・キーチェーン・署名の依存（D-113）。覆すとき: crates/ppew-ocr・ppew-pdfcore の Cargo.toml。
