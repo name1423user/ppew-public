@@ -475,9 +475,15 @@ pub(super) fn declared(data: &[u8], limits: &Limits) -> Result<(), OpenError> {
         };
         let mut reader = Reader::new(rest.get(keyword..).unwrap_or_default());
         reader.skip_white_spaces_and_comments();
+        let opens = reader.tail().is_some_and(|t| t.starts_with(b"<<"));
         let dict = reader.read_with_context::<HDict<'_>>(&ctx);
-        // 長いコメントの中に鍵の語を並べると二乗になるので、読んだ量に累計の上限をかける。
-        read = read.saturating_add(reader.offset());
+        // 長いコメントや閉じない辞書の中に鍵の語を並べると二乗になるので、読んだ量に累計の上限をかける。
+        // 失敗した読みは位置が戻るので、残り全部を読んだとみなす。
+        read = read.saturating_add(if opens && dict.is_none() {
+            rest.len()
+        } else {
+            reader.offset()
+        });
         if read > limits.max_total_bytes {
             return Err(OpenError::TooLarge(Limit::Total));
         }

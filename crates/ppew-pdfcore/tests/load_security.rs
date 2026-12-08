@@ -303,6 +303,9 @@ mod load_security {
             ("/Size 5 /Index [0 6]", "/Size 5 /Index [0 7]"),
             ("/Size 6", "/Size 7"),
             ("/Size 5 /In#64ex [0 6]", "/Size 5 /In#64ex [0 7]"),
+            // hayro は実数も整数として読む
+            ("/Size 6.0", "/Size 7.0"),
+            ("/Size 5 /Index [0 6.0]", "/Size 5 /Index [0 7.0]"),
         ] {
             boundary(&make(five, ok), &make(five, over), &limits, Limit::Objects);
         }
@@ -322,6 +325,18 @@ mod load_security {
         ] {
             assert_eq!(open(&data, &limits), Ok(()));
         }
+    }
+
+    /// 閉じない辞書が並んでも、下見の読み直しは累計の上限で止まる。
+    #[test]
+    fn unclosed_dictionaries_are_bounded() {
+        let data = with(stream("", &b"obj<</A(".repeat(500)));
+        assert_eq!(
+            open(&data, &small()),
+            Err(OpenError::TooLarge(Limit::Total))
+        );
+        let data = with(stream("", b"obj<</A("));
+        assert_eq!(open(&data, &small()), Ok(()));
     }
 
     /// xref ストリームで保存した普通の文書は、ちょうどの上限で開く。
