@@ -44,12 +44,14 @@
     },
     {
       "pattern": "^\\s*gpui",
-      "message": "ppew-core・ppew-ooxml は GPUI に依存しない（CLAUDE.md 3章。PDF 書き出しと他のアプリが頼る）",
+      "message": "ppew-core・ppew-ooxml・ppew-pdfcore・ppew-ocr は GPUI に依存しない（CLAUDE.md 3章。PDF 書き出しと他のアプリが頼る）",
       "level": "error",
       "in": "all",
       "files": [
         "crates/ppew-core/Cargo.toml",
-        "crates/ppew-ooxml/Cargo.toml"
+        "crates/ppew-ooxml/Cargo.toml",
+        "crates/ppew-pdfcore/Cargo.toml",
+        "crates/ppew-ocr/Cargo.toml"
       ]
     },
     {
@@ -62,7 +64,10 @@
         "crates/ppew-ooxml/src/**",
         "crates/ppew-sml/src/**",
         "crates/ppew-sheets/src/**",
-        "crates/ppew-ui/src/**"
+        "crates/ppew-ui/src/**",
+        "crates/ppew-pdfcore/src/**",
+        "crates/ppew-ocr/src/**",
+        "crates/ppew-pdf/src/**"
       ]
     }
   ],
