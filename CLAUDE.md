@@ -119,6 +119,7 @@ ppew-public/            作業するリポジトリ（公開）。非公開の p
 
 ## 4. 検証
 
+- **2026-12-08 るりあ（D-109）: 下の「Mac では cargo build / test / clippy / check.sh を回さない」は解除。Mac でテストを回してよい（`-j 3`・`nice`、ビルドする担当は2人まで）。cargo mutants は引き続き GitHub だけ。8章の担当への依頼文もこれに従う。**
 - **Mac では cargo build / test / clippy / check.sh を回さない（2026-12-03 るりあ、D-102。Mac が 90 度まで熱くなった）。確かめは push して GitHub の CI（下書きの PR）で行い、落ちたら `gh run view <id> --log-failed` で直す。Mac で動かしてよいのは `cargo fmt` と Python の軽いスクリプト（privacy_check.py など）だけ。** 見本を使うテスト（roundtrip・calc_match・ppt_open）だけは、保存・読み込みを変えた PR と版上げの前にリードが Mac で3つに絞って `-j 2` で回す。
 - 検証コマンド: `bash scripts/check.sh`（中身は `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`、加えて規約チェック）
 - 規約チェック: `python3 scripts/compliance.py`（設定は `compliance.json`）
