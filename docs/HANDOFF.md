@@ -88,6 +88,10 @@
 
 自走中に 🛑 の既定の答えで決めたものを1行ずつ足す: 日付・手順 ID・決めたこと・D 番号・覆すときに直す場所。
 
+- 2026-12-08 SH-M5-6: Sheets は 1.6.2、MVP 判定（1.7.0）は ⏸ SH-M5-7（D-106）。覆すとき: ROADMAP SH-M5-7。
+- 2026-12-08 WR-M0-1b: Writer のページ割りは ppew-wml（D-107）。覆すとき: crates/ppew-wml。
+- 2026-12-08 WR-M0-1c: .docx の読みは ppew-wml、保存は ppew-ooxml の今の公開 API（D-108）。覆すとき: crates/ppew-wml。
+
 - 2026-12-02 SH-M5-5s25: シート名は 255 バイトまでに戻す、名前の探す手間の予算は 20 億（最悪約 38 秒。2 億は普通の本を断るので捨てた。アドバイザーに確認、D-097 の直し）。実物の見本が届いたら測り直す。覆すとき: crates/ppew-sml/src/guard.rs。
 - 2026-12-02 SH-M5-5s18: SmartArt の drawing が読めない・予算切れは警告 BrokenDiagram を足して開く（公開 API に足すだけ、D-098）。覆すとき: crates/ppew-ooxml/src/pml/mod.rs。
 - 2026-12-02 SH-M5-5s21: Slides の XML の予算を読み込み全体・保存全体で1つ、ChartRef の Arc 化（公開 API）は見送り（D-094 の直し）。覆すとき: crates/ppew-ooxml/src/xml.rs。
