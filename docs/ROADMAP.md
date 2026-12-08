@@ -615,17 +615,17 @@
 - [x] **PD-M0-4c** fresh-docs で ISO 32000 の注釈・フォーム・署名・追記保存・暗号化（権限）・アクションと添付の章を `docs/vendor/pdf-spec/API-NOTES.md` へ（PLAN:24。暗号化・アクションは AC-006・026 のため）｜担当 lead（調べ物は Explore）｜検証 `ls docs/vendor/pdf-spec`
 - [x] **PD-M0-4d** fresh-docs で Vision（文字認識）と Windows.Media.Ocr（言語パックの条件を含む）を `docs/vendor/ocr/API-NOTES.md` へ（PLAN:24、SPEC:194, 203）｜担当 lead（調べ物は Explore）｜検証 `ls docs/vendor/ocr`
 - [x] 🛑 **PD-M0-4e**（D-113） 「要確認」と SPEC の表に無い依存を G-13 の順で仮決めし D-xxx に: (1) 署名（RustCrypto の cms・x509-cert と p12 の読み込みの crate の実名、鍵の演算 rsa・p256 系・sha2）（SPEC:193, 272、G-30）(2) OCR の objc2 系の Vision（ppew-slides の固定に揃える。C-12）と `windows` クレート（SPEC:194）(3) キーチェーン（Mac・Windows。AC-012、SPEC:124）(4) PNG・JPEG の読み込み（AC-013、SPEC:125）。ネットワークを使わないことを確かめる（CLAUDE.md 0章）｜担当 lead（調べ物は Explore）｜検証 DECISIONS に D-xxx
-- [ ] **PD-M0-5a** `crates/ppew-pdfcore`・`crates/ppew-ocr` を workspace の `members` に足す（中身は空。ppew-core は `workspace = true`。gpui に依存しない＝compliance.json の検査に ppew-pdfcore・ppew-ocr も足すかはリードが決める）（G-12、PLAN:24、下書き:13-14）｜担当 pdf-engine（ppew-ocr の Cargo.toml は pdf-ocr）｜検証 `bash scripts/check.sh`
-- [ ] **PD-M0-5b** `crates/ppew-pdf` を足し、ダークの空ウィンドウ（ppew-sheets の起動部分と ppew-ui の配色を手本に）（PLAN:12, 25、D-041）｜担当 pdf-ui｜検証 `bash scripts/check.sh`、`cargo run -p ppew-pdf`（この Mac で目視）
-- [ ] **PD-M0-5c** Windows 向けの確かめの道具を入れる（`rustup target add x86_64-pc-windows-gnu`、`brew install mingw-w64`）と、3つの crate の cross の check（PLAN:12「Mac と Windows で」、RM:660）｜担当 pdf-ui｜検証 `cargo check --target x86_64-pc-windows-gnu -p ppew-pdf -p ppew-pdfcore -p ppew-ocr`
-- [ ] **PD-M0-6** M0 の版（G-11=A）｜担当 lead｜検証 `bash scripts/check.sh`（project_check が VERSION と Cargo.toml の一致を見る）
+- [x] **PD-M0-5a** `crates/ppew-pdfcore`・`crates/ppew-ocr` を workspace の `members` に足す（中身は空。ppew-core は `workspace = true`。gpui に依存しない＝compliance.json の検査に ppew-pdfcore・ppew-ocr も足すかはリードが決める）（G-12、PLAN:24、下書き:13-14）｜担当 pdf-engine（ppew-ocr の Cargo.toml は pdf-ocr）｜検証 `bash scripts/check.sh`
+- [x] **PD-M0-5b** `crates/ppew-pdf` を足し、ダークの空ウィンドウ（ppew-sheets の起動部分と ppew-ui の配色を手本に）（PLAN:12, 25、D-041）｜担当 pdf-ui｜検証 `bash scripts/check.sh`、`cargo run -p ppew-pdf`（この Mac で目視）
+- [x] **PD-M0-5c**（代わりに CI の windows run 47985651765 で3 crate のビルドとテストを確認。道具は入れない） Windows 向けの確かめの道具を入れる（`rustup target add x86_64-pc-windows-gnu`、`brew install mingw-w64`）と、3つの crate の cross の check（PLAN:12「Mac と Windows で」、RM:660）｜担当 pdf-ui｜検証 `cargo check --target x86_64-pc-windows-gnu -p ppew-pdf -p ppew-pdfcore -p ppew-ocr`
+- [x] **PD-M0-6**（1.6.3） M0 の版（G-11=A）｜担当 lead｜検証 `bash scripts/check.sh`（project_check が VERSION と Cargo.toml の一致を見る）
 
 #### M1 PoC
 ⇉ 並列: pdf-engine の列（1a🛑→1b→1c→1d→1e→2a🛑→2b→3a→4🛑→5a→5b→6→7a→7b→7c）と pdf-ocr の列（8a→9）を最初から同時に。pdf-ui（2c→2d）は 2b の後に pdf-ocr と入れ替えで（ビルドする担当は2人まで）。grader の mutants（1h・3c・5d）の間はほかにビルドしない。
 
 外部入力の読み込み（パーサ）は hayro（表示）と lopdf（書き込み・追記保存）の**2つ**が同じバイト列を解釈する（SPEC:190-191）。両方に上限・`Result`・panic の受け止め・fuzz の入口を付ける（SPEC:137, 170、CLAUDE.md 0章）。
 
-- [ ] 🛑 **PD-M1-1a** T01-0 上限の置き場所（ppew-pdfcore の `load/limits`。C-5）と数字（入力ファイルの大きさ・ストリーム1つと合計の展開後の大きさ・展開率・入れ子の深さ・オブジェクト数・ページ数・画像1枚の画素数）を D-007 の前例で仮決め。メモリ 500MB（SPEC:137, 170）を超えない数字にする｜担当 lead（調べ物は Explore）｜検証 DECISIONS に D-xxx
+- [x] 🛑 **PD-M1-1a**（D-114） T01-0 上限の置き場所（ppew-pdfcore の `load/limits`。C-5）と数字（入力ファイルの大きさ・ストリーム1つと合計の展開後の大きさ・展開率・入れ子の深さ・オブジェクト数・ページ数・画像1枚の画素数）を D-007 の前例で仮決め。メモリ 500MB（SPEC:137, 170）を超えない数字にする｜担当 lead（調べ物は Explore）｜検証 DECISIONS に D-xxx
 - [ ] **PD-M1-1b** T01-a hayro で上限つきに解釈する入口（すべて `Result`、hayro の中の panic を受け止めて「このファイルは開けません」に）。上限は 1a の型1つにまとめ、hayro と lopdf の両方の経路で同じ値を使う（SPEC:137, 170、PLAN:31-35）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore load_security`
 - [ ] **PD-M1-1c** T01-b 壊れた PDF の種類の表を作る（SPEC:137 に挙がる「壊れた PDF・不正な相互参照表・巨大な画像や圧縮爆弾・深い入れ子」を含めて20種。残りの種類は担当が一覧にし、1g で security-auditor が確かめる）。見本はテストの中で作るか `tests/fixtures/` に自作（RM:595-596）。上限ごとに「ちょうど」と「1つ超え」の両方（RM:597）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore load_security`
 - [ ] **PD-M1-1d** T01-c lopdf の読み込みも同じ上限で包む（lopdf が上限を持たないなら、読む前に入力の大きさで断る・読み込みを panic から受け止める・展開の量を数えるなど、4b の資料で確かめた方法で）。1c の20種を lopdf の経路でも回す（SPEC:191, 170）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore load_security`
@@ -651,7 +651,7 @@
 - [ ] **PD-M1-7a** T04-b 既存の PDF に部分化したフォントを書き込む土台（1つだけ作る。文字の編集 AC-017・OCR の文字の層 AC-018・フォームの見た目 AC-008 で共用。CLAUDE.md 2章「同じ操作を別々に実装しない」）。krilla は新しい文書を作る道具（docs/vendor/krilla/API-NOTES.md:3）なので、部分化（SPEC:192「krilla の部分化（subsetter）」）を使って lopdf で書き込む方法を 4b と krilla の資料で確かめる。共用 crate の公開 API を足す必要があれば止めて報告｜担当 pdf-engine（parley・krilla は render と相談）｜検証 `cargo test -p ppew-pdfcore font_embed`（案）
 - [ ] **PD-M1-7b** T04-c 段落内で文字を足して流し込み直す（文字の配置は ppew-core の parley。下書き:39）（POC-003、AC-016）｜担当 pdf-engine｜検証 `PPEW_FIXTURES=~/ppew-fixtures/pdf cargo test -p ppew-pdfcore text_edit_poc`
 - [ ] **PD-M1-7c** T04-d 部分化フォントに無い文字は同じ系統のフォント、無ければ同梱の Noto Sans JP（D-006）で 7a を使って入れ、そのことを返す（AC-017、SPEC:129）｜担当 pdf-engine｜検証 同上
-- [ ] **PD-M1-8a** T05-a Mac の Vision で認識し、文字と枠（ページ上の位置）を返す（ppew-ocr は認識だけ。言語は日本語・英語）（AC-018、PLAN:55-59、SPEC:130）｜担当 pdf-ocr｜検証 `cargo test -p ppew-ocr ocr_japanese`
+- [x] **PD-M1-8a**（PR #59） T05-a Mac の Vision で認識し、文字と枠（ページ上の位置）を返す（ppew-ocr は認識だけ。言語は日本語・英語）（AC-018、PLAN:55-59、SPEC:130）｜担当 pdf-ocr｜検証 `cargo test -p ppew-ocr ocr_japanese`
 - [ ] **PD-M1-8b** T05-b 8a の結果を見えない文字の層としてページに足す（7a の土台を使う。見た目は変わらない）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore text_layer`（案）
 - [ ] **PD-M1-8c** T05-c 文字の層を足した PDF で目的の語が見つかる（`pdftotext` と、M2 の検索ができたら ppew-pdfcore の検索でも）。1ページの時間を測る（POC-004、SPEC:74）｜担当 grader｜検証 PROGRESS に結果
 - [ ] **PD-M1-9** T05-d Windows.Media.Ocr（`windows` クレート）。この Mac では cross の `cargo check` まで、精度は手動確認待ち（G-30、RM:588）｜担当 pdf-ocr｜検証 `cargo check --target x86_64-pc-windows-gnu -p ppew-ocr`

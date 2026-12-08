@@ -4093,7 +4093,7 @@ checksum = "4a6394b9e965e73d0a289ee54f589087e2c676aedf60885baf52c76b771e4958"
 
 [[package]]
 name = "ppew-core"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "krilla",
  "parley",
@@ -4104,7 +4104,7 @@ dependencies = [
 
 [[package]]
 name = "ppew-ocr"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "objc2 0.6.5",
  "objc2-core-foundation",
@@ -4116,7 +4116,7 @@ dependencies = [
 
 [[package]]
 name = "ppew-ooxml"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "office_oxide",
  "ppew-core",
@@ -4126,7 +4126,7 @@ dependencies = [
 
 [[package]]
 name = "ppew-pdf"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -4135,14 +4135,14 @@ dependencies = [
 
 [[package]]
 name = "ppew-pdfcore"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "ppew-core",
 ]
 
 [[package]]
 name = "ppew-sheets"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -4153,7 +4153,7 @@ dependencies = [
 
 [[package]]
 name = "ppew-slides"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -4170,7 +4170,7 @@ dependencies = [
 
 [[package]]
 name = "ppew-sml"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "csv",
  "encoding_rs",
@@ -4184,7 +4184,7 @@ dependencies = [
 
 [[package]]
 name = "ppew-ui"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "gpui",
  "ppew-core",
