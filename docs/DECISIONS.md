@@ -330,3 +330,5 @@
 - G-10: D-110 の順なので「前のアプリ」は Sheets。SH-M5-6 まで完了（残りは ⏸ SH-M5-7）、版上げの PR の CI（run 47983094213）で macos・windows の check.sh が合格（main のマージの run 47983899161 は後の push で取り消し）。
 - G-11=A: PDF の節目で小さい番号を上げる（M0 は 1.6.3）。MVP を終えたアプリが次の真ん中の番号を取る（SH-M5-7 の 1.7.0 は仮）。
 - G-12: このリポジトリに crate を足す。`/adapt` しない。ppew-core は workspace 依存、テストは各 crate の tests/、計測の bin は `pdf-bench-open`。アドバイザーに確認。
+
+- D-112・D-113 の追記（2026-12-08）: PD-M0-5a の crate は空で依存を足していないので、ソースとの照合と `cargo tree -e normal -i`（通信系が無いこと）は、hayro・lopdf・OCR・画像・署名の依存を最初に足す M1 の手順でする。
