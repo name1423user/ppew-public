@@ -60,6 +60,7 @@
 - マージ済みの `origin/worktree-agent-*` はプロキシの都合で消せない（GitHub の画面で消してもらう）。
 
 ### 待っていること
+- **PDF の見本（2026-12-08、待たずに自作の見本で仮の判定）:** `~/forma-fixtures/pdf/` に、PDF 10個（文字・スキャン・フォーム付き・署名付きを含む）、100pages.pdf、日本語のスキャン PDF 3個、POC-003 の見本5個。Windows の文字認識（Windows.Media.Ocr）は文書上パッケージ版アプリ向けなので、実機で動くかの確認も要る。
 - **見本はそろった（2026-12-03、Mac の Excel・PowerPoint で保存、中身は架空）。置き場所は `~/forma-fixtures/`（`PPEW_FIXTURES=~/forma-fixtures`。作者欄に本名が入るのでリポジトリに入れない）。**
   - Slides（直下）: .pptx 10個（01_basic〜10_mixed）、50枚・約40MB の 50slides_large.pptx、コメント入りの comments_powerpoint.pptx（新しい形式・返信・解決済み・図形に付けたもの。作者は1人）。roundtrip は見本ありで 54 件すべて合格。
   - Sheets（`sheets/`）: Excel で保存した .xlsx 10個（01_sales〜10_inventory）・ピボット入り 11_pivot.xlsx・5000rows.xlsx、.xlsm 2個、.xls 3個、CSV 2個（UTF-8 BOM と Shift_JIS、=+-@ で始まる値入り）、TSV 1個（Shift_JIS）。calc_match は数式 25,305 のうち不一致 42（すべて 02_budget の日本語の名前、D-100）。
@@ -90,6 +91,7 @@
 
 自走中に 🛑 の既定の答えで決めたものを1行ずつ足す: 日付・手順 ID・決めたこと・D 番号・覆すときに直す場所。
 
+- 2026-12-08 PD-M0-1: PDF に着手、版は小さい番号・テストは各 crate（D-111）。覆すとき: DECISIONS D-111。
 - 2026-12-08 PD-M0-4a: PDF は hayro（版固定・外側の上限）と lopdf（D-112）。覆すとき: crates/ppew-pdfcore。
 - 2026-12-08 PD-M0-4e: PDF の OCR・画像・キーチェーン・署名の依存（D-113）。覆すとき: crates/ppew-ocr・ppew-pdfcore の Cargo.toml。
 - 2026-12-08 SH-M5-6: Sheets は 1.6.2、MVP 判定（1.7.0）は ⏸ SH-M5-7（D-106）。覆すとき: ROADMAP SH-M5-7。

@@ -75,6 +75,12 @@ ppew-public/            作業するリポジトリ（公開）。非公開の p
 4. `git log --format='%ae %ce' origin/main..HEAD` の作者・コミッターがすべて noreply。
 5. pre-push フックが通る（落ちたら直す。飛ばさない）。
 
+## PPEW PDF の決まり（2026-12-08 から。いま作っているアプリは PDF、D-110）
+- 持ち場は `crates/ppew-pdfcore`（pdf-engine）・`crates/ppew-ocr`（pdf-ocr）・`crates/ppew-pdf`（pdf-ui）。見本は `$PPEW_FIXTURES/pdf`（`~/forma-fixtures/pdf/`）。
+- PDF 内の JavaScript を実行しない。リンク・アクション・添付は確認してからだけ。
+- 注釈・フォーム・署名の保存は追記保存（元のバイト列を変えない）。作りが変わる操作は書き直し保存で、署名があれば先に警告する。
+- 証明書・証明書と PDF のパスワードをコミットもログ出力もしない。パスワードは保存しない（キーチェーンを選んだときだけ OS に）。テストの証明書は自作する。
+
 ## 1. 作業の進め方（この順番を守る）
 
 1. **仕様・テスト・要件を全部読む。コードを書く前に。** → `spec-analyst` に任せる（`/kickoff`）
@@ -100,6 +106,9 @@ ppew-public/            作業するリポジトリ（公開）。非公開の p
 | `security-auditor` | なし（読むだけ） | 危ないファイル対策（Slides AC-023〜028）の確認 |
 | `sheets-engine` | `crates/ppew-sml/`、`tests/fixtures/`（Sheets 分） | Sheets の計算・読み書き・往復保存 |
 | `sheets-ui` | `crates/ppew-sheets/` | Sheets の GPUI の画面 |
+| `pdf-engine` | `crates/ppew-pdfcore/`、`tests/fixtures/`（PDF 分） | PDF の読み書き・描画・署名 |
+| `pdf-ocr` | `crates/ppew-ocr/` | PDF の文字認識 |
+| `pdf-ui` | `crates/ppew-pdf/` | PDF の GPUI の画面 |
 | `perf-engineer` | 指示された範囲 | 開く速さ・入力反映・メモリ（Slides AC-001, 002, 029, 030） |
 | `ui-reviewer` | なし（読むだけ） | 画面の配置・ダークテーマ・状態の抜け（Slides 9章、AC-031） |
 
