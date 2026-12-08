@@ -294,3 +294,16 @@
 - 使い道: 画像は宣言の大きさの `Arc<[u8]>` に直接読む（Vec→Arc の写しを消す、L-3）。グラフの中の Excel は編集済みの中身を `changes` から外して共有で開き、失敗したら同じ鍵で写さずに戻す（L-4、失敗時に編集を失わない）。
 - 理由: security 再監査 L-3・L-4（SH-M5-5s29・5s31）。共用 crate への追加だけなので、他のアプリの SPEC と矛盾しない。
 - 覆すとき: crates/ppew-core/src/package/mod.rs、crates/ppew-ooxml/src/pml/mod.rs・chart.rs。
+
+## D-106 Sheets は 1.6.2 とし MVP 完成（1.7.0）は SH-M5-7 に分ける（仮決め（自走）、2026-12-08、SH-M5-6）
+- 決めたこと: AC がすべて合格ではない（SPEC:65）ので D-035 の前例で小さい番号にする。AC-008・009・010・POC-001 は自走では「認めた」ことにせず、SH-M5-7（⏸）でるりあに聞く。アドバイザーに確認。
+- 捨てた案: 1.7.0 にする／版を上げずに待つ。
+- 既知の穴: SH-M5-1m の対象のうち ppew-sheets・ppew-ui・ppew-slides の保存系は mutants.yml で回せず（GPUI に依存する crate）、Mac でも回さない（D-102）ので未検査のまま。
+
+## D-107 Writer のページ割りは ppew-wml に置く（仮決め（自走）、2026-12-08、WR-M0-1b）
+- 決めたこと: G-20=A。`crates/ppew-wml/src/pagination/` で parley を直接使う。フォントは ppew-core の公開の `layout::FontSystem` を使い、別のフォントの読み込みを作らない。ppew-core の公開 API は変えない。CLAUDE.draft.md の「文字の配置は ppew-core」は「ppew-core の FontSystem と parley で自前で行う」と読み替え、render の持ち場に pagination を足す。アドバイザーに確認。
+- 捨てた案: ppew-core に置く（SPEC 8章）。覆すとき: crates/ppew-wml。
+
+## D-108 .docx の読みは ppew-wml、保存は ppew-ooxml の今の公開 API（仮決め（自走）、2026-12-08、WR-M0-1c）
+- 決めたこと: 読みは ppew-wml（`ppew_core::package` と workspace の quick-xml 0.41。版は増やさない＝依存の追加は ppew-wml への1行）、保存は `save_unchanged_to_vec`・`save_with_changes_to_vec`・`save_with_parts_to_vec`。ppew-ooxml の公開 API は変えない。アドバイザーに確認。
+- 捨てた案: 読みを ppew-ooxml に置く。覆すとき: crates/ppew-wml。

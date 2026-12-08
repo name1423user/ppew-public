@@ -432,14 +432,16 @@
 - [ ] **SH-M5-6b** AC-004・023・024・030 を閉じる見本テストを ppew-sml の roundtrip・calc_match に足し、リードが Mac で回す｜担当 sheets-engine → lead
 - [ ] **SH-M5-6** T04-b AC-001〜035 の判定（grader が check.sh を回して PROGRESS に記録・PROGRESS の並びを直す・CHECKS の Sheets 表を今に合わせる）、`docs/EXCEL_PARITY.md`、`/preflight`、版は判定時にアドバイザーに確認（D-037 なら真ん中を上げて 1.7.0、AC が未達なら D-035 の前例で小さい番号）｜担当 grader → lead
 
+- [ ] ⏸ **SH-M5-7** Sheets の MVP 判定 → 1.7.0（D-106）。るりあの返事が要る: AC-008（D-100）・009・010（D-086）と POC-001 を既知の差と認めるか、Google の書き出し .xlsx の見本、手動確認。AC-029 の fuzz の回し直しも｜担当 lead
+
 ### Writer（writer/PLAN.md）
 
 #### M0 準備
 ⇉ 並列: WR-M0-3 の後、WR-M0-4a〜4e（Explore。読むだけ・ビルドなし）と WR-M0-5（writer-ui）を同時に。
 
 - [ ] 🛑 **WR-M0-1a** G-10（Sheets の最後の手順 SH-M5-6 が ⏸ を除いて済んだか）と G-11=A（WD-01: PLAN の 0.1.0〜1.0.0 は使わない）を仮決めして D-xxx に（RM:566-570、SPEC:246、PLAN:7）｜担当 lead
-- [ ] 🛑 **WR-M0-1b** G-20=A（ページ割りは `crates/ppew-wml/src/pagination/`、parley を直接使う、ppew-core は変えない。PREP 2-2）と WD-03（draft の「文字の配置は ppew-core」の1行の読み替え）・WD-04（render の持ち場に ppew-wml の pagination を足す。A-1）を仮決め（RM:587、SPEC:30・188、PLAN:39、CLAUDE.draft.md:38）｜担当 lead
-- [ ] 🛑 **WR-M0-1c** WD-05: .docx の読みは ppew-wml（quick-xml と `ppew_core::package`）、保存は ppew-ooxml の `save_unchanged_to_vec`・`save_with_changes_to_vec`・`save_with_parts_to_vec` を使う。ppew-ooxml の公開 API は変えない（A-2。SPEC:187、PLAN:33・45、D-008・D-038・D-058）｜担当 lead
+- [x] 🛑 **WR-M0-1b**（D-107） G-20=A（ページ割りは `crates/ppew-wml/src/pagination/`、parley を直接使う、ppew-core は変えない。PREP 2-2）と WD-03（draft の「文字の配置は ppew-core」の1行の読み替え）・WD-04（render の持ち場に ppew-wml の pagination を足す。A-1）を仮決め（RM:587、SPEC:30・188、PLAN:39、CLAUDE.draft.md:38）｜担当 lead
+- [x] 🛑 **WR-M0-1c**（D-108） WD-05: .docx の読みは ppew-wml（quick-xml と `ppew_core::package`）、保存は ppew-ooxml の `save_unchanged_to_vec`・`save_with_changes_to_vec`・`save_with_parts_to_vec` を使う。ppew-ooxml の公開 API は変えない（A-2。SPEC:187、PLAN:33・45、D-008・D-038・D-058）｜担当 lead
 - [ ] **WR-M0-1d** HANDOFF「待っていること」に見本の依頼を書く（G-14。待たない）: .docx 10個（POC-002 のため変更履歴・コメント・目次・フィールド・脚注を含むもの）・30pages.docx・各見本の Word の改ページ位置（ページ数と各ページ先頭の段落番号と行）・.doc 3・.docm 2・.rtf 2・.txt（UTF-8 と Shift_JIS）・.md 3・縦書きの .docx（`~/ppew-fixtures/writer/`。SPEC:66-67・113・109、PREP 1 の表）｜担当 lead
 - [ ] **WR-M0-2** WR-M0-1a〜1c を DECISIONS に。CLAUDE.md の冒頭・ディレクトリ配置・「依存ライブラリの参照」を Writer 用に直し、`docs/writer/CLAUDE.draft.md` から Writer に固有の決まりだけを足す（ページ割りの規則の根拠を DECISIONS に残す・外部テンプレートとフィールドの外部参照を確認なしに読まない。CLAUDE.draft.md:39-40）。読み替え: ppew-core は path 依存（WD-06）、bin は `writer-bench-open`（WD-12）、ブランチは `claude/<手順ID>`（WD-13）、draft の `docs/SPEC.md` と見本の `sheets`（WD-14）、外での変更は3つ（WD-15、D-075）、ルートの `tests/roundtrip.rs`・`tests/pagination/` は `crates/ppew-wml/tests/` へ（D-005・G-12）（RM:571-577、PLAN:17）｜担当 lead｜検証 `python3 scripts/project_check.py`
 - [ ] **WR-M0-3** 担当 `writer-engine`（`crates/ppew-wml/` のうち pagination 以外、`tests/fixtures/` の Writer 分）と `writer-ui`（`crates/ppew-writer/`）を `.claude/templates/implementer.md` から作り、CLAUDE.md 2章の表に行を足す。render の行に `crates/ppew-wml/src/pagination/`・`crates/ppew-wml/tests/pagination/` を足す（A-1。CLAUDE.md 2章の最後の行、D-037）｜担当 lead
