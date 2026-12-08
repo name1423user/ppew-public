@@ -445,8 +445,8 @@
 - [ ] **WR-M0-3** 担当 `writer-engine`（`crates/ppew-wml/` のうち pagination 以外、`tests/fixtures/` の Writer 分）と `writer-ui`（`crates/ppew-writer/`）を `.claude/templates/implementer.md` から作り、CLAUDE.md 2章の表に行を足す。render の行に `crates/ppew-wml/src/pagination/`・`crates/ppew-wml/tests/pagination/` を足す（A-1。CLAUDE.md 2章の最後の行、D-037）｜担当 lead
 - [ ] **WR-M0-4a** pulldown-cmark の最新版・ライセンスを調べて報告し（G-13 で確認済みの依存。SPEC:191）、fresh-docs で `docs/vendor/pulldown-cmark/API-NOTES.md` を作る（PLAN:24）｜担当 lead（調べ物は Explore）
 - [ ] **WR-M0-4b** fresh-docs で ECMA-376 の WordprocessingML（段落・ラン・改ページ・keepNext/keepLines/widowControl・表・tblHeader・脚注・セクション・段組み・ヘッダーフッター・フィールド・変更履歴・コメントの部品）と互換性オプション（compat）の該当箇所を `docs/vendor/wordprocessingml/API-NOTES.md` へ。取れない部分は「不明」と書く（PLAN:24、SPEC:197、PREP 3「足りないもの」）｜担当 lead（調べ物は Explore）
-- [ ] **WR-M0-4c** office_oxide 0.1.17 の .doc の読み方（API と上限の決め方）を `docs/vendor/office_oxide/API-NOTES.md` に足す（いまは .ppt だけ。PREP 2-4。上限は ppew-core の Limits との違いも書く）｜担当 lead（調べ物は Explore）
-- [ ] **WR-M0-4d** krilla 0.8.2 で PDF のしおり（outline）が作れるかを調べて `docs/vendor/krilla/API-NOTES.md` に足す（WD-08。いまの API-NOTES に outline の記述なし）｜担当 lead（調べ物は Explore）
+- [x] **WR-M0-4c** office_oxide 0.1.17 の .doc の読み方（API と上限の決め方）を `docs/vendor/office_oxide/API-NOTES.md` に足す（いまは .ppt だけ。PREP 2-4。上限は ppew-core の Limits との違いも書く）｜担当 lead（調べ物は Explore）
+- [x] **WR-M0-4d** krilla 0.8.2 で PDF のしおり（outline）が作れるかを調べて `docs/vendor/krilla/API-NOTES.md` に足す（WD-08。いまの API-NOTES に outline の記述なし）｜担当 lead（調べ物は Explore）
 - [ ] **WR-M0-4e** RTF の解析 crate の候補を G-13 の (2) の条件で調べて報告だけする（決めるのは WR-M2-4a。SPEC:190・265 TBD-001）｜担当 lead（調べ物は Explore）
 - [ ] **WR-M0-5** `crates/ppew-wml`・`crates/ppew-writer` を workspace の `members` に足し（ppew-core・ppew-ooxml・ppew-ui は workspace 依存）、ダークの空ウィンドウ（ppew-sheets の起動部分を手本に）（PLAN:24-26、RM:571-577）｜担当 writer-ui｜検証 `bash scripts/check.sh`、`cargo run -p ppew-writer`（この Mac で目視）
 - [ ] **WR-M0-6** M0 の版（G-11=A。`VERSION`・`Cargo.toml`・台帳・HANDOFF を1コミットで）（RM:567-570、RM 0章「版を上げる手順」）｜担当 lead｜検証 `python3 scripts/project_check.py`
