@@ -53,6 +53,10 @@
 | crates/ppew-slides/src/slideshow/view.rs | `Slideshow::media_overlay` の canvas コールバック | untested | GPUI の Window と動画が要る。位置は `item_box` でテスト済み |
 | crates/ppew-sml/src/save.rs | `patch_cell`（`<sheetData>` の後の探し始め `sd_tag_end + 1`） | equivalent | `- 1`・`* 1` にしても探し始めが `>` かその1つ前になるだけで、そこから `<row ` は始まらない |
 | crates/ppew-sml/src/save.rs | `patch_cell`（`patch_in_row` に渡す `tag_end + 1`） | equivalent | 探し始めを `>` やその1つ前にしても、そこから `<c ` は始まらない |
+| crates/ppew-sml/src/save.rs | `save_preserving`（`fixed != xml`） | equivalent | fmt_sheets は layout に入るので touched は既に true |
+| crates/ppew-sml/src/save.rs | `patch_cells`（行を探す `s < sd_end`） | equivalent | sd_end は `</sheetData>` の位置で、そこから `<row ` は始まらない |
+| crates/ppew-sml/src/edit/clipboard.rs | `run_paste`（切り取りの数式の直しの `\|\|` 2つ） | equivalent | 元の範囲と貼り付け先の数式セルは全部計画にあり、計画はその外に無い |
+| crates/ppew-sml/src/edit/clipboard.rs | `paste_text_edit`（`h == 0 \|\| w == 0`） | equivalent | parse_tsv は空の入力で0行、各行は値が1つ以上 |
 
 ## M10 の検査（SL-M10-11、2026-11-23、範囲 `git diff 27f4769..HEAD -- crates`、`--jobs 1`、結果 /private/tmp/claude-501/mut4/）
 

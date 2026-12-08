@@ -606,6 +606,7 @@ fn patch_cells(
         r.push_str("</row>");
         Ok(r)
     };
+    // mutants: equivalent — sd_end は `</sheetData>` の位置で、そこから `<row ` は始まらない
     while let Some(start) = find_markup(xml, pos, "<row ").filter(|&s| s < sd_end) {
         let tag_end = start + xml[start..].find('>').ok_or_else(bad)?;
         let tag = &xml[start..=tag_end];
