@@ -522,6 +522,119 @@ mod load_security {
         assert_eq!(wrong, [], "期待と違う");
     }
 
+    /// `valid` の本体に、相互参照表に載らない `hidden` を足し、内容の位置を1つずらす。
+    fn hidden_in_body(hidden: &[u8]) -> Vec<u8> {
+        let good = String::from_utf8(valid()).unwrap();
+        let at = good.find("1 0 obj").unwrap();
+        let xref = good.find("xref\n").unwrap();
+        let entry = |offset: usize| format!("{offset:010} 00000 n");
+        let mut table = good[xref..].to_string();
+        // 後ろから書き換える（ずらした位置が、まだ直していない行と重ならないように）
+        for n in (1..=4).rev() {
+            let old = good.find(&format!("{n} 0 obj")).unwrap();
+            // 4 番は見出しの途中を指させる（hayro の作り直しが動く）
+            let new = if n == 4 { 9 } else { old + hidden.len() };
+            table = table.replace(&entry(old), &entry(new));
+        }
+        table = table.replace(
+            &format!("startxref\n{xref}"),
+            &format!("startxref\n{}", xref + hidden.len()),
+        );
+        [
+            &good.as_bytes()[..at],
+            hidden,
+            &good.as_bytes()[at..xref],
+            table.as_bytes(),
+        ]
+        .concat()
+    }
+
+    /// hayro だけが見つける（走査で拾う）オブジェクトストリーム。
+    #[test]
+    fn bomb_only_hayro_would_find() {
+        let objstm = |number: u32, filter: &str, data: &[u8]| {
+            let mut out = format!("{number} 0 obj\n").into_bytes();
+            let dict = format!("/Type /ObjStm /N 0 /First 0 {filter}");
+            out.extend(stream(&dict, data));
+            out.extend(b"\nendobj\n");
+            out
+        };
+        let bomb = zeros(200_000);
+        let flate = "/Filter /FlateDecode";
+        // 後の定義（同じ番号 1 の目録）に上書きされ、lopdf のオブジェクトには残らない
+        let shadowed = hidden_in_body(&objstm(1, flate, &bomb));
+        // 他のストリームの中身に埋めた物
+        let inside = with(stream("", &objstm(9, flate, &bomb)));
+        for data in [shadowed, inside] {
+            assert_eq!(open_lopdf(&data, "", &small()).map(drop), Ok(()));
+            assert_eq!(
+                open_hayro(data, "", &small()).map(drop),
+                Err(OpenError::TooLarge(Limit::Stream))
+            );
+        }
+        let many = format!("/Filter [{}]", "/ASCIIHexDecode ".repeat(17));
+        let data = with(stream("", &objstm(9, &many, b"00")));
+        assert_eq!(
+            open_hayro(data, "", &small()).map(drop),
+            Err(OpenError::Invalid)
+        );
+        // 小さい物が隠れていても開く
+        let data = hidden_in_body(&objstm(9, flate, &zeros(100)));
+        assert_eq!(open(&data, &small()), Ok(()));
+    }
+
+    /// 追記保存（内容を差し替えた更新の節を後ろに足す）。
+    #[test]
+    fn incremental_update_opens() {
+        let mut data = valid();
+        let prev = String::from_utf8(data.clone())
+            .unwrap()
+            .find("xref\n")
+            .unwrap();
+        let at = data.len();
+        data.extend(b"4 0 obj\n");
+        data.extend(stream("/Filter /FlateDecode", &zeros(50_000)));
+        data.extend(b"\nendobj\n");
+        let xref = data.len();
+        data.extend(
+            format!(
+                "xref\n4 1\n{at:010} 00000 n \ntrailer\n<< /Size 5 /Root 1 0 R /Prev {prev} >>\n\
+                 startxref\n{xref}\n%%EOF\n"
+            )
+            .bytes(),
+        );
+        assert_eq!(open(&data, &small()), Ok(()));
+    }
+
+    /// 軽い壊れは直して開く。
+    #[test]
+    fn lightly_damaged_files_open() {
+        let good = valid();
+        let text = String::from_utf8(good.clone()).unwrap();
+        // 表は読めるが各行の位置がずれて、書かれたとおりではページの木に届かない
+        let pad = "% padding padding\n";
+        let xref = text.find("xref\n").unwrap();
+        let shifted = text
+            .replacen('\n', &format!("\n{pad}"), 1)
+            .replace(
+                &format!("startxref\n{xref}"),
+                &format!("startxref\n{}", xref + pad.len()),
+            )
+            .into_bytes();
+        for (i, data) in [
+            text.replace("startxref\n", "startxref\n1").into_bytes(),
+            text.replace("%%EOF", "").into_bytes(),
+            text.replace("/Length 14", "/Length 99999").into_bytes(),
+            [b"junk\n".to_vec(), good].concat(),
+            shifted,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(open(&data, &Limits::default()), Ok(()), "{i}");
+        }
+    }
+
     /// 直して読める壊れ方と、でたらめに書き換えた物。結果は問わず、落ちないこと。
     #[test]
     fn damaged_files_do_not_panic() {

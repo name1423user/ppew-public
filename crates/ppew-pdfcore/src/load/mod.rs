@@ -1,9 +1,10 @@
 //! 上限つきの読み込み（SPEC 7章、AC-025）。同じバイト列を lopdf（書き込み）と hayro（表示）が読む。
 //!
 //! hayro-syntax は展開に上限を持たず、口も無い（docs/vendor/hayro/API-NOTES.md）。そのため hayro に
-//! 渡す前に、lopdf で読んで全ストリームを上限つきで展開してみる（`scan`）。下見で防げないものは
-//! 同じ API-NOTES の「防げないもの」にある。
+//! 渡す前に、lopdf で読んで全ストリームを上限つきで展開してみて（`counted`・`scan`）、hayro だけが
+//! 拾いうるストリームも生のバイトから測る。下見で防げないものは同じ API-NOTES の「防げないもの」にある。
 
+mod counted;
 mod limits;
 mod scan;
 
@@ -57,19 +58,7 @@ pub fn open_lopdf(
         return Err(OpenError::TooLarge(Limit::Input));
     }
     guard(|| {
-        let options = lopdf::LoadOptions {
-            // shortcut: lopdf が写しを持ち消せない（SPEC:173）。口ができたら借用にする
-            password: (!password.is_empty()).then(|| password.to_owned()),
-            max_decompressed_size: Some(limits.max_stream_bytes),
-            ..Default::default()
-        };
-        let doc = lopdf::Document::load_mem_with_options(data, options).map_err(|e| match e {
-            lopdf::Error::InvalidPassword => OpenError::Password,
-            lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded { .. }) => {
-                OpenError::TooLarge(Limit::Stream)
-            }
-            _ => OpenError::Invalid,
-        })?;
+        let doc = counted::load(data, password, limits)?;
         // 復号できないと中身が読み込まれず下見が空になるので、ここで止める。
         if let Ok(encrypt) = doc.trailer.get(b"Encrypt") {
             let handler = doc
@@ -95,6 +84,8 @@ pub fn open_hayro(
 ) -> Result<hayro_syntax::Pdf, OpenError> {
     drop(open_lopdf(&data, password, limits)?);
     guard(|| {
+        // hayro は開く中で上限なしに展開するので、渡す前に測る。
+        scan::raw(&data, limits)?;
         let pdf = hayro_syntax::Pdf::new_with_password(data, password).map_err(|e| match e {
             hayro_syntax::LoadPdfError::Decryption(
                 hayro_syntax::DecryptionError::PasswordProtected,
