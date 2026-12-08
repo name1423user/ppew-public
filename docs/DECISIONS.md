@@ -310,3 +310,6 @@
 
 ## D-109 Mac でテストを回してよい。mutants は GitHub（決定（るりあ）、2026-12-08）
 - 決めたこと: D-102 の「Mac では cargo build / test / clippy / check.sh を回さない」を解き、並列を抑えて（`-j 3`・`nice`、ビルドする担当は2人まで）回してよい。cargo mutants は Mac で回さず GitHub（D-104）。
+
+## D-110 Writer より PDF を先に作る（決定（るりあ）、2026-12-08）
+- 決めたこと: Sheets の締め（SH-M5-6）の後は PDF（pdf/PLAN.md）。Writer はその後。CLAUDE.md 7章の「いま作っているアプリ以外は始めない」は PDF を「いま作っているアプリ」と読む。
