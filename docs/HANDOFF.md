@@ -2,6 +2,8 @@
 
 > **作業の場所が公開の `name1423user/ppew-public` に移った（2026-12-03、D-101）。非公開の ppew は保管庫で触らない。最初に `gh pr list` と main の CI の結果（`gh run list --branch main -L 3`）を見て、赤なら先に直す。push の前は CLAUDE.md 0章「push 前の確認」。**
 
+> **次の順（2026-12-08 夕、セッション終了。版 1.6.3）:** 動いている担当はない。PDF M1 は 1a〜1e・8a・9 まで main（#67 xref の下見、#68 fuzz の入口。どちらも緑）。次は **1f**（`crates/ppew-core/fuzz/` の open_pdf_hayro・open_pdf_lopdf を Mac で `nice`・`-jobs=1`・各600秒。種は `fuzz/make_pdf_corpus.py`。20秒で rss が約 470MB だったので 500MB の上限に当たるなら `-s none` か `-fork`。ついでに Sheets の open_xlsx_bytes も600秒で回せば AC-029 が戻る）、1g（security-auditor。未テストの爆弾: LZW・ASCII85 の z・インライン画像・JPX/JBIG2 の実寸・hayro の走査だけに見える物・途中の Predictor。xref の下見の残り: 古い形式の xref 表の行は数えていない）、1h（mutants は GitHub、ppew-pdfcore）。2a（描画の対照表、ビルドなし）は並べてよく、A/B を選ぶ前に advisor。2b は描画を guard で包む、2c は max_input_bytes を超えて読まない、2d は開くとき全ストリームを3回前後展開するので1秒を測る、3a は lopdf の追記保存の記述をソースで照合。
+
 > **次の順（2026-12-08 午後その3）:** #65（1b の続き）が緑で OPEN なら手でマージして 1b を [x]。動かすもの: io-engineer が 1e（fuzz の入口、D-116）、pdf-engine が xref の項目数の下見（max_objects、ちょうど／1つ超え）。次は 1f（fuzz を Mac で回す。ついでに Sheets の open_xlsx_bytes も600秒で回し直せば AC-029 が戻る）、1g・1h。2a（描画の対照表、ビルドなし）は並べてよく、A/B を選ぶ前に advisor。2d の注意: 開くとき全ストリームを3回前後展開する。
 
 > **次の順（2026-12-08 午後その2）:** PR: #62（PD-M1-1b〜1d）・#61（PD-M1-9）は自動マージ待ち（緑で OPEN のままなら手でマージ。マージ後に 1b〜1d・9 を [x]）。pdf-engine が 1b の穴2つを修正中（D-115）。次は 1e（fuzz）。ROADMAP への持ち越し: 1g は未テストの爆弾（LZW・ASCII85 の z・インライン画像・JPX/JBIG2 の実寸・hayro の走査だけに見える物・途中の Predictor）、2b は描画を guard で包む、2c は max_input_bytes を超えて読まない、2d は開くと全ストリームを2回展開するので1秒を測る、3a は lopdf の追記保存の記述をソースで照合、1h の前に mutants.yml の選択肢に ppew-pdfcore を足す。担当への依頼には「scratchpad のファイル名は手順 ID を付けて固有にする」。
