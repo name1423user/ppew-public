@@ -11,7 +11,7 @@ on:
         description: "crate（ppew-core / ppew-ooxml / ppew-sml）"
         required: true
         type: choice
-        options: [ppew-sml, ppew-ooxml, ppew-core]
+        options: [ppew-sml, ppew-ooxml, ppew-core, ppew-pdfcore]
       files:
         description: "対象のファイル（空白区切り、-f に渡す。空なら crate 全体）"
         required: false

@@ -2,6 +2,8 @@
 
 > **作業の場所が公開の `name1423user/ppew-public` に移った（2026-12-03、D-101）。非公開の ppew は保管庫で触らない。最初に `gh pr list` と main の CI の結果（`gh run list --branch main -L 3`）を見て、赤なら先に直す。push の前は CLAUDE.md 0章「push 前の確認」。**
 
+> **次の順（2026-12-08 午後その2）:** PR: #62（PD-M1-1b〜1d）・#61（PD-M1-9）は自動マージ待ち（緑で OPEN のままなら手でマージ。マージ後に 1b〜1d・9 を [x]）。pdf-engine が 1b の穴2つを修正中（D-115）。次は 1e（fuzz）。ROADMAP への持ち越し: 1g は未テストの爆弾（LZW・ASCII85 の z・インライン画像・JPX/JBIG2 の実寸・hayro の走査だけに見える物・途中の Predictor）、2b は描画を guard で包む、2c は max_input_bytes を超えて読まない、2d は開くと全ストリームを2回展開するので1秒を測る、3a は lopdf の追記保存の記述をソースで照合、1h の前に mutants.yml の選択肢に ppew-pdfcore を足す。担当への依頼には「scratchpad のファイル名は手順 ID を付けて固有にする」。
+
 > **次の順（2026-12-08 午後、PDF M1 の途中）:** 動いている担当: pdf-engine が PD-M1-1b〜1d（claude/PD-M1-1b）、pdf-ocr が PD-M1-9（claude/PD-M1-9）。PD-M1-8a は PR #59。次は 1e 以降（pdf-engine の列）、pdf-ui の 2c→2d は 2b の後。8b は 7a の後。起動直後の Vision の初回は約28秒かかった（AC-018 は初回と2回目を分けて測る）。
 
 > **次の順（2026-12-08 昼、PDF M0 完了 1.6.3）:** 次は PDF の M1（PD-M1-1a は 🛑＝advisor の後に仮決め）。pdf-engine の列（1a→…）と pdf-ocr の列（8a→9）を並べる。見本は自作で仮の判定（G-14）。担当の種類 pdf-engine・pdf-ocr・pdf-ui は 2026-12-08 に定義したので、読み込まれていないセッションでは general-purpose に `.claude/agents/pdf-*.md` を読ませて振る。D-112・113 の照合は依存を最初に足す手順で。
@@ -95,6 +97,7 @@
 
 自走中に 🛑 の既定の答えで決めたものを1行ずつ足す: 日付・手順 ID・決めたこと・D 番号・覆すときに直す場所。
 
+- 2026-12-08 PD-M1-1b: hayro の展開の穴は受け入れて下見と guard で守る、別プロセスは条件つきの控え（D-115）。覆すとき: crates/ppew-pdfcore の load。
 - 2026-12-08 PD-M1-1a: PDF の読み込みの上限（入力128MiB ほか、D-114）。覆すとき: crates/ppew-pdfcore の load/limits。
 - 2026-12-08 PD-M0-1: PDF に着手、版は小さい番号・テストは各 crate（D-111）。覆すとき: DECISIONS D-111。
 - 2026-12-08 PD-M0-4a: PDF は hayro（版固定・外側の上限）と lopdf（D-112）。覆すとき: crates/ppew-pdfcore。
