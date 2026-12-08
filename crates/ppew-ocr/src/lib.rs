@@ -3,6 +3,10 @@
 
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(windows)]
+mod windows_ocr;
+#[cfg(any(windows, test))]
+mod words;
 
 /// 認識した1行。座標は画像の幅と高さを 1 とした値で、原点は左下（PDF と同じ向き）。
 /// ページ上の位置は、描画した範囲の幅と高さを掛けて出す。
@@ -21,6 +25,8 @@ pub enum Error {
     Unsupported,
     /// 画像を読めないか、認識に失敗した。
     Failed,
+    /// Windows に日本語の文字認識（言語パック）が無い。
+    NoJapanese,
 }
 
 impl std::fmt::Display for Error {
@@ -28,6 +34,7 @@ impl std::fmt::Display for Error {
         f.write_str(match self {
             Error::Unsupported => "この OS の文字認識にはまだ対応していません",
             Error::Failed => "文字を認識できませんでした",
+            Error::NoJapanese => "日本語の文字認識には Windows の日本語言語パックが必要です",
         })
     }
 }
@@ -41,8 +48,14 @@ pub fn recognize(image: &[u8]) -> Result<Vec<Line>, Error> {
     mac::recognize(image)
 }
 
-/// Mac 以外は未対応（Windows.Media.Ocr は後の手順）。
-#[cfg(not(target_os = "macos"))]
+/// 画像（PNG・JPEG などの中身。背景は不透明にする）から日本語と英語を行ごとに認識する。
+/// 終わるまで戻らないので、画面のスレッドの外で呼ぶ。
+#[cfg(windows)]
+pub fn recognize(image: &[u8]) -> Result<Vec<Line>, Error> {
+    windows_ocr::recognize(image)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn recognize(_image: &[u8]) -> Result<Vec<Line>, Error> {
     Err(Error::Unsupported)
 }
