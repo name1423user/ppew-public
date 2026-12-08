@@ -475,3 +475,480 @@ fn layout_save_auto_heights_only_on_edited_rows() {
     );
     assert!(again.row_heights(0).contains(&(0, 27.0)));
 }
+
+// ---- SH-M5-6b 実物の見本（AC-004・023・024・030）。PPEW_FIXTURES が無ければ飛ばす ----
+// 失敗の文言には見本の名前・中身を出さない（名前順の番号・部品名・番地だけ）。
+
+mod real {
+    use super::parts;
+    use ppew_sml::{
+        CacheSource, CsvEncoding, CsvOptions, Edit, Subtotal, Value, Workbook, open_bytes,
+        open_csv_bytes, save_xlsx_preserving,
+    };
+    use std::collections::{BTreeSet, HashSet};
+    use std::path::{Path, PathBuf};
+
+    /// 拡張子が `ext` の見本（名前順）。None は PPEW_FIXTURES なし。探し方は calc_match と同じ。
+    fn samples(ext: &str) -> Option<Vec<PathBuf>> {
+        let Some(dir) = std::env::var_os("PPEW_FIXTURES") else {
+            println!("PPEW_FIXTURES が無いので飛ばす");
+            return None;
+        };
+        let dir = PathBuf::from(dir);
+        let dir = if dir.join("sheets").is_dir() {
+            dir.join("sheets")
+        } else {
+            dir
+        };
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        files.retain(|p| p.extension().is_some_and(|e| e == ext));
+        files.sort();
+        Some(files)
+    }
+
+    fn read(path: &Path, what: &str) -> Vec<u8> {
+        let Ok(b) = std::fs::read(path) else {
+            panic!("{what}: 読めない");
+        };
+        b
+    }
+
+    fn open(bytes: &[u8], what: &str) -> Workbook {
+        let Ok(wb) = open_bytes(bytes) else {
+            panic!("{what}: 開けない");
+        };
+        wb
+    }
+
+    fn save(orig: &[u8], wb: &Workbook, what: &str) -> Vec<u8> {
+        let Ok(out) = save_xlsx_preserving(orig, wb) else {
+            panic!("{what}: 保存できない");
+        };
+        out
+    }
+
+    /// 中身が違う（片方にしか無いものを含む）部品の名前。
+    fn changed(a: &[u8], b: &[u8]) -> Vec<String> {
+        let (a, b) = (parts(a), parts(b));
+        let keys: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+        keys.into_iter()
+            .filter(|k| a.get(*k) != b.get(*k))
+            .cloned()
+            .collect()
+    }
+
+    fn same(a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (Value::Number(x), Value::Number(y)) => {
+                (x - y).abs() <= 1e-9 * x.abs().max(y.abs()).max(1.0)
+            }
+            _ => a == b,
+        }
+    }
+
+    fn formulas(wb: &Workbook) -> Vec<(u32, i32, i32, String)> {
+        let cells = wb.formula_cells().into_iter();
+        cells.map(|c| (c.sheet, c.row, c.col, c.formula)).collect()
+    }
+
+    fn formula_positions(wb: &Workbook) -> HashSet<(u32, i32, i32)> {
+        formulas(wb).into_iter().map(|f| (f.0, f.1, f.2)).collect()
+    }
+
+    /// 使用範囲の番地（`a` と `b` の広い方）。
+    fn cells(a: &Workbook, b: &Workbook) -> Vec<(u32, i32, i32)> {
+        let mut out = Vec::new();
+        for s in 0..a.sheet_names().len() as u32 {
+            let ((r1, c1), (r2, c2)) = (a.sheet_dims(s), b.sheet_dims(s));
+            for r in 1..=r1.max(r2) {
+                out.extend((1..=c1.max(c2)).map(|c| (s, r, c)));
+            }
+        }
+        out
+    }
+
+    /// `<sheetData>` の前と後ろ。
+    fn outside_sheet_data(xml: &[u8]) -> Option<(String, String)> {
+        let s = std::str::from_utf8(xml).ok()?;
+        let a = s.find("<sheetData")?;
+        let end = "</sheetData>";
+        let b = match s.find(end) {
+            Some(i) => i + end.len(),
+            None => a + s[a..].find('>')? + 1,
+        };
+        Some((s[..a].into(), s[b..].into()))
+    }
+
+    /// AC-024: (a) 何も変えない保存は全部品が同じ (b) 1か所足した保存は、ワークシート以外の部品と
+    /// `<sheetData>` の外が同じで、他のセルと式が変わらない。
+    #[test]
+    fn real_books_round_trip_unchanged_and_with_one_edit() {
+        let (Some(xlsx), Some(xlsm)) = (samples("xlsx"), samples("xlsm")) else {
+            return;
+        };
+        assert!(xlsx.len() >= 10, ".xlsx が {} 個", xlsx.len());
+        for (i, path) in xlsx.iter().chain(&xlsm).enumerate() {
+            let what = format!("{i}番目");
+            let orig = read(path, &what);
+            let mut wb = open(&orig, &what);
+            let out = save(&orig, &wb, &what);
+            let diff = changed(&orig, &out);
+            assert!(diff.is_empty(), "{what} 無編集: {diff:?}");
+
+            let row = wb.sheet_dims(0).0 + 2;
+            let typed = wb.set_input(0, row, 1, "12345").is_ok();
+            assert!(typed, "{what}: 入力できない");
+            let out = save(&orig, &wb, &what);
+            let (a, b) = (parts(&orig), parts(&out));
+            assert!(a.keys().eq(b.keys()), "{what}: 部品の並びが変わった");
+            for name in changed(&orig, &out) {
+                assert!(
+                    name.starts_with("/xl/worksheets/sheet"),
+                    "{what}: {name} が変わった"
+                );
+                let before = outside_sheet_data(&a[&name]);
+                assert!(
+                    before.is_some() && before == outside_sheet_data(&b[&name]),
+                    "{what}: {name} の sheetData の外が変わった"
+                );
+            }
+            let base = open(&orig, &what);
+            let again = open(&out, &what);
+            assert!(
+                base.sheet_names() == again.sheet_names(),
+                "{what}: シート名"
+            );
+            assert!(base.warnings() == again.warnings(), "{what}: 警告");
+            assert!(formulas(&base) == formulas(&again), "{what}: 式が変わった");
+            let formula = formula_positions(&base);
+            let diff: Vec<_> = cells(&base, &again)
+                .into_iter()
+                .filter(|&(s, r, c)| {
+                    (s, r, c) != (0, row, 1)
+                        && !formula.contains(&(s, r, c))
+                        && base.value(s, r, c) != again.value(s, r, c)
+                })
+                .collect();
+            assert!(
+                diff.is_empty(),
+                "{what}: 違うセル {} 個、最初 {:?}",
+                diff.len(),
+                diff.first()
+            );
+            assert!(
+                again.value(0, row, 1) == Value::Number(12345.0),
+                "{what}: 足した値"
+            );
+        }
+    }
+
+    /// AC-030: .xlsm は編集して保存しても vbaProject と関係・内容の種類が残る。
+    /// 「実行されない」は実行する仕組みが無いことによる（テストでは判定しない）。
+    #[test]
+    fn real_xlsm_keeps_the_macro_project() {
+        let Some(files) = samples("xlsm") else { return };
+        assert!(files.len() >= 2, ".xlsm が {} 個", files.len());
+        for (i, path) in files.iter().enumerate() {
+            let what = format!("{i}番目");
+            let orig = read(path, &what);
+            let mut wb = open(&orig, &what);
+            let row = wb.sheet_dims(0).0 + 2;
+            let typed = wb.set_input(0, row, 1, "1").is_ok();
+            assert!(typed, "{what}: 入力できない");
+            let out = save(&orig, &wb, &what);
+            let (a, b) = (parts(&orig), parts(&out));
+            for name in [
+                "/xl/vbaProject.bin",
+                "/xl/_rels/workbook.xml.rels",
+                "/[Content_Types].xml",
+            ] {
+                assert!(a.contains_key(name), "{what}: {name} が無い");
+                assert!(a.get(name) == b.get(name), "{what}: {name} が変わった");
+            }
+            let types = String::from_utf8_lossy(&b["/[Content_Types].xml"]);
+            assert!(
+                types.contains("macroEnabled") && types.contains("vbaProject"),
+                "{what}: 内容の種類"
+            );
+        }
+    }
+
+    /// sharedStrings の文字（ふりがなは除く）。
+    fn shared_strings(xml: &str) -> HashSet<String> {
+        let mut out = HashSet::new();
+        for si in xml.split("<si>").skip(1) {
+            let mut rest = si.split("</si>").next().unwrap_or_default().to_string();
+            while let Some(a) = rest.find("<rPh") {
+                let Some(b) = rest[a..].find("</rPh>") else {
+                    break;
+                };
+                rest.replace_range(a..a + b + "</rPh>".len(), "");
+            }
+            let mut text = String::new();
+            for t in rest.split("</t>") {
+                let Some(open) = t.rfind("<t>").or_else(|| t.rfind("<t ")) else {
+                    continue;
+                };
+                let body = t[open..].split_once('>').map_or("", |x| x.1);
+                text.push_str(&quick_xml::escape::unescape(body).unwrap_or_default());
+            }
+            out.insert(text);
+        }
+        out
+    }
+
+    /// AC-004: .xls は同じ名前の .xlsx と同じ文字・数値になる。.xlsm の文字はファイルの中の文字列。
+    #[test]
+    fn real_xls_and_xlsm_show_the_right_text() {
+        let (Some(xls), Some(xlsm)) = (samples("xls"), samples("xlsm")) else {
+            return;
+        };
+        assert!(xls.len() >= 3, ".xls が {} 個", xls.len());
+        assert!(xlsm.len() >= 2, ".xlsm が {} 個", xlsm.len());
+        for (i, path) in xls.iter().enumerate() {
+            let what = format!(".xls {i}番目");
+            let a = open(&read(path, &what), &what);
+            let b = open(&read(&path.with_extension("xlsx"), &what), &what);
+            assert!(a.sheet_names() == b.sheet_names(), "{what}: シート名");
+            assert!(
+                a.warnings().iter().any(|w| w.contains("別名保存")),
+                "{what}: 別名保存の案内"
+            );
+            let diff: Vec<_> = cells(&a, &b)
+                .into_iter()
+                .filter(|&(s, r, c)| match (a.value(s, r, c), b.value(s, r, c)) {
+                    // .xls はエラー値を文字として取り込む
+                    (Value::Text(x), Value::Error(y)) => x != y,
+                    (x, y) => !same(&x, &y),
+                })
+                .collect();
+            assert!(
+                diff.is_empty(),
+                "{what}: 違うセル {} 個、最初 {:?}",
+                diff.len(),
+                diff.first()
+            );
+        }
+        for (i, path) in xlsm.iter().enumerate() {
+            let what = format!(".xlsm {i}番目");
+            let bytes = read(path, &what);
+            let wb = open(&bytes, &what);
+            let p = parts(&bytes);
+            let sst = p.get("/xl/sharedStrings.xml").map(Vec::as_slice);
+            let known = shared_strings(&String::from_utf8_lossy(sst.unwrap_or_default()));
+            let formula = formula_positions(&wb);
+            let mut texts = 0;
+            for (s, r, c) in cells(&wb, &wb) {
+                if let Value::Text(t) = wb.value(s, r, c)
+                    && !formula.contains(&(s, r, c))
+                {
+                    texts += 1;
+                    assert!(known.contains(&t), "{what}: シート{s} R{r}C{c} の文字");
+                }
+            }
+            assert!(texts > 0, "{what}: 文字のセルが無い");
+        }
+    }
+
+    /// AC-004: CSV・TSV は文字コードと区切りを当て、全部の欄が元の文字（数値は同じ数値）で、式にしない。
+    #[test]
+    fn real_csv_and_tsv_show_the_right_text() {
+        let (Some(csvs), Some(tsvs)) = (samples("csv"), samples("tsv")) else {
+            return;
+        };
+        assert!(csvs.len() >= 2, ".csv が {} 個", csvs.len());
+        assert!(!tsvs.is_empty(), ".tsv が無い");
+        let all = csvs
+            .iter()
+            .map(|p| (p, b','))
+            .chain(tsvs.iter().map(|p| (p, b'\t')));
+        let mut seen_sjis = HashSet::new();
+        for (i, (path, delimiter)) in all.enumerate() {
+            let what = format!("{i}番目");
+            let bytes = read(path, &what);
+            let body = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+            let (encoding, text) = match std::str::from_utf8(body) {
+                Ok(t) if body.len() < bytes.len() => (CsvEncoding::Utf8Bom, t.to_string()),
+                Ok(t) => (CsvEncoding::Utf8, t.to_string()),
+                Err(_) => {
+                    let (t, _, bad) = encoding_rs::SHIFT_JIS.decode(body);
+                    assert!(!bad, "{what}: Shift_JIS でもない");
+                    (CsvEncoding::ShiftJis, t.into_owned())
+                }
+            };
+            seen_sjis.insert(encoding == CsvEncoding::ShiftJis);
+            let Ok((wb, info)) = open_csv_bytes(&bytes, &CsvOptions::default()) else {
+                panic!("{what}: 開けない");
+            };
+            assert!(
+                (info.encoding, info.delimiter, info.replaced) == (encoding, delimiter, 0),
+                "{what}: 判定 {:?} {}",
+                info.encoding,
+                info.delimiter
+            );
+            assert!(wb.formula_cells().is_empty(), "{what}: 式にした");
+            let mut rd = csv::ReaderBuilder::new()
+                .has_headers(false)
+                .flexible(true)
+                .delimiter(delimiter)
+                .from_reader(text.as_bytes());
+            let mut fields = 0;
+            for (r, rec) in rd.records().enumerate() {
+                let Ok(rec) = rec else {
+                    panic!("{what}: {r} 件目を読めない");
+                };
+                for (c, f) in rec.iter().enumerate() {
+                    let (r, c) = (r as i32 + 1, c as i32 + 1);
+                    let ok = match wb.value(0, r, c) {
+                        Value::Empty => f.is_empty(),
+                        Value::Text(t) => t == f,
+                        Value::Number(n) => n.to_string() == f,
+                        _ => false,
+                    };
+                    assert!(ok, "{what}: R{r}C{c}");
+                    fields += 1;
+                }
+            }
+            assert!(fields > 0, "{what}: 空");
+        }
+        assert!(seen_sjis.len() == 2, "UTF-8 と Shift_JIS の両方が要る");
+    }
+
+    /// 数値のセルが違う最初の番地（数は出さない）。
+    fn first_diff(a: &[(i32, i32, f64)], b: &[(i32, i32, f64)]) -> Option<(i32, i32)> {
+        let differs = |i: usize| match (a.get(i), b.get(i)) {
+            (Some(x), Some(y)) => {
+                (x.0, x.1) != (y.0, y.1) || !same(&Value::Number(x.2), &Value::Number(y.2))
+            }
+            _ => true,
+        };
+        let i = (0..a.len().max(b.len())).find(|&i| differs(i))?;
+        a.get(i).or(b.get(i)).map(|x| (x.0, x.1))
+    }
+
+    /// "B3" → (行, 列)。
+    fn cell_ref(s: &str) -> Option<(i32, i32)> {
+        let s = s.replace('$', "");
+        let digits = s.find(|c: char| c.is_ascii_digit())?;
+        let col = s[..digits].bytes().fold(0, |a, b| {
+            a * 26 + i32::from(b.to_ascii_uppercase() - b'A') + 1
+        });
+        Some((s[digits..].parse().ok()?, col))
+    }
+
+    /// AC-023: 実物のピボット。無編集の「更新」は Excel の保存した数値と同じ、元データを +1 して
+    /// 「更新」すると集計が +1 され、保存して開き直しても同じ。
+    #[test]
+    fn real_pivot_refresh_recalculates() {
+        let Some(files) = samples("xlsx") else { return };
+        let mut tested = 0;
+        for (i, path) in files.iter().enumerate() {
+            let what = format!("{i}番目");
+            let orig = read(path, &what);
+            let mut wb = open(&orig, &what);
+            let sheets = wb.sheet_names().len() as u32;
+            let Some(sheet) = (0..sheets).find(|&s| !wb.pivots(s).is_empty()) else {
+                continue;
+            };
+            tested += 1;
+            let warnings = wb.warnings().to_vec();
+            let table = wb.pivots(sheet)[0].clone();
+            let (r0, c0, r1, c1) = table.location;
+            let numbers = |wb: &Workbook| -> Vec<(i32, i32, f64)> {
+                (r0..=r1)
+                    .flat_map(|r| (c0..=c1).map(move |c| (r, c)))
+                    .filter_map(|(r, c)| match wb.value(sheet, r, c) {
+                        Value::Number(n) => Some((r, c, n)),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            // 前提: 値の欄は合計1つで、絞り込みなし
+            assert!(
+                table.data.len() == 1
+                    && table.data[0].subtotal == Subtotal::Sum
+                    && table.pages.iter().all(|p| p.item.is_none())
+                    && table.hidden.iter().all(Vec::is_empty),
+                "{what}: 見本のピボットの形が前提と違う"
+            );
+            let saved = numbers(&wb);
+            assert!(!saved.is_empty(), "{what}: 数値が無い");
+            let refresh = Edit::RefreshPivot { sheet, index: 0 };
+            assert!(wb.apply(refresh.clone()).is_ok(), "{what}: 更新できない");
+            let now = numbers(&wb);
+            let diff = first_diff(&saved, &now);
+            assert!(
+                diff.is_none(),
+                "{what}: 無編集の更新で数値が変わった（{} → {} 個、最初 {diff:?}）",
+                saved.len(),
+                now.len()
+            );
+
+            let CacheSource::Range {
+                sheet: source,
+                range,
+            } = &table.cache.source
+            else {
+                panic!("{what}: 元データが範囲でない");
+            };
+            let Some(src) = wb.sheet_names().iter().position(|n| n == source) else {
+                panic!("{what}: 元のシートが無い");
+            };
+            let Some((top, left)) = range.split(':').next().and_then(cell_ref) else {
+                panic!("{what}: 元の範囲を読めない");
+            };
+            let (src, row, col) = (src as u32, top + 1, left + table.data[0].field as i32);
+            let Value::Number(v) = wb.value(src, row, col) else {
+                panic!("{what}: シート{src} R{row}C{col} が数値でない");
+            };
+            let typed = wb.set_input(src, row, col, &(v + 1.0).to_string()).is_ok();
+            assert!(typed, "{what}: 入力できない");
+            assert!(wb.apply(refresh).is_ok(), "{what}: 更新できない");
+            let after = numbers(&wb);
+            assert!(after.len() == now.len(), "{what}: 数値のセルの数が変わった");
+            let mut raised = 0;
+            for (a, b) in now.iter().zip(&after) {
+                let d = b.2 - a.2;
+                assert!(
+                    (a.0, a.1) == (b.0, b.1) && (d.abs() < 1e-6 || (d - 1.0).abs() < 1e-6),
+                    "{what}: R{}C{} の差",
+                    a.0,
+                    a.1
+                );
+                raised += usize::from(d > 0.5);
+            }
+            assert!(raised > 0, "{what}: 集計し直されていない");
+
+            let out = save(&orig, &wb, &what);
+            for name in changed(&orig, &out) {
+                assert!(
+                    [
+                        "/xl/pivotCache/",
+                        "/xl/pivotTables/",
+                        "/xl/worksheets/sheet"
+                    ]
+                    .iter()
+                    .any(|p| name.starts_with(p)),
+                    "{what}: {name} が変わった"
+                );
+            }
+            let again = open(&out, &what);
+            assert!(again.warnings() == warnings, "{what}: 警告");
+            let reopened = numbers(&again);
+            let diff = first_diff(&after, &reopened);
+            assert!(
+                diff.is_none(),
+                "{what}: 開き直すと数値が違う（{} → {} 個、最初 {diff:?}）",
+                after.len(),
+                reopened.len()
+            );
+            assert!(
+                again.pivots(sheet) == wb.pivots(sheet),
+                "{what}: ピボットの定義が違う"
+            );
+        }
+        assert!(tested > 0, "ピボットのある .xlsx が無い");
+    }
+}
