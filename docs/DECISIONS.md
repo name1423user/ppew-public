@@ -313,3 +313,15 @@
 
 ## D-110 Writer より PDF を先に作る（決定（るりあ）、2026-12-08）
 - 決めたこと: Sheets の締め（SH-M5-6）の後は PDF（pdf/PLAN.md）。Writer はその後。CLAUDE.md 7章の「いま作っているアプリ以外は始めない」は PDF を「いま作っているアプリ」と読む。
+
+## D-112 PDF の読み書きは hayro と lopdf（仮決め（自走）、2026-12-08、PD-M0-4a）
+どれも要約を通して読んだ内容で**仮・PD-M0-5a でソースと照合**する（docs/vendor/hayro・lopdf）。
+- hayro は版を固定（0.10.0 は 2026-12-07 公開）。入力・展開の上限が無いので、外側の上限と別スレッド（または catch_unwind）で包む。hayro-interpret が hayro-syntax の `unsafe` を有効にするので、SPEC:190「unsafe を使わない」は文の誤りとして扱う（G-13 で確認済みの依存なので捨てない）。
+- lopdf 0.48.0 は MIT のみ（プロジェクトの MIT/Apache と両立）。`IncrementalDocument::load` はパスワードと上限を受けないので `load_mem_with_options` → `create_from`。アドバイザーに確認。
+
+## D-113 PDF の「要確認」の依存（仮決め（自走）、2026-12-08、PD-M0-4e）
+- OCR: Windows は `windows =0.62.2`（gpui と同じ。Media_Ocr・Graphics_Imaging・Storage_Streams・Globalization）、Mac は `objc2-vision =0.3.2`（default-features なし。SPEC:194 の apple-vision の代わり）。
+- 画像: `image` 0.25（png・jpeg だけ）。外から来る画像は必ず `image::Limits`。
+- キーチェーン: gpui の credentials API（依存を足さない）。呼ぶのは ppew-pdf だけで、pdfcore・ocr は借りた slice を受ける。PPEW の控えは消すが、gpui 内の写しは消えない（SPEC:173 の残り。呼ぶ所に shortcut 印）。
+- 署名（版は PD-M1-4 で固定）: RustCrypto の cms・x509-cert・rsa・p256・sha2 の新しい世代。.p12 は `pkcs12` で古い暗号化（3DES・RC2）の .pfx が開けるかを先に確かめ、だめなら p12-keystore（der の版が合うこと）。M1-4 で確かめる: RUSTSEC-2023-0071 の修正版の記載（無ければ「署名は手元で通信しないので時間の計測はできない」を理由に）、各 crate の最低 Rust 版と 1.98.1。
+- 依存を足す手順では `cargo tree -e normal -i` で hyper・reqwest・ureq・rustls・native-tls・curl が無いことを確かめる。アドバイザーに確認。

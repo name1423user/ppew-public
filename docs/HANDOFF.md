@@ -90,6 +90,8 @@
 
 自走中に 🛑 の既定の答えで決めたものを1行ずつ足す: 日付・手順 ID・決めたこと・D 番号・覆すときに直す場所。
 
+- 2026-12-08 PD-M0-4a: PDF は hayro（版固定・外側の上限）と lopdf（D-112）。覆すとき: crates/ppew-pdfcore。
+- 2026-12-08 PD-M0-4e: PDF の OCR・画像・キーチェーン・署名の依存（D-113）。覆すとき: crates/ppew-ocr・ppew-pdfcore の Cargo.toml。
 - 2026-12-08 SH-M5-6: Sheets は 1.6.2、MVP 判定（1.7.0）は ⏸ SH-M5-7（D-106）。覆すとき: ROADMAP SH-M5-7。
 - 2026-12-08 WR-M0-1b: Writer のページ割りは ppew-wml（D-107）。覆すとき: crates/ppew-wml。
 - 2026-12-08 WR-M0-1c: .docx の読みは ppew-wml、保存は ppew-ooxml の今の公開 API（D-108）。覆すとき: crates/ppew-wml。
