@@ -490,12 +490,64 @@ def _cm_body(text):
     return f'<p188:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="ja-JP"/><a:t>{text}</a:t></a:r></a:p></p188:txBody>'
 
 
+P14 = "http://schemas.microsoft.com/office/powerpoint/2010/main"
+PC = "http://schemas.microsoft.com/office/powerpoint/2013/main/command"
+AC = "http://schemas.microsoft.com/office/drawing/2013/main/command"
+SHAPE_CID = "{A0000000-0000-4000-8000-000000000001}"
+
+
+# 以下は PowerPoint の実物の形（docs/vendor/ooxml-comments 7章）。値はすべて架空。
+def _el(xml):
+    from lxml import etree
+
+    return etree.fromstring(xml)
+
+
+def _creation_id(slide):
+    return 0x1A2B3C00 + slide.slide_id
+
+
+def _sld_mks(slide):
+    return f'<pc:docMk xmlns:pc="{PC}"/><pc:sldMk xmlns:pc="{PC}" cId="{_creation_id(slide)}" sldId="{slide.slide_id}"/>'
+
+
+def _on_slide(slide):
+    return f'<pc:sldMkLst xmlns:pc="{PC}">{_sld_mks(slide)}</pc:sldMkLst>'
+
+
+def _on_title(slide):
+    shape = slide.shapes.title
+    shape._element.nvSpPr.cNvPr.append(_el(
+        f'<a:extLst xmlns:a="{A}"><a:ext uri="{{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}}">'
+        f'<a16:creationId xmlns:a16="http://schemas.microsoft.com/office/drawing/2014/main" id="{SHAPE_CID}"/></a:ext></a:extLst>'
+    ))
+    return (f'<ac:deMkLst xmlns:ac="{AC}">{_sld_mks(slide)}'
+            f'<ac:spMk id="{shape.shape_id}" creationId="{SHAPE_CID}"/></ac:deMkLst>')
+
+
+def _add_comment_part(slide, xml):
+    from pptx.opc.package import Part
+    from pptx.opc.packuri import PackURI
+
+    cid = _creation_id(slide)
+    name = f"/ppt/comments/modernComment_{slide.slide_id:X}_{cid:08X}.xml"
+    part = Part(PackURI(name), "application/vnd.ms-powerpoint.comments+xml", slide.part.package, xml.encode())
+    rid = slide.part.relate_to(part, "http://schemas.microsoft.com/office/2018/10/relationships/comments")
+    slide._element.cSld.append(_el(
+        f'<p:extLst xmlns:p="{P}"><p:ext uri="{{BB962C8B-B14F-4D97-AF65-F5344CB8AC3E}}">'
+        f'<p14:creationId xmlns:p14="{P14}" val="{cid}"/></p:ext></p:extLst>'
+    ))
+    slide._element.append(_el(
+        f'<p:extLst xmlns:p="{P}"><p:ext uri="{{6950BFC3-D8DA-4A85-94F7-54DA5524770B}}">'
+        f'<p188:commentRel xmlns:p188="{P188}" xmlns:r="{R}" r:id="{rid}"/></p:ext></p:extLst>'
+    ))
+
+
 def comments():
     """新しい形式のコメント（M8-T02a）。python-pptx は書けないので XML を手で組み立てる。
-    1枚目: 返信つき・位置つき・理解しない拡張つきで解決済み（resolved）と、未解決の1件。2枚目: closed・位置なし。
-    3枚目: なし。p:ext の uri は出典が無い（docs/vendor/ooxml-comments 6章）ので仮の GUID。読み込みは関係を辿る。"""
+    1枚目: タイトルに付けた返信つき・理解しない拡張つきの解決済み（resolved）と、スライドに付けた未解決の1件。
+    2枚目: closed。実物は pos を書かないが、読めることを確かめる変種としてここだけ pos を持つ。3枚目: なし。"""
     from pptx import Presentation
-    from lxml import etree
     from pptx.opc.package import Part
     from pptx.opc.packuri import PackURI
 
@@ -520,26 +572,18 @@ def comments():
         "http://schemas.microsoft.com/office/2018/10/relationships/authors",
     )
     lists = [
-        f'<p188:cm id="{{C0000000-0000-4000-8000-000000000001}}" authorId="{ya}" status="resolved" created="2026-11-20T10:00:00.000">'
-        '<p188:pos x="1000000" y="500000"/>'
+        f'<p188:cm id="{{C0000000-0000-4000-8000-000000000001}}" authorId="{ya}" status="resolved" complete="100000" created="2026-11-20T10:00:00.000">'
+        f'{_on_title(slides[0])}'
         f'<p188:replyLst><p188:reply id="{{D0000000-0000-4000-8000-000000000001}}" authorId="{bo}" created="2026-11-20T11:00:00.000">'
         f'{_cm_body("了解です")}</p188:reply></p188:replyLst>'
         f'{_cm_body("ここを直す")}'
         '<p188:extLst><p188:ext uri="{F0F0F0F0-0000-4000-8000-000000000002}"><forma:keep xmlns:forma="urn:forma-test" v="1"/></p188:ext></p188:extLst>'
         "</p188:cm>"
-        f'<p188:cm id="{{C0000000-0000-4000-8000-000000000002}}" authorId="{bo}" created="2026-11-21T09:30:00.000">{_cm_body("二つ目")}</p188:cm>',
-        f'<p188:cm id="{{C0000000-0000-4000-8000-000000000003}}" authorId="{ya}" status="closed" created="2026-11-21T12:00:00.000">{_cm_body("閉じた")}</p188:cm>',
+        f'<p188:cm id="{{C0000000-0000-4000-8000-000000000002}}" authorId="{bo}" created="2026-11-21T09:30:00.000">{_on_slide(slides[0])}{_cm_body("二つ目")}</p188:cm>',
+        f'<p188:cm id="{{C0000000-0000-4000-8000-000000000003}}" authorId="{ya}" status="closed" created="2026-11-21T12:00:00.000">{_on_slide(slides[1])}<p188:pos x="1000000" y="500000"/>{_cm_body("閉じた")}</p188:cm>',
     ]
-    for n, (slide, cms) in enumerate(zip(slides, lists), 1):
-        xml = f"{head}<p188:cmLst {ns}>{cms}</p188:cmLst>"
-        part = Part(PackURI(f"/ppt/comments/modernComment_{n}.xml"), "application/vnd.ms-powerpoint.comments+xml", pkg, xml.encode())
-        rid = slide.part.relate_to(part, "http://schemas.microsoft.com/office/2018/10/relationships/comments")
-        slide._element.append(
-            etree.fromstring(
-                f'<p:extLst xmlns:p="{P}"><p:ext uri="{{F0F0F0F0-0000-4000-8000-000000000003}}">'
-                f'<p188:commentRel xmlns:p188="{P188}" xmlns:r="{R}" r:id="{rid}"/></p:ext></p:extLst>'
-            )
-        )
+    for slide, cms in zip(slides, lists):
+        _add_comment_part(slide, f"{head}<p188:cmLst {ns}>{cms}</p188:cmLst>")
     prs.save(OUT / "comments.pptx")
 
 
@@ -549,7 +593,6 @@ def comments_legacy():
     comments_mixed.pptx: 同じ内容に加え、1枚目に新形式1件も並ぶ。
     p:pos の単位は出典に無い（ooxml-comments 2章）ので、小さい値を仮に置く。"""
     from pptx import Presentation
-    from lxml import etree
     from pptx.opc.package import Part
     from pptx.opc.packuri import PackURI
 
@@ -597,16 +640,9 @@ def comments_legacy():
             )
             xml = (
                 f'{head}<p188:cmLst xmlns:a="{A}" xmlns:p188="{P188}">'
-                f'<p188:cm id="{{C0000000-0000-4000-8000-000000000010}}" authorId="{ya}" created="2026-11-22T08:00:00.000">{_cm_body("新形式のコメント")}</p188:cm></p188:cmLst>'
+                f'<p188:cm id="{{C0000000-0000-4000-8000-000000000010}}" authorId="{ya}" created="2026-11-22T08:00:00.000">{_on_slide(slides[0])}{_cm_body("新形式のコメント")}</p188:cm></p188:cmLst>'
             )
-            part = Part(PackURI("/ppt/comments/modernComment_1.xml"), "application/vnd.ms-powerpoint.comments+xml", pkg, xml.encode())
-            rid = slides[0].part.relate_to(part, "http://schemas.microsoft.com/office/2018/10/relationships/comments")
-            slides[0]._element.append(
-                etree.fromstring(
-                    f'<p:extLst xmlns:p="{P}"><p:ext uri="{{F0F0F0F0-0000-4000-8000-000000000003}}">'
-                    f'<p188:commentRel xmlns:p188="{P188}" xmlns:r="{R}" r:id="{rid}"/></p:ext></p:extLst>'
-                )
-            )
+            _add_comment_part(slides[0], xml)
         prs.save(OUT / f"{name}.pptx")
 
 

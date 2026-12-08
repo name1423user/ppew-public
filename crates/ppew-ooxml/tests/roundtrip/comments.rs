@@ -36,6 +36,8 @@ fn assert_unchanged_save(pkg: &Package, base: &Presentation) {
     assert!(changed_parts(pkg, &after).is_empty());
 }
 
+const PART1: &str = "ppt/comments/modernComment_100_1A2B3D00.xml";
+const PART2: &str = "ppt/comments/modernComment_101_1A2B3D01.xml";
 const YAMADA: &str = "{00000000-0000-4000-8000-0000000000A1}";
 const BOB: &str = "{00000000-0000-4000-8000-0000000000B2}";
 
@@ -52,10 +54,13 @@ fn comments_read_modern() {
     );
     assert_eq!(c.created, "2026-11-20T10:00:00.000");
     assert_eq!(text(&c.body), "ここを直す");
-    assert_eq!(c.position, Some((Emu(1_000_000), Emu(500_000))));
+    assert_eq!(c.position, None);
+    // タイトルに付けたコメントは、その図形の番号を持つ（D-118）
+    let title = pres.slides[0].shapes.iter().find(|s| !s.inherited).unwrap();
+    assert_eq!(c.anchor_shape, Some(title.id));
     assert!(c.resolved);
     assert!(!c.legacy);
-    assert_eq!(c.source.part, "/ppt/comments/modernComment_1.xml");
+    assert_eq!(c.source.part, format!("/{PART1}"));
     assert_eq!(c.source.path, vec![0]);
     // 返信（replyLst は cm の1番目の子、reply はその0番目）
     assert_eq!(c.replies.len(), 1);
@@ -63,7 +68,7 @@ fn comments_read_modern() {
     assert_eq!((r.author.name.as_str(), r.author.id.as_str()), ("Bob", BOB));
     assert_eq!(r.created, "2026-11-20T11:00:00.000");
     assert_eq!(text(&r.body), "了解です");
-    assert_eq!(r.source.part, "/ppt/comments/modernComment_1.xml");
+    assert_eq!(r.source.part, format!("/{PART1}"));
     assert_eq!(r.source.path, vec![0, 1, 0]);
 
     let c = &s0[1];
@@ -71,6 +76,7 @@ fn comments_read_modern() {
     assert_eq!(text(&c.body), "二つ目");
     assert!(!c.resolved, "status が無ければ未解決");
     assert_eq!(c.position, None);
+    assert_eq!(c.anchor_shape, None, "スライドに付けた");
     assert!(c.replies.is_empty());
     assert_eq!(c.source.path, vec![1]);
 
@@ -79,18 +85,40 @@ fn comments_read_modern() {
     assert_eq!(s1.len(), 1);
     assert!(s1[0].resolved);
     assert_eq!(text(&s1[0].body), "閉じた");
-    assert_eq!(s1[0].source.part, "/ppt/comments/modernComment_2.xml");
+    assert_eq!(s1[0].position, Some((Emu(1_000_000), Emu(500_000))));
+    assert_eq!(s1[0].source.part, format!("/{PART2}"));
     assert!(pres.slides[2].comments.is_empty());
 
     assert_unchanged_save(&pkg, &pres);
 }
 
+/// 図形の番号は u32 の範囲だけ読み、壊れた値・欠けは `None`（コメントは読む。D-118）。
+#[test]
+fn comments_anchor_shape_bounds() {
+    let (_, pres) = open("comments.pptx");
+    let id = pres.slides[0].comments[0].anchor_shape.unwrap();
+    for (attr, want) in [
+        (r#"id="4294967295""#, Some(u32::MAX)),
+        (r#"id="4294967296""#, None),
+        (r#"id="-1""#, None),
+        (r#"id="x""#, None),
+        (r#"other="2""#, None),
+    ] {
+        let (pkg, pres) = patched(PART1, |s| {
+            let from = format!(r#"spMk id="{id}""#);
+            assert!(s.contains(&from));
+            s.replace(&from, &format!("spMk {attr}"))
+        });
+        assert!(pres.warnings.is_empty(), "{attr}");
+        assert_eq!(pres.slides[0].comments[0].anchor_shape, want, "{attr}");
+        assert_unchanged_save(&pkg, &pres);
+    }
+}
+
 /// 壊れたコメントの部品は資料を落とさず、そのスライドのコメントを空にして警告を積む（AC-045、D-022）。
 #[test]
 fn comments_broken_part_warns() {
-    let (pkg, pres) = patched("ppt/comments/modernComment_1.xml", |s| {
-        s[..s.len() / 2].to_owned()
-    });
+    let (pkg, pres) = patched(PART1, |s| s[..s.len() / 2].to_owned());
     assert!(pres.slides[0].comments.is_empty());
     assert_eq!(pres.slides[1].comments.len(), 1);
     assert_eq!(
@@ -103,9 +131,7 @@ fn comments_broken_part_warns() {
     assert_unchanged_save(&pkg, &pres);
 
     // 根が cmLst でない部品も壊れた扱い
-    let (_, pres) = patched("ppt/comments/modernComment_2.xml", |s| {
-        s.replace("p188:cmLst", "p188:other")
-    });
+    let (_, pres) = patched(PART2, |s| s.replace("p188:cmLst", "p188:other"));
     assert!(pres.slides[1].comments.is_empty());
     assert_eq!(pres.warnings[0].slide, Some(1));
 }
@@ -130,7 +156,10 @@ fn comments_broken_authors_warns() {
 #[test]
 fn comments_outside_relation_not_followed() {
     let (pkg, pres) = patched("ppt/slides/_rels/slide1.xml.rels", |s| {
-        s.replace("../comments/modernComment_1.xml", "../../../../etc/passwd")
+        s.replace(
+            "../comments/modernComment_100_1A2B3D00.xml",
+            "../../../../etc/passwd",
+        )
     });
     assert!(pres.slides[0].comments.is_empty());
     assert_eq!(pres.slides[1].comments.len(), 1);
@@ -138,7 +167,7 @@ fn comments_outside_relation_not_followed() {
 
     let (_, pres) = patched("ppt/slides/_rels/slide1.xml.rels", |s| {
         s.replace(
-            r#"Target="../comments/modernComment_1.xml""#,
+            r#"Target="../comments/modernComment_100_1A2B3D00.xml""#,
             r#"Target="https://example.invalid/c.xml" TargetMode="External""#,
         )
     });

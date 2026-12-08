@@ -196,6 +196,9 @@ pub struct Comment {
     pub body: TextBody,
     /// スライド上の印の位置（EMU に換算済み。換算は ppew-ooxml）。新形式で `pos` が無ければ `None`。
     pub position: Option<(Emu, Emu)>,
+    /// 付け先の図形の番号（`ac:spMk/@id` = その図形の `Shape::id`。D-118）。
+    /// スライドに付けた・従来の形式・値が壊れているときは `None`。
+    pub anchor_shape: Option<u32>,
     /// 解決済み（`status` が `resolved`・`closed`）。D-024 (2)。
     pub resolved: bool,
     /// 返信（新形式 `p188:replyLst`）。従来の形式には無い。
