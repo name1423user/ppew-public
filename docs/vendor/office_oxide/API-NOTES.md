@@ -17,3 +17,11 @@ doc.plain_text();
 - `CharFormat.font_size` はポイント、`color` は sRGB を直接指定したときだけ。箇条書きの記号は公開されていない。
 - `PptImage.index` は OfficeArtFOPT の `pib`（1始まり）から1を引いた値。
 - 表（`TableBlock`）は文字だけで座標が無い。.ppt の表は図形のグループなので、ppew はグループとして描く。
+
+## .doc（Word 97-2003）の読み込み（WR-M0-4c、2026-12-08。行は office_oxide-0.1.17 のソース）
+
+- 入口: `Document::open_with(path, &ParseOptions)`（lib.rs:533）／`Document::from_reader_with(reader, DocumentFormat::Doc, &ParseOptions)`（lib.rs:550、reader は `Read + Seek + Send + 'static`）。内容は `to_ir() -> DocumentIR`（lib.rs:1036、型は ir.rs）。`DocDocument::images()`・`warnings()`（doc/document.rs:761・751）。
+- 取れる: 段落の配置・インデント・前後と行の間隔・スタイル名・タブ（convert_doc.rs:498-512）、見出し、文字の太字・斜体・下線・色・大きさ・取り消し線・上下付き・蛍光・リンク（:1071-1156）、リスト、表の行とセル（結合・見出し行、:624-650）。
+- 取れない: フォント名・字間、表の列幅・罫線・背景・行の高さ、画像の位置と大きさ（画像はデータと形式だけで最後の節の末尾にまとまる。convert_doc.rs:310、convert_xls.rs:377-395）。
+- 上限: `ParseOptions { limits, on_incomplete, .. }`（options.rs:38、non_exhaustive なので `default()`・`Limits::strict()` から作る）。`_with` の上限はその呼び出し中・スレッドごと（`set_max_*`・`Limits::apply()` はプロセス全体）。.doc で効くのは `text_chars`（既定 256Mi）と `memory_bytes`（既定 1GiB、画像）だけ。zip 系は効かない。ppew-core の `Limits` は zip 専用なので .doc には別に要る。
+- panic: open 系は別スレッドで `Err(OfficeError::Panic)` になる（lib.rs:195-225）が、`to_ir()`・`plain_text()`・`OnIncomplete::Error` の解析後の経路は捕まえない。ppew 側で別スレッドか catch_unwind が要る。
