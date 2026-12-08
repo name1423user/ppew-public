@@ -325,3 +325,8 @@
 - キーチェーン: gpui の credentials API（依存を足さない）。呼ぶのは ppew-pdf だけで、pdfcore・ocr は借りた slice を受ける。PPEW の控えは消すが、gpui 内の写しは消えない（SPEC:173 の残り。呼ぶ所に shortcut 印）。
 - 署名（版は PD-M1-4 で固定）: RustCrypto の cms・x509-cert・rsa・p256・sha2 の新しい世代。.p12 は `pkcs12` で古い暗号化（3DES・RC2）の .pfx が開けるかを先に確かめ、だめなら p12-keystore（der の版が合うこと）。M1-4 で確かめる: RUSTSEC-2023-0071 の修正版の記載（無ければ「署名は手元で通信しないので時間の計測はできない」を理由に）、各 crate の最低 Rust 版と 1.98.1。
 - 依存を足す手順では `cargo tree -e normal -i` で hyper・reqwest・ureq・rustls・native-tls・curl が無いことを確かめる。アドバイザーに確認。
+
+## D-111 PDF に着手（G-10・G-11・G-12）（仮決め（自走）、2026-12-08、PD-M0-1）
+- G-10: D-110 の順なので「前のアプリ」は Sheets。SH-M5-6 まで完了（残りは ⏸ SH-M5-7）、版上げの PR の CI（run 47983094213）で macos・windows の check.sh が合格（main のマージの run 47983899161 は後の push で取り消し）。
+- G-11=A: PDF の節目で小さい番号を上げる（M0 は 1.6.3）。MVP を終えたアプリが次の真ん中の番号を取る（SH-M5-7 の 1.7.0 は仮）。
+- G-12: このリポジトリに crate を足す。`/adapt` しない。ppew-core は workspace 依存、テストは各 crate の tests/、計測の bin は `pdf-bench-open`。アドバイザーに確認。
