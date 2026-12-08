@@ -430,7 +430,7 @@
   - [x] **SH-M5-5r4** crates/ppew-sheets/README.md の「まだ保存できない変更」を今の事実に直す（指摘5）｜担当 sheets-ui
   - [x] **SH-M5-5r5**（D-087） lead: AC-005 の警告は開いたときに1回（自動保存があるため）を DECISIONS に（指摘11）
 - [ ] **SH-M5-6b** AC-004・023・024・030 を閉じる見本テストを ppew-sml の roundtrip・calc_match に足し、リードが Mac で回す｜担当 sheets-engine → lead
-- [ ] **SH-M5-6** T04-b AC-001〜035 の判定（grader が check.sh を回して PROGRESS に記録・PROGRESS の並びを直す・CHECKS の Sheets 表を今に合わせる）、`docs/EXCEL_PARITY.md`、`/preflight`、版は判定時にアドバイザーに確認（D-037 なら真ん中を上げて 1.6.0、AC が未達なら D-035 の前例で小さい番号）｜担当 grader → lead
+- [ ] **SH-M5-6** T04-b AC-001〜035 の判定（grader が check.sh を回して PROGRESS に記録・PROGRESS の並びを直す・CHECKS の Sheets 表を今に合わせる）、`docs/EXCEL_PARITY.md`、`/preflight`、版は判定時にアドバイザーに確認（D-037 なら真ん中を上げて 1.7.0、AC が未達なら D-035 の前例で小さい番号）｜担当 grader → lead
 
 ### Writer（writer/PLAN.md）
 
