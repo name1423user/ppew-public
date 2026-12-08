@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hayro_syntax::object::{Dict as HDict, Object as HObject, Stream as HStream};
+use hayro_syntax::object::{Array as HArray, Dict as HDict, Object as HObject, Stream as HStream};
 use hayro_syntax::reader::{Reader, ReaderContext, ReaderExt};
 use lopdf::{DecompressError, Dictionary, Document, Object, ObjectId, Stream, dictionary};
 
@@ -450,6 +450,74 @@ fn measure(meter: &mut Meter<'_>, stream: &HStream<'_>) -> Result<(), OpenError>
         })
         .collect();
     meter.expand(&filters, &stream.raw_data())?;
+    Ok(())
+}
+
+/// どちらのパーサーも xref の項目の表を、オブジェクト数を数える前に作る。その前に、書かれた件数を断る。
+/// 見るのは `trailer` の `/Size`、xref ストリーム（直下に `/W` と `/Size`。`/Type` はどちらも見ない）の
+/// `/Size`、全 xref ストリームの `/Index` の件数（無ければ `/Size`）の合計。
+// shortcut: 従来の xref 表の行は数えない（1行 20 バイトで入力の上限まで）。要るなら小節の見出しも足す
+pub(super) fn declared(data: &[u8], limits: &Limits) -> Result<(), OpenError> {
+    // 件数には、オブジェクトでない 0 番の項目が入る。
+    let max = limits.max_objects.saturating_add(1) as u64;
+    let over = Err(OpenError::TooLarge(Limit::Objects));
+    let ctx = ReaderContext::dummy();
+    let mut entries = 0u64;
+    let mut read = 0usize;
+    for at in 0..data.len() {
+        let rest = data.get(at..).unwrap_or_default();
+        let (keyword, trailer) = if rest.starts_with(b"obj") {
+            (3, false)
+        } else if rest.starts_with(b"trailer") {
+            (7, true)
+        } else {
+            continue;
+        };
+        let mut reader = Reader::new(rest.get(keyword..).unwrap_or_default());
+        reader.skip_white_spaces_and_comments();
+        let opens = reader.tail().is_some_and(|t| t.starts_with(b"<<"));
+        let dict = reader.read_with_context::<HDict<'_>>(&ctx);
+        // 長いコメントや閉じない辞書の中に鍵の語を並べると二乗になるので、読んだ量に累計の上限をかける。
+        // 失敗した読みは位置が戻るので、残り全部を読んだとみなす。
+        read = read.saturating_add(if opens && dict.is_none() {
+            rest.len()
+        } else {
+            reader.offset()
+        });
+        if read > limits.max_total_bytes {
+            return Err(OpenError::TooLarge(Limit::Total));
+        }
+        let Some(dict) = dict else {
+            continue;
+        };
+        // 他の辞書の /Size（添付ファイルの大きさなど）は件数ではない。
+        let stream = !trailer && dict.get::<HArray<'_>>(b"W").is_some();
+        let Some(size) = dict.get::<i64>(b"Size").filter(|_| trailer || stream) else {
+            continue;
+        };
+        let size = u64::try_from(size).unwrap_or(0);
+        if size > max {
+            return over;
+        }
+        if !stream {
+            continue;
+        }
+        match dict.get::<HArray<'_>>(b"Index") {
+            Some(index) => {
+                let mut numbers = index.iter::<i64>();
+                while let (Some(_), Some(count)) = (numbers.next(), numbers.next()) {
+                    entries = entries.saturating_add(u64::try_from(count).unwrap_or(0));
+                    if entries > max {
+                        return over;
+                    }
+                }
+            }
+            None => entries = entries.saturating_add(size),
+        }
+        if entries > max {
+            return over;
+        }
+    }
     Ok(())
 }
 

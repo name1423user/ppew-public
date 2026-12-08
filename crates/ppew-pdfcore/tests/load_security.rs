@@ -266,6 +266,97 @@ mod load_security {
         );
     }
 
+    /// 書かれた件数（0 番を含むので、上限 + 1 まで）。実際のオブジェクトは4個。
+    #[test]
+    fn declared_trailer_size() {
+        let text = String::from_utf8(valid()).unwrap();
+        let make = |size: &str| text.replace("/Size 5", size).into_bytes();
+        let limits = Limits {
+            max_objects: 1000,
+            ..Limits::default()
+        };
+        boundary(
+            &make("/Size 1001"),
+            &make("/S#69ze %c\n 1002"),
+            &limits,
+            Limit::Objects,
+        );
+        boundary(
+            &make("/Size 1000001"),
+            &make("/Size 1000002"),
+            &Limits::default(),
+            Limit::Objects,
+        );
+    }
+
+    /// xref ストリームの /Index の件数（無ければ /Size）は、全部の合計で見る。
+    #[test]
+    fn declared_xref_stream_entries() {
+        let limits = Limits {
+            max_objects: 10,
+            ..Limits::default()
+        };
+        let xref = |keys: &str| stream(&format!("/W [1 2 1] {keys}"), b"");
+        let make = |a: &str, b: &str| doc_with(PAGE, vec![xref(a), xref(b)]);
+        let five = "/Size 5 /Index [0 2 9 3]";
+        for (ok, over) in [
+            ("/Size 5 /Index [0 6]", "/Size 5 /Index [0 7]"),
+            ("/Size 6", "/Size 7"),
+            ("/Size 5 /In#64ex [0 6]", "/Size 5 /In#64ex [0 7]"),
+            // hayro は実数も整数として読む
+            ("/Size 6.0", "/Size 7.0"),
+            ("/Size 5 /Index [0 6.0]", "/Size 5 /Index [0 7.0]"),
+        ] {
+            boundary(&make(five, ok), &make(five, over), &limits, Limit::Objects);
+        }
+        // `obj` と辞書の間のコメント
+        let text = String::from_utf8(make(five, "/Size 7")).unwrap();
+        let commented = text.replace(" obj\n<<", " obj %c\n<<");
+        assert_eq!(
+            open(commented.as_bytes(), &limits),
+            Err(OpenError::TooLarge(Limit::Objects))
+        );
+        // xref でない辞書の /Size（添付ファイルの大きさ）や、負の値は件数にしない
+        let attachment = stream("/Type /EmbeddedFile /Params << /Size 5000000 >>", b"");
+        for data in [
+            with(attachment),
+            with(obj("<< /Size 5000000 >>")),
+            make(five, "/Size -1"),
+        ] {
+            assert_eq!(open(&data, &limits), Ok(()));
+        }
+    }
+
+    /// 閉じない辞書が並んでも、下見の読み直しは累計の上限で止まる。
+    #[test]
+    fn unclosed_dictionaries_are_bounded() {
+        let data = with(stream("", &b"obj<</A(".repeat(500)));
+        assert_eq!(
+            open(&data, &small()),
+            Err(OpenError::TooLarge(Limit::Total))
+        );
+        let data = with(stream("", b"obj<</A("));
+        assert_eq!(open(&data, &small()), Ok(()));
+    }
+
+    /// xref ストリームで保存した普通の文書は、ちょうどの上限で開く。
+    #[test]
+    fn xref_stream_document_opens() {
+        let mut doc = open_lopdf(&valid(), "", &Limits::default()).unwrap();
+        let mut data = Vec::new();
+        doc.save_modern(&mut data).unwrap();
+        assert!(data.windows(5).any(|w| w == b"/XRef"));
+        let count = open_lopdf(&data, "", &Limits::default())
+            .unwrap()
+            .objects
+            .len();
+        let limits = Limits {
+            max_objects: count,
+            ..Limits::default()
+        };
+        assert_eq!(open(&data, &limits), Ok(()));
+    }
+
     #[test]
     fn page_count() {
         let pages = |n: usize| {
@@ -604,6 +695,12 @@ mod load_security {
             .bytes(),
         );
         assert_eq!(open(&data, &small()), Ok(()));
+        // 何度も出る /Size は足さない
+        let limits = Limits {
+            max_objects: 4,
+            ..small()
+        };
+        assert_eq!(open(&data, &limits), Ok(()));
     }
 
     /// 軽い壊れは直して開く。

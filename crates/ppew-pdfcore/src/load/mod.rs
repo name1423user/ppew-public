@@ -58,6 +58,7 @@ pub fn open_lopdf(
         return Err(OpenError::TooLarge(Limit::Input));
     }
     guard(|| {
+        scan::declared(data, limits)?;
         let doc = counted::load(data, password, limits)?;
         // 復号できないと中身が読み込まれず下見が空になるので、ここで止める。
         if let Ok(encrypt) = doc.trailer.get(b"Encrypt") {
