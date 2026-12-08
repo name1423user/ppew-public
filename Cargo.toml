@@ -26,6 +26,10 @@ parley = { version = "0.13.0", features = ["complex-scripts"] }
 # GPUI は Zed v1.29.2 に固定（docs/DECISIONS.md D-003）。変更は先にるりあに確認
 gpui = { git = "https://github.com/zed-industries/zed", rev = "2de9e435a5d98657f35c260b5f4dd0979df659e6" }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "2de9e435a5d98657f35c260b5f4dd0979df659e6", default-features = false, features = ["font-kit", "wayland", "x11"] }
+# PDF の解釈（hayro）と書き込み（lopdf）。ppew-pdfcore だけが使う（D-112）
+hayro-syntax = "=0.10.0"
+hayro-interpret = "=0.10.0"
+lopdf = { version = "=0.48.0", default-features = false }
 
 # cargo mutants 専用（.cargo/mutants.toml）。デバッグ情報を出さず、ビルドとリンクを軽くする。
 [profile.mutants]

@@ -8,3 +8,6 @@ publish.workspace = true
 
 [dependencies]
 ppew-core.workspace = true
+hayro-interpret.workspace = true
+hayro-syntax.workspace = true
+lopdf.workspace = true

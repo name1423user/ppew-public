@@ -1,0 +1,549 @@
+//! 壊れた PDF と上限（AC-025、D-114）。見本はすべてここで作る。
+
+mod load_security {
+    use ppew_pdfcore::load::{Limit, Limits, OpenError, open_hayro, open_lopdf};
+
+    const CATALOG: &str = "<< /Type /Catalog /Pages 2 0 R >>";
+    const ONE_PAGE: &str = "<< /Type /Pages /Kids [3 0 R] /Count 1 >>";
+    const PAGE: &str = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>";
+
+    /// 番号 1 からのオブジェクトを並べ、相互参照表を付ける。
+    fn build(objects: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend(format!("{} 0 obj\n", i + 1).bytes());
+            out.extend(body);
+            out.extend(b"\nendobj\n");
+        }
+        let xref = out.len();
+        let size = objects.len() + 1;
+        out.extend(format!("xref\n0 {size}\n0000000000 65535 f \n").bytes());
+        for o in offsets {
+            out.extend(format!("{o:010} 00000 n \n").bytes());
+        }
+        out.extend(
+            format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes(),
+        );
+        out
+    }
+
+    fn obj(s: &str) -> Vec<u8> {
+        s.as_bytes().to_vec()
+    }
+
+    fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
+        let mut out = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        out.extend(data);
+        out.extend(b"\nendstream");
+        out
+    }
+
+    /// 1ページの文書に、4 番からのオブジェクトを足す。
+    fn doc_with(page: &str, extra: Vec<Vec<u8>>) -> Vec<u8> {
+        let mut objects = vec![obj(CATALOG), obj(ONE_PAGE), obj(page)];
+        objects.extend(extra);
+        build(&objects)
+    }
+
+    fn with(extra: Vec<u8>) -> Vec<u8> {
+        doc_with(PAGE, vec![extra])
+    }
+
+    fn valid() -> Vec<u8> {
+        doc_with(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+            vec![stream("", b"0 0 10 10 re f")],
+        )
+    }
+
+    fn deflate(data: &[u8]) -> Vec<u8> {
+        let mut s = lopdf::Stream::new(lopdf::Dictionary::new(), data.to_vec());
+        s.compress().unwrap();
+        assert!(s.dict.has(b"Filter"), "圧縮されていない");
+        s.content
+    }
+
+    fn zeros(n: usize) -> Vec<u8> {
+        deflate(&vec![0; n])
+    }
+
+    /// 最初の固定ハフマンの塊が窓より前を指し、空の塊でバイトにそろえてから `body` が続く。
+    fn before_window(body: &[u8]) -> Vec<u8> {
+        [&[0x02, 0x02, 0, 0, 0, 0, 0xFF, 0xFF][..], body].concat()
+    }
+
+    /// 両方の経路が同じ結果になることも確かめる。
+    fn open(data: &[u8], limits: &Limits) -> Result<(), OpenError> {
+        let a = open_lopdf(data, "", limits).map(drop);
+        let b = open_hayro(data.to_vec(), "", limits).map(drop);
+        assert_eq!(a, b, "lopdf と hayro の経路が違う");
+        a
+    }
+
+    fn small() -> Limits {
+        Limits {
+            max_stream_bytes: 100_000,
+            max_total_bytes: 250_000,
+            ratio_floor_bytes: 1 << 30,
+            ..Limits::default()
+        }
+    }
+
+    /// `ok` はちょうどで開き、`over` は1つ超えで `limit` に当たる。
+    fn boundary(ok: &[u8], over: &[u8], limits: &Limits, limit: Limit) {
+        assert_eq!(open(ok, limits), Ok(()), "{limit:?} ちょうど");
+        assert_eq!(
+            open(over, limits),
+            Err(OpenError::TooLarge(limit)),
+            "{limit:?} 超え"
+        );
+    }
+
+    #[test]
+    fn valid_file_opens() {
+        let pdf = open_hayro(valid(), "", &Limits::default()).unwrap();
+        assert_eq!(pdf.pages().len(), 1);
+    }
+
+    #[test]
+    fn input_size() {
+        let data = valid();
+        let mut limits = Limits {
+            max_input_bytes: data.len(),
+            ..Limits::default()
+        };
+        assert_eq!(open(&data, &limits), Ok(()));
+        limits.max_input_bytes -= 1;
+        assert_eq!(open(&data, &limits), Err(OpenError::TooLarge(Limit::Input)));
+    }
+
+    #[test]
+    fn stream_size() {
+        let make = |n| with(stream("/Filter /FlateDecode", &zeros(n)));
+        boundary(&make(100_000), &make(100_001), &small(), Limit::Stream);
+        // 圧縮していないストリームも
+        let plain = |n| with(stream("", &vec![b' '; n]));
+        boundary(&plain(100_000), &plain(100_001), &small(), Limit::Stream);
+    }
+
+    /// 下見の数え方が、hayro が実際に展開する量と一致すること（見出しなし・窓より前の参照も）。
+    #[test]
+    fn counts_what_hayro_decodes() {
+        let packed = zeros(200_000);
+        let headerless = packed[2..packed.len() - 4].to_vec();
+        for data in [packed, headerless.clone(), before_window(&headerless)] {
+            let file = with(stream("/Filter /FlateDecode", &data));
+            let pdf = open_hayro(file.clone(), "", &Limits::default()).unwrap();
+            let len = pdf
+                .objects()
+                .into_iter()
+                .find_map(|o| match o {
+                    hayro_syntax::object::Object::Stream(s) => Some(s.decoded().unwrap().len()),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(len >= 200_000);
+            let mut limits = Limits {
+                max_stream_bytes: len,
+                ratio_floor_bytes: 1 << 30,
+                ..Limits::default()
+            };
+            assert_eq!(open(&file, &limits), Ok(()));
+            limits.max_stream_bytes -= 1;
+            assert_eq!(
+                open(&file, &limits),
+                Err(OpenError::TooLarge(Limit::Stream))
+            );
+        }
+    }
+
+    /// 相互参照ストリームとオブジェクトストリームを使う、普通の PDF が開けること。
+    #[test]
+    fn compressed_xref_file_opens() {
+        let mut doc = lopdf::Document::load_mem(&valid()).unwrap();
+        let mut data = Vec::new();
+        doc.save_modern(&mut data).unwrap();
+        assert!(data.windows(6).any(|w| w == b"ObjStm"));
+        assert_eq!(open(&data, &Limits::default()), Ok(()));
+    }
+
+    #[test]
+    fn default_stream_limit_stops_a_bomb() {
+        let data = with(stream("/Filter /FlateDecode", &zeros((64 << 20) + 1)));
+        assert_eq!(
+            open(&data, &Limits::default()),
+            Err(OpenError::TooLarge(Limit::Stream))
+        );
+    }
+
+    #[test]
+    fn total_size() {
+        let make = |last| {
+            let s = |n| stream("/Filter /FlateDecode", &zeros(n));
+            doc_with(PAGE, vec![s(100_000), s(100_000), s(last)])
+        };
+        boundary(&make(50_000), &make(50_001), &small(), Limit::Total);
+    }
+
+    #[test]
+    fn ratio() {
+        let packed = zeros(100_000);
+        let data = with(stream("/Filter /FlateDecode", &packed));
+        // ちょうど: 展開後 = 元 × 倍率 を超えない最小の倍率
+        let max_ratio = 100_000usize.div_ceil(packed.len());
+        let mut limits = Limits {
+            max_ratio,
+            ratio_floor_bytes: 100_000,
+            ..Limits::default()
+        };
+        assert_eq!(open(&data, &limits), Ok(()));
+        limits.max_ratio = max_ratio - 1;
+        assert_eq!(open(&data, &limits), Err(OpenError::TooLarge(Limit::Ratio)));
+        // 下限より小さければ倍率は見ない
+        limits.ratio_floor_bytes = 100_001;
+        assert_eq!(open(&data, &limits), Ok(()));
+    }
+
+    #[test]
+    fn nesting_depth() {
+        // 辞書1段 + 配列 n 段
+        let nested = |n: usize| with(obj(&format!("<< /A {}{} >>", "[".repeat(n), "]".repeat(n))));
+        boundary(&nested(63), &nested(64), &Limits::default(), Limit::Nesting);
+    }
+
+    #[test]
+    fn reference_chain() {
+        let chain = |hops: usize| {
+            // 4 → 5 → … と参照だけのオブジェクトが hops 個、最後は数
+            let mut extra: Vec<_> = (0..hops).map(|i| obj(&format!("{} 0 R", i + 5))).collect();
+            extra.push(obj("1"));
+            doc_with(PAGE, extra)
+        };
+        boundary(&chain(64), &chain(65), &Limits::default(), Limit::Nesting);
+    }
+
+    #[test]
+    fn form_depth() {
+        let forms = |n: usize| {
+            let extra = (0..n)
+                .map(|i| {
+                    if i + 1 == n {
+                        stream("/Subtype /Form", b"f")
+                    } else {
+                        let dict = format!(
+                            "/Subtype /Form /Resources << /XObject << /N {} 0 R >> >>",
+                            i + 5
+                        );
+                        stream(&dict, b"q /N Do Q")
+                    }
+                })
+                .collect();
+            doc_with(PAGE, extra)
+        };
+        boundary(&forms(16), &forms(17), &Limits::default(), Limit::FormDepth);
+        // 共有の Resources に自分が載っていても、呼ばなければ数えない
+        let shared = with(stream(
+            "/Subtype /Form /Resources << /XObject << /N 4 0 R >> >>",
+            b"f",
+        ));
+        assert_eq!(open(&shared, &Limits::default()), Ok(()));
+    }
+
+    #[test]
+    fn object_count() {
+        let data = valid(); // 4個
+        let mut limits = Limits {
+            max_objects: 4,
+            ..Limits::default()
+        };
+        assert_eq!(open(&data, &limits), Ok(()));
+        limits.max_objects = 3;
+        assert_eq!(
+            open(&data, &limits),
+            Err(OpenError::TooLarge(Limit::Objects))
+        );
+    }
+
+    #[test]
+    fn page_count() {
+        let pages = |n: usize| {
+            let kids = "3 0 R ".repeat(n);
+            build(&[
+                obj(CATALOG),
+                obj(&format!("<< /Type /Pages /Kids [{kids}] /Count {n} >>")),
+                obj(PAGE),
+            ])
+        };
+        let limits = Limits {
+            max_pages: 3,
+            ..Limits::default()
+        };
+        boundary(&pages(3), &pages(4), &limits, Limit::Pages);
+    }
+
+    #[test]
+    fn image_pixels() {
+        let image = |w: u32, h: u32| {
+            with(stream(
+                &format!("/Subtype /Image /Width {w} /Height {h}"),
+                b"x",
+            ))
+        };
+        boundary(
+            &image(6000, 4000),
+            &image(24_000_001, 1),
+            &Limits::default(),
+            Limit::ImagePixels,
+        );
+    }
+
+    /// `plain` を利用者パスワード "user" で暗号化する。
+    fn encrypted(plain: &[u8]) -> Vec<u8> {
+        let mut doc = lopdf::Document::load_mem(plain).unwrap();
+        let id = lopdf::Object::string_literal("0123456789abcdef");
+        doc.trailer.set("ID", vec![id.clone(), id]);
+        let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V2 {
+            document: &doc,
+            owner_password: "owner",
+            user_password: "user",
+            key_length: 128,
+            permissions: lopdf::Permissions::all(),
+        })
+        .unwrap();
+        doc.encrypt(&state).unwrap();
+        let mut data = Vec::new();
+        doc.save_to(&mut data).unwrap();
+        data
+    }
+
+    #[test]
+    fn password() {
+        let data = encrypted(&valid());
+        let limits = Limits::default();
+        for wrong in ["", "nope"] {
+            let a = open_lopdf(&data, wrong, &limits).map(drop);
+            let b = open_hayro(data.clone(), wrong, &limits).map(drop);
+            assert_eq!((a, b), (Err(OpenError::Password), Err(OpenError::Password)));
+        }
+        let pdf = open_hayro(data, "user", &limits).unwrap();
+        assert_eq!(pdf.pages().len(), 1);
+    }
+
+    #[test]
+    fn bomb_inside_encrypted_file() {
+        let data = encrypted(&with(stream("/Filter /FlateDecode", &zeros(200_000))));
+        let expected = Err(OpenError::TooLarge(Limit::Stream));
+        assert_eq!(open_lopdf(&data, "user", &small()).map(drop), expected);
+        assert_eq!(open_hayro(data, "user", &small()).map(drop), expected);
+    }
+
+    #[test]
+    fn page_contents_total() {
+        let page = |last| {
+            doc_with(
+                "<< /Type /Page /Parent 2 0 R /Contents [4 0 R 5 0 R] >>",
+                vec![
+                    stream("", &vec![b' '; 50_000]),
+                    stream("", &vec![b' '; last]),
+                ],
+            )
+        };
+        boundary(&page(50_000), &page(50_001), &small(), Limit::Stream);
+    }
+
+    /// `/Pages` の節が `n` 段重なった下に1ページ。
+    fn page_tree(n: usize) -> Vec<u8> {
+        let mut objects = vec![obj(CATALOG)];
+        for i in 0..n {
+            objects.push(obj(&format!("<< /Type /Pages /Kids [{} 0 R] >>", i + 3)));
+        }
+        objects.push(obj(PAGE));
+        build(&objects)
+    }
+
+    #[test]
+    fn page_tree_depth() {
+        boundary(
+            &page_tree(64),
+            &page_tree(65),
+            &Limits::default(),
+            Limit::Nesting,
+        );
+    }
+
+    /// 開いてはいけないもの（SPEC:137 の 20 種以上）。両方の経路で落ちずに Err になる。
+    #[test]
+    fn broken_files_are_rejected() {
+        use OpenError::{Invalid, TooLarge};
+        let flate = |data: &[u8]| with(stream("/Filter /FlateDecode", data));
+        let text = String::from_utf8(valid()).unwrap();
+        let packed = zeros(200_000);
+        let headerless = packed[2..packed.len() - 4].to_vec();
+        let deep_catalog = build(&[
+            obj(&format!(
+                "<< /Type /Catalog /Pages 2 0 R /A {}{} >>",
+                "[".repeat(80),
+                "]".repeat(80)
+            )),
+            obj(ONE_PAGE),
+            obj(PAGE),
+        ]);
+        let repeated = doc_with(
+            "<< /Type /Page /Parent 2 0 R /Contents [4 0 R 4 0 R 4 0 R] >>",
+            vec![stream("", &vec![b' '; 40_000])],
+        );
+        let cases: Vec<(&str, Vec<u8>, OpenError)> = vec![
+            ("空", Vec::new(), Invalid),
+            ("PDF でない", b"hello, world".repeat(100), Invalid),
+            ("見出しだけ", b"%PDF-1.7\n".to_vec(), Invalid),
+            ("途中で切れた", valid()[..40].to_vec(), Invalid),
+            (
+                "相互参照表が壊れ中身も無い",
+                b"%PDF-1.7\nxref\n0 9\nzz\ntrailer\n<<\nstartxref\n99999\n%%EOF".to_vec(),
+                Invalid,
+            ),
+            ("Pages が無い物を指す", build(&[obj(CATALOG)]), Invalid),
+            (
+                "Pages が無い",
+                build(&[obj("<< /Type /Catalog >>")]),
+                Invalid,
+            ),
+            (
+                "ページ0枚",
+                build(&[obj(CATALOG), obj("<< /Type /Pages /Kids [] /Count 0 >>")]),
+                Invalid,
+            ),
+            (
+                "ページの木が循環",
+                build(&[obj(CATALOG), obj("<< /Type /Pages /Kids [2 0 R] >>")]),
+                Invalid,
+            ),
+            ("ページの木が深い", page_tree(70), TooLarge(Limit::Nesting)),
+            (
+                "参照の循環",
+                doc_with(PAGE, vec![obj("5 0 R"), obj("4 0 R")]),
+                TooLarge(Limit::Nesting),
+            ),
+            ("辞書の深い入れ子", deep_catalog, TooLarge(Limit::Nesting)),
+            (
+                "閉じない非常に深い入れ子",
+                build(&[obj(&"[".repeat(100_000)), obj(ONE_PAGE), obj(PAGE)]),
+                Invalid,
+            ),
+            ("圧縮爆弾", flate(&packed), TooLarge(Limit::Stream)),
+            (
+                "見出しの無い圧縮爆弾",
+                flate(&headerless),
+                TooLarge(Limit::Stream),
+            ),
+            (
+                "窓より前を指す圧縮爆弾",
+                flate(&before_window(&headerless)),
+                TooLarge(Limit::Stream),
+            ),
+            (
+                "二重の圧縮爆弾",
+                with(stream(
+                    "/Filter [/FlateDecode /FlateDecode]",
+                    &deflate(&packed.repeat(20)),
+                )),
+                TooLarge(Limit::Stream),
+            ),
+            (
+                "別名のキーの圧縮爆弾",
+                with(stream("/F /Fl", &packed)),
+                TooLarge(Limit::Stream),
+            ),
+            (
+                "連長の爆弾",
+                with(stream("/Filter /RunLengthDecode", &[129, 0].repeat(1000))),
+                TooLarge(Limit::Stream),
+            ),
+            (
+                "オブジェクトストリームの爆弾",
+                with(stream(
+                    "/Type /ObjStm /N 0 /First 0 /Filter /FlateDecode",
+                    &packed,
+                )),
+                TooLarge(Limit::Stream),
+            ),
+            ("内容の繰り返し", repeated, TooLarge(Limit::Stream)),
+            (
+                "フィルタが多すぎる",
+                with(stream(
+                    &format!("/Filter [{}]", "/ASCIIHexDecode ".repeat(17)),
+                    b"00",
+                )),
+                Invalid,
+            ),
+            (
+                "巨大な画像",
+                with(stream("/Subtype /Image /Width 100000 /Height 100000", b"x")),
+                TooLarge(Limit::ImagePixels),
+            ),
+            (
+                "CCITT の巨大な列数",
+                with(stream(
+                    "/Subtype /Image /Width 1 /Height 100000 /Filter /CCITTFaxDecode \
+                     /DecodeParms << /Columns 100000 >>",
+                    b"x",
+                )),
+                TooLarge(Limit::ImagePixels),
+            ),
+            (
+                "自分を呼ぶフォーム",
+                with(stream(
+                    "/Subtype /Form /Resources << /XObject << /N 4 0 R >> >>",
+                    b"/N Do",
+                )),
+                TooLarge(Limit::FormDepth),
+            ),
+            (
+                "知らない暗号化",
+                text.replace(
+                    "/Root 1 0 R",
+                    "/Root 1 0 R /Encrypt << /Filter /Nope >> /ID [(a) (a)]",
+                )
+                .into_bytes(),
+                Invalid,
+            ),
+        ];
+        assert!(cases.len() >= 20);
+        let mut wrong = Vec::new();
+        for (name, data, expected) in cases {
+            let a = open_lopdf(&data, "", &small()).map(drop);
+            let b = open_hayro(data, "", &small()).map(drop);
+            if (a, b) != (Err(expected), Err(expected)) {
+                wrong.push((name, a, b));
+            }
+        }
+        assert_eq!(wrong, [], "期待と違う");
+    }
+
+    /// 直して読める壊れ方と、でたらめに書き換えた物。結果は問わず、落ちないこと。
+    #[test]
+    fn damaged_files_do_not_panic() {
+        let good = valid();
+        let text = String::from_utf8(good.clone()).unwrap();
+        let mut variants = vec![
+            text.replace("startxref\n", "startxref\n1").into_bytes(),
+            text.replace("%%EOF", "").into_bytes(),
+            text.replace("/Length 14", "/Length 99999").into_bytes(),
+            [b"junk\n".to_vec(), good.clone()].concat(),
+        ];
+        for i in 0..good.len() {
+            for byte in [0, b'(', b'<', b'9'] {
+                let mut v = good.clone();
+                v[i] = byte;
+                variants.push(v);
+            }
+            variants.push(good[..i].to_vec());
+        }
+        for data in variants {
+            let _ = open_lopdf(&data, "", &Limits::default());
+            let _ = open_hayro(data, "", &Limits::default());
+        }
+    }
+}

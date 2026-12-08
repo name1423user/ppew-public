@@ -1,5 +1,8 @@
-# hayro 下調べ (2026-12-08、公開ページの読み取りのみ。ビルドなし)
-手元の ~/.cargo/registry/src には hayro は無い。出典の略: DR = https://docs.rs/crate
+# hayro (2026-12-08。下調べは公開ページ、PD-M1-1b で依存を足して 0.10.0 のソースと照合)
+出典の略: DR = https://docs.rs/crate
+ソースで確かめた: 版・MSRV・ライセンス・feature、interpret/font の forbid(unsafe)、interpret が syntax の unsafe を有効に
+すること、Device のメソッド、警告3種、フォームの入れ子 50、オブジェクトの入れ子 512、展開の上限が無いこと。
+ほかの行 (OCG・overprint・暗号化の版など) は公開ページのまま。
 
 ## 版・ライセンス
 - hayro-interpret / hayro-syntax とも 0.10.0 (2026-12-07 公開＝昨日)、Apache-2.0 OR MIT、rust-version 1.92。
@@ -12,7 +15,8 @@
 - 直接の依存には無い。interpret: bitflags, hayro-cmap, hayro-font, hayro-postscript, hayro-syntax, kurbo, moxcms, rustc-hash, siphasher, smallvec。
   syntax: miniz_oxide, smallvec, (任意) hayro-ccitt, hayro-jbig2, hayro-jpeg2000, memchr, rustc-hash, zlib-rs, zune-jpeg。
   https://crates.io/api/v1/crates/hayro-interpret/0.10.0/dependencies (syntax も同じ形)
-- 推移的な依存の全体は不明（未確認） (導入時に cargo tree で確かめる)。
+- 推移的にも無い (照合: `cargo tree -p ppew-pdfcore -e normal --target all -i` で hyper・reqwest・ureq・rustls・
+  native-tls・curl はどれも一致なし)。
 
 ## unsafe
 - interpret と font は #![forbid(unsafe_code)] (DR/hayro-interpret/0.10.0/source/src/lib.rs, DR/hayro-font/0.6.0/source/src/lib.rs)。
@@ -45,9 +49,34 @@
 ## 読み込みの上限・暗号化
 - Pdf::new / new_with_password(data, password) -> Result<_, LoadPdfError{Decryption, Invalid}>。
   ファイルサイズ・オブジェクト数の上限は無い (DR/hayro-syntax/0.10.0/source/src/pdf.rs)。
-- Flate / LZW の展開後サイズに上限なし (…/src/filter/lzw_flate.rs。呼び出し側に無いかは不明（未確認）)。
+- 展開に上限も口も無い (照合済み)。`Filter::apply` は非公開、`Stream::decoded*` は無制限の Vec を返す。
+  公開の口は `Stream::raw_data()`・`filters()`・`dict()`。
+- `Pdf::new` の中で xref ストリームとオブジェクトストリームを展開する (xref.rs の `ObjectStream::new`)。壊れた
+  xref の走査 (`fallback`) は見つけたオブジェクトストリームを展開する。
+- Flate は zlib の見出しが無くても、窓より前を指しても (0 とみなす) 展開し、途中の失敗でも読めた分を返す
+  (filter/lzw_flate.rs)。辞書は /F・/DP を /Filter・/DecodeParms より先に読み、知らないフィルタ名は飛ばす
+  (object/stream.rs)。
+- xref の鎖は 256 (xref.rs)。ページの木は反復＋訪問済みの記録でたどる (page.rs)。
+- 画像: DCT は JPEG の見出しの面積が辞書より大きいと辞書の大きさに書き換える (filter/dct.rs。上限は各辺 65535)。
+  CCITT は /Columns × 辞書の高さ。JPX・JBIG2 はデータの中の大きさを使う。dct.rs に unwrap がある。
 - 入れ子: Form XObject 等は 50 (…/hayro-interpret/…/src/context.rs MAX_NESTED_INTERPRETATION_DEPTH)。
   オブジェクトは MAX_OBJECT_NESTING_DEPTH=512 (DR/hayro-syntax/0.10.0/source/src/object/mod.rs)。
 - 暗号化: Standard のみ。V1/2/4/5 (RC4, AES-128/256)、所有者パスワード可 (…/src/crypto/mod.rs)。
   権限 (P) を読む公開の口は見当たらない → AC の権限表示は lopdf 側で。
 - 帰結 (推測): 展開量と時間の上限は外側で用意する必要がある。catch_unwind では OOM・無限ループは止まらない。
+
+## PPEW の下見 (ppew-pdfcore の load) で防げないもの
+下見は lopdf で読んで全ストリームを上限つきで展開し、次に hayro の側のオブジェクトも測る。残る穴:
+- `Pdf::new` の中の展開は、先の下見 (lopdf が見たオブジェクト) でしか守れない。壊れた xref の走査などで hayro だけが
+  見つけるオブジェクトストリームは無制限に展開される。lopdf が緩い読み込みで黙って捨てた物も同じ。
+- lopdf の読み込み中は累計とオブジェクト数をまだ数えていない (1本ごとの上限だけ)。大きいオブジェクトストリームを
+  多数持つ文書は、数える前にメモリを使う。
+- JPX・JBIG2 の本当の画素数、内容ストリームの中のインライン画像 (BI…EI) の展開。
+- 時間 (フォームの呼び出しが扇形に増えるなど)、メモリ不足、スタックあふれ。`catch_unwind` は panic しか止めない。
+- フォームの入れ子 16 は、各フォーム自身の Resources と `/名前 Do` だけを追う (他は hayro の 50)。
+- LZW の数え方は lopdf (weezl) で、hayro の実装と受け付ける範囲が同じとは確かめていない。
+- 最後の段の ASCII85・ASCIIHex が lopdf で失敗すると数えずに通す。hayro がその入力を受け付けるなら、元の4倍までが
+  数えられない。
+- 「間接参照の鎖 64」は参照だけのオブジェクトの連なりに当てる (しおりの /Next のような辞書を通る長い鎖は正当)。
+- panic の文は標準のフックが stderr に出す (ライブラリではフックを替えない)。
+根本から抑えるには、読み込みと描画をメモリ上限つきの別プロセスにする (未決)。

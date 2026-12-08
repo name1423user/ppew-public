@@ -1,0 +1,42 @@
+//! 読み込みの上限（docs/DECISIONS.md D-114）。hayro と lopdf の両方の経路がこの型だけを読む。
+
+const MIB: usize = 1 << 20;
+
+/// 上限の一式。どれも「ちょうど」は通し、超えたら開かない。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Limits {
+    /// 入力ファイルのバイト数。
+    pub max_input_bytes: usize,
+    /// ストリーム1つの展開後（フィルタ1段ごと）。ページ1枚の内容の合計にも使う。
+    pub max_stream_bytes: usize,
+    /// 1つの文書の展開後の累計。
+    pub max_total_bytes: usize,
+    /// 展開後が `ratio_floor_bytes` 以上のストリームの、元の大きさに対する倍率。
+    pub max_ratio: usize,
+    pub ratio_floor_bytes: usize,
+    /// 配列・辞書の入れ子、間接参照の鎖、ページの木の深さ。
+    pub max_nesting_depth: usize,
+    /// フォーム XObject の呼び出しの入れ子。
+    pub max_form_depth: usize,
+    pub max_objects: usize,
+    pub max_pages: usize,
+    /// 画像1枚の画素数（辞書の宣言）。
+    pub max_image_pixels: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_input_bytes: 128 * MIB,
+            max_stream_bytes: 64 * MIB,
+            max_total_bytes: 1024 * MIB,
+            max_ratio: 1000,
+            ratio_floor_bytes: 8 * MIB,
+            max_nesting_depth: 64,
+            max_form_depth: 16,
+            max_objects: 1_000_000,
+            max_pages: 10_000,
+            max_image_pixels: 24_000_000,
+        }
+    }
+}
