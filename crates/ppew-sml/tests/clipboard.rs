@@ -609,6 +609,45 @@ fn clipboard_text_into_merge_part_is_refused() {
 }
 
 #[test]
+fn clipboard_text_trims_only_over_limit_or_to_sheet_end() {
+    let (mut wb, s, _) = book();
+    set(&mut wb, s, 1, 1, "a");
+    // ちょうど上限は選んだ範囲の空の値も書く
+    let line = "\t".repeat(1023) + "\r\n";
+    let want = format!("a{line}{}", line.repeat(1023));
+    assert!(wb.copy_text(s, (1, 1, 1024, 1024)) == want);
+    // 1つ超え（61681 x 17 = 上限 + 1）と行全体は使用範囲で切る
+    assert_eq!(wb.copy_text(s, (1, 1, 61_681, 17)), "a\r\n");
+    assert_eq!(wb.copy_text(s, (1, 1, 2, LAST_COL)), "a\r\n");
+}
+
+#[test]
+fn clipboard_text_limit_counts_rows_times_columns() {
+    let (wb, s, _) = book();
+    let exact = "\t".to_string() + &"\n".repeat(PASTE_MAX_CELLS as usize / 2);
+    assert!(wb.paste_text_edit(s, 1, 1, &exact).is_ok());
+    // 61681 行 x 17 列 = 上限 + 1
+    let over = "\t".repeat(16) + &"\n".repeat(61_681);
+    let e = wb.paste_text_edit(s, 1, 1, &over).unwrap_err();
+    assert!(e.contains("広すぎ"), "{e}");
+}
+
+#[test]
+fn clipboard_text_merge_check_by_position() {
+    let (mut wb, s, _) = book();
+    wb.apply(Edit::Merge {
+        sheet: s,
+        range: (1, 2, 2, 2),
+    })
+    .unwrap();
+    // 掛からない結合があっても貼れる
+    assert!(wb.paste_text_edit(s, 5, 5, "a\tb").is_ok());
+    // 左上でも2セル以上で結合の一部に掛かるなら断る。1セルでも左上でなければ断る
+    assert!(wb.paste_text_edit(s, 1, 2, "a\tb").is_err());
+    assert!(wb.paste_text_edit(s, 2, 2, "z").is_err());
+}
+
+#[test]
 fn clipboard_save_writes_format_paste_and_values() {
     let bytes = read("preserve_parts.xlsx");
     let mut wb = open_xlsx_bytes(&bytes).unwrap();
