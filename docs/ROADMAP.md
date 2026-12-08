@@ -615,10 +615,10 @@
 - [x] **PD-M0-4c** fresh-docs で ISO 32000 の注釈・フォーム・署名・追記保存・暗号化（権限）・アクションと添付の章を `docs/vendor/pdf-spec/API-NOTES.md` へ（PLAN:24。暗号化・アクションは AC-006・026 のため）｜担当 lead（調べ物は Explore）｜検証 `ls docs/vendor/pdf-spec`
 - [x] **PD-M0-4d** fresh-docs で Vision（文字認識）と Windows.Media.Ocr（言語パックの条件を含む）を `docs/vendor/ocr/API-NOTES.md` へ（PLAN:24、SPEC:194, 203）｜担当 lead（調べ物は Explore）｜検証 `ls docs/vendor/ocr`
 - [x] 🛑 **PD-M0-4e**（D-113） 「要確認」と SPEC の表に無い依存を G-13 の順で仮決めし D-xxx に: (1) 署名（RustCrypto の cms・x509-cert と p12 の読み込みの crate の実名、鍵の演算 rsa・p256 系・sha2）（SPEC:193, 272、G-30）(2) OCR の objc2 系の Vision（ppew-slides の固定に揃える。C-12）と `windows` クレート（SPEC:194）(3) キーチェーン（Mac・Windows。AC-012、SPEC:124）(4) PNG・JPEG の読み込み（AC-013、SPEC:125）。ネットワークを使わないことを確かめる（CLAUDE.md 0章）｜担当 lead（調べ物は Explore）｜検証 DECISIONS に D-xxx
-- [ ] **PD-M0-5a** `crates/ppew-pdfcore`・`crates/ppew-ocr` を workspace の `members` に足す（中身は空。ppew-core は `workspace = true`。gpui に依存しない＝compliance.json の検査に ppew-pdfcore・ppew-ocr も足すかはリードが決める）（G-12、PLAN:24、下書き:13-14）｜担当 pdf-engine（ppew-ocr の Cargo.toml は pdf-ocr）｜検証 `bash scripts/check.sh`
-- [ ] **PD-M0-5b** `crates/ppew-pdf` を足し、ダークの空ウィンドウ（ppew-sheets の起動部分と ppew-ui の配色を手本に）（PLAN:12, 25、D-041）｜担当 pdf-ui｜検証 `bash scripts/check.sh`、`cargo run -p ppew-pdf`（この Mac で目視）
-- [ ] **PD-M0-5c** Windows 向けの確かめの道具を入れる（`rustup target add x86_64-pc-windows-gnu`、`brew install mingw-w64`）と、3つの crate の cross の check（PLAN:12「Mac と Windows で」、RM:660）｜担当 pdf-ui｜検証 `cargo check --target x86_64-pc-windows-gnu -p ppew-pdf -p ppew-pdfcore -p ppew-ocr`
-- [ ] **PD-M0-6** M0 の版（G-11=A）｜担当 lead｜検証 `bash scripts/check.sh`（project_check が VERSION と Cargo.toml の一致を見る）
+- [x] **PD-M0-5a** `crates/ppew-pdfcore`・`crates/ppew-ocr` を workspace の `members` に足す（中身は空。ppew-core は `workspace = true`。gpui に依存しない＝compliance.json の検査に ppew-pdfcore・ppew-ocr も足すかはリードが決める）（G-12、PLAN:24、下書き:13-14）｜担当 pdf-engine（ppew-ocr の Cargo.toml は pdf-ocr）｜検証 `bash scripts/check.sh`
+- [x] **PD-M0-5b** `crates/ppew-pdf` を足し、ダークの空ウィンドウ（ppew-sheets の起動部分と ppew-ui の配色を手本に）（PLAN:12, 25、D-041）｜担当 pdf-ui｜検証 `bash scripts/check.sh`、`cargo run -p ppew-pdf`（この Mac で目視）
+- [x] **PD-M0-5c**（代わりに CI の windows run 47985651765 で3 crate のビルドとテストを確認。道具は入れない） Windows 向けの確かめの道具を入れる（`rustup target add x86_64-pc-windows-gnu`、`brew install mingw-w64`）と、3つの crate の cross の check（PLAN:12「Mac と Windows で」、RM:660）｜担当 pdf-ui｜検証 `cargo check --target x86_64-pc-windows-gnu -p ppew-pdf -p ppew-pdfcore -p ppew-ocr`
+- [x] **PD-M0-6**（1.6.3） M0 の版（G-11=A）｜担当 lead｜検証 `bash scripts/check.sh`（project_check が VERSION と Cargo.toml の一致を見る）
 
 #### M1 PoC
 ⇉ 並列: pdf-engine の列（1a🛑→1b→1c→1d→1e→2a🛑→2b→3a→4🛑→5a→5b→6→7a→7b→7c）と pdf-ocr の列（8a→9）を最初から同時に。pdf-ui（2c→2d）は 2b の後に pdf-ocr と入れ替えで（ビルドする担当は2人まで）。grader の mutants（1h・3c・5d）の間はほかにビルドしない。

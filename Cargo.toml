@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/ppew-core", "crates/ppew-ooxml", "crates/ppew-ui", "crates/ppew-slides", "crates/ppew-sml", "crates/ppew-sheets", "crates/ppew-pdfcore", "crates/ppew-ocr", "crates/ppew-pdf"]
 
 [workspace.package]
-version = "1.6.2"
+version = "1.6.3"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
