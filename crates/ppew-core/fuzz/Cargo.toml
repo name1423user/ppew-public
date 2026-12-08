@@ -1,7 +1,10 @@
 # cargo-fuzz の入口。workspace には入れない（libFuzzer は nightly が要るため）。
 # 実行: cd crates/ppew-core && cargo fuzz run open_package -- -max_total_time=300
 #       （.ppt は open_ppt、.pptx を資料モデルまで読むのは load_pptx、
-#         .xlsx を IronCalc まで開くのは open_xlsx_bytes）
+#         .xlsx を IronCalc まで開くのは open_xlsx_bytes、
+#         .pdf は表示の経路が open_pdf_hayro、書き込みの経路が open_pdf_lopdf）
+# PDF の種は `python3 fuzz/make_pdf_corpus.py`（ppew-pdfcore/tests/load_security.rs の壊れた PDF と同じ形）。
+# hayro・lopdf 内の panic は本番では guard が受けるが、下の理由でここでは crash として出る。
 # open_xlsx_bytes の種は `python3 fuzz/make_xlsx_corpus.py` で fuzz/corpus/open_xlsx_bytes/ に書き出す
 # （ppew-sml/tests/security.rs の h1〜m2 の再現ファイルと同じ形）。
 # libfuzzer-sys の panic フックは catch_unwind より先に止めるので、IronCalc 内の panic も crash として出る。
@@ -20,6 +23,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 ppew-core = { path = ".." }
 ppew-ooxml = { path = "../../ppew-ooxml" }
+ppew-pdfcore = { path = "../../ppew-pdfcore" }
 ppew-sml = { path = "../../ppew-sml" }
 
 [workspace]
@@ -48,6 +52,20 @@ bench = false
 [[bin]]
 name = "open_xlsx_bytes"
 path = "fuzz_targets/open_xlsx_bytes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "open_pdf_hayro"
+path = "fuzz_targets/open_pdf_hayro.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "open_pdf_lopdf"
+path = "fuzz_targets/open_pdf_lopdf.rs"
 test = false
 doc = false
 bench = false
