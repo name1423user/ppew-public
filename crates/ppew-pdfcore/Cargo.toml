@@ -1,0 +1,10 @@
+[package]
+name = "ppew-pdfcore"
+description = "PPEW PDF の読み込み・描画・注釈・フォーム・署名・保存"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ppew-core.workspace = true

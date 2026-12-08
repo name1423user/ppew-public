@@ -1,0 +1,10 @@
+[package]
+name = "ppew-ocr"
+description = "PPEW PDF の文字認識（Mac の Vision・Windows の Windows.Media.Ocr）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ppew-core.workspace = true

@@ -1,0 +1,12 @@
+[package]
+name = "ppew-pdf"
+description = "PPEW PDF: 自分専用の PDF アプリ"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ppew-ui.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
