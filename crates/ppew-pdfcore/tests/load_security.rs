@@ -299,16 +299,11 @@ mod load_security {
         );
     }
 
-    #[test]
-    fn password() {
-        let mut doc = lopdf::Document::load_mem(&valid()).unwrap();
-        doc.trailer.set(
-            "ID",
-            vec![
-                lopdf::Object::string_literal("0123456789abcdef"),
-                lopdf::Object::string_literal("0123456789abcdef"),
-            ],
-        );
+    /// `plain` を利用者パスワード "user" で暗号化する。
+    fn encrypted(plain: &[u8]) -> Vec<u8> {
+        let mut doc = lopdf::Document::load_mem(plain).unwrap();
+        let id = lopdf::Object::string_literal("0123456789abcdef");
+        doc.trailer.set("ID", vec![id.clone(), id]);
         let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V2 {
             document: &doc,
             owner_password: "owner",
@@ -320,7 +315,12 @@ mod load_security {
         doc.encrypt(&state).unwrap();
         let mut data = Vec::new();
         doc.save_to(&mut data).unwrap();
+        data
+    }
 
+    #[test]
+    fn password() {
+        let data = encrypted(&valid());
         let limits = Limits::default();
         for wrong in ["", "nope"] {
             let a = open_lopdf(&data, wrong, &limits).map(drop);
@@ -331,6 +331,48 @@ mod load_security {
         assert_eq!(pdf.pages().len(), 1);
     }
 
+    #[test]
+    fn bomb_inside_encrypted_file() {
+        let data = encrypted(&with(stream("/Filter /FlateDecode", &zeros(200_000))));
+        let expected = Err(OpenError::TooLarge(Limit::Stream));
+        assert_eq!(open_lopdf(&data, "user", &small()).map(drop), expected);
+        assert_eq!(open_hayro(data, "user", &small()).map(drop), expected);
+    }
+
+    #[test]
+    fn page_contents_total() {
+        let page = |last| {
+            doc_with(
+                "<< /Type /Page /Parent 2 0 R /Contents [4 0 R 5 0 R] >>",
+                vec![
+                    stream("", &vec![b' '; 50_000]),
+                    stream("", &vec![b' '; last]),
+                ],
+            )
+        };
+        boundary(&page(50_000), &page(50_001), &small(), Limit::Stream);
+    }
+
+    /// `/Pages` の節が `n` 段重なった下に1ページ。
+    fn page_tree(n: usize) -> Vec<u8> {
+        let mut objects = vec![obj(CATALOG)];
+        for i in 0..n {
+            objects.push(obj(&format!("<< /Type /Pages /Kids [{} 0 R] >>", i + 3)));
+        }
+        objects.push(obj(PAGE));
+        build(&objects)
+    }
+
+    #[test]
+    fn page_tree_depth() {
+        boundary(
+            &page_tree(64),
+            &page_tree(65),
+            &Limits::default(),
+            Limit::Nesting,
+        );
+    }
+
     /// 開いてはいけないもの（SPEC:137 の 20 種以上）。両方の経路で落ちずに Err になる。
     #[test]
     fn broken_files_are_rejected() {
@@ -339,14 +381,6 @@ mod load_security {
         let text = String::from_utf8(valid()).unwrap();
         let packed = zeros(200_000);
         let headerless = packed[2..packed.len() - 4].to_vec();
-        let deep_tree = {
-            let mut objects = vec![obj(CATALOG)];
-            for i in 0..70 {
-                objects.push(obj(&format!("<< /Type /Pages /Kids [{} 0 R] >>", i + 3)));
-            }
-            objects.push(obj(PAGE));
-            build(&objects)
-        };
         let deep_catalog = build(&[
             obj(&format!(
                 "<< /Type /Catalog /Pages 2 0 R /A {}{} >>",
@@ -386,7 +420,7 @@ mod load_security {
                 build(&[obj(CATALOG), obj("<< /Type /Pages /Kids [2 0 R] >>")]),
                 Invalid,
             ),
-            ("ページの木が深い", deep_tree, TooLarge(Limit::Nesting)),
+            ("ページの木が深い", page_tree(70), TooLarge(Limit::Nesting)),
             (
                 "参照の循環",
                 doc_with(PAGE, vec![obj("5 0 R"), obj("4 0 R")]),
