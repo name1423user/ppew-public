@@ -767,6 +767,13 @@ mod tests {
             xml,
             r#"<worksheet><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>"#
         );
+        // `<sheetData/>` が先頭（位置 0）でも、開き直した開始タグの終わりを指す
+        let mut xml = "<sheetData/>".to_string();
+        patch_cells(&mut xml, &wb, &StyleMap::default(), 0, &[(1, 1)]).unwrap();
+        assert_eq!(
+            xml,
+            r#"<sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>"#
+        );
     }
 
     /// SH-M5-1m-f: 書き換えるセルの無い空要素の行はそのまま残す。
@@ -878,6 +885,56 @@ mod tests {
                 other => panic!("断らない: {:?}", other.map(|v| v.len())),
             }
         }
+    }
+
+    /// SH-M5-1m-n: 書くセルも変わる結合も無い列の書式だけでも、シートを書き戻す。
+    #[test]
+    fn empty_column_format_alone_is_saved() {
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/style_basic.xlsx"
+        );
+        let orig = std::fs::read(p).unwrap();
+        let mut wb = crate::open_xlsx_bytes(&orig).unwrap();
+        wb.apply(crate::Edit::SetFormat {
+            sheet: 0,
+            range: (1, 26, 1_048_576, 26),
+            change: crate::FormatChange {
+                bold: Some(true),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+        assert!(wb.dirty.is_empty() && wb.wide_sheets().is_empty());
+        assert_eq!(wb.format_changed_sheets(), vec![0]);
+        let saved = save_xlsx_preserving(&orig, &wb).unwrap();
+        let back = crate::open_xlsx_bytes(&saved).unwrap();
+        assert!(back.cell_style(0, 500, 25).bold);
+    }
+
+    /// SH-M5-1m-n: 自分で閉じた `<f …/>` は式の開きではない（次の `</f>` まで読むと XML が壊れる）。
+    #[test]
+    fn fix_new_formulas_skips_self_closed_f() {
+        let wb = book(&[(2, 1, "=AGGREGATE(9,0,B1)")]);
+        let out =
+            ironcalc::export::save_xlsx_to_writer(&wb.model, std::io::Cursor::new(Vec::new()))
+                .unwrap()
+                .into_inner();
+        let pkg = open_package_bytes(out, &Limits::default()).unwrap();
+        let path = sheet_paths(&pkg).unwrap().remove(0);
+        let xml = String::from_utf8(pkg.read_xml_part(&path).unwrap()).unwrap();
+        let row = r#"<row r="1"><c r="A1"><f t="shared" si="0"/><v>1</v></c></row>"#;
+        let edited = xml.replacen("<sheetData>", &format!("<sheetData>{row}"), 1);
+        assert_ne!(edited, xml);
+        let mut changes = PartChanges::new();
+        changes.insert(path.clone(), edited.into_bytes());
+        let input = save_with_parts_to_vec(&pkg, &changes, &[]).unwrap();
+        let fixed = fix_new_formulas(&wb, input).unwrap();
+        let pkg = open_package_bytes(fixed, &Limits::default()).unwrap();
+        let xml = String::from_utf8(pkg.read_xml_part(&path).unwrap()).unwrap();
+        assert!(xml.contains(row), "{xml}");
+        assert!(xml.contains(">_xlfn.AGGREGATE(9,0,B1)</f>"), "{xml}");
+        assert!(!xml.contains("&lt;"), "{xml}");
     }
 
     #[test]
