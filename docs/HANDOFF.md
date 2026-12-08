@@ -101,6 +101,8 @@
 
 自走中に 🛑 の既定の答えで決めたものを1行ずつ足す: 日付・手順 ID・決めたこと・D 番号・覆すときに直す場所。
 
+- 2026-12-09 PD-M1-2a: PDF は hayro でタイルを画像にして描く（D-117）。覆すとき: ppew-pdfcore の描画と ppew-pdf の page_view。
+- 2026-12-09 SL-M8-7b: pos の無いコメントの印は図形かスライドの右上（D-118。SL-M8 はコメントの見本が届いたので G-01 により再開）。覆すとき: ppew-slides の comments_panel。
 - 2026-12-08 PD-M1-1e: PDF の fuzz は crates/ppew-core/fuzz（D-116）。覆すとき: crates/ppew-core/fuzz。
 - 2026-12-08 PD-M1-1b: hayro の展開の穴は受け入れて下見と guard で守る、別プロセスは条件つきの控え（D-115）。覆すとき: crates/ppew-pdfcore の load。
 - 2026-12-08 PD-M1-1a: PDF の読み込みの上限（入力128MiB ほか、D-114）。覆すとき: crates/ppew-pdfcore の load/limits。
