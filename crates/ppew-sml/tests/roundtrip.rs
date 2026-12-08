@@ -816,6 +816,18 @@ mod real {
         assert!(seen_sjis.len() == 2, "UTF-8 と Shift_JIS の両方が要る");
     }
 
+    /// 数値のセルが違う最初の番地（数は出さない）。
+    fn first_diff(a: &[(i32, i32, f64)], b: &[(i32, i32, f64)]) -> Option<(i32, i32)> {
+        let differs = |i: usize| match (a.get(i), b.get(i)) {
+            (Some(x), Some(y)) => {
+                (x.0, x.1) != (y.0, y.1) || !same(&Value::Number(x.2), &Value::Number(y.2))
+            }
+            _ => true,
+        };
+        let i = (0..a.len().max(b.len())).find(|&i| differs(i))?;
+        a.get(i).or(b.get(i)).map(|x| (x.0, x.1))
+    }
+
     /// "B3" → (行, 列)。
     fn cell_ref(s: &str) -> Option<(i32, i32)> {
         let s = s.replace('$', "");
@@ -841,6 +853,7 @@ mod real {
                 continue;
             };
             tested += 1;
+            let warnings = wb.warnings().to_vec();
             let table = wb.pivots(sheet)[0].clone();
             let (r0, c0, r1, c1) = table.location;
             let numbers = |wb: &Workbook| -> Vec<(i32, i32, f64)> {
@@ -856,7 +869,8 @@ mod real {
             assert!(
                 table.data.len() == 1
                     && table.data[0].subtotal == Subtotal::Sum
-                    && table.pages.iter().all(|p| p.item.is_none()),
+                    && table.pages.iter().all(|p| p.item.is_none())
+                    && table.hidden.iter().all(Vec::is_empty),
                 "{what}: 見本のピボットの形が前提と違う"
             );
             let saved = numbers(&wb);
@@ -864,11 +878,13 @@ mod real {
             let refresh = Edit::RefreshPivot { sheet, index: 0 };
             assert!(wb.apply(refresh.clone()).is_ok(), "{what}: 更新できない");
             let now = numbers(&wb);
-            let unchanged = saved.len() == now.len()
-                && saved.iter().zip(&now).all(|(a, b)| {
-                    (a.0, a.1) == (b.0, b.1) && same(&Value::Number(a.2), &Value::Number(b.2))
-                });
-            assert!(unchanged, "{what}: 無編集の更新で数値が変わった");
+            let diff = first_diff(&saved, &now);
+            assert!(
+                diff.is_none(),
+                "{what}: 無編集の更新で数値が変わった（{} → {} 個、最初 {diff:?}）",
+                saved.len(),
+                now.len()
+            );
 
             let CacheSource::Range {
                 sheet: source,
@@ -919,8 +935,15 @@ mod real {
                 );
             }
             let again = open(&out, &what);
-            assert!(again.warnings().is_empty(), "{what}: 警告");
-            assert!(numbers(&again) == after, "{what}: 開き直すと数値が違う");
+            assert!(again.warnings() == warnings, "{what}: 警告");
+            let reopened = numbers(&again);
+            let diff = first_diff(&after, &reopened);
+            assert!(
+                diff.is_none(),
+                "{what}: 開き直すと数値が違う（{} → {} 個、最初 {diff:?}）",
+                after.len(),
+                reopened.len()
+            );
             assert!(
                 again.pivots(sheet) == wb.pivots(sheet),
                 "{what}: ピボットの定義が違う"
