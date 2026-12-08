@@ -153,6 +153,7 @@ fn save_preserving(
             }
             if fmt_sheets.contains(&sheet) {
                 let fixed = crate::struct_save::fix_merges(&xml, wb, sheet)?;
+                // mutants: equivalent — fmt_sheets は layout に足してあるので、has_layout で touched は既に true
                 touched |= fixed != xml;
                 xml = fixed;
             }
@@ -594,18 +595,17 @@ fn patch_cells(
     let bad = || SaveError::Broken("row の形が不正");
     let mut out = String::with_capacity(xml.len() + cells.len() * 32);
     out.push_str(&xml[..pos]);
-    // 行 `row` の分の `cells[i..]` の終わり
-    let run = |i: usize, row: i32| i + cells[i..].iter().take_while(|c| c.0 == row).count();
-    let new_row = |i: usize, j: usize| -> Result<String, SaveError> {
-        let row = cells[i].0;
+    // 行ごとのまとまりを順に1回ずつ使う（添字を自分で進めないので、条件を誤っても行を足し続けない）
+    let mut rows = cells.chunk_by(|a, b| a.0 == b.0).peekable();
+    let new_row = |group: &[(i32, i32)]| -> Result<String, SaveError> {
+        let row = group[0].0;
         let mut r = format!("<row r=\"{row}\">");
-        for &(_, col) in &cells[i..j] {
+        for &(_, col) in group {
             r.push_str(&render_cell(wb, styles, sheet, row, col)?);
         }
         r.push_str("</row>");
         Ok(r)
     };
-    let mut i = 0;
     while let Some(start) = find_markup(xml, pos, "<row ").filter(|&s| s < sd_end) {
         let tag_end = start + xml[start..].find('>').ok_or_else(bad)?;
         let tag = &xml[start..=tag_end];
@@ -623,33 +623,27 @@ fn patch_cells(
                 + 6
         };
         out.push_str(&xml[pos..start]);
-        while i < cells.len() && cells[i].0 < rn {
-            let j = run(i, cells[i].0);
-            out.push_str(&new_row(i, j)?);
-            i = j;
+        while let Some(group) = rows.next_if(|g| g[0].0 < rn) {
+            out.push_str(&new_row(group)?);
         }
-        let j = run(i, rn);
-        if i < j {
+        if let Some(group) = rows.next_if(|g| g[0].0 == rn) {
             let mut r = if selfclosed {
                 format!("{}></row>", tag.trim_end_matches("/>"))
             } else {
                 xml[start..row_end].to_string()
             };
-            for &(_, col) in &cells[i..j] {
+            for &(_, col) in group {
                 patch_in_row(&mut r, wb, styles, sheet, rn, col)?;
             }
             out.push_str(&r);
-            i = j;
         } else {
             out.push_str(&xml[start..row_end]);
         }
         pos = row_end;
     }
     out.push_str(&xml[pos..sd_end]);
-    while i < cells.len() {
-        let j = run(i, cells[i].0);
-        out.push_str(&new_row(i, j)?);
-        i = j;
+    for group in rows {
+        out.push_str(&new_row(group)?);
     }
     out.push_str(&xml[sd_end..]);
     *xml = out;
@@ -910,6 +904,28 @@ mod tests {
         let saved = save_xlsx_preserving(&orig, &wb).unwrap();
         let back = crate::open_xlsx_bytes(&saved).unwrap();
         assert!(back.cell_style(0, 500, 25).bold);
+    }
+
+    /// SH-M5-1m-q: 空のセルの結合だけ（書くセルが無い）でも、シートを書き戻す。
+    #[test]
+    fn empty_merge_alone_is_saved() {
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/style_basic.xlsx"
+        );
+        let orig = std::fs::read(p).unwrap();
+        let mut wb = crate::open_xlsx_bytes(&orig).unwrap();
+        wb.apply(crate::Edit::Merge {
+            sheet: 0,
+            range: (10, 26, 11, 27),
+        })
+        .unwrap();
+        assert!(wb.dirty.is_empty() && wb.wide_sheets().is_empty());
+        let saved = save_xlsx_preserving(&orig, &wb).unwrap();
+        let pkg = open_package_bytes(saved, &Limits::default()).unwrap();
+        let path = sheet_paths(&pkg).unwrap().remove(0);
+        let xml = String::from_utf8(pkg.read_xml_part(&path).unwrap()).unwrap();
+        assert!(xml.contains(r#"<mergeCell ref="Z10:AA11"/>"#), "{xml}");
     }
 
     /// SH-M5-1m-n: 自分で閉じた `<f …/>` は式の開きではない（次の `</f>` まで読むと XML が壊れる）。
