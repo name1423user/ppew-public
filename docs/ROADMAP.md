@@ -625,7 +625,7 @@
 
 外部入力の読み込み（パーサ）は hayro（表示）と lopdf（書き込み・追記保存）の**2つ**が同じバイト列を解釈する（SPEC:190-191）。両方に上限・`Result`・panic の受け止め・fuzz の入口を付ける（SPEC:137, 170、CLAUDE.md 0章）。
 
-- [ ] 🛑 **PD-M1-1a** T01-0 上限の置き場所（ppew-pdfcore の `load/limits`。C-5）と数字（入力ファイルの大きさ・ストリーム1つと合計の展開後の大きさ・展開率・入れ子の深さ・オブジェクト数・ページ数・画像1枚の画素数）を D-007 の前例で仮決め。メモリ 500MB（SPEC:137, 170）を超えない数字にする｜担当 lead（調べ物は Explore）｜検証 DECISIONS に D-xxx
+- [x] 🛑 **PD-M1-1a**（D-114） T01-0 上限の置き場所（ppew-pdfcore の `load/limits`。C-5）と数字（入力ファイルの大きさ・ストリーム1つと合計の展開後の大きさ・展開率・入れ子の深さ・オブジェクト数・ページ数・画像1枚の画素数）を D-007 の前例で仮決め。メモリ 500MB（SPEC:137, 170）を超えない数字にする｜担当 lead（調べ物は Explore）｜検証 DECISIONS に D-xxx
 - [ ] **PD-M1-1b** T01-a hayro で上限つきに解釈する入口（すべて `Result`、hayro の中の panic を受け止めて「このファイルは開けません」に）。上限は 1a の型1つにまとめ、hayro と lopdf の両方の経路で同じ値を使う（SPEC:137, 170、PLAN:31-35）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore load_security`
 - [ ] **PD-M1-1c** T01-b 壊れた PDF の種類の表を作る（SPEC:137 に挙がる「壊れた PDF・不正な相互参照表・巨大な画像や圧縮爆弾・深い入れ子」を含めて20種。残りの種類は担当が一覧にし、1g で security-auditor が確かめる）。見本はテストの中で作るか `tests/fixtures/` に自作（RM:595-596）。上限ごとに「ちょうど」と「1つ超え」の両方（RM:597）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore load_security`
 - [ ] **PD-M1-1d** T01-c lopdf の読み込みも同じ上限で包む（lopdf が上限を持たないなら、読む前に入力の大きさで断る・読み込みを panic から受け止める・展開の量を数えるなど、4b の資料で確かめた方法で）。1c の20種を lopdf の経路でも回す（SPEC:191, 170）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore load_security`
