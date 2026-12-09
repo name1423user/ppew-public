@@ -2,7 +2,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hayro_syntax::object::{Array as HArray, Dict as HDict, Object as HObject, Stream as HStream};
+use hayro_syntax::object::{
+    Array as HArray, Dict as HDict, MaybeRef, Name as HName, Object as HObject, ObjectIdentifier,
+    Stream as HStream,
+};
 use hayro_syntax::reader::{Reader, ReaderContext, ReaderExt};
 use lopdf::{DecompressError, Dictionary, Document, Object, ObjectId, Stream, dictionary};
 
@@ -12,11 +15,67 @@ use super::{Limit, Limits, OpenError};
 #[derive(Debug, Clone, Copy)]
 enum Filter {
     Flate,
-    Lzw { early_change: bool },
+    Lzw {
+        early_change: bool,
+    },
     Ascii85,
     AsciiHex,
     RunLength,
+    Ccitt,
+    /// DCT・JBIG2。展開しないで手前で止める。
     Image,
+    /// 展開しないが、中の見出しの画素数を見る。
+    Jpx,
+    Crypt,
+}
+
+/// 1段ぶんの `/DecodeParms` のうち、数えるのに使う値。
+struct Parms {
+    early_change: bool,
+    predictor: u64,
+    columns: u64,
+    rows: u64,
+}
+
+impl Parms {
+    fn new(get: impl Fn(&[u8]) -> Option<u64>) -> Self {
+        Self {
+            early_change: get(b"EarlyChange") != Some(0),
+            predictor: get(b"Predictor").unwrap_or(1),
+            columns: get(b"Columns").unwrap_or(1728),
+            rows: get(b"Rows").unwrap_or(0),
+        }
+    }
+}
+
+/// 展開する段の並びと、CCITT の（列数, 行数）。
+#[derive(Default)]
+struct Chain {
+    filters: Vec<Filter>,
+    ccitt: Option<(u64, u64)>,
+}
+
+/// 数え方を再現できない並び（途中の画像・途中の予測器）は開かない。
+fn chain(stages: Vec<(Filter, Parms)>) -> Result<Chain, OpenError> {
+    if stages.len() > Stream::MAX_FILTERS {
+        return Err(OpenError::Invalid);
+    }
+    let mut out = Chain::default();
+    let count = stages.len();
+    for (i, (mut filter, parms)) in stages.into_iter().enumerate() {
+        let image = matches!(filter, Filter::Image | Filter::Ccitt | Filter::Jpx);
+        if i + 1 < count && (image || parms.predictor > 1) {
+            return Err(OpenError::Invalid);
+        }
+        match &mut filter {
+            Filter::Crypt => continue,
+            Filter::Lzw { early_change } => *early_change = parms.early_change,
+            Filter::Ccitt => out.ccitt = Some((parms.columns, parms.rows)),
+            _ => {}
+        }
+        out.filters.push(filter);
+    }
+    Ok(out)
 }
 
 /// 展開の累計を持って、ストリームを1つずつ上限つきで展開する。
@@ -41,28 +100,25 @@ impl Meter<'_> {
 
     /// 画像のフィルタの手前まで展開して返す。
     fn expand(&mut self, filters: &[Filter], raw: &[u8]) -> Result<Vec<u8>, OpenError> {
-        if filters.len() > Stream::MAX_FILTERS {
-            return Err(OpenError::Invalid);
-        }
         let mut data = raw.to_vec();
         if filters.is_empty() {
             self.add(data.len())?;
         }
         for (i, filter) in filters.iter().enumerate() {
             let last = i + 1 == filters.len();
-            if matches!(filter, Filter::Image) {
-                // 画像の後ろにまだ展開があるものは測れないので開かない。
-                return if last {
-                    Ok(data)
-                } else {
-                    Err(OpenError::Invalid)
-                };
+            // `chain` が、画像は最後の段だけにしている。
+            if matches!(filter, Filter::Image | Filter::Ccitt | Filter::Jpx) {
+                if matches!(filter, Filter::Jpx) {
+                    self.jpx(&data)?;
+                }
+                return Ok(data);
             }
             data = match decode(*filter, data, self.limits.max_stream_bytes) {
                 Ok(out) => out,
                 Err(lopdf::Error::Decompress(DecompressError::MemoryLimitExceeded { .. })) => {
                     return Err(OpenError::TooLarge(Limit::Stream));
                 }
+                // 失敗するのは ASCII85・Hex だけで、同じ入力は hayro も受け付けない。
                 Err(_) if last => return Ok(Vec::new()),
                 Err(_) => return Err(OpenError::Invalid),
             };
@@ -76,7 +132,32 @@ impl Meter<'_> {
         Ok(data)
     }
 
-    fn image(&self, width: u64, height: u64) -> Result<(), OpenError> {
+    /// JPX は辞書でなく中の大きさで確保する。hayro-jpeg2000 と同じくたどる（素のコードストリームか、
+    /// `jp2c` の箱の SIZ）。`jp2h` の `ihdr` も当てる。圧縮した中身に同じ並びが出るので、検索はしない。
+    fn jpx(&self, data: &[u8]) -> Result<(), OpenError> {
+        let mut sizes = vec![siz(data)];
+        if !data.starts_with(&[0xFF, 0x4F]) {
+            for (kind, payload) in boxes(data) {
+                if kind == b"jp2c" {
+                    sizes.push(siz(payload));
+                } else if kind == b"jp2h" {
+                    let headers = boxes(payload).filter(|(kind, _)| *kind == b"ihdr");
+                    // 高さが先
+                    sizes.extend(headers.map(|(_, h)| be32(h, 4).zip(be32(h, 0))));
+                }
+            }
+        }
+        for (width, height) in sizes.into_iter().flatten() {
+            self.image(width, height, None)?;
+        }
+        Ok(())
+    }
+
+    /// 画像の辞書の幅と高さ。CCITT は列数 ×（高さ、無ければ `/Rows`）を確保する。
+    fn image(&self, width: u64, height: u64, ccitt: Option<(u64, u64)>) -> Result<(), OpenError> {
+        let (columns, rows) = ccitt.unwrap_or_default();
+        let width = width.max(columns);
+        let height = if height > 0 { height } else { rows };
         if width.saturating_mul(height) > self.limits.max_image_pixels {
             return Err(OpenError::TooLarge(Limit::ImagePixels));
         }
@@ -84,9 +165,45 @@ impl Meter<'_> {
     }
 }
 
+fn be32(data: &[u8], at: usize) -> Option<u64> {
+    let bytes = data.get(at..at.checked_add(4)?)?.try_into().ok()?;
+    Some(u32::from_be_bytes(bytes).into())
+}
+
+/// コードストリームの先頭の SOC・SIZ から、画像の幅と高さ（参照格子 − 原点）。
+fn siz(data: &[u8]) -> Option<(u64, u64)> {
+    if !data.starts_with(&[0xFF, 0x4F, 0xFF, 0x51]) {
+        return None;
+    }
+    let side = |full, offset| Some(be32(data, full)?.saturating_sub(be32(data, offset)?));
+    side(8, 16).zip(side(12, 20))
+}
+
+/// JP2 の箱の（種類, 中身）。長さの読み方は hayro-jpeg2000 の `jp2/box.rs` と同じ
+/// （0 は残り全部、1 は 64 bit の長さ、はみ出すものは残り全部）。
+fn boxes(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    std::iter::from_fn(move || {
+        let (length, kind) = (be32(data, 0)?, data.get(4..8)?);
+        let (start, length) = match length {
+            0 => (8, u64::MAX),
+            1 => {
+                let long = data.get(8..16)?.try_into().ok()?;
+                (16, u64::from_be_bytes(long).checked_sub(16)?)
+            }
+            n => (8, n.checked_sub(8)?),
+        };
+        let rest = data.get(start..)?;
+        let length = usize::try_from(length).map_or(rest.len(), |n| n.min(rest.len()));
+        let (payload, next) = rest.split_at_checked(length)?;
+        data = next;
+        Some((kind, payload))
+    })
+}
+
 /// 1段を上限つきで展開する。展開は lopdf に任せる。
 fn decode(filter: Filter, data: Vec<u8>, limit: usize) -> Result<Vec<u8>, lopdf::Error> {
     let (name, content, extra) = match filter {
+        Filter::Ascii85 => return ascii85(&data, limit),
         Filter::Flate => {
             // hayro は zlib の見出しが無くても、窓より前を指していても（0 とみなして）展開する。
             // 同じ量を数えるため、見出しを外し、0 を 32 KiB 置いた生の deflate にする。
@@ -107,10 +224,13 @@ fn decode(filter: Filter, data: Vec<u8>, limit: usize) -> Result<Vec<u8>, lopdf:
             ("FlateDecode", input, WINDOW)
         }
         Filter::Lzw { .. } => ("LZWDecode", data, 0),
-        Filter::Ascii85 => ("ASCII85Decode", data, 0),
-        Filter::AsciiHex => ("ASCIIHexDecode", data, 0),
+        // hayro は NUL も空白とみなす。
+        Filter::AsciiHex => {
+            let data = data.into_iter().filter(|&b| b != 0).collect();
+            ("ASCIIHexDecode", data, 0)
+        }
         Filter::RunLength => ("RunLengthDecode", data, 0),
-        Filter::Image => return Ok(data),
+        Filter::Ccitt | Filter::Image | Filter::Jpx | Filter::Crypt => return Ok(data),
     };
     let mut dict = dictionary! { "Filter" => name };
     if let Filter::Lzw { early_change } = filter {
@@ -125,17 +245,70 @@ fn decode(filter: Filter, data: Vec<u8>, limit: usize) -> Result<Vec<u8>, lopdf:
     Ok(out)
 }
 
-fn filter_of(name: &[u8], early_change: bool) -> Option<Filter> {
+/// hayro-syntax 0.10.0 の `filter/ascii_85.rs` と同じ読み方。lopdf は群の途中の `z` と NUL で
+/// 受け付ける範囲が違い、数え漏らす。
+fn ascii85(data: &[u8], limit: usize) -> Result<Vec<u8>, lopdf::Error> {
+    let bad = || lopdf::Error::Decompress(DecompressError::Ascii85("invalid group"));
+    let flush = |out: &mut Vec<u8>, value: &mut u64, digits: &mut usize| {
+        if *digits == 1 {
+            return Err(bad());
+        }
+        if *digits > 1 {
+            for _ in *digits..5 {
+                *value = *value * 85 + 84;
+            }
+            let bytes = u32::try_from(*value).map_err(|_| bad())?.to_be_bytes();
+            out.extend(bytes.iter().take(*digits - 1));
+        }
+        (*value, *digits) = (0, 0);
+        Ok(())
+    };
+    let (mut out, mut value, mut digits) = (Vec::new(), 0u64, 0);
+    let space = |b: u8| matches!(b, 0 | b'\t' | b'\n' | 0x0c | b'\r' | b' ');
+    // 末尾に `~` を足して、終わりの印が無いときも最後の群を出す。
+    for &byte in data.iter().filter(|&&b| !space(b)).chain(b"~") {
+        match byte {
+            b'!'..=b'u' => {
+                value = value * 85 + u64::from(byte - b'!');
+                digits += 1;
+                if digits == 5 {
+                    flush(&mut out, &mut value, &mut digits)?;
+                }
+            }
+            b'z' => {
+                flush(&mut out, &mut value, &mut digits)?;
+                out.extend([0; 4]);
+            }
+            b'~' => {
+                flush(&mut out, &mut value, &mut digits)?;
+                break;
+            }
+            _ => return Err(bad()),
+        }
+        if out.len() > limit {
+            break;
+        }
+    }
+    if out.len() > limit {
+        return Err(lopdf::Error::Decompress(
+            DecompressError::MemoryLimitExceeded { limit },
+        ));
+    }
+    Ok(out)
+}
+
+fn filter_of(name: &[u8]) -> Option<Filter> {
     Some(match name {
         b"FlateDecode" | b"Fl" => Filter::Flate,
-        b"LZWDecode" | b"LZW" => Filter::Lzw { early_change },
+        b"LZWDecode" | b"LZW" => Filter::Lzw { early_change: true },
         b"ASCII85Decode" | b"A85" => Filter::Ascii85,
         b"ASCIIHexDecode" | b"AHx" => Filter::AsciiHex,
         b"RunLengthDecode" | b"RL" => Filter::RunLength,
-        b"CCITTFaxDecode" | b"CCF" | b"DCTDecode" | b"DCT" | b"JBIG2Decode" | b"JPXDecode" => {
-            Filter::Image
-        }
-        // hayro は知らない名前と Crypt を飛ばす
+        b"CCITTFaxDecode" | b"CCF" => Filter::Ccitt,
+        b"DCTDecode" | b"DCT" | b"JBIG2Decode" => Filter::Image,
+        b"JPXDecode" => Filter::Jpx,
+        b"Crypt" => Filter::Crypt,
+        // hayro は知らない名前を飛ばす
         _ => return None,
     })
 }
@@ -157,50 +330,65 @@ fn name_is(doc: &Document, dict: &Dictionary, key: &[u8], name: &[u8]) -> bool {
     value(doc, dict, key).and_then(|o| o.as_name().ok()) == Some(name)
 }
 
-/// 値の配列版（単体なら1個の並び）。
-fn list<'a>(doc: &'a Document, object: Option<&'a Object>) -> Vec<Option<&'a Object>> {
-    match object {
-        Some(Object::Array(a)) => a
+/// lopdf の辞書のフィルタの並び。鍵の選び方は hayro-syntax の `filters_and_params` と同じ
+/// （`/F`・`/DP` は型が合うときだけで、合わなければ `/Filter`・`/DecodeParms`）。
+fn lopdf_chain(doc: &Document, dict: &Dictionary) -> Result<Chain, OpenError> {
+    let name = |key: &[u8]| value(doc, dict, key).and_then(|o| o.as_name().ok());
+    let array = |key: &[u8]| value(doc, dict, key).and_then(|o| o.as_array().ok());
+    let param = |key: &[u8]| value(doc, dict, key).and_then(|o| o.as_dict().ok());
+    let parms = |p: Option<&Dictionary>| Parms::new(|key| number(doc, p?, key));
+    let single = name(b"F").or_else(|| name(b"Filter")).and_then(filter_of);
+    let stages = if let Some(filter) = single {
+        let p = param(b"DP").or_else(|| param(b"DecodeParms"));
+        vec![(filter, parms(p))]
+    } else if let Some(names) = array(b"F").or_else(|| array(b"Filter")) {
+        let params = array(b"DP").or_else(|| array(b"DecodeParms"));
+        names
             .iter()
-            .map(|o| doc.dereference(o).ok().map(|(_, o)| o))
-            .collect(),
-        other => vec![other],
-    }
+            // hayro は名前でない要素で打ち切る
+            .map_while(|o| doc.dereference(o).ok()?.1.as_name().ok())
+            .enumerate()
+            .filter_map(|(i, name)| {
+                let p = params.and_then(|p| doc.dereference(p.get(i)?).ok()?.1.as_dict().ok());
+                Some((filter_of(name)?, parms(p)))
+            })
+            .take(Stream::MAX_FILTERS + 1)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    chain(stages)
 }
 
-/// lopdf の辞書からフィルタの並びと CCITT の列数を読む。
-fn filters_of(doc: &Document, dict: &Dictionary) -> Result<(Vec<Filter>, u64), OpenError> {
-    // hayro は /F・/DP を /Filter・/DecodeParms より先に読む
-    let names = list(
-        doc,
-        value(doc, dict, b"F").or_else(|| value(doc, dict, b"Filter")),
-    );
-    let params = list(
-        doc,
-        value(doc, dict, b"DP").or_else(|| value(doc, dict, b"DecodeParms")),
-    );
-    let mut filters = Vec::new();
-    let mut columns = 0;
-    for (i, name) in names.iter().enumerate() {
-        let Some(name) = name.and_then(|n| n.as_name().ok()) else {
-            continue;
-        };
-        let param = params.get(i).copied().flatten();
-        let param = param.and_then(|p| p.as_dict().ok());
-        let get = |key: &[u8]| param.and_then(|p| number(doc, p, key));
-        let Some(filter) = filter_of(name, get(b"EarlyChange") != Some(0)) else {
-            continue;
-        };
-        if matches!(name, b"CCITTFaxDecode" | b"CCF") {
-            columns = get(b"Columns").unwrap_or(1728);
-        }
-        // 途中の段の予測器は数える側で再現しないので開かない。
-        if i + 1 < names.len() && get(b"Predictor").is_some_and(|p| p > 1) {
-            return Err(OpenError::Invalid);
-        }
-        filters.push(filter);
-    }
-    Ok((filters, columns))
+/// 同じ読み方の hayro の版。
+fn hayro_chain(dict: &HDict<'_>) -> Result<Chain, OpenError> {
+    let name = |key: &[u8]| dict.get::<HName<'_>>(key);
+    let array = |key: &[u8]| dict.get::<HArray<'_>>(key);
+    let param = |key: &[u8]| dict.get::<HDict<'_>>(key);
+    let parms = |p: Option<HDict<'_>>| Parms::new(|key| p.as_ref()?.get::<u32>(key).map(u64::from));
+    let single = name(b"F")
+        .or_else(|| name(b"Filter"))
+        .and_then(|n| filter_of(&n));
+    let stages = if let Some(filter) = single {
+        let p = param(b"DP").or_else(|| param(b"DecodeParms"));
+        vec![(filter, parms(p))]
+    } else if let Some(names) = array(b"F").or_else(|| array(b"Filter")) {
+        let mut params = array(b"DP")
+            .or_else(|| array(b"DecodeParms"))
+            .map(|a| a.iter::<HObject<'_>>());
+        names
+            .iter::<HName<'_>>()
+            .filter_map(|n| {
+                // 知らない名前の段も、パラメータは1つ進む
+                let p = params.as_mut().and_then(Iterator::next);
+                Some((filter_of(&n)?, parms(p.and_then(HObject::into_dict))))
+            })
+            .take(Stream::MAX_FILTERS + 1)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    chain(stages)
 }
 
 /// lopdf が読んだ文書の下見。
@@ -221,13 +409,15 @@ pub(super) fn document(doc: &Document, limits: &Limits) -> Result<(), OpenError>
             continue;
         };
         let dict = &stream.dict;
-        let (filters, columns) = filters_of(doc, dict)?;
+        let chain = lopdf_chain(doc, dict)?;
         if name_is(doc, dict, b"Subtype", b"Image") {
-            let width = number(doc, dict, b"Width").or_else(|| number(doc, dict, b"W"));
-            let height = number(doc, dict, b"Height").or_else(|| number(doc, dict, b"H"));
-            meter.image(width.unwrap_or(0).max(columns), height.unwrap_or(0))?;
+            // hayro は /W・/H を先に読む。両方あれば大きい方で数える。
+            let size = |a: &[u8], b: &[u8]| number(doc, dict, a).max(number(doc, dict, b));
+            let width = size(b"W", b"Width").unwrap_or(0);
+            let height = size(b"H", b"Height").unwrap_or(0);
+            meter.image(width, height, chain.ccitt)?;
         }
-        let data = meter.expand(&filters, &stream.content)?;
+        let data = meter.expand(&chain.filters, &stream.content)?;
         sizes.insert(id, data.len());
         if name_is(doc, dict, b"Subtype", b"Form") {
             forms.insert(id, invoked_forms(doc, dict, &data));
@@ -355,6 +545,10 @@ fn pages(
     let mut stack = vec![(root, 1)];
     let mut seen = HashSet::new();
     let mut count = 0;
+    let mut all = 0;
+    // 同じ葉と共有の /Contents 配列は1回だけ数える（何度もたどると終わらない）
+    let mut leaves = HashSet::new();
+    let mut arrays = HashMap::new();
     while let Some((node, depth)) = stack.pop() {
         let Ok((id, Object::Dictionary(dict))) = doc.dereference(node) else {
             continue;
@@ -368,20 +562,32 @@ fn pages(
                 return Err(OpenError::TooLarge(Limit::Nesting));
             }
             stack.extend(kids.iter().map(|k| (k, depth + 1)));
-            continue;
+            // hayro は根のほかは /Type で見て、/Pages でなければ /Kids があってもページにする
+            if depth == 1 || name_is(doc, dict, b"Type", b"Pages") {
+                continue;
+            }
         }
         count += 1;
         if count > limits.max_pages {
             return Err(OpenError::TooLarge(Limit::Pages));
         }
-        // hayro はページの内容をつないで持つので、同じストリームの繰り返しも足す。
-        let total = contents(doc, dict)
-            .iter()
-            .filter_map(|id| sizes.get(id))
-            .fold(0usize, |a, &b| a.saturating_add(b));
-        if total > limits.max_stream_bytes {
-            return Err(OpenError::TooLarge(Limit::Stream));
+        // hayro は同じ参照のページを1回だけ持つ
+        if id.is_some_and(|id| !leaves.insert(id)) {
+            continue;
         }
+        // hayro はページの内容をつないで持つので、同じストリームの繰り返しも足す。
+        // 配列のときは、ストリームごとに区切りの空白が1バイト増える。
+        let sum = || {
+            let (ids, separator) = contents(doc, dict);
+            ids.iter()
+                .filter_map(|id| sizes.get(id))
+                .fold(0usize, |a, &b| a.saturating_add(b + separator))
+        };
+        let total = match dict.get(b"Contents").and_then(Object::as_reference) {
+            Ok(key) => *arrays.entry(key).or_insert_with(sum),
+            Err(_) => sum(),
+        };
+        add_page(&mut all, total, limits)?;
     }
     if count == 0 {
         return Err(OpenError::Invalid);
@@ -389,16 +595,31 @@ fn pages(
     Ok(())
 }
 
-/// ページの内容のストリーム（繰り返しもそのまま）。
-fn contents(doc: &Document, page: &Dictionary) -> Vec<ObjectId> {
+/// ページ1枚の内容の合計を、1枚の上限と全ページの合計に当てる。
+fn add_page(all: &mut usize, page: usize, limits: &Limits) -> Result<(), OpenError> {
+    if page > limits.max_stream_bytes {
+        return Err(OpenError::TooLarge(Limit::Stream));
+    }
+    *all = all.saturating_add(page);
+    if *all > limits.max_page_contents_bytes {
+        return Err(OpenError::TooLarge(Limit::Total));
+    }
+    Ok(())
+}
+
+/// ページの内容のストリーム（繰り返しもそのまま）と、1本ごとに増えるバイト数。
+fn contents(doc: &Document, page: &Dictionary) -> (Vec<ObjectId>, usize) {
     let found = page
         .get(b"Contents")
         .ok()
         .and_then(|c| doc.dereference(c).ok());
     match found {
-        Some((Some(id), Object::Stream(_))) => vec![id],
-        Some((_, Object::Array(a))) => a.iter().filter_map(|o| o.as_reference().ok()).collect(),
-        _ => Vec::new(),
+        Some((Some(id), Object::Stream(_))) => (vec![id], 0),
+        Some((_, Object::Array(a))) => {
+            let ids = a.iter().filter_map(|o| o.as_reference().ok()).collect();
+            (ids, 1)
+        }
+        _ => (Vec::new(), 0),
     }
 }
 
@@ -411,52 +632,67 @@ pub(super) fn hayro(pdf: &hayro_syntax::Pdf, limits: &Limits) -> Result<(), Open
         return Err(OpenError::TooLarge(Limit::Pages));
     }
     let mut meter = Meter { limits, total: 0 };
+    let mut sizes = HashMap::new();
     for object in pdf.objects() {
         let HObject::Stream(stream) = object else {
             continue;
         };
         let dict = stream.dict();
-        let width = dict.get::<u32>(b"Width").or_else(|| dict.get(b"W"));
-        let height = dict.get::<u32>(b"Height").or_else(|| dict.get(b"H"));
-        if let (Some(w), Some(h)) = (width, height) {
-            meter.image(w.into(), h.into())?;
-        }
-        measure(&mut meter, &stream)?;
+        let chain = hayro_chain(dict)?;
+        let size = |a: &[u8], b: &[u8]| dict.get::<u32>(a).max(dict.get::<u32>(b));
+        let width = size(b"W", b"Width").unwrap_or(0);
+        let height = size(b"H", b"Height").unwrap_or(0);
+        meter.image(width.into(), height.into(), chain.ccitt)?;
+        let data = meter.expand(&chain.filters, &stream.raw_data())?;
+        sizes.insert(stream.obj_id(), data.len());
     }
-    Ok(())
+    hayro_pages(pdf, &sizes, limits)
 }
 
-/// hayro の読んだストリーム1本を、上限つきで展開してみる。
-fn measure(meter: &mut Meter<'_>, stream: &HStream<'_>) -> Result<(), OpenError> {
-    let early_change = stream
-        .dict()
-        .get::<HDict<'_>>(b"DecodeParms")
-        .and_then(|p| p.get::<u8>(b"EarlyChange"))
-        != Some(0);
-    let filters: Vec<Filter> = stream
-        .filters()
-        .iter()
-        .filter_map(|f| {
-            use hayro_syntax::Filter as H;
-            Some(match f {
-                H::FlateDecode => Filter::Flate,
-                H::LzwDecode => Filter::Lzw { early_change },
-                H::Ascii85Decode => Filter::Ascii85,
-                H::AsciiHexDecode => Filter::AsciiHex,
-                H::RunLengthDecode => Filter::RunLength,
-                H::CcittFaxDecode | H::DctDecode | H::Jbig2Decode | H::JpxDecode => Filter::Image,
-                H::Crypt => return None,
-            })
-        })
-        .collect();
-    meter.expand(&filters, &stream.raw_data())?;
+/// hayro のページの読み方で内容の合計を測る。`page_stream` は上限なしに展開して持つので呼ばない。
+fn hayro_pages(
+    pdf: &hayro_syntax::Pdf,
+    sizes: &HashMap<ObjectIdentifier, usize>,
+    limits: &Limits,
+) -> Result<(), OpenError> {
+    // 共有の /Contents 配列は1回だけ数える
+    let mut arrays = HashMap::new();
+    let mut all = 0;
+    for page in pdf.pages().iter() {
+        let dict = page.raw();
+        let key = dict.get_ref(b"Contents").map(ObjectIdentifier::from);
+        let total = match key.and_then(|k| arrays.get(&k)) {
+            Some(&total) => total,
+            None => {
+                let total = if let Some(stream) = dict.get::<HStream<'_>>(b"Contents") {
+                    sizes.get(&stream.obj_id()).copied().unwrap_or(0)
+                } else if let Some(array) = dict.get::<HArray<'_>>(b"Contents") {
+                    // `page_stream` はストリームごとに空白を1つ足してつなぐ
+                    array.raw_iter().fold(0usize, |sum, item| match item {
+                        MaybeRef::Ref(r) => sizes
+                            .get(&r.into())
+                            .map_or(sum, |&n| sum.saturating_add(n + 1)),
+                        MaybeRef::NotRef(_) => sum,
+                    })
+                } else {
+                    0
+                };
+                if let Some(key) = key {
+                    arrays.insert(key, total);
+                }
+                total
+            }
+        };
+        add_page(&mut all, total, limits)?;
+    }
     Ok(())
 }
 
 /// どちらのパーサーも xref の項目の表を、オブジェクト数を数える前に作る。その前に、書かれた件数を断る。
 /// 見るのは `trailer` の `/Size`、xref ストリーム（直下に `/W` と `/Size`。`/Type` はどちらも見ない）の
 /// `/Size`、全 xref ストリームの `/Index` の件数（無ければ `/Size`）の合計。
-// shortcut: 従来の xref 表の行は数えない（1行 20 バイトで入力の上限まで）。要るなら小節の見出しも足す
+/// 従来の表は行を数える。lopdf は短い行も受け付け、小節の件数を見ない。
+// shortcut: hayro は区切りを見ずに 20 バイトずつ読む行も受け付ける（入力の上限で約 670 万行まで）
 pub(super) fn declared(data: &[u8], limits: &Limits) -> Result<(), OpenError> {
     // 件数には、オブジェクトでない 0 番の項目が入る。
     let max = limits.max_objects.saturating_add(1) as u64;
@@ -464,8 +700,18 @@ pub(super) fn declared(data: &[u8], limits: &Limits) -> Result<(), OpenError> {
     let ctx = ReaderContext::dummy();
     let mut entries = 0u64;
     let mut read = 0usize;
+    let mut rows = 0u64;
     for at in 0..data.len() {
         let rest = data.get(at..).unwrap_or_default();
+        // 行の終わり（`世代 n`・`世代 f` と改行）。改訂ごとの行は全部足す
+        if let [digit, b' ', b'n' | b'f', b' ' | b'\r' | b'\n', ..] = rest
+            && digit.is_ascii_digit()
+        {
+            rows += 1;
+            if rows > max {
+                return over;
+            }
+        }
         let (keyword, trailer) = if rest.starts_with(b"obj") {
             (3, false)
         } else if rest.starts_with(b"trailer") {
@@ -549,11 +795,10 @@ pub(super) fn raw(data: &[u8], limits: &Limits) -> Result<(), OpenError> {
         if read > limits.max_total_bytes {
             return Err(OpenError::TooLarge(Limit::Total));
         }
+        let chain = hayro_chain(stream.dict())?;
         // 展開の失敗は、使われていない古い定義や壊れた切れ端でも起きるので見逃す。
-        match measure(&mut meter, &stream) {
-            Err(e @ OpenError::TooLarge(_)) => return Err(e),
-            Err(e) if stream.filters().len() > Stream::MAX_FILTERS => return Err(e),
-            _ => {}
+        if let Err(e @ OpenError::TooLarge(_)) = meter.expand(&chain.filters, &stream.raw_data()) {
+            return Err(e);
         }
     }
     Ok(())

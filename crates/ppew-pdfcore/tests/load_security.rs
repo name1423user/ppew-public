@@ -441,7 +441,8 @@ mod load_security {
                 ],
             )
         };
-        boundary(&page(50_000), &page(50_001), &small(), Limit::Stream);
+        // 区切りの空白が2本ぶん
+        boundary(&page(49_998), &page(49_999), &small(), Limit::Stream);
     }
 
     /// `/Pages` の節が `n` 段重なった下に1ページ。
@@ -695,9 +696,9 @@ mod load_security {
             .bytes(),
         );
         assert_eq!(open(&data, &small()), Ok(()));
-        // 何度も出る /Size は足さない
+        // 何度も出る /Size は足さない（表の行は改訂ごとに足すので 6 行）
         let limits = Limits {
-            max_objects: 4,
+            max_objects: 5,
             ..small()
         };
         assert_eq!(open(&data, &limits), Ok(()));
@@ -754,6 +755,346 @@ mod load_security {
         for data in variants {
             let _ = open_lopdf(&data, "", &Limits::default());
             let _ = open_hayro(data, "", &Limits::default());
+        }
+    }
+
+    /// `data` を展開した長さが `small()` の上限ちょうど（10万）と、1つ超え。
+    fn decoded_boundary(filter: &str, ok: &[u8], over: &[u8]) {
+        let make = |data: &[u8]| with(stream(filter, data));
+        let pdf = open_hayro(make(ok), "", &Limits::default()).unwrap();
+        let len = pdf.objects().into_iter().find_map(|o| match o {
+            hayro_syntax::object::Object::Stream(s) => Some(s.decoded().unwrap().len()),
+            _ => None,
+        });
+        assert_eq!(len, Some(100_000), "hayro が展開する量");
+        boundary(&make(ok), &make(over), &small(), Limit::Stream);
+    }
+
+    /// hayro-interpret は /W・/H を /Width・/Height より先に読む。
+    #[test]
+    fn image_pixels_short_keys_win() {
+        let image = |w: u32, h: u32| {
+            with(stream(
+                &format!("/Subtype /Image /Width 1 /Height 1 /W {w} /H {h}"),
+                b"x",
+            ))
+        };
+        boundary(
+            &image(6000, 4000),
+            &image(24_000_001, 1),
+            &Limits::default(),
+            Limit::ImagePixels,
+        );
+    }
+
+    /// 1000 バイトに展開する内容を `n` 回並べた1ページ。
+    fn repeated_contents(dict: &str, data: &[u8], n: usize) -> Vec<u8> {
+        let refs = "4 0 R ".repeat(n);
+        doc_with(
+            &format!("<< /Type /Page /Parent 2 0 R /Contents [{refs}] >>"),
+            vec![stream(dict, data)],
+        )
+    }
+
+    #[test]
+    fn non_name_f_falls_back_to_filter() {
+        let packed = zeros(1000);
+        for dict in [
+            "/F 0 /Filter /FlateDecode",
+            "/F 0 /Filter [/FlateDecode]",
+            // 配列の /F より、名前の /Filter が先
+            "/F [/ASCIIHexDecode] /Filter /FlateDecode",
+        ] {
+            // 1本は区切りを入れて 1001 バイト
+            let make = |n| repeated_contents(dict, &packed, n);
+            boundary(&make(99), &make(100), &small(), Limit::Stream);
+        }
+    }
+
+    #[test]
+    fn ccitt_columns_behind_dp() {
+        for keys in [
+            "/Filter /CCITTFaxDecode /DP 0 /DecodeParms << /Columns COLS >>",
+            "/Filter [/CCITTFaxDecode] /DP 0 /DecodeParms [<< /Columns COLS >>]",
+        ] {
+            let image = |columns: u32| {
+                let keys = keys.replace("COLS", &columns.to_string());
+                with(stream(
+                    &format!("/Subtype /Image /Width 1 /Height 100 {keys}"),
+                    b"x",
+                ))
+            };
+            boundary(
+                &image(240_000),
+                &image(240_001),
+                &Limits::default(),
+                Limit::ImagePixels,
+            );
+        }
+    }
+
+    #[test]
+    fn ascii85_mid_group_z_is_counted() {
+        // 2文字の群（1バイト）の途中の z（4バイト）
+        let ok = b"!!z".repeat(20_000);
+        let over = [ok.as_slice(), b"!!"].concat();
+        decoded_boundary("/Filter /ASCII85Decode", &ok, &over);
+    }
+
+    #[test]
+    fn ascii85_nul_is_counted() {
+        let ok = b"z\0".repeat(25_000);
+        let over = [ok.as_slice(), b"!!"].concat();
+        decoded_boundary("/Filter /ASCII85Decode", &ok, &over);
+        // Hex も NUL は空白
+        let ok = [b"00".repeat(100_000), vec![0]].concat();
+        let over = [ok.as_slice(), b"00"].concat();
+        decoded_boundary("/Filter /ASCIIHexDecode", &ok, &over);
+    }
+
+    /// hayro は /Type が /Pages でない節を、/Kids があってもページにする。
+    #[test]
+    fn page_with_empty_kids_is_measured() {
+        let make = |n: usize| {
+            let refs = "5 0 R ".repeat(n);
+            build(&[
+                obj(CATALOG),
+                obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>"),
+                obj(PAGE),
+                obj(&format!(
+                    "<< /Type /Page /Parent 2 0 R /Kids [] /Contents [{refs}] >>"
+                )),
+                stream("", &[b' '; 1000]),
+            ])
+        };
+        boundary(&make(99), &make(100), &small(), Limit::Stream);
+    }
+
+    /// `pages` 枚が同じ内容（1000 バイト）を共有する文書。
+    fn shared_pages(pages: usize) -> Vec<u8> {
+        let kids: String = (0..pages).map(|i| format!("{} 0 R ", i + 4)).collect();
+        let mut objects = vec![
+            obj(CATALOG),
+            obj(&format!("<< /Type /Pages /Kids [{kids}] >>")),
+            stream("", &[b' '; 1000]),
+        ];
+        let page = obj("<< /Type /Page /Parent 2 0 R /Contents 3 0 R >>");
+        objects.extend(std::iter::repeat_n(page, pages));
+        build(&objects)
+    }
+
+    #[test]
+    fn shared_page_contents_total() {
+        let limits = Limits {
+            max_page_contents_bytes: 3000,
+            ..Limits::default()
+        };
+        boundary(&shared_pages(3), &shared_pages(4), &limits, Limit::Total);
+    }
+
+    /// 非圧縮の巨大な配列で `open_lopdf` が使うメモリを測る（D-119 の別プロセスの条件）。
+    /// 大きさは `PPEW_RSS_MIB`（既定 8。メモリは約 130 倍で、入力の上限の 128 は 16 GB 近くになる）。
+    /// 最大値は `/usr/bin/time -l` で見る。
+    #[test]
+    #[ignore = "メモリを数 GB 使いうる測定"]
+    fn rss_of_a_huge_plain_array() {
+        let mib: usize = std::env::var("PPEW_RSS_MIB")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(8);
+        // 配列の外の分を残す
+        let array = format!("[{}]", "0 ".repeat((mib << 19) - 1000));
+        let data = with(obj(&array));
+        drop(array);
+        let started = std::time::Instant::now();
+        let doc = open_lopdf(&data, "", &Limits::default());
+        let rss = std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+            .output()
+            .unwrap();
+        println!(
+            "入力 {} バイト、結果 {:?}、{:?}、読んだ後の RSS {} KiB",
+            data.len(),
+            doc.as_ref().map(|_| ()),
+            started.elapsed(),
+            String::from_utf8_lossy(&rss.stdout).trim()
+        );
+    }
+
+    /// lopdf は短い行を受け付け、小節の件数（ここでは 1）を見ない。
+    #[test]
+    fn classic_xref_rows_are_counted() {
+        let text = String::from_utf8(valid()).unwrap();
+        let make = |n: usize, row: &str| {
+            let rows = format!("100 1\n{}trailer", row.repeat(n));
+            text.replacen("trailer", &rows, 1).into_bytes()
+        };
+        // もとの表が 5 行。上限は 0 番を含めて 11 行
+        let limits = Limits {
+            max_objects: 10,
+            ..Limits::default()
+        };
+        for row in ["0 0 f\n", "0 0 n\r", "0 0 f\r\n"] {
+            boundary(&make(6, row), &make(7, row), &limits, Limit::Objects);
+        }
+    }
+
+    /// `len` バイトの 0 に展開する、EarlyChange 0 の LZW（`len` は 99682 以上）。
+    fn lzw_zeros(len: usize) -> Vec<u8> {
+        let (mut out, mut acc, mut bits, mut size) = (Vec::new(), 0u64, 0, 258usize);
+        let mut put = |code: usize, size: usize| {
+            let width = match size {
+                2048.. => 12,
+                1024.. => 11,
+                512.. => 10,
+                _ => 9,
+            };
+            acc = acc << width | code as u64;
+            bits += width;
+            while bits >= 8 {
+                bits -= 8;
+                out.push((acc >> bits) as u8);
+            }
+        };
+        put(256, size);
+        put(0, size);
+        // 次に作られる番号を使うと、1 + 2 + … と伸びる
+        for _ in 0..445 {
+            put(size, size);
+            size += 1;
+        }
+        // 残りは長さ L の項目（番号 256 + L）
+        put(256 + len - 446 * 447 / 2, size);
+        put(257, size + 1);
+        put(0, size);
+        out
+    }
+
+    /// 他のストリームの中に隠した、番号 9 のオブジェクトストリーム。
+    fn hidden_objstm(keys: &str, data: &[u8]) -> Vec<u8> {
+        let mut inner = b"9 0 obj\n".to_vec();
+        inner.extend(stream(&format!("/Type /ObjStm /N 0 /First 0 {keys}"), data));
+        inner.extend(b"\nendobj\n");
+        with(stream("", &inner))
+    }
+
+    #[test]
+    fn hidden_lzw_early_change_array() {
+        let (ok, over) = (lzw_zeros(100_000), lzw_zeros(100_001));
+        for keys in [
+            "/Filter /LZWDecode /DP << /EarlyChange 0 >>",
+            "/Filter [/LZWDecode] /DecodeParms [<< /EarlyChange 0 >>]",
+            "/F [/LZWDecode] /DP [<< /EarlyChange 0 >>]",
+        ] {
+            decoded_boundary(keys, &ok, &over);
+            let open = |data| open_hayro(hidden_objstm(keys, data), "", &small()).map(drop);
+            assert_eq!(open(&ok), Ok(()), "{keys}");
+            assert_eq!(
+                open(&over),
+                Err(OpenError::TooLarge(Limit::Stream)),
+                "{keys}"
+            );
+        }
+    }
+
+    #[test]
+    fn hidden_mid_predictor() {
+        let data = deflate(&zeros(100_000));
+        let keys = "/Filter [/FlateDecode /FlateDecode] \
+                    /DecodeParms [<< /Predictor 12 /Columns 4 >> null]";
+        let file = hidden_objstm(keys, &data);
+        assert_eq!(
+            open_hayro(file, "", &small()).map(drop),
+            Err(OpenError::Invalid)
+        );
+    }
+
+    #[test]
+    fn repeated_leaf_contents_bounded() {
+        let array = format!("[{}]", "5 0 R ".repeat(200_000));
+        let page = "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>";
+        // 同じ葉を 1 万回
+        let same = build(&[
+            obj(CATALOG),
+            obj(&format!(
+                "<< /Type /Pages /Kids [{}] >>",
+                "3 0 R ".repeat(10_000)
+            )),
+            obj(page),
+            obj(&array),
+            stream("", b""),
+        ]);
+        // 別々の葉 1 万枚が同じ配列を指す
+        let kids: String = (0..10_000).map(|i| format!("{} 0 R ", i + 6)).collect();
+        let mut objects = vec![
+            obj(CATALOG),
+            obj(&format!("<< /Type /Pages /Kids [{kids}] >>")),
+            obj(PAGE),
+            obj(&array),
+            stream("", b""),
+        ];
+        objects.extend(std::iter::repeat_n(obj(page), 10_000));
+        // 同じ葉は hayro も1回だけ持つ。別々の葉は区切りだけで 20 億バイトになる
+        let over = Err(OpenError::TooLarge(Limit::Total));
+        for (data, expected) in [(same, Ok(())), (build(&objects), over)] {
+            let started = std::time::Instant::now();
+            assert_eq!(open(&data, &Limits::default()), expected);
+            // たどり直すと 20 億回になり、この時間では終わらない
+            assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+        }
+    }
+
+    #[test]
+    fn jpx_header_pixels() {
+        let be =
+            |values: &[u32]| -> Vec<u8> { values.iter().flat_map(|v| v.to_be_bytes()).collect() };
+        // 素のコードストリーム: SOC SIZ Lsiz Rsiz Xsiz Ysiz XOsiz YOsiz
+        let siz = |w: u32, h: u32| {
+            let head = [0xFF, 0x4F, 0xFF, 0x51, 0, 41, 0, 0];
+            [&head[..], &be(&[w + 7, h + 9, 7, 9])].concat()
+        };
+        let boxed =
+            |kind: &[u8], body: &[u8]| [&be(&[body.len() as u32 + 8])[..], kind, body].concat();
+        let jp2 = |boxes: Vec<u8>| {
+            let head = [
+                boxed(b"jP  ", &[0x0D, 0x0A, 0x87, 0x0A]),
+                boxed(b"ftyp", b"jp2 \0\0\0\0jp2 "),
+            ];
+            [head.concat(), boxes].concat()
+        };
+        // ihdr は高さが先
+        let ihdr = |w: u32, h: u32| jp2(boxed(b"jp2h", &boxed(b"ihdr", &be(&[h, w]))));
+        let jp2c = |w, h| jp2(boxed(b"jp2c", &siz(w, h)));
+        // 長さ 0（残り全部）と 1（64 bit）の箱
+        let to_end = |w, h| jp2([&be(&[0])[..], b"jp2c", &siz(w, h)].concat());
+        let long = |w, h| jp2([&be(&[1])[..], b"jp2c", &be(&[0, 40]), &siz(w, h)].concat());
+        let image = |data: Vec<u8>, filter: &str| {
+            let dict = format!("/Subtype /Image /Width 1 /Height 1 {filter}");
+            with(stream(&dict, &data))
+        };
+        let headers: [&dyn Fn(u32, u32) -> Vec<u8>; 5] = [&siz, &ihdr, &jp2c, &to_end, &long];
+        for header in headers {
+            boundary(
+                &image(header(6000, 4000), "/Filter /JPXDecode"),
+                &image(header(24_000_001, 1), "/Filter /JPXDecode"),
+                &Limits::default(),
+                Limit::ImagePixels,
+            );
+        }
+        // 圧縮の中の JPX
+        let packed = |w| deflate(&[siz(w, 1), vec![0; 200]].concat());
+        let filters = "/Filter [/FlateDecode /JPXDecode]";
+        boundary(
+            &image(packed(24_000_000), filters),
+            &image(packed(24_000_001), filters),
+            &Limits::default(),
+            Limit::ImagePixels,
+        );
+        // 圧縮した中身に偶然出る同じ並びは、見出しではない
+        let body = [siz(10, 10), siz(60_000, 60_000), b"ihdr".repeat(4)].concat();
+        for data in [body.clone(), jp2(boxed(b"jp2c", &body))] {
+            let file = image(data, "/Filter /JPXDecode");
+            assert_eq!(open(&file, &Limits::default()), Ok(()));
         }
     }
 }

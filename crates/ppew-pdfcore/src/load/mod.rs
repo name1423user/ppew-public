@@ -115,12 +115,38 @@ mod load_security {
         assert_eq!(OpenError::Invalid.to_string(), "このファイルは開けません");
     }
 
+    /// lopdf の下見を通さず、hayro の側の測り方だけを確かめる（相互参照表は hayro が作り直す）。
+    #[test]
+    fn hayro_side_measures_page_contents() {
+        let content = " ".repeat(1000);
+        let data = format!(
+            "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+             2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+             3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents [4 0 R 4 0 R] >>\nendobj\n\
+             4 0 obj\n<< /Length 1000 >>\nstream\n{content}\nendstream\nendobj\n\
+             trailer\n<< /Root 1 0 R >>\n%%EOF"
+        );
+        let pdf = hayro_syntax::Pdf::new(data.into_bytes()).unwrap();
+        let mut limits = Limits {
+            max_stream_bytes: 2002,
+            ..Limits::default()
+        };
+        assert_eq!(scan::hayro(&pdf, &limits), Ok(()));
+        limits.max_stream_bytes = 2001;
+        assert_eq!(
+            scan::hayro(&pdf, &limits),
+            Err(OpenError::TooLarge(Limit::Stream))
+        );
+    }
+
     #[test]
     fn defaults_match_d114() {
         let l = Limits::default();
         assert_eq!(l.max_input_bytes, 134_217_728);
         assert_eq!(l.max_stream_bytes, 67_108_864);
         assert_eq!(l.max_total_bytes, 1_073_741_824);
+        assert_eq!(l.max_objstm_bytes, 50_331_648);
+        assert_eq!(l.max_page_contents_bytes, 201_326_592);
         assert_eq!((l.max_ratio, l.ratio_floor_bytes), (1000, 8_388_608));
         assert_eq!((l.max_nesting_depth, l.max_form_depth), (64, 16));
         assert_eq!((l.max_objects, l.max_pages), (1_000_000, 10_000));

@@ -1,4 +1,4 @@
-//! lopdf の読み込み中の、展開の累計とオブジェクト数の上限（D-114）。
+//! lopdf の読み込み中の、オブジェクトストリームの展開の累計とオブジェクト数の上限（D-114・D-119）。
 //!
 //! lopdf の口は `filter`（関数ポインタ）だけなので、数はスレッドごとの置き場に持つ（lopdf の rayon の
 //! feature は切ってあり、呼んだスレッドで動く）。超えた後は何も受け取らず、残りを展開させない。
@@ -38,7 +38,7 @@ fn count(id: ObjectId, object: &mut Object) -> Option<(ObjectId, Object)> {
             && let Ok(plain) = stream.get_plain_content_with_limit(c.limits.max_stream_bytes)
         {
             c.total = c.total.saturating_add(plain.len());
-            if c.total > c.limits.max_total_bytes {
+            if c.total > c.limits.max_objstm_bytes {
                 c.over = Some(Limit::Total);
                 return None;
             }
@@ -137,7 +137,7 @@ mod load_security {
     }
 
     #[test]
-    fn total_and_objects_are_counted_while_loading() {
+    fn object_stream_total_has_its_own_limit() {
         let data = packed();
         let loaded = load(&data, "", &Limits::default()).unwrap();
         let total: usize = loaded
@@ -150,17 +150,17 @@ mod load_security {
         assert!(total > 20_000, "詰められていない");
 
         let mut limits = Limits {
-            max_total_bytes: total,
+            max_objstm_bytes: total,
             max_objects: loaded.objects.len(),
             ..Limits::default()
         };
         assert!(load(&data, "", &limits).is_ok(), "ちょうど");
-        limits.max_total_bytes -= 1;
+        limits.max_objstm_bytes -= 1;
         assert_eq!(
             load(&data, "", &limits).map(drop),
             Err(OpenError::TooLarge(Limit::Total))
         );
-        limits.max_total_bytes += 1;
+        limits.max_objstm_bytes += 1;
         limits.max_objects -= 1;
         assert_eq!(
             load(&data, "", &limits).map(drop),
