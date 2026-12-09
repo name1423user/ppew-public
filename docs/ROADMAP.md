@@ -145,8 +145,8 @@
 - [x] **SL-M8-7b**（D-118、AC-044）pos の無いコメントにも印を出す（図形の右上／スライドの右上）｜担当 ui（8b の後）｜検証 `cargo test -p ppew-slides comments_panel`
 - [x] **SL-M8-5b** 保存でコメントの編集（Change::Comments）を黙って落とさない: 書く実装（SL-M8-9・10）まで、save_pml は `SaveError::Unsupported`（コメントを保存できない旨）を返す。comments.pptx で InsertComment・DeleteComment・InsertCommentReply・SetCommentResolved を各々適用して保存し、Unsupported か完全な読み戻しのどちらかになるテスト、コメント以外の編集は保存できるテスト。画面の保存失敗の文言がコメントのせいと分かること（ui が要るなら別手順）｜担当 io｜検証 `cargo test -p ppew-ooxml comments_unsupported`
 - [x] **SL-M8-5c** 保存できないコメント編集の扱い（ui）: 自動保存・⌘S が `SaveError::Unsupported`（コメント）で失敗したとき、2秒ごとに失敗を繰り返さず（同じ編集の状態で再試行しない）、利用者に「コメントの追加・変更・削除はまだ保存できません。コメントを使わない編集は保存されます」と分かる通知を出す。コメント付きスライドの複製（new_slide の経路）でコメントが黙って落ちる件は、複製時にコメントを複製先へ持ち越さない旨をテストで固定する（io の保存は触らない）｜担当 ui｜検証 `cargo test -p ppew-slides autosave comments_panel`
-- [ ] **SL-M8-9** T02c-a 変えたコメントの部品だけを書き直す（D-015 の base 比較に乗せる）｜担当 io｜検証 `cargo test -p ppew-ooxml comments_roundtrip`
-- [ ] **SL-M8-10** T02c-b コメントが無かったスライドに、新しいコメントの部品・作者の部品・関係・`[Content_Types].xml` を作る｜担当 io｜検証 同上
+- [x] **SL-M8-9** T02c-a 変えたコメントの部品だけを書き直す（D-015 の base 比較に乗せる）｜担当 io｜検証 `cargo test -p ppew-ooxml comments_roundtrip`
+- [x] **SL-M8-10** T02c-b コメントが無かったスライドに、新しいコメントの部品・作者の部品・関係・`[Content_Types].xml` を作る｜担当 io｜検証 同上
 - [ ] **SL-M8-11** 書いた .pptx を python-pptx と unzip で読み返す（外部ツールの確認。CLAUDE.md 8章）。PowerPoint での表示は手動確認待ちへ｜担当 grader
 - [ ] **SL-M8-12** T04 M8 の検証（check.sh・AC-041〜044・mutants の範囲は M8 で変えたファイル）→ missed を担当へ振り分けて殺すまで｜担当 grader（missed は io / ui）｜検証 `bash scripts/check.sh`
 - [ ] **SL-M8-13** 版を上げる（0章「終わった順に次の番号」。1.4.0 は古い）｜担当 lead

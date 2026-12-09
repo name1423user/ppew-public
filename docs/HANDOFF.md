@@ -2,6 +2,13 @@
 
 > **作業の場所が公開の `name1423user/ppew-public` に移った（2026-12-03、D-101）。非公開の ppew は保管庫で触らない。最初に `gh pr list` と main の CI の結果（`gh run list --branch main -L 3`）を見て、赤なら先に直す。push の前は CLAUDE.md 0章「push 前の確認」。**
 
+> **次の順（2026-12-09 昼、るりあの指示で締め。版 1.6.3 のまま）:** 動いている担当はない。最初に `gh pr list`・`gh run list --branch main -L 3`（#79 の main の CI は締めた時点で実行中）。
+> 1. **SL-M8-11・12（grader）**: #79（コメントの保存）は main。mutants は GitHub の run 48203878449（ooxml、save_pml/comments.rs・mod.rs）を締めた時点で実行中 → MISSED 行を読み、印の無い missed を io へ。11（python-pptx での読み返し。io は自作見本4つで開けることまで確認）と CHECKS の AC-041〜044・PROGRESS の手動確認待ちは未記録。終わったら SL-M8-13（版。1.6.4 の見込み、上げる前に advisor）と M10 の SL-M8-14。ROADMAP の SL-M8-5b の検証 `comments_unsupported` は 0 件になった。ppew-slides/src/autosave.rs の `OOXML_COMMENTS`・`MSG_COMMENTS` はもう通らない（消すなら別手順）。
+> 2. **PD-M1-1o（pdf-engine、D-120）**: ブランチ `claude/PD-M1-1o`（e8d0326、**途中・未検証**。origin/main より少し古い）を続きから。下書き PR #78（`claude/PD-M1-1n`）は lopdf の穴2つと値の数の下見を持つので、1o に取り込むか 3a で使ってから閉じる（そのままマージしない: 仮の上限が普通の大きな PDF を断る）。
+> 3. その後 1m（fuzz。macOS で `-s none` は office_oxide のリンクで落ちるので `RUSTFLAGS="-Clink-arg=-Wl,-undefined,dynamic_lookup"` を足す。本番の上限のまま `-max_len=1048576`）→ 1h（mutants、GitHub）→ 2b（D-117・D-119: タイル描画、描画前に検査の Device、guard）→ 2c〜2e → 3a。
+> - **3a の調査は済み**: 追記保存は全体を持たずに書ける。`Document::load_mem_with_options(bytes, LoadOptions::with_filter(f))` で要る物だけ残す → `IncrementalDocument::create_from(bytes, doc)` → 新しい番号は `add_object`/`new_object_id`（`set_object` は max_id を上げない）。filter は fn ポインタ（番号は static で渡す）、ObjStm の入れ物を捨てると中身も消える、`%PDF-` の前にゴミがあるファイルは断る、/Annots が間接参照なら残す。
+> - コマンドの注意: `~/.config/ppew/**` を守る拒否の決まりがあり、`cd` した後の再帰 grep や `git config` を混ぜた複合コマンドは拒否される。絶対パスで1つずつ。
+
 > **次の順（2026-12-09）:** PDF M1 は監査の直し 1i〜1l まで main（#73）。pdf-engine が 1n（値の数の下見、D-119 追記）、grader が 1f（直す前のコードの fuzz）。次は SL-M8-7b（ui、`Comment::anchor_shape`）→ SL-M8-9・10（io）、PDF は 1m → 1h → 2b。
 
 > **次の順（2026-12-08 夕、セッション終了。版 1.6.3）:** 動いている担当はない。PDF M1 は 1a〜1e・8a・9 まで main（#67 xref の下見、#68 fuzz の入口。どちらも緑）。次は **1f**（`crates/ppew-core/fuzz/` の open_pdf_hayro・open_pdf_lopdf を Mac で `nice`・`-jobs=1`・各600秒。種は `fuzz/make_pdf_corpus.py`。20秒で rss が約 470MB だったので 500MB の上限に当たるなら `-s none` か `-fork`。ついでに Sheets の open_xlsx_bytes も600秒で回せば AC-029 が戻る）、1g（security-auditor。未テストの爆弾: LZW・ASCII85 の z・インライン画像・JPX/JBIG2 の実寸・hayro の走査だけに見える物・途中の Predictor。xref の下見の残り: 古い形式の xref 表の行は数えていない）、1h（mutants は GitHub、ppew-pdfcore）。2a（描画の対照表、ビルドなし）は並べてよく、A/B を選ぶ前に advisor。2b は描画を guard で包む、2c は max_input_bytes を超えて読まない、2d は開くとき全ストリームを3回前後展開するので1秒を測る、3a は lopdf の追記保存の記述をソースで照合。
@@ -35,7 +42,7 @@
 
 最終更新: 2026-12-03（Mac の Excel・PowerPoint で見本がそろった。roundtrip 54 合格・calc_match 不一致 42/25,305＝D-100）／2026-12-02 昼（5時間の枠 89% で締め）／2026-12-01 夕（週の枠 96% で締めた。SH-M5-4f・4e1・4e2・4c2・5r1〜5r5（5r2 は a だけ）と release 監査を済ませた）／前々回 2026-11-30 夜（るりあの指示で締めた。今日の午後に SH-M5-1f2・2c・5s2f・5u2a〜5u6c・5s3・5s4・5s4b・4b・4c 前半・4d を済ませた）／前回 2026-11-24（SH-M2-11 済み）
 ブランチ: main（1機能1ブランチ `claude/<機能名>` を切り、終わったら PR と自動マージ（D-101）。upbeat-johnson までの履歴は main に入った）
-版: `VERSION` 1.6.3（PDF M0。1.6.2 は2026-12-08、Sheets M5・MVP 判定は保留＝D-106。1.5.1 = Sheets M0 … 1.5.5 = Sheets M4、1.6.0 = 名前を PPEW に（D-099））。PPEW Slides は 1.5.0（M10 まで。M8 の保存はコメントの見本が届いたので着手できる）。
+版: `VERSION` 1.6.3（PDF M0。1.6.2 は2026-12-08、Sheets M5・MVP 判定は保留＝D-106。1.5.1 = Sheets M0 … 1.5.5 = Sheets M4、1.6.0 = 名前を PPEW に（D-099））。PPEW Slides は 1.5.0（M10 まで。M8 の保存は 2026-12-09 に main。検証と版が残り）。
 
 ## いまの位置
 
@@ -72,6 +79,7 @@
 - マージ済みの `origin/worktree-agent-*` はプロキシの都合で消せない（GitHub の画面で消してもらう）。
 
 ### 待っていること
+- **コメントの位置（2026-12-09）:** PowerPoint の実物は `p188:pos` を持たず、単位は不明のまま。書いた .pptx を PowerPoint で開いて修復の案内が出ないか（空の cmLst を残す場合も）は手動確認待ち。
 - **PDF の見本（2026-12-08、待たずに自作の見本で仮の判定）:** `~/forma-fixtures/pdf/` に、PDF 10個（文字・スキャン・フォーム付き・署名付きを含む）、100pages.pdf、日本語のスキャン PDF 3個、POC-003 の見本5個。Windows の文字認識は CI で動作を確認済み。日本語の精度は言語パックのある実機で要確認。
 - **見本はそろった（2026-12-03、Mac の Excel・PowerPoint で保存、中身は架空）。置き場所は `~/forma-fixtures/`（`PPEW_FIXTURES=~/forma-fixtures`。作者欄に本名が入るのでリポジトリに入れない）。**
   - Slides（直下）: .pptx 10個（01_basic〜10_mixed）、50枚・約40MB の 50slides_large.pptx、コメント入りの comments_powerpoint.pptx（新しい形式・返信・解決済み・図形に付けたもの。作者は1人）。roundtrip は見本ありで 54 件すべて合格。
@@ -103,6 +111,9 @@
 
 自走中に 🛑 の既定の答えで決めたものを1行ずつ足す: 日付・手順 ID・決めたこと・D 番号・覆すときに直す場所。
 
+- 2026-12-09 SL-M8-9・10: 新しい作者は同名の既存の作者を使い回す／コメントを全部消しても空の cmLst の部品は残す／deMkLst は a16:creationId のある p:sp だけ／読めなかった・形の違うコメント部品を変える保存は断る（D-121）。覆すとき: ppew-ooxml の save_pml/comments.rs。
+- 2026-12-09 PD-M1-1n: PDF は hayro だけで開き、lopdf は保存・編集のときだけ（D-120）。覆すとき: ppew-pdfcore の load。
+- 2026-12-09 PD-M1-1g: 監査の「高」は下見と描画前の検査で塞ぎ、別プロセスは後で（D-119）。覆すとき: 同上。
 - 2026-12-09 PD-M1-2a: PDF は hayro でタイルを画像にして描く（D-117）。覆すとき: ppew-pdfcore の描画と ppew-pdf の page_view。
 - 2026-12-09 SL-M8-7b: pos の無いコメントの印は図形かスライドの右上（D-118。SL-M8 はコメントの見本が届いたので G-01 により再開）。覆すとき: ppew-slides の comments_panel。
 - 2026-12-08 PD-M1-1e: PDF の fuzz は crates/ppew-core/fuzz（D-116）。覆すとき: crates/ppew-core/fuzz。
