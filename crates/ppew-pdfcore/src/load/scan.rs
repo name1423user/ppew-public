@@ -484,6 +484,9 @@ fn pages(
     let mut seen = HashSet::new();
     let mut count = 0;
     let mut all = 0;
+    // 同じ葉と共有の /Contents 配列は1回だけ数える（何度もたどると終わらない）
+    let mut leaves = HashSet::new();
+    let mut arrays = HashMap::new();
     while let Some((node, depth)) = stack.pop() {
         let Ok((id, Object::Dictionary(dict))) = doc.dereference(node) else {
             continue;
@@ -506,11 +509,21 @@ fn pages(
         if count > limits.max_pages {
             return Err(OpenError::TooLarge(Limit::Pages));
         }
+        // hayro は同じ参照のページを1回だけ持つ
+        if id.is_some_and(|id| !leaves.insert(id)) {
+            continue;
+        }
         // hayro はページの内容をつないで持つので、同じストリームの繰り返しも足す。
-        let total = contents(doc, dict)
-            .iter()
-            .filter_map(|id| sizes.get(id))
-            .fold(0usize, |a, &b| a.saturating_add(b));
+        let sum = || {
+            contents(doc, dict)
+                .iter()
+                .filter_map(|id| sizes.get(id))
+                .fold(0usize, |a, &b| a.saturating_add(b))
+        };
+        let total = match dict.get(b"Contents").and_then(Object::as_reference) {
+            Ok(key) => *arrays.entry(key).or_insert_with(sum),
+            Err(_) => sum(),
+        };
         add_page(&mut all, total, limits)?;
     }
     if count == 0 {
@@ -610,7 +623,8 @@ fn hayro_pages(
 /// どちらのパーサーも xref の項目の表を、オブジェクト数を数える前に作る。その前に、書かれた件数を断る。
 /// 見るのは `trailer` の `/Size`、xref ストリーム（直下に `/W` と `/Size`。`/Type` はどちらも見ない）の
 /// `/Size`、全 xref ストリームの `/Index` の件数（無ければ `/Size`）の合計。
-// shortcut: 従来の xref 表の行は数えない（1行 20 バイトで入力の上限まで）。要るなら小節の見出しも足す
+/// 従来の表は行を数える。lopdf は短い行も受け付け、小節の件数を見ない。
+// shortcut: hayro は区切りを見ずに 20 バイトずつ読む行も受け付ける（入力の上限で約 670 万行まで）
 pub(super) fn declared(data: &[u8], limits: &Limits) -> Result<(), OpenError> {
     // 件数には、オブジェクトでない 0 番の項目が入る。
     let max = limits.max_objects.saturating_add(1) as u64;
@@ -618,8 +632,18 @@ pub(super) fn declared(data: &[u8], limits: &Limits) -> Result<(), OpenError> {
     let ctx = ReaderContext::dummy();
     let mut entries = 0u64;
     let mut read = 0usize;
+    let mut rows = 0u64;
     for at in 0..data.len() {
         let rest = data.get(at..).unwrap_or_default();
+        // 行の終わり（`世代 n`・`世代 f` と改行）。改訂ごとの行は全部足す
+        if let [digit, b' ', b'n' | b'f', b' ' | b'\r' | b'\n', ..] = rest
+            && digit.is_ascii_digit()
+        {
+            rows += 1;
+            if rows > max {
+                return over;
+            }
+        }
         let (keyword, trailer) = if rest.starts_with(b"obj") {
             (3, false)
         } else if rest.starts_with(b"trailer") {

@@ -695,9 +695,9 @@ mod load_security {
             .bytes(),
         );
         assert_eq!(open(&data, &small()), Ok(()));
-        // 何度も出る /Size は足さない
+        // 何度も出る /Size は足さない（表の行は改訂ごとに足すので 6 行）
         let limits = Limits {
-            max_objects: 4,
+            max_objects: 5,
             ..small()
         };
         assert_eq!(open(&data, &limits), Ok(()));
@@ -916,5 +916,126 @@ mod load_security {
             started.elapsed(),
             String::from_utf8_lossy(&rss.stdout).trim()
         );
+    }
+
+    /// lopdf は短い行を受け付け、小節の件数（ここでは 1）を見ない。
+    #[test]
+    fn classic_xref_rows_are_counted() {
+        let text = String::from_utf8(valid()).unwrap();
+        let make = |n: usize, row: &str| {
+            let rows = format!("100 1\n{}trailer", row.repeat(n));
+            text.replacen("trailer", &rows, 1).into_bytes()
+        };
+        // もとの表が 5 行。上限は 0 番を含めて 11 行
+        let limits = Limits {
+            max_objects: 10,
+            ..Limits::default()
+        };
+        for row in ["0 0 f\n", "0 0 n\r", "0 0 f\r\n"] {
+            boundary(&make(6, row), &make(7, row), &limits, Limit::Objects);
+        }
+    }
+
+    /// `len` バイトの 0 に展開する、EarlyChange 0 の LZW（`len` は 99682 以上）。
+    fn lzw_zeros(len: usize) -> Vec<u8> {
+        let (mut out, mut acc, mut bits, mut size) = (Vec::new(), 0u64, 0, 258usize);
+        let mut put = |code: usize, size: usize| {
+            let width = match size {
+                2048.. => 12,
+                1024.. => 11,
+                512.. => 10,
+                _ => 9,
+            };
+            acc = acc << width | code as u64;
+            bits += width;
+            while bits >= 8 {
+                bits -= 8;
+                out.push((acc >> bits) as u8);
+            }
+        };
+        put(256, size);
+        put(0, size);
+        // 次に作られる番号を使うと、1 + 2 + … と伸びる
+        for _ in 0..445 {
+            put(size, size);
+            size += 1;
+        }
+        // 残りは長さ L の項目（番号 256 + L）
+        put(256 + len - 446 * 447 / 2, size);
+        put(257, size + 1);
+        put(0, size);
+        out
+    }
+
+    /// 他のストリームの中に隠した、番号 9 のオブジェクトストリーム。
+    fn hidden_objstm(keys: &str, data: &[u8]) -> Vec<u8> {
+        let mut inner = b"9 0 obj\n".to_vec();
+        inner.extend(stream(&format!("/Type /ObjStm /N 0 /First 0 {keys}"), data));
+        inner.extend(b"\nendobj\n");
+        with(stream("", &inner))
+    }
+
+    #[test]
+    fn hidden_lzw_early_change_array() {
+        let (ok, over) = (lzw_zeros(100_000), lzw_zeros(100_001));
+        for keys in [
+            "/Filter /LZWDecode /DP << /EarlyChange 0 >>",
+            "/Filter [/LZWDecode] /DecodeParms [<< /EarlyChange 0 >>]",
+            "/F [/LZWDecode] /DP [<< /EarlyChange 0 >>]",
+        ] {
+            decoded_boundary(keys, &ok, &over);
+            let open = |data| open_hayro(hidden_objstm(keys, data), "", &small()).map(drop);
+            assert_eq!(open(&ok), Ok(()), "{keys}");
+            assert_eq!(
+                open(&over),
+                Err(OpenError::TooLarge(Limit::Stream)),
+                "{keys}"
+            );
+        }
+    }
+
+    #[test]
+    fn hidden_mid_predictor() {
+        let data = deflate(&zeros(100_000));
+        let keys = "/Filter [/FlateDecode /FlateDecode] \
+                    /DecodeParms [<< /Predictor 12 /Columns 4 >> null]";
+        let file = hidden_objstm(keys, &data);
+        assert_eq!(
+            open_hayro(file, "", &small()).map(drop),
+            Err(OpenError::Invalid)
+        );
+    }
+
+    #[test]
+    fn repeated_leaf_contents_bounded() {
+        let array = format!("[{}]", "5 0 R ".repeat(200_000));
+        let page = "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>";
+        // 同じ葉を 1 万回
+        let same = build(&[
+            obj(CATALOG),
+            obj(&format!(
+                "<< /Type /Pages /Kids [{}] >>",
+                "3 0 R ".repeat(10_000)
+            )),
+            obj(page),
+            obj(&array),
+            stream("", b""),
+        ]);
+        // 別々の葉 1 万枚が同じ配列を指す
+        let kids: String = (0..10_000).map(|i| format!("{} 0 R ", i + 6)).collect();
+        let mut objects = vec![
+            obj(CATALOG),
+            obj(&format!("<< /Type /Pages /Kids [{kids}] >>")),
+            obj(PAGE),
+            obj(&array),
+            stream("", b""),
+        ];
+        objects.extend(std::iter::repeat_n(obj(page), 10_000));
+        for data in [same, build(&objects)] {
+            let started = std::time::Instant::now();
+            assert_eq!(open(&data, &Limits::default()), Ok(()));
+            // たどり直すと 20 億回になり、この時間では終わらない
+            assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+        }
     }
 }
