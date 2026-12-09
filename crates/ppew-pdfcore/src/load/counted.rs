@@ -1,57 +1,166 @@
-//! lopdf の読み込み中の、オブジェクトストリームの展開の累計とオブジェクト数の上限（D-114・D-119）。
+//! lopdf の読み込み中の、オブジェクトストリームの展開の累計・オブジェクト数・値の数の上限（D-114・D-119）。
 //!
 //! lopdf の口は `filter`（関数ポインタ）だけなので、数はスレッドごとの置き場に持つ（lopdf の rayon の
 //! feature は切ってあり、呼んだスレッドで動く）。超えた後は何も受け取らず、残りを展開させない。
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use lopdf::xref::XrefRecovery;
-use lopdf::{DecompressError, Document, LoadOptions, Object, ObjectId};
+use lopdf::{
+    DecompressError, Document, LoadOptions, Object, ObjectId, ObjectStream, Stream, dictionary,
+};
 
+use super::scan::tokens;
 use super::{Limit, Limits, OpenError};
 
 #[derive(Default)]
 struct Count {
     limits: Limits,
     total: usize,
+    values: usize,
     ids: HashSet<ObjectId>,
-    over: Option<Limit>,
+    /// オブジェクトストリームの目次にあった番号。
+    members: HashSet<u32>,
+    over: Option<OpenError>,
 }
 
 thread_local!(static COUNT: RefCell<Count> = RefCell::default());
 
+/// `object` の中の値の数（自分を含む。辞書の鍵は数えない）。深さは lopdf の解析の上限（100）まで。
+fn values(object: &Object) -> usize {
+    let dict = |d: &lopdf::Dictionary| d.iter().map(|(_, v)| values(v)).sum::<usize>();
+    1 + match object {
+        Object::Array(a) => a.iter().map(values).sum(),
+        Object::Dictionary(d) => dict(d),
+        Object::Stream(s) => dict(&s.dict),
+        _ => 0,
+    }
+}
+
+/// 空白とコメントだけか。
+fn blank(data: &[u8]) -> bool {
+    let mut comment = false;
+    data.iter().all(|&b| {
+        comment = (comment || b == b'%') && !matches!(b, b'\r' | b'\n');
+        comment || matches!(b, 0 | b'\t' | b'\n' | 0x0c | b'\r' | b' ')
+    })
+}
+
+/// lopdf がこの中身のオブジェクトストリームから作る値の数と、その番号。`max` を超えたら断る。
+///
+/// 目次は同じ位置を何度でも指せて、lopdf はそのたびに写しを作る。目次の読み方は lopdf の
+/// `ObjectStream::new_with_limit` と同じ。値が次の位置をまたぐ物は数えられないので開かない。
+pub(super) fn members(
+    plain: &[u8],
+    first: i64,
+    max: usize,
+) -> Result<(usize, Vec<u32>), OpenError> {
+    let over = Err(OpenError::TooLarge(Limit::Values));
+    let first = usize::try_from(first).unwrap_or(usize::MAX);
+    let index = plain.get(..first).and_then(|i| std::str::from_utf8(i).ok());
+    let Some(index) = index else {
+        return Ok((0, Vec::new()));
+    };
+    // 下で1つずつ解析する前に、その量を抑える。目次はどこでも指せるので、本体に見える所も飛ばさない
+    if tokens(plain, false) > max {
+        return over;
+    }
+    let numbers: Vec<Option<u32>> = index
+        .split(['\r', '\n'])
+        .flat_map(|line| {
+            line.split('%')
+                .next()
+                .unwrap_or_default()
+                .split_whitespace()
+        })
+        .map(|n| n.parse().ok())
+        .collect();
+    let mut ids = Vec::new();
+    let mut offsets = BTreeMap::new();
+    for pair in numbers.as_chunks::<2>().0 {
+        if let [Some(id), Some(offset)] = *pair {
+            let at = first.saturating_add(offset as usize);
+            if at < plain.len() {
+                ids.push(id);
+                *offsets.entry(at).or_insert(0usize) += 1;
+            }
+        }
+    }
+    let (mut count, mut carried) = (0usize, 0usize);
+    let mut offsets = offsets.into_iter().peekable();
+    while let Some((at, times)) = offsets.next() {
+        let end = offsets.peek().map_or(plain.len(), |&(next, _)| next);
+        let slice = plain.get(at..end).unwrap_or_default();
+        let times = times.saturating_add(carried);
+        let one = Stream::new(
+            dictionary! { "N" => 1, "First" => 4 },
+            [b"1 0 ", slice].concat(),
+        );
+        let parsed = ObjectStream::new(&one).ok();
+        match parsed.as_ref().and_then(|s| s.objects.values().next()) {
+            Some(object) => {
+                count = count.saturating_add(values(object).saturating_mul(times));
+                carried = 0;
+            }
+            // 空白だけなら、lopdf は次の値を読む
+            None if blank(slice) => carried = times,
+            None => return Err(OpenError::Invalid),
+        }
+        if count > max {
+            return over;
+        }
+    }
+    Ok((count, ids))
+}
+
+/// 戻り値が使われるのはオブジェクトストリームの中身だけで、一番上の物は `None` かどうかしか見ない。
+/// 中身の番号でなければ写しを返さない（大きな配列の写しでメモリが倍になる）。`object` は変えない。
 fn count(id: ObjectId, object: &mut Object) -> Option<(ObjectId, Object)> {
     COUNT.with_borrow_mut(|c| {
         if c.over.is_some() {
             return None;
         }
-        c.ids.insert(id);
-        if c.ids.len() > c.limits.max_objects {
-            c.over = Some(Limit::Objects);
+        if let Err(e) = c.add(id, object) {
+            c.over = Some(e);
             return None;
         }
-        // 読み込み中に lopdf が展開するのはオブジェクトストリーム。同じ量をここで先に数える。
-        // 失敗（1本の上限を含む）は lopdf の側でも起きるので、そちらに任せる。
-        if let Object::Stream(stream) = object
-            && stream.dict.has_type(b"ObjStm")
-            && let Ok(plain) = stream.get_plain_content_with_limit(c.limits.max_stream_bytes)
-        {
-            c.total = c.total.saturating_add(plain.len());
-            if c.total > c.limits.max_objstm_bytes {
-                c.over = Some(Limit::Total);
-                return None;
-            }
-        }
-        // 戻り値が使われるのはオブジェクトストリームの中身（ストリームにはなれない）だけ。
-        Some((
-            id,
-            match object {
-                Object::Stream(_) => Object::Null,
-                other => other.clone(),
-            },
-        ))
+        let copy = match object {
+            Object::Stream(_) => Object::Null,
+            other if c.members.contains(&id.0) => other.clone(),
+            _ => Object::Null,
+        };
+        Some((id, copy))
     })
+}
+
+impl Count {
+    fn add(&mut self, id: ObjectId, object: &Object) -> Result<(), OpenError> {
+        self.ids.insert(id);
+        if self.ids.len() > self.limits.max_objects {
+            return Err(OpenError::TooLarge(Limit::Objects));
+        }
+        // xref は同じ物の少し手前を何度でも指せるので、読めた値の数も足す。
+        self.values = self.values.saturating_add(values(object));
+        if self.values > self.limits.max_values {
+            return Err(OpenError::TooLarge(Limit::Values));
+        }
+        // lopdf がこの後で展開して解析する物。同じ量をここで先に数える。暗号化した文書の経路は
+        // /Type を見ないので、/First で見分ける。
+        // 展開の失敗（1本の上限を含む）は lopdf の側でも起きるので、そちらに任せる。
+        if let Object::Stream(stream) = object
+            && let Ok(first) = stream.dict.get(b"First").and_then(Object::as_i64)
+            && let Ok(plain) = stream.get_plain_content_with_limit(self.limits.max_stream_bytes)
+        {
+            self.total = self.total.saturating_add(plain.len());
+            if self.total > self.limits.max_objstm_bytes {
+                return Err(OpenError::TooLarge(Limit::Total));
+            }
+            let left = self.limits.max_values.saturating_sub(self.values);
+            self.members.extend(members(&plain, first, left)?.1);
+        }
+        Ok(())
+    }
 }
 
 fn attempt(
@@ -73,8 +182,8 @@ fn attempt(
         ..Default::default()
     };
     let loaded = Document::load_mem_with_options(data, options);
-    if let Some(limit) = COUNT.take().over {
-        return Err(OpenError::TooLarge(limit));
+    if let Some(error) = COUNT.take().over {
+        return Err(error);
     }
     loaded.map_err(|e| match e {
         lopdf::Error::InvalidPassword => OpenError::Password,
@@ -99,16 +208,23 @@ pub(super) fn load(data: &[u8], password: &str, limits: &Limits) -> Result<Docum
     let doc = attempt(data, password, limits, false)?;
     // lopdf は filter があると、ページの木が読めないときの作り直しをしない（reader.rs の `read`）。
     // 同じ条件でここで作り直す。`/Encrypt` が残るのはパスワード待ちで、壊れではない。
-    if doc.xref_recovery != Some(XrefRecovery::Reconstructed)
-        && !doc.trailer.has(b"Encrypt")
-        && !has_page_tree(&doc)
-        && let Ok(rebuilt) = attempt(data, password, limits, true)
-        && rebuilt.xref_recovery == Some(XrefRecovery::Reconstructed)
-        && has_page_tree(&rebuilt)
+    if doc.xref_recovery == Some(XrefRecovery::Reconstructed)
+        || doc.trailer.has(b"Encrypt")
+        || has_page_tree(&doc)
     {
-        return Ok(rebuilt);
+        return Ok(doc);
     }
-    Ok(doc)
+    // 2つの文書を同時に持たない（作り直せないときは読み直す）。
+    drop(doc);
+    match attempt(data, password, limits, true) {
+        Ok(rebuilt)
+            if rebuilt.xref_recovery == Some(XrefRecovery::Reconstructed)
+                && has_page_tree(&rebuilt) =>
+        {
+            Ok(rebuilt)
+        }
+        _ => attempt(data, password, limits, false),
+    }
 }
 
 /// 下見（`scan::document`）を通さず、読み込み中の数え方だけを確かめる。
@@ -134,6 +250,25 @@ mod load_security {
         let mut data = Vec::new();
         doc.save_modern(&mut data).unwrap();
         data
+    }
+
+    /// 目次は見出しなしで本体に見える所を指せる。解析する前の数え方は何も飛ばさない。
+    #[test]
+    fn object_stream_gate_skips_nothing() {
+        let plain = format!(
+            "10 18 1 0 obj<<>>stream\n[{}]endstream",
+            "0 ".repeat(10_000)
+        );
+        assert!(tokens(plain.as_bytes(), false) >= 10_000);
+        assert!(
+            tokens(plain.as_bytes(), true) < 100,
+            "本体の形になっていない"
+        );
+        assert_eq!(
+            members(plain.as_bytes(), 6, 5000),
+            Err(OpenError::TooLarge(Limit::Values))
+        );
+        assert!(members(plain.as_bytes(), 6, 20_000).is_ok_and(|(n, _)| n > 10_000));
     }
 
     #[test]

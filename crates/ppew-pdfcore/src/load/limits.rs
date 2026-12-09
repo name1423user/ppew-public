@@ -23,6 +23,8 @@ pub struct Limits {
     /// フォーム XObject の呼び出しの入れ子。
     pub max_form_depth: usize,
     pub max_objects: usize,
+    /// lopdf が作る値（数・名前・配列・辞書など）の数。下見の上界と、読み込んだ実数の両方に当てる。
+    pub max_values: usize,
     pub max_pages: usize,
     /// 画像1枚の画素数（辞書の宣言）。
     pub max_image_pixels: u64,
@@ -41,6 +43,7 @@ impl Default for Limits {
             max_nesting_depth: 64,
             max_form_depth: 16,
             max_objects: 1_000_000,
+            max_values: 2_000_000,
             max_pages: 10_000,
             max_image_pixels: 24_000_000,
         }

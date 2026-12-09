@@ -9,6 +9,7 @@ use hayro_syntax::object::{
 use hayro_syntax::reader::{Reader, ReaderContext, ReaderExt};
 use lopdf::{DecompressError, Dictionary, Document, Object, ObjectId, Stream, dictionary};
 
+use super::counted::members;
 use super::{Limit, Limits, OpenError};
 
 /// 1段のフィルタ。名前の対応は hayro-syntax の `Filter::from_name` に合わせる。
@@ -701,8 +702,20 @@ pub(super) fn declared(data: &[u8], limits: &Limits) -> Result<(), OpenError> {
     let mut entries = 0u64;
     let mut read = 0usize;
     let mut rows = 0u64;
+    // 暗号化した文書では、lopdf は各見出しから最初の endobj までの写しを一度に持つ。
+    let (mut open, mut starts, mut copied) = (0usize, 0usize, 0usize);
     for at in 0..data.len() {
         let rest = data.get(at..).unwrap_or_default();
+        if object_keyword(data, at) {
+            open += 1;
+            starts = starts.saturating_add(at);
+        } else if rest.starts_with(b"endobj") {
+            copied = copied.saturating_add(open.saturating_mul(at).saturating_sub(starts));
+            (open, starts) = (0, 0);
+            if copied > limits.max_input_bytes {
+                return Err(OpenError::TooLarge(Limit::Total));
+            }
+        }
         // 行の終わり（`世代 n`・`世代 f` と改行）。改訂ごとの行は全部足す
         if let [digit, b' ', b'n' | b'f', b' ' | b'\r' | b'\n', ..] = rest
             && digit.is_ascii_digit()
@@ -772,7 +785,8 @@ pub(super) fn declared(data: &[u8], limits: &Limits) -> Result<(), OpenError> {
 /// （xref.rs の `fallback_xref_map_inner`・`ObjectStream::new`）。hayro と同じ読み方を使うので、
 /// 上書きされた定義や他のストリームの中に隠した物も数える。
 // shortcut: 暗号化した物の中身と、間接参照の /Filter は測れない。要るなら読み込みを別プロセスにする
-pub(super) fn raw(data: &[u8], limits: &Limits) -> Result<(), OpenError> {
+/// `values` はここまでに数えた値の数。オブジェクトストリームの中の値を足して返す。
+pub(super) fn raw(data: &[u8], limits: &Limits, mut values: usize) -> Result<usize, OpenError> {
     let mut meter = Meter { limits, total: 0 };
     let mut read = 0usize;
     let ctx = ReaderContext::dummy();
@@ -797,9 +811,179 @@ pub(super) fn raw(data: &[u8], limits: &Limits) -> Result<(), OpenError> {
         }
         let chain = hayro_chain(stream.dict())?;
         // 展開の失敗は、使われていない古い定義や壊れた切れ端でも起きるので見逃す。
-        if let Err(e @ OpenError::TooLarge(_)) = meter.expand(&chain.filters, &stream.raw_data()) {
-            return Err(e);
+        match meter.expand(&chain.filters, &stream.raw_data()) {
+            Ok(plain) => {
+                if let Some(first) = stream.dict().get::<i64>(b"First") {
+                    let left = limits.max_values.saturating_sub(values);
+                    values = values.saturating_add(members(&plain, first, left)?.0);
+                }
+            }
+            Err(e @ OpenError::TooLarge(_)) => return Err(e),
+            Err(_) => {}
         }
     }
-    Ok(())
+    Ok(values)
+}
+
+fn is_space(b: u8) -> bool {
+    matches!(b, 0 | b'\t' | b'\n' | 0x0c | b'\r' | b' ')
+}
+
+fn is_regular(b: u8) -> bool {
+    !is_space(b) && !b"()<>[]{}/%".contains(&b)
+}
+
+/// `at` から始まるのが、見出し（`N G obj`）の終わりの語か。
+fn object_keyword(data: &[u8], at: usize) -> bool {
+    data.get(at..).is_some_and(|rest| rest.starts_with(b"obj"))
+        && at
+            .checked_sub(1)
+            .and_then(|i| data.get(i))
+            .is_some_and(|&b| is_space(b) || b.is_ascii_digit())
+}
+
+/// バイト列を lopdf がどこから解析しても、1回で作る値はこの数を超えない。
+///
+/// lopdf は値の間に空白を要らない（`1+1`・`.1.1`・`nullnull`）ので、切れ目になりうる所はすべて数える。
+/// 文字列とコメントの中も数える（xref はどこでも指せる）。飛ばすのはストリームの本体だけ。
+pub(super) fn tokens(data: &[u8], skip_bodies: bool) -> usize {
+    const END: &[u8] = b"endstream";
+    let last_end = data.windows(END.len()).rposition(|w| w == END);
+    let mut count = 0usize;
+    let mut at = 0;
+    // 文字列の括弧の深さは、コメントの中でも数える（本当より浅く見ないため）。
+    let (mut depth, mut comment, mut escaped) = (0usize, false, false);
+    let (mut run, mut name) = (false, false);
+    // 次に飛ばす本体の（始まり, 直接書かれた /Length）。
+    let mut body: Option<(usize, Option<usize>)> = None;
+    while let Some(&b) = data.get(at) {
+        if let Some((start, length)) = body
+            && at >= start
+        {
+            body = None;
+            if at == start && last_end.is_some_and(|last| start <= last) {
+                let rest = data.get(start..).unwrap_or_default();
+                let end = rest.windows(END.len()).position(|w| w == END);
+                let end = end.unwrap_or(0).min(length.unwrap_or(usize::MAX));
+                let (stop, hidden) = hidden_object(data, start, start + end);
+                count = count.saturating_add(hidden);
+                (depth, comment, escaped, run) = (0, false, false, false);
+                if stop > at {
+                    at = stop;
+                    continue;
+                }
+            }
+        }
+        if skip_bodies && depth == 0 && !comment && body.is_none() && object_keyword(data, at) {
+            body = stream_body(data, at + 3);
+        }
+        if is_regular(b) {
+            let rest = data.get(at..).unwrap_or_default();
+            let after_letter = at
+                .checked_sub(1)
+                .and_then(|i| data.get(i))
+                .is_some_and(u8::is_ascii_alphabetic);
+            let splits = !name
+                && (matches!(b, b'+' | b'-' | b'.')
+                    || (b.is_ascii_digit() && after_letter)
+                    || [&b"true"[..], b"false", b"null"]
+                        .iter()
+                        .any(|word| rest.starts_with(word)));
+            if !run {
+                (run, name) = (true, false);
+                count = count.saturating_add(1);
+            } else if splits {
+                count = count.saturating_add(1);
+            }
+        } else {
+            run = false;
+        }
+        match b {
+            b'[' | b'<' => count = count.saturating_add(1),
+            b'/' => {
+                count = count.saturating_add(1);
+                (run, name) = (true, true);
+            }
+            b'(' => {
+                count = count.saturating_add(1);
+                depth += usize::from(!escaped);
+            }
+            b')' => depth = depth.saturating_sub(usize::from(!escaped)),
+            b'%' => comment |= depth == 0,
+            b'\r' | b'\n' => comment = false,
+            _ => {}
+        }
+        escaped = b == b'\\' && depth > 0 && !escaped;
+        at += 1;
+    }
+    count
+}
+
+/// `obj` の直後が `<< … >> stream` なら、本体の始まりと直接書かれた `/Length`。
+/// 条件は lopdf の `stream_keyword` と同じ。
+fn stream_body(data: &[u8], from: usize) -> Option<(usize, Option<usize>)> {
+    let mut reader = Reader::new(data.get(from..)?);
+    reader.skip_white_spaces_and_comments();
+    if !reader.tail()?.starts_with(b"<<") {
+        return None;
+    }
+    let dict = reader.read_with_context::<HDict<'_>>(&ReaderContext::dummy())?;
+    reader.skip_white_spaces_and_comments();
+    let rest = reader.tail()?.strip_prefix(b"stream")?;
+    let blanks = rest
+        .iter()
+        .take_while(|&&b| matches!(b, b' ' | b'\t'))
+        .count();
+    let eol = match rest.get(blanks..)? {
+        [b'\r', b'\n', ..] => 2,
+        [b'\r' | b'\n', ..] => 1,
+        _ => return None,
+    };
+    let start = data.len() - rest.len() + blanks + eol;
+    let length = dict.get::<i64>(b"Length");
+    Some((start, length.and_then(|n| usize::try_from(n).ok())))
+}
+
+/// 飛ばす本体の中に、xref が指せば配列や辞書として読める物（`obj`・`trailer` の後の `[`・`<`）が
+/// あれば、そこから数え直す。返すのは（続きの位置, 手前にあった見出しの数）。
+fn hidden_object(data: &[u8], start: usize, end: usize) -> (usize, usize) {
+    let (mut headers, mut marker, mut comment) = (0usize, None, false);
+    let mut at = start;
+    while at < end {
+        let Some(&b) = data.get(at) else { break };
+        let keyword = if object_keyword(data, at) {
+            headers += 1;
+            3
+        } else if data.get(at..).is_some_and(|r| r.starts_with(b"trailer")) {
+            7
+        } else {
+            0
+        };
+        if keyword > 0 {
+            (marker, comment) = (Some(at), false);
+            at += keyword;
+            continue;
+        }
+        if comment {
+            comment = !matches!(b, b'\r' | b'\n');
+        } else if b == b'%' {
+            comment = true;
+        } else if !is_space(b)
+            && let Some(marker) = marker.take()
+            && matches!(b, b'[' | b'<')
+        {
+            return (marker, headers);
+        }
+        at += 1;
+    }
+    (end, headers)
+}
+
+/// ファイルに直接書かれた値の下見。
+pub(super) fn file_values(data: &[u8], limits: &Limits) -> Result<usize, OpenError> {
+    let count = tokens(data, true);
+    if count > limits.max_values {
+        return Err(OpenError::TooLarge(Limit::Values));
+    }
+    Ok(count)
 }

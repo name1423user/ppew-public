@@ -33,6 +33,7 @@ pub enum Limit {
     Nesting,
     FormDepth,
     Objects,
+    Values,
     Pages,
     ImagePixels,
 }
@@ -59,6 +60,9 @@ pub fn open_lopdf(
     }
     guard(|| {
         scan::declared(data, limits)?;
+        // lopdf は解析してから数えさせるので、1回の解析で作れる量を先に抑える。hayro が上限なしに
+        // 展開する物と、lopdf が filter を通さず解析するオブジェクトストリームもここで測る。
+        scan::raw(data, limits, scan::file_values(data, limits)?)?;
         let doc = counted::load(data, password, limits)?;
         // 復号できないと中身が読み込まれず下見が空になるので、ここで止める。
         if let Ok(encrypt) = doc.trailer.get(b"Encrypt") {
@@ -85,8 +89,6 @@ pub fn open_hayro(
 ) -> Result<hayro_syntax::Pdf, OpenError> {
     drop(open_lopdf(&data, password, limits)?);
     guard(|| {
-        // hayro は開く中で上限なしに展開するので、渡す前に測る。
-        scan::raw(&data, limits)?;
         let pdf = hayro_syntax::Pdf::new_with_password(data, password).map_err(|e| match e {
             hayro_syntax::LoadPdfError::Decryption(
                 hayro_syntax::DecryptionError::PasswordProtected,
@@ -97,6 +99,16 @@ pub fn open_hayro(
         scan::hayro(&pdf, limits)?;
         Ok(pdf)
     })
+}
+
+/// 下見が数える値の数。lopdf が作る数より少なくならないことをテストで確かめる口。
+#[doc(hidden)]
+pub fn scanned_values(data: &[u8]) -> Result<usize, OpenError> {
+    let limits = Limits {
+        max_values: usize::MAX,
+        ..Limits::default()
+    };
+    guard(|| scan::raw(data, &limits, scan::file_values(data, &limits)?))
 }
 
 /// 中の panic を「このファイルは開けません」にする。メモリ不足・無限ループ・スタックあふれは止まらない。
@@ -150,6 +162,7 @@ mod load_security {
         assert_eq!((l.max_ratio, l.ratio_floor_bytes), (1000, 8_388_608));
         assert_eq!((l.max_nesting_depth, l.max_form_depth), (64, 16));
         assert_eq!((l.max_objects, l.max_pages), (1_000_000, 10_000));
+        assert_eq!(l.max_values, 2_000_000);
         assert_eq!(l.max_image_pixels, 24_000_000);
     }
 }
