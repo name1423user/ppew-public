@@ -9,7 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ppew_core::edit::Op;
 use ppew_core::model::{
-    Comment, CommentAuthor, CommentReply, Paragraph, Presentation, Run, Slide, TextBody,
+    Comment, CommentAuthor, CommentReply, Paragraph, Presentation, Run, Shape, ShapeKind, Slide,
+    TextBody,
 };
 
 use crate::reader::Mode;
@@ -116,29 +117,61 @@ pub fn rows(slide: Option<&Slide>) -> Vec<Row> {
     out
 }
 
-/// スライド上の印（位置のあるコメントだけ。位置の無い追加直後のコメントは印を出さず一覧だけ）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// 印の直径（論理ピクセル。ズームに依らない）。
+pub const MARKER_PX: f32 = 16.0;
+/// 並べるときの間隔。
+const STEP: f32 = MARKER_PX + 2.0;
+/// 図形の角から印を外へずらす量（角の大きさ変えのつまみを隠さない）。
+const LIFT: f32 = 15.0;
+/// shortcut: 印は200個まで（重なりの確認が個数の2乗以上。超える資料が出たら格子で管理する）。一覧には全部出る。
+const MAX_MARKERS: usize = 200;
+
+/// スライド上の印。`x`・`y` は中心の画面上の位置（論理ピクセル）。
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Marker {
     /// スライドの中でのコメントの番号。
     pub index: usize,
-    pub x: i64,
-    pub y: i64,
+    pub x: f32,
+    pub y: f32,
     pub resolved: bool,
 }
 
-/// 印の位置（EMU）への換算はここ1か所。
-/// shortcut: 単位は PowerPoint の見本で確認待ち（SL-M8-8）。いまは `Comment::position`（EMU に換算済み）をそのまま使う。
-fn marker_emu(c: &Comment) -> Option<(i64, i64)> {
-    c.position.map(|(x, y)| (x.0, y.0))
+/// 図形の枠の右上（EMU）。マスター・レイアウト由来の図形は番号が重なり得るので見ない。
+/// shortcut: 回転は見ない。グループの中の図形はいちばん外のグループの右上（正確に要るなら ppew-core に図形の枠を返す関数を頼む）。
+fn top_right(shapes: &[Shape], id: u32) -> Option<(i64, i64)> {
+    fn has(s: &Shape, id: u32) -> bool {
+        s.id == id
+            || matches!(&s.kind, ShapeKind::Group { children, .. } if children.iter().any(|c| has(c, id)))
+    }
+    let r = shapes
+        .iter()
+        .find(|s| !s.inherited && has(s, id))?
+        .transform
+        .rect;
+    Some((r.x.0.saturating_add(r.width.0), r.y.0))
 }
 
-pub fn markers(slide: Option<&Slide>) -> Vec<Marker> {
-    let comments = slide.map(|s| s.comments.as_slice()).unwrap_or_default();
-    comments
-        .iter()
-        .enumerate()
+/// 今のスライドの印。`area` はスライドの白地の (左, 上, 右, 下)、`size` はスライドの EMU。
+/// 位置（`pos`）のあるコメントはその位置。無ければ付け先の図形の右上、付け先が無い・見つからなければ
+/// スライドの右上に、重ならないように左へ（端まで来たら下の段へ）並べる（D-118）。
+pub fn markers(slide: Option<&Slide>, area: (f32, f32, f32, f32), size: (i64, i64)) -> Vec<Marker> {
+    let Some(slide) = slide else {
+        return Vec::new();
+    };
+    // スライドの外の位置は白地の端に寄せる。
+    let px = |v: i64, s: i64, a0: f32, a1: f32| {
+        if s <= 0 {
+            a0
+        } else {
+            a0 + (v as f64 / s as f64).clamp(0.0, 1.0) as f32 * (a1 - a0)
+        }
+    };
+    let at = |x, y| (px(x, size.0, area.0, area.2), px(y, size.1, area.1, area.3));
+    let comments = || slide.comments.iter().enumerate().take(MAX_MARKERS);
+    let mut out: Vec<Marker> = comments()
         .filter_map(|(index, c)| {
-            let (x, y) = marker_emu(c)?;
+            let (x, y) = c.position?;
+            let (x, y) = at(x.0, y.0);
             Some(Marker {
                 index,
                 x,
@@ -146,23 +179,39 @@ pub fn markers(slide: Option<&Slide>) -> Vec<Marker> {
                 resolved: c.resolved,
             })
         })
-        .collect()
-}
-
-/// 印の画面上の位置（論理ピクセル）。`area` はスライドの白地の (左, 上, 右, 下)、`size` はスライドの EMU。
-/// スライドの外の位置は白地の端に寄せる。
-pub fn marker_px(area: (f32, f32, f32, f32), size: (i64, i64), m: &Marker) -> (f32, f32) {
-    let f = |v: i64, s: i64, a0: f32, a1: f32| {
-        if s <= 0 {
-            a0
-        } else {
-            a0 + (v as f64 / s as f64).clamp(0.0, 1.0) as f32 * (a1 - a0)
-        }
-    };
-    (
-        f(m.x, size.0, area.0, area.2),
-        f(m.y, size.1, area.1, area.3),
-    )
+        .collect();
+    for (index, c) in comments().filter(|(_, c)| c.position.is_none()) {
+        let half = MARKER_PX / 2.0;
+        let (x, y) = match c.anchor_shape.and_then(|id| top_right(&slide.shapes, id)) {
+            Some((x, y)) => {
+                let (x, y) = at(x, y);
+                (x, y - LIFT)
+            }
+            None => (area.2 - half, area.1 + half),
+        };
+        let columns = ((x - area.0) / STEP).max(0.0) as usize + 1;
+        let slot = |k: usize| {
+            (
+                x - (k % columns) as f32 * STEP,
+                y + (k / columns) as f32 * STEP,
+            )
+        };
+        // 置いた印1個がふさぐ候補は4個まで。
+        let (x, y) = (0..=out.len() * 4)
+            .map(slot)
+            .find(|&(x, y)| {
+                out.iter()
+                    .all(|m| (m.x - x).abs() >= MARKER_PX || (m.y - y).abs() >= MARKER_PX)
+            })
+            .unwrap_or((x, y));
+        out.push(Marker {
+            index,
+            x,
+            y,
+            resolved: c.resolved,
+        });
+    }
+    out
 }
 
 /// 印を押して一覧で強調する（スライドの番号, コメントの番号）。
@@ -343,49 +392,108 @@ mod tests {
         }
     }
 
+    fn shape(id: u32, x: i64, y: i64, width: i64) -> Shape {
+        use ppew_core::model::{Emu, Rect, Transform};
+        Shape {
+            id,
+            name: String::new(),
+            transform: Transform {
+                rect: Rect {
+                    x: Emu(x),
+                    y: Emu(y),
+                    width: Emu(width),
+                    height: Emu(10),
+                },
+                rotation: 0,
+                flip_h: false,
+                flip_v: false,
+            },
+            kind: ShapeKind::Unsupported { fallback: None },
+            source: Default::default(),
+            inherited: false,
+            hyperlink: None,
+            placeholder: None,
+        }
+    }
+
+    // 白地は 1000x500 EMU を 1000x500 px で (0,0) から。
+    const AREA: (f32, f32, f32, f32) = (0.0, 0.0, 1000.0, 500.0);
+
+    fn places(s: &Slide) -> Vec<(usize, f32, f32)> {
+        markers(Some(s), AREA, (1000, 500))
+            .iter()
+            .map(|m| (m.index, m.x, m.y))
+            .collect()
+    }
+
     #[test]
     fn comments_panel_markers() {
         use ppew_core::model::Emu;
-        let mut s = Slide::default();
-        for pos in [Some((Emu(100), Emu(200))), None] {
-            s.comments.push(Comment {
-                position: pos,
-                ..Default::default()
-            });
-        }
-        // 位置の無いコメントには印を出さない。
-        let m = markers(Some(&s));
-        assert_eq!(m.len(), 1);
-        assert_eq!((m[0].index, m[0].x, m[0].y), (0, 100, 200));
-        assert!(markers(None).is_empty());
-        let area = (10.0, 20.0, 110.0, 70.0);
-        let at = |x, y| {
-            marker_px(
-                area,
-                (1000, 500),
-                &Marker {
-                    index: 0,
-                    x,
-                    y,
-                    resolved: false,
-                },
-            )
+        let mut inherited = shape(2, 0, 0, 1);
+        inherited.inherited = true;
+        let mut group = shape(5, 100, 300, 200);
+        group.kind = ShapeKind::Group {
+            child_rect: group.transform.rect,
+            children: vec![shape(6, 0, 0, 1)],
         };
-        assert_eq!(at(500, 250), (60.0, 45.0));
-        assert_eq!(at(-5, 9999), (10.0, 70.0));
+        let comment = |anchor_shape| Comment {
+            anchor_shape,
+            ..Default::default()
+        };
+        let s = Slide {
+            shapes: vec![inherited, shape(2, 400, 200, 100), group],
+            comments: vec![
+                comment(Some(2)),
+                comment(Some(6)),
+                comment(Some(99)),
+                comment(None),
+                Comment {
+                    position: Some((Emu(-5), Emu(9999))),
+                    anchor_shape: Some(2),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
         assert_eq!(
-            at(1, 1),
-            marker_px(
-                area,
-                (1000, 500),
-                &Marker {
-                    index: 3,
-                    x: 1,
-                    y: 1,
-                    resolved: true
-                }
-            )
+            places(&s),
+            vec![
+                // pos があるものはそのまま（外は端に寄せる）。
+                (4, 0.0, 500.0),
+                // 図形の右上（継承の同じ番号は見ない）。
+                (0, 500.0, 185.0),
+                // グループの中はグループの右上。
+                (1, 300.0, 285.0),
+                // 見つからない・付け先なしはスライドの右上に左へ並ぶ。
+                (2, 992.0, 8.0),
+                (3, 974.0, 8.0),
+            ]
         );
+        assert!(markers(None, AREA, (1000, 500)).is_empty());
+    }
+
+    #[test]
+    fn comments_panel_markers_never_overlap() {
+        // 左端の図形に3つ（下の段へ折り返す）と、角がほぼ同じ別の図形に1つ。
+        let mut s = Slide {
+            shapes: vec![shape(2, 0, 100, 20), shape(3, 5, 102, 20)],
+            ..Default::default()
+        };
+        s.comments = [2, 2, 2, 3]
+            .map(|id| Comment {
+                anchor_shape: Some(id),
+                ..Default::default()
+            })
+            .to_vec();
+        let m = places(&s);
+        assert_eq!(m[..3], [(0, 20.0, 85.0), (1, 2.0, 85.0), (2, 20.0, 103.0)]);
+        for (i, a) in m.iter().enumerate() {
+            for b in &m[i + 1..] {
+                assert!((a.1 - b.1).abs() >= MARKER_PX || (a.2 - b.2).abs() >= MARKER_PX);
+            }
+        }
+        s.comments = vec![Comment::default(); MAX_MARKERS + 1];
+        assert_eq!(places(&s).len(), MAX_MARKERS);
     }
 
     #[test]

@@ -163,28 +163,26 @@ impl Viewer {
         sec
     }
 
-    /// スライド上の印（位置のあるコメントだけ。閲覧モードでも出す）。押すと右の一覧の該当コメントへ移る。
+    /// スライド上の印（閲覧モードでも出す）。押すと右の一覧の該当コメントへ移る。
     pub(super) fn comment_markers(
         &self,
         doc: &Doc,
         cx: &mut Context<Self>,
     ) -> Vec<gpui::Stateful<gpui::Div>> {
-        // 位置が無い（追加直後など）コメントは印を出さず、一覧だけ。
         let (Some(area), Some(bounds)) = (self.slide_area(doc), self.center.get()) else {
             return Vec::new();
         };
         let slide = doc.current;
-        cm::markers(doc.slide())
+        cm::markers(doc.slide(), area, doc.size())
             .into_iter()
             .map(|m| {
-                let (x, y) = cm::marker_px(area, doc.size(), &m);
                 let index = m.index;
                 div()
                     .id(("comment-marker", index))
                     .absolute()
-                    .left(px(x - f32::from(bounds.origin.x) - 8.0))
-                    .top(px(y - f32::from(bounds.origin.y) - 8.0))
-                    .size(px(16.0))
+                    .left(px(m.x - f32::from(bounds.origin.x) - cm::MARKER_PX / 2.0))
+                    .top(px(m.y - f32::from(bounds.origin.y) - cm::MARKER_PX / 2.0))
+                    .size(px(cm::MARKER_PX))
                     .rounded_full()
                     .bg(theme::ACCENT)
                     .border_1()
