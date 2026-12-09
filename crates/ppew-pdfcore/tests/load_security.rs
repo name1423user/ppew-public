@@ -441,7 +441,8 @@ mod load_security {
                 ],
             )
         };
-        boundary(&page(50_000), &page(50_001), &small(), Limit::Stream);
+        // 区切りの空白が2本ぶん
+        boundary(&page(49_998), &page(49_999), &small(), Limit::Stream);
     }
 
     /// `/Pages` の節が `n` 段重なった下に1ページ。
@@ -804,8 +805,9 @@ mod load_security {
             // 配列の /F より、名前の /Filter が先
             "/F [/ASCIIHexDecode] /Filter /FlateDecode",
         ] {
+            // 1本は区切りを入れて 1001 バイト
             let make = |n| repeated_contents(dict, &packed, n);
-            boundary(&make(100), &make(101), &small(), Limit::Stream);
+            boundary(&make(99), &make(100), &small(), Limit::Stream);
         }
     }
 
@@ -865,7 +867,7 @@ mod load_security {
                 stream("", &[b' '; 1000]),
             ])
         };
-        boundary(&make(100), &make(101), &small(), Limit::Stream);
+        boundary(&make(99), &make(100), &small(), Limit::Stream);
     }
 
     /// `pages` 枚が同じ内容（1000 バイト）を共有する文書。
@@ -891,14 +893,15 @@ mod load_security {
     }
 
     /// 非圧縮の巨大な配列で `open_lopdf` が使うメモリを測る（D-119 の別プロセスの条件）。
-    /// 大きさは `PPEW_RSS_MIB`（既定は入力の上限の 128）。最大値は `/usr/bin/time -l` で見る。
+    /// 大きさは `PPEW_RSS_MIB`（既定 8。メモリは約 130 倍で、入力の上限の 128 は 16 GB 近くになる）。
+    /// 最大値は `/usr/bin/time -l` で見る。
     #[test]
     #[ignore = "メモリを数 GB 使いうる測定"]
     fn rss_of_a_huge_plain_array() {
         let mib: usize = std::env::var("PPEW_RSS_MIB")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(128);
+            .unwrap_or(8);
         // 配列の外の分を残す
         let array = format!("[{}]", "0 ".repeat((mib << 19) - 1000));
         let data = with(obj(&array));
@@ -1031,9 +1034,11 @@ mod load_security {
             stream("", b""),
         ];
         objects.extend(std::iter::repeat_n(obj(page), 10_000));
-        for data in [same, build(&objects)] {
+        // 同じ葉は hayro も1回だけ持つ。別々の葉は区切りだけで 20 億バイトになる
+        let over = Err(OpenError::TooLarge(Limit::Total));
+        for (data, expected) in [(same, Ok(())), (build(&objects), over)] {
             let started = std::time::Instant::now();
-            assert_eq!(open(&data, &Limits::default()), Ok(()));
+            assert_eq!(open(&data, &Limits::default()), expected);
             // たどり直すと 20 億回になり、この時間では終わらない
             assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
         }

@@ -576,11 +576,12 @@ fn pages(
             continue;
         }
         // hayro はページの内容をつないで持つので、同じストリームの繰り返しも足す。
+        // 配列のときは、ストリームごとに区切りの空白が1バイト増える。
         let sum = || {
-            contents(doc, dict)
-                .iter()
+            let (ids, separator) = contents(doc, dict);
+            ids.iter()
                 .filter_map(|id| sizes.get(id))
-                .fold(0usize, |a, &b| a.saturating_add(b))
+                .fold(0usize, |a, &b| a.saturating_add(b + separator))
         };
         let total = match dict.get(b"Contents").and_then(Object::as_reference) {
             Ok(key) => *arrays.entry(key).or_insert_with(sum),
@@ -606,16 +607,19 @@ fn add_page(all: &mut usize, page: usize, limits: &Limits) -> Result<(), OpenErr
     Ok(())
 }
 
-/// ページの内容のストリーム（繰り返しもそのまま）。
-fn contents(doc: &Document, page: &Dictionary) -> Vec<ObjectId> {
+/// ページの内容のストリーム（繰り返しもそのまま）と、1本ごとに増えるバイト数。
+fn contents(doc: &Document, page: &Dictionary) -> (Vec<ObjectId>, usize) {
     let found = page
         .get(b"Contents")
         .ok()
         .and_then(|c| doc.dereference(c).ok());
     match found {
-        Some((Some(id), Object::Stream(_))) => vec![id],
-        Some((_, Object::Array(a))) => a.iter().filter_map(|o| o.as_reference().ok()).collect(),
-        _ => Vec::new(),
+        Some((Some(id), Object::Stream(_))) => (vec![id], 0),
+        Some((_, Object::Array(a))) => {
+            let ids = a.iter().filter_map(|o| o.as_reference().ok()).collect();
+            (ids, 1)
+        }
+        _ => (Vec::new(), 0),
     }
 }
 
@@ -651,7 +655,6 @@ fn hayro_pages(
     sizes: &HashMap<ObjectIdentifier, usize>,
     limits: &Limits,
 ) -> Result<(), OpenError> {
-    let size = |id: ObjectIdentifier| sizes.get(&id).copied().unwrap_or(0);
     // 共有の /Contents 配列は1回だけ数える
     let mut arrays = HashMap::new();
     let mut all = 0;
@@ -662,10 +665,13 @@ fn hayro_pages(
             Some(&total) => total,
             None => {
                 let total = if let Some(stream) = dict.get::<HStream<'_>>(b"Contents") {
-                    size(stream.obj_id())
+                    sizes.get(&stream.obj_id()).copied().unwrap_or(0)
                 } else if let Some(array) = dict.get::<HArray<'_>>(b"Contents") {
+                    // `page_stream` はストリームごとに空白を1つ足してつなぐ
                     array.raw_iter().fold(0usize, |sum, item| match item {
-                        MaybeRef::Ref(r) => sum.saturating_add(size(r.into())),
+                        MaybeRef::Ref(r) => sizes
+                            .get(&r.into())
+                            .map_or(sum, |&n| sum.saturating_add(n + 1)),
                         MaybeRef::NotRef(_) => sum,
                     })
                 } else {

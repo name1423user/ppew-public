@@ -128,11 +128,11 @@ mod load_security {
         );
         let pdf = hayro_syntax::Pdf::new(data.into_bytes()).unwrap();
         let mut limits = Limits {
-            max_stream_bytes: 2000,
+            max_stream_bytes: 2002,
             ..Limits::default()
         };
         assert_eq!(scan::hayro(&pdf, &limits), Ok(()));
-        limits.max_stream_bytes = 1999;
+        limits.max_stream_bytes = 2001;
         assert_eq!(
             scan::hayro(&pdf, &limits),
             Err(OpenError::TooLarge(Limit::Stream))
