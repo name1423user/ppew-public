@@ -645,3 +645,60 @@ fn comments_roundtrip_duplicated_slide() {
     let cid = |n: usize| slide_cid(&part_text(&after, &format!("/ppt/slides/slide{n}.xml")));
     assert_ne!(cid(1), cid(4), "複製は新しい creationId");
 }
+
+/// 作者の部品が壊れた資料は、作者の要るコメントを足して保存しない（元の部品を上書きしない）。
+#[test]
+fn comments_roundtrip_broken_authors_is_refused() {
+    let (pkg, base) = patched("ppt/authors.xml", |s| s[..s.len() / 2].to_owned());
+    let pres = apply(&base, [add(0, 2, "Bob")]);
+    assert!(matches!(
+        save_presentation_to_vec(&pkg, &base, &pres),
+        Err(ppew_ooxml::SaveError::Unsupported(m)) if m.contains("コメント")
+    ));
+}
+
+/// PowerPoint が保存した見本（AC-041）。資料の文字列を出さないよう、真偽だけで確かめる。
+#[test]
+fn comments_roundtrip_external() {
+    for path in common::external_fixtures("comments_roundtrip_external") {
+        let pkg = ppew_core::package::open_package(&path, &Limits::default()).unwrap();
+        let base = load_presentation(&pkg).unwrap();
+        let first = base.slides.iter().enumerate().find_map(|(s, slide)| {
+            let c = slide.comments.iter().position(|c| !c.legacy)?;
+            Some((s, c))
+        });
+        let Some((slide, index)) = first else {
+            continue;
+        };
+        let c = &base.slides[slide].comments[index];
+        let mut ops = vec![
+            Op::SetCommentResolved {
+                slide,
+                index,
+                resolved: !c.resolved,
+            },
+            reply(slide, index, c.replies.len(), "test"),
+        ];
+        if let Some(empty) = base.slides.iter().position(|s| s.comments.is_empty()) {
+            ops.push(add(empty, 0, "test"));
+        }
+        let pres = apply(&base, ops);
+        let bytes = save_presentation_to_vec(&pkg, &base, &pres).unwrap();
+        let after = open_package_bytes(bytes, &Limits::default()).unwrap();
+        let reloaded = load_presentation(&after).unwrap();
+        assert!(reloaded.warnings == base.warnings, "warnings");
+        for (i, (a, b)) in reloaded.slides.iter().zip(&pres.slides).enumerate() {
+            assert!(seen(&a.comments) == seen(&b.comments), "slide {i}");
+        }
+        for part in changed_parts(&pkg, &after) {
+            assert!(
+                part.contains("modernComment")
+                    || part == "/ppt/authors.xml"
+                    || part == "/[Content_Types].xml"
+                    || part.starts_with("/ppt/slides/"),
+                "{part}"
+            );
+        }
+        println!("comments_roundtrip_external: ok");
+    }
+}

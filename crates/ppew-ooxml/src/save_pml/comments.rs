@@ -261,6 +261,7 @@ impl Writer<'_> {
             let mut used = ids_in(&root);
             for c in append {
                 let el = self.new_comment(&pre, part, c, &mut used)?;
+                // shortcut: 末尾に足すので、末尾以外への挿入は読み直すと順番が変わる（画面は末尾にだけ足す）
                 // `extLst` は列の最後
                 let at = root
                     .kids
