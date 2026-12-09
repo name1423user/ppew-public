@@ -516,3 +516,132 @@ fn comments_roundtrip_other_edits_keep_comments() {
     let (_, changed) = check(&pkg, &base, &apply(&base, [op]));
     assert_eq!(changed, vec!["/ppt/slides/slide1.xml".to_owned()]);
 }
+
+const MODERN_REL: &str = "http://schemas.microsoft.com/office/2018/10/relationships/comments";
+
+/// スライド `n` の関係が指すコメントの部品の名前（無ければ `None`）。
+fn comment_part_of(pkg: &Package, n: usize) -> Option<String> {
+    let rels = part_text(pkg, &format!("/ppt/slides/_rels/slide{n}.xml.rels"));
+    let rel = rels
+        .split("<Relationship ")
+        .find(|r| r.contains(MODERN_REL))?;
+    let target = rel.split("Target=\"").nth(1)?.split('"').next()?;
+    Some(target.replace("..", "/ppt"))
+}
+
+fn slide_cid(slide: &str) -> u32 {
+    let after = slide.split_once("<p14:creationId ").unwrap().1;
+    let val = after.split_once("val=\"").unwrap().1;
+    val.split('"').next().unwrap().parse().unwrap()
+}
+
+/// 新しく作ったコメントの部品の形（部品名・参照・内容の種類）。
+fn assert_new_part(pkg: &Package, n: usize) -> String {
+    let part = comment_part_of(pkg, n).unwrap();
+    let slide = part_text(pkg, &format!("/ppt/slides/slide{n}.xml"));
+    assert!(
+        slide.contains(r#"<p:ext uri="{6950BFC3-D8DA-4A85-94F7-54DA5524770B}"><p188:commentRel"#)
+    );
+    let cid = slide_cid(&slide);
+    assert!(part.starts_with("/ppt/comments/modernComment_"), "{part}");
+    assert!(part.ends_with(&format!("_{cid:08X}.xml")), "{part} {cid}");
+    let types = part_text(pkg, "/[Content_Types].xml");
+    assert!(types.contains(&format!(
+        r#"PartName="{part}" ContentType="application/vnd.ms-powerpoint.comments+xml""#
+    )));
+    assert!(part_text(pkg, &part).contains(&format!(r#"cId="{cid}""#)));
+    part
+}
+
+/// SL-M8-10: コメントの無いスライドに足す。creationId が無ければ作る。
+#[test]
+fn comments_roundtrip_new_part() {
+    // 作者の部品はある。コメントの無い3枚目
+    let (pkg, base) = open("comments.pptx");
+    assert!(comment_part_of(&pkg, 3).is_none());
+    let pres = apply(&base, [add(2, 0, "Bob"), reply(2, 0, 0, "山田 花子")]);
+    let (after, changed) = check(&pkg, &base, &pres);
+    let part = assert_new_part(&after, 3);
+    assert!(part.contains("_102_"), "{part}");
+    for p in &changed {
+        assert!(
+            *p == part
+                || p == "/[Content_Types].xml"
+                || p.ends_with("slide3.xml")
+                || p.ends_with("slide3.xml.rels"),
+            "{changed:?}"
+        );
+    }
+
+    // 作者の部品も無い資料。同じ作者は1人だけ足す
+    let (pkg, base) = open("basic.pptx");
+    let pres = apply(
+        &base,
+        [
+            add(0, 0, "新 太郎"),
+            add(1, 0, "新 太郎"),
+            reply(1, 0, 0, "Bob"),
+        ],
+    );
+    let (after, _) = check(&pkg, &base, &pres);
+    assert_ne!(assert_new_part(&after, 1), assert_new_part(&after, 2));
+    let authors = part_text(&after, "/ppt/authors.xml");
+    assert_eq!(authors.matches("<p188:author ").count(), 2, "{authors}");
+    assert!(part_text(&after, "/ppt/_rels/presentation.xml.rels").contains("authors.xml"));
+    assert!(part_text(&after, "/[Content_Types].xml").contains(
+        r#"PartName="/ppt/authors.xml" ContentType="application/vnd.ms-powerpoint.authors+xml""#
+    ));
+}
+
+/// 従来の形式だけのスライドにも足せる。従来の部品はそのまま。
+#[test]
+fn comments_roundtrip_new_part_beside_legacy() {
+    let (pkg, base) = open("comments_legacy.pptx");
+    let n = base.slides[0].comments.len();
+    let (after, changed) = check(&pkg, &base, &apply(&base, [add(0, n, "Bob")]));
+    assert_new_part(&after, 1);
+    assert!(
+        !changed
+            .iter()
+            .any(|p| p.ends_with("comment1.xml") || p.contains("commentAuthors")),
+        "{changed:?}"
+    );
+}
+
+/// 付け先の図形（`a16:creationId` を持つ `p:sp`）は `ac:deMkLst`。
+#[test]
+fn comments_roundtrip_new_comment_on_shape() {
+    let (pkg, base) = open("comments.pptx");
+    let id = base.slides[0].comments[0].anchor_shape;
+    let mut op = add(0, 2, "Bob");
+    if let Op::InsertComment { comment, .. } = &mut op {
+        comment.anchor_shape = id;
+    }
+    let (after, _) = check(&pkg, &base, &apply(&base, [op]));
+    let new = cm(&part_text(&after, &format!("/{PART1}")), 2);
+    assert!(new.contains("<ac:deMkLst"), "{new}");
+    assert!(new.contains(r#"creationId="{A0000000-0000-4000-8000-000000000001}""#));
+}
+
+/// 複製したスライドは写し元のコメントの部品を指さない。複製にコメントを足せば自分の部品を持つ。
+#[test]
+fn comments_roundtrip_duplicated_slide() {
+    let (pkg, base) = open("comments.pptx");
+    let mut copy = base.slides[0].clone();
+    copy.source = Default::default();
+    copy.comments.clear();
+    let mut pres = base.clone();
+    pres.slides.push(copy);
+    let (after, _) = check(&pkg, &base, &pres);
+    assert!(comment_part_of(&after, 4).is_none());
+    assert!(!part_text(&after, "/ppt/slides/slide4.xml").contains("commentRel"));
+
+    let mut h = History::new();
+    h.apply(&mut pres, add(3, 0, "Bob")).unwrap();
+    let (after, changed) = check(&pkg, &base, &pres);
+    let part = assert_new_part(&after, 4);
+    assert_ne!(Some(&part), comment_part_of(&after, 1).as_ref());
+    assert!(!changed.contains(&format!("/{PART1}")));
+    let cid = |n: usize| slide_cid(&part_text(&after, &format!("/ppt/slides/slide{n}.xml")));
+    assert_ne!(cid(1), cid(4), "複製は新しい creationId");
+}

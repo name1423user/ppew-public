@@ -2,6 +2,8 @@
 //!
 //! - 開いた時と違うコメントの部品だけを書き直す。変えていない `p188:cm`・`p188:reply` は元の要素のまま残し、
 //!   変えたコメントも解決の属性と返信の列だけを直す（付け先・`extLst` などは残る）。
+//! - コメントの部品が無いスライド（新しいスライドを含む）には `modernComment_<sldId>_<creationId>.xml` を作り、
+//!   関係・`p188:commentRel`・`[Content_Types].xml` を足す。作者の部品が無ければ作る。
 //! - 従来の形式の部品は触らない（D-024）。
 //! - 開いた時に読めなかったコメントは書き直さない（元のコメントを失わないため）。
 
@@ -11,7 +13,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use ppew_core::model::{Comment, CommentReply, LoadWarningKind, Slide, TextBody};
 use ppew_core::package::{part_key, resolve_target};
 
-use super::{NS_A, Writer};
+use super::{NS_A, PROLOG, Writer, ensure_ns};
 use crate::SaveError;
 use crate::raw::{Doc, El, Kid};
 
@@ -21,12 +23,15 @@ const REL_AUTHORS: &str = "http://schemas.microsoft.com/office/2018/10/relations
 const NS_PC: &str = "http://schemas.microsoft.com/office/powerpoint/2013/main/command";
 const NS_AC: &str = "http://schemas.microsoft.com/office/drawing/2013/main/command";
 const NS_P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+const NS_R: &str = super::NS_R;
+const CT_COMMENTS: &str = "application/vnd.ms-powerpoint.comments+xml";
+const CT_AUTHORS: &str = "application/vnd.ms-powerpoint.authors+xml";
+const URI_COMMENT_REL: &str = "{6950BFC3-D8DA-4A85-94F7-54DA5524770B}";
 const URI_CREATION_ID: &str = "{BB962C8B-B14F-4D97-AF65-F5344CB8AC3E}";
 
 const UNREAD: &str =
     "このスライドのコメントは開いた時に読めなかったため、コメントを変えて保存できません";
 const ODD: &str = "この形のコメントの部品はまだ保存できません";
-const NO_PART: &str = "コメントの無いスライドへのコメントはまだ保存できません";
 
 /// この保存で書き足す作者の部品。
 pub(super) struct Authors {
@@ -214,7 +219,7 @@ impl Writer<'_> {
             Vec::new()
         };
         if !added.is_empty() && parts.is_empty() {
-            return Err(SaveError::Unsupported(NO_PART));
+            self.new_comment_part(part, &added, base.is_none())?;
         }
         for (n, target) in parts.iter().enumerate() {
             let key = part_key(target);
@@ -268,6 +273,79 @@ impl Writer<'_> {
             self.out
                 .insert(target.clone(), Doc { prolog, root }.to_bytes());
         }
+        Ok(())
+    }
+
+    /// コメントの無いスライド `slide_part` に、コメントの部品と参照を作る。`new_slide` は写し元の
+    /// `p14:creationId` を引き継がない。
+    fn new_comment_part(
+        &mut self,
+        slide_part: &str,
+        comments: &[&Comment],
+        new_slide: bool,
+    ) -> Result<(), SaveError> {
+        if new_slide {
+            self.edit_slide(slide_part, |root| {
+                if let Some(list) = root
+                    .child_mut("p:cSld")
+                    .and_then(|c| c.child_mut("p:extLst"))
+                {
+                    list.kids.retain(
+                        |k| !matches!(k, Kid::El(e) if e.attr("uri") == Some(URI_CREATION_ID)),
+                    );
+                }
+                Ok(())
+            })?;
+        }
+        let mut root = El::new("p188:cmLst")
+            .with("xmlns:a", NS_A)
+            .with("xmlns:r", NS_R)
+            .with("xmlns:p188", NS_P188);
+        let mut used = HashSet::new();
+        for c in comments {
+            let el = self.new_comment("p188:", slide_part, c, &mut used)?;
+            root.kids.push(Kid::El(el));
+        }
+        let sld_id = self.sld_id(slide_part)?;
+        let (cid, _) = self.slide_ids(slide_part, None)?;
+        let stem = format!("/ppt/comments/modernComment_{sld_id:X}_{cid:08X}");
+        let mut name = format!("{stem}.xml");
+        if self.pkg.contains(&name) || self.new_parts.contains(&part_key(&name)) {
+            name = self.new_part_name("/ppt/comments/", "modernComment", ".xml");
+        }
+        let prolog = PROLOG.to_vec();
+        self.add_part(&name, Doc { prolog, root }.to_bytes(), Some(CT_COMMENTS))?;
+        let rid = self.add_internal_rel(slide_part, REL_COMMENTS, &name)?;
+        self.edit_slide(slide_part, |root| {
+            ensure_ns(root)?;
+            strip_comment_rel(root);
+            // `p:extLst` は `p:sld` の最後
+            if root.child("p:extLst").is_none() {
+                root.kids.push(Kid::El(El::new("p:extLst")));
+            }
+            let list = root.child_mut("p:extLst").ok_or(SaveError::Broken)?;
+            list.kids.push(Kid::El(
+                El::new("p:ext").with("uri", URI_COMMENT_REL).child_el(
+                    El::new("p188:commentRel")
+                        .with("xmlns:p188", NS_P188)
+                        .with("r:id", rid),
+                ),
+            ));
+            Ok(())
+        })
+    }
+
+    /// この保存で書くスライドの木を直して出力に入れる。
+    fn edit_slide(
+        &mut self,
+        part: &str,
+        f: impl FnOnce(&mut El) -> Result<(), SaveError>,
+    ) -> Result<(), SaveError> {
+        let mut doc = self.current_doc(part)?;
+        let cost = doc.cost();
+        f(&mut doc.root)?;
+        self.out.insert(part.to_owned(), doc.to_bytes());
+        self.budget.give(cost);
         Ok(())
     }
 
@@ -461,33 +539,33 @@ impl Writer<'_> {
         part: &str,
         shape: Option<u32>,
     ) -> Result<(u32, Option<(u32, String)>), SaveError> {
-        let mut doc = self.current_doc(part)?;
+        let doc = self.current_doc(part)?;
         let cost = doc.cost();
         let shape = shape.and_then(|id| Some((id, shape_creation_id(&doc.root, id)?)));
-        let cid = match creation_id(&doc.root) {
-            Some(v) => v,
-            None => {
-                let mut h = DefaultHasher::new();
-                part.hash(&mut h);
-                // 0 は避ける
-                let cid = (h.finish() as u32) | 1;
-                let ext = El::new("p:ext").with("uri", URI_CREATION_ID).child_el(
-                    El::new("p14:creationId")
-                        .with("xmlns:p14", NS_P14)
-                        .with("val", cid),
-                );
-                let csld = doc.root.child_mut("p:cSld").ok_or(SaveError::Broken)?;
-                // `p:extLst` は `p:cSld` の最後
-                if csld.child("p:extLst").is_none() {
-                    csld.kids.push(Kid::El(El::new("p:extLst")));
-                }
-                let list = csld.child_mut("p:extLst").ok_or(SaveError::Broken)?;
-                list.kids.push(Kid::El(ext));
-                self.out.insert(part.to_owned(), doc.to_bytes());
-                cid
-            }
-        };
+        let found = creation_id(&doc.root);
         self.budget.give(cost);
+        if let Some(cid) = found {
+            return Ok((cid, shape));
+        }
+        let mut h = DefaultHasher::new();
+        part.hash(&mut h);
+        // 0 は避ける
+        let cid = (h.finish() as u32) | 1;
+        self.edit_slide(part, |root| {
+            let ext = El::new("p:ext").with("uri", URI_CREATION_ID).child_el(
+                El::new("p14:creationId")
+                    .with("xmlns:p14", NS_P14)
+                    .with("val", cid),
+            );
+            let csld = root.child_mut("p:cSld").ok_or(SaveError::Broken)?;
+            // `p:extLst` は `p:cSld` の最後
+            if csld.child("p:extLst").is_none() {
+                csld.kids.push(Kid::El(El::new("p:extLst")));
+            }
+            let list = csld.child_mut("p:extLst").ok_or(SaveError::Broken)?;
+            list.kids.push(Kid::El(ext));
+            Ok(())
+        })?;
         Ok((cid, shape))
     }
 
@@ -531,19 +609,34 @@ impl Writer<'_> {
         Ok(new)
     }
 
+    /// 作者の部品。無ければ作る。
     fn load_authors(&mut self) -> Result<Authors, SaveError> {
         let main = self.main_part()?;
-        let pkg = self.pkg;
         let rels = self.rels_doc(&main)?;
-        let part = rels
+        let found = rels
             .internal_targets()
             .into_iter()
             .find(|(id, _)| rels.get(id).is_some_and(|r| r.ty == REL_AUTHORS))
-            .map(|(_, t)| t)
-            .filter(|t| pkg.contains(t));
-        let Some(part) = part else {
-            return Err(SaveError::Unsupported(NO_PART));
+            .map(|(_, t)| t);
+        let Some(part) = found else {
+            let mut part = "/ppt/authors.xml".to_owned();
+            if self.pkg.contains(&part) {
+                part = self.new_part_name("/ppt/", "authors", ".xml");
+            }
+            self.add_part(&part, Vec::new(), Some(CT_AUTHORS))?;
+            self.add_internal_rel(&main, REL_AUTHORS, &part)?;
+            let root = El::new("p188:authorLst")
+                .with("xmlns:a", NS_A)
+                .with("xmlns:r", NS_R)
+                .with("xmlns:p188", NS_P188);
+            let prolog = PROLOG.to_vec();
+            return Ok(Authors {
+                part,
+                doc: Doc { prolog, root },
+                dirty: true,
+            });
         };
+        // 指す先が無い・読めない作者の部品は直さない
         let doc = self.doc(&part).map_err(|_| SaveError::Unsupported(ODD))?;
         let mut root = self.clone_root(&doc)?;
         self.check_comment_root(&mut root, "authorLst")?;
