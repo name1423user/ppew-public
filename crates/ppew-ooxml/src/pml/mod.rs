@@ -38,6 +38,8 @@ const REL_NOTES_MASTER: &str = "/notesMaster";
 const REL_MODERN_COMMENTS: &str =
     "http://schemas.microsoft.com/office/2018/10/relationships/comments";
 /// 従来の形式（D-024。表示のみ）。
+/// コメントの付け先の図形（`ac:spMk`）。`xml` の接頭の表に無い名前空間は `{URI}名前` になる。
+const SP_MK: &str = "{http://schemas.microsoft.com/office/drawing/2013/main/command}spMk";
 const REL_LEGACY_COMMENTS: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments";
 const REL_LEGACY_AUTHORS: &str =
@@ -774,6 +776,12 @@ impl<'a> Loader<'a> {
                     position: cm
                         .child("p188:pos")
                         .and_then(|p| Some((Emu(p.attr_i64("x")?), Emu(p.attr_i64("y")?)))),
+                    // 付け先（deMkLst・txMkLst など）の直下の図形の印
+                    anchor_shape: cm
+                        .children
+                        .iter()
+                        .find_map(|c| c.child(SP_MK))
+                        .and_then(|m| m.attr("id")?.parse().ok()),
                     resolved: matches!(cm.attr("status"), Some("resolved" | "closed")),
                     replies,
                     legacy: false,
@@ -820,6 +828,7 @@ impl<'a> Loader<'a> {
                     position: cm
                         .child("p:pos")
                         .and_then(|p| Some((Emu(p.attr_i64("x")?), Emu(p.attr_i64("y")?)))),
+                    anchor_shape: None,
                     resolved: false,
                     replies: Vec::new(),
                     legacy: true,
