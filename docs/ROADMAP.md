@@ -142,7 +142,7 @@
 - [x] **SL-M8-7** T03d スライド上の印（クリックで一覧の該当へ）と ⌘K への登録（AC-044）｜担当 ui｜検証 `cargo test -p ppew-slides comments_panel command_palette`
 - [x] **SL-M8-8** るりあの見本（PowerPoint でコメント・返信・解決済み・位置指定を付けた .pptx）を待つ（G-01）。届いたらリポジトリの外で展開し、p:ext の uri・pos の単位・作者の userId/providerId・部品名・新旧の併記を `docs/vendor/ooxml-comments/API-NOTES.md` の6章に書く（資料の文字列は書かない）｜担当 lead（調べ物は Explore）
 - [x] **SL-M8-8b**（D-118）自作の見本 `scripts/make_fixtures.py` のコメントを実物の形に直し（API-NOTES 7章。pos のある変種は1つ残す）、コメントのモデルに付け先の図形の番号を足して読む｜担当 io（今回に限り ppew-core の model の欄の追加を許可）｜検証 `cargo test -p ppew-ooxml comments`
-- [ ] **SL-M8-7b**（D-118、AC-044）pos の無いコメントにも印を出す（図形の右上／スライドの右上）｜担当 ui（8b の後）｜検証 `cargo test -p ppew-slides comments_panel`
+- [x] **SL-M8-7b**（D-118、AC-044）pos の無いコメントにも印を出す（図形の右上／スライドの右上）｜担当 ui（8b の後）｜検証 `cargo test -p ppew-slides comments_panel`
 - [x] **SL-M8-5b** 保存でコメントの編集（Change::Comments）を黙って落とさない: 書く実装（SL-M8-9・10）まで、save_pml は `SaveError::Unsupported`（コメントを保存できない旨）を返す。comments.pptx で InsertComment・DeleteComment・InsertCommentReply・SetCommentResolved を各々適用して保存し、Unsupported か完全な読み戻しのどちらかになるテスト、コメント以外の編集は保存できるテスト。画面の保存失敗の文言がコメントのせいと分かること（ui が要るなら別手順）｜担当 io｜検証 `cargo test -p ppew-ooxml comments_unsupported`
 - [x] **SL-M8-5c** 保存できないコメント編集の扱い（ui）: 自動保存・⌘S が `SaveError::Unsupported`（コメント）で失敗したとき、2秒ごとに失敗を繰り返さず（同じ編集の状態で再試行しない）、利用者に「コメントの追加・変更・削除はまだ保存できません。コメントを使わない編集は保存されます」と分かる通知を出す。コメント付きスライドの複製（new_slide の経路）でコメントが黙って落ちる件は、複製時にコメントを複製先へ持ち越さない旨をテストで固定する（io の保存は触らない）｜担当 ui｜検証 `cargo test -p ppew-slides autosave comments_panel`
 - [ ] **SL-M8-9** T02c-a 変えたコメントの部品だけを書き直す（D-015 の base 比較に乗せる）｜担当 io｜検証 `cargo test -p ppew-ooxml comments_roundtrip`
@@ -632,7 +632,7 @@
 - [x] **PD-M1-1c** T01-b 壊れた PDF の種類の表を作る（SPEC:137 に挙がる「壊れた PDF・不正な相互参照表・巨大な画像や圧縮爆弾・深い入れ子」を含めて20種。残りの種類は担当が一覧にし、1g で security-auditor が確かめる）。見本はテストの中で作るか `tests/fixtures/` に自作（RM:595-596）。上限ごとに「ちょうど」と「1つ超え」の両方（RM:597）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore load_security`
 - [x] **PD-M1-1d** T01-c lopdf の読み込みも同じ上限で包む（lopdf が上限を持たないなら、読む前に入力の大きさで断る・読み込みを panic から受け止める・展開の量を数えるなど、4b の資料で確かめた方法で）。1c の20種を lopdf の経路でも回す（SPEC:191, 170）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore load_security`
 - [x] 🛑 **PD-M1-1e**（D-116: 案 A） fuzz の入口の置き場所を仮決め（案 A: `crates/ppew-core/fuzz/` に入口を足す＝io の持ち場。SH-M5-5s2f の前例（RM:382）。案 B: `crates/ppew-pdfcore/fuzz/` を作る＝pdf-engine の持ち場）し、入口 `open_pdf_hayro`・`open_pdf_lopdf`（名前は案）を作る。種は 1c の再現ファイル（AC-025「fuzz テストを含む」SPEC:137）｜担当 lead → io（A）か pdf-engine（B）｜検証 `cargo +nightly fuzz build`（nightly が無ければ入れる。CLAUDE.md 8章「環境の知見」の fuzz の行）
-- [ ] **PD-M1-1f** fuzz を回して PROGRESS に記録（`cargo +nightly fuzz run <入口> -- -max_total_time=600 -jobs=1 -rss_limit_mb=500`。SH-M5-5s9 の前例 RM:402）。落ちたら再現ファイルを残し pdf-engine へ｜担当 grader｜検証 PROGRESS に回数・時間・落ちた数
+- [x] **PD-M1-1f** fuzz を回して PROGRESS に記録（`cargo +nightly fuzz run <入口> -- -max_total_time=600 -jobs=1 -rss_limit_mb=500`。SH-M5-5s9 の前例 RM:402）。落ちたら再現ファイルを残し pdf-engine へ｜担当 grader｜検証 PROGRESS に回数・時間・落ちた数
 - [x] **PD-M1-1g** security-auditor: 1b〜1d の読み込みの監査（上限の抜け・panic の経路・`unwrap`・ログに資料の文字列を出していないか）。指摘は pdf-engine へ（AC-025、SPEC:170）｜担当 security → pdf-engine｜検証 指摘の一覧（高・中は手順を足す）（高6・中3・低2。D-119）
 - [x] **PD-M1-1i**（監査 H1〜H4）hayro と同じ読み方に直す: 画像の `/W` `/H` を優先（両方あれば大きい方）、`/F` `/DP` は型が合うときだけ（CCITT の Columns は hayro 側でも数える）、ASCII85・Hex の失敗は上界で数えるか断る、ページの内容の合計は hayro の `pdf.pages()` の読み方でも測る｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore load_security`
 - [x] **PD-M1-1j**（監査 H5・M1）オブジェクトストリームの展開の累計 48 MiB と全ページの内容の合計 192 MiB の上限（ちょうど／1つ超え）。非圧縮の巨大な配列（入力の上限いっぱい）で `open_lopdf` の RSS を測る `#[ignore]` のテスト（500MB 超なら報告）｜担当 pdf-engine｜検証 同上
