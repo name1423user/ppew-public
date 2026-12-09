@@ -22,8 +22,10 @@ enum Filter {
     AsciiHex,
     RunLength,
     Ccitt,
-    /// DCT・JBIG2・JPX。展開しないで手前で止める。
+    /// DCT・JBIG2。展開しないで手前で止める。
     Image,
+    /// 展開しないが、中の見出しの画素数を見る。
+    Jpx,
     Crypt,
 }
 
@@ -61,7 +63,7 @@ fn chain(stages: Vec<(Filter, Parms)>) -> Result<Chain, OpenError> {
     let mut out = Chain::default();
     let count = stages.len();
     for (i, (mut filter, parms)) in stages.into_iter().enumerate() {
-        let image = matches!(filter, Filter::Image | Filter::Ccitt);
+        let image = matches!(filter, Filter::Image | Filter::Ccitt | Filter::Jpx);
         if i + 1 < count && (image || parms.predictor > 1) {
             return Err(OpenError::Invalid);
         }
@@ -105,7 +107,10 @@ impl Meter<'_> {
         for (i, filter) in filters.iter().enumerate() {
             let last = i + 1 == filters.len();
             // `chain` が、画像は最後の段だけにしている。
-            if matches!(filter, Filter::Image | Filter::Ccitt) {
+            if matches!(filter, Filter::Image | Filter::Ccitt | Filter::Jpx) {
+                if matches!(filter, Filter::Jpx) {
+                    self.jpx(&data)?;
+                }
                 return Ok(data);
             }
             data = match decode(*filter, data, self.limits.max_stream_bytes) {
@@ -127,6 +132,27 @@ impl Meter<'_> {
         Ok(data)
     }
 
+    /// JPX は辞書でなく中の大きさで確保する。hayro-jpeg2000 と同じくたどる（素のコードストリームか、
+    /// `jp2c` の箱の SIZ）。`jp2h` の `ihdr` も当てる。圧縮した中身に同じ並びが出るので、検索はしない。
+    fn jpx(&self, data: &[u8]) -> Result<(), OpenError> {
+        let mut sizes = vec![siz(data)];
+        if !data.starts_with(&[0xFF, 0x4F]) {
+            for (kind, payload) in boxes(data) {
+                if kind == b"jp2c" {
+                    sizes.push(siz(payload));
+                } else if kind == b"jp2h" {
+                    let headers = boxes(payload).filter(|(kind, _)| *kind == b"ihdr");
+                    // 高さが先
+                    sizes.extend(headers.map(|(_, h)| be32(h, 4).zip(be32(h, 0))));
+                }
+            }
+        }
+        for (width, height) in sizes.into_iter().flatten() {
+            self.image(width, height, None)?;
+        }
+        Ok(())
+    }
+
     /// 画像の辞書の幅と高さ。CCITT は列数 ×（高さ、無ければ `/Rows`）を確保する。
     fn image(&self, width: u64, height: u64, ccitt: Option<(u64, u64)>) -> Result<(), OpenError> {
         let (columns, rows) = ccitt.unwrap_or_default();
@@ -137,6 +163,41 @@ impl Meter<'_> {
         }
         Ok(())
     }
+}
+
+fn be32(data: &[u8], at: usize) -> Option<u64> {
+    let bytes = data.get(at..at.checked_add(4)?)?.try_into().ok()?;
+    Some(u32::from_be_bytes(bytes).into())
+}
+
+/// コードストリームの先頭の SOC・SIZ から、画像の幅と高さ（参照格子 − 原点）。
+fn siz(data: &[u8]) -> Option<(u64, u64)> {
+    if !data.starts_with(&[0xFF, 0x4F, 0xFF, 0x51]) {
+        return None;
+    }
+    let side = |full, offset| Some(be32(data, full)?.saturating_sub(be32(data, offset)?));
+    side(8, 16).zip(side(12, 20))
+}
+
+/// JP2 の箱の（種類, 中身）。長さの読み方は hayro-jpeg2000 の `jp2/box.rs` と同じ
+/// （0 は残り全部、1 は 64 bit の長さ、はみ出すものは残り全部）。
+fn boxes(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    std::iter::from_fn(move || {
+        let (length, kind) = (be32(data, 0)?, data.get(4..8)?);
+        let (start, length) = match length {
+            0 => (8, u64::MAX),
+            1 => {
+                let long = data.get(8..16)?.try_into().ok()?;
+                (16, u64::from_be_bytes(long).checked_sub(16)?)
+            }
+            n => (8, n.checked_sub(8)?),
+        };
+        let rest = data.get(start..)?;
+        let length = usize::try_from(length).map_or(rest.len(), |n| n.min(rest.len()));
+        let (payload, next) = rest.split_at_checked(length)?;
+        data = next;
+        Some((kind, payload))
+    })
 }
 
 /// 1段を上限つきで展開する。展開は lopdf に任せる。
@@ -169,7 +230,7 @@ fn decode(filter: Filter, data: Vec<u8>, limit: usize) -> Result<Vec<u8>, lopdf:
             ("ASCIIHexDecode", data, 0)
         }
         Filter::RunLength => ("RunLengthDecode", data, 0),
-        Filter::Ccitt | Filter::Image | Filter::Crypt => return Ok(data),
+        Filter::Ccitt | Filter::Image | Filter::Jpx | Filter::Crypt => return Ok(data),
     };
     let mut dict = dictionary! { "Filter" => name };
     if let Filter::Lzw { early_change } = filter {
@@ -244,7 +305,8 @@ fn filter_of(name: &[u8]) -> Option<Filter> {
         b"ASCIIHexDecode" | b"AHx" => Filter::AsciiHex,
         b"RunLengthDecode" | b"RL" => Filter::RunLength,
         b"CCITTFaxDecode" | b"CCF" => Filter::Ccitt,
-        b"DCTDecode" | b"DCT" | b"JBIG2Decode" | b"JPXDecode" => Filter::Image,
+        b"DCTDecode" | b"DCT" | b"JBIG2Decode" => Filter::Image,
+        b"JPXDecode" => Filter::Jpx,
         b"Crypt" => Filter::Crypt,
         // hayro は知らない名前を飛ばす
         _ => return None,

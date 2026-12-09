@@ -1038,4 +1038,58 @@ mod load_security {
             assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
         }
     }
+
+    #[test]
+    fn jpx_header_pixels() {
+        let be =
+            |values: &[u32]| -> Vec<u8> { values.iter().flat_map(|v| v.to_be_bytes()).collect() };
+        // 素のコードストリーム: SOC SIZ Lsiz Rsiz Xsiz Ysiz XOsiz YOsiz
+        let siz = |w: u32, h: u32| {
+            let head = [0xFF, 0x4F, 0xFF, 0x51, 0, 41, 0, 0];
+            [&head[..], &be(&[w + 7, h + 9, 7, 9])].concat()
+        };
+        let boxed =
+            |kind: &[u8], body: &[u8]| [&be(&[body.len() as u32 + 8])[..], kind, body].concat();
+        let jp2 = |boxes: Vec<u8>| {
+            let head = [
+                boxed(b"jP  ", &[0x0D, 0x0A, 0x87, 0x0A]),
+                boxed(b"ftyp", b"jp2 \0\0\0\0jp2 "),
+            ];
+            [head.concat(), boxes].concat()
+        };
+        // ihdr は高さが先
+        let ihdr = |w: u32, h: u32| jp2(boxed(b"jp2h", &boxed(b"ihdr", &be(&[h, w]))));
+        let jp2c = |w, h| jp2(boxed(b"jp2c", &siz(w, h)));
+        // 長さ 0（残り全部）と 1（64 bit）の箱
+        let to_end = |w, h| jp2([&be(&[0])[..], b"jp2c", &siz(w, h)].concat());
+        let long = |w, h| jp2([&be(&[1])[..], b"jp2c", &be(&[0, 40]), &siz(w, h)].concat());
+        let image = |data: Vec<u8>, filter: &str| {
+            let dict = format!("/Subtype /Image /Width 1 /Height 1 {filter}");
+            with(stream(&dict, &data))
+        };
+        let headers: [&dyn Fn(u32, u32) -> Vec<u8>; 5] = [&siz, &ihdr, &jp2c, &to_end, &long];
+        for header in headers {
+            boundary(
+                &image(header(6000, 4000), "/Filter /JPXDecode"),
+                &image(header(24_000_001, 1), "/Filter /JPXDecode"),
+                &Limits::default(),
+                Limit::ImagePixels,
+            );
+        }
+        // 圧縮の中の JPX
+        let packed = |w| deflate(&[siz(w, 1), vec![0; 200]].concat());
+        let filters = "/Filter [/FlateDecode /JPXDecode]";
+        boundary(
+            &image(packed(24_000_000), filters),
+            &image(packed(24_000_001), filters),
+            &Limits::default(),
+            Limit::ImagePixels,
+        );
+        // 圧縮した中身に偶然出る同じ並びは、見出しではない
+        let body = [siz(10, 10), siz(60_000, 60_000), b"ihdr".repeat(4)].concat();
+        for data in [body.clone(), jp2(boxed(b"jp2c", &body))] {
+            let file = image(data, "/Filter /JPXDecode");
+            assert_eq!(open(&file, &Limits::default()), Ok(()));
+        }
+    }
 }
