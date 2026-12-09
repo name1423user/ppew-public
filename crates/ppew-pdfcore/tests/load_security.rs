@@ -1,7 +1,7 @@
 //! 壊れた PDF と上限（AC-025、D-114）。見本はすべてここで作る。
 
 mod load_security {
-    use ppew_pdfcore::load::{Limit, Limits, OpenError, open_hayro, open_lopdf};
+    use ppew_pdfcore::load::{Limit, Limits, OpenError, open_hayro, open_lopdf, scanned_values};
 
     const CATALOG: &str = "<< /Type /Catalog /Pages 2 0 R >>";
     const ONE_PAGE: &str = "<< /Type /Pages /Kids [3 0 R] /Count 1 >>";
@@ -74,8 +74,48 @@ mod load_security {
         [&[0x02, 0x02, 0, 0, 0, 0, 0xFF, 0xFF][..], body].concat()
     }
 
+    fn values(object: &lopdf::Object) -> usize {
+        use lopdf::Object;
+        let dict = |d: &lopdf::Dictionary| d.iter().map(|(_, v)| values(v)).sum::<usize>();
+        1 + match object {
+            Object::Array(a) => a.iter().map(values).sum(),
+            Object::Dictionary(d) => dict(d),
+            Object::Stream(s) => dict(&s.dict),
+            _ => 0,
+        }
+    }
+
+    /// 上限なしの lopdf が読んだ文書の値を、再帰でたどって数える（読めなければ 0）。
+    fn lopdf_values(data: &[u8]) -> usize {
+        let load = |force_reconstruct| {
+            let options = lopdf::LoadOptions {
+                max_decompressed_size: Some(64 << 20),
+                force_reconstruct,
+                ..Default::default()
+            };
+            let load = || lopdf::Document::load_mem_with_options(data, options).ok();
+            std::panic::catch_unwind(load)
+                .ok()
+                .flatten()
+                .map_or(0, |doc| {
+                    let trailer = doc.trailer.iter().map(|(_, v)| values(v)).sum::<usize>();
+                    trailer + doc.objects.values().map(values).sum::<usize>()
+                })
+        };
+        load(false).max(load(true))
+    }
+
+    fn assert_bound(data: &[u8]) {
+        // 下見が自分で断る物（17段のフィルタなど）は比べない
+        if let Ok(scanned) = scanned_values(data) {
+            let real = lopdf_values(data);
+            assert!(scanned >= real, "下見 {scanned} < lopdf {real}");
+        }
+    }
+
     /// 両方の経路が同じ結果になることも確かめる。
     fn open(data: &[u8], limits: &Limits) -> Result<(), OpenError> {
+        assert_bound(data);
         let a = open_lopdf(data, "", limits).map(drop);
         let b = open_hayro(data.to_vec(), "", limits).map(drop);
         assert_eq!(a, b, "lopdf と hayro の経路が違う");
@@ -658,9 +698,8 @@ mod load_security {
         // 他のストリームの中身に埋めた物
         let inside = with(stream("", &objstm(9, flate, &bomb)));
         for data in [shadowed, inside] {
-            assert_eq!(open_lopdf(&data, "", &small()).map(drop), Ok(()));
             assert_eq!(
-                open_hayro(data, "", &small()).map(drop),
+                open(&data, &small()),
                 Err(OpenError::TooLarge(Limit::Stream))
             );
         }
@@ -892,32 +931,388 @@ mod load_security {
         boundary(&shared_pages(3), &shared_pages(4), &limits, Limit::Total);
     }
 
-    /// 非圧縮の巨大な配列で `open_lopdf` が使うメモリを測る（D-119 の別プロセスの条件）。
-    /// 大きさは `PPEW_RSS_MIB`（既定 8。メモリは約 130 倍で、入力の上限の 128 は 16 GB 近くになる）。
-    /// 最大値は `/usr/bin/time -l` で見る。
+    /// 値の数の上限の形。`n` 個の繰り返しを1つの配列に入れる。
+    fn array_of(item: &str, n: usize) -> Vec<u8> {
+        with(obj(&format!("[{}]", item.repeat(n))))
+    }
+
     #[test]
-    #[ignore = "メモリを数 GB 使いうる測定"]
-    fn rss_of_a_huge_plain_array() {
+    fn value_count_bounds_lopdf() {
+        // 空白の要らない切れ目、文字列・コメント・見出しのまがい物
+        for item in [
+            "0 ",
+            "1+1",
+            ".1.1",
+            "0-0",
+            "1.-2.3 ",
+            "nullnull",
+            "null1",
+            "truefalse",
+            "1 0 R1 0 R",
+            "<<>>",
+            "<</A<<>>>>",
+            "()",
+            "<>",
+            "/a/b ",
+            "[]",
+        ] {
+            let data = array_of(item, 1000);
+            assert!(lopdf_values(&data) > 1000, "{item} が読まれていない");
+            assert_bound(&data);
+        }
+        let zeros = "0 ".repeat(1000);
+        let hidden = [
+            // 文字列の中の「ストリームの始まり」
+            format!("[ (>> stream\n) {zeros} (endstream) ]"),
+            format!("[ (1 0 obj << >> stream\n) {zeros} (endstream) ]"),
+            // コメントの中
+            format!("[ % 1 0 obj << >> stream\n {zeros} %endstream\n ]"),
+            format!("[ %(\n (\\) 1 0 obj<<>>stream\n) {zeros} (endstream) ]"),
+        ];
+        for body in hidden {
+            let data = with(obj(&body));
+            assert!(lopdf_values(&data) > 1000, "読まれていない");
+            assert_bound(&data);
+        }
+        // 長さが嘘のストリーム（endstream より長い・短い）の後の物
+        let after = obj(&format!("[{zeros}]"));
+        for length in ["1", "100000", "9 0 R"] {
+            let lie = obj(&format!("<< /Length {length} >>\nstream\nxx\nendstream"));
+            assert_bound(&doc_with(PAGE, vec![lie, after.clone()]));
+        }
+        // fuzz の種（crates/ppew-core/fuzz/make_pdf_corpus.py）の残りの形
+        assert_bound(&valid());
+        assert_bound(&page_tree(70));
+        assert_bound(&doc_with(PAGE, vec![obj("5 0 R"), obj("4 0 R")]));
+    }
+
+    #[test]
+    fn value_limit() {
+        let n = scanned_values(&array_of("0 ", 500)).unwrap();
+        let limits = Limits {
+            max_values: n,
+            ..Limits::default()
+        };
+        assert_eq!(open(&array_of("0 ", 500), &limits), Ok(()));
+        // 表示（hayro）は値を作らないので、上限を超えても開く
+        let over = array_of("0 ", 501);
+        assert_eq!(
+            open_lopdf(&over, "", &limits).map(drop),
+            Err(OpenError::TooLarge(Limit::Values))
+        );
+        assert!(open_hayro(over, "", &limits).is_ok());
+        // ストリームの本体は数えない
+        let data = with(stream("", "0 ".repeat(10_000).as_bytes()));
+        assert_eq!(open(&data, &limits), Ok(()));
+        // 本体の中に隠した配列は、xref が指せるので数える
+        let inner = format!("9 0 obj\n[{}]\nendobj\n", "0 ".repeat(10_000));
+        let data = with(stream("", inner.as_bytes()));
+        assert_eq!(
+            open_lopdf(&data, "", &limits).map(drop),
+            Err(OpenError::TooLarge(Limit::Values))
+        );
+    }
+
+    /// xref がコメントの中の見出しを指すと、lopdf は後ろの同じ配列を何度でも読んで持つ。
+    #[test]
+    fn overlapping_objects_are_counted() {
+        let heads: String = (5..25).map(|n| format!("%{n} 0 obj [\n")).collect();
+        let body = format!("[ {heads}{}]", "0 ".repeat(1000));
+        let text = String::from_utf8(with(obj(&body))).unwrap();
+        let rows: String = (5..25)
+            .map(|n| {
+                let at = text.find(&format!("%{n} 0 obj")).unwrap() + 1;
+                format!("{at:010} 00000 n \n")
+            })
+            .collect();
+        let data = text
+            .replacen("trailer", &format!("5 20\n{rows}trailer"), 1)
+            .into_bytes();
+        assert!(lopdf_values(&data) > 20_000, "重ねて読まれていない");
+        let limits = Limits {
+            max_values: 5000,
+            ..Limits::default()
+        };
+        assert_eq!(
+            open_lopdf(&data, "", &limits).map(drop),
+            Err(OpenError::TooLarge(Limit::Values))
+        );
+    }
+
+    /// 目次が同じ位置を何度も指すオブジェクトストリーム。
+    fn repeated_member(times: usize, body: &str) -> Vec<u8> {
+        let index: String = (0..times).map(|i| format!("{} 0 ", i + 10)).collect();
+        let dict = format!("/Type /ObjStm /N {times} /First {}", index.len());
+        with(stream(&dict, format!("{index}{body}").as_bytes()))
+    }
+
+    #[test]
+    fn object_stream_repeats_are_counted() {
+        let body = format!("[{}]", "0 ".repeat(1000));
+        let limits = Limits {
+            max_values: 50_000,
+            ..Limits::default()
+        };
+        let few = repeated_member(40, &body);
+        assert_bound(&few);
+        assert_eq!(open(&few, &limits), Ok(()));
+        assert_eq!(
+            open_lopdf(&repeated_member(50, &body), "", &limits).map(drop),
+            Err(OpenError::TooLarge(Limit::Values))
+        );
+        // 次の位置をまたぐ値は数えられないので開かない
+        let dict = "/Type /ObjStm /N 2 /First 10";
+        let crossing = with(stream(dict, b"10 0 11 3 [ 0 0 0 ]"));
+        assert_eq!(
+            open_lopdf(&crossing, "", &Limits::default()).map(drop),
+            Err(OpenError::Invalid)
+        );
+    }
+
+    /// 写しを返さない近道で、読んだ中身が変わらないこと。
+    #[test]
+    fn counted_load_keeps_objects() {
+        let mut doc = lopdf::Document::load_mem(&valid()).unwrap();
+        doc.add_object(vec![1.into(), 2.into()]);
+        let mut data = Vec::new();
+        doc.save_modern(&mut data).unwrap();
+        for data in [data, valid(), repeated_member(3, "[1 2]")] {
+            let plain = lopdf::Document::load_mem(&data).unwrap();
+            let counted = open_lopdf(&data, "", &Limits::default()).unwrap();
+            assert_eq!(counted.objects, plain.objects);
+        }
+    }
+
+    /// 暗号化の有無によらず、見出しが重なって endobj までの写しが膨らむ形は断る。
+    #[test]
+    fn nested_headers_are_bounded() {
+        let data = with(obj(&"9 0 obj ".repeat(1000)));
+        let limits = Limits {
+            max_input_bytes: 100_000,
+            ..Limits::default()
+        };
+        assert_eq!(open(&data, &limits), Err(OpenError::TooLarge(Limit::Total)));
+    }
+
+    /// 上限いっぱいの形ごとのメモリ。1つずつ別のプロセスで測る:
+    /// `PPEW_SHAPE=ints /usr/bin/time -l <テストの実行ファイル> --ignored --exact load_security::rss_of_value_shapes --nocapture`
+    #[test]
+    #[ignore = "メモリの測定"]
+    fn rss_of_value_shapes() {
+        let name = std::env::var("PPEW_SHAPE").unwrap_or_else(|_| "ints".into());
+        let max = Limits::default().max_values;
+        // 配列の外の分を残す
+        let n = max - 100;
+        let keys = |n: usize| {
+            let keys: String = (0..n / 2).map(|i| format!("/k{i} 0")).collect();
+            format!("<<{keys}>>")
+        };
+        let in_objstm = |body: String| {
+            let dict = "/Type /ObjStm /N 1 /First 5 /Filter /FlateDecode";
+            with(stream(dict, &deflate(format!("10 0 {body}").as_bytes())))
+        };
+        let ints = |n: usize| format!("[{}]", "0 ".repeat(n));
+        let data = match name.as_str() {
+            "ints" => with(obj(&ints(n))),
+            "keys" => with(obj(&keys(n))),
+            "dicts" => array_of("<<>>", n / 2),
+            "refs" => array_of("1 0 R ", n / 2),
+            "small" => array_of("<</A 0>>", n / 4),
+            "arrays" => array_of("[0]", n / 2),
+            "string" => with(obj(&format!("({})", "a".repeat(100 << 20)))),
+            "objstm_ints" => in_objstm(ints(n)),
+            "objstm_keys" => in_objstm(keys(n)),
+            _ => panic!("知らない形"),
+        };
+        let started = std::time::Instant::now();
+        let doc = open_lopdf(&data, "", &Limits::default());
+        println!(
+            "{name}: 入力 {} バイト、下見 {:?}、結果 {:?}、{:?}",
+            data.len(),
+            scanned_values(&data),
+            doc.as_ref().map(|_| ()),
+            started.elapsed()
+        );
+    }
+
+    /// `open_hayro` だけを、時間の上限つきで確かめる。
+    fn hayro_only(data: Vec<u8>, limits: &Limits) -> Result<(), OpenError> {
+        let started = std::time::Instant::now();
+        let result = open_hayro(data, "", limits).map(drop);
+        assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+        result
+    }
+
+    /// hayro は直に書いた辞書もページにする。同じ配列を指す中間の節が並ぶと、掛け算で増える。
+    #[test]
+    fn inline_kids_do_not_multiply_pages() {
+        let nodes = "<< /Type /Pages /Kids 3 0 R >> ".repeat(2000);
+        let leaves = format!("[{}]", "<<>> ".repeat(2000));
+        let over = Err(OpenError::TooLarge(Limit::Pages));
+        for tree in [
+            format!("<< /Type /Pages /Kids [{nodes}] >>"),
+            // 名前の書き換えと、間のコメント
+            format!("<< /Type /Pages /K#69ds %c\n [{nodes}] >>"),
+        ] {
+            let data = build(&[obj(CATALOG), obj(&tree), obj(&leaves)]);
+            assert_eq!(hayro_only(data, &Limits::default()), over);
+        }
+        // 木の形がオブジェクトストリームの中にあっても同じ
+        let members = [format!("<< /Type /Pages /Kids [{nodes}] >>"), leaves];
+        let index = format!("2 0 3 {} ", members[0].len() + 1);
+        let body = format!("{index}{} {}", members[0], members[1]);
+        let dict = format!(
+            "/Type /ObjStm /N 2 /First {} /Filter /FlateDecode",
+            index.len()
+        );
+        let mut data = format!("%PDF-1.7\n1 0 obj\n{CATALOG}\nendobj\n4 0 obj\n").into_bytes();
+        data.extend(stream(&dict, &deflate(body.as_bytes())));
+        data.extend(b"\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF");
+        assert_eq!(hayro_only(data, &Limits::default()), over);
+    }
+
+    /// 渡す前に測れない形は、lopdf の下見が受け持つ。
+    #[test]
+    fn unmeasurable_forms_go_through_lopdf() {
+        // 間接参照の /Filter（渡す前の展開ができない）
+        let indirect =
+            |keys: &str, n| doc_with(PAGE, vec![stream(keys, &zeros(n)), obj("/FlateDecode")]);
+        for keys in ["/Filter 5 0 R", "/Filter [5 0 R]", "/F#69lter [ 5 0 R ]"] {
+            assert_eq!(
+                hayro_only(indirect(keys, 200_000), &small()),
+                Err(OpenError::TooLarge(Limit::Stream)),
+                "{keys}"
+            );
+        }
+        // オブジェクトストリームの累計は、渡す前に数える
+        let mut doc = lopdf::Document::load_mem(&valid()).unwrap();
+        for _ in 0..200 {
+            doc.add_object(lopdf::Object::string_literal("x".repeat(1000)));
+        }
+        let mut packed = Vec::new();
+        doc.save_modern(&mut packed).unwrap();
+        let limits = Limits {
+            max_objstm_bytes: 100_000,
+            ..Limits::default()
+        };
+        assert_eq!(
+            hayro_only(packed.clone(), &limits),
+            Err(OpenError::TooLarge(Limit::Total))
+        );
+        // 暗号化した文書は中身を渡す前に測れないので、lopdf の下見（ここでは値の数）も通る
+        let limits = Limits {
+            max_values: 10,
+            ..Limits::default()
+        };
+        assert_eq!(
+            open_hayro(encrypted(&valid()), "user", &limits).map(drop),
+            Err(OpenError::TooLarge(Limit::Values))
+        );
+    }
+
+    /// hayro がオブジェクトストリームの件数ぶん作る表と、壊れた xref の見出しの表。
+    #[test]
+    fn hayro_tables_are_bounded() {
+        let limits = Limits {
+            max_objects: 100,
+            ..Limits::default()
+        };
+        let members = |n: usize| {
+            let index: String = (0..n).map(|i| format!("{} {} ", i + 10, i * 2)).collect();
+            let dict = format!("/Type /ObjStm /N {n} /First {}", index.len());
+            with(stream(
+                &dict,
+                format!("{index}{}", "0 ".repeat(n)).as_bytes(),
+            ))
+        };
+        assert_eq!(hayro_only(members(100), &limits), Ok(()));
+        assert_eq!(
+            hayro_only(members(101), &limits),
+            Err(OpenError::TooLarge(Limit::Objects))
+        );
+        let headers = with(stream("", "9 0 obj null endobj\n".repeat(101).as_bytes()));
+        assert_eq!(
+            hayro_only(headers, &limits),
+            Err(OpenError::TooLarge(Limit::Objects))
+        );
+    }
+
+    /// 開く経路のメモリ。1つずつ別のプロセスで測る（大きさは `PPEW_RSS_MIB`、既定 32）:
+    /// `PPEW_SHAPE=array /usr/bin/time -l <テストの実行ファイル> --ignored --exact load_security::rss_of_open_shapes --nocapture`
+    #[test]
+    #[ignore = "メモリの測定"]
+    fn rss_of_open_shapes() {
+        let name = std::env::var("PPEW_SHAPE").unwrap_or_else(|_| "array".into());
         let mib: usize = std::env::var("PPEW_RSS_MIB")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(8);
-        // 配列の外の分を残す
-        let array = format!("[{}]", "0 ".repeat((mib << 19) - 1000));
-        let data = with(obj(&array));
-        drop(array);
+            .unwrap_or(32);
+        let size = (mib << 20) - 4096;
+        let zeros = || "0 ".repeat(size / 2);
+        let keys = || {
+            let mut out = String::new();
+            let mut i = 0;
+            while out.len() < size {
+                out += &format!("/{i:x} 0");
+                i += 1;
+            }
+            out
+        };
+        let page = |extra: String| {
+            doc_with(
+                &format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] {extra} >>"),
+                Vec::new(),
+            )
+        };
+        // 1万ページが同じ Resources を指す
+        let shared = |entries: usize| {
+            let kids: String = (0..10_000).map(|i| format!("{} 0 R ", i + 4)).collect();
+            let fonts: String = (0..entries).map(|i| format!("/F{i} 0 ")).collect();
+            let mut objects = vec![
+                obj(CATALOG),
+                obj(&format!("<< /Type /Pages /Kids [{kids}] >>")),
+                obj(&format!("<< /Font << {fonts}>> >>")),
+            ];
+            let leaf = obj("<< /Type /Page /Parent 2 0 R /Resources 3 0 R >>");
+            objects.extend(std::iter::repeat_n(leaf, 10_000));
+            build(&objects)
+        };
+        let data = match name.as_str() {
+            "array" => with(obj(&format!("[{}]", zeros()))),
+            "page_array" => page(format!("/A [{}]", zeros())),
+            "page_keys" => page(keys()),
+            "resource_keys" => page(format!("/Resources << /Font << {} >> >>", keys())),
+            "object_keys" => with(obj(&format!("<<{}>>", keys()))),
+            "shared_resources" => shared(500),
+            _ => panic!("知らない形"),
+        };
+        let input = data.len();
         let started = std::time::Instant::now();
-        let doc = open_lopdf(&data, "", &Limits::default());
-        let rss = std::process::Command::new("ps")
-            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
-            .output()
-            .unwrap();
+        let result = open_hayro(data, "", &Limits::default()).map(|pdf| pdf.pages().len());
         println!(
-            "入力 {} バイト、結果 {:?}、{:?}、読んだ後の RSS {} KiB",
-            data.len(),
-            doc.as_ref().map(|_| ()),
-            started.elapsed(),
-            String::from_utf8_lossy(&rss.stdout).trim()
+            "{name}: 入力 {input} バイト、結果 {result:?}、{:?}",
+            started.elapsed()
+        );
+    }
+
+    /// 手元の PDF を開く時間。`PPEW_PDF=<場所> PPEW_PATH=hayro|lopdf`。名前と中身は出さない。
+    #[test]
+    #[ignore = "手元の文書の測定"]
+    fn time_of_a_local_file() {
+        let Ok(path) = std::env::var("PPEW_PDF") else {
+            return;
+        };
+        let data = std::fs::read(path).unwrap();
+        let input = data.len();
+        let started = std::time::Instant::now();
+        let result = if std::env::var("PPEW_PATH").is_ok_and(|p| p == "lopdf") {
+            open_lopdf(&data, "", &Limits::default()).map(|d| d.get_pages().len())
+        } else {
+            open_hayro(data, "", &Limits::default()).map(|pdf| pdf.pages().len())
+        };
+        println!(
+            "入力 {input} バイト、結果 {result:?}、{:?}",
+            started.elapsed()
         );
     }
 
@@ -1038,7 +1433,11 @@ mod load_security {
         let over = Err(OpenError::TooLarge(Limit::Total));
         for (data, expected) in [(same, Ok(())), (build(&objects), over)] {
             let started = std::time::Instant::now();
-            assert_eq!(open(&data, &Limits::default()), expected);
+            let limits = Limits {
+                max_values: usize::MAX,
+                ..Limits::default()
+            };
+            assert_eq!(open(&data, &limits), expected);
             // たどり直すと 20 億回になり、この時間では終わらない
             assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
         }
