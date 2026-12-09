@@ -756,4 +756,115 @@ mod load_security {
             let _ = open_hayro(data, "", &Limits::default());
         }
     }
+
+    /// `data` を展開した長さが `small()` の上限ちょうど（10万）と、1つ超え。
+    fn decoded_boundary(filter: &str, ok: &[u8], over: &[u8]) {
+        let make = |data: &[u8]| with(stream(filter, data));
+        let pdf = open_hayro(make(ok), "", &Limits::default()).unwrap();
+        let len = pdf.objects().into_iter().find_map(|o| match o {
+            hayro_syntax::object::Object::Stream(s) => Some(s.decoded().unwrap().len()),
+            _ => None,
+        });
+        assert_eq!(len, Some(100_000), "hayro が展開する量");
+        boundary(&make(ok), &make(over), &small(), Limit::Stream);
+    }
+
+    /// hayro-interpret は /W・/H を /Width・/Height より先に読む。
+    #[test]
+    fn image_pixels_short_keys_win() {
+        let image = |w: u32, h: u32| {
+            with(stream(
+                &format!("/Subtype /Image /Width 1 /Height 1 /W {w} /H {h}"),
+                b"x",
+            ))
+        };
+        boundary(
+            &image(6000, 4000),
+            &image(24_000_001, 1),
+            &Limits::default(),
+            Limit::ImagePixels,
+        );
+    }
+
+    /// 1000 バイトに展開する内容を `n` 回並べた1ページ。
+    fn repeated_contents(dict: &str, data: &[u8], n: usize) -> Vec<u8> {
+        let refs = "4 0 R ".repeat(n);
+        doc_with(
+            &format!("<< /Type /Page /Parent 2 0 R /Contents [{refs}] >>"),
+            vec![stream(dict, data)],
+        )
+    }
+
+    #[test]
+    fn non_name_f_falls_back_to_filter() {
+        let packed = zeros(1000);
+        for dict in [
+            "/F 0 /Filter /FlateDecode",
+            "/F 0 /Filter [/FlateDecode]",
+            // 配列の /F より、名前の /Filter が先
+            "/F [/ASCIIHexDecode] /Filter /FlateDecode",
+        ] {
+            let make = |n| repeated_contents(dict, &packed, n);
+            boundary(&make(100), &make(101), &small(), Limit::Stream);
+        }
+    }
+
+    #[test]
+    fn ccitt_columns_behind_dp() {
+        for keys in [
+            "/Filter /CCITTFaxDecode /DP 0 /DecodeParms << /Columns COLS >>",
+            "/Filter [/CCITTFaxDecode] /DP 0 /DecodeParms [<< /Columns COLS >>]",
+        ] {
+            let image = |columns: u32| {
+                let keys = keys.replace("COLS", &columns.to_string());
+                with(stream(
+                    &format!("/Subtype /Image /Width 1 /Height 100 {keys}"),
+                    b"x",
+                ))
+            };
+            boundary(
+                &image(240_000),
+                &image(240_001),
+                &Limits::default(),
+                Limit::ImagePixels,
+            );
+        }
+    }
+
+    #[test]
+    fn ascii85_mid_group_z_is_counted() {
+        // 2文字の群（1バイト）の途中の z（4バイト）
+        let ok = b"!!z".repeat(20_000);
+        let over = [ok.as_slice(), b"!!"].concat();
+        decoded_boundary("/Filter /ASCII85Decode", &ok, &over);
+    }
+
+    #[test]
+    fn ascii85_nul_is_counted() {
+        let ok = b"z\0".repeat(25_000);
+        let over = [ok.as_slice(), b"!!"].concat();
+        decoded_boundary("/Filter /ASCII85Decode", &ok, &over);
+        // Hex も NUL は空白
+        let ok = [b"00".repeat(100_000), vec![0]].concat();
+        let over = [ok.as_slice(), b"00"].concat();
+        decoded_boundary("/Filter /ASCIIHexDecode", &ok, &over);
+    }
+
+    /// hayro は /Type が /Pages でない節を、/Kids があってもページにする。
+    #[test]
+    fn page_with_empty_kids_is_measured() {
+        let make = |n: usize| {
+            let refs = "5 0 R ".repeat(n);
+            build(&[
+                obj(CATALOG),
+                obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>"),
+                obj(PAGE),
+                obj(&format!(
+                    "<< /Type /Page /Parent 2 0 R /Kids [] /Contents [{refs}] >>"
+                )),
+                stream("", &[b' '; 1000]),
+            ])
+        };
+        boundary(&make(100), &make(101), &small(), Limit::Stream);
+    }
 }
