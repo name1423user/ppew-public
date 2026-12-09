@@ -525,6 +525,9 @@ fn add_page(all: &mut usize, page: usize, limits: &Limits) -> Result<(), OpenErr
         return Err(OpenError::TooLarge(Limit::Stream));
     }
     *all = all.saturating_add(page);
+    if *all > limits.max_page_contents_bytes {
+        return Err(OpenError::TooLarge(Limit::Total));
+    }
     Ok(())
 }
 

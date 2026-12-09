@@ -145,6 +145,8 @@ mod load_security {
         assert_eq!(l.max_input_bytes, 134_217_728);
         assert_eq!(l.max_stream_bytes, 67_108_864);
         assert_eq!(l.max_total_bytes, 1_073_741_824);
+        assert_eq!(l.max_objstm_bytes, 50_331_648);
+        assert_eq!(l.max_page_contents_bytes, 201_326_592);
         assert_eq!((l.max_ratio, l.ratio_floor_bytes), (1000, 8_388_608));
         assert_eq!((l.max_nesting_depth, l.max_form_depth), (64, 16));
         assert_eq!((l.max_objects, l.max_pages), (1_000_000, 10_000));

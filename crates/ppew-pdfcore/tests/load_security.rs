@@ -867,4 +867,54 @@ mod load_security {
         };
         boundary(&make(100), &make(101), &small(), Limit::Stream);
     }
+
+    /// `pages` 枚が同じ内容（1000 バイト）を共有する文書。
+    fn shared_pages(pages: usize) -> Vec<u8> {
+        let kids: String = (0..pages).map(|i| format!("{} 0 R ", i + 4)).collect();
+        let mut objects = vec![
+            obj(CATALOG),
+            obj(&format!("<< /Type /Pages /Kids [{kids}] >>")),
+            stream("", &[b' '; 1000]),
+        ];
+        let page = obj("<< /Type /Page /Parent 2 0 R /Contents 3 0 R >>");
+        objects.extend(std::iter::repeat_n(page, pages));
+        build(&objects)
+    }
+
+    #[test]
+    fn shared_page_contents_total() {
+        let limits = Limits {
+            max_page_contents_bytes: 3000,
+            ..Limits::default()
+        };
+        boundary(&shared_pages(3), &shared_pages(4), &limits, Limit::Total);
+    }
+
+    /// 非圧縮の巨大な配列で `open_lopdf` が使うメモリを測る（D-119 の別プロセスの条件）。
+    /// 大きさは `PPEW_RSS_MIB`（既定は入力の上限の 128）。最大値は `/usr/bin/time -l` で見る。
+    #[test]
+    #[ignore = "メモリを数 GB 使いうる測定"]
+    fn rss_of_a_huge_plain_array() {
+        let mib: usize = std::env::var("PPEW_RSS_MIB")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(128);
+        // 配列の外の分を残す
+        let array = format!("[{}]", "0 ".repeat((mib << 19) - 1000));
+        let data = with(obj(&array));
+        drop(array);
+        let started = std::time::Instant::now();
+        let doc = open_lopdf(&data, "", &Limits::default());
+        let rss = std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+            .output()
+            .unwrap();
+        println!(
+            "入力 {} バイト、結果 {:?}、{:?}、読んだ後の RSS {} KiB",
+            data.len(),
+            doc.as_ref().map(|_| ()),
+            started.elapsed(),
+            String::from_utf8_lossy(&rss.stdout).trim()
+        );
+    }
 }

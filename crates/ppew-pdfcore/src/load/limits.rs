@@ -11,6 +11,10 @@ pub struct Limits {
     pub max_stream_bytes: usize,
     /// 1つの文書の展開後の累計。
     pub max_total_bytes: usize,
+    /// オブジェクトストリームの展開後の累計（中身は読み込んで持ち続ける、D-119）。
+    pub max_objstm_bytes: usize,
+    /// 全ページの内容の展開後の合計（開いている間ずっと残る、D-119）。
+    pub max_page_contents_bytes: usize,
     /// 展開後が `ratio_floor_bytes` 以上のストリームの、元の大きさに対する倍率。
     pub max_ratio: usize,
     pub ratio_floor_bytes: usize,
@@ -30,6 +34,8 @@ impl Default for Limits {
             max_input_bytes: 128 * MIB,
             max_stream_bytes: 64 * MIB,
             max_total_bytes: 1024 * MIB,
+            max_objstm_bytes: 48 * MIB,
+            max_page_contents_bytes: 192 * MIB,
             max_ratio: 1000,
             ratio_floor_bytes: 8 * MIB,
             max_nesting_depth: 64,
