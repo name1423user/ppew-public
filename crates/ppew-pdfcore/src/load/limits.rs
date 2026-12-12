@@ -29,6 +29,10 @@ pub struct Limits {
     pub max_pages: usize,
     /// 画像1枚の画素数（辞書の宣言）。
     pub max_image_pixels: u64,
+    /// 署名に使う .p12 のバイト数（署名 PD-M1-5a）。
+    pub max_p12_bytes: usize,
+    /// .p12 の署名者の証明書の鎖の長さ。
+    pub max_signer_certs: usize,
     /// 1ページから取り出す文字（グリフ）の数。
     pub max_text_chars: usize,
     /// 1ページから取り出す行の数。
@@ -51,6 +55,8 @@ impl Default for Limits {
             max_values: 500_000,
             max_pages: 10_000,
             max_image_pixels: 24_000_000,
+            max_p12_bytes: MIB,
+            max_signer_certs: 8,
             max_text_chars: 100_000,
             max_text_lines: 5_000,
         }

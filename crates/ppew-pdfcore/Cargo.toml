@@ -12,4 +12,14 @@ hayro.workspace = true
 hayro-interpret.workspace = true
 hayro-syntax.workspace = true
 lopdf.workspace = true
+cms.workspace = true
+p12-keystore.workspace = true
+rsa.workspace = true
+x509-cert.workspace = true
+p256.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
 subsetter.workspace = true
+
+[dev-dependencies]
+x509-cert = { workspace = true, features = ["builder"] }
