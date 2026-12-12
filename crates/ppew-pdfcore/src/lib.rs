@@ -3,3 +3,4 @@
 pub mod load;
 pub mod render;
 pub mod save;
+pub mod text_edit;
