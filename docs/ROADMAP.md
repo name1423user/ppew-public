@@ -383,7 +383,7 @@
 - [x] 🛑 **PD-M1-4b** テスト用の証明書の作り方を仮決め（既定の案: テストの中で毎回作り、コミットしない。B-5、C-13）｜担当 lead｜検証 DECISIONS に D-xxx、`python3 scripts/compliance.py`
 - [x] **PD-M1-5a** T03-a 自作の証明書（.p12 を読む形）で署名欄を作って署名（追記保存で。証明書のパスワードは使い終わったら消す SPEC:173）（AC-010、PLAN:43-47）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore signature`
 - [ ] **PD-M1-5b** T03-b 既存の署名の検証: 署名ごとに「有効 / 署名後に変更あり / 確認できない」と署名者・日時を返す。署名の中身（CMS・証明書）も外部入力として上限つきで読む（AC-011、SPEC:123, 170）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore signature`
-- [ ] **PD-M1-5c** T03-c 外部ツールで確かめる: 5a で署名した PDF と、5a の後に 3a で注釈を足した PDF を `pdfsig`（この Mac にある）で検証し、署名が有効のままか（POC-002 の自動で確かめられる部分。Acrobat での確認は手動確認待ち、SPEC:72）｜担当 grader｜検証 PROGRESS に結果
+- [x] **PD-M1-5c** T03-c 外部ツールで確かめる: 5a で署名した PDF と、5a の後に 3a で注釈を足した PDF を `pdfsig`（この Mac にある）で検証し、署名が有効のままか（POC-002 の自動で確かめられる部分。Acrobat での確認は手動確認待ち、SPEC:72）｜担当 grader｜検証 PROGRESS に結果
 - [ ] **PD-M1-5d**（D-052）5a・5b の mutants（署名の作成と検証）｜担当 grader → pdf-engine｜検証 印の無い missed 0件
 - [x] **PD-M1-6** T04-a 文字の並びから段落を推定する。判定できない所は1行単位にする印（SPEC:149）（POC-003、PLAN:49-53）｜担当 pdf-engine｜検証 `PPEW_FIXTURES=~/ppew-fixtures/pdf cargo test -p ppew-pdfcore text_edit_poc`
 - [x] **PD-M1-7a** T04-b 既存の PDF に部分化したフォントを書き込む土台（1つだけ作る。文字の編集 AC-017・OCR の文字の層 AC-018・フォームの見た目 AC-008 で共用。CLAUDE.md 2章「同じ操作を別々に実装しない」）。krilla は新しい文書を作る道具（docs/vendor/krilla/API-NOTES.md:3）なので、部分化（SPEC:192「krilla の部分化（subsetter）」）を使って lopdf で書き込む方法を 4b と krilla の資料で確かめる。共用 crate の公開 API を足す必要があれば止めて報告｜担当 pdf-engine（parley・krilla は render と相談）｜検証 `cargo test -p ppew-pdfcore font_embed`（案）

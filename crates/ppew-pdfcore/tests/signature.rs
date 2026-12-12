@@ -406,3 +406,27 @@ fn signature_with_an_rsa_key() {
     );
     assert_eq!(digest.len(), 32);
 }
+
+/// 署名の後に注釈を追記保存した PDF を書き出す（pdfsig 用、PD-M1-5c）。置き場を指定したときだけ書く。
+#[test]
+fn write_signed_then_annotated_for_external_tools() {
+    use ppew_pdfcore::save::{Annotation, AnnotationKind, append_annotation};
+    let Ok(dir) = std::env::var("PPEW_WRITE_SIGNED_PDF") else {
+        return;
+    };
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let l = Limits::default();
+    let signed = sign_pdf(&fx::form_with_sig_field(), request(&made, Some("sign")), &l).unwrap();
+    let a = Annotation {
+        kind: AnnotationKind::Note,
+        page: 0,
+        rect: [300.0, 600.0, 320.0, 620.0],
+        contents: "note".into(),
+        color: [1.0, 1.0, 0.0],
+    };
+    let out = append_annotation(&signed, &a, &l).unwrap();
+    assert!(out.starts_with(&signed));
+    let d = std::path::Path::new(&dir);
+    std::fs::write(d.join("signed_existing.pdf"), &signed).unwrap();
+    std::fs::write(d.join("signed_then_annotated.pdf"), &out).unwrap();
+}
