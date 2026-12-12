@@ -14,7 +14,7 @@
 - **D-xxx（DECISIONS）で決め済みの依存は、担当が Cargo.toml に足してよい**（例: D-117 の `hayro =0.10.0`）。D-xxx に無い依存は足さず、報告に「必要な変更」を書く（リードが D-xxx にしてから入れる）。
 - 重い cargo（test・clippy・check.sh）は `nice`・並列 2〜3、同時にビルドする担当は2人まで（D-109）。mutants は GitHub。
 - 使用量は片が戻るたびに `get_usage`。5時間の枠 85% 未満なら担当を並べる、95% で締める。リセット券（2026-12-16 まで3枚、るりあ）は 12-13 に余っていたら重い作業で使い切る。
-- mutants の missed は `scripts/mutants_missed.py <run-id>` で全件集める（作成中。無ければ `gh run view <id> --log` から MISSED 行を集める）。
+- mutants の missed は `python3 scripts/mutants_missed.py <run-id>` で全件集め、印の無いものだけ出す（注釈は10件で切れるのでログから集める。作業ツリーが run と同じ版のときに使う。印なしがあれば終了コード1）。
 
 ## るりあにしてほしいこと
 - いまは無し。見本と手動確認の一覧は `docs/HANDOFF-LISTS.md`「待っていること」と `docs/PROGRESS.md`。PDF の画面（`cargo run -p ppew-pdf -- <pdf>`）の目視は PROGRESS の手動確認待ち。
