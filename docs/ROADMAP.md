@@ -145,8 +145,8 @@
 - [x] **SL-M8-7b**（D-118、AC-044）pos の無いコメントにも印を出す（図形の右上／スライドの右上）｜担当 ui（8b の後）｜検証 `cargo test -p ppew-slides comments_panel`
 - [x] **SL-M8-5b** 保存でコメントの編集（Change::Comments）を黙って落とさない: 書く実装（SL-M8-9・10）まで、save_pml は `SaveError::Unsupported`（コメントを保存できない旨）を返す。comments.pptx で InsertComment・DeleteComment・InsertCommentReply・SetCommentResolved を各々適用して保存し、Unsupported か完全な読み戻しのどちらかになるテスト、コメント以外の編集は保存できるテスト。画面の保存失敗の文言がコメントのせいと分かること（ui が要るなら別手順）｜担当 io｜検証 `cargo test -p ppew-ooxml comments_unsupported`
 - [x] **SL-M8-5c** 保存できないコメント編集の扱い（ui）: 自動保存・⌘S が `SaveError::Unsupported`（コメント）で失敗したとき、2秒ごとに失敗を繰り返さず（同じ編集の状態で再試行しない）、利用者に「コメントの追加・変更・削除はまだ保存できません。コメントを使わない編集は保存されます」と分かる通知を出す。コメント付きスライドの複製（new_slide の経路）でコメントが黙って落ちる件は、複製時にコメントを複製先へ持ち越さない旨をテストで固定する（io の保存は触らない）｜担当 ui｜検証 `cargo test -p ppew-slides autosave comments_panel`
-- [ ] **SL-M8-9** T02c-a 変えたコメントの部品だけを書き直す（D-015 の base 比較に乗せる）｜担当 io｜検証 `cargo test -p ppew-ooxml comments_roundtrip`
-- [ ] **SL-M8-10** T02c-b コメントが無かったスライドに、新しいコメントの部品・作者の部品・関係・`[Content_Types].xml` を作る｜担当 io｜検証 同上
+- [x] **SL-M8-9** T02c-a 変えたコメントの部品だけを書き直す（D-015 の base 比較に乗せる）｜担当 io｜検証 `cargo test -p ppew-ooxml comments_roundtrip`
+- [x] **SL-M8-10** T02c-b コメントが無かったスライドに、新しいコメントの部品・作者の部品・関係・`[Content_Types].xml` を作る｜担当 io｜検証 同上
 - [ ] **SL-M8-11** 書いた .pptx を python-pptx と unzip で読み返す（外部ツールの確認。CLAUDE.md 8章）。PowerPoint での表示は手動確認待ちへ｜担当 grader
 - [ ] **SL-M8-12** T04 M8 の検証（check.sh・AC-041〜044・mutants の範囲は M8 で変えたファイル）→ missed を担当へ振り分けて殺すまで｜担当 grader（missed は io / ui）｜検証 `bash scripts/check.sh`
 - [ ] **SL-M8-13** 版を上げる（0章「終わった順に次の番号」。1.4.0 は古い）｜担当 lead
@@ -638,15 +638,16 @@
 - [x] **PD-M1-1j**（監査 H5・M1）オブジェクトストリームの展開の累計 48 MiB と全ページの内容の合計 192 MiB の上限（ちょうど／1つ超え）。非圧縮の巨大な配列（入力の上限いっぱい）で `open_lopdf` の RSS を測る `#[ignore]` のテスト（500MB 超なら報告）｜担当 pdf-engine｜検証 同上
 - [x] **PD-M1-1k**（監査 M2・M3・L1）従来の xref 表の行を数える、隠れたストリームの LZW の EarlyChange（`/DP`・配列）と途中の Predictor を見逃さない、同じ葉・巨大な共有 `/Contents` の繰り返しを有界にする｜担当 pdf-engine｜検証 同上
 - [x] **PD-M1-1l**（監査 H6 の下見分）JPX の見出し（SIZ・ihdr）の画素数を下見で上限に当てる。インライン画像は 2b の描画前の検査で｜担当 pdf-engine｜検証 同上
-- [ ] **PD-M1-1n**（D-119 追記）lopdf・hayro に渡す前に値の数を多めに数えて断る下見（ストリームの本体は最初の `endstream` と直接の `/Length` の短い方だけ飛ばす。展開したオブジェクトストリームは解析の前に数える）。テスト `value_count_bounds_lopdf`（数えた数 ≥ lopdf の値の数）。形ごと（整数の配列・名前のキー・空の辞書・参照・巨大な文字列）の RSS を測って上限を決める。生成した大きめの普通の文書の値の数と余裕を確かめる。開く途中と表示中に同時に残る物の合計を書く｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore load_security`
-- [ ] **PD-M1-1m** 1i〜1n の後に open_pdf_hayro・open_pdf_lopdf を本番の上限のまま `-max_len=1048576` で各600秒もう一度回し（1n の後）、D-119 の別プロセスの条件を判定する｜担当 grader → lead｜検証 PROGRESS に結果
+- [x] **PD-M1-1n**（上限だけでは足りないと分かり D-120 へ。下書き #78）（D-119 追記）lopdf・hayro に渡す前に値の数を多めに数えて断る下見（ストリームの本体は最初の `endstream` と直接の `/Length` の短い方だけ飛ばす。展開したオブジェクトストリームは解析の前に数える）。テスト `value_count_bounds_lopdf`（数えた数 ≥ lopdf の値の数）。形ごと（整数の配列・名前のキー・空の辞書・参照・巨大な文字列）の RSS を測って上限を決める。生成した大きめの普通の文書の値の数と余裕を確かめる。開く途中と表示中に同時に残る物の合計を書く｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore load_security`
+- [ ] **PD-M1-1o**（D-120）開く・表示する経路から lopdf の全部読みを外す（下見は hayro と生のバイトで）。`open_lopdf` は保存用に残し値の数の上限で断る（#78 の直しを使う）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore load_security`
+- [ ] **PD-M1-1m** 1o の後に open_pdf_hayro・open_pdf_lopdf を本番の上限のまま `-max_len=1048576` で各600秒もう一度回し（open_pdf_lopdf は保存時の読み込みの試験）、D-119 の別プロセスの条件を判定する｜担当 grader → lead｜検証 PROGRESS に結果
 - [ ] **PD-M1-1h**（D-052）1b〜1d の読み込みの mutants（`-f crates/ppew-pdfcore/src/load/...` に絞る）→ missed を pdf-engine へ｜担当 grader｜検証 印の無い missed 0件
 - [x] 🛑 **PD-M1-2a**（D-117: 案 B） T01-d 描画の流し方の棚卸し: hayro-interpret の描画先の呼び出し（4b の資料）と ppew-core の `DisplayItem`（display_list/mod.rs:85-120）を対照表にし、足りない物（ソフトマスク・シェーディング・合成モードなど）を数える。結論の案は A: DisplayItem に足す（共用 crate の公開 API の追加。RM:580 の「足すだけ」で、Slides・Sheets・Writer の SPEC と食い違わないことを確かめる）、B: hayro の画像化をページの画像としてキャッシュし、注釈など PPEW が描く物だけ描画命令にする。AC-003（低解像度で先に出す、SPEC:115）と合わせて決める（SPEC:190、PLAN:34）（B-1）｜担当 lead（調べ物は Explore）｜検証 DECISIONS に D-xxx
 - [ ] **PD-M1-2b** T01-e 2a の形で1ページを描く関数（ページ番号を指定して描ける＝1ページ目を最優先にできる形。描画の前に検査だけの Device で画像の実寸を上限に当てる＝D-119。`guard` で包む）（PLAN:34, AC-001）｜担当 pdf-engine（DisplayItem を足すなら先に lead／render）｜検証 `cargo test -p ppew-pdfcore render_page`（案）
 - [ ] **PD-M1-2c** T01-f ppew-pdf でファイルを開いて1ページ目を表示（`crates/ppew-pdf/src/page_view/`。PLAN:33）。開けないファイルは「このファイルは開けません」（SPEC:137）。panic のフックは場所だけを出す（監査 L2）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf page_view`（案）、`cargo run -p ppew-pdf`（目視）
 - [ ] **PD-M1-2d** T01-g 開く時間の計測 bin `pdf-bench-open`（開く〜1ページ目まで、5回の中央値。C-3・C-15、SPEC:113）｜担当 pdf-ui｜検証 `cargo run -p ppew-pdf --release --bin pdf-bench-open -- ~/ppew-fixtures/pdf/100pages.pdf`（見本が無ければ 2e の自作で）
 - [ ] **PD-M1-2e** 自作の見本（G-14。100ページの PDF・文字の PDF・日本語・英語・部分化フォント・注釈・フォーム・署名付き）を作る手段を用意する（ppew-core の PDF 書き出し `render_pdf`（crates/ppew-core/src/pdf/mod.rs:103）・reportlab・soffice での変換など。Slides の `scripts/make_fixtures.py` と同じやり方）。人の資料は入れない｜担当 pdf-engine（scripts/ に置くなら lead）｜検証 `cargo test -p ppew-pdfcore fixtures`（案）
-- [ ] **PD-M1-3a** T02-a lopdf で注釈を1つ足して追記保存。先頭のバイト列が元と同じテスト（AC-019(b)、PLAN:37-41）。保存はバイト列を返すだけ（ファイルに書くのは pdf-ui が ppew-ui::files で。D-059）｜担当 pdf-engine｜検証 `PPEW_FIXTURES=~/ppew-fixtures/pdf cargo test -p ppew-pdfcore incremental_save`（見本が無くても自作の見本で回る形に。RM:594-596）
+- [ ] **PD-M1-3a** T02-a 注釈を1つ足して追記保存（D-120: 文書全体を lopdf に読まずに足せるかを先に使う。大きな文書で注釈を付けて保存するまでの RSS が 500MB 以下かのテストを入れる）。先頭のバイト列が元と同じテスト（AC-019(b)、PLAN:37-41）。保存はバイト列を返すだけ（ファイルに書くのは pdf-ui が ppew-ui::files で。D-059）｜担当 pdf-engine｜検証 `PPEW_FIXTURES=~/ppew-fixtures/pdf cargo test -p ppew-pdfcore incremental_save`（見本が無くても自作の見本で回る形に。RM:594-596）
 - [ ] **PD-M1-3b** T02-b 外部ツールで確かめる: 追記保存した PDF を `pdfinfo`・`pdftoppm`・`pdftotext` が読めるか。`qpdf --check` はこの Mac に無い（2026-12-01 確認）ので、入れるかは lead が決める（CLAUDE.md 8章「外部ツールでも確かめる」）｜担当 grader｜検証 PROGRESS に結果
 - [ ] **PD-M1-3c**（D-052）3a の保存の mutants｜担当 grader → pdf-engine｜検証 印の無い missed 0件
 - [ ] 🛑 **PD-M1-4** T03-0 電子署名の crate（TBD-001）を G-30 の既定の答え（G-13 の (1)）で確定（0-4e の仮決めを PoC で使って確かめる）（SPEC:272、RM:588）｜担当 lead｜検証 DECISIONS に D-xxx
@@ -678,7 +679,7 @@
 - [ ] **PD-M2-4b** T03-b しおり（目次）を読む（上限つき。外部入力）とページ番号への移動先（AC-005、SPEC:117）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore outline`
 - [ ] **PD-M2-4c** T03-c 検索の画面（一覧・順に移動・強調）、しおりとページ一覧のクリック・ページ番号の入力での移動（AC-004・005）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf -- search_ui navigation`（案）
 - [ ] **PD-M2-5a** T04-a 開くパスワード付き PDF を開く（hayro・lopdf の暗号化の対応は 4b の資料で確かめる。足りなければ止めて報告）。間違いは区別できる `Err` で返す。パスワードは保存しない・使い終わったら消す（AC-006、SPEC:118, 173、PLAN:83-85）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore encrypted`
-- [ ] **PD-M2-5b** T04-b 権限（編集の制限）を読み、編集の前に権限パスワードを求める状態を返す（SPEC:148）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore encrypted`
+- [ ] **PD-M2-5b** T04-b 権限（編集の制限）を読み（D-120: lopdf の全部読みに頼らず /Encrypt の辞書を読む）、編集の前に権限パスワードを求める状態を返す（SPEC:148）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore encrypted`
 - [ ] **PD-M2-5c** T04-c パスワード入力のダイアログ（「パスワードが違います」、SPEC:118）と権限の通知（「この PDF は編集が制限されています。権限のパスワードを入力してください」、SPEC:148）。パスワードをログに出さない（SPEC:161）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf password_dialog`（案）
 - [ ] **PD-M2-5d**（D-052）5a・5b の暗号化の読み込みの mutants｜担当 grader → pdf-engine｜検証 印の無い missed 0件
 - [ ] **PD-M2-6** T05 閲覧モード（⌘⇧R / Ctrl+Shift+R・道具バー・コマンド検索、100ms 以内、道具バーと右パネルを隠す、変更と自動保存を止める、同じ操作で戻る。開いた直後は編集モード）（AC-024、SPEC:136, 221、PLAN:87-90）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf reader_mode`

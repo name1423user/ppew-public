@@ -1,7 +1,10 @@
 //! M8-T02a: 新しい形式のコメントを読む（AC-041・045、D-024・D-025）。
 //! `cargo test -p ppew-ooxml --test roundtrip comments_`
 
-use ppew_core::model::{Comment, Emu, LoadWarning, LoadWarningKind, Presentation, TextBody};
+use ppew_core::model::{
+    Comment, CommentAuthor, CommentReply, Emu, LoadWarning, LoadWarningKind, Paragraph,
+    Presentation, Run, TextBody,
+};
 use ppew_core::package::{Limits, Package, open_package_bytes};
 use ppew_ooxml::{load_presentation, save_presentation_to_vec};
 
@@ -260,58 +263,442 @@ fn comments_legacy_parts_survive_save() {
     }
 }
 
-/// SL-M8-5b: コメントを書く実装（SL-M8-9・10）が入るまで、コメントの編集を保存すると黙って落とさず
-/// `Unsupported`（原因が「コメント」と分かる文言）になる。コメント以外の編集は同じ資料で保存できる。
-#[test]
-fn comments_unsupported_ops_are_refused_not_dropped() {
-    use ppew_core::model::CommentReply;
-    use ppew_ooxml::SaveError;
-    let (pkg, base) = open("comments.pptx");
-    assert!(!base.slides[0].comments.is_empty());
-    let ops = [
-        Op::InsertComment {
-            slide: 0,
-            index: 0,
-            comment: Box::new(Comment {
-                created: "2026-11-22T10:00:00.000".into(),
-                ..Comment::default()
-            }),
-        },
-        Op::DeleteComment { slide: 0, index: 0 },
-        Op::InsertCommentReply {
-            slide: 0,
-            comment: 0,
-            index: 0,
-            reply: Box::new(CommentReply::default()),
-        },
-        Op::SetCommentResolved {
-            slide: 0,
-            index: 0,
-            resolved: !base.slides[0].comments[0].resolved,
-        },
-    ];
-    for op in ops {
-        let mut pres = base.clone();
-        History::new().apply(&mut pres, op.clone()).unwrap();
-        match save_presentation_to_vec(&pkg, &base, &pres) {
-            Err(e @ SaveError::Unsupported(_)) => assert!(e.to_string().contains("コメント")),
-            other => panic!("{op:?}: {other:?}"),
-        }
+/// 比べる中身（`source`・新しい作者の `id`・本文の既定の書式は読み直すと変わる）。
+type Seen = (
+    String,
+    String,
+    String,
+    bool,
+    Option<u32>,
+    Vec<(String, String, String)>,
+);
+
+fn seen(list: &[Comment]) -> Vec<Seen> {
+    list.iter()
+        .filter(|c| !c.legacy)
+        .map(|c| {
+            (
+                c.author.name.clone(),
+                c.created.clone(),
+                text(&c.body),
+                c.resolved,
+                c.anchor_shape,
+                c.replies
+                    .iter()
+                    .map(|r| (r.author.name.clone(), r.created.clone(), text(&r.body)))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn body(t: &str) -> TextBody {
+    TextBody {
+        paragraphs: vec![Paragraph {
+            runs: vec![Run {
+                text: t.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
     }
 }
 
-#[test]
-fn comments_unsupported_other_edits_still_save() {
-    let (pkg, base) = open("comments.pptx");
+fn who(name: &str) -> CommentAuthor {
+    CommentAuthor {
+        name: name.into(),
+        id: String::new(),
+    }
+}
+
+fn add(slide: usize, index: usize, author: &str) -> Op {
+    Op::InsertComment {
+        slide,
+        index,
+        comment: Box::new(Comment {
+            author: who(author),
+            created: "2026-12-09T01:02:03.000".into(),
+            body: body("新しい <コメント> & \"引用\""),
+            ..Comment::default()
+        }),
+    }
+}
+
+fn reply(slide: usize, comment: usize, index: usize, author: &str) -> Op {
+    Op::InsertCommentReply {
+        slide,
+        comment,
+        index,
+        reply: Box::new(CommentReply {
+            author: who(author),
+            created: "2026-12-09T04:05:06.000".into(),
+            body: body("返事"),
+            ..CommentReply::default()
+        }),
+    }
+}
+
+fn apply(base: &Presentation, ops: impl IntoIterator<Item = Op>) -> Presentation {
     let mut pres = base.clone();
-    let i = own(&pres, 0, 0);
+    let mut h = History::new();
+    for op in ops {
+        h.apply(&mut pres, op).unwrap();
+    }
+    pres
+}
+
+/// 保存して読み直し、コメントが一致することを確かめて (読み直したパッケージ, 変わった部品) を返す。
+fn check(pkg: &Package, base: &Presentation, pres: &Presentation) -> (Package, Vec<String>) {
+    let bytes = save_presentation_to_vec(pkg, base, pres).unwrap();
+    assert_eq!(
+        bytes,
+        save_presentation_to_vec(pkg, base, pres).unwrap(),
+        "同じ状態の保存は同じ"
+    );
+    let after = open_package_bytes(bytes, &Limits::default()).unwrap();
+    let reloaded = load_presentation(&after).unwrap();
+    assert_eq!(reloaded.warnings, base.warnings);
+    assert_eq!(reloaded.slides.len(), pres.slides.len());
+    for (a, b) in reloaded.slides.iter().zip(&pres.slides) {
+        assert_eq!(seen(&a.comments), seen(&b.comments));
+    }
+    let changed = changed_parts(pkg, &after).into_iter().collect();
+    (after, changed)
+}
+
+fn part_text(pkg: &Package, part: &str) -> String {
+    String::from_utf8(pkg.read_part(part).unwrap()).unwrap()
+}
+
+/// `i` 番目の `p188:cm` の要素の文字列。
+fn cm(s: &str, i: usize) -> String {
+    let start = s.match_indices("<p188:cm id=").nth(i).unwrap().0;
+    let end = s[start..].find("</p188:cm>").unwrap();
+    s[start..start + end].to_owned()
+}
+
+/// SL-M8-9: 追加・削除・返信・解決・解除は、そのコメントの部品（と作者を足せば作者の部品）だけを書き直す。
+#[test]
+fn comments_roundtrip_edit_existing() {
+    let (pkg, base) = open("comments.pptx");
+    let part1 = format!("/{PART1}");
+    let before = part_text(&pkg, &part1);
+
+    // 追加（既存の作者）: コメントの部品だけ
+    let pres = apply(&base, [add(0, 2, "Bob")]);
+    let (after, changed) = check(&pkg, &base, &pres);
+    assert_eq!(changed, vec![part1.clone()]);
+    let s = part_text(&after, &part1);
+    for i in 0..2 {
+        assert_eq!(cm(&s, i), cm(&before, i), "触っていないコメントはそのまま");
+    }
+    let new = cm(&s, 2);
+    assert!(new.contains("<pc:sldMkLst"), "{new}");
+    assert!(new.contains(r#"sldId="256""#), "{new}");
+    assert!(
+        !new.contains("p188:pos") && !new.contains("status"),
+        "{new}"
+    );
+
+    // 返信（新しい作者）・解決の解除: 付け先と理解しない拡張は残る
+    let unresolve = Op::SetCommentResolved {
+        slide: 0,
+        index: 0,
+        resolved: false,
+    };
+    let pres = apply(&base, [reply(0, 0, 1, "新 太郎"), unresolve]);
+    let (after, changed) = check(&pkg, &base, &pres);
+    assert_eq!(changed, vec!["/ppt/authors.xml".to_owned(), part1.clone()]);
+    let s = part_text(&after, &part1);
+    let first = cm(&s, 0);
+    assert!(
+        !first.contains("status") && !first.contains("complete"),
+        "{first}"
+    );
+    assert!(
+        first.contains("deMkLst") && first.contains("forma:keep"),
+        "{first}"
+    );
+    assert_eq!(cm(&s, 1), cm(&before, 1));
+    let authors = part_text(&after, "/ppt/authors.xml");
+    assert!(
+        authors.contains(r#"name="新 太郎" initials="新太" userId="新 太郎" providerId="None""#)
+    );
+
+    // 解決と、返信の列の作成
+    let resolve = Op::SetCommentResolved {
+        slide: 0,
+        index: 1,
+        resolved: true,
+    };
+    let pres = apply(&base, [resolve, reply(0, 1, 0, "Bob")]);
+    let (after, changed) = check(&pkg, &base, &pres);
+    assert_eq!(changed, vec![part1.clone()]);
+    let s = part_text(&after, &part1);
+    let second = cm(&s, 1);
+    assert!(
+        second.contains(r#"status="resolved" complete="100000""#),
+        "{second}"
+    );
+    let order = ["sldMkLst", "<p188:replyLst", "<p188:txBody"].map(|n| second.find(n).unwrap());
+    assert!(order[0] < order[1] && order[1] < order[2], "{second}");
+    assert_eq!(cm(&s, 0), cm(&before, 0));
+
+    // 返信を全部消すと列も消える
+    let del_reply = Op::DeleteCommentReply {
+        slide: 0,
+        comment: 0,
+        index: 0,
+    };
+    let (after, _) = check(&pkg, &base, &apply(&base, [del_reply]));
+    assert!(!part_text(&after, &part1).contains("replyLst"));
+
+    // コメントの削除（全部消すと空の列が残る）
+    let del = Op::DeleteComment { slide: 0, index: 0 };
+    let (after, changed) = check(&pkg, &base, &apply(&base, [del.clone()]));
+    assert_eq!(changed, vec![part1.clone()]);
+    assert_eq!(cm(&part_text(&after, &part1), 0), cm(&before, 1));
+    check(&pkg, &base, &apply(&base, [del.clone(), del]));
+
+    // closed は触らなければ残る
+    let (after, _) = check(&pkg, &base, &apply(&base, [add(1, 1, "Bob")]));
+    assert!(part_text(&after, &format!("/{PART2}")).contains(r#"status="closed""#));
+
+    // 元に戻せば全部品が同じ
+    let mut pres = base.clone();
+    let mut h = History::new();
+    h.apply(&mut pres, Op::DeleteComment { slide: 0, index: 0 })
+        .unwrap();
+    h.undo(&mut pres).unwrap();
+    assert!(check(&pkg, &base, &pres).1.is_empty());
+}
+
+/// 開いた時に読めなかったコメントは書き直さない。
+#[test]
+fn comments_roundtrip_unread_is_refused() {
+    use ppew_ooxml::SaveError;
+    let (pkg, base) = patched(PART1, |s| s.replace("p188:cmLst", "p188:other"));
+    let pres = apply(&base, [add(0, 0, "Bob")]);
+    match save_presentation_to_vec(&pkg, &base, &pres) {
+        Err(e @ SaveError::Unsupported(_)) => assert!(e.to_string().contains("コメント")),
+        other => panic!("{other:?}"),
+    }
+    // 他のスライドのコメントは変えられる
+    check(&pkg, &base, &apply(&base, [add(1, 1, "Bob")]));
+}
+
+/// 従来の形式の部品は触らない（D-024）。
+#[test]
+fn comments_roundtrip_keeps_legacy_parts() {
+    let (pkg, base) = open("comments_mixed.pptx");
+    let n = base.slides[0].comments.len();
+    let (_, changed) = check(&pkg, &base, &apply(&base, [add(0, n, "Bob")]));
+    assert!(changed.iter().any(|p| p.contains("modernComment")));
+    assert!(
+        changed
+            .iter()
+            .all(|p| p.contains("modernComment") || p == "/ppt/authors.xml"),
+        "{changed:?}"
+    );
+}
+
+#[test]
+fn comments_roundtrip_other_edits_keep_comments() {
+    let (pkg, base) = open("comments.pptx");
+    let i = own(&base, 0, 0);
     let op = Op::InsertText {
         target: target(0, i),
         paragraph: 0,
         offset: 0,
         text: "直した".into(),
     };
-    History::new().apply(&mut pres, op).unwrap();
-    let (_, reloaded) = save_reload(&pkg, &base, &pres);
-    assert_eq!(reloaded.slides[0].comments, base.slides[0].comments);
+    let (_, changed) = check(&pkg, &base, &apply(&base, [op]));
+    assert_eq!(changed, vec!["/ppt/slides/slide1.xml".to_owned()]);
+}
+
+const MODERN_REL: &str = "http://schemas.microsoft.com/office/2018/10/relationships/comments";
+
+/// スライド `n` の関係が指すコメントの部品の名前（無ければ `None`）。
+fn comment_part_of(pkg: &Package, n: usize) -> Option<String> {
+    let rels = part_text(pkg, &format!("/ppt/slides/_rels/slide{n}.xml.rels"));
+    let rel = rels
+        .split("<Relationship ")
+        .find(|r| r.contains(MODERN_REL))?;
+    let target = rel.split("Target=\"").nth(1)?.split('"').next()?;
+    Some(target.replace("..", "/ppt"))
+}
+
+fn slide_cid(slide: &str) -> u32 {
+    let after = slide.split_once("<p14:creationId ").unwrap().1;
+    let val = after.split_once("val=\"").unwrap().1;
+    val.split('"').next().unwrap().parse().unwrap()
+}
+
+/// 新しく作ったコメントの部品の形（部品名・参照・内容の種類）。
+fn assert_new_part(pkg: &Package, n: usize) -> String {
+    let part = comment_part_of(pkg, n).unwrap();
+    let slide = part_text(pkg, &format!("/ppt/slides/slide{n}.xml"));
+    assert!(
+        slide.contains(r#"<p:ext uri="{6950BFC3-D8DA-4A85-94F7-54DA5524770B}"><p188:commentRel"#)
+    );
+    let cid = slide_cid(&slide);
+    assert!(part.starts_with("/ppt/comments/modernComment_"), "{part}");
+    assert!(part.ends_with(&format!("_{cid:08X}.xml")), "{part} {cid}");
+    let types = part_text(pkg, "/[Content_Types].xml");
+    assert!(types.contains(&format!(
+        r#"PartName="{part}" ContentType="application/vnd.ms-powerpoint.comments+xml""#
+    )));
+    assert!(part_text(pkg, &part).contains(&format!(r#"cId="{cid}""#)));
+    part
+}
+
+/// SL-M8-10: コメントの無いスライドに足す。creationId が無ければ作る。
+#[test]
+fn comments_roundtrip_new_part() {
+    // 作者の部品はある。コメントの無い3枚目
+    let (pkg, base) = open("comments.pptx");
+    assert!(comment_part_of(&pkg, 3).is_none());
+    let pres = apply(&base, [add(2, 0, "Bob"), reply(2, 0, 0, "山田 花子")]);
+    let (after, changed) = check(&pkg, &base, &pres);
+    let part = assert_new_part(&after, 3);
+    assert!(part.contains("_102_"), "{part}");
+    for p in &changed {
+        assert!(
+            *p == part
+                || p == "/[Content_Types].xml"
+                || p.ends_with("slide3.xml")
+                || p.ends_with("slide3.xml.rels"),
+            "{changed:?}"
+        );
+    }
+
+    // 作者の部品も無い資料。同じ作者は1人だけ足す
+    let (pkg, base) = open("basic.pptx");
+    let pres = apply(
+        &base,
+        [
+            add(0, 0, "新 太郎"),
+            add(1, 0, "新 太郎"),
+            reply(1, 0, 0, "Bob"),
+        ],
+    );
+    let (after, _) = check(&pkg, &base, &pres);
+    assert_ne!(assert_new_part(&after, 1), assert_new_part(&after, 2));
+    let authors = part_text(&after, "/ppt/authors.xml");
+    assert_eq!(authors.matches("<p188:author ").count(), 2, "{authors}");
+    assert!(part_text(&after, "/ppt/_rels/presentation.xml.rels").contains("authors.xml"));
+    assert!(part_text(&after, "/[Content_Types].xml").contains(
+        r#"PartName="/ppt/authors.xml" ContentType="application/vnd.ms-powerpoint.authors+xml""#
+    ));
+}
+
+/// 従来の形式だけのスライドにも足せる。従来の部品はそのまま。
+#[test]
+fn comments_roundtrip_new_part_beside_legacy() {
+    let (pkg, base) = open("comments_legacy.pptx");
+    let n = base.slides[0].comments.len();
+    let (after, changed) = check(&pkg, &base, &apply(&base, [add(0, n, "Bob")]));
+    assert_new_part(&after, 1);
+    assert!(
+        !changed
+            .iter()
+            .any(|p| p.ends_with("comment1.xml") || p.contains("commentAuthors")),
+        "{changed:?}"
+    );
+}
+
+/// 付け先の図形（`a16:creationId` を持つ `p:sp`）は `ac:deMkLst`。
+#[test]
+fn comments_roundtrip_new_comment_on_shape() {
+    let (pkg, base) = open("comments.pptx");
+    let id = base.slides[0].comments[0].anchor_shape;
+    let mut op = add(0, 2, "Bob");
+    if let Op::InsertComment { comment, .. } = &mut op {
+        comment.anchor_shape = id;
+    }
+    let (after, _) = check(&pkg, &base, &apply(&base, [op]));
+    let new = cm(&part_text(&after, &format!("/{PART1}")), 2);
+    assert!(new.contains("<ac:deMkLst"), "{new}");
+    assert!(new.contains(r#"creationId="{A0000000-0000-4000-8000-000000000001}""#));
+}
+
+/// 複製したスライドは写し元のコメントの部品を指さない。複製にコメントを足せば自分の部品を持つ。
+#[test]
+fn comments_roundtrip_duplicated_slide() {
+    let (pkg, base) = open("comments.pptx");
+    let mut copy = base.slides[0].clone();
+    copy.source = Default::default();
+    copy.comments.clear();
+    let mut pres = base.clone();
+    pres.slides.push(copy);
+    let (after, _) = check(&pkg, &base, &pres);
+    assert!(comment_part_of(&after, 4).is_none());
+    assert!(!part_text(&after, "/ppt/slides/slide4.xml").contains("commentRel"));
+
+    let mut h = History::new();
+    h.apply(&mut pres, add(3, 0, "Bob")).unwrap();
+    let (after, changed) = check(&pkg, &base, &pres);
+    let part = assert_new_part(&after, 4);
+    assert_ne!(Some(&part), comment_part_of(&after, 1).as_ref());
+    assert!(!changed.contains(&format!("/{PART1}")));
+    let cid = |n: usize| slide_cid(&part_text(&after, &format!("/ppt/slides/slide{n}.xml")));
+    assert_ne!(cid(1), cid(4), "複製は新しい creationId");
+}
+
+/// 作者の部品が壊れた資料は、作者の要るコメントを足して保存しない（元の部品を上書きしない）。
+#[test]
+fn comments_roundtrip_broken_authors_is_refused() {
+    let (pkg, base) = patched("ppt/authors.xml", |s| s[..s.len() / 2].to_owned());
+    let pres = apply(&base, [add(0, 2, "Bob")]);
+    assert!(matches!(
+        save_presentation_to_vec(&pkg, &base, &pres),
+        Err(ppew_ooxml::SaveError::Unsupported(m)) if m.contains("コメント")
+    ));
+}
+
+/// PowerPoint が保存した見本（AC-041）。資料の文字列を出さないよう、真偽だけで確かめる。
+#[test]
+fn comments_roundtrip_external() {
+    for path in common::external_fixtures("comments_roundtrip_external") {
+        let pkg = ppew_core::package::open_package(&path, &Limits::default()).unwrap();
+        let base = load_presentation(&pkg).unwrap();
+        let first = base.slides.iter().enumerate().find_map(|(s, slide)| {
+            let c = slide.comments.iter().position(|c| !c.legacy)?;
+            Some((s, c))
+        });
+        let Some((slide, index)) = first else {
+            continue;
+        };
+        let c = &base.slides[slide].comments[index];
+        let mut ops = vec![
+            Op::SetCommentResolved {
+                slide,
+                index,
+                resolved: !c.resolved,
+            },
+            reply(slide, index, c.replies.len(), "test"),
+        ];
+        if let Some(empty) = base.slides.iter().position(|s| s.comments.is_empty()) {
+            ops.push(add(empty, 0, "test"));
+        }
+        let pres = apply(&base, ops);
+        let bytes = save_presentation_to_vec(&pkg, &base, &pres).unwrap();
+        let after = open_package_bytes(bytes, &Limits::default()).unwrap();
+        let reloaded = load_presentation(&after).unwrap();
+        assert!(reloaded.warnings == base.warnings, "warnings");
+        for (i, (a, b)) in reloaded.slides.iter().zip(&pres.slides).enumerate() {
+            assert!(seen(&a.comments) == seen(&b.comments), "slide {i}");
+        }
+        for part in changed_parts(&pkg, &after) {
+            assert!(
+                part.contains("modernComment")
+                    || part == "/ppt/authors.xml"
+                    || part == "/[Content_Types].xml"
+                    || part.starts_with("/ppt/slides/"),
+                "{part}"
+            );
+        }
+        println!("comments_roundtrip_external: ok");
+    }
 }

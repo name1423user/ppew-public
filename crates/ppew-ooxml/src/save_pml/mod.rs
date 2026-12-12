@@ -16,6 +16,7 @@
 //!   元から辿れなかった部品は理解しないものとして残す。
 
 mod animation;
+mod comments;
 mod new;
 mod new_chart;
 mod notes;
@@ -349,6 +350,8 @@ pub(crate) struct Writer<'a> {
     new_media: HashMap<String, String>,
     /// この保存で読む木（`docs`・`rels`・`content_types` と、その写し）の見積もりの合計（D-094）。
     pub(crate) budget: Budget,
+    /// 作者の部品（コメントを足すときだけ読む）。
+    authors: Option<comments::Authors>,
     /// 1つのスライドを書く間だけ持つ写し（`clone_root`）の額。書き終えたら `release` で戻す。
     lease: usize,
 }
@@ -404,6 +407,7 @@ impl<'a> Writer<'a> {
             orig_reachable: HashSet::new(),
             new_media: HashMap::new(),
             budget: Budget::default(),
+            authors: None,
             lease: 0,
         };
         w.orig_reachable = w.reachable()?;
@@ -782,23 +786,24 @@ impl<'a> Writer<'a> {
     fn run(&mut self, pres: &Presentation) -> Result<(), SaveError> {
         let mut order: Vec<String> = Vec::new();
         let mut seen = HashSet::new();
+        let mut comment_base = Vec::new();
         for slide in &pres.slides {
             let key = part_key(&slide.source.part);
             match self.base_slides.get(&key).copied() {
-                Some(b) if seen.insert(key) => {
-                    // コメントを書く実装は未着手（SL-M8-9・10、D-028）。黙って落とさず断る
-                    if slide.comments != b.comments {
-                        return Err(SaveError::Unsupported(
-                            "コメントの追加・変更・削除はまだ保存できません",
-                        ));
-                    }
+                Some(b) if seen.insert(key.clone()) => {
+                    comment_base.push(self.base.slides.iter().enumerate().find(|(_, s)| {
+                        !s.source.part.is_empty() && part_key(&s.source.part) == key
+                    }));
                     if slide != b {
                         let part = slide.source.part.clone();
                         self.write_slide(slide, &part, Some(b))?;
                     }
                     order.push(slide.source.part.clone());
                 }
-                _ => order.push(self.new_slide(slide)?),
+                _ => {
+                    comment_base.push(None);
+                    order.push(self.new_slide(slide)?);
+                }
             }
             self.release();
         }
@@ -811,6 +816,12 @@ impl<'a> Writer<'a> {
         if order.iter().map(String::as_str).ne(base_order) {
             self.write_slide_list(&order)?;
         }
+        // コメントは並びの後（部品名と付け先に、並びで決まる `p:sldId` を使う）
+        for ((slide, part), base) in pres.slides.iter().zip(&order).zip(comment_base) {
+            self.write_comments(part, slide, base)?;
+            self.release();
+        }
+        self.finish_authors();
         self.collect_garbage()
     }
 
@@ -976,6 +987,8 @@ impl<'a> Writer<'a> {
                 .collect(),
         };
         if cross && let Some(src) = &tpl_part {
+            // 写し元のコメントの部品は指さない（コメントは `write_comments` が書く）
+            comments::strip_comment_rel(&mut root);
             self.remap(&ctx, src, &mut root, None, &[])?;
         }
         // 発表しない印
