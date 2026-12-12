@@ -1658,4 +1658,40 @@ mod load_security {
         let closed = format!("{head}{}{TAIL}", "0 ".repeat(50));
         assert!(tokens(closed.as_bytes(), true) < n);
     }
+
+    /// 編集用の下見: 1つの物の値の数が上限ちょうどなら通り、1つ超えたら断る。最後の物は最後の endobj まで
+    /// （後ろのゴミは数えない）で、途中の物は次の見出しまで。
+    #[test]
+    fn object_values_limit_is_per_object_and_exact() {
+        let big = "1 0 obj\n[0 0 0 0 0 0 0 0 0 0 0 0]\nendobj\n";
+        let small = "2 0 obj\n[0 0]\nendobj\n";
+        let junk = "0 ".repeat(200);
+        let limits = |max_values| Limits {
+            max_values,
+            ..Limits::default()
+        };
+        // (全体, 一番大きい物の始まり, その終わり)。終わりは次の見出し・最後の endobj の後ろ
+        let order = format!("{big}{small}");
+        let last = format!("{small}{big}");
+        for (data, from, to) in [
+            (order.clone(), 4, order.find("obj\n[0 0]").unwrap()),
+            (last.clone(), small.len() + 4, last.len()),
+            (format!("{last}{junk}"), small.len() + 4, last.len()),
+            (
+                format!("{order}{junk}"),
+                4,
+                order.find("obj\n[0 0]").unwrap(),
+            ),
+        ] {
+            let bytes = data.as_bytes();
+            let n = tokens(&bytes[from..to], true);
+            assert!(n > 12, "見出しと endobj の分も数える: {n}");
+            assert_eq!(object_values(bytes, &limits(n)), Ok(()), "{data}");
+            assert_eq!(
+                object_values(bytes, &limits(n - 1)),
+                Err(OpenError::TooLarge(Limit::Values)),
+                "{data}"
+            );
+        }
+    }
 }
