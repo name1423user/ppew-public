@@ -1,8 +1,9 @@
-//! 上限つきの読み込み（SPEC 7章、AC-025）。同じバイト列を lopdf（書き込み）と hayro（表示）が読む。
+//! 上限つきの読み込み（SPEC 7章、AC-025）。表示は hayro だけ、保存・編集は lopdf で読む（D-120）。
 //!
-//! hayro-syntax は展開に上限を持たず、口も無い（docs/vendor/hayro/API-NOTES.md）。そのため hayro に
-//! 渡す前に、lopdf で読んで全ストリームを上限つきで展開してみて（`counted`・`scan`）、hayro だけが
-//! 拾いうるストリームも生のバイトから測る。下見で防げないものは同じ API-NOTES の「防げないもの」にある。
+//! lopdf は全部の値を作って持つので、普通の大きな PDF でも数百 MB になる。開く経路では呼ばない。
+//! hayro-syntax は展開に上限を持たず、口も無い（docs/vendor/hayro/API-NOTES.md）。そのため渡す前に
+//! 生のバイトから全ストリームを測り、開いた後で hayro の読み方でも測る（`scan`）。hayro だけでは
+//! 守れない形（暗号化など。`scan::Hidden`）のときだけ、先に lopdf の下見も通す。
 
 mod counted;
 mod limits;
@@ -33,6 +34,7 @@ pub enum Limit {
     Nesting,
     FormDepth,
     Objects,
+    Values,
     Pages,
     ImagePixels,
 }
@@ -48,7 +50,8 @@ impl std::fmt::Display for OpenError {
 
 impl std::error::Error for OpenError {}
 
-/// 書き込み・追記保存に使う lopdf の文書を、上限の下見つきで読む。
+/// 保存・編集に使う lopdf の文書を、上限の下見つきで読む。値の数の上限があるので、
+/// [`open_hayro`] で表示できても、ここでは断る大きな文書がある。
 pub fn open_lopdf(
     data: &[u8],
     password: &str,
@@ -59,6 +62,8 @@ pub fn open_lopdf(
     }
     guard(|| {
         scan::declared(data, limits)?;
+        // lopdf は解析してから数えさせるので、1回の解析で作れる量を先に抑える。
+        count_values(data, limits)?;
         let doc = counted::load(data, password, limits)?;
         // 復号できないと中身が読み込まれず下見が空になるので、ここで止める。
         if let Ok(encrypt) = doc.trailer.get(b"Encrypt") {
@@ -75,7 +80,20 @@ pub fn open_lopdf(
     })
 }
 
-/// 表示に使う hayro の文書を開く。先に [`open_lopdf`] の下見を通す。
+/// ファイルに直接ある値と、オブジェクトストリームの中の値を数える（展開の上限もここで先に当たる）。
+fn count_values(data: &[u8], limits: &Limits) -> Result<usize, OpenError> {
+    let mut values = scan::file_values(data, limits)?;
+    scan::raw(data, limits, |dict, plain| {
+        if let Some(first) = dict.get::<i64>(b"First") {
+            let left = limits.max_values.saturating_sub(values);
+            values = values.saturating_add(counted::members(plain, first, left)?.0);
+        }
+        Ok(())
+    })?;
+    Ok(values)
+}
+
+/// 表示に使う hayro の文書を開く。
 ///
 /// 描画でも hayro を呼ぶ所は [`guard`] で包むこと。
 pub fn open_hayro(
@@ -83,20 +101,34 @@ pub fn open_hayro(
     password: &str,
     limits: &Limits,
 ) -> Result<hayro_syntax::Pdf, OpenError> {
-    drop(open_lopdf(&data, password, limits)?);
+    if data.len() > limits.max_input_bytes {
+        return Err(OpenError::TooLarge(Limit::Input));
+    }
     guard(|| {
+        scan::declared(&data, limits)?;
         // hayro は開く中で上限なしに展開するので、渡す前に測る。
-        scan::raw(&data, limits)?;
+        if scan::before_hayro(&data, limits)? {
+            drop(open_lopdf(&data, password, limits)?);
+        }
         let pdf = hayro_syntax::Pdf::new_with_password(data, password).map_err(|e| match e {
             hayro_syntax::LoadPdfError::Decryption(
                 hayro_syntax::DecryptionError::PasswordProtected,
             ) => OpenError::Password,
             _ => OpenError::Invalid,
         })?;
-        // 2つの解釈は同じとは限らないので、hayro が見る側でも測る。
         scan::hayro(&pdf, limits)?;
         Ok(pdf)
     })
+}
+
+/// 下見が数える値の数。lopdf が作る数より少なくならないことをテストで確かめる口。
+#[doc(hidden)]
+pub fn scanned_values(data: &[u8]) -> Result<usize, OpenError> {
+    let limits = Limits {
+        max_values: usize::MAX,
+        ..Limits::default()
+    };
+    guard(|| count_values(data, &limits))
 }
 
 /// 中の panic を「このファイルは開けません」にする。メモリ不足・無限ループ・スタックあふれは止まらない。
@@ -150,6 +182,7 @@ mod load_security {
         assert_eq!((l.max_ratio, l.ratio_floor_bytes), (1000, 8_388_608));
         assert_eq!((l.max_nesting_depth, l.max_form_depth), (64, 16));
         assert_eq!((l.max_objects, l.max_pages), (1_000_000, 10_000));
+        assert_eq!(l.max_values, 500_000);
         assert_eq!(l.max_image_pixels, 24_000_000);
     }
 }

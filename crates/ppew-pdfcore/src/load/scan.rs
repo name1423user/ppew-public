@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 
 use hayro_syntax::object::{
-    Array as HArray, Dict as HDict, MaybeRef, Name as HName, Object as HObject, ObjectIdentifier,
-    Stream as HStream,
+    Array as HArray, Dict as HDict, MaybeRef, Name as HName, ObjRef, Object as HObject,
+    ObjectIdentifier, Stream as HStream,
 };
 use hayro_syntax::reader::{Reader, ReaderContext, ReaderExt};
 use lopdf::{DecompressError, Dictionary, Document, Object, ObjectId, Stream, dictionary};
@@ -479,6 +479,14 @@ fn invoked_forms(doc: &Document, dict: &Dictionary, content: &[u8]) -> Vec<Objec
     else {
         return Vec::new();
     };
+    done_names(content)
+        .into_iter()
+        .filter_map(|name| xobjects.get(name).ok()?.as_reference().ok())
+        .collect()
+}
+
+/// 内容の `/名前 Do` の名前。
+fn done_names(content: &[u8]) -> HashSet<&[u8]> {
     let mut names = HashSet::new();
     let mut previous: &[u8] = b"";
     for token in content
@@ -493,17 +501,14 @@ fn invoked_forms(doc: &Document, dict: &Dictionary, content: &[u8]) -> Vec<Objec
         previous = token;
     }
     names
-        .into_iter()
-        .filter_map(|name| xobjects.get(name).ok()?.as_reference().ok())
-        .collect()
 }
 
 /// `id` を `depth` 段目で呼んだときの、そこから下の段数。
-fn form_height(
-    id: ObjectId,
+fn form_height<Id: Copy + Eq + std::hash::Hash>(
+    id: Id,
     depth: usize,
-    forms: &HashMap<ObjectId, Vec<ObjectId>>,
-    heights: &mut HashMap<ObjectId, usize>,
+    forms: &HashMap<Id, Vec<Id>>,
+    heights: &mut HashMap<Id, usize>,
     limits: &Limits,
 ) -> Result<usize, OpenError> {
     let too_deep = Err(OpenError::TooLarge(Limit::FormDepth));
@@ -623,7 +628,7 @@ fn contents(doc: &Document, page: &Dictionary) -> (Vec<ObjectId>, usize) {
     }
 }
 
-/// hayro が読んだ文書の側でも測る。
+/// hayro が読んだ文書の側で測る。
 pub(super) fn hayro(pdf: &hayro_syntax::Pdf, limits: &Limits) -> Result<(), OpenError> {
     if pdf.len() > limits.max_objects {
         return Err(OpenError::TooLarge(Limit::Objects));
@@ -633,7 +638,9 @@ pub(super) fn hayro(pdf: &hayro_syntax::Pdf, limits: &Limits) -> Result<(), Open
     }
     let mut meter = Meter { limits, total: 0 };
     let mut sizes = HashMap::new();
+    let mut forms = HashMap::new();
     for object in pdf.objects() {
+        hayro_nesting(&object, 0, limits)?;
         let HObject::Stream(stream) = object else {
             continue;
         };
@@ -645,8 +652,103 @@ pub(super) fn hayro(pdf: &hayro_syntax::Pdf, limits: &Limits) -> Result<(), Open
         meter.image(width.into(), height.into(), chain.ccitt)?;
         let data = meter.expand(&chain.filters, &stream.raw_data())?;
         sizes.insert(stream.obj_id(), data.len());
+        if dict.get::<HName<'_>>(b"Subtype").as_deref() == Some(b"Form") {
+            forms.insert(stream.obj_id(), hayro_invoked_forms(dict, &data));
+        }
     }
+    let mut heights = HashMap::new();
+    for &id in forms.keys() {
+        form_height(id, 1, &forms, &mut heights, limits)?;
+    }
+    hayro_tree(pdf, limits)?;
     hayro_pages(pdf, &sizes, limits)
+}
+
+/// 配列・辞書の入れ子。`Dict::entries` は写しを作るので使わない。
+fn hayro_nesting(object: &HObject<'_>, depth: usize, limits: &Limits) -> Result<(), OpenError> {
+    let (array, dict) = match object {
+        HObject::Array(a) => (Some(a), None),
+        HObject::Dict(d) => (None, Some(d)),
+        HObject::Stream(s) => (None, Some(s.dict())),
+        _ => return Ok(()),
+    };
+    if depth >= limits.max_nesting_depth {
+        return Err(OpenError::TooLarge(Limit::Nesting));
+    }
+    let child = |item| match item {
+        MaybeRef::NotRef(object) => hayro_nesting(&object, depth + 1, limits),
+        MaybeRef::Ref(_) => Ok(()),
+    };
+    if let Some(array) = array {
+        array.raw_iter().try_for_each(child)?;
+    }
+    if let Some(dict) = dict {
+        dict.keys()
+            .filter_map(|key| dict.get_raw::<HObject<'_>>(&*key))
+            .try_for_each(child)?;
+    }
+    Ok(())
+}
+
+/// [`invoked_forms`] の hayro の版。
+fn hayro_invoked_forms(dict: &HDict<'_>, content: &[u8]) -> Vec<ObjectIdentifier> {
+    let Some(xobjects) = dict
+        .get::<HDict<'_>>(b"Resources")
+        .and_then(|r| r.get::<HDict<'_>>(b"XObject"))
+    else {
+        return Vec::new();
+    };
+    done_names(content)
+        .into_iter()
+        .filter_map(|name| xobjects.get_ref(name).map(ObjectIdentifier::from))
+        .collect()
+}
+
+/// ページの木の深さと枚数。hayro は同じ葉を1回だけ持つので、並びの数は自分でたどる
+/// （数え方は [`pages`] と同じ）。
+fn hayro_tree(pdf: &hayro_syntax::Pdf, limits: &Limits) -> Result<(), OpenError> {
+    if pdf.pages().is_empty() {
+        return Err(OpenError::Invalid);
+    }
+    let xref = pdf.xref();
+    let Some(root) = xref
+        .get::<HDict<'_>>(xref.root_id())
+        .and_then(|catalog| catalog.get_ref(b"Pages"))
+    else {
+        return Ok(());
+    };
+    let mut stack = vec![(MaybeRef::<HObject<'_>>::Ref(root), 1)];
+    let mut seen = HashSet::new();
+    let mut count = 0;
+    while let Some((node, depth)) = stack.pop() {
+        let (id, dict) = match node {
+            MaybeRef::Ref(r) => (
+                Some(ObjectIdentifier::from(r)),
+                xref.get::<HDict<'_>>(r.into()),
+            ),
+            MaybeRef::NotRef(object) => (None, object.into_dict()),
+        };
+        let Some(dict) = dict else {
+            continue;
+        };
+        if let Some(kids) = dict.get::<HArray<'_>>(b"Kids") {
+            if id.is_some_and(|id| !seen.insert(id)) {
+                return Err(OpenError::Invalid);
+            }
+            if depth > limits.max_nesting_depth {
+                return Err(OpenError::TooLarge(Limit::Nesting));
+            }
+            stack.extend(kids.raw_iter().map(|k| (k, depth + 1)));
+            if depth == 1 || dict.get::<HName<'_>>(b"Type").as_deref() == Some(b"Pages") {
+                continue;
+            }
+        }
+        count += 1;
+        if count > limits.max_pages {
+            return Err(OpenError::TooLarge(Limit::Pages));
+        }
+    }
+    Ok(())
 }
 
 /// hayro のページの読み方で内容の合計を測る。`page_stream` は上限なしに展開して持つので呼ばない。
@@ -701,8 +803,26 @@ pub(super) fn declared(data: &[u8], limits: &Limits) -> Result<(), OpenError> {
     let mut entries = 0u64;
     let mut read = 0usize;
     let mut rows = 0u64;
+    // 暗号化した文書では、lopdf は各見出しから最初の endobj までの写しを一度に持つ。
+    let (mut open, mut starts, mut copied) = (0usize, 0usize, 0usize);
+    // hayro は xref が壊れていると、どこにある見出しも表に入れる。
+    let mut headers = 0usize;
     for at in 0..data.len() {
         let rest = data.get(at..).unwrap_or_default();
+        if object_keyword(data, at) {
+            headers += 1;
+            if headers > limits.max_objects {
+                return over;
+            }
+            open += 1;
+            starts = starts.saturating_add(at);
+        } else if rest.starts_with(b"endobj") {
+            copied = copied.saturating_add(open.saturating_mul(at).saturating_sub(starts));
+            (open, starts) = (0, 0);
+            if copied > limits.max_input_bytes {
+                return Err(OpenError::TooLarge(Limit::Total));
+            }
+        }
         // 行の終わり（`世代 n`・`世代 f` と改行）。改訂ごとの行は全部足す
         if let [digit, b' ', b'n' | b'f', b' ' | b'\r' | b'\n', ..] = rest
             && digit.is_ascii_digit()
@@ -770,9 +890,13 @@ pub(super) fn declared(data: &[u8], limits: &Limits) -> Result<(), OpenError> {
 /// 生のバイトの `<<` から始まるストリームを全部測る。hayro は xref が壊れると走査で見つけた
 /// オブジェクトストリームを、壊れていなくても指された先を `/Type` を見ずに、上限なしで展開する
 /// （xref.rs の `fallback_xref_map_inner`・`ObjectStream::new`）。hayro と同じ読み方を使うので、
-/// 上書きされた定義や他のストリームの中に隠した物も数える。
-// shortcut: 暗号化した物の中身と、間接参照の /Filter は測れない。要るなら読み込みを別プロセスにする
-pub(super) fn raw(data: &[u8], limits: &Limits) -> Result<(), OpenError> {
+/// 上書きされた定義や他のストリームの中に隠した物も数える。展開できた物は `each` に渡す。
+// shortcut: 暗号化した物の中身と、間接参照の /Filter は測れない（`Hidden` が lopdf の下見に回す）
+pub(super) fn raw(
+    data: &[u8],
+    limits: &Limits,
+    mut each: impl FnMut(&HDict<'_>, &[u8]) -> Result<(), OpenError>,
+) -> Result<(), OpenError> {
     let mut meter = Meter { limits, total: 0 };
     let mut read = 0usize;
     let ctx = ReaderContext::dummy();
@@ -797,9 +921,278 @@ pub(super) fn raw(data: &[u8], limits: &Limits) -> Result<(), OpenError> {
         }
         let chain = hayro_chain(stream.dict())?;
         // 展開の失敗は、使われていない古い定義や壊れた切れ端でも起きるので見逃す。
-        if let Err(e @ OpenError::TooLarge(_)) = meter.expand(&chain.filters, &stream.raw_data()) {
-            return Err(e);
+        match meter.expand(&chain.filters, &stream.raw_data()) {
+            Ok(plain) => each(stream.dict(), &plain)?,
+            Err(e @ OpenError::TooLarge(_)) => return Err(e),
+            Err(_) => {}
         }
     }
     Ok(())
+}
+
+/// hayro だけの下見では守れない形を探す。あれば lopdf の下見も通す。
+#[derive(Default)]
+struct Hidden {
+    found: bool,
+    kids: usize,
+    contents: usize,
+}
+
+impl Hidden {
+    /// `data` はファイルそのものか、展開したオブジェクトストリーム。
+    ///
+    /// - `/Encrypt`: 暗号化した中身は渡す前に測れない
+    /// - 間接参照の `/Filter`: 渡す前に展開できない
+    /// - 参照でない要素を持つ（かもしれない）`/Kids`: hayro は `Pdf::new` の中で、直に書いた辞書や
+    ///   共有の配列から、ページ数を数える前にいくらでもページを作る
+    /// - 多すぎる `/Kids`・`/Contents`: 同じく数える前にページができる
+    /// - 参照だけのオブジェクト: 鎖の長さは lopdf の下見で数える
+    fn look(&mut self, data: &[u8], limits: &Limits) {
+        let many = limits.max_pages.saturating_mul(10);
+        for (at, &b) in data.iter().enumerate() {
+            if self.found {
+                return;
+            }
+            let rest = data.get(at..).unwrap_or_default();
+            if b == b'o' && object_keyword(data, at) {
+                let mut r = Reader::new(rest.get(3..).unwrap_or_default());
+                r.skip_white_spaces_and_comments();
+                self.found = r.read_without_context::<ObjRef>().is_some();
+            }
+            if b != b'/' {
+                continue;
+            }
+            let mut r = Reader::new(rest);
+            let Some(name) = r.read_without_context::<HName<'_>>() else {
+                continue;
+            };
+            match &*name {
+                b"Encrypt" => self.found = true,
+                b"Filter" | b"F" => {
+                    r.skip_white_spaces_and_comments();
+                    if r.forward_tag(b"[").is_some() {
+                        // hayro は名前でも参照でもない要素で打ち切る
+                        loop {
+                            r.skip_white_spaces_and_comments();
+                            if r.read_without_context::<HName<'_>>().is_none() {
+                                break;
+                            }
+                        }
+                    }
+                    self.found = r.read_without_context::<ObjRef>().is_some();
+                }
+                b"Kids" => {
+                    r.skip_white_spaces_and_comments();
+                    let mut refs = r.forward_tag(b"[").is_some();
+                    while refs {
+                        r.skip_white_spaces_and_comments();
+                        if r.forward_tag(b"]").is_some() {
+                            break;
+                        }
+                        refs = r.read_without_context::<ObjRef>().is_some();
+                        self.kids += 1;
+                    }
+                    self.found = !refs || self.kids > many;
+                }
+                b"Contents" => {
+                    self.contents += 1;
+                    self.found = self.contents > many;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// `Pdf::new` の前の下見。全ストリームと、オブジェクトストリームの展開の累計・中の件数を測る。
+/// lopdf の下見も要るなら `true`。
+pub(super) fn before_hayro(data: &[u8], limits: &Limits) -> Result<bool, OpenError> {
+    let mut hidden = Hidden::default();
+    hidden.look(data, limits);
+    let (mut total, mut members) = (0usize, 0usize);
+    raw(data, limits, |dict, plain| {
+        // 中身を持つ物。hayro は開いている間ずっと展開した物を持ち、件数ぶんの表を作る。
+        if !dict.contains_key(b"First") {
+            return Ok(());
+        }
+        total = total.saturating_add(plain.len());
+        if total > limits.max_objstm_bytes {
+            return Err(OpenError::TooLarge(Limit::Total));
+        }
+        // 1件は目次に4バイト以上要る
+        let most = plain.len() / 4;
+        let n = dict
+            .get::<u32>(b"N")
+            .map_or(most, |n| (n as usize).min(most));
+        members = members.saturating_add(n);
+        if members > limits.max_objects {
+            return Err(OpenError::TooLarge(Limit::Objects));
+        }
+        hidden.look(plain, limits);
+        Ok(())
+    })?;
+    Ok(hidden.found)
+}
+
+fn is_space(b: u8) -> bool {
+    matches!(b, 0 | b'\t' | b'\n' | 0x0c | b'\r' | b' ')
+}
+
+fn is_regular(b: u8) -> bool {
+    !is_space(b) && !b"()<>[]{}/%".contains(&b)
+}
+
+/// `at` から始まるのが、見出し（`N G obj`）の終わりの語か。
+fn object_keyword(data: &[u8], at: usize) -> bool {
+    data.get(at..).is_some_and(|rest| rest.starts_with(b"obj"))
+        && at
+            .checked_sub(1)
+            .and_then(|i| data.get(i))
+            .is_some_and(|&b| is_space(b) || b.is_ascii_digit())
+}
+
+/// バイト列を lopdf がどこから解析しても、1回で作る値はこの数を超えない。
+///
+/// lopdf は値の間に空白を要らない（`1+1`・`.1.1`・`nullnull`）ので、切れ目になりうる所はすべて数える。
+/// 文字列とコメントの中も数える（xref はどこでも指せる）。飛ばすのはストリームの本体だけ。
+pub(super) fn tokens(data: &[u8], skip_bodies: bool) -> usize {
+    const END: &[u8] = b"endstream";
+    let last_end = data.windows(END.len()).rposition(|w| w == END);
+    let mut count = 0usize;
+    let mut at = 0;
+    // 文字列の括弧の深さは、コメントの中でも数える（本当より浅く見ないため）。
+    let (mut depth, mut comment, mut escaped) = (0usize, false, false);
+    let (mut run, mut name) = (false, false);
+    // 次に飛ばす本体の（始まり, 直接書かれた /Length）。
+    let mut body: Option<(usize, Option<usize>)> = None;
+    while let Some(&b) = data.get(at) {
+        if let Some((start, length)) = body
+            && at >= start
+        {
+            body = None;
+            if at == start && last_end.is_some_and(|last| start <= last) {
+                let rest = data.get(start..).unwrap_or_default();
+                let end = rest.windows(END.len()).position(|w| w == END);
+                let end = end.unwrap_or(0).min(length.unwrap_or(usize::MAX));
+                let (stop, hidden) = hidden_object(data, start, start + end);
+                count = count.saturating_add(hidden);
+                (depth, comment, escaped, run) = (0, false, false, false);
+                if stop > at {
+                    at = stop;
+                    continue;
+                }
+            }
+        }
+        if skip_bodies && depth == 0 && !comment && body.is_none() && object_keyword(data, at) {
+            body = stream_body(data, at + 3);
+        }
+        if is_regular(b) {
+            let rest = data.get(at..).unwrap_or_default();
+            let after_letter = at
+                .checked_sub(1)
+                .and_then(|i| data.get(i))
+                .is_some_and(u8::is_ascii_alphabetic);
+            let splits = !name
+                && (matches!(b, b'+' | b'-' | b'.')
+                    || (b.is_ascii_digit() && after_letter)
+                    || [&b"true"[..], b"false", b"null"]
+                        .iter()
+                        .any(|word| rest.starts_with(word)));
+            if !run {
+                (run, name) = (true, false);
+                count = count.saturating_add(1);
+            } else if splits {
+                count = count.saturating_add(1);
+            }
+        } else {
+            run = false;
+        }
+        match b {
+            b'[' | b'<' => count = count.saturating_add(1),
+            b'/' => {
+                count = count.saturating_add(1);
+                (run, name) = (true, true);
+            }
+            b'(' => {
+                count = count.saturating_add(1);
+                depth += usize::from(!escaped);
+            }
+            b')' => depth = depth.saturating_sub(usize::from(!escaped)),
+            b'%' => comment |= depth == 0,
+            b'\r' | b'\n' => comment = false,
+            _ => {}
+        }
+        escaped = b == b'\\' && depth > 0 && !escaped;
+        at += 1;
+    }
+    count
+}
+
+/// `obj` の直後が `<< … >> stream` なら、本体の始まりと直接書かれた `/Length`。
+/// 条件は lopdf の `stream_keyword` と同じ。
+fn stream_body(data: &[u8], from: usize) -> Option<(usize, Option<usize>)> {
+    let mut reader = Reader::new(data.get(from..)?);
+    reader.skip_white_spaces_and_comments();
+    if !reader.tail()?.starts_with(b"<<") {
+        return None;
+    }
+    let dict = reader.read_with_context::<HDict<'_>>(&ReaderContext::dummy())?;
+    reader.skip_white_spaces_and_comments();
+    let rest = reader.tail()?.strip_prefix(b"stream")?;
+    let blanks = rest
+        .iter()
+        .take_while(|&&b| matches!(b, b' ' | b'\t'))
+        .count();
+    let eol = match rest.get(blanks..)? {
+        [b'\r', b'\n', ..] => 2,
+        [b'\r' | b'\n', ..] => 1,
+        _ => return None,
+    };
+    let start = data.len() - rest.len() + blanks + eol;
+    let length = dict.get::<i64>(b"Length");
+    Some((start, length.and_then(|n| usize::try_from(n).ok())))
+}
+
+/// 飛ばす本体の中に、xref が指せば配列や辞書として読める物（`obj`・`trailer` の後の `[`・`<`）が
+/// あれば、そこから数え直す。返すのは（続きの位置, 手前にあった見出しの数）。
+fn hidden_object(data: &[u8], start: usize, end: usize) -> (usize, usize) {
+    let (mut headers, mut marker, mut comment) = (0usize, None, false);
+    let mut at = start;
+    while at < end {
+        let Some(&b) = data.get(at) else { break };
+        let keyword = if object_keyword(data, at) {
+            headers += 1;
+            3
+        } else if data.get(at..).is_some_and(|r| r.starts_with(b"trailer")) {
+            7
+        } else {
+            0
+        };
+        if keyword > 0 {
+            (marker, comment) = (Some(at), false);
+            at += keyword;
+            continue;
+        }
+        if comment {
+            comment = !matches!(b, b'\r' | b'\n');
+        } else if b == b'%' {
+            comment = true;
+        } else if !is_space(b)
+            && let Some(marker) = marker.take()
+            && matches!(b, b'[' | b'<')
+        {
+            return (marker, headers);
+        }
+        at += 1;
+    }
+    (end, headers)
+}
+
+/// ファイルに直接書かれた値の下見。
+pub(super) fn file_values(data: &[u8], limits: &Limits) -> Result<usize, OpenError> {
+    let count = tokens(data, true);
+    if count > limits.max_values {
+        return Err(OpenError::TooLarge(Limit::Values));
+    }
+    Ok(count)
 }
