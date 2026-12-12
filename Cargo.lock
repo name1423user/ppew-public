@@ -4993,6 +4993,7 @@ dependencies = [
  "ppew-core",
  "rsa",
  "sha2 0.11.3",
+ "subsetter",
  "x509-cert",
  "zeroize",
 ]

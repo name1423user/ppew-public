@@ -19,6 +19,7 @@ x509-cert.workspace = true
 p256.workspace = true
 sha2.workspace = true
 zeroize.workspace = true
+subsetter.workspace = true
 
 [dev-dependencies]
 x509-cert = { workspace = true, features = ["builder"] }

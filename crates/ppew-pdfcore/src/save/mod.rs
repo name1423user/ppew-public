@@ -42,6 +42,10 @@ pub enum SaveError {
     Invalid,
     /// 追記できない形（先頭が `%PDF-` でない・xref が壊れている・`/Annots` が配列でない・書き込み失敗）。
     Unsupported,
+    /// フォントに無い文字（部分化フォントの作成・書き込み）。
+    NoGlyph(char),
+    /// フォントを部分化できない（壊れている・TrueType の輪郭でない・名前が不正）。
+    Font,
 }
 
 impl std::fmt::Display for SaveError {
@@ -51,6 +55,8 @@ impl std::fmt::Display for SaveError {
             Self::NoPage => "ページがありません",
             Self::Invalid => "注釈の値が正しくありません",
             Self::Unsupported => "このファイルには追記保存できません",
+            Self::NoGlyph(_) => "フォントに無い文字があります",
+            Self::Font => "このフォントは埋め込めません",
         })
     }
 }

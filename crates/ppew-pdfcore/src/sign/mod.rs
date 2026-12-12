@@ -150,8 +150,10 @@ fn field_name(d: &Dictionary) -> Option<String> {
     let s = d.get(b"T").ok()?.as_str().ok()?;
     match s.strip_prefix(&[0xFE, 0xFF]) {
         Some(u) => String::from_utf16(
-            &u.chunks_exact(2)
-                .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            &u.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_be_bytes(*c))
                 .collect::<Vec<_>>(),
         )
         .ok(),

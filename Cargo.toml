@@ -39,6 +39,8 @@ x509-cert = "=0.3.1"
 p256 = { version = "=0.14.0", features = ["ecdsa", "pkcs8"] }
 sha2 = "=0.11.3"
 zeroize = "=1.9.2"
+# フォントの部分化（krilla 経由で Cargo.lock に既にある版）。PDF への書き込みは ppew-pdfcore だけ
+subsetter = "=0.2.6"
 
 # cargo mutants 専用（.cargo/mutants.toml）。デバッグ情報を出さず、ビルドとリンクを軽くする。
 [profile.mutants]
