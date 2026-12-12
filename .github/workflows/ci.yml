@@ -13,9 +13,10 @@ on:
 permissions:
   contents: read
 
+# PR は新しい push で古い実行を取り消す。main への push は取り消さない（連続でマージしても macOS が最後まで回る。D-122）
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -108,9 +109,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: bash scripts/check.sh
 
+  # Windows は今は止めてある（手動実行だけ。D-122）。Windows 対応に入るとき if を macos と同じに戻す。
   windows:
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 120
     defaults:

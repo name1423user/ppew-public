@@ -13,7 +13,7 @@
 3. 下のチェックリストから、まだ `[ ]` の最初の手順を取る（⏸ の手順は飛ばす）。🛑 の手順は 2章の既定の答えで仮決めして進む（下の「自走の決まり」）。
 4. 手順の「担当」を、下の「サブエージェントへの振り分け」の表の `subagent_type` に振る。依頼の文はひな形を埋める。節の頭に「⇉ 並列」の行があれば、そこに書いた組を同時に振る。
 5. 担当の報告を受けたら、手順の「検証」を回し、続けて `bash scripts/check.sh` を回す。**緑になるまで PR を作らない。**
-6. CLAUDE.md 0章「push 前の確認」をしてから `claude/<手順ID>` を push し、`gh pr create` → `gh pr merge --auto --merge`（必須チェックは privacy・docs の2つ。2026-12-12 るりあの指示で macos・windows は必須から外した。PR の前に Mac で `bash scripts/check.sh` を回して緑にしてから push する。macos・windows の CI は PR で走り続けるので、赤なら次のセッションの最初に直す。CI を待って見張らない。D-101）。このファイルの `[ ]` を `[x]` にし、HANDOFF の「いまの位置」を直して push する。
+6. CLAUDE.md 0章「push 前の確認」をしてから `claude/<手順ID>` を push し、`gh pr create` → `gh pr merge --auto --merge`（必須チェックは privacy・docs・macos の3つ（D-122）。重い cargo は Mac で回さず CI の macos に任せる。windows は止めてあり手動実行だけ。落ちたら `gh run view <id> --log-failed` で直す。CI を待って見張らない。D-101）。このファイルの `[ ]` を `[x]` にし、HANDOFF の「いまの位置」を直して push する。
 7. **3 に戻る。** 「本当に止まる条件」に当たるまで、ターンを終えずに次の手順へ進む。
 
 ### 自走の決まり（D-026、2026-11-23 るりあ。CLAUDE.md の「止まって聞く」より優先）

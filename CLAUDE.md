@@ -1,6 +1,6 @@
 # CLAUDE.md — PPEW
 
-目的: Microsoft Office の代わりに使える、軽い自分専用のオフィスアプリ群（PPEW Slides / Sheets / Writer / PDF）を Rust＋GPUI で作る。**PPEW Slides（.pptx エディタ）は 1.5.0 まで完了（M8 の保存は見本待ち）。いまは PPEW Sheets（.xlsx エディタ）に着手している（D-037）。** MVP の後、PowerPoint と同等まで段階的に足す。Sheets・Writer・PDF は Slides の MVP の後に同じリポジトリで作る。
+目的: Microsoft Office の代わりに使える、軽い自分専用のオフィスアプリ群（PPEW Slides / Sheets / Writer / PDF）を Rust＋GPUI で作る。**PPEW Slides は M8（コメントの保存）まで済み（残りは判定の ⏸ SL-M8-14）、PPEW Sheets は 1.6.2 で締め（残りは ⏸ SH-M5-7）。いまは PPEW PDF（D-110）を作っている。Writer は PDF の後。** MVP の後、PowerPoint と同等まで段階的に足す。Sheets・Writer・PDF は Slides の MVP の後に同じリポジトリで作る。
 成功の判定（Slides）: `docs/slides/SPEC.md` 4章「MVPの完成条件」（AC-001〜032 合格、`bash scripts/check.sh` 合格、見本10個中8個以上で崩れなし）
 締切: なし
 
@@ -56,7 +56,7 @@ ppew-public/            作業するリポジトリ（公開）。非公開の p
 - ライブラリのコードで `unwrap()` / `expect()` / `panic!` を使わない（テストを除く）。読み込みはすべて `Result`。
 - 文字の配置は parley で自前で行う。OS の文字配置に頼らない。
 - 人からもらった資料をリポジトリに入れない。ログに資料の文字列を書かない。
-- 依存の追加、GPUI の固定コミットの変更、ppew-core / ppew-ooxml の公開 API の変更は、先にるりあに確認する（PLAN のタスクと SPEC 8章の技術スタックに明記された依存の導入は確認済みとみなす）。
+- 依存の追加、GPUI の固定コミットの変更、ppew-core / ppew-ooxml の公開 API の変更は、先にるりあに確認する。**確認済みとみなすもの: PLAN のタスクと SPEC 8章の技術スタックに明記された依存、DECISIONS の D-xxx で決め済みの依存（担当が Cargo.toml に足してよい。例: D-117 の hayro）。** それ以外は担当が足さず、報告に「必要な変更」を書く。
 - Sheets 固有: CSV を開くとき値を数式として評価しない。計算は IronCalc で、手を入れる方法（fork など）は `docs/DECISIONS.md` に記録する。見本は `~/forma-fixtures/sheets/`（環境変数 PPEW_FIXTURES）。
 - 共用 crate（ppew-core / ppew-ooxml）は、どのアプリの都合で変えるときも他のアプリの SPEC と矛盾しないようにする。
 
@@ -128,8 +128,7 @@ ppew-public/            作業するリポジトリ（公開）。非公開の p
 
 ## 4. 検証
 
-- **2026-12-08 るりあ（D-109）: 下の「Mac では cargo build / test / clippy / check.sh を回さない」は解除。Mac でテストを回してよい（`-j 3`・`nice`、ビルドする担当は2人まで）。cargo mutants は引き続き GitHub だけ。8章の担当への依頼文もこれに従う。**
-- **Mac では cargo build / test / clippy / check.sh を回さない（2026-12-03 るりあ、D-102。Mac が 90 度まで熱くなった）。確かめは push して GitHub の CI（下書きの PR）で行い、落ちたら `gh run view <id> --log-failed` で直す。Mac で動かしてよいのは `cargo fmt` と Python の軽いスクリプト（privacy_check.py など）だけ。** 見本を使うテスト（roundtrip・calc_match・ppt_open）だけは、保存・読み込みを変えた PR と版上げの前にリードが Mac で3つに絞って `-j 2` で回す。
+- **Mac では cargo build / test / clippy / check.sh を回さない（D-122、2026-12-12 るりあ。D-102 に戻した＝D-109 の「Mac で回してよい」は取り消し）。** 確かめは push して GitHub の CI（macos の `bash scripts/check.sh`）で行い、落ちたら `gh run view <id> --log-failed` で直す。Mac で動かしてよいのは `cargo fmt` と Python の軽いスクリプト（privacy_check.py など）だけ。見本を使うテスト（roundtrip・calc_match・ppt_open。CI には見本が無い）だけは、保存・読み込みを変えた PR と版上げの前にリードが Mac で3つに絞って `-j 2` で回す。経緯は DECISIONS の D-102・D-109・D-122。
 - 検証コマンド: `bash scripts/check.sh`（中身は `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`、加えて規約チェック）
 - 規約チェック: `python3 scripts/compliance.py`（設定は `compliance.json`）
 - 見本を使うテスト: `PPEW_FIXTURES=~/forma-fixtures cargo test -p ppew-ooxml --test roundtrip`
@@ -137,7 +136,7 @@ ppew-public/            作業するリポジトリ（公開）。非公開の p
 - タスクを終えたら、PLAN のそのタスクの「検証コマンド」を実行して結果を報告する。
 - **ミュータント検査は GitHub で回す（D-104）**: `gh workflow run mutants.yml -f package=<ppew-sml|ppew-ooxml|ppew-core> -f files="<対象のファイル>" -f shards=8`。ubuntu で分けて並べ、missed の一覧は実行の Summary（`gh run view <id>`）に出る。公開リポジトリなので時間の上限は気にしない。
 - `cargo mutants`（ミュータント検査）は**保存・読み込み（ファイルを書き換える・解釈する所: ppew-ooxml の save 系、ppew-sml の save.rs・guard.rs・読み込み、ppew-core::package など）を変えたときだけ**、そのファイルに絞って grader に回させ、missed を担当に振り分ける。マイルストーンごとの全体の検査はしない。版上げは `bash scripts/check.sh` の合格で行う（2026-11-29 るりあ、D-052。前は区切りごと）。
-- **CI（`.github/workflows/ci.yml`、D-101）**: PR（main 向け）・main への push・手動で回る。`privacy`（privacy_check の自己テスト・ツリー・コミット）と `docs`（compliance・project_check）は毎回、`macos`（macos-15）と `windows`（windows-latest）の `bash scripts/check.sh` は docs 以外を変えたときだけ。Linux 向けのビルドはしない（対応 OS は Mac と Windows）。**CI で回らないもの**: 見本を使うテスト（roundtrip・calc_match・ppt_open は見本が無いので飛ぶ。CI の緑はこれらの合格を意味しない）、見本との照合、GPUI の画面の目視、実機での計測。これらはローカル（Mac）で回す。CI のログは `gh run view --log-failed` で読める。
+- **CI（`.github/workflows/ci.yml`、D-101）**: PR（main 向け）・main への push・手動で回る。`privacy`（privacy_check の自己テスト・ツリー・コミット）と `docs`（compliance・project_check）は毎回、`macos`（macos-15）の `bash scripts/check.sh` は docs 以外を変えたときだけ。**必須チェックは privacy・docs・macos の3つ**（D-122）。`windows` は止めてあり手動実行（workflow_dispatch）だけ（Windows 対応に入るときに戻す）。Linux 向けのビルドはしない（対応 OS は Mac と Windows）。**CI で回らないもの**: 見本を使うテスト（roundtrip・calc_match・ppt_open は見本が無いので飛ぶ。CI の緑はこれらの合格を意味しない）、見本との照合、GPUI の画面の目視、実機での計測。これらはローカル（Mac）で回す。CI のログは `gh run view --log-failed` で読める。
 - クラウドの Linux コンテナでは画面を目で確かめられない。GPUI のウィンドウ確認・PowerPoint との目視比較・Mac / Windows での計測は「手動確認待ち」として `docs/PROGRESS.md` に残す。
 
 ## 依存ライブラリの参照
@@ -155,7 +154,7 @@ ppew-public/            作業するリポジトリ（公開）。非公開の p
 - **最初の編集の前に version-registry スキルで台帳 `ruria-versions-registry` と照合する。** 未登録なら新規登録する。
 - 節目で版を上げる（いまは Slides の計画に従う）: M0 完了 0.1.0 / M1 完了 0.2.0 / M2 完了 0.3.0 / M3 完了 0.4.0 / M4（Slides MVP）完了 1.0.0。Sheets 以降の版の付け方は着手時に決めて `docs/DECISIONS.md` に書く。
 - 上げたら、版番号ファイルと台帳をスキルの手順でまとめて更新する。
-- Git: main で直接作業しない。1機能1ブランチ `claude/<機能名>` を push → `gh pr create` → `gh pr merge --auto --merge`（必須チェック privacy・docs が通れば自動でマージ。macos・windows は必須から外した＝2026-12-12 るりあ。PR の前に Mac で `bash scripts/check.sh` を緑にする。8章、D-101）。強制 push しない。
+- Git: main で直接作業しない。1機能1ブランチ `claude/<機能名>` を push → `gh pr create` → `gh pr merge --auto --merge`（必須チェック privacy・docs・macos が通れば自動でマージ。8章、D-101・D-122）。強制 push しない。
 
 ## 6. リリース・提出
 
@@ -186,7 +185,7 @@ ppew-public/            作業するリポジトリ（公開）。非公開の p
 - **プランの使用量（5時間の枠）が 95% に達したら、新しい担当への依頼・テスト・mutants をすべて止めて締め作業をする**: 動いている担当があれば報告を待たずに止め、途中のブランチはコミットして push する。`docs/ROADMAP.md` の `[ ]`/`[x]` と、`docs/HANDOFF.md` の「いまの位置」（途中のブランチ名・次にやること）を更新して push してから、るりあに短く報告する。使用量は手順の区切りごとに `get_usage` で確かめる（2026-11-27 るりあの指示）。
 
 ### 担当を並列で動かすときの決まり（毎回指示に書く）
-- **Mac で重いビルドをさせない**（4章の決まり、D-102）。担当への依頼には毎回「Mac では cargo build / test / clippy / check.sh を回さない。push して下書きの PR の CI で確かめる」と書く。
+- **Mac で重いビルドをさせない**（4章の決まり、D-102・D-122）。担当への依頼には毎回「Mac では cargo build / test / clippy / check.sh を回さない。push して下書きの PR の CI で確かめる」と書く。
 - 全員が同じブランチ・同じ作業ツリーで動く。コミットは `git add <自分の変えたパス>` だけ。**他人の未コミットの変更を `git stash` しない**（M2 で一度起きた）。push 前の `pull --rebase` が他人の変更で失敗したら、そのまま push を試し、拒否されたら待って再試行。
 - 持ち場の外を一時的に触らせるときは、指示に「今回に限り〇〇を許可」と明記する。同時に動く担当の持ち場は名指しで「触らない」と書く。
 - 共有の型（model）に欄を足すと、別の担当が書いている構造体の初期化が壊れる（M2 の `hyperlink`）。足すときは同時に動く担当に知らせるか、リードが合わせ込む。
