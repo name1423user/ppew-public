@@ -166,6 +166,6 @@
 | crates/ppew-pdfcore/src/load/mod.rs | `open_hayro`（`PasswordProtected` の腕） | untested | 守りの腕。`/Encrypt` を #xx で書いても・xref ストリームや追記の trailer にだけ置いても、手前の `before_hayro` が先に `Password` にするので届かない（`encrypt_cannot_hide_from_the_scan` で固定） |
 | crates/ppew-pdfcore/src/load/scan.rs | `decode`（zlib 見出しの `cmf << 8 \| flg`） | equivalent | `cmf << 8` は上位 8 ビット、`flg` は u8 を広げた値で下位 8 ビットだけ。重ならないので `\|` と `^` は同じ |
 | crates/ppew-pdfcore/src/load/scan.rs | `ascii85`（`flush` の `*digits > 1`） | equivalent | `digits == 1` は 1 つ上の `if` で返すので、届く値は 0 か 2 以上。`>` と `>=` は同じ答え |
-| crates/ppew-pdfcore/src/load/scan.rs | `raw`（最後の endstream の探し `w == END`） | equivalent | hayro-syntax の stream.rs は endstream を必ず要り（332・356・350 行）、手前から始まるストリームの最初の endstream は切り取りの内側にある。先から始まる物はどちらでも読めない。切るのは探し直しを減らすだけ |
+| crates/ppew-pdfcore/src/load/scan.rs | `raw`（最後の endstream の探し `w == END`） | equivalent | hayro-syntax の stream.rs は endstream を必ず要り（332・356・350 行）、手前から始まるストリームの最初の endstream は切り取りの内側にある。先から始まる物はどちらでも読めない。切るのは探し直しを減らすだけ。lopdf（`count_values` の経路）も endstream の無い ObjStm は読まない（相互参照が正しくても作り直しでも。`lopdf_cannot_read_an_unterminated_object_stream` で固定） |
 | crates/ppew-pdfcore/src/load/scan.rs | `tokens`（`last_end` の探し `w == END`・`at == start && last_end…` の `&&`） | equivalent | `last_end` が偽でも変異は `end` が 0 で何も数えず飛ばさず、元と同じく本体を普通に数える（数え漏れ無し。境目は `unskipped_body_values_are_counted`）。`at` は始まりを飛び越えない。変わるのは深さ等の状態の戻しだけで、数には効かない |
 | crates/ppew-pdfcore/src/load/scan.rs | `tokens`（`stop > at`） | equivalent | `stop == at` で `continue` しても `body` は空にしてあり、同じ処理を 1 回余分に回すだけ（無限ループにならない） |
