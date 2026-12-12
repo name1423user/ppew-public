@@ -370,7 +370,7 @@
 - [x] **PD-M1-1n**（上限だけでは足りないと分かり D-120 へ。下書き #78）（D-119 追記）lopdf・hayro に渡す前に値の数を多めに数えて断る下見（ストリームの本体は最初の `endstream` と直接の `/Length` の短い方だけ飛ばす。展開したオブジェクトストリームは解析の前に数える）。テスト `value_count_bounds_lopdf`（数えた数 ≥ lopdf の値の数）。形ごと（整数の配列・名前のキー・空の辞書・参照・巨大な文字列）の RSS を測って上限を決める。生成した大きめの普通の文書の値の数と余裕を確かめる。開く途中と表示中に同時に残る物の合計を書く｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore load_security`
 - [x] **PD-M1-1o**（D-120）開く・表示する経路から lopdf の全部読みを外す（下見は hayro と生のバイトで）。`open_lopdf` は保存用に残し値の数の上限で断る（#78 の直しを使う）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore load_security`
 - [x] **PD-M1-1m**（2026-12-12 完了: hayro 555,165 回・最大 rss 69MB、lopdf 971,750 回・最大 rss 57MB、各 601 秒で落ち 0。D-119 の別プロセスの条件に当たらない。lim は約 100KB 止まり＝PROGRESS 参照）1o の後に open_pdf_hayro・open_pdf_lopdf を本番の上限のまま `-max_len=1048576` で各600秒もう一度回し（open_pdf_lopdf は保存時の読み込みの試験）、D-119 の別プロセスの条件を判定する｜担当 grader → lead｜検証 PROGRESS に結果
-- [ ] **PD-M1-1h**（D-052）1b〜1d の読み込みの mutants（`-f crates/ppew-pdfcore/src/load/...` に絞る）→ missed を pdf-engine へ｜担当 grader｜検証 印の無い missed 0件
+- [x] **PD-M1-1h**（D-052）1b〜1d の読み込みの mutants（`-f crates/ppew-pdfcore/src/load/...` に絞る）→ missed を pdf-engine へ｜担当 grader｜検証 印の無い missed 0件
 - [x] 🛑 **PD-M1-2a**（D-117: 案 B） T01-d 描画の流し方の棚卸し: hayro-interpret の描画先の呼び出し（4b の資料）と ppew-core の `DisplayItem`（display_list/mod.rs:85-120）を対照表にし、足りない物（ソフトマスク・シェーディング・合成モードなど）を数える。結論の案は A: DisplayItem に足す（共用 crate の公開 API の追加。RM:580 の「足すだけ」で、Slides・Sheets・Writer の SPEC と食い違わないことを確かめる）、B: hayro の画像化をページの画像としてキャッシュし、注釈など PPEW が描く物だけ描画命令にする。AC-003（低解像度で先に出す、SPEC:115）と合わせて決める（SPEC:190、PLAN:34）（B-1）｜担当 lead（調べ物は Explore）｜検証 DECISIONS に D-xxx
 - [x] **PD-M1-2b** T01-e 2a の形で1ページを描く関数（ページ番号を指定して描ける＝1ページ目を最優先にできる形。描画の前に検査だけの Device で画像の実寸を上限に当てる＝D-119。`guard` で包む）（PLAN:34, AC-001）｜担当 pdf-engine（DisplayItem を足すなら先に lead／render）｜検証 `cargo test -p ppew-pdfcore render_page`（案）
 - [ ] **PD-M1-2c** T01-f ppew-pdf でファイルを開いて1ページ目を表示（`crates/ppew-pdf/src/page_view/`。PLAN:33）。開けないファイルは「このファイルは開けません」（SPEC:137）。panic のフックは場所だけを出す（監査 L2）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf page_view`（案）、`cargo run -p ppew-pdf`（目視）
@@ -387,7 +387,7 @@
 - [ ] **PD-M1-5d**（D-052）5a・5b の mutants（署名の作成と検証）｜担当 grader → pdf-engine｜検証 印の無い missed 0件
 - [x] **PD-M1-6** T04-a 文字の並びから段落を推定する。判定できない所は1行単位にする印（SPEC:149）（POC-003、PLAN:49-53）｜担当 pdf-engine｜検証 `PPEW_FIXTURES=~/ppew-fixtures/pdf cargo test -p ppew-pdfcore text_edit_poc`
 - [x] **PD-M1-7a** T04-b 既存の PDF に部分化したフォントを書き込む土台（1つだけ作る。文字の編集 AC-017・OCR の文字の層 AC-018・フォームの見た目 AC-008 で共用。CLAUDE.md 2章「同じ操作を別々に実装しない」）。krilla は新しい文書を作る道具（docs/vendor/krilla/API-NOTES.md:3）なので、部分化（SPEC:192「krilla の部分化（subsetter）」）を使って lopdf で書き込む方法を 4b と krilla の資料で確かめる。共用 crate の公開 API を足す必要があれば止めて報告｜担当 pdf-engine（parley・krilla は render と相談）｜検証 `cargo test -p ppew-pdfcore font_embed`（案）
-- [ ] **PD-M1-7b** T04-c 段落内で文字を足して流し込み直す（文字の配置は ppew-core の parley。下書き:39）（POC-003、AC-016）｜担当 pdf-engine｜検証 `PPEW_FIXTURES=~/ppew-fixtures/pdf cargo test -p ppew-pdfcore text_edit_poc`
+- [x] **PD-M1-7b** T04-c 段落内で文字を足して流し込み直す（文字の配置は ppew-core の parley。下書き:39）（POC-003、AC-016）｜担当 pdf-engine｜検証 `PPEW_FIXTURES=~/ppew-fixtures/pdf cargo test -p ppew-pdfcore text_edit_poc`
 - [ ] **PD-M1-7c** T04-d 部分化フォントに無い文字は同じ系統のフォント、無ければ同梱の Noto Sans JP（D-006）で 7a を使って入れ、そのことを返す（AC-017、SPEC:129）｜担当 pdf-engine｜検証 同上
 - [x] **PD-M1-8a**（PR #59） T05-a Mac の Vision で認識し、文字と枠（ページ上の位置）を返す（ppew-ocr は認識だけ。言語は日本語・英語）（AC-018、PLAN:55-59、SPEC:130）｜担当 pdf-ocr｜検証 `cargo test -p ppew-ocr ocr_japanese`
 - [ ] **PD-M1-8b** T05-b 8a の結果を見えない文字の層としてページに足す（7a の土台を使う。見た目は変わらない）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore text_layer`（案）

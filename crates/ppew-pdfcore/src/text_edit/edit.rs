@@ -1,0 +1,262 @@
+//! 段落の文字の編集（PD-M1-7b、POC-003）。追記保存で、元の段落の文字を隠して新しい文字を足す。
+//!
+//! 隠し方: ページの内容ストリームを新しい版のストリームに差し替え、元の段落の位置の文字表示（Tj・TJ・'・"）を取り除く
+//! （後ろの文字の位置がずれるときだけ、描画モード 3（不可視）で包んで残す）。元の版は先頭のバイト列のまま残る。
+//! 新しい文字は同梱の Noto Sans JP の部分化フォントで、段落の幅で折り返して足す。
+//! 限界（shortcut）: 回転したページ・MediaBox の原点が (0,0) でないページは `Unsupported`。
+//! フォーム XObject の中の文字は隠せない（一致する文字表示が無ければ `Unsupported`）。同じ BT の中で
+//! 移動なしに続けて表示する2つ目以降の位置は推定（送り幅を足さない）。元のフォント・色は引き継がない（黒）。
+//! 禁則処理は無い。不可視で残した元の文字は、pdftotext など文字を抜き出す道具には残る。
+
+use lopdf::content::{Content, Operation};
+use lopdf::{Document, Object};
+
+use super::{EditUnit, TextBlock};
+use crate::font_embed::{EmbeddedFont, append_replacing, embed_subset};
+use crate::load::{Limit, Limits, OpenError, open_lopdf};
+use crate::save::SaveError;
+
+static FONT: &[u8] = include_bytes!("../../../../assets/fonts/NotoSansJP-wght.ttf");
+
+type M = [f64; 6];
+const ID: M = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+/// 行列の積（`a` を先に、次に `b` を掛ける。PDF の行ベクトルの向き）。
+fn mul(a: M, b: M) -> M {
+    [
+        a[0] * b[0] + a[1] * b[2],
+        a[0] * b[1] + a[1] * b[3],
+        a[2] * b[0] + a[3] * b[2],
+        a[2] * b[1] + a[3] * b[3],
+        a[4] * b[0] + a[5] * b[2] + b[4],
+        a[4] * b[1] + a[5] * b[3] + b[5],
+    ]
+}
+
+fn nums(ops: &[Object]) -> Vec<f64> {
+    ops.iter()
+        .filter_map(|o| o.as_float_f64().ok())
+        .filter(|v| v.is_finite())
+        .collect()
+}
+
+/// `key` をページから親へたどって探す。
+fn inherited(doc: &Document, mut id: lopdf::ObjectId, key: &[u8]) -> Option<Object> {
+    for _ in 0..16 {
+        let d = doc.get_dictionary(id).ok()?;
+        if let Ok(v) = d.get(key) {
+            return doc.dereference(v).ok().map(|(_, o)| o.clone());
+        }
+        id = d.get(b"Parent").ok()?.as_reference().ok()?;
+    }
+    None
+}
+
+/// 段落の位置（左上原点・pt）にある文字表示を不可視にした内容と、隠した数。
+fn hide(content: &[u8], block: &TextBlock, height: f64) -> Result<(Vec<u8>, usize), SaveError> {
+    let ops = Content::decode(content)
+        .map_err(|_| SaveError::Unsupported)?
+        .operations;
+    let hit = |m: M, ctm: M| {
+        let t = mul(m, ctm);
+        let (x, y) = (t[4], height - t[5]);
+        block.lines.iter().any(|l| {
+            (y - l.baseline).abs() <= 0.3 * l.font_size + 0.5 && x >= l.x0 - 1.0 && x <= l.x1 + 1.0
+        })
+    };
+    let (mut ctm, mut tm, mut tlm, mut lead, mut tr) = (ID, ID, ID, 0.0, 0i64);
+    let mut stack: Vec<(M, i64)> = Vec::new();
+    let mut out: Vec<(Operation, Option<i64>)> = Vec::with_capacity(ops.len());
+    let op = |name: &str, operands: Vec<Object>| Operation::new(name, operands);
+    for o in ops {
+        let n = nums(&o.operands);
+        match (o.operator.as_str(), n.as_slice()) {
+            ("q", _) => stack.push((ctm, tr)),
+            ("Q", _) => {
+                if let Some((c, r)) = stack.pop() {
+                    (ctm, tr) = (c, r);
+                }
+            }
+            ("cm", &[a, b, c, d, e, f]) => ctm = mul([a, b, c, d, e, f], ctm),
+            ("BT", _) => (tm, tlm) = (ID, ID),
+            ("Tm", &[a, b, c, d, e, f]) => (tm, tlm) = ([a, b, c, d, e, f], [a, b, c, d, e, f]),
+            ("Td", &[x, y]) | ("TD", &[x, y]) => {
+                if o.operator == "TD" {
+                    lead = -y;
+                }
+                tlm = mul([1.0, 0.0, 0.0, 1.0, x, y], tlm);
+                tm = tlm;
+            }
+            ("TL", &[l]) => lead = l,
+            ("Tr", &[r]) => tr = r as i64,
+            ("T*", _) => {
+                tlm = mul([1.0, 0.0, 0.0, 1.0, 0.0, -lead], tlm);
+                tm = tlm;
+            }
+            _ => {}
+        }
+        let next_line = matches!(o.operator.as_str(), "'" | "\"");
+        if next_line {
+            tlm = mul([1.0, 0.0, 0.0, 1.0, 0.0, -lead], tlm);
+            tm = tlm;
+        }
+        let hit = matches!(o.operator.as_str(), "Tj" | "TJ" | "'" | "\"") && hit(tm, ctm);
+        out.push((o, hit.then_some(tr)));
+    }
+    // 取り除いても後ろの文字がずれないとき（次の文字表示の前に位置の指定がある）は消し、そうでなければ不可視にする。
+    let mut result: Vec<Operation> = Vec::with_capacity(out.len());
+    let mut hidden = 0;
+    for i in 0..out.len() {
+        let (o, saved) = &out[i];
+        let Some(saved) = saved else {
+            result.push(o.clone());
+            continue;
+        };
+        hidden += 1;
+        let next_line = matches!(o.operator.as_str(), "'" | "\"");
+        let safe = out[i + 1..]
+            .iter()
+            .find_map(|(n, _)| match n.operator.as_str() {
+                "Td" | "TD" | "Tm" | "T*" | "BT" | "ET" | "'" | "\"" => Some(true),
+                "Tj" | "TJ" => Some(false),
+                _ => None,
+            })
+            .unwrap_or(true);
+        if next_line {
+            result.push(op("T*", vec![]));
+        }
+        if !safe {
+            let shown = match next_line {
+                true => op("Tj", o.operands.last().cloned().into_iter().collect()),
+                false => o.clone(),
+            };
+            result.extend([
+                op("Tr", vec![3.into()]),
+                shown,
+                op("Tr", vec![(*saved).into()]),
+            ]);
+        }
+    }
+    let bytes = Content { operations: result }
+        .encode()
+        .map_err(|_| SaveError::Unsupported)?;
+    Ok((bytes, hidden))
+}
+
+/// `text` を行ごとに分ける。`avail(i)` は i 行目に使える幅（pt）。空白で折り返し、空白が無ければ文字の間で折り返す。
+fn wrap(font: &EmbeddedFont, text: &str, size: f64, avail: impl Fn(usize) -> f64) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for para in text.split('\n') {
+        let (mut cur, mut w) = (String::new(), 0.0);
+        let mut brk: Option<(usize, f64)> = None;
+        for c in para.chars() {
+            let cw = font.advance(c).unwrap_or(1000) as f64 * size / 1000.0;
+            if w + cw > avail(lines.len()) && !cur.is_empty() && c != ' ' {
+                match brk.take() {
+                    Some((i, wi)) => {
+                        let rest = cur.split_off(i);
+                        lines.push(cur.trim_end_matches(' ').to_string());
+                        cur = rest;
+                        w -= wi;
+                    }
+                    None => {
+                        lines.push(std::mem::take(&mut cur));
+                        w = 0.0;
+                    }
+                }
+            }
+            cur.push(c);
+            w += cw;
+            if c == ' ' {
+                brk = Some((cur.len(), w));
+            }
+        }
+        lines.push(cur.trim_end_matches(' ').to_string());
+    }
+    lines
+}
+
+/// `data` の `page` の段落 `block` の文字を `new_text` に置き換えた追記保存のバイト列を返す（先頭の `data.len()` バイトは `data` のまま）。
+/// [`EditUnit::Paragraph`] は段落の幅で折り返す（`\n` は段落内の改行）。[`EditUnit::SingleLine`] は折り返さず、`\n` は `Invalid`。
+/// 空の `new_text` は段落の文字を消す。`block` は同じファイルの `page_text_blocks` で得たもの。
+pub fn edit_block(
+    data: &[u8],
+    page: usize,
+    block: &TextBlock,
+    new_text: &str,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
+    let first = block.lines.first().ok_or(SaveError::Invalid)?;
+    let size = first.font_size;
+    let single = block.unit == EditUnit::SingleLine;
+    if !(size.is_finite() && size > 0.0) || (single && new_text.contains('\n')) {
+        return Err(SaveError::Invalid);
+    }
+    if new_text.chars().count() > limits.max_text_chars {
+        return Err(OpenError::TooLarge(Limit::TextChars).into());
+    }
+    let doc = open_lopdf(data, "", limits)?;
+    let id = *doc
+        .get_pages()
+        .get(&(u32::try_from(page + 1).map_err(|_| SaveError::NoPage)?))
+        .ok_or(SaveError::NoPage)?;
+    let rotated = inherited(&doc, id, b"Rotate")
+        .and_then(|o| o.as_i64().ok())
+        .is_some_and(|r| r % 360 != 0);
+    let mb: Vec<f64> = inherited(&doc, id, b"MediaBox")
+        .and_then(|o| o.as_array().ok().map(|a| nums(a)))
+        .unwrap_or_default();
+    let [0.0, 0.0, _, height] = mb[..] else {
+        return Err(SaveError::Unsupported);
+    };
+    if rotated {
+        return Err(SaveError::Unsupported);
+    }
+    let original = doc
+        .get_page_content_with_limit(id, limits.max_page_contents_bytes)
+        .map_err(|_| SaveError::Unsupported)?;
+    let (original, hidden) = hide(&original, block, height)?;
+    if hidden == 0 {
+        return Err(SaveError::Unsupported);
+    }
+    let visible: String = new_text.chars().filter(|c| *c != '\n').collect();
+    let font = embed_subset(
+        FONT,
+        "NotoSansJP-Regular",
+        if visible.is_empty() { " " } else { &visible },
+    )?;
+    let right = block.lines.iter().map(|l| l.x1).fold(f64::MIN, f64::max);
+    let x_of = |i: usize| match (i, block.lines.get(1)) {
+        (0, _) | (_, None) => first.x0,
+        (_, Some(l)) => l.x0,
+    };
+    let lines = if single {
+        vec![new_text.to_string()]
+    } else {
+        wrap(&font, new_text, size, |i| right - x_of(i))
+    };
+    if lines.len() > limits.max_text_lines {
+        return Err(OpenError::TooLarge(Limit::TextLines).into());
+    }
+    let leading = block
+        .lines
+        .get(1)
+        .map_or(1.2 * size, |l| l.baseline - first.baseline);
+    let mut content = format!("q 0 g BT /{} {size} Tf\n", font.resource_name());
+    for (i, line) in lines.iter().enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let y = height - (first.baseline + leading * i as f64);
+        content += &format!("1 0 0 1 {} {y} Tm {}\n", x_of(i), font.show(line)?);
+    }
+    content += "ET Q\n";
+    append_replacing(
+        data,
+        page,
+        &font,
+        content.as_bytes(),
+        Some(&original),
+        limits,
+    )
+}
