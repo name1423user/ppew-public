@@ -6,8 +6,9 @@
 
 ## いまの位置
 - Slides: M8 の保存は済み（SL-M8-9〜13、mutants 印なし 0）。残りは PowerPoint での目視（PROGRESS の手動確認待ち）と ⏸ SL-M8-14（判定・2.0.0）。
-- PDF M1: 1a〜1g・1i〜1o・1m・2a〜2e・3a〜3c・4・4b（D-124: 署名は新世代の RC 固定）・6（#102）は main か自動マージ待ち。**動いている担当:** 7a（pdf-engine、部分化フォントの書き込み）。**1h** は印7件の理由を固定済み（#100・#101）、load/ の mutants 回し直し（run 48975854431）の印なしが0なら [x]。
-- 次: 7a → 7b・7c → 5a〜5d（署名） → 8b → 10a〜10c（PoC の判定・M1 の版）。進め方は CLAUDE.md 8章「開発の進め方」（D-125）: マージを待たない・確認を取らず続ける・リードは grep しない（Sonnet／Haiku に振る）。
+- PDF M1: 1・2・3・4・4b（D-124）・6・7a・7b・8a・8b・9 は main か自動マージ待ち。**自動マージ待ちの PR:** #108（5b 署名の検証）・#109（5c pdfsig で確認）・#110（8b 見えない文字の層）。担当は全員終了、動いているものは無い。落ちていたら `gh pr list` と `gh run view <id> --log-failed` で直す。
+- 次（この順）: ① 5d＝署名の mutants（#108 が入ったら `gh workflow run mutants.yml -f package=ppew-pdfcore -f files="crates/ppew-pdfcore/src/sign/mod.rs crates/ppew-pdfcore/src/sign/verify.rs" -f shards=16` → `scripts/mutants_missed.py <run-id>` → 印なしを pdf-engine に殺させる）② 7c（残りがあれば）・10a〜10c（PoC の判定・M1 の版上げ。advisor を先に）。進め方は CLAUDE.md 8章（D-125）。
+- 仮の方式（HANDOFF-LISTS に残す）: 7b の折り返しは parley でなくフォントの送り幅（hmtx）。5b の署名検証は信頼する根を渡さないと「有効」が出ない（画面側で OS の信頼の一覧につなぐ手順が要る）。
 - Writer（WR-M0〜）は PDF M1 の後（D-110）。Sheets は ⏸ SH-M5-7 だけ。
 
 ## 担当への決まり（毎回依頼文に書く）
