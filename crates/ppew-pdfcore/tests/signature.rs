@@ -19,7 +19,11 @@ use p256::ecdsa::signature::Verifier;
 use p256::elliptic_curve::Generate;
 use p256::pkcs8::EncodePrivateKey;
 use ppew_pdfcore::load::{Limit, Limits, OpenError, open_hayro, open_lopdf};
-use ppew_pdfcore::sign::{SignError, SignRequest, SignTime, sign_pdf};
+use ppew_pdfcore::save::{Annotation, AnnotationKind, append_annotation};
+use ppew_pdfcore::sign::{
+    SignError, SignRequest, SignTime, SignatureInfo, SignatureStatus, sign_pdf, verify_signatures,
+    verify_signatures_with_roots,
+};
 use sha2::{Digest, Sha256};
 use x509_cert::Certificate;
 use x509_cert::builder::{Builder, CertificateBuilder, profile};
@@ -40,6 +44,7 @@ struct Made {
     p12: Vec<u8>,
     password: String,
     key: p256::ecdsa::SigningKey,
+    cert: Vec<u8>,
 }
 
 fn make_p12(algorithm: EncryptionAlgorithm) -> Made {
@@ -68,7 +73,12 @@ fn make_p12(algorithm: EncryptionAlgorithm) -> Made {
         .encryption_algorithm(algorithm)
         .write()
         .unwrap();
-    Made { p12, password, key }
+    Made {
+        p12,
+        password,
+        key,
+        cert: cert.to_der().unwrap(),
+    }
 }
 
 const TIME: SignTime = SignTime {
@@ -405,4 +415,229 @@ fn signature_with_an_rsa_key() {
         "sha256WithRSAEncryption"
     );
     assert_eq!(digest.len(), 32);
+}
+
+// ---- 既存の署名の検証（PD-M1-5b、AC-011）----
+
+fn verify_trusting(saved: &[u8], made: &Made) -> Vec<SignatureInfo> {
+    verify_signatures_with_roots(saved, &Limits::default(), &[&made.cert]).unwrap()
+}
+
+fn statuses(v: &[SignatureInfo]) -> Vec<SignatureStatus> {
+    v.iter().map(|i| i.status).collect()
+}
+
+fn replace(data: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let i = data.windows(from.len()).position(|w| w == from).unwrap();
+    let mut out = data.to_vec();
+    out[i..i + to.len()].copy_from_slice(to);
+    out
+}
+
+#[test]
+fn verify_valid_signature_names_the_signer_and_time() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let saved = sign_pdf(&fx::text_en(), request(&made, None), &Limits::default()).unwrap();
+    let v = verify_trusting(&saved, &made);
+    assert_eq!(v.len(), 1);
+    assert_eq!(v[0].status, SignatureStatus::Valid);
+    assert_eq!(v[0].signer.as_deref(), Some("Test Signer"));
+    assert_eq!(v[0].time, Some(TIME));
+    assert_eq!(v[0].field.as_deref(), Some("Signature1"));
+    // 信頼する根が無ければ、署名は正しくても確認できない。
+    let v = verify_signatures(&saved, &Limits::default()).unwrap();
+    assert_eq!(statuses(&v), [SignatureStatus::Unverifiable]);
+    assert_eq!(v[0].signer.as_deref(), Some("Test Signer"));
+    // 署名の無い PDF は空。
+    assert!(
+        verify_signatures(&fx::text_en(), &Limits::default())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn verify_detects_a_changed_byte_and_a_later_append() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let saved = sign_pdf(&fx::text_en(), request(&made, None), &Limits::default()).unwrap();
+    let changed = replace(&saved, b"quick", b"quack");
+    assert_eq!(
+        statuses(&verify_trusting(&changed, &made)),
+        [SignatureStatus::Modified]
+    );
+    // 署名の後に注釈を追記保存すると、範囲の外ができる。
+    let note = Annotation {
+        kind: AnnotationKind::Note,
+        page: 0,
+        rect: [10.0, 10.0, 30.0, 30.0],
+        contents: "memo".into(),
+        color: [1.0, 1.0, 0.0],
+    };
+    let appended = append_annotation(&saved, &note, &Limits::default()).unwrap();
+    let v = verify_trusting(&appended, &made);
+    assert_eq!(statuses(&v), [SignatureStatus::Modified]);
+    assert_eq!(v[0].signer.as_deref(), Some("Test Signer"));
+}
+
+#[test]
+fn verify_detects_a_forged_signature_value() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let saved = sign_pdf(&fx::text_en(), request(&made, None), &Limits::default()).unwrap();
+    let (range, contents, _, _) = read_signature(&saved);
+    // 署名値（DER の最後の方）を1か所変える。ダイジェストは合うので、署名値の検証で落ちる。
+    let at = range[1] as usize + 1 + 2 * (der_prefix(&contents).len() - 8);
+    let mut forged = saved.clone();
+    forged[at] = if forged[at] == b'0' { b'1' } else { b'0' };
+    assert_eq!(
+        statuses(&verify_trusting(&forged, &made)),
+        [SignatureStatus::Modified]
+    );
+}
+
+#[test]
+fn verify_unreadable_signatures_are_unverifiable() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let saved = sign_pdf(&fx::text_en(), request(&made, None), &Limits::default()).unwrap();
+    let (range, _, _, _) = read_signature(&saved);
+    let start = range[1] as usize + 1;
+    // Contents の先頭を壊す（DER でなくなる）。
+    let mut broken = saved.clone();
+    broken[start..start + 4].copy_from_slice(b"FFFF");
+    assert_eq!(
+        statuses(&verify_trusting(&broken, &made)),
+        [SignatureStatus::Unverifiable]
+    );
+    // Contents が全部 0
+    let mut zeros = saved.clone();
+    let end = range[2] as usize - 1;
+    zeros[start..end].fill(b'0');
+    assert_eq!(
+        statuses(&verify_trusting(&zeros, &made)),
+        [SignatureStatus::Unverifiable]
+    );
+    // ByteRange が範囲外
+    let bad_range = replace(&saved, b"/ByteRange[0 ", b"/ByteRange[1 ");
+    assert_eq!(
+        statuses(&verify_trusting(&bad_range, &made)),
+        [SignatureStatus::Unverifiable]
+    );
+    // 別の証明書では信頼できない
+    let other = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    assert_eq!(
+        statuses(&verify_trusting(&saved, &other)),
+        [SignatureStatus::Unverifiable]
+    );
+}
+
+#[test]
+fn verify_two_signatures_in_order() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let first = sign_pdf(&fx::text_en(), request(&made, None), &Limits::default()).unwrap();
+    assert_eq!(
+        statuses(&verify_trusting(&first, &made)),
+        [SignatureStatus::Valid]
+    );
+    let second = sign_pdf(&first, request(&made, None), &Limits::default()).unwrap();
+    let v = verify_trusting(&second, &made);
+    assert_eq!(
+        statuses(&v),
+        [SignatureStatus::Valid, SignatureStatus::Valid]
+    );
+    let mut names: Vec<_> = v.iter().map(|i| i.field.clone().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["Signature1", "Signature2"]);
+    // 1つ目の署名の範囲を変えると、1つ目だけ変更あり。
+    let changed = replace(&second, b"quick", b"quack");
+    let v = verify_trusting(&changed, &made);
+    let by = |n: &str| {
+        v.iter()
+            .find(|i| i.field.as_deref() == Some(n))
+            .unwrap()
+            .status
+    };
+    assert_eq!(by("Signature1"), SignatureStatus::Modified);
+    assert_eq!(
+        by("Signature2"),
+        SignatureStatus::Modified,
+        "2つ目の範囲も1つ目を含む"
+    );
+}
+
+#[test]
+fn verify_rsa_signature_and_limits() {
+    use rsa::pkcs8::EncodePrivateKey;
+    let rsa_key = rsa::PrivateKey::new(&mut SysRng, 2048).unwrap();
+    let signer = rsa::pkcs1v15::SigningKey::<Sha256>::new(rsa_key.clone());
+    let spki = SubjectPublicKeyInfoOwned::from_key(&rsa_key.to_public_key()).unwrap();
+    let cert = CertificateBuilder::new(
+        profile::cabf::Root::new(false, "CN=Test RSA,O=PPEW Test,C=JP".parse().unwrap()).unwrap(),
+        SerialNumber::from(7u32),
+        Validity::from_now(std::time::Duration::from_secs(3600)).unwrap(),
+        spki,
+    )
+    .unwrap()
+    .build::<_, rsa::pkcs1v15::Signature>(&signer)
+    .unwrap();
+    let cert_der = cert.to_der().unwrap();
+    let chain = PrivateKeyChain::new(
+        "id",
+        PrivateKey::from_der(rsa_key.to_pkcs8_der().unwrap().as_bytes()).unwrap(),
+        [P12Cert::from_der(&cert_der).unwrap()],
+    );
+    let mut store = KeyStore::new();
+    store.add_entry("signer", KeyStoreEntry::PrivateKeyChain(chain));
+    let password = random_password();
+    let p12 = store.writer(&password).write().unwrap();
+    let req = SignRequest {
+        p12: &p12,
+        password: Zeroizing::new(password),
+        page: 0,
+        rect: [0.0; 4],
+        field: None,
+        signer_name: "rsa",
+        time: TIME,
+    };
+    let saved = sign_pdf(&fx::text_en(), req, &Limits::default()).unwrap();
+    let l = Limits::default();
+    let v = verify_signatures_with_roots(&saved, &l, &[&cert_der]).unwrap();
+    assert_eq!(statuses(&v), [SignatureStatus::Valid]);
+    assert_eq!(v[0].signer.as_deref(), Some("Test RSA"));
+    // 上限: ちょうどは通り、1つ超えは断る。
+    let (_, contents, _, _) = read_signature(&saved);
+    let at = Limits {
+        max_signature_bytes: contents.len(),
+        max_signatures: 1,
+        max_signer_certs: 1,
+        ..l.clone()
+    };
+    assert!(verify_signatures(&saved, &at).is_ok());
+    for over in [
+        Limits {
+            max_signature_bytes: contents.len() - 1,
+            ..at.clone()
+        },
+        Limits {
+            max_signatures: 0,
+            ..at.clone()
+        },
+        Limits {
+            max_signer_certs: 0,
+            ..at.clone()
+        },
+    ] {
+        assert!(matches!(
+            verify_signatures(&saved, &over),
+            Err(SignError::TooLarge(_))
+        ));
+    }
+    assert_eq!(
+        verify_signatures(
+            &saved,
+            &Limits {
+                max_input_bytes: saved.len() - 1,
+                ..l
+            }
+        ),
+        Err(SignError::Open(OpenError::TooLarge(Limit::Input)))
+    );
 }

@@ -1,0 +1,426 @@
+//! 既存の署名の検証（PD-M1-5b、AC-011）。署名の中身（/ByteRange・/Contents・CMS・証明書）はすべて外部入力として
+//! 上限つきで読む。ダイジェストは SHA-256、鍵は RSA（PKCS#1 v1.5）と P-256 だけ。ほかは「確認できない」。
+//!
+//! 判定の順: 範囲が読めない・形式が対応外 → 確認できない／ダイジェストか署名値が合わない・ByteRange が覆わない末尾がある
+//! → 署名後に変更あり／ここまで通っても、証明書の鎖が渡された信頼する根（`roots`）に届かなければ確認できない。
+//! shortcut: 証明書の有効期間・失効は見ない、鎖は /Contents 内の証明書と `roots` だけで作る。OS の信頼の一覧を使うときに足す。
+
+use cms::cert::CertificateChoices;
+use cms::content_info::ContentInfo;
+use cms::signed_data::{SignedData, SignerIdentifier};
+use lopdf::{Dictionary, Document, Object};
+use p256::pkcs8::DecodePublicKey as _;
+use sha2::{Digest, Sha256};
+use x509_cert::Certificate;
+use x509_cert::der::asn1::OctetString;
+use x509_cert::der::{Decode, Encode, oid::ObjectIdentifier};
+use x509_cert::ext::pkix::name::DirectoryString;
+use x509_cert::spki::SubjectPublicKeyInfoOwned;
+use x509_cert::time::Time;
+
+use super::{SignError, SignTime};
+use crate::load::{Limit, Limits, guard, open_lopdf};
+
+const ID_SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.1");
+const ID_MESSAGE_DIGEST: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.4");
+const ID_SIGNING_TIME: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.5");
+const OID_RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
+const OID_EC: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
+const OID_SHA256_RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.11");
+const OID_ECDSA_SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.2");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignatureStatus {
+    /// ダイジェストと署名値が合い、末尾の追記もなく、信頼する根まで鎖がつながる。
+    Valid,
+    /// 署名した範囲のダイジェストか署名値が合わない、または署名の後に追記されている。
+    Modified,
+    /// 形式が対応外・読めない、または信頼できる根に届かない（自己署名など）。
+    Unverifiable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignatureInfo {
+    /// 署名欄の名前（/T）。
+    pub field: Option<String>,
+    pub status: SignatureStatus,
+    /// 署名者の証明書の subject（CN。無ければ subject 全体）。
+    pub signer: Option<String>,
+    /// 署名属性 signingTime、無ければ /M。
+    pub time: Option<SignTime>,
+}
+
+/// `data` の署名を検証する。信頼する根が無いので、署名が正しくても「確認できない」になる
+/// （変更の有無は分かる）。根を渡すときは [`verify_signatures_with_roots`]。
+pub fn verify_signatures(data: &[u8], limits: &Limits) -> Result<Vec<SignatureInfo>, SignError> {
+    verify_signatures_with_roots(data, limits, &[])
+}
+
+/// `roots`（DER の証明書）を信頼する根として検証する。読めない根は無視する。
+pub fn verify_signatures_with_roots(
+    data: &[u8],
+    limits: &Limits,
+    roots: &[&[u8]],
+) -> Result<Vec<SignatureInfo>, SignError> {
+    guard(|| Ok(verify(data, limits, roots))).map_err(SignError::from)?
+}
+
+struct Raw {
+    field: Option<String>,
+    range: Option<[usize; 4]>,
+    contents: Vec<u8>,
+    m: Option<SignTime>,
+}
+
+fn verify(data: &[u8], limits: &Limits, roots: &[&[u8]]) -> Result<Vec<SignatureInfo>, SignError> {
+    let doc = open_lopdf(data, "", limits)?;
+    let raws = collect(&doc, limits)?;
+    let roots: Vec<Certificate> = roots
+        .iter()
+        .filter_map(|r| Certificate::from_der(r).ok())
+        .collect();
+    let mut out = Vec::with_capacity(raws.len());
+    for (i, raw) in raws.iter().enumerate() {
+        // 後ろに署名があり、その署名の範囲がこの署名の範囲を全部含むなら、末尾の追記は後の署名のもの。
+        let later = raws.iter().enumerate().any(|(j, o)| {
+            j != i
+                && matches!((raw.range, o.range), (Some(a), Some(b))
+                    if b[1] >= a[2] + a[3] && b[2] + b[3] > a[2] + a[3])
+        });
+        out.push(check(data, raw, later, &roots, limits)?);
+    }
+    Ok(out)
+}
+
+fn collect(doc: &Document, limits: &Limits) -> Result<Vec<Raw>, SignError> {
+    let Some(af) = doc
+        .trailer
+        .get(b"Root")
+        .ok()
+        .and_then(|r| doc.dereference(r).ok())
+        .and_then(|(_, o)| o.as_dict().ok())
+        .and_then(|c| c.get(b"AcroForm").ok())
+        .and_then(|a| doc.dereference(a).ok())
+        .and_then(|(_, o)| o.as_dict().ok())
+    else {
+        return Ok(Vec::new());
+    };
+    let mut stack: Vec<(&Object, usize)> = match af.get(b"Fields") {
+        Ok(f) => vec![(f, 0)],
+        Err(_) => return Ok(Vec::new()),
+    };
+    let mut seen = 0usize;
+    let mut out = Vec::new();
+    while let Some((o, depth)) = stack.pop() {
+        let Ok((_, o)) = doc.dereference(o) else {
+            continue;
+        };
+        if let Ok(a) = o.as_array() {
+            if depth < limits.max_nesting_depth {
+                stack.extend(a.iter().rev().map(|x| (x, depth + 1)));
+            }
+            continue;
+        }
+        let Ok(f) = o.as_dict() else { continue };
+        seen += 1;
+        if seen > limits.max_objects {
+            return Err(SignError::TooLarge(Limit::Objects));
+        }
+        if let Ok(k) = f.get(b"Kids")
+            && depth < limits.max_nesting_depth
+        {
+            stack.push((k, depth + 1));
+        }
+        if f.get(b"FT").and_then(Object::as_name).ok() != Some(b"Sig") {
+            continue;
+        }
+        let Some(v) = f
+            .get(b"V")
+            .ok()
+            .and_then(|v| doc.dereference(v).ok())
+            .and_then(|(_, o)| o.as_dict().ok())
+        else {
+            continue; // 未署名の欄
+        };
+        if out.len() >= limits.max_signatures {
+            return Err(SignError::TooLarge(Limit::Objects));
+        }
+        out.push(raw(doc, f, v, limits)?);
+    }
+    // 欄は後ろから積んだので、並びは文書の順。
+    Ok(out)
+}
+
+fn raw(
+    doc: &Document,
+    field: &Dictionary,
+    v: &Dictionary,
+    limits: &Limits,
+) -> Result<Raw, SignError> {
+    let contents = match v.get(b"Contents") {
+        Ok(Object::String(s, _)) => s.clone(),
+        _ => Vec::new(),
+    };
+    if contents.len() > limits.max_signature_bytes {
+        return Err(SignError::TooLarge(Limit::Stream));
+    }
+    let range = v
+        .get(b"ByteRange")
+        .ok()
+        .and_then(|r| doc.dereference(r).ok())
+        .and_then(|(_, o)| o.as_array().ok())
+        .and_then(|a| {
+            let n: Vec<usize> = a
+                .iter()
+                .map(|o| o.as_i64().ok().and_then(|n| usize::try_from(n).ok()))
+                .collect::<Option<_>>()?;
+            <[usize; 4]>::try_from(n).ok()
+        });
+    let m = match v.get(b"M") {
+        Ok(Object::String(s, _)) => pdf_date(s),
+        _ => None,
+    };
+    Ok(Raw {
+        field: super::field_name(field),
+        range,
+        contents,
+        m,
+    })
+}
+
+/// `D:YYYYMMDDHHmmSS` の先頭を読む（時差は見ない）。
+fn pdf_date(s: &[u8]) -> Option<SignTime> {
+    let s = s.strip_prefix(b"D:")?;
+    let n = |a: usize, l: usize| -> Option<u32> {
+        let d = s.get(a..a + l)?;
+        d.iter()
+            .all(u8::is_ascii_digit)
+            .then(|| d.iter().fold(0, |x, &c| x * 10 + u32::from(c - b'0')))
+    };
+    Some(SignTime {
+        year: u16::try_from(n(0, 4)?).ok()?,
+        month: u8::try_from(n(4, 2)?).ok()?,
+        day: u8::try_from(n(6, 2)?).ok()?,
+        hour: u8::try_from(n(8, 2)?).ok()?,
+        minute: u8::try_from(n(10, 2)?).ok()?,
+        second: u8::try_from(n(12, 2)?).ok()?,
+    })
+}
+
+/// DER の先頭の1要素の長さだけ切り出す（/Contents の後ろは 0 の詰め物）。
+fn der_prefix(b: &[u8]) -> Option<&[u8]> {
+    if *b.first()? != 0x30 {
+        return None;
+    }
+    let l = *b.get(1)?;
+    let (head, len) = if l < 0x80 {
+        (2, usize::from(l))
+    } else {
+        let n = usize::from(l & 0x7f);
+        if n == 0 || n > 4 {
+            return None;
+        }
+        let bytes = b.get(2..2 + n)?;
+        (
+            2 + n,
+            bytes.iter().fold(0, |a, &x| (a << 8) | usize::from(x)),
+        )
+    };
+    b.get(..head.checked_add(len)?)
+}
+
+fn info(
+    raw: &Raw,
+    status: SignatureStatus,
+    signer: Option<String>,
+    time: Option<SignTime>,
+) -> SignatureInfo {
+    SignatureInfo {
+        field: raw.field.clone(),
+        status,
+        signer,
+        time: time.or(raw.m),
+    }
+}
+
+fn check(
+    data: &[u8],
+    raw: &Raw,
+    later_signature: bool,
+    roots: &[Certificate],
+    limits: &Limits,
+) -> Result<SignatureInfo, SignError> {
+    use SignatureStatus::{Modified, Unverifiable, Valid};
+    let unverifiable = |signer, time| Ok(info(raw, Unverifiable, signer, time));
+    // 範囲: [0, a, b, c]。穴（a..b）が /Contents の `<…>` と同じ大きさ。
+    let Some([zero, a, b, c]) = raw.range else {
+        return unverifiable(None, None);
+    };
+    let end = b.checked_add(c);
+    let hole_ok = zero == 0
+        && a <= b
+        && end.is_some_and(|e| e <= data.len())
+        && b - a == raw.contents.len() * 2 + 2
+        && data.get(a) == Some(&b'<')
+        && data.get(b - 1) == Some(&b'>');
+    let (true, Some(end)) = (hole_ok, end) else {
+        return unverifiable(None, None);
+    };
+    let Some(der) = der_prefix(&raw.contents) else {
+        return unverifiable(None, None);
+    };
+    let Ok(signed) = ContentInfo::from_der(der).and_then(|ci| ci.content.decode_as::<SignedData>())
+    else {
+        return unverifiable(None, None);
+    };
+    let certs: Vec<&Certificate> = signed
+        .certificates
+        .as_ref()
+        .map(|s| {
+            s.0.iter()
+                .filter_map(|c| match c {
+                    CertificateChoices::Certificate(c) => Some(c),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if certs.len() > limits.max_signer_certs {
+        return Err(SignError::TooLarge(Limit::Objects));
+    }
+    let [si] = signed.signer_infos.0.as_slice() else {
+        return unverifiable(None, None);
+    };
+    let leaf = match &si.sid {
+        SignerIdentifier::IssuerAndSerialNumber(s) => certs.iter().find(|c| {
+            c.tbs_certificate().issuer() == &s.issuer
+                && c.tbs_certificate().serial_number() == &s.serial_number
+        }),
+        _ => None,
+    };
+    let signer = leaf.map(|c| subject_name(c));
+    let time = si
+        .signed_attrs
+        .as_ref()
+        .and_then(|a| a.iter().find(|a| a.oid == ID_SIGNING_TIME))
+        .and_then(|a| a.values.get(0))
+        .and_then(|v| v.decode_as::<Time>().ok())
+        .map(|t| t.to_date_time())
+        .map(|d| SignTime {
+            year: d.year(),
+            month: d.month(),
+            day: d.day(),
+            hour: d.hour(),
+            minute: d.minutes(),
+            second: d.seconds(),
+        });
+    let (Some(leaf), Some(attrs)) = (leaf, si.signed_attrs.as_ref()) else {
+        return unverifiable(signer, time);
+    };
+    let md = attrs
+        .iter()
+        .find(|a| a.oid == ID_MESSAGE_DIGEST)
+        .and_then(|a| a.values.get(0))
+        .and_then(|v| v.decode_as::<OctetString>().ok());
+    let (Some(md), true) = (md, si.digest_alg.oid == ID_SHA256) else {
+        return unverifiable(signer, time);
+    };
+    let digest = Sha256::new()
+        .chain_update(&data[..a])
+        .chain_update(&data[b..end])
+        .finalize();
+    let signed_ok = md.as_bytes() == digest.as_slice();
+    // 署名値は属性全体（SET OF として再符号化）に対する署名。
+    let sig_ok = attrs.to_der().ok().and_then(|msg| {
+        verify_sig(
+            leaf.tbs_certificate().subject_public_key_info(),
+            &msg,
+            si.signature.as_bytes(),
+        )
+    });
+    let Some(sig_ok) = sig_ok else {
+        return unverifiable(signer, time);
+    };
+    let appended = end < data.len() && !later_signature;
+    if !signed_ok || !sig_ok || appended {
+        return Ok(info(raw, Modified, signer, time));
+    }
+    let status = if trusted(leaf, &certs, roots, limits) {
+        Valid
+    } else {
+        Unverifiable
+    };
+    Ok(info(raw, status, signer, time))
+}
+
+/// 公開鍵 `spki` で `msg`（SHA-256）の署名 `sig` を確かめる。鍵・形が対応外なら `None`。
+fn verify_sig(spki: &SubjectPublicKeyInfoOwned, msg: &[u8], sig: &[u8]) -> Option<bool> {
+    let der = spki.to_der().ok()?;
+    if spki.algorithm.oid == OID_EC {
+        use p256::ecdsa::signature::Verifier;
+        let key = p256::ecdsa::VerifyingKey::from_public_key_der(&der).ok()?;
+        let sig = p256::ecdsa::DerSignature::try_from(sig).ok()?;
+        Some(key.verify(msg, &sig).is_ok())
+    } else if spki.algorithm.oid == OID_RSA {
+        use rsa::pkcs8::DecodePublicKey;
+        use rsa::signature::Verifier;
+        let key = rsa::PublicKey::from_public_key_der(&der).ok()?;
+        let key = rsa::pkcs1v15::VerifyingKey::<Sha256>::new(key);
+        let Ok(sig) = rsa::pkcs1v15::Signature::try_from(sig) else {
+            return Some(false);
+        };
+        Some(key.verify(msg, &sig).is_ok())
+    } else {
+        None
+    }
+}
+
+fn subject_name(c: &Certificate) -> String {
+    let subject = c.tbs_certificate().subject();
+    match subject.common_name() {
+        Ok(Some(DirectoryString::Utf8String(cn))) => cn,
+        Ok(Some(DirectoryString::PrintableString(cn))) => cn.as_str().to_owned(),
+        _ => subject.to_string(),
+    }
+}
+
+/// `cert` から、証明書 `chain`（/Contents 内）をたどって `roots` のどれかに届くか。
+fn trusted(
+    leaf: &Certificate,
+    chain: &[&Certificate],
+    roots: &[Certificate],
+    limits: &Limits,
+) -> bool {
+    let mut cur = leaf;
+    for _ in 0..=limits.max_signer_certs {
+        if roots.iter().any(|r| r == cur) {
+            return true;
+        }
+        let issuer = cur.tbs_certificate().issuer();
+        let (Ok(tbs), alg) = (
+            cur.tbs_certificate().to_der(),
+            cur.signature_algorithm().oid,
+        ) else {
+            return false;
+        };
+        if alg != OID_ECDSA_SHA256 && alg != OID_SHA256_RSA {
+            return false;
+        }
+        let Some(sig) = cur.signature().as_bytes() else {
+            return false;
+        };
+        let signs = |p: &Certificate| {
+            p.tbs_certificate().subject() == issuer
+                && verify_sig(p.tbs_certificate().subject_public_key_info(), &tbs, sig)
+                    == Some(true)
+        };
+        if roots.iter().any(signs) {
+            return true;
+        }
+        match chain.iter().copied().find(|p| *p != cur && signs(p)) {
+            Some(p) => cur = p,
+            None => return false,
+        }
+    }
+    false
+}
