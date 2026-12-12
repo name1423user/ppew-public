@@ -4499,6 +4499,7 @@ version = "1.6.4"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "ppew-pdfcore",
  "ppew-ui",
 ]
 
