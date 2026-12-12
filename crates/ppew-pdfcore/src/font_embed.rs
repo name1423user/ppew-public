@@ -243,11 +243,11 @@ fn flate(dict: Dictionary, data: Vec<u8>) -> Stream {
 /// `id` が配列でなく直接ファイルに書かれたストリームか（編集用の文書は他の物を持たないので、元のバイト列で見る）。
 fn is_plain_stream(data: &[u8], id: lopdf::ObjectId) -> bool {
     let key = format!("{} {} obj", id.0, id.1).into_bytes();
-    let at = data
+    let mut at = data
         .windows(key.len())
         .enumerate()
         .filter(|(i, w)| *w == key && (*i == 0 || data[i - 1].is_ascii_whitespace()));
-    let Some((i, _)) = at.last() else {
+    let Some((i, _)) = at.next_back() else {
         return false;
     };
     data[i + key.len()..]
