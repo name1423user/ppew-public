@@ -128,7 +128,7 @@ ppew-public/            作業するリポジトリ（公開）。非公開の p
 
 ## 4. 検証
 
-- **Mac では cargo build / test / clippy / check.sh を回さない（D-122、2026-12-12 るりあ。D-102 に戻した＝D-109 の「Mac で回してよい」は取り消し）。** 確かめは push して GitHub の CI（macos の `bash scripts/check.sh`）で行い、落ちたら `gh run view <id> --log-failed` で直す。Mac で動かしてよいのは `cargo fmt` と Python の軽いスクリプト（privacy_check.py など）だけ。見本を使うテスト（roundtrip・calc_match・ppt_open。CI には見本が無い）だけは、保存・読み込みを変えた PR と版上げの前にリードが Mac で3つに絞って `-j 2` で回す。経緯は DECISIONS の D-102・D-109・D-122。
+- **Mac と CI の分担（D-122・D-123、2026-12-12 るりあ。D-109 の「Mac で回してよい」は取り消し、D-102 に戻した）。** **Mac でやるのは数秒〜1分で終わる軽いものだけ:** `cargo fmt`、変更したクレートだけの `cargo check -p <crate>`、プライバシーチェック（`python3 scripts/privacy_check.py` ほか Python の軽い検査）、いま直している1本のテストだけ（`cargo test -p <crate> <テスト名> -j 2`）。**CI でやるのは重いもの:** clippy 全体・全テスト（`bash scripts/check.sh`）・macOS の必須チェック・mutants（GitHub の `mutants.yml`）。**Mac で全テスト・clippy 全体・check.sh は回さない。** 落ちたら `gh run view <id> --log-failed` で直す。見本を使うテスト（roundtrip・calc_match・ppt_open。CI には見本が無い）だけは、保存・読み込みを変えた PR と版上げの前にリードが Mac で3つに絞って `-j 2` で回す。
 - 検証コマンド: `bash scripts/check.sh`（中身は `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`、加えて規約チェック）
 - 規約チェック: `python3 scripts/compliance.py`（設定は `compliance.json`）
 - 見本を使うテスト: `PPEW_FIXTURES=~/forma-fixtures cargo test -p ppew-ooxml --test roundtrip`
@@ -185,7 +185,7 @@ ppew-public/            作業するリポジトリ（公開）。非公開の p
 - **プランの使用量（5時間の枠）が 95% に達したら、新しい担当への依頼・テスト・mutants をすべて止めて締め作業をする**: 動いている担当があれば報告を待たずに止め、途中のブランチはコミットして push する。`docs/ROADMAP.md` の `[ ]`/`[x]` と、`docs/HANDOFF.md` の「いまの位置」（途中のブランチ名・次にやること）を更新して push してから、るりあに短く報告する。使用量は手順の区切りごとに `get_usage` で確かめる（2026-11-27 るりあの指示）。
 
 ### 担当を並列で動かすときの決まり（毎回指示に書く）
-- **Mac で重いビルドをさせない**（4章の決まり、D-102・D-122）。担当への依頼には毎回「Mac では cargo build / test / clippy / check.sh を回さない。push して下書きの PR の CI で確かめる」と書く。
+- **Mac で重いビルドをさせない**（4章の決まり、D-102・D-122）。担当への依頼には毎回「Mac でやるのは cargo fmt・変更したクレートだけの cargo check -p・プライバシーチェック・いま直している1本のテストだけ（`-j 2`）。全テスト・clippy 全体・check.sh は回さず、push して PR の CI（macos）で確かめる」と書く。
 - 全員が同じブランチ・同じ作業ツリーで動く。コミットは `git add <自分の変えたパス>` だけ。**他人の未コミットの変更を `git stash` しない**（M2 で一度起きた）。push 前の `pull --rebase` が他人の変更で失敗したら、そのまま push を試し、拒否されたら待って再試行。
 - 持ち場の外を一時的に触らせるときは、指示に「今回に限り〇〇を許可」と明記する。同時に動く担当の持ち場は名指しで「触らない」と書く。
 - 共有の型（model）に欄を足すと、別の担当が書いている構造体の初期化が壊れる（M2 の `hyperlink`）。足すときは同時に動く担当に知らせるか、リードが合わせ込む。
