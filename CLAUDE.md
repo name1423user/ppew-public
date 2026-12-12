@@ -155,7 +155,7 @@ ppew-public/            作業するリポジトリ（公開）。非公開の p
 - **最初の編集の前に version-registry スキルで台帳 `ruria-versions-registry` と照合する。** 未登録なら新規登録する。
 - 節目で版を上げる（いまは Slides の計画に従う）: M0 完了 0.1.0 / M1 完了 0.2.0 / M2 完了 0.3.0 / M3 完了 0.4.0 / M4（Slides MVP）完了 1.0.0。Sheets 以降の版の付け方は着手時に決めて `docs/DECISIONS.md` に書く。
 - 上げたら、版番号ファイルと台帳をスキルの手順でまとめて更新する。
-- Git: main で直接作業しない。1機能1ブランチ `claude/<機能名>` を push → `gh pr create` → `gh pr merge --auto --merge`（必須チェックが通れば自動でマージ。8章、D-101）。強制 push しない。
+- Git: main で直接作業しない。1機能1ブランチ `claude/<機能名>` を push → `gh pr create` → `gh pr merge --auto --merge`（必須チェック privacy・docs が通れば自動でマージ。macos・windows は必須から外した＝2026-12-12 るりあ。PR の前に Mac で `bash scripts/check.sh` を緑にする。8章、D-101）。強制 push しない。
 
 ## 6. リリース・提出
 

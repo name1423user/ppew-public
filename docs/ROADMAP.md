@@ -12,7 +12,7 @@
 3. 下のチェックリストから、まだ `[ ]` の最初の手順を取る（⏸ の手順は飛ばす）。🛑 の手順は 2章の既定の答えで仮決めして進む（下の「自走の決まり」）。
 4. 手順の「担当」を、下の「サブエージェントへの振り分け」の表の `subagent_type` に振る。依頼の文はひな形を埋める。節の頭に「⇉ 並列」の行があれば、そこに書いた組を同時に振る。
 5. 担当の報告を受けたら、手順の「検証」を回し、続けて `bash scripts/check.sh` を回す。**緑になるまで PR を作らない。**
-6. CLAUDE.md 0章「push 前の確認」をしてから `claude/<手順ID>` を push し、`gh pr create` → `gh pr merge --auto --merge`（必須チェック privacy・docs・macos・windows が通れば自動でマージ。CI を待って見張らない。D-101）。このファイルの `[ ]` を `[x]` にし、HANDOFF の「いまの位置」を直して push する。
+6. CLAUDE.md 0章「push 前の確認」をしてから `claude/<手順ID>` を push し、`gh pr create` → `gh pr merge --auto --merge`（必須チェックは privacy・docs の2つ。2026-12-12 るりあの指示で macos・windows は必須から外した。PR の前に Mac で `bash scripts/check.sh` を回して緑にしてから push する。macos・windows の CI は PR で走り続けるので、赤なら次のセッションの最初に直す。CI を待って見張らない。D-101）。このファイルの `[ ]` を `[x]` にし、HANDOFF の「いまの位置」を直して push する。
 7. **3 に戻る。** 「本当に止まる条件」に当たるまで、ターンを終えずに次の手順へ進む。
 
 ### 自走の決まり（D-026、2026-11-23 るりあ。CLAUDE.md の「止まって聞く」より優先）
@@ -147,9 +147,9 @@
 - [x] **SL-M8-5c** 保存できないコメント編集の扱い（ui）: 自動保存・⌘S が `SaveError::Unsupported`（コメント）で失敗したとき、2秒ごとに失敗を繰り返さず（同じ編集の状態で再試行しない）、利用者に「コメントの追加・変更・削除はまだ保存できません。コメントを使わない編集は保存されます」と分かる通知を出す。コメント付きスライドの複製（new_slide の経路）でコメントが黙って落ちる件は、複製時にコメントを複製先へ持ち越さない旨をテストで固定する（io の保存は触らない）｜担当 ui｜検証 `cargo test -p ppew-slides autosave comments_panel`
 - [x] **SL-M8-9** T02c-a 変えたコメントの部品だけを書き直す（D-015 の base 比較に乗せる）｜担当 io｜検証 `cargo test -p ppew-ooxml comments_roundtrip`
 - [x] **SL-M8-10** T02c-b コメントが無かったスライドに、新しいコメントの部品・作者の部品・関係・`[Content_Types].xml` を作る｜担当 io｜検証 同上
-- [ ] **SL-M8-11** 書いた .pptx を python-pptx と unzip で読み返す（外部ツールの確認。CLAUDE.md 8章）。PowerPoint での表示は手動確認待ちへ｜担当 grader
-- [ ] **SL-M8-12** T04 M8 の検証（check.sh・AC-041〜044・mutants の範囲は M8 で変えたファイル）→ missed を担当へ振り分けて殺すまで｜担当 grader（missed は io / ui）｜検証 `bash scripts/check.sh`
-- [ ] **SL-M8-13** 版を上げる（0章「終わった順に次の番号」。1.4.0 は古い）｜担当 lead
+- [x] **SL-M8-11** 書いた .pptx を python-pptx と unzip で読み返す（外部ツールの確認。CLAUDE.md 8章）。PowerPoint での表示は手動確認待ちへ｜担当 grader
+- [x] **SL-M8-12** T04 M8 の検証（check.sh・AC-041〜044・mutants の範囲は M8 で変えたファイル）→ missed を担当へ振り分けて殺すまで｜担当 grader（missed は io / ui）｜検証 `bash scripts/check.sh`
+- [x] **SL-M8-13** 版を上げる（0章「終わった順に次の番号」。1.4.0 は古い）｜担当 lead
 
 ### Slides M9 アニメーション → 1.5.0（slides/PLAN.md M9）
 
