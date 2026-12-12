@@ -432,6 +432,10 @@ mod load_security {
 
     /// `plain` を利用者パスワード "user" で暗号化する。
     fn encrypted(plain: &[u8]) -> Vec<u8> {
+        encrypted_with(plain, false)
+    }
+
+    fn encrypted_with(plain: &[u8], modern: bool) -> Vec<u8> {
         let mut doc = lopdf::Document::load_mem(plain).unwrap();
         let id = lopdf::Object::string_literal("0123456789abcdef");
         doc.trailer.set("ID", vec![id.clone(), id]);
@@ -445,7 +449,11 @@ mod load_security {
         .unwrap();
         doc.encrypt(&state).unwrap();
         let mut data = Vec::new();
-        doc.save_to(&mut data).unwrap();
+        if modern {
+            doc.save_modern(&mut data).unwrap();
+        } else {
+            doc.save_to(&mut data).unwrap();
+        }
         data
     }
 
@@ -1536,5 +1544,54 @@ mod load_security {
             open(&page_with_kids, &limits),
             Err(OpenError::TooLarge(Limit::Pages))
         );
+    }
+
+    fn replace(data: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+        let at = data.windows(from.len()).rposition(|w| w == from).unwrap();
+        [&data[..at], to, &data[at + from.len()..]].concat()
+    }
+
+    /// 鍵のない読み込みで `Password` になること（lopdf・hayro とも）。
+    fn locked(data: &[u8]) {
+        let limits = Limits::default();
+        let a = open_lopdf(data, "", &limits).map(drop);
+        let b = open_hayro(data.to_vec(), "", &limits).map(drop);
+        assert_eq!((a, b), (Err(OpenError::Password), Err(OpenError::Password)));
+    }
+
+    /// `/Encrypt` の隠し方（名前の #xx・xref ストリーム・追記）で、下見をすり抜けて hayro に届かない。
+    #[test]
+    fn encrypt_cannot_hide_from_the_scan() {
+        let data = encrypted(&valid());
+        locked(&data);
+        locked(&replace(&data, b"/Encrypt", b"/Encr#79pt"));
+        // xref ストリームの trailer
+        let modern = encrypted_with(&valid(), true);
+        assert!(modern.windows(5).any(|w| w == b"/XRef"));
+        locked(&modern);
+        // 追記の trailer にだけ /Encrypt がある（元の trailer は別名にする）
+        let hidden = replace(&data, b"/Encrypt", b"/Xncrypt");
+        let encrypt = String::from_utf8_lossy(&data);
+        let n = encrypt.rsplit("/Encrypt ").next().unwrap();
+        let n: String = n.chars().take_while(char::is_ascii_digit).collect();
+        let prev = String::from_utf8_lossy(&hidden)
+            .rfind("startxref\n")
+            .unwrap();
+        let prev: usize = String::from_utf8_lossy(&hidden)[prev + 10..]
+            .lines()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let mut update = hidden;
+        let xref = update.len();
+        update.extend(
+            format!(
+                "xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 20 /Root 1 0 R /Encrypt {n} 0 R \
+                 /Prev {prev} /ID [(0123456789abcdef) (0123456789abcdef)] >>\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .bytes(),
+        );
+        locked(&update);
     }
 }
