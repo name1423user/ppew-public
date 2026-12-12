@@ -23,6 +23,8 @@ struct Count {
     /// オブジェクトストリームの目次にあった番号。
     members: HashSet<u32>,
     over: Option<OpenError>,
+    /// 編集用の読み込み: 値の数は1つの物ごとに数え、ページの木と目次の中身の他は読んだ端から捨てる。
+    keep: bool,
 }
 
 thread_local!(static COUNT: RefCell<Count> = RefCell::default());
@@ -125,6 +127,9 @@ fn count(id: ObjectId, object: &mut Object) -> Option<(ObjectId, Object)> {
             c.over = Some(e);
             return None;
         }
+        if c.keep {
+            keep_structure(object);
+        }
         let copy = match object {
             Object::Stream(_) => Object::Null,
             other if c.members.contains(&id.0) => other.clone(),
@@ -141,6 +146,10 @@ impl Count {
             return Err(OpenError::TooLarge(Limit::Objects));
         }
         // xref は同じ物の少し手前を何度でも指せるので、読めた値の数も足す。
+        // 編集用は、残さない物の累計で大きな文書を断らないよう1つずつ数える（残る量は `keep_structure`）。
+        if self.keep {
+            self.values = 0;
+        }
         self.values = self.values.saturating_add(values(object));
         if self.values > self.limits.max_values {
             return Err(OpenError::TooLarge(Limit::Values));
@@ -163,14 +172,40 @@ impl Count {
     }
 }
 
+/// 編集用の読み込みで残す物（目録・ページの木・ページ・目次・参照だけの配列）以外を、読んだ端から空にする。
+/// 目次（`/Type /ObjStm`）は lopdf がこの後で開くので、そのまま残す。
+fn keep_structure(object: &mut Object) {
+    let keep = match object {
+        // 間接参照の `/Annots`。数の配列（文字幅など）は大きいので残さない
+        Object::Array(a) => a.iter().all(|o| matches!(o, Object::Reference(_))),
+        Object::Dictionary(d) => structural(d),
+        Object::Stream(s) => s.dict.has_type(b"ObjStm"),
+        _ => false,
+    };
+    if !keep {
+        *object = Object::Null;
+    }
+}
+
+fn structural(d: &lopdf::Dictionary) -> bool {
+    [&b"Catalog"[..], b"Pages", b"Page"]
+        .iter()
+        .any(|t| d.has_type(t))
+        || d.has(b"Kids")
+        || d.has(b"MediaBox")
+        || d.has(b"Contents")
+}
+
 fn attempt(
     data: &[u8],
     password: &str,
     limits: &Limits,
     force_reconstruct: bool,
+    keep: bool,
 ) -> Result<Document, OpenError> {
     COUNT.set(Count {
         limits: limits.clone(),
+        keep,
         ..Count::default()
     });
     let options = LoadOptions {
@@ -204,8 +239,13 @@ fn has_page_tree(doc: &Document) -> bool {
         .is_ok()
 }
 
+/// 編集用: ページの木と目次の中身だけを持つ文書（他は `Null`）。暗号化した物は `Encrypt` が残る。
+pub(super) fn load_for_edit(data: &[u8], limits: &Limits) -> Result<Document, OpenError> {
+    attempt(data, "", limits, false, true)
+}
+
 pub(super) fn load(data: &[u8], password: &str, limits: &Limits) -> Result<Document, OpenError> {
-    let doc = attempt(data, password, limits, false)?;
+    let doc = attempt(data, password, limits, false, false)?;
     // lopdf は filter があると、ページの木が読めないときの作り直しをしない（reader.rs の `read`）。
     // 同じ条件でここで作り直す。`/Encrypt` が残るのはパスワード待ちで、壊れではない。
     if doc.xref_recovery == Some(XrefRecovery::Reconstructed)
@@ -216,14 +256,14 @@ pub(super) fn load(data: &[u8], password: &str, limits: &Limits) -> Result<Docum
     }
     // 2つの文書を同時に持たない（作り直せないときは読み直す）。
     drop(doc);
-    match attempt(data, password, limits, true) {
+    match attempt(data, password, limits, true, false) {
         Ok(rebuilt)
             if rebuilt.xref_recovery == Some(XrefRecovery::Reconstructed)
                 && has_page_tree(&rebuilt) =>
         {
             Ok(rebuilt)
         }
-        _ => attempt(data, password, limits, false),
+        _ => attempt(data, password, limits, false, false),
     }
 }
 

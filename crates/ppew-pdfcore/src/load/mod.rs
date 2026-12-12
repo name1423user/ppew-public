@@ -80,6 +80,23 @@ pub fn open_lopdf(
     })
 }
 
+/// 編集用: 注釈などを足すために、ページの木だけを持つ lopdf の文書を読む（D-120）。ほかの物は空（`Null`）。
+/// 暗号化した文書は読まずに `Password` を返す（足した物を暗号化できない）。
+pub(crate) fn open_for_edit(data: &[u8], limits: &Limits) -> Result<lopdf::Document, OpenError> {
+    if data.len() > limits.max_input_bytes {
+        return Err(OpenError::TooLarge(Limit::Input));
+    }
+    guard(|| {
+        scan::declared(data, limits)?;
+        scan::object_values(data, limits)?;
+        let doc = counted::load_for_edit(data, limits)?;
+        if doc.trailer.has(b"Encrypt") {
+            return Err(OpenError::Password);
+        }
+        Ok(doc)
+    })
+}
+
 /// ファイルに直接ある値と、オブジェクトストリームの中の値を数える（展開の上限もここで先に当たる）。
 fn count_values(data: &[u8], limits: &Limits) -> Result<usize, OpenError> {
     let mut values = scan::file_values(data, limits)?;
