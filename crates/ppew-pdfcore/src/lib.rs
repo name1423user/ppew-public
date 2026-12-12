@@ -4,3 +4,4 @@ pub mod font_embed;
 pub mod load;
 pub mod render;
 pub mod save;
+pub mod text_edit;
