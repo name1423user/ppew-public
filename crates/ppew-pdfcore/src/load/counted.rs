@@ -302,4 +302,131 @@ mod load_security {
             Err(OpenError::TooLarge(Limit::Objects))
         );
     }
+
+    #[test]
+    fn value_counts() {
+        let dict = dictionary! { "A" => 1, "B" => vec![Object::Integer(1), Object::Integer(2)] };
+        assert_eq!(values(&Object::Integer(1)), 1);
+        assert_eq!(values(&Object::Array(vec![1.into(), 2.into()])), 3);
+        assert_eq!(values(&Object::Dictionary(dict.clone())), 5);
+        // Stream::new は /Length を足す
+        assert_eq!(values(&Object::Stream(Stream::new(dict, Vec::new()))), 6);
+    }
+
+    #[test]
+    fn blank_means_whitespace_and_comments() {
+        for yes in [&b""[..], b" \t\r\n\x0c\0", b"%c", b"% c\n ", b"%c\r\n%d"] {
+            assert!(blank(yes), "{yes:?}");
+        }
+        for no in [&b"x"[..], b"% c\nx", b" 1", b"%c\rx"] {
+            assert!(!blank(no), "{no:?}");
+        }
+    }
+
+    #[test]
+    fn members_gate_is_exact() {
+        // 目次だけで、どこも指さない。数えるのは目次の6語
+        let plain = b"1 99 2 99 3 99 ";
+        let over = Err(OpenError::TooLarge(Limit::Values));
+        assert_eq!(tokens(plain, false), 6);
+        assert_eq!(members(plain, 15, 6), Ok((0, Vec::new())));
+        assert_eq!(members(plain, 15, 5), over);
+    }
+
+    #[test]
+    fn members_only_list_offsets_inside_the_data() {
+        assert_eq!(members(b"1 0 ", 4, 100), Ok((0, Vec::new())));
+        assert_eq!(members(b"1 0 [1 2]", 4, 100), Ok((3, vec![1])));
+    }
+
+    #[test]
+    fn members_carry_a_blank_slice_to_the_next_value() {
+        // 1番は空白だけ、2番は 42。1番は2番と同じ値になる
+        let plain = b"1 0 2 2   42";
+        assert_eq!(members(plain, 8, 100), Ok((2, vec![1, 2])));
+        // 値でも空白でもなければ開かない
+        assert_eq!(members(b"1 0 2 2 ]x42", 8, 100), Err(OpenError::Invalid));
+    }
+
+    /// 同じ位置を10回指すと、値の数は語の数を超える（先の関門では止まらない）。
+    #[test]
+    fn members_repeat_count_is_exact() {
+        let index: String = (1..=10).map(|i| format!("{i} 0 ")).collect();
+        let plain = format!("{index}[1 2 3]");
+        assert_eq!(tokens(plain.as_bytes(), false), 24);
+        let ids: Vec<u32> = (1..=10).collect();
+        assert_eq!(
+            members(plain.as_bytes(), index.len() as i64, 40),
+            Ok((40, ids))
+        );
+        assert_eq!(
+            members(plain.as_bytes(), index.len() as i64, 39),
+            Err(OpenError::TooLarge(Limit::Values))
+        );
+    }
+
+    #[test]
+    fn count_copies_only_object_stream_members() {
+        COUNT.set(Count {
+            members: [5].into(),
+            ..Count::default()
+        });
+        let mut one = Object::Integer(7);
+        assert_eq!(count((5, 0), &mut one), Some(((5, 0), Object::Integer(7))));
+        assert_eq!(count((6, 0), &mut one), Some(((6, 0), Object::Null)));
+        let mut stream = Object::Stream(Stream::new(dictionary! {}, Vec::new()));
+        assert_eq!(count((5, 0), &mut stream), Some(((5, 0), Object::Null)));
+        assert!(matches!(stream, Object::Stream(_)), "元の物は変えない");
+    }
+
+    #[test]
+    fn value_limit_is_exact() {
+        let array = Object::Array(vec![1.into(), 2.into()]);
+        let add = |max_values| {
+            let limits = Limits {
+                max_values,
+                ..Limits::default()
+            };
+            Count {
+                limits,
+                ..Count::default()
+            }
+            .add((1, 0), &array)
+        };
+        assert_eq!(add(3), Ok(()));
+        assert_eq!(add(2), Err(OpenError::TooLarge(Limit::Values)));
+    }
+
+    #[test]
+    fn object_stream_over_the_stream_limit_is_refused() {
+        let limits = Limits {
+            max_stream_bytes: 1000,
+            ..Limits::default()
+        };
+        assert_eq!(
+            load(&packed(), "", &limits).map(drop),
+            Err(OpenError::TooLarge(Limit::Stream))
+        );
+    }
+
+    #[test]
+    fn a_readable_file_is_not_rebuilt() {
+        let doc = load(&packed(), "", &Limits::default()).unwrap();
+        assert_ne!(doc.xref_recovery, Some(XrefRecovery::Reconstructed));
+        assert!(has_page_tree(&doc));
+    }
+
+    /// 相互参照表は読めるが、/Pages の先に /Kids が無い。作り直しても木は得られないので、読み直す。
+    #[test]
+    fn a_rebuild_without_a_page_tree_is_not_used() {
+        let mut doc = Document::with_version("1.5");
+        let page = doc.add_object(dictionary! { "Type" => "Page" });
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => page });
+        doc.trailer.set("Root", catalog);
+        let mut data = Vec::new();
+        doc.save_to(&mut data).unwrap();
+        let loaded = load(&data, "", &Limits::default()).unwrap();
+        assert!(!has_page_tree(&loaded));
+        assert_ne!(loaded.xref_recovery, Some(XrefRecovery::Reconstructed));
+    }
 }

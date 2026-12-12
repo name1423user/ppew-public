@@ -185,4 +185,10 @@ mod load_security {
         assert_eq!(l.max_values, 500_000);
         assert_eq!(l.max_image_pixels, 24_000_000);
     }
+
+    #[test]
+    fn scanned_values_ignore_the_default_limit() {
+        let data = format!("%PDF-1.7\n1 0 obj\n[{}]\nendobj\n", "0 ".repeat(600_000));
+        assert!(scanned_values(data.as_bytes()).is_ok_and(|n| n > 500_000));
+    }
 }
