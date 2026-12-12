@@ -95,7 +95,7 @@
 `claude/<手順ID>` を main から切り、`isolation` なしで振る。報告を受けたら検証して main にマージする。
 
 #### 並列に振るとき（1章の「⇉ 並列」の行）
-- **6コアの決まりが ⇉ 並列より優先（2026-11-29 るりあ。前は 4 コア）。cargo 1本は 3 並列（`.cargo/config.toml` の build.jobs=3）で、ビルド・テスト・mutants を走らせる担当は同時に 2 人まで（3×2=6、残り 2 コアは空けておく）。** mutants を回している間は、ほかにビルドする担当を動かさない。2人同時に振るときは持ち場が重ならない組（例: 次の手順の engine と今の手順の ui）だけ。同じ作業ツリーで2人がビルドすると target を取り合うので、2人目は `isolation: "worktree"` で振り、worktree の target は `CARGO_TARGET_DIR` を共有しない（ディスクに注意）。
+- **重い cargo は Mac で回さない（D-122）。** 確かめは push して PR の CI（macos）で行う。担当の同時数は、使用量（HANDOFF）と持ち場の重なりで決める。同じ crate の別ファイルを2人が触るときは、依頼文に触らないファイルを書く。
 - 1つのメッセージで複数の Agent 呼び出しを出す。**持ち場が重ならない担当だけ**を同時に動かす（同じ担当を2つ同時に動かさない）。
 - 書く担当には `isolation: "worktree"` を付ける（別ブランチになる）。読むだけの担当（grader の確認・監査役・Explore）は付けない。
 - 全員が戻ったら、1人ずつ check.sh を見てから main にマージする。マージの後に `touch crates/*/src/lib.rs crates/*/tests/*.rs` をしてから全体の check.sh（古いテストのバイナリ対策。HANDOFF「既知の問題」）。
@@ -105,12 +105,12 @@
 ```text
 手順 <ID>（docs/ROADMAP.md）／PLAN <app> <タスク ID> を担当してください。
 やること: <ROADMAP の中身をそのまま>
-最初に読む: CLAUDE.md、docs/<app>/SPEC.md の <AC の行>、docs/<app>/PLAN.md の <タスク>、<関係する API-NOTES>
+最初に読む: CLAUDE.md、docs/<app>/SPEC.md の <AC の行>、docs/<app>/PLAN.md の <タスク>、<関係する API-NOTES>。docs/CHECKS.md は約5万字あるので全文を読まず、自分の AC の節だけを grep で引く。
 持ち場: <上の表の持ち場>。それ以外は編集しない。共有の型や公開 API の変更が要るなら、自分で直さず止めて「必要な変更」を報告する。
 同時に動いている担当: <名前と持ち場。触らない>（いなければ「なし」）
-検証: <ROADMAP の検証コマンド> と bash scripts/check.sh
+検証: <ROADMAP の検証コマンド>。Mac では cargo build / test / clippy / check.sh を回さない（D-122）。fmt と Python の軽い検査だけ Mac で、あとは push して PR の CI（macos）で確かめる。
 完了の判定: <ROADMAP の完了。無ければ「検証が通る」>
-コミット: git add <自分の変えたパス> だけ。他人の変更を git stash しない。強制 push しない。
+コミット: git add <自分の変えたパス> だけ。他人の変更を git stash しない。強制 push しない。手順の [x]・docs/PROGRESS.md・CHECKS の状態欄は実装の PR に含める（docs だけの PR を別に作らない）。D-xxx で決め済みの依存は Cargo.toml に足してよい。
 報告: 通した AC・残り・必要な共有層の変更・手動確認待ちに足すもの（短く）。
 ```
 
