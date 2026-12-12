@@ -395,3 +395,9 @@ AC-028（全ページ表示で 500MB 以下）から逆に決める（空の画�
 - 理由: 今は Mac だけを使い、Windows は将来。macOS を必須にすれば、Mac でビルドしなくてもマージ前に壊れが分かる。待ちは担当を並行で動かして吸収する。
 - 捨てた案: macOS・Windows を必須から外し Mac のローカルの check.sh だけで確認する（2026-12-12 の途中の運用。CI が赤でも気づけない）。
 - 覆すとき: GitHub の ruleset「main」、`.github/workflows/ci.yml`、CLAUDE.md 4章。
+
+## D-123 Mac と CI の分担（るりあの指示、2026-12-12）
+- 決めたこと: **Mac でやるのは数秒〜1分で終わる軽いものだけ**: `cargo fmt`、変更したクレートだけの `cargo check -p <crate>`、プライバシーチェック、いま直している1本のテスト（`cargo test -p <crate> <テスト名> -j 2`）。**CI（GitHub）でやるのは重いもの**: clippy 全体、全テスト（`bash scripts/check.sh`）、macOS の必須チェック、mutants。Mac で全テスト・clippy 全体・check.sh は回さない。D-122 の「Mac では cargo を回さない」を、この分担に具体化して置き換える（見本を使う3テストをリードが Mac で回す例外は D-102 のまま）。
+- 理由: Mac が熱くなる（D-102）のを避けつつ、直している最中の確認は Mac の速さで回したい。
+- 覆すとき: CLAUDE.md 4章・8章、HANDOFF「担当への決まり」、ROADMAP の依頼のひな形。
+

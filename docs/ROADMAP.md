@@ -108,7 +108,7 @@
 最初に読む: CLAUDE.md、docs/<app>/SPEC.md の <AC の行>、docs/<app>/PLAN.md の <タスク>、<関係する API-NOTES>。docs/CHECKS.md は約5万字あるので全文を読まず、自分の AC の節だけを grep で引く。
 持ち場: <上の表の持ち場>。それ以外は編集しない。共有の型や公開 API の変更が要るなら、自分で直さず止めて「必要な変更」を報告する。
 同時に動いている担当: <名前と持ち場。触らない>（いなければ「なし」）
-検証: <ROADMAP の検証コマンド>。Mac では cargo build / test / clippy / check.sh を回さない（D-122）。fmt と Python の軽い検査だけ Mac で、あとは push して PR の CI（macos）で確かめる。
+検証: <ROADMAP の検証コマンド>。Mac でやるのは cargo fmt・変更したクレートだけの `cargo check -p`・privacy_check・いま直している1本のテスト（`cargo test -p <crate> <名前> -j 2`）だけ（D-123）。全テスト・clippy 全体・check.sh は回さず、push して PR の CI（macos）で確かめる。
 完了の判定: <ROADMAP の完了。無ければ「検証が通る」>
 コミット: git add <自分の変えたパス> だけ。他人の変更を git stash しない。強制 push しない。手順の [x]・docs/PROGRESS.md・CHECKS の状態欄は実装の PR に含める（docs だけの PR を別に作らない）。D-xxx で決め済みの依存は Cargo.toml に足してよい。
 報告: 通した AC・残り・必要な共有層の変更・手動確認待ちに足すもの（短く）。
