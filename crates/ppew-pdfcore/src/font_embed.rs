@@ -37,6 +37,13 @@ impl EmbeddedFont {
         format!("F{}", self.base_font.get(..6).unwrap_or_default())
     }
 
+    /// 1文字の送り幅（1/1000 em）。部分化に含めなかった文字は `None`。
+    pub fn advance(&self, c: char) -> Option<i64> {
+        let cid = self.chars.get(&c)?;
+        let i = self.widths.binary_search_by_key(cid, |(c, _)| *c).ok()?;
+        Some(self.widths[i].1)
+    }
+
     /// 内容ストリームの文字列表示 `<CID の16進> Tj`。部分化に含めなかった文字は `NoGlyph`。
     pub fn show(&self, text: &str) -> Result<String, SaveError> {
         let mut hex = String::new();
@@ -265,7 +272,19 @@ pub fn append_font(
     content: &[u8],
     limits: &Limits,
 ) -> Result<Vec<u8>, SaveError> {
-    guard(|| Ok(append(data, page, font, content, limits))).map_err(SaveError::from)?
+    append_replacing(data, page, font, content, None, limits)
+}
+
+/// [`append_font`] に加え、`original` があればページの元の内容をそのバイト列に差し替える（新しい版のストリームを足すだけで、元のバイト列は変えない）。
+pub(crate) fn append_replacing(
+    data: &[u8],
+    page: usize,
+    font: &EmbeddedFont,
+    content: &[u8],
+    original: Option<&[u8]>,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
+    guard(|| Ok(append(data, page, font, content, original, limits))).map_err(SaveError::from)?
 }
 
 fn append(
@@ -273,6 +292,7 @@ fn append(
     page: usize,
     font: &EmbeddedFont,
     content: &[u8],
+    original: Option<&[u8]>,
     limits: &Limits,
 ) -> Result<Vec<u8>, SaveError> {
     if !data.starts_with(b"%PDF-") {
@@ -335,6 +355,10 @@ fn append(
         "ToUnicode" => unicode,
     });
     let stream = new.add_object(flate(Dictionary::new(), content.to_vec()));
+    let orig = original.map(|o| {
+        inc.new_document
+            .add_object(flate(Dictionary::new(), o.to_vec()))
+    });
     inc.opt_clone_object_to_new_document(page_id)
         .map_err(|_| SaveError::Unsupported)?;
     let page = inc
@@ -342,6 +366,10 @@ fn append(
         .get_dictionary_mut(page_id)
         .map_err(|_| SaveError::Unsupported)?;
     let contents = match page.get(b"Contents").ok().cloned() {
+        _ if orig.is_some() => {
+            let o = orig.unwrap_or(stream);
+            vec![o.into(), stream.into()].into()
+        }
         None => Object::Reference(stream),
         Some(Object::Reference(id)) if is_plain_stream(data, id) => {
             vec![id.into(), stream.into()].into()

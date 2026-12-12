@@ -5,6 +5,9 @@
 //! 限界（shortcut）: 上付き・下付きは別の行になり段落が切れる。段組は行の隙間で分けるだけで、
 //! 段をまたぐ読み順は決めない。同じ大きさ・同じ間隔の「短い1行目＋本文」は1段落になる。
 
+mod edit;
+pub use edit::edit_block;
+
 use hayro::hayro_syntax::Pdf;
 use hayro::kurbo::{Affine, Point, Rect, Shape};
 use hayro_interpret::font::{Glyph, GlyphRun};
