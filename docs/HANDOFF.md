@@ -6,8 +6,8 @@
 
 ## いまの位置
 - Slides: M8 の保存は済み（SL-M8-9〜13、mutants 印なし 0）。残りは PowerPoint での目視（PROGRESS の手動確認待ち）と ⏸ SL-M8-14（判定・2.0.0）。
-- PDF M1: 1a〜1g・1i〜1o・1m（fuzz 落ち 0）・2a〜2e・3a〜3c は main（3c の mutants 回し直しは未）。**1h:** #98 で83件を殺したが、advisor が equivalent の印 8件のうち6件を認めず（mod.rs:114・scan.rs:905/1060/1073/1080・counted.rs:212）→ 同じ pdf-engine に `claude/PD-M1-1h2` で印を外してテストを足させ、`load/` の4ファイルの mutants を GitHub で回し直して `mutants_missed.py` が0件になってから [x]。
-- 次: 1h2 → 3c の mutants 回し直し（save/mod.rs）→ 4・4b（🛑 advisor の後に仮決め）→ 5a〜5d（署名）→ 6〜8b → 10a〜10c（PoC の判定・M1 の版）。
+- PDF M1: 1a〜1g・1i〜1o・1m・2a〜2e・3a〜3c・4・4b（D-124: 署名は新世代の RC 固定）・6（#102）は main か自動マージ待ち。**動いている担当:** 7a（pdf-engine、部分化フォントの書き込み）。**1h** は印7件の理由を固定済み（#100・#101）、load/ の mutants 回し直し（run 48975854431）の印なしが0なら [x]。
+- 次: 7a → 7b・7c → 5a〜5d（署名） → 8b → 10a〜10c（PoC の判定・M1 の版）。進め方は CLAUDE.md 8章「開発の進め方」（D-125）: マージを待たない・確認を取らず続ける・リードは grep しない（Sonnet／Haiku に振る）。
 - Writer（WR-M0〜）は PDF M1 の後（D-110）。Sheets は ⏸ SH-M5-7 だけ。
 
 ## 担当への決まり（毎回依頼文に書く）
