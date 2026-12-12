@@ -376,7 +376,7 @@
 - [x] **PD-M1-2e** 自作の見本（G-14。100ページの PDF・文字の PDF・日本語・英語・部分化フォント・注釈・フォーム・署名付き）を作る手段を用意する（ppew-core の PDF 書き出し `render_pdf`（crates/ppew-core/src/pdf/mod.rs:103）・reportlab・soffice での変換など。Slides の `scripts/make_fixtures.py` と同じやり方）。人の資料は入れない｜担当 pdf-engine（scripts/ に置くなら lead）｜検証 `cargo test -p ppew-pdfcore fixtures`（案）
 - [x] **PD-M1-3a** T02-a（`save::append_annotation`、編集用の読み込み `load::open_for_edit`。6000ページ・40MB・値360万で RSS 153MB・release 1.1秒） 注釈を1つ足して追記保存（D-120: 文書全体を lopdf に読まずに足せるかを先に使う。大きな文書で注釈を付けて保存するまでの RSS が 500MB 以下かのテストを入れる）。先頭のバイト列が元と同じテスト（AC-019(b)、PLAN:37-41）。保存はバイト列を返すだけ（ファイルに書くのは pdf-ui が ppew-ui::files で。D-059）｜担当 pdf-engine｜検証 `PPEW_FIXTURES=~/ppew-fixtures/pdf cargo test -p ppew-pdfcore incremental_save`（見本が無くても自作の見本で回る形に。RM:594-596）
 - [x] **PD-M1-3b** T02-b 外部ツールで確かめる: 追記保存した PDF を `pdfinfo`・`pdftoppm`・`pdftotext` が読めるか。`qpdf --check` はこの Mac に無い（2026-12-01 確認）ので、入れるかは lead が決める（CLAUDE.md 8章「外部ツールでも確かめる」）｜担当 grader｜検証 PROGRESS に結果
-- [ ] **PD-M1-3c**（D-052）3a の保存の mutants｜担当 grader → pdf-engine｜検証 印の無い missed 0件
+- [x] **PD-M1-3c**（D-052）3a の保存の mutants｜担当 grader → pdf-engine｜検証 印の無い missed 0件
 - [ ] 🛑 **PD-M1-4** T03-0 電子署名の crate（TBD-001）を G-30 の既定の答え（G-13 の (1)）で確定（0-4e の仮決めを PoC で使って確かめる）（SPEC:272、RM:588）｜担当 lead｜検証 DECISIONS に D-xxx
 - [ ] 🛑 **PD-M1-4b** テスト用の証明書の作り方を仮決め（既定の案: テストの中で毎回作り、コミットしない。B-5、C-13）｜担当 lead｜検証 DECISIONS に D-xxx、`python3 scripts/compliance.py`
 - [ ] **PD-M1-5a** T03-a 自作の証明書（.p12 を読む形）で署名欄を作って署名（追記保存で。証明書のパスワードは使い終わったら消す SPEC:173）（AC-010、PLAN:43-47）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore signature`
