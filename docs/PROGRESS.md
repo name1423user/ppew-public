@@ -54,6 +54,7 @@
 | 2026-11-20 23:58 JST | 0.1.0 | M0 3/3 | - | M0 完了（Slides）。M0-T01 /adapt、M0-T02 docs/vendor に5ライブラリ、M0-T03 workspace と空のダークウィンドウ。check.sh 合格。Linux（Xvfb＋lavapipe）でウィンドウ表示を確認。**手動確認待ち: Mac と Windows で `cargo run -p ppew-slides` の空ウィンドウ** |
 
 ## 手動確認待ち
+- PD-M1-2c: `cargo run -p ppew-pdf -- <PDF>` で1ページ目が暗い背景の中央に出る・壊れたファイルで「このファイルは開けません」が出る・開く間も窓が固まらない（目視）。
 - PD-M1-9（日本語の言語パックがある Windows 実機）: 日本語・日英混じりの認識精度（POC-004）、1ページ3秒以内（AC-018）、傾いたスキャンで枠が重なるか、`cargo test -p ppew-ocr ocr_japanese`。
 - PD-M1-8a: Mac の Vision は起動直後の初回が約28秒、2回目は約0.23秒（AC-018 は分けて測る）。
 - PD-M0-5b: `cargo run -p ppew-pdf` の空のウィンドウの目視。Cmd+Q とメニューは未配線（閉じるボタンでは終了）。
