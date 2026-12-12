@@ -211,6 +211,7 @@ fn decode(filter: Filter, data: Vec<u8>, limit: usize) -> Result<Vec<u8>, lopdf:
             let body = match data.as_slice() {
                 [cmf, flg, body @ ..]
                     if cmf & 0x0f == 8
+                        // mutants: equivalent — `|` を `^` にしても、`cmf << 8` と `flg` は同じビットを持たないので同じ
                         && (u16::from(*cmf) << 8 | u16::from(*flg)).is_multiple_of(31)
                         && flg & 0x20 == 0 =>
                 {
@@ -253,6 +254,7 @@ fn ascii85(data: &[u8], limit: usize) -> Result<Vec<u8>, lopdf::Error> {
         if *digits == 1 {
             return Err(bad());
         }
+        // mutants: equivalent — `digits == 1` は手前で返しているので、`>=` でも同じ
         if *digits > 1 {
             for _ in *digits..5 {
                 *value = *value * 85 + 84;
@@ -902,6 +904,7 @@ pub(super) fn raw(
     let ctx = ReaderContext::dummy();
     // ストリームは後ろに endstream が要る。最後のものより先は読ませない（探し直しが二乗になる）。
     const END: &[u8] = b"endstream";
+    // mutants: equivalent — 最後の endstream より先に始まるストリームは、hayro も endstream が見つからず読めない。切るのは探し直しを減らすためで、結果は同じ
     let end = data.windows(END.len()).rposition(|w| w == END);
     let data = data
         .get(..end.map_or(0, |at| at + END.len()))
@@ -1057,6 +1060,7 @@ fn object_keyword(data: &[u8], at: usize) -> bool {
 /// 文字列とコメントの中も数える（xref はどこでも指せる）。飛ばすのはストリームの本体だけ。
 pub(super) fn tokens(data: &[u8], skip_bodies: bool) -> usize {
     const END: &[u8] = b"endstream";
+    // mutants: equivalent — `last_end` が広がっても、その先に endstream は無く `end` は 0 になり、`hidden_object` は何も数えず飛ばさない（`1073` も同じ理由）
     let last_end = data.windows(END.len()).rposition(|w| w == END);
     let mut count = 0usize;
     let mut at = 0;
@@ -1070,6 +1074,7 @@ pub(super) fn tokens(data: &[u8], skip_bodies: bool) -> usize {
             && at >= start
         {
             body = None;
+            // mutants: equivalent — `at` は本体の始まりを飛び越えないので `at == start` は常に成り立つ。`last_end` が偽でも `end` は 0 になり、何も数えず飛ばさない
             if at == start && last_end.is_some_and(|last| start <= last) {
                 let rest = data.get(start..).unwrap_or_default();
                 let end = rest.windows(END.len()).position(|w| w == END);
@@ -1077,6 +1082,7 @@ pub(super) fn tokens(data: &[u8], skip_bodies: bool) -> usize {
                 let (stop, hidden) = hidden_object(data, start, start + end);
                 count = count.saturating_add(hidden);
                 (depth, comment, escaped, run) = (0, false, false, false);
+                // mutants: equivalent — `stop == at` で `continue` しても、`body` は空で、同じ位置から同じ処理に戻る
                 if stop > at {
                     at = stop;
                     continue;
@@ -1213,4 +1219,418 @@ pub(super) fn file_values(data: &[u8], limits: &Limits) -> Result<usize, OpenErr
         return Err(OpenError::TooLarge(Limit::Values));
     }
     Ok(count)
+}
+
+/// 下見の数え方そのものを、手で組んだ入力と正確な値で確かめる（変異検査用。D-052）。
+#[cfg(test)]
+mod load_security {
+    use super::*;
+
+    fn parms() -> Parms {
+        Parms::new(|_| None)
+    }
+
+    fn stages(filter: Filter, n: usize) -> Vec<(Filter, Parms)> {
+        (0..n).map(|_| (filter, parms())).collect()
+    }
+
+    fn meter(limits: &Limits) -> Meter<'_> {
+        Meter { limits, total: 0 }
+    }
+
+    #[test]
+    fn chain_stage_limit_is_exact() {
+        let n = Stream::MAX_FILTERS;
+        assert_eq!(
+            chain(stages(Filter::Flate, n)).map(|c| c.filters.len()),
+            Ok(n)
+        );
+        assert_eq!(
+            chain(stages(Filter::Flate, n + 1)).map(|c| c.filters.len()),
+            Err(OpenError::Invalid)
+        );
+        // Crypt は数えない段だが、段数には入る
+        assert_eq!(
+            chain(stages(Filter::Crypt, n)).map(|c| c.filters.len()),
+            Ok(0)
+        );
+        let mixed = vec![(Filter::Crypt, parms()), (Filter::Flate, parms())];
+        assert_eq!(chain(mixed).map(|c| c.filters.len()), Ok(1));
+    }
+
+    #[test]
+    fn lopdf_chain_limit_is_exact() {
+        let doc = Document::new();
+        let dict = |n: usize| {
+            dictionary! { "Filter" => vec![Object::Name(b"FlateDecode".to_vec()); n] }
+        };
+        let n = Stream::MAX_FILTERS;
+        assert_eq!(lopdf_chain(&doc, &dict(n)).map(|c| c.filters.len()), Ok(n));
+        assert_eq!(
+            lopdf_chain(&doc, &dict(n + 1)).map(|c| c.filters.len()),
+            Err(OpenError::Invalid)
+        );
+    }
+
+    #[test]
+    fn filter_names() {
+        for name in ["DCTDecode", "DCT", "JBIG2Decode"] {
+            assert!(matches!(filter_of(name.as_bytes()), Some(Filter::Image)));
+        }
+        assert!(matches!(filter_of(b"Crypt"), Some(Filter::Crypt)));
+        assert!(filter_of(b"Nope").is_none());
+    }
+
+    #[test]
+    fn broken_last_stage_is_empty_but_a_middle_one_is_refused() {
+        let limits = Limits::default();
+        assert_eq!(
+            meter(&limits).expand(&[Filter::Ascii85], b"v"),
+            Ok(Vec::new())
+        );
+        assert_eq!(
+            meter(&limits).expand(&[Filter::Ascii85, Filter::Ascii85], b"v"),
+            Err(OpenError::Invalid)
+        );
+    }
+
+    #[test]
+    fn ratio_is_exact() {
+        // 2 バイトが 128 バイトに（倍率 64）
+        let raw = [0x81, 0x00];
+        let limits = |max_ratio| Limits {
+            max_ratio,
+            ratio_floor_bytes: 128,
+            ..Limits::default()
+        };
+        let run = |l: &Limits| meter(l).expand(&[Filter::RunLength], &raw).map(|d| d.len());
+        assert_eq!(run(&limits(64)), Ok(128));
+        assert_eq!(run(&limits(63)), Err(OpenError::TooLarge(Limit::Ratio)));
+    }
+
+    #[test]
+    fn ccitt_rows_stand_in_for_a_missing_height() {
+        let limits = Limits {
+            max_image_pixels: 100_000,
+            ..Limits::default()
+        };
+        let m = meter(&limits);
+        assert_eq!(m.image(1, 0, Some((100, 1000))), Ok(()));
+        assert_eq!(
+            m.image(1, 0, Some((100, 1001))),
+            Err(OpenError::TooLarge(Limit::ImagePixels))
+        );
+        // 高さがあれば /Rows は見ない
+        assert_eq!(m.image(1, 5, Some((100, 1_000_000))), Ok(()));
+    }
+
+    /// 生の deflate か zlib か。見出しの判定が3つとも効くこと。
+    #[test]
+    fn flate_header_detection() {
+        let flate = |data: &[u8]| decode(Filter::Flate, data.to_vec(), 1000);
+        // 下位4bitは 8 だが、検査和が合わない生の deflate（保存の塊 "abc" と空の最後の塊）
+        let raw = [
+            0x08, 0x03, 0x00, 0xFC, 0xFF, b'a', b'b', b'c', 0x01, 0x00, 0x00, 0xFF, 0xFF,
+        ];
+        assert_eq!(flate(&raw).ok(), Some(b"abc".to_vec()));
+        // 検査和は合うが、下位4bitが 8 でない生の deflate（最後の保存の塊、23 バイト）
+        let raw = [&[0x01, 0x17, 0x00, 0xE8, 0xFF][..], &[7; 23]].concat();
+        assert_eq!(flate(&raw).ok(), Some(vec![7; 23]));
+        // 本物の zlib は見出しを外す
+        let plain = b"hello ".repeat(100);
+        let mut s = Stream::new(Dictionary::new(), plain.clone());
+        assert!(s.compress().is_ok() && s.dict.has(b"Filter"));
+        assert_eq!(flate(&s.content).ok(), Some(plain));
+    }
+
+    fn encode85(data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for chunk in data.chunks(4) {
+            let mut value = 0u32;
+            for (i, &b) in chunk.iter().enumerate() {
+                value |= u32::from(b) << (24 - 8 * i);
+            }
+            let mut digits = [0u8; 5];
+            for d in digits.iter_mut().rev() {
+                *d = (value % 85) as u8 + b'!';
+                value /= 85;
+            }
+            out.extend(&digits[..chunk.len() + 1]);
+        }
+        out
+    }
+
+    #[test]
+    fn ascii85_matches_a_reference_encoder() {
+        let data: Vec<u8> = (1..=9u8)
+            .map(|i| i.wrapping_mul(37).wrapping_add(11))
+            .collect();
+        for n in 0..=data.len() {
+            let encoded = encode85(&data[..n]);
+            assert_eq!(
+                ascii85(&encoded, 1000).ok(),
+                Some(data[..n].to_vec()),
+                "{n}"
+            );
+        }
+    }
+
+    #[test]
+    fn form_height_is_exact() {
+        let limits = Limits::default();
+        let chain = |n: u32| -> HashMap<u32, Vec<u32>> {
+            (0..n)
+                .map(|i| (i, if i + 1 < n { vec![i + 1] } else { Vec::new() }))
+                .collect()
+        };
+        let height = |n| form_height(0u32, 1, &chain(n), &mut HashMap::new(), &limits);
+        assert_eq!(height(16), Ok(16));
+        assert_eq!(height(17), Err(OpenError::TooLarge(Limit::FormDepth)));
+    }
+
+    #[test]
+    fn stream_dictionaries_count_toward_nesting() {
+        let arrays = |n: usize| (0..n).fold(Object::Integer(1), |o, _| Object::Array(vec![o]));
+        let stream = Object::Stream(Stream::new(dictionary! { "A" => arrays(3) }, Vec::new()));
+        let limits = |max_nesting_depth| Limits {
+            max_nesting_depth,
+            ..Limits::default()
+        };
+        assert_eq!(nesting(&stream, 0, &limits(4)), Ok(()));
+        assert_eq!(
+            nesting(&stream, 0, &limits(3)),
+            Err(OpenError::TooLarge(Limit::Nesting))
+        );
+    }
+
+    fn looks(data: &[u8], limits: &Limits) -> bool {
+        let mut hidden = Hidden::default();
+        hidden.look(data, limits);
+        hidden.found
+    }
+
+    #[test]
+    fn hidden_shapes() {
+        // 多すぎる = max_pages × 10
+        let limits = Limits {
+            max_pages: 1,
+            ..Limits::default()
+        };
+        assert!(looks(b"/Filter 5 0 R", &limits));
+        assert!(looks(b"/F 5 0 R", &limits));
+        assert!(!looks(b"/Filter /FlateDecode", &limits));
+        let kids = |n: usize| format!("/Kids [{}]", "1 0 R ".repeat(n)).into_bytes();
+        assert!(!looks(&kids(10), &limits));
+        assert!(looks(&kids(11), &limits));
+        let contents = |n: usize| "/Contents 1 0 R ".repeat(n).into_bytes();
+        assert!(!looks(&contents(10), &limits));
+        assert!(looks(&contents(11), &limits));
+    }
+
+    fn stream_file(blanks: &str, eol: &str, length: usize, dict: &str) -> String {
+        format!("1 0 obj\n<< /Length {length} {dict} >>\nstream{blanks}{eol}")
+    }
+
+    #[test]
+    fn declared_copy_budget_is_exact() {
+        let data = b"1 0 obj 2 0 obj 3 0 obj endobj";
+        let end = data.windows(6).position(|w| w == b"endobj").unwrap();
+        let starts: usize = (1..data.len())
+            .filter(|&i| data[i - 1] == b' ' && data[i..].starts_with(b"obj"))
+            .sum();
+        // 見出し3つが開いたまま endobj に着く
+        let copied = 3 * end - starts;
+        assert_eq!(copied, 36);
+        let limits = |max_input_bytes| Limits {
+            max_input_bytes,
+            ..Limits::default()
+        };
+        assert_eq!(declared(data, &limits(copied)), Ok(()));
+        assert_eq!(
+            declared(data, &limits(copied - 1)),
+            Err(OpenError::TooLarge(Limit::Total))
+        );
+    }
+
+    #[test]
+    fn declared_read_budget_is_exact() {
+        // "obj" の後の空白1つと辞書 5 バイトで 6
+        let data = b"obj << >>";
+        let limits = |max_total_bytes| Limits {
+            max_total_bytes,
+            ..Limits::default()
+        };
+        assert_eq!(declared(data, &limits(6)), Ok(()));
+        assert_eq!(
+            declared(data, &limits(5)),
+            Err(OpenError::TooLarge(Limit::Total))
+        );
+    }
+
+    #[test]
+    fn raw_read_budget_is_exact() {
+        // 16進の "4142" は 4 バイトで、展開すると 2 バイト
+        let data =
+            b"1 0 obj\n<< /Filter /ASCIIHexDecode /Length 4 >>\nstream\n4142\nendstream\nendobj\n";
+        let limits = |max_total_bytes| Limits {
+            max_total_bytes,
+            ..Limits::default()
+        };
+        assert_eq!(raw(data, &limits(4), |_, _| Ok(())), Ok(()));
+        assert_eq!(
+            raw(data, &limits(3), |_, _| Ok(())),
+            Err(OpenError::TooLarge(Limit::Total))
+        );
+    }
+
+    #[test]
+    fn raw_ignores_streams_after_the_last_endstream() {
+        let first = "1 0 obj\n<< /Length 1 >>\nstream\nx\nendstream\nendobj\n";
+        let open_ended = "2 0 obj\n<< /Length 1 >>\nstream\ny";
+        let calls = |data: String| {
+            let mut n = 0;
+            let r = raw(data.as_bytes(), &Limits::default(), |_, _| {
+                n += 1;
+                Ok(())
+            });
+            (r, n)
+        };
+        assert_eq!(calls(first.to_string()), (Ok(()), 1));
+        assert_eq!(calls(format!("{first}{open_ended}")), (Ok(()), 1));
+        assert_eq!(calls(open_ended.to_string()), (Ok(()), 0));
+    }
+
+    fn objstm_like(body: &str) -> Vec<u8> {
+        format!(
+            "1 0 obj\n<< /First 0 /Length {} >>\nstream\n{body}\nendstream\nendobj\n",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn object_stream_budgets_are_exact() {
+        let data = objstm_like(&"x".repeat(100));
+        let limits = |max_objstm_bytes, max_objects| Limits {
+            max_objstm_bytes,
+            max_objects,
+            ..Limits::default()
+        };
+        assert_eq!(before_hayro(&data, &limits(100, 1000)), Ok(false));
+        assert_eq!(
+            before_hayro(&data, &limits(99, 1000)),
+            Err(OpenError::TooLarge(Limit::Total))
+        );
+        // /N が無ければ、1件は目次に4バイト以上要るので 100 / 4 = 25 件まで
+        assert_eq!(before_hayro(&data, &limits(100, 25)), Ok(false));
+        assert_eq!(
+            before_hayro(&data, &limits(100, 24)),
+            Err(OpenError::TooLarge(Limit::Objects))
+        );
+    }
+
+    #[test]
+    fn token_runs() {
+        for (data, count) in [
+            (&b"abc"[..], 1),
+            (b"12", 1),
+            (b"a1", 2),
+            (b"/A.B+C-D", 1),
+            (b"/A/B", 2),
+            (b"1.5", 2),
+        ] {
+            assert_eq!(
+                tokens(data, false),
+                count,
+                "{}",
+                String::from_utf8_lossy(data)
+            );
+        }
+    }
+
+    /// 本体を飛ばした数は、本体の前と後ろを別々に数えた和と同じ。
+    fn skipped(prefix: &str, body: &str, suffix: &str) {
+        let data = [prefix, body, suffix].concat();
+        assert_eq!(
+            tokens(data.as_bytes(), true),
+            tokens(prefix.as_bytes(), true) + tokens(suffix.as_bytes(), true),
+            "{prefix:?}"
+        );
+        // 本体の中身を変えても数は変わらない
+        let other = [prefix, &"1".repeat(body.len()), suffix].concat();
+        assert_eq!(
+            tokens(other.as_bytes(), true),
+            tokens(data.as_bytes(), true),
+            "{prefix:?}"
+        );
+    }
+
+    /// 本体を飛ばさない形では、`skip_bodies` の有無で数が変わらない。
+    fn not_skipped(data: &str) {
+        assert_eq!(
+            tokens(data.as_bytes(), true),
+            tokens(data.as_bytes(), false),
+            "{data:?}"
+        );
+    }
+
+    const BODY: &str = "0 0 0 0";
+    const TAIL: &str = "\nendstream\nendobj\n";
+
+    #[test]
+    fn stream_bodies_are_skipped_from_the_right_place() {
+        for (blanks, eol) in [
+            ("", "\n"),
+            ("", "\r\n"),
+            ("", "\r"),
+            ("  ", "\n"),
+            (" \t", "\r\n"),
+        ] {
+            skipped(&stream_file(blanks, eol, BODY.len(), ""), BODY, TAIL);
+        }
+        // 後ろの見出しは本体の一部とみなさない
+        let later = format!("{TAIL}2 0 obj\n[1 2]\nendobj\n");
+        skipped(&stream_file("", "\n", BODY.len(), ""), BODY, &later);
+    }
+
+    #[test]
+    fn strings_decide_whether_a_body_is_skipped() {
+        let file = stream_file("", "\n", BODY.len(), "");
+        // 閉じた文字列の後は飛ばす（括弧の中身の長さの偶奇も）
+        skipped(&format!("(x) {file}"), BODY, TAIL);
+        skipped(&format!("(xy) {file}"), BODY, TAIL);
+        skipped(&format!("(a\\) b) {file}"), BODY, TAIL);
+        skipped(&format!("(a(b)c) {file}"), BODY, TAIL);
+        // 閉じていない文字列の中は飛ばさない（`\)` は閉じない。文字列の外の `\` は何もしない）
+        not_skipped(&format!("(a\\) {file}{BODY}{TAIL}"));
+        not_skipped(&format!("\\({file}{BODY}{TAIL}"));
+        // 二重の `\\` の後の `)` は閉じる
+        skipped(&format!("(a\\\\) {file}"), BODY, TAIL);
+    }
+
+    #[test]
+    fn hidden_objects_in_bodies() {
+        // 本体の中の見出しの後ろに `[` があれば、そこから数え直す
+        let data = b"xx 1 0 obj [0 0]";
+        assert_eq!(hidden_object(data, 0, data.len()), (7, 1));
+        // 範囲の外の `[` は見ない
+        let data = b"1 0 obj [";
+        assert_eq!(hidden_object(data, 0, 8), (8, 1));
+        // コメントの中の `[` は見ない
+        let data = b"1 0 obj %x[0]\n";
+        assert_eq!(hidden_object(data, 0, data.len()), (data.len(), 1));
+        // 何も無ければ、そのまま終わりまで
+        assert_eq!(hidden_object(b"abc", 0, 3), (3, 0));
+    }
+
+    #[test]
+    fn hidden_object_tokens_are_counted_once() {
+        // 本体の中に隠れた物が見つかったら、その見出しの前までを飛ばして数え直す
+        let prefix = stream_file("", "\n", 15, "");
+        let body = "xx 1 0 obj [0 0";
+        let data = format!("{prefix}{body}{TAIL}");
+        let from = prefix.len() + body.find("obj").unwrap();
+        let expected = tokens(prefix.as_bytes(), true) + 1 + tokens(&data.as_bytes()[from..], true);
+        assert_eq!(tokens(data.as_bytes(), true), expected);
+    }
 }

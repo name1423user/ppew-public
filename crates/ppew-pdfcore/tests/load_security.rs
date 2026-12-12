@@ -1496,4 +1496,45 @@ mod load_security {
             assert_eq!(open(&file, &Limits::default()), Ok(()));
         }
     }
+
+    #[test]
+    fn stream_dictionaries_count_toward_nesting() {
+        // 辞書は流れの見出し1段 + 配列 n 段
+        let nested = |n: usize| {
+            with(stream(
+                &format!("/A {}{}", "[".repeat(n), "]".repeat(n)),
+                b"x",
+            ))
+        };
+        boundary(&nested(63), &nested(64), &Limits::default(), Limit::Nesting);
+    }
+
+    /// 節は枚数に入れない。根は /Type が無くても、途中は /Type /Pages なら節。
+    #[test]
+    fn page_tree_nodes_are_not_pages() {
+        let limits = Limits {
+            max_pages: 1,
+            ..Limits::default()
+        };
+        let no_type = build(&[obj(CATALOG), obj("<< /Kids [3 0 R] /Count 1 >>"), obj(PAGE)]);
+        assert_eq!(open(&no_type, &limits), Ok(()));
+        let middle = build(&[
+            obj(CATALOG),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj("<< /Type /Pages /Parent 2 0 R /Kids [4 0 R] /Count 1 >>"),
+            obj("<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 100] >>"),
+        ]);
+        assert_eq!(open(&middle, &limits), Ok(()));
+        // /Kids を持っても /Type /Pages でなければページ
+        let page_with_kids = build(&[
+            obj(CATALOG),
+            obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>"),
+            obj(PAGE),
+            obj("<< /Type /Page /Parent 2 0 R /Kids [] >>"),
+        ]);
+        assert_eq!(
+            open(&page_with_kids, &limits),
+            Err(OpenError::TooLarge(Limit::Pages))
+        );
+    }
 }
