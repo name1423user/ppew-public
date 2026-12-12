@@ -162,10 +162,10 @@
 | crates/ppew-ooxml/src/pml/mod.rs | `saturate`（`v < 0` を `<=`） | equivalent | 違うのは v == 0 だけで、0 は i64 に収まるので使われない。同じ行の `==`・`>` はテストで殺す（SH-M5-1m-j） |
 | crates/ppew-ooxml/src/save.rs | `sync_parent`（関数全体） | untested | 親フォルダの fsync は電源断のあとにしか効かず、テストで観測できない（SH-M5-1m-k。1m-l で印を `#[cfg(unix)]` の後・`fn` の直前へ移した。`delete !` も開くフォルダが変わるだけで観測できない） |
 | crates/ppew-ooxml/src/save_pml/mod.rs | `fix_sections`（直前のスライドの区分けを探す `*i == p`） | equivalent | 割り当て済みの区分けはどれも prev 以下なので、どれを見つけても `.max(prev)` で prev になる（SH-M5-1m-k） |
-| crates/ppew-pdfcore/src/load/counted.rs | `load`（`xref_recovery == Reconstructed \|\| Encrypt` の `\|\|`） | equivalent | `/Encrypt` が残る文書は lopdf が復号できず中身を読み飛ばすので、作り直しても木は得られず、最後の読み直しが同じ文書を返す。Reconstructed だけのときも、強制の作り直しは lopdf の自動の作り直しと同じ結果 |
-| crates/ppew-pdfcore/src/load/mod.rs | `open_hayro`（`PasswordProtected` の腕） | equivalent | `/Encrypt` があれば手前の `before_hayro` が lopdf の下見も通し、パスワードの失敗はそこで `Password` になる。この腕には届かない |
-| crates/ppew-pdfcore/src/load/scan.rs | `decode`（zlib 見出しの `cmf << 8 \| flg`） | equivalent | `\|` と `^` は、`cmf << 8` と `flg` が同じビットを持たないので同じ |
-| crates/ppew-pdfcore/src/load/scan.rs | `ascii85`（`flush` の `*digits > 1`） | equivalent | `digits == 1` は手前で返しているので `>=` でも同じ |
-| crates/ppew-pdfcore/src/load/scan.rs | `raw`（最後の endstream の探し `w == END`） | equivalent | 最後の endstream より先に始まるストリームは hayro も読めない。切るのは探し直しを減らすためで結果は同じ |
-| crates/ppew-pdfcore/src/load/scan.rs | `tokens`（`last_end` の探し `w == END`・`at == start && last_end…` の `&&`） | equivalent | `at` は本体の始まりを飛び越えない。`last_end` が広がっても先に endstream は無く、`end` は 0 で `hidden_object` は何も数えず飛ばさない |
-| crates/ppew-pdfcore/src/load/scan.rs | `tokens`（`stop > at`） | equivalent | `stop == at` で `continue` しても `body` は空で、同じ位置から同じ処理に戻る |
+| crates/ppew-pdfcore/src/load/counted.rs | `load`（`Reconstructed \|\| Encrypt` の `\|\|`） | equivalent | `Reconstructed` だけなら強制の作り直しは自動の作り直しと同じ関数で同じ文書。`Encrypt` だけ（パスワード待ち）なら lopdf は読めない物を読み飛ばし（reader.rs `should_rebuild`）作り直しても木は得られず、失敗は捨てて同じ読み直しを返す。前提は `a_locked_file_has_nothing_to_rebuild` で固定 |
+| crates/ppew-pdfcore/src/load/mod.rs | `open_hayro`（`PasswordProtected` の腕） | untested | 守りの腕。`/Encrypt` を #xx で書いても・xref ストリームや追記の trailer にだけ置いても、手前の `before_hayro` が先に `Password` にするので届かない（`encrypt_cannot_hide_from_the_scan` で固定） |
+| crates/ppew-pdfcore/src/load/scan.rs | `decode`（zlib 見出しの `cmf << 8 \| flg`） | equivalent | `cmf << 8` は上位 8 ビット、`flg` は u8 を広げた値で下位 8 ビットだけ。重ならないので `\|` と `^` は同じ |
+| crates/ppew-pdfcore/src/load/scan.rs | `ascii85`（`flush` の `*digits > 1`） | equivalent | `digits == 1` は 1 つ上の `if` で返すので、届く値は 0 か 2 以上。`>` と `>=` は同じ答え |
+| crates/ppew-pdfcore/src/load/scan.rs | `raw`（最後の endstream の探し `w == END`） | equivalent | hayro-syntax の stream.rs は endstream を必ず要り（332・356・350 行）、手前から始まるストリームの最初の endstream は切り取りの内側にある。先から始まる物はどちらでも読めない。切るのは探し直しを減らすだけ |
+| crates/ppew-pdfcore/src/load/scan.rs | `tokens`（`last_end` の探し `w == END`・`at == start && last_end…` の `&&`） | equivalent | `last_end` が偽でも変異は `end` が 0 で何も数えず飛ばさず、元と同じく本体を普通に数える（数え漏れ無し。境目は `unskipped_body_values_are_counted`）。`at` は始まりを飛び越えない。変わるのは深さ等の状態の戻しだけで、数には効かない |
+| crates/ppew-pdfcore/src/load/scan.rs | `tokens`（`stop > at`） | equivalent | `stop == at` で `continue` しても `body` は空にしてあり、同じ処理を 1 回余分に回すだけ（無限ループにならない） |

@@ -211,7 +211,7 @@ fn decode(filter: Filter, data: Vec<u8>, limit: usize) -> Result<Vec<u8>, lopdf:
             let body = match data.as_slice() {
                 [cmf, flg, body @ ..]
                     if cmf & 0x0f == 8
-                        // mutants: equivalent — `|` を `^` にしても、`cmf << 8` と `flg` は同じビットを持たないので同じ
+                        // mutants: equivalent — `cmf` は u8 を広げた u16 で `cmf << 8` の下位 8 ビットは 0、`flg` は u8 を広げた値で上位 8 ビットが 0。重ならないので `|` と `^` は同じ
                         && (u16::from(*cmf) << 8 | u16::from(*flg)).is_multiple_of(31)
                         && flg & 0x20 == 0 =>
                 {
@@ -254,7 +254,7 @@ fn ascii85(data: &[u8], limit: usize) -> Result<Vec<u8>, lopdf::Error> {
         if *digits == 1 {
             return Err(bad());
         }
-        // mutants: equivalent — `digits == 1` は手前で返しているので、`>=` でも同じ
+        // mutants: equivalent — `digits == 1` は 1 つ上の `if` で `Err` を返しているので、ここに届く値は 0 か 2 以上。`> 1` と `>= 1` は 0 と 2 以上で同じ答え
         if *digits > 1 {
             for _ in *digits..5 {
                 *value = *value * 85 + 84;
@@ -904,7 +904,7 @@ pub(super) fn raw(
     let ctx = ReaderContext::dummy();
     // ストリームは後ろに endstream が要る。最後のものより先は読ませない（探し直しが二乗になる）。
     const END: &[u8] = b"endstream";
-    // mutants: equivalent — 最後の endstream より先に始まるストリームは、hayro も endstream が見つからず読めない。切るのは探し直しを減らすためで、結果は同じ
+    // mutants: equivalent — hayro-syntax の stream.rs は `endstream` を必ず要り（`forward_tag(b"endstream")?` 332・356 行）、/Length が合わないときも `find_needle(tail, b"endstream")?`（350 行）で最初の物を探す。最後の endstream より先から始まるストリームはどちらでも読めず、手前から始まる物は最初の endstream が必ず切り取りの内側にあるので、切っても結果は同じ（探し直しを減らすだけ）
     let end = data.windows(END.len()).rposition(|w| w == END);
     let data = data
         .get(..end.map_or(0, |at| at + END.len()))
@@ -1060,7 +1060,7 @@ fn object_keyword(data: &[u8], at: usize) -> bool {
 /// 文字列とコメントの中も数える（xref はどこでも指せる）。飛ばすのはストリームの本体だけ。
 pub(super) fn tokens(data: &[u8], skip_bodies: bool) -> usize {
     const END: &[u8] = b"endstream";
-    // mutants: equivalent — `last_end` が広がっても、その先に endstream は無く `end` は 0 になり、`hidden_object` は何も数えず飛ばさない（`1073` も同じ理由）
+    // mutants: equivalent — `last_end` が偽（本体の先に endstream が無い）のとき、元は本体を飛ばさず普通に数える。変異は `end` が 0 になり `hidden_object` は何も数えず飛ばさないので、やはり普通に数える（数え漏れは無い）。変わるのは深さ・コメント・`run` を戻すことだけで、`count` はこれらに依らない。値の数が境目になる入力は `unskipped_body_values_are_counted` で固定
     let last_end = data.windows(END.len()).rposition(|w| w == END);
     let mut count = 0usize;
     let mut at = 0;
@@ -1074,7 +1074,7 @@ pub(super) fn tokens(data: &[u8], skip_bodies: bool) -> usize {
             && at >= start
         {
             body = None;
-            // mutants: equivalent — `at` は本体の始まりを飛び越えないので `at == start` は常に成り立つ。`last_end` が偽でも `end` は 0 になり、何も数えず飛ばさない
+            // mutants: equivalent — `at` は本体の始まりを飛び越えない（飛ぶのは `stop` の 1 回だけで、その直前に `body` を空にする）ので `at == start` は常に成り立つ。後ろは上の `last_end` の変異と同じ：本体の先に endstream が無ければ `end` は 0 で、元と同じく本体を普通に数える
             if at == start && last_end.is_some_and(|last| start <= last) {
                 let rest = data.get(start..).unwrap_or_default();
                 let end = rest.windows(END.len()).position(|w| w == END);
@@ -1082,7 +1082,7 @@ pub(super) fn tokens(data: &[u8], skip_bodies: bool) -> usize {
                 let (stop, hidden) = hidden_object(data, start, start + end);
                 count = count.saturating_add(hidden);
                 (depth, comment, escaped, run) = (0, false, false, false);
-                // mutants: equivalent — `stop == at` で `continue` しても、`body` は空で、同じ位置から同じ処理に戻る
+                // mutants: equivalent — `stop == at` で `continue` しても、この回で `body` は空にしてあるので、上の塊は飛ばされ、同じ位置から同じ処理に戻るだけ（無限ループにならない）。`stop > at` と `stop >= at` の差は、同じ処理を 1 回余分に回すだけ
                 if stop > at {
                     at = stop;
                     continue;
@@ -1632,5 +1632,30 @@ mod load_security {
         let from = prefix.len() + body.find("obj").unwrap();
         let expected = tokens(prefix.as_bytes(), true) + 1 + tokens(&data.as_bytes()[from..], true);
         assert_eq!(tokens(data.as_bytes(), true), expected);
+    }
+
+    /// 本体の先に endstream が無ければ、本体の値も数える。上限は数えた数でちょうど・1つ超え。
+    #[test]
+    fn unskipped_body_values_are_counted() {
+        let head = stream_file("", "\n", 100, "");
+        let data = format!("{head}{}", "0 ".repeat(50));
+        assert!(tokens(data.as_bytes(), true) >= tokens(head.as_bytes(), true) + 50);
+        assert_eq!(
+            tokens(data.as_bytes(), true),
+            tokens(data.as_bytes(), false)
+        );
+        let n = tokens(data.as_bytes(), true);
+        let limits = |max_values| Limits {
+            max_values,
+            ..Limits::default()
+        };
+        assert_eq!(file_values(data.as_bytes(), &limits(n)), Ok(n));
+        assert_eq!(
+            file_values(data.as_bytes(), &limits(n - 1)),
+            Err(OpenError::TooLarge(Limit::Values))
+        );
+        // 先に endstream がある本体は飛ばす（比べる対象）
+        let closed = format!("{head}{}{TAIL}", "0 ".repeat(50));
+        assert!(tokens(closed.as_bytes(), true) < n);
     }
 }
