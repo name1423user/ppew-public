@@ -1,0 +1,321 @@
+//! 文字の編集の土台（PD-M1-6、POC-003）。hayro の解釈から文字の位置を取り、行と段落を推定する。
+//!
+//! 座標はページの左上が原点・下向きが正・単位は pt（回転したページは見た目の向き）。
+//! 判定できない所（表・斜め・縦書き・重なり・Unicode が取れない文字）は [`EditUnit::SingleLine`] にする。
+//! 限界（shortcut）: 上付き・下付きは別の行になり段落が切れる。段組は行の隙間で分けるだけで、
+//! 段をまたぐ読み順は決めない。同じ大きさ・同じ間隔の「短い1行目＋本文」は1段落になる。
+
+use hayro::hayro_syntax::Pdf;
+use hayro::kurbo::{Affine, Point, Rect, Shape};
+use hayro_interpret::font::{Glyph, GlyphRun};
+use hayro_interpret::hayro_cmap::{BfString, WritingMode};
+use hayro_interpret::{
+    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
+    InterpreterCache, InterpreterSettings, SoftMask, TransformExt, interpret_page,
+};
+
+use crate::load::{Limit, Limits, OpenError, guard};
+
+/// 1行単位の編集になるときに見せる文言（SPEC:149）。
+pub const SINGLE_LINE_NOTICE: &str = "この部分は1行ずつの編集になります";
+
+/// 編集の単位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditUnit {
+    /// 段落として流し込み直せる。
+    Paragraph,
+    /// 判定できないので1行ずつ（[`SINGLE_LINE_NOTICE`]）。
+    SingleLine,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextLine {
+    pub text: String,
+    pub x0: f64,
+    pub x1: f64,
+    pub baseline: f64,
+    pub font_size: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextBlock {
+    pub unit: EditUnit,
+    pub lines: Vec<TextLine>,
+}
+
+struct G {
+    text: String,
+    x: f64,
+    end: f64,
+    y: f64,
+    size: f64,
+    unmapped: bool,
+}
+
+struct Collector {
+    max_chars: usize,
+    count: usize,
+    over: bool,
+    glyphs: Vec<G>,
+    odd: Vec<TextLine>,
+}
+
+impl<'a> Device<'a> for Collector {
+    fn draw_path(&mut self, _: &hayro::kurbo::BezPath, _: DrawProps<'a>, _: &DrawMode) {}
+    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn push_transparency_group(
+        &mut self,
+        _: f32,
+        _: Option<SoftMask<'a>>,
+        _: BlendMode,
+        _: bool,
+        _: bool,
+    ) {
+    }
+    fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
+        if matches!(mode, DrawMode::Invisible) || self.over {
+            return;
+        }
+        let gl = run.glyphs();
+        self.count += gl.len();
+        if self.count > self.max_chars {
+            self.over = true;
+            return;
+        }
+        let vertical = !matches!(run.writing_mode(), WritingMode::Horizontal);
+        let mut items = Vec::with_capacity(gl.len());
+        let mut upright = !vertical;
+        for pg in gl {
+            let t: Affine = props.transform * pg.transform();
+            let [a, b, c, d, e, f] = t.as_coeffs();
+            let size = c.hypot(d) * 1000.0;
+            if !(size.is_finite() && size > 0.1 && e.is_finite() && f.is_finite()) {
+                continue;
+            }
+            // 上下左右とも反っていない向き（y は下向きなので d < 0）だけを横書きとみなす。
+            upright &= a > 0.0 && d < 0.0 && b.abs() < 0.02 * a;
+            let (text, unmapped) = match pg.as_unicode() {
+                Some(BfString::Char(ch)) => (ch.to_string(), false),
+                Some(BfString::String(s)) => (s, false),
+                None => ("\u{FFFD}".to_string(), true),
+            };
+            // 次の字の原点までを幅とする。最後の字だけは輪郭の右端（空白は 0.25 em）。
+            let origin = t * Point::ORIGIN;
+            let right = match &**pg {
+                Glyph::Outline(o) => {
+                    let bb = (t * o.outline()).bounding_box();
+                    if bb.is_finite() && bb.x1 > origin.x {
+                        bb.x1
+                    } else {
+                        origin.x + size * 0.25
+                    }
+                }
+                Glyph::Type3(_) => origin.x + size * 0.5,
+            };
+            items.push((
+                G {
+                    text,
+                    x: origin.x,
+                    end: right,
+                    y: origin.y,
+                    size,
+                    unmapped,
+                },
+                t,
+            ));
+        }
+        for i in 0..items.len().saturating_sub(1) {
+            let next = items[i + 1].0.x;
+            if next > items[i].0.x {
+                items[i].0.end = next;
+            }
+        }
+        let gs: Vec<G> = items.into_iter().map(|(g, _)| g).collect();
+        if gs.is_empty() {
+            return;
+        }
+        if upright {
+            self.glyphs.extend(gs);
+        } else {
+            let x0 = gs.iter().map(|g| g.x).fold(f64::INFINITY, f64::min);
+            let x1 = gs.iter().map(|g| g.end).fold(f64::NEG_INFINITY, f64::max);
+            self.odd.push(TextLine {
+                text: gs.iter().map(|g| g.text.as_str()).collect(),
+                x0,
+                x1,
+                baseline: gs[0].y,
+                font_size: gs[0].size,
+            });
+        }
+    }
+    fn draw_image(&mut self, _: Image<'a, '_>, _: ImageDrawProps<'a>) {}
+    fn pop_clip(&mut self) {}
+    fn pop_transparency_group(&mut self) {}
+}
+
+/// 1ページの文字を、編集の単位ごとのまとまり（上から下・左から右の順）にして返す。
+/// 見えない文字（OCR の層）は含めない。上限（文字数・行数）を超えたら `TooLarge`。
+pub fn page_text_blocks(
+    pdf: &Pdf,
+    index: usize,
+    limits: &Limits,
+) -> Result<Vec<TextBlock>, OpenError> {
+    guard(|| {
+        let page = pdf.pages().get(index).ok_or(OpenError::Invalid)?;
+        let cache = InterpreterCache::new();
+        let target = Rect::new(0.0, 0.0, f64::from(u16::MAX), f64::from(u16::MAX));
+        let mut ctx = Context::new(
+            page.initial_transform(true).to_kurbo(),
+            target,
+            &cache,
+            page.xref(),
+            InterpreterSettings::default(),
+        );
+        let mut c = Collector {
+            max_chars: limits.max_text_chars,
+            count: 0,
+            over: false,
+            glyphs: Vec::new(),
+            odd: Vec::new(),
+        };
+        interpret_page(page, &mut ctx, &mut c);
+        if c.over {
+            return Err(OpenError::TooLarge(Limit::TextChars));
+        }
+        let blocks = blocks_from(c.glyphs, c.odd);
+        if blocks.iter().map(|b| b.lines.len()).sum::<usize>() > limits.max_text_lines {
+            return Err(OpenError::TooLarge(Limit::TextLines));
+        }
+        Ok(blocks)
+    })
+}
+
+fn blocks_from(mut gs: Vec<G>, odd: Vec<TextLine>) -> Vec<TextBlock> {
+    gs.sort_by(|a, b| a.y.total_cmp(&b.y));
+    let mut rows: Vec<Vec<G>> = Vec::new();
+    for g in gs {
+        match rows.last_mut() {
+            Some(r)
+                if r.last()
+                    .is_some_and(|l| (g.y - l.y).abs() <= 0.3 * g.size.min(l.size)) =>
+            {
+                r.push(g)
+            }
+            _ => rows.push(vec![g]),
+        }
+    }
+    let mut plain: Vec<TextLine> = Vec::new();
+    let mut single: Vec<TextLine> = odd;
+    for mut row in rows {
+        row.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let mut frags: Vec<(Vec<G>, bool)> = Vec::new();
+        for g in row {
+            let split = match frags.last_mut() {
+                Some((f, bad)) => {
+                    let p = &f[f.len() - 1];
+                    if g.x < p.end - 0.5 * p.size {
+                        *bad = true; // 重なり
+                    }
+                    g.x - p.end > 2.0 * p.size.max(g.size)
+                }
+                None => true,
+            };
+            if split {
+                frags.push((vec![g], false));
+            } else if let Some((f, _)) = frags.last_mut() {
+                f.push(g);
+            }
+        }
+        let multi = frags.len() > 1;
+        for (f, overlap) in frags {
+            let bad = multi || overlap || f.iter().any(|g| g.unmapped);
+            let line = line_of(&f);
+            if bad {
+                single.push(line)
+            } else {
+                plain.push(line)
+            }
+        }
+    }
+    let mut out: Vec<TextBlock> = group_paragraphs(plain)
+        .into_iter()
+        .map(|lines| TextBlock {
+            unit: EditUnit::Paragraph,
+            lines,
+        })
+        .chain(single.into_iter().map(|l| TextBlock {
+            unit: EditUnit::SingleLine,
+            lines: vec![l],
+        }))
+        .collect();
+    out.sort_by(|a, b| {
+        let (p, q) = (&a.lines[0], &b.lines[0]);
+        p.baseline
+            .total_cmp(&q.baseline)
+            .then(p.x0.total_cmp(&q.x0))
+    });
+    out
+}
+
+fn line_of(f: &[G]) -> TextLine {
+    let mut text = String::new();
+    let mut prev: Option<&G> = None;
+    for g in f {
+        if let Some(p) = prev
+            && g.x - p.end > 0.25 * p.size
+            && !text.ends_with(' ')
+            && !g.text.starts_with(' ')
+        {
+            text.push(' ');
+        }
+        text.push_str(&g.text);
+        prev = Some(g);
+    }
+    TextLine {
+        text,
+        x0: f.iter().map(|g| g.x).fold(f64::INFINITY, f64::min),
+        x1: f.iter().map(|g| g.end).fold(f64::NEG_INFINITY, f64::max),
+        baseline: f.iter().map(|g| g.y).sum::<f64>() / f.len() as f64,
+        font_size: f.iter().map(|g| g.size).fold(0.0, f64::max),
+    }
+}
+
+/// 上から下に並んだ（`baseline` 昇順）横書きの行を段落に分ける。
+/// 続くのは、大きさが同じ・行の間隔が 0.8〜1.8 倍・間隔が揃う・左がそろう（1行目だけ字下げ可）・
+/// 前の行が右端まで届いている（短い行は段落の終わり）とき。
+pub fn group_paragraphs(mut lines: Vec<TextLine>) -> Vec<Vec<TextLine>> {
+    lines.sort_by(|a, b| {
+        a.baseline
+            .total_cmp(&b.baseline)
+            .then(a.x0.total_cmp(&b.x0))
+    });
+    let mut groups: Vec<Vec<TextLine>> = Vec::new();
+    for l in lines {
+        match groups.last_mut() {
+            Some(g) if continues(g, &l) => g.push(l),
+            _ => groups.push(vec![l]),
+        }
+    }
+    groups
+}
+
+fn continues(g: &[TextLine], l: &TextLine) -> bool {
+    let Some(prev) = g.last() else { return false };
+    let size = prev.font_size;
+    let gap = l.baseline - prev.baseline;
+    if (l.font_size - size).abs() > 0.05 * size || gap < 0.8 * size || gap > 1.8 * size {
+        return false;
+    }
+    if l.x0 > prev.x1 {
+        return false;
+    }
+    let left_ok = match g.get(1) {
+        Some(body) => {
+            let gap0 = body.baseline - g[0].baseline;
+            (gap - gap0).abs() <= 0.15 * gap0 && (l.x0 - body.x0).abs() <= 0.5 * size
+        }
+        None => (l.x0 - prev.x0).abs() <= 3.0 * size,
+    };
+    let edge = g.iter().map(|x| x.x1).fold(f64::NEG_INFINITY, f64::max);
+    left_ok && prev.x1 >= edge - 3.0 * size
+}

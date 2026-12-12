@@ -37,6 +37,9 @@ pub enum Limit {
     Values,
     Pages,
     ImagePixels,
+    /// 1ページから取り出す文字の数・行の数（text_edit）。
+    TextChars,
+    TextLines,
 }
 
 impl std::fmt::Display for OpenError {
@@ -202,11 +205,37 @@ mod load_security {
         assert_eq!((l.max_objects, l.max_pages), (1_000_000, 10_000));
         assert_eq!(l.max_values, 500_000);
         assert_eq!(l.max_image_pixels, 24_000_000);
+        assert_eq!((l.max_text_chars, l.max_text_lines), (100_000, 5_000));
     }
 
     #[test]
     fn scanned_values_ignore_the_default_limit() {
         let data = format!("%PDF-1.7\n1 0 obj\n[{}]\nendobj\n", "0 ".repeat(600_000));
         assert!(scanned_values(data.as_bytes()).is_ok_and(|n| n > 500_000));
+    }
+
+    /// 編集用の読み込みの入力上限は、ちょうどなら通り、1バイト超えたら断る。
+    #[test]
+    fn open_for_edit_input_limit_is_exact() {
+        let mut doc = lopdf::Document::with_version("1.7");
+        let pages = doc.new_object_id();
+        doc.objects.insert(
+            pages,
+            lopdf::dictionary! { "Type" => "Pages", "Kids" => Vec::<lopdf::Object>::new(), "Count" => 0 }
+                .into(),
+        );
+        let root = doc.add_object(lopdf::dictionary! { "Type" => "Catalog", "Pages" => pages });
+        doc.trailer.set("Root", root);
+        let mut data = Vec::new();
+        doc.save_to(&mut data).unwrap();
+        let limits = |max_input_bytes| Limits {
+            max_input_bytes,
+            ..Limits::default()
+        };
+        assert!(open_for_edit(&data, &limits(data.len())).is_ok());
+        assert_eq!(
+            open_for_edit(&data, &limits(data.len() - 1)).map(drop),
+            Err(OpenError::TooLarge(Limit::Input))
+        );
     }
 }

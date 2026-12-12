@@ -506,4 +506,45 @@ mod load_security {
         assert!(loaded.trailer.has(b"Encrypt") && !has_page_tree(&loaded));
         assert_ne!(loaded.xref_recovery, Some(XrefRecovery::Reconstructed));
     }
+
+    /// 編集用の読み込みで残る物と空になる物を、1つずつ確かめる。
+    #[test]
+    fn edit_load_keeps_only_the_structure() {
+        let mut doc = Document::with_version("1.7");
+        let mut add = |o: Object| doc.add_object(o);
+        let kept = [
+            add(dictionary! { "Type" => "Catalog" }.into()),
+            add(dictionary! { "Type" => "Pages" }.into()),
+            add(dictionary! { "Type" => "Page" }.into()),
+            add(dictionary! { "Kids" => Vec::<Object>::new() }.into()),
+            add(dictionary! { "MediaBox" => vec![0.into(), 0.into(), 9.into(), 9.into()] }.into()),
+            add(dictionary! { "Contents" => (1, 0) }.into()),
+            add(Object::Array(vec![Object::Reference((1, 0))])),
+            add(Object::Array(Vec::new())),
+        ];
+        let dropped = [
+            add(dictionary! { "Type" => "Font", "BaseFont" => "Helvetica" }.into()),
+            add(dictionary! { "Subtype" => "Link" }.into()),
+            add(Object::Array(vec![1.into(), 2.into()])),
+            add(Object::Array(vec![Object::Reference((1, 0)), 2.into()])),
+            add(Object::string_literal("text")),
+            add(Object::Integer(7)),
+            add(Stream::new(dictionary! { "Type" => "XObject" }, b"abc".to_vec()).into()),
+        ];
+        let mut data = Vec::new();
+        doc.save_to(&mut data).unwrap();
+        let loaded = load_for_edit(&data, &Limits::default()).unwrap();
+        for id in kept {
+            assert!(
+                loaded.objects.get(&id).is_some_and(|o| !o.is_null()),
+                "残る: {id:?}"
+            );
+        }
+        for id in dropped {
+            assert!(
+                loaded.objects.get(&id).is_none_or(Object::is_null),
+                "空になる: {id:?}"
+            );
+        }
+    }
 }
