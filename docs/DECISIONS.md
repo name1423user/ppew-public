@@ -389,3 +389,9 @@ AC-028（全ページ表示で 500MB 以下）から逆に決める（空の画�
 ## D-121 コメントの保存の細部（仮決め（自走）、2026-12-09、SL-M8-9・10）
 - 新しい作者は、同じ名前の既存の作者がいれば使い回す（PowerPoint のアカウントの作者も含む）。コメントを全部消しても空の `cmLst` の部品は残す。図形への `deMkLst` は `a16:creationId` を持つ `p:sp` にだけ書き、ほかはスライドに付ける。開いた時に読めなかったコメントの変更・部品の形が想定と違う・作者の部品が壊れたままの追加は `Unsupported` で断る。
 - アドバイザーには確認していない。
+
+## D-122 CI の必須を privacy・docs・macOS に、Mac では重い cargo を回さない（るりあの指示、2026-12-12）
+- 決めたこと: (1) ruleset「main」の必須チェックは privacy・docs・macos（windows は外したまま）。`ci.yml` の windows ジョブは手動実行だけにして止める（Windows 対応に入るとき戻す）。(2) PR の前に Mac で `bash scripts/check.sh` を回す決まりはやめ、cargo の build・test・clippy は GitHub の CI（macos）に任せる（D-109「Mac で回してよい」を取り消し、D-102 に戻す。見本を使う3つのテストだけはリードが Mac で回す）。(3) `ci.yml` の concurrency は PR のときだけ古い実行を取り消す（main への push は sha ごとの別グループ）。直前は main の実行が次のマージで毎回 cancelled になり、macOS が最後まで回らなかった。(4) DECISIONS で決め済みの依存は担当が足してよい（CLAUDE.md 0章）。
+- 理由: 今は Mac だけを使い、Windows は将来。macOS を必須にすれば、Mac でビルドしなくてもマージ前に壊れが分かる。待ちは担当を並行で動かして吸収する。
+- 捨てた案: macOS・Windows を必須から外し Mac のローカルの check.sh だけで確認する（2026-12-12 の途中の運用。CI が赤でも気づけない）。
+- 覆すとき: GitHub の ruleset「main」、`.github/workflows/ci.yml`、CLAUDE.md 4章。
