@@ -1,0 +1,404 @@
+//! 既存の PDF に部分化したフォントを足す土台（PD-M1-7a、D-120）。文字の編集・OCR の文字の層・フォームの見た目で共用する。
+//!
+//! フォントのバイト列は呼び出し側が渡す（ファイルもネットワークも読まない）。文字の配置は ppew-core の仕事で、
+//! ここは文字 → グリフ ID の対応・部分化・追記する物の組み立てだけ。
+//!
+//! 限界（上げるとき）: TrueType の輪郭（glyf）だけ。CFF（OTTO）は断る。足せるのは `/Resources` が
+//! ページに直接書かれているページだけ（間接参照・親から引き継ぐ物は `Unsupported`。編集用に読む文書がページの木だけのため）。
+//! 内容は元の内容の後ろに足す（元の `q`/`Q` が崩れていると効果が崩れる）。
+
+use std::collections::BTreeMap;
+
+use lopdf::{Dictionary, IncrementalDocument, Object, Stream, dictionary};
+use subsetter::GlyphRemapper;
+
+use crate::load::{Limits, guard, open_for_edit};
+use crate::save::SaveError;
+
+/// 部分化したフォント。`ABCDEF+名前` の名前で、使う文字のグリフだけを持つ。
+#[derive(Debug, Clone)]
+pub struct EmbeddedFont {
+    /// `ABCDEF+名前`。
+    pub base_font: String,
+    /// 部分化した TrueType（PDF の埋め込み専用。他では使えない）。
+    pub data: Vec<u8>,
+    /// 文字 → CID（部分化後のグリフ ID）。
+    chars: BTreeMap<char, u16>,
+    /// (CID, 幅 1/1000 em)。
+    widths: Vec<(u16, i64)>,
+    bbox: [i64; 4],
+    ascent: i64,
+    descent: i64,
+}
+
+impl EmbeddedFont {
+    /// ページの /Font に入れる名前（`/` なし）。接頭辞が文書内で重ならない限り重ならない。
+    pub fn resource_name(&self) -> String {
+        format!("F{}", self.base_font.get(..6).unwrap_or_default())
+    }
+
+    /// 内容ストリームの文字列表示 `<CID の16進> Tj`。部分化に含めなかった文字は `NoGlyph`。
+    pub fn show(&self, text: &str) -> Result<String, SaveError> {
+        let mut hex = String::new();
+        for c in text.chars() {
+            let cid = self.chars.get(&c).ok_or(SaveError::NoGlyph(c))?;
+            hex.push_str(&format!("{cid:04X}"));
+        }
+        Ok(format!("<{hex}> Tj"))
+    }
+}
+
+fn be16(d: &[u8], o: usize) -> Option<u16> {
+    Some(u16::from_be_bytes(d.get(o..o + 2)?.try_into().ok()?))
+}
+fn be32(d: &[u8], o: usize) -> Option<usize> {
+    Some(u32::from_be_bytes(d.get(o..o + 4)?.try_into().ok()?) as usize)
+}
+fn be16s(d: &[u8], o: usize) -> Option<i64> {
+    be16(d, o).map(|v| i64::from(v as i16))
+}
+
+fn table<'a>(font: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
+    for i in 0..usize::from(be16(font, 4)?) {
+        let r = 12 + 16 * i;
+        if font.get(r..r + 4)? == tag {
+            let off = be32(font, r + 8)?;
+            return font.get(off..off.checked_add(be32(font, r + 12)?)?);
+        }
+    }
+    None
+}
+
+/// Unicode の cmap の部分表（形式 12 を優先、無ければ 4）。
+fn unicode_subtable(cmap: &[u8]) -> Option<&[u8]> {
+    let mut best: Option<(u8, usize)> = None;
+    for i in 0..usize::from(be16(cmap, 2)?) {
+        let r = 4 + 8 * i;
+        let (pid, eid) = (be16(cmap, r)?, be16(cmap, r + 2)?);
+        let off = be32(cmap, r + 4)?;
+        if !(pid == 0 || (pid == 3 && (eid == 1 || eid == 10))) {
+            continue;
+        }
+        let rank = match be16(cmap, off)? {
+            12 => 2,
+            4 => 1,
+            _ => continue,
+        };
+        if best.is_none_or(|(b, _)| rank > b) {
+            best = Some((rank, off));
+        }
+    }
+    cmap.get(best?.1..)
+}
+
+fn glyph_of(sub: &[u8], c: char) -> Option<u16> {
+    let c = c as u32;
+    let gid = match be16(sub, 0)? {
+        12 => {
+            let mut found = None;
+            for g in 0..be32(sub, 12)? {
+                let o = 16 + 12 * g;
+                let (s, e) = (be32(sub, o)? as u32, be32(sub, o + 4)? as u32);
+                if (s..=e).contains(&c) {
+                    found = Some(be32(sub, o + 8)? as u32 + (c - s));
+                    break;
+                }
+            }
+            u16::try_from(found?).ok()?
+        }
+        4 => {
+            let c = u16::try_from(c).ok()?;
+            let seg2 = usize::from(be16(sub, 6)?);
+            let (end, start) = (14, 16 + seg2);
+            let (delta, range) = (16 + 2 * seg2, 16 + 3 * seg2);
+            let mut gid = None;
+            for i in (0..seg2).step_by(2) {
+                if c > be16(sub, end + i)? {
+                    continue;
+                }
+                let s = be16(sub, start + i)?;
+                if c >= s {
+                    let d = be16(sub, delta + i)?;
+                    let ro = usize::from(be16(sub, range + i)?);
+                    gid = if ro == 0 {
+                        Some(c.wrapping_add(d))
+                    } else {
+                        let g = be16(sub, range + i + ro + 2 * usize::from(c - s))?;
+                        (g != 0).then_some(g.wrapping_add(d))
+                    };
+                }
+                break;
+            }
+            gid?
+        }
+        _ => return None,
+    };
+    (gid != 0).then_some(gid)
+}
+
+/// 文字から作る6文字の大文字の接頭辞（同じ文字の集まりなら同じ）。
+fn tag(chars: &BTreeMap<char, u16>) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for c in chars.keys() {
+        h = (h ^ u64::from(*c as u32)).wrapping_mul(0x100000001b3);
+    }
+    (0..6)
+        .map(|_| {
+            let l = char::from(b'A' + (h % 26) as u8);
+            h /= 26;
+            l
+        })
+        .collect()
+}
+
+/// `font`（TrueType の .ttf。可変フォントは標準の太さ）から `text` の文字だけのグリフを持つ部分化フォントを作る。
+/// `name` は PostScript 名（英数字と `-` だけ）。フォントに無い文字は `NoGlyph`、部分化できなければ `Font`。
+pub fn embed_subset(font: &[u8], name: &str, text: &str) -> Result<EmbeddedFont, SaveError> {
+    let ok = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    if !ok || text.is_empty() || !font.starts_with(&[0, 1, 0, 0]) {
+        return Err(if text.is_empty() {
+            SaveError::Invalid
+        } else {
+            SaveError::Font
+        });
+    }
+    let sub = table(font, b"cmap")
+        .and_then(unicode_subtable)
+        .ok_or(SaveError::Font)?;
+    let mut remapper = GlyphRemapper::new();
+    let mut chars = BTreeMap::new();
+    let mut olds = Vec::new();
+    for c in text.chars() {
+        if chars.contains_key(&c) {
+            continue;
+        }
+        let old = glyph_of(sub, c).ok_or(SaveError::NoGlyph(c))?;
+        chars.insert(c, remapper.remap(old));
+        olds.push((old, remapper.remap(old)));
+    }
+    let data = guard(|| Ok(subsetter::subset_with_variations(font, 0, &[], &remapper)))
+        .map_err(|_| SaveError::Font)?
+        .map_err(|_| SaveError::Font)?;
+    let (head, hhea, hmtx) = (
+        table(font, b"head"),
+        table(font, b"hhea"),
+        table(font, b"hmtx"),
+    );
+    let (head, hhea, hmtx) = head
+        .zip(hhea)
+        .zip(hmtx)
+        .map(|((a, b), c)| (a, b, c))
+        .ok_or(SaveError::Font)?;
+    let upm = i64::from(be16(head, 18).filter(|&u| u > 0).ok_or(SaveError::Font)?);
+    let em = |v: i64| v * 1000 / upm;
+    let metrics = usize::from(be16(hhea, 34).filter(|&n| n > 0).ok_or(SaveError::Font)?);
+    let mut widths = Vec::new();
+    for (old, cid) in olds {
+        let adv = be16(hmtx, 4 * usize::from(old).min(metrics - 1)).ok_or(SaveError::Font)?;
+        widths.push((cid, em(i64::from(adv))));
+    }
+    widths.sort_unstable();
+    let g = |o| be16s(head, o).map(em).ok_or(SaveError::Font);
+    Ok(EmbeddedFont {
+        base_font: format!("{}+{name}", tag(&chars)),
+        data,
+        chars,
+        widths,
+        bbox: [g(36)?, g(38)?, g(40)?, g(42)?],
+        ascent: be16s(hhea, 4).map(em).ok_or(SaveError::Font)?,
+        descent: be16s(hhea, 6).map(em).ok_or(SaveError::Font)?,
+    })
+}
+
+fn to_unicode(font: &EmbeddedFont) -> String {
+    let mut entries: Vec<_> = font.chars.iter().map(|(c, cid)| (*cid, *c)).collect();
+    entries.sort_unstable();
+    let mut out = String::from(
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\
+         /CMapName /Adobe-Identity-UCS def /CMapType 2 def\n\
+         1 begincodespacerange <0000> <FFFF> endcodespacerange\n",
+    );
+    for block in entries.chunks(100) {
+        out.push_str(&format!("{} beginbfchar\n", block.len()));
+        for (cid, c) in block {
+            let u: String = c
+                .encode_utf16(&mut [0; 2])
+                .iter()
+                .map(|w| format!("{w:04X}"))
+                .collect();
+            out.push_str(&format!("<{cid:04X}> <{u}>\n"));
+        }
+        out.push_str("endbfchar\n");
+    }
+    out.push_str("endcmap end end");
+    out
+}
+
+fn flate(dict: Dictionary, data: Vec<u8>) -> Stream {
+    let mut s = Stream::new(dict, data);
+    let _ = s.compress(); // 失敗しても圧縮しないまま足せる
+    s
+}
+
+/// `id` が配列でなく直接ファイルに書かれたストリームか（編集用の文書は他の物を持たないので、元のバイト列で見る）。
+fn is_plain_stream(data: &[u8], id: lopdf::ObjectId) -> bool {
+    let key = format!("{} {} obj", id.0, id.1).into_bytes();
+    let at = data
+        .windows(key.len())
+        .enumerate()
+        .filter(|(i, w)| *w == key && (*i == 0 || data[i - 1].is_ascii_whitespace()));
+    let Some((i, _)) = at.last() else {
+        return false;
+    };
+    data[i + key.len()..]
+        .iter()
+        .find(|b| !b.is_ascii_whitespace())
+        == Some(&b'<')
+}
+
+/// `data`（PDF）の `page` に部分化フォントを足し、`content`（そのフォントを `/<resource_name> サイズ Tf` で使う内容ストリームの断片）を
+/// ページの内容の後ろに足した新しいバイト列を返す。先頭の `data.len()` バイトは `data` と同じ。
+pub fn append_font(
+    data: &[u8],
+    page: usize,
+    font: &EmbeddedFont,
+    content: &[u8],
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
+    guard(|| Ok(append(data, page, font, content, limits))).map_err(SaveError::from)?
+}
+
+fn append(
+    data: &[u8],
+    page: usize,
+    font: &EmbeddedFont,
+    content: &[u8],
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
+    if !data.starts_with(b"%PDF-") {
+        return Err(SaveError::Unsupported);
+    }
+    let doc = open_for_edit(data, limits)?;
+    if doc.xref_recovery.is_some() {
+        return Err(SaveError::Unsupported);
+    }
+    if page >= limits.max_pages {
+        return Err(SaveError::NoPage);
+    }
+    let page_id = doc.page_iter().nth(page).ok_or(SaveError::NoPage)?;
+    let mut inc = IncrementalDocument::create_from(data.to_vec(), doc);
+    let new = &mut inc.new_document;
+    let file = new.add_object(flate(
+        dictionary! { "Length1" => font.data.len() as i64 },
+        font.data.clone(),
+    ));
+    let [x1, y1, x2, y2] = font.bbox;
+    let descriptor = new.add_object(dictionary! {
+        "Type" => "FontDescriptor",
+        "FontName" => Object::Name(font.base_font.clone().into_bytes()),
+        "Flags" => 4,
+        "FontBBox" => vec![x1.into(), y1.into(), x2.into(), y2.into()],
+        "ItalicAngle" => 0,
+        "Ascent" => font.ascent,
+        "Descent" => font.descent,
+        "CapHeight" => font.ascent,
+        "StemV" => 80,
+        "FontFile2" => file,
+    });
+    let w: Vec<Object> = font
+        .widths
+        .iter()
+        .flat_map(|(cid, w)| [Object::from(i64::from(*cid)), vec![Object::from(*w)].into()])
+        .collect();
+    let base = Object::Name(font.base_font.clone().into_bytes());
+    let cid_font = new.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "CIDFontType2",
+        "BaseFont" => base.clone(),
+        "CIDSystemInfo" => dictionary! {
+            "Registry" => Object::string_literal("Adobe"),
+            "Ordering" => Object::string_literal("Identity"),
+            "Supplement" => 0,
+        },
+        "FontDescriptor" => descriptor,
+        "CIDToGIDMap" => "Identity",
+        "DW" => 1000,
+        "W" => w,
+    });
+    let unicode = new.add_object(flate(Dictionary::new(), to_unicode(font).into_bytes()));
+    let type0 = new.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type0",
+        "BaseFont" => base,
+        "Encoding" => "Identity-H",
+        "DescendantFonts" => vec![cid_font.into()],
+        "ToUnicode" => unicode,
+    });
+    let stream = new.add_object(flate(Dictionary::new(), content.to_vec()));
+    inc.opt_clone_object_to_new_document(page_id)
+        .map_err(|_| SaveError::Unsupported)?;
+    let page = inc
+        .new_document
+        .get_dictionary_mut(page_id)
+        .map_err(|_| SaveError::Unsupported)?;
+    let contents = match page.get(b"Contents").ok().cloned() {
+        None => Object::Reference(stream),
+        Some(Object::Reference(id)) if is_plain_stream(data, id) => {
+            vec![id.into(), stream.into()].into()
+        }
+        Some(Object::Array(mut a)) => {
+            a.push(stream.into());
+            a.into()
+        }
+        Some(_) => return Err(SaveError::Unsupported),
+    };
+    let Ok(Object::Dictionary(res)) = page.get_mut(b"Resources") else {
+        return Err(SaveError::Unsupported);
+    };
+    if !res.has(b"Font") {
+        res.set("Font", Dictionary::new());
+    }
+    match res.get_mut(b"Font") {
+        Ok(Object::Dictionary(fonts)) => fonts.set(font.resource_name(), type0),
+        _ => return Err(SaveError::Unsupported),
+    }
+    page.set("Contents", contents);
+    let mut out = Vec::with_capacity(data.len() + font.data.len() + 4096);
+    inc.save_to(&mut out).map_err(|_| SaveError::Unsupported)?;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 形式 4: 'A'..='C' は idDelta で GID 5..=7、'x'(0x78) は idRangeOffset 経由で GID 9。
+    #[test]
+    fn cmap_format4_lookup() {
+        let mut t: Vec<u8> = Vec::new();
+        let w = |t: &mut Vec<u8>, v: u16| t.extend(v.to_be_bytes());
+        // format, length, language, segCountX2, searchRange, entrySelector, rangeShift
+        for v in [4, 0, 0, 6, 0, 0, 0] {
+            w(&mut t, v);
+        }
+        for v in [0x43, 0x78, 0xFFFF] {
+            w(&mut t, v); // endCode
+        }
+        w(&mut t, 0); // reservedPad
+        for v in [0x41, 0x78, 0xFFFF] {
+            w(&mut t, v); // startCode
+        }
+        for v in [5u16.wrapping_sub(0x41), 0, 1] {
+            w(&mut t, v); // idDelta
+        }
+        for v in [0, 4, 0] {
+            w(&mut t, v); // idRangeOffset（2 つ目は glyphIdArray の先頭を指す）
+        }
+        w(&mut t, 9); // glyphIdArray
+        assert_eq!(glyph_of(&t, 'A'), Some(5));
+        assert_eq!(glyph_of(&t, 'C'), Some(7));
+        assert_eq!(glyph_of(&t, 'x'), Some(9));
+        assert_eq!(glyph_of(&t, 'D'), None);
+        assert_eq!(glyph_of(&t, '日'), None);
+    }
+}

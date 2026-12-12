@@ -31,6 +31,8 @@ hayro-syntax = "=0.10.0"
 hayro-interpret = "=0.10.0"
 hayro = { version = "=0.10.0", default-features = false }
 lopdf = { version = "=0.48.0", default-features = false }
+# フォントの部分化（krilla 経由で Cargo.lock に既にある版）。PDF への書き込みは ppew-pdfcore だけ
+subsetter = "=0.2.6"
 
 # cargo mutants 専用（.cargo/mutants.toml）。デバッグ情報を出さず、ビルドとリンクを軽くする。
 [profile.mutants]

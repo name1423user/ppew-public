@@ -384,7 +384,7 @@
 - [ ] **PD-M1-5c** T03-c 外部ツールで確かめる: 5a で署名した PDF と、5a の後に 3a で注釈を足した PDF を `pdfsig`（この Mac にある）で検証し、署名が有効のままか（POC-002 の自動で確かめられる部分。Acrobat での確認は手動確認待ち、SPEC:72）｜担当 grader｜検証 PROGRESS に結果
 - [ ] **PD-M1-5d**（D-052）5a・5b の mutants（署名の作成と検証）｜担当 grader → pdf-engine｜検証 印の無い missed 0件
 - [ ] **PD-M1-6** T04-a 文字の並びから段落を推定する。判定できない所は1行単位にする印（SPEC:149）（POC-003、PLAN:49-53）｜担当 pdf-engine｜検証 `PPEW_FIXTURES=~/ppew-fixtures/pdf cargo test -p ppew-pdfcore text_edit_poc`
-- [ ] **PD-M1-7a** T04-b 既存の PDF に部分化したフォントを書き込む土台（1つだけ作る。文字の編集 AC-017・OCR の文字の層 AC-018・フォームの見た目 AC-008 で共用。CLAUDE.md 2章「同じ操作を別々に実装しない」）。krilla は新しい文書を作る道具（docs/vendor/krilla/API-NOTES.md:3）なので、部分化（SPEC:192「krilla の部分化（subsetter）」）を使って lopdf で書き込む方法を 4b と krilla の資料で確かめる。共用 crate の公開 API を足す必要があれば止めて報告｜担当 pdf-engine（parley・krilla は render と相談）｜検証 `cargo test -p ppew-pdfcore font_embed`（案）
+- [x] **PD-M1-7a** T04-b 既存の PDF に部分化したフォントを書き込む土台（1つだけ作る。文字の編集 AC-017・OCR の文字の層 AC-018・フォームの見た目 AC-008 で共用。CLAUDE.md 2章「同じ操作を別々に実装しない」）。krilla は新しい文書を作る道具（docs/vendor/krilla/API-NOTES.md:3）なので、部分化（SPEC:192「krilla の部分化（subsetter）」）を使って lopdf で書き込む方法を 4b と krilla の資料で確かめる。共用 crate の公開 API を足す必要があれば止めて報告｜担当 pdf-engine（parley・krilla は render と相談）｜検証 `cargo test -p ppew-pdfcore font_embed`（案）
 - [ ] **PD-M1-7b** T04-c 段落内で文字を足して流し込み直す（文字の配置は ppew-core の parley。下書き:39）（POC-003、AC-016）｜担当 pdf-engine｜検証 `PPEW_FIXTURES=~/ppew-fixtures/pdf cargo test -p ppew-pdfcore text_edit_poc`
 - [ ] **PD-M1-7c** T04-d 部分化フォントに無い文字は同じ系統のフォント、無ければ同梱の Noto Sans JP（D-006）で 7a を使って入れ、そのことを返す（AC-017、SPEC:129）｜担当 pdf-engine｜検証 同上
 - [x] **PD-M1-8a**（PR #59） T05-a Mac の Vision で認識し、文字と枠（ページ上の位置）を返す（ppew-ocr は認識だけ。言語は日本語・英語）（AC-018、PLAN:55-59、SPEC:130）｜担当 pdf-ocr｜検証 `cargo test -p ppew-ocr ocr_japanese`
