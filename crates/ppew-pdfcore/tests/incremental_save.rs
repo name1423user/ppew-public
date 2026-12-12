@@ -200,6 +200,26 @@ fn incremental_save_refuses_what_it_cannot_append() {
     );
 }
 
+/// 利用者に見せる文言: 空でなく、種類ごとに違う（Display の変異を殺す）。
+#[test]
+fn save_error_messages_are_distinct_and_nonempty() {
+    let all = [
+        SaveError::NoPage,
+        SaveError::Invalid,
+        SaveError::Unsupported,
+        SaveError::Open(OpenError::TooLarge(Limit::Input)),
+    ];
+    let texts: Vec<String> = all.iter().map(ToString::to_string).collect();
+    assert!(texts.iter().all(|t| !t.is_empty()));
+    for (i, a) in texts.iter().enumerate() {
+        assert!(texts[i + 1..].iter().all(|b| a != b), "{texts:?}");
+    }
+    assert!(texts[0].contains("ページ"));
+    assert!(texts[1].contains("注釈"));
+    assert!(texts[2].contains("追記保存"));
+    assert_eq!(texts[3], OpenError::TooLarge(Limit::Input).to_string());
+}
+
 /// 外部ツール（3b の前取り）。入っていなければ飛ばす。
 #[test]
 fn incremental_save_is_readable_by_poppler_tools() {
