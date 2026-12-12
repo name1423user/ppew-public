@@ -1188,6 +1188,24 @@ fn hidden_object(data: &[u8], start: usize, end: usize) -> (usize, usize) {
     (end, headers)
 }
 
+/// 編集用の読み込みの下見: 見出しごとに区切り、1つの物が作る値の数を上限に当てる。
+/// ファイル全体の数（`file_values`）は、大きな普通の文書で上限を超えるので使わない。
+// shortcut: 区切りは見出しの位置で、xref が見出しのない所を指す形は測れない。最後の物は最後の endobj まで
+pub(super) fn object_values(data: &[u8], limits: &Limits) -> Result<(), OpenError> {
+    let end = data
+        .windows(6)
+        .rposition(|w| w == b"endobj")
+        .map_or(data.len(), |at| at + 6);
+    let starts: Vec<usize> = (0..end).filter(|&at| object_keyword(data, at)).collect();
+    for (i, &at) in starts.iter().enumerate() {
+        let stop = starts.get(i + 1).copied().unwrap_or(end);
+        if tokens(data.get(at..stop).unwrap_or_default(), true) > limits.max_values {
+            return Err(OpenError::TooLarge(Limit::Values));
+        }
+    }
+    Ok(())
+}
+
 /// ファイルに直接書かれた値の下見。
 pub(super) fn file_values(data: &[u8], limits: &Limits) -> Result<usize, OpenError> {
     let count = tokens(data, true);
