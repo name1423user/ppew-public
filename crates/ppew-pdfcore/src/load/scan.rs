@@ -904,7 +904,7 @@ pub(super) fn raw(
     let ctx = ReaderContext::dummy();
     // ストリームは後ろに endstream が要る。最後のものより先は読ませない（探し直しが二乗になる）。
     const END: &[u8] = b"endstream";
-    // mutants: equivalent — hayro-syntax の stream.rs は `endstream` を必ず要り（`forward_tag(b"endstream")?` 332・356 行）、/Length が合わないときも `find_needle(tail, b"endstream")?`（350 行）で最初の物を探す。最後の endstream より先から始まるストリームはどちらでも読めず、手前から始まる物は最初の endstream が必ず切り取りの内側にあるので、切っても結果は同じ（探し直しを減らすだけ）
+    // mutants: equivalent — hayro-syntax の stream.rs は `endstream` を必ず要り（`forward_tag(b"endstream")?` 332・356 行）、/Length が合わないときも `find_needle(tail, b"endstream")?`（350 行）で最初の物を探す。最後の endstream より先から始まるストリームはどちらでも読めず、手前から始まる物は最初の endstream が必ず切り取りの内側にあるので、切っても結果は同じ（探し直しを減らすだけ）。`count_values` から呼ぶ lopdf の経路でも、lopdf は endstream の無いオブジェクトストリームを読まない（相互参照が正しくても作り直しでも。`lopdf_cannot_read_an_unterminated_object_stream` で固定）
     let end = data.windows(END.len()).rposition(|w| w == END);
     let data = data
         .get(..end.map_or(0, |at| at + END.len()))

@@ -1594,4 +1594,94 @@ mod load_security {
         );
         locked(&update);
     }
+
+    /// 相互参照ストリームの後ろに、endstream の無い圧縮したオブジェクトストリーム（中は `n` 個の値の配列）を置く。
+    /// 最後の endstream より先なので、`raw` は切って展開しない。
+    fn unterminated_objstm(n: usize, terminated: bool) -> Vec<u8> {
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in [CATALOG, ONE_PAGE, PAGE].iter().enumerate() {
+            offsets.push(out.len());
+            out.extend(format!("{} 0 obj\n{body}\nendobj\n", i + 1).bytes());
+        }
+        let content = deflate(format!("6 0 [{}]", "0 ".repeat(n)).as_bytes());
+        let xref_at = out.len();
+        let head = "5 0 obj\n<< /Type /XRef /Size 7 /W [1 4 2] /Root 1 0 R /Length 49 >>\nstream\n";
+        let tail = "\nendstream\nendobj\n";
+        let objstm_at = xref_at + head.len() + 49 + tail.len();
+        let entry = |t: u8, a: usize, b: u16| {
+            let mut e = vec![t];
+            e.extend((a as u32).to_be_bytes());
+            e.extend(b.to_be_bytes());
+            e
+        };
+        let mut table = entry(0, 0, 65535);
+        for o in offsets.iter().copied().chain([objstm_at, xref_at]) {
+            table.extend(entry(1, o, 0));
+        }
+        table.extend(entry(2, 4, 0));
+        out.extend(head.bytes());
+        out.extend(table);
+        out.extend(tail.bytes());
+        out.extend(
+            format!(
+                "4 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /Length {} >>\nstream\n",
+                content.len()
+            )
+            .bytes(),
+        );
+        out.extend(content);
+        out.extend(b"\n");
+        if terminated {
+            out.extend(b"endstream\n");
+        }
+        out.extend(b"endobj\nstartxref\n");
+        out.extend(format!("{xref_at}\n%%EOF\n").bytes());
+        out
+    }
+
+    /// 最後の endstream より先を `raw` が切っても、lopdf も endstream の無いオブジェクトストリームを
+    /// 読まない（相互参照が正しくても、壊れて作り直すときも）ので、値の数の上限をすり抜けない。
+    #[test]
+    fn lopdf_cannot_read_an_unterminated_object_stream() {
+        let broken = |mut data: Vec<u8>| {
+            let at = data.windows(10).rposition(|w| w == b"startxref\n").unwrap();
+            data.truncate(at + 10);
+            data.extend(b"7\n%%EOF\n");
+            data
+        };
+        let limits = Limits {
+            max_values: 100,
+            ..Limits::default()
+        };
+        for rebuilt in [false, true] {
+            let make = |terminated| {
+                let data = unterminated_objstm(1000, terminated);
+                if rebuilt { broken(data) } else { data }
+            };
+            // 比べる対象: endstream があれば中の値が数えられて断る（ちょうど・1つ超え）
+            let closed = make(true);
+            let doc = lopdf::Document::load_mem(&closed).unwrap();
+            assert!(doc.objects.contains_key(&(6, 0)), "{rebuilt}");
+            assert_eq!(
+                open_lopdf(&closed, "", &limits).map(drop),
+                Err(OpenError::TooLarge(Limit::Values))
+            );
+            let at = |max_values| Limits {
+                max_values,
+                ..Limits::default()
+            };
+            let opens = |n| open_lopdf(&closed, "", &at(n)).map(drop);
+            // 開ける最小の上限（読んだ実数も数えるので、下見の数より大きい）
+            let exact = (101..20_000).find(|&n| opens(n).is_ok()).unwrap();
+            assert!(exact >= 1000, "{exact}");
+            assert_eq!(opens(exact - 1), Err(OpenError::TooLarge(Limit::Values)));
+            // endstream が無ければ lopdf は読まない（中身の 6 番どころか 4 番も無い）
+            let open_ended = make(false);
+            let doc = lopdf::Document::load_mem(&open_ended).unwrap();
+            assert!(!doc.objects.contains_key(&(4, 0)), "{rebuilt}");
+            assert!(!doc.objects.contains_key(&(6, 0)), "{rebuilt}");
+            assert_eq!(open_lopdf(&open_ended, "", &limits).map(drop), Ok(()));
+        }
+    }
 }
