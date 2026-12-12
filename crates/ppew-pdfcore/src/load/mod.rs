@@ -128,7 +128,7 @@ pub fn open_hayro(
             drop(open_lopdf(&data, password, limits)?);
         }
         let pdf = hayro_syntax::Pdf::new_with_password(data, password).map_err(|e| match e {
-            // mutants: equivalent — `/Encrypt` があれば手前の `before_hayro` が lopdf の下見も通し、パスワードの失敗はそこで `Password` になる。この腕には届かない
+            // mutants: untested — 守りの腕。`/Encrypt` を #xx で書いても・xref ストリームや追記の trailer にだけ置いても、手前の `before_hayro` が先に `Password` にするので届かない（`encrypt_cannot_hide_from_the_scan` で固定）
             hayro_syntax::LoadPdfError::Decryption(
                 hayro_syntax::DecryptionError::PasswordProtected,
             ) => OpenError::Password,
