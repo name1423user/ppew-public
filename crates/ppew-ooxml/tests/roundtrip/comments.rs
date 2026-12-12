@@ -702,3 +702,193 @@ fn comments_roundtrip_external() {
         println!("comments_roundtrip_external: ok");
     }
 }
+
+// ---- SL-M8-12: mutants run 48203878449 の missed を殺すテスト ----
+
+fn id_of(cm: &str) -> String {
+    cm.split('"').nth(1).unwrap().to_owned()
+}
+
+fn assert_odd(r: Result<Vec<u8>, ppew_ooxml::SaveError>) {
+    match r {
+        Err(ppew_ooxml::SaveError::Unsupported(m)) => assert!(m.contains("この形"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+const NS_A_DECL: &str = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#;
+const NS_P188_DECL: &str =
+    r#"xmlns:p188="http://schemas.microsoft.com/office/powerpoint/2018/8/main""#;
+
+/// 同じ内容の2つのコメントも違う識別子になり、本文が違えば識別子も違う。既存の識別子とは重ならない。
+#[test]
+fn comments_roundtrip_ids_are_distinct() {
+    let (pkg, base) = open("comments.pptx");
+    let part1 = format!("/{PART1}");
+    let save = |pres: &Presentation, pkg: &Package, base: &Presentation| {
+        let after = open_package_bytes(
+            save_presentation_to_vec(pkg, base, pres).unwrap(),
+            &Limits::default(),
+        )
+        .unwrap();
+        part_text(&after, &part1)
+    };
+    // 同一内容を2つ（同じ種から作る識別子が重なる）
+    let s = save(
+        &apply(&base, [add(0, 2, "Bob"), add(0, 3, "Bob")]),
+        &pkg,
+        &base,
+    );
+    let (a, b) = (id_of(&cm(&s, 2)), id_of(&cm(&s, 3)));
+    assert_ne!(a, b);
+
+    // 本文だけが違えば識別子が違う
+    let one = save(&apply(&base, [add(0, 2, "Bob")]), &pkg, &base);
+    let mut other = add(0, 2, "Bob");
+    if let Op::InsertComment { comment, .. } = &mut other {
+        comment.body = body("別の本文");
+    }
+    let two = save(&apply(&base, [other]), &pkg, &base);
+    assert_ne!(id_of(&cm(&one, 2)), id_of(&cm(&two, 2)));
+
+    // 既存のコメントがその識別子を持っていても避ける
+    let x = id_of(&cm(&one, 2));
+    let (pkg2, base2) = patched(PART1, |s| {
+        s.replacen("{C0000000-0000-4000-8000-000000000001}", &x, 1)
+    });
+    let s = save(&apply(&base2, [add(0, 2, "Bob")]), &pkg2, &base2);
+    assert_eq!(id_of(&cm(&s, 0)), x);
+    assert_ne!(id_of(&cm(&s, 2)), x);
+}
+
+/// 本文の改行は `a:br` になる。
+#[test]
+fn comments_roundtrip_newline_is_br() {
+    let (pkg, base) = open("comments.pptx");
+    let mut op = add(0, 2, "Bob");
+    if let Op::InsertComment { comment, .. } = &mut op {
+        comment.body = body("上\n下");
+    }
+    let bytes = save_presentation_to_vec(&pkg, &base, &apply(&base, [op])).unwrap();
+    let after = open_package_bytes(bytes, &Limits::default()).unwrap();
+    let new = cm(&part_text(&after, &format!("/{PART1}")), 2);
+    let (up, br, down) = (new.find("上"), new.find("<a:br/>"), new.find("下"));
+    assert!(up < br && br < down && up.is_some(), "{new}");
+}
+
+/// 作者の識別子が部品にあれば名前が違ってもそれを使う（作者は増えない）。
+#[test]
+fn comments_roundtrip_author_by_id() {
+    let (pkg, base) = open("comments.pptx");
+    let mut op = add(0, 2, "別の名前");
+    if let Op::InsertComment { comment, .. } = &mut op {
+        comment.author.id = BOB.into();
+    }
+    let bytes = save_presentation_to_vec(&pkg, &base, &apply(&base, [op])).unwrap();
+    let after = open_package_bytes(bytes, &Limits::default()).unwrap();
+    let changed: Vec<String> = changed_parts(&pkg, &after).into_iter().collect();
+    assert_eq!(changed, vec![format!("/{PART1}")]);
+    let new = cm(&part_text(&after, &format!("/{PART1}")), 2);
+    assert!(new.contains(&format!(r#"authorId="{BOB}""#)), "{new}");
+}
+
+/// 新しいコメントの部品の名前が既にあるときは別の名前にする。
+#[test]
+fn comments_roundtrip_new_part_name_taken() {
+    let (pkg, base) = patched("ppt/slides/_rels/slide1.xml.rels", |s| {
+        s.replace(
+            "2018/10/relationships/comments",
+            "2018/10/relationships/other",
+        )
+    });
+    assert!(base.slides[0].comments.is_empty());
+    let (after, _) = check(&pkg, &base, &apply(&base, [add(0, 0, "Bob")]));
+    let part = comment_part_of(&after, 1).unwrap();
+    assert_ne!(part, format!("/{PART1}"));
+    assert_eq!(
+        part_text(&after, &format!("/{PART1}")),
+        part_text(&pkg, &format!("/{PART1}"))
+    );
+}
+
+/// 創作 ID の無いスライドに作る値は、部品名から決まる奇数。
+#[test]
+fn comments_roundtrip_made_creation_id() {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let (pkg, base) = open("basic.pptx");
+    let pres = apply(&base, [add(0, 0, "A"), add(1, 0, "A")]);
+    let (after, _) = check(&pkg, &base, &pres);
+    for n in 1..=2 {
+        let mut h = DefaultHasher::new();
+        format!("/ppt/slides/slide{n}.xml").hash(&mut h);
+        let want = (h.finish() as u32) | 1;
+        let cid = slide_cid(&part_text(&after, &format!("/ppt/slides/slide{n}.xml")));
+        assert_eq!(cid, want);
+    }
+}
+
+/// 読めなかったコメントの断りは、他の種類の警告や他のスライドの警告では出ない。
+#[test]
+fn comments_roundtrip_unread_message() {
+    let (pkg, base) = patched(PART1, |s| s.replace("p188:cmLst", "p188:other"));
+    let pres = apply(&base, [add(0, 0, "Bob")]);
+    match save_presentation_to_vec(&pkg, &base, &pres) {
+        Err(ppew_ooxml::SaveError::Unsupported(m)) => assert!(m.contains("開いた時に読めなかった")),
+        other => panic!("{other:?}"),
+    }
+    let (pkg, mut base) = open("comments.pptx");
+    for (kind, slide) in [
+        (LoadWarningKind::BrokenNotes, 0),
+        (LoadWarningKind::BrokenComments, 1),
+    ] {
+        base.warnings.push(LoadWarning {
+            kind,
+            slide: Some(slide),
+        });
+    }
+    let pres = apply(&base, [add(0, 2, "Bob")]);
+    save_presentation_to_vec(&pkg, &base, &pres).unwrap();
+}
+
+/// 理解しない形の部品（根・名前空間が違う）は書き直さない。
+#[test]
+fn comments_roundtrip_odd_roots_are_refused() {
+    // コメントの部品の `a:` の宣言が違う
+    let (pkg, base) = patched(PART1, |s| {
+        s.replacen(NS_A_DECL, r#"xmlns:a="urn:other""#, 1)
+    });
+    assert_odd(save_presentation_to_vec(
+        &pkg,
+        &base,
+        &apply(&base, [add(0, 2, "Bob")]),
+    ));
+    // 変えるコメントが無ければ書き直さないので通る（並べ替えだけの違い）
+    let mut swapped = base.clone();
+    swapped.slides[0].comments.swap(0, 1);
+    let bytes = save_presentation_to_vec(&pkg, &base, &swapped).unwrap();
+    let after = open_package_bytes(bytes, &Limits::default()).unwrap();
+    assert!(!changed_parts(&pkg, &after).contains(&format!("/{PART1}")));
+
+    // 作者の部品: `a:` の宣言・根の名前・p188 の宣言のどれか1つだけ違っても断る
+    for f in [
+        (NS_A_DECL, r#"xmlns:a="urn:other""#),
+        ("authorLst", "authorLstX"),
+        (NS_P188_DECL, r#"xmlns:p188="urn:other""#),
+    ] {
+        let (pkg, base) = patched("ppt/authors.xml", |s| s.replace(f.0, f.1));
+        assert_odd(save_presentation_to_vec(
+            &pkg,
+            &base,
+            &apply(&base, [add(0, 2, "Bob")]),
+        ));
+    }
+}
+
+/// 解決と返信の列以外を変えたコメントは保存できない（黙って捨てない）。
+#[test]
+fn comments_roundtrip_changed_body_is_refused() {
+    let (pkg, base) = open("comments.pptx");
+    let mut pres = base.clone();
+    pres.slides[0].comments[0].body = body("書き換え");
+    assert_odd(save_presentation_to_vec(&pkg, &base, &pres));
+}
