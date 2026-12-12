@@ -43,6 +43,10 @@ def parse_log(text):
 def fn_name(desc):
     """説明の末尾 `in Type::name` から関数名を取る。無ければ None。"""
     m = re.search(r"\bin\s+(?:[\w<>'_ ]*::)*(\w+)\s*$", desc)
+    if m:
+        return m.group(1)
+    # 関数全体の置き換えは末尾に `in 関数名` が無い: `replace blank -> bool with false`（実物のログで確認）
+    m = re.search(r"replace\s+(?:[\w<>'_ ]*::)*(\w+)\s*->", desc)
     return m.group(1) if m else None
 
 
@@ -118,6 +122,8 @@ def selftest():
     assert len(ms) == 3, ms
     assert len(parse_log("T\t^[[31m^[[1mMISSED  ^[[0m b.rs:1:2: x in f in 1s build")) == 1
     assert fn_name("replace + with * in Foo<'_>::h") == "h" and fn_name("x in g") == "g"
+    assert fn_name("replace blank -> bool with false") == "blank"
+    assert fn_name("replace <impl std::fmt::Display for SaveError>::fmt -> std::fmt::Result with Ok(Default::default())") == "fmt"
     src = [
         "fn f() {",                               # 1
         "    // mutants: equivalent — 理由",       # 2
