@@ -211,6 +211,7 @@ fn decode(filter: Filter, data: Vec<u8>, limit: usize) -> Result<Vec<u8>, lopdf:
             let body = match data.as_slice() {
                 [cmf, flg, body @ ..]
                     if cmf & 0x0f == 8
+                        // mutants: equivalent — `|` を `^` にしても、`cmf << 8` と `flg` は同じビットを持たないので同じ
                         && (u16::from(*cmf) << 8 | u16::from(*flg)).is_multiple_of(31)
                         && flg & 0x20 == 0 =>
                 {
@@ -253,6 +254,7 @@ fn ascii85(data: &[u8], limit: usize) -> Result<Vec<u8>, lopdf::Error> {
         if *digits == 1 {
             return Err(bad());
         }
+        // mutants: equivalent — `digits == 1` は手前で返しているので、`>=` でも同じ
         if *digits > 1 {
             for _ in *digits..5 {
                 *value = *value * 85 + 84;
@@ -902,6 +904,7 @@ pub(super) fn raw(
     let ctx = ReaderContext::dummy();
     // ストリームは後ろに endstream が要る。最後のものより先は読ませない（探し直しが二乗になる）。
     const END: &[u8] = b"endstream";
+    // mutants: equivalent — 最後の endstream より先に始まるストリームは、hayro も endstream が見つからず読めない。切るのは探し直しを減らすためで、結果は同じ
     let end = data.windows(END.len()).rposition(|w| w == END);
     let data = data
         .get(..end.map_or(0, |at| at + END.len()))
@@ -1057,6 +1060,7 @@ fn object_keyword(data: &[u8], at: usize) -> bool {
 /// 文字列とコメントの中も数える（xref はどこでも指せる）。飛ばすのはストリームの本体だけ。
 pub(super) fn tokens(data: &[u8], skip_bodies: bool) -> usize {
     const END: &[u8] = b"endstream";
+    // mutants: equivalent — `last_end` が広がっても、その先に endstream は無く `end` は 0 になり、`hidden_object` は何も数えず飛ばさない（`1073` も同じ理由）
     let last_end = data.windows(END.len()).rposition(|w| w == END);
     let mut count = 0usize;
     let mut at = 0;
@@ -1070,6 +1074,7 @@ pub(super) fn tokens(data: &[u8], skip_bodies: bool) -> usize {
             && at >= start
         {
             body = None;
+            // mutants: equivalent — `at` は本体の始まりを飛び越えないので `at == start` は常に成り立つ。`last_end` が偽でも `end` は 0 になり、何も数えず飛ばさない
             if at == start && last_end.is_some_and(|last| start <= last) {
                 let rest = data.get(start..).unwrap_or_default();
                 let end = rest.windows(END.len()).position(|w| w == END);
@@ -1077,6 +1082,7 @@ pub(super) fn tokens(data: &[u8], skip_bodies: bool) -> usize {
                 let (stop, hidden) = hidden_object(data, start, start + end);
                 count = count.saturating_add(hidden);
                 (depth, comment, escaped, run) = (0, false, false, false);
+                // mutants: equivalent — `stop == at` で `continue` しても、`body` は空で、同じ位置から同じ処理に戻る
                 if stop > at {
                     at = stop;
                     continue;
