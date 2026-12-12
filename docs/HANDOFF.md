@@ -2,6 +2,9 @@
 
 > **作業の場所が公開の `name1423user/ppew-public` に移った（2026-12-03、D-101）。非公開の ppew は保管庫で触らない。最初に `gh pr list` と main の CI の結果（`gh run list --branch main -L 3`）を見て、赤なら先に直す。push の前は CLAUDE.md 0章「push 前の確認」。**
 
+> **次の順（2026-12-12、版 1.6.4）:** PDF の 1o（#82）・SL-M8-11（#83）・SL-M8-12（#84、comments.rs の mutants は印なし 0、pml/mod.rs の読み込み側も印なし 0）は main。SL-M8-13 で版を 1.6.4 に（台帳も）。PD-M1-1m（fuzz、grader）が実行中。次: M10 の SL-M8-14（⏸ 見本待ち）を飛ばし、PDF の 2b → 2c〜2e → 3a。**CI の必須チェックは privacy・docs の2つだけになった（るりあが ruleset から macos・windows を外した）。PR の前に Mac で check.sh を緑にする。** CHECKS.md の AC-041・043 の古い記述は SL-M8-14 で整理する。
+> **仮決め:** 2026-12-12 CI の必須を privacy・docs に絞る（るりあの指示）。覆すとき: GitHub の ruleset「main」。
+
 > **次の順（2026-12-09 昼、るりあの指示で締め。版 1.6.3 のまま）:** 動いている担当はない。最初に `gh pr list`・`gh run list --branch main -L 3`（#79 の main の CI は締めた時点で実行中）。
 > 1. **SL-M8-11・12（grader）**: #79（コメントの保存）は main。mutants は GitHub の run 48203878449（ooxml、save_pml/comments.rs・mod.rs）を締めた時点で実行中 → MISSED 行を読み、印の無い missed を io へ。11（python-pptx での読み返し。io は自作見本4つで開けることまで確認）と CHECKS の AC-041〜044・PROGRESS の手動確認待ちは未記録。終わったら SL-M8-13（版。1.6.4 の見込み、上げる前に advisor）と M10 の SL-M8-14。ROADMAP の SL-M8-5b の検証 `comments_unsupported` は 0 件になった。ppew-slides/src/autosave.rs の `OOXML_COMMENTS`・`MSG_COMMENTS` はもう通らない（消すなら別手順）。
 > 2. **PD-M1-1o（pdf-engine、D-120）**: ブランチ `claude/PD-M1-1o`（e8d0326、**途中・未検証**。origin/main より少し古い）を続きから。下書き PR #78（`claude/PD-M1-1n`）は lopdf の穴2つと値の数の下見を持つので、1o に取り込むか 3a で使ってから閉じる（そのままマージしない: 仮の上限が普通の大きな PDF を断る）。
@@ -42,7 +45,7 @@
 
 最終更新: 2026-12-03（Mac の Excel・PowerPoint で見本がそろった。roundtrip 54 合格・calc_match 不一致 42/25,305＝D-100）／2026-12-02 昼（5時間の枠 89% で締め）／2026-12-01 夕（週の枠 96% で締めた。SH-M5-4f・4e1・4e2・4c2・5r1〜5r5（5r2 は a だけ）と release 監査を済ませた）／前々回 2026-11-30 夜（るりあの指示で締めた。今日の午後に SH-M5-1f2・2c・5s2f・5u2a〜5u6c・5s3・5s4・5s4b・4b・4c 前半・4d を済ませた）／前回 2026-11-24（SH-M2-11 済み）
 ブランチ: main（1機能1ブランチ `claude/<機能名>` を切り、終わったら PR と自動マージ（D-101）。upbeat-johnson までの履歴は main に入った）
-版: `VERSION` 1.6.3（PDF M0。1.6.2 は2026-12-08、Sheets M5・MVP 判定は保留＝D-106。1.5.1 = Sheets M0 … 1.5.5 = Sheets M4、1.6.0 = 名前を PPEW に（D-099））。PPEW Slides は 1.5.0（M10 まで。M8 の保存は 2026-12-09 に main。検証と版が残り）。
+版: `VERSION` 1.6.4（Slides M8 の保存。1.6.3 = PDF M0。1.6.2 は2026-12-08、Sheets M5・MVP 判定は保留＝D-106。1.5.1 = Sheets M0 … 1.5.5 = Sheets M4、1.6.0 = 名前を PPEW に（D-099））。PPEW Slides は 1.5.0（M10 まで。M8 の保存は 2026-12-09 に main。検証と版が残り）。
 
 ## いまの位置
 
