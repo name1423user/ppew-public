@@ -29,6 +29,7 @@ gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "2de9e435
 # PDF の解釈（hayro）と書き込み（lopdf）。ppew-pdfcore だけが使う（D-112）
 hayro-syntax = "=0.10.0"
 hayro-interpret = "=0.10.0"
+hayro = { version = "=0.10.0", default-features = false }
 lopdf = { version = "=0.48.0", default-features = false }
 
 # cargo mutants 専用（.cargo/mutants.toml）。デバッグ情報を出さず、ビルドとリンクを軽くする。
