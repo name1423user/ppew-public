@@ -31,6 +31,14 @@ hayro-syntax = "=0.10.0"
 hayro-interpret = "=0.10.0"
 hayro = { version = "=0.10.0", default-features = false }
 lopdf = { version = "=0.48.0", default-features = false }
+# PDF の電子署名（D-124）。RustCrypto の新しい世代の RC を固定。.p12 は p12-keystore（古い 3DES・RC2 も既定の機能で読める）
+cms = { version = "=0.3.0-rc.2", features = ["builder"] }
+p12-keystore = "=0.4.2"
+rsa = "=0.10.0"
+x509-cert = "=0.3.1"
+p256 = { version = "=0.14.0", features = ["ecdsa", "pkcs8"] }
+sha2 = "=0.11.3"
+zeroize = "=1.9.2"
 
 # cargo mutants 専用（.cargo/mutants.toml）。デバッグ情報を出さず、ビルドとリンクを軽くする。
 [profile.mutants]
