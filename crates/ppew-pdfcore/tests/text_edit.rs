@@ -149,10 +149,7 @@ fn text_edit_poc_edit_rejects_bad_input() {
     };
     assert!(edit_block(&src, 0, &b[0], "abcd", &tiny).is_err());
     assert!(edit_block(&src, 0, &b[0], "abc", &tiny).is_ok());
-    assert_eq!(
-        edit_block(b"junk", 0, &b[0], "x", &l).map(drop).is_err(),
-        true
-    );
+    assert!(edit_block(b"junk", 0, &b[0], "x", &l).is_err());
 }
 
 #[test]
