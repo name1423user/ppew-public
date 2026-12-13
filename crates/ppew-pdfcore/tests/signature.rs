@@ -1007,15 +1007,17 @@ fn verify_follows_a_certificate_chain_to_the_root() {
     let (kr, ki, kl, kx) = (ec_key(), ec_key(), ec_key(), ec_key());
     let (nr, ni, nl, nx) = (
         name("CN=Root,O=T"),
-        name("CN=Inter,O=T"),
+        name("CN=Inter-with-a-long-common-name-so-it-sorts-last-in-the-set,O=T"),
         name("CN=Leaf,O=T"),
-        name("CN=Other,O=T"),
+        name("CN=O"),
     );
     let root = ec_cert(&nr, &nr, 1, &kr, &kr);
     let inter = ec_cert(&ni, &nr, 2, &ki, &kr);
     let leaf = ec_cert(&nl, &ni, 3, &kl, &ki);
     let other = ec_cert(&nx, &nx, 4, &kx, &kx);
     // 鎖の中の並び: 本人、関係ない証明書、中間。
+    // CMS の証明書は DER の並びで並ぶ。短い関係ない証明書が中間より先に来る（同じ長さの形）。
+    assert!(other.len() + 40 < inter.len() && inter.len() < 65536 && other.len() > 255);
     let made = p12_of(&kl, &[leaf, other.clone(), inter.clone()]);
     let saved = sign_new(&made);
     let l = Limits::default();
@@ -1170,4 +1172,26 @@ fn verify_visited_field_count_limit_is_exact() {
         with(&build(n + 1), n),
         Err(SignError::TooLarge(Limit::Objects))
     );
+}
+
+#[test]
+fn sign_checks_the_date_before_opening_the_certificate() {
+    // 日時の検査は証明書より先。パスワードが違っても、境目の日時は Invalid（上限ちょうどは超えている）。
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let pdf = fx::text_en();
+    let l = Limits::default();
+    let cases: [fn(&mut SignTime); 3] = [|t| t.hour = 24, |t| t.minute = 60, |t| t.second = 60];
+    for f in cases {
+        let mut req = request(&made, None);
+        req.password = Zeroizing::new(format!("{}x", made.password));
+        f(&mut req.time);
+        assert_eq!(sign_pdf(&pdf, req, &l), Err(SignError::Invalid));
+    }
+    // 端（23:59:59）は日時の検査を通り、次の証明書で落ちる。
+    let mut req = request(&made, None);
+    req.password = Zeroizing::new(format!("{}x", made.password));
+    req.time.hour = 23;
+    req.time.minute = 59;
+    req.time.second = 59;
+    assert_eq!(sign_pdf(&pdf, req, &l), Err(SignError::Certificate));
 }
