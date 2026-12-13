@@ -713,12 +713,22 @@ fn ec_cert(
     key: &p256::ecdsa::SigningKey,
     issuer_key: &p256::ecdsa::SigningKey,
 ) -> Vec<u8> {
+    ec_cert_sn(subject, issuer, SerialNumber::from(serial), key, issuer_key)
+}
+
+fn ec_cert_sn(
+    subject: &Name,
+    issuer: &Name,
+    serial: SerialNumber,
+    key: &p256::ecdsa::SigningKey,
+    issuer_key: &p256::ecdsa::SigningKey,
+) -> Vec<u8> {
     CertificateBuilder::new(
         Prof {
             issuer: issuer.clone(),
             subject: subject.clone(),
         },
-        SerialNumber::from(serial),
+        serial,
         Validity::from_now(std::time::Duration::from_secs(3600)).unwrap(),
         SubjectPublicKeyInfoOwned::from_key(key.verifying_key()).unwrap(),
     )
@@ -1004,28 +1014,27 @@ fn verify_reads_a_printable_string_common_name() {
 
 #[test]
 fn verify_follows_a_certificate_chain_to_the_root() {
-    let (kr, ki, kl, kx) = (ec_key(), ec_key(), ec_key(), ec_key());
-    let (nr, ni, nl, nx) = (
+    let (kt, kr, ki, kl) = (ec_key(), ec_key(), ec_key(), ec_key());
+    let (nr, ni, nl) = (
         name("CN=Root,O=T"),
-        name("CN=Inter-with-a-long-common-name-so-it-sorts-last-in-the-set,O=T"),
+        name("CN=Inter,O=T"),
         name("CN=Leaf,O=T"),
-        name("CN=O"),
     );
-    let root = ec_cert(&nr, &nr, 1, &kr, &kr);
-    let inter = ec_cert(&ni, &nr, 2, &ki, &kr);
+    // 信頼する本物の根 `trusted_root`。鎖の中には、同じ名前で鍵の違う偽の根 `fake_root` が入る。
+    let trusted_root = ec_cert(&nr, &nr, 1, &kt, &kt);
+    let fake_root = ec_cert(&nr, &nr, 9, &kr, &kr);
+    let inter = ec_cert_sn(&ni, &nr, SerialNumber::new(&[0x7f; 20]).unwrap(), &ki, &kt);
     let leaf = ec_cert(&nl, &ni, 3, &kl, &ki);
-    let other = ec_cert(&nx, &nx, 4, &kx, &kx);
-    // 鎖の中の並び: 本人、関係ない証明書、中間。
-    // CMS の証明書は DER の並びで並ぶ。短い関係ない証明書が中間より先に来る（同じ長さの形）。
-    assert!(other.len() + 40 < inter.len() && inter.len() < 65536 && other.len() > 255);
-    let made = p12_of(&kl, &[leaf, other.clone(), inter.clone()]);
+    // CMS の証明書は DER の並びで、短い偽の根が中間より先に来る（p12 は名前でたどれる鎖だけ残す）。
+    assert!(fake_root.len() + 15 < inter.len());
+    let made = p12_of(&kl, &[leaf, inter.clone(), fake_root.clone()]);
     let saved = sign_new(&made);
     let l = Limits::default();
-    let v = verify_signatures_with_roots(&saved, &l, &[&root]).unwrap();
+    let v = verify_signatures_with_roots(&saved, &l, &[&trusted_root]).unwrap();
     assert_eq!(statuses(&v), [SignatureStatus::Valid]);
     assert_eq!(v[0].signer.as_deref(), Some("Leaf"));
-    // 根が違えば確認できない（関係ない証明書・中間だけでは足りない）。
-    for roots in [vec![&other[..]], vec![], vec![&b"junk"[..]]] {
+    // 名前が同じでも鍵が違う根・根なし・読めない根では確認できない。
+    for roots in [vec![&fake_root[..]], vec![], vec![&b"junk"[..]]] {
         let v = verify_signatures_with_roots(&saved, &l, &roots).unwrap();
         assert_eq!(statuses(&v), [SignatureStatus::Unverifiable]);
     }
