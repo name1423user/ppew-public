@@ -6,7 +6,7 @@
 //! 段をまたぐ読み順は決めない。同じ大きさ・同じ間隔の「短い1行目＋本文」は1段落になる。
 
 mod edit;
-pub use edit::edit_block;
+pub use edit::{EditOutcome, edit_block, edit_block_reporting};
 
 use hayro::hayro_syntax::Pdf;
 use hayro::kurbo::{Affine, Point, Rect, Shape};
