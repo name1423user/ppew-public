@@ -665,3 +665,509 @@ fn verify_rsa_signature_and_limits() {
         Err(SignError::Open(OpenError::TooLarge(Limit::Input)))
     );
 }
+
+// ---- mutants の取りこぼしを固定する（PD-M1-5d）----
+
+use lopdf::Dictionary;
+use ppew_pdfcore::load::OpenError as OErr;
+use x509_cert::builder::profile::BuilderProfile;
+use x509_cert::certificate::TbsCertificate;
+use x509_cert::ext::Extension;
+use x509_cert::spki::SubjectPublicKeyInfoRef;
+
+struct Prof {
+    issuer: Name,
+    subject: Name,
+}
+
+impl BuilderProfile for Prof {
+    fn get_issuer(&self, _: &Name) -> Name {
+        self.issuer.clone()
+    }
+    fn get_subject(&self) -> Name {
+        self.subject.clone()
+    }
+    fn build_extensions(
+        &self,
+        _: SubjectPublicKeyInfoRef<'_>,
+        _: SubjectPublicKeyInfoRef<'_>,
+        _: &TbsCertificate,
+    ) -> x509_cert::builder::Result<Vec<Extension>> {
+        Ok(Vec::new())
+    }
+}
+
+fn name(s: &str) -> Name {
+    s.parse().unwrap()
+}
+
+fn ec_key() -> p256::ecdsa::SigningKey {
+    p256::ecdsa::SigningKey::try_generate_from_rng(&mut SysRng).unwrap()
+}
+
+/// P-256 の鍵 `key` の証明書を、`issuer_key`（P-256）で署名して作る。
+fn ec_cert(
+    subject: &Name,
+    issuer: &Name,
+    serial: u32,
+    key: &p256::ecdsa::SigningKey,
+    issuer_key: &p256::ecdsa::SigningKey,
+) -> Vec<u8> {
+    CertificateBuilder::new(
+        Prof {
+            issuer: issuer.clone(),
+            subject: subject.clone(),
+        },
+        SerialNumber::from(serial),
+        Validity::from_now(std::time::Duration::from_secs(3600)).unwrap(),
+        SubjectPublicKeyInfoOwned::from_key(key.verifying_key()).unwrap(),
+    )
+    .unwrap()
+    .build::<_, p256::ecdsa::DerSignature>(issuer_key)
+    .unwrap()
+    .to_der()
+    .unwrap()
+}
+
+/// `key` を鍵、`certs`（先頭が本人）を鎖にした .p12。
+fn p12_of(key: &p256::ecdsa::SigningKey, certs: &[Vec<u8>]) -> Made {
+    let chain = PrivateKeyChain::new(
+        "id",
+        PrivateKey::from_der(key.to_pkcs8_der().unwrap().as_bytes()).unwrap(),
+        certs.iter().map(|c| P12Cert::from_der(c).unwrap()),
+    );
+    let mut store = KeyStore::new();
+    store.add_entry("signer", KeyStoreEntry::PrivateKeyChain(chain));
+    let password = random_password();
+    let p12 = store.writer(&password).write().unwrap();
+    Made {
+        p12,
+        password,
+        key: key.clone(),
+        cert: certs[0].clone(),
+    }
+}
+
+fn sign_new(made: &Made) -> Vec<u8> {
+    sign_pdf(&fx::text_en(), request(made, None), &Limits::default()).unwrap()
+}
+
+fn find_object<'a>(doc: &'a Document, pick: impl Fn(&Object) -> bool) -> Option<&'a Object> {
+    doc.objects.values().find(|o| pick(o))
+}
+
+fn is_sig_field(o: &Object) -> bool {
+    o.as_dict()
+        .is_ok_and(|d| d.get(b"FT").and_then(Object::as_name).ok() == Some(b"Sig"))
+}
+
+#[test]
+fn sign_error_messages_are_fixed() {
+    let all = [
+        (
+            SignError::Certificate,
+            "証明書を読めません。パスワードが違う可能性があります",
+        ),
+        (SignError::UnsupportedKey, "この種類の鍵では署名できません"),
+        (SignError::TooLarge(Limit::Input), "証明書が大きすぎます"),
+        (SignError::NoPage, "ページがありません"),
+        (SignError::NoField, "署名できる署名欄がありません"),
+        (SignError::Invalid, "署名の値が正しくありません"),
+        (SignError::SignatureTooBig, "署名が大きすぎて入りません"),
+        (SignError::Unsupported, "このファイルには署名できません"),
+    ];
+    for (e, s) in all {
+        assert_eq!(e.to_string(), s);
+    }
+    let open = OErr::TooLarge(Limit::Input);
+    assert!(!open.to_string().is_empty());
+    assert_eq!(SignError::Open(open).to_string(), open.to_string());
+}
+
+#[test]
+fn sign_rejects_each_invalid_date_field_alone() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let pdf = fx::text_en();
+    let l = Limits::default();
+    let bad: [fn(&mut SignTime); 11] = [
+        |t| t.year = 1949,
+        |t| t.year = 2050,
+        |t| t.month = 0,
+        |t| t.month = 13,
+        |t| t.day = 0,
+        |t| t.day = 32,
+        |t| t.hour = 24,
+        |t| t.minute = 60,
+        |t| t.second = 60,
+        |t| t.year = 0,
+        |t| t.hour = 200,
+    ];
+    for f in bad {
+        let mut req = request(&made, None);
+        f(&mut req.time);
+        assert_eq!(sign_pdf(&pdf, req, &l), Err(SignError::Invalid));
+    }
+    // 端の値は通る
+    let mut req = request(&made, None);
+    req.time = SignTime {
+        year: 2049,
+        month: 12,
+        day: 31,
+        hour: 23,
+        minute: 59,
+        second: 59,
+    };
+    assert!(sign_pdf(&pdf, req, &l).is_ok());
+}
+
+#[test]
+fn signature_appearance_text_is_fixed() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let mut req = request(&made, None);
+    req.rect = [50.0, 500.0, 150.0, 524.0];
+    req.signer_name = "A(b)\\c é";
+    req.time = SignTime {
+        year: 2031,
+        month: 7,
+        day: 23,
+        hour: 14,
+        minute: 45,
+        second: 58,
+    };
+    let saved = sign_pdf(&fx::text_en(), req, &Limits::default()).unwrap();
+    let doc = open_lopdf(&saved, "", &Limits::default()).unwrap();
+    let form = find_object(&doc, |o| {
+        matches!(o, Object::Stream(s) if s.dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Form"))
+    })
+    .unwrap();
+    let Object::Stream(s) = form else { panic!() };
+    let content = String::from_utf8(s.decompressed_content().unwrap_or(s.content.clone())).unwrap();
+    assert_eq!(
+        content,
+        r"0.5 w 0.25 0.25 99.5 23.5 re S BT /F1 6 Tf 4 15 Td (Digitally signed by A\(b\)\\c ?) Tj 0 -8 Td (Date: 2031-07-23 14:45:58 UTC) Tj ET"
+    );
+}
+
+#[test]
+fn signature_is_visible_only_with_width_and_height() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let has_ap = |rect: [f32; 4]| {
+        let mut req = request(&made, None);
+        req.rect = rect;
+        let saved = sign_pdf(&fx::text_en(), req, &Limits::default()).unwrap();
+        let doc = open_lopdf(&saved, "", &Limits::default()).unwrap();
+        let w = find_object(&doc, is_sig_field).unwrap();
+        w.as_dict().unwrap().has(b"AP")
+    };
+    assert!(has_ap([50.0, 500.0, 250.0, 560.0]));
+    assert!(has_ap([250.0, 560.0, 50.0, 500.0]), "逆向きの矩形も見える");
+    assert!(!has_ap([50.0, 500.0, 50.0, 560.0]), "幅 0");
+    assert!(!has_ap([50.0, 500.0, 250.0, 500.0]), "高さ 0");
+    assert!(!has_ap([50.0, 500.0, 50.0, 500.0]));
+}
+
+/// `doc` を lopdf で書き直した PDF にする（署名の ByteRange は合わなくなるが、署名欄は残る）。
+fn resave(doc: &mut Document) -> Vec<u8> {
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+fn acroform_mut(doc: &mut Document) -> &mut Dictionary {
+    let root = doc.trailer.get(b"Root").unwrap().as_reference().unwrap();
+    doc.get_dictionary_mut(root)
+        .unwrap()
+        .get_mut(b"AcroForm")
+        .unwrap()
+        .as_dict_mut()
+        .unwrap()
+}
+
+#[test]
+fn signing_into_indirect_annots_and_fields_arrays() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let mut doc = open_lopdf(&fx::form_with_sig_field(), "", &Limits::default()).unwrap();
+    // ページの /Annots と /AcroForm の /Fields を間接参照の配列にする。
+    let page = doc.get_pages()[&1];
+    let annots = doc
+        .get_dictionary(page)
+        .unwrap()
+        .get(b"Annots")
+        .unwrap()
+        .clone();
+    let a_id = doc.add_object(annots);
+    doc.get_dictionary_mut(page)
+        .unwrap()
+        .set("Annots", Object::Reference(a_id));
+    let fields = acroform_mut(&mut doc).get(b"Fields").unwrap().clone();
+    let f_id = doc.add_object(fields);
+    acroform_mut(&mut doc).set("Fields", Object::Reference(f_id));
+    let pdf = resave(&mut doc);
+    let saved = sign_pdf(&pdf, request(&made, None), &Limits::default()).unwrap();
+    let v = verify_trusting(&saved, &made);
+    assert_eq!(statuses(&v), [SignatureStatus::Valid]);
+    assert_eq!(v[0].field.as_deref(), Some("Signature1"));
+    let doc = open_lopdf(&saved, "", &Limits::default()).unwrap();
+    let n = |id| doc.get_object(id).unwrap().as_array().unwrap().len();
+    assert_eq!(n(a_id), 4);
+    assert_eq!(n(f_id), 4);
+}
+
+#[test]
+fn signature_too_big_for_the_container() {
+    let key = ec_key();
+    let subject = name(&format!("CN={}", "x".repeat(13_000)));
+    let cert = ec_cert(&subject, &subject, 1, &key, &key);
+    let made = p12_of(&key, &[cert]);
+    let l = Limits {
+        max_p12_bytes: usize::MAX,
+        ..Limits::default()
+    };
+    assert_eq!(
+        sign_pdf(&fx::text_en(), request(&made, None), &l),
+        Err(SignError::SignatureTooBig)
+    );
+}
+
+// ---- 検証 ----
+
+#[test]
+fn verify_time_comes_from_the_dictionary_when_the_signature_is_unreadable() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let t = SignTime {
+        year: 2031,
+        month: 7,
+        day: 23,
+        hour: 14,
+        minute: 45,
+        second: 58,
+    };
+    let mut req = request(&made, None);
+    req.time = t;
+    let saved = sign_pdf(&fx::text_en(), req, &Limits::default()).unwrap();
+    let (range, _, _, _) = read_signature(&saved);
+    let start = range[1] as usize + 1;
+    let mut broken = saved.clone();
+    broken[start..start + 4].copy_from_slice(b"FFFF");
+    let v = verify_trusting(&broken, &made);
+    assert_eq!(statuses(&v), [SignatureStatus::Unverifiable]);
+    assert_eq!(v[0].time, Some(t));
+    // 正しい署名は、署名属性の日時を使う（/M が違っていても）。
+    let altered = replace(&saved, b"D:20310723144558Z", b"D:20260101010101Z");
+    let v = verify_trusting(&altered, &made);
+    assert_eq!(v[0].time, Some(t));
+    // /M が日付でなければ時刻なし。
+    let weird = replace(&saved, b"D:20310723144558Z", b"X:20310723144558Z");
+    let (range, ..) = read_signature(&weird);
+    let start = range[1] as usize + 1;
+    let mut weird = weird;
+    weird[start..start + 4].copy_from_slice(b"FFFF");
+    assert_eq!(verify_trusting(&weird, &made)[0].time, None);
+}
+
+#[test]
+fn verify_annotation_after_two_signatures_changes_only_the_last() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let first = sign_new(&made);
+    let second = sign_pdf(&first, request(&made, None), &Limits::default()).unwrap();
+    let note = Annotation {
+        kind: AnnotationKind::Note,
+        page: 0,
+        rect: [10.0, 10.0, 30.0, 30.0],
+        contents: "memo".into(),
+        color: [1.0, 1.0, 0.0],
+    };
+    let appended = append_annotation(&second, &note, &Limits::default()).unwrap();
+    let v = verify_trusting(&appended, &made);
+    let by = |n: &str| {
+        v.iter()
+            .find(|i| i.field.as_deref() == Some(n))
+            .unwrap()
+            .status
+    };
+    assert_eq!(by("Signature1"), SignatureStatus::Valid);
+    assert_eq!(by("Signature2"), SignatureStatus::Modified);
+}
+
+#[test]
+fn verify_reads_a_printable_string_common_name() {
+    let key = ec_key();
+    let cn = "PrintSigner";
+    let hex: String = cn.bytes().map(|b| format!("{b:02X}")).collect();
+    let subject = name(&format!("CN=#13{:02X}{hex},C=JP", cn.len()));
+    let cert = ec_cert(&subject, &subject, 5, &key, &key);
+    let made = p12_of(&key, &[cert.clone()]);
+    let v = verify_trusting(&sign_new(&made), &made);
+    assert_eq!(statuses(&v), [SignatureStatus::Valid]);
+    assert_eq!(v[0].signer.as_deref(), Some(cn));
+}
+
+#[test]
+fn verify_follows_a_certificate_chain_to_the_root() {
+    let (kr, ki, kl, kx) = (ec_key(), ec_key(), ec_key(), ec_key());
+    let (nr, ni, nl, nx) = (
+        name("CN=Root,O=T"),
+        name("CN=Inter,O=T"),
+        name("CN=Leaf,O=T"),
+        name("CN=Other,O=T"),
+    );
+    let root = ec_cert(&nr, &nr, 1, &kr, &kr);
+    let inter = ec_cert(&ni, &nr, 2, &ki, &kr);
+    let leaf = ec_cert(&nl, &ni, 3, &kl, &ki);
+    let other = ec_cert(&nx, &nx, 4, &kx, &kx);
+    // 鎖の中の並び: 本人、関係ない証明書、中間。
+    let made = p12_of(&kl, &[leaf, other.clone(), inter.clone()]);
+    let saved = sign_new(&made);
+    let l = Limits::default();
+    let v = verify_signatures_with_roots(&saved, &l, &[&root]).unwrap();
+    assert_eq!(statuses(&v), [SignatureStatus::Valid]);
+    assert_eq!(v[0].signer.as_deref(), Some("Leaf"));
+    // 根が違えば確認できない（関係ない証明書・中間だけでは足りない）。
+    for roots in [vec![&other[..]], vec![], vec![&b"junk"[..]]] {
+        let v = verify_signatures_with_roots(&saved, &l, &roots).unwrap();
+        assert_eq!(statuses(&v), [SignatureStatus::Unverifiable]);
+    }
+    // 中間そのものを根にしてもよい。
+    let v = verify_signatures_with_roots(&saved, &l, &[&inter]).unwrap();
+    assert_eq!(statuses(&v), [SignatureStatus::Valid]);
+}
+
+#[test]
+fn verify_follows_an_rsa_signed_certificate() {
+    let rsa_key = rsa::PrivateKey::new(&mut SysRng, 2048).unwrap();
+    let signer = rsa::pkcs1v15::SigningKey::<Sha256>::new(rsa_key.clone());
+    let nr = name("CN=RsaRoot,O=T");
+    let nl = name("CN=Leaf2,O=T");
+    let build = |subject: &Name, spki: SubjectPublicKeyInfoOwned, serial: u32| {
+        CertificateBuilder::new(
+            Prof {
+                issuer: nr.clone(),
+                subject: subject.clone(),
+            },
+            SerialNumber::from(serial),
+            Validity::from_now(std::time::Duration::from_secs(3600)).unwrap(),
+            spki,
+        )
+        .unwrap()
+        .build::<_, rsa::pkcs1v15::Signature>(&signer)
+        .unwrap()
+        .to_der()
+        .unwrap()
+    };
+    let root = build(
+        &nr,
+        SubjectPublicKeyInfoOwned::from_key(&rsa_key.to_public_key()).unwrap(),
+        1,
+    );
+    let kl = ec_key();
+    let leaf = build(
+        &nl,
+        SubjectPublicKeyInfoOwned::from_key(kl.verifying_key()).unwrap(),
+        2,
+    );
+    let made = p12_of(&kl, &[leaf]);
+    let v = verify_signatures_with_roots(&sign_new(&made), &Limits::default(), &[&root]).unwrap();
+    assert_eq!(statuses(&v), [SignatureStatus::Valid]);
+}
+
+// ---- 署名欄をたどる上限（collect）----
+
+fn signed_base() -> (Document, lopdf::ObjectId) {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let doc = open_lopdf(&sign_new(&made), "", &Limits::default()).unwrap();
+    let id = *doc
+        .objects
+        .iter()
+        .find(|(_, o)| is_sig_field(o))
+        .map(|(id, _)| id)
+        .unwrap();
+    (doc, id)
+}
+
+fn found(pdf: &[u8], depth: usize) -> Option<usize> {
+    let l = Limits {
+        max_nesting_depth: depth,
+        ..Limits::default()
+    };
+    verify_signatures(pdf, &l).ok().map(|v| v.len())
+}
+
+/// `target` を `e` 重の配列で包み、その最も外側を /Fields にする（`target` の深さは `e`）。
+fn wrap_fields(doc: &mut Document, target: Object, e: usize) {
+    let mut cur = target;
+    for _ in 0..e {
+        let id = doc.add_object(Object::Array(vec![cur]));
+        cur = Object::Reference(id);
+    }
+    acroform_mut(doc).set("Fields", cur);
+}
+
+#[test]
+fn verify_signature_fields_are_found_only_within_the_nesting_limit() {
+    // 開くだけでも浅すぎる上限は通らないので、十分深く包んで境目を上に寄せる。
+    const E: usize = 6;
+    // 配列の入れ子: 署名欄は深さ E。
+    let (mut doc, w) = signed_base();
+    wrap_fields(&mut doc, Object::Reference(w), E);
+    let pdf = resave(&mut doc);
+    assert_eq!(found(&pdf, E), Some(1));
+    assert_eq!(found(&pdf, E - 1), Some(0));
+    // 親の /Kids [W]: 親は E、Kids は E+1、W は E+2。
+    let (mut doc, w) = signed_base();
+    let p = doc.add_object(Object::Dictionary(dictionary_kids(Object::Array(vec![
+        Object::Reference(w),
+    ]))));
+    wrap_fields(&mut doc, Object::Reference(p), E);
+    let pdf = resave(&mut doc);
+    assert_eq!(found(&pdf, E + 2), Some(1));
+    assert_eq!(found(&pdf, E + 1), Some(0));
+    // 親の /Kids が W そのもの（辞書）: W は E+1。
+    let (mut doc, w) = signed_base();
+    let p = doc.add_object(Object::Dictionary(dictionary_kids(Object::Reference(w))));
+    wrap_fields(&mut doc, Object::Reference(p), E);
+    let pdf = resave(&mut doc);
+    assert_eq!(found(&pdf, E + 1), Some(1));
+    assert_eq!(found(&pdf, E), Some(0));
+}
+
+fn dictionary_kids(kids: Object) -> Dictionary {
+    let mut d = Dictionary::new();
+    d.set("Kids", kids);
+    d
+}
+
+#[test]
+fn verify_visited_field_count_limit_is_exact() {
+    // 同じ欄を何度も並べて、辿った数を object の数より大きくできる。
+    let base = fx::form_with_sig_field();
+    let build = |k: usize| {
+        let mut doc = open_lopdf(&base, "", &Limits::default()).unwrap();
+        let first = acroform_mut(&mut doc)
+            .get(b"Fields")
+            .unwrap()
+            .as_array()
+            .unwrap()[0]
+            .clone();
+        acroform_mut(&mut doc).set("Fields", vec![first; k]);
+        resave(&mut doc)
+    };
+    let with = |pdf: &[u8], m: usize| {
+        verify_signatures(
+            pdf,
+            &Limits {
+                max_objects: m,
+                ..Limits::default()
+            },
+        )
+    };
+    // 開ける最小の max_objects（N）を探す。
+    let probe = build(1);
+    let n = (1..500)
+        .find(|&m| !matches!(with(&probe, m), Err(SignError::Open(_))))
+        .unwrap();
+    assert_eq!(with(&build(n), n), Ok(Vec::new()));
+    assert_eq!(
+        with(&build(n + 1), n),
+        Err(SignError::TooLarge(Limit::Objects))
+    );
+}

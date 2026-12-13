@@ -384,6 +384,7 @@ fn sign(data: &[u8], req: &SignRequest<'_>, limits: &Limits) -> Result<Vec<u8>, 
     for v in &range[1..] {
         let p = find(&out, b"9999999999", at).ok_or(SignError::Unsupported)?;
         out[p..p + 10].copy_from_slice(format!("{v:010}").as_bytes());
+        // mutants: equivalent — `p` の10バイトは直前に本物の値で上書き済みで、`p - 10` から探しても次の 9999999999 は同じ所
         at = p + 10;
     }
     let digest = Sha256::new()
@@ -391,6 +392,7 @@ fn sign(data: &[u8], req: &SignRequest<'_>, limits: &Limits) -> Result<Vec<u8>, 
         .chain_update(&out[hole.1..])
         .finalize();
     let der = identity.sign(&digest, t)?;
+    // mutants: untested — `>=` は署名がちょうど CAPACITY バイトのときだけ違い、その長さの証明書を作れない（`==` は大きすぎる証明書のテストで固定）
     if der.len() > CAPACITY {
         return Err(SignError::SignatureTooBig);
     }
