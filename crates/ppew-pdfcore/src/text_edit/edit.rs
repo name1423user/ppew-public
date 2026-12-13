@@ -186,6 +186,30 @@ pub fn edit_block(
     new_text: &str,
     limits: &Limits,
 ) -> Result<Vec<u8>, SaveError> {
+    edit_block_reporting(data, page, block, new_text, limits).map(|e| e.bytes)
+}
+
+/// [`edit_block_reporting`] の結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditOutcome {
+    pub bytes: Vec<u8>,
+    /// 元の段落に無かった文字（元の部分化フォントには入っていない）。重複なし・出現順。
+    /// 空でなければ「代わりのフォントで入れた」と知らせる（AC-017）。
+    pub substituted: Vec<char>,
+    /// 新しい文字に使ったフォント（同梱の Noto Sans JP）。
+    pub font: &'static str,
+}
+
+/// [`edit_block`] に加え、代わりのフォントで入れた文字を返す（AC-017）。
+/// 元のフォントは引き継がず新しい文字はすべて同梱フォントなので、元の段落に無い文字が「部分化フォントに無い文字」。
+/// 限界（shortcut）: 元の段落の文字の集合で判定する（フォント自体の中身は見ない）。
+pub fn edit_block_reporting(
+    data: &[u8],
+    page: usize,
+    block: &TextBlock,
+    new_text: &str,
+    limits: &Limits,
+) -> Result<EditOutcome, SaveError> {
     let first = block.lines.first().ok_or(SaveError::Invalid)?;
     let size = first.font_size;
     let single = block.unit == EditUnit::SingleLine;
@@ -251,12 +275,24 @@ pub fn edit_block(
         content += &format!("1 0 0 1 {} {y} Tm {}\n", x_of(i), font.show(line)?);
     }
     content += "ET Q\n";
-    append_replacing(
+    let bytes = append_replacing(
         data,
         page,
         &font,
         content.as_bytes(),
         Some(&original),
         limits,
-    )
+    )?;
+    let mut substituted: Vec<char> = Vec::new();
+    for c in visible.chars() {
+        let known = block.lines.iter().any(|l| l.text.contains(c));
+        if !c.is_whitespace() && !known && !substituted.contains(&c) {
+            substituted.push(c);
+        }
+    }
+    Ok(EditOutcome {
+        bytes,
+        substituted,
+        font: "Noto Sans JP",
+    })
 }

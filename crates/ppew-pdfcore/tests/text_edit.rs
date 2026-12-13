@@ -166,3 +166,31 @@ fn text_edit_poc_edit_keeps_following_text_in_place_when_ops_are_chained() {
         .collect();
     assert_eq!(after, vec!["new", "other"]);
 }
+
+#[test]
+fn text_edit_poc_reports_substituted_chars() {
+    let src = para();
+    let b = blocks(&src);
+    // 元の段落にある文字だけなら代わりは無し。
+    let same = ppew_pdfcore::text_edit::edit_block_reporting(
+        &src,
+        0,
+        &b[0],
+        "the fox",
+        &Limits::default(),
+    )
+    .unwrap();
+    assert!(same.substituted.is_empty());
+    // 元に無い文字（Z・日）は重複なしで返る。
+    let o = ppew_pdfcore::text_edit::edit_block_reporting(
+        &src,
+        0,
+        &b[0],
+        "the Z 日日 Z",
+        &Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(o.substituted, vec!['Z', '日']);
+    assert_eq!(o.font, "Noto Sans JP");
+    assert_eq!(&o.bytes[..src.len()], src.as_slice());
+}
