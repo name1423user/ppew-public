@@ -33,6 +33,10 @@ pub struct Limits {
     pub max_p12_bytes: usize,
     /// .p12 の署名者の証明書の鎖の長さ。
     pub max_signer_certs: usize,
+    /// 検証する署名の数（PD-M1-5b）。
+    pub max_signatures: usize,
+    /// 署名1つの /Contents（CMS）のバイト数（PD-M1-5b）。
+    pub max_signature_bytes: usize,
     /// 1ページから取り出す文字（グリフ）の数。
     pub max_text_chars: usize,
     /// 1ページから取り出す行の数。
@@ -57,6 +61,8 @@ impl Default for Limits {
             max_image_pixels: 24_000_000,
             max_p12_bytes: MIB,
             max_signer_certs: 8,
+            max_signatures: 64,
+            max_signature_bytes: 256 * 1024,
             max_text_chars: 100_000,
             max_text_lines: 5_000,
         }

@@ -150,3 +150,9 @@
 - office_oxide は quick-xml 0.42、ooxmlsdk は 0.41 を使う（導入時に2版並ぶ）。
 - クラウドのコンテナで ppew-slides をビルド（check.sh）・画面を出すには `apt-get update` のあと `libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers` が要る。Xvfb で `DISPLAY=:99` にしてスクリーンショットで確かめられる。
 - 自作の見本は `python3 scripts/make_fixtures.py`（python-pptx）で作り直せる。
+
+## 2026-12-12 PDF M1 の仮の方式（自走、D-125）
+- 7b `text_edit::edit_block`: 折り返しは parley でなく埋め込みフォントの送り幅（hmtx）で貪欲に行う（カーニング・禁則なし）。parley に寄せるなら ppew-core に「文字列と幅から行を返す」公開関数が要る。回転ページ・MediaBox 原点が (0,0) でないページ・フォーム XObject 内の文字は Unsupported。
+- 5b `sign::verify_signatures`: 信頼する根を渡さない版は常に「確認できない」。有効を出すには `verify_signatures_with_roots`。UI が OS の信頼の一覧につなぐ手順は後続。証明書の有効期間と失効は見ない。
+- 5a: 見た目の文字は Helvetica（日本語の名前は CMS に入るが見た目には出ない）。署名値の入れ物は固定 12 KiB。
+

@@ -6,6 +6,9 @@
 //! 見た目は名前と日付だけ（画像は後）。文字は Helvetica で出すので、ASCII 以外は `?` にする。
 
 mod cms_sig;
+mod verify;
+
+pub use verify::{SignatureInfo, SignatureStatus, verify_signatures, verify_signatures_with_roots};
 
 use lopdf::{Dictionary, IncrementalDocument, Object, Stream, StringFormat, dictionary};
 use sha2::{Digest, Sha256};

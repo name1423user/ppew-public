@@ -1,0 +1,118 @@
+//! OCR の見えない文字の層（PD-M1-8b、AC-018）。見本は自作（`fixtures.rs`）。
+
+#![allow(dead_code)]
+
+#[path = "fixtures.rs"]
+mod fx;
+
+use ppew_pdfcore::load::{Limit, Limits, OpenError, open_hayro};
+use ppew_pdfcore::render::render_page;
+use ppew_pdfcore::save::SaveError;
+use ppew_pdfcore::text_layer::{OcrLine, add_text_layer};
+
+fn line(text: &str, x0: f64, y0: f64, x1: f64, y1: f64) -> OcrLine {
+    OcrLine {
+        text: text.into(),
+        x0,
+        y0,
+        x1,
+        y1,
+    }
+}
+
+/// 画像（塗りつぶし）だけのページ。
+fn scan() -> Vec<u8> {
+    fx::text_page("0.8 g 20 20 400 700 re f 0 g 100 100 200 50 re f")
+}
+
+fn two() -> Vec<OcrLine> {
+    vec![
+        line("こんにちは世界", 50.0, 100.0, 250.0, 130.0),
+        line("Hello OCR", 50.0, 150.0, 200.0, 170.0),
+    ]
+}
+
+fn pixels(pdf: &[u8]) -> Vec<u8> {
+    let l = Limits::default();
+    render_page(&open_hayro(pdf.to_vec(), "", &l).unwrap(), 0, 1.0, &l)
+        .unwrap()
+        .rgba
+}
+
+#[test]
+fn text_layer_keeps_bytes_and_looks_the_same() {
+    let src = scan();
+    let out = add_text_layer(&src, 0, &two(), &Limits::default()).unwrap();
+    assert_eq!(&out[..src.len()], src.as_slice());
+    assert!(out.len() > src.len());
+    assert_eq!(pixels(&src), pixels(&out));
+}
+
+#[test]
+fn text_layer_text_is_extractable() {
+    let out = add_text_layer(&scan(), 0, &two(), &Limits::default()).unwrap();
+    // 内容の検査: 描画モード 3 と ToUnicode の対応が入っている。
+    let doc = lopdf::Document::load_mem(&out).unwrap();
+    let id = *doc.get_pages().get(&1).unwrap();
+    let content = String::from_utf8_lossy(&doc.get_page_content(id)).into_owned();
+    assert!(content.contains("3 Tr") && content.contains(" Tz "));
+    // pdftotext があれば文字が取れる（CI には無いので飛ばす）。
+    let path = format!("{}/text_layer_pdftotext.pdf", env!("CARGO_TARGET_TMPDIR"));
+    std::fs::write(&path, &out).unwrap();
+    if let Ok(o) = std::process::Command::new("pdftotext")
+        .args([&path, "-"])
+        .output()
+    {
+        let s = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert!(
+            s.contains("こんにちは世界") && s.contains("Hello OCR"),
+            "{s}"
+        );
+    }
+}
+
+#[test]
+fn text_layer_rejects_bad_input() {
+    let l = Limits::default();
+    let src = scan();
+    // グリフ無し（私用領域）。
+    assert!(matches!(
+        add_text_layer(&src, 0, &[line("a\u{E000}", 0.0, 0.0, 10.0, 10.0)], &l),
+        Err(SaveError::NoGlyph(_))
+    ));
+    // 空・空白だけ・枠が潰れている。
+    assert_eq!(add_text_layer(&src, 0, &[], &l), Err(SaveError::Invalid));
+    assert_eq!(
+        add_text_layer(&src, 0, &[line("  ", 0.0, 0.0, 10.0, 10.0)], &l),
+        Err(SaveError::Invalid)
+    );
+    assert_eq!(
+        add_text_layer(&src, 0, &[line("a", 10.0, 0.0, 10.0, 10.0)], &l),
+        Err(SaveError::Invalid)
+    );
+    assert_eq!(
+        add_text_layer(&src, 0, &[line("a", 0.0, 0.0, f64::NAN, 10.0)], &l),
+        Err(SaveError::Invalid)
+    );
+    assert_eq!(add_text_layer(&src, 3, &two(), &l), Err(SaveError::NoPage));
+}
+
+#[test]
+fn text_layer_limits_are_exact() {
+    let src = scan();
+    let l = |lines, chars| Limits {
+        max_text_lines: lines,
+        max_text_chars: chars,
+        ..Limits::default()
+    };
+    // 2行・合計16文字ちょうど。
+    assert!(add_text_layer(&src, 0, &two(), &l(2, 16)).is_ok());
+    assert_eq!(
+        add_text_layer(&src, 0, &two(), &l(1, 16)),
+        Err(OpenError::TooLarge(Limit::TextLines).into())
+    );
+    assert_eq!(
+        add_text_layer(&src, 0, &two(), &l(2, 15)),
+        Err(OpenError::TooLarge(Limit::TextChars).into())
+    );
+}
