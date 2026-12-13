@@ -752,7 +752,7 @@ fn sign_new(made: &Made) -> Vec<u8> {
     sign_pdf(&fx::text_en(), request(made, None), &Limits::default()).unwrap()
 }
 
-fn find_object<'a>(doc: &'a Document, pick: impl Fn(&Object) -> bool) -> Option<&'a Object> {
+fn find_object(doc: &Document, pick: impl Fn(&Object) -> bool) -> Option<&Object> {
     doc.objects.values().find(|o| pick(o))
 }
 
@@ -996,7 +996,7 @@ fn verify_reads_a_printable_string_common_name() {
     let hex: String = cn.bytes().map(|b| format!("{b:02X}")).collect();
     let subject = name(&format!("CN=#13{:02X}{hex},C=JP", cn.len()));
     let cert = ec_cert(&subject, &subject, 5, &key, &key);
-    let made = p12_of(&key, &[cert.clone()]);
+    let made = p12_of(&key, std::slice::from_ref(&cert));
     let v = verify_trusting(&sign_new(&made), &made);
     assert_eq!(statuses(&v), [SignatureStatus::Valid]);
     assert_eq!(v[0].signer.as_deref(), Some(cn));
