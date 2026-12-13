@@ -213,16 +213,21 @@ fn der_prefix(b: &[u8]) -> Option<&[u8]> {
         return None;
     }
     let l = *b.get(1)?;
+    // mutants: equivalent — `<=`・`==` で変わるのは 128 バイト未満の長さ指定だけで、そんなに短い CMS は SignedData になれず、どちらも「確認できない」
     let (head, len) = if l < 0x80 {
         (2, usize::from(l))
     } else {
         let n = usize::from(l & 0x7f);
+        // mutants: equivalent — 変異で通る不定長・5バイト以上の長さは、後の DER の読みか長さの検査で必ず落ちて同じ「確認できない」。4バイト長（16 MiB 以上）は上限（max_signature_bytes）より大きく届かない
         if n == 0 || n > 4 {
             return None;
         }
+        // mutants: untested — `2 * n` は n = 2（長さが 256〜65535）だけ同じ。1 バイト・3 バイト長の CMS は自作では作れない
         let bytes = b.get(2..2 + n)?;
         (
+            // mutants: untested — 上と同じ（n = 2 だけ `2 * n` と同じ）
             2 + n,
+            // mutants: equivalent — `a << 8` の下位 8 ビットは 0 で `x` は 8 ビット。`|` と `^` は同じ
             bytes.iter().fold(0, |a, &x| (a << 8) | usize::from(x)),
         )
     };
@@ -294,6 +299,7 @@ fn check(
     let leaf = match &si.sid {
         SignerIdentifier::IssuerAndSerialNumber(s) => certs.iter().find(|c| {
             c.tbs_certificate().issuer() == &s.issuer
+                // mutants: untested — 署名者の証明書は自作の署名では鎖の先頭で、先頭より前に発行者か番号だけ同じ証明書を置いた署名を作れない
                 && c.tbs_certificate().serial_number() == &s.serial_number
         }),
         _ => None,

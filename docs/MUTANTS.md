@@ -169,3 +169,9 @@
 | crates/ppew-pdfcore/src/load/scan.rs | `raw`（最後の endstream の探し `w == END`） | equivalent | hayro-syntax の stream.rs は endstream を必ず要り（332・356・350 行）、手前から始まるストリームの最初の endstream は切り取りの内側にある。先から始まる物はどちらでも読めない。切るのは探し直しを減らすだけ。lopdf（`count_values` の経路）も endstream の無い ObjStm は読まない（相互参照が正しくても作り直しでも。`lopdf_cannot_read_an_unterminated_object_stream` で固定） |
 | crates/ppew-pdfcore/src/load/scan.rs | `tokens`（`last_end` の探し `w == END`・`at == start && last_end…` の `&&`） | equivalent | `last_end` が偽でも変異は `end` が 0 で何も数えず飛ばさず、元と同じく本体を普通に数える（数え漏れ無し。境目は `unskipped_body_values_are_counted`）。`at` は始まりを飛び越えない。変わるのは深さ等の状態の戻しだけで、数には効かない |
 | crates/ppew-pdfcore/src/load/scan.rs | `tokens`（`stop > at`） | equivalent | `stop == at` で `continue` しても `body` は空にしてあり、同じ処理を 1 回余分に回すだけ（無限ループにならない） |
+| crates/ppew-pdfcore/src/sign/mod.rs | `sign`（ByteRange の `at = p + 10`） | equivalent | 置き換えた `p` の10バイトは本物の値に上書き済みなので、`p - 10` から探しても次の `9999999999` は同じ所 |
+| crates/ppew-pdfcore/src/sign/mod.rs | `sign`（`der.len() > CAPACITY` の `>=`） | untested | 署名がちょうど CAPACITY バイトのときだけ違い、その長さの証明書を作れない（`==` は `signature_too_big_for_the_container` で固定） |
+| crates/ppew-pdfcore/src/sign/verify.rs | `der_prefix`（`l < 0x80`・`n == 0 \|\| n > 4`） | equivalent | 変異で通る極端に短い・不定長・5バイト以上の長さは、後の DER の読みで必ず落ち同じ「確認できない」。4バイト長は 16 MiB 以上で上限に届かない |
+| crates/ppew-pdfcore/src/sign/verify.rs | `der_prefix`（`2 + n` の `2 * n`） | untested | n = 2（256〜65535 バイト）だけ同じ。1・3 バイト長の CMS は自作では作れない |
+| crates/ppew-pdfcore/src/sign/verify.rs | `der_prefix`（`(a << 8) \| x` の `^`） | equivalent | `a << 8` の下位 8 ビットは 0、`x` は 8 ビットで重ならない |
+| crates/ppew-pdfcore/src/sign/verify.rs | `check`（署名者の証明書を探す `issuer && serial` の `\|\|`） | untested | 自作の署名では署名者の証明書が鎖の先頭で、先頭より前に発行者か番号だけ同じ証明書がある署名を作れない |
