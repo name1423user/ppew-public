@@ -3,55 +3,9 @@
 
 use ppew_core::model::{Emu, Shape, ShapeKind, Slide};
 
-use gpui::{App, PromptButton, PromptLevel, Window};
-
 use crate::canvas::Rect;
 
-/// リンクをクリックしたとき: 確認してから既定のブラウザで開く。開かない種類のリンクはその旨だけ出す。
-pub fn confirm_open(url: &str, window: &mut Window, cx: &mut App) {
-    if !openable(url) {
-        // 答えは待たない（閉じるだけ）
-        drop(window.prompt(
-            PromptLevel::Warning,
-            "このリンクは開けません",
-            Some(&format!(
-                "安全のため、http・https・mailto 以外のリンクは開きません。\n{url}"
-            )),
-            &[PromptButton::ok("閉じる")],
-            cx,
-        ));
-        return;
-    }
-    let answer = window.prompt(
-        PromptLevel::Info,
-        "このリンクを既定のブラウザで開きますか？",
-        Some(url),
-        &[PromptButton::ok("開く"), PromptButton::cancel("キャンセル")],
-        cx,
-    );
-    let url = url.to_owned();
-    window
-        .spawn(cx, async move |cx| {
-            if answer.await == Ok(0) {
-                let _ = cx.update(|_, cx| cx.open_url(&url));
-            }
-        })
-        .detach();
-}
-
-/// 既定のブラウザに渡してよい URL か。http / https / mailto だけ（file: や javascript: などは開かない）。
-pub fn openable(url: &str) -> bool {
-    let Some((scheme, rest)) = url.split_once(':') else {
-        return false;
-    };
-    let ok_scheme = match scheme.to_ascii_lowercase().as_str() {
-        "http" | "https" => rest.starts_with("//") && rest.len() > 2,
-        "mailto" => !rest.is_empty(),
-        _ => false,
-    };
-    // 空白・制御文字が混じった URL は OS の側で別の解釈をされうるので開かない
-    ok_scheme && !url.chars().any(|c| c.is_whitespace() || c.is_control())
-}
+pub use ppew_ui::link::{confirm_open, openable};
 
 /// 画面の位置（論理ピクセル）を、スライドの白地の位置 `area`（`slide_rect` の値）を元に EMU に直す。白地の外は `None`。
 pub fn to_slide(area: &Rect, size: (Emu, Emu), x: f32, y: f32) -> Option<(f64, f64)> {
@@ -115,33 +69,6 @@ fn in_shape(shape: &Shape, x: f64, y: f64) -> Option<&str> {
 mod tests {
     use super::*;
     use ppew_core::model::{Geometry, Paragraph, Rect, Run, RunProps, TextBody, Transform};
-
-    #[test]
-    fn link_openable_schemes() {
-        for ok in [
-            "http://example.com",
-            "https://example.com/a?b=c#d",
-            "HTTPS://EXAMPLE.COM",
-            "mailto:a@example.com",
-        ] {
-            assert!(openable(ok), "{ok}");
-        }
-        for ng in [
-            "file:///etc/passwd",
-            "javascript:alert(1)",
-            "smb://server/share",
-            "ftp://example.com",
-            "C:\\Windows\\system32\\calc.exe",
-            "https:",
-            "https://",
-            "mailto:",
-            "https://example.com/a b",
-            "https://example.com/\n",
-            "",
-        ] {
-            assert!(!openable(ng), "{ng:?}");
-        }
-    }
 
     fn rect(x: i64, y: i64, w: i64, h: i64) -> Transform {
         Transform {
