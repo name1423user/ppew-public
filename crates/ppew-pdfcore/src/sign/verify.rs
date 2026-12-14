@@ -365,15 +365,14 @@ fn check(
         return unverifiable(signer, time);
     };
     let appended = end < data.len() && !later_signature;
+    let is_trusted = trusted(leaf, &certs, roots, limits);
+    // 後ろの署名が前の追記を打ち消せる条件。根が渡されているときは根まで届くことも要る。
+    let cancels = signed_ok && sig_ok && (roots.is_empty() || is_trusted);
     if !signed_ok || !sig_ok || appended {
-        return (info(raw, Modified, signer, time), signed_ok && sig_ok);
+        return (info(raw, Modified, signer, time), cancels);
     }
-    let status = if trusted(leaf, &certs, roots, limits) {
-        Valid
-    } else {
-        Unverifiable
-    };
-    (info(raw, status, signer, time), true)
+    let status = if is_trusted { Valid } else { Unverifiable };
+    (info(raw, status, signer, time), cancels)
 }
 
 /// 穴の中身（16進、空白は無視、大小は問わない）が lopdf の読んだ /Contents と同じか。

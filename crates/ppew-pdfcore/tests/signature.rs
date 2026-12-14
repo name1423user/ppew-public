@@ -1364,3 +1364,39 @@ fn verify_rsa_key_size_limit_is_exact() {
     assert_eq!(status(4097), [SignatureStatus::Unverifiable]);
     assert_eq!(status(8192), [SignatureStatus::Unverifiable]);
 }
+
+/// 根が渡されたとき、後ろの署名が根まで届かなければ前の追記は打ち消されない。届けば打ち消す。
+#[test]
+fn verify_later_signature_must_reach_the_roots_when_given() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let first = sign_new(&made);
+    let note = Annotation {
+        kind: AnnotationKind::Note,
+        page: 0,
+        rect: [10.0, 10.0, 30.0, 30.0],
+        contents: "memo".into(),
+        color: [1.0, 1.0, 0.0],
+    };
+    let appended = append_annotation(&first, &note, &Limits::default()).unwrap();
+    let other = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let by_other = sign_pdf(&appended, request(&other, None), &Limits::default()).unwrap();
+    let l = Limits::default();
+    // 根は1つ目の署名者だけ: 2つ目は自分の鍵なので、1つ目は Modified のまま。
+    let v = verify_signatures_with_roots(&by_other, &l, &[&made.cert]).unwrap();
+    assert_eq!(
+        statuses(&v),
+        [SignatureStatus::Modified, SignatureStatus::Unverifiable]
+    );
+    // 根に2つ目の署名者も入れれば打ち消す。
+    let v = verify_signatures_with_roots(&by_other, &l, &[&made.cert, &other.cert]).unwrap();
+    assert_eq!(
+        statuses(&v),
+        [SignatureStatus::Valid, SignatureStatus::Valid]
+    );
+    // 根が無いときは、ダイジェストと署名値が合えばよい。
+    let v = verify_signatures(&by_other, &l).unwrap();
+    assert_eq!(
+        statuses(&v),
+        [SignatureStatus::Unverifiable, SignatureStatus::Unverifiable]
+    );
+}
