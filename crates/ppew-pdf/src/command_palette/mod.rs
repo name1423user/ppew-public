@@ -1,0 +1,325 @@
+//! コマンド検索（⌘K / Ctrl+K、PD-M3-4b、AC-022）の決まり。一覧・使えるか・並べ方はウィンドウなしでテストできる純粋な形。
+//! あいまい検索と一覧の描画は `ppew_ui::command_palette`。実装のない機能（署名・回転・結合など）は一覧に出さない。
+
+use ppew_ui::command_palette::Entry as UiEntry;
+
+use crate::annotate_ui::{PALETTE, Tool};
+use crate::view_mode::ViewMode;
+
+#[cfg(test)]
+mod tests;
+mod view;
+
+pub use ppew_ui::command_palette::{Palette, is_palette_key};
+
+pub type Entry = UiEntry<Command>;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Command {
+    Tool(Tool),
+    AnnotMenu,
+    ClearSelection,
+    Delete,
+    Undo,
+    Redo,
+    Save,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    FitWidth,
+    FitPage,
+    View(ViewMode),
+    Find,
+    FindNext,
+    FindPrev,
+    OpenPages,
+    OpenOutline,
+    OpenAttachments,
+    ToggleReader,
+    FirstPage,
+    LastPage,
+    NextPage,
+    PrevPage,
+    GotoPage,
+    FormNext,
+    FormPrev,
+    Color(usize),
+    WidthUp,
+    WidthDown,
+    OpacityUp,
+    OpacityDown,
+}
+
+/// 使えるかどうかを決める、いまの画面の状態。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Ctx {
+    /// 文書が開いている。
+    pub ready: bool,
+    /// 閲覧モード。
+    pub reading: bool,
+    /// 道具を選んでいる。
+    pub tool: bool,
+    /// 注釈を選んでいる。
+    pub selected: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    /// 記入できるフォームの欄がある。
+    pub form_fields: bool,
+    pub pages: usize,
+    /// 見ているページ（0 始まり）。
+    pub current: usize,
+}
+
+const fn sc(mac: &'static str, win: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") { mac } else { win }
+}
+
+const TOOL_KEYWORDS: [&str; 11] = [
+    "ハイライト highlight まーかー 蛍光ペン",
+    "アンダーライン underline かせん",
+    "打ち消し strikeout strike とりけしせん",
+    "ペン ink pen freehand てがき",
+    "ふせん note メモ sticky",
+    "テキスト text freetext もじ",
+    "しかく 矩形 rectangle box square",
+    "まる 円 えん ellipse oval circle",
+    "line ちょくせん 直線",
+    "arrow やじるし",
+    "stamp すたんぷ 印 はんこ",
+];
+
+const COLOR_KEYWORDS: [&str; 6] = [
+    "color colour いろ red あか",
+    "color colour いろ yellow きいろ",
+    "color colour いろ green みどり",
+    "color colour いろ blue あお",
+    "color colour いろ black くろ",
+    "color colour いろ white しろ",
+];
+
+/// 道具バーと右パネルの全機能の一覧（登録順が、同点のときの並び順）。
+pub fn entries() -> Vec<Entry> {
+    let mut v: Vec<Entry> = Vec::new();
+    let mut add = |command, name: &str, keywords, shortcut| {
+        v.push(Entry {
+            command,
+            name: name.into(),
+            keywords,
+            shortcut,
+        });
+    };
+    for (t, kw) in Tool::ALL.into_iter().zip(TOOL_KEYWORDS) {
+        add(Command::Tool(t), t.label(), kw, "");
+    }
+    add(
+        Command::AnnotMenu,
+        "注釈の道具を開く・閉じる",
+        "annotation tools ちゅうしゃく",
+        "",
+    );
+    add(
+        Command::ClearSelection,
+        "選択解除",
+        "deselect 道具をやめる 選択を外す",
+        "Esc",
+    );
+    add(
+        Command::Delete,
+        "削除",
+        "delete remove さくじょ 注釈を削除",
+        "Delete",
+    );
+    add(
+        Command::Undo,
+        "元に戻す",
+        "undo アンドゥ もとにもどす",
+        sc("⌘Z", "Ctrl+Z"),
+    );
+    add(
+        Command::Redo,
+        "やり直す",
+        "redo リドゥ やりなおす",
+        sc("⌘⇧Z", "Ctrl+Shift+Z"),
+    );
+    add(
+        Command::Save,
+        "保存",
+        "save 上書き ほぞん",
+        sc("⌘S", "Ctrl+S"),
+    );
+    add(
+        Command::ZoomIn,
+        "拡大",
+        "zoom in ズームイン かくだい 大きく",
+        sc("⌘+", "Ctrl++"),
+    );
+    add(
+        Command::ZoomOut,
+        "縮小",
+        "zoom out ズームアウト しゅくしょう 小さく",
+        sc("⌘-", "Ctrl+-"),
+    );
+    add(
+        Command::ZoomReset,
+        "100% に戻す",
+        "actual size 実寸 等倍",
+        sc("⌘0", "Ctrl+0"),
+    );
+    add(
+        Command::FitWidth,
+        "幅に合わせる",
+        "fit width はばにあわせる",
+        sc("⌘1", "Ctrl+1"),
+    );
+    add(
+        Command::FitPage,
+        "全体表示",
+        "fit page ページに合わせる ぜんたい",
+        sc("⌘2", "Ctrl+2"),
+    );
+    for m in [ViewMode::Single, ViewMode::Continuous, ViewMode::Spread] {
+        let (name, kw) = match m {
+            ViewMode::Single => ("単ページ表示", "single page ひとつ"),
+            ViewMode::Continuous => ("連続表示", "continuous scroll れんぞく"),
+            ViewMode::Spread => ("見開き表示", "spread two page みひらき"),
+        };
+        add(Command::View(m), name, kw, "");
+    }
+    add(
+        Command::Find,
+        "検索を開く",
+        "find search けんさく 探す さがす",
+        sc("⌘F", "Ctrl+F"),
+    );
+    add(
+        Command::FindNext,
+        "次の検索結果",
+        "find next つぎ",
+        sc("⌘G", "Ctrl+G"),
+    );
+    add(
+        Command::FindPrev,
+        "前の検索結果",
+        "find previous まえ",
+        sc("⌘⇧G", "Ctrl+Shift+G"),
+    );
+    add(
+        Command::OpenPages,
+        "ページ一覧を開く",
+        "pages thumbnails サムネイル",
+        "",
+    );
+    add(
+        Command::OpenOutline,
+        "しおりを開く",
+        "bookmark outline 目次 もくじ",
+        "",
+    );
+    add(
+        Command::OpenAttachments,
+        "添付を開く",
+        "attachment 添付ファイル てんぷ",
+        "",
+    );
+    add(
+        Command::ToggleReader,
+        crate::reader_mode::COMMAND_NAME,
+        "reader read-only 読むだけ えつらん",
+        sc("⌘⇧R", "Ctrl+Shift+R"),
+    );
+    add(
+        Command::FirstPage,
+        "最初のページへ",
+        "first top 先頭 さいしょ",
+        "",
+    );
+    add(
+        Command::LastPage,
+        "最後のページへ",
+        "last end さいご 末尾",
+        "",
+    );
+    add(Command::NextPage, "次のページ", "next page つぎ", "→");
+    add(Command::PrevPage, "前のページ", "previous page まえ", "←");
+    add(
+        Command::GotoPage,
+        "ページを指定して移動",
+        "go to page jump ページ番号",
+        sc("⌘⌥G", "Ctrl+Alt+G"),
+    );
+    add(
+        Command::FormNext,
+        "次の欄へ",
+        "form next field フォーム 入力欄",
+        "Tab",
+    );
+    add(
+        Command::FormPrev,
+        "前の欄へ",
+        "form previous field フォーム 入力欄",
+        "⇧Tab",
+    );
+    for (i, (name, _)) in PALETTE.into_iter().enumerate() {
+        let n = format!("色を{name}にする");
+        add(Command::Color(i), &n, COLOR_KEYWORDS[i], "");
+    }
+    add(Command::WidthUp, "線を太くする", "thick width ふとく", "");
+    add(Command::WidthDown, "線を細くする", "thin width ほそく", "");
+    add(
+        Command::OpacityUp,
+        "注釈を濃くする",
+        "opacity 不透明 こく",
+        "",
+    );
+    add(
+        Command::OpacityDown,
+        "注釈を薄くする",
+        "opacity 透明 うすく",
+        "",
+    );
+    v
+}
+
+const NO_DOC: &str = "文書が開いていません";
+const READING: &str = "閲覧モードでは使えません";
+const NEED_SELECT: &str = "注釈を選んでください";
+
+/// 実行できるか。できないときは候補に薄く出す理由。
+pub fn available(cmd: Command, c: &Ctx) -> Result<(), &'static str> {
+    use Command::*;
+    if !c.ready {
+        return Err(NO_DOC);
+    }
+    let edit = matches!(
+        cmd,
+        Tool(_)
+            | AnnotMenu
+            | Delete
+            | Undo
+            | Redo
+            | Save
+            | FormNext
+            | FormPrev
+            | Color(_)
+            | WidthUp
+            | WidthDown
+            | OpacityUp
+            | OpacityDown
+    );
+    if edit && c.reading {
+        return Err(READING);
+    }
+    let last = c.current + 1 >= c.pages;
+    match cmd {
+        ClearSelection if !(c.tool || c.selected) => Err("選んでいるものがありません"),
+        Delete | Color(_) | WidthUp | WidthDown | OpacityUp | OpacityDown if !c.selected => {
+            Err(NEED_SELECT)
+        }
+        Undo if !c.can_undo => Err("元に戻す操作がありません"),
+        Redo if !c.can_redo => Err("やり直す操作がありません"),
+        FormNext | FormPrev if !c.form_fields => Err("記入できる欄がありません"),
+        FirstPage | PrevPage if c.current == 0 => Err("最初のページです"),
+        LastPage | NextPage if last => Err("最後のページです"),
+        _ => Ok(()),
+    }
+}

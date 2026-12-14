@@ -10,7 +10,6 @@ pub enum Mode {
 }
 
 /// コマンド検索に出す名前。
-#[allow(dead_code)] // 編集・保存・コマンド検索の画面が来たら使う（M3 以降）
 pub const COMMAND_NAME: &str = "閲覧モードの切り替え";
 
 impl Mode {
