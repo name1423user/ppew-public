@@ -450,7 +450,7 @@
 #### M4 署名・ページ・文字・OCR
 ⇉ 並列: pdf-ui の列（1a→1b→2b→2c→3c→3d→4b→5a）と pdf-engine の列（2a→3a→3b→4a）を同時に。pdf-ocr（5b）は engine が空いた時に。mutants（3e）の間はほかにビルドしない。
 
-- [ ] **PD-M4-1a** T01-a 証明書（.p12 / .pfx）の選択とパスワード入力。パスワードは保存しない、「OS のキーチェーンに保存する」を選んだときだけ保存（0-4e の crate）。証明書はファイルの場所だけ設定に残す（AC-012、SPEC:124, 159、PLAN:122-125）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf signature_ui`
+- [x] **PD-M4-1a** T01-a 証明書（.p12 / .pfx）の選択とパスワード入力。パスワードは保存しない、「OS のキーチェーンに保存する」を選んだときだけ保存（0-4e の crate）。証明書はファイルの場所だけ設定に残す（AC-012、SPEC:124, 159、PLAN:122-125）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf signature_ui`
 - [ ] **PD-M4-1b** T01-b 署名の見た目（名前・日付・画像）と、署名欄か任意の場所への署名（M1-5a の関数を使う）（AC-010、SPEC:122）｜担当 pdf-ui｜検証 同上
 - [ ] **PD-M4-1c** 外部ツールで確かめる: 画面の流れで署名した PDF を `pdfsig` で（Acrobat は手動確認待ち）｜担当 grader｜検証 PROGRESS に結果
 - [ ] **PD-M4-2a** T01-c 画像の署名（PNG・JPEG、背景の透明化）と手書きの線をページに置く関数（画像も外部入力なので上限つき）（AC-013、SPEC:125）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore stamp_signature`（案）
