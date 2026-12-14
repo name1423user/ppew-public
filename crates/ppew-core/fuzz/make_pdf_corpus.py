@@ -58,7 +58,22 @@ VALID = doc_with(
 PACKED = zlib.compress(bytes(200_000))
 HEADERLESS = PACKED[2:-4]
 
+# M2 の読み込み用: しおり・OpenAction・添付つき（pdf_m2_read・pdf_m2_search の種）
+M2 = build(
+    "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R /OpenAction 6 0 R "
+    "/Names << /EmbeddedFiles << /Names [(a.txt) 7 0 R] >> >> >>",
+    ONE_PAGE,
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+    stream("", b"BT /F1 12 Tf (abc) Tj ET"),
+    "<< /Type /Outlines /First 8 0 R /Last 8 0 R /Count 1 >>",
+    "<< /S /URI /URI (https://example.com/) >>",
+    "<< /Type /Filespec /F (a.txt) /EF << /F 9 0 R >> >>",
+    "<< /Title (t) /Parent 5 0 R /Dest [3 0 R /Fit] >>",
+    stream("/Type /EmbeddedFile", b"hello"),
+)
+
 SEEDS = {
+    "m2": M2,
     "valid": VALID,
     "empty": b"",
     "not_pdf": b"hello, world" * 100,
@@ -106,9 +121,9 @@ SEEDS = {
 }
 
 if __name__ == "__main__":
-    for target in ("open_pdf_hayro", "open_pdf_lopdf"):
+    for target in ("open_pdf_hayro", "open_pdf_lopdf", "pdf_m2_read", "pdf_m2_search"):
         out = HERE / "corpus" / target
         out.mkdir(parents=True, exist_ok=True)
         for name, data in SEEDS.items():
             (out / f"{name}.pdf").write_bytes(data)
-    print(f"{len(SEEDS)} seeds x 2 -> {HERE / 'corpus'}")
+    print(f"{len(SEEDS)} seeds x 4 -> {HERE / 'corpus'}")

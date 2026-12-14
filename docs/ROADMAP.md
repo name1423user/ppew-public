@@ -420,7 +420,7 @@
 - [ ] **PD-M2-9a** M2 の検証: check.sh、CHECKS の PDF 表の状態、外部ツール（`pdftotext` で検索の当たりの数を比べる）｜担当 grader｜検証 `bash scripts/check.sh`
 - [ ] **PD-M2-9b** ui-reviewer: 編集画面・閲覧モード・ダイアログの配置・ダーク・状態の抜け（SPEC:207-223）｜担当 ui-review → pdf-ui｜検証 指摘の一覧
 - [ ] **PD-M2-9c** security-auditor: 暗号化（パスワードの扱い・ログ）・リンク・アクション・添付（確認なしの通信 0件 AC-026）｜担当 security → 担当｜検証 指摘の一覧
-- [ ] **PD-M2-9d** fuzz に M2 で足した読み込み（しおり・アクション・添付・暗号化）が入口から届くか確かめ、届かなければ入口を足して回す（1e・1f と同じ）｜担当 grader（入口を足すのは 1e の持ち主）｜検証 PROGRESS に回数・落ちた数
+- [x] **PD-M2-9d**（短い実行まで。入口 pdf_m2_read・pdf_m2_search を足して60秒ずつ、落ちた数0。長い実行は CI で） fuzz に M2 で足した読み込み（しおり・アクション・添付・暗号化）が入口から届くか確かめ、届かなければ入口を足して回す（1e・1f と同じ）｜担当 grader（入口を足すのは 1e の持ち主）｜検証 PROGRESS に回数・落ちた数
 - [ ] **PD-M2-9e** M2 の版（G-11=A）｜担当 lead｜検証 `bash scripts/check.sh`
 
 #### M3 書き込む
