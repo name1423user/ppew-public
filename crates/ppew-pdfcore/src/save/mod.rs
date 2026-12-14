@@ -26,7 +26,54 @@ pub enum AnnotationKind {
     Ink,
     /// 文字（`FreeText`）。`append_freetext` で足す。
     FreeText,
+    /// 丸（`Circle`）。`append_shape` で足す。
+    Circle,
+    /// 線・矢印（`Line`）。`append_line` で足す。
+    Line,
+    /// スタンプ（`Stamp`）。`append_stamp` で足す。
+    Stamp,
 }
+
+/// 線の端の形（`/LE`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineEnding {
+    None,
+    /// 開いた矢印（`/OpenArrow`）。
+    OpenArrow,
+    /// 閉じた矢印（`/ClosedArrow`。`fill` があればその色で塗る）。
+    ClosedArrow,
+}
+
+/// 図形の見た目。枠の色は `Annotation::color`。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShapeStyle {
+    /// 線の太さ（0 より大きく 1000 まで）。
+    pub width: f32,
+    /// 0〜1。
+    pub opacity: f32,
+    /// 塗り（`/IC`、RGB 0〜1）。`None` は塗らない。
+    pub fill: Option<[f32; 3]>,
+    /// 点線の長さ（`/BS /S /D`。0 より大きく 1000 まで）。`None` は実線。
+    pub dash: Option<f32>,
+}
+
+/// スタンプに使える標準の名前（`/Name`）と表示する文字。
+pub const STAMP_NAMES: [(&str, &str); 14] = [
+    ("Approved", "APPROVED"),
+    ("Experimental", "EXPERIMENTAL"),
+    ("NotApproved", "NOT APPROVED"),
+    ("AsIs", "AS IS"),
+    ("Expired", "EXPIRED"),
+    ("NotForPublicRelease", "NOT FOR PUBLIC RELEASE"),
+    ("Confidential", "CONFIDENTIAL"),
+    ("Final", "FINAL"),
+    ("Sold", "SOLD"),
+    ("Departmental", "DEPARTMENTAL"),
+    ("ForComment", "FOR COMMENT"),
+    ("TopSecret", "TOP SECRET"),
+    ("Draft", "DRAFT"),
+    ("ForPublicRelease", "FOR PUBLIC RELEASE"),
+];
 
 /// 手書き1注釈の線数の上限。
 pub const MAX_INK_STROKES: usize = 256;
@@ -48,6 +95,15 @@ enum Spec<'a> {
     FreeText {
         font: &'a EmbeddedFont,
         size: f32,
+    },
+    Shape {
+        style: ShapeStyle,
+        line: Option<([f32; 2], [f32; 2], LineEnding)>,
+    },
+    Stamp {
+        font: &'a EmbeddedFont,
+        name: &'a str,
+        label: &'a str,
     },
 }
 
@@ -162,7 +218,80 @@ fn annot_dict(
             d.set("Open", false);
             ap = Some(note_appearance(&[l, b, r, t], &a.color));
         }
-        AnnotationKind::Square => d.set("Subtype", "Square"),
+        AnnotationKind::Square if matches!(spec, Spec::Plain) => d.set("Subtype", "Square"),
+        AnnotationKind::Square | AnnotationKind::Circle | AnnotationKind::Line => {
+            let Spec::Shape { style, line } = *spec else {
+                return Err(SaveError::Invalid);
+            };
+            let ok = style.width.is_finite()
+                && style.width > 0.0
+                && style.width <= MAX_STROKE_WIDTH
+                && (0.0..=1.0).contains(&style.opacity)
+                && style
+                    .fill
+                    .is_none_or(|f| f.iter().all(|c| (0.0..=1.0).contains(c)))
+                && style
+                    .dash
+                    .is_none_or(|v| v.is_finite() && v > 0.0 && v <= MAX_STROKE_WIDTH);
+            if !ok {
+                return Err(SaveError::Invalid);
+            }
+            let mut rect = [l, b, r, t];
+            let mut bs = dictionary! { "W" => f64::from(style.width) };
+            if let Some(v) = style.dash {
+                bs.set("S", "D");
+                bs.set("D", reals(&[v, v]));
+            }
+            d.set("BS", bs);
+            d.set("CA", Object::Real(f64::from(style.opacity)));
+            if let Some(f) = style.fill {
+                d.set("IC", reals(&f));
+            }
+            match (a.kind, line) {
+                (AnnotationKind::Square, None) => d.set("Subtype", "Square"),
+                (AnnotationKind::Circle, None) => d.set("Subtype", "Circle"),
+                (AnnotationKind::Line, Some((p, q, end))) => {
+                    if !(p.iter().chain(&q).all(|v| v.is_finite())) || p == q {
+                        return Err(SaveError::Invalid);
+                    }
+                    let pad = style.width / 2.0 + arrow_len(style.width);
+                    rect = [
+                        p[0].min(q[0]) - pad,
+                        p[1].min(q[1]) - pad,
+                        p[0].max(q[0]) + pad,
+                        p[1].max(q[1]) + pad,
+                    ];
+                    d.set("Rect", reals(&rect));
+                    d.set("Subtype", "Line");
+                    d.set("L", reals(&[p[0], p[1], q[0], q[1]]));
+                    let le = |n: &str| Object::Name(n.as_bytes().to_vec());
+                    d.set(
+                        "LE",
+                        vec![
+                            le("None"),
+                            le(match end {
+                                LineEnding::None => "None",
+                                LineEnding::OpenArrow => "OpenArrow",
+                                LineEnding::ClosedArrow => "ClosedArrow",
+                            }),
+                        ],
+                    );
+                }
+                _ => return Err(SaveError::Invalid),
+            }
+            ap = Some(shape_appearance(a.kind, &rect, &style, &a.color, line));
+        }
+        AnnotationKind::Stamp => {
+            let Spec::Stamp { font, name, label } = *spec else {
+                return Err(SaveError::Invalid);
+            };
+            if r <= l || t <= b {
+                return Err(SaveError::Invalid);
+            }
+            d.set("Subtype", "Stamp");
+            d.set("Name", name);
+            ap = Some(stamp_appearance(label, font, &[l, b, r, t], &a.color)?);
+        }
         AnnotationKind::Ink => {
             let Spec::Ink {
                 strokes,
@@ -392,6 +521,128 @@ fn freetext_appearance(
     Ok(form(rect, c, Dictionary::new()))
 }
 
+/// 矢じりの長さ。
+fn arrow_len(width: f32) -> f32 {
+    (width * 6.0).max(8.0)
+}
+
+/// 四角・丸・線（矢印）の外観。枠は線幅の半分だけ内側に描き、BBox（=Rect）からはみ出さない。
+fn shape_appearance(
+    kind: AnnotationKind,
+    rect: &[f32; 4],
+    s: &ShapeStyle,
+    color: &[f32; 3],
+    line: Option<([f32; 2], [f32; 2], LineEnding)>,
+) -> Stream {
+    let [l, b, r, t] = *rect;
+    let [cr, cg, cb] = *color;
+    let w = s.width;
+    let mut c = format!("/GS gs {cr:.3} {cg:.3} {cb:.3} RG {w:.3} w 1 j\n");
+    if let Some(v) = s.dash {
+        c.push_str(&format!("[{v:.3} {v:.3}] 0 d\n"));
+    }
+    if let Some([fr, fg, fb]) = s.fill {
+        c.push_str(&format!("{fr:.3} {fg:.3} {fb:.3} rg\n"));
+    }
+    let op = if s.fill.is_some() { "B" } else { "S" };
+    let h = (w / 2.0).min((r - l) / 2.0).min((t - b) / 2.0);
+    let (x0, y0, x1, y1) = (l + h, b + h, r - h, t - h);
+    match (kind, line) {
+        (AnnotationKind::Circle, _) => {
+            let (cx, cy, rx, ry) = (
+                (x0 + x1) / 2.0,
+                (y0 + y1) / 2.0,
+                (x1 - x0) / 2.0,
+                (y1 - y0) / 2.0,
+            );
+            let (kx, ky) = (rx * 0.5523, ry * 0.5523);
+            c.push_str(&format!(
+                "{:.3} {cy:.3} m {:.3} {:.3} {:.3} {:.3} {cx:.3} {:.3} c {:.3} {:.3} {:.3} {:.3} {:.3} {cy:.3} c {:.3} {:.3} {:.3} {:.3} {cx:.3} {:.3} c {:.3} {:.3} {:.3} {:.3} {:.3} {cy:.3} c {op}\n",
+                cx + rx, cx + rx, cy + ky, cx + kx, cy + ry, cy + ry,
+                cx - kx, cy + ry, cx - rx, cy + ky, cx - rx,
+                cx - rx, cy - ky, cx - kx, cy - ry, cy - ry,
+                cx + kx, cy - ry, cx + rx, cy - ky, cx + rx,
+            ));
+        }
+        (AnnotationKind::Line, Some((p, q, end))) => {
+            c.push_str(&format!(
+                "{:.3} {:.3} m {:.3} {:.3} l S\n[] 0 d\n",
+                p[0], p[1], q[0], q[1]
+            ));
+            if end != LineEnding::None {
+                let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+                let len = dx.hypot(dy);
+                let (ux, uy) = (dx / len, dy / len);
+                let al = arrow_len(w);
+                // 軸から±30度に戻した2点。
+                let wing = |sign: f32| {
+                    let (cs, sn) = (0.866_f32, 0.5 * sign);
+                    [
+                        q[0] - al * (ux * cs - uy * sn),
+                        q[1] - al * (uy * cs + ux * sn),
+                    ]
+                };
+                let (a, bb) = (wing(1.0), wing(-1.0));
+                let tail = if end == LineEnding::ClosedArrow {
+                    if s.fill.is_none() {
+                        c.push_str(&format!("{cr:.3} {cg:.3} {cb:.3} rg\n"));
+                    }
+                    "h B"
+                } else {
+                    "S"
+                };
+                c.push_str(&format!(
+                    "{:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} l {tail}\n",
+                    a[0], a[1], q[0], q[1], bb[0], bb[1]
+                ));
+            }
+        }
+        _ => c.push_str(&format!(
+            "{x0:.3} {y0:.3} {:.3} {:.3} re {op}\n",
+            x1 - x0,
+            y1 - y0
+        )),
+    }
+    form(rect, c, gs_resources(s.opacity))
+}
+
+/// スタンプの外観: 枠と、枠に収まる大きさで中央に置いた文字。
+fn stamp_appearance(
+    label: &str,
+    font: &EmbeddedFont,
+    rect: &[f32; 4],
+    color: &[f32; 3],
+) -> Result<Stream, SaveError> {
+    let [l, b, r, t] = *rect;
+    let [cr, cg, cb] = *color;
+    let (w, h) = (r - l, t - b);
+    let mut em = 0_i64; // 1pt のときの幅（1/1000）
+    for ch in label.chars() {
+        em += font.advance(ch).ok_or(SaveError::NoGlyph(ch))?;
+    }
+    let size = (h * 0.5)
+        .min(if em > 0 {
+            w * 0.85 * 1000.0 / em as f32
+        } else {
+            h
+        })
+        .clamp(0.1, MAX_STROKE_WIDTH);
+    let tw = em as f32 * size / 1000.0;
+    let bw = (h * 0.06).clamp(0.5, 3.0);
+    let c = format!(
+        "{cr:.3} {cg:.3} {cb:.3} RG {cr:.3} {cg:.3} {cb:.3} rg {bw:.3} w {:.3} {:.3} {:.3} {:.3} re S\nBT /{} {size:.3} Tf 1 0 0 1 {:.3} {:.3} Tm {}\nET",
+        l + bw / 2.0,
+        b + bw / 2.0,
+        w - bw,
+        h - bw,
+        font.resource_name(),
+        l + (w - tw) / 2.0,
+        b + (h - size * 0.7) / 2.0,
+        font.show(label)?
+    );
+    Ok(form(rect, c, Dictionary::new()))
+}
+
 /// 外観ストリーム（Form XObject）。マーカーは Multiply で重ねて文字を隠さない。
 fn appearance(
     kind: AnnotationKind,
@@ -456,7 +707,11 @@ pub fn append_annotation(
             }
         }
         // 手書き・文字は専用の関数で足す。
-        AnnotationKind::Ink | AnnotationKind::FreeText => return Err(SaveError::Invalid),
+        AnnotationKind::Ink
+        | AnnotationKind::FreeText
+        | AnnotationKind::Circle
+        | AnnotationKind::Line
+        | AnnotationKind::Stamp => return Err(SaveError::Invalid),
         _ => Spec::Plain,
     };
     guard(|| Ok(append(data, annotation, &spec, limits))).map_err(SaveError::from)?
@@ -512,6 +767,76 @@ pub fn append_freetext(
     guard(|| Ok(append(data, annotation, &spec, limits))).map_err(SaveError::from)?
 }
 
+/// 四角（`Square`）・丸（`Circle`）を足す。`annotation.rect` が外接の枠、`annotation.color` が枠の色。
+pub fn append_shape(
+    data: &[u8],
+    annotation: &Annotation,
+    style: &ShapeStyle,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
+    if !matches!(
+        annotation.kind,
+        AnnotationKind::Square | AnnotationKind::Circle
+    ) || crate::model::check_len(&annotation.contents).is_err()
+    {
+        return Err(SaveError::Invalid);
+    }
+    let spec = Spec::Shape {
+        style: *style,
+        line: None,
+    };
+    guard(|| Ok(append(data, annotation, &spec, limits))).map_err(SaveError::from)?
+}
+
+/// 線・矢印（`Line`）を `from` から `to` へ足す（`to` 側に `end` の形。同じ点は不可）。`annotation.rect` は使わない。
+pub fn append_line(
+    data: &[u8],
+    annotation: &Annotation,
+    from: [f32; 2],
+    to: [f32; 2],
+    end: LineEnding,
+    style: &ShapeStyle,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
+    if annotation.kind != AnnotationKind::Line
+        || crate::model::check_len(&annotation.contents).is_err()
+    {
+        return Err(SaveError::Invalid);
+    }
+    let spec = Spec::Shape {
+        style: *style,
+        line: Some((from, to, end)),
+    };
+    guard(|| Ok(append(data, annotation, &spec, limits))).map_err(SaveError::from)?
+}
+
+/// スタンプ（`Stamp`）を足す。`name` は [`STAMP_NAMES`] の名前（それ以外は `Invalid`）。`annotation.rect` が枠（面積が要る）、
+/// `annotation.color` が枠と文字の色。文字は標準の英語のラベルを `font`（TrueType）で部分化して描く。
+pub fn append_stamp(
+    data: &[u8],
+    annotation: &Annotation,
+    name: &str,
+    font: &[u8],
+    font_name: &str,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
+    let Some((name, label)) = STAMP_NAMES.iter().find(|(n, _)| *n == name) else {
+        return Err(SaveError::Invalid);
+    };
+    if annotation.kind != AnnotationKind::Stamp
+        || crate::model::check_len(&annotation.contents).is_err()
+    {
+        return Err(SaveError::Invalid);
+    }
+    let font = font_embed::embed_subset(font, font_name, label)?;
+    let spec = Spec::Stamp {
+        font: &font,
+        name,
+        label,
+    };
+    guard(|| Ok(append(data, annotation, &spec, limits))).map_err(SaveError::from)?
+}
+
 /// マーカー・下線・取り消し線を、複数行（各行 `[x1,y1,x2,y2]`、1〜`MAX_MARKUP_LINES`）と透明度（0〜1）つきで足す。
 /// `annotation.kind` がマーカー系でなければ `Invalid`。`annotation.rect` は使わない（行の和になる）。
 pub fn append_markup(
@@ -548,7 +873,7 @@ fn append(data: &[u8], a: &Annotation, spec: &Spec, limits: &Limits) -> Result<V
     let mut inc = IncrementalDocument::create_from(data.to_vec(), doc);
     let (mut annot, ap) = annot_dict(a, spec, page_id)?;
     if let Some(mut ap) = ap {
-        if let Spec::FreeText { font, .. } = spec {
+        if let Spec::FreeText { font, .. } | Spec::Stamp { font, .. } = spec {
             let type0 = font_embed::add_objects(&mut inc.new_document, font);
             if let Ok(Object::Dictionary(res)) = ap.dict.get_mut(b"Resources") {
                 res.set("Font", dictionary! { font.resource_name() => type0 });

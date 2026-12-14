@@ -8,8 +8,9 @@ mod fx;
 use lopdf::{Dictionary, Document, Object};
 use ppew_pdfcore::load::{Limits, open_hayro, open_lopdf};
 use ppew_pdfcore::save::{
-    Annotation, AnnotationKind, MAX_INK_POINTS, MAX_INK_STROKES, MAX_MARKUP_LINES, SaveError,
-    append_annotation, append_freetext, append_ink, append_markup,
+    Annotation, AnnotationKind, LineEnding, MAX_INK_POINTS, MAX_INK_STROKES, MAX_MARKUP_LINES,
+    STAMP_NAMES, SaveError, ShapeStyle, append_annotation, append_freetext, append_ink,
+    append_line, append_markup, append_shape, append_stamp,
 };
 
 static FONT: &[u8] = include_bytes!("../../../assets/fonts/NotoSansJP-wght.ttf");
@@ -491,4 +492,370 @@ fn annotations_ink_appears_in_pdftoppm_image() {
     let img = has_red(&ppm);
     std::fs::remove_dir_all(&dir).ok();
     assert!(img, "手書きの赤が画像に出ていない");
+}
+
+fn style() -> ShapeStyle {
+    ShapeStyle {
+        width: 3.0,
+        opacity: 0.5,
+        fill: Some([0.0, 0.0, 1.0]),
+        dash: Some(4.0),
+    }
+}
+
+fn shape_ann(kind: AnnotationKind) -> Annotation {
+    Annotation {
+        rect: [300.0, 600.0, 100.0, 500.0],
+        ..ann(kind)
+    }
+}
+
+fn ap_text(d: &Document, a: &Dictionary) -> String {
+    let n = a.get(b"AP").unwrap().as_dict().unwrap().get(b"N").unwrap();
+    let st = d
+        .get_object(n.as_reference().unwrap())
+        .unwrap()
+        .as_stream()
+        .unwrap();
+    String::from_utf8(st.content.clone()).unwrap()
+}
+
+fn render_has_red(pdf_bytes: &[u8]) {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("ppew-shape-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pdf = dir.join("a.pdf");
+    std::fs::write(&pdf, pdf_bytes).unwrap();
+    let out = dir.join("img");
+    let Ok(r) = std::process::Command::new("pdftoppm")
+        .args(["-r", "72", "-f", "1", "-l", "1", "-singlefile"])
+        .arg(&pdf)
+        .arg(&out)
+        .output()
+    else {
+        return;
+    };
+    assert!(r.status.success());
+    let ppm = std::fs::read(dir.join("img.ppm")).unwrap();
+    let img = has_red(&ppm);
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(img, "注釈の赤が画像に出ていない");
+}
+
+#[test]
+fn annotations_square_and_circle_have_style_and_ap() {
+    let original = fx::text_en();
+    for (kind, name, curves) in [
+        (AnnotationKind::Square, "Square", 0),
+        (AnnotationKind::Circle, "Circle", 4),
+    ] {
+        let saved =
+            append_shape(&original, &shape_ann(kind), &style(), &Limits::default()).unwrap();
+        assert_eq!(&saved[..original.len()], &original[..]);
+        open_hayro(saved.clone(), "", &Limits::default()).unwrap();
+        let d = open_lopdf(&saved, "", &Limits::default()).unwrap();
+        let a = last_annot(&d);
+        assert_eq!(
+            a.get(b"Subtype").unwrap().as_name().unwrap(),
+            name.as_bytes()
+        );
+        assert_eq!(a.get(b"F").unwrap().as_i64().unwrap(), 4);
+        assert_eq!(
+            nums(a.get(b"Rect").unwrap()),
+            vec![100.0, 500.0, 300.0, 600.0]
+        );
+        assert_eq!(nums(a.get(b"IC").unwrap()), vec![0.0, 0.0, 1.0]);
+        assert_eq!(a.get(b"CA").unwrap().as_float().unwrap(), 0.5);
+        let bs = a.get(b"BS").unwrap().as_dict().unwrap();
+        assert_eq!(bs.get(b"W").unwrap().as_float().unwrap(), 3.0);
+        assert_eq!(bs.get(b"S").unwrap().as_name().unwrap(), b"D");
+        assert_eq!(nums(bs.get(b"D").unwrap()), vec![4.0, 4.0]);
+        let c = ap_text(&d, &a);
+        assert_eq!(c.matches(" c ").count(), curves);
+        assert!(c.contains("[4.000 4.000] 0 d") && c.trim_end().ends_with('B'));
+    }
+    // 塗りなし・実線は S だけ
+    let plain = ShapeStyle {
+        fill: None,
+        dash: None,
+        ..style()
+    };
+    let saved = append_shape(
+        &original,
+        &shape_ann(AnnotationKind::Square),
+        &plain,
+        &Limits::default(),
+    )
+    .unwrap();
+    let d = open_lopdf(&saved, "", &Limits::default()).unwrap();
+    let a = last_annot(&d);
+    assert!(a.get(b"IC").is_err() && a.get(b"BS").unwrap().as_dict().unwrap().get(b"S").is_err());
+    assert!(ap_text(&d, &a).trim_end().ends_with("re S"));
+}
+
+#[test]
+fn annotations_line_and_arrows_have_l_le_and_ap() {
+    let original = fx::text_en();
+    for (end, name, tail) in [
+        (LineEnding::None, "None", None),
+        (LineEnding::OpenArrow, "OpenArrow", Some("l S")),
+        (LineEnding::ClosedArrow, "ClosedArrow", Some("h B")),
+    ] {
+        let saved = append_line(
+            &original,
+            &ann(AnnotationKind::Line),
+            [100.0, 500.0],
+            [300.0, 600.0],
+            end,
+            &style(),
+            &Limits::default(),
+        )
+        .unwrap();
+        assert_eq!(&saved[..original.len()], &original[..]);
+        open_hayro(saved.clone(), "", &Limits::default()).unwrap();
+        let d = open_lopdf(&saved, "", &Limits::default()).unwrap();
+        let a = last_annot(&d);
+        assert_eq!(a.get(b"Subtype").unwrap().as_name().unwrap(), b"Line");
+        assert_eq!(nums(a.get(b"L").unwrap()), vec![100.0, 500.0, 300.0, 600.0]);
+        let le = a.get(b"LE").unwrap().as_array().unwrap();
+        assert_eq!(le[0].as_name().unwrap(), b"None");
+        assert_eq!(le[1].as_name().unwrap(), name.as_bytes());
+        // Rect は端点＋線幅の半分＋矢じりの長さ（3*6=18）
+        assert_eq!(
+            nums(a.get(b"Rect").unwrap()),
+            vec![80.5, 480.5, 319.5, 619.5]
+        );
+        let c = ap_text(&d, &a);
+        assert!(c.contains("100.000 500.000 m 300.000 600.000 l S"));
+        match tail {
+            None => assert_eq!(c.matches(" l ").count(), 1),
+            Some(t) => assert!(c.trim_end().ends_with(t), "{c}"),
+        }
+    }
+}
+
+#[test]
+fn annotations_shape_and_line_reject_bad_values_and_check_limits() {
+    let data = fx::text_en();
+    let l = Limits::default();
+    let sq = shape_ann(AnnotationKind::Square);
+    let sh = |s: ShapeStyle| append_shape(&data, &sq, &s, &l);
+    assert!(
+        sh(ShapeStyle {
+            width: 1000.0,
+            ..style()
+        })
+        .is_ok()
+    );
+    assert!(
+        sh(ShapeStyle {
+            opacity: 0.0,
+            ..style()
+        })
+        .is_ok()
+    );
+    assert!(
+        sh(ShapeStyle {
+            opacity: 1.0,
+            ..style()
+        })
+        .is_ok()
+    );
+    for bad in [
+        ShapeStyle {
+            width: 1000.5,
+            ..style()
+        },
+        ShapeStyle {
+            width: 0.0,
+            ..style()
+        },
+        ShapeStyle {
+            width: f32::NAN,
+            ..style()
+        },
+        ShapeStyle {
+            opacity: 1.01,
+            ..style()
+        },
+        ShapeStyle {
+            opacity: -0.01,
+            ..style()
+        },
+        ShapeStyle {
+            fill: Some([0.0, 1.1, 0.0]),
+            ..style()
+        },
+        ShapeStyle {
+            fill: Some([f32::NAN, 0.0, 0.0]),
+            ..style()
+        },
+        ShapeStyle {
+            dash: Some(0.0),
+            ..style()
+        },
+        ShapeStyle {
+            dash: Some(1000.5),
+            ..style()
+        },
+    ] {
+        assert_eq!(sh(bad), Err(SaveError::Invalid), "{bad:?}");
+    }
+    let mut nan = sq.clone();
+    nan.rect[2] = f32::NAN;
+    assert_eq!(
+        append_shape(&data, &nan, &style(), &l),
+        Err(SaveError::Invalid)
+    );
+    let mut bad_color = sq.clone();
+    bad_color.color = [2.0, 0.0, 0.0];
+    assert_eq!(
+        append_shape(&data, &bad_color, &style(), &l),
+        Err(SaveError::Invalid)
+    );
+    // 種類違い
+    assert_eq!(
+        append_shape(&data, &ann(AnnotationKind::Line), &style(), &l),
+        Err(SaveError::Invalid)
+    );
+    assert_eq!(
+        append_annotation(&data, &ann(AnnotationKind::Circle), &l),
+        Err(SaveError::Invalid)
+    );
+    // 線の端点
+    let ln = ann(AnnotationKind::Line);
+    let line = |p, q| append_line(&data, &ln, p, q, LineEnding::OpenArrow, &style(), &l);
+    assert!(line([0.0, 0.0], [1.0, 0.0]).is_ok());
+    assert_eq!(line([5.0, 5.0], [5.0, 5.0]), Err(SaveError::Invalid));
+    assert_eq!(line([0.0, f32::NAN], [1.0, 0.0]), Err(SaveError::Invalid));
+    assert_eq!(
+        line([0.0, 0.0], [f32::INFINITY, 0.0]),
+        Err(SaveError::Invalid)
+    );
+    assert_eq!(
+        append_line(
+            &data,
+            &sq,
+            [0.0; 2],
+            [1.0; 2],
+            LineEnding::None,
+            &style(),
+            &l
+        ),
+        Err(SaveError::Invalid)
+    );
+}
+
+#[test]
+fn annotations_shape_and_line_appear_in_pdftoppm_image() {
+    let data = fx::text_en();
+    let l = Limits::default();
+    let s = ShapeStyle {
+        width: 6.0,
+        opacity: 1.0,
+        fill: None,
+        dash: None,
+    };
+    render_has_red(&append_shape(&data, &shape_ann(AnnotationKind::Circle), &s, &l).unwrap());
+    render_has_red(
+        &append_line(
+            &data,
+            &ann(AnnotationKind::Line),
+            [50.0, 400.0],
+            [250.0, 450.0],
+            LineEnding::ClosedArrow,
+            &s,
+            &l,
+        )
+        .unwrap(),
+    );
+}
+
+fn stamp_ann() -> Annotation {
+    Annotation {
+        rect: [100.0, 500.0, 300.0, 560.0],
+        ..ann(AnnotationKind::Stamp)
+    }
+}
+
+#[test]
+fn annotations_stamp_names_ap_and_text() {
+    let original = fx::text_en();
+    let l = Limits::default();
+    for (name, label) in STAMP_NAMES {
+        let saved = append_stamp(&original, &stamp_ann(), name, FONT, "NotoSansJP", &l).unwrap();
+        assert_eq!(&saved[..original.len()], &original[..]);
+        open_hayro(saved.clone(), "", &l).unwrap();
+        let d = open_lopdf(&saved, "", &l).unwrap();
+        let a = last_annot(&d);
+        assert_eq!(a.get(b"Subtype").unwrap().as_name().unwrap(), b"Stamp");
+        assert_eq!(a.get(b"Name").unwrap().as_name().unwrap(), name.as_bytes());
+        assert_eq!(a.get(b"F").unwrap().as_i64().unwrap(), 4);
+        assert_eq!(
+            nums(a.get(b"Rect").unwrap()),
+            vec![100.0, 500.0, 300.0, 560.0]
+        );
+        let c = ap_text(&d, &a);
+        assert!(c.contains(" re S") && c.contains(" Tj"), "{label}");
+        let n = a.get(b"AP").unwrap().as_dict().unwrap().get(b"N").unwrap();
+        let st = d
+            .get_object(n.as_reference().unwrap())
+            .unwrap()
+            .as_stream()
+            .unwrap();
+        assert!(
+            st.dict
+                .get(b"Resources")
+                .unwrap()
+                .as_dict()
+                .unwrap()
+                .has(b"Font")
+        );
+    }
+}
+
+#[test]
+fn annotations_stamp_rejects_bad_name_and_rect() {
+    let data = fx::text_en();
+    let l = Limits::default();
+    let st = |a: &Annotation, n: &str| append_stamp(&data, a, n, FONT, "NotoSansJP", &l);
+    for n in [
+        "",
+        "approved",
+        "Approved ",
+        "Foo",
+        "/Approved",
+        "Approved\0",
+    ] {
+        assert_eq!(st(&stamp_ann(), n), Err(SaveError::Invalid), "{n:?}");
+    }
+    let flat = Annotation {
+        rect: [10.0, 10.0, 100.0, 10.0],
+        ..stamp_ann()
+    };
+    assert_eq!(st(&flat, "Draft"), Err(SaveError::Invalid));
+    let nan = Annotation {
+        rect: [10.0, 10.0, f32::NAN, 50.0],
+        ..stamp_ann()
+    };
+    assert_eq!(st(&nan, "Draft"), Err(SaveError::Invalid));
+    assert_eq!(
+        st(&ann(AnnotationKind::Highlight), "Draft"),
+        Err(SaveError::Invalid)
+    );
+}
+
+#[test]
+fn annotations_stamp_appears_in_pdftoppm_image() {
+    let saved = append_stamp(
+        &fx::text_en(),
+        &stamp_ann(),
+        "Approved",
+        FONT,
+        "NotoSansJP",
+        &Limits::default(),
+    )
+    .unwrap();
+    render_has_red(&saved);
 }
