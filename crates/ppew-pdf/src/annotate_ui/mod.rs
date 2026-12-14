@@ -5,7 +5,7 @@
 
 use ppew_pdfcore::edit::{History, Op};
 use ppew_pdfcore::model::{Model, Page};
-use ppew_pdfcore::save::{Annotation, AnnotationKind, MAX_INK_POINTS};
+use ppew_pdfcore::save::{Annotation, AnnotationKind, Geometry, LineEnding, MAX_INK_POINTS};
 use ppew_pdfcore::text_edit::TextLine;
 
 use crate::reader_mode::Mode;
@@ -315,8 +315,24 @@ impl Draft {
                 geom.rect_to_user(r)
             }
         };
+        let geometry = if !quads.is_empty() {
+            Geometry::Lines(quads.clone())
+        } else if !strokes.is_empty() {
+            Geometry::Strokes(strokes.clone())
+        } else if let Some((from, to)) = line {
+            let end = if self.tool == Tool::Arrow {
+                LineEnding::OpenArrow
+            } else {
+                LineEnding::None
+            };
+            Geometry::Line { from, to, end }
+        } else {
+            Geometry::None
+        };
         Some(Created {
             annotation: Annotation {
+                geometry,
+                style: None,
                 kind: self.tool.kind(),
                 page: self.page,
                 rect,
