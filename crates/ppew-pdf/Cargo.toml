@@ -12,3 +12,9 @@ gpui.workspace = true
 gpui_platform.workspace = true
 ppew-pdfcore = { path = "../ppew-pdfcore" }
 zeroize.workspace = true
+
+# 署名の保存の結線テストで、証明書（.p12）を毎回自作するため。どれも D-124 で決めた既存の workspace 依存（新しい crate ではない）
+[dev-dependencies]
+p12-keystore.workspace = true
+p256.workspace = true
+x509-cert = { workspace = true, features = ["builder"] }
