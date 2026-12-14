@@ -6,6 +6,7 @@
 mod annotate_ui;
 mod attachments_ui;
 mod form_ui;
+mod inspector;
 mod link_confirm;
 mod navigation;
 mod page_view;
@@ -1624,119 +1625,6 @@ impl PdfApp {
             );
         }
         body
-    }
-
-    fn right_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut p = div()
-            .w(px(ui_layout::RIGHT_W))
-            .flex_none()
-            .p_2()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .bg(theme::PANEL)
-            .border_l_1()
-            .border_color(theme::BORDER)
-            .child(panel::heading("設定"));
-        if self.panels.reader {
-            return p.child(panel::hint("閲覧モードでは変更できません"));
-        }
-        let a = &self.annot;
-        let sel = a.selected.and_then(|i| a.model.annotations.get(i));
-        let Some(e) = sel else {
-            p = p.child(panel::hint(
-                "この画面で作った注釈を押すと、ここで色・太さ・透明度を変えられます",
-            ));
-            return self.annot_footer(p, cx);
-        };
-        let (w, o) = annotate_ui::style_of(&e.value);
-        let mut colors = panel::row();
-        for (i, (name, c)) in annotate_ui::PALETTE.into_iter().enumerate() {
-            colors = colors.child(panel::button(("ann-color", i), name).on_click(cx.listener(
-                move |app, _, _, cx| {
-                    app.annot_edit(cx, |a, m| {
-                        a.set_color(m, c);
-                    })
-                },
-            )));
-        }
-        p = p
-            .child(panel::hint("色"))
-            .child(colors)
-            .child(panel::hint(format!("太さ {w:.1}")))
-            .child(
-                panel::row()
-                    .child(panel::button("ann-w-", "細く").on_click(cx.listener(
-                        |app, _, _, cx| {
-                            app.annot_edit(cx, |a, m| {
-                                a.nudge_width(m, -annotate_ui::WIDTH_STEP);
-                            })
-                        },
-                    )))
-                    .child(panel::button("ann-w+", "太く").on_click(cx.listener(
-                        |app, _, _, cx| {
-                            app.annot_edit(cx, |a, m| {
-                                a.nudge_width(m, annotate_ui::WIDTH_STEP);
-                            })
-                        },
-                    ))),
-            )
-            .child(panel::hint(format!("透明度 {:.0}%", o * 100.0)))
-            .child(
-                panel::row()
-                    .child(panel::button("ann-o-", "薄く").on_click(cx.listener(
-                        |app, _, _, cx| {
-                            app.annot_edit(cx, |a, m| {
-                                a.nudge_opacity(m, -annotate_ui::OPACITY_STEP);
-                            })
-                        },
-                    )))
-                    .child(panel::button("ann-o+", "濃く").on_click(cx.listener(
-                        |app, _, _, cx| {
-                            app.annot_edit(cx, |a, m| {
-                                a.nudge_opacity(m, annotate_ui::OPACITY_STEP);
-                            })
-                        },
-                    ))),
-            )
-            .child(
-                panel::button("ann-del", "削除").on_click(cx.listener(|app, _, _, cx| {
-                    app.annot_edit(cx, |a, m| {
-                        a.delete_selected(m);
-                    })
-                })),
-            );
-        self.annot_footer(p, cx)
-    }
-
-    /// 右パネルの下: 元に戻す・やり直す・保存と、その結果。
-    fn annot_footer(&self, p: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
-        let p = p.child(
-            panel::row()
-                .child(
-                    panel::button("ann-undo", "戻す").on_click(cx.listener(|app, _, _, cx| {
-                        app.annot_edit(cx, |a, m| {
-                            a.undo(m);
-                        })
-                    })),
-                )
-                .child(panel::button("ann-redo", "やり直す").on_click(cx.listener(
-                    |app, _, _, cx| {
-                        app.annot_edit(cx, |a, m| {
-                            a.redo(m);
-                        })
-                    },
-                )))
-                .child(
-                    panel::button("ann-save", "保存")
-                        .on_click(cx.listener(|app, _, _, cx| app.save_annotations(cx))),
-                ),
-        );
-        match (self.annot.status, self.annot.dirty) {
-            (Some(t), _) => p.child(panel::hint(t)),
-            (None, true) => p.child(panel::hint("未保存の変更があります（⌘S で保存）")),
-            _ => p,
-        }
     }
 }
 
