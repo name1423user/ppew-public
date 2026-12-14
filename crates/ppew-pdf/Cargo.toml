@@ -11,3 +11,4 @@ ppew-ui.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 ppew-pdfcore = { path = "../ppew-pdfcore" }
+zeroize.workspace = true
