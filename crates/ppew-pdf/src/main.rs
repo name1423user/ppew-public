@@ -5,6 +5,7 @@
 
 mod navigation;
 mod page_view;
+mod password_dialog;
 mod render_cache;
 mod search_ui;
 mod ui_layout;
@@ -23,6 +24,7 @@ use gpui::{
     Window, WindowBounds, WindowOptions, canvas, div, img, prelude::*, px, size,
 };
 use navigation::{OutlineState, parse_page_input};
+use password_dialog::{PasswordDialog, Phase, Purpose, Submit};
 use ppew_ui::line_input::LineInput;
 use ppew_ui::{panel, theme};
 use search_ui::SearchState;
@@ -34,6 +36,11 @@ enum State {
     NoFile,
     Loading,
     Ready(Box<Viewer>),
+    /// パスワードが要る PDF。読んだバイト列と入力のダイアログ（PD-M2-5c）。
+    Locked {
+        data: Arc<Vec<u8>>,
+        dialog: Box<PasswordDialog>,
+    },
     Failed(&'static str),
 }
 
@@ -43,6 +50,7 @@ enum Field {
     None,
     Search,
     Page,
+    Password,
 }
 
 struct PdfApp {
@@ -89,7 +97,14 @@ impl PdfApp {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.state = match result {
-                    Ok(doc) => State::Ready(Box::new(Viewer::new(doc))),
+                    Ok(page_view::Opened::Doc(doc)) => State::Ready(Box::new(Viewer::new(doc))),
+                    Ok(page_view::Opened::Locked(data)) => {
+                        app.field = Field::Password;
+                        State::Locked {
+                            data: Arc::new(data),
+                            dialog: Box::new(PasswordDialog::new(Purpose::Open)),
+                        }
+                    }
                     Err(text) => State::Failed(text),
                 };
                 app.load_outline(cx);
@@ -174,6 +189,58 @@ impl PdfApp {
             Field::None => None,
             Field::Search => Some(&mut self.search.input),
             Field::Page => Some(&mut self.page_input),
+            Field::Password => match &mut self.state {
+                State::Locked { dialog, .. } => dialog.input_mut(),
+                _ => None,
+            },
+        }
+    }
+
+    /// パスワードの「開く」。確かめは裏で行い、結果は `password_done` が受ける。
+    fn password_submit(&mut self, cx: &mut Context<Self>) {
+        let State::Locked { data, dialog } = &mut self.state else {
+            return;
+        };
+        if let Submit::Attempt(pw) = dialog.submit() {
+            let data = Arc::clone(data);
+            cx.spawn(async move |this, cx| {
+                let r = cx
+                    .background_executor()
+                    .spawn(async move { page_view::document_with_password((*data).clone(), pw) })
+                    .await;
+                let _ = this.update(cx, |app, cx| app.password_done(r, cx));
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn password_done(
+        &mut self,
+        result: Result<page_view::Doc, ppew_pdfcore::load::PasswordError>,
+        cx: &mut Context<Self>,
+    ) {
+        let State::Locked { dialog, .. } = &mut self.state else {
+            return;
+        };
+        match result {
+            Ok(doc) => {
+                dialog.finish(Ok(()));
+                self.state = State::Ready(Box::new(Viewer::new(doc)));
+                self.field = Field::None;
+                self.load_outline(cx);
+            }
+            Err(e) => dialog.finish(Err(e)),
+        }
+        cx.notify();
+    }
+
+    fn password_cancel(&mut self, cx: &mut Context<Self>) {
+        if let State::Locked { dialog, .. } = &mut self.state {
+            dialog.cancel();
+            self.state = State::Failed("パスワードが入力されなかったので開きませんでした");
+            self.field = Field::None;
+            cx.notify();
         }
     }
 
@@ -181,6 +248,16 @@ impl PdfApp {
     fn field_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let shift = event.keystroke.modifiers.shift;
         let field = self.field;
+        if field == Field::Password {
+            match event.keystroke.key.as_str() {
+                "escape" => self.password_cancel(cx),
+                "enter" => self.password_submit(cx),
+                _ => {}
+            }
+            if matches!(event.keystroke.key.as_str(), "escape" | "enter") {
+                return true;
+            }
+        }
         let Some(input) = self.active_input() else {
             return false;
         };
@@ -450,6 +527,65 @@ impl PdfApp {
 }
 
 impl PdfApp {
+    /// パスワード入力のダイアログ。入力は伏せ字で、カーソルと IME の受け口だけ本物の欄と同じ。
+    fn password_view(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let State::Locked { dialog, .. } = &self.state else {
+            return div();
+        };
+        let (entity, focus, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
+        let busy = dialog.phase() == Phase::Checking;
+        let field = div()
+            .relative()
+            .w(px(280.0))
+            .h(px(24.0))
+            .px_1()
+            .flex()
+            .items_center()
+            .border_1()
+            .border_color(theme::ACCENT)
+            .child(SharedString::from(dialog.masked()))
+            .child(div().flex_none().w(px(1.0)).h(px(14.0)).bg(theme::ACCENT))
+            .child(
+                canvas(
+                    move |b, _, _| cell.set(Some(b)),
+                    move |bounds, (), window, cx| {
+                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
+                    },
+                )
+                .absolute()
+                .size_full(),
+            );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(div().text_color(theme::TEXT).child(dialog.prompt()))
+            .child(field)
+            .child(
+                div()
+                    .h(px(18.0))
+                    .text_sm()
+                    .text_color(theme::ERROR)
+                    .child(SharedString::from(dialog.notice().unwrap_or_default())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        panel::button("pw-open", if busy { "確認中…" } else { "開く" })
+                            .on_click(cx.listener(|app, _, _, cx| app.password_submit(cx))),
+                    )
+                    .child(
+                        panel::button("pw-cancel", "キャンセル")
+                            .on_click(cx.listener(|app, _, _, cx| app.password_cancel(cx))),
+                    ),
+            )
+    }
+
     fn start_screen(&self) -> gpui::Div {
         div()
             .size_full()
@@ -484,7 +620,7 @@ impl PdfApp {
             .text_color(theme::TEXT_MUTED);
         match &self.state {
             State::NoFile => base.child("PDF ファイルを引数に指定してください"),
-            State::Loading => base.child("開いています…"),
+            State::Loading | State::Locked { .. } => base.child("開いています…"),
             State::Failed(text) => base.text_color(theme::ERROR).child(*text),
             State::Ready(v) => {
                 let (vw, _) = self.view_px;
@@ -760,6 +896,10 @@ impl EntityInputHandler for PdfApp {
         match self.field {
             Field::Search => self.search.input.marked_utf16(),
             Field::Page => self.page_input.marked_utf16(),
+            Field::Password => match &self.state {
+                State::Locked { dialog, .. } => dialog.input().marked_utf16(),
+                _ => None,
+            },
             Field::None => None,
         }
     }
@@ -835,6 +975,13 @@ impl Render for PdfApp {
             .on_key_down(cx.listener(Self::key_down));
         if matches!(self.state, State::NoFile) {
             return root.child(self.start_screen());
+        }
+        if matches!(self.state, State::Locked { .. }) {
+            if !self.focused {
+                self.focused = true;
+                window.focus(&self.focus, cx);
+            }
+            return root.child(self.password_view(cx));
         }
         let width: f32 = window.viewport_size().width.into();
         self.panels.fit(width);

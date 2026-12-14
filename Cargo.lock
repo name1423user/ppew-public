@@ -4977,6 +4977,7 @@ dependencies = [
  "gpui_platform",
  "ppew-pdfcore",
  "ppew-ui",
+ "zeroize",
 ]
 
 [[package]]

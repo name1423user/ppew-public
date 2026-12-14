@@ -409,7 +409,7 @@
 - [x] **PD-M2-4c** T03-c 検索の画面（一覧・順に移動・強調）、しおりとページ一覧のクリック・ページ番号の入力での移動（AC-004・005）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf -- search_ui navigation`（案）
 - [x] **PD-M2-5a** T04-a 開くパスワード付き PDF を開く（hayro・lopdf の暗号化の対応は 4b の資料で確かめる。足りなければ止めて報告）。間違いは区別できる `Err` で返す。パスワードは保存しない・使い終わったら消す（AC-006、SPEC:118, 173、PLAN:83-85）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore encrypted`
 - [x] **PD-M2-5b** T04-b 権限（編集の制限）を読み（D-120: lopdf の全部読みに頼らず /Encrypt の辞書を読む）、編集の前に権限パスワードを求める状態を返す（SPEC:148）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore encrypted`
-- [ ] **PD-M2-5c** T04-c パスワード入力のダイアログ（「パスワードが違います」、SPEC:118）と権限の通知（「この PDF は編集が制限されています。権限のパスワードを入力してください」、SPEC:148）。パスワードをログに出さない（SPEC:161）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf password_dialog`（案）
+- [x] **PD-M2-5c** T04-c パスワード入力のダイアログ（「パスワードが違います」、SPEC:118）と権限の通知（「この PDF は編集が制限されています。権限のパスワードを入力してください」、SPEC:148）。パスワードをログに出さない（SPEC:161）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf password_dialog`（案）
 - [x] **PD-M2-5d**（2026-12-14 テスト追加）（D-052）5a・5b の暗号化の読み込みの mutants｜担当 grader → pdf-engine｜検証 印の無い missed 0件
 - [ ] **PD-M2-6** T05 閲覧モード（⌘⇧R / Ctrl+Shift+R・道具バー・コマンド検索、100ms 以内、道具バーと右パネルを隠す、変更と自動保存を止める、同じ操作で戻る。開いた直後は編集モード）（AC-024、SPEC:136, 221、PLAN:87-90）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf reader_mode`
 - [x] **PD-M2-7a** T06-a リンク・アクション（URL を開く・他のファイルを開く・送信）・添付ファイルの一覧を読む（上限つき。JavaScript は読んでも実行の仕組みを持たない。通信しない）（AC-026・027、SPEC:138-139, 171-172、PLAN:92-94）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore -- actions attachments`

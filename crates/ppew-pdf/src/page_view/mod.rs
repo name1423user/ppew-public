@@ -6,10 +6,13 @@ mod bmp;
 use std::path::Path;
 use std::sync::Arc;
 
-use ppew_pdfcore::load::{Limits, OpenError, open_hayro, open_lopdf};
+use ppew_pdfcore::load::{
+    Limits, OpenError, PasswordError, open_hayro, open_hayro_with_password, open_lopdf,
+};
 use ppew_pdfcore::outline::{OutlineItem, OutlineOptions, outline as read_outline};
 use ppew_pdfcore::render::{RenderedPage, page_size, render_page};
 use ppew_pdfcore::search::{SearchHit, SearchOptions, search as search_pdf};
+use zeroize::Zeroizing;
 
 /// 開けなかったときの文言（SPEC AC-025）。理由に資料の文字を入れない。
 pub const OPEN_ERROR_TEXT: &str = "このファイルは開けません";
@@ -76,32 +79,59 @@ pub struct Doc {
     pub outline: Arc<OutlineFn>,
 }
 
+/// 開いた結果。パスワードが要るときは、読んだバイト列を返す（再入力のたびに読み直さない）。
+pub enum Opened {
+    Doc(Doc),
+    Locked(Vec<u8>),
+}
+
 /// ファイルを読み、全ページの大きさを調べる。描くのは `Doc::render`。
-pub fn open_document(path: &Path) -> Result<Doc, &'static str> {
+pub fn open_document(path: &Path) -> Result<Opened, &'static str> {
     let limits = Limits::default();
     let len = std::fs::metadata(path).map_err(|_| OPEN_ERROR_TEXT)?.len();
     if len > limits.max_input_bytes as u64 {
         return Err(OPEN_ERROR_TEXT);
     }
     let data = std::fs::read(path).map_err(|_| OPEN_ERROR_TEXT)?;
-    document(data).map_err(|e| match e {
-        OpenError::Password => PASSWORD_TEXT,
-        _ => OPEN_ERROR_TEXT,
-    })
+    match document(data.clone()) {
+        Ok(doc) => Ok(Opened::Doc(doc)),
+        Err(OpenError::Password) => Ok(Opened::Locked(data)),
+        Err(_) => Err(OPEN_ERROR_TEXT),
+    }
 }
 
 pub fn document(data: Vec<u8>) -> Result<Doc, OpenError> {
+    build(data, None).map_err(|e| match e {
+        PasswordError::Open(e) => e,
+        PasswordError::Required | PasswordError::Wrong => OpenError::Password,
+    })
+}
+
+/// パスワードで開く。パスワードは開く間だけ持ち、`Doc` には残さない（使い終わったら消える）。
+pub fn document_with_password(
+    data: Vec<u8>,
+    password: Zeroizing<String>,
+) -> Result<Doc, PasswordError> {
+    build(data, Some(password))
+}
+
+fn build(data: Vec<u8>, password: Option<Zeroizing<String>>) -> Result<Doc, PasswordError> {
     let limits = Limits::default();
     // しおりは lopdf で読むので、開く前のバイト列を持っておく（上限は max_input_bytes）。
-    let bytes = Arc::new(data.clone());
-    let pdf = Arc::new(open_hayro(data, "", &limits)?);
+    // shortcut: パスワードで開いた文書はしおりを読まない（lopdf にパスワードを持ち越さないため）。
+    let bytes = password.is_none().then(|| Arc::new(data.clone()));
+    let pdf = match password {
+        None => open_hayro(data, "", &limits).map_err(PasswordError::Open)?,
+        Some(p) => open_hayro_with_password(data, p, &limits)?,
+    };
+    let pdf = Arc::new(pdf);
     let mut sizes = Vec::new();
     for i in 0..pdf.pages().len() {
-        let (w, h) = page_size(&pdf, i, 1.0)?;
+        let (w, h) = page_size(&pdf, i, 1.0).map_err(PasswordError::Open)?;
         sizes.push((w as f32, h as f32));
     }
     if sizes.is_empty() {
-        return Err(OpenError::Invalid);
+        return Err(PasswordError::Open(OpenError::Invalid));
     }
     let p = Arc::clone(&pdf);
     let render: Arc<RenderFn> = Arc::new(move |i, scale| render_page(&p, i, scale, &limits));
@@ -113,7 +143,10 @@ pub fn document(data: Vec<u8>) -> Result<Doc, OpenError> {
         search_pdf(&pdf, q, &opts, &Limits::default())
     });
     let outline: Arc<OutlineFn> = Arc::new(move || {
-        let doc = open_lopdf(&bytes, "", &Limits::default())?;
+        let Some(bytes) = &bytes else {
+            return Err(OpenError::Password);
+        };
+        let doc = open_lopdf(bytes, "", &Limits::default())?;
         read_outline(&doc, &OutlineOptions::default())
     });
     Ok(Doc {
