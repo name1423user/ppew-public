@@ -75,6 +75,33 @@ pub struct SignTime {
     pub second: u8,
 }
 
+/// 証明書の有効期間の端の日（UTC）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CertDay {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+}
+
+/// 選んだ .p12 の表示用の要約。鍵・パスワードは含めない。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CertSummary {
+    /// 主体の共通名（CN）。無ければ組織名（O）、それも無ければ空。
+    pub subject: String,
+    pub not_before: CertDay,
+    pub not_after: CertDay,
+}
+
+/// .p12 の証明書の主体と有効期間を読む。パスワードが違う・壊れている・大きすぎるときは `SignError`。
+/// 鍵は読んだ後すぐ消す（返り値に含めない）。
+pub fn read_cert_summary(
+    p12: &[u8],
+    password: &str,
+    limits: &Limits,
+) -> Result<CertSummary, SignError> {
+    cms_sig::Identity::load(p12, password, limits)?.summary()
+}
+
 /// 署名の依頼。`Debug` は持たない（パスワードを出さないため）。
 pub struct SignRequest<'a> {
     /// .p12 / .pfx の中身。

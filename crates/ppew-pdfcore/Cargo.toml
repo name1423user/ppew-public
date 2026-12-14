@@ -20,6 +20,8 @@ p256.workspace = true
 sha2.workspace = true
 zeroize.workspace = true
 subsetter.workspace = true
+# JPEG の背景透明化（D-130）。Cargo.lock の hayro 経由の版に固定（新しい crate は増やさない）
+zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 x509-cert = { workspace = true, features = ["builder"] }

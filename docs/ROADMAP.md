@@ -450,18 +450,18 @@
 #### M4 署名・ページ・文字・OCR
 ⇉ 並列: pdf-ui の列（1a→1b→2b→2c→3c→3d→4b→5a）と pdf-engine の列（2a→3a→3b→4a）を同時に。pdf-ocr（5b）は engine が空いた時に。mutants（3e）の間はほかにビルドしない。
 
-- [ ] **PD-M4-1a** T01-a 証明書（.p12 / .pfx）の選択とパスワード入力。パスワードは保存しない、「OS のキーチェーンに保存する」を選んだときだけ保存（0-4e の crate）。証明書はファイルの場所だけ設定に残す（AC-012、SPEC:124, 159、PLAN:122-125）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf signature_ui`
-- [ ] **PD-M4-1b** T01-b 署名の見た目（名前・日付・画像）と、署名欄か任意の場所への署名（M1-5a の関数を使う）（AC-010、SPEC:122）｜担当 pdf-ui｜検証 同上
+- [x] **PD-M4-1a** T01-a 証明書（.p12 / .pfx）の選択とパスワード入力。パスワードは保存しない、「OS のキーチェーンに保存する」を選んだときだけ保存（0-4e の crate）。証明書はファイルの場所だけ設定に残す（AC-012、SPEC:124, 159、PLAN:122-125）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf signature_ui`（決まりだけ。画面は 1b で作った）
+- [x] **PD-M4-1b** T01-b 署名の見た目（名前・日付・画像）と、署名欄か任意の場所への署名（M1-5a の関数を使う）（AC-010、SPEC:122）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf sign_ui`（2026-12-14 済み: 画面＝コマンド検索の「署名する」→証明書・パスワード・名前・画像・キーチェーン→署名の場所（ドラッグ、署名欄のクリックの当たり判定は実装済み）→追記保存＋控え。**できなかった部分**: 既存の署名欄の列挙（pdfcore に API が無く、署名欄のクリックは未接続）、理由・場所（SignRequest に欄が無い）、ドラッグ中の枠の表示、最近の証明書の設定ファイルへの保存（メモリのみ）、署名の画像は左40%に重ねる簡易版、日本語の名前は Helvetica で `?`。目視は PROGRESS の手動確認待ち）
 - [ ] **PD-M4-1c** 外部ツールで確かめる: 画面の流れで署名した PDF を `pdfsig` で（Acrobat は手動確認待ち）｜担当 grader｜検証 PROGRESS に結果
-- [ ] **PD-M4-2a** T01-c 画像の署名（PNG・JPEG、背景の透明化）と手書きの線をページに置く関数（画像も外部入力なので上限つき）（AC-013、SPEC:125）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore stamp_signature`（案）
-- [ ] **PD-M4-2b** T01-d 手書き（マウス・トラックパッド・ペン）・画像の署名の登録（設定の場所 SPEC:158）と配置｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf signature_ui`
+- [x] **PD-M4-2a** T01-c 画像の署名（PNG・JPEG、背景の透明化）と手書きの線をページに置く関数（画像も外部入力なので上限つき）（AC-013、SPEC:125）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore sign_image`（済。PNG は 8 ビット・非インターレースのみ、JPEG は透明化不可＝デコーダ依存が要る。手書きは append_ink）
+- [x] **PD-M4-2b** T01-d 手書き（マウス・トラックパッド・ペン）・画像の署名の登録（設定の場所 SPEC:158）と配置｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf signature_ui`
 - [ ] **PD-M4-2c** T01-e 署名の検証結果の表示（署名ごとに「有効 / 署名後に変更あり / 確認できない」と署名者・日時、署名欄の状態）（AC-011、SPEC:123, 222）｜担当 pdf-ui｜検証 同上
-- [ ] **PD-M4-3a** T02-a ページの並べ替え・回転・削除・空白ページと他 PDF のページの挿入・抽出（新しい PDF に）。しおりとリンクは残ったページについて保つ（AC-014、SPEC:126、PLAN:127-129）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore page_ops`
-- [ ] **PD-M4-3b** T02-b 結合、範囲・ページ数・しおりごとの分割（AC-015、SPEC:127）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore merge_split`
+- [x] **PD-M4-3a** T02-a ページの並べ替え・回転・削除・空白ページと他 PDF のページの挿入・抽出（新しい PDF に）。しおりとリンクは残ったページについて保つ（AC-014、SPEC:126、PLAN:127-129）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore page_ops`
+- [x] **PD-M4-3b** T02-b 結合、範囲・ページ数・しおりごとの分割（AC-015、SPEC:127）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore merge_split`
 - [ ] **PD-M4-3c** T02-c 画面: ページ一覧のドラッグで並べ替え、右クリックで回転・削除・挿入・抽出（SPEC:103）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf page_list`（案）
 - [ ] **PD-M4-3d** T02-d 画面: 結合・分割の設定のダイアログ、起動画面の「結合」（SPEC:100, 107）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf merge_dialog`（案）
 - [ ] **PD-M4-3e**（D-052）3a・3b の mutants（書き直し保存を作る所）｜担当 grader → pdf-engine｜検証 印の無い missed 0件
-- [ ] **PD-M4-4a** T03-a 文字の編集の残り: 消す・置き換える、フォント・大きさ・色の変更、段落からあふれる判定（ページをまたいで送らない）（AC-016、SPEC:128、PLAN:131-133）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore text_edit`
+- [x] **PD-M4-4a** T03-a 文字の編集の残り: 消す・置き換える、フォント・大きさ・色の変更、段落からあふれる判定（ページをまたいで送らない）（AC-016、SPEC:128、PLAN:131-133）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore text_edit`
 - [ ] **PD-M4-4b** T03-b 文字の編集の画面（「段落からあふれます」「この部分は1行ずつの編集になります」、代わりのフォントで入れた通知。入力から反映まで 16ms の形で）（AC-016・017・030、SPEC:128-129, 149）（C-11）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf text_edit_ui`（案）
 - [ ] **PD-M4-4c** 外部ツールで確かめる: 文字を足した PDF を `pdftotext`・`pdffonts` で（足した文字が取り出せる・代わりのフォントが埋め込まれている）。Acrobat は手動確認待ち｜担当 grader｜検証 PROGRESS に結果
 - [ ] **PD-M4-5a** T04-a OCR の画面（言語 日本語・英語の選択、進み具合、OCR 中の状態）（AC-018、SPEC:130, 222、PLAN:135-137）（C-11）｜担当 pdf-ui｜検証 `cargo test -p ppew-ocr`、`cargo test -p ppew-pdf ocr_ui`（案）

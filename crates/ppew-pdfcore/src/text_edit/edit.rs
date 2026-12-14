@@ -198,6 +198,30 @@ pub struct EditOutcome {
     pub substituted: Vec<char>,
     /// 新しい文字に使ったフォント（同梱の Noto Sans JP）。
     pub font: &'static str,
+    /// 元のフォントは引き継がず同梱フォントで入れたので常に true（画面が「代わりのフォント」と知らせる）。
+    pub substituted_font: bool,
+    /// 1行ずつの編集になるブロックのときの案内（[`super::SINGLE_LINE_NOTICE`]）。
+    pub notice: Option<&'static str>,
+}
+
+/// 新しい文字の見た目の指定（`None` は既定: 元の大きさ・黒）。フォントは同梱の Noto Sans JP のみ。
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TextStyle {
+    /// pt。0 より大きく 1000 以下。
+    pub font_size: Option<f64>,
+    /// RGB（各 0.0〜1.0）。
+    pub color: Option<[f64; 3]>,
+}
+
+/// 段落からあふれるかを確かめる編集の結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditResult {
+    Applied(EditOutcome),
+    /// 新しい文字が元の段落の行数に収まらない。何も適用しない（ページをまたいでは送らない。AC-016）。
+    Overflow {
+        lines_needed: usize,
+        lines_available: usize,
+    },
 }
 
 /// [`edit_block`] に加え、代わりのフォントで入れた文字を返す（AC-017）。
@@ -210,8 +234,121 @@ pub fn edit_block_reporting(
     new_text: &str,
     limits: &Limits,
 ) -> Result<EditOutcome, SaveError> {
+    match edit_inner(
+        data,
+        page,
+        block,
+        new_text,
+        TextStyle::default(),
+        false,
+        limits,
+    )? {
+        EditResult::Applied(o) => Ok(o),
+        // 確かめない呼び出しでは起きない。
+        EditResult::Overflow { .. } => Err(SaveError::Invalid),
+    }
+}
+
+/// 大きさ・色を指定でき、段落の行数（元の `block.lines.len()`）に収まらなければ `Overflow` を返して適用しない。
+/// [`EditUnit::SingleLine`] は折り返さないので常に1行（`Overflow` にならない。`notice` に案内が付く）。
+pub fn edit_block_checked(
+    data: &[u8],
+    page: usize,
+    block: &TextBlock,
+    new_text: &str,
+    style: TextStyle,
+    limits: &Limits,
+) -> Result<EditResult, SaveError> {
+    edit_inner(data, page, block, new_text, style, true, limits)
+}
+
+/// ブロックの文字（行をつなぐ。両側が ASCII の英数字のときだけ空白を入れる）。
+pub fn block_text(block: &TextBlock) -> String {
+    let mut out = String::new();
+    for l in &block.lines {
+        if out
+            .chars()
+            .last()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+            && l.text
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+        {
+            out.push(' ');
+        }
+        out.push_str(&l.text);
+    }
+    out
+}
+
+/// ブロックの文字の `range`（文字単位。`start <= end <= 文字数`）を消す。範囲外は `Invalid`。
+pub fn delete_range(
+    data: &[u8],
+    page: usize,
+    block: &TextBlock,
+    range: std::ops::Range<usize>,
+    style: TextStyle,
+    limits: &Limits,
+) -> Result<EditResult, SaveError> {
+    replace_range(data, page, block, range, "", style, limits)
+}
+
+/// ブロックの文字の `range`（文字単位）を `with` に置き換える。範囲外は `Invalid`。
+pub fn replace_range(
+    data: &[u8],
+    page: usize,
+    block: &TextBlock,
+    range: std::ops::Range<usize>,
+    with: &str,
+    style: TextStyle,
+    limits: &Limits,
+) -> Result<EditResult, SaveError> {
+    let chars: Vec<char> = block_text(block).chars().collect();
+    if range.start > range.end || range.end > chars.len() {
+        return Err(SaveError::Invalid);
+    }
+    let mut text: String = chars[..range.start].iter().collect();
+    text.push_str(with);
+    text.extend(&chars[range.end..]);
+    edit_inner(data, page, block, &text, style, true, limits)
+}
+
+/// ブロックの文字の `find`（空は `Invalid`）をすべて `with` に置き換える。
+pub fn replace_text(
+    data: &[u8],
+    page: usize,
+    block: &TextBlock,
+    find: &str,
+    with: &str,
+    style: TextStyle,
+    limits: &Limits,
+) -> Result<EditResult, SaveError> {
+    if find.is_empty() {
+        return Err(SaveError::Invalid);
+    }
+    let text = block_text(block).replace(find, with);
+    edit_inner(data, page, block, &text, style, true, limits)
+}
+
+fn edit_inner(
+    data: &[u8],
+    page: usize,
+    block: &TextBlock,
+    new_text: &str,
+    style: TextStyle,
+    enforce: bool,
+    limits: &Limits,
+) -> Result<EditResult, SaveError> {
     let first = block.lines.first().ok_or(SaveError::Invalid)?;
-    let size = first.font_size;
+    let orig_size = first.font_size;
+    let size = style.font_size.unwrap_or(orig_size);
+    let color = style.color.unwrap_or([0.0; 3]);
+    if !(size.is_finite() && size > 0.0 && size <= 1000.0)
+        || !color.iter().all(|c| (0.0..=1.0).contains(c))
+    {
+        return Err(SaveError::Invalid);
+    }
     let single = block.unit == EditUnit::SingleLine;
     if !(size.is_finite() && size > 0.0) || (single && new_text.contains('\n')) {
         return Err(SaveError::Invalid);
@@ -259,14 +396,25 @@ pub fn edit_block_reporting(
     } else {
         wrap(&font, new_text, size, |i| right - x_of(i))
     };
+    if enforce && !single && lines.len() > block.lines.len() {
+        return Ok(EditResult::Overflow {
+            lines_needed: lines.len(),
+            lines_available: block.lines.len(),
+        });
+    }
     if lines.len() > limits.max_text_lines {
         return Err(OpenError::TooLarge(Limit::TextLines).into());
     }
-    let leading = block
-        .lines
-        .get(1)
-        .map_or(1.2 * size, |l| l.baseline - first.baseline);
-    let mut content = format!("q 0 g BT /{} {size} Tf\n", font.resource_name());
+    let leading = block.lines.get(1).map_or(1.2 * size, |l| {
+        (l.baseline - first.baseline) * size / orig_size
+    });
+    let mut content = format!(
+        "q {} {} {} rg BT /{} {size} Tf\n",
+        color[0],
+        color[1],
+        color[2],
+        font.resource_name()
+    );
     for (i, line) in lines.iter().enumerate() {
         if line.is_empty() {
             continue;
@@ -290,9 +438,11 @@ pub fn edit_block_reporting(
             substituted.push(c);
         }
     }
-    Ok(EditOutcome {
+    Ok(EditResult::Applied(EditOutcome {
         bytes,
         substituted,
         font: "Noto Sans JP",
-    })
+        substituted_font: true,
+        notice: single.then_some(super::SINGLE_LINE_NOTICE),
+    }))
 }

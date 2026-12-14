@@ -1,5 +1,5 @@
 //! コマンド検索（⌘K / Ctrl+K、PD-M3-4b、AC-022）の決まり。一覧・使えるか・並べ方はウィンドウなしでテストできる純粋な形。
-//! あいまい検索と一覧の描画は `ppew_ui::command_palette`。実装のない機能（署名・回転・結合など）は一覧に出さない。
+//! あいまい検索と一覧の描画は `ppew_ui::command_palette`。実装のない機能（回転・結合など）は一覧に出さない。
 
 use ppew_ui::command_palette::Entry as UiEntry;
 
@@ -25,6 +25,9 @@ pub enum Command {
     Undo,
     Redo,
     Save,
+    Sign,
+    SignatureRegister,
+    SignaturePlace,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -160,6 +163,24 @@ pub fn entries() -> Vec<Entry> {
         "保存",
         "save 上書き ほぞん",
         sc("⌘S", "Ctrl+S"),
+    );
+    add(
+        Command::Sign,
+        "署名する",
+        "sign signature 電子署名 しょめい 証明書 p12 pfx",
+        "",
+    );
+    add(
+        Command::SignatureRegister,
+        "署名を登録",
+        "register signature handwriting image 手書き 画像 しょめい とうろく 画面の署名",
+        "",
+    );
+    add(
+        Command::SignaturePlace,
+        "登録した署名を置く",
+        "place signature stamp 署名を置く しょめい おく 登録した署名",
+        "",
     );
     add(
         Command::ZoomIn,
@@ -314,6 +335,9 @@ pub fn available(cmd: Command, c: &Ctx) -> Result<(), &'static str> {
             | Undo
             | Redo
             | Save
+            | Sign
+            | SignatureRegister
+            | SignaturePlace
             | FormNext
             | FormPrev
             | Color(_)

@@ -439,3 +439,15 @@ AC-028（全ページ表示で 500MB 以下）から逆に決める（空の画�
 - 理由: 開発速度。PR のたびに mutants を待たない。
 - 捨てた案: PR ごとに回す（待ちが増える）、全 crate 全体を毎回回す（重い・無駄）。
 - 覆すとき: `.github/workflows/mutants.yml`。
+
+## D-130 M4 の署名まわりの決め（仮決め（自走）、2026-12-14、PD-M4-1a・2a。advisor 確認済み）
+- 決めたこと: (1) キーチェーン保存は gpui の credentials API を使う（D-094 付近の決め済み。crate は足さない。呼ぶのは ppew-pdf だけ）。1a の報告にあった keyring crate は採らない。(2) JPEG の背景透明化（AC-013）のため、ppew-pdfcore の直接依存に `zune-jpeg` を足す。Cargo.lock に hayro 経由で既に入っている版に固定し、新しいコードはコンパイルしない（JPEG デコードのみ。上限つきで使う）。(3) 証明書の主体と期限を返す `sign::read_cert_summary(p12, password, &Limits)` を ppew-pdfcore に足す（公開 API は足すだけ）。(4) 1a は「決まり」だけ済みで、画面は 1b に移す（ROADMAP に明記）。
+- 理由: (1)(2)(3) 依存・API を最小に。(4) 実装の実態を ROADMAP に正直に。
+- 捨てた案: keyring crate を足す、JPEG の透明化を未対応にして AC-013 を一部不合格にする、自前の JPEG デコーダ。
+- 覆すとき: crates/ppew-pdfcore/Cargo.toml、ppew-pdf の保存まわり。
+
+## D-131 ppew-pdf の dev-dependencies に署名テスト用の既存 workspace 依存を足す（仮決め（自走）、2026-12-14、PD-M4-1b）
+- 決めたこと: `crates/ppew-pdf/Cargo.toml` の `[dev-dependencies]` に `p12-keystore`・`p256`・`x509-cert`（builder）を足す。どれも D-124 で決めた既存の workspace 依存で、Cargo.lock は増えない（テスト専用）。
+- 理由: 署名の保存の結線（`sign_ui::sign_and_write`）を、自作の .p12（毎回乱数のパスワード）で `Valid` まで自動で確かめるため。pdfcore のテストの証明書は ppew-pdf から使えない。
+- 捨てた案: pdfcore に証明書を作るテスト用の公開関数を足す（本番の API が増える）、結線のテストを書かない。
+- 覆すとき: crates/ppew-pdf/Cargo.toml。

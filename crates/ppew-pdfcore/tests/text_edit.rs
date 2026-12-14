@@ -193,3 +193,188 @@ fn text_edit_poc_reports_substituted_chars() {
     assert_eq!(o.font, "Noto Sans JP");
     assert_eq!(&o.bytes[..src.len()], src.as_slice());
 }
+
+mod ops {
+    use super::*;
+    use ppew_pdfcore::text_edit::{
+        EditResult, TextStyle, block_text, delete_range, edit_block_checked, replace_range,
+        replace_text,
+    };
+
+    fn applied(r: Result<EditResult, SaveError>) -> ppew_pdfcore::text_edit::EditOutcome {
+        match r.unwrap() {
+            EditResult::Applied(o) => o,
+            o => panic!("{o:?}"),
+        }
+    }
+
+    #[test]
+    fn text_edit_ops_delete_and_replace_range() {
+        let src = para();
+        let b = &blocks(&src)[0];
+        let full = block_text(b);
+        assert!(full.starts_with("the quick brown fox"));
+        let l = Limits::default();
+        let st = TextStyle::default();
+        // 消す: "quick " (4..10)
+        let o = applied(delete_range(&src, 0, b, 4..10, st, &l));
+        assert_eq!(&o.bytes[..src.len()], src.as_slice());
+        let t = blocks(&o.bytes)[0]
+            .lines
+            .iter()
+            .map(|l| l.text.clone())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            t.starts_with("the brown fox") && !t.contains("quick"),
+            "{t}"
+        );
+        // 置き換える
+        let o = applied(replace_range(&src, 0, b, 4..9, "slow", st, &l));
+        let t = blocks(&o.bytes)[0]
+            .lines
+            .iter()
+            .map(|l| l.text.clone())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(t.starts_with("the slow brown"), "{t}");
+        let o = applied(replace_text(&src, 0, b, "owls", "bats", st, &l));
+        assert!(o.substituted_font && o.notice.is_none());
+        let t = blocks(&o.bytes)[0]
+            .lines
+            .iter()
+            .map(|l| l.text.clone())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(t.contains("bats") && !t.contains("owls"), "{t}");
+        let path = format!("{}/text_edit_ops.pdf", env!("CARGO_TARGET_TMPDIR"));
+        std::fs::write(&path, &o.bytes).unwrap();
+        if let Some(s) = fx::pdftotext(std::path::Path::new(&path)) {
+            assert!(s.contains("bats"), "{s}");
+        }
+    }
+
+    #[test]
+    fn text_edit_ops_range_bounds_exact_and_one_over() {
+        let src = para();
+        let b = &blocks(&src)[0];
+        let n = block_text(b).chars().count();
+        let (l, st) = (Limits::default(), TextStyle::default());
+        assert!(delete_range(&src, 0, b, n..n, st, &l).is_ok());
+        assert!(matches!(
+            delete_range(&src, 0, b, 0..n + 1, st, &l),
+            Err(SaveError::Invalid)
+        ));
+        assert!(matches!(
+            delete_range(&src, 0, b, std::ops::Range { start: 3, end: 2 }, st, &l),
+            Err(SaveError::Invalid)
+        ));
+        assert!(matches!(
+            replace_text(&src, 0, b, "", "x", st, &l),
+            Err(SaveError::Invalid)
+        ));
+    }
+
+    #[test]
+    fn text_edit_ops_style_size_color_and_japanese() {
+        let src = para();
+        let b = &blocks(&src)[0];
+        let l = Limits::default();
+        let st = TextStyle {
+            font_size: Some(20.0),
+            color: Some([1.0, 0.0, 0.0]),
+        };
+        let o = applied(edit_block_checked(&src, 0, b, "赤い文字", st, &l));
+        let after = blocks(&o.bytes);
+        assert!((after[0].lines[0].font_size - 20.0).abs() < 0.5);
+        assert!(o.substituted.contains(&'赤'));
+        for bad in [
+            TextStyle {
+                font_size: Some(0.0),
+                color: None,
+            },
+            TextStyle {
+                font_size: Some(1000.1),
+                color: None,
+            },
+            TextStyle {
+                font_size: Some(f64::NAN),
+                color: None,
+            },
+            TextStyle {
+                font_size: None,
+                color: Some([1.1, 0.0, 0.0]),
+            },
+        ] {
+            assert!(matches!(
+                edit_block_checked(&src, 0, b, "x", bad, &l),
+                Err(SaveError::Invalid)
+            ));
+        }
+        let ok = TextStyle {
+            font_size: Some(1000.0),
+            color: Some([1.0, 1.0, 1.0]),
+        };
+        assert!(matches!(
+            edit_block_checked(&src, 0, b, "x", ok, &l),
+            Ok(EditResult::Overflow { .. }) | Ok(EditResult::Applied(_))
+        ));
+        let path = format!("{}/text_edit_ops_jp.pdf", env!("CARGO_TARGET_TMPDIR"));
+        std::fs::write(&path, &o.bytes).unwrap();
+        if let Some(s) = fx::pdftotext(std::path::Path::new(&path)) {
+            assert!(s.contains("赤い文字"), "{s}");
+        }
+    }
+
+    #[test]
+    fn text_edit_ops_overflow_does_not_apply() {
+        let src = para();
+        let b = &blocks(&src)[0];
+        let l = Limits::default();
+        let st = TextStyle::default();
+        // 同じ文なら収まる。
+        let same = block_text(b);
+        assert!(matches!(
+            edit_block_checked(&src, 0, b, &same, st, &l),
+            Ok(EditResult::Applied(_))
+        ));
+        // 大きくすると行が増えてあふれる。
+        let big = TextStyle {
+            font_size: Some(36.0),
+            color: None,
+        };
+        match edit_block_checked(&src, 0, b, &same, big, &l).unwrap() {
+            EditResult::Overflow {
+                lines_needed,
+                lines_available,
+            } => {
+                assert_eq!(lines_available, 4);
+                assert!(lines_needed > 4);
+            }
+            o => panic!("{o:?}"),
+        }
+        // 長い文もあふれ、行数ちょうどなら適用される。
+        let long = "word ".repeat(60);
+        assert!(matches!(
+            edit_block_checked(&src, 0, b, &long, st, &l),
+            Ok(EditResult::Overflow { .. })
+        ));
+    }
+
+    #[test]
+    fn text_edit_ops_single_line_notice() {
+        let src = fx::text_page(
+            "BT /F1 12 Tf 50 780 Td (left) Tj ET\nBT /F1 12 Tf 400 780 Td (right) Tj ET\n",
+        );
+        let b = &blocks(&src)[0];
+        let o = applied(edit_block_checked(
+            &src,
+            0,
+            b,
+            "changed",
+            TextStyle::default(),
+            &Limits::default(),
+        ));
+        assert_eq!(o.notice, Some(ppew_pdfcore::text_edit::SINGLE_LINE_NOTICE));
+    }
+}

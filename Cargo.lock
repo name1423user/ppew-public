@@ -4975,8 +4975,11 @@ version = "1.6.7"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "p12-keystore",
+ "p256",
  "ppew-pdfcore",
  "ppew-ui",
+ "x509-cert",
  "zeroize",
 ]
 
@@ -4997,6 +5000,7 @@ dependencies = [
  "subsetter",
  "x509-cert",
  "zeroize",
+ "zune-jpeg",
 ]
 
 [[package]]
