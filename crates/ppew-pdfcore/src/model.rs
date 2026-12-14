@@ -210,6 +210,7 @@ pub(crate) fn check_len(s: &str) -> Result<(), ModelError> {
 
 impl Model {
     /// ページ数だけ決めた空のモデル（ページは `pages` に入れる）。
+    // mutants: equivalent — `empty` は定義が `Self::default()` なので Default::default() への置換と同一
     pub fn empty() -> Self {
         Self::default()
     }
@@ -391,5 +392,50 @@ mod tests {
         };
         assert!(m.add_signature(s).is_ok());
         assert_eq!(m.signatures.len(), 1);
+    }
+
+    #[test]
+    fn limits_and_messages_pinned() {
+        assert_eq!(MAX_VALUE_LEN, 65536);
+        assert!(check_len(&"a".repeat(65536)).is_ok());
+        assert_eq!(check_len(&"a".repeat(65537)), Err(ModelError::TooLong));
+        assert_eq!(
+            ModelError::PageOutOfRange { page: 3, count: 2 }.to_string(),
+            "ページ番号 3 は範囲外です（全 2 ページ）"
+        );
+        assert_eq!(
+            ModelError::NotFinite.to_string(),
+            "座標が有限の数ではありません"
+        );
+        assert_eq!(ModelError::BadName.to_string(), "名前が空か長すぎます");
+        assert_eq!(ModelError::TooLong.to_string(), "値が長すぎます");
+        assert_eq!(
+            ModelError::BadRotation(45).to_string(),
+            "回転 45 は使えません"
+        );
+        assert_eq!(
+            ModelError::OutOfRange.to_string(),
+            "太さまたは透明度が範囲外です"
+        );
+    }
+
+    #[test]
+    fn check_style_nan_either_side() {
+        let s = |w: f32, o: f32| crate::save::ShapeStyle {
+            width: w,
+            opacity: o,
+            fill: None,
+            dash: None,
+        };
+        assert_eq!(check_style(&s(f32::NAN, 1.0)), Err(ModelError::NotFinite));
+        assert_eq!(check_style(&s(1.0, f32::NAN)), Err(ModelError::NotFinite));
+        assert_eq!(check_style(&s(1.0, 1.0)), Ok(()));
+    }
+
+    #[test]
+    fn empty_model_is_empty() {
+        let m = Model::empty();
+        assert!(m.pages.is_empty() && m.annotations.is_empty());
+        assert!(m.fields.is_empty() && m.signatures.is_empty());
     }
 }
