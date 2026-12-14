@@ -55,6 +55,58 @@ impl std::fmt::Display for OpenError {
 
 impl std::error::Error for OpenError {}
 
+/// パスワードを渡して開いたときの失敗（PD-M2-5a）。`OpenError::Password` を「要る」と「違う」に分ける。
+/// パスワードそのものは持たない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordError {
+    /// パスワードが要るのに渡されていない（空）。
+    Required,
+    /// 渡したパスワードが利用者・所有者のどちらとも合わない。
+    Wrong,
+    /// パスワード以外の理由（壊れている・上限・未対応の暗号）。
+    Open(OpenError),
+}
+
+impl std::fmt::Display for PasswordError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Required => f.write_str("パスワードが必要です"),
+            Self::Wrong => f.write_str("パスワードが違います"),
+            Self::Open(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for PasswordError {}
+
+/// 空のパスワードで断られた＝要る、中身のあるパスワードで断られた＝違う。
+fn classify(e: OpenError, password: &str) -> PasswordError {
+    match e {
+        OpenError::Password if password.is_empty() => PasswordError::Required,
+        OpenError::Password => PasswordError::Wrong,
+        other => PasswordError::Open(other),
+    }
+}
+
+/// [`open_hayro`] にパスワードを渡して開く。利用者・所有者のどちらのパスワードでもよい。
+/// パスワードは受け取って、使い終わったら（成否にかかわらず）消す。
+pub fn open_hayro_with_password(
+    data: Vec<u8>,
+    password: zeroize::Zeroizing<String>,
+    limits: &Limits,
+) -> Result<hayro_syntax::Pdf, PasswordError> {
+    open_hayro(data, &password, limits).map_err(|e| classify(e, &password))
+}
+
+/// [`open_lopdf`] にパスワードを渡して開く。扱いは [`open_hayro_with_password`] と同じ。
+pub fn open_lopdf_with_password(
+    data: &[u8],
+    password: zeroize::Zeroizing<String>,
+    limits: &Limits,
+) -> Result<lopdf::Document, PasswordError> {
+    open_lopdf(data, &password, limits).map_err(|e| classify(e, &password))
+}
+
 /// 保存・編集に使う lopdf の文書を、上限の下見つきで読む。値の数の上限があるので、
 /// [`open_hayro`] で表示できても、ここでは断る大きな文書がある。
 pub fn open_lopdf(
