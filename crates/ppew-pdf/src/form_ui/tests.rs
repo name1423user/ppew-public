@@ -49,14 +49,17 @@ fn form_ui_tab_order_reads_page_top_to_bottom_left_to_right() {
 }
 
 #[test]
-fn form_ui_step_wraps_both_ways() {
+fn form_ui_tab_next_leaves_at_the_ends_instead_of_wrapping() {
     let o = [4, 2, 7];
-    assert_eq!(step(&o, None, false), Some(4));
-    assert_eq!(step(&o, None, true), Some(7));
-    assert_eq!(step(&o, Some(7), false), Some(4));
-    assert_eq!(step(&o, Some(4), true), Some(7));
-    assert_eq!(step(&o, Some(2), false), Some(7));
-    assert_eq!(step(&[], Some(2), false), None);
+    assert_eq!(tab_next(&o, None, false), TabStep::To(4));
+    assert_eq!(tab_next(&o, None, true), TabStep::Leave);
+    assert_eq!(tab_next(&o, Some(4), false), TabStep::To(2));
+    assert_eq!(tab_next(&o, Some(2), true), TabStep::To(4));
+    assert_eq!(tab_next(&o, Some(7), false), TabStep::Leave);
+    assert_eq!(tab_next(&o, Some(4), true), TabStep::Leave);
+    // 列に無い欄（ボタンなど）は選び無しと同じ。
+    assert_eq!(tab_next(&o, Some(9), false), TabStep::To(4));
+    assert_eq!(tab_next(&[], None, false), TabStep::Leave);
 }
 
 #[test]
@@ -151,6 +154,16 @@ fn form_ui_tab_moves_active_and_closes_choice() {
     assert_eq!(s.open_choice, None);
     assert_eq!(s.tab(false), Some(1));
     assert_eq!(s.tab(true), Some(0));
+    // 端を出ると選びが外れる。
+    assert_eq!(s.tab(true), None);
+    assert_eq!(s.active, None);
+}
+
+#[test]
+fn form_ui_saving_blocks_fill() {
+    let mut s = state(vec![field("a", FieldKind::Text, 0, [0.0; 4])]);
+    assert_eq!(s.set_text(0, Mode::Saving, "x"), Err(Reject::Saving));
+    assert!(!s.is_dirty());
 }
 
 #[test]
@@ -190,5 +203,6 @@ fn form_ui_first_tab_without_selection_goes_to_first_field() {
     assert_eq!(s.active, None);
     assert_eq!(s.tab(false), Some(1));
     s.active = None;
-    assert_eq!(s.tab(true), Some(0));
+    // 選びが無いときの Shift+Tab は欄に入らず、窓の標準の焦点移動に渡す。
+    assert_eq!(s.tab(true), None);
 }

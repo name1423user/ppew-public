@@ -7,6 +7,8 @@ pub enum Mode {
     #[default]
     Edit,
     Reader,
+    /// 保存している間。編集は受け付けない（保存中の編集は保存した内容に入らず消えるため）。
+    Saving,
 }
 
 /// コマンド検索に出す名前。
@@ -20,6 +22,7 @@ impl Mode {
         match self {
             Self::Edit => Self::Reader,
             Self::Reader => Self::Edit,
+            Self::Saving => Self::Saving,
         }
     }
     pub fn is_reader(self) -> bool {

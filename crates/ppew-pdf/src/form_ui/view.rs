@@ -13,7 +13,7 @@ use crate::{Field, PdfApp, State, page_geom, reader_mode, view_mode};
 
 impl PdfApp {
     fn form_mode(&self) -> reader_mode::Mode {
-        reader_mode::Mode::from_reader(self.panels.reader)
+        self.edit_mode()
     }
 
     /// 開いた PDF のフォームを裏で読む（読めなければフォームなし）。
@@ -58,6 +58,8 @@ impl PdfApp {
     }
 
     fn form_start(&mut self, i: usize) {
+        // 欄に入ったら注釈の選びは外す（矢印・Delete が注釈に効かないように）。
+        self.annot.selected = None;
         self.form.edit = LineInput::new(self.form.value(i));
         self.field = Field::Form;
     }
@@ -69,6 +71,7 @@ impl PdfApp {
     fn form_click(&mut self, i: usize, wi: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.form_commit();
         self.form.active = Some(i);
+        self.annot.selected = None;
         let reopen = self.form.open_choice != Some(i);
         self.form.open_choice = None;
         let mode = self.form_mode();
@@ -107,8 +110,8 @@ impl PdfApp {
         cx.notify();
     }
 
-    /// Tab / ⇧Tab で次・前の欄へ。
-    pub(crate) fn form_tab(&mut self, back: bool, cx: &mut Context<Self>) {
+    /// Tab / ⇧Tab で次・前の欄へ。欄の列の端を出るときは false（キーを握りつぶさず、窓の標準の焦点移動に渡す）。
+    pub(crate) fn form_tab(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
         self.form_commit();
         let mode = self.form_mode();
         if let Some(i) = self.form.tab(back) {
@@ -126,7 +129,9 @@ impl PdfApp {
                 self.form_start(i);
             }
         }
+        let moved = self.form.active.is_some();
         cx.notify();
+        moved
     }
 
     /// 文字欄でないときの Space / Enter（チェックの切り替え・一覧を開く）。
@@ -154,7 +159,7 @@ impl PdfApp {
             return false;
         }
         match e.keystroke.key.as_str() {
-            "tab" => self.form_tab(e.keystroke.modifiers.shift, cx),
+            "tab" => return self.form_tab(e.keystroke.modifiers.shift, cx),
             "escape" => {
                 self.form_commit();
                 cx.notify();

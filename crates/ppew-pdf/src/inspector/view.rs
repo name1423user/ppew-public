@@ -156,27 +156,27 @@ impl PdfApp {
         if !acts.contains(&Action::Undo) {
             return p;
         }
-        let p = p.child(
-            panel::row()
-                .child(
-                    panel::button("ann-undo", "戻す").on_click(cx.listener(|app, _, _, cx| {
-                        app.annot_edit(cx, |a, m| {
-                            a.undo(m);
-                        })
-                    })),
-                )
-                .child(panel::button("ann-redo", "やり直す").on_click(cx.listener(
-                    |app, _, _, cx| {
-                        app.annot_edit(cx, |a, m| {
-                            a.redo(m);
-                        })
-                    },
-                )))
-                .child(
-                    panel::button("ann-save", "保存")
-                        .on_click(cx.listener(|app, _, _, cx| app.save_annotations(cx))),
-                ),
-        );
+        let p =
+            p.child(
+                panel::row()
+                    .child(panel::button("ann-undo", "戻す").on_click(cx.listener(
+                        |app, _, _, cx| {
+                            app.annot_edit(cx, |a, m| {
+                                a.undo(m);
+                            })
+                        },
+                    )))
+                    .child(panel::button("ann-redo", "やり直す").on_click(cx.listener(
+                        |app, _, _, cx| {
+                            app.annot_edit(cx, |a, m| {
+                                a.redo(m);
+                            })
+                        },
+                    )))
+                    .child(panel::button("ann-save", "保存").on_click(
+                        cx.listener(|app, _, window, cx| app.save_annotations(window, cx)),
+                    )),
+            );
         match (self.annot.status, self.annot.dirty) {
             (Some(t), _) => p.child(panel::hint(t)),
             (None, true) => p.child(panel::hint("未保存の変更があります（⌘S で保存）")),
