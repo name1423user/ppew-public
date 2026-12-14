@@ -439,7 +439,7 @@
 - [x] **PD-M3-3a** T03-a AcroForm を読む（文字・チェック・ラジオ・リスト・プルダウン、計算・検証つきの欄の印、XFA の判定）。上限つき（AC-008・009、SPEC:120-121、PLAN:111-113）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore acroform`
 - [x] **PD-M3-3b** T03-b 記入と追記保存（欄の見た目の作り直しは 7a のフォントの土台を使う）（AC-008）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore acroform`
 - [ ] **PD-M3-3c** T03-c JavaScript を一度も実行しないことのテスト（計算・検証・開いたときの動作つきの見本で、値が保存済みのまま）（AC-009）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore no_javascript`
-- [ ] **PD-M3-3d** T03-d 画面: 欄への記入、Tab で次の欄、計算つきの欄に「この PDF の計算や検証は動きません」、XFA に「この形式のフォームにはまだ記入できません」（AC-008・009、SPEC:121, 151）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf form_ui`（案）
+- [x] **PD-M3-3d** T03-d 画面: 欄への記入、Tab で次の欄、計算つきの欄に「この PDF の計算や検証は動きません」、XFA に「この形式のフォームにはまだ記入できません」（AC-008・009、SPEC:121, 151）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf form_ui`（案）
 - [ ] **PD-M3-3e**（D-052）3a・3b の読み込み・保存の mutants｜担当 grader → pdf-engine｜検証 印の無い missed 0件
 - [ ] **PD-M3-4a** T04-a 右パネルは選んだ物の設定だけ（注釈の色と太さ・フォーム・署名の情報・文字の書式）（AC-022、SPEC:105, 134）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf inspector`
 - [ ] **PD-M3-4b** T04-b コマンド検索（ppew-ui の command_palette を使う。道具バーと右パネルの全機能、上位3件以内、Enter で実行）（AC-022、PLAN:115-117）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf command_palette`

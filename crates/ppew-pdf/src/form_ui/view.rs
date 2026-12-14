@@ -1,0 +1,359 @@
+//! フォームの画面（ページの上の入力部品・上部の帯・キー）。決まりは親の純関数。
+
+use gpui::{
+    AnyElement, Context, ElementInputHandler, FontWeight, MouseButton, SharedString, Window,
+    canvas, div, prelude::*, px,
+};
+use ppew_pdfcore::model::FieldKind;
+use ppew_ui::line_input::LineInput;
+use ppew_ui::{panel, theme};
+
+use super::{Reject, is_multiline};
+use crate::{Field, PdfApp, State, page_geom, reader_mode, view_mode};
+
+impl PdfApp {
+    fn form_mode(&self) -> reader_mode::Mode {
+        reader_mode::Mode::from_reader(self.panels.reader)
+    }
+
+    /// 開いた PDF のフォームを裏で読む（読めなければフォームなし）。
+    pub(crate) fn load_form(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let r = cx
+                .background_executor()
+                .spawn(async move {
+                    let data = std::fs::read(&path).ok()?;
+                    ppew_pdfcore::form::read_form(&data, &ppew_pdfcore::load::Limits::default())
+                        .ok()
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(info) = r {
+                    let closed = app.form.banner_closed;
+                    app.form = super::FormState::new(info);
+                    app.form.banner_closed = closed;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 編集中の文字欄を確定する（欄の外を押した・Tab・Enter・Esc）。
+    fn form_commit(&mut self) {
+        if self.field != Field::Form {
+            return;
+        }
+        self.field = Field::None;
+        if let Some(i) = self.form.active {
+            let t = self.form.edit.committed();
+            let mode = self.form_mode();
+            if let Err(r) = self.form.set_text(i, mode, &t) {
+                self.annot.status = Some(r.text());
+            }
+        }
+    }
+
+    fn form_start(&mut self, i: usize) {
+        self.form.edit = LineInput::new(self.form.value(i));
+        self.field = Field::Form;
+    }
+
+    fn form_report(&mut self, r: Result<(), Reject>) {
+        self.annot.status = r.err().map(Reject::text);
+    }
+
+    fn form_click(&mut self, i: usize, wi: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.form_commit();
+        self.form.active = Some(i);
+        let reopen = self.form.open_choice != Some(i);
+        self.form.open_choice = None;
+        let mode = self.form_mode();
+        let Some(kind) = self.form.info.fields.get(i).map(|f| f.kind) else {
+            return;
+        };
+        match self.form.can_edit(i, mode).map(|_| kind) {
+            Err(r) => self.annot.status = Some(r.text()),
+            Ok(FieldKind::Text) => {
+                self.annot.status = None;
+                self.form_start(i);
+                window.focus(&self.focus, cx);
+            }
+            Ok(FieldKind::Check) => {
+                let r = self.form.toggle_check(i, mode);
+                self.form_report(r);
+            }
+            Ok(FieldKind::Choice) => {
+                self.annot.status = None;
+                self.form.open_choice = reopen.then_some(i);
+            }
+            Ok(_) => {
+                // ラジオ: ON の名前が読めるようになるまで選べない（ppew-pdfcore の変更待ち）。
+                let _ = wi;
+                self.annot.status = Some("このラジオボタンはまだ選べません");
+            }
+        }
+        cx.notify();
+    }
+
+    fn form_pick(&mut self, i: usize, export: &str, cx: &mut Context<Self>) {
+        let mode = self.form_mode();
+        let r = self.form.pick_choice(i, export, mode);
+        self.form_report(r);
+        self.form.open_choice = None;
+        cx.notify();
+    }
+
+    /// Tab / ⇧Tab で次・前の欄へ。
+    pub(crate) fn form_tab(&mut self, back: bool, cx: &mut Context<Self>) {
+        self.form_commit();
+        let mode = self.form_mode();
+        if let Some(i) = self.form.tab(back) {
+            let page = self.form.info.fields[i]
+                .widgets
+                .first()
+                .and_then(|w| w.page);
+            if let (Some(p), State::Ready(v)) = (page, &self.state)
+                && p != v.current
+            {
+                self.go_to(p, cx);
+            }
+            let text = self.form.can_edit(i, mode).map(|f| f.kind) == Ok(FieldKind::Text);
+            if text {
+                self.form_start(i);
+            }
+        }
+        cx.notify();
+    }
+
+    /// 文字欄でないときの Space / Enter（チェックの切り替え・一覧を開く）。
+    pub(crate) fn form_activate_key(&mut self, cx: &mut Context<Self>) {
+        let Some(i) = self.form.active else {
+            return;
+        };
+        let mode = self.form_mode();
+        match self.form.info.fields.get(i).map(|f| f.kind) {
+            Some(FieldKind::Check) => {
+                let r = self.form.toggle_check(i, mode);
+                self.form_report(r);
+            }
+            Some(FieldKind::Choice) if self.form.can_edit(i, mode).is_ok() => {
+                self.form.open_choice = (self.form.open_choice != Some(i)).then_some(i);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// 文字欄の編集中のキー。扱ったら true。
+    pub(crate) fn form_key(&mut self, e: &gpui::KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        if self.form.edit.is_composing() {
+            return false;
+        }
+        match e.keystroke.key.as_str() {
+            "tab" => self.form_tab(e.keystroke.modifiers.shift, cx),
+            "escape" => {
+                self.form_commit();
+                cx.notify();
+            }
+            "enter" => {
+                let multi = self
+                    .form
+                    .active
+                    .and_then(|i| self.form.info.fields.get(i)?.widgets.first()?.rect)
+                    .is_some_and(is_multiline);
+                if multi {
+                    self.form.edit.replace(None, "\n");
+                } else {
+                    self.form_commit();
+                }
+                cx.notify();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// ページの上の入力部品。`scale` はページの pt から画面の px への倍率。
+    pub(crate) fn form_overlay(
+        &self,
+        v: &crate::Viewer,
+        b: &view_mode::PageBox,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        if !self.form.fillable() {
+            return out;
+        }
+        let geom = page_geom(v, b.page);
+        let mode = self.form_mode();
+        for (i, f) in self.form.info.fields.iter().enumerate() {
+            if f.kind == FieldKind::Button {
+                continue;
+            }
+            for (wi, w) in f.widgets.iter().enumerate() {
+                let (Some(page), Some(rect)) = (w.page, w.rect) else {
+                    continue;
+                };
+                if page != b.page {
+                    continue;
+                }
+                let r = geom.rect_to_display(rect);
+                let (l, t) = (r[0] * scale, r[1] * scale);
+                let (bw, bh) = ((r[2] - r[0]) * scale, (r[3] - r[1]) * scale);
+                let editable = self.form.can_edit(i, mode).is_ok();
+                let active = self.form.active == Some(i);
+                let value = self.form.value(i);
+                let mut cell = div()
+                    .id(("form", i * 1024 + wi))
+                    .absolute()
+                    .left(px(l))
+                    .top(px(t))
+                    .w(px(bw))
+                    .h(px(bh))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(if active {
+                        theme::ACCENT
+                    } else {
+                        gpui::rgba(0x00000033)
+                    })
+                    .bg(if editable {
+                        gpui::rgba(0xdde8ff66)
+                    } else {
+                        gpui::rgba(0xbbbbbb55)
+                    })
+                    .text_color(gpui::black())
+                    .text_size(px((bh * 0.7).clamp(8.0, 16.0)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |app, _, window, cx| {
+                            app.form_click(i, wi, window, cx);
+                            cx.stop_propagation();
+                        }),
+                    );
+                let editing = active && self.field == Field::Form && f.kind == FieldKind::Text;
+                cell = match f.kind {
+                    FieldKind::Text if editing => cell.child(self.form_edit_view(cx)),
+                    FieldKind::Text => cell.px_1().child(SharedString::from(value.to_string())),
+                    FieldKind::Check => cell
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .font_weight(FontWeight::BOLD)
+                        .child(if matches!(value, "" | "Off") {
+                            ""
+                        } else {
+                            "✓"
+                        }),
+                    FieldKind::Choice => {
+                        let label = f
+                            .options
+                            .iter()
+                            .find(|o| o.export == value)
+                            .map_or(value, |o| o.label.as_str());
+                        cell.px_1().child(SharedString::from(label.to_string()))
+                    }
+                    _ => cell,
+                };
+                if self.form.open_choice == Some(i) && wi == 0 && f.kind == FieldKind::Choice {
+                    out.push(cell.into_any_element());
+                    out.push(self.form_options(i, l, t + bh, bw, cx).into_any_element());
+                } else {
+                    out.push(cell.into_any_element());
+                }
+            }
+        }
+        out
+    }
+
+    fn form_options(&self, i: usize, l: f32, t: f32, w: f32, cx: &mut Context<Self>) -> gpui::Div {
+        let mut list = div()
+            .absolute()
+            .left(px(l))
+            .top(px(t))
+            .min_w(px(w))
+            .bg(gpui::white())
+            .border_1()
+            .border_color(theme::BORDER)
+            .text_color(gpui::black())
+            .text_sm();
+        for (k, o) in self.form.info.fields[i].options.iter().enumerate() {
+            let export = o.export.clone();
+            list = list.child(
+                div()
+                    .id(("form-opt", i * 1024 + k))
+                    .px_1()
+                    .hover(|d| d.bg(gpui::rgba(0xdde8ffff)))
+                    .child(SharedString::from(o.label.clone()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |app, _, _, cx| {
+                            app.form_pick(i, &export, cx);
+                            cx.stop_propagation();
+                        }),
+                    ),
+            );
+        }
+        list
+    }
+
+    /// 編集中の文字欄の中身（カーソルと IME の受け口）。
+    fn form_edit_view(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let (entity, focus, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
+        let input = &self.form.edit;
+        let text = input.text();
+        let (before, after) = text.split_at(input.cursor().min(text.len()));
+        div()
+            .relative()
+            .size_full()
+            .px_1()
+            .flex()
+            .child(SharedString::from(before.to_string()))
+            .child(div().flex_none().w(px(1.0)).h_full().bg(theme::ACCENT))
+            .child(SharedString::from(after.to_string()))
+            .child(
+                canvas(
+                    move |b, _, _| cell.set(Some(b)),
+                    move |bounds, (), window, cx| {
+                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+    }
+
+    /// 上部の帯（計算・検証は動かない／XFA は記入できない）。
+    pub(crate) fn form_banner(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let b = self.form.banner()?;
+        Some(
+            div()
+                .flex_none()
+                .px_2()
+                .py_1()
+                .flex()
+                .items_center()
+                .gap_2()
+                .bg(theme::PANEL)
+                .border_b_1()
+                .border_color(theme::BORDER)
+                .text_color(theme::TEXT)
+                .child(div().flex_1().child(b.text))
+                .when(b.closable, |d| {
+                    d.child(
+                        panel::button("form-banner-close", "閉じる").on_click(cx.listener(
+                            |app, _, _, cx| {
+                                app.form.close_banner();
+                                cx.notify();
+                            },
+                        )),
+                    )
+                }),
+        )
+    }
+}

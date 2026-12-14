@@ -5,6 +5,7 @@
 
 mod annotate_ui;
 mod attachments_ui;
+mod form_ui;
 mod link_confirm;
 mod navigation;
 mod page_view;
@@ -58,6 +59,8 @@ enum Field {
     Search,
     Page,
     Password,
+    /// ページ上のフォームの文字欄（PD-M3-3d）。
+    Form,
 }
 
 struct PdfApp {
@@ -88,6 +91,8 @@ struct PdfApp {
     canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// 開いているファイル（注釈の保存先。パスワード付き・開いていないときは None）。
     path: Option<PathBuf>,
+    /// フォームの欄と記入した値（PD-M3-3d）。
+    form: form_ui::FormState,
 }
 
 impl PdfApp {
@@ -113,6 +118,7 @@ impl PdfApp {
             annot: annotate_ui::AnnotState::default(),
             canvas_bounds: Rc::default(),
             path: None,
+            form: form_ui::FormState::default(),
         }
     }
 
@@ -181,6 +187,7 @@ impl PdfApp {
             });
         })
         .detach();
+        self.load_form(cx);
     }
 
     /// 検索を裏で動かす。古い結果は `SearchState::finish` が捨てる。
@@ -246,7 +253,7 @@ impl PdfApp {
             Field::None => false,
             Field::Search => self.search_focus.is_focused(window),
             Field::Page => self.page_focus.is_focused(window),
-            Field::Password => self.focus.is_focused(window),
+            Field::Password | Field::Form => self.focus.is_focused(window),
         }
     }
 
@@ -273,6 +280,7 @@ impl PdfApp {
             Field::None => None,
             Field::Search => Some(&mut self.search.input),
             Field::Page => Some(&mut self.page_input),
+            Field::Form => Some(&mut self.form.edit),
             Field::Password => match &mut self.state {
                 State::Locked { dialog, .. } => dialog.input_mut(),
                 _ => None,
@@ -466,6 +474,9 @@ impl PdfApp {
                 return true;
             }
         }
+        if field == Field::Form && self.form_key(event, cx) {
+            return true;
+        }
         let Some(input) = self.active_input() else {
             return false;
         };
@@ -591,6 +602,14 @@ impl PdfApp {
             }
             (true, "g") => self.search_step(!ks.modifiers.shift, cx),
             (true, "s") => self.save_annotations(cx),
+            (false, "tab") if self.form.active.is_some() => {
+                self.form_tab(ks.modifiers.shift, cx);
+                cx.stop_propagation();
+            }
+            (false, "space" | "enter") if self.form.active.is_some() => {
+                self.form_activate_key(cx);
+                cx.stop_propagation();
+            }
             (true, "z") if ks.modifiers.shift => self.annot_edit(cx, |a, m| {
                 a.redo(m);
             }),
@@ -732,21 +751,28 @@ impl PdfApp {
             cx.notify();
             return;
         };
-        if self.annot.model.changes().is_empty() {
+        if self.annot.model.changes().is_empty() && !self.form.is_dirty() {
             self.annot.dirty = false;
             self.annot.status = Some("保存する変更はありません");
             cx.notify();
             return;
         }
         let model = self.annot.model.clone();
+        let form_values = self.form.pending();
         self.annot.status = Some("保存しています…");
         cx.spawn(async move |this, cx| {
             let r = cx
                 .background_executor()
                 .spawn(async move {
-                    let data = std::fs::read(&path).map_err(|_| "読めませんでした")?;
-                    let out = ppew_pdfcore::save::save_changes(&data, &model, &Limits::default())
-                        .map_err(|_| "この PDF には注釈を保存できません")?;
+                    let mut out = std::fs::read(&path).map_err(|_| "読めませんでした")?;
+                    // 先にフォーム、次に注釈の順に追記して、差し替えは1回だけ。
+                    if !form_values.is_empty() {
+                        out = form_ui::save_values(&out, &form_values)?;
+                    }
+                    if !model.changes().is_empty() {
+                        out = ppew_pdfcore::save::save_changes(&out, &model, &Limits::default())
+                            .map_err(|_| "この PDF には注釈を保存できません")?;
+                    }
                     annotate_ui::write_replace(&path, &out).map_err(|_| "書き込めませんでした")?;
                     match page_view::open_document(&path) {
                         Ok(page_view::Opened::Doc(d)) => Ok(d),
@@ -764,6 +790,7 @@ impl PdfApp {
                             **old = v;
                         }
                         app.annot.saved();
+                        app.form.values.clear();
                         app.annot.status = Some("保存しました");
                         app.load_outline(cx);
                     }
@@ -1282,6 +1309,7 @@ impl PdfApp {
                             page.child(div().absolute().left(l).top(t).w(w).h(h))
                         };
                     }
+                    let page = page.children(self.form_overlay(v, b, scale, cx));
                     canvas = canvas.child(page);
                     if let Some(o) = self.annot_items_overlay(v, b, off_x) {
                         canvas = canvas.child(o);
@@ -1752,6 +1780,7 @@ impl EntityInputHandler for PdfApp {
         match self.field {
             Field::Search => self.search.input.marked_utf16(),
             Field::Page => self.page_input.marked_utf16(),
+            Field::Form => self.form.edit.marked_utf16(),
             Field::Password => match &self.state {
                 State::Locked { dialog, .. } => dialog.input().marked_utf16(),
                 _ => None,
@@ -1898,7 +1927,7 @@ impl Render for PdfApp {
                     }),
             )
         };
-        root.child(body)
+        root.children(self.form_banner(cx)).child(body)
     }
 }
 
