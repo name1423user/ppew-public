@@ -22,6 +22,7 @@ fn ann(kind: AnnotationKind) -> Annotation {
         rect: [0.0; 4],
         contents: String::new(),
         color: [1.0, 0.0, 0.0],
+        ..Default::default()
     }
 }
 
@@ -858,4 +859,269 @@ fn annotations_stamp_appears_in_pdftoppm_image() {
     )
     .unwrap();
     render_has_red(&saved);
+}
+
+// ---- 編集の操作 → 追記保存（PD-M3-2d） ----
+
+use ppew_pdfcore::edit::{History, Op};
+use ppew_pdfcore::model::{Entry, Model, Page};
+use ppew_pdfcore::save::{Geometry, save_changes};
+
+/// `fx::annotations()` の 5〜8 番を読み込んだ形のモデル（7 番が蛍光ペン）。
+fn model_of_fixture() -> Model {
+    let mut m = Model::empty();
+    m.pages.push(Page::new(0, 0, 595.0, 842.0).unwrap());
+    let hl = Annotation {
+        kind: AnnotationKind::Highlight,
+        page: 0,
+        rect: [50.0, 770.0, 200.0, 790.0],
+        color: [1.0, 1.0, 0.0],
+        ..Default::default()
+    };
+    m.annotations.push(Entry::existing((7, 0), hl));
+    let link = Annotation {
+        kind: AnnotationKind::Note,
+        page: 0,
+        rect: [300.0, 770.0, 320.0, 790.0],
+        ..Default::default()
+    };
+    m.annotations.push(Entry::existing((6, 0), link));
+    m
+}
+
+fn annots(d: &Document) -> Vec<Dictionary> {
+    d.get_page_annotations(d.get_pages()[&1])
+        .unwrap()
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
+fn subtypes(d: &Document) -> Vec<Vec<u8>> {
+    annots(d)
+        .iter()
+        .map(|a| a.get(b"Subtype").unwrap().as_name().unwrap().to_vec())
+        .collect()
+}
+
+#[test]
+fn annotations_edit_undo_no_change_keeps_original_bytes() {
+    let orig = fx::annotations();
+    let mut m = model_of_fixture();
+    assert_eq!(save_changes(&orig, &m, &Limits::default()).unwrap(), orig);
+    let mut h = History::new();
+    h.apply(&mut m, Op::DeleteAnnotation(0)).unwrap();
+    h.apply(
+        &mut m,
+        Op::SetAnnotationOpacity {
+            index: 1,
+            opacity: 0.3,
+        },
+    )
+    .unwrap();
+    h.apply(&mut m, Op::AddAnnotation(ann(AnnotationKind::Note)))
+        .unwrap();
+    while h.undo(&mut m).unwrap() {}
+    assert_eq!(save_changes(&orig, &m, &Limits::default()).unwrap(), orig);
+}
+
+#[test]
+fn annotations_edit_undo_changes_are_saved_and_original_stays_first() {
+    let orig = fx::annotations();
+    let mut m = model_of_fixture();
+    let mut h = History::new();
+    for op in [
+        Op::SetAnnotationColor {
+            index: 0,
+            color: [0.0, 0.5, 1.0],
+        },
+        Op::SetAnnotationOpacity {
+            index: 0,
+            opacity: 0.4,
+        },
+        Op::MoveAnnotation {
+            index: 0,
+            rect: [100.0, 600.0, 250.0, 620.0],
+        },
+        Op::SetAnnotationContents {
+            index: 0,
+            contents: "メモ".into(),
+        },
+    ] {
+        h.apply(&mut m, op).unwrap();
+    }
+    let saved = save_changes(&orig, &m, &Limits::default()).unwrap();
+    assert_eq!(&saved[..orig.len()], &orig[..]);
+    open_hayro(saved.clone(), "", &Limits::default()).unwrap();
+    let d = open_lopdf(&saved, "", &Limits::default()).unwrap();
+    // 同じ番号の版が差し替わり、数と順は変わらない。
+    assert_eq!(annots(&d).len(), 4);
+    let a = d.get_dictionary((7, 0)).unwrap();
+    assert_eq!(nums(a.get(b"C").unwrap()), vec![0.0, 0.5, 1.0]);
+    assert_eq!(a.get(b"CA").unwrap().as_float().unwrap(), 0.4);
+    assert_eq!(
+        nums(a.get(b"Rect").unwrap()),
+        vec![100.0, 600.0, 250.0, 620.0]
+    );
+    assert_eq!(
+        nums(a.get(b"QuadPoints").unwrap()),
+        vec![100.0, 620.0, 250.0, 620.0, 100.0, 600.0, 250.0, 600.0]
+    );
+    let (ap, _) = ap_content(&d, a);
+    assert_eq!(
+        nums(ap.dict.get(b"BBox").unwrap()),
+        vec![100.0, 600.0, 250.0, 620.0]
+    );
+    assert!(a.get(b"Contents").is_ok());
+    // 変更後に全部戻して保存すると、また元のまま。
+    while h.undo(&mut m).unwrap() {}
+    assert_eq!(save_changes(&orig, &m, &Limits::default()).unwrap(), orig);
+    while h.redo(&mut m).unwrap() {}
+    assert_eq!(save_changes(&orig, &m, &Limits::default()).unwrap(), saved);
+}
+
+#[test]
+fn annotations_edit_undo_width_and_opacity_of_new_shape() {
+    let orig = fx::annotations();
+    let mut m = model_of_fixture();
+    let mut h = History::new();
+    let sq = Annotation {
+        kind: AnnotationKind::Circle,
+        rect: [10.0, 10.0, 90.0, 60.0],
+        color: [0.0, 0.0, 1.0],
+        ..Default::default()
+    };
+    h.apply(&mut m, Op::AddAnnotation(sq)).unwrap();
+    let i = m.annotations.len() - 1;
+    h.apply(
+        &mut m,
+        Op::SetAnnotationWidth {
+            index: i,
+            width: 5.0,
+        },
+    )
+    .unwrap();
+    h.apply(
+        &mut m,
+        Op::SetAnnotationOpacity {
+            index: i,
+            opacity: 0.25,
+        },
+    )
+    .unwrap();
+    let saved = save_changes(&orig, &m, &Limits::default()).unwrap();
+    let d = open_lopdf(&saved, "", &Limits::default()).unwrap();
+    let a = annots(&d).pop().unwrap();
+    assert_eq!(a.get(b"Subtype").unwrap().as_name().unwrap(), b"Circle");
+    assert_eq!(
+        a.get(b"BS")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"W")
+            .unwrap()
+            .as_float()
+            .unwrap(),
+        5.0
+    );
+    assert_eq!(a.get(b"CA").unwrap().as_float().unwrap(), 0.25);
+}
+
+#[test]
+fn annotations_edit_undo_delete_removes_from_annots() {
+    let orig = fx::annotations();
+    let mut m = model_of_fixture();
+    let mut h = History::new();
+    h.apply(&mut m, Op::DeleteAnnotation(0)).unwrap();
+    let saved = save_changes(&orig, &m, &Limits::default()).unwrap();
+    assert_eq!(&saved[..orig.len()], &orig[..]);
+    let d = open_lopdf(&saved, "", &Limits::default()).unwrap();
+    assert_eq!(subtypes(&d), [&b"Link"[..], b"Text", b"FreeText"]);
+    // 元に戻せば何も書かない。
+    h.undo(&mut m).unwrap();
+    assert_eq!(save_changes(&orig, &m, &Limits::default()).unwrap(), orig);
+}
+
+#[test]
+fn annotations_edit_undo_rejects_what_it_cannot_write() {
+    let orig = fx::annotations();
+    // 配列に無い番号の削除は書かない。
+    let mut m = model_of_fixture();
+    m.annotations[0].id = Some((99, 0));
+    let mut h = History::new();
+    h.apply(&mut m, Op::DeleteAnnotation(0)).unwrap();
+    assert_eq!(
+        save_changes(&orig, &m, &Limits::default()),
+        Err(SaveError::Unsupported)
+    );
+    // 文字は新規に足せない（フォントが要る）。
+    let mut m = model_of_fixture();
+    let t = Annotation {
+        kind: AnnotationKind::FreeText,
+        ..Default::default()
+    };
+    m.add_annotation(t).unwrap();
+    assert_eq!(
+        save_changes(&orig, &m, &Limits::default()),
+        Err(SaveError::Unsupported)
+    );
+    // 手書きの線を持つ注釈は動かすと線も動く。
+    let mut m = model_of_fixture();
+    m.annotations[0].value.kind = AnnotationKind::Ink;
+    m.annotations[0].value.geometry = Geometry::Strokes(ink_strokes());
+    let mut h = History::new();
+    h.apply(
+        &mut m,
+        Op::MoveAnnotation {
+            index: 0,
+            rect: [60.0, 780.0, 210.0, 800.0],
+        },
+    )
+    .unwrap();
+    let saved = save_changes(&orig, &m, &Limits::default()).unwrap();
+    let d = open_lopdf(&saved, "", &Limits::default()).unwrap();
+    let a = d.get_dictionary((7, 0)).unwrap();
+    let ink = a.get(b"InkList").unwrap().as_array().unwrap();
+    assert_eq!(nums(&ink[0])[..2], [110.0, 110.0]);
+}
+
+#[test]
+fn annotations_edit_undo_moved_appears_in_pdftoppm_image() {
+    let orig = fx::annotations();
+    let mut m = model_of_fixture();
+    m.annotations[0].value.color = [1.0, 0.0, 0.0];
+    let mut h = History::new();
+    h.apply(
+        &mut m,
+        Op::MoveAnnotation {
+            index: 0,
+            rect: [100.0, 300.0, 300.0, 330.0],
+        },
+    )
+    .unwrap();
+    h.apply(
+        &mut m,
+        Op::SetAnnotationColor {
+            index: 0,
+            color: [1.0, 0.0, 0.0],
+        },
+    )
+    .unwrap();
+    let saved = save_changes(&orig, &m, &Limits::default()).unwrap();
+    let dir = std::env::temp_dir().join(format!("ppew-annots-2d-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pdf = dir.join("a.pdf");
+    std::fs::write(&pdf, &saved).unwrap();
+    let Ok(r) = std::process::Command::new("pdftoppm")
+        .args(["-r", "72", "-f", "1", "-l", "1", "-singlefile"])
+        .arg(&pdf)
+        .arg(dir.join("img"))
+        .output()
+    else {
+        return;
+    };
+    assert!(r.status.success());
+    let ppm = std::fs::read(dir.join("img.ppm")).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(has_red(&ppm), "動かした注釈の赤が画像に出ていない");
 }

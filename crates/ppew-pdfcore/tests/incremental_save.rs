@@ -18,6 +18,7 @@ fn note(page: usize) -> Annotation {
         rect: [100.0, 200.0, 120.0, 220.0],
         contents: "メモ memo".into(),
         color: [1.0, 0.8, 0.0],
+        ..Default::default()
     }
 }
 
