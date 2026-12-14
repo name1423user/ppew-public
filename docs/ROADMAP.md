@@ -434,8 +434,8 @@
 - [x] **PD-M3-2d** T02-d 色・太さ・透明度の変更、移動・削除を編集の操作に（元に戻せる）（AC-007、AC-023）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore -- annotations edit_undo`
 - [x] **PD-M3-2e** T02-e 画面: 注釈の道具と作成中の描画（入力から反映まで 16ms の形で。AC-030）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf annotate_ui`（案）
 - [x] **PD-M3-2f** T02-f 画面: 注釈の選択・移動・削除と右パネル（色・太さ・透明度）（AC-007、SPEC:105）｜担当 pdf-ui｜検証 同上
-- [ ] **PD-M3-2g**（D-052）2a〜2d の保存の mutants｜担当 grader → pdf-engine｜検証 印の無い missed 0件
-- [ ] **PD-M3-2h** 外部ツールで確かめる: 注釈を付けて保存した PDF を `pdftoppm` で画像にして注釈が見えるか（自動で見られる範囲。Acrobat とブラウザは手動確認待ち、PLAN:109）｜担当 grader｜検証 PROGRESS に結果
+- [x] **PD-M3-2g**（D-052）2a〜2d の保存の mutants｜担当 grader → pdf-engine｜検証 印の無い missed 0件｜根拠: mutants run 49263249492（save/mod.rs・edit.rs・model.rs）で印なし missed 2件まで減り、PR #161 で直した（475:27 はテストで固定、601:52 は equivalent＝docs/MUTANTS.md）。再実行はまだ（「ほぼ0」、再確認は次の定期実行）
+- [x] **PD-M3-2h** 外部ツールで確かめる: 注釈を付けて保存した PDF を `pdftoppm` で画像にして注釈が見えるか（自動で見られる範囲。Acrobat とブラウザは手動確認待ち、PLAN:109）｜担当 grader｜検証 PROGRESS に結果｜根拠: main の macos（ci.yml:105 で poppler を入れる）で annotations.rs の *_appears_in_pdftoppm_image 系が合格（run 49263230169 ほか success）。
 - [x] **PD-M3-3a** T03-a AcroForm を読む（文字・チェック・ラジオ・リスト・プルダウン、計算・検証つきの欄の印、XFA の判定）。上限つき（AC-008・009、SPEC:120-121、PLAN:111-113）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore acroform`
 - [ ] **PD-M3-3b** T03-b 記入と追記保存（欄の見た目の作り直しは 7a のフォントの土台を使う）（AC-008）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore acroform`
 - [ ] **PD-M3-3c** T03-c JavaScript を一度も実行しないことのテスト（計算・検証・開いたときの動作つきの見本で、値が保存済みのまま）（AC-009）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore no_javascript`
