@@ -116,3 +116,33 @@ fn hit(page: usize, l: &TextLine, chars: &[char], start: usize, len: usize) -> S
         y1: l.baseline + 0.2 * l.font_size,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    /// 原点 10・幅 7（4文字で 1.75 ずつ）・基線 100・文字の大きさ 10 の行で、矩形を値で固定する。
+    #[test]
+    fn hit_rect_values() {
+        let l = TextLine {
+            text: "abcd".into(),
+            x0: 10.0,
+            x1: 17.0,
+            baseline: 100.0,
+            font_size: 10.0,
+        };
+        let chars: Vec<char> = l.text.chars().collect();
+        let h = hit(2, &l, &chars, 1, 2);
+        assert_eq!((h.page, h.start, h.end), (2, 1, 3));
+        assert!(close(h.x0, 11.75) && close(h.x1, 15.25), "{h:?}");
+        assert!(close(h.y0, 92.0) && close(h.y1, 102.0), "{h:?}");
+        let first = hit(0, &l, &chars, 0, 1);
+        assert!(close(first.x0, 10.0) && close(first.x1, 11.75));
+        let last = hit(0, &l, &chars, 3, 1);
+        assert!(close(last.x0, 15.25) && close(last.x1, 17.0));
+    }
+}

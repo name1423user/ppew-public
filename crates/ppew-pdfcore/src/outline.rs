@@ -421,6 +421,26 @@ mod tests {
         assert_eq!(pages, vec![Some(1), Some(1), None]);
     }
 
+    /// 名前の木の節の数: ちょうど上限は通り、1つ超えると Err（直接の辞書の子で数を稼ぐ）。
+    #[test]
+    fn outline_named_tree_node_limit_exact_and_over() {
+        let run = |kids: usize| {
+            let e = vec![
+                (10, "<< /Title (N) /Dest /nope >>".to_string()),
+                (20, format!("<< /Kids [{}] >>", "<<>> ".repeat(kids))),
+            ];
+            let d = base("/Names << /Dests 20 0 R >>", "<< /First 10 0 R >>", &e);
+            outline(&d, &OutlineOptions::default())
+        };
+        // 節 = 根 + 子。根を入れて MAX_NAME_NODES 個ちょうど
+        let v = run(MAX_NAME_NODES - 1).expect("exact");
+        assert_eq!(v.len(), 1);
+        assert_eq!(
+            run(MAX_NAME_NODES),
+            Err(OpenError::TooLarge(Limit::OutlineItems))
+        );
+    }
+
     #[test]
     fn outline_item_limit_exact_and_over() {
         let e: Vec<_> = (0..3)
