@@ -535,3 +535,111 @@ mod edit_undo {
         assert!(!h.can_undo());
     }
 }
+
+#[cfg(test)]
+mod mutant_pins {
+    use super::*;
+    use crate::model::{Page, SignatureState};
+    use crate::save::LineEnding;
+
+    #[test]
+    fn display_text() {
+        assert_eq!(EditError::NoSuchItem.to_string(), "対象がありません");
+        assert_eq!(
+            EditError::Deleted.to_string(),
+            "削除済みの対象は編集できません"
+        );
+        assert_eq!(
+            EditError::Model(ModelError::TooLong).to_string(),
+            "値が長すぎます"
+        );
+    }
+
+    #[test]
+    fn shift_moves_every_coordinate() {
+        let mut g = Geometry::Lines(vec![[1.0, 2.0, 3.0, 4.0]]);
+        shift(&mut g, 10.0, 20.0);
+        assert_eq!(g, Geometry::Lines(vec![[11.0, 22.0, 13.0, 24.0]]));
+        let mut g = Geometry::Strokes(vec![vec![[1.0, 2.0], [3.0, 4.0]]]);
+        shift(&mut g, 10.0, 20.0);
+        assert_eq!(g, Geometry::Strokes(vec![vec![[11.0, 22.0], [13.0, 24.0]]]));
+        let mut g = Geometry::Line {
+            from: [1.0, 2.0],
+            to: [3.0, 4.0],
+            end: LineEnding::OpenArrow,
+        };
+        shift(&mut g, 10.0, 20.0);
+        assert_eq!(
+            g,
+            Geometry::Line {
+                from: [11.0, 22.0],
+                to: [13.0, 24.0],
+                end: LineEnding::OpenArrow
+            }
+        );
+    }
+
+    #[test]
+    fn insert_inverse_out_of_range_is_error() {
+        let mut m = Model::empty();
+        let e = Entry::new(Annotation::default());
+        assert_eq!(
+            apply_inv(&mut m, Inv::InsertAnnotation(1, e.clone())),
+            Err(EditError::NoSuchItem)
+        );
+        assert!(m.annotations.is_empty());
+        assert_eq!(apply_inv(&mut m, Inv::InsertAnnotation(0, e)), Ok(()));
+        assert_eq!(m.annotations.len(), 1);
+    }
+
+    #[test]
+    fn can_undo_after_apply() {
+        let mut m = Model::empty();
+        m.pages.push(Page::new(0, 0, 600.0, 800.0).unwrap());
+        let mut h = History::new();
+        assert!(!h.can_undo());
+        h.apply(&mut m, Op::AddAnnotation(Annotation::default()))
+            .unwrap();
+        assert!(h.can_undo());
+    }
+
+    #[test]
+    fn is_empty_needs_all_three_empty() {
+        let a = Entry::new(Annotation::default());
+        let f = Entry::new(FormField {
+            kind: crate::model::FieldKind::Text,
+            name: "a".into(),
+            value: String::new(),
+            page: 0,
+            rect: [0.0; 4],
+        });
+        let s = Entry::new(SignatureField {
+            name: "s".into(),
+            page: 0,
+            rect: [0.0; 4],
+            state: SignatureState::Unsigned,
+        });
+        assert!(Changes::default().is_empty());
+        assert!(
+            !Changes {
+                annotations: vec![&a],
+                ..Default::default()
+            }
+            .is_empty()
+        );
+        assert!(
+            !Changes {
+                fields: vec![&f],
+                ..Default::default()
+            }
+            .is_empty()
+        );
+        assert!(
+            !Changes {
+                signatures: vec![&s],
+                ..Default::default()
+            }
+            .is_empty()
+        );
+    }
+}
