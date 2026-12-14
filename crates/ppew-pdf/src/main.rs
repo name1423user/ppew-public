@@ -17,6 +17,7 @@ mod render_cache;
 mod search_ui;
 mod sign_cert_ui;
 mod sign_ui;
+mod signature_ui;
 mod ui_layout;
 mod view_mode;
 mod viewer;
@@ -75,6 +76,8 @@ enum Field {
     Palette,
     /// 署名の設定の入力欄（PD-M4-1b）。パスワードか名前かは `SignFlow` が持つ。
     Sign,
+    /// 画面の署名の名前の入力欄（PD-M4-2b）。
+    SigName,
 }
 
 struct PdfApp {
@@ -114,6 +117,8 @@ struct PdfApp {
     commands: Vec<command_palette::Entry>,
     /// 署名の操作（開いている間だけ Some。PD-M4-1b）。
     sign: Option<sign_ui::SignFlow>,
+    /// 画面の署名の登録・一覧・配置（PD-M4-2b）。
+    sigui: signature_ui::Ui,
     /// 既存の署名欄（いまは列挙する API が無いので空。ドラッグで場所を決める）。
     sign_fields: Vec<sign_ui::SigField>,
     /// 最近使った証明書の場所だけ（鍵・パスワードは持たない）。
@@ -161,6 +166,7 @@ impl PdfApp {
             palette_query: String::new(),
             commands: Vec::new(),
             sign: None,
+            sigui: signature_ui::Ui::default(),
             sign_fields: Vec::new(),
             recent_certs: sign_cert_ui::RecentCerts::default(),
             saving: false,
@@ -354,7 +360,7 @@ impl PdfApp {
             Field::None => false,
             Field::Search => self.search_focus.is_focused(window),
             Field::Page => self.page_focus.is_focused(window),
-            Field::Password | Field::Form | Field::Palette | Field::Sign => {
+            Field::Password | Field::Form | Field::Palette | Field::Sign | Field::SigName => {
                 self.focus.is_focused(window)
             }
         }
@@ -386,6 +392,7 @@ impl PdfApp {
             Field::Form => Some(&mut self.form.edit),
             Field::Palette => Some(&mut self.palette_input),
             Field::Sign => self.sign.as_mut().and_then(sign_ui::SignFlow::input_mut),
+            Field::SigName => self.sigui.register.as_mut().map(|r| &mut r.name),
             Field::Password => match &mut self.state {
                 State::Locked { dialog, .. } => dialog.input_mut(),
                 _ => None,
@@ -680,6 +687,15 @@ impl PdfApp {
         let cmd = ks.modifiers.secondary(cx);
         let key = ks.key.as_str();
         let ready = matches!(self.state, State::Ready(_));
+        if self.sig_open() && !cmd {
+            if self.sig_key(event, cx) {
+                cx.stop_propagation();
+                return;
+            }
+            if self.sigui.register.is_some() {
+                return;
+            }
+        }
         if self.sign.is_some() && !cmd {
             if self.sign_key(event, window, cx) {
                 cx.stop_propagation();
@@ -823,6 +839,9 @@ impl PdfApp {
 
     /// 注釈の道具で押した。ページの上でなければ・道具が無ければ・閲覧中なら何もしない。
     fn annot_down(&mut self, e: &gpui::MouseDownEvent, cx: &mut Context<Self>) {
+        if self.sig_placing() {
+            return self.sig_down(e, cx);
+        }
         if self.sign_placing() {
             return self.sign_down(e, cx);
         }
@@ -870,6 +889,9 @@ impl PdfApp {
     }
 
     fn annot_move(&mut self, e: &gpui::MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.sig_placing() {
+            return self.sig_move(e, cx);
+        }
         if self.sign_placing() {
             return self.sign_move(e, cx);
         }
@@ -904,6 +926,9 @@ impl PdfApp {
     }
 
     fn annot_up(&mut self, cx: &mut Context<Self>) {
+        if self.sig_placing() {
+            return self.sig_up(cx);
+        }
         if self.sign_placing() {
             return self.sign_up(cx);
         }
@@ -1643,6 +1668,7 @@ impl PdfApp {
             let b = panel::button(("tool", i), name);
             bar = bar.child(match *name {
                 "閲覧" => b.on_click(cx.listener(|app, _, _, cx| app.toggle_reader(cx))),
+                "署名" => b.on_click(cx.listener(|app, _, _, cx| app.sig_open_menu(cx))),
                 "注釈" => b
                     .when(self.annot.menu, |b| b.bg(theme::ACCENT))
                     .on_click(cx.listener(|app, _, _, cx| {
@@ -1938,6 +1964,11 @@ impl EntityInputHandler for PdfApp {
             Field::Page => self.page_input.marked_utf16(),
             Field::Form => self.form.edit.marked_utf16(),
             Field::Palette => self.palette_input.marked_utf16(),
+            Field::SigName => self
+                .sigui
+                .register
+                .as_ref()
+                .and_then(|r| r.name.marked_utf16()),
             Field::Sign => self.sign.as_ref().and_then(|f| match f.focus {
                 sign_ui::Focus::Name => f.name.marked_utf16(),
                 sign_ui::Focus::Password => f.cert.input().marked_utf16(),
@@ -2095,6 +2126,7 @@ impl Render for PdfApp {
             .child(body)
             .children(self.palette_view(cx))
             .children(self.sign_view(cx))
+            .children(self.sig_view(cx))
     }
 }
 

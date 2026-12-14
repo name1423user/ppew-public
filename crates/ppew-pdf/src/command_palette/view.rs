@@ -148,6 +148,8 @@ impl PdfApp {
             }),
             Command::Save => self.save_annotations(window, cx),
             Command::Sign => self.sign_start(window, cx),
+            Command::SignatureRegister => self.sig_open_register(window, cx),
+            Command::SignaturePlace => self.sig_open_menu(cx),
             Command::ZoomIn => self.with_viewer(cx, |v, _| v.set_zoom(zoom_in(v.zoom))),
             Command::ZoomOut => self.with_viewer(cx, |v, _| v.set_zoom(zoom_out(v.zoom))),
             Command::ZoomReset => self.with_viewer(cx, |v, _| v.set_zoom(1.0)),

@@ -26,6 +26,8 @@ pub enum Command {
     Redo,
     Save,
     Sign,
+    SignatureRegister,
+    SignaturePlace,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -166,6 +168,18 @@ pub fn entries() -> Vec<Entry> {
         Command::Sign,
         "署名する",
         "sign signature 電子署名 しょめい 証明書 p12 pfx",
+        "",
+    );
+    add(
+        Command::SignatureRegister,
+        "署名を登録",
+        "register signature handwriting image 手書き 画像 しょめい とうろく 画面の署名",
+        "",
+    );
+    add(
+        Command::SignaturePlace,
+        "登録した署名を置く",
+        "place signature stamp 署名を置く しょめい おく 登録した署名",
         "",
     );
     add(
@@ -322,6 +336,8 @@ pub fn available(cmd: Command, c: &Ctx) -> Result<(), &'static str> {
             | Redo
             | Save
             | Sign
+            | SignatureRegister
+            | SignaturePlace
             | FormNext
             | FormPrev
             | Color(_)
