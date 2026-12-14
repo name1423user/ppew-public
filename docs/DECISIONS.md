@@ -433,3 +433,9 @@ AC-028（全ページ表示で 500MB 以下）から逆に決める（空の画�
 - 捨てた案: ppew-pdfcore の `load` に `pub use zeroize::Zeroizing;`（公開 API の追加で、再公開の型が増える）。
 - 覆すとき: crates/ppew-pdf/Cargo.toml。
 
+
+## D-129 mutants は2時間に1回の定期実行にする（2026-12-14、るりあの指示）
+- 決めたこと: `mutants.yml` に `schedule`（`0 */2 * * *`）を足す。定期実行は直近3時間の変更（ppew-core・ppew-ooxml・ppew-sml・ppew-pdfcore の `src/` の .rs、テスト専用を除く）があった crate だけを、crate ごとに4分割で回し、変更が無ければ何も回さず成功で終わる。前の定期実行が終わらないうちに次が来たら取り消す（group 固定・cancel-in-progress）。手動（workflow_dispatch の package・files・shards）は今までどおり残す。PR では回さず、必須チェックは privacy・docs・macos のまま。
+- 理由: 開発速度。PR のたびに mutants を待たない。
+- 捨てた案: PR ごとに回す（待ちが増える）、全 crate 全体を毎回回す（重い・無駄）。
+- 覆すとき: `.github/workflows/mutants.yml`。
