@@ -263,3 +263,38 @@ fn encrypted_permissions_reject_garbage() {
         Err(OpenError::Invalid)
     );
 }
+
+// ---- PD-M2-5d: mutants の取りこぼし ----
+
+#[test]
+fn encrypted_error_messages_are_fixed_and_hide_the_password() {
+    use ppew_pdfcore::load::OpenError;
+    assert_eq!(PasswordError::Required.to_string(), "パスワードが必要です");
+    assert_eq!(PasswordError::Wrong.to_string(), "パスワードが違います");
+    assert_eq!(
+        PasswordError::Open(OpenError::Invalid).to_string(),
+        "このファイルは開けません"
+    );
+    let data = encrypted(Method::Rc4);
+    let e = hayro(&data, "s3cret-pw").unwrap_err();
+    assert_eq!(e.to_string(), "パスワードが違います");
+}
+
+#[test]
+fn encrypted_permissions_input_limit_is_exact() {
+    let data = encrypted(Method::Rc4);
+    let at = Limits {
+        max_input_bytes: data.len(),
+        ..Limits::default()
+    };
+    assert!(permissions(&data, &at).is_ok());
+    assert!(access(&data, Zeroizing::new("user".into()), &at).is_ok());
+    let over = Limits {
+        max_input_bytes: data.len() - 1,
+        ..Limits::default()
+    };
+    assert_eq!(
+        permissions(&data, &over),
+        Err(OpenError::TooLarge(ppew_pdfcore::load::Limit::Input))
+    );
+}
