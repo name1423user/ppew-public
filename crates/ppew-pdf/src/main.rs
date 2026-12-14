@@ -33,7 +33,7 @@ use ppew_pdfcore::attachments::Attachment;
 use ppew_ui::line_input::LineInput;
 use ppew_ui::{panel, theme};
 use search_ui::SearchState;
-use ui_layout::{LeftTab, Panels};
+use ui_layout::{KeyRoute, LeftTab, Panels, SimpleScreen};
 use view_mode::{ViewMode, wheel_zoom, zoom_in, zoom_out};
 use viewer::{Job, Viewer};
 
@@ -74,6 +74,9 @@ struct PdfApp {
     attachments: Option<Result<Vec<Attachment>, ppew_pdfcore::load::OpenError>>,
     save: attachments_ui::SaveState,
     focus: FocusHandle,
+    /// 検索欄・ページ番号欄の焦点（Tab で入れる。入力欄のキーはその欄に焦点があるときだけ扱う）。
+    search_focus: FocusHandle,
+    page_focus: FocusHandle,
     focused: bool,
     /// 中央の表示領域の大きさ（論理 px）。操作の計算に使う。
     view_px: (f32, f32),
@@ -95,6 +98,8 @@ impl PdfApp {
             attachments: None,
             save: attachments_ui::SaveState::Idle,
             focus: cx.focus_handle(),
+            search_focus: cx.focus_handle().tab_stop(true),
+            page_focus: cx.focus_handle().tab_stop(true),
             focused: false,
             view_px: (800.0, 600.0),
         }
@@ -117,7 +122,7 @@ impl PdfApp {
                     Ok(page_view::Opened::Locked(data)) => {
                         app.field = Field::Password;
                         State::Locked {
-                            data: Arc::new(data),
+                            data,
                             dialog: Box::new(PasswordDialog::new(Purpose::Open)),
                         }
                     }
@@ -202,13 +207,45 @@ impl PdfApp {
         cx.notify();
     }
 
-    fn open_search(&mut self, width: f32, cx: &mut Context<Self>) {
+    fn open_search(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = LeftTab::Search;
         if !self.panels.left_visible(width) {
             self.panels.toggle_left();
         }
         self.field = Field::Search;
+        window.focus(&self.search_focus, cx);
         cx.notify();
+    }
+
+    fn open_page_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.field = Field::Page;
+        self.page_input = LineInput::default();
+        window.focus(&self.page_focus, cx);
+        cx.notify();
+    }
+
+    /// 入力欄に焦点があるか（ボタンなどへ Tab で移っていたら false）。
+    fn field_focused(&self, window: &Window) -> bool {
+        match self.field {
+            Field::None => false,
+            Field::Search => self.search_focus.is_focused(window),
+            Field::Page => self.page_focus.is_focused(window),
+            Field::Password => self.focus.is_focused(window),
+        }
+    }
+
+    /// Tab で欄に焦点が入ったら、その欄を開く。欄から焦点が出たら閉じる。
+    fn sync_field(&mut self, window: &Window) {
+        if self.search_focus.is_focused(window) {
+            self.field = Field::Search;
+        } else if self.page_focus.is_focused(window) {
+            if self.field != Field::Page {
+                self.page_input = LineInput::default();
+            }
+            self.field = Field::Page;
+        } else if matches!(self.field, Field::Search | Field::Page) {
+            self.field = Field::None;
+        }
     }
 
     fn go_to(&mut self, page: usize, cx: &mut Context<Self>) {
@@ -237,7 +274,7 @@ impl PdfApp {
             cx.spawn(async move |this, cx| {
                 let r = cx
                     .background_executor()
-                    .spawn(async move { page_view::document_with_password((*data).clone(), pw) })
+                    .spawn(async move { page_view::document_with_password(data, pw) })
                     .await;
                 let _ = this.update(cx, |app, cx| app.password_done(r, cx));
             })
@@ -275,6 +312,7 @@ impl PdfApp {
             Plan::Ask(Pending::OpenUrl(url)) => ppew_ui::link::confirm_open(&url, window, cx),
             Plan::Ask(Pending::OpenFile(path)) => {
                 let (title, detail) = link_confirm::file_prompt(&path);
+                let base = self.base_dir.clone();
                 let answer = window.prompt(
                     gpui::PromptLevel::Info,
                     title,
@@ -288,7 +326,12 @@ impl PdfApp {
                 window
                     .spawn(cx, async move |cx| {
                         if answer.await == Ok(0) {
-                            let ok = Pending::OpenFile(path).approve();
+                            // 確認の間に差し替えられていないか、開く直前にもう一度確かめる。
+                            let Some(real) = base.and_then(|b| link_confirm::confine(&path, &b))
+                            else {
+                                return;
+                            };
+                            let ok = Pending::OpenFile(real).approve();
                             if let Pending::OpenFile(p) = ok.action() {
                                 let _ = cx.update(|_, cx| cx.open_with_system(p));
                             }
@@ -502,11 +545,20 @@ impl PdfApp {
         let ks = &event.keystroke;
         let cmd = ks.modifiers.secondary(cx);
         let key = ks.key.as_str();
-        if !cmd && self.field != Field::None {
-            if self.field_key(event, cx) {
-                cx.stop_propagation();
+        let ready = matches!(self.state, State::Ready(_));
+        match ui_layout::route_key(ready, self.field_focused(window), cmd) {
+            KeyRoute::Ignore => return,
+            KeyRoute::Field => {
+                let was = self.field;
+                if self.field_key(event, cx) {
+                    cx.stop_propagation();
+                }
+                if was != Field::None && self.field == Field::None {
+                    window.focus(&self.focus, cx);
+                }
+                return;
             }
-            return;
+            KeyRoute::Shortcut => {}
         }
         if reader_mode::is_toggle_shortcut(cmd, ks.modifiers.shift, key) {
             self.toggle_reader(cx);
@@ -514,9 +566,10 @@ impl PdfApp {
             return;
         }
         match (cmd, key) {
+            (true, "g") if ks.modifiers.alt => self.open_page_field(window, cx),
             (true, "f") => {
                 let w: f32 = window.viewport_size().width.into();
-                self.open_search(w, cx);
+                self.open_search(w, window, cx);
             }
             (true, "g") => self.search_step(!ks.modifiers.shift, cx),
             (true, "=" | "+") => self.with_viewer(cx, |v, _| v.set_zoom(zoom_in(v.zoom))),
@@ -561,6 +614,7 @@ impl PdfApp {
             let on = v.mode == mode;
             bar = bar.child(
                 panel::button(("mode", i), if on { mode.label_on() } else { mode.label() })
+                    .when(on, |b| b.bg(theme::ACCENT))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.with_viewer(cx, |v, _| v.set_mode(mode));
                     })),
@@ -607,7 +661,12 @@ impl PdfApp {
 
     /// 入力欄。開いている欄には文字とカーソルを出し、打った文字をここで受ける。
     /// 閉じている欄は `idle`（ページ番号なら今のページ）を出し、押すと開く。
-    fn text_box(&self, field: Field, idle: usize, cx: &mut Context<Self>) -> gpui::Div {
+    fn text_box(
+        &self,
+        field: Field,
+        idle: usize,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let input = match field {
             Field::Search => &self.search.input,
             _ => &self.page_input,
@@ -617,7 +676,20 @@ impl PdfApp {
         } else {
             ""
         };
+        let handle = if field == Field::Search {
+            self.search_focus.clone()
+        } else {
+            self.page_focus.clone()
+        };
         let frame = div()
+            .id(if field == Field::Search {
+                "search-field"
+            } else {
+                "page-field"
+            })
+            .track_focus(&handle)
+            .tab_index(0)
+            .focus_visible(|s| s.border_color(theme::FOCUS))
             .px_1()
             .min_w_0()
             .overflow_hidden()
@@ -630,11 +702,17 @@ impl PdfApp {
             })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |app, _, _, cx| {
+                cx.listener(move |app, _, window, cx| {
                     app.field = field;
                     if field == Field::Page {
                         app.page_input = LineInput::default();
                     }
+                    let h = if field == Field::Search {
+                        &app.search_focus
+                    } else {
+                        &app.page_focus
+                    };
+                    window.focus(h, cx);
                     cx.notify();
                 }),
             );
@@ -652,7 +730,7 @@ impl PdfApp {
                 })
                 .child(SharedString::from(shown));
         }
-        let (entity, focus, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
+        let (entity, focus, cell) = (cx.entity(), handle, self.input_bounds.clone());
         let text = input.text();
         let (before, after) = text.split_at(input.cursor().min(text.len()));
         let composing = input.is_composing();
@@ -744,6 +822,32 @@ impl PdfApp {
             )
     }
 
+    /// 読み込み中・失敗の単純な画面（エラー文と「閉じる」だけ）。
+    fn simple_view(&self, screen: &SimpleScreen, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(
+                div()
+                    .text_color(if screen.error {
+                        theme::ERROR
+                    } else {
+                        theme::TEXT_MUTED
+                    })
+                    .child(screen.text),
+            )
+            .when(screen.close_button, |d| {
+                d.child(
+                    panel::button("simple-close", "閉じる")
+                        .on_click(cx.listener(|_, _, window, _| window.remove_window())),
+                )
+            })
+    }
+
     fn start_screen(&self) -> gpui::Div {
         div()
             .size_full()
@@ -778,8 +882,8 @@ impl PdfApp {
             .text_color(theme::TEXT_MUTED);
         match &self.state {
             State::NoFile => base.child("PDF ファイルを引数に指定してください"),
-            State::Loading | State::Locked { .. } => base.child("開いています…"),
-            State::Failed(text) => base.text_color(theme::ERROR).child(*text),
+            // 読み込み中・失敗・パスワードは render が単純な画面にする。
+            State::Loading | State::Locked { .. } | State::Failed(_) => base,
             State::Ready(v) => {
                 let (vw, _) = self.view_px;
                 let layout = layout.unwrap_or_default();
@@ -822,19 +926,23 @@ impl PdfApp {
                         link_confirm::link_boxes(&self.actions, b.page, v.doc.sizes[b.page], scale)
                     {
                         let i = lb.index;
-                        page = page.child(
-                            div()
-                                .id(("link", i))
-                                .absolute()
-                                .left(px(lb.x))
-                                .top(px(lb.y))
-                                .w(px(lb.w))
-                                .h(px(lb.h))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |app, _, window, cx| {
-                                    app.click_link(i, window, cx)
-                                })),
-                        );
+                        let (l, t, w, h) = (px(lb.x), px(lb.y), px(lb.w), px(lb.h));
+                        page = if lb.active {
+                            // Tab で選べ、Enter で確認ダイアログへ。
+                            page.child(
+                                ppew_ui::button::button(("link", i))
+                                    .absolute()
+                                    .left(l)
+                                    .top(t)
+                                    .w(w)
+                                    .h(h)
+                                    .on_click(cx.listener(move |app, _, window, cx| {
+                                        app.click_link(i, window, cx)
+                                    })),
+                            )
+                        } else {
+                            page.child(div().absolute().left(l).top(t).w(w).h(h))
+                        };
                     }
                     canvas = canvas.child(page);
                 }
@@ -898,12 +1006,12 @@ impl PdfApp {
         let mut tabs = div().flex().gap_1();
         for (i, t) in LeftTab::ALL.into_iter().enumerate() {
             tabs = tabs.child(
-                panel::button(("left-tab", i), if t == tab { "●" } else { t.label() }).on_click(
-                    cx.listener(move |app, _, _, cx| {
+                panel::button(("left-tab", i), t.label())
+                    .when(t == tab, |b| b.bg(theme::ACCENT))
+                    .on_click(cx.listener(move |app, _, _, cx| {
                         app.tab = t;
                         cx.notify();
-                    }),
-                ),
+                    })),
             );
         }
         let mut body = div().flex().flex_col().min_h_0().overflow_hidden();
@@ -953,13 +1061,17 @@ impl PdfApp {
         };
         let range = search_ui::list_window(v.page_count(), Some(v.current), 200);
         let mut body = body;
+        let note = ui_layout::more_note(v.page_count(), range.len());
         for p in range {
             body = body.child(
                 Self::list_row(("page-row", p), format!("{}", p + 1), 0.0, p == v.current)
                     .on_click(cx.listener(move |app, _, _, cx| app.go_to(p, cx))),
             );
         }
-        body
+        match note {
+            Some(n) => body.child(panel::hint(n)),
+            None => body,
+        }
     }
 
     fn outline_list(&self, body: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
@@ -977,7 +1089,10 @@ impl PdfApp {
                 None => row.text_color(theme::TEXT_MUTED).cursor_default(),
             });
         }
-        body
+        match ui_layout::more_note(rows.len(), 500) {
+            Some(n) => body.child(panel::hint(n)),
+            None => body,
+        }
     }
 
     fn attachments_list(&self, body: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
@@ -1027,6 +1142,9 @@ impl PdfApp {
                             cx.listener(move |app, _, _, cx| app.save_attachment(i, cx)),
                         )),
                 );
+            }
+            if let Some(n) = ui_layout::more_note(list.len(), attachments_ui::MAX_ROWS) {
+                body = body.child(panel::hint(n));
             }
         }
         body
@@ -1203,6 +1321,13 @@ impl Render for PdfApp {
         if matches!(self.state, State::NoFile) {
             return root.child(self.start_screen());
         }
+        if let Some(screen) = match &self.state {
+            State::Loading => Some(SimpleScreen::loading()),
+            State::Failed(t) => Some(SimpleScreen::failed(t)),
+            _ => None,
+        } {
+            return root.child(self.simple_view(&screen, cx));
+        }
         if matches!(self.state, State::Locked { .. }) {
             if !self.focused {
                 self.focused = true;
@@ -1212,6 +1337,7 @@ impl Render for PdfApp {
         }
         let width: f32 = window.viewport_size().width.into();
         self.panels.fit(width);
+        self.sync_field(window);
         let narrow = Panels::has_toggle(width);
         if !self.focused {
             self.focused = true;
@@ -1241,10 +1367,23 @@ impl Render for PdfApp {
             root.child(self.toolbar(narrow, cx))
         } else {
             root.child(
-                div().flex_none().p_1().child(
-                    panel::button("reader-exit", "編集に戻る")
-                        .on_click(cx.listener(|app, _, _, cx| app.toggle_reader(cx))),
-                ),
+                div()
+                    .flex_none()
+                    .p_1()
+                    .flex()
+                    .gap_1()
+                    .child(
+                        panel::button("reader-exit", "編集に戻る")
+                            .on_click(cx.listener(|app, _, _, cx| app.toggle_reader(cx))),
+                    )
+                    .when(self.panels.reader_list_button(width), |d| {
+                        d.child(panel::button("reader-list", "一覧").on_click(cx.listener(
+                            |app, _, _, cx| {
+                                app.panels.toggle_left();
+                                cx.notify();
+                            },
+                        )))
+                    }),
             )
         };
         root.child(body)
@@ -1254,13 +1393,14 @@ impl Render for PdfApp {
 fn main() {
     ppew_ui::crash::install_panic_hook();
     let path = std::env::args_os().nth(1).map(PathBuf::from);
+    let title = ui_layout::window_title(path.as_deref());
     gpui_platform::application().run(|cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("PPEW PDF".into()),
+                    title: Some(title.into()),
                     ..Default::default()
                 }),
                 ..Default::default()
