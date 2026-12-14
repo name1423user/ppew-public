@@ -643,6 +643,7 @@ fn stamp_appearance(
         em += font.advance(ch).ok_or(SaveError::NoGlyph(ch))?;
     }
     let size = (h * 0.5)
+        // mutants: equivalent — em == 0 でも `>=` は inf と min して h * 0.5、元の else は h と min して h * 0.5 で同じ
         .min(if em > 0 {
             w * 0.85 * 1000.0 / em as f32
         } else {

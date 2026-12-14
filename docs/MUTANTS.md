@@ -175,3 +175,4 @@
 | crates/ppew-pdfcore/src/sign/verify.rs | `der_prefix`（`2 + n` の `2 * n`） | untested | n = 2（256〜65535 バイト）だけ同じ。1・3 バイト長の CMS は自作では作れない |
 | crates/ppew-pdfcore/src/sign/verify.rs | `der_prefix`（`(a << 8) \| x` の `^`） | equivalent | `a << 8` の下位 8 ビットは 0、`x` は 8 ビットで重ならない |
 | crates/ppew-pdfcore/src/sign/verify.rs | `check`（署名者の証明書を探す `issuer && serial` の `\|\|`） | untested | 自作の署名では署名者の証明書が鎖の先頭で、先頭より前に発行者か番号だけ同じ証明書がある署名を作れない |
+| crates/ppew-pdfcore/src/save/mod.rs | `stamp_appearance`（`em > 0` を `>=`） | equivalent | 増えるのは em == 0（全文字の送り幅が 0）だけ。`>=` は `w*0.85*1000/0 = inf` と `h*0.5` の min、元は `h` と `h*0.5` の min で、どちらも `h*0.5`（PD-M3-2g-b） |

@@ -1,0 +1,520 @@
+//! 外観ストリームの座標・色・線の値を数値で固定する（PD-M3-2g-b、ミュータント対策）。見本は自作。
+//! 原点が 0 でない・幅と高さが違う・割り切れない入力で、期待する演算子と数値を文字列で比べる。
+
+#![allow(dead_code)]
+
+#[path = "fixtures.rs"]
+mod fx;
+
+use lopdf::{Dictionary, Document};
+use ppew_pdfcore::font_embed::embed_subset;
+use ppew_pdfcore::load::{Limits, open_lopdf};
+use ppew_pdfcore::model::{
+    Entry, FieldKind, FormField, Model, Page, SignatureField, SignatureState,
+};
+use ppew_pdfcore::save::{
+    Annotation, AnnotationKind, Geometry, LineEnding, STAMP_NAMES, SaveError, ShapeStyle,
+    append_annotation, append_freetext, append_ink, append_line, append_shape, append_stamp,
+    save_changes,
+};
+
+static FONT: &[u8] = include_bytes!("../../../assets/fonts/NotoSansJP-wght.ttf");
+
+fn ann(kind: AnnotationKind, rect: [f32; 4]) -> Annotation {
+    Annotation {
+        kind,
+        rect,
+        color: [0.0, 0.0, 1.0],
+        ..Default::default()
+    }
+}
+
+fn plain(width: f32) -> ShapeStyle {
+    ShapeStyle {
+        width,
+        opacity: 0.5,
+        fill: None,
+        dash: None,
+    }
+}
+
+/// 最後の注釈の辞書と、外観ストリームの辞書・中身。
+fn last_ap(saved: &[u8]) -> (Dictionary, Dictionary, String) {
+    let d = open_lopdf(saved, "", &Limits::default()).unwrap();
+    let page = d.get_pages()[&1];
+    let a = Dictionary::clone(d.get_page_annotations(page).unwrap().last().unwrap());
+    ap_of(&d, &a)
+}
+
+fn ap_of(d: &Document, a: &Dictionary) -> (Dictionary, Dictionary, String) {
+    let n = a.get(b"AP").unwrap().as_dict().unwrap().get(b"N").unwrap();
+    let st = d
+        .get_object(n.as_reference().unwrap())
+        .unwrap()
+        .as_stream()
+        .unwrap();
+    let c = String::from_utf8(st.decompressed_content().unwrap_or(st.content.clone())).unwrap();
+    (a.clone(), st.dict.clone(), c)
+}
+
+fn square(rect: [f32; 4], width: f32) -> String {
+    let saved = append_shape(
+        &fx::text_en(),
+        &ann(AnnotationKind::Square, rect),
+        &plain(width),
+        &Limits::default(),
+    )
+    .unwrap();
+    last_ap(&saved).2
+}
+
+#[test]
+fn values_square_inset_is_half_of_width_unless_the_rect_is_smaller() {
+    // 線幅の半分が最小: h = 3。
+    assert!(square([10.0, 20.0, 110.0, 60.0], 6.0).ends_with("13.000 23.000 94.000 34.000 re S\n"));
+    // 幅の半分（2）が最小。
+    assert!(square([10.0, 20.0, 14.0, 100.0], 6.0).ends_with("12.000 22.000 0.000 76.000 re S\n"));
+    // 高さの半分（2）が最小。
+    assert!(square([10.0, 20.0, 110.0, 24.0], 6.0).ends_with("12.000 22.000 96.000 0.000 re S\n"));
+}
+
+#[test]
+fn values_square_header_fill_and_dash() {
+    let st = ShapeStyle {
+        width: 6.0,
+        opacity: 0.37,
+        fill: Some([0.25, 0.5, 0.75]),
+        dash: Some(4.0),
+    };
+    let saved = append_shape(
+        &fx::text_en(),
+        &ann(AnnotationKind::Square, [10.0, 20.0, 110.0, 60.0]),
+        &st,
+        &Limits::default(),
+    )
+    .unwrap();
+    let (_, dict, c) = last_ap(&saved);
+    assert_eq!(
+        c,
+        "/GS gs 0.000 0.000 1.000 RG 6.000 w 1 j\n[4.000 4.000] 0 d\n0.250 0.500 0.750 rg\n13.000 23.000 94.000 34.000 re B\n"
+    );
+    // 透明度は /GS に入る（空の資源にならない）。
+    let gs = dict
+        .get(b"Resources")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"ExtGState")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"GS")
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    for k in [&b"CA"[..], b"ca"] {
+        let v = gs.get(k).unwrap().as_float().unwrap();
+        assert!((v - 0.37).abs() < 1e-6, "{v}");
+    }
+}
+
+#[test]
+fn values_circle_curve_points_are_exact() {
+    let saved = append_shape(
+        &fx::text_en(),
+        &ann(AnnotationKind::Circle, [10.0, 20.0, 110.0, 60.0]),
+        &plain(6.0),
+        &Limits::default(),
+    )
+    .unwrap();
+    let c = last_ap(&saved).2;
+    // 中心 (60, 40)、半径 (47, 17)、制御点のずれは半径の 0.5523 倍。
+    assert!(
+        c.ends_with(
+            "107.000 40.000 m 107.000 49.389 85.958 57.000 60.000 57.000 c \
+             34.042 57.000 13.000 49.389 13.000 40.000 c \
+             13.000 30.611 34.042 23.000 60.000 23.000 c \
+             85.958 23.000 107.000 30.611 107.000 40.000 c S\n"
+        ),
+        "{c}"
+    );
+}
+
+#[test]
+fn values_line_arrow_wings_are_30_degrees_back_from_the_tip() {
+    let l = Limits::default();
+    let a = ann(AnnotationKind::Line, [0.0; 4]);
+    // 方向 (0.6, 0.8)、矢じりの長さ 12。
+    let (p, q) = ([100.0, 200.0], [160.0, 280.0]);
+    let saved = append_line(
+        &fx::text_en(),
+        &a,
+        p,
+        q,
+        LineEnding::ClosedArrow,
+        &plain(2.0),
+        &l,
+    )
+    .unwrap();
+    let c = last_ap(&saved).2;
+    assert_eq!(
+        c,
+        "/GS gs 0.000 0.000 1.000 RG 2.000 w 1 j\n\
+         100.000 200.000 m 160.000 280.000 l S\n[] 0 d\n\
+         0.000 0.000 1.000 rg\n\
+         158.565 268.086 m 160.000 280.000 l 148.965 275.286 l h B\n"
+    );
+    let saved = append_line(
+        &fx::text_en(),
+        &a,
+        p,
+        q,
+        LineEnding::OpenArrow,
+        &plain(2.0),
+        &l,
+    )
+    .unwrap();
+    let c = last_ap(&saved).2;
+    assert!(
+        c.ends_with("158.565 268.086 m 160.000 280.000 l 148.965 275.286 l S\n"),
+        "{c}"
+    );
+    let saved = append_line(&fx::text_en(), &a, p, q, LineEnding::None, &plain(2.0), &l).unwrap();
+    assert!(last_ap(&saved).2.ends_with("l S\n[] 0 d\n"));
+}
+
+#[test]
+fn values_note_icon_is_at_the_top_left_of_the_rect() {
+    // 幅 15・高さ 40: 正方形の一辺は 15、左上に置く（y = 60 - 15）。
+    let mut n = ann(AnnotationKind::Note, [10.0, 20.0, 25.0, 60.0]);
+    n.color = [1.0, 0.9, 0.2];
+    let saved = append_annotation(&fx::text_en(), &n, &Limits::default()).unwrap();
+    let c = last_ap(&saved).2;
+    assert_eq!(
+        c,
+        "1.000 0.900 0.200 rg 0 G 0.5 w 10.000 45.000 15.000 15.000 re B\n\
+         13.000 51.000 m 22.000 51.000 l S\n\
+         13.000 54.000 m 22.000 54.000 l S\n\
+         13.000 57.000 m 22.000 57.000 l S\n"
+    );
+}
+
+#[test]
+fn values_freetext_lines_clip_and_color() {
+    let mut a = ann(AnnotationKind::FreeText, [72.0, 500.0, 400.0, 560.0]);
+    a.color = [0.2, 0.5, 1.0];
+    a.contents = "A\nB\nC".into();
+    let saved = append_freetext(
+        &fx::text_en(),
+        &a,
+        FONT,
+        "NotoSansJP-Regular",
+        14.0,
+        &Limits::default(),
+    )
+    .unwrap();
+    let (annot, _, c) = last_ap(&saved);
+    assert!(
+        c.starts_with("72.000 500.000 328.000 60.000 re W n BT /"),
+        "{c}"
+    );
+    assert!(c.contains(" 14.000 Tf 0.200 0.500 1.000 rg\n"), "{c}");
+    for y in ["546.000", "529.200", "512.400"] {
+        assert!(c.contains(&format!("1 0 0 1 72.000 {y} Tm ")), "{y}: {c}");
+    }
+    assert_eq!(c.matches(" Tm ").count(), 3);
+    // 色は 0〜255 に丸めて #RRGGBB（0.2→33、0.5→80、1→FF）。
+    let ds = String::from_utf8(annot.get(b"DS").unwrap().as_str().unwrap().to_vec()).unwrap();
+    assert_eq!(ds, "font: 14.000pt; color: #3380FF");
+    // 空行は飛ばすが行の数には数える。
+    a.contents = "A\n\nB\r\n".into();
+    let saved = append_freetext(
+        &fx::text_en(),
+        &a,
+        FONT,
+        "NotoSansJP-Regular",
+        10.0,
+        &Limits::default(),
+    )
+    .unwrap();
+    let c = last_ap(&saved).2;
+    assert_eq!(c.matches(" Tm ").count(), 2);
+    assert!(c.contains("1 0 0 1 72.000 550.000 Tm "), "{c}");
+    assert!(c.contains("1 0 0 1 72.000 526.000 Tm "), "{c}");
+}
+
+fn stamp_expectation(rect: [f32; 4]) -> (String, String) {
+    let (name, label) = STAMP_NAMES[0];
+    let _ = name;
+    let font = embed_subset(FONT, "NotoSansJP", label).unwrap();
+    let em: i64 = label.chars().map(|c| font.advance(c).unwrap()).sum();
+    let (w, h) = (f64::from(rect[2] - rect[0]), f64::from(rect[3] - rect[1]));
+    let size = (h * 0.5)
+        .min(w * 0.85 * 1000.0 / em as f64)
+        .clamp(0.1, 1000.0);
+    let tw = em as f64 * size / 1000.0;
+    let bw = (h * 0.06).clamp(0.5, 3.0);
+    let (l, b) = (f64::from(rect[0]), f64::from(rect[1]));
+    (
+        format!(
+            "{bw:.3} w {:.3} {:.3} {:.3} {:.3} re S\n",
+            l + bw / 2.0,
+            b + bw / 2.0,
+            w - bw,
+            h - bw
+        ),
+        format!(
+            " {size:.3} Tf 1 0 0 1 {:.3} {:.3} Tm ",
+            l + (w - tw) / 2.0,
+            b + (h - size * 0.7) / 2.0
+        ),
+    )
+}
+
+#[test]
+fn values_stamp_size_border_and_centering() {
+    let (name, _) = STAMP_NAMES[0];
+    // 高さで決まる（広い）・幅で決まる（狭い）・枠が細い（低い）。
+    for rect in [
+        [100.0, 500.0, 500.0, 560.0],
+        [100.0, 500.0, 110.0, 560.0],
+        [100.0, 500.0, 300.0, 510.0],
+    ] {
+        let a = ann(AnnotationKind::Stamp, rect);
+        let saved = append_stamp(
+            &fx::text_en(),
+            &a,
+            name,
+            FONT,
+            "NotoSansJP",
+            &Limits::default(),
+        )
+        .unwrap();
+        let c = last_ap(&saved).2;
+        let (border, tf) = stamp_expectation(rect);
+        assert!(c.contains(&border), "{border} / {c}");
+        assert!(c.contains(&tf), "{tf} / {c}");
+        assert!(
+            c.starts_with("0.000 0.000 1.000 RG 0.000 0.000 1.000 rg "),
+            "{c}"
+        );
+    }
+}
+
+#[test]
+fn values_shape_line_and_stamp_check_kind_and_contents_independently() {
+    let l = Limits::default();
+    let long = "a".repeat(64 * 1024 + 1);
+    let orig = fx::text_en();
+    // 種類が違う（中身は正しい）。
+    let note = ann(AnnotationKind::Note, [0.0, 0.0, 10.0, 10.0]);
+    assert_eq!(
+        append_shape(&orig, &note, &plain(1.0), &l),
+        Err(SaveError::Invalid)
+    );
+    assert_eq!(
+        append_line(
+            &orig,
+            &note,
+            [0.0; 2],
+            [5.0; 2],
+            LineEnding::None,
+            &plain(1.0),
+            &l
+        ),
+        Err(SaveError::Invalid)
+    );
+    let (name, _) = STAMP_NAMES[0];
+    assert_eq!(
+        append_stamp(&orig, &note, name, FONT, "NotoSansJP", &l),
+        Err(SaveError::Invalid)
+    );
+    // 種類は正しいが中身が長すぎる。
+    let mut s = ann(AnnotationKind::Square, [0.0, 0.0, 10.0, 10.0]);
+    s.contents = long.clone();
+    assert_eq!(
+        append_shape(&orig, &s, &plain(1.0), &l),
+        Err(SaveError::Invalid)
+    );
+    let mut li = ann(AnnotationKind::Line, [0.0; 4]);
+    li.contents = long.clone();
+    assert_eq!(
+        append_line(
+            &orig,
+            &li,
+            [0.0; 2],
+            [5.0; 2],
+            LineEnding::None,
+            &plain(1.0),
+            &l
+        ),
+        Err(SaveError::Invalid)
+    );
+    let mut st = ann(AnnotationKind::Stamp, [0.0, 0.0, 100.0, 50.0]);
+    st.contents = long;
+    assert_eq!(
+        append_stamp(&orig, &st, name, FONT, "NotoSansJP", &l),
+        Err(SaveError::Invalid)
+    );
+}
+
+#[test]
+fn values_append_annotation_refuses_the_dedicated_kinds_before_reading() {
+    // 専用の関数で足す種類は、ファイルを読む前に Invalid（壊れた入力でも Open ではない）。
+    for k in [
+        AnnotationKind::Ink,
+        AnnotationKind::FreeText,
+        AnnotationKind::Circle,
+        AnnotationKind::Line,
+        AnnotationKind::Stamp,
+    ] {
+        assert_eq!(
+            append_annotation(
+                b"not a pdf",
+                &ann(k, [0.0, 0.0, 9.0, 9.0]),
+                &Limits::default()
+            ),
+            Err(SaveError::Invalid),
+            "{k:?}"
+        );
+    }
+    assert_eq!(
+        append_ink(
+            b"not a pdf",
+            &ann(AnnotationKind::Note, [0.0; 4]),
+            &[],
+            1.0,
+            1.0,
+            &Limits::default()
+        ),
+        Err(SaveError::Invalid)
+    );
+}
+
+fn model() -> Model {
+    let mut m = Model::empty();
+    m.pages.push(Page::new(0, 0, 595.0, 842.0).unwrap());
+    m
+}
+
+fn saved_last(m: &Model) -> Vec<u8> {
+    save_changes(&fx::annotations(), m, &Limits::default()).unwrap()
+}
+
+fn last_dict(saved: &[u8]) -> Dictionary {
+    let d = open_lopdf(saved, "", &Limits::default()).unwrap();
+    Dictionary::clone(
+        d.get_page_annotations(d.get_pages()[&1])
+            .unwrap()
+            .last()
+            .unwrap(),
+    )
+}
+
+#[test]
+fn values_save_changes_refuses_fields_or_signatures_alone() {
+    let mut m = model();
+    m.add_field(FormField {
+        kind: FieldKind::Text,
+        name: "a".into(),
+        value: "v".into(),
+        page: 0,
+        rect: [0.0, 0.0, 10.0, 10.0],
+    })
+    .unwrap();
+    assert_eq!(
+        save_changes(&fx::annotations(), &m, &Limits::default()),
+        Err(SaveError::Unsupported)
+    );
+    let mut m = model();
+    m.add_signature(SignatureField {
+        name: "s".into(),
+        page: 0,
+        rect: [0.0, 0.0, 10.0, 10.0],
+        state: SignatureState::Unsigned,
+    })
+    .unwrap();
+    assert_eq!(
+        save_changes(&fx::annotations(), &m, &Limits::default()),
+        Err(SaveError::Unsupported)
+    );
+}
+
+#[test]
+fn values_save_changes_picks_the_right_spec_per_kind_and_geometry() {
+    // 付箋の更新は付箋のまま書ける。
+    let mut m = model();
+    let mut e = Entry::existing(
+        (6, 0),
+        ann(AnnotationKind::Note, [300.0, 770.0, 320.0, 790.0]),
+    );
+    e.mark_modified();
+    m.annotations.push(e);
+    let d = open_lopdf(&saved_last(&m), "", &Limits::default()).unwrap();
+    assert_eq!(
+        d.get_dictionary((6, 0))
+            .unwrap()
+            .get(b"Subtype")
+            .unwrap()
+            .as_name()
+            .unwrap(),
+        b"Text"
+    );
+
+    // 外観なしの四角（style なし）は外観を作らず、style つきは作る。
+    let mut m = model();
+    m.add_annotation(ann(AnnotationKind::Square, [10.0, 10.0, 50.0, 40.0]))
+        .unwrap();
+    let a = last_dict(&saved_last(&m));
+    assert_eq!(a.get(b"Subtype").unwrap().as_name().unwrap(), b"Square");
+    assert!(a.get(b"AP").is_err() && a.get(b"BS").is_err());
+    let mut m = model();
+    let mut sq = ann(AnnotationKind::Square, [10.0, 10.0, 50.0, 40.0]);
+    sq.style = Some(plain(2.0));
+    m.add_annotation(sq).unwrap();
+    let a = last_dict(&saved_last(&m));
+    assert!(a.get(b"AP").is_ok() && a.get(b"BS").is_ok());
+
+    // 複数行のマーカー。
+    let mut m = model();
+    let mut hl = ann(AnnotationKind::Highlight, [10.0, 10.0, 90.0, 40.0]);
+    hl.geometry = Geometry::Lines(vec![[10.0, 10.0, 90.0, 20.0], [10.0, 30.0, 70.0, 40.0]]);
+    m.add_annotation(hl).unwrap();
+    let a = last_dict(&saved_last(&m));
+    assert_eq!(a.get(b"QuadPoints").unwrap().as_array().unwrap().len(), 16);
+    // マーカーでない種類に行を持たせても、マーカーとしては書かない。
+    let mut m = model();
+    let mut ink = ann(AnnotationKind::Ink, [10.0, 10.0, 90.0, 40.0]);
+    ink.geometry = Geometry::Lines(vec![[10.0, 10.0, 90.0, 20.0]]);
+    m.add_annotation(ink).unwrap();
+    assert_eq!(
+        save_changes(&fx::annotations(), &m, &Limits::default()),
+        Err(SaveError::Unsupported)
+    );
+
+    // 線は端点つきの形から書く。
+    let mut m = model();
+    let mut li = ann(AnnotationKind::Line, [0.0; 4]);
+    li.geometry = Geometry::Line {
+        from: [10.0, 10.0],
+        to: [80.0, 60.0],
+        end: LineEnding::OpenArrow,
+    };
+    m.add_annotation(li).unwrap();
+    let a = last_dict(&saved_last(&m));
+    assert_eq!(a.get(b"Subtype").unwrap().as_name().unwrap(), b"Line");
+}
+
+#[test]
+fn values_save_changes_deletes_kinds_it_cannot_create() {
+    // 文字・スタンプは足せないが、削除だけはできる（種類や形に関わらず /Annots から外す）。
+    for kind in [AnnotationKind::FreeText, AnnotationKind::Stamp] {
+        let mut m = model();
+        let mut e = Entry::existing((7, 0), ann(kind, [50.0, 770.0, 200.0, 790.0]));
+        e.mark_deleted();
+        m.annotations.push(e);
+        let saved = saved_last(&m);
+        let d = open_lopdf(&saved, "", &Limits::default()).unwrap();
+        assert_eq!(d.get_page_annotations(d.get_pages()[&1]).unwrap().len(), 3);
+    }
+}
