@@ -433,6 +433,7 @@ fn write_signed_then_annotated_for_external_tools() {
         rect: [300.0, 600.0, 320.0, 620.0],
         contents: "note".into(),
         color: [1.0, 1.0, 0.0],
+        ..Default::default()
     };
     let out = append_annotation(&signed, &a, &l).unwrap();
     assert!(out.starts_with(&signed));
@@ -496,6 +497,7 @@ fn verify_detects_a_changed_byte_and_a_later_append() {
         rect: [10.0, 10.0, 30.0, 30.0],
         contents: "memo".into(),
         color: [1.0, 1.0, 0.0],
+        ..Default::default()
     };
     let appended = append_annotation(&saved, &note, &Limits::default()).unwrap();
     let v = verify_trusting(&appended, &made);
@@ -996,6 +998,7 @@ fn verify_annotation_after_two_signatures_changes_only_the_last() {
         rect: [10.0, 10.0, 30.0, 30.0],
         contents: "memo".into(),
         color: [1.0, 1.0, 0.0],
+        ..Default::default()
     };
     let appended = append_annotation(&second, &note, &Limits::default()).unwrap();
     let v = verify_trusting(&appended, &made);
@@ -1241,6 +1244,7 @@ fn verify_a_fake_later_signature_does_not_hide_an_append() {
         rect: [10.0, 10.0, 30.0, 30.0],
         contents: "memo".into(),
         color: [1.0, 1.0, 0.0],
+        ..Default::default()
     };
     let appended = append_annotation(&first, &note, &Limits::default()).unwrap();
     let second = sign_pdf(&appended, request(&made, None), &Limits::default()).unwrap();
@@ -1381,6 +1385,7 @@ fn verify_later_signature_must_reach_the_roots_when_given() {
         rect: [10.0, 10.0, 30.0, 30.0],
         contents: "memo".into(),
         color: [1.0, 1.0, 0.0],
+        ..Default::default()
     };
     let appended = append_annotation(&first, &note, &Limits::default()).unwrap();
     let other = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);

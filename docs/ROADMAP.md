@@ -431,7 +431,7 @@
 - [x] **PD-M3-2a** T02-a 注釈: マーカー・下線・取り消し線を PDF 標準の注釈として追記保存（Acrobat とブラウザで見えるのに要る物は 4c の資料で確かめる）（AC-007、SPEC:119、PLAN:107-109）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore annotations`
 - [x] **PD-M3-2b** T02-b 注釈: 手書き・付箋メモ・文字（文字は 7a のフォントの土台を使う）｜担当 pdf-engine｜検証 同上
 - [x] **PD-M3-2c** T02-c 注釈: 図形（四角・丸・線・矢印）・スタンプ｜担当 pdf-engine｜検証 同上
-- [ ] **PD-M3-2d** T02-d 色・太さ・透明度の変更、移動・削除を編集の操作に（元に戻せる）（AC-007、AC-023）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore -- annotations edit_undo`
+- [x] **PD-M3-2d** T02-d 色・太さ・透明度の変更、移動・削除を編集の操作に（元に戻せる）（AC-007、AC-023）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore -- annotations edit_undo`
 - [x] **PD-M3-2e** T02-e 画面: 注釈の道具と作成中の描画（入力から反映まで 16ms の形で。AC-030）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf annotate_ui`（案）
 - [ ] **PD-M3-2f** T02-f 画面: 注釈の選択・移動・削除と右パネル（色・太さ・透明度）（AC-007、SPEC:105）｜担当 pdf-ui｜検証 同上
 - [ ] **PD-M3-2g**（D-052）2a〜2d の保存の mutants｜担当 grader → pdf-engine｜検証 印の無い missed 0件

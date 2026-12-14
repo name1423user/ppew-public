@@ -3,8 +3,10 @@
 //! ページの回転は `Page` に変更の印が無いので、まだ操作に入れていない（後の手順で足す）。
 
 use crate::model::SignatureField;
-use crate::model::{Change, Entry, FormField, Model, ModelError, check_len, check_rect};
-use crate::save::Annotation;
+use crate::model::{
+    Change, Entry, FormField, Model, ModelError, check_len, check_rect, check_style,
+};
+use crate::save::{Annotation, Geometry, ShapeStyle};
 use std::collections::VecDeque;
 
 /// 元に戻せる回数の上限。
@@ -14,10 +16,32 @@ pub const MAX_HISTORY: usize = 200;
 pub enum Op {
     AddAnnotation(Annotation),
     DeleteAnnotation(usize),
-    MoveAnnotation { index: usize, rect: [f32; 4] },
-    SetAnnotationColor { index: usize, color: [f32; 3] },
-    SetAnnotationContents { index: usize, contents: String },
-    SetFieldValue { index: usize, value: String },
+    MoveAnnotation {
+        index: usize,
+        rect: [f32; 4],
+    },
+    SetAnnotationColor {
+        index: usize,
+        color: [f32; 3],
+    },
+    /// 線の太さ（0 より大きく 1000 まで）。
+    SetAnnotationWidth {
+        index: usize,
+        width: f32,
+    },
+    /// 透明度（0〜1）。
+    SetAnnotationOpacity {
+        index: usize,
+        opacity: f32,
+    },
+    SetAnnotationContents {
+        index: usize,
+        contents: String,
+    },
+    SetFieldValue {
+        index: usize,
+        value: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +108,10 @@ fn apply_op(m: &mut Model, op: &Op) -> Result<Inv, EditError> {
             check_rect(rect)?;
             let e = live(&mut m.annotations, *index)?;
             let old = e.clone();
+            // 左下の動いた分だけ、行・線・点も動かす（外観は形から作り直すので）。
+            let dx = rect[0].min(rect[2]) - old.value.rect[0].min(old.value.rect[2]);
+            let dy = rect[1].min(rect[3]) - old.value.rect[1].min(old.value.rect[3]);
+            shift(&mut e.value.geometry, dx, dy);
             e.value.rect = *rect;
             e.mark_modified();
             Ok(Inv::SetAnnotation(*index, old))
@@ -97,6 +125,10 @@ fn apply_op(m: &mut Model, op: &Op) -> Result<Inv, EditError> {
             e.value.color = *color;
             e.mark_modified();
             Ok(Inv::SetAnnotation(*index, old))
+        }
+        Op::SetAnnotationWidth { index, width } => set_style(m, *index, |s| s.width = *width),
+        Op::SetAnnotationOpacity { index, opacity } => {
+            set_style(m, *index, |s| s.opacity = *opacity)
         }
         Op::SetAnnotationContents { index, contents } => {
             check_len(contents)?;
@@ -115,6 +147,49 @@ fn apply_op(m: &mut Model, op: &Op) -> Result<Inv, EditError> {
             Ok(Inv::SetField(*index, old))
         }
     }
+}
+
+fn shift(g: &mut Geometry, dx: f32, dy: f32) {
+    match g {
+        Geometry::None => {}
+        Geometry::Lines(l) => l.iter_mut().for_each(|q| {
+            q[0] += dx;
+            q[1] += dy;
+            q[2] += dx;
+            q[3] += dy;
+        }),
+        Geometry::Strokes(s) => s.iter_mut().flatten().for_each(|p| {
+            p[0] += dx;
+            p[1] += dy;
+        }),
+        Geometry::Line { from, to, .. } => {
+            from[0] += dx;
+            from[1] += dy;
+            to[0] += dx;
+            to[1] += dy;
+        }
+    }
+}
+
+/// 太さ・透明度を変える。検査が通らなければモデルは変わらない（`style` が無ければ既定から）。
+fn set_style(
+    m: &mut Model,
+    index: usize,
+    f: impl FnOnce(&mut ShapeStyle),
+) -> Result<Inv, EditError> {
+    let e = live(&mut m.annotations, index)?;
+    let old = e.clone();
+    let mut s = e.value.style.unwrap_or(ShapeStyle {
+        width: 1.0,
+        opacity: 1.0,
+        fill: None,
+        dash: None,
+    });
+    f(&mut s);
+    check_style(&s)?;
+    e.value.style = Some(s);
+    e.mark_modified();
+    Ok(Inv::SetAnnotation(index, old))
 }
 
 fn apply_inv(m: &mut Model, inv: Inv) -> Result<(), EditError> {
@@ -225,6 +300,7 @@ mod edit_undo {
             rect: [x, 0.0, x + 10.0, 10.0],
             contents: String::new(),
             color: [1.0, 1.0, 0.0],
+            ..Default::default()
         }
     }
 
@@ -258,6 +334,14 @@ mod edit_undo {
                 index: 0,
                 color: [0.0, 1.0, 0.0],
             },
+            Op::SetAnnotationWidth {
+                index: 0,
+                width: 4.0,
+            },
+            Op::SetAnnotationOpacity {
+                index: 0,
+                opacity: 0.5,
+            },
             Op::SetAnnotationContents {
                 index: 0,
                 contents: "memo".into(),
@@ -280,6 +364,28 @@ mod edit_undo {
             assert_eq!(m, after);
             assert!(!h.redo(&mut m).unwrap());
         }
+    }
+
+    #[test]
+    fn move_shifts_geometry_and_undo_restores() {
+        let mut m = base();
+        m.annotations[0].value.geometry = Geometry::Lines(vec![[1.0, 0.0, 11.0, 10.0]]);
+        let orig = m.clone();
+        let mut h = History::new();
+        h.apply(
+            &mut m,
+            Op::MoveAnnotation {
+                index: 0,
+                rect: [6.0, 5.0, 16.0, 15.0],
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            m.annotations[0].value.geometry,
+            Geometry::Lines(vec![[6.0, 5.0, 16.0, 15.0]])
+        );
+        h.undo(&mut m).unwrap();
+        assert_eq!(m, orig);
     }
 
     #[test]
@@ -393,6 +499,22 @@ mod edit_undo {
             Op::SetAnnotationColor {
                 index: 0,
                 color: [f32::INFINITY; 3],
+            },
+            Op::SetAnnotationWidth {
+                index: 0,
+                width: 0.0,
+            },
+            Op::SetAnnotationWidth {
+                index: 0,
+                width: 1000.5,
+            },
+            Op::SetAnnotationOpacity {
+                index: 0,
+                opacity: 1.5,
+            },
+            Op::SetAnnotationOpacity {
+                index: 0,
+                opacity: f32::NAN,
             },
             Op::SetAnnotationContents {
                 index: 0,
