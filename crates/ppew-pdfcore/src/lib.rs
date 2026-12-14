@@ -1,5 +1,7 @@
 //! PPEW PDF の読み込み・描画・注釈・フォーム・署名・保存。GPUI に依存しない。
 
+pub mod actions;
+pub mod attachments;
 pub mod font_embed;
 pub mod load;
 pub mod outline;

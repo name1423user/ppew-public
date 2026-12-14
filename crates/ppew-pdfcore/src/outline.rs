@@ -206,7 +206,7 @@ fn named<'a>(doc: &'a Document, name: &[u8]) -> Result<Option<&'a Object>, OpenE
 }
 
 /// PDF の文字列（BOM つき UTF-16・UTF-8、なければ PDFDocEncoding）を文字列にする。
-fn decode_text(b: &[u8]) -> String {
+pub(crate) fn decode_text(b: &[u8]) -> String {
     if let Some(r) = b.strip_prefix(&[0xFE, 0xFF]) {
         utf16(r, u16::from_be_bytes)
     } else if let Some(r) = b.strip_prefix(&[0xFF, 0xFE]) {
