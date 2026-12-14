@@ -128,3 +128,43 @@ fn link_confirm_boxes_filter_and_overlap() {
     assert_eq!(topmost_at(&b, 50.0, 70.0).map(|b| b.index), Some(6));
     assert!(link_boxes(&[], 0, (1.0, 1.0), 1.0).is_empty());
 }
+
+#[test]
+fn link_confirm_confine_rejects_symlink_escape() {
+    let root = std::env::temp_dir().join(format!("ppew-confine-{}", std::process::id()));
+    let (base, outside) = (root.join("base"), root.join("outside"));
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(base.join("a.pdf"), b"x").unwrap();
+    std::fs::write(outside.join("b.pdf"), b"x").unwrap();
+    assert!(confine(&base.join("a.pdf"), &base).is_some());
+    assert!(confine(&base.join("none.pdf"), &base).is_none());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, base.join("link")).unwrap();
+        assert!(confine(&base.join("link/b.pdf"), &base).is_none());
+        assert_eq!(
+            Plan::of(&item(ActionKind::GoToR, Some("link/b.pdf")), Some(&base)),
+            Plan::Refuse
+        );
+    }
+    assert!(matches!(
+        Plan::of(&item(ActionKind::GoToR, Some("a.pdf")), Some(&base)),
+        Plan::Ask(Pending::OpenFile(_))
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn link_confirm_boxes_active_only_when_actionable() {
+    let items = [
+        item(ActionKind::GoTo, Some("p")),
+        item(ActionKind::Uri, Some("u")),
+        item(ActionKind::Launch, None),
+    ];
+    let b = link_boxes(&items, 0, (200.0, 100.0), 1.0);
+    assert_eq!(
+        b.iter().map(|b| b.active).collect::<Vec<_>>(),
+        [false, true, true]
+    );
+}

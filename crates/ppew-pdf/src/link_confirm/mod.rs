@@ -36,8 +36,9 @@ impl Approved {
 }
 
 impl Pending {
-    /// 利用者が「開く」を選んだとき（だけ）呼ぶ。
-    pub fn approve(self) -> Approved {
+    /// 利用者が「開く」を選んだとき（だけ）呼ぶ。ファイルはこの型で確認の済みを示す。
+    /// URL は `ppew_ui::link::confirm_open` が確認と起動をするので、ここは通らない。
+    pub(super) fn approve(self) -> Approved {
         Approved(self)
     }
 }
@@ -57,11 +58,12 @@ impl Plan {
     pub fn of(item: &ActionItem, base_dir: Option<&Path>) -> Self {
         match (&item.kind, item.target.as_deref()) {
             (ActionKind::Uri, Some(url)) => Self::Ask(Pending::OpenUrl(url.to_owned())),
-            (ActionKind::GoToR, Some(name)) => match base_dir.and_then(|b| resolve_remote(name, b))
-            {
-                Some(p) => Self::Ask(Pending::OpenFile(p)),
-                None => Self::Refuse,
-            },
+            (ActionKind::GoToR, Some(name)) => {
+                match base_dir.and_then(|b| resolve_remote(name, b).and_then(|p| confine(&p, b))) {
+                    Some(p) => Self::Ask(Pending::OpenFile(p)),
+                    None => Self::Refuse,
+                }
+            }
             (ActionKind::GoTo | ActionKind::Named, _) => Self::Ignore,
             (ActionKind::Uri | ActionKind::GoToR, None) => Self::Ignore,
             _ => Self::Refuse,
@@ -82,6 +84,13 @@ pub fn resolve_remote(name: &str, base: &Path) -> Option<PathBuf> {
         .then(|| base.join(rel))
 }
 
+/// 実体（シンボリックリンクをたどった先）が基準フォルダの下にあるか確かめ、実体のパスを返す。
+/// 開く直前にも呼ぶ。存在しない・外へ出るなら None。
+pub fn confine(path: &Path, base: &Path) -> Option<PathBuf> {
+    let real = path.canonicalize().ok()?;
+    real.starts_with(base.canonicalize().ok()?).then_some(real)
+}
+
 /// 確認ダイアログの中身（題・本文）。
 pub fn file_prompt(p: &Path) -> (&'static str, String) {
     (FILE_TITLE, p.display().to_string())
@@ -96,6 +105,8 @@ pub struct LinkBox {
     pub y: f32,
     pub w: f32,
     pub h: f32,
+    /// 押すと何か起きるか（文書内の移動などは何もしないので、ポインタも Tab も付けない）。
+    pub active: bool,
 }
 
 /// `page` のリンクの範囲。`size`＝ページの大きさ（pt）、`scale`＝pt から px への比。
@@ -122,6 +133,7 @@ pub fn link_boxes(items: &[ActionItem], page: usize, size: (f32, f32), scale: f3
             y: (size.1 - y1) * scale,
             w,
             h,
+            active: !matches!(Plan::of(it, None), Plan::Ignore),
         });
         if out.len() >= MAX_BOXES_PER_PAGE {
             break;

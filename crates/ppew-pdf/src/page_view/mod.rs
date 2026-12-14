@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 
 /// 開けなかったときの文言（SPEC AC-025）。理由に資料の文字を入れない。
 pub const OPEN_ERROR_TEXT: &str = "このファイルは開けません";
-pub const PASSWORD_TEXT: &str = "パスワードが要るファイルです（まだ対応していません）";
+pub const PASSWORD_TEXT: &str = "パスワードが要るファイルです";
 
 /// 画面に出す1ページ分（BMP にした画像）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,7 +96,7 @@ pub struct Doc {
 /// 開いた結果。パスワードが要るときは、読んだバイト列を返す（再入力のたびに読み直さない）。
 pub enum Opened {
     Doc(Doc),
-    Locked(Vec<u8>),
+    Locked(Arc<Vec<u8>>),
 }
 
 /// ファイルを読み、全ページの大きさを調べる。描くのは `Doc::render`。
@@ -106,15 +106,15 @@ pub fn open_document(path: &Path) -> Result<Opened, &'static str> {
     if len > limits.max_input_bytes as u64 {
         return Err(OPEN_ERROR_TEXT);
     }
-    let data = std::fs::read(path).map_err(|_| OPEN_ERROR_TEXT)?;
-    match document(data.clone()) {
+    let data = Arc::new(std::fs::read(path).map_err(|_| OPEN_ERROR_TEXT)?);
+    match document(Arc::clone(&data)) {
         Ok(doc) => Ok(Opened::Doc(doc)),
         Err(OpenError::Password) => Ok(Opened::Locked(data)),
         Err(_) => Err(OPEN_ERROR_TEXT),
     }
 }
 
-pub fn document(data: Vec<u8>) -> Result<Doc, OpenError> {
+pub fn document(data: Arc<Vec<u8>>) -> Result<Doc, OpenError> {
     build(data, None).map_err(|e| match e {
         PasswordError::Open(e) => e,
         PasswordError::Required | PasswordError::Wrong => OpenError::Password,
@@ -123,28 +123,27 @@ pub fn document(data: Vec<u8>) -> Result<Doc, OpenError> {
 
 /// パスワードで開く。パスワードは開く間だけ持ち、`Doc` には残さない（使い終わったら消える）。
 pub fn document_with_password(
-    data: Vec<u8>,
+    data: Arc<Vec<u8>>,
     password: Zeroizing<String>,
 ) -> Result<Doc, PasswordError> {
     build(data, Some(password))
 }
 
-fn build(data: Vec<u8>, password: Option<Zeroizing<String>>) -> Result<Doc, PasswordError> {
+fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc, PasswordError> {
     let limits = Limits::default();
     // しおり・リンク・添付は lopdf で読む。パスワード付きは開くときに一度だけ復号し、パスワードはここで捨てる
     // （復号済みの文書だけを持つ）。パスワードなしは使うときに読み直す。
-    let bytes = Arc::new(data.clone());
     let decrypted = match &password {
         Some(p) => Some(Arc::new(open_lopdf_with_password(
-            &data,
+            &bytes,
             p.clone(),
             &limits,
         )?)),
         None => None,
     };
     let pdf = match password {
-        None => open_hayro(data, "", &limits).map_err(PasswordError::Open)?,
-        Some(p) => open_hayro_with_password(data, p, &limits)?,
+        None => open_hayro((*bytes).clone(), "", &limits).map_err(PasswordError::Open)?,
+        Some(p) => open_hayro_with_password((*bytes).clone(), p, &limits)?,
     };
     let pdf = Arc::new(pdf);
     let mut sizes = Vec::new();

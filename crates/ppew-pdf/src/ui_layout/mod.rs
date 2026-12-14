@@ -20,6 +20,67 @@ pub const START_OPEN: &str = "開く";
 pub const START_MERGE: &str = "結合";
 pub const RECENT_EMPTY: &str = "最近のファイルはありません";
 
+/// どの入力の経路で扱うか（キーの扱い、中-1・中-2）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyRoute {
+    /// 入力欄のキーとして扱う。
+    Field,
+    /// ⌘系・矢印などの操作として扱う。
+    Shortcut,
+    /// 何もしない（打った文字や IME の邪魔をしない）。
+    Ignore,
+}
+
+/// `ready`＝文書が開いている、`field_focused`＝いま入力欄に焦点がある（ボタンなどに移っていない）、
+/// `cmd`＝⌘（Ctrl）が押されている。
+pub fn route_key(ready: bool, field_focused: bool, cmd: bool) -> KeyRoute {
+    if field_focused && !cmd {
+        KeyRoute::Field
+    } else if ready {
+        KeyRoute::Shortcut
+    } else {
+        KeyRoute::Ignore
+    }
+}
+
+/// 読み込み中・失敗の単純な画面（道具バーもパネルも出さない）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimpleScreen {
+    pub text: &'static str,
+    pub error: bool,
+    pub close_button: bool,
+}
+
+impl SimpleScreen {
+    pub fn loading() -> Self {
+        Self {
+            text: "開いています…",
+            error: false,
+            close_button: false,
+        }
+    }
+    pub fn failed(text: &'static str) -> Self {
+        Self {
+            text,
+            error: true,
+            close_button: true,
+        }
+    }
+}
+
+/// 一覧の上限を超えた分の案内（超えていなければ None）。
+pub fn more_note(total: usize, shown: usize) -> Option<String> {
+    (total > shown).then(|| format!("ほかに {} 件あります", total - shown))
+}
+
+/// ウィンドウの題。開いているファイル名を出す。
+pub fn window_title(path: Option<&std::path::Path>) -> String {
+    match path.and_then(|p| p.file_name()) {
+        Some(n) => format!("{} - PPEW PDF", n.to_string_lossy()),
+        None => "PPEW PDF".to_owned(),
+    }
+}
+
 /// 左パネルの中身の切り替え。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LeftTab {
@@ -72,6 +133,10 @@ impl Panels {
     pub fn has_toggle(width: f32) -> bool {
         width < WIDE_MIN
     }
+    /// 閲覧モードの上部の帯に「一覧」ボタンを出すか（狭いときだけ。左パネルを開く手段が他に無い）。
+    pub fn reader_list_button(&self, width: f32) -> bool {
+        self.reader && width < WIDE_MIN
+    }
     pub fn toggle_left(&mut self) {
         self.left_narrow = !self.left_narrow;
     }
@@ -120,6 +185,49 @@ mod tests {
         };
         assert!(!p.toolbar_visible() && !p.right_visible(1600.0));
         assert!(p.left_visible(1600.0));
+    }
+
+    #[test]
+    fn ui_layout_reader_list_button_only_when_narrow() {
+        let mut p = Panels::default();
+        assert!(!p.reader_list_button(1000.0));
+        p.reader = true;
+        assert!(p.reader_list_button(1279.0));
+        assert!(!p.reader_list_button(1280.0));
+        p.toggle_left();
+        assert!(p.left_visible(1279.0));
+    }
+
+    #[test]
+    fn ui_layout_key_route() {
+        // 文書が開いていないときは ⌘ 系を無視（パスワード欄の入力は欄のキー）
+        assert_eq!(route_key(false, true, false), KeyRoute::Field);
+        assert_eq!(route_key(false, true, true), KeyRoute::Ignore);
+        assert_eq!(route_key(false, false, true), KeyRoute::Ignore);
+        assert_eq!(route_key(false, false, false), KeyRoute::Ignore);
+        // ボタンに焦点が移ったら欄のキーにしない
+        assert_eq!(route_key(true, false, false), KeyRoute::Shortcut);
+        assert_eq!(route_key(true, true, false), KeyRoute::Field);
+        assert_eq!(route_key(true, true, true), KeyRoute::Shortcut);
+    }
+
+    #[test]
+    fn ui_layout_simple_screens() {
+        let l = SimpleScreen::loading();
+        assert!(!l.error && !l.close_button);
+        let f = SimpleScreen::failed("x");
+        assert!(f.error && f.close_button && f.text == "x");
+    }
+
+    #[test]
+    fn ui_layout_more_note_and_title() {
+        assert_eq!(more_note(500, 500), None);
+        assert_eq!(more_note(501, 500).as_deref(), Some("ほかに 1 件あります"));
+        assert_eq!(window_title(None), "PPEW PDF");
+        assert_eq!(
+            window_title(Some(std::path::Path::new("/a/b.pdf"))),
+            "b.pdf - PPEW PDF"
+        );
     }
 
     #[test]
