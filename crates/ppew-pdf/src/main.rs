@@ -3,6 +3,7 @@
 // 配布版を Windows でダブルクリックしたとき、黒いコンソール窓を出さない。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod annotate_ui;
 mod attachments_ui;
 mod link_confirm;
 mod navigation;
@@ -80,6 +81,10 @@ struct PdfApp {
     focused: bool,
     /// 中央の表示領域の大きさ（論理 px）。操作の計算に使う。
     view_px: (f32, f32),
+    /// 注釈の道具と作成中の状態（PD-M3-2e）。
+    annot: annotate_ui::AnnotState,
+    /// ページを並べた領域の窓での位置（押した点をページの座標にするのに使う）。
+    canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl PdfApp {
@@ -102,6 +107,8 @@ impl PdfApp {
             page_focus: cx.focus_handle().tab_stop(true),
             focused: false,
             view_px: (800.0, 600.0),
+            annot: annotate_ui::AnnotState::default(),
+            canvas_bounds: Rc::default(),
         }
     }
 
@@ -118,7 +125,10 @@ impl PdfApp {
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.state = match result {
-                    Ok(page_view::Opened::Doc(doc)) => State::Ready(Box::new(Viewer::new(doc))),
+                    Ok(page_view::Opened::Doc(doc)) => {
+                        app.annot.init_pages(&doc.sizes);
+                        State::Ready(Box::new(Viewer::new(doc)))
+                    }
                     Ok(page_view::Opened::Locked(data)) => {
                         app.field = Field::Password;
                         State::Locked {
@@ -294,6 +304,8 @@ impl PdfApp {
         match result {
             Ok(doc) => {
                 dialog.finish(Ok(()));
+                self.annot = annotate_ui::AnnotState::default();
+                self.annot.init_pages(&doc.sizes);
                 self.state = State::Ready(Box::new(Viewer::new(doc)));
                 self.field = Field::None;
                 self.load_outline(cx);
@@ -584,6 +596,173 @@ impl PdfApp {
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    /// 注釈の道具で押した。ページの上でなければ・道具が無ければ・閲覧中なら何もしない。
+    fn annot_down(&mut self, e: &gpui::MouseDownEvent, cx: &mut Context<Self>) {
+        let State::Ready(v) = &self.state else {
+            return;
+        };
+        let Some(cb) = self.canvas_bounds.get() else {
+            return;
+        };
+        let mode = reader_mode::Mode::from_reader(self.panels.reader);
+        let (ox, oy): (f32, f32) = (cb.origin.x.into(), cb.origin.y.into());
+        let pos = (f32::from(e.position.x) - ox, f32::from(e.position.y) - oy);
+        let layout = v.layout();
+        let off_x = ((self.view_px.0 - layout.width) / 2.0).max(0.0) - v.scroll.0;
+        let Some(b) = annotate_ui::box_at(&layout.boxes, off_x, v.scroll.1, pos) else {
+            return;
+        };
+        let disp = v.doc.sizes[b.page];
+        let p = annotate_ui::to_display(b, disp, off_x, v.scroll.1, pos);
+        let Some(d) = annotate_ui::Draft::begin(self.annot.tool, mode, b.page, p) else {
+            return;
+        };
+        let page = b.page;
+        if self.annot.lines.as_ref().is_none_or(|(q, _)| *q != page) {
+            self.annot.lines = None;
+            let f = Arc::clone(&v.doc.text_lines);
+            cx.spawn(async move |this, cx| {
+                let r = cx.background_executor().spawn(async move { f(page) }).await;
+                let _ = this.update(cx, |app, _| {
+                    if let Ok(l) = r {
+                        app.annot.lines = Some((page, l));
+                    }
+                });
+            })
+            .detach();
+        }
+        self.annot.draft = Some(d);
+        cx.notify();
+    }
+
+    fn annot_move(&mut self, e: &gpui::MouseMoveEvent, cx: &mut Context<Self>) {
+        let (State::Ready(v), Some(d), Some(cb)) =
+            (&self.state, &mut self.annot.draft, self.canvas_bounds.get())
+        else {
+            return;
+        };
+        if e.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        let (ox, oy): (f32, f32) = (cb.origin.x.into(), cb.origin.y.into());
+        let pos = (f32::from(e.position.x) - ox, f32::from(e.position.y) - oy);
+        let layout = v.layout();
+        let off_x = ((self.view_px.0 - layout.width) / 2.0).max(0.0) - v.scroll.0;
+        if let Some(b) = layout.boxes.iter().find(|b| b.page == d.page) {
+            d.update(annotate_ui::to_display(
+                b,
+                v.doc.sizes[d.page],
+                off_x,
+                v.scroll.1,
+                pos,
+            ));
+            cx.notify();
+        }
+    }
+
+    fn annot_up(&mut self, cx: &mut Context<Self>) {
+        let State::Ready(v) = &self.state else {
+            return;
+        };
+        let Some(page) = self.annot.draft.as_ref().map(|d| d.page) else {
+            return;
+        };
+        let (w, h) = v.doc.sizes[page];
+        let geom = annotate_ui::PageGeom {
+            origin: [0.0, 0.0],
+            width: w,
+            height: h,
+            rotation: 0,
+        };
+        self.annot.commit(&geom);
+        cx.notify();
+    }
+
+    /// 作成中の注釈の見た目（ページの上のオーバーレイ。ページの画像は描き直さない）。
+    fn annot_overlay(
+        &self,
+        b: &view_mode::PageBox,
+        off_x: f32,
+        scroll_y: f32,
+        disp: (f32, f32),
+    ) -> Option<gpui::Canvas<()>> {
+        let d = self.annot.draft.clone()?;
+        if d.page != b.page {
+            return None;
+        }
+        let scale = b.w / disp.0.max(1.0);
+        let (l, t) = (off_x + b.x, b.y - scroll_y);
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    let pt = |p: [f32; 2]| {
+                        gpui::point(
+                            bounds.origin.x + px(l + p[0] * scale),
+                            bounds.origin.y + px(t + p[1] * scale),
+                        )
+                    };
+                    let color = d.tool.color();
+                    let c = gpui::rgba(
+                        (u32::from((color[0] * 255.0) as u8) << 24)
+                            | (u32::from((color[1] * 255.0) as u8) << 16)
+                            | (u32::from((color[2] * 255.0) as u8) << 8)
+                            | 0xff,
+                    );
+                    let faint = gpui::Rgba { a: 0.25, ..c };
+                    let stroke = |window: &mut Window, pts: &[[f32; 2]]| {
+                        let mut pb = gpui::PathBuilder::stroke(px(2.0));
+                        for (i, p) in pts.iter().enumerate() {
+                            if i == 0 {
+                                pb.move_to(pt(*p))
+                            } else {
+                                pb.line_to(pt(*p))
+                            }
+                        }
+                        if let Ok(path) = pb.build() {
+                            window.paint_path(path, c);
+                        }
+                    };
+                    match d.tool {
+                        annotate_ui::Tool::Ink => stroke(window, &d.points),
+                        annotate_ui::Tool::Line | annotate_ui::Tool::Arrow => {
+                            stroke(window, &[d.start, d.cur])
+                        }
+                        annotate_ui::Tool::Note => {}
+                        tool => {
+                            let r = d.preview_rect();
+                            let (a, z) = (pt([r[0], r[1]]), pt([r[2], r[3]]));
+                            let bb = Bounds::from_corners(a, z);
+                            let radius = if tool == annotate_ui::Tool::Circle {
+                                (bb.size.width.min(bb.size.height)) / 2.0
+                            } else {
+                                px(0.0)
+                            };
+                            let fillc = if matches!(
+                                tool,
+                                annotate_ui::Tool::Square | annotate_ui::Tool::Circle
+                            ) {
+                                gpui::Rgba { a: 0.0, ..c }
+                            } else {
+                                faint
+                            };
+                            window.paint_quad(gpui::quad(
+                                bb,
+                                radius,
+                                fillc,
+                                px(2.0),
+                                c,
+                                gpui::BorderStyle::Solid,
+                            ));
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
     }
 
     fn on_scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -945,6 +1124,32 @@ impl PdfApp {
                         };
                     }
                     canvas = canvas.child(page);
+                    if let Some(o) = self.annot_overlay(b, off_x, v.scroll.1, v.doc.sizes[b.page]) {
+                        canvas = canvas.child(o);
+                    }
+                }
+                let cell = self.canvas_bounds.clone();
+                canvas = canvas.child(
+                    gpui::canvas(move |b, _, _| cell.set(Some(b)), |_, (), _, _| ())
+                        .absolute()
+                        .size_full(),
+                );
+                // 道具を選んでいるときだけ、ページ上のドラッグを注釈の作成として受ける（閲覧中は選べない）。
+                if self.annot.tool.is_some() && !self.panels.reader {
+                    canvas = canvas
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|app, e, _, cx| app.annot_down(e, cx)),
+                        )
+                        .on_mouse_move(cx.listener(|app, e, _, cx| app.annot_move(e, cx)))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|app, _, _, cx| app.annot_up(cx)),
+                        )
+                        .on_mouse_up_out(
+                            MouseButton::Left,
+                            cx.listener(|app, _, _, cx| app.annot_up(cx)),
+                        );
                 }
                 div()
                     .flex_1()
@@ -978,10 +1183,18 @@ impl PdfApp {
         }
         for (i, name) in ui_layout::TOOLS.iter().enumerate() {
             let b = panel::button(("tool", i), name);
-            bar = bar.child(if *name == "閲覧" {
-                b.on_click(cx.listener(|app, _, _, cx| app.toggle_reader(cx)))
-            } else {
-                b
+            bar = bar.child(match *name {
+                "閲覧" => b.on_click(cx.listener(|app, _, _, cx| app.toggle_reader(cx))),
+                "注釈" => b
+                    .when(self.annot.menu, |b| b.bg(theme::ACCENT))
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.annot.menu = !app.annot.menu;
+                        if !app.annot.menu {
+                            app.annot.tool = None;
+                        }
+                        cx.notify();
+                    })),
+                _ => b,
             });
         }
         bar = bar.child(div().flex_1()).child(
@@ -997,6 +1210,31 @@ impl PdfApp {
                     cx.notify();
                 },
             )));
+        }
+        bar
+    }
+
+    /// 注釈の道具の列（選んだ道具でページをドラッグ／クリックして作る）。
+    fn annot_tools(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut bar = div()
+            .flex_none()
+            .h(px(28.0))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_1()
+            .bg(theme::PANEL)
+            .border_b_1()
+            .border_color(theme::BORDER);
+        for (i, t) in annotate_ui::Tool::ALL.into_iter().enumerate() {
+            bar = bar.child(
+                panel::button(("annot-tool", i), t.label())
+                    .when(self.annot.tool == Some(t), |b| b.bg(theme::ACCENT))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.annot.tool = annotate_ui::toggle(app.annot.tool, t);
+                        cx.notify();
+                    })),
+            );
         }
         bar
     }
@@ -1365,6 +1603,7 @@ impl Render for PdfApp {
         }
         let root = if self.panels.toolbar_visible() {
             root.child(self.toolbar(narrow, cx))
+                .when(self.annot.menu, |r| r.child(self.annot_tools(cx)))
         } else {
             root.child(
                 div()

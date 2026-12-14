@@ -1,0 +1,425 @@
+//! 注釈の道具と作成中の決まり（PD-M3-2e、AC-007・AC-030）。ウィンドウなしでテストできる純粋な形。
+//! 座標は「表示の pt」（見た目の向きの左上が原点、`Doc::sizes` と同じ）で持ち、確定のときだけ PDF の用紙の座標に直す。
+//! 限界（shortcut）: ページの回転・MediaBox の原点は `PageGeom` で渡せるが、画面側はまだ読む関数が無く回転 0・原点 (0,0) で渡す
+//! （ppew-pdfcore にページの幾何を返す関数が出たら配線する）。
+
+use ppew_pdfcore::edit::{History, Op};
+use ppew_pdfcore::model::{Model, Page};
+use ppew_pdfcore::save::{Annotation, AnnotationKind, MAX_INK_POINTS};
+use ppew_pdfcore::text_edit::TextLine;
+
+use crate::reader_mode::Mode;
+use crate::view_mode::PageBox;
+
+/// 最小の大きさ（pt）。これ未満のドラッグは注釈にしない。
+pub const MIN_SIZE: f32 = 4.0;
+/// 付箋メモの大きさ（pt）。
+pub const NOTE_SIZE: f32 = 24.0;
+/// 手書きの点の間引き: 前の点からこの距離（pt）未満なら捨てる。
+pub const INK_MIN_DIST: f32 = 0.75;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Marker,
+    Underline,
+    StrikeOut,
+    Ink,
+    Note,
+    Text,
+    Square,
+    Circle,
+    Line,
+    Arrow,
+    Stamp,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 11] = [
+        Tool::Marker,
+        Tool::Underline,
+        Tool::StrikeOut,
+        Tool::Ink,
+        Tool::Note,
+        Tool::Text,
+        Tool::Square,
+        Tool::Circle,
+        Tool::Line,
+        Tool::Arrow,
+        Tool::Stamp,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tool::Marker => "マーカー",
+            Tool::Underline => "下線",
+            Tool::StrikeOut => "取り消し線",
+            Tool::Ink => "手書き",
+            Tool::Note => "付箋",
+            Tool::Text => "文字",
+            Tool::Square => "四角",
+            Tool::Circle => "丸",
+            Tool::Line => "線",
+            Tool::Arrow => "矢印",
+            Tool::Stamp => "スタンプ",
+        }
+    }
+
+    pub fn kind(self) -> AnnotationKind {
+        match self {
+            Tool::Marker => AnnotationKind::Highlight,
+            Tool::Underline => AnnotationKind::Underline,
+            Tool::StrikeOut => AnnotationKind::StrikeOut,
+            Tool::Ink => AnnotationKind::Ink,
+            Tool::Note => AnnotationKind::Note,
+            Tool::Text => AnnotationKind::FreeText,
+            Tool::Square => AnnotationKind::Square,
+            Tool::Circle => AnnotationKind::Circle,
+            Tool::Line | Tool::Arrow => AnnotationKind::Line,
+            Tool::Stamp => AnnotationKind::Stamp,
+        }
+    }
+
+    fn is_markup(self) -> bool {
+        matches!(self, Tool::Marker | Tool::Underline | Tool::StrikeOut)
+    }
+
+    /// 既定の色（RGB 0〜1）。
+    pub fn color(self) -> [f32; 3] {
+        if self == Tool::Marker {
+            [1.0, 0.9, 0.0]
+        } else {
+            [0.85, 0.1, 0.1]
+        }
+    }
+}
+
+/// 選んでいる道具。`None` は何も選んでいない（ページを押しても何も起きない）。
+pub fn toggle(cur: Option<Tool>, t: Tool) -> Option<Tool> {
+    if cur == Some(t) { None } else { Some(t) }
+}
+
+/// ページの幾何（PDF の用紙）。`width`・`height` は回転する前の用紙の大きさ（pt）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageGeom {
+    pub origin: [f32; 2],
+    pub width: f32,
+    pub height: f32,
+    /// 0・90・180・270（時計回り）。
+    pub rotation: i32,
+}
+
+impl PageGeom {
+    /// 見た目の大きさ（pt）。
+    pub fn display_size(&self) -> (f32, f32) {
+        if matches!(self.rotation, 90 | 270) {
+            (self.height, self.width)
+        } else {
+            (self.width, self.height)
+        }
+    }
+
+    /// 表示の点（左上原点・下向き）を用紙の座標（左下原点）にする。
+    pub fn point_to_user(&self, [dx, dy]: [f32; 2]) -> [f32; 2] {
+        let [ox, oy] = self.origin;
+        let (w, h) = (self.width, self.height);
+        match self.rotation {
+            90 => [ox + dy, oy + dx],
+            180 => [ox + w - dx, oy + dy],
+            270 => [ox + w - dy, oy + h - dx],
+            _ => [ox + dx, oy + h - dy],
+        }
+    }
+
+    /// 表示の矩形 `[x0,y0,x1,y1]` を用紙の座標の `[左,下,右,上]` にする。
+    pub fn rect_to_user(&self, r: [f32; 4]) -> [f32; 4] {
+        let [ax, ay] = self.point_to_user([r[0], r[1]]);
+        let [bx, by] = self.point_to_user([r[2], r[3]]);
+        [ax.min(bx), ay.min(by), ax.max(bx), ay.max(by)]
+    }
+}
+
+/// ウィンドウの点を、ページの表示の pt にする。ページの外はページ内に丸める。
+/// `canvas_pos` は表示領域の左上からの px、`off_x`・`scroll_y` は `page_area` と同じ。
+pub fn to_display(
+    b: &PageBox,
+    display: (f32, f32),
+    off_x: f32,
+    scroll_y: f32,
+    canvas_pos: (f32, f32),
+) -> [f32; 2] {
+    let scale = if b.w > 0.0 {
+        b.w / display.0.max(1.0)
+    } else {
+        1.0
+    };
+    let x = (canvas_pos.0 - (off_x + b.x)) / scale;
+    let y = (canvas_pos.1 - (b.y - scroll_y)) / scale;
+    [x.clamp(0.0, display.0), y.clamp(0.0, display.1)]
+}
+
+/// 押した点のあるページ。
+pub fn box_at(boxes: &[PageBox], off_x: f32, scroll_y: f32, pos: (f32, f32)) -> Option<&PageBox> {
+    boxes.iter().find(|b| {
+        let (l, t) = (off_x + b.x, b.y - scroll_y);
+        pos.0 >= l && pos.0 <= l + b.w && pos.1 >= t && pos.1 <= t + b.h
+    })
+}
+
+/// 点列から近すぎる点を捨てる（最初と最後は残す）。
+pub fn thin(points: &[[f32; 2]], min_dist: f32) -> Vec<[f32; 2]> {
+    let mut out: Vec<[f32; 2]> = Vec::new();
+    for (i, p) in points.iter().enumerate() {
+        let last = i + 1 == points.len();
+        match out.last() {
+            Some(q) if dist(*q, *p) < min_dist && !last => {}
+            Some(q) if last && q == p => {}
+            _ => out.push(*p),
+        }
+    }
+    out
+}
+
+fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
+}
+
+/// 作った注釈。`annotation` は編集の操作に渡す形。行・点列は追記保存（append_*）の入力で、後の配線が使う。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Created {
+    pub annotation: Annotation,
+    /// マーカー系の行（用紙の座標 `[左,下,右,上]`）。
+    pub quads: Vec<[f32; 4]>,
+    /// 手書きの線（用紙の座標）。
+    pub strokes: Vec<Vec<[f32; 2]>>,
+    /// 線・矢印の始点と終点（用紙の座標）。
+    pub line: Option<([f32; 2], [f32; 2])>,
+    pub arrow: bool,
+}
+
+impl Created {
+    /// 確定の操作。`History::apply(&mut Model, op)` に渡す。
+    pub fn op(&self) -> Op {
+        Op::AddAnnotation(self.annotation.clone())
+    }
+}
+
+/// 作成中の注釈（マウスを押してから離すまで）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Draft {
+    pub tool: Tool,
+    pub page: usize,
+    pub start: [f32; 2],
+    pub cur: [f32; 2],
+    /// 手書きの点（表示の pt、間引き済み）。
+    pub points: Vec<[f32; 2]>,
+}
+
+fn norm(a: [f32; 2], b: [f32; 2]) -> [f32; 4] {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+    ]
+}
+
+impl Draft {
+    /// 押したとき。道具が無い・閲覧モードなら `None`（何もしない）。
+    pub fn begin(tool: Option<Tool>, mode: Mode, page: usize, p: [f32; 2]) -> Option<Self> {
+        let tool = tool.filter(|_| mode.allows_edit())?;
+        Some(Self {
+            tool,
+            page,
+            start: p,
+            cur: p,
+            points: vec![p],
+        })
+    }
+
+    /// 動かしたとき。手書きは近すぎる点を足さない（上限もある）。
+    pub fn update(&mut self, p: [f32; 2]) {
+        self.cur = p;
+        if self.tool == Tool::Ink
+            && self.points.len() < MAX_INK_POINTS
+            && self
+                .points
+                .last()
+                .is_none_or(|q| dist(*q, p) >= INK_MIN_DIST)
+        {
+            self.points.push(p);
+        }
+    }
+
+    /// 作成中に画面へ出す矩形 `[x0,y0,x1,y1]`（表示の pt）。
+    pub fn preview_rect(&self) -> [f32; 4] {
+        norm(self.start, self.cur)
+    }
+
+    /// 離したとき。小さすぎる・点が足りないなら `None`。`lines` はそのページの文字の行（検索と同じ `page_text_blocks`）。
+    pub fn finish(&self, geom: &PageGeom, lines: &[TextLine]) -> Option<Created> {
+        let r = self.preview_rect();
+        let (w, h) = (r[2] - r[0], r[3] - r[1]);
+        let (mut quads, mut strokes, mut line) = (Vec::new(), Vec::new(), None);
+        let rect = match self.tool {
+            t if t.is_markup() => {
+                if w < MIN_SIZE {
+                    return None;
+                }
+                let rows = selected_rows(r, lines);
+                if rows.is_empty() {
+                    // 文字の無い場所は矩形で（高さも要る）。
+                    if h < MIN_SIZE {
+                        return None;
+                    }
+                    quads.push(geom.rect_to_user(r));
+                } else {
+                    quads.extend(rows.iter().map(|q| geom.rect_to_user(*q)));
+                }
+                bounds(&quads)
+            }
+            Tool::Ink => {
+                let pts = thin(&self.points, INK_MIN_DIST);
+                if pts.len() < 2 {
+                    return None;
+                }
+                let user: Vec<[f32; 2]> = pts.iter().map(|p| geom.point_to_user(*p)).collect();
+                let xs = user.iter().map(|p| p[0]);
+                let ys = user.iter().map(|p| p[1]);
+                let b = [
+                    xs.clone().fold(f32::INFINITY, f32::min),
+                    ys.clone().fold(f32::INFINITY, f32::min),
+                    xs.fold(f32::NEG_INFINITY, f32::max),
+                    ys.fold(f32::NEG_INFINITY, f32::max),
+                ];
+                strokes.push(user);
+                b
+            }
+            Tool::Line | Tool::Arrow => {
+                if dist(self.start, self.cur) < MIN_SIZE {
+                    return None;
+                }
+                let (a, b) = (geom.point_to_user(self.start), geom.point_to_user(self.cur));
+                line = Some((a, b));
+                norm(a, b)
+            }
+            Tool::Note => {
+                let (dw, dh) = geom.display_size();
+                let x = self.start[0].min(dw - NOTE_SIZE).max(0.0);
+                let y = self.start[1].min(dh - NOTE_SIZE).max(0.0);
+                geom.rect_to_user([x, y, x + NOTE_SIZE, y + NOTE_SIZE])
+            }
+            _ => {
+                if w < MIN_SIZE || h < MIN_SIZE {
+                    return None;
+                }
+                geom.rect_to_user(r)
+            }
+        };
+        Some(Created {
+            annotation: Annotation {
+                kind: self.tool.kind(),
+                page: self.page,
+                rect,
+                contents: String::new(),
+                color: self.tool.color(),
+            },
+            quads,
+            strokes,
+            line,
+            arrow: self.tool == Tool::Arrow,
+        })
+    }
+}
+
+fn bounds(rs: &[[f32; 4]]) -> [f32; 4] {
+    rs.iter().fold(
+        [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ],
+        |a, r| {
+            [
+                a[0].min(r[0]),
+                a[1].min(r[1]),
+                a[2].max(r[2]),
+                a[3].max(r[3]),
+            ]
+        },
+    )
+}
+
+/// ドラッグの矩形に触れた行の矩形（表示の pt）。最初と最後の行はドラッグの左右で切る。
+pub fn selected_rows(drag: [f32; 4], lines: &[TextLine]) -> Vec<[f32; 4]> {
+    let mut hit: Vec<[f32; 4]> = lines
+        .iter()
+        .map(|l| {
+            let fs = l.font_size as f32;
+            [
+                l.x0 as f32,
+                l.baseline as f32 - 0.8 * fs,
+                l.x1 as f32,
+                l.baseline as f32 + 0.2 * fs,
+            ]
+        })
+        .filter(|r| r[0] < drag[2] && r[2] > drag[0] && r[1] < drag[3] && r[3] > drag[1])
+        .collect();
+    hit.sort_by(|a, b| a[1].total_cmp(&b[1]).then(a[0].total_cmp(&b[0])));
+    let n = hit.len();
+    for (i, r) in hit.iter_mut().enumerate() {
+        if i == 0 {
+            r[0] = r[0].max(drag[0]);
+        }
+        if i + 1 == n {
+            r[2] = r[2].min(drag[2]);
+        }
+    }
+    hit
+}
+
+/// 注釈まわりの画面の状態。確定した注釈は `model` に入り、保存（2d の `save_changes`）は後の手順で配線する。
+#[derive(Default)]
+pub struct AnnotState {
+    /// 道具の列を開いているか。
+    pub menu: bool,
+    pub tool: Option<Tool>,
+    pub draft: Option<Draft>,
+    /// 作成中のページの文字の行（裏で読み終わったら入る。間に合わなければ矩形になる）。
+    pub lines: Option<(usize, Vec<TextLine>)>,
+    pub model: Model,
+    pub history: History,
+    /// 未保存の変更があるか。
+    pub dirty: bool,
+}
+
+impl AnnotState {
+    /// ページの大きさ（表示の pt）をモデルに入れる（開くとき1回）。
+    pub fn init_pages(&mut self, sizes: &[(f32, f32)]) {
+        self.model.pages = sizes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| Page::new(i, 0, s.0, s.1).ok())
+            .collect();
+    }
+
+    /// 離したとき。作れたら編集の操作として適用して `true`。
+    pub fn commit(&mut self, geom: &PageGeom) -> bool {
+        let Some(d) = self.draft.take() else {
+            return false;
+        };
+        let lines = match &self.lines {
+            Some((p, l)) if *p == d.page => l.as_slice(),
+            _ => &[],
+        };
+        let Some(c) = d.finish(geom, lines) else {
+            return false;
+        };
+        let ok = self.history.apply(&mut self.model, c.op()).is_ok();
+        self.dirty |= ok;
+        ok
+    }
+}
+
+#[cfg(test)]
+mod tests;
