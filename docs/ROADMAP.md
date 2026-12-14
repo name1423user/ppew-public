@@ -404,7 +404,7 @@
 - [ ] **PD-M2-1** T01 編集画面の骨組み（道具バー＝注釈・フォーム・署名・ページ・文字・OCR・閲覧と「⌘K 機能を検索」、ページ一覧としおりの切り替え、中央、右パネル、幅1280未満で左右を畳む、起動画面＝最近のファイル・「開く」「結合」、ダーク、ページは PDF の色のまま）（AC-029、SPEC:98-107, 141, 209-219、PLAN:69-72）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf ui_layout`
 - [ ] **PD-M2-2** T02-a 低解像度で先に出して描き直す、ページのキャッシュ（メモリ 500MB を超えない量で。AC-028）（AC-003、SPEC:115、PLAN:74-77）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf render_cache`
 - [ ] **PD-M2-3** T02-b 単ページ・連続・見開き、ズーム 10〜800%（AC-003、SPEC:104, 115）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf render_cache`
-- [ ] **PD-M2-4a** T03-a ページの文字を取り出して全文検索（日本語・英語・大文字小文字の区別を選べる、当たりの位置を返す）（AC-004、SPEC:116）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore search`
+- [x] **PD-M2-4a** T03-a ページの文字を取り出して全文検索（日本語・英語・大文字小文字の区別を選べる、当たりの位置を返す）（AC-004、SPEC:116）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore search`
 - [ ] **PD-M2-4b** T03-b しおり（目次）を読む（上限つき。外部入力）とページ番号への移動先（AC-005、SPEC:117）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore outline`
 - [ ] **PD-M2-4c** T03-c 検索の画面（一覧・順に移動・強調）、しおりとページ一覧のクリック・ページ番号の入力での移動（AC-004・005）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf -- search_ui navigation`（案）
 - [ ] **PD-M2-5a** T04-a 開くパスワード付き PDF を開く（hayro・lopdf の暗号化の対応は 4b の資料で確かめる。足りなければ止めて報告）。間違いは区別できる `Err` で返す。パスワードは保存しない・使い終わったら消す（AC-006、SPEC:118, 173、PLAN:83-85）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore encrypted`
