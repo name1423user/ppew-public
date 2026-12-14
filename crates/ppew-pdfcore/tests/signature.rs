@@ -635,13 +635,18 @@ fn verify_rsa_signature_and_limits() {
         ..l.clone()
     };
     assert!(verify_signatures(&saved, &at).is_ok());
+    let over = Limits {
+        max_signatures: 0,
+        ..at.clone()
+    };
+    assert!(matches!(
+        verify_signatures(&saved, &over),
+        Err(SignError::TooLarge(_))
+    ));
+    // 署名ごとの上限（/Contents の大きさ・証明書の数）は、その署名だけ確認できないにする。
     for over in [
         Limits {
             max_signature_bytes: contents.len() - 1,
-            ..at.clone()
-        },
-        Limits {
-            max_signatures: 0,
             ..at.clone()
         },
         Limits {
@@ -649,10 +654,10 @@ fn verify_rsa_signature_and_limits() {
             ..at.clone()
         },
     ] {
-        assert!(matches!(
-            verify_signatures(&saved, &over),
-            Err(SignError::TooLarge(_))
-        ));
+        assert_eq!(
+            statuses(&verify_signatures_with_roots(&saved, &over, &[&cert_der]).unwrap()),
+            [SignatureStatus::Unverifiable]
+        );
     }
     assert_eq!(
         verify_signatures(
@@ -1203,4 +1208,159 @@ fn sign_checks_the_date_before_opening_the_certificate() {
     req.time.minute = 59;
     req.time.second = 59;
     assert_eq!(sign_pdf(&pdf, req, &l), Err(SignError::Certificate));
+}
+
+// ---- security 監査の指摘（PD-M1-10b）----
+
+#[test]
+fn verify_hole_in_lowercase_is_still_valid() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let saved = sign_new(&made);
+    let (range, _, _, _) = read_signature(&saved);
+    let mut low = saved.clone();
+    low[range[1] as usize + 1..range[2] as usize - 1].make_ascii_lowercase();
+    assert_eq!(
+        statuses(&verify_trusting(&low, &made)),
+        [SignatureStatus::Valid]
+    );
+}
+
+/// 2つ目の署名が偽・読めないなら、1つ目の「署名後に変更あり」は打ち消されない。
+#[test]
+fn verify_a_fake_later_signature_does_not_hide_an_append() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let first = sign_new(&made);
+    let note = Annotation {
+        kind: AnnotationKind::Note,
+        page: 0,
+        rect: [10.0, 10.0, 30.0, 30.0],
+        contents: "memo".into(),
+        color: [1.0, 1.0, 0.0],
+    };
+    let appended = append_annotation(&first, &note, &Limits::default()).unwrap();
+    let second = sign_pdf(&appended, request(&made, None), &Limits::default()).unwrap();
+    let by = |v: &[SignatureInfo], n: &str| {
+        v.iter()
+            .find(|i| i.field.as_deref() == Some(n))
+            .unwrap()
+            .status
+    };
+    let v = verify_trusting(&second, &made);
+    assert_eq!(by(&v, "Signature1"), SignatureStatus::Valid, "本物の2つ目");
+    assert_eq!(by(&v, "Signature2"), SignatureStatus::Valid);
+    let (range, contents, _, _) = read_signature(&second);
+    let start = range[1] as usize + 1;
+    // 2つ目の /Contents の先頭を壊す（読めない）。
+    let mut broken = second.clone();
+    broken[start..start + 4].copy_from_slice(b"FFFF");
+    let v = verify_trusting(&broken, &made);
+    assert_eq!(by(&v, "Signature2"), SignatureStatus::Unverifiable);
+    assert_eq!(by(&v, "Signature1"), SignatureStatus::Modified);
+    // 2つ目の署名値を偽造する（ダイジェストは合う）。
+    let at = start + 2 * (der_prefix(&contents).len() - 8);
+    let mut forged = second.clone();
+    forged[at] = if forged[at] == b'0' { b'1' } else { b'0' };
+    let v = verify_trusting(&forged, &made);
+    assert_eq!(by(&v, "Signature2"), SignatureStatus::Modified);
+    assert_eq!(by(&v, "Signature1"), SignatureStatus::Modified);
+}
+
+/// 署名ごとの上限超えは、その署名だけ確認できない。ほかの署名の結果は返る。
+#[test]
+fn verify_per_signature_limit_leaves_the_others() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let (key2, root) = (ec_key(), ec_key());
+    let (n_root, n_leaf) = (name("CN=Root2"), name("CN=Leaf2"));
+    let root_cert = ec_cert(&n_root, &n_root, 1, &root, &root);
+    let leaf_cert = ec_cert(&n_leaf, &n_root, 2, &key2, &root);
+    let made2 = p12_of(&key2, &[leaf_cert, root_cert.clone()]);
+    let first = sign_pdf(&fx::text_en(), request(&made2, None), &Limits::default()).unwrap();
+    let second = sign_pdf(&first, request(&made, None), &Limits::default()).unwrap();
+    let ok = Limits {
+        max_signer_certs: 2,
+        ..Limits::default()
+    };
+    assert_eq!(
+        statuses(&verify_signatures_with_roots(&second, &ok, &[&made.cert, &root_cert]).unwrap()),
+        [SignatureStatus::Valid, SignatureStatus::Valid]
+    );
+    let tight = Limits {
+        max_signer_certs: 1,
+        ..ok
+    };
+    let v = verify_signatures_with_roots(&second, &tight, &[&made.cert, &root_cert]).unwrap();
+    let st: Vec<_> = v
+        .iter()
+        .map(|i| (i.field.clone().unwrap(), i.status))
+        .collect();
+    assert_eq!(
+        st,
+        [
+            ("Signature1".to_owned(), SignatureStatus::Unverifiable),
+            ("Signature2".to_owned(), SignatureStatus::Valid)
+        ]
+    );
+    assert_eq!(v[0].signer, None);
+}
+
+/// RSA の法が 4096 ビットまでは検証し、超えたら確認できない。
+#[test]
+fn verify_rsa_key_size_limit_is_exact() {
+    use x509_cert::der::Any;
+    use x509_cert::der::asn1::BitString;
+    use x509_cert::spki::AlgorithmIdentifierOwned;
+    // n = 2^(bits-1) + 1、e = 65537 の RSAPublicKey。
+    let spki = |bits: usize| {
+        let mut n = vec![0u8; bits / 8 + 1];
+        n[0] = 0; // 先頭 0 は符号用
+        n[1 + (bits - 1) % 8 / 8] = 1 << ((bits - 1) % 8);
+        let last = n.len() - 1;
+        n[last] |= 1;
+        let int = |v: &[u8]| {
+            let mut o = vec![0x02];
+            let l = v.len();
+            if l < 128 {
+                o.push(l as u8);
+            } else {
+                o.extend([0x82, (l >> 8) as u8, l as u8]);
+            }
+            o.extend(v);
+            o
+        };
+        let mut body = int(&n);
+        body.extend(int(&[1, 0, 1]));
+        let mut der = vec![0x30, 0x82, (body.len() >> 8) as u8, body.len() as u8];
+        der.extend(body);
+        SubjectPublicKeyInfoOwned {
+            algorithm: AlgorithmIdentifierOwned {
+                oid: "1.2.840.113549.1.1.1".parse().unwrap(),
+                parameters: Some(Any::null()),
+            },
+            subject_public_key: BitString::from_bytes(&der).unwrap(),
+        }
+    };
+    let status = |bits: usize| {
+        let key = ec_key();
+        let cert = CertificateBuilder::new(
+            Prof {
+                issuer: name("CN=Big RSA"),
+                subject: name("CN=Big RSA"),
+            },
+            SerialNumber::from(9u32),
+            Validity::from_now(std::time::Duration::from_secs(3600)).unwrap(),
+            spki(bits),
+        )
+        .unwrap()
+        .build::<_, p256::ecdsa::DerSignature>(&key)
+        .unwrap()
+        .to_der()
+        .unwrap();
+        let made = p12_of(&key, &[cert]);
+        statuses(&verify_trusting(&sign_new(&made), &made))
+    };
+    // 鍵が読める大きさでは署名値が合わず「変更あり」。
+    assert_eq!(status(2048), [SignatureStatus::Modified]);
+    assert_eq!(status(4096), [SignatureStatus::Modified]);
+    assert_eq!(status(4097), [SignatureStatus::Unverifiable]);
+    assert_eq!(status(8192), [SignatureStatus::Unverifiable]);
 }
