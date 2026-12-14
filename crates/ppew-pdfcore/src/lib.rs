@@ -6,6 +6,7 @@ pub mod edit;
 pub mod font_embed;
 pub mod form;
 pub mod load;
+pub mod merge_split;
 pub mod model;
 pub mod outline;
 pub mod pages;
