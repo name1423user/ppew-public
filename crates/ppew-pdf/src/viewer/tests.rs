@@ -1,0 +1,101 @@
+use super::*;
+
+fn page(w: u32, h: u32) -> RenderedPage {
+    RenderedPage {
+        width: w,
+        height: h,
+        rgba: vec![255; (w * h * 4) as usize],
+    }
+}
+
+fn viewer(n: usize) -> Viewer {
+    let render: Arc<crate::page_view::RenderFn> =
+        Arc::new(|_, s| Ok(page((40.0 * s) as u32, (20.0 * s) as u32)));
+    Viewer::new(Doc {
+        sizes: vec![(40.0, 20.0); n],
+        render,
+    })
+}
+
+#[test]
+fn viewer_first_plan_asks_low_then_full_once() {
+    let mut v = viewer(3);
+    let (_, jobs) = v.plan(200.0, 100.0, 1.0);
+    assert!(!jobs.is_empty());
+    assert!(jobs.iter().all(|j| j.low.is_some()));
+    // 描いている間は同じ仕事を出し直さない。
+    let (_, again) = v.plan(200.0, 100.0, 1.0);
+    assert!(again.is_empty());
+}
+
+#[test]
+fn viewer_low_then_full_replaces_and_frees_low() {
+    let mut v = viewer(1);
+    let (_, jobs) = v.plan(200.0, 100.0, 1.0);
+    let j = jobs[0];
+    let (lk, ls) = j.low.unwrap();
+    assert!(v.apply(&j, lk, (v.doc.render)(0, ls)));
+    assert_eq!(v.images[&0].0, lk);
+    let before = v.cache.total_bytes();
+    assert!(v.apply(&j, j.full.0, (v.doc.render)(0, j.full.1)));
+    assert_eq!(v.images[&0].0, j.full.0);
+    assert!(v.cache.get(lk).is_none());
+    assert!(v.cache.total_bytes() > before);
+    // 本解像度が揃えば、次の計画は何も頼まない。
+    assert!(v.plan(200.0, 100.0, 1.0).1.is_empty());
+}
+
+#[test]
+fn viewer_stale_result_is_dropped_after_zoom() {
+    let mut v = viewer(1);
+    let j = v.plan(200.0, 100.0, 1.0).1[0];
+    v.set_zoom(2.0);
+    let (_, jobs) = v.plan(200.0, 100.0, 1.0);
+    assert_eq!(jobs.len(), 1);
+    assert!(!v.apply(&j, j.full.0, (v.doc.render)(0, j.full.1)));
+    assert!(v.images.is_empty());
+    // 古い仕事の「描いている」印は消え、新しい仕事は有効。
+    let n = jobs[0];
+    assert!(v.apply(&n, n.full.0, (v.doc.render)(0, n.full.1)));
+}
+
+#[test]
+fn viewer_failed_render_is_not_retried() {
+    let mut v = viewer(1);
+    let j = v.plan(200.0, 100.0, 1.0).1[0];
+    assert!(!v.apply(&j, j.full.0, Err(OpenError::Invalid)));
+    assert!(v.plan(200.0, 100.0, 1.0).1.is_empty());
+}
+
+#[test]
+fn viewer_modes_and_navigation() {
+    let mut v = viewer(5);
+    v.set_mode(ViewMode::Single);
+    v.step_page(true);
+    assert_eq!(v.current, 1);
+    v.step_page(false);
+    v.step_page(false);
+    assert_eq!(v.current, 0);
+    v.goto_page(99);
+    assert_eq!(v.current, 4);
+    v.set_mode(ViewMode::Continuous);
+    assert_eq!(v.scroll.1, v.layout().boxes[4].y - vm::GAP);
+    v.set_mode(ViewMode::Spread);
+    v.goto_page(1);
+    v.step_page(true);
+    assert_eq!(v.current, 3);
+}
+
+#[test]
+fn viewer_zoom_keeps_place_and_clamps() {
+    let mut v = viewer(5);
+    v.scroll = (0.0, 100.0);
+    v.set_zoom(2.0);
+    assert_eq!(v.scroll.1, 200.0);
+    v.set_zoom(100.0);
+    assert_eq!(v.zoom, 8.0);
+    v.set_zoom(0.0);
+    assert_eq!(v.zoom, 0.1);
+    let _ = v.plan(200.0, 100.0, 1.0);
+    assert!(v.scroll.1 <= v.layout().height);
+}

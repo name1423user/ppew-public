@@ -1,7 +1,5 @@
 //! ページ画像のキャッシュと描き直しの要求の管理（PD-M2-2、AC-003・AC-028）。
 //! ウィンドウなしでテストできる純粋な形。描画そのものは ppew-pdfcore の render が行う。
-// 画面への配線は次の手順で行う。それまで未使用の警告を出さない。
-#![allow(dead_code)]
 
 use std::sync::Arc;
 
@@ -64,14 +62,17 @@ impl RenderCache {
         }
     }
 
+    #[cfg(test)]
     pub fn total_bytes(&self) -> usize {
         self.total
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    #[allow(dead_code)] // len と対
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
