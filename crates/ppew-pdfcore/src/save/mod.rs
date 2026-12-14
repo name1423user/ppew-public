@@ -4,7 +4,7 @@
 //! 文書全体を lopdf に読ませない: ページの木だけを持つ文書（`load::open_for_edit`）に足す。
 //! 署名のある文書・暗号化した文書は、いまは断る（署名は 5a、暗号化は後）。
 
-use lopdf::{Dictionary, IncrementalDocument, Object, dictionary};
+use lopdf::{Dictionary, IncrementalDocument, Object, Stream, dictionary};
 
 use crate::load::{Limits, OpenError, guard, open_for_edit};
 
@@ -17,7 +17,14 @@ pub enum AnnotationKind {
     Highlight,
     /// 四角（`Square`）。
     Square,
+    /// 下線（`Underline`）。
+    Underline,
+    /// 取り消し線（`StrikeOut`）。
+    StrikeOut,
 }
+
+/// 1つの注釈に持たせられる行（QuadPoints の組）の上限。
+pub const MAX_MARKUP_LINES: usize = 4096;
 
 /// 足す注釈1つ。座標は PDF の用紙の座標（左下が原点、1/72 インチ）。
 #[derive(Debug, Clone, PartialEq)]
@@ -88,13 +95,30 @@ fn text(s: &str) -> Object {
     Object::string_literal(bytes)
 }
 
-fn annot_dict(a: &Annotation, page: lopdf::ObjectId) -> Result<Dictionary, SaveError> {
+fn is_markup(k: AnnotationKind) -> bool {
+    matches!(
+        k,
+        AnnotationKind::Highlight | AnnotationKind::Underline | AnnotationKind::StrikeOut
+    )
+}
+
+/// `[x1,y1,x2,y2]` を `[左, 下, 右, 上]` にそろえる。
+fn norm([x1, y1, x2, y2]: [f32; 4]) -> [f32; 4] {
+    [x1.min(x2), y1.min(y2), x1.max(x2), y1.max(y2)]
+}
+
+/// 注釈の辞書と、あれば外観ストリーム。`lines` はマーカー系の各行（空なら `a.rect` の1行）。
+fn annot_dict(
+    a: &Annotation,
+    lines: &[[f32; 4]],
+    opacity: f32,
+    page: lopdf::ObjectId,
+) -> Result<(Dictionary, Option<Stream>), SaveError> {
     let finite = a.rect.iter().chain(&a.color).all(|v| v.is_finite());
     if !finite || a.color.iter().any(|c| !(0.0..=1.0).contains(c)) {
         return Err(SaveError::Invalid);
     }
-    let [x1, y1, x2, y2] = a.rect;
-    let (l, r, b, t) = (x1.min(x2), x1.max(x2), y1.min(y2), y1.max(y2));
+    let [l, b, r, t] = norm(a.rect);
     let mut d = dictionary! {
         "Type" => "Annot",
         "Rect" => reals(&[l, b, r, t]),
@@ -103,18 +127,106 @@ fn annot_dict(a: &Annotation, page: lopdf::ObjectId) -> Result<Dictionary, SaveE
         "F" => 4, // 印刷する
         "P" => page,
     };
+    let mut ap = None;
     match a.kind {
         AnnotationKind::Note => {
             d.set("Subtype", "Text");
             d.set("Name", "Note");
         }
-        AnnotationKind::Highlight => {
-            d.set("Subtype", "Highlight");
-            d.set("QuadPoints", reals(&[l, t, r, t, l, b, r, b]));
-        }
         AnnotationKind::Square => d.set("Subtype", "Square"),
+        k => {
+            let ok = !lines.is_empty()
+                && lines.len() <= MAX_MARKUP_LINES
+                && lines.iter().flatten().all(|v| v.is_finite())
+                && (0.0..=1.0).contains(&opacity);
+            if !ok {
+                return Err(SaveError::Invalid);
+            }
+            let lines: Vec<[f32; 4]> = lines.iter().map(|&q| norm(q)).collect();
+            // Rect は各行の和（線は行の内側に描くので広げなくてよい）。
+            let u = lines
+                .iter()
+                .fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |u, q| {
+                    [
+                        u[0].min(q[0]),
+                        u[1].min(q[1]),
+                        u[2].max(q[2]),
+                        u[3].max(q[3]),
+                    ]
+                });
+            let rect = u;
+            d.set("Rect", reals(&rect));
+            // Acrobat の順: 左上・右上・左下・右下。
+            let quads: Vec<f32> = lines
+                .iter()
+                .flat_map(|&[l, b, r, t]| [l, t, r, t, l, b, r, b])
+                .collect();
+            d.set("QuadPoints", reals(&quads));
+            d.set(
+                "CA",
+                Object::Real((f64::from(opacity) * 1000.0).round() / 1000.0),
+            );
+            d.set(
+                "Subtype",
+                match k {
+                    AnnotationKind::Highlight => "Highlight",
+                    AnnotationKind::Underline => "Underline",
+                    _ => "StrikeOut",
+                },
+            );
+            ap = Some(appearance(k, &lines, &rect, &a.color, opacity));
+        }
     }
-    Ok(d)
+    Ok((d, ap))
+}
+
+/// 外観ストリーム（Form XObject）。マーカーは Multiply で重ねて文字を隠さない。
+fn appearance(
+    kind: AnnotationKind,
+    lines: &[[f32; 4]],
+    rect: &[f32; 4],
+    color: &[f32; 3],
+    opacity: f32,
+) -> Stream {
+    let [cr, cg, cb] = *color;
+    let mut c = String::new();
+    c.push_str("/GS gs\n");
+    let hl = kind == AnnotationKind::Highlight;
+    c.push_str(&if hl {
+        format!("{cr:.3} {cg:.3} {cb:.3} rg\n")
+    } else {
+        format!("{cr:.3} {cg:.3} {cb:.3} RG\n")
+    });
+    for &[l, b, r, t] in lines {
+        let h = t - b;
+        if hl {
+            c.push_str(&format!("{l:.3} {b:.3} {:.3} {h:.3} re f\n", r - l));
+        } else {
+            let w = (h * 0.06).clamp(0.5, 3.0);
+            let y = if kind == AnnotationKind::Underline {
+                b + w / 2.0
+            } else {
+                (b + t) / 2.0
+            };
+            c.push_str(&format!("{w:.3} w {l:.3} {y:.3} m {r:.3} {y:.3} l S\n"));
+        }
+    }
+    let op = f64::from(opacity);
+    let gs = dictionary! {
+        "Type" => "ExtGState",
+        "BM" => if hl { "Multiply" } else { "Normal" },
+        "CA" => op,
+        "ca" => op,
+    };
+    Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => reals(rect),
+            "Resources" => dictionary! { "ExtGState" => dictionary! { "GS" => gs } },
+        },
+        c.into_bytes(),
+    )
 }
 
 /// `data`（PDF）の末尾に注釈を1つ足した新しいバイト列を返す。先頭の `data.len()` バイトは `data` と同じ。
@@ -123,10 +235,35 @@ pub fn append_annotation(
     annotation: &Annotation,
     limits: &Limits,
 ) -> Result<Vec<u8>, SaveError> {
-    guard(|| Ok(append(data, annotation, limits))).map_err(SaveError::from)?
+    let lines = [annotation.rect];
+    guard(|| Ok(append(data, annotation, &lines, 1.0, limits))).map_err(SaveError::from)?
 }
 
-fn append(data: &[u8], a: &Annotation, limits: &Limits) -> Result<Vec<u8>, SaveError> {
+/// マーカー・下線・取り消し線を、複数行（各行 `[x1,y1,x2,y2]`、1〜`MAX_MARKUP_LINES`）と透明度（0〜1）つきで足す。
+/// `annotation.kind` がマーカー系でなければ `Invalid`。`annotation.rect` は使わない（行の和になる）。
+pub fn append_markup(
+    data: &[u8],
+    annotation: &Annotation,
+    lines: &[[f32; 4]],
+    opacity: f32,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
+    if !is_markup(annotation.kind) || crate::model::check_len(&annotation.contents).is_err() {
+        return Err(SaveError::Invalid);
+    }
+    if lines.iter().any(|q| crate::model::check_rect(q).is_err()) {
+        return Err(SaveError::Invalid);
+    }
+    guard(|| Ok(append(data, annotation, lines, opacity, limits))).map_err(SaveError::from)?
+}
+
+fn append(
+    data: &[u8],
+    a: &Annotation,
+    lines: &[[f32; 4]],
+    opacity: f32,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
     // lopdf は `%PDF-` の前のゴミを除いた位置で xref の場所を数えるので、前にゴミがある物は断る。
     if !data.starts_with(b"%PDF-") {
         return Err(SaveError::Unsupported);
@@ -141,7 +278,11 @@ fn append(data: &[u8], a: &Annotation, limits: &Limits) -> Result<Vec<u8>, SaveE
     }
     let page_id = doc.page_iter().nth(a.page).ok_or(SaveError::NoPage)?;
     let mut inc = IncrementalDocument::create_from(data.to_vec(), doc);
-    let annot = annot_dict(a, page_id)?;
+    let (mut annot, ap) = annot_dict(a, lines, opacity, page_id)?;
+    if let Some(ap) = ap {
+        let ap_id = inc.new_document.add_object(ap);
+        annot.set("AP", dictionary! { "N" => ap_id });
+    }
     let annot_id = inc.new_document.add_object(annot);
     inc.opt_clone_object_to_new_document(page_id)
         .map_err(|_| SaveError::Unsupported)?;
