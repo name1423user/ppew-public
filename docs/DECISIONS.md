@@ -428,3 +428,8 @@ AC-028（全ページ表示で 500MB 以下）から逆に決める（空の画�
 - 捨てた案: OCR の基準を黙って「2回目以降」と読み替える（字面と違う）、Vision をやめて別のエンジンにする（依存の追加が大きい）、M1 を不合格として止める（見本待ちの部分が多く、止める意味が小さい）。
 - 覆すとき: PD-M4-5b（OCR の画面）、POC-004 の実物の見本での再判定、SPEC:74。
 
+## D-128 ppew-pdf に既存の workspace 依存 zeroize を足す（仮決め（自走）、2026-12-14、PD-M2-5c）
+- 決めたこと: `crates/ppew-pdf/Cargo.toml` に `zeroize.workspace = true`。パスワードのダイアログが `load::open_hayro_with_password`（`Zeroizing<String>` を取る）を呼ぶため。新しい crate ではなく、ppew-pdfcore が使っている版と同じ。
+- 捨てた案: ppew-pdfcore の `load` に `pub use zeroize::Zeroizing;`（公開 API の追加で、再公開の型が増える）。
+- 覆すとき: crates/ppew-pdf/Cargo.toml。
+
