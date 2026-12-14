@@ -518,3 +518,13 @@ fn values_save_changes_deletes_kinds_it_cannot_create() {
         assert_eq!(d.get_page_annotations(d.get_pages()[&1]).unwrap().len(), 3);
     }
 }
+
+#[test]
+fn values_note_icon_side_is_the_shorter_of_width_and_height() {
+    // 幅 50・高さ 15: 一辺は 15、左上（y = 35 - 15）。
+    let n = ann(AnnotationKind::Note, [10.0, 20.0, 60.0, 35.0]);
+    let saved = append_annotation(&fx::text_en(), &n, &Limits::default()).unwrap();
+    let c = last_ap(&saved).2;
+    assert!(c.contains("10.000 20.000 15.000 15.000 re B\n"), "{c}");
+    assert!(c.contains("13.000 26.000 m 22.000 26.000 l S\n"), "{c}");
+}

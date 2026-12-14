@@ -177,3 +177,4 @@
 | crates/ppew-pdfcore/src/sign/verify.rs | `check`（署名者の証明書を探す `issuer && serial` の `\|\|`） | untested | 自作の署名では署名者の証明書が鎖の先頭で、先頭より前に発行者か番号だけ同じ証明書がある署名を作れない |
 | crates/ppew-pdfcore/src/model.rs | `Model::empty`（`Default::default()` への置換） | equivalent | `empty` の本体が `Self::default()` で、置換後と同一 |
 | crates/ppew-pdfcore/src/save/mod.rs | `stamp_appearance`（`em > 0` を `>=`） | equivalent | 増えるのは em == 0（全文字の送り幅が 0）だけ。`>=` は `w*0.85*1000/0 = inf` と `h*0.5` の min、元は `h` と `h*0.5` の min で、どちらも `h*0.5`（PD-M3-2g-b） |
+| crates/ppew-pdfcore/src/save/mod.rs | `shape_appearance`（`wing` の `0.5 * sign` を `/`） | equivalent | `wing` を呼ぶのは `1.0` と `-1.0` だけで、±1 では `0.5 / sign` と `0.5 * sign` が同じ値（PD-M3-2g-c） |
