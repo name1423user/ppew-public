@@ -8,6 +8,7 @@ pub mod form;
 pub mod load;
 pub mod model;
 pub mod outline;
+pub mod pages;
 pub mod render;
 pub mod save;
 pub mod search;
