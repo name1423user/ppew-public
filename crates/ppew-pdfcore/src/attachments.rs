@@ -1,6 +1,6 @@
 //! 添付ファイルの一覧（PD-M2-7a、AC-027）。名前の木 /Names /EmbeddedFiles と、FileAttachment 注釈の
 //! /FS を読む。**中身（ストリーム本体）は読まない**。名前・説明・宣言された種類（/Subtype）・
-//! 宣言された大きさ（/Params /Size）だけを返す。取り出しは PD-M2-7b。通信しない。
+//! 宣言された大きさ（/Params /Size）だけを返す。`extract` が中身を返す（PD-M2-7b）。通信しない。
 
 use std::collections::HashSet;
 
@@ -22,6 +22,8 @@ pub struct AttachmentOptions {
     pub max_name_bytes: usize,
     /// 調べる注釈の総数。
     pub max_annots: usize,
+    /// 取り出し（`extract`）の展開後のバイト数。
+    pub max_extract_bytes: usize,
 }
 
 impl Default for AttachmentOptions {
@@ -30,6 +32,7 @@ impl Default for AttachmentOptions {
             max_items: MAX_ATTACHMENTS,
             max_name_bytes: MAX_NAME_BYTES,
             max_annots: crate::actions::MAX_ANNOTS,
+            max_extract_bytes: MAX_EXTRACT_BYTES,
         }
     }
 }
@@ -55,6 +58,13 @@ pub struct Attachment {
 
 /// 添付の一覧。無ければ空。
 pub fn attachments(doc: &Document, opts: &AttachmentOptions) -> Result<Vec<Attachment>, OpenError> {
+    Ok(collect(doc, opts)?.into_iter().map(|(a, _)| a).collect())
+}
+
+/// 添付（と中身のストリームの番号）。
+type Found = (Attachment, Option<ObjectId>);
+
+fn collect(doc: &Document, opts: &AttachmentOptions) -> Result<Vec<Found>, OpenError> {
     let mut out = Vec::new();
     let aopts = ActionOptions {
         max_target_bytes: opts.max_name_bytes,
@@ -142,11 +152,7 @@ pub fn attachments(doc: &Document, opts: &AttachmentOptions) -> Result<Vec<Attac
     Ok(out)
 }
 
-fn add(
-    out: &mut Vec<Attachment>,
-    opts: &AttachmentOptions,
-    a: Attachment,
-) -> Result<(), OpenError> {
+fn add(out: &mut Vec<Found>, opts: &AttachmentOptions, a: Found) -> Result<(), OpenError> {
     if out.len() >= opts.max_items {
         return Err(OpenError::TooLarge(Limit::Attachments));
     }
@@ -161,7 +167,7 @@ fn from_filespec(
     fallback: &str,
     opts: &AttachmentOptions,
     aopts: &ActionOptions,
-) -> Result<Attachment, OpenError> {
+) -> Result<Found, OpenError> {
     let name = filespec_name(doc, fs, aopts)?.unwrap_or_else(|| fallback.to_owned());
     let description = match fs
         .get(b"Desc")
@@ -176,14 +182,14 @@ fn from_filespec(
         None => None,
     };
     // 中身のストリームは辞書だけ見る（content には触れない）
-    let stream = fs
+    let (stream_id, stream) = fs
         .get(b"EF")
         .ok()
         .and_then(|o| doc.dereference(o).ok())
         .and_then(|(_, o)| o.as_dict().ok())
         .and_then(|ef| ef.get(b"UF").or_else(|_| ef.get(b"F")).ok())
         .and_then(|o| doc.dereference(o).ok())
-        .and_then(|(_, o)| o.as_stream().ok());
+        .map_or((None, None), |(id, o)| (id, o.as_stream().ok()));
     let mime = stream
         .and_then(|s| s.dict.get(b"Subtype").and_then(Object::as_name).ok())
         .map(|n| String::from_utf8_lossy(n).into_owned());
@@ -193,13 +199,59 @@ fn from_filespec(
         .and_then(|(_, o)| o.as_dict().ok())
         .and_then(|p| p.get(b"Size").and_then(Object::as_i64).ok())
         .and_then(|n| u64::try_from(n).ok());
-    Ok(Attachment {
+    let a = Attachment {
         name,
         source,
         description,
         mime,
         size,
-    })
+    };
+    Ok((a, stream_id.filter(|_| stream.is_some())))
+}
+
+/// 取り出しの上限（展開後のバイト数）の既定。
+pub const MAX_EXTRACT_BYTES: usize = 256 << 20;
+
+/// 添付の中身を返す（展開済み。暗号化は開いた時点で復号済み）。`att` は `attachments` が返した物。
+/// 展開の途中で `max_bytes` を超えたら `TooLarge(Extract)`。宣言された大きさは信じず、実サイズを返す。
+/// 開かない・実行しない。保存は呼び出し側。
+pub fn extract(
+    doc: &Document,
+    att: &Attachment,
+    opts: &AttachmentOptions,
+) -> Result<Vec<u8>, OpenError> {
+    let id = collect(doc, opts)?
+        .into_iter()
+        .find(|(a, _)| a == att)
+        .and_then(|(_, id)| id)
+        .ok_or(OpenError::Invalid)?;
+    let stream = doc
+        .get_object(id)
+        .and_then(Object::as_stream)
+        .map_err(|_| OpenError::Invalid)?;
+    stream
+        .decompressed_content_with_limit(opts.max_extract_bytes)
+        .map_err(|e| match e {
+            lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded { .. }) => {
+                OpenError::TooLarge(Limit::Extract)
+            }
+            _ => OpenError::Invalid,
+        })
+}
+
+/// 保存用の安全な名前。パス区切り・制御文字を落とし、`..` と先頭のドットをなくす。空なら `attachment`。
+pub fn safe_file_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .collect();
+    let t = cleaned.trim().trim_start_matches('.').trim();
+    if t.is_empty() {
+        "attachment".into()
+    } else {
+        t.chars().take(200).collect()
+    }
 }
 
 #[cfg(test)]
@@ -378,5 +430,104 @@ mod tests {
             attachments(&d, &o(1)),
             Err(OpenError::TooLarge(Limit::Annots))
         );
+    }
+
+    fn flate(data: &[u8]) -> Vec<u8> {
+        let mut s = lopdf::Stream::new(Dictionary::new(), data.to_vec());
+        s.compress().expect("compress");
+        s.content
+    }
+
+    /// 本体を持つ PDF。`streams` は (番号, 辞書の追加, 中身)。
+    fn with_streams(streams: &[(u32, &str, &[u8])], names: &str) -> Document {
+        let mut b = String::from("%PDF-1.7\n");
+        let mut objs: Vec<(u32, Vec<u8>)> = vec![
+            (
+                1,
+                b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles 20 0 R >> >>".to_vec(),
+            ),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+            (
+                3,
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".to_vec(),
+            ),
+            (20, format!("<< /Names [{names}] >>").into_bytes()),
+        ];
+        for (n, extra, data) in streams {
+            let mut v = format!(
+                "<< /Type /EmbeddedFile {extra} /Length {} >>\nstream\n",
+                data.len()
+            )
+            .into_bytes();
+            v.extend_from_slice(data);
+            v.extend_from_slice(b"\nendstream");
+            objs.push((*n, v));
+        }
+        let mut out = std::mem::take(&mut b).into_bytes();
+        for (n, body) in objs {
+            out.extend_from_slice(format!("{n} 0 obj\n").as_bytes());
+            out.extend_from_slice(&body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        out.extend_from_slice(b"trailer\n<< /Root 1 0 R /Size 99 >>\n");
+        open_lopdf(&out, "", &Limits::default()).expect("open")
+    }
+
+    #[test]
+    fn attachments_extract_plain_and_flate_and_fake_size() {
+        let plain = b"hello compressed ".repeat(50);
+        let z = flate(&plain);
+        let d = with_streams(
+            &[
+                (31, "/Params << /Size 3 >>", b"plain bytes"),
+                (32, "/Filter /FlateDecode", &z),
+            ],
+            "(k1) << /F (a.txt) /EF << /F 31 0 R >> >> (k2) << /F (b.txt) /EF << /F 32 0 R >> >>",
+        );
+        let o = AttachmentOptions::default();
+        let v = attachments(&d, &o).expect("list");
+        assert_eq!(v.len(), 2);
+        assert_eq!(extract(&d, &v[0], &o).expect("a"), b"plain bytes");
+        assert_eq!(extract(&d, &v[1], &o).expect("b"), plain);
+    }
+
+    #[test]
+    fn attachments_extract_limit_exact_and_over() {
+        let z = flate(&[7u8; 1000]);
+        let d = with_streams(
+            &[(31, "/Filter /FlateDecode", &z)],
+            "(k) << /F (a.bin) /EF << /F 31 0 R >> >>",
+        );
+        let o = |n| AttachmentOptions {
+            max_extract_bytes: n,
+            ..Default::default()
+        };
+        let a = attachments(&d, &o(1000)).expect("l").remove(0);
+        assert_eq!(extract(&d, &a, &o(1000)).expect("ok").len(), 1000);
+        assert_eq!(
+            extract(&d, &a, &o(999)),
+            Err(OpenError::TooLarge(Limit::Extract))
+        );
+    }
+
+    #[test]
+    fn attachments_extract_without_stream_or_unknown_is_invalid() {
+        let d = with_streams(&[], "(k) << /F (a.txt) >>");
+        let o = AttachmentOptions::default();
+        let a = attachments(&d, &o).expect("l").remove(0);
+        assert_eq!(extract(&d, &a, &o), Err(OpenError::Invalid));
+    }
+
+    #[test]
+    fn attachments_safe_file_name_cases() {
+        assert_eq!(safe_file_name("../evil"), "evil");
+        assert_eq!(safe_file_name("..\\..\\evil.exe"), "evil.exe");
+        assert_eq!(safe_file_name("/etc/passwd"), "passwd");
+        assert_eq!(safe_file_name(".hidden"), "hidden");
+        assert_eq!(safe_file_name(".."), "attachment");
+        assert_eq!(safe_file_name(""), "attachment");
+        assert_eq!(safe_file_name("a/"), "attachment");
+        assert_eq!(safe_file_name("a\u{0}b\u{7}.txt"), "ab.txt");
+        assert_eq!(safe_file_name("資料😀.txt"), "資料😀.txt");
     }
 }
