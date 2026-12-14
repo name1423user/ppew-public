@@ -1,7 +1,7 @@
 //! 画像の署名（PD-M4-2a）。PNG・JPEG をスタンプ注釈の外観（/XObject /Image）として追記保存で置く。
 //! 画像は外部入力なので、バイト数・画素数・展開後の大きさを展開の前に計算して断る。
 //! shortcut: PNG は 8 ビット・インターレースなし（グレー・RGB・パレット・各アルファ付き）だけ。
-//! JPEG はデコードせずそのまま埋め込む（グレー・RGB）ので、背景の透明化はできない（デコーダの依存を足すとき）。
+//! JPEG は透明化しないときはデコードせずそのまま埋め込む（グレー・RGB）。透明化するときだけ zune-jpeg でデコードする。
 
 use lopdf::{Document, Object, Stream, dictionary};
 
@@ -26,7 +26,7 @@ enum Pixels {
 }
 
 /// 画像（PNG か JPEG）を署名として `annotation.rect`（`kind` は `Stamp`）に置く。`rotation` は度（反時計回り、中心まわり。
-/// 注釈の枠は回した後の外接）。`transparent_white` は白に近い色を透明にする（PNG だけ。JPEG は `Unsupported`）。
+/// 注釈の枠は回した後の外接）。`transparent_white` は白に近い色を透明にする（JPEG は一度デコードして /SMask にする）。
 pub fn append_image_stamp(
     data: &[u8],
     annotation: &Annotation,
@@ -55,10 +55,12 @@ fn prepare(bytes: &[u8], transparent: bool, limits: &Limits) -> Result<Prepared,
         return Err(SaveError::Invalid);
     }
     if bytes.starts_with(&[0xFF, 0xD8]) {
+        let p = jpeg(bytes, limits)?;
         if transparent {
-            return Err(SaveError::Unsupported);
+            jpeg_transparent(bytes, p, limits)
+        } else {
+            Ok(p)
         }
-        jpeg(bytes, limits)
     } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         png(bytes, transparent, limits)
     } else {
@@ -116,6 +118,45 @@ fn jpeg(b: &[u8], limits: &Limits) -> Result<Prepared, SaveError> {
         i += 2 + len;
     }
     Err(SaveError::Invalid)
+}
+
+/// JPEG をデコードして白を透明にする。大きさは `jpeg` で検査済みの画素数の上限内、デコーダにも幅・高さの上限を渡す。
+fn jpeg_transparent(b: &[u8], p: Prepared, limits: &Limits) -> Result<Prepared, SaveError> {
+    use zune_jpeg::zune_core::{
+        bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions,
+    };
+    let (w, h) = (p.w as usize, p.h as usize);
+    // RGB（3バイト）で出す分と、アルファ（1バイト）を足した大きさを展開の前に断る。
+    let need = w.checked_mul(h).and_then(|n| n.checked_mul(4));
+    if need.is_none_or(|n| n > limits.max_stream_bytes) {
+        return Err(SaveError::Invalid);
+    }
+    let opts = DecoderOptions::default()
+        .jpeg_set_out_colorspace(ColorSpace::RGB)
+        .set_max_width(w)
+        .set_max_height(h)
+        .set_strict_mode(false);
+    let mut dec = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(b), opts);
+    let rgb = guard_decode(|| dec.decode())?;
+    if rgb.len() != w * h * 3 {
+        return Err(SaveError::Invalid);
+    }
+    let alpha = rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|c| white_ramp(c[0].min(c[1]).min(c[2])))
+        .collect::<Vec<_>>();
+    let alpha = alpha.iter().any(|&a| a != 255).then_some(alpha);
+    Ok(Prepared {
+        w: p.w,
+        h: p.h,
+        pixels: Pixels::Rgb { rgb, alpha },
+    })
+}
+
+fn guard_decode<T, E>(f: impl FnOnce() -> Result<T, E>) -> Result<T, SaveError> {
+    f().map_err(|_| SaveError::Invalid)
 }
 
 fn png(b: &[u8], transparent: bool, limits: &Limits) -> Result<Prepared, SaveError> {
