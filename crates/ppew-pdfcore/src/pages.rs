@@ -63,16 +63,18 @@ const MAX_NAME_NODES: usize = 100_000;
 /// ページを編集中の PDF。操作は何回でも重ねられ、[`PageDoc::into_bytes`] で書き直して保存する。
 #[derive(Clone)]
 pub struct PageDoc {
-    doc: Document,
+    pub(crate) doc: Document,
     root: ObjectId,
     /// いまの並び。
-    pages: Vec<ObjectId>,
+    pub(crate) pages: Vec<ObjectId>,
     /// 開いたときの並び（並びが変わったかの判定）。
     original: Vec<ObjectId>,
     /// 消えた（または取り込まなかった）ページ。
     dead: HashSet<ObjectId>,
-    signed: bool,
-    limits: Limits,
+    pub(crate) signed: bool,
+    pub(crate) limits: Limits,
+    /// 開いた PDF のバイト数（結合・分割の上限の見積もり）。
+    pub(crate) input_bytes: usize,
 }
 
 impl PageDoc {
@@ -92,7 +94,13 @@ impl PageDoc {
             dead: HashSet::new(),
             signed,
             limits: limits.clone(),
+            input_bytes: data.len(),
         })
+    }
+
+    /// 開いた PDF のバイト数。
+    pub fn input_bytes(&self) -> usize {
+        self.input_bytes
     }
 
     pub fn page_count(&self) -> usize {
@@ -194,22 +202,8 @@ impl PageDoc {
         }
         other.check(pages)?;
         self.room(pages.len())?;
-        let base = self
-            .doc
-            .objects
-            .keys()
-            .map(|k| k.0)
-            .max()
-            .unwrap_or(0)
-            .max(self.doc.max_id);
-        let other_max = other
-            .doc
-            .objects
-            .keys()
-            .map(|k| k.0)
-            .max()
-            .unwrap_or(0)
-            .max(other.doc.max_id);
+        let base = self.next_base();
+        let other_max = other.next_base();
         let new_max = base.checked_add(other_max).ok_or(OpenError::Invalid)?;
         for (&(n, g), obj) in &other.doc.objects {
             let mut o = obj.clone();
@@ -289,6 +283,12 @@ impl PageDoc {
         Ok(out)
     }
 
+    /// 他の PDF の物を取り込むときの、番号のずらし幅（いまの最大の番号）。
+    pub(crate) fn next_base(&self) -> u32 {
+        let top = self.doc.objects.keys().map(|k| k.0).max().unwrap_or(0);
+        top.max(self.doc.max_id)
+    }
+
     fn check(&self, idx: &[usize]) -> Result<(), PageError> {
         let mut seen = HashSet::new();
         for &i in idx {
@@ -363,13 +363,13 @@ impl PageDoc {
         Ok(())
     }
 
-    fn annots(&self, page: ObjectId) -> Option<Vec<Object>> {
+    pub(crate) fn annots(&self, page: ObjectId) -> Option<Vec<Object>> {
         let v = self.doc.get_dictionary(page).ok()?.get(b"Annots").ok()?;
         Some(self.doc.dereference(v).ok()?.1.as_array().ok()?.clone())
     }
 
     /// しおりの項目すべて。循環は Invalid、数の上限超えは TooLarge。
-    fn outline_ids(&self) -> Result<Vec<ObjectId>, PageError> {
+    pub(crate) fn outline_ids(&self) -> Result<Vec<ObjectId>, PageError> {
         let first = |d: &Dictionary, k: &[u8]| d.get(k).ok().and_then(|o| o.as_reference().ok());
         let Some(root) = self
             .doc
@@ -469,7 +469,7 @@ fn flatten(doc: &mut Document, limits: &Limits) -> Result<(ObjectId, Vec<ObjectI
 }
 
 /// 参照の番号を `base` だけずらす（他の PDF の物を取り込むとき）。
-fn shift(o: &mut Object, base: u32) {
+pub(crate) fn shift(o: &mut Object, base: u32) {
     match o {
         Object::Reference(id) => id.0 += base,
         Object::Array(a) => a.iter_mut().for_each(|x| shift(x, base)),
@@ -508,18 +508,25 @@ fn array_dead(doc: &Document, v: &Object, dead: &HashSet<ObjectId>) -> bool {
         .is_some_and(|p| dead.contains(&p))
 }
 
-/// 名前（バイト列）のうち、消えたページを指すもの。/Dests の辞書と /Names の /Dests の木を調べる。
+/// 名前（バイト列）のうち、消えたページを指すもの。
 fn dead_names(doc: &Document, dead: &HashSet<ObjectId>) -> HashSet<Vec<u8>> {
-    let mut out = HashSet::new();
+    named_dests(doc)
+        .into_iter()
+        .filter(|(_, v)| array_dead(doc, v, dead))
+        .map(|(k, _)| k)
+        .collect()
+}
+
+/// 名前つき移動先の (名前, 値)。/Dests の辞書と /Names の /Dests の木を調べる（値は配列か /D を持つ辞書）。
+pub(crate) fn named_dests(doc: &Document) -> Vec<(Vec<u8>, Object)> {
+    let mut out = Vec::new();
     let Ok(cat) = doc.catalog() else { return out };
     fn dict_of<'a>(doc: &'a Document, o: &'a Object) -> Option<&'a Dictionary> {
         doc.dereference(o).ok()?.1.as_dict().ok()
     }
     if let Some(d) = cat.get(b"Dests").ok().and_then(|o| dict_of(doc, o)) {
         for (k, v) in d.iter() {
-            if array_dead(doc, v, dead) {
-                out.insert(k.clone());
-            }
+            out.push((k.clone(), v.clone()));
         }
     }
     let Some(tree) = cat
@@ -548,10 +555,8 @@ fn dead_names(doc: &Document, dead: &HashSet<ObjectId>) -> HashSet<Vec<u8>> {
             && let Ok(pairs) = o.as_array()
         {
             for kv in pairs.chunks(2) {
-                if let [Object::String(k, _), v] = kv
-                    && array_dead(doc, v, dead)
-                {
-                    out.insert(k.clone());
+                if let [Object::String(k, _), v] = kv {
+                    out.push((k.clone(), v.clone()));
                 }
             }
         }

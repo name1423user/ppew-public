@@ -457,7 +457,7 @@
 - [ ] **PD-M4-2b** T01-d 手書き（マウス・トラックパッド・ペン）・画像の署名の登録（設定の場所 SPEC:158）と配置｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf signature_ui`
 - [ ] **PD-M4-2c** T01-e 署名の検証結果の表示（署名ごとに「有効 / 署名後に変更あり / 確認できない」と署名者・日時、署名欄の状態）（AC-011、SPEC:123, 222）｜担当 pdf-ui｜検証 同上
 - [x] **PD-M4-3a** T02-a ページの並べ替え・回転・削除・空白ページと他 PDF のページの挿入・抽出（新しい PDF に）。しおりとリンクは残ったページについて保つ（AC-014、SPEC:126、PLAN:127-129）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore page_ops`
-- [ ] **PD-M4-3b** T02-b 結合、範囲・ページ数・しおりごとの分割（AC-015、SPEC:127）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore merge_split`
+- [x] **PD-M4-3b** T02-b 結合、範囲・ページ数・しおりごとの分割（AC-015、SPEC:127）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore merge_split`
 - [ ] **PD-M4-3c** T02-c 画面: ページ一覧のドラッグで並べ替え、右クリックで回転・削除・挿入・抽出（SPEC:103）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf page_list`（案）
 - [ ] **PD-M4-3d** T02-d 画面: 結合・分割の設定のダイアログ、起動画面の「結合」（SPEC:100, 107）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf merge_dialog`（案）
 - [ ] **PD-M4-3e**（D-052）3a・3b の mutants（書き直し保存を作る所）｜担当 grader → pdf-engine｜検証 印の無い missed 0件
