@@ -454,7 +454,7 @@
 - [x] **PD-M4-1b** T01-b 署名の見た目（名前・日付・画像）と、署名欄か任意の場所への署名（M1-5a の関数を使う）（AC-010、SPEC:122）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf sign_ui`（2026-12-14 済み: 画面＝コマンド検索の「署名する」→証明書・パスワード・名前・画像・キーチェーン→署名の場所（ドラッグ、署名欄のクリックの当たり判定は実装済み）→追記保存＋控え。**できなかった部分**: 既存の署名欄の列挙（pdfcore に API が無く、署名欄のクリックは未接続）、理由・場所（SignRequest に欄が無い）、ドラッグ中の枠の表示、最近の証明書の設定ファイルへの保存（メモリのみ）、署名の画像は左40%に重ねる簡易版、日本語の名前は Helvetica で `?`。目視は PROGRESS の手動確認待ち）
 - [ ] **PD-M4-1c** 外部ツールで確かめる: 画面の流れで署名した PDF を `pdfsig` で（Acrobat は手動確認待ち）｜担当 grader｜検証 PROGRESS に結果
 - [x] **PD-M4-2a** T01-c 画像の署名（PNG・JPEG、背景の透明化）と手書きの線をページに置く関数（画像も外部入力なので上限つき）（AC-013、SPEC:125）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore sign_image`（済。PNG は 8 ビット・非インターレースのみ、JPEG は透明化不可＝デコーダ依存が要る。手書きは append_ink）
-- [ ] **PD-M4-2b** T01-d 手書き（マウス・トラックパッド・ペン）・画像の署名の登録（設定の場所 SPEC:158）と配置｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf signature_ui`
+- [x] **PD-M4-2b** T01-d 手書き（マウス・トラックパッド・ペン）・画像の署名の登録（設定の場所 SPEC:158）と配置｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf signature_ui`
 - [ ] **PD-M4-2c** T01-e 署名の検証結果の表示（署名ごとに「有効 / 署名後に変更あり / 確認できない」と署名者・日時、署名欄の状態）（AC-011、SPEC:123, 222）｜担当 pdf-ui｜検証 同上
 - [x] **PD-M4-3a** T02-a ページの並べ替え・回転・削除・空白ページと他 PDF のページの挿入・抽出（新しい PDF に）。しおりとリンクは残ったページについて保つ（AC-014、SPEC:126、PLAN:127-129）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore page_ops`
 - [x] **PD-M4-3b** T02-b 結合、範囲・ページ数・しおりごとの分割（AC-015、SPEC:127）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore merge_split`
