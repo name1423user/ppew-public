@@ -17,6 +17,7 @@ use ppew_pdfcore::load::{
 use ppew_pdfcore::outline::{OutlineItem, OutlineOptions, outline as read_outline};
 use ppew_pdfcore::render::{RenderedPage, page_size, render_page};
 use ppew_pdfcore::search::{SearchHit, SearchOptions, search as search_pdf};
+use ppew_pdfcore::text_edit::{TextLine, page_text_blocks};
 use zeroize::Zeroizing;
 
 /// 開けなかったときの文言（SPEC AC-025）。理由に資料の文字を入れない。
@@ -81,6 +82,9 @@ pub type AttachmentsFn = dyn Fn() -> Result<Vec<Attachment>, OpenError> + Send +
 /// 添付の中身を取り出す（開かない。保存は画面側）。
 pub type ExtractFn = dyn Fn(&Attachment) -> Result<Vec<u8>, OpenError> + Send + Sync;
 
+/// 1ページの文字の行（注釈の文字の選択用。検索と同じ `page_text_blocks`）。裏のスレッドから呼ぶ。
+pub type TextLinesFn = dyn Fn(usize) -> Result<Vec<TextLine>, OpenError> + Send + Sync;
+
 /// 開いた文書: 各ページの大きさ（pt）と、描く・検索する・しおりを読む関数。
 #[derive(Clone)]
 pub struct Doc {
@@ -91,6 +95,7 @@ pub struct Doc {
     pub actions: Arc<ActionsFn>,
     pub attachments: Arc<AttachmentsFn>,
     pub extract: Arc<ExtractFn>,
+    pub text_lines: Arc<TextLinesFn>,
 }
 
 /// 開いた結果。パスワードが要るときは、読んだバイト列を返す（再入力のたびに読み直さない）。
@@ -154,7 +159,11 @@ fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc
     if sizes.is_empty() {
         return Err(PasswordError::Open(OpenError::Invalid));
     }
-    let p = Arc::clone(&pdf);
+    let (p, lp) = (Arc::clone(&pdf), Arc::clone(&pdf));
+    let text_lines: Arc<TextLinesFn> = Arc::new(move |i| {
+        let blocks = page_text_blocks(&lp, i, &Limits::default())?;
+        Ok(blocks.into_iter().flat_map(|b| b.lines).collect())
+    });
     let render: Arc<RenderFn> = Arc::new(move |i, scale| render_page(&p, i, scale, &limits));
     let search: Arc<SearchFn> = Arc::new(move |q, case_sensitive| {
         let opts = SearchOptions {
@@ -200,6 +209,7 @@ fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc
         actions,
         attachments,
         extract,
+        text_lines,
     })
 }
 
