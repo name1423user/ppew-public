@@ -6,6 +6,7 @@
 
 use lopdf::{Dictionary, IncrementalDocument, Object, Stream, dictionary};
 
+use crate::font_embed::{self, EmbeddedFont};
 use crate::load::{Limits, OpenError, guard, open_for_edit};
 
 /// 足せる注釈の種類（PDF 標準の注釈。見た目は表示側が作る）。
@@ -21,6 +22,33 @@ pub enum AnnotationKind {
     Underline,
     /// 取り消し線（`StrikeOut`）。
     StrikeOut,
+    /// 手書き（`Ink`）。`append_ink` で足す。
+    Ink,
+    /// 文字（`FreeText`）。`append_freetext` で足す。
+    FreeText,
+}
+
+/// 手書き1注釈の線数の上限。
+pub const MAX_INK_STROKES: usize = 256;
+/// 手書き1注釈の点数（全部の線の合計）の上限。
+pub const MAX_INK_POINTS: usize = 65536;
+
+/// 注釈の種類ごとの追加の入力（外観の元）。
+enum Spec<'a> {
+    Plain,
+    Markup {
+        lines: &'a [[f32; 4]],
+        opacity: f32,
+    },
+    Ink {
+        strokes: &'a [Vec<[f32; 2]>],
+        width: f32,
+        opacity: f32,
+    },
+    FreeText {
+        font: &'a EmbeddedFont,
+        size: f32,
+    },
 }
 
 /// 1つの注釈に持たせられる行（QuadPoints の組）の上限。
@@ -107,11 +135,10 @@ fn norm([x1, y1, x2, y2]: [f32; 4]) -> [f32; 4] {
     [x1.min(x2), y1.min(y2), x1.max(x2), y1.max(y2)]
 }
 
-/// 注釈の辞書と、あれば外観ストリーム。`lines` はマーカー系の各行（空なら `a.rect` の1行）。
+/// 注釈の辞書と、あれば外観ストリーム。`spec` は種類ごとの追加の入力。
 fn annot_dict(
     a: &Annotation,
-    lines: &[[f32; 4]],
-    opacity: f32,
+    spec: &Spec,
     page: lopdf::ObjectId,
 ) -> Result<(Dictionary, Option<Stream>), SaveError> {
     let finite = a.rect.iter().chain(&a.color).all(|v| v.is_finite());
@@ -132,9 +159,94 @@ fn annot_dict(
         AnnotationKind::Note => {
             d.set("Subtype", "Text");
             d.set("Name", "Note");
+            d.set("Open", false);
+            ap = Some(note_appearance(&[l, b, r, t], &a.color));
         }
         AnnotationKind::Square => d.set("Subtype", "Square"),
+        AnnotationKind::Ink => {
+            let Spec::Ink {
+                strokes,
+                width,
+                opacity,
+            } = *spec
+            else {
+                return Err(SaveError::Invalid);
+            };
+            let n: usize = strokes.iter().map(Vec::len).sum();
+            let ok = (1..=MAX_INK_STROKES).contains(&strokes.len())
+                && n <= MAX_INK_POINTS
+                && strokes.iter().all(|s| !s.is_empty())
+                && strokes.iter().flatten().flatten().all(|v| v.is_finite())
+                && width.is_finite()
+                && width > 0.0
+                && width <= MAX_STROKE_WIDTH
+                && (0.0..=1.0).contains(&opacity);
+            if !ok {
+                return Err(SaveError::Invalid);
+            }
+            let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+            for p in strokes.iter().flatten() {
+                for i in 0..2 {
+                    lo[i] = lo[i].min(p[i]);
+                    hi[i] = hi[i].max(p[i]);
+                }
+            }
+            let h = width / 2.0;
+            let rect = [lo[0] - h, lo[1] - h, hi[0] + h, hi[1] + h];
+            d.set("Rect", reals(&rect));
+            d.set("Subtype", "Ink");
+            d.set(
+                "InkList",
+                Object::Array(
+                    strokes
+                        .iter()
+                        .map(|s| reals(&s.iter().flatten().copied().collect::<Vec<f32>>()))
+                        .collect(),
+                ),
+            );
+            d.set("BS", dictionary! { "W" => f64::from(width) });
+            d.set("CA", Object::Real(f64::from(opacity)));
+            ap = Some(ink_appearance(strokes, width, &rect, &a.color, opacity));
+        }
+        AnnotationKind::FreeText => {
+            let Spec::FreeText { font, size } = *spec else {
+                return Err(SaveError::Invalid);
+            };
+            if !(size.is_finite() && size > 0.0 && size <= MAX_STROKE_WIDTH) {
+                return Err(SaveError::Invalid);
+            }
+            let [cr, cg, cb] = a.color;
+            d.set("Subtype", "FreeText");
+            d.set(
+                "DA",
+                Object::string_literal(format!(
+                    "/{} {size:.3} Tf {cr:.3} {cg:.3} {cb:.3} rg",
+                    font.resource_name()
+                )),
+            );
+            d.set(
+                "DS",
+                Object::string_literal(format!(
+                    "font: {size:.3}pt; color: #{:02X}{:02X}{:02X}",
+                    hex(cr),
+                    hex(cg),
+                    hex(cb)
+                )),
+            );
+            // 文字の色は /DA に持たせ、/C（枠・背景の色）は置かない。
+            d.remove(b"C");
+            ap = Some(freetext_appearance(
+                &a.contents,
+                font,
+                size,
+                &[l, b, r, t],
+                &a.color,
+            )?);
+        }
         k => {
+            let Spec::Markup { lines, opacity } = *spec else {
+                return Err(SaveError::Invalid);
+            };
             let ok = !lines.is_empty()
                 && lines.len() <= MAX_MARKUP_LINES
                 && lines.iter().flatten().all(|v| v.is_finite())
@@ -178,6 +290,106 @@ fn annot_dict(
         }
     }
     Ok((d, ap))
+}
+
+/// 手書き・文字の太さ・大きさの上限（異常な値を断る）。
+const MAX_STROKE_WIDTH: f32 = 1000.0;
+
+fn hex(c: f32) -> u8 {
+    (c.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+fn form(rect: &[f32; 4], content: String, resources: Dictionary) -> Stream {
+    Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => reals(rect),
+            "Resources" => resources,
+        },
+        content.into_bytes(),
+    )
+}
+
+fn gs_resources(opacity: f32) -> Dictionary {
+    let op = f64::from(opacity);
+    dictionary! { "ExtGState" => dictionary! { "GS" => dictionary! {
+        "Type" => "ExtGState", "CA" => op, "ca" => op,
+    } } }
+}
+
+/// 付箋のアイコン: `rect` の左上に正方形（色は注釈の色）と3本の線。
+fn note_appearance(rect: &[f32; 4], color: &[f32; 3]) -> Stream {
+    let [l, b, r, t] = *rect;
+    let s = (r - l).min(t - b).max(0.0);
+    let (x, y) = (l, t - s);
+    let [cr, cg, cb] = *color;
+    let mut c = format!("{cr:.3} {cg:.3} {cb:.3} rg 0 G 0.5 w {x:.3} {y:.3} {s:.3} {s:.3} re B\n");
+    for i in 1..=3 {
+        let ly = y + s * (0.2 + 0.2 * f64::from(i) as f32);
+        c.push_str(&format!(
+            "{:.3} {ly:.3} m {:.3} {ly:.3} l S\n",
+            x + s * 0.2,
+            x + s * 0.8
+        ));
+    }
+    form(rect, c, Dictionary::new())
+}
+
+/// 手書きの外観: 丸い端・丸い継ぎ目の折れ線（1点だけの線は点になる）。
+fn ink_appearance(
+    strokes: &[Vec<[f32; 2]>],
+    width: f32,
+    rect: &[f32; 4],
+    color: &[f32; 3],
+    opacity: f32,
+) -> Stream {
+    let [cr, cg, cb] = *color;
+    let mut c = format!("/GS gs {cr:.3} {cg:.3} {cb:.3} RG {width:.3} w 1 J 1 j\n");
+    for s in strokes {
+        for (i, p) in s.iter().enumerate() {
+            c.push_str(&format!(
+                "{:.3} {:.3} {}\n",
+                p[0],
+                p[1],
+                if i == 0 { "m" } else { "l" }
+            ));
+        }
+        if s.len() == 1 {
+            c.push_str(&format!("{:.3} {:.3} l\n", s[0][0], s[0][1]));
+        }
+        c.push_str("S\n");
+    }
+    form(rect, c, gs_resources(opacity))
+}
+
+/// 文字の外観。改行で行を分け、左上から並べる（折り返しはしない: 呼び出し側が行を決める）。
+/// 枠の外は切る。フォントは呼び出し側が [`append`] で足す。
+fn freetext_appearance(
+    text: &str,
+    font: &EmbeddedFont,
+    size: f32,
+    rect: &[f32; 4],
+    color: &[f32; 3],
+) -> Result<Stream, SaveError> {
+    let [l, b, r, t] = *rect;
+    let [cr, cg, cb] = *color;
+    let mut c = format!(
+        "{l:.3} {b:.3} {:.3} {:.3} re W n BT /{} {size:.3} Tf {cr:.3} {cg:.3} {cb:.3} rg\n",
+        r - l,
+        t - b,
+        font.resource_name()
+    );
+    for (i, line) in text.split('\n').enumerate() {
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        let y = t - size * (1.0 + 1.2 * i as f32);
+        c.push_str(&format!("1 0 0 1 {l:.3} {y:.3} Tm {}\n", font.show(line)?));
+    }
+    c.push_str("ET");
+    Ok(form(rect, c, Dictionary::new()))
 }
 
 /// 外観ストリーム（Form XObject）。マーカーは Multiply で重ねて文字を隠さない。
@@ -236,7 +448,68 @@ pub fn append_annotation(
     limits: &Limits,
 ) -> Result<Vec<u8>, SaveError> {
     let lines = [annotation.rect];
-    guard(|| Ok(append(data, annotation, &lines, 1.0, limits))).map_err(SaveError::from)?
+    let spec = match annotation.kind {
+        AnnotationKind::Highlight | AnnotationKind::Underline | AnnotationKind::StrikeOut => {
+            Spec::Markup {
+                lines: &lines,
+                opacity: 1.0,
+            }
+        }
+        // 手書き・文字は専用の関数で足す。
+        AnnotationKind::Ink | AnnotationKind::FreeText => return Err(SaveError::Invalid),
+        _ => Spec::Plain,
+    };
+    guard(|| Ok(append(data, annotation, &spec, limits))).map_err(SaveError::from)?
+}
+
+/// 手書き（`Ink`）を足す。`strokes` は線の並び（各線は `[x, y]` の点列、1〜`MAX_INK_STROKES` 本・合計 `MAX_INK_POINTS` 点まで）、
+/// `width` は線の太さ（0 より大きく 1000 まで）、`opacity` は 0〜1。`annotation.rect` は使わない（点の外接＋線幅の半分になる）。
+pub fn append_ink(
+    data: &[u8],
+    annotation: &Annotation,
+    strokes: &[Vec<[f32; 2]>],
+    width: f32,
+    opacity: f32,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
+    if annotation.kind != AnnotationKind::Ink
+        || crate::model::check_len(&annotation.contents).is_err()
+    {
+        return Err(SaveError::Invalid);
+    }
+    let spec = Spec::Ink {
+        strokes,
+        width,
+        opacity,
+    };
+    guard(|| Ok(append(data, annotation, &spec, limits))).map_err(SaveError::from)?
+}
+
+/// 文字（`FreeText`）を足す。`annotation.contents` が表示する文字（改行で行を分ける。折り返しはしない）、`annotation.rect` が枠、
+/// `annotation.color` が文字の色。`font` は TrueType（.ttf）のバイト列で、使う文字だけを部分化して外観に埋め込む
+/// （[`font_embed`]）。`font_name` は PostScript 名（英数字と `-`）、`size` はポイント（0 より大きく 1000 まで）。
+/// 文字が空・フォントに無い文字があるときはエラー。
+pub fn append_freetext(
+    data: &[u8],
+    annotation: &Annotation,
+    font: &[u8],
+    font_name: &str,
+    size: f32,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
+    if annotation.kind != AnnotationKind::FreeText
+        || crate::model::check_len(&annotation.contents).is_err()
+    {
+        return Err(SaveError::Invalid);
+    }
+    let shown: String = annotation
+        .contents
+        .chars()
+        .filter(|c| !matches!(c, '\n' | '\r'))
+        .collect();
+    let font = font_embed::embed_subset(font, font_name, &shown)?;
+    let spec = Spec::FreeText { font: &font, size };
+    guard(|| Ok(append(data, annotation, &spec, limits))).map_err(SaveError::from)?
 }
 
 /// マーカー・下線・取り消し線を、複数行（各行 `[x1,y1,x2,y2]`、1〜`MAX_MARKUP_LINES`）と透明度（0〜1）つきで足す。
@@ -254,16 +527,11 @@ pub fn append_markup(
     if lines.iter().any(|q| crate::model::check_rect(q).is_err()) {
         return Err(SaveError::Invalid);
     }
-    guard(|| Ok(append(data, annotation, lines, opacity, limits))).map_err(SaveError::from)?
+    let spec = Spec::Markup { lines, opacity };
+    guard(|| Ok(append(data, annotation, &spec, limits))).map_err(SaveError::from)?
 }
 
-fn append(
-    data: &[u8],
-    a: &Annotation,
-    lines: &[[f32; 4]],
-    opacity: f32,
-    limits: &Limits,
-) -> Result<Vec<u8>, SaveError> {
+fn append(data: &[u8], a: &Annotation, spec: &Spec, limits: &Limits) -> Result<Vec<u8>, SaveError> {
     // lopdf は `%PDF-` の前のゴミを除いた位置で xref の場所を数えるので、前にゴミがある物は断る。
     if !data.starts_with(b"%PDF-") {
         return Err(SaveError::Unsupported);
@@ -278,8 +546,14 @@ fn append(
     }
     let page_id = doc.page_iter().nth(a.page).ok_or(SaveError::NoPage)?;
     let mut inc = IncrementalDocument::create_from(data.to_vec(), doc);
-    let (mut annot, ap) = annot_dict(a, lines, opacity, page_id)?;
-    if let Some(ap) = ap {
+    let (mut annot, ap) = annot_dict(a, spec, page_id)?;
+    if let Some(mut ap) = ap {
+        if let Spec::FreeText { font, .. } = spec {
+            let type0 = font_embed::add_objects(&mut inc.new_document, font);
+            if let Ok(Object::Dictionary(res)) = ap.dict.get_mut(b"Resources") {
+                res.set("Font", dictionary! { font.resource_name() => type0 });
+            }
+        }
         let ap_id = inc.new_document.add_object(ap);
         annot.set("AP", dictionary! { "N" => ap_id });
     }
