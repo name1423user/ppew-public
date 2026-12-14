@@ -16,6 +16,9 @@ fn viewer(n: usize) -> Viewer {
         render,
         search: Arc::new(|_, _| Ok(vec![])),
         outline: Arc::new(|| Ok(vec![])),
+        actions: Arc::new(|| Ok(vec![])),
+        attachments: Arc::new(|| Ok(vec![])),
+        extract: Arc::new(|_| Ok(vec![])),
     })
 }
 

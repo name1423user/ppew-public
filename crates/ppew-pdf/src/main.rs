@@ -3,6 +3,8 @@
 // 配布版を Windows でダブルクリックしたとき、黒いコンソール窓を出さない。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod attachments_ui;
+mod link_confirm;
 mod navigation;
 mod page_view;
 mod password_dialog;
@@ -24,8 +26,10 @@ use gpui::{
     MouseButton, ObjectFit, Pixels, ScrollEvent, SharedString, TitlebarOptions, UTF16Selection,
     Window, WindowBounds, WindowOptions, canvas, div, img, prelude::*, px, size,
 };
+use link_confirm::{Pending, Plan};
 use navigation::{OutlineState, parse_page_input};
 use password_dialog::{PasswordDialog, Phase, Purpose, Submit};
+use ppew_pdfcore::attachments::Attachment;
 use ppew_ui::line_input::LineInput;
 use ppew_ui::{panel, theme};
 use search_ui::SearchState;
@@ -63,6 +67,12 @@ struct PdfApp {
     state: State,
     panels: Panels,
     tab: LeftTab,
+    /// 開いている PDF のあるフォルダ（他のファイルを開く先の基準）。
+    base_dir: Option<PathBuf>,
+    actions: Vec<ppew_pdfcore::actions::ActionItem>,
+    /// 添付の一覧。None は読み込み中。
+    attachments: Option<Result<Vec<Attachment>, ppew_pdfcore::load::OpenError>>,
+    save: attachments_ui::SaveState,
     focus: FocusHandle,
     focused: bool,
     /// 中央の表示領域の大きさ（論理 px）。操作の計算に使う。
@@ -80,6 +90,10 @@ impl PdfApp {
             state,
             panels: Panels::default(),
             tab: LeftTab::default(),
+            base_dir: None,
+            actions: Vec::new(),
+            attachments: None,
+            save: attachments_ui::SaveState::Idle,
             focus: cx.focus_handle(),
             focused: false,
             view_px: (800.0, 600.0),
@@ -90,6 +104,7 @@ impl PdfApp {
         let Some(path) = path else {
             return Self::blank(State::NoFile, cx);
         };
+        let base_dir = path.parent().map(PathBuf::from);
         // 読み込みと描画は裏で行い、画面の入力を止めない。
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -113,14 +128,29 @@ impl PdfApp {
             });
         })
         .detach();
-        Self::blank(State::Loading, cx)
+        let mut app = Self::blank(State::Loading, cx);
+        app.base_dir = base_dir;
+        app
     }
 
-    /// しおりを裏で読む。
+    /// しおり・リンク・添付を裏で読む（パスワード付きでも、開いた文書から読む）。
     fn load_outline(&mut self, cx: &mut Context<Self>) {
         let State::Ready(v) = &self.state else {
             return;
         };
+        let (acts, atts) = (Arc::clone(&v.doc.actions), Arc::clone(&v.doc.attachments));
+        cx.spawn(async move |this, cx| {
+            let (a, b) = cx
+                .background_executor()
+                .spawn(async move { (acts(), atts()) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.actions = a.unwrap_or_default();
+                app.attachments = Some(b);
+                cx.notify();
+            });
+        })
+        .detach();
         let (f, n) = (Arc::clone(&v.doc.outline), v.page_count());
         cx.spawn(async move |this, cx| {
             let r = cx.background_executor().spawn(async move { f() }).await;
@@ -234,6 +264,122 @@ impl PdfApp {
             Err(e) => dialog.finish(Err(e)),
         }
         cx.notify();
+    }
+
+    /// リンクのクリック。実行は確認の後だけ（C-8）。
+    fn click_link(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.actions.get(index) else {
+            return;
+        };
+        match Plan::of(item, self.base_dir.as_deref()) {
+            Plan::Ask(Pending::OpenUrl(url)) => ppew_ui::link::confirm_open(&url, window, cx),
+            Plan::Ask(Pending::OpenFile(path)) => {
+                let (title, detail) = link_confirm::file_prompt(&path);
+                let answer = window.prompt(
+                    gpui::PromptLevel::Info,
+                    title,
+                    Some(&detail),
+                    &[
+                        gpui::PromptButton::ok("開く"),
+                        gpui::PromptButton::cancel("キャンセル"),
+                    ],
+                    cx,
+                );
+                window
+                    .spawn(cx, async move |cx| {
+                        if answer.await == Ok(0) {
+                            let ok = Pending::OpenFile(path).approve();
+                            if let Pending::OpenFile(p) = ok.action() {
+                                let _ = cx.update(|_, cx| cx.open_with_system(p));
+                            }
+                        }
+                    })
+                    .detach();
+            }
+            Plan::Refuse => drop(window.prompt(
+                gpui::PromptLevel::Warning,
+                link_confirm::REFUSE_TITLE,
+                Some(link_confirm::REFUSE_DETAIL),
+                &[gpui::PromptButton::ok("閉じる")],
+                cx,
+            )),
+            Plan::Ignore => {}
+        }
+    }
+
+    /// 添付の「保存」: 保存先を OS の画面で選ぶ。
+    fn save_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(Ok(list)) = &self.attachments else {
+            return;
+        };
+        let Some(a) = list.get(index) else {
+            return;
+        };
+        let dir = self.base_dir.clone().unwrap_or_default();
+        let rx = cx.prompt_for_new_path(&dir, Some(&attachments_ui::suggested_name(a)));
+        self.save = attachments_ui::SaveState::Idle;
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = rx.await {
+                let _ = this.update(cx, |app, cx| app.after_pick(index, path, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn after_pick(&mut self, index: usize, path: PathBuf, cx: &mut Context<Self>) {
+        match attachments_ui::after_pick(index, path.clone(), path.exists()) {
+            attachments_ui::SaveStep::Ask(s) => {
+                self.save = s;
+                cx.notify();
+            }
+            attachments_ui::SaveStep::Write {
+                index, overwrite, ..
+            } => self.write_attachment(index, path, overwrite, cx),
+        }
+    }
+
+    fn write_attachment(
+        &mut self,
+        index: usize,
+        path: PathBuf,
+        overwrite: bool,
+        cx: &mut Context<Self>,
+    ) {
+        use ppew_pdfcore::load::{Limit, OpenError};
+        let (State::Ready(v), Some(Ok(list))) = (&self.state, &self.attachments) else {
+            return;
+        };
+        let Some(att) = list.get(index).cloned() else {
+            return;
+        };
+        let extract = Arc::clone(&v.doc.extract);
+        self.save = attachments_ui::SaveState::Idle;
+        cx.spawn(async move |this, cx| {
+            let r = cx
+                .background_executor()
+                .spawn(async move {
+                    let bytes = extract(&att).map_err(|e| match e {
+                        OpenError::TooLarge(Limit::Extract) => attachments_ui::SAVE_TOO_LARGE_TEXT,
+                        _ => attachments_ui::SAVE_FAILED_TEXT,
+                    })?;
+                    attachments_ui::write_file(&path, &bytes, overwrite).map_err(|e| {
+                        if e.kind() == std::io::ErrorKind::AlreadyExists {
+                            attachments_ui::EXISTS_TEXT
+                        } else {
+                            attachments_ui::SAVE_FAILED_TEXT
+                        }
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.save = attachments_ui::SaveState::Message(match r {
+                    Ok(()) => attachments_ui::SAVED_TEXT,
+                    Err(t) => t,
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn password_cancel(&mut self, cx: &mut Context<Self>) {
@@ -671,6 +817,25 @@ impl PdfApp {
                                 }),
                         );
                     }
+                    // リンクの範囲（後のものが上）。押すと確認してから開く。
+                    for lb in
+                        link_confirm::link_boxes(&self.actions, b.page, v.doc.sizes[b.page], scale)
+                    {
+                        let i = lb.index;
+                        page = page.child(
+                            div()
+                                .id(("link", i))
+                                .absolute()
+                                .left(px(lb.x))
+                                .top(px(lb.y))
+                                .w(px(lb.w))
+                                .h(px(lb.h))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    app.click_link(i, window, cx)
+                                })),
+                        );
+                    }
                     canvas = canvas.child(page);
                 }
                 div()
@@ -746,6 +911,7 @@ impl PdfApp {
             LeftTab::Pages => self.pages_list(body, cx),
             LeftTab::Outline => self.outline_list(body, cx),
             LeftTab::Search => self.search_list(body, cx),
+            LeftTab::Attachments => self.attachments_list(body, cx),
         };
         div()
             .w(px(ui_layout::LEFT_W))
@@ -810,6 +976,58 @@ impl PdfApp {
                 Some(p) => row.on_click(cx.listener(move |app, _, _, cx| app.go_to(p, cx))),
                 None => row.text_color(theme::TEXT_MUTED).cursor_default(),
             });
+        }
+        body
+    }
+
+    fn attachments_list(&self, body: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        use attachments_ui::SaveState;
+        let Some(r) = &self.attachments else {
+            return body.child(panel::hint("読み込んでいます…"));
+        };
+        if let Some(t) = attachments_ui::list_notice(r) {
+            return body.child(panel::hint(t));
+        }
+        let mut body = body.gap_1();
+        match &self.save {
+            SaveState::Idle => {}
+            SaveState::Message(t) => body = body.child(panel::hint(*t)),
+            SaveState::AskOverwrite { index, path } => {
+                let (i, path) = (*index, path.clone());
+                body =
+                    body.child(panel::hint(attachments_ui::OVERWRITE_TITLE))
+                        .child(
+                            panel::row()
+                                .child(panel::button("att-overwrite", "上書き").on_click(
+                                    cx.listener(move |app, _, _, cx| {
+                                        app.write_attachment(i, path.clone(), true, cx)
+                                    }),
+                                ))
+                                .child(panel::button("att-cancel", "やめる").on_click(
+                                    cx.listener(|app, _, _, cx| {
+                                        app.save = SaveState::Idle;
+                                        cx.notify();
+                                    }),
+                                )),
+                        );
+            }
+        }
+        if let Ok(list) = r {
+            for (i, a) in list.iter().enumerate().take(attachments_ui::MAX_ROWS) {
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_xs()
+                                .child(SharedString::from(attachments_ui::row_label(a))),
+                        )
+                        .child(panel::button(("att-save", i), "保存").on_click(
+                            cx.listener(move |app, _, _, cx| app.save_attachment(i, cx)),
+                        )),
+                );
+            }
         }
         body
     }

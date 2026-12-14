@@ -27,15 +27,17 @@ pub enum LeftTab {
     Pages,
     Outline,
     Search,
+    Attachments,
 }
 
 impl LeftTab {
-    pub const ALL: [Self; 3] = [Self::Pages, Self::Outline, Self::Search];
+    pub const ALL: [Self; 4] = [Self::Pages, Self::Outline, Self::Search, Self::Attachments];
     pub fn label(self) -> &'static str {
         match self {
             Self::Pages => "ページ一覧",
             Self::Outline => "しおり",
             Self::Search => "検索",
+            Self::Attachments => "添付",
         }
     }
 }
