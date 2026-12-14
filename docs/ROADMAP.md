@@ -400,7 +400,7 @@
 #### M2 読む
 ⇉ 並列: pdf-ui の列（0→1→2→3→4c→6→7c→8）と pdf-engine の列（4a→4b→5a→5b→7a）を同時に。PD-M2-0 は ui-engineer（ppew-ui）なので pdf-ui の 1 の前に1人で。5d・7d（mutants）の間はほかにビルドしない。
 
-- [ ] **PD-M2-0**（D-041）PDF で要る共通の画面部品を ppew-ui に寄せる: リンクを開く前の確認（crates/ppew-slides/src/link.rs の `confirm_open`・`openable`）を ppew-ui に移し Slides はそれを使う（振る舞いは変えない）。ほかに要る物（ページ一覧・サムネイルなど）は2つ目のアプリが要るときに（D-041）｜担当 ui｜検証 `bash scripts/check.sh`
+- [x] **PD-M2-0**（D-041）PDF で要る共通の画面部品を ppew-ui に寄せる: リンクを開く前の確認（crates/ppew-slides/src/link.rs の `confirm_open`・`openable`）を ppew-ui に移し Slides はそれを使う（振る舞いは変えない）。ほかに要る物（ページ一覧・サムネイルなど）は2つ目のアプリが要るときに（D-041）｜担当 ui｜検証 `bash scripts/check.sh`
 - [ ] **PD-M2-1** T01 編集画面の骨組み（道具バー＝注釈・フォーム・署名・ページ・文字・OCR・閲覧と「⌘K 機能を検索」、ページ一覧としおりの切り替え、中央、右パネル、幅1280未満で左右を畳む、起動画面＝最近のファイル・「開く」「結合」、ダーク、ページは PDF の色のまま）（AC-029、SPEC:98-107, 141, 209-219、PLAN:69-72）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf ui_layout`
 - [ ] **PD-M2-2** T02-a 低解像度で先に出して描き直す、ページのキャッシュ（メモリ 500MB を超えない量で。AC-028）（AC-003、SPEC:115、PLAN:74-77）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf render_cache`
 - [ ] **PD-M2-3** T02-b 単ページ・連続・見開き、ズーム 10〜800%（AC-003、SPEC:104, 115）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf render_cache`

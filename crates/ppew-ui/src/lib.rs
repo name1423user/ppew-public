@@ -11,6 +11,7 @@ pub mod command_palette;
 pub mod crash;
 pub mod files;
 pub mod line_input;
+pub mod link;
 pub mod notice;
 pub mod panel;
 pub mod theme;
