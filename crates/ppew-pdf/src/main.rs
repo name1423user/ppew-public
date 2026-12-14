@@ -602,7 +602,7 @@ impl PdfApp {
             }
             (true, "g") => self.search_step(!ks.modifiers.shift, cx),
             (true, "s") => self.save_annotations(cx),
-            (false, "tab") if self.form.active.is_some() => {
+            (false, "tab") if self.form.fillable() && !self.form.info.fields.is_empty() => {
                 self.form_tab(ks.modifiers.shift, cx);
                 cx.stop_propagation();
             }

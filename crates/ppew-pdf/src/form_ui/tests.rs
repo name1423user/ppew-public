@@ -12,6 +12,8 @@ fn field(name: &str, kind: FieldKind, page: usize, rect: [f32; 4]) -> FieldInfo 
         options: vec![],
         read_only: false,
         required: false,
+        max_len: None,
+        multiline: false,
         calculated: false,
         validated: false,
         formatted: false,
@@ -19,6 +21,7 @@ fn field(name: &str, kind: FieldKind, page: usize, rect: [f32; 4]) -> FieldInfo 
         widgets: vec![Widget {
             page: Some(page),
             rect: Some(rect),
+            on: None,
         }],
     }
 }
@@ -78,15 +81,6 @@ fn form_ui_check_toggles_and_returns_to_original() {
     // 元が空なので Off は「変更」ではなく、値の入力は 1 つ残る（Off と空は別の値）。
     assert_eq!(toggled_check("Yes"), "Off");
     assert_eq!(toggled_check(""), "Yes");
-}
-
-#[test]
-fn form_ui_radio_is_exclusive_per_group() {
-    let mut s = state(vec![field("r", FieldKind::Radio, 0, [0.0; 4])]);
-    s.pick_radio(0, "a", EDIT).unwrap();
-    s.pick_radio(0, "b", EDIT).unwrap();
-    assert_eq!(s.value(0), "b");
-    assert_eq!(s.pending(), [("r".to_string(), "b".to_string())]);
 }
 
 #[test]
@@ -160,7 +154,41 @@ fn form_ui_tab_moves_active_and_closes_choice() {
 }
 
 #[test]
-fn form_ui_multiline_by_height() {
-    assert!(!is_multiline([0.0, 0.0, 100.0, 28.0]));
-    assert!(is_multiline([0.0, 0.0, 100.0, 28.5]));
+fn form_ui_text_uses_field_max_len() {
+    let mut f = field("t", FieldKind::Text, 0, [0.0; 4]);
+    f.max_len = Some(2);
+    let mut s = state(vec![f]);
+    assert_eq!(s.set_text(0, EDIT, "ab"), Ok(()));
+    assert_eq!(s.set_text(0, EDIT, "abc"), Err(Reject::TooLong));
+    assert_eq!(s.value(0), "ab");
+}
+
+#[test]
+fn form_ui_radio_picks_by_widget_on_name() {
+    let mut f = field("r", FieldKind::Radio, 0, [0.0; 4]);
+    f.widgets[0].on = Some("a".into());
+    f.widgets.push(Widget {
+        page: Some(0),
+        rect: Some([0.0; 4]),
+        on: Some("b".into()),
+    });
+    let mut s = state(vec![f]);
+    assert_eq!(s.pick_radio_widget(0, 1, EDIT), Ok(()));
+    assert_eq!(s.value(0), "b");
+    assert_eq!(s.pick_radio_widget(0, 0, EDIT), Ok(()));
+    assert_eq!(s.value(0), "a");
+    assert_eq!(s.pick_radio_widget(0, 2, EDIT), Err(Reject::WrongKind));
+    assert_eq!(s.pick_radio_widget(0, 0, Mode::Reader), Err(Reject::Reader));
+}
+
+#[test]
+fn form_ui_first_tab_without_selection_goes_to_first_field() {
+    let mut s = state(vec![
+        field("b", FieldKind::Text, 0, [0.0, 50.0, 10.0, 60.0]),
+        field("a", FieldKind::Text, 0, [0.0, 100.0, 10.0, 110.0]),
+    ]);
+    assert_eq!(s.active, None);
+    assert_eq!(s.tab(false), Some(1));
+    s.active = None;
+    assert_eq!(s.tab(true), Some(0));
 }
