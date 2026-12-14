@@ -6,6 +6,7 @@
 mod navigation;
 mod page_view;
 mod password_dialog;
+mod reader_mode;
 mod render_cache;
 mod search_ui;
 mod ui_layout;
@@ -337,6 +338,12 @@ impl PdfApp {
         }
     }
 
+    fn toggle_reader(&mut self, cx: &mut Context<Self>) {
+        let m = reader_mode::Mode::from_reader(self.panels.reader).toggled();
+        self.panels.reader = m.is_reader();
+        cx.notify();
+    }
+
     fn with_viewer(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Viewer, (f32, f32))) {
         let px = self.view_px;
         if let State::Ready(v) = &mut self.state {
@@ -353,6 +360,11 @@ impl PdfApp {
             if self.field_key(event, cx) {
                 cx.stop_propagation();
             }
+            return;
+        }
+        if reader_mode::is_toggle_shortcut(cmd, ks.modifiers.shift, key) {
+            self.toggle_reader(cx);
+            cx.stop_propagation();
             return;
         }
         match (cmd, key) {
@@ -694,10 +706,7 @@ impl PdfApp {
         for (i, name) in ui_layout::TOOLS.iter().enumerate() {
             let b = panel::button(("tool", i), name);
             bar = bar.child(if *name == "閲覧" {
-                b.on_click(cx.listener(|app, _, _, cx| {
-                    app.panels.reader = true;
-                    cx.notify();
-                }))
+                b.on_click(cx.listener(|app, _, _, cx| app.toggle_reader(cx)))
             } else {
                 b
             });
@@ -1013,14 +1022,12 @@ impl Render for PdfApp {
         let root = if self.panels.toolbar_visible() {
             root.child(self.toolbar(narrow, cx))
         } else {
-            root.child(div().flex_none().p_1().child(
-                panel::button("reader-exit", "編集に戻る").on_click(cx.listener(
-                    |app, _, _, cx| {
-                        app.panels.reader = false;
-                        cx.notify();
-                    },
-                )),
-            ))
+            root.child(
+                div().flex_none().p_1().child(
+                    panel::button("reader-exit", "編集に戻る")
+                        .on_click(cx.listener(|app, _, _, cx| app.toggle_reader(cx))),
+                ),
+            )
         };
         root.child(body)
     }
