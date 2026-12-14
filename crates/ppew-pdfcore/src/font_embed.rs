@@ -201,7 +201,8 @@ pub fn embed_subset(font: &[u8], name: &str, text: &str) -> Result<EmbeddedFont,
     let metrics = usize::from(be16(hhea, 34).filter(|&n| n > 0).ok_or(SaveError::Font)?);
     let mut widths = Vec::new();
     for (old, cid) in olds {
-        let adv = be16(hmtx, 4 * usize::from(old).min(metrics - 1)).ok_or(SaveError::Font)?;
+        let adv = be16(hmtx, 4 * usize::from(old).min(metrics.saturating_sub(1)))
+            .ok_or(SaveError::Font)?;
         widths.push((cid, em(i64::from(adv))));
     }
     widths.sort_unstable();
