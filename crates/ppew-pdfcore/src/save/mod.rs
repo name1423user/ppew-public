@@ -10,9 +10,10 @@ use crate::font_embed::{self, EmbeddedFont};
 use crate::load::{Limits, OpenError, guard, open_for_edit};
 
 /// 足せる注釈の種類（PDF 標準の注釈。見た目は表示側が作る）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AnnotationKind {
     /// 付箋メモ（`Text`）。
+    #[default]
     Note,
     /// 蛍光ペン（`Highlight`）。
     Highlight,
@@ -110,8 +111,26 @@ enum Spec<'a> {
 /// 1つの注釈に持たせられる行（QuadPoints の組）の上限。
 pub const MAX_MARKUP_LINES: usize = 4096;
 
+/// 注釈の形（外観の元）。`None` は `rect` だけで決まる種類（付箋・四角・マーカーは `rect` が1行）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum Geometry {
+    #[default]
+    None,
+    /// マーカー・下線・取り消し線の行（各行 `[x1,y1,x2,y2]`）。
+    Lines(Vec<[f32; 4]>),
+    /// 手書きの線（各線は `[x, y]` の点列）。
+    Strokes(Vec<Vec<[f32; 2]>>),
+    /// 線・矢印。
+    Line {
+        from: [f32; 2],
+        to: [f32; 2],
+        end: LineEnding,
+    },
+}
+
 /// 足す注釈1つ。座標は PDF の用紙の座標（左下が原点、1/72 インチ）。
-#[derive(Debug, Clone, PartialEq)]
+/// 欄を足すときは `..Default::default()` で書ける（`Default` は付箋・0 ページ・空）。
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Annotation {
     pub kind: AnnotationKind,
     /// 0 から数えるページ番号。
@@ -121,6 +140,9 @@ pub struct Annotation {
     pub contents: String,
     /// RGB（0〜1）。
     pub color: [f32; 3],
+    /// 太さ・透明度・塗り・点線。`None` は太さ 1・不透明・塗りなし・実線（四角は外観なしの素の四角）。
+    pub style: Option<ShapeStyle>,
+    pub geometry: Geometry,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -714,7 +736,7 @@ pub fn append_annotation(
         | AnnotationKind::Stamp => return Err(SaveError::Invalid),
         _ => Spec::Plain,
     };
-    guard(|| Ok(append(data, annotation, &spec, limits))).map_err(SaveError::from)?
+    guard(|| Ok(append(data, annotation, &spec, Act::Add, limits))).map_err(SaveError::from)?
 }
 
 /// 手書き（`Ink`）を足す。`strokes` は線の並び（各線は `[x, y]` の点列、1〜`MAX_INK_STROKES` 本・合計 `MAX_INK_POINTS` 点まで）、
@@ -737,7 +759,7 @@ pub fn append_ink(
         width,
         opacity,
     };
-    guard(|| Ok(append(data, annotation, &spec, limits))).map_err(SaveError::from)?
+    guard(|| Ok(append(data, annotation, &spec, Act::Add, limits))).map_err(SaveError::from)?
 }
 
 /// 文字（`FreeText`）を足す。`annotation.contents` が表示する文字（改行で行を分ける。折り返しはしない）、`annotation.rect` が枠、
@@ -764,7 +786,7 @@ pub fn append_freetext(
         .collect();
     let font = font_embed::embed_subset(font, font_name, &shown)?;
     let spec = Spec::FreeText { font: &font, size };
-    guard(|| Ok(append(data, annotation, &spec, limits))).map_err(SaveError::from)?
+    guard(|| Ok(append(data, annotation, &spec, Act::Add, limits))).map_err(SaveError::from)?
 }
 
 /// 四角（`Square`）・丸（`Circle`）を足す。`annotation.rect` が外接の枠、`annotation.color` が枠の色。
@@ -785,7 +807,7 @@ pub fn append_shape(
         style: *style,
         line: None,
     };
-    guard(|| Ok(append(data, annotation, &spec, limits))).map_err(SaveError::from)?
+    guard(|| Ok(append(data, annotation, &spec, Act::Add, limits))).map_err(SaveError::from)?
 }
 
 /// 線・矢印（`Line`）を `from` から `to` へ足す（`to` 側に `end` の形。同じ点は不可）。`annotation.rect` は使わない。
@@ -807,7 +829,7 @@ pub fn append_line(
         style: *style,
         line: Some((from, to, end)),
     };
-    guard(|| Ok(append(data, annotation, &spec, limits))).map_err(SaveError::from)?
+    guard(|| Ok(append(data, annotation, &spec, Act::Add, limits))).map_err(SaveError::from)?
 }
 
 /// スタンプ（`Stamp`）を足す。`name` は [`STAMP_NAMES`] の名前（それ以外は `Invalid`）。`annotation.rect` が枠（面積が要る）、
@@ -834,7 +856,7 @@ pub fn append_stamp(
         name,
         label,
     };
-    guard(|| Ok(append(data, annotation, &spec, limits))).map_err(SaveError::from)?
+    guard(|| Ok(append(data, annotation, &spec, Act::Add, limits))).map_err(SaveError::from)?
 }
 
 /// マーカー・下線・取り消し線を、複数行（各行 `[x1,y1,x2,y2]`、1〜`MAX_MARKUP_LINES`）と透明度（0〜1）つきで足す。
@@ -853,10 +875,27 @@ pub fn append_markup(
         return Err(SaveError::Invalid);
     }
     let spec = Spec::Markup { lines, opacity };
-    guard(|| Ok(append(data, annotation, &spec, limits))).map_err(SaveError::from)?
+    guard(|| Ok(append(data, annotation, &spec, Act::Add, limits))).map_err(SaveError::from)?
 }
 
-fn append(data: &[u8], a: &Annotation, spec: &Spec, limits: &Limits) -> Result<Vec<u8>, SaveError> {
+/// 追記の中身。
+#[derive(Clone, Copy)]
+enum Act {
+    /// 新しい注釈を足す。
+    Add,
+    /// 同じ番号で新しい版を書く（/AP も作り直す）。
+    Replace(lopdf::ObjectId),
+    /// ページの /Annots から外す。
+    Remove(lopdf::ObjectId),
+}
+
+fn append(
+    data: &[u8],
+    a: &Annotation,
+    spec: &Spec,
+    act: Act,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
     // lopdf は `%PDF-` の前のゴミを除いた位置で xref の場所を数えるので、前にゴミがある物は断る。
     if !data.starts_with(b"%PDF-") {
         return Err(SaveError::Unsupported);
@@ -871,7 +910,10 @@ fn append(data: &[u8], a: &Annotation, spec: &Spec, limits: &Limits) -> Result<V
     }
     let page_id = doc.page_iter().nth(a.page).ok_or(SaveError::NoPage)?;
     let mut inc = IncrementalDocument::create_from(data.to_vec(), doc);
-    let (mut annot, ap) = annot_dict(a, spec, page_id)?;
+    let (mut annot, ap) = match act {
+        Act::Remove(_) => (Dictionary::new(), None),
+        _ => annot_dict(a, spec, page_id)?,
+    };
     if let Some(mut ap) = ap {
         if let Spec::FreeText { font, .. } | Spec::Stamp { font, .. } = spec {
             let type0 = font_embed::add_objects(&mut inc.new_document, font);
@@ -882,7 +924,16 @@ fn append(data: &[u8], a: &Annotation, spec: &Spec, limits: &Limits) -> Result<V
         let ap_id = inc.new_document.add_object(ap);
         annot.set("AP", dictionary! { "N" => ap_id });
     }
-    let annot_id = inc.new_document.add_object(annot);
+    let annot_id = match act {
+        Act::Add => inc.new_document.add_object(annot),
+        Act::Replace(id) => {
+            inc.new_document.objects.insert(id, annot.into());
+            let mut out = Vec::with_capacity(data.len() + 4096);
+            inc.save_to(&mut out).map_err(|_| SaveError::Unsupported)?;
+            return Ok(out);
+        }
+        Act::Remove(id) => id,
+    };
     inc.opt_clone_object_to_new_document(page_id)
         .map_err(|_| SaveError::Unsupported)?;
     let annots = match inc
@@ -913,11 +964,95 @@ fn append(data: &[u8], a: &Annotation, spec: &Spec, limits: &Limits) -> Result<V
                 page.get_mut(b"Annots")
             }),
     };
-    match target {
-        Ok(Object::Array(list)) => list.push(annot_id.into()),
+    match (target, act) {
+        (Ok(Object::Array(list)), Act::Remove(_)) => {
+            let n = list.len();
+            list.retain(|o| o.as_reference().ok() != Some(annot_id));
+            // 配列に無い（モデルと文書が合わない）ときは何も書かない。
+            if list.len() == n {
+                return Err(SaveError::Unsupported);
+            }
+        }
+        (Ok(Object::Array(list)), _) => list.push(annot_id.into()),
         _ => return Err(SaveError::Unsupported),
     }
     let mut out = Vec::with_capacity(data.len() + 4096);
     inc.save_to(&mut out).map_err(|_| SaveError::Unsupported)?;
     Ok(out)
+}
+
+/// モデルの変更（`Model::changes()`）を追記保存で書き出す。変更が無ければ `data` のまま。
+/// 順は削除→変更→新規。変更は同じオブジェクト番号で新しい版を書き、/AP も作り直す。
+/// 付箋・四角・丸・マーカー・下線・取り消し線・手書き・線は `style` と `geometry` から外観を作る。
+/// 文字・スタンプはフォームが要るので、いまは削除だけできる（足す・変えるは `Unsupported`）。
+/// フォームの欄・署名欄の変更はまだ書けない（`Unsupported`）。
+pub fn save_changes(
+    data: &[u8],
+    model: &crate::model::Model,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
+    use crate::model::Change;
+    let c = model.changes();
+    if !c.fields.is_empty() || !c.signatures.is_empty() {
+        return Err(SaveError::Unsupported);
+    }
+    let mut out = data.to_vec();
+    // shortcut: 1件ごとに開き直して1版ずつ足す（版が件数ぶん増える）。まとめて1版にするのは件数が多い使い方が出てから。
+    for want in [Change::Deleted, Change::Modified, Change::New] {
+        for e in c.annotations.iter().filter(|e| e.change == want) {
+            let act = match (want, e.id) {
+                (Change::Deleted, Some(id)) => Act::Remove(id),
+                (Change::Modified, Some(id)) => Act::Replace(id),
+                (Change::New, _) => Act::Add,
+                _ => return Err(SaveError::Invalid),
+            };
+            out = save_model_annotation(&out, &e.value, act, limits)?;
+        }
+    }
+    Ok(out)
+}
+
+fn save_model_annotation(
+    data: &[u8],
+    a: &Annotation,
+    act: Act,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
+    let rect = [a.rect];
+    let style = a.style.unwrap_or(ShapeStyle {
+        width: 1.0,
+        opacity: 1.0,
+        fill: None,
+        dash: None,
+    });
+    if crate::model::check_len(&a.contents).is_err() {
+        return Err(SaveError::Invalid);
+    }
+    let spec = match (a.kind, &a.geometry) {
+        _ if matches!(act, Act::Remove(_)) => Spec::Plain,
+        (AnnotationKind::Note, _) => Spec::Plain,
+        (AnnotationKind::Square, Geometry::None) if a.style.is_none() => Spec::Plain,
+        (k, Geometry::Lines(lines)) if is_markup(k) => Spec::Markup {
+            lines,
+            opacity: style.opacity,
+        },
+        (k, Geometry::None) if is_markup(k) => Spec::Markup {
+            lines: &rect,
+            opacity: style.opacity,
+        },
+        (AnnotationKind::Ink, Geometry::Strokes(strokes)) => Spec::Ink {
+            strokes,
+            width: style.width,
+            opacity: style.opacity,
+        },
+        (AnnotationKind::Square | AnnotationKind::Circle, Geometry::None) => {
+            Spec::Shape { style, line: None }
+        }
+        (AnnotationKind::Line, Geometry::Line { from, to, end }) => Spec::Shape {
+            style,
+            line: Some((*from, *to, *end)),
+        },
+        _ => return Err(SaveError::Unsupported),
+    };
+    guard(|| Ok(append(data, a, &spec, act, limits))).map_err(SaveError::from)?
 }

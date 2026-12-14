@@ -25,6 +25,8 @@ pub enum ModelError {
     TooLong,
     /// 回転は 0・90・180・270 のみ。
     BadRotation(i32),
+    /// 太さ（0 より大きく 1000 まで）・透明度（0〜1）が範囲外。
+    OutOfRange,
 }
 
 impl std::fmt::Display for ModelError {
@@ -37,6 +39,7 @@ impl std::fmt::Display for ModelError {
             Self::BadName => write!(f, "名前が空か長すぎます"),
             Self::TooLong => write!(f, "値が長すぎます"),
             Self::BadRotation(r) => write!(f, "回転 {r} は使えません"),
+            Self::OutOfRange => write!(f, "太さまたは透明度が範囲外です"),
         }
     }
 }
@@ -177,6 +180,18 @@ pub(crate) fn check_rect(rect: &[f32; 4]) -> Result<(), ModelError> {
     }
 }
 
+/// 太さ（0 より大きく 1000 まで）と透明度（0〜1）。NaN は `NotFinite`。
+pub(crate) fn check_style(s: &crate::save::ShapeStyle) -> Result<(), ModelError> {
+    if !(s.width.is_finite() && s.opacity.is_finite()) {
+        return Err(ModelError::NotFinite);
+    }
+    if s.width > 0.0 && s.width <= 1000.0 && (0.0..=1.0).contains(&s.opacity) {
+        Ok(())
+    } else {
+        Err(ModelError::OutOfRange)
+    }
+}
+
 pub(crate) fn check_name(name: &str) -> Result<(), ModelError> {
     if name.is_empty() || name.len() > MAX_NAME_LEN {
         Err(ModelError::BadName)
@@ -215,6 +230,9 @@ impl Model {
         check_len(&a.contents)?;
         if !a.color.iter().all(|v| v.is_finite()) {
             return Err(ModelError::NotFinite);
+        }
+        if let Some(s) = &a.style {
+            check_style(s)?;
         }
         self.annotations.push(Entry::new(a));
         Ok(())
@@ -260,6 +278,7 @@ mod tests {
             rect: [1.0, 2.0, 3.0, 4.0],
             contents: "x".into(),
             color: [1.0, 1.0, 0.0],
+            ..Default::default()
         }
     }
 
