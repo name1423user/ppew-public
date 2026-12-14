@@ -131,3 +131,135 @@ fn encrypted_other_failures_stay_distinct() {
         Err(PasswordError::Open(ppew_pdfcore::load::OpenError::Invalid))
     );
 }
+
+// ---- PD-M2-5b: 権限 ----
+
+use ppew_pdfcore::load::{Access, OpenError, access, permissions};
+
+/// ページなしの暗号化文書を、権限を指定して作る。
+fn with_perms(perms: Permissions, method: Method) -> Vec<u8> {
+    let mut doc = lopdf::Document::with_version("1.7");
+    let pages = doc.new_object_id();
+    doc.objects.insert(
+        pages,
+        dictionary! { "Type" => "Pages", "Kids" => Vec::<lopdf::Object>::new(), "Count" => 0 }
+            .into(),
+    );
+    let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", root);
+    let id = lopdf::Object::string_literal("0123456789abcdef");
+    doc.trailer.set("ID", vec![id.clone(), id]);
+    let key = [7u8; 32];
+    let version = match method {
+        Method::Aes256 => EncryptionVersion::V5 {
+            encrypt_metadata: true,
+            crypt_filters: BTreeMap::from([(
+                b"StdCF".to_vec(),
+                Arc::new(Aes256CryptFilter) as Arc<dyn CryptFilter>,
+            )]),
+            file_encryption_key: &key,
+            stream_filter: b"StdCF".to_vec(),
+            string_filter: b"StdCF".to_vec(),
+            owner_password: "owner",
+            user_password: "user",
+            permissions: perms,
+        },
+        _ => EncryptionVersion::V2 {
+            document: &doc,
+            owner_password: "owner",
+            user_password: "user",
+            key_length: 128,
+            permissions: perms,
+        },
+    };
+    let state = EncryptionState::try_from(version).unwrap();
+    doc.encrypt(&state).unwrap();
+    let mut data = Vec::new();
+    doc.save_to(&mut data).unwrap();
+    data
+}
+
+fn acc(data: &[u8], pw: &str) -> Result<Access, PasswordError> {
+    access(data, Zeroizing::new(pw.into()), &Limits::default())
+}
+
+#[test]
+fn encrypted_permission_bits_are_read_one_by_one() {
+    let cases = [
+        (Permissions::PRINTABLE, "print"),
+        (Permissions::MODIFIABLE, "edit"),
+        (Permissions::COPYABLE, "copy"),
+        (Permissions::ANNOTABLE, "annotate"),
+        (Permissions::FILLABLE, "fill_forms"),
+        (Permissions::COPYABLE_FOR_ACCESSIBILITY, "extract"),
+        (Permissions::ASSEMBLABLE, "assemble"),
+    ];
+    for m in [Method::Rc4, Method::Aes256] {
+        for (bit, name) in cases {
+            // その1つだけ許可
+            let p = permissions(&with_perms(bit, m), &Limits::default()).unwrap();
+            let on = [
+                ("print", p.print),
+                ("edit", p.edit),
+                ("copy", p.copy),
+                ("annotate", p.annotate),
+                ("fill_forms", p.fill_forms),
+                ("extract", p.extract),
+                ("assemble", p.assemble),
+            ];
+            for (n, v) in on {
+                assert_eq!(v, n == name, "{n} when only {name}");
+            }
+        }
+    }
+}
+
+#[test]
+fn encrypted_unencrypted_pdf_allows_everything() {
+    let mut doc = lopdf::Document::with_version("1.7");
+    let pages = doc.add_object(
+        dictionary! { "Type" => "Pages", "Kids" => Vec::<lopdf::Object>::new(), "Count" => 0 },
+    );
+    let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", root);
+    let mut data = Vec::new();
+    doc.save_to(&mut data).unwrap();
+    let p = permissions(&data, &Limits::default()).unwrap();
+    assert!(p.can_edit() && p.print && p.copy && p.extract);
+    let a = acc(&data, "").unwrap();
+    assert!(a.owner && !a.needs_owner_password);
+}
+
+#[test]
+fn encrypted_owner_gets_all_user_follows_p() {
+    for m in [Method::Rc4, Method::Aes256] {
+        let data = with_perms(Permissions::PRINTABLE | Permissions::COPYABLE, m);
+        let user = acc(&data, "user").unwrap();
+        assert!(!user.owner && user.needs_owner_password);
+        assert!(user.permissions.print && user.permissions.copy && !user.permissions.edit);
+        let owner = acc(&data, "owner").unwrap();
+        assert!(owner.owner && !owner.needs_owner_password && owner.permissions.can_edit());
+        assert_eq!(acc(&data, "").unwrap_err(), PasswordError::Required);
+        assert_eq!(acc(&data, "x").unwrap_err(), PasswordError::Wrong);
+    }
+}
+
+#[test]
+fn encrypted_user_with_full_edit_rights_needs_no_owner_password() {
+    let all = Permissions::MODIFIABLE
+        | Permissions::ANNOTABLE
+        | Permissions::FILLABLE
+        | Permissions::ASSEMBLABLE;
+    let data = with_perms(all, Method::Rc4);
+    assert!(!acc(&data, "user").unwrap().needs_owner_password);
+    let data = with_perms(all - Permissions::ASSEMBLABLE, Method::Rc4);
+    assert!(acc(&data, "user").unwrap().needs_owner_password);
+}
+
+#[test]
+fn encrypted_permissions_reject_garbage() {
+    assert_eq!(
+        permissions(b"not a pdf", &Limits::default()),
+        Err(OpenError::Invalid)
+    );
+}

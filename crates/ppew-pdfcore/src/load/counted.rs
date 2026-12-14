@@ -178,7 +178,8 @@ fn keep_structure(object: &mut Object) {
     let keep = match object {
         // 間接参照の `/Annots`。数の配列（文字幅など）は大きいので残さない
         Object::Array(a) => a.iter().all(|o| matches!(o, Object::Reference(_))),
-        Object::Dictionary(d) => structural(d),
+        // /Encrypt の辞書（権限を読む `permissions` が使う。編集用の読み込みは暗号化を断るので害はない）
+        Object::Dictionary(d) => structural(d) || (d.has(b"Filter") && d.has(b"O") && d.has(b"U")),
         Object::Stream(s) => s.dict.has_type(b"ObjStm"),
         _ => false,
     };

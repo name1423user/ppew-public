@@ -7,7 +7,10 @@
 
 mod counted;
 mod limits;
+mod permissions;
 mod scan;
+
+pub use permissions::{Access, Permissions, access, permissions};
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -154,6 +157,18 @@ pub(crate) fn open_for_edit(data: &[u8], limits: &Limits) -> Result<lopdf::Docum
             return Err(OpenError::Password);
         }
         Ok(doc)
+    })
+}
+
+/// 暗号化の辞書だけを読む下見（[`permissions`] 用）。復号はしない。
+fn open_locked(data: &[u8], limits: &Limits) -> Result<lopdf::Document, OpenError> {
+    if data.len() > limits.max_input_bytes {
+        return Err(OpenError::TooLarge(Limit::Input));
+    }
+    guard(|| {
+        scan::declared(data, limits)?;
+        scan::object_values(data, limits)?;
+        counted::load_for_edit(data, limits)
     })
 }
 
