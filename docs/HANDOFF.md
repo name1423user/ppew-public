@@ -2,13 +2,13 @@
 
 読む順: このファイル → `docs/ROADMAP.md` → `CLAUDE.md`。増えていく一覧（仮決め・待っていること・未決・既知の問題）は `docs/HANDOFF-LISTS.md`、手動確認待ちは `docs/PROGRESS.md`、古い記録は `docs/archive/`（2026-12-12 以前の全文は `HANDOFF-2026-12-12.md`）。
 
-最終更新: 2026-12-13 ／ 版 1.6.6（PDF M2 まで）／ main の CI の必須は privacy・docs・macos（D-122。windows は止めてある）。重い cargo は Mac で回さず CI に任せる。
+最終更新: 2026-12-13 ／ 版 1.6.7（PDF M3 まで）／ main の CI の必須は privacy・docs・macos（D-122。windows は止めてある）。重い cargo は Mac で回さず CI に任せる。
 
 ## いまの位置
 - **待ちでターンを終えない（D-126、るりあの指示 2026-12-14）**: CI・マージ・mutants の待ちは `gh pr checks <番号> --watch` / `gh run watch <id>` で待つか、関係ない次の作業を別ブランチで進め、結果が出たら続ける。
 - Slides: M8 の保存は済み（SL-M8-9〜13、mutants 印なし 0）。残りは PowerPoint での目視（PROGRESS の手動確認待ち）と ⏸ SL-M8-14（判定・2.0.0）。
-- PDF M1・M2: すべて済み（1.6.6。M2 の mutants は印なし 0、Windows の CI 全体も成功。目視・実機・Acrobat は PROGRESS の手動確認待ち）。動いている担当は無い。
-- 次: PDF M3（書き込む。PD-M3-1a から。ROADMAP の M3 の見出しの並列の組）。mutants は2時間おきの定期実行（D-129）、保存・読み込みを変えたら手動でも回す。
+- PDF M1〜M3: すべて済み（1.6.7。M3 の mutants は印なし 0〔equivalent は MUTANTS.md〕。目視・実機・Acrobat・IME・16ms は PROGRESS の手動確認待ち）。動いている担当は無い。
+- 次: PDF M4（ROADMAP の M4 の見出し。PD-M4-1a から）。M3 の未了は HANDOFF-LISTS の 2026-12-14 の行（既存注釈の読み込み・署名欄の入口など）。mutants は2時間おきの定期実行（D-129）、保存・読み込みを変えたら手動でも回す。
 - 仮の方式（HANDOFF-LISTS に残す）: 7b の折り返しは parley でなくフォントの送り幅（hmtx）。7c は「同じ系統のフォント」を作らず、新しい文字はすべて同梱の Noto Sans JP（`edit_block_reporting` が代わりの文字を返す）。5b の署名検証は信頼する根を渡さないと「有効」が出ない。
 - Writer（WR-M0〜）は PDF M1 の後（D-110）。Sheets は ⏸ SH-M5-7 だけ。
 

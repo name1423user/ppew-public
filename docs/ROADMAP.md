@@ -445,7 +445,7 @@
 - [x] **PD-M3-4b** T04-b コマンド検索（ppew-ui の command_palette を使う。道具バーと右パネルの全機能、上位3件以内、Enter で実行）（AC-022、PLAN:115-117）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf command_palette`
 - [x] **PD-M3-5a** M3 の検証: check.sh・CHECKS｜担当 grader｜検証 `bash scripts/check.sh`
 - [x] **PD-M3-5b** ui-reviewer: 注釈・フォーム・右パネル・コマンド検索・キーボードだけでの操作（SPEC:177）｜担当 ui-review → pdf-ui｜検証 指摘の一覧（指摘の高・中を修正、低は HANDOFF-LISTS）
-- [ ] **PD-M3-5c** M3 の版（G-11=A）｜担当 lead｜検証 `bash scripts/check.sh`
+- [x] **PD-M3-5c**（1.6.7） M3 の版（G-11=A）｜担当 lead｜検証 `bash scripts/check.sh`
 
 #### M4 署名・ページ・文字・OCR
 ⇉ 並列: pdf-ui の列（1a→1b→2b→2c→3c→3d→4b→5a）と pdf-engine の列（2a→3a→3b→4a）を同時に。pdf-ocr（5b）は engine が空いた時に。mutants（3e）の間はほかにビルドしない。
