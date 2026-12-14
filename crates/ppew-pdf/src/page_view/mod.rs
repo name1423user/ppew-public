@@ -6,8 +6,10 @@ mod bmp;
 use std::path::Path;
 use std::sync::Arc;
 
-use ppew_pdfcore::load::{Limits, OpenError, open_hayro};
+use ppew_pdfcore::load::{Limits, OpenError, open_hayro, open_lopdf};
+use ppew_pdfcore::outline::{OutlineItem, OutlineOptions, outline as read_outline};
 use ppew_pdfcore::render::{RenderedPage, page_size, render_page};
+use ppew_pdfcore::search::{SearchHit, SearchOptions, search as search_pdf};
 
 /// 開けなかったときの文言（SPEC AC-025）。理由に資料の文字を入れない。
 pub const OPEN_ERROR_TEXT: &str = "このファイルは開けません";
@@ -60,11 +62,18 @@ pub use bmp::encode as to_bmp;
 /// 1ページを描く関数（裏のスレッドから呼ぶ）。倍率はページを pt から画素にする比。
 pub type RenderFn = dyn Fn(usize, f32) -> Result<RenderedPage, OpenError> + Send + Sync;
 
-/// 開いた文書: 各ページの大きさ（pt）と、描く関数。
+/// 全文検索（語・大文字小文字を区別するか）。裏のスレッドから呼ぶ。
+pub type SearchFn = dyn Fn(&str, bool) -> Result<Vec<SearchHit>, OpenError> + Send + Sync;
+/// しおりを読む。裏のスレッドから呼ぶ。
+pub type OutlineFn = dyn Fn() -> Result<Vec<OutlineItem>, OpenError> + Send + Sync;
+
+/// 開いた文書: 各ページの大きさ（pt）と、描く・検索する・しおりを読む関数。
 #[derive(Clone)]
 pub struct Doc {
     pub sizes: Vec<(f32, f32)>,
     pub render: Arc<RenderFn>,
+    pub search: Arc<SearchFn>,
+    pub outline: Arc<OutlineFn>,
 }
 
 /// ファイルを読み、全ページの大きさを調べる。描くのは `Doc::render`。
@@ -83,6 +92,8 @@ pub fn open_document(path: &Path) -> Result<Doc, &'static str> {
 
 pub fn document(data: Vec<u8>) -> Result<Doc, OpenError> {
     let limits = Limits::default();
+    // しおりは lopdf で読むので、開く前のバイト列を持っておく（上限は max_input_bytes）。
+    let bytes = Arc::new(data.clone());
     let pdf = Arc::new(open_hayro(data, "", &limits)?);
     let mut sizes = Vec::new();
     for i in 0..pdf.pages().len() {
@@ -92,8 +103,25 @@ pub fn document(data: Vec<u8>) -> Result<Doc, OpenError> {
     if sizes.is_empty() {
         return Err(OpenError::Invalid);
     }
-    let render: Arc<RenderFn> = Arc::new(move |i, scale| render_page(&pdf, i, scale, &limits));
-    Ok(Doc { sizes, render })
+    let p = Arc::clone(&pdf);
+    let render: Arc<RenderFn> = Arc::new(move |i, scale| render_page(&p, i, scale, &limits));
+    let search: Arc<SearchFn> = Arc::new(move |q, case_sensitive| {
+        let opts = SearchOptions {
+            case_sensitive,
+            ..Default::default()
+        };
+        search_pdf(&pdf, q, &opts, &Limits::default())
+    });
+    let outline: Arc<OutlineFn> = Arc::new(move || {
+        let doc = open_lopdf(&bytes, "", &Limits::default())?;
+        read_outline(&doc, &OutlineOptions::default())
+    });
+    Ok(Doc {
+        sizes,
+        render,
+        search,
+        outline,
+    })
 }
 
 #[cfg(test)]

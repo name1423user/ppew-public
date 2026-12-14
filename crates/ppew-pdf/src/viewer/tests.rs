@@ -14,6 +14,8 @@ fn viewer(n: usize) -> Viewer {
     Viewer::new(Doc {
         sizes: vec![(40.0, 20.0); n],
         render,
+        search: Arc::new(|_, _| Ok(vec![])),
+        outline: Arc::new(|| Ok(vec![])),
     })
 }
 

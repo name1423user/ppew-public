@@ -3,20 +3,29 @@
 // 配布版を Windows でダブルクリックしたとき、黒いコンソール窓を出さない。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod navigation;
 mod page_view;
 mod render_cache;
+mod search_ui;
 mod ui_layout;
 mod view_mode;
 mod viewer;
 
+use std::cell::Cell;
+use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, Context, FocusHandle, KeyDownEvent, ObjectFit, ScrollEvent, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, div, img, prelude::*, px, size,
+    App, Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle, KeyDownEvent,
+    MouseButton, ObjectFit, Pixels, ScrollEvent, SharedString, TitlebarOptions, UTF16Selection,
+    Window, WindowBounds, WindowOptions, canvas, div, img, prelude::*, px, size,
 };
+use navigation::{OutlineState, parse_page_input};
+use ppew_ui::line_input::LineInput;
 use ppew_ui::{panel, theme};
+use search_ui::SearchState;
 use ui_layout::{LeftTab, Panels};
 use view_mode::{ViewMode, wheel_zoom, zoom_in, zoom_out};
 use viewer::{Job, Viewer};
@@ -28,7 +37,20 @@ enum State {
     Failed(&'static str),
 }
 
+/// 文字を打ち込む欄（同時に1つだけ）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Field {
+    None,
+    Search,
+    Page,
+}
+
 struct PdfApp {
+    field: Field,
+    search: SearchState,
+    outline: OutlineState,
+    page_input: LineInput,
+    input_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     state: State,
     panels: Panels,
     tab: LeftTab,
@@ -39,16 +61,25 @@ struct PdfApp {
 }
 
 impl PdfApp {
+    fn blank(state: State, cx: &mut Context<Self>) -> Self {
+        Self {
+            field: Field::None,
+            search: SearchState::default(),
+            outline: OutlineState::default(),
+            page_input: LineInput::default(),
+            input_bounds: Rc::default(),
+            state,
+            panels: Panels::default(),
+            tab: LeftTab::default(),
+            focus: cx.focus_handle(),
+            focused: false,
+            view_px: (800.0, 600.0),
+        }
+    }
+
     fn new(path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let Some(path) = path else {
-            return Self {
-                state: State::NoFile,
-                panels: Panels::default(),
-                tab: LeftTab::default(),
-                focus: cx.focus_handle(),
-                focused: false,
-                view_px: (800.0, 600.0),
-            };
+            return Self::blank(State::NoFile, cx);
         };
         // 読み込みと描画は裏で行い、画面の入力を止めない。
         cx.spawn(async move |this, cx| {
@@ -61,18 +92,132 @@ impl PdfApp {
                     Ok(doc) => State::Ready(Box::new(Viewer::new(doc))),
                     Err(text) => State::Failed(text),
                 };
+                app.load_outline(cx);
                 cx.notify();
             });
         })
         .detach();
-        Self {
-            state: State::Loading,
-            panels: Panels::default(),
-            tab: LeftTab::default(),
-            focus: cx.focus_handle(),
-            focused: false,
-            view_px: (800.0, 600.0),
+        Self::blank(State::Loading, cx)
+    }
+
+    /// しおりを裏で読む。
+    fn load_outline(&mut self, cx: &mut Context<Self>) {
+        let State::Ready(v) = &self.state else {
+            return;
+        };
+        let (f, n) = (Arc::clone(&v.doc.outline), v.page_count());
+        cx.spawn(async move |this, cx| {
+            let r = cx.background_executor().spawn(async move { f() }).await;
+            let _ = this.update(cx, |app, cx| {
+                app.outline = OutlineState::from_result(r, n);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 検索を裏で動かす。古い結果は `SearchState::finish` が捨てる。
+    fn run_search(&mut self, cx: &mut Context<Self>) {
+        let State::Ready(v) = &self.state else {
+            return;
+        };
+        let (f, from) = (Arc::clone(&v.doc.search), v.current);
+        if let Some((generation, q, cs)) = self.search.begin() {
+            cx.spawn(async move |this, cx| {
+                let r = cx
+                    .background_executor()
+                    .spawn(async move { f(&q, cs) })
+                    .await;
+                let _ = this.update(cx, |app, cx| {
+                    if app.search.finish(generation, r, from) {
+                        app.show_current_hit();
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
+        cx.notify();
+    }
+
+    fn show_current_hit(&mut self) {
+        if let (State::Ready(v), Some(h)) = (&mut self.state, self.search.current_hit()) {
+            v.goto_hit(h);
+        }
+    }
+
+    /// 次／前の当たりへ。語や設定が変わっていたら先に検索し直す。
+    fn search_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.search.needs_search() {
+            self.run_search(cx);
+        } else if self.search.step(forward) {
+            self.show_current_hit();
+        }
+        cx.notify();
+    }
+
+    fn open_search(&mut self, width: f32, cx: &mut Context<Self>) {
+        self.tab = LeftTab::Search;
+        if !self.panels.left_visible(width) {
+            self.panels.toggle_left();
+        }
+        self.field = Field::Search;
+        cx.notify();
+    }
+
+    fn go_to(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.with_viewer(cx, |v, _| v.goto_page(page));
+    }
+
+    fn active_input(&mut self) -> Option<&mut LineInput> {
+        match self.field {
+            Field::None => None,
+            Field::Search => Some(&mut self.search.input),
+            Field::Page => Some(&mut self.page_input),
+        }
+    }
+
+    /// 入力欄にいるときのキー。扱ったら true（打った文字そのものは IME の経路で入る）。
+    fn field_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let shift = event.keystroke.modifiers.shift;
+        let field = self.field;
+        let Some(input) = self.active_input() else {
+            return false;
+        };
+        // 変換中のキー（Enter での確定・Esc での取り消しを含む）は IME に任せる。
+        if input.is_composing() {
+            return false;
+        }
+        match event.keystroke.key.as_str() {
+            "escape" => self.field = Field::None,
+            "enter" if field == Field::Search => return self.enter_search(shift, cx),
+            "enter" => {
+                let text = input.committed();
+                let n = match &self.state {
+                    State::Ready(v) => v.page_count(),
+                    _ => 0,
+                };
+                self.page_input = LineInput::default();
+                self.field = Field::None;
+                if let Some(p) = parse_page_input(&text, n) {
+                    self.go_to(p, cx);
+                }
+            }
+            "backspace" => input.backspace(),
+            "delete" => input.delete(),
+            "left" => input.move_left(),
+            "right" => input.move_right(),
+            "home" => input.home(),
+            "end" => input.end(),
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    fn enter_search(&mut self, shift: bool, cx: &mut Context<Self>) -> bool {
+        self.search_step(!shift, cx);
+        true
     }
 
     /// 見えるページを決め、描く仕事を裏で動かす。古い結果は Viewer が捨てる。
@@ -123,11 +268,22 @@ impl PdfApp {
         }
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
         let cmd = ks.modifiers.secondary(cx);
         let key = ks.key.as_str();
+        if !cmd && self.field != Field::None {
+            if self.field_key(event, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
         match (cmd, key) {
+            (true, "f") => {
+                let w: f32 = window.viewport_size().width.into();
+                self.open_search(w, cx);
+            }
+            (true, "g") => self.search_step(!ks.modifiers.shift, cx),
             (true, "=" | "+") => self.with_viewer(cx, |v, _| v.set_zoom(zoom_in(v.zoom))),
             (true, "-") => self.with_viewer(cx, |v, _| v.set_zoom(zoom_out(v.zoom))),
             (true, "0") => self.with_viewer(cx, |v, _| v.set_zoom(1.0)),
@@ -205,11 +361,91 @@ impl PdfApp {
                 )),
             )
             .child(div().flex_1())
-            .child(div().text_sm().text_color(theme::TEXT_MUTED).child(format!(
-                "{} / {}",
-                v.current + 1,
-                v.page_count()
-            )))
+            .child(self.text_box(Field::Page, v.current + 1, cx).w(px(48.0)))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme::TEXT_MUTED)
+                    .child(format!("/ {}", v.page_count())),
+            )
+    }
+
+    /// 入力欄。開いている欄には文字とカーソルを出し、打った文字をここで受ける。
+    /// 閉じている欄は `idle`（ページ番号なら今のページ）を出し、押すと開く。
+    fn text_box(&self, field: Field, idle: usize, cx: &mut Context<Self>) -> gpui::Div {
+        let input = match field {
+            Field::Search => &self.search.input,
+            _ => &self.page_input,
+        };
+        let placeholder = if field == Field::Search {
+            "検索語"
+        } else {
+            ""
+        };
+        let frame = div()
+            .px_1()
+            .min_w_0()
+            .overflow_hidden()
+            .text_sm()
+            .border_1()
+            .border_color(if self.field == field {
+                theme::ACCENT
+            } else {
+                theme::BORDER
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, _, _, cx| {
+                    app.field = field;
+                    if field == Field::Page {
+                        app.page_input = LineInput::default();
+                    }
+                    cx.notify();
+                }),
+            );
+        if self.field != field {
+            let shown = match field {
+                Field::Search if input.text().is_empty() => placeholder.to_string(),
+                Field::Search => input.text().to_string(),
+                _ => idle.to_string(),
+            };
+            return frame
+                .text_color(if input.text().is_empty() && field == Field::Search {
+                    theme::TEXT_MUTED
+                } else {
+                    theme::TEXT
+                })
+                .child(SharedString::from(shown));
+        }
+        let (entity, focus, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
+        let text = input.text();
+        let (before, after) = text.split_at(input.cursor().min(text.len()));
+        let composing = input.is_composing();
+        frame
+            .relative()
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .when(composing, |d| d.underline())
+                    .child(SharedString::from(before.to_string())),
+            )
+            .child(div().flex_none().w(px(1.0)).h(px(14.0)).bg(theme::ACCENT))
+            .child(
+                div()
+                    .when(composing, |d| d.underline())
+                    .child(SharedString::from(after.to_string())),
+            )
+            .child(
+                canvas(
+                    move |b, _, _| cell.set(Some(b)),
+                    move |bounds, (), window, cx| {
+                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
     }
 }
 
@@ -267,6 +503,25 @@ impl PdfApp {
                     if let Some((_, image)) = v.images.get(&b.page) {
                         page =
                             page.child(img(image.clone()).size_full().object_fit(ObjectFit::Fill));
+                    }
+                    let hits = search_ui::page_range(&self.search.hits, b.page);
+                    let scale = b.w / v.doc.sizes[b.page].0.max(1.0);
+                    for i in hits.take(search_ui::MAX_HIGHLIGHTS_PER_PAGE) {
+                        let (x, y, w, h) = search_ui::highlight_rect(&self.search.hits[i], scale);
+                        let now = self.search.current == Some(i);
+                        page = page.child(
+                            div()
+                                .absolute()
+                                .left(px(x))
+                                .top(px(y))
+                                .w(px(w))
+                                .h(px(h))
+                                .bg(if now {
+                                    gpui::rgba(0xff8a0099)
+                                } else {
+                                    gpui::rgba(0xffe03366)
+                                }),
+                        );
                     }
                     canvas = canvas.child(page);
                 }
@@ -330,6 +585,23 @@ impl PdfApp {
 
     fn left_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
         let tab = self.tab;
+        let mut tabs = div().flex().gap_1();
+        for (i, t) in LeftTab::ALL.into_iter().enumerate() {
+            tabs = tabs.child(
+                panel::button(("left-tab", i), if t == tab { "●" } else { t.label() }).on_click(
+                    cx.listener(move |app, _, _, cx| {
+                        app.tab = t;
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
+        let mut body = div().flex().flex_col().min_h_0().overflow_hidden();
+        body = match tab {
+            LeftTab::Pages => self.pages_list(body, cx),
+            LeftTab::Outline => self.outline_list(body, cx),
+            LeftTab::Search => self.search_list(body, cx),
+        };
         div()
             .w(px(ui_layout::LEFT_W))
             .flex_none()
@@ -340,19 +612,109 @@ impl PdfApp {
             .bg(theme::PANEL)
             .border_r_1()
             .border_color(theme::BORDER)
-            .child(
-                panel::button("left-tab", "ページ一覧 / しおり").on_click(cx.listener(
-                    |app, _, _, cx| {
-                        app.tab = app.tab.toggled();
-                        cx.notify();
-                    },
-                )),
-            )
+            .child(tabs)
             .child(panel::heading(tab.label()))
-            .child(panel::hint(match tab {
-                LeftTab::Pages => "ページがここに並びます",
-                LeftTab::Outline => "しおりはありません",
-            }))
+            .child(body)
+    }
+
+    /// 一覧の1行（押すと移動する）。
+    fn list_row(
+        id: (&'static str, usize),
+        label: String,
+        indent: f32,
+        selected: bool,
+    ) -> gpui::Stateful<gpui::Div> {
+        ppew_ui::button::button(id)
+            .pl(px(indent + 4.0))
+            .py_0p5()
+            .text_xs()
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .rounded_md()
+            .hover(|s| s.bg(theme::HOVER))
+            .when(selected, |d| d.bg(theme::ACCENT))
+            .child(SharedString::from(label))
+    }
+
+    fn pages_list(&self, body: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        let State::Ready(v) = &self.state else {
+            return body.child(panel::hint("ページがここに並びます"));
+        };
+        let range = search_ui::list_window(v.page_count(), Some(v.current), 200);
+        let mut body = body;
+        for p in range {
+            body = body.child(
+                Self::list_row(("page-row", p), format!("{}", p + 1), 0.0, p == v.current)
+                    .on_click(cx.listener(move |app, _, _, cx| app.go_to(p, cx))),
+            );
+        }
+        body
+    }
+
+    fn outline_list(&self, body: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        if let Some(text) = self.outline.notice() {
+            return body.child(panel::hint(text));
+        }
+        let OutlineState::Ready(rows) = &self.outline else {
+            return body;
+        };
+        let mut body = body;
+        for (i, r) in rows.iter().enumerate().take(500) {
+            let row = Self::list_row(("outline-row", i), r.title.clone(), r.indent, false);
+            body = body.child(match r.page {
+                Some(p) => row.on_click(cx.listener(move |app, _, _, cx| app.go_to(p, cx))),
+                None => row.text_color(theme::TEXT_MUTED).cursor_default(),
+            });
+        }
+        body
+    }
+
+    fn search_list(&self, body: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        let s = &self.search;
+        let case = if s.case_sensitive {
+            "[区別する]"
+        } else {
+            "区別しない"
+        };
+        let mut body = body
+            .gap_1()
+            .child(self.text_box(Field::Search, 0, cx))
+            .child(
+                panel::row()
+                    .child(
+                        panel::button("search-prev", "前へ")
+                            .on_click(cx.listener(|app, _, _, cx| app.search_step(false, cx))),
+                    )
+                    .child(
+                        panel::button("search-next", "次へ")
+                            .on_click(cx.listener(|app, _, _, cx| app.search_step(true, cx))),
+                    )
+                    .child(panel::button("search-case", case).on_click(cx.listener(
+                        |app, _, _, cx| {
+                            app.search.case_sensitive = !app.search.case_sensitive;
+                            app.run_search(cx);
+                        },
+                    ))),
+            )
+            .child(panel::hint(s.message()));
+        for i in search_ui::list_window(s.hits.len(), s.current, search_ui::LIST_ROWS) {
+            let h = &s.hits[i];
+            let label = format!(
+                "{}  {}",
+                h.page + 1,
+                h.line.chars().take(40).collect::<String>()
+            );
+            body = body.child(
+                Self::list_row(("hit-row", i), label, 0.0, s.current == Some(i)).on_click(
+                    cx.listener(move |app, _, _, cx| {
+                        app.search.current = Some(i);
+                        app.show_current_hit();
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
+        body
     }
 
     fn right_panel(&self) -> gpui::Div {
@@ -365,6 +727,99 @@ impl PdfApp {
             .border_color(theme::BORDER)
             .child(panel::heading("設定"))
             .child(panel::hint("選んだ物に合わせた設定がここに出ます"))
+    }
+}
+
+impl EntityInputHandler for PdfApp {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let (text, r) = self.active_input()?.text_for_utf16(range);
+        *adjusted = Some(r);
+        Some(text)
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let n = self.active_input()?.cursor_utf16();
+        Some(UTF16Selection {
+            range: n..n,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        match self.field {
+            Field::Search => self.search.input.marked_utf16(),
+            Field::Page => self.page_input.marked_utf16(),
+            Field::None => None,
+        }
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(i) = self.active_input() {
+            i.unmark();
+            cx.notify();
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(i) = self.active_input() {
+            i.replace(range, text);
+            cx.notify();
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(i) = self.active_input() {
+            i.set_marked(range, new_text);
+            cx.notify();
+        }
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        // shortcut: 範囲によらず欄の枠を返す（変換候補の窓の位置にだけ使われる）。
+        self.input_bounds.get()
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: gpui::Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(self.active_input()?.cursor_utf16())
+    }
+
+    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        self.field != Field::None
     }
 }
 
