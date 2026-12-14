@@ -91,12 +91,13 @@ pub struct ActionItem {
     pub javascript_len: Option<usize>,
 }
 
-/// 文書の全ページの注釈（ページ番号つき）。数が上限を超えたら `TooLarge(Annots)`。
+/// 文書の全ページの注釈（ページ番号つき）。たどった要素の総数（辞書でないものも数える）が上限を超えたら `TooLarge(Annots)`。
 pub(crate) fn annotations(
     doc: &Document,
     max: usize,
 ) -> Result<Vec<(usize, &Dictionary)>, OpenError> {
     let mut out = Vec::new();
+    let mut visited = 0usize;
     for (n, id) in doc.get_pages() {
         let page = n as usize - 1;
         let Some(arr) = doc
@@ -109,12 +110,13 @@ pub(crate) fn annotations(
             continue;
         };
         for a in arr {
+            visited += 1;
+            if visited > max {
+                return Err(OpenError::TooLarge(Limit::Annots));
+            }
             let Some(d) = doc.dereference(a).ok().and_then(|(_, o)| o.as_dict().ok()) else {
                 continue;
             };
-            if out.len() >= max {
-                return Err(OpenError::TooLarge(Limit::Annots));
-            }
             out.push((page, d));
         }
     }

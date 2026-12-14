@@ -210,7 +210,7 @@ fn from_filespec(
 }
 
 /// 取り出しの上限（展開後のバイト数）の既定。
-pub const MAX_EXTRACT_BYTES: usize = 256 << 20;
+pub const MAX_EXTRACT_BYTES: usize = 64 << 20; // Limits::max_stream_bytes と同じ
 
 /// 添付の中身を返す（展開済み。暗号化は開いた時点で復号済み）。`att` は `attachments` が返した物。
 /// 展開の途中で `max_bytes` を超えたら `TooLarge(Extract)`。宣言された大きさは信じず、実サイズを返す。
@@ -239,19 +239,47 @@ pub fn extract(
         })
 }
 
+/// Unicode Cf（書式文字）のうち名前に紛れて危ないもの（双方向制御・ゼロ幅・BOM など）。
+fn is_format_char(c: char) -> bool {
+    matches!(c,
+        '\u{AD}' | '\u{600}'..='\u{605}' | '\u{61C}' | '\u{6DD}' | '\u{70F}' | '\u{180E}'
+        | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
+        | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
+}
+
 /// 保存用の安全な名前。パス区切り・制御文字を落とし、`..` と先頭のドットをなくす。空なら `attachment`。
 pub fn safe_file_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let cleaned: String = base
         .chars()
-        .filter(|c| !c.is_control() && !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        .filter(|c| {
+            !c.is_control()
+                && !is_format_char(*c)
+                && !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
         .collect();
-    let t = cleaned.trim().trim_start_matches('.').trim();
+    let t = cleaned
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches(['.', ' '])
+        .trim();
     if t.is_empty() {
-        "attachment".into()
-    } else {
-        t.chars().take(200).collect()
+        return "attachment".into();
     }
+    let t: String = t.chars().take(200).collect();
+    // Windows の予約名（拡張子があっても予約）
+    let stem = t
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'));
+    if reserved { format!("_{t}") } else { t }
 }
 
 #[cfg(test)]
@@ -539,7 +567,7 @@ mod tests {
     fn attachments_default_limits_are_fixed() {
         assert_eq!(MAX_ATTACHMENTS, 10_000);
         assert_eq!(MAX_NAME_BYTES, 1024);
-        assert_eq!(MAX_EXTRACT_BYTES, 268_435_456);
+        assert_eq!(MAX_EXTRACT_BYTES, 67_108_864);
         let o = AttachmentOptions::default();
         assert_eq!(
             (
@@ -548,7 +576,7 @@ mod tests {
                 o.max_annots,
                 o.max_extract_bytes
             ),
-            (10_000, 1024, 100_000, 268_435_456)
+            (10_000, 1024, 100_000, 67_108_864)
         );
     }
 
@@ -651,6 +679,63 @@ mod tests {
         assert_eq!(safe_file_name("..."), "attachment");
         assert_eq!(safe_file_name(" . "), "attachment");
         assert_eq!(safe_file_name("a.b.c"), "a.b.c");
+    }
+
+    #[test]
+    fn attachments_safe_file_name_windows_reserved_and_format_chars() {
+        assert_eq!(safe_file_name("CON"), "_CON");
+        assert_eq!(safe_file_name("con.txt"), "_con.txt");
+        assert_eq!(safe_file_name("Nul.tar.gz"), "_Nul.tar.gz");
+        assert_eq!(safe_file_name("COM1"), "_COM1");
+        assert_eq!(safe_file_name("lpt9.x"), "_lpt9.x");
+        assert_eq!(safe_file_name("COM0"), "COM0");
+        assert_eq!(safe_file_name("COM10"), "COM10");
+        assert_eq!(safe_file_name("CONSOLE"), "CONSOLE");
+        assert_eq!(safe_file_name("a.txt. . "), "a.txt");
+        assert_eq!(safe_file_name("CON. "), "_CON");
+        assert_eq!(safe_file_name("a\u{202E}txt.exe\u{200B}"), "atxt.exe");
+        assert_eq!(safe_file_name("\u{FEFF}x"), "x");
+    }
+
+    #[test]
+    fn attachments_shared_annots_array_is_bounded() {
+        // 多数のページが同じ大きな /Annots 配列（辞書でない要素）を共有しても、総数の上限で終わる
+        let pages = 2000;
+        let kids: String = (0..pages).map(|i| format!("{} 0 R ", 100 + i)).collect();
+        let elems = "0 ".repeat(1000);
+        let mut o = vec![
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
+            (
+                2,
+                format!("<< /Type /Pages /Kids [{kids}] /Count {pages} >>"),
+            ),
+            (3, format!("[{elems}]")),
+        ];
+        for i in 0..pages {
+            o.push((
+                100 + i,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1 1] /Annots 3 0 R >>".to_string(),
+            ));
+        }
+        let d = open_lopdf(&pdf(&o), "", &Limits::default()).expect("open");
+        let t = std::time::Instant::now();
+        let o = |n| AttachmentOptions {
+            max_annots: n,
+            ..Default::default()
+        };
+        assert_eq!(
+            attachments(&d, &o(1000)),
+            Err(OpenError::TooLarge(Limit::Annots))
+        );
+        assert_eq!(attachments(&d, &o(2_000_000)).expect("ok").len(), 0);
+        assert!(t.elapsed().as_secs() < 30);
+        // 1ページ分ちょうどは通り、1つ足りないと超過
+        let d1 = doc("", &["null", "null"], &[]);
+        assert!(attachments(&d1, &o(2)).is_ok());
+        assert_eq!(
+            attachments(&d1, &o(1)),
+            Err(OpenError::TooLarge(Limit::Annots))
+        );
     }
 
     #[test]
