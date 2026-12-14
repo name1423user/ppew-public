@@ -169,7 +169,7 @@ pub struct Model {
     pub signatures: Vec<Entry<SignatureField>>,
 }
 
-fn check_rect(rect: &[f32; 4]) -> Result<(), ModelError> {
+pub(crate) fn check_rect(rect: &[f32; 4]) -> Result<(), ModelError> {
     if rect.iter().all(|v| v.is_finite()) {
         Ok(())
     } else {
@@ -177,7 +177,7 @@ fn check_rect(rect: &[f32; 4]) -> Result<(), ModelError> {
     }
 }
 
-fn check_name(name: &str) -> Result<(), ModelError> {
+pub(crate) fn check_name(name: &str) -> Result<(), ModelError> {
     if name.is_empty() || name.len() > MAX_NAME_LEN {
         Err(ModelError::BadName)
     } else {
@@ -185,7 +185,7 @@ fn check_name(name: &str) -> Result<(), ModelError> {
     }
 }
 
-fn check_len(s: &str) -> Result<(), ModelError> {
+pub(crate) fn check_len(s: &str) -> Result<(), ModelError> {
     if s.len() > MAX_VALUE_LEN {
         Err(ModelError::TooLong)
     } else {

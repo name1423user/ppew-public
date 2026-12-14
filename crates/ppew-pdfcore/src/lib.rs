@@ -2,6 +2,7 @@
 
 pub mod actions;
 pub mod attachments;
+pub mod edit;
 pub mod font_embed;
 pub mod load;
 pub mod model;
