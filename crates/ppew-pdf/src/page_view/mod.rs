@@ -6,8 +6,13 @@ mod bmp;
 use std::path::Path;
 use std::sync::Arc;
 
+use ppew_pdfcore::actions::{ActionItem, ActionOptions, actions as read_actions};
+use ppew_pdfcore::attachments::{
+    Attachment, AttachmentOptions, attachments as read_attachments, extract as extract_attachment,
+};
 use ppew_pdfcore::load::{
     Limits, OpenError, PasswordError, open_hayro, open_hayro_with_password, open_lopdf,
+    open_lopdf_with_password,
 };
 use ppew_pdfcore::outline::{OutlineItem, OutlineOptions, outline as read_outline};
 use ppew_pdfcore::render::{RenderedPage, page_size, render_page};
@@ -69,6 +74,12 @@ pub type RenderFn = dyn Fn(usize, f32) -> Result<RenderedPage, OpenError> + Send
 pub type SearchFn = dyn Fn(&str, bool) -> Result<Vec<SearchHit>, OpenError> + Send + Sync;
 /// しおりを読む。裏のスレッドから呼ぶ。
 pub type OutlineFn = dyn Fn() -> Result<Vec<OutlineItem>, OpenError> + Send + Sync;
+/// リンク・アクションの一覧を読む（実行はしない）。
+pub type ActionsFn = dyn Fn() -> Result<Vec<ActionItem>, OpenError> + Send + Sync;
+/// 添付の一覧を読む。
+pub type AttachmentsFn = dyn Fn() -> Result<Vec<Attachment>, OpenError> + Send + Sync;
+/// 添付の中身を取り出す（開かない。保存は画面側）。
+pub type ExtractFn = dyn Fn(&Attachment) -> Result<Vec<u8>, OpenError> + Send + Sync;
 
 /// 開いた文書: 各ページの大きさ（pt）と、描く・検索する・しおりを読む関数。
 #[derive(Clone)]
@@ -77,6 +88,9 @@ pub struct Doc {
     pub render: Arc<RenderFn>,
     pub search: Arc<SearchFn>,
     pub outline: Arc<OutlineFn>,
+    pub actions: Arc<ActionsFn>,
+    pub attachments: Arc<AttachmentsFn>,
+    pub extract: Arc<ExtractFn>,
 }
 
 /// 開いた結果。パスワードが要るときは、読んだバイト列を返す（再入力のたびに読み直さない）。
@@ -117,9 +131,17 @@ pub fn document_with_password(
 
 fn build(data: Vec<u8>, password: Option<Zeroizing<String>>) -> Result<Doc, PasswordError> {
     let limits = Limits::default();
-    // しおりは lopdf で読むので、開く前のバイト列を持っておく（上限は max_input_bytes）。
-    // shortcut: パスワードで開いた文書はしおりを読まない（lopdf にパスワードを持ち越さないため）。
-    let bytes = password.is_none().then(|| Arc::new(data.clone()));
+    // しおり・リンク・添付は lopdf で読む。パスワード付きは開くときに一度だけ復号し、パスワードはここで捨てる
+    // （復号済みの文書だけを持つ）。パスワードなしは使うときに読み直す。
+    let bytes = Arc::new(data.clone());
+    let decrypted = match &password {
+        Some(p) => Some(Arc::new(open_lopdf_with_password(
+            &data,
+            p.clone(),
+            &limits,
+        )?)),
+        None => None,
+    };
     let pdf = match password {
         None => open_hayro(data, "", &limits).map_err(PasswordError::Open)?,
         Some(p) => open_hayro_with_password(data, p, &limits)?,
@@ -142,18 +164,43 @@ fn build(data: Vec<u8>, password: Option<Zeroizing<String>>) -> Result<Doc, Pass
         };
         search_pdf(&pdf, q, &opts, &Limits::default())
     });
-    let outline: Arc<OutlineFn> = Arc::new(move || {
-        let Some(bytes) = &bytes else {
-            return Err(OpenError::Password);
-        };
-        let doc = open_lopdf(bytes, "", &Limits::default())?;
-        read_outline(&doc, &OutlineOptions::default())
-    });
+    // `$d` に lopdf の文書（&）が入る読み取りの関数にする。
+    macro_rules! reader {
+        (|$d:ident $(, $arg:ident)*| $body:expr) => {{
+            let (bytes, decrypted) = (Arc::clone(&bytes), decrypted.clone());
+            move |$($arg),*| match &decrypted {
+                Some(a) => {
+                    let $d = &**a;
+                    $body
+                }
+                None => {
+                    let doc = open_lopdf(&bytes, "", &Limits::default())?;
+                    let $d = &doc;
+                    $body
+                }
+            }
+        }};
+    }
+    let outline: Arc<OutlineFn> =
+        Arc::new(reader!(|d| read_outline(d, &OutlineOptions::default())));
+    let actions: Arc<ActionsFn> = Arc::new(reader!(|d| read_actions(d, &ActionOptions::default())));
+    let attachments: Arc<AttachmentsFn> = Arc::new(reader!(|d| read_attachments(
+        d,
+        &AttachmentOptions::default()
+    )));
+    let extract: Arc<ExtractFn> = Arc::new(reader!(|d, att| extract_attachment(
+        d,
+        att,
+        &AttachmentOptions::default()
+    )));
     Ok(Doc {
         sizes,
         render,
         search,
         outline,
+        actions,
+        attachments,
+        extract,
     })
 }
 
