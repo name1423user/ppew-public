@@ -18,6 +18,14 @@ enum Method {
 
 /// 1ページの PDF を、利用者 "user"・所有者 "owner" で暗号化して返す。
 fn encrypted(method: Method) -> Vec<u8> {
+    build(method, false)
+}
+
+fn encrypted_with_attachment(method: Method) -> Vec<u8> {
+    build(method, true)
+}
+
+fn build(method: Method, attach: bool) -> Vec<u8> {
     let mut doc = lopdf::Document::with_version("1.7");
     let pages = doc.new_object_id();
     let content = doc.add_object(lopdf::Stream::new(
@@ -33,7 +41,23 @@ fn encrypted(method: Method) -> Vec<u8> {
         pages,
         dictionary! { "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1 }.into(),
     );
-    let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    let mut cat = dictionary! { "Type" => "Catalog", "Pages" => pages };
+    if attach {
+        let body = doc.add_object(lopdf::Stream::new(
+            dictionary! { "Type" => "EmbeddedFile" },
+            b"top secret body".to_vec(),
+        ));
+        let fs = doc.add_object(dictionary! {
+            "Type" => "Filespec",
+            "F" => lopdf::Object::string_literal("secret.txt"),
+            "EF" => dictionary! { "F" => body },
+        });
+        let names = doc.add_object(dictionary! {
+            "Names" => vec![lopdf::Object::string_literal("k"), fs.into()],
+        });
+        cat.set("Names", dictionary! { "EmbeddedFiles" => names });
+    }
+    let root = doc.add_object(cat);
     doc.trailer.set("Root", root);
     let id = lopdf::Object::string_literal("0123456789abcdef");
     doc.trailer.set("ID", vec![id.clone(), id]);
@@ -297,4 +321,23 @@ fn encrypted_permissions_input_limit_is_exact() {
         permissions(&data, &over),
         Err(OpenError::TooLarge(ppew_pdfcore::load::Limit::Input))
     );
+}
+
+#[test]
+fn encrypted_attachment_extracts_decrypted_bytes() {
+    use ppew_pdfcore::attachments::{AttachmentOptions, attachments, extract};
+    for m in [Method::Rc4, Method::Aes128, Method::Aes256] {
+        let data = encrypted_with_attachment(m);
+        let doc =
+            open_lopdf_with_password(&data, Zeroizing::new("user".into()), &Limits::default())
+                .expect("open");
+        let o = AttachmentOptions::default();
+        let v = attachments(&doc, &o).expect("list");
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].name, "secret.txt");
+        assert_eq!(
+            extract(&doc, &v[0], &o).expect("extract"),
+            b"top secret body"
+        );
+    }
 }

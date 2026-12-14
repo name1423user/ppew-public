@@ -530,4 +530,133 @@ mod tests {
         assert_eq!(safe_file_name("a\u{0}b\u{7}.txt"), "ab.txt");
         assert_eq!(safe_file_name("資料😀.txt"), "資料😀.txt");
     }
+
+    fn tree(extra: Vec<(u32, String)>) -> Document {
+        doc("/Names << /EmbeddedFiles 20 0 R >>", &[], &extra)
+    }
+
+    #[test]
+    fn attachments_default_limits_are_fixed() {
+        assert_eq!(MAX_ATTACHMENTS, 10_000);
+        assert_eq!(MAX_NAME_BYTES, 1024);
+        assert_eq!(MAX_EXTRACT_BYTES, 268_435_456);
+        let o = AttachmentOptions::default();
+        assert_eq!(
+            (
+                o.max_items,
+                o.max_name_bytes,
+                o.max_annots,
+                o.max_extract_bytes
+            ),
+            (10_000, 1024, 100_000, 268_435_456)
+        );
+    }
+
+    #[test]
+    fn attachments_tree_node_limit_exact_and_over() {
+        // 根1つ + 直接の子 n 個 = n+1 ノード。上限は 100_000
+        let wide = |n: usize| tree(vec![(20, format!("<< /Kids [{}] >>", "<< >> ".repeat(n)))]);
+        assert!(list(&wide(99_999)).is_empty());
+        assert_eq!(
+            attachments(&wide(100_000), &AttachmentOptions::default()),
+            Err(OpenError::TooLarge(Limit::Attachments))
+        );
+    }
+
+    #[test]
+    fn attachments_tree_depth_limit_exact_and_over() {
+        // 深さ 0..n-1 の n ノードの鎖。深さ 32 から失敗
+        let chain = |n: u32| {
+            tree(
+                (0..n)
+                    .map(|i| {
+                        let kids = if i + 1 < n {
+                            format!("/Kids [{} 0 R]", 21 + i)
+                        } else {
+                            String::new()
+                        };
+                        (20 + i, format!("<< {kids} >>"))
+                    })
+                    .collect(),
+            )
+        };
+        assert!(list(&chain(32)).is_empty());
+        assert_eq!(
+            attachments(&chain(33), &AttachmentOptions::default()),
+            Err(OpenError::TooLarge(Limit::Attachments))
+        );
+    }
+
+    #[test]
+    fn attachments_tree_key_length_limit_exact_and_over() {
+        let d = tree(vec![
+            (30, "<< /UF (a) >>".into()),
+            (20, "<< /Names [(abcdefg) 30 0 R] >>".into()),
+        ]);
+        let o = |n| AttachmentOptions {
+            max_name_bytes: n,
+            ..Default::default()
+        };
+        assert_eq!(attachments(&d, &o(7)).expect("ok").len(), 1);
+        assert_eq!(
+            attachments(&d, &o(6)),
+            Err(OpenError::TooLarge(Limit::NameLength))
+        );
+    }
+
+    #[test]
+    fn attachments_description_length_limit_exact_and_over() {
+        let d = tree(vec![
+            (30, "<< /UF (a) /Desc (abcde) >>".into()),
+            (20, "<< /Names [(k) 30 0 R] >>".into()),
+        ]);
+        let o = |n| AttachmentOptions {
+            max_name_bytes: n,
+            ..Default::default()
+        };
+        let v = attachments(&d, &o(5)).expect("ok");
+        assert_eq!(v[0].description.as_deref(), Some("abcde"));
+        assert_eq!(
+            attachments(&d, &o(4)),
+            Err(OpenError::TooLarge(Limit::NameLength))
+        );
+    }
+
+    #[test]
+    fn attachments_extract_plain_limit_exact_and_over() {
+        let d = with_streams(
+            &[(31, "", b"0123456789")],
+            "(k) << /F (a.bin) /EF << /F 31 0 R >> >>",
+        );
+        let o = |n| AttachmentOptions {
+            max_extract_bytes: n,
+            ..Default::default()
+        };
+        let a = attachments(&d, &o(10)).expect("l").remove(0);
+        assert_eq!(extract(&d, &a, &o(10)).expect("ok"), b"0123456789");
+        assert_eq!(
+            extract(&d, &a, &o(9)),
+            Err(OpenError::TooLarge(Limit::Extract))
+        );
+    }
+
+    #[test]
+    fn attachments_safe_file_name_removes_each_reserved_char() {
+        for c in [':', '*', '?', '"', '<', '>', '|', '\t', '\n', '\u{7f}'] {
+            assert_eq!(safe_file_name(&format!("a{c}b")), "ab", "{c:?}");
+        }
+        assert_eq!(safe_file_name("  a b  "), "a b");
+        assert_eq!(safe_file_name(".. a"), "a");
+        assert_eq!(safe_file_name("x/.y"), "y");
+        assert_eq!(safe_file_name("..."), "attachment");
+        assert_eq!(safe_file_name(" . "), "attachment");
+        assert_eq!(safe_file_name("a.b.c"), "a.b.c");
+    }
+
+    #[test]
+    fn attachments_safe_file_name_length_boundary_in_chars() {
+        let n = |k: usize| safe_file_name(&"あ".repeat(k)).chars().count();
+        assert_eq!((n(199), n(200), n(201), n(500)), (199, 200, 200, 200));
+        assert_eq!(safe_file_name(&"a".repeat(201)), "a".repeat(200));
+    }
 }
