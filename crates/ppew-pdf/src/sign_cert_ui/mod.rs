@@ -246,6 +246,16 @@ impl CertDialog {
         }
     }
 
+    /// パスワードを入れて初めて期限が分かるので、確認中に期限切れと分かったら入力に戻して断る。
+    pub fn reject_expired(&mut self, s: CertSummary) {
+        if self.phase != Phase::Checking {
+            return;
+        }
+        self.phase = Phase::Input;
+        self.summary = Some(s);
+        self.notice = Some(EXPIRED_TEXT);
+    }
+
     /// 署名に成功し、選んでいたときだけキーチェーンに保存する。
     pub fn should_save_to_keychain(&self) -> bool {
         self.phase == Phase::Done && self.keychain

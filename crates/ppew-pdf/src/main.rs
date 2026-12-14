@@ -16,6 +16,7 @@ mod reader_mode;
 mod render_cache;
 mod search_ui;
 mod sign_cert_ui;
+mod sign_ui;
 mod ui_layout;
 mod view_mode;
 mod viewer;
