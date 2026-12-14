@@ -486,3 +486,15 @@ fn text_edit_poc_limits_are_exact() {
         Err(OpenError::Invalid)
     );
 }
+
+/// pdftotext で文字を取る。ツールが無い（起動できない）ときは None を返し、呼び元は飛ばす。
+/// Windows の pdftotext は指定しないと Latin-1 で出して日本語を落とすので、UTF-8 を指定する。
+pub fn pdftotext(path: &std::path::Path) -> Option<String> {
+    let out = std::process::Command::new("pdftotext")
+        .args(["-enc", "UTF-8"])
+        .arg(path)
+        .arg("-")
+        .output()
+        .ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
