@@ -50,6 +50,8 @@ fn search_none_and_empty() {
     assert!(run(en(), "", &o).unwrap().is_empty());
     let long = "a".repeat(1001);
     assert_eq!(run(en(), &long, &o), Err(OpenError::Invalid));
+    // ちょうど上限の長さは通る（当たりは無い）
+    assert!(run(en(), &"a".repeat(1000), &o).unwrap().is_empty());
 }
 
 #[test]
