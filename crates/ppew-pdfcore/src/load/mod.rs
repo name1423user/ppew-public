@@ -54,6 +54,8 @@ pub enum Limit {
     Actions,
     Attachments,
     NameLength,
+    /// 添付の取り出しの展開後の大きさ（attachments::extract）。
+    Extract,
 }
 
 impl std::fmt::Display for OpenError {
