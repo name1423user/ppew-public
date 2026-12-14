@@ -40,6 +40,8 @@ pub enum Limit {
     /// 1ページから取り出す文字の数・行の数（text_edit）。
     TextChars,
     TextLines,
+    /// 全文検索の当たりの数・調べる文字の合計（search）。
+    SearchHits,
 }
 
 impl std::fmt::Display for OpenError {
