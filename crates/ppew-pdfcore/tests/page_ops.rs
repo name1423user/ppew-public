@@ -1,0 +1,614 @@
+//! ページ操作（PD-M4-3a、AC-014）。複数ページの PDF をテストの中で組み、操作後に lopdf で読み直す。
+
+mod page_ops {
+    use lopdf::{Document, Object, ObjectId, Stream, dictionary};
+    use ppew_pdfcore::load::{Limit, Limits, OpenError, open_hayro, open_lopdf};
+    use ppew_pdfcore::outline::{OutlineOptions, outline};
+    use ppew_pdfcore::pages::{PageDoc, PageError};
+
+    fn s(t: &str) -> Object {
+        Object::string_literal(t)
+    }
+
+    /// 4 ページ。木は 根(MediaBox・Rotate 90 を継承) → [中間(P1,P2), P3(Rotate 0), P4]。
+    /// 内容は "(<prefix>n)"。リンク: P1→P4(/Dest)、P2→P3(名前 n3 の /A GoTo)、P4→P1、P1→URI。
+    /// しおり: One→P1、Three→名前 n3、Four→P4 の子 Child→P2。
+    fn build(prefix: &str, media: [i64; 2], n: usize, tree_depth: bool) -> Vec<u8> {
+        let mut d = Document::with_version("1.7");
+        let root = d.new_object_id();
+        let mid = d.new_object_id();
+        let font = d.add_object(
+            dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica" },
+        );
+        let ids: Vec<ObjectId> = (0..n).map(|_| d.new_object_id()).collect();
+        for (i, &id) in ids.iter().enumerate() {
+            let c = d.add_object(Stream::new(
+                dictionary! {},
+                format!("BT /F1 14 Tf 20 100 Td ({prefix}{}) Tj ET", i + 1).into_bytes(),
+            ));
+            let mut page = dictionary! { "Type" => "Page", "Contents" => c };
+            let parent = if tree_depth && i < 2 { mid } else { root };
+            page.set("Parent", parent);
+            if i == 2 {
+                page.set("Rotate", 0);
+            }
+            let mut annots = Vec::new();
+            let mut link = |dict: lopdf::Dictionary| annots.push(Object::from(d.add_object(dict)));
+            if i == 0 && n >= 4 {
+                link(dictionary! { "Type" => "Annot", "Subtype" => "Link",
+                "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+                "Dest" => vec![ids[3].into(), "Fit".into()] });
+                link(dictionary! { "Type" => "Annot", "Subtype" => "Link",
+                "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+                "A" => dictionary! { "S" => "URI", "URI" => s("https://example.com/") } });
+            }
+            if i == 1 && n >= 4 {
+                link(dictionary! { "Type" => "Annot", "Subtype" => "Link",
+                "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+                "A" => dictionary! { "S" => "GoTo", "D" => s("n3") } });
+            }
+            if i == 3 {
+                link(dictionary! { "Type" => "Annot", "Subtype" => "Link",
+                "Rect" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+                "Dest" => vec![ids[0].into(), "Fit".into()] });
+            }
+            if !annots.is_empty() {
+                page.set("Annots", annots);
+            }
+            d.objects.insert(id, page.into());
+        }
+        if tree_depth {
+            d.objects.insert(
+                mid,
+                dictionary! { "Type" => "Pages", "Parent" => root,
+                "Kids" => vec![ids[0].into(), ids[1].into()], "Count" => 2 }
+                .into(),
+            );
+        }
+        let kids: Vec<Object> = if tree_depth {
+            std::iter::once(mid.into())
+                .chain(ids[2..].iter().map(|&i| i.into()))
+                .collect()
+        } else {
+            ids.iter().map(|&i| i.into()).collect()
+        };
+        d.objects.insert(
+            root,
+            dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => n as i64,
+            "MediaBox" => vec![0.into(), 0.into(), media[0].into(), media[1].into()],
+            "Rotate" => 90,
+            "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } } }
+            .into(),
+        );
+        let mut cat = dictionary! { "Type" => "Catalog", "Pages" => root };
+        if n >= 4 {
+            cat.set(
+                "Dests",
+                dictionary! { "n3" => vec![ids[2].into(), "Fit".into()] },
+            );
+            let o1 = d.new_object_id();
+            let o3 = d.new_object_id();
+            let o4 = d.new_object_id();
+            let o5 = d.new_object_id();
+            let out = d.new_object_id();
+            let item = |title: &str, parent: ObjectId| {
+                dictionary! { "Title" => s(title), "Parent" => parent }
+            };
+            let mut i1 = item("One", out);
+            i1.set("Dest", vec![ids[0].into(), "Fit".into()]);
+            i1.set("Next", o3);
+            let mut i3 = item("Three", out);
+            i3.set("Dest", s("n3"));
+            i3.set("Prev", o1);
+            i3.set("Next", o4);
+            let mut i4 = item("Four", out);
+            i4.set("Dest", vec![ids[3].into(), "Fit".into()]);
+            i4.set("Prev", o3);
+            i4.set("First", o5);
+            i4.set("Last", o5);
+            let mut i5 = item("Child", o4);
+            i5.set("Dest", vec![ids[1].into(), "Fit".into()]);
+            d.objects.insert(o1, i1.into());
+            d.objects.insert(o3, i3.into());
+            d.objects.insert(o4, i4.into());
+            d.objects.insert(o5, i5.into());
+            d.objects.insert(
+                out,
+                dictionary! { "Type" => "Outlines", "First" => o1, "Last" => o4, "Count" => 4 }
+                    .into(),
+            );
+            cat.set("Outlines", out);
+        }
+        let c = d.add_object(cat);
+        d.trailer.set("Root", c);
+        let mut v = Vec::new();
+        d.save_to(&mut v).unwrap();
+        v
+    }
+
+    fn four() -> Vec<u8> {
+        build("P", [300, 400], 4, true)
+    }
+
+    fn open(data: &[u8]) -> PageDoc {
+        PageDoc::open(data, &Limits::default()).unwrap()
+    }
+
+    fn read(data: &[u8]) -> Document {
+        open_lopdf(data, "", &Limits::default()).unwrap()
+    }
+
+    /// 各ページの内容の記号（"P3" など）。
+    fn marks(data: &[u8]) -> Vec<String> {
+        let d = read(data);
+        d.get_pages()
+            .values()
+            .map(|&id| {
+                let c = String::from_utf8_lossy(&d.get_page_content(id)).to_string();
+                let a = c.find('(').unwrap() + 1;
+                c[a..c.find(')').unwrap()].to_string()
+            })
+            .collect()
+    }
+
+    fn rotates(data: &[u8]) -> Vec<Option<i64>> {
+        let d = read(data);
+        d.get_pages()
+            .values()
+            .map(|&id| {
+                d.get_dictionary(id)
+                    .unwrap()
+                    .get(b"Rotate")
+                    .ok()?
+                    .as_i64()
+                    .ok()
+            })
+            .collect()
+    }
+
+    fn marks_with_bookmarks(data: &[u8]) -> Vec<(String, Option<usize>)> {
+        let d = read(data);
+        outline(&d, &OutlineOptions::default())
+            .unwrap()
+            .into_iter()
+            .map(|i| (i.title, i.page))
+            .collect()
+    }
+
+    /// 各ページのリンクの行き先（ページ番号。URI など行き先の無いものは None）。
+    fn links(data: &[u8]) -> Vec<Vec<Option<usize>>> {
+        let d = read(data);
+        let pages = d.get_pages();
+        let index = |id: ObjectId| pages.iter().position(|(_, &p)| p == id);
+        let dest = |o: &Object| -> Option<usize> {
+            let (_, o) = d.dereference(o).ok()?;
+            let arr = match o {
+                Object::String(n, _) | Object::Name(n) => d
+                    .catalog()
+                    .ok()?
+                    .get(b"Dests")
+                    .ok()
+                    .and_then(|x| d.dereference(x).ok())?
+                    .1
+                    .as_dict()
+                    .ok()?
+                    .get(n)
+                    .ok()?
+                    .as_array()
+                    .ok()?,
+                o => o.as_array().ok()?,
+            };
+            index(arr.first()?.as_reference().ok()?)
+        };
+        pages
+            .values()
+            .map(|&id| {
+                let annots = d.get_page_annotations(id).unwrap_or_default();
+                annots
+                    .iter()
+                    .map(|a| {
+                        a.get(b"Dest").ok().and_then(&dest).or_else(|| {
+                            a.get(b"A")
+                                .ok()?
+                                .as_dict()
+                                .ok()?
+                                .get(b"D")
+                                .ok()
+                                .and_then(&dest)
+                        })
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn hayro_pages(data: &[u8]) -> usize {
+        open_hayro(data.to_vec(), "", &Limits::default())
+            .unwrap()
+            .pages()
+            .len()
+    }
+
+    #[test]
+    fn pages_open_flattens_and_keeps_inherited_attributes() {
+        let out = open(&four()).into_bytes().unwrap();
+        assert_eq!(marks(&out), ["P1", "P2", "P3", "P4"]);
+        assert_eq!(rotates(&out), [Some(90), Some(90), Some(0), Some(90)]);
+        let d = read(&out);
+        for &id in d.get_pages().values() {
+            let p = d.get_dictionary(id).unwrap();
+            assert_eq!(p.get(b"MediaBox").unwrap().as_array().unwrap().len(), 4);
+            assert!(p.get(b"Resources").is_ok());
+        }
+        assert_eq!(hayro_pages(&out), 4);
+    }
+
+    #[test]
+    fn pages_reorder_moves_bookmarks_and_links() {
+        let mut p = open(&four());
+        p.reorder(&[3, 1, 0, 2]).unwrap();
+        let out = p.into_bytes().unwrap();
+        assert_eq!(marks(&out), ["P4", "P2", "P1", "P3"]);
+        assert_eq!(
+            marks_with_bookmarks(&out),
+            [
+                ("One".to_string(), Some(2)),
+                ("Three".to_string(), Some(3)),
+                ("Four".to_string(), Some(0)),
+                ("Child".to_string(), Some(1)),
+            ]
+        );
+        // P1(いま 2 番目)→P4(いま 0 番目)と URI、P2(1)→P3(3)、P4(0)→P1(2)。
+        assert_eq!(
+            links(&out),
+            [vec![Some(2)], vec![Some(3)], vec![Some(0), None], vec![]]
+        );
+        assert_eq!(hayro_pages(&out), 4);
+    }
+
+    #[test]
+    fn pages_reorder_rejects_non_permutations() {
+        let mut p = open(&four());
+        assert_eq!(p.reorder(&[0, 1, 2]), Err(PageError::OutOfRange));
+        assert_eq!(p.reorder(&[0, 1, 2, 4]), Err(PageError::OutOfRange));
+        assert_eq!(p.reorder(&[0, 1, 1, 2]), Err(PageError::Duplicate));
+        assert_eq!(p.page_count(), 4);
+    }
+
+    #[test]
+    fn pages_rotate_is_modulo_360_in_90_steps() {
+        let mut p = open(&four());
+        p.rotate(&[0, 2], 90).unwrap(); // 90→180、0→90
+        p.rotate(&[3], -90).unwrap(); // 90→0
+        p.rotate(&[1], 270).unwrap(); // 90→0（360）
+        assert_eq!(p.rotate(&[0], 45), Err(PageError::BadArgument));
+        assert_eq!(p.rotate(&[4], 90), Err(PageError::OutOfRange));
+        assert_eq!(p.rotate(&[1, 1], 90), Err(PageError::Duplicate));
+        let out = p.into_bytes().unwrap();
+        assert_eq!(rotates(&out), [Some(180), Some(0), Some(90), Some(0)]);
+        assert_eq!(hayro_pages(&out), 4);
+    }
+
+    #[test]
+    fn pages_delete_drops_dead_links_and_bookmark_targets() {
+        let mut p = open(&four());
+        p.delete(&[2]).unwrap();
+        let out = p.into_bytes().unwrap();
+        assert_eq!(marks(&out), ["P1", "P2", "P4"]);
+        assert!(!String::from_utf8_lossy(&out).contains("(P3)"));
+        assert_eq!(
+            marks_with_bookmarks(&out),
+            [
+                ("One".to_string(), Some(0)),
+                ("Three".to_string(), None),
+                ("Four".to_string(), Some(2)),
+                ("Child".to_string(), Some(1)),
+            ]
+        );
+        // P2 の P3 へのリンクは消え、P1 の P4・URI と P4 の P1 は残る。
+        assert_eq!(links(&out), [vec![Some(2), None], vec![], vec![Some(0)]]);
+        assert_eq!(hayro_pages(&out), 3);
+    }
+
+    #[test]
+    fn pages_delete_all_or_bad_index_fails() {
+        let mut p = open(&four());
+        assert_eq!(p.delete(&[0, 1, 2, 3]), Err(PageError::NoPages));
+        assert_eq!(p.delete(&[4]), Err(PageError::OutOfRange));
+        assert_eq!(p.delete(&[1, 1]), Err(PageError::Duplicate));
+        assert_eq!(p.page_count(), 4);
+    }
+
+    #[test]
+    fn pages_insert_blank_with_size() {
+        let mut p = open(&four());
+        p.insert_blank(1, 100.0, 200.0).unwrap();
+        p.insert_blank(5, 50.0, 60.0).unwrap(); // 末尾（ページ数ちょうど）
+        assert_eq!(p.insert_blank(7, 10.0, 10.0), Err(PageError::OutOfRange));
+        for (w, h) in [
+            (0.0, 10.0),
+            (10.0, -1.0),
+            (f32::NAN, 10.0),
+            (10.0, 20_000.0),
+        ] {
+            assert_eq!(p.insert_blank(0, w, h), Err(PageError::BadArgument));
+        }
+        let out = p.into_bytes().unwrap();
+        let d = read(&out);
+        let ids: Vec<ObjectId> = d.get_pages().values().copied().collect();
+        assert_eq!(ids.len(), 6);
+        let mb = |i: usize| {
+            d.get_dictionary(ids[i])
+                .unwrap()
+                .get(b"MediaBox")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|o| o.as_float().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(mb(1), [0.0, 0.0, 100.0, 200.0]);
+        assert_eq!(mb(5), [0.0, 0.0, 50.0, 60.0]);
+        assert_eq!(hayro_pages(&out), 6);
+        // 空白ページを挟んでもリンクは正しいページを指す（P1→P4 は 0→4）。
+        assert_eq!(links(&out)[0][0], Some(4));
+    }
+
+    #[test]
+    fn pages_insert_from_other_expands_inherited_attributes() {
+        let other = open(&build("Q", [200, 150], 4, true));
+        let mut p = open(&four());
+        p.insert_from(1, &other, &[3, 1]).unwrap();
+        let out = p.into_bytes().unwrap();
+        assert_eq!(marks(&out), ["P1", "Q4", "Q2", "P2", "P3", "P4"]);
+        let d = read(&out);
+        let ids: Vec<ObjectId> = d.get_pages().values().copied().collect();
+        let page = |i: usize| d.get_dictionary(ids[i]).unwrap();
+        // 取り込んだページは元の木の MediaBox・Rotate・Resources をページ自身に持つ。
+        assert_eq!(
+            page(1).get(b"MediaBox").unwrap().as_array().unwrap()[2]
+                .as_i64()
+                .unwrap(),
+            200
+        );
+        assert_eq!(page(2).get(b"Rotate").unwrap().as_i64().unwrap(), 90);
+        assert!(page(1).get(b"Resources").is_ok());
+        assert_eq!(
+            page(0).get(b"MediaBox").unwrap().as_array().unwrap()[2]
+                .as_i64()
+                .unwrap(),
+            300
+        );
+        // Q4 の Q1 へのリンクは取り込まなかったページなので消え、P1 の P4(5 番目)は残る。
+        let l = links(&out);
+        assert_eq!(l[0][0], Some(5));
+        assert!(l[1].is_empty());
+        assert!(!String::from_utf8_lossy(&out).contains("(Q1)"));
+        assert_eq!(hayro_pages(&out), 6);
+        // 範囲外・重複・位置。
+        assert_eq!(
+            p_err(|p| p.insert_from(0, &other, &[4])),
+            PageError::OutOfRange
+        );
+        assert_eq!(
+            p_err(|p| p.insert_from(0, &other, &[1, 1])),
+            PageError::Duplicate
+        );
+        assert_eq!(
+            p_err(|p| p.insert_from(5, &other, &[0])),
+            PageError::OutOfRange
+        );
+    }
+
+    fn p_err(f: impl FnOnce(&mut PageDoc) -> Result<(), PageError>) -> PageError {
+        f(&mut open(&four())).unwrap_err()
+    }
+
+    #[test]
+    fn pages_extract_makes_new_document_without_other_pages() {
+        let p = open(&four());
+        let e = p.extract(&[3, 0]).unwrap();
+        assert_eq!(p.page_count(), 4);
+        let out = e.into_bytes().unwrap();
+        assert_eq!(marks(&out), ["P4", "P1"]);
+        let text = String::from_utf8_lossy(&out).to_string();
+        assert!(!text.contains("(P2)") && !text.contains("(P3)"));
+        assert_eq!(
+            marks_with_bookmarks(&out),
+            [
+                ("One".to_string(), Some(1)),
+                ("Three".to_string(), None),
+                ("Four".to_string(), Some(0)),
+                ("Child".to_string(), None),
+            ]
+        );
+        // P4→P1 と P1→P4。
+        assert_eq!(links(&out), [vec![Some(1)], vec![Some(0), None]]);
+        assert_eq!(hayro_pages(&out), 2);
+        assert!(matches!(p.extract(&[]), Err(PageError::NoPages)));
+        assert!(matches!(p.extract(&[9]), Err(PageError::OutOfRange)));
+        assert!(matches!(p.extract(&[1, 1]), Err(PageError::Duplicate)));
+    }
+
+    #[test]
+    fn pages_limits_are_exact() {
+        let five = build("P", [300, 400], 5, false);
+        let l4 = Limits {
+            max_pages: 4,
+            ..Limits::default()
+        };
+        assert_eq!(
+            PageDoc::open(&five, &l4).err(),
+            Some(PageError::Open(OpenError::TooLarge(Limit::Pages)))
+        );
+        let mut p = PageDoc::open(&four(), &l4).unwrap(); // ちょうど
+        assert_eq!(
+            p.insert_blank(0, 10.0, 10.0),
+            Err(PageError::Open(OpenError::TooLarge(Limit::Pages)))
+        );
+        let l5 = Limits {
+            max_pages: 5,
+            ..Limits::default()
+        };
+        let mut p = PageDoc::open(&four(), &l5).unwrap();
+        p.insert_blank(0, 10.0, 10.0).unwrap(); // 5 ページちょうど
+        assert_eq!(
+            p.insert_blank(0, 10.0, 10.0),
+            Err(PageError::Open(OpenError::TooLarge(Limit::Pages)))
+        );
+        let other = PageDoc::open(&four(), &l5).unwrap();
+        let mut p = PageDoc::open(&four(), &l5).unwrap();
+        p.insert_from(0, &other, &[0]).unwrap();
+        assert!(p.insert_from(0, &other, &[0, 1]).is_err());
+    }
+
+    fn broken(edit: impl FnOnce(&mut Document, ObjectId)) -> Vec<u8> {
+        let mut d = read(&build("P", [300, 400], 4, false));
+        let root = d
+            .catalog()
+            .unwrap()
+            .get(b"Pages")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        edit(&mut d, root);
+        let mut v = Vec::new();
+        d.save_to(&mut v).unwrap();
+        v
+    }
+
+    #[test]
+    fn pages_broken_page_trees_are_errors() {
+        // 木の中の Pages が根を子に持つ（循環）。
+        let cyc = broken(|d, root| {
+            let mid = d.add_object(
+                dictionary! { "Type" => "Pages", "Parent" => root, "Kids" => vec![root.into()], "Count" => 1 },
+            );
+            if let Ok(r) = d.get_dictionary_mut(root) {
+                let mut k = r.get(b"Kids").unwrap().as_array().unwrap().clone();
+                k.push(mid.into());
+                r.set("Kids", k);
+            }
+        });
+        // /Kids の無い Pages。
+        let nokids = broken(|d, root| {
+            let mid =
+                d.add_object(dictionary! { "Type" => "Pages", "Parent" => root, "Count" => 0 });
+            if let Ok(r) = d.get_dictionary_mut(root) {
+                let mut k = r.get(b"Kids").unwrap().as_array().unwrap().clone();
+                k.push(mid.into());
+                r.set("Kids", k);
+            }
+        });
+        // 無いオブジェクトを指す /Kids。
+        let missing = broken(|d, root| {
+            if let Ok(r) = d.get_dictionary_mut(root) {
+                let mut k = r.get(b"Kids").unwrap().as_array().unwrap().clone();
+                k.push(Object::Reference((9999, 0)));
+                r.set("Kids", k);
+            }
+        });
+        // 同じページが2回。
+        let twice = broken(|d, root| {
+            if let Ok(r) = d.get_dictionary_mut(root) {
+                let mut k = r.get(b"Kids").unwrap().as_array().unwrap().clone();
+                k.push(k[0].clone());
+                r.set("Kids", k);
+            }
+        });
+        for data in [cyc, nokids, missing, twice] {
+            assert!(PageDoc::open(&data, &Limits::default()).is_err());
+        }
+        assert!(PageDoc::open(b"not a pdf", &Limits::default()).is_err());
+    }
+
+    /// 署名欄（中身は確認できない値でよい）を足した PDF。
+    fn with_signature(data: &[u8]) -> Vec<u8> {
+        let mut d = read(data);
+        let sig = d.add_object(dictionary! { "Type" => "Sig", "Filter" => "Adobe.PPKLite",
+        "ByteRange" => vec![0.into(), 1.into(), 2.into(), 3.into()],
+        "Contents" => Object::String(vec![1, 2, 3], lopdf::StringFormat::Hexadecimal) });
+        let f = d.add_object(dictionary! { "FT" => "Sig", "T" => s("Sig1"), "V" => sig });
+        if let Ok(c) = d.catalog_mut() {
+            c.set(
+                "AcroForm",
+                dictionary! { "Fields" => vec![f.into()], "SigFlags" => 3 },
+            );
+        }
+        let mut v = Vec::new();
+        d.save_to(&mut v).unwrap();
+        v
+    }
+
+    #[test]
+    fn pages_signed_documents_warn_before_rewrite() {
+        assert!(!open(&four()).invalidates_signatures());
+        let signed = with_signature(&four());
+        let mut p = open(&signed);
+        assert!(p.invalidates_signatures());
+        p.rotate(&[0], 90).unwrap();
+        assert!(p.invalidates_signatures());
+        assert_eq!(marks(&p.into_bytes().unwrap()).len(), 4);
+    }
+
+    #[test]
+    fn pages_encrypted_documents_are_refused() {
+        use lopdf::encryption::crypt_filters::{Aes128CryptFilter, CryptFilter};
+        use lopdf::{EncryptionState, EncryptionVersion, Permissions};
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
+        let mut d = read(&four());
+        let f: Arc<dyn CryptFilter> = Arc::new(Aes128CryptFilter);
+        let id = Object::string_literal("0123456789abcdef");
+        d.trailer.set("ID", vec![id.clone(), id]);
+        let v = EncryptionVersion::V4 {
+            document: &d,
+            encrypt_metadata: true,
+            crypt_filters: BTreeMap::from([(b"StdCF".to_vec(), f)]),
+            stream_filter: b"StdCF".to_vec(),
+            string_filter: b"StdCF".to_vec(),
+            owner_password: "owner",
+            user_password: "user",
+            permissions: Permissions::all(),
+        };
+        let state = EncryptionState::try_from(v).unwrap();
+        d.encrypt(&state).unwrap();
+        let mut data = Vec::new();
+        d.save_to(&mut data).unwrap();
+        assert_eq!(
+            PageDoc::open(&data, &Limits::default()).err(),
+            Some(PageError::Open(OpenError::Password))
+        );
+    }
+
+    #[test]
+    fn pages_text_order_matches_pdftotext() {
+        let Ok(probe) = std::process::Command::new("pdftotext").arg("-v").output() else {
+            return; // CI には無い
+        };
+        let _ = probe;
+        let mut p = open(&four());
+        p.reorder(&[2, 0, 3, 1]).unwrap();
+        p.delete(&[3]).unwrap();
+        let out = p.into_bytes().unwrap();
+        let dir = std::env::temp_dir().join(format!("ppew-pages-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("out.pdf");
+        std::fs::write(&file, &out).unwrap();
+        let text = std::process::Command::new("pdftotext")
+            .arg(&file)
+            .arg("-")
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(dir).ok();
+        assert!(text.status.success());
+        let t = String::from_utf8_lossy(&text.stdout);
+        let pos: Vec<usize> = ["P3", "P1", "P4"]
+            .iter()
+            .map(|m| t.find(m).unwrap())
+            .collect();
+        assert!(pos[0] < pos[1] && pos[1] < pos[2], "{t}");
+        assert!(!t.contains("P2"));
+    }
+}
