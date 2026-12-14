@@ -444,4 +444,147 @@ mod tests {
         assert_eq!(glyph_of(&table(u32::MAX), 'A'), None); // 加算は 0 でも u16 に入らない
         assert_eq!(glyph_of(&table(u32::MAX), 'C'), None); // 足すとあふれる
     }
+
+    static NOTO: &[u8] = include_bytes!("../../../assets/fonts/NotoSansJP-wght.ttf");
+
+    fn off_of(font: &[u8], tag: &[u8; 4]) -> usize {
+        table(font, tag).map_or(0, |t| t.as_ptr() as usize - font.as_ptr() as usize)
+    }
+
+    #[test]
+    fn signed_reads_keep_sign_and_value() {
+        assert_eq!(be16s(&[0xFF, 0xFE], 0), Some(-2));
+        assert_eq!(be16s(&[0, 5], 0), Some(5));
+        assert_eq!(be16s(&[0, 5], 1), None);
+    }
+
+    #[test]
+    fn resource_name_is_f_plus_the_prefix() {
+        let f = embed_subset(NOTO, "N", "a").unwrap();
+        assert_eq!(f.resource_name(), format!("F{}", &f.base_font[..6]));
+        assert_eq!(f.resource_name().len(), 7);
+    }
+
+    /// 部分表の見出しだけの cmap。`recs` は (platform, encoding, 形式)。表 k は先頭 u16 が形式、次が k。
+    fn cmap_of(recs: &[(u16, u16, u16)]) -> Vec<u8> {
+        let mut t: Vec<u8> = vec![0, 0];
+        t.extend((recs.len() as u16).to_be_bytes());
+        let base = 4 + 8 * recs.len();
+        for (k, (p, e, _)) in recs.iter().enumerate() {
+            t.extend(p.to_be_bytes());
+            t.extend(e.to_be_bytes());
+            t.extend(((base + 4 * k) as u32).to_be_bytes());
+        }
+        for (k, (_, _, f)) in recs.iter().enumerate() {
+            t.extend(f.to_be_bytes());
+            t.extend((k as u16).to_be_bytes());
+        }
+        t
+    }
+
+    /// 選ばれた部分表の (形式, 何番目か)。選ばれなければ None。
+    fn chosen(recs: &[(u16, u16, u16)]) -> Option<(u16, u16)> {
+        let t = cmap_of(recs);
+        let s = unicode_subtable(&t)?;
+        Some((be16(s, 0)?, be16(s, 2)?))
+    }
+
+    #[test]
+    fn unicode_subtable_picks_by_platform_encoding_and_format() {
+        // 受け入れる組み合わせ
+        assert_eq!(chosen(&[(0, 3, 4)]), Some((4, 0)));
+        assert_eq!(chosen(&[(3, 1, 4)]), Some((4, 0)));
+        assert_eq!(chosen(&[(3, 10, 12)]), Some((12, 0)));
+        assert_eq!(chosen(&[(0, 4, 12)]), Some((12, 0)));
+        // 断る組み合わせ
+        assert_eq!(chosen(&[(3, 0, 4)]), None);
+        assert_eq!(chosen(&[(1, 1, 4)]), None);
+        assert_eq!(chosen(&[(1, 10, 12)]), None);
+        assert_eq!(chosen(&[(2, 1, 4)]), None);
+        // 形式 4 と 12 以外は使わない
+        assert_eq!(chosen(&[(3, 1, 6)]), None);
+        // 形式 12 が先でも後でも 12 を選び、同じ形式なら先のもの
+        assert_eq!(chosen(&[(3, 1, 4), (3, 10, 12)]), Some((12, 1)));
+        assert_eq!(chosen(&[(3, 10, 12), (3, 1, 4)]), Some((12, 0)));
+        assert_eq!(chosen(&[(3, 1, 4), (0, 3, 4)]), Some((4, 0)));
+        assert_eq!(chosen(&[(3, 10, 12), (0, 4, 12)]), Some((12, 0)));
+        // 受け入れない表の後ろの表を見落とさない
+        assert_eq!(chosen(&[(1, 0, 4), (3, 1, 4)]), Some((4, 1)));
+    }
+
+    /// 形式 4 の idRangeOffset 経由で、区間の先頭より後ろの文字も順に引ける。
+    #[test]
+    fn cmap_format4_range_offset_steps_per_character() {
+        let mut t: Vec<u8> = Vec::new();
+        let w = |t: &mut Vec<u8>, v: u16| t.extend(v.to_be_bytes());
+        for v in [4, 0, 0, 4, 0, 0, 0] {
+            w(&mut t, v);
+        }
+        for v in [0x7A, 0xFFFF] {
+            w(&mut t, v);
+        }
+        w(&mut t, 0);
+        for v in [0x78, 0xFFFF] {
+            w(&mut t, v);
+        }
+        for v in [0, 1] {
+            w(&mut t, v);
+        }
+        for v in [4, 0] {
+            w(&mut t, v);
+        }
+        for v in [9, 10, 11] {
+            w(&mut t, v);
+        }
+        assert_eq!(glyph_of(&t, 'x'), Some(9));
+        assert_eq!(glyph_of(&t, 'y'), Some(10));
+        assert_eq!(glyph_of(&t, 'z'), Some(11));
+    }
+
+    #[test]
+    fn tag_is_pinned_to_the_chars() {
+        let m = |s: &str| s.chars().map(|c| (c, 0)).collect::<BTreeMap<char, u16>>();
+        assert_eq!(tag(&m("a")), "YUBFQQ");
+        assert_eq!(tag(&m("ab")), "ERTCFZ");
+        assert_eq!(tag(&m("ba")), tag(&m("ab")));
+    }
+
+    #[test]
+    fn metrics_of_the_real_font_are_pinned() {
+        let f = embed_subset(NOTO, "N", "a").unwrap();
+        assert_eq!(f.advance('a'), Some(536));
+        assert_eq!(f.bbox, [-991, -1050, 2930, 1810]);
+        assert_eq!((f.ascent, f.descent), (1160, -288));
+    }
+
+    fn patched(table_tag: &[u8; 4], at: usize, v: u16) -> Vec<u8> {
+        let mut font = NOTO.to_vec();
+        let o = off_of(&font, table_tag) + at;
+        font[o..o + 2].copy_from_slice(&v.to_be_bytes());
+        font
+    }
+
+    #[test]
+    fn zero_units_per_em_or_zero_metrics_is_a_font_error() {
+        assert_eq!(
+            embed_subset(&patched(b"head", 18, 0), "N", "a").unwrap_err(),
+            SaveError::Font
+        );
+        assert_eq!(
+            embed_subset(&patched(b"hhea", 34, 0), "N", "a").unwrap_err(),
+            SaveError::Font
+        );
+    }
+
+    /// 長さの少ない hmtx（numberOfHMetrics が少ない）では、最後の長い項目の幅を使う。
+    #[test]
+    fn advance_past_the_long_metrics_uses_the_last_one() {
+        let hmtx = off_of(NOTO, b"hmtx");
+        let upm = i64::from(be16(table(NOTO, b"head").unwrap(), 18).unwrap());
+        let adv = |g: usize| i64::from(be16(NOTO, hmtx + 4 * g).unwrap()) * 1000 / upm;
+        let k = 7;
+        assert!(adv(k - 1) != adv(k) && adv(k - 1) != adv(k + 1));
+        let f = embed_subset(&patched(b"hhea", 34, k as u16), "N", "a").unwrap();
+        assert_eq!(f.advance('a'), Some(adv(k - 1)));
+    }
 }
