@@ -104,3 +104,115 @@ fn font_embed_bad_pages_are_refused() {
         SaveError::Unsupported
     );
 }
+
+/// 番号 1 から並べたオブジェクトで PDF を組む（1 Catalog、2 Pages、3 Page。残りは `rest`）。
+fn pdf(page: &str, rest: &[&str]) -> Vec<u8> {
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] {page} >>"),
+    ];
+    objects.extend(rest.iter().map(|s| s.to_string()));
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend(format!("{} 0 obj\n{body}\nendobj\n", i + 1).bytes());
+    }
+    let xref = out.len();
+    let size = objects.len() + 1;
+    out.extend(format!("xref\n0 {size}\n0000000000 65535 f \n").bytes());
+    for o in offsets {
+        out.extend(format!("{o:010} 00000 n \n").bytes());
+    }
+    out.extend(
+        format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes(),
+    );
+    out
+}
+
+const STREAM: &str = "<< /Length 5 >>\nstream\nq Q q\nendstream";
+const HELV: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+
+/// 追記して読み直し、(Contents の中身, Font の名前の一覧) を返す。
+fn appended(data: &[u8]) -> Result<(Vec<lopdf::Object>, Vec<String>), SaveError> {
+    let l = Limits::default();
+    let f = embed_subset(FONT, "NotoSansJP-Regular", "a").unwrap();
+    let saved = append_font(data, 0, &f, &content(&f, "a"), &l)?;
+    assert_eq!(&saved[..data.len()], data);
+    let doc = open_lopdf(&saved, "", &l).unwrap();
+    let page = doc.get_pages()[&1];
+    let contents = doc.get_dictionary(page).unwrap().get(b"Contents").unwrap();
+    let items = contents
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|_| vec![contents.clone()]);
+    let fonts = doc
+        .get_page_fonts(page)
+        .unwrap()
+        .keys()
+        .map(|k| String::from_utf8_lossy(k).into_owned())
+        .collect();
+    assert!(
+        doc.get_page_fonts(page)
+            .unwrap()
+            .contains_key(f.resource_name().as_bytes())
+    );
+    Ok((items, fonts))
+}
+
+fn ids(items: &[lopdf::Object]) -> Vec<u32> {
+    items
+        .iter()
+        .map(|o| o.as_reference().map_or(0, |r| r.0))
+        .collect()
+}
+
+#[test]
+fn font_embed_plain_contents_stream_keeps_it_and_existing_fonts() {
+    let data = pdf(
+        "/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >>",
+        &[STREAM, HELV],
+    );
+    let (items, fonts) = appended(&data).unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(ids(&items)[0], 4);
+    assert!(ids(&items)[1] > 5);
+    assert!(fonts.contains(&"F1".to_string()), "{fonts:?}");
+    assert_eq!(fonts.len(), 2);
+}
+
+#[test]
+fn font_embed_array_contents_gets_the_new_stream_last() {
+    let data = pdf(
+        "/Contents [4 0 R 5 0 R] /Resources << >>",
+        &[STREAM, STREAM],
+    );
+    let (items, fonts) = appended(&data).unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(&ids(&items)[..2], &[4, 5]);
+    assert!(ids(&items)[2] > 5);
+    assert_eq!(fonts.len(), 1); // Resources に /Font が無くても作る
+}
+
+#[test]
+fn font_embed_missing_contents_becomes_the_new_stream() {
+    let (items, _) = appended(&pdf("/Resources << >>", &[])).unwrap();
+    assert_eq!(items.len(), 1);
+    assert!(ids(&items)[0] > 3);
+}
+
+/// 間接参照先が配列のとき（直接のストリームでない）は断る。後ろに番号が似た別のオブジェクトがあっても同じ。
+#[test]
+fn font_embed_indirect_array_contents_is_refused() {
+    let page = "/Contents 4 0 R /Resources << >>";
+    let data = pdf(page, &["[5 0 R]", STREAM]);
+    assert_eq!(appended(&data).unwrap_err(), SaveError::Unsupported);
+    // 末尾に「15 0 obj」（文字列 "5 0 obj" を含む辞書）を置く。直前が空白でない一致は数えない
+    let mut rest = vec!["null", "[6 0 R]", STREAM];
+    rest.extend(["null"; 8]);
+    rest.push("<< /X 1 >>");
+    let data = pdf("/Contents 5 0 R /Resources << >>", &rest);
+    assert!(String::from_utf8_lossy(&data).contains("\n15 0 obj\n<<"));
+    assert_eq!(appended(&data).unwrap_err(), SaveError::Unsupported);
+}
