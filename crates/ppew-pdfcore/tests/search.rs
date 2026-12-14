@@ -93,3 +93,24 @@ fn search_limits_are_exact() {
         Err(OpenError::TooLarge(Limit::SearchHits))
     );
 }
+
+/// PD-M2-9a: pdftotext で数えた語の件数と search の当たりの数が一致する（無ければ飛ばす）。
+#[test]
+fn search_count_matches_pdftotext() {
+    let dir = env!("CARGO_TARGET_TMPDIR");
+    for (name, pdf, q) in [
+        ("search_en", en(), "hello"),
+        ("search_pages", fx::pages(3), "page"),
+    ] {
+        let path = std::path::PathBuf::from(format!("{dir}/{name}_pdftotext.pdf"));
+        std::fs::write(&path, &pdf).unwrap();
+        let Some(text) = fx::pdftotext(&path) else {
+            eprintln!("pdftotext が無いので飛ばす");
+            return;
+        };
+        let expect = text.to_lowercase().matches(q).count();
+        assert!(expect > 0, "{name}: 見本に語が無い");
+        let hits = run(pdf, q, &SearchOptions::default()).unwrap().len();
+        assert_eq!(hits, expect, "{name}");
+    }
+}
