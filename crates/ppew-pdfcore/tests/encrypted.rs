@@ -43,6 +43,21 @@ fn build(method: Method, attach: bool) -> Vec<u8> {
     );
     let mut cat = dictionary! { "Type" => "Catalog", "Pages" => pages };
     if attach {
+        let o = doc.add_object(dictionary! {
+            "Title" => lopdf::Object::string_literal("Chapter"),
+            "Dest" => vec![page.into(), "Fit".into()],
+        });
+        let outlines = doc.add_object(dictionary! {
+            "Type" => "Outlines", "First" => o, "Last" => o, "Count" => 1,
+        });
+        if let Ok(d) = doc.get_object_mut(o).and_then(lopdf::Object::as_dict_mut) {
+            d.set("Parent", outlines);
+        }
+        cat.set("Outlines", outlines);
+        cat.set(
+            "OpenAction",
+            dictionary! { "S" => "URI", "URI" => lopdf::Object::string_literal("https://example.com/") },
+        );
         let body = doc.add_object(lopdf::Stream::new(
             dictionary! { "Type" => "EmbeddedFile" },
             b"top secret body".to_vec(),
@@ -338,6 +353,44 @@ fn encrypted_attachment_extracts_decrypted_bytes() {
         assert_eq!(
             extract(&doc, &v[0], &o).expect("extract"),
             b"top secret body"
+        );
+    }
+}
+
+#[test]
+fn encrypted_read_helpers_decrypt_outline_actions_attachments() {
+    use ppew_pdfcore::actions::ActionOptions;
+    use ppew_pdfcore::attachments::AttachmentOptions;
+    use ppew_pdfcore::load::{
+        extract_attachment_with_password as ext, read_actions_with_password as acts,
+        read_attachments_with_password as atts, read_outline_with_password as out,
+    };
+    use ppew_pdfcore::outline::OutlineOptions;
+    let l = Limits::default();
+    let pw = |s: &str| Zeroizing::new(s.to_string());
+    for m in [Method::Rc4, Method::Aes128, Method::Aes256] {
+        let d = encrypted_with_attachment(m);
+        let o = out(&d, pw("user"), &l, &OutlineOptions::default()).expect("outline");
+        assert_eq!(o.len(), 1);
+        assert_eq!(o[0].title, "Chapter");
+        assert_eq!(o[0].page, Some(0));
+        let a = acts(&d, pw("owner"), &l, &ActionOptions::default()).expect("actions");
+        assert!(!a.is_empty());
+        let ao = AttachmentOptions::default();
+        let v = atts(&d, pw("user"), &l, &ao).expect("atts");
+        assert_eq!(v[0].name, "secret.txt");
+        assert_eq!(
+            ext(&d, pw("user"), &l, &v[0], &ao).expect("x"),
+            b"top secret body"
+        );
+        assert_eq!(
+            out(&d, pw(""), &l, &OutlineOptions::default()),
+            Err(PasswordError::Required)
+        );
+        assert_eq!(atts(&d, pw("bad"), &l, &ao), Err(PasswordError::Wrong));
+        assert_eq!(
+            acts(&d, pw("bad"), &l, &ActionOptions::default()),
+            Err(PasswordError::Wrong)
         );
     }
 }

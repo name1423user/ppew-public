@@ -121,6 +121,62 @@ pub fn open_lopdf_with_password(
     open_lopdf(data, &password, limits).map_err(|e| classify(e, &password))
 }
 
+/// パスワードで開いて `read` で読み、文書とパスワードを（成否にかかわらず）捨てる（PD-M2-5e）。
+fn read_with_password<T>(
+    data: &[u8],
+    password: zeroize::Zeroizing<String>,
+    limits: &Limits,
+    read: impl FnOnce(&lopdf::Document) -> Result<T, OpenError>,
+) -> Result<T, PasswordError> {
+    let doc = open_lopdf_with_password(data, password, limits)?;
+    read(&doc).map_err(PasswordError::Open)
+}
+
+/// 復号して、しおりを読む。
+pub fn read_outline_with_password(
+    data: &[u8],
+    password: zeroize::Zeroizing<String>,
+    limits: &Limits,
+    opts: &crate::outline::OutlineOptions,
+) -> Result<Vec<crate::outline::OutlineItem>, PasswordError> {
+    read_with_password(data, password, limits, |d| crate::outline::outline(d, opts))
+}
+
+/// 復号して、アクションの一覧を読む（実行しない）。
+pub fn read_actions_with_password(
+    data: &[u8],
+    password: zeroize::Zeroizing<String>,
+    limits: &Limits,
+    opts: &crate::actions::ActionOptions,
+) -> Result<Vec<crate::actions::ActionItem>, PasswordError> {
+    read_with_password(data, password, limits, |d| crate::actions::actions(d, opts))
+}
+
+/// 復号して、添付の一覧を読む。
+pub fn read_attachments_with_password(
+    data: &[u8],
+    password: zeroize::Zeroizing<String>,
+    limits: &Limits,
+    opts: &crate::attachments::AttachmentOptions,
+) -> Result<Vec<crate::attachments::Attachment>, PasswordError> {
+    read_with_password(data, password, limits, |d| {
+        crate::attachments::attachments(d, opts)
+    })
+}
+
+/// 復号して、一覧の `att` の中身を取り出す。
+pub fn extract_attachment_with_password(
+    data: &[u8],
+    password: zeroize::Zeroizing<String>,
+    limits: &Limits,
+    att: &crate::attachments::Attachment,
+    opts: &crate::attachments::AttachmentOptions,
+) -> Result<Vec<u8>, PasswordError> {
+    read_with_password(data, password, limits, |d| {
+        crate::attachments::extract(d, att, opts)
+    })
+}
+
 /// 保存・編集に使う lopdf の文書を、上限の下見つきで読む。値の数の上限があるので、
 /// [`open_hayro`] で表示できても、ここでは断る大きな文書がある。
 pub fn open_lopdf(
