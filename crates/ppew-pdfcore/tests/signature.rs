@@ -635,6 +635,11 @@ fn verify_rsa_signature_and_limits() {
         ..l.clone()
     };
     assert!(verify_signatures(&saved, &at).is_ok());
+    // ちょうどの上限でも検証される（`>` が `>=` になると確認できなくなる）。
+    assert_eq!(
+        statuses(&verify_signatures_with_roots(&saved, &at, &[&cert_der]).unwrap()),
+        [SignatureStatus::Valid]
+    );
     let over = Limits {
         max_signatures: 0,
         ..at.clone()
@@ -1398,5 +1403,25 @@ fn verify_later_signature_must_reach_the_roots_when_given() {
     assert_eq!(
         statuses(&v),
         [SignatureStatus::Unverifiable, SignatureStatus::Unverifiable]
+    );
+}
+
+/// ByteRange の1区間目の長さと2区間目の開始が等しい（穴が空）PDF でも、落ちずに確認できないにする。
+#[test]
+fn verify_empty_hole_range_is_unverifiable_without_panic() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let saved = sign_pdf(&fx::text_en(), request(&made, None), &Limits::default()).unwrap();
+    let (range, _, _, _) = read_signature(&saved);
+    // 先頭付近の2バイトを `><` にして、その境目を a = b にする（コメント行の中なので読み込みは変わらない）。
+    let p = 12;
+    let mut data = saved.clone();
+    data[p - 1] = b'>';
+    data[p] = b'<';
+    let br = data.windows(11).rposition(|w| w == b"/ByteRange[").unwrap();
+    let text = format!("[0 {p:010} {p:010} {:010}]", range[3]);
+    data[br + 10..br + 10 + text.len()].copy_from_slice(text.as_bytes());
+    assert_eq!(
+        statuses(&verify_trusting(&data, &made)),
+        [SignatureStatus::Unverifiable]
     );
 }
