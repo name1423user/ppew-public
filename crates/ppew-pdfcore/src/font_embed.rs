@@ -264,6 +264,56 @@ fn is_plain_stream(data: &[u8], id: lopdf::ObjectId) -> bool {
         == Some(&b'<')
 }
 
+/// 部分化フォントの一式（Type0・CIDFont・FontDescriptor・埋め込み・ToUnicode）を足し、Type0 の ID を返す。
+pub(crate) fn add_objects(new: &mut lopdf::Document, font: &EmbeddedFont) -> lopdf::ObjectId {
+    let file = new.add_object(flate(
+        dictionary! { "Length1" => font.data.len() as i64 },
+        font.data.clone(),
+    ));
+    let [x1, y1, x2, y2] = font.bbox;
+    let descriptor = new.add_object(dictionary! {
+        "Type" => "FontDescriptor",
+        "FontName" => Object::Name(font.base_font.clone().into_bytes()),
+        "Flags" => 4,
+        "FontBBox" => vec![x1.into(), y1.into(), x2.into(), y2.into()],
+        "ItalicAngle" => 0,
+        "Ascent" => font.ascent,
+        "Descent" => font.descent,
+        "CapHeight" => font.ascent,
+        "StemV" => 80,
+        "FontFile2" => file,
+    });
+    let w: Vec<Object> = font
+        .widths
+        .iter()
+        .flat_map(|(cid, w)| [Object::from(i64::from(*cid)), vec![Object::from(*w)].into()])
+        .collect();
+    let base = Object::Name(font.base_font.clone().into_bytes());
+    let cid_font = new.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "CIDFontType2",
+        "BaseFont" => base.clone(),
+        "CIDSystemInfo" => dictionary! {
+            "Registry" => Object::string_literal("Adobe"),
+            "Ordering" => Object::string_literal("Identity"),
+            "Supplement" => 0,
+        },
+        "FontDescriptor" => descriptor,
+        "CIDToGIDMap" => "Identity",
+        "DW" => 1000,
+        "W" => w,
+    });
+    let unicode = new.add_object(flate(Dictionary::new(), to_unicode(font).into_bytes()));
+    new.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type0",
+        "BaseFont" => base,
+        "Encoding" => "Identity-H",
+        "DescendantFonts" => vec![cid_font.into()],
+        "ToUnicode" => unicode,
+    })
+}
+
 /// `data`（PDF）の `page` に部分化フォントを足し、`content`（そのフォントを `/<resource_name> サイズ Tf` で使う内容ストリームの断片）を
 /// ページの内容の後ろに足した新しいバイト列を返す。先頭の `data.len()` バイトは `data` と同じ。
 pub fn append_font(
@@ -309,52 +359,7 @@ fn append(
     let page_id = doc.page_iter().nth(page).ok_or(SaveError::NoPage)?;
     let mut inc = IncrementalDocument::create_from(data.to_vec(), doc);
     let new = &mut inc.new_document;
-    let file = new.add_object(flate(
-        dictionary! { "Length1" => font.data.len() as i64 },
-        font.data.clone(),
-    ));
-    let [x1, y1, x2, y2] = font.bbox;
-    let descriptor = new.add_object(dictionary! {
-        "Type" => "FontDescriptor",
-        "FontName" => Object::Name(font.base_font.clone().into_bytes()),
-        "Flags" => 4,
-        "FontBBox" => vec![x1.into(), y1.into(), x2.into(), y2.into()],
-        "ItalicAngle" => 0,
-        "Ascent" => font.ascent,
-        "Descent" => font.descent,
-        "CapHeight" => font.ascent,
-        "StemV" => 80,
-        "FontFile2" => file,
-    });
-    let w: Vec<Object> = font
-        .widths
-        .iter()
-        .flat_map(|(cid, w)| [Object::from(i64::from(*cid)), vec![Object::from(*w)].into()])
-        .collect();
-    let base = Object::Name(font.base_font.clone().into_bytes());
-    let cid_font = new.add_object(dictionary! {
-        "Type" => "Font",
-        "Subtype" => "CIDFontType2",
-        "BaseFont" => base.clone(),
-        "CIDSystemInfo" => dictionary! {
-            "Registry" => Object::string_literal("Adobe"),
-            "Ordering" => Object::string_literal("Identity"),
-            "Supplement" => 0,
-        },
-        "FontDescriptor" => descriptor,
-        "CIDToGIDMap" => "Identity",
-        "DW" => 1000,
-        "W" => w,
-    });
-    let unicode = new.add_object(flate(Dictionary::new(), to_unicode(font).into_bytes()));
-    let type0 = new.add_object(dictionary! {
-        "Type" => "Font",
-        "Subtype" => "Type0",
-        "BaseFont" => base,
-        "Encoding" => "Identity-H",
-        "DescendantFonts" => vec![cid_font.into()],
-        "ToUnicode" => unicode,
-    });
+    let type0 = add_objects(new, font);
     let stream = new.add_object(flate(Dictionary::new(), content.to_vec()));
     let orig = original.map(|o| {
         inc.new_document
