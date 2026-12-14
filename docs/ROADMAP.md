@@ -427,7 +427,7 @@
 ⇉ 並列: PD-M3-1b の後、pdf-engine の列（2a→2b→2c→2d→3a→3b→3c）と pdf-ui の列（2e→2f→3d→4a→4b）を同時に（ui は engine の対応する手順の後）。mutants（2g・3e）の間はほかにビルドしない。
 
 - [x] **PD-M3-1a** T01-a 文書モデルの型（注釈・フォームの欄・署名・ページ。追記保存のためにオブジェクト番号への対応を持つ）（SPEC:281-291 の用語、下書き:60, 79）。持ち主は B-3 の決めに従う｜担当 pdf-engine（B-3 でリードなら lead）｜検証 `cargo test -p ppew-pdfcore model`（案）
-- [ ] **PD-M3-1b** T01-b 編集の操作と逆操作、元に戻す200回、変更箇所を保存に伝える（AC-023、SPEC:135、PLAN:103-105、下書き:79）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore edit_undo`
+- [x] **PD-M3-1b** T01-b 編集の操作と逆操作、元に戻す200回、変更箇所を保存に伝える（AC-023、SPEC:135、PLAN:103-105、下書き:79）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore edit_undo`
 - [ ] **PD-M3-2a** T02-a 注釈: マーカー・下線・取り消し線を PDF 標準の注釈として追記保存（Acrobat とブラウザで見えるのに要る物は 4c の資料で確かめる）（AC-007、SPEC:119、PLAN:107-109）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore annotations`
 - [ ] **PD-M3-2b** T02-b 注釈: 手書き・付箋メモ・文字（文字は 7a のフォントの土台を使う）｜担当 pdf-engine｜検証 同上
 - [ ] **PD-M3-2c** T02-c 注釈: 図形（四角・丸・線・矢印）・スタンプ｜担当 pdf-engine｜検証 同上
