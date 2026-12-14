@@ -1430,3 +1430,31 @@ fn verify_empty_hole_range_is_unverifiable_without_panic() {
         [SignatureStatus::Unverifiable]
     );
 }
+
+#[test]
+fn read_cert_summary_gives_subject_and_validity_and_rejects_bad_input() {
+    use ppew_pdfcore::sign::read_cert_summary;
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let l = Limits::default();
+    let s = read_cert_summary(&made.p12, &made.password, &l).unwrap();
+    assert_eq!(s.subject, "Test Signer");
+    assert!(s.not_before <= s.not_after);
+    assert!(s.not_before.year >= 2026);
+    // Debug に鍵もパスワードも出ない
+    let dbg = format!("{s:?}");
+    assert!(!dbg.contains(&made.password));
+    assert_eq!(
+        read_cert_summary(&made.p12, "wrong", &l),
+        Err(SignError::Certificate)
+    );
+    assert!(read_cert_summary(b"not a p12", &made.password, &l).is_err());
+    assert!(read_cert_summary(b"", &made.password, &l).is_err());
+    let small = Limits {
+        max_p12_bytes: made.p12.len() - 1,
+        ..Limits::default()
+    };
+    assert!(matches!(
+        read_cert_summary(&made.p12, &made.password, &small),
+        Err(SignError::TooLarge(_))
+    ));
+}

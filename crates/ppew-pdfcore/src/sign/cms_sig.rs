@@ -75,6 +75,46 @@ impl Identity {
         Ok(Self { key, certs })
     }
 
+    /// 署名者本人の証明書の主体（CN、無ければ O、無ければ空）と有効期間。鍵は含めない。
+    pub(super) fn summary(&self) -> Result<super::CertSummary, SignError> {
+        use x509_cert::ext::pkix::name::DirectoryString;
+        let leaf = self
+            .certs
+            .first()
+            .ok_or(SignError::Certificate)?
+            .tbs_certificate();
+        let text = |oid: ObjectIdentifier| {
+            leaf.subject().iter().find_map(|a| {
+                if a.oid != oid {
+                    return None;
+                }
+                match a.value.decode_as::<DirectoryString>().ok()? {
+                    DirectoryString::PrintableString(s) => Some(s.as_str().to_owned()),
+                    DirectoryString::Utf8String(s) => Some(s),
+                    DirectoryString::TeletexString(s) => Some(s.as_str().to_owned()),
+                    DirectoryString::BmpString(s) => Some(s.to_string()),
+                }
+            })
+        };
+        let subject = text(ObjectIdentifier::new_unwrap("2.5.4.3"))
+            .or_else(|| text(ObjectIdentifier::new_unwrap("2.5.4.10")))
+            .unwrap_or_default();
+        let day = |t: Time| {
+            let d = t.to_date_time();
+            super::CertDay {
+                year: d.year(),
+                month: d.month(),
+                day: d.day(),
+            }
+        };
+        let v = leaf.validity();
+        Ok(super::CertSummary {
+            subject,
+            not_before: day(v.not_before),
+            not_after: day(v.not_after),
+        })
+    }
+
     /// `digest`（ByteRange の SHA-256）に対する、証明書つきの CMS（DER）。
     pub(super) fn sign(&self, digest: &[u8], time: &SignTime) -> Result<Vec<u8>, SignError> {
         let leaf = self.certs.first().ok_or(SignError::Certificate)?;
