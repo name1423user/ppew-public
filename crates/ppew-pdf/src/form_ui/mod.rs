@@ -1,8 +1,6 @@
 //! フォームの記入の決まり（PD-M3-3d、AC-008・009）。ウィンドウなしでテストできる純粋な形。
 //! 値は画面の状態に持ち、保存（⌘S）のときだけ `save_form_values` に渡す。JavaScript は実行しないので、
 //! 計算・検証は動かず値は入力したまま。
-//! 限界（shortcut）: ppew-pdfcore の `FieldInfo` に /MaxLen・複数行の印・ラジオの ON の名前が無いので、
-//! MaxLen は `None`（保存側が検証する）、複数行は矩形の高さで見分け、ラジオの選択は ON の名前が出るまで押せない。
 
 use std::collections::BTreeMap;
 
@@ -14,8 +12,6 @@ use crate::reader_mode::Mode;
 
 pub const BANNER_JS: &str = "この PDF の計算や検証は動きません";
 pub const BANNER_XFA: &str = "この形式のフォームにはまだ記入できません";
-/// 矩形の高さ（pt）がこれを超える文字欄は複数行として扱う。
-pub const MULTILINE_MIN_HEIGHT: f32 = 28.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reject {
@@ -63,10 +59,6 @@ pub struct FormState {
     pub banner_closed: bool,
     /// 文字欄の編集中の文字。
     pub edit: LineInput,
-}
-
-pub fn is_multiline(rect: [f32; 4]) -> bool {
-    (rect[3] - rect[1]).abs() > MULTILINE_MIN_HEIGHT
 }
 
 /// 記入できる欄の番号を読み順（ページ順→上から下→左から右）に並べる。位置の無い欄・ボタン欄は除く。
@@ -212,7 +204,7 @@ impl FormState {
         if f.kind != FieldKind::Text {
             return Err(Reject::WrongKind);
         }
-        check_text(text, None)?;
+        check_text(text, f.max_len)?;
         self.put(idx, text.to_string());
         Ok(())
     }
@@ -227,14 +219,18 @@ impl FormState {
         Ok(())
     }
 
-    #[allow(dead_code)] // ON の名前が ppew-pdfcore から出たら画面で使う
-    /// ラジオ: そのウィジェットの ON の名前を値にする。同じ欄の他のウィジェットは自然に外れる（値は1つ）。
-    pub fn pick_radio(&mut self, idx: usize, on: &str, mode: Mode) -> Result<(), Reject> {
+    /// ラジオ: `wi` 番目のウィジェットの ON の名前を値にする。同じ欄の他のウィジェットは自然に外れる（値は1つ）。
+    pub fn pick_radio_widget(&mut self, idx: usize, wi: usize, mode: Mode) -> Result<(), Reject> {
         let f = self.can_edit(idx, mode)?;
         if f.kind != FieldKind::Radio {
             return Err(Reject::WrongKind);
         }
-        self.put(idx, on.to_string());
+        let on = f
+            .widgets
+            .get(wi)
+            .and_then(|w| w.on.clone())
+            .ok_or(Reject::WrongKind)?;
+        self.put(idx, on);
         Ok(())
     }
 

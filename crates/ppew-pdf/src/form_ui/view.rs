@@ -8,7 +8,7 @@ use ppew_pdfcore::model::FieldKind;
 use ppew_ui::line_input::LineInput;
 use ppew_ui::{panel, theme};
 
-use super::{Reject, is_multiline};
+use super::Reject;
 use crate::{Field, PdfApp, State, page_geom, reader_mode, view_mode};
 
 impl PdfApp {
@@ -90,11 +90,11 @@ impl PdfApp {
                 self.annot.status = None;
                 self.form.open_choice = reopen.then_some(i);
             }
-            Ok(_) => {
-                // ラジオ: ON の名前が読めるようになるまで選べない（ppew-pdfcore の変更待ち）。
-                let _ = wi;
-                self.annot.status = Some("このラジオボタンはまだ選べません");
+            Ok(FieldKind::Radio) => {
+                let r = self.form.pick_radio_widget(i, wi, mode);
+                self.form_report(r);
             }
+            Ok(_) => {}
         }
         cx.notify();
     }
@@ -163,8 +163,8 @@ impl PdfApp {
                 let multi = self
                     .form
                     .active
-                    .and_then(|i| self.form.info.fields.get(i)?.widgets.first()?.rect)
-                    .is_some_and(is_multiline);
+                    .and_then(|i| self.form.info.fields.get(i))
+                    .is_some_and(|f| f.multiline);
                 if multi {
                     self.form.edit.replace(None, "\n");
                 } else {
@@ -258,7 +258,14 @@ impl PdfApp {
                             .map_or(value, |o| o.label.as_str());
                         cell.px_1().child(SharedString::from(label.to_string()))
                     }
-                    _ => cell,
+                    FieldKind::Radio => cell.flex().items_center().justify_center().child(
+                        if w.on.as_deref() == Some(value) {
+                            "●"
+                        } else {
+                            ""
+                        },
+                    ),
+                    FieldKind::Button => cell,
                 };
                 if self.form.open_choice == Some(i) && wi == 0 && f.kind == FieldKind::Choice {
                     out.push(cell.into_any_element());

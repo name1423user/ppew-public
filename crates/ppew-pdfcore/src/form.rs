@@ -57,6 +57,8 @@ pub struct Widget {
     pub page: Option<usize>,
     /// `[x1, y1, x2, y2]`（正規化済み）。
     pub rect: Option<[f32; 4]>,
+    /// ラジオ・チェックの ON の名前（/AP /N のキーのうち /Off 以外）。
+    pub on: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +80,10 @@ pub struct FieldInfo {
     pub options: Vec<ChoiceOption>,
     pub read_only: bool,
     pub required: bool,
+    /// /MaxLen（親から継承）。
+    pub max_len: Option<usize>,
+    /// /Ff のビット13（複数行）。
+    pub multiline: bool,
     /// /AA の /C（計算）・/V（検証）・/F（書式）・/K（入力）の有無。実行しない。
     pub calculated: bool,
     pub validated: bool,
@@ -152,6 +158,7 @@ struct Inherit<'a> {
     v: Option<&'a Object>,
     dv: Option<&'a Object>,
     opt: Option<&'a Object>,
+    max_len: Option<usize>,
 }
 
 pub fn form_info(doc: &Document, opts: &FormOptions) -> Result<FormInfo, FormError> {
@@ -254,6 +261,9 @@ pub fn form_info(doc: &Document, opts: &FormOptions) -> Result<FormInfo, FormErr
         inh.v = d.get(b"V").ok().or(inh.v);
         inh.dv = d.get(b"DV").ok().or(inh.dv);
         inh.opt = d.get(b"Opt").ok().or(inh.opt);
+        if let Some(m) = int(doc, d, b"MaxLen") {
+            inh.max_len = usize::try_from(m).ok();
+        }
 
         let kids: Vec<&Object> = d
             .get(b"Kids")
@@ -316,6 +326,8 @@ pub fn form_info(doc: &Document, opts: &FormOptions) -> Result<FormInfo, FormErr
             options: options(doc, inh.opt, opts)?,
             read_only: ff & 1 != 0,
             required: ff & 2 != 0,
+            max_len: inh.max_len,
+            multiline: ff & (1 << 12) != 0,
             calculated: false,
             validated: false,
             formatted: false,
@@ -341,9 +353,17 @@ pub fn form_info(doc: &Document, opts: &FormOptions) -> Result<FormInfo, FormErr
                     }
                     annot_page.as_ref()?.get(&id).copied()
                 });
+            let on = w
+                .get(b"AP")
+                .ok()
+                .and_then(|a| dict(doc, a))
+                .and_then(|a| dict(doc, a.get(b"N").ok()?))
+                .and_then(|n| n.iter().map(|(k, _)| k).find(|k| *k != b"Off"))
+                .map(|k| String::from_utf8_lossy(k).into_owned());
             f.widgets.push(Widget {
                 page,
                 rect: rect(doc, w),
+                on,
             });
         }
         info.has_calculation |= f.calculated;
