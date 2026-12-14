@@ -113,6 +113,11 @@ impl PdfApp {
             cx.notify();
             return;
         }
+        if self.saving {
+            self.annot.status = Some("保存しています…");
+            cx.notify();
+            return;
+        }
         let width: f32 = window.viewport_size().width.into();
         match cmd {
             Command::Tool(t) => {
@@ -132,16 +137,16 @@ impl PdfApp {
                 self.annot.selected = None;
                 cx.notify();
             }
-            Command::Delete => self.annot_edit(cx, |a, m| {
-                a.delete_selected(m);
-            }),
+            Command::SelectNext => self.select_step(true, cx),
+            Command::SelectPrev => self.select_step(false, cx),
+            Command::Delete => self.delete_selection(cx),
             Command::Undo => self.annot_edit(cx, |a, m| {
                 a.undo(m);
             }),
             Command::Redo => self.annot_edit(cx, |a, m| {
                 a.redo(m);
             }),
-            Command::Save => self.save_annotations(cx),
+            Command::Save => self.save_annotations(window, cx),
             Command::ZoomIn => self.with_viewer(cx, |v, _| v.set_zoom(zoom_in(v.zoom))),
             Command::ZoomOut => self.with_viewer(cx, |v, _| v.set_zoom(zoom_out(v.zoom))),
             Command::ZoomReset => self.with_viewer(cx, |v, _| v.set_zoom(1.0)),
@@ -160,8 +165,12 @@ impl PdfApp {
             Command::NextPage => self.with_viewer(cx, |v, _| v.step_page(true)),
             Command::PrevPage => self.with_viewer(cx, |v, _| v.step_page(false)),
             Command::GotoPage => self.open_page_field(window, cx),
-            Command::FormNext => self.form_tab(false, cx),
-            Command::FormPrev => self.form_tab(true, cx),
+            Command::FormNext => {
+                let _ = self.form_tab(false, cx);
+            }
+            Command::FormPrev => {
+                let _ = self.form_tab(true, cx);
+            }
             Command::Color(i) => {
                 if let Some((_, c)) = annotate_ui::PALETTE.get(i) {
                     let c = *c;

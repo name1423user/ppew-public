@@ -596,6 +596,49 @@ impl AnnotState {
         )
     }
 
+    /// 現在のページの新規の注釈を順に選ぶ（キーボードだけで選ぶ道。端は回る）。無ければ false。
+    pub fn select_step(&mut self, mode: Mode, page: usize, forward: bool) -> bool {
+        if !mode.allows_edit() {
+            return false;
+        }
+        let ids: Vec<usize> = self
+            .model
+            .annotations
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.change == Change::New && e.value.page == page)
+            .map(|(i, _)| i)
+            .collect();
+        let (Some(&first), Some(&last)) = (ids.first(), ids.last()) else {
+            return false;
+        };
+        let pos = self.selected.and_then(|c| ids.iter().position(|&i| i == c));
+        self.selected = Some(match (pos, forward) {
+            (None, true) => first,
+            (None, false) => last,
+            (Some(p), true) => ids[(p + 1) % ids.len()],
+            (Some(p), false) => ids[(p + ids.len() - 1) % ids.len()],
+        });
+        self.moving = None;
+        true
+    }
+
+    /// 選んでいる注釈を表示の向きに `dx`・`dy`（pt。右・下が正）動かす。ページの外へは出さない。
+    pub fn nudge_selected(&mut self, mode: Mode, geom: &PageGeom, dx: f32, dy: f32) -> bool {
+        let Some(index) = self.selected else {
+            return false;
+        };
+        let rect = self.model.annotations[index].value.rect;
+        let moved = moved_rect(geom, rect, [0.0, 0.0], [dx, dy]);
+        let norm = [
+            rect[0].min(rect[2]),
+            rect[1].min(rect[3]),
+            rect[0].max(rect[2]),
+            rect[1].max(rect[3]),
+        ];
+        moved != norm && self.apply(mode, Op::MoveAnnotation { index, rect: moved })
+    }
+
     pub fn delete_selected(&mut self, mode: Mode) -> bool {
         let Some(i) = self.selected else {
             return false;
@@ -674,6 +717,41 @@ impl AnnotState {
         self.moving = None;
         self.dirty = false;
     }
+}
+
+/// 保存の前の控え。同じフォルダに `<名前>.bak`、あれば `<名前>.bak.2`、`.bak.3`…（既存の控えは上書きしない）。
+/// 控えを作れなければ Err（呼ぶ側は保存しない）。
+pub fn make_backup(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    for n in 1..1000u32 {
+        let suffix = if n == 1 {
+            ".bak".to_string()
+        } else {
+            format!(".bak.{n}")
+        };
+        let dest = path.with_file_name(format!("{name}{suffix}"));
+        let mut out = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        let copied =
+            std::fs::File::open(path).and_then(|mut src| std::io::copy(&mut src, &mut out));
+        if let Err(e) = copied.and_then(|_| out.sync_all()) {
+            drop(out);
+            let _ = std::fs::remove_file(&dest);
+            return Err(e);
+        }
+        return Ok(dest);
+    }
+    Err(std::io::Error::other("控えの名前が尽きました"))
 }
 
 /// 同じフォルダの一時ファイルに書き切ってから `path` と差し替える（元のファイルを書きかけにしない）。

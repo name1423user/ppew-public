@@ -25,6 +25,8 @@ pub enum Reject {
     NotInOptions,
     /// その種類の欄では使えない操作。
     WrongKind,
+    /// 保存している間は記入できない。
+    Saving,
 }
 
 impl Reject {
@@ -36,6 +38,7 @@ impl Reject {
             Self::TooLong => "入力できる文字数を超えています",
             Self::NotInOptions => "選択肢にない値です",
             Self::WrongKind => "この欄ではその操作はできません",
+            Self::Saving => "保存しています…",
         }
     }
 }
@@ -81,20 +84,24 @@ pub fn tab_order(fields: &[FieldInfo]) -> Vec<usize> {
     v.into_iter().map(|t| t.0).collect()
 }
 
-/// 次（`back` なら前）の欄。選びが無ければ先頭（後ろなら末尾）。端は反対側に回る。
-pub fn step(order: &[usize], cur: Option<usize>, back: bool) -> Option<usize> {
-    let n = order.len();
-    if n == 0 {
-        return None;
-    }
+/// Tab の行き先。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabStep {
+    /// この欄へ。
+    To(usize),
+    /// 欄の列の端を出る。Tab を握りつぶさず、窓の標準の焦点移動（リンクボタン・検索欄・ページ欄）に渡す。
+    Leave,
+}
+
+/// 次（`back` なら前）の欄。選びが無いとき Tab は先頭へ入り、Shift+Tab は出る。回らずに端で出る。
+pub fn tab_next(order: &[usize], cur: Option<usize>, back: bool) -> TabStep {
     let pos = cur.and_then(|c| order.iter().position(|&i| i == c));
-    let next = match (pos, back) {
-        (None, false) => 0,
-        (None, true) => n - 1,
-        (Some(p), false) => (p + 1) % n,
-        (Some(p), true) => (p + n - 1) % n,
-    };
-    Some(order[next])
+    match (pos, back) {
+        (None, false) => order.first().map_or(TabStep::Leave, |&i| TabStep::To(i)),
+        (Some(p), false) => order.get(p + 1).map_or(TabStep::Leave, |&i| TabStep::To(i)),
+        (Some(p), true) if p > 0 => TabStep::To(order[p - 1]),
+        _ => TabStep::Leave,
+    }
 }
 
 /// チェックの切り替え（Off ↔ Yes。保存側が ON の名前を解く）。
@@ -165,6 +172,9 @@ impl FormState {
 
     /// 欄を編集してよいか。
     pub fn can_edit(&self, idx: usize, mode: Mode) -> Result<&FieldInfo, Reject> {
+        if mode == Mode::Saving {
+            return Err(Reject::Saving);
+        }
         if !mode.allows_edit() {
             return Err(Reject::Reader);
         }
@@ -256,9 +266,12 @@ impl FormState {
         !self.values.is_empty()
     }
 
-    /// 次（前）の欄を選ぶ。選びなおしたら開いた一覧は閉じる。
+    /// 次（前）の欄を選ぶ。選びなおしたら開いた一覧は閉じる。端を出るときは選びを外して None。
     pub fn tab(&mut self, back: bool) -> Option<usize> {
-        let n = step(&self.order(), self.active, back);
+        let n = match tab_next(&self.order(), self.active, back) {
+            TabStep::To(i) => Some(i),
+            TabStep::Leave => None,
+        };
         self.active = n;
         self.open_choice = None;
         n

@@ -444,7 +444,7 @@
 - [x] **PD-M3-4a** T04-a 右パネルは選んだ物の設定だけ（注釈の色と太さ・フォーム・署名の情報・文字の書式）（AC-022、SPEC:105, 134）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf inspector`
 - [x] **PD-M3-4b** T04-b コマンド検索（ppew-ui の command_palette を使う。道具バーと右パネルの全機能、上位3件以内、Enter で実行）（AC-022、PLAN:115-117）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf command_palette`
 - [x] **PD-M3-5a** M3 の検証: check.sh・CHECKS｜担当 grader｜検証 `bash scripts/check.sh`
-- [ ] **PD-M3-5b** ui-reviewer: 注釈・フォーム・右パネル・コマンド検索・キーボードだけでの操作（SPEC:177）｜担当 ui-review → pdf-ui｜検証 指摘の一覧
+- [x] **PD-M3-5b** ui-reviewer: 注釈・フォーム・右パネル・コマンド検索・キーボードだけでの操作（SPEC:177）｜担当 ui-review → pdf-ui｜検証 指摘の一覧（指摘の高・中を修正、低は HANDOFF-LISTS）
 - [ ] **PD-M3-5c** M3 の版（G-11=A）｜担当 lead｜検証 `bash scripts/check.sh`
 
 #### M4 署名・ページ・文字・OCR

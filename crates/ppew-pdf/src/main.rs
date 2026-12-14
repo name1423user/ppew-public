@@ -42,6 +42,12 @@ use ui_layout::{KeyRoute, LeftTab, Panels, SimpleScreen};
 use view_mode::{ViewMode, wheel_zoom, zoom_in, zoom_out};
 use viewer::{Job, Viewer};
 
+const UNSAVED_TITLE: &str = "未保存の変更があります。保存しますか？";
+const UNSAVED_DETAIL: &str = "保存せずに閉じると、変更は失われます。";
+const ERR_SAVE: &str = "保存できませんでした。ファイルの場所と書き込み権限を確かめてください。変更はそのまま残っています";
+const ERR_BACKUP: &str = "元ファイルの控えを作れなかったので、保存しませんでした。ファイルの場所と書き込み権限を確かめてください。変更はそのまま残っています";
+const ERR_NO_PATH: &str = "パスワード付きの PDF には、まだ注釈を保存できません";
+
 enum State {
     NoFile,
     Loading,
@@ -102,6 +108,18 @@ struct PdfApp {
     palette_input: LineInput,
     palette_query: String,
     commands: Vec<command_palette::Entry>,
+    /// 保存中（裏で書いている間）。true の間は編集・再保存を受け付けない（保存中の編集は保存した内容に入らず消えるため）。
+    saving: bool,
+    /// 未保存の確認に答えた（またはその必要がない）ので、閉じてよい。
+    close_ok: bool,
+    /// 未保存の確認を出している最中（二重に出さない）。
+    asking_close: bool,
+    /// 「保存して閉じる」を選んだ。保存が成功したら閉じる。
+    close_after_save: bool,
+    /// この窓で開いた時点の控えを作った。
+    backed_up: bool,
+    /// 保存などの失敗（目立つ帯に出し、次の操作まで残す）。
+    error: Option<&'static str>,
 }
 
 impl PdfApp {
@@ -132,7 +150,64 @@ impl PdfApp {
             palette_input: LineInput::default(),
             palette_query: String::new(),
             commands: Vec::new(),
+            saving: false,
+            close_ok: false,
+            asking_close: false,
+            close_after_save: false,
+            backed_up: false,
+            error: None,
         }
+    }
+
+    /// 編集の受け付け状態（閲覧中・保存中は編集できない）。
+    fn edit_mode(&self) -> reader_mode::Mode {
+        if self.saving {
+            reader_mode::Mode::Saving
+        } else {
+            reader_mode::Mode::from_reader(self.panels.reader)
+        }
+    }
+
+    fn unsaved(&self) -> bool {
+        self.annot.dirty || self.form.is_dirty()
+    }
+
+    /// 窓を閉じてよいか。未保存なら確認を出して false（答えで保存・破棄・取り消し）。
+    fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.close_ok || !self.unsaved() {
+            return true;
+        }
+        if self.asking_close {
+            return false;
+        }
+        self.asking_close = true;
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            UNSAVED_TITLE,
+            Some(UNSAVED_DETAIL),
+            &[
+                gpui::PromptButton::ok("保存して閉じる"),
+                gpui::PromptButton::new("保存せず閉じる"),
+                gpui::PromptButton::cancel("キャンセル"),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let a = answer.await.unwrap_or(2);
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.asking_close = false;
+                match a {
+                    0 => app.save_then(window, true, cx),
+                    1 => {
+                        app.close_ok = true;
+                        window.remove_window();
+                    }
+                    _ => {}
+                }
+            });
+        })
+        .detach();
+        false
     }
 
     fn new(path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
@@ -630,10 +705,25 @@ impl PdfApp {
                 self.open_search(w, window, cx);
             }
             (true, "g") => self.search_step(!ks.modifiers.shift, cx),
-            (true, "s") => self.save_annotations(cx),
+            (true, "s") => self.save_annotations(window, cx),
+            (true, "q") => {
+                if self.should_close(window, cx) {
+                    self.close_ok = true;
+                    window.remove_window();
+                }
+            }
+            // 欄の列の端を出る Tab は握りつぶさず、標準の焦点移動（リンクボタン・検索欄・ページ欄）へ。
             (false, "tab") if self.form.fillable() && !self.form.info.fields.is_empty() => {
-                self.form_tab(ks.modifiers.shift, cx);
-                cx.stop_propagation();
+                if self.form_tab(ks.modifiers.shift, cx) {
+                    cx.stop_propagation();
+                }
+                return;
+            }
+            (false, "]" | "[") if self.annot.tool.is_none() => self.select_step(key == "]", cx),
+            (false, "left" | "right" | "up" | "down")
+                if self.annot.selected.is_some() && self.annot.tool.is_none() =>
+            {
+                self.nudge_key(key, ks.modifiers.shift, cx)
             }
             (false, "space" | "enter") if self.form.active.is_some() => {
                 self.form_activate_key(cx);
@@ -646,9 +736,7 @@ impl PdfApp {
                 a.undo(m);
             }),
             (false, "delete" | "backspace") if self.annot.selected.is_some() => {
-                self.annot_edit(cx, |a, m| {
-                    a.delete_selected(m);
-                })
+                self.delete_selection(cx)
             }
             (true, "=" | "+") => self.with_viewer(cx, |v, _| v.set_zoom(zoom_in(v.zoom))),
             (true, "-") => self.with_viewer(cx, |v, _| v.set_zoom(zoom_out(v.zoom))),
@@ -664,6 +752,46 @@ impl PdfApp {
         cx.stop_propagation();
     }
 
+    /// 道具を選んでいないとき、現在のページの新規注釈を順に選ぶ（`]` / `[`）。
+    fn select_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let State::Ready(v) = &self.state else {
+            return;
+        };
+        let mode = self.edit_mode();
+        let page = v.current;
+        self.annot.status = if self.annot.select_step(mode, page, forward) {
+            None
+        } else {
+            Some("このページに選べる注釈がありません")
+        };
+        cx.notify();
+    }
+
+    /// 選んでいる注釈を矢印キーで 1pt（⇧で 10pt）動かす。
+    fn nudge_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) {
+        let State::Ready(v) = &self.state else {
+            return;
+        };
+        let Some(page) = self
+            .annot
+            .selected
+            .and_then(|i| self.annot.model.annotations.get(i))
+            .map(|e| e.value.page)
+        else {
+            return;
+        };
+        let d = if shift { 10.0 } else { 1.0 };
+        let (dx, dy) = match key {
+            "left" => (-d, 0.0),
+            "right" => (d, 0.0),
+            "up" => (0.0, -d),
+            _ => (0.0, d),
+        };
+        let mode = self.edit_mode();
+        self.annot.nudge_selected(mode, &page_geom(v, page), dx, dy);
+        cx.notify();
+    }
+
     /// 注釈の道具で押した。ページの上でなければ・道具が無ければ・閲覧中なら何もしない。
     fn annot_down(&mut self, e: &gpui::MouseDownEvent, cx: &mut Context<Self>) {
         let State::Ready(v) = &self.state else {
@@ -672,7 +800,7 @@ impl PdfApp {
         let Some(cb) = self.canvas_bounds.get() else {
             return;
         };
-        let mode = reader_mode::Mode::from_reader(self.panels.reader);
+        let mode = self.edit_mode();
         let (ox, oy): (f32, f32) = (cb.origin.x.into(), cb.origin.y.into());
         let pos = (f32::from(e.position.x) - ox, f32::from(e.position.y) - oy);
         let layout = v.layout();
@@ -745,7 +873,7 @@ impl PdfApp {
             return;
         };
         if let Some(m) = self.annot.moving {
-            let mode = reader_mode::Mode::from_reader(self.panels.reader);
+            let mode = self.edit_mode();
             self.annot.drop_move(mode, &page_geom(v, m.page));
             cx.notify();
             return;
@@ -757,59 +885,98 @@ impl PdfApp {
         cx.notify();
     }
 
+    /// 選んでいる注釈を削除し、戻せることを状態行に出す。
+    pub(crate) fn delete_selection(&mut self, cx: &mut Context<Self>) {
+        let had = self.annot.selected.is_some();
+        self.annot_edit(cx, |a, m| {
+            a.delete_selected(m);
+        });
+        if had && self.annot.selected.is_none() {
+            self.annot.status = Some("注釈を削除しました（⌘Z で戻せます）");
+        }
+    }
+
     /// 編集の操作を画面の状態に適用したあとの共通の後始末。
     fn annot_edit(
         &mut self,
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut annotate_ui::AnnotState, reader_mode::Mode),
     ) {
-        let mode = reader_mode::Mode::from_reader(self.panels.reader);
+        if self.saving {
+            self.annot.status = Some("保存しています…");
+            cx.notify();
+            return;
+        }
+        let mode = self.edit_mode();
         f(&mut self.annot, mode);
+        self.error = None;
         self.annot.status = None;
         cx.notify();
     }
 
-    /// ⌘S: 変更を追記保存して、保存した PDF を開き直す。元のファイルは一時ファイルを経て差し替える。
-    fn save_annotations(&mut self, cx: &mut Context<Self>) {
+    /// ⌘S: 変更を追記保存して、保存した PDF を開き直す。
+    fn save_annotations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_then(window, false, cx);
+    }
+
+    /// 保存。元のファイルは、開いた時点の控えを作ってから、一時ファイルを経て差し替える。
+    /// `close` なら保存できたあとで窓を閉じる。
+    fn save_then(&mut self, window: &mut Window, close: bool, cx: &mut Context<Self>) {
         let mode = reader_mode::Mode::from_reader(self.panels.reader);
-        if !mode.allows_save() || !matches!(self.state, State::Ready(_)) {
+        if self.saving || !mode.allows_save() || !matches!(self.state, State::Ready(_)) {
             return;
         }
         let Some(path) = self.path.clone() else {
-            self.annot.status = Some("この文書には保存できません");
+            self.error = Some(ERR_NO_PATH);
             cx.notify();
             return;
         };
         if self.annot.model.changes().is_empty() && !self.form.is_dirty() {
             self.annot.dirty = false;
             self.annot.status = Some("保存する変更はありません");
+            if close {
+                self.close_ok = true;
+                window.remove_window();
+            }
             cx.notify();
             return;
         }
         let model = self.annot.model.clone();
         let form_values = self.form.pending();
+        let backup = !self.backed_up;
+        self.saving = true;
+        self.close_after_save = close;
+        self.error = None;
         self.annot.status = Some("保存しています…");
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let r = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut out = std::fs::read(&path).map_err(|_| "読めませんでした")?;
+                    let mut out = std::fs::read(&path).map_err(|_| ERR_SAVE)?;
                     // 先にフォーム、次に注釈の順に追記して、差し替えは1回だけ。
                     if !form_values.is_empty() {
                         out = form_ui::save_values(&out, &form_values)?;
                     }
                     if !model.changes().is_empty() {
                         out = ppew_pdfcore::save::save_changes(&out, &model, &Limits::default())
-                            .map_err(|_| "この PDF には注釈を保存できません")?;
+                            .map_err(
+                                |_| "この PDF には注釈を保存できません。変更はそのまま残っています",
+                            )?;
                     }
-                    annotate_ui::write_replace(&path, &out).map_err(|_| "書き込めませんでした")?;
+                    // 控えを作れなければ書き換えない（元ファイルを控えなしで上書きしない）。
+                    if backup {
+                        annotate_ui::make_backup(&path).map_err(|_| ERR_BACKUP)?;
+                    }
+                    annotate_ui::write_replace(&path, &out).map_err(|_| ERR_SAVE)?;
                     match page_view::open_document(&path) {
                         Ok(page_view::Opened::Doc(d)) => Ok(d),
-                        _ => Err("保存後に開き直せませんでした"),
+                        _ => Err("保存しましたが、開き直せませんでした。開き直してください"),
                     }
                 })
                 .await;
-            let _ = this.update(cx, |app, cx| {
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.saving = false;
+                let close = std::mem::take(&mut app.close_after_save);
                 match r {
                     Ok(doc) => {
                         if let State::Ready(old) = &mut app.state {
@@ -820,16 +987,50 @@ impl PdfApp {
                         }
                         app.annot.saved();
                         app.form.values.clear();
+                        app.backed_up = true;
                         app.annot.status = Some("保存しました");
                         app.load_outline(cx);
+                        if close {
+                            app.close_ok = true;
+                            window.remove_window();
+                        }
                     }
-                    Err(t) => app.annot.status = Some(t),
+                    Err(t) => {
+                        app.annot.status = None;
+                        app.error = Some(t);
+                    }
                 }
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    /// 失敗の帯（エラー色＋「×」）。次の操作か「閉じる」まで残す。
+    fn error_bar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let t = self.error?;
+        Some(
+            div()
+                .flex_none()
+                .px_2()
+                .py_1()
+                .flex()
+                .items_center()
+                .gap_2()
+                .bg(theme::PANEL)
+                .border_b_1()
+                .border_color(theme::ERROR)
+                .text_color(theme::ERROR)
+                .child(div().flex_none().child("×"))
+                .child(div().flex_1().child(t))
+                .child(panel::button("error-close", "閉じる").on_click(cx.listener(
+                    |app, _, _, cx| {
+                        app.error = None;
+                        cx.notify();
+                    },
+                ))),
+        )
     }
 
     /// 作った注釈と選びの枠（ページの上のオーバーレイ。移動中は動かした先を出す）。
@@ -1437,9 +1638,10 @@ impl PdfApp {
     fn annot_tools(&self, cx: &mut Context<Self>) -> gpui::Div {
         let mut bar = div()
             .flex_none()
-            .h(px(28.0))
+            .min_h(px(28.0))
             .px_2()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap_1()
             .bg(theme::PANEL)
@@ -1846,7 +2048,8 @@ impl Render for PdfApp {
                     }),
             )
         };
-        root.children(self.form_banner(cx))
+        root.children(self.error_bar(cx))
+            .children(self.form_banner(cx))
             .child(body)
             .children(self.palette_view(cx))
     }
@@ -1867,7 +2070,16 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            move |_, cx| cx.new(|cx| PdfApp::new(path, cx)),
+            move |window, cx| {
+                let view = cx.new(|cx| PdfApp::new(path, cx));
+                // 閉じるボタン・⌘Q: 未保存なら確認してから閉じる。
+                let weak = view.downgrade();
+                window.on_window_should_close(cx, move |window, cx| {
+                    weak.update(cx, |app, cx| app.should_close(window, cx))
+                        .unwrap_or(true)
+                });
+                view
+            },
         );
         if let Err(error) = opened {
             eprintln!("ウィンドウを開けませんでした: {error:#}");

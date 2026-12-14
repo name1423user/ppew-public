@@ -62,6 +62,8 @@ fn command_palette_covers_toolbar_and_panel() {
     }
     for c in [
         Command::ClearSelection,
+        Command::SelectNext,
+        Command::SelectPrev,
         Command::Delete,
         Command::Undo,
         Command::Redo,
@@ -115,6 +117,8 @@ fn command_palette_availability() {
         ..sel
     };
     assert_eq!(available(Command::Save, &r), Err(READING));
+    assert_eq!(available(Command::SelectNext, &r), Err(READING));
+    assert_eq!(available(Command::SelectPrev, &c), Ok(()));
     assert_eq!(available(Command::Tool(Tool::Marker), &r), Err(READING));
     assert_eq!(available(Command::ZoomIn, &r), Ok(()));
     assert_eq!(available(Command::ToggleReader, &r), Ok(()));

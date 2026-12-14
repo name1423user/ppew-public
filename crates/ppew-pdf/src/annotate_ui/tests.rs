@@ -383,3 +383,85 @@ fn annotate_ui_write_replace_replaces_and_leaves_no_temp() {
     assert!(write_replace(&dir.join("none.pdf"), b"x").is_err());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+fn model_with(pages: &[usize]) -> AnnotState {
+    let mut st = AnnotState::default();
+    st.init_pages(&[(200.0, 200.0), (200.0, 200.0)]);
+    for &p in pages {
+        let mut d = Draft::begin(Some(Tool::Square), Mode::Edit, 0, [10.0, 10.0]).unwrap();
+        d.page = p;
+        d.update([50.0, 50.0]);
+        let g = PageGeom {
+            origin: [0.0, 0.0],
+            width: 200.0,
+            height: 200.0,
+            rotation: 0,
+        };
+        st.draft = Some(d);
+        assert!(st.commit(&g));
+    }
+    st
+}
+
+#[test]
+fn annotate_ui_select_step_cycles_current_page_only() {
+    let mut st = model_with(&[0, 1, 0]);
+    assert!(!st.select_step(Mode::Reader, 0, true));
+    assert!(st.select_step(Mode::Edit, 0, true));
+    assert_eq!(st.selected, Some(0));
+    assert!(st.select_step(Mode::Edit, 0, true));
+    assert_eq!(st.selected, Some(2));
+    assert!(st.select_step(Mode::Edit, 0, true));
+    assert_eq!(st.selected, Some(0));
+    assert!(st.select_step(Mode::Edit, 0, false));
+    assert_eq!(st.selected, Some(2));
+    // 選びが無いとき、後ろ向きは最後から。
+    st.selected = None;
+    assert!(st.select_step(Mode::Edit, 0, false));
+    assert_eq!(st.selected, Some(2));
+    // 注釈の無いページ。
+    assert!(!model_with(&[0]).select_step(Mode::Edit, 1, true));
+}
+
+#[test]
+fn annotate_ui_nudge_moves_by_delta_and_stops_at_page_edge() {
+    let g = PageGeom {
+        origin: [0.0, 0.0],
+        width: 200.0,
+        height: 200.0,
+        rotation: 0,
+    };
+    let mut st = model_with(&[0]);
+    st.selected = Some(0);
+    let before = st.model.annotations[0].value.rect;
+    assert!(st.nudge_selected(Mode::Edit, &g, 1.0, 0.0));
+    let after = st.model.annotations[0].value.rect;
+    assert_eq!(after[0], before[0].min(before[2]) + 1.0);
+    // 下向きは PDF の y が減る。
+    assert!(st.nudge_selected(Mode::Edit, &g, 0.0, 10.0));
+    assert_eq!(st.model.annotations[0].value.rect[1], after[1] - 10.0);
+    // 左端を超えては動かない。
+    assert!(st.nudge_selected(Mode::Edit, &g, -1000.0, 0.0));
+    assert_eq!(st.model.annotations[0].value.rect[0], 0.0);
+    assert!(!st.nudge_selected(Mode::Edit, &g, -1000.0, 0.0));
+    assert!(!st.nudge_selected(Mode::Saving, &g, 1.0, 0.0));
+}
+
+#[test]
+fn annotate_ui_backup_never_overwrites_and_copies_bytes() {
+    let dir = std::env::temp_dir().join(format!("ppew-bak-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("a.pdf");
+    std::fs::write(&p, b"one").unwrap();
+    let b1 = make_backup(&p).unwrap();
+    std::fs::write(&p, b"two").unwrap();
+    let b2 = make_backup(&p).unwrap();
+    assert_eq!(b1.file_name().unwrap(), "a.pdf.bak");
+    assert_eq!(b2.file_name().unwrap(), "a.pdf.bak.2");
+    assert_eq!(std::fs::read(&b1).unwrap(), b"one");
+    assert_eq!(std::fs::read(&b2).unwrap(), b"two");
+    // 元が無ければ控えは作れず、空の控えも残さない。
+    assert!(make_backup(&dir.join("none.pdf")).is_err());
+    assert!(!dir.join("none.pdf.bak").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

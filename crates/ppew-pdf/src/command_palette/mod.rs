@@ -19,6 +19,8 @@ pub enum Command {
     Tool(Tool),
     AnnotMenu,
     ClearSelection,
+    SelectNext,
+    SelectPrev,
     Delete,
     Undo,
     Redo,
@@ -116,6 +118,18 @@ pub fn entries() -> Vec<Entry> {
         "注釈の道具を開く・閉じる",
         "annotation tools ちゅうしゃく",
         "",
+    );
+    add(
+        Command::SelectNext,
+        "次の注釈を選ぶ",
+        "next annotation select 選択 つぎ",
+        "]",
+    );
+    add(
+        Command::SelectPrev,
+        "前の注釈を選ぶ",
+        "previous annotation select 選択 まえ",
+        "[",
     );
     add(
         Command::ClearSelection,
@@ -294,6 +308,8 @@ pub fn available(cmd: Command, c: &Ctx) -> Result<(), &'static str> {
         cmd,
         Tool(_)
             | AnnotMenu
+            | SelectNext
+            | SelectPrev
             | Delete
             | Undo
             | Redo
