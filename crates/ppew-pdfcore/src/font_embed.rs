@@ -107,7 +107,7 @@ fn glyph_of(sub: &[u8], c: char) -> Option<u16> {
                 let o = 16 + 12 * g;
                 let (s, e) = (be32(sub, o)? as u32, be32(sub, o + 4)? as u32);
                 if (s..=e).contains(&c) {
-                    found = Some(be32(sub, o + 8)? as u32 + (c - s));
+                    found = Some((be32(sub, o + 8)? as u32).checked_add(c - s)?);
                     break;
                 }
             }
@@ -428,5 +428,20 @@ mod tests {
         assert_eq!(glyph_of(&t, 'x'), Some(9));
         assert_eq!(glyph_of(&t, 'D'), None);
         assert_eq!(glyph_of(&t, '日'), None);
+    }
+
+    /// 形式 12: GID の加算があふれる表でも panic せず None。
+    #[test]
+    fn cmap_format12_overflow_is_none() {
+        let table = |gid: u32| {
+            let mut t: Vec<u8> = vec![0, 12, 0, 0];
+            for v in [0u32, 0, 1, 0x41, 0x50, gid] {
+                t.extend(v.to_be_bytes());
+            }
+            t
+        };
+        assert_eq!(glyph_of(&table(5), 'C'), Some(7));
+        assert_eq!(glyph_of(&table(u32::MAX), 'A'), None); // 加算は 0 でも u16 に入らない
+        assert_eq!(glyph_of(&table(u32::MAX), 'C'), None); // 足すとあふれる
     }
 }

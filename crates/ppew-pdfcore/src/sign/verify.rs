@@ -21,6 +21,8 @@ use x509_cert::time::Time;
 use super::{SignError, SignTime};
 use crate::load::{Limit, Limits, guard, open_lopdf};
 
+/// 検証する RSA 公開鍵の法の上限（ビット）。巨大な鍵での時間稼ぎを防ぐ。
+const MAX_RSA_BITS: usize = 4096;
 const ID_SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.1");
 const ID_MESSAGE_DIGEST: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.4");
 const ID_SIGNING_TIME: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.5");
@@ -69,6 +71,8 @@ struct Raw {
     field: Option<String>,
     range: Option<[usize; 4]>,
     contents: Vec<u8>,
+    /// /Contents が上限（`max_signature_bytes`）を超えた。この署名だけ確認できない。
+    oversize: bool,
     m: Option<SignTime>,
 }
 
@@ -79,17 +83,25 @@ fn verify(data: &[u8], limits: &Limits, roots: &[&[u8]]) -> Result<Vec<Signature
         .iter()
         .filter_map(|r| Certificate::from_der(r).ok())
         .collect();
-    let mut out = Vec::with_capacity(raws.len());
-    for (i, raw) in raws.iter().enumerate() {
-        // 後ろに署名があり、その署名の範囲がこの署名の範囲を全部含むなら、末尾の追記は後の署名のもの。
-        let later = raws.iter().enumerate().any(|(j, o)| {
-            j != i
-                && matches!((raw.range, o.range), (Some(a), Some(b))
-                    if b[1] >= a[2] + a[3] && b[2] + b[3] > a[2] + a[3])
+    let end_of = |r: &Raw| r.range.map_or(0, |a| a[2].saturating_add(a[3]));
+    // 末尾の追記を打ち消せるのは、暗号として合っている後ろの署名だけなので、末尾が後ろのものから順に調べる。
+    let mut order: Vec<usize> = (0..raws.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(end_of(&raws[i])));
+    let mut done: Vec<Option<(SignatureInfo, bool)>> = vec![None; raws.len()];
+    for &i in &order {
+        let raw = &raws[i];
+        // 後ろの署名の1区間目（= 穴の手前まで）がこの署名の末尾まで含み、その署名が暗号として合っているなら、
+        // 末尾の追記は後の署名のもの。
+        let later = raw.range.is_some_and(|a| {
+            let end = a[2].saturating_add(a[3]);
+            done.iter().zip(&raws).any(|(d, o)| {
+                matches!((d, o.range), (Some((_, true)), Some(b))
+                    if b[1] >= end && end_of(o) > end)
+            })
         });
-        out.push(check(data, raw, later, &roots, limits)?);
+        done[i] = Some(check(data, raw, later, &roots, limits));
     }
-    Ok(out)
+    Ok(done.into_iter().flatten().map(|(i, _)| i).collect())
 }
 
 fn collect(doc: &Document, limits: &Limits) -> Result<Vec<Raw>, SignError> {
@@ -161,9 +173,8 @@ fn raw(
         Ok(Object::String(s, _)) => s.clone(),
         _ => Vec::new(),
     };
-    if contents.len() > limits.max_signature_bytes {
-        return Err(SignError::TooLarge(Limit::Stream));
-    }
+    let oversize = contents.len() > limits.max_signature_bytes;
+    let contents = if oversize { Vec::new() } else { contents };
     let range = v
         .get(b"ByteRange")
         .ok()
@@ -184,6 +195,7 @@ fn raw(
         field: super::field_name(field),
         range,
         contents,
+        oversize,
         m,
     })
 }
@@ -254,9 +266,13 @@ fn check(
     later_signature: bool,
     roots: &[Certificate],
     limits: &Limits,
-) -> Result<SignatureInfo, SignError> {
+) -> (SignatureInfo, bool) {
     use SignatureStatus::{Modified, Unverifiable, Valid};
-    let unverifiable = |signer, time| Ok(info(raw, Unverifiable, signer, time));
+    // 2つ目の値は「ダイジェストも署名値も合う」（後ろの署名自体の追記は問わない）（信頼は問わない）。
+    let unverifiable = |signer, time| (info(raw, Unverifiable, signer, time), false);
+    if raw.oversize {
+        return unverifiable(None, None);
+    }
     // 範囲: [0, a, b, c]。穴（a..b）が /Contents の `<…>` と同じ大きさ。
     let Some([zero, a, b, c]) = raw.range else {
         return unverifiable(None, None);
@@ -265,9 +281,10 @@ fn check(
     let hole_ok = zero == 0
         && a <= b
         && end.is_some_and(|e| e <= data.len())
-        && b - a == raw.contents.len() * 2 + 2
+        && b > a
         && data.get(a) == Some(&b'<')
-        && data.get(b - 1) == Some(&b'>');
+        && data.get(b - 1) == Some(&b'>')
+        && hole_matches(&data[a + 1..b - 1], &raw.contents);
     let (true, Some(end)) = (hole_ok, end) else {
         return unverifiable(None, None);
     };
@@ -291,7 +308,7 @@ fn check(
         })
         .unwrap_or_default();
     if certs.len() > limits.max_signer_certs {
-        return Err(SignError::TooLarge(Limit::Objects));
+        return unverifiable(None, None);
     }
     let [si] = signed.signer_infos.0.as_slice() else {
         return unverifiable(None, None);
@@ -348,15 +365,31 @@ fn check(
         return unverifiable(signer, time);
     };
     let appended = end < data.len() && !later_signature;
+    let is_trusted = trusted(leaf, &certs, roots, limits);
+    // 後ろの署名が前の追記を打ち消せる条件。根が渡されているときは根まで届くことも要る。
+    let cancels = signed_ok && sig_ok && (roots.is_empty() || is_trusted);
     if !signed_ok || !sig_ok || appended {
-        return Ok(info(raw, Modified, signer, time));
+        return (info(raw, Modified, signer, time), cancels);
     }
-    let status = if trusted(leaf, &certs, roots, limits) {
-        Valid
-    } else {
-        Unverifiable
-    };
-    Ok(info(raw, status, signer, time))
+    let status = if is_trusted { Valid } else { Unverifiable };
+    (info(raw, status, signer, time), cancels)
+}
+
+/// 穴の中身（16進、空白は無視、大小は問わない）が lopdf の読んだ /Contents と同じか。
+fn hole_matches(hole: &[u8], contents: &[u8]) -> bool {
+    let mut digits = hole.iter().filter(|c| !c.is_ascii_whitespace());
+    let mut want = contents.iter();
+    loop {
+        let (hi, lo) = (digits.next(), digits.next());
+        let (Some(hi), Some(lo)) = (hi, lo) else {
+            return hi.is_none() && want.next().is_none();
+        };
+        let nib = |c: &u8| char::from(*c).to_digit(16);
+        match (nib(hi), nib(lo), want.next()) {
+            (Some(h), Some(l), Some(&w)) if h * 16 + l == u32::from(w) => {}
+            _ => return false,
+        }
+    }
 }
 
 /// 公開鍵 `spki` で `msg`（SHA-256）の署名 `sig` を確かめる。鍵・形が対応外なら `None`。
@@ -370,7 +403,11 @@ fn verify_sig(spki: &SubjectPublicKeyInfoOwned, msg: &[u8], sig: &[u8]) -> Optio
     } else if spki.algorithm.oid == OID_RSA {
         use rsa::pkcs8::DecodePublicKey;
         use rsa::signature::Verifier;
+        use rsa::traits::PublicKeyParts;
         let key = rsa::PublicKey::from_public_key_der(&der).ok()?;
+        if key.n().bit_width() as usize > MAX_RSA_BITS {
+            return None;
+        }
         let key = rsa::pkcs1v15::VerifyingKey::<Sha256>::new(key);
         let Ok(sig) = rsa::pkcs1v15::Signature::try_from(sig) else {
             return Some(false);
@@ -429,4 +466,23 @@ fn trusted(
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hole_matches;
+
+    #[test]
+    fn hole_must_equal_contents() {
+        let c = [0x30, 0xAB, 0x00];
+        assert!(hole_matches(b"30ab00", &c));
+        assert!(hole_matches(b"30AB00", &c));
+        assert!(hole_matches(b" 30\nAB\r\t00 ", &c), "空白は無視");
+        assert!(!hole_matches(b"30ab01", &c));
+        assert!(!hole_matches(b"30ab", &c), "短い");
+        assert!(!hole_matches(b"30ab0000", &c), "長い");
+        assert!(!hole_matches(b"30ab0", &c), "奇数桁");
+        assert!(!hole_matches(b"30abzz", &c), "16進でない");
+        assert!(hole_matches(b"", &[]));
+    }
 }
