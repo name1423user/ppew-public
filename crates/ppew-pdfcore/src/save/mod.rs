@@ -6,6 +6,9 @@
 
 use lopdf::{Dictionary, IncrementalDocument, Object, Stream, dictionary};
 
+mod fill;
+pub use fill::save_form_values;
+
 use crate::font_embed::{self, EmbeddedFont};
 use crate::load::{Limits, OpenError, guard, open_for_edit};
 
@@ -159,6 +162,10 @@ pub enum SaveError {
     NoGlyph(char),
     /// フォントを部分化できない（壊れている・TrueType の輪郭でない・名前が不正）。
     Font,
+    /// 読み取り専用の欄には書けない。
+    ReadOnly,
+    /// その名前の欄が無い（署名欄を含む）。
+    NoField,
 }
 
 impl std::fmt::Display for SaveError {
@@ -170,6 +177,8 @@ impl std::fmt::Display for SaveError {
             Self::Unsupported => "このファイルには追記保存できません",
             Self::NoGlyph(_) => "フォントに無い文字があります",
             Self::Font => "このフォントは埋め込めません",
+            Self::ReadOnly => "読み取り専用の欄には書き込めません",
+            Self::NoField => "その名前の欄がありません",
         })
     }
 }
