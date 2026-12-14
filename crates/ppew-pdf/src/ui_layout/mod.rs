@@ -115,8 +115,10 @@ mod tests {
 
     #[test]
     fn ui_layout_reader_hides_toolbar_and_right() {
-        let mut p = Panels::default();
-        p.reader = true;
+        let p = Panels {
+            reader: true,
+            ..Default::default()
+        };
         assert!(!p.toolbar_visible() && !p.right_visible(1600.0));
         assert!(p.left_visible(1600.0));
     }
