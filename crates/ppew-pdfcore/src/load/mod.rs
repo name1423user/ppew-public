@@ -42,6 +42,9 @@ pub enum Limit {
     TextLines,
     /// 全文検索の当たりの数・調べる文字の合計（search）。
     SearchHits,
+    /// しおりの項目の数・入れ子の深さ・名前つき移動先の木の節の数（outline）。
+    OutlineItems,
+    OutlineDepth,
 }
 
 impl std::fmt::Display for OpenError {

@@ -2,6 +2,7 @@
 
 pub mod font_embed;
 pub mod load;
+pub mod outline;
 pub mod render;
 pub mod save;
 pub mod search;
