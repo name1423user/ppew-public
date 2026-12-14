@@ -2,13 +2,13 @@
 
 読む順: このファイル → `docs/ROADMAP.md` → `CLAUDE.md`。増えていく一覧（仮決め・待っていること・未決・既知の問題）は `docs/HANDOFF-LISTS.md`、手動確認待ちは `docs/PROGRESS.md`、古い記録は `docs/archive/`（2026-12-12 以前の全文は `HANDOFF-2026-12-12.md`）。
 
-最終更新: 2026-12-13 ／ 版 1.6.4（Slides M8 のコメント保存まで。台帳も 1.6.4）／ main の CI の必須は privacy・docs・macos（D-122。windows は止めてある）。重い cargo は Mac で回さず CI に任せる。
+最終更新: 2026-12-13 ／ 版 1.6.5（PDF M1 まで）／ main の CI の必須は privacy・docs・macos（D-122。windows は止めてある）。重い cargo は Mac で回さず CI に任せる。
 
 ## いまの位置
 - **待ちでターンを終えない（D-126、るりあの指示 2026-12-14）**: CI・マージ・mutants の待ちは `gh pr checks <番号> --watch` / `gh run watch <id>` で待つか、関係ない次の作業を別ブランチで進め、結果が出たら続ける。
 - Slides: M8 の保存は済み（SL-M8-9〜13、mutants 印なし 0）。残りは PowerPoint での目視（PROGRESS の手動確認待ち）と ⏸ SL-M8-14（判定・2.0.0）。
-- PDF M1: 1〜9（5c・5d・7c・8c を含む）は main に入った（PR #109〜#116 すべて MERGED、署名の mutants は印なし 0）。残りは 10a〜10c のみ。動いている担当は無い。
-- 次: 10b の修正は main（PR #119、署名の mutants を CI で実行中 → 印なしの missed が出たら pdf-engine へ）。その後 10c＝PoC の判定と M1 の版上げ（advisor を先に）。POC-004 は初回 OCR 28 秒（SPEC:74 は3秒）。10a は PROGRESS に記録済み（PR #118）。
+- PDF M1: 1〜10 すべて済み（D-127、1.6.5。見本待ち・手動確認待ちは PROGRESS）。動いている担当は無い。
+- 次: PDF M1 は 1.6.5 で完了（D-127: POC-004 の初回 28 秒は PD-M4-5b でウォームアップと進み具合を出す）。PDF M2 に進む（PD-M2-0 から。並列は ROADMAP の M2 の見出し）。
 - 仮の方式（HANDOFF-LISTS に残す）: 7b の折り返しは parley でなくフォントの送り幅（hmtx）。7c は「同じ系統のフォント」を作らず、新しい文字はすべて同梱の Noto Sans JP（`edit_block_reporting` が代わりの文字を返す）。5b の署名検証は信頼する根を渡さないと「有効」が出ない。
 - Writer（WR-M0〜）は PDF M1 の後（D-110）。Sheets は ⏸ SH-M5-7 だけ。
 
