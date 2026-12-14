@@ -209,3 +209,177 @@ fn drag_draft(st: &AnnotState, a: [f32; 2], b: [f32; 2]) -> Option<Draft> {
     d.update(b);
     Some(d)
 }
+
+// ---- PD-M3-2f: 選択・移動・削除・スタイル ----
+
+fn add_square(st: &mut AnnotState, a: [f32; 2], b: [f32; 2]) {
+    st.init_pages(&[(200.0, 100.0)]);
+    let c = drag(Tool::Square, a, b).finish(&geom(), &[]).unwrap();
+    assert!(st.history.apply(&mut st.model, c.op()).is_ok());
+}
+
+fn state_with_square() -> AnnotState {
+    let mut st = AnnotState::default();
+    add_square(&mut st, [10.0, 20.0], [30.0, 50.0]); // 用紙 [10,50,30,80]
+    st
+}
+
+#[test]
+fn annotate_ui_hit_test_boundary_and_topmost() {
+    let mut st = state_with_square();
+    let g = geom();
+    let hit = |st: &AnnotState, p| hit_test(&st.model.annotations, &g, 0, p);
+    assert_eq!(hit(&st, [20.0, 30.0]), Some(0));
+    // 余白ちょうど（3pt）は当たり、超えると外れ。
+    assert_eq!(hit(&st, [33.0, 30.0]), Some(0));
+    assert_eq!(hit(&st, [33.5, 30.0]), None);
+    assert_eq!(hit(&st, [7.0, 30.0]), Some(0));
+    assert_eq!(hit(&st, [6.5, 30.0]), None);
+    // 別のページは当たらない。
+    assert_eq!(hit_test(&st.model.annotations, &g, 1, [20.0, 30.0]), None);
+    // 重なっていたら後に作ったもの。
+    let c = drag(Tool::Square, [15.0, 25.0], [25.0, 45.0])
+        .finish(&g, &[])
+        .unwrap();
+    st.history.apply(&mut st.model, c.op()).unwrap();
+    assert_eq!(hit(&st, [20.0, 30.0]), Some(1));
+}
+
+#[test]
+fn annotate_ui_moved_rect_stays_in_page() {
+    let g = geom(); // 200x100
+    let r = [10.0, 50.0, 30.0, 80.0];
+    // 表示で右へ 5・下へ 10 → 用紙は右 5・下 -10。
+    assert_eq!(
+        moved_rect(&g, r, [0.0, 0.0], [5.0, 10.0]),
+        [15.0, 40.0, 35.0, 70.0]
+    );
+    // 左へ出ようとしたら 0 で止まる（ちょうど 0 まで）。
+    assert_eq!(
+        moved_rect(&g, r, [0.0, 0.0], [-10.0, 0.0]),
+        [0.0, 50.0, 20.0, 80.0]
+    );
+    assert_eq!(
+        moved_rect(&g, r, [0.0, 0.0], [-10.5, 0.0]),
+        [0.0, 50.0, 20.0, 80.0]
+    );
+    // 右・上の端。
+    assert_eq!(
+        moved_rect(&g, r, [0.0, 0.0], [500.0, -500.0]),
+        [180.0, 70.0, 200.0, 100.0]
+    );
+    // ページより大きい矩形は左下に合わせる。
+    assert_eq!(
+        moved_rect(&g, [0.0, 0.0, 300.0, 50.0], [0.0, 0.0], [9.0, 0.0]),
+        [0.0, 0.0, 300.0, 50.0]
+    );
+}
+
+#[test]
+fn annotate_ui_point_to_display_inverts() {
+    for rotation in [0, 90, 180, 270] {
+        let g = PageGeom {
+            origin: [10.0, 20.0],
+            width: 200.0,
+            height: 100.0,
+            rotation,
+        };
+        let (dw, dh) = g.display_size();
+        let p = [dw * 0.3, dh * 0.7];
+        let back = g.point_to_display(g.point_to_user(p));
+        assert!((back[0] - p[0]).abs() < 1e-3 && (back[1] - p[1]).abs() < 1e-3);
+    }
+}
+
+#[test]
+fn annotate_ui_stepped_range() {
+    assert_eq!(stepped(1.0, 0.5, WIDTH_MIN, WIDTH_MAX), 1.5);
+    assert_eq!(stepped(0.5, -0.5, WIDTH_MIN, WIDTH_MAX), WIDTH_MIN);
+    assert_eq!(stepped(20.0, 0.5, WIDTH_MIN, WIDTH_MAX), WIDTH_MAX);
+    assert_eq!(stepped(1.0, -0.1, OPACITY_MIN, 1.0), 0.9);
+    assert_eq!(stepped(0.1, -0.1, OPACITY_MIN, 1.0), OPACITY_MIN);
+    assert_eq!(stepped(0.9, 0.1, OPACITY_MIN, 1.0), 1.0);
+}
+
+#[test]
+fn annotate_ui_select_move_undo() {
+    let mut st = state_with_square();
+    let g = geom();
+    assert!(!st.select_at(Mode::Edit, &g, 0, [150.0, 90.0]));
+    assert_eq!(st.selected, None);
+    assert!(st.select_at(Mode::Edit, &g, 0, [20.0, 30.0]));
+    assert_eq!(st.selected, Some(0));
+    // 動かしていない（MIN_MOVE 未満）なら操作にしない。
+    st.drag([20.5, 30.0]);
+    assert!(!st.drop_move(Mode::Edit, &g));
+    assert!(st.select_at(Mode::Edit, &g, 0, [20.0, 30.0]));
+    st.drag([25.0, 30.0]);
+    assert!(st.drop_move(Mode::Edit, &g));
+    assert_eq!(st.model.annotations[0].value.rect, [15.0, 50.0, 35.0, 80.0]);
+    assert!(st.undo(Mode::Edit));
+    assert_eq!(st.model.annotations[0].value.rect, [10.0, 50.0, 30.0, 80.0]);
+    assert!(st.redo(Mode::Edit));
+    assert_eq!(st.model.annotations[0].value.rect, [15.0, 50.0, 35.0, 80.0]);
+}
+
+#[test]
+fn annotate_ui_delete_and_undo_selection() {
+    let mut st = state_with_square();
+    let g = geom();
+    st.select_at(Mode::Edit, &g, 0, [20.0, 30.0]);
+    assert!(st.delete_selected(Mode::Edit));
+    assert_eq!(st.selected, None);
+    assert!(st.model.annotations.is_empty());
+    assert!(!st.delete_selected(Mode::Edit));
+    assert!(st.undo(Mode::Edit));
+    assert_eq!(st.model.annotations.len(), 1);
+    // 作成を戻すと選びが外れる。
+    st.selected = Some(0);
+    assert!(st.undo(Mode::Edit));
+    assert_eq!(st.selected, None);
+}
+
+#[test]
+fn annotate_ui_reader_mode_refuses_edits() {
+    let mut st = state_with_square();
+    let g = geom();
+    assert!(!st.select_at(Mode::Reader, &g, 0, [20.0, 30.0]));
+    st.selected = Some(0);
+    assert!(!st.delete_selected(Mode::Reader));
+    assert!(!st.set_color(Mode::Reader, [0.0, 0.0, 1.0]));
+    assert!(!st.nudge_width(Mode::Reader, 0.5));
+    assert!(!st.undo(Mode::Reader));
+    assert_eq!(st.model.annotations.len(), 1);
+}
+
+#[test]
+fn annotate_ui_style_ops() {
+    let mut st = state_with_square();
+    st.dirty = false;
+    st.selected = Some(0);
+    assert!(st.set_color(Mode::Edit, [0.0, 0.0, 1.0]));
+    assert_eq!(st.model.annotations[0].value.color, [0.0, 0.0, 1.0]);
+    assert!(st.nudge_width(Mode::Edit, 0.5));
+    assert!(st.nudge_opacity(Mode::Edit, -0.1));
+    assert_eq!(style_of(&st.model.annotations[0].value), (1.5, 0.9));
+    assert!(st.dirty);
+    // 下限で止まる（透明度 0.1 の次は動かない値のまま成功する）。
+    for _ in 0..20 {
+        st.nudge_opacity(Mode::Edit, -0.1);
+    }
+    assert_eq!(style_of(&st.model.annotations[0].value).1, OPACITY_MIN);
+}
+
+#[test]
+fn annotate_ui_write_replace_replaces_and_leaves_no_temp() {
+    let dir = std::env::temp_dir().join(format!("ppew-wr-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("a.pdf");
+    std::fs::write(&f, b"old").unwrap();
+    write_replace(&f, b"new").unwrap();
+    assert_eq!(std::fs::read(&f).unwrap(), b"new");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    // 無いファイルは作らず失敗する。
+    assert!(write_replace(&dir.join("none.pdf"), b"x").is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}

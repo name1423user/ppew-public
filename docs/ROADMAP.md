@@ -433,7 +433,7 @@
 - [x] **PD-M3-2c** T02-c 注釈: 図形（四角・丸・線・矢印）・スタンプ｜担当 pdf-engine｜検証 同上
 - [x] **PD-M3-2d** T02-d 色・太さ・透明度の変更、移動・削除を編集の操作に（元に戻せる）（AC-007、AC-023）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore -- annotations edit_undo`
 - [x] **PD-M3-2e** T02-e 画面: 注釈の道具と作成中の描画（入力から反映まで 16ms の形で。AC-030）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf annotate_ui`（案）
-- [ ] **PD-M3-2f** T02-f 画面: 注釈の選択・移動・削除と右パネル（色・太さ・透明度）（AC-007、SPEC:105）｜担当 pdf-ui｜検証 同上
+- [x] **PD-M3-2f** T02-f 画面: 注釈の選択・移動・削除と右パネル（色・太さ・透明度）（AC-007、SPEC:105）｜担当 pdf-ui｜検証 同上
 - [ ] **PD-M3-2g**（D-052）2a〜2d の保存の mutants｜担当 grader → pdf-engine｜検証 印の無い missed 0件
 - [ ] **PD-M3-2h** 外部ツールで確かめる: 注釈を付けて保存した PDF を `pdftoppm` で画像にして注釈が見えるか（自動で見られる範囲。Acrobat とブラウザは手動確認待ち、PLAN:109）｜担当 grader｜検証 PROGRESS に結果
 - [ ] **PD-M3-3a** T03-a AcroForm を読む（文字・チェック・ラジオ・リスト・プルダウン、計算・検証つきの欄の印、XFA の判定）。上限つき（AC-008・009、SPEC:120-121、PLAN:111-113）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore acroform`

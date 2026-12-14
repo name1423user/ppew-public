@@ -4,7 +4,7 @@
 //! （ppew-pdfcore にページの幾何を返す関数が出たら配線する）。
 
 use ppew_pdfcore::edit::{History, Op};
-use ppew_pdfcore::model::{Model, Page};
+use ppew_pdfcore::model::{Change, Entry, Model, Page};
 use ppew_pdfcore::save::{Annotation, AnnotationKind, Geometry, LineEnding, MAX_INK_POINTS};
 use ppew_pdfcore::text_edit::TextLine;
 
@@ -130,6 +130,25 @@ impl PageGeom {
         }
     }
 
+    /// 用紙の座標の点を表示の点にする（`point_to_user` の逆）。
+    pub fn point_to_display(&self, [ux, uy]: [f32; 2]) -> [f32; 2] {
+        let [ox, oy] = self.origin;
+        let (w, h) = (self.width, self.height);
+        match self.rotation {
+            90 => [uy - oy, ux - ox],
+            180 => [ox + w - ux, uy - oy],
+            270 => [oy + h - uy, ox + w - ux],
+            _ => [ux - ox, oy + h - uy],
+        }
+    }
+
+    /// 用紙の座標の矩形 `[左,下,右,上]` を表示の矩形 `[x0,y0,x1,y1]` にする。
+    pub fn rect_to_display(&self, r: [f32; 4]) -> [f32; 4] {
+        let [ax, ay] = self.point_to_display([r[0], r[1]]);
+        let [bx, by] = self.point_to_display([r[2], r[3]]);
+        [ax.min(bx), ay.min(by), ax.max(bx), ay.max(by)]
+    }
+
     /// 表示の矩形 `[x0,y0,x1,y1]` を用紙の座標の `[左,下,右,上]` にする。
     pub fn rect_to_user(&self, r: [f32; 4]) -> [f32; 4] {
         let [ax, ay] = self.point_to_user([r[0], r[1]]);
@@ -163,6 +182,16 @@ pub fn box_at(boxes: &[PageBox], off_x: f32, scroll_y: f32, pos: (f32, f32)) -> 
         let (l, t) = (off_x + b.x, b.y - scroll_y);
         pos.0 >= l && pos.0 <= l + b.w && pos.1 >= t && pos.1 <= t + b.h
     })
+}
+
+/// RGB（0〜1）を GPUI の色にする。
+pub fn to_rgba(c: [f32; 3]) -> gpui::Rgba {
+    gpui::Rgba {
+        r: c[0],
+        g: c[1],
+        b: c[2],
+        a: 1.0,
+    }
 }
 
 /// 点列から近すぎる点を捨てる（最初と最後は残す）。
@@ -394,6 +423,82 @@ pub fn selected_rows(drag: [f32; 4], lines: &[TextLine]) -> Vec<[f32; 4]> {
     hit
 }
 
+/// 当たり判定の余白（pt）。細い線・小さな付箋でも押せるように矩形をこれだけ広げる。
+pub const HIT_SLOP: f32 = 3.0;
+/// これ未満のドラッグ（表示の pt）は移動にしない（クリックは選ぶだけ）。
+pub const MIN_MOVE: f32 = 1.0;
+pub const WIDTH_MIN: f32 = 0.5;
+pub const WIDTH_MAX: f32 = 20.0;
+pub const WIDTH_STEP: f32 = 0.5;
+pub const OPACITY_MIN: f32 = 0.1;
+pub const OPACITY_STEP: f32 = 0.1;
+/// 右パネルの色の候補（RGB 0〜1）。
+pub const PALETTE: [(&str, [f32; 3]); 6] = [
+    ("赤", [0.85, 0.1, 0.1]),
+    ("黄", [1.0, 0.9, 0.0]),
+    ("緑", [0.1, 0.65, 0.2]),
+    ("青", [0.1, 0.35, 0.85]),
+    ("黒", [0.0, 0.0, 0.0]),
+    ("白", [1.0, 1.0, 1.0]),
+];
+
+/// 押した点（表示の pt）にある、この画面で作った新規の注釈。重なっていたら後に作ったもの（上）。
+pub fn hit_test(
+    anns: &[Entry<Annotation>],
+    geom: &PageGeom,
+    page: usize,
+    p: [f32; 2],
+) -> Option<usize> {
+    let [ux, uy] = geom.point_to_user(p);
+    anns.iter().rposition(|e| {
+        let a = &e.value;
+        let r = a.rect;
+        e.change == Change::New
+            && a.page == page
+            && ux >= r[0].min(r[2]) - HIT_SLOP
+            && ux <= r[0].max(r[2]) + HIT_SLOP
+            && uy >= r[1].min(r[3]) - HIT_SLOP
+            && uy <= r[1].max(r[3]) + HIT_SLOP
+    })
+}
+
+/// ドラッグ `from`→`to`（表示の pt）で動かした後の矩形（用紙の座標）。ページの外へは出さない
+/// （矩形がページより大きいときは左下をページの左下に合わせる）。
+pub fn moved_rect(geom: &PageGeom, rect: [f32; 4], from: [f32; 2], to: [f32; 2]) -> [f32; 4] {
+    let (a, b) = (geom.point_to_user(from), geom.point_to_user(to));
+    let r = [
+        rect[0].min(rect[2]),
+        rect[1].min(rect[3]),
+        rect[0].max(rect[2]),
+        rect[1].max(rect[3]),
+    ];
+    let [ox, oy] = geom.origin;
+    let clamp = |d: f32, lo: f32, hi: f32| d.max(lo).min(hi.max(lo));
+    let dx = clamp(b[0] - a[0], ox - r[0], ox + geom.width - r[2]);
+    let dy = clamp(b[1] - a[1], oy - r[1], oy + geom.height - r[3]);
+    [r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy]
+}
+
+/// 太さ・透明度を `delta` だけ動かして範囲に収める（小数 2 桁に丸める）。
+pub fn stepped(cur: f32, delta: f32, min: f32, max: f32) -> f32 {
+    (((cur + delta) * 100.0).round() / 100.0).clamp(min, max)
+}
+
+/// 注釈の太さと透明度（`style` が無ければ 1 と不透明）。
+pub fn style_of(a: &Annotation) -> (f32, f32) {
+    a.style.map_or((1.0, 1.0), |s| (s.width, s.opacity))
+}
+
+/// つかんで動かしている最中の注釈。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Moving {
+    pub index: usize,
+    pub page: usize,
+    pub from: [f32; 2],
+    pub cur: [f32; 2],
+    pub rect: [f32; 4],
+}
+
 /// 注釈まわりの画面の状態。確定した注釈は `model` に入り、保存（2d の `save_changes`）は後の手順で配線する。
 #[derive(Default)]
 pub struct AnnotState {
@@ -407,6 +512,11 @@ pub struct AnnotState {
     pub history: History,
     /// 未保存の変更があるか。
     pub dirty: bool,
+    /// 選んでいる注釈（`model.annotations` の番号）。
+    pub selected: Option<usize>,
+    pub moving: Option<Moving>,
+    /// 右パネルに出す保存などの結果。
+    pub status: Option<&'static str>,
 }
 
 impl AnnotState {
@@ -435,6 +545,166 @@ impl AnnotState {
         self.dirty |= ok;
         ok
     }
+
+    /// 閲覧モードでは拒否し、編集の操作として適用する。
+    fn apply(&mut self, mode: Mode, op: Op) -> bool {
+        let ok = mode.allows_edit() && self.history.apply(&mut self.model, op).is_ok();
+        self.dirty |= ok;
+        ok
+    }
+
+    /// 押したとき（道具が無いとき）。注釈に当たれば選んで動かし始め、当たらなければ選びを外す。
+    pub fn select_at(&mut self, mode: Mode, geom: &PageGeom, page: usize, p: [f32; 2]) -> bool {
+        if !mode.allows_edit() {
+            return false;
+        }
+        self.moving = None;
+        self.selected = hit_test(&self.model.annotations, geom, page, p);
+        if let Some(i) = self.selected {
+            self.moving = Some(Moving {
+                index: i,
+                page,
+                from: p,
+                cur: p,
+                rect: self.model.annotations[i].value.rect,
+            });
+        }
+        self.selected.is_some()
+    }
+
+    pub fn drag(&mut self, p: [f32; 2]) {
+        if let Some(m) = &mut self.moving {
+            m.cur = p;
+        }
+    }
+
+    /// 離したとき。`MIN_MOVE` 以上動いていれば移動の操作として適用して `true`。
+    pub fn drop_move(&mut self, mode: Mode, geom: &PageGeom) -> bool {
+        let Some(m) = self.moving.take() else {
+            return false;
+        };
+        if dist(m.from, m.cur) < MIN_MOVE {
+            return false;
+        }
+        let rect = moved_rect(geom, m.rect, m.from, m.cur);
+        self.apply(
+            mode,
+            Op::MoveAnnotation {
+                index: m.index,
+                rect,
+            },
+        )
+    }
+
+    pub fn delete_selected(&mut self, mode: Mode) -> bool {
+        let Some(i) = self.selected else {
+            return false;
+        };
+        let ok = self.apply(mode, Op::DeleteAnnotation(i));
+        if ok {
+            self.selected = None;
+        }
+        ok
+    }
+
+    pub fn set_color(&mut self, mode: Mode, color: [f32; 3]) -> bool {
+        self.selected
+            .is_some_and(|index| self.apply(mode, Op::SetAnnotationColor { index, color }))
+    }
+
+    /// 太さを `delta` だけ動かす（`WIDTH_MIN`〜`WIDTH_MAX`）。
+    pub fn nudge_width(&mut self, mode: Mode, delta: f32) -> bool {
+        let Some(index) = self.selected else {
+            return false;
+        };
+        let width = stepped(
+            style_of(&self.model.annotations[index].value).0,
+            delta,
+            WIDTH_MIN,
+            WIDTH_MAX,
+        );
+        self.apply(mode, Op::SetAnnotationWidth { index, width })
+    }
+
+    /// 透明度を `delta` だけ動かす（`OPACITY_MIN`〜1）。
+    pub fn nudge_opacity(&mut self, mode: Mode, delta: f32) -> bool {
+        let Some(index) = self.selected else {
+            return false;
+        };
+        let opacity = stepped(
+            style_of(&self.model.annotations[index].value).1,
+            delta,
+            OPACITY_MIN,
+            1.0,
+        );
+        self.apply(mode, Op::SetAnnotationOpacity { index, opacity })
+    }
+
+    pub fn undo(&mut self, mode: Mode) -> bool {
+        let ok = mode.allows_edit() && self.history.undo(&mut self.model).unwrap_or(false);
+        self.after_history(ok)
+    }
+
+    pub fn redo(&mut self, mode: Mode) -> bool {
+        let ok = mode.allows_edit() && self.history.redo(&mut self.model).unwrap_or(false);
+        self.after_history(ok)
+    }
+
+    fn after_history(&mut self, ok: bool) -> bool {
+        self.dirty |= ok;
+        self.moving = None;
+        // 番号が無くなった・削除済みになった選びは外す。
+        let live = |i: usize| {
+            self.model
+                .annotations
+                .get(i)
+                .is_some_and(|e| e.change != Change::Deleted)
+        };
+        if self.selected.is_some_and(|i| !live(i)) {
+            self.selected = None;
+        }
+        ok
+    }
+
+    /// 保存した後: 注釈は元の PDF に入ったので、編集の状態を空にする（ページの大きさは残す）。
+    pub fn saved(&mut self) {
+        self.model.annotations.clear();
+        self.history = History::new();
+        self.selected = None;
+        self.moving = None;
+        self.dirty = false;
+    }
+}
+
+/// 同じフォルダの一時ファイルに書き切ってから `path` と差し替える（元のファイルを書きかけにしない）。
+/// シンボリックリンクは指す先を差し替える。一時ファイルは新しく作り、既にあれば失敗する。
+pub fn write_replace(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let target = std::fs::canonicalize(path)?;
+    let perms = std::fs::metadata(&target)?.permissions();
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let tmp = target.with_file_name(format!(".{name}.{}.{nanos}.tmp", std::process::id()));
+    let r = (|| {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        f.set_permissions(perms)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, &target)
+    })();
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
 }
 
 #[cfg(test)]
