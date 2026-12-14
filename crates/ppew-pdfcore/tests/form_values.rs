@@ -26,12 +26,26 @@ fn build(fields: &[(u32, &str)], roots: &str, annots3: &str, annots4: &str) -> V
         ),
     ];
     o.extend(fields.iter().map(|(n, b)| (*n, (*b).to_string())));
-    let mut s = String::from("%PDF-1.7\n");
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let size = o.iter().map(|(n, _)| *n).max().unwrap_or(0) as usize + 1;
+    let mut offs = vec![0usize; size];
     for (n, b) in &o {
-        s += &format!("{n} 0 obj\n{b}\nendobj\n");
+        offs[*n as usize] = out.len();
+        out.extend(format!("{n} 0 obj\n{b}\nendobj\n").bytes());
     }
-    s += "trailer\n<< /Root 1 0 R /Size 99 >>\n";
-    s.into_bytes()
+    let xref = out.len();
+    out.extend(format!("xref\n0 {size}\n0000000000 65535 f \n").bytes());
+    for off in &offs[1..] {
+        if *off == 0 {
+            out.extend(b"0000000000 65535 f \n");
+        } else {
+            out.extend(format!("{off:010} 00000 n \n").bytes());
+        }
+    }
+    out.extend(
+        format!("trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes(),
+    );
+    out
 }
 
 fn read(fields: &[(u32, &str)], roots: &str) -> FormInfo {
@@ -226,4 +240,50 @@ fn form_values_array_value_total_limit_exact_and_over() {
     assert!(matches!(value_err(4), Err(OpenError::TooLarge(_))));
     // 2 は 1 つ目（長さ 2）はちょうど、2 つ目で大きく超える（== では見逃す）。
     assert!(matches!(value_err(2), Err(OpenError::TooLarge(_))));
+}
+
+fn chain(n: u32) -> Vec<u8> {
+    let names = ["a", "b", "c", "d", "e"];
+    let mut f: Vec<(u32, String)> = Vec::new();
+    for i in 0..n {
+        let kids = if i + 1 < n {
+            format!("/Kids [{} 0 R]", 11 + i)
+        } else {
+            "/FT /Tx /Rect [1 1 5 5] /P 3 0 R".to_string()
+        };
+        f.push((10 + i, format!("<< /T ({}) {kids} >>", names[i as usize])));
+    }
+    let refs: Vec<(u32, &str)> = f.iter().map(|(n, s)| (*n, s.as_str())).collect();
+    build(&refs, "10 0 R", &format!("{} 0 R", 9 + n), "")
+}
+
+fn nest(n: usize) -> Limits {
+    Limits {
+        max_nesting_depth: n,
+        ..Limits::default()
+    }
+}
+
+#[test]
+fn form_values_nesting_limit_is_not_the_default() {
+    // 既定（64）より大きい上限・小さい上限の両方が form に効く。
+    let d = chain(4);
+    assert!(read_form(&d, &nest(4)).is_ok());
+    assert!(matches!(
+        read_form(&d, &nest(3)),
+        Err(OpenError::TooLarge(Limit::Nesting))
+    ));
+}
+
+#[test]
+fn form_values_fill_depth_limit_exact_and_over() {
+    use ppew_pdfcore::save::{SaveError, save_form_values};
+    static FONT: &[u8] = include_bytes!("../../../assets/fonts/NotoSansJP-wght.ttf");
+    let ok = save_form_values(&chain(3), &[("a.b.c", "x")], FONT, &nest(3));
+    assert!(ok.is_ok(), "{:?}", ok.err());
+    let over = save_form_values(&chain(4), &[("a.b.c.d", "x")], FONT, &nest(3));
+    assert!(matches!(
+        over,
+        Err(SaveError::Open(OpenError::TooLarge(Limit::Nesting)))
+    ));
 }
