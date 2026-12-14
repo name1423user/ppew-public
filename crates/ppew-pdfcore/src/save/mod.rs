@@ -598,6 +598,7 @@ fn shape_appearance(
                 let al = arrow_len(w);
                 // 軸から±30度に戻した2点。
                 let wing = |sign: f32| {
+                    // mutants: equivalent — sign は 1.0 と -1.0 だけなので `0.5 / sign` は `0.5 * sign` と同じ
                     let (cs, sn) = (0.866_f32, 0.5 * sign);
                     [
                         q[0] - al * (ux * cs - uy * sn),
