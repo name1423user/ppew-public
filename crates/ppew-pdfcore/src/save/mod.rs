@@ -7,7 +7,9 @@
 use lopdf::{Dictionary, IncrementalDocument, Object, Stream, dictionary};
 
 mod fill;
+mod image;
 pub use fill::save_form_values;
+pub use image::append_image_stamp;
 
 use crate::font_embed::{self, EmbeddedFont};
 use crate::load::{Limits, OpenError, guard, open_for_edit};
@@ -108,6 +110,11 @@ enum Spec<'a> {
         font: &'a EmbeddedFont,
         name: &'a str,
         label: &'a str,
+    },
+    /// 画像の署名（`image.rs`）。`angle` は度。
+    Image {
+        img: &'a image::Prepared,
+        angle: f32,
     },
 }
 
@@ -311,6 +318,19 @@ fn annot_dict(
                 _ => return Err(SaveError::Invalid),
             }
             ap = Some(shape_appearance(a.kind, &rect, &style, &a.color, line));
+        }
+        AnnotationKind::Stamp if matches!(spec, Spec::Image { .. }) => {
+            let Spec::Image { angle, .. } = *spec else {
+                return Err(SaveError::Invalid);
+            };
+            if r <= l || t <= b {
+                return Err(SaveError::Invalid);
+            }
+            let (rect, st) = image::appearance([l, b, r, t], angle)?;
+            d.set("Subtype", "Stamp");
+            d.set("Name", "Signature");
+            d.set("Rect", reals(&rect));
+            ap = Some(st);
         }
         AnnotationKind::Stamp => {
             let Spec::Stamp { font, name, label } = *spec else {
@@ -926,6 +946,9 @@ fn append(
         _ => annot_dict(a, spec, page_id)?,
     };
     if let Some(mut ap) = ap {
+        if let Spec::Image { img, .. } = spec {
+            image::add_objects(&mut inc.new_document, img, &mut ap);
+        }
         if let Spec::FreeText { font, .. } | Spec::Stamp { font, .. } = spec {
             let type0 = font_embed::add_objects(&mut inc.new_document, font);
             if let Ok(Object::Dictionary(res)) = ap.dict.get_mut(b"Resources") {
