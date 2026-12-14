@@ -59,11 +59,7 @@ fn text_layer_text_is_extractable() {
     // pdftotext があれば文字が取れる（CI には無いので飛ばす）。
     let path = format!("{}/text_layer_pdftotext.pdf", env!("CARGO_TARGET_TMPDIR"));
     std::fs::write(&path, &out).unwrap();
-    if let Ok(o) = std::process::Command::new("pdftotext")
-        .args([&path, "-"])
-        .output()
-    {
-        let s = String::from_utf8_lossy(&o.stdout).into_owned();
+    if let Some(s) = fx::pdftotext(std::path::Path::new(&path)) {
         assert!(
             s.contains("こんにちは世界") && s.contains("Hello OCR"),
             "{s}"

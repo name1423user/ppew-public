@@ -61,13 +61,10 @@ fn font_embed_text_is_extractable_with_pdftotext() {
     .unwrap();
     let path = format!("{dir}/font_embed_pdftotext.pdf");
     std::fs::write(&path, saved).unwrap();
-    let Ok(out) = std::process::Command::new("pdftotext")
-        .args([&path, "-"])
-        .output()
-    else {
-        return; // pdftotext が無い環境（CI）では飛ばす
+    let Some(text) = fx::pdftotext(std::path::Path::new(&path)) else {
+        eprintln!("pdftotext が無いので飛ばす");
+        return;
     };
-    let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("Hello, 日本語のテキスト"), "{text}");
     assert!(text.contains("quick brown fox"), "元の文字も残る");
 }

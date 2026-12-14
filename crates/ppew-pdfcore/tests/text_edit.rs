@@ -44,11 +44,10 @@ fn text_edit_poc_edit_replaces_text_and_keeps_original_bytes() {
     let dir = env!("CARGO_TARGET_TMPDIR");
     let path = format!("{dir}/text_edit_pdftotext.pdf");
     std::fs::write(&path, &out).unwrap();
-    if let Ok(o) = std::process::Command::new("pdftotext")
-        .args([&path, "-"])
-        .output()
-    {
-        assert!(String::from_utf8_lossy(&o.stdout).contains("short new text"));
+    if let Some(s) = fx::pdftotext(std::path::Path::new(&path)) {
+        assert!(s.contains("short new text"), "{s}");
+    } else {
+        eprintln!("pdftotext が無いので飛ばす");
     }
 }
 
