@@ -208,7 +208,7 @@ fn tiny_pdf() -> Vec<u8> {
         out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
     }
     let x = out.len();
-    out.extend(format!("xref\n0 4\n0000000000 65535 f \n").bytes());
+    out.extend(b"xref\n0 4\n0000000000 65535 f \n");
     for o in offs {
         out.extend(format!("{o:010} 00000 n \n").bytes());
     }

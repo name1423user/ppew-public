@@ -12,7 +12,7 @@ use ppew_ui::line_input::LineInput;
 use zeroize::Zeroizing;
 
 use crate::annotate_ui::{PageGeom, make_backup, write_replace};
-use crate::sign_cert_ui::{CertDialog, CertSummary, Day, Submit, error_text};
+use crate::sign_cert_ui::{CertDialog, CertSummary, Day, Submit};
 
 pub const SIGNED_TEXT: &str = "署名しました";
 pub const SAVE_FIRST_TEXT: &str = "未保存の変更があります。先に保存（⌘S）してから署名してください";
@@ -344,11 +344,6 @@ impl SignFlow {
         self.focus = Focus::Password;
         self.drag = None;
     }
-
-    /// 成功のあとにキーチェーンへ保存するか。
-    pub fn cert_done(&self) -> bool {
-        self.cert.phase() == crate::sign_cert_ui::Phase::Done
-    }
 }
 
 /// 署名の実行に回すもの。
@@ -376,16 +371,6 @@ pub enum JobError {
     Sign(SignError),
     Expired(CertSummary),
     Io(&'static str),
-}
-
-impl JobError {
-    pub fn text(&self) -> &'static str {
-        match self {
-            Self::Sign(e) => error_text(e),
-            Self::Expired(_) => crate::sign_cert_ui::EXPIRED_TEXT,
-            Self::Io(t) => t,
-        }
-    }
 }
 
 /// 署名して、元のファイルを差し替える。控えは `job.backup` のとき先に作る。
@@ -509,6 +494,8 @@ pub fn sign_time_from_unix(secs: u64) -> SignTime {
         second: (rem % 60) as u8,
     }
 }
+
+mod view;
 
 #[cfg(test)]
 mod tests;
