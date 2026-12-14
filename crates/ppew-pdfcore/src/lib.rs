@@ -4,6 +4,7 @@ pub mod actions;
 pub mod attachments;
 pub mod font_embed;
 pub mod load;
+pub mod model;
 pub mod outline;
 pub mod render;
 pub mod save;
