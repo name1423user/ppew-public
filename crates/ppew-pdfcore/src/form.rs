@@ -92,9 +92,26 @@ pub struct FieldInfo {
     pub widgets: Vec<Widget>,
 }
 
+/// 署名欄（/FT /Sig）。署名の作成・検証の画面が欄を選ぶのに使う（PD-M4-1b）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SignatureFieldInfo {
+    /// 完全修飾名。
+    pub name: String,
+    /// 先頭のウィジェットのページ（0 始まり）。分からなければ 0（`rect` も 0 なので見えない欄と同じ扱い）。
+    pub page: usize,
+    /// `[x1, y1, x2, y2]`（正規化済み）。分からなければ `[0.0; 4]`。
+    pub rect: [f32; 4],
+    /// /V が署名辞書を指している。
+    pub signed: bool,
+    /// 署名済みで /V が間接参照のときの署名辞書の番号。
+    pub value_ref: Option<ObjectId>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FormInfo {
     pub fields: Vec<FieldInfo>,
+    /// 署名欄（`fields` には入れない）。
+    pub signature_fields: Vec<SignatureFieldInfo>,
     /// /AcroForm に /XFA がある。
     pub xfa: bool,
     /// XFA で /Fields が空（動的 XFA。記入できない）。
@@ -311,7 +328,24 @@ pub fn form_info(doc: &Document, opts: &FormOptions) -> Result<FormInfo, FormErr
             Some(b"Btn") => (FieldKind::Check, false),
             Some(b"Ch") => (FieldKind::Choice, ff & (1 << 17) != 0),
             // 署名欄（/Sig）は sign が扱う。種類の無い節は壊れた欄
-            Some(b"Sig") => continue,
+            Some(b"Sig") => {
+                let Some(&(wid, w)) = wobjs.first() else {
+                    info.warnings += 1;
+                    continue;
+                };
+                let signed = inh
+                    .v
+                    .and_then(|v| doc.dereference(v).ok())
+                    .is_some_and(|(_, o)| o.as_dict().is_ok());
+                info.signature_fields.push(SignatureFieldInfo {
+                    name,
+                    page: widget_page(doc, &pages, &mut annot_page, wid, w).unwrap_or(0),
+                    rect: rect(doc, w).unwrap_or([0.0; 4]),
+                    signed,
+                    value_ref: inh.v.and_then(|v| v.as_reference().ok()).filter(|_| signed),
+                });
+                continue;
+            }
             _ => {
                 info.warnings += 1;
                 continue;
@@ -341,18 +375,7 @@ pub fn form_info(doc: &Document, opts: &FormOptions) -> Result<FormInfo, FormErr
                 f.formatted |= aa.has(b"F");
                 f.keystroke |= aa.has(b"K");
             }
-            let page = w
-                .get(b"P")
-                .ok()
-                .and_then(|p| p.as_reference().ok())
-                .and_then(|p| pages.get(&p).copied())
-                .or_else(|| {
-                    let id = wid?;
-                    if annot_page.is_none() {
-                        annot_page = Some(annot_pages(doc, &pages));
-                    }
-                    annot_page.as_ref()?.get(&id).copied()
-                });
+            let page = widget_page(doc, &pages, &mut annot_page, wid, w);
             let on = w
                 .get(b"AP")
                 .ok()
@@ -371,6 +394,26 @@ pub fn form_info(doc: &Document, opts: &FormOptions) -> Result<FormInfo, FormErr
         info.fields.push(f);
     }
     Ok(info)
+}
+
+fn widget_page(
+    doc: &Document,
+    pages: &HashMap<ObjectId, usize>,
+    annot_page: &mut Option<HashMap<ObjectId, usize>>,
+    wid: Option<ObjectId>,
+    w: &Dictionary,
+) -> Option<usize> {
+    w.get(b"P")
+        .ok()
+        .and_then(|p| p.as_reference().ok())
+        .and_then(|p| pages.get(&p).copied())
+        .or_else(|| {
+            let id = wid?;
+            if annot_page.is_none() {
+                *annot_page = Some(annot_pages(doc, pages));
+            }
+            annot_page.as_ref()?.get(&id).copied()
+        })
 }
 
 /// 各ページの /Annots が参照する注釈 → ページ。

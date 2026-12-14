@@ -427,6 +427,10 @@ pub fn sign_and_write(job: SignJob) -> Result<(), JobError> {
                 field,
                 signer_name: name,
                 time: job.time,
+                reason: None,
+                location: None,
+                contact: None,
+                appearance_font: None,
             },
             &limits,
         )

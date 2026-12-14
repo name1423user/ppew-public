@@ -3,18 +3,61 @@
 //!
 //! 証明書は .p12 で受け取る。パスワードは `Zeroizing` で受け取り、使い終わったら（この関数を出るときに）消す。
 //! 証明書・パスワードはログにも `Debug` にも出さない（`SignRequest` は `Debug` を持たない）。
-//! 見た目は名前と日付だけ（画像は後）。文字は Helvetica で出すので、ASCII 以外は `?` にする。
+//! 見た目は名前と日付だけ（画像は後）。文字は既定で Helvetica（ASCII 以外は `?`）。`appearance_font` があればその TTF で描く。
 
 mod cms_sig;
 mod verify;
 
+pub use crate::form::SignatureFieldInfo;
 pub use verify::{SignatureInfo, SignatureStatus, verify_signatures, verify_signatures_with_roots};
 
 use lopdf::{Dictionary, IncrementalDocument, Object, Stream, StringFormat, dictionary};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::load::{Limit, Limits, OpenError, guard, open_lopdf};
+use crate::font_embed::{EmbeddedFont, add_objects, embed_subset};
+use crate::load::{
+    Limit, Limits, OpenError, PasswordError, guard, open_lopdf, open_lopdf_with_password,
+};
+
+/// 署名欄を列挙する（未署名・署名済みの両方。文書の順）。壊れた参照・循環は読み飛ばす。
+/// 欄の数が `limits.max_signatures` を超えたら `TooLarge(Objects)`、名前・入れ子はフォームの上限。
+pub fn list_signature_fields(
+    data: &[u8],
+    limits: &Limits,
+) -> Result<Vec<SignatureFieldInfo>, OpenError> {
+    guard(|| {
+        let doc = open_lopdf(data, "", limits)?;
+        signature_fields(&doc, limits)
+    })
+}
+
+/// 復号して列挙する。パスワードは読んだら捨てる。
+pub fn list_signature_fields_with_password(
+    data: &[u8],
+    password: Zeroizing<String>,
+    limits: &Limits,
+) -> Result<Vec<SignatureFieldInfo>, PasswordError> {
+    guard(|| {
+        Ok((|| {
+            let doc = open_lopdf_with_password(data, password, limits)?;
+            signature_fields(&doc, limits).map_err(PasswordError::Open)
+        })())
+    })
+    .map_err(PasswordError::Open)?
+}
+
+fn signature_fields(
+    doc: &lopdf::Document,
+    limits: &Limits,
+) -> Result<Vec<SignatureFieldInfo>, OpenError> {
+    let v = crate::form::form_info(doc, &crate::form::FormOptions::from_limits(limits))?
+        .signature_fields;
+    if v.len() > limits.max_signatures {
+        return Err(OpenError::TooLarge(Limit::Objects));
+    }
+    Ok(v)
+}
 
 /// 署名値を入れておく場所（バイト数）。これに収まらない署名は断る。
 const CAPACITY: usize = 12 * 1024;
@@ -74,6 +117,26 @@ pub struct SignRequest<'a> {
     /// 見た目に出す名前。
     pub signer_name: &'a str,
     pub time: SignTime,
+    /// 署名辞書の /Reason・/Location・/ContactInfo（各 `MAX_INFO_CHARS` 文字まで。超えたら `Invalid`）。
+    pub reason: Option<String>,
+    pub location: Option<String>,
+    pub contact: Option<String>,
+    /// 見た目の文字に使う TrueType（.ttf）。あれば名前の日本語も描く（使う文字だけ部分化）。
+    /// 無ければ Helvetica で、ASCII 以外は `?`。フォントに無い文字があれば `Invalid`。
+    pub appearance_font: Option<Vec<u8>>,
+}
+
+/// 理由・場所・連絡先の最大の文字数。
+pub const MAX_INFO_CHARS: usize = 256;
+
+/// PDF の文字列にする。ASCII の表示できる文字だけならそのまま、それ以外は BOM つき UTF-16BE。
+fn pdf_text(s: &str) -> Object {
+    if s.chars().all(|c| (' '..='~').contains(&c)) {
+        return Object::string_literal(s);
+    }
+    let mut b = vec![0xFE, 0xFF];
+    b.extend(s.encode_utf16().flat_map(u16::to_be_bytes));
+    Object::String(b, StringFormat::Literal)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,34 +208,61 @@ fn pdf_ascii(s: &str) -> String {
     out
 }
 
-fn appearance(rect: [f32; 4], name: &str, t: &SignTime) -> Stream {
+/// 外観の2行。
+fn appearance_lines(name: &str, t: &SignTime) -> [String; 2] {
+    [
+        format!("Digitally signed by {name}"),
+        format!(
+            "Date: {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+            t.year, t.month, t.day, t.hour, t.minute, t.second
+        ),
+    ]
+}
+
+/// 外観の作成。`font` があれば（部分化したフォント、追記する Type0 の番号）それで描く。
+fn appearance(
+    rect: [f32; 4],
+    lines: &[String; 2],
+    font: Option<(&EmbeddedFont, lopdf::ObjectId)>,
+) -> Result<Stream, SignError> {
     let (w, h) = ((rect[2] - rect[0]).abs(), (rect[3] - rect[1]).abs());
     let size = (h / 4.0).clamp(4.0, 10.0);
+    let (res, name, shown) = match font {
+        Some((ef, id)) => {
+            let shown = |l: &str| ef.show(l).map_err(|_| SignError::Invalid);
+            (
+                dictionary! { ef.resource_name() => id },
+                ef.resource_name(),
+                [shown(&lines[0])?, shown(&lines[1])?],
+            )
+        }
+        None => (
+            dictionary! { "F1" => dictionary! {
+                "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+            } },
+            "F1".to_owned(),
+            [
+                format!("({}) Tj", pdf_ascii(&lines[0])),
+                format!("({}) Tj", pdf_ascii(&lines[1])),
+            ],
+        ),
+    };
     let content = format!(
-        "0.5 w 0.25 0.25 {} {} re S BT /F1 {size} Tf 4 {} Td ({}) Tj 0 -{} Td ({}) Tj ET",
+        "0.5 w 0.25 0.25 {} {} re S BT /{name} {size} Tf 4 {} Td {} 0 -{} Td {} ET",
         (w - 0.5).max(0.0),
         (h - 0.5).max(0.0),
         h - size - 3.0,
-        pdf_ascii(&format!("Digitally signed by {name}")),
+        shown[0],
         size + 2.0,
-        pdf_ascii(&format!(
-            "Date: {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
-            t.year, t.month, t.day, t.hour, t.minute, t.second
-        )),
+        shown[1],
     );
     let dict = dictionary! {
         "Type" => "XObject",
         "Subtype" => "Form",
         "BBox" => vec![0.into(), 0.into(), w.into(), h.into()],
-        "Resources" => dictionary! {
-            "Font" => dictionary! {
-                "F1" => dictionary! {
-                    "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
-                },
-            },
-        },
+        "Resources" => dictionary! { "Font" => res },
     };
-    Stream::new(dict, content.into_bytes())
+    Ok(Stream::new(dict, content.into_bytes()))
 }
 
 /// 欄の名前（PDFDocEncoding の ASCII か UTF-16BE）を文字列にする。
@@ -236,7 +326,11 @@ fn sign(data: &[u8], req: &SignRequest<'_>, limits: &Limits) -> Result<Vec<u8>, 
         && t.hour < 24
         && t.minute < 60
         && t.second < 60;
-    if !date_ok || !req.rect.iter().all(|v| v.is_finite()) {
+    let info_ok = [&req.reason, &req.location, &req.contact]
+        .into_iter()
+        .flatten()
+        .all(|s| s.chars().count() <= MAX_INFO_CHARS);
+    if !date_ok || !info_ok || !req.rect.iter().all(|v| v.is_finite()) {
         return Err(SignError::Invalid);
     }
     let identity = cms_sig::Identity::load(req.p12, &req.password, limits)?;
@@ -330,12 +424,23 @@ fn sign(data: &[u8], req: &SignRequest<'_>, limits: &Limits) -> Result<Vec<u8>, 
     let rect = [l, b, r, tp];
     let visible = r > l && tp > b;
     let rect_obj = Object::Array(rect.iter().map(|&v| Object::Real(f64::from(v))).collect());
-    let ap = visible.then(|| {
-        let id = inc
-            .new_document
-            .add_object(appearance(rect, req.signer_name, t));
-        dictionary! { "N" => id }
-    });
+    let ap = if visible {
+        let lines = appearance_lines(req.signer_name, t);
+        let font = match &req.appearance_font {
+            Some(ttf) => {
+                let ef = embed_subset(ttf, "PPEWSign", &lines.concat())
+                    .map_err(|_| SignError::Invalid)?;
+                let id = add_objects(&mut inc.new_document, &ef);
+                Some((ef, id))
+            }
+            None => None,
+        };
+        let stream = appearance(rect, &lines, font.as_ref().map(|(e, i)| (e, *i)))?;
+        let id = inc.new_document.add_object(stream);
+        Some(dictionary! { "N" => id })
+    } else {
+        None
+    };
 
     let mut sig = dictionary! {
         "Type" => "Sig",
@@ -352,6 +457,15 @@ fn sign(data: &[u8], req: &SignRequest<'_>, limits: &Limits) -> Result<Vec<u8>, 
     };
     if req.signer_name.is_ascii() {
         sig.set("Name", Object::string_literal(req.signer_name));
+    }
+    for (key, v) in [
+        ("Reason", &req.reason),
+        ("Location", &req.location),
+        ("ContactInfo", &req.contact),
+    ] {
+        if let Some(v) = v {
+            sig.set(key, pdf_text(v));
+        }
     }
     let sig_id = inc.new_document.add_object(sig);
 
