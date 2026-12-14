@@ -189,6 +189,12 @@ impl Viewer {
         };
     }
 
+    /// 検索の当たりの位置へ（ページの先頭から、行の少し上まで）。
+    pub fn goto_hit(&mut self, hit: &ppew_pdfcore::search::SearchHit) {
+        self.goto_page(hit.page);
+        self.scroll.1 += crate::search_ui::hit_scroll_offset(hit, self.zoom);
+    }
+
     /// 前後のページへ（単ページは1ページ、見開きは1行ぶん）。
     pub fn step_page(&mut self, forward: bool) {
         let n = self.page_count();

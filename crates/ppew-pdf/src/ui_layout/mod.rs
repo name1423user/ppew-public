@@ -26,19 +26,16 @@ pub enum LeftTab {
     #[default]
     Pages,
     Outline,
+    Search,
 }
 
 impl LeftTab {
-    pub fn toggled(self) -> Self {
-        match self {
-            Self::Pages => Self::Outline,
-            Self::Outline => Self::Pages,
-        }
-    }
+    pub const ALL: [Self; 3] = [Self::Pages, Self::Outline, Self::Search];
     pub fn label(self) -> &'static str {
         match self {
             Self::Pages => "ページ一覧",
             Self::Outline => "しおり",
+            Self::Search => "検索",
         }
     }
 }
@@ -124,9 +121,9 @@ mod tests {
     }
 
     #[test]
-    fn ui_layout_left_tab_toggles() {
-        assert_eq!(LeftTab::default().toggled(), LeftTab::Outline);
-        assert_eq!(LeftTab::Outline.toggled(), LeftTab::Pages);
+    fn ui_layout_left_tabs_listed() {
+        assert_eq!(LeftTab::ALL[0], LeftTab::default());
+        assert_eq!(LeftTab::ALL[2].label(), "検索");
     }
 
     #[test]
