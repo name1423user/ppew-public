@@ -99,6 +99,10 @@ fn request<'a>(m: &'a Made, field: Option<&'a str>) -> SignRequest<'a> {
         field,
         signer_name: "Test Signer (テスト)",
         time: TIME,
+        reason: None,
+        location: None,
+        contact: None,
+        appearance_font: None,
     }
 }
 
@@ -393,6 +397,10 @@ fn signature_with_an_rsa_key() {
         field: None,
         signer_name: "rsa",
         time: TIME,
+        reason: None,
+        location: None,
+        contact: None,
+        appearance_font: None,
     };
     let saved = sign_pdf(&original, req, &Limits::default()).unwrap();
     assert_eq!(&saved[..original.len()], original.as_slice());
@@ -622,6 +630,10 @@ fn verify_rsa_signature_and_limits() {
         field: None,
         signer_name: "rsa",
         time: TIME,
+        reason: None,
+        location: None,
+        contact: None,
+        appearance_font: None,
     };
     let saved = sign_pdf(&fx::text_en(), req, &Limits::default()).unwrap();
     let l = Limits::default();
@@ -1429,4 +1441,133 @@ fn verify_empty_hole_range_is_unverifiable_without_panic() {
         statuses(&verify_trusting(&data, &made)),
         [SignatureStatus::Unverifiable]
     );
+}
+
+fn dict_of(doc: &Document, pick: impl Fn(&Dictionary) -> bool) -> &Dictionary {
+    doc.objects
+        .values()
+        .filter_map(|o| o.as_dict().ok())
+        .find(|d| pick(d))
+        .expect("dictionary")
+}
+
+#[test]
+fn signature_reason_location_contact_go_into_the_signature_dictionary() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let original = fx::text_en();
+    let mut req = request(&made, None);
+    req.reason = Some("承認 (ok)".to_string());
+    req.location = Some("Tokyo".to_string());
+    req.contact = Some(String::new());
+    let saved = sign_pdf(&original, req, &Limits::default()).unwrap();
+    check(&original, &saved, &made);
+    let doc = open_lopdf(&saved, "", &Limits::default()).unwrap();
+    let sig = dict_of(&doc, |d| d.has(b"ByteRange"));
+    assert_eq!(
+        sig.get(b"Reason").unwrap().as_str().unwrap(),
+        [
+            &[0xFE, 0xFF][..],
+            &[
+                0x62, 0x7F, 0x8A, 0x8D, 0x00, 0x20, 0x00, 0x28, 0x00, 0x6F, 0x00, 0x6B, 0x00, 0x29
+            ]
+        ]
+        .concat()
+    );
+    assert_eq!(sig.get(b"Location").unwrap().as_str().unwrap(), b"Tokyo");
+    assert_eq!(sig.get(b"ContactInfo").unwrap().as_str().unwrap(), b"");
+    // 検証には影響しない（自己署名なので信頼する根として渡す）。
+    assert_eq!(
+        statuses(&verify_trusting(&saved, &made)),
+        [SignatureStatus::Valid]
+    );
+    // 未指定なら入らない。
+    let plain = sign_pdf(&original, request(&made, None), &Limits::default()).unwrap();
+    let doc = open_lopdf(&plain, "", &Limits::default()).unwrap();
+    let sig = dict_of(&doc, |d| d.has(b"ByteRange"));
+    assert!(!sig.has(b"Reason") && !sig.has(b"Location") && !sig.has(b"ContactInfo"));
+}
+
+#[test]
+fn signature_info_length_limit_is_exact() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let original = fx::text_en();
+    let l = Limits::default();
+    for set in [
+        (|r: &mut SignRequest, s: String| r.reason = Some(s)) as fn(&mut SignRequest, String),
+        |r, s| r.location = Some(s),
+        |r, s| r.contact = Some(s),
+    ] {
+        let mut ok = request(&made, None);
+        set(&mut ok, "あ".repeat(256));
+        assert!(sign_pdf(&original, ok, &l).is_ok());
+        let mut ng = request(&made, None);
+        set(&mut ng, "あ".repeat(257));
+        assert_eq!(sign_pdf(&original, ng, &l).unwrap_err(), SignError::Invalid);
+    }
+}
+
+#[test]
+fn signature_appearance_font_draws_japanese_and_stays_valid() {
+    static FONT: &[u8] = include_bytes!("../../../assets/fonts/NotoSansJP-wght.ttf");
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let original = fx::text_en();
+    let mut req = request(&made, None);
+    req.appearance_font = Some(FONT.to_vec());
+    let saved = sign_pdf(&original, req, &Limits::default()).unwrap();
+    check(&original, &saved, &made);
+    assert_eq!(
+        statuses(&verify_trusting(&saved, &made)),
+        [SignatureStatus::Valid]
+    );
+    let doc = open_lopdf(&saved, "", &Limits::default()).unwrap();
+    // 外観は Type0 フォント（部分化）を使い、Helvetica ではない。
+    let font = dict_of(&doc, |d| {
+        d.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Type0")
+    });
+    assert!(
+        font.get(b"BaseFont")
+            .unwrap()
+            .as_name()
+            .unwrap()
+            .ends_with(b"+PPEWSign")
+    );
+    // 日本語を含む名前は ?（フォント無し）にならない。
+    let mut with_ja = request(&made, None);
+    with_ja.appearance_font = Some(FONT.to_vec());
+    with_ja.signer_name = "山田 太郎";
+    assert!(sign_pdf(&original, with_ja, &Limits::default()).is_ok());
+    // フォントに無い文字・壊れたフォントは断る。見えない署名ではフォントを使わない。
+    let mut bad = request(&made, None);
+    bad.appearance_font = Some(b"junk".to_vec());
+    assert_eq!(
+        sign_pdf(&original, bad, &Limits::default()).unwrap_err(),
+        SignError::Invalid
+    );
+    let mut hidden = request(&made, None);
+    hidden.rect = [0.0; 4];
+    hidden.appearance_font = Some(b"junk".to_vec());
+    assert!(sign_pdf(&original, hidden, &Limits::default()).is_ok());
+}
+
+#[test]
+fn signature_fields_list_matches_the_signed_result() {
+    use ppew_pdfcore::sign::list_signature_fields;
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let original = fx::form_with_sig_field();
+    let l = Limits::default();
+    let before = list_signature_fields(&original, &l).unwrap();
+    assert_eq!(before.len(), 1);
+    assert!(!before[0].signed && before[0].value_ref.is_none());
+    assert_eq!(before[0].name, "sign");
+    assert_eq!(before[0].page, 0);
+    let saved = sign_pdf(&original, request(&made, Some("sign")), &l).unwrap();
+    let after = list_signature_fields(&saved, &l).unwrap();
+    assert_eq!(after.len(), 1);
+    assert!(after[0].signed);
+    let id = after[0].value_ref.unwrap();
+    let doc = open_lopdf(&saved, "", &l).unwrap();
+    assert!(doc.get_dictionary(id).unwrap().has(b"ByteRange"));
+    // 検証の列挙と同じ欄の名前。
+    let v = verify_signatures(&saved, &l).unwrap();
+    assert_eq!(v[0].field.as_deref(), Some("sign"));
 }
