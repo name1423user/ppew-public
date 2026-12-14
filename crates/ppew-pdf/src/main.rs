@@ -5,6 +5,7 @@
 
 mod annotate_ui;
 mod attachments_ui;
+mod command_palette;
 mod form_ui;
 mod inspector;
 mod link_confirm;
@@ -62,6 +63,8 @@ enum Field {
     Password,
     /// ページ上のフォームの文字欄（PD-M3-3d）。
     Form,
+    /// コマンド検索の入力欄（PD-M3-4b）。
+    Palette,
 }
 
 struct PdfApp {
@@ -94,6 +97,11 @@ struct PdfApp {
     path: Option<PathBuf>,
     /// フォームの欄と記入した値（PD-M3-3d）。
     form: form_ui::FormState,
+    /// コマンド検索（開いている間だけ Some）と、その入力・一覧・直前に検索した語。
+    palette: Option<command_palette::Palette>,
+    palette_input: LineInput,
+    palette_query: String,
+    commands: Vec<command_palette::Entry>,
 }
 
 impl PdfApp {
@@ -120,6 +128,10 @@ impl PdfApp {
             canvas_bounds: Rc::default(),
             path: None,
             form: form_ui::FormState::default(),
+            palette: None,
+            palette_input: LineInput::default(),
+            palette_query: String::new(),
+            commands: Vec::new(),
         }
     }
 
@@ -254,7 +266,7 @@ impl PdfApp {
             Field::None => false,
             Field::Search => self.search_focus.is_focused(window),
             Field::Page => self.page_focus.is_focused(window),
-            Field::Password | Field::Form => self.focus.is_focused(window),
+            Field::Password | Field::Form | Field::Palette => self.focus.is_focused(window),
         }
     }
 
@@ -282,6 +294,7 @@ impl PdfApp {
             Field::Search => Some(&mut self.search.input),
             Field::Page => Some(&mut self.page_input),
             Field::Form => Some(&mut self.form.edit),
+            Field::Palette => Some(&mut self.palette_input),
             Field::Password => match &mut self.state {
                 State::Locked { dialog, .. } => dialog.input_mut(),
                 _ => None,
@@ -576,6 +589,21 @@ impl PdfApp {
         let cmd = ks.modifiers.secondary(cx);
         let key = ks.key.as_str();
         let ready = matches!(self.state, State::Ready(_));
+        if ready && command_palette::is_palette_key(key, cmd, ks.modifiers.shift) {
+            self.toggle_palette(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.palette.is_some() {
+            // 開いている間は、文書への ⌘ 系のショートカットを通さない。
+            if self.palette_key(event, window, cx) {
+                cx.stop_propagation();
+            } else if !cmd {
+                self.field_key(event, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         match ui_layout::route_key(ready, self.field_focused(window), cmd) {
             KeyRoute::Ignore => return,
             KeyRoute::Field => {
@@ -1669,6 +1697,7 @@ impl EntityInputHandler for PdfApp {
             Field::Search => self.search.input.marked_utf16(),
             Field::Page => self.page_input.marked_utf16(),
             Field::Form => self.form.edit.marked_utf16(),
+            Field::Palette => self.palette_input.marked_utf16(),
             Field::Password => match &self.state {
                 State::Locked { dialog, .. } => dialog.input().marked_utf16(),
                 _ => None,
@@ -1744,6 +1773,7 @@ impl Render for PdfApp {
             .text_color(theme::TEXT)
             .flex()
             .flex_col()
+            .relative()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down));
         if matches!(self.state, State::NoFile) {
@@ -1766,6 +1796,7 @@ impl Render for PdfApp {
         let width: f32 = window.viewport_size().width.into();
         self.panels.fit(width);
         self.sync_field(window);
+        self.palette_sync();
         let narrow = Panels::has_toggle(width);
         if !self.focused {
             self.focused = true;
@@ -1815,7 +1846,9 @@ impl Render for PdfApp {
                     }),
             )
         };
-        root.children(self.form_banner(cx)).child(body)
+        root.children(self.form_banner(cx))
+            .child(body)
+            .children(self.palette_view(cx))
     }
 }
 
