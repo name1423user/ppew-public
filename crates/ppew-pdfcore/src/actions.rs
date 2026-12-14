@@ -638,4 +638,67 @@ mod tests {
         let d = doc("", &[&link(&format!("<< /S /GoToR /F {h} >>"))], &[]);
         assert_eq!(run(&d)[0].target.as_deref(), Some("資料.pdf"));
     }
+
+    #[test]
+    fn actions_default_limits_are_fixed() {
+        assert_eq!(MAX_ANNOTS, 100_000);
+        assert_eq!(MAX_ACTION_DEPTH, 32);
+        assert_eq!(MAX_ACTIONS, 100_000);
+        assert_eq!(MAX_TARGET_BYTES, 8192);
+        let o = ActionOptions::default();
+        assert_eq!(
+            (o.max_annots, o.max_depth, o.max_actions, o.max_target_bytes),
+            (100_000, 32, 100_000, 8192)
+        );
+    }
+
+    #[test]
+    fn actions_page_additional_actions_get_zero_based_page() {
+        let o = vec![
+            (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
+            (2, "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into()),
+            (
+                3,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /AA << /O << /S /GoTo >> >> >>"
+                    .into(),
+            ),
+            (
+                4,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] /AA << /O << /S /Named >> >> >>"
+                    .into(),
+            ),
+        ];
+        let d = open_lopdf(&pdf(&o), "", &Limits::default()).expect("open");
+        let v = run(&d);
+        let got: Vec<_> = v.iter().map(|a| (a.page, a.kind.clone())).collect();
+        assert_eq!(
+            got,
+            vec![(Some(0), ActionKind::GoTo), (Some(1), ActionKind::Named)]
+        );
+    }
+
+    #[test]
+    fn actions_dest_only_needs_link_subtype_and_dest() {
+        let d = doc(
+            "",
+            &[
+                "<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] >>",
+                "<< /Type /Annot /Subtype /Text /Rect [0 0 1 1] /Dest [3 0 R /Fit] >>",
+            ],
+            &[],
+        );
+        assert!(run(&d).is_empty());
+    }
+
+    #[test]
+    fn actions_array_size_limit_exact_and_over() {
+        // 中身がアクションでなくても、配列の長さそのものを数える
+        let d = doc("/OpenAction [1 2 3]", &[], &[]);
+        let o = |n| ActionOptions {
+            max_actions: n,
+            ..Default::default()
+        };
+        assert_eq!(actions(&d, &o(3)).expect("ok").len(), 0);
+        assert_eq!(actions(&d, &o(2)), Err(OpenError::TooLarge(Limit::Actions)));
+    }
 }
