@@ -48,6 +48,12 @@ pub enum Limit {
     /// しおりの項目の数・入れ子の深さ・名前つき移動先の木の節の数（outline）。
     OutlineItems,
     OutlineDepth,
+    /// 注釈の数・アクションの連鎖の深さと総数・添付の数・名前の長さ（actions・attachments）。
+    Annots,
+    ActionDepth,
+    Actions,
+    Attachments,
+    NameLength,
 }
 
 impl std::fmt::Display for OpenError {
