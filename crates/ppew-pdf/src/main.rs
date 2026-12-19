@@ -770,6 +770,17 @@ impl PdfApp {
             cx.stop_propagation();
             return;
         }
+        // パスワードや署名の設定を入力中は ⌘Q 以外を下の画面へ通さない（⌘F の後の文字が検索欄に入る）。
+        let modal = self.field == Field::Password
+            || self.sigui.register.is_some()
+            || self
+                .sign
+                .as_ref()
+                .is_some_and(|f| f.stage == sign_ui::Stage::Setup);
+        if modal && cmd && key != "q" {
+            cx.stop_propagation();
+            return;
+        }
         if self.sig_open() && !cmd {
             if self.sig_key(event, cx) {
                 cx.stop_propagation();
@@ -1609,6 +1620,28 @@ impl PdfApp {
             })
     }
 
+    /// 起動画面の「開く」。選んだら別のウィンドウで開き、起動画面は閉じる。
+    fn pick_and_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |_, cx| {
+            if let Ok(Ok(Some(mut v))) = rx.await
+                && let Some(p) = v.pop()
+            {
+                let _ = cx.update(|window, cx| {
+                    if open_window(Some(p), cx) {
+                        window.remove_window();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     fn start_screen(&self, cx: &mut Context<Self>) -> gpui::Div {
         div()
             .size_full()
@@ -1622,7 +1655,11 @@ impl PdfApp {
                 div()
                     .flex()
                     .gap_2()
-                    .child(panel::button("start-open", ui_layout::START_OPEN))
+                    .child(
+                        panel::button("start-open", ui_layout::START_OPEN).on_click(
+                            cx.listener(|app, _, window, cx| app.pick_and_open(window, cx)),
+                        ),
+                    )
                     .child(
                         panel::button("start-merge", ui_layout::START_MERGE)
                             .on_click(cx.listener(|app, _, window, cx| app.merge_open(window, cx))),
@@ -2249,34 +2286,88 @@ impl Render for PdfApp {
     }
 }
 
+fn open_window(path: Option<PathBuf>, cx: &mut App) -> bool {
+    let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+    let title = ui_layout::window_title(path.as_deref());
+    let opened = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(title.into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        move |window, cx| {
+            let view = cx.new(|cx| PdfApp::new(path, cx));
+            // 閉じるボタン・⌘Q: 未保存なら確認してから閉じる。
+            let weak = view.downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                weak.update(cx, |app, cx| app.should_close(window, cx))
+                    .unwrap_or(true)
+            });
+            view
+        },
+    );
+    if let Err(error) = &opened {
+        eprintln!("ウィンドウを開けませんでした: {error:#}");
+    }
+    opened.is_ok()
+}
+
+/// Finder から渡されたファイル。アプリの準備ができる前に届いた分は `pending` に置く。
+#[derive(Default)]
+struct OpenQueue {
+    cx: Option<gpui::AsyncApp>,
+    pending: Vec<PathBuf>,
+}
+
 fn main() {
     ppew_ui::crash::install_panic_hook();
-    let path = std::env::args_os().nth(1).map(PathBuf::from);
-    let title = ui_layout::window_title(path.as_deref());
-    gpui_platform::application().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
-        let opened = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(title.into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            move |window, cx| {
-                let view = cx.new(|cx| PdfApp::new(path, cx));
-                // 閉じるボタン・⌘Q: 未保存なら確認してから閉じる。
-                let weak = view.downgrade();
-                window.on_window_should_close(cx, move |window, cx| {
-                    weak.update(cx, |app, cx| app.should_close(window, cx))
-                        .unwrap_or(true)
-                });
-                view
-            },
-        );
-        if let Err(error) = opened {
-            eprintln!("ウィンドウを開けませんでした: {error:#}");
+    let queue = std::rc::Rc::new(std::cell::RefCell::new(OpenQueue::default()));
+    let app = gpui_platform::application();
+    let q = queue.clone();
+    app.on_open_urls(move |urls| {
+        let paths: Vec<PathBuf> = urls
+            .iter()
+            .filter_map(|u| ppew_ui::files::path_from_url(u))
+            .collect();
+        let mut q = q.borrow_mut();
+        match q.cx.clone() {
+            // 呼び出し元がアプリを借りている最中かもしれないので、次の機会に開く。
+            Some(cx) => cx
+                .spawn(async move |cx| {
+                    cx.update(|cx| {
+                        for p in paths {
+                            open_window(Some(p), cx);
+                        }
+                    })
+                })
+                .detach(),
+            None => q.pending.extend(paths),
+        }
+    });
+    app.run(move |cx: &mut App| {
+        let mut paths: Vec<PathBuf> = std::env::args_os()
+            .nth(1)
+            .map(PathBuf::from)
+            .into_iter()
+            .collect();
+        {
+            let mut q = queue.borrow_mut();
+            q.cx = Some(cx.to_async());
+            paths.append(&mut q.pending);
+        }
+        let opened = if paths.is_empty() {
+            open_window(None, cx)
+        } else {
+            // 全部開く（途中の失敗で残りを飛ばさない）。
+            paths
+                .into_iter()
+                .map(|p| open_window(Some(p), cx))
+                .fold(false, |a, b| a || b)
+        };
+        if !opened {
             cx.quit();
             return;
         }

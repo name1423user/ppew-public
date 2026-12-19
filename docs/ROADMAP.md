@@ -460,7 +460,7 @@
 - [x] **PD-M4-3b** T02-b 結合、範囲・ページ数・しおりごとの分割（AC-015、SPEC:127）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore merge_split`
 - [x] **PD-M4-3c** T02-c 画面: ページ一覧のドラッグで並べ替え、右クリックで回転・削除・挿入・抽出（SPEC:103）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf page_list`（2026-12-19 済み: ドラッグで並べ替え、右クリックで回転・削除・後ろに空白ページ/PDF を挿入・抽出、Shift+クリックで範囲。操作はすぐファイルに反映（控えは窓ごとに1回、元に戻すは無し）。署名の警告はこのページ操作の経路にだけ入れた（PD-M5-1b は結合・文字の編集が残り）。サムネイルは未対応。目視は手動確認待ち）
 - [x] **PD-M4-3d** T02-d 画面: 結合・分割の設定のダイアログ、起動画面の「結合」（SPEC:100, 107）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf merge_dialog`（2026-12-19 済み: コマンド検索の「PDF を結合」「PDF を分割」と起動画面の「結合」。結合は追加・並べ替え・外す・しおりと欄の引き継ぎ、分割は範囲・ページ数・しおり。元のファイルは変えず、既にあるファイルは分割で上書きしない。目視は手動確認待ち）
-- [ ] **PD-M4-3e**（D-052）3a・3b の mutants（書き直し保存を作る所）｜担当 grader → pdf-engine｜検証 印の無い missed 0件（後回し 2026-12-19 るりあ指示。GitHub の run 50494243627 は起動済み・未確認。後日 `python3 scripts/mutants_missed.py 50494243627` で漏れを確かめて塞ぐ）（2026-12-19 run 50494243627 完了: 印なしの漏れ231件。担当が塞いでいる）
+- [ ] **PD-M4-3e**（残り: text_edit/edit.rs:413 の `*` の漏れ2件と、run 50502937952 の結果）（D-052）3a・3b の mutants（書き直し保存を作る所）｜担当 grader → pdf-engine｜検証 印の無い missed 0件（後回し 2026-12-19 るりあ指示。GitHub の run 50494243627 は起動済み・未確認。後日 `python3 scripts/mutants_missed.py 50494243627` で漏れを確かめて塞ぐ）（2026-12-19 run 50494243627 完了: 印なしの漏れ231件。担当が塞いでいる）
 - [x] **PD-M4-4a** T03-a 文字の編集の残り: 消す・置き換える、フォント・大きさ・色の変更、段落からあふれる判定（ページをまたいで送らない）（AC-016、SPEC:128、PLAN:131-133）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore text_edit`
 - [x] **PD-M4-4b** T03-b 文字の編集の画面（「段落からあふれます」「この部分は1行ずつの編集になります」、代わりのフォントで入れた通知。入力から反映まで 16ms の形で）（AC-016・017・030、SPEC:128-129, 149）（C-11）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf text_edit_ui`（2026-12-19 済み: 道具バー「文字」で段落を押すと下に入力欄。大きさ・色を変えて Enter で適用、書き直し保存。フォントは同梱の Noto Sans JP だけで色の指定が無ければ黒（pdfcore の制限）。元に戻す・貼り付け・クリックでのカーソル移動は無し。目視は手動確認待ち）
 - [x] **PD-M4-4c** 外部ツールで確かめる: 文字を足した PDF を `pdftotext`・`pdffonts` で（足した文字が取り出せる・代わりのフォントが埋め込まれている）。Acrobat は手動確認待ち｜担当 grader｜検証 PROGRESS に結果（2026-12-20 済み。Acrobat は手動確認待ち）
@@ -469,11 +469,13 @@
 - [x] **PD-M4-5b** T04-b Windows で日本語の OCR が使えないことを返す API と、画面の案内「日本語の文字認識には Windows の日本語言語パックが必要です」（SPEC:130, 152）｜担当 pdf-ocr → pdf-ui｜検証 `cargo check --target x86_64-pc-windows-gnu -p ppew-ocr -p ppew-pdf`。API 済み（`recognize` が `Error::NoJapanese` を返す）。画面済み（2026-12-20: `NoJapanese` の文言をそのまま出す。Windows 向けの cargo check は未実行）
 - [x] **PD-M4-5c** OCR で足した見えない文字が、アプリの検索に当たらない（AC-018。`text_edit/mod.rs` が `DrawMode::Invisible` を捨て、`search` はその結果を使う）。検索は見えない文字も返し、文字の編集は今のまま除く。直したら ocr_ui の完了の文言の「このアプリの検索にはまだ当たりません」と `layered_pages` を見直す（engine 分は済み: `search` は見えない文字も返し、文字の行は `page_text_blocks_with_invisible` で取れる。画面の残り: `page_view` の `text_lines` をこの関数に替え、ocr_ui の完了の文言を直す）｜担当 pdf-engine → pdf-ui｜検証 `cargo test -p ppew-pdfcore search`
 - [ ] **PD-M4-6a** M4 の検証: check.sh・CHECKS｜担当 grader｜検証 `bash scripts/check.sh`
-- [ ] **PD-M4-6b** ui-reviewer: 署名・ページ一覧・文字の編集・OCR の画面｜担当 ui-review → pdf-ui｜検証 指摘の一覧
 - [x] **PD-M4-6c** security-auditor: 証明書とパスワード（保存しない・ログに出さない・使い終わったら消す・キーチェーンは選んだときだけ）、画像の署名の読み込み、書き直し保存（AC-012、SPEC:173, 161）｜担当 security → 担当｜検証 指摘の一覧（監査済み）
 - [x] **PD-M4-6e** 監査の指摘（pdfcore 分）
 - [x] **PD-M4-6f** 監査の指摘（画面分）: sign_ui/signature_ui の画像読み込みは File::take(max+1) で（sign_ui/mod.rs:401,455・signature_ui の read_image）、パスワード欄の text_for_range は伏せ字（main.rs:1971 と password_dialog）、キーチェーンの登録を消す手段（delete_credentials）、署名の状態の横に `appended_after_signatures` の結果（この署名の後に追記がある）を出す、暗号化した PDF の署名・保存で返る `Open(Password)` は「暗号化した PDF は署名・編集できません」と出す｜担当 pdf-ui
 - [ ] **PD-M4-6g** 空の利用者パスワードで権限を制限した PDF でも `load::permissions()` が全部許可、`access()` が `owner: true` を返す（lopdf が /Encrypt を外すため）。SPEC:148 の案内が出ない。`access()` だけ直すと所有者パスワードを聞いても編集できない画面になるので、画面の文言と合わせて直す（engine 分は済み: `permissions()`・`access()` が /P のとおりに返す。画面は未。暗号化した PDF は所有者パスワードがあっても編集・署名できないので、`needs_owner_password` で聞かずに「暗号化した PDF は署名・編集できません」を出す。SPEC:148 との食い違いは要確認）｜担当 pdf-engine → pdf-ui
+- [x] **PD-M4-6b** の指摘（2026-12-20 レビュー済み。直すのは下の 6h・6i。行番号は f81eeec 基準）
+- [ ] **PD-M4-6h** 画面の指摘（先に）: (1) Tab/Shift+Tab で焦点が動かない（main.rs で FocusNext/FocusPrev を結ぶ。ppew-slides/src/viewer.rs が手本。ダイアログ内も） (2) 起動画面の「開く」、道具バーの「フォーム」「ページ」が無反応。「署名」から電子署名、「ページ」から分割・結合・ページ操作へ (5) 保存中・署名しました等が右パネルにしか出ない（幅1280未満で見えない）→ `ppew_ui::notice::bar()` (6) ダイアログ中に ⌘ 系キーが下の画面へ通る（パスワードが検索欄に入りうる） ／ 文字の編集後の `outcome.notice`（`RESIDUE_NOTICE`）の表示、`page_view` の `text_lines` を `page_text_blocks_with_invisible` に（`ocr_ui/tests.rs` の前提も直す）｜担当 pdf-ui（2026-12-20 済み: (6) と (2) の起動画面の「開く」。残り: (1)・(2) の道具バー・(5)・`outcome.notice`・`text_lines`）
+- [ ] **PD-M4-6i** 画面の指摘（後）: (3) ページ操作を ⌘K に（AC-022） (4) ページ削除・並べ替え・文字の編集・OCR が確認なしで書き換え、⌘Z で戻せない（AC-023。M5-2 の元に戻すと合わせる。当面は削除に確認） (7) パスワード欄・署名名・分割欄にラベル、カーソル位置の描画 (8) 署名の場所のドラッグ中に枠 (9) `sign_fields` が常に空（`list_signature_fields` の未署名欄を入れる。AC-010） (10) 場所決めの帯に `.occlude()` (11) 未適用の文字編集を確認なしに捨てない (13) 登録署名の削除に確認 (14) オン/オフを色以外でも示す｜担当 pdf-ui
 - [ ] **PD-M4-6d** M4 の版（G-11=A）｜担当 lead｜検証 `bash scripts/check.sh`
 
 #### M5 保存と仕上げ（MVP）
@@ -486,7 +488,7 @@
 - [x] **PD-M5-1d**（D-052）1a・1c の保存の mutants｜担当 grader → pdf-engine｜検証 印の無い missed 0件
 - [ ] **PD-M5-2a** T02-a 自動保存（2秒）・控え（最新10個、30日で削除、`PPEWPDF/backups/`）・一時ファイルに書いて差し替え。`ppew_ui::files` を使う（C-9、D-059・D-067）（AC-021、SPEC:133, 158）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf autosave_atomic`
 - [ ] **PD-M5-2b** T02-b 外での変更（3秒以内に通知、選ぶまで自動保存を止める。選択肢は Sheets と揃える D-075）、閉じるときの保存（SH-M5-5u8 の前例）（AC-023、SPEC:135）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf external_change`
-- [ ] **PD-M5-2c** T02-c .pdf の既定アプリ登録の手順を README に（実行は人間）（AC-023、PLAN:148）｜担当 pdf-ui｜検証 `grep -n "既定" crates/ppew-pdf/README.md`（README・Info.plist・register.reg・bundle-macos.sh は済み。残り: main.rs で Finder から開く受け取り `on_open_urls`（ppew-sheets の main.rs が手本））
+- [x] **PD-M5-2c** T02-c .pdf の既定アプリ登録の手順を README に（実行は人間）（AC-023、PLAN:148）｜担当 pdf-ui｜検証 `grep -n "既定" crates/ppew-pdf/README.md`（README・Info.plist・register.reg・bundle-macos.sh は済み。残り: main.rs で Finder から開く受け取り `on_open_urls`（ppew-sheets の main.rs が手本））（2026-12-20: `on_open_urls` も済み。実機での確認は手動確認待ち）
 - [ ] **PD-M5-2d**（D-052）2a・2b の自動保存の mutants｜担当 grader → pdf-ui｜検証 印の無い missed 0件
 - [ ] **PD-M5-3a** T03-a 開く速さ（AC-001。Windows の AC-002 は手動確認待ち）｜担当 perf｜検証 `cargo run -p ppew-pdf --release --bin pdf-bench-open -- <100ページの見本>`
 - [ ] **PD-M5-3b** T03-b メモリ: 100ページを全部1回ずつ表示して 500MB 以下（AC-028）、壊れた PDF の20種で 500MB を超えない（AC-025）。測り方（OS の計測ツールか rss の上限）を決めて PROGRESS に。監査の指摘の描画キャッシュと lopdf 文書の重複もここで実測（PD-M5-4e2 から）（PLAN:153）｜担当 perf｜検証 PROGRESS に数字
