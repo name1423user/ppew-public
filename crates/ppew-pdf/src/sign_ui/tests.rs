@@ -261,10 +261,11 @@ fn sign_ui_sign_and_write_makes_a_valid_signature_with_a_backup() {
     assert_eq!(v.len(), 1);
     assert_eq!(v[0].status, SignatureStatus::Valid);
     assert_eq!(v[0].signer.as_deref(), Some("Test Signer"));
-    let backups = std::fs::read_dir(&dir)
+    let key = ppew_ui::files::file_key(&dir.join("a.pdf"));
+    let backups = ppew_ui::files::list(&crate::autosave::backup_dir().unwrap())
         .unwrap()
-        .filter_map(Result::ok)
-        .filter(|e| std::fs::read(e.path()).is_ok_and(|b| b == original))
+        .into_iter()
+        .filter(|(p, k, _)| *k == key && std::fs::read(p).is_ok_and(|b| b == original))
         .count();
     assert_eq!(backups, 1, "控えが元のまま残る");
     std::fs::remove_dir_all(&dir).unwrap();

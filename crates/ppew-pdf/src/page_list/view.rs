@@ -437,6 +437,7 @@ impl PdfApp {
                 self.outline = Default::default();
                 self.pages.selection = None;
                 self.backed_up = true;
+                self.rebase();
                 self.load_outline(cx);
             }
         }

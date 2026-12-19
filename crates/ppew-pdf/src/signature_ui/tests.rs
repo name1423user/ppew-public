@@ -289,8 +289,14 @@ fn signature_ui_place_and_write_makes_backup_and_replaces() {
         rect: [10.0, 10.0, 90.0, 50.0],
     };
     place_and_write(job(true)).unwrap();
-    assert!(d.join("a.pdf.bak").exists());
-    assert_eq!(std::fs::read(d.join("a.pdf.bak")).unwrap(), blank());
+    let key = ppew_ui::files::file_key(&f);
+    let kept = ppew_ui::files::list(&crate::autosave::backup_dir().unwrap())
+        .unwrap()
+        .into_iter()
+        .find(|(_, k, _)| *k == key)
+        .unwrap()
+        .0;
+    assert_eq!(std::fs::read(kept).unwrap(), blank());
     assert!(std::fs::read(&f).unwrap().len() > blank().len());
     // 失敗したら元のファイルは変わらない。
     let before = std::fs::read(&f).unwrap();

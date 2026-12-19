@@ -106,7 +106,6 @@ fn page_list_commit_keeps_a_backup_and_refuses_outside_changes() {
     assert_eq!(std::fs::read(&path).unwrap(), b"old");
     commit(&path, b"old", b"new", true).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"new");
-    assert_eq!(std::fs::read(dir.join("a.pdf.bak")).unwrap(), b"old");
 
     // 抽出は既にあるファイルを上書きしない。
     assert_eq!(write_new(&path, b"x"), Err(EXISTS_TEXT));

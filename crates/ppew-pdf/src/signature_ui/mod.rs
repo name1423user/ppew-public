@@ -4,6 +4,7 @@
 //! 署名の点列・画像は個人情報に近いので、ログ・文言に出さない。
 //! shortcut: 置いたあとの移動・拡大縮小はしない（置く前にドラッグで矩形を決める）。直すときは「元に戻す」ではなく削除して置き直す。
 
+use ppew_ui::files::Stamp;
 use std::path::{Path, PathBuf};
 
 use ppew_pdfcore::load::{Limits, OpenError};
@@ -13,7 +14,8 @@ use ppew_pdfcore::save::{
 
 use ppew_ui::line_input::LineInput;
 
-use crate::annotate_ui::{INK_MIN_DIST, PageGeom, make_backup, thin, write_replace};
+use crate::annotate_ui::{INK_MIN_DIST, PageGeom, thin};
+use crate::autosave::{CHANGED_TEXT, Fail, make_backup, replace};
 use crate::sign_cert_ui::ENCRYPTED_TEXT;
 use crate::sign_ui::{Drag, MIN_DRAG, is_image_path, read_capped};
 
@@ -598,6 +600,7 @@ pub struct PlaceJob {
 
 /// 置いて、元のファイルを差し替える。控えは `backup` のとき先に作る。
 pub fn place_and_write(job: PlaceJob) -> Result<(), &'static str> {
+    let known = Stamp::read(&job.file);
     let data = std::fs::read(&job.file).map_err(|_| READ_FAILED)?;
     let image = matches!(job.sig.kind, Kind::Image { .. })
         .then(|| image_bytes(&job.dir, &job.sig))
@@ -613,7 +616,12 @@ pub fn place_and_write(job: PlaceJob) -> Result<(), &'static str> {
     if job.backup {
         make_backup(&job.file).map_err(|_| BACKUP_FAILED)?;
     }
-    write_replace(&job.file, &out).map_err(|_| BROKEN_PLACE)
+    replace(&job.file, known, &out)
+        .map(|_| ())
+        .map_err(|e| match e {
+            Fail::Changed => CHANGED_TEXT,
+            Fail::Io => BROKEN_PLACE,
+        })
 }
 
 // ---- 画面の状態 ----

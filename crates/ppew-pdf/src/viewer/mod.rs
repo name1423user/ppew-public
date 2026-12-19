@@ -55,6 +55,14 @@ impl Viewer {
         }
     }
 
+    /// 保存の後、同じ並びのページの文書に替える。新しい画像が描けるまで古い画像を出しておく。
+    pub fn replace_doc(&mut self, doc: Doc) {
+        self.doc = doc;
+        self.cache = RenderCache::default();
+        self.reqs.clear();
+        self.inflight.clear();
+    }
+
     pub fn layout(&self) -> Layout {
         vm::layout(self.mode, &self.doc.sizes, self.zoom, self.current)
     }

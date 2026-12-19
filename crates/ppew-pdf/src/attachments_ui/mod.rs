@@ -108,16 +108,21 @@ pub fn list_notice(
     }
 }
 
-/// 書く。`overwrite` が false なら既存のファイルがあるとき失敗する（確認の後の競合も上書きしない）。
+pub const SAME_FILE_TEXT: &str = "開いている PDF には保存できません。別の名前を選んでください";
+
+/// 書く。`overwrite` なら、あるファイルは控えを取ってから一時ファイルを経て差し替える。`overwrite` が false なら既存のファイルがあるとき失敗する（確認の後の競合も上書きしない）。
 pub fn write_file(path: &Path, bytes: &[u8], overwrite: bool) -> std::io::Result<()> {
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true);
-    if overwrite {
-        o.create(true).truncate(true);
-    } else {
-        o.create_new(true);
+    if overwrite && path.exists() {
+        let known = ppew_ui::files::Stamp::read(path);
+        crate::autosave::make_backup(path)?;
+        return crate::autosave::replace(path, known, bytes)
+            .map(|_| ())
+            .map_err(|_| std::io::Error::other("差し替えられませんでした"));
     }
-    let mut f = o.open(path)?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
     f.write_all(bytes)?;
     f.sync_all()
 }

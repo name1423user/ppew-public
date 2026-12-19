@@ -5,6 +5,7 @@
 
 mod annotate_ui;
 mod attachments_ui;
+mod autosave;
 mod command_palette;
 mod form_ui;
 mod inspector;
@@ -27,6 +28,7 @@ mod view_mode;
 mod viewer;
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -42,6 +44,7 @@ use navigation::{OutlineState, parse_page_input};
 use password_dialog::{PasswordDialog, Phase, Submit};
 use ppew_pdfcore::attachments::Attachment;
 use ppew_pdfcore::load::Limits;
+use ppew_ui::files::Stamp;
 use ppew_ui::line_input::LineInput;
 use ppew_ui::{notice, panel, theme};
 use search_ui::SearchState;
@@ -51,8 +54,6 @@ use viewer::{Job, Viewer};
 
 const UNSAVED_TITLE: &str = "未保存の変更があります。保存しますか？";
 const UNSAVED_DETAIL: &str = "保存せずに閉じると、変更は失われます。";
-const ERR_SAVE: &str = "保存できませんでした。ファイルの場所と書き込み権限を確かめてください。変更はそのまま残っています";
-const ERR_BACKUP: &str = "元ファイルの控えを作れなかったので、保存しませんでした。ファイルの場所と書き込み権限を確かめてください。変更はそのまま残っています";
 const ERR_NO_PATH: &str = "パスワード付きの PDF には、まだ注釈を保存できません";
 
 enum State {
@@ -161,6 +162,17 @@ struct PdfApp {
     close_after_save: bool,
     /// この窓で開いた時点の控えを作った。
     backed_up: bool,
+    /// 最後に知っているファイルの形（開いた時点か、自分が書いた後）。
+    disk: Option<Stamp>,
+    /// 注釈・記入を書き足す元の内容（最初の保存で読む。ページ操作などで開き直したら捨てる）。
+    base: Option<Arc<Vec<u8>>>,
+    /// 注釈・記入を裏で書いている間。編集は受け付け、他の書き込みは `unsaved` で止める。
+    writing: bool,
+    autosave_task: Option<gpui::Task<()>>,
+    /// 自動保存を予約した時点の編集の状態。
+    seen: (u64, BTreeMap<String, String>),
+    /// 表示中のページの画像に含まれている注釈の編集の回数。
+    shown: u64,
     /// 保存などの失敗（目立つ帯に出し、次の操作まで残す）。
     error: Option<&'static str>,
 }
@@ -212,6 +224,12 @@ impl PdfApp {
             asking_close: false,
             close_after_save: false,
             backed_up: false,
+            disk: None,
+            base: None,
+            writing: false,
+            autosave_task: None,
+            seen: Default::default(),
+            shown: 0,
             error: None,
         }
     }
@@ -226,7 +244,12 @@ impl PdfApp {
     }
 
     fn unsaved(&self) -> bool {
-        self.annot.dirty || self.annot.pending.is_some() || self.form.is_dirty()
+        self.writing || self.annot.pending.is_some() || self.changed()
+    }
+
+    /// まだファイルに書いていない注釈・記入がある。
+    fn changed(&self) -> bool {
+        self.annot.dirty || self.form.is_dirty()
     }
 
     /// 窓を閉じてよいか。未保存なら確認を出して false（答えで保存・破棄・取り消し）。
@@ -241,6 +264,11 @@ impl PdfApp {
         }
         if self.close_ok || !self.unsaved() {
             return true;
+        }
+        // 書き込み中なら、書き終えてから閉じる。
+        if self.writing {
+            self.close_after_save = true;
+            return false;
         }
         if self.asking_close {
             return false;
@@ -281,6 +309,8 @@ impl PdfApp {
         };
         let base_dir = path.parent().map(PathBuf::from);
         let saved_path = path.clone();
+        // 読む前の形を覚える（読んでいる間の外の変更も、書く前に気づける）。
+        let disk = Stamp::read(&path);
         // 読み込みと描画は裏で行い、画面の入力を止めない。
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -310,6 +340,7 @@ impl PdfApp {
         let mut app = Self::blank(State::Loading, cx);
         app.base_dir = base_dir;
         app.path = Some(saved_path);
+        app.disk = disk;
         app
     }
 
@@ -629,6 +660,15 @@ impl PdfApp {
         let Some(att) = list.get(index).cloned() else {
             return;
         };
+        if self
+            .path
+            .as_deref()
+            .is_some_and(|p| ppew_ui::files::same_file(p, &path))
+        {
+            self.save = attachments_ui::SaveState::Message(attachments_ui::SAME_FILE_TEXT);
+            cx.notify();
+            return;
+        }
         let extract = Arc::clone(&v.doc.extract);
         self.save = attachments_ui::SaveState::Idle;
         cx.spawn(async move |this, cx| {
@@ -1414,11 +1454,7 @@ impl PdfApp {
         if self.saving || !mode.allows_save() || !matches!(self.state, State::Ready(_)) {
             return;
         }
-        // 保存の後は段落の入力欄を閉じるので、打ちかけがあれば先に決めてもらう。
-        if self.text_keep(cx) {
-            return;
-        }
-        let Some(path) = self.path.clone() else {
+        if self.path.is_none() {
             self.error = Some(ERR_NO_PATH);
             cx.notify();
             return;
@@ -1430,8 +1466,11 @@ impl PdfApp {
                 return;
             }
         }
-        if self.annot.model.changes().is_empty() && !self.form.is_dirty() {
-            self.annot.dirty = false;
+        if self.writing {
+            self.close_after_save |= close;
+            return;
+        }
+        if !self.changed() {
             self.annot.status = Some("保存する変更はありません");
             if close {
                 self.close_ok = true;
@@ -1440,67 +1479,70 @@ impl PdfApp {
             cx.notify();
             return;
         }
-        let model = self.annot.model.clone();
-        let form_values = self.form.pending();
-        let backup = !self.backed_up;
-        self.saving = true;
         self.close_after_save = close;
+        self.write_changes(window, cx);
+    }
+
+    /// 注釈・記入を裏で書き、書いた内容を表示し直す。編集の履歴は残す。
+    fn write_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        let job = autosave::Job {
+            path: path.clone(),
+            base: self.base.clone(),
+            known: self.disk,
+            model: self.annot.model.clone(),
+            values: self.form.pending(),
+            backup: !self.backed_up,
+        };
+        let edits = self.annot.edits;
+        // 書いている間の編集は、また「未保存」になる。
+        self.annot.dirty = false;
+        let form_saved = std::mem::replace(&mut self.form.saved, self.form.values.clone());
+        self.writing = true;
         self.error = None;
         self.annot.status = Some("保存しています…");
         cx.spawn_in(window, async move |this, cx| {
             let r = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut out = std::fs::read(&path).map_err(|_| ERR_SAVE)?;
-                    // 先にフォーム、次に注釈の順に追記して、差し替えは1回だけ。
-                    if !form_values.is_empty() {
-                        out = form_ui::save_values(&out, &form_values)?;
-                    }
-                    if !model.changes().is_empty() {
-                        out = ppew_pdfcore::save::save_changes(&out, &model, &Limits::default())
-                            .map_err(|e| match e {
-                                ppew_pdfcore::save::SaveError::Open(
-                                    ppew_pdfcore::load::OpenError::Password,
-                                ) => sign_cert_ui::ENCRYPTED_TEXT,
-                                _ => {
-                                    "この PDF には注釈を保存できません。変更はそのまま残っています"
-                                }
-                            })?;
-                    }
-                    // 控えを作れなければ書き換えない（元ファイルを控えなしで上書きしない）。
-                    if backup {
-                        annotate_ui::make_backup(&path).map_err(|_| ERR_BACKUP)?;
-                    }
-                    annotate_ui::write_replace(&path, &out).map_err(|_| ERR_SAVE)?;
-                    match page_view::open_document(&path) {
-                        Ok(page_view::Opened::Doc(d)) => Ok(d),
-                        _ => Err("保存しましたが、開き直せませんでした。開き直してください"),
-                    }
+                    let done = autosave::run(job)?;
+                    let doc = match page_view::open_document(&path) {
+                        Ok(page_view::Opened::Doc(d)) => Some(d),
+                        _ => None,
+                    };
+                    Ok::<_, &'static str>((done, doc))
                 })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
-                app.saving = false;
+                app.writing = false;
                 let close = std::mem::take(&mut app.close_after_save);
                 match r {
-                    Ok(doc) => {
-                        if let State::Ready(old) = &mut app.state {
-                            let mut v = Viewer::new(doc);
-                            (v.mode, v.zoom, v.scroll, v.current) =
-                                (old.mode, old.zoom, old.scroll, old.current);
-                            **old = v;
-                        }
-                        app.text_close();
-                        app.annot.saved();
-                        app.form.values.clear();
+                    Ok((done, doc)) => {
+                        app.base = Some(done.base);
+                        app.disk = done.stamp;
                         app.backed_up = true;
                         app.annot.status = Some("保存しました");
-                        app.load_outline(cx);
+                        match (doc, &mut app.state) {
+                            (Some(doc), State::Ready(v)) => {
+                                v.replace_doc(doc);
+                                app.shown = edits;
+                                app.load_signatures(cx);
+                            }
+                            _ => {
+                                app.error =
+                                    Some("保存しましたが、開き直せませんでした。開き直してください")
+                            }
+                        }
                         if close {
-                            app.close_ok = true;
-                            window.remove_window();
+                            // 書いている間の編集があれば、それも書いてから閉じる。
+                            app.save_then(window, true, cx);
                         }
                     }
                     Err(t) => {
+                        app.annot.dirty = true;
+                        app.form.saved = form_saved;
                         app.annot.status = None;
                         app.error = Some(t);
                     }
@@ -1510,6 +1552,58 @@ impl PdfApp {
         })
         .detach();
         cx.notify();
+    }
+
+    /// 編集があれば、手が止まって2秒後の保存を予約し直す（編集の入口が多いので、描画の時に1か所で見る）。
+    fn watch_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.seen.0 == self.annot.edits && self.seen.1 == self.form.values {
+            return;
+        }
+        self.seen = (self.annot.edits, self.form.values.clone());
+        self.autosave_task = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(ppew_ui::files::DELAY).await;
+                let done = this.update_in(cx, |app, window, cx| app.autosave(window, cx));
+                if !matches!(done, Ok(false)) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// 自動保存を試す。打ちかけ・操作の途中・閲覧中は待つ（偽を返すと2秒後にもう一度）。
+    /// 失敗したら次の編集まで試さない。
+    fn autosave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.changed() || self.path.is_none() {
+            return true;
+        }
+        let busy = self.saving
+            || self.writing
+            || self.panels.reader
+            || self.lock.is_some()
+            || self.annot.pending.is_some()
+            || self.annot.draft.is_some()
+            || self.annot.moving.is_some()
+            || self.text.edit.is_some()
+            || self.field == Field::Form
+            || self.sign.is_some()
+            || self.sig_placing()
+            || self.merge.is_some();
+        if busy || !matches!(self.state, State::Ready(_)) {
+            return false;
+        }
+        self.write_changes(window, cx);
+        true
+    }
+
+    /// ファイルを直接書き換える操作で開き直した後: 編集の状態と書き足す元を作り直す。
+    fn rebase(&mut self) {
+        self.annot.saved();
+        self.form.values.clear();
+        self.form.saved.clear();
+        self.base = None;
+        self.shown = self.annot.edits;
+        self.disk = self.path.as_deref().and_then(Stamp::read);
     }
 
     /// 失敗の帯（エラー色＋「×」）。次の操作か「閉じる」まで残す。
@@ -1555,6 +1649,8 @@ impl PdfApp {
             .filter(|(_, e)| {
                 e.value.page == b.page && e.change != ppew_pdfcore::model::Change::Deleted
             })
+            // 画像に描かれているものは、選んだものだけ枠を出す。
+            .filter(|(i, _)| self.annot.edits != self.shown || self.annot.selected == Some(*i))
             .map(|(i, e)| {
                 let mut r = e.value.rect;
                 if let Some(m) = self.annot.moving.filter(|m| m.index == i) {
@@ -2641,6 +2737,7 @@ impl Render for PdfApp {
         self.panels.fit(width);
         self.sync_field(window);
         self.palette_sync();
+        self.watch_edits(window, cx);
         let narrow = Panels::has_toggle(width);
         if !self.focused {
             self.focused = true;
@@ -2799,6 +2896,15 @@ fn main() {
             cx.quit();
             return;
         }
+        // 30日を過ぎた控えは起動時に消す。
+        cx.background_executor()
+            .spawn(async {
+                if let Some(dir) = autosave::backup_dir() {
+                    // フォルダがまだ無いだけのことが多い。
+                    let _ = ppew_ui::files::prune_expired(&dir, std::time::SystemTime::now());
+                }
+            })
+            .detach();
         // 最後のウィンドウを閉じたら終了する。
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
