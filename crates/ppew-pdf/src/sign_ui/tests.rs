@@ -153,13 +153,13 @@ fn sign_ui_flow_failure_returns_to_setup_and_forgets_wrong_saved_password() {
 
 // ---- 署名の保存（自作の PDF と自作の .p12。コミットしない） ----
 
-struct Made {
-    p12: Vec<u8>,
-    password: String,
-    cert: Vec<u8>,
+pub(crate) struct Made {
+    pub(crate) p12: Vec<u8>,
+    pub(crate) password: String,
+    pub(crate) cert: Vec<u8>,
 }
 
-fn make_p12(valid_secs: u64) -> Made {
+pub(crate) fn make_p12(valid_secs: u64) -> Made {
     let key = p256::ecdsa::SigningKey::try_generate_from_rng(&mut SysRng).unwrap();
     let spki = SubjectPublicKeyInfoOwned::from_key(key.verifying_key()).unwrap();
     let subject: Name = "CN=Test Signer,O=PPEW Test,C=JP".parse().unwrap();
@@ -195,7 +195,7 @@ fn make_p12(valid_secs: u64) -> Made {
 }
 
 /// 1 ページだけの最小の PDF。
-fn tiny_pdf() -> Vec<u8> {
+pub(crate) fn tiny_pdf() -> Vec<u8> {
     let objs = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
@@ -216,7 +216,7 @@ fn tiny_pdf() -> Vec<u8> {
     out
 }
 
-fn tmp_dir(tag: &str) -> PathBuf {
+pub(crate) fn tmp_dir(tag: &str) -> PathBuf {
     let mut b = [0u8; 8];
     SysRng.try_fill_bytes(&mut b).unwrap();
     let d = std::env::temp_dir().join(format!(
@@ -227,7 +227,7 @@ fn tmp_dir(tag: &str) -> PathBuf {
     d
 }
 
-fn job(dir: &Path, m: &Made, password: &str) -> SignJob {
+pub(crate) fn job(dir: &Path, m: &Made, password: &str) -> SignJob {
     std::fs::write(dir.join("me.p12"), &m.p12).unwrap();
     SignJob {
         path: dir.join("a.pdf"),

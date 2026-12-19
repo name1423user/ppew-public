@@ -1,0 +1,132 @@
+use std::sync::Arc;
+
+use super::*;
+use crate::page_view;
+use crate::sign_ui::tests::{job, make_p12, tiny_pdf, tmp_dir};
+
+/// 幅で区別できる3ページ（先頭は `tiny_pdf`、続けて 101・102pt）。
+fn three_pages() -> Vec<u8> {
+    let mut doc = PageDoc::open(&tiny_pdf(), &Limits::default()).unwrap();
+    doc.insert_blank(1, 101.0, 200.0).unwrap();
+    doc.insert_blank(2, 102.0, 200.0).unwrap();
+    doc.into_bytes().unwrap()
+}
+
+fn sizes(bytes: &[u8]) -> Vec<(f32, f32)> {
+    page_view::document(Arc::new(bytes.to_vec())).unwrap().sizes
+}
+
+fn widths(bytes: &[u8]) -> Vec<f32> {
+    sizes(bytes).iter().map(|s| s.0).collect()
+}
+
+fn built(data: &[u8], op: Op) -> Vec<u8> {
+    build(data, &op).unwrap().bytes
+}
+
+#[test]
+fn page_list_order_moves_one_page() {
+    assert_eq!(order(4, 0, 2), [1, 2, 0, 3]);
+    assert_eq!(order(4, 3, 0), [3, 0, 1, 2]);
+    assert_eq!(order(4, 1, 1), [0, 1, 2, 3]);
+    assert_eq!(order(2, 5, 0), [0, 1]);
+}
+
+#[test]
+fn page_list_targets_follow_the_selected_range() {
+    assert_eq!(targets(None, 2), [2]);
+    assert_eq!(targets(Some((3, 1)), 2), [1, 2, 3]);
+    assert_eq!(targets(Some((1, 3)), 3), [1, 2, 3]);
+    assert_eq!(targets(Some((1, 3)), 4), [4]);
+    assert_eq!(extract_name(Path::new("/x/a.b.pdf")), "a.b-抽出.pdf");
+}
+
+#[test]
+fn page_list_ops_change_the_pages() {
+    let data = three_pages();
+    let w = widths(&data);
+    assert_eq!(&w[1..], [101.0, 102.0]);
+    let first = w[0];
+
+    let moved = built(&data, Op::Move { from: 0, to: 2 });
+    assert_eq!(widths(&moved), [101.0, 102.0, first]);
+    let turned = built(
+        &data,
+        Op::Rotate {
+            pages: vec![1],
+            degrees: -90,
+        },
+    );
+    assert_eq!(sizes(&turned)[1], (200.0, 101.0));
+    assert_eq!(widths(&built(&data, Op::Delete(vec![0, 2]))), [101.0]);
+    let blank = Op::Blank {
+        at: 3,
+        width: 103.0,
+        height: 200.0,
+    };
+    assert_eq!(widths(&built(&data, blank))[3], 103.0);
+    assert_eq!(
+        widths(&built(&data, Op::Extract(vec![2, 1]))),
+        [102.0, 101.0]
+    );
+
+    let dir = tmp_dir("page_list_insert");
+    let other = dir.join("other.pdf");
+    std::fs::write(&other, &data).unwrap();
+    let inserted = built(&data, Op::Insert { at: 1, other });
+    assert_eq!(
+        widths(&inserted),
+        [first, first, 101.0, 102.0, 101.0, 102.0]
+    );
+    let missing = Op::Insert {
+        at: 0,
+        other: dir.join("none.pdf"),
+    };
+    assert_eq!(build(&data, &missing).unwrap_err(), OTHER_TEXT);
+    assert_eq!(
+        build(&data, &Op::Delete(vec![0, 1, 2])).unwrap_err(),
+        ALL_PAGES_TEXT
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn page_list_commit_keeps_a_backup_and_refuses_outside_changes() {
+    let dir = tmp_dir("page_list_commit");
+    let path = dir.join("a.pdf");
+    std::fs::write(&path, b"old").unwrap();
+    assert_eq!(commit(&path, b"other", b"new", true), Err(CHANGED_TEXT));
+    assert_eq!(std::fs::read(&path).unwrap(), b"old");
+    commit(&path, b"old", b"new", true).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    assert_eq!(std::fs::read(dir.join("a.pdf.bak")).unwrap(), b"old");
+
+    // 抽出は既にあるファイルを上書きしない。
+    assert_eq!(write_new(&path, b"x"), Err(EXISTS_TEXT));
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    write_new(&dir.join("b.pdf"), b"x").unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn page_list_signed_pdf_warns_only_when_the_original_is_rewritten() {
+    let dir = tmp_dir("page_list_signed");
+    let made = make_p12(3600);
+    std::fs::write(dir.join("a.pdf"), three_pages()).unwrap();
+    let j = job(&dir, &made, &made.password);
+    let path = j.path.clone();
+    crate::sign_ui::sign_and_write(j).unwrap();
+    let data = std::fs::read(path).unwrap();
+    let rotate = Op::Rotate {
+        pages: vec![0],
+        degrees: 90,
+    };
+    assert!(build(&data, &rotate).unwrap().breaks_signature);
+    assert!(
+        !build(&data, &Op::Extract(vec![0]))
+            .unwrap()
+            .breaks_signature
+    );
+    assert!(!build(&three_pages(), &rotate).unwrap().breaks_signature);
+    let _ = std::fs::remove_dir_all(dir);
+}
