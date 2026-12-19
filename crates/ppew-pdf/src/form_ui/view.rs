@@ -159,7 +159,6 @@ impl PdfApp {
             return false;
         }
         match e.keystroke.key.as_str() {
-            "tab" => return self.form_tab(e.keystroke.modifiers.shift, cx),
             "escape" => {
                 self.form_commit();
                 cx.notify();

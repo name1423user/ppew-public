@@ -17,7 +17,7 @@ pub const SIGNED_DETAIL: &str =
     "続けると、署名は確認できなくなります。元のファイルは控えに残します。";
 pub const SAVE_FIRST_TEXT: &str =
     "未保存の変更があります。先に保存（⌘S）してからページを操作してください";
-pub const NO_PATH_TEXT: &str = "パスワード付きの PDF は、ページの操作ができません";
+pub const NO_PATH_TEXT: &str = crate::sign_cert_ui::ENCRYPTED_TEXT;
 pub const BUSY_TEXT: &str = "保存中はページを操作できません";
 pub const DONE_TEXT: &str = "ページを変更しました（変更前は控えに残しています）";
 pub const EXTRACTED_TEXT: &str = "抽出した PDF を保存しました";

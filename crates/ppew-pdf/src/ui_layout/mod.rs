@@ -43,6 +43,69 @@ pub fn route_key(ready: bool, field_focused: bool, cmd: bool) -> KeyRoute {
     }
 }
 
+/// 入力欄より先に決めるキー（Tab の移動と、ボタンを押すキー）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommonKey {
+    /// Tab / Shift+Tab: 次・前へ。
+    FocusNext,
+    FocusPrev,
+    /// ボタンに焦点がある間の Enter / Space（GPUI がボタンを押すので、ほかの操作に渡さない）。
+    ButtonPress,
+}
+
+pub fn common_key(
+    key: &str,
+    cmd: bool,
+    shift: bool,
+    alt: bool,
+    composing: bool,
+    on_button: bool,
+) -> Option<CommonKey> {
+    if cmd || alt || composing {
+        return None;
+    }
+    match key {
+        "tab" if shift => Some(CommonKey::FocusPrev),
+        "tab" => Some(CommonKey::FocusNext),
+        "enter" | "space" if on_button => Some(CommonKey::ButtonPress),
+        _ => None,
+    }
+}
+
+/// 道具バーの下に出す項目。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolItem {
+    PageOps,
+    PageList,
+    Split,
+    Merge,
+    Sign,
+    PlaceSignature,
+    RegisterSignature,
+}
+
+pub fn sub_items(tool: &str) -> &'static [(ToolItem, &'static str)] {
+    match tool {
+        "ページ" => &[
+            (ToolItem::PageOps, "このページを操作…"),
+            (ToolItem::PageList, "ページ一覧"),
+            (ToolItem::Split, "分割…"),
+            (ToolItem::Merge, "結合…"),
+        ],
+        "署名" => &[
+            (ToolItem::Sign, "電子署名…"),
+            (ToolItem::PlaceSignature, "画面の署名を置く…"),
+            (ToolItem::RegisterSignature, "署名を登録…"),
+        ],
+        _ => &[],
+    }
+}
+
+/// 右パネルが見えないときに、状態の文を帯に出す。
+pub fn status_bar(status: Option<&'static str>, right_visible: bool) -> Option<&'static str> {
+    status.filter(|_| !right_visible)
+}
+
 /// 読み込み中・失敗の単純な画面（道具バーもパネルも出さない）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SimpleScreen {
@@ -209,6 +272,43 @@ mod tests {
         assert_eq!(route_key(true, false, false), KeyRoute::Shortcut);
         assert_eq!(route_key(true, true, false), KeyRoute::Field);
         assert_eq!(route_key(true, true, true), KeyRoute::Shortcut);
+    }
+
+    #[test]
+    fn ui_layout_common_key() {
+        let k = |key, cmd, shift, composing, on_button| {
+            common_key(key, cmd, shift, false, composing, on_button)
+        };
+        assert_eq!(
+            k("tab", false, false, false, false),
+            Some(CommonKey::FocusNext)
+        );
+        assert_eq!(
+            k("tab", false, true, false, true),
+            Some(CommonKey::FocusPrev)
+        );
+        assert_eq!(k("tab", true, false, false, false), None);
+        assert_eq!(k("tab", false, false, true, false), None);
+        assert_eq!(
+            k("enter", false, false, false, true),
+            Some(CommonKey::ButtonPress)
+        );
+        assert_eq!(
+            k("space", false, false, false, true),
+            Some(CommonKey::ButtonPress)
+        );
+        assert_eq!(k("enter", false, false, false, false), None);
+    }
+
+    #[test]
+    fn ui_layout_sub_items_and_status_bar() {
+        let has = |t, i| sub_items(t).iter().any(|x| x.0 == i);
+        assert!(has("ページ", ToolItem::Split) && has("ページ", ToolItem::Merge));
+        assert!(has("ページ", ToolItem::PageOps));
+        assert!(has("署名", ToolItem::Sign));
+        assert!(sub_items("閲覧").is_empty());
+        assert_eq!(status_bar(Some("x"), false), Some("x"));
+        assert_eq!(status_bar(Some("x"), true), None);
     }
 
     #[test]

@@ -455,7 +455,8 @@ pub fn sign_and_write(job: SignJob) -> Result<(), JobError> {
                 reason: None,
                 location: None,
                 contact: None,
-                appearance_font: None,
+                // shortcut: 同梱フォントに無い字（絵文字など）があると署名できない。代わりの字が要るなら pdfcore に足す。
+                appearance_font: Some(crate::form_ui::FONT.to_vec()),
             },
             &limits,
         )

@@ -129,6 +129,16 @@ impl PdfApp {
         }
     }
 
+    /// 今のページの操作メニューを `at` に出す（道具バーの「ページ」）。
+    pub(crate) fn page_menu_open(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let current = match &self.state {
+            State::Ready(v) if self.edit_mode().allows_edit() => v.current,
+            _ => return,
+        };
+        self.pages.menu = Some((current, at));
+        cx.notify();
+    }
+
     /// 右クリックのメニューを閉じる。開いていたら `true`。
     pub(crate) fn page_menu_close(&mut self, cx: &mut Context<Self>) -> bool {
         let was = self.pages.menu.take().is_some();

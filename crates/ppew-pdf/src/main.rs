@@ -39,13 +39,13 @@ use gpui::{
 };
 use link_confirm::{Pending, Plan};
 use navigation::{OutlineState, parse_page_input};
-use password_dialog::{PasswordDialog, Phase, Purpose, Submit};
+use password_dialog::{PasswordDialog, Phase, Submit};
 use ppew_pdfcore::attachments::Attachment;
 use ppew_pdfcore::load::Limits;
 use ppew_ui::line_input::LineInput;
-use ppew_ui::{panel, theme};
+use ppew_ui::{notice, panel, theme};
 use search_ui::SearchState;
-use ui_layout::{KeyRoute, LeftTab, Panels, SimpleScreen};
+use ui_layout::{CommonKey, KeyRoute, LeftTab, Panels, SimpleScreen, ToolItem};
 use view_mode::{ViewMode, wheel_zoom, zoom_in, zoom_out};
 use viewer::{Job, Viewer};
 
@@ -104,6 +104,12 @@ struct PdfApp {
     attachments: Option<Result<Vec<Attachment>, ppew_pdfcore::load::OpenError>>,
     save: attachments_ui::SaveState,
     focus: FocusHandle,
+    /// ダイアログの箱（Tab をその中に留める）。
+    modal_focus: FocusHandle,
+    /// 道具バーの下に開いている道具の名前（ページ・署名）。
+    tool_menu: Option<&'static str>,
+    /// 暗号化した PDF の帯の文（このときは編集できない）。
+    lock: Option<&'static str>,
     /// 検索欄・ページ番号欄の焦点（Tab で入れる。入力欄のキーはその欄に焦点があるときだけ扱う）。
     search_focus: FocusHandle,
     page_focus: FocusHandle,
@@ -172,7 +178,11 @@ impl PdfApp {
             actions: Vec::new(),
             attachments: None,
             save: attachments_ui::SaveState::Idle,
-            focus: cx.focus_handle(),
+            // 入力欄もこの焦点で打つので、Tab で戻れるようにする。
+            focus: cx.focus_handle().tab_stop(true),
+            modal_focus: cx.focus_handle(),
+            tool_menu: None,
+            lock: None,
             search_focus: cx.focus_handle().tab_stop(true),
             page_focus: cx.focus_handle().tab_stop(true),
             focused: false,
@@ -209,7 +219,7 @@ impl PdfApp {
         if self.saving {
             reader_mode::Mode::Saving
         } else {
-            reader_mode::Mode::from_reader(self.panels.reader)
+            reader_mode::Mode::from_reader(self.panels.reader || self.lock.is_some())
         }
     }
 
@@ -281,7 +291,7 @@ impl PdfApp {
                         app.field = Field::Password;
                         State::Locked {
                             data,
-                            dialog: Box::new(PasswordDialog::new(Purpose::Open)),
+                            dialog: Box::new(PasswordDialog::new()),
                         }
                     }
                     Err(text) => State::Failed(text),
@@ -328,7 +338,7 @@ impl PdfApp {
         self.load_signatures(cx);
     }
 
-    /// 署名の検証は裏で行う。開く・保存・署名のたびに読み直す。
+    /// 署名の検証と暗号化の確認は裏で行う。開く・保存・署名のたびに読み直す。
     fn load_signatures(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.path.clone() else {
             return;
@@ -337,18 +347,25 @@ impl PdfApp {
         self.signatures_gen += 1;
         let generation = self.signatures_gen;
         cx.spawn(async move |this, cx| {
-            let r = cx
+            let (r, lock) = cx
                 .background_executor()
                 .spawn(async move {
                     match std::fs::read(&path) {
-                        Ok(data) => signature_ui::verify::check(&data),
-                        Err(_) => vec![inspector::Row::Note(signature_ui::verify::FAILED.into())],
+                        Ok(data) => (
+                            signature_ui::verify::check(&data),
+                            password_dialog::lock_notice(&data),
+                        ),
+                        Err(_) => (
+                            vec![inspector::Row::Note(signature_ui::verify::FAILED.into())],
+                            None,
+                        ),
                     }
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 if app.signatures_gen == generation {
                     app.signatures = r;
+                    app.lock = lock;
                     cx.notify();
                 }
             });
@@ -762,6 +779,20 @@ impl PdfApp {
         let cmd = ks.modifiers.secondary(cx);
         let key = ks.key.as_str();
         let ready = matches!(self.state, State::Ready(_));
+        if self.palette.is_none() {
+            let composing = self.active_input().is_some_and(|i| i.is_composing());
+            let on_button = ![&self.focus, &self.search_focus, &self.page_focus]
+                .iter()
+                .any(|h| h.is_focused(window));
+            let (shift, alt) = (ks.modifiers.shift, ks.modifiers.alt);
+            match ui_layout::common_key(key, cmd, shift, alt, composing, on_button) {
+                Some(CommonKey::FocusNext) => return self.on_tab(false, window, cx),
+                Some(CommonKey::FocusPrev) => return self.on_tab(true, window, cx),
+                // 押すのは GPUI（キーを離したとき）。
+                Some(CommonKey::ButtonPress) => return,
+                None => {}
+            }
+        }
         if self.merge.is_some() && !(cmd && key == "q") {
             self.merge_key(event, window, cx);
             return;
@@ -773,6 +804,7 @@ impl PdfApp {
         // パスワードや署名の設定を入力中は ⌘Q 以外を下の画面へ通さない（⌘F の後の文字が検索欄に入る）。
         let modal = self.field == Field::Password
             || self.sigui.register.is_some()
+            || self.sigui.menu.is_some()
             || self
                 .sign
                 .as_ref()
@@ -857,13 +889,6 @@ impl PdfApp {
                     window.remove_window();
                 }
             }
-            // 欄の列の端を出る Tab は握りつぶさず、標準の焦点移動（リンクボタン・検索欄・ページ欄）へ。
-            (false, "tab") if self.form.fillable() && !self.form.info.fields.is_empty() => {
-                if self.form_tab(ks.modifiers.shift, cx) {
-                    cx.stop_propagation();
-                }
-                return;
-            }
             (false, "]" | "[") if self.annot.tool.is_none() => self.select_step(key == "]", cx),
             (false, "left" | "right" | "up" | "down")
                 if self.annot.selected.is_some() && self.annot.tool.is_none() =>
@@ -895,6 +920,172 @@ impl PdfApp {
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    /// ダイアログを開いている（Tab を中に留める）。
+    fn modal_open(&self) -> bool {
+        matches!(self.state, State::Locked { .. })
+            || self.merge.is_some()
+            || self.text.edit.is_some()
+            || self.sigui.register.is_some()
+            || self.sigui.menu.is_some()
+            || self
+                .sign
+                .as_ref()
+                .is_some_and(|f| f.stage == sign_ui::Stage::Setup)
+    }
+
+    /// Tab / Shift+Tab: フォームの欄、なければ次のボタン・欄へ。ダイアログ中はその中だけを回る。
+    fn on_tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        cx.notify();
+        let at_root = self.focus.is_focused(window);
+        // 署名の設定は、まずパスワードと名前の欄を行き来する。
+        if at_root
+            && let Some(f) = &mut self.sign
+            && f.stage == sign_ui::Stage::Setup
+        {
+            match (f.focus, back) {
+                (sign_ui::Focus::Password, false) => {
+                    f.focus = sign_ui::Focus::Name;
+                    return;
+                }
+                (sign_ui::Focus::Name, true) => {
+                    f.focus = sign_ui::Focus::Password;
+                    return;
+                }
+                _ => {}
+            }
+        }
+        let modal = self.modal_open();
+        // 欄の列の端を出る Tab は、下の焦点移動へ。
+        if !modal
+            && at_root
+            && self.form.fillable()
+            && !self.form.info.fields.is_empty()
+            && self.form_tab(back, cx)
+        {
+            return;
+        }
+        let input = matches!(
+            self.field,
+            Field::Password | Field::Sign | Field::SigName | Field::Merge | Field::Text
+        );
+        // shortcut: 窓の Tab の順を回して箱の中を探す（上限つき）。gpui に焦点の閉じ込めができたら置き換える。
+        for _ in 0..1000 {
+            if back {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            if !modal
+                || self.modal_focus.contains_focused(window, cx)
+                || (input && self.focus.is_focused(window))
+            {
+                break;
+            }
+        }
+        if self.focus.is_focused(window)
+            && let Some(f) = &mut self.sign
+        {
+            f.focus = if back {
+                sign_ui::Focus::Name
+            } else {
+                sign_ui::Focus::Password
+            };
+        }
+    }
+
+    /// ダイアログの箱。箱の中の地を押しても、入力欄の焦点を保つ。
+    fn modal_card<E: InteractiveElement>(&self, card: E, cx: &mut Context<Self>) -> E {
+        card.track_focus(&self.modal_focus).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|app, _, window, cx| {
+                // ボタンが先に焦点を取ったときはそのまま。
+                if !window.default_prevented() {
+                    window.focus(&app.focus, cx);
+                    window.prevent_default();
+                }
+            }),
+        )
+    }
+
+    /// 道具バーの「フォーム」: 次の欄へ入る。
+    fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tool_menu = None;
+        if self.form.fillable() && !self.form.info.fields.is_empty() {
+            // 最後の欄の次は先頭へ。
+            if !self.form_tab(false, cx) {
+                self.form_tab(false, cx);
+            }
+        } else {
+            self.annot.status = Some("この PDF には記入できる欄がありません");
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn tool_item(
+        &mut self,
+        item: ToolItem,
+        at: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tool_menu = None;
+        match item {
+            ToolItem::PageOps => self.page_menu_open(at, cx),
+            ToolItem::PageList => {
+                self.tab = LeftTab::Pages;
+                if !self
+                    .panels
+                    .left_visible(window.viewport_size().width.into())
+                {
+                    self.panels.toggle_left();
+                }
+            }
+            ToolItem::Split => self.split_open(window, cx),
+            ToolItem::Merge => self.merge_open(window, cx),
+            ToolItem::Sign => self.sign_start(window, cx),
+            ToolItem::PlaceSignature => self.sig_open_menu(cx),
+            ToolItem::RegisterSignature => self.sig_open_register(window, cx),
+        }
+        cx.notify();
+    }
+
+    fn tool_bar_items(&self, tool: &str, cx: &mut Context<Self>) -> gpui::Div {
+        let mut bar = div()
+            .flex_none()
+            .min_h(px(28.0))
+            .px_2()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .bg(theme::PANEL)
+            .border_b_1()
+            .border_color(theme::BORDER);
+        for (i, &(item, label)) in ui_layout::sub_items(tool).iter().enumerate() {
+            bar = bar.child(panel::button(("tool-item", i), label).on_click(cx.listener(
+                move |app, e: &gpui::ClickEvent, window, cx| {
+                    app.tool_item(item, e.position(), window, cx)
+                },
+            )));
+        }
+        bar
+    }
+
+    /// 右パネルが見えないときの状態の帯（保存中・署名しました など）。
+    fn status_notice(&self, right_visible: bool, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let t = ui_layout::status_bar(self.annot.status, right_visible)?;
+        Some(notice::bar().child(notice::body(t)).child(
+            notice::close_button("status-close", "閉じる").on_click(cx.listener(
+                |app, _, _, cx| {
+                    app.annot.status = None;
+                    cx.notify();
+                },
+            )),
+        ))
     }
 
     /// 道具を選んでいないとき、現在のページの新規注釈を順に選ぶ（`]` / `[`）。
@@ -1563,7 +1754,7 @@ impl PdfApp {
                 .absolute()
                 .size_full(),
             );
-        div()
+        let card = div()
             .size_full()
             .flex()
             .flex_col()
@@ -1591,7 +1782,8 @@ impl PdfApp {
                         panel::button("pw-cancel", "キャンセル")
                             .on_click(cx.listener(|app, _, _, cx| app.password_cancel(cx))),
                     ),
-            )
+            );
+        self.modal_card(card, cx)
     }
 
     /// 読み込み中・失敗の単純な画面（エラー文と「閉じる」だけ）。
@@ -1819,11 +2011,25 @@ impl PdfApp {
                 "OCR" => b
                     .when(self.ocr.open, |b| b.bg(theme::ACCENT))
                     .on_click(cx.listener(|app, _, _, cx| app.ocr_toggle(cx))),
-                "署名" => b.on_click(cx.listener(|app, _, _, cx| app.sig_open_menu(cx))),
+                "フォーム" => {
+                    b.on_click(cx.listener(|app, _, window, cx| app.open_form(window, cx)))
+                }
+                "署名" | "ページ" => {
+                    let name = *name;
+                    b.when(self.tool_menu == Some(name), |b| b.bg(theme::ACCENT))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.text_off();
+                            app.annot.menu = false;
+                            app.annot.tool = None;
+                            app.tool_menu = (app.tool_menu != Some(name)).then_some(name);
+                            cx.notify();
+                        }))
+                }
                 "注釈" => b
                     .when(self.annot.menu, |b| b.bg(theme::ACCENT))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.text_off();
+                        app.tool_menu = None;
                         app.annot.menu = !app.annot.menu;
                         if !app.annot.menu {
                             app.annot.tool = None;
@@ -2251,6 +2457,7 @@ impl Render for PdfApp {
         let root = if self.panels.toolbar_visible() {
             root.child(self.toolbar(narrow, cx))
                 .when(self.annot.menu, |r| r.child(self.annot_tools(cx)))
+                .children(self.tool_menu.map(|t| self.tool_bar_items(t, cx)))
                 .children(self.text_bar())
                 .children(self.ocr_bar(cx))
         } else {
@@ -2275,6 +2482,8 @@ impl Render for PdfApp {
             )
         };
         root.children(self.error_bar(cx))
+            .children(self.lock.map(|t| notice::bar().child(notice::body(t))))
+            .children(self.status_notice(rv, cx))
             .children(self.form_banner(cx))
             .child(body)
             .children(self.page_menu(window, cx))
@@ -2300,6 +2509,11 @@ fn open_window(path: Option<PathBuf>, cx: &mut App) -> bool {
         },
         move |window, cx| {
             let view = cx.new(|cx| PdfApp::new(path, cx));
+            // 焦点のあるボタンが消えたら根に戻す（キーが届かなくなる）。
+            view.update(cx, |_, cx| {
+                cx.on_focus_lost(window, |app, window, cx| window.focus(&app.focus, cx))
+                    .detach();
+            });
             // 閉じるボタン・⌘Q: 未保存なら確認してから閉じる。
             let weak = view.downgrade();
             window.on_window_should_close(cx, move |window, cx| {

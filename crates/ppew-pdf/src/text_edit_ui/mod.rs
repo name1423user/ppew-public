@@ -24,7 +24,7 @@ pub const UNSUPPORTED_TEXT: &str = "この部分の文字は編集できませ�
 pub const UNREADABLE_TEXT: &str = "読み取れない文字があるので、この部分は編集できません";
 pub const SAVE_FIRST_TEXT: &str =
     "未保存の変更があります。先に保存（⌘S）してから文字を編集してください";
-pub const NO_PATH_TEXT: &str = "パスワード付きの PDF は、文字の編集ができません";
+pub const NO_PATH_TEXT: &str = crate::sign_cert_ui::ENCRYPTED_TEXT;
 pub const BUSY_TEXT: &str = "保存中は文字を編集できません";
 
 /// ファイルを読み、1ページの編集の単位を返す。適用は同じバイト列に対して行う。
@@ -67,6 +67,8 @@ pub enum Applied {
         bytes: Vec<u8>,
         /// 元のファイルの署名が無効になる（書く前に確認する）。
         signed: bool,
+        /// 編集の知らせ（消し切れなかった・1行ずつ）。
+        notice: Option<&'static str>,
     },
 }
 
@@ -89,15 +91,16 @@ pub fn apply(
         SaveError::Open(OpenError::Password) => NO_PATH_TEXT,
         _ => UNSUPPORTED_TEXT,
     };
-    let edited =
+    let (edited, notice) =
         match edit_block_checked(data, page, block, text, style, &limits).map_err(failed)? {
             EditResult::Overflow { .. } => return Ok(Applied::Overflow),
-            EditResult::Applied(o) => o.bytes,
+            EditResult::Applied(o) => (o.bytes, o.notice),
         };
     let saved = save_document(SaveRequest::Text(&edited), &limits).map_err(failed)?;
     Ok(Applied::Built {
         bytes: saved.bytes,
         signed: saved.signed,
+        notice,
     })
 }
 

@@ -67,7 +67,7 @@ fn text_edit_ui_apply_rewrites_or_reports() {
         apply(&data, 0, &b[0], "a\u{FFFD}", style()).unwrap_err(),
         UNREADABLE_TEXT
     );
-    let Ok(Applied::Built { bytes, signed }) = apply(&data, 0, &b[0], "short", style()) else {
+    let Ok(Applied::Built { bytes, signed, .. }) = apply(&data, 0, &b[0], "short", style()) else {
         panic!("適用できない");
     };
     assert!(!signed);

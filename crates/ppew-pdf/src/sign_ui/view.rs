@@ -28,6 +28,11 @@ impl PdfApp {
             cx.notify();
             return;
         }
+        if self.lock.is_some() {
+            self.error = Some(crate::sign_cert_ui::ENCRYPTED_TEXT);
+            cx.notify();
+            return;
+        }
         self.error = None;
         self.annot.tool = None;
         self.sign = Some(SignFlow::new());
@@ -127,7 +132,7 @@ impl PdfApp {
         cx.notify();
     }
 
-    /// 署名の設定中のキー。扱ったら `true`。Esc は中止、Tab は欄の切り替え、Enter は次へ。
+    /// 署名の設定中のキー。扱ったら `true`。Esc は中止、Enter は次へ（Tab は `on_tab`）。
     pub(crate) fn sign_key(
         &mut self,
         event: &KeyDownEvent,
@@ -147,14 +152,6 @@ impl PdfApp {
             return stage == Stage::Running;
         }
         match key {
-            "tab" => {
-                if let Some(f) = &mut self.sign {
-                    f.focus = match f.focus {
-                        Focus::Password => Focus::Name,
-                        Focus::Name => Focus::Password,
-                    };
-                }
-            }
             "enter" if !self.sign_composing() => self.sign_next(window, cx),
             _ => {
                 let Some(input) = self.sign.as_mut().and_then(SignFlow::input_mut) else {
@@ -567,7 +564,7 @@ impl PdfApp {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(card),
+                .child(self.modal_card(card, cx)),
         )
     }
 }

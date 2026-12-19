@@ -529,7 +529,7 @@ impl PdfApp {
                                 .on_click(cx.listener(|app, _, _, cx| app.sig_close(cx))),
                         ),
                 );
-            return Some(Self::sig_modal(card));
+            return Some(Self::sig_modal(self.modal_card(card, cx)));
         }
         if let Some(items) = &self.sigui.menu {
             let mut rows = div().flex().flex_col().gap_1();
@@ -588,7 +588,7 @@ impl PdfApp {
                                 .on_click(cx.listener(|app, _, _, cx| app.sig_close(cx))),
                         ),
                 );
-            return Some(Self::sig_modal(card));
+            return Some(Self::sig_modal(self.modal_card(card, cx)));
         }
         let pl = self.sigui.placing.as_ref()?;
         Some(

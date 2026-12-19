@@ -17,7 +17,7 @@ use ppew_pdfcore::load::{
 use ppew_pdfcore::outline::{OutlineItem, OutlineOptions, outline as read_outline};
 use ppew_pdfcore::render::{RenderedPage, page_size, render_page};
 use ppew_pdfcore::search::{SearchHit, SearchOptions, search as search_pdf};
-use ppew_pdfcore::text_edit::{TextLine, page_text_blocks};
+use ppew_pdfcore::text_edit::{TextLine, page_text_blocks_with_invisible};
 use zeroize::Zeroizing;
 
 /// 開けなかったときの文言（SPEC AC-025）。理由に資料の文字を入れない。
@@ -82,7 +82,7 @@ pub type AttachmentsFn = dyn Fn() -> Result<Vec<Attachment>, OpenError> + Send +
 /// 添付の中身を取り出す（開かない。保存は画面側）。
 pub type ExtractFn = dyn Fn(&Attachment) -> Result<Vec<u8>, OpenError> + Send + Sync;
 
-/// 1ページの文字の行（注釈の文字の選択用。検索と同じ `page_text_blocks`）。裏のスレッドから呼ぶ。
+/// 1ページの文字の行（注釈の文字の選択用。OCR の見えない文字も含む）。裏のスレッドから呼ぶ。
 pub type TextLinesFn = dyn Fn(usize) -> Result<Vec<TextLine>, OpenError> + Send + Sync;
 
 /// 開いた文書: 各ページの大きさ（pt）と、描く・検索する・しおりを読む関数。
@@ -161,7 +161,7 @@ fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc
     }
     let (p, lp) = (Arc::clone(&pdf), Arc::clone(&pdf));
     let text_lines: Arc<TextLinesFn> = Arc::new(move |i| {
-        let blocks = page_text_blocks(&lp, i, &Limits::default())?;
+        let blocks = page_text_blocks_with_invisible(&lp, i, &Limits::default())?;
         Ok(blocks.into_iter().flat_map(|b| b.lines).collect())
     });
     let render: Arc<RenderFn> = Arc::new(move |i, scale| render_page(&p, i, scale, &limits));
