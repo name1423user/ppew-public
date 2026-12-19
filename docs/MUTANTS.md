@@ -182,3 +182,4 @@
 | crates/ppew-pdfcore/src/pages.rs | `flatten`（子の深さ `depth + 1` の `*`） | equivalent | 手前の `open_lopdf` の下見が同じ木・同じ上限で先に `Nesting` にする（境目は `pages_nesting_limit_is_exact`）（PD-M4-3e-a） |
 | crates/ppew-pdfcore/src/text_edit/mod.rs | `draw_glyph_run`（`big = size > 0.1`） | untested | 大きさがちょうど 0.1 pt になる行列は作れない（0.1 Tf は丸めで 0.1 を超える） |
 | crates/ppew-pdfcore/src/text_edit/mod.rs | `draw_glyph_run`（`forward = a > 0.0`） | equivalent | a = 0 なら `b.abs() < 0.02 * a` が偽なので `>=` でも同じ |
+| crates/ppew-pdfcore/src/text_edit/edit.rs | `advance_of`（`unit.abs() < 1e-6` の `<=`） | equivalent | `\|a\| >= 1e-4` なので unit が 1e-6 近くなら 2^-66 の倍数。1e-6 の f64 はそうでないのでちょうどにならない（PD-M4-3e） |
