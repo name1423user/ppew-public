@@ -300,6 +300,7 @@ impl PdfApp {
         self.sign = None;
         self.field = Field::None;
         self.backed_up = true;
+        self.rebase();
         self.recent_certs.add(cert.clone());
         match (doc, &mut self.state) {
             (Some(doc), State::Ready(old)) => {

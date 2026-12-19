@@ -3,6 +3,7 @@
 //! 署名は追記保存。元ファイルは控えを作ってから、一時ファイル経由で差し替える。
 //! パスワード・.p12 の中身は `Zeroizing` で持ち、ログ・文言・`Debug` に出さない。
 
+use ppew_ui::files::Stamp;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -13,7 +14,8 @@ use ppew_pdfcore::sign::{SignError, SignRequest, SignTime, read_cert_summary, si
 use ppew_ui::line_input::LineInput;
 use zeroize::Zeroizing;
 
-use crate::annotate_ui::{PageGeom, make_backup, write_replace};
+use crate::annotate_ui::PageGeom;
+use crate::autosave::{CHANGED_TEXT, Fail, make_backup, replace};
 use crate::sign_cert_ui::{CertDialog, CertSummary, Day, ENCRYPTED_TEXT, Submit};
 
 pub const KEYCHAIN_DELETE_FAILED: &str = "キーチェーンの登録を消せませんでした";
@@ -420,6 +422,7 @@ pub enum JobError {
 /// 追記の順は 画像 → 署名（署名の後に足すと署名が壊れるので、署名は最後）。
 pub fn sign_and_write(job: SignJob) -> Result<(), JobError> {
     let limits = Limits::default();
+    let known;
     let out = {
         let p12 = read_limited(&job.cert_path, limits.max_p12_bytes)?;
         let s = read_cert_summary(&p12, &job.password, &limits).map_err(JobError::Sign)?;
@@ -434,6 +437,7 @@ pub fn sign_and_write(job: SignJob) -> Result<(), JobError> {
         if summary.expired(job.today) {
             return Err(JobError::Expired(summary));
         }
+        known = Stamp::read(&job.path);
         let mut data = std::fs::read(&job.path).map_err(|_| JobError::Io(READ_TEXT))?;
         let (page, rect, field) = match &job.target {
             Target::Field(f) => (f.page, f.rect, Some(f.name.as_str())),
@@ -491,7 +495,12 @@ pub fn sign_and_write(job: SignJob) -> Result<(), JobError> {
     if job.backup {
         make_backup(&job.path).map_err(|_| JobError::Io(BACKUP_TEXT))?;
     }
-    write_replace(&job.path, &out).map_err(|_| JobError::Io(WRITE_TEXT))
+    replace(&job.path, known, &out).map(|_| ()).map_err(|e| {
+        JobError::Io(match e {
+            Fail::Changed => CHANGED_TEXT,
+            Fail::Io => WRITE_TEXT,
+        })
+    })
 }
 
 /// 大きさを先に確かめてから読む（.p12 は鍵を含むので消える入れ物に入れる）。
