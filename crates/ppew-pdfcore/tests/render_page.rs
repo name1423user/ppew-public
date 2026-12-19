@@ -207,3 +207,10 @@ fn render_page_geometry_reports_origin_and_rotation() {
     );
     assert!(ppew_pdfcore::render::page_geometry(&pdf, 9).is_err());
 }
+
+#[test]
+fn render_page_size_rejects_when_only_one_side_is_too_long() {
+    let pdf = open(doc(b"", "", vec![]));
+    // 200×100 の400倍。高さ 40000 は収まるが幅 80000 は u16 を超える。
+    assert_eq!(page_size(&pdf, 0, 400.0), Err(OpenError::Invalid));
+}

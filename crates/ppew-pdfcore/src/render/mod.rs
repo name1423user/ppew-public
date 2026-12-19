@@ -78,6 +78,7 @@ fn size_of(page: &Page<'_>, scale: f32) -> Result<(u32, u32), OpenError> {
         f64::from(h) * f64::from(scale),
     );
     let ok = |v: f64| v.is_finite() && v >= 1.0 && v <= f64::from(u16::MAX);
+    // mutants: equivalent — 倍率0は幅が0になり `ok` が落とすので `scale > 0.0` は `>=` でも同じ
     if !(scale.is_finite() && scale > 0.0 && ok(w.ceil()) && ok(h.ceil())) {
         return Err(OpenError::Invalid);
     }
