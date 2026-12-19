@@ -507,7 +507,7 @@ fn values_save_changes_picks_the_right_spec_per_kind_and_geometry() {
 
 #[test]
 fn values_save_changes_deletes_kinds_it_cannot_create() {
-    // 文字・スタンプは足せないが、削除だけはできる（種類や形に関わらず /Annots から外す）。
+    // 文字・スタンプの削除は、種類や形に関わらず /Annots から外す。
     for kind in [AnnotationKind::FreeText, AnnotationKind::Stamp] {
         let mut m = model();
         let mut e = Entry::existing((7, 0), ann(kind, [50.0, 770.0, 200.0, 790.0]));
@@ -544,7 +544,7 @@ fn values_save_changes_creates_freetext_and_stamp() {
     st.style = Some(plain(1.0));
     m.add_annotation(st).unwrap();
     let mut named = ann(AnnotationKind::Stamp, [50.0, 300.0, 250.0, 340.0]);
-    named.contents = "Approved".into();
+    named.contents = "APPROVED".into(); // 表示の文字でも選べる
     m.add_annotation(named).unwrap();
 
     let saved = saved_last(&m);
@@ -623,5 +623,8 @@ fn values_text_and_stamp_stay_upright_on_rotated_pages() {
             [0.0, 0.0, 40.0, 200.0]
         };
         assert_eq!(bbox, want, "{deg}");
+        let st = ann(AnnotationKind::Stamp, a.rect);
+        let saved = append_stamp(&data, &st, "Draft", FONT, "F", &Limits::default()).unwrap();
+        assert!(last_ap(&saved).1.has(b"Matrix"), "{deg}");
     }
 }
