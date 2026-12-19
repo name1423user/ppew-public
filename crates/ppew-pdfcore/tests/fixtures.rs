@@ -209,6 +209,18 @@ pub fn text_page(content: &str) -> Vec<u8> {
     )
 }
 
+/// フォントの辞書・Page 辞書に足す文字列を指定する1ページ。
+#[allow(dead_code)]
+pub fn page_with(content: &str, font: &str, page_extra: &str) -> Vec<u8> {
+    doc(
+        &[content.as_bytes().to_vec()],
+        &format!("/Font << /F1 << {font} >> >>"),
+        |_| page_extra.to_string(),
+        "",
+        vec![],
+    )
+}
+
 /// `size` pt で `lines` を `x` から `leading` 間隔で下へ並べる内容（Helvetica）。
 pub fn lines_at(x: i32, top: i32, size: i32, leading: i32, lines: &[&str]) -> String {
     let mut s = String::new();

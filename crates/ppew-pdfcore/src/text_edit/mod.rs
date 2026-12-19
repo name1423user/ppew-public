@@ -95,11 +95,15 @@ impl<'a> Device<'a> for Collector {
             let t: Affine = props.transform * pg.transform();
             let [a, b, c, d, e, f] = t.as_coeffs();
             let size = c.hypot(d) * 1000.0;
-            if !(size.is_finite() && size > 0.1 && e.is_finite() && f.is_finite()) {
+            // mutants: untested — 大きさがちょうど 0.1 pt になる行列は作れない（0.1 Tf は丸めで 0.1 を超える）
+            let big = size > 0.1;
+            if !(size.is_finite() && big && e.is_finite() && f.is_finite()) {
                 continue;
             }
             // 上下左右とも反っていない向き（y は下向きなので d < 0）だけを横書きとみなす。
-            upright &= a > 0.0 && d < 0.0 && b.abs() < 0.02 * a;
+            // mutants: equivalent — a = 0 なら b.abs() < 0.02 * a が偽なので a >= 0.0 と同じ
+            let forward = a > 0.0;
+            upright &= forward && d < 0.0 && b.abs() < 0.02 * a;
             let (text, unmapped) = match pg.as_unicode() {
                 Some(BfString::Char(ch)) => (ch.to_string(), false),
                 Some(BfString::String(s)) => (s, false),
@@ -324,4 +328,124 @@ fn continues(g: &[TextLine], l: &TextLine) -> bool {
     };
     let edge = g.iter().map(|x| x.x1).fold(f64::NEG_INFINITY, f64::max);
     left_ok && prev.x1 >= edge - 3.0 * size
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn g(x: f64, end: f64, y: f64, text: &str) -> G {
+        G {
+            text: text.into(),
+            x,
+            end,
+            y,
+            size: 10.0,
+            unmapped: false,
+        }
+    }
+
+    fn shape(gs: Vec<G>) -> Vec<(EditUnit, String)> {
+        blocks_from(gs, Vec::new())
+            .into_iter()
+            .map(|b| {
+                let t: Vec<&str> = b.lines.iter().map(|l| l.text.as_str()).collect();
+                (b.unit, t.join("/"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn blocks_from_rows_overlap_and_gaps() {
+        use EditUnit::{Paragraph as P, SingleLine as S};
+        let two = |a: G, b: G| shape(vec![a, b]);
+        let a = || g(0.0, 10.0, 100.0, "a");
+        // 同じ行とみなす高さの差は大きさの 0.3 倍まで。
+        assert_eq!(two(a(), g(10.0, 20.0, 102.9, "b")), [(P, "ab".to_string())]);
+        assert_eq!(two(a(), g(10.0, 20.0, 103.5, "b")).len(), 2);
+        // 重なりは前の字の右端から半分を超えて戻ったとき。
+        assert_eq!(two(a(), g(5.0, 15.0, 100.0, "b")), [(P, "ab".to_string())]);
+        assert_eq!(two(a(), g(4.9, 15.0, 100.0, "b")), [(S, "ab".to_string())]);
+        assert_eq!(two(a(), g(7.0, 17.0, 100.0, "b")), [(P, "ab".to_string())]);
+        // 大きさの 2 倍を超える隙間で分ける。
+        assert_eq!(
+            two(a(), g(30.0, 40.0, 100.0, "b")),
+            [(P, "a b".to_string())]
+        );
+        assert_eq!(
+            two(a(), g(30.5, 40.0, 100.0, "b")),
+            [(S, "a".to_string()), (S, "b".to_string())]
+        );
+    }
+
+    #[test]
+    fn line_of_inserts_spaces_past_a_quarter_em() {
+        let text = |x: f64, first: &str, next: &str| {
+            line_of(&[g(90.0, 100.0, 0.0, first), g(x, x + 10.0, 0.0, next)]).text
+        };
+        assert_eq!(text(102.5, "a", "b"), "ab");
+        assert_eq!(text(103.0, "a", "b"), "a b");
+        assert_eq!(text(101.0, "a", "b"), "ab");
+        assert_eq!(text(103.0, "a ", "b"), "a b");
+        assert_eq!(text(103.0, "a", " b"), "a b");
+    }
+
+    fn line(x0: f64, x1: f64, baseline: f64, font_size: f64) -> TextLine {
+        TextLine {
+            text: String::new(),
+            x0,
+            x1,
+            baseline,
+            font_size,
+        }
+    }
+
+    #[test]
+    fn continues_second_line_boundaries() {
+        let ok = |size: f64, l: TextLine| continues(&[line(0.0, 20.0, 0.0, size)], &l);
+        // 大きさの差は 5% まで。
+        assert!(ok(20.0, line(0.0, 20.0, 24.0, 21.0)));
+        assert!(ok(20.0, line(0.0, 20.0, 24.0, 20.5)));
+        assert!(!ok(20.0, line(0.0, 20.0, 24.0, 21.5)));
+        // 行の間隔は 0.8〜1.8 倍。
+        for (gap, want) in [
+            (5.0, false),
+            (7.0, false),
+            (8.0, true),
+            (9.0, true),
+            (18.0, true),
+            (19.0, false),
+        ] {
+            assert_eq!(ok(10.0, line(0.0, 20.0, gap, 10.0)), want, "{gap}");
+        }
+        // 前の行の右端より右から始まる行は続かない。
+        assert!(ok(10.0, line(20.0, 40.0, 12.0, 10.0)));
+        assert!(!ok(10.0, line(21.0, 40.0, 12.0, 10.0)));
+        // 1行目の字下げは大きさの 3 倍まで。
+        let far = continues(
+            &[line(100.0, 300.0, 0.0, 10.0)],
+            &line(140.0, 300.0, 12.0, 10.0),
+        );
+        assert!(!far);
+    }
+
+    #[test]
+    fn continues_third_line_boundaries() {
+        // 本文は左 100・間隔 10・大きさ 10。
+        let g = [
+            line(100.0, 200.0, 0.0, 10.0),
+            line(100.0, 200.0, 10.0, 10.0),
+        ];
+        for (x0, gap, want) in [
+            (100.0, 10.0, true),
+            (100.0, 11.0, true),
+            (100.0, 12.0, false),
+            (103.0, 10.0, true),
+            (108.0, 10.0, false),
+            (110.0, 10.0, false),
+        ] {
+            let l = line(x0, 200.0, 10.0 + gap, 10.0);
+            assert_eq!(continues(&g, &l), want, "{x0} {gap}");
+        }
+    }
 }
