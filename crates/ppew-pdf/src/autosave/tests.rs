@@ -100,10 +100,16 @@ fn external_change_close_saves_waits_or_asks() {
     use External::{Changed, Missing, None as Same};
     assert_eq!(
         close_action(false, false, false, Changed, true),
-        Close::Close
+        CloseStep::Close
     );
-    assert_eq!(close_action(false, true, false, Same, false), Close::Wait);
-    assert_eq!(close_action(true, false, false, Same, false), Close::Save);
+    assert_eq!(
+        close_action(false, true, false, Same, false),
+        CloseStep::Wait
+    );
+    assert_eq!(
+        close_action(true, false, false, Same, false),
+        CloseStep::Save
+    );
     for (reader, external, failed) in [
         (false, Changed, false),
         (false, Missing, false),
@@ -112,7 +118,7 @@ fn external_change_close_saves_waits_or_asks() {
     ] {
         assert!(matches!(
             close_action(true, false, reader, external, failed),
-            Close::Ask(_)
+            CloseStep::Ask(_)
         ));
     }
     assert!(can_overwrite(Changed, false));

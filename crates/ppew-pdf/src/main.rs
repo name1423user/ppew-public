@@ -281,10 +281,10 @@ impl PdfApp {
             self.save_failed,
         );
         match action {
-            autosave::Close::Close => return true,
-            autosave::Close::Wait => self.close_after_save = true,
-            autosave::Close::Save => self.save_then(window, true, cx),
-            autosave::Close::Ask(why) => self.ask_close(why, window, cx),
+            autosave::CloseStep::Close => return true,
+            autosave::CloseStep::Wait => self.close_after_save = true,
+            autosave::CloseStep::Save => self.save_then(window, true, cx),
+            autosave::CloseStep::Ask(why) => self.ask_close(why, window, cx),
         }
         false
     }

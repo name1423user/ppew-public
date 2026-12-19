@@ -38,7 +38,7 @@ const WHY_FAILED: &str = "保存できませんでした。残すなら別名で
 
 /// 閉じるときにすること。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Close {
+pub enum CloseStep {
     Close,
     /// 書いている最中。終わってから決め直す。
     Wait,
@@ -55,19 +55,19 @@ pub fn close_action(
     reader: bool,
     external: External,
     failed: bool,
-) -> Close {
+) -> CloseStep {
     if writing {
-        Close::Wait
+        CloseStep::Wait
     } else if !changed {
-        Close::Close
+        CloseStep::Close
     } else if let Some(why) = external.message() {
-        Close::Ask(why)
+        CloseStep::Ask(why)
     } else if reader {
-        Close::Ask(WHY_READER)
+        CloseStep::Ask(WHY_READER)
     } else if failed {
-        Close::Ask(WHY_FAILED)
+        CloseStep::Ask(WHY_FAILED)
     } else {
-        Close::Save
+        CloseStep::Save
     }
 }
 
