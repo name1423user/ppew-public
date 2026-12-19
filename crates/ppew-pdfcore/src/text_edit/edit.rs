@@ -147,6 +147,7 @@ fn advance_of(xs: &[f64]) -> Advance {
     let unit = xs[2 * n] - xs[n] - a;
     if a.abs() < 1e-4 {
         Some((0.0, 0.0))
+        // mutants: equivalent — |a| >= 1e-4 なので unit が 1e-6 近くなら 2^-66 の倍数で、1e-6 ちょうどにならない
     } else if unit.abs() < 1e-6 {
         None
     } else {
@@ -735,6 +736,9 @@ mod tests {
         assert_eq!(advance_of(&[0.0, 20.0, 40.0]), None);
         assert_eq!(advance_of(&[0.0, 20.0]), None);
         assert_eq!(advance_of(&[]), None);
+        // 始点が 0 でなくても差で測る。位置合わせなしと見るのは 1e-4 未満だけ。
+        assert_eq!(advance_of(&[3.0, 23.0, 53.0]), Some((20.0, -2000.0)));
+        assert_ne!(advance_of(&[0.0, 1e-4, 10.0]), Some((0.0, 0.0)));
     }
 
     #[test]
@@ -772,6 +776,32 @@ mod tests {
     fn normalized(content: &str) -> String {
         let c = Content::decode(content.as_bytes()).unwrap();
         String::from_utf8(c.encode().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn hide_probes_only_followed_text() {
+        let mut probed = 0;
+        let c = b"BT 1 0 0 1 50 700 Tm (a) Tj (b) Tj ET";
+        hide(c, &block(), 800.0, |_, n| {
+            probed = n;
+            Ok(vec![None; n])
+        })
+        .unwrap();
+        assert_eq!(probed, 1);
+    }
+
+    #[test]
+    fn hide_scales_tj_adjustment_by_size_and_tz() {
+        // 30 から、大きさ 10・横 200% の [-1000] で 20 進んで 50。
+        let c = "BT /F 10 Tf 200 Tz 1 0 0 1 30 700 Tm [-1000] TJ (a) Tj ET";
+        assert_eq!(run(c).1, 1);
+    }
+
+    #[test]
+    fn hide_keeps_actual_text_of_a_closed_span() {
+        let (out, n) = run("/S << /ActualText (k) >> BDC EMC BT 1 0 0 1 50 700 Tm (a) Tj ET");
+        assert_eq!(n, 1);
+        assert!(String::from_utf8(out).unwrap().contains("ActualText"));
     }
 
     #[test]
