@@ -235,6 +235,10 @@ impl PdfApp {
         if self.merge.as_ref().is_some_and(|d| d.busy) {
             return false;
         }
+        // 打ちかけの段落は、聞かずに捨てない。
+        if !self.close_ok && self.text_keep(cx) {
+            return false;
+        }
         if self.close_ok || !self.unsaved() {
             return true;
         }
@@ -774,6 +778,9 @@ impl PdfApp {
     }
 
     fn toggle_reader(&mut self, cx: &mut Context<Self>) {
+        if self.text_keep(cx) {
+            return;
+        }
         // 打ちかけの注釈は捨てずに確定する。
         self.annot_text_done(true, cx);
         let m = reader_mode::Mode::from_reader(self.panels.reader).toggled();
@@ -1407,6 +1414,10 @@ impl PdfApp {
         if self.saving || !mode.allows_save() || !matches!(self.state, State::Ready(_)) {
             return;
         }
+        // 保存の後は段落の入力欄を閉じるので、打ちかけがあれば先に決めてもらう。
+        if self.text_keep(cx) {
+            return;
+        }
         let Some(path) = self.path.clone() else {
             self.error = Some(ERR_NO_PATH);
             cx.notify();
@@ -1703,7 +1714,7 @@ impl PdfApp {
             let on = v.mode == mode;
             bar = bar.child(
                 panel::button(("mode", i), if on { mode.label_on() } else { mode.label() })
-                    .when(on, |b| b.bg(theme::ACCENT))
+                    .when(on, marked)
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.with_viewer(cx, |v, _| v.set_mode(mode));
                     })),
@@ -1859,6 +1870,7 @@ impl PdfApp {
         };
         let (entity, focus, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
         let busy = dialog.phase() == Phase::Checking;
+        let (before, after) = password_dialog::masked_split(dialog.input());
         let field = div()
             .relative()
             .w(px(280.0))
@@ -1868,8 +1880,7 @@ impl PdfApp {
             .items_center()
             .border_1()
             .border_color(theme::ACCENT)
-            .child(SharedString::from(dialog.masked()))
-            .child(div().flex_none().w(px(1.0)).h(px(14.0)).bg(theme::ACCENT))
+            .child(caret(before, after))
             .child(
                 canvas(
                     move |b, _, _| cell.set(Some(b)),
@@ -1888,6 +1899,7 @@ impl PdfApp {
             .justify_center()
             .gap_3()
             .child(div().text_color(theme::TEXT).child(dialog.prompt()))
+            .child(panel::hint("パスワード"))
             .child(field)
             .child(
                 div()
@@ -2008,6 +2020,12 @@ impl PdfApp {
                 let layout = layout.unwrap_or_default();
                 let off_x = ((vw - layout.width) / 2.0).max(0.0) - v.scroll.0;
                 let mut canvas = div().flex_1().min_h_0().relative().overflow_hidden();
+                // 署名の場所をドラッグしている間の範囲。
+                let drag = self
+                    .sign
+                    .as_ref()
+                    .and_then(|f| f.drag)
+                    .or_else(|| self.sigui.placing.as_ref().and_then(|p| p.drag));
                 for b in &layout.boxes {
                     // ページは PDF の色のまま（ダークにしない）。画像が来るまでは白。
                     let mut page = div()
@@ -2057,6 +2075,19 @@ impl PdfApp {
                                     .border_color(theme::ACCENT),
                             );
                         }
+                    }
+                    if let Some(d) = drag.filter(|d| d.page == b.page) {
+                        let [x0, y0, x1, y1] = d.rect();
+                        page = page.child(
+                            div()
+                                .absolute()
+                                .left(px(x0 * scale))
+                                .top(px(y0 * scale))
+                                .w(px((x1 - x0) * scale))
+                                .h(px((y1 - y0) * scale))
+                                .border_1()
+                                .border_color(theme::ACCENT),
+                        );
                     }
                     for lb in link_confirm::link_boxes(&self.actions, b.page, &geom, scale) {
                         let i = lb.index;
@@ -2147,18 +2178,21 @@ impl PdfApp {
             bar = bar.child(match *name {
                 "閲覧" => b.on_click(cx.listener(|app, _, _, cx| app.toggle_reader(cx))),
                 "文字" => b
-                    .when(self.text.on, |b| b.bg(theme::ACCENT))
+                    .when(self.text.on, marked)
                     .on_click(cx.listener(|app, _, _, cx| app.text_toggle(cx))),
                 "OCR" => b
-                    .when(self.ocr.open, |b| b.bg(theme::ACCENT))
+                    .when(self.ocr.open, marked)
                     .on_click(cx.listener(|app, _, _, cx| app.ocr_toggle(cx))),
                 "フォーム" => {
                     b.on_click(cx.listener(|app, _, window, cx| app.open_form(window, cx)))
                 }
                 "署名" | "ページ" => {
                     let name = *name;
-                    b.when(self.tool_menu == Some(name), |b| b.bg(theme::ACCENT))
+                    b.when(self.tool_menu == Some(name), marked)
                         .on_click(cx.listener(move |app, _, _, cx| {
+                            if app.text_keep(cx) {
+                                return;
+                            }
                             app.text_off();
                             app.annot.menu = false;
                             app.annot.tool = None;
@@ -2166,17 +2200,21 @@ impl PdfApp {
                             cx.notify();
                         }))
                 }
-                "注釈" => b
-                    .when(self.annot.menu, |b| b.bg(theme::ACCENT))
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.text_off();
-                        app.tool_menu = None;
-                        app.annot.menu = !app.annot.menu;
-                        if !app.annot.menu {
-                            app.annot.tool = None;
-                        }
-                        cx.notify();
-                    })),
+                "注釈" => {
+                    b.when(self.annot.menu, marked)
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            if app.text_keep(cx) {
+                                return;
+                            }
+                            app.text_off();
+                            app.tool_menu = None;
+                            app.annot.menu = !app.annot.menu;
+                            if !app.annot.menu {
+                                app.annot.tool = None;
+                            }
+                            cx.notify();
+                        }))
+                }
                 _ => b,
             });
         }
@@ -2213,7 +2251,7 @@ impl PdfApp {
         for (i, t) in annotate_ui::Tool::ALL.into_iter().enumerate() {
             bar = bar.child(
                 panel::button(("annot-tool", i), t.label())
-                    .when(self.annot.tool == Some(t), |b| b.bg(theme::ACCENT))
+                    .when(self.annot.tool == Some(t), marked)
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.annot.tool = annotate_ui::toggle(app.annot.tool, t);
                         cx.notify();
@@ -2225,7 +2263,7 @@ impl PdfApp {
             for (i, (_, label)) in ppew_pdfcore::save::STAMP_NAMES.into_iter().enumerate() {
                 bar = bar.child(
                     panel::button(("annot-stamp", i), label)
-                        .when(self.annot.stamp == i, |b| b.bg(theme::ACCENT))
+                        .when(self.annot.stamp == i, marked)
                         .on_click(cx.listener(move |app, _, _, cx| {
                             app.annot.stamp = i;
                             cx.notify();
@@ -2242,7 +2280,7 @@ impl PdfApp {
         for (i, t) in LeftTab::ALL.into_iter().enumerate() {
             tabs = tabs.child(
                 panel::button(("left-tab", i), t.label())
-                    .when(t == tab, |b| b.bg(theme::ACCENT))
+                    .when(t == tab, marked)
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.tab = t;
                         cx.notify();
@@ -2286,7 +2324,7 @@ impl PdfApp {
             .overflow_hidden()
             .rounded_md()
             .hover(|s| s.bg(theme::HOVER))
-            .when(selected, |d| d.bg(theme::ACCENT))
+            .when(selected, marked)
             .child(SharedString::from(label))
     }
 
@@ -2413,6 +2451,21 @@ impl PdfApp {
         }
         body
     }
+}
+
+/// 文字とカーソル（`before` と `after` の間に縦線）。
+pub(crate) fn caret(before: impl Into<SharedString>, after: impl Into<SharedString>) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .child(before.into())
+        .child(div().flex_none().w(px(1.0)).h(px(14.0)).bg(theme::ACCENT))
+        .child(after.into())
+}
+
+/// 選ばれている（オンの）見た目。色だけに頼らず下線でも示す。
+pub(crate) fn marked<E: Styled>(e: E) -> E {
+    e.bg(theme::ACCENT).underline()
 }
 
 fn page_geom(v: &Viewer, page: usize) -> annotate_ui::PageGeom {

@@ -11,7 +11,8 @@ use ppew_ui::{panel, theme};
 use zeroize::Zeroizing;
 
 use super::{Focus, SignFlow, Stage, Target, can_start, keychain_url, sign_and_write};
-use crate::{Field, PdfApp, State, annotate_ui, page_geom, page_view};
+use crate::password_dialog::{masked_split, split_at_cursor};
+use crate::{Field, PdfApp, State, annotate_ui, caret, page_geom, page_view};
 
 const KEYCHAIN_USER: &str = "ppew-pdf";
 const KEYCHAIN_FAILED: &str = "署名しました（パスワードはキーチェーンに保存できませんでした）";
@@ -20,7 +21,7 @@ const REOPEN_FAILED: &str = "署名しましたが、開き直せませんでし
 impl PdfApp {
     /// 署名を始める（コマンド検索の「署名」）。
     pub(crate) fn sign_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sign.is_some() {
+        if self.sign.is_some() || self.text_keep(cx) {
             return;
         }
         if let Err(t) = can_start(self.unsaved(), self.saving, self.path.is_some()) {
@@ -339,6 +340,13 @@ impl PdfApp {
     ) -> gpui::Stateful<gpui::Div> {
         let (entity, handle, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
         let empty = text.is_empty();
+        let split = self.sign.as_ref().filter(|_| active).map(|f| match focus {
+            Focus::Name => {
+                let (a, b) = split_at_cursor(&f.name);
+                (a.to_string(), b.to_string())
+            }
+            Focus::Password => masked_split(f.cert.input()),
+        });
         div()
             .id(id)
             .relative()
@@ -352,23 +360,25 @@ impl PdfApp {
             .when(empty && !active, |d| {
                 d.child(div().text_color(theme::TEXT_MUTED).child(placeholder))
             })
-            .child(SharedString::from(text))
+            .child(match split {
+                Some((before, after)) => caret(before, after),
+                None => div().child(SharedString::from(text)),
+            })
             .when(active, |d| {
-                d.child(div().flex_none().w(px(1.0)).h(px(14.0)).bg(theme::ACCENT))
-                    .child(
-                        canvas(
-                            move |b, _, _| cell.set(Some(b)),
-                            move |bounds, (), window, cx| {
-                                window.handle_input(
-                                    &handle,
-                                    ElementInputHandler::new(bounds, entity),
-                                    cx,
-                                )
-                            },
-                        )
-                        .absolute()
-                        .size_full(),
+                d.child(
+                    canvas(
+                        move |b, _, _| cell.set(Some(b)),
+                        move |bounds, (), window, cx| {
+                            window.handle_input(
+                                &handle,
+                                ElementInputHandler::new(bounds, entity),
+                                cx,
+                            )
+                        },
                     )
+                    .absolute()
+                    .size_full(),
+                )
             })
             .on_click(cx.listener(move |app, _, window, cx| {
                 if let Some(f) = &mut app.sign {
@@ -400,6 +410,7 @@ impl PdfApp {
                         .bg(theme::PANEL)
                         .border_b_1()
                         .border_color(theme::ACCENT)
+                        .occlude()
                         .child(div().flex_1().child(super::PLACE_HINT))
                         .child(error_line)
                         .child(panel::button("sign-back", "戻る").on_click(cx.listener(
@@ -493,7 +504,9 @@ impl PdfApp {
                     .child(div().child(SharedString::from(cert_label))),
             )
             .child(recent)
+            .child(panel::hint("証明書のパスワード"))
             .child(password)
+            .child(panel::hint("署名に出す名前"))
             .child(self.sign_box(
                 "sign-name",
                 f.name.text().to_string(),

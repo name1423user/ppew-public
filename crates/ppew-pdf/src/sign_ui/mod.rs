@@ -129,6 +129,18 @@ pub struct Drag {
     pub cur: [f32; 2],
 }
 
+impl Drag {
+    /// 左上と右下にそろえた範囲（表示の pt）。
+    pub fn rect(&self) -> [f32; 4] {
+        [
+            self.start[0].min(self.cur[0]),
+            self.start[1].min(self.cur[1]),
+            self.start[0].max(self.cur[0]),
+            self.start[1].max(self.cur[1]),
+        ]
+    }
+}
+
 /// どの欄に打っているか。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {

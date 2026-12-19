@@ -103,3 +103,17 @@ fn password_dialog_ime_mask_keeps_utf16_length() {
     assert_eq!(mask_for_ime("ab𠮷"), "●●●●");
     assert_eq!(mask_for_ime(""), "");
 }
+
+#[test]
+fn password_dialog_cursor_split() {
+    let mut i = LineInput::new("abc".to_string());
+    assert_eq!(masked_split(&i), ("●●●".into(), String::new()));
+    i.move_left();
+    assert_eq!(split_at_cursor(&i), ("ab", "c"));
+    assert_eq!(masked_split(&i), ("●●".into(), "●".into()));
+    i.home();
+    assert_eq!(masked_split(&i), (String::new(), "●●●".into()));
+    let long = LineInput::new("a".repeat(MASK_MAX + 3));
+    assert_eq!(masked_split(&long).0.chars().count(), MASK_MAX);
+    assert!(masked_split(&long).1.is_empty());
+}

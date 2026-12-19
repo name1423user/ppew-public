@@ -22,7 +22,7 @@ fn ctx() -> Ctx {
 
 #[test]
 fn command_palette_finds_in_top3() {
-    let cases: [(&str, Command); 14] = [
+    let cases: [(&str, Command); 18] = [
         ("マーカー", Command::Tool(Tool::Marker)),
         ("ハイライト", Command::Tool(Tool::Marker)),
         ("highlight", Command::Tool(Tool::Marker)),
@@ -37,6 +37,10 @@ fn command_palette_finds_in_top3() {
         ("添付", Command::OpenAttachments),
         ("閲覧", Command::ToggleReader),
         ("最後", Command::LastPage),
+        ("回転", Command::Page(Item::Right)),
+        ("ページを削除", Command::Page(Item::Delete)),
+        ("抽出", Command::Page(Item::Extract)),
+        ("空白ページ", Command::Page(Item::Blank)),
     ];
     for (q, want) in cases {
         assert!(top3(q).contains(&want), "{q}: {:?}", top3(q));
@@ -45,8 +49,8 @@ fn command_palette_finds_in_top3() {
 
 #[test]
 fn command_palette_hides_unimplemented() {
-    // 回転は一覧に無い。
-    assert!(top3("回転").is_empty());
+    // 印刷は一覧に無い。
+    assert!(top3("印刷").is_empty());
 }
 
 #[test]
@@ -133,6 +137,10 @@ fn command_palette_availability() {
     assert_eq!(available(Command::FormNext, &f), Ok(()));
     assert!(available(Command::FirstPage, &Ctx { current: 0, ..c }).is_err());
     assert!(available(Command::LastPage, &Ctx { current: 4, ..c }).is_err());
+    assert!(available(Command::Page(Item::Earlier), &Ctx { current: 0, ..c }).is_err());
+    assert!(available(Command::Page(Item::Later), &Ctx { current: 4, ..c }).is_err());
+    assert_eq!(available(Command::Page(Item::Delete), &c), Ok(()));
+    assert_eq!(available(Command::Page(Item::Delete), &r), Err(READING));
     assert_eq!(available(Command::LastPage, &c), Ok(()));
 }
 

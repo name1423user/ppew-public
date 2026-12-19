@@ -12,6 +12,42 @@ use crate::attachments_ui::write_file;
 mod view;
 pub use view::Ui;
 
+/// ページの右クリックのメニューとコマンド検索の操作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Item {
+    Right,
+    Left,
+    Earlier,
+    Later,
+    Delete,
+    Blank,
+    Insert,
+    Extract,
+}
+
+pub const ITEMS: [(Item, &str); 8] = [
+    (Item::Right, "右に回転"),
+    (Item::Left, "左に回転"),
+    (Item::Earlier, "前へ移動"),
+    (Item::Later, "後ろへ移動"),
+    (Item::Delete, "削除"),
+    (Item::Blank, "後ろに空白ページを挿入"),
+    (Item::Insert, "後ろに PDF を挿入…"),
+    (Item::Extract, "抽出して別の PDF に保存…"),
+];
+
+/// 実行の前に聞く操作の、確認の題と説明。
+// shortcut: 元に戻す（⌘Z）が無い間の確認は削除だけ。PD-M5-2 の元に戻すと合わせて見直す。
+pub fn confirm_text(op: &Op) -> Option<(&'static str, &'static str)> {
+    match op {
+        Op::Delete(_) => Some((
+            "ページを削除しますか？",
+            "元に戻す（⌘Z）はできません。変更前のファイルは控えに残します。",
+        )),
+        _ => None,
+    }
+}
+
 pub const SIGNED_TITLE: &str = "この操作をすると、付いている署名が無効になります";
 pub const SIGNED_DETAIL: &str =
     "続けると、署名は確認できなくなります。元のファイルは控えに残します。";

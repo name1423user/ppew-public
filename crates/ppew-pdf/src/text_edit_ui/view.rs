@@ -19,7 +19,7 @@ use super::{
     SAVE_FIRST_TEXT, UNAPPLIED_HINT, apply, hit, load, step_size,
 };
 use crate::page_list::{SIGNED_DETAIL, SIGNED_TITLE, commit};
-use crate::{Field, PdfApp, State, annotate_ui, page_view, view_mode};
+use crate::{Field, PdfApp, State, annotate_ui, marked, page_view, view_mode};
 
 #[derive(Default)]
 pub struct Ui {
@@ -48,7 +48,7 @@ impl Edit {
 
 impl PdfApp {
     pub(crate) fn text_toggle(&mut self, cx: &mut Context<Self>) {
-        if self.saving {
+        if self.saving || self.text_keep(cx) {
             return;
         }
         let on = !self.text.on && !self.panels.reader && matches!(self.state, State::Ready(_));
@@ -60,6 +60,16 @@ impl PdfApp {
             self.annot.selected = None;
         }
         cx.notify();
+    }
+
+    /// 適用していない段落の変更があれば、知らせて `true`（呼んだ側は捨てる操作をやめる）。
+    pub(crate) fn text_keep(&mut self, cx: &mut Context<Self>) -> bool {
+        let keep = self.text.edit.as_ref().is_some_and(Edit::changed);
+        if keep {
+            self.text.notice = Some(UNAPPLIED_HINT);
+            cx.notify();
+        }
+        keep
     }
 
     pub(crate) fn text_off(&mut self) {
@@ -119,9 +129,7 @@ impl PdfApp {
         let page = b.page;
         let at = annotate_ui::to_display(b, v.doc.sizes[page], off_x, v.scroll.1, pos);
         // 打ちかけの変更を、ほかを押しただけで捨てない。
-        if self.text.edit.as_ref().is_some_and(Edit::changed) {
-            self.text.notice = Some(UNAPPLIED_HINT);
-            cx.notify();
+        if self.text_keep(cx) {
             return;
         }
         let Some(path) = self.text_ready(cx) else {
@@ -399,7 +407,7 @@ impl PdfApp {
             let color = c.map(f64::from);
             tools = tools.child(
                 panel::button(("text-color", i), name)
-                    .when(e.style.color == Some(color), |b| b.bg(theme::ACCENT))
+                    .when(e.style.color == Some(color), marked)
                     .on_click(cx.listener(move |app, _, window, cx| {
                         app.text_style(window, cx, |e| e.style.color = Some(color))
                     })),
