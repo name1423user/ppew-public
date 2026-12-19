@@ -112,3 +112,38 @@ fn text_layer_limits_are_exact() {
         Err(OpenError::TooLarge(Limit::TextChars).into())
     );
 }
+
+/// 検索は OCR の層に当たり、編集するブロックには出ない（PD-M4-5c）。
+#[test]
+fn text_layer_is_searchable_but_not_editable() {
+    use ppew_pdfcore::search::{SearchOptions, search};
+    use ppew_pdfcore::text_edit::{page_text_blocks, page_text_blocks_with_invisible};
+    let l = Limits::default();
+    let out = add_text_layer(&scan(), 0, &two(), &l).unwrap();
+    let pdf = open_hayro(out, "", &l).unwrap();
+    for q in ["こんにちは世界", "Hello OCR"] {
+        let h = search(&pdf, q, &SearchOptions::default(), &l).unwrap();
+        assert_eq!(h.len(), 1, "{q}");
+    }
+    assert!(page_text_blocks(&pdf, 0, &l).unwrap().is_empty());
+    assert_eq!(
+        page_text_blocks_with_invisible(&pdf, 0, &l).unwrap().len(),
+        2
+    );
+}
+
+/// 同じ場所の見える文字と見えない文字は、互いの行を崩さず、上から順に並ぶ。
+#[test]
+fn text_layer_invisible_lines_do_not_break_visible_ones() {
+    use ppew_pdfcore::text_edit::{EditUnit, page_text_blocks_with_invisible};
+    let l = Limits::default();
+    let src = fx::text_page(
+        "BT /F1 12 Tf 3 Tr 50 700 Td (under) Tj ET\n\
+         BT /F1 12 Tf 0 Tr 50 700 Td (over) Tj ET\n\
+         BT /F1 12 Tf 3 Tr 50 750 Td (top) Tj ET\n",
+    );
+    let b = page_text_blocks_with_invisible(&open_hayro(src, "", &l).unwrap(), 0, &l).unwrap();
+    let got: Vec<_> = b.iter().map(|b| b.lines[0].text.as_str()).collect();
+    assert_eq!(got, ["top", "over", "under"]);
+    assert!(b.iter().all(|b| b.unit == EditUnit::Paragraph));
+}

@@ -62,8 +62,11 @@ struct Collector {
     max_chars: usize,
     count: usize,
     over: bool,
-    glyphs: Vec<G>,
-    odd: Vec<TextLine>,
+    /// 見えない文字（描画モード 3 など）も集めるか。
+    invisible: bool,
+    /// [見える, 見えない]。混ぜると重なって行が崩れるので分けて持つ。
+    glyphs: [Vec<G>; 2],
+    odd: [Vec<TextLine>; 2],
 }
 
 impl<'a> Device<'a> for Collector {
@@ -79,7 +82,8 @@ impl<'a> Device<'a> for Collector {
     ) {
     }
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
-        if matches!(mode, DrawMode::Invisible) || self.over {
+        let hidden = matches!(mode, DrawMode::Invisible);
+        if (hidden && !self.invisible) || self.over {
             return;
         }
         let gl = run.glyphs();
@@ -145,11 +149,11 @@ impl<'a> Device<'a> for Collector {
             return;
         }
         if upright {
-            self.glyphs.extend(gs);
+            self.glyphs[usize::from(hidden)].extend(gs);
         } else {
             let x0 = gs.iter().map(|g| g.x).fold(f64::INFINITY, f64::min);
             let x1 = gs.iter().map(|g| g.end).fold(f64::NEG_INFINITY, f64::max);
-            self.odd.push(TextLine {
+            self.odd[usize::from(hidden)].push(TextLine {
                 text: gs.iter().map(|g| g.text.as_str()).collect(),
                 x0,
                 x1,
@@ -164,10 +168,28 @@ impl<'a> Device<'a> for Collector {
 }
 
 /// 1ページの文字を、編集の単位ごとのまとまり（上から下・左から右の順）にして返す。
-/// 見えない文字（OCR の層）は含めない。上限（文字数・行数）を超えたら `TooLarge`。
+/// 見えない文字（OCR の層）は含めない（編集するブロック用）。上限（文字数・行数）を超えたら `TooLarge`。
 pub fn page_text_blocks(
     pdf: &Pdf,
     index: usize,
+    limits: &Limits,
+) -> Result<Vec<TextBlock>, OpenError> {
+    blocks_of(pdf, index, false, limits)
+}
+
+/// [`page_text_blocks`] に見えない文字（OCR の層）のブロックも足したもの（検索・文字の選択用。編集には使わない）。
+pub fn page_text_blocks_with_invisible(
+    pdf: &Pdf,
+    index: usize,
+    limits: &Limits,
+) -> Result<Vec<TextBlock>, OpenError> {
+    blocks_of(pdf, index, true, limits)
+}
+
+fn blocks_of(
+    pdf: &Pdf,
+    index: usize,
+    invisible: bool,
     limits: &Limits,
 ) -> Result<Vec<TextBlock>, OpenError> {
     guard(|| {
@@ -185,14 +207,19 @@ pub fn page_text_blocks(
             max_chars: limits.max_text_chars,
             count: 0,
             over: false,
-            glyphs: Vec::new(),
-            odd: Vec::new(),
+            invisible,
+            glyphs: Default::default(),
+            odd: Default::default(),
         };
         interpret_page(page, &mut ctx, &mut c);
         if c.over {
             return Err(OpenError::TooLarge(Limit::TextChars));
         }
-        let blocks = blocks_from(c.glyphs, c.odd);
+        let [shown, hidden] = c.glyphs;
+        let [odd, hidden_odd] = c.odd;
+        let mut blocks = blocks_from(shown, odd);
+        blocks.extend(blocks_from(hidden, hidden_odd));
+        sort_blocks(&mut blocks);
         if blocks.iter().map(|b| b.lines.len()).sum::<usize>() > limits.max_text_lines {
             return Err(OpenError::TooLarge(Limit::TextLines));
         }
@@ -258,13 +285,18 @@ fn blocks_from(mut gs: Vec<G>, odd: Vec<TextLine>) -> Vec<TextBlock> {
             lines: vec![l],
         }))
         .collect();
-    out.sort_by(|a, b| {
+    sort_blocks(&mut out);
+    out
+}
+
+/// 上から下・左から右の順。
+fn sort_blocks(blocks: &mut [TextBlock]) {
+    blocks.sort_by(|a, b| {
         let (p, q) = (&a.lines[0], &b.lines[0]);
         p.baseline
             .total_cmp(&q.baseline)
             .then(p.x0.total_cmp(&q.x0))
     });
-    out
 }
 
 fn line_of(f: &[G]) -> TextLine {
