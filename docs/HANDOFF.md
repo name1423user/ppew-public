@@ -6,7 +6,8 @@
 
 ## いまの位置
 - 版 1.6.7。**2026-12-20: PD-M4 の実装・画面の指摘（6g〜6i）・検証（6a）は済み。** M4 の AC は 007・011・016・017 が「一部」で、pdfcore 側（PD-M5-4e5・4e6）を直している。
-- 次の順: 4e5・4e6 の後の画面側（main.rs は1つずつ）→ 6d（1.6.8、アドバイザーに確認）→ M5-2a・2b（自動保存。作業中）→ 2d → 4b → 4c → 5a → 5c → 5d。Writer は PDF の後。
+- **範囲（るりあ 2026-12-20）: 今回は PDF で一旦止める。** PD-M4・M5 が終わったら版を上げてここに書いて区切る。Writer には入らない。画面の目視と Windows の確認は全体の完成時にまとめて、速さの計測・最適化（PD-M5-3a〜3d）は後の最適化の段階。
+- 残り: PR 227（4e7）→ 画面の監査指摘（4e8）→ mutants の確認（2d・3e・4e 系）→ 5a 判定 → 4c・5c 監査 → 版（6d・5d、アドバイザーに確認）。
 - **重い作業は並行（るりあ 2026-12-20）:** mutants などは GitHub で回し、結果を待たずに進める。Mac は軽いものだけ。**未確認の mutants:** 3e（#212 の分は取り消されて未実行）と 4e3 以降。4e5・4e6 のマージ後に main でまとめて1回起動する（同じ package の待ち run は新しい起動で取り消される）。fuzz は PDF 4入口を含む7入口が合格、load_pptx の OOM は切り分け中。
 - **るりあに確認:** SPEC:148 は「編集の前に権限パスワードを求める」だが、暗号化した PDF は利用者パスワードが空でも署名・注釈・フォーム・ページ操作を断る実装になった（D-132）。推奨: このまま断り、SPEC を直す。
 
@@ -19,4 +20,4 @@
 - **docs だけの PR は1日1回程度にまとめる**（HANDOFF・ROADMAP の更新や整理はリードがまとめて1つの PR に。手順の [x] は担当の実装 PR に含める）。CHECKS.md は約5万字なので全文を読まず、自分の AC の節だけ引く。
 
 ## るりあにしてほしいこと
-- Mac の Metal Toolchain が無く gpui を使うクレート（ppew-pdf など）が Mac でビルドできない（CI では可）。`xcodebuild -downloadComponent MetalToolchain` を1回実行してほしい（速さ・メモリの実測 PD-M5-3a〜3d と目視に要る）。見本と手動確認の一覧は `docs/HANDOFF-LISTS.md`「待っていること」と `docs/PROGRESS.md`。
+- Mac の Metal Toolchain が無く gpui を使うクレート（ppew-pdf など）が Mac でビルドできない（CI では可）。`xcodebuild -downloadComponent MetalToolchain` を1回実行してほしい（急がない。後の最適化の段階と目視で要る）。見本と手動確認の一覧は `docs/HANDOFF-LISTS.md`「待っていること」と `docs/PROGRESS.md`。
