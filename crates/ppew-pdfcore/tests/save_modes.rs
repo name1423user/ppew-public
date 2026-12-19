@@ -138,7 +138,10 @@ mod save_modes {
     fn broken_input_is_an_error() {
         let l = Limits::default();
         assert!(has_signatures(b"garbage", &l).is_err());
-        assert!(save_document(SaveRequest::Text(b"garbage"), &l).is_err());
+        assert!(matches!(
+            save_document(SaveRequest::Text(b"garbage"), &l),
+            Err(ppew_pdfcore::save::SaveError::Open(_))
+        ));
     }
 
     /// AC-019 を実物の見本で（`PPEW_FIXTURES` があるときだけ。PDF の置き場かその親）。暗号化した物は対象外。

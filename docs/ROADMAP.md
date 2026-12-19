@@ -478,7 +478,7 @@
 - [x] **PD-M5-1a** T01-a 保存方式の切り替え: 注釈・フォーム・署名だけなら追記保存、作りが変わる操作（ページ操作・結合・文字の編集など）は書き直し保存。署名があるかどうかを返す（AC-019・020、SPEC:131-132、PLAN:141-144）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore save_modes`
 - [ ] **PD-M5-1b** T01-b 画面: 書き直しの前に「この操作をすると、付いている署名が無効になります」と警告し、続けたときだけ書き直す（AC-020、SPEC:150）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf signature_warning`（案）
 - [x] **PD-M5-1c** T01-c AC-019(a) 何も変えずに保存したファイルが開ける・(b) 先頭のバイト列が残る、を自作の見本で（実物の見本10個は `PPEW_FIXTURES`）｜担当 pdf-engine｜検証 `PPEW_FIXTURES=~/ppew-fixtures/pdf cargo test -p ppew-pdfcore save_modes`
-- [ ] **PD-M5-1d**（D-052）1a・1c の保存の mutants｜担当 grader → pdf-engine｜検証 印の無い missed 0件
+- [x] **PD-M5-1d**（D-052）1a・1c の保存の mutants｜担当 grader → pdf-engine｜検証 印の無い missed 0件
 - [ ] **PD-M5-2a** T02-a 自動保存（2秒）・控え（最新10個、30日で削除、`PPEWPDF/backups/`）・一時ファイルに書いて差し替え。`ppew_ui::files` を使う（C-9、D-059・D-067）（AC-021、SPEC:133, 158）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf autosave_atomic`
 - [ ] **PD-M5-2b** T02-b 外での変更（3秒以内に通知、選ぶまで自動保存を止める。選択肢は Sheets と揃える D-075）、閉じるときの保存（SH-M5-5u8 の前例）（AC-023、SPEC:135）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf external_change`
 - [ ] **PD-M5-2c** T02-c .pdf の既定アプリ登録の手順を README に（実行は人間）（AC-023、PLAN:148）｜担当 pdf-ui｜検証 `grep -n "既定" crates/ppew-pdf/README.md`
