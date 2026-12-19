@@ -501,7 +501,7 @@
   - [ ] 直していないもの: ページ内容・注釈・パターン・Type3 からフォームを呼ぶ回数は掛けていない（数えるのはフォームの中の呼び出しだけ。ページの内容の `Do` と受け継ぐ /Resources を数える処理が無い）／内容に直接書いた画像の JBIG2・JPX は測らない（内容の構文解析が要る）／JBIG2 の辞書セグメントは hayro の上限（1 GiB）まで／しおりの名前つき移動先の木の引き直し・添付の名前の木の共有した /Names は時間だけかかる。引き換え: /Resources の無いフォームが `Do` を使う文書は開けない
 - [x] **PD-M5-4e2** 監査の指摘（画面）: link_confirm の GoToR は実体が通常ファイルで拡張子 .pdf かを確かめる（link_confirm/mod.rs:89-91・main.rs:513）、ppew-ui/src/link.rs:48 の URL と添付一覧の row_label で双方向制御文字を弾く（attachments.rs の is_format_char）、描画キャッシュと lopdf 文書の重複は PD-M5-3b の実測に回した（ここでは未対応）｜担当 pdf-ui
 - [ ] **PD-M5-5a** T04-f AC-001〜030 の判定（grader が check.sh を回して PROGRESS と CHECKS に記録。手動分は手動確認待ち）（SPEC:66、PLAN:155-158）｜担当 grader｜検証 `bash scripts/check.sh`
-- [ ] **PD-M5-5b** T04-g `docs/ACROBAT_PARITY.md`（Acrobat の機能一覧を「対応 / 一部 / 未対応 / 作らない」で）（SPEC:50、PLAN:157, 167）｜担当 lead（調べ物は Explore）｜検証 `ls docs/ACROBAT_PARITY.md`
+- [x] **PD-M5-5b** T04-g `docs/ACROBAT_PARITY.md`（Acrobat の機能一覧を「対応 / 一部 / 未対応 / 作らない」で）（SPEC:50、PLAN:157, 167）｜担当 lead（調べ物は Explore）｜検証 `ls docs/ACROBAT_PARITY.md`（2026-12-20 済み）
 - [ ] **PD-M5-5c** T04-h `/preflight`｜担当 release｜検証 指摘 0件
 - [ ] **PD-M5-5d** T04-i 版（G-11=A なら真ん中を上げる。AC が未達なら D-035 の前例で小さい番号。アドバイザーに確認）｜担当 lead｜検証 `bash scripts/check.sh`
 
