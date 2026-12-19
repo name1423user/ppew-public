@@ -1054,13 +1054,10 @@ fn annotations_edit_undo_rejects_what_it_cannot_write() {
         save_changes(&orig, &m, &Limits::default()),
         Err(SaveError::Unsupported)
     );
-    // 文字は新規に足せない（フォントが要る）。
+    // 既にある文字注釈は作り直さない（元の大きさ・フォントがモデルに無い）。
     let mut m = model_of_fixture();
-    let t = Annotation {
-        kind: AnnotationKind::FreeText,
-        ..Default::default()
-    };
-    m.add_annotation(t).unwrap();
+    m.annotations[0].value.kind = AnnotationKind::FreeText;
+    m.annotations[0].mark_modified();
     assert_eq!(
         save_changes(&orig, &m, &Limits::default()),
         Err(SaveError::Unsupported)

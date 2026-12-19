@@ -528,3 +528,100 @@ fn values_note_icon_side_is_the_shorter_of_width_and_height() {
     assert!(c.contains("10.000 20.000 15.000 15.000 re B\n"), "{c}");
     assert!(c.contains("13.000 26.000 m 22.000 26.000 l S\n"), "{c}");
 }
+
+#[test]
+fn values_save_changes_creates_freetext_and_stamp() {
+    // 画面が作る形そのまま（文字の道具は中身が空、スタンプも中身なし）と、日本語の文字注釈。
+    let mut m = model();
+    m.add_annotation(ann(AnnotationKind::Note, [300.0, 700.0, 320.0, 720.0]))
+        .unwrap();
+    let mut ja = ann(AnnotationKind::FreeText, [50.0, 600.0, 250.0, 640.0]);
+    ja.contents = "日本語のメモ\n二行目".into();
+    m.add_annotation(ja).unwrap();
+    m.add_annotation(ann(AnnotationKind::FreeText, [50.0, 500.0, 250.0, 540.0]))
+        .unwrap();
+    let mut st = ann(AnnotationKind::Stamp, [50.0, 400.0, 250.0, 440.0]);
+    st.style = Some(plain(1.0));
+    m.add_annotation(st).unwrap();
+    let mut named = ann(AnnotationKind::Stamp, [50.0, 300.0, 250.0, 340.0]);
+    named.contents = "Approved".into();
+    m.add_annotation(named).unwrap();
+
+    let saved = saved_last(&m);
+    assert!(saved.starts_with(&fx::annotations()));
+    let d = open_lopdf(&saved, "", &Limits::default()).unwrap();
+    let all = d.get_page_annotations(d.get_pages()[&1]).unwrap();
+    let new: Vec<Dictionary> = all.into_iter().rev().take(5).rev().cloned().collect();
+    let name = |a: &Dictionary, k: &[u8]| a.get(k).unwrap().as_name().unwrap().to_vec();
+    assert_eq!(name(&new[0], b"Subtype"), b"Text");
+
+    let (a, ap, c) = ap_of(&d, &new[1]);
+    assert_eq!(name(&a, b"Subtype"), b"FreeText");
+    assert!(a.get(b"DA").is_ok());
+    assert!(
+        ap.get(b"Resources")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .has(b"Font")
+    );
+    assert_eq!(c.matches(" Tj").count(), 2, "{c}");
+
+    // 中身の無い文字注釈は枠だけ（保存全体を失敗させない）。
+    let (a, _, c) = ap_of(&d, &new[2]);
+    assert_eq!(name(&a, b"Subtype"), b"FreeText");
+    assert!(c.contains(" re S") && !c.contains(" Tj"), "{c}");
+
+    let (a, ap, c) = ap_of(&d, &new[3]);
+    assert_eq!(name(&a, b"Subtype"), b"Stamp");
+    assert_eq!(name(&a, b"Name"), b"Draft");
+    assert_eq!(a.get(b"CA").unwrap().as_float().unwrap(), 0.5);
+    let res = ap.get(b"Resources").unwrap().as_dict().unwrap();
+    assert!(res.has(b"Font") && res.has(b"ExtGState"));
+    assert!(c.starts_with("/GS gs\n"), "{c}");
+
+    assert_eq!(name(&new[4], b"Name"), b"Approved");
+}
+
+#[test]
+fn values_text_and_stamp_stay_upright_on_rotated_pages() {
+    for (deg, matrix) in [
+        (90, [0.0, 1.0, -1.0, 0.0, 0.0, 0.0]),
+        (180, [-1.0, 0.0, 0.0, -1.0, 0.0, 0.0]),
+        (270, [0.0, -1.0, 1.0, 0.0, 0.0, 0.0]),
+    ] {
+        let mut d = Document::load_mem(&fx::text_en()).unwrap();
+        let page = d.get_pages()[&1];
+        d.get_dictionary_mut(page).unwrap().set("Rotate", deg);
+        let mut data = Vec::new();
+        d.save_to(&mut data).unwrap();
+        let mut a = ann(AnnotationKind::FreeText, [50.0, 600.0, 250.0, 640.0]);
+        a.contents = "a".into();
+        let saved = append_freetext(&data, &a, FONT, "F", 12.0, &Limits::default()).unwrap();
+        let (_, ap, _) = last_ap(&saved);
+        let m: Vec<f32> = ap
+            .get(b"Matrix")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_float().unwrap())
+            .collect();
+        assert_eq!(m, matrix, "{deg}");
+        // BBox は見た目の向きの大きさ（90・270 は幅と高さが入れ替わる）。
+        let bbox: Vec<f32> = ap
+            .get(b"BBox")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_float().unwrap())
+            .collect();
+        let want = if deg == 180 {
+            [0.0, 0.0, 200.0, 40.0]
+        } else {
+            [0.0, 0.0, 40.0, 200.0]
+        };
+        assert_eq!(bbox, want, "{deg}");
+    }
+}

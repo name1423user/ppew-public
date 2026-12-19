@@ -15,6 +15,7 @@ pub use modes::{SaveMode, SaveRequest, Saved, has_signatures, save_document};
 
 use crate::font_embed::{self, EmbeddedFont};
 use crate::load::{Limits, OpenError, guard, open_for_edit};
+use crate::text_layer::FONT;
 
 /// 足せる注釈の種類（PDF 標準の注釈。見た目は表示側が作る）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -83,6 +84,10 @@ pub const STAMP_NAMES: [(&str, &str); 14] = [
     ("ForPublicRelease", "FOR PUBLIC RELEASE"),
 ];
 
+/// [`save_changes`] が足す文字注釈の大きさ（ポイント）。
+pub const FREETEXT_SIZE: f32 = 12.0;
+const FONT_NAME: &str = "NotoSansJP-Regular";
+
 /// 手書き1注釈の線数の上限。
 pub const MAX_INK_STROKES: usize = 256;
 /// 手書き1注釈の点数（全部の線の合計）の上限。
@@ -100,8 +105,9 @@ enum Spec<'a> {
         width: f32,
         opacity: f32,
     },
+    /// `font` が `None` は中身の無い文字注釈（枠だけ描く）。
     FreeText {
-        font: &'a EmbeddedFont,
+        font: Option<&'a EmbeddedFont>,
         size: f32,
     },
     Shape {
@@ -236,6 +242,7 @@ fn annot_dict(
     a: &Annotation,
     spec: &Spec,
     page: lopdf::ObjectId,
+    rotate: i64,
 ) -> Result<(Dictionary, Option<Stream>), SaveError> {
     let finite = a.rect.iter().chain(&a.color).all(|v| v.is_finite());
     if !finite || a.color.iter().any(|c| !(0.0..=1.0).contains(c)) {
@@ -343,7 +350,11 @@ fn annot_dict(
             }
             d.set("Subtype", "Stamp");
             d.set("Name", name);
-            ap = Some(stamp_appearance(label, font, &[l, b, r, t], &a.color)?);
+            let (rect, matrix) = upright(&[l, b, r, t], rotate);
+            ap = Some(with_matrix(
+                stamp_appearance(label, font, &rect, &a.color)?,
+                matrix,
+            ));
         }
         AnnotationKind::Ink => {
             let Spec::Ink {
@@ -403,7 +414,7 @@ fn annot_dict(
                 "DA",
                 Object::string_literal(format!(
                     "/{} {size:.3} Tf {cr:.3} {cg:.3} {cb:.3} rg",
-                    font.resource_name()
+                    font.map_or_else(|| "Helv".to_owned(), EmbeddedFont::resource_name)
                 )),
             );
             d.set(
@@ -417,13 +428,23 @@ fn annot_dict(
             );
             // 文字の色は /DA に持たせ、/C（枠・背景の色）は置かない。
             d.remove(b"C");
-            ap = Some(freetext_appearance(
-                &a.contents,
-                font,
-                size,
-                &[l, b, r, t],
-                &a.color,
-            )?);
+            let (rect, matrix) = upright(&[l, b, r, t], rotate);
+            let st = match font {
+                Some(f) => freetext_appearance(&a.contents, f, size, &rect, &a.color)?,
+                // shortcut: 中身の無い文字注釈は枠だけ。画面に文字の入力欄が付くまでの形。
+                None => {
+                    let [x0, y0, x1, y1] = rect;
+                    let c = format!(
+                        "{cr:.3} {cg:.3} {cb:.3} RG 1 w {:.3} {:.3} {:.3} {:.3} re S",
+                        x0 + 0.5,
+                        y0 + 0.5,
+                        x1 - x0 - 1.0,
+                        y1 - y0 - 1.0
+                    );
+                    form(&rect, c, Dictionary::new())
+                }
+            };
+            ap = Some(with_matrix(st, matrix));
         }
         k => {
             let Spec::Markup { lines, opacity } = *spec else {
@@ -471,7 +492,60 @@ fn annot_dict(
             ap = Some(appearance(k, &lines, &rect, &a.color, opacity));
         }
     }
+    // 文字・スタンプの透明度（他の種類は各外観の中で扱う）。
+    let text_like = matches!(a.kind, AnnotationKind::FreeText | AnnotationKind::Stamp)
+        && !matches!(spec, Spec::Image { .. });
+    if let (true, Some(s), Some(st)) = (text_like, a.style, ap.as_mut()) {
+        if !(0.0..=1.0).contains(&s.opacity) {
+            return Err(SaveError::Invalid);
+        }
+        d.set("CA", Object::Real(f64::from(s.opacity)));
+        if let Ok(Object::Dictionary(res)) = st.dict.get_mut(b"Resources") {
+            for (k, v) in gs_resources(s.opacity) {
+                res.set(k, v);
+            }
+        }
+        let mut c = b"/GS gs\n".to_vec();
+        c.append(&mut st.content);
+        st.set_content(c);
+    }
     Ok((d, ap))
+}
+
+/// 回転したページ（`/Rotate`）でも正しい向きに見えるように、外観を描く枠（見た目の向きの大きさ）と `/Matrix` を返す。
+/// 表示側は `/Matrix` で変換した BBox を `/Rect` に合わせるので、平行移動は要らない。回転が無ければ `rect` のまま。
+fn upright(rect: &[f32; 4], rotate: i64) -> ([f32; 4], Option<[f32; 6]>) {
+    let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
+    match rotate {
+        90 => ([0.0, 0.0, h, w], Some([0.0, 1.0, -1.0, 0.0, 0.0, 0.0])),
+        180 => ([0.0, 0.0, w, h], Some([-1.0, 0.0, 0.0, -1.0, 0.0, 0.0])),
+        270 => ([0.0, 0.0, h, w], Some([0.0, -1.0, 1.0, 0.0, 0.0, 0.0])),
+        _ => (*rect, None),
+    }
+}
+
+fn with_matrix(mut st: Stream, matrix: Option<[f32; 6]>) -> Stream {
+    if let Some(m) = matrix {
+        st.dict.set("Matrix", reals(&m));
+    }
+    st
+}
+
+/// ページの `/Rotate`（親から受け継ぐ）を 0..360 で返す。
+fn page_rotation(doc: &lopdf::Document, mut id: lopdf::ObjectId) -> i64 {
+    // 親の循環に備えて段数を限る。
+    for _ in 0..64 {
+        let Ok(d) = doc.get_dictionary(id) else { break };
+        if let Ok(v) = d.get(b"Rotate") {
+            let v = doc.dereference(v).map_or(v, |(_, v)| v);
+            return v.as_i64().unwrap_or(0).rem_euclid(360);
+        }
+        let Ok(parent) = d.get(b"Parent").and_then(Object::as_reference) else {
+            break;
+        };
+        id = parent;
+    }
+    0
 }
 
 /// 手書き・文字の太さ・大きさの上限（異常な値を断る）。
@@ -818,7 +892,10 @@ pub fn append_freetext(
         .filter(|c| !matches!(c, '\n' | '\r'))
         .collect();
     let font = font_embed::embed_subset(font, font_name, &shown)?;
-    let spec = Spec::FreeText { font: &font, size };
+    let spec = Spec::FreeText {
+        font: Some(&font),
+        size,
+    };
     guard(|| Ok(append(data, annotation, &spec, Act::Add, limits))).map_err(SaveError::from)?
 }
 
@@ -942,16 +1019,21 @@ fn append(
         return Err(SaveError::NoPage);
     }
     let page_id = doc.page_iter().nth(a.page).ok_or(SaveError::NoPage)?;
+    let rotate = page_rotation(&doc, page_id);
     let mut inc = IncrementalDocument::create_from(data.to_vec(), doc);
     let (mut annot, ap) = match act {
         Act::Remove(_) => (Dictionary::new(), None),
-        _ => annot_dict(a, spec, page_id)?,
+        _ => annot_dict(a, spec, page_id, rotate)?,
     };
     if let Some(mut ap) = ap {
         if let Spec::Image { img, .. } = spec {
             image::add_objects(&mut inc.new_document, img, &mut ap);
         }
-        if let Spec::FreeText { font, .. } | Spec::Stamp { font, .. } = spec {
+        if let Spec::FreeText {
+            font: Some(font), ..
+        }
+        | Spec::Stamp { font, .. } = spec
+        {
             let type0 = font_embed::add_objects(&mut inc.new_document, font);
             if let Ok(Object::Dictionary(res)) = ap.dict.get_mut(b"Resources") {
                 res.set("Font", dictionary! { font.resource_name() => type0 });
@@ -1020,7 +1102,9 @@ fn append(
 /// モデルの変更（`Model::changes()`）を追記保存で書き出す。変更が無ければ `data` のまま。
 /// 順は削除→変更→新規。変更は同じオブジェクト番号で新しい版を書き、/AP も作り直す。
 /// 付箋・四角・丸・マーカー・下線・取り消し線・手書き・線は `style` と `geometry` から外観を作る。
-/// 文字・スタンプはフォームが要るので、いまは削除だけできる（足す・変えるは `Unsupported`）。
+/// 文字は同梱の Noto Sans JP（[`FREETEXT_SIZE`] ポイント）、スタンプは `contents` が [`STAMP_NAMES`] の名前か表示の文字なら
+/// その種類、それ以外は `Draft`。この2つは足す・消すだけできる（変えるは `Unsupported`: モデルに名前と大きさが無く、
+/// 作り直すと元の見た目が失われる）。
 /// フォームの欄・署名欄の変更はまだ書けない（`Unsupported`）。
 pub fn save_changes(
     data: &[u8],
@@ -1065,6 +1149,23 @@ fn save_model_annotation(
         return Err(SaveError::Invalid);
     }
     let spec = match (a.kind, &a.geometry) {
+        (AnnotationKind::FreeText, _) if matches!(act, Act::Add) => {
+            if a.contents.trim().is_empty() {
+                Spec::FreeText {
+                    font: None,
+                    size: FREETEXT_SIZE,
+                }
+            } else {
+                return append_freetext(data, a, FONT, FONT_NAME, FREETEXT_SIZE, limits);
+            }
+        }
+        (AnnotationKind::Stamp, _) if matches!(act, Act::Add) => {
+            let name = STAMP_NAMES
+                .iter()
+                .find(|(n, label)| a.contents == *n || a.contents == *label)
+                .map_or("Draft", |(n, _)| n);
+            return append_stamp(data, a, name, FONT, FONT_NAME, limits);
+        }
         _ if matches!(act, Act::Remove(_)) => Spec::Plain,
         (AnnotationKind::Note, _) => Spec::Plain,
         (AnnotationKind::Square, Geometry::None) if a.style.is_none() => Spec::Plain,

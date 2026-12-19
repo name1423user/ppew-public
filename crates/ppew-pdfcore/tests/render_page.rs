@@ -3,6 +3,10 @@
 use ppew_pdfcore::load::{Limit, Limits, OpenError, open_hayro};
 use ppew_pdfcore::render::{Tile, page_size, render_page, render_tile};
 
+#[allow(dead_code)]
+#[path = "fixtures.rs"]
+mod fx;
+
 fn build(objects: &[Vec<u8>]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
@@ -181,4 +185,25 @@ fn render_page_broken_content_does_not_panic() {
             Err(e) => assert!(matches!(e, OpenError::Invalid | OpenError::TooLarge(_))),
         }
     }
+}
+
+#[test]
+fn render_page_geometry_reports_origin_and_rotation() {
+    let mut d = lopdf::Document::load_mem(&fx::text_en()).unwrap();
+    let id = d.get_pages()[&1];
+    let page = d.get_dictionary_mut(id).unwrap();
+    page.set(
+        "MediaBox",
+        vec![10.into(), 20.into(), 210.into(), 120.into()],
+    );
+    page.set("Rotate", 270);
+    let mut data = Vec::new();
+    d.save_to(&mut data).unwrap();
+    let pdf = ppew_pdfcore::load::open_hayro(data, "", &Default::default()).unwrap();
+    let g = ppew_pdfcore::render::page_geometry(&pdf, 0).unwrap();
+    assert_eq!(
+        (g.origin, g.width, g.height, g.rotation),
+        ([10.0, 20.0], 200.0, 100.0, 270)
+    );
+    assert!(ppew_pdfcore::render::page_geometry(&pdf, 9).is_err());
 }
