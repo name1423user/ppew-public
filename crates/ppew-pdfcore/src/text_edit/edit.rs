@@ -121,9 +121,7 @@ fn probe_content(ops: &[Operation], targets: &[usize]) -> Vec<Operation> {
             op("Tr", vec![0.into()]),
             op(
                 "Tm",
-                [1.0, 0.0, 0.0, 1.0, 0.0, y]
-                    .map(|v| Object::Real(v))
-                    .to_vec(),
+                [1.0, 0.0, 0.0, 1.0, 0.0, y].map(Object::Real).to_vec(),
             ),
             show.clone(),
             show.clone(),
@@ -360,7 +358,7 @@ fn hide(
             continue;
         }
         match advance(i) {
-            Some((_, n)) if n == 0.0 => {}
+            Some((_, 0.0)) => {}
             Some((_, n)) => result.push(op("TJ", vec![Object::Array(vec![Object::Real(n)])])),
             None => {
                 residue = true;
