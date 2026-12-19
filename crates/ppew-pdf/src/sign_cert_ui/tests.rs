@@ -148,3 +148,9 @@ fn sign_cert_ui_recent_paths() {
     assert_eq!(names, ["4.p12", "6.p12", "5.p12", "3.p12", "2.p12"]);
     assert_eq!(RecentCerts::from_saved(r.paths().to_vec()), r);
 }
+
+#[test]
+fn sign_cert_ui_encrypted_pdf_text() {
+    let e = SignError::Open(ppew_pdfcore::load::OpenError::Password);
+    assert_eq!(error_text(&e), ENCRYPTED_TEXT);
+}

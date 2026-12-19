@@ -113,3 +113,9 @@ fn password_dialog_owner_gate() {
         Err(PasswordError::Required)
     );
 }
+
+#[test]
+fn password_dialog_ime_mask_keeps_utf16_length() {
+    assert_eq!(mask_for_ime("ab𠮷"), "●●●●");
+    assert_eq!(mask_for_ime(""), "");
+}

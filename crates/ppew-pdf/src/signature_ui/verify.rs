@@ -3,8 +3,8 @@
 
 use ppew_pdfcore::load::Limits;
 use ppew_pdfcore::sign::{
-    SignTime, SignatureFieldInfo, SignatureInfo, SignatureStatus, list_signature_fields,
-    verify_signatures,
+    SignTime, SignatureFieldInfo, SignatureInfo, SignatureStatus, appended_after_signatures,
+    list_signature_fields, verify_signatures,
 };
 
 use crate::inspector::Row;
@@ -18,6 +18,8 @@ pub const NOT_GUARANTEED: &str =
 /// 信頼する根を持たないので、変更のない署名もここに入る。
 pub const UNTRUSTED_NOTE: &str =
     "「確認できない」には、変更はないが署名者を確かめられない署名も含みます";
+pub const APPENDED: &str = "この署名の後に追記があります";
+pub const APPENDED_UNKNOWN: &str = "追記の有無を確認できません";
 const TEXT_MAX_CHARS: usize = 80;
 
 pub fn status_text(s: SignatureStatus) -> &'static str {
@@ -56,17 +58,24 @@ fn clean(s: Option<&str>) -> String {
 
 /// 署名ごとの結果と未署名の欄。署名も欄も無ければ空（何も出さない）。
 /// `None` はそれぞれ読めなかったことを表す。
+/// `appended` は署名ごとの「後ろに追記があるか」（`appended_after_signatures`、並びは `signatures` と同じ）。
 pub fn rows(
     signatures: Option<&[SignatureInfo]>,
+    appended: Option<&[bool]>,
     fields: Option<&[SignatureFieldInfo]>,
 ) -> Vec<Row> {
     let Some(signatures) = signatures else {
         return vec![Row::Note(FAILED.into())];
     };
     let mut r = Vec::new();
-    for s in signatures {
+    for (i, s) in signatures.iter().enumerate() {
         r.push(Row::Item("署名欄", clean(s.field.as_deref())));
         r.push(Row::Item("状態", status_text(s.status).into()));
+        match appended.and_then(|a| a.get(i)) {
+            Some(true) => r.push(Row::Item("追記", APPENDED.into())),
+            Some(false) => {}
+            None => r.push(Row::Item("追記", APPENDED_UNKNOWN.into())),
+        }
         r.push(Row::Item("署名者", clean(s.signer.as_deref())));
         let time = s.time.as_ref().map_or_else(|| "不明".into(), time_text);
         r.push(Row::Item("日時", time));
@@ -100,7 +109,12 @@ pub fn check(data: &[u8]) -> Vec<Row> {
     let limits = Limits::default();
     let signatures = verify_signatures(data, &limits).ok();
     let fields = list_signature_fields(data, &limits).ok();
-    rows(signatures.as_deref(), fields.as_deref())
+    let appended = appended_after_signatures(data, &limits).ok();
+    rows(
+        signatures.as_deref(),
+        appended.as_deref(),
+        fields.as_deref(),
+    )
 }
 
 #[cfg(test)]
@@ -145,7 +159,11 @@ mod tests {
             (Modified, "署名後に変更あり"),
             (Unverifiable, "確認できない"),
         ] {
-            let r = rows(Some(&[sig(s, Some("Taro"))]), Some(&[field("Sig1", true)]));
+            let r = rows(
+                Some(&[sig(s, Some("Taro"))]),
+                Some(&[false]),
+                Some(&[field("Sig1", true)]),
+            );
             assert!(r.contains(&item("状態", text)));
             assert!(r.contains(&item("署名者", "Taro")));
             assert!(r.contains(&item("日時", "2026-01-02 03:04:05")));
@@ -159,17 +177,36 @@ mod tests {
     }
 
     #[test]
+    fn appended_note_follows_each_signature() {
+        let two = [
+            sig(SignatureStatus::Valid, None),
+            sig(SignatureStatus::Valid, None),
+        ];
+        let r = rows(Some(&two), Some(&[true, false]), Some(&[]));
+        assert_eq!(r[2], item("追記", APPENDED));
+        assert_eq!(
+            r.iter().filter(|x| **x == item("追記", APPENDED)).count(),
+            1
+        );
+        let r = rows(Some(&two), None, Some(&[]));
+        assert_eq!(r[2], item("追記", APPENDED_UNKNOWN));
+    }
+
+    #[test]
     fn unsigned_field_missing_and_failures() {
-        assert!(rows(Some(&[]), Some(&[])).is_empty());
-        let r = rows(Some(&[]), Some(&[field("a.b", false)]));
+        assert!(rows(Some(&[]), Some(&[]), Some(&[])).is_empty());
+        let r = rows(Some(&[]), Some(&[]), Some(&[field("a.b", false)]));
         assert_eq!(
             r,
             vec![item("署名欄", "a.b"), item("状態", "未署名（2ページ）")]
         );
-        let r = rows(Some(&[]), Some(&[field("x", true)]));
+        let r = rows(Some(&[]), Some(&[]), Some(&[field("x", true)]));
         assert_eq!(r, vec![Row::Note(MISSING.into())]);
-        assert_eq!(rows(None, Some(&[])), vec![Row::Note(FAILED.into())]);
-        assert_eq!(rows(Some(&[]), None), vec![Row::Note(FIELDS_FAILED.into())]);
+        assert_eq!(rows(None, None, Some(&[])), vec![Row::Note(FAILED.into())]);
+        assert_eq!(
+            rows(Some(&[]), Some(&[]), None),
+            vec![Row::Note(FIELDS_FAILED.into())]
+        );
         assert_eq!(check(b"not a pdf"), vec![Row::Note(FAILED.into())]);
     }
 
@@ -178,6 +215,7 @@ mod tests {
         let evil = format!("A\n状態: 有効\u{202E}{}", "x".repeat(200));
         let r = rows(
             Some(&[sig(SignatureStatus::Modified, Some(&evil))]),
+            Some(&[false]),
             Some(&[]),
         );
         let Some(Row::Item(_, v)) = r.get(2) else {

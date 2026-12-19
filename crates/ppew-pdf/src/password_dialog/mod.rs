@@ -175,6 +175,11 @@ impl PasswordDialog {
     }
 }
 
+/// IME などに返す伏せ字。位置がずれないよう UTF-16 の長さを保つ。
+pub fn mask_for_ime(text: &str) -> String {
+    "●".repeat(text.encode_utf16().count())
+}
+
 /// 編集の前に権限パスワードを求めるか（`access` の結果から）。
 pub fn needs_owner_prompt(a: &Access) -> bool {
     a.needs_owner_password

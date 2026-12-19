@@ -291,3 +291,26 @@ fn sign_ui_wrong_password_and_expired_leave_the_file_untouched() {
     assert_eq!(std::fs::read(dir.join("a.pdf")).unwrap(), original);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn sign_ui_read_capped_exact_and_over() {
+    let p = std::env::temp_dir().join(format!("ppew-capped-{}", std::process::id()));
+    std::fs::write(&p, b"1234").unwrap();
+    assert_eq!(read_capped(&p, 4).unwrap().unwrap().as_slice(), b"1234");
+    assert!(read_capped(&p, 3).unwrap().is_none());
+    std::fs::remove_file(&p).unwrap();
+}
+
+#[test]
+fn sign_ui_forget_saved_password() {
+    let cert = Path::new("a.p12");
+    let mut f = SignFlow::new();
+    f.select_cert(cert.into());
+    f.set_saved(cert, zeroize::Zeroizing::new("pw".into()));
+    f.forgot_saved(cert, false);
+    assert!(f.has_saved_password());
+    assert_eq!(f.notice(), Some(KEYCHAIN_DELETE_FAILED));
+    f.forgot_saved(cert, true);
+    assert!(!f.has_saved_password());
+    assert_eq!(f.notice(), None);
+}

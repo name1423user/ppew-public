@@ -28,7 +28,21 @@ pub fn row_label(a: &Attachment) -> String {
                 .map(|e| e.to_string_lossy().to_ascii_lowercase())
         })
         .unwrap_or_else(|| "種類不明".to_owned());
+    // 名前と種類は外部の文字なので、表示の順を偽れる文字と改行を落とす。
     format!("{}  {size}  {kind}", a.name)
+        .chars()
+        .filter(|&c| !c.is_control() && !is_format_char(c))
+        .collect()
+}
+
+/// 双方向制御・ゼロ幅などの書式文字（pdfcore の `attachments::is_format_char` と同じ範囲）。
+// shortcut: pdfcore の関数は非公開なので写し。公開されたら置き換える。
+pub(crate) fn is_format_char(c: char) -> bool {
+    matches!(c,
+        '\u{AD}' | '\u{600}'..='\u{605}' | '\u{61C}' | '\u{6DD}' | '\u{70F}' | '\u{180E}'
+        | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
+        | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
 }
 
 pub fn human_size(n: u64) -> String {

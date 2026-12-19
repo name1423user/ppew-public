@@ -331,3 +331,34 @@ fn signature_ui_register_submit_reports_why() {
     assert_eq!(r.notice, Some(IMAGE_BAD));
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+#[test]
+fn signature_ui_encrypted_pdf_says_so() {
+    let plain = blank_pdf();
+    let marker = b"/Root 1 0 R";
+    let at = plain
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .unwrap()
+        + marker.len();
+    let mut enc = plain;
+    enc.splice(at..at, *b" /Encrypt << /Filter /Standard >>");
+    let reg = Registered {
+        id: "1".into(),
+        name: "n".into(),
+        kind: Kind::Ink(vec![vec![[0.0, 0.0], [10.0, 10.0]]]),
+    };
+    let geom = PageGeom {
+        origin: [0.0, 0.0],
+        width: 100.0,
+        height: 100.0,
+        rotation: 0,
+    };
+    let r = place(&enc, &reg, None, 0, &geom, [10.0, 10.0, 60.0, 40.0]);
+    assert_eq!(r, Err(crate::sign_cert_ui::ENCRYPTED_TEXT));
+    let v = [("x".to_string(), "y".to_string())];
+    assert_eq!(
+        crate::form_ui::save_values(&enc, &v),
+        Err(crate::sign_cert_ui::ENCRYPTED_TEXT)
+    );
+}

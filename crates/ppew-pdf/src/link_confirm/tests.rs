@@ -82,6 +82,7 @@ fn link_confirm_remote_file_rules() {
         "a\\b.pdf",
         "",
         "http://x/a.pdf",
+        "a\u{202E}b.pdf",
     ] {
         assert_eq!(resolve_remote(ng, base), None, "{ng}");
     }
@@ -139,10 +140,16 @@ fn link_confirm_confine_rejects_symlink_escape() {
     std::fs::write(outside.join("b.pdf"), b"x").unwrap();
     assert!(confine(&base.join("a.pdf"), &base).is_some());
     assert!(confine(&base.join("none.pdf"), &base).is_none());
+    std::fs::create_dir_all(base.join("dir.pdf")).unwrap();
+    assert!(confine(&base.join("dir.pdf"), &base).is_none());
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(&outside, base.join("link")).unwrap();
         assert!(confine(&base.join("link/b.pdf"), &base).is_none());
+        // 中を指すリンクでも、実体が .pdf でなければ開かない
+        std::fs::write(base.join("run.command"), b"x").unwrap();
+        std::os::unix::fs::symlink(base.join("run.command"), base.join("c.pdf")).unwrap();
+        assert!(confine(&base.join("c.pdf"), &base).is_none());
         assert_eq!(
             Plan::of(&item(ActionKind::GoToR, Some("link/b.pdf")), Some(&base)),
             Plan::Refuse

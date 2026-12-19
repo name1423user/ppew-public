@@ -11,6 +11,8 @@ use std::path::{Component, Path, PathBuf};
 
 use ppew_pdfcore::actions::{ActionItem, ActionKind, Trigger};
 
+use crate::attachments_ui::is_format_char;
+
 pub const REFUSE_TITLE: &str = "この操作は実行できません";
 pub const REFUSE_DETAIL: &str =
     "安全のため、送信・外部プログラムの起動・スクリプトの実行は行いません。";
@@ -80,15 +82,26 @@ pub fn resolve_remote(name: &str, base: &Path) -> Option<PathBuf> {
     let pdf = rel
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
-    (plain && pdf && !name.is_empty() && !name.chars().any(char::is_control))
-        .then(|| base.join(rel))
+    (plain && pdf && !name.is_empty() && !name.chars().any(is_deceptive)).then(|| base.join(rel))
 }
 
-/// 実体（シンボリックリンクをたどった先）が基準フォルダの下にあるか確かめ、実体のパスを返す。
+/// 確認の画面の表示を偽れる文字。
+fn is_deceptive(c: char) -> bool {
+    c.is_control() || is_format_char(c)
+}
+
+/// 実体（シンボリックリンクをたどった先）が基準フォルダの下の通常ファイルで、拡張子が `.pdf` かを
+/// 確かめ、実体のパスを返す。
 /// 開く直前にも呼ぶ。存在しない・外へ出るなら None。
 pub fn confine(path: &Path, base: &Path) -> Option<PathBuf> {
     let real = path.canonicalize().ok()?;
-    real.starts_with(base.canonicalize().ok()?).then_some(real)
+    let under = real.strip_prefix(base.canonicalize().ok()?).ok()?;
+    let ok = real.is_file()
+        && real
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+        && !under.to_string_lossy().chars().any(is_deceptive);
+    ok.then_some(real)
 }
 
 /// 確認ダイアログの中身（題・本文）。

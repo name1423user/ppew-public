@@ -96,6 +96,29 @@ impl PdfApp {
         .detach();
     }
 
+    /// 選んでいる証明書の、キーチェーンに保存したパスワードを消す。
+    fn sign_forget_password(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .sign
+            .as_ref()
+            .and_then(|f| f.cert.path())
+            .map(PathBuf::from)
+        else {
+            return;
+        };
+        let task = cx.delete_credentials(&keychain_url(&path));
+        cx.spawn(async move |this, cx| {
+            let deleted = task.await.is_ok();
+            let _ = this.update(cx, |app, cx| {
+                if let Some(f) = &mut app.sign {
+                    f.forgot_saved(&path, deleted);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn sign_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(f) = &mut self.sign {
             f.next();
@@ -402,9 +425,16 @@ impl PdfApp {
         let cert_label = f.cert.shown().unwrap_or_else(|| "未選択".to_string());
         let pw_active = f.focus == Focus::Password;
         let password: gpui::AnyElement = if f.has_saved_password() {
-            div()
-                .text_color(theme::TEXT_MUTED)
-                .child("キーチェーンに保存したパスワードを使います")
+            panel::row()
+                .child(
+                    div()
+                        .text_color(theme::TEXT_MUTED)
+                        .child("キーチェーンに保存したパスワードを使います"),
+                )
+                .child(
+                    panel::button("sign-keychain-delete", "キーチェーンの登録を消す")
+                        .on_click(cx.listener(|app, _, _, cx| app.sign_forget_password(cx))),
+                )
                 .into_any_element()
         } else {
             self.sign_box(

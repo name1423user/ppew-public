@@ -29,6 +29,14 @@ fn attachments_ui_rows() {
 }
 
 #[test]
+fn attachments_ui_row_drops_direction_controls() {
+    assert_eq!(
+        row_label(&att("a\u{202E}fdp.exe\n", None, Some("x/\u{2066}y"))),
+        "afdp.exe  サイズ不明  x/y"
+    );
+}
+
+#[test]
 fn attachments_ui_empty_and_error_notice() {
     assert_eq!(list_notice(&Ok(vec![])), Some(NONE_TEXT));
     assert_eq!(list_notice(&Ok(vec![att("a", None, None)])), None);
