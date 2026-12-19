@@ -21,7 +21,8 @@ const REOPEN_FAILED: &str = "署名しましたが、開き直せませんでし
 impl PdfApp {
     /// 署名を始める（コマンド検索の「署名」）。
     pub(crate) fn sign_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sign.is_some() || self.text_keep(cx) || self.external_now(cx) {
+        if !self.form_commit() || self.sign.is_some() || self.text_keep(cx) || self.external_now(cx)
+        {
             return;
         }
         if let Err(t) = can_start(self.unsaved(), self.saving, self.path.is_some()) {

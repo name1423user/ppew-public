@@ -50,6 +50,7 @@ impl PdfApp {
         {
             return;
         }
+        self.form_commit();
         self.sigui.menu = None;
         self.sigui.register = Some(Register::default());
         self.field = Field::SigName;
@@ -143,7 +144,7 @@ impl PdfApp {
 
     /// 一覧から選んだ。保存済みでなければ置けない（直接ファイルに追記するため）。
     fn sig_choose(&mut self, sig: Registered, cx: &mut Context<Self>) {
-        if self.text_keep(cx) || self.external_now(cx) {
+        if !self.form_commit() || self.text_keep(cx) || self.external_now(cx) {
             return;
         }
         if let Err(t) = crate::sign_ui::can_start(self.unsaved(), self.saving, self.path.is_some())

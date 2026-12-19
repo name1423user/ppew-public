@@ -206,3 +206,38 @@ fn form_ui_first_tab_without_selection_goes_to_first_field() {
     // 選びが無いときの Shift+Tab は欄に入らず、窓の標準の焦点移動に渡す。
     assert_eq!(s.tab(true), None);
 }
+
+#[test]
+fn form_ui_arrows_step_radio_and_choice() {
+    let mut radio = field("r", FieldKind::Radio, 0, [0.0; 4]);
+    radio.widgets = ["a", "b"]
+        .map(|on| Widget {
+            page: Some(0),
+            rect: Some([0.0; 4]),
+            on: Some(on.into()),
+        })
+        .to_vec();
+    let mut choice = field("c", FieldKind::Choice, 0, [0.0; 4]);
+    choice.options = ["x", "y", "z"]
+        .map(|v| ChoiceOption {
+            export: v.into(),
+            label: v.into(),
+        })
+        .to_vec();
+    let mut s = state(vec![
+        radio,
+        choice,
+        field("t", FieldKind::Text, 0, [0.0; 4]),
+    ]);
+    assert!(s.step_value(0, true, EDIT));
+    assert_eq!(s.value(0), "a");
+    assert!(s.step_value(0, false, EDIT));
+    assert_eq!(s.value(0), "b");
+    assert!(s.step_value(1, false, EDIT));
+    assert_eq!(s.value(1), "z");
+    assert!(s.step_value(1, true, EDIT));
+    assert_eq!(s.value(1), "x");
+    assert!(!s.step_value(2, true, EDIT));
+    assert!(!s.step_value(1, true, Mode::Reader));
+    assert_eq!(s.value(1), "x");
+}

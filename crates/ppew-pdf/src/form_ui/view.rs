@@ -43,18 +43,26 @@ impl PdfApp {
     }
 
     /// 編集中の文字欄を確定する（欄の外を押した・Tab・Enter・Esc）。
-    pub(crate) fn form_commit(&mut self) {
+    /// 受け付けられない値は捨てて、理由を状態行に出して false（呼んだ側は続きの操作をやめる）。
+    pub(crate) fn form_commit(&mut self) -> bool {
         if self.field != Field::Form {
-            return;
+            return true;
         }
         self.field = Field::None;
         if let Some(i) = self.form.active {
             let t = self.form.edit.committed();
             let mode = self.form_mode();
+            let before = self.form.value(i).to_string();
             if let Err(r) = self.form.set_text(i, mode, &t) {
                 self.annot.status = Some(r.text());
+                return false;
+            }
+            // 「保存しました」などが残ると、未保存の案内が隠れる。
+            if self.form.value(i) != before {
+                self.annot.status = None;
             }
         }
+        true
     }
 
     fn form_start(&mut self, i: usize) {
@@ -69,7 +77,10 @@ impl PdfApp {
     }
 
     fn form_click(&mut self, i: usize, wi: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.form_commit();
+        if !self.form_commit() {
+            cx.notify();
+            return;
+        }
         self.form.active = Some(i);
         self.annot.selected = None;
         let reopen = self.form.open_choice != Some(i);
@@ -108,6 +119,30 @@ impl PdfApp {
         self.form_report(r);
         self.form.open_choice = None;
         cx.notify();
+    }
+
+    /// 矢印キーでラジオ・選択欄の値を前後へ。扱ったら true（見えていないページの欄は変えない）。
+    pub(crate) fn form_arrow(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let (Some(i), State::Ready(v)) = (self.form.active, &self.state) else {
+            return false;
+        };
+        let reach = usize::from(v.mode == view_mode::ViewMode::Spread);
+        let here = self.form.info.fields.get(i).is_some_and(|f| {
+            f.widgets
+                .iter()
+                .any(|w| w.page.is_some_and(|p| p.abs_diff(v.current) <= reach))
+        });
+        let mode = self.form_mode();
+        if !here
+            || !self
+                .form
+                .step_value(i, matches!(key, "right" | "down"), mode)
+        {
+            return false;
+        }
+        self.annot.status = None;
+        cx.notify();
+        true
     }
 
     /// Tab / ⇧Tab で次・前の欄へ。欄の列の端を出るときは false（キーを握りつぶさず、窓の標準の焦点移動に渡す）。

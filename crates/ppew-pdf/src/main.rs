@@ -48,7 +48,7 @@ use ppew_ui::files::{External, Stamp, Watcher};
 use ppew_ui::line_input::LineInput;
 use ppew_ui::{notice, panel, theme};
 use search_ui::SearchState;
-use ui_layout::{CommonKey, KeyRoute, LeftTab, Panels, SimpleScreen, ToolItem};
+use ui_layout::{CommonKey, KeyRoute, LeftTab, Panels, SimpleScreen, ToolItem, WindowKey};
 use view_mode::{ViewMode, wheel_zoom, zoom_in, zoom_out};
 use viewer::{Job, Viewer};
 
@@ -268,7 +268,9 @@ impl PdfApp {
         if self.text_keep(cx) {
             return false;
         }
-        self.form_commit();
+        if !self.form_commit() {
+            return false;
+        }
         self.annot_text_done(true, cx);
         if self.annot.pending.is_some() {
             return false;
@@ -422,7 +424,9 @@ impl PdfApp {
         if self.saving || self.writing {
             return;
         }
-        self.form_commit();
+        if !self.form_commit() {
+            return;
+        }
         if !self.changed() && self.annot.pending.is_none() && self.text.edit.is_none() {
             return self.reload_now(cx);
         }
@@ -471,7 +475,9 @@ impl PdfApp {
         {
             return;
         }
-        self.form_commit();
+        if !self.form_commit() {
+            return;
+        }
         self.annot_text_done(true, cx);
         let Some(path) = &self.path else {
             return;
@@ -491,7 +497,9 @@ impl PdfApp {
         if self.saving || self.writing || self.text_keep(cx) {
             return;
         }
-        self.form_commit();
+        if !self.form_commit() {
+            return;
+        }
         self.annot_text_done(true, cx);
         let dir = path.parent().map(PathBuf::from).unwrap_or_default();
         let name = path
@@ -680,6 +688,7 @@ impl PdfApp {
     }
 
     fn open_search(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) {
+        self.form_commit();
         self.tab = LeftTab::Search;
         if !self.panels.left_visible(width) {
             self.panels.toggle_left();
@@ -690,6 +699,7 @@ impl PdfApp {
     }
 
     fn open_page_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.form_commit();
         self.field = Field::Page;
         self.page_input = LineInput::default();
         window.focus(&self.page_focus, cx);
@@ -716,8 +726,10 @@ impl PdfApp {
     /// Tab で欄に焦点が入ったら、その欄を開く。欄から焦点が出たら閉じる。
     fn sync_field(&mut self, window: &Window) {
         if self.search_focus.is_focused(window) {
+            self.form_commit();
             self.field = Field::Search;
         } else if self.page_focus.is_focused(window) {
+            self.form_commit();
             if self.field != Field::Page {
                 self.page_input = LineInput::default();
             }
@@ -991,6 +1003,26 @@ impl PdfApp {
         true
     }
 
+    /// ⌘V: 開いている入力欄のカーソル位置へ。中身はログに出さない。
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        let multi = self.field == Field::Form
+            && self
+                .form
+                .active
+                .and_then(|i| self.form.info.fields.get(i))
+                .is_some_and(|f| f.multiline);
+        let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) else {
+            return;
+        };
+        let text = ui_layout::paste_text(&text, multi);
+        if let Some(input) = self.active_input()
+            && !input.is_composing()
+        {
+            input.replace(None, &text);
+            cx.notify();
+        }
+    }
+
     fn enter_search(&mut self, shift: bool, cx: &mut Context<Self>) -> bool {
         self.search_step(!shift, cx);
         true
@@ -1043,7 +1075,8 @@ impl PdfApp {
     }
 
     fn toggle_reader(&mut self, cx: &mut Context<Self>) {
-        if self.text_keep(cx) {
+        if !self.form_commit() || self.text_keep(cx) {
+            cx.notify();
             return;
         }
         // 打ちかけの注釈は捨てずに確定する。
@@ -1070,12 +1103,33 @@ impl PdfApp {
         let cmd = ks.modifiers.secondary(cx);
         let key = ks.key.as_str();
         let ready = matches!(self.state, State::Ready(_));
+        let (shift, alt) = (ks.modifiers.shift, ks.modifiers.alt);
+        match ui_layout::window_key(key, cmd, shift, alt) {
+            Some(WindowKey::Close) => {
+                cx.stop_propagation();
+                if self.should_close(window, cx) {
+                    self.close_ok = true;
+                    window.remove_window();
+                }
+                return;
+            }
+            // 結合の画面が出ている間は開かない（起動画面の窓が閉じ、書き込み中の結合が切れる）。
+            Some(WindowKey::Open) if self.merge.is_none() => {
+                cx.stop_propagation();
+                return self.pick_and_open(window, cx);
+            }
+            Some(WindowKey::Open) | None => {}
+        }
+        // 入力欄への貼り付け（ダイアログの ⌘ 止めより先）。
+        if cmd && key == "v" && !shift && !alt && self.field_focused(window) {
+            cx.stop_propagation();
+            return self.paste(cx);
+        }
         if self.palette.is_none() {
             let composing = self.active_input().is_some_and(|i| i.is_composing());
             let on_button = ![&self.focus, &self.search_focus, &self.page_focus]
                 .iter()
                 .any(|h| h.is_focused(window));
-            let (shift, alt) = (ks.modifiers.shift, ks.modifiers.alt);
             match ui_layout::common_key(key, cmd, shift, alt, composing, on_button) {
                 Some(CommonKey::FocusNext) => return self.on_tab(false, window, cx),
                 Some(CommonKey::FocusPrev) => return self.on_tab(true, window, cx),
@@ -1084,7 +1138,7 @@ impl PdfApp {
                 None => {}
             }
         }
-        if self.merge.is_some() && !(cmd && key == "q") {
+        if self.merge.is_some() {
             self.merge_key(event, window, cx);
             return;
         }
@@ -1092,16 +1146,8 @@ impl PdfApp {
             cx.stop_propagation();
             return;
         }
-        // パスワードや署名の設定を入力中は ⌘Q 以外を下の画面へ通さない（⌘F の後の文字が検索欄に入る）。
-        let modal = self.field == Field::Password
-            || self.annot.pending.is_some()
-            || self.sigui.register.is_some()
-            || self.sigui.menu.is_some()
-            || self
-                .sign
-                .as_ref()
-                .is_some_and(|f| f.stage == sign_ui::Stage::Setup);
-        if modal && cmd && key != "q" {
+        // ダイアログや段落の入力中は下の画面へ通さない（⌘F の後の文字が検索欄に入る）。
+        if cmd && (self.field == Field::Password || self.modal_open()) {
             cx.stop_propagation();
             return;
         }
@@ -1175,17 +1221,27 @@ impl PdfApp {
             }
             (true, "g") => self.search_step(!ks.modifiers.shift, cx),
             (true, "s") => self.save_annotations(window, cx),
-            (true, "q") => {
-                if self.should_close(window, cx) {
-                    self.close_ok = true;
-                    window.remove_window();
-                }
-            }
             (false, "]" | "[") if self.annot.tool.is_none() => self.select_step(key == "]", cx),
             (false, "left" | "right" | "up" | "down")
                 if self.annot.selected.is_some() && self.annot.tool.is_none() =>
             {
                 self.nudge_key(key, ks.modifiers.shift, cx)
+            }
+            (false, "left" | "right" | "up" | "down")
+                if self.annot.tool.is_none() && self.form_arrow(key, cx) => {}
+            (false, "escape")
+                if self.annot.tool.is_some()
+                    || self.annot.selected.is_some()
+                    || self.form.active.is_some() =>
+            {
+                if self.form.open_choice.take().is_none() {
+                    self.annot.tool = None;
+                    self.annot.selected = None;
+                    self.annot.draft = None;
+                    self.annot.moving = None;
+                    self.form.active = None;
+                }
+                cx.notify();
             }
             (false, "space" | "enter") if self.form.active.is_some() => {
                 self.form_activate_key(cx);
@@ -1433,6 +1489,13 @@ impl PdfApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // 欄の外を押した: 打った文字を確定し、欄の選びも外す（矢印が欄の値に効かないように）。
+        cx.notify();
+        if !self.form_commit() {
+            return;
+        }
+        self.form.active = None;
+        self.form.open_choice = None;
         if self.sig_placing() {
             return self.sig_down(e, cx);
         }
@@ -1675,6 +1738,10 @@ impl PdfApp {
     /// 保存。元のファイルは、開いた時点の控えを作ってから、一時ファイルを経て差し替える。
     /// `close` なら保存できたあとで窓を閉じる。
     fn save_then(&mut self, window: &mut Window, close: bool, cx: &mut Context<Self>) {
+        if !self.form_commit() {
+            cx.notify();
+            return;
+        }
         let mode = reader_mode::Mode::from_reader(self.panels.reader);
         if self.saving || !mode.allows_save() || !matches!(self.state, State::Ready(_)) {
             return;
@@ -2161,6 +2228,7 @@ impl PdfApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |app, _, window, cx| {
+                    app.form_commit();
                     app.field = field;
                     if field == Field::Page {
                         app.page_input = LineInput::default();
@@ -2308,8 +2376,10 @@ impl PdfApp {
             })
     }
 
-    /// 起動画面の「開く」。選んだら別のウィンドウで開き、起動画面は閉じる。
+    /// 「開く」。選んだら別のウィンドウで開き、起動・失敗の画面は閉じる。
     fn pick_and_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 文書を開いている窓は閉じない（未保存の確認を通らずに消えないように）。
+        let replace = matches!(self.state, State::NoFile | State::Failed(_));
         let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
@@ -2321,7 +2391,7 @@ impl PdfApp {
                 && let Some(p) = v.pop()
             {
                 let _ = cx.update(|window, cx| {
-                    if open_window(Some(p), cx) {
+                    if open_window(Some(p), cx) && replace {
                         window.remove_window();
                     }
                 });
@@ -2664,7 +2734,18 @@ impl PdfApp {
             .border_color(theme::BORDER)
             .child(tabs)
             .child(panel::heading(tab.label()))
-            .child(body)
+            // ページ一覧は中の行だけが流れる。他の一覧はここで流す。
+            .child(if tab == LeftTab::Pages {
+                body.into_any_element()
+            } else {
+                div()
+                    .id(("left-scroll", tab as usize))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body)
+                    .into_any_element()
+            })
     }
 
     /// 一覧の1行（押すと移動する）。
@@ -2975,6 +3056,11 @@ impl Render for PdfApp {
             .relative()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down));
+        // 起動・読み込み中・失敗の画面でもキーが届くように、最初に根へ焦点を当てる。
+        if !self.focused {
+            self.focused = true;
+            window.focus(&self.focus, cx);
+        }
         if matches!(self.state, State::NoFile) {
             return root
                 .child(self.start_screen(cx))
@@ -2989,10 +3075,6 @@ impl Render for PdfApp {
             return root.child(self.simple_view(&screen, cx));
         }
         if matches!(self.state, State::Locked { .. }) {
-            if !self.focused {
-                self.focused = true;
-                window.focus(&self.focus, cx);
-            }
             return root.child(self.password_view(cx));
         }
         let width: f32 = window.viewport_size().width.into();
@@ -3001,10 +3083,6 @@ impl Render for PdfApp {
         self.palette_sync();
         self.watch_edits(window, cx);
         let narrow = Panels::has_toggle(width);
-        if !self.focused {
-            self.focused = true;
-            window.focus(&self.focus, cx);
-        }
         let mut body = div().flex_1().min_h_0().flex();
         if self.panels.left_visible(width) {
             body = body.child(self.left_panel(cx));

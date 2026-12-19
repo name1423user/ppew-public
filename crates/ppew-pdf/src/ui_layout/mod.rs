@@ -72,6 +72,37 @@ pub fn common_key(
     }
 }
 
+/// どの画面でも（読み込み中・失敗でも）効くキー。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowKey {
+    Close,
+    Open,
+}
+
+pub fn window_key(key: &str, cmd: bool, shift: bool, alt: bool) -> Option<WindowKey> {
+    if !cmd || shift || alt {
+        return None;
+    }
+    match key {
+        "q" | "w" => Some(WindowKey::Close),
+        "o" => Some(WindowKey::Open),
+        _ => None,
+    }
+}
+
+/// 貼り付ける文字を欄に合わせる。1行の欄は改行を空白にし、末尾の改行と他の制御文字は落とす。
+pub fn paste_text(s: &str, multiline: bool) -> String {
+    let s = s.replace("\r\n", "\n").replace('\r', "\n");
+    let s = if multiline {
+        s
+    } else {
+        s.trim_end_matches('\n').replace(['\n', '\t'], " ")
+    };
+    s.chars()
+        .filter(|&c| c == '\n' || c == '\t' || !c.is_control())
+        .collect()
+}
+
 /// 道具バーの下に出す項目。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolItem {
@@ -272,6 +303,16 @@ mod tests {
         assert_eq!(route_key(true, false, false), KeyRoute::Shortcut);
         assert_eq!(route_key(true, true, false), KeyRoute::Field);
         assert_eq!(route_key(true, true, true), KeyRoute::Shortcut);
+    }
+
+    #[test]
+    fn ui_layout_window_key_and_paste() {
+        assert_eq!(window_key("w", true, false, false), Some(WindowKey::Close));
+        assert_eq!(window_key("o", true, false, false), Some(WindowKey::Open));
+        assert_eq!(window_key("o", false, false, false), None);
+        assert_eq!(window_key("w", true, true, false), None);
+        assert_eq!(paste_text("a\r\nb\n", false), "a b");
+        assert_eq!(paste_text("a\r\nb\u{7}", true), "a\nb");
     }
 
     #[test]

@@ -35,7 +35,7 @@ impl PdfApp {
     }
 
     fn merge_show(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
-        if self.merge.is_some() || self.text_keep(cx) {
+        if !self.form_commit() || self.merge.is_some() || self.text_keep(cx) {
             return;
         }
         // ディスクの内容を使うので、未保存の変更は先に保存してもらう。
