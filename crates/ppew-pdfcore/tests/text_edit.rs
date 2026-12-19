@@ -597,3 +597,43 @@ fn text_edit_one_line_paragraph_leading_is_1_2_times_size() {
     let gap = lines(&out)[1].baseline - b.lines[0].baseline;
     assert!((gap - 14.4).abs() < 0.01, "{gap}");
 }
+
+#[test]
+fn text_edit_keeps_bold_italic_and_lets_the_caller_choose() {
+    use ppew_pdfcore::text_edit::{
+        EditResult, FONT_CHOICES, FontChoice, TextStyle, edit_block_with_font,
+    };
+    let original = fx::page_with(
+        "BT /F1 12 Tf 72 700 Td (hello) Tj ET",
+        "/Type /Font /Subtype /Type1 /BaseFont /Helvetica-BoldOblique",
+        "",
+    );
+    let block = blocks(&original)[0].clone();
+    let limits = Limits::default();
+    let run = |choice| {
+        let EditResult::Applied(o) = edit_block_with_font(
+            &original,
+            0,
+            &block,
+            "hi",
+            TextStyle::default(),
+            choice,
+            &limits,
+        )
+        .unwrap() else {
+            panic!("overflow")
+        };
+        o
+    };
+    let auto = run(FontChoice::Auto);
+    assert_eq!(auto.font, "Noto Sans JP Bold Italic");
+    assert!(page_content(&auto.bytes).contains("1 0 0.21 1 72"));
+    assert_eq!(texts(&blocks(&auto.bytes)[0]), ["hi"]);
+    // 書き直した文字をもう一度直しても、太字・斜体のまま。
+    let again = edit_block_reporting(&auto.bytes, 0, &blocks(&auto.bytes)[0], "ho", &limits);
+    assert_eq!(again.unwrap().font, "Noto Sans JP Bold Italic");
+    for (choice, _) in &FONT_CHOICES[1..] {
+        assert!(!run(*choice).bytes.is_empty());
+    }
+    assert_eq!(run(FontChoice::Regular).font, "Noto Sans JP");
+}

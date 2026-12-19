@@ -7,8 +7,9 @@
 
 mod edit;
 pub use edit::{
-    EditOutcome, EditResult, TextStyle, block_text, delete_range, edit_block, edit_block_checked,
-    edit_block_reporting, replace_range, replace_text,
+    EditOutcome, EditResult, FONT_CHOICES, FontChoice, TextStyle, block_text, delete_range,
+    edit_block, edit_block_checked, edit_block_reporting, edit_block_with_font, replace_range,
+    replace_text,
 };
 
 use hayro::hayro_syntax::Pdf;
@@ -101,7 +102,9 @@ impl<'a> Device<'a> for Collector {
         for pg in gl {
             let t: Affine = props.transform * pg.transform();
             let [a, b, c, d, e, f] = t.as_coeffs();
-            let size = c.hypot(d) * 1000.0;
+            // 傾けただけ（合成の斜体）の字は、縦の倍率が文字の大きさ。
+            let italic = b == 0.0 && c.abs() < 0.25 * d.abs();
+            let size = if italic { d.abs() } else { c.hypot(d) } * 1000.0;
             // mutants: untested — 大きさがちょうど 0.1 pt になる行列は作れない（0.1 Tf は丸めで 0.1 を超える）
             let big = size > 0.1;
             if !(size.is_finite() && big && e.is_finite() && f.is_finite()) {

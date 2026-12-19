@@ -238,7 +238,7 @@ fn read(doc: &Document, d: &Dictionary, page: usize) -> Option<Annotation> {
     })
 }
 
-fn annot_refs<'a>(doc: &'a Document, page: ObjectId) -> &'a [Object] {
+fn annot_refs(doc: &Document, page: ObjectId) -> &[Object] {
     doc.get_dictionary(page)
         .ok()
         .and_then(|p| get(doc, p, b"Annots"))
