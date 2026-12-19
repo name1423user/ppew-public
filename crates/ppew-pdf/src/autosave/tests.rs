@@ -94,3 +94,61 @@ fn autosave_atomic_keeps_ten_backups() {
     assert_eq!(kept, (1..11u8).map(|i| vec![i]).collect::<Vec<_>>());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn external_change_close_saves_waits_or_asks() {
+    use External::{Changed, Missing, None as Same};
+    assert_eq!(
+        close_action(false, false, false, Changed, true),
+        Close::Close
+    );
+    assert_eq!(close_action(false, true, false, Same, false), Close::Wait);
+    assert_eq!(close_action(true, false, false, Same, false), Close::Save);
+    for (reader, external, failed) in [
+        (false, Changed, false),
+        (false, Missing, false),
+        (true, Same, false),
+        (false, Same, true),
+    ] {
+        assert!(matches!(
+            close_action(true, false, reader, external, failed),
+            Close::Ask(_)
+        ));
+    }
+    assert!(can_overwrite(Changed, false));
+    assert!(!can_overwrite(Changed, true) && !can_overwrite(Missing, false));
+    assert_eq!(pdf_path("a".into()), PathBuf::from("a.pdf"));
+}
+
+#[test]
+fn external_change_overwrite_keeps_their_version_as_a_backup() {
+    let dir = tmp_dir("external_overwrite");
+    let path = dir.join("a.pdf");
+    let original = tiny_pdf();
+    std::fs::write(&path, &original).unwrap();
+    let mut watcher = files::Watcher::new(Stamp::read(&path));
+    std::fs::write(&path, b"theirs").unwrap();
+    assert!(watcher.check(Stamp::read(&path)));
+    assert_eq!(watcher.state(), External::Changed);
+    // 「このまま上書き」: 外の版を知っている形にして、控えを取って書く。
+    let base = Some(Arc::new(original.clone()));
+    run(job(&path, base, &square(), true)).unwrap();
+    assert_eq!(backups(&path), vec![b"theirs".to_vec()]);
+    assert!(std::fs::read(&path).unwrap().starts_with(&original));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn external_change_save_as_leaves_their_file_and_backs_up_the_destination() {
+    let dir = tmp_dir("external_save_as");
+    let (path, dest) = (dir.join("a.pdf"), dir.join("b.pdf"));
+    let original = tiny_pdf();
+    std::fs::write(&path, b"theirs").unwrap();
+    std::fs::write(&dest, b"old b").unwrap();
+    let base = Some(Arc::new(original.clone()));
+    save_to(job(&path, base, &square(), false), &dest).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
+    assert!(std::fs::read(&dest).unwrap().starts_with(&original));
+    assert_eq!(backups(&dest), vec![b"old b".to_vec()]);
+    let _ = std::fs::remove_dir_all(dir);
+}

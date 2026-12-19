@@ -21,7 +21,7 @@ const REOPEN_FAILED: &str = "署名しましたが、開き直せませんでし
 impl PdfApp {
     /// 署名を始める（コマンド検索の「署名」）。
     pub(crate) fn sign_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sign.is_some() || self.text_keep(cx) {
+        if self.sign.is_some() || self.text_keep(cx) || self.external_now(cx) {
             return;
         }
         if let Err(t) = can_start(self.unsaved(), self.saving, self.path.is_some()) {
@@ -249,6 +249,9 @@ impl PdfApp {
 
     /// 署名を裏で実行する。終わったら `sign_done`。
     fn sign_run(&mut self, target: Target, cx: &mut Context<Self>) {
+        if self.external_now(cx) {
+            return;
+        }
         let (Some(path), Some(f)) = (self.path.clone(), &mut self.sign) else {
             return;
         };
@@ -300,18 +303,22 @@ impl PdfApp {
         self.sign = None;
         self.field = Field::None;
         self.backed_up = true;
-        self.rebase();
         self.recent_certs.add(cert.clone());
         match (doc, &mut self.state) {
             (Some(doc), State::Ready(old)) => {
+                let bytes = Some(std::sync::Arc::clone(&doc.bytes));
                 let mut v = crate::Viewer::new(doc);
                 (v.mode, v.zoom, v.scroll, v.current) =
                     (old.mode, old.zoom, old.scroll, old.current);
                 **old = v;
+                self.rebase(bytes);
                 self.annot.status = Some(super::SIGNED_TEXT);
                 self.load_outline(cx);
             }
-            _ => self.error = Some(REOPEN_FAILED),
+            _ => {
+                self.rebase(None);
+                self.error = Some(REOPEN_FAILED);
+            }
         }
         // 成功したあとだけ、選んだときだけ保存する。失敗しても署名の結果は変えない。
         if let Some(pw) = keep_pw {

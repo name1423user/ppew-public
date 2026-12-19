@@ -67,6 +67,7 @@ impl PdfApp {
             || self.panels.reader
             || self.ocr.job.is_some()
             || self.text_keep(cx)
+            || self.external_now(cx)
         {
             return;
         }

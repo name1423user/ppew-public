@@ -143,7 +143,7 @@ impl PdfApp {
 
     /// 一覧から選んだ。保存済みでなければ置けない（直接ファイルに追記するため）。
     fn sig_choose(&mut self, sig: Registered, cx: &mut Context<Self>) {
-        if self.text_keep(cx) {
+        if self.text_keep(cx) || self.external_now(cx) {
             return;
         }
         if let Err(t) = crate::sign_ui::can_start(self.unsaved(), self.saving, self.path.is_some())
@@ -222,6 +222,9 @@ impl PdfApp {
 
     /// 置くのを裏で実行する。終わったら開き直す。
     fn sig_run(&mut self, sig: Registered, page: usize, rect: [f32; 4], cx: &mut Context<Self>) {
+        if self.external_now(cx) {
+            return;
+        }
         let (Some(file), Some(dir), State::Ready(v)) =
             (self.path.clone(), default_dir(), &self.state)
         else {
@@ -274,17 +277,21 @@ impl PdfApp {
         }
         self.sigui.placing = None;
         self.backed_up = true;
-        self.rebase();
         match (doc, &mut self.state) {
             (Some(doc), State::Ready(old)) => {
+                let bytes = Some(std::sync::Arc::clone(&doc.bytes));
                 let mut v = crate::Viewer::new(doc);
                 (v.mode, v.zoom, v.scroll, v.current) =
                     (old.mode, old.zoom, old.scroll, old.current);
                 **old = v;
+                self.rebase(bytes);
                 self.annot.status = Some(PLACED_TEXT);
                 self.load_outline(cx);
             }
-            _ => self.error = Some(REOPEN_FAILED),
+            _ => {
+                self.rebase(None);
+                self.error = Some(REOPEN_FAILED);
+            }
         }
         cx.notify();
     }

@@ -43,7 +43,7 @@ impl PdfApp {
     }
 
     /// 編集中の文字欄を確定する（欄の外を押した・Tab・Enter・Esc）。
-    fn form_commit(&mut self) {
+    pub(crate) fn form_commit(&mut self) {
         if self.field != Field::Form {
             return;
         }
