@@ -2,15 +2,15 @@
 
 読む順: このファイル → `docs/ROADMAP.md` → `CLAUDE.md`。増えていく一覧（仮決め・待っていること・未決・既知の問題）は `docs/HANDOFF-LISTS.md`、手動確認待ちは `docs/PROGRESS.md`、古い記録は `docs/archive/`（2026-12-12 以前の全文は `HANDOFF-2026-12-12.md`）。
 
-最終更新: 2026-12-14 ／ 版 1.6.7（PDF M3 まで。M4 は作業中）／ main の CI の必須は privacy・docs・macos（D-122。windows は止めてある）。重い cargo は Mac で回さず CI に任せる。
+最終更新: 2026-12-19 ／ 版 1.6.7（PDF M3 まで。M4 は作業中）／ main の CI の必須は privacy・docs・macos（D-122。windows は止めてある）。
 
 ## いまの位置
-- **待ちでターンを終えない（D-126、るりあの指示 2026-12-14）**: CI・マージ・mutants の待ちは `gh pr checks <番号> --watch` / `gh run watch <id>` で待つか、関係ない次の作業を別ブランチで進め、結果が出たら続ける。
-- Slides: M8 の保存は済み（SL-M8-9〜13、mutants 印なし 0）。残りは PowerPoint での目視（PROGRESS の手動確認待ち）と ⏸ SL-M8-14（判定・2.0.0）。
-- PDF M1〜M3: すべて済み（1.6.7。M3 の mutants は印なし 0〔equivalent は MUTANTS.md〕。目視・実機・Acrobat・IME・16ms は PROGRESS の手動確認待ち）。動いている担当は無い。
-- **PDF M4 の途中（版はまだ 1.6.7。M4 完了で 1.6.8 = PD-M4-6d）**: 済み＝1a(決まり)・1b(署名の画面と実行)・2a(画像署名)・2b(署名の登録と配置)・3a(ページ操作)・3b(結合・分割)・4a(文字の編集の残り)。**PR #182（署名欄の列挙・署名の理由/場所・外観フォント）は CI 待ちで自動マージ設定済み（衝突は解消済み）。次のセッションの最初に `gh pr view 182`** で MERGED を確かめ、赤なら `gh run view --log-failed` で直す。残り（この順で）: 2c(検証結果の表示)・3c(ページ一覧の画面)・3d(結合・分割のダイアログ)・4b/4c(文字の編集の画面と外部ツール)・5a/5b(OCR の画面・Windows の案内)・1c(pdfsig)・**3e(M4 の engine=pages.rs・merge_split.rs・save/image.rs・text_edit の mutants。まだ回していない)**・6a〜6d。画面の担当は main.rs が競合しやすいので1つずつ。決まりは D-130（キーチェーンは gpui の credentials、JPEG は zune-jpeg 直接依存）・D-131。
-- 仮の方式（HANDOFF-LISTS に残す）: 7b の折り返しは parley でなくフォントの送り幅（hmtx）。7c は「同じ系統のフォント」を作らず、新しい文字はすべて同梱の Noto Sans JP（`edit_block_reporting` が代わりの文字を返す）。5b の署名検証は信頼する根を渡さないと「有効」が出ない。
-- Writer（WR-M0〜）は PDF M1 の後（D-110）。Sheets は ⏸ SH-M5-7 だけ。
+- **2026-12-19 るりあ指示: この日は mutants などの重い処理を後回し、Mac は軽いもの（fmt・check -p・privacy・単体テスト1本）だけ。** 後回し分: PD-M4-3e（run 50494243627 の確認と漏れ塞ぎ）と、以後の mutants 手順（定期実行は GitHub で動くまま）。
+- Slides: M8 の保存は済み。残りは PowerPoint での目視と ⏸ SL-M8-14。Sheets は ⏸ SH-M5-7 だけ。
+- **PDF M4**: 済み＝1a・1b・1c・2a〜2c・3a・3b・4a、M5 は 1a・1c・1d も済み。作業中＝3c（PR #191、CI 待ち）・6c（署名まわりの監査）。残り: 3d・4b・5a・5b の画面（main.rs が競合するので1つずつ）・4c・6a・6b・6d・3e（後回し）。5b の OCR の API は済み（`Error::NoJapanese`）。
+- PD-M5-2c（既定アプリ）は README だけでは足りない: `scripts/bundle-macos.sh` に pdf が無いか、Finder から開く受け取りが `ppew-pdf` の main に無いかを確かめてから作る。
+- 仮の方式（HANDOFF-LISTS に残す）: 7b の折り返しはフォントの送り幅、7c は新しい文字を同梱の Noto Sans JP、5b の署名検証は信頼する根を渡さないと「有効」が出ない。
+- Writer（WR-M0〜）は PDF の後（CLAUDE.md）。
 
 ## 担当への決まり（毎回依頼文に書く）
 - **D-xxx（DECISIONS）で決め済みの依存は、担当が Cargo.toml に足してよい**（例: D-117 の `hayro =0.10.0`）。D-xxx に無い依存は足さず、報告に「必要な変更」を書く（リードが D-xxx にしてから入れる）。
