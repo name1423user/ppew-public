@@ -2,6 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use hayro_syntax::content::TypedIter;
+use hayro_syntax::content::ops::TypedInstruction;
 use hayro_syntax::object::{
     Array as HArray, Dict as HDict, MaybeRef, Name as HName, ObjRef, Object as HObject,
     ObjectIdentifier, Stream as HStream,
@@ -22,8 +24,10 @@ enum Filter {
     AsciiHex,
     RunLength,
     Ccitt,
-    /// DCT・JBIG2。展開しないで手前で止める。
+    /// DCT。展開しないで手前で止める。
     Image,
+    /// 展開しないが、中のページ・領域の画素数を見る。
+    Jbig2,
     /// 展開しないが、中の見出しの画素数を見る。
     Jpx,
     Crypt,
@@ -63,7 +67,10 @@ fn chain(stages: Vec<(Filter, Parms)>) -> Result<Chain, OpenError> {
     let mut out = Chain::default();
     let count = stages.len();
     for (i, (mut filter, parms)) in stages.into_iter().enumerate() {
-        let image = matches!(filter, Filter::Image | Filter::Ccitt | Filter::Jpx);
+        let image = matches!(
+            filter,
+            Filter::Image | Filter::Jbig2 | Filter::Ccitt | Filter::Jpx
+        );
         if i + 1 < count && (image || parms.predictor > 1) {
             return Err(OpenError::Invalid);
         }
@@ -107,9 +114,15 @@ impl Meter<'_> {
         for (i, filter) in filters.iter().enumerate() {
             let last = i + 1 == filters.len();
             // `chain` が、画像は最後の段だけにしている。
-            if matches!(filter, Filter::Image | Filter::Ccitt | Filter::Jpx) {
+            if matches!(
+                filter,
+                Filter::Image | Filter::Jbig2 | Filter::Ccitt | Filter::Jpx
+            ) {
                 if matches!(filter, Filter::Jpx) {
                     self.jpx(&data)?;
+                }
+                if matches!(filter, Filter::Jbig2) {
+                    self.jbig2(&data)?;
                 }
                 return Ok(data);
             }
@@ -149,6 +162,37 @@ impl Meter<'_> {
         }
         for (width, height) in sizes.into_iter().flatten() {
             self.image(width, height, None)?;
+        }
+        Ok(())
+    }
+
+    /// JBIG2 は辞書でなく中のページ情報（と領域）の大きさで確保する（hayro-jbig2 の `PageSize::new`）。
+    /// JBIG2Globals は見ない: hayro は辞書のセグメントしか読まず（`Globals::from_segments`）、ページの
+    /// 大きさは画像の側だけから決まる。
+    fn jbig2(&self, mut data: &[u8]) -> Result<(), OpenError> {
+        let mut pages = Vec::new();
+        let mut stripes = 0;
+        while let Some((kind, body, rest)) = jbig2_segment(data) {
+            let size = be32(body, 0).zip(be32(body, 4));
+            match kind {
+                48 => pages.extend(size),
+                4 | 6 | 7 | 20 | 22 | 23 | 36 | 38..=40 | 42 | 43 => {
+                    if let Some((width, height)) = size {
+                        self.image(width, height, None)?;
+                    }
+                }
+                50 if body.len() == 4 => {
+                    stripes = stripes.max(be32(body, 0).map_or(0, |y| y + 1));
+                }
+                51 => break,
+                _ => {}
+            }
+            data = rest;
+        }
+        for (width, height) in pages {
+            // 高さ未定は、帯の終わりの位置で決まる。
+            let unknown = height == u64::from(u32::MAX);
+            self.image(width, if unknown { stripes } else { height }, None)?;
         }
         Ok(())
     }
@@ -200,6 +244,57 @@ fn boxes(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
     })
 }
 
+/// JBIG2 のセグメント1つの（種類, 中身, 残り）。読み方は hayro-jbig2 の `segment.rs` と同じ。
+fn jbig2_segment(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let number = be32(data, 0)?;
+    let flags = *data.get(4)?;
+    let (count, mut at) = match data.get(5)? >> 5 {
+        5 | 6 => return None,
+        7 => {
+            let count = be32(data, 5)? & 0x1FFF_FFFF;
+            let retain = usize::try_from((count + 1).div_ceil(8)).ok()?;
+            (count, retain.checked_add(9)?)
+        }
+        n => (n.into(), 6),
+    };
+    let width = match number {
+        ..=256 => 1,
+        257..=65536 => 2,
+        _ => 4,
+    };
+    let page = if flags & 0x40 != 0 { 4 } else { 1 };
+    let referred = usize::try_from(count).ok()?.checked_mul(width)?;
+    at = at.checked_add(referred)?.checked_add(page)?;
+    let length = be32(data, at)?;
+    let body = data.get(at.checked_add(4)?..)?;
+    let length = if length == u64::from(u32::MAX) {
+        unknown_region_length(body)?
+    } else {
+        usize::try_from(length).ok()?
+    };
+    let (body, rest) = body.split_at_checked(length)?;
+    Some((flags & 0x3F, body, rest))
+}
+
+/// 長さ未定のセグメントは、終わりの印と行数（4 バイト）まで。
+fn unknown_region_length(body: &[u8]) -> Option<usize> {
+    let flags = *body.get(17)?;
+    let mmr = flags & 1 != 0;
+    let adaptive = match (mmr, (flags >> 1) & 3, flags & 0x10 != 0) {
+        (true, _, _) => 0,
+        (false, 0, false) => 8,
+        (false, 0, true) => 24,
+        (false, _, _) => 2,
+    };
+    let marker: &[u8] = if mmr { &[0, 0] } else { &[0xFF, 0xAC] };
+    let from = 18 + adaptive;
+    let at = body
+        .get(from..)?
+        .windows(6)
+        .position(|w| w.starts_with(marker))?;
+    Some(from + at + 6)
+}
+
 /// 1段を上限つきで展開する。展開は lopdf に任せる。
 fn decode(filter: Filter, data: Vec<u8>, limit: usize) -> Result<Vec<u8>, lopdf::Error> {
     let (name, content, extra) = match filter {
@@ -231,7 +326,9 @@ fn decode(filter: Filter, data: Vec<u8>, limit: usize) -> Result<Vec<u8>, lopdf:
             ("ASCIIHexDecode", data, 0)
         }
         Filter::RunLength => ("RunLengthDecode", data, 0),
-        Filter::Ccitt | Filter::Image | Filter::Jpx | Filter::Crypt => return Ok(data),
+        Filter::Ccitt | Filter::Image | Filter::Jbig2 | Filter::Jpx | Filter::Crypt => {
+            return Ok(data);
+        }
     };
     let mut dict = dictionary! { "Filter" => name };
     if let Filter::Lzw { early_change } = filter {
@@ -307,7 +404,8 @@ fn filter_of(name: &[u8]) -> Option<Filter> {
         b"ASCIIHexDecode" | b"AHx" => Filter::AsciiHex,
         b"RunLengthDecode" | b"RL" => Filter::RunLength,
         b"CCITTFaxDecode" | b"CCF" => Filter::Ccitt,
-        b"DCTDecode" | b"DCT" | b"JBIG2Decode" => Filter::Image,
+        b"DCTDecode" | b"DCT" => Filter::Image,
+        b"JBIG2Decode" => Filter::Jbig2,
         b"JPXDecode" => Filter::Jpx,
         b"Crypt" => Filter::Crypt,
         // hayro は知らない名前を飛ばす
@@ -422,14 +520,11 @@ pub(super) fn document(doc: &Document, limits: &Limits) -> Result<(), OpenError>
         let data = meter.expand(&chain.filters, &stream.content)?;
         sizes.insert(id, data.len());
         if name_is(doc, dict, b"Subtype", b"Form") {
-            forms.insert(id, invoked_forms(doc, dict, &data));
+            forms.insert(id, invoked_forms(doc, dict, &data)?);
         }
     }
 
-    let mut heights = HashMap::new();
-    for &id in forms.keys() {
-        form_height(id, 1, &forms, &mut heights, limits)?;
-    }
+    check_forms(&forms, &sizes, limits)?;
 
     pages(doc, &sizes, limits)
 }
@@ -470,46 +565,101 @@ fn reference_chain<'a>(
     Ok(())
 }
 
+/// フォーム1つの呼び先と、それぞれを呼ぶ回数。
+type Calls<Id> = Vec<(Id, usize)>;
+
 /// フォームの内容が `Do` で呼ぶ XObject。
-// shortcut: 名前の #xx と、親から受け継ぐ Resources は追わない（hayro の上限 50 は残る）。
-// 内容を構文解析する所（PD-M1-2b）ができたらそこで数える
-fn invoked_forms(doc: &Document, dict: &Dictionary, content: &[u8]) -> Vec<ObjectId> {
-    let Some(xobjects) = value(doc, dict, b"Resources")
-        .and_then(|r| r.as_dict().ok())
-        .and_then(|r| value(doc, r, b"XObject"))
-        .and_then(|x| x.as_dict().ok())
-    else {
-        return Vec::new();
+// shortcut: /Resources の無いフォームは呼び出し元の辞書で名前を引くので追えない。`Do` があれば断る
+fn invoked_forms(
+    doc: &Document,
+    dict: &Dictionary,
+    content: &[u8],
+) -> Result<Calls<ObjectId>, OpenError> {
+    let names = done_names(content);
+    let Some(resources) = value(doc, dict, b"Resources").and_then(|r| r.as_dict().ok()) else {
+        return no_resources(&names);
     };
-    done_names(content)
+    let Some(xobjects) = value(doc, resources, b"XObject").and_then(|x| x.as_dict().ok()) else {
+        return Ok(Vec::new());
+    };
+    Ok(names
         .into_iter()
-        .filter_map(|name| xobjects.get(name).ok()?.as_reference().ok())
-        .collect()
+        .filter_map(|(name, n)| Some((xobjects.get(&name).ok()?.as_reference().ok()?, n)))
+        .collect())
 }
 
-/// 内容の `/名前 Do` の名前。
-fn done_names(content: &[u8]) -> HashSet<&[u8]> {
-    let mut names = HashSet::new();
-    let mut previous: &[u8] = b"";
-    for token in content
-        .split(|b| b.is_ascii_whitespace() || *b == 0)
-        .filter(|t| !t.is_empty())
-    {
-        if token == b"Do"
-            && let Some(slash) = previous.iter().rposition(|&b| b == b'/')
-        {
-            names.insert(&previous[slash + 1..]);
+fn no_resources<Id>(names: &HashMap<Vec<u8>, usize>) -> Result<Calls<Id>, OpenError> {
+    if names.is_empty() {
+        Ok(Vec::new())
+    } else {
+        Err(OpenError::TooLarge(Limit::FormDepth))
+    }
+}
+
+/// 内容の `Do` の名前と回数。描くときと同じ hayro の読み方（`#xx`・コメントも同じに扱う）。
+fn done_names(content: &[u8]) -> HashMap<Vec<u8>, usize> {
+    let mut names = HashMap::new();
+    let mut ops = TypedIter::new(content);
+    while let Some(op) = ops.next() {
+        if let TypedInstruction::XObject(x) = op {
+            *names.entry(x.0.to_vec()).or_insert(0) += 1;
         }
-        previous = token;
     }
     names
+}
+
+/// フォームの入れ子の深さと、展開後の仕事量。
+fn check_forms<Id: Copy + Eq + std::hash::Hash>(
+    forms: &HashMap<Id, Calls<Id>>,
+    sizes: &HashMap<Id, usize>,
+    limits: &Limits,
+) -> Result<(), OpenError> {
+    let mut heights = HashMap::new();
+    for &id in forms.keys() {
+        form_height(id, 1, forms, &mut heights, limits)?;
+    }
+    // 深さを確かめた後なので、循環は無い。
+    let mut works = HashMap::new();
+    for &id in forms.keys() {
+        form_work(id, forms, sizes, &mut works, limits)?;
+    }
+    Ok(())
+}
+
+/// 呼び出し1回の仕事量の下限（内容が短くても、解釈の手間はかかる）。
+const FORM_CALL_BYTES: usize = 1024;
+
+/// `id` を1回描くときに読む内容のバイト数（呼び先は呼ぶ回数ぶん）。1ページの内容の上限に当てる。
+// shortcut: フォームごとの量だけ。ページ・注釈・パターンから呼ぶ回数は掛けない
+fn form_work<Id: Copy + Eq + std::hash::Hash>(
+    id: Id,
+    forms: &HashMap<Id, Calls<Id>>,
+    sizes: &HashMap<Id, usize>,
+    works: &mut HashMap<Id, usize>,
+    limits: &Limits,
+) -> Result<usize, OpenError> {
+    if let Some(&work) = works.get(&id) {
+        return Ok(work);
+    }
+    let mut work = sizes.get(&id).copied().unwrap_or(0);
+    for &(child, n) in forms.get(&id).into_iter().flatten() {
+        if forms.contains_key(&child) {
+            let below = form_work(child, forms, sizes, works, limits)?.max(FORM_CALL_BYTES);
+            work = work.saturating_add(below.saturating_mul(n));
+        }
+    }
+    if work > limits.max_stream_bytes {
+        return Err(OpenError::TooLarge(Limit::Total));
+    }
+    works.insert(id, work);
+    Ok(work)
 }
 
 /// `id` を `depth` 段目で呼んだときの、そこから下の段数。
 fn form_height<Id: Copy + Eq + std::hash::Hash>(
     id: Id,
     depth: usize,
-    forms: &HashMap<Id, Vec<Id>>,
+    forms: &HashMap<Id, Calls<Id>>,
     heights: &mut HashMap<Id, usize>,
     limits: &Limits,
 ) -> Result<usize, OpenError> {
@@ -521,7 +671,7 @@ fn form_height<Id: Copy + Eq + std::hash::Hash>(
         Some(&h) => h,
         None => {
             let mut height = 1;
-            for &child in forms.get(&id).into_iter().flatten() {
+            for &(child, _) in forms.get(&id).into_iter().flatten() {
                 // フォームでない呼び先（画像）は数えない
                 if forms.contains_key(&child) {
                     let below = form_height(child, depth + 1, forms, heights, limits)?;
@@ -655,13 +805,10 @@ pub(super) fn hayro(pdf: &hayro_syntax::Pdf, limits: &Limits) -> Result<(), Open
         let data = meter.expand(&chain.filters, &stream.raw_data())?;
         sizes.insert(stream.obj_id(), data.len());
         if dict.get::<HName<'_>>(b"Subtype").as_deref() == Some(b"Form") {
-            forms.insert(stream.obj_id(), hayro_invoked_forms(dict, &data));
+            forms.insert(stream.obj_id(), hayro_invoked_forms(dict, &data)?);
         }
     }
-    let mut heights = HashMap::new();
-    for &id in forms.keys() {
-        form_height(id, 1, &forms, &mut heights, limits)?;
-    }
+    check_forms(&forms, &sizes, limits)?;
     hayro_tree(pdf, limits)?;
     hayro_pages(pdf, &sizes, limits)
 }
@@ -693,17 +840,21 @@ fn hayro_nesting(object: &HObject<'_>, depth: usize, limits: &Limits) -> Result<
 }
 
 /// [`invoked_forms`] の hayro の版。
-fn hayro_invoked_forms(dict: &HDict<'_>, content: &[u8]) -> Vec<ObjectIdentifier> {
-    let Some(xobjects) = dict
-        .get::<HDict<'_>>(b"Resources")
-        .and_then(|r| r.get::<HDict<'_>>(b"XObject"))
-    else {
-        return Vec::new();
+fn hayro_invoked_forms(
+    dict: &HDict<'_>,
+    content: &[u8],
+) -> Result<Calls<ObjectIdentifier>, OpenError> {
+    let names = done_names(content);
+    let Some(resources) = dict.get::<HDict<'_>>(b"Resources") else {
+        return no_resources(&names);
     };
-    done_names(content)
+    let Some(xobjects) = resources.get::<HDict<'_>>(b"XObject") else {
+        return Ok(Vec::new());
+    };
+    Ok(names
         .into_iter()
-        .filter_map(|name| xobjects.get_ref(name).map(ObjectIdentifier::from))
-        .collect()
+        .filter_map(|(name, n)| Some((xobjects.get_ref(&name[..])?.into(), n)))
+        .collect())
 }
 
 /// ページの木の深さと枚数。hayro は同じ葉を1回だけ持つので、並びの数は自分でたどる
@@ -1274,7 +1425,8 @@ mod load_security {
 
     #[test]
     fn filter_names() {
-        for name in ["DCTDecode", "DCT", "JBIG2Decode"] {
+        assert!(matches!(filter_of(b"JBIG2Decode"), Some(Filter::Jbig2)));
+        for name in ["DCTDecode", "DCT"] {
             assert!(matches!(filter_of(name.as_bytes()), Some(Filter::Image)));
         }
         assert!(matches!(filter_of(b"Crypt"), Some(Filter::Crypt)));
@@ -1378,9 +1530,18 @@ mod load_security {
     #[test]
     fn form_height_is_exact() {
         let limits = Limits::default();
-        let chain = |n: u32| -> HashMap<u32, Vec<u32>> {
+        let chain = |n: u32| -> HashMap<u32, Calls<u32>> {
             (0..n)
-                .map(|i| (i, if i + 1 < n { vec![i + 1] } else { Vec::new() }))
+                .map(|i| {
+                    (
+                        i,
+                        if i + 1 < n {
+                            vec![(i + 1, 1)]
+                        } else {
+                            Vec::new()
+                        },
+                    )
+                })
                 .collect()
         };
         let height = |n| form_height(0u32, 1, &chain(n), &mut HashMap::new(), &limits);

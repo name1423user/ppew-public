@@ -16,11 +16,16 @@ pub const MAX_OUTLINE_ITEMS: usize = 10_000;
 pub const MAX_OUTLINE_DEPTH: usize = 32;
 /// 名前つき移動先の木で調べる節の数の上限。
 const MAX_NAME_NODES: usize = 100_000;
+/// 見出し1件のバイト数と、全件の合計の既定の上限。
+pub const MAX_TITLE_BYTES: usize = 8 * 1024;
+pub const MAX_TITLES_TOTAL_BYTES: usize = 4 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutlineOptions {
     pub max_items: usize,
     pub max_depth: usize,
+    pub max_title_bytes: usize,
+    pub max_total_bytes: usize,
 }
 
 impl Default for OutlineOptions {
@@ -28,6 +33,8 @@ impl Default for OutlineOptions {
         Self {
             max_items: MAX_OUTLINE_ITEMS,
             max_depth: MAX_OUTLINE_DEPTH,
+            max_title_bytes: MAX_TITLE_BYTES,
+            max_total_bytes: MAX_TITLES_TOTAL_BYTES,
         }
     }
 }
@@ -58,6 +65,7 @@ pub fn outline(doc: &Document, opts: &OutlineOptions) -> Result<Vec<OutlineItem>
         .map(|(n, id)| (id, n as usize - 1))
         .collect();
     let mut out = Vec::new();
+    let mut total = 0usize;
     let mut seen: HashSet<ObjectId> = HashSet::new();
     // (次に読む項目, その段の深さ)
     let mut stack: Vec<(Option<ObjectId>, usize)> = vec![(first_ref(root, b"First"), 0)];
@@ -78,14 +86,18 @@ pub fn outline(doc: &Document, opts: &OutlineOptions) -> Result<Vec<OutlineItem>
         if out.len() >= opts.max_items {
             return Err(OpenError::TooLarge(Limit::OutlineItems));
         }
+        let title = item
+            .get(b"Title")
+            .ok()
+            .and_then(|t| doc.dereference(t).ok())
+            .and_then(|(_, t)| t.as_str().ok())
+            .unwrap_or_default();
+        total = total.saturating_add(title.len());
+        if title.len() > opts.max_title_bytes || total > opts.max_total_bytes {
+            return Err(OpenError::TooLarge(Limit::NameLength));
+        }
         out.push(OutlineItem {
-            title: item
-                .get(b"Title")
-                .ok()
-                .and_then(|t| doc.dereference(t).ok())
-                .and_then(|(_, t)| t.as_str().ok())
-                .map(decode_text)
-                .unwrap_or_default(),
+            title: decode_text(title),
             depth,
             page: destination(doc, item, &pages)?,
         });
@@ -486,5 +498,23 @@ mod tests {
         let v = outline(&d, &OutlineOptions::default()).expect("ok");
         assert_eq!(v[0].title, "第1章 はじめに😀");
         assert_eq!(v[1].title, "café •");
+    }
+
+    #[test]
+    fn outline_title_bytes_exact_and_over() {
+        let e = vec![
+            (10, "<< /Title (ab) /Next 11 0 R >>".to_string()),
+            (11, "<< /Title (cd) >>".to_string()),
+        ];
+        let d = base("", "<< /First 10 0 R >>", &e);
+        let o = |max_title_bytes, max_total_bytes| OutlineOptions {
+            max_title_bytes,
+            max_total_bytes,
+            ..Default::default()
+        };
+        assert_eq!(outline(&d, &o(2, 4)).expect("ok").len(), 2);
+        let over = Err(OpenError::TooLarge(Limit::NameLength));
+        assert_eq!(outline(&d, &o(1, 4)), over);
+        assert_eq!(outline(&d, &o(2, 3)), over);
     }
 }
