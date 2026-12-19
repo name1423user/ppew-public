@@ -865,7 +865,7 @@ fn annotations_stamp_appears_in_pdftoppm_image() {
 
 use ppew_pdfcore::edit::{History, Op};
 use ppew_pdfcore::model::{Entry, Model, Page};
-use ppew_pdfcore::save::{Geometry, save_changes};
+use ppew_pdfcore::save::save_changes;
 
 /// `fx::annotations()` の 5〜8 番を読み込んだ形のモデル（7 番が蛍光ペン）。
 fn model_of_fixture() -> Model {
@@ -1054,7 +1054,7 @@ fn annotations_edit_undo_rejects_what_it_cannot_write() {
         save_changes(&orig, &m, &Limits::default()),
         Err(SaveError::Unsupported)
     );
-    // 既にある文字注釈は作り直さない（元の大きさ・フォントがモデルに無い）。
+    // ファイルと違う種類にはできない。
     let mut m = model_of_fixture();
     m.annotations[0].value.kind = AnnotationKind::FreeText;
     m.annotations[0].mark_modified();
@@ -1062,24 +1062,6 @@ fn annotations_edit_undo_rejects_what_it_cannot_write() {
         save_changes(&orig, &m, &Limits::default()),
         Err(SaveError::Unsupported)
     );
-    // 手書きの線を持つ注釈は動かすと線も動く。
-    let mut m = model_of_fixture();
-    m.annotations[0].value.kind = AnnotationKind::Ink;
-    m.annotations[0].value.geometry = Geometry::Strokes(ink_strokes());
-    let mut h = History::new();
-    h.apply(
-        &mut m,
-        Op::MoveAnnotation {
-            index: 0,
-            rect: [60.0, 780.0, 210.0, 800.0],
-        },
-    )
-    .unwrap();
-    let saved = save_changes(&orig, &m, &Limits::default()).unwrap();
-    let d = open_lopdf(&saved, "", &Limits::default()).unwrap();
-    let a = d.get_dictionary((7, 0)).unwrap();
-    let ink = a.get(b"InkList").unwrap().as_array().unwrap();
-    assert_eq!(nums(&ink[0])[..2], [110.0, 110.0]);
 }
 
 #[test]

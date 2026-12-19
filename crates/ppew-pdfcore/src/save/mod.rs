@@ -6,9 +6,11 @@
 
 use lopdf::{Dictionary, IncrementalDocument, Object, Stream, dictionary};
 
+mod existing;
 mod fill;
 mod image;
 mod modes;
+pub use existing::{MAX_LOADED_ANNOTATIONS, load_annotations};
 pub use fill::save_form_values;
 pub use image::append_image_stamp;
 pub use modes::{SaveMode, SaveRequest, Saved, has_signatures, save_document};
@@ -492,11 +494,14 @@ fn annot_dict(
             ap = Some(appearance(k, &lines, &rect, &a.color, opacity));
         }
     }
-    // 文字・スタンプの透明度（他の種類は各外観の中で扱う）。
+    // 文字・スタンプの透明度と太さ（他の種類は各外観の中で扱う）。
     let text_like = matches!(a.kind, AnnotationKind::FreeText | AnnotationKind::Stamp)
         && !matches!(spec, Spec::Image { .. });
+    if text_like {
+        d.set(existing::OURS, true);
+    }
     if let (true, Some(s), Some(st)) = (text_like, a.style, ap.as_mut()) {
-        if !(0.0..=1.0).contains(&s.opacity) {
+        if crate::model::check_style(&s).is_err() {
             return Err(SaveError::Invalid);
         }
         d.set("CA", Object::Real(f64::from(s.opacity)));
@@ -507,6 +512,32 @@ fn annot_dict(
         }
         let mut c = b"/GS gs\n".to_vec();
         c.append(&mut st.content);
+        // 太さは枠線。1（モデルの既定値）は「指定なし」: 文字は枠なし、スタンプは元の枠のまま。
+        // shortcut: スタンプの枠は上に重ねるだけなので、元の枠（3pt まで）より細くは見えない。
+        if s.width != 1.0 {
+            d.set("BS", dictionary! { "W" => f64::from(s.width) });
+            if let Ok([x0, y0, x1, y1]) = st.dict.get(b"BBox").and_then(Object::as_array).map(|b| {
+                let mut r = [0.0_f32; 4];
+                r.iter_mut()
+                    .zip(b)
+                    .for_each(|(r, v)| *r = v.as_float().unwrap_or(0.0));
+                r
+            }) {
+                let [cr, cg, cb] = a.color;
+                let h = (s.width / 2.0).min((x1 - x0) / 2.0).min((y1 - y0) / 2.0);
+                c.extend_from_slice(
+                    format!(
+                        "\nq {cr:.3} {cg:.3} {cb:.3} RG {:.3} w {:.3} {:.3} {:.3} {:.3} re S Q",
+                        s.width,
+                        x0 + h,
+                        y0 + h,
+                        x1 - x0 - 2.0 * h,
+                        y1 - y0 - 2.0 * h
+                    )
+                    .as_bytes(),
+                );
+            }
+        }
         st.set_content(c);
     }
     Ok((d, ap))
@@ -993,10 +1024,8 @@ pub fn append_markup(
 enum Act {
     /// 新しい注釈を足す。
     Add,
-    /// 同じ番号で新しい版を書く（/AP も作り直す）。
-    Replace(lopdf::ObjectId),
-    /// ページの /Annots から外す。
-    Remove(lopdf::ObjectId),
+    /// ページの /Annots から外す（付箋の窓があれば一緒に）。
+    Remove(lopdf::ObjectId, Option<lopdf::ObjectId>),
 }
 
 fn append(
@@ -1022,7 +1051,7 @@ fn append(
     let rotate = page_rotation(&doc, page_id);
     let mut inc = IncrementalDocument::create_from(data.to_vec(), doc);
     let (mut annot, ap) = match act {
-        Act::Remove(_) => (Dictionary::new(), None),
+        Act::Remove(..) => (Dictionary::new(), None),
         _ => annot_dict(a, spec, page_id, rotate)?,
     };
     if let Some(mut ap) = ap {
@@ -1042,15 +1071,9 @@ fn append(
         let ap_id = inc.new_document.add_object(ap);
         annot.set("AP", dictionary! { "N" => ap_id });
     }
-    let annot_id = match act {
-        Act::Add => inc.new_document.add_object(annot),
-        Act::Replace(id) => {
-            inc.new_document.objects.insert(id, annot.into());
-            let mut out = Vec::with_capacity(data.len() + 4096);
-            inc.save_to(&mut out).map_err(|_| SaveError::Unsupported)?;
-            return Ok(out);
-        }
-        Act::Remove(id) => id,
+    let (annot_id, popup) = match act {
+        Act::Add => (inc.new_document.add_object(annot), None),
+        Act::Remove(id, popup) => (id, popup),
     };
     inc.opt_clone_object_to_new_document(page_id)
         .map_err(|_| SaveError::Unsupported)?;
@@ -1083,13 +1106,15 @@ fn append(
             }),
     };
     match (target, act) {
-        (Ok(Object::Array(list)), Act::Remove(_)) => {
-            let n = list.len();
-            list.retain(|o| o.as_reference().ok() != Some(annot_id));
+        (Ok(Object::Array(list)), Act::Remove(..)) => {
             // 配列に無い（モデルと文書が合わない）ときは何も書かない。
-            if list.len() == n {
+            if !list.iter().any(|o| o.as_reference().ok() == Some(annot_id)) {
                 return Err(SaveError::Unsupported);
             }
+            list.retain(|o| {
+                let id = o.as_reference().ok();
+                id != Some(annot_id) && (id.is_none() || id != popup)
+            });
         }
         (Ok(Object::Array(list)), _) => list.push(annot_id.into()),
         _ => return Err(SaveError::Unsupported),
@@ -1100,11 +1125,10 @@ fn append(
 }
 
 /// モデルの変更（`Model::changes()`）を追記保存で書き出す。変更が無ければ `data` のまま。
-/// 順は削除→変更→新規。変更は同じオブジェクト番号で新しい版を書き、/AP も作り直す。
+/// 順は削除→変更→新規。変更は元の辞書を同じオブジェクト番号で書き直す（[`load_annotations`] で読んだ物が対象）。
 /// 付箋・四角・丸・マーカー・下線・取り消し線・手書き・線は `style` と `geometry` から外観を作る。
-/// 文字は同梱の Noto Sans JP（[`FREETEXT_SIZE`] ポイント）、スタンプは `contents` が [`STAMP_NAMES`] の名前か表示の文字なら
-/// その種類、それ以外は `Draft`。この2つは足す・消すだけできる（変えるは `Unsupported`: モデルに名前と大きさが無く、
-/// 作り直すと元の見た目が失われる）。
+/// 文字は同梱の Noto Sans JP（新規は [`FREETEXT_SIZE`] ポイント）、スタンプは `contents` が [`STAMP_NAMES`] の名前か表示の文字なら
+/// その種類、それ以外は `Draft`。
 /// フォームの欄・署名欄の変更はまだ書けない（`Unsupported`）。
 pub fn save_changes(
     data: &[u8],
@@ -1120,13 +1144,15 @@ pub fn save_changes(
     // shortcut: 1件ごとに開き直して1版ずつ足す（版が件数ぶん増える）。まとめて1版にするのは件数が多い使い方が出てから。
     for want in [Change::Deleted, Change::Modified, Change::New] {
         for e in c.annotations.iter().filter(|e| e.change == want) {
-            let act = match (want, e.id) {
-                (Change::Deleted, Some(id)) => Act::Remove(id),
-                (Change::Modified, Some(id)) => Act::Replace(id),
-                (Change::New, _) => Act::Add,
+            out = match (want, e.id) {
+                (Change::Deleted, Some(id)) => {
+                    let popup = existing::popup_of(&out, id, limits);
+                    save_model_annotation(&out, &e.value, Act::Remove(id, popup), limits)?
+                }
+                (Change::Modified, Some(id)) => existing::modify(&out, &e.value, id, limits)?,
+                (Change::New, _) => save_model_annotation(&out, &e.value, Act::Add, limits)?,
                 _ => return Err(SaveError::Invalid),
             };
-            out = save_model_annotation(&out, &e.value, act, limits)?;
         }
     }
     Ok(out)
@@ -1139,17 +1165,13 @@ fn save_model_annotation(
     limits: &Limits,
 ) -> Result<Vec<u8>, SaveError> {
     let rect = [a.rect];
-    let style = a.style.unwrap_or(ShapeStyle {
-        width: 1.0,
-        opacity: 1.0,
-        fill: None,
-        dash: None,
-    });
+    let style = a.style.unwrap_or(existing::DEFAULT_STYLE);
     if crate::model::check_len(&a.contents).is_err() {
         return Err(SaveError::Invalid);
     }
-    let spec = match (a.kind, &a.geometry) {
-        (AnnotationKind::FreeText, _) if matches!(act, Act::Add) => {
+    let spec = match a.kind {
+        _ if matches!(act, Act::Remove(..)) => Spec::Plain,
+        AnnotationKind::FreeText => {
             if a.contents.trim().is_empty() {
                 Spec::FreeText {
                     font: None,
@@ -1159,22 +1181,29 @@ fn save_model_annotation(
                 return append_freetext(data, a, FONT, FONT_NAME, FREETEXT_SIZE, limits);
             }
         }
-        (AnnotationKind::Stamp, _) if matches!(act, Act::Add) => {
+        AnnotationKind::Stamp => {
             let name = STAMP_NAMES
                 .iter()
                 .find(|(n, label)| a.contents == *n || a.contents == *label)
                 .map_or("Draft", |(n, _)| n);
             return append_stamp(data, a, name, FONT, FONT_NAME, limits);
         }
-        _ if matches!(act, Act::Remove(_)) => Spec::Plain,
+        AnnotationKind::Square if a.style.is_none() && a.geometry == Geometry::None => Spec::Plain,
+        _ => spec_for(a, style, &rect).ok_or(SaveError::Unsupported)?,
+    };
+    guard(|| Ok(append(data, a, &spec, act, limits))).map_err(SaveError::from)?
+}
+
+/// モデルの値（文字・スタンプ以外）から外観の元を作る。形が種類に合わなければ `None`。
+fn spec_for<'a>(a: &'a Annotation, style: ShapeStyle, rect: &'a [[f32; 4]; 1]) -> Option<Spec<'a>> {
+    Some(match (a.kind, &a.geometry) {
         (AnnotationKind::Note, _) => Spec::Plain,
-        (AnnotationKind::Square, Geometry::None) if a.style.is_none() => Spec::Plain,
         (k, Geometry::Lines(lines)) if is_markup(k) => Spec::Markup {
             lines,
             opacity: style.opacity,
         },
         (k, Geometry::None) if is_markup(k) => Spec::Markup {
-            lines: &rect,
+            lines: rect,
             opacity: style.opacity,
         },
         (AnnotationKind::Ink, Geometry::Strokes(strokes)) => Spec::Ink {
@@ -1189,7 +1218,6 @@ fn save_model_annotation(
             style,
             line: Some((*from, *to, *end)),
         },
-        _ => return Err(SaveError::Unsupported),
-    };
-    guard(|| Ok(append(data, a, &spec, act, limits))).map_err(SaveError::from)?
+        _ => return None,
+    })
 }
