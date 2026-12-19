@@ -477,9 +477,9 @@ fn verify_valid_signature_names_the_signer_and_time() {
     assert_eq!(v[0].signer.as_deref(), Some("Test Signer"));
     assert_eq!(v[0].time, Some(TIME));
     assert_eq!(v[0].field.as_deref(), Some("Signature1"));
-    // 信頼する根が無ければ、署名は正しくても確認できない。
+    // 信頼する根が無ければ、署名は正しいが証明書は信頼されていない。
     let v = verify_signatures(&saved, &Limits::default()).unwrap();
-    assert_eq!(statuses(&v), [SignatureStatus::Unverifiable]);
+    assert_eq!(statuses(&v), [SignatureStatus::ValidUntrusted]);
     assert_eq!(v[0].signer.as_deref(), Some("Test Signer"));
     // 署名の無い PDF は空。
     assert!(
@@ -494,6 +494,8 @@ fn verify_detects_a_changed_byte_and_a_later_append() {
     let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
     let saved = sign_pdf(&fx::text_en(), request(&made, None), &Limits::default()).unwrap();
     let changed = replace(&saved, b"quick", b"quack");
+    let untrusted = |d: &[u8]| statuses(&verify_signatures(d, &Limits::default()).unwrap());
+    assert_eq!(untrusted(&changed), [SignatureStatus::Modified]);
     assert_eq!(
         statuses(&verify_trusting(&changed, &made)),
         [SignatureStatus::Modified]
@@ -508,6 +510,7 @@ fn verify_detects_a_changed_byte_and_a_later_append() {
         ..Default::default()
     };
     let appended = append_annotation(&saved, &note, &Limits::default()).unwrap();
+    assert_eq!(untrusted(&appended), [SignatureStatus::Modified]);
     let v = verify_trusting(&appended, &made);
     assert_eq!(statuses(&v), [SignatureStatus::Modified]);
     assert_eq!(v[0].signer.as_deref(), Some("Test Signer"));
@@ -559,7 +562,7 @@ fn verify_unreadable_signatures_are_unverifiable() {
     let other = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
     assert_eq!(
         statuses(&verify_trusting(&saved, &other)),
-        [SignatureStatus::Unverifiable]
+        [SignatureStatus::ValidUntrusted]
     );
 }
 
@@ -1126,10 +1129,10 @@ fn verify_follows_a_certificate_chain_to_the_root() {
     let v = verify_signatures_with_roots(&saved, &l, &[&trusted_root]).unwrap();
     assert_eq!(statuses(&v), [SignatureStatus::Valid]);
     assert_eq!(v[0].signer.as_deref(), Some("Leaf"));
-    // 名前が同じでも鍵が違う根・根なし・読めない根では確認できない。
+    // 名前が同じでも鍵が違う根・根なし・読めない根では信頼されない。
     for roots in [vec![&fake_root[..]], vec![], vec![&b"junk"[..]]] {
         let v = verify_signatures_with_roots(&saved, &l, &roots).unwrap();
-        assert_eq!(statuses(&v), [SignatureStatus::Unverifiable]);
+        assert_eq!(statuses(&v), [SignatureStatus::ValidUntrusted]);
     }
     // 中間そのものを根にしてもよい。
     let v = verify_signatures_with_roots(&saved, &l, &[&inter]).unwrap();
@@ -1475,7 +1478,7 @@ fn verify_later_signature_must_reach_the_roots_when_given() {
     let v = verify_signatures_with_roots(&by_other, &l, &[&made.cert]).unwrap();
     assert_eq!(
         statuses(&v),
-        [SignatureStatus::Modified, SignatureStatus::Unverifiable]
+        [SignatureStatus::Modified, SignatureStatus::ValidUntrusted]
     );
     // 根に2つ目の署名者も入れれば打ち消す。
     let v = verify_signatures_with_roots(&by_other, &l, &[&made.cert, &other.cert]).unwrap();
@@ -1487,7 +1490,10 @@ fn verify_later_signature_must_reach_the_roots_when_given() {
     let v = verify_signatures(&by_other, &l).unwrap();
     assert_eq!(
         statuses(&v),
-        [SignatureStatus::Unverifiable, SignatureStatus::Unverifiable]
+        [
+            SignatureStatus::Unverifiable,
+            SignatureStatus::ValidUntrusted
+        ]
     );
 }
 

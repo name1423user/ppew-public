@@ -15,9 +15,9 @@ pub const FIELDS_FAILED: &str = "署名欄の一覧を読めませんでした";
 pub const MISSING: &str = "確認できない署名欄があります";
 pub const NOT_GUARANTEED: &str =
     "署名者の名前と日時は、署名に書かれた内容です。本人であることや証明書の信頼は保証しません";
-/// 信頼する根を持たないので、変更のない署名もここに入る。
+/// 信頼する根を持たないので、後に署名が足された署名はここに入る。
 pub const UNTRUSTED_NOTE: &str =
-    "「確認できない」には、変更はないが署名者を確かめられない署名も含みます";
+    "「確認できない」には、後に追記があって署名者を確かめられない署名も含みます";
 pub const APPENDED: &str = "この署名の後に追記があります";
 pub const APPENDED_UNKNOWN: &str = "追記の有無を確認できません";
 const TEXT_MAX_CHARS: usize = 80;
@@ -25,6 +25,7 @@ const TEXT_MAX_CHARS: usize = 80;
 pub fn status_text(s: SignatureStatus) -> &'static str {
     match s {
         SignatureStatus::Valid => "有効",
+        SignatureStatus::ValidUntrusted => "有効（証明書は信頼されていません）",
         SignatureStatus::Modified => "署名後に変更あり",
         SignatureStatus::Unverifiable => "確認できない",
     }
@@ -156,6 +157,7 @@ mod tests {
         use SignatureStatus::*;
         for (s, text) in [
             (Valid, "有効"),
+            (ValidUntrusted, "有効（証明書は信頼されていません）"),
             (Modified, "署名後に変更あり"),
             (Unverifiable, "確認できない"),
         ] {
