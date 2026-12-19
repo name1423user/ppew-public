@@ -19,6 +19,7 @@ pub enum Command {
     Tool(Tool),
     AnnotMenu,
     TextEdit,
+    Ocr,
     ClearSelection,
     SelectNext,
     SelectPrev,
@@ -129,6 +130,12 @@ pub fn entries() -> Vec<Entry> {
         Command::TextEdit,
         "文字を編集",
         "text edit もじ へんしゅう 段落 書き換え",
+        "",
+    );
+    add(
+        Command::Ocr,
+        "文字認識（OCR）",
+        "ocr scan スキャン もじにんしき 検索できる",
         "",
     );
     add(
@@ -340,17 +347,15 @@ const NO_DOC: &str = "文書が開いていません";
 const READING: &str = "閲覧モードでは使えません";
 const NEED_SELECT: &str = "注釈を選んでください";
 
-/// 実行できるか。できないときは候補に薄く出す理由。
-pub fn available(cmd: Command, c: &Ctx) -> Result<(), &'static str> {
+/// 文書を変える操作か。
+pub fn is_edit(cmd: Command) -> bool {
     use Command::*;
-    if !c.ready {
-        return Err(NO_DOC);
-    }
-    let edit = matches!(
+    matches!(
         cmd,
         Tool(_)
             | AnnotMenu
             | TextEdit
+            | Ocr
             | SelectNext
             | SelectPrev
             | Delete
@@ -369,8 +374,16 @@ pub fn available(cmd: Command, c: &Ctx) -> Result<(), &'static str> {
             | WidthDown
             | OpacityUp
             | OpacityDown
-    );
-    if edit && c.reading {
+    )
+}
+
+/// 実行できるか。できないときは候補に薄く出す理由。
+pub fn available(cmd: Command, c: &Ctx) -> Result<(), &'static str> {
+    use Command::*;
+    if !c.ready {
+        return Err(NO_DOC);
+    }
+    if is_edit(cmd) && c.reading {
         return Err(READING);
     }
     let last = c.current + 1 >= c.pages;

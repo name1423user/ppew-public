@@ -113,7 +113,8 @@ impl PdfApp {
             cx.notify();
             return;
         }
-        if self.saving {
+        // OCR の間も、表示と検索は止めない。
+        if self.saving && (!self.ocr_running() || super::is_edit(cmd)) {
             self.annot.status = Some("保存しています…");
             cx.notify();
             return;
@@ -126,6 +127,7 @@ impl PdfApp {
                 cx.notify();
             }
             Command::TextEdit => self.text_toggle(cx),
+            Command::Ocr => self.ocr_toggle(cx),
             Command::AnnotMenu => {
                 self.text_off();
                 self.annot.menu = !self.annot.menu;
