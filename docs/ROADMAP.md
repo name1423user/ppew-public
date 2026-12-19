@@ -460,7 +460,7 @@
 - [x] **PD-M4-3b** T02-b 結合、範囲・ページ数・しおりごとの分割（AC-015、SPEC:127）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore merge_split`
 - [x] **PD-M4-3c** T02-c 画面: ページ一覧のドラッグで並べ替え、右クリックで回転・削除・挿入・抽出（SPEC:103）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf page_list`（2026-12-19 済み: ドラッグで並べ替え、右クリックで回転・削除・後ろに空白ページ/PDF を挿入・抽出、Shift+クリックで範囲。操作はすぐファイルに反映（控えは窓ごとに1回、元に戻すは無し）。署名の警告はこのページ操作の経路にだけ入れた（PD-M5-1b は結合・文字の編集が残り）。サムネイルは未対応。目視は手動確認待ち）
 - [x] **PD-M4-3d** T02-d 画面: 結合・分割の設定のダイアログ、起動画面の「結合」（SPEC:100, 107）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf merge_dialog`（2026-12-19 済み: コマンド検索の「PDF を結合」「PDF を分割」と起動画面の「結合」。結合は追加・並べ替え・外す・しおりと欄の引き継ぎ、分割は範囲・ページ数・しおり。元のファイルは変えず、既にあるファイルは分割で上書きしない。目視は手動確認待ち）
-- [ ] **PD-M4-3e**（D-052）3a・3b の mutants（書き直し保存を作る所）｜担当 grader → pdf-engine｜検証 印の無い missed 0件（後回し 2026-12-19 るりあ指示。GitHub の run 50494243627 は起動済み・未確認。後日 `python3 scripts/mutants_missed.py 50494243627` で漏れを確かめて塞ぐ）
+- [ ] **PD-M4-3e**（D-052）3a・3b の mutants（書き直し保存を作る所）｜担当 grader → pdf-engine｜検証 印の無い missed 0件（後回し 2026-12-19 るりあ指示。GitHub の run 50494243627 は起動済み・未確認。後日 `python3 scripts/mutants_missed.py 50494243627` で漏れを確かめて塞ぐ）（2026-12-19 run 50494243627 完了: 印なしの漏れ231件。担当が塞いでいる）
 - [x] **PD-M4-4a** T03-a 文字の編集の残り: 消す・置き換える、フォント・大きさ・色の変更、段落からあふれる判定（ページをまたいで送らない）（AC-016、SPEC:128、PLAN:131-133）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore text_edit`
 - [ ] **PD-M4-4b** T03-b 文字の編集の画面（「段落からあふれます」「この部分は1行ずつの編集になります」、代わりのフォントで入れた通知。入力から反映まで 16ms の形で）（AC-016・017・030、SPEC:128-129, 149）（C-11）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf text_edit_ui`（案）
 - [ ] **PD-M4-4c** 外部ツールで確かめる: 文字を足した PDF を `pdftotext`・`pdffonts` で（足した文字が取り出せる・代わりのフォントが埋め込まれている）。Acrobat は手動確認待ち｜担当 grader｜検証 PROGRESS に結果
@@ -470,7 +470,8 @@
 - [ ] **PD-M4-6b** ui-reviewer: 署名・ページ一覧・文字の編集・OCR の画面｜担当 ui-review → pdf-ui｜検証 指摘の一覧
 - [x] **PD-M4-6c** security-auditor: 証明書とパスワード（保存しない・ログに出さない・使い終わったら消す・キーチェーンは選んだときだけ）、画像の署名の読み込み、書き直し保存（AC-012、SPEC:173, 161）｜担当 security → 担当｜検証 指摘の一覧（監査済み）
 - [x] **PD-M4-6e** 監査の指摘（pdfcore 分）
-- [ ] **PD-M4-6f** 監査の指摘（画面分）: sign_ui/signature_ui の画像読み込みは File::take(max+1) で（sign_ui/mod.rs:401,455・signature_ui の read_image）、パスワード欄の text_for_range は伏せ字（main.rs:1971 と password_dialog）、キーチェーンの登録を消す手段（delete_credentials）｜担当 pdf-ui
+- [ ] **PD-M4-6f** 監査の指摘（画面分）: sign_ui/signature_ui の画像読み込みは File::take(max+1) で（sign_ui/mod.rs:401,455・signature_ui の read_image）、パスワード欄の text_for_range は伏せ字（main.rs:1971 と password_dialog）、キーチェーンの登録を消す手段（delete_credentials）、署名の状態の横に `appended_after_signatures` の結果（この署名の後に追記がある）を出す、暗号化した PDF の署名・保存で返る `Open(Password)` は「暗号化した PDF は署名・編集できません」と出す｜担当 pdf-ui
+- [ ] **PD-M4-6g** 空の利用者パスワードで権限を制限した PDF でも `load::permissions()` が全部許可、`access()` が `owner: true` を返す（lopdf が /Encrypt を外すため）。SPEC:148 の案内が出ない。`access()` だけ直すと所有者パスワードを聞いても編集できない画面になるので、画面の文言と合わせて直す｜担当 pdf-engine → pdf-ui
 - [ ] **PD-M4-6d** M4 の版（G-11=A）｜担当 lead｜検証 `bash scripts/check.sh`
 
 #### M5 保存と仕上げ（MVP）
