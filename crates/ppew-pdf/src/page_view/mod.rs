@@ -15,7 +15,7 @@ use ppew_pdfcore::load::{
     open_lopdf_with_password,
 };
 use ppew_pdfcore::outline::{OutlineItem, OutlineOptions, outline as read_outline};
-use ppew_pdfcore::render::{RenderedPage, page_size, render_page};
+use ppew_pdfcore::render::{PageGeometry, RenderedPage, page_geometry, page_size, render_page};
 use ppew_pdfcore::search::{SearchHit, SearchOptions, search as search_pdf};
 use ppew_pdfcore::text_edit::{TextLine, page_text_blocks_with_invisible};
 use zeroize::Zeroizing;
@@ -89,6 +89,8 @@ pub type TextLinesFn = dyn Fn(usize) -> Result<Vec<TextLine>, OpenError> + Send 
 #[derive(Clone)]
 pub struct Doc {
     pub sizes: Vec<(f32, f32)>,
+    /// 用紙の原点・回転前の大きさ・回転（`sizes` と同じ順）。
+    pub geoms: Vec<PageGeometry>,
     pub render: Arc<RenderFn>,
     pub search: Arc<SearchFn>,
     pub outline: Arc<OutlineFn>,
@@ -152,9 +154,11 @@ fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc
     };
     let pdf = Arc::new(pdf);
     let mut sizes = Vec::new();
+    let mut geoms = Vec::new();
     for i in 0..pdf.pages().len() {
         let (w, h) = page_size(&pdf, i, 1.0).map_err(PasswordError::Open)?;
         sizes.push((w as f32, h as f32));
+        geoms.push(page_geometry(&pdf, i).map_err(PasswordError::Open)?);
     }
     if sizes.is_empty() {
         return Err(PasswordError::Open(OpenError::Invalid));
@@ -203,6 +207,7 @@ fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc
     )));
     Ok(Doc {
         sizes,
+        geoms,
         render,
         search,
         outline,

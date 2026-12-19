@@ -96,7 +96,12 @@ fn link_confirm_remote_file_rules() {
 #[test]
 fn link_confirm_boxes_flip_and_edges() {
     // ページ高 100pt、scale 2。rect [10,20,110,40] → x 20, y (100-40)*2=120, w 200, h 40
-    let b = link_boxes(&[item(ActionKind::Uri, Some("u"))], 0, (200.0, 100.0), 2.0);
+    let b = link_boxes(
+        &[item(ActionKind::Uri, Some("u"))],
+        0,
+        &geom(200.0, 100.0),
+        2.0,
+    );
     assert_eq!(b.len(), 1);
     assert_eq!((b[0].x, b[0].y, b[0].w, b[0].h), (20.0, 120.0, 200.0, 40.0));
     // 端は含む、1 外は含まない
@@ -123,11 +128,11 @@ fn link_confirm_boxes_filter_and_overlap() {
     norect.rect = None;
     let top = item(ActionKind::SubmitForm, Some("s"));
     let items = [rev, other_page, chained, open, empty, norect, top];
-    let b = link_boxes(&items, 0, (200.0, 100.0), 1.0);
+    let b = link_boxes(&items, 0, &geom(200.0, 100.0), 1.0);
     assert_eq!(b.iter().map(|b| b.index).collect::<Vec<_>>(), vec![0, 6]);
     // 重なっていれば後ろ（上）のもの
     assert_eq!(topmost_at(&b, 50.0, 70.0).map(|b| b.index), Some(6));
-    assert!(link_boxes(&[], 0, (1.0, 1.0), 1.0).is_empty());
+    assert!(link_boxes(&[], 0, &geom(1.0, 1.0), 1.0).is_empty());
 }
 
 #[test]
@@ -169,9 +174,18 @@ fn link_confirm_boxes_active_only_when_actionable() {
         item(ActionKind::Uri, Some("u")),
         item(ActionKind::Launch, None),
     ];
-    let b = link_boxes(&items, 0, (200.0, 100.0), 1.0);
+    let b = link_boxes(&items, 0, &geom(200.0, 100.0), 1.0);
     assert_eq!(
         b.iter().map(|b| b.active).collect::<Vec<_>>(),
         [false, true, true]
     );
+}
+
+fn geom(width: f32, height: f32) -> crate::annotate_ui::PageGeom {
+    crate::annotate_ui::PageGeom {
+        origin: [0.0, 0.0],
+        width,
+        height,
+        rotation: 0,
+    }
 }

@@ -6,6 +6,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use ppew_pdfcore::form::SignatureFieldInfo;
 use ppew_pdfcore::load::{Limits, OpenError};
 use ppew_pdfcore::save::{Annotation, AnnotationKind, SaveError, append_image_stamp};
 use ppew_pdfcore::sign::{SignError, SignRequest, SignTime, read_cert_summary, sign_pdf};
@@ -61,6 +62,19 @@ pub struct SigField {
     pub name: String,
     pub page: usize,
     pub rect: [f32; 4],
+}
+
+/// 署名欄の一覧のうち、置き場所に選べる未署名の欄。
+pub fn unsigned_fields(fields: Vec<SignatureFieldInfo>) -> Vec<SigField> {
+    fields
+        .into_iter()
+        .filter(|f| !f.signed)
+        .map(|f| SigField {
+            name: f.name,
+            page: f.page,
+            rect: f.rect,
+        })
+        .collect()
 }
 
 /// 署名の置き場所。

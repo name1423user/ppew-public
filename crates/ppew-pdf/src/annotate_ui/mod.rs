@@ -1,12 +1,14 @@
 //! 注釈の道具と作成中の決まり（PD-M3-2e、AC-007・AC-030）。ウィンドウなしでテストできる純粋な形。
 //! 座標は「表示の pt」（見た目の向きの左上が原点、`Doc::sizes` と同じ）で持ち、確定のときだけ PDF の用紙の座標に直す。
-//! 限界（shortcut）: ページの回転・MediaBox の原点は `PageGeom` で渡せるが、画面側はまだ読む関数が無く回転 0・原点 (0,0) で渡す
-//! （ppew-pdfcore にページの幾何を返す関数が出たら配線する）。
+//! ページの原点と回転は `PageGeom`（ppew-pdfcore の `page_geometry` の値）で扱う。
 
 use ppew_pdfcore::edit::{History, Op};
 use ppew_pdfcore::model::{Change, Entry, Model, Page};
-use ppew_pdfcore::save::{Annotation, AnnotationKind, Geometry, LineEnding, MAX_INK_POINTS};
+use ppew_pdfcore::save::{
+    Annotation, AnnotationKind, Geometry, LineEnding, MAX_INK_POINTS, STAMP_NAMES,
+};
 use ppew_pdfcore::text_edit::TextLine;
+use ppew_ui::line_input::LineInput;
 
 use crate::reader_mode::Mode;
 use crate::view_mode::PageBox;
@@ -499,6 +501,13 @@ pub struct Moving {
     pub rect: [f32; 4],
 }
 
+/// 本文の入力を待っている注釈（付箋・文字）。
+pub struct Pending {
+    pub created: Created,
+    // shortcut: 1行だけ（`LineInput` は改行を入れない）。複数行が要るなら段落の入力欄を作る。
+    pub input: LineInput,
+}
+
 /// 注釈まわりの画面の状態。確定した注釈は `model` に入り、保存（2d の `save_changes`）は後の手順で配線する。
 #[derive(Default)]
 pub struct AnnotState {
@@ -506,6 +515,9 @@ pub struct AnnotState {
     pub menu: bool,
     pub tool: Option<Tool>,
     pub draft: Option<Draft>,
+    /// 選んでいるスタンプの種類（`STAMP_NAMES` の番号）。
+    pub stamp: usize,
+    pub pending: Option<Pending>,
     /// 作成中のページの文字の行（裏で読み終わったら入る。間に合わなければ矩形になる）。
     pub lines: Option<(usize, Vec<TextLine>)>,
     pub model: Model,
@@ -529,7 +541,7 @@ impl AnnotState {
             .collect();
     }
 
-    /// 離したとき。作れたら編集の操作として適用して `true`。
+    /// 離したとき。作れたら編集の操作として適用して `true`。付箋・文字は本文の入力待ち（`pending`）にする。
     pub fn commit(&mut self, geom: &PageGeom) -> bool {
         let Some(d) = self.draft.take() else {
             return false;
@@ -538,11 +550,45 @@ impl AnnotState {
             Some((p, l)) if *p == d.page => l.as_slice(),
             _ => &[],
         };
-        let Some(c) = d.finish(geom, lines) else {
+        let Some(mut c) = d.finish(geom, lines) else {
             return false;
         };
+        match d.tool {
+            Tool::Note | Tool::Text => {
+                self.pending = Some(Pending {
+                    created: c,
+                    input: LineInput::default(),
+                });
+                return true;
+            }
+            Tool::Stamp => {
+                if let Some((name, _)) = STAMP_NAMES.get(self.stamp) {
+                    c.annotation.contents = (*name).to_string();
+                }
+            }
+            _ => {}
+        }
         let ok = self.history.apply(&mut self.model, c.op()).is_ok();
         self.dirty |= ok;
+        ok
+    }
+
+    /// 入力待ちの注釈を本文つきで確定する。空の「文字」は作らない（付箋は空でもよい）。
+    /// 適用できなければ `false` で、入力は残る。
+    pub fn confirm_text(&mut self, mode: Mode) -> bool {
+        let Some(p) = &self.pending else {
+            return false;
+        };
+        let mut a = p.created.annotation.clone();
+        a.contents = p.input.committed();
+        if a.kind == AnnotationKind::FreeText && a.contents.trim().is_empty() {
+            self.pending = None;
+            return false;
+        }
+        let ok = self.apply(mode, Op::AddAnnotation(a));
+        if ok {
+            self.pending = None;
+        }
         ok
     }
 
@@ -713,6 +759,7 @@ impl AnnotState {
     pub fn saved(&mut self) {
         self.model.annotations.clear();
         self.history = History::new();
+        self.pending = None;
         self.selected = None;
         self.moving = None;
         self.dirty = false;

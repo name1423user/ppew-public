@@ -5,12 +5,13 @@
 //! 送信・起動・JavaScript・データ取り込みは実行しない（`Plan::Refuse`）。通信は OS に渡すだけで自分ではしない。
 //!
 //! shortcut: 注釈の /Next の連鎖は先頭のアクションだけ扱う。GoTo（文書内の移動）は移動先を読んでいないので
-//! 何もしない。ページの回転・CropBox は見ない。必要になったら足す。
+//! 何もしない。必要になったら足す。
 
 use std::path::{Component, Path, PathBuf};
 
 use ppew_pdfcore::actions::{ActionItem, ActionKind, Trigger};
 
+use crate::annotate_ui::PageGeom;
 use crate::attachments_ui::is_format_char;
 
 pub const REFUSE_TITLE: &str = "この操作は実行できません";
@@ -124,7 +125,7 @@ pub struct LinkBox {
 
 /// `page` のリンクの範囲。`size`＝ページの大きさ（pt）、`scale`＝pt から px への比。
 /// 並びは一覧の順。後のものが上に描かれる（重なったら上のものが当たる）。大きさ 0 の矩形は捨てる。
-pub fn link_boxes(items: &[ActionItem], page: usize, size: (f32, f32), scale: f32) -> Vec<LinkBox> {
+pub fn link_boxes(items: &[ActionItem], page: usize, geom: &PageGeom, scale: f32) -> Vec<LinkBox> {
     let mut out = Vec::new();
     for (index, it) in items.iter().enumerate() {
         let (Some(p), Some(r)) = (it.page, it.rect) else {
@@ -133,17 +134,15 @@ pub fn link_boxes(items: &[ActionItem], page: usize, size: (f32, f32), scale: f3
         if p != page || it.trigger != Trigger::Action || it.depth != 0 {
             continue;
         }
-        let (x0, x1) = (r[0].min(r[2]) as f32, r[0].max(r[2]) as f32);
-        let (y0, y1) = (r[1].min(r[3]) as f32, r[1].max(r[3]) as f32);
+        let [x0, y0, x1, y1] = geom.rect_to_display(r.map(|v| v as f32));
         let (w, h) = ((x1 - x0) * scale, (y1 - y0) * scale);
         if !(w > 0.0 && h > 0.0) || !(w.is_finite() && h.is_finite()) {
             continue;
         }
-        // PDF は左下が原点、画面は左上。
         out.push(LinkBox {
             index,
             x: x0 * scale,
-            y: (size.1 - y1) * scale,
+            y: y0 * scale,
             w,
             h,
             active: !matches!(Plan::of(it, None), Plan::Ignore),
