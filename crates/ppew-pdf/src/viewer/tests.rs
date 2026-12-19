@@ -30,6 +30,7 @@ fn viewer(n: usize) -> Viewer {
         attachments: Arc::new(|| Ok(vec![])),
         extract: Arc::new(|_| Ok(vec![])),
         text_lines: Arc::new(|_| Ok(vec![])),
+        annotations: Vec::new(),
     })
 }
 

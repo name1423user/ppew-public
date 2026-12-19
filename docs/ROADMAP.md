@@ -506,6 +506,7 @@
 - [x] **PD-M5-4e4** 4e3 の残り（画面）: `page_geom` を `render::page_geometry` から（リンクの枠も同じ幾何）、付箋・文字の本文の入力欄（1行）、スタンプの種類の選択、未署名の署名欄を一覧に入れて配置中は枠で示す（AC-010）｜担当 pdf-ui｜検証 CI の macos（画面の目視は手動確認待ち）
 - [x] **PD-M5-4e5** pdfcore: ファイルにある注釈の読み込みと移動・削除・色などの追記保存（AC-007）、文字の編集の太字・斜体の引き継ぎとフォントの選択の API（AC-016・017）、同梱フォントが極細（Thin）で埋め込まれていたのを 400 に。残り: 画面の配線（`load_annotations`・`edit_block_with_font`、pdf-ui）、明朝は同梱が無く選べない｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore`
 - [x] **PD-M5-4e6** 自分の証明書の正しい署名を「有効（証明書は信頼されていません）」と出す（AC-011、D-135）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore --test signature`
+- [x] **PD-M5-4e7** 画面の配線（AC-007・016・017）: ファイルにある注釈を開くときに読み込んで移動・削除・変更（自動保存の「開いた時点＋全部の変更」のまま）、文字の編集のフォントの選択（`edit_block_with_font`）と通知の文言｜担当 pdf-ui｜検証 CI の macos（画面の目視は手動確認待ち）
 - [ ] **PD-M5-5a** T04-f AC-001〜030 の判定（grader が check.sh を回して PROGRESS と CHECKS に記録。手動分は手動確認待ち）（SPEC:66、PLAN:155-158）｜担当 grader｜検証 `bash scripts/check.sh`
 - [x] **PD-M5-5b** T04-g `docs/ACROBAT_PARITY.md`（Acrobat の機能一覧を「対応 / 一部 / 未対応 / 作らない」で）（SPEC:50、PLAN:157, 167）｜担当 lead（調べ物は Explore）｜検証 `ls docs/ACROBAT_PARITY.md`（2026-12-20 済み）
 - [ ] **PD-M5-5c** T04-h `/preflight`｜担当 release｜検証 指摘 0件

@@ -14,8 +14,10 @@ use ppew_pdfcore::load::{
     Limits, OpenError, PasswordError, open_hayro, open_hayro_with_password, open_lopdf,
     open_lopdf_with_password,
 };
+use ppew_pdfcore::model::Entry;
 use ppew_pdfcore::outline::{OutlineItem, OutlineOptions, outline as read_outline};
 use ppew_pdfcore::render::{PageGeometry, RenderedPage, page_geometry, page_size, render_page};
+use ppew_pdfcore::save::{Annotation, load_annotations};
 use ppew_pdfcore::search::{SearchHit, SearchOptions, search as search_pdf};
 use ppew_pdfcore::text_edit::{TextLine, page_text_blocks_with_invisible};
 use zeroize::Zeroizing;
@@ -100,6 +102,8 @@ pub struct Doc {
     pub attachments: Arc<AttachmentsFn>,
     pub extract: Arc<ExtractFn>,
     pub text_lines: Arc<TextLinesFn>,
+    /// ファイルにある注釈（移動・削除・色などを変えられる物）。暗号化などで読めなければ空。
+    pub annotations: Vec<Entry<Annotation>>,
 }
 
 /// 開いた結果。パスワードが要るときは、読んだバイト列を返す（再入力のたびに読み直さない）。
@@ -165,6 +169,7 @@ fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc
     if sizes.is_empty() {
         return Err(PasswordError::Open(OpenError::Invalid));
     }
+    let annotations = load_annotations(&bytes, &limits).unwrap_or_default();
     let (p, lp) = (Arc::clone(&pdf), Arc::clone(&pdf));
     let text_lines: Arc<TextLinesFn> = Arc::new(move |i| {
         let blocks = page_text_blocks_with_invisible(&lp, i, &Limits::default())?;
@@ -208,6 +213,7 @@ fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc
         &AttachmentOptions::default()
     )));
     Ok(Doc {
+        annotations,
         bytes,
         sizes,
         geoms,

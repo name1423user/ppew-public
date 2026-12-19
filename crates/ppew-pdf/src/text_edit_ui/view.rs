@@ -8,7 +8,9 @@ use gpui::{
     Context, ElementInputHandler, KeyDownEvent, MouseButton, MouseDownEvent, SharedString, Window,
     canvas, div, prelude::*, px,
 };
-use ppew_pdfcore::text_edit::{EditUnit, SINGLE_LINE_NOTICE, TextBlock, TextStyle, block_text};
+use ppew_pdfcore::text_edit::{
+    EditUnit, FONT_CHOICES, FontChoice, SINGLE_LINE_NOTICE, TextBlock, TextStyle, block_text,
+};
 use ppew_ui::line_input::LineInput;
 use ppew_ui::{panel, theme};
 
@@ -38,11 +40,14 @@ pub struct Edit {
     data: Arc<Vec<u8>>,
     pub input: LineInput,
     style: TextStyle,
+    font: FontChoice,
 }
 
 impl Edit {
     fn changed(&self) -> bool {
-        self.input.committed() != block_text(&self.block) || self.style != TextStyle::default()
+        self.input.committed() != block_text(&self.block)
+            || self.style != TextStyle::default()
+            || self.font != FontChoice::Auto
     }
 }
 
@@ -160,6 +165,7 @@ impl PdfApp {
                                 block,
                                 data,
                                 style: TextStyle::default(),
+                                font: FontChoice::Auto,
                             });
                             app.field = Field::Text;
                             window.focus(&app.focus, cx);
@@ -210,7 +216,8 @@ impl PdfApp {
         let Some(e) = &self.text.edit else {
             return;
         };
-        let (page, block, data, style) = (e.page, e.block.clone(), Arc::clone(&e.data), e.style);
+        let (page, block, data) = (e.page, e.block.clone(), Arc::clone(&e.data));
+        let (style, font) = (e.style, e.font);
         let text = e.input.committed();
         let backup = !self.backed_up;
         self.saving = true;
@@ -222,7 +229,7 @@ impl PdfApp {
             let built = cx
                 .background_executor()
                 .spawn(async move {
-                    Ok::<_, &'static str>(match apply(&source, page, &block, &text, style)? {
+                    Ok::<_, &'static str>(match apply(&source, page, &block, &text, style, font)? {
                         Applied::Built {
                             bytes,
                             signed,
@@ -413,6 +420,16 @@ impl PdfApp {
                     })),
             );
         }
+        let mut fonts = panel::row().flex_wrap();
+        for (i, (font, name)) in FONT_CHOICES.into_iter().enumerate() {
+            fonts = fonts.child(
+                panel::button(("text-font", i), name)
+                    .when(e.font == font, marked)
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        app.text_style(window, cx, |e| e.font = font)
+                    })),
+            );
+        }
         let card = div()
             .absolute()
             .bottom(px(8.0))
@@ -432,8 +449,9 @@ impl PdfApp {
             })
             .child(field)
             .child(tools)
+            .child(fonts)
             .child(panel::hint(
-                "フォントは Noto Sans JP、色は指定しなければ黒になります",
+                "文字は Noto Sans JP で入ります（合わせるのは太字・斜体だけ）。色は指定しなければ黒になります",
             ))
             .child(
                 panel::row()

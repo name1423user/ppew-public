@@ -444,7 +444,7 @@ pub const PALETTE: [(&str, [f32; 3]); 6] = [
     ("白", [1.0, 1.0, 1.0]),
 ];
 
-/// 押した点（表示の pt）にある、この画面で作った新規の注釈。重なっていたら後に作ったもの（上）。
+/// 押した点（表示の pt）にある注釈（ファイルにある物も）。重なっていたら後に作ったもの（上）。
 pub fn hit_test(
     anns: &[Entry<Annotation>],
     geom: &PageGeom,
@@ -455,7 +455,7 @@ pub fn hit_test(
     anns.iter().rposition(|e| {
         let a = &e.value;
         let r = a.rect;
-        e.change == Change::New
+        e.change != Change::Deleted
             && a.page == page
             && ux >= r[0].min(r[2]) - HIT_SLOP
             && ux <= r[0].max(r[2]) + HIT_SLOP
@@ -649,7 +649,7 @@ impl AnnotState {
         )
     }
 
-    /// 現在のページの新規の注釈を順に選ぶ（キーボードだけで選ぶ道。端は回る）。無ければ false。
+    /// 現在のページの注釈を順に選ぶ（キーボードだけで選ぶ道。端は回る）。無ければ false。
     pub fn select_step(&mut self, mode: Mode, page: usize, forward: bool) -> bool {
         if !mode.allows_edit() {
             return false;
@@ -659,7 +659,7 @@ impl AnnotState {
             .annotations
             .iter()
             .enumerate()
-            .filter(|(_, e)| e.change == Change::New && e.value.page == page)
+            .filter(|(_, e)| e.change != Change::Deleted && e.value.page == page)
             .map(|(i, _)| i)
             .collect();
         let (Some(&first), Some(&last)) = (ids.first(), ids.last()) else {

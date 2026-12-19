@@ -2,6 +2,7 @@ use super::*;
 use crate::annotate_ui::{AnnotState, Draft, PageGeom, Tool};
 use crate::reader_mode::Mode;
 use crate::sign_ui::tests::{tiny_pdf, tmp_dir};
+use ppew_pdfcore::save::load_annotations;
 
 fn job(path: &Path, base: Option<Arc<Vec<u8>>>, st: &AnnotState, backup: bool) -> Job {
     Job {
@@ -59,6 +60,48 @@ fn autosave_atomic_undo_after_save_writes_the_original_again() {
     assert!(st.undo(Mode::Edit));
     run(job(&path, Some(first.base), &st, false)).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), original);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn autosave_atomic_edits_annotations_already_in_the_file_once() {
+    let dir = tmp_dir("autosave_existing");
+    let path = dir.join("a.pdf");
+    std::fs::write(&path, tiny_pdf()).unwrap();
+    run(job(&path, None, &square(), false)).unwrap();
+    let opened = std::fs::read(&path).unwrap();
+    // 開き直すと、ファイルの注釈がモデルに入って選べる。
+    let doc = crate::page_view::document(Arc::new(opened.clone())).unwrap();
+    let mut st = AnnotState::default();
+    st.init_pages(&doc.sizes);
+    st.model.annotations = doc.annotations.clone();
+    let g = PageGeom {
+        origin: [0.0, 0.0],
+        width: 595.0,
+        height: 842.0,
+        rotation: 0,
+    };
+    let count = |bytes: &[u8]| load_annotations(bytes, &Limits::default()).unwrap();
+    assert!(st.select_at(Mode::Edit, &g, 0, [30.0, 30.0]));
+    st.moving = None;
+    assert!(st.nudge_selected(Mode::Edit, &g, 100.0, 0.0));
+    let first = run(job(&path, Some(doc.bytes.clone()), &st, false)).unwrap();
+    // 2回保存しても増えず、動いた位置は1回分。
+    let again = run(job(&path, Some(first.base), &st, false)).unwrap();
+    let saved = count(&std::fs::read(&path).unwrap());
+    assert_eq!(saved.len(), 1);
+    assert_eq!(
+        saved[0].value.rect[0],
+        doc.annotations[0].value.rect[0] + 100.0
+    );
+    assert!(st.delete_selected(Mode::Edit));
+    let gone = run(job(&path, Some(again.base), &st, false)).unwrap();
+    assert!(count(&std::fs::read(&path).unwrap()).is_empty());
+    // 元に戻せば、開いた時点の内容に戻る。
+    assert!(st.undo(Mode::Edit));
+    assert!(st.undo(Mode::Edit));
+    run(job(&path, Some(gone.base), &st, false)).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), opened);
     let _ = std::fs::remove_dir_all(dir);
 }
 
