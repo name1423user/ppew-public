@@ -347,3 +347,13 @@ fn sign_ui_lists_only_unsigned_fields() {
         }]
     );
 }
+
+#[test]
+fn sign_ui_drag_rect_is_normalized() {
+    let d = Drag {
+        page: 0,
+        start: [30.0, 5.0],
+        cur: [10.0, 25.0],
+    };
+    assert_eq!(d.rect(), [10.0, 5.0, 30.0, 25.0]);
+}

@@ -11,14 +11,15 @@ use gpui::{
 use ppew_ui::{panel, theme};
 
 use super::{
-    BUSY_TEXT, DONE_TEXT, EXTRACTED_TEXT, NO_PATH_TEXT, Op, SAVE_FIRST_TEXT, SIGNED_DETAIL,
-    SIGNED_TITLE, build, commit, extract_name, read_pdf, targets, write_new,
+    BUSY_TEXT, DONE_TEXT, EXTRACTED_TEXT, ITEMS, Item, NO_PATH_TEXT, Op, SAVE_FIRST_TEXT,
+    SIGNED_DETAIL, SIGNED_TITLE, build, commit, confirm_text, extract_name, read_pdf, targets,
+    write_new,
 };
 use crate::{Field, PdfApp, State, annotate_ui, form_ui, page_view, search_ui, ui_layout, viewer};
 
 const REOPEN_TEXT: &str = "ページを操作した結果を開けなかったので、保存しませんでした";
 const MENU_W: f32 = 220.0;
-const MENU_H: f32 = 200.0;
+const MENU_H: f32 = 260.0;
 
 #[derive(Default)]
 pub struct Ui {
@@ -45,25 +46,6 @@ impl Render for DraggedPage {
             .child(format!("{} ページ", self.0 + 1))
     }
 }
-
-#[derive(Clone, Copy)]
-enum Item {
-    Right,
-    Left,
-    Delete,
-    Blank,
-    Insert,
-    Extract,
-}
-
-const ITEMS: [(Item, &str); 6] = [
-    (Item::Right, "右に回転"),
-    (Item::Left, "左に回転"),
-    (Item::Delete, "削除"),
-    (Item::Blank, "後ろに空白ページを挿入"),
-    (Item::Insert, "後ろに PDF を挿入…"),
-    (Item::Extract, "抽出して別の PDF に保存…"),
-];
 
 impl PdfApp {
     pub(crate) fn pages_list(&self, body: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
@@ -189,7 +171,13 @@ impl PdfApp {
         Some(menu)
     }
 
-    fn page_pick(&mut self, item: Item, page: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn page_pick(
+        &mut self,
+        item: Item,
+        page: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.pages.menu = None;
         cx.notify();
         let State::Ready(v) = &self.state else {
@@ -204,7 +192,17 @@ impl PdfApp {
                 pages,
                 degrees: -90,
             },
-            Item::Delete => Op::Delete(pages),
+            Item::Delete => return self.page_confirm_run(Op::Delete(pages), window, cx),
+            Item::Earlier if page == 0 => return,
+            Item::Earlier => Op::Move {
+                from: page,
+                to: page - 1,
+            },
+            Item::Later if page + 1 >= v.page_count() => return,
+            Item::Later => Op::Move {
+                from: page,
+                to: page + 1,
+            },
             Item::Blank => Op::Blank {
                 at: after + 1,
                 width,
@@ -214,6 +212,37 @@ impl PdfApp {
             Item::Extract => return self.page_extract(pages, window, cx),
         };
         self.page_run(op, None, window, cx);
+    }
+
+    /// 確認が要る操作は、聞いてから実行する。
+    fn page_confirm_run(&mut self, op: Op, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((title, detail)) = confirm_text(&op) else {
+            return self.page_run(op, None, window, cx);
+        };
+        if self.page_ready(cx).is_none() {
+            return;
+        }
+        let mark = self.page_mark();
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            title,
+            Some(detail),
+            &[
+                gpui::PromptButton::ok("削除"),
+                gpui::PromptButton::cancel("キャンセル"),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update_in(cx, |app, window, cx| {
+                    if app.page_same(mark.as_ref()) {
+                        app.page_run(op, None, window, cx);
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     /// ダイアログを出している間に文書が入れ替わっていないかを見る目印。
@@ -230,7 +259,7 @@ impl PdfApp {
 
     /// ページを操作してよいか。だめなら理由を出す。
     fn page_ready(&mut self, cx: &mut Context<Self>) -> Option<PathBuf> {
-        if !matches!(self.state, State::Ready(_)) || self.panels.reader {
+        if !matches!(self.state, State::Ready(_)) || self.panels.reader || self.text_keep(cx) {
             return None;
         }
         let busy = self.saving || self.sign.is_some() || self.sig_placing();

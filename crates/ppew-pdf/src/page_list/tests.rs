@@ -25,6 +25,13 @@ fn built(data: &[u8], op: Op) -> Vec<u8> {
 }
 
 #[test]
+fn page_list_confirms_only_delete() {
+    assert!(confirm_text(&Op::Delete(vec![0])).is_some());
+    assert!(confirm_text(&Op::Move { from: 0, to: 1 }).is_none());
+    assert!(confirm_text(&Op::Extract(vec![0])).is_none());
+}
+
+#[test]
 fn page_list_order_moves_one_page() {
     assert_eq!(order(4, 0, 2), [1, 2, 0, 3]);
     assert_eq!(order(4, 3, 0), [3, 0, 1, 2]);

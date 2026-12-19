@@ -5,12 +5,14 @@ use gpui::{
     Context, ElementInputHandler, KeyDownEvent, MouseButton, PathPromptOptions, SharedString,
     Window, canvas, div, point, prelude::*, px,
 };
+use ppew_ui::line_input::LineInput;
 use ppew_ui::{panel, theme};
 
 use super::{
     Kind, PLACED_TEXT, Placing, Register, Registered, default_dir, delete, list, place_and_write,
 };
-use crate::{Field, PdfApp, State, annotate_ui, page_geom, page_view};
+use crate::password_dialog::split_at_cursor;
+use crate::{Field, PdfApp, State, annotate_ui, caret, marked, page_geom, page_view};
 
 const REOPEN_FAILED: &str = "署名を置きましたが、開き直せませんでした。開き直してください";
 const PAD_W: f32 = 360.0;
@@ -141,6 +143,9 @@ impl PdfApp {
 
     /// 一覧から選んだ。保存済みでなければ置けない（直接ファイルに追記するため）。
     fn sig_choose(&mut self, sig: Registered, cx: &mut Context<Self>) {
+        if self.text_keep(cx) {
+            return;
+        }
         if let Err(t) = crate::sign_ui::can_start(self.unsaved(), self.saving, self.path.is_some())
         {
             self.sigui.menu_notice = Some(t);
@@ -182,7 +187,7 @@ impl PdfApp {
         }
     }
 
-    pub(crate) fn sig_move(&mut self, e: &gpui::MouseMoveEvent, _cx: &mut Context<Self>) {
+    pub(crate) fn sig_move(&mut self, e: &gpui::MouseMoveEvent, cx: &mut Context<Self>) {
         if e.pressed_button != Some(MouseButton::Left) {
             return;
         }
@@ -199,6 +204,7 @@ impl PdfApp {
             && let Some(pl) = &mut self.sigui.placing
         {
             pl.moved(p);
+            cx.notify();
         }
     }
 
@@ -282,9 +288,41 @@ impl PdfApp {
         cx.notify();
     }
 
-    fn sig_name_box(&self, text: String, cx: &mut Context<Self>) -> gpui::Div {
+    /// 登録した署名の削除は、確かめてから（元に戻せない）。
+    fn sig_delete(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            "登録した署名を削除しますか？",
+            Some("削除した署名は元に戻せません。"),
+            &[
+                gpui::PromptButton::ok("削除"),
+                gpui::PromptButton::cancel("キャンセル"),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(d) = default_dir() {
+                        let error = delete(&d, &id).err();
+                        // 聞いている間に一覧を閉じていたら、開き直さない。
+                        if app.sigui.menu.is_some() {
+                            app.sigui.menu_notice = error;
+                            app.sigui.menu = Some(list(&d));
+                        }
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn sig_name_box(&self, name: &LineInput, cx: &mut Context<Self>) -> gpui::Div {
         let (entity, handle, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
-        let empty = text.is_empty();
+        let empty = name.text().is_empty();
+        let (before, after) = split_at_cursor(name);
+        let (before, after) = (before.to_string(), after.to_string());
         div()
             .relative()
             .w(px(PAD_W))
@@ -301,8 +339,7 @@ impl PdfApp {
                         .child("署名の名前（例: 自分用）"),
                 )
             })
-            .child(SharedString::from(text))
-            .child(div().flex_none().w(px(1.0)).h(px(14.0)).bg(theme::ACCENT))
+            .child(caret(before, after))
             .child(
                 canvas(
                     move |b, _, _| cell.set(Some(b)),
@@ -426,7 +463,7 @@ impl PdfApp {
             let mode_btn =
                 |id: &'static str, label: &'static str, image: bool, cx: &mut Context<Self>| {
                     panel::button(id, label)
-                        .when(reg.image_mode == image, |b| b.bg(theme::ACCENT))
+                        .when(reg.image_mode == image, marked)
                         .on_click(cx.listener(move |app, _, _, cx| {
                             if let Some(r) = &mut app.sigui.register {
                                 r.image_mode = image;
@@ -510,7 +547,8 @@ impl PdfApp {
                         .child(mode_btn("sig-mode-image", "画像", true, cx)),
                 )
                 .child(body)
-                .child(self.sig_name_box(reg.name.text().to_string(), cx))
+                .child(panel::hint("署名の名前"))
+                .child(self.sig_name_box(&reg.name, cx))
                 .child(
                     div()
                         .min_h(px(18.0))
@@ -555,13 +593,7 @@ impl PdfApp {
                             cx.listener(move |app, _, _, cx| app.sig_choose(r1.clone(), cx)),
                         ))
                         .child(panel::button(("sig-del", i), "削除").on_click(cx.listener(
-                            move |app, _, _, cx| {
-                                if let Some(d) = default_dir() {
-                                    app.sigui.menu_notice = delete(&d, &id).err();
-                                    app.sigui.menu = Some(list(&d));
-                                }
-                                cx.notify();
-                            },
+                            move |app, _, window, cx| app.sig_delete(id.clone(), window, cx),
                         ))),
                 );
             }
@@ -602,6 +634,7 @@ impl PdfApp {
                     .bg(theme::PANEL)
                     .border_b_1()
                     .border_color(theme::ACCENT)
+                    .occlude()
                     .child(div().flex_1().child(super::PLACE_HINT))
                     .child(
                         div()

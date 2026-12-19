@@ -29,7 +29,7 @@ pub struct Ui {
 impl PdfApp {
     pub(crate) fn ocr_toggle(&mut self, cx: &mut Context<Self>) {
         // 実行中は進み具合と「やめる」を隠さない。
-        if self.ocr.job.is_some() {
+        if self.ocr.job.is_some() || self.text_keep(cx) {
             return;
         }
         let open = !self.ocr.open && !self.panels.reader && matches!(self.state, State::Ready(_));
@@ -63,7 +63,11 @@ impl PdfApp {
     }
 
     fn ocr_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.state, State::Ready(_)) || self.panels.reader || self.ocr.job.is_some() {
+        if !matches!(self.state, State::Ready(_))
+            || self.panels.reader
+            || self.ocr.job.is_some()
+            || self.text_keep(cx)
+        {
             return;
         }
         let why = if self.saving || self.sign.is_some() || self.sig_placing() {

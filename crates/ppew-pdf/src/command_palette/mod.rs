@@ -4,6 +4,7 @@
 use ppew_ui::command_palette::Entry as UiEntry;
 
 use crate::annotate_ui::{PALETTE, Tool};
+use crate::page_list::Item;
 use crate::view_mode::ViewMode;
 
 #[cfg(test)]
@@ -32,6 +33,8 @@ pub enum Command {
     SignaturePlace,
     Merge,
     Split,
+    /// 見ているページの操作。
+    Page(Item),
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -210,6 +213,34 @@ pub fn entries() -> Vec<Entry> {
         "split ぶんかつ 分ける わける",
         "",
     );
+    for (item, name, kw) in [
+        (Item::Right, "ページを右に回転", "rotate right かいてん"),
+        (Item::Left, "ページを左に回転", "rotate left かいてん"),
+        (
+            Item::Earlier,
+            "ページを前へ移動",
+            "move page 並べ替え ならべかえ",
+        ),
+        (
+            Item::Later,
+            "ページを後ろへ移動",
+            "move page 並べ替え ならべかえ",
+        ),
+        (Item::Delete, "ページを削除", "delete page さくじょ"),
+        (
+            Item::Blank,
+            "空白ページを挿入",
+            "insert blank page くうはく そうにゅう",
+        ),
+        (Item::Insert, "別の PDF を挿入", "insert pdf そうにゅう"),
+        (
+            Item::Extract,
+            "ページを抽出",
+            "extract ちゅうしゅつ 取り出す",
+        ),
+    ] {
+        add(Command::Page(item), name, kw, "");
+    }
     add(
         Command::ZoomIn,
         "拡大",
@@ -367,6 +398,7 @@ pub fn is_edit(cmd: Command) -> bool {
             | SignaturePlace
             | Merge
             | Split
+            | Page(_)
             | FormNext
             | FormPrev
             | Color(_)
@@ -395,8 +427,8 @@ pub fn available(cmd: Command, c: &Ctx) -> Result<(), &'static str> {
         Undo if !c.can_undo => Err("元に戻す操作がありません"),
         Redo if !c.can_redo => Err("やり直す操作がありません"),
         FormNext | FormPrev if !c.form_fields => Err("記入できる欄がありません"),
-        FirstPage | PrevPage if c.current == 0 => Err("最初のページです"),
-        LastPage | NextPage if last => Err("最後のページです"),
+        FirstPage | PrevPage | Page(Item::Earlier) if c.current == 0 => Err("最初のページです"),
+        LastPage | NextPage | Page(Item::Later) if last => Err("最後のページです"),
         _ => Ok(()),
     }
 }

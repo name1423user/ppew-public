@@ -692,12 +692,7 @@ impl Placing {
     /// 離したとき。小さすぎる範囲は知らせて `None`。範囲は表示の pt。
     pub fn release(&mut self) -> Option<(usize, [f32; 4])> {
         let d = self.drag.take()?;
-        let r = [
-            d.start[0].min(d.cur[0]),
-            d.start[1].min(d.cur[1]),
-            d.start[0].max(d.cur[0]),
-            d.start[1].max(d.cur[1]),
-        ];
+        let r = d.rect();
         if r[2] - r[0] < MIN_DRAG || r[3] - r[1] < MIN_DRAG {
             self.notice = Some(crate::sign_ui::TOO_SMALL_TEXT);
             return None;

@@ -14,7 +14,8 @@ use super::{
     write_all, write_merged,
 };
 use crate::page_list::{BUSY_TEXT, SAVE_FIRST_TEXT, SIGNED_TITLE};
-use crate::{Field, PdfApp, State, ui_layout};
+use crate::password_dialog::split_at_cursor;
+use crate::{Field, PdfApp, State, caret, marked, ui_layout};
 
 impl PdfApp {
     /// 結合のダイアログを開く。編集画面からなら、開いている PDF を1つ目に入れる。
@@ -34,7 +35,7 @@ impl PdfApp {
     }
 
     fn merge_show(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
-        if self.merge.is_some() {
+        if self.merge.is_some() || self.text_keep(cx) {
             return;
         }
         // ディスクの内容を使うので、未保存の変更は先に保存してもらう。
@@ -266,10 +267,11 @@ impl PdfApp {
 
     fn merge_input(&self, placeholder: &'static str, cx: &mut Context<Self>) -> gpui::Div {
         let (entity, handle, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
-        let text = self
-            .merge
-            .as_ref()
-            .map_or(String::new(), |d| d.input.text().to_string());
+        let (before, after) = self.merge.as_ref().map_or_else(Default::default, |d| {
+            let (a, b) = split_at_cursor(&d.input);
+            (a.to_string(), b.to_string())
+        });
+        let empty = before.is_empty() && after.is_empty();
         div()
             .relative()
             .h(px(24.0))
@@ -278,9 +280,8 @@ impl PdfApp {
             .items_center()
             .border_1()
             .border_color(theme::ACCENT)
-            .child(SharedString::from(text.clone()))
-            .child(div().flex_none().w(px(1.0)).h(px(14.0)).bg(theme::ACCENT))
-            .when(text.is_empty(), |d| {
+            .child(caret(before, after))
+            .when(empty, |d| {
                 d.child(div().text_color(theme::TEXT_MUTED).child(placeholder))
             })
             .child(
@@ -309,7 +310,7 @@ impl PdfApp {
             .text_color(theme::TEXT);
         // 選択中のボタンに色を付ける。
         let choice = |id: &'static str, label: &'static str, on: bool| {
-            panel::button(id, label).when(on, |b| b.bg(theme::ACCENT))
+            panel::button(id, label).when(on, marked)
         };
         match &d.kind {
             Kind::Merge { files, options } => {
@@ -416,10 +417,12 @@ impl PdfApp {
                 }
                 card = card.child(panel::heading("PDF を分割")).child(ways);
                 card = match by {
-                    SplitBy::Ranges => {
-                        card.child(self.merge_input("例: 1-3,4-8（範囲ごとに1ファイル）", cx))
-                    }
-                    SplitBy::Every => card.child(self.merge_input("1ファイルのページ数", cx)),
+                    SplitBy::Ranges => card
+                        .child(panel::hint("ページの範囲"))
+                        .child(self.merge_input("例: 1-3,4-8（範囲ごとに1ファイル）", cx)),
+                    SplitBy::Every => card
+                        .child(panel::hint("ページ数"))
+                        .child(self.merge_input("1ファイルのページ数", cx)),
                     SplitBy::Bookmarks => card.child(panel::row().child(
                         choice("split-deep", "2段目のしおりでも分ける", deep).on_click(
                             cx.listener(|app, _, _, cx| {
