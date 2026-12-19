@@ -580,7 +580,7 @@ impl AnnotState {
             return false;
         };
         let mut a = p.created.annotation.clone();
-        a.contents = p.input.text().to_string();
+        a.contents = p.input.committed();
         if a.kind == AnnotationKind::FreeText && a.contents.trim().is_empty() {
             self.pending = None;
             return false;
