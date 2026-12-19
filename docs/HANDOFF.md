@@ -5,10 +5,10 @@
 最終更新: 2026-12-19 ／ 版 1.6.7（PDF M3 まで。M4 は作業中）／ main の CI の必須は privacy・docs・macos（D-122。windows は止めてある）。
 
 ## いまの位置
-- **2026-12-19 るりあ指示: この日は mutants などの重い処理を後回し、Mac は軽いもの（fmt・check -p・privacy・単体テスト1本）だけ。** 後回し分: PD-M4-3e（run 50494243627 の確認と漏れ塞ぎ）と、以後の mutants 手順（定期実行は GitHub で動くまま）。
+- **2026-12-19 るりあ指示（後回しは取り消し）:** mutants は GitHub で回してよいが待たない（`gh run watch` をしない）。待つ間は別ブランチで関係ない作業を進め、区切りで結果をまとめて確認して塞ぐ。Mac は軽いものだけ。未確認の run: 50494243627（PD-M4-3e）。
 - Slides: M8 の保存は済み。残りは PowerPoint での目視と ⏸ SL-M8-14。Sheets は ⏸ SH-M5-7 だけ。
-- **PDF M4**: 済み＝1a・1b・1c・2a〜2c・3a・3b・4a、M5 は 1a・1c・1d も済み。作業中＝3c（PR #191、CI 待ち）・6c（署名まわりの監査）。残り: 3d・4b・5a・5b の画面（main.rs が競合するので1つずつ）・4c・6a・6b・6d・3e（後回し）。5b の OCR の API は済み（`Error::NoJapanese`）。
-- PD-M5-2c（既定アプリ）は README だけでは足りない: `scripts/bundle-macos.sh` に pdf が無いか、Finder から開く受け取りが `ppew-pdf` の main に無いかを確かめてから作る。
+- **PDF M4**: 済み＝1a・1b・1c・2a〜2c・3a・3b・4a、M5 は 1a・1c・1d も済み。作業中＝3c（PR #191、CI 待ち）・6e（監査指摘の pdfcore 分）。残り: 3d・4b・5a・5b の画面（main.rs が競合するので1つずつ）・4c・6a・6b・6d・3e（後回し）。5b の OCR の API は済み（`Error::NoJapanese`）。
+- PD-M5-2c（既定アプリ）はバンドルと README が済み。残りは main.rs の `on_open_urls`。
 - 仮の方式（HANDOFF-LISTS に残す）: 7b の折り返しはフォントの送り幅、7c は新しい文字を同梱の Noto Sans JP、5b の署名検証は信頼する根を渡さないと「有効」が出ない。
 - Writer（WR-M0〜）は PDF の後（CLAUDE.md）。
 
