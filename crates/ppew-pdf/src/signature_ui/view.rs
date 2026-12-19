@@ -274,6 +274,7 @@ impl PdfApp {
         }
         self.sigui.placing = None;
         self.backed_up = true;
+        self.rebase();
         match (doc, &mut self.state) {
             (Some(doc), State::Ready(old)) => {
                 let mut v = crate::Viewer::new(doc);

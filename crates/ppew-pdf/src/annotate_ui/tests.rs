@@ -370,20 +370,6 @@ fn annotate_ui_style_ops() {
     assert_eq!(style_of(&st.model.annotations[0].value).1, OPACITY_MIN);
 }
 
-#[test]
-fn annotate_ui_write_replace_replaces_and_leaves_no_temp() {
-    let dir = std::env::temp_dir().join(format!("ppew-wr-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let f = dir.join("a.pdf");
-    std::fs::write(&f, b"old").unwrap();
-    write_replace(&f, b"new").unwrap();
-    assert_eq!(std::fs::read(&f).unwrap(), b"new");
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-    // 無いファイルは作らず失敗する。
-    assert!(write_replace(&dir.join("none.pdf"), b"x").is_err());
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
 fn model_with(pages: &[usize]) -> AnnotState {
     let mut st = AnnotState::default();
     st.init_pages(&[(200.0, 200.0), (200.0, 200.0)]);
@@ -445,25 +431,6 @@ fn annotate_ui_nudge_moves_by_delta_and_stops_at_page_edge() {
     assert_eq!(st.model.annotations[0].value.rect[0], 0.0);
     assert!(!st.nudge_selected(Mode::Edit, &g, -1000.0, 0.0));
     assert!(!st.nudge_selected(Mode::Saving, &g, 1.0, 0.0));
-}
-
-#[test]
-fn annotate_ui_backup_never_overwrites_and_copies_bytes() {
-    let dir = std::env::temp_dir().join(format!("ppew-bak-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let p = dir.join("a.pdf");
-    std::fs::write(&p, b"one").unwrap();
-    let b1 = make_backup(&p).unwrap();
-    std::fs::write(&p, b"two").unwrap();
-    let b2 = make_backup(&p).unwrap();
-    assert_eq!(b1.file_name().unwrap(), "a.pdf.bak");
-    assert_eq!(b2.file_name().unwrap(), "a.pdf.bak.2");
-    assert_eq!(std::fs::read(&b1).unwrap(), b"one");
-    assert_eq!(std::fs::read(&b2).unwrap(), b"two");
-    // 元が無ければ控えは作れず、空の控えも残さない。
-    assert!(make_backup(&dir.join("none.pdf")).is_err());
-    assert!(!dir.join("none.pdf.bak").exists());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

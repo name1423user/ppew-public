@@ -1,13 +1,14 @@
 //! ページ一覧の操作（PD-M4-3c、AC-014）: 並べ替え・回転・削除・空白ページと他の PDF の挿入・抽出。
 //! 決まりとファイルの読み書きだけ（GPUI の結線は `view`）。組み直しは ppew-pdfcore の `PageDoc`。
 
+use ppew_ui::files::Stamp;
 use std::path::{Path, PathBuf};
 
 use ppew_pdfcore::load::{Limits, OpenError};
 use ppew_pdfcore::pages::{PageDoc, PageError};
 
-use crate::annotate_ui::{make_backup, write_replace};
 use crate::attachments_ui::write_file;
+use crate::autosave::{CHANGED_TEXT, Fail, make_backup, replace};
 
 mod view;
 pub use view::Ui;
@@ -62,7 +63,6 @@ const OTHER_TEXT: &str = "挿入する PDF を読めませんでした。元の�
 const ALL_PAGES_TEXT: &str = "すべてのページは削除できません";
 const TOO_MANY_TEXT: &str = "ページ数か大きさの上限を超えるので、できません";
 const READ_TEXT: &str = "ファイルを読めませんでした";
-const CHANGED_TEXT: &str = "ファイルが外で変更されたので、保存しませんでした。開き直してください";
 const BACKUP_TEXT: &str = "元ファイルの控えを作れなかったので、保存しませんでした";
 const WRITE_TEXT: &str = "保存できませんでした。ファイルの場所と書き込み権限を確かめてください";
 const EXISTS_TEXT: &str = "同じ名前のファイルがあります。別の名前で抽出してください";
@@ -194,13 +194,17 @@ pub fn build(data: &[u8], op: &Op) -> Result<Built, &'static str> {
 
 /// 元のファイルを差し替える。読んだ後に外で変わっていたら書かない。`backup` なら控えを先に作る。
 pub fn commit(path: &Path, read: &[u8], new: &[u8], backup: bool) -> Result<(), &'static str> {
+    let known = Stamp::read(path);
     if read_pdf(path)? != read {
         return Err(CHANGED_TEXT);
     }
     if backup {
         make_backup(path).map_err(|_| BACKUP_TEXT)?;
     }
-    write_replace(path, new).map_err(|_| WRITE_TEXT)
+    replace(path, known, new).map(|_| ()).map_err(|e| match e {
+        Fail::Changed => CHANGED_TEXT,
+        Fail::Io => WRITE_TEXT,
+    })
 }
 
 /// 抽出した PDF を新しいファイルに書く。既にあるファイル（元のファイルを含む）は上書きしない。

@@ -524,6 +524,8 @@ pub struct AnnotState {
     pub history: History,
     /// 未保存の変更があるか。
     pub dirty: bool,
+    /// 編集した回数（自動保存の予約と、表示が追いついたかの判定）。
+    pub edits: u64,
     /// 選んでいる注釈（`model.annotations` の番号）。
     pub selected: Option<usize>,
     pub moving: Option<Moving>,
@@ -569,7 +571,7 @@ impl AnnotState {
             _ => {}
         }
         let ok = self.history.apply(&mut self.model, c.op()).is_ok();
-        self.dirty |= ok;
+        self.changed(ok);
         ok
     }
 
@@ -592,10 +594,15 @@ impl AnnotState {
         ok
     }
 
+    fn changed(&mut self, ok: bool) {
+        self.dirty |= ok;
+        self.edits += u64::from(ok);
+    }
+
     /// 閲覧モードでは拒否し、編集の操作として適用する。
     fn apply(&mut self, mode: Mode, op: Op) -> bool {
         let ok = mode.allows_edit() && self.history.apply(&mut self.model, op).is_ok();
-        self.dirty |= ok;
+        self.changed(ok);
         ok
     }
 
@@ -740,7 +747,7 @@ impl AnnotState {
     }
 
     fn after_history(&mut self, ok: bool) -> bool {
-        self.dirty |= ok;
+        self.changed(ok);
         self.moving = None;
         // 番号が無くなった・削除済みになった選びは外す。
         let live = |i: usize| {
@@ -755,7 +762,7 @@ impl AnnotState {
         ok
     }
 
-    /// 保存した後: 注釈は元の PDF に入ったので、編集の状態を空にする（ページの大きさは残す）。
+    /// ファイルを開き直した後: 注釈は元の PDF に入ったので、編集の状態を空にする（ページの大きさは残す）。
     pub fn saved(&mut self) {
         self.model.annotations.clear();
         self.history = History::new();
@@ -764,72 +771,6 @@ impl AnnotState {
         self.moving = None;
         self.dirty = false;
     }
-}
-
-/// 保存の前の控え。同じフォルダに `<名前>.bak`、あれば `<名前>.bak.2`、`.bak.3`…（既存の控えは上書きしない）。
-/// 控えを作れなければ Err（呼ぶ側は保存しない）。
-pub fn make_backup(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    for n in 1..1000u32 {
-        let suffix = if n == 1 {
-            ".bak".to_string()
-        } else {
-            format!(".bak.{n}")
-        };
-        let dest = path.with_file_name(format!("{name}{suffix}"));
-        let mut out = match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&dest)
-        {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        };
-        let copied =
-            std::fs::File::open(path).and_then(|mut src| std::io::copy(&mut src, &mut out));
-        if let Err(e) = copied.and_then(|_| out.sync_all()) {
-            drop(out);
-            let _ = std::fs::remove_file(&dest);
-            return Err(e);
-        }
-        return Ok(dest);
-    }
-    Err(std::io::Error::other("控えの名前が尽きました"))
-}
-
-/// 同じフォルダの一時ファイルに書き切ってから `path` と差し替える（元のファイルを書きかけにしない）。
-/// シンボリックリンクは指す先を差し替える。一時ファイルは新しく作り、既にあれば失敗する。
-pub fn write_replace(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let target = std::fs::canonicalize(path)?;
-    let perms = std::fs::metadata(&target)?.permissions();
-    let name = target
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    let tmp = target.with_file_name(format!(".{name}.{}.{nanos}.tmp", std::process::id()));
-    let r = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        f.write_all(bytes)?;
-        f.set_permissions(perms)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, &target)
-    })();
-    if r.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    r
 }
 
 #[cfg(test)]

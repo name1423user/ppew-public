@@ -1,5 +1,5 @@
 //! フォームの記入の決まり（PD-M3-3d、AC-008・009）。ウィンドウなしでテストできる純粋な形。
-//! 値は画面の状態に持ち、保存（⌘S）のときだけ `save_form_values` に渡す。JavaScript は実行しないので、
+//! 値は画面の状態に持ち、保存（自動保存・⌘S）のときに `save_form_values` に渡す。JavaScript は実行しないので、
 //! 計算・検証は動かず値は入力したまま。
 
 use std::collections::BTreeMap;
@@ -55,6 +55,8 @@ pub struct FormState {
     pub info: FormInfo,
     /// 入力した値（欄の完全修飾名 → 値）。元の値と同じになったものは入れない。
     pub values: BTreeMap<String, String>,
+    /// ファイルに書いた時点の `values`。
+    pub saved: BTreeMap<String, String>,
     /// 選んでいる欄（`info.fields` の番号）。
     pub active: Option<usize>,
     /// 開いている選択欄の一覧。
@@ -263,7 +265,7 @@ impl FormState {
     }
 
     pub fn is_dirty(&self) -> bool {
-        !self.values.is_empty()
+        self.values != self.saved
     }
 
     /// 次（前）の欄を選ぶ。選びなおしたら開いた一覧は閉じる。端を出るときは選びを外して None。

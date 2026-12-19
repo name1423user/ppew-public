@@ -373,7 +373,7 @@
 - [x] **PD-M1-1h**（D-052）1b〜1d の読み込みの mutants（`-f crates/ppew-pdfcore/src/load/...` に絞る）→ missed を pdf-engine へ｜担当 grader｜検証 印の無い missed 0件
 - [x] 🛑 **PD-M1-2a**（D-117: 案 B） T01-d 描画の流し方の棚卸し: hayro-interpret の描画先の呼び出し（4b の資料）と ppew-core の `DisplayItem`（display_list/mod.rs:85-120）を対照表にし、足りない物（ソフトマスク・シェーディング・合成モードなど）を数える。結論の案は A: DisplayItem に足す（共用 crate の公開 API の追加。RM:580 の「足すだけ」で、Slides・Sheets・Writer の SPEC と食い違わないことを確かめる）、B: hayro の画像化をページの画像としてキャッシュし、注釈など PPEW が描く物だけ描画命令にする。AC-003（低解像度で先に出す、SPEC:115）と合わせて決める（SPEC:190、PLAN:34）（B-1）｜担当 lead（調べ物は Explore）｜検証 DECISIONS に D-xxx
 - [x] **PD-M1-2b** T01-e 2a の形で1ページを描く関数（ページ番号を指定して描ける＝1ページ目を最優先にできる形。描画の前に検査だけの Device で画像の実寸を上限に当てる＝D-119。`guard` で包む）（PLAN:34, AC-001）｜担当 pdf-engine（DisplayItem を足すなら先に lead／render）｜検証 `cargo test -p ppew-pdfcore render_page`（案）
-- [ ] **PD-M1-2c** T01-f ppew-pdf でファイルを開いて1ページ目を表示（`crates/ppew-pdf/src/page_view/`。PLAN:33）。開けないファイルは「このファイルは開けません」（SPEC:137）。panic のフックは場所だけを出す（監査 L2）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf page_view`（案）、`cargo run -p ppew-pdf`（目視）
+- [x] **PD-M1-2c** T01-f ppew-pdf でファイルを開いて1ページ目を表示（`crates/ppew-pdf/src/page_view/`。PLAN:33）。開けないファイルは「このファイルは開けません」（SPEC:137）。panic のフックは場所だけを出す（監査 L2）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf page_view`（案）、`cargo run -p ppew-pdf`（目視）（2026-12-20 コードで確認: `page_view/mod.rs:24,57-64`、panic のフックは `main.rs` の main → `ppew-ui/src/crash.rs:15`。目視は手動確認待ち）
 - [x] **PD-M1-2d** T01-g 開く時間の計測 bin `pdf-bench-open`（開く〜1ページ目まで、5回の中央値。C-3・C-15、SPEC:113）｜担当 pdf-ui｜検証 `cargo run -p ppew-pdf --release --bin pdf-bench-open -- ~/ppew-fixtures/pdf/100pages.pdf`（見本が無ければ 2e の自作で）
 - [x] **PD-M1-2e** 自作の見本（G-14。100ページの PDF・文字の PDF・日本語・英語・部分化フォント・注釈・フォーム・署名付き）を作る手段を用意する（ppew-core の PDF 書き出し `render_pdf`（crates/ppew-core/src/pdf/mod.rs:103）・reportlab・soffice での変換など。Slides の `scripts/make_fixtures.py` と同じやり方）。人の資料は入れない｜担当 pdf-engine（scripts/ に置くなら lead）｜検証 `cargo test -p ppew-pdfcore fixtures`（案）
 - [x] **PD-M1-3a** T02-a（`save::append_annotation`、編集用の読み込み `load::open_for_edit`。6000ページ・40MB・値360万で RSS 153MB・release 1.1秒） 注釈を1つ足して追記保存（D-120: 文書全体を lopdf に読まずに足せるかを先に使う。大きな文書で注釈を付けて保存するまでの RSS が 500MB 以下かのテストを入れる）。先頭のバイト列が元と同じテスト（AC-019(b)、PLAN:37-41）。保存はバイト列を返すだけ（ファイルに書くのは pdf-ui が ppew-ui::files で。D-059）｜担当 pdf-engine｜検証 `PPEW_FIXTURES=~/ppew-fixtures/pdf cargo test -p ppew-pdfcore incremental_save`（見本が無くても自作の見本で回る形に。RM:594-596）
@@ -468,7 +468,7 @@
 - [x] **PD-M4-5a** T04-a OCR の画面（言語 日本語・英語の選択、進み具合、OCR 中の状態）（AC-018、SPEC:130, 222、PLAN:135-137）（C-11）｜担当 pdf-ui｜検証 `cargo test -p ppew-ocr`、`cargo test -p ppew-pdf ocr_ui`（案）（2026-12-20 済み: 道具バー「OCR」とコマンド検索。言語は日本語・英語の固定表示（`recognize` に言語の引数が無い）、ページごとの進み具合、やめる、初回は「準備中」（起動時に裏でウォームアップ）。文字・見えない文字があるページは飛ばす。追記保存＋控え、署名があれば先に確認。**残り: このアプリの検索は見えない文字に当たらない（PD-M4-5c）**。目視は手動確認待ち）
 - [x] **PD-M4-5b** T04-b Windows で日本語の OCR が使えないことを返す API と、画面の案内「日本語の文字認識には Windows の日本語言語パックが必要です」（SPEC:130, 152）｜担当 pdf-ocr → pdf-ui｜検証 `cargo check --target x86_64-pc-windows-gnu -p ppew-ocr -p ppew-pdf`。API 済み（`recognize` が `Error::NoJapanese` を返す）。画面済み（2026-12-20: `NoJapanese` の文言をそのまま出す。Windows 向けの cargo check は未実行）
 - [x] **PD-M4-5c** OCR で足した見えない文字が、アプリの検索に当たらない（AC-018。`text_edit/mod.rs` が `DrawMode::Invisible` を捨て、`search` はその結果を使う）。検索は見えない文字も返し、文字の編集は今のまま除く。直したら ocr_ui の完了の文言の「このアプリの検索にはまだ当たりません」と `layered_pages` を見直す（engine 分は済み: `search` は見えない文字も返し、文字の行は `page_text_blocks_with_invisible` で取れる。画面の残り: `page_view` の `text_lines` をこの関数に替え、ocr_ui の完了の文言を直す）｜担当 pdf-engine → pdf-ui｜検証 `cargo test -p ppew-pdfcore search`
-- [ ] **PD-M4-6a** M4 の検証: check.sh・CHECKS｜担当 grader｜検証 `bash scripts/check.sh`
+- [x] **PD-M4-6a** M4 の検証: check.sh・CHECKS｜担当 grader｜検証 `bash scripts/check.sh`（2026-12-20 済み: check.sh は CI の macos。CHECKS は AC-007・011・016・017 が一部、010・012〜015・018・020 が自動合格。結果は PROGRESS）
 - [x] **PD-M4-6c** security-auditor: 証明書とパスワード（保存しない・ログに出さない・使い終わったら消す・キーチェーンは選んだときだけ）、画像の署名の読み込み、書き直し保存（AC-012、SPEC:173, 161）｜担当 security → 担当｜検証 指摘の一覧（監査済み）
 - [x] **PD-M4-6e** 監査の指摘（pdfcore 分）
 - [x] **PD-M4-6f** 監査の指摘（画面分）: sign_ui/signature_ui の画像読み込みは File::take(max+1) で（sign_ui/mod.rs:401,455・signature_ui の read_image）、パスワード欄の text_for_range は伏せ字（main.rs:1971 と password_dialog）、キーチェーンの登録を消す手段（delete_credentials）、署名の状態の横に `appended_after_signatures` の結果（この署名の後に追記がある）を出す、暗号化した PDF の署名・保存で返る `Open(Password)` は「暗号化した PDF は署名・編集できません」と出す｜担当 pdf-ui
@@ -486,14 +486,14 @@
 - [x] **PD-M5-1b** T01-b 画面: 書き直しの前に「この操作をすると、付いている署名が無効になります」と警告し、続けたときだけ書き直す（AC-020、SPEC:150）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf signature_warning`（案）（済んだ経路: ページ操作（PD-M4-3c）・結合・分割（PD-M4-3d）。文字の編集（PD-M4-4b）。全経路が済み）
 - [x] **PD-M5-1c** T01-c AC-019(a) 何も変えずに保存したファイルが開ける・(b) 先頭のバイト列が残る、を自作の見本で（実物の見本10個は `PPEW_FIXTURES`）｜担当 pdf-engine｜検証 `PPEW_FIXTURES=~/ppew-fixtures/pdf cargo test -p ppew-pdfcore save_modes`
 - [x] **PD-M5-1d**（D-052）1a・1c の保存の mutants｜担当 grader → pdf-engine｜検証 印の無い missed 0件
-- [ ] **PD-M5-2a** T02-a 自動保存（2秒）・控え（最新10個、30日で削除、`PPEWPDF/backups/`）・一時ファイルに書いて差し替え。`ppew_ui::files` を使う（C-9、D-059・D-067）（AC-021、SPEC:133, 158）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf autosave_atomic`
+- [x] **PD-M5-2a** T02-a 自動保存（2秒）・控え（最新10個、30日で削除、`PPEWPDF/backups/`）・一時ファイルに書いて差し替え。`ppew_ui::files` を使う（C-9、D-059・D-067）（AC-021、SPEC:133, 158）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf autosave_atomic`（2026-12-20 済み: `autosave`。元ファイルを書く経路はすべて控え→一時ファイル→差し替え。注釈・記入は最初に書く前の内容に全部の変更を足して書くので、保存しても ⌘Z が残る。画面の目視は手動確認待ち）
 - [ ] **PD-M5-2b** T02-b 外での変更（3秒以内に通知、選ぶまで自動保存を止める。選択肢は Sheets と揃える D-075）、閉じるときの保存（SH-M5-5u8 の前例）（AC-023、SPEC:135）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf external_change`
 - [x] **PD-M5-2c** T02-c .pdf の既定アプリ登録の手順を README に（実行は人間）（AC-023、PLAN:148）｜担当 pdf-ui｜検証 `grep -n "既定" crates/ppew-pdf/README.md`（README・Info.plist・register.reg・bundle-macos.sh は済み。残り: main.rs で Finder から開く受け取り `on_open_urls`（ppew-sheets の main.rs が手本））（2026-12-20: `on_open_urls` も済み。実機での確認は手動確認待ち）
 - [ ] **PD-M5-2d**（D-052）2a・2b の自動保存の mutants｜担当 grader → pdf-ui｜検証 印の無い missed 0件
-- [ ] **PD-M5-3a** T03-a 開く速さ（AC-001。Windows の AC-002 は手動確認待ち）｜担当 perf｜検証 `cargo run -p ppew-pdf --release --bin pdf-bench-open -- <100ページの見本>`
-- [ ] **PD-M5-3b** T03-b メモリ: 100ページを全部1回ずつ表示して 500MB 以下（AC-028）、壊れた PDF の20種で 500MB を超えない（AC-025）。測り方（OS の計測ツールか rss の上限）を決めて PROGRESS に。監査の指摘の描画キャッシュと lopdf 文書の重複もここで実測（PD-M5-4e2 から）（PLAN:153）｜担当 perf｜検証 PROGRESS に数字
-- [ ] **PD-M5-3c** T03-c ズーム・スクロールの更新 16ms（AC-003）、注釈・フォーム・文字の編集の入力から反映 16ms の 95 パーセンタイル（AC-030）、閲覧モードの切り替え 100ms（AC-024）｜担当 perf｜検証 PROGRESS に数字
-- [ ] **PD-M5-3d** T03-d 検索 100ページで1秒（AC-004）、OCR 1ページ3秒（AC-018、M1 の Mac）｜担当 perf｜検証 PROGRESS に数字
+- [ ] ⏸ **PD-M5-3a** T03-a 開く速さ（AC-001。Windows の AC-002 は手動確認待ち）｜担当 perf｜検証 `cargo run -p ppew-pdf --release --bin pdf-bench-open -- <100ページの見本>`（⏸ Mac に Metal Toolchain が無く画面の release ビルドができない）
+- [ ] ⏸ **PD-M5-3b** T03-b メモリ: 100ページを全部1回ずつ表示して 500MB 以下（AC-028）、壊れた PDF の20種で 500MB を超えない（AC-025）。測り方（OS の計測ツールか rss の上限）を決めて PROGRESS に。監査の指摘の描画キャッシュと lopdf 文書の重複もここで実測（PD-M5-4e2 から）（PLAN:153）｜担当 perf｜検証 PROGRESS に数字（⏸ Mac に Metal Toolchain が無く画面の release ビルドができない）
+- [ ] ⏸ **PD-M5-3c** T03-c ズーム・スクロールの更新 16ms（AC-003）、注釈・フォーム・文字の編集の入力から反映 16ms の 95 パーセンタイル（AC-030）、閲覧モードの切り替え 100ms（AC-024）｜担当 perf｜検証 PROGRESS に数字（⏸ Mac に Metal Toolchain が無く画面の release ビルドができない）
+- [ ] ⏸ **PD-M5-3d** T03-d 検索 100ページで1秒（AC-004）、OCR 1ページ3秒（AC-018、M1 の Mac）｜担当 perf｜検証 PROGRESS に数字（⏸ Mac に Metal Toolchain が無く画面の release ビルドができない）
 - [x] **PD-M5-4a** T04-a security-auditor の全体監査（AC-025〜027、SPEC:166-175。JavaScript を実行する仕組みが無いこと、確認なしの通信 0件、添付を直接開かないこと）｜担当 security → 担当｜検証 指摘の一覧
 - [ ] **PD-M5-4b** T04-b ui-reviewer の全体監査（SPEC:9章、AC-029）｜担当 ui-review → pdf-ui｜検証 指摘の一覧
 - [ ] **PD-M5-4c** T04-c release-auditor（`/preflight` の前の確認）｜担当 release → 担当｜検証 指摘の一覧
@@ -505,6 +505,7 @@
 - [x] **PD-M5-4e3** 監査の指摘（pdfcore: 「文字」「スタンプ」を足すと保存全体が失敗する、回転ページで文字が横向き）と、画面用の `render::page_geometry`。残り（画面側）: `page_geom` が原点 (0,0)・回転 0 固定、文字の入力欄とスタンプの種類の選択が無い｜担当 pdf-engine
 - [x] **PD-M5-4e4** 4e3 の残り（画面）: `page_geom` を `render::page_geometry` から（リンクの枠も同じ幾何）、付箋・文字の本文の入力欄（1行）、スタンプの種類の選択、未署名の署名欄を一覧に入れて配置中は枠で示す（AC-010）｜担当 pdf-ui｜検証 CI の macos（画面の目視は手動確認待ち）
 - [x] **PD-M5-4e5** pdfcore: ファイルにある注釈の読み込みと移動・削除・色などの追記保存（AC-007）、文字の編集の太字・斜体の引き継ぎとフォントの選択の API（AC-016・017）、同梱フォントが極細（Thin）で埋め込まれていたのを 400 に。残り: 画面の配線（`load_annotations`・`edit_block_with_font`、pdf-ui）、明朝は同梱が無く選べない｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore`
+- [x] **PD-M5-4e6** 自分の証明書の正しい署名を「有効（証明書は信頼されていません）」と出す（AC-011、D-135）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore --test signature`
 - [ ] **PD-M5-5a** T04-f AC-001〜030 の判定（grader が check.sh を回して PROGRESS と CHECKS に記録。手動分は手動確認待ち）（SPEC:66、PLAN:155-158）｜担当 grader｜検証 `bash scripts/check.sh`
 - [x] **PD-M5-5b** T04-g `docs/ACROBAT_PARITY.md`（Acrobat の機能一覧を「対応 / 一部 / 未対応 / 作らない」で）（SPEC:50、PLAN:157, 167）｜担当 lead（調べ物は Explore）｜検証 `ls docs/ACROBAT_PARITY.md`（2026-12-20 済み）
 - [ ] **PD-M5-5c** T04-h `/preflight`｜担当 release｜検証 指摘 0件
