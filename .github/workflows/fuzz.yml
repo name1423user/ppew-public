@@ -58,7 +58,8 @@ jobs:
           SECONDS_PER_TARGET: ${{ inputs.max_total_time }}
         run: |
           [[ "$SECONDS_PER_TARGET" =~ ^[1-9][0-9]*$ ]] || { echo "max_total_time は正の整数"; exit 1; }
-          cargo +nightly fuzz run "$TARGET" -- \
+          # install-action の cargo-fuzz は musl 版で、既定だと musl 向けに組んで失敗する
+          cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$TARGET" -- \
             -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb="$RSS" -max_len=1048576
       - name: 落ちた入力
         if: failure()
