@@ -92,9 +92,9 @@ pub fn add_page(data: &[u8], page: usize, lines: Vec<Line>, size: (f64, f64)) ->
     }
 }
 
-/// 見えない文字（描画モード 3）がもうあるページ。検索と同じ `text_lines` は見えない文字を返さないので内容を見る。
+/// 見えない文字（描画モード 3）がもうあるページ。内容を見るので、文字として取り出せない層も見つける。
 /// 文書を読めないときは `None`。
-// shortcut: 部品（Form XObject）の中の見えない文字は見つけない。pdfcore が見えない文字も返せば要らない。
+// 部品（Form XObject）の中の見えない文字は、`process` が `text_lines` で見つける。
 pub fn layered_pages(data: &[u8]) -> Option<HashSet<usize>> {
     let doc = open_lopdf(data, "", &Limits::default()).ok()?;
     Some(

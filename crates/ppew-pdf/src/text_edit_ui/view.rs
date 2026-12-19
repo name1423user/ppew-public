@@ -12,6 +12,8 @@ use ppew_pdfcore::text_edit::{EditUnit, SINGLE_LINE_NOTICE, TextBlock, TextStyle
 use ppew_ui::line_input::LineInput;
 use ppew_ui::{panel, theme};
 
+use ppew_pdfcore::text_edit::RESIDUE_NOTICE;
+
 use super::{
     Applied, BUSY_TEXT, DONE_TEXT, NO_PATH_TEXT, NO_TEXT_HINT, OVERFLOW_TEXT, PICK_HINT,
     SAVE_FIRST_TEXT, UNAPPLIED_HINT, apply, hit, load, step_size,
@@ -213,17 +215,21 @@ impl PdfApp {
                 .background_executor()
                 .spawn(async move {
                     Ok::<_, &'static str>(match apply(&source, page, &block, &text, style)? {
-                        Applied::Built { bytes, signed } => {
+                        Applied::Built {
+                            bytes,
+                            signed,
+                            notice,
+                        } => {
                             // 開けない結果は書かない。
                             let doc = page_view::document(Arc::new(bytes.clone()))
                                 .map_err(|_| super::UNSUPPORTED_TEXT)?;
-                            Ok((bytes, signed, doc))
+                            Ok((bytes, signed, notice, doc))
                         }
                         other => Err(other),
                     })
                 })
                 .await;
-            let (bytes, signed, doc) = match built {
+            let (bytes, signed, notice, doc) = match built {
                 Ok(Ok(x)) => x,
                 other => {
                     let _ = this.update(cx, |app, cx| {
@@ -274,7 +280,11 @@ impl PdfApp {
                 app.page_done(r.map(|()| Some(doc)), page, cx);
                 if ok {
                     app.annot.status = Some(DONE_TEXT);
-                    app.text.notice = Some(DONE_TEXT);
+                    app.text.notice = Some(notice.unwrap_or(DONE_TEXT));
+                    // 消した文字が残るのは見落とせないので、幅に関係なく出る帯にも出す。
+                    if notice == Some(RESIDUE_NOTICE) {
+                        app.error = notice;
+                    }
                 }
             });
         })
@@ -395,45 +405,45 @@ impl PdfApp {
                     })),
             );
         }
-        Some(
-            div()
-                .absolute()
-                .bottom(px(8.0))
-                .left(px(8.0))
-                .right(px(8.0))
-                .p_2()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .bg(theme::PANEL)
-                .border_1()
-                .border_color(theme::BORDER)
-                .rounded_md()
-                .occlude()
-                .when(e.block.unit == EditUnit::SingleLine, |d| {
-                    d.child(panel::hint(SINGLE_LINE_NOTICE))
-                })
-                .child(field)
-                .child(tools)
-                .child(panel::hint(
-                    "フォントは Noto Sans JP、色は指定しなければ黒になります",
-                ))
-                .child(
-                    panel::row()
-                        .child(
-                            panel::button("text-apply", "適用（Enter）").on_click(
-                                cx.listener(|app, _, window, cx| app.text_apply(window, cx)),
-                            ),
-                        )
-                        .child(panel::button("text-cancel", "やめる（Esc）").on_click(
-                            cx.listener(|app, _, _, cx| {
+        let card = div()
+            .absolute()
+            .bottom(px(8.0))
+            .left(px(8.0))
+            .right(px(8.0))
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .bg(theme::PANEL)
+            .border_1()
+            .border_color(theme::BORDER)
+            .rounded_md()
+            .occlude()
+            .when(e.block.unit == EditUnit::SingleLine, |d| {
+                d.child(panel::hint(SINGLE_LINE_NOTICE))
+            })
+            .child(field)
+            .child(tools)
+            .child(panel::hint(
+                "フォントは Noto Sans JP、色は指定しなければ黒になります",
+            ))
+            .child(
+                panel::row()
+                    .child(
+                        panel::button("text-apply", "適用（Enter）")
+                            .on_click(cx.listener(|app, _, window, cx| app.text_apply(window, cx))),
+                    )
+                    .child(
+                        panel::button("text-cancel", "やめる（Esc）").on_click(cx.listener(
+                            |app, _, _, cx| {
                                 if !app.saving {
                                     app.text_close();
                                     cx.notify();
                                 }
-                            }),
+                            },
                         )),
-                ),
-        )
+                    ),
+            );
+        Some(self.modal_card(card, cx))
     }
 }

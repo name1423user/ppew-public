@@ -271,6 +271,19 @@ fn sign_ui_sign_and_write_makes_a_valid_signature_with_a_backup() {
 }
 
 #[test]
+fn sign_ui_japanese_name_is_drawn_with_the_bundled_font() {
+    let m = make_p12(3600);
+    let dir = tmp_dir("ja");
+    std::fs::write(dir.join("a.pdf"), tiny_pdf()).unwrap();
+    let mut j = job(&dir, &m, &m.password);
+    j.name = "山田太郎".into();
+    sign_and_write(j).unwrap();
+    let saved = std::fs::read(dir.join("a.pdf")).unwrap();
+    assert!(saved.windows(8).any(|w| w == b"PPEWSign"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn sign_ui_wrong_password_and_expired_leave_the_file_untouched() {
     let dir = tmp_dir("ng");
     let original = tiny_pdf();

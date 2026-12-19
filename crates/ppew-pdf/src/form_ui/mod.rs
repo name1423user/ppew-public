@@ -278,7 +278,7 @@ impl FormState {
     }
 }
 
-static FONT: &[u8] = include_bytes!("../../../../assets/fonts/NotoSansJP-wght.ttf");
+pub(crate) static FONT: &[u8] = include_bytes!("../../../../assets/fonts/NotoSansJP-wght.ttf");
 
 /// 入力した値を追記保存する。失敗は画面に出す文言にする（資料の文字は入れない）。
 pub fn save_values(data: &[u8], values: &[(String, String)]) -> Result<Vec<u8>, &'static str> {

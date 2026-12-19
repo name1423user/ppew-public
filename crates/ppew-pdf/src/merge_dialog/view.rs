@@ -91,7 +91,6 @@ impl PdfApp {
             "right" => d.input.move_right(),
             "home" => d.input.home(),
             "end" => d.input.end(),
-            "tab" => {}
             _ => return,
         }
         cx.stop_propagation();
@@ -465,7 +464,7 @@ impl PdfApp {
                 .items_center()
                 .justify_center()
                 .occlude()
-                .child(card),
+                .child(self.modal_card(card, cx)),
         )
     }
 }

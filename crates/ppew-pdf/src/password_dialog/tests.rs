@@ -1,5 +1,5 @@
 use super::*;
-use ppew_pdfcore::load::{OpenError, Permissions};
+use ppew_pdfcore::load::OpenError;
 
 fn typed(d: &mut PasswordDialog, s: &str) {
     if let Some(i) = d.input_mut() {
@@ -16,7 +16,7 @@ fn attempt(d: &mut PasswordDialog) -> String {
 
 #[test]
 fn password_dialog_empty_stays_with_notice() {
-    let mut d = PasswordDialog::new(Purpose::Open);
+    let mut d = PasswordDialog::new();
     assert!(matches!(d.submit(), Submit::Empty));
     assert_eq!(d.phase(), Phase::Input);
     assert_eq!(d.notice(), Some("パスワードを入力してください"));
@@ -24,7 +24,7 @@ fn password_dialog_empty_stays_with_notice() {
 
 #[test]
 fn password_dialog_attempt_clears_field_and_checks() {
-    let mut d = PasswordDialog::new(Purpose::Open);
+    let mut d = PasswordDialog::new();
     typed(&mut d, "ひみつ123");
     assert_eq!(d.masked(), "●●●●●●");
     assert_eq!(attempt(&mut d), "ひみつ123");
@@ -37,7 +37,7 @@ fn password_dialog_attempt_clears_field_and_checks() {
 
 #[test]
 fn password_dialog_wrong_then_retype() {
-    let mut d = PasswordDialog::new(Purpose::Open);
+    let mut d = PasswordDialog::new();
     typed(&mut d, "x");
     attempt(&mut d);
     d.finish(Err(PasswordError::Wrong));
@@ -54,7 +54,7 @@ fn password_dialog_wrong_then_retype() {
 
 #[test]
 fn password_dialog_cancel_wipes() {
-    let mut d = PasswordDialog::new(Purpose::Open);
+    let mut d = PasswordDialog::new();
     typed(&mut d, "abc");
     d.cancel();
     assert_eq!(d.phase(), Phase::Cancelled);
@@ -64,7 +64,7 @@ fn password_dialog_cancel_wipes() {
 
 #[test]
 fn password_dialog_other_failures_and_stale_results() {
-    let mut d = PasswordDialog::new(Purpose::Open);
+    let mut d = PasswordDialog::new();
     d.finish(Err(PasswordError::Wrong)); // 確認中でないので無視
     assert_eq!(d.phase(), Phase::Input);
     typed(&mut d, "a");
@@ -76,7 +76,7 @@ fn password_dialog_other_failures_and_stale_results() {
 
 #[test]
 fn password_dialog_mask_is_capped() {
-    let mut d = PasswordDialog::new(Purpose::Open);
+    let mut d = PasswordDialog::new();
     typed(&mut d, &"a".repeat(MASK_MAX + 10));
     assert_eq!(d.masked().chars().count(), MASK_MAX);
     typed(&mut d, "");
@@ -85,33 +85,17 @@ fn password_dialog_mask_is_capped() {
 
 #[test]
 fn password_dialog_never_shows_the_password() {
-    let mut d = PasswordDialog::new(Purpose::Owner);
+    let mut d = PasswordDialog::new();
     typed(&mut d, "sekret-pw");
     let shown = format!("{d:?} {} {:?} {}", d.masked(), d.notice(), d.prompt());
     assert!(!shown.contains("sekret"));
-    assert!(d.prompt().contains("権限のパスワードを入力してください"));
     d.cancel();
 }
 
 #[test]
-fn password_dialog_owner_gate() {
-    let a = |owner, needs| Access {
-        permissions: Permissions::ALL,
-        owner,
-        needs_owner_password: needs,
-    };
-    assert!(needs_owner_prompt(&a(false, true)));
-    assert!(!needs_owner_prompt(&a(true, false)));
-    assert_eq!(owner_result(Ok(a(true, false))), Ok(()));
-    assert_eq!(
-        owner_result(Ok(a(false, true))),
-        Err(PasswordError::Wrong),
-        "利用者パスワードでは編集できない"
-    );
-    assert_eq!(
-        owner_result(Err(PasswordError::Required)),
-        Err(PasswordError::Required)
-    );
+fn password_dialog_lock_notice_only_for_encrypted() {
+    assert_eq!(lock_notice(&crate::sign_ui::tests::tiny_pdf()), None);
+    assert_eq!(lock_notice(b"not a pdf"), None);
 }
 
 #[test]

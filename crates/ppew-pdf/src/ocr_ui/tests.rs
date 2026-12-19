@@ -49,13 +49,16 @@ fn ocr_ui_adds_a_layer_once() {
         panic!("足せない");
     };
     assert!(bytes.starts_with(&blank));
-    // 検索（text_lines）は見えない文字を返さないので、内容を見て重ねない（認識を呼ぶ前に飛ばす）。
+    // 層がもうあるページには重ねない（認識を呼ぶ前に飛ばす）。
     assert!(layered_pages(&blank).unwrap().is_empty());
     let layered = layered_pages(&bytes).unwrap();
     assert!(layered.contains(&0));
     let bytes = Arc::new(bytes);
     let doc = page_view::document(Arc::clone(&bytes)).unwrap();
     assert_eq!(process(&doc, &bytes, 0, &layered), Ok(Page::Skipped));
+    // 文字の選択にも見えない層の文字が使える。
+    let lines = (doc.text_lines)(0).unwrap();
+    assert!(lines.iter().any(|l| l.text.contains("invoice")));
 }
 
 /// 画面が渡す BMP を Mac の Vision が読めること。

@@ -1,28 +1,22 @@
 //! パスワード入力のダイアログの決まり（PD-M2-5c、AC-006、SPEC:118, 148, 161, 173）。
 //! 状態機械だけで、ウィンドウに依存しない。パスワードは保存せず、Debug・文言・ログに出さない。
 
-#![allow(dead_code)] // 権限パスワードの経路は、編集の操作ができてから呼ぶ（PD-M3 以降）
+#![allow(dead_code)] // 一部は試験だけが使う
 
-use ppew_pdfcore::load::{Access, PasswordError};
+use ppew_pdfcore::load::{Limits, PasswordError, access, permissions};
 use ppew_ui::line_input::LineInput;
 use zeroize::Zeroizing;
+
+use crate::sign_cert_ui::ENCRYPTED_TEXT;
 
 pub const EMPTY_TEXT: &str = "パスワードを入力してください";
 pub const WRONG_TEXT: &str = "パスワードが違います";
 pub const FAILED_TEXT: &str = "このファイルは開けません";
 pub const OPEN_PROMPT: &str = "この PDF を開くにはパスワードが必要です";
-pub const OWNER_PROMPT: &str =
-    "この PDF は編集が制限されています。権限のパスワードを入力してください";
+pub const RESTRICTED_TEXT: &str =
+    "この PDF は編集が制限されています。暗号化した PDF は署名・編集できません";
 /// 伏せ字の最大の表示文字数（長さを知られにくくするため、これ以上は増やさない）。
 pub const MASK_MAX: usize = 32;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Purpose {
-    /// 開くためのパスワード。
-    Open,
-    /// 編集のための権限（所有者）パスワード。
-    Owner,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -44,7 +38,6 @@ pub enum Submit {
 }
 
 pub struct PasswordDialog {
-    pub purpose: Purpose,
     phase: Phase,
     input: LineInput,
     notice: Option<&'static str>,
@@ -55,7 +48,6 @@ pub struct PasswordDialog {
 impl std::fmt::Debug for PasswordDialog {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PasswordDialog")
-            .field("purpose", &self.purpose)
             .field("phase", &self.phase)
             .field("attempts", &self.attempts)
             .finish_non_exhaustive()
@@ -68,10 +60,15 @@ impl Drop for PasswordDialog {
     }
 }
 
+impl Default for PasswordDialog {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PasswordDialog {
-    pub fn new(purpose: Purpose) -> Self {
+    pub fn new() -> Self {
         Self {
-            purpose,
             phase: Phase::Input,
             input: LineInput::default(),
             notice: None,
@@ -89,10 +86,7 @@ impl PasswordDialog {
     }
 
     pub fn prompt(&self) -> &'static str {
-        match self.purpose {
-            Purpose::Open => OPEN_PROMPT,
-            Purpose::Owner => OWNER_PROMPT,
-        }
+        OPEN_PROMPT
     }
 
     /// 赤字で出す文言（空・違う・開けない）。
@@ -180,17 +174,18 @@ pub fn mask_for_ime(text: &str) -> String {
     "●".repeat(text.encode_utf16().count())
 }
 
-/// 編集の前に権限パスワードを求めるか（`access` の結果から）。
-pub fn needs_owner_prompt(a: &Access) -> bool {
-    a.needs_owner_password
-}
-
-/// 権限パスワードの確認の結果を `finish` に渡す形にする。利用者パスワードでは編集できないので「違う」。
-pub fn owner_result(r: Result<Access, PasswordError>) -> Result<(), PasswordError> {
-    match r {
-        Ok(a) if a.owner => Ok(()),
-        Ok(_) => Err(PasswordError::Wrong),
-        Err(e) => Err(e),
+/// 開けた PDF が暗号化されていて編集できないときの帯の文。暗号化していなければ `None`。
+/// 所有者パスワードは聞かない（暗号化した PDF は所有者でも編集・署名できない）。裏のスレッドから呼ぶ。
+pub fn lock_notice(data: &[u8]) -> Option<&'static str> {
+    let limits = Limits::default();
+    // 制限が先（所有者パスワードが空の PDF は `access` が所有者と返す）。
+    if !permissions(data, &limits).ok()?.can_edit() {
+        return Some(RESTRICTED_TEXT);
+    }
+    match access(data, Zeroizing::new(String::new()), &limits) {
+        Ok(a) if a.owner => None,
+        Err(PasswordError::Open(_)) => None,
+        _ => Some(ENCRYPTED_TEXT),
     }
 }
 
