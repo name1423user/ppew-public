@@ -88,6 +88,8 @@ pub type TextLinesFn = dyn Fn(usize) -> Result<Vec<TextLine>, OpenError> + Send 
 /// 開いた文書: 各ページの大きさ（pt）と、描く・検索する・しおりを読む関数。
 #[derive(Clone)]
 pub struct Doc {
+    /// 開いたファイルの中身（注釈・記入を書き足す元）。
+    pub bytes: Arc<Vec<u8>>,
     pub sizes: Vec<(f32, f32)>,
     /// 用紙の原点・回転前の大きさ・回転（`sizes` と同じ順）。
     pub geoms: Vec<PageGeometry>,
@@ -206,6 +208,7 @@ fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc
         &AttachmentOptions::default()
     )));
     Ok(Doc {
+        bytes,
         sizes,
         geoms,
         render,

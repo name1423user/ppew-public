@@ -88,7 +88,7 @@ impl PdfApp {
 
     /// 編集してよいか。だめなら理由を出す。
     fn text_ready(&mut self, cx: &mut Context<Self>) -> Option<PathBuf> {
-        if !matches!(self.state, State::Ready(_)) || self.panels.reader {
+        if !matches!(self.state, State::Ready(_)) || self.panels.reader || self.external_now(cx) {
             return None;
         }
         let why = if self.saving || self.sign.is_some() {

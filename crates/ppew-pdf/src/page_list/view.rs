@@ -259,7 +259,11 @@ impl PdfApp {
 
     /// ページを操作してよいか。だめなら理由を出す。
     fn page_ready(&mut self, cx: &mut Context<Self>) -> Option<PathBuf> {
-        if !matches!(self.state, State::Ready(_)) || self.panels.reader || self.text_keep(cx) {
+        if !matches!(self.state, State::Ready(_))
+            || self.panels.reader
+            || self.text_keep(cx)
+            || self.external_now(cx)
+        {
             return None;
         }
         let busy = self.saving || self.sign.is_some() || self.sig_placing();
@@ -416,6 +420,7 @@ impl PdfApp {
             Err(t) => self.error = Some(t),
             Ok(None) => self.annot.status = Some(EXTRACTED_TEXT),
             Ok(Some(doc)) => {
+                let bytes = Some(Arc::clone(&doc.bytes));
                 // ページ番号が変わるので、番号に結びつく状態はすべて作り直す。
                 self.annot = annotate_ui::AnnotState::default();
                 self.annot.init_pages(&doc.sizes);
@@ -437,7 +442,7 @@ impl PdfApp {
                 self.outline = Default::default();
                 self.pages.selection = None;
                 self.backed_up = true;
-                self.rebase();
+                self.rebase(bytes);
                 self.load_outline(cx);
             }
         }

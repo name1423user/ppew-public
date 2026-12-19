@@ -2,6 +2,8 @@
 //!
 //! - 開いているファイルを書き換える経路はすべてここを通る: 控え（`PPEWPDF/backups/`、同じファイルは
 //!   最新10個・30日）を先に作り、一時ファイルに書いて差し替える。外で変わっていれば書かない。
+//! - 外で変わったら、選ぶ（読み直す / このまま上書き / 別名で保存）まで自動保存も手での保存もしない
+//!   （選択肢は Sheets と同じ。D-075）。閉じるときは書いてから閉じ、書けないときだけ聞く（PD-M5-2b）。
 //! - 注釈と記入は「最初に書く前の内容（`base`）＋いまの全部の変更」を書く。保存しても編集の履歴は残り、
 //!   元に戻して保存すれば戻った内容になる（AC-023）。
 
@@ -13,13 +15,74 @@ use std::time::SystemTime;
 use ppew_pdfcore::load::{Limits, OpenError};
 use ppew_pdfcore::model::Model;
 use ppew_pdfcore::save::{SaveError, save_changes};
-use ppew_ui::files::{self, Saved, Stamp};
+use ppew_ui::files::{self, External, Saved, Stamp};
 
 pub const CHANGED_TEXT: &str =
     "ファイルが外で変更されたので、保存しませんでした。開き直してください";
 pub const ERR_SAVE: &str = "保存できませんでした。ファイルの場所と書き込み権限を確かめてください。変更はそのまま残っています";
 pub const ERR_BACKUP: &str = "元ファイルの控えを作れなかったので、保存しませんでした。ファイルの場所と書き込み権限を確かめてください。変更はそのまま残っています";
 const ERR_ANNOT: &str = "この PDF には注釈を保存できません。変更はそのまま残っています";
+
+pub const RELOAD: &str = "読み直す";
+pub const OVERWRITE: &str = "このまま上書き";
+pub const SAVE_AS: &str = "別名で保存";
+pub const CANCEL: &str = "やめる";
+pub const DISCARD: &str = "保存せずに閉じる";
+pub const DISCARD_RELOAD: &str = "保存せずに読み直す";
+pub const CLOSE_ASK: &str = "保存していない変更があります";
+pub const RELOAD_ASK: &str = "読み直すと、保存していない変更は消えます";
+pub const RELOAD_DETAIL: &str =
+    "外で変わった版を開き直すため、この画面での変更は消えます。残すなら別名で保存してください";
+const WHY_READER: &str = "閲覧モードでは保存しません。残すなら別名で保存してください";
+const WHY_FAILED: &str = "保存できませんでした。残すなら別名で保存してください";
+
+/// 閉じるときにすること。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseStep {
+    Close,
+    /// 書いている最中。終わってから決め直す。
+    Wait,
+    /// 書いてから閉じる。
+    Save,
+    /// 書けない。理由を示して「別名で保存 / 保存せずに閉じる / やめる」を選ばせる。
+    Ask(&'static str),
+}
+
+/// `changed` は未保存の変更、`failed` は直前の保存が失敗したまま。
+pub fn close_action(
+    changed: bool,
+    writing: bool,
+    reader: bool,
+    external: External,
+    failed: bool,
+) -> CloseStep {
+    if writing {
+        CloseStep::Wait
+    } else if !changed {
+        CloseStep::Close
+    } else if let Some(why) = external.message() {
+        CloseStep::Ask(why)
+    } else if reader {
+        CloseStep::Ask(WHY_READER)
+    } else if failed {
+        CloseStep::Ask(WHY_FAILED)
+    } else {
+        CloseStep::Save
+    }
+}
+
+/// 「このまま上書き」を出すか（消えたファイルと閲覧モードでは出さない）。
+pub fn can_overwrite(external: External, reader: bool) -> bool {
+    external.can_reload() && !reader
+}
+
+/// 別名保存の先。拡張子が無ければ .pdf を付ける。
+pub fn pdf_path(mut path: PathBuf) -> PathBuf {
+    if path.extension().is_none() {
+        path.set_extension("pdf");
+    }
+    path
+}
 
 /// 控えのフォルダ（SPEC:158）。
 pub fn backup_dir() -> Option<PathBuf> {
@@ -66,7 +129,7 @@ pub fn replace(path: &Path, known: Option<Stamp>, bytes: &[u8]) -> Result<Option
 /// 裏で実行する保存の1回分。
 pub struct Job {
     pub path: PathBuf,
-    /// 最初に書く前の内容。`None` なら今回がはじめてで、ファイルから読む。
+    /// 開いた時点の内容。`None`（開き直せなかったとき）はファイルから読む。
     pub base: Option<Arc<Vec<u8>>>,
     /// 最後に知っているファイルの形（開いた時点か、自分が書いた後）。
     pub known: Option<Stamp>,
@@ -86,8 +149,33 @@ pub fn run(job: Job) -> Result<Done, &'static str> {
     if job.known.is_none() || Stamp::read(&job.path) != job.known {
         return Err(CHANGED_TEXT);
     }
-    let base = match job.base {
-        Some(b) => b,
+    let (base, out) = build(&job)?;
+    if job.backup {
+        make_backup(&job.path).map_err(|_| ERR_BACKUP)?;
+    }
+    let stamp = replace(&job.path, job.known, &out).map_err(|e| match e {
+        Fail::Changed => CHANGED_TEXT,
+        Fail::Io => ERR_SAVE,
+    })?;
+    Ok(Done { base, stamp })
+}
+
+/// 別名で保存する（開いている場所は書かない）。先にファイルがあれば控えを取ってから差し替える。
+pub fn save_to(job: Job, dest: &Path) -> Result<Done, &'static str> {
+    let (base, out) = build(&job)?;
+    if dest.exists() {
+        make_backup(dest).map_err(|_| ERR_BACKUP)?;
+    }
+    match files::write_unless_changed(dest, Stamp::read(dest), |f| f.write_all(&out)) {
+        Ok(Saved::Done(stamp)) => Ok(Done { base, stamp }),
+        _ => Err(ERR_SAVE),
+    }
+}
+
+/// (書き足す元, 書く内容)。
+fn build(job: &Job) -> Result<(Arc<Vec<u8>>, Vec<u8>), &'static str> {
+    let base = match &job.base {
+        Some(b) => Arc::clone(b),
         None => Arc::new(std::fs::read(&job.path).map_err(|_| ERR_SAVE)?),
     };
     // 先にフォーム、次に注釈の順に追記する。
@@ -101,14 +189,7 @@ pub fn run(job: Job) -> Result<Done, &'static str> {
             _ => ERR_ANNOT,
         })?;
     }
-    if job.backup {
-        make_backup(&job.path).map_err(|_| ERR_BACKUP)?;
-    }
-    let stamp = replace(&job.path, job.known, &out).map_err(|e| match e {
-        Fail::Changed => CHANGED_TEXT,
-        Fail::Io => ERR_SAVE,
-    })?;
-    Ok(Done { base, stamp })
+    Ok((base, out))
 }
 
 #[cfg(test)]

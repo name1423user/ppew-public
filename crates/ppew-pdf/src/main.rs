@@ -44,7 +44,7 @@ use navigation::{OutlineState, parse_page_input};
 use password_dialog::{PasswordDialog, Phase, Submit};
 use ppew_pdfcore::attachments::Attachment;
 use ppew_pdfcore::load::Limits;
-use ppew_ui::files::Stamp;
+use ppew_ui::files::{External, Stamp, Watcher};
 use ppew_ui::line_input::LineInput;
 use ppew_ui::{notice, panel, theme};
 use search_ui::SearchState;
@@ -52,8 +52,6 @@ use ui_layout::{CommonKey, KeyRoute, LeftTab, Panels, SimpleScreen, ToolItem};
 use view_mode::{ViewMode, wheel_zoom, zoom_in, zoom_out};
 use viewer::{Job, Viewer};
 
-const UNSAVED_TITLE: &str = "未保存の変更があります。保存しますか？";
-const UNSAVED_DETAIL: &str = "保存せずに閉じると、変更は失われます。";
 const ERR_NO_PATH: &str = "パスワード付きの PDF には、まだ注釈を保存できません";
 
 enum State {
@@ -162,9 +160,12 @@ struct PdfApp {
     close_after_save: bool,
     /// この窓で開いた時点の控えを作った。
     backed_up: bool,
-    /// 最後に知っているファイルの形（開いた時点か、自分が書いた後）。
-    disk: Option<Stamp>,
-    /// 注釈・記入を書き足す元の内容（最初の保存で読む。ページ操作などで開き直したら捨てる）。
+    /// 外での変更の見張り（知っている形は、開いた時点か自分が書いた後）。
+    watcher: Watcher,
+    watch_task: Option<gpui::Task<()>>,
+    /// 直前の保存が失敗したまま（閉じるときに聞く）。
+    save_failed: bool,
+    /// 注釈・記入を書き足す元の内容（開いた時点。ページ操作などで開き直したら入れ替える）。
     base: Option<Arc<Vec<u8>>>,
     /// 注釈・記入を裏で書いている間。編集は受け付け、他の書き込みは `unsaved` で止める。
     writing: bool,
@@ -224,7 +225,9 @@ impl PdfApp {
             asking_close: false,
             close_after_save: false,
             backed_up: false,
-            disk: None,
+            watcher: Watcher::new(None),
+            watch_task: None,
+            save_failed: false,
             base: None,
             writing: false,
             autosave_task: None,
@@ -252,36 +255,54 @@ impl PdfApp {
         self.annot.dirty || self.form.is_dirty()
     }
 
-    /// 窓を閉じてよいか。未保存なら確認を出して false（答えで保存・破棄・取り消し）。
+    /// 窓を閉じてよいか。未保存なら、書いてから閉じる（書けないときだけ聞く）。false なら後で自分で閉じる。
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // 結合・分割の書き込み中に終了すると、分割の一部だけが残る。
         if self.merge.as_ref().is_some_and(|d| d.busy) {
             return false;
         }
-        // 打ちかけの段落は、聞かずに捨てない。
-        if !self.close_ok && self.text_keep(cx) {
-            return false;
-        }
-        if self.close_ok || !self.unsaved() {
+        if self.close_ok {
             return true;
         }
-        // 書き込み中なら、書き終えてから閉じる。
-        if self.writing {
-            self.close_after_save = true;
+        // 打ちかけの段落は、聞かずに捨てない。欄の記入と注釈の本文は確定する。
+        if self.text_keep(cx) {
             return false;
         }
-        if self.asking_close {
+        self.form_commit();
+        self.annot_text_done(true, cx);
+        if self.annot.pending.is_some() {
             return false;
+        }
+        let action = autosave::close_action(
+            self.changed(),
+            self.writing,
+            self.panels.reader,
+            self.watcher.state(),
+            self.save_failed,
+        );
+        match action {
+            autosave::CloseStep::Close => return true,
+            autosave::CloseStep::Wait => self.close_after_save = true,
+            autosave::CloseStep::Save => self.save_then(window, true, cx),
+            autosave::CloseStep::Ask(why) => self.ask_close(why, window, cx),
+        }
+        false
+    }
+
+    fn ask_close(&mut self, why: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asking_close {
+            return;
         }
         self.asking_close = true;
+        // Return は「別名で保存」、Esc は「やめる」（捨てる側はどちらのキーにも割り当てない）。
         let answer = window.prompt(
             gpui::PromptLevel::Warning,
-            UNSAVED_TITLE,
-            Some(UNSAVED_DETAIL),
+            autosave::CLOSE_ASK,
+            Some(why),
             &[
-                gpui::PromptButton::ok("保存して閉じる"),
-                gpui::PromptButton::new("保存せず閉じる"),
-                gpui::PromptButton::cancel("キャンセル"),
+                gpui::PromptButton::ok(autosave::SAVE_AS),
+                gpui::PromptButton::new(autosave::DISCARD),
+                gpui::PromptButton::cancel(autosave::CANCEL),
             ],
             cx,
         );
@@ -290,7 +311,7 @@ impl PdfApp {
             let _ = this.update_in(cx, |app, window, cx| {
                 app.asking_close = false;
                 match a {
-                    0 => app.save_then(window, true, cx),
+                    0 => app.save_as(true, window, cx),
                     1 => {
                         app.close_ok = true;
                         window.remove_window();
@@ -300,7 +321,206 @@ impl PdfApp {
             });
         })
         .detach();
-        false
+    }
+
+    /// Dock の「終了」・ログアウトなど、⌘Q を通らない終了（聞けない）: 書ける変更だけ今ここで書く。
+    fn flush_on_quit(&mut self, cx: &mut Context<Self>) {
+        self.form_commit();
+        self.annot_text_done(true, cx);
+        // `close_ok` は「保存せずに閉じる」を選んだ後（捨てた変更を書かない）。
+        if self.close_ok || (!self.changed() && !self.writing) {
+            return;
+        }
+        // shortcut: 裏の書き込みが先に差し替えていたら、外での変更と区別できないので書かない
+        // （その後の編集は残らない）。裏の仕事を待つ手段が要るなら直す。
+        let written = self
+            .job()
+            .filter(|_| self.watcher.state() == External::None)
+            .is_some_and(|job| autosave::run(job).is_ok());
+        if !written {
+            eprintln!("終了の前に保存できませんでした");
+        }
+    }
+
+    /// 開いているファイルを1秒ごとに見る（読むのは裏で）。
+    fn watch_file(cx: &mut Context<Self>) -> gpui::Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(ppew_ui::files::POLL).await;
+                // 書いている間は見ない。読んでいる間に自分の保存が済んだら、その読みは捨てる。
+                let Ok((path, known)) =
+                    this.update(cx, |app, _| (app.path.clone(), app.watcher.known()))
+                else {
+                    break;
+                };
+                let Some(path) = path else {
+                    break;
+                };
+                let p = path.clone();
+                let now = cx
+                    .background_executor()
+                    .spawn(async move { Stamp::read(&p) })
+                    .await;
+                let seen = this.update(cx, |app, cx| {
+                    if app.path.as_ref() == Some(&path)
+                        && app.watcher.known() == known
+                        && !app.writing
+                        && !app.saving
+                        && app.watcher.check(now)
+                    {
+                        cx.notify();
+                    }
+                });
+                if seen.is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    /// 外で変わっていれば真（通知の帯を出す）。ファイルを直接書き換える操作の前に呼ぶ
+    /// （画面と中身がずれたまま、別の版を操作しない）。
+    pub(crate) fn external_now(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some(path) = &self.path
+            && !self.writing
+            && !self.saving
+            && self.watcher.check(Stamp::read(path))
+        {
+            cx.notify();
+        }
+        self.watcher.state() != External::None
+    }
+
+    /// 外での変更の通知の帯。
+    fn external_bar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let state = self.watcher.state();
+        let text = state.message()?;
+        Some(
+            notice::bar()
+                .text_color(theme::ERROR)
+                .child(notice::body(text))
+                .children(state.can_reload().then(|| {
+                    panel::button("external-reload", autosave::RELOAD)
+                        .text_color(theme::TEXT)
+                        .on_click(cx.listener(|app, _, window, cx| app.reload(window, cx)))
+                }))
+                .children(autosave::can_overwrite(state, self.panels.reader).then(|| {
+                    panel::button("external-overwrite", autosave::OVERWRITE)
+                        .text_color(theme::TEXT)
+                        .on_click(cx.listener(|app, _, window, cx| app.overwrite(window, cx)))
+                }))
+                .child(
+                    panel::button("external-save-as", autosave::SAVE_AS)
+                        .text_color(theme::TEXT)
+                        .on_click(cx.listener(|app, _, window, cx| app.save_as(false, window, cx))),
+                ),
+        )
+    }
+
+    /// 「読み直す」: 自分の変更があれば、聞いてから開き直す。
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || self.writing {
+            return;
+        }
+        self.form_commit();
+        if !self.changed() && self.annot.pending.is_none() && self.text.edit.is_none() {
+            return self.reload_now(cx);
+        }
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            autosave::RELOAD_ASK,
+            Some(autosave::RELOAD_DETAIL),
+            &[
+                gpui::PromptButton::ok(autosave::SAVE_AS),
+                gpui::PromptButton::new(autosave::DISCARD_RELOAD),
+                gpui::PromptButton::cancel(autosave::CANCEL),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let a = answer.await.unwrap_or(2);
+            let _ = this.update_in(cx, |app, window, cx| match a {
+                0 => app.save_as(false, window, cx),
+                1 => app.reload_now(cx),
+                _ => {}
+            });
+        })
+        .detach();
+    }
+
+    fn reload_now(&mut self, cx: &mut Context<Self>) {
+        if self.saving || self.writing {
+            return;
+        }
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        let mut next = Self::new(Some(path), cx);
+        next.recent_certs = std::mem::take(&mut self.recent_certs);
+        next.signatures_gen = self.signatures_gen;
+        *self = next;
+        cx.notify();
+    }
+
+    /// 「このまま上書き」: 外で変わった版の控えを取ってから、自分の版で上書きする。
+    fn overwrite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving
+            || self.writing
+            || !autosave::can_overwrite(self.watcher.state(), self.panels.reader)
+            || self.text_keep(cx)
+        {
+            return;
+        }
+        self.form_commit();
+        self.annot_text_done(true, cx);
+        let Some(path) = &self.path else {
+            return;
+        };
+        self.watcher.saved(Stamp::read(path));
+        self.backed_up = false;
+        // 帯ごとボタンが消えるので、焦点は根に戻す。
+        window.focus(&self.focus, cx);
+        self.write_changes(None, window, cx);
+    }
+
+    /// 「別名で保存」。`close` なら書けたあとで閉じる。
+    fn save_as(&mut self, close: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        if self.saving || self.writing || self.text_keep(cx) {
+            return;
+        }
+        self.form_commit();
+        self.annot_text_done(true, cx);
+        let dir = path.parent().map(PathBuf::from).unwrap_or_default();
+        let name = path
+            .file_stem()
+            .map(|s| format!("{} のコピー.pdf", s.to_string_lossy()));
+        let rx = cx.prompt_for_new_path(&dir, name.as_deref());
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(dest))) = rx.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |app, window, cx| {
+                let dest = autosave::pdf_path(dest);
+                if app.saving || app.writing {
+                    return;
+                }
+                app.close_after_save = close;
+                // 開いている場所を選んだら、上書きと同じ流れ。
+                if !ppew_ui::files::same_file(&path, &dest) {
+                    app.write_changes(Some(dest), window, cx);
+                } else if app.watcher.state() == External::None {
+                    app.write_changes(None, window, cx);
+                } else {
+                    app.overwrite(window, cx);
+                    // 上書きできなかった（閲覧モード）ときに、後の保存で勝手に閉じない。
+                    app.close_after_save &= app.writing;
+                }
+            });
+        })
+        .detach();
     }
 
     fn new(path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
@@ -320,6 +540,7 @@ impl PdfApp {
             let _ = this.update(cx, |app, cx| {
                 app.state = match result {
                     Ok(page_view::Opened::Doc(doc)) => {
+                        app.base = Some(Arc::clone(&doc.bytes));
                         app.annot.init_pages(&doc.sizes);
                         State::Ready(Box::new(Viewer::new(doc)))
                     }
@@ -340,7 +561,8 @@ impl PdfApp {
         let mut app = Self::blank(State::Loading, cx);
         app.base_dir = base_dir;
         app.path = Some(saved_path);
-        app.disk = disk;
+        app.watcher = Watcher::new(disk);
+        app.watch_task = Some(Self::watch_file(cx));
         app
     }
 
@@ -557,6 +779,7 @@ impl PdfApp {
         match result {
             Ok(doc) => {
                 dialog.finish(Ok(()));
+                self.base = Some(Arc::clone(&doc.bytes));
                 self.annot = annotate_ui::AnnotState::default();
                 self.annot.init_pages(&doc.sizes);
                 self.state = State::Ready(Box::new(Viewer::new(doc)));
@@ -1470,6 +1693,10 @@ impl PdfApp {
             self.close_after_save |= close;
             return;
         }
+        // 外で変わっている間は、通知の帯で選ぶまで書かない。
+        if self.external_now(cx) {
+            return;
+        }
         if !self.changed() {
             self.annot.status = Some("保存する変更はありません");
             if close {
@@ -1480,21 +1707,30 @@ impl PdfApp {
             return;
         }
         self.close_after_save = close;
-        self.write_changes(window, cx);
+        self.write_changes(None, window, cx);
     }
 
-    /// 注釈・記入を裏で書き、書いた内容を表示し直す。編集の履歴は残す。
-    fn write_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.path.clone() else {
-            return;
-        };
-        let job = autosave::Job {
-            path: path.clone(),
+    fn job(&self) -> Option<autosave::Job> {
+        Some(autosave::Job {
+            path: self.path.clone()?,
             base: self.base.clone(),
-            known: self.disk,
+            known: self.watcher.known(),
             model: self.annot.model.clone(),
             values: self.form.pending(),
             backup: !self.backed_up,
+        })
+    }
+
+    /// 注釈・記入を裏で書き、書いた内容を表示し直す。編集の履歴は残す。
+    /// `dest` があれば別名で保存して、以後はそのファイルを開いているものにする。
+    fn write_changes(
+        &mut self,
+        dest: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(job) = self.job() else {
+            return;
         };
         let edits = self.annot.edits;
         // 書いている間の編集は、また「未保存」になる。
@@ -1507,22 +1743,33 @@ impl PdfApp {
             let r = cx
                 .background_executor()
                 .spawn(async move {
-                    let done = autosave::run(job)?;
+                    let path = dest.clone().unwrap_or_else(|| job.path.clone());
+                    let done = match &dest {
+                        Some(d) => autosave::save_to(job, d)?,
+                        None => autosave::run(job)?,
+                    };
                     let doc = match page_view::open_document(&path) {
                         Ok(page_view::Opened::Doc(d)) => Some(d),
                         _ => None,
                     };
-                    Ok::<_, &'static str>((done, doc))
+                    Ok::<_, &'static str>((done, doc, dest))
                 })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
                 app.writing = false;
                 let close = std::mem::take(&mut app.close_after_save);
                 match r {
-                    Ok((done, doc)) => {
+                    Ok((done, doc, dest)) => {
                         app.base = Some(done.base);
-                        app.disk = done.stamp;
-                        app.backed_up = true;
+                        app.watcher.saved(done.stamp);
+                        app.save_failed = false;
+                        // 別名で保存した先は、次に書く前に控えを取る。
+                        app.backed_up = dest.is_none();
+                        if let Some(dest) = dest {
+                            window.set_window_title(&ui_layout::window_title(Some(&dest)));
+                            app.base_dir = dest.parent().map(PathBuf::from);
+                            app.path = Some(dest);
+                        }
                         app.annot.status = Some("保存しました");
                         match (doc, &mut app.state) {
                             (Some(doc), State::Ready(v)) => {
@@ -1535,16 +1782,19 @@ impl PdfApp {
                                     Some("保存しましたが、開き直せませんでした。開き直してください")
                             }
                         }
-                        if close {
-                            // 書いている間の編集があれば、それも書いてから閉じる。
-                            app.save_then(window, true, cx);
+                        // 書いている間の編集があれば、それも書いてから閉じる。
+                        if close && app.should_close(window, cx) {
+                            app.close_ok = true;
+                            window.remove_window();
                         }
                     }
                     Err(t) => {
                         app.annot.dirty = true;
                         app.form.saved = form_saved;
+                        app.save_failed = true;
                         app.annot.status = None;
                         app.error = Some(t);
+                        app.external_now(cx);
                     }
                 }
                 cx.notify();
@@ -1588,22 +1838,25 @@ impl PdfApp {
             || self.field == Field::Form
             || self.sign.is_some()
             || self.sig_placing()
-            || self.merge.is_some();
+            || self.merge.is_some()
+            || self.watcher.state() != External::None;
         if busy || !matches!(self.state, State::Ready(_)) {
             return false;
         }
-        self.write_changes(window, cx);
+        self.write_changes(None, window, cx);
         true
     }
 
-    /// ファイルを直接書き換える操作で開き直した後: 編集の状態と書き足す元を作り直す。
-    fn rebase(&mut self) {
+    /// ファイルを直接書き換える操作の後: 編集の状態を作り直す。`base` は開き直した中身（開けなければ None）。
+    fn rebase(&mut self, base: Option<Arc<Vec<u8>>>) {
         self.annot.saved();
         self.form.values.clear();
         self.form.saved.clear();
-        self.base = None;
+        self.base = base;
         self.shown = self.annot.edits;
-        self.disk = self.path.as_deref().and_then(Stamp::read);
+        self.save_failed = false;
+        self.watcher
+            .saved(self.path.as_deref().and_then(Stamp::read));
     }
 
     /// 失敗の帯（エラー色＋「×」）。次の操作か「閉じる」まで残す。
@@ -2791,6 +3044,7 @@ impl Render for PdfApp {
             )
         };
         root.children(self.error_bar(cx))
+            .children(self.external_bar(cx))
             .children(self.lock.map(|t| notice::bar().child(notice::body(t))))
             .children(self.status_notice(rv, cx))
             .children(self.form_banner(cx))
@@ -2823,6 +3077,11 @@ fn open_window(path: Option<PathBuf>, cx: &mut App) -> bool {
             view.update(cx, |_, cx| {
                 cx.on_focus_lost(window, |app, window, cx| window.focus(&app.focus, cx))
                     .detach();
+                cx.on_app_quit(|app, cx| {
+                    app.flush_on_quit(cx);
+                    async {}
+                })
+                .detach();
             });
             // 閉じるボタン・⌘Q: 未保存なら確認してから閉じる。
             let weak = view.downgrade();

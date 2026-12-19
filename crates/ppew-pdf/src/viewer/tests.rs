@@ -12,6 +12,7 @@ fn viewer(n: usize) -> Viewer {
     let render: Arc<crate::page_view::RenderFn> =
         Arc::new(|_, s| Ok(page((40.0 * s) as u32, (20.0 * s) as u32)));
     Viewer::new(Doc {
+        bytes: Default::default(),
         sizes: vec![(40.0, 20.0); n],
         geoms: vec![
             ppew_pdfcore::render::PageGeometry {
