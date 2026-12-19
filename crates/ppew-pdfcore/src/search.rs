@@ -1,13 +1,13 @@
-//! 全文検索（PD-M2-4a、AC-004）。文字の取り出しは [`page_text_blocks`] を使う。
+//! 全文検索（PD-M2-4a、AC-004）。文字の取り出しは [`page_text_blocks_with_invisible`] を使う（OCR の見えない文字も探す）。
 //!
 //! 座標は text_edit と同じ（左上原点・下向き・pt）。限界（shortcut）: 当たりの横幅は行の幅を文字数で
-//! 等分した推定で、行をまたぐ語・見えない文字（OCR の層）は探さない。大文字小文字は1文字ずつの
+//! 等分した推定で、行をまたぐ語は探さない。大文字小文字は1文字ずつの
 //! 小文字化で畳む（全角と半角の同一視はしない）。
 
 use hayro::hayro_syntax::Pdf;
 
 use crate::load::{Limit, Limits, OpenError};
-use crate::text_edit::{TextLine, page_text_blocks};
+use crate::text_edit::{TextLine, page_text_blocks_with_invisible};
 
 /// 検索語の最大文字数。
 pub const MAX_QUERY_CHARS: usize = 1000;
@@ -74,7 +74,7 @@ pub fn search(
     let mut hits = Vec::new();
     let mut total = 0usize;
     for page in 0..pdf.pages().len() {
-        for block in page_text_blocks(pdf, page, limits)? {
+        for block in page_text_blocks_with_invisible(pdf, page, limits)? {
             for line in &block.lines {
                 let chars: Vec<char> = line.text.chars().collect();
                 total += chars.len();
