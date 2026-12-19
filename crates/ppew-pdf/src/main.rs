@@ -2365,7 +2365,8 @@ fn main() {
             paths
                 .into_iter()
                 .map(|p| open_window(Some(p), cx))
-                .fold(false, |a, b| a || b)
+                .collect::<Vec<_>>()
+                .contains(&true)
         };
         if !opened {
             cx.quit();
