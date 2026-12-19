@@ -331,11 +331,14 @@ fn annotations_note_is_text_icon_with_ap() {
     n.rect = [50.0, 600.0, 70.0, 620.0];
     n.contents = "確認 memo".into();
     n.color = [1.0, 0.9, 0.2];
+    // 見た目の指定が混じっても、文字・スタンプ以外の透明度は足さない。
+    n.style = Some(style());
     let saved = append_annotation(&original, &n, &l).unwrap();
     assert_eq!(&saved[..original.len()], &original[..]);
     open_hayro(saved.clone(), "", &l).unwrap();
     let d = open_lopdf(&saved, "", &l).unwrap();
     let a = last_annot(&d);
+    assert!(a.get(b"CA").is_err());
     assert_eq!(a.get(b"Subtype").unwrap().as_name().unwrap(), b"Text");
     assert_eq!(a.get(b"Name").unwrap().as_name().unwrap(), b"Note");
     assert!(!a.get(b"Open").unwrap().as_bool().unwrap());
