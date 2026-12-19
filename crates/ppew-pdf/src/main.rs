@@ -11,6 +11,7 @@ mod inspector;
 mod link_confirm;
 mod merge_dialog;
 mod navigation;
+mod ocr_ui;
 mod page_list;
 mod page_view;
 mod password_dialog;
@@ -128,6 +129,8 @@ struct PdfApp {
     merge: Option<merge_dialog::Dialog>,
     /// 文字の編集（PD-M4-4b）。
     text: text_edit_ui::Ui,
+    /// OCR（PD-M4-5a）。
+    ocr: ocr_ui::Ui,
     /// 署名の操作（開いている間だけ Some。PD-M4-1b）。
     sign: Option<sign_ui::SignFlow>,
     /// 画面の署名の登録・一覧・配置（PD-M4-2b）。
@@ -185,6 +188,7 @@ impl PdfApp {
             pages: page_list::Ui::default(),
             merge: None,
             text: text_edit_ui::Ui::default(),
+            ocr: ocr_ui::Ui::default(),
             sign: None,
             sigui: signature_ui::Ui::default(),
             sign_fields: Vec::new(),
@@ -739,6 +743,9 @@ impl PdfApp {
         let m = reader_mode::Mode::from_reader(self.panels.reader).toggled();
         self.panels.reader = m.is_reader();
         self.text_off();
+        // 閲覧モードではファイルを書かない。
+        self.ocr_cancel(cx);
+        self.ocr.open = false;
         cx.notify();
     }
 
@@ -1767,6 +1774,9 @@ impl PdfApp {
                 "文字" => b
                     .when(self.text.on, |b| b.bg(theme::ACCENT))
                     .on_click(cx.listener(|app, _, _, cx| app.text_toggle(cx))),
+                "OCR" => b
+                    .when(self.ocr.open, |b| b.bg(theme::ACCENT))
+                    .on_click(cx.listener(|app, _, _, cx| app.ocr_toggle(cx))),
                 "署名" => b.on_click(cx.listener(|app, _, _, cx| app.sig_open_menu(cx))),
                 "注釈" => b
                     .when(self.annot.menu, |b| b.bg(theme::ACCENT))
@@ -2187,6 +2197,7 @@ impl Render for PdfApp {
             root.child(self.toolbar(narrow, cx))
                 .when(self.annot.menu, |r| r.child(self.annot_tools(cx)))
                 .children(self.text_bar())
+                .children(self.ocr_bar(cx))
         } else {
             root.child(
                 div()
@@ -2259,5 +2270,9 @@ fn main() {
         })
         .detach();
         cx.activate(true);
+        // 初回の認識の読み込み（約30秒）を先に裏で済ませる。
+        cx.background_executor()
+            .spawn(async { ocr_ui::warm_up() })
+            .detach();
     });
 }
