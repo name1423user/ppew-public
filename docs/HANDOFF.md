@@ -5,12 +5,10 @@
 最終更新: 2026-12-19 ／ 版 1.6.7（PDF M3 まで。M4 は作業中）／ main の CI の必須は privacy・docs・macos（D-122。windows は止めてある）。
 
 ## いまの位置
-- **2026-12-19 るりあ指示（後回しは取り消し）:** mutants は GitHub で回してよいが待たない（`gh run watch` をしない）。待つ間は別ブランチで関係ない作業を進め、区切りで結果をまとめて確認して塞ぐ。Mac は軽いものだけ。未確認の run: 50494243627（PD-M4-3e）。
-- Slides: M8 の保存は済み。残りは PowerPoint での目視と ⏸ SL-M8-14。Sheets は ⏸ SH-M5-7 だけ。
-- **PDF M4**: 済み＝1a・1b・1c・2a〜2c・3a・3b・4a、M5 は 1a・1c・1d も済み。作業中＝3c（PR #191、CI 待ち）・6e（監査指摘の pdfcore 分）。残り: 3d・4b・5a・5b の画面（main.rs が競合するので1つずつ）・4c・6a・6b・6d・3e（後回し）。5b の OCR の API は済み（`Error::NoJapanese`）。
-- PD-M5-2c（既定アプリ）はバンドルと README が済み。残りは main.rs の `on_open_urls`。
-- 仮の方式（HANDOFF-LISTS に残す）: 7b の折り返しはフォントの送り幅、7c は新しい文字を同梱の Noto Sans JP、5b の署名検証は信頼する根を渡さないと「有効」が出ない。
-- Writer（WR-M0〜）は PDF の後（CLAUDE.md）。
+- 版 1.6.7。**2026-12-20 区切り: PD-M4 の実装（1a〜4c・5a〜5c・6c・6e・6f）と監査指摘（M5-4a・4e1・4e2）は済み。** 5時間の枠が 87% だったので担当は出さず区切った。
+- 次の順: PD-M4-6h → 6i（pdf-ui。main.rs が競合するので1つずつ）→ 3e の残り → 6g の画面分 → 6a（検証・CHECKS）→ 6d（1.6.8）→ PD-M5（2a・2b・2c の残り `on_open_urls`・3 系・5 系）。Writer は PDF の後。
+- **重い作業は並行（るりあ 2026-12-20）:** mutants などは GitHub で回しっぱなしにし、結果を待たずに別ブランチでコーディングを続ける（手を止めない）。Mac は fmt・cargo check・テスト1本程度の軽いものだけ。未確認: PD-M4-3e の残り2件（text_edit/edit.rs:413）と run 50502937952。
+- **るりあに確認:** SPEC:148 は「編集の前に権限パスワードを求める」だが、暗号化した PDF は利用者パスワードが空でも署名・注釈・フォーム・ページ操作を断る実装になった（D-132）。推奨: このまま断り、SPEC を直す。
 
 ## 担当への決まり（毎回依頼文に書く）
 - **D-xxx（DECISIONS）で決め済みの依存は、担当が Cargo.toml に足してよい**（例: D-117 の `hayro =0.10.0`）。D-xxx に無い依存は足さず、報告に「必要な変更」を書く（リードが D-xxx にしてから入れる）。
@@ -21,4 +19,4 @@
 - **docs だけの PR は1日1回程度にまとめる**（HANDOFF・ROADMAP の更新や整理はリードがまとめて1つの PR に。手順の [x] は担当の実装 PR に含める）。CHECKS.md は約5万字なので全文を読まず、自分の AC の節だけ引く。
 
 ## るりあにしてほしいこと
-- いまは無し。見本と手動確認の一覧は `docs/HANDOFF-LISTS.md`「待っていること」と `docs/PROGRESS.md`。PDF の画面（`cargo run -p ppew-pdf -- <pdf>`）の目視は PROGRESS の手動確認待ち。
+- Mac の Metal Toolchain が無く gpui を使うクレート（ppew-pdf など）が Mac でビルドできない（CI では可）。`xcodebuild -downloadComponent MetalToolchain` を1回実行してほしい（速さ・メモリの実測 PD-M5-3a〜3d と目視に要る）。見本と手動確認の一覧は `docs/HANDOFF-LISTS.md`「待っていること」と `docs/PROGRESS.md`。
