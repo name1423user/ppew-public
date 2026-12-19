@@ -1,5 +1,5 @@
 //! コマンド検索（⌘K / Ctrl+K、PD-M3-4b、AC-022）の決まり。一覧・使えるか・並べ方はウィンドウなしでテストできる純粋な形。
-//! あいまい検索と一覧の描画は `ppew_ui::command_palette`。実装のない機能（回転・結合など）は一覧に出さない。
+//! あいまい検索と一覧の描画は `ppew_ui::command_palette`。実装のない機能（回転など）は一覧に出さない。
 
 use ppew_ui::command_palette::Entry as UiEntry;
 
@@ -28,6 +28,8 @@ pub enum Command {
     Sign,
     SignatureRegister,
     SignaturePlace,
+    Merge,
+    Split,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -180,6 +182,18 @@ pub fn entries() -> Vec<Entry> {
         Command::SignaturePlace,
         "登録した署名を置く",
         "place signature stamp 署名を置く しょめい おく 登録した署名",
+        "",
+    );
+    add(
+        Command::Merge,
+        "PDF を結合",
+        "merge combine けつごう まとめる",
+        "",
+    );
+    add(
+        Command::Split,
+        "PDF を分割",
+        "split ぶんかつ 分ける わける",
         "",
     );
     add(
@@ -338,6 +352,8 @@ pub fn available(cmd: Command, c: &Ctx) -> Result<(), &'static str> {
             | Sign
             | SignatureRegister
             | SignaturePlace
+            | Merge
+            | Split
             | FormNext
             | FormPrev
             | Color(_)

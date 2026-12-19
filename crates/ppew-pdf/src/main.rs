@@ -9,6 +9,7 @@ mod command_palette;
 mod form_ui;
 mod inspector;
 mod link_confirm;
+mod merge_dialog;
 mod navigation;
 mod page_list;
 mod page_view;
@@ -79,6 +80,8 @@ enum Field {
     Sign,
     /// 画面の署名の名前の入力欄（PD-M4-2b）。
     SigName,
+    /// 分割の範囲・ページ数の入力欄（PD-M4-3d）。
+    Merge,
 }
 
 struct PdfApp {
@@ -118,6 +121,8 @@ struct PdfApp {
     commands: Vec<command_palette::Entry>,
     /// ページ一覧の選びと右クリックのメニュー（PD-M4-3c）。
     pages: page_list::Ui,
+    /// 結合・分割の設定のダイアログ（開いている間だけ Some。PD-M4-3d）。
+    merge: Option<merge_dialog::Dialog>,
     /// 署名の操作（開いている間だけ Some。PD-M4-1b）。
     sign: Option<sign_ui::SignFlow>,
     /// 画面の署名の登録・一覧・配置（PD-M4-2b）。
@@ -173,6 +178,7 @@ impl PdfApp {
             palette_query: String::new(),
             commands: Vec::new(),
             pages: page_list::Ui::default(),
+            merge: None,
             sign: None,
             sigui: signature_ui::Ui::default(),
             sign_fields: Vec::new(),
@@ -203,6 +209,10 @@ impl PdfApp {
 
     /// 窓を閉じてよいか。未保存なら確認を出して false（答えで保存・破棄・取り消し）。
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // 結合・分割の書き込み中に終了すると、分割の一部だけが残る。
+        if self.merge.as_ref().is_some_and(|d| d.busy) {
+            return false;
+        }
         if self.close_ok || !self.unsaved() {
             return true;
         }
@@ -399,9 +409,12 @@ impl PdfApp {
             Field::None => false,
             Field::Search => self.search_focus.is_focused(window),
             Field::Page => self.page_focus.is_focused(window),
-            Field::Password | Field::Form | Field::Palette | Field::Sign | Field::SigName => {
-                self.focus.is_focused(window)
-            }
+            Field::Password
+            | Field::Form
+            | Field::Palette
+            | Field::Sign
+            | Field::SigName
+            | Field::Merge => self.focus.is_focused(window),
         }
     }
 
@@ -430,6 +443,7 @@ impl PdfApp {
             Field::Page => Some(&mut self.page_input),
             Field::Form => Some(&mut self.form.edit),
             Field::Palette => Some(&mut self.palette_input),
+            Field::Merge => self.merge.as_mut().map(|d| &mut d.input),
             Field::Sign => self.sign.as_mut().and_then(sign_ui::SignFlow::input_mut),
             Field::SigName => self.sigui.register.as_mut().map(|r| &mut r.name),
             Field::Password => match &mut self.state {
@@ -732,6 +746,10 @@ impl PdfApp {
         let cmd = ks.modifiers.secondary(cx);
         let key = ks.key.as_str();
         let ready = matches!(self.state, State::Ready(_));
+        if self.merge.is_some() && !(cmd && key == "q") {
+            self.merge_key(event, window, cx);
+            return;
+        }
         if key == "escape" && self.page_menu_close(cx) {
             cx.stop_propagation();
             return;
@@ -1555,7 +1573,7 @@ impl PdfApp {
             })
     }
 
-    fn start_screen(&self) -> gpui::Div {
+    fn start_screen(&self, cx: &mut Context<Self>) -> gpui::Div {
         div()
             .size_full()
             .flex()
@@ -1569,7 +1587,10 @@ impl PdfApp {
                     .flex()
                     .gap_2()
                     .child(panel::button("start-open", ui_layout::START_OPEN))
-                    .child(panel::button("start-merge", ui_layout::START_MERGE)),
+                    .child(
+                        panel::button("start-merge", ui_layout::START_MERGE)
+                            .on_click(cx.listener(|app, _, window, cx| app.merge_open(window, cx))),
+                    ),
             )
             .child(panel::heading("最近のファイル"))
             .child(panel::hint(ui_layout::RECENT_EMPTY))
@@ -1994,6 +2015,7 @@ impl EntityInputHandler for PdfApp {
             Field::Page => self.page_input.marked_utf16(),
             Field::Form => self.form.edit.marked_utf16(),
             Field::Palette => self.palette_input.marked_utf16(),
+            Field::Merge => self.merge.as_ref().and_then(|d| d.input.marked_utf16()),
             Field::SigName => self
                 .sigui
                 .register
@@ -2082,7 +2104,10 @@ impl Render for PdfApp {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down));
         if matches!(self.state, State::NoFile) {
-            return root.child(self.start_screen());
+            return root
+                .child(self.start_screen(cx))
+                .children(self.error_bar(cx))
+                .children(self.merge_view(cx));
         }
         if let Some(screen) = match &self.state {
             State::Loading => Some(SimpleScreen::loading()),
@@ -2158,6 +2183,7 @@ impl Render for PdfApp {
             .children(self.palette_view(cx))
             .children(self.sign_view(cx))
             .children(self.sig_view(cx))
+            .children(self.merge_view(cx))
     }
 }
 
