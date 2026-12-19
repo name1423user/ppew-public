@@ -27,6 +27,16 @@ const OUTSIDE_TEXT: &str = "ページの範囲が、文書のページ数を超�
 const PASSWORD_TEXT: &str = "パスワード付きの PDF は、結合・分割できません";
 const TOO_MANY_TEXT: &str = "ファイル数・ページ数・大きさの上限を超えるので、できません";
 const BROKEN_TEXT: &str = "結合・分割できない PDF があります。ファイルは作っていません";
+/// 結合の保存。既にあるファイル（入力を含む）は上書きしない。
+pub fn write_merged(dest: &Path, bytes: &[u8]) -> Result<(), &'static str> {
+    if dest.exists() {
+        return Err(MERGE_EXISTS_TEXT);
+    }
+    write_new(dest, bytes)
+}
+
+const MERGE_EXISTS_TEXT: &str =
+    "同じ名前のファイルがあります。別の名前で保存してください。元のファイルは変えていません";
 const EXISTS_TEXT: &str =
     "保存先に同じ名前のファイルがあります。別のフォルダを選んでください。ファイルは作っていません";
 
@@ -159,7 +169,7 @@ pub fn parse_ranges(text: &str) -> Option<Vec<Range<usize>>> {
             let (a, b) = part.split_once('-').unwrap_or((part, part));
             let a: usize = a.trim().parse().ok()?;
             let b: usize = b.trim().parse().ok()?;
-            (a >= 1 && a <= b).then(|| a - 1..b)
+            (1..=b).contains(&a).then(|| a - 1..b)
         })
         .collect()
 }
@@ -200,9 +210,7 @@ fn open(path: &Path) -> Result<PageDoc, &'static str> {
 
 /// 組み直す。ファイルにはまだ書かない。開けない結果は返さない。
 pub fn run(job: &Job) -> Result<Built, &'static str> {
-    let docs: Vec<(String, PageDoc)>;
-    let breaks_signature;
-    match job {
+    let (docs, breaks_signature) = match job {
         Job::Merge { files, options } => {
             if files.len() > MAX_MERGE_INPUTS {
                 return Err(TOO_MANY_TEXT);
@@ -220,22 +228,22 @@ pub fn run(job: &Job) -> Result<Built, &'static str> {
             }
             let refs: Vec<(&str, &PageDoc)> = inputs.iter().map(|(n, d)| (n.as_str(), d)).collect();
             let (out, _) = merge_with(&refs, options).map_err(text)?;
-            breaks_signature = out.invalidates_signatures();
-            docs = vec![(String::new(), out)];
+            let signed = out.invalidates_signatures();
+            (vec![(String::new(), out)], signed)
         }
         Job::Ranges(source, _) | Job::Every(source, _) | Job::Bookmarks(source, _) => {
             let doc = open(source)?;
-            breaks_signature = doc.invalidates_signatures();
             let name = stem(source);
-            docs = match job {
+            let parts = match job {
                 Job::Ranges(_, r) => split_ranges(&doc, &name, r),
                 Job::Every(_, n) => split_every(&doc, &name, *n),
                 Job::Bookmarks(_, depth) => split_by_bookmarks(&doc, &name, *depth),
                 Job::Merge { .. } => Err(PageError::BadArgument),
             }
             .map_err(text)?;
+            (parts, doc.invalidates_signatures())
         }
-    }
+    };
     let outputs = docs
         .into_iter()
         .map(|(name, doc)| {

@@ -11,9 +11,9 @@ use ppew_ui::{panel, theme};
 
 use super::{
     Built, Dialog, Job, Kind, MERGED_TEXT, SIGNED_DETAIL, SPLIT_TEXT, SplitBy, move_file, run,
-    write_all,
+    write_all, write_merged,
 };
-use crate::page_list::{BUSY_TEXT, SAVE_FIRST_TEXT, SIGNED_TITLE, write_new};
+use crate::page_list::{BUSY_TEXT, SAVE_FIRST_TEXT, SIGNED_TITLE};
 use crate::{Field, PdfApp, State, ui_layout};
 
 impl PdfApp {
@@ -222,7 +222,7 @@ impl PdfApp {
                     if merging {
                         outputs
                             .first()
-                            .map_or(Ok(()), |(_, b)| write_new(&target, b))
+                            .map_or(Ok(()), |(_, b)| write_merged(&target, b))
                     } else {
                         write_all(&target, &outputs)
                     }

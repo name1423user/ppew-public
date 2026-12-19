@@ -61,6 +61,8 @@ fn merge_dialog_merges_splits_and_never_overwrites() {
     assert!(!merged.breaks_signature);
     assert_eq!(pages(&merged.outputs[0].1), 2);
 
+    assert_eq!(write_merged(&a, b"x"), Err(MERGE_EXISTS_TEXT));
+    assert_eq!(std::fs::read(&a).unwrap(), tiny_pdf());
     let two = dir.join("two.pdf");
     std::fs::write(&two, &merged.outputs[0].1).unwrap();
     assert_eq!(
