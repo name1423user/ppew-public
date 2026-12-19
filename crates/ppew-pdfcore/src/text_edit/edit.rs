@@ -226,6 +226,9 @@ fn measure(
         .collect())
 }
 
+/// `q` で積む描画状態（CTM・Tr・TL・文字の大きさ・横の倍率・フォント）。
+type Saved = (M, i64, f64, f64, f64, Option<Vec<u8>>);
+
 /// [`hide`] の結果。
 struct Hidden {
     content: Vec<u8>,
@@ -278,7 +281,7 @@ fn hide(
     let (mut size, mut scale) = (0.0, 1.0);
     let mut face: Option<Vec<u8>> = None;
     let mut first_face: Option<Vec<u8>> = None;
-    let mut stack: Vec<(M, i64, f64, f64, f64, Option<Vec<u8>>)> = Vec::new();
+    let mut stack: Vec<Saved> = Vec::new();
     // 開いているマーク付き内容と、消した文字を含むもの（`ops` の番号）。
     let mut marked: Vec<usize> = Vec::new();
     let mut touched: BTreeSet<usize> = BTreeSet::new();
@@ -562,8 +565,7 @@ pub fn edit_block_reporting(
         page,
         block,
         new_text,
-        TextStyle::default(),
-        FontChoice::Auto,
+        (TextStyle::default(), FontChoice::Auto),
         false,
         limits,
     )? {
@@ -596,7 +598,7 @@ pub fn edit_block_with_font(
     font: FontChoice,
     limits: &Limits,
 ) -> Result<EditResult, SaveError> {
-    edit_inner(data, page, block, new_text, style, font, true, limits)
+    edit_inner(data, page, block, new_text, (style, font), true, limits)
 }
 
 /// ブロックの文字（行をつなぐ。両側が ASCII の英数字のときだけ空白を入れる）。
@@ -653,8 +655,7 @@ pub fn replace_range(
         page,
         block,
         &text,
-        style,
-        FontChoice::Auto,
+        (style, FontChoice::Auto),
         true,
         limits,
     )
@@ -679,8 +680,7 @@ pub fn replace_text(
         page,
         block,
         &text,
-        style,
-        FontChoice::Auto,
+        (style, FontChoice::Auto),
         true,
         limits,
     )
@@ -691,8 +691,7 @@ fn edit_inner(
     page: usize,
     block: &TextBlock,
     new_text: &str,
-    style: TextStyle,
-    choice: FontChoice,
+    (style, choice): (TextStyle, FontChoice),
     enforce: bool,
     limits: &Limits,
 ) -> Result<EditResult, SaveError> {
