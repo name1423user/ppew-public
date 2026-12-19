@@ -6,15 +6,16 @@
 
 use std::path::{Path, PathBuf};
 
-use ppew_pdfcore::load::Limits;
+use ppew_pdfcore::load::{Limits, OpenError};
 use ppew_pdfcore::save::{
-    Annotation, AnnotationKind, Geometry, MAX_INK_POINTS, MAX_INK_STROKES, append_ink,
+    Annotation, AnnotationKind, Geometry, MAX_INK_POINTS, MAX_INK_STROKES, SaveError, append_ink,
 };
 
 use ppew_ui::line_input::LineInput;
 
 use crate::annotate_ui::{INK_MIN_DIST, PageGeom, make_backup, thin, write_replace};
-use crate::sign_ui::{Drag, MIN_DRAG, is_image_path};
+use crate::sign_cert_ui::ENCRYPTED_TEXT;
+use crate::sign_ui::{Drag, MIN_DRAG, is_image_path, read_capped};
 
 pub const NAME_MAX_CHARS: usize = 40;
 pub const MAX_SIGNATURES: usize = 30;
@@ -467,11 +468,10 @@ pub fn image_ext(bytes: &[u8]) -> Option<Ext> {
 
 /// 画像を読む（大きさを先に確かめる）。`max` は `Limits::default().max_input_bytes`。
 pub fn read_image(path: &Path, max: usize) -> Result<Vec<u8>, &'static str> {
-    let len = std::fs::metadata(path).map_err(|_| IMAGE_BAD)?.len();
-    if len > max as u64 {
-        return Err(IMAGE_BIG);
-    }
-    std::fs::read(path).map_err(|_| IMAGE_BAD)
+    let mut v = read_capped(path, max)
+        .map_err(|_| IMAGE_BAD)?
+        .ok_or(IMAGE_BIG)?;
+    Ok(std::mem::take(&mut *v))
 }
 
 /// 画像の中身が置けるか（形式・画素数・バイト数を pdfcore の上限で確かめる）。
@@ -563,7 +563,7 @@ pub fn place(
                 geometry: Geometry::Strokes(user.clone()),
                 ..Default::default()
             };
-            append_ink(data, &a, &user, INK_WIDTH, 1.0, &limits).map_err(|_| BROKEN_PLACE)
+            append_ink(data, &a, &user, INK_WIDTH, 1.0, &limits).map_err(place_error)
         }
         (Kind::Image { transparent, .. }, Some(bytes)) => ppew_pdfcore::save::append_image_stamp(
             data,
@@ -573,8 +573,15 @@ pub fn place(
             0.0,
             &limits,
         )
-        .map_err(|_| BROKEN_PLACE),
+        .map_err(place_error),
         _ => Err(MISSING),
+    }
+}
+
+fn place_error(e: SaveError) -> &'static str {
+    match e {
+        SaveError::Open(OpenError::Password) => ENCRYPTED_TEXT,
+        _ => BROKEN_PLACE,
     }
 }
 

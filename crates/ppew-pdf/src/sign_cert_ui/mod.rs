@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
+use ppew_pdfcore::load::OpenError;
 use ppew_pdfcore::sign::SignError;
 use ppew_ui::line_input::LineInput;
 use zeroize::Zeroizing;
@@ -17,6 +18,8 @@ pub const UNREADABLE_TEXT: &str = "証明書を読めません。パスワード
 pub const UNSUPPORTED_TEXT: &str = "この種類の鍵では署名できません";
 pub const TOO_BIG_TEXT: &str = "証明書が大きすぎます";
 pub const EXPIRED_TEXT: &str = "この証明書は有効期限が切れています";
+/// 暗号化した PDF の署名・保存で返る `Open(Password)` の文言。
+pub const ENCRYPTED_TEXT: &str = "暗号化した PDF は署名・編集できません";
 pub const FAILED_TEXT: &str = "署名の準備に失敗しました";
 pub const MASK_MAX: usize = 32;
 /// 覚えておく最近の証明書の数。
@@ -281,6 +284,7 @@ pub fn error_text(e: &SignError) -> &'static str {
         SignError::Certificate => UNREADABLE_TEXT,
         SignError::UnsupportedKey => UNSUPPORTED_TEXT,
         SignError::TooLarge(_) => TOO_BIG_TEXT,
+        SignError::Open(OpenError::Password) => ENCRYPTED_TEXT,
         _ => FAILED_TEXT,
     }
 }

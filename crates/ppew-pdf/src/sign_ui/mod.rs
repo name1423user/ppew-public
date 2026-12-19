@@ -3,17 +3,19 @@
 //! 署名は追記保存。元ファイルは控えを作ってから、一時ファイル経由で差し替える。
 //! パスワード・.p12 の中身は `Zeroizing` で持ち、ログ・文言・`Debug` に出さない。
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use ppew_pdfcore::load::Limits;
-use ppew_pdfcore::save::{Annotation, AnnotationKind, append_image_stamp};
+use ppew_pdfcore::load::{Limits, OpenError};
+use ppew_pdfcore::save::{Annotation, AnnotationKind, SaveError, append_image_stamp};
 use ppew_pdfcore::sign::{SignError, SignRequest, SignTime, read_cert_summary, sign_pdf};
 use ppew_ui::line_input::LineInput;
 use zeroize::Zeroizing;
 
 use crate::annotate_ui::{PageGeom, make_backup, write_replace};
-use crate::sign_cert_ui::{CertDialog, CertSummary, Day, Submit};
+use crate::sign_cert_ui::{CertDialog, CertSummary, Day, ENCRYPTED_TEXT, Submit};
 
+pub const KEYCHAIN_DELETE_FAILED: &str = "キーチェーンの登録を消せませんでした";
 pub const SIGNED_TEXT: &str = "署名しました";
 pub const SAVE_FIRST_TEXT: &str = "未保存の変更があります。先に保存（⌘S）してから署名してください";
 pub const NO_PATH_TEXT: &str = "パスワード付きの PDF には、まだ署名できません";
@@ -192,6 +194,21 @@ impl SignFlow {
     pub fn set_saved(&mut self, path: &Path, pw: Zeroizing<String>) {
         if self.cert.path() == Some(path) && self.stage == Stage::Setup {
             self.saved = Some(pw);
+        }
+    }
+
+    /// キーチェーンの登録を消した結果を受ける。消せたら欄での入力に戻す。
+    pub fn forgot_saved(&mut self, path: &Path, deleted: bool) {
+        if self.cert.path() != Some(path) || self.stage != Stage::Setup {
+            return;
+        }
+        if deleted {
+            self.saved = None;
+            self.cert.set_keychain(false);
+            self.focus = Focus::Password;
+            self.notice = None;
+        } else {
+            self.notice = Some(KEYCHAIN_DELETE_FAILED);
         }
     }
 
@@ -398,7 +415,10 @@ pub fn sign_and_write(job: SignJob) -> Result<(), JobError> {
         };
         let mut sign_rect = rect;
         if let Some(img) = &job.image {
-            let bytes = std::fs::read(img).map_err(|_| JobError::Io(IMAGE_TEXT))?;
+            let bytes = read_capped(img, limits.max_input_bytes)
+                .ok()
+                .flatten()
+                .ok_or(JobError::Io(IMAGE_TEXT))?;
             let (ir, tr) = split_for_image(rect);
             let stamp = Annotation {
                 kind: AnnotationKind::Stamp,
@@ -406,8 +426,13 @@ pub fn sign_and_write(job: SignJob) -> Result<(), JobError> {
                 rect: ir,
                 ..Default::default()
             };
-            data = append_image_stamp(&data, &stamp, &bytes, false, 0.0, &limits)
-                .map_err(|_| JobError::Io(IMAGE_TEXT))?;
+            data =
+                append_image_stamp(&data, &stamp, &bytes, false, 0.0, &limits).map_err(
+                    |e| match e {
+                        SaveError::Open(OpenError::Password) => JobError::Io(ENCRYPTED_TEXT),
+                        _ => JobError::Io(IMAGE_TEXT),
+                    },
+                )?;
             if field.is_none() {
                 sign_rect = tr;
             }
@@ -444,17 +469,24 @@ pub fn sign_and_write(job: SignJob) -> Result<(), JobError> {
 
 /// 大きさを先に確かめてから読む（.p12 は鍵を含むので消える入れ物に入れる）。
 fn read_limited(path: &Path, max: usize) -> Result<Zeroizing<Vec<u8>>, JobError> {
-    let len = std::fs::metadata(path)
+    read_capped(path, max)
         .map_err(|_| JobError::Io(READ_TEXT))?
-        .len();
-    if len > max as u64 {
-        return Err(JobError::Sign(SignError::TooLarge(
+        .ok_or(JobError::Sign(SignError::TooLarge(
             ppew_pdfcore::load::Limit::Input,
-        )));
+        )))
+}
+
+/// `max` バイトまで読む。超えたら `Ok(None)`。大きさの下見の後に伸びても `max + 1` で打ち切る。
+pub fn read_capped(path: &Path, max: usize) -> std::io::Result<Option<Zeroizing<Vec<u8>>>> {
+    let f = std::fs::File::open(path)?;
+    let len = f.metadata()?.len();
+    if len > max as u64 {
+        return Ok(None);
     }
-    std::fs::read(path)
-        .map(Zeroizing::new)
-        .map_err(|_| JobError::Io(READ_TEXT))
+    // 先に確保して、伸ばし直しで中身の写しが残らないようにする。
+    let mut v = Zeroizing::new(Vec::with_capacity(len as usize + 1));
+    f.take(max as u64 + 1).read_to_end(&mut v)?;
+    Ok((v.len() <= max).then_some(v))
 }
 
 /// キーチェーンの項目の名前（証明書ごと。パスワード自体は含めない）。

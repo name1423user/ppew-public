@@ -471,7 +471,7 @@
 - [ ] **PD-M4-6b** ui-reviewer: 署名・ページ一覧・文字の編集・OCR の画面｜担当 ui-review → pdf-ui｜検証 指摘の一覧
 - [x] **PD-M4-6c** security-auditor: 証明書とパスワード（保存しない・ログに出さない・使い終わったら消す・キーチェーンは選んだときだけ）、画像の署名の読み込み、書き直し保存（AC-012、SPEC:173, 161）｜担当 security → 担当｜検証 指摘の一覧（監査済み）
 - [x] **PD-M4-6e** 監査の指摘（pdfcore 分）
-- [ ] **PD-M4-6f** 監査の指摘（画面分）: sign_ui/signature_ui の画像読み込みは File::take(max+1) で（sign_ui/mod.rs:401,455・signature_ui の read_image）、パスワード欄の text_for_range は伏せ字（main.rs:1971 と password_dialog）、キーチェーンの登録を消す手段（delete_credentials）、署名の状態の横に `appended_after_signatures` の結果（この署名の後に追記がある）を出す、暗号化した PDF の署名・保存で返る `Open(Password)` は「暗号化した PDF は署名・編集できません」と出す｜担当 pdf-ui
+- [x] **PD-M4-6f** 監査の指摘（画面分）: sign_ui/signature_ui の画像読み込みは File::take(max+1) で（sign_ui/mod.rs:401,455・signature_ui の read_image）、パスワード欄の text_for_range は伏せ字（main.rs:1971 と password_dialog）、キーチェーンの登録を消す手段（delete_credentials）、署名の状態の横に `appended_after_signatures` の結果（この署名の後に追記がある）を出す、暗号化した PDF の署名・保存で返る `Open(Password)` は「暗号化した PDF は署名・編集できません」と出す｜担当 pdf-ui
 - [ ] **PD-M4-6g** 空の利用者パスワードで権限を制限した PDF でも `load::permissions()` が全部許可、`access()` が `owner: true` を返す（lopdf が /Encrypt を外すため）。SPEC:148 の案内が出ない。`access()` だけ直すと所有者パスワードを聞いても編集できない画面になるので、画面の文言と合わせて直す｜担当 pdf-engine → pdf-ui
 - [ ] **PD-M4-6d** M4 の版（G-11=A）｜担当 lead｜検証 `bash scripts/check.sh`
 
@@ -488,7 +488,7 @@
 - [ ] **PD-M5-2c** T02-c .pdf の既定アプリ登録の手順を README に（実行は人間）（AC-023、PLAN:148）｜担当 pdf-ui｜検証 `grep -n "既定" crates/ppew-pdf/README.md`（README・Info.plist・register.reg・bundle-macos.sh は済み。残り: main.rs で Finder から開く受け取り `on_open_urls`（ppew-sheets の main.rs が手本））
 - [ ] **PD-M5-2d**（D-052）2a・2b の自動保存の mutants｜担当 grader → pdf-ui｜検証 印の無い missed 0件
 - [ ] **PD-M5-3a** T03-a 開く速さ（AC-001。Windows の AC-002 は手動確認待ち）｜担当 perf｜検証 `cargo run -p ppew-pdf --release --bin pdf-bench-open -- <100ページの見本>`
-- [ ] **PD-M5-3b** T03-b メモリ: 100ページを全部1回ずつ表示して 500MB 以下（AC-028）、壊れた PDF の20種で 500MB を超えない（AC-025）。測り方（OS の計測ツールか rss の上限）を決めて PROGRESS に（PLAN:153）｜担当 perf｜検証 PROGRESS に数字
+- [ ] **PD-M5-3b** T03-b メモリ: 100ページを全部1回ずつ表示して 500MB 以下（AC-028）、壊れた PDF の20種で 500MB を超えない（AC-025）。測り方（OS の計測ツールか rss の上限）を決めて PROGRESS に。監査の指摘の描画キャッシュと lopdf 文書の重複もここで実測（PD-M5-4e2 から）（PLAN:153）｜担当 perf｜検証 PROGRESS に数字
 - [ ] **PD-M5-3c** T03-c ズーム・スクロールの更新 16ms（AC-003）、注釈・フォーム・文字の編集の入力から反映 16ms の 95 パーセンタイル（AC-030）、閲覧モードの切り替え 100ms（AC-024）｜担当 perf｜検証 PROGRESS に数字
 - [ ] **PD-M5-3d** T03-d 検索 100ページで1秒（AC-004）、OCR 1ページ3秒（AC-018、M1 の Mac）｜担当 perf｜検証 PROGRESS に数字
 - [x] **PD-M5-4a** T04-a security-auditor の全体監査（AC-025〜027、SPEC:166-175。JavaScript を実行する仕組みが無いこと、確認なしの通信 0件、添付を直接開かないこと）｜担当 security → 担当｜検証 指摘の一覧
@@ -498,7 +498,7 @@
 - [ ] **PD-M5-4e** T04-e 指摘の修正（指摘ごとに a/b/c をここに書き足す。Sheets の SH-M5-5u・5s の形）｜担当 指摘の場所の担当｜検証 各指摘の検証と `bash scripts/check.sh`
 - [x] **PD-M5-4e1** 監査の指摘（pdfcore: JBIG2・フォーム・長い文字列・アクション・描画の量）
   - [ ] 直していないもの: ページ内容・注釈・パターン・Type3 からフォームを呼ぶ回数は掛けていない（数えるのはフォームの中の呼び出しだけ。ページの内容の `Do` と受け継ぐ /Resources を数える処理が無い）／内容に直接書いた画像の JBIG2・JPX は測らない（内容の構文解析が要る）／JBIG2 の辞書セグメントは hayro の上限（1 GiB）まで／しおりの名前つき移動先の木の引き直し・添付の名前の木の共有した /Names は時間だけかかる。引き換え: /Resources の無いフォームが `Do` を使う文書は開けない
-- [ ] **PD-M5-4e2** 監査の指摘（画面）: link_confirm の GoToR は実体が通常ファイルで拡張子 .pdf かを確かめる（link_confirm/mod.rs:89-91・main.rs:513）、ppew-ui/src/link.rs:48 の URL と添付一覧の row_label で双方向制御文字を弾く（attachments.rs の is_format_char）、描画キャッシュと lopdf 文書の重複（PD-M5-3b で実測）｜担当 pdf-ui
+- [x] **PD-M5-4e2** 監査の指摘（画面）: link_confirm の GoToR は実体が通常ファイルで拡張子 .pdf かを確かめる（link_confirm/mod.rs:89-91・main.rs:513）、ppew-ui/src/link.rs:48 の URL と添付一覧の row_label で双方向制御文字を弾く（attachments.rs の is_format_char）、描画キャッシュと lopdf 文書の重複は PD-M5-3b の実測に回した（ここでは未対応）｜担当 pdf-ui
 - [ ] **PD-M5-5a** T04-f AC-001〜030 の判定（grader が check.sh を回して PROGRESS と CHECKS に記録。手動分は手動確認待ち）（SPEC:66、PLAN:155-158）｜担当 grader｜検証 `bash scripts/check.sh`
 - [ ] **PD-M5-5b** T04-g `docs/ACROBAT_PARITY.md`（Acrobat の機能一覧を「対応 / 一部 / 未対応 / 作らない」で）（SPEC:50、PLAN:157, 167）｜担当 lead（調べ物は Explore）｜検証 `ls docs/ACROBAT_PARITY.md`
 - [ ] **PD-M5-5c** T04-h `/preflight`｜担当 release｜検証 指摘 0件

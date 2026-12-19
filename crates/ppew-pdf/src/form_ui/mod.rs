@@ -290,6 +290,9 @@ pub fn save_values(data: &[u8], values: &[(String, String)]) -> Result<Vec<u8>, 
         .map_err(|e| match e {
             ppew_pdfcore::save::SaveError::ReadOnly => "読み取り専用の欄には保存できません",
             ppew_pdfcore::save::SaveError::NoGlyph(_) => "フォントにない文字があります",
+            ppew_pdfcore::save::SaveError::Open(ppew_pdfcore::load::OpenError::Password) => {
+                crate::sign_cert_ui::ENCRYPTED_TEXT
+            }
             _ => "この PDF にはフォームを保存できません",
         })
 }

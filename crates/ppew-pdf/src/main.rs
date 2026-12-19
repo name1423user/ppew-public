@@ -1119,9 +1119,14 @@ impl PdfApp {
                     }
                     if !model.changes().is_empty() {
                         out = ppew_pdfcore::save::save_changes(&out, &model, &Limits::default())
-                            .map_err(
-                                |_| "この PDF には注釈を保存できません。変更はそのまま残っています",
-                            )?;
+                            .map_err(|e| match e {
+                                ppew_pdfcore::save::SaveError::Open(
+                                    ppew_pdfcore::load::OpenError::Password,
+                                ) => sign_cert_ui::ENCRYPTED_TEXT,
+                                _ => {
+                                    "この PDF には注釈を保存できません。変更はそのまま残っています"
+                                }
+                            })?;
                     }
                     // 控えを作れなければ書き換えない（元ファイルを控えなしで上書きしない）。
                     if backup {
@@ -2031,9 +2036,22 @@ impl EntityInputHandler for PdfApp {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
+        // パスワード欄の中身は、IME などの問い合わせにも返さない。
+        let secret = match self.field {
+            Field::Password => true,
+            Field::Sign => self
+                .sign
+                .as_ref()
+                .is_some_and(|f| f.focus == sign_ui::Focus::Password),
+            _ => false,
+        };
         let (text, r) = self.active_input()?.text_for_utf16(range);
         *adjusted = Some(r);
-        Some(text)
+        Some(if secret {
+            password_dialog::mask_for_ime(&text)
+        } else {
+            text
+        })
     }
 
     fn selected_text_range(
