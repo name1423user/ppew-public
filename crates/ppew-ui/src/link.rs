@@ -10,7 +10,8 @@ pub fn confirm_open(url: &str, window: &mut Window, cx: &mut App) {
             PromptLevel::Warning,
             "このリンクは開けません",
             Some(&format!(
-                "安全のため、http・https・mailto 以外のリンクは開きません。\n{url}"
+                "安全のため、http・https・mailto 以外のリンクは開きません。\n{}",
+                url.replace(is_invisible, "")
             )),
             &[PromptButton::ok("閉じる")],
             cx,
@@ -45,7 +46,16 @@ pub fn openable(url: &str) -> bool {
         _ => false,
     };
     // 空白・制御文字が混じった URL は OS の側で別の解釈をされうるので開かない
-    ok_scheme && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+    ok_scheme
+        && !url
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || is_invisible(c))
+}
+
+/// 確認の画面の表示を偽れる文字（双方向制御・ゼロ幅・BOM など）。
+fn is_invisible(c: char) -> bool {
+    matches!(c, '\u{AD}' | '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0001}'..='\u{E007F}')
 }
 
 #[cfg(test)]
@@ -73,6 +83,8 @@ mod tests {
             "mailto:",
             "https://example.com/a b",
             "https://example.com/\n",
+            "https://example.com/\u{202E}fdp.exe",
+            "https://exa\u{200B}mple.com",
             "",
         ] {
             assert!(!openable(ng), "{ng:?}");
