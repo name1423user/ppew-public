@@ -494,3 +494,233 @@ fn sign_image_no_page_is_error() {
         Err(SaveError::NoPage)
     );
 }
+
+// ---- PD-M4-3e: mutants の漏れ塞ぎ ----
+
+/// 任意の IHDR と区画の PNG。`rows` はフィルタ 1 バイトつきの生の行。
+fn png_raw(ihdr: &[u8], extra: &[(&[u8], &[u8])], rows: &[u8]) -> Vec<u8> {
+    let mut o = b"\x89PNG\r\n\x1a\n".to_vec();
+    chunk(&mut o, b"IHDR", ihdr);
+    for (t, d) in extra {
+        chunk(&mut o, t, d);
+    }
+    chunk(&mut o, b"IDAT", &zlib(rows));
+    chunk(&mut o, b"IEND", &[]);
+    o
+}
+
+fn ihdr(w: u32, h: u32, tail: [u8; 5]) -> Vec<u8> {
+    let mut v = [w.to_be_bytes(), h.to_be_bytes()].concat();
+    v.extend(tail); // depth, color, compression, filter, interlace
+    v
+}
+
+/// (RGB, アルファ)。
+fn pixels(saved: &[u8]) -> (Vec<u8>, Option<Vec<u8>>) {
+    let d = open_lopdf(saved, "", &Limits::default()).unwrap();
+    let im = image_of(&d, &last_annot(&d));
+    let alpha = im.dict.get(b"SMask").ok().map(|r| {
+        let s = d.get_object(r.as_reference().unwrap()).unwrap();
+        s.as_stream().unwrap().get_plain_content().unwrap()
+    });
+    (im.get_plain_content().unwrap(), alpha)
+}
+
+fn ok(img: &[u8]) -> Vec<u8> {
+    put(img, false, 0.0, &Limits::default()).unwrap()
+}
+
+fn err(img: &[u8]) -> SaveError {
+    put(img, false, 0.0, &Limits::default()).unwrap_err()
+}
+
+#[test]
+fn sign_image_wrong_kind_or_long_contents_is_invalid() {
+    let img = png(2, 2, 2, red);
+    let l = Limits::default();
+    let mut note = stamp();
+    note.kind = AnnotationKind::Note;
+    let mut long = stamp();
+    long.contents = "a".repeat(2_000_000);
+    for a in [note, long] {
+        assert_eq!(
+            append_image_stamp(&fx::text_en(), &a, &img, false, 0.0, &l),
+            Err(SaveError::Invalid)
+        );
+    }
+}
+
+#[test]
+fn sign_image_input_bytes_limit_is_exact() {
+    let pad = vec![0u8; fx::text_en().len()];
+    let img = png_raw(
+        &ihdr(1, 1, [8, 2, 0, 0, 0]),
+        &[(b"teXt", &pad)],
+        &[0, 1, 2, 3],
+    );
+    let limit = |max_input_bytes| Limits {
+        max_input_bytes,
+        ..Limits::default()
+    };
+    put(&img, false, 0.0, &limit(img.len())).unwrap();
+    assert_eq!(
+        put(&img, false, 0.0, &limit(img.len() - 1)),
+        Err(SaveError::Invalid)
+    );
+}
+
+#[test]
+fn sign_image_png_zero_size_is_invalid() {
+    assert_eq!(
+        err(&png_raw(&ihdr(0, 4, [8, 2, 0, 0, 0]), &[], &[0; 4])),
+        SaveError::Invalid
+    );
+    assert_eq!(
+        err(&png_raw(&ihdr(4, 0, [8, 2, 0, 0, 0]), &[], &[])),
+        SaveError::Invalid
+    );
+}
+
+#[test]
+fn sign_image_png_all_filters_decode_exactly() {
+    let px = |x: u32, y: u32| {
+        let v = |c: u32| ((x * 7 + y * 13) * 31 ^ (c * 57 + x * y * 11)) as u8;
+        [v(0), v(1), v(2), v(3)]
+    };
+    let (rgb, alpha) = pixels(&ok(&png(4, 40, 6, px)));
+    let all: Vec<[u8; 4]> = (0..40)
+        .flat_map(|y| (0..4).map(move |x| px(x, y)))
+        .collect();
+    assert_eq!(
+        rgb,
+        all.iter()
+            .flat_map(|p| [p[0], p[1], p[2]])
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(alpha.unwrap(), all.iter().map(|p| p[3]).collect::<Vec<_>>());
+}
+
+#[test]
+fn sign_image_png_gray_and_palette() {
+    let gray = png_raw(&ihdr(2, 1, [8, 0, 0, 0, 0]), &[], &[0, 7, 200]);
+    assert_eq!(pixels(&ok(&gray)), (vec![7, 7, 7, 200, 200, 200], None));
+    let ga = png_raw(&ihdr(2, 1, [8, 4, 0, 0, 0]), &[], &[0, 7, 100, 200, 255]);
+    assert_eq!(
+        pixels(&ok(&ga)),
+        (vec![7, 7, 7, 200, 200, 200], Some(vec![100, 255]))
+    );
+    let head = ihdr(3, 1, [8, 3, 0, 0, 0]);
+    let plte = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+    let pal = |p: &[u8], rows: &[u8]| png_raw(&head, &[(b"PLTE", p)], rows);
+    assert_eq!(
+        pixels(&ok(&pal(&plte, &[0, 2, 0, 1]))).0,
+        [7, 8, 9, 1, 2, 3, 4, 5, 6]
+    );
+    ok(&pal(&[0; 768], &[0, 0, 0, 0]));
+    for bad in [&[0u8; 771][..], &[0; 4], &[]] {
+        assert_eq!(err(&pal(bad, &[0, 0, 0, 0])), SaveError::Invalid);
+    }
+}
+
+#[test]
+fn sign_image_png_header_errors_are_exact() {
+    let row = [0, 1, 2, 3];
+    let with = |tail| err(&png_raw(&ihdr(1, 1, tail), &[], &row));
+    assert_eq!(with([16, 2, 0, 0, 0]), SaveError::Unsupported);
+    assert_eq!(with([8, 2, 0, 0, 1]), SaveError::Unsupported);
+    assert_eq!(with([8, 2, 1, 0, 0]), SaveError::Invalid);
+    assert_eq!(with([8, 2, 0, 1, 0]), SaveError::Invalid);
+    let head = ihdr(1, 1, [8, 2, 0, 0, 0]);
+    assert_eq!(
+        err(&png_raw(&head, &[(b"IHDR", &head)], &row)),
+        SaveError::Invalid
+    );
+    let long = [&head[..], &[0]].concat();
+    assert_eq!(err(&png_raw(&long, &[], &row)), SaveError::Invalid);
+    // IEND より後ろは読まない。
+    let mut tail = png_raw(&head, &[], &row);
+    tail.extend([0xFF; 4]);
+    tail.extend(b"IDAT");
+    ok(&tail);
+}
+
+fn seg(m: u8, body: &[u8]) -> Vec<u8> {
+    let mut v = vec![0xFF, m];
+    v.extend((body.len() as u16 + 2).to_be_bytes());
+    v.extend(body);
+    v
+}
+
+fn sof(m: u8, precision: u8, w: u16, h: u16, comps: u8) -> Vec<u8> {
+    let mut b = vec![precision];
+    b.extend(h.to_be_bytes());
+    b.extend(w.to_be_bytes());
+    b.push(comps);
+    for i in 0..comps {
+        b.extend([i + 1, 0x11, 0]);
+    }
+    seg(m, &b)
+}
+
+fn jpg(parts: &[Vec<u8>]) -> Vec<u8> {
+    [vec![0xFF, 0xD8], parts.concat(), vec![0xFF, 0xD9]].concat()
+}
+
+#[test]
+fn sign_image_jpeg_header_is_read_exactly() {
+    let info = |img: &[u8]| {
+        let d = open_lopdf(&ok(img), "", &Limits::default()).unwrap();
+        let im = image_of(&d, &last_annot(&d));
+        let n = |k: &[u8]| im.dict.get(k).unwrap().as_i64().unwrap();
+        let cs = im.dict.get(b"ColorSpace").unwrap().as_name().unwrap();
+        (n(b"Width"), n(b"Height"), cs.to_vec())
+    };
+    assert_eq!(
+        info(&jpg(&[sof(0xC0, 8, 0x0102, 0x0304, 1)])),
+        (258, 772, b"DeviceGray".to_vec())
+    );
+    // 256 バイト以上の区画・埋め草の FF・中身の無い区画を飛び越す。
+    let skipped = jpg(&[
+        seg(0xE0, &[0; 300]),
+        vec![0xFF],
+        seg(0xE2, &[]),
+        sof(0xC0, 8, 8, 9, 3),
+    ]);
+    assert_eq!(info(&skipped), (8, 9, b"DeviceRGB".to_vec()));
+    let lossless = jpg(&[sof(0xC3, 8, 8, 8, 3), sof(0xC0, 8, 8, 8, 3)]);
+    assert_eq!(err(&lossless), SaveError::Invalid);
+    assert_eq!(err(&jpg(&[sof(0xC0, 12, 8, 8, 3)])), SaveError::Unsupported);
+    assert_eq!(err(&jpg(&[sof(0xC0, 8, 8, 8, 4)])), SaveError::Unsupported);
+}
+
+#[test]
+fn sign_image_jpeg_transparent_without_white_has_no_smask() {
+    // 一様な灰色 128 の 8x8（量子化表は全部 1、ハフマンは記号 0 だけ）。
+    let one_code = |class: u8| seg(0xC4, &[&[class, 1][..], &[0; 15], &[0]].concat());
+    let gray = jpg(&[
+        seg(0xDB, &[&[0][..], &[1; 64]].concat()),
+        sof(0xC0, 8, 8, 8, 1),
+        one_code(0x00),
+        one_code(0x10),
+        seg(0xDA, &[1, 1, 0, 0, 0x3F, 0]),
+        vec![0x3F],
+    ]);
+    let l = Limits {
+        max_stream_bytes: 8 * 8 * 4, // ちょうど
+        ..Limits::default()
+    };
+    let (rgb, alpha) = pixels(&put(&gray, true, 0.0, &l).unwrap());
+    assert_eq!(rgb, [128; 192]);
+    assert_eq!(alpha, None);
+}
+
+#[test]
+fn sign_image_oblique_rotation_bounding_rect() {
+    let saved = put(&png(2, 2, 2, red), false, 30.0, &Limits::default()).unwrap();
+    let d = open_lopdf(&saved, "", &Limits::default()).unwrap();
+    let a = last_annot(&d);
+    let r = a.get(b"Rect").unwrap().as_array().unwrap();
+    for (got, want) in r.iter().zip([91.699, 79.019, 208.301, 180.981]) {
+        assert!((got.as_float().unwrap() - want).abs() < 0.01, "{r:?}");
+    }
+}
