@@ -1699,9 +1699,9 @@ mod load_security {
         let page = |w, h| sized(1, 48, w, h);
         // 高さ未定は、帯の終わり（最後の行の番号）で決まる
         let striped = |w, h: u32| [page(w, u32::MAX), segment(2, 50, 4, &be(h - 1))].concat();
-        // 長さ未定の領域（MMR、終わりの印 00 00 と行数）の後ろのページ情報
+        // 長さ未定の領域（MMR、終わりの印 00 00 と行数）の後ろのページ情報。見出しの高さは未定の値
         let after_unknown = |w, h| {
-            let mut body = [&be(1)[..], &be(1), &[0; 9], &[1, 0, 0]].concat();
+            let mut body = [&be(2)[..], &be(u32::MAX), &[0; 9], &[1, 0, 0]].concat();
             body.extend(be(1));
             [segment(0, 38, u32::MAX, &body), page(w, h)].concat()
         };

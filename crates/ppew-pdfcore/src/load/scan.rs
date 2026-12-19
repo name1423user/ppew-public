@@ -172,8 +172,14 @@ impl Meter<'_> {
     fn jbig2(&self, mut data: &[u8]) -> Result<(), OpenError> {
         let mut pages = Vec::new();
         let mut stripes = 0;
-        while let Some((kind, body, rest)) = jbig2_segment(data) {
-            let size = be32(body, 0).zip(be32(body, 4));
+        while let Some((kind, body, rest, unknown)) = jbig2_segment(data) {
+            let mut size = be32(body, 0).zip(be32(body, 4));
+            if unknown {
+                // 長さ未定の領域の高さは、末尾の行数が正しい（見出しは未定の値でもよい）。
+                size = size
+                    .zip(be32(body, body.len() - 4))
+                    .map(|((w, _), h)| (w, h));
+            }
             match kind {
                 48 => pages.extend(size),
                 4 | 6 | 7 | 20 | 22 | 23 | 36 | 38..=40 | 42 | 43 => {
@@ -244,8 +250,8 @@ fn boxes(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
     })
 }
 
-/// JBIG2 のセグメント1つの（種類, 中身, 残り）。読み方は hayro-jbig2 の `segment.rs` と同じ。
-fn jbig2_segment(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+/// JBIG2 のセグメント1つの（種類, 中身, 残り, 長さ未定か）。読み方は hayro-jbig2 の `segment.rs` と同じ。
+fn jbig2_segment(data: &[u8]) -> Option<(u8, &[u8], &[u8], bool)> {
     let number = be32(data, 0)?;
     let flags = *data.get(4)?;
     let (count, mut at) = match data.get(5)? >> 5 {
@@ -267,13 +273,14 @@ fn jbig2_segment(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     at = at.checked_add(referred)?.checked_add(page)?;
     let length = be32(data, at)?;
     let body = data.get(at.checked_add(4)?..)?;
-    let length = if length == u64::from(u32::MAX) {
+    let unknown = length == u64::from(u32::MAX);
+    let length = if unknown {
         unknown_region_length(body)?
     } else {
         usize::try_from(length).ok()?
     };
     let (body, rest) = body.split_at_checked(length)?;
-    Some((flags & 0x3F, body, rest))
+    Some((flags & 0x3F, body, rest, unknown))
 }
 
 /// 長さ未定のセグメントは、終わりの印と行数（4 バイト）まで。
