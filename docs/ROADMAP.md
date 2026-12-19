@@ -490,10 +490,10 @@
 - [ ] **PD-M5-2b** T02-b 外での変更（3秒以内に通知、選ぶまで自動保存を止める。選択肢は Sheets と揃える D-075）、閉じるときの保存（SH-M5-5u8 の前例）（AC-023、SPEC:135）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf external_change`
 - [x] **PD-M5-2c** T02-c .pdf の既定アプリ登録の手順を README に（実行は人間）（AC-023、PLAN:148）｜担当 pdf-ui｜検証 `grep -n "既定" crates/ppew-pdf/README.md`（README・Info.plist・register.reg・bundle-macos.sh は済み。残り: main.rs で Finder から開く受け取り `on_open_urls`（ppew-sheets の main.rs が手本））（2026-12-20: `on_open_urls` も済み。実機での確認は手動確認待ち）
 - [ ] **PD-M5-2d**（D-052）2a・2b の自動保存の mutants｜担当 grader → pdf-ui｜検証 印の無い missed 0件
-- [ ] **PD-M5-3a** T03-a 開く速さ（AC-001。Windows の AC-002 は手動確認待ち）｜担当 perf｜検証 `cargo run -p ppew-pdf --release --bin pdf-bench-open -- <100ページの見本>`
-- [ ] **PD-M5-3b** T03-b メモリ: 100ページを全部1回ずつ表示して 500MB 以下（AC-028）、壊れた PDF の20種で 500MB を超えない（AC-025）。測り方（OS の計測ツールか rss の上限）を決めて PROGRESS に。監査の指摘の描画キャッシュと lopdf 文書の重複もここで実測（PD-M5-4e2 から）（PLAN:153）｜担当 perf｜検証 PROGRESS に数字
-- [ ] **PD-M5-3c** T03-c ズーム・スクロールの更新 16ms（AC-003）、注釈・フォーム・文字の編集の入力から反映 16ms の 95 パーセンタイル（AC-030）、閲覧モードの切り替え 100ms（AC-024）｜担当 perf｜検証 PROGRESS に数字
-- [ ] **PD-M5-3d** T03-d 検索 100ページで1秒（AC-004）、OCR 1ページ3秒（AC-018、M1 の Mac）｜担当 perf｜検証 PROGRESS に数字
+- [ ] ⏸ **PD-M5-3a** T03-a 開く速さ（AC-001。Windows の AC-002 は手動確認待ち）｜担当 perf｜検証 `cargo run -p ppew-pdf --release --bin pdf-bench-open -- <100ページの見本>`（⏸ Mac に Metal Toolchain が無く画面の release ビルドができない）
+- [ ] ⏸ **PD-M5-3b** T03-b メモリ: 100ページを全部1回ずつ表示して 500MB 以下（AC-028）、壊れた PDF の20種で 500MB を超えない（AC-025）。測り方（OS の計測ツールか rss の上限）を決めて PROGRESS に。監査の指摘の描画キャッシュと lopdf 文書の重複もここで実測（PD-M5-4e2 から）（PLAN:153）｜担当 perf｜検証 PROGRESS に数字（⏸ Mac に Metal Toolchain が無く画面の release ビルドができない）
+- [ ] ⏸ **PD-M5-3c** T03-c ズーム・スクロールの更新 16ms（AC-003）、注釈・フォーム・文字の編集の入力から反映 16ms の 95 パーセンタイル（AC-030）、閲覧モードの切り替え 100ms（AC-024）｜担当 perf｜検証 PROGRESS に数字（⏸ Mac に Metal Toolchain が無く画面の release ビルドができない）
+- [ ] ⏸ **PD-M5-3d** T03-d 検索 100ページで1秒（AC-004）、OCR 1ページ3秒（AC-018、M1 の Mac）｜担当 perf｜検証 PROGRESS に数字（⏸ Mac に Metal Toolchain が無く画面の release ビルドができない）
 - [x] **PD-M5-4a** T04-a security-auditor の全体監査（AC-025〜027、SPEC:166-175。JavaScript を実行する仕組みが無いこと、確認なしの通信 0件、添付を直接開かないこと）｜担当 security → 担当｜検証 指摘の一覧
 - [ ] **PD-M5-4b** T04-b ui-reviewer の全体監査（SPEC:9章、AC-029）｜担当 ui-review → pdf-ui｜検証 指摘の一覧
 - [ ] **PD-M5-4c** T04-c release-auditor（`/preflight` の前の確認）｜担当 release → 担当｜検証 指摘の一覧
