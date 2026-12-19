@@ -6,7 +6,7 @@ use ppew_ui::{panel, theme};
 use super::{Action, EMPTY_HINT, Kind, READER_HINT, Row};
 use crate::{PdfApp, State, annotate_ui, ui_layout};
 
-fn rows(mut p: gpui::Div, rows: Vec<Row>) -> gpui::Div {
+fn rows<E: ParentElement>(mut p: E, rows: Vec<Row>) -> E {
     for r in rows {
         p = match r {
             Row::Item(k, v) => p.child(panel::hint(format!("{k}: {v}"))),
@@ -83,7 +83,21 @@ impl PdfApp {
             }
             Kind::Signature | Kind::TextBlock => {}
         }
-        self.footer(p, kind, cx)
+        let p = self.footer(p, kind, cx);
+        if self.signatures.is_empty() {
+            return p;
+        }
+        p.child(panel::heading("署名")).child(rows(
+            div()
+                .id("sig-check")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap_1(),
+            self.signatures.clone(),
+        ))
     }
 
     fn annotation_controls(

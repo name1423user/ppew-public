@@ -455,7 +455,7 @@
 - [ ] **PD-M4-1c** 外部ツールで確かめる: 画面の流れで署名した PDF を `pdfsig` で（Acrobat は手動確認待ち）｜担当 grader｜検証 PROGRESS に結果
 - [x] **PD-M4-2a** T01-c 画像の署名（PNG・JPEG、背景の透明化）と手書きの線をページに置く関数（画像も外部入力なので上限つき）（AC-013、SPEC:125）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore sign_image`（済。PNG は 8 ビット・非インターレースのみ、JPEG は透明化不可＝デコーダ依存が要る。手書きは append_ink）
 - [x] **PD-M4-2b** T01-d 手書き（マウス・トラックパッド・ペン）・画像の署名の登録（設定の場所 SPEC:158）と配置｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf signature_ui`
-- [ ] **PD-M4-2c** T01-e 署名の検証結果の表示（署名ごとに「有効 / 署名後に変更あり / 確認できない」と署名者・日時、署名欄の状態）（AC-011、SPEC:123, 222）｜担当 pdf-ui｜検証 同上
+- [x] **PD-M4-2c** T01-e 署名の検証結果の表示（署名ごとに「有効 / 署名後に変更あり / 確認できない」と署名者・日時、署名欄の状態）（AC-011、SPEC:123, 222）｜担当 pdf-ui｜検証 同上（2026-12-19 済み: 右パネル「署名」。検証は `signature_ui`。信頼する根が無いので正しい署名も「確認できない」（注記つき）。パスワード付き PDF は検証できない。閲覧モード・幅1280未満で右パネルを閉じているときは見えない。目視は手動確認待ち）
 - [x] **PD-M4-3a** T02-a ページの並べ替え・回転・削除・空白ページと他 PDF のページの挿入・抽出（新しい PDF に）。しおりとリンクは残ったページについて保つ（AC-014、SPEC:126、PLAN:127-129）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore page_ops`
 - [x] **PD-M4-3b** T02-b 結合、範囲・ページ数・しおりごとの分割（AC-015、SPEC:127）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore merge_split`
 - [ ] **PD-M4-3c** T02-c 画面: ページ一覧のドラッグで並べ替え、右クリックで回転・削除・挿入・抽出（SPEC:103）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf page_list`（案）
