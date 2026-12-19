@@ -11,7 +11,7 @@ use crate::font_embed::{append_font, embed_subset};
 use crate::load::{Limit, Limits, OpenError, open_lopdf};
 use crate::save::SaveError;
 
-static FONT: &[u8] = include_bytes!("../../../assets/fonts/NotoSansJP-wght.ttf");
+pub(crate) static FONT: &[u8] = include_bytes!("../../../assets/fonts/NotoSansJP-wght.ttf");
 
 /// OCR が返した1行。座標はページの左上が原点・下向きが正・単位は pt。
 #[derive(Debug, Clone, PartialEq)]

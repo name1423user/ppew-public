@@ -9,7 +9,7 @@ use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::vello_cpu::{Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit};
 use hayro::{RenderCache, RenderSettings};
 use hayro_interpret::font::GlyphRun;
-use hayro_interpret::hayro_syntax::page::Page;
+use hayro_interpret::hayro_syntax::page::{Page, Rotation};
 use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
     InterpreterCache, InterpreterSettings, SoftMask, TransformExt, interpret_page,
@@ -38,6 +38,37 @@ pub struct Tile {
 pub fn page_size(pdf: &Pdf, index: usize, scale: f32) -> Result<(u32, u32), OpenError> {
     let page = pdf.pages().get(index).ok_or(OpenError::Invalid)?;
     size_of(page, scale)
+}
+
+/// ページの用紙の幾何（画面が表示の点と用紙の座標を行き来するのに使う）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageGeometry {
+    /// 見える範囲（CropBox と MediaBox の重なり）の左下。
+    pub origin: [f32; 2],
+    /// 回転する前の幅と高さ（ポイント）。
+    pub width: f32,
+    pub height: f32,
+    /// `/Rotate`（0・90・180・270、時計回り）。
+    pub rotation: i32,
+}
+
+pub fn page_geometry(pdf: &Pdf, index: usize) -> Result<PageGeometry, OpenError> {
+    guard(|| {
+        let page = pdf.pages().get(index).ok_or(OpenError::Invalid)?;
+        let b = page.intersected_crop_box();
+        let (width, height) = page.base_dimensions();
+        Ok(PageGeometry {
+            origin: [b.x0 as f32, b.y0 as f32],
+            width,
+            height,
+            rotation: match page.rotation() {
+                Rotation::None => 0,
+                Rotation::Horizontal => 90,
+                Rotation::Flipped => 180,
+                Rotation::FlippedHorizontal => 270,
+            },
+        })
+    })
 }
 
 fn size_of(page: &Page<'_>, scale: f32) -> Result<(u32, u32), OpenError> {
