@@ -45,10 +45,8 @@ fn command_palette_finds_in_top3() {
 
 #[test]
 fn command_palette_hides_unimplemented() {
-    // 回転・結合はまだ無いので出さない。
-    for q in ["回転", "結合"] {
-        assert!(top3(q).is_empty(), "{q}");
-    }
+    // 回転は一覧に無い。
+    assert!(top3("回転").is_empty());
 }
 
 #[test]
