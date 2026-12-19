@@ -584,7 +584,7 @@ fn sign_image_png_zero_size_is_invalid() {
 #[test]
 fn sign_image_png_all_filters_decode_exactly() {
     let px = |x: u32, y: u32| {
-        let v = |c: u32| ((x * 7 + y * 13) * 31 ^ (c * 57 + x * y * 11)) as u8;
+        let v = |c: u32| (((x * 7 + y * 13) * 31) ^ (c * 57 + x * y * 11)) as u8;
         [v(0), v(1), v(2), v(3)]
     };
     let (rgb, alpha) = pixels(&ok(&png(4, 40, 6, px)));

@@ -436,6 +436,7 @@ fn flatten(doc: &mut Document, limits: &Limits) -> Result<(ObjectId, Vec<ObjectI
                     .ok_or(OpenError::Invalid)?;
                 for k in kids.iter().rev() {
                     let kid = k.as_reference().map_err(|_| OpenError::Invalid)?;
+                    // mutants: equivalent — 同じ深さの上限を手前の `open_lopdf` の下見が先に断る
                     stack.push((kid, inherited.clone(), depth + 1));
                 }
             }

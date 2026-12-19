@@ -654,8 +654,11 @@ mod page_ops {
         let data = edited(|d| {
             let id = id_of(d, 0);
             let page = d.get_dictionary_mut(id).unwrap();
-            page.set("Rotate", Object::Real(90.0));
+            page.set("Rotate", Object::Real(90.5));
         });
+        let d = read(&data);
+        let rotate = d.get_dictionary(id_of(&d, 0)).unwrap().get(b"Rotate");
+        assert!(matches!(rotate, Ok(Object::Real(_))));
         let mut p = open(&data);
         p.rotate(&[0], 90).unwrap();
         assert_eq!(rotates(&p.into_bytes().unwrap())[0], Some(180));
