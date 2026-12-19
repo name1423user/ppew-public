@@ -65,16 +65,17 @@ fn hide(content: &[u8], block: &TextBlock, height: f64) -> Result<(Vec<u8>, usiz
         })
     };
     let (mut ctm, mut tm, mut tlm, mut lead, mut tr) = (ID, ID, ID, 0.0, 0i64);
-    let mut stack: Vec<(M, i64)> = Vec::new();
+    let mut stack: Vec<(M, i64, f64)> = Vec::new();
     let mut out: Vec<(Operation, Option<i64>)> = Vec::with_capacity(ops.len());
     let op = |name: &str, operands: Vec<Object>| Operation::new(name, operands);
     for o in ops {
         let n = nums(&o.operands);
         match (o.operator.as_str(), n.as_slice()) {
-            ("q", _) => stack.push((ctm, tr)),
+            // TL も描画状態の一部なので q/Q で戻る。
+            ("q", _) => stack.push((ctm, tr, lead)),
             ("Q", _) => {
-                if let Some((c, r)) = stack.pop() {
-                    (ctm, tr) = (c, r);
+                if let Some(saved) = stack.pop() {
+                    (ctm, tr, lead) = saved;
                 }
             }
             ("cm", &[a, b, c, d, e, f]) => ctm = mul([a, b, c, d, e, f], ctm),
@@ -122,6 +123,10 @@ fn hide(content: &[u8], block: &TextBlock, height: f64) -> Result<(Vec<u8>, usiz
                 _ => None,
             })
             .unwrap_or(true);
+        // `aw ac string "` は Tw・Tc も設定するので、取り除いても残す。
+        if let ("\"", [aw, ac, _]) = (o.operator.as_str(), o.operands.as_slice()) {
+            result.extend([op("Tw", vec![aw.clone()]), op("Tc", vec![ac.clone()])]);
+        }
         if next_line {
             result.push(op("T*", vec![]));
         }
@@ -350,7 +355,7 @@ fn edit_inner(
         return Err(SaveError::Invalid);
     }
     let single = block.unit == EditUnit::SingleLine;
-    if !(size.is_finite() && size > 0.0) || (single && new_text.contains('\n')) {
+    if single && new_text.contains('\n') {
         return Err(SaveError::Invalid);
     }
     if new_text.chars().count() > limits.max_text_chars {
@@ -445,4 +450,107 @@ fn edit_inner(
         substituted_font: true,
         notice: single.then_some(super::SINGLE_LINE_NOTICE),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text_edit::TextLine;
+
+    #[test]
+    fn mul_is_row_vector_product() {
+        let a = [2.0, 3.0, 5.0, 7.0, 11.0, 13.0];
+        let b = [17.0, 19.0, 23.0, 29.0, 31.0, 37.0];
+        assert_eq!(mul(a, b), [103.0, 125.0, 246.0, 298.0, 517.0, 623.0]);
+    }
+
+    /// 基線 100（下から 700）・大きさ 10・x 50〜150 の1行、ページの高さ 800。
+    fn block() -> TextBlock {
+        TextBlock {
+            unit: EditUnit::Paragraph,
+            lines: vec![TextLine {
+                text: "x".into(),
+                x0: 50.0,
+                x1: 150.0,
+                baseline: 100.0,
+                font_size: 10.0,
+            }],
+        }
+    }
+
+    fn run(content: &str) -> (Vec<u8>, usize) {
+        hide(content.as_bytes(), &block(), 800.0).unwrap()
+    }
+
+    #[test]
+    fn hide_hits_only_within_tolerance() {
+        for (x, y, n) in [
+            (50.0, 696.6, 1),
+            (50.0, 696.4, 0),
+            (50.0, 703.4, 1),
+            (49.5, 700.0, 1),
+            (48.5, 700.0, 0),
+            (150.5, 700.0, 1),
+            (151.5, 700.0, 0),
+        ] {
+            let c = format!("BT 1 0 0 1 {x} {y} Tm (a) Tj ET");
+            assert_eq!(run(&c).1, n, "{x} {y}");
+        }
+    }
+
+    #[test]
+    fn hide_follows_positioning_operators() {
+        // どれも文字の位置が (50, 700) になる。
+        for c in [
+            "q 1 0 0 1 500 0 cm Q BT 1 0 0 1 50 700 Tm (a) Tj ET",
+            "1 0 0 1 50 0 cm BT 1 0 0 1 0 700 Tm (a) Tj ET",
+            "BT 1 0 0 1 50 732 Tm 0 -16 TD T* (a) Tj ET",
+            "BT 16 TL 50 716 Td T* (a) Tj ET",
+            "BT 16 TL 50 716 Td 0 0 Td T* (a) Tj ET",
+            "BT 16 TL 50 716 Td (a) ' ET",
+            "BT 16 TL q 40 TL Q 50 716 Td T* (a) Tj ET",
+        ] {
+            assert_eq!(run(c).1, 1, "{c}");
+        }
+    }
+
+    fn normalized(content: &str) -> String {
+        let c = Content::decode(content.as_bytes()).unwrap();
+        String::from_utf8(c.encode().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn hide_removes_or_wraps_exactly() {
+        // 次が Tj なら不可視で残し（Tr は元の値に戻す）、位置の指定や ET なら消す。
+        let (out, n) = run("BT 1 0 0 1 50 700 Tm 1 Tr (a) Tj (b) Tj ET \
+             q 2 Tr Q BT 1 0 0 1 50 700 Tm (c) Tj 0 -100 Td (d) Tj ET");
+        assert_eq!(n, 3);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            normalized(
+                "BT 1 0 0 1 50 700 Tm 1 Tr 3 Tr (a) Tj 1 Tr ET \
+                 q 2 Tr Q BT 1 0 0 1 50 700 Tm 0 -100 Td (d) Tj ET"
+            )
+        );
+    }
+
+    #[test]
+    fn hide_keeps_spacing_set_by_the_quote_operator() {
+        let (out, _) = run("BT 16 TL 50 716 Td 3 1 (a) \" (b) Tj ET");
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            normalized("BT 16 TL 50 716 Td 3 Tw 1 Tc T* 3 Tr (a) Tj 0 Tr ET")
+        );
+    }
+
+    #[test]
+    fn wrap_breaks_only_past_the_width() {
+        let font = embed_subset(FONT, "NotoSansJP-Regular", "a").unwrap();
+        let a = font.advance('a').unwrap() as f64;
+        assert_eq!(wrap(&font, "aaa", 1000.0, |_| 2.0 * a), ["aa", "a"]);
+        assert_eq!(
+            wrap(&font, "aaa", 1000.0, |_| 2.0 * a - 1.0),
+            ["a", "a", "a"]
+        );
+    }
 }
