@@ -1,0 +1,70 @@
+# fuzz（cargo-fuzz）を GitHub で回す（PD-M5-4d。Mac では回さない＝D-102）。手動だけ。
+# 起動: gh workflow run fuzz.yml -f max_total_time=600
+# 種は自作のスクリプトが作るものだけなので、落ちたときの入力（artifacts）は成果物に上げる。
+name: fuzz
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_total_time:
+        description: "入口ごとの秒数"
+        required: false
+        default: "600"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  fuzz:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: open_pdf_hayro, rss: 500 }
+          - { target: open_pdf_lopdf, rss: 500 }
+          - { target: pdf_m2_read, rss: 500 }
+          - { target: pdf_m2_search, rss: 500 }
+          - { target: open_xlsx_bytes, rss: 2048 }
+          - { target: load_pptx, rss: 500 }
+          - { target: open_package, rss: 500 }
+          - { target: open_ppt, rss: 500 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 系のライブラリ（parley の fontconfig）
+        run: sudo apt-get update -q && sudo apt-get install -y -q libfontconfig1-dev pkg-config
+      - name: Rust nightly（libFuzzer に要る。rust-toolchain.toml は +nightly で上書き）
+        run: rustup toolchain install nightly --profile minimal
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-fuzz
+      - name: 種
+        run: |
+          python3 crates/ppew-core/fuzz/make_pdf_corpus.py
+          python3 crates/ppew-core/fuzz/make_xlsx_corpus.py
+      - name: cargo fuzz
+        working-directory: crates/ppew-core
+        env:
+          TARGET: ${{ matrix.target }}
+          RSS: ${{ matrix.rss }}
+          SECONDS_PER_TARGET: ${{ inputs.max_total_time }}
+        run: |
+          [[ "$SECONDS_PER_TARGET" =~ ^[1-9][0-9]*$ ]] || { echo "max_total_time は正の整数"; exit 1; }
+          cargo +nightly fuzz run "$TARGET" -- \
+            -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb="$RSS" -max_len=1048576
+      - name: 落ちた入力
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: crates/ppew-core/fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: ignore
+          retention-days: 14

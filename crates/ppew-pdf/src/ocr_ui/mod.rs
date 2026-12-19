@@ -164,9 +164,7 @@ pub fn process(
 /// 終わったあとの案内。
 pub fn summary(added: usize, skipped: usize, failed: usize) -> String {
     let mut text = if added > 0 {
-        format!(
-            "{added} ページに文字の層を足しました（変更前は控えに残しています。このアプリの検索にはまだ当たりません）"
-        )
+        format!("{added} ページに文字の層を足しました（変更前は控えに残しています）")
     } else {
         "文字の層を足すページはありませんでした".to_string()
     };
