@@ -465,7 +465,7 @@
 - [ ] **PD-M4-4b** T03-b 文字の編集の画面（「段落からあふれます」「この部分は1行ずつの編集になります」、代わりのフォントで入れた通知。入力から反映まで 16ms の形で）（AC-016・017・030、SPEC:128-129, 149）（C-11）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf text_edit_ui`（案）
 - [ ] **PD-M4-4c** 外部ツールで確かめる: 文字を足した PDF を `pdftotext`・`pdffonts` で（足した文字が取り出せる・代わりのフォントが埋め込まれている）。Acrobat は手動確認待ち｜担当 grader｜検証 PROGRESS に結果
 - [ ] **PD-M4-5a** T04-a OCR の画面（言語 日本語・英語の選択、進み具合、OCR 中の状態）（AC-018、SPEC:130, 222、PLAN:135-137）（C-11）｜担当 pdf-ui｜検証 `cargo test -p ppew-ocr`、`cargo test -p ppew-pdf ocr_ui`（案）
-- [ ] **PD-M4-5b** T04-b Windows で日本語の OCR が使えないことを返す API と、画面の案内「日本語の文字認識には Windows の日本語言語パックが必要です」（SPEC:130, 152）｜担当 pdf-ocr → pdf-ui｜検証 `cargo check --target x86_64-pc-windows-gnu -p ppew-ocr -p ppew-pdf`
+- [ ] **PD-M4-5b** T04-b Windows で日本語の OCR が使えないことを返す API と、画面の案内「日本語の文字認識には Windows の日本語言語パックが必要です」（SPEC:130, 152）｜担当 pdf-ocr → pdf-ui｜検証 `cargo check --target x86_64-pc-windows-gnu -p ppew-ocr -p ppew-pdf`。API 済み（画面は未。`recognize` が `Error::NoJapanese` を返す）
 - [ ] **PD-M4-6a** M4 の検証: check.sh・CHECKS｜担当 grader｜検証 `bash scripts/check.sh`
 - [ ] **PD-M4-6b** ui-reviewer: 署名・ページ一覧・文字の編集・OCR の画面｜担当 ui-review → pdf-ui｜検証 指摘の一覧
 - [ ] **PD-M4-6c** security-auditor: 証明書とパスワード（保存しない・ログに出さない・使い終わったら消す・キーチェーンは選んだときだけ）、画像の署名の読み込み、書き直し保存（AC-012、SPEC:173, 161）｜担当 security → 担当｜検証 指摘の一覧

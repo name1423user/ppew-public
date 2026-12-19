@@ -50,3 +50,12 @@ fn ocr_unsupported() {
         Some(ppew_ocr::Error::Unsupported)
     );
 }
+
+/// 画面はこのエラーをそのまま案内に出せる（SPEC 5章の文言）。
+#[test]
+fn ocr_no_japanese_message() {
+    assert_eq!(
+        ppew_ocr::Error::NoJapanese.to_string(),
+        "日本語の文字認識には Windows の日本語言語パックが必要です"
+    );
+}

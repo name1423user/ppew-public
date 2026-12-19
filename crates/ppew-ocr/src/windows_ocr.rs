@@ -104,6 +104,11 @@ mod tests {
             .collect();
         let mut log = std::io::stderr();
         let _ = writeln!(log, "PROBE OCR の言語: {tags:?}");
+        // 日本語が無い環境（CI の windows は en-US だけ）では、呼び出し側が区別できるエラーになる
+        if !tags.iter().any(|t| t.starts_with("ja")) {
+            let result = recognize(include_bytes!("../tests/ocr_japanese.png"));
+            assert_eq!(result.err(), Some(Error::NoJapanese));
+        }
         let Some(tag) = tags.iter().find(|t| t.starts_with("en")).or(tags.first()) else {
             let _ = writeln!(log, "PROBE 言語パックが無いので RecognizeAsync は試せない");
             return;
