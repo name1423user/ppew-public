@@ -1,4 +1,4 @@
-use ppew_pdfcore::text_edit::EditUnit;
+use ppew_pdfcore::text_edit::{EditUnit, FontChoice};
 
 use super::*;
 use crate::sign_ui::tests::{job, make_p12, tmp_dir};
@@ -58,19 +58,32 @@ fn text_edit_ui_hit_finds_the_block_under_the_point() {
 fn text_edit_ui_apply_rewrites_or_reports() {
     let dir = tmp_dir("text_edit_apply");
     let (data, b) = opened(&dir, &text_pdf(PARA));
-    let same = apply(&data, 0, &b[0], &block_text(&b[0]), style());
+    let same = apply(
+        &data,
+        0,
+        &b[0],
+        &block_text(&b[0]),
+        style(),
+        FontChoice::Auto,
+    );
     assert!(matches!(same, Ok(Applied::Same)));
     let long = "word ".repeat(80);
-    let over = apply(&data, 0, &b[0], &long, style());
+    let over = apply(&data, 0, &b[0], &long, style(), FontChoice::Auto);
     assert!(matches!(over, Ok(Applied::Overflow)));
     assert_eq!(
-        apply(&data, 0, &b[0], "a\u{FFFD}", style()).unwrap_err(),
+        apply(&data, 0, &b[0], "a\u{FFFD}", style(), FontChoice::Auto).unwrap_err(),
         UNREADABLE_TEXT
     );
-    let Ok(Applied::Built { bytes, signed, .. }) = apply(&data, 0, &b[0], "short", style()) else {
+    let Ok(Applied::Built { bytes, signed, .. }) =
+        apply(&data, 0, &b[0], "short", style(), FontChoice::Auto)
+    else {
         panic!("適用できない");
     };
     assert!(!signed);
+    // 文字が同じでも、フォントを選べば書き直す。
+    let same_text = block_text(&b[0]);
+    let bold = apply(&data, 0, &b[0], &same_text, style(), FontChoice::Bold);
+    assert!(matches!(bold, Ok(Applied::Built { .. })));
     // 書き直し保存なので、古い文字は残らない。
     let (_, after) = opened(&dir, &bytes);
     assert_eq!(after.len(), 1);
@@ -97,7 +110,7 @@ fn text_edit_ui_signature_warning_on_signed_pdf() {
     crate::sign_ui::sign_and_write(j).unwrap();
     let (data, b) = load(&path, 0).unwrap();
     let i = hit(&b, [60.0, 58.0]).unwrap();
-    let built = apply(&data, 0, &b[i], "short", style()).unwrap();
+    let built = apply(&data, 0, &b[i], "short", style(), FontChoice::Auto).unwrap();
     assert!(matches!(built, Applied::Built { signed: true, .. }));
     let _ = std::fs::remove_dir_all(dir);
 }

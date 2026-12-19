@@ -542,6 +542,7 @@ impl PdfApp {
                     Ok(page_view::Opened::Doc(doc)) => {
                         app.base = Some(Arc::clone(&doc.bytes));
                         app.annot.init_pages(&doc.sizes);
+                        app.annot.model.annotations = doc.annotations.clone();
                         State::Ready(Box::new(Viewer::new(doc)))
                     }
                     Ok(page_view::Opened::Locked(data)) => {
@@ -782,6 +783,7 @@ impl PdfApp {
                 self.base = Some(Arc::clone(&doc.bytes));
                 self.annot = annotate_ui::AnnotState::default();
                 self.annot.init_pages(&doc.sizes);
+                self.annot.model.annotations = doc.annotations.clone();
                 self.state = State::Ready(Box::new(Viewer::new(doc)));
                 self.field = Field::None;
                 self.load_outline(cx);
@@ -1384,7 +1386,7 @@ impl PdfApp {
         ))
     }
 
-    /// 道具を選んでいないとき、現在のページの新規注釈を順に選ぶ（`]` / `[`）。
+    /// 道具を選んでいないとき、現在のページの注釈を順に選ぶ（`]` / `[`）。
     fn select_step(&mut self, forward: bool, cx: &mut Context<Self>) {
         let State::Ready(v) = &self.state else {
             return;
@@ -1850,6 +1852,10 @@ impl PdfApp {
     /// ファイルを直接書き換える操作の後: 編集の状態を作り直す。`base` は開き直した中身（開けなければ None）。
     fn rebase(&mut self, base: Option<Arc<Vec<u8>>>) {
         self.annot.saved();
+        // 書き換えた後の中身（`base`）にある注釈を読み直す。自動保存の後は `base` が変わらないので読み直さない。
+        if let (Some(_), State::Ready(v)) = (&base, &self.state) {
+            self.annot.model.annotations = v.doc.annotations.clone();
+        }
         self.form.values.clear();
         self.form.saved.clear();
         self.base = base;
@@ -1902,8 +1908,11 @@ impl PdfApp {
             .filter(|(_, e)| {
                 e.value.page == b.page && e.change != ppew_pdfcore::model::Change::Deleted
             })
-            // 画像に描かれているものは、選んだものだけ枠を出す。
-            .filter(|(i, _)| self.annot.edits != self.shown || self.annot.selected == Some(*i))
+            // 画像に描かれているもの（元からある注釈も）は、選んだものだけ枠を出す。
+            .filter(|(i, e)| {
+                let pending = e.change != ppew_pdfcore::model::Change::Unchanged;
+                (pending && self.annot.edits != self.shown) || self.annot.selected == Some(*i)
+            })
             .map(|(i, e)| {
                 let mut r = e.value.rect;
                 if let Some(m) = self.annot.moving.filter(|m| m.index == i) {

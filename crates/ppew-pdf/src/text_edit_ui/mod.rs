@@ -7,7 +7,8 @@ use std::sync::Arc;
 use ppew_pdfcore::load::{Limits, OpenError, open_hayro};
 use ppew_pdfcore::save::{SaveError, SaveRequest, save_document};
 use ppew_pdfcore::text_edit::{
-    EditResult, TextBlock, TextStyle, block_text, edit_block_checked, page_text_blocks,
+    EditResult, FontChoice, TextBlock, TextStyle, block_text, edit_block_with_font,
+    page_text_blocks,
 };
 
 use crate::page_list::read_pdf;
@@ -16,7 +17,7 @@ mod view;
 pub use view::Ui;
 
 pub const OVERFLOW_TEXT: &str = "段落からあふれます";
-pub const DONE_TEXT: &str = "文字を変更しました。代わりのフォント（Noto Sans JP）で入れました（変更前は控えに残しています）";
+pub const DONE_TEXT: &str = "文字を変更しました。元のフォントではなく同梱の Noto Sans JP で入れました（変更前は控えに残しています）";
 pub const PICK_HINT: &str = "文字の編集: 直したい段落を押してください";
 pub const NO_TEXT_HINT: &str = "そこには編集できる文字がありません";
 pub const UNAPPLIED_HINT: &str = "先に「適用」か「やめる」を押してください";
@@ -78,8 +79,9 @@ pub fn apply(
     block: &TextBlock,
     text: &str,
     style: TextStyle,
+    font: FontChoice,
 ) -> Result<Applied, &'static str> {
-    if text == block_text(block) && style == TextStyle::default() {
+    if text == block_text(block) && style == TextStyle::default() && font == FontChoice::Auto {
         return Ok(Applied::Same);
     }
     // 読めない字をそのまま書き直すと、元の字が失われる。
@@ -91,11 +93,12 @@ pub fn apply(
         SaveError::Open(OpenError::Password) => NO_PATH_TEXT,
         _ => UNSUPPORTED_TEXT,
     };
-    let (edited, notice) =
-        match edit_block_checked(data, page, block, text, style, &limits).map_err(failed)? {
-            EditResult::Overflow { .. } => return Ok(Applied::Overflow),
-            EditResult::Applied(o) => (o.bytes, o.notice),
-        };
+    let (edited, notice) = match edit_block_with_font(data, page, block, text, style, font, &limits)
+        .map_err(failed)?
+    {
+        EditResult::Overflow { .. } => return Ok(Applied::Overflow),
+        EditResult::Applied(o) => (o.bytes, o.notice),
+    };
     let saved = save_document(SaveRequest::Text(&edited), &limits).map_err(failed)?;
     Ok(Applied::Built {
         bytes: saved.bytes,
