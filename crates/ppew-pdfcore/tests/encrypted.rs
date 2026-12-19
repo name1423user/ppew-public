@@ -208,7 +208,20 @@ fn with_user(user: &str, perms: Permissions, method: Method) -> Vec<u8> {
             user_password: user,
             permissions: perms,
         },
-        _ => EncryptionVersion::V2 {
+        Method::Aes128 => EncryptionVersion::V4 {
+            document: &doc,
+            encrypt_metadata: true,
+            crypt_filters: BTreeMap::from([(
+                b"StdCF".to_vec(),
+                Arc::new(Aes128CryptFilter) as Arc<dyn CryptFilter>,
+            )]),
+            stream_filter: b"StdCF".to_vec(),
+            string_filter: b"StdCF".to_vec(),
+            owner_password: "owner",
+            user_password: user,
+            permissions: perms,
+        },
+        Method::Rc4 => EncryptionVersion::V2 {
             document: &doc,
             owner_password: "owner",
             user_password: user,
@@ -403,7 +416,7 @@ fn encrypted_read_helpers_decrypt_outline_actions_attachments() {
 /// 利用者パスワードが空だと lopdf が勝手に復号するが、権限は /P のまま（SPEC:148）。
 #[test]
 fn encrypted_empty_user_password_keeps_the_restrictions() {
-    for method in [Method::Rc4, Method::Aes256] {
+    for method in [Method::Rc4, Method::Aes128, Method::Aes256] {
         let data = with_user("", Permissions::PRINTABLE, method);
         let p = permissions(&data, &Limits::default()).unwrap();
         assert!(p.print && !p.edit && !p.annotate && !p.can_edit(), "{p:?}");

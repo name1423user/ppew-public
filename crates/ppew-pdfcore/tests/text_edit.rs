@@ -203,6 +203,30 @@ fn text_edit_removes_text_and_keeps_following_text_in_place() {
 }
 
 #[test]
+fn text_edit_removes_two_runs_in_the_middle_of_a_chain() {
+    // 下見の2件目以降と、1つの続きの中の2つの削除。
+    let src = fx::text_page(
+        "BT /F1 12 Tf 50 780 Td (keep) Tj [-20000] TJ (sec) Tj (ret) Tj [-20000] TJ (after) Tj ET\n",
+    );
+    let b = blocks(&src);
+    let target = b.iter().find(|b| b.lines[0].text == "secret").unwrap();
+    let out = edit_block_reporting(&src, 0, target, "", &Limits::default()).unwrap();
+    assert_eq!(out.notice.filter(|n| *n == RESIDUE_NOTICE), None);
+    let c = page_content(&out.bytes);
+    assert!(
+        !c.contains("(sec)") && !c.contains("(ret)") && !c.contains("3 Tr"),
+        "{c}"
+    );
+    for t in ["keep", "after"] {
+        let (a, z) = (at(&src, t), at(&out.bytes, t));
+        assert!(
+            (a.0 - z.0).abs() < 0.01 && (a.1 - z.1).abs() < 0.01,
+            "{t}: {a:?} {z:?}"
+        );
+    }
+}
+
+#[test]
 fn text_edit_removes_the_later_part_of_a_chain() {
     let src = fx::text_page("BT /F1 12 Tf 50 780 Td (first) Tj [-20000] TJ (second) Tj ET\n");
     let b = blocks(&src);
