@@ -586,3 +586,14 @@ fn text_edit_leading_is_restored_by_q() {
     let after: Vec<String> = lines(&out).into_iter().map(|l| l.text).collect();
     assert_eq!(after, ["x", "other"]);
 }
+
+#[test]
+fn text_edit_one_line_paragraph_leading_is_1_2_times_size() {
+    let src = fx::text_page(&fx::lines_at(50, 780, 12, 16, &P1[..1]));
+    let mut b = blocks(&src).remove(0);
+    b.unit = EditUnit::Paragraph;
+    let out = edit_block(&src, 0, &b, "x\ny", &Limits::default()).unwrap();
+    // 2 行目は 1 行目の基線から 12pt × 1.2 下。
+    let gap = lines(&out)[1].baseline - b.lines[0].baseline;
+    assert!((gap - 14.4).abs() < 0.01, "{gap}");
+}
