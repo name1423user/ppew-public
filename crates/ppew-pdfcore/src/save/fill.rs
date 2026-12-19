@@ -449,6 +449,10 @@ fn fill(
         return Err(SaveError::Invalid);
     }
     let doc = open_lopdf(data, "", limits)?;
+    // 利用者パスワードが空の暗号化文書も断る（注釈の追記と同じ。権限の制限を通り抜けないように）。
+    if doc.was_encrypted() {
+        return Err(OpenError::Password.into());
+    }
     if doc.xref_recovery.is_some() {
         return Err(SaveError::Unsupported);
     }

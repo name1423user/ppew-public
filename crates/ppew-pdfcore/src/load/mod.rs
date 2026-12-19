@@ -208,7 +208,7 @@ pub fn open_lopdf(
 }
 
 /// 編集用: 注釈などを足すために、ページの木だけを持つ lopdf の文書を読む（D-120）。ほかの物は空（`Null`）。
-/// 暗号化した文書は読まずに `Password` を返す（足した物を暗号化できない）。
+/// 暗号化した文書は、利用者パスワードが空でも `Password` を返す（権限の制限を通り抜けないように）。
 pub(crate) fn open_for_edit(data: &[u8], limits: &Limits) -> Result<lopdf::Document, OpenError> {
     if data.len() > limits.max_input_bytes {
         return Err(OpenError::TooLarge(Limit::Input));
@@ -217,7 +217,8 @@ pub(crate) fn open_for_edit(data: &[u8], limits: &Limits) -> Result<lopdf::Docum
         scan::declared(data, limits)?;
         scan::object_values(data, limits)?;
         let doc = counted::load_for_edit(data, limits)?;
-        if doc.trailer.has(b"Encrypt") {
+        // 利用者パスワードが空の物は lopdf が復号して trailer から /Encrypt を外すので、`was_encrypted` も見る。
+        if doc.trailer.has(b"Encrypt") || doc.was_encrypted() {
             return Err(OpenError::Password);
         }
         Ok(doc)

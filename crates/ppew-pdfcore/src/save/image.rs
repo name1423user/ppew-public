@@ -1,7 +1,7 @@
 //! 画像の署名（PD-M4-2a）。PNG・JPEG をスタンプ注釈の外観（/XObject /Image）として追記保存で置く。
 //! 画像は外部入力なので、バイト数・画素数・展開後の大きさを展開の前に計算して断る。
 //! shortcut: PNG は 8 ビット・インターレースなし（グレー・RGB・パレット・各アルファ付き）だけ。
-//! JPEG は透明化しないときはデコードせずそのまま埋め込む（グレー・RGB）。透明化するときだけ zune-jpeg でデコードする。
+//! JPEG は透明化しないときはデコードせず埋め込む（グレー・RGB。位置情報などの入る区画は落とす）。透明化するときだけ zune-jpeg でデコードする。
 
 use lopdf::{Document, Object, Stream, dictionary};
 
@@ -16,7 +16,7 @@ pub(super) struct Prepared {
 }
 
 enum Pixels {
-    /// JPEG のバイト列そのまま（/DCTDecode）。
+    /// 付帯情報を落とした JPEG のバイト列（/DCTDecode）。
     Jpeg { data: Vec<u8>, gray: bool },
     /// RGB 8 ビットと、あれば 8 ビットのアルファ（/SMask）。
     Rgb {
@@ -41,13 +41,16 @@ pub fn append_image_stamp(
     {
         return Err(SaveError::Invalid);
     }
-    let img = prepare(image, transparent_white, limits)?;
-    let spec = Spec::Image {
-        img: &img,
-        angle: rotation,
-    };
-    guard(|| Ok(append(data, annotation, &spec, super::Act::Add, limits)))
-        .map_err(SaveError::from)?
+    guard(|| {
+        Ok(prepare(image, transparent_white, limits).and_then(|img| {
+            let spec = Spec::Image {
+                img: &img,
+                angle: rotation,
+            };
+            append(data, annotation, &spec, super::Act::Add, limits)
+        }))
+    })
+    .map_err(SaveError::from)?
 }
 
 fn prepare(bytes: &[u8], transparent: bool, limits: &Limits) -> Result<Prepared, SaveError> {
@@ -106,7 +109,7 @@ fn jpeg(b: &[u8], limits: &Limits) -> Result<Prepared, SaveError> {
                 w,
                 h,
                 pixels: Pixels::Jpeg {
-                    data: b.to_vec(),
+                    data: strip_metadata(b)?,
                     gray: s[5] == 1,
                 },
             });
@@ -118,6 +121,50 @@ fn jpeg(b: &[u8], limits: &Limits) -> Result<Prepared, SaveError> {
         i += 2 + len;
     }
     Err(SaveError::Invalid)
+}
+
+/// 撮影場所などが入る APP1（EXIF・XMP）・APP13（IPTC）・コメントの区画と、EOI より後ろ（別の画像）を落とす。
+/// 画素と色に要る区画（APP0・APP2 の ICC・APP14）は残す。
+fn strip_metadata(b: &[u8]) -> Result<Vec<u8>, SaveError> {
+    let mut out = b.get(..2).ok_or(SaveError::Invalid)?.to_vec();
+    let mut i = 2;
+    while i + 2 <= b.len() {
+        if b[i] != 0xFF {
+            return Err(SaveError::Invalid);
+        }
+        let m = b[i + 1];
+        match m {
+            0xFF => i += 1,
+            0xD9 => {
+                out.extend_from_slice(&b[i..i + 2]);
+                break;
+            }
+            0x01 | 0xD0..=0xD7 => {
+                out.extend_from_slice(&b[i..i + 2]);
+                i += 2;
+            }
+            _ => {
+                let len = b.get(i + 2..i + 4).ok_or(SaveError::Invalid)?;
+                let len = usize::from(u16::from_be_bytes([len[0], len[1]]));
+                let seg = b.get(i..i + 2 + len).filter(|_| len >= 2);
+                let seg = seg.ok_or(SaveError::Invalid)?;
+                if !matches!(m, 0xE1 | 0xED | 0xFE) {
+                    out.extend_from_slice(seg);
+                }
+                i += seg.len();
+                if m == 0xDA {
+                    // 圧縮データ。FF 00 と再開の印（D0〜D7）はデータの一部。
+                    let end = b[i..]
+                        .windows(2)
+                        .position(|w| w[0] == 0xFF && !matches!(w[1], 0x00 | 0xD0..=0xD7))
+                        .map_or(b.len(), |n| i + n);
+                    out.extend_from_slice(&b[i..end]);
+                    i = end;
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// JPEG をデコードして白を透明にする。大きさは `jpeg` で検査済みの画素数の上限内、デコーダにも幅・高さの上限を渡す。

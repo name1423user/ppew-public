@@ -21,8 +21,8 @@ use p256::pkcs8::EncodePrivateKey;
 use ppew_pdfcore::load::{Limit, Limits, OpenError, open_hayro, open_lopdf};
 use ppew_pdfcore::save::{Annotation, AnnotationKind, append_annotation};
 use ppew_pdfcore::sign::{
-    SignError, SignRequest, SignTime, SignatureInfo, SignatureStatus, sign_pdf, verify_signatures,
-    verify_signatures_with_roots,
+    SignError, SignRequest, SignTime, SignatureInfo, SignatureStatus, appended_after_signatures,
+    sign_pdf, verify_signatures, verify_signatures_with_roots,
 };
 use sha2::{Digest, Sha256};
 use x509_cert::Certificate;
@@ -793,6 +793,74 @@ fn find_object(doc: &Document, pick: impl Fn(&Object) -> bool) -> Option<&Object
 fn is_sig_field(o: &Object) -> bool {
     o.as_dict()
         .is_ok_and(|d| d.get(b"FT").and_then(Object::as_name).ok() == Some(b"Sig"))
+}
+
+/// 署名の穴や /ByteRange の仮の値と同じ並びが、署名辞書より前の写し（ページ）や署名者名にあっても壊れない。
+#[test]
+fn signature_placeholders_elsewhere_do_not_confuse_the_patch() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let mut doc = Document::load_mem(&fx::text_en()).unwrap();
+    let page = doc.page_iter().next().unwrap();
+    let page = doc.get_dictionary_mut(page).unwrap();
+    page.set("PPEWNumber", Object::string_literal("9999999999"));
+    page.set(
+        "PPEWHole",
+        Object::String(vec![0; 12 * 1024], lopdf::StringFormat::Hexadecimal),
+    );
+    let mut data = Vec::new();
+    doc.save_to(&mut data).unwrap();
+    let mut req = request(&made, None);
+    req.signer_name = "9999999999";
+    let signed = sign_pdf(&data, req, &Limits::default()).unwrap();
+    assert_eq!(
+        statuses(&verify_trusting(&signed, &made)),
+        [SignatureStatus::Valid]
+    );
+}
+
+#[test]
+fn signature_refuses_encrypted_documents_even_with_an_empty_user_password() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let mut doc = Document::load_mem(&fx::text_en()).unwrap();
+    let id = Object::string_literal("0123456789abcdef");
+    doc.trailer.set("ID", vec![id.clone(), id]);
+    let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V2 {
+        document: &doc,
+        owner_password: "owner",
+        user_password: "",
+        key_length: 128,
+        permissions: lopdf::Permissions::PRINTABLE,
+    })
+    .unwrap();
+    doc.encrypt(&state).unwrap();
+    let mut data = Vec::new();
+    doc.save_to(&mut data).unwrap();
+    assert_eq!(
+        sign_pdf(&data, request(&made, None), &Limits::default()),
+        Err(SignError::Open(OpenError::Password))
+    );
+    // 注釈の追記も同じ。
+    let note = Annotation {
+        page: 0,
+        kind: AnnotationKind::Highlight,
+        rect: [1.0, 1.0, 9.0, 9.0],
+        ..Default::default()
+    };
+    assert!(append_annotation(&data, &note, &Limits::default()).is_err());
+    assert!(ppew_pdfcore::save::save_form_values(&data, &[], &[], &Limits::default()).is_err());
+}
+
+#[test]
+fn verify_reports_what_was_appended_after_each_signature() {
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let l = Limits::default();
+    let first = sign_new(&made);
+    assert_eq!(appended_after_signatures(&first, &l), Ok(vec![false]));
+    let second = sign_pdf(&first, request(&made, None), &l).unwrap();
+    assert_eq!(
+        appended_after_signatures(&second, &l),
+        Ok(vec![true, false])
+    );
 }
 
 #[test]
