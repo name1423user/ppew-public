@@ -178,3 +178,5 @@
 | crates/ppew-pdfcore/src/model.rs | `Model::empty`（`Default::default()` への置換） | equivalent | `empty` の本体が `Self::default()` で、置換後と同一 |
 | crates/ppew-pdfcore/src/save/mod.rs | `stamp_appearance`（`em > 0` を `>=`） | equivalent | 増えるのは em == 0（全文字の送り幅が 0）だけ。`>=` は `w*0.85*1000/0 = inf` と `h*0.5` の min、元は `h` と `h*0.5` の min で、どちらも `h*0.5`（PD-M3-2g-b） |
 | crates/ppew-pdfcore/src/save/mod.rs | `shape_appearance`（`wing` の `0.5 * sign` を `/`） | equivalent | `wing` を呼ぶのは `1.0` と `-1.0` だけで、±1 では `0.5 / sign` と `0.5 * sign` が同じ値（PD-M3-2g-c） |
+| crates/ppew-pdfcore/src/text_edit/mod.rs | `draw_glyph_run`（`size > 0.1`） | untested | 大きさがちょうど 0.1 pt になる行列は作れない（0.1 Tf は丸めで 0.1 を超える） |
+| crates/ppew-pdfcore/src/text_edit/mod.rs | `draw_glyph_run`（`a > 0.0`） | equivalent | a = 0 なら `b.abs() < 0.02 * a` が偽なので `>=` でも同じ |

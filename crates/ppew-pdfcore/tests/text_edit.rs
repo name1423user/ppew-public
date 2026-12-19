@@ -378,3 +378,101 @@ mod ops {
         assert_eq!(o.notice, Some(ppew_pdfcore::text_edit::SINGLE_LINE_NOTICE));
     }
 }
+
+const FONT: &str = "/Type /Font /Subtype /Type1 /BaseFont /Helvetica";
+
+fn lines(pdf: &[u8]) -> Vec<ppew_pdfcore::text_edit::TextLine> {
+    blocks(pdf).into_iter().flat_map(|b| b.lines).collect()
+}
+
+#[test]
+fn text_edit_skips_tiny_glyphs() {
+    let src = fx::text_page("BT /F1 0.05 Tf 50 700 Td (abc) Tj ET\n");
+    assert!(blocks(&src).is_empty());
+}
+
+#[test]
+fn text_edit_degenerate_or_skewed_text_is_single_line() {
+    // d = 0（つぶれた行列）と、傾きがちょうど 2%（b = 0.02 a）。
+    for m in ["1 0 1 0", "50 1 0 50"] {
+        let size = if m.starts_with("50") { 1000 } else { 12 };
+        let src = fx::text_page(&format!("BT /F1 {size} Tf {m} 50 100 Tm (ab) Tj ET\n"));
+        let b = blocks(&src);
+        assert_eq!(b.len(), 1, "{m}");
+        assert_eq!(b[0].unit, EditUnit::SingleLine, "{m}");
+    }
+}
+
+#[test]
+fn text_edit_glyph_right_edges() {
+    // 空白は輪郭が無いので 0.25 em。
+    for x in [50.0, 0.0] {
+        let src = fx::text_page(&format!("BT /F1 12 Tf {x} 700 Td ( ) Tj ET\n"));
+        let l = &lines(&src)[0];
+        assert!((l.x1 - (x + 3.0)).abs() < 1e-6, "{l:?}");
+    }
+    // 最後の字は輪郭の右端（W は 0.25 em よりずっと広い）。
+    let src = fx::text_page("BT /F1 12 Tf 50 700 Td (W) Tj ET\n");
+    let w = lines(&src)[0].x1 - 50.0;
+    assert!(w > 9.0 && w < 12.0, "{w}");
+    // 送り幅 0 の字は、次の字の原点（同じ所）で幅を置き換えない。
+    let narrow = format!("{FONT} /FirstChar 87 /LastChar 87 /Widths [0]");
+    let src = fx::page_with("BT /F1 12 Tf 50 700 Td (W.) Tj ET\n", &narrow, "");
+    let x1 = lines(&src)[0].x1;
+    assert!((x1 - (50.0 + w)).abs() < 1e-6, "{x1} {w}");
+}
+
+#[test]
+fn text_edit_type3_last_glyph_is_half_an_em() {
+    let font = "/Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] \
+                /CharProcs << >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000]";
+    let src = fx::page_with("BT /F1 12 Tf 50 700 Td (a) Tj ET\n", font, "");
+    let l = &lines(&src)[0];
+    assert!(
+        (l.x0 - 50.0).abs() < 1e-6 && (l.x1 - 56.0).abs() < 1e-6,
+        "{l:?}"
+    );
+}
+
+#[test]
+fn text_edit_rotation_is_checked_modulo_360() {
+    let b = blocks(&para());
+    let l = Limits::default();
+    let content = fx::lines_at(50, 780, 12, 16, &P1);
+    let rotated = |r: i32| fx::page_with(&content, FONT, &format!("/Rotate {r}"));
+    assert!(edit_block(&rotated(360), 0, &b[0], "x", &l).is_ok());
+    assert_eq!(
+        edit_block(&rotated(90), 0, &b[0], "x", &l),
+        Err(SaveError::Unsupported)
+    );
+}
+
+#[test]
+fn text_edit_line_limit_exact_and_one_over() {
+    let src = para();
+    let b = blocks(&src);
+    let limit = |n| Limits {
+        max_text_lines: n,
+        ..Limits::default()
+    };
+    assert!(edit_block(&src, 0, &b[0], "x\ny\nz", &limit(3)).is_ok());
+    assert!(edit_block(&src, 0, &b[0], "x\ny\nz", &limit(1)).is_err());
+}
+
+#[test]
+fn text_edit_line_spacing_scales_with_the_new_size() {
+    use ppew_pdfcore::text_edit::{EditResult, TextStyle, edit_block_checked};
+    let src = para();
+    let b = blocks(&src);
+    let st = TextStyle {
+        font_size: Some(24.0),
+        color: None,
+    };
+    let r = edit_block_checked(&src, 0, &b[0], "x\ny", st, &Limits::default()).unwrap();
+    let EditResult::Applied(o) = r else {
+        panic!("{r:?}")
+    };
+    let y: Vec<f64> = lines(&o.bytes).iter().map(|l| l.baseline).collect();
+    assert_eq!(y.len(), 2);
+    assert!((y[1] - y[0] - 32.0).abs() < 0.01, "{y:?}");
+}
