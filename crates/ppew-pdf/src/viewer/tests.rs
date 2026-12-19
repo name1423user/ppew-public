@@ -13,6 +13,15 @@ fn viewer(n: usize) -> Viewer {
         Arc::new(|_, s| Ok(page((40.0 * s) as u32, (20.0 * s) as u32)));
     Viewer::new(Doc {
         sizes: vec![(40.0, 20.0); n],
+        geoms: vec![
+            ppew_pdfcore::render::PageGeometry {
+                origin: [0.0, 0.0],
+                width: 40.0,
+                height: 20.0,
+                rotation: 0,
+            };
+            n
+        ],
         render,
         search: Arc::new(|_, _| Ok(vec![])),
         outline: Arc::new(|| Ok(vec![])),

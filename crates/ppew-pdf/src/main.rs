@@ -86,6 +86,8 @@ enum Field {
     Merge,
     /// 段落の文字の入力欄（PD-M4-4b）。
     Text,
+    /// 付箋・文字の注釈の本文の入力欄。
+    AnnotText,
 }
 
 struct PdfApp {
@@ -141,7 +143,7 @@ struct PdfApp {
     sign: Option<sign_ui::SignFlow>,
     /// 画面の署名の登録・一覧・配置（PD-M4-2b）。
     sigui: signature_ui::Ui,
-    /// 既存の署名欄（いまは列挙する API が無いので空。ドラッグで場所を決める）。
+    /// 未署名の署名欄（クリックで置き場所にできる）。
     sign_fields: Vec<sign_ui::SigField>,
     /// 開いているファイルの署名の検証結果と署名欄の状態（署名が無ければ空。PD-M4-2c）。
     signatures: Vec<inspector::Row>,
@@ -224,7 +226,7 @@ impl PdfApp {
     }
 
     fn unsaved(&self) -> bool {
-        self.annot.dirty || self.form.is_dirty()
+        self.annot.dirty || self.annot.pending.is_some() || self.form.is_dirty()
     }
 
     /// 窓を閉じてよいか。未保存なら確認を出して false（答えで保存・破棄・取り消し）。
@@ -345,19 +347,24 @@ impl PdfApp {
         };
         self.signatures = vec![inspector::Row::Note(signature_ui::verify::CHECKING.into())];
         self.signatures_gen += 1;
+        self.sign_fields.clear();
         let generation = self.signatures_gen;
         cx.spawn(async move |this, cx| {
-            let (r, lock) = cx
+            let (r, lock, fields) = cx
                 .background_executor()
                 .spawn(async move {
                     match std::fs::read(&path) {
                         Ok(data) => (
                             signature_ui::verify::check(&data),
                             password_dialog::lock_notice(&data),
+                            ppew_pdfcore::sign::list_signature_fields(&data, &Limits::default())
+                                .map(sign_ui::unsigned_fields)
+                                .unwrap_or_default(),
                         ),
                         Err(_) => (
                             vec![inspector::Row::Note(signature_ui::verify::FAILED.into())],
                             None,
+                            Vec::new(),
                         ),
                     }
                 })
@@ -366,6 +373,7 @@ impl PdfApp {
                 if app.signatures_gen == generation {
                     app.signatures = r;
                     app.lock = lock;
+                    app.sign_fields = fields;
                     cx.notify();
                 }
             });
@@ -442,7 +450,8 @@ impl PdfApp {
             | Field::Sign
             | Field::SigName
             | Field::Merge
-            | Field::Text => self.focus.is_focused(window),
+            | Field::Text
+            | Field::AnnotText => self.focus.is_focused(window),
         }
     }
 
@@ -473,6 +482,7 @@ impl PdfApp {
             Field::Palette => Some(&mut self.palette_input),
             Field::Merge => self.merge.as_mut().map(|d| &mut d.input),
             Field::Text => self.text.edit.as_mut().map(|e| &mut e.input),
+            Field::AnnotText => self.annot.pending.as_mut().map(|p| &mut p.input),
             Field::Sign => self.sign.as_mut().and_then(sign_ui::SignFlow::input_mut),
             Field::SigName => self.sigui.register.as_mut().map(|r| &mut r.name),
             Field::Password => match &mut self.state {
@@ -668,6 +678,13 @@ impl PdfApp {
                 return true;
             }
         }
+        if field == Field::AnnotText && self.active_input().is_some_and(|i| !i.is_composing()) {
+            let key = event.keystroke.key.as_str();
+            if matches!(key, "enter" | "escape") {
+                self.annot_text_done(key == "enter", cx);
+                return true;
+            }
+        }
         if field == Field::Form && self.form_key(event, cx) {
             return true;
         }
@@ -757,6 +774,8 @@ impl PdfApp {
     }
 
     fn toggle_reader(&mut self, cx: &mut Context<Self>) {
+        // 打ちかけの注釈は捨てずに確定する。
+        self.annot_text_done(true, cx);
         let m = reader_mode::Mode::from_reader(self.panels.reader).toggled();
         self.panels.reader = m.is_reader();
         self.text_off();
@@ -803,6 +822,7 @@ impl PdfApp {
         }
         // パスワードや署名の設定を入力中は ⌘Q 以外を下の画面へ通さない（⌘F の後の文字が検索欄に入る）。
         let modal = self.field == Field::Password
+            || self.annot.pending.is_some()
             || self.sigui.register.is_some()
             || self.sigui.menu.is_some()
             || self
@@ -927,6 +947,7 @@ impl PdfApp {
         matches!(self.state, State::Locked { .. })
             || self.merge.is_some()
             || self.text.edit.is_some()
+            || self.annot.pending.is_some()
             || self.sigui.register.is_some()
             || self.sigui.menu.is_some()
             || self
@@ -969,7 +990,12 @@ impl PdfApp {
         }
         let input = matches!(
             self.field,
-            Field::Password | Field::Sign | Field::SigName | Field::Merge | Field::Text
+            Field::Password
+                | Field::Sign
+                | Field::SigName
+                | Field::Merge
+                | Field::Text
+                | Field::AnnotText
         );
         // shortcut: 窓の Tab の順を回して箱の中を探す（上限つき）。gpui に焦点の閉じ込めができたら置き換える。
         for _ in 0..1000 {
@@ -1141,6 +1167,10 @@ impl PdfApp {
         if self.sign_placing() {
             return self.sign_down(e, cx);
         }
+        // 本文の入力中は、ページを押しても何も起きない（打った文字を捨てない）。
+        if self.annot.pending.is_some() {
+            return;
+        }
         if self.text.on && self.annot.tool.is_none() {
             return self.text_down(e, window, cx);
         }
@@ -1224,7 +1254,7 @@ impl PdfApp {
         }
     }
 
-    fn annot_up(&mut self, cx: &mut Context<Self>) {
+    fn annot_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sig_placing() {
             return self.sig_up(cx);
         }
@@ -1244,6 +1274,10 @@ impl PdfApp {
             return;
         };
         self.annot.commit(&page_geom(v, page));
+        if self.annot.pending.is_some() {
+            self.field = Field::AnnotText;
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
     }
 
@@ -1256,6 +1290,91 @@ impl PdfApp {
         if had && self.annot.selected.is_none() {
             self.annot.status = Some("注釈を削除しました（⌘Z で戻せます）");
         }
+    }
+
+    /// 付箋・文字の本文の入力を終える。`ok` なら確定、そうでなければ取りやめる。
+    fn annot_text_done(&mut self, ok: bool, cx: &mut Context<Self>) {
+        if self.saving || self.annot.pending.is_none() {
+            return;
+        }
+        if ok {
+            let mode = self.edit_mode();
+            self.annot.confirm_text(mode);
+        } else {
+            self.annot.pending = None;
+        }
+        if self.annot.pending.is_some() {
+            self.error = Some("この本文は追加できません。短くしてください");
+        } else if self.field == Field::AnnotText {
+            self.field = Field::None;
+        }
+        cx.notify();
+    }
+
+    /// 付箋・文字の本文の入力欄（画面の下に重ねる）。
+    fn annot_text_view(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let p = self.annot.pending.as_ref()?;
+        let (entity, focus, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
+        let text = p.input.text();
+        let (before, after) = text.split_at(p.input.cursor().min(text.len()));
+        let shown = format!("{before}\u{2502}{after}");
+        let field = div()
+            .id("annot-text-field")
+            .relative()
+            .p_1()
+            .border_1()
+            .border_color(theme::ACCENT)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, _, window, cx| {
+                    app.field = Field::AnnotText;
+                    window.focus(&app.focus, cx);
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .when(p.input.is_composing(), |d| d.underline())
+                    .child(SharedString::from(shown)),
+            )
+            .child(
+                gpui::canvas(
+                    move |b, _, _| cell.set(Some(b)),
+                    move |bounds, (), window, cx| {
+                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
+                    },
+                )
+                .absolute()
+                .size_full(),
+            );
+        let card = div()
+            .absolute()
+            .bottom(px(8.0))
+            .left(px(8.0))
+            .right(px(8.0))
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .bg(theme::PANEL)
+            .border_1()
+            .border_color(theme::BORDER)
+            .rounded_md()
+            .occlude()
+            .child(panel::hint("注釈の本文"))
+            .child(field)
+            .child(
+                panel::row()
+                    .child(
+                        panel::button("annot-text-ok", "追加（Enter）")
+                            .on_click(cx.listener(|app, _, _, cx| app.annot_text_done(true, cx))),
+                    )
+                    .child(
+                        panel::button("annot-text-cancel", "やめる（Esc）")
+                            .on_click(cx.listener(|app, _, _, cx| app.annot_text_done(false, cx))),
+                    ),
+            );
+        Some(self.modal_card(card, cx))
     }
 
     /// 編集の操作を画面の状態に適用したあとの共通の後始末。
@@ -1293,6 +1412,13 @@ impl PdfApp {
             cx.notify();
             return;
         };
+        if self.annot.pending.is_some() {
+            self.annot_text_done(true, cx);
+            // 適用できなければ、入力を残して保存しない。
+            if self.annot.pending.is_some() {
+                return;
+            }
+        }
         if self.annot.model.changes().is_empty() && !self.form.is_dirty() {
             self.annot.dirty = false;
             self.annot.status = Some("保存する変更はありません");
@@ -1915,9 +2041,24 @@ impl PdfApp {
                         );
                     }
                     // リンクの範囲（後のものが上）。押すと確認してから開く。
-                    for lb in
-                        link_confirm::link_boxes(&self.actions, b.page, v.doc.sizes[b.page], scale)
-                    {
+                    let geom = page_geom(v, b.page);
+                    // 署名の場所を選ぶ間は、見た目の無い未署名の欄を枠で示す。
+                    if self.sign_placing() {
+                        for f in self.sign_fields.iter().filter(|f| f.page == b.page) {
+                            let [x0, y0, x1, y1] = geom.rect_to_display(f.rect);
+                            page = page.child(
+                                div()
+                                    .absolute()
+                                    .left(px(x0 * scale))
+                                    .top(px(y0 * scale))
+                                    .w(px((x1 - x0) * scale))
+                                    .h(px((y1 - y0) * scale))
+                                    .border_1()
+                                    .border_color(theme::ACCENT),
+                            );
+                        }
+                    }
+                    for lb in link_confirm::link_boxes(&self.actions, b.page, &geom, scale) {
                         let i = lb.index;
                         let (l, t, w, h) = (px(lb.x), px(lb.y), px(lb.w), px(lb.h));
                         page = if lb.active {
@@ -1964,11 +2105,11 @@ impl PdfApp {
                         .on_mouse_move(cx.listener(|app, e, _, cx| app.annot_move(e, cx)))
                         .on_mouse_up(
                             MouseButton::Left,
-                            cx.listener(|app, _, _, cx| app.annot_up(cx)),
+                            cx.listener(|app, _, window, cx| app.annot_up(window, cx)),
                         )
                         .on_mouse_up_out(
                             MouseButton::Left,
-                            cx.listener(|app, _, _, cx| app.annot_up(cx)),
+                            cx.listener(|app, _, window, cx| app.annot_up(window, cx)),
                         );
                 }
                 div()
@@ -2078,6 +2219,19 @@ impl PdfApp {
                         cx.notify();
                     })),
             );
+        }
+        if self.annot.tool == Some(annotate_ui::Tool::Stamp) {
+            bar = bar.child(panel::hint("種類"));
+            for (i, (_, label)) in ppew_pdfcore::save::STAMP_NAMES.into_iter().enumerate() {
+                bar = bar.child(
+                    panel::button(("annot-stamp", i), label)
+                        .when(self.annot.stamp == i, |b| b.bg(theme::ACCENT))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.annot.stamp = i;
+                            cx.notify();
+                        })),
+                );
+            }
         }
         bar
     }
@@ -2262,12 +2416,12 @@ impl PdfApp {
 }
 
 fn page_geom(v: &Viewer, page: usize) -> annotate_ui::PageGeom {
-    let (width, height) = v.doc.sizes[page];
+    let g = v.doc.geoms[page];
     annotate_ui::PageGeom {
-        origin: [0.0, 0.0],
-        width,
-        height,
-        rotation: 0,
+        origin: g.origin,
+        width: g.width,
+        height: g.height,
+        rotation: g.rotation,
     }
 }
 
@@ -2331,6 +2485,11 @@ impl EntityInputHandler for PdfApp {
                 _ => None,
             },
             Field::Text => self.text.edit.as_ref().and_then(|e| e.input.marked_utf16()),
+            Field::AnnotText => self
+                .annot
+                .pending
+                .as_ref()
+                .and_then(|p| p.input.marked_utf16()),
             Field::None => None,
         }
     }
@@ -2488,6 +2647,7 @@ impl Render for PdfApp {
             .child(body)
             .children(self.page_menu(window, cx))
             .children(self.text_view(cx))
+            .children(self.annot_text_view(cx))
             .children(self.palette_view(cx))
             .children(self.sign_view(cx))
             .children(self.sig_view(cx))

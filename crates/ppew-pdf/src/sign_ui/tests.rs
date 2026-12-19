@@ -327,3 +327,23 @@ fn sign_ui_forget_saved_password() {
     assert!(!f.has_saved_password());
     assert_eq!(f.notice(), None);
 }
+
+#[test]
+fn sign_ui_lists_only_unsigned_fields() {
+    let info = |name: &str, signed| ppew_pdfcore::form::SignatureFieldInfo {
+        name: name.into(),
+        page: 1,
+        rect: [1.0, 2.0, 3.0, 4.0],
+        signed,
+        value_ref: None,
+    };
+    let got = unsigned_fields(vec![info("済", true), info("空", false)]);
+    assert_eq!(
+        got,
+        vec![SigField {
+            name: "空".into(),
+            page: 1,
+            rect: [1.0, 2.0, 3.0, 4.0],
+        }]
+    );
+}

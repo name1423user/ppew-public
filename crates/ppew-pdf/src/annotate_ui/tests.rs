@@ -465,3 +465,43 @@ fn annotate_ui_backup_never_overwrites_and_copies_bytes() {
     assert!(!dir.join("none.pdf.bak").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn annotate_ui_text_and_note_wait_for_body() {
+    let mut st = AnnotState::default();
+    st.init_pages(&[(200.0, 100.0)]);
+    let commit = |st: &mut AnnotState, tool| {
+        st.tool = Some(tool);
+        st.draft = drag_draft(st, [10.0, 10.0], [60.0, 40.0]);
+        assert!(st.commit(&geom()));
+        assert!(st.pending.is_some() && st.model.annotations.is_empty() && !st.dirty);
+    };
+    // 空の「文字」は作らない。
+    commit(&mut st, Tool::Text);
+    assert!(!st.confirm_text(Mode::Edit));
+    assert!(st.pending.is_none() && st.model.annotations.is_empty());
+    // 閲覧中は適用せず、入力を残す。
+    commit(&mut st, Tool::Text);
+    st.pending.as_mut().unwrap().input.replace(None, "本文");
+    assert!(!st.confirm_text(Mode::Reader));
+    assert!(st.pending.is_some());
+    assert!(st.confirm_text(Mode::Edit));
+    assert_eq!(st.model.annotations[0].value.contents, "本文");
+    assert!(st.pending.is_none() && st.dirty);
+    // 空の付箋は作る。
+    st.saved();
+    commit(&mut st, Tool::Note);
+    assert!(st.confirm_text(Mode::Edit));
+    assert_eq!(st.model.annotations.len(), 1);
+}
+
+#[test]
+fn annotate_ui_stamp_uses_selected_kind() {
+    let mut st = AnnotState::default();
+    st.init_pages(&[(200.0, 100.0)]);
+    st.tool = Some(Tool::Stamp);
+    st.stamp = 6;
+    st.draft = drag_draft(&st, [10.0, 10.0], [60.0, 40.0]);
+    assert!(st.commit(&geom()));
+    assert_eq!(st.model.annotations[0].value.contents, "Confidential");
+}
