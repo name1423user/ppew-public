@@ -712,4 +712,5 @@ pub struct Ui {
 
 #[cfg(test)]
 mod tests;
+pub mod verify;
 mod view;

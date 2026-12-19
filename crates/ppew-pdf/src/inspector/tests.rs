@@ -77,37 +77,6 @@ fn field_rows_warn_calculated_and_validated() {
 }
 
 #[test]
-fn signature_texts() {
-    let s = |st| signature_status_text(st);
-    assert!(s(SignatureStatus::Valid).starts_with("有効"));
-    assert!(s(SignatureStatus::Modified).starts_with("改ざん"));
-    assert!(s(SignatureStatus::Unverifiable).contains("信頼できない"));
-    let info = SignatureInfo {
-        field: Some("Sig1".into()),
-        status: SignatureStatus::Modified,
-        signer: Some("Taro".into()),
-        time: Some(SignTime {
-            year: 2026,
-            month: 1,
-            day: 2,
-            hour: 3,
-            minute: 4,
-            second: 5,
-        }),
-    };
-    let r = signature_rows(&info);
-    assert!(r.contains(&Row::Item("署名者", "Taro".into())));
-    assert!(r.contains(&Row::Item("時刻", "2026-01-02 03:04:05".into())));
-    let none = SignatureInfo {
-        field: None,
-        status: SignatureStatus::Valid,
-        signer: None,
-        time: None,
-    };
-    assert!(signature_rows(&none).contains(&Row::Item("署名者", "不明".into())));
-}
-
-#[test]
 fn text_format_rows_format() {
     let r = text_format_rows("Helvetica", 12.0, 0xFF8000);
     assert_eq!(r[1], Row::Item("サイズ", "12.0 pt".into()));

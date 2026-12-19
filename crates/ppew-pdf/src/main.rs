@@ -121,6 +121,10 @@ struct PdfApp {
     sigui: signature_ui::Ui,
     /// 既存の署名欄（いまは列挙する API が無いので空。ドラッグで場所を決める）。
     sign_fields: Vec<sign_ui::SigField>,
+    /// 開いているファイルの署名の検証結果と署名欄の状態（署名が無ければ空。PD-M4-2c）。
+    signatures: Vec<inspector::Row>,
+    /// 古い検証の結果を捨てるための番号。
+    signatures_gen: u64,
     /// 最近使った証明書の場所だけ（鍵・パスワードは持たない）。
     recent_certs: sign_cert_ui::RecentCerts,
     /// 保存中（裏で書いている間）。true の間は編集・再保存を受け付けない（保存中の編集は保存した内容に入らず消えるため）。
@@ -168,6 +172,8 @@ impl PdfApp {
             sign: None,
             sigui: signature_ui::Ui::default(),
             sign_fields: Vec::new(),
+            signatures: Vec::new(),
+            signatures_gen: 0,
             recent_certs: sign_cert_ui::RecentCerts::default(),
             saving: false,
             close_ok: false,
@@ -295,6 +301,35 @@ impl PdfApp {
         })
         .detach();
         self.load_form(cx);
+        self.load_signatures(cx);
+    }
+
+    /// 署名の検証は裏で行う。開く・保存・署名のたびに読み直す。
+    fn load_signatures(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        self.signatures = vec![inspector::Row::Note(signature_ui::verify::CHECKING.into())];
+        self.signatures_gen += 1;
+        let generation = self.signatures_gen;
+        cx.spawn(async move |this, cx| {
+            let r = cx
+                .background_executor()
+                .spawn(async move {
+                    match std::fs::read(&path) {
+                        Ok(data) => signature_ui::verify::check(&data),
+                        Err(_) => vec![inspector::Row::Note(signature_ui::verify::FAILED.into())],
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.signatures_gen == generation {
+                    app.signatures = r;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// 検索を裏で動かす。古い結果は `SearchState::finish` が捨てる。

@@ -1,9 +1,8 @@
 //! 右パネル（インスペクタ）の決まり（PD-M3-4a、AC-022）。選んだ物の設定だけを出す。
-//! 選択の種類 → 項目の一覧、署名の状態 → 文言、空の状態は純関数で、ウィンドウなしに試験できる。
+//! 選択の種類 → 項目の一覧、空の状態は純関数で、ウィンドウなしに試験できる。
 
 use ppew_pdfcore::form::FieldInfo;
 use ppew_pdfcore::model::FieldKind;
-use ppew_pdfcore::sign::{SignTime, SignatureInfo, SignatureStatus};
 
 mod view;
 
@@ -101,35 +100,6 @@ pub fn field_rows(f: &FieldInfo, value: &str) -> Vec<Row> {
 
 fn yes_no(b: bool) -> String {
     if b { "はい" } else { "いいえ" }.into()
-}
-
-#[allow(dead_code)] // 署名・文字の選択の入口は後の手順（署名 4c 以降・文字編集）で配線する
-pub fn signature_status_text(s: SignatureStatus) -> &'static str {
-    match s {
-        SignatureStatus::Valid => "有効（署名の後の変更なし）",
-        SignatureStatus::Modified => "改ざんあり（署名の後に内容が変わっています）",
-        SignatureStatus::Unverifiable => "信頼できない・検証不能（署名者を確認できません）",
-    }
-}
-
-#[allow(dead_code)] // 署名・文字の選択の入口は後の手順（署名 4c 以降・文字編集）で配線する
-pub fn time_text(t: &SignTime) -> String {
-    format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-        t.year, t.month, t.day, t.hour, t.minute, t.second
-    )
-}
-
-/// 署名欄を選んだとき（表示のみ。作成はしない）。
-#[allow(dead_code)] // 署名・文字の選択の入口は後の手順（署名 4c 以降・文字編集）で配線する
-pub fn signature_rows(s: &SignatureInfo) -> Vec<Row> {
-    let none = || "不明".to_string();
-    vec![
-        Row::Item("署名欄", s.field.clone().unwrap_or_else(none)),
-        Row::Item("署名者", s.signer.clone().unwrap_or_else(none)),
-        Row::Item("時刻", s.time.as_ref().map_or_else(none, time_text)),
-        Row::Item("状態", signature_status_text(s.status).into()),
-    ]
 }
 
 /// 文字ブロックの書式（表示のみ）。`color` は 0xRRGGBB。
