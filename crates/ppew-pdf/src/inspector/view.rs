@@ -167,10 +167,9 @@ impl PdfApp {
     /// 戻す・やり直す・保存と、その結果（`super::actions` が出す種類だけ）。
     fn footer(&self, p: gpui::Div, kind: Kind, cx: &mut Context<Self>) -> gpui::Div {
         let acts = super::actions(kind);
-        if !acts.contains(&Action::Undo) {
-            return p;
-        }
-        let p =
+        let p = if !acts.contains(&Action::Undo) {
+            p
+        } else {
             p.child(
                 panel::row()
                     .child(panel::button("ann-undo", "戻す").on_click(cx.listener(
@@ -190,8 +189,9 @@ impl PdfApp {
                     .child(panel::button("ann-save", "保存").on_click(
                         cx.listener(|app, _, window, cx| app.save_annotations(window, cx)),
                     )),
-            );
-        match (self.annot.status, self.annot.dirty) {
+            )
+        };
+        match (self.annot.status, self.changed()) {
             (Some(t), _) => p.child(panel::hint(t)),
             (None, true) => p.child(panel::hint("未保存の変更があります（⌘S で保存）")),
             _ => p,

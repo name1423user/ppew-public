@@ -259,6 +259,9 @@ impl PdfApp {
 
     /// ページを操作してよいか。だめなら理由を出す。
     fn page_ready(&mut self, cx: &mut Context<Self>) -> Option<PathBuf> {
+        if !self.form_commit() {
+            return None;
+        }
         if !matches!(self.state, State::Ready(_))
             || self.panels.reader
             || self.text_keep(cx)

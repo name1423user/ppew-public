@@ -31,6 +31,7 @@ impl PdfApp {
 
     /// ⌘K: 開く（開いていれば閉じる）。
     pub(crate) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.form_commit();
         if self.palette.take().is_some() {
             self.field = Field::None;
         } else {

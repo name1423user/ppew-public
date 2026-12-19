@@ -66,6 +66,7 @@ impl PdfApp {
         if !matches!(self.state, State::Ready(_))
             || self.panels.reader
             || self.ocr.job.is_some()
+            || !self.form_commit()
             || self.text_keep(cx)
             || self.external_now(cx)
         {

@@ -93,6 +93,9 @@ impl PdfApp {
 
     /// 編集してよいか。だめなら理由を出す。
     fn text_ready(&mut self, cx: &mut Context<Self>) -> Option<PathBuf> {
+        if !self.form_commit() {
+            return None;
+        }
         if !matches!(self.state, State::Ready(_)) || self.panels.reader || self.external_now(cx) {
             return None;
         }

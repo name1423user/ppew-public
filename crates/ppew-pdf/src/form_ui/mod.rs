@@ -256,6 +256,32 @@ impl FormState {
         Ok(())
     }
 
+    /// ラジオ・選択欄の値を次（前）へ回す。その欄でない・変えられないときは false。
+    pub fn step_value(&mut self, idx: usize, forward: bool, mode: Mode) -> bool {
+        let Ok(f) = self.can_edit(idx, mode) else {
+            return false;
+        };
+        let mut all: Vec<&str> = match f.kind {
+            FieldKind::Radio => f.widgets.iter().filter_map(|w| w.on.as_deref()).collect(),
+            FieldKind::Choice => f.options.iter().map(|o| o.export.as_str()).collect(),
+            _ => return false,
+        };
+        all.dedup();
+        let n = all.len();
+        if n == 0 {
+            return false;
+        }
+        let next = match all.iter().position(|v| *v == self.value(idx)) {
+            Some(p) if forward => (p + 1) % n,
+            Some(p) => (p + n - 1) % n,
+            None if forward => 0,
+            None => n - 1,
+        };
+        let v = all[next].to_string();
+        self.put(idx, v);
+        true
+    }
+
     /// 保存に渡す (名前, 値)。変えたものだけ。
     pub fn pending(&self) -> Vec<(String, String)> {
         self.values
