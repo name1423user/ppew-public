@@ -9,7 +9,10 @@ mod cms_sig;
 mod verify;
 
 pub use crate::form::SignatureFieldInfo;
-pub use verify::{SignatureInfo, SignatureStatus, verify_signatures, verify_signatures_with_roots};
+pub use verify::{
+    SignatureInfo, SignatureStatus, appended_after_signatures, verify_signatures,
+    verify_signatures_with_roots,
+};
 
 use lopdf::{Dictionary, IncrementalDocument, Object, Stream, StringFormat, dictionary};
 use sha2::{Digest, Sha256};
@@ -339,6 +342,10 @@ fn sign(data: &[u8], req: &SignRequest<'_>, limits: &Limits) -> Result<Vec<u8>, 
         return Err(SignError::Unsupported);
     }
     let doc = open_lopdf(data, "", limits)?;
+    // 利用者パスワードが空の暗号化文書は復号して読めてしまうので断る（注釈の追記と同じ）。
+    if doc.was_encrypted() {
+        return Err(OpenError::Password.into());
+    }
     if doc.xref_recovery.is_some() {
         return Err(SignError::Unsupported);
     }
@@ -509,8 +516,14 @@ fn sign(data: &[u8], req: &SignRequest<'_>, limits: &Limits) -> Result<Vec<u8>, 
     let mut out = Vec::with_capacity(data.len() + 2 * CAPACITY + 4096);
     inc.save_to(&mut out).map_err(|_| SignError::Unsupported)?;
 
-    // 置いた場所を追記の部分から探して、/ByteRange を本物にする。
-    let start = data.len();
+    // 置いた場所は署名辞書の中だけから探して、/ByteRange を本物にする。
+    // 追記部分には元のページや欄の写しもあるので、同じ並びを含み得る。署名辞書より後ろは新しい欄だけ。
+    let header = format!("\n{} {} obj\n<<", sig_id.0, sig_id.1);
+    let start = out
+        .windows(header.len())
+        .rposition(|w| w == header.as_bytes())
+        .filter(|&p| p + 1 >= data.len())
+        .ok_or(SignError::Unsupported)?;
     let hole = {
         let mut pat = Vec::with_capacity(2 * CAPACITY + 2);
         pat.push(b'<');
@@ -539,7 +552,42 @@ fn sign(data: &[u8], req: &SignRequest<'_>, limits: &Limits) -> Result<Vec<u8>, 
     }
     let hex: String = der.iter().map(|b| format!("{b:02X}")).collect();
     out[hole.0 + 1..hole.0 + 1 + hex.len()].copy_from_slice(hex.as_bytes());
+    check_written(&out, sig_id, range, &der, limits)?;
     Ok(out)
+}
+
+/// 書いた結果を読み直して、署名辞書の /ByteRange と /Contents が置いた値と同じことを確かめる。
+fn check_written(
+    out: &[u8],
+    sig_id: lopdf::ObjectId,
+    range: [usize; 4],
+    der: &[u8],
+    limits: &Limits,
+) -> Result<(), SignError> {
+    let limits = Limits {
+        max_input_bytes: out.len().max(limits.max_input_bytes),
+        ..limits.clone()
+    };
+    let doc = open_lopdf(out, "", &limits)?;
+    let sig = doc
+        .get_dictionary(sig_id)
+        .map_err(|_| SignError::Unsupported)?;
+    let range_ok = sig
+        .get(b"ByteRange")
+        .and_then(Object::as_array)
+        .is_ok_and(|a| {
+            a.iter()
+                .map(|o| o.as_i64().ok().and_then(|n| usize::try_from(n).ok()))
+                .eq(range.map(Some))
+        });
+    let mut want = der.to_vec();
+    want.resize(CAPACITY, 0);
+    let contents_ok = matches!(sig.get(b"Contents"), Ok(Object::String(s, _)) if *s == want);
+    if range_ok && contents_ok {
+        Ok(())
+    } else {
+        Err(SignError::Unsupported)
+    }
 }
 
 enum Target {

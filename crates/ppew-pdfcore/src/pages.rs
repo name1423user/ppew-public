@@ -224,6 +224,7 @@ impl PageDoc {
             .map(|&i| (other.pages[i].0 + base, other.pages[i].1))
             .collect();
         self.pages.splice(at..at, new);
+        self.signed |= other.signed;
         Ok(())
     }
 

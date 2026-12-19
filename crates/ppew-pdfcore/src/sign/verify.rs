@@ -67,6 +67,25 @@ pub fn verify_signatures_with_roots(
     guard(|| Ok(verify(data, limits, roots))).map_err(SignError::from)?
 }
 
+/// 署名ごとに「その署名の範囲より後ろに追記があるか」。並びは [`verify_signatures`] と同じ。
+/// 後ろの署名が暗号として合っていると、間の改変があっても前の署名は「署名後に変更あり」にならないので、
+/// 画面はこれも出す。追記の中身が署名の追加だけかは見ない。範囲が読めない署名は `true`。
+pub fn appended_after_signatures(data: &[u8], limits: &Limits) -> Result<Vec<bool>, SignError> {
+    guard(|| {
+        Ok((|| {
+            let doc = open_lopdf(data, "", limits)?;
+            Ok(collect(&doc, limits)?
+                .iter()
+                .map(|r| {
+                    r.range
+                        .is_none_or(|a| a[2].saturating_add(a[3]) < data.len())
+                })
+                .collect())
+        })())
+    })
+    .map_err(SignError::from)?
+}
+
 struct Raw {
     field: Option<String>,
     range: Option<[usize; 4]>,

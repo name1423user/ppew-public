@@ -553,6 +553,14 @@ mod page_ops {
     }
 
     #[test]
+    fn pages_insert_from_signed_document_warns() {
+        let other = open(&with_signature(&four()));
+        let mut p = open(&four());
+        p.insert_from(0, &other, &[0]).unwrap();
+        assert!(p.invalidates_signatures());
+    }
+
+    #[test]
     fn pages_encrypted_documents_are_refused() {
         use lopdf::encryption::crypt_filters::{Aes128CryptFilter, CryptFilter};
         use lopdf::{EncryptionState, EncryptionVersion, Permissions};

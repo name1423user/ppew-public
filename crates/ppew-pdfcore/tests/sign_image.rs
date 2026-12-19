@@ -272,6 +272,27 @@ fn sign_image_jpeg_is_embedded_as_dct() {
     );
 }
 
+#[test]
+fn sign_image_jpeg_drops_exif_iptc_and_comments() {
+    let seg = |m: u8, body: &[u8]| {
+        let mut v = vec![0xFF, m];
+        v.extend((body.len() as u16 + 2).to_be_bytes());
+        v.extend(body);
+        v
+    };
+    // SOI の直後に APP1・APP13・COM、EOI の後ろに付け足し。
+    let mut jpg = JPEG_8X8[..2].to_vec();
+    jpg.extend(seg(0xE1, b"Exif\0\0SECRET-GPS"));
+    jpg.extend(seg(0xED, b"SECRET-IPTC"));
+    jpg.extend(seg(0xFE, b"SECRET-COM"));
+    jpg.extend(&JPEG_8X8[2..]);
+    jpg.extend(b"SECRET-TRAILER");
+    let saved = put(&jpg, false, 0.0, &Limits::default()).unwrap();
+    let d = open_lopdf(&saved, "", &Limits::default()).unwrap();
+    let im = image_of(&d, &last_annot(&d));
+    assert_eq!(im.content, JPEG_8X8, "付帯情報だけが落ちる");
+}
+
 /// 8x8（左半分が黒、右半分が白）の有効な JPEG（baseline・4:4:4）。テストの中でだけ持つ。
 const JPEG_8X8: [u8; 291] = [
     0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,

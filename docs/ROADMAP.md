@@ -468,7 +468,9 @@
 - [ ] **PD-M4-5b** T04-b Windows で日本語の OCR が使えないことを返す API と、画面の案内「日本語の文字認識には Windows の日本語言語パックが必要です」（SPEC:130, 152）｜担当 pdf-ocr → pdf-ui｜検証 `cargo check --target x86_64-pc-windows-gnu -p ppew-ocr -p ppew-pdf`。API 済み（画面は未。`recognize` が `Error::NoJapanese` を返す）
 - [ ] **PD-M4-6a** M4 の検証: check.sh・CHECKS｜担当 grader｜検証 `bash scripts/check.sh`
 - [ ] **PD-M4-6b** ui-reviewer: 署名・ページ一覧・文字の編集・OCR の画面｜担当 ui-review → pdf-ui｜検証 指摘の一覧
-- [ ] **PD-M4-6c** security-auditor: 証明書とパスワード（保存しない・ログに出さない・使い終わったら消す・キーチェーンは選んだときだけ）、画像の署名の読み込み、書き直し保存（AC-012、SPEC:173, 161）｜担当 security → 担当｜検証 指摘の一覧
+- [x] **PD-M4-6c** security-auditor: 証明書とパスワード（保存しない・ログに出さない・使い終わったら消す・キーチェーンは選んだときだけ）、画像の署名の読み込み、書き直し保存（AC-012、SPEC:173, 161）｜担当 security → 担当｜検証 指摘の一覧（監査済み）
+- [x] **PD-M4-6e** 監査の指摘（pdfcore 分）
+- [ ] **PD-M4-6f** 監査の指摘（画面分）: sign_ui/signature_ui の画像読み込みは File::take(max+1) で（sign_ui/mod.rs:401,455・signature_ui の read_image）、パスワード欄の text_for_range は伏せ字（main.rs:1971 と password_dialog）、キーチェーンの登録を消す手段（delete_credentials）｜担当 pdf-ui
 - [ ] **PD-M4-6d** M4 の版（G-11=A）｜担当 lead｜検証 `bash scripts/check.sh`
 
 #### M5 保存と仕上げ（MVP）
