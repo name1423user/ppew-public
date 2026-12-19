@@ -96,12 +96,14 @@ impl<'a> Device<'a> for Collector {
             let [a, b, c, d, e, f] = t.as_coeffs();
             let size = c.hypot(d) * 1000.0;
             // mutants: untested — 大きさがちょうど 0.1 pt になる行列は作れない（0.1 Tf は丸めで 0.1 を超える）
-            if !(size.is_finite() && size > 0.1 && e.is_finite() && f.is_finite()) {
+            let big = size > 0.1;
+            if !(size.is_finite() && big && e.is_finite() && f.is_finite()) {
                 continue;
             }
             // 上下左右とも反っていない向き（y は下向きなので d < 0）だけを横書きとみなす。
             // mutants: equivalent — a = 0 なら b.abs() < 0.02 * a が偽なので a >= 0.0 と同じ
-            upright &= a > 0.0 && d < 0.0 && b.abs() < 0.02 * a;
+            let forward = a > 0.0;
+            upright &= forward && d < 0.0 && b.abs() < 0.02 * a;
             let (text, unmapped) = match pg.as_unicode() {
                 Some(BfString::Char(ch)) => (ch.to_string(), false),
                 Some(BfString::String(s)) => (s, false),

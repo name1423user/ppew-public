@@ -476,3 +476,15 @@ fn text_edit_line_spacing_scales_with_the_new_size() {
     assert_eq!(y.len(), 2);
     assert!((y[1] - y[0] - 32.0).abs() < 0.01, "{y:?}");
 }
+
+#[test]
+fn text_edit_leading_is_restored_by_q() {
+    let src = fx::text_page(
+        "16 TL q 40 TL Q BT /F1 12 Tf 50 716 Td T* (abc) Tj ET\nBT /F1 12 Tf 50 500 Td (other) Tj ET\n",
+    );
+    let b = blocks(&src);
+    assert!((b[0].lines[0].baseline - 142.0).abs() < 0.5, "{b:?}");
+    let out = edit_block(&src, 0, &b[0], "x", &Limits::default()).unwrap();
+    let after: Vec<String> = lines(&out).into_iter().map(|l| l.text).collect();
+    assert_eq!(after, ["x", "other"]);
+}
