@@ -14,28 +14,7 @@
 - `docs/<app>/CLAUDE.draft.md` は要件定義のときの下書き。正はこのファイル。
 - **セッションを始めたら最初に `docs/HANDOFF.md`、次に `docs/ROADMAP.md` を読む。** HANDOFF（30行以内）にいまの位置、`docs/HANDOFF-LISTS.md` に仮決め・待っていること・未決の一覧（古い記録は `docs/archive/`）、ROADMAP にこれからの細かい手順（全アプリ）と止まって聞く関門を書いてある。区切りごとに更新し、細かくコミット・push する（トークンがいつ切れても続きから再開できるように。2026-11-21 るりあの指示）。
 - 品質の目標は「製品レベル」。動けばよいではなく、壊れたファイル・失敗時の挙動・テスト・文言まで仕上げる。
-
-## ディレクトリ配置
-
-```
-ppew-public/            作業するリポジトリ（公開）。非公開の ppew は保管庫で触らない
-  Cargo.toml             workspace（全アプリ共通）
-  VERSION                版番号（リポジトリで1つ）
-  crates/
-    ppew-core/          パッケージ読み込み・資料モデル・文字配置・描画命令・PDF（全アプリで共用）
-    ppew-ooxml/         OOXML の往復保存・.ppt の読み込み（全アプリで共用）
-    ppew-ui/            GPUI の共通の画面部品（ボタン・配色・コマンド検索・入力・パネル・通知。D-041）
-    ppew-slides/        PPEW Slides の GPUI アプリ本体（画面・編集操作・発表）
-    ppew-sml/           Sheets の計算（IronCalc）との橋渡し・往復保存の補強（Sheets）
-    ppew-sheets/        PPEW Sheets の GPUI アプリ本体
-    （後で）ppew-wml・ppew-writer / ppew-pdfcore・ppew-ocr・ppew-pdf
-  tests/fixtures/        自作の見本だけ
-  docs/
-    slides/ sheets/ writer/ pdf/   各アプリの SPEC・PLAN・下書き
-    CHECKS.md PROGRESS.md DECISIONS.md
-    vendor/              fresh-docs で取り込んだ GPUI などの公式資料
-~/forma-fixtures/       人からもらった見本・Office で保存した見本（リポジトリ外。環境変数 PPEW_FIXTURES。作者欄に本名が入るので絶対にリポジトリに入れない）
-```
+- `~/forma-fixtures/`: 人からもらった見本・Office で保存した見本（リポジトリ外。環境変数 PPEW_FIXTURES。作者欄に本名が入るので絶対にリポジトリに入れない）
 
 ---
 
@@ -208,9 +187,3 @@ ppew-public/            作業するリポジトリ（公開）。非公開の p
 ### CI のランナー（GitHub Actions、公開リポジトリは無料）
 - Windows（windows-latest）: 4コア・16GB・SSD 14GB。macOS（macos-15）: M1 3コア・7GB・14GB。Linux 向けのビルドはしない（privacy・docs の Python の検査だけ ubuntu-latest）。
 - ディスクとメモリが少ないので `CARGO_PROFILE_DEV_DEBUG=0`・`CARGO_INCREMENTAL=0`。キャッシュは Swatinem/rust-cache で main のときだけ保存。action はコミットの SHA で固定し、上げるときは公式リポジトリのリリースから SHA を調べる（記憶で書かない）。
-
-### 環境の知見（クラウドのコンテナ）
-- ディスクが少ない（250GB 中、残り10GB 前後）。`target/` が30GB を超えやすい。`CARGO_PROFILE_DEV_DEBUG=0` を使い、足りなければ `target/debug/incremental` と `target/release` を消す（作り直せる）。担当に自分用の target を作らせない。cargo mutants は `--jobs 1`・範囲を絞る・残り2GB で止める。
-- 画面の確認は Xvfb（`Xvfb :99 -screen 0 1600x1000x24 &`、`DISPLAY=:99`）と `import -window root` で撮る。クリックを送る道具（xdotool）は無いので、クリック後の状態は撮れない → 状態の決まりをウィンドウなしでテストできる形に分けて書く。
-- 要る系パッケージ: `libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers xvfb`、Windows 向けの確かめに `binutils-mingw-w64-x86-64 gcc-mingw-w64-x86-64-posix`（`x86_64-pc-windows-gnu` で cargo check / build が通る）。
-- fuzz は stable に入らないので、回すときはこのコンテナに `rustup toolchain install nightly --profile minimal` と `cargo install cargo-fuzz` を入れて `cargo +nightly fuzz run <入口>`（入口: open_package・load_pptx・open_ppt。open_ppt は ASan なし・`-fork=3` で。詳しくは `crates/ppew-core/fuzz/Cargo.toml` の先頭）。2026-11-21 に3つとも問題なし。
