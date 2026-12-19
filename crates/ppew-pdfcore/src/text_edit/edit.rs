@@ -1,19 +1,29 @@
 //! 段落の文字の編集（PD-M1-7b、POC-003）。追記保存で、元の段落の文字を隠して新しい文字を足す。
 //!
 //! 隠し方: ページの内容ストリームを新しい版のストリームに差し替え、元の段落の位置の文字表示（Tj・TJ・'・"）を取り除く
-//! （後ろの文字の位置がずれるときだけ、描画モード 3（不可視）で包んで残す）。元の版は先頭のバイト列のまま残る。
+//! 後ろに位置の指定なしで文字表示が続くときは、消した送り幅ぶんの `[n] TJ` を代わりに入れる（送り幅は hayro で測る）。
+//! 送り幅が測れないときだけ描画モード 3（不可視）で包んで残し、[`super::RESIDUE_NOTICE`] で知らせる。
+//! 元の版は追記保存の先頭のバイト列のまま残る。
 //! 新しい文字は同梱の Noto Sans JP の部分化フォントで、段落の幅で折り返して足す。
 //! 限界（shortcut）: 回転したページ・MediaBox の原点が (0,0) でないページは `Unsupported`。
-//! フォーム XObject の中の文字は隠せない（一致する文字表示が無ければ `Unsupported`）。同じ BT の中で
-//! 移動なしに続けて表示する2つ目以降の位置は推定（送り幅を足さない）。元のフォント・色は引き継がない（黒）。
-//! 禁則処理は無い。不可視で残した元の文字は、pdftotext など文字を抜き出す道具には残る。
+//! フォーム XObject の中の文字は隠せない（一致する文字表示が無ければ `Unsupported`）。元のフォント・色は引き継がない（黒）。
+//! 禁則処理は無い。タグ付き PDF の構造ツリーや `/Properties` の名前で指す `ActualText` は消さない。
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use hayro::kurbo::{Point, Rect};
+use hayro_interpret::font::GlyphRun;
+use hayro_interpret::hayro_cmap::WritingMode;
+use hayro_interpret::{
+    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
+    InterpreterCache, InterpreterSettings, SoftMask, TransformExt, interpret_page,
+};
 use lopdf::content::{Content, Operation};
 use lopdf::{Document, Object};
 
 use super::{EditUnit, TextBlock};
 use crate::font_embed::{EmbeddedFont, append_replacing, embed_subset};
-use crate::load::{Limit, Limits, OpenError, open_lopdf};
+use crate::load::{Limit, Limits, OpenError, guard, open_hayro, open_lopdf};
 use crate::save::SaveError;
 
 static FONT: &[u8] = include_bytes!("../../../../assets/fonts/NotoSansJP-wght.ttf");
@@ -52,8 +62,185 @@ fn inherited(doc: &Document, mut id: lopdf::ObjectId, key: &[u8]) -> Option<Obje
     None
 }
 
-/// 段落の位置（左上原点・pt）にある文字表示を不可視にした内容と、隠した数。
-fn hide(content: &[u8], block: &TextBlock, height: f64) -> Result<(Vec<u8>, usize), SaveError> {
+/// 文字表示の演算子で、空でない文字列を持つか。
+fn has_text(o: &Operation) -> bool {
+    fn any(o: &Object) -> bool {
+        match o {
+            Object::String(s, _) => !s.is_empty(),
+            Object::Array(a) => a.iter().any(any),
+            _ => false,
+        }
+    }
+    matches!(o.operator.as_str(), "Tj" | "TJ" | "'" | "\"") && o.operands.iter().any(any)
+}
+
+/// `ops[i]` の後、位置の指定より先に次の文字表示が来るか（`ops[i]` を取り除くと後ろがずれる）。
+fn followed(ops: &[Operation], i: usize) -> bool {
+    ops[i + 1..]
+        .iter()
+        .find_map(|n| match n.operator.as_str() {
+            "Td" | "TD" | "Tm" | "T*" | "BT" | "ET" | "'" | "\"" => Some(false),
+            "Tj" | "TJ" => Some(true),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
+/// 改行や Tw・Tc の設定を除いた、文字を出すだけの演算子にする。
+fn bare_show(o: &Operation) -> Operation {
+    match o.operator.as_str() {
+        "'" | "\"" => Operation::new("Tj", o.operands.last().cloned().into_iter().collect()),
+        _ => o.clone(),
+    }
+}
+
+/// 送り幅を測る下見の内容の、1件ごとの縦の間隔（pt）。ページの大きさより十分大きくする。
+const PROBE_GAP: f64 = 100_000.0;
+
+/// 送り幅を測る内容。文字の状態だけを元の順で流し、`targets[k]` の所で y = -k × 間隔 に
+/// 「文字列 文字列 `[-1000] TJ` 文字列」を置く（2つ目までの距離が送り幅、その次との差が 1000 の位置合わせの幅）。
+fn probe_content(ops: &[Operation], targets: &[usize]) -> Vec<Operation> {
+    let op = Operation::new;
+    let mut out = Vec::new();
+    let mut k = 0;
+    for (i, o) in ops.iter().enumerate() {
+        match (o.operator.as_str(), o.operands.as_slice()) {
+            ("q" | "Q" | "gs" | "Tf" | "Tc" | "Tw" | "Tz", _) => out.push(o.clone()),
+            ("\"", [aw, ac, _]) => {
+                out.extend([op("Tw", vec![aw.clone()]), op("Tc", vec![ac.clone()])]);
+            }
+            _ => {}
+        }
+        if targets.get(k) != Some(&i) {
+            continue;
+        }
+        let y = -PROBE_GAP * k as f64;
+        let show = bare_show(o);
+        out.extend([
+            op("BT", vec![]),
+            op("Tr", vec![0.into()]),
+            op(
+                "Tm",
+                [1.0, 0.0, 0.0, 1.0, 0.0, y].map(Object::Real).to_vec(),
+            ),
+            show.clone(),
+            show.clone(),
+            op("TJ", vec![Object::Array(vec![(-1000).into()])]),
+            show,
+            op("ET", vec![]),
+        ]);
+        k += 1;
+    }
+    out
+}
+
+/// 送り幅（テキスト空間）と、それと同じだけ進む TJ の数値。
+type Advance = Option<(f64, f64)>;
+
+/// 下見の1件のグリフの x（3回ぶん）から送り幅を出す。横書きで読めないときは `None`。
+fn advance_of(xs: &[f64]) -> Advance {
+    let n = xs.len() / 3;
+    if n == 0 || xs.len() != 3 * n {
+        return None;
+    }
+    let a = xs[n] - xs[0];
+    let unit = xs[2 * n] - xs[n] - a;
+    if a.abs() < 1e-4 {
+        Some((0.0, 0.0))
+    } else if unit.abs() < 1e-6 {
+        None
+    } else {
+        Some((a, -a * 1000.0 / unit))
+    }
+}
+
+/// 下見のグリフの原点を、件ごとに集める。
+struct Positions {
+    left: usize,
+    xs: BTreeMap<i64, Vec<f64>>,
+}
+
+impl<'a> Device<'a> for Positions {
+    fn draw_path(&mut self, _: &hayro::kurbo::BezPath, _: DrawProps<'a>, _: &DrawMode) {}
+    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn push_transparency_group(
+        &mut self,
+        _: f32,
+        _: Option<SoftMask<'a>>,
+        _: BlendMode,
+        _: bool,
+        _: bool,
+    ) {
+    }
+    fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, _: &DrawMode) {
+        // 縦書きは測らない（呼び出し側は不可視で残す）。
+        if !matches!(run.writing_mode(), WritingMode::Horizontal) {
+            return;
+        }
+        for g in run.glyphs() {
+            let Some(left) = self.left.checked_sub(1) else {
+                return;
+            };
+            self.left = left;
+            let p = (props.transform * g.transform()) * Point::ORIGIN;
+            let k = (p.y / PROBE_GAP).round() as i64;
+            self.xs.entry(k).or_default().push(p.x);
+        }
+    }
+    fn draw_image(&mut self, _: Image<'a, '_>, _: ImageDrawProps<'a>) {}
+    fn pop_clip(&mut self) {}
+    fn pop_transparency_group(&mut self) {}
+}
+
+/// `probe` をページの内容にした一時の版を hayro で解釈して、`count` 件の送り幅を返す。
+fn measure(
+    data: &[u8],
+    page: usize,
+    font: &EmbeddedFont,
+    probe: &[u8],
+    count: usize,
+    limits: &Limits,
+) -> Result<Vec<Advance>, SaveError> {
+    let bytes = append_replacing(data, page, font, b"", Some(probe), limits)?;
+    let pdf = open_hayro(bytes, "", limits)?;
+    let positions = guard(|| {
+        let page = pdf.pages().get(page).ok_or(OpenError::Invalid)?;
+        let cache = InterpreterCache::new();
+        let mut ctx = Context::new(
+            page.initial_transform(true).to_kurbo(),
+            Rect::new(0.0, 0.0, f64::from(u16::MAX), f64::from(u16::MAX)),
+            &cache,
+            page.xref(),
+            InterpreterSettings::default(),
+        );
+        let mut p = Positions {
+            left: limits.max_text_chars.saturating_mul(3),
+            xs: BTreeMap::new(),
+        };
+        interpret_page(page, &mut ctx, &mut p);
+        Ok(p)
+    })?;
+    Ok((0..count)
+        .map(|k| positions.xs.get(&(k as i64)).and_then(|x| advance_of(x)))
+        .collect())
+}
+
+/// [`hide`] の結果。
+struct Hidden {
+    content: Vec<u8>,
+    count: usize,
+    /// 送り幅が測れず、不可視で残した文字がある。
+    residue: bool,
+}
+
+/// 段落の位置（左上原点・pt）にある文字表示を取り除いた内容を返す。
+/// `measure` は下見の内容と件数を受けて、件ごとの送り幅を返す。
+fn hide(
+    content: &[u8],
+    block: &TextBlock,
+    height: f64,
+    measure: impl FnOnce(&[u8], usize) -> Result<Vec<Advance>, SaveError>,
+) -> Result<Hidden, SaveError> {
     let ops = Content::decode(content)
         .map_err(|_| SaveError::Unsupported)?
         .operations;
@@ -64,18 +251,41 @@ fn hide(content: &[u8], block: &TextBlock, height: f64) -> Result<(Vec<u8>, usiz
             (y - l.baseline).abs() <= 0.3 * l.font_size + 0.5 && x >= l.x0 - 1.0 && x <= l.x1 + 1.0
         })
     };
+    let encode = |operations| {
+        Content { operations }
+            .encode()
+            .map_err(|_| SaveError::Unsupported)
+    };
+    let targets: Vec<usize> = (0..ops.len())
+        .filter(|&i| has_text(&ops[i]) && followed(&ops, i))
+        .collect();
+    let advances = if targets.is_empty() {
+        Vec::new()
+    } else {
+        measure(&encode(probe_content(&ops, &targets))?, targets.len())?
+    };
+    let advance = |i: usize| -> Advance {
+        let k = targets.binary_search(&i).ok()?;
+        advances.get(k).copied().flatten()
+    };
+
     let (mut ctm, mut tm, mut tlm, mut lead, mut tr) = (ID, ID, ID, 0.0, 0i64);
-    let mut stack: Vec<(M, i64, f64)> = Vec::new();
-    let mut out: Vec<(Operation, Option<i64>)> = Vec::with_capacity(ops.len());
-    let op = |name: &str, operands: Vec<Object>| Operation::new(name, operands);
-    for o in ops {
+    // 文字の無い TJ（位置合わせだけ）の送り幅に使う文字の大きさと横の倍率。
+    // shortcut: 文字の大きさは Tf だけを見る（`gs` の /Font で指定する PDF は稀）。出たら下見で測る。
+    let (mut size, mut scale) = (0.0, 1.0);
+    let mut stack: Vec<(M, i64, f64, f64, f64)> = Vec::new();
+    // 開いているマーク付き内容と、消した文字を含むもの（`ops` の番号）。
+    let mut marked: Vec<usize> = Vec::new();
+    let mut touched: BTreeSet<usize> = BTreeSet::new();
+    let mut hits: BTreeMap<usize, i64> = BTreeMap::new();
+    for (i, o) in ops.iter().enumerate() {
         let n = nums(&o.operands);
         match (o.operator.as_str(), n.as_slice()) {
             // TL も描画状態の一部なので q/Q で戻る。
-            ("q", _) => stack.push((ctm, tr, lead)),
+            ("q", _) => stack.push((ctm, tr, lead, size, scale)),
             ("Q", _) => {
                 if let Some(saved) = stack.pop() {
-                    (ctm, tr, lead) = saved;
+                    (ctm, tr, lead, size, scale) = saved;
                 }
             }
             ("cm", &[a, b, c, d, e, f]) => ctm = mul([a, b, c, d, e, f], ctm),
@@ -90,62 +300,81 @@ fn hide(content: &[u8], block: &TextBlock, height: f64) -> Result<(Vec<u8>, usiz
             }
             ("TL", &[l]) => lead = l,
             ("Tr", &[r]) => tr = r as i64,
+            ("Tf", &[s]) => size = s,
+            ("Tz", &[z]) => scale = z / 100.0,
             ("T*", _) => {
                 tlm = mul([1.0, 0.0, 0.0, 1.0, 0.0, -lead], tlm);
                 tm = tlm;
             }
+            ("BMC" | "BDC", _) => marked.push(i),
+            ("EMC", _) => {
+                marked.pop();
+            }
             _ => {}
         }
-        let next_line = matches!(o.operator.as_str(), "'" | "\"");
-        if next_line {
+        if matches!(o.operator.as_str(), "'" | "\"") {
             tlm = mul([1.0, 0.0, 0.0, 1.0, 0.0, -lead], tlm);
             tm = tlm;
         }
-        let hit = matches!(o.operator.as_str(), "Tj" | "TJ" | "'" | "\"") && hit(tm, ctm);
-        out.push((o, hit.then_some(tr)));
+        if has_text(o) {
+            if hit(tm, ctm) {
+                hits.insert(i, tr);
+                touched.extend(&marked);
+            }
+            if let Some((a, _)) = advance(i) {
+                tm = mul([1.0, 0.0, 0.0, 1.0, a, 0.0], tm);
+            }
+        } else if let ("TJ", [Object::Array(a)]) = (o.operator.as_str(), o.operands.as_slice()) {
+            let a = -nums(a).iter().sum::<f64>() / 1000.0 * size * scale;
+            tm = mul([1.0, 0.0, 0.0, 1.0, a, 0.0], tm);
+        }
     }
-    // 取り除いても後ろの文字がずれないとき（次の文字表示の前に位置の指定がある）は消し、そうでなければ不可視にする。
-    let mut result: Vec<Operation> = Vec::with_capacity(out.len());
-    let mut hidden = 0;
-    for i in 0..out.len() {
-        let (o, saved) = &out[i];
-        let Some(saved) = saved else {
-            result.push(o.clone());
+
+    let op = Operation::new;
+    let mut result: Vec<Operation> = Vec::with_capacity(ops.len());
+    let mut residue = false;
+    for (i, o) in ops.iter().enumerate() {
+        let Some(&saved) = hits.get(&i) else {
+            let mut o = o.clone();
+            // 代わりの文字（ActualText など）にも消した文字が入っている。
+            if touched.contains(&i)
+                && let Some(Object::Dictionary(d)) = o.operands.get_mut(1)
+            {
+                for key in [&b"ActualText"[..], b"Alt", b"E"] {
+                    d.remove(key);
+                }
+            }
+            result.push(o);
             continue;
         };
-        hidden += 1;
-        let next_line = matches!(o.operator.as_str(), "'" | "\"");
-        let safe = out[i + 1..]
-            .iter()
-            .find_map(|(n, _)| match n.operator.as_str() {
-                "Td" | "TD" | "Tm" | "T*" | "BT" | "ET" | "'" | "\"" => Some(true),
-                "Tj" | "TJ" => Some(false),
-                _ => None,
-            })
-            .unwrap_or(true);
         // `aw ac string "` は Tw・Tc も設定するので、取り除いても残す。
         if let ("\"", [aw, ac, _]) = (o.operator.as_str(), o.operands.as_slice()) {
             result.extend([op("Tw", vec![aw.clone()]), op("Tc", vec![ac.clone()])]);
         }
-        if next_line {
+        if matches!(o.operator.as_str(), "'" | "\"") {
             result.push(op("T*", vec![]));
         }
-        if !safe {
-            let shown = match next_line {
-                true => op("Tj", o.operands.last().cloned().into_iter().collect()),
-                false => o.clone(),
-            };
-            result.extend([
-                op("Tr", vec![3.into()]),
-                shown,
-                op("Tr", vec![(*saved).into()]),
-            ]);
+        if !followed(&ops, i) {
+            continue;
+        }
+        match advance(i) {
+            Some((_, 0.0)) => {}
+            Some((_, n)) => result.push(op("TJ", vec![Object::Array(vec![Object::Real(n)])])),
+            None => {
+                residue = true;
+                result.extend([
+                    op("Tr", vec![3.into()]),
+                    bare_show(o),
+                    op("Tr", vec![saved.into()]),
+                ]);
+            }
         }
     }
-    let bytes = Content { operations: result }
-        .encode()
-        .map_err(|_| SaveError::Unsupported)?;
-    Ok((bytes, hidden))
+    Ok(Hidden {
+        content: encode(result)?,
+        count: hits.len(),
+        residue,
+    })
 }
 
 /// `text` を行ごとに分ける。`avail(i)` は i 行目に使える幅（pt）。空白で折り返し、空白が無ければ文字の間で折り返す。
@@ -205,7 +434,8 @@ pub struct EditOutcome {
     pub font: &'static str,
     /// 元のフォントは引き継がず同梱フォントで入れたので常に true（画面が「代わりのフォント」と知らせる）。
     pub substituted_font: bool,
-    /// 1行ずつの編集になるブロックのときの案内（[`super::SINGLE_LINE_NOTICE`]）。
+    /// 消した文字がファイル内に残るとき [`super::RESIDUE_NOTICE`]、そうでなく1行ずつの編集になるブロックなら
+    /// [`super::SINGLE_LINE_NOTICE`]。
     pub notice: Option<&'static str>,
 }
 
@@ -381,16 +611,18 @@ fn edit_inner(
     let original = doc
         .get_page_content_with_limit(id, limits.max_page_contents_bytes)
         .map_err(|_| SaveError::Unsupported)?;
-    let (original, hidden) = hide(&original, block, height)?;
-    if hidden == 0 {
-        return Err(SaveError::Unsupported);
-    }
     let visible: String = new_text.chars().filter(|c| *c != '\n').collect();
     let font = embed_subset(
         FONT,
         "NotoSansJP-Regular",
         if visible.is_empty() { " " } else { &visible },
     )?;
+    let hidden = hide(&original, block, height, |probe, count| {
+        measure(data, page, &font, probe, count, limits)
+    })?;
+    if hidden.count == 0 {
+        return Err(SaveError::Unsupported);
+    }
     let right = block.lines.iter().map(|l| l.x1).fold(f64::MIN, f64::max);
     let x_of = |i: usize| match (i, block.lines.get(1)) {
         (0, _) | (_, None) => first.x0,
@@ -433,7 +665,7 @@ fn edit_inner(
         page,
         &font,
         content.as_bytes(),
-        Some(&original),
+        Some(&hidden.content),
         limits,
     )?;
     let mut substituted: Vec<char> = Vec::new();
@@ -448,7 +680,12 @@ fn edit_inner(
         substituted,
         font: "Noto Sans JP",
         substituted_font: true,
-        notice: single.then_some(super::SINGLE_LINE_NOTICE),
+        // 消し切れない方を優先して知らせる（1行ずつの案内はブロックを選ぶときにも出せる）。
+        notice: if hidden.residue {
+            Some(super::RESIDUE_NOTICE)
+        } else {
+            single.then_some(super::SINGLE_LINE_NOTICE)
+        },
     }))
 }
 
@@ -478,8 +715,26 @@ mod tests {
         }
     }
 
+    /// 送り幅が測れないときの結果。
     fn run(content: &str) -> (Vec<u8>, usize) {
-        hide(content.as_bytes(), &block(), 800.0).unwrap()
+        let h = hide(content.as_bytes(), &block(), 800.0, |_, n| {
+            Ok(vec![None; n])
+        })
+        .unwrap();
+        (h.content, h.count)
+    }
+
+    #[test]
+    fn advance_needs_three_equal_runs() {
+        // 送り幅 20、位置合わせ 1000 の幅 10。
+        assert_eq!(
+            advance_of(&[0.0, 8.0, 20.0, 28.0, 50.0, 58.0]),
+            Some((20.0, -2000.0))
+        );
+        assert_eq!(advance_of(&[0.0, 0.0, 0.0]), Some((0.0, 0.0)));
+        assert_eq!(advance_of(&[0.0, 20.0, 40.0]), None);
+        assert_eq!(advance_of(&[0.0, 20.0]), None);
+        assert_eq!(advance_of(&[]), None);
     }
 
     #[test]

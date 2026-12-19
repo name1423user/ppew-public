@@ -619,4 +619,192 @@ mod page_ops {
         assert!(pos[0] < pos[1] && pos[1] < pos[2], "{t}");
         assert!(!t.contains("P2"));
     }
+
+    // ---- PD-M4-3e: mutants の漏れ塞ぎ ----
+
+    fn id_of(d: &Document, page: usize) -> ObjectId {
+        *d.get_pages().values().nth(page).unwrap()
+    }
+
+    fn edited(edit: impl FnOnce(&mut Document)) -> Vec<u8> {
+        let mut d = read(&four());
+        edit(&mut d);
+        let mut v = Vec::new();
+        d.save_to(&mut v).unwrap();
+        v
+    }
+
+    fn has_catalog_key(data: &[u8], key: &[u8]) -> bool {
+        read(data).catalog().unwrap().has(key)
+    }
+
+    #[test]
+    fn pages_error_messages_and_input_bytes() {
+        assert_eq!(PageError::NoPages.to_string(), "ページが1枚も残りません");
+        assert_eq!(
+            PageError::Open(OpenError::Password).to_string(),
+            OpenError::Password.to_string()
+        );
+        let data = four();
+        assert_eq!(open(&data).input_bytes(), data.len());
+    }
+
+    #[test]
+    fn pages_rotate_adds_to_a_real_rotate() {
+        let data = edited(|d| {
+            let id = id_of(d, 0);
+            let page = d.get_dictionary_mut(id).unwrap();
+            page.set("Rotate", Object::Real(90.5));
+        });
+        let d = read(&data);
+        let rotate = d.get_dictionary(id_of(&d, 0)).unwrap().get(b"Rotate");
+        assert!(matches!(rotate, Ok(Object::Real(_))));
+        let mut p = open(&data);
+        p.rotate(&[0], 90).unwrap();
+        assert_eq!(rotates(&p.into_bytes().unwrap())[0], Some(180));
+    }
+
+    #[test]
+    fn pages_insert_from_keeps_the_other_documents_deleted_pages_dead() {
+        let mut other = open(&build("Q", [200, 150], 4, true));
+        other.delete(&[3]).unwrap();
+        let mut p = open(&four());
+        p.insert_from(0, &other, &[0]).unwrap();
+        let out = p.into_bytes().unwrap();
+        assert!(!String::from_utf8_lossy(&out).contains("(Q4)"));
+        // 残るのは URI のリンクだけ。
+        assert_eq!(links(&out)[0], [None]);
+    }
+
+    #[test]
+    fn pages_labels_and_structure_are_dropped_only_when_needed() {
+        let data = edited(|d| {
+            let c = d.catalog_mut().unwrap();
+            c.set("PageLabels", dictionary! { "Nums" => Vec::<Object>::new() });
+            c.set("StructTreeRoot", dictionary! { "Type" => "StructTreeRoot" });
+        });
+        let out = |f: &dyn Fn(&mut PageDoc)| {
+            let mut p = open(&data);
+            f(&mut p);
+            let v = p.into_bytes().unwrap();
+            (
+                has_catalog_key(&v, b"PageLabels"),
+                has_catalog_key(&v, b"StructTreeRoot"),
+            )
+        };
+        assert_eq!(out(&|p| p.rotate(&[0], 90).unwrap()), (true, true));
+        assert_eq!(out(&|p| p.reorder(&[1, 0, 2, 3]).unwrap()), (false, true));
+        assert_eq!(out(&|p| p.delete(&[3]).unwrap()), (false, false));
+    }
+
+    #[test]
+    fn pages_delete_removes_the_dead_bookmarks_dest_key() {
+        let mut p = open(&four());
+        p.delete(&[2]).unwrap();
+        let d = read(&p.into_bytes().unwrap());
+        let item = |title: &[u8]| {
+            d.objects
+                .values()
+                .filter_map(|o| o.as_dict().ok())
+                .find(|x| x.get(b"Title").and_then(Object::as_str).ok() == Some(title))
+                .unwrap()
+        };
+        assert!(!item(b"Three").has(b"Dest"));
+        assert!(item(b"One").has(b"Dest"));
+    }
+
+    #[test]
+    fn pages_delete_keeps_goto_links_to_surviving_pages() {
+        let mut p = open(&four());
+        p.delete(&[3]).unwrap();
+        assert_eq!(links(&p.into_bytes().unwrap())[1], [Some(2)]);
+    }
+
+    #[test]
+    fn pages_delete_follows_a_names_tree_with_indirect_kids() {
+        let data = edited(|d| {
+            let target = id_of(d, 2);
+            let leaf = d.add_object(dictionary! {
+            "Names" => vec![s("n3"), Object::Array(vec![target.into(), "Fit".into()])] });
+            let tree = d.add_object(dictionary! { "Kids" => vec![leaf.into()] });
+            let c = d.catalog_mut().unwrap();
+            c.remove(b"Dests");
+            c.set("Names", dictionary! { "Dests" => tree });
+        });
+        let mut p = open(&data);
+        p.delete(&[2]).unwrap();
+        let d = read(&p.into_bytes().unwrap());
+        // P2 の名前 n3 へのリンクは消える。
+        assert!(d.get_page_annotations(id_of(&d, 1)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn pages_nesting_limit_is_exact() {
+        // 根の下に Pages を 10 段重ね、末端のページは深さ 11。
+        let mut d = read(&build("P", [300, 400], 1, false));
+        let root = d
+            .catalog()
+            .unwrap()
+            .get(b"Pages")
+            .unwrap()
+            .as_reference()
+            .unwrap();
+        let page = id_of(&d, 0);
+        let mut child = page;
+        for _ in 0..10 {
+            child = d.add_object(
+                dictionary! { "Type" => "Pages", "Kids" => vec![child.into()], "Count" => 1 },
+            );
+        }
+        let r = d.get_dictionary_mut(root).unwrap();
+        r.set("Kids", vec![Object::from(child)]);
+        let mut data = Vec::new();
+        d.save_to(&mut data).unwrap();
+        let open_at = |max_nesting_depth| {
+            let l = Limits {
+                max_nesting_depth,
+                ..Limits::default()
+            };
+            PageDoc::open(&data, &l).map(|p| p.page_count())
+        };
+        assert_eq!(open_at(11), Ok(1));
+        assert_eq!(
+            open_at(10),
+            Err(PageError::Open(OpenError::TooLarge(Limit::Nesting)))
+        );
+    }
+
+    #[test]
+    fn pages_references_in_stream_dictionaries_are_moved_and_nulled() {
+        // P1 の内容ストリームの辞書が、印の物と P3 を指す。
+        let data = edited(|d| {
+            let mark = d.add_object(dictionary! { "Mark" => 7 });
+            let p3 = id_of(d, 2);
+            let c = d.get_page_contents(id_of(d, 0))[0];
+            let st = d.get_object_mut(c).unwrap().as_stream_mut().unwrap();
+            st.dict.set("Ref", mark);
+            st.dict.set("Page", p3);
+        });
+        let stream_dict = |out: &[u8], page: usize| {
+            let d = read(out);
+            let c = d.get_page_contents(id_of(&d, page))[0];
+            let st = d.get_object(c).unwrap().as_stream().unwrap();
+            let mark = st.dict.get(b"Ref").and_then(Object::as_reference).unwrap();
+            let mark = d.get_dictionary(mark).unwrap().get(b"Mark").unwrap();
+            assert_eq!(mark.as_i64().unwrap(), 7);
+            st.dict.clone()
+        };
+        let mut p = open(&four());
+        p.insert_from(0, &open(&data), &[0]).unwrap();
+        stream_dict(&p.into_bytes().unwrap(), 0);
+        let mut p = open(&data);
+        p.delete(&[2]).unwrap();
+        let out = p.into_bytes().unwrap();
+        assert!(!String::from_utf8_lossy(&out).contains("(P3)"));
+        assert!(
+            stream_dict(&out, 0)
+                .get(b"Page")
+                .map_or(true, |o| o.as_reference().is_err())
+        );
+    }
 }
