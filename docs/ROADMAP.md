@@ -497,7 +497,7 @@
 - [x] **PD-M5-4a** T04-a security-auditor の全体監査（AC-025〜027、SPEC:166-175。JavaScript を実行する仕組みが無いこと、確認なしの通信 0件、添付を直接開かないこと）｜担当 security → 担当｜検証 指摘の一覧
 - [ ] **PD-M5-4b** T04-b ui-reviewer の全体監査（SPEC:9章、AC-029）｜担当 ui-review → pdf-ui｜検証 指摘の一覧
 - [ ] **PD-M5-4c** T04-c release-auditor（`/preflight` の前の確認）｜担当 release → 担当｜検証 指摘の一覧
-- [ ] **PD-M5-4d** T04-d fuzz を全部の入口で回し直す（1f と同じ、nightly）｜担当 grader｜検証 PROGRESS に回数・落ちた数
+- [x] **PD-M5-4d** T04-d fuzz を全部の入口で回し直す（1f と同じ、nightly）｜担当 grader｜検証 PROGRESS に回数・落ちた数
 - [ ] **PD-M5-4e** T04-e 指摘の修正（指摘ごとに a/b/c をここに書き足す。Sheets の SH-M5-5u・5s の形）｜担当 指摘の場所の担当｜検証 各指摘の検証と `bash scripts/check.sh`
 - [x] **PD-M5-4e1** 監査の指摘（pdfcore: JBIG2・フォーム・長い文字列・アクション・描画の量）
   - [ ] 直していないもの: ページ内容・注釈・パターン・Type3 からフォームを呼ぶ回数は掛けていない（数えるのはフォームの中の呼び出しだけ。ページの内容の `Do` と受け継ぐ /Resources を数える処理が無い）／内容に直接書いた画像の JBIG2・JPX は測らない（内容の構文解析が要る）／JBIG2 の辞書セグメントは hayro の上限（1 GiB）まで／しおりの名前つき移動先の木の引き直し・添付の名前の木の共有した /Names は時間だけかかる。引き換え: /Resources の無いフォームが `Do` を使う文書は開けない
@@ -508,7 +508,7 @@
 - [x] **PD-M5-4e6** 自分の証明書の正しい署名を「有効（証明書は信頼されていません）」と出す（AC-011、D-135）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore --test signature`
 - [x] **PD-M5-4e7** 画面の配線（AC-007・016・017）: ファイルにある注釈を開くときに読み込んで移動・削除・変更（自動保存の「開いた時点＋全部の変更」のまま）、文字の編集のフォントの選択（`edit_block_with_font`）と通知の文言｜担当 pdf-ui｜検証 CI の macos（画面の目視は手動確認待ち）
 - [x] **PD-M5-4e8** 画面の全体監査の指摘: 打ちかけのフォームの値の確定（欄を移る全経路・⌘S）、状態行と「未保存」を常に表示、左の一覧のスクロール、起動・読み込み中・失敗の画面の ⌘Q・⌘W・⌘O、入力欄の ⌘V、ラジオ・選択欄の矢印キー、Esc で道具と選択の解除、段落の入力中も ⌘ 系を止める。残り: 最近のファイル（指摘10）はやらない、画面の目視・キー操作は手動確認待ち｜担当 pdf-ui｜検証 CI の macos
-- [ ] **PD-M5-5a** T04-f AC-001〜030 の判定（grader が check.sh を回して PROGRESS と CHECKS に記録。手動分は手動確認待ち）（SPEC:66、PLAN:155-158）｜担当 grader｜検証 `bash scripts/check.sh`
+- [x] **PD-M5-5a** T04-f AC-001〜030 の判定（grader が check.sh を回して PROGRESS と CHECKS に記録。手動分は手動確認待ち）（SPEC:66、PLAN:155-158）｜担当 grader｜検証 `bash scripts/check.sh`
 - [x] **PD-M5-5b** T04-g `docs/ACROBAT_PARITY.md`（Acrobat の機能一覧を「対応 / 一部 / 未対応 / 作らない」で）（SPEC:50、PLAN:157, 167）｜担当 lead（調べ物は Explore）｜検証 `ls docs/ACROBAT_PARITY.md`（2026-12-20 済み）
 - [ ] **PD-M5-5c** T04-h `/preflight`｜担当 release｜検証 指摘 0件
 - [ ] **PD-M5-5d** T04-i 版（G-11=A なら真ん中を上げる。AC が未達なら D-035 の前例で小さい番号。アドバイザーに確認）｜担当 lead｜検証 `bash scripts/check.sh`
