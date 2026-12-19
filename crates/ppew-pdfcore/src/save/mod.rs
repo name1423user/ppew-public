@@ -2,14 +2,16 @@
 //! ファイルに書くのは呼び出し側（ppew-ui::files、D-059）。
 //!
 //! 文書全体を lopdf に読ませない: ページの木だけを持つ文書（`load::open_for_edit`）に足す。
-//! 署名のある文書・暗号化した文書は、いまは断る（署名は 5a、暗号化は後）。
+//! 暗号化した文書は、いまは断る。保存方式の切り替えは [`save_document`]。
 
 use lopdf::{Dictionary, IncrementalDocument, Object, Stream, dictionary};
 
 mod fill;
 mod image;
+mod modes;
 pub use fill::save_form_values;
 pub use image::append_image_stamp;
+pub use modes::{SaveMode, SaveRequest, Saved, has_signatures, save_document};
 
 use crate::font_embed::{self, EmbeddedFont};
 use crate::load::{Limits, OpenError, guard, open_for_edit};
