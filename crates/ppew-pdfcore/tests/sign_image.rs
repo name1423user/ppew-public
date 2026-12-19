@@ -724,3 +724,26 @@ fn sign_image_oblique_rotation_bounding_rect() {
         assert!((got.as_float().unwrap() - want).abs() < 0.01, "{r:?}");
     }
 }
+
+#[test]
+fn sign_image_jpeg_strip_keeps_standalone_markers() {
+    // 長さを持たない印（TEM・RST）はそのまま写し、次の区画から読み続ける。
+    let head = sof(0xC0, 8, 8, 8, 3);
+    let marks = vec![0xFF, 0x01, 0xFF, 0xD0, 0xFF, 0xD7];
+    let img = jpg(&[head.clone(), marks.clone(), seg(0xFE, b"SECRET-COM")]);
+    let d = open_lopdf(&ok(&img), "", &Limits::default()).unwrap();
+    assert_eq!(image_of(&d, &last_annot(&d)).content, jpg(&[head, marks]));
+}
+
+#[test]
+fn sign_image_jpeg_without_eoi_is_accepted() {
+    let img = [vec![0xFF, 0xD8], sof(0xC0, 8, 8, 8, 3)].concat();
+    let d = open_lopdf(&ok(&img), "", &Limits::default()).unwrap();
+    assert_eq!(image_of(&d, &last_annot(&d)).content, img);
+}
+
+#[test]
+fn sign_image_png_without_iend_is_accepted() {
+    let img = png_raw(&ihdr(1, 1, [8, 2, 0, 0, 0]), &[], &[0, 1, 2, 3]);
+    assert_eq!(pixels(&ok(&img[..img.len() - 12])), (vec![1, 2, 3], None));
+}
