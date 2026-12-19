@@ -66,7 +66,7 @@ fn merge_dialog_merges_splits_and_never_overwrites() {
     let two = dir.join("two.pdf");
     std::fs::write(&two, &merged.outputs[0].1).unwrap();
     assert_eq!(
-        run(&Job::Ranges(two.clone(), vec![0..3])).unwrap_err(),
+        run(&Job::Ranges(two.clone(), std::iter::once(0..3).collect())).unwrap_err(),
         OUTSIDE_TEXT
     );
     let parts = run(&Job::Every(two, 1)).unwrap().outputs;
