@@ -27,14 +27,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # 2048 は ASan の保留領域と長い実行の累積の分（load_pptx は 500 で落ちたが、その入力1件は 43MB）
           - { target: open_pdf_hayro, rss: 500 }
           - { target: open_pdf_lopdf, rss: 500 }
           - { target: pdf_m2_read, rss: 500 }
           - { target: pdf_m2_search, rss: 500 }
           - { target: open_xlsx_bytes, rss: 2048 }
-          - { target: load_pptx, rss: 500 }
-          - { target: open_package, rss: 500 }
-          - { target: open_ppt, rss: 500 }
+          - { target: load_pptx, rss: 2048 }
+          - { target: open_package, rss: 2048 }
+          - { target: open_ppt, rss: 2048 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
