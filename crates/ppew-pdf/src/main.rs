@@ -1113,11 +1113,12 @@ impl PdfApp {
                 }
                 return;
             }
-            Some(WindowKey::Open) => {
+            // 結合の画面が出ている間は開かない（起動画面の窓が閉じ、書き込み中の結合が切れる）。
+            Some(WindowKey::Open) if self.merge.is_none() => {
                 cx.stop_propagation();
                 return self.pick_and_open(window, cx);
             }
-            None => {}
+            Some(WindowKey::Open) | None => {}
         }
         // 入力欄への貼り付け（ダイアログの ⌘ 止めより先）。
         if cmd && key == "v" && !shift && !alt && self.field_focused(window) {
@@ -1231,13 +1232,14 @@ impl PdfApp {
             (false, "escape")
                 if self.annot.tool.is_some()
                     || self.annot.selected.is_some()
-                    || self.form.open_choice.is_some() =>
+                    || self.form.active.is_some() =>
             {
                 if self.form.open_choice.take().is_none() {
                     self.annot.tool = None;
                     self.annot.selected = None;
                     self.annot.draft = None;
                     self.annot.moving = None;
+                    self.form.active = None;
                 }
                 cx.notify();
             }
@@ -1488,10 +1490,12 @@ impl PdfApp {
         cx: &mut Context<Self>,
     ) {
         // 欄の外を押した: 打った文字を確定し、欄の選びも外す（矢印が欄の値に効かないように）。
-        self.form_commit();
+        cx.notify();
+        if !self.form_commit() {
+            return;
+        }
         self.form.active = None;
         self.form.open_choice = None;
-        cx.notify();
         if self.sig_placing() {
             return self.sig_down(e, cx);
         }

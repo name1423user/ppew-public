@@ -77,7 +77,10 @@ impl PdfApp {
     }
 
     fn form_click(&mut self, i: usize, wi: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.form_commit();
+        if !self.form_commit() {
+            cx.notify();
+            return;
+        }
         self.form.active = Some(i);
         self.annot.selected = None;
         let reopen = self.form.open_choice != Some(i);
