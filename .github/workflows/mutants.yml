@@ -2,7 +2,8 @@
 # 2時間に1回の定期実行（D-129）: 直近3時間に変えた src の .rs（テスト専用を除く）だけを、crate ごとに4分割で回す。変更が無ければ何も回さない。
 # PR ごとには回さず、PR の必須チェックにも入れない（必須は privacy・docs・macos）。
 # 手動で起動する: gh workflow run mutants.yml -f package=ppew-sml -f files="crates/ppew-sml/src/save.rs" -f shards=8
-# GPUI に依存しない crate（ppew-core・ppew-ooxml・ppew-sml・ppew-pdfcore）だけを ubuntu で回す。
+# GPUI に依存しない crate（ppew-core・ppew-ooxml・ppew-sml・ppew-pdfcore）は ubuntu で回す。
+# GPUI に依存する ppew-pdf は手動実行だけ、macos-15 で回す（定期実行の対象には入れない）。
 # 公開リポジトリなので成果物は上げず、missed の一覧（コードの場所だけ）をログと Summary に出す。
 name: mutants
 
@@ -12,10 +13,10 @@ on:
   workflow_dispatch:
     inputs:
       package:
-        description: "crate（ppew-core / ppew-ooxml / ppew-sml / ppew-pdfcore）"
+        description: "crate（ppew-core / ppew-ooxml / ppew-sml / ppew-pdfcore / ppew-pdf）"
         required: true
         type: choice
-        options: [ppew-sml, ppew-ooxml, ppew-core, ppew-pdfcore]
+        options: [ppew-sml, ppew-ooxml, ppew-core, ppew-pdfcore, ppew-pdf]
       files:
         description: "対象のファイル（空白区切り、-f に渡す。空なら crate 全体）"
         required: false
@@ -81,7 +82,7 @@ jobs:
   mutants:
     needs: plan
     if: needs.plan.outputs.has == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.package == 'ppew-pdf' && 'macos-15' || 'ubuntu-latest' }}
     timeout-minutes: 360
     strategy:
       fail-fast: false
@@ -91,9 +92,13 @@ jobs:
         with:
           persist-credentials: false
       - name: 系のライブラリ（parley の fontconfig）
+        if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q libfontconfig1-dev pkg-config
       - name: Rust（rust-toolchain.toml のとおり）
         run: rustup toolchain install
+      - name: Metal Toolchain（GPUI のシェーダー）
+        if: runner.os == 'macOS'
+        run: xcodebuild -downloadComponent MetalToolchain || echo "Metal Toolchain は取得できませんでした（入っていれば問題ありません）"
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-mutants@27.1.0,cargo-nextest@0.9.152
