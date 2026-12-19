@@ -94,11 +94,14 @@ fn jpeg(b: &[u8], limits: &Limits) -> Result<Prepared, SaveError> {
             i += 1;
             continue;
         }
+        // mutants: equivalent — 上位は 8 ビット左シフトで下位と重ならないので `|` と `^` は同じ
         let len = usize::from(b[i + 2]) << 8 | usize::from(b[i + 3]);
         if matches!(m, 0xC0..=0xC2) {
             let s = b.get(i + 4..i + 4 + 6).ok_or(SaveError::Invalid)?;
             let (h, w) = (
+                // mutants: equivalent — 上位は 8 ビット左シフトで下位と重ならないので `|` と `^` は同じ
                 u32::from(s[1]) << 8 | u32::from(s[2]),
+                // mutants: equivalent — 上位は 8 ビット左シフトで下位と重ならないので `|` と `^` は同じ
                 u32::from(s[3]) << 8 | u32::from(s[4]),
             );
             if s[0] != 8 || !matches!(s[5], 1 | 3) {

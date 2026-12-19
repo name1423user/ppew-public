@@ -8,7 +8,7 @@ mod merge_split {
         MAX_MERGE_INPUTS, MAX_SPLIT_OUTPUTS, MergeOptions, merge, merge_with, split_by_bookmarks,
         split_every, split_ranges,
     };
-    use ppew_pdfcore::outline::{OutlineOptions, outline};
+    use ppew_pdfcore::outline::{MAX_OUTLINE_ITEMS, OutlineOptions, outline};
     use ppew_pdfcore::pages::{PageDoc, PageError};
 
     fn s(t: &str) -> Object {
@@ -404,5 +404,163 @@ mod merge_split {
         let text = String::from_utf8_lossy(&res.stdout).replace(['\x0c', '\n'], " ");
         let words: Vec<&str> = text.split_whitespace().collect();
         assert_eq!(words, ["A1", "A2", "B1", "B2"]);
+    }
+
+    // ---- PD-M4-3e: mutants の漏れ塞ぎ ----
+
+    fn edited(data: Vec<u8>, edit: impl FnOnce(&mut Document)) -> Vec<u8> {
+        let mut d = read(&data);
+        edit(&mut d);
+        let mut v = Vec::new();
+        d.save_to(&mut v).unwrap();
+        v
+    }
+
+    fn page_id(d: &Document, page: usize) -> ObjectId {
+        *d.get_pages().values().nth(page).unwrap()
+    }
+
+    #[test]
+    fn merge_split_merge_rebinds_indirect_link_actions() {
+        let b = edited(build("B", 2, &[], true, None), |d| {
+            let annot = d
+                .get_dictionary(page_id(d, 0))
+                .unwrap()
+                .get(b"Annots")
+                .unwrap()
+                .as_array()
+                .unwrap()[0]
+                .as_reference()
+                .unwrap();
+            let action = d.add_object(dictionary! { "S" => "GoTo", "D" => s("x") });
+            d.get_dictionary_mut(annot).unwrap().set("A", action);
+        });
+        let a = open(&build("A", 1, &[], false, None));
+        let out = bytes(merge(&[&a, &open(&b)]).unwrap());
+        let d = read(&out);
+        let annots = d.get_page_annotations(page_id(&d, 1)).unwrap();
+        let act = d.dereference(annots[0].get(b"A").unwrap()).unwrap().1;
+        let dest = act
+            .as_dict()
+            .unwrap()
+            .get(b"D")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(dest[0].as_reference().unwrap(), page_id(&d, 2));
+    }
+
+    #[test]
+    fn merge_split_merge_takes_the_first_form_resources() {
+        let with_da = |da: &str| {
+            open(&edited(build("A", 1, &[], false, None), |d| {
+                let c = d.catalog_mut().unwrap();
+                c.set(
+                    "AcroForm",
+                    dictionary! { "Fields" => Vec::<Object>::new(), "DA" => s(da) },
+                );
+            }))
+        };
+        let plain = open(&build("P", 1, &[], false, None));
+        let da = |p: PageDoc| {
+            let d = read(&bytes(p));
+            let form = d.catalog().unwrap().get(b"AcroForm").unwrap();
+            let form = d.dereference(form).unwrap().1.as_dict().unwrap();
+            form.get(b"DA").unwrap().as_str().unwrap().to_vec()
+        };
+        assert_eq!(da(merge(&[&plain, &with_da("2")]).unwrap()), b"2");
+        assert_eq!(da(merge(&[&with_da("1"), &with_da("2")]).unwrap()), b"1");
+    }
+
+    #[test]
+    fn merge_split_merge_links_parent_bookmarks_backwards() {
+        let a = open(&build("A", 1, &[], false, None));
+        let m = merge_with(&[("a", &a), ("b", &a), ("c", &a)], &MergeOptions::default());
+        let d = read(&bytes(m.unwrap().0));
+        let key = |id: ObjectId, k: &[u8]| {
+            let item = d.get_dictionary(id).unwrap();
+            item.get(k).and_then(Object::as_reference).ok()
+        };
+        let root = d.catalog().unwrap().get(b"Outlines").unwrap();
+        let first = key(root.as_reference().unwrap(), b"First").unwrap();
+        let second = key(first, b"Next").unwrap();
+        let third = key(second, b"Next").unwrap();
+        assert_eq!(key(first, b"Prev"), None);
+        assert_eq!(key(second, b"Prev"), Some(first));
+        assert_eq!(key(third, b"Prev"), Some(second));
+    }
+
+    #[test]
+    fn merge_split_outline_item_limit_is_exact() {
+        let many: Vec<(&str, usize)> = vec![("m", 0); MAX_OUTLINE_ITEMS];
+        let d = open(&build("P", 1, &many, false, None));
+        assert!(merge_with(&[("a", &d)], &MergeOptions::default()).is_ok());
+        assert_eq!(split_by_bookmarks(&d, "x", 0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn merge_split_by_bookmarks_depth_is_exact() {
+        // A(P1) の子 B(P2) の子 C(P3)。
+        let data = edited(build("P", 3, &[("A", 0)], false, None), |d| {
+            let out = d.catalog().unwrap().get(b"Outlines").unwrap();
+            let out = out.as_reference().unwrap();
+            let a = d.get_dictionary(out).unwrap().get(b"First").unwrap();
+            let mut parent = a.as_reference().unwrap();
+            for (title, page) in [("B", 1), ("C", 2)] {
+                let dest = vec![page_id(d, page).into(), Object::from("Fit")];
+                let item = d.add_object(dictionary! { "Title" => s(title), "Dest" => dest });
+                d.get_dictionary_mut(parent).unwrap().set("First", item);
+                parent = item;
+            }
+        });
+        let d = open(&data);
+        let split = |depth| split_by_bookmarks(&d, "x", depth).unwrap().len();
+        assert_eq!([split(0), split(1), split(2)], [1, 2, 3]);
+    }
+
+    #[test]
+    fn merge_split_by_bookmarks_follows_goto_actions_only() {
+        let data = edited(build("P", 3, &[("Go", 1), ("Uri", 2)], false, None), |d| {
+            let items: Vec<ObjectId> = d
+                .objects
+                .iter()
+                .filter(|(_, o)| o.as_dict().is_ok_and(|x| x.has(b"Title")))
+                .map(|(&id, _)| id)
+                .collect();
+            for id in items {
+                let item = d.get_dictionary_mut(id).unwrap();
+                let dest = item.remove(b"Dest").unwrap();
+                let kind = if item.get(b"Title").unwrap().as_str().unwrap() == b"Go" {
+                    "GoTo"
+                } else {
+                    "URI"
+                };
+                item.set("A", dictionary! { "S" => kind, "D" => dest });
+            }
+        });
+        let r = split_by_bookmarks(&open(&data), "x", 0).unwrap();
+        assert_eq!(names(&r), ["x_01_前書き.pdf", "x_02_Go.pdf"]);
+    }
+
+    #[test]
+    fn merge_split_total_bytes_limit_and_third_duplicate_name() {
+        let data = build("P", 1, &[], false, None);
+        let split = |max_total_bytes| {
+            let l = Limits {
+                max_total_bytes,
+                ..Limits::default()
+            };
+            let d = PageDoc::open(&data, &l).unwrap();
+            split_ranges(&d, "Doc", &[0..1, 0..1, 0..1])
+                .map(|r| r.into_iter().map(|(n, _)| n).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            split(3 * data.len()).unwrap(),
+            ["Doc_1.pdf", "Doc_1_2.pdf", "Doc_1_3.pdf"]
+        );
+        assert_eq!(
+            split(3 * data.len() - 1),
+            Err(PageError::Open(OpenError::TooLarge(Limit::Total)))
+        );
     }
 }
