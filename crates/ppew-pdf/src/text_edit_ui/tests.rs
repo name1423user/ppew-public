@@ -4,7 +4,7 @@ use super::*;
 use crate::sign_ui::tests::{job, make_p12, tmp_dir};
 
 /// Helvetica の 12pt で内容 `content` を置いた1ページ。
-fn text_pdf(content: &str) -> Vec<u8> {
+pub(crate) fn text_pdf(content: &str) -> Vec<u8> {
     let objs = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
