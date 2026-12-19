@@ -125,7 +125,9 @@ impl PdfApp {
                 self.annot.tool = annotate_ui::toggle(self.annot.tool, t);
                 cx.notify();
             }
+            Command::TextEdit => self.text_toggle(cx),
             Command::AnnotMenu => {
+                self.text_off();
                 self.annot.menu = !self.annot.menu;
                 if !self.annot.menu {
                     self.annot.tool = None;

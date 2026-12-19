@@ -15,7 +15,7 @@ pub enum Kind {
     Field,
     #[allow(dead_code)]
     Signature,
-    /// 文字を編集するブロック（画面の編集はまだ無いので表示のみ）。
+    /// 文字を編集するブロック（編集は `text_edit_ui` の入力欄で行うので、ここは表示のみ）。
     #[allow(dead_code)]
     TextBlock,
 }

@@ -365,7 +365,7 @@ impl PdfApp {
     }
 
     /// `Ok(None)` は抽出（表示中の文書は変わらない）。
-    fn page_done(
+    pub(crate) fn page_done(
         &mut self,
         r: Result<Option<page_view::Doc>, &'static str>,
         focus: usize,
@@ -388,6 +388,7 @@ impl PdfApp {
                     **old = v;
                 }
                 self.form = form_ui::FormState::default();
+                self.text_close();
                 if self.field == Field::Form {
                     self.field = Field::None;
                 }

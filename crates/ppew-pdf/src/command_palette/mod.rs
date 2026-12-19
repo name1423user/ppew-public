@@ -18,6 +18,7 @@ pub type Entry = UiEntry<Command>;
 pub enum Command {
     Tool(Tool),
     AnnotMenu,
+    TextEdit,
     ClearSelection,
     SelectNext,
     SelectPrev,
@@ -122,6 +123,12 @@ pub fn entries() -> Vec<Entry> {
         Command::AnnotMenu,
         "注釈の道具を開く・閉じる",
         "annotation tools ちゅうしゃく",
+        "",
+    );
+    add(
+        Command::TextEdit,
+        "文字を編集",
+        "text edit もじ へんしゅう 段落 書き換え",
         "",
     );
     add(
@@ -343,6 +350,7 @@ pub fn available(cmd: Command, c: &Ctx) -> Result<(), &'static str> {
         cmd,
         Tool(_)
             | AnnotMenu
+            | TextEdit
             | SelectNext
             | SelectPrev
             | Delete

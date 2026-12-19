@@ -20,6 +20,7 @@ mod search_ui;
 mod sign_cert_ui;
 mod sign_ui;
 mod signature_ui;
+mod text_edit_ui;
 mod ui_layout;
 mod view_mode;
 mod viewer;
@@ -82,6 +83,8 @@ enum Field {
     SigName,
     /// 分割の範囲・ページ数の入力欄（PD-M4-3d）。
     Merge,
+    /// 段落の文字の入力欄（PD-M4-4b）。
+    Text,
 }
 
 struct PdfApp {
@@ -123,6 +126,8 @@ struct PdfApp {
     pages: page_list::Ui,
     /// 結合・分割の設定のダイアログ（開いている間だけ Some。PD-M4-3d）。
     merge: Option<merge_dialog::Dialog>,
+    /// 文字の編集（PD-M4-4b）。
+    text: text_edit_ui::Ui,
     /// 署名の操作（開いている間だけ Some。PD-M4-1b）。
     sign: Option<sign_ui::SignFlow>,
     /// 画面の署名の登録・一覧・配置（PD-M4-2b）。
@@ -179,6 +184,7 @@ impl PdfApp {
             commands: Vec::new(),
             pages: page_list::Ui::default(),
             merge: None,
+            text: text_edit_ui::Ui::default(),
             sign: None,
             sigui: signature_ui::Ui::default(),
             sign_fields: Vec::new(),
@@ -414,7 +420,8 @@ impl PdfApp {
             | Field::Palette
             | Field::Sign
             | Field::SigName
-            | Field::Merge => self.focus.is_focused(window),
+            | Field::Merge
+            | Field::Text => self.focus.is_focused(window),
         }
     }
 
@@ -444,6 +451,7 @@ impl PdfApp {
             Field::Form => Some(&mut self.form.edit),
             Field::Palette => Some(&mut self.palette_input),
             Field::Merge => self.merge.as_mut().map(|d| &mut d.input),
+            Field::Text => self.text.edit.as_mut().map(|e| &mut e.input),
             Field::Sign => self.sign.as_mut().and_then(sign_ui::SignFlow::input_mut),
             Field::SigName => self.sigui.register.as_mut().map(|r| &mut r.name),
             Field::Password => match &mut self.state {
@@ -730,6 +738,7 @@ impl PdfApp {
     fn toggle_reader(&mut self, cx: &mut Context<Self>) {
         let m = reader_mode::Mode::from_reader(self.panels.reader).toggled();
         self.panels.reader = m.is_reader();
+        self.text_off();
         cx.notify();
     }
 
@@ -783,12 +792,18 @@ impl PdfApp {
         }
         if self.palette.is_some() {
             // 開いている間は、文書への ⌘ 系のショートカットを通さない。
-            if self.palette_key(event, window, cx) {
-                cx.stop_propagation();
-            } else if !cmd {
-                self.field_key(event, cx);
+            // 止めると IME を使わない英字が欄に届かない（gpui_macos window.rs の handle_key_event）。
+            if self.palette_key(event, window, cx) || (!cmd && self.field_key(event, cx)) {
                 cx.stop_propagation();
             }
+            return;
+        }
+        if self.field == Field::Text
+            && !cmd
+            && self.field_focused(window)
+            && self.text_key(event, window, cx)
+        {
+            cx.stop_propagation();
             return;
         }
         match ui_layout::route_key(ready, self.field_focused(window), cmd) {
@@ -905,12 +920,20 @@ impl PdfApp {
     }
 
     /// 注釈の道具で押した。ページの上でなければ・道具が無ければ・閲覧中なら何もしない。
-    fn annot_down(&mut self, e: &gpui::MouseDownEvent, cx: &mut Context<Self>) {
+    fn annot_down(
+        &mut self,
+        e: &gpui::MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.sig_placing() {
             return self.sig_down(e, cx);
         }
         if self.sign_placing() {
             return self.sign_down(e, cx);
+        }
+        if self.text.on && self.annot.tool.is_none() {
+            return self.text_down(e, window, cx);
         }
         let State::Ready(v) = &self.state else {
             return;
@@ -1115,6 +1138,7 @@ impl PdfApp {
                                 (old.mode, old.zoom, old.scroll, old.current);
                             **old = v;
                         }
+                        app.text_close();
                         app.annot.saved();
                         app.form.values.clear();
                         app.backed_up = true;
@@ -1672,7 +1696,9 @@ impl PdfApp {
                             page.child(div().absolute().left(l).top(t).w(w).h(h))
                         };
                     }
-                    let page = page.children(self.form_overlay(v, b, scale, cx));
+                    let page = page
+                        .children(self.form_overlay(v, b, scale, cx))
+                        .children(self.text_outline(b, scale));
                     canvas = canvas.child(page);
                     if let Some(o) = self.annot_items_overlay(v, b, off_x) {
                         canvas = canvas.child(o);
@@ -1692,7 +1718,7 @@ impl PdfApp {
                     canvas = canvas
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|app, e, _, cx| app.annot_down(e, cx)),
+                            cx.listener(|app, e, window, cx| app.annot_down(e, window, cx)),
                         )
                         .on_mouse_move(cx.listener(|app, e, _, cx| app.annot_move(e, cx)))
                         .on_mouse_up(
@@ -1738,10 +1764,14 @@ impl PdfApp {
             let b = panel::button(("tool", i), name);
             bar = bar.child(match *name {
                 "閲覧" => b.on_click(cx.listener(|app, _, _, cx| app.toggle_reader(cx))),
+                "文字" => b
+                    .when(self.text.on, |b| b.bg(theme::ACCENT))
+                    .on_click(cx.listener(|app, _, _, cx| app.text_toggle(cx))),
                 "署名" => b.on_click(cx.listener(|app, _, _, cx| app.sig_open_menu(cx))),
                 "注釈" => b
                     .when(self.annot.menu, |b| b.bg(theme::ACCENT))
                     .on_click(cx.listener(|app, _, _, cx| {
+                        app.text_off();
                         app.annot.menu = !app.annot.menu;
                         if !app.annot.menu {
                             app.annot.tool = None;
@@ -2029,6 +2059,7 @@ impl EntityInputHandler for PdfApp {
                 State::Locked { dialog, .. } => dialog.input().marked_utf16(),
                 _ => None,
             },
+            Field::Text => self.text.edit.as_ref().and_then(|e| e.input.marked_utf16()),
             Field::None => None,
         }
     }
@@ -2155,6 +2186,7 @@ impl Render for PdfApp {
         let root = if self.panels.toolbar_visible() {
             root.child(self.toolbar(narrow, cx))
                 .when(self.annot.menu, |r| r.child(self.annot_tools(cx)))
+                .children(self.text_bar())
         } else {
             root.child(
                 div()
@@ -2180,6 +2212,7 @@ impl Render for PdfApp {
             .children(self.form_banner(cx))
             .child(body)
             .children(self.page_menu(window, cx))
+            .children(self.text_view(cx))
             .children(self.palette_view(cx))
             .children(self.sign_view(cx))
             .children(self.sig_view(cx))
