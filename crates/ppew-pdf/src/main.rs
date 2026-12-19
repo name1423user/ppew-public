@@ -10,6 +10,7 @@ mod form_ui;
 mod inspector;
 mod link_confirm;
 mod navigation;
+mod page_list;
 mod page_view;
 mod password_dialog;
 mod reader_mode;
@@ -115,6 +116,8 @@ struct PdfApp {
     palette_input: LineInput,
     palette_query: String,
     commands: Vec<command_palette::Entry>,
+    /// ページ一覧の選びと右クリックのメニュー（PD-M4-3c）。
+    pages: page_list::Ui,
     /// 署名の操作（開いている間だけ Some。PD-M4-1b）。
     sign: Option<sign_ui::SignFlow>,
     /// 画面の署名の登録・一覧・配置（PD-M4-2b）。
@@ -169,6 +172,7 @@ impl PdfApp {
             palette_input: LineInput::default(),
             palette_query: String::new(),
             commands: Vec::new(),
+            pages: page_list::Ui::default(),
             sign: None,
             sigui: signature_ui::Ui::default(),
             sign_fields: Vec::new(),
@@ -681,7 +685,13 @@ impl PdfApp {
                         .background_executor()
                         .spawn(async move { r(page, scale) })
                         .await;
-                    let _ = this.update(cx, |app, cx| app.deliver(&job, key, result, cx));
+                    let r = Arc::clone(&render);
+                    let _ = this.update(cx, |app, cx| {
+                        // 文書が入れ替わったあとの古い結果は捨てる（ページの番号が変わる）。
+                        if matches!(&app.state, State::Ready(v) if Arc::ptr_eq(&v.doc.render, &r)) {
+                            app.deliver(&job, key, result, cx)
+                        }
+                    });
                 }
             })
             .detach();
@@ -722,6 +732,10 @@ impl PdfApp {
         let cmd = ks.modifiers.secondary(cx);
         let key = ks.key.as_str();
         let ready = matches!(self.state, State::Ready(_));
+        if key == "escape" && self.page_menu_close(cx) {
+            cx.stop_propagation();
+            return;
+        }
         if self.sig_open() && !cmd {
             if self.sig_key(event, cx) {
                 cx.stop_propagation();
@@ -1813,25 +1827,6 @@ impl PdfApp {
             .child(SharedString::from(label))
     }
 
-    fn pages_list(&self, body: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
-        let State::Ready(v) = &self.state else {
-            return body.child(panel::hint("ページがここに並びます"));
-        };
-        let range = search_ui::list_window(v.page_count(), Some(v.current), 200);
-        let mut body = body;
-        let note = ui_layout::more_note(v.page_count(), range.len());
-        for p in range {
-            body = body.child(
-                Self::list_row(("page-row", p), format!("{}", p + 1), 0.0, p == v.current)
-                    .on_click(cx.listener(move |app, _, _, cx| app.go_to(p, cx))),
-            );
-        }
-        match note {
-            Some(n) => body.child(panel::hint(n)),
-            None => body,
-        }
-    }
-
     fn outline_list(&self, body: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         if let Some(text) = self.outline.notice() {
             return body.child(panel::hint(text));
@@ -2159,6 +2154,7 @@ impl Render for PdfApp {
         root.children(self.error_bar(cx))
             .children(self.form_banner(cx))
             .child(body)
+            .children(self.page_menu(window, cx))
             .children(self.palette_view(cx))
             .children(self.sign_view(cx))
             .children(self.sig_view(cx))

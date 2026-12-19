@@ -1,0 +1,184 @@
+//! ページ一覧の操作（PD-M4-3c、AC-014）: 並べ替え・回転・削除・空白ページと他の PDF の挿入・抽出。
+//! 決まりとファイルの読み書きだけ（GPUI の結線は `view`）。組み直しは ppew-pdfcore の `PageDoc`。
+
+use std::path::{Path, PathBuf};
+
+use ppew_pdfcore::load::{Limits, OpenError};
+use ppew_pdfcore::pages::{PageDoc, PageError};
+
+use crate::annotate_ui::{make_backup, write_replace};
+use crate::attachments_ui::write_file;
+
+mod view;
+pub use view::Ui;
+
+pub const SIGNED_TITLE: &str = "この操作をすると、付いている署名が無効になります";
+pub const SIGNED_DETAIL: &str =
+    "続けると、署名は確認できなくなります。元のファイルは控えに残します。";
+pub const SAVE_FIRST_TEXT: &str =
+    "未保存の変更があります。先に保存（⌘S）してからページを操作してください";
+pub const NO_PATH_TEXT: &str = "パスワード付きの PDF は、ページの操作ができません";
+pub const BUSY_TEXT: &str = "保存中はページを操作できません";
+pub const DONE_TEXT: &str = "ページを変更しました（変更前は控えに残しています）";
+pub const EXTRACTED_TEXT: &str = "抽出した PDF を保存しました";
+const BROKEN_TEXT: &str = "この PDF はページを操作できません。元のファイルは変えていません";
+const OTHER_TEXT: &str = "挿入する PDF を読めませんでした。元のファイルは変えていません";
+const ALL_PAGES_TEXT: &str = "すべてのページは削除できません";
+const TOO_MANY_TEXT: &str = "ページ数か大きさの上限を超えるので、できません";
+const READ_TEXT: &str = "ファイルを読めませんでした";
+const CHANGED_TEXT: &str = "ファイルが外で変更されたので、保存しませんでした。開き直してください";
+const BACKUP_TEXT: &str = "元ファイルの控えを作れなかったので、保存しませんでした";
+const WRITE_TEXT: &str = "保存できませんでした。ファイルの場所と書き込み権限を確かめてください";
+const EXISTS_TEXT: &str = "同じ名前のファイルがあります。別の名前で抽出してください";
+
+/// ページ番号はすべて 0 始まり。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Op {
+    /// `from` のページを、結果の `to` 番目に置く。
+    Move {
+        from: usize,
+        to: usize,
+    },
+    Rotate {
+        pages: Vec<usize>,
+        degrees: i32,
+    },
+    Delete(Vec<usize>),
+    Blank {
+        at: usize,
+        width: f32,
+        height: f32,
+    },
+    /// `other` の全ページを `at` に入れる。
+    Insert {
+        at: usize,
+        other: PathBuf,
+    },
+    Extract(Vec<usize>),
+}
+
+impl Op {
+    /// 元のファイルを書き換えるか（抽出は新しいファイルを作るだけ）。
+    pub fn rewrites_original(&self) -> bool {
+        !matches!(self, Op::Extract(_))
+    }
+
+    /// 終わったあとに見せるページ。
+    pub fn focus(&self) -> usize {
+        match self {
+            Op::Move { to, .. } => *to,
+            Op::Rotate { pages, .. } | Op::Delete(pages) | Op::Extract(pages) => {
+                pages.first().copied().unwrap_or(0)
+            }
+            Op::Blank { at, .. } | Op::Insert { at, .. } => *at,
+        }
+    }
+}
+
+/// `n` ページのうち `from` を `to` 番目へ動かした並び（[`PageDoc::reorder`] の引数）。
+pub fn order(n: usize, from: usize, to: usize) -> Vec<usize> {
+    let mut v: Vec<usize> = (0..n).collect();
+    if from < n && to < n {
+        let p = v.remove(from);
+        v.insert(to, p);
+    }
+    v
+}
+
+/// 右クリックした `page` の操作の対象。選んだ範囲の中なら範囲全体、外ならその1枚。
+pub fn targets(selection: Option<(usize, usize)>, page: usize) -> Vec<usize> {
+    match selection {
+        Some((a, b)) if (a.min(b)..=a.max(b)).contains(&page) => (a.min(b)..=a.max(b)).collect(),
+        _ => vec![page],
+    }
+}
+
+/// 抽出の保存先の初めの名前。
+pub fn extract_name(source: &Path) -> String {
+    let stem = source
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    format!("{stem}-抽出.pdf")
+}
+
+/// 上限を超えるファイルは読み込む前に断る。
+pub fn read_pdf(path: &Path) -> Result<Vec<u8>, &'static str> {
+    let len = std::fs::metadata(path).map_err(|_| READ_TEXT)?.len();
+    if len > Limits::default().max_input_bytes as u64 {
+        return Err(TOO_MANY_TEXT);
+    }
+    std::fs::read(path).map_err(|_| READ_TEXT)
+}
+
+fn text(e: PageError) -> &'static str {
+    match e {
+        PageError::NoPages => ALL_PAGES_TEXT,
+        PageError::Open(OpenError::Password) => NO_PATH_TEXT,
+        PageError::Open(OpenError::TooLarge(_)) => TOO_MANY_TEXT,
+        _ => BROKEN_TEXT,
+    }
+}
+
+/// 操作した結果の PDF。ファイルにはまだ書かない。
+#[derive(Debug)]
+pub struct Built {
+    pub bytes: Vec<u8>,
+    /// 元のファイルの署名が無効になる（書き換える前に警告する）。
+    pub breaks_signature: bool,
+}
+
+pub fn build(data: &[u8], op: &Op) -> Result<Built, &'static str> {
+    let limits = Limits::default();
+    let mut doc = PageDoc::open(data, &limits).map_err(text)?;
+    let breaks_signature = op.rewrites_original() && doc.invalidates_signatures();
+    match op {
+        Op::Move { from, to } => {
+            let n = doc.page_count();
+            doc.reorder(&order(n, *from, *to)).map_err(text)?;
+        }
+        Op::Rotate { pages, degrees } => doc.rotate(pages, *degrees).map_err(text)?,
+        Op::Delete(pages) => doc.delete(pages).map_err(text)?,
+        Op::Blank { at, width, height } => {
+            doc.insert_blank(*at, *width, *height).map_err(text)?;
+        }
+        Op::Insert { at, other } => {
+            let other = read_pdf(other).map_err(|_| OTHER_TEXT)?;
+            let other = PageDoc::open(&other, &limits).map_err(|_| OTHER_TEXT)?;
+            let all: Vec<usize> = (0..other.page_count()).collect();
+            doc.insert_from(*at, &other, &all).map_err(text)?;
+        }
+        Op::Extract(pages) => doc = doc.extract(pages).map_err(text)?,
+    }
+    Ok(Built {
+        bytes: doc.into_bytes().map_err(text)?,
+        breaks_signature,
+    })
+}
+
+/// 元のファイルを差し替える。読んだ後に外で変わっていたら書かない。`backup` なら控えを先に作る。
+pub fn commit(path: &Path, read: &[u8], new: &[u8], backup: bool) -> Result<(), &'static str> {
+    if read_pdf(path)? != read {
+        return Err(CHANGED_TEXT);
+    }
+    if backup {
+        make_backup(path).map_err(|_| BACKUP_TEXT)?;
+    }
+    write_replace(path, new).map_err(|_| WRITE_TEXT)
+}
+
+/// 抽出した PDF を新しいファイルに書く。既にあるファイル（元のファイルを含む）は上書きしない。
+pub fn write_new(dest: &Path, bytes: &[u8]) -> Result<(), &'static str> {
+    write_file(dest, bytes, false).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            EXISTS_TEXT
+        } else {
+            // 書きかけを残さない（この呼び出しで作ったファイルだけ）。
+            let _ = std::fs::remove_file(dest);
+            WRITE_TEXT
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests;

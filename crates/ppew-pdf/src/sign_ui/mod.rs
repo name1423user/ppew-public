@@ -502,4 +502,4 @@ pub fn sign_time_from_unix(secs: u64) -> SignTime {
 mod view;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

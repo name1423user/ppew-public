@@ -43,6 +43,15 @@ pub struct SearchState {
 }
 
 impl SearchState {
+    /// 文書が変わったので結果を捨てる（入力欄は残す。走っている検索の結果も捨てる）。
+    pub fn invalidate(&mut self) {
+        self.generation += 1;
+        self.hits.clear();
+        self.current = None;
+        self.searched = None;
+        self.status = Status::Idle;
+    }
+
     /// いまの語・設定で、結果を出し直す必要があるか。
     pub fn needs_search(&self) -> bool {
         self.status != Status::Done
