@@ -464,6 +464,7 @@
 - [x] **PD-M4-4a** T03-a 文字の編集の残り: 消す・置き換える、フォント・大きさ・色の変更、段落からあふれる判定（ページをまたいで送らない）（AC-016、SPEC:128、PLAN:131-133）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore text_edit`
 - [x] **PD-M4-4b** T03-b 文字の編集の画面（「段落からあふれます」「この部分は1行ずつの編集になります」、代わりのフォントで入れた通知。入力から反映まで 16ms の形で）（AC-016・017・030、SPEC:128-129, 149）（C-11）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf text_edit_ui`（2026-12-19 済み: 道具バー「文字」で段落を押すと下に入力欄。大きさ・色を変えて Enter で適用、書き直し保存。フォントは同梱の Noto Sans JP だけで色の指定が無ければ黒（pdfcore の制限）。元に戻す・貼り付け・クリックでのカーソル移動は無し。目視は手動確認待ち）
 - [x] **PD-M4-4c** 外部ツールで確かめる: 文字を足した PDF を `pdftotext`・`pdffonts` で（足した文字が取り出せる・代わりのフォントが埋め込まれている）。Acrobat は手動確認待ち｜担当 grader｜検証 PROGRESS に結果（2026-12-20 済み。Acrobat は手動確認待ち）
+- [x] **PD-M4-4d** 消した文字を内容ストリームに残さない: 後ろに続く文字があるときは消した送り幅ぶんの `[n] TJ` を入れる（送り幅は hayro で測る）。周りの `ActualText` も消す。測れないとき（読めないフォント）だけ不可視で残し `RESIDUE_NOTICE`（画面はまだ出していない）。前の版は追記保存の先頭に残る｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore text_edit`
 - [ ] **PD-M4-5a** T04-a OCR の画面（言語 日本語・英語の選択、進み具合、OCR 中の状態）（AC-018、SPEC:130, 222、PLAN:135-137）（C-11）｜担当 pdf-ui｜検証 `cargo test -p ppew-ocr`、`cargo test -p ppew-pdf ocr_ui`（案）
 - [ ] **PD-M4-5b** T04-b Windows で日本語の OCR が使えないことを返す API と、画面の案内「日本語の文字認識には Windows の日本語言語パックが必要です」（SPEC:130, 152）｜担当 pdf-ocr → pdf-ui｜検証 `cargo check --target x86_64-pc-windows-gnu -p ppew-ocr -p ppew-pdf`。API 済み（画面は未。`recognize` が `Error::NoJapanese` を返す）
 - [ ] **PD-M4-6a** M4 の検証: check.sh・CHECKS｜担当 grader｜検証 `bash scripts/check.sh`
@@ -471,7 +472,7 @@
 - [x] **PD-M4-6c** security-auditor: 証明書とパスワード（保存しない・ログに出さない・使い終わったら消す・キーチェーンは選んだときだけ）、画像の署名の読み込み、書き直し保存（AC-012、SPEC:173, 161）｜担当 security → 担当｜検証 指摘の一覧（監査済み）
 - [x] **PD-M4-6e** 監査の指摘（pdfcore 分）
 - [ ] **PD-M4-6f** 監査の指摘（画面分）: sign_ui/signature_ui の画像読み込みは File::take(max+1) で（sign_ui/mod.rs:401,455・signature_ui の read_image）、パスワード欄の text_for_range は伏せ字（main.rs:1971 と password_dialog）、キーチェーンの登録を消す手段（delete_credentials）、署名の状態の横に `appended_after_signatures` の結果（この署名の後に追記がある）を出す、暗号化した PDF の署名・保存で返る `Open(Password)` は「暗号化した PDF は署名・編集できません」と出す｜担当 pdf-ui
-- [ ] **PD-M4-6g** 空の利用者パスワードで権限を制限した PDF でも `load::permissions()` が全部許可、`access()` が `owner: true` を返す（lopdf が /Encrypt を外すため）。SPEC:148 の案内が出ない。`access()` だけ直すと所有者パスワードを聞いても編集できない画面になるので、画面の文言と合わせて直す｜担当 pdf-engine → pdf-ui
+- [ ] **PD-M4-6g** 空の利用者パスワードで権限を制限した PDF でも `load::permissions()` が全部許可、`access()` が `owner: true` を返す（lopdf が /Encrypt を外すため）。SPEC:148 の案内が出ない。`access()` だけ直すと所有者パスワードを聞いても編集できない画面になるので、画面の文言と合わせて直す（engine 分は済み: `permissions()`・`access()` が /P のとおりに返す。画面は未。暗号化した PDF は所有者パスワードがあっても編集・署名できないので、`needs_owner_password` で聞かずに「暗号化した PDF は署名・編集できません」を出す。SPEC:148 との食い違いは要確認）｜担当 pdf-engine → pdf-ui
 - [ ] **PD-M4-6d** M4 の版（G-11=A）｜担当 lead｜検証 `bash scripts/check.sh`
 
 #### M5 保存と仕上げ（MVP）

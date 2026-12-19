@@ -7,7 +7,9 @@ mod fx;
 
 use ppew_pdfcore::load::{Limits, open_hayro};
 use ppew_pdfcore::save::SaveError;
-use ppew_pdfcore::text_edit::{EditUnit, TextBlock, edit_block, page_text_blocks};
+use ppew_pdfcore::text_edit::{
+    EditUnit, RESIDUE_NOTICE, TextBlock, edit_block, edit_block_reporting, page_text_blocks,
+};
 
 const P1: [&str; 4] = [
     "the quick brown fox jumps over",
@@ -151,19 +153,91 @@ fn text_edit_poc_edit_rejects_bad_input() {
     assert!(edit_block(b"junk", 0, &b[0], "x", &l).is_err());
 }
 
+/// 新しい版のページの内容ストリーム（文字列は読める形）。
+fn page_content(pdf: &[u8]) -> String {
+    let d = lopdf::Document::load_mem(pdf).unwrap();
+    let id = *d.get_pages().get(&1).unwrap();
+    String::from_utf8_lossy(&d.get_page_content(id)).into_owned()
+}
+
+/// `text` で始まるブロックの (x0, baseline)。
+fn at(pdf: &[u8], text: &str) -> (f64, f64) {
+    let b = blocks(pdf);
+    let l = &b
+        .iter()
+        .find(|b| b.lines[0].text.starts_with(text))
+        .unwrap_or_else(|| panic!("{text}: {b:?}"))
+        .lines[0];
+    (l.x0, l.baseline)
+}
+
 #[test]
-fn text_edit_poc_edit_keeps_following_text_in_place_when_ops_are_chained() {
-    // 同じ BT で移動なしに続く Tj: 先の文字を消すと後ろがずれるので、不可視にして残す。
+fn text_edit_removes_text_and_keeps_following_text_in_place() {
+    // 同じ BT で移動なしに続く文字表示。`secret` だけを消し、後ろの `after`・`tail` は元の位置のまま。
+    for (state, show) in [
+        ("", "(secret) Tj [-20000] TJ"),
+        ("", "[(sec) -100 (ret) -20000] TJ"),
+        ("2 Tc 5 Tw 80 Tz", "(secret x) Tj [-20000] TJ"),
+        ("14 TL", "(secret) ' [-20000] TJ"),
+        ("14 TL", "3 1 (secret) \" [-20000] TJ"),
+    ] {
+        let src = fx::text_page(&format!(
+            "BT /F1 12 Tf {state} 50 780 Td {show} (after) Tj (tail) Tj ET\n"
+        ));
+        let b = blocks(&src);
+        let target = b
+            .iter()
+            .find(|b| b.lines[0].text.starts_with("sec"))
+            .unwrap();
+        let out = edit_block_reporting(&src, 0, target, "", &Limits::default()).unwrap();
+        assert_eq!(out.notice.filter(|n| *n == RESIDUE_NOTICE), None, "{show}");
+        let c = page_content(&out.bytes);
+        assert!(!c.contains("sec") && !c.contains("3 Tr"), "{show}: {c}");
+        assert!(c.contains("(after)"), "{show}: {c}");
+        let (before, after) = (at(&src, "after"), at(&out.bytes, "after"));
+        assert!(
+            (before.0 - after.0).abs() < 0.01 && (before.1 - after.1).abs() < 0.01,
+            "{show}: {before:?} {after:?}"
+        );
+    }
+}
+
+#[test]
+fn text_edit_removes_the_later_part_of_a_chain() {
+    let src = fx::text_page("BT /F1 12 Tf 50 780 Td (first) Tj [-20000] TJ (second) Tj ET\n");
+    let b = blocks(&src);
+    let target = b.iter().find(|b| b.lines[0].text == "second").unwrap();
+    let out = edit_block(&src, 0, target, "new", &Limits::default()).unwrap();
+    let c = page_content(&out);
+    assert!(c.contains("(first)") && !c.contains("second"), "{c}");
+    assert_eq!(at(&out, "new"), at(&src, "second"));
+}
+
+#[test]
+fn text_edit_removes_actual_text_of_removed_glyphs() {
     let src = fx::text_page(
-        "BT /F1 12 Tf 50 780 Td (aaaa bbbb) Tj (cccc) Tj ET\nBT /F1 12 Tf 50 700 Td (other) Tj ET\n",
+        "/Span << /ActualText (secret) >> BDC BT /F1 12 Tf 50 780 Td (secret) Tj ET EMC\n\
+         /Span << /ActualText (kept) >> BDC BT /F1 12 Tf 50 700 Td (kept) Tj ET EMC\n",
     );
     let b = blocks(&src);
-    let out = edit_block(&src, 0, &b[0], "new", &Limits::default()).unwrap();
-    let after: Vec<_> = blocks(&out)
-        .iter()
-        .map(|b| b.lines[0].text.clone())
-        .collect();
-    assert_eq!(after, vec!["new", "other"]);
+    let out = edit_block(&src, 0, &b[0], "", &Limits::default()).unwrap();
+    let c = page_content(&out);
+    assert!(!c.contains("secret") && c.contains("(kept)>>"), "{c}");
+}
+
+/// 読めないフォントは送り幅が測れないので、不可視で残して知らせる。
+#[test]
+fn text_edit_reports_text_it_could_not_remove() {
+    let src = para();
+    let b = blocks(&src);
+    let out = edit_block_reporting(&src, 0, &b[0], "x", &Limits::default()).unwrap();
+    assert_eq!(out.notice, None);
+    let src = fx::text_page("BT 50 780 Td (\\200\\201) Tj (b) Tj ET\n");
+    let mut block = b[0].clone();
+    block.lines.truncate(1);
+    let out = edit_block_reporting(&src, 0, &block, "x", &Limits::default()).unwrap();
+    assert_eq!(out.notice, Some(RESIDUE_NOTICE));
+    assert!(page_content(&out.bytes).contains("3 Tr"));
 }
 
 #[test]

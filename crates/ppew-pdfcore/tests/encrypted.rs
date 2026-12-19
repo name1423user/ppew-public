@@ -177,6 +177,11 @@ use ppew_pdfcore::load::{Access, OpenError, access, permissions};
 
 /// ページなしの暗号化文書を、権限を指定して作る。
 fn with_perms(perms: Permissions, method: Method) -> Vec<u8> {
+    with_user("user", perms, method)
+}
+
+/// 利用者パスワードを選べる版。
+fn with_user(user: &str, perms: Permissions, method: Method) -> Vec<u8> {
     let mut doc = lopdf::Document::with_version("1.7");
     let pages = doc.new_object_id();
     doc.objects.insert(
@@ -200,13 +205,13 @@ fn with_perms(perms: Permissions, method: Method) -> Vec<u8> {
             stream_filter: b"StdCF".to_vec(),
             string_filter: b"StdCF".to_vec(),
             owner_password: "owner",
-            user_password: "user",
+            user_password: user,
             permissions: perms,
         },
         _ => EncryptionVersion::V2 {
             document: &doc,
             owner_password: "owner",
-            user_password: "user",
+            user_password: user,
             key_length: 128,
             permissions: perms,
         },
@@ -392,5 +397,21 @@ fn encrypted_read_helpers_decrypt_outline_actions_attachments() {
             acts(&d, pw("bad"), &l, &ActionOptions::default()),
             Err(PasswordError::Wrong)
         );
+    }
+}
+
+/// 利用者パスワードが空だと lopdf が勝手に復号するが、権限は /P のまま（SPEC:148）。
+#[test]
+fn encrypted_empty_user_password_keeps_the_restrictions() {
+    for method in [Method::Rc4, Method::Aes256] {
+        let data = with_user("", Permissions::PRINTABLE, method);
+        let p = permissions(&data, &Limits::default()).unwrap();
+        assert!(p.print && !p.edit && !p.annotate && !p.can_edit(), "{p:?}");
+        let user = acc(&data, "").unwrap();
+        assert!(!user.owner && user.needs_owner_password);
+        assert_eq!(user.permissions, p);
+        let owner = acc(&data, "owner").unwrap();
+        assert!(owner.owner && !owner.needs_owner_password && owner.permissions.can_edit());
+        assert_eq!(acc(&data, "x").unwrap_err(), PasswordError::Wrong);
     }
 }

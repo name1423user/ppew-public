@@ -25,6 +25,9 @@ use crate::load::{Limit, Limits, OpenError, guard};
 /// 1行単位の編集になるときに見せる文言（SPEC:149）。
 pub const SINGLE_LINE_NOTICE: &str = "この部分は1行ずつの編集になります";
 
+/// 送り幅が分からず、消した文字を不可視で残したときの文言（文字を取り出す道具には読める）。
+pub const RESIDUE_NOTICE: &str = "消した文字の一部がファイルの中に残っています";
+
 /// 編集の単位。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditUnit {

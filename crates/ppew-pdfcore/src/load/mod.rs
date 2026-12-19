@@ -225,7 +225,7 @@ pub(crate) fn open_for_edit(data: &[u8], limits: &Limits) -> Result<lopdf::Docum
     })
 }
 
-/// 暗号化の辞書だけを読む下見（[`permissions`] 用）。復号はしない。
+/// 暗号化の辞書を読む下見（[`permissions`]・[`access`] 用）。
 fn open_locked(data: &[u8], limits: &Limits) -> Result<lopdf::Document, OpenError> {
     if data.len() > limits.max_input_bytes {
         return Err(OpenError::TooLarge(Limit::Input));
@@ -233,7 +233,14 @@ fn open_locked(data: &[u8], limits: &Limits) -> Result<lopdf::Document, OpenErro
     guard(|| {
         scan::declared(data, limits)?;
         scan::object_values(data, limits)?;
-        counted::load_for_edit(data, limits)
+        let mut doc = counted::load_for_edit(data, limits)?;
+        // 利用者パスワードが空の物は lopdf が復号して /Encrypt を外すので、権限を読めるように戻す。
+        if let Some(state) = doc.encryption_state.take() {
+            let dict = state.encode().map_err(|_| OpenError::Invalid)?;
+            let id = doc.add_object(dict);
+            doc.trailer.set("Encrypt", id);
+        }
+        Ok(doc)
     })
 }
 
