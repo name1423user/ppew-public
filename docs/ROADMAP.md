@@ -460,17 +460,19 @@
 - [x] **PD-M4-3b** T02-b 結合、範囲・ページ数・しおりごとの分割（AC-015、SPEC:127）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore merge_split`
 - [x] **PD-M4-3c** T02-c 画面: ページ一覧のドラッグで並べ替え、右クリックで回転・削除・挿入・抽出（SPEC:103）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf page_list`（2026-12-19 済み: ドラッグで並べ替え、右クリックで回転・削除・後ろに空白ページ/PDF を挿入・抽出、Shift+クリックで範囲。操作はすぐファイルに反映（控えは窓ごとに1回、元に戻すは無し）。署名の警告はこのページ操作の経路にだけ入れた（PD-M5-1b は結合・文字の編集が残り）。サムネイルは未対応。目視は手動確認待ち）
 - [x] **PD-M4-3d** T02-d 画面: 結合・分割の設定のダイアログ、起動画面の「結合」（SPEC:100, 107）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf merge_dialog`（2026-12-19 済み: コマンド検索の「PDF を結合」「PDF を分割」と起動画面の「結合」。結合は追加・並べ替え・外す・しおりと欄の引き継ぎ、分割は範囲・ページ数・しおり。元のファイルは変えず、既にあるファイルは分割で上書きしない。目視は手動確認待ち）
-- [ ] **PD-M4-3e**（D-052）3a・3b の mutants（書き直し保存を作る所）｜担当 grader → pdf-engine｜検証 印の無い missed 0件（後回し 2026-12-19 るりあ指示。GitHub の run 50494243627 は起動済み・未確認。後日 `python3 scripts/mutants_missed.py 50494243627` で漏れを確かめて塞ぐ）
+- [ ] **PD-M4-3e**（D-052）3a・3b の mutants（書き直し保存を作る所）｜担当 grader → pdf-engine｜検証 印の無い missed 0件（後回し 2026-12-19 るりあ指示。GitHub の run 50494243627 は起動済み・未確認。後日 `python3 scripts/mutants_missed.py 50494243627` で漏れを確かめて塞ぐ）（2026-12-19 run 50494243627 完了: 印なしの漏れ231件。担当が塞いでいる）
 - [x] **PD-M4-4a** T03-a 文字の編集の残り: 消す・置き換える、フォント・大きさ・色の変更、段落からあふれる判定（ページをまたいで送らない）（AC-016、SPEC:128、PLAN:131-133）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore text_edit`
-- [ ] **PD-M4-4b** T03-b 文字の編集の画面（「段落からあふれます」「この部分は1行ずつの編集になります」、代わりのフォントで入れた通知。入力から反映まで 16ms の形で）（AC-016・017・030、SPEC:128-129, 149）（C-11）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf text_edit_ui`（案）
-- [ ] **PD-M4-4c** 外部ツールで確かめる: 文字を足した PDF を `pdftotext`・`pdffonts` で（足した文字が取り出せる・代わりのフォントが埋め込まれている）。Acrobat は手動確認待ち｜担当 grader｜検証 PROGRESS に結果
-- [ ] **PD-M4-5a** T04-a OCR の画面（言語 日本語・英語の選択、進み具合、OCR 中の状態）（AC-018、SPEC:130, 222、PLAN:135-137）（C-11）｜担当 pdf-ui｜検証 `cargo test -p ppew-ocr`、`cargo test -p ppew-pdf ocr_ui`（案）
-- [ ] **PD-M4-5b** T04-b Windows で日本語の OCR が使えないことを返す API と、画面の案内「日本語の文字認識には Windows の日本語言語パックが必要です」（SPEC:130, 152）｜担当 pdf-ocr → pdf-ui｜検証 `cargo check --target x86_64-pc-windows-gnu -p ppew-ocr -p ppew-pdf`。API 済み（画面は未。`recognize` が `Error::NoJapanese` を返す）
+- [x] **PD-M4-4b** T03-b 文字の編集の画面（「段落からあふれます」「この部分は1行ずつの編集になります」、代わりのフォントで入れた通知。入力から反映まで 16ms の形で）（AC-016・017・030、SPEC:128-129, 149）（C-11）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf text_edit_ui`（2026-12-19 済み: 道具バー「文字」で段落を押すと下に入力欄。大きさ・色を変えて Enter で適用、書き直し保存。フォントは同梱の Noto Sans JP だけで色の指定が無ければ黒（pdfcore の制限）。元に戻す・貼り付け・クリックでのカーソル移動は無し。目視は手動確認待ち）
+- [x] **PD-M4-4c** 外部ツールで確かめる: 文字を足した PDF を `pdftotext`・`pdffonts` で（足した文字が取り出せる・代わりのフォントが埋め込まれている）。Acrobat は手動確認待ち｜担当 grader｜検証 PROGRESS に結果（2026-12-20 済み。Acrobat は手動確認待ち）
+- [x] **PD-M4-5a** T04-a OCR の画面（言語 日本語・英語の選択、進み具合、OCR 中の状態）（AC-018、SPEC:130, 222、PLAN:135-137）（C-11）｜担当 pdf-ui｜検証 `cargo test -p ppew-ocr`、`cargo test -p ppew-pdf ocr_ui`（案）（2026-12-20 済み: 道具バー「OCR」とコマンド検索。言語は日本語・英語の固定表示（`recognize` に言語の引数が無い）、ページごとの進み具合、やめる、初回は「準備中」（起動時に裏でウォームアップ）。文字・見えない文字があるページは飛ばす。追記保存＋控え、署名があれば先に確認。**残り: このアプリの検索は見えない文字に当たらない（PD-M4-5c）**。目視は手動確認待ち）
+- [x] **PD-M4-5b** T04-b Windows で日本語の OCR が使えないことを返す API と、画面の案内「日本語の文字認識には Windows の日本語言語パックが必要です」（SPEC:130, 152）｜担当 pdf-ocr → pdf-ui｜検証 `cargo check --target x86_64-pc-windows-gnu -p ppew-ocr -p ppew-pdf`。API 済み（`recognize` が `Error::NoJapanese` を返す）。画面済み（2026-12-20: `NoJapanese` の文言をそのまま出す。Windows 向けの cargo check は未実行）
+- [ ] **PD-M4-5c** OCR で足した見えない文字が、アプリの検索に当たらない（AC-018。`text_edit/mod.rs` が `DrawMode::Invisible` を捨て、`search` はその結果を使う）。検索は見えない文字も返し、文字の編集は今のまま除く。直したら ocr_ui の完了の文言の「このアプリの検索にはまだ当たりません」と `layered_pages` を見直す｜担当 pdf-engine → pdf-ui｜検証 `cargo test -p ppew-pdfcore search`
 - [ ] **PD-M4-6a** M4 の検証: check.sh・CHECKS｜担当 grader｜検証 `bash scripts/check.sh`
 - [ ] **PD-M4-6b** ui-reviewer: 署名・ページ一覧・文字の編集・OCR の画面｜担当 ui-review → pdf-ui｜検証 指摘の一覧
 - [x] **PD-M4-6c** security-auditor: 証明書とパスワード（保存しない・ログに出さない・使い終わったら消す・キーチェーンは選んだときだけ）、画像の署名の読み込み、書き直し保存（AC-012、SPEC:173, 161）｜担当 security → 担当｜検証 指摘の一覧（監査済み）
 - [x] **PD-M4-6e** 監査の指摘（pdfcore 分）
-- [ ] **PD-M4-6f** 監査の指摘（画面分）: sign_ui/signature_ui の画像読み込みは File::take(max+1) で（sign_ui/mod.rs:401,455・signature_ui の read_image）、パスワード欄の text_for_range は伏せ字（main.rs:1971 と password_dialog）、キーチェーンの登録を消す手段（delete_credentials）｜担当 pdf-ui
+- [ ] **PD-M4-6f** 監査の指摘（画面分）: sign_ui/signature_ui の画像読み込みは File::take(max+1) で（sign_ui/mod.rs:401,455・signature_ui の read_image）、パスワード欄の text_for_range は伏せ字（main.rs:1971 と password_dialog）、キーチェーンの登録を消す手段（delete_credentials）、署名の状態の横に `appended_after_signatures` の結果（この署名の後に追記がある）を出す、暗号化した PDF の署名・保存で返る `Open(Password)` は「暗号化した PDF は署名・編集できません」と出す｜担当 pdf-ui
+- [ ] **PD-M4-6g** 空の利用者パスワードで権限を制限した PDF でも `load::permissions()` が全部許可、`access()` が `owner: true` を返す（lopdf が /Encrypt を外すため）。SPEC:148 の案内が出ない。`access()` だけ直すと所有者パスワードを聞いても編集できない画面になるので、画面の文言と合わせて直す｜担当 pdf-engine → pdf-ui
 - [ ] **PD-M4-6d** M4 の版（G-11=A）｜担当 lead｜検証 `bash scripts/check.sh`
 
 #### M5 保存と仕上げ（MVP）
@@ -478,7 +480,7 @@
 ⇉ 並列: pdf-engine（1a→1c）と pdf-ui（1b→2a→2b→2c）。perf（3a〜3d）は 2 の後に1人で。監査（4a〜4c）は読むだけなので並べてよい。
 
 - [x] **PD-M5-1a** T01-a 保存方式の切り替え: 注釈・フォーム・署名だけなら追記保存、作りが変わる操作（ページ操作・結合・文字の編集など）は書き直し保存。署名があるかどうかを返す（AC-019・020、SPEC:131-132、PLAN:141-144）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore save_modes`
-- [ ] **PD-M5-1b** T01-b 画面: 書き直しの前に「この操作をすると、付いている署名が無効になります」と警告し、続けたときだけ書き直す（AC-020、SPEC:150）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf signature_warning`（案）（済んだ経路: ページ操作（PD-M4-3c）・結合・分割（PD-M4-3d）。残り: 文字の編集の画面（PD-M4-4b））
+- [x] **PD-M5-1b** T01-b 画面: 書き直しの前に「この操作をすると、付いている署名が無効になります」と警告し、続けたときだけ書き直す（AC-020、SPEC:150）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf signature_warning`（案）（済んだ経路: ページ操作（PD-M4-3c）・結合・分割（PD-M4-3d）。文字の編集（PD-M4-4b）。全経路が済み）
 - [x] **PD-M5-1c** T01-c AC-019(a) 何も変えずに保存したファイルが開ける・(b) 先頭のバイト列が残る、を自作の見本で（実物の見本10個は `PPEW_FIXTURES`）｜担当 pdf-engine｜検証 `PPEW_FIXTURES=~/ppew-fixtures/pdf cargo test -p ppew-pdfcore save_modes`
 - [x] **PD-M5-1d**（D-052）1a・1c の保存の mutants｜担当 grader → pdf-engine｜検証 印の無い missed 0件
 - [ ] **PD-M5-2a** T02-a 自動保存（2秒）・控え（最新10個、30日で削除、`PPEWPDF/backups/`）・一時ファイルに書いて差し替え。`ppew_ui::files` を使う（C-9、D-059・D-067）（AC-021、SPEC:133, 158）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf autosave_atomic`

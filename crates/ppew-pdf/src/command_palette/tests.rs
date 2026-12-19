@@ -79,6 +79,8 @@ fn command_palette_covers_toolbar_and_panel() {
         Command::GotoPage,
         Command::FormNext,
         Command::FormPrev,
+        Command::TextEdit,
+        Command::Ocr,
         Command::WidthUp,
         Command::WidthDown,
         Command::OpacityUp,
