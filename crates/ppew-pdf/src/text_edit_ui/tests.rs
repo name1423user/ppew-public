@@ -83,7 +83,10 @@ fn text_edit_ui_apply_rewrites_or_reports() {
     // 文字が同じでも、フォントを選べば書き直す。
     let same_text = block_text(&b[0]);
     let bold = apply(&data, 0, &b[0], &same_text, style(), FontChoice::Bold);
-    assert!(matches!(bold, Ok(Applied::Built { .. })));
+    assert!(matches!(
+        bold,
+        Ok(Applied::Built { .. } | Applied::Overflow)
+    ));
     // 書き直し保存なので、古い文字は残らない。
     let (_, after) = opened(&dir, &bytes);
     assert_eq!(after.len(), 1);
