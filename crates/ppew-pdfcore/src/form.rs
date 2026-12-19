@@ -16,10 +16,12 @@ pub const MAX_FIELDS: usize = 100_000;
 pub const MAX_OPTIONS: usize = 10_000;
 pub const MAX_NAME_BYTES: usize = 1024;
 pub const MAX_VALUE_BYTES: usize = 1 << 20;
+/// フォーム全体で作る文字列（名前・値・選択肢）の合計。
+pub const MAX_TEXT_BYTES: usize = 64 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FormOptions {
-    /// 木の節の数（`Limit::Annots`）。
+    /// 木の節とウィジェットの数の合計（`Limit::Annots`）。
     pub max_fields: usize,
     /// 木の深さ（`Limit::Nesting`）。
     pub max_depth: usize,
@@ -28,6 +30,8 @@ pub struct FormOptions {
     pub max_value_bytes: usize,
     /// 1つの欄の選択肢の数（`Limit::Values`）。
     pub max_options: usize,
+    /// 全部の欄の文字列の合計（`Limit::NameLength`）。親から受け継いだ値は欄の数ぶん数える。
+    pub max_text_bytes: usize,
 }
 
 impl FormOptions {
@@ -47,6 +51,7 @@ impl Default for FormOptions {
             max_name_bytes: MAX_NAME_BYTES,
             max_value_bytes: MAX_VALUE_BYTES,
             max_options: MAX_OPTIONS,
+            max_text_bytes: MAX_TEXT_BYTES,
         }
     }
 }
@@ -212,7 +217,12 @@ pub fn form_info(doc: &Document, opts: &FormOptions) -> Result<FormInfo, FormErr
     let mut annot_page: Option<HashMap<ObjectId, usize>> = None;
 
     let mut seen: HashSet<ObjectId> = HashSet::new();
-    let mut nodes = 0usize;
+    // 積んだ節とウィジェットの数（共有の /Kids は、参照されるたびに数える）
+    let mut items = roots.len();
+    let mut text_left = opts.max_text_bytes;
+    if items > opts.max_fields {
+        return Err(OpenError::TooLarge(Limit::Annots));
+    }
     // (節, 親の名前, 受け継ぐ属性, 深さ)
     let mut stack: Vec<(&Object, Option<String>, Inherit, usize)> = roots
         .into_iter()
@@ -220,10 +230,6 @@ pub fn form_info(doc: &Document, opts: &FormOptions) -> Result<FormInfo, FormErr
         .map(|o| (o, None, Inherit::default(), 0))
         .collect();
     while let Some((o, parent, inh, depth)) = stack.pop() {
-        nodes += 1;
-        if nodes > opts.max_fields {
-            return Err(OpenError::TooLarge(Limit::Annots));
-        }
         if depth >= opts.max_depth {
             return Err(OpenError::TooLarge(Limit::Nesting));
         }
@@ -259,6 +265,7 @@ pub fn form_info(doc: &Document, opts: &FormOptions) -> Result<FormInfo, FormErr
                 if full.len() > opts.max_name_bytes {
                     return Err(OpenError::TooLarge(Limit::NameLength));
                 }
+                charge(&mut text_left, full.len())?;
                 Some(full)
             }
             _ => parent.clone(),
@@ -282,13 +289,16 @@ pub fn form_info(doc: &Document, opts: &FormOptions) -> Result<FormInfo, FormErr
             inh.max_len = usize::try_from(m).ok();
         }
 
-        let kids: Vec<&Object> = d
+        let kids = d
             .get(b"Kids")
             .ok()
             .and_then(|k| doc.dereference(k).ok())
-            .and_then(|(_, k)| k.as_array().ok())
-            .map(|a| a.iter().collect())
-            .unwrap_or_default();
+            .and_then(|(_, k)| k.as_array().ok());
+        items = items.saturating_add(kids.map_or(0, Vec::len));
+        if items > opts.max_fields {
+            return Err(OpenError::TooLarge(Limit::Annots));
+        }
+        let kids: Vec<&Object> = kids.map(|a| a.iter().collect()).unwrap_or_default();
         // /T を持つ子は欄、持たない子はこの欄のウィジェット
         let (fields, widgets): (Vec<&Object>, Vec<&Object>) = kids
             .into_iter()
@@ -355,9 +365,9 @@ pub fn form_info(doc: &Document, opts: &FormOptions) -> Result<FormInfo, FormErr
             name,
             kind,
             combo,
-            value: text_value(doc, inh.v, opts)?,
-            default_value: text_value(doc, inh.dv, opts)?,
-            options: options(doc, inh.opt, opts)?,
+            value: text_value(doc, inh.v, opts, &mut text_left)?,
+            default_value: text_value(doc, inh.dv, opts, &mut text_left)?,
+            options: options(doc, inh.opt, opts, &mut text_left)?,
             read_only: ff & 1 != 0,
             required: ff & 2 != 0,
             max_len: inh.max_len,
@@ -382,7 +392,11 @@ pub fn form_info(doc: &Document, opts: &FormOptions) -> Result<FormInfo, FormErr
                 .and_then(|a| dict(doc, a))
                 .and_then(|a| dict(doc, a.get(b"N").ok()?))
                 .and_then(|n| n.iter().map(|(k, _)| k).find(|k| *k != b"Off"))
-                .map(|k| String::from_utf8_lossy(k).into_owned());
+                .map(|k| {
+                    charge(&mut text_left, k.len())?;
+                    Ok::<_, FormError>(String::from_utf8_lossy(k).into_owned())
+                })
+                .transpose()?;
             f.widgets.push(Widget {
                 page,
                 rect: rect(doc, w),
@@ -419,6 +433,8 @@ fn widget_page(
 /// 各ページの /Annots が参照する注釈 → ページ。
 fn annot_pages(doc: &Document, pages: &HashMap<ObjectId, usize>) -> HashMap<ObjectId, usize> {
     let mut m = HashMap::new();
+    // 共有の /Annots をページの数だけなぞらないよう、上限は全ページで1つ
+    let mut left = crate::actions::MAX_ANNOTS;
     for (&pid, &n) in pages {
         let annots = doc
             .get_dictionary(pid)
@@ -426,11 +442,8 @@ fn annot_pages(doc: &Document, pages: &HashMap<ObjectId, usize>) -> HashMap<Obje
             .and_then(|p| p.get(b"Annots").ok())
             .and_then(|a| doc.dereference(a).ok())
             .and_then(|(_, a)| a.as_array().ok());
-        for r in annots
-            .into_iter()
-            .flatten()
-            .take(crate::actions::MAX_ANNOTS)
-        {
+        for r in annots.into_iter().flatten().take(left) {
+            left -= 1;
             if let Object::Reference(r) = r {
                 m.insert(*r, n);
             }
@@ -448,6 +461,7 @@ fn rect(doc: &Document, w: &Dictionary) -> Option<[f32; 4]> {
         .ok()?;
     let v: Vec<f32> = a
         .iter()
+        .take(5)
         .filter_map(|n| doc.dereference(n).ok()?.1.as_float().ok())
         .collect();
     let [x1, y1, x2, y2] = v[..] else { return None };
@@ -457,26 +471,52 @@ fn rect(doc: &Document, w: &Dictionary) -> Option<[f32; 4]> {
     Some([x1.min(x2), y1.min(y2), x1.max(x2), y1.max(y2)])
 }
 
-fn one_text(doc: &Document, o: &Object, opts: &FormOptions) -> Result<Option<String>, FormError> {
+fn charge(left: &mut usize, bytes: usize) -> Result<(), FormError> {
+    *left = left
+        .checked_sub(bytes)
+        .ok_or(OpenError::TooLarge(Limit::NameLength))?;
+    Ok(())
+}
+
+fn one_text(
+    doc: &Document,
+    o: &Object,
+    opts: &FormOptions,
+    left: &mut usize,
+) -> Result<Option<String>, FormError> {
     Ok(match doc.dereference(o).ok().map(|(_, o)| o) {
         Some(Object::String(s, _)) => {
             if s.len() > opts.max_value_bytes {
                 return Err(OpenError::TooLarge(Limit::NameLength));
             }
+            charge(left, s.len())?;
             Some(decode_text(s))
         }
-        Some(Object::Name(n)) => Some(String::from_utf8_lossy(n).into_owned()),
+        Some(Object::Name(n)) => {
+            if n.len() > opts.max_value_bytes {
+                return Err(OpenError::TooLarge(Limit::NameLength));
+            }
+            charge(left, n.len())?;
+            Some(String::from_utf8_lossy(n).into_owned())
+        }
         _ => None,
     })
 }
 
-fn text_value(doc: &Document, o: Option<&Object>, opts: &FormOptions) -> Result<String, FormError> {
+fn text_value(
+    doc: &Document,
+    o: Option<&Object>,
+    opts: &FormOptions,
+    left: &mut usize,
+) -> Result<String, FormError> {
     let Some(o) = o else { return Ok(String::new()) };
     if let Ok((_, Object::Array(a))) = doc.dereference(o) {
         let mut parts = Vec::new();
         let mut total = 0usize;
         for e in a.iter().take(opts.max_options) {
-            if let Some(s) = one_text(doc, e, opts)? {
+            // 文字列でない要素も、なぞる手間を予算に数える
+            charge(left, size_of::<Object>())?;
+            if let Some(s) = one_text(doc, e, opts, left)? {
                 total += s.len();
                 if total > opts.max_value_bytes {
                     return Err(OpenError::TooLarge(Limit::NameLength));
@@ -486,13 +526,14 @@ fn text_value(doc: &Document, o: Option<&Object>, opts: &FormOptions) -> Result<
         }
         return Ok(parts.join("\n"));
     }
-    Ok(one_text(doc, o, opts)?.unwrap_or_default())
+    Ok(one_text(doc, o, opts, left)?.unwrap_or_default())
 }
 
 fn options(
     doc: &Document,
     o: Option<&Object>,
     opts: &FormOptions,
+    left: &mut usize,
 ) -> Result<Vec<ChoiceOption>, FormError> {
     let Some(a) = o
         .and_then(|o| doc.dereference(o).ok())
@@ -505,6 +546,7 @@ fn options(
     }
     let mut out = Vec::new();
     for e in a {
+        charge(left, size_of::<ChoiceOption>())?;
         let e = doc.dereference(e).ok().map(|(_, e)| e);
         let (export, label) = match e {
             Some(Object::Array(p)) => (p.first(), p.get(1)),
@@ -514,7 +556,10 @@ fn options(
         let (Some(export), Some(label)) = (export, label) else {
             continue;
         };
-        if let (Some(x), Some(l)) = (one_text(doc, export, opts)?, one_text(doc, label, opts)?) {
+        if let (Some(x), Some(l)) = (
+            one_text(doc, export, opts, left)?,
+            one_text(doc, label, opts, left)?,
+        ) {
             out.push(ChoiceOption {
                 export: x,
                 label: l,
@@ -840,5 +885,52 @@ mod acroform {
     #[test]
     fn acroform_garbage_is_err() {
         assert!(read_form(b"not a pdf", &Limits::default()).is_err());
+    }
+
+    /// 共有の /Kids は、参照する欄の数だけ数える。
+    #[test]
+    fn acroform_shared_widgets_count_per_field() {
+        let d = doc_of(&build(
+            "/Fields [10 0 R 11 0 R]",
+            "",
+            &[
+                (10, "<< /FT /Tx /T (a) /Kids 20 0 R >>"),
+                (11, "<< /FT /Tx /T (b) /Kids 20 0 R >>"),
+                (20, "[21 0 R 21 0 R 21 0 R]"),
+                (21, "<< /Rect [0 0 1 1] >>"),
+            ],
+        ));
+        let o = |max_fields| FormOptions {
+            max_fields,
+            ..FormOptions::default()
+        };
+        assert!(form_info(&d, &o(8)).is_ok());
+        assert_eq!(
+            form_info(&d, &o(7)),
+            Err(OpenError::TooLarge(Limit::Annots))
+        );
+    }
+
+    /// 親から受け継いだ値は、欄の数だけ合計に入る（名前 1+3+3、値 4+4）。
+    #[test]
+    fn acroform_total_text_limit_exact_and_over() {
+        let d = doc_of(&build(
+            "/Fields [10 0 R]",
+            "",
+            &[
+                (10, "<< /FT /Tx /T (p) /V (wxyz) /Kids [11 0 R 12 0 R] >>"),
+                (11, "<< /T (c) /Rect [0 0 1 1] >>"),
+                (12, "<< /T (d) /Rect [0 0 1 1] >>"),
+            ],
+        ));
+        let o = |max_text_bytes| FormOptions {
+            max_text_bytes,
+            ..FormOptions::default()
+        };
+        assert!(form_info(&d, &o(15)).is_ok());
+        assert_eq!(
+            form_info(&d, &o(14)),
+            Err(OpenError::TooLarge(Limit::NameLength))
+        );
     }
 }

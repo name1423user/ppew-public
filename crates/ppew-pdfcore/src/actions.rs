@@ -18,6 +18,9 @@ pub const MAX_ANNOTS: usize = 100_000;
 pub const MAX_ACTION_DEPTH: usize = 32;
 pub const MAX_ACTIONS: usize = 100_000;
 pub const MAX_TARGET_BYTES: usize = 8 * 1024;
+/// たどる要素（配列や /S の無い辞書も数える）の総数と、対象の文字列の合計の既定の上限。
+pub const MAX_ACTION_VISITS: usize = 300_000;
+pub const MAX_TARGETS_TOTAL_BYTES: usize = 16 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActionOptions {
@@ -29,6 +32,10 @@ pub struct ActionOptions {
     pub max_actions: usize,
     /// 対象（URL・ファイル名）のバイト数。
     pub max_target_bytes: usize,
+    /// 全部の根を通してたどる要素の数。
+    pub max_visits: usize,
+    /// 返す対象の文字列の合計のバイト数。
+    pub max_total_bytes: usize,
 }
 
 impl Default for ActionOptions {
@@ -38,6 +45,8 @@ impl Default for ActionOptions {
             max_depth: MAX_ACTION_DEPTH,
             max_actions: MAX_ACTIONS,
             max_target_bytes: MAX_TARGET_BYTES,
+            max_visits: MAX_ACTION_VISITS,
+            max_total_bytes: MAX_TARGETS_TOTAL_BYTES,
         }
     }
 }
@@ -143,7 +152,7 @@ pub(crate) fn rect_of(doc: &Document, d: &Dictionary) -> Option<[f64; 4]> {
 
 /// リンク・アクションを見える順に返す。無ければ空。
 pub fn actions(doc: &Document, opts: &ActionOptions) -> Result<Vec<ActionItem>, OpenError> {
-    let mut out = Vec::new();
+    let mut out = Walk::default();
     if let Ok(cat) = doc.catalog() {
         if let Ok(o) = cat.get(b"OpenAction") {
             // 配列なら移動先の指定で、アクションではない
@@ -179,7 +188,15 @@ pub fn actions(doc: &Document, opts: &ActionOptions) -> Result<Vec<ActionItem>, 
         }
         additional(doc, d, Some(page), rect, opts, &mut out)?;
     }
-    Ok(out)
+    Ok(out.items)
+}
+
+/// 全部の根で共有する、結果と使った予算。
+#[derive(Default)]
+struct Walk {
+    items: Vec<ActionItem>,
+    visited: usize,
+    bytes: usize,
 }
 
 fn additional(
@@ -188,7 +205,7 @@ fn additional(
     page: Option<usize>,
     rect: Option<[f64; 4]>,
     opts: &ActionOptions,
-    out: &mut Vec<ActionItem>,
+    out: &mut Walk,
 ) -> Result<(), OpenError> {
     let Some(aa) = d
         .get(b"AA")
@@ -204,11 +221,20 @@ fn additional(
     Ok(())
 }
 
-fn push(out: &mut Vec<ActionItem>, opts: &ActionOptions, it: ActionItem) -> Result<(), OpenError> {
-    if out.len() >= opts.max_actions {
+fn push(out: &mut Walk, opts: &ActionOptions, it: ActionItem) -> Result<(), OpenError> {
+    if out.items.len() >= opts.max_actions {
         return Err(OpenError::TooLarge(Limit::Actions));
     }
-    out.push(it);
+    let other = match &it.kind {
+        ActionKind::Other(s) => s.len(),
+        _ => 0,
+    };
+    let len = it.target.as_ref().map_or(0, String::len) + other;
+    out.bytes = out.bytes.saturating_add(len);
+    if out.bytes > opts.max_total_bytes {
+        return Err(OpenError::TooLarge(Limit::NameLength));
+    }
+    out.items.push(it);
     Ok(())
 }
 
@@ -220,11 +246,15 @@ fn collect(
     rect: Option<[f64; 4]>,
     trigger: Trigger,
     opts: &ActionOptions,
-    out: &mut Vec<ActionItem>,
+    out: &mut Walk,
 ) -> Result<(), OpenError> {
     let mut seen: HashSet<ObjectId> = HashSet::new();
     let mut stack: Vec<(&Object, usize)> = vec![(root, 0)];
     while let Some((o, depth)) = stack.pop() {
+        out.visited += 1;
+        if out.visited > opts.max_visits {
+            return Err(OpenError::TooLarge(Limit::Actions));
+        }
         let Ok((id, o)) = doc.dereference(o) else {
             continue;
         };
@@ -236,7 +266,9 @@ fn collect(
         match o {
             Object::Array(a) => {
                 // 配列の中身は同じ深さ。見える順に取り出すので逆に積む
-                if a.len() > opts.max_actions {
+                // 積む前に、残りの予算を超えないか確かめる
+                let queued = out.visited + stack.len();
+                if a.len() > opts.max_actions || a.len() > opts.max_visits.saturating_sub(queued) {
                     return Err(OpenError::TooLarge(Limit::Actions));
                 }
                 stack.extend(a.iter().rev().map(|x| (x, depth)));
@@ -298,14 +330,11 @@ fn item(
             d.get(b"N")
                 .and_then(Object::as_name)
                 .ok()
-                .map(|n| String::from_utf8_lossy(n).into_owned()),
+                .map(|n| name_text(n, opts))
+                .transpose()?,
             None,
         ),
-        other => (
-            ActionKind::Other(String::from_utf8_lossy(other).into_owned()),
-            None,
-            None,
-        ),
+        other => (ActionKind::Other(name_text(other, opts)?), None, None),
     };
     Ok(ActionItem {
         page,
@@ -323,6 +352,14 @@ fn bounded(b: &[u8], opts: &ActionOptions) -> Result<String, OpenError> {
         return Err(OpenError::TooLarge(Limit::NameLength));
     }
     Ok(decode_text(b))
+}
+
+/// 名前（/N・/S）も、写す前に長さを確かめる。
+fn name_text(n: &[u8], opts: &ActionOptions) -> Result<String, OpenError> {
+    if n.len() > opts.max_target_bytes {
+        return Err(OpenError::TooLarge(Limit::NameLength));
+    }
+    Ok(String::from_utf8_lossy(n).into_owned())
 }
 
 fn text(
@@ -702,5 +739,40 @@ mod tests {
         };
         assert_eq!(actions(&d, &o(3)).expect("ok").len(), 0);
         assert_eq!(actions(&d, &o(2)), Err(OpenError::TooLarge(Limit::Actions)));
+    }
+
+    /// たどる要素の予算は全部の根で共有し、/S の無いものも数える（根ごとに配列1 + 要素2）。
+    #[test]
+    fn actions_visit_budget_is_shared_between_roots() {
+        let a = link("[1 2]");
+        let d = doc("", &[&a, &a], &[]);
+        let o = |max_visits| ActionOptions {
+            max_visits,
+            ..Default::default()
+        };
+        assert!(actions(&d, &o(6)).expect("ok").is_empty());
+        assert_eq!(actions(&d, &o(5)), Err(OpenError::TooLarge(Limit::Actions)));
+    }
+
+    #[test]
+    fn actions_total_and_name_bytes_exact_and_over() {
+        let uri = link("<< /S /URI /URI (ab) >>");
+        let d = doc("", &[&uri, &uri], &[]);
+        let o = |max_total_bytes| ActionOptions {
+            max_total_bytes,
+            ..Default::default()
+        };
+        let over = Err(OpenError::TooLarge(Limit::NameLength));
+        assert_eq!(actions(&d, &o(4)).expect("ok").len(), 2);
+        assert_eq!(actions(&d, &o(3)), over);
+        for a in ["<< /S /Named /N /abcd >>", "<< /S /Wxyz >>"] {
+            let d = doc("", &[&link(a)], &[]);
+            let o = |max_target_bytes| ActionOptions {
+                max_target_bytes,
+                ..Default::default()
+            };
+            assert_eq!(actions(&d, &o(4)).expect("ok").len(), 1, "{a}");
+            assert_eq!(actions(&d, &o(3)), over, "{a}");
+        }
     }
 }

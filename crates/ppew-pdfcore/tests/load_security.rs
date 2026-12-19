@@ -1684,4 +1684,92 @@ mod load_security {
             assert_eq!(open_lopdf(&open_ended, "", &limits).map(drop), Ok(()));
         }
     }
+
+    #[test]
+    fn jbig2_header_pixels() {
+        let be = |v: u32| v.to_be_bytes();
+        // セグメント: 番号・種類・参照なし・ページ 1・長さ・中身
+        let segment = |number: u32, kind: u8, length: u32, body: &[u8]| {
+            [&be(number)[..], &[kind, 0, 1], &be(length), body].concat()
+        };
+        let sized = |number, kind, w: u32, h: u32| {
+            let body = [&be(w)[..], &be(h), &[0; 11]].concat();
+            segment(number, kind, 19, &body)
+        };
+        let page = |w, h| sized(1, 48, w, h);
+        // 高さ未定は、帯の終わり（最後の行の番号）で決まる
+        let striped = |w, h: u32| [page(w, u32::MAX), segment(2, 50, 4, &be(h - 1))].concat();
+        // 長さ未定の領域（MMR、終わりの印 00 00 と行数）の後ろのページ情報。見出しの高さは未定の値
+        let after_unknown = |w, h| {
+            let mut body = [&be(2)[..], &be(u32::MAX), &[0; 9], &[1, 0, 0]].concat();
+            body.extend(be(1));
+            [segment(0, 38, u32::MAX, &body), page(w, h)].concat()
+        };
+        // ページは小さく、領域だけが大きい
+        let region = |w, h| [page(1, 1), sized(2, 36, w, h)].concat();
+        let image = |data: &[u8], filter: &str| {
+            let dict = format!("/Subtype /Image /Width 1 /Height 1 {filter}");
+            with(stream(&dict, data))
+        };
+        let headers: [&dyn Fn(u32, u32) -> Vec<u8>; 4] = [&page, &striped, &after_unknown, &region];
+        for header in headers {
+            boundary(
+                &image(&header(6000, 4000), "/Filter /JBIG2Decode"),
+                &image(&header(24_000_001, 1), "/Filter /JBIG2Decode"),
+                &Limits::default(),
+                Limit::ImagePixels,
+            );
+        }
+        let filters = "/Filter [/FlateDecode /JBIG2Decode]";
+        let packed = |w| deflate(&[page(w, 1), vec![0; 200]].concat());
+        boundary(
+            &image(&packed(24_000_000), filters),
+            &image(&packed(24_000_001), filters),
+            &Limits::default(),
+            Limit::ImagePixels,
+        );
+    }
+
+    /// 呼ぶ回数ぶんの内容を数える（呼び出し1回は最低 1024）。名前の `#xx` とコメントも同じに読む。
+    #[test]
+    fn form_calls_are_multiplied() {
+        let content: &[u8] = b"/#4E Do /N %c\n Do";
+        let data = doc_with(
+            PAGE,
+            vec![
+                stream(
+                    "/Subtype /Form /Resources << /XObject << /N 5 0 R >> >>",
+                    content,
+                ),
+                stream("/Subtype /Form", b"f"),
+            ],
+        );
+        let work = content.len() + 2 * 1024;
+        let limits = |max_stream_bytes| Limits {
+            max_stream_bytes,
+            ..Limits::default()
+        };
+        assert_eq!(open(&data, &limits(work)), Ok(()));
+        assert_eq!(
+            open(&data, &limits(work - 1)),
+            Err(OpenError::TooLarge(Limit::Total))
+        );
+    }
+
+    /// /Resources の無いフォームは呼び出し元の名前を引くので、自分を何度も呼べる。描かずに断る。
+    #[test]
+    fn form_without_resources_may_not_invoke() {
+        let data = doc_with(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 5 0 R \
+             /Resources << /XObject << /X 4 0 R >> >> >>",
+            vec![
+                stream("/Subtype /Form /BBox [0 0 1 1]", b"/X Do /X Do"),
+                stream("", b"/X Do"),
+            ],
+        );
+        assert_eq!(
+            open(&data, &Limits::default()),
+            Err(OpenError::TooLarge(Limit::FormDepth))
+        );
+    }
 }

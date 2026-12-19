@@ -12,6 +12,10 @@ use crate::outline::decode_text;
 
 pub const MAX_ATTACHMENTS: usize = 10_000;
 pub const MAX_NAME_BYTES: usize = 1024;
+/// 一覧に返す文字列の合計の既定の上限。
+pub const MAX_TEXT_TOTAL_BYTES: usize = 8 << 20;
+/// 宣言された種類（/Subtype）のバイト数。MIME の型名の上限（127/127）。
+const MAX_MIME_BYTES: usize = 255;
 const MAX_TREE_DEPTH: usize = 32;
 const MAX_TREE_NODES: usize = 100_000;
 
@@ -24,6 +28,8 @@ pub struct AttachmentOptions {
     pub max_annots: usize,
     /// 取り出し（`extract`）の展開後のバイト数。
     pub max_extract_bytes: usize,
+    /// 返す名前・説明・種類の合計のバイト数。
+    pub max_total_bytes: usize,
 }
 
 impl Default for AttachmentOptions {
@@ -33,6 +39,7 @@ impl Default for AttachmentOptions {
             max_name_bytes: MAX_NAME_BYTES,
             max_annots: crate::actions::MAX_ANNOTS,
             max_extract_bytes: MAX_EXTRACT_BYTES,
+            max_total_bytes: MAX_TEXT_TOTAL_BYTES,
         }
     }
 }
@@ -66,6 +73,7 @@ type Found = (Attachment, Option<ObjectId>);
 
 fn collect(doc: &Document, opts: &AttachmentOptions) -> Result<Vec<Found>, OpenError> {
     let mut out = Vec::new();
+    let mut total = 0usize;
     let aopts = ActionOptions {
         max_target_bytes: opts.max_name_bytes,
         ..ActionOptions::default()
@@ -118,7 +126,7 @@ fn collect(doc: &Document, opts: &AttachmentOptions) -> Result<Vec<Found>, OpenE
                         opts,
                         &aopts,
                     )?;
-                    add(&mut out, opts, a)?;
+                    add(&mut out, &mut total, opts, a)?;
                 }
             }
             if let Ok(kids) = node.get(b"Kids").and_then(Object::as_array) {
@@ -147,14 +155,30 @@ fn collect(doc: &Document, opts: &AttachmentOptions) -> Result<Vec<Found>, OpenE
             opts,
             &aopts,
         )?;
-        add(&mut out, opts, a)?;
+        add(&mut out, &mut total, opts, a)?;
     }
     Ok(out)
 }
 
-fn add(out: &mut Vec<Found>, opts: &AttachmentOptions, a: Found) -> Result<(), OpenError> {
+fn add(
+    out: &mut Vec<Found>,
+    total: &mut usize,
+    opts: &AttachmentOptions,
+    a: Found,
+) -> Result<(), OpenError> {
     if out.len() >= opts.max_items {
         return Err(OpenError::TooLarge(Limit::Attachments));
+    }
+    let Attachment {
+        name,
+        description,
+        mime,
+        ..
+    } = &a.0;
+    let len = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+    *total = total.saturating_add(name.len() + len(description) + len(mime));
+    if *total > opts.max_total_bytes {
+        return Err(OpenError::TooLarge(Limit::NameLength));
     }
     out.push(a);
     Ok(())
@@ -190,9 +214,11 @@ fn from_filespec(
         .and_then(|ef| ef.get(b"UF").or_else(|_| ef.get(b"F")).ok())
         .and_then(|o| doc.dereference(o).ok())
         .map_or((None, None), |(id, o)| (id, o.as_stream().ok()));
-    let mime = stream
-        .and_then(|s| s.dict.get(b"Subtype").and_then(Object::as_name).ok())
-        .map(|n| String::from_utf8_lossy(n).into_owned());
+    let mime = stream.and_then(|s| s.dict.get(b"Subtype").and_then(Object::as_name).ok());
+    if mime.is_some_and(|n| n.len() > MAX_MIME_BYTES) {
+        return Err(OpenError::TooLarge(Limit::NameLength));
+    }
+    let mime = mime.map(|n| String::from_utf8_lossy(n).into_owned());
     let size = stream
         .and_then(|s| s.dict.get(b"Params").ok())
         .and_then(|o| doc.dereference(o).ok())
@@ -743,5 +769,26 @@ mod tests {
         let n = |k: usize| safe_file_name(&"あ".repeat(k)).chars().count();
         assert_eq!((n(199), n(200), n(201), n(500)), (199, 200, 200, 200));
         assert_eq!(safe_file_name(&"a".repeat(201)), "a".repeat(200));
+    }
+
+    /// 名前 3・説明 4・種類 15 バイト。
+    #[test]
+    fn attachments_total_and_mime_bytes_exact_and_over() {
+        let cat = "/Names << /EmbeddedFiles << /Names [(k) 30 0 R] >> >>";
+        let d = doc(cat, &[], &files("(abc)"));
+        let o = |max_total_bytes| AttachmentOptions {
+            max_total_bytes,
+            ..Default::default()
+        };
+        assert_eq!(attachments(&d, &o(22)).expect("ok").len(), 1);
+        let over = Err(OpenError::TooLarge(Limit::NameLength));
+        assert_eq!(attachments(&d, &o(21)), over);
+        let mime = |n: usize| {
+            let mut f = files("(abc)");
+            f[1].1 = f[1].1.replace("application#2Fpdf", &"m".repeat(n));
+            attachments(&doc(cat, &[], &f), &AttachmentOptions::default()).map(|v| v.len())
+        };
+        assert_eq!(mime(255), Ok(1));
+        assert_eq!(mime(256), Err(OpenError::TooLarge(Limit::NameLength)));
     }
 }
