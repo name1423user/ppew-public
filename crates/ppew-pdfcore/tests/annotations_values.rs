@@ -248,13 +248,14 @@ fn stamp_expectation(rect: [f32; 4]) -> (String, String) {
     let _ = name;
     let font = embed_subset(FONT, "NotoSansJP", label).unwrap();
     let em: i64 = label.chars().map(|c| font.advance(c).unwrap()).sum();
-    let (w, h) = (f64::from(rect[2] - rect[0]), f64::from(rect[3] - rect[1]));
+    // 本体と同じ f32 で計算する（丸めの境目がある）。
+    let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
     let size = (h * 0.5)
-        .min(w * 0.85 * 1000.0 / em as f64)
+        .min(w * 0.85 * 1000.0 / em as f32)
         .clamp(0.1, 1000.0);
-    let tw = em as f64 * size / 1000.0;
+    let tw = em as f32 * size / 1000.0;
     let bw = (h * 0.06).clamp(0.5, 3.0);
-    let (l, b) = (f64::from(rect[0]), f64::from(rect[1]));
+    let (l, b) = (rect[0], rect[1]);
     (
         format!(
             "{bw:.3} w {:.3} {:.3} {:.3} {:.3} re S\n",

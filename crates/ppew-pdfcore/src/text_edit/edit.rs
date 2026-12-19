@@ -22,7 +22,7 @@ use lopdf::content::{Content, Operation};
 use lopdf::{Document, Object};
 
 use super::{EditUnit, TextBlock};
-use crate::font_embed::{EmbeddedFont, append_replacing, embed_subset};
+use crate::font_embed::{EmbeddedFont, append_replacing, embed_subset, embed_weight};
 use crate::load::{Limit, Limits, OpenError, guard, open_hayro, open_lopdf};
 use crate::save::SaveError;
 
@@ -226,10 +226,15 @@ fn measure(
         .collect())
 }
 
+/// `q` で積む描画状態（CTM・Tr・TL・文字の大きさ・横の倍率・フォント）。
+type Saved = (M, i64, f64, f64, f64, Option<Vec<u8>>);
+
 /// [`hide`] の結果。
 struct Hidden {
     content: Vec<u8>,
     count: usize,
+    /// 消した最初の文字表示のフォント（`/Resources /Font` の名前）。
+    font: Option<Vec<u8>>,
     /// 送り幅が測れず、不可視で残した文字がある。
     residue: bool,
 }
@@ -274,7 +279,9 @@ fn hide(
     // 文字の無い TJ（位置合わせだけ）の送り幅に使う文字の大きさと横の倍率。
     // shortcut: 文字の大きさは Tf だけを見る（`gs` の /Font で指定する PDF は稀）。出たら下見で測る。
     let (mut size, mut scale) = (0.0, 1.0);
-    let mut stack: Vec<(M, i64, f64, f64, f64)> = Vec::new();
+    let mut face: Option<Vec<u8>> = None;
+    let mut first_face: Option<Vec<u8>> = None;
+    let mut stack: Vec<Saved> = Vec::new();
     // 開いているマーク付き内容と、消した文字を含むもの（`ops` の番号）。
     let mut marked: Vec<usize> = Vec::new();
     let mut touched: BTreeSet<usize> = BTreeSet::new();
@@ -283,10 +290,10 @@ fn hide(
         let n = nums(&o.operands);
         match (o.operator.as_str(), n.as_slice()) {
             // TL も描画状態の一部なので q/Q で戻る。
-            ("q", _) => stack.push((ctm, tr, lead, size, scale)),
+            ("q", _) => stack.push((ctm, tr, lead, size, scale, face.clone())),
             ("Q", _) => {
                 if let Some(saved) = stack.pop() {
-                    (ctm, tr, lead, size, scale) = saved;
+                    (ctm, tr, lead, size, scale, face) = saved;
                 }
             }
             ("cm", &[a, b, c, d, e, f]) => ctm = mul([a, b, c, d, e, f], ctm),
@@ -301,7 +308,14 @@ fn hide(
             }
             ("TL", &[l]) => lead = l,
             ("Tr", &[r]) => tr = r as i64,
-            ("Tf", &[s]) => size = s,
+            ("Tf", &[s]) => {
+                size = s;
+                face = o
+                    .operands
+                    .first()
+                    .and_then(|o| o.as_name().ok())
+                    .map(<[u8]>::to_vec);
+            }
             ("Tz", &[z]) => scale = z / 100.0,
             ("T*", _) => {
                 tlm = mul([1.0, 0.0, 0.0, 1.0, 0.0, -lead], tlm);
@@ -320,6 +334,9 @@ fn hide(
         if has_text(o) {
             if hit(tm, ctm) {
                 hits.insert(i, tr);
+                if first_face.is_none() {
+                    first_face.clone_from(&face);
+                }
                 touched.extend(&marked);
             }
             if let Some((a, _)) = advance(i) {
@@ -374,6 +391,7 @@ fn hide(
     Ok(Hidden {
         content: encode(result)?,
         count: hits.len(),
+        font: first_face,
         residue,
     })
 }
@@ -440,7 +458,79 @@ pub struct EditOutcome {
     pub notice: Option<&'static str>,
 }
 
-/// 新しい文字の見た目の指定（`None` は既定: 元の大きさ・黒）。フォントは同梱の Noto Sans JP のみ。
+/// 新しい文字に選べるフォント。同梱は Noto Sans JP（ゴシック）だけなので、明朝は選べない。
+/// 太字は可変フォントの太さ 700、斜体は傾けて作る。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FontChoice {
+    /// 元の文字の太字・斜体に合わせる。
+    #[default]
+    Auto,
+    Regular,
+    Bold,
+    Italic,
+    BoldItalic,
+}
+
+/// 画面の一覧用の（選択肢, 表示名）。
+pub const FONT_CHOICES: [(FontChoice, &str); 5] = [
+    (FontChoice::Auto, "元のフォントに合わせる"),
+    (FontChoice::Regular, "Noto Sans JP"),
+    (FontChoice::Bold, "Noto Sans JP 太字"),
+    (FontChoice::Italic, "Noto Sans JP 斜体"),
+    (FontChoice::BoldItalic, "Noto Sans JP 太字斜体"),
+];
+
+/// ページの `/Resources` のフォント `name` の（太字, 斜体）。分からなければ両方 false。
+fn face_of(doc: &Document, page: lopdf::ObjectId, name: &[u8]) -> (bool, bool) {
+    let dict = |o: &Object| {
+        doc.dereference(o)
+            .ok()
+            .and_then(|(_, o)| o.as_dict().ok().cloned())
+    };
+    let font = inherited(doc, page, b"Resources")
+        .and_then(|r| dict(&r))
+        .and_then(|r| r.get(b"Font").ok().and_then(&dict))
+        .and_then(|f| f.get(name).ok().and_then(&dict));
+    let Some(font) = font else {
+        return (false, false);
+    };
+    // Type0 の字形の説明は子フォントの方にある。
+    let child = font
+        .get(b"DescendantFonts")
+        .ok()
+        .and_then(|o| doc.dereference(o).ok())
+        .and_then(|(_, o)| o.as_array().ok()?.first())
+        .and_then(&dict);
+    let desc = child
+        .as_ref()
+        .unwrap_or(&font)
+        .get(b"FontDescriptor")
+        .ok()
+        .and_then(&dict)
+        .unwrap_or_default();
+    let number = |key: &[u8]| {
+        desc.get(key)
+            .ok()
+            .and_then(|o| doc.dereference(o).ok())
+            .and_then(|(_, o)| o.as_float().ok())
+            .unwrap_or(0.0)
+    };
+    let base = font
+        .get(b"BaseFont")
+        .and_then(Object::as_name)
+        .map(|n| String::from_utf8_lossy(n).to_ascii_lowercase())
+        .unwrap_or_default();
+    let flags = number(b"Flags") as i64;
+    let bold = flags & (1 << 18) != 0
+        || number(b"FontWeight") >= 600.0
+        || ["bold", "black", "heavy"].iter().any(|w| base.contains(w));
+    let italic = flags & (1 << 6) != 0
+        || number(b"ItalicAngle") != 0.0
+        || ["italic", "oblique"].iter().any(|w| base.contains(w));
+    (bold, italic)
+}
+
+/// 新しい文字の見た目の指定（`None` は既定: 元の大きさ・黒）。フォントは [`FontChoice`] で選ぶ。
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct TextStyle {
     /// pt。0 より大きく 1000 以下。
@@ -475,7 +565,7 @@ pub fn edit_block_reporting(
         page,
         block,
         new_text,
-        TextStyle::default(),
+        (TextStyle::default(), FontChoice::Auto),
         false,
         limits,
     )? {
@@ -495,7 +585,20 @@ pub fn edit_block_checked(
     style: TextStyle,
     limits: &Limits,
 ) -> Result<EditResult, SaveError> {
-    edit_inner(data, page, block, new_text, style, true, limits)
+    edit_block_with_font(data, page, block, new_text, style, FontChoice::Auto, limits)
+}
+
+/// [`edit_block_checked`] に、使うフォントの選択を足した物（AC-016）。
+pub fn edit_block_with_font(
+    data: &[u8],
+    page: usize,
+    block: &TextBlock,
+    new_text: &str,
+    style: TextStyle,
+    font: FontChoice,
+    limits: &Limits,
+) -> Result<EditResult, SaveError> {
+    edit_inner(data, page, block, new_text, (style, font), true, limits)
 }
 
 /// ブロックの文字（行をつなぐ。両側が ASCII の英数字のときだけ空白を入れる）。
@@ -547,7 +650,15 @@ pub fn replace_range(
     let mut text: String = chars[..range.start].iter().collect();
     text.push_str(with);
     text.extend(&chars[range.end..]);
-    edit_inner(data, page, block, &text, style, true, limits)
+    edit_inner(
+        data,
+        page,
+        block,
+        &text,
+        (style, FontChoice::Auto),
+        true,
+        limits,
+    )
 }
 
 /// ブロックの文字の `find`（空は `Invalid`）をすべて `with` に置き換える。
@@ -564,7 +675,15 @@ pub fn replace_text(
         return Err(SaveError::Invalid);
     }
     let text = block_text(block).replace(find, with);
-    edit_inner(data, page, block, &text, style, true, limits)
+    edit_inner(
+        data,
+        page,
+        block,
+        &text,
+        (style, FontChoice::Auto),
+        true,
+        limits,
+    )
 }
 
 fn edit_inner(
@@ -572,7 +691,7 @@ fn edit_inner(
     page: usize,
     block: &TextBlock,
     new_text: &str,
-    style: TextStyle,
+    (style, choice): (TextStyle, FontChoice),
     enforce: bool,
     limits: &Limits,
 ) -> Result<EditResult, SaveError> {
@@ -624,6 +743,31 @@ fn edit_inner(
     if hidden.count == 0 {
         return Err(SaveError::Unsupported);
     }
+    // 太字・斜体を選び、太さの違う字形を埋め込み直す（下見の `font` は通常の太さ）。
+    let (bold, italic) = match choice {
+        FontChoice::Auto => hidden
+            .font
+            .as_deref()
+            .map_or((false, false), |n| face_of(&doc, id, n)),
+        FontChoice::Regular => (false, false),
+        FontChoice::Bold => (true, false),
+        FontChoice::Italic => (false, true),
+        FontChoice::BoldItalic => (true, true),
+    };
+    // 名前に太字・斜体を残すと、次の編集でも引き継げる。
+    let (face_name, family) = match (bold, italic) {
+        (false, false) => ("NotoSansJP-Regular", "Noto Sans JP"),
+        (true, false) => ("NotoSansJP-Bold", "Noto Sans JP Bold"),
+        (false, true) => ("NotoSansJP-Italic", "Noto Sans JP Italic"),
+        (true, true) => ("NotoSansJP-BoldItalic", "Noto Sans JP Bold Italic"),
+    };
+    let font = if bold || italic {
+        let shown = if visible.is_empty() { " " } else { &visible };
+        embed_weight(FONT, face_name, shown, if bold { 700.0 } else { 400.0 })?
+    } else {
+        font
+    };
+    let skew = if italic { 0.21 } else { 0.0 };
     let right = block.lines.iter().map(|l| l.x1).fold(f64::MIN, f64::max);
     let x_of = |i: usize| match (i, block.lines.get(1)) {
         (0, _) | (_, None) => first.x0,
@@ -658,7 +802,7 @@ fn edit_inner(
             continue;
         }
         let y = height - (first.baseline + leading * i as f64);
-        content += &format!("1 0 0 1 {} {y} Tm {}\n", x_of(i), font.show(line)?);
+        content += &format!("1 0 {skew} 1 {} {y} Tm {}\n", x_of(i), font.show(line)?);
     }
     content += "ET Q\n";
     let bytes = append_replacing(
@@ -679,7 +823,7 @@ fn edit_inner(
     Ok(EditResult::Applied(EditOutcome {
         bytes,
         substituted,
-        font: "Noto Sans JP",
+        font: family,
         substituted_font: true,
         // 消し切れない方を優先して知らせる（1行ずつの案内はブロックを選ぶときにも出せる）。
         notice: if hidden.residue {

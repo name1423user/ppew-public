@@ -161,6 +161,21 @@ fn tag(chars: &BTreeMap<char, u16>) -> String {
 /// `font`（TrueType の .ttf。可変フォントは標準の太さ）から `text` の文字だけのグリフを持つ部分化フォントを作る。
 /// `name` は PostScript 名（英数字と `-` だけ）。フォントに無い文字は `NoGlyph`、部分化できなければ `Font`。
 pub fn embed_subset(font: &[u8], name: &str, text: &str) -> Result<EmbeddedFont, SaveError> {
+    embed_weight(font, name, text, 400.0)
+}
+
+/// `hmtx` の幅。長い項目（`metrics` 個）より後のグリフは最後の項目の幅。
+fn long_advance(hmtx: &[u8], metrics: usize, gid: u16) -> Option<u16> {
+    be16(hmtx, 4 * usize::from(gid).min(metrics.saturating_sub(1)))
+}
+
+/// [`embed_subset`] の太さ指定版。可変フォントは `wght` の位置に固定する（同梱の Noto Sans JP の既定は 100 の極細）。
+pub(crate) fn embed_weight(
+    font: &[u8],
+    name: &str,
+    text: &str,
+    wght: f32,
+) -> Result<EmbeddedFont, SaveError> {
     let ok = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     if !ok || text.is_empty() || !font.starts_with(&[0, 1, 0, 0]) {
         return Err(if text.is_empty() {
@@ -174,22 +189,35 @@ pub fn embed_subset(font: &[u8], name: &str, text: &str) -> Result<EmbeddedFont,
         .ok_or(SaveError::Font)?;
     let mut remapper = GlyphRemapper::new();
     let mut chars = BTreeMap::new();
-    let mut olds = Vec::new();
+    let mut cids = Vec::new();
     for c in text.chars() {
         if chars.contains_key(&c) {
             continue;
         }
         let old = glyph_of(sub, c).ok_or(SaveError::NoGlyph(c))?;
-        chars.insert(c, remapper.remap(old));
-        olds.push((old, remapper.remap(old)));
+        let cid = remapper.remap(old);
+        chars.insert(c, cid);
+        cids.push(cid);
     }
-    let data = guard(|| Ok(subsetter::subset_with_variations(font, 0, &[], &remapper)))
-        .map_err(|_| SaveError::Font)?
-        .map_err(|_| SaveError::Font)?;
+    // 壊れた元の表は、部分化で作り直される前に断る。
+    let zero = |t: &[u8; 4], at| table(font, t).and_then(|t| be16(t, at)) == Some(0);
+    if zero(b"head", 18) || zero(b"hhea", 34) {
+        return Err(SaveError::Font);
+    }
+    let coords = [(subsetter::Tag::new(b"wght"), wght)];
+    let data = guard(|| {
+        Ok(subsetter::subset_with_variations(
+            font, 0, &coords, &remapper,
+        ))
+    })
+    .map_err(|_| SaveError::Font)?
+    .map_err(|_| SaveError::Font)?;
+    // 幅などは太さを固定した後の表から読む。
+
     let (head, hhea, hmtx) = (
-        table(font, b"head"),
-        table(font, b"hhea"),
-        table(font, b"hmtx"),
+        table(&data, b"head"),
+        table(&data, b"hhea"),
+        table(&data, b"hmtx"),
     );
     let (head, hhea, hmtx) = head
         .zip(hhea)
@@ -200,21 +228,23 @@ pub fn embed_subset(font: &[u8], name: &str, text: &str) -> Result<EmbeddedFont,
     let em = |v: i64| v * 1000 / upm;
     let metrics = usize::from(be16(hhea, 34).filter(|&n| n > 0).ok_or(SaveError::Font)?);
     let mut widths = Vec::new();
-    for (old, cid) in olds {
-        let adv = be16(hmtx, 4 * usize::from(old).min(metrics.saturating_sub(1)))
-            .ok_or(SaveError::Font)?;
+    for cid in cids {
+        let adv = long_advance(hmtx, metrics, cid).ok_or(SaveError::Font)?;
         widths.push((cid, em(i64::from(adv))));
     }
     widths.sort_unstable();
     let g = |o| be16s(head, o).map(em).ok_or(SaveError::Font);
+    let bbox = [g(36)?, g(38)?, g(40)?, g(42)?];
+    let ascent = be16s(hhea, 4).map(em).ok_or(SaveError::Font)?;
+    let descent = be16s(hhea, 6).map(em).ok_or(SaveError::Font)?;
     Ok(EmbeddedFont {
         base_font: format!("{}+{name}", tag(&chars)),
         data,
         chars,
         widths,
-        bbox: [g(36)?, g(38)?, g(40)?, g(42)?],
-        ascent: be16s(hhea, 4).map(em).ok_or(SaveError::Font)?,
-        descent: be16s(hhea, 6).map(em).ok_or(SaveError::Font)?,
+        bbox,
+        ascent,
+        descent,
     })
 }
 
@@ -558,7 +588,7 @@ mod tests {
     #[test]
     fn metrics_of_the_real_font_are_pinned() {
         let f = embed_subset(NOTO, "N", "a").unwrap();
-        assert_eq!(f.advance('a'), Some(536));
+        assert_eq!(f.advance('a'), Some(563));
         assert_eq!(f.bbox, [-991, -1050, 2930, 1810]);
         assert_eq!((f.ascent, f.descent), (1160, -288));
     }
@@ -585,12 +615,9 @@ mod tests {
     /// 長さの少ない hmtx（numberOfHMetrics が少ない）では、最後の長い項目の幅を使う。
     #[test]
     fn advance_past_the_long_metrics_uses_the_last_one() {
-        let hmtx = off_of(NOTO, b"hmtx");
-        let upm = i64::from(be16(table(NOTO, b"head").unwrap(), 18).unwrap());
-        let adv = |g: usize| i64::from(be16(NOTO, hmtx + 4 * g).unwrap()) * 1000 / upm;
-        let k = 7;
-        assert!(adv(k - 1) != adv(k) && adv(k - 1) != adv(k + 1));
-        let f = embed_subset(&patched(b"hhea", 34, k as u16), "N", "a").unwrap();
-        assert_eq!(f.advance('a'), Some(adv(k - 1)));
+        let hmtx = [0, 10, 0, 0, 0, 20, 0, 0, 0, 7, 0, 8];
+        assert_eq!(long_advance(&hmtx, 2, 0), Some(10));
+        assert_eq!(long_advance(&hmtx, 2, 1), Some(20));
+        assert_eq!(long_advance(&hmtx, 2, 2), Some(20));
     }
 }

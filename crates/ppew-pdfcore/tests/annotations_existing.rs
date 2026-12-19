@@ -1,0 +1,298 @@
+//! ファイルにある注釈の読み込みと変更の追記保存（PD-M5-4e5、AC-007）。見本は自作。
+
+#![allow(dead_code)]
+
+#[path = "fixtures.rs"]
+mod fx;
+
+use lopdf::{Dictionary, Document, Object, dictionary};
+use ppew_pdfcore::edit::{History, Op};
+use ppew_pdfcore::load::{Limits, open_lopdf};
+use ppew_pdfcore::model::{Model, Page};
+use ppew_pdfcore::save::{AnnotationKind, load_annotations, save_changes};
+
+/// 1ページ目: 0 蛍光ペン（/NM・/T・/Popup・/AP の /D）、1 その窓、2 他のアプリのスタンプ、3 多角形、
+/// 4 直接辞書の付箋、5 ロックした四角、6 手書き。2ページ目: 文字。
+fn sample() -> Vec<u8> {
+    let mut doc = Document::load_mem(&fx::text_en()).unwrap();
+    let pages = doc.get_pages();
+    let first = pages[&1];
+    let n = |v: &[i64]| Object::Array(v.iter().map(|&v| v.into()).collect());
+    let form = |doc: &mut Document, c: &str| {
+        doc.add_object(lopdf::Stream::new(
+            dictionary! { "Type" => "XObject", "Subtype" => "Form", "BBox" => vec![0.into(), 0.into(), 100.into(), 40.into()] },
+            c.as_bytes().to_vec(),
+        ))
+    };
+    let ap = form(&mut doc, "0 0 100 40 re f");
+    let stamp_ap = form(&mut doc, "1 0 0 rg 0 0 100 40 re f");
+    let hl = doc.new_object_id();
+    let popup = doc.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Popup", "Parent" => hl, "Rect" => n(&[0, 0, 10, 10]) });
+    doc.objects.insert(hl, dictionary! {
+        "Type" => "Annot", "Subtype" => "Highlight", "Rect" => n(&[50, 700, 150, 720]),
+        "QuadPoints" => n(&[50, 720, 150, 720, 50, 700, 150, 700]), "C" => n(&[1, 1, 0]),
+        "NM" => Object::string_literal("id-1"), "T" => Object::string_literal("someone"), "Popup" => popup,
+        "AP" => dictionary! { "N" => ap, "D" => ap },
+    }.into());
+    let stamp = doc.add_object(
+        dictionary! { "Type" => "Annot", "Subtype" => "Stamp", "Name" => "Custom",
+        "Rect" => n(&[200, 700, 300, 740]), "AP" => dictionary! { "N" => stamp_ap } },
+    );
+    let polygon = doc.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Polygon", "Rect" => n(&[0, 0, 9, 9]), "Vertices" => n(&[0, 0, 9, 9, 9, 0]) });
+    let inline = dictionary! { "Type" => "Annot", "Subtype" => "Text", "Rect" => n(&[0, 0, 9, 9]) };
+    let locked = doc.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Square", "F" => 128, "Rect" => n(&[0, 0, 9, 9]) });
+    let ink = doc.add_object(
+        dictionary! { "Type" => "Annot", "Subtype" => "Ink", "Rect" => n(&[10, 10, 30, 30]),
+        "InkList" => vec![n(&[10, 10, 30, 30])], "C" => n(&[0, 0, 1]) },
+    );
+    let list: Vec<Object> = vec![
+        hl.into(),
+        popup.into(),
+        stamp.into(),
+        polygon.into(),
+        inline.into(),
+        locked.into(),
+        ink.into(),
+    ];
+    doc.get_dictionary_mut(first).unwrap().set("Annots", list);
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+fn model(data: &[u8]) -> Model {
+    let mut m = Model::empty();
+    m.pages.push(Page::new(0, 0, 595.0, 842.0).unwrap());
+    m.annotations = load_annotations(data, &Limits::default()).unwrap();
+    m
+}
+
+fn apply(m: &mut Model, ops: impl IntoIterator<Item = Op>) {
+    let mut h = History::new();
+    for op in ops {
+        h.apply(m, op).unwrap();
+    }
+}
+
+fn save(data: &[u8], m: &Model) -> (Vec<u8>, Document) {
+    let out = save_changes(data, m, &Limits::default()).unwrap();
+    assert!(out.starts_with(data), "追記保存");
+    let d = open_lopdf(&out, "", &Limits::default()).unwrap();
+    (out, d)
+}
+
+fn nums(o: &Object) -> Vec<f32> {
+    o.as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_float().unwrap())
+        .collect()
+}
+
+fn dict<'a>(d: &'a Document, m: &Model, i: usize) -> &'a Dictionary {
+    d.get_dictionary(m.annotations[i].id.unwrap()).unwrap()
+}
+
+fn normal(a: &Dictionary) -> lopdf::ObjectId {
+    a.get(b"AP")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"N")
+        .unwrap()
+        .as_reference()
+        .unwrap()
+}
+
+#[test]
+fn loads_only_what_it_understands() {
+    let m = model(&sample());
+    let kinds: Vec<_> = m.annotations.iter().map(|e| e.value.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            AnnotationKind::Highlight,
+            AnnotationKind::Stamp,
+            AnnotationKind::Ink
+        ]
+    );
+    assert!(m.changes().is_empty());
+}
+
+#[test]
+fn move_keeps_appearance_and_unknown_keys() {
+    let data = sample();
+    let mut m = model(&data);
+    let before = dict(&open_lopdf(&data, "", &Limits::default()).unwrap(), &m, 0).clone();
+    apply(
+        &mut m,
+        [
+            Op::MoveAnnotation {
+                index: 0,
+                rect: [60.0, 600.0, 160.0, 620.0],
+            },
+            Op::MoveAnnotation {
+                index: 2,
+                rect: [15.0, 20.0, 35.0, 40.0],
+            },
+        ],
+    );
+    let (_, d) = save(&data, &m);
+    let a = dict(&d, &m, 0);
+    for key in [&b"AP"[..], b"NM", b"T", b"Popup", b"C"] {
+        assert_eq!(a.get(key).unwrap(), before.get(key).unwrap());
+    }
+    assert_eq!(nums(a.get(b"Rect").unwrap()), [60.0, 600.0, 160.0, 620.0]);
+    assert_eq!(
+        nums(a.get(b"QuadPoints").unwrap()),
+        [60.0, 620.0, 160.0, 620.0, 60.0, 600.0, 160.0, 600.0]
+    );
+    let ink = dict(&d, &m, 2).get(b"InkList").unwrap().as_array().unwrap();
+    assert_eq!(nums(&ink[0]), [15.0, 20.0, 35.0, 40.0]);
+}
+
+#[test]
+fn color_change_rebuilds_the_normal_appearance_only() {
+    let data = sample();
+    let mut m = model(&data);
+    let old = normal(dict(
+        &open_lopdf(&data, "", &Limits::default()).unwrap(),
+        &m,
+        0,
+    ));
+    apply(
+        &mut m,
+        [Op::SetAnnotationColor {
+            index: 0,
+            color: [0.0, 1.0, 0.0],
+        }],
+    );
+    let (out, d) = save(&data, &m);
+    let a = dict(&d, &m, 0);
+    assert_ne!(normal(a), old);
+    assert!(a.get(b"AP").unwrap().as_dict().unwrap().get(b"D").is_err());
+    assert!(a.get(b"NM").is_ok());
+    assert_eq!(model(&out).annotations[0].value.color, [0.0, 1.0, 0.0]);
+}
+
+#[test]
+fn opacity_of_a_foreign_stamp_wraps_its_appearance_once() {
+    let data = sample();
+    let mut m = model(&data);
+    let old = normal(dict(
+        &open_lopdf(&data, "", &Limits::default()).unwrap(),
+        &m,
+        1,
+    ));
+    apply(
+        &mut m,
+        [Op::SetAnnotationOpacity {
+            index: 1,
+            opacity: 0.5,
+        }],
+    );
+    let (out, d) = save(&data, &m);
+    let wrapped = |d: &Document, a: &Dictionary| {
+        let top = d
+            .get_object(normal(a))
+            .unwrap()
+            .as_stream()
+            .unwrap()
+            .clone();
+        let group = top.dict.get(b"PPEWInner").unwrap().as_reference().unwrap();
+        let g = d.get_object(group).unwrap().as_stream().unwrap().clone();
+        let inner = g
+            .dict
+            .get(b"Resources")
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"XObject")
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        assert_eq!(inner.get(b"C").unwrap().as_reference().unwrap(), old);
+        group
+    };
+    let first = wrapped(&d, dict(&d, &m, 1));
+    // もう一度変えても、重ねるのは元の外観へ1回だけ。
+    let mut m = model(&out);
+    apply(
+        &mut m,
+        [Op::SetAnnotationOpacity {
+            index: 1,
+            opacity: 0.8,
+        }],
+    );
+    let (_, d) = save(&out, &m);
+    assert_eq!(wrapped(&d, dict(&d, &m, 1)), first);
+}
+
+#[test]
+fn delete_removes_popup_and_keeps_the_rest() {
+    let data = sample();
+    let mut m = model(&data);
+    apply(&mut m, [Op::DeleteAnnotation(0)]);
+    let (_, d) = save(&data, &m);
+    let list = d
+        .get_dictionary(d.get_pages()[&1])
+        .unwrap()
+        .get(b"Annots")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(list.len(), 5);
+    assert_eq!(
+        load_annotations(&save(&data, &m).0, &Limits::default())
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn text_and_stamp_width_and_opacity_apply_to_new_and_saved_ones() {
+    let data = fx::text_en();
+    let mut m = model(&data);
+    apply(
+        &mut m,
+        [
+            Op::AddAnnotation(ppew_pdfcore::save::Annotation {
+                kind: AnnotationKind::FreeText,
+                rect: [50.0, 600.0, 250.0, 640.0],
+                contents: "abc".into(),
+                ..Default::default()
+            }),
+            Op::SetAnnotationWidth {
+                index: 0,
+                width: 4.0,
+            },
+        ],
+    );
+    let (out, _) = save(&data, &m);
+    let mut m = model(&out);
+    assert_eq!(m.annotations[0].value.style.unwrap().width, 4.0);
+    apply(
+        &mut m,
+        [
+            Op::SetAnnotationOpacity {
+                index: 0,
+                opacity: 0.5,
+            },
+            Op::SetAnnotationColor {
+                index: 0,
+                color: [1.0, 0.0, 0.0],
+            },
+        ],
+    );
+    let (_, d) = save(&out, &m);
+    let a = dict(&d, &m, 0);
+    assert_eq!(a.get(b"CA").unwrap().as_float().unwrap(), 0.5);
+    let ap = d.get_object(normal(a)).unwrap().as_stream().unwrap();
+    let c = String::from_utf8_lossy(
+        &ap.decompressed_content()
+            .unwrap_or_else(|_| ap.content.clone()),
+    )
+    .into_owned();
+    assert!(c.starts_with("/GS gs") && c.contains("4.000 w"), "{c}");
+}
