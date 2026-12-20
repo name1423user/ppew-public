@@ -9,3 +9,4 @@ publish.workspace = true
 [dependencies]
 ppew-core.workspace = true
 gpui.workspace = true
+unicode-segmentation.workspace = true

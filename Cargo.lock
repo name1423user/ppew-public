@@ -5052,6 +5052,7 @@ version = "1.6.7"
 dependencies = [
  "gpui",
  "ppew-core",
+ "unicode-segmentation",
 ]
 
 [[package]]

@@ -20,6 +20,8 @@ ooxmlsdk = "0.15.0"
 ironcalc = "=0.9.1"
 csv = "=1.4.0"
 encoding_rs = "=0.8.44"
+# 入力欄の書記素の境目（D-136）。ppew-ui だけが使う
+unicode-segmentation = "=1.13.3"
 ppew-sml = { path = "crates/ppew-sml" }
 # 文字の配置（SPEC 8章）。日本語の改行に complex-scripts が要る
 parley = { version = "0.13.0", features = ["complex-scripts"] }
@@ -41,6 +43,10 @@ sha2 = "=0.11.3"
 zeroize = "=1.9.2"
 # フォントの部分化（krilla 経由で Cargo.lock に既にある版）。PDF への書き込みは ppew-pdfcore だけ
 subsetter = "=0.2.6"
+
+# バックトレースの行番号だけ残して target を小さくする（D-136）
+[profile.dev]
+debug = "line-tables-only"
 
 # cargo mutants 専用（.cargo/mutants.toml）。デバッグ情報を出さず、ビルドとリンクを軽くする。
 [profile.mutants]
