@@ -1,10 +1,12 @@
 //! 1行の入力欄（コマンド検索・右パネルの数値・閲覧モードの検索）の中身。
 //!
-//! カーソルは1つ（範囲選択は持たない）。左右・Home・End で文字の単位（書記素のおおよそ）に動き、
+//! カーソルは1つ（範囲選択は持たない）。左右・Home・End で文字の単位（書記素）に動き、
 //! 打った文字はカーソル位置に入る。日本語入力（IME）の変換中の文字は `marked` に持つ。
 //! IME とのやり取りは UTF-16 の位置、GPUI の文字の配置（ShapedLine）はバイト位置なので、ここで変換する。
 
 use std::ops::Range;
+
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LineInput {
@@ -15,52 +17,20 @@ pub struct LineInput {
     cursor: usize,
 }
 
-/// 前の文字にくっつく文字（結合文字・濁点・異体字セレクタ・肌の色・囲み・ZWJ）。
-// shortcut: Unicode の書記素の規則のおおよそ（よく出るものだけ）。足りなくなったら unicode-segmentation（Cargo.lock に 1.13.3 がある）に替える。
-fn extends(c: char) -> bool {
-    matches!(c as u32,
-        0x0300..=0x036F | 0x3099..=0x309A | 0xFE00..=0xFE0F | 0xE0100..=0xE01EF
-        | 0x1F3FB..=0x1F3FF | 0x20E3 | 0x200D | 0xE0020..=0xE007F)
-}
-
-fn regional(c: char) -> bool {
-    matches!(c as u32, 0x1F1E6..=0x1F1FF)
-}
-
 /// `i`（境目）の次の書記素の境目。末尾なら `s.len()`。
 fn next_boundary(s: &str, i: usize) -> usize {
-    let Some(rest) = s.get(i..) else {
-        return s.len();
-    };
-    let mut it = rest.char_indices().peekable();
-    let Some((_, first)) = it.next() else {
-        return s.len();
-    };
-    let mut prev = first;
-    let mut pair = regional(first);
-    while let Some(&(j, c)) = it.peek() {
-        let joins = extends(c) || prev == '\u{200D}' || (pair && regional(c));
-        if !joins {
-            return i + j;
-        }
-        pair = false;
-        prev = c;
-        it.next();
-    }
-    s.len()
+    s.get(i..)
+        .and_then(|rest| rest.graphemes(true).next())
+        .map_or(s.len(), |g| i + g.len())
 }
 
-/// `i` より前の書記素の境目（先頭なら 0）。
+/// `i` より前の書記素の境目（先頭なら 0）。`i` は文字の途中でもよい。
 fn prev_boundary(s: &str, i: usize) -> usize {
-    let mut b = 0;
-    while b < s.len() {
-        let n = next_boundary(s, b);
-        if n >= i {
-            break;
-        }
-        b = n;
-    }
-    b
+    s.grapheme_indices(true)
+        .map(|(j, _)| j)
+        .take_while(|&j| j < i)
+        .last()
+        .unwrap_or(0)
 }
 
 /// UTF-16 の位置 → バイト位置（文字の途中・範囲外は近い境目に寄せる）。
@@ -339,13 +309,15 @@ mod tests {
         assert_eq!(l.text(), "あいう");
         l.backspace();
         assert_eq!((l.text(), l.cursor()), ("あう", 3));
-        // 肌の色つき・国旗・ZWJ の家族・濁点の結合文字は1文字として動き、消える
+        // 肌の色つき・国旗・ZWJ の家族・濁点の結合文字・ハングルの字母・母音記号は1文字として動き、消える
         for g in [
             "👍🏽",
             "🇯🇵",
             "👨\u{200D}👩\u{200D}👧",
             "か\u{3099}",
             "e\u{301}",
+            "\u{1100}\u{1161}\u{11A8}",
+            "\u{915}\u{93F}",
         ] {
             let mut x = LineInput::new(format!("a{g}b"));
             x.move_left();
@@ -360,6 +332,12 @@ mod tests {
         let mut f = LineInput::new("🇯🇵🇺🇸");
         f.move_left();
         assert_eq!(f.cursor(), 8);
+        // 地域記号が3つなら、国旗1つと残り1つ
+        let mut o = LineInput::new("🇯🇵🇺");
+        o.move_left();
+        assert_eq!(o.cursor(), 8);
+        o.move_left();
+        assert_eq!(o.cursor(), 0);
         // バイト位置（クリック）は境目に寄せる
         let mut c = LineInput::new("a😀b");
         assert_eq!(c.utf16_of_byte(3), 1);
