@@ -245,7 +245,11 @@ pub fn open_for_save_with_password(
     if let Some(state) = &doc.encryption_state {
         // shortcut: lopdf の読み込みは1つの物の復号の失敗（壊れた AES）を知らせない。口ができたら断る。
         // lopdf は `/EFF`（添付だけの暗号）を扱わないので、書き直しで添付を壊さないように断る。
-        if !supported(state) || data.windows(5).any(|w| w == b"/EFF " || w == b"/EFF/") {
+        if !supported(state)
+            || data
+                .windows(5)
+                .any(|w| w.starts_with(b"/EFF") && !w[4].is_ascii_alphanumeric())
+        {
             return Err(PasswordError::Open(OpenError::Invalid));
         }
     }

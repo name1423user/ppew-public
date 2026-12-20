@@ -509,6 +509,8 @@
 - [x] **PD-M5-4e7** 画面の配線（AC-007・016・017）: ファイルにある注釈を開くときに読み込んで移動・削除・変更（自動保存の「開いた時点＋全部の変更」のまま）、文字の編集のフォントの選択（`edit_block_with_font`）と通知の文言｜担当 pdf-ui｜検証 CI の macos（画面の目視は手動確認待ち）
 - [x] **PD-M5-4e8** 画面の全体監査の指摘: 打ちかけのフォームの値の確定（欄を移る全経路・⌘S）、状態行と「未保存」を常に表示、左の一覧のスクロール、起動・読み込み中・失敗の画面の ⌘Q・⌘W・⌘O、入力欄の ⌘V、ラジオ・選択欄の矢印キー、Esc で道具と選択の解除、段落の入力中も ⌘ 系を止める。残り: 最近のファイル（指摘10）はやらない、画面の目視・キー操作は手動確認待ち｜担当 pdf-ui｜検証 CI の macos
 - [ ] **PD-M5-4e9** 暗号化した PDF: 権限パスワードを入れたら署名・注釈・フォーム・ページ操作を通し、暗号を保ったまま保存する（D-136 の 1、SPEC:148）。開く→編集→保存→開き直して中身が残り暗号もかかったままの往復テストを必ず入れる。対応していない暗号方式は今どおり断る｜担当 pdf-engine → pdf-ui｜検証 往復テストと CI の macos
+  - [x] **PD-M5-4e9a** pdfcore: `_with_password` の保存の口と往復テスト（D-137）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore --test encrypted_save`
+  - [ ] **PD-M5-4e9b** 画面: 権限パスワードの入力と、暗号化した PDF の保存・署名・ページ操作を `_with_password` につなぐ｜担当 pdf-ui｜検証 CI の macos
 - [x] **PD-M5-5a** T04-f AC-001〜030 の判定（grader が check.sh を回して PROGRESS と CHECKS に記録。手動分は手動確認待ち）（SPEC:66、PLAN:155-158）｜担当 grader｜検証 `bash scripts/check.sh`
 - [x] **PD-M5-5b** T04-g `docs/ACROBAT_PARITY.md`（Acrobat の機能一覧を「対応 / 一部 / 未対応 / 作らない」で）（SPEC:50、PLAN:157, 167）｜担当 lead（調べ物は Explore）｜検証 `ls docs/ACROBAT_PARITY.md`（2026-12-20 済み）
 - [ ] **PD-M5-5c** T04-h `/preflight`｜担当 release｜検証 指摘 0件
