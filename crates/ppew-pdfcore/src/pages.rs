@@ -9,7 +9,7 @@
 //!
 //! 限界（shortcut）: ページラベル（/PageLabels）は並びが変わると意味が変わるので捨てる。ページを消すと
 //! 構造木（/StructTreeRoot）も捨てる。フォーム（/AcroForm）の欄・他の PDF のしおり・名前は持ち込まない
-//! （挿入するのはページとその注釈だけ）。暗号化した PDF は `Password` で断る。
+//! （挿入するのはページとその注釈だけ）。暗号化した PDF は [`PageDoc::open_with_password`] だけが開く。
 
 use std::collections::HashSet;
 
@@ -81,10 +81,33 @@ impl PageDoc {
     /// `data` を上限つきで読む。暗号化・壊れたページの木（循環・欠けた /Kids）・ページ数超過は Err。
     pub fn open(data: &[u8], limits: &Limits) -> Result<Self, PageError> {
         load::open_for_edit(data, limits)?; // 暗号化なら Password
-        let mut doc = load::open_lopdf(data, "", limits)?;
-        let signed = !crate::sign::verify_signatures(data, limits)
-            .map_err(|_| OpenError::Invalid)?
-            .is_empty();
+        let doc = load::open_lopdf(data, "", limits)?;
+        Self::build(data, doc, None, limits)
+    }
+
+    /// [`PageDoc::open`] の暗号化した PDF 版（[`load::open_for_save_with_password`]）。
+    /// [`PageDoc::into_bytes`] は同じ鍵で暗号化して書く。結合・分割は断る。
+    pub fn open_with_password(
+        data: &[u8],
+        password: &str,
+        limits: &Limits,
+    ) -> Result<Self, PageError> {
+        let doc =
+            load::open_for_save_with_password(data, password, limits).map_err(load::save_error)?;
+        Self::build(data, doc, Some(password), limits)
+    }
+
+    fn build(
+        data: &[u8],
+        mut doc: Document,
+        password: Option<&str>,
+        limits: &Limits,
+    ) -> Result<Self, PageError> {
+        let signed = match password {
+            None => crate::sign::verify_signatures(data, limits),
+            Some(p) => crate::sign::verify_signatures_with_password(data, p, limits),
+        };
+        let signed = !signed.map_err(|_| OpenError::Invalid)?.is_empty();
         let (root, pages) = flatten(&mut doc, limits)?;
         Ok(Self {
             doc,
@@ -200,6 +223,7 @@ impl PageDoc {
         if at > self.pages.len() {
             return Err(PageError::OutOfRange);
         }
+        other.refuse_encrypted()?; // 相手の中身が平文で出ないように
         other.check(pages)?;
         self.room(pages.len())?;
         let base = self.next_base();
@@ -225,6 +249,14 @@ impl PageDoc {
             .collect();
         self.pages.splice(at..at, new);
         self.signed |= other.signed;
+        Ok(())
+    }
+
+    /// 暗号化した PDF は結合・分割しない（D-136）。
+    pub(crate) fn refuse_encrypted(&self) -> Result<(), PageError> {
+        if self.doc.encryption_state.is_some() {
+            return Err(OpenError::Password.into());
+        }
         Ok(())
     }
 
@@ -279,6 +311,10 @@ impl PageDoc {
         }
         self.doc.trailer = trailer;
         self.doc.prune_objects();
+        // 開いたときと同じ鍵で暗号化し直す（/O /U /P と /ID は変わらない）。
+        if let Some(state) = self.doc.encryption_state.take() {
+            self.doc.encrypt(&state).map_err(|_| OpenError::Invalid)?;
+        }
         let mut out = Vec::new();
         self.doc.save_to(&mut out).map_err(|_| OpenError::Invalid)?;
         Ok(out)

@@ -67,16 +67,44 @@ pub fn verify_signatures_with_roots(
     limits: &Limits,
     roots: &[&[u8]],
 ) -> Result<Vec<SignatureInfo>, SignError> {
-    guard(|| Ok(verify(data, limits, roots))).map_err(SignError::from)?
+    guard(|| Ok(verify(data, "", limits, roots))).map_err(SignError::from)?
+}
+
+/// [`verify_signatures`] の暗号化した PDF 版。読むだけなので権限は問わない。
+pub fn verify_signatures_with_password(
+    data: &[u8],
+    password: &str,
+    limits: &Limits,
+) -> Result<Vec<SignatureInfo>, SignError> {
+    verify_signatures_with_roots_and_password(data, password, limits, &[])
+}
+
+/// [`verify_signatures_with_roots`] の暗号化した PDF 版。
+pub fn verify_signatures_with_roots_and_password(
+    data: &[u8],
+    password: &str,
+    limits: &Limits,
+    roots: &[&[u8]],
+) -> Result<Vec<SignatureInfo>, SignError> {
+    guard(|| Ok(verify(data, password, limits, roots))).map_err(SignError::from)?
 }
 
 /// 署名ごとに「その署名の範囲より後ろに追記があるか」。並びは [`verify_signatures`] と同じ。
 /// 後ろの署名が暗号として合っていると、間の改変があっても前の署名は「署名後に変更あり」にならないので、
 /// 画面はこれも出す。追記の中身が署名の追加だけかは見ない。範囲が読めない署名は `true`。
 pub fn appended_after_signatures(data: &[u8], limits: &Limits) -> Result<Vec<bool>, SignError> {
+    appended_after_signatures_with_password(data, "", limits)
+}
+
+/// [`appended_after_signatures`] の暗号化した PDF 版。
+pub fn appended_after_signatures_with_password(
+    data: &[u8],
+    password: &str,
+    limits: &Limits,
+) -> Result<Vec<bool>, SignError> {
     guard(|| {
         Ok((|| {
-            let doc = open_lopdf(data, "", limits)?;
+            let doc = open_lopdf(data, password, limits)?;
             Ok(collect(&doc, limits)?
                 .iter()
                 .map(|r| {
@@ -98,8 +126,13 @@ struct Raw {
     m: Option<SignTime>,
 }
 
-fn verify(data: &[u8], limits: &Limits, roots: &[&[u8]]) -> Result<Vec<SignatureInfo>, SignError> {
-    let doc = open_lopdf(data, "", limits)?;
+fn verify(
+    data: &[u8],
+    password: &str,
+    limits: &Limits,
+    roots: &[&[u8]],
+) -> Result<Vec<SignatureInfo>, SignError> {
+    let doc = open_lopdf(data, password, limits)?;
     let raws = collect(&doc, limits)?;
     let roots: Vec<Certificate> = roots
         .iter()

@@ -7,8 +7,8 @@
 //!
 //! ここはバイト列を返すだけで、ファイルには書かない。
 
-use super::{SaveError, save_changes, save_form_values};
-use crate::load::{Limits, OpenError};
+use super::{SaveError, changes, fill};
+use crate::load::{Limits, OpenError, guard};
 use crate::model::Model;
 use crate::pages::{PageDoc, PageError};
 
@@ -47,13 +47,47 @@ pub struct Saved {
 
 /// `data` に署名があるか（署名前の空の署名欄は数えない）。
 pub fn has_signatures(data: &[u8], limits: &Limits) -> Result<bool, SaveError> {
-    crate::sign::verify_signatures(data, limits)
-        .map(|s| !s.is_empty())
-        .map_err(|_| SaveError::Open(OpenError::Invalid))
+    signatures(data, None, limits)
+}
+
+/// [`has_signatures`] の暗号化した PDF 版。
+pub fn has_signatures_with_password(
+    data: &[u8],
+    password: &str,
+    limits: &Limits,
+) -> Result<bool, SaveError> {
+    signatures(data, Some(password), limits)
+}
+
+fn signatures(data: &[u8], password: Option<&str>, limits: &Limits) -> Result<bool, SaveError> {
+    match password {
+        None => crate::sign::verify_signatures(data, limits),
+        Some(p) => crate::sign::verify_signatures_with_password(data, p, limits),
+    }
+    .map(|s| !s.is_empty())
+    .map_err(|_| SaveError::Open(OpenError::Invalid))
 }
 
 /// 変更の種類に合う方式で保存したバイト列を作る。
 pub fn save_document(request: SaveRequest<'_>, limits: &Limits) -> Result<Saved, SaveError> {
+    document(request, None, limits)
+}
+
+/// [`save_document`] の暗号化した PDF 版。`Append` はパスワードで開き直して追記する。
+/// `Pages` は [`PageDoc::open_with_password`] が鍵を持つのでそのまま、`Text` は暗号化した PDF では断る。
+pub fn save_document_with_password(
+    request: SaveRequest<'_>,
+    password: &str,
+    limits: &Limits,
+) -> Result<Saved, SaveError> {
+    document(request, Some(password), limits)
+}
+
+fn document(
+    request: SaveRequest<'_>,
+    password: Option<&str>,
+    limits: &Limits,
+) -> Result<Saved, SaveError> {
     match request {
         SaveRequest::Append {
             data,
@@ -65,13 +99,14 @@ pub fn save_document(request: SaveRequest<'_>, limits: &Limits) -> Result<Saved,
             let filled = if values.is_empty() {
                 None
             } else {
-                Some(save_form_values(data, values, font, limits)?)
+                let out = guard(|| Ok(fill::fill(data, values, font, password, limits)));
+                Some(out??)
             };
-            let bytes = save_changes(filled.as_deref().unwrap_or(data), model, limits)?;
+            let bytes = changes(filled.as_deref().unwrap_or(data), model, password, limits)?;
             Ok(Saved {
                 bytes,
                 mode: SaveMode::Incremental,
-                signed: has_signatures(data, limits)?,
+                signed: signatures(data, password, limits)?,
             })
         }
         SaveRequest::Pages(doc) => rewrite(*doc),

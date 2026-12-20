@@ -10,13 +10,16 @@ mod existing;
 mod fill;
 mod image;
 mod modes;
-pub use existing::{MAX_LOADED_ANNOTATIONS, load_annotations};
-pub use fill::save_form_values;
-pub use image::append_image_stamp;
-pub use modes::{SaveMode, SaveRequest, Saved, has_signatures, save_document};
+pub use existing::{MAX_LOADED_ANNOTATIONS, load_annotations, load_annotations_with_password};
+pub use fill::{save_form_values, save_form_values_with_password};
+pub use image::{append_image_stamp, append_image_stamp_with_password};
+pub use modes::{
+    SaveMode, SaveRequest, Saved, has_signatures, has_signatures_with_password, save_document,
+    save_document_with_password,
+};
 
 use crate::font_embed::{self, EmbeddedFont};
-use crate::load::{Limits, OpenError, guard, open_for_edit};
+use crate::load::{Limits, OpenError, guard, open_tree};
 use crate::text_layer::FONT;
 
 /// 足せる注釈の種類（PDF 標準の注釈。見た目は表示側が作る）。
@@ -874,7 +877,8 @@ pub fn append_annotation(
         | AnnotationKind::Stamp => return Err(SaveError::Invalid),
         _ => Spec::Plain,
     };
-    guard(|| Ok(append(data, annotation, &spec, Act::Add, limits))).map_err(SaveError::from)?
+    guard(|| Ok(append(data, annotation, &spec, Act::Add, None, limits)))
+        .map_err(SaveError::from)?
 }
 
 /// 手書き（`Ink`）を足す。`strokes` は線の並び（各線は `[x, y]` の点列、1〜`MAX_INK_STROKES` 本・合計 `MAX_INK_POINTS` 点まで）、
@@ -887,6 +891,32 @@ pub fn append_ink(
     opacity: f32,
     limits: &Limits,
 ) -> Result<Vec<u8>, SaveError> {
+    ink(data, annotation, strokes, width, opacity, None, limits)
+}
+
+/// [`append_ink`] の暗号化した PDF 版（暗号を保ったまま追記する。[`crate::load::open_for_save_with_password`]）。
+pub fn append_ink_with_password(
+    data: &[u8],
+    annotation: &Annotation,
+    strokes: &[Vec<[f32; 2]>],
+    width: f32,
+    opacity: f32,
+    password: &str,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
+    let pw = Some(password);
+    ink(data, annotation, strokes, width, opacity, pw, limits)
+}
+
+fn ink(
+    data: &[u8],
+    annotation: &Annotation,
+    strokes: &[Vec<[f32; 2]>],
+    width: f32,
+    opacity: f32,
+    password: Option<&str>,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
     if annotation.kind != AnnotationKind::Ink
         || crate::model::check_len(&annotation.contents).is_err()
     {
@@ -897,7 +927,8 @@ pub fn append_ink(
         width,
         opacity,
     };
-    guard(|| Ok(append(data, annotation, &spec, Act::Add, limits))).map_err(SaveError::from)?
+    guard(|| Ok(append(data, annotation, &spec, Act::Add, password, limits)))
+        .map_err(SaveError::from)?
 }
 
 /// 文字（`FreeText`）を足す。`annotation.contents` が表示する文字（改行で行を分ける。折り返しはしない）、`annotation.rect` が枠、
@@ -910,6 +941,18 @@ pub fn append_freetext(
     font: &[u8],
     font_name: &str,
     size: f32,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
+    freetext(data, annotation, font, font_name, size, None, limits)
+}
+
+fn freetext(
+    data: &[u8],
+    annotation: &Annotation,
+    font: &[u8],
+    font_name: &str,
+    size: f32,
+    password: Option<&str>,
     limits: &Limits,
 ) -> Result<Vec<u8>, SaveError> {
     if annotation.kind != AnnotationKind::FreeText
@@ -927,7 +970,8 @@ pub fn append_freetext(
         font: Some(&font),
         size,
     };
-    guard(|| Ok(append(data, annotation, &spec, Act::Add, limits))).map_err(SaveError::from)?
+    guard(|| Ok(append(data, annotation, &spec, Act::Add, password, limits)))
+        .map_err(SaveError::from)?
 }
 
 /// 四角（`Square`）・丸（`Circle`）を足す。`annotation.rect` が外接の枠、`annotation.color` が枠の色。
@@ -948,7 +992,8 @@ pub fn append_shape(
         style: *style,
         line: None,
     };
-    guard(|| Ok(append(data, annotation, &spec, Act::Add, limits))).map_err(SaveError::from)?
+    guard(|| Ok(append(data, annotation, &spec, Act::Add, None, limits)))
+        .map_err(SaveError::from)?
 }
 
 /// 線・矢印（`Line`）を `from` から `to` へ足す（`to` 側に `end` の形。同じ点は不可）。`annotation.rect` は使わない。
@@ -970,7 +1015,8 @@ pub fn append_line(
         style: *style,
         line: Some((from, to, end)),
     };
-    guard(|| Ok(append(data, annotation, &spec, Act::Add, limits))).map_err(SaveError::from)?
+    guard(|| Ok(append(data, annotation, &spec, Act::Add, None, limits)))
+        .map_err(SaveError::from)?
 }
 
 /// スタンプ（`Stamp`）を足す。`name` は [`STAMP_NAMES`] の名前（それ以外は `Invalid`）。`annotation.rect` が枠（面積が要る）、
@@ -981,6 +1027,18 @@ pub fn append_stamp(
     name: &str,
     font: &[u8],
     font_name: &str,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
+    stamp(data, annotation, name, font, font_name, None, limits)
+}
+
+fn stamp(
+    data: &[u8],
+    annotation: &Annotation,
+    name: &str,
+    font: &[u8],
+    font_name: &str,
+    password: Option<&str>,
     limits: &Limits,
 ) -> Result<Vec<u8>, SaveError> {
     let Some((name, label)) = STAMP_NAMES.iter().find(|(n, _)| *n == name) else {
@@ -997,7 +1055,8 @@ pub fn append_stamp(
         name,
         label,
     };
-    guard(|| Ok(append(data, annotation, &spec, Act::Add, limits))).map_err(SaveError::from)?
+    guard(|| Ok(append(data, annotation, &spec, Act::Add, password, limits)))
+        .map_err(SaveError::from)?
 }
 
 /// マーカー・下線・取り消し線を、複数行（各行 `[x1,y1,x2,y2]`、1〜`MAX_MARKUP_LINES`）と透明度（0〜1）つきで足す。
@@ -1016,7 +1075,8 @@ pub fn append_markup(
         return Err(SaveError::Invalid);
     }
     let spec = Spec::Markup { lines, opacity };
-    guard(|| Ok(append(data, annotation, &spec, Act::Add, limits))).map_err(SaveError::from)?
+    guard(|| Ok(append(data, annotation, &spec, Act::Add, None, limits)))
+        .map_err(SaveError::from)?
 }
 
 /// 追記の中身。
@@ -1033,13 +1093,14 @@ fn append(
     a: &Annotation,
     spec: &Spec,
     act: Act,
+    password: Option<&str>,
     limits: &Limits,
 ) -> Result<Vec<u8>, SaveError> {
     // lopdf は `%PDF-` の前のゴミを除いた位置で xref の場所を数えるので、前にゴミがある物は断る。
     if !data.starts_with(b"%PDF-") {
         return Err(SaveError::Unsupported);
     }
-    let doc = open_for_edit(data, limits)?;
+    let doc = open_tree(data, password, limits)?;
     // 壊れた xref を作り直した文書には、元の xref の場所（/Prev）が無い。
     if doc.xref_recovery.is_some() {
         return Err(SaveError::Unsupported);
@@ -1135,6 +1196,25 @@ pub fn save_changes(
     model: &crate::model::Model,
     limits: &Limits,
 ) -> Result<Vec<u8>, SaveError> {
+    changes(data, model, None, limits)
+}
+
+/// [`save_changes`] の暗号化した PDF 版（暗号を保ったまま追記する）。
+pub fn save_changes_with_password(
+    data: &[u8],
+    model: &crate::model::Model,
+    password: &str,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
+    changes(data, model, Some(password), limits)
+}
+
+fn changes(
+    data: &[u8],
+    model: &crate::model::Model,
+    password: Option<&str>,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
     use crate::model::Change;
     let c = model.changes();
     if !c.fields.is_empty() || !c.signatures.is_empty() {
@@ -1146,11 +1226,15 @@ pub fn save_changes(
         for e in c.annotations.iter().filter(|e| e.change == want) {
             out = match (want, e.id) {
                 (Change::Deleted, Some(id)) => {
-                    let popup = existing::popup_of(&out, id, limits);
-                    save_model_annotation(&out, &e.value, Act::Remove(id, popup), limits)?
+                    let popup = existing::popup_of(&out, id, password, limits);
+                    save_model_annotation(&out, &e.value, Act::Remove(id, popup), password, limits)?
                 }
-                (Change::Modified, Some(id)) => existing::modify(&out, &e.value, id, limits)?,
-                (Change::New, _) => save_model_annotation(&out, &e.value, Act::Add, limits)?,
+                (Change::Modified, Some(id)) => {
+                    existing::modify(&out, &e.value, id, password, limits)?
+                }
+                (Change::New, _) => {
+                    save_model_annotation(&out, &e.value, Act::Add, password, limits)?
+                }
                 _ => return Err(SaveError::Invalid),
             };
         }
@@ -1162,6 +1246,7 @@ fn save_model_annotation(
     data: &[u8],
     a: &Annotation,
     act: Act,
+    password: Option<&str>,
     limits: &Limits,
 ) -> Result<Vec<u8>, SaveError> {
     let rect = [a.rect];
@@ -1178,7 +1263,7 @@ fn save_model_annotation(
                     size: FREETEXT_SIZE,
                 }
             } else {
-                return append_freetext(data, a, FONT, FONT_NAME, FREETEXT_SIZE, limits);
+                return freetext(data, a, FONT, FONT_NAME, FREETEXT_SIZE, password, limits);
             }
         }
         AnnotationKind::Stamp => {
@@ -1186,12 +1271,12 @@ fn save_model_annotation(
                 .iter()
                 .find(|(n, label)| a.contents == *n || a.contents == *label)
                 .map_or("Draft", |(n, _)| n);
-            return append_stamp(data, a, name, FONT, FONT_NAME, limits);
+            return stamp(data, a, name, FONT, FONT_NAME, password, limits);
         }
         AnnotationKind::Square if a.style.is_none() && a.geometry == Geometry::None => Spec::Plain,
         _ => spec_for(a, style, &rect).ok_or(SaveError::Unsupported)?,
     };
-    guard(|| Ok(append(data, a, &spec, act, limits))).map_err(SaveError::from)?
+    guard(|| Ok(append(data, a, &spec, act, password, limits))).map_err(SaveError::from)?
 }
 
 /// モデルの値（文字・スタンプ以外）から外観の元を作る。形が種類に合わなければ `None`。

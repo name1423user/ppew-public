@@ -225,6 +225,85 @@ pub(crate) fn open_for_edit(data: &[u8], limits: &Limits) -> Result<lopdf::Docum
     })
 }
 
+/// 暗号化した PDF も書き換えられるように開く（D-136）。所有者パスワードか、編集がすべて許された利用者パスワードだけ。
+/// 返す文書は復号済みで `encryption_state` を持つ（追記保存は lopdf が、書き直し保存は [`crate::pages`] が同じ鍵で暗号化し直す）。
+/// 暗号化していない PDF はそのまま開く。
+///
+/// - `Required`: 空のパスワードで開けない、または権限が足りない（権限パスワードが要る）。
+/// - `Wrong`: パスワードが違う。
+/// - `Open(Invalid)`: 対応していない暗号方式（Standard の R2・R3・R4・R6 で、RC4 か AES だけ）。
+pub fn open_for_save_with_password(
+    data: &[u8],
+    password: &str,
+    limits: &Limits,
+) -> Result<lopdf::Document, PasswordError> {
+    let access = access(data, zeroize::Zeroizing::new(password.to_owned()), limits)?;
+    if access.needs_owner_password {
+        return Err(PasswordError::Required);
+    }
+    let doc = open_lopdf(data, password, limits).map_err(|e| classify(e, password))?;
+    if let Some(state) = &doc.encryption_state {
+        // shortcut: lopdf の読み込みは1つの物の復号の失敗（壊れた AES）を知らせない。口ができたら断る。
+        // lopdf は `/EFF`（添付だけの暗号）を扱わないので、書き直しで添付を壊さないように断る。
+        if !supported(state) || data.windows(5).any(|w| w == b"/EFF " || w == b"/EFF/") {
+            return Err(PasswordError::Open(OpenError::Invalid));
+        }
+    }
+    Ok(doc)
+}
+
+/// テストで往復を確かめた組だけ。lopdf は知らない名前の方式を黙って RC4 にするので、ここで確かめる。
+fn supported(s: &lopdf::EncryptionState) -> bool {
+    let cfm = |name: &[u8]| {
+        (name != b"Identity")
+            .then(|| s.crypt_filters().get(name))
+            .flatten()
+            .map(|f| f.method())
+    };
+    let both = |ok: &[&[u8]]| {
+        [s.default_stream_filter(), s.default_string_filter()]
+            .into_iter()
+            .all(|n| cfm(n).is_some_and(|m| ok.contains(&m)))
+    };
+    match (s.revision(), s.version()) {
+        (2, 1) | (3, 1 | 2) => true,
+        (4, 4) => both(&[b"V2", b"AESV2"]),
+        (6, 5) => both(&[b"AESV3"]),
+        _ => false,
+    }
+}
+
+/// 保存の経路の読み込み。`password` が無ければ今までどおり（[`open_for_edit`]。暗号化は `Password`）。
+pub(crate) fn open_tree(
+    data: &[u8],
+    password: Option<&str>,
+    limits: &Limits,
+) -> Result<lopdf::Document, OpenError> {
+    match password {
+        None => open_for_edit(data, limits),
+        Some(p) => open_for_save_with_password(data, p, limits).map_err(save_error),
+    }
+}
+
+/// [`open_tree`] の文書全体版。`password` が無いときの暗号化の拒否は呼ぶ側で確かめる。
+pub(crate) fn open_full(
+    data: &[u8],
+    password: Option<&str>,
+    limits: &Limits,
+) -> Result<lopdf::Document, OpenError> {
+    match password {
+        None => open_lopdf(data, "", limits),
+        Some(p) => open_for_save_with_password(data, p, limits).map_err(save_error),
+    }
+}
+
+pub(crate) fn save_error(e: PasswordError) -> OpenError {
+    match e {
+        PasswordError::Open(e) => e,
+        PasswordError::Required | PasswordError::Wrong => OpenError::Password,
+    }
+}
+
 /// 暗号化の辞書を読む下見（[`permissions`]・[`access`] 用）。
 fn open_locked(data: &[u8], limits: &Limits) -> Result<lopdf::Document, OpenError> {
     if data.len() > limits.max_input_bytes {

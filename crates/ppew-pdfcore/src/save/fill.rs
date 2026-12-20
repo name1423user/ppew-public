@@ -12,7 +12,7 @@ use lopdf::{Dictionary, Document, IncrementalDocument, Object, ObjectId, Stream,
 use super::{SaveError, form};
 use crate::font_embed::{self, EmbeddedFont};
 use crate::form::{FormOptions, MAX_NAME_BYTES};
-use crate::load::{Limit, Limits, OpenError, guard, open_lopdf};
+use crate::load::{Limit, Limits, OpenError, guard, open_full};
 use crate::model::{FieldKind, MAX_VALUE_LEN};
 use crate::outline::decode_text;
 
@@ -433,13 +433,25 @@ pub fn save_form_values(
     font: &[u8],
     limits: &Limits,
 ) -> Result<Vec<u8>, SaveError> {
-    guard(|| Ok(fill(data, values, font, limits))).map_err(SaveError::from)?
+    guard(|| Ok(fill(data, values, font, None, limits))).map_err(SaveError::from)?
 }
 
-fn fill(
+/// [`save_form_values`] の暗号化した PDF 版（暗号を保ったまま追記する）。
+pub fn save_form_values_with_password(
     data: &[u8],
     values: &[(&str, &str)],
     font: &[u8],
+    password: &str,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
+    guard(|| Ok(fill(data, values, font, Some(password), limits))).map_err(SaveError::from)?
+}
+
+pub(super) fn fill(
+    data: &[u8],
+    values: &[(&str, &str)],
+    font: &[u8],
+    password: Option<&str>,
     limits: &Limits,
 ) -> Result<Vec<u8>, SaveError> {
     if !data.starts_with(b"%PDF-") {
@@ -448,9 +460,9 @@ fn fill(
     if values.iter().any(|(_, v)| v.len() > MAX_VALUE_LEN) {
         return Err(SaveError::Invalid);
     }
-    let doc = open_lopdf(data, "", limits)?;
+    let doc = open_full(data, password, limits)?;
     // 利用者パスワードが空の暗号化文書も断る（注釈の追記と同じ。権限の制限を通り抜けないように）。
-    if doc.was_encrypted() {
+    if password.is_none() && doc.was_encrypted() {
         return Err(OpenError::Password.into());
     }
     if doc.xref_recovery.is_some() {

@@ -10,8 +10,9 @@ mod verify;
 
 pub use crate::form::SignatureFieldInfo;
 pub use verify::{
-    SignatureInfo, SignatureStatus, appended_after_signatures, verify_signatures,
-    verify_signatures_with_roots,
+    SignatureInfo, SignatureStatus, appended_after_signatures,
+    appended_after_signatures_with_password, verify_signatures, verify_signatures_with_password,
+    verify_signatures_with_roots, verify_signatures_with_roots_and_password,
 };
 
 use lopdf::{Dictionary, IncrementalDocument, Object, Stream, StringFormat, dictionary};
@@ -20,7 +21,7 @@ use zeroize::Zeroizing;
 
 use crate::font_embed::{EmbeddedFont, add_objects, embed_subset};
 use crate::load::{
-    Limit, Limits, OpenError, PasswordError, guard, open_lopdf, open_lopdf_with_password,
+    Limit, Limits, OpenError, PasswordError, guard, open_full, open_lopdf, open_lopdf_with_password,
 };
 
 /// 署名欄を列挙する（未署名・署名済みの両方。文書の順）。壊れた参照・循環は読み飛ばす。
@@ -318,10 +319,25 @@ pub fn sign_pdf(
     limits: &Limits,
 ) -> Result<Vec<u8>, SignError> {
     // `request` はこの関数を出るときに落ちて、パスワードが消える。
-    guard(|| Ok(sign(data, &request, limits))).map_err(SignError::from)?
+    guard(|| Ok(sign(data, &request, None, limits))).map_err(SignError::from)?
 }
 
-fn sign(data: &[u8], req: &SignRequest<'_>, limits: &Limits) -> Result<Vec<u8>, SignError> {
+/// [`sign_pdf`] の暗号化した PDF 版。`pdf_password` は PDF のパスワード（`request.password` は証明書の方）。
+pub fn sign_pdf_with_password(
+    data: &[u8],
+    request: SignRequest<'_>,
+    pdf_password: &str,
+    limits: &Limits,
+) -> Result<Vec<u8>, SignError> {
+    guard(|| Ok(sign(data, &request, Some(pdf_password), limits))).map_err(SignError::from)?
+}
+
+fn sign(
+    data: &[u8],
+    req: &SignRequest<'_>,
+    password: Option<&str>,
+    limits: &Limits,
+) -> Result<Vec<u8>, SignError> {
     let t = &req.time;
     let date_ok = (1950..=2049).contains(&t.year)
         && (1..=12).contains(&t.month)
@@ -341,9 +357,9 @@ fn sign(data: &[u8], req: &SignRequest<'_>, limits: &Limits) -> Result<Vec<u8>, 
     if !data.starts_with(b"%PDF-") {
         return Err(SignError::Unsupported);
     }
-    let doc = open_lopdf(data, "", limits)?;
+    let doc = open_full(data, password, limits)?;
     // 利用者パスワードが空の暗号化文書は復号して読めてしまうので断る（注釈の追記と同じ）。
-    if doc.was_encrypted() {
+    if password.is_none() && doc.was_encrypted() {
         return Err(OpenError::Password.into());
     }
     if doc.xref_recovery.is_some() {
@@ -552,7 +568,7 @@ fn sign(data: &[u8], req: &SignRequest<'_>, limits: &Limits) -> Result<Vec<u8>, 
     }
     let hex: String = der.iter().map(|b| format!("{b:02X}")).collect();
     out[hole.0 + 1..hole.0 + 1 + hex.len()].copy_from_slice(hex.as_bytes());
-    check_written(&out, sig_id, range, &der, limits)?;
+    check_written(&out, sig_id, range, &der, password, limits)?;
     Ok(out)
 }
 
@@ -562,13 +578,14 @@ fn check_written(
     sig_id: lopdf::ObjectId,
     range: [usize; 4],
     der: &[u8],
+    password: Option<&str>,
     limits: &Limits,
 ) -> Result<(), SignError> {
     let limits = Limits {
         max_input_bytes: out.len().max(limits.max_input_bytes),
         ..limits.clone()
     };
-    let doc = open_lopdf(out, "", &limits)?;
+    let doc = open_lopdf(out, password.unwrap_or_default(), &limits)?;
     let sig = doc
         .get_dictionary(sig_id)
         .map_err(|_| SignError::Unsupported)?;
