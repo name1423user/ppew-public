@@ -76,6 +76,9 @@ pub fn merge_with(
     inputs: &[(&str, &PageDoc)],
     opts: &MergeOptions,
 ) -> Result<(PageDoc, MergeReport), PageError> {
+    for (_, d) in inputs {
+        d.refuse_encrypted()?;
+    }
     let Some((_, first)) = inputs.first() else {
         return Err(PageError::NoPages);
     };
@@ -595,6 +598,7 @@ fn finish(
     stem: &str,
     parts: Vec<(Range<usize>, String)>,
 ) -> Result<Vec<(String, PageDoc)>, PageError> {
+    doc.refuse_encrypted()?;
     if parts.len() > MAX_SPLIT_OUTPUTS {
         return Err(OpenError::TooLarge(Limit::Objects).into());
     }

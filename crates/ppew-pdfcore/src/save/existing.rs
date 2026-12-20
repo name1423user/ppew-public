@@ -14,7 +14,7 @@ use super::{
     annot_dict, form, gs_resources, norm, page_rotation, reals, spec_for, text,
 };
 use crate::font_embed;
-use crate::load::{Limits, guard, open_for_edit, open_lopdf};
+use crate::load::{Limits, guard, open_full, open_lopdf, open_tree, save_error};
 use crate::model::{Entry, MAX_VALUE_LEN};
 use crate::outline::decode_text;
 
@@ -248,7 +248,21 @@ fn annot_refs(doc: &Document, page: ObjectId) -> &[Object] {
 
 /// `data` にある注釈を、編集できる形（`Model::annotations` に入れる値）で返す。順はページ順・`/Annots` の順。
 pub fn load_annotations(data: &[u8], limits: &Limits) -> Result<Vec<Entry<Annotation>>, SaveError> {
-    let doc = open_lopdf(data, "", limits)?;
+    entries(open_lopdf(data, "", limits)?, limits)
+}
+
+/// [`load_annotations`] の暗号化した PDF 版。読むだけなので権限は問わない。
+pub fn load_annotations_with_password(
+    data: &[u8],
+    password: &str,
+    limits: &Limits,
+) -> Result<Vec<Entry<Annotation>>, SaveError> {
+    let password = zeroize::Zeroizing::new(password.to_owned());
+    let doc = crate::load::open_lopdf_with_password(data, password, limits).map_err(save_error)?;
+    entries(doc, limits)
+}
+
+fn entries(doc: Document, limits: &Limits) -> Result<Vec<Entry<Annotation>>, SaveError> {
     guard(|| {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
@@ -279,8 +293,13 @@ pub fn load_annotations(data: &[u8], limits: &Limits) -> Result<Vec<Entry<Annota
 }
 
 /// 注釈 `id` の付箋の窓（`/Popup`）。読めなければ `None`。
-pub(super) fn popup_of(data: &[u8], id: ObjectId, limits: &Limits) -> Option<ObjectId> {
-    let doc = open_lopdf(data, "", limits).ok()?;
+pub(super) fn popup_of(
+    data: &[u8],
+    id: ObjectId,
+    password: Option<&str>,
+    limits: &Limits,
+) -> Option<ObjectId> {
+    let doc = open_full(data, password, limits).ok()?;
     doc.get_dictionary(id)
         .ok()?
         .get(b"Popup")
@@ -389,10 +408,11 @@ pub(super) fn modify(
     data: &[u8],
     new: &Annotation,
     id: ObjectId,
+    password: Option<&str>,
     limits: &Limits,
 ) -> Result<Vec<u8>, SaveError> {
-    let full = open_lopdf(data, "", limits)?;
-    guard(|| Ok(write(data, &full, new, id, limits))).map_err(SaveError::from)?
+    let full = open_full(data, password, limits)?;
+    guard(|| Ok(write(data, &full, new, id, password, limits))).map_err(SaveError::from)?
 }
 
 fn write(
@@ -400,6 +420,7 @@ fn write(
     full: &Document,
     new: &Annotation,
     id: ObjectId,
+    password: Option<&str>,
     limits: &Limits,
 ) -> Result<Vec<u8>, SaveError> {
     if !data.starts_with(b"%PDF-") {
@@ -476,7 +497,7 @@ fn write(
         }
     }
 
-    let doc = open_for_edit(data, limits)?;
+    let doc = open_tree(data, password, limits)?;
     if doc.xref_recovery.is_some() {
         return Err(SaveError::Unsupported);
     }

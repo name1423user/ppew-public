@@ -35,6 +35,32 @@ pub fn append_image_stamp(
     rotation: f32,
     limits: &Limits,
 ) -> Result<Vec<u8>, SaveError> {
+    let turn = (transparent_white, rotation);
+    image_stamp(data, annotation, image, turn, None, limits)
+}
+
+/// [`append_image_stamp`] の暗号化した PDF 版。
+pub fn append_image_stamp_with_password(
+    data: &[u8],
+    annotation: &Annotation,
+    image: &[u8],
+    transparent_white: bool,
+    rotation: f32,
+    password: &str,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
+    let turn = (transparent_white, rotation);
+    image_stamp(data, annotation, image, turn, Some(password), limits)
+}
+
+fn image_stamp(
+    data: &[u8],
+    annotation: &Annotation,
+    image: &[u8],
+    (transparent_white, rotation): (bool, f32),
+    password: Option<&str>,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
     if annotation.kind != super::AnnotationKind::Stamp
         || crate::model::check_len(&annotation.contents).is_err()
         || !rotation.is_finite()
@@ -47,7 +73,7 @@ pub fn append_image_stamp(
                 img: &img,
                 angle: rotation,
             };
-            append(data, annotation, &spec, super::Act::Add, limits)
+            append(data, annotation, &spec, super::Act::Add, password, limits)
         }))
     })
     .map_err(SaveError::from)?
