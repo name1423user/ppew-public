@@ -120,16 +120,17 @@
 - 2026-11-23 SL-M8-8: G-01=A（D-028）。M8 の書く部分（SL-M8-9〜13）は見本待ちで ⏸、M9 へ。M9 が 1.4.0 になる（PLAN は 1.5.0）。`p:pos` の単位が分かったら直すのは ppew-ooxml の読み込みだけ（ui の marker_emu は触らない）。
 
 ## るりあに確認すること（未決）
-- D-134: SPEC:148 は「編集の前に権限パスワードを求める」だが、暗号化した PDF は聞かずに「署名・編集できません」と出す。推奨はこのまま断り SPEC を直す。
-- 書記素の境目は ppew-ui/line_input.rs で近似（結合文字・濁点・肌の色・ZWJ・国旗）。本格的にするなら unicode-segmentation（Cargo.lock に既にある 1.13.3）を ppew-ui の依存に足す（依存の追加なので未実施。shortcut 印あり）。
-- `target/` が大きい（2026-11-26 に 32GB → 21GB に掃除）。`Cargo.toml` の `[profile.dev] debug = "line-tables-only"` でさらに減らすか（未回答。入れるとデバッガで変数が見えにくくなる）。
-- mutants を夜だけ全コアで回すか（2026-11-29: 常に 6 コアまでと決まった）。
-- AC-009 の再計算の速さ: テスト recalc_cost_is_small は 200ms・10列の見本で、SPEC の「5,000行で100ms」はまだ測っていない（実物の見本で SH-M5-4 で測る）。
-
-- 台帳がまだ旧形式（README の表だけで `projects/ppew/project.toml` が無い）。version-registry スキルの手順では勝手に変換しない。移行するか。
 - 使い終わったリモートブランチを消せない（エージェントのプロキシが削除を 403 で断る）。`claude/upbeat-johnson-30v54k`・`claude/sharp-thompson-p6di3a`・`claude/mutants-missed`・`claude/m4-*`・`claude/mvp-*`・`claude/v1.0.0` などは GitHub の画面から消してもらう。
-- 画像の切り抜きの段階の食い違い（PLAN:124 は M2、SPEC:53 は第4段階）。
-- 新しく足した文字のフォント: いまは実際の名前（例 ＭＳ Ｐゴシック）で保存し、テーマを替えても追従しない。テーマ参照（+mn-lt）のまま持つには ppew-core / ppew-ooxml の公開 API の変更が要る。
+
+## 決定済み（2026-12-20、るりあ。D-136）
+- 暗号化した PDF は権限パスワードで編集し、暗号を保って保存する（ROADMAP PD-M5-4e9）。
+- 書記素の境目は unicode-segmentation に置き換えた。
+- `[profile.dev] debug = "line-tables-only"` を入れた。
+- mutants を夜だけ全コアで回す件は不要（閉じる）。
+- AC-009 の再計算の速さは後の最適化の段階で測る。
+- 台帳の新形式への移行は今はしない（後でるりあがやる）。
+- 画像の切り抜き: 表示は M2、切り抜く操作は第4段階。
+- 新しく足した文字のフォントのテーマ参照は第3段階で直す（今はこのまま）。
 
 ## 既知の問題・メモ
 
