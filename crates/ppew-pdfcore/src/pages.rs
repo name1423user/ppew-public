@@ -252,7 +252,7 @@ impl PageDoc {
         Ok(())
     }
 
-    /// 暗号化した PDF は結合・分割しない（D-136）。
+    /// 暗号化した PDF は結合・分割しない（D-137）。
     pub(crate) fn refuse_encrypted(&self) -> Result<(), PageError> {
         if self.doc.encryption_state.is_some() {
             return Err(OpenError::Password.into());
