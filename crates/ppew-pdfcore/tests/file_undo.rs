@@ -1,5 +1,7 @@
 //! ファイル全体を書き換える操作の元に戻す（AC-023）。見本は自作。
 
+#![allow(dead_code)]
+
 #[path = "fixtures.rs"]
 mod fx;
 
@@ -10,6 +12,8 @@ use ppew_pdfcore::save::{SaveRequest, has_signatures, save_document};
 use ppew_pdfcore::snapshot::{FileHistory, MAX_STEPS, step_breaks_signature};
 use ppew_pdfcore::text_edit::{edit_block, page_text_blocks};
 use std::sync::Arc;
+
+type Op = Box<dyn Fn(&mut PageDoc, &PageDoc)>;
 
 fn page_op(data: &[u8], f: impl FnOnce(&mut PageDoc, &PageDoc)) -> Vec<u8> {
     let l = Limits::default();
@@ -41,7 +45,7 @@ fn every_page_operation_and_text_edit_undoes_and_redoes() {
     let mut cur = fx::pages(3);
     let mut h = FileHistory::new();
     let mut states = vec![cur.clone()];
-    let ops: Vec<Box<dyn Fn(&mut PageDoc, &PageDoc)>> = vec![
+    let ops: Vec<Op> = vec![
         Box::new(|d, _| d.rotate(&[0], 90).unwrap()),
         Box::new(|d, _| d.reorder(&[1, 0, 2]).unwrap()),
         Box::new(|d, _| d.insert_blank(1, 595.0, 842.0).unwrap()),
