@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ppew-core", "crates/ppew-ooxml", "crates/ppew-ui", "crates/ppew-slides", "crates/ppew-sml", "crates/ppew-sheets", "crates/ppew-pdfcore", "crates/ppew-ocr", "crates/ppew-pdf"]
+members = ["crates/ppew-core", "crates/ppew-ooxml", "crates/ppew-ui", "crates/ppew-slides", "crates/ppew-sml", "crates/ppew-sheets", "crates/ppew-pdfcore", "crates/ppew-ocr", "crates/ppew-pdf", "crates/ppew-wml", "crates/ppew-writer"]
 
 [workspace.package]
 version = "1.6.8"
@@ -23,6 +23,7 @@ encoding_rs = "=0.8.44"
 # 入力欄の書記素の境目（D-136）。ppew-ui だけが使う
 unicode-segmentation = "=1.13.3"
 ppew-sml = { path = "crates/ppew-sml" }
+ppew-wml = { path = "crates/ppew-wml" }
 # 文字の配置（SPEC 8章）。日本語の改行に complex-scripts が要る
 parley = { version = "0.13.0", features = ["complex-scripts"] }
 # GPUI は Zed v1.29.2 に固定（docs/DECISIONS.md D-003）。変更は先にるりあに確認
