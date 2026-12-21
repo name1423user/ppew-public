@@ -22,6 +22,7 @@ pub fn update(ed: &mut Editor, pages: &[u32]) -> Result<bool, EditError> {
 }
 
 #[cfg(test)]
+#[allow(clippy::module_inception)]
 mod toc_ui {
     use super::*;
     use ppew_wml::model::{Block, Document, Paragraph, Run, Style};

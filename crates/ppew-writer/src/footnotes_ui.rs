@@ -58,6 +58,7 @@ pub fn insert(ed: &mut Editor, pos: Pos, endnote: bool, text: &str) -> Result<i3
 }
 
 #[cfg(test)]
+#[allow(clippy::module_inception)]
 mod footnotes_ui {
     use super::*;
     use ppew_wml::model::{Paragraph, Run};

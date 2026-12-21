@@ -48,6 +48,7 @@ pub fn sections(doc: &Document, from: usize, to: usize, has_selection: bool) -> 
 }
 
 #[cfg(test)]
+#[allow(clippy::module_inception)]
 mod inspector {
     use super::*;
     use ppew_wml::model::{Paragraph, Table};

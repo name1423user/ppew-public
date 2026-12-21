@@ -54,6 +54,7 @@ pub fn drop_on(
 }
 
 #[cfg(test)]
+#[allow(clippy::module_inception)]
 mod outline_drag {
     use super::*;
     use crate::outline::headings;

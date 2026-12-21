@@ -205,6 +205,7 @@ pub fn apply(
 }
 
 #[cfg(test)]
+#[allow(clippy::module_inception)]
 mod table_ui {
     use super::*;
 

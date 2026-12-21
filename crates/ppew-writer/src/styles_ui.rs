@@ -82,6 +82,7 @@ pub fn toggle_list(
 }
 
 #[cfg(test)]
+#[allow(clippy::module_inception)]
 mod styles_ui {
     use super::*;
     use ppew_wml::model::{Paragraph, Run, Style};

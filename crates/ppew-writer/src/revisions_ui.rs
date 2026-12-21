@@ -71,6 +71,7 @@ pub fn balloons(doc: &Document, view: RevisionView) -> Vec<Balloon> {
 }
 
 #[cfg(test)]
+#[allow(clippy::module_inception)]
 mod revisions_ui {
     use super::*;
     use ppew_wml::model::{Paragraph, RevisionMark, Run};

@@ -138,6 +138,7 @@ impl FindBar {
 }
 
 #[cfg(test)]
+#[allow(clippy::module_inception)]
 mod find_replace {
     use super::*;
     use ppew_wml::model::{Block, Document, Paragraph, Run};

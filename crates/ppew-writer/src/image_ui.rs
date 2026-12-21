@@ -202,6 +202,7 @@ pub fn cycle(runs: &[usize], cur: Option<usize>, forward: bool) -> Option<usize>
 }
 
 #[cfg(test)]
+#[allow(clippy::module_inception)]
 mod image_ui {
     use super::*;
     use ppew_wml::edit::Pos;

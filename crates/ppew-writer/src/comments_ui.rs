@@ -96,6 +96,7 @@ pub fn reply(ed: &mut Editor, parent: i32, text: &str, date: &str) -> Result<i32
 }
 
 #[cfg(test)]
+#[allow(clippy::module_inception)]
 mod comments_ui {
     use super::*;
 

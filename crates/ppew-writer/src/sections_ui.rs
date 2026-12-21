@@ -272,6 +272,7 @@ impl Prompt {
 }
 
 #[cfg(test)]
+#[allow(clippy::module_inception)]
 mod sections_ui {
     use super::*;
 
