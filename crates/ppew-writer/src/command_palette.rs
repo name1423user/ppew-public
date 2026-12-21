@@ -1,0 +1,308 @@
+//! コマンド検索（⌘K / Ctrl+K、WR-M3-9b、SPEC:131）の決まり: 機能の一覧・使えるかどうか・開いている間のキー。
+//! あいまい検索・候補の並べ方・一覧の描画は `ppew_ui::command_palette`（D-041）。GPUI なしでテストできる。
+//! 道具バーと右パネルのボタンはここに同じ名前で登録する。実行は main.rs の `run_command`。
+
+use ppew_ui::line_input::LineInput;
+
+use crate::text_input::{PARA_ITEMS, Para};
+
+pub use ppew_ui::command_palette::{Palette, is_palette_key};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Command {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    ExportPdf,
+    Undo,
+    Redo,
+    Bold,
+    Italic,
+    Copy,
+    Cut,
+    Paste,
+    PasteText,
+    SelectAll,
+    ToggleOutline,
+    ToggleRight,
+    /// 段落の書式（`PARA_ITEMS` の番号）。
+    Para(usize),
+    ReaderMode,
+    ReaderSpread,
+    ReaderZoomIn,
+    ReaderZoomOut,
+    ReaderFind,
+}
+
+pub type Entry = ppew_ui::command_palette::Entry<Command>;
+
+/// Mac と Windows でショートカットの表示を変える。
+const fn sc(mac: &'static str, win: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") { mac } else { win }
+}
+
+fn e(command: Command, name: &str, keywords: &'static str, shortcut: &'static str) -> Entry {
+    Entry {
+        command,
+        name: name.to_string(),
+        keywords,
+        shortcut,
+    }
+}
+
+/// 道具バーと右パネルの全機能（登録順が同点のときの並び）。
+pub fn entries() -> Vec<Entry> {
+    use Command as C;
+    let mut v = vec![
+        e(C::New, "新しい文書", "new 新規", sc("⌘N", "Ctrl+N")),
+        e(C::Open, "開く", "open ファイル", ""),
+        e(C::Save, "保存", "save", sc("⌘S", "Ctrl+S")),
+        e(
+            C::SaveAs,
+            "名前を付けて保存",
+            "save as 別名",
+            sc("⌘⇧S", "Ctrl+Shift+S"),
+        ),
+        e(C::ExportPdf, "PDF に書き出す", "pdf export 書き出し", ""),
+        e(C::Undo, "元に戻す", "undo", sc("⌘Z", "Ctrl+Z")),
+        e(C::Redo, "やり直す", "redo", sc("⌘⇧Z", "Ctrl+Shift+Z")),
+        e(C::Bold, "太字", "bold ボールド", sc("⌘B", "Ctrl+B")),
+        e(C::Italic, "斜体", "italic イタリック", sc("⌘I", "Ctrl+I")),
+        e(C::Copy, "コピー", "copy", sc("⌘C", "Ctrl+C")),
+        e(C::Cut, "切り取り", "cut", sc("⌘X", "Ctrl+X")),
+        e(C::Paste, "貼り付け", "paste", sc("⌘V", "Ctrl+V")),
+        e(
+            C::PasteText,
+            "文字だけ貼り付け",
+            "paste plain text 書式なし",
+            sc("⌘⇧V", "Ctrl+Shift+V"),
+        ),
+        e(C::SelectAll, "すべて選択", "select all", sc("⌘A", "Ctrl+A")),
+        e(
+            C::ToggleOutline,
+            "見出し一覧を開閉",
+            "outline 目次 ナビゲーション",
+            "",
+        ),
+        e(C::ToggleRight, "書式パネルを開閉", "inspector 右パネル", ""),
+    ];
+    v.extend(
+        PARA_ITEMS
+            .iter()
+            .enumerate()
+            .map(|(i, (name, _))| e(C::Para(i), name, "段落 paragraph 書式", "")),
+    );
+    v.extend([
+        e(
+            C::ReaderMode,
+            "閲覧モード",
+            "reader read-only 読み取り専用 閲覧",
+            sc("⌘⇧R", "Ctrl+Shift+R"),
+        ),
+        e(
+            C::ReaderSpread,
+            "閲覧: 連続／見開き",
+            "reader spread 見開き 連続",
+            "",
+        ),
+        e(C::ReaderZoomIn, "閲覧: 拡大", "reader zoom in ズーム", ""),
+        e(C::ReaderZoomOut, "閲覧: 縮小", "reader zoom out ズーム", ""),
+        e(
+            C::ReaderFind,
+            "閲覧: 文書内を検索",
+            "reader find 全文検索",
+            "",
+        ),
+    ]);
+    v
+}
+
+/// 使えるかどうかを決める状況。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Ctx {
+    pub has_selection: bool,
+    pub reader: bool,
+}
+
+/// 使えない理由（使えるなら `Ok`）。
+pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
+    use Command as C;
+    match c {
+        C::Undo | C::Redo | C::Cut | C::Paste | C::PasteText | C::Para(_) | C::Bold | C::Italic
+            if ctx.reader =>
+        {
+            Err("閲覧モードでは編集できません")
+        }
+        C::Bold | C::Italic | C::Copy | C::Cut if !ctx.has_selection => Err("文字を選んでください"),
+        C::ReaderSpread | C::ReaderZoomIn | C::ReaderZoomOut | C::ReaderFind if !ctx.reader => {
+            Err("閲覧モードで使えます")
+        }
+        _ => Ok(()),
+    }
+}
+
+/// 道具バー・右パネルのボタンに対応する段落の書式。
+pub fn para_of(i: usize) -> Option<Para> {
+    PARA_ITEMS.get(i).map(|(_, p)| *p)
+}
+
+/// コマンド検索を開いている間の状態。
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenPalette {
+    pub input: LineInput,
+    pub palette: Palette,
+    pub entries: Vec<Entry>,
+}
+
+impl OpenPalette {
+    pub fn new() -> Self {
+        let entries = entries();
+        let mut palette = Palette::default();
+        palette.update(&entries, "");
+        Self {
+            input: LineInput::new(""),
+            palette,
+            entries,
+        }
+    }
+
+    pub fn refresh(&mut self) {
+        self.palette.update(&self.entries, self.input.text());
+    }
+
+    pub fn chosen(&self) -> Option<Command> {
+        let i = self.palette.chosen()?;
+        self.entries.get(i).map(|e| e.command)
+    }
+
+    /// 開いているときのキー。`None` は扱わない（文字は入力の経路へ、変換中は IME へ）。
+    /// 使えないコマンドで Enter したら閉じるだけ。
+    pub fn key(&mut self, key: &str, ctx: &Ctx) -> Option<PaletteKey> {
+        if self.input.is_composing() {
+            return None;
+        }
+        match key {
+            "escape" => return Some(PaletteKey::Closed),
+            "enter" => {
+                return Some(match self.chosen() {
+                    Some(c) if available(c, ctx).is_ok() => PaletteKey::Run(c),
+                    _ => PaletteKey::Closed,
+                });
+            }
+            "up" | "down" => self.palette.step(key == "down"),
+            "backspace" => {
+                self.input.backspace();
+                self.refresh();
+            }
+            "delete" => {
+                self.input.delete();
+                self.refresh();
+            }
+            "left" => self.input.move_left(),
+            "right" => self.input.move_right(),
+            "home" => self.input.home(),
+            "end" => self.input.end(),
+            "tab" => {}
+            _ => return None,
+        }
+        Some(PaletteKey::Handled)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PaletteKey {
+    Handled,
+    Closed,
+    Run(Command),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ppew_ui::command_palette::search;
+
+    #[test]
+    fn command_palette_names_unique_and_found_in_top3() {
+        let es = entries();
+        let mut names: Vec<_> = es.iter().map(|e| e.name.clone()).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), es.len());
+        for (i, e) in es.iter().enumerate() {
+            let top: Vec<_> = search(&es, &e.name).into_iter().take(3).collect();
+            assert!(top.contains(&i), "{} が上位3件に無い", e.name);
+        }
+    }
+
+    #[test]
+    fn command_palette_registers_toolbar_and_panel() {
+        let es = entries();
+        for want in [
+            "太字",
+            "斜体",
+            "保存",
+            "元に戻す",
+            "閲覧モード",
+            "行間 1.5",
+            "PDF に書き出す",
+        ] {
+            assert!(es.iter().any(|e| e.name == want), "{want}");
+        }
+        // 段落の書式は右パネルの全ボタン分
+        let n = es
+            .iter()
+            .filter(|e| matches!(e.command, Command::Para(_)))
+            .count();
+        assert_eq!(n, PARA_ITEMS.len());
+        assert!(para_of(PARA_ITEMS.len()).is_none());
+    }
+
+    #[test]
+    fn command_palette_finds_by_english_and_enter_runs() {
+        let mut p = OpenPalette::new();
+        p.input.replace(None, "bold");
+        p.refresh();
+        assert_eq!(p.chosen(), Some(Command::Bold));
+        let ctx = Ctx {
+            has_selection: true,
+            reader: false,
+        };
+        assert_eq!(p.key("enter", &ctx), Some(PaletteKey::Run(Command::Bold)));
+        // 選択が無ければ実行せず閉じるだけ
+        assert_eq!(p.key("enter", &Ctx::default()), Some(PaletteKey::Closed));
+        assert_eq!(p.key("a", &ctx), None);
+    }
+
+    #[test]
+    fn command_palette_available_follows_reader_and_selection() {
+        let edit = Ctx {
+            has_selection: true,
+            reader: false,
+        };
+        let read = Ctx {
+            has_selection: true,
+            reader: true,
+        };
+        assert!(available(Command::Bold, &edit).is_ok());
+        assert!(available(Command::Bold, &read).is_err());
+        assert!(available(Command::Bold, &Ctx::default()).is_err());
+        assert!(available(Command::Copy, &read).is_ok());
+        assert!(available(Command::ReaderZoomIn, &edit).is_err());
+        assert!(available(Command::ReaderZoomIn, &read).is_ok());
+        assert!(available(Command::Save, &read).is_ok());
+    }
+
+    #[test]
+    fn command_palette_keys_edit_query_and_move() {
+        let mut p = OpenPalette::new();
+        let ctx = Ctx::default();
+        p.input.replace(None, "太");
+        p.refresh();
+        assert_eq!(p.key("backspace", &ctx), Some(PaletteKey::Handled));
+        assert_eq!(p.input.text(), "");
+        assert_eq!(p.key("down", &ctx), Some(PaletteKey::Handled));
+        assert_eq!(p.palette.selected, 1);
+        assert_eq!(p.key("escape", &ctx), Some(PaletteKey::Closed));
+    }
+}
