@@ -227,16 +227,16 @@
 #### M2 表示
 ⇉ 並列（2列まで）: writer-engine の列（1a→2a→2b→2c→2d→3→4b→8a→8b→8c。2b は WR-M0-4c、4b は WR-M2-4a の後）と writer-ui の列（6a→6b→6c→9a→10）を同時に。render の列（5→7a→7b→9b）は writer-ui の列が終わってから writer-engine と組む。1b（io）は 1a の後、engine と組まない時に。**mutants（*m）と fuzz の実行（1c）は CPU を使い切るので、ほかにビルドする担当がいない時だけ（RM:210）。**
 
-- [ ] **WR-M2-1a** T01-a 上限つき読み込みと壊れたファイル: zip 爆弾・XML 爆弾・パス操作・壊れた .docx を自作で作り「このファイルは開けません」の Err。上限は「ちょうど」と「1つ超え」の両方（PLAN:62-65、SPEC:134、CLAUDE.md 8章）｜担当 writer-engine｜検証 `cargo test -p ppew-wml security`
+- [x] **WR-M2-1a** T01-a 上限つき読み込みと壊れたファイル: zip 爆弾・XML 爆弾・パス操作・壊れた .docx を自作で作り「このファイルは開けません」の Err。上限は「ちょうど」と「1つ超え」の両方（PLAN:62-65、SPEC:134、CLAUDE.md 8章）｜担当 writer-engine｜検証 `cargo test -p ppew-wml security`
 - [ ] **WR-M2-1b**（AC-026 の fuzz） `crates/ppew-core/fuzz` に入口 `open_docx_bytes` を足し、`tests/security.rs` の再現ファイルを種に（前例 SH-M5-5s2f）（SPEC:134）｜担当 io｜検証 `cargo +nightly fuzz build open_docx_bytes`
 - [ ] **WR-M2-1c** fuzz を nightly で回して PROGRESS に記録（前例 SH-M5-5s9: `-max_total_time=600 -jobs=1`）（SPEC:134）｜担当 grader｜検証 `cargo +nightly fuzz run open_docx_bytes -- -max_total_time=600 -jobs=1`
 - [ ] **WR-M2-1m**（D-052）読み込みの上限の mutants（1a で変えたファイル）｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <1a で変えたファイル>`
 - [ ] **WR-M2-2a** T01-b .docm: マクロを実行せず、保存後も vbaProject 部品が残る（PLAN:64、SPEC:135）｜担当 writer-engine｜検証 `cargo test -p ppew-wml formats`
 - [ ] **WR-M2-2b** T01-b .doc を office_oxide で読む（WR-M0-4c の資料に従う。上限つき。先頭バイトで形式を判定＝D-063）（PLAN:64、SPEC:113・134）｜担当 writer-engine｜検証 同上
-- [ ] **WR-M2-2c** T01-b .txt（UTF-8・Shift_JIS を encoding_rs で判定。置き換えて読んだファイルの上書きは断る＝D-065）（PLAN:64、SPEC:113）｜担当 writer-engine｜検証 同上
+- [x] **WR-M2-2c** T01-b .txt（UTF-8・Shift_JIS を encoding_rs で判定。置き換えて読んだファイルの上書きは断る＝D-065）（PLAN:64、SPEC:113）｜担当 writer-engine｜検証 同上
 - [ ] **WR-M2-2d** T01 形式ごとの保存の可否を返す（.doc・.rtf・.txt は「.docx で別名保存を求める」、.txt と .md は「そのまま保存も選べる」。書く仕組みは WR-M5-1f・1g）（SPEC:113、WD-09、A-5）｜担当 writer-engine｜検証 同上
 - [ ] **WR-M2-2m**（D-052）2a〜2c の読み込みの mutants｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <2a〜2c で変えたファイル>`
-- [ ] **WR-M2-3** T01-c .md を pulldown-cmark で読む（見出し・箇条書き・番号・表・コード・リンク・画像・太字・斜体を対応するスタイルに。リンク先の画像は読まない＝AC-028）（PLAN:64、SPEC:126）｜担当 writer-engine｜検証 `cargo test -p ppew-wml formats`
+- [x] **WR-M2-3** T01-c .md を pulldown-cmark で読む（見出し・箇条書き・番号・表・コード・リンク・画像・太字・斜体を対応するスタイルに。リンク先の画像は読まない＝AC-028）（PLAN:64、SPEC:126）｜担当 writer-engine｜検証 `cargo test -p ppew-wml formats`
 - [ ] **WR-M2-3m**（D-052）.md の読み込みの mutants｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <3 で変えたファイル>`
 - [ ] 🛑 **WR-M2-4a** T01-d RTF の読み方（TBD-001）を WR-M0-4e の候補から G-13 の順（無ければ自作）で仮決めして D-xxx に（RM:578、SPEC:190・265）｜担当 lead
 - [ ] **WR-M2-4b** T01-d 4a の方法で .rtf を上限つきで読む（壊れた .rtf のテストを含む）（PLAN:64、SPEC:113・134）｜担当 writer-engine｜検証 `cargo test -p ppew-wml formats`

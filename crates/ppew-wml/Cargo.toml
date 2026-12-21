@@ -11,3 +11,9 @@ ppew-core.workspace = true
 ppew-ooxml.workspace = true
 quick-xml.workspace = true
 parley.workspace = true
+encoding_rs.workspace = true
+# SPEC 8章の技術スタック（Markdown 読み込み）。workspace への足しはリードへ報告
+pulldown-cmark = { version = "0.13.6", default-features = false }
+
+[dev-dependencies]
+zip.workspace = true

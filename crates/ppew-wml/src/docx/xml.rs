@@ -124,6 +124,8 @@ pub(super) fn parse_tree(xml: &[u8], lim: &XmlLimits) -> Result<Option<Node>, Lo
                     n.text.push(c);
                 }
             }
+            // 閉じていない要素が残ったまま終わった = 途中で切れた XML
+            Event::Eof if !stack.is_empty() => return Err(LoadError::Xml),
             Event::Eof => break,
             _ => {}
         }
