@@ -249,7 +249,7 @@ mod image_ui {
     fn huge_declared_size_does_not_overflow() {
         let (cx, cy) = fit_emu(u32::MAX, u32::MAX);
         assert_eq!(cx, FIT_WIDTH_EMU);
-        assert!(cy >= 1 && cy <= FIT_WIDTH_EMU);
+        assert!((1..=FIT_WIDTH_EMU).contains(&cy));
     }
 
     #[test]
