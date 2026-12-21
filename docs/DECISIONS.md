@@ -533,3 +533,6 @@ AC-028（全ページ表示で 500MB 以下）から逆に決める（空の画�
 - ページ割りは `crates/ppew-wml/src/pagination/`、parley を直接使い、ppew-core は変えない（G-20=A、WD-02〜04）。render の持ち場に pagination を足した。
 - .docx の読みは ppew-wml（quick-xml と `ppew_core::package`、自前の上限）、保存は ppew-ooxml の `save_unchanged_to_vec`・`save_with_changes_to_vec`・`save_with_parts_to_vec`。ppew-ooxml の公開 API は変えない（WD-05）。
 - 外部の画像・テンプレート・フィールドの外部参照は確認なしに読まない。ブランチは `claude/<手順ID>`、bin は `writer-bench-open`、テストと期待値は `crates/ppew-wml/tests/`。
+
+## D-143 Writer の依存: pulldown-cmark（SPEC 8章の技術スタックで決め済み、仮決め（自走）、2026-12-21、WR-M2-3）
+.md の読み込みに `pulldown-cmark 0.13.6` を ppew-wml だけが使う。parley（ページ割り）も ppew-wml が workspace 依存で使う。リンク先・画像は取得しない（AC-028）。
