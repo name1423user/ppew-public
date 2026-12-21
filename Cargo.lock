@@ -5056,6 +5056,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "ppew-wml"
+version = "1.6.8"
+dependencies = [
+ "ppew-core",
+ "ppew-ooxml",
+]
+
+[[package]]
+name = "ppew-writer"
+version = "1.6.8"
+dependencies = [
+ "gpui",
+ "gpui_platform",
+ "ppew-core",
+ "ppew-ui",
+ "ppew-wml",
+]
+
+[[package]]
 name = "ppv-lite86"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,15 @@
+[package]
+name = "ppew-writer"
+description = "PPEW Writer: 自分専用の .docx エディタ"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+default-run = "ppew-writer"
+
+[dependencies]
+ppew-core.workspace = true
+ppew-wml.workspace = true
+ppew-ui.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true

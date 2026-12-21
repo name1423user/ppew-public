@@ -78,7 +78,7 @@
 | **リード（メインセッション）** | `Cargo.toml`、`crates/*/Cargo.toml`、`crates/ppew-core/src/{lib.rs,model,display_list,edit}/`、`docs/DECISIONS.md`、`docs/<app>/`、`scripts/`、`CLAUDE.md` | 土台・共有の型・統合・判断 |
 | `spec-analyst` | `docs/CHECKS.md` ほか仕様のまとめ | 仕様の読解（コードは書かない） |
 | `io-engineer` | `crates/ppew-ooxml/`、`crates/ppew-core/src/package/`、`crates/ppew-core/fuzz/` | 安全な読み込み・往復保存・.ppt・グラフの XML と中の Excel |
-| `render-engineer` | `crates/ppew-core/src/{layout,chart,pdf}/`、`crates/ppew-core/tests/` | 文字配置・図形・グラフの描画命令・PDF |
+| `render-engineer` | `crates/ppew-core/src/{layout,chart,pdf}/`、`crates/ppew-core/tests/`、`crates/ppew-wml/src/pagination/`、`crates/ppew-wml/tests/pagination/` | 文字配置・図形・グラフの描画命令・PDF |
 | `ui-engineer` | `crates/ppew-slides/`、`crates/ppew-ui/`（D-041） | GPUI の画面・編集操作の UI・コマンド検索・右パネル・発表・閲覧モード |
 | `grader` | `docs/CHECKS.md` の状態欄、`docs/PROGRESS.md` | 検証の実行・失敗の切り分け・振り分け |
 | `release-auditor` | なし（読むだけ） | MVP 判定前の最終確認 |
@@ -88,6 +88,8 @@
 | `pdf-engine` | `crates/ppew-pdfcore/`、`tests/fixtures/`（PDF 分） | PDF の読み書き・描画・署名 |
 | `pdf-ocr` | `crates/ppew-ocr/` | PDF の文字認識 |
 | `pdf-ui` | `crates/ppew-pdf/` | PDF の GPUI の画面 |
+| `writer-engine` | `crates/ppew-wml/`（`src/pagination/`・`tests/pagination/` を除く）、`tests/fixtures/`（Writer 分） | Writer の読み書き・編集操作・各形式 |
+| `writer-ui` | `crates/ppew-writer/` | Writer の GPUI の画面 |
 | `perf-engineer` | 指示された範囲 | 開く速さ・入力反映・メモリ（Slides AC-001, 002, 029, 030） |
 | `ui-reviewer` | なし（読むだけ） | 画面の配置・ダークテーマ・状態の抜け（Slides 9章、AC-031） |
 
