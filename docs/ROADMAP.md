@@ -268,14 +268,14 @@
 - [x] **WR-M3-1a** T01-a 編集の操作と元に戻す（200回。自前の `Edit` と履歴＝D-043 の形）: 文字の挿入・削除、ランの書式、段落の書式（PLAN:88-91、SPEC:133）｜担当 writer-engine｜検証 `cargo test -p ppew-wml edit_undo`
 - [x] **WR-M3-1b** T01-a 変更箇所（段落・部品）を保存へ伝える。保存がまだ書けない編集は黙って落とさず `SaveError::Unsupported` を返す（SL-M8-5b・SH-M3-4a の形。M5-T01 で外す）（PLAN:90、CLAUDE.md 3章）｜担当 writer-engine｜検証 `cargo test -p ppew-wml edit_undo`
 - [ ] **WR-M3-2** T01-b 編集した段落から後ろだけページ割りをやり直す（入力を止めない）（PLAN:90、SPEC:137）｜担当 render｜検証 `cargo test -p ppew-wml incremental_pagination`
-- [ ] **WR-M3-3a** T02 キャレット・選択・入力・削除の決まりを GPUI なしのモジュールに書いてテストし、main.rs は配線だけ（SH-M3-2 の形）。縦書きの文書では編集させず「縦書きの編集にはまだ対応していません」（PLAN:93-95、SPEC:114・149）｜担当 writer-ui｜検証 `cargo test -p ppew-writer text_input`
-- [ ] **WR-M3-3b** T02 書式（フォント・大きさ・色・太字・斜体・下線・取り消し線・上付き/下付き・揃え・行間・段落前後の間隔・インデント・改ページ）を道具バーと右パネルから（SPEC:115）｜担当 writer-ui｜検証 `cargo test -p ppew-writer text_input`
+- [x] **WR-M3-3a** T02 キャレット・選択・入力・削除の決まりを GPUI なしのモジュールに書いてテストし、main.rs は配線だけ（SH-M3-2 の形）。縦書きの文書では編集させず「縦書きの編集にはまだ対応していません」（PLAN:93-95、SPEC:114・149）｜担当 writer-ui｜検証 `cargo test -p ppew-writer text_input`
+- [x] **WR-M3-3b** T02 書式（フォント・大きさ・色・太字・斜体・下線・取り消し線・上付き/下付き・揃え・行間・段落前後の間隔・インデント・改ページ）を道具バーと右パネルから（SPEC:115）｜担当 writer-ui｜検証 `cargo test -p ppew-writer text_input`
 - [x] **WR-M3-3c** T02 コピー・切り取り・貼り付けの操作（書式つき・文字だけ。他のアプリから貼る文字の扱いは D-046 を前例に D-xxx）（SPEC:114）｜担当 writer-engine｜検証 `cargo test -p ppew-wml clipboard`
-- [ ] **WR-M3-3d** T02 ⌘C・⌘X・⌘V と文字だけの貼り付けを OS のクリップボードとつなぐ（SPEC:114）｜担当 writer-ui｜検証 `cargo test -p ppew-writer clipboard`
+- [x] **WR-M3-3d** T02 ⌘C・⌘X・⌘V と文字だけの貼り付けを OS のクリップボードとつなぐ（SPEC:114）｜担当 writer-ui｜検証 `cargo test -p ppew-writer clipboard`
 - [ ] 🛑 **WR-M3-3e1**（AC-032）Noto Serif JP（SIL OFL 1.1）を `assets/fonts/` に同梱しライセンス表記を足す（D-006 の形。同梱フォントの追加なので D-xxx に仮決めとして残す）（SPEC:140・176、PREP 2-5）｜担当 lead
 - [ ] **WR-M3-3e2**（AC-032）ppew-core の代わりの表で游明朝の行き先を 3e1 のフォントにする。共用 crate の変更なので Slides・Sheets の SPEC と食い違わないかを確かめ、Slides の snapshot の変化は意図したものだけにする（RM:580、CLAUDE.md 0章）（`crates/ppew-core/src/layout/fonts.rs:36-60`）｜担当 render｜検証 `cargo test -p ppew-core fonts`、`bash scripts/check.sh`
 - [x] **WR-M3-3f1**（AC-032）新しい文書（A4 縦・Word の既定に近い余白とスタイル、本文は游明朝相当・無ければ Noto Serif JP）を作る入口。既定の値は根拠（WR-M0-4b の資料）を付けて報告（DECISIONS はリード）（SPEC:140、WD-07）｜担当 writer-engine｜検証 `cargo test -p ppew-wml new_document`
-- [ ] **WR-M3-3f2**（AC-032）⌘N・起動画面の「新しい文書」を 3f1 につなぐ。保存先の無い文書の自動保存の止め方と閉じ方は D-080 の形（SPEC:96・140）｜担当 writer-ui｜検証 `cargo test -p ppew-writer new_document`
+- [x] **WR-M3-3f2**（AC-032）⌘N・起動画面の「新しい文書」を 3f1 につなぐ。保存先の無い文書の自動保存の止め方と閉じ方は D-080 の形（SPEC:96・140）｜担当 writer-ui｜検証 `cargo test -p ppew-writer new_document`
 - [ ] **WR-M3-4a** T03 スタイルを当てる・スタイルの定義を変えるとその段落がすべて変わる（PLAN:97-99、SPEC:116）｜担当 writer-engine｜検証 `cargo test -p ppew-wml styles`
 - [ ] **WR-M3-4b** T03 箇条書きと番号（入れ子・番号の振り直し）が Word と同じ番号になる（PLAN:97-99、SPEC:116）｜担当 writer-engine｜検証 `cargo test -p ppew-wml numbering`
 - [ ] **WR-M3-4c** T03 スタイルの選択（道具バー）・箇条書き・番号の画面（SPEC:98・116）｜担当 writer-ui｜検証 `cargo test -p ppew-writer styles_ui`

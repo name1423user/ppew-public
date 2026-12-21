@@ -46,6 +46,8 @@ pub struct TextInput {
     marked: Option<(Pos, Pos)>,
     /// 最後にコピー・切り取りした書式つきの断片（OS には文字だけ渡すため）。
     clip: Option<Clip>,
+    /// 文書が変わるたびに増える（画面の組み直しをいつするかの目印）。
+    pub rev: u64,
 }
 
 fn norm(text: &str) -> String {
@@ -75,6 +77,7 @@ impl TextInput {
             notice: vertical.then(|| VERTICAL_NOTICE.to_string()),
             marked: None,
             clip: None,
+            rev: 0,
         }
     }
 
@@ -144,7 +147,10 @@ impl TextInput {
 
     fn do_edit(&mut self, e: Edit) -> bool {
         match self.editor.apply(e) {
-            Ok(()) => true,
+            Ok(()) => {
+                self.rev += 1;
+                true
+            }
             Err(e) => {
                 self.fail(e);
                 false
@@ -316,7 +322,8 @@ impl TextInput {
         }
     }
 
-    /// 確定した文字の入力（選択があれば置き換える）。
+    /// 確定した文字の入力（選択があれば置き換える）。画面は `commit` を通る。
+    #[cfg(test)]
     pub fn insert(&mut self, text: &str) {
         if !self.allowed() {
             return;
@@ -346,6 +353,7 @@ impl TextInput {
             return;
         }
         if self.editor.paste_text(h, &text).is_ok() {
+            self.rev += 1;
             let lines: Vec<&str> = text.split('\n').collect();
             let last = lines.last().map_or(0, |l| l.chars().count());
             self.put(Pos {
@@ -394,12 +402,14 @@ impl TextInput {
 
     pub fn undo(&mut self) {
         if self.editor.undo() {
+            self.rev += 1;
             self.fix_caret();
         }
     }
 
     pub fn redo(&mut self) {
         if self.editor.redo() {
+            self.rev += 1;
             self.fix_caret();
         }
     }
@@ -414,6 +424,44 @@ impl TextInput {
         let (a, h) = (self.anchor, self.head);
         self.anchor.offset = a.offset.min(self.len(a.block));
         self.head.offset = h.offset.min(self.len(h.block));
+    }
+
+    // ---- IME との受け渡し（UTF-16。キャレットのある段落だけを見せる） ----
+
+    fn head_para_text(&self) -> String {
+        match self.editor.document().body.get(self.head.block) {
+            Some(Block::Paragraph(p)) => p.runs.iter().map(|r| r.text.as_str()).collect(),
+            _ => String::new(),
+        }
+    }
+
+    fn utf16_at(&self, offset: usize) -> usize {
+        self.head_para_text()
+            .chars()
+            .take(offset)
+            .map(char::len_utf16)
+            .sum()
+    }
+
+    pub fn caret_utf16(&self) -> usize {
+        self.utf16_at(self.head.offset)
+    }
+
+    pub fn marked_utf16(&self) -> Option<std::ops::Range<usize>> {
+        let (a, b) = self.marked?;
+        Some(self.utf16_at(a.offset)..self.utf16_at(b.offset))
+    }
+
+    /// 段落の文字のうち UTF-16 の範囲の部分。
+    pub fn text_utf16(&self, r: std::ops::Range<usize>) -> String {
+        let u: Vec<u16> = self.head_para_text().encode_utf16().collect();
+        let end = r.end.min(u.len());
+        String::from_utf16_lossy(&u[r.start.min(end)..end])
+    }
+
+    /// 変換中の文字をそのまま確定する。
+    pub fn unmark(&mut self) {
+        self.marked = None;
     }
 
     // ---- 書式（WR-M3-3b。いまのモデルで持てる 太字・斜体・段落の書式だけ） ----
@@ -530,6 +578,7 @@ impl TextInput {
         let h = self.head;
         match self.editor.paste(h, &c) {
             Ok(()) => {
+                self.rev += 1;
                 let n = c.paras.len();
                 let last: usize = c
                     .paras
@@ -544,7 +593,8 @@ impl TextInput {
         }
     }
 
-    /// 本文の文字（段落ごとに改行）。テストと状態表示用。
+    /// 本文の文字（段落ごとに改行）。テスト用。
+    #[cfg(test)]
     pub fn text(&self) -> String {
         self.editor
             .document()
@@ -699,6 +749,19 @@ mod text_input {
         assert_eq!(t.text(), "漢");
         assert!(!t.is_composing());
         assert_eq!(t.head().offset, 1);
+    }
+
+    #[test]
+    fn utf16_for_ime() {
+        let mut t = blank();
+        t.insert("a😀");
+        assert_eq!(t.caret_utf16(), 3);
+        assert_eq!(t.text_utf16(1..3), "😀");
+        assert_eq!(t.text_utf16(1..99), "😀");
+        t.set_marked("い");
+        assert_eq!(t.marked_utf16(), Some(3..4));
+        t.unmark();
+        assert!(!t.is_composing());
     }
 
     #[test]

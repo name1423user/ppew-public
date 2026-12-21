@@ -5,22 +5,25 @@
 
 mod outline;
 mod page_view;
+mod text_input;
 mod ui_layout;
 
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, Context, PathPromptOptions, ScrollHandle, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, canvas, div, prelude::*, px, rgb, size,
+    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
+    KeyDownEvent, PathPromptOptions, Pixels, ScrollHandle, TitlebarOptions, UTF16Selection, Window,
+    WindowBounds, WindowOptions, canvas, div, prelude::*, px, rgb, size,
 };
 use ppew_ui::canvas::paint::{FontRegistry, PreparedSlide, paint_slide};
 use ppew_ui::{button, panel, theme};
 use ppew_wml::docx::load_docx;
-use ppew_wml::model::Document;
 
 use outline::{Heading, headings};
 use page_view::{PAGE_GAP, PageView};
+use text_input::{Key, Para, TextInput};
 
 /// ダークテーマの背景と文字（ppew-sheets と同じ色）。
 const BACKGROUND_HEX: u32 = 0x1e1f22;
@@ -33,17 +36,35 @@ struct Open {
     headings: Vec<Heading>,
     view: PageView,
     prepared: Vec<Option<Arc<PreparedSlide>>>,
+    input: TextInput,
+    /// `view` を作ったときの `input.rev`。
+    shown_rev: u64,
 }
 
 impl Open {
-    fn new(path: Option<PathBuf>, doc: &Document) -> Self {
+    fn new(path: Option<PathBuf>, input: TextInput) -> Self {
+        let doc = input.editor().document();
         let view = PageView::new(doc);
         Self {
             path,
             headings: headings(doc),
             prepared: vec![None; view.page_count()],
             view,
+            shown_rev: input.rev,
+            input,
         }
+    }
+
+    /// 文書が変わっていたらページと見出しを組み直す。shortcut: 全ページをやり直す（WR-M3-2 の差分の組み直しの後で置き換える）。
+    fn refresh(&mut self) {
+        if self.shown_rev == self.input.rev {
+            return;
+        }
+        let doc = self.input.editor().document();
+        self.view = PageView::new(doc);
+        self.headings = headings(doc);
+        self.prepared = vec![None; self.view.page_count()];
+        self.shown_rev = self.input.rev;
     }
 }
 
@@ -56,12 +77,17 @@ struct WriterApp {
     right_open: bool,
     registry: FontRegistry,
     scroll: ScrollHandle,
+    focus: FocusHandle,
+    /// 文書を開いたら、次の描画で本文に焦点を移す。
+    need_focus: bool,
 }
 
 impl WriterApp {
-    fn new() -> Self {
+    fn new(cx: &mut Context<Self>, blank: bool) -> Self {
         Self {
-            open: None,
+            open: blank.then(|| Open::new(None, TextInput::new_blank())),
+            need_focus: blank,
+            focus: cx.focus_handle(),
             recent: vec![],
             error: None,
             outline_open: false,
@@ -78,7 +104,8 @@ impl WriterApp {
                 self.recent.insert(0, path.clone());
                 self.recent.truncate(10);
                 self.error = None;
-                self.open = Some(Open::new(Some(path), &doc));
+                self.open = Some(Open::new(Some(path), TextInput::new(doc, false)));
+                self.need_focus = true;
             }
             Err(e) => self.error = Some(format!("開けませんでした: {e}")),
         }
@@ -101,6 +128,66 @@ impl WriterApp {
             }
         })
         .detach();
+    }
+
+    /// 文書を変える操作を1つ行い、組み直しを頼む。
+    fn act(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TextInput)) {
+        if let Some(o) = self.open.as_mut() {
+            f(&mut o.input);
+            o.refresh();
+            cx.notify();
+        }
+    }
+
+    // mutants: untested — キー名を text_input の操作に渡すだけ（操作の決まりは text_input でテスト済み）
+    fn key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.open.is_none() {
+            return;
+        }
+        let m = e.keystroke.modifiers;
+        let shift = m.shift;
+        let key = e.keystroke.key.as_str();
+        if m.secondary(cx) {
+            match key {
+                "n" => open_window(cx, true),
+                "a" => self.act(cx, |t| t.key(Key::SelectAll, false)),
+                "z" if shift => self.act(cx, TextInput::redo),
+                "z" => self.act(cx, TextInput::undo),
+                "b" => self.act(cx, |t| t.toggle(true)),
+                "i" => self.act(cx, |t| t.toggle(false)),
+                "c" => self.copy(false, cx),
+                "x" => self.copy(true, cx),
+                "v" => {
+                    let text = cx.read_from_clipboard().and_then(|i| i.text());
+                    self.act(cx, |t| t.paste(text.as_deref(), shift));
+                }
+                _ => return,
+            }
+            cx.stop_propagation();
+            return;
+        }
+        let k = match key {
+            "left" => Key::Left,
+            "right" => Key::Right,
+            "up" => Key::Up,
+            "down" => Key::Down,
+            "home" => Key::Home,
+            "end" => Key::End,
+            "backspace" => Key::Backspace,
+            "delete" => Key::Delete,
+            "enter" => Key::Enter,
+            _ => return, // 文字は入力の経路（EntityInputHandler）へ
+        };
+        self.act(cx, |t| t.key(k, shift));
+        cx.stop_propagation();
+    }
+
+    fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
+        let mut out = None;
+        self.act(cx, |t| out = if cut { t.cut() } else { t.copy() });
+        if let Some(text) = out {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
     }
 
     fn jump_to_heading(&mut self, block: usize, cx: &mut Context<Self>) {
@@ -139,7 +226,8 @@ impl WriterApp {
                 panel::row()
                     .child(panel::button("new", "新しい文書").on_click(cx.listener(
                         |v, _, _, cx| {
-                            v.open = Some(Open::new(None, &Document::new_blank()));
+                            v.open = Some(Open::new(None, TextInput::new_blank()));
+                            v.need_focus = true;
                             cx.notify();
                         },
                     )))
@@ -231,9 +319,54 @@ impl WriterApp {
         col
     }
 
+    fn para_buttons(&self, cx: &mut Context<Self>) -> gpui::Div {
+        // (ボタンの名前, 当てる書式)。行間は 1/240 行、間隔・インデントは twip（12pt = 240、1字 = 210）。
+        let items: [(&str, Para); 10] = [
+            ("行間 1.0", Para::Line(240)),
+            ("行間 1.5", Para::Line(360)),
+            ("行間 2.0", Para::Line(480)),
+            ("前 0pt", Para::Before(0)),
+            ("前 12pt", Para::Before(240)),
+            ("後 0pt", Para::After(0)),
+            ("後 12pt", Para::After(240)),
+            ("インデント +", Para::IndentBy(420)),
+            ("インデント -", Para::IndentBy(-420)),
+            ("この段落の前で改ページ", Para::PageBreakBefore(true)),
+        ];
+        let mut col = div().flex().flex_col().gap_1();
+        for (i, (label, what)) in items.into_iter().enumerate() {
+            col = col.child(
+                panel::button(("para", i), label)
+                    .on_click(cx.listener(move |v, _, _, cx| v.act(cx, |t| t.set_para(what)))),
+            );
+        }
+        col
+    }
+
+    fn status_text(&self) -> String {
+        let Some(o) = self.open.as_ref() else {
+            return String::new();
+        };
+        let h = o.input.head();
+        let mut s = format!(
+            "{} ページ ・ 段落 {} ・ {} 文字目",
+            o.view.page_count(),
+            h.block + 1,
+            h.offset
+        );
+        if o.input.editor().is_modified() {
+            s.push_str(" ・ 変更あり");
+        }
+        if let Some(n) = &o.input.notice {
+            s.push_str(" ・ ");
+            s.push_str(n);
+        }
+        s
+    }
+
     fn editor(&self, width: f32, cx: &mut Context<Self>) -> gpui::Div {
         let panes = ui_layout::panes(width, self.outline_open, self.right_open);
-        let pages = self.open.as_ref().map_or(0, |o| o.view.page_count());
+        let status = self.status_text();
         let title = self
             .open
             .as_ref()
@@ -263,6 +396,22 @@ impl WriterApp {
                     cx.notify();
                 })),
             )
+            .child(
+                panel::button("tb-bold", "太字")
+                    .on_click(cx.listener(|v, _, _, cx| v.act(cx, |t| t.toggle(true)))),
+            )
+            .child(
+                panel::button("tb-italic", "斜体")
+                    .on_click(cx.listener(|v, _, _, cx| v.act(cx, |t| t.toggle(false)))),
+            )
+            .child(
+                panel::button("tb-undo", "元に戻す")
+                    .on_click(cx.listener(|v, _, _, cx| v.act(cx, TextInput::undo))),
+            )
+            .child(
+                panel::button("tb-redo", "やり直す")
+                    .on_click(cx.listener(|v, _, _, cx| v.act(cx, TextInput::redo))),
+            )
             .child(div().text_color(theme::TEXT_MUTED).child(title));
         let mut body = div().flex().flex_1().min_h_0();
         if panes.outline {
@@ -281,16 +430,33 @@ impl WriterApp {
                     .border_l_1()
                     .border_color(theme::BORDER)
                     .p_2()
-                    .child(panel::heading("書式"))
-                    .child(panel::hint("編集機能は準備中です")),
+                    .child(panel::heading("段落の書式"))
+                    .child(self.para_buttons(cx))
+                    .child(panel::hint(
+                        "フォント・大きさ・色・下線・取り消し線・上付き/下付き・揃えは準備中です",
+                    )),
             );
         }
+        let (entity, focus) = (cx.entity(), self.focus.clone());
         div()
             .size_full()
             .flex()
             .flex_col()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
             .child(toolbar)
             .child(body)
+            .child(
+                // 打った文字と IME をこのビューへ回す。
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, (), window, cx| {
+                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
+                    },
+                )
+                .absolute()
+                .size_0(),
+            )
             .child(
                 div()
                     .h(px(ui_layout::STATUS_H))
@@ -299,13 +465,17 @@ impl WriterApp {
                     .text_xs()
                     .text_color(theme::TEXT_MUTED)
                     .bg(theme::PANEL)
-                    .child(format!("{pages} ページ")),
+                    .child(status),
             )
     }
 }
 
 impl Render for WriterApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.need_focus && self.open.is_some() {
+            window.focus(&self.focus, cx);
+            self.need_focus = false;
+        }
         self.prepare_next_page(cx);
         let root = div()
             .size_full()
@@ -319,7 +489,8 @@ impl Render for WriterApp {
     }
 }
 
-fn open_window(cx: &mut App) {
+/// 文書を持たない起動画面、または空の新しい文書（⌘N）のウィンドウを開く。
+fn open_window(cx: &mut App, blank: bool) {
     let screen = cx
         .primary_display()
         .map(|d| d.visible_bounds().size)
@@ -337,7 +508,7 @@ fn open_window(cx: &mut App) {
             }),
             ..Default::default()
         },
-        |_, cx| cx.new(|_| WriterApp::new()),
+        |_, cx| cx.new(|cx| WriterApp::new(cx, blank)),
     );
     if let Err(error) = opened {
         eprintln!("ウィンドウを開けませんでした: {error:#}");
@@ -348,7 +519,7 @@ fn open_window(cx: &mut App) {
 fn main() {
     ppew_ui::crash::install_panic_hook();
     gpui_platform::application().run(|cx: &mut App| {
-        open_window(cx);
+        open_window(cx, false);
         // 最後のウィンドウを閉じたら終了する。
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -358,4 +529,82 @@ fn main() {
         .detach();
         cx.activate(true);
     });
+}
+
+impl EntityInputHandler for WriterApp {
+    // mutants: untested — TextInput の UTF-16 の窓口を渡すだけ（text_input の utf16_for_ime でテスト済み）
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let t = &self.open.as_ref()?.input;
+        *adjusted = Some(range.clone());
+        Some(t.text_utf16(range))
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let n = self.open.as_ref()?.input.caret_utf16();
+        Some(UTF16Selection {
+            range: n..n,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.open.as_ref()?.input.marked_utf16()
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.act(cx, TextInput::unmark);
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // shortcut: 範囲は見ず、変換中の文字（無ければ選択・キャレット）を置き換える。
+        self.act(cx, |t| t.commit(text));
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.act(cx, |t| t.set_marked(text));
+    }
+
+    // shortcut: 文字の位置を描画側から引けるまでは候補の窓の位置を OS 任せにする（None）。
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        None
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: gpui::Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
 }
