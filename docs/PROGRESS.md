@@ -193,3 +193,4 @@
 - 2026-12-12 PD-M1-7a: `ppew_pdfcore::font_embed`（`embed_subset`・`append_font`）。subsetter =0.2.6（MIT OR Apache-2.0、通信系の crate は増えない）。自作見本に日英を足して追記保存、hayro・lopdf で再読み込み、pdftotext で文字が取れること、部分化が元の 1/20 未満、グリフ無しは Err を確認。限界: TrueType 輪郭のみ・ページに直接ある /Resources だけ。
 - 2026-12-12 PD-M1-7b: `text_edit::edit_block`（段落の文字を直して追記保存）。元の内容は新しい版のストリームに差し替え（元の文字表示を取り除く。後ろがずれるときだけ不可視）、新しい文字は部分化した Noto Sans JP で段落の幅に折り返す。SingleLine は折り返さない。自作見本で6本（置換・折り返し・他の段落が残る・消す・日本語・上限）。回転ページ・フォーム XObject の中の文字は未対応（Unsupported）。
 - 2026-12-20 PD-M4-4c: 文字を足して書き直し保存した PDF を Acrobat で開き、足した文字の見た目（大きさ・色・代わりのフォント）と検索・コピーを確かめる。
+- Writer: 新しい文書の既定値（余白・本文10.5pt・游明朝）を実機の Word と照合（D-144）。Word との改ページ位置の一致（AC-003）も実物の見本待ち。
