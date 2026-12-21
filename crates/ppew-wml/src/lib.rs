@@ -13,4 +13,5 @@ pub mod pagination;
 pub mod report;
 pub mod rtf;
 pub mod save;
+pub mod sections_edit;
 pub mod table_edit;

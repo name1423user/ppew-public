@@ -82,8 +82,8 @@ pub enum Edit {
 #[derive(Debug, Clone)]
 pub(crate) enum Step {
     Body(usize, usize, Vec<Block>),
-    Sections(Vec<Section>),
-    HeadersFooters(Vec<HeaderFooter>),
+    /// 節とヘッダーフッターをまとめて置き換える（新しいヘッダーは節の参照も増えるので一緒に戻す）。
+    Layout(Vec<Section>, Vec<HeaderFooter>),
 }
 
 #[derive(Debug, Clone)]
@@ -219,12 +219,14 @@ impl Editor {
         if sections.len() != self.doc.sections.len() {
             return Err(EditError::OutOfRange);
         }
-        self.run(Step::Sections(sections))
+        let hf = self.doc.headers_footers.clone();
+        self.run(Step::Layout(sections, hf))
     }
 
     /// ヘッダー・フッターを置き換える操作（1歩で元に戻せる）。
     pub fn edit_headers_footers(&mut self, hf: Vec<HeaderFooter>) -> Result<(), EditError> {
-        self.run(Step::HeadersFooters(hf))
+        let sec = self.doc.sections.clone();
+        self.run(Step::Layout(sec, hf))
     }
 
     /// 節（ページ設定）を置き換える（履歴の対象外。数は変えられない。保存で `sectPr` に反映）。
@@ -383,14 +385,11 @@ impl Editor {
     fn splice(&mut self, step: Step) -> Result<Step, EditError> {
         let (at, remove, with) = match step {
             Step::Body(a, r, w) => (a, r, w),
-            Step::Sections(v) => {
-                return Ok(Step::Sections(std::mem::replace(&mut self.doc.sections, v)));
-            }
-            Step::HeadersFooters(v) => {
-                return Ok(Step::HeadersFooters(std::mem::replace(
-                    &mut self.doc.headers_footers,
-                    v,
-                )));
+            Step::Layout(sec, hf) => {
+                return Ok(Step::Layout(
+                    std::mem::replace(&mut self.doc.sections, sec),
+                    std::mem::replace(&mut self.doc.headers_footers, hf),
+                ));
             }
         };
         let end = at.checked_add(remove).ok_or(EditError::OutOfRange)?;
