@@ -184,6 +184,7 @@ impl TextInput {
         match f(&mut self.editor, from.block, to.block) {
             Ok(()) => {
                 self.rev += 1;
+                self.fix_caret();
                 true
             }
             Err(e) => {
@@ -191,6 +192,14 @@ impl TextInput {
                 false
             }
         }
+    }
+
+    /// 検索の該当などを選ぶ（文書の中に収める）。
+    pub fn select(&mut self, from: Pos, to: Pos) {
+        self.marked = None;
+        self.anchor = from;
+        self.head = to;
+        self.fix_caret();
     }
 
     /// 選択を消してキャレットを始めに置く。選択が無ければ何もしない。

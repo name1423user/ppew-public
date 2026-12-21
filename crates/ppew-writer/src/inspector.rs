@@ -15,6 +15,8 @@ pub enum Section {
     List,
     /// 表（選んだ所に表を含むとき）。
     Table,
+    /// 画像（選んだ段落に画像があるとき）。
+    Image,
     /// ページ設定・セクション（段落でも表でも無い所＝文書の端など）。
     Page,
 }
@@ -32,6 +34,9 @@ pub fn sections(doc: &Document, from: usize, to: usize, has_selection: bool) -> 
             out.push(Section::Text);
         }
         out.extend([Section::Paragraph, Section::Style, Section::List]);
+    }
+    if crate::image_ui::has_image(doc, from, to.min(doc.body.len().saturating_sub(1))) {
+        out.push(Section::Image);
     }
     if blocks.iter().any(|b| matches!(b, Block::Table(_))) {
         out.push(Section::Table);

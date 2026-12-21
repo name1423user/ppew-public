@@ -280,17 +280,17 @@
 - [x] **WR-M3-4b** T03 箇条書きと番号（入れ子・番号の振り直し）が Word と同じ番号になる（PLAN:97-99、SPEC:116）｜担当 writer-engine｜検証 `cargo test -p ppew-wml numbering`
 - [x] **WR-M3-4c** T03 スタイルの選択（道具バー）・箇条書き・番号の画面（SPEC:98・116）｜担当 writer-ui｜検証 `cargo test -p ppew-writer styles_ui`
 - [x] **WR-M3-5a** T04-a 表の作成と編集（セルの文字・行と列の追加削除・結合・幅・罫線・塗り）を `Edit` に（PLAN:101-103、SPEC:117）｜担当 writer-engine｜検証 `cargo test -p ppew-wml table_edit`
-- [ ] **WR-M3-5b** T04-a 表の画面（道具バー・右パネルの表の欄）（SPEC:101・117）｜担当 writer-ui｜検証 `cargo test -p ppew-writer table_ui`
+- [x] **WR-M3-5b** T04-a 表の画面（道具バー・右パネルの表の欄）（SPEC:101・117）｜担当 writer-ui｜検証 `cargo test -p ppew-writer table_ui`
 - [x] **WR-M3-6a** T04-b 画像の挿入・サイズ変更・折り返し（行内・四角・前面・背面）を `Edit` に（PLAN:101-103、SPEC:118）｜担当 writer-engine｜検証 `cargo test -p ppew-wml image_wrap`
-- [ ] **WR-M3-6b** T04-b 画像の画面（挿入・つまみでサイズ・右パネルの折り返し）（SPEC:118）｜担当 writer-ui｜検証 `cargo test -p ppew-writer image_ui`
+- [x] **WR-M3-6b** T04-b 画像の画面（挿入・つまみでサイズ・右パネルの折り返し）（SPEC:118）｜担当 writer-ui｜検証 `cargo test -p ppew-writer image_ui`
 - [x] **WR-M3-7a** T05 ページ設定（用紙・余白・向き）・ヘッダーフッター（先頭だけ別・奇偶別）・ページ番号・段組み・セクション区切りを `Edit` に（PLAN:105-107、SPEC:119）｜担当 writer-engine｜検証 `cargo test -p ppew-wml sections`
-- [ ] **WR-M3-7b** T05 右パネルのページ設定・セクションの欄、ヘッダーフッターの編集の入口（SPEC:101・119）｜担当 writer-ui｜検証 `cargo test -p ppew-writer sections_ui`
+- [x] **WR-M3-7b** T05 右パネルのページ設定・セクションの欄、ヘッダーフッターの編集の入口（SPEC:101・119）｜担当 writer-ui｜検証 `cargo test -p ppew-writer sections_ui`
 - [x] **WR-M3-8a** T06 検索と置換（大文字小文字・単語単位・書式つき、該当を順に返す、置換は1歩で元に戻せる。変更履歴の記録中の置換は WR-M4-2a で）（PLAN:109-111、SPEC:120）｜担当 writer-engine｜検証 `cargo test -p ppew-wml find_replace`
-- [ ] **WR-M3-8b** T06 ⌘F・⌘H（Windows は Ctrl）の欄（SPEC:103・120）｜担当 writer-ui｜検証 `cargo test -p ppew-writer find_replace`
+- [x] **WR-M3-8b** T06 ⌘F・⌘H（Windows は Ctrl）の欄（SPEC:103・120）｜担当 writer-ui｜検証 `cargo test -p ppew-writer find_replace`
 - [x] **WR-M3-9a** T07 右パネルは選んだ物（文字・段落・スタイル・表・画像・ページ設定・セクション）の設定だけを出す（PLAN:113-115、SPEC:101・131）｜担当 writer-ui｜検証 `cargo test -p ppew-writer inspector`
 - [x] **WR-M3-9b** T07 ⌘K / Ctrl+K で道具バーと右パネルの全機能を検索（ppew-ui の command_palette）、該当が上位3件以内、Enter で実行（SPEC:131）｜担当 writer-ui｜検証 `cargo test -p ppew-writer command_palette`
 - [x] **WR-M3-9c** T07 見出しを節ごと（次の同じレベルの見出しまで）動かす操作を `Edit` に（1歩で元に戻す）（SPEC:132）｜担当 writer-engine｜検証 `cargo test -p ppew-wml outline_move`
-- [ ] **WR-M3-9d** T07 見出し一覧のドラッグを 9c の操作につなぐ（決まりは GPUI なしのモジュールでテスト）（SPEC:132）｜担当 writer-ui｜検証 `cargo test -p ppew-writer outline_drag`
+- [x] **WR-M3-9d** T07 見出し一覧のドラッグを 9c の操作につなぐ（決まりは GPUI なしのモジュールでテスト）（SPEC:132）｜担当 writer-ui｜検証 `cargo test -p ppew-writer outline_drag`
 - [x] **WR-M3-10** T08 閲覧モード（⌘⇧R / Ctrl+Shift+R・道具バー・コマンド検索。見出し一覧とページだけ、連続／見開き、ズーム、全文検索、吹き出しは表示だけ、打っても内容が変わらず自動保存もしない、100ms 以内）（PLAN:117-120、SPEC:141・218）｜担当 writer-ui｜検証 `cargo test -p ppew-writer reader_mode`
 - [ ] **WR-M3-11a** 画面の監査（配置・ダークテーマ・状態の抜け。SPEC 9章:199-219、AC-031）｜担当 ui-review（読むだけ）
 - [ ] **WR-M3-11b** 11a の指摘を担当へ振って直す（大きければ a/b/c に分けて書き足す）｜担当 writer-ui（共通部品なら ui）
