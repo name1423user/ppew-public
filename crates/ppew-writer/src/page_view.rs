@@ -1,0 +1,71 @@
+//! ページを描く側の決まり（GPUI なし、WR-M1-8b）。ページ割りと描画命令は ppew-wml が作り、ここは「何枚目をいつ作るか」と寸法だけ。
+
+use ppew_core::display_list::DisplayList;
+use ppew_wml::model::Document;
+use ppew_wml::page_display::{BodyLayout, layout_body, page_display, paginate_body};
+use ppew_wml::pagination::{LaidPage, Placement};
+
+/// 1 pt を画面の何ピクセルにするか（96dpi）。shortcut: 拡大縮小は未対応、必要になったら倍率を持たせる。
+pub const PX_PER_PT: f32 = 96.0 / 72.0;
+/// ページの上下の隙間（px）。
+pub const PAGE_GAP: f32 = 16.0;
+
+pub struct PageView {
+    body: BodyLayout,
+    laid: Vec<LaidPage>,
+}
+
+impl PageView {
+    pub fn new(doc: &Document) -> Self {
+        let body = layout_body(doc);
+        let laid = paginate_body(&body);
+        Self { body, laid }
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.laid.len()
+    }
+
+    /// `i` ページ目（0 始まり）の描画命令。呼んだときに作る（1ページ目を先に、残りは後から）。
+    pub fn page(&self, i: usize) -> Option<DisplayList> {
+        self.laid.get(i).map(|p| page_display(&self.body, p))
+    }
+
+    /// 1ページの画面上の大きさ（px）。
+    pub fn page_size_px(&self) -> (f32, f32) {
+        (
+            self.body.geo.width * PX_PER_PT,
+            self.body.geo.height * PX_PER_PT,
+        )
+    }
+
+    /// 配置済みのブロック番号（`Document::body` から `Other` を除いた通し番号）がある最初のページ。
+    pub fn page_of_block(&self, block: usize) -> Option<usize> {
+        self.laid.iter().position(|p| {
+            p.columns.iter().any(|c| {
+                c.placements.iter().any(|pl| match pl {
+                    Placement::Para { block: b, .. } | Placement::Rows { block: b, .. } => {
+                        *b == block
+                    }
+                })
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod page_view {
+    use super::*;
+
+    #[test]
+    fn first_page_is_a4_in_px() {
+        let v = PageView::new(&Document::new_blank());
+        assert!(v.page_count() >= 1);
+        let d = v.page(0).expect("1ページ目");
+        assert!((d.size.width - 595.3).abs() < 1.0);
+        let (w, h) = v.page_size_px();
+        assert!((w - d.size.width * PX_PER_PT).abs() < 0.01 && h > w);
+        assert!(v.page(v.page_count()).is_none());
+        assert_eq!(v.page_of_block(usize::MAX), None);
+    }
+}

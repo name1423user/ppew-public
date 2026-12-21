@@ -220,7 +220,7 @@
 - [x] **WR-M1-7a** T03 何も変えない保存: 全部品がバイト単位で同じ、変更履歴・コメント・目次・フィールド・脚注の部品と XML 要素が残る（`save_unchanged_to_vec`）（PLAN:43-46、SPEC:67、AC-020(a)）｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test roundtrip`、`PPEW_FIXTURES=~/ppew-fixtures/writer cargo test -p ppew-wml --test roundtrip`
 - [ ] **WR-M1-7m**（D-052）保存の mutants: `crates/ppew-wml/src/save/` → missed を writer-engine へ｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f 'crates/ppew-wml/src/save/*.rs'`
 - [x] **WR-M1-8a** T04 ページ割りの結果から ppew-core の描画命令の一覧（`DisplayList`）を作る。1ページ目を先に返し、残りは後から（描画の中身を UI に書かない。CLAUDE.md 3章）（PLAN:48-51）｜担当 render｜検証 `cargo test -p ppew-wml page_display`
-- [ ] **WR-M1-8b** T04 ページを描く画面（ppew-ui の canvas、D-053）。1ページ目を最優先で出し、後ろのページは入力を止めずに後から（PLAN:48-51、SPEC:68）｜担当 writer-ui｜検証 `cargo test -p ppew-writer page_view`
+- [x] **WR-M1-8b** T04 ページを描く画面（ppew-ui の canvas、D-053）。1ページ目を最優先で出し、後ろのページは入力を止めずに後から（PLAN:48-51、SPEC:68）｜担当 writer-ui｜検証 `cargo test -p ppew-writer page_view`
 - [ ] **WR-M1-8c** T04 開く時間の計測 `writer-bench-open`（WD-12、G-12）。5回の中央値を出す（SPEC:109）（PLAN:52）｜担当 perf｜検証 `cargo run -p ppew-writer --release --bin writer-bench-open -- tests/fixtures/30pages.docx`
 - [ ] 🛑 **WR-M1-9** T05 PoC の判定（実物の見本が無ければ仮の判定。D-039 の形で POC-001〜003 を個別に記録）。不合格なら原因を分類して「PoC の不合格」の既定の答え（RM:582-583）で進む。M1 の版（G-11=A）（PLAN:54-57）｜担当 lead（判定の前に advisor）｜検証 `python3 scripts/project_check.py`
 
@@ -242,9 +242,9 @@
 - [ ] **WR-M2-4b** T01-d 4a の方法で .rtf を上限つきで読む（壊れた .rtf のテストを含む）（PLAN:64、SPEC:113・134）｜担当 writer-engine｜検証 `cargo test -p ppew-wml formats`
 - [ ] **WR-M2-4m**（D-052）RTF の読み込みの mutants｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <4b で変えたファイル>`
 - [ ] **WR-M2-5** T01-e 縦書きの文書を縦書きで描く（編集はできない旨は WR-M3-3a）（PLAN:64、SPEC:112）｜担当 render｜検証 `cargo test -p ppew-wml vertical`
-- [ ] **WR-M2-6a** T02 編集画面の骨組み（道具バー・見出し一覧・ページ・吹き出しの余白・右パネル・下の情報欄、ダーク、幅1280未満で左右を畳む。ppew-ui の部品を使う＝D-041）（PLAN:67-70、SPEC:96-102・139）｜担当 writer-ui｜検証 `cargo test -p ppew-writer ui_layout`
-- [ ] **WR-M2-6b** T02 起動画面（最近のファイル・「新しい文書」・「開く」。新しい文書の中身は WR-M3-3f1・3f2）（PLAN:69、SPEC:96）｜担当 writer-ui｜検証 `cargo test -p ppew-writer ui_layout`
-- [ ] **WR-M2-6c** T02 見出し一覧（見出しスタイルの段落）をクリックしてその見出しへ移動（AC-024 の表示と移動。ドラッグは WR-M3-9c）（PLAN:68、SPEC:132）｜担当 writer-ui｜検証 `cargo test -p ppew-writer outline`
+- [x] **WR-M2-6a** T02 編集画面の骨組み（道具バー・見出し一覧・ページ・吹き出しの余白・右パネル・下の情報欄、ダーク、幅1280未満で左右を畳む。ppew-ui の部品を使う＝D-041）（PLAN:67-70、SPEC:96-102・139）｜担当 writer-ui｜検証 `cargo test -p ppew-writer ui_layout`
+- [x] **WR-M2-6b** T02 起動画面（最近のファイル・「新しい文書」・「開く」。新しい文書の中身は WR-M3-3f1・3f2）（PLAN:69、SPEC:96）｜担当 writer-ui｜検証 `cargo test -p ppew-writer ui_layout`
+- [x] **WR-M2-6c** T02 見出し一覧（見出しスタイルの段落）をクリックしてその見出しへ移動（AC-024 の表示と移動。ドラッグは WR-M3-9c）（PLAN:68、SPEC:132）｜担当 writer-ui｜検証 `cargo test -p ppew-writer outline`
 - [ ] **WR-M2-7a** T03-a ヘッダーフッター（先頭ページだけ別・奇数偶数で別）をページに描く（PLAN:74、SPEC:119）｜担当 render｜検証 `cargo test -p ppew-wml pagination_match`
 - [ ] **WR-M2-7b** T03-a 画像の文字列の折り返し（行内・四角・前面・背面）をページ割りに反映（PLAN:74、SPEC:118）｜担当 render｜検証 同上
 - [x] **WR-M2-8a** T03-b フィールドの計算（ページ番号・総ページ数・日付）、それ以外は保存済みの値（PLAN:74、SPEC:124）｜担当 writer-engine｜検証 `cargo test -p ppew-wml fields`
