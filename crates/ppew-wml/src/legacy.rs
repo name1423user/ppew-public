@@ -6,7 +6,8 @@
 
 use crate::docx::LoadError;
 use crate::formats::{
-    Loaded, MAX_LEVEL, MAX_TEXT_BYTES, NUM_BULLET, NUM_DECIMAL, add_default_defs, check_size,
+    Loaded, MAX_BLOCKS, MAX_LEVEL, MAX_TEXT_BYTES, NUM_BULLET, NUM_DECIMAL, add_default_defs,
+    check_blocks, check_size,
 };
 use crate::model::*;
 use office_oxide::ir::{Element, InlineContent};
@@ -26,6 +27,14 @@ pub fn load_doc_bytes(bytes: &[u8]) -> Result<Loaded, LoadError> {
 }
 
 pub fn load_doc_limited(bytes: &[u8], max: usize) -> Result<Loaded, LoadError> {
+    load_doc_with_blocks(bytes, max, MAX_BLOCKS)
+}
+
+pub fn load_doc_with_blocks(
+    bytes: &[u8],
+    max: usize,
+    max_blocks: usize,
+) -> Result<Loaded, LoadError> {
     check_size(bytes, max)?;
     if !is_ole(bytes) {
         return Err(LoadError::BadFormat);
@@ -34,6 +43,7 @@ pub fn load_doc_limited(bytes: &[u8], max: usize) -> Result<Loaded, LoadError> {
     // office_oxide の open 系は panic を Err にするが、to_ir は捕まえない。まとめて別スレッドで守る
     let ir = std::thread::Builder::new()
         .name("ppew-doc".into())
+        .stack_size(16 << 20)
         .spawn(move || {
             let opts = ParseOptions::default();
             let doc = OoDocument::from_reader_with(
@@ -70,6 +80,7 @@ pub fn load_doc_limited(bytes: &[u8], max: usize) -> Result<Loaded, LoadError> {
         }
         cx.elements(&sec.elements, &mut doc.body, 0);
     }
+    check_blocks(doc.body.len(), max_blocks)?;
     doc.footnotes = cx.notes;
     add_default_defs(&mut doc);
     Ok(Loaded {
