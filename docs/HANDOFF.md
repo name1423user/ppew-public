@@ -2,14 +2,15 @@
 
 読む順: このファイル → `docs/ROADMAP.md` → `CLAUDE.md`。増えていく一覧（仮決め・待っていること・未決・既知の問題）は `docs/HANDOFF-LISTS.md`、手動確認待ちは `docs/PROGRESS.md`、古い記録は `docs/archive/`（2026-12-12 以前の全文は `HANDOFF-2026-12-12.md`）。
 
-最終更新: 2026-12-20 ／ 版 1.6.7（版上げ前）／ main の CI は緑（#230 まで確認）／ 必須は privacy・docs・macos（D-122。windows は止めてある）。
+最終更新: 2026-12-21 ／ 版 1.6.8 ／ main の CI は緑（#236 まで確認）／ 必須は privacy・docs・macos（D-122。windows は止めてある）。
 
 ## いまの位置
-- **今日済んだこと（2026-12-20、すべて main にマージ）:** PD-M4 の残り（4e3〜4e8: 画面の指摘・注釈の保存と読み込み・自己署名の表示・自動保存と外部変更 2a/2b）、6a と 5a の判定（自動合格 23・一部 3 = AC-016/017/023・後の段階 4・失敗 0）、fuzz 8入口 600秒で失敗0、ACROBAT_PARITY、るりあの回答8件（D-136）、暗号化 PDF の pdfcore 側（4e9a、D-137、PR #231）。
-- **範囲（るりあ 2026-12-20）: 今回は PDF で一旦止める。** PD-M4・M5 が終わったら版を上げてここに書いて区切る。Writer には入らない。画面の目視と Windows の確認は全体の完成時にまとめて、速さの計測・最適化（PD-M5-3a〜3d）は後の最適化の段階。
-- **途中のブランチは無し。** 再開の順: (1) PD-M5-4e9b（暗号化 PDF の画面。API は `…_with_password`、まず `load::open_for_save_with_password`、`Required` なら権限パスワードを聞く。パスワードは窓を開いている間だけ `Zeroizing`。#215 で消した入力欄は git から戻す。security-auditor に読ませる。D-137 の「ISO 32000-2 7.6.2」は未確認なので番号を外す） (2) mutants の漏れ: run 50549490003 の pdfcore 印なし24件、run 50554684769 の `autosave/mod.rs:188` 1件（PD-M5-2d）。4e9a の分は未起動（`load`・`pages`・`merge_split`・`save/`・`sign/`） (3) 4c・5c の監査 (4) 版（6d=1.6.8・5d、上げる前にアドバイザーに確認。台帳も）。
-- **重い作業は並行（るりあ）:** mutants などは GitHub で回し、結果を待たずに別ブランチで進める。Mac は軽いものだけ。同じ package の待ち run は新しい起動で取り消されるので、まとめて1回起動する。
-- **範囲と決定（るりあ 2026-12-20）:** 今回は PDF で区切る（Writer に入らない）。目視と Windows は全体の完成時、速さ（PD-M5-3a〜3d・AC-009）は最適化の段階。暗号化 PDF は D-136 の条件で今回の区切りに含める。台帳の移行はるりあが後で。
+- **PPEW PDF は自動で確かめられる部分が完了（2026-12-21、D-138、版 1.6.8）。** PR #233〜#236（4e9b 暗号化 PDF の画面・4e-ui・AC-023 のフォーム取り消し）まで main に入り、release-auditor は失敗 0。
+- **一部合格3件（後の段階で直す）:** AC-016（別の書体を選べない）・AC-017（同じ系統の別フォントを選ばない）・AC-023（ページ操作・文字の編集・OCR・署名は元に戻せない）。
+- **手動確認待ち・後の段階:** 性能 AC-001/002/028/030 と PD-M5-3a〜3d（Mac に Metal Toolchain が無い）、画面の目視・Windows・Acrobat。一覧は `docs/PROGRESS.md`・`docs/HANDOFF-LISTS.md`。
+- **次は Writer（WR-M0〜、`docs/writer/PLAN.md`）。** 途中のブランチは無し。着手前に Writer の実装担当を `.claude/templates/implementer.md` から作り、CLAUDE.md 2章の表に足す。
+- mutants は2時間ごとの定期実行（D-129）。未処理の漏れ: pdfcore 印なし24件（run 50549490003）、4e9a の分（`load`・`pages`・`merge_split`・`save/`・`sign/`）は定期実行の結果を見て印を付ける。
+- 台帳 ruria-versions-registry の ppew は旧形式（README の表）。新形式への移行はるりあが後で（D-136）。
 
 ## 担当への決まり（毎回依頼文に書く）
 - **D-xxx（DECISIONS）で決め済みの依存は、担当が Cargo.toml に足してよい**（例: D-117 の `hayro =0.10.0`）。D-xxx に無い依存は足さず、報告に「必要な変更」を書く（リードが D-xxx にしてから入れる）。
