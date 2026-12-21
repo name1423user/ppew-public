@@ -309,20 +309,34 @@ impl FormState {
 pub(crate) static FONT: &[u8] = include_bytes!("../../../../assets/fonts/NotoSansJP-wght.ttf");
 
 /// 入力した値を追記保存する。失敗は画面に出す文言にする（資料の文字は入れない）。
+#[cfg(test)] // 製品は `save_values_with` を使う
 pub fn save_values(data: &[u8], values: &[(String, String)]) -> Result<Vec<u8>, &'static str> {
+    save_values_with(data, values, None)
+}
+
+/// [`save_values`]。`password` があれば暗号を保ったまま追記する。
+pub fn save_values_with(
+    data: &[u8],
+    values: &[(String, String)],
+    password: Option<&str>,
+) -> Result<Vec<u8>, &'static str> {
     let v: Vec<(&str, &str)> = values
         .iter()
         .map(|(a, b)| (a.as_str(), b.as_str()))
         .collect();
-    ppew_pdfcore::save::save_form_values(data, &v, FONT, &ppew_pdfcore::load::Limits::default())
-        .map_err(|e| match e {
-            ppew_pdfcore::save::SaveError::ReadOnly => "読み取り専用の欄には保存できません",
-            ppew_pdfcore::save::SaveError::NoGlyph(_) => "フォントにない文字があります",
-            ppew_pdfcore::save::SaveError::Open(ppew_pdfcore::load::OpenError::Password) => {
-                crate::sign_cert_ui::ENCRYPTED_TEXT
-            }
-            _ => "この PDF にはフォームを保存できません",
-        })
+    let limits = ppew_pdfcore::load::Limits::default();
+    match password {
+        Some(p) => ppew_pdfcore::save::save_form_values_with_password(data, &v, FONT, p, &limits),
+        None => ppew_pdfcore::save::save_form_values(data, &v, FONT, &limits),
+    }
+    .map_err(|e| match e {
+        ppew_pdfcore::save::SaveError::ReadOnly => "読み取り専用の欄には保存できません",
+        ppew_pdfcore::save::SaveError::NoGlyph(_) => "フォントにない文字があります",
+        ppew_pdfcore::save::SaveError::Open(ppew_pdfcore::load::OpenError::Password) => {
+            crate::sign_cert_ui::ENCRYPTED_TEXT
+        }
+        _ => "この PDF にはフォームを保存できません",
+    })
 }
 
 mod view;

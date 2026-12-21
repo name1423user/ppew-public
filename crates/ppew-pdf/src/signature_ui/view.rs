@@ -239,14 +239,16 @@ impl PdfApp {
             page,
             geom: page_geom(v, page),
             rect,
+            password: self.password.clone(),
         };
         self.saving = true;
+        let pw = self.password.clone();
         cx.spawn(async move |this, cx| {
             let (r, doc) = cx
                 .background_executor()
                 .spawn(async move {
                     let r = place_and_write(job);
-                    let doc = r.is_ok().then(|| page_view::open_document(&file));
+                    let doc = r.is_ok().then(|| page_view::open_document_with(&file, pw));
                     (
                         r,
                         doc.and_then(|d| match d {

@@ -230,6 +230,7 @@ pub(crate) fn tmp_dir(tag: &str) -> PathBuf {
 pub(crate) fn job(dir: &Path, m: &Made, password: &str) -> SignJob {
     std::fs::write(dir.join("me.p12"), &m.p12).unwrap();
     SignJob {
+        pdf_password: None,
         path: dir.join("a.pdf"),
         backup: true,
         cert_path: dir.join("me.p12"),

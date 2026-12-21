@@ -117,3 +117,31 @@ fn password_dialog_cursor_split() {
     assert_eq!(masked_split(&long).0.chars().count(), MASK_MAX);
     assert!(masked_split(&long).1.is_empty());
 }
+
+/// 暗号化の宣言だけの偽物（対応していない暗号方式の代わり）。
+fn fake_encrypted() -> Vec<u8> {
+    let plain = crate::sign_ui::tests::tiny_pdf();
+    let marker = b"/Root 1 0 R";
+    let at = plain
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .unwrap()
+        + marker.len();
+    let mut enc = plain;
+    enc.splice(at..at, *b" /Encrypt << /Filter /Standard >>");
+    enc
+}
+
+#[test]
+fn password_dialog_lock_notice_with_refuses_unsupported_and_allows_plain() {
+    // 暗号化していなければ、パスワードを持っていても帯は出ない。
+    assert_eq!(
+        lock_notice_with(&crate::sign_ui::tests::tiny_pdf(), "pw"),
+        None
+    );
+    // 読めない暗号方式は今どおり断る（文言は暗号化の案内）。
+    assert_eq!(
+        lock_notice_with(&fake_encrypted(), "pw"),
+        Some(ENCRYPTED_TEXT)
+    );
+}

@@ -12,6 +12,7 @@ fn job(path: &Path, base: Option<Arc<Vec<u8>>>, st: &AnnotState, backup: bool) -
         model: st.model.clone(),
         values: Vec::new(),
         backup,
+        password: None,
     }
 }
 

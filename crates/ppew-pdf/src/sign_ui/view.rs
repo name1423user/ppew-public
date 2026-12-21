@@ -30,8 +30,8 @@ impl PdfApp {
             cx.notify();
             return;
         }
-        if self.lock.is_some() {
-            self.error = Some(crate::sign_cert_ui::ENCRYPTED_TEXT);
+        if let Some(t) = self.lock {
+            self.error = Some(t);
             cx.notify();
             return;
         }
@@ -256,10 +256,12 @@ impl PdfApp {
         let (Some(path), Some(f)) = (self.path.clone(), &mut self.sign) else {
             return;
         };
-        let Some(st) = f.start(target, path.clone(), !self.backed_up) else {
+        let Some(mut st) = f.start(target, path.clone(), !self.backed_up) else {
             cx.notify();
             return;
         };
+        st.job.pdf_password = self.password.clone();
+        let pw = self.password.clone();
         let cert = st.job.cert_path.clone();
         let keep_pw = st.keychain.then(|| st.job.password.clone());
         self.saving = true;
@@ -268,7 +270,7 @@ impl PdfApp {
                 .background_executor()
                 .spawn(async move {
                     let r = sign_and_write(st.job);
-                    let doc = r.is_ok().then(|| page_view::open_document(&path));
+                    let doc = r.is_ok().then(|| page_view::open_document_with(&path, pw));
                     (
                         r,
                         doc.and_then(|d| match d {

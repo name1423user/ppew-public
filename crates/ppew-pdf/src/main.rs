@@ -111,6 +111,8 @@ struct PdfApp {
     tool_menu: Option<&'static str>,
     /// 暗号化した PDF の帯の文（このときは編集できない）。
     lock: Option<&'static str>,
+    /// 暗号化した PDF の権限パスワード。このウィンドウを開いている間だけ持つ（ディスク・ログには出さない。D-137）。
+    password: Option<zeroize::Zeroizing<String>>,
     /// 検索欄・ページ番号欄の焦点（Tab で入れる。入力欄のキーはその欄に焦点があるときだけ扱う）。
     search_focus: FocusHandle,
     page_focus: FocusHandle,
@@ -198,6 +200,7 @@ impl PdfApp {
             modal_focus: cx.focus_handle(),
             tool_menu: None,
             lock: None,
+            password: None,
             search_focus: cx.focus_handle().tab_stop(true),
             page_focus: cx.focus_handle().tab_stop(true),
             focused: false,
@@ -615,18 +618,35 @@ impl PdfApp {
         self.signatures_gen += 1;
         self.sign_fields.clear();
         let generation = self.signatures_gen;
+        let pw = self.password.clone();
         cx.spawn(async move |this, cx| {
             let (r, lock, fields) = cx
                 .background_executor()
                 .spawn(async move {
                     match std::fs::read(&path) {
-                        Ok(data) => (
-                            signature_ui::verify::check(&data),
-                            password_dialog::lock_notice(&data),
-                            ppew_pdfcore::sign::list_signature_fields(&data, &Limits::default())
-                                .map(sign_ui::unsigned_fields)
-                                .unwrap_or_default(),
-                        ),
+                        Ok(data) => {
+                            let limits = Limits::default();
+                            let p = pw.as_ref().map(|p| p.as_str());
+                            let fields = match &pw {
+                                Some(p) => ppew_pdfcore::sign::list_signature_fields_with_password(
+                                    &data,
+                                    p.clone(),
+                                    &limits,
+                                )
+                                .ok(),
+                                None => {
+                                    ppew_pdfcore::sign::list_signature_fields(&data, &limits).ok()
+                                }
+                            };
+                            (
+                                signature_ui::verify::check_with(&data, p),
+                                match p {
+                                    Some(p) => password_dialog::lock_notice_with(&data, p),
+                                    None => password_dialog::lock_notice(&data),
+                                },
+                                fields.map(sign_ui::unsigned_fields).unwrap_or_default(),
+                            )
+                        }
                         Err(_) => (
                             vec![inspector::Row::Note(signature_ui::verify::FAILED.into())],
                             None,
@@ -772,9 +792,12 @@ impl PdfApp {
             cx.spawn(async move |this, cx| {
                 let r = cx
                     .background_executor()
-                    .spawn(async move { page_view::document_with_password(data, pw) })
+                    .spawn(async move {
+                        let r = page_view::document_with_password(data, pw.clone());
+                        (r, pw)
+                    })
                     .await;
-                let _ = this.update(cx, |app, cx| app.password_done(r, cx));
+                let _ = this.update(cx, |app, cx| app.password_done(r.0, r.1, cx));
             })
             .detach();
         }
@@ -784,6 +807,7 @@ impl PdfApp {
     fn password_done(
         &mut self,
         result: Result<page_view::Doc, ppew_pdfcore::load::PasswordError>,
+        password: zeroize::Zeroizing<String>,
         cx: &mut Context<Self>,
     ) {
         let State::Locked { dialog, .. } = &mut self.state else {
@@ -792,6 +816,7 @@ impl PdfApp {
         match result {
             Ok(doc) => {
                 dialog.finish(Ok(()));
+                self.password = Some(password);
                 self.base = Some(Arc::clone(&doc.bytes));
                 self.annot = annotate_ui::AnnotState::default();
                 self.annot.init_pages(&doc.sizes);
@@ -1787,6 +1812,7 @@ impl PdfApp {
             model: self.annot.model.clone(),
             values: self.form.pending(),
             backup: !self.backed_up,
+            password: self.password.clone(),
         })
     }
 
@@ -1802,6 +1828,7 @@ impl PdfApp {
             return;
         };
         let edits = self.annot.edits;
+        let pw = self.password.clone();
         // 書いている間の編集は、また「未保存」になる。
         self.annot.dirty = false;
         let form_saved = std::mem::replace(&mut self.form.saved, self.form.values.clone());
@@ -1817,7 +1844,7 @@ impl PdfApp {
                         Some(d) => autosave::save_to(job, d)?,
                         None => autosave::run(job)?,
                     };
-                    let doc = match page_view::open_document(&path) {
+                    let doc = match page_view::open_document_with(&path, pw) {
                         Ok(page_view::Opened::Doc(d)) => Some(d),
                         _ => None,
                     };

@@ -12,9 +12,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use zeroize::Zeroizing;
+
 use ppew_pdfcore::load::{Limits, OpenError};
 use ppew_pdfcore::model::Model;
-use ppew_pdfcore::save::{SaveError, save_changes};
+use ppew_pdfcore::save::{SaveError, save_changes, save_changes_with_password};
 use ppew_ui::files::{self, External, Saved, Stamp};
 
 pub const CHANGED_TEXT: &str =
@@ -137,6 +139,8 @@ pub struct Job {
     /// 記入した欄の (名前, 値)。
     pub values: Vec<(String, String)>,
     pub backup: bool,
+    /// 暗号化した PDF の権限パスワード（保存のあいだだけ持つ。Debug は持たない）。
+    pub password: Option<Zeroizing<String>>,
 }
 
 pub struct Done {
@@ -180,11 +184,17 @@ fn build(job: &Job) -> Result<(Arc<Vec<u8>>, Vec<u8>), &'static str> {
     };
     // 先にフォーム、次に注釈の順に追記する。
     let mut out = base.to_vec();
+    let pw = job.password.as_ref().map(|p| p.as_str());
     if !job.values.is_empty() {
-        out = crate::form_ui::save_values(&out, &job.values)?;
+        out = crate::form_ui::save_values_with(&out, &job.values, pw)?;
     }
     if !job.model.changes().is_empty() {
-        out = save_changes(&out, &job.model, &Limits::default()).map_err(|e| match e {
+        let limits = Limits::default();
+        out = match pw {
+            Some(p) => save_changes_with_password(&out, &job.model, p, &limits),
+            None => save_changes(&out, &job.model, &limits),
+        }
+        .map_err(|e| match e {
             SaveError::Open(OpenError::Password) => crate::sign_cert_ui::ENCRYPTED_TEXT,
             _ => ERR_ANNOT,
         })?;

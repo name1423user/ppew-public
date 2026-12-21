@@ -3,7 +3,7 @@
 
 #![allow(dead_code)] // 一部は試験だけが使う
 
-use ppew_pdfcore::load::{Limits, PasswordError, access, permissions};
+use ppew_pdfcore::load::{Limits, PasswordError, access, open_for_save_with_password, permissions};
 use ppew_ui::line_input::LineInput;
 use zeroize::Zeroizing;
 
@@ -199,6 +199,16 @@ pub fn lock_notice(data: &[u8]) -> Option<&'static str> {
         Ok(a) if a.owner => None,
         Err(PasswordError::Open(_)) => None,
         _ => Some(ENCRYPTED_TEXT),
+    }
+}
+
+/// 権限パスワード `password` で開いたあとの帯の文。保存・署名・ページ操作に使えるなら `None`。
+/// 足りない権限は [`RESTRICTED_TEXT`]、対応していない暗号方式などは [`ENCRYPTED_TEXT`]（D-137）。裏のスレッドから呼ぶ。
+pub fn lock_notice_with(data: &[u8], password: &str) -> Option<&'static str> {
+    match open_for_save_with_password(data, password, &Limits::default()) {
+        Ok(_) => None,
+        Err(PasswordError::Required) => Some(RESTRICTED_TEXT),
+        Err(_) => Some(ENCRYPTED_TEXT),
     }
 }
 

@@ -287,6 +287,7 @@ fn signature_ui_place_and_write_makes_backup_and_replaces() {
         page: 0,
         geom: geom(),
         rect: [10.0, 10.0, 90.0, 50.0],
+        password: None,
     };
     place_and_write(job(true)).unwrap();
     let key = ppew_ui::files::file_key(&f);
