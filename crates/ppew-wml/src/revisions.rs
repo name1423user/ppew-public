@@ -394,6 +394,31 @@ fn t_format(p: &mut Paragraph, a: usize, b: usize, f: (Option<bool>, Option<bool
     }
 }
 
+type StyleArg<'a> = (
+    &'a Option<Option<String>>,
+    Option<Option<u32>>,
+    &'a Option<Option<String>>,
+);
+
+/// 記録中のフォント・大きさ・色の変更。印は書式の変更として残す（変更前は太字・斜体だけ持つので、却下してもフォント等は戻らない）。
+fn t_style(p: &mut Paragraph, a: usize, b: usize, f: StyleArg, rec: &mut Rec) {
+    let i = split_runs(&mut p.runs, a);
+    let j = split_runs(&mut p.runs, b);
+    let mut off: usize = p.runs.iter().take(i).map(|r| r.text.chars().count()).sum();
+    for k in i..j {
+        let Some(r) = p.runs.get_mut(k) else { break };
+        let l = r.text.chars().count();
+        let before = r.clone();
+        crate::edit::apply_style(r, f.0, f.1, f.2);
+        if (&before.font, before.size, &before.color) != (&r.font, r.size, &r.color) && l > 0 {
+            let mut m = rec.mark(RevisionKind::Format, off, off + l, String::new());
+            m.old_format = Some((r.bold, r.italic));
+            p.revisions.push(m);
+        }
+        off += l;
+    }
+}
+
 /// 記録中の置換: 該当の範囲を削除の印にして、置き換え後の文字を挿入の印で入れる（後ろの該当から）。
 pub(crate) fn tracked_replace(
     para: &Paragraph,
@@ -470,6 +495,22 @@ impl Editor {
                 for (b, s, e) in &spans {
                     let mut p = self.para(*b)?.clone();
                     t_format(&mut p, *s, *e, (*bold, *italic), &mut rec);
+                    with.push(Block::Paragraph(p));
+                }
+                Step::Body(from.block, spans.len(), with)
+            }
+            Edit::SetRunStyle {
+                from,
+                to,
+                font,
+                size,
+                color,
+            } => {
+                let spans = self.spans(*from, *to)?;
+                let mut with = vec![];
+                for (b, s, e) in &spans {
+                    let mut p = self.para(*b)?.clone();
+                    t_style(&mut p, *s, *e, (font, *size, color), &mut rec);
                     with.push(Block::Paragraph(p));
                 }
                 Step::Body(from.block, spans.len(), with)

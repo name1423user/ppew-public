@@ -9,7 +9,9 @@
 //! 開き、`replaced`（上書き保存は断る）にする。
 
 use crate::docx::LoadError;
-use crate::formats::{Loaded, MAX_TEXT_BYTES, add_default_defs, check_size};
+use crate::formats::{
+    Loaded, MAX_BLOCKS, MAX_TEXT_BYTES, add_default_defs, check_blocks, check_size,
+};
 use crate::model::*;
 use encoding_rs::Encoding;
 
@@ -57,6 +59,14 @@ pub fn load_rtf_bytes(bytes: &[u8]) -> Result<Loaded, LoadError> {
 }
 
 pub fn load_rtf_limited(bytes: &[u8], max: usize) -> Result<Loaded, LoadError> {
+    load_rtf_with_blocks(bytes, max, MAX_BLOCKS)
+}
+
+pub fn load_rtf_with_blocks(
+    bytes: &[u8],
+    max: usize,
+    max_blocks: usize,
+) -> Result<Loaded, LoadError> {
     check_size(bytes, max)?;
     let head = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     if !head.starts_with(b"{\\rtf") {
@@ -64,8 +74,10 @@ pub fn load_rtf_limited(bytes: &[u8], max: usize) -> Result<Loaded, LoadError> {
     }
     let mut p = Parser::new(bytes);
     p.run()?;
+    let body = p.finish();
+    check_blocks(body.len(), max_blocks)?;
     let mut doc = Document {
-        body: p.finish(),
+        body,
         ..Default::default()
     };
     add_default_defs(&mut doc);
