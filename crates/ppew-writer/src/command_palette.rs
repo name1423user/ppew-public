@@ -61,6 +61,12 @@ pub enum Command {
     UpdateToc,
     InsertFootnote,
     InsertEndnote,
+    /// 変更履歴の記録のオン／オフ。
+    ToggleTracking,
+    /// 変更履歴の作成者名を入れる。
+    SetAuthor,
+    AcceptAllRevisions,
+    RejectAllRevisions,
 }
 
 pub type Entry = ppew_ui::command_palette::Entry<Command>;
@@ -182,6 +188,30 @@ pub fn entries() -> Vec<Entry> {
         e(C::UpdateToc, "目次を更新", "toc update 目次 ページ番号", ""),
         e(C::InsertFootnote, "脚注を挿入", "footnote 脚注 注", ""),
         e(C::InsertEndnote, "文末脚注を挿入", "endnote 文末脚注", ""),
+        e(
+            C::ToggleTracking,
+            "変更履歴の記録を切り替え",
+            "track changes 変更履歴 記録 校閲",
+            "",
+        ),
+        e(
+            C::SetAuthor,
+            "変更履歴の作成者名を設定",
+            "author 作成者 名前 変更履歴",
+            "",
+        ),
+        e(
+            C::AcceptAllRevisions,
+            "変更履歴をすべて承諾",
+            "accept all 承諾 変更履歴",
+            "",
+        ),
+        e(
+            C::RejectAllRevisions,
+            "変更履歴をすべて却下",
+            "reject all 却下 変更履歴",
+            "",
+        ),
     ]);
     v.extend(
         crate::table_ui::ITEMS
@@ -237,6 +267,9 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         | C::UpdateToc
         | C::InsertFootnote
         | C::InsertEndnote
+        | C::ToggleTracking
+        | C::AcceptAllRevisions
+        | C::RejectAllRevisions
             if ctx.reader =>
         {
             Err("閲覧モードでは編集できません")

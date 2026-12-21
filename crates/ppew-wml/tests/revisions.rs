@@ -171,22 +171,53 @@ fn revisions_marks_follow_plain_edits_and_split() {
     assert_ne!(l.revisions[0].id, r.revisions[0].id);
 }
 
+fn text_at(e: &Editor, b: usize, v: RevisionView) -> String {
+    let Block::Paragraph(p) = &e.document().body[b] else {
+        panic!()
+    };
+    view_text(p, v)
+}
+
 #[test]
-fn revisions_cross_paragraph_delete_is_refused_while_tracking() {
+fn revisions_cross_paragraph_delete_is_recorded_per_paragraph() {
     let mut d = doc("one");
     d.body.push(d.body[0].clone());
     let mut e = Editor::new(d);
     e.set_tracking("A", "d");
-    assert!(
-        e.apply(Edit::DeleteRange {
-            from: p(1),
-            to: Pos {
-                block: 1,
-                offset: 1
-            }
-        })
-        .is_err()
-    );
+    e.apply(Edit::DeleteRange {
+        from: p(1),
+        to: Pos {
+            block: 1,
+            offset: 2,
+        },
+    })
+    .unwrap();
+    // 段落はつながらず、各段落の範囲が取り消し線になる
+    assert_eq!(e.document().body.len(), 2);
+    assert_eq!(text_at(&e, 0, RevisionView::Final), "o");
+    assert_eq!(text_at(&e, 1, RevisionView::Final), "e");
+    assert_eq!(text_at(&e, 0, RevisionView::Original), "one");
+    assert_eq!(text_at(&e, 1, RevisionView::Original), "one");
+    assert!(e.undo());
+    assert_eq!(text_at(&e, 0, RevisionView::Final), "one");
+}
+
+#[test]
+fn revisions_paste_is_marked_as_inserted() {
+    let mut e = Editor::new(doc("abcd"));
+    e.set_tracking("A", "d");
+    e.paste_text(p(2), "XY").unwrap();
+    assert_eq!(text_at(&e, 0, RevisionView::Final), "abXYcd");
+    assert_eq!(text_at(&e, 0, RevisionView::Original), "abcd");
+    // 複数段落: 貼った文字だけが挿入、後ろの文字は元のまま
+    e.paste_text(p(5), "1\n22\n3").unwrap();
+    assert_eq!(e.document().body.len(), 3);
+    assert_eq!(text_at(&e, 0, RevisionView::Original), "abc");
+    assert_eq!(text_at(&e, 1, RevisionView::Original), "");
+    assert_eq!(text_at(&e, 2, RevisionView::Original), "d");
+    assert_eq!(text_at(&e, 2, RevisionView::Final), "3d");
+    assert!(e.undo());
+    assert_eq!(e.document().body.len(), 1);
 }
 
 fn saved(body: &str, f: impl FnOnce(&mut Editor)) -> Vec<u8> {

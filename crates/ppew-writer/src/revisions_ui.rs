@@ -7,6 +7,8 @@ use ppew_wml::revisions::{self, RevisionView};
 /// 吹き出し1つ。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Balloon {
+    /// 変更履歴の番号（承諾・却下に渡す）。
+    pub id: i32,
     /// 本文のブロックの位置。
     pub block: usize,
     pub label: &'static str,
@@ -60,6 +62,7 @@ pub fn balloons(doc: &Document, view: RevisionView) -> Vec<Balloon> {
                 _ => return None,
             };
             Some(Balloon {
+                id: m.id,
                 block: e.block,
                 label,
                 author: m.author,
@@ -68,6 +71,27 @@ pub fn balloons(doc: &Document, view: RevisionView) -> Vec<Balloon> {
             })
         })
         .collect()
+}
+
+/// 作成者名の初期値（`Editor` の記録と同じ。空のときもこれにする）。
+pub const DEFAULT_AUTHOR: &str = "るりあ";
+
+pub fn author_or_default(a: &str) -> String {
+    let a = a.trim();
+    if a.is_empty() { DEFAULT_AUTHOR } else { a }.to_string()
+}
+
+/// 下の情報欄に出す記録の状態。`author` は記録中の作成者名、`pending` は未処理の件数。
+pub fn status_label(author: Option<&str>, pending: usize) -> String {
+    let head = match author {
+        Some(a) => format!("変更履歴: 記録中（{a}）"),
+        None => "変更履歴: 記録しない".to_string(),
+    };
+    if pending == 0 {
+        head
+    } else {
+        format!("{head} ・ 未処理 {pending} 件")
+    }
 }
 
 #[cfg(test)]
@@ -102,6 +126,26 @@ mod revisions_ui {
             })],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn balloons_carry_revision_ids() {
+        let ids: Vec<_> = balloons(&doc(), RevisionView::AllMarkup)
+            .iter()
+            .map(|b| b.id)
+            .collect();
+        assert_eq!(ids, [1, 2, 3]);
+    }
+
+    #[test]
+    fn author_and_status_text() {
+        assert_eq!(author_or_default("  "), "るりあ");
+        assert_eq!(author_or_default(" B "), "B");
+        assert_eq!(status_label(None, 0), "変更履歴: 記録しない");
+        assert_eq!(
+            status_label(Some("B"), 2),
+            "変更履歴: 記録中（B） ・ 未処理 2 件"
+        );
     }
 
     #[test]

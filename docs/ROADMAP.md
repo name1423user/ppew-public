@@ -302,7 +302,7 @@
 - [x] **WR-M4-1a** T01-a 変更履歴を読み、すべて表示／変更後のみの切り替えの元を返す（PLAN:125-127、SPEC:121）｜担当 writer-engine｜検証 `cargo test -p ppew-wml revisions` — 済み（`revisions.rs`。挿入・削除・書式を読み、すべて表示／変更後／変更前。記録・承諾は 2a）
 - [x] **WR-M4-1b** T01-a 右の余白の吹き出し（挿入・削除・書式変更）と表示の切り替え（SPEC:100・121・217）｜担当 writer-ui｜検証 `cargo test -p ppew-writer revisions_ui` — 済み（`revisions_ui.rs`・`margin_ui.rs`。右の吹き出し欄と3種の表示の切り替え。ページ本文への取り消し線・下線は配置が表示の種類を受けるのを待つ）
 - [x] **WR-M4-2a** T01-b 記録オンで文字の追加・削除・書式の変更を作成者名（設定、初期値「るりあ」）と日時つきで記録、1件ずつ・まとめて承諾／却下、記録中の置換も記録（PLAN:125-127、SPEC:121-122・120）｜担当 writer-engine｜検証 `cargo test -p ppew-wml revisions` — 済み（`revisions.rs`・`save/body.rs`。記録は1段落内の挿入・削除・太字斜体、承諾・却下は1件／全部、記録中の置換も記録。読み込んだ印の承諾・却下は画面だけで保存は Unsupported。段落をまたぐ削除は記録中は断る）
-- [ ] **WR-M4-2b** T01-b 記録のオンオフ（下の情報欄の表示）・承諾／却下の画面・作成者名の設定（SPEC:102・122・157）｜担当 writer-ui｜検証 `cargo test -p ppew-writer revisions_ui`
+- [x] **WR-M4-2b** T01-b 記録のオンオフ（下の情報欄の表示）・承諾／却下の画面・作成者名の設定（SPEC:102・122・157）｜担当 writer-ui｜検証 `cargo test -p ppew-writer revisions_ui` — 済み（記録のオンオフ・作成者名・承諾／却下・下の情報欄。編集のたびに set_tracking を現在時刻で呼び直す。表示の切替は本文にも効く）
 - [x] **WR-M4-3a** T02 コメントの表示・追加・返信・解決・削除を `Edit` に（部品の形は WR-M0-4b の資料で決め、資料に無い所は「不明」として D-xxx）（PLAN:129-131、SPEC:123）｜担当 writer-engine｜検証 `cargo test -p ppew-wml comments` — 済み（`comments.rs`。表示・追加・返信・解決・削除と範囲・本文。保存も済み: `save/comments.rs`。元からあるコメントの本文の変更だけ Unsupported）
 - [x] **WR-M4-3b** T02 コメントの吹き出しと一覧の画面（閲覧モードでは表示だけ）（SPEC:100・123・141）｜担当 writer-ui｜検証 `cargo test -p ppew-writer comments_ui` — 済み（`comments_ui.rs`。追加・返信・解決・削除・一覧、閲覧モードは表示だけ）
 - [x] **WR-M4-4a** T03 目次の作成と「更新」（見出しとページ番号）・フィールドの更新（PLAN:133-135、SPEC:124）｜担当 writer-engine｜検証 `cargo test -p ppew-wml toc`、`cargo test -p ppew-wml fields` — 済み（`toc.rs`。目次の挿入・更新はスタイル TOCn の通常段落、フィールド更新。フィールド更新の保存は Unsupported）
@@ -310,7 +310,7 @@
 - [x] **WR-M4-5a** T04 脚注と文末脚注の追加・入れ替えで番号の振り直し（ページの下への配置は WR-M1-6a）（PLAN:137-139、SPEC:125）｜担当 writer-engine｜検証 `cargo test -p ppew-wml footnotes` — 済み（`notes.rs`。追加・削除・移動、番号は参照順。保存は既存の脚注の追加に footnoteRef と上付きを足した）
 - [x] **WR-M4-5b** T04 脚注の挿入と編集の画面（SPEC:125）｜担当 writer-ui｜検証 `cargo test -p ppew-writer footnotes_ui` — 済み（`footnotes_ui.rs`。脚注・文末脚注の挿入と削除。本文の書き換えは ppew-wml に操作が無い）
 - [x] **WR-M4-6a** T05 Markdown の書き出し（AC-018 の要素を Markdown に、書けない書式の一覧を返す、.md → 保存 → 開き直しで内容が同じ）（PLAN:141-143、SPEC:127）｜担当 writer-engine｜検証 `cargo test -p ppew-wml markdown_roundtrip` — 済み（`save_text.rs` の `markdown_losses` と記号の逃がし）。**残り: リンク・画像は読み込みで URL を持たない（WR-M2-3 の読み込み側）ので .md の上書きで消える。モデルにリンクを足す手順が要る**
-- [ ] **WR-M4-6b** T05 .md で保存する前の「Markdown にできない書式は消えます（〇〇）」の確認（SPEC:127・150）｜担当 writer-ui｜検証 `cargo test -p ppew-writer markdown_save`
+- [x] **WR-M4-6b** T05 .md で保存する前の「Markdown にできない書式は消えます（〇〇）」の確認（SPEC:127・150）｜担当 writer-ui｜検証 `cargo test -p ppew-writer markdown_save` — 済み（`markdown_save.rs`。保存・別名保存で確認、自動保存は未了承の間止める）
 - [ ] **WR-M4-6m**（D-052）Markdown の書き出しの mutants（ファイルを書く所）｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <6a で変えたファイル>`
 - [ ] **WR-M4-7a** M4 の検証（check.sh・CHECKS）。Word での見え方は手動確認待ち｜担当 grader｜検証 `bash scripts/check.sh`
 - [ ] **WR-M4-7b** M4 の版（G-11=A）｜担当 lead｜検証 `python3 scripts/project_check.py`
@@ -327,11 +327,13 @@
 - [x] **WR-M5-1f**（AC-005）元の zip が無い文書（.doc・.rtf・.txt・.md・新しい文書）から新しい .docx を書く（D-061 の形）（SPEC:113・156、WD-09）｜担当 writer-engine｜検証 `cargo test -p ppew-wml save_new`
 - [x] **WR-M5-1g**（AC-005・019）.txt と .md のそのままの保存（.txt は元の文字コードのまま、置き換えて読んだものは断る＝D-065）（SPEC:113・156）｜担当 writer-engine｜検証 `cargo test -p ppew-wml save_text`
 - [ ] **WR-M5-1m**（D-052）保存の mutants: 1a〜1g で変えたファイル → missed を writer-engine へ（印の無い missed 0 で済み）｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <1a〜1g で変えたファイル>`
+- [x] **WR-M5-1n** 変更履歴の見せ方つきの配置 `page_display::layout_body_view(doc, vertical, RevisionView)`（挿入の下線・削除の取り消し線。縦書き・脚注は線なし）。writer-ui は `PageView::new` から呼ぶ（`layout_body` は「変更後」のまま）｜担当 writer-engine
+- [x] **WR-M5-1o** `Editor::set_note_text`（脚注本文の書き換え・1歩で戻る・既存脚注も保存）／.md のリンク・画像の行き先を `Run::md_link` に持ち書き戻す（画像は読まない）／変更履歴の記録: 段落をまたぐ削除（段落ごとの取り消し線）・貼り付け（貼った文字を挿入の印）。Enter・段落の結合は印のモデルが無く記録しない｜担当 writer-engine
 - [x] **WR-M5-1x** 外部ツールでの確認: 書いた .docx を unzip と XML の整形式の検査で読み返す（python-docx を入れるかは A-4）。Word で修復ダイアログが出ないかは手動確認待ち（SPEC:128、CLAUDE.md 8章「外部ツールでも確かめる」）｜担当 grader
 - [x] **WR-M5-2a** T02 自動保存（2秒）・控え（最新10個・30日）・一時ファイルに書いて差し替え（ppew-ui の `files`＝D-059・D-067。.doc・.rtf は上書きせず自動保存を止める）（PLAN:151-154、SPEC:129・157）｜担当 writer-ui｜検証 `cargo test -p ppew-writer autosave_atomic`
 - [x] **WR-M5-2b** T02 外での変更を3秒以内に知らせ、選ぶまで自動保存を止める（読み直す／このまま上書き／別名で保存＝D-075、WD-15）。開く・読み直す・閉じる前の確認（D-071・D-073）。.doc・.rtf・.txt の「.docx で別名保存」の問い（WR-M2-2d）（SPEC:133・113）｜担当 writer-ui｜検証 `cargo test -p ppew-writer external_change`
 - [x] **WR-M5-2c** T02 既定アプリ（.docx・.docm・.doc・.rtf・.md）で開く受け口と、登録の手順を `crates/ppew-writer/README.md` に（実行は人間）（PLAN:153、SPEC:133、WD-10）｜担当 writer-ui｜検証 `cargo test -p ppew-writer open_files`
-- [ ] **WR-M5-2d** `scripts/bundle-macos.sh` を Writer にも対応（ダブルクリックで開くための .app。前例 SH-M5-3d）（PLAN:151-153、SPEC:133）｜担当 lead
+- [x] **WR-M5-2d** `scripts/bundle-macos.sh` を Writer にも対応（ダブルクリックで開くための .app。前例 SH-M5-3d）（PLAN:151-153、SPEC:133）｜担当 lead — 済み（`bundle-macos.sh writer`・`crates/ppew-writer/bundle/macos/Info.plist`）
 - [ ] **WR-M5-2m**（D-052）保存の mutants: `crates/ppew-writer/src/autosave.rs`（ppew-ui の files を変えたらそれも、`--test-package ppew-ui,ppew-slides,ppew-sheets,ppew-writer`）｜担当 grader｜検証 `cargo mutants --jobs 1 -f crates/ppew-writer/src/autosave.rs`
 - [ ] **WR-M5-3a** T03 計測: 30pages.docx の開く時間（5回の中央値）・入力から画面反映（95パーセンタイル）・全ページ表示のメモリ（WD-11: POC-003 も AC-029 の 95 パーセンタイルに寄せる）（PLAN:156-158、SPEC:109・137-138）｜担当 perf｜検証 `cargo run -p ppew-writer --release --bin writer-bench-open -- tests/fixtures/30pages.docx`
 - [ ] **WR-M5-3b** T03 3a で基準を超えた所を直す（大きければ a/b/c に分けて書き足す）｜担当 perf（持ち場は依頼で指定）

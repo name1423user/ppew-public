@@ -2,8 +2,9 @@
 
 use ppew_core::display_list::DisplayList;
 use ppew_wml::model::Document;
-use ppew_wml::page_display::{BodyLayout, layout_body, page_display, paginate_body};
+use ppew_wml::page_display::{BodyLayout, layout_body_view, page_display, paginate_body};
 use ppew_wml::pagination::{LaidPage, Placement};
+use ppew_wml::revisions::RevisionView;
 
 /// 1 pt を画面の何ピクセルにするか（96dpi）。shortcut: 拡大縮小は未対応、必要になったら倍率を持たせる。
 pub const PX_PER_PT: f32 = 96.0 / 72.0;
@@ -16,8 +17,9 @@ pub struct PageView {
 }
 
 impl PageView {
-    pub fn new(doc: &Document) -> Self {
-        let body = layout_body(doc);
+    /// `view` は変更履歴の表示の種類（本文の取り消し線・下線・非表示に効く）。
+    pub fn new(doc: &Document, view: RevisionView) -> Self {
+        let body = layout_body_view(doc, false, view);
         let laid = paginate_body(&body);
         Self { body, laid }
     }
@@ -59,7 +61,7 @@ mod tests {
 
     #[test]
     fn first_page_is_a4_in_px() {
-        let v = PageView::new(&Document::new_blank());
+        let v = PageView::new(&Document::new_blank(), RevisionView::AllMarkup);
         assert!(v.page_count() >= 1);
         let d = v.page(0).expect("1ページ目");
         assert!((d.size.width - 595.3).abs() < 1.0);

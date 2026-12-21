@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# PPEW Slides / Sheets / PDF を macOS の .app にまとめる（Slides PLAN M4-T04・AC-022、Sheets SH-M5-3d）。
-# 使い方: bash scripts/bundle-macos.sh [slides|sheets|pdf]   （既定は slides）
-#   → target/release/bundle/PPEW Slides.app / PPEW Sheets.app / PPEW PDF.app
+# PPEW Slides / Sheets / PDF / Writer を macOS の .app にまとめる（Slides PLAN M4-T04・AC-022、Sheets SH-M5-3d、Writer WR-M5-2d）。
+# 使い方: bash scripts/bundle-macos.sh [slides|sheets|pdf|writer]   （既定は slides）
+#   → target/release/bundle/PPEW Slides.app / PPEW Sheets.app / PPEW PDF.app / PPEW Writer.app
 # 署名と /Applications への配置は人間が行う（CLAUDE.md 6章）。手順は README。
 set -euo pipefail
 
@@ -15,8 +15,9 @@ case "${1:-slides}" in
   slides) NAME="PPEW Slides" ;;
   sheets) NAME="PPEW Sheets" ;;
   pdf) NAME="PPEW PDF" ;;
+  writer) NAME="PPEW Writer" ;;
   *)
-    echo "使い方: bash scripts/bundle-macos.sh [slides|sheets|pdf]" >&2
+    echo "使い方: bash scripts/bundle-macos.sh [slides|sheets|pdf|writer]" >&2
     exit 2
     ;;
 esac

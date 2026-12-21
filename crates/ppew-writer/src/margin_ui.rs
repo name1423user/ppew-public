@@ -4,6 +4,7 @@
 // mutants: untested — GPUI の要素の組み立て（決まりは各モジュールでテスト済み）
 
 use gpui::{Context, div, prelude::*, px};
+use ppew_ui::line_input::LineInput;
 use ppew_ui::{button, panel, theme};
 
 use crate::command_palette::Command;
@@ -24,7 +25,37 @@ impl WriterApp {
             }
             Command::ToggleMargin => self.margin_open = !self.margin_open,
             Command::ToggleResolved => self.show_resolved = !self.show_resolved,
-            Command::CycleRevisionView => self.rev_view = revisions_ui::next_view(self.rev_view),
+            Command::CycleRevisionView => {
+                self.rev_view = revisions_ui::next_view(self.rev_view);
+                let v = self.rev_view;
+                if let Some(o) = self.open.as_mut() {
+                    o.refresh(v);
+                }
+            }
+            Command::ToggleTracking => {
+                let author = self.author_name();
+                if let Some(o) = self.open.as_mut() {
+                    let on = o.input.is_tracking();
+                    o.input.set_tracking((!on).then_some(author.as_str()));
+                }
+            }
+            Command::SetAuthor => {
+                self.open_prompt(PromptKind::Author, cx);
+                if let Some(p) = self.prompt.as_mut() {
+                    p.input = LineInput::new(self.author.clone());
+                    p.input.end();
+                }
+            }
+            Command::AcceptAllRevisions => {
+                self.act(cx, |t| {
+                    t.edit_selection(|e, _, _| e.accept_all_revisions());
+                });
+            }
+            Command::RejectAllRevisions => {
+                self.act(cx, |t| {
+                    t.edit_selection(|e, _, _| e.reject_all_revisions());
+                });
+            }
             Command::InsertToc => {
                 let pages = self.page_table();
                 self.act(cx, |t| {
@@ -47,6 +78,16 @@ impl WriterApp {
             _ => return false,
         }
         true
+    }
+
+    /// 作成者名を決める。記録中なら以後の記録にも使う。
+    pub(crate) fn set_author(&mut self, name: String, cx: &mut Context<Self>) {
+        self.author = name.trim().to_string();
+        let author = self.author_name();
+        if let Some(o) = self.open.as_mut().filter(|o| o.input.is_tracking()) {
+            o.input.set_tracking(Some(author.as_str()));
+        }
+        cx.notify();
     }
 
     /// 本文のブロックの位置 → ページ番号（1 始まり）。
@@ -116,9 +157,32 @@ impl WriterApp {
             col = col
                 .child(panel::heading("変更履歴"))
                 .child(panel::hint(revisions_ui::view_label(self.rev_view)));
+            if editable {
+                col = col.child(
+                    panel::row()
+                        .child(self.card_button(
+                            ("rev-acc-all", 0),
+                            "すべて承諾",
+                            cx,
+                            |v, cx| {
+                                v.run_review_command(Command::AcceptAllRevisions, cx);
+                                cx.notify();
+                            },
+                        ))
+                        .child(self.card_button(
+                            ("rev-rej-all", 0),
+                            "すべて却下",
+                            cx,
+                            |v, cx| {
+                                v.run_review_command(Command::RejectAllRevisions, cx);
+                                cx.notify();
+                            },
+                        )),
+                );
+            }
         }
         for (i, b) in revs.into_iter().enumerate() {
-            let block = b.block;
+            let (block, id) = (b.block, b.id);
             col = col.child(
                 button::button(("rev", i))
                     .hover(|s| s.bg(theme::HOVER))
@@ -127,6 +191,21 @@ impl WriterApp {
                     .child(format!("{} {} {}\n{}", b.label, b.author, b.date, b.text))
                     .on_click(cx.listener(move |v, _, _, cx| jump(v, block, cx))),
             );
+            if editable {
+                col = col.child(
+                    panel::row()
+                        .child(self.card_button(("rev-acc", i), "承諾", cx, move |v, cx| {
+                            v.act(cx, |t| {
+                                t.edit_selection(|e, _, _| e.accept_revision(id));
+                            })
+                        }))
+                        .child(self.card_button(("rev-rej", i), "却下", cx, move |v, cx| {
+                            v.act(cx, |t| {
+                                t.edit_selection(|e, _, _| e.reject_revision(id));
+                            })
+                        })),
+                );
+            }
         }
         let cards = comments_ui::cards(doc, self.show_resolved);
         if !cards.is_empty() {

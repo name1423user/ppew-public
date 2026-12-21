@@ -13,6 +13,7 @@ mod footnotes_ui;
 mod image_ui;
 mod inspector;
 mod margin_ui;
+mod markdown_save;
 mod notices;
 mod open_files;
 mod outline;
@@ -72,12 +73,13 @@ struct Open {
     input: TextInput,
     /// `view` を作ったときの `input.rev`。
     shown_rev: u64,
+    shown_view: ppew_wml::revisions::RevisionView,
 }
 
 impl Open {
     fn new(save: Autosave, notices: Notices, input: TextInput) -> Self {
         let doc = input.editor().document();
-        let view = PageView::new(doc);
+        let view = PageView::new(doc, ppew_wml::revisions::RevisionView::AllMarkup);
         Self {
             save,
             notices,
@@ -87,20 +89,22 @@ impl Open {
             prepared: vec![None; view.page_count()],
             view,
             shown_rev: input.rev,
+            shown_view: ppew_wml::revisions::RevisionView::AllMarkup,
             input,
         }
     }
 
     /// 文書が変わっていたらページと見出しを組み直す。shortcut: 全ページをやり直す（WR-M3-2 の差分の組み直しの後で置き換える）。
-    fn refresh(&mut self) {
-        if self.shown_rev == self.input.rev {
+    fn refresh(&mut self, rev_view: ppew_wml::revisions::RevisionView) {
+        if self.shown_rev == self.input.rev && self.shown_view == rev_view {
             return;
         }
         let doc = self.input.editor().document();
-        self.view = PageView::new(doc);
+        self.view = PageView::new(doc, rev_view);
         self.headings = headings(doc);
         self.prepared = vec![None; self.view.page_count()];
         self.shown_rev = self.input.rev;
+        self.shown_view = rev_view;
     }
 }
 
@@ -136,6 +140,12 @@ struct WriterApp {
     margin_open: bool,
     rev_view: ppew_wml::revisions::RevisionView,
     show_resolved: bool,
+    /// .md で保存すると消える書式の確認中（一覧と、別名で保存の行き先）。
+    md_ask: Option<(Vec<String>, Option<PathBuf>)>,
+    /// 「保存する」と答えた失う書式の一覧（同じ内容のあいだは聞かない）。
+    md_confirmed: Vec<String>,
+    /// 変更履歴の作成者名（この起動の間だけ。空なら既定）。
+    author: String,
 }
 
 /// 見出し一覧のドラッグで運ぶもの（一覧の番号と表示名）。
@@ -173,6 +183,9 @@ impl WriterApp {
             margin_open: true,
             rev_view: ppew_wml::revisions::RevisionView::AllMarkup,
             show_resolved: true,
+            md_ask: None,
+            md_confirmed: vec![],
+            author: String::new(),
             table_sel: table_ui::TableSel::default(),
             image_run: None,
             section: 0,
@@ -208,7 +221,13 @@ impl WriterApp {
             return;
         };
         let mut changed = o.save.poll();
-        if o.save.due(o.input.rev, Instant::now()) {
+        let md_ok = markdown_save::needs_confirm(
+            o.save.path(),
+            o.input.editor().document(),
+            &self.md_confirmed,
+        )
+        .is_none();
+        if md_ok && o.save.due(o.input.rev, Instant::now()) {
             o.message = o.save.save(o.input.editor(), o.input.rev).err();
             changed = true;
         }
@@ -274,6 +293,12 @@ impl WriterApp {
         if o.save.path().is_none() {
             return self.save_as(window, cx);
         }
+        if self.ask_md(None, cx) {
+            return;
+        }
+        let Some(o) = self.open.as_mut() else {
+            return;
+        };
         o.message = o.save.save(o.input.editor(), o.input.rev).err();
         cx.notify();
     }
@@ -293,15 +318,48 @@ impl WriterApp {
                 if path.extension().is_none() {
                     path.set_extension("docx");
                 }
-                let _ = this.update(cx, |v, cx| {
-                    if let Some(o) = v.open.as_mut() {
-                        o.message = o.save.save_as(path, o.input.editor(), o.input.rev).err();
-                    }
-                    cx.notify();
-                });
+                let _ = this.update(cx, |v, cx| v.save_to(path, cx));
             }
         })
         .detach();
+    }
+
+    /// .md への保存で消える書式があれば確認の帯を出す（出したら true）。決まりは `markdown_save`。
+    fn ask_md(&mut self, target: Option<PathBuf>, cx: &mut Context<Self>) -> bool {
+        let Some(o) = self.open.as_ref() else {
+            return false;
+        };
+        let path = target.as_deref().or(o.save.path());
+        let found =
+            markdown_save::needs_confirm(path, o.input.editor().document(), &self.md_confirmed);
+        let ask = found.is_some();
+        if let Some(l) = found {
+            self.md_ask = Some((l, target));
+            cx.notify();
+        }
+        ask
+    }
+
+    /// 選んだ先へ別名で保存する（.md なら先に確認）。
+    fn save_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.ask_md(Some(path.clone()), cx) {
+            return;
+        }
+        if let Some(o) = self.open.as_mut() {
+            o.message = o.save.save_as(path, o.input.editor(), o.input.rev).err();
+        }
+        cx.notify();
+    }
+
+    /// 確認で「保存する」: 一覧を了承済みにして、止めていた保存をやり直す。
+    fn confirm_md(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((losses, target)) = self.md_ask.take() {
+            self.md_confirmed = losses;
+            match target {
+                Some(p) => self.save_to(p, cx),
+                None => self.save(window, cx),
+            }
+        }
     }
 
     // mutants: untested — 保存先の選択画面の結果を pdf_export::export に渡すだけ（書き出しは pdf_export でテスト済み）
@@ -370,6 +428,24 @@ impl WriterApp {
                         notice::close_button("ask-cancel", external_change::CANCEL).on_click(
                             cx.listener(|v, _, _, cx| {
                                 v.pending_open = None;
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            );
+        }
+        if let Some((losses, _)) = &self.md_ask {
+            bars.push(
+                notice::bar()
+                    .child(notice::body(markdown_save::message(losses)))
+                    .child(
+                        notice::close_button("md-ok", "保存する")
+                            .on_click(cx.listener(|v, _, w, cx| v.confirm_md(w, cx))),
+                    )
+                    .child(
+                        notice::close_button("md-cancel", external_change::CANCEL).on_click(
+                            cx.listener(|v, _, _, cx| {
+                                v.md_ask = None;
                                 cx.notify();
                             }),
                         ),
@@ -445,7 +521,7 @@ impl WriterApp {
         if let Some(o) = self.open.as_mut() {
             f(&mut o.input);
             o.save.edited(o.input.rev, Instant::now());
-            o.refresh();
+            o.refresh(self.rev_view);
             cx.notify();
         }
     }
@@ -1052,6 +1128,10 @@ impl WriterApp {
         )
     }
 
+    fn author_name(&self) -> String {
+        revisions_ui::author_or_default(&self.author)
+    }
+
     fn status_text(&self) -> String {
         let Some(o) = self.open.as_ref() else {
             return String::new();
@@ -1065,6 +1145,14 @@ impl WriterApp {
         );
         s.push_str(" ・ ");
         s.push_str(o.save.status(o.input.rev).label());
+        s.push_str(" ・ ");
+        s.push_str(&revisions_ui::status_label(
+            o.input
+                .is_tracking()
+                .then_some(self.author_name())
+                .as_deref(),
+            ppew_wml::revisions::list(o.input.editor().document()).len(),
+        ));
         if let Some(why) = o.save.stopped().filter(|w| *w != autosave::MSG_NO_PATH) {
             s.push_str(" ・ ");
             s.push_str(why);
@@ -1161,6 +1249,30 @@ impl WriterApp {
             .child(
                 panel::button("tb-redo", "やり直す")
                     .on_click(cx.listener(|v, _, _, cx| v.act(cx, TextInput::redo))),
+            )
+            .child(
+                panel::button("tb-comment", "コメント")
+                    .on_click(cx.listener(|v, _, w, cx| v.run_command(Command::AddComment, w, cx))),
+            )
+            .child(
+                panel::button("tb-toc", "目次")
+                    .on_click(cx.listener(|v, _, w, cx| v.run_command(Command::InsertToc, w, cx))),
+            )
+            .child(
+                panel::button("tb-footnote", "脚注").on_click(
+                    cx.listener(|v, _, w, cx| v.run_command(Command::InsertFootnote, w, cx)),
+                ),
+            )
+            .child(
+                panel::button(
+                    "tb-track",
+                    if self.open.as_ref().is_some_and(|o| o.input.is_tracking()) {
+                        "履歴を記録中"
+                    } else {
+                        "変更履歴"
+                    },
+                )
+                .on_click(cx.listener(|v, _, w, cx| v.run_command(Command::ToggleTracking, w, cx))),
             )
             .child(
                 panel::button("tb-save", "保存").on_click(cx.listener(|v, _, w, cx| v.save(w, cx))),

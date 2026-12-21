@@ -62,6 +62,8 @@ pub struct TextInput {
     clip: Option<Clip>,
     /// 文書が変わるたびに増える（画面の組み直しをいつするかの目印）。
     pub rev: u64,
+    /// 変更履歴を記録中なら作成者名（編集のたびに現在時刻で `set_tracking` を呼び直す、WR-M4-2b）。
+    track: Option<String>,
 }
 
 fn norm(text: &str) -> String {
@@ -92,6 +94,27 @@ impl TextInput {
             marked: None,
             clip: None,
             rev: 0,
+            track: None,
+        }
+    }
+
+    /// 変更履歴の記録を始める（`Some(作成者名)`）・止める（`None`）。
+    pub fn set_tracking(&mut self, author: Option<&str>) {
+        self.track = author.map(String::from);
+        match author {
+            Some(_) => self.stamp(),
+            None => self.editor.stop_tracking(),
+        }
+    }
+
+    pub fn is_tracking(&self) -> bool {
+        self.track.is_some()
+    }
+
+    /// 記録中なら、いまの時刻で記録の日時を更新する。
+    fn stamp(&mut self) {
+        if let Some(a) = &self.track {
+            self.editor.set_tracking(a, &crate::comments_ui::now());
         }
     }
 
@@ -160,6 +183,7 @@ impl TextInput {
     }
 
     fn do_edit(&mut self, e: Edit) -> bool {
+        self.stamp();
         match self.editor.apply(e) {
             Ok(()) => {
                 self.rev += 1;
@@ -181,6 +205,7 @@ impl TextInput {
             return false;
         }
         let (from, to) = self.selection();
+        self.stamp();
         match f(&mut self.editor, from.block, to.block) {
             Ok(()) => {
                 self.rev += 1;
@@ -396,6 +421,7 @@ impl TextInput {
             }
             return;
         }
+        self.stamp();
         if self.editor.paste_text(h, &text).is_ok() {
             self.rev += 1;
             let lines: Vec<&str> = text.split('\n').collect();
@@ -620,6 +646,7 @@ impl TextInput {
             return;
         };
         let h = self.head;
+        self.stamp();
         match self.editor.paste(h, &c) {
             Ok(()) => {
                 self.rev += 1;
@@ -708,6 +735,21 @@ mod tests {
         t.key(Key::Left, false);
         t.key(Key::Delete, false);
         assert_eq!(t.text(), "ab");
+    }
+
+    #[test]
+    fn tracking_records_typing_with_author_and_stops() {
+        let mut t = blank();
+        t.set_tracking(Some("B"));
+        assert!(t.is_tracking());
+        t.insert("ab");
+        let l = ppew_wml::revisions::list(t.editor().document());
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].mark.author, "B");
+        assert!(!l[0].mark.date.is_empty());
+        t.set_tracking(None);
+        t.insert("c");
+        assert_eq!(ppew_wml::revisions::list(t.editor().document()).len(), 1);
     }
 
     #[test]
