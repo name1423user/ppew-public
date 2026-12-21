@@ -92,7 +92,11 @@ fn parse_table(t: &Node, source: Source, cx: &mut Collect) -> Table {
             },
         })
         .collect();
-    Table { rows, source }
+    Table {
+        rows,
+        layout: Default::default(),
+        source,
+    }
 }
 
 pub(super) fn collect_fonts(root: &Node, out: &mut std::collections::BTreeSet<String>) {

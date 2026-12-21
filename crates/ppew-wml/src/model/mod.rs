@@ -187,6 +187,8 @@ pub struct NewImage {
     /// 大きさ（EMU）。
     pub cx: u64,
     pub cy: u64,
+    /// 折り返し。`None` は行内。
+    pub wrap: Option<Wrap>,
 }
 
 /// ラン内の脚注参照の位置。本文は `Document::footnotes` から `id`・`endnote` で引く。
@@ -318,7 +320,37 @@ pub struct HeaderFooterRef {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Table {
     pub rows: Vec<TableRow>,
+    /// 編集で決める幅・結合・罫線・塗り（読み込みでは入らない。保存は WR-M5 で）。
+    pub layout: TableLayout,
     pub source: Source,
+}
+
+/// 表の見た目の指定。空なら元の XML のまま。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TableLayout {
+    /// 列の幅（twip）。`None` は指定なし。
+    pub col_widths: Vec<Option<u32>>,
+    pub merges: Vec<CellMerge>,
+    /// セルごとの塗り（`RRGGBB`）。
+    pub fills: Vec<(usize, usize, String)>,
+    /// 表全体の罫線。
+    pub border: Option<Border>,
+}
+
+/// 結合したセルの範囲（左上が `row`・`col`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellMerge {
+    pub row: usize,
+    pub col: usize,
+    pub row_span: usize,
+    pub col_span: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Border {
+    /// 太さ（1/8 pt）。0 は罫線なし。
+    pub width: u32,
+    pub color: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
