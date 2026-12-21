@@ -210,14 +210,16 @@ pub(super) fn rpr_inner(
 
 /// フォント名と文字色（`RRGGBB`）。
 type FontColor<'a> = (Option<&'a str>, Option<&'a str>);
+/// 太字・斜体・サイズ。
+type BoldItalicSize = (Option<bool>, Option<bool>, Option<u32>);
 
 /// `rpr_inner` に、フォント名と文字色を足したもの。
 pub(super) fn rpr_inner_run(
     xml: &[u8],
     pfx: &str,
     old: Option<&Raw>,
-    (o, of): ((Option<bool>, Option<bool>, Option<u32>), FontColor),
-    (n, nf): ((Option<bool>, Option<bool>, Option<u32>), FontColor),
+    (o, of): (BoldItalicSize, FontColor),
+    (n, nf): (BoldItalicSize, FontColor),
 ) -> Vec<u8> {
     let groups: Vec<(&[&str], bool, String)> = vec![
         (
