@@ -497,7 +497,10 @@ mod parts {
             .footnotes
             .iter()
             .map(|n| match &n.blocks[0] {
-                Block::Paragraph(p) => (n.id, p.runs[0].text.clone()),
+                Block::Paragraph(p) => (
+                    n.id,
+                    p.runs.iter().map(|r| r.text.as_str()).collect::<String>(),
+                ),
                 _ => panic!(),
             })
             .collect();

@@ -1,6 +1,7 @@
 //! 保存。何も変えない保存は ppew-ooxml の `save_unchanged_to_vec`（全部品を元のまま写す）。
 use ppew_core::package::{Limits, Package, open_package_bytes};
 mod body;
+mod comments;
 mod defs;
 mod new;
 mod parts;
@@ -28,11 +29,6 @@ pub fn roundtrip_bytes(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
 pub fn save_edited(pkg: &Package, ed: &crate::edit::Editor) -> Result<Vec<u8>, SaveError> {
     let doc = ed.document();
     let read = |name: &str| pkg.read_xml_part(name).map_err(|_| SaveError::Broken);
-    if doc.comments != ed.original_comments() {
-        return Err(SaveError::Unsupported(
-            "コメントの追加・返信・解決・削除の保存はまだできません",
-        ));
-    }
     let mut changes = PartChanges::new();
     let mut cx = parts::Ctx::new(Some(pkg), &doc.main_part);
     let main = &doc.main_part;
@@ -57,6 +53,7 @@ pub fn save_edited(pkg: &Package, ed: &crate::edit::Editor) -> Result<Vec<u8>, S
             &doc.sections,
         )?);
     }
+    comments::save_comments(&mut cx, ed, pkg, &mut main_xml)?;
     if let Some(x) = main_xml {
         changes.insert(main.clone(), x);
     }
