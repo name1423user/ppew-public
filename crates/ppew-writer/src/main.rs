@@ -117,6 +117,8 @@ struct WriterApp {
     error: Option<String>,
     outline_open: bool,
     right_open: bool,
+    /// 道具バーの「スタイル▼」の一覧を開いているか。
+    style_menu: bool,
     registry: FontRegistry,
     scroll: ScrollHandle,
     focus: FocusHandle,
@@ -198,6 +200,7 @@ impl WriterApp {
             error: None,
             outline_open: false,
             right_open: false,
+            style_menu: false,
             registry: FontRegistry::default(),
             scroll: ScrollHandle::new(),
         };
@@ -998,6 +1001,42 @@ impl WriterApp {
         if on { b.bg(theme::ACCENT) } else { b }
     }
 
+    /// 道具バーの「スタイル▼」の一覧（段落スタイル。選ぶと当てて閉じる）。
+    fn style_menu_view(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if !self.style_menu || self.reader.on {
+            return None;
+        }
+        let o = self.open.as_ref()?;
+        let (a, _) = o.input.selection();
+        let doc = o.input.editor().document();
+        let choices = styles_ui::choices(doc);
+        let cur = styles_ui::current(doc, a.block);
+        let mut row = panel::row()
+            .flex_none()
+            .px_2()
+            .bg(theme::PANEL)
+            .border_b_1()
+            .border_color(theme::BORDER);
+        for (i, (id, _)) in choices.iter().enumerate() {
+            let on = cur.as_deref() == Some(id.as_str());
+            let id = id.clone();
+            let item = button::button(("tb-style-item", i))
+                .hover(|s| s.bg(theme::HOVER))
+                .px_2()
+                .text_xs()
+                .child(styles_ui::label(&choices, i))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    let id = id.clone();
+                    v.style_menu = false;
+                    v.act(cx, move |t| {
+                        t.edit_selection(|e, a, b| e.apply_style(a, b, Some(&id)));
+                    })
+                }));
+            row = row.child(if on { item.bg(theme::ACCENT) } else { item });
+        }
+        Some(row)
+    }
+
     /// 右パネルの「文字」欄: フォント・大きさ・文字色。選択に当てる（`Edit::SetRunStyle`）。
     fn text_pane(&self, cx: &mut Context<Self>) -> gpui::Div {
         use run_style_ui::{COLORS, Choice, FONTS, SIZE_LABELS, SIZES_PT};
@@ -1316,7 +1355,7 @@ impl WriterApp {
             .and_then(|p| p.file_name())
             .map_or_else(|| "無題".to_string(), |n| n.to_string_lossy().into_owned());
         let toolbar = panel::row()
-            .h(px(ui_layout::TOOLBAR_H))
+            .min_h(px(ui_layout::TOOLBAR_H))
             .flex_none()
             .px_2()
             .bg(theme::PANEL)
@@ -1361,7 +1400,13 @@ impl WriterApp {
             )
             // 閲覧中は「見出し」「閲覧を終える」と検索（reader_bar）だけにする。
             .when(!self.reader.on, |d| {
-                d.child(
+                d.child(panel::button("tb-style", "スタイル▼").on_click(cx.listener(
+                    |v, _, _, cx| {
+                        v.style_menu = !v.style_menu;
+                        cx.notify();
+                    },
+                )))
+                .child(
                     panel::button("tb-bold", "太字")
                         .on_click(cx.listener(|v, _, _, cx| v.act(cx, |t| t.toggle(true)))),
                 )
@@ -1371,20 +1416,12 @@ impl WriterApp {
                 )
                 .child(self.list_button("tb-bullet", "箇条書き", ListKind::Bullet, cx))
                 .child(self.list_button("tb-number", "番号", ListKind::Number, cx))
-                .child(panel::button("tb-lvl-down", "段下げ").on_click(cx.listener(
-                    |v, _, _, cx| {
-                        v.act(cx, |t| {
-                            t.edit_selection(|e, a, b| e.shift_list_level(a, b, 1));
-                        })
-                    },
-                )))
-                .child(
-                    panel::button("tb-lvl-up", "段上げ").on_click(cx.listener(|v, _, _, cx| {
-                        v.act(cx, |t| {
-                            t.edit_selection(|e, a, b| e.shift_list_level(a, b, -1));
-                        })
-                    })),
-                )
+                .child(panel::button("tb-table", "表").on_click(
+                    cx.listener(|v, _, w, cx| v.run_command(Command::InsertTable, w, cx)),
+                ))
+                .child(panel::button("tb-image", "画像").on_click(
+                    cx.listener(|v, _, w, cx| v.run_command(Command::InsertImage, w, cx)),
+                ))
                 .child(
                     panel::button("tb-undo", "元に戻す")
                         .on_click(cx.listener(|v, _, _, cx| v.act(cx, TextInput::undo))),
@@ -1393,19 +1430,6 @@ impl WriterApp {
                     panel::button("tb-redo", "やり直す")
                         .on_click(cx.listener(|v, _, _, cx| v.act(cx, TextInput::redo))),
                 )
-                .child(
-                    panel::button("tb-comment", "コメント").on_click(
-                        cx.listener(|v, _, w, cx| v.run_command(Command::AddComment, w, cx)),
-                    ),
-                )
-                .child(
-                    panel::button("tb-toc", "目次").on_click(
-                        cx.listener(|v, _, w, cx| v.run_command(Command::InsertToc, w, cx)),
-                    ),
-                )
-                .child(panel::button("tb-footnote", "脚注").on_click(
-                    cx.listener(|v, _, w, cx| v.run_command(Command::InsertFootnote, w, cx)),
-                ))
                 .child(
                     panel::button(
                         "tb-track",
@@ -1458,6 +1482,7 @@ impl WriterApp {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .child(toolbar)
+            .children(self.style_menu_view(cx))
             .children(self.reader_bar(cx))
             .children(self.find_bar_view(cx))
             .children(self.prompt_view(cx))
