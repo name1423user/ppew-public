@@ -231,10 +231,10 @@
 - [ ] **WR-M2-1b**（AC-026 の fuzz） `crates/ppew-core/fuzz` に入口 `open_docx_bytes` を足し、`tests/security.rs` の再現ファイルを種に（前例 SH-M5-5s2f）（SPEC:134）｜担当 io｜検証 `cargo +nightly fuzz build open_docx_bytes`
 - [ ] **WR-M2-1c** fuzz を nightly で回して PROGRESS に記録（前例 SH-M5-5s9: `-max_total_time=600 -jobs=1`）（SPEC:134）｜担当 grader｜検証 `cargo +nightly fuzz run open_docx_bytes -- -max_total_time=600 -jobs=1`
 - [ ] **WR-M2-1m**（D-052）読み込みの上限の mutants（1a で変えたファイル）｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <1a で変えたファイル>`
-- [ ] **WR-M2-2a** T01-b .docm: マクロを実行せず、保存後も vbaProject 部品が残る（PLAN:64、SPEC:135）｜担当 writer-engine｜検証 `cargo test -p ppew-wml formats`
+- [x] **WR-M2-2a** T01-b .docm: マクロを実行せず、保存後も vbaProject 部品が残る（PLAN:64、SPEC:135）｜担当 writer-engine｜検証 `cargo test -p ppew-wml formats`
 - [ ] **WR-M2-2b** T01-b .doc を office_oxide で読む（WR-M0-4c の資料に従う。上限つき。先頭バイトで形式を判定＝D-063）（PLAN:64、SPEC:113・134）｜担当 writer-engine｜検証 同上
 - [x] **WR-M2-2c** T01-b .txt（UTF-8・Shift_JIS を encoding_rs で判定。置き換えて読んだファイルの上書きは断る＝D-065）（PLAN:64、SPEC:113）｜担当 writer-engine｜検証 同上
-- [ ] **WR-M2-2d** T01 形式ごとの保存の可否を返す（.doc・.rtf・.txt は「.docx で別名保存を求める」、.txt と .md は「そのまま保存も選べる」。書く仕組みは WR-M5-1f・1g）（SPEC:113、WD-09、A-5）｜担当 writer-engine｜検証 同上
+- [x] **WR-M2-2d** T01 形式ごとの保存の可否を返す（.doc・.rtf・.txt は「.docx で別名保存を求める」、.txt と .md は「そのまま保存も選べる」。書く仕組みは WR-M5-1f・1g）（SPEC:113、WD-09、A-5）｜担当 writer-engine｜検証 同上
 - [ ] **WR-M2-2m**（D-052）2a〜2c の読み込みの mutants｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <2a〜2c で変えたファイル>`
 - [x] **WR-M2-3** T01-c .md を pulldown-cmark で読む（見出し・箇条書き・番号・表・コード・リンク・画像・太字・斜体を対応するスタイルに。リンク先の画像は読まない＝AC-028）（PLAN:64、SPEC:126）｜担当 writer-engine｜検証 `cargo test -p ppew-wml formats`
 - [ ] **WR-M2-3m**（D-052）.md の読み込みの mutants｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <3 で変えたファイル>`
@@ -247,9 +247,9 @@
 - [ ] **WR-M2-6c** T02 見出し一覧（見出しスタイルの段落）をクリックしてその見出しへ移動（AC-024 の表示と移動。ドラッグは WR-M3-9c）（PLAN:68、SPEC:132）｜担当 writer-ui｜検証 `cargo test -p ppew-writer outline`
 - [ ] **WR-M2-7a** T03-a ヘッダーフッター（先頭ページだけ別・奇数偶数で別）をページに描く（PLAN:74、SPEC:119）｜担当 render｜検証 `cargo test -p ppew-wml pagination_match`
 - [ ] **WR-M2-7b** T03-a 画像の文字列の折り返し（行内・四角・前面・背面）をページ割りに反映（PLAN:74、SPEC:118）｜担当 render｜検証 同上
-- [ ] **WR-M2-8a** T03-b フィールドの計算（ページ番号・総ページ数・日付）、それ以外は保存済みの値（PLAN:74、SPEC:124）｜担当 writer-engine｜検証 `cargo test -p ppew-wml fields`
-- [ ] **WR-M2-8b** T03-b 無いフォントの一覧（ppew-core `layout::fonts` の `substitutions`）と「ページ割りがずれる可能性のある機能」の一覧を返す（PLAN:74、SPEC:133・147）｜担当 writer-engine｜検証 `cargo test -p ppew-wml formats`
-- [ ] **WR-M2-8c** T03-b 外部の画像・リンクされたファイル・テンプレートの参照・フィールドの外部参照（INCLUDETEXT など）を読まず、確認したときだけ読む口を用意する。確認なしの読み取りが0件のテスト（PLAN:74、SPEC:136・171）｜担当 writer-engine｜検証 `cargo test -p ppew-wml external_refs`
+- [x] **WR-M2-8a** T03-b フィールドの計算（ページ番号・総ページ数・日付）、それ以外は保存済みの値（PLAN:74、SPEC:124）｜担当 writer-engine｜検証 `cargo test -p ppew-wml fields`
+- [x] **WR-M2-8b** T03-b 無いフォントの一覧（ppew-core `layout::fonts` の `substitutions`）と「ページ割りがずれる可能性のある機能」の一覧を返す（PLAN:74、SPEC:133・147）｜担当 writer-engine｜検証 `cargo test -p ppew-wml formats`
+- [x] **WR-M2-8c** T03-b 外部の画像・リンクされたファイル・テンプレートの参照・フィールドの外部参照（INCLUDETEXT など）を読まず、確認したときだけ読む口を用意する。確認なしの読み取りが0件のテスト（PLAN:74、SPEC:136・171）｜担当 writer-engine｜検証 `cargo test -p ppew-wml external_refs`
 - [ ] **WR-M2-8d** T03-b 通知バー（無いフォント・ずれる可能性・外部参照の確認）の画面（SPEC:147・217。文言は SPEC 5章の推奨）｜担当 writer-ui｜検証 `cargo test -p ppew-writer notices`
 - [ ] **WR-M2-8m**（D-052）8c の外部参照の判定の mutants｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <8c で変えたファイル>`
 - [ ] **WR-M2-9a** T04 PDF 書き出し（ppew-core の `export_pdf`。画面と同じページ割り・文字が検索とコピーできる。pdftotext・pdfinfo で確かめる）（PLAN:77-79、SPEC:130）｜担当 writer-ui｜検証 `cargo test -p ppew-writer pdf_export`
