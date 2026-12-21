@@ -321,9 +321,9 @@
 
 - [x] **WR-M5-1a** T01 文字と書式を変えた段落だけ `document.xml` で書き直す（他の要素は元の XML のまま。WR-M3-1b の Unsupported を外す）（PLAN:147-149、SPEC:128、AC-020(b)）｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test roundtrip`
 - [x] **WR-M5-1b** T01 スタイル・番号の定義の変更の保存（`styles.xml`・`numbering.xml`）（SPEC:116）｜担当 writer-engine｜検証 同上
-- [ ] **WR-M5-1c** T01 表と画像の保存（新しい画像の部品・rels・Content_Types は `save_with_parts_to_vec`＝D-058）（SPEC:117-118）｜担当 writer-engine｜検証 同上
-- [ ] **WR-M5-1d** T01 セクション・ページ設定・ヘッダーフッターの保存（新しいヘッダーフッターの部品を含む）（SPEC:119）｜担当 writer-engine｜検証 同上
-- [ ] **WR-M5-1e** T01 変更履歴・コメント・脚注・目次の保存（コメントと脚注の部品が無かった文書への追加を含む）（SPEC:121-125）｜担当 writer-engine｜検証 同上
+- [x] **WR-M5-1c** T01 表と画像の保存（新しい画像の部品・rels・Content_Types は `save_with_parts_to_vec`＝D-058）（SPEC:117-118）｜担当 writer-engine｜検証 同上
+- [x] **WR-M5-1d** T01 セクション・ページ設定・ヘッダーフッターの保存（新しいヘッダーフッターの部品を含む）（SPEC:119）｜担当 writer-engine｜検証 同上
+- [x] **WR-M5-1e** T01 変更履歴・コメント・脚注・目次の保存（脚注は部品の追加まで。変更履歴・コメント・目次は元のXMLを保つ・消すなら断る。モデルを作る編集は WR-M4-2a・3a・4a の時に保存も足す）（SPEC:121-125）｜担当 writer-engine｜検証 同上
 - [x] **WR-M5-1f**（AC-005）元の zip が無い文書（.doc・.rtf・.txt・.md・新しい文書）から新しい .docx を書く（D-061 の形）（SPEC:113・156、WD-09）｜担当 writer-engine｜検証 `cargo test -p ppew-wml save_new`
 - [ ] **WR-M5-1g**（AC-005・019）.txt と .md のそのままの保存（.txt は元の文字コードのまま、置き換えて読んだものは断る＝D-065）（SPEC:113・156）｜担当 writer-engine｜検証 `cargo test -p ppew-wml save_text`
 - [ ] **WR-M5-1m**（D-052）保存の mutants: 1a〜1g で変えたファイル → missed を writer-engine へ（印の無い missed 0 で済み）｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <1a〜1g で変えたファイル>`

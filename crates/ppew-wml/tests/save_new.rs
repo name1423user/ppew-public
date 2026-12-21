@@ -93,6 +93,43 @@ fn save_new_numbering_and_page_break() {
 #[test]
 fn save_new_refuses_what_it_cannot_write() {
     let mut d = Document::new_blank();
-    d.body.push(Block::Table(Table::default()));
+    d.body.push(Block::Other(Source::default()));
     assert!(save_new(&d).is_err());
+}
+
+#[test]
+fn save_new_with_table_and_image() {
+    let mut d = Document::new_blank();
+    d.body = vec![
+        Block::Table(Table {
+            rows: vec![TableRow {
+                cells: vec![vec![para("a", false)], vec![para("b", true)]],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        Block::Paragraph(Paragraph {
+            runs: vec![Run {
+                new_image: Some(NewImage {
+                    id: 1,
+                    ext: "jpeg".into(),
+                    bytes: vec![1, 2, 3],
+                    cx: 100,
+                    cy: 200,
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    ];
+    let back = load_docx_bytes(save_new(&d).unwrap()).unwrap();
+    let Block::Table(t) = &back.body[0] else {
+        panic!()
+    };
+    assert_eq!(t.rows[0].cells.len(), 2);
+    assert_eq!(back.images.len(), 1);
+    assert_eq!(
+        back.images[0].part.as_deref(),
+        Some("/word/media/ppew_image1.jpeg")
+    );
 }

@@ -4,7 +4,9 @@
 //! 差し替えられた元のブロックを控えて逆操作にする。履歴は 200 回（超えたら古いものを捨てる）。
 //! 保存へ伝える変更箇所は開いた時の本文と比べて決める（全部戻せば保存はバイト単位で同じ）。
 
-use crate::model::{Block, Document, Numbering, ParaProps, Paragraph, Run, Style};
+use crate::model::{
+    Block, Document, Footnote, HeaderFooter, Numbering, ParaProps, Paragraph, Run, Section, Style,
+};
 use std::collections::VecDeque;
 
 pub const UNDO_LIMIT: usize = 200;
@@ -82,6 +84,9 @@ pub struct Editor {
     original: Vec<Block>,
     original_styles: Vec<Style>,
     original_numbering: Numbering,
+    original_sections: Vec<Section>,
+    original_headers_footers: Vec<HeaderFooter>,
+    original_footnotes: Vec<Footnote>,
     undo: VecDeque<Step>,
     redo: Vec<Step>,
 }
@@ -146,6 +151,9 @@ impl Editor {
             original: doc.body.clone(),
             original_styles: doc.styles.clone(),
             original_numbering: doc.numbering.clone(),
+            original_sections: doc.sections.clone(),
+            original_headers_footers: doc.headers_footers.clone(),
+            original_footnotes: doc.footnotes.clone(),
             doc,
             undo: VecDeque::new(),
             redo: Vec::new(),
@@ -184,6 +192,33 @@ impl Editor {
     /// スタイルの定義を置き換える（元に戻す履歴の対象外。保存で `styles.xml` に反映）。
     pub fn set_styles(&mut self, styles: Vec<Style>) {
         self.doc.styles = styles;
+    }
+
+    pub fn original_sections(&self) -> &[Section] {
+        &self.original_sections
+    }
+
+    pub fn original_headers_footers(&self) -> &[HeaderFooter] {
+        &self.original_headers_footers
+    }
+
+    pub fn original_footnotes(&self) -> &[Footnote] {
+        &self.original_footnotes
+    }
+
+    /// 節（ページ設定）を置き換える（履歴の対象外。数は変えられない。保存で `sectPr` に反映）。
+    pub fn set_sections(&mut self, sections: Vec<Section>) {
+        self.doc.sections = sections;
+    }
+
+    /// ヘッダー・フッターを置き換える（履歴の対象外。新しい部品は `source.part` が文書に無い名前）。
+    pub fn set_headers_footers(&mut self, hf: Vec<HeaderFooter>) {
+        self.doc.headers_footers = hf;
+    }
+
+    /// 脚注・文末脚注を置き換える（履歴の対象外。新しい脚注は `source.part` が空）。
+    pub fn set_footnotes(&mut self, notes: Vec<Footnote>) {
+        self.doc.footnotes = notes;
     }
 
     /// 番号の定義を置き換える（履歴の対象外。保存で `numbering.xml` に反映）。

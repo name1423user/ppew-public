@@ -171,7 +171,22 @@ pub struct Run {
     pub italic: bool,
     /// 脚注・文末脚注の参照（`w:footnoteReference`・`w:endnoteReference`）。`id` は `Footnote::id` と対応。
     pub note_ref: Option<NoteRef>,
+    /// 保存で新しく足す行内画像（WR-M5-1c）。読み込んだ画像は入らない（`Document::images`）。
+    pub new_image: Option<NewImage>,
     pub source: Source,
+}
+
+/// 新しく挿入する画像のバイト列。保存で `/word/media/` の部品・rels・Content_Types にする（D-058）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NewImage {
+    /// 文書の中で重ならない番号（部品名・関係の id に使う）。
+    pub id: u32,
+    /// 拡張子（png・jpeg・jpg・gif・bmp）。
+    pub ext: String,
+    pub bytes: Vec<u8>,
+    /// 大きさ（EMU）。
+    pub cx: u64,
+    pub cy: u64,
 }
 
 /// ラン内の脚注参照の位置。本文は `Document::footnotes` から `id`・`endnote` で引く。

@@ -3,13 +3,15 @@
 //! shortcut: 表・画像・ヘッダーフッター・脚注・複数の節は新しい部品に書けないので `Unsupported` で断る
 //! （WR-M5-1c〜1e）。黙って落とさない。
 
-use super::body::paragraph_xml;
+use super::body::blocks_xml;
 use super::defs::{numbering_xml, styles_xml};
+use super::parts::Ctx;
 use super::raw::esc;
 use crate::model::*;
 use ppew_ooxml::SaveError;
 use std::io::Write;
 
+const MAIN: &str = "/word/document.xml";
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const PKG_R: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -36,12 +38,12 @@ fn sect_xml(s: Option<&Section>) -> String {
 pub fn save_new(doc: &Document) -> Result<Vec<u8>, SaveError> {
     let refuse = [
         (
-            doc.body.iter().any(|b| !matches!(b, Block::Paragraph(_))),
-            "表などのある文書は、まだ新しい .docx に保存できません",
+            doc.body.iter().any(|b| matches!(b, Block::Other(_))),
+            "理解しない要素のある文書は、まだ新しい .docx に保存できません",
         ),
         (
             !doc.images.is_empty(),
-            "画像のある文書は、まだ新しい .docx に保存できません",
+            "読み込んだ画像のある文書は、まだ新しい .docx に保存できません",
         ),
         (
             !doc.headers_footers.is_empty() || !doc.footnotes.is_empty(),
@@ -55,12 +57,8 @@ pub fn save_new(doc: &Document) -> Result<Vec<u8>, SaveError> {
     if let Some((_, why)) = refuse.iter().find(|(has, _)| *has) {
         return Err(SaveError::Unsupported(why));
     }
-    let mut body = String::new();
-    for b in &doc.body {
-        if let Block::Paragraph(p) = b {
-            body.push_str(&String::from_utf8_lossy(&paragraph_xml(b"", "w:", p, None)));
-        }
-    }
+    let body =
+        String::from_utf8_lossy(&blocks_xml(b"", "w:", MAIN, &[], &[], &doc.body)?).into_owned();
     let document = format!(
         "{DECL}<w:document xmlns:w=\"{W}\" xmlns:r=\"{R}\"><w:body>{body}{}</w:body></w:document>",
         sect_xml(doc.sections.first())
@@ -106,20 +104,27 @@ pub fn save_new(doc: &Document) -> Result<Vec<u8>, SaveError> {
         }
     );
 
+    let mut parts: ppew_ooxml::PartChanges = [
+        ("/[Content_Types].xml", ct),
+        ("/_rels/.rels", root_rels),
+        (MAIN, document),
+        ("/word/_rels/document.xml.rels", doc_rels),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.into_bytes()))
+    .collect();
+    parts.insert("/word/styles.xml".into(), styles);
+    if let Some(n) = numbering {
+        parts.insert("/word/numbering.xml".into(), n);
+    }
+    let mut cx = Ctx::new(None, MAIN);
+    cx.add_images(&doc.body)?;
+    cx.finish(&mut parts)?;
     let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let opt = zip::write::SimpleFileOptions::default();
-    let mut parts: Vec<(&str, Vec<u8>)> = vec![
-        ("[Content_Types].xml", ct.into_bytes()),
-        ("_rels/.rels", root_rels.into_bytes()),
-        ("word/document.xml", document.into_bytes()),
-        ("word/_rels/document.xml.rels", doc_rels.into_bytes()),
-        ("word/styles.xml", styles),
-    ];
-    if let Some(n) = numbering {
-        parts.push(("word/numbering.xml", n));
-    }
     for (name, data) in parts {
-        z.start_file(name, opt).map_err(SaveError::Zip)?;
+        z.start_file(name.trim_start_matches('/'), opt)
+            .map_err(SaveError::Zip)?;
         z.write_all(&data).map_err(SaveError::Io)?;
     }
     Ok(z.finish().map_err(SaveError::Zip)?.into_inner())
