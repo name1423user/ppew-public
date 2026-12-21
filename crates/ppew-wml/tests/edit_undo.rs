@@ -171,7 +171,8 @@ fn edit_undo_save_fails_without_main_part() {
     }
     let pkg = open_package_bytes(z, &Limits::default()).unwrap();
     let mut e = ed();
-    assert!(ppew_wml::save::save_edited(&pkg, &e).is_ok());
+    // 本文の部品が無い zip は、編集の有無にかかわらず Broken（脚注などの部品を読むため本文が要る）
+    assert!(ppew_wml::save::save_edited(&pkg, &e).is_err());
     e.apply(Edit::InsertText {
         pos: p(0, 0),
         text: "x".into(),
@@ -183,5 +184,5 @@ fn edit_undo_save_fails_without_main_part() {
         Err(SaveError::Broken)
     ));
     e.undo();
-    assert!(ppew_wml::save::save_edited(&pkg, &e).is_ok());
+    assert!(ppew_wml::save::save_edited(&pkg, &e).is_err());
 }
