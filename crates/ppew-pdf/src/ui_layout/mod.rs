@@ -17,8 +17,12 @@ pub const SEARCH_HINT: &str = if cfg!(target_os = "macos") {
 };
 
 pub const START_OPEN: &str = "開く";
+pub const START_OPEN_OTHER: &str = "別のファイルを開く";
 pub const START_MERGE: &str = "結合";
-pub const RECENT_EMPTY: &str = "最近のファイルはありません";
+/// 読み込み中の語（起動・しおり・添付で揃える）。
+pub const LOADING_TEXT: &str = "読み込んでいます…";
+/// ページ画像が来る前の白い矩形に出す印。
+pub const PAGE_PLACEHOLDER: &str = "…";
 
 /// どの入力の経路で扱うか（キーの扱い、中-1・中-2）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,14 +147,17 @@ pub struct SimpleScreen {
     pub text: &'static str,
     pub error: bool,
     pub close_button: bool,
+    /// 「別のファイルを開く」（⌘O と同じ）。
+    pub open_button: bool,
 }
 
 impl SimpleScreen {
     pub fn loading() -> Self {
         Self {
-            text: "開いています…",
+            text: LOADING_TEXT,
             error: false,
-            close_button: false,
+            close_button: true,
+            open_button: false,
         }
     }
     pub fn failed(text: &'static str) -> Self {
@@ -158,6 +165,7 @@ impl SimpleScreen {
             text,
             error: true,
             close_button: true,
+            open_button: true,
         }
     }
 }
@@ -355,9 +363,15 @@ mod tests {
     #[test]
     fn ui_layout_simple_screens() {
         let l = SimpleScreen::loading();
-        assert!(!l.error && !l.close_button);
+        assert!(!l.error && l.close_button && !l.open_button);
+        assert_eq!(l.text, LOADING_TEXT);
+        assert_eq!(
+            crate::navigation::OutlineState::Loading.notice(),
+            Some(LOADING_TEXT)
+        );
+        assert!(!PAGE_PLACEHOLDER.is_empty() && START_OPEN_OTHER != START_OPEN);
         let f = SimpleScreen::failed("x");
-        assert!(f.error && f.close_button && f.text == "x");
+        assert!(f.error && f.close_button && f.open_button && f.text == "x");
     }
 
     #[test]

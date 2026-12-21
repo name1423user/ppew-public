@@ -48,6 +48,9 @@ pub enum Command {
     OpenOutline,
     OpenAttachments,
     ToggleReader,
+    /// 左（一覧）・右（設定）のパネルの開閉（狭い幅のときだけ効く）。
+    ToggleLeft,
+    ToggleRight,
     FirstPage,
     LastPage,
     NextPage,
@@ -320,6 +323,18 @@ pub fn entries() -> Vec<Entry> {
         crate::reader_mode::COMMAND_NAME,
         "reader read-only 読むだけ えつらん",
         sc("⌘⇧R", "Ctrl+Shift+R"),
+    );
+    add(
+        Command::ToggleLeft,
+        "一覧を開閉",
+        "list panel pages left 左 いちらん サイドバー",
+        "",
+    );
+    add(
+        Command::ToggleRight,
+        "設定を開閉",
+        "settings panel right 右 せってい インスペクタ",
+        "",
     );
     add(
         Command::FirstPage,

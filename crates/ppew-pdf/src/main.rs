@@ -2395,6 +2395,12 @@ impl PdfApp {
                     })
                     .child(screen.text),
             )
+            .when(screen.open_button, |d| {
+                d.child(
+                    panel::button("simple-open", ui_layout::START_OPEN_OTHER)
+                        .on_click(cx.listener(|app, _, window, cx| app.pick_and_open(window, cx))),
+                )
+            })
             .when(screen.close_button, |d| {
                 d.child(
                     panel::button("simple-close", "閉じる")
@@ -2450,8 +2456,6 @@ impl PdfApp {
                             .on_click(cx.listener(|app, _, window, cx| app.merge_open(window, cx))),
                     ),
             )
-            .child(panel::heading("最近のファイル"))
-            .child(panel::hint(ui_layout::RECENT_EMPTY))
     }
 
     fn page_area(
@@ -2467,9 +2471,8 @@ impl PdfApp {
             .justify_center()
             .text_color(theme::TEXT_MUTED);
         match &self.state {
-            State::NoFile => base.child("PDF ファイルを引数に指定してください"),
-            // 読み込み中・失敗・パスワードは render が単純な画面にする。
-            State::Loading | State::Locked { .. } | State::Failed(_) => base,
+            // 起動・読み込み中・失敗・パスワードは render が単純な画面にする。
+            State::NoFile | State::Loading | State::Locked { .. } | State::Failed(_) => base,
             State::Ready(v) => {
                 let (vw, _) = self.view_px;
                 let layout = layout.unwrap_or_default();
@@ -2493,6 +2496,13 @@ impl PdfApp {
                     if let Some((_, image)) = v.images.get(&b.page) {
                         page =
                             page.child(img(image.clone()).size_full().object_fit(ObjectFit::Fill));
+                    } else {
+                        page = page
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(theme::TEXT_MUTED)
+                            .child(ui_layout::PAGE_PLACEHOLDER);
                     }
                     let hits = search_ui::page_range(&self.search.hits, b.page);
                     let scale = b.w / v.doc.sizes[b.page].0.max(1.0);
@@ -2674,10 +2684,8 @@ impl PdfApp {
             });
         }
         bar = bar.child(div().flex_1()).child(
-            div()
-                .text_xs()
-                .text_color(theme::TEXT_MUTED)
-                .child(ui_layout::SEARCH_HINT),
+            panel::button("search-hint", ui_layout::SEARCH_HINT)
+                .on_click(cx.listener(|app, _, window, cx| app.toggle_palette(window, cx))),
         );
         if narrow {
             bar = bar.child(panel::button("toggle-right", "設定").on_click(cx.listener(
@@ -2818,7 +2826,7 @@ impl PdfApp {
     fn attachments_list(&self, body: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         use attachments_ui::SaveState;
         let Some(r) = &self.attachments else {
-            return body.child(panel::hint("読み込んでいます…"));
+            return body.child(panel::hint(ui_layout::LOADING_TEXT));
         };
         if let Some(t) = attachments_ui::list_notice(r) {
             return body.child(panel::hint(t));

@@ -22,7 +22,7 @@ fn ctx() -> Ctx {
 
 #[test]
 fn command_palette_finds_in_top3() {
-    let cases: [(&str, Command); 18] = [
+    let cases: [(&str, Command); 20] = [
         ("マーカー", Command::Tool(Tool::Marker)),
         ("ハイライト", Command::Tool(Tool::Marker)),
         ("highlight", Command::Tool(Tool::Marker)),
@@ -36,6 +36,8 @@ fn command_palette_finds_in_top3() {
         ("手書き", Command::Tool(Tool::Ink)),
         ("添付", Command::OpenAttachments),
         ("閲覧", Command::ToggleReader),
+        ("一覧を開閉", Command::ToggleLeft),
+        ("設定を開閉", Command::ToggleRight),
         ("最後", Command::LastPage),
         ("回転", Command::Page(Item::Right)),
         ("ページを削除", Command::Page(Item::Delete)),
@@ -78,6 +80,8 @@ fn command_palette_covers_toolbar_and_panel() {
         Command::OpenOutline,
         Command::OpenAttachments,
         Command::ToggleReader,
+        Command::ToggleLeft,
+        Command::ToggleRight,
         Command::FirstPage,
         Command::LastPage,
         Command::GotoPage,
