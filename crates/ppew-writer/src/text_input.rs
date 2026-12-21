@@ -1,0 +1,792 @@
+//! キャレット・選択・入力・削除・書式・クリップボードの決まり（GPUI なし、WR-M3-3a/3b/3d/3f2）。
+//! 文書の変更はすべて ppew-wml の `Editor` の操作で行い、ここは「どこに何をするか」だけを決める。
+//! shortcut: 位置は文字（char）単位（結合文字の途中にも止まる）、↑↓は行ではなく段落単位
+//! （行の位置は描画側の配置が要るため。クリックでの位置決めと合わせて WR-M3 の後続で）。
+
+use ppew_wml::clipboard::Clip;
+use ppew_wml::edit::{Edit, EditError, Editor, Pos};
+use ppew_wml::model::{Block, Document, ParaProps, Paragraph};
+
+pub const VERTICAL_NOTICE: &str = "縦書きの編集にはまだ対応していません";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    Backspace,
+    Delete,
+    Enter,
+    SelectAll,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Para {
+    /// 行間（1/240 行。240 = 1行）。
+    Line(i32),
+    /// 段落の前・後の間隔（twip）。
+    Before(u32),
+    After(u32),
+    /// 左インデントを twip だけ増減（0 未満にはしない）。
+    IndentBy(i32),
+    PageBreakBefore(bool),
+}
+
+pub struct TextInput {
+    editor: Editor,
+    anchor: Pos,
+    head: Pos,
+    vertical: bool,
+    /// 画面に出す一言（縦書きで編集を断ったときなど）。
+    pub notice: Option<String>,
+    /// 変換中の文字（IME）の範囲 `(始め, 終わり)`。同じ段落の中だけ。
+    marked: Option<(Pos, Pos)>,
+    /// 最後にコピー・切り取りした書式つきの断片（OS には文字だけ渡すため）。
+    clip: Option<Clip>,
+}
+
+fn norm(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace(['\r', '\u{2028}', '\u{2029}'], "\n")
+        .chars()
+        .filter(|c| *c == '\n' || *c == '\t' || !c.is_control())
+        .collect()
+}
+
+impl TextInput {
+    pub fn new(doc: Document, vertical: bool) -> Self {
+        let first = doc
+            .body
+            .iter()
+            .position(|b| matches!(b, Block::Paragraph(_)))
+            .unwrap_or(0);
+        let p = Pos {
+            block: first,
+            offset: 0,
+        };
+        Self {
+            editor: Editor::new(doc),
+            anchor: p,
+            head: p,
+            vertical,
+            notice: vertical.then(|| VERTICAL_NOTICE.to_string()),
+            marked: None,
+            clip: None,
+        }
+    }
+
+    /// ⌘N・起動画面の「新しい文書」（WR-M3-3f2）。保存先は無い。
+    pub fn new_blank() -> Self {
+        Self::new(Document::new_blank(), false)
+    }
+
+    pub fn editor(&self) -> &Editor {
+        &self.editor
+    }
+
+    pub fn head(&self) -> Pos {
+        self.head
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.anchor != self.head
+    }
+
+    pub fn selection(&self) -> (Pos, Pos) {
+        (self.anchor.min(self.head), self.anchor.max(self.head))
+    }
+
+    pub fn is_composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
+    fn len(&self, block: usize) -> usize {
+        match self.editor.document().body.get(block) {
+            Some(Block::Paragraph(p)) => p.runs.iter().map(|r| r.text.chars().count()).sum(),
+            _ => 0,
+        }
+    }
+
+    fn is_para(&self, block: usize) -> bool {
+        matches!(
+            self.editor.document().body.get(block),
+            Some(Block::Paragraph(_))
+        )
+    }
+
+    fn prev_para(&self, block: usize) -> Option<usize> {
+        (0..block).rev().find(|&b| self.is_para(b))
+    }
+
+    fn next_para(&self, block: usize) -> Option<usize> {
+        (block + 1..self.editor.document().body.len()).find(|&b| self.is_para(b))
+    }
+
+    /// 編集してよいか。だめなら理由を `notice` に出す。
+    fn allowed(&mut self) -> bool {
+        if self.vertical {
+            self.notice = Some(VERTICAL_NOTICE.to_string());
+        }
+        !self.vertical
+    }
+
+    fn fail(&mut self, e: EditError) {
+        self.notice = Some(e.to_string());
+    }
+
+    fn put(&mut self, p: Pos) {
+        self.anchor = p;
+        self.head = p;
+    }
+
+    fn do_edit(&mut self, e: Edit) -> bool {
+        match self.editor.apply(e) {
+            Ok(()) => true,
+            Err(e) => {
+                self.fail(e);
+                false
+            }
+        }
+    }
+
+    /// 選択を消してキャレットを始めに置く。選択が無ければ何もしない。
+    fn delete_selection(&mut self) -> bool {
+        if !self.has_selection() {
+            return true;
+        }
+        let (from, to) = self.selection();
+        if self.do_edit(Edit::DeleteRange { from, to }) {
+            self.put(from);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn key(&mut self, key: Key, shift: bool) {
+        self.notice = self.vertical.then(|| VERTICAL_NOTICE.to_string());
+        if self.is_composing() {
+            return;
+        }
+        match key {
+            Key::Backspace | Key::Delete | Key::Enter => {
+                if self.allowed() {
+                    self.edit_key(key);
+                }
+            }
+            _ => self.move_key(key, shift),
+        }
+    }
+
+    fn move_key(&mut self, key: Key, shift: bool) {
+        let h = self.head;
+        let to = match key {
+            Key::Left if !shift && self.has_selection() => self.selection().0,
+            Key::Right if !shift && self.has_selection() => self.selection().1,
+            Key::Left if h.offset > 0 => Pos {
+                offset: h.offset - 1,
+                ..h
+            },
+            Key::Left => self.prev_para(h.block).map_or(h, |b| Pos {
+                block: b,
+                offset: self.len(b),
+            }),
+            Key::Right if h.offset < self.len(h.block) => Pos {
+                offset: h.offset + 1,
+                ..h
+            },
+            Key::Right => self.next_para(h.block).map_or(h, |b| Pos {
+                block: b,
+                offset: 0,
+            }),
+            Key::Up => self
+                .prev_para(h.block)
+                .map_or(Pos { offset: 0, ..h }, |b| Pos {
+                    block: b,
+                    offset: h.offset.min(self.len(b)),
+                }),
+            Key::Down => self.next_para(h.block).map_or(
+                Pos {
+                    offset: self.len(h.block),
+                    ..h
+                },
+                |b| Pos {
+                    block: b,
+                    offset: h.offset.min(self.len(b)),
+                },
+            ),
+            Key::Home => Pos { offset: 0, ..h },
+            Key::End => Pos {
+                offset: self.len(h.block),
+                ..h
+            },
+            Key::SelectAll => {
+                let last = (0..self.editor.document().body.len())
+                    .rev()
+                    .find(|&b| self.is_para(b))
+                    .unwrap_or(0);
+                let first = (0..=last).find(|&b| self.is_para(b)).unwrap_or(0);
+                self.anchor = Pos {
+                    block: first,
+                    offset: 0,
+                };
+                self.head = Pos {
+                    block: last,
+                    offset: self.len(last),
+                };
+                return;
+            }
+            _ => h,
+        };
+        self.head = to;
+        if !shift {
+            self.anchor = to;
+        }
+    }
+
+    fn edit_key(&mut self, key: Key) {
+        if self.has_selection() {
+            if key == Key::Enter {
+                if self.delete_selection() {
+                    self.split();
+                }
+            } else {
+                self.delete_selection();
+            }
+            return;
+        }
+        let h = self.head;
+        match key {
+            Key::Enter => self.split(),
+            Key::Backspace if h.offset > 0 => {
+                let from = Pos {
+                    offset: h.offset - 1,
+                    ..h
+                };
+                if self.do_edit(Edit::DeleteRange { from, to: h }) {
+                    self.put(from);
+                }
+            }
+            Key::Backspace => {
+                if let Some(b) = self.prev_para(h.block) {
+                    let from = Pos {
+                        block: b,
+                        offset: self.len(b),
+                    };
+                    // 間に表などがあれば段落どうしは結ばない。
+                    if b + 1 == h.block && self.do_edit(Edit::DeleteRange { from, to: h }) {
+                        self.put(from);
+                    }
+                }
+            }
+            Key::Delete if h.offset < self.len(h.block) => {
+                let to = Pos {
+                    offset: h.offset + 1,
+                    ..h
+                };
+                self.do_edit(Edit::DeleteRange { from: h, to });
+            }
+            Key::Delete => {
+                if let Some(b) = self.next_para(h.block)
+                    && b == h.block + 1
+                {
+                    self.do_edit(Edit::DeleteRange {
+                        from: h,
+                        to: Pos {
+                            block: b,
+                            offset: 0,
+                        },
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn split(&mut self) {
+        let h = self.head;
+        if self.do_edit(Edit::SplitParagraph { pos: h }) {
+            self.put(Pos {
+                block: h.block + 1,
+                offset: 0,
+            });
+        }
+    }
+
+    /// 確定した文字の入力（選択があれば置き換える）。
+    pub fn insert(&mut self, text: &str) {
+        if !self.allowed() {
+            return;
+        }
+        if !self.delete_selection() {
+            return;
+        }
+        self.insert_at_head(text);
+    }
+
+    fn insert_at_head(&mut self, text: &str) {
+        let text = norm(text);
+        if text.is_empty() {
+            return;
+        }
+        let h = self.head;
+        if !text.contains('\n') {
+            if self.do_edit(Edit::InsertText {
+                pos: h,
+                text: text.clone(),
+            }) {
+                self.put(Pos {
+                    offset: h.offset + text.chars().count(),
+                    ..h
+                });
+            }
+            return;
+        }
+        if self.editor.paste_text(h, &text).is_ok() {
+            let lines: Vec<&str> = text.split('\n').collect();
+            let last = lines.last().map_or(0, |l| l.chars().count());
+            self.put(Pos {
+                block: h.block + lines.len() - 1,
+                offset: last,
+            });
+        } else {
+            self.notice = Some(EditError::TooLarge.to_string());
+        }
+    }
+
+    /// 変換中の文字（IME）。前の変換中の文字は置き換える。空文字で消す。
+    pub fn set_marked(&mut self, text: &str) {
+        if !self.allowed() {
+            return;
+        }
+        if let Some((from, to)) = self.marked.take() {
+            if self.do_edit(Edit::DeleteRange { from, to }) {
+                self.put(from);
+            }
+        } else if !self.delete_selection() {
+            return;
+        }
+        let text: String = norm(text).replace('\n', "");
+        if text.is_empty() {
+            return;
+        }
+        let from = self.head;
+        self.insert_at_head(&text);
+        self.marked = Some((from, self.head));
+    }
+
+    /// 変換の確定（`text` があればそれに置き換える）。
+    pub fn commit(&mut self, text: &str) {
+        if let Some((from, to)) = self.marked.take() {
+            if self.do_edit(Edit::DeleteRange { from, to }) {
+                self.put(from);
+            }
+        } else if !self.delete_selection() {
+            return;
+        }
+        if self.allowed() {
+            self.insert_at_head(text);
+        }
+    }
+
+    pub fn undo(&mut self) {
+        if self.editor.undo() {
+            self.fix_caret();
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if self.editor.redo() {
+            self.fix_caret();
+        }
+    }
+
+    /// 元に戻したあと、キャレットが文書の外に出ないように寄せる。
+    fn fix_caret(&mut self) {
+        self.marked = None;
+        for p in [&mut self.anchor, &mut self.head] {
+            let n = self.editor.document().body.len();
+            p.block = p.block.min(n.saturating_sub(1));
+        }
+        let (a, h) = (self.anchor, self.head);
+        self.anchor.offset = a.offset.min(self.len(a.block));
+        self.head.offset = h.offset.min(self.len(h.block));
+    }
+
+    // ---- 書式（WR-M3-3b。いまのモデルで持てる 太字・斜体・段落の書式だけ） ----
+
+    fn selected_all(&self, f: impl Fn(&ppew_wml::model::Run) -> bool) -> bool {
+        let (from, to) = self.selection();
+        self.editor
+            .copy(from, to)
+            .is_ok_and(|c| c.paras.iter().flat_map(|p| &p.runs).all(f))
+    }
+
+    pub fn is_bold(&self) -> bool {
+        self.has_selection() && self.selected_all(|r| r.bold)
+    }
+
+    pub fn is_italic(&self) -> bool {
+        self.has_selection() && self.selected_all(|r| r.italic)
+    }
+
+    /// 選択範囲の太字・斜体を切り替える（全部そうなら外す、そうでなければ付ける）。
+    pub fn toggle(&mut self, bold: bool) {
+        if !self.allowed() || !self.has_selection() {
+            return;
+        }
+        let on = !(if bold {
+            self.is_bold()
+        } else {
+            self.is_italic()
+        });
+        let (from, to) = self.selection();
+        self.do_edit(Edit::SetRunFormat {
+            from,
+            to,
+            bold: bold.then_some(on),
+            italic: (!bold).then_some(on),
+        });
+    }
+
+    /// 選択（無ければキャレット）にかかる段落すべてに段落の書式を当てる。
+    pub fn set_para(&mut self, what: Para) {
+        if !self.allowed() {
+            return;
+        }
+        let (from, to) = self.selection();
+        for b in from.block..=to.block {
+            let Some(Block::Paragraph(Paragraph { props, .. })) =
+                self.editor.document().body.get(b)
+            else {
+                continue;
+            };
+            let mut props: ParaProps = props.clone();
+            match what {
+                Para::Line(v) => {
+                    props.line = Some((v, props.line.map_or(Default::default(), |l| l.1)))
+                }
+                Para::Before(v) => props.before = Some(v),
+                Para::After(v) => props.after = Some(v),
+                Para::IndentBy(d) => {
+                    props.left = Some(props.left.unwrap_or(0).saturating_add(d).max(0));
+                }
+                Para::PageBreakBefore(on) => props.page_break_before = Some(on),
+            }
+            if !self.do_edit(Edit::SetParaProps { block: b, props }) {
+                return;
+            }
+        }
+    }
+
+    // ---- クリップボード（WR-M3-3d） ----
+
+    /// コピー。OS に渡す文字を返す（選択が無ければ `None`）。
+    pub fn copy(&mut self) -> Option<String> {
+        if !self.has_selection() {
+            return None;
+        }
+        let (from, to) = self.selection();
+        match self.editor.copy(from, to) {
+            Ok(c) => {
+                let t = c.plain_text();
+                self.clip = Some(c);
+                Some(t)
+            }
+            Err(e) => {
+                self.fail(e);
+                None
+            }
+        }
+    }
+
+    pub fn cut(&mut self) -> Option<String> {
+        if !self.allowed() {
+            return None;
+        }
+        let t = self.copy()?;
+        self.delete_selection();
+        Some(t)
+    }
+
+    /// 貼り付け。`os_text` は OS のクリップボードの文字。自分がコピーした文字と同じなら書式つき、
+    /// `plain_only`（⇧⌘V）や他のアプリの文字なら文字だけ。
+    pub fn paste(&mut self, os_text: Option<&str>, plain_only: bool) {
+        let Some(text) = os_text else { return };
+        if !self.allowed() || !self.delete_selection() {
+            return;
+        }
+        let clip = self
+            .clip
+            .clone()
+            .filter(|c| !plain_only && c.plain_text() == text);
+        let Some(c) = clip else {
+            self.insert_at_head(text);
+            return;
+        };
+        let h = self.head;
+        match self.editor.paste(h, &c) {
+            Ok(()) => {
+                let n = c.paras.len();
+                let last: usize = c
+                    .paras
+                    .last()
+                    .map_or(0, |p| p.runs.iter().map(|r| r.text.chars().count()).sum());
+                self.put(Pos {
+                    block: h.block + n.saturating_sub(1),
+                    offset: if n == 1 { h.offset + last } else { last },
+                });
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
+    /// 本文の文字（段落ごとに改行）。テストと状態表示用。
+    pub fn text(&self) -> String {
+        self.editor
+            .document()
+            .body
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) => {
+                    Some(p.runs.iter().map(|r| r.text.as_str()).collect::<String>())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+#[cfg(test)]
+mod text_input {
+    use super::*;
+
+    fn blank() -> TextInput {
+        TextInput::new_blank()
+    }
+
+    #[test]
+    fn type_move_delete() {
+        let mut t = blank();
+        t.insert("あいう");
+        assert_eq!(t.head().offset, 3);
+        t.key(Key::Left, false);
+        t.key(Key::Backspace, false);
+        assert_eq!(t.text(), "あう");
+        assert_eq!(t.head().offset, 1);
+        t.key(Key::Delete, false);
+        assert_eq!(t.text(), "あ");
+        t.key(Key::Home, false);
+        t.key(Key::End, true);
+        assert!(t.has_selection());
+        t.insert("x");
+        assert_eq!(t.text(), "x");
+    }
+
+    #[test]
+    fn enter_and_join_paragraphs() {
+        let mut t = blank();
+        t.insert("ab");
+        t.key(Key::Left, false);
+        t.key(Key::Enter, false);
+        assert_eq!(t.text(), "a\nb");
+        assert_eq!(
+            t.head(),
+            Pos {
+                block: 1,
+                offset: 0
+            }
+        );
+        t.key(Key::Backspace, false);
+        assert_eq!(t.text(), "ab");
+        assert_eq!(
+            t.head(),
+            Pos {
+                block: 0,
+                offset: 1
+            }
+        );
+        t.key(Key::Enter, false);
+        t.key(Key::Left, false);
+        t.key(Key::Delete, false);
+        assert_eq!(t.text(), "ab");
+    }
+
+    #[test]
+    fn select_all_and_undo() {
+        let mut t = blank();
+        t.insert("a\nbc");
+        assert_eq!(t.text(), "a\nbc");
+        t.key(Key::SelectAll, false);
+        assert_eq!(
+            t.selection(),
+            (
+                Pos {
+                    block: 0,
+                    offset: 0
+                },
+                Pos {
+                    block: 1,
+                    offset: 2
+                }
+            )
+        );
+        t.key(Key::Backspace, false);
+        assert_eq!(t.text(), "");
+        t.undo();
+        assert_eq!(t.text(), "a\nbc");
+        t.redo();
+        assert_eq!(t.text(), "");
+    }
+
+    #[test]
+    fn up_down_left_right_edges() {
+        let mut t = blank();
+        t.insert("abc\nd");
+        t.key(Key::Up, false);
+        assert_eq!(
+            t.head(),
+            Pos {
+                block: 0,
+                offset: 1
+            }
+        );
+        t.key(Key::Down, false);
+        assert_eq!(
+            t.head(),
+            Pos {
+                block: 1,
+                offset: 1
+            }
+        );
+        t.key(Key::Left, false);
+        t.key(Key::Left, false);
+        assert_eq!(
+            t.head(),
+            Pos {
+                block: 0,
+                offset: 3
+            }
+        );
+        t.key(Key::Right, false);
+        assert_eq!(
+            t.head(),
+            Pos {
+                block: 1,
+                offset: 0
+            }
+        );
+        t.key(Key::Left, true);
+        assert!(t.has_selection());
+        t.key(Key::Right, false);
+        assert!(!t.has_selection());
+    }
+
+    #[test]
+    fn ime_marked_then_commit() {
+        let mut t = blank();
+        t.set_marked("か");
+        t.set_marked("かん");
+        assert_eq!(t.text(), "かん");
+        assert!(t.is_composing());
+        t.key(Key::Backspace, false); // 変換中はキーで消さない
+        assert_eq!(t.text(), "かん");
+        t.commit("漢");
+        assert_eq!(t.text(), "漢");
+        assert!(!t.is_composing());
+        assert_eq!(t.head().offset, 1);
+    }
+
+    #[test]
+    fn vertical_is_not_editable() {
+        let mut t = TextInput::new(Document::new_blank(), true);
+        assert_eq!(t.notice.as_deref(), Some(VERTICAL_NOTICE));
+        t.insert("a");
+        t.key(Key::Enter, false);
+        t.paste(Some("x"), false);
+        assert_eq!(t.text(), "");
+        assert!(!t.editor().is_modified());
+    }
+
+    #[test]
+    fn bold_italic_and_para_format() {
+        let mut t = blank();
+        t.insert("abc");
+        t.toggle(true); // 選択なしは何もしない
+        t.key(Key::Home, false);
+        t.key(Key::End, true);
+        assert!(!t.is_bold());
+        t.toggle(true);
+        assert!(t.is_bold() && !t.is_italic());
+        t.toggle(true);
+        assert!(!t.is_bold());
+        t.toggle(false);
+        assert!(t.is_italic());
+        t.set_para(Para::After(120));
+        t.set_para(Para::IndentBy(-50));
+        t.set_para(Para::IndentBy(420));
+        t.set_para(Para::Line(360));
+        t.set_para(Para::PageBreakBefore(true));
+        let Some(Block::Paragraph(p)) = t.editor().document().body.first() else {
+            panic!("段落");
+        };
+        assert_eq!(p.props.after, Some(120));
+        assert_eq!(p.props.left, Some(420));
+        assert_eq!(p.props.line.map(|l| l.0), Some(360));
+        assert_eq!(p.props.page_break_before, Some(true));
+    }
+
+    #[test]
+    fn clipboard_copy_cut_paste() {
+        let mut t = blank();
+        t.insert("abc");
+        t.key(Key::Home, false);
+        t.key(Key::Right, true);
+        t.toggle(true);
+        assert_eq!(t.copy().as_deref(), Some("a"));
+        t.key(Key::End, false);
+        let s = t.copy(); // 選択なし
+        assert_eq!(s, None);
+        t.paste(Some("a"), false); // 自分のコピー: 書式つき
+        assert_eq!(t.text(), "abca");
+        t.key(Key::Left, true);
+        assert!(t.is_bold());
+        t.key(Key::Left, false); // 太字の a の前（直前は c）
+        t.paste(Some("a"), true); // 文字だけ: 書式は直前の文字と同じ
+        t.key(Key::Left, true);
+        assert!(!t.is_bold());
+        assert_eq!(t.text(), "abcaa");
+        t.key(Key::Home, false);
+        t.key(Key::Right, true);
+        assert_eq!(t.cut().as_deref(), Some("a"));
+        assert_eq!(t.text(), "bcaa");
+        t.paste(Some("x\r\ny\u{c}"), false); // 他のアプリ: 改行は段落、制御文字は落とす
+        assert_eq!(t.text(), "x\nybcaa");
+        assert_eq!(
+            t.head(),
+            Pos {
+                block: 1,
+                offset: 1
+            }
+        );
+        t.paste(None, false);
+        assert_eq!(t.text(), "x\nybcaa");
+    }
+
+    #[test]
+    fn new_document_is_blank_a4_and_unmodified() {
+        let t = TextInput::new_blank();
+        assert_eq!(t.text(), "");
+        assert!(!t.editor().is_modified());
+        let d = t.editor().document();
+        assert_eq!(
+            d.sections.first().and_then(|s| s.page_size),
+            Some((11906, 16838))
+        );
+        assert!(t.notice.is_none());
+    }
+}
