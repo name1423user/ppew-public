@@ -216,10 +216,10 @@
 - [x] **WR-M1-5b** T02-c ページをまたぐ表の分割と見出し行の繰り返し（PLAN:40、SPEC:117）｜担当 render｜検証 同上
 - [x] **WR-M1-6a** T02-d 脚注をそのページの下に置く（本文の行を押し出す）（PLAN:40、SPEC:125）｜担当 render｜検証 同上
 - [x] **WR-M1-6b** T02-d 段組み（2段・3段）とセクションごとのページ設定（PLAN:40、SPEC:119）｜担当 render｜検証 同上
-- [ ] **WR-M1-6c** T02-d JSON との比較テスト `pagination_match`（見本が無ければ WR-M1-3b の仮の期待値で回す）（PLAN:40-41）｜担当 render｜検証 `cargo test -p ppew-wml pagination_match`、`PPEW_FIXTURES=~/ppew-fixtures/writer cargo test -p ppew-wml pagination_match`
+- [x] **WR-M1-6c** T02-d JSON との比較テスト `pagination_match`（見本が無ければ WR-M1-3b の仮の期待値で回す）（PLAN:40-41）｜担当 render｜検証 `cargo test -p ppew-wml pagination_match`、`PPEW_FIXTURES=~/ppew-fixtures/writer cargo test -p ppew-wml pagination_match`
 - [x] **WR-M1-7a** T03 何も変えない保存: 全部品がバイト単位で同じ、変更履歴・コメント・目次・フィールド・脚注の部品と XML 要素が残る（`save_unchanged_to_vec`）（PLAN:43-46、SPEC:67、AC-020(a)）｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test roundtrip`、`PPEW_FIXTURES=~/ppew-fixtures/writer cargo test -p ppew-wml --test roundtrip`
 - [ ] **WR-M1-7m**（D-052）保存の mutants: `crates/ppew-wml/src/save/` → missed を writer-engine へ｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f 'crates/ppew-wml/src/save/*.rs'`
-- [ ] **WR-M1-8a** T04 ページ割りの結果から ppew-core の描画命令の一覧（`DisplayList`）を作る。1ページ目を先に返し、残りは後から（描画の中身を UI に書かない。CLAUDE.md 3章）（PLAN:48-51）｜担当 render｜検証 `cargo test -p ppew-wml page_display`
+- [x] **WR-M1-8a** T04 ページ割りの結果から ppew-core の描画命令の一覧（`DisplayList`）を作る。1ページ目を先に返し、残りは後から（描画の中身を UI に書かない。CLAUDE.md 3章）（PLAN:48-51）｜担当 render｜検証 `cargo test -p ppew-wml page_display`
 - [ ] **WR-M1-8b** T04 ページを描く画面（ppew-ui の canvas、D-053）。1ページ目を最優先で出し、後ろのページは入力を止めずに後から（PLAN:48-51、SPEC:68）｜担当 writer-ui｜検証 `cargo test -p ppew-writer page_view`
 - [ ] **WR-M1-8c** T04 開く時間の計測 `writer-bench-open`（WD-12、G-12）。5回の中央値を出す（SPEC:109）（PLAN:52）｜担当 perf｜検証 `cargo run -p ppew-writer --release --bin writer-bench-open -- tests/fixtures/30pages.docx`
 - [ ] 🛑 **WR-M1-9** T05 PoC の判定（実物の見本が無ければ仮の判定。D-039 の形で POC-001〜003 を個別に記録）。不合格なら原因を分類して「PoC の不合格」の既定の答え（RM:582-583）で進む。M1 の版（G-11=A）（PLAN:54-57）｜担当 lead（判定の前に advisor）｜検証 `python3 scripts/project_check.py`

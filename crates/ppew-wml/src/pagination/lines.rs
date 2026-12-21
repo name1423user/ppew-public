@@ -10,6 +10,7 @@ use parley::{
 };
 
 use crate::model::Run;
+use ppew_core::display_list::Glyph;
 
 static BUNDLED_FONT: &[u8] = include_bytes!("../../../../assets/fonts/NotoSansJP-wght.ttf");
 const FAMILY: &str = "Noto Sans JP";
@@ -102,6 +103,59 @@ pub fn layout_runs(
     width_pt: f32,
     fmt: &ParaFormat,
 ) -> ParaLines {
+    layout(fonts, runs, size_pt, width_pt, fmt, false).0
+}
+
+/// 配置済みのグリフ 1 まとまり（同じ書式）。位置は行の左端・ベースラインからの相対。
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlyphRun {
+    pub text: String,
+    pub size: f32,
+    pub bold: bool,
+    pub italic: bool,
+    pub glyphs: Vec<Glyph>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LineGlyphs {
+    /// 行の上端からベースラインまでの高さ（pt）。
+    pub baseline: f32,
+    pub runs: Vec<GlyphRun>,
+}
+
+/// 行の分け方（`ParaLines`）と、描画用のグリフ。ページに置く位置は含まない。
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlyphLayout {
+    pub para: ParaLines,
+    pub lines: Vec<LineGlyphs>,
+}
+
+/// `layout_runs` と同じ行分けに、各行のグリフを付ける（画面・PDF 用。AS-004）。
+pub fn layout_glyphs(
+    fonts: &mut Fonts,
+    runs: &[Run],
+    size_pt: f32,
+    width_pt: f32,
+    fmt: &ParaFormat,
+) -> GlyphLayout {
+    let (para, lines) = layout(fonts, runs, size_pt, width_pt, fmt, true);
+    GlyphLayout { para, lines }
+}
+
+/// 同梱フォント（全ページで共有する 1 つのデータ）。
+pub fn bundled_font_data() -> Arc<[u8]> {
+    static D: std::sync::OnceLock<Arc<[u8]>> = std::sync::OnceLock::new();
+    D.get_or_init(|| Arc::from(BUNDLED_FONT)).clone()
+}
+
+fn layout(
+    fonts: &mut Fonts,
+    runs: &[Run],
+    size_pt: f32,
+    width_pt: f32,
+    fmt: &ParaFormat,
+    want_glyphs: bool,
+) -> (ParaLines, Vec<LineGlyphs>) {
     let text: String = runs.iter().map(|r| r.text.as_str()).collect();
     let mut b = fonts
         .layout_cx
@@ -133,6 +187,7 @@ pub fn layout_runs(
         ranges: vec![],
         break_after: vec![],
     };
+    let mut glyph_lines = vec![];
     for (i, line) in layout.lines().enumerate() {
         let natural = line.metrics().line_height;
         out.heights.push(match fmt.line_spacing {
@@ -145,6 +200,57 @@ pub fn layout_runs(
             out.break_after.push(i);
         }
         out.ranges.push(r);
+        if want_glyphs {
+            glyph_lines.push(line_glyphs(&line, &text, runs, size_pt));
+        }
+    }
+    (out, glyph_lines)
+}
+
+fn line_glyphs(line: &parley::Line<'_, ()>, text: &str, runs: &[Run], size_pt: f32) -> LineGlyphs {
+    let m = line.metrics();
+    let mut out = LineGlyphs {
+        baseline: m.baseline - m.block_min_coord,
+        runs: vec![],
+    };
+    for item in line.items() {
+        let parley::PositionedLayoutItem::GlyphRun(gr) = item else {
+            continue;
+        };
+        let run = gr.run();
+        let range = run.text_range();
+        let glyphs: Vec<parley::layout::Glyph> = gr.positioned_glyphs().collect();
+        if glyphs.is_empty() {
+            continue;
+        }
+        // 1 グリフ = 1 クラスターとみなす（shortcut: 合字・結合文字は範囲がずれる）。
+        let mut cl = run.visual_clusters();
+        let mut out_g = Vec::with_capacity(glyphs.len());
+        for g in &glyphs {
+            let r = cl.next().map_or(range.end..range.end, |c| c.text_range());
+            out_g.push(Glyph {
+                id: g.id,
+                x: g.x,
+                y: g.y - m.baseline,
+                advance: g.advance,
+                text_range: r.start - range.start..r.end - range.start,
+            });
+        }
+        // 太字・斜体は元のラン（バイト位置）から調べる。
+        let (mut at, mut bold, mut italic) = (0, false, false);
+        for r in runs {
+            if (at..at + r.text.len()).contains(&range.start) {
+                (bold, italic) = (r.bold, r.italic);
+            }
+            at += r.text.len();
+        }
+        out.runs.push(GlyphRun {
+            text: text.get(range).unwrap_or_default().to_string(),
+            size: size_pt,
+            bold,
+            italic,
+            glyphs: out_g,
+        });
     }
     out
 }

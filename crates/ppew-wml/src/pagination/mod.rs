@@ -6,6 +6,9 @@ mod lines;
 mod pages;
 mod sections;
 
-pub use lines::{Fonts, LineSpacing, ParaFormat, ParaLines, layout_runs};
+pub use lines::{
+    Fonts, GlyphLayout, GlyphRun, LineGlyphs, LineSpacing, ParaFormat, ParaLines,
+    bundled_font_data, layout_glyphs, layout_runs,
+};
 pub use pages::{Block, Note, Page, Placement, RowItem, paginate, paginate_with_notes};
 pub use sections::{LaidPage, SectionFlow, paginate_sections};

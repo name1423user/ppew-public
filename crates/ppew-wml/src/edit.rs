@@ -1,0 +1,335 @@
+//! 編集の操作と元に戻す・やり直す（PLAN writer M3-T01、AC-025。形は Sheets の D-043 と同じ）。
+//!
+//! すべての編集は「本文の `at` から `remove` 個のブロックを `with` に差し替える」に落とし、
+//! 差し替えられた元のブロックを控えて逆操作にする。履歴は 200 回（超えたら古いものを捨てる）。
+//! 保存へ伝える変更箇所は開いた時の本文と比べて決める（全部戻せば保存はバイト単位で同じ）。
+
+use crate::model::{Block, Document, ParaProps, Paragraph, Run};
+use std::collections::VecDeque;
+
+pub const UNDO_LIMIT: usize = 200;
+/// 貼り付けられる文字数の上限。
+pub const PASTE_MAX_CHARS: usize = 1_000_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Pos {
+    /// 本文（`Document::body`）のブロックの位置。
+    pub block: usize,
+    /// 段落の中の文字（char）の位置。
+    pub offset: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditError {
+    NoSuchBlock,
+    NotParagraph,
+    OutOfRange,
+    TooLarge,
+}
+
+impl std::fmt::Display for EditError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            EditError::NoSuchBlock => "その位置に段落がありません",
+            EditError::NotParagraph => "段落でない所は編集できません",
+            EditError::OutOfRange => "範囲が正しくありません",
+            EditError::TooLarge => "大きすぎて貼り付けられません",
+        })
+    }
+}
+
+impl std::error::Error for EditError {}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Edit {
+    /// 改行を含めない（段落は `SplitParagraph`）。
+    InsertText {
+        pos: Pos,
+        text: String,
+    },
+    /// `from`〜`to`（`to` は含めない）を消す。段落をまたぐと前後がつながる。
+    DeleteRange {
+        from: Pos,
+        to: Pos,
+    },
+    /// ランの書式。`None` は変えない。
+    SetRunFormat {
+        from: Pos,
+        to: Pos,
+        bold: Option<bool>,
+        italic: Option<bool>,
+    },
+    SetParaProps {
+        block: usize,
+        props: ParaProps,
+    },
+    SplitParagraph {
+        pos: Pos,
+    },
+    /// ブロックの差し替え（貼り付けと逆操作の土台）。
+    Replace {
+        at: usize,
+        remove: usize,
+        with: Vec<Block>,
+    },
+}
+
+type Step = (usize, usize, Vec<Block>);
+
+#[derive(Debug, Clone)]
+pub struct Editor {
+    doc: Document,
+    original: Vec<Block>,
+    undo: VecDeque<Step>,
+    redo: Vec<Step>,
+}
+
+pub(crate) fn char_len(runs: &[Run]) -> usize {
+    runs.iter().map(|r| r.text.chars().count()).sum()
+}
+
+fn byte_idx(s: &str, n: usize) -> usize {
+    s.char_indices().nth(n).map_or(s.len(), |(i, _)| i)
+}
+
+/// `offset` の位置にランの境目を作り、その境目の直後のランの位置を返す。
+fn split_runs(runs: &mut Vec<Run>, offset: usize) -> usize {
+    let mut acc = 0;
+    for i in 0..runs.len() {
+        let l = runs[i].text.chars().count();
+        if offset == acc {
+            return i;
+        }
+        if offset < acc + l {
+            let at = byte_idx(&runs[i].text, offset - acc);
+            let mut tail = runs[i].clone();
+            tail.text = runs[i].text.split_off(at);
+            runs.insert(i + 1, tail);
+            return i + 1;
+        }
+        acc += l;
+    }
+    runs.len()
+}
+
+pub(crate) fn slice_runs(runs: &[Run], a: usize, b: usize) -> Vec<Run> {
+    let mut v = runs.to_vec();
+    let j = split_runs(&mut v, b);
+    v.truncate(j);
+    let i = split_runs(&mut v, a);
+    v.drain(..i);
+    v
+}
+
+fn insert_text(runs: &mut Vec<Run>, offset: usize, text: &str) {
+    let mut acc = 0;
+    for r in runs.iter_mut() {
+        let l = r.text.chars().count();
+        if offset <= acc + l {
+            let at = byte_idx(&r.text, offset - acc);
+            r.text.insert_str(at, text);
+            return;
+        }
+        acc += l;
+    }
+    runs.push(Run {
+        text: text.to_string(),
+        ..Default::default()
+    });
+}
+
+impl Editor {
+    pub fn new(doc: Document) -> Self {
+        Editor {
+            original: doc.body.clone(),
+            doc,
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+        }
+    }
+
+    pub fn document(&self) -> &Document {
+        &self.doc
+    }
+
+    pub fn into_document(self) -> Document {
+        self.doc
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// 開いた時から本文が変わっているか。
+    pub fn is_modified(&self) -> bool {
+        self.doc.body != self.original
+    }
+
+    /// 開いた時と違うブロックの位置。ブロックの数が変わっていれば `None`（構造が変わった）。
+    pub fn changed_blocks(&self) -> Option<Vec<usize>> {
+        if self.doc.body.len() != self.original.len() {
+            return None;
+        }
+        Some(
+            (0..self.original.len())
+                .filter(|&i| self.doc.body[i] != self.original[i])
+                .collect(),
+        )
+    }
+
+    pub(crate) fn para(&self, block: usize) -> Result<&Paragraph, EditError> {
+        match self.doc.body.get(block) {
+            Some(Block::Paragraph(p)) => Ok(p),
+            Some(_) => Err(EditError::NotParagraph),
+            None => Err(EditError::NoSuchBlock),
+        }
+    }
+
+    fn checked(&self, pos: Pos) -> Result<&Paragraph, EditError> {
+        let p = self.para(pos.block)?;
+        if pos.offset > char_len(&p.runs) {
+            return Err(EditError::OutOfRange);
+        }
+        Ok(p)
+    }
+
+    /// `from`〜`to` の段落ごとの `(ブロック, 始め, 終わり)`。
+    pub(crate) fn spans(
+        &self,
+        from: Pos,
+        to: Pos,
+    ) -> Result<Vec<(usize, usize, usize)>, EditError> {
+        self.checked(from)?;
+        self.checked(to)?;
+        if from > to {
+            return Err(EditError::OutOfRange);
+        }
+        (from.block..=to.block)
+            .map(|b| {
+                let len = char_len(&self.para(b)?.runs);
+                let s = if b == from.block { from.offset } else { 0 };
+                let e = if b == to.block { to.offset } else { len };
+                Ok((b, s, e))
+            })
+            .collect()
+    }
+
+    pub fn apply(&mut self, edit: Edit) -> Result<(), EditError> {
+        let step = self.plan(edit)?;
+        self.run(step)
+    }
+
+    fn plan(&self, edit: Edit) -> Result<Step, EditError> {
+        let one = |b: usize, p: Paragraph| (b, 1, vec![Block::Paragraph(p)]);
+        Ok(match edit {
+            Edit::InsertText { pos, text } => {
+                let mut p = self.checked(pos)?.clone();
+                insert_text(&mut p.runs, pos.offset, &text);
+                one(pos.block, p)
+            }
+            Edit::DeleteRange { from, to } => {
+                let spans = self.spans(from, to)?;
+                let mut p = self.para(from.block)?.clone();
+                let last = self.para(to.block)?;
+                p.runs = slice_runs(&p.runs, 0, from.offset);
+                p.runs
+                    .extend(slice_runs(&last.runs, to.offset, char_len(&last.runs)));
+                if to.block > from.block {
+                    p.fields.extend(last.fields.iter().cloned());
+                }
+                (from.block, spans.len(), vec![Block::Paragraph(p)])
+            }
+            Edit::SetRunFormat {
+                from,
+                to,
+                bold,
+                italic,
+            } => {
+                let spans = self.spans(from, to)?;
+                let mut with = Vec::new();
+                for (b, s, e) in &spans {
+                    let mut p = self.para(*b)?.clone();
+                    let j = split_runs(&mut p.runs, *e);
+                    let i = split_runs(&mut p.runs, *s);
+                    for r in p.runs.iter_mut().take(j).skip(i) {
+                        r.bold = bold.unwrap_or(r.bold);
+                        r.italic = italic.unwrap_or(r.italic);
+                    }
+                    with.push(Block::Paragraph(p));
+                }
+                (from.block, spans.len(), with)
+            }
+            Edit::SetParaProps { block, props } => {
+                let mut p = self.para(block)?.clone();
+                p.props = props;
+                one(block, p)
+            }
+            Edit::SplitParagraph { pos } => {
+                let p = self.checked(pos)?;
+                let mut left = p.clone();
+                let mut right = p.clone();
+                left.runs = slice_runs(&p.runs, 0, pos.offset);
+                right.runs = slice_runs(&p.runs, pos.offset, char_len(&p.runs));
+                right.fields.clear();
+                right.source = Default::default();
+                (
+                    pos.block,
+                    1,
+                    vec![Block::Paragraph(left), Block::Paragraph(right)],
+                )
+            }
+            Edit::Replace { at, remove, with } => (at, remove, with),
+        })
+    }
+
+    /// 差し替えて、逆操作を履歴に積む。
+    pub(crate) fn run(&mut self, (at, remove, with): Step) -> Result<(), EditError> {
+        let inv = self.splice(at, remove, with)?;
+        self.redo.clear();
+        if self.undo.len() == UNDO_LIMIT {
+            self.undo.pop_front();
+        }
+        self.undo.push_back(inv);
+        Ok(())
+    }
+
+    fn splice(&mut self, at: usize, remove: usize, with: Vec<Block>) -> Result<Step, EditError> {
+        let end = at.checked_add(remove).ok_or(EditError::OutOfRange)?;
+        if end > self.doc.body.len() {
+            return Err(EditError::OutOfRange);
+        }
+        let n = with.len();
+        let old: Vec<Block> = self.doc.body.splice(at..end, with).collect();
+        Ok((at, n, old))
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some((at, n, old)) = self.undo.pop_back() else {
+            return false;
+        };
+        match self.splice(at, n, old) {
+            Ok(inv) => {
+                self.redo.push(inv);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some((at, n, old)) = self.redo.pop() else {
+            return false;
+        };
+        match self.splice(at, n, old) {
+            Ok(inv) => {
+                self.undo.push_back(inv);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}

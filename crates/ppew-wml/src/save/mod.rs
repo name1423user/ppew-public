@@ -12,3 +12,14 @@ pub fn roundtrip_bytes(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     let pkg = open_package_bytes(bytes, &Limits::default()).map_err(|e| e.to_string())?;
     save_unchanged(&pkg).map_err(|e| e.to_string())
 }
+
+/// 編集した文書の保存。変えていなければ元のまま写す。変えた本文を書く部分は WR-M5-1a まで無いので、
+/// 黙って落とさず `Unsupported` を返す。
+pub fn save_edited(pkg: &Package, ed: &crate::edit::Editor) -> Result<Vec<u8>, SaveError> {
+    if ed.is_modified() {
+        return Err(SaveError::Unsupported(
+            "本文の編集の保存にはまだ対応していません",
+        ));
+    }
+    save_unchanged(pkg)
+}
