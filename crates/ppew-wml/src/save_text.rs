@@ -3,7 +3,8 @@
 //! .txt は開いた時の文字コード・改行・末尾の改行を保って書く。読めない文字を置き換えて読んだ
 //! ものと、その文字コードで書けない文字を含むものは断る（元の文字が失われるため。D-065）。
 //! .md は段落・見出し・箇条書き・太字・斜体・表を Markdown で書く。
-//! shortcut: Markdown の記号のエスケープはしない（本文に `*` や `#` があるとそのまま出る）。必要になったら足す。
+//! Markdown の記号は `\` で逃がす（WR-M4-6a）。書けない書式の一覧は `markdown_losses`。
+//! shortcut: 段落の先頭の空白（4つ以上でコードになる）と、ラン内の改行（`\n`）は逃がさない。
 
 use crate::formats::decode_text;
 use crate::model::*;
@@ -133,9 +134,39 @@ pub fn save_txt(
     encode(&join(&lines, fmt), fmt.encoding)
 }
 
+/// 本文の文字を Markdown の記号として読まれないようにする。
+fn md_escape(t: &str) -> String {
+    let mut s = String::with_capacity(t.len());
+    for c in t.chars() {
+        if matches!(c, '\\' | '*' | '_' | '`' | '[' | ']' | '<' | '>' | '&') {
+            s.push('\\');
+        }
+        s.push(c);
+    }
+    s
+}
+
+/// 行の先頭で見出し・箇条書き・引用・番号・区切り線に読まれる記号を逃がす（普通の段落だけ）。
+fn md_line_start(t: String) -> String {
+    let digits = t.chars().take_while(char::is_ascii_digit).count();
+    if digits > 0 && matches!(t[digits..].chars().next(), Some('.' | ')')) {
+        return format!("{}\\{}", &t[..digits], &t[digits..]);
+    }
+    if t.starts_with(['#', '-', '+', '=', '~']) {
+        return format!("\\{t}");
+    }
+    t
+}
+
 fn md_runs(p: &Paragraph) -> String {
+    let code = p.style_id.as_deref() == Some("Code");
     let mut s = String::new();
     for r in &p.runs {
+        let text = if code {
+            r.text.clone()
+        } else {
+            md_escape(&r.text)
+        };
         let m = match (r.bold, r.italic) {
             (true, true) => "***",
             (true, false) => "**",
@@ -143,9 +174,9 @@ fn md_runs(p: &Paragraph) -> String {
             _ => "",
         };
         if m.is_empty() || r.text.trim().is_empty() {
-            s.push_str(&r.text);
+            s.push_str(&text);
         } else {
-            s.push_str(&format!("{m}{}{m}", r.text));
+            s.push_str(&format!("{m}{text}{m}"));
         }
     }
     s
@@ -189,7 +220,7 @@ fn md_lines(doc: &Document) -> Vec<String> {
                         format!("{}{mark} {text}", "  ".repeat(r.level as usize))
                     }
                     _ if p.style_id.as_deref() == Some("Code") => format!("    {text}"),
-                    _ => text,
+                    _ => md_line_start(text),
                 };
                 out.push(line);
             }
@@ -221,4 +252,87 @@ pub fn save_md(doc: &Document, replaced: bool) -> Result<Vec<u8>, SaveTextError>
         return Err(SaveTextError::Replaced);
     }
     Ok(format!("{}\n", md_lines(doc).join("\n")).into_bytes())
+}
+
+fn lose_in(blocks: &[Block], out: &mut std::collections::BTreeSet<&'static str>) {
+    for b in blocks {
+        match b {
+            Block::Paragraph(p) => {
+                let head = p
+                    .style_id
+                    .as_deref()
+                    .is_some_and(|s| s.strip_prefix("Heading").is_some_and(|n| n.len() == 1));
+                if !matches!(p.style_id.as_deref(), None | Some("Normal" | "Code")) && !head {
+                    out.insert("段落のスタイル");
+                }
+                if p.props != ParaProps::default() {
+                    out.insert("段落の間隔・インデント・改ページ");
+                }
+                if !p.images.is_empty() || p.runs.iter().any(|r| r.new_image.is_some()) {
+                    out.insert("画像");
+                }
+                if !p.fields.is_empty() {
+                    out.insert("フィールド（ページ番号・目次など）");
+                }
+                if !p.revisions.is_empty() {
+                    out.insert("変更履歴");
+                }
+                if p.runs.iter().any(|r| r.note_ref.is_some()) {
+                    out.insert("脚注の参照");
+                }
+                if p.runs.iter().any(|r| r.text.contains('\u{c}')) {
+                    out.insert("改ページ");
+                }
+            }
+            Block::Table(t) => {
+                if t.layout != TableLayout::default() {
+                    out.insert("表の幅・結合・罫線・塗り");
+                }
+                for c in t.rows.iter().flat_map(|r| &r.cells) {
+                    if c.iter()
+                        .filter(|b| matches!(b, Block::Paragraph(_)))
+                        .count()
+                        > 1
+                    {
+                        out.insert("セルの中の段落（1行にまとまります）");
+                    }
+                    if c.iter().any(|b| matches!(b, Block::Table(_))) {
+                        out.insert("表の中の表");
+                    }
+                    lose_in(c, out);
+                }
+            }
+            Block::Other(_) => {
+                out.insert("図形などの要素");
+            }
+        }
+    }
+}
+
+/// Markdown にできない書式の一覧（保存前の「消えます（〇〇）」の確認に使う。重複なし・並びは固定）。
+/// .md を開いただけの文書では空になる。
+pub fn markdown_losses(doc: &Document) -> Vec<String> {
+    let mut out = std::collections::BTreeSet::new();
+    lose_in(&doc.body, &mut out);
+    if !doc.images.is_empty() {
+        out.insert("画像");
+    }
+    if !doc.footnotes.is_empty() {
+        out.insert("脚注・文末脚注");
+    }
+    if !doc.comments.is_empty() {
+        out.insert("コメント");
+    }
+    if !doc.headers_footers.is_empty() {
+        out.insert("ヘッダー・フッター");
+    }
+    if doc.sections.len() > 1
+        || doc
+            .sections
+            .iter()
+            .any(|s| s.columns > 1 || s.landscape || s.title_pg || s.vertical)
+    {
+        out.insert("ページ設定（段・向き・セクション）");
+    }
+    out.into_iter().map(String::from).collect()
 }

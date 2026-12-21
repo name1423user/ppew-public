@@ -1,0 +1,115 @@
+//! WR-M4-6a: Markdown の書き出し（記号の逃がし・書けない書式の一覧・.md → 保存 → 開き直し）。
+use ppew_wml::formats::load_markdown_bytes;
+use ppew_wml::model::*;
+use ppew_wml::save_text::{markdown_losses, save_md};
+
+fn plain(t: &str) -> Block {
+    Block::Paragraph(Paragraph {
+        runs: vec![Run {
+            text: t.into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+}
+
+fn text_of(b: &Block) -> String {
+    match b {
+        Block::Paragraph(p) => p.runs.iter().map(|r| r.text.as_str()).collect(),
+        _ => String::new(),
+    }
+}
+
+#[test]
+fn markdown_roundtrip_special_characters_stay_literal() {
+    let texts = [
+        "a*b_c",
+        "[x](y)",
+        "# 見出しではない",
+        "- 箇条書きではない",
+        "1. 番号ではない",
+        "`code`",
+        "<b>tag</b>",
+        "a & b &amp; c",
+        "back\\slash",
+        "> 引用ではない",
+        "+ plus",
+        "---",
+        "===",
+        "2) 括弧",
+        "日本語の**文**",
+    ];
+    let mut d = Document::new_blank();
+    d.body = texts.iter().map(|t| plain(t)).collect();
+    let md = save_md(&d, false).unwrap();
+    let back = load_markdown_bytes(&md).unwrap();
+    let got: Vec<String> = back.doc.body.iter().map(text_of).collect();
+    assert_eq!(got, texts);
+    for b in &back.doc.body {
+        let Block::Paragraph(p) = b else { panic!() };
+        assert!(p.style_id.is_none() && p.numbering.is_none());
+    }
+}
+
+#[test]
+fn markdown_roundtrip_code_paragraph_is_not_escaped() {
+    let src = "    a*b_c\n";
+    let l = load_markdown_bytes(src.as_bytes()).unwrap();
+    let out = String::from_utf8(save_md(&l.doc, false).unwrap()).unwrap();
+    assert!(out.contains("a*b_c") && !out.contains("\\*"));
+    let again = load_markdown_bytes(out.as_bytes()).unwrap();
+    assert_eq!(again.doc.body, l.doc.body);
+}
+
+#[test]
+fn markdown_roundtrip_losses_list() {
+    let l = load_markdown_bytes(
+        "# 見出し\n\n本文 **太**\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n".as_bytes(),
+    )
+    .unwrap();
+    assert!(markdown_losses(&l.doc).is_empty());
+
+    let mut d = l.doc.clone();
+    d.comments.push(Comment::default());
+    d.headers_footers.push(HeaderFooter {
+        kind: HeaderFooterKind::Header,
+        scope: HeaderFooterScope::Default,
+        blocks: vec![],
+        source: Source::default(),
+    });
+    if let Block::Paragraph(p) = &mut d.body[1] {
+        p.props.before = Some(120);
+        p.revisions.push(RevisionMark {
+            id: 1,
+            kind: RevisionKind::Insert,
+            author: "A".into(),
+            date: "d".into(),
+            start: 0,
+            end: 1,
+            text: "本".into(),
+            old_format: None,
+        });
+        p.style_id = Some("Title".into());
+    }
+    if let Block::Table(t) = &mut d.body[2] {
+        t.layout.col_widths = vec![Some(100)];
+    }
+    d.sections.push(Section {
+        landscape: true,
+        ..Default::default()
+    });
+    let v = markdown_losses(&d);
+    for want in [
+        "コメント",
+        "ヘッダー・フッター",
+        "変更履歴",
+        "段落のスタイル",
+        "段落の間隔・インデント・改ページ",
+        "表の幅・結合・罫線・塗り",
+        "ページ設定（段・向き・セクション）",
+    ] {
+        assert!(v.iter().any(|x| x == want), "{want} がありません: {v:?}");
+    }
+    // 保存はできる（書けない書式は一覧で知らせ、本文は書く）
+    assert!(save_md(&d, false).is_ok());
+}
