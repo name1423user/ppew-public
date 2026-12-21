@@ -1,0 +1,288 @@
+//! 画像の画面の決まり（WR-M3-6b、SPEC:118）。GPUI なし。
+//! 画像のバイト列から大きさを読む（デコードはしない）・本文の幅に収める・つまみの代わりの拡大縮小・折り返しの名前。
+//! shortcut: 描画側から当たりを引けないので、画像は「キャレットのある段落の画像」を矢印で選び、
+//! サイズ変更は右パネルのボタン（つまみのドラッグは WR-M5 以降）。
+
+use ppew_wml::edit::{EditError, Editor};
+use ppew_wml::model::{Block, Document, Wrap};
+
+/// 96 dpi の1画素の EMU。
+pub const EMU_PER_PX: u64 = 9525;
+/// 挿入時に収める最大の幅（6 inch）。
+pub const FIT_WIDTH_EMU: u64 = 914_400 * 6;
+/// 拡大縮小の1歩（%）。
+pub const SCALE_STEP_PCT: u64 = 10;
+/// 読む画像のファイルの上限（`IMAGE_MAX_BYTES` と同じ）。
+pub use ppew_wml::image_edit::IMAGE_MAX_BYTES;
+
+pub const WRAPS: [(&str, Wrap); 5] = [
+    ("行内", Wrap::Inline),
+    ("四角", Wrap::Square),
+    ("上下", Wrap::TopAndBottom),
+    ("前面", Wrap::InFront),
+    ("背面", Wrap::Behind),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageCmd {
+    Bigger,
+    Smaller,
+    /// `WRAPS` の番号。
+    Wrap(usize),
+}
+
+/// 右パネルとコマンド検索に並べる操作（名前・操作）。
+pub const ITEMS: [(&str, ImageCmd); 7] = [
+    ("画像: 拡大", ImageCmd::Bigger),
+    ("画像: 縮小", ImageCmd::Smaller),
+    ("画像: 行内", ImageCmd::Wrap(0)),
+    ("画像: 四角に回り込む", ImageCmd::Wrap(1)),
+    ("画像: 上下に回り込む", ImageCmd::Wrap(2)),
+    ("画像: 文字の前面", ImageCmd::Wrap(3)),
+    ("画像: 文字の背面", ImageCmd::Wrap(4)),
+];
+
+/// 画像の操作を1つ行う。
+pub fn apply(ed: &mut Editor, block: usize, run: usize, cmd: ImageCmd) -> Result<(), EditError> {
+    match cmd {
+        ImageCmd::Bigger => resize_step(ed, block, run, true),
+        ImageCmd::Smaller => resize_step(ed, block, run, false),
+        ImageCmd::Wrap(i) => {
+            let w = WRAPS.get(i).ok_or(EditError::OutOfRange)?.1.clone();
+            ed.set_image_wrap(block, run, w)
+        }
+    }
+}
+
+/// 拡張子から種類を決める（png・jpeg・gif・bmp。それ以外は `None`）。
+pub fn ext_of(path: &std::path::Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some("png"),
+        "jpg" | "jpeg" => Some("jpeg"),
+        "gif" => Some("gif"),
+        "bmp" => Some("bmp"),
+        _ => None,
+    }
+}
+
+fn be16(b: &[u8], i: usize) -> Option<u32> {
+    Some(u32::from(u16::from_be_bytes([*b.get(i)?, *b.get(i + 1)?])))
+}
+
+fn le32(b: &[u8], i: usize) -> Option<u32> {
+    Some(u32::from_le_bytes([
+        *b.get(i)?,
+        *b.get(i + 1)?,
+        *b.get(i + 2)?,
+        *b.get(i + 3)?,
+    ]))
+}
+
+/// 画像の画素の大きさ（幅, 高さ）。ヘッダーだけを読み、読めなければ `None`。
+pub fn pixel_size(ext: &str, b: &[u8]) -> Option<(u32, u32)> {
+    let wh = match ext {
+        "png" if b.starts_with(&[0x89, b'P', b'N', b'G']) => {
+            let (w, h) = (
+                be16(b, 16)? << 16 | be16(b, 18)?,
+                be16(b, 20)? << 16 | be16(b, 22)?,
+            );
+            (w, h)
+        }
+        "gif" if b.starts_with(b"GIF") => (
+            u32::from(u16::from_le_bytes([*b.get(6)?, *b.get(7)?])),
+            u32::from(u16::from_le_bytes([*b.get(8)?, *b.get(9)?])),
+        ),
+        "bmp" if b.starts_with(b"BM") => (le32(b, 18)?, (le32(b, 22)? as i32).unsigned_abs()),
+        "jpeg" if b.starts_with(&[0xFF, 0xD8]) => {
+            let mut i = 2;
+            loop {
+                while *b.get(i)? != 0xFF {
+                    i += 1;
+                }
+                let m = *b.get(i + 1)?;
+                if m == 0xFF {
+                    i += 1;
+                    continue;
+                }
+                // SOF0〜SOF15（DHT・JPG・DAC を除く）に大きさがある。
+                if (0xC0..=0xCF).contains(&m) && ![0xC4, 0xC8, 0xCC].contains(&m) {
+                    break (be16(b, i + 7)?, be16(b, i + 5)?);
+                }
+                if (0xD0..=0xD9).contains(&m) || m == 0x01 {
+                    i += 2;
+                } else {
+                    i += 2 + be16(b, i + 2)? as usize;
+                }
+            }
+        }
+        _ => return None,
+    };
+    (wh.0 > 0 && wh.1 > 0).then_some(wh)
+}
+
+/// 画素の大きさ → 挿入するときの EMU（1画素 = 96 dpi、本文の幅 `FIT_WIDTH_EMU` を超えるなら縦横比を保って収める）。
+pub fn fit_emu(w: u32, h: u32) -> (u64, u64) {
+    let (cx, cy) = (u64::from(w) * EMU_PER_PX, u64::from(h) * EMU_PER_PX);
+    if cx <= FIT_WIDTH_EMU {
+        (cx, cy)
+    } else {
+        (FIT_WIDTH_EMU, (cy * FIT_WIDTH_EMU / cx).max(1))
+    }
+}
+
+/// 読み込んだファイルを挿入できる形にする。(拡張子, EMU の幅, 高さ)。だめなら人に見せる理由。
+pub fn prepare(path: &std::path::Path, bytes: &[u8]) -> Result<(&'static str, u64, u64), String> {
+    let ext = ext_of(path).ok_or("png・jpeg・gif・bmp の画像だけ入れられます")?;
+    if bytes.len() > IMAGE_MAX_BYTES {
+        return Err("画像が大きすぎます".to_string());
+    }
+    let (w, h) = pixel_size(ext, bytes).ok_or("画像の大きさを読めませんでした")?;
+    let (cx, cy) = fit_emu(w, h);
+    Ok((ext, cx, cy))
+}
+
+/// 段落 `block` にある、これから保存する画像のラン番号。
+pub fn images_in(doc: &Document, block: usize) -> Vec<usize> {
+    match doc.body.get(block) {
+        Some(Block::Paragraph(p)) => p
+            .runs
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.new_image.is_some())
+            .map(|(i, _)| i)
+            .collect(),
+        _ => vec![],
+    }
+}
+
+/// 選んだ範囲（段落 `from`〜`to`）のどこかに画像があるか。
+pub fn has_image(doc: &Document, from: usize, to: usize) -> bool {
+    (from..=to).any(|b| !images_in(doc, b).is_empty())
+}
+
+/// 画像の (幅, 高さ, 折り返し)。
+pub fn info(doc: &Document, block: usize, run: usize) -> Option<(u64, u64, Wrap)> {
+    let Some(Block::Paragraph(p)) = doc.body.get(block) else {
+        return None;
+    };
+    let i = p.runs.get(run)?.new_image.as_ref()?;
+    Some((i.cx, i.cy, i.wrap.clone().unwrap_or(Wrap::Inline)))
+}
+
+/// 縦横比を保って `pct` % にする（`pct` は 100 が等倍）。
+pub fn scaled(cx: u64, cy: u64, pct: u64) -> (u64, u64) {
+    ((cx * pct / 100).max(1), (cy * pct / 100).max(1))
+}
+
+/// 拡大（`true`）・縮小して `Editor` に1歩で入れる。
+pub fn resize_step(
+    ed: &mut Editor,
+    block: usize,
+    run: usize,
+    bigger: bool,
+) -> Result<(), EditError> {
+    let (cx, cy, _) = info(ed.document(), block, run).ok_or(EditError::OutOfRange)?;
+    let pct = if bigger {
+        100 + SCALE_STEP_PCT
+    } else {
+        100 - SCALE_STEP_PCT
+    };
+    let (cx, cy) = scaled(cx, cy, pct);
+    ed.resize_image(block, run, cx, cy)
+}
+
+/// 文書の画像の次の（前の）ラン番号。無ければそのまま。
+pub fn cycle(runs: &[usize], cur: Option<usize>, forward: bool) -> Option<usize> {
+    let i = cur.and_then(|c| runs.iter().position(|&r| r == c));
+    match (i, forward) {
+        (None, _) => runs.first().copied(),
+        (Some(i), true) => runs.get((i + 1) % runs.len()).copied(),
+        (Some(i), false) => runs.get((i + runs.len() - 1) % runs.len()).copied(),
+    }
+}
+
+#[cfg(test)]
+mod image_ui {
+    use super::*;
+    use ppew_wml::edit::Pos;
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let mut v = vec![
+            0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13, b'I', b'H', b'D', b'R',
+        ];
+        v.extend(w.to_be_bytes());
+        v.extend(h.to_be_bytes());
+        v
+    }
+
+    #[test]
+    fn reads_sizes_of_each_format() {
+        assert_eq!(pixel_size("png", &png(30, 20)), Some((30, 20)));
+        assert_eq!(pixel_size("png", &png(0, 20)), None);
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend([5, 0, 7, 0]);
+        assert_eq!(pixel_size("gif", &gif), Some((5, 7)));
+        let mut bmp = vec![0u8; 26];
+        bmp[0] = b'B';
+        bmp[1] = b'M';
+        bmp[18] = 9;
+        bmp[22..26].copy_from_slice(&(-4i32).to_le_bytes());
+        assert_eq!(pixel_size("bmp", &bmp), Some((9, 4)));
+        // JPEG: APP0（長さ 4）の後に SOF0。
+        let jpg = [
+            0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 0xFF, 0xC0, 0, 17, 8, 0, 6, 0, 10, 3,
+        ];
+        assert_eq!(pixel_size("jpeg", &jpg), Some((10, 6)));
+        // 壊れた・途中で切れたものは None（panic しない）。
+        assert_eq!(pixel_size("jpeg", &jpg[..12]), None);
+        assert_eq!(pixel_size("png", &[1, 2, 3]), None);
+        assert_eq!(pixel_size("webp", &png(1, 1)), None);
+    }
+
+    #[test]
+    fn fits_wide_images_keeping_aspect() {
+        assert_eq!(fit_emu(100, 50), (100 * EMU_PER_PX, 50 * EMU_PER_PX));
+        let (cx, cy) = fit_emu(2000, 1000);
+        assert_eq!((cx, cy), (FIT_WIDTH_EMU, FIT_WIDTH_EMU / 2));
+        // ちょうどの幅は縮めない。
+        let exact = (FIT_WIDTH_EMU / EMU_PER_PX) as u32;
+        assert_eq!(fit_emu(exact, 1).0, u64::from(exact) * EMU_PER_PX);
+    }
+
+    #[test]
+    fn prepare_rejects_bad_input() {
+        let p = std::path::Path::new("a.PNG");
+        assert_eq!(prepare(p, &png(10, 10)).map(|x| x.0), Ok("png"));
+        assert!(prepare(std::path::Path::new("a.txt"), &png(1, 1)).is_err());
+        assert!(prepare(p, b"nope").is_err());
+    }
+
+    #[test]
+    fn insert_resize_wrap_and_cycle() {
+        let mut e = Editor::new(Document::new_blank());
+        let at = Pos {
+            block: 0,
+            offset: 0,
+        };
+        e.insert_image(at, "png", png(10, 10), 1000, 500).unwrap();
+        let runs = images_in(e.document(), 0);
+        assert_eq!(runs.len(), 1);
+        assert!(has_image(e.document(), 0, 0));
+        resize_step(&mut e, 0, runs[0], true).unwrap();
+        assert_eq!(
+            info(e.document(), 0, runs[0]),
+            Some((1100, 550, Wrap::Inline))
+        );
+        resize_step(&mut e, 0, runs[0], false).unwrap();
+        apply(&mut e, 0, runs[0], ImageCmd::Wrap(4)).unwrap();
+        assert_eq!(
+            info(e.document(), 0, runs[0]).map(|i| i.2),
+            Some(Wrap::Behind)
+        );
+        assert!(resize_step(&mut e, 0, 99, true).is_err());
+        assert_eq!(cycle(&[2, 5], None, true), Some(2));
+        assert_eq!(cycle(&[2, 5], Some(5), true), Some(2));
+        assert_eq!(cycle(&[2, 5], Some(2), false), Some(5));
+        assert_eq!(cycle(&[], None, true), None);
+    }
+}

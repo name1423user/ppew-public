@@ -33,6 +33,22 @@ pub enum Command {
     ReaderZoomIn,
     ReaderZoomOut,
     ReaderFind,
+    /// 文書内の検索（⌘F）・置換（⌘H）。
+    Find,
+    Replace,
+    InsertTable,
+    InsertImage,
+    /// 右パネルのページ設定を開く。
+    PageSetup,
+    /// ヘッダー・フッターの文字を入れる。
+    EditHeader,
+    EditFooter,
+    /// 表の操作（`table_ui::ITEMS` の番号）。
+    Table(usize),
+    /// 画像の操作（`image_ui::ITEMS` の番号）。
+    Image(usize),
+    /// ページ設定の操作（`sections_ui::ITEMS` の番号）。
+    Page(usize),
 }
 
 pub type Entry = ppew_ui::command_palette::Entry<Command>;
@@ -114,7 +130,37 @@ pub fn entries() -> Vec<Entry> {
             "reader find 全文検索",
             "",
         ),
+        e(C::Find, "検索", "find search 文書内", sc("⌘F", "Ctrl+F")),
+        e(C::Replace, "置換", "replace 置き換え", sc("⌘H", "Ctrl+H")),
+        e(C::InsertTable, "表を挿入", "table 表 テーブル", ""),
+        e(C::InsertImage, "画像を挿入", "image picture 画像 写真", ""),
+        e(C::PageSetup, "ページ設定", "page setup セクション", ""),
+        e(C::EditHeader, "ヘッダーを編集", "header ヘッダー", ""),
+        e(
+            C::EditFooter,
+            "フッターを編集",
+            "footer フッター ページ番号",
+            "",
+        ),
     ]);
+    v.extend(
+        crate::table_ui::ITEMS
+            .iter()
+            .enumerate()
+            .map(|(i, (n, _))| e(C::Table(i), n, "table 表 セル 行 列", "")),
+    );
+    v.extend(
+        crate::image_ui::ITEMS
+            .iter()
+            .enumerate()
+            .map(|(i, (n, _))| e(C::Image(i), n, "image 画像 折り返し サイズ", "")),
+    );
+    v.extend(
+        crate::sections_ui::ITEMS
+            .iter()
+            .enumerate()
+            .map(|(i, (n, _))| e(C::Page(i), n, "page 用紙 余白 段組み セクション", "")),
+    );
     v
 }
 
@@ -123,6 +169,10 @@ pub fn entries() -> Vec<Entry> {
 pub struct Ctx {
     pub has_selection: bool,
     pub reader: bool,
+    /// 選んだ所に表がある。
+    pub in_table: bool,
+    /// 選んだ所に画像がある。
+    pub in_image: bool,
 }
 
 /// 使えない理由（使えるなら `Ok`）。
@@ -134,6 +184,20 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         {
             Err("閲覧モードでは編集できません")
         }
+        C::Replace
+        | C::InsertTable
+        | C::InsertImage
+        | C::EditHeader
+        | C::EditFooter
+        | C::Table(_)
+        | C::Image(_)
+        | C::Page(_)
+            if ctx.reader =>
+        {
+            Err("閲覧モードでは編集できません")
+        }
+        C::Table(_) if !ctx.in_table => Err("表の中を選んでください"),
+        C::Image(_) if !ctx.in_image => Err("画像のある段落を選んでください"),
         C::Bold | C::Italic | C::Copy | C::Cut if !ctx.has_selection => Err("文字を選んでください"),
         C::ReaderSpread | C::ReaderZoomIn | C::ReaderZoomOut | C::ReaderFind if !ctx.reader => {
             Err("閲覧モードで使えます")
@@ -266,7 +330,7 @@ mod tests {
         assert_eq!(p.chosen(), Some(Command::Bold));
         let ctx = Ctx {
             has_selection: true,
-            reader: false,
+            ..Ctx::default()
         };
         assert_eq!(p.key("enter", &ctx), Some(PaletteKey::Run(Command::Bold)));
         // 選択が無ければ実行せず閉じるだけ
@@ -278,11 +342,12 @@ mod tests {
     fn command_palette_available_follows_reader_and_selection() {
         let edit = Ctx {
             has_selection: true,
-            reader: false,
+            ..Ctx::default()
         };
         let read = Ctx {
             has_selection: true,
             reader: true,
+            ..Ctx::default()
         };
         assert!(available(Command::Bold, &edit).is_ok());
         assert!(available(Command::Bold, &read).is_err());

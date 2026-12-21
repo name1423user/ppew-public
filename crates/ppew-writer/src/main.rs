@@ -5,15 +5,21 @@
 
 mod autosave;
 mod command_palette;
+mod edit_ui;
 mod external_change;
+mod find_replace;
+mod image_ui;
 mod inspector;
 mod notices;
 mod open_files;
 mod outline;
+mod outline_drag;
 mod page_view;
 mod pdf_export;
 mod reader_mode;
+mod sections_ui;
 mod styles_ui;
+mod table_ui;
 mod text_input;
 mod ui_layout;
 
@@ -111,6 +117,33 @@ struct WriterApp {
     reader: ReaderMode,
     /// コマンド検索（⌘K）。開いている間だけ。
     palette: Option<OpenPalette>,
+    /// 文書内の検索・置換の欄（⌘F・⌘H）。
+    find: Option<find_replace::FindBar>,
+    /// ヘッダー・フッター・表のセルの文字を入れる欄。
+    prompt: Option<sections_ui::Prompt>,
+    /// 右パネルで選んでいる表のセル・画像のラン・セクション。
+    table_sel: table_ui::TableSel,
+    image_run: Option<usize>,
+    section: usize,
+    /// コマンド検索の「ページ設定」で右パネルに出す。
+    page_open: bool,
+}
+
+/// 見出し一覧のドラッグで運ぶもの（一覧の番号と表示名）。
+#[derive(Clone)]
+struct DraggedHeading(usize, String);
+
+impl Render for DraggedHeading {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .bg(theme::ACCENT)
+            .text_xs()
+            .text_color(theme::TEXT)
+            .child(self.1.clone())
+    }
 }
 
 impl WriterApp {
@@ -126,6 +159,12 @@ impl WriterApp {
             pending_open: None,
             reader: ReaderMode::default(),
             palette: None,
+            find: None,
+            prompt: None,
+            table_sel: table_ui::TableSel::default(),
+            image_run: None,
+            section: 0,
+            page_open: false,
             need_focus: blank,
             focus: cx.focus_handle(),
             recent: vec![],
@@ -424,6 +463,8 @@ impl WriterApp {
             match key {
                 "r" if shift => self.run_command(Command::ReaderMode, window, cx),
                 "n" => open_window(cx, true, None),
+                "f" => self.run_command(Command::Find, window, cx),
+                "h" if !self.reader.on => self.run_command(Command::Replace, window, cx),
                 "s" if shift => self.save_as(window, cx),
                 "s" => self.save(window, cx),
                 "a" => self.act(cx, |t| t.key(Key::SelectAll, false)),
@@ -481,6 +522,15 @@ impl WriterApp {
             cx.notify();
             return true;
         }
+        if plain && self.prompt_key(key, cx) {
+            return true;
+        }
+        if plain && self.find_key(key, shift, cx) {
+            return true;
+        }
+        if self.prompt.is_some() || self.find.is_some() {
+            return false;
+        }
         if self.reader.on && self.reader.find_active && plain {
             let input = &mut self.reader.find;
             if input.is_composing() {
@@ -524,20 +574,31 @@ impl WriterApp {
 
     /// 文字・変換の入力を受ける1行の欄（開いていれば）。
     fn line_input(&mut self) -> Option<&mut ppew_ui::line_input::LineInput> {
-        match (
-            self.palette.as_mut(),
-            self.reader.on && self.reader.find_active,
-        ) {
-            (Some(p), _) => Some(&mut p.input),
-            (None, true) => Some(&mut self.reader.find),
-            _ => None,
+        if let Some(p) = self.palette.as_mut() {
+            return Some(&mut p.input);
         }
+        if let Some(p) = self.prompt.as_mut() {
+            return Some(&mut p.input);
+        }
+        if let Some(b) = self.find.as_mut() {
+            return Some(b.input_mut());
+        }
+        (self.reader.on && self.reader.find_active).then_some(&mut self.reader.find)
     }
 
     /// 1行の欄が変わった後の引き直し。
     fn line_changed(&mut self, cx: &mut Context<Self>) {
         if let Some(p) = self.palette.as_mut() {
             p.refresh();
+        } else if self.prompt.is_some() {
+        } else if self.find.is_some() {
+            if self
+                .find
+                .as_ref()
+                .is_some_and(|b| !(b.on_replace && b.show_replace))
+            {
+                self.find_changed(cx);
+            }
         } else {
             self.research(cx);
         }
@@ -548,6 +609,8 @@ impl WriterApp {
         Ctx {
             has_selection: self.open.as_ref().is_some_and(|o| o.input.has_selection()),
             reader: self.reader.on,
+            in_table: self.table_target().is_some(),
+            in_image: self.image_target().is_some(),
         }
     }
 
@@ -587,6 +650,24 @@ impl WriterApp {
             Command::ReaderZoomIn => self.reader.zoom(true),
             Command::ReaderZoomOut => self.reader.zoom(false),
             Command::ReaderFind => self.reader.find_active = true,
+            Command::Find if self.reader.on => self.reader.find_active = true,
+            Command::Find => self.open_find(false, cx),
+            Command::Replace => self.open_find(true, cx),
+            Command::InsertTable => self.insert_table(cx),
+            Command::InsertImage => self.insert_image(window, cx),
+            Command::PageSetup => {
+                self.page_open = true;
+                self.right_open = true;
+            }
+            Command::EditHeader => {
+                self.open_prompt(sections_ui::PromptKind::Header(self.section), cx)
+            }
+            Command::EditFooter => {
+                self.open_prompt(sections_ui::PromptKind::Footer(self.section), cx)
+            }
+            Command::Table(i) => self.run_table(i, cx),
+            Command::Image(i) => self.run_image(i, cx),
+            Command::Page(i) => self.run_page(i, cx),
         }
         cx.notify();
     }
@@ -739,7 +820,17 @@ impl WriterApp {
                     .pl(px(f32::from(h.level.saturating_sub(1)) * 12.0 + 4.0))
                     .text_sm()
                     .child(h.text.clone())
-                    .on_click(cx.listener(move |v, _, _, cx| v.jump_to_heading(block, cx))),
+                    .on_click(cx.listener(move |v, _, _, cx| v.jump_to_heading(block, cx)))
+                    // 閲覧モードでは並べ替えない。
+                    .when(!self.reader.on, |d| {
+                        d.on_drag(DraggedHeading(i, h.text.clone()), |d, _, _, cx| {
+                            cx.new(|_| d.clone())
+                        })
+                        .drag_over::<DraggedHeading>(|s, _, _, _| s.bg(theme::HOVER))
+                        .on_drop(cx.listener(
+                            move |v, d: &DraggedHeading, _, cx| v.drop_heading(d.0, i, cx),
+                        ))
+                    }),
             );
         }
         col
@@ -752,6 +843,91 @@ impl WriterApp {
                 panel::button(("para", i), label)
                     .on_click(cx.listener(move |v, _, _, cx| v.act(cx, |t| t.set_para(what)))),
             );
+        }
+        col
+    }
+
+    /// 箇条書き・番号のボタン。いまの選択がその一覧なら色を付ける。
+    fn list_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        kind: ListKind,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let on = self.open.as_ref().is_some_and(|o| {
+            let (a, b) = o.input.selection();
+            styles_ui::list_state(o.input.editor().document(), a.block, b.block) == Some(kind)
+        });
+        let b = panel::button(id, label).on_click(cx.listener(move |v, _, _, cx| {
+            v.act(cx, |t| {
+                t.edit_selection(|e, a, b| styles_ui::toggle_list(e, a, b, kind));
+            })
+        }));
+        if on { b.bg(theme::ACCENT) } else { b }
+    }
+
+    /// 右パネル。選んだ物に関係する項目だけを出す（`inspector::sections`）。
+    fn inspector_pane(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut col = div().flex().flex_col().gap_1();
+        let Some(o) = self.open.as_ref() else {
+            return col;
+        };
+        let (a, b) = o.input.selection();
+        let doc = o.input.editor().document();
+        let secs = inspector::sections(doc, a.block, b.block, o.input.has_selection());
+        let show_page = self.page_open || secs.contains(&inspector::Section::Page);
+        for sec in secs {
+            match sec {
+                inspector::Section::Text => {
+                    col = col.child(panel::heading("文字")).child(panel::hint(
+                        "太字・斜体は道具バーから。フォント・大きさ・色などは準備中です",
+                    ));
+                }
+                inspector::Section::Paragraph => {
+                    col = col
+                        .child(panel::heading("段落の書式"))
+                        .child(self.para_buttons(cx));
+                }
+                inspector::Section::Style => {
+                    let choices = styles_ui::choices(doc);
+                    let cur = styles_ui::current(doc, a.block);
+                    col = col.child(panel::heading("スタイル"));
+                    for (i, (id, _)) in choices.iter().enumerate() {
+                        let id = id.clone();
+                        let on = cur.as_deref() == Some(id.as_str());
+                        let item = button::button(("style", i))
+                            .hover(|s| s.bg(theme::HOVER))
+                            .px_2()
+                            .text_xs()
+                            .child(styles_ui::label(&choices, i))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                let id = id.clone();
+                                v.act(cx, move |t| {
+                                    t.edit_selection(|e, a, b| e.apply_style(a, b, Some(&id)));
+                                })
+                            }));
+                        col = col.child(if on { item.bg(theme::ACCENT) } else { item });
+                    }
+                }
+                inspector::Section::List => {
+                    col = col
+                        .child(panel::heading("箇条書きと番号"))
+                        .child(panel::hint(
+                            "道具バーの「箇条書き」「番号」「段下げ」「段上げ」で操作します",
+                        ));
+                }
+                inspector::Section::Table => {
+                    col = col.child(self.table_pane(cx));
+                }
+                inspector::Section::Image => {
+                    col = col.child(self.image_pane(cx));
+                }
+                inspector::Section::Page => {}
+            }
+        }
+        if show_page {
+            col = col.child(self.page_pane(cx));
         }
         col
     }
@@ -859,89 +1035,6 @@ impl WriterApp {
             )
             .occlude(),
         )
-    }
-
-    /// 箇条書き・番号のボタン。いまの選択がその一覧なら色を付ける。
-    fn list_button(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        kind: ListKind,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let on = self.open.as_ref().is_some_and(|o| {
-            let (a, b) = o.input.selection();
-            styles_ui::list_state(o.input.editor().document(), a.block, b.block) == Some(kind)
-        });
-        let b = panel::button(id, label).on_click(cx.listener(move |v, _, _, cx| {
-            v.act(cx, |t| {
-                t.edit_selection(|e, a, b| styles_ui::toggle_list(e, a, b, kind));
-            })
-        }));
-        if on { b.bg(theme::ACCENT) } else { b }
-    }
-
-    /// 右パネル。選んだ物に関係する項目だけを出す（`inspector::sections`）。
-    fn inspector_pane(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut col = div().flex().flex_col().gap_1();
-        let Some(o) = self.open.as_ref() else {
-            return col;
-        };
-        let (a, b) = o.input.selection();
-        let doc = o.input.editor().document();
-        for sec in inspector::sections(doc, a.block, b.block, o.input.has_selection()) {
-            match sec {
-                inspector::Section::Text => {
-                    col = col.child(panel::heading("文字")).child(panel::hint(
-                        "太字・斜体は道具バーから。フォント・大きさ・色などは準備中です",
-                    ));
-                }
-                inspector::Section::Paragraph => {
-                    col = col
-                        .child(panel::heading("段落の書式"))
-                        .child(self.para_buttons(cx));
-                }
-                inspector::Section::Style => {
-                    let choices = styles_ui::choices(doc);
-                    let cur = styles_ui::current(doc, a.block);
-                    col = col.child(panel::heading("スタイル"));
-                    for (i, (id, _)) in choices.iter().enumerate() {
-                        let id = id.clone();
-                        let on = cur.as_deref() == Some(id.as_str());
-                        let item = button::button(("style", i))
-                            .hover(|s| s.bg(theme::HOVER))
-                            .px_2()
-                            .text_xs()
-                            .child(styles_ui::label(&choices, i))
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                let id = id.clone();
-                                v.act(cx, move |t| {
-                                    t.edit_selection(|e, a, b| e.apply_style(a, b, Some(&id)));
-                                })
-                            }));
-                        col = col.child(if on { item.bg(theme::ACCENT) } else { item });
-                    }
-                }
-                inspector::Section::List => {
-                    col = col
-                        .child(panel::heading("箇条書きと番号"))
-                        .child(panel::hint(
-                            "道具バーの「箇条書き」「番号」「段下げ」「段上げ」で操作します",
-                        ));
-                }
-                inspector::Section::Table => {
-                    col = col
-                        .child(panel::heading("表"))
-                        .child(panel::hint("表の設定は準備中です"));
-                }
-                inspector::Section::Page => {
-                    col = col
-                        .child(panel::heading("ページ設定"))
-                        .child(panel::hint("ページ設定は準備中です"));
-                }
-            }
-        }
-        col
     }
 
     fn status_text(&self) -> String {
@@ -1091,6 +1184,8 @@ impl WriterApp {
             .on_key_down(cx.listener(Self::key_down))
             .child(toolbar)
             .children(self.reader_bar(cx))
+            .children(self.find_bar_view(cx))
+            .children(self.prompt_view(cx))
             .children(self.bars(cx))
             .child(body)
             .children(self.palette_view(cx))
@@ -1273,6 +1368,12 @@ impl EntityInputHandler for WriterApp {
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
         if let Some(p) = &self.palette {
             return p.input.marked_utf16();
+        }
+        if let Some(p) = &self.prompt {
+            return p.input.marked_utf16();
+        }
+        if let Some(b) = &self.find {
+            return b.input().marked_utf16();
         }
         if self.reader.on && self.reader.find_active {
             return self.reader.find.marked_utf16();

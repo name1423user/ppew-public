@@ -22,5 +22,6 @@ pub mod save;
 pub mod save_text;
 pub mod sections_edit;
 pub mod styles;
+pub mod sections_edit;
 pub mod table_edit;
 pub mod toc;
