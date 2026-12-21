@@ -181,6 +181,7 @@ impl Rec {
             end,
             text,
             old_format: None,
+            old_style: None,
         }
     }
 }
@@ -412,7 +413,7 @@ type StyleArg<'a> = (
     &'a Option<Option<String>>,
 );
 
-/// 記録中のフォント・大きさ・色の変更。印は書式の変更として残す（変更前は太字・斜体だけ持つので、却下してもフォント等は戻らない）。
+/// 記録中のフォント・大きさ・色の変更。印は書式の変更として残す（変更前の太字・斜体とフォント・大きさ・色を持つので、却下で戻る）。
 fn t_style(p: &mut Paragraph, a: usize, b: usize, f: StyleArg, rec: &mut Rec) {
     let i = split_runs(&mut p.runs, a);
     let j = split_runs(&mut p.runs, b);
@@ -425,6 +426,7 @@ fn t_style(p: &mut Paragraph, a: usize, b: usize, f: StyleArg, rec: &mut Rec) {
         if (&before.font, before.size, &before.color) != (&r.font, r.size, &r.color) && l > 0 {
             let mut m = rec.mark(RevisionKind::Format, off, off + l, String::new());
             m.old_format = Some((r.bold, r.italic));
+            m.old_style = Some((before.font, before.size, before.color));
             p.revisions.push(m);
         }
         off += l;
@@ -681,6 +683,13 @@ fn resolve_para(
             RevisionKind::Format => {
                 let (b, it) = m.old_format.ok_or(EditError::OutOfRange)?;
                 set_format(&mut p.runs, m.start, m.end, (Some(b), Some(it)));
+                if let Some((font, size, color)) = m.old_style {
+                    let i = split_runs(&mut p.runs, m.start);
+                    let j = split_runs(&mut p.runs, m.end);
+                    for r in p.runs.iter_mut().take(j).skip(i) {
+                        (r.font, r.size, r.color) = (font.clone(), size, color.clone());
+                    }
+                }
             }
         }
     }
