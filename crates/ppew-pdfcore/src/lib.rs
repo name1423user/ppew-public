@@ -14,7 +14,7 @@ pub mod render;
 pub mod save;
 pub mod search;
 pub mod sign;
-pub mod system_fonts;
 pub mod snapshot;
+pub mod system_fonts;
 pub mod text_edit;
 pub mod text_layer;
