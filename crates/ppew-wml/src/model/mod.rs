@@ -235,7 +235,17 @@ pub struct Run {
     pub note_ref: Option<NoteRef>,
     /// 保存で新しく足す行内画像（WR-M5-1c）。読み込んだ画像は入らない（`Document::images`）。
     pub new_image: Option<NewImage>,
+    /// Markdown のリンク・画像の行き先（WR-M5-1o）。.md から開いたときだけ入り、.md に書くときに使う。
+    /// 画像の行き先は読みに行かない（AC-028）。
+    pub md_link: Option<MdLink>,
     pub source: Source,
+}
+
+/// Markdown のリンク `[文字](url)`・画像 `![代替文字](url)` の行き先。ランの文字が表示の文字・代替文字。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MdLink {
+    pub url: String,
+    pub image: bool,
 }
 
 /// 新しく挿入する画像のバイト列。保存で `/word/media/` の部品・rels・Content_Types にする（D-058）。
