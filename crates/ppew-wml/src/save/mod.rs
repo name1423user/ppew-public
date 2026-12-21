@@ -28,6 +28,11 @@ pub fn roundtrip_bytes(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
 pub fn save_edited(pkg: &Package, ed: &crate::edit::Editor) -> Result<Vec<u8>, SaveError> {
     let doc = ed.document();
     let read = |name: &str| pkg.read_xml_part(name).map_err(|_| SaveError::Broken);
+    if doc.comments != ed.original_comments() {
+        return Err(SaveError::Unsupported(
+            "コメントの追加・返信・解決・削除の保存はまだできません",
+        ));
+    }
     let mut changes = PartChanges::new();
     let mut cx = parts::Ctx::new(Some(pkg), &doc.main_part);
     let main = &doc.main_part;

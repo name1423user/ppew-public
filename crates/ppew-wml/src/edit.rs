@@ -5,7 +5,8 @@
 //! 保存へ伝える変更箇所は開いた時の本文と比べて決める（全部戻せば保存はバイト単位で同じ）。
 
 use crate::model::{
-    Block, Document, Footnote, HeaderFooter, Numbering, ParaProps, Paragraph, Run, Section, Style,
+    Block, Comment, Document, Footnote, HeaderFooter, Numbering, ParaProps, Paragraph, Run,
+    Section, Style,
 };
 use std::collections::VecDeque;
 
@@ -88,6 +89,10 @@ pub(crate) enum Step {
     Body(usize, usize, Vec<Block>),
     /// 節とヘッダーフッターをまとめて置き換える（新しいヘッダーは節の参照も増えるので一緒に戻す）。
     Layout(Vec<Section>, Vec<HeaderFooter>),
+    /// コメントの一覧を置き換える。
+    Comments(Vec<Comment>),
+    /// 本文の差し替えと脚注の一覧の置き換えをまとめて1歩にする（脚注の追加・削除）。
+    Note(usize, usize, Vec<Block>, Vec<Footnote>),
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +104,7 @@ pub struct Editor {
     original_sections: Vec<Section>,
     original_headers_footers: Vec<HeaderFooter>,
     original_footnotes: Vec<Footnote>,
+    original_comments: Vec<Comment>,
     undo: VecDeque<Step>,
     redo: Vec<Step>,
 }
@@ -112,7 +118,7 @@ fn byte_idx(s: &str, n: usize) -> usize {
 }
 
 /// `offset` の位置にランの境目を作り、その境目の直後のランの位置を返す。
-fn split_runs(runs: &mut Vec<Run>, offset: usize) -> usize {
+pub(crate) fn split_runs(runs: &mut Vec<Run>, offset: usize) -> usize {
     let mut acc = 0;
     for i in 0..runs.len() {
         let l = runs[i].text.chars().count();
@@ -166,6 +172,7 @@ impl Editor {
             original_sections: doc.sections.clone(),
             original_headers_footers: doc.headers_footers.clone(),
             original_footnotes: doc.footnotes.clone(),
+            original_comments: doc.comments.clone(),
             doc,
             undo: VecDeque::new(),
             redo: Vec::new(),
@@ -212,6 +219,10 @@ impl Editor {
 
     pub fn original_headers_footers(&self) -> &[HeaderFooter] {
         &self.original_headers_footers
+    }
+
+    pub fn original_comments(&self) -> &[Comment] {
+        &self.original_comments
     }
 
     pub fn original_footnotes(&self) -> &[Footnote] {
@@ -387,8 +398,12 @@ impl Editor {
     }
 
     fn splice(&mut self, step: Step) -> Result<Step, EditError> {
-        let (at, remove, with) = match step {
-            Step::Body(a, r, w) => (a, r, w),
+        let (at, remove, with, notes) = match step {
+            Step::Body(a, r, w) => (a, r, w, None),
+            Step::Note(a, r, w, n) => (a, r, w, Some(n)),
+            Step::Comments(c) => {
+                return Ok(Step::Comments(std::mem::replace(&mut self.doc.comments, c)));
+            }
             Step::Layout(sec, hf) => {
                 return Ok(Step::Layout(
                     std::mem::replace(&mut self.doc.sections, sec),
@@ -402,7 +417,10 @@ impl Editor {
         }
         let n = with.len();
         let old: Vec<Block> = self.doc.body.splice(at..end, with).collect();
-        Ok(Step::Body(at, n, old))
+        Ok(match notes {
+            Some(nn) => Step::Note(at, n, old, std::mem::replace(&mut self.doc.footnotes, nn)),
+            None => Step::Body(at, n, old),
+        })
     }
 
     pub fn undo(&mut self) -> bool {
