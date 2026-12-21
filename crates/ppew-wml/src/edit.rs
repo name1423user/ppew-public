@@ -25,6 +25,7 @@ pub struct Pos {
 pub enum EditError {
     NoSuchBlock,
     NotParagraph,
+    NotTable,
     OutOfRange,
     TooLarge,
 }
@@ -34,6 +35,7 @@ impl std::fmt::Display for EditError {
         f.write_str(match self {
             EditError::NoSuchBlock => "その位置に段落がありません",
             EditError::NotParagraph => "段落でない所は編集できません",
+            EditError::NotTable => "表でない所は表として編集できません",
             EditError::OutOfRange => "範囲が正しくありません",
             EditError::TooLarge => "大きすぎて貼り付けられません",
         })
@@ -76,7 +78,13 @@ pub enum Edit {
     },
 }
 
-type Step = (usize, usize, Vec<Block>);
+/// 履歴の1歩。本文の差し替えのほか、節・ヘッダーフッターの置き換えも1歩で戻せる。
+#[derive(Debug, Clone)]
+pub(crate) enum Step {
+    Body(usize, usize, Vec<Block>),
+    Sections(Vec<Section>),
+    HeadersFooters(Vec<HeaderFooter>),
+}
 
 #[derive(Debug, Clone)]
 pub struct Editor {
@@ -206,6 +214,19 @@ impl Editor {
         &self.original_footnotes
     }
 
+    /// 節を置き換える操作（1歩で元に戻せる。数は変えられない）。
+    pub fn edit_sections(&mut self, sections: Vec<Section>) -> Result<(), EditError> {
+        if sections.len() != self.doc.sections.len() {
+            return Err(EditError::OutOfRange);
+        }
+        self.run(Step::Sections(sections))
+    }
+
+    /// ヘッダー・フッターを置き換える操作（1歩で元に戻せる）。
+    pub fn edit_headers_footers(&mut self, hf: Vec<HeaderFooter>) -> Result<(), EditError> {
+        self.run(Step::HeadersFooters(hf))
+    }
+
     /// 節（ページ設定）を置き換える（履歴の対象外。数は変えられない。保存で `sectPr` に反映）。
     pub fn set_sections(&mut self, sections: Vec<Section>) {
         self.doc.sections = sections;
@@ -286,7 +307,7 @@ impl Editor {
     }
 
     fn plan(&self, edit: Edit) -> Result<Step, EditError> {
-        let one = |b: usize, p: Paragraph| (b, 1, vec![Block::Paragraph(p)]);
+        let one = |b: usize, p: Paragraph| Step::Body(b, 1, vec![Block::Paragraph(p)]);
         Ok(match edit {
             Edit::InsertText { pos, text } => {
                 let mut p = self.checked(pos)?.clone();
@@ -303,7 +324,7 @@ impl Editor {
                 if to.block > from.block {
                     p.fields.extend(last.fields.iter().cloned());
                 }
-                (from.block, spans.len(), vec![Block::Paragraph(p)])
+                Step::Body(from.block, spans.len(), vec![Block::Paragraph(p)])
             }
             Edit::SetRunFormat {
                 from,
@@ -323,7 +344,7 @@ impl Editor {
                     }
                     with.push(Block::Paragraph(p));
                 }
-                (from.block, spans.len(), with)
+                Step::Body(from.block, spans.len(), with)
             }
             Edit::SetParaProps { block, props } => {
                 let mut p = self.para(block)?.clone();
@@ -338,19 +359,19 @@ impl Editor {
                 right.runs = slice_runs(&p.runs, pos.offset, char_len(&p.runs));
                 right.fields.clear();
                 right.source = Default::default();
-                (
+                Step::Body(
                     pos.block,
                     1,
                     vec![Block::Paragraph(left), Block::Paragraph(right)],
                 )
             }
-            Edit::Replace { at, remove, with } => (at, remove, with),
+            Edit::Replace { at, remove, with } => Step::Body(at, remove, with),
         })
     }
 
     /// 差し替えて、逆操作を履歴に積む。
-    pub(crate) fn run(&mut self, (at, remove, with): Step) -> Result<(), EditError> {
-        let inv = self.splice(at, remove, with)?;
+    pub(crate) fn run(&mut self, step: Step) -> Result<(), EditError> {
+        let inv = self.splice(step)?;
         self.redo.clear();
         if self.undo.len() == UNDO_LIMIT {
             self.undo.pop_front();
@@ -359,21 +380,33 @@ impl Editor {
         Ok(())
     }
 
-    fn splice(&mut self, at: usize, remove: usize, with: Vec<Block>) -> Result<Step, EditError> {
+    fn splice(&mut self, step: Step) -> Result<Step, EditError> {
+        let (at, remove, with) = match step {
+            Step::Body(a, r, w) => (a, r, w),
+            Step::Sections(v) => {
+                return Ok(Step::Sections(std::mem::replace(&mut self.doc.sections, v)));
+            }
+            Step::HeadersFooters(v) => {
+                return Ok(Step::HeadersFooters(std::mem::replace(
+                    &mut self.doc.headers_footers,
+                    v,
+                )));
+            }
+        };
         let end = at.checked_add(remove).ok_or(EditError::OutOfRange)?;
         if end > self.doc.body.len() {
             return Err(EditError::OutOfRange);
         }
         let n = with.len();
         let old: Vec<Block> = self.doc.body.splice(at..end, with).collect();
-        Ok((at, n, old))
+        Ok(Step::Body(at, n, old))
     }
 
     pub fn undo(&mut self) -> bool {
-        let Some((at, n, old)) = self.undo.pop_back() else {
+        let Some(step) = self.undo.pop_back() else {
             return false;
         };
-        match self.splice(at, n, old) {
+        match self.splice(step) {
             Ok(inv) => {
                 self.redo.push(inv);
                 true
@@ -383,10 +416,10 @@ impl Editor {
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some((at, n, old)) = self.redo.pop() else {
+        let Some(step) = self.redo.pop() else {
             return false;
         };
-        match self.splice(at, n, old) {
+        match self.splice(step) {
             Ok(inv) => {
                 self.undo.push_back(inv);
                 true

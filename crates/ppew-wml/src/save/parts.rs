@@ -129,6 +129,11 @@ impl<'a> Ctx<'a> {
                 continue;
             }
             seen.push(img.id);
+            if !matches!(img.wrap, None | Some(Wrap::Inline)) {
+                return Err(SaveError::Unsupported(
+                    "行内でない画像の折り返しは、まだ保存できません",
+                ));
+            }
             let ct = content_type_of(&img.ext)
                 .ok_or(SaveError::Unsupported("この形式の画像は保存できません"))?;
             let name = format!(
