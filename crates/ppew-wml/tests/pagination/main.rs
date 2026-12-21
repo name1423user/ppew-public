@@ -370,8 +370,8 @@ fn pagination_sections_start_new_pages_with_own_columns() {
 #[test]
 fn incremental_pagination_equals_full_after_edit() {
     let fmts = |i: usize| ParaFormat {
-        space_before: if i % 3 == 0 { 4.0 } else { 0.0 },
-        keep_next: i % 5 == 0,
+        space_before: if i.is_multiple_of(3) { 4.0 } else { 0.0 },
+        keep_next: i.is_multiple_of(5),
         page_break_before: i == 9,
         ..Default::default()
     };
