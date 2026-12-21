@@ -108,6 +108,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: bash scripts/check.sh
+      - name: PDF の性能（AC-001・004・028 の pdfcore 層。数字はログの PERF 行）
+        run: cargo test --release -p ppew-pdfcore --test perf -- --ignored --nocapture --test-threads=1
 
   # Windows は今は止めてある（手動実行だけ。D-122）。Windows 対応に入るとき if を macos と同じに戻す。
   windows:
