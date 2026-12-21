@@ -1,7 +1,10 @@
 //! ページ割りの数値固定テスト（行の高さを直接与える。仮の期待値で Word との一致ではない）。
+use ppew_core::display_list::DisplayItem;
+use ppew_wml::model::{Document, HeaderFooter, HeaderFooterKind, HeaderFooterScope, Section, Wrap};
+use ppew_wml::page_display::{layout_body, layout_body_with, page_display, paginate_body};
 use ppew_wml::pagination::{
-    Block, Note, ParaFormat, ParaLines, Placement::*, RowItem, SectionFlow, paginate,
-    paginate_sections, paginate_with_notes,
+    Block, Note, ParaFormat, ParaLines, Placement::*, RowItem, SectionFlow, figure_block, paginate,
+    paginate_from, paginate_sections, paginate_with_notes,
 };
 
 fn para(n: usize, fmt: ParaFormat) -> Block {
@@ -362,4 +365,216 @@ fn pagination_sections_start_new_pages_with_own_columns() {
     assert_eq!((pages[0].section, pages[0].columns.len()), (0, 1));
     assert_eq!((pages[1].section, pages[1].columns.len()), (1, 3));
     assert_eq!(pages[1].columns[2].placements.len(), 1);
+}
+
+#[test]
+fn incremental_pagination_equals_full_after_edit() {
+    let fmts = |i: usize| ParaFormat {
+        space_before: if i.is_multiple_of(3) { 4.0 } else { 0.0 },
+        keep_next: i.is_multiple_of(5),
+        page_break_before: i == 9,
+        ..Default::default()
+    };
+    let base: Vec<Block> = (0..14).map(|i| para(3 + i % 4, fmts(i))).collect();
+    let prev = paginate(&base, 100.0);
+    assert!(prev.len() >= 4, "{}", prev.len());
+    for edited in 0..14 {
+        for lines in [1, 4, 12, 25] {
+            let mut b = base.clone();
+            b[edited] = para(lines, fmts(edited));
+            assert_eq!(
+                paginate_from(&b, &[], 100.0, &prev, edited),
+                paginate(&b, 100.0),
+                "edited={edited} lines={lines}"
+            );
+        }
+    }
+}
+
+#[test]
+fn incremental_pagination_keeps_pages_before_the_edit() {
+    let base: Vec<Block> = (0..10).map(|_| p(5)).collect();
+    let prev = paginate(&base, 100.0);
+    let mut b = base.clone();
+    b[8] = p(30);
+    let now = paginate_from(&b, &[], 100.0, &prev, 8);
+    assert_eq!(now[..3], prev[..3]);
+    assert_eq!(now, paginate(&b, 100.0));
+    // 末尾に足す・先頭を変えるときも同じ
+    b.push(p(2));
+    assert_eq!(
+        paginate_from(&b, &[], 100.0, &prev, 10),
+        paginate(&b, 100.0)
+    );
+    b[0] = p(1);
+    assert_eq!(paginate_from(&b, &[], 100.0, &prev, 0), paginate(&b, 100.0));
+}
+
+#[test]
+fn pagination_match_figure_wrap_takes_height_only_inline_and_top_bottom() {
+    assert!(figure_block(&Wrap::Behind, 50.0).is_none());
+    assert!(figure_block(&Wrap::InFront, 50.0).is_none());
+    assert!(figure_block(&Wrap::Square, 50.0).is_none());
+    let blocks = |w: &Wrap| {
+        let mut v = vec![p(5)];
+        v.extend(figure_block(w, 60.0));
+        v.push(p(3));
+        v
+    };
+    // 50 + 60 は 100 に入らない → 図は次のページ、後ろの段落もそこに続く
+    let pg = paginate(&blocks(&Wrap::TopAndBottom), 100.0);
+    assert_eq!(
+        summary(&pg),
+        [
+            para_at(&[(0, 5, 0.0)]),
+            para_at(&[(1, 1, 0.0), (2, 3, 60.0)])
+        ]
+    );
+    assert_eq!(paginate(&blocks(&Wrap::Inline), 100.0), pg);
+    assert_eq!(paginate(&blocks(&Wrap::Behind), 100.0).len(), 1);
+}
+
+fn text_para(t: &str, break_before: bool) -> ppew_wml::model::Block {
+    use ppew_wml::model::{Block as B, ParaProps, Paragraph, Run};
+    B::Paragraph(Paragraph {
+        runs: vec![Run {
+            text: t.into(),
+            ..Default::default()
+        }],
+        props: ParaProps {
+            page_break_before: Some(break_before),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+}
+
+fn hf(kind: HeaderFooterKind, scope: HeaderFooterScope, t: &str) -> HeaderFooter {
+    HeaderFooter {
+        kind,
+        scope,
+        blocks: vec![text_para(t, false)],
+        source: Default::default(),
+    }
+}
+
+/// 各ページの文字列と、その最初のベースラインの y。
+fn page_texts(doc: &Document) -> Vec<Vec<(String, f32)>> {
+    let body = layout_body(doc);
+    let laid = paginate_body(&body);
+    laid.iter()
+        .map(|l| {
+            page_display(&body, l)
+                .items
+                .iter()
+                .filter_map(|i| match i {
+                    DisplayItem::Glyphs { text, origin, .. } => Some((text.clone(), origin.y)),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn pagination_match_header_footer_first_and_even_odd() {
+    use HeaderFooterKind::{Footer, Header};
+    use HeaderFooterScope::{Default as D, Even, First};
+    let mut doc = Document {
+        default_size: Some(20),
+        body: vec![
+            text_para("a", false),
+            text_para("b", true),
+            text_para("c", true),
+        ],
+        sections: vec![Section::default()],
+        headers_footers: vec![
+            hf(Header, D, "HD"),
+            hf(Header, First, "HF"),
+            hf(Header, Even, "HE"),
+            hf(Footer, D, "FD"),
+        ],
+        ..Default::default()
+    };
+    let names = |doc: &Document| -> Vec<Vec<String>> {
+        page_texts(doc)
+            .into_iter()
+            .map(|p| p.into_iter().map(|t| t.0).collect())
+            .collect()
+    };
+    // 指定なし: 既定だけ
+    assert_eq!(
+        names(&doc),
+        [["a", "HD", "FD"], ["b", "HD", "FD"], ["c", "HD", "FD"]]
+            .map(|r| r.map(String::from).to_vec())
+    );
+    doc.sections[0].title_pg = true;
+    doc.even_odd_headers = true;
+    // 1ページ目は先頭用、2ページ目は偶数用、3ページ目は既定。先頭用のフッターは無いので空
+    assert_eq!(
+        names(&doc),
+        [vec!["a", "HF"], vec!["b", "HE"], vec!["c", "HD", "FD"]]
+            .map(|r| r.into_iter().map(String::from).collect::<Vec<_>>())
+    );
+    // 上のヘッダーは本文より上、フッターは下
+    let pg = page_texts(&doc);
+    assert!(
+        pg[2][1].1 < 72.0 && pg[2][2].1 > 841.9 - 72.0,
+        "{:?}",
+        pg[2]
+    );
+}
+
+#[test]
+fn vertical_text_stacks_upright_from_the_right_margin() {
+    let doc = Document {
+        default_size: Some(20),
+        body: vec![text_para("あいう", false)],
+        ..Default::default()
+    };
+    let body = layout_body_with(&doc, true);
+    let thick = match &body.blocks[0] {
+        Block::Para(p) => p.heights[0],
+        _ => unreachable!(),
+    };
+    let laid = paginate_body(&body);
+    let dl = page_display(&body, &laid[0]);
+    let DisplayItem::Glyphs { origin, glyphs, .. } = &dl.items[1] else {
+        panic!("glyphs expected");
+    };
+    assert!(
+        (origin.x - (595.3 - 72.0 - thick / 2.0 - 5.0)).abs() < 1e-3,
+        "{}",
+        origin.x
+    );
+    assert_eq!(origin.y, 72.0);
+    assert_eq!(glyphs.iter().map(|g| g.x).collect::<Vec<_>>(), [0.0; 3]);
+    let ys: Vec<f32> = glyphs.iter().map(|g| g.y).collect();
+    assert_eq!(ys, [8.8, 18.8, 28.8]);
+}
+
+#[test]
+fn vertical_lines_flow_right_to_left_and_wrap_at_page_height() {
+    // 上下の余白の内側は 841.9 - 144 = 697.9pt → 10pt の字は 69 字で折り返す
+    let doc = Document {
+        default_size: Some(20),
+        body: vec![text_para(&"あ".repeat(100), false)],
+        ..Default::default()
+    };
+    let body = layout_body_with(&doc, true);
+    let dl = page_display(&body, &paginate_body(&body)[0]);
+    let xs: Vec<f32> = dl
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::Glyphs { origin, glyphs, .. } => Some((origin.x, glyphs.len())),
+            _ => None,
+        })
+        .map(|(x, n)| {
+            assert!(n == 69 || n == 31, "{n}");
+            x
+        })
+        .collect();
+    assert_eq!(xs.len(), 2);
+    assert!(xs[1] < xs[0]);
 }

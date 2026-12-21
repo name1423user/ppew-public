@@ -1,0 +1,162 @@
+//! スタイルの選択・箇条書き・番号の画面の決まり（WR-M3-4c、SPEC:98・116）。GPUI なし。
+//! 操作そのものは `ppew_wml` の `apply_style`・`start_list` などを呼ぶだけ。
+
+use ppew_wml::edit::{EditError, Editor};
+use ppew_wml::model::{Block, Document};
+
+/// 道具バーに並べるスタイル（段落スタイルだけ。(ID, 表示名)）。
+pub fn choices(doc: &Document) -> Vec<(String, String)> {
+    doc.styles
+        .iter()
+        .filter(|s| s.is_paragraph)
+        .map(|s| (s.id.clone(), s.name.clone()))
+        .collect()
+}
+
+/// `block` の段落に実際に効いているスタイルの ID（指定が無ければ既定の段落スタイル）。
+pub fn current(doc: &Document, block: usize) -> Option<String> {
+    let Some(Block::Paragraph(p)) = doc.body.get(block) else {
+        return None;
+    };
+    p.style_id.clone().or_else(|| {
+        doc.styles
+            .iter()
+            .find(|s| s.is_default && s.is_paragraph)
+            .map(|s| s.id.clone())
+    })
+}
+
+/// スタイル名が重なるときだけ ID を添えて見分けられるようにした表示名。
+pub fn label(choices: &[(String, String)], i: usize) -> String {
+    let (id, name) = &choices[i];
+    if choices.iter().filter(|c| &c.1 == name).count() > 1 {
+        format!("{name} ({id})")
+    } else {
+        name.clone()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListKind {
+    Bullet,
+    Number,
+}
+
+fn kind_of(doc: &Document, block: usize) -> Option<ListKind> {
+    let Some(Block::Paragraph(p)) = doc.body.get(block) else {
+        return None;
+    };
+    let r = p.numbering.as_ref()?;
+    let l = doc.numbering.level(r.num_id, r.level)?;
+    Some(if l.fmt == "bullet" {
+        ListKind::Bullet
+    } else {
+        ListKind::Number
+    })
+}
+
+/// `from`〜`to` の段落がすべて同じ種類の一覧ならその種類（ボタンの押された表示に使う）。
+pub fn list_state(doc: &Document, from: usize, to: usize) -> Option<ListKind> {
+    let first = kind_of(doc, from)?;
+    (from..=to)
+        .all(|b| match doc.body.get(b) {
+            Some(Block::Paragraph(_)) => kind_of(doc, b) == Some(first),
+            _ => true, // 表などは飛ばされる
+        })
+        .then_some(first)
+}
+
+/// 箇条書き・番号のボタン。すでにその種類なら外し、そうでなければ新しく始める
+/// （別の種類の一覧は置き換える）。
+pub fn toggle_list(
+    ed: &mut Editor,
+    from: usize,
+    to: usize,
+    want: ListKind,
+) -> Result<(), EditError> {
+    if list_state(ed.document(), from, to) == Some(want) {
+        ed.remove_list(from, to)
+    } else {
+        ed.start_list(from, to, want == ListKind::Number)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::module_inception)]
+mod styles_ui {
+    use super::*;
+    use ppew_wml::model::{Paragraph, Run, Style};
+
+    fn doc() -> Document {
+        let para = |t: &str| {
+            Block::Paragraph(Paragraph {
+                runs: vec![Run {
+                    text: t.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        };
+        let style = |id: &str, name: &str, def: bool, para: bool| Style {
+            id: id.into(),
+            name: name.into(),
+            is_default: def,
+            is_paragraph: para,
+            ..Default::default()
+        };
+        Document {
+            body: vec![para("a"), para("b"), para("c")],
+            styles: vec![
+                style("Normal", "Normal", true, true),
+                style("Heading1", "heading 1", false, true),
+                style("Strong", "Strong", false, false),
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn choices_are_paragraph_styles_and_current_falls_back_to_default() {
+        let d = doc();
+        let c = choices(&d);
+        assert_eq!(c.len(), 2);
+        assert_eq!(current(&d, 0).as_deref(), Some("Normal"));
+        assert_eq!(current(&d, 9), None);
+        assert_eq!(label(&c, 1), "heading 1");
+    }
+
+    #[test]
+    fn same_names_get_ids() {
+        let c = vec![("A".into(), "x".into()), ("B".into(), "x".into())];
+        assert_eq!(label(&c, 1), "x (B)");
+    }
+
+    #[test]
+    fn apply_style_to_range_undoes_in_one_step() {
+        let mut ed = Editor::new(doc());
+        ed.apply_style(0, 1, Some("Heading1")).expect("apply");
+        assert_eq!(current(ed.document(), 1).as_deref(), Some("Heading1"));
+        assert_eq!(current(ed.document(), 2).as_deref(), Some("Normal"));
+        assert!(ed.undo());
+        assert_eq!(current(ed.document(), 1).as_deref(), Some("Normal"));
+    }
+
+    #[test]
+    fn toggle_list_starts_switches_and_removes() {
+        let mut ed = Editor::new(doc());
+        toggle_list(&mut ed, 0, 1, ListKind::Bullet).expect("bullet");
+        assert_eq!(list_state(ed.document(), 0, 1), Some(ListKind::Bullet));
+        assert_eq!(list_state(ed.document(), 0, 2), None); // 3つ目は一覧でない
+        toggle_list(&mut ed, 0, 1, ListKind::Number).expect("number");
+        assert_eq!(list_state(ed.document(), 0, 1), Some(ListKind::Number));
+        toggle_list(&mut ed, 0, 1, ListKind::Number).expect("off");
+        assert_eq!(list_state(ed.document(), 0, 1), None);
+    }
+
+    #[test]
+    fn unknown_style_is_refused() {
+        let mut ed = Editor::new(doc());
+        assert!(ed.apply_style(0, 0, Some("Nope")).is_err());
+        assert!(ed.apply_style(0, 0, Some("Strong")).is_err()); // 文字スタイルは当てない
+    }
+}

@@ -54,6 +54,14 @@ pub fn headings(doc: &Document) -> Vec<Heading> {
     out
 }
 
+/// 本文の番号 → ページ割りのブロック番号（`Other` を除いた通し番号。`PageView::page_of_block` に渡す）。
+pub fn page_block(doc: &Document, body: usize) -> usize {
+    doc.body[..body.min(doc.body.len())]
+        .iter()
+        .filter(|b| !matches!(b, Block::Other(_)))
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,6 +95,7 @@ mod tests {
         );
         // Other は番号に数えない。
         assert_eq!((h[1].level, h[1].block), (2, 2));
+        assert_eq!(page_block(&doc, 3), 2);
         assert_eq!(level_of("見出し 3", ""), Some(3));
         assert_eq!(level_of("Normal", "Normal"), None);
     }

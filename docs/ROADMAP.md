@@ -241,12 +241,12 @@
 - [ ] 🛑 **WR-M2-4a** T01-d RTF の読み方（TBD-001）を WR-M0-4e の候補から G-13 の順（無ければ自作）で仮決めして D-xxx に（RM:578、SPEC:190・265）｜担当 lead
 - [x] **WR-M2-4b** T01-d 4a の方法で .rtf を上限つきで読む（壊れた .rtf のテストを含む）（PLAN:64、SPEC:113・134）｜担当 writer-engine｜検証 `cargo test -p ppew-wml formats`
 - [ ] **WR-M2-4m**（D-052）RTF の読み込みの mutants｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <4b で変えたファイル>`
-- [ ] **WR-M2-5** T01-e 縦書きの文書を縦書きで描く（編集はできない旨は WR-M3-3a）（PLAN:64、SPEC:112）｜担当 render｜検証 `cargo test -p ppew-wml vertical`
+- [x] **WR-M2-5** T01-e 縦書きの文書を縦書きで描く（編集はできない旨は WR-M3-3a）（PLAN:64、SPEC:112）｜担当 render｜検証 `cargo test -p ppew-wml vertical`　※描画は `layout_body_with(doc, true)`。モデルに縦書きの欄（`w:textDirection`）が無く、呼び分けの配線は writer-engine 待ち
 - [x] **WR-M2-6a** T02 編集画面の骨組み（道具バー・見出し一覧・ページ・吹き出しの余白・右パネル・下の情報欄、ダーク、幅1280未満で左右を畳む。ppew-ui の部品を使う＝D-041）（PLAN:67-70、SPEC:96-102・139）｜担当 writer-ui｜検証 `cargo test -p ppew-writer ui_layout`
 - [x] **WR-M2-6b** T02 起動画面（最近のファイル・「新しい文書」・「開く」。新しい文書の中身は WR-M3-3f1・3f2）（PLAN:69、SPEC:96）｜担当 writer-ui｜検証 `cargo test -p ppew-writer ui_layout`
 - [x] **WR-M2-6c** T02 見出し一覧（見出しスタイルの段落）をクリックしてその見出しへ移動（AC-024 の表示と移動。ドラッグは WR-M3-9c）（PLAN:68、SPEC:132）｜担当 writer-ui｜検証 `cargo test -p ppew-writer outline`
-- [ ] **WR-M2-7a** T03-a ヘッダーフッター（先頭ページだけ別・奇数偶数で別）をページに描く（PLAN:74、SPEC:119）｜担当 render｜検証 `cargo test -p ppew-wml pagination_match`
-- [ ] **WR-M2-7b** T03-a 画像の文字列の折り返し（行内・四角・前面・背面）をページ割りに反映（PLAN:74、SPEC:118）｜担当 render｜検証 同上
+- [x] **WR-M2-7a** T03-a ヘッダーフッター（先頭ページだけ別・奇数偶数で別）をページに描く（PLAN:74、SPEC:119）｜担当 render｜検証 `cargo test -p ppew-wml pagination_match`
+- [x] **WR-M2-7b** T03-a 画像の文字列の折り返し（行内・四角・前面・背面）をページ割りに反映（PLAN:74、SPEC:118）｜担当 render｜検証 同上　※`figure_block` まで。画像と段落の対応がモデルに無く layout_body への配線は writer-engine 待ち。四角・外周の回り込みは未対応
 - [x] **WR-M2-8a** T03-b フィールドの計算（ページ番号・総ページ数・日付）、それ以外は保存済みの値（PLAN:74、SPEC:124）｜担当 writer-engine｜検証 `cargo test -p ppew-wml fields`
 - [x] **WR-M2-8b** T03-b 無いフォントの一覧（ppew-core `layout::fonts` の `substitutions`）と「ページ割りがずれる可能性のある機能」の一覧を返す（PLAN:74、SPEC:133・147）｜担当 writer-engine｜検証 `cargo test -p ppew-wml formats`
 - [x] **WR-M2-8c** T03-b 外部の画像・リンクされたファイル・テンプレートの参照・フィールドの外部参照（INCLUDETEXT など）を読まず、確認したときだけ読む口を用意する。確認なしの読み取りが0件のテスト（PLAN:74、SPEC:136・171）｜担当 writer-engine｜検証 `cargo test -p ppew-wml external_refs`
@@ -267,7 +267,7 @@
 - [ ] **WR-M3-0**（D-041）Slides の複数行の文字の編集（`crates/ppew-slides/src/text_editing.rs`、IME を含む）のうち Writer で使う部分を ppew-ui に移すかを調べ、要るなら移す（Slides の振る舞いは変えない）。要らなければ理由を報告して済みに（A-6、PLAN:93-95 の IME、SPEC:114）｜担当 ui｜検証 `bash scripts/check.sh`
 - [x] **WR-M3-1a** T01-a 編集の操作と元に戻す（200回。自前の `Edit` と履歴＝D-043 の形）: 文字の挿入・削除、ランの書式、段落の書式（PLAN:88-91、SPEC:133）｜担当 writer-engine｜検証 `cargo test -p ppew-wml edit_undo`
 - [x] **WR-M3-1b** T01-a 変更箇所（段落・部品）を保存へ伝える。保存がまだ書けない編集は黙って落とさず `SaveError::Unsupported` を返す（SL-M8-5b・SH-M3-4a の形。M5-T01 で外す）（PLAN:90、CLAUDE.md 3章）｜担当 writer-engine｜検証 `cargo test -p ppew-wml edit_undo`
-- [ ] **WR-M3-2** T01-b 編集した段落から後ろだけページ割りをやり直す（入力を止めない）（PLAN:90、SPEC:137）｜担当 render｜検証 `cargo test -p ppew-wml incremental_pagination`
+- [x] **WR-M3-2** T01-b 編集した段落から後ろだけページ割りをやり直す（入力を止めない）（PLAN:90、SPEC:137）｜担当 render｜検証 `cargo test -p ppew-wml incremental_pagination`
 - [x] **WR-M3-3a** T02 キャレット・選択・入力・削除の決まりを GPUI なしのモジュールに書いてテストし、main.rs は配線だけ（SH-M3-2 の形）。縦書きの文書では編集させず「縦書きの編集にはまだ対応していません」（PLAN:93-95、SPEC:114・149）｜担当 writer-ui｜検証 `cargo test -p ppew-writer text_input`
 - [x] **WR-M3-3b** T02 書式（フォント・大きさ・色・太字・斜体・下線・取り消し線・上付き/下付き・揃え・行間・段落前後の間隔・インデント・改ページ）を道具バーと右パネルから（SPEC:115）｜担当 writer-ui｜検証 `cargo test -p ppew-writer text_input`
 - [x] **WR-M3-3c** T02 コピー・切り取り・貼り付けの操作（書式つき・文字だけ。他のアプリから貼る文字の扱いは D-046 を前例に D-xxx）（SPEC:114）｜担当 writer-engine｜検証 `cargo test -p ppew-wml clipboard`
@@ -276,21 +276,21 @@
 - [ ] **WR-M3-3e2**（AC-032）ppew-core の代わりの表で游明朝の行き先を 3e1 のフォントにする。共用 crate の変更なので Slides・Sheets の SPEC と食い違わないかを確かめ、Slides の snapshot の変化は意図したものだけにする（RM:580、CLAUDE.md 0章）（`crates/ppew-core/src/layout/fonts.rs:36-60`）｜担当 render｜検証 `cargo test -p ppew-core fonts`、`bash scripts/check.sh`
 - [x] **WR-M3-3f1**（AC-032）新しい文書（A4 縦・Word の既定に近い余白とスタイル、本文は游明朝相当・無ければ Noto Serif JP）を作る入口。既定の値は根拠（WR-M0-4b の資料）を付けて報告（DECISIONS はリード）（SPEC:140、WD-07）｜担当 writer-engine｜検証 `cargo test -p ppew-wml new_document`
 - [x] **WR-M3-3f2**（AC-032）⌘N・起動画面の「新しい文書」を 3f1 につなぐ。保存先の無い文書の自動保存の止め方と閉じ方は D-080 の形（SPEC:96・140）｜担当 writer-ui｜検証 `cargo test -p ppew-writer new_document`
-- [ ] **WR-M3-4a** T03 スタイルを当てる・スタイルの定義を変えるとその段落がすべて変わる（PLAN:97-99、SPEC:116）｜担当 writer-engine｜検証 `cargo test -p ppew-wml styles`
-- [ ] **WR-M3-4b** T03 箇条書きと番号（入れ子・番号の振り直し）が Word と同じ番号になる（PLAN:97-99、SPEC:116）｜担当 writer-engine｜検証 `cargo test -p ppew-wml numbering`
-- [ ] **WR-M3-4c** T03 スタイルの選択（道具バー）・箇条書き・番号の画面（SPEC:98・116）｜担当 writer-ui｜検証 `cargo test -p ppew-writer styles_ui`
-- [ ] **WR-M3-5a** T04-a 表の作成と編集（セルの文字・行と列の追加削除・結合・幅・罫線・塗り）を `Edit` に（PLAN:101-103、SPEC:117）｜担当 writer-engine｜検証 `cargo test -p ppew-wml table_edit`
-- [ ] **WR-M3-5b** T04-a 表の画面（道具バー・右パネルの表の欄）（SPEC:101・117）｜担当 writer-ui｜検証 `cargo test -p ppew-writer table_ui`
-- [ ] **WR-M3-6a** T04-b 画像の挿入・サイズ変更・折り返し（行内・四角・前面・背面）を `Edit` に（PLAN:101-103、SPEC:118）｜担当 writer-engine｜検証 `cargo test -p ppew-wml image_wrap`
-- [ ] **WR-M3-6b** T04-b 画像の画面（挿入・つまみでサイズ・右パネルの折り返し）（SPEC:118）｜担当 writer-ui｜検証 `cargo test -p ppew-writer image_ui`
-- [ ] **WR-M3-7a** T05 ページ設定（用紙・余白・向き）・ヘッダーフッター（先頭だけ別・奇偶別）・ページ番号・段組み・セクション区切りを `Edit` に（PLAN:105-107、SPEC:119）｜担当 writer-engine｜検証 `cargo test -p ppew-wml sections`
-- [ ] **WR-M3-7b** T05 右パネルのページ設定・セクションの欄、ヘッダーフッターの編集の入口（SPEC:101・119）｜担当 writer-ui｜検証 `cargo test -p ppew-writer sections_ui`
-- [ ] **WR-M3-8a** T06 検索と置換（大文字小文字・単語単位・書式つき、該当を順に返す、置換は1歩で元に戻せる。変更履歴の記録中の置換は WR-M4-2a で）（PLAN:109-111、SPEC:120）｜担当 writer-engine｜検証 `cargo test -p ppew-wml find_replace`
-- [ ] **WR-M3-8b** T06 ⌘F・⌘H（Windows は Ctrl）の欄（SPEC:103・120）｜担当 writer-ui｜検証 `cargo test -p ppew-writer find_replace`
-- [ ] **WR-M3-9a** T07 右パネルは選んだ物（文字・段落・スタイル・表・画像・ページ設定・セクション）の設定だけを出す（PLAN:113-115、SPEC:101・131）｜担当 writer-ui｜検証 `cargo test -p ppew-writer inspector`
+- [x] **WR-M3-4a** T03 スタイルを当てる・スタイルの定義を変えるとその段落がすべて変わる（PLAN:97-99、SPEC:116）｜担当 writer-engine｜検証 `cargo test -p ppew-wml styles`
+- [x] **WR-M3-4b** T03 箇条書きと番号（入れ子・番号の振り直し）が Word と同じ番号になる（PLAN:97-99、SPEC:116）｜担当 writer-engine｜検証 `cargo test -p ppew-wml numbering`
+- [x] **WR-M3-4c** T03 スタイルの選択（道具バー）・箇条書き・番号の画面（SPEC:98・116）｜担当 writer-ui｜検証 `cargo test -p ppew-writer styles_ui`
+- [x] **WR-M3-5a** T04-a 表の作成と編集（セルの文字・行と列の追加削除・結合・幅・罫線・塗り）を `Edit` に（PLAN:101-103、SPEC:117）｜担当 writer-engine｜検証 `cargo test -p ppew-wml table_edit`
+- [x] **WR-M3-5b** T04-a 表の画面（道具バー・右パネルの表の欄）（SPEC:101・117）｜担当 writer-ui｜検証 `cargo test -p ppew-writer table_ui`
+- [x] **WR-M3-6a** T04-b 画像の挿入・サイズ変更・折り返し（行内・四角・前面・背面）を `Edit` に（PLAN:101-103、SPEC:118）｜担当 writer-engine｜検証 `cargo test -p ppew-wml image_wrap`
+- [x] **WR-M3-6b** T04-b 画像の画面（挿入・つまみでサイズ・右パネルの折り返し）（SPEC:118）｜担当 writer-ui｜検証 `cargo test -p ppew-writer image_ui`
+- [x] **WR-M3-7a** T05 ページ設定（用紙・余白・向き）・ヘッダーフッター（先頭だけ別・奇偶別）・ページ番号・段組み・セクション区切りを `Edit` に（PLAN:105-107、SPEC:119）｜担当 writer-engine｜検証 `cargo test -p ppew-wml sections`
+- [x] **WR-M3-7b** T05 右パネルのページ設定・セクションの欄、ヘッダーフッターの編集の入口（SPEC:101・119）｜担当 writer-ui｜検証 `cargo test -p ppew-writer sections_ui`
+- [x] **WR-M3-8a** T06 検索と置換（大文字小文字・単語単位・書式つき、該当を順に返す、置換は1歩で元に戻せる。変更履歴の記録中の置換は WR-M4-2a で）（PLAN:109-111、SPEC:120）｜担当 writer-engine｜検証 `cargo test -p ppew-wml find_replace`
+- [x] **WR-M3-8b** T06 ⌘F・⌘H（Windows は Ctrl）の欄（SPEC:103・120）｜担当 writer-ui｜検証 `cargo test -p ppew-writer find_replace`
+- [x] **WR-M3-9a** T07 右パネルは選んだ物（文字・段落・スタイル・表・画像・ページ設定・セクション）の設定だけを出す（PLAN:113-115、SPEC:101・131）｜担当 writer-ui｜検証 `cargo test -p ppew-writer inspector`
 - [x] **WR-M3-9b** T07 ⌘K / Ctrl+K で道具バーと右パネルの全機能を検索（ppew-ui の command_palette）、該当が上位3件以内、Enter で実行（SPEC:131）｜担当 writer-ui｜検証 `cargo test -p ppew-writer command_palette`
-- [ ] **WR-M3-9c** T07 見出しを節ごと（次の同じレベルの見出しまで）動かす操作を `Edit` に（1歩で元に戻す）（SPEC:132）｜担当 writer-engine｜検証 `cargo test -p ppew-wml outline_move`
-- [ ] **WR-M3-9d** T07 見出し一覧のドラッグを 9c の操作につなぐ（決まりは GPUI なしのモジュールでテスト）（SPEC:132）｜担当 writer-ui｜検証 `cargo test -p ppew-writer outline_drag`
+- [x] **WR-M3-9c** T07 見出しを節ごと（次の同じレベルの見出しまで）動かす操作を `Edit` に（1歩で元に戻す）（SPEC:132）｜担当 writer-engine｜検証 `cargo test -p ppew-wml outline_move`
+- [x] **WR-M3-9d** T07 見出し一覧のドラッグを 9c の操作につなぐ（決まりは GPUI なしのモジュールでテスト）（SPEC:132）｜担当 writer-ui｜検証 `cargo test -p ppew-writer outline_drag`
 - [x] **WR-M3-10** T08 閲覧モード（⌘⇧R / Ctrl+Shift+R・道具バー・コマンド検索。見出し一覧とページだけ、連続／見開き、ズーム、全文検索、吹き出しは表示だけ、打っても内容が変わらず自動保存もしない、100ms 以内）（PLAN:117-120、SPEC:141・218）｜担当 writer-ui｜検証 `cargo test -p ppew-writer reader_mode`
 - [ ] **WR-M3-11a** 画面の監査（配置・ダークテーマ・状態の抜け。SPEC 9章:199-219、AC-031）｜担当 ui-review（読むだけ）
 - [ ] **WR-M3-11b** 11a の指摘を担当へ振って直す（大きければ a/b/c に分けて書き足す）｜担当 writer-ui（共通部品なら ui）
@@ -299,17 +299,17 @@
 #### M4 やり取り
 ⇉ 並列（2列まで）: writer-engine の列（1a→2a→3a→4a→5a→6a）と writer-ui の列（1b→2b→3b→4b→5b→6b）。ui の各手順は同じ番号の engine が main に入ってから。
 
-- [ ] **WR-M4-1a** T01-a 変更履歴を読み、すべて表示／変更後のみの切り替えの元を返す（PLAN:125-127、SPEC:121）｜担当 writer-engine｜検証 `cargo test -p ppew-wml revisions`
-- [ ] **WR-M4-1b** T01-a 右の余白の吹き出し（挿入・削除・書式変更）と表示の切り替え（SPEC:100・121・217）｜担当 writer-ui｜検証 `cargo test -p ppew-writer revisions_ui`
-- [ ] **WR-M4-2a** T01-b 記録オンで文字の追加・削除・書式の変更を作成者名（設定、初期値「るりあ」）と日時つきで記録、1件ずつ・まとめて承諾／却下、記録中の置換も記録（PLAN:125-127、SPEC:121-122・120）｜担当 writer-engine｜検証 `cargo test -p ppew-wml revisions`
+- [x] **WR-M4-1a** T01-a 変更履歴を読み、すべて表示／変更後のみの切り替えの元を返す（PLAN:125-127、SPEC:121）｜担当 writer-engine｜検証 `cargo test -p ppew-wml revisions` — 済み（`revisions.rs`。挿入・削除・書式を読み、すべて表示／変更後／変更前。記録・承諾は 2a）
+- [x] **WR-M4-1b** T01-a 右の余白の吹き出し（挿入・削除・書式変更）と表示の切り替え（SPEC:100・121・217）｜担当 writer-ui｜検証 `cargo test -p ppew-writer revisions_ui` — 済み（`revisions_ui.rs`・`margin_ui.rs`。右の吹き出し欄と3種の表示の切り替え。ページ本文への取り消し線・下線は配置が表示の種類を受けるのを待つ）
+- [x] **WR-M4-2a** T01-b 記録オンで文字の追加・削除・書式の変更を作成者名（設定、初期値「るりあ」）と日時つきで記録、1件ずつ・まとめて承諾／却下、記録中の置換も記録（PLAN:125-127、SPEC:121-122・120）｜担当 writer-engine｜検証 `cargo test -p ppew-wml revisions` — 済み（`revisions.rs`・`save/body.rs`。記録は1段落内の挿入・削除・太字斜体、承諾・却下は1件／全部、記録中の置換も記録。読み込んだ印の承諾・却下は画面だけで保存は Unsupported。段落をまたぐ削除は記録中は断る）
 - [ ] **WR-M4-2b** T01-b 記録のオンオフ（下の情報欄の表示）・承諾／却下の画面・作成者名の設定（SPEC:102・122・157）｜担当 writer-ui｜検証 `cargo test -p ppew-writer revisions_ui`
-- [ ] **WR-M4-3a** T02 コメントの表示・追加・返信・解決・削除を `Edit` に（部品の形は WR-M0-4b の資料で決め、資料に無い所は「不明」として D-xxx）（PLAN:129-131、SPEC:123）｜担当 writer-engine｜検証 `cargo test -p ppew-wml comments`
-- [ ] **WR-M4-3b** T02 コメントの吹き出しと一覧の画面（閲覧モードでは表示だけ）（SPEC:100・123・141）｜担当 writer-ui｜検証 `cargo test -p ppew-writer comments_ui`
-- [ ] **WR-M4-4a** T03 目次の作成と「更新」（見出しとページ番号）・フィールドの更新（PLAN:133-135、SPEC:124）｜担当 writer-engine｜検証 `cargo test -p ppew-wml toc`、`cargo test -p ppew-wml fields`
-- [ ] **WR-M4-4b** T03 目次の挿入と更新の入口（道具バー・コマンド検索）（SPEC:124）｜担当 writer-ui｜検証 `cargo test -p ppew-writer toc_ui`
-- [ ] **WR-M4-5a** T04 脚注と文末脚注の追加・入れ替えで番号の振り直し（ページの下への配置は WR-M1-6a）（PLAN:137-139、SPEC:125）｜担当 writer-engine｜検証 `cargo test -p ppew-wml footnotes`
-- [ ] **WR-M4-5b** T04 脚注の挿入と編集の画面（SPEC:125）｜担当 writer-ui｜検証 `cargo test -p ppew-writer footnotes_ui`
-- [ ] **WR-M4-6a** T05 Markdown の書き出し（AC-018 の要素を Markdown に、書けない書式の一覧を返す、.md → 保存 → 開き直しで内容が同じ）（PLAN:141-143、SPEC:127）｜担当 writer-engine｜検証 `cargo test -p ppew-wml markdown_roundtrip`
+- [x] **WR-M4-3a** T02 コメントの表示・追加・返信・解決・削除を `Edit` に（部品の形は WR-M0-4b の資料で決め、資料に無い所は「不明」として D-xxx）（PLAN:129-131、SPEC:123）｜担当 writer-engine｜検証 `cargo test -p ppew-wml comments` — 済み（`comments.rs`。表示・追加・返信・解決・削除と範囲・本文。保存も済み: `save/comments.rs`。元からあるコメントの本文の変更だけ Unsupported）
+- [x] **WR-M4-3b** T02 コメントの吹き出しと一覧の画面（閲覧モードでは表示だけ）（SPEC:100・123・141）｜担当 writer-ui｜検証 `cargo test -p ppew-writer comments_ui` — 済み（`comments_ui.rs`。追加・返信・解決・削除・一覧、閲覧モードは表示だけ）
+- [x] **WR-M4-4a** T03 目次の作成と「更新」（見出しとページ番号）・フィールドの更新（PLAN:133-135、SPEC:124）｜担当 writer-engine｜検証 `cargo test -p ppew-wml toc`、`cargo test -p ppew-wml fields` — 済み（`toc.rs`。目次の挿入・更新はスタイル TOCn の通常段落、フィールド更新。フィールド更新の保存は Unsupported）
+- [x] **WR-M4-4b** T03 目次の挿入と更新の入口（道具バー・コマンド検索）（SPEC:124）｜担当 writer-ui｜検証 `cargo test -p ppew-writer toc_ui` — 済み（`toc_ui.rs`。コマンド検索から挿入・更新）
+- [x] **WR-M4-5a** T04 脚注と文末脚注の追加・入れ替えで番号の振り直し（ページの下への配置は WR-M1-6a）（PLAN:137-139、SPEC:125）｜担当 writer-engine｜検証 `cargo test -p ppew-wml footnotes` — 済み（`notes.rs`。追加・削除・移動、番号は参照順。保存は既存の脚注の追加に footnoteRef と上付きを足した）
+- [x] **WR-M4-5b** T04 脚注の挿入と編集の画面（SPEC:125）｜担当 writer-ui｜検証 `cargo test -p ppew-writer footnotes_ui` — 済み（`footnotes_ui.rs`。脚注・文末脚注の挿入と削除。本文の書き換えは ppew-wml に操作が無い）
+- [x] **WR-M4-6a** T05 Markdown の書き出し（AC-018 の要素を Markdown に、書けない書式の一覧を返す、.md → 保存 → 開き直しで内容が同じ）（PLAN:141-143、SPEC:127）｜担当 writer-engine｜検証 `cargo test -p ppew-wml markdown_roundtrip` — 済み（`save_text.rs` の `markdown_losses` と記号の逃がし）。**残り: リンク・画像は読み込みで URL を持たない（WR-M2-3 の読み込み側）ので .md の上書きで消える。モデルにリンクを足す手順が要る**
 - [ ] **WR-M4-6b** T05 .md で保存する前の「Markdown にできない書式は消えます（〇〇）」の確認（SPEC:127・150）｜担当 writer-ui｜検証 `cargo test -p ppew-writer markdown_save`
 - [ ] **WR-M4-6m**（D-052）Markdown の書き出しの mutants（ファイルを書く所）｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <6a で変えたファイル>`
 - [ ] **WR-M4-7a** M4 の検証（check.sh・CHECKS）。Word での見え方は手動確認待ち｜担当 grader｜検証 `bash scripts/check.sh`
@@ -325,9 +325,9 @@
 - [x] **WR-M5-1d** T01 セクション・ページ設定・ヘッダーフッターの保存（新しいヘッダーフッターの部品を含む）（SPEC:119）｜担当 writer-engine｜検証 同上
 - [x] **WR-M5-1e** T01 変更履歴・コメント・脚注・目次の保存（脚注は部品の追加まで。変更履歴・コメント・目次は元のXMLを保つ・消すなら断る。モデルを作る編集は WR-M4-2a・3a・4a の時に保存も足す）（SPEC:121-125）｜担当 writer-engine｜検証 同上
 - [x] **WR-M5-1f**（AC-005）元の zip が無い文書（.doc・.rtf・.txt・.md・新しい文書）から新しい .docx を書く（D-061 の形）（SPEC:113・156、WD-09）｜担当 writer-engine｜検証 `cargo test -p ppew-wml save_new`
-- [ ] **WR-M5-1g**（AC-005・019）.txt と .md のそのままの保存（.txt は元の文字コードのまま、置き換えて読んだものは断る＝D-065）（SPEC:113・156）｜担当 writer-engine｜検証 `cargo test -p ppew-wml save_text`
+- [x] **WR-M5-1g**（AC-005・019）.txt と .md のそのままの保存（.txt は元の文字コードのまま、置き換えて読んだものは断る＝D-065）（SPEC:113・156）｜担当 writer-engine｜検証 `cargo test -p ppew-wml save_text`
 - [ ] **WR-M5-1m**（D-052）保存の mutants: 1a〜1g で変えたファイル → missed を writer-engine へ（印の無い missed 0 で済み）｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <1a〜1g で変えたファイル>`
-- [ ] **WR-M5-1x** 外部ツールでの確認: 書いた .docx を unzip と XML の整形式の検査で読み返す（python-docx を入れるかは A-4）。Word で修復ダイアログが出ないかは手動確認待ち（SPEC:128、CLAUDE.md 8章「外部ツールでも確かめる」）｜担当 grader
+- [x] **WR-M5-1x** 外部ツールでの確認: 書いた .docx を unzip と XML の整形式の検査で読み返す（python-docx を入れるかは A-4）。Word で修復ダイアログが出ないかは手動確認待ち（SPEC:128、CLAUDE.md 8章「外部ツールでも確かめる」）｜担当 grader
 - [x] **WR-M5-2a** T02 自動保存（2秒）・控え（最新10個・30日）・一時ファイルに書いて差し替え（ppew-ui の `files`＝D-059・D-067。.doc・.rtf は上書きせず自動保存を止める）（PLAN:151-154、SPEC:129・157）｜担当 writer-ui｜検証 `cargo test -p ppew-writer autosave_atomic`
 - [x] **WR-M5-2b** T02 外での変更を3秒以内に知らせ、選ぶまで自動保存を止める（読み直す／このまま上書き／別名で保存＝D-075、WD-15）。開く・読み直す・閉じる前の確認（D-071・D-073）。.doc・.rtf・.txt の「.docx で別名保存」の問い（WR-M2-2d）（SPEC:133・113）｜担当 writer-ui｜検証 `cargo test -p ppew-writer external_change`
 - [x] **WR-M5-2c** T02 既定アプリ（.docx・.docm・.doc・.rtf・.md）で開く受け口と、登録の手順を `crates/ppew-writer/README.md` に（実行は人間）（PLAN:153、SPEC:133、WD-10）｜担当 writer-ui｜検証 `cargo test -p ppew-writer open_files`

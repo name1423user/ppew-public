@@ -1,6 +1,7 @@
 //! 保存。何も変えない保存は ppew-ooxml の `save_unchanged_to_vec`（全部品を元のまま写す）。
 use ppew_core::package::{Limits, Package, open_package_bytes};
 mod body;
+mod comments;
 mod defs;
 mod new;
 mod parts;
@@ -52,6 +53,7 @@ pub fn save_edited(pkg: &Package, ed: &crate::edit::Editor) -> Result<Vec<u8>, S
             &doc.sections,
         )?);
     }
+    comments::save_comments(&mut cx, ed, pkg, &mut main_xml)?;
     if let Some(x) = main_xml {
         changes.insert(main.clone(), x);
     }

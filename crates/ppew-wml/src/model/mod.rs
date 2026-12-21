@@ -15,6 +15,7 @@ pub struct Document {
     pub sections: Vec<Section>,
     pub headers_footers: Vec<HeaderFooter>,
     pub footnotes: Vec<Footnote>,
+    pub comments: Vec<Comment>,
     pub images: Vec<Image>,
     pub numbering: Numbering,
     /// `docDefaults` の文字の大きさ（half-point）。
@@ -79,7 +80,68 @@ pub struct Paragraph {
     /// 段落自身の書式（`w:pPr`）。スタイルの指定は `resolve_style` 側。
     pub props: ParaProps,
     pub fields: Vec<Field>,
+    /// この段落のラン内にある画像（`Document::images` の番号）。本文の段落だけ有効（ヘッダー・脚注の段落では使わない）。
+    pub images: Vec<usize>,
+    /// 変更履歴（挿入・削除・書式変更）。読み込みで入る。`runs` は「変更後」の文字列。
+    pub revisions: Vec<RevisionMark>,
     pub source: Source,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevisionKind {
+    Insert,
+    Delete,
+    /// 書式の変更（`w:rPrChange`・`w:pPrChange`）。
+    Format,
+}
+
+/// 変更履歴の1件。範囲は段落の文字（char）の位置。削除は `start == end`（変更後の文字列に無い）で、
+/// 消された文字列を `text` に持つ。
+/// 文字の挿入・削除・分割では `revisions.rs` が範囲を追従させる（貼り付け・目次の更新などは追従しない）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevisionMark {
+    pub id: i32,
+    pub kind: RevisionKind,
+    pub author: String,
+    pub date: String,
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+    /// 書式の変更を記録したときの、変更前の（太字・斜体）。読み込んだ印では `None`（承諾はできるが却下はできない）。
+    pub old_format: Option<(bool, bool)>,
+}
+
+/// コメント（`comments.xml`）。`range` は本文の対象範囲（本文のブロックの位置。範囲の指定が無ければ `None`）。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Comment {
+    pub id: i32,
+    pub author: String,
+    pub initials: String,
+    pub date: String,
+    pub blocks: Vec<Block>,
+    /// 返信なら親のコメントの id（`commentsExtended` の `paraIdParent`）。
+    pub parent: Option<i32>,
+    /// 解決済み（`commentsExtended` の `done`）。
+    pub resolved: bool,
+    pub range: Option<(crate::edit::Pos, crate::edit::Pos)>,
+    /// `w15:paraId`（最後の段落）。返信・解決の対応づけに使う。
+    pub para_id: String,
+    pub source: Source,
+}
+
+impl Comment {
+    pub fn text(&self) -> String {
+        self.blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) => {
+                    Some(p.runs.iter().map(|r| r.text.as_str()).collect::<String>())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 }
 
 /// 段落の書式（未指定は `None`＝スタイルから継承）。長さは twip。
@@ -187,6 +249,8 @@ pub struct NewImage {
     /// 大きさ（EMU）。
     pub cx: u64,
     pub cy: u64,
+    /// 折り返し。`None` は行内。
+    pub wrap: Option<Wrap>,
 }
 
 /// ラン内の脚注参照の位置。本文は `Document::footnotes` から `id`・`endnote` で引く。
@@ -291,6 +355,11 @@ pub struct Section {
     pub break_kind: SectionBreak,
     /// 先頭ページだけ別のヘッダーフッター（`titlePg`）。
     pub title_pg: bool,
+    /// 縦書き（`w:textDirection` が `tbRl`・`tbRlV`）。
+    pub vertical: bool,
+    /// ヘッダー・フッターの用紙の端からの距離（`w:pgMar` の header・footer。twip）。
+    pub header_distance: Option<u32>,
+    pub footer_distance: Option<u32>,
     pub header_footer_refs: Vec<HeaderFooterRef>,
     pub source: Source,
 }
@@ -318,7 +387,37 @@ pub struct HeaderFooterRef {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Table {
     pub rows: Vec<TableRow>,
+    /// 編集で決める幅・結合・罫線・塗り（読み込みでは入らない。保存は WR-M5 で）。
+    pub layout: TableLayout,
     pub source: Source,
+}
+
+/// 表の見た目の指定。空なら元の XML のまま。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TableLayout {
+    /// 列の幅（twip）。`None` は指定なし。
+    pub col_widths: Vec<Option<u32>>,
+    pub merges: Vec<CellMerge>,
+    /// セルごとの塗り（`RRGGBB`）。
+    pub fills: Vec<(usize, usize, String)>,
+    /// 表全体の罫線。
+    pub border: Option<Border>,
+}
+
+/// 結合したセルの範囲（左上が `row`・`col`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellMerge {
+    pub row: usize,
+    pub col: usize,
+    pub row_span: usize,
+    pub col_span: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Border {
+    /// 太さ（1/8 pt）。0 は罫線なし。
+    pub width: u32,
+    pub color: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]

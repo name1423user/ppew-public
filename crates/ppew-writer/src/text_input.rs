@@ -172,6 +172,36 @@ impl TextInput {
         }
     }
 
+    /// 選択（無ければキャレット）にかかる段落へ `Editor` の操作を行う（スタイル・一覧。縦書きでは断る）。
+    pub fn edit_selection(
+        &mut self,
+        f: impl FnOnce(&mut Editor, usize, usize) -> Result<(), EditError>,
+    ) -> bool {
+        if !self.allowed() {
+            return false;
+        }
+        let (from, to) = self.selection();
+        match f(&mut self.editor, from.block, to.block) {
+            Ok(()) => {
+                self.rev += 1;
+                self.fix_caret();
+                true
+            }
+            Err(e) => {
+                self.fail(e);
+                false
+            }
+        }
+    }
+
+    /// 検索の該当などを選ぶ（文書の中に収める）。
+    pub fn select(&mut self, from: Pos, to: Pos) {
+        self.marked = None;
+        self.anchor = from;
+        self.head = to;
+        self.fix_caret();
+    }
+
     /// 選択を消してキャレットを始めに置く。選択が無ければ何もしない。
     fn delete_selection(&mut self) -> bool {
         if !self.has_selection() {

@@ -116,6 +116,7 @@ fn save_new_with_table_and_image() {
                     bytes: vec![1, 2, 3],
                     cx: 100,
                     cy: 200,
+                    ..Default::default()
                 }),
                 ..Default::default()
             }],

@@ -1,14 +1,26 @@
 //! PPEW Writer の .docx（WordprocessingML）の読み書き。
 pub mod clipboard;
+pub mod comments;
 pub mod docx;
 pub mod edit;
 pub mod fields;
+pub mod find_replace;
 pub mod formats;
+pub mod image_edit;
 pub mod legacy;
 pub mod model;
 pub mod new_document;
+pub mod notes;
+pub mod numbering;
+pub mod outline_move;
 pub mod page_display;
 pub mod pagination;
 pub mod report;
+pub mod revisions;
 pub mod rtf;
 pub mod save;
+pub mod save_text;
+pub mod sections_edit;
+pub mod styles;
+pub mod table_edit;
+pub mod toc;
