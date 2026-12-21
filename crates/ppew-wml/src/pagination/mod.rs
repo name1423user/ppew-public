@@ -4,6 +4,8 @@
 //! 書式は `ParaFormat` で渡す。
 mod lines;
 mod pages;
+mod sections;
 
 pub use lines::{Fonts, LineSpacing, ParaFormat, ParaLines, layout_runs};
-pub use pages::{Block, Page, Placement, RowItem, paginate};
+pub use pages::{Block, Note, Page, Placement, RowItem, paginate, paginate_with_notes};
+pub use sections::{LaidPage, SectionFlow, paginate_sections};

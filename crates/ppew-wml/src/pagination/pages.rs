@@ -35,23 +35,40 @@ pub enum Placement {
     },
 }
 
+/// 脚注。段落 `block` の行 `line` に参照があり、本文は高さ `height`（pt）でそのページの下に置く。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Note {
+    pub block: usize,
+    pub line: usize,
+    pub height: f32,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Page {
     pub placements: Vec<Placement>,
+    /// このページの下に置く脚注（`notes` の番号。参照の順）。
+    pub notes: Vec<usize>,
+    /// 脚注の高さの合計（pt）。
+    pub notes_h: f32,
 }
 
-struct St {
+struct St<'a> {
     pages: Vec<Page>,
     cur: Vec<Placement>,
+    notes: &'a [Note],
+    cur_notes: Vec<usize>,
+    notes_h: f32,
     y: f32,
     /// 自然な改ページの直後（段落前の間隔を消す）。
     soft_top: bool,
 }
 
-impl St {
+impl St<'_> {
     fn new_page(&mut self, forced: bool) {
         self.pages.push(Page {
             placements: std::mem::take(&mut self.cur),
+            notes: std::mem::take(&mut self.cur_notes),
+            notes_h: std::mem::take(&mut self.notes_h),
         });
         self.y = 0.0;
         self.soft_top = !forced;
@@ -67,11 +84,19 @@ fn first_height(b: Option<&Block>) -> f32 {
 }
 
 /// `page_h` は本文の高さ（pt）。ページごとの置き場所を返す。
-/// shortcut: 段組み・脚注・図の回り込み・`keep_next` の連鎖（2段以上）は未対応。
+/// shortcut: 図の回り込み・`keep_next` の連鎖（2段以上）・脚注の次ページへの続き・脚注の区切り線の高さは未対応。
 pub fn paginate(blocks: &[Block], page_h: f32) -> Vec<Page> {
+    paginate_with_notes(blocks, &[], page_h)
+}
+
+/// 脚注つき。参照のある行が置かれるページの下に脚注を置き、その高さぶん本文を押し出す。
+pub fn paginate_with_notes(blocks: &[Block], notes: &[Note], page_h: f32) -> Vec<Page> {
     let mut s = St {
         pages: vec![],
         cur: vec![],
+        notes,
+        cur_notes: vec![],
+        notes_h: 0.0,
         y: 0.0,
         soft_top: false,
     };
@@ -81,10 +106,19 @@ pub fn paginate(blocks: &[Block], page_h: f32) -> Vec<Page> {
             Block::Table(rows) => place_table(&mut s, i, rows, page_h),
         }
     }
-    if !s.cur.is_empty() {
+    if !s.cur.is_empty() || !s.cur_notes.is_empty() {
         s.new_page(true);
     }
     s.pages
+}
+
+/// 段落 `i` の行 `line` に付く脚注（`notes` の番号）。
+fn notes_at<'a>(notes: &'a [Note], i: usize, line: usize) -> impl Iterator<Item = usize> + 'a {
+    notes
+        .iter()
+        .enumerate()
+        .filter(move |(_, n)| n.block == i && n.line == line)
+        .map(|(k, _)| k)
 }
 
 fn place_para(s: &mut St, i: usize, p: &ParaLines, next: Option<&Block>, page_h: f32) {
@@ -106,9 +140,16 @@ fn place_para(s: &mut St, i: usize, p: &ParaLines, next: Option<&Block>, page_h:
             0.0
         };
         let avail = page_h - s.y - before;
-        let (mut k, mut used) = (0, 0.0);
-        while start + k < seg_end && used + p.heights[start + k] <= avail + 1e-3 {
+        let (mut k, mut used, mut added) = (0, 0.0, 0.0);
+        while start + k < seg_end {
+            let extra: f32 = notes_at(s.notes, i, start + k)
+                .map(|n| s.notes[n].height)
+                .sum();
+            if used + p.heights[start + k] + added + extra + s.notes_h > avail + 1e-3 {
+                break;
+            }
             used += p.heights[start + k];
+            added += extra;
             k += 1;
         }
         let rest = seg_end - start;
@@ -143,6 +184,7 @@ fn place_para(s: &mut St, i: usize, p: &ParaLines, next: Option<&Block>, page_h:
                 + (0..k).map(|j| p.heights[start + j]).sum::<f32>()
                 + p.fmt.space_after
                 + first_height(next)
+                + s.notes_h
                 > page_h
         {
             s.new_page(false);
@@ -155,6 +197,12 @@ fn place_para(s: &mut St, i: usize, p: &ParaLines, next: Option<&Block>, page_h:
             y: s.y,
         });
         s.soft_top = false;
+        for line in start..start + k {
+            for n in notes_at(s.notes, i, line) {
+                s.cur_notes.push(n);
+                s.notes_h += s.notes[n].height;
+            }
+        }
         s.y += before + h;
         start += k;
         if start == n {
@@ -177,7 +225,7 @@ fn place_table(s: &mut St, i: usize, rows: &[RowItem], page_h: f32) {
     let (mut seg_start, mut seg_y, mut repeated) = (0, s.y, 0..0);
     for r in 0..rows.len() {
         let h = rows[r].height;
-        if s.y + h > page_h + 1e-3 && !(s.cur.is_empty() && r == seg_start) {
+        if s.y + h + s.notes_h > page_h + 1e-3 && !(s.cur.is_empty() && r == seg_start) {
             if r > seg_start {
                 s.cur.push(Placement::Rows {
                     block: i,

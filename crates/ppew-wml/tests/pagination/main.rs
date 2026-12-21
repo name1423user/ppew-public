@@ -1,5 +1,8 @@
 //! ページ割りの数値固定テスト（行の高さを直接与える。仮の期待値で Word との一致ではない）。
-use ppew_wml::pagination::{Block, ParaFormat, ParaLines, Placement::*, RowItem, paginate};
+use ppew_wml::pagination::{
+    Block, Note, ParaFormat, ParaLines, Placement::*, RowItem, SectionFlow, paginate,
+    paginate_sections, paginate_with_notes,
+};
 
 fn para(n: usize, fmt: ParaFormat) -> Block {
     Block::Para(ParaLines {
@@ -273,4 +276,90 @@ fn pagination_table_after_paragraph_and_oversized_row() {
             y: 0.0
         }]
     );
+}
+
+fn note(line: usize, height: f32) -> Note {
+    Note {
+        block: 0,
+        line,
+        height,
+    }
+}
+
+#[test]
+fn pagination_footnote_pushes_lines_off_page() {
+    // 3行目の脚注 20pt: 1ページ目は 80pt ぶん（8行）+ 脚注、残り 7 行。
+    let pg = paginate_with_notes(&[p(15)], &[note(3, 20.0)], 100.0);
+    assert_eq!(
+        summary(&pg),
+        [para_at(&[(0, 8, 0.0)]), para_at(&[(0, 7, 0.0)])]
+    );
+    assert_eq!((pg[0].notes.clone(), pg[0].notes_h), (vec![0], 20.0));
+    assert_eq!((pg[1].notes.clone(), pg[1].notes_h), (vec![], 0.0));
+}
+
+#[test]
+fn pagination_footnote_follows_its_line_to_next_page() {
+    // 参照が 2 ページ目の行（9行目）にあれば、脚注も 2 ページ目。
+    let pg = paginate_with_notes(&[p(15)], &[note(12, 20.0)], 100.0);
+    assert_eq!(
+        summary(&pg),
+        [para_at(&[(0, 10, 0.0)]), para_at(&[(0, 5, 0.0)])]
+    );
+    assert!(pg[0].notes.is_empty());
+    assert_eq!((pg[1].notes.clone(), pg[1].notes_h), (vec![0], 20.0));
+}
+
+#[test]
+fn pagination_footnote_with_orphan_rule_and_exact_fit() {
+    // 10 行・最終行に 20pt の脚注: 9 行しか入らず、ウィドウ規則で 8 行 + 2 行に分かれ、脚注は 2 ページ目。
+    let pg = paginate_with_notes(&[p(10)], &[note(9, 20.0)], 100.0);
+    assert_eq!(
+        summary(&pg),
+        [para_at(&[(0, 8, 0.0)]), para_at(&[(0, 2, 0.0)])]
+    );
+    assert_eq!(pg[1].notes_h, 20.0);
+    // ちょうど入る（9行 + 10pt の脚注 = 100pt）なら分けない。
+    let pg = paginate_with_notes(&[p(9)], &[note(8, 10.0)], 100.0);
+    assert_eq!(summary(&pg), [para_at(&[(0, 9, 0.0)])]);
+    assert_eq!(pg[0].notes_h, 10.0);
+}
+
+fn flow(blocks: Vec<Block>, columns: usize) -> SectionFlow {
+    SectionFlow {
+        blocks,
+        notes: vec![],
+        col_h: 100.0,
+        columns,
+    }
+}
+
+#[test]
+fn pagination_two_columns_fill_left_then_right() {
+    let pages = paginate_sections(&[flow(vec![p(25)], 2)]);
+    let shape: Vec<(usize, Vec<usize>)> = pages
+        .iter()
+        .map(|pg| {
+            (
+                pg.section,
+                pg.columns
+                    .iter()
+                    .map(|c| match &c.placements[0] {
+                        Para { lines, .. } => lines.len(),
+                        _ => 0,
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+    assert_eq!(shape, [(0, vec![10, 10]), (0, vec![5])]);
+}
+
+#[test]
+fn pagination_sections_start_new_pages_with_own_columns() {
+    let pages = paginate_sections(&[flow(vec![p(3)], 1), flow(vec![p(25)], 3)]);
+    assert_eq!(pages.len(), 2);
+    assert_eq!((pages[0].section, pages[0].columns.len()), (0, 1));
+    assert_eq!((pages[1].section, pages[1].columns.len()), (1, 3));
+    assert_eq!(pages[1].columns[2].placements.len(), 1);
 }
