@@ -309,7 +309,7 @@
 - [ ] **WR-M4-4b** T03 目次の挿入と更新の入口（道具バー・コマンド検索）（SPEC:124）｜担当 writer-ui｜検証 `cargo test -p ppew-writer toc_ui`
 - [x] **WR-M4-5a** T04 脚注と文末脚注の追加・入れ替えで番号の振り直し（ページの下への配置は WR-M1-6a）（PLAN:137-139、SPEC:125）｜担当 writer-engine｜検証 `cargo test -p ppew-wml footnotes` — 済み（`notes.rs`。追加・削除・移動、番号は参照順。保存は既存の脚注の追加に footnoteRef と上付きを足した）
 - [ ] **WR-M4-5b** T04 脚注の挿入と編集の画面（SPEC:125）｜担当 writer-ui｜検証 `cargo test -p ppew-writer footnotes_ui`
-- [x] **WR-M4-6a** T05 Markdown の書き出し（AC-018 の要素を Markdown に、書けない書式の一覧を返す、.md → 保存 → 開き直しで内容が同じ）（PLAN:141-143、SPEC:127）｜担当 writer-engine｜検証 `cargo test -p ppew-wml markdown_roundtrip` — 済み（`save_text.rs` の `markdown_losses` と記号の逃がし）
+- [x] **WR-M4-6a** T05 Markdown の書き出し（AC-018 の要素を Markdown に、書けない書式の一覧を返す、.md → 保存 → 開き直しで内容が同じ）（PLAN:141-143、SPEC:127）｜担当 writer-engine｜検証 `cargo test -p ppew-wml markdown_roundtrip` — 済み（`save_text.rs` の `markdown_losses` と記号の逃がし）。**残り: リンク・画像は読み込みで URL を持たない（WR-M2-3 の読み込み側）ので .md の上書きで消える。モデルにリンクを足す手順が要る**
 - [ ] **WR-M4-6b** T05 .md で保存する前の「Markdown にできない書式は消えます（〇〇）」の確認（SPEC:127・150）｜担当 writer-ui｜検証 `cargo test -p ppew-writer markdown_save`
 - [ ] **WR-M4-6m**（D-052）Markdown の書き出しの mutants（ファイルを書く所）｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <6a で変えたファイル>`
 - [ ] **WR-M4-7a** M4 の検証（check.sh・CHECKS）。Word での見え方は手動確認待ち｜担当 grader｜検証 `bash scripts/check.sh`

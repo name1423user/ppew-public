@@ -223,7 +223,7 @@ pub(super) fn save_comments(
                     .iter()
                     .find(|e| !c.para_id.is_empty() && e.attr("paraId") == Some(c.para_id.as_str()))
                     .ok_or(no("解決の状態を書く commentEx が元にありません"))?;
-                let e = ex_xml(&el.prefix().to_string(), c, &doc.comments)?;
+                let e = ex_xml(el.prefix(), c, &doc.comments)?;
                 reps.push((el.start..el.end, e.into_bytes()));
             }
             let mut add = String::new();

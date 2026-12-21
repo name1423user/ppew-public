@@ -89,12 +89,9 @@ fn external_check_comments_revisions_notes_images_together() {
         text: "XY".into(),
     })
     .unwrap();
-    let out = save_edited(&pkg, &e);
-    // 変更履歴のある段落へのコメントや画像の組み合わせで断られても、書けたものは必ず整形式
-    if let Ok(out) = out {
-        assert_wellformed_docx(&out);
-        assert!(load_docx_bytes(out).is_ok());
-    }
+    let out = save_edited(&pkg, &e).unwrap();
+    assert_wellformed_docx(&out);
+    assert!(load_docx_bytes(out).is_ok());
     // 組み合わせを分けると、それぞれ書ける
     let mut e = Editor::new(load_package(&pkg).unwrap());
     e.add_comment(p(1, 0), p(1, 3), "A", "d", "コメント & <本文>")
@@ -103,5 +100,5 @@ fn external_check_comments_revisions_notes_images_together() {
     let out = save_edited(&pkg, &e).unwrap();
     assert_wellformed_docx(&out);
     let back = load_docx_bytes(out).unwrap();
-    assert_eq!((back.comments.len(), back.footnotes.len() >= 1), (1, true));
+    assert_eq!((back.comments.len(), !back.footnotes.is_empty()), (1, true));
 }
