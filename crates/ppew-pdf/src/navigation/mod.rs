@@ -41,7 +41,7 @@ impl OutlineState {
     /// 行が無いときの文言。
     pub fn notice(&self) -> Option<&'static str> {
         match self {
-            Self::Loading => Some("読み込んでいます…"),
+            Self::Loading => Some(crate::ui_layout::LOADING_TEXT),
             Self::Ready(rows) if rows.is_empty() => Some(NO_OUTLINE_TEXT),
             Self::Invalid => Some(OUTLINE_INVALID_TEXT),
             Self::TooLarge => Some(OUTLINE_TOO_LARGE_TEXT),

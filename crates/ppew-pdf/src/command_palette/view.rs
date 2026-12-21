@@ -179,6 +179,14 @@ impl PdfApp {
             Command::OpenOutline => self.open_left(LeftTab::Outline, width, cx),
             Command::OpenAttachments => self.open_left(LeftTab::Attachments, width, cx),
             Command::ToggleReader => self.toggle_reader(cx),
+            Command::ToggleLeft => {
+                self.panels.toggle_left();
+                cx.notify();
+            }
+            Command::ToggleRight => {
+                self.panels.toggle_right();
+                cx.notify();
+            }
             Command::FirstPage => self.go_to(0, cx),
             Command::LastPage => self.go_to(usize::MAX, cx),
             Command::NextPage => self.with_viewer(cx, |v, _| v.step_page(true)),
