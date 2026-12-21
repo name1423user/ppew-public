@@ -11,6 +11,18 @@ use parley::{
 
 use crate::model::Run;
 use ppew_core::display_list::Glyph;
+use ppew_core::model::Color;
+
+/// ランの大きさ（半ポイント）。無ければ段落の大きさ。
+fn run_size(r: &Run, default_pt: f32) -> f32 {
+    r.size.map_or(default_pt, |h| h as f32 / 2.0)
+}
+
+/// `RRGGBB`（`auto` や不正は `None`）。
+pub(crate) fn parse_color(s: &str) -> Option<Color> {
+    let v = u32::from_str_radix(s, 16).ok().filter(|_| s.len() == 6)?;
+    Some(Color::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
+}
 
 static BUNDLED_FONT: &[u8] = include_bytes!("../../../../assets/fonts/NotoSansJP-wght.ttf");
 const FAMILY: &str = "Noto Sans JP";
@@ -20,6 +32,24 @@ const FAMILY: &str = "Noto Sans JP";
 pub struct Fonts {
     font_cx: FontContext,
     layout_cx: LayoutContext<()>,
+    /// 無いフォントの代わりの表（ppew-core と同じ。同梱フォントだけなので行き先は Noto Sans JP）。
+    subst: ppew_core::layout::FontSystem,
+    /// 縦書きの字形（OpenType の `vert`: 句読点・括弧・長音）を使う。行分けは変わらない（全角の送りは同じ）。
+    pub vertical: bool,
+}
+
+impl Fonts {
+    pub fn with_vertical(vertical: bool) -> Self {
+        Self {
+            vertical,
+            ..Self::default()
+        }
+    }
+
+    /// 代わりに使ったフォント（元の名前 → 使った名前）。UI の「無いフォント」表示用。
+    pub fn substitutions(&self) -> &std::collections::BTreeMap<String, String> {
+        self.subst.substitutions()
+    }
 }
 
 impl Default for Fonts {
@@ -35,6 +65,8 @@ impl Default for Fonts {
                 source_cache: SourceCache::default(),
             },
             layout_cx: LayoutContext::new(),
+            subst: ppew_core::layout::FontSystem::bundled_only(),
+            vertical: false,
         }
     }
 }
@@ -113,6 +145,10 @@ pub struct GlyphRun {
     pub size: f32,
     pub bold: bool,
     pub italic: bool,
+    /// ランの文字色。`None` は既定（黒）。
+    pub color: Option<Color>,
+    /// ランに指定されたフォント名（元のまま）。描画は同梱フォント。
+    pub font: Option<String>,
     pub glyphs: Vec<Glyph>,
 }
 
@@ -165,9 +201,18 @@ fn layout(
         FontFamilyName::Named(FAMILY.into()),
     )));
     b.push_default(StyleProperty::LineBreak(LineBreak::Strict));
+    if fonts.vertical {
+        b.push_default(StyleProperty::FontFeatures("vert".into()));
+    }
     let mut at = 0;
     for r in runs {
         let end = at + r.text.len();
+        if let Some(f) = &r.font {
+            fonts.subst.resolve_family(f);
+        }
+        if r.size.is_some() {
+            b.push(StyleProperty::FontSize(run_size(r, size_pt)), at..end);
+        }
         if r.bold {
             b.push(StyleProperty::FontWeight(FontWeight::BOLD), at..end);
         }
@@ -237,18 +282,21 @@ fn line_glyphs(line: &parley::Line<'_, ()>, text: &str, runs: &[Run], size_pt: f
             });
         }
         // 太字・斜体は元のラン（バイト位置）から調べる。
-        let (mut at, mut bold, mut italic) = (0, false, false);
+        let mut at = 0;
+        let mut src = None;
         for r in runs {
             if (at..at + r.text.len()).contains(&range.start) {
-                (bold, italic) = (r.bold, r.italic);
+                src = Some(r);
             }
             at += r.text.len();
         }
         out.runs.push(GlyphRun {
             text: text.get(range).unwrap_or_default().to_string(),
-            size: size_pt,
-            bold,
-            italic,
+            size: src.map_or(size_pt, |r| run_size(r, size_pt)),
+            bold: src.is_some_and(|r| r.bold),
+            italic: src.is_some_and(|r| r.italic),
+            color: src.and_then(|r| r.color.as_deref()).and_then(parse_color),
+            font: src.and_then(|r| r.font.clone()),
             glyphs: out_g,
         });
     }
