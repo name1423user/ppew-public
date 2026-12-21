@@ -159,6 +159,12 @@ pub enum PromptKind {
     Footer(usize),
     /// 表のセルの文字（表のブロック・行・列）。
     CellText(usize, usize, usize),
+    /// 選んだ範囲へのコメント（範囲の始まりと終わり）。
+    NewComment(ppew_wml::edit::Pos, ppew_wml::edit::Pos),
+    /// コメント（id）への返信。
+    Reply(i32),
+    /// その位置の脚注（true は文末脚注）。
+    Note(ppew_wml::edit::Pos, bool),
 }
 
 /// 1行の欄で文字を入れて決める編集（ヘッダー・フッター・表のセル）。
@@ -209,6 +215,9 @@ impl Prompt {
     /// いまの文字を入れた欄を開く。
     pub fn open(doc: &Document, kind: PromptKind) -> Self {
         let text = match kind {
+            PromptKind::NewComment(..) | PromptKind::Reply(_) | PromptKind::Note(..) => {
+                String::new()
+            }
             PromptKind::Header(s) => hf_text(doc, s, true),
             PromptKind::Footer(s) => hf_text(doc, s, false),
             PromptKind::CellText(b, r, c) => {
@@ -225,6 +234,10 @@ impl Prompt {
             PromptKind::Header(_) => "ヘッダーの文字",
             PromptKind::Footer(_) => "フッターの文字",
             PromptKind::CellText(..) => "セルの文字",
+            PromptKind::NewComment(..) => "コメント",
+            PromptKind::Reply(_) => "返信",
+            PromptKind::Note(_, false) => "脚注の文字",
+            PromptKind::Note(_, true) => "文末脚注の文字",
         }
     }
 
@@ -245,6 +258,15 @@ impl Prompt {
                 ed.set_header_footer_text(s, HeaderFooterKind::Footer, scope, &text)
             }
             PromptKind::CellText(b, r, c) => ed.set_cell_text(b, r, c, &text),
+            PromptKind::NewComment(a, b) => {
+                crate::comments_ui::add(ed, a, b, &text, &crate::comments_ui::now()).map(|_| ())
+            }
+            PromptKind::Reply(id) => {
+                crate::comments_ui::reply(ed, id, &text, &crate::comments_ui::now()).map(|_| ())
+            }
+            PromptKind::Note(pos, endnote) => {
+                crate::footnotes_ui::insert(ed, pos, endnote, &text).map(|_| ())
+            }
         }
     }
 }

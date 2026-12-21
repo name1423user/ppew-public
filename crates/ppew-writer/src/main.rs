@@ -5,11 +5,14 @@
 
 mod autosave;
 mod command_palette;
+mod comments_ui;
 mod edit_ui;
 mod external_change;
 mod find_replace;
+mod footnotes_ui;
 mod image_ui;
 mod inspector;
+mod margin_ui;
 mod notices;
 mod open_files;
 mod outline;
@@ -17,10 +20,12 @@ mod outline_drag;
 mod page_view;
 mod pdf_export;
 mod reader_mode;
+mod revisions_ui;
 mod sections_ui;
 mod styles_ui;
 mod table_ui;
 mod text_input;
+mod toc_ui;
 mod ui_layout;
 
 use std::ops::Range;
@@ -127,6 +132,10 @@ struct WriterApp {
     section: usize,
     /// コマンド検索の「ページ設定」で右パネルに出す。
     page_open: bool,
+    /// 余白の吹き出し（変更履歴・コメント・脚注）を出すか、変更履歴の表示の種類、解決済みコメントを出すか。
+    margin_open: bool,
+    rev_view: ppew_wml::revisions::RevisionView,
+    show_resolved: bool,
 }
 
 /// 見出し一覧のドラッグで運ぶもの（一覧の番号と表示名）。
@@ -161,6 +170,9 @@ impl WriterApp {
             palette: None,
             find: None,
             prompt: None,
+            margin_open: true,
+            rev_view: ppew_wml::revisions::RevisionView::AllMarkup,
+            show_resolved: true,
             table_sel: table_ui::TableSel::default(),
             image_run: None,
             section: 0,
@@ -668,6 +680,9 @@ impl WriterApp {
             Command::Table(i) => self.run_table(i, cx),
             Command::Image(i) => self.run_image(i, cx),
             Command::Page(i) => self.run_page(i, cx),
+            _ => {
+                self.run_review_command(c, cx);
+            }
         }
         cx.notify();
     }
@@ -1161,7 +1176,8 @@ impl WriterApp {
         }
         body = body
             .child(self.pages())
-            .child(div().w(px(ui_layout::BALLOON_W)).flex_none());
+            .child(div().w(px(ui_layout::BALLOON_W)).flex_none())
+            .children(self.has_margin().then(|| self.margin_pane(cx)));
         if panes.right {
             body = body.child(
                 div()
