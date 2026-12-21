@@ -517,6 +517,7 @@ mod tests {
             end,
             text: text.into(),
             old_format: None,
+            old_style: None,
         };
         d.body = vec![DocBlock::Paragraph(Paragraph {
             runs: vec![Run {

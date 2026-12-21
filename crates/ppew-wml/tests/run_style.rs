@@ -110,3 +110,20 @@ fn run_style_tracked_writes_rpr_change() {
     };
     assert_eq!(x.revisions.len(), n);
 }
+
+#[test]
+fn run_style_tracked_reject_restores_style() {
+    let (_, mut e) = open();
+    e.set_tracking("A", "2025-01-01T00:00:00Z");
+    style(&mut e);
+    let Block::Paragraph(x) = &e.document().body[0] else {
+        panic!()
+    };
+    let id = x.revisions[0].id;
+    e.reject_revision(id).unwrap();
+    let r = runs(e.document());
+    assert!(
+        r.iter()
+            .all(|r| r.font.is_none() && r.size == Some(24) && r.color.is_none())
+    );
+}
