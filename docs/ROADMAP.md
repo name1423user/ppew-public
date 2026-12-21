@@ -199,14 +199,14 @@
 ⇉ 並列（ビルドするのは2人まで）: WR-M1-1a・1b の後、writer-engine の列（0a→0b→0c→2a→2b→2c→2d→7a）と render の列（4a→4b→5a→5b→6a→6b→6c→8a）を同時に。render の列は 2a が main に入ってから始める。WR-M1-3b（lead、ビルドなし）はいつでも。WR-M1-8b・8c は 8a の後（render と入れ替わりで）。**2m・7m（grader の mutants）は列に入れず、ほかにビルドする担当がいない時だけ回す（RM:210）。**
 
 - [x] **WR-M1-0a**（G-14） 自作の見本その1を `scripts/make_fixtures.py` に足す（Python の zipfile で XML を直接書く。A-4）: 段落とラン・見出しスタイル・入れ子の番号・ページをまたぐ表（見出し行の繰り返し）（PLAN:34・40）。**今回に限り `scripts/make_fixtures.py` と `tests/fixtures/` の Writer 分を許可**｜担当 writer-engine｜検証 `python3 scripts/make_fixtures.py` のあと `unzip -t tests/fixtures/<作った .docx>`
-- [ ] **WR-M1-0b**（G-14） 自作の見本その2: セクション区切りと2段組み・先頭ページ別と奇数偶数別のヘッダーフッター・脚注と文末脚注・行内と四角の画像（PLAN:34・40、SPEC:117-119・125）｜担当 writer-engine｜検証 同上
+- [x] **WR-M1-0b**（G-14） 自作の見本その2: セクション区切りと2段組み・先頭ページ別と奇数偶数別のヘッダーフッター・脚注と文末脚注・行内と四角の画像（PLAN:34・40、SPEC:117-119・125）｜担当 writer-engine｜検証 同上
 - [ ] **WR-M1-0c**（G-14） 自作の見本その3: POC-002 の部品（変更履歴・コメント・目次・フィールド・脚注）がそろった .docx と、自作の 30pages.docx（SPEC:67-68）｜担当 writer-engine｜検証 同上
 - [x] **WR-M1-1a** T01-a 文書モデルの型（その1）: 文書・段落・ラン・スタイル・番号・セクション（`crates/ppew-wml/src/model/`。SPEC 13章の名前 `Document`・`Paragraph`・`Run`・`Style`・`Section`）（PLAN:31-34、SPEC:273-280）｜担当 lead（共有の型）｜検証 `bash scripts/check.sh`
 - [x] **WR-M1-1b** T01-a 文書モデルの型（その2）: 表・画像・ヘッダーフッター・脚注、元の XML への対応づけ（部品名と要素の位置。保存で変えた所だけ書き直すため。D-064・D-068 と同じ考え）（PLAN:34）｜担当 lead（共有の型）｜検証 `bash scripts/check.sh`
 - [x] **WR-M1-2a** T01-b `ppew_core::package` で上限つきに開き、`document.xml` の段落とランを読む。XML の木（または要素の数）に ppew-wml 自前の上限（D-094 は ppew-ooxml の非公開の木なので使えない。A-2）。`PPEW_FIXTURES` が無ければ実物の見本のテストは飛ばし、自作の見本で必ず回す（RM 3章:593-）（PLAN:31-35、AC-026）｜担当 writer-engine｜検証 `cargo test -p ppew-wml load_fixtures`、`PPEW_FIXTURES=~/ppew-fixtures/writer cargo test -p ppew-wml load_fixtures`
-- [ ] **WR-M1-2b** T01-b `styles.xml`（スタイルの継承と既定）と `numbering.xml` を読む（PLAN:34）｜担当 writer-engine｜検証 `cargo test -p ppew-wml load_fixtures`
-- [ ] **WR-M1-2c** T01-b 表・画像（行内と浮動の位置・折り返しの種類）・`sectPr`（用紙・余白・向き・段組み・区切りの種類）を読む（PLAN:34）｜担当 writer-engine｜検証 同上
-- [ ] **WR-M1-2d** T01-b ヘッダー・フッター・脚注・文末脚注の部品を rels からたどって読む（外部の Target は読まない。`resolve_target`、PREP 3）（PLAN:34）｜担当 writer-engine｜検証 同上
+- [x] **WR-M1-2b** T01-b `styles.xml`（スタイルの継承と既定）と `numbering.xml` を読む（PLAN:34）｜担当 writer-engine｜検証 `cargo test -p ppew-wml load_fixtures`
+- [x] **WR-M1-2c** T01-b 表・画像（行内と浮動の位置・折り返しの種類）・`sectPr`（用紙・余白・向き・段組み・区切りの種類）を読む（PLAN:34）｜担当 writer-engine｜検証 同上
+- [x] **WR-M1-2d** T01-b ヘッダー・フッター・脚注・文末脚注の部品を rels からたどって読む（外部の Target は読まない。`resolve_target`、PREP 3）（PLAN:34）｜担当 writer-engine｜検証 同上
 - [ ] **WR-M1-2m**（D-052）読み込みの mutants: `crates/ppew-wml/src/docx/` → missed を writer-engine へ（RM 5章）｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f 'crates/ppew-wml/src/docx/*.rs'`
 - [ ] ⏸ **WR-M1-3** T02-a Word の改ページ位置を見本10個ぶん JSON に記録する（るりあに Word で確かめてもらう。リポジトリには数字だけ。置き場所は `crates/ppew-wml/tests/pagination/`＝SPEC:224 の `tests/pagination/` の読み替え、D-005）（PLAN:40、SPEC:224）｜担当 lead
 - [ ] **WR-M1-3b**（G-14） JSON の形（ページ数、各ページ先頭の段落番号と行）を決め、自作の見本の期待値を手で決めて置く。**「仮」と明記し AC-003・POC-001 の合否には数えない**（SPEC:224、RM:579）｜担当 lead｜検証 `python3 -m json.tool crates/ppew-wml/tests/pagination/<名前>.json`

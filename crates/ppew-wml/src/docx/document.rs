@@ -1,9 +1,8 @@
-//! `document.xml` の段落とランを読む（WR-M1-2a）。表・節などは 2c で足す。
+//! `document.xml`（と、ヘッダー・脚注など同じ形の部品）の本文を読む。
 
 use super::LoadError;
+use super::xml::{Node, parse_tree};
 use crate::model::*;
-use quick_xml::Reader;
-use quick_xml::events::{BytesStart, Event};
 
 /// ppew-wml 自前の XML の上限（D-094 の木は ppew-ooxml の非公開なので使えない）。
 #[derive(Debug, Clone)]
@@ -21,189 +20,234 @@ impl Default for XmlLimits {
     }
 }
 
-fn attr(e: &BytesStart, key: &[u8]) -> Option<String> {
-    e.attributes()
-        .flatten()
-        .find(|a| a.key.local_name().as_ref() == key)
-        .map(|a| String::from_utf8_lossy(&a.value).into_owned())
+/// 本文を読む間に集めるもの。
+#[derive(Default)]
+pub(super) struct Collect {
+    pub sections: Vec<Section>,
+    pub images: Vec<Image>,
 }
 
-/// 値が省略・true・1・on なら真（`w:b` など）。
-fn on(e: &BytesStart) -> bool {
-    !matches!(attr(e, b"val").as_deref(), Some("0" | "false" | "off"))
+fn num(n: &Node, key: &str) -> Option<u32> {
+    n.attr(key).and_then(|v| v.trim().parse().ok())
 }
 
 pub fn parse_document_xml(xml: &[u8], part: &str, lim: &XmlLimits) -> Result<Document, LoadError> {
-    let mut r = Reader::from_reader(xml);
-    let mut buf = Vec::new();
-    let (mut count, mut depth) = (0usize, 0usize);
-    let mut body: Vec<Block> = Vec::new();
-    let mut in_body = false;
-    // body 直下の子の位置、段落内のラン位置
-    let (mut body_idx, mut run_idx) = (0usize, 0usize);
-    let mut para: Option<Paragraph> = None;
-    let mut run: Option<Run> = None;
-    let mut in_t = false;
-    let mut other_depth = 0usize; // 段落以外の body 直下要素の中
-    loop {
-        let ev = r.read_event_into(&mut buf).map_err(|_| LoadError::Xml)?;
-        let (start, empty) = match &ev {
-            Event::Start(_) => (true, false),
-            Event::Empty(_) => (true, true),
-            _ => (false, false),
-        };
-        if start {
-            count += 1;
-            if count > lim.max_elements {
-                return Err(LoadError::TooComplex);
-            }
-            if !empty {
-                depth += 1;
-                if depth > lim.max_depth {
-                    return Err(LoadError::TooComplex);
+    let mut doc = Document::default();
+    let mut cx = Collect::default();
+    if let Some(body) = parse_tree(xml, lim)?.as_ref().and_then(|r| r.child("body")) {
+        doc.body = parse_blocks(&body.children, part, &mut cx);
+    }
+    doc.sections = cx.sections;
+    doc.images = cx.images;
+    Ok(doc)
+}
+
+/// 段落・表・節などの並び（本文・表のセル・ヘッダー・脚注で共通）。
+/// `Source.index` は親の中の子要素の位置。
+pub(super) fn parse_blocks(children: &[Node], part: &str, cx: &mut Collect) -> Vec<Block> {
+    children
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            let source = Source {
+                part: part.into(),
+                index: i,
+            };
+            match n.name.as_str() {
+                "p" => Block::Paragraph(parse_paragraph(n, source, cx)),
+                "tbl" => Block::Table(parse_table(n, source, cx)),
+                "sectPr" => {
+                    cx.sections.push(parse_section(n, source.clone()));
+                    Block::Other(source)
                 }
+                _ => Block::Other(source),
             }
+        })
+        .collect()
+}
+
+fn parse_table(t: &Node, source: Source, cx: &mut Collect) -> Table {
+    let rows = t
+        .children
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.name == "tr")
+        .map(|(i, r)| TableRow {
+            is_header: r.child("trPr").is_some_and(|p| p.flag("tblHeader")),
+            cells: r
+                .children
+                .iter()
+                .filter(|c| c.name == "tc")
+                .map(|c| parse_blocks(&c.children, &source.part, cx))
+                .collect(),
+            source: Source {
+                part: source.part.clone(),
+                index: i,
+            },
+        })
+        .collect();
+    Table { rows, source }
+}
+
+fn parse_paragraph(p: &Node, source: Source, cx: &mut Collect) -> Paragraph {
+    let mut para = Paragraph {
+        source,
+        ..Default::default()
+    };
+    if let Some(ppr) = p.child("pPr") {
+        para.style_id = ppr
+            .child("pStyle")
+            .and_then(|s| s.attr("val"))
+            .map(Into::into);
+        if let Some(np) = ppr.child("numPr") {
+            para.numbering = Some(NumRef {
+                num_id: np.child("numId").and_then(|n| num(n, "val")).unwrap_or(0),
+                level: np.child("ilvl").and_then(|n| num(n, "val")).unwrap_or(0),
+            });
         }
-        match ev {
-            Event::Start(ref e) | Event::Empty(ref e) => {
-                let name = e.local_name();
-                let name = name.as_ref();
-                if other_depth > 0 {
-                    if !empty {
-                        other_depth += 1;
-                    }
-                } else if !in_body {
-                    in_body = name == b"body" && !empty;
-                } else if para.is_none() {
-                    let source = Source {
-                        part: part.into(),
-                        index: body_idx,
-                    };
-                    body_idx += 1;
-                    if name == b"p" {
-                        let p = Paragraph {
-                            source,
-                            ..Default::default()
-                        };
-                        run_idx = 0;
-                        if empty {
-                            body.push(Block::Paragraph(p));
-                        } else {
-                            para = Some(p);
-                        }
-                    } else {
-                        body.push(Block::Other(source));
-                        if !empty {
-                            other_depth = 1;
-                        }
-                    }
-                } else if let Some(p) = para.as_mut() {
-                    match name {
-                        b"pStyle" => p.style_id = attr(e, b"val"),
-                        b"ilvl" => {
-                            let n = p.numbering.get_or_insert(NumRef {
-                                num_id: 0,
-                                level: 0,
-                            });
-                            n.level = attr(e, b"val").and_then(|v| v.parse().ok()).unwrap_or(0);
-                        }
-                        b"numId" => {
-                            let n = p.numbering.get_or_insert(NumRef {
-                                num_id: 0,
-                                level: 0,
-                            });
-                            n.num_id = attr(e, b"val").and_then(|v| v.parse().ok()).unwrap_or(0);
-                        }
-                        b"r" => {
-                            let source = Source {
-                                part: part.into(),
-                                index: run_idx,
-                            };
-                            run_idx += 1;
-                            let rn = Run {
-                                source,
-                                ..Default::default()
-                            };
-                            if empty {
-                                p.runs.push(rn);
-                            } else {
-                                run = Some(rn);
-                            }
-                        }
-                        b"b" => {
-                            if let Some(rn) = run.as_mut() {
-                                rn.bold = on(e);
-                            }
-                        }
-                        b"i" => {
-                            if let Some(rn) = run.as_mut() {
-                                rn.italic = on(e);
-                            }
-                        }
-                        b"t" if run.is_some() => in_t = !empty,
-                        b"tab" => {
-                            if let Some(rn) = run.as_mut() {
-                                rn.text.push('\t');
-                            }
-                        }
-                        b"br" | b"cr" => {
-                            if let Some(rn) = run.as_mut() {
-                                rn.text.push('\n');
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Event::Text(t) if in_t => {
-                if let Some(rn) = run.as_mut() {
-                    rn.text.push_str(&t.decode().map_err(|_| LoadError::Xml)?);
-                }
-            }
-            Event::GeneralRef(g) if in_t => {
-                // &amp; などの定義済み実体と文字参照
-                let s = g.decode().map_err(|_| LoadError::Xml)?;
-                let c = match s.as_ref() {
-                    "amp" => Some('&'),
-                    "lt" => Some('<'),
-                    "gt" => Some('>'),
-                    "quot" => Some('"'),
-                    "apos" => Some('\''),
-                    _ => g.resolve_char_ref().ok().flatten(),
-                };
-                if let (Some(c), Some(rn)) = (c, run.as_mut()) {
-                    rn.text.push(c);
-                }
-            }
-            Event::End(e) => {
-                depth = depth.saturating_sub(1);
-                let name = e.local_name();
-                let name = name.as_ref();
-                if other_depth > 0 {
-                    other_depth -= 1;
-                } else if name == b"t" {
-                    in_t = false;
-                } else if name == b"r" {
-                    if let (Some(rn), Some(p)) = (run.take(), para.as_mut()) {
-                        p.runs.push(rn);
-                    }
-                } else if name == b"p" {
-                    if let Some(p) = para.take() {
-                        body.push(Block::Paragraph(p));
-                    }
-                } else if name == b"body" {
-                    in_body = false;
-                }
-            }
-            Event::Eof => break,
+        if let Some(sp) = ppr.child("sectPr") {
+            cx.sections.push(parse_section(sp, para.source.clone()));
+        }
+    }
+    collect_runs(p, &mut para, cx);
+    para
+}
+
+/// `w:r` を探す。`hyperlink`・`ins` などの中も辿るが、ラン自体の中（テキストボックス）は辿らない。
+fn collect_runs(n: &Node, para: &mut Paragraph, cx: &mut Collect) {
+    for c in n.children.iter().filter(|c| c.name != "pPr") {
+        if c.name == "r" {
+            let source = Source {
+                part: para.source.part.clone(),
+                index: para.runs.len(),
+            };
+            para.runs.push(parse_run(c, source, cx));
+        } else {
+            collect_runs(c, para, cx);
+        }
+    }
+}
+
+fn parse_run(r: &Node, source: Source, cx: &mut Collect) -> Run {
+    let mut run = Run {
+        source,
+        ..Default::default()
+    };
+    if let Some(rpr) = r.child("rPr") {
+        run.bold = rpr.flag("b");
+        run.italic = rpr.flag("i");
+    }
+    for c in &r.children {
+        match c.name.as_str() {
+            "t" => run.text.push_str(&c.text),
+            "tab" => run.text.push('\t'),
+            "br" | "cr" => run.text.push('\n'),
             _ => {}
         }
-        buf.clear();
     }
-    Ok(Document {
-        body,
-        ..Default::default()
+    if let Some(img) = r.find("drawing").and_then(|d| parse_image(d, &run.source)) {
+        cx.images.push(img);
+    }
+    run
+}
+
+fn parse_image(d: &Node, source: &Source) -> Option<Image> {
+    let (anchor, a) = match (d.child("inline"), d.child("anchor")) {
+        (Some(i), _) => (false, i),
+        (None, Some(a)) => (true, a),
+        _ => return None,
+    };
+    let wrap = if !anchor {
+        Wrap::Inline
+    } else if a.child("wrapSquare").is_some() {
+        Wrap::Square
+    } else if a.child("wrapTight").is_some() {
+        Wrap::Tight
+    } else if a.child("wrapThrough").is_some() {
+        Wrap::Through
+    } else if a.child("wrapTopAndBottom").is_some() {
+        Wrap::TopAndBottom
+    } else if matches!(a.attr("behindDoc"), Some("1" | "true")) {
+        Wrap::Behind
+    } else {
+        Wrap::InFront
+    };
+    let emu = |n: Option<&Node>, k: &str| n.and_then(|n| n.attr(k)?.trim().parse::<u64>().ok());
+    let ext = a.child("extent");
+    let off = |name: &str| {
+        a.child(name)?
+            .child("posOffset")?
+            .text
+            .trim()
+            .parse::<i64>()
+            .ok()
+    };
+    Some(Image {
+        // `r:link`（外部）しか無い画像は読まない
+        rel_id: a.find("blip").and_then(|b| b.attr("embed")).map(Into::into),
+        wrap,
+        size: emu(ext, "cx").zip(emu(ext, "cy")),
+        offset: if anchor {
+            off("positionH").zip(off("positionV"))
+        } else {
+            None
+        },
+        part: None,
+        placement: if anchor {
+            ImagePlacement::Floating
+        } else {
+            ImagePlacement::Inline
+        },
+        source: source.clone(),
     })
+}
+
+fn parse_section(sp: &Node, source: Source) -> Section {
+    let mut s = Section {
+        columns: 1,
+        source,
+        ..Default::default()
+    };
+    if let Some(sz) = sp.child("pgSz") {
+        s.page_size = num(sz, "w").zip(num(sz, "h"));
+        s.landscape = sz.attr("orient") == Some("landscape");
+    }
+    if let Some(m) = sp.child("pgMar") {
+        s.margins = Some(["top", "right", "bottom", "left"].map(|k| num(m, k).unwrap_or(0)));
+    }
+    if let Some(c) = sp.child("cols") {
+        s.columns = num(c, "num").unwrap_or(1).max(1);
+        s.column_space = num(c, "space").unwrap_or(0);
+    }
+    s.break_kind = match sp.child("type").and_then(|t| t.attr("val")) {
+        Some("continuous") => SectionBreak::Continuous,
+        Some("evenPage") => SectionBreak::EvenPage,
+        Some("oddPage") => SectionBreak::OddPage,
+        Some("nextColumn") => SectionBreak::NextColumn,
+        _ => SectionBreak::NextPage,
+    };
+    s.title_pg = sp.flag("titlePg");
+    for c in &sp.children {
+        let kind = match c.name.as_str() {
+            "headerReference" => HeaderFooterKind::Header,
+            "footerReference" => HeaderFooterKind::Footer,
+            _ => continue,
+        };
+        let scope = match c.attr("type") {
+            Some("first") => HeaderFooterScope::First,
+            Some("even") => HeaderFooterScope::Even,
+            _ => HeaderFooterScope::Default,
+        };
+        if let Some(id) = c.attr("id") {
+            s.header_footer_refs.push(HeaderFooterRef {
+                kind,
+                scope,
+                rel_id: id.into(),
+                part: None,
+            });
+        }
+    }
+    s
 }
 
 #[cfg(test)]
@@ -254,6 +298,6 @@ mod tests {
         assert_eq!(p.style_id.as_deref(), Some("H1"));
         assert_eq!(p.runs[0].text, "a&b\t");
         assert!(p.runs[0].bold);
-        assert!(matches!(d.body[1], Block::Other(_)));
+        assert!(matches!(d.body[1], Block::Table(_)));
     }
 }
