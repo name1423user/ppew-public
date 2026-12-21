@@ -12,8 +12,8 @@ ppew-ooxml.workspace = true
 quick-xml.workspace = true
 parley.workspace = true
 encoding_rs.workspace = true
+# 新しい .docx の zip を書く（D-004 の版。D-061 と同じ形）
+zip.workspace = true
 # SPEC 8章の技術スタック（Markdown 読み込み）。workspace への足しはリードへ報告
 pulldown-cmark = { version = "0.13.6", default-features = false }
 
-[dev-dependencies]
-zip.workspace = true

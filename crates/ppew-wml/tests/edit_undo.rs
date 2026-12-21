@@ -154,7 +154,7 @@ fn edit_undo_errors_leave_document_untouched() {
 }
 
 #[test]
-fn edit_undo_save_unsupported_when_modified() {
+fn edit_undo_save_fails_without_main_part() {
     use ppew_core::package::{Limits, open_package_bytes};
     use ppew_ooxml::SaveError;
     let mut z = Vec::new();
@@ -177,9 +177,10 @@ fn edit_undo_save_unsupported_when_modified() {
         text: "x".into(),
     })
     .unwrap();
+    // 本文の部品が無い zip に編集は書けない（黙って捨てない）
     assert!(matches!(
         ppew_wml::save::save_edited(&pkg, &e),
-        Err(SaveError::Unsupported(_))
+        Err(SaveError::Broken)
     ));
     e.undo();
     assert!(ppew_wml::save::save_edited(&pkg, &e).is_ok());

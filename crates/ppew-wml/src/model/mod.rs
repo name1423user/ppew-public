@@ -169,7 +169,16 @@ pub struct Run {
     pub text: String,
     pub bold: bool,
     pub italic: bool,
+    /// 脚注・文末脚注の参照（`w:footnoteReference`・`w:endnoteReference`）。`id` は `Footnote::id` と対応。
+    pub note_ref: Option<NoteRef>,
     pub source: Source,
+}
+
+/// ラン内の脚注参照の位置。本文は `Document::footnotes` から `id`・`endnote` で引く。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoteRef {
+    pub id: i32,
+    pub endnote: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -241,6 +250,8 @@ pub struct Num {
 /// `numbering.xml`（`lvlOverride` はまだ読まない）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Numbering {
+    /// 部品名（例 `/word/numbering.xml`）。部品が無い文書は `None`。
+    pub part: Option<String>,
     pub abstracts: Vec<AbstractNum>,
     pub nums: Vec<Num>,
 }

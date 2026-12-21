@@ -244,6 +244,12 @@ fn parse_run(r: &Node, source: Source, cx: &mut Collect) -> Run {
             "tab" => run.text.push('\t'),
             "br" if c.attr("type") == Some("page") => run.text.push('\u{c}'),
             "br" | "cr" => run.text.push('\n'),
+            "footnoteReference" | "endnoteReference" => {
+                run.note_ref = int(c, "id").map(|id| NoteRef {
+                    id,
+                    endnote: c.name == "endnoteReference",
+                })
+            }
             _ => {}
         }
     }
@@ -405,6 +411,30 @@ mod tests {
             panic!()
         };
         assert!(t.rows[0].cant_split);
+    }
+
+    #[test]
+    fn footnote_reference_in_run() {
+        let x = b"<w:document xmlns:w=\"w\"><w:body><w:p><w:r><w:t>a</w:t></w:r><w:r><w:footnoteReference w:id=\"2\"/></w:r><w:r><w:endnoteReference w:id=\"3\"/></w:r></w:p></w:body></w:document>";
+        let d = parse_document_xml(x, "d", &XmlLimits::default()).unwrap();
+        let Block::Paragraph(p) = &d.body[0] else {
+            panic!()
+        };
+        assert_eq!(p.runs[0].note_ref, None);
+        assert_eq!(
+            p.runs[1].note_ref,
+            Some(NoteRef {
+                id: 2,
+                endnote: false
+            })
+        );
+        assert_eq!(
+            p.runs[2].note_ref,
+            Some(NoteRef {
+                id: 3,
+                endnote: true
+            })
+        );
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! 差し替えられた元のブロックを控えて逆操作にする。履歴は 200 回（超えたら古いものを捨てる）。
 //! 保存へ伝える変更箇所は開いた時の本文と比べて決める（全部戻せば保存はバイト単位で同じ）。
 
-use crate::model::{Block, Document, ParaProps, Paragraph, Run};
+use crate::model::{Block, Document, Numbering, ParaProps, Paragraph, Run, Style};
 use std::collections::VecDeque;
 
 pub const UNDO_LIMIT: usize = 200;
@@ -80,6 +80,8 @@ type Step = (usize, usize, Vec<Block>);
 pub struct Editor {
     doc: Document,
     original: Vec<Block>,
+    original_styles: Vec<Style>,
+    original_numbering: Numbering,
     undo: VecDeque<Step>,
     redo: Vec<Step>,
 }
@@ -142,6 +144,8 @@ impl Editor {
     pub fn new(doc: Document) -> Self {
         Editor {
             original: doc.body.clone(),
+            original_styles: doc.styles.clone(),
+            original_numbering: doc.numbering.clone(),
             doc,
             undo: VecDeque::new(),
             redo: Vec::new(),
@@ -162,6 +166,29 @@ impl Editor {
 
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
+    }
+
+    /// 開いた時の本文（保存で元の XML と突き合わせる）。
+    pub fn original_body(&self) -> &[Block] {
+        &self.original
+    }
+
+    pub fn original_styles(&self) -> &[Style] {
+        &self.original_styles
+    }
+
+    pub fn original_numbering(&self) -> &Numbering {
+        &self.original_numbering
+    }
+
+    /// スタイルの定義を置き換える（元に戻す履歴の対象外。保存で `styles.xml` に反映）。
+    pub fn set_styles(&mut self, styles: Vec<Style>) {
+        self.doc.styles = styles;
+    }
+
+    /// 番号の定義を置き換える（履歴の対象外。保存で `numbering.xml` に反映）。
+    pub fn set_numbering(&mut self, numbering: Numbering) {
+        self.doc.numbering = numbering;
     }
 
     /// 開いた時から本文が変わっているか。

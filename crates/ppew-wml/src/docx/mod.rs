@@ -146,6 +146,7 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
     }
     if let Some(r) = by_type("/numbering") {
         doc.numbering = styles::parse_numbering_xml(&pkg.read_xml_part(&r.part)?, &lim)?;
+        doc.numbering.part = Some(r.part.clone());
     }
     if let Some(r) = by_type("/settings") {
         doc.even_odd_headers = styles::parse_even_odd(&pkg.read_xml_part(&r.part)?, &lim)?;
