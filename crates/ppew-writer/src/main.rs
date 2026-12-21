@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod autosave;
+mod command_palette;
 mod external_change;
 mod inspector;
 mod notices;
@@ -11,6 +12,7 @@ mod open_files;
 mod outline;
 mod page_view;
 mod pdf_export;
+mod reader_mode;
 mod styles_ui;
 mod text_input;
 mod ui_layout;
@@ -30,8 +32,10 @@ use ppew_ui::canvas::paint::{FontRegistry, PreparedSlide, paint_slide};
 use ppew_ui::{button, notice, panel, theme};
 
 use autosave::Autosave;
+use command_palette::{Command, Ctx, OpenPalette, PaletteKey};
 use external_change::Choice;
 use notices::Notices;
+use reader_mode::ReaderMode;
 
 use outline::{Heading, headings};
 use page_view::{PAGE_GAP, PageView};
@@ -103,6 +107,10 @@ struct WriterApp {
     need_focus: bool,
     /// 保存していない変更を捨てて開くかを聞いている先。
     pending_open: Option<PathBuf>,
+    /// 閲覧モード（WR-M3-10）。
+    reader: ReaderMode,
+    /// コマンド検索（⌘K）。開いている間だけ。
+    palette: Option<OpenPalette>,
 }
 
 impl WriterApp {
@@ -116,6 +124,8 @@ impl WriterApp {
                 )
             }),
             pending_open: None,
+            reader: ReaderMode::default(),
+            palette: None,
             need_focus: blank,
             focus: cx.focus_handle(),
             recent: vec![],
@@ -377,6 +387,10 @@ impl WriterApp {
 
     /// 文書を変える操作を1つ行い、組み直しを頼む。
     fn act(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TextInput)) {
+        // 閲覧モードでは文書を変えない（自動保存の印も付かない）。
+        if self.reader.on {
+            return;
+        }
         if let Some(o) = self.open.as_mut() {
             f(&mut o.input);
             o.save.edited(o.input.rev, Instant::now());
@@ -393,8 +407,22 @@ impl WriterApp {
         let m = e.keystroke.modifiers;
         let shift = m.shift;
         let key = e.keystroke.key.as_str();
+        if command_palette::is_palette_key(key, m.secondary(cx), shift) {
+            self.palette = match self.palette {
+                Some(_) => None,
+                None => Some(OpenPalette::new()),
+            };
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if self.line_key(key, !m.secondary(cx), shift, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if m.secondary(cx) {
             match key {
+                "r" if shift => self.run_command(Command::ReaderMode, window, cx),
                 "n" => open_window(cx, true, None),
                 "s" if shift => self.save_as(window, cx),
                 "s" => self.save(window, cx),
@@ -430,6 +458,139 @@ impl WriterApp {
         cx.stop_propagation();
     }
 
+    /// コマンド検索・閲覧の検索欄が開いているときのキー。受け取ったら true（文字は IME の経路へ回す）。
+    fn line_key(
+        &mut self,
+        key: &str,
+        plain: bool,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let ctx = self.ctx();
+        if let Some(p) = self.palette.as_mut() {
+            match p.key(key, &ctx) {
+                None => return !plain,
+                Some(PaletteKey::Handled) => {}
+                Some(PaletteKey::Closed) => self.palette = None,
+                Some(PaletteKey::Run(c)) => {
+                    self.palette = None;
+                    self.run_command(c, window, cx);
+                }
+            }
+            cx.notify();
+            return true;
+        }
+        if self.reader.on && self.reader.find_active && plain {
+            let input = &mut self.reader.find;
+            if input.is_composing() {
+                return false;
+            }
+            match key {
+                "escape" => self.reader.find_active = false,
+                "enter" => {
+                    if let Some(block) = self.reader.step(!shift) {
+                        self.jump_to_heading(block, cx);
+                    }
+                }
+                "backspace" | "delete" => {
+                    if key == "backspace" {
+                        input.backspace();
+                    } else {
+                        input.delete();
+                    }
+                    self.research(cx);
+                }
+                "left" => input.move_left(),
+                "right" => input.move_right(),
+                "home" => input.home(),
+                "end" => input.end(),
+                _ => return false,
+            }
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    /// 閲覧の検索語が変わった: 当たりを引き直して最初の当たりへ移る。
+    fn research(&mut self, cx: &mut Context<Self>) {
+        let Some(o) = self.open.as_ref() else { return };
+        self.reader.research(o.input.editor().document());
+        if let Some(block) = self.reader.current() {
+            self.jump_to_heading(block, cx);
+        }
+    }
+
+    /// 文字・変換の入力を受ける1行の欄（開いていれば）。
+    fn line_input(&mut self) -> Option<&mut ppew_ui::line_input::LineInput> {
+        match (
+            self.palette.as_mut(),
+            self.reader.on && self.reader.find_active,
+        ) {
+            (Some(p), _) => Some(&mut p.input),
+            (None, true) => Some(&mut self.reader.find),
+            _ => None,
+        }
+    }
+
+    /// 1行の欄が変わった後の引き直し。
+    fn line_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = self.palette.as_mut() {
+            p.refresh();
+        } else {
+            self.research(cx);
+        }
+        cx.notify();
+    }
+
+    fn ctx(&self) -> Ctx {
+        Ctx {
+            has_selection: self.open.as_ref().is_some_and(|o| o.input.has_selection()),
+            reader: self.reader.on,
+        }
+    }
+
+    /// コマンド検索・道具バーから呼ぶ実行。使えないものは何もしない。
+    // mutants: untested — 既存の操作を呼ぶ配線（使えるかは command_palette::available でテスト済み）
+    fn run_command(&mut self, c: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if command_palette::available(c, &self.ctx()).is_err() {
+            return;
+        }
+        match c {
+            Command::New => open_window(cx, true, None),
+            Command::Open => self.prompt_open(window, cx),
+            Command::Save => self.save(window, cx),
+            Command::SaveAs => self.save_as(window, cx),
+            Command::ExportPdf => self.export_pdf(window, cx),
+            Command::Undo => self.act(cx, TextInput::undo),
+            Command::Redo => self.act(cx, TextInput::redo),
+            Command::Bold => self.act(cx, |t| t.toggle(true)),
+            Command::Italic => self.act(cx, |t| t.toggle(false)),
+            Command::Copy => self.copy(false, cx),
+            Command::Cut => self.copy(true, cx),
+            Command::Paste | Command::PasteText => {
+                let text = cx.read_from_clipboard().and_then(|i| i.text());
+                let plain = c == Command::PasteText;
+                self.act(cx, |t| t.paste(text.as_deref(), plain));
+            }
+            Command::SelectAll => self.act(cx, |t| t.key(Key::SelectAll, false)),
+            Command::ToggleOutline => self.outline_open = !self.outline_open,
+            Command::ToggleRight => self.right_open = !self.right_open,
+            Command::Para(i) => {
+                if let Some(p) = command_palette::para_of(i) {
+                    self.act(cx, |t| t.set_para(p));
+                }
+            }
+            Command::ReaderMode => self.reader.toggle(),
+            Command::ReaderSpread => self.reader.spread = !self.reader.spread,
+            Command::ReaderZoomIn => self.reader.zoom(true),
+            Command::ReaderZoomOut => self.reader.zoom(false),
+            Command::ReaderFind => self.reader.find_active = true,
+        }
+        cx.notify();
+    }
+
     fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
         let mut out = None;
         self.act(cx, |t| out = if cut { t.cut() } else { t.copy() });
@@ -440,7 +601,7 @@ impl WriterApp {
 
     fn jump_to_heading(&mut self, block: usize, cx: &mut Context<Self>) {
         if let Some(page) = self.open.as_ref().and_then(|o| o.view.page_of_block(block)) {
-            self.scroll.scroll_to_item(page);
+            self.scroll.scroll_to_item(page / self.reader.columns());
             cx.notify();
         }
     }
@@ -512,6 +673,7 @@ impl WriterApp {
             return div().id("pages");
         };
         let (w, h) = o.view.page_size_px();
+        let (w, h) = (w * self.reader.scale(), h * self.reader.scale());
         let mut col = div()
             .id("pages")
             .flex_1()
@@ -524,9 +686,10 @@ impl WriterApp {
             .gap(px(PAGE_GAP))
             .py(px(PAGE_GAP))
             .bg(theme::PANEL);
+        let mut pages: Vec<gpui::Div> = vec![];
         for slot in &o.prepared {
             let page = div().w(px(w)).h(px(h)).flex_none().bg(rgb(0xffffff));
-            col = col.child(match slot.clone() {
+            pages.push(match slot.clone() {
                 Some(p) => page.child(
                     canvas(
                         |_, _, _| (),
@@ -538,6 +701,17 @@ impl WriterApp {
                 ),
                 None => page,
             });
+        }
+        // 見開きは2ページずつ横に並べる（行ごとに1つの子）。
+        let n = self.reader.columns();
+        while !pages.is_empty() {
+            let rest = pages.split_off(n.min(pages.len()));
+            col = col.child(
+                div()
+                    .flex()
+                    .gap(px(PAGE_GAP))
+                    .children(std::mem::replace(&mut pages, rest)),
+            );
         }
         col
     }
@@ -572,21 +746,8 @@ impl WriterApp {
     }
 
     fn para_buttons(&self, cx: &mut Context<Self>) -> gpui::Div {
-        // (ボタンの名前, 当てる書式)。行間は 1/240 行、間隔・インデントは twip（12pt = 240、1字 = 210）。
-        let items: [(&str, Para); 10] = [
-            ("行間 1.0", Para::Line(240)),
-            ("行間 1.5", Para::Line(360)),
-            ("行間 2.0", Para::Line(480)),
-            ("前 0pt", Para::Before(0)),
-            ("前 12pt", Para::Before(240)),
-            ("後 0pt", Para::After(0)),
-            ("後 12pt", Para::After(240)),
-            ("インデント +", Para::IndentBy(420)),
-            ("インデント -", Para::IndentBy(-420)),
-            ("この段落の前で改ページ", Para::PageBreakBefore(true)),
-        ];
         let mut col = div().flex().flex_col().gap_1();
-        for (i, (label, what)) in items.into_iter().enumerate() {
+        for (i, (label, what)) in text_input::PARA_ITEMS.into_iter().enumerate() {
             col = col.child(
                 panel::button(("para", i), label)
                     .on_click(cx.listener(move |v, _, _, cx| v.act(cx, |t| t.set_para(what)))),
@@ -678,6 +839,111 @@ impl WriterApp {
         col
     }
 
+    /// 閲覧モードの操作の帯（表示の切り替え・拡大縮小・文書内の検索）。
+    // mutants: untested — GPUI の要素の組み立て（状態の決まりは reader_mode でテスト済み）
+    fn reader_bar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if !self.reader.on {
+            return None;
+        }
+        let r = &self.reader;
+        let (before, after) = r
+            .find
+            .text()
+            .split_at(r.find.cursor().min(r.find.text().len()));
+        let mut find = div()
+            .id("reader-find")
+            .flex()
+            .items_center()
+            .w(px(220.))
+            .px_1()
+            .border_1()
+            .border_color(theme::BORDER)
+            .on_click(cx.listener(|v, _, _, cx| {
+                v.reader.find_active = true;
+                cx.notify();
+            }))
+            .child(before.to_string());
+        if r.find_active {
+            find = find.child(div().flex_none().w(px(1.)).h(px(14.)).bg(theme::TEXT));
+        }
+        find = find.child(after.to_string());
+        if r.find.text().is_empty() && !r.find_active {
+            find = find.child(div().text_color(theme::TEXT_MUTED).child("文書内を検索"));
+        }
+        let count = if r.find.text().is_empty() {
+            String::new()
+        } else if r.hits.is_empty() {
+            "該当なし".to_string()
+        } else {
+            format!("{} / {}", r.hit + 1, r.hits.len())
+        };
+        Some(
+            panel::row()
+                .flex_none()
+                .px_2()
+                .py_1()
+                .bg(theme::PANEL)
+                .child(div().text_sm().child("閲覧モード（読み取り専用）"))
+                .child(
+                    panel::button("rd-spread", if r.spread { "連続" } else { "見開き" }).on_click(
+                        cx.listener(|v, _, w, cx| v.run_command(Command::ReaderSpread, w, cx)),
+                    ),
+                )
+                .child(panel::button("rd-out", "縮小").on_click(
+                    cx.listener(|v, _, w, cx| v.run_command(Command::ReaderZoomOut, w, cx)),
+                ))
+                .child(div().text_sm().child(format!("{}%", r.zoom_pct)))
+                .child(panel::button("rd-in", "拡大").on_click(
+                    cx.listener(|v, _, w, cx| v.run_command(Command::ReaderZoomIn, w, cx)),
+                ))
+                .child(find)
+                .child(div().text_sm().text_color(theme::TEXT_MUTED).child(count)),
+        )
+    }
+
+    /// コマンド検索（⌘K）の重ね表示。
+    // mutants: untested — GPUI の要素の組み立て（候補・並べ方は command_palette と ppew_ui::command_palette でテスト済み）
+    fn palette_view(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let open = self.palette.as_ref()?;
+        let ctx = self.ctx();
+        let text = open.input.text();
+        let (before, after) = text.split_at(open.input.cursor().min(text.len()));
+        let mut input = div()
+            .flex()
+            .items_center()
+            .w_full()
+            .h_full()
+            .child(before.to_string())
+            .child(div().flex_none().w(px(1.)).h(px(14.)).bg(theme::TEXT))
+            .child(after.to_string());
+        if text.is_empty() {
+            input = input.child(
+                div()
+                    .text_color(theme::TEXT_MUTED)
+                    .child("機能を検索（例: 太字、行間、PDF）"),
+            );
+        }
+        Some(
+            ppew_ui::command_palette::view(
+                &open.palette,
+                &open.entries,
+                |c| command_palette::available(c, &ctx).err(),
+                input,
+                |v: &mut Self, c, window, cx| {
+                    v.palette = None;
+                    v.run_command(c, window, cx);
+                    cx.notify();
+                },
+                |v: &mut Self, cx| {
+                    v.palette = None;
+                    cx.notify();
+                },
+                cx,
+            )
+            .occlude(),
+        )
+    }
+
     fn status_text(&self) -> String {
         let Some(o) = self.open.as_ref() else {
             return String::new();
@@ -703,7 +969,12 @@ impl WriterApp {
     }
 
     fn editor(&self, width: f32, cx: &mut Context<Self>) -> gpui::Div {
-        let panes = ui_layout::panes(width, self.outline_open, self.right_open);
+        // 閲覧モードは見出し一覧とページだけ（右パネルは出さない）。
+        let panes = ui_layout::panes(
+            width,
+            self.outline_open || self.reader.on,
+            self.right_open && !self.reader.on,
+        );
         let status = self.status_text();
         let title = self
             .open
@@ -733,6 +1004,23 @@ impl WriterApp {
                     v.right_open = !v.right_open;
                     cx.notify();
                 })),
+            )
+            .child(
+                panel::button("tb-palette", "機能検索").on_click(cx.listener(|v, _, _, cx| {
+                    v.palette = Some(OpenPalette::new());
+                    cx.notify();
+                })),
+            )
+            .child(
+                panel::button(
+                    "tb-reader",
+                    if self.reader.on {
+                        "閲覧を終える"
+                    } else {
+                        "閲覧"
+                    },
+                )
+                .on_click(cx.listener(|v, _, w, cx| v.run_command(Command::ReaderMode, w, cx))),
             )
             .child(
                 panel::button("tb-bold", "太字")
@@ -802,8 +1090,10 @@ impl WriterApp {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .child(toolbar)
+            .children(self.reader_bar(cx))
             .children(self.bars(cx))
             .child(body)
+            .children(self.palette_view(cx))
             .child(
                 // 打った文字と IME をこのビューへ回す。
                 canvas(
@@ -954,6 +1244,11 @@ impl EntityInputHandler for WriterApp {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
+        if let Some(l) = self.line_input() {
+            let (text, r) = l.text_for_utf16(range);
+            *adjusted = Some(r);
+            return Some(text);
+        }
         let t = &self.open.as_ref()?.input;
         *adjusted = Some(range.clone());
         Some(t.text_utf16(range))
@@ -965,7 +1260,10 @@ impl EntityInputHandler for WriterApp {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let n = self.open.as_ref()?.input.caret_utf16();
+        let n = match self.line_input() {
+            Some(l) => l.cursor_utf16(),
+            None => self.open.as_ref()?.input.caret_utf16(),
+        };
         Some(UTF16Selection {
             range: n..n,
             reversed: false,
@@ -973,32 +1271,50 @@ impl EntityInputHandler for WriterApp {
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        if let Some(p) = &self.palette {
+            return p.input.marked_utf16();
+        }
+        if self.reader.on && self.reader.find_active {
+            return self.reader.find.marked_utf16();
+        }
         self.open.as_ref()?.input.marked_utf16()
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(l) = self.line_input() {
+            l.unmark();
+            return;
+        }
         self.act(cx, TextInput::unmark);
     }
 
     fn replace_text_in_range(
         &mut self,
-        _: Option<Range<usize>>,
+        range: Option<Range<usize>>,
         text: &str,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(l) = self.line_input() {
+            l.replace(range, text);
+            return self.line_changed(cx);
+        }
         // shortcut: 範囲は見ず、変換中の文字（無ければ選択・キャレット）を置き換える。
         self.act(cx, |t| t.commit(text));
     }
 
     fn replace_and_mark_text_in_range(
         &mut self,
-        _: Option<Range<usize>>,
+        range: Option<Range<usize>>,
         text: &str,
         _: Option<Range<usize>>,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(l) = self.line_input() {
+            l.set_marked(range, text);
+            return self.line_changed(cx);
+        }
         self.act(cx, |t| t.set_marked(text));
     }
 

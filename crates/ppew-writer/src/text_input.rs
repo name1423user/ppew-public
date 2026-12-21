@@ -35,6 +35,20 @@ pub enum Para {
     PageBreakBefore(bool),
 }
 
+/// 段落の書式のボタン（名前, 当てる書式）。行間は 1/240 行、間隔・インデントは twip（12pt = 240、1字 = 210）。
+pub const PARA_ITEMS: [(&str, Para); 10] = [
+    ("行間 1.0", Para::Line(240)),
+    ("行間 1.5", Para::Line(360)),
+    ("行間 2.0", Para::Line(480)),
+    ("前 0pt", Para::Before(0)),
+    ("前 12pt", Para::Before(240)),
+    ("後 0pt", Para::After(0)),
+    ("後 12pt", Para::After(240)),
+    ("インデント +", Para::IndentBy(420)),
+    ("インデント -", Para::IndentBy(-420)),
+    ("この段落の前で改ページ", Para::PageBreakBefore(true)),
+];
+
 pub struct TextInput {
     editor: Editor,
     anchor: Pos,
