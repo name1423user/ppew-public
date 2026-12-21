@@ -1,0 +1,204 @@
+//! 脚注・文末脚注の追加・削除と番号（WR-M4-5a）。表示の番号は「本文での参照の順」で決まり、
+//! 追加・削除・参照の移動のたびに自動で振り直される（Word と同じ。`id` は変えない）。
+//! shortcut: 表の中・ヘッダーの中の参照は数えない。
+
+use crate::edit::{EditError, Editor, Pos, Step, char_len, split_runs};
+use crate::model::{Block, Document, Footnote, NoteRef, Paragraph, Run};
+
+/// 本文の参照の順に `(参照, 表示の番号 1 始まり)`。脚注と文末脚注は別々に数える。
+pub fn display_numbers(doc: &Document) -> Vec<(NoteRef, usize)> {
+    let (mut f, mut e) = (0, 0);
+    let mut out = vec![];
+    for b in &doc.body {
+        let Block::Paragraph(p) = b else { continue };
+        for nr in p.runs.iter().filter_map(|r| r.note_ref) {
+            let n = if nr.endnote { &mut e } else { &mut f };
+            *n += 1;
+            out.push((nr, *n));
+        }
+    }
+    out
+}
+
+pub fn number_of(doc: &Document, id: i32, endnote: bool) -> Option<usize> {
+    display_numbers(doc)
+        .into_iter()
+        .find(|(r, _)| r.id == id && r.endnote == endnote)
+        .map(|(_, n)| n)
+}
+
+fn note_body(text: &str) -> Vec<Block> {
+    vec![Block::Paragraph(Paragraph {
+        runs: vec![Run {
+            text: format!(" {text}"),
+            ..Default::default()
+        }],
+        ..Default::default()
+    })]
+}
+
+impl Editor {
+    /// `pos` に脚注（`endnote` なら文末脚注）の参照と本文を足す。新しい `id` を返す。
+    pub fn add_note(&mut self, pos: Pos, endnote: bool, text: &str) -> Result<i32, EditError> {
+        let mut p = self.para(pos.block)?.clone();
+        if pos.offset > char_len(&p.runs) {
+            return Err(EditError::OutOfRange);
+        }
+        let id = self
+            .document()
+            .footnotes
+            .iter()
+            .map(|n| n.id)
+            .max()
+            .map_or(1, |m| m.max(0).saturating_add(1));
+        let at = split_runs(&mut p.runs, pos.offset);
+        p.runs.insert(
+            at,
+            Run {
+                note_ref: Some(NoteRef { id, endnote }),
+                ..Default::default()
+            },
+        );
+        let mut notes = self.document().footnotes.clone();
+        notes.push(Footnote {
+            id,
+            endnote,
+            blocks: note_body(text),
+            source: Default::default(),
+        });
+        self.run(Step::Note(pos.block, 1, vec![Block::Paragraph(p)], notes))?;
+        Ok(id)
+    }
+
+    /// 参照と本文を消す。
+    /// shortcut: 開いた時からある脚注を消す保存は未対応（保存で断る）。
+    pub fn remove_note(&mut self, id: i32, endnote: bool) -> Result<(), EditError> {
+        let hit = |r: &Run| r.note_ref == Some(NoteRef { id, endnote });
+        let b = self
+            .document()
+            .body
+            .iter()
+            .position(|b| matches!(b, Block::Paragraph(p) if p.runs.iter().any(hit)))
+            .ok_or(EditError::OutOfRange)?;
+        let mut p = self.para(b)?.clone();
+        p.runs.retain(|r| !hit(r));
+        let notes = self
+            .document()
+            .footnotes
+            .iter()
+            .filter(|n| !(n.id == id && n.endnote == endnote))
+            .cloned()
+            .collect();
+        self.run(Step::Note(b, 1, vec![Block::Paragraph(p)], notes))
+    }
+
+    /// 参照を `to` へ動かす（番号は参照の順で振り直される）。
+    /// 参照は文字を持たないので、`to` の文字の位置はそのまま使える。動かす元は `to.block` の段落の中だけ。
+    pub fn move_note_ref(&mut self, id: i32, endnote: bool, to: Pos) -> Result<(), EditError> {
+        let hit = |r: &Run| r.note_ref == Some(NoteRef { id, endnote });
+        let mut p = self.para(to.block)?.clone();
+        if to.offset > char_len(&p.runs) {
+            return Err(EditError::OutOfRange);
+        }
+        let i = p.runs.iter().position(hit).ok_or(EditError::OutOfRange)?;
+        let run = p.runs.remove(i);
+        let at = split_runs(&mut p.runs, to.offset);
+        p.runs.insert(at, run);
+        let notes = self.document().footnotes.clone();
+        self.run(Step::Note(to.block, 1, vec![Block::Paragraph(p)], notes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn editor() -> Editor {
+        Editor::new(Document {
+            body: vec![Block::Paragraph(Paragraph {
+                runs: vec![Run {
+                    text: "abcdef".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })],
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn numbers_follow_reference_order() {
+        let mut e = editor();
+        let a = e
+            .add_note(
+                Pos {
+                    block: 0,
+                    offset: 5,
+                },
+                false,
+                "late",
+            )
+            .unwrap();
+        let b = e
+            .add_note(
+                Pos {
+                    block: 0,
+                    offset: 1,
+                },
+                false,
+                "early",
+            )
+            .unwrap();
+        let c = e
+            .add_note(
+                Pos {
+                    block: 0,
+                    offset: 3,
+                },
+                true,
+                "end",
+            )
+            .unwrap();
+        assert_eq!((a, b, c), (1, 2, 3));
+        let d = e.document();
+        assert_eq!(number_of(d, b, false), Some(1));
+        assert_eq!(number_of(d, a, false), Some(2));
+        assert_eq!(number_of(d, c, true), Some(1));
+        // 参照を前へ動かすと番号が入れ替わる
+        e.move_note_ref(
+            a,
+            false,
+            Pos {
+                block: 0,
+                offset: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(number_of(e.document(), a, false), Some(1));
+        assert_eq!(number_of(e.document(), b, false), Some(2));
+        e.remove_note(a, false).unwrap();
+        assert_eq!(number_of(e.document(), b, false), Some(1));
+        assert_eq!(e.document().footnotes.len(), 2);
+        assert!(e.undo());
+        assert_eq!(e.document().footnotes.len(), 3);
+        // 文字は変わらない
+        let Block::Paragraph(p) = &e.document().body[0] else {
+            panic!()
+        };
+        assert_eq!(
+            p.runs.iter().map(|r| r.text.as_str()).collect::<String>(),
+            "abcdef"
+        );
+        assert_eq!(
+            e.add_note(
+                Pos {
+                    block: 0,
+                    offset: 99
+                },
+                false,
+                "x"
+            ),
+            Err(EditError::OutOfRange)
+        );
+    }
+}

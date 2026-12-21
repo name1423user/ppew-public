@@ -279,6 +279,12 @@ fn run_xml(xml: &[u8], pfx: &str, r: &Run, orig: Option<(&Run, &Raw)>) -> Vec<u8
         );
     }
     let mut v = format!("<{pfx}r>").into_bytes();
+    // 新しい脚注の参照は上付きにする（元の書式があればそれを使う）
+    if r.note_ref.is_some() && rpr.is_empty() {
+        v.extend(
+            format!("<{pfx}rPr><{pfx}vertAlign {pfx}val=\"superscript\"/></{pfx}rPr>").into_bytes(),
+        );
+    }
     v.extend(rpr);
     if let Some(nr) = r.note_ref {
         let tag = if nr.endnote {
@@ -407,6 +413,11 @@ pub(super) fn paragraph_xml(
         v.extend(format!("</{pfx}p>").into_bytes());
         return Ok(v);
     };
+    if p.fields != o.fields {
+        return Err(SaveError::Unsupported(
+            "フィールドの更新結果の保存はまだできません",
+        ));
+    }
     // 書式だけ変えた: pPr の所だけ差し替え、中身は元のまま
     if p.runs == o.runs && p.fields == o.fields && !raw.is_empty_el() {
         let range = old_ppr.map_or(raw.open_end..raw.open_end, |k| k.start..k.end);

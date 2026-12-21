@@ -29,6 +29,10 @@ pub(super) struct Collect {
     fld: Option<(String, String, bool)>,
     /// 直前のランで足した画像の番号（段落に移す）。
     last_image: Option<usize>,
+    /// 表の中なら 1 以上（コメントの範囲は本文の直下の段落だけ記録する）。
+    in_table: usize,
+    /// (コメント id, 始まりか, 本文のブロック位置, 段落内の文字位置)。
+    pub marks: Vec<(i32, bool, usize, usize)>,
 }
 
 fn num(n: &Node, key: &str) -> Option<u32> {
@@ -36,6 +40,15 @@ fn num(n: &Node, key: &str) -> Option<u32> {
 }
 
 pub fn parse_document_xml(xml: &[u8], part: &str, lim: &XmlLimits) -> Result<Document, LoadError> {
+    parse_document_marks(xml, part, lim).map(|(d, _)| d)
+}
+
+/// 本文と、コメントの範囲の印（`Collect::marks`）。
+pub(super) fn parse_document_marks(
+    xml: &[u8],
+    part: &str,
+    lim: &XmlLimits,
+) -> Result<(Document, Vec<(i32, bool, usize, usize)>), LoadError> {
     let mut doc = Document::default();
     let mut cx = Collect::default();
     if let Some(body) = parse_tree(xml, lim)?.as_ref().and_then(|r| r.child("body")) {
@@ -46,7 +59,7 @@ pub fn parse_document_xml(xml: &[u8], part: &str, lim: &XmlLimits) -> Result<Doc
     if let Some(r) = parse_tree(xml, lim)? {
         collect_fonts(&r, &mut doc.fonts);
     }
-    Ok(doc)
+    Ok((doc, cx.marks))
 }
 
 /// 段落・表・節などの並び（本文・表のセル・ヘッダー・脚注で共通）。
@@ -74,6 +87,7 @@ pub(super) fn parse_blocks(children: &[Node], part: &str, cx: &mut Collect) -> V
 }
 
 fn parse_table(t: &Node, source: Source, cx: &mut Collect) -> Table {
+    cx.in_table += 1;
     let rows = t
         .children
         .iter()
@@ -94,6 +108,7 @@ fn parse_table(t: &Node, source: Source, cx: &mut Collect) -> Table {
             },
         })
         .collect();
+    cx.in_table -= 1;
     Table {
         rows,
         layout: Default::default(),
@@ -199,6 +214,10 @@ fn parse_paragraph(p: &Node, source: Source, cx: &mut Collect) -> Paragraph {
             .and_then(|s| s.attr("val"))
             .map(Into::into);
         para.props = parse_para_props(ppr);
+        if let Some(ch) = ppr.child("pPrChange") {
+            para.revisions
+                .push(mark(ch, RevisionKind::Format, 0, 0, String::new()));
+        }
         if let Some(np) = ppr.child("numPr") {
             para.numbering = Some(NumRef {
                 num_id: np.child("numId").and_then(|n| num(n, "val")).unwrap_or(0),
@@ -214,7 +233,9 @@ fn parse_paragraph(p: &Node, source: Source, cx: &mut Collect) -> Paragraph {
 }
 
 /// `w:r` を探す。`hyperlink`・`ins` などの中も辿るが、ラン自体の中（テキストボックス）は辿らない。
+/// 変更履歴（`ins`・`del`・`rPrChange`）とコメントの範囲の印もここで拾う。
 fn collect_runs(n: &Node, para: &mut Paragraph, cx: &mut Collect) {
+    let here = |p: &Paragraph| crate::edit::char_len(&p.runs);
     for c in n.children.iter().filter(|c| c.name != "pPr") {
         if c.name == "fldSimple" {
             para.fields.push(Field {
@@ -222,17 +243,74 @@ fn collect_runs(n: &Node, para: &mut Paragraph, cx: &mut Collect) {
                 cached: text_of(c),
             });
         }
+        if matches!(c.name.as_str(), "commentRangeStart" | "commentRangeEnd")
+            && cx.in_table == 0
+            && let Some(id) = int(c, "id")
+        {
+            cx.marks.push((
+                id,
+                c.name == "commentRangeStart",
+                para.source.index,
+                here(para),
+            ));
+        }
         if c.name == "r" {
             track_field(c, para, cx);
             let source = Source {
                 part: para.source.part.clone(),
                 index: para.runs.len(),
             };
+            let start = here(para);
             para.runs.push(parse_run(c, source, cx));
             para.images.extend(cx.last_image.take());
+            if let Some(ch) = c.child("rPr").and_then(|r| r.child("rPrChange")) {
+                para.revisions.push(mark(
+                    ch,
+                    RevisionKind::Format,
+                    start,
+                    here(para),
+                    String::new(),
+                ));
+            }
+        } else if matches!(c.name.as_str(), "ins" | "del") {
+            let start = here(para);
+            collect_runs(c, para, cx);
+            let end = here(para);
+            let mut deleted = String::new();
+            c.walk(&mut |d| {
+                if d.name == "delText" {
+                    deleted.push_str(&d.text)
+                }
+            });
+            let m = if c.name == "ins" {
+                let text = para_text(para, start, end);
+                mark(c, RevisionKind::Insert, start, end, text)
+            } else {
+                mark(c, RevisionKind::Delete, end, end, deleted)
+            };
+            para.revisions.push(m);
         } else {
             collect_runs(c, para, cx);
         }
+    }
+}
+
+fn para_text(p: &Paragraph, a: usize, b: usize) -> String {
+    crate::edit::slice_runs(&p.runs, a, b)
+        .iter()
+        .map(|r| r.text.as_str())
+        .collect()
+}
+
+fn mark(n: &Node, kind: RevisionKind, start: usize, end: usize, text: String) -> RevisionMark {
+    RevisionMark {
+        id: int(n, "id").unwrap_or(0),
+        kind,
+        author: n.attr("author").unwrap_or_default().into(),
+        date: n.attr("date").unwrap_or_default().into(),
+        start,
+        end,
+        text,
     }
 }
 
@@ -457,7 +535,10 @@ mod tests {
         let d = parse_document_xml(x, "d", &XmlLimits::default()).unwrap();
         let s = &d.sections[0];
         assert!(s.vertical);
-        assert_eq!((s.header_distance, s.footer_distance), (Some(500), Some(600)));
+        assert_eq!(
+            (s.header_distance, s.footer_distance),
+            (Some(500), Some(600))
+        );
         let Block::Paragraph(p) = &d.body[0] else {
             panic!()
         };

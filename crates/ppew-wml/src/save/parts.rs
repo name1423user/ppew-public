@@ -364,11 +364,21 @@ pub(super) fn footnotes(cx: &mut Ctx, ed: &Editor, pkg: &Package) -> Result<(), 
         for n in kind_notes {
             if n.source.part.is_empty() {
                 let pfx = root.as_ref().map_or("w:", |r| r.prefix());
-                let inner = blocks_xml(b"", pfx, "", &[], &[], &n.blocks)?;
+                let inner =
+                    String::from_utf8_lossy(&blocks_xml(b"", pfx, "", &[], &[], &n.blocks)?)
+                        .into_owned();
+                // 新しい脚注の最初の段落の頭に、番号の印（`w:footnoteRef`）を足す
+                let mark = if endnote { "endnoteRef" } else { "footnoteRef" };
+                let open = format!("<{pfx}p>");
+                let inner = match inner.strip_prefix(&open) {
+                    Some(rest) if !rest.starts_with(&format!("<{pfx}pPr")) => format!(
+                        "{open}<{pfx}r><{pfx}rPr><{pfx}vertAlign {pfx}val=\"superscript\"/></{pfx}rPr><{pfx}{mark}/></{pfx}r>{rest}"
+                    ),
+                    _ => inner,
+                };
                 appended.push_str(&format!(
-                    "<{pfx}{item} {pfx}id=\"{}\">{}</{pfx}{item}>",
-                    n.id,
-                    String::from_utf8_lossy(&inner)
+                    "<{pfx}{item} {pfx}id=\"{}\">{inner}</{pfx}{item}>",
+                    n.id
                 ));
                 continue;
             }
