@@ -204,9 +204,41 @@ pub(super) fn rpr_inner(
     o: (Option<bool>, Option<bool>, Option<u32>),
     n: (Option<bool>, Option<bool>, Option<u32>),
 ) -> Vec<u8> {
+    let none = (None, None);
+    rpr_inner_run(xml, pfx, old, (o, none), (n, none))
+}
+
+/// フォント名と文字色（`RRGGBB`）。
+type FontColor<'a> = (Option<&'a str>, Option<&'a str>);
+
+/// `rpr_inner` に、フォント名と文字色を足したもの。
+pub(super) fn rpr_inner_run(
+    xml: &[u8],
+    pfx: &str,
+    old: Option<&Raw>,
+    (o, of): ((Option<bool>, Option<bool>, Option<u32>), FontColor),
+    (n, nf): ((Option<bool>, Option<bool>, Option<u32>), FontColor),
+) -> Vec<u8> {
     let groups: Vec<(&[&str], bool, String)> = vec![
+        (
+            &["rFonts"],
+            of.0 != nf.0,
+            nf.0.map_or(String::new(), |f| {
+                let f = esc(f);
+                format!(
+                    "<{pfx}rFonts {pfx}ascii=\"{f}\" {pfx}hAnsi=\"{f}\" {pfx}eastAsia=\"{f}\" {pfx}cs=\"{f}\"/>"
+                )
+            }),
+        ),
         (&["b"], o.0 != n.0, flag(pfx, "b", n.0)),
         (&["i"], o.1 != n.1, flag(pfx, "i", n.1)),
+        (
+            &["color"],
+            of.1 != nf.1,
+            nf.1.map_or(String::new(), |c| {
+                format!("<{pfx}color {pfx}val=\"{}\"/>", esc(c))
+            }),
+        ),
         (
             &["sz", "szCs"],
             o.2 != n.2,
@@ -253,15 +285,24 @@ fn run_xml(xml: &[u8], pfx: &str, r: &Run, orig: Option<(&Run, &Raw)>) -> Vec<u8
     let want = |v: bool, old: Option<bool>| if v { Some(true) } else { old.map(|_| false) };
     let nb = want(r.bold, ob);
     let ni = want(r.italic, oi);
-    let sz = old_rpr
-        .and_then(|p| p.kid("sz"))
-        .and_then(|k| k.attr("val")?.trim().parse().ok());
+    let (osz, ofont, ocol) = orig.map_or((None, None, None), |(o, _)| {
+        (o.size, o.font.as_deref(), o.color.as_deref())
+    });
+    let (nsz, nfont, ncol) = (r.size, r.font.as_deref(), r.color.as_deref());
     let rpr = match old_rpr {
-        Some(p) if (ob, oi) == (nb, ni) => xml[p.start..p.end].to_vec(),
+        Some(p) if (ob, oi, osz, ofont, ocol) == (nb, ni, nsz, nfont, ncol) => {
+            xml[p.start..p.end].to_vec()
+        }
         _ => wrap(
             pfx,
             "rPr",
-            rpr_inner(xml, pfx, old_rpr, (ob, oi, sz), (nb, ni, sz)),
+            rpr_inner_run(
+                xml,
+                pfx,
+                old_rpr,
+                ((ob, oi, osz), (ofont, ocol)),
+                ((nb, ni, nsz), (nfont, ncol)),
+            ),
         ),
     };
     if let Some((o, raw)) = orig
