@@ -285,6 +285,16 @@ impl Model {
             signatures: dirty(&self.signatures),
         }
     }
+
+    /// 記入で値が変わった欄 (完全修飾名, 値)。`save::save_form_values` にそのまま渡す。
+    /// 元に戻すと変更の印ごと戻る（`Unchanged`）ので、保存済みの値に戻った欄は含まれない。
+    pub fn field_values_to_save(&self) -> Vec<(&str, &str)> {
+        self.fields
+            .iter()
+            .filter(|e| e.change == Change::Modified)
+            .map(|e| (e.value.name.as_str(), e.value.value.as_str()))
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -409,6 +419,61 @@ mod edit_undo {
         assert_eq!(n, 200);
         // 最古（i=0）は捨てられたので、戻りきると i=0 の位置。
         assert_eq!(m.annotations[0].value.rect, [0.0; 4]);
+    }
+
+    fn set(v: &str) -> Op {
+        Op::SetFieldValue {
+            index: 0,
+            value: v.into(),
+        }
+    }
+
+    #[test]
+    fn field_edit_is_a_pending_change_and_undo_clears_it() {
+        let mut m = base();
+        let mut h = History::new();
+        h.apply(&mut m, set("y")).unwrap();
+        assert_eq!(m.field_values_to_save(), vec![("a", "y")]);
+        assert_eq!(m.changes().fields.len(), 1);
+        h.undo(&mut m).unwrap();
+        assert!(m.field_values_to_save().is_empty());
+        assert!(m.changes().is_empty());
+        h.redo(&mut m).unwrap();
+        assert_eq!(m.field_values_to_save(), vec![("a", "y")]);
+    }
+
+    #[test]
+    fn field_edits_undo_one_by_one_to_the_saved_value() {
+        let mut m = base();
+        let mut h = History::new();
+        for v in ["1", "2", "3"] {
+            h.apply(&mut m, set(v)).unwrap();
+        }
+        h.undo(&mut m).unwrap();
+        assert_eq!(m.fields[0].value.value, "2");
+        h.undo(&mut m).unwrap();
+        h.undo(&mut m).unwrap();
+        assert_eq!(m.fields[0].value.value, "x");
+        assert!(!h.undo(&mut m).unwrap());
+    }
+
+    #[test]
+    fn field_limit_200_exact_and_one_over() {
+        for (n, undone) in [(200, 200), (201, 200)] {
+            let mut m = base();
+            let mut h = History::new();
+            for i in 0..n {
+                h.apply(&mut m, set(&format!("v{i}"))).unwrap();
+            }
+            let mut c = 0;
+            while h.undo(&mut m).unwrap() {
+                c += 1;
+            }
+            assert_eq!(c, undone);
+            // 201 回目で最古を捨てるので、戻りきるのは 200 回前の値 (v0)。ちょうど 200 回なら元の値。
+            let want = if n == 200 { "x" } else { "v0" };
+            assert_eq!(m.fields[0].value.value, want);
+        }
     }
 
     #[test]
