@@ -241,3 +241,61 @@ fn form_ui_arrows_step_radio_and_choice() {
     assert!(!s.step_value(1, true, Mode::Reader));
     assert_eq!(s.value(1), "x");
 }
+
+/// 画面側の流れ: 記入 → 履歴に入れる → 元に戻す・やり直す → 値と保存の内容が追従する。
+fn flush(
+    s: &mut FormState,
+    m: &mut ppew_pdfcore::model::Model,
+    h: &mut ppew_pdfcore::edit::History,
+) {
+    for (i, v) in std::mem::take(&mut s.queued) {
+        h.apply(
+            m,
+            ppew_pdfcore::edit::Op::SetFieldValue { index: i, value: v },
+        )
+        .unwrap();
+    }
+    s.sync_from(&m.fields);
+}
+
+#[test]
+fn form_ui_undo_redo_follow_the_history() {
+    let mut s = state(vec![field("t", FieldKind::Text, 0, [0.0; 4])]);
+    let mut m = ppew_pdfcore::model::Model::empty();
+    m.fields = s.model_fields();
+    let mut h = ppew_pdfcore::edit::History::new();
+    for t in ["a", "b", "c"] {
+        s.set_text(0, EDIT, t).unwrap();
+        flush(&mut s, &mut m, &mut h);
+    }
+    assert_eq!(s.pending(), vec![("t".into(), "c".into())]);
+    h.undo(&mut m).unwrap();
+    s.sync_from(&m.fields);
+    assert_eq!(s.value(0), "b");
+    h.undo(&mut m).unwrap();
+    h.undo(&mut m).unwrap();
+    s.sync_from(&m.fields);
+    assert_eq!(s.value(0), "");
+    assert!(s.pending().is_empty());
+    h.redo(&mut m).unwrap();
+    s.sync_from(&m.fields);
+    assert_eq!(s.pending(), vec![("t".into(), "a".into())]);
+}
+
+#[test]
+fn form_ui_undo_after_save_writes_the_old_value() {
+    let mut s = state(vec![field("t", FieldKind::Text, 0, [0.0; 4])]);
+    let mut m = ppew_pdfcore::model::Model::empty();
+    m.fields = s.model_fields();
+    let mut h = ppew_pdfcore::edit::History::new();
+    s.set_text(0, EDIT, "x").unwrap();
+    flush(&mut s, &mut m, &mut h);
+    let written = s.values.clone();
+    s.rebase_saved(&written);
+    s.sync_from(&m.fields);
+    assert!(s.pending().is_empty());
+    h.undo(&mut m).unwrap();
+    s.sync_from(&m.fields);
+    // 保存した "x" から元の空に戻る記入は、書き直さないと消えない。
+    assert_eq!(s.pending(), vec![("t".into(), String::new())]);
+}

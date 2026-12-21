@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use ppew_pdfcore::form::{FieldInfo, FormInfo};
-use ppew_pdfcore::model::FieldKind;
+use ppew_pdfcore::model::{Entry, FieldKind, FormField};
 use ppew_ui::line_input::LineInput;
 
 use crate::reader_mode::Mode;
@@ -64,6 +64,8 @@ pub struct FormState {
     pub banner_closed: bool,
     /// 文字欄の編集中の文字。
     pub edit: LineInput,
+    /// 画面に反映した記入のうち、編集の履歴（`History`）にまだ入れていないもの（欄の番号, 値）。
+    pub queued: Vec<(usize, String)>,
 }
 
 /// 記入できる欄の番号を読み順（ページ順→上から下→左から右）に並べる。位置の無い欄・ボタン欄は除く。
@@ -200,10 +202,62 @@ impl FormState {
         })
     }
 
+    /// 編集の履歴に載せる欄の一覧（`info.fields` と同じ並び。元の値のまま）。
+    pub fn model_fields(&self) -> Vec<Entry<FormField>> {
+        let id = |i: usize| (u32::try_from(i).unwrap_or(u32::MAX), 0);
+        self.info
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let w = f.widgets.first();
+                Entry::existing(
+                    id(i),
+                    FormField {
+                        kind: f.kind,
+                        name: f.name.clone(),
+                        value: f.value.clone(),
+                        page: w.and_then(|w| w.page).unwrap_or(0),
+                        rect: w.and_then(|w| w.rect).unwrap_or([0.0; 4]),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// 元に戻す・やり直すの後: 履歴側の値に表示と保存の値を合わせる。
+    /// 元の値（`info`）との差で決めるので、保存した後の値に戻した記入も保存される。
+    pub fn sync_from(&mut self, fields: &[Entry<FormField>]) {
+        if fields.len() != self.info.fields.len() {
+            return;
+        }
+        for (f, e) in self.info.fields.iter().zip(fields) {
+            if e.value.name != f.name {
+                continue;
+            }
+            if e.value.value == f.value {
+                self.values.remove(&f.name);
+            } else {
+                self.values.insert(f.name.clone(), e.value.value.clone());
+            }
+        }
+    }
+
+    /// 保存できたら、書いた値を新しい元の値にする（以後の差は書いた後からの差）。
+    pub fn rebase_saved(&mut self, written: &BTreeMap<String, String>) {
+        for f in &mut self.info.fields {
+            if let Some(v) = written.get(&f.name) {
+                f.value = v.clone();
+            }
+        }
+        self.saved.clear();
+    }
+
     fn put(&mut self, idx: usize, v: String) {
         let Some(f) = self.info.fields.get(idx) else {
             return;
         };
+        self.queued.push((idx, v.clone()));
         if v == f.value {
             self.values.remove(&f.name);
         } else {

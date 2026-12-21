@@ -476,6 +476,7 @@
 - [x] **PD-M4-6b** の指摘（2026-12-20 レビュー済み。直すのは下の 6h・6i。行番号は f81eeec 基準）
 - [x] **PD-M4-6h** 画面の指摘（先に）: Tab/Shift+Tab（ダイアログ内は中だけを回る）、道具バーの「フォーム」「署名」「ページ」、右パネルが無い幅の状態の帯、ダイアログ中の ⌘ 系、起動画面の「開く」、`outcome.notice`、`text_lines` に見えない文字。署名の見た目の日本語の名前は同梱の Noto Sans JP で描く（画面の目視・キー操作は手動確認待ち）｜担当 pdf-ui
 - [x] **PD-AC023-form-undo** フォームの記入を History の操作と逆操作に（SetFieldValue、200回の上限、保存済みの値との往復、`Model::field_values_to_save`）（AC-023）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore -- edit_undo form_undo`
+- [x] **PD-AC023-form-ui** フォームの記入を注釈と同じ History・⌘Z/⌘⇧Z につなぐ（`FormState::queued`/`sync_from`/`rebase_saved`、`PdfApp::form_flush`、保存は `values` の追記保存のまま。欄は注釈の保存に渡さない）（AC-023）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf form_ui_undo`
 - [x] **PD-M4-6i** 画面の指摘（後）: ⌘K のページ操作（AC-022）、ページ削除の前の確認、入力欄のラベルとカーソル位置、署名の場所のドラッグの枠、場所決めの帯の `.occlude()`、未適用の文字編集を捨てない、登録署名の削除の確認、選択を下線でも示す（`sign_fields` は PD-M5-4e4 で済み）。残り: 並べ替え・文字の編集・OCR の前の確認（署名付きのときだけ今も聞く）と ⌘Z（AC-023、PD-M5-2）、画面の目視・キー操作は手動確認待ち｜担当 pdf-ui
 - [ ] **PD-M4-6d** M4 の版（G-11=A）｜担当 lead｜検証 `bash scripts/check.sh`
 

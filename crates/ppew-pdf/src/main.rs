@@ -44,6 +44,7 @@ use navigation::{OutlineState, parse_page_input};
 use password_dialog::{PasswordDialog, Phase, Submit};
 use ppew_pdfcore::attachments::Attachment;
 use ppew_pdfcore::load::Limits;
+use ppew_pdfcore::model::Model;
 use ppew_ui::files::{External, Stamp, Watcher};
 use ppew_ui::line_input::LineInput;
 use ppew_ui::{notice, panel, theme};
@@ -1750,6 +1751,8 @@ impl PdfApp {
         }
         let mode = self.edit_mode();
         f(&mut self.annot, mode);
+        // 元に戻す・やり直すで変わった記入を、欄の表示と保存の値に合わせる。
+        self.form.sync_from(&self.annot.model.fields);
         self.error = None;
         self.annot.status = None;
         cx.notify();
@@ -1809,7 +1812,11 @@ impl PdfApp {
             path: self.path.clone()?,
             base: self.base.clone(),
             known: self.watcher.known(),
-            model: self.annot.model.clone(),
+            // 記入は `values` で追記する。注釈の保存には欄を渡さない。
+            model: Model {
+                fields: Vec::new(),
+                ..self.annot.model.clone()
+            },
             values: self.form.pending(),
             backup: !self.backed_up,
             password: self.password.clone(),
@@ -1831,7 +1838,8 @@ impl PdfApp {
         let pw = self.password.clone();
         // 書いている間の編集は、また「未保存」になる。
         self.annot.dirty = false;
-        let form_saved = std::mem::replace(&mut self.form.saved, self.form.values.clone());
+        let written = self.form.values.clone();
+        let form_saved = std::mem::replace(&mut self.form.saved, written.clone());
         self.writing = true;
         self.error = None;
         self.annot.status = Some("保存しています…");
@@ -1867,6 +1875,8 @@ impl PdfApp {
                             app.path = Some(dest);
                         }
                         app.annot.status = Some("保存しました");
+                        app.form.rebase_saved(&written);
+                        app.form.sync_from(&app.annot.model.fields);
                         match (doc, &mut app.state) {
                             (Some(doc), State::Ready(v)) => {
                                 v.replace_doc(doc);
@@ -1952,6 +1962,7 @@ impl PdfApp {
         }
         self.form.values.clear();
         self.form.saved.clear();
+        self.annot.model.fields = self.form.model_fields();
         self.base = base;
         self.shown = self.annot.edits;
         self.save_failed = false;
