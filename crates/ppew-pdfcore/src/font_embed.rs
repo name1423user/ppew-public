@@ -3,7 +3,8 @@
 //! フォントのバイト列は呼び出し側が渡す（ファイルもネットワークも読まない）。文字の配置は ppew-core の仕事で、
 //! ここは文字 → グリフ ID の対応・部分化・追記する物の組み立てだけ。
 //!
-//! 限界（上げるとき）: TrueType の輪郭（glyf）だけ。CFF（OTTO）は断る。足せるのは `/Resources` が
+//! 輪郭は TrueType（glyf）と OpenType/CFF（OTTO。CIDFontType0・FontFile3）、コレクション（.ttc）は番号で1書体を選ぶ（D-141）。
+//! 限界（上げるとき）: CFF2・可変の CFF は断る。足せるのは `/Resources` が
 //! ページに直接書かれているページだけ（間接参照・親から引き継ぐ物は `Unsupported`。編集用に読む文書がページの木だけのため）。
 //! 内容は元の内容の後ろに足す（元の `q`/`Q` が崩れていると効果が崩れる）。
 
@@ -20,8 +21,10 @@ use crate::save::SaveError;
 pub struct EmbeddedFont {
     /// `ABCDEF+名前`。
     pub base_font: String,
-    /// 部分化した TrueType（PDF の埋め込み専用。他では使えない）。
+    /// 部分化したフォント（TrueType または OpenType/CFF。PDF の埋め込み専用。他では使えない）。
     pub data: Vec<u8>,
+    /// `data` が CFF の輪郭（OTTO）か。
+    cff: bool,
     /// 文字 → CID（部分化後のグリフ ID）。
     chars: BTreeMap<char, u16>,
     /// (CID, 幅 1/1000 em)。
@@ -66,14 +69,30 @@ fn be16s(d: &[u8], o: usize) -> Option<i64> {
 }
 
 fn table<'a>(font: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
-    for i in 0..usize::from(be16(font, 4)?) {
-        let r = 12 + 16 * i;
+    table_at(font, 0, tag)
+}
+
+/// `dir` はフォントの表の一覧の位置（.ttc では `ttc_dir` で求める。表の位置はファイル先頭から）。
+fn table_at<'a>(font: &'a [u8], dir: usize, tag: &[u8; 4]) -> Option<&'a [u8]> {
+    for i in 0..usize::from(be16(font, dir + 4)?) {
+        let r = dir + 12 + 16 * i;
         if font.get(r..r + 4)? == tag {
             let off = be32(font, r + 8)?;
             return font.get(off..off.checked_add(be32(font, r + 12)?)?);
         }
     }
     None
+}
+
+/// `index` 番目の書体の表の一覧の位置。.ttc でなければ 0 番だけ。
+fn ttc_dir(font: &[u8], index: u32) -> Option<usize> {
+    if font.starts_with(b"ttcf") {
+        let n = be32(font, 8)?;
+        let i = usize::try_from(index).ok().filter(|&i| i < n)?;
+        be32(font, 12 + 4 * i)
+    } else {
+        (index == 0).then_some(0)
+    }
 }
 
 /// Unicode の cmap の部分表（形式 12 を優先、無ければ 4）。
@@ -164,6 +183,16 @@ pub fn embed_subset(font: &[u8], name: &str, text: &str) -> Result<EmbeddedFont,
     embed_weight(font, name, text, 400.0)
 }
 
+/// [`embed_subset`] の、OpenType/CFF・.ttc（`index` 番目の書体）も受ける版。
+pub fn embed_subset_at(
+    font: &[u8],
+    index: u32,
+    name: &str,
+    text: &str,
+) -> Result<EmbeddedFont, SaveError> {
+    embed_face(font, index, name, text, 400.0)
+}
+
 /// `hmtx` の幅。長い項目（`metrics` 個）より後のグリフは最後の項目の幅。
 fn long_advance(hmtx: &[u8], metrics: usize, gid: u16) -> Option<u16> {
     be16(hmtx, 4 * usize::from(gid).min(metrics.saturating_sub(1)))
@@ -176,15 +205,31 @@ pub(crate) fn embed_weight(
     text: &str,
     wght: f32,
 ) -> Result<EmbeddedFont, SaveError> {
+    embed_face(font, 0, name, text, wght)
+}
+
+fn embed_face(
+    font: &[u8],
+    index: u32,
+    name: &str,
+    text: &str,
+    wght: f32,
+) -> Result<EmbeddedFont, SaveError> {
     let ok = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    if !ok || text.is_empty() || !font.starts_with(&[0, 1, 0, 0]) {
+    if !ok
+        || text.is_empty()
+        || !(font.starts_with(&[0, 1, 0, 0])
+            || font.starts_with(b"OTTO")
+            || font.starts_with(b"ttcf"))
+    {
         return Err(if text.is_empty() {
             SaveError::Invalid
         } else {
             SaveError::Font
         });
     }
-    let sub = table(font, b"cmap")
+    let dir = ttc_dir(font, index).ok_or(SaveError::Font)?;
+    let sub = table_at(font, dir, b"cmap")
         .and_then(unicode_subtable)
         .ok_or(SaveError::Font)?;
     let mut remapper = GlyphRemapper::new();
@@ -200,14 +245,14 @@ pub(crate) fn embed_weight(
         cids.push(cid);
     }
     // 壊れた元の表は、部分化で作り直される前に断る。
-    let zero = |t: &[u8; 4], at| table(font, t).and_then(|t| be16(t, at)) == Some(0);
+    let zero = |t: &[u8; 4], at| table_at(font, dir, t).and_then(|t| be16(t, at)) == Some(0);
     if zero(b"head", 18) || zero(b"hhea", 34) {
         return Err(SaveError::Font);
     }
     let coords = [(subsetter::Tag::new(b"wght"), wght)];
     let data = guard(|| {
         Ok(subsetter::subset_with_variations(
-            font, 0, &coords, &remapper,
+            font, index, &coords, &remapper,
         ))
     })
     .map_err(|_| SaveError::Font)?
@@ -237,9 +282,11 @@ pub(crate) fn embed_weight(
     let bbox = [g(36)?, g(38)?, g(40)?, g(42)?];
     let ascent = be16s(hhea, 4).map(em).ok_or(SaveError::Font)?;
     let descent = be16s(hhea, 6).map(em).ok_or(SaveError::Font)?;
+    let cff = data.starts_with(b"OTTO");
     Ok(EmbeddedFont {
         base_font: format!("{}+{name}", tag(&chars)),
         data,
+        cff,
         chars,
         widths,
         bbox,
@@ -296,10 +343,12 @@ fn is_plain_stream(data: &[u8], id: lopdf::ObjectId) -> bool {
 
 /// 部分化フォントの一式（Type0・CIDFont・FontDescriptor・埋め込み・ToUnicode）を足し、Type0 の ID を返す。
 pub(crate) fn add_objects(new: &mut lopdf::Document, font: &EmbeddedFont) -> lopdf::ObjectId {
-    let file = new.add_object(flate(
-        dictionary! { "Length1" => font.data.len() as i64 },
-        font.data.clone(),
-    ));
+    let file_dict = if font.cff {
+        dictionary! { "Subtype" => "OpenType" }
+    } else {
+        dictionary! { "Length1" => font.data.len() as i64 }
+    };
+    let file = new.add_object(flate(file_dict, font.data.clone()));
     let [x1, y1, x2, y2] = font.bbox;
     let descriptor = new.add_object(dictionary! {
         "Type" => "FontDescriptor",
@@ -311,8 +360,10 @@ pub(crate) fn add_objects(new: &mut lopdf::Document, font: &EmbeddedFont) -> lop
         "Descent" => font.descent,
         "CapHeight" => font.ascent,
         "StemV" => 80,
-        "FontFile2" => file,
     });
+    if let Ok(d) = new.get_dictionary_mut(descriptor) {
+        d.set(if font.cff { "FontFile3" } else { "FontFile2" }, file);
+    }
     let w: Vec<Object> = font
         .widths
         .iter()
@@ -321,7 +372,7 @@ pub(crate) fn add_objects(new: &mut lopdf::Document, font: &EmbeddedFont) -> lop
     let base = Object::Name(font.base_font.clone().into_bytes());
     let cid_font = new.add_object(dictionary! {
         "Type" => "Font",
-        "Subtype" => "CIDFontType2",
+        "Subtype" => if font.cff { "CIDFontType0" } else { "CIDFontType2" },
         "BaseFont" => base.clone(),
         "CIDSystemInfo" => dictionary! {
             "Registry" => Object::string_literal("Adobe"),
@@ -329,10 +380,14 @@ pub(crate) fn add_objects(new: &mut lopdf::Document, font: &EmbeddedFont) -> lop
             "Supplement" => 0,
         },
         "FontDescriptor" => descriptor,
-        "CIDToGIDMap" => "Identity",
         "DW" => 1000,
         "W" => w,
     });
+    if !font.cff
+        && let Ok(d) = new.get_dictionary_mut(cid_font)
+    {
+        d.set("CIDToGIDMap", "Identity");
+    }
     let unicode = new.add_object(flate(Dictionary::new(), to_unicode(font).into_bytes()));
     new.add_object(dictionary! {
         "Type" => "Font",
