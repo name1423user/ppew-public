@@ -74,6 +74,7 @@ fn parse_table(t: &Node, source: Source, cx: &mut Collect) -> Table {
         .filter(|(_, r)| r.name == "tr")
         .map(|(i, r)| TableRow {
             is_header: r.child("trPr").is_some_and(|p| p.flag("tblHeader")),
+            cant_split: r.child("trPr").is_some_and(|p| p.flag("cantSplit")),
             cells: r
                 .children
                 .iter()
@@ -89,6 +90,38 @@ fn parse_table(t: &Node, source: Source, cx: &mut Collect) -> Table {
     Table { rows, source }
 }
 
+fn int(n: &Node, key: &str) -> Option<i32> {
+    n.attr(key).and_then(|v| v.trim().parse().ok())
+}
+
+/// `w:pPr` の書式（行間・間隔・インデント・改ページ前・keep・widowControl）。
+pub(super) fn parse_para_props(ppr: &Node) -> ParaProps {
+    let b = |k: &str| ppr.child(k).map(|_| ppr.flag(k));
+    let mut p = ParaProps {
+        page_break_before: b("pageBreakBefore"),
+        keep_next: b("keepNext"),
+        keep_lines: b("keepLines"),
+        widow_control: b("widowControl"),
+        ..Default::default()
+    };
+    if let Some(s) = ppr.child("spacing") {
+        p.before = num(s, "before");
+        p.after = num(s, "after");
+        let rule = match s.attr("lineRule") {
+            Some("exact") => LineRule::Exact,
+            Some("atLeast") => LineRule::AtLeast,
+            _ => LineRule::Auto,
+        };
+        p.line = int(s, "line").map(|v| (v, rule));
+    }
+    if let Some(i) = ppr.child("ind") {
+        p.left = int(i, "left").or(int(i, "start"));
+        p.right = int(i, "right").or(int(i, "end"));
+        p.first_line = int(i, "firstLine").or(int(i, "hanging").map(|h| -h));
+    }
+    p
+}
+
 fn parse_paragraph(p: &Node, source: Source, cx: &mut Collect) -> Paragraph {
     let mut para = Paragraph {
         source,
@@ -99,6 +132,7 @@ fn parse_paragraph(p: &Node, source: Source, cx: &mut Collect) -> Paragraph {
             .child("pStyle")
             .and_then(|s| s.attr("val"))
             .map(Into::into);
+        para.props = parse_para_props(ppr);
         if let Some(np) = ppr.child("numPr") {
             para.numbering = Some(NumRef {
                 num_id: np.child("numId").and_then(|n| num(n, "val")).unwrap_or(0),
@@ -141,6 +175,7 @@ fn parse_run(r: &Node, source: Source, cx: &mut Collect) -> Run {
         match c.name.as_str() {
             "t" => run.text.push_str(&c.text),
             "tab" => run.text.push('\t'),
+            "br" if c.attr("type") == Some("page") => run.text.push('\u{c}'),
             "br" | "cr" => run.text.push('\n'),
             _ => {}
         }
@@ -285,6 +320,24 @@ mod tests {
             parse_document_xml(&nest(5), "d", &lim),
             Err(LoadError::TooComplex)
         ));
+    }
+
+    #[test]
+    fn para_props_and_page_break() {
+        let x = b"<w:document xmlns:w=\"w\"><w:body><w:p><w:pPr><w:keepNext/><w:widowControl w:val=\"0\"/><w:spacing w:before=\"120\" w:line=\"300\" w:lineRule=\"exact\"/><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr><w:r><w:br w:type=\"page\"/></w:r></w:p><w:tbl><w:tr><w:trPr><w:cantSplit/></w:trPr></w:tr></w:tbl></w:body></w:document>";
+        let d = parse_document_xml(x, "d", &XmlLimits::default()).unwrap();
+        let Block::Paragraph(p) = &d.body[0] else {
+            panic!()
+        };
+        assert_eq!(p.props.keep_next, Some(true));
+        assert_eq!(p.props.widow_control, Some(false));
+        assert_eq!(p.props.line, Some((300, LineRule::Exact)));
+        assert_eq!((p.props.left, p.props.first_line), (Some(720), Some(-360)));
+        assert_eq!(p.runs[0].text, "\u{c}");
+        let Block::Table(t) = &d.body[1] else {
+            panic!()
+        };
+        assert!(t.rows[0].cant_split);
     }
 
     #[test]

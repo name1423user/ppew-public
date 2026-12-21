@@ -49,6 +49,10 @@ pub(super) fn parse_styles_xml(
                     .and_then(|r| r.child("i"))
                     .map(|_| rpr.is_some_and(|r| r.flag("i"))),
                 size: rpr.and_then(|r| u32_attr(r.child("sz")?, "val")),
+                para: s
+                    .child("pPr")
+                    .map(super::document::parse_para_props)
+                    .unwrap_or_default(),
                 source: Source {
                     part: part.into(),
                     index: i,
