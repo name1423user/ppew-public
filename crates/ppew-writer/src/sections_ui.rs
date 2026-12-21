@@ -165,6 +165,8 @@ pub enum PromptKind {
     Reply(i32),
     /// その位置の脚注（true は文末脚注）。
     Note(ppew_wml::edit::Pos, bool),
+    /// 変更履歴の作成者名（文書は変えない。決定は画面側で受ける）。
+    Author,
 }
 
 /// 1行の欄で文字を入れて決める編集（ヘッダー・フッター・表のセル）。
@@ -215,9 +217,10 @@ impl Prompt {
     /// いまの文字を入れた欄を開く。
     pub fn open(doc: &Document, kind: PromptKind) -> Self {
         let text = match kind {
-            PromptKind::NewComment(..) | PromptKind::Reply(_) | PromptKind::Note(..) => {
-                String::new()
-            }
+            PromptKind::NewComment(..)
+            | PromptKind::Reply(_)
+            | PromptKind::Note(..)
+            | PromptKind::Author => String::new(),
             PromptKind::Header(s) => hf_text(doc, s, true),
             PromptKind::Footer(s) => hf_text(doc, s, false),
             PromptKind::CellText(b, r, c) => {
@@ -238,6 +241,7 @@ impl Prompt {
             PromptKind::Reply(_) => "返信",
             PromptKind::Note(_, false) => "脚注の文字",
             PromptKind::Note(_, true) => "文末脚注の文字",
+            PromptKind::Author => "変更履歴の作成者名",
         }
     }
 
@@ -264,6 +268,7 @@ impl Prompt {
             PromptKind::Reply(id) => {
                 crate::comments_ui::reply(ed, id, &text, &crate::comments_ui::now()).map(|_| ())
             }
+            PromptKind::Author => Ok(()),
             PromptKind::Note(pos, endnote) => {
                 crate::footnotes_ui::insert(ed, pos, endnote, &text).map(|_| ())
             }

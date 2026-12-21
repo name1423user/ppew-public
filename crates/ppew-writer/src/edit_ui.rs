@@ -211,9 +211,13 @@ impl WriterApp {
             "escape" => self.prompt = None,
             "enter" => {
                 if let Some(p) = self.prompt.take() {
-                    self.act(cx, |t| {
-                        t.edit_selection(|e, _, _| p.commit(e));
-                    });
+                    if p.kind == PromptKind::Author {
+                        self.set_author(p.input.committed().to_string(), cx);
+                    } else {
+                        self.act(cx, |t| {
+                            t.edit_selection(|e, _, _| p.commit(e));
+                        });
+                    }
                 }
             }
             "backspace" => p.input.backspace(),
