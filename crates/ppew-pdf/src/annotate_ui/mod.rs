@@ -736,6 +736,11 @@ impl AnnotState {
         self.apply(mode, Op::SetAnnotationOpacity { index, opacity })
     }
 
+    /// フォームの記入を編集の操作として履歴に入れる（注釈と同じ履歴・同じ ⌘Z）。
+    pub fn set_field(&mut self, mode: Mode, index: usize, value: String) -> bool {
+        self.apply(mode, Op::SetFieldValue { index, value })
+    }
+
     pub fn undo(&mut self, mode: Mode) -> bool {
         let ok = mode.allows_edit() && self.history.undo(&mut self.model).unwrap_or(false);
         self.after_history(ok)

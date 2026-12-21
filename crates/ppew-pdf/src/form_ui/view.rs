@@ -35,6 +35,7 @@ impl PdfApp {
                     let closed = app.form.banner_closed;
                     app.form = super::FormState::new(info);
                     app.form.banner_closed = closed;
+                    app.annot.model.fields = app.form.model_fields();
                 }
                 cx.notify();
             });
@@ -58,6 +59,7 @@ impl PdfApp {
                 return false;
             }
             // 「保存しました」などが残ると、未保存の案内が隠れる。
+            self.form_flush();
             if self.form.value(i) != before {
                 self.annot.status = None;
             }
@@ -72,7 +74,17 @@ impl PdfApp {
         self.field = Field::Form;
     }
 
+    /// 画面に反映した記入を履歴に入れる。入らなかった分は履歴の側の値に戻す。
+    pub(crate) fn form_flush(&mut self) {
+        let mode = self.form_mode();
+        for (i, v) in std::mem::take(&mut self.form.queued) {
+            self.annot.set_field(mode, i, v);
+        }
+        self.form.sync_from(&self.annot.model.fields);
+    }
+
     fn form_report(&mut self, r: Result<(), Reject>) {
+        self.form_flush();
         self.annot.status = r.err().map(Reject::text);
     }
 
@@ -140,6 +152,7 @@ impl PdfApp {
         {
             return false;
         }
+        self.form_flush();
         self.annot.status = None;
         cx.notify();
         true
