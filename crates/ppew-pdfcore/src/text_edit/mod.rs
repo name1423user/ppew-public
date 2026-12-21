@@ -8,8 +8,8 @@
 mod edit;
 pub use edit::{
     EditOutcome, EditResult, FONT_CHOICES, FontChoice, TextStyle, block_text, delete_range,
-    edit_block, edit_block_checked, edit_block_reporting, edit_block_with_font, replace_range,
-    replace_text,
+    edit_block, edit_block_checked, edit_block_reporting, edit_block_with_font, font_choices,
+    replace_range, replace_text,
 };
 
 use hayro::hayro_syntax::Pdf;

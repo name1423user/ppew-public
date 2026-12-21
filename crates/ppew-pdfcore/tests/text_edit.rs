@@ -637,3 +637,65 @@ fn text_edit_keeps_bold_italic_and_lets_the_caller_choose() {
     }
     assert_eq!(run(FontChoice::Regular).font, "Noto Sans JP");
 }
+
+#[test]
+fn text_edit_picks_an_installed_serif_font_or_falls_back_to_noto() {
+    use ppew_pdfcore::system_fonts::{Family, available};
+    use ppew_pdfcore::text_edit::{
+        EditResult, FontChoice, TextStyle, edit_block_with_font, font_choices,
+    };
+    let limits = Limits::default();
+    let run = |base: &str, text: &str, choice| {
+        let original = fx::page_with(
+            "BT /F1 12 Tf 72 700 Td (hello hello hello) Tj ET",
+            &format!("/Type /Font /Subtype /Type1 /BaseFont /{base}"),
+            "",
+        );
+        let block = blocks(&original)[0].clone();
+        let EditResult::Applied(o) = edit_block_with_font(
+            &original,
+            0,
+            &block,
+            text,
+            TextStyle::default(),
+            choice,
+            &limits,
+        )
+        .unwrap() else {
+            panic!("overflow")
+        };
+        o
+    };
+    // 元がセリフ体でなければ今まで通り Noto Sans JP。
+    assert_eq!(
+        run("Helvetica", "hi", FontChoice::Auto).font,
+        "Noto Sans JP"
+    );
+    // OS に書体が無いときも同じ（一覧は決まった候補だけ）。
+    assert_eq!(font_choices().len(), 5 + available().len());
+    let Some(serif) = available().into_iter().find(|f| f.family == Family::Serif) else {
+        assert_eq!(
+            run("Times-Roman", "hi", FontChoice::Auto).font,
+            "Noto Sans JP"
+        );
+        return;
+    };
+    let auto = run("Times-Roman", "hi", FontChoice::Auto);
+    assert_eq!(auto.font, serif.label);
+    assert!(auto.substituted_font);
+    assert_eq!(texts(&blocks(&auto.bytes)[0]), ["hi"]);
+    // 選んだ書体でも入る。書体に無い文字（日本語）が混ざると Noto Sans JP に戻る。
+    assert_eq!(
+        run("Helvetica", "hi", FontChoice::System(0)).font,
+        available()[0].label
+    );
+    assert_eq!(
+        run("Times-Roman", "日本", FontChoice::System(0)).font,
+        "Noto Sans JP"
+    );
+    // 範囲外の番号も Noto。
+    assert_eq!(
+        run("Helvetica", "hi", FontChoice::System(99)).font,
+        "Noto Sans JP"
+    );
+}

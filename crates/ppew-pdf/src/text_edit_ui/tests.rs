@@ -117,3 +117,8 @@ fn text_edit_ui_signature_warning_on_signed_pdf() {
     assert!(matches!(built, Applied::Built { signed: true, .. }));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn done_text_names_the_font_used() {
+    assert!(done_text("Times New Roman").contains("元のフォントではなく Times New Roman で"));
+}

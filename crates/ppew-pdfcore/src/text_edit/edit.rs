@@ -25,6 +25,7 @@ use super::{EditUnit, TextBlock};
 use crate::font_embed::{EmbeddedFont, append_replacing, embed_subset, embed_weight};
 use crate::load::{Limit, Limits, OpenError, guard, open_hayro, open_lopdf};
 use crate::save::SaveError;
+use crate::system_fonts::{self, Family, family_of};
 
 static FONT: &[u8] = include_bytes!("../../../../assets/fonts/NotoSansJP-wght.ttf");
 
@@ -449,8 +450,8 @@ pub struct EditOutcome {
     /// 元の段落に無かった文字（元の部分化フォントには入っていない）。重複なし・出現順。
     /// 空でなければ「代わりのフォントで入れた」と知らせる（AC-017）。
     pub substituted: Vec<char>,
-    /// 新しい文字に使ったフォント（同梱の Noto Sans JP）。
-    pub font: &'static str,
+    /// 新しい文字に使ったフォントの名前（同梱の Noto Sans JP か、OS の書体）。
+    pub font: String,
     /// 元のフォントは引き継がず同梱フォントで入れたので常に true（画面が「代わりのフォント」と知らせる）。
     pub substituted_font: bool,
     /// 消した文字がファイル内に残るとき [`super::RESIDUE_NOTICE`]、そうでなく1行ずつの編集になるブロックなら
@@ -458,8 +459,8 @@ pub struct EditOutcome {
     pub notice: Option<&'static str>,
 }
 
-/// 新しい文字に選べるフォント。同梱は Noto Sans JP（ゴシック）だけなので、明朝は選べない。
-/// 太字は可変フォントの太さ 700、斜体は傾けて作る。
+/// 新しい文字に選べるフォント。同梱は Noto Sans JP（ゴシック）。明朝などは OS のフォント
+/// （[`crate::system_fonts::available`]）から選ぶ。Noto の太字は可変フォントの太さ 700、斜体は傾けて作る。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FontChoice {
     /// 元の文字の太字・斜体に合わせる。
@@ -469,9 +470,11 @@ pub enum FontChoice {
     Bold,
     Italic,
     BoldItalic,
+    /// [`crate::system_fonts::available`] の i 番目の OS のフォント。使えない・文字が無いときは Noto Sans JP。
+    System(usize),
 }
 
-/// 画面の一覧用の（選択肢, 表示名）。
+/// 画面の一覧用の（選択肢, 表示名）。OS の書体は [`font_choices`] で足す。
 pub const FONT_CHOICES: [(FontChoice, &str); 5] = [
     (FontChoice::Auto, "元のフォントに合わせる"),
     (FontChoice::Regular, "Noto Sans JP"),
@@ -480,8 +483,20 @@ pub const FONT_CHOICES: [(FontChoice, &str); 5] = [
     (FontChoice::BoldItalic, "Noto Sans JP 太字斜体"),
 ];
 
-/// ページの `/Resources` のフォント `name` の（太字, 斜体）。分からなければ両方 false。
-fn face_of(doc: &Document, page: lopdf::ObjectId, name: &[u8]) -> (bool, bool) {
+/// 画面の一覧用の（選択肢, 表示名）。[`FONT_CHOICES`] に、この PC で見つかった OS の書体を足した物。
+pub fn font_choices() -> Vec<(FontChoice, &'static str)> {
+    let mut v: Vec<_> = FONT_CHOICES.to_vec();
+    v.extend(
+        crate::system_fonts::available()
+            .into_iter()
+            .enumerate()
+            .map(|(i, f)| (FontChoice::System(i), f.label)),
+    );
+    v
+}
+
+/// ページの `/Resources` のフォント `name` の（太字, 斜体, 系統）。分からなければ通常のゴシック。
+fn face_of(doc: &Document, page: lopdf::ObjectId, name: &[u8]) -> (bool, bool, Family) {
     let dict = |o: &Object| {
         doc.dereference(o)
             .ok()
@@ -492,7 +507,7 @@ fn face_of(doc: &Document, page: lopdf::ObjectId, name: &[u8]) -> (bool, bool) {
         .and_then(|r| r.get(b"Font").ok().and_then(&dict))
         .and_then(|f| f.get(name).ok().and_then(&dict));
     let Some(font) = font else {
-        return (false, false);
+        return (false, false, Family::Sans);
     };
     // Type0 の字形の説明は子フォントの方にある。
     let child = font
@@ -527,7 +542,7 @@ fn face_of(doc: &Document, page: lopdf::ObjectId, name: &[u8]) -> (bool, bool) {
     let italic = flags & (1 << 6) != 0
         || number(b"ItalicAngle") != 0.0
         || ["italic", "oblique"].iter().any(|w| base.contains(w));
-    (bold, italic)
+    (bold, italic, family_of(&base, flags))
 }
 
 /// 新しい文字の見た目の指定（`None` は既定: 元の大きさ・黒）。フォントは [`FontChoice`] で選ぶ。
@@ -743,17 +758,44 @@ fn edit_inner(
     if hidden.count == 0 {
         return Err(SaveError::Unsupported);
     }
-    // 太字・斜体を選び、太さの違う字形を埋め込み直す（下見の `font` は通常の太さ）。
-    let (bold, italic) = match choice {
+    // 太字・斜体と書体を選び、字形を埋め込み直す（下見の `font` は通常の太さの Noto）。
+    let shown = if visible.is_empty() { " " } else { &visible };
+    let (bold, italic, orig_family) = match choice {
         FontChoice::Auto => hidden
             .font
             .as_deref()
-            .map_or((false, false), |n| face_of(&doc, id, n)),
-        FontChoice::Regular => (false, false),
-        FontChoice::Bold => (true, false),
-        FontChoice::Italic => (false, true),
-        FontChoice::BoldItalic => (true, true),
+            .map_or((false, false, Family::Sans), |n| face_of(&doc, id, n)),
+        FontChoice::Regular => (false, false, Family::Sans),
+        FontChoice::Bold => (true, false, Family::Sans),
+        FontChoice::Italic => (false, true, Family::Sans),
+        FontChoice::BoldItalic => (true, true, Family::Sans),
+        // 太字・斜体は元に合わせる（OS の書体に無ければ通常）。
+        FontChoice::System(_) => hidden
+            .font
+            .as_deref()
+            .map_or((false, false, Family::Sans), |n| face_of(&doc, id, n)),
     };
+    // 元が明朝なら OS の明朝（全部の文字が入る物）、書体を選んだときはその書体。入らなければ Noto Sans JP。
+    let installed = system_fonts::available();
+    let wanted: Vec<&system_fonts::SystemFont> = match choice {
+        FontChoice::System(i) => installed.get(i).into_iter().collect(),
+        FontChoice::Auto if orig_family == Family::Serif => installed
+            .iter()
+            .filter(|f| f.family == Family::Serif)
+            .collect(),
+        _ => Vec::new(),
+    };
+    let mut system = None;
+    for f in wanted {
+        let Some((bytes, real_bold, real_italic)) = f.load(bold, italic) else {
+            continue;
+        };
+        let name = f.ps_name(real_bold, real_italic);
+        if let Ok(e) = embed_subset(&bytes, &name, shown) {
+            system = Some((e, f.label.to_string(), real_italic));
+            break;
+        }
+    }
     // 名前に太字・斜体を残すと、次の編集でも引き継げる。
     let (face_name, family) = match (bold, italic) {
         (false, false) => ("NotoSansJP-Regular", "Noto Sans JP"),
@@ -761,11 +803,14 @@ fn edit_inner(
         (false, true) => ("NotoSansJP-Italic", "Noto Sans JP Italic"),
         (true, true) => ("NotoSansJP-BoldItalic", "Noto Sans JP Bold Italic"),
     };
-    let font = if bold || italic {
-        let shown = if visible.is_empty() { " " } else { &visible };
-        embed_weight(FONT, face_name, shown, if bold { 700.0 } else { 400.0 })?
-    } else {
-        font
+    let (font, family, italic) = match system {
+        Some((e, label, real_italic)) => (e, label, italic && !real_italic),
+        None if bold || italic => (
+            embed_weight(FONT, face_name, shown, if bold { 700.0 } else { 400.0 })?,
+            family.to_string(),
+            italic,
+        ),
+        None => (font, family.to_string(), italic),
     };
     let skew = if italic { 0.21 } else { 0.0 };
     let right = block.lines.iter().map(|l| l.x1).fold(f64::MIN, f64::max);
