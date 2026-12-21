@@ -30,6 +30,11 @@ impl Node {
         self.child(name)
             .is_some_and(|c| !matches!(c.attr("val"), Some("0" | "false" | "off")))
     }
+    /// 自分と子孫すべてを深さ優先で訪ねる。
+    pub fn walk(&self, f: &mut impl FnMut(&Node)) {
+        f(self);
+        self.children.iter().for_each(|c| c.walk(f));
+    }
     /// 子孫から最初の `name` を深さ優先で探す。
     pub fn find(&self, name: &str) -> Option<&Node> {
         self.children.iter().find_map(|c| {
@@ -124,6 +129,8 @@ pub(super) fn parse_tree(xml: &[u8], lim: &XmlLimits) -> Result<Option<Node>, Lo
                     n.text.push(c);
                 }
             }
+            // 閉じていない要素が残ったまま終わった = 途中で切れた XML
+            Event::Eof if !stack.is_empty() => return Err(LoadError::Xml),
             Event::Eof => break,
             _ => {}
         }

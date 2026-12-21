@@ -1,0 +1,301 @@
+//! .txt と .md の読み込み（WR-M2-2c・WR-M2-3）。
+//! どちらも外部のファイル・画像は読まない（AC-028）。
+
+use crate::docx::LoadError;
+use crate::model::*;
+use ppew_core::package::OpenError;
+use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+
+/// .txt・.md の大きさの上限（バイト）。docx の `max_part_size` と同じ。
+pub const MAX_TEXT_BYTES: usize = 512 << 20;
+
+/// 読み込んだ文書と、読めない文字を置き換えたか（置き換えたら上書き保存は断る＝D-065）。
+pub struct Loaded {
+    pub doc: Document,
+    pub replaced: bool,
+}
+
+/// BOM → 厳密な UTF-8 → Shift_JIS（エラーなし）の順で判定し、だめなら UTF-8 で置き換えて読む（D-038）。
+pub fn decode_text(bytes: &[u8]) -> (String, bool) {
+    if let Some((enc, _)) = encoding_rs::Encoding::for_bom(bytes) {
+        let (s, _, bad) = enc.decode(bytes);
+        return (s.into_owned(), bad);
+    }
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return (s.to_owned(), false);
+    }
+    if let Some(s) =
+        encoding_rs::SHIFT_JIS.decode_without_bom_handling_and_without_replacement(bytes)
+    {
+        return (s.into_owned(), false);
+    }
+    (String::from_utf8_lossy(bytes).into_owned(), true)
+}
+
+pub(crate) fn check_size(bytes: &[u8], max: usize) -> Result<(), LoadError> {
+    if bytes.len() > max {
+        return Err(LoadError::Open(OpenError::TotalTooLarge));
+    }
+    Ok(())
+}
+
+pub fn load_text_bytes(bytes: &[u8]) -> Result<Loaded, LoadError> {
+    load_text_limited(bytes, MAX_TEXT_BYTES)
+}
+
+pub fn load_text_limited(bytes: &[u8], max: usize) -> Result<Loaded, LoadError> {
+    check_size(bytes, max)?;
+    let (text, replaced) = decode_text(bytes);
+    let body = text
+        .lines()
+        .map(|l| {
+            Block::Paragraph(Paragraph {
+                runs: vec![Run {
+                    text: l.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        })
+        .collect();
+    Ok(Loaded {
+        doc: Document {
+            body,
+            ..Default::default()
+        },
+        replaced,
+    })
+}
+
+pub fn load_markdown_bytes(bytes: &[u8]) -> Result<Loaded, LoadError> {
+    load_markdown_limited(bytes, MAX_TEXT_BYTES)
+}
+
+/// 番号の定義: 1 = 箇条書き、2 = 番号つき。
+pub(crate) const NUM_BULLET: u32 = 1;
+pub(crate) const NUM_DECIMAL: u32 = 2;
+/// 入れ子の深さの上限（Word の段落の番号は 9 段）。
+pub(crate) const MAX_LEVEL: u32 = 8;
+
+fn heading_style(l: HeadingLevel) -> String {
+    format!("Heading{}", l as usize)
+}
+
+/// 見出し 1〜6・Code のスタイルと、箇条書き（1）・番号つき（2）の定義を足す（.md・.doc・.rtf の読み込み共通）。
+pub(crate) fn add_default_defs(doc: &mut Document) {
+    doc.styles = (1..=6)
+        .map(|i| (format!("Heading{i}"), format!("heading {i}")))
+        .chain([("Code".into(), "Code".into())])
+        .map(|(id, name): (String, String)| Style {
+            bold: id.starts_with('H').then_some(true),
+            is_paragraph: true,
+            id,
+            name,
+            ..Default::default()
+        })
+        .collect();
+    for (id, fmt, t) in [(NUM_BULLET, "bullet", "•"), (NUM_DECIMAL, "decimal", "%1.")] {
+        doc.numbering.abstracts.push(AbstractNum {
+            id,
+            levels: (0..=MAX_LEVEL)
+                .map(|level| NumLevel {
+                    level,
+                    start: 1,
+                    fmt: fmt.into(),
+                    text: t.into(),
+                })
+                .collect(),
+        });
+        doc.numbering.nums.push(Num {
+            id,
+            abstract_id: id,
+        });
+    }
+}
+
+pub fn load_markdown_limited(bytes: &[u8], max: usize) -> Result<Loaded, LoadError> {
+    check_size(bytes, max)?;
+    let (text, replaced) = decode_text(bytes);
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+    let mut b = MdBuilder::default();
+    for ev in Parser::new_ext(&text, opts) {
+        b.event(ev);
+    }
+    b.flush();
+    let mut doc = Document {
+        body: b.out,
+        ..Default::default()
+    };
+    add_default_defs(&mut doc);
+    Ok(Loaded { doc, replaced })
+}
+
+#[derive(Default)]
+struct MdBuilder {
+    out: Vec<Block>,
+    /// 開いている表（行 → セル → 段落）。
+    table: Option<Vec<TableRow>>,
+    row: Vec<Vec<Block>>,
+    in_head: bool,
+    cell: Vec<Block>,
+    para: Option<Paragraph>,
+    style: Option<String>,
+    /// 入れ子の箇条書き（true = 番号つき）。
+    lists: Vec<bool>,
+    bold: u32,
+    italic: u32,
+}
+
+impl MdBuilder {
+    fn push_block(&mut self, b: Block) {
+        if self.table.is_some() {
+            self.cell.push(b);
+        } else {
+            self.out.push(b);
+        }
+    }
+
+    fn flush(&mut self) {
+        if let Some(p) = self.para.take() {
+            self.push_block(Block::Paragraph(p));
+        }
+    }
+
+    fn start_para(&mut self, style: Option<String>) {
+        self.flush();
+        let numbering = (style.is_none() && !self.lists.is_empty()).then(|| NumRef {
+            num_id: if self.lists.last() == Some(&true) {
+                NUM_DECIMAL
+            } else {
+                NUM_BULLET
+            },
+            level: (self.lists.len() as u32 - 1).min(MAX_LEVEL),
+        });
+        self.para = Some(Paragraph {
+            style_id: style,
+            numbering,
+            ..Default::default()
+        });
+    }
+
+    fn text(&mut self, t: &str) {
+        if self.para.is_none() {
+            self.start_para(self.style.clone());
+        }
+        if let Some(p) = &mut self.para {
+            p.runs.push(Run {
+                text: t.into(),
+                bold: self.bold > 0,
+                italic: self.italic > 0,
+                ..Default::default()
+            });
+        }
+    }
+
+    fn event(&mut self, ev: Event) {
+        match ev {
+            Event::Start(Tag::Heading { level, .. }) => self.start_para(Some(heading_style(level))),
+            Event::Start(Tag::Paragraph) => self.start_para(None),
+            Event::Start(Tag::CodeBlock(_)) => {
+                self.style = Some("Code".into());
+                self.start_para(self.style.clone());
+            }
+            Event::Start(Tag::List(first)) => {
+                self.flush();
+                self.lists.push(first.is_some());
+            }
+            Event::Start(Tag::Item) => self.start_para(None),
+            Event::Start(Tag::Strong) => self.bold += 1,
+            Event::Start(Tag::Emphasis) => self.italic += 1,
+            // リンクの文字だけ残す。リンク先は読まない。画像の代わりは alt 文字（取得しない＝AC-028）
+            Event::Start(Tag::Table(_)) => self.table = Some(vec![]),
+            Event::Start(Tag::TableHead) => self.in_head = true,
+            Event::Start(Tag::TableRow) => self.row.clear(),
+            Event::Start(Tag::TableCell) => self.cell.clear(),
+            Event::End(TagEnd::Heading(_) | TagEnd::Paragraph | TagEnd::Item) => self.flush(),
+            Event::End(TagEnd::CodeBlock) => {
+                self.flush();
+                self.style = None;
+            }
+            Event::End(TagEnd::List(_)) => {
+                self.flush();
+                self.lists.pop();
+            }
+            Event::End(TagEnd::Strong) => self.bold = self.bold.saturating_sub(1),
+            Event::End(TagEnd::Emphasis) => self.italic = self.italic.saturating_sub(1),
+            Event::End(TagEnd::TableCell) => {
+                self.flush();
+                self.row.push(std::mem::take(&mut self.cell));
+            }
+            Event::End(TagEnd::TableHead | TagEnd::TableRow) => {
+                let is_header = self.in_head;
+                let cells = std::mem::take(&mut self.row);
+                if let Some(t) = &mut self.table {
+                    t.push(TableRow {
+                        is_header,
+                        cells,
+                        ..Default::default()
+                    });
+                }
+                if matches!(ev, Event::End(TagEnd::TableHead)) {
+                    self.in_head = false;
+                }
+            }
+            Event::End(TagEnd::Table) => {
+                if let Some(rows) = self.table.take() {
+                    self.out.push(Block::Table(Table {
+                        rows,
+                        ..Default::default()
+                    }));
+                }
+            }
+            Event::Text(t) | Event::Code(t) => self.text(&t),
+            Event::SoftBreak | Event::HardBreak => self.text("\n"),
+            _ => {}
+        }
+    }
+}
+
+/// 開ける形式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Docx,
+    Docm,
+    Doc,
+    Rtf,
+    Txt,
+    Md,
+}
+
+/// 保存のしかた（WR-M2-2d、SPEC 113）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveMode {
+    /// そのままの形式で保存できる。
+    InPlace,
+    /// .docx で別名保存を求める（.doc・.rtf）。
+    DocxSaveAsOnly,
+    /// そのまま保存も .docx で別名保存も選べる（.txt・.md。書式は消える旨を伝える）。
+    InPlaceOrDocxSaveAs,
+}
+
+impl Format {
+    pub fn from_extension(ext: &str) -> Option<Format> {
+        Some(match ext.to_ascii_lowercase().as_str() {
+            "docx" => Format::Docx,
+            "docm" => Format::Docm,
+            "doc" => Format::Doc,
+            "rtf" => Format::Rtf,
+            "txt" => Format::Txt,
+            "md" | "markdown" => Format::Md,
+            _ => return None,
+        })
+    }
+
+    pub fn save_mode(self) -> SaveMode {
+        match self {
+            Format::Docx | Format::Docm => SaveMode::InPlace,
+            Format::Doc | Format::Rtf => SaveMode::DocxSaveAsOnly,
+            Format::Txt | Format::Md => SaveMode::InPlaceOrDocxSaveAs,
+        }
+    }
+}

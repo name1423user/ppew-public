@@ -25,6 +25,8 @@ impl Default for XmlLimits {
 pub(super) struct Collect {
     pub sections: Vec<Section>,
     pub images: Vec<Image>,
+    /// 組み立て中の複雑なフィールド（instr, 結果, 結果の側に入ったか）。入れ子は未対応。
+    fld: Option<(String, String, bool)>,
 }
 
 fn num(n: &Node, key: &str) -> Option<u32> {
@@ -39,6 +41,9 @@ pub fn parse_document_xml(xml: &[u8], part: &str, lim: &XmlLimits) -> Result<Doc
     }
     doc.sections = cx.sections;
     doc.images = cx.images;
+    if let Some(r) = parse_tree(xml, lim)? {
+        collect_fonts(&r, &mut doc.fonts);
+    }
     Ok(doc)
 }
 
@@ -74,6 +79,7 @@ fn parse_table(t: &Node, source: Source, cx: &mut Collect) -> Table {
         .filter(|(_, r)| r.name == "tr")
         .map(|(i, r)| TableRow {
             is_header: r.child("trPr").is_some_and(|p| p.flag("tblHeader")),
+            cant_split: r.child("trPr").is_some_and(|p| p.flag("cantSplit")),
             cells: r
                 .children
                 .iter()
@@ -89,6 +95,93 @@ fn parse_table(t: &Node, source: Source, cx: &mut Collect) -> Table {
     Table { rows, source }
 }
 
+pub(super) fn collect_fonts(root: &Node, out: &mut std::collections::BTreeSet<String>) {
+    root.walk(&mut |n| {
+        if n.name == "rFonts" {
+            for k in ["ascii", "hAnsi", "eastAsia", "cs"] {
+                if let Some(v) = n.attr(k).filter(|v| !v.is_empty()) {
+                    out.insert(v.into());
+                }
+            }
+        }
+    });
+}
+
+fn text_of(n: &Node) -> String {
+    let mut s = String::new();
+    n.walk(&mut |c| {
+        if c.name == "t" {
+            s.push_str(&c.text)
+        }
+    });
+    s
+}
+
+/// `w:r` の中の `fldChar`・`instrText` から複雑なフィールドを組み立てる。
+fn track_field(r: &Node, para: &mut Paragraph, cx: &mut Collect) {
+    for c in &r.children {
+        match (c.name.as_str(), c.attr("fldCharType")) {
+            ("fldChar", Some("begin")) => cx.fld = Some(Default::default()),
+            ("fldChar", Some("separate")) => {
+                if let Some(f) = &mut cx.fld {
+                    f.2 = true;
+                }
+            }
+            ("fldChar", Some("end")) => {
+                if let Some((instr, cached, _)) = cx.fld.take() {
+                    para.fields.push(Field {
+                        instr: instr.trim().into(),
+                        cached,
+                    });
+                }
+            }
+            ("instrText", _) => {
+                if let Some(f) = cx.fld.as_mut().filter(|f| !f.2) {
+                    f.0.push_str(&c.text);
+                }
+            }
+            ("t", _) => {
+                if let Some(f) = cx.fld.as_mut().filter(|f| f.2) {
+                    f.1.push_str(&c.text);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn int(n: &Node, key: &str) -> Option<i32> {
+    n.attr(key).and_then(|v| v.trim().parse().ok())
+}
+
+/// `w:pPr` の書式（行間・間隔・インデント・改ページ前・keep・widowControl）。
+pub(super) fn parse_para_props(ppr: &Node) -> ParaProps {
+    let b = |k: &str| ppr.child(k).map(|_| ppr.flag(k));
+    let mut p = ParaProps {
+        page_break_before: b("pageBreakBefore"),
+        keep_next: b("keepNext"),
+        keep_lines: b("keepLines"),
+        widow_control: b("widowControl"),
+        ..Default::default()
+    };
+    if let Some(s) = ppr.child("spacing") {
+        p.before = num(s, "before");
+        p.after = num(s, "after");
+        let rule = match s.attr("lineRule") {
+            Some("exact") => LineRule::Exact,
+            Some("atLeast") => LineRule::AtLeast,
+            _ => LineRule::Auto,
+        };
+        p.line = int(s, "line").map(|v| (v, rule));
+    }
+    if let Some(i) = ppr.child("ind") {
+        p.left = int(i, "left").or(int(i, "start"));
+        p.right = int(i, "right").or(int(i, "end"));
+        p.first_line = int(i, "firstLine").or(int(i, "hanging").map(|h| -h));
+    }
+    p
+}
+
 fn parse_paragraph(p: &Node, source: Source, cx: &mut Collect) -> Paragraph {
     let mut para = Paragraph {
         source,
@@ -99,6 +192,7 @@ fn parse_paragraph(p: &Node, source: Source, cx: &mut Collect) -> Paragraph {
             .child("pStyle")
             .and_then(|s| s.attr("val"))
             .map(Into::into);
+        para.props = parse_para_props(ppr);
         if let Some(np) = ppr.child("numPr") {
             para.numbering = Some(NumRef {
                 num_id: np.child("numId").and_then(|n| num(n, "val")).unwrap_or(0),
@@ -116,7 +210,14 @@ fn parse_paragraph(p: &Node, source: Source, cx: &mut Collect) -> Paragraph {
 /// `w:r` を探す。`hyperlink`・`ins` などの中も辿るが、ラン自体の中（テキストボックス）は辿らない。
 fn collect_runs(n: &Node, para: &mut Paragraph, cx: &mut Collect) {
     for c in n.children.iter().filter(|c| c.name != "pPr") {
+        if c.name == "fldSimple" {
+            para.fields.push(Field {
+                instr: c.attr("instr").unwrap_or_default().trim().into(),
+                cached: text_of(c),
+            });
+        }
         if c.name == "r" {
+            track_field(c, para, cx);
             let source = Source {
                 part: para.source.part.clone(),
                 index: para.runs.len(),
@@ -141,7 +242,14 @@ fn parse_run(r: &Node, source: Source, cx: &mut Collect) -> Run {
         match c.name.as_str() {
             "t" => run.text.push_str(&c.text),
             "tab" => run.text.push('\t'),
+            "br" if c.attr("type") == Some("page") => run.text.push('\u{c}'),
             "br" | "cr" => run.text.push('\n'),
+            "footnoteReference" | "endnoteReference" => {
+                run.note_ref = int(c, "id").map(|id| NoteRef {
+                    id,
+                    endnote: c.name == "endnoteReference",
+                })
+            }
             _ => {}
         }
     }
@@ -285,6 +393,48 @@ mod tests {
             parse_document_xml(&nest(5), "d", &lim),
             Err(LoadError::TooComplex)
         ));
+    }
+
+    #[test]
+    fn para_props_and_page_break() {
+        let x = b"<w:document xmlns:w=\"w\"><w:body><w:p><w:pPr><w:keepNext/><w:widowControl w:val=\"0\"/><w:spacing w:before=\"120\" w:line=\"300\" w:lineRule=\"exact\"/><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr><w:r><w:br w:type=\"page\"/></w:r></w:p><w:tbl><w:tr><w:trPr><w:cantSplit/></w:trPr></w:tr></w:tbl></w:body></w:document>";
+        let d = parse_document_xml(x, "d", &XmlLimits::default()).unwrap();
+        let Block::Paragraph(p) = &d.body[0] else {
+            panic!()
+        };
+        assert_eq!(p.props.keep_next, Some(true));
+        assert_eq!(p.props.widow_control, Some(false));
+        assert_eq!(p.props.line, Some((300, LineRule::Exact)));
+        assert_eq!((p.props.left, p.props.first_line), (Some(720), Some(-360)));
+        assert_eq!(p.runs[0].text, "\u{c}");
+        let Block::Table(t) = &d.body[1] else {
+            panic!()
+        };
+        assert!(t.rows[0].cant_split);
+    }
+
+    #[test]
+    fn footnote_reference_in_run() {
+        let x = b"<w:document xmlns:w=\"w\"><w:body><w:p><w:r><w:t>a</w:t></w:r><w:r><w:footnoteReference w:id=\"2\"/></w:r><w:r><w:endnoteReference w:id=\"3\"/></w:r></w:p></w:body></w:document>";
+        let d = parse_document_xml(x, "d", &XmlLimits::default()).unwrap();
+        let Block::Paragraph(p) = &d.body[0] else {
+            panic!()
+        };
+        assert_eq!(p.runs[0].note_ref, None);
+        assert_eq!(
+            p.runs[1].note_ref,
+            Some(NoteRef {
+                id: 2,
+                endnote: false
+            })
+        );
+        assert_eq!(
+            p.runs[2].note_ref,
+            Some(NoteRef {
+                id: 3,
+                endnote: true
+            })
+        );
     }
 
     #[test]

@@ -23,6 +23,44 @@ pub struct Document {
     pub even_odd_headers: bool,
     /// 本文の部品名（例 `/word/document.xml`）。
     pub main_part: String,
+    /// マクロ（`vbaProject.bin`）を持つ。実行はしない。保存では部品をそのまま残す。
+    pub has_macros: bool,
+    /// 本文・スタイルで指定されたフォント名（`w:rFonts`）。
+    pub fonts: std::collections::BTreeSet<String>,
+    /// 本文と `settings.xml` の rels にある外部の参照（読まずに記録だけ。AC-027）。
+    pub external_rels: Vec<ExternalRef>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalKind {
+    Image,
+    Hyperlink,
+    Template,
+    /// リンクされたファイル（OLE・差し込みなど）。
+    LinkedFile,
+    /// フィールド（INCLUDETEXT・INCLUDEPICTURE・LINK・IMPORT など）。
+    Field,
+}
+
+/// 外部の参照。`target` は確認を取るまで読まない（`open_target`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalRef {
+    pub kind: ExternalKind,
+    pub target: String,
+}
+
+impl ExternalRef {
+    /// 利用者が確認したときだけ参照先を渡す。読み取りはこの戻り値を受けた側が行う。
+    pub fn open_target(&self, user_confirmed: bool) -> Option<&str> {
+        user_confirmed.then_some(self.target.as_str())
+    }
+}
+
+/// フィールド（`w:fldSimple` と `fldChar` の組）。`cached` は保存されている表示値。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Field {
+    pub instr: String,
+    pub cached: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -38,7 +76,85 @@ pub struct Paragraph {
     pub style_id: Option<String>,
     pub numbering: Option<NumRef>,
     pub runs: Vec<Run>,
+    /// 段落自身の書式（`w:pPr`）。スタイルの指定は `resolve_style` 側。
+    pub props: ParaProps,
+    pub fields: Vec<Field>,
     pub source: Source,
+}
+
+/// 段落の書式（未指定は `None`＝スタイルから継承）。長さは twip。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ParaProps {
+    /// `w:spacing` の `line` と `lineRule`。
+    pub line: Option<(i32, LineRule)>,
+    pub before: Option<u32>,
+    pub after: Option<u32>,
+    pub left: Option<i32>,
+    pub right: Option<i32>,
+    /// 1行目（負ならぶら下げ）。
+    pub first_line: Option<i32>,
+    pub page_break_before: Option<bool>,
+    pub keep_next: Option<bool>,
+    pub keep_lines: Option<bool>,
+    pub widow_control: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LineRule {
+    /// `line` は 1/240 行。
+    #[default]
+    Auto,
+    Exact,
+    AtLeast,
+}
+
+impl ParaProps {
+    /// `self` を優先し、無い項目を `base` で埋める。
+    pub fn or(&self, base: &ParaProps) -> ParaProps {
+        ParaProps {
+            line: self.line.or(base.line),
+            before: self.before.or(base.before),
+            after: self.after.or(base.after),
+            left: self.left.or(base.left),
+            right: self.right.or(base.right),
+            first_line: self.first_line.or(base.first_line),
+            page_break_before: self.page_break_before.or(base.page_break_before),
+            keep_next: self.keep_next.or(base.keep_next),
+            keep_lines: self.keep_lines.or(base.keep_lines),
+            widow_control: self.widow_control.or(base.widow_control),
+        }
+    }
+}
+
+impl Paragraph {
+    /// ページ割りへ渡す書式。`style` は `Document::resolve_style` の結果。
+    /// 改ページ文字（`w:br type=page`）は `Run.text` の U+000C として入っている。
+    pub fn para_format(&self, style: Option<&Style>) -> crate::pagination::ParaFormat {
+        use crate::pagination::{LineSpacing, ParaFormat};
+        let p = match style {
+            Some(s) => self.props.or(&s.para),
+            None => self.props.clone(),
+        };
+        let pt = |t: i32| t as f32 / 20.0;
+        let d = ParaFormat::default();
+        ParaFormat {
+            line_spacing: match p.line {
+                Some((v, LineRule::Auto)) => LineSpacing::Auto(v as f32 / 240.0),
+                Some((v, LineRule::Exact)) => LineSpacing::Exact(pt(v)),
+                Some((v, LineRule::AtLeast)) => LineSpacing::AtLeast(pt(v)),
+                None => d.line_spacing,
+            },
+            space_before: p.before.map_or(0.0, |v| pt(v as i32)),
+            space_after: p.after.map_or(0.0, |v| pt(v as i32)),
+            indent_left: p.left.map_or(0.0, pt),
+            indent_right: p.right.map_or(0.0, pt),
+            first_line: p.first_line.map_or(0.0, pt),
+            page_break_before: p.page_break_before.unwrap_or(false),
+            keep_next: p.keep_next.unwrap_or(false),
+            keep_lines: p.keep_lines.unwrap_or(false),
+            widow_control: p.widow_control.unwrap_or(d.widow_control),
+        }
+    }
 }
 
 /// 番号つき段落の参照（`w:numPr`）。
@@ -53,7 +169,31 @@ pub struct Run {
     pub text: String,
     pub bold: bool,
     pub italic: bool,
+    /// 脚注・文末脚注の参照（`w:footnoteReference`・`w:endnoteReference`）。`id` は `Footnote::id` と対応。
+    pub note_ref: Option<NoteRef>,
+    /// 保存で新しく足す行内画像（WR-M5-1c）。読み込んだ画像は入らない（`Document::images`）。
+    pub new_image: Option<NewImage>,
     pub source: Source,
+}
+
+/// 新しく挿入する画像のバイト列。保存で `/word/media/` の部品・rels・Content_Types にする（D-058）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NewImage {
+    /// 文書の中で重ならない番号（部品名・関係の id に使う）。
+    pub id: u32,
+    /// 拡張子（png・jpeg・jpg・gif・bmp）。
+    pub ext: String,
+    pub bytes: Vec<u8>,
+    /// 大きさ（EMU）。
+    pub cx: u64,
+    pub cy: u64,
+}
+
+/// ラン内の脚注参照の位置。本文は `Document::footnotes` から `id`・`endnote` で引く。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoteRef {
+    pub id: i32,
+    pub endnote: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -68,6 +208,8 @@ pub struct Style {
     pub italic: Option<bool>,
     /// 文字の大きさ（half-point）。
     pub size: Option<u32>,
+    /// `w:pPr`（段落スタイルの書式）。
+    pub para: ParaProps,
     pub source: Source,
 }
 
@@ -91,6 +233,7 @@ impl Document {
             out.bold = out.bold.or(base.bold);
             out.italic = out.italic.or(base.italic);
             out.size = out.size.or(base.size);
+            out.para = out.para.or(&base.para);
             cur = base;
         }
         Some(out)
@@ -122,6 +265,8 @@ pub struct Num {
 /// `numbering.xml`（`lvlOverride` はまだ読まない）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Numbering {
+    /// 部品名（例 `/word/numbering.xml`）。部品が無い文書は `None`。
+    pub part: Option<String>,
     pub abstracts: Vec<AbstractNum>,
     pub nums: Vec<Num>,
 }
@@ -180,6 +325,8 @@ pub struct Table {
 pub struct TableRow {
     /// 見出し行（ページをまたぐとき繰り返す）。
     pub is_header: bool,
+    /// `w:cantSplit`（行の途中でページを分けない）。
+    pub cant_split: bool,
     pub cells: Vec<Vec<Block>>,
     pub source: Source,
 }
@@ -245,4 +392,38 @@ pub struct Footnote {
     pub endnote: bool,
     pub blocks: Vec<Block>,
     pub source: Source,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pagination::LineSpacing;
+
+    #[test]
+    fn para_format_merges_style() {
+        let st = Style {
+            para: ParaProps {
+                before: Some(240),
+                keep_next: Some(true),
+                line: Some((360, LineRule::Auto)),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let p = Paragraph {
+            props: ParaProps {
+                before: Some(100),
+                first_line: Some(-20),
+                widow_control: Some(false),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let f = p.para_format(Some(&st));
+        assert_eq!(f.space_before, 5.0);
+        assert_eq!(f.first_line, -1.0);
+        assert!(f.keep_next && !f.widow_control);
+        assert_eq!(f.line_spacing, LineSpacing::Auto(1.5));
+        assert!(Paragraph::default().para_format(None).widow_control);
+    }
 }

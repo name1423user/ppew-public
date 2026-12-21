@@ -1,0 +1,123 @@
+//! コピー・切り取り・貼り付けのモデル側（SPEC 114）。画面の OS クリップボードとの受け渡しは UI 側。
+//!
+//! 他のアプリから貼る文字は D-046 と同じく利用者の入力として扱う（Writer には評価する式が無い）。
+//! 改行は段落に分け、タブ以外の制御文字（改ページ U+000C を含む）は落とす。
+
+use crate::edit::{Edit, EditError, Editor, PASTE_MAX_CHARS, Pos, char_len, slice_runs};
+use crate::model::{Block, Paragraph, Run};
+
+/// 書式つきの断片。1段落以上。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Clip {
+    pub paras: Vec<Paragraph>,
+}
+
+impl Clip {
+    pub fn plain_text(&self) -> String {
+        let line = |p: &Paragraph| p.runs.iter().map(|r| r.text.as_str()).collect::<String>();
+        self.paras.iter().map(line).collect::<Vec<_>>().join("\n")
+    }
+}
+
+fn sanitize(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace(['\r', '\u{2028}', '\u{2029}'], "\n")
+        .chars()
+        .filter(|c| *c == '\n' || *c == '\t' || !c.is_control())
+        .collect()
+}
+
+impl Editor {
+    pub fn copy(&self, from: Pos, to: Pos) -> Result<Clip, EditError> {
+        let mut paras = Vec::new();
+        for (b, s, e) in self.spans(from, to)? {
+            let mut p = self.para(b)?.clone();
+            p.runs = slice_runs(&p.runs, s, e);
+            p.source = Default::default();
+            for r in &mut p.runs {
+                r.source = Default::default();
+            }
+            paras.push(p);
+        }
+        Ok(Clip { paras })
+    }
+
+    pub fn cut(&mut self, from: Pos, to: Pos) -> Result<Clip, EditError> {
+        let clip = self.copy(from, to)?;
+        self.apply(Edit::DeleteRange { from, to })?;
+        Ok(clip)
+    }
+
+    /// 書式つきで貼る。
+    pub fn paste(&mut self, pos: Pos, clip: &Clip) -> Result<(), EditError> {
+        let n = clip.paras.len();
+        if n == 0 {
+            return Ok(());
+        }
+        let chars: usize = clip.paras.iter().map(|p| char_len(&p.runs)).sum();
+        if chars > PASTE_MAX_CHARS {
+            return Err(EditError::TooLarge);
+        }
+        let p = self.para(pos.block)?;
+        if pos.offset > char_len(&p.runs) {
+            return Err(EditError::OutOfRange);
+        }
+        let head = slice_runs(&p.runs, 0, pos.offset);
+        let tail = slice_runs(&p.runs, pos.offset, char_len(&p.runs));
+        let mut first = p.clone();
+        first.runs = head;
+        first.runs.extend(clip.paras[0].runs.iter().cloned());
+        let mut with = vec![Block::Paragraph(first)];
+        if n == 1 {
+            if let Some(Block::Paragraph(f)) = with.first_mut() {
+                f.runs.extend(tail);
+            }
+        } else {
+            with.extend(clip.paras[1..].iter().cloned().map(Block::Paragraph));
+            if let Some(Block::Paragraph(l)) = with.last_mut() {
+                l.runs.extend(tail);
+            }
+        }
+        self.run((pos.block, 1, with))
+    }
+
+    /// 文字だけを貼る。書式は挿入位置の直前の文字と同じ、段落の書式は貼る先と同じ。
+    pub fn paste_text(&mut self, pos: Pos, text: &str) -> Result<(), EditError> {
+        if text.chars().count() > PASTE_MAX_CHARS {
+            return Err(EditError::TooLarge);
+        }
+        let p = self.para(pos.block)?;
+        let (mut bold, mut italic) = (false, false);
+        let mut acc = 0;
+        for r in &p.runs {
+            let l = r.text.chars().count();
+            if pos.offset > acc {
+                (bold, italic) = (r.bold, r.italic);
+            }
+            acc += l;
+            if pos.offset <= acc {
+                break;
+            }
+        }
+        let paras = sanitize(text)
+            .split('\n')
+            .map(|line| Paragraph {
+                style_id: p.style_id.clone(),
+                numbering: p.numbering.clone(),
+                props: p.props.clone(),
+                runs: if line.is_empty() {
+                    vec![]
+                } else {
+                    vec![Run {
+                        text: line.to_string(),
+                        bold,
+                        italic,
+                        ..Default::default()
+                    }]
+                },
+                ..Default::default()
+            })
+            .collect();
+        self.paste(pos, &Clip { paras })
+    }
+}
