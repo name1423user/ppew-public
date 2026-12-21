@@ -1,11 +1,15 @@
 //! .docx の読み込み。`ppew_core::package` で上限つきに開き、`document.xml` を読む。
 
 mod document;
+mod styles;
+mod xml;
 
 pub use document::{XmlLimits, parse_document_xml};
 
-use crate::model::Document;
+use crate::model::*;
+use document::{Collect, parse_blocks};
 use ppew_core::package::{Limits, OpenError, Package, open_package, open_package_bytes};
+use xml::parse_tree;
 
 #[derive(Debug)]
 pub enum LoadError {
@@ -51,11 +55,131 @@ pub fn load_docx_bytes(bytes: Vec<u8>) -> Result<Document, LoadError> {
     load_package(&open_package_bytes(bytes, &Limits::default())?)
 }
 
+/// 内部の関係（外部の Target・解決できない Target は読み飛ばす。AC-027）。
+struct Rel {
+    id: String,
+    ty: String,
+    part: String,
+}
+
+fn read_rels(pkg: &Package, part: &str, lim: &XmlLimits) -> Result<Vec<Rel>, LoadError> {
+    let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
+    let rels_part = format!("{dir}/_rels/{file}.rels");
+    if !pkg.contains(&rels_part) {
+        return Ok(vec![]);
+    }
+    let root = parse_tree(&pkg.read_xml_part(&rels_part)?, lim)?;
+    Ok(root
+        .iter()
+        .flat_map(|r| &r.children)
+        .filter(|n| n.name == "Relationship")
+        .filter(|n| {
+            !n.attr("TargetMode")
+                .is_some_and(|m| m.eq_ignore_ascii_case("External"))
+        })
+        .filter_map(|n| {
+            let part = ppew_core::package::resolve_target(part, n.attr("Target")?).ok()?;
+            pkg.contains(&part).then_some(Rel {
+                id: n.attr("Id")?.into(),
+                ty: n.attr("Type")?.into(),
+                part,
+            })
+        })
+        .collect())
+}
+
 pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
+    let lim = XmlLimits::default();
     let main = main_part_name(pkg)?;
-    let xml = pkg.read_xml_part(&main)?;
-    let mut doc = parse_document_xml(&xml, &main, &XmlLimits::default())?;
-    doc.main_part = main;
+    let mut doc = parse_document_xml(&pkg.read_xml_part(&main)?, &main, &lim)?;
+    doc.main_part = main.clone();
+    let rels = read_rels(pkg, &main, &lim)?;
+    let by_type = |suffix: &str| rels.iter().find(|r| r.ty.ends_with(suffix));
+
+    if let Some(r) = by_type("/styles") {
+        (doc.default_size, doc.styles) =
+            styles::parse_styles_xml(&pkg.read_xml_part(&r.part)?, &r.part, &lim)?;
+    }
+    if let Some(r) = by_type("/numbering") {
+        doc.numbering = styles::parse_numbering_xml(&pkg.read_xml_part(&r.part)?, &lim)?;
+    }
+    if let Some(r) = by_type("/settings") {
+        doc.even_odd_headers = styles::parse_even_odd(&pkg.read_xml_part(&r.part)?, &lim)?;
+    }
+    for img in &mut doc.images {
+        img.part = img.rel_id.as_deref().and_then(|id| {
+            rels.iter()
+                .find(|r| r.id == id && r.ty.ends_with("/image"))
+                .map(|r| r.part.clone())
+        });
+    }
+
+    // ヘッダー・フッター: 同じ部品は1回だけ読む（節ごとの参照は Section 側）。
+    for sec in &mut doc.sections {
+        for hf in &mut sec.header_footer_refs {
+            let want = match hf.kind {
+                HeaderFooterKind::Header => "/header",
+                HeaderFooterKind::Footer => "/footer",
+            };
+            let Some(r) = rels
+                .iter()
+                .find(|r| r.id == hf.rel_id && r.ty.ends_with(want))
+            else {
+                continue;
+            };
+            hf.part = Some(r.part.clone());
+            if doc.headers_footers.iter().any(|h| h.source.part == r.part) {
+                continue;
+            }
+            let root = parse_tree(&pkg.read_xml_part(&r.part)?, &lim)?;
+            doc.headers_footers.push(HeaderFooter {
+                kind: hf.kind.clone(),
+                scope: hf.scope.clone(),
+                blocks: parse_blocks(
+                    root.as_ref().map_or(&[][..], |n| &n.children),
+                    &r.part,
+                    &mut Collect::default(),
+                ),
+                source: Source {
+                    part: r.part.clone(),
+                    index: 0,
+                },
+            });
+        }
+    }
+
+    for (suffix, endnote, item) in [
+        ("/footnotes", false, "footnote"),
+        ("/endnotes", true, "endnote"),
+    ] {
+        let Some(r) = by_type(suffix) else { continue };
+        let Some(root) = parse_tree(&pkg.read_xml_part(&r.part)?, &lim)? else {
+            continue;
+        };
+        for (i, n) in root
+            .children
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| n.name == item)
+        {
+            // 区切り線の脚注（type が separator など）は本文の脚注ではない
+            if n.attr("type").is_some_and(|t| t != "normal") {
+                continue;
+            }
+            let Some(id) = n.attr("id").and_then(|v| v.trim().parse().ok()) else {
+                continue;
+            };
+            doc.footnotes.push(Footnote {
+                id,
+                endnote,
+                blocks: parse_blocks(&n.children, &r.part, &mut Collect::default()),
+                source: Source {
+                    part: r.part.clone(),
+                    index: i,
+                },
+            });
+        }
+    }
     Ok(doc)
 }
 

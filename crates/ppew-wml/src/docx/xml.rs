@@ -1,0 +1,133 @@
+//! XML を木にする（ppew-wml 自前の上限つき。要素数と深さ。AC-026）。
+
+use super::{LoadError, XmlLimits};
+use quick_xml::Reader;
+use quick_xml::events::Event;
+
+#[derive(Debug, Default)]
+pub(super) struct Node {
+    /// 接頭辞を除いた名前。
+    pub name: String,
+    /// (接頭辞を除いた名前, 値)
+    pub attrs: Vec<(String, String)>,
+    /// 直下の文字。
+    pub text: String,
+    pub children: Vec<Node>,
+}
+
+impl Node {
+    pub fn attr(&self, key: &str) -> Option<&str> {
+        self.attrs
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+    pub fn child(&self, name: &str) -> Option<&Node> {
+        self.children.iter().find(|c| c.name == name)
+    }
+    /// 子があり、`w:val` が false/0/off でない（`w:b`・`w:tblHeader` など）。
+    pub fn flag(&self, name: &str) -> bool {
+        self.child(name)
+            .is_some_and(|c| !matches!(c.attr("val"), Some("0" | "false" | "off")))
+    }
+    /// 子孫から最初の `name` を深さ優先で探す。
+    pub fn find(&self, name: &str) -> Option<&Node> {
+        self.children.iter().find_map(|c| {
+            if c.name == name {
+                Some(c)
+            } else {
+                c.find(name)
+            }
+        })
+    }
+}
+
+fn new_node(e: &quick_xml::events::BytesStart) -> Node {
+    let attrs = e
+        .attributes()
+        .flatten()
+        .map(|a| {
+            let v = a
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                .map(|c| c.into_owned())
+                .unwrap_or_else(|_| String::from_utf8_lossy(&a.value).into_owned());
+            (
+                String::from_utf8_lossy(a.key.local_name().as_ref()).into_owned(),
+                v,
+            )
+        })
+        .collect();
+    Node {
+        name: String::from_utf8_lossy(e.local_name().as_ref()).into_owned(),
+        attrs,
+        ..Default::default()
+    }
+}
+
+/// 最初の要素（根）を返す。要素が無ければ `None`。
+pub(super) fn parse_tree(xml: &[u8], lim: &XmlLimits) -> Result<Option<Node>, LoadError> {
+    let mut r = Reader::from_reader(xml);
+    let mut buf = Vec::new();
+    let mut stack: Vec<Node> = Vec::new();
+    let mut root: Option<Node> = None;
+    let mut count = 0usize;
+    // 閉じた要素を親（無ければ根）につなぐ。
+    fn attach(stack: &mut [Node], root: &mut Option<Node>, n: Node) {
+        match stack.last_mut() {
+            Some(p) => p.children.push(n),
+            None => {
+                root.get_or_insert(n);
+            }
+        }
+    }
+    loop {
+        let ev = r.read_event_into(&mut buf).map_err(|_| LoadError::Xml)?;
+        match &ev {
+            Event::Start(_) | Event::Empty(_) => {
+                count += 1;
+                if count > lim.max_elements {
+                    return Err(LoadError::TooComplex);
+                }
+            }
+            _ => {}
+        }
+        match ev {
+            Event::Start(e) => {
+                if stack.len() + 1 > lim.max_depth {
+                    return Err(LoadError::TooComplex);
+                }
+                stack.push(new_node(&e));
+            }
+            Event::Empty(e) => attach(&mut stack, &mut root, new_node(&e)),
+            Event::End(_) => {
+                if let Some(n) = stack.pop() {
+                    attach(&mut stack, &mut root, n);
+                }
+            }
+            Event::Text(t) => {
+                if let Some(n) = stack.last_mut() {
+                    n.text.push_str(&t.decode().map_err(|_| LoadError::Xml)?);
+                }
+            }
+            Event::GeneralRef(g) => {
+                // &amp; などの定義済み実体と文字参照
+                let s = g.decode().map_err(|_| LoadError::Xml)?;
+                let c = match s.as_ref() {
+                    "amp" => Some('&'),
+                    "lt" => Some('<'),
+                    "gt" => Some('>'),
+                    "quot" => Some('"'),
+                    "apos" => Some('\''),
+                    _ => g.resolve_char_ref().ok().flatten(),
+                };
+                if let (Some(c), Some(n)) = (c, stack.last_mut()) {
+                    n.text.push(c);
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+        buf.clear();
+    }
+    Ok(root)
+}

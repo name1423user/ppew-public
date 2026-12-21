@@ -1695,7 +1695,72 @@ def writer_basic():
             z.writestr(zipfile.ZipInfo(k, (2024, 1, 1, 0, 0, 0)), v, zipfile.ZIP_DEFLATED)
 
 
-ALL = {"basic": basic, "charts": charts, "many_slides": many_slides, "fidelity": fidelity, "animation": animation, "animation_effects": animation_effects, "animation_triggers": animation_triggers, "transitions": transitions, "notes": notes, "comments": comments, "comments_legacy": comments_legacy, "media_embedded": media_embedded, "media_external": media_external, "calc_basic": calc_basic, "calc_special": calc_special, "preserve_parts": preserve_parts, "style_basic": style_basic, "style_fonts": style_fonts, "style_halfpt": style_halfpt, "cond_basic": cond_basic, "cond_unread": cond_unread, "cond_x14": cond_x14, "validation": validation, "print_setup": print_setup, "print_breaks": print_breaks, "mini_xls": mini_xls, "rows5000": rows5000, "freeze_panes": freeze_panes, "sheet_charts": sheet_charts, "pivot_basic": pivot_basic, "chart_edit": chart_edit, "sheet_ops": sheet_ops, "struct_save": struct_save, "hidden_tabs": hidden_tabs, "writer_basic": writer_basic}
+def writer_layout():
+    """Writer 用 その2: 3つのセクション（連続・2段組み・横向き）・先頭ページ別と奇数偶数別のヘッダーフッター・脚注と文末脚注・行内と浮動（四角・背面）の画像・外部の画像参照。"""
+    import zipfile
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    pk = "http://schemas.openxmlformats.org/package/2006/relationships"
+    wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+    hdr = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    ct = "application/vnd.openxmlformats-officedocument.wordprocessingml"
+    ns = f'xmlns:w="{w}" xmlns:r="{rel}" xmlns:wp="{wp}" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+
+    def para(text, ppr=""):
+        return f'<w:p><w:pPr>{ppr}</w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>'
+
+    def pic(rid, kind):
+        ext = '<wp:extent cx="952500" cy="714375"/>'
+        graphic = (f'<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+                   f'<pic:blipFill><a:blip r:embed="{rid}"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>')
+        if kind == "inline":
+            d = f'<wp:inline>{ext}<wp:docPr id="1" name="inline"/>{graphic}</wp:inline>'
+        else:
+            wrap = '<wp:wrapSquare wrapText="bothSides"/>' if kind == "square" else '<wp:wrapNone/>'
+            behind = "1" if kind == "behind" else "0"
+            d = (f'<wp:anchor behindDoc="{behind}"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>914400</wp:posOffset></wp:positionH>'
+                 f'<wp:positionV relativeFrom="paragraph"><wp:posOffset>457200</wp:posOffset></wp:positionV>{ext}{wrap}<wp:docPr id="2" name="{kind}"/>{graphic}</wp:anchor>')
+        return f'<w:p><w:r><w:drawing>{d}</w:drawing></w:r></w:p>'
+
+    pg = lambda w_, h_, o="": f'<w:pgSz w:w="{w_}" w:h="{h_}"{o}/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>'
+    refs = ''.join(f'<w:{k}Reference w:type="{t}" r:id="{i}"/>' for k, t, i in
+                   [("header", "default", "rId10"), ("header", "first", "rId11"), ("header", "even", "rId12"), ("footer", "default", "rId13"), ("footer", "even", "rId14")])
+    fn_ref = '<w:p><w:r><w:t>脚注つき</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r><w:r><w:endnoteReference w:id="2"/></w:r></w:p>'
+    body = (para("セクション1")
+            + para("1の終わり", f'<w:sectPr>{refs}{pg(11906, 16838)}<w:titlePg/></w:sectPr>')
+            + fn_ref + pic("rId20", "inline") + pic("rId20", "square") + pic("rId20", "behind") + pic("rId21", "inline")
+            + para("2段組みの本文", f'<w:sectPr><w:type w:val="continuous"/>{pg(11906, 16838)}<w:cols w:num="2" w:space="720"/></w:sectPr>')
+            + para("セクション3（横向き）")
+            + f'<w:sectPr><w:type w:val="nextPage"/>{pg(16838, 11906, " w:orient=" + chr(34) + "landscape" + chr(34))}</w:sectPr>')
+    note = lambda tag, i, t: f'<w:{tag} w:id="{i}"><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:{tag}>'
+    sep = lambda tag: (f'<w:{tag} w:type="separator" w:id="0"><w:p><w:r><w:separator/></w:r></w:p></w:{tag}>'
+                       f'<w:{tag} w:type="continuationSeparator" w:id="1"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:{tag}>')
+    hf = lambda tag, t: f'{hdr}<w:{tag} {ns}><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:{tag}>'
+    r_ = lambda i, t, tgt, ext="": f'<Relationship Id="{i}" Type="{rel}/{t}" Target="{tgt}"{ext}/>'
+    parts = {
+        "[Content_Types].xml": f'{hdr}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/>'
+                               f'<Override PartName="/word/document.xml" ContentType="{ct}.document.main+xml"/><Override PartName="/word/settings.xml" ContentType="{ct}.settings+xml"/>'
+                               f'<Override PartName="/word/footnotes.xml" ContentType="{ct}.footnotes+xml"/><Override PartName="/word/endnotes.xml" ContentType="{ct}.endnotes+xml"/>'
+                               + "".join(f'<Override PartName="/word/header{i}.xml" ContentType="{ct}.header+xml"/>' for i in (1, 2, 3))
+                               + "".join(f'<Override PartName="/word/footer{i}.xml" ContentType="{ct}.footer+xml"/>' for i in (1, 2)) + '</Types>',
+        "_rels/.rels": f'{hdr}<Relationships xmlns="{pk}">{r_("rId1", "officeDocument", "word/document.xml")}</Relationships>',
+        "word/_rels/document.xml.rels": f'{hdr}<Relationships xmlns="{pk}">{r_("rId2", "settings", "settings.xml")}{r_("rId3", "footnotes", "footnotes.xml")}{r_("rId4", "endnotes", "endnotes.xml")}'
+                                        f'{r_("rId10", "header", "header1.xml")}{r_("rId11", "header", "header2.xml")}{r_("rId12", "header", "header3.xml")}{r_("rId13", "footer", "footer1.xml")}{r_("rId14", "footer", "footer2.xml")}'
+                                        f'{r_("rId20", "image", "media/image1.png")}{r_("rId21", "image", "https://example.com/x.png", " TargetMode=" + chr(34) + "External" + chr(34))}</Relationships>',
+        "word/document.xml": f'{hdr}<w:document {ns}><w:body>{body}</w:body></w:document>',
+        "word/settings.xml": f'{hdr}<w:settings xmlns:w="{w}"><w:evenAndOddHeaders/></w:settings>',
+        "word/footnotes.xml": f'{hdr}<w:footnotes xmlns:w="{w}">{sep("footnote")}{note("footnote", 2, "脚注の本文")}</w:footnotes>',
+        "word/endnotes.xml": f'{hdr}<w:endnotes xmlns:w="{w}">{sep("endnote")}{note("endnote", 2, "文末脚注の本文")}</w:endnotes>',
+        "word/header1.xml": hf("hdr", "標準ヘッダー"), "word/header2.xml": hf("hdr", "先頭ヘッダー"), "word/header3.xml": hf("hdr", "偶数ヘッダー"),
+        "word/footer1.xml": hf("ftr", "標準フッター"), "word/footer2.xml": hf("ftr", "偶数フッター"),
+        "word/media/image1.png": png(32, 24, (0x40, 0x80, 0xC0)),
+    }
+    with zipfile.ZipFile(OUT / "writer_layout.docx", "w", zipfile.ZIP_DEFLATED) as z:
+        for k, v in parts.items():
+            z.writestr(zipfile.ZipInfo(k, (2024, 1, 1, 0, 0, 0)), v, zipfile.ZIP_DEFLATED)
+
+
+ALL = {"basic": basic, "charts": charts, "many_slides": many_slides, "fidelity": fidelity, "animation": animation, "animation_effects": animation_effects, "animation_triggers": animation_triggers, "transitions": transitions, "notes": notes, "comments": comments, "comments_legacy": comments_legacy, "media_embedded": media_embedded, "media_external": media_external, "calc_basic": calc_basic, "calc_special": calc_special, "preserve_parts": preserve_parts, "style_basic": style_basic, "style_fonts": style_fonts, "style_halfpt": style_halfpt, "cond_basic": cond_basic, "cond_unread": cond_unread, "cond_x14": cond_x14, "validation": validation, "print_setup": print_setup, "print_breaks": print_breaks, "mini_xls": mini_xls, "rows5000": rows5000, "freeze_panes": freeze_panes, "sheet_charts": sheet_charts, "pivot_basic": pivot_basic, "chart_edit": chart_edit, "sheet_ops": sheet_ops, "struct_save": struct_save, "hidden_tabs": hidden_tabs, "writer_basic": writer_basic, "writer_layout": writer_layout}
 
 if __name__ == "__main__":
     import sys
