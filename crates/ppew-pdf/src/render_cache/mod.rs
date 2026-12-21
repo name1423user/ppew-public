@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use ppew_pdfcore::render::RenderedPage;
 
-/// キャッシュ全体の画素バイト数の上限（500MB。AC-028）。
-pub const MAX_CACHE_BYTES: usize = 500 * 1024 * 1024;
+/// キャッシュ全体の画素バイト数の上限（128MB）。AC-028（全体 500MB 以下）のため。500MB だと
+/// 100ページ・2倍で常駐が 800MB に達した（pdfcore tests/perf.rs の計測。常駐は上限＋約300MB）。
+pub const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
 /// 先に出す低解像度の倍率の割合（本解像度の 1/4）。
 pub const LOW_RES_DIVISOR: f32 = 4.0;
 
