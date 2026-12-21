@@ -544,3 +544,19 @@ AC-028（全ページ表示で 500MB 以下）から逆に決める（空の画�
 ## D-145 Writer の .rtf は自作、.doc は office_oxide（仮決め（自走）、2026-12-21、WR-M2-2b・4a・4b）
 - .rtf は自作（`crates/ppew-wml/src/rtf.rs`）。候補の crate は unwrap・深さの上限なしで、上限と Result を守れないため。深さ64・入力の大きさ・`\bin` の範囲に上限。覆すとき: この1ファイルを差し替える。
 - .doc は `office_oxide 0.1.17`（SPEC 8章の技術スタック。ppew-wml だけが使う）。先頭バイト（OLE）で判定。正常な .doc の読みは見本が無く未確認（手動確認待ち）。
+
+## D-146 .docm を .docx で別名保存するのは断る（仮決め（自走）、2026-12-21）
+- 案B: マクロ（VBA）を勝手に消して .docx にしない。.docx への別名保存は断って案内する。マクロは実行も解釈もしない（CLAUDE.md 0章）。
+
+## D-147 テキスト系の入力上限と XML の要素数上限（仮決め（自走）、2026-12-21）
+- テキスト系の入力上限は 64MiB、ブロック数は 100 万。XML の要素数は 100 万で打ち切り、超えたら Result のエラーにする。
+- 覆すとき: 上限が足りない・遅いとき（上限の定数を1か所で変える）。
+
+## D-148 commentsExtended の関係の型・内容の種類・名前空間（仮決め（自走）、2026-12-21）
+- 関係の型: `http://schemas.microsoft.com/office/2011/relationships/commentsExtended`。内容の種類: `application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml`。
+- 名前空間: w14 = `http://schemas.microsoft.com/office/word/2010/wordml`、w15 = `http://schemas.microsoft.com/office/word/2012/wordml`。
+- 読んだ部分は書き戻し、Writer が理解しない要素は消さない（0章）。Word での見え方は手動確認待ち（`docs/PROGRESS.md`）。
+
+## D-149 変更履歴の作成者名の初期値と記録の限界（仮決め（自走）、2026-12-21）
+- 変更履歴の作成者名の初期値は「るりあ」。
+- 記録できないのは Enter（段落の追加）と段落の結合。段落をまたぐ削除・貼り付けは記録する。覆すとき: 段落の追加と結合を記録する操作を足すとき。
