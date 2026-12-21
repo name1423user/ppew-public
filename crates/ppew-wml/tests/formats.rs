@@ -278,3 +278,26 @@ mod rtf {
         }
     }
 }
+
+#[test]
+fn block_limit_exact_txt_md_rtf() {
+    assert!(load_text_with_blocks(b"a\nb\nc", 1 << 10, 3).is_ok());
+    assert!(load_text_with_blocks(b"a\nb\nc\nd", 1 << 10, 3).is_err());
+    assert!(load_markdown_with_blocks(b"a\n\nb\n\nc", 1 << 10, 3).is_ok());
+    assert!(load_markdown_with_blocks(b"a\n\nb\n\nc\n\nd", 1 << 10, 3).is_err());
+    let rtf = |n: usize| format!("{{\\rtf1 {}}}", "x\\par ".repeat(n)).into_bytes();
+    let ok = ppew_wml::rtf::load_rtf_with_blocks(&rtf(3), 1 << 10, 3);
+    let n = ok.as_ref().map(|l| l.doc.body.len()).unwrap_or(0);
+    assert!(n > 0 && n <= 3, "n={n}");
+    assert!(ppew_wml::rtf::load_rtf_with_blocks(&rtf(4), 1 << 10, n).is_err());
+}
+
+#[test]
+fn docm_save_as_decision() {
+    assert_eq!(
+        docm_save_as_target(true, "docx"),
+        DocmSaveAs::ConfirmMacroLoss
+    );
+    assert_eq!(docm_save_as_target(true, "DOCM"), DocmSaveAs::Plain);
+    assert_eq!(docm_save_as_target(false, "docx"), DocmSaveAs::Plain);
+}

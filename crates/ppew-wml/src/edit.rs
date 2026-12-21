@@ -72,6 +72,15 @@ pub enum Edit {
         bold: Option<bool>,
         italic: Option<bool>,
     },
+    /// ランのフォント名・大きさ（半ポイント）・文字色（`RRGGBB`）。外側の `None` は変えない。
+    /// 内側の `None`（`Some(None)`）は直接指定を外してスタイルに戻す。
+    SetRunStyle {
+        from: Pos,
+        to: Pos,
+        font: Option<Option<String>>,
+        size: Option<Option<u32>>,
+        color: Option<Option<String>>,
+    },
     SetParaProps {
         block: usize,
         props: ParaProps,
@@ -167,6 +176,24 @@ pub(crate) fn insert_text(runs: &mut Vec<Run>, offset: usize, text: &str) {
         text: text.to_string(),
         ..Default::default()
     });
+}
+
+/// `SetRunStyle` の指定をランに当てる。
+pub(crate) fn apply_style(
+    r: &mut Run,
+    font: &Option<Option<String>>,
+    size: Option<Option<u32>>,
+    color: &Option<Option<String>>,
+) {
+    if let Some(f) = font {
+        r.font = f.clone();
+    }
+    if let Some(s) = size {
+        r.size = s;
+    }
+    if let Some(c) = color {
+        r.color = c.clone();
+    }
 }
 
 impl Editor {
@@ -376,6 +403,26 @@ impl Editor {
                     for r in p.runs.iter_mut().take(j).skip(i) {
                         r.bold = bold.unwrap_or(r.bold);
                         r.italic = italic.unwrap_or(r.italic);
+                    }
+                    with.push(Block::Paragraph(p));
+                }
+                Step::Body(from.block, spans.len(), with)
+            }
+            Edit::SetRunStyle {
+                from,
+                to,
+                font,
+                size,
+                color,
+            } => {
+                let spans = self.spans(from, to)?;
+                let mut with = Vec::new();
+                for (b, s, e) in &spans {
+                    let mut p = self.para(*b)?.clone();
+                    let i = split_runs(&mut p.runs, *s);
+                    let j = split_runs(&mut p.runs, *e);
+                    for r in p.runs.iter_mut().take(j).skip(i) {
+                        apply_style(r, &font, size, &color);
                     }
                     with.push(Block::Paragraph(p));
                 }

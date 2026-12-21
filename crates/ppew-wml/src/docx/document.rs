@@ -14,7 +14,7 @@ pub struct XmlLimits {
 impl Default for XmlLimits {
     fn default() -> Self {
         XmlLimits {
-            max_elements: 5_000_000,
+            max_elements: 1_000_000,
             max_depth: 256,
         }
     }
@@ -325,6 +325,20 @@ fn parse_run(r: &Node, source: Source, cx: &mut Collect) -> Run {
     if let Some(rpr) = r.child("rPr") {
         run.bold = rpr.flag("b");
         run.italic = rpr.flag("i");
+        run.font = rpr.child("rFonts").and_then(|f| {
+            ["ascii", "eastAsia", "hAnsi"]
+                .iter()
+                .find_map(|a| f.attr(a).filter(|v| !v.is_empty()))
+                .map(str::to_string)
+        });
+        run.size = rpr
+            .child("sz")
+            .and_then(|k| k.attr("val")?.trim().parse().ok());
+        run.color = rpr
+            .child("color")
+            .and_then(|k| k.attr("val"))
+            .filter(|v| v.len() == 6 && v.chars().all(|c| c.is_ascii_hexdigit()))
+            .map(str::to_string);
     }
     for c in &r.children {
         match c.name.as_str() {

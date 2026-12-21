@@ -231,6 +231,12 @@ pub struct Run {
     pub text: String,
     pub bold: bool,
     pub italic: bool,
+    /// ランに直接指定したフォント名（`w:rFonts`）。`None` はスタイルのまま。
+    pub font: Option<String>,
+    /// ランに直接指定した大きさ（`w:sz`、半ポイント）。
+    pub size: Option<u32>,
+    /// ランに直接指定した文字色（`w:color`、`RRGGBB`）。
+    pub color: Option<String>,
     /// 脚注・文末脚注の参照（`w:footnoteReference`・`w:endnoteReference`）。`id` は `Footnote::id` と対応。
     pub note_ref: Option<NoteRef>,
     /// 保存で新しく足す行内画像（WR-M5-1c）。読み込んだ画像は入らない（`Document::images`）。
