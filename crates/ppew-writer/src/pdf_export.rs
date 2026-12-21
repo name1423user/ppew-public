@@ -26,7 +26,7 @@ pub fn export(view: &PageView, path: &Path) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod pdf_export {
+mod tests {
     use super::*;
     use std::process::Command;
 

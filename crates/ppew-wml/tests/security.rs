@@ -30,7 +30,7 @@ fn docx(rel_target: &str, document: &[u8]) -> Vec<u8> {
 }
 
 fn refused(b: Vec<u8>) {
-    let e = load_docx_bytes(b).err().expect("must fail");
+    let e = load_docx_bytes(b).expect_err("must fail");
     assert!(e.to_string().starts_with("このファイルは開けません"), "{e}");
 }
 

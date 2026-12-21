@@ -54,7 +54,7 @@ impl Autosave {
 }
 
 #[cfg(test)]
-mod external_change {
+mod tests {
     use super::*;
     use ppew_wml::edit::Editor;
     use ppew_wml::model::Document;

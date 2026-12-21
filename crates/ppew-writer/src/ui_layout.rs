@@ -31,7 +31,7 @@ pub fn panes(width: f32, outline_open: bool, right_open: bool) -> Panes {
 }
 
 #[cfg(test)]
-mod ui_layout {
+mod tests {
     use super::*;
 
     #[test]

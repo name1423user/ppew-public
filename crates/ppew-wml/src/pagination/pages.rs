@@ -223,8 +223,8 @@ fn place_table(s: &mut St, i: usize, rows: &[RowItem], page_h: f32) {
     let hn = rows.iter().take_while(|r| r.is_header).count();
     let hdr_h: f32 = rows[..hn].iter().map(|r| r.height).sum();
     let (mut seg_start, mut seg_y, mut repeated) = (0, s.y, 0..0);
-    for r in 0..rows.len() {
-        let h = rows[r].height;
+    for (r, row) in rows.iter().enumerate() {
+        let h = row.height;
         if s.y + h + s.notes_h > page_h + 1e-3 && !(s.cur.is_empty() && r == seg_start) {
             if r > seg_start {
                 s.cur.push(Placement::Rows {

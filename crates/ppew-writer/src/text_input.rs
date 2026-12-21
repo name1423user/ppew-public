@@ -612,7 +612,7 @@ impl TextInput {
 }
 
 #[cfg(test)]
-mod text_input {
+mod tests {
     use super::*;
 
     fn blank() -> TextInput {

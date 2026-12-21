@@ -20,7 +20,7 @@ pub fn paths_from_urls(urls: &[String]) -> Vec<PathBuf> {
 }
 
 #[cfg(test)]
-mod open_files {
+mod tests {
     use super::*;
 
     #[test]

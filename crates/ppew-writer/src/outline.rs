@@ -55,7 +55,7 @@ pub fn headings(doc: &Document) -> Vec<Heading> {
 }
 
 #[cfg(test)]
-mod outline {
+mod tests {
     use super::*;
     use ppew_wml::model::{Paragraph, Run};
 

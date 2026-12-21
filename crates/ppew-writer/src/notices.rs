@@ -78,7 +78,7 @@ fn risk_name(r: LayoutRisk) -> &'static str {
 }
 
 #[cfg(test)]
-mod notices {
+mod tests {
     use super::*;
     use ppew_wml::model::ExternalKind;
 

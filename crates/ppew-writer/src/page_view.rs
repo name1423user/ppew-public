@@ -54,7 +54,7 @@ impl PageView {
 }
 
 #[cfg(test)]
-mod page_view {
+mod tests {
     use super::*;
 
     #[test]
