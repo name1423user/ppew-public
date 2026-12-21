@@ -5060,6 +5060,7 @@ name = "ppew-wml"
 version = "1.6.8"
 dependencies = [
  "encoding_rs",
+ "office_oxide",
  "parley",
  "ppew-core",
  "ppew-ooxml",
