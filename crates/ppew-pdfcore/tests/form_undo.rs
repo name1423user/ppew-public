@@ -22,7 +22,7 @@ fn pdf() -> Vec<u8> {
         out.extend(format!("{} 0 obj\n{b}\nendobj\n", i + 1).bytes());
     }
     let xref = out.len();
-    out.extend(format!("xref\n0 5\n0000000000 65535 f \n").bytes());
+    out.extend(b"xref\n0 5\n0000000000 65535 f \n".iter().copied());
     for o in offs {
         out.extend(format!("{o:010} 00000 n \n").bytes());
     }
