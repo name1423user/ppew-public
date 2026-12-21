@@ -21,8 +21,8 @@ impl PdfApp {
             reading: self.panels.reader,
             tool: a.tool.is_some(),
             selected: a.selected.is_some(),
-            can_undo: a.history.can_undo(),
-            can_redo: a.history.can_redo(),
+            can_undo: a.history.can_undo() || self.file_hist.can_undo(),
+            can_redo: a.history.can_redo() || self.file_hist.can_redo(),
             form_fields: self.form.fillable() && !self.form.info.fields.is_empty(),
             pages: v.page_count(),
             current: v.current,
@@ -148,12 +148,8 @@ impl PdfApp {
             Command::SelectNext => self.select_step(true, cx),
             Command::SelectPrev => self.select_step(false, cx),
             Command::Delete => self.delete_selection(cx),
-            Command::Undo => self.annot_edit(cx, |a, m| {
-                a.undo(m);
-            }),
-            Command::Redo => self.annot_edit(cx, |a, m| {
-                a.redo(m);
-            }),
+            Command::Undo => self.history_step(false, window, cx),
+            Command::Redo => self.history_step(true, window, cx),
             Command::Save => self.save_annotations(window, cx),
             Command::Sign => self.sign_start(window, cx),
             Command::SignatureRegister => self.sig_open_register(window, cx),
