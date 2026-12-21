@@ -595,4 +595,5 @@
 - Rust は `rust-toolchain.toml` の版が rustup で自動で選ばれる。GPUI のビルドには Xcode の Metal Toolchain が要る（CI は `xcodebuild -downloadComponent MetalToolchain`）。
 - PDF の外部確認は `pdfinfo`・`pdftotext`・`pdftoppm`（`brew install poppler`）。無くても通る。
 - 画面はこの Mac で直接開ける（`cargo run -p ppew-slides` など）。手動確認待ちのうち Mac の画面で済むものは、るりあと一緒にここで確かめられる。
-- [x] **PD-AC016-fonts** 文字の編集の書体: OS の TrueType から元の系統に近い物を選ぶ・書体の選択肢・「元のフォントではなく〇〇」（AC-016・017、D-140）。残り: Mac の明朝（.otf/.ttc）の埋め込み、目視・Acrobat は手動確認待ち｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore text_edit_picks system_fonts`
+- [x] **PD-AC016-cff** CFF（OpenType）・.ttc を CIDFontType0・FontFile3 で部分化して埋め込み、Mac のヒラギノ明朝を候補に（AC-016・017、D-141）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore text_edit_embeds_cff`
+- [x] **PD-AC016-fonts** 文字の編集の書体: OS の TrueType から元の系統に近い物を選ぶ・書体の選択肢・「元のフォントではなく〇〇」（AC-016・017、D-140）。残り: 目視・Acrobat は手動確認待ち｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore text_edit_picks system_fonts`

@@ -22,7 +22,9 @@ use lopdf::content::{Content, Operation};
 use lopdf::{Document, Object};
 
 use super::{EditUnit, TextBlock};
-use crate::font_embed::{EmbeddedFont, append_replacing, embed_subset, embed_weight};
+use crate::font_embed::{
+    EmbeddedFont, append_replacing, embed_subset, embed_subset_at, embed_weight,
+};
 use crate::load::{Limit, Limits, OpenError, guard, open_hayro, open_lopdf};
 use crate::save::SaveError;
 use crate::system_fonts::{self, Family, family_of};
@@ -787,11 +789,11 @@ fn edit_inner(
     };
     let mut system = None;
     for f in wanted {
-        let Some((bytes, real_bold, real_italic)) = f.load(bold, italic) else {
+        let Some((bytes, face, real_bold, real_italic)) = f.load(bold, italic) else {
             continue;
         };
         let name = f.ps_name(real_bold, real_italic);
-        if let Ok(e) = embed_subset(&bytes, &name, shown) {
+        if let Ok(e) = embed_subset_at(&bytes, face, &name, shown) {
             system = Some((e, f.label.to_string(), real_italic));
             break;
         }

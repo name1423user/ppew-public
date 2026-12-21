@@ -506,11 +506,16 @@ AC-028（全ページ表示で 500MB 以下）から逆に決める（空の画�
 - 捨てた案: 一部合格3件を直してから版を上げる（Writer への着手が遅れる。直す対象は ROADMAP に残す）。
 - 覆すとき: 3件を直したとき、または性能を計測したときに版と判定を更新する。
 
+## D-141 CFF（OpenType）・.ttc の埋め込み: 既存の subsetter で部分化し CIDFontType0・FontFile3 で入れる（仮決め（自走）、2026-12-21、PD-AC016-cff。AC-016・017）
+- 決めたこと: 依存は足さない（`subsetter` 0.2.6 が CFF と .ttc の番号指定に対応）。`font_embed::embed_subset_at(font, 番号, 名前, 文字)` が TrueType・OpenType/CFF（OTTO）・.ttc を受け、CFF は `CIDFontType0`＋`FontFile3 /OpenType`（CIDToGIDMap なし。CID＝部分化後のグリフ ID）で埋め込む。TrueType は従来どおり。`system_fonts` の候補に Mac の `/System/Library/Fonts/ヒラギノ明朝 ProN.ttc`（通常=0番 W3、太字=2番 W6、斜体は無く傾けて作る）を足した（決まった名前のみ・フォルダは走査しない）。順は Times New Roman・Georgia の後ろ（英数字だけなら従来の書体、日本語が混ざるとヒラギノ明朝）。
+- 限界: CFF2・可変 CFF は断る（`SaveError::Font`）。縦書きは別。Acrobat の目視は手動確認待ち。
+- 覆すとき: 候補に Yu Mincho など他の Mac の書体を足す。
+
 ## D-140 文字の編集の書体: OS の TrueType フォントを決まった名前だけ読んで系統に合わせる（仮決め（自走）、2026-12-21、PD-AC016-fonts。AC-016・017）
 - 決めたこと: 依存・フォントの同梱を足さず、`ppew-pdfcore::system_fonts` が決まった名前のファイル（Mac: Times New Roman・Georgia、Windows: 游明朝・Times New Roman・Georgia。フォルダは走査しない・32MiB まで・TrueType のみ）を読む。元のフォントの名前と Flags から系統（明朝/セリフ か ゴシック）を推し、`FontChoice::Auto` は元がセリフなら全文字が入る OS のセリフ体、無ければ Noto Sans JP。`FontChoice::System(i)` で書体を選べる（画面の一覧は `font_choices()`）。選んだ書体に無い文字（日本語など）が混ざると Noto Sans JP に戻る。太字・斜体は元に合わせ、書体に太字・斜体のファイルがあればそれを使う。通知は「元のフォントではなく〇〇」（〇〇は実際に使った書体）。
 - 根拠: Mac の日本語の明朝（ヒラギノ明朝など）は .otf/.ttc で、いまの埋め込み（TrueType の glyf）に載せられない。CFF・ttc の対応は別の手順。
 - 限界: 日本語の明朝が使えるのは Windows の游明朝だけ。Mac では英数字のセリフ体まで。画面の目視と Acrobat は手動確認待ち。
-- 覆すとき: CFF・ttc の埋め込みを足したら候補にヒラギノ明朝などを足す。
+- 覆すとき: CFF・ttc の埋め込みを足したら候補にヒラギノ明朝などを足す（D-141 で対応済み）。
 
 ## D-139 ファイル全体を書き換える操作の元に戻す: 前後のバイト列のスナップショット（仮決め（自走）、2026-12-21、PD-AC023-rest）
 - 決めたこと: ページ操作（回転・削除・並べ替え・挿入）・文字の編集・OCR・署名（署名画像の配置を含む）は、ファイルを書き直す操作なので、`ppew_pdfcore::snapshot::FileHistory`（操作の前後のバイト列を一本の鎖で持つ）で戻す。注釈・フォームの `edit::History` はそのまま。⌘Z は注釈・記入の履歴を先に使い、無ければファイルの鎖を使う（`PdfApp::history_step`）。

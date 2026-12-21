@@ -1,8 +1,8 @@
 //! OS にあるフォントから、元のフォントの系統（明朝／ゴシック）に近い物を選ぶ（AC-016・AC-017、D-140）。
 //! 読むのは下の決まった名前のファイルだけ（フォルダを走査しない・ネットワークなし）。TrueType（.ttf）だけを使い、
-//! OpenType(CFF)・コレクション（.ttc）は埋め込めないので候補に入れない。
-//! 限界（shortcut）: 候補は Mac の Times New Roman・Georgia と Windows の游明朝・Times New Roman・Georgia。日本語の明朝は
-//! Windows の游明朝だけ（Mac の標準の明朝は .otf/.ttc）。増やすときは `CANDIDATES` に足す。
+//! TrueType・OpenType/CFF・コレクション（.ttc。番号で1書体、D-141）を使う。
+//! 限界（shortcut）: 候補は Mac のヒラギノ明朝 ProN・Times New Roman・Georgia と Windows の游明朝・Times New Roman・Georgia。
+//! 増やすときは `CANDIDATES` に足す。
 
 use std::path::PathBuf;
 
@@ -22,9 +22,11 @@ pub struct SystemFont {
     pub family: Family,
     /// 通常・太字・斜体・太字斜体のファイル（無い物は `None`）。
     files: [Option<PathBuf>; 4],
+    /// 各ファイルの .ttc の中の書体の番号（.ttc でなければ 0）。
+    faces: [u32; 4],
 }
 
-type Candidate = (&'static str, Family, [&'static str; 4]);
+type Candidate = (&'static str, Family, [&'static str; 4], [u32; 4]);
 
 #[cfg(target_os = "macos")]
 const CANDIDATES: &[Candidate] = &[
@@ -37,6 +39,7 @@ const CANDIDATES: &[Candidate] = &[
             "/System/Library/Fonts/Supplemental/Times New Roman Italic.ttf",
             "/System/Library/Fonts/Supplemental/Times New Roman Bold Italic.ttf",
         ],
+        [0; 4],
     ),
     (
         "Georgia",
@@ -47,6 +50,19 @@ const CANDIDATES: &[Candidate] = &[
             "/System/Library/Fonts/Supplemental/Georgia Italic.ttf",
             "/System/Library/Fonts/Supplemental/Georgia Bold Italic.ttf",
         ],
+        [0; 4],
+    ),
+    // W3 は 0 番、W6（太字）は 2 番。斜体は無い（傾けて作る）。
+    (
+        "ヒラギノ明朝 ProN",
+        Family::Serif,
+        [
+            "/System/Library/Fonts/ヒラギノ明朝 ProN.ttc",
+            "/System/Library/Fonts/ヒラギノ明朝 ProN.ttc",
+            "",
+            "",
+        ],
+        [0, 2, 0, 0],
     ),
 ];
 
@@ -61,6 +77,7 @@ const CANDIDATES: &[Candidate] = &[
             "",
             "",
         ],
+        [0; 4],
     ),
     (
         "Times New Roman",
@@ -71,6 +88,7 @@ const CANDIDATES: &[Candidate] = &[
             "C:\\Windows\\Fonts\\timesi.ttf",
             "C:\\Windows\\Fonts\\timesbi.ttf",
         ],
+        [0; 4],
     ),
     (
         "Georgia",
@@ -81,6 +99,7 @@ const CANDIDATES: &[Candidate] = &[
             "C:\\Windows\\Fonts\\georgiai.ttf",
             "C:\\Windows\\Fonts\\georgiaz.ttf",
         ],
+        [0; 4],
     ),
 ];
 
@@ -92,13 +111,14 @@ const MAX_BYTES: u64 = 32 * 1024 * 1024;
 
 fn candidates_found(list: &[Candidate]) -> Vec<SystemFont> {
     list.iter()
-        .filter_map(|&(label, family, files)| {
+        .filter_map(|&(label, family, files, faces)| {
             let files =
                 files.map(|f| Some(PathBuf::from(f)).filter(|p| !f.is_empty() && p.is_file()));
             files[0].is_some().then_some(SystemFont {
                 label,
                 family,
                 files,
+                faces,
             })
         })
         .collect()
@@ -129,21 +149,22 @@ pub fn family_of(base_font: &str, flags: i64) -> Family {
 }
 
 impl SystemFont {
-    /// 太字・斜体に合うファイルの中身と、そのファイルが本当に太字・斜体かの（太字, 斜体）。
-    /// 合うファイルが無ければ通常のファイル（太字・斜体は反映されない）。読めない・大きすぎる・TrueType でないときは `None`。
-    pub fn load(&self, bold: bool, italic: bool) -> Option<(Vec<u8>, bool, bool)> {
+    /// 太字・斜体に合うファイルの中身・.ttc の中の書体の番号と、そのファイルが本当に太字・斜体かの（太字, 斜体）。
+    /// 合うファイルが無ければ通常のファイル（太字・斜体は反映されない）。読めない・大きすぎる・フォントでないときは `None`。
+    pub fn load(&self, bold: bool, italic: bool) -> Option<(Vec<u8>, u32, bool, bool)> {
         let i = usize::from(bold) + 2 * usize::from(italic);
-        let (path, real) = match &self.files[i] {
-            Some(p) => (p, (bold, italic)),
-            None => (self.files[0].as_ref()?, (false, false)),
+        let (path, face, real) = match &self.files[i] {
+            Some(p) => (p, self.faces[i], (bold, italic)),
+            None => (self.files[0].as_ref()?, self.faces[0], (false, false)),
         };
         if std::fs::metadata(path).ok()?.len() > MAX_BYTES {
             return None;
         }
         let bytes = std::fs::read(path).ok()?;
-        bytes
-            .starts_with(&[0, 1, 0, 0])
-            .then_some((bytes, real.0, real.1))
+        let ok = [&[0u8, 1, 0, 0][..], b"OTTO", b"ttcf"]
+            .iter()
+            .any(|m| bytes.starts_with(m));
+        ok.then_some((bytes, face, real.0, real.1))
     }
 
     /// PDF の PostScript 名に使える名前（英数字と `-`）。
@@ -185,12 +206,18 @@ mod tests {
 
     #[test]
     fn missing_files_are_not_candidates_and_names_are_safe() {
-        let none: &[Candidate] = &[("X", Family::Serif, ["/nonexistent/a.ttf", "", "", ""])];
+        let none: &[Candidate] = &[(
+            "X",
+            Family::Serif,
+            ["/nonexistent/a.ttf", "", "", ""],
+            [0; 4],
+        )];
         assert!(candidates_found(none).is_empty());
         let f = SystemFont {
             label: "Times",
             family: Family::Serif,
             files: [None, None, None, None],
+            faces: [0; 4],
         };
         assert_eq!(f.ps_name(true, true), "Times-BoldItalic");
         assert!(f.load(false, false).is_none());

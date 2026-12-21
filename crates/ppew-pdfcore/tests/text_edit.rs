@@ -699,3 +699,51 @@ fn text_edit_picks_an_installed_serif_font_or_falls_back_to_noto() {
         "Noto Sans JP"
     );
 }
+
+/// Mac の日本語明朝（.ttc の OpenType/CFF）が、元が明朝のとき選ばれ、CID(CFF)として埋め込まれる（D-141）。
+/// 無い環境（Windows・CI の Linux など）は飛ばす。
+#[test]
+fn text_edit_embeds_cff_collection_font_when_installed() {
+    use ppew_pdfcore::system_fonts::available;
+    use ppew_pdfcore::text_edit::{
+        EditResult, FontChoice, TextStyle, edit_block_with_font, font_choices,
+    };
+    let Some(i) = available().iter().position(|f| f.label.contains("明朝")) else {
+        eprintln!("日本語の明朝が無いので飛ばす");
+        return;
+    };
+    assert!(font_choices().len() > i);
+    let original = fx::page_with(
+        "BT /F1 12 Tf 72 700 Td (hello hello hello) Tj ET",
+        "/Type /Font /Subtype /Type1 /BaseFont /Times-Roman",
+        "",
+    );
+    let block = blocks(&original)[0].clone();
+    for choice in [FontChoice::Auto, FontChoice::System(i)] {
+        let EditResult::Applied(o) = edit_block_with_font(
+            &original,
+            0,
+            &block,
+            "日本語の明朝",
+            TextStyle::default(),
+            choice,
+            &Limits::default(),
+        )
+        .unwrap() else {
+            panic!("overflow")
+        };
+        assert!(o.font.contains("明朝"), "{}", o.font);
+        assert!(o.bytes.len() < original.len() + 400_000, "部分化されている");
+        assert_eq!(texts(&blocks(&o.bytes)[0]), ["日本語の明朝"]);
+        let path = format!("{}/cff_mincho_{i}.pdf", env!("CARGO_TARGET_TMPDIR"));
+        std::fs::write(&path, &o.bytes).unwrap();
+        let p = std::path::Path::new(&path);
+        if let Some(t) = fx::pdftotext(p) {
+            assert!(t.contains("日本語の明朝"), "{t}");
+        }
+        if let Ok(out) = std::process::Command::new("pdffonts").arg(p).output() {
+            let t = String::from_utf8_lossy(&out.stdout);
+            assert!(t.contains("CID Type 0C"), "{t}");
+        }
+    }
+}
