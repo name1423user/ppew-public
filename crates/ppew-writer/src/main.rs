@@ -3,23 +3,33 @@
 // 配布版を Windows でダブルクリックしたとき、黒いコンソール窓を出さない。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autosave;
+mod external_change;
+mod notices;
+mod open_files;
 mod outline;
 mod page_view;
+mod pdf_export;
 mod text_input;
 mod ui_layout;
 
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
     KeyDownEvent, PathPromptOptions, Pixels, ScrollHandle, TitlebarOptions, UTF16Selection, Window,
     WindowBounds, WindowOptions, canvas, div, prelude::*, px, rgb, size,
 };
+use ppew_core::layout::FontSystem;
 use ppew_ui::canvas::paint::{FontRegistry, PreparedSlide, paint_slide};
-use ppew_ui::{button, panel, theme};
-use ppew_wml::docx::load_docx;
+use ppew_ui::{button, notice, panel, theme};
+
+use autosave::Autosave;
+use external_change::Choice;
+use notices::Notices;
 
 use outline::{Heading, headings};
 use page_view::{PAGE_GAP, PageView};
@@ -32,7 +42,12 @@ const DEFAULT_SIZE: (f32, f32) = (1280., 800.);
 
 /// 開いている文書。ページの描画準備は1ページ目から、1フレームに1ページずつ（入力を止めない）。
 struct Open {
-    path: Option<PathBuf>,
+    save: Autosave,
+    notices: Notices,
+    /// 通知バーの「閉じる」で隠した。
+    notices_hidden: bool,
+    /// 保存・書き出しの結果の一言。
+    message: Option<String>,
     headings: Vec<Heading>,
     view: PageView,
     prepared: Vec<Option<Arc<PreparedSlide>>>,
@@ -42,11 +57,14 @@ struct Open {
 }
 
 impl Open {
-    fn new(path: Option<PathBuf>, input: TextInput) -> Self {
+    fn new(save: Autosave, notices: Notices, input: TextInput) -> Self {
         let doc = input.editor().document();
         let view = PageView::new(doc);
         Self {
-            path,
+            save,
+            notices,
+            notices_hidden: false,
+            message: None,
             headings: headings(doc),
             prepared: vec![None; view.page_count()],
             view,
@@ -80,12 +98,21 @@ struct WriterApp {
     focus: FocusHandle,
     /// 文書を開いたら、次の描画で本文に焦点を移す。
     need_focus: bool,
+    /// 保存していない変更を捨てて開くかを聞いている先。
+    pending_open: Option<PathBuf>,
 }
 
 impl WriterApp {
-    fn new(cx: &mut Context<Self>, blank: bool) -> Self {
-        Self {
-            open: blank.then(|| Open::new(None, TextInput::new_blank())),
+    fn new(cx: &mut Context<Self>, blank: bool, path: Option<PathBuf>) -> Self {
+        let mut app = Self {
+            open: blank.then(|| {
+                Open::new(
+                    Autosave::new_document(),
+                    Notices::default(),
+                    TextInput::new_blank(),
+                )
+            }),
+            pending_open: None,
             need_focus: blank,
             focus: cx.focus_handle(),
             recent: vec![],
@@ -94,17 +121,62 @@ impl WriterApp {
             right_open: false,
             registry: FontRegistry::default(),
             scroll: ScrollHandle::new(),
+        };
+        if let Some(p) = path {
+            app.load(p, cx);
+        }
+        // 外での変更の見張り（1秒ごと）と自動保存（手が止まって2秒後）。
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(autosave::POLL).await;
+                if this.update(cx, |v, cx| v.tick(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        app
+    }
+
+    /// 1秒ごと。外での変更を見て、自動保存の時なら書く。
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        let Some(o) = self.open.as_mut() else {
+            return;
+        };
+        let mut changed = o.save.poll();
+        if o.save.due(o.input.rev, Instant::now()) {
+            o.message = o.save.save(o.input.editor(), o.input.rev).err();
+            changed = true;
+        }
+        if changed {
+            cx.notify();
         }
     }
 
+    /// 開く。保存していない変更があれば先に聞く（捨てるまで開かない）。
     fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        match load_docx(&path) {
-            Ok(doc) => {
+        let dirty = self
+            .open
+            .as_ref()
+            .is_some_and(|o| external_change::ask_before_leaving(o.save.dirty(o.input.rev)));
+        if dirty {
+            self.pending_open = Some(path);
+            cx.notify();
+        } else {
+            self.load(path, cx);
+        }
+    }
+
+    fn load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.pending_open = None;
+        match Autosave::open_docx(path.clone()) {
+            Ok((doc, save)) => {
+                let notices = Notices::for_document(&doc, &mut FontSystem::new());
                 self.recent.retain(|p| p != &path);
                 self.recent.insert(0, path.clone());
                 self.recent.truncate(10);
                 self.error = None;
-                self.open = Some(Open::new(Some(path), TextInput::new(doc, false)));
+                self.open = Some(Open::new(save, notices, TextInput::new(doc, false)));
                 self.need_focus = true;
             }
             Err(e) => self.error = Some(format!("開けませんでした: {e}")),
@@ -130,17 +202,188 @@ impl WriterApp {
         .detach();
     }
 
+    /// ⌘S。保存先が無ければ別名で保存に回す。
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(o) = self.open.as_mut() else {
+            return;
+        };
+        if o.save.path().is_none() {
+            return self.save_as(window, cx);
+        }
+        o.message = o.save.save(o.input.editor(), o.input.rev).err();
+        cx.notify();
+    }
+
+    // mutants: untested — 保存先の選択画面（prompt_for_new_path）の結果を Autosave::save_as に渡すだけ
+    fn save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(o) = self.open.as_ref() else {
+            return;
+        };
+        let name = o.save.path().and_then(|p| p.file_name()).map_or_else(
+            || "無題.docx".to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let rx = cx.prompt_for_new_path(&home_dir(), Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(mut path))) = rx.await {
+                if path.extension().is_none() {
+                    path.set_extension("docx");
+                }
+                let _ = this.update(cx, |v, cx| {
+                    if let Some(o) = v.open.as_mut() {
+                        o.message = o.save.save_as(path, o.input.editor(), o.input.rev).err();
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    // mutants: untested — 保存先の選択画面の結果を pdf_export::export に渡すだけ（書き出しは pdf_export でテスト済み）
+    fn export_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(o) = self.open.as_ref() else {
+            return;
+        };
+        let name = pdf_export::default_name(o.save.path());
+        let rx = cx.prompt_for_new_path(&home_dir(), Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(mut path))) = rx.await {
+                if path.extension().is_none() {
+                    path.set_extension("pdf");
+                }
+                let _ = this.update(cx, |v, cx| {
+                    if let Some(o) = v.open.as_mut() {
+                        o.message = pdf_export::export(&o.view, &path).err();
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// 外での変更の3択。
+    fn choose(&mut self, c: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        match c {
+            Choice::Reload => {
+                if let Some(p) = self
+                    .open
+                    .as_ref()
+                    .and_then(|o| o.save.path().map(PathBuf::from))
+                {
+                    self.pending_open = None;
+                    self.load(p, cx);
+                }
+            }
+            Choice::Overwrite => {
+                if let Some(o) = self.open.as_mut() {
+                    o.save.accept_overwrite();
+                    o.message = o.save.save(o.input.editor(), o.input.rev).err();
+                }
+            }
+            Choice::SaveAs => self.save_as(window, cx),
+        }
+        cx.notify();
+    }
+
+    /// 通知バー（外での変更・開く前の確認・保存の結果・無いフォントなど）。
+    fn bars(&self, cx: &mut Context<Self>) -> Vec<gpui::Div> {
+        let mut bars = vec![];
+        let Some(o) = self.open.as_ref() else {
+            return bars;
+        };
+        if let Some(p) = &self.pending_open {
+            let p2 = p.clone();
+            bars.push(
+                notice::bar()
+                    .child(notice::body(external_change::CLOSE_ASK))
+                    .child(
+                        notice::close_button("ask-discard", "保存せずに開く")
+                            .on_click(cx.listener(move |v, _, _, cx| v.load(p2.clone(), cx))),
+                    )
+                    .child(
+                        notice::close_button("ask-cancel", external_change::CANCEL).on_click(
+                            cx.listener(|v, _, _, cx| {
+                                v.pending_open = None;
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            );
+        }
+        let ext = o.save.external();
+        if let Some(m) = ext.message() {
+            let mut bar = notice::bar().child(notice::body(m));
+            for (i, (c, label)) in external_change::choices(ext).into_iter().enumerate() {
+                bar = bar.child(
+                    notice::close_button(("ext", i), label)
+                        .on_click(cx.listener(move |v, _, w, cx| v.choose(c, w, cx))),
+                );
+            }
+            bars.push(bar);
+        }
+        if let Some(m) = &o.message {
+            bars.push(
+                notice::bar()
+                    .text_color(theme::ERROR)
+                    .child(notice::body(notice::text(m, true)))
+                    .child(
+                        notice::close_button("msg-close", "閉じる").on_click(cx.listener(
+                            |v, _, _, cx| {
+                                if let Some(o) = v.open.as_mut() {
+                                    o.message = None;
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
+        }
+        if !o.notices_hidden {
+            let lines = o.notices.lines();
+            if !lines.is_empty() {
+                let mut bar = notice::bar().child(notice::body(lines.join(" ／ ")));
+                if !o.notices.external.is_empty() && o.notices.readable_targets().is_empty() {
+                    // 確認した後に読み込む処理は未実装。確認の印だけ付ける（読み取りは0件のまま）。
+                    bar = bar.child(
+                        notice::close_button("ext-confirm", notices::READ_EXTERNAL).on_click(
+                            cx.listener(|v, _, _, cx| {
+                                if let Some(o) = v.open.as_mut() {
+                                    o.notices.confirm_external();
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                }
+                bars.push(
+                    bar.child(notice::close_button("notices-close", "閉じる").on_click(
+                        cx.listener(|v, _, _, cx| {
+                            if let Some(o) = v.open.as_mut() {
+                                o.notices_hidden = true;
+                            }
+                            cx.notify();
+                        }),
+                    )),
+                );
+            }
+        }
+        bars
+    }
+
     /// 文書を変える操作を1つ行い、組み直しを頼む。
     fn act(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TextInput)) {
         if let Some(o) = self.open.as_mut() {
             f(&mut o.input);
+            o.save.edited(o.input.rev, Instant::now());
             o.refresh();
             cx.notify();
         }
     }
 
     // mutants: untested — キー名を text_input の操作に渡すだけ（操作の決まりは text_input でテスト済み）
-    fn key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.open.is_none() {
             return;
         }
@@ -149,7 +392,9 @@ impl WriterApp {
         let key = e.keystroke.key.as_str();
         if m.secondary(cx) {
             match key {
-                "n" => open_window(cx, true),
+                "n" => open_window(cx, true, None),
+                "s" if shift => self.save_as(window, cx),
+                "s" => self.save(window, cx),
                 "a" => self.act(cx, |t| t.key(Key::SelectAll, false)),
                 "z" if shift => self.act(cx, TextInput::redo),
                 "z" => self.act(cx, TextInput::undo),
@@ -226,7 +471,11 @@ impl WriterApp {
                 panel::row()
                     .child(panel::button("new", "新しい文書").on_click(cx.listener(
                         |v, _, _, cx| {
-                            v.open = Some(Open::new(None, TextInput::new_blank()));
+                            v.open = Some(Open::new(
+                                Autosave::new_document(),
+                                Notices::default(),
+                                TextInput::new_blank(),
+                            ));
                             v.need_focus = true;
                             cx.notify();
                         },
@@ -354,8 +603,11 @@ impl WriterApp {
             h.block + 1,
             h.offset
         );
-        if o.input.editor().is_modified() {
-            s.push_str(" ・ 変更あり");
+        s.push_str(" ・ ");
+        s.push_str(o.save.status(o.input.rev).label());
+        if let Some(why) = o.save.stopped().filter(|w| *w != autosave::MSG_NO_PATH) {
+            s.push_str(" ・ ");
+            s.push_str(why);
         }
         if let Some(n) = &o.input.notice {
             s.push_str(" ・ ");
@@ -370,7 +622,7 @@ impl WriterApp {
         let title = self
             .open
             .as_ref()
-            .and_then(|o| o.path.as_ref())
+            .and_then(|o| o.save.path())
             .and_then(|p| p.file_name())
             .map_or_else(|| "無題".to_string(), |n| n.to_string_lossy().into_owned());
         let toolbar = panel::row()
@@ -412,6 +664,13 @@ impl WriterApp {
                 panel::button("tb-redo", "やり直す")
                     .on_click(cx.listener(|v, _, _, cx| v.act(cx, TextInput::redo))),
             )
+            .child(
+                panel::button("tb-save", "保存").on_click(cx.listener(|v, _, w, cx| v.save(w, cx))),
+            )
+            .child(
+                panel::button("tb-pdf", "PDF")
+                    .on_click(cx.listener(|v, _, w, cx| v.export_pdf(w, cx))),
+            )
             .child(div().text_color(theme::TEXT_MUTED).child(title));
         let mut body = div().flex().flex_1().min_h_0();
         if panes.outline {
@@ -445,6 +704,7 @@ impl WriterApp {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .child(toolbar)
+            .children(self.bars(cx))
             .child(body)
             .child(
                 // 打った文字と IME をこのビューへ回す。
@@ -490,7 +750,7 @@ impl Render for WriterApp {
 }
 
 /// 文書を持たない起動画面、または空の新しい文書（⌘N）のウィンドウを開く。
-fn open_window(cx: &mut App, blank: bool) {
+fn open_window(cx: &mut App, blank: bool, path: Option<PathBuf>) {
     let screen = cx
         .primary_display()
         .map(|d| d.visible_bounds().size)
@@ -508,7 +768,7 @@ fn open_window(cx: &mut App, blank: bool) {
             }),
             ..Default::default()
         },
-        |_, cx| cx.new(|cx| WriterApp::new(cx, blank)),
+        |_, cx| cx.new(|cx| WriterApp::new(cx, blank, path)),
     );
     if let Err(error) = opened {
         eprintln!("ウィンドウを開けませんでした: {error:#}");
@@ -516,10 +776,66 @@ fn open_window(cx: &mut App, blank: bool) {
     }
 }
 
+fn home_dir() -> PathBuf {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .unwrap_or_default()
+}
+
+/// OS から開くよう頼まれたファイル（Finder のダブルクリック）。起動の前に来た分は溜めておく。
+#[derive(Default)]
+struct OpenQueue {
+    cx: Option<gpui::AsyncApp>,
+    pending: Vec<PathBuf>,
+}
+
+// mutants: untested — GPUI のアプリの配線（ウィンドウなしでは試せない）。URL の選別は open_files、控えの片付けは prune_expired でテスト済み
 fn main() {
     ppew_ui::crash::install_panic_hook();
-    gpui_platform::application().run(|cx: &mut App| {
-        open_window(cx, false);
+    let queue = std::rc::Rc::new(std::cell::RefCell::new(OpenQueue::default()));
+    let app = gpui_platform::application();
+    let q = queue.clone();
+    app.on_open_urls(move |urls| {
+        let paths = open_files::paths_from_urls(&urls);
+        let mut q = q.borrow_mut();
+        match q.cx.clone() {
+            // 呼び出し元がアプリを借りている最中かもしれないので、次の機会に開く。
+            Some(cx) => cx
+                .spawn(async move |cx| {
+                    cx.update(|cx| {
+                        paths
+                            .into_iter()
+                            .for_each(|p| open_window(cx, false, Some(p)))
+                    })
+                })
+                .detach(),
+            None => q.pending.extend(paths),
+        }
+    });
+    // 30日より古い控えを消す。起動を待たせないよう裏で。
+    std::thread::spawn(|| {
+        let Some(dir) = autosave::backup_dir() else {
+            return;
+        };
+        if let Err(e) = autosave::prune_expired(&dir, std::time::SystemTime::now())
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("古い控えを消せませんでした: {e}");
+        }
+    });
+    app.run(move |cx: &mut App| {
+        let pending = {
+            let mut q = queue.borrow_mut();
+            q.cx = Some(cx.to_async());
+            std::mem::take(&mut q.pending)
+        };
+        let arg = std::env::args_os().nth(1).map(PathBuf::from);
+        if pending.is_empty() || arg.is_some() {
+            open_window(cx, false, arg);
+        }
+        for p in pending {
+            open_window(cx, false, Some(p));
+        }
         // 最後のウィンドウを閉じたら終了する。
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
