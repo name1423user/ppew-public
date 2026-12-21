@@ -150,3 +150,74 @@ fn layout_body_uses_section_vertical_distance_and_figures() {
     assert_eq!(b.header_footers[0].scope, HeaderFooterScope::First);
     assert_eq!(b.header_footers[1].scope, HeaderFooterScope::Default);
 }
+
+fn glyph_items(d: &Document, vertical: bool) -> Vec<DisplayItem> {
+    use ppew_wml::page_display::layout_body_with;
+    let body = layout_body_with(d, vertical);
+    page_display(&body, &paginate_body(&body)[0]).items
+}
+
+#[test]
+fn run_size_and_color_reach_display_items() {
+    use ppew_core::model::Color;
+    let mut d = doc(&[""]);
+    d.body = vec![Block::Paragraph(Paragraph {
+        runs: vec![
+            Run {
+                text: "あ".into(),
+                ..Default::default()
+            },
+            Run {
+                text: "い".into(),
+                size: Some(40),
+                color: Some("FF0000".into()),
+                font: Some("MS Mincho".into()),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    })];
+    let g: Vec<(f32, Color, f32)> = glyph_items(&d, false)
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::Glyphs {
+                size,
+                color,
+                glyphs,
+                ..
+            } => Some((*size, *color, glyphs[0].advance)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        g,
+        [
+            (10.0, Color::BLACK, 10.0),
+            (20.0, Color::rgb(255, 0, 0), 20.0)
+        ]
+    );
+}
+
+#[test]
+fn vertical_rotates_ascii_and_keeps_kana_upright() {
+    let items = glyph_items(&doc(&["あAB。"]), true);
+    let texts: Vec<&str> = items
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::Glyphs { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["あ", "AB", "。"]);
+    let rot: Vec<&[f32; 6]> = items
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::PushTransform(a) => Some(&a.0),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rot.len(), 1);
+    // 90 度回転、開始位置は「あ」1字分（10pt）下
+    assert_eq!(rot[0][..4], [0.0, 1.0, -1.0, 0.0]);
+    assert_eq!(rot[0][5], 72.0 + 10.0);
+}

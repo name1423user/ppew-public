@@ -81,20 +81,32 @@ pub fn segments(p: &Paragraph, view: RevisionView) -> Vec<Segment> {
 
 /// 配置用: 表示の文字列のラン（元の太字・斜体を引き継ぐ。削除された文字は書式なし）と、バイトごとの種類。
 pub fn view_runs(p: &Paragraph, view: RevisionView) -> (Vec<Run>, Vec<SegKind>) {
-    let fmt: Vec<(bool, bool)> = p
+    let fmt: Vec<&Run> = p
         .runs
         .iter()
-        .flat_map(|r| r.text.chars().map(|_| (r.bold, r.italic)))
+        .flat_map(|r| r.text.chars().map(move |_| r))
         .collect();
     let (mut runs, mut kinds): (Vec<Run>, Vec<SegKind>) = (vec![], vec![]);
     for (c, kind, orig) in view_chars(p, view) {
-        let (bold, italic) = orig.and_then(|i| fmt.get(i).copied()).unwrap_or_default();
+        let src = orig.and_then(|i| fmt.get(i).copied());
+        let same = |r: &Run, s: Option<&Run>| match s {
+            Some(s) => {
+                (r.bold, r.italic, &r.font, r.size, &r.color)
+                    == (s.bold, s.italic, &s.font, s.size, &s.color)
+            }
+            None => {
+                (r.bold, r.italic, &r.font, r.size, &r.color) == (false, false, &None, None, &None)
+            }
+        };
         match runs.last_mut() {
-            Some(r) if (r.bold, r.italic) == (bold, italic) => r.text.push(c),
+            Some(r) if same(r, src) => r.text.push(c),
             _ => runs.push(Run {
                 text: c.to_string(),
-                bold,
-                italic,
+                bold: src.is_some_and(|s| s.bold),
+                italic: src.is_some_and(|s| s.italic),
+                font: src.and_then(|s| s.font.clone()),
+                size: src.and_then(|s| s.size),
+                color: src.and_then(|s| s.color.clone()),
                 ..Default::default()
             }),
         }
