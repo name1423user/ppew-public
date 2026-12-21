@@ -3,6 +3,7 @@
 いまの位置と次の順は `docs/HANDOFF.md`（30行以内）。ここは**増えていく一覧**で、足すのはこのファイル（2026-12-12 に HANDOFF.md から分けた）。手動確認待ちは `docs/PROGRESS.md`。古い記録は `docs/archive/`。
 
 ## 待っていること
+- **Writer の見本（待たない。G-14）:** `~/ppew-fixtures/writer/` に .docx 10個（変更履歴・コメント・目次・フィールド・脚注を含む）・30pages.docx・各見本の Word の改ページ位置（ページ数と各ページ先頭の段落番号と行）・.doc 3・.docm 2・.rtf 2・.txt（UTF-8 と Shift_JIS）・.md 3・縦書きの .docx。無い間は自作の見本で進める。
 - **コメントの位置（2026-12-09）:** PowerPoint の実物は `p188:pos` を持たず、単位は不明のまま。書いた .pptx を PowerPoint で開いて修復の案内が出ないか（空の cmLst を残す場合も）は手動確認待ち。
 - **PDF の見本（2026-12-08、待たずに自作の見本で仮の判定）:** `~/forma-fixtures/pdf/` に、PDF 10個（文字・スキャン・フォーム付き・署名付きを含む）、100pages.pdf、日本語のスキャン PDF 3個、POC-003 の見本5個。Windows の文字認識は CI で動作を確認済み。日本語の精度は言語パックのある実機で要確認。
 - **見本はそろった（2026-12-03、Mac の Excel・PowerPoint で保存、中身は架空）。置き場所は `~/forma-fixtures/`（`PPEW_FIXTURES=~/forma-fixtures`。作者欄に本名が入るのでリポジトリに入れない）。**

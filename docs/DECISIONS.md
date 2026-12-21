@@ -527,3 +527,9 @@ AC-028（全ページ表示で 500MB 以下）から逆に決める（空の画�
 - 捨てた案: 逆操作を操作ごとに作る（ページ操作は PageDoc の組み直しなので、前後のバイト列のほうが確実）、差分で持つ（実装が重い）。
 - 覆すとき: 上限が足りない・遅いとき（`snapshot::MAX_BYTES`）。
 
+
+## D-142 Writer の土台: 版・ページ割り・読み書きの場所（仮決め（自走）、2026-12-21、WR-M0-1a〜1c・M0-2）
+- 版（G-11=A、WD-01）: PLAN の 0.1.0〜1.0.0 は使わず、Writer の各区切りは「次の小さい番号」、MVP で真ん中の番号。G-10 は PDF 先行（D-110）で Sheets の ⏸ SH-M5-7 だけ残るので、着手してよいと仮決め。
+- ページ割りは `crates/ppew-wml/src/pagination/`、parley を直接使い、ppew-core は変えない（G-20=A、WD-02〜04）。render の持ち場に pagination を足した。
+- .docx の読みは ppew-wml（quick-xml と `ppew_core::package`、自前の上限）、保存は ppew-ooxml の `save_unchanged_to_vec`・`save_with_changes_to_vec`・`save_with_parts_to_vec`。ppew-ooxml の公開 API は変えない（WD-05）。
+- 外部の画像・テンプレート・フィールドの外部参照は確認なしに読まない。ブランチは `claude/<手順ID>`、bin は `writer-bench-open`、テストと期待値は `crates/ppew-wml/tests/`。

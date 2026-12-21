@@ -5061,6 +5061,7 @@ version = "1.6.8"
 dependencies = [
  "ppew-core",
  "ppew-ooxml",
+ "quick-xml 0.41.0",
 ]
 
 [[package]]

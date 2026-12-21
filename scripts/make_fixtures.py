@@ -1656,7 +1656,46 @@ def hidden_tabs():
             z.writestr(zipfile.ZipInfo(k, (2024, 1, 1, 0, 0, 0)), v, zipfile.ZIP_DEFLATED)
 
 
-ALL = {"basic": basic, "charts": charts, "many_slides": many_slides, "fidelity": fidelity, "animation": animation, "animation_effects": animation_effects, "animation_triggers": animation_triggers, "transitions": transitions, "notes": notes, "comments": comments, "comments_legacy": comments_legacy, "media_embedded": media_embedded, "media_external": media_external, "calc_basic": calc_basic, "calc_special": calc_special, "preserve_parts": preserve_parts, "style_basic": style_basic, "style_fonts": style_fonts, "style_halfpt": style_halfpt, "cond_basic": cond_basic, "cond_unread": cond_unread, "cond_x14": cond_x14, "validation": validation, "print_setup": print_setup, "print_breaks": print_breaks, "mini_xls": mini_xls, "rows5000": rows5000, "freeze_panes": freeze_panes, "sheet_charts": sheet_charts, "pivot_basic": pivot_basic, "chart_edit": chart_edit, "sheet_ops": sheet_ops, "struct_save": struct_save, "hidden_tabs": hidden_tabs}
+def writer_basic():
+    """Writer 用: 段落とラン・見出しスタイル・入れ子の番号・ページをまたぐ表（見出し行の繰り返し）の .docx（zipfile で手組み）。"""
+    import zipfile
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    pk = "http://schemas.openxmlformats.org/package/2006/relationships"
+    hdr = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    ct = "application/vnd.openxmlformats-officedocument.wordprocessingml"
+
+    def p(text, style=None, num=None, bold=False):
+        ppr = (f'<w:pStyle w:val="{style}"/>' if style else "") + (f'<w:numPr><w:ilvl w:val="{num[1]}"/><w:numId w:val="{num[0]}"/></w:numPr>' if num else "")
+        rpr = "<w:rPr><w:b/></w:rPr>" if bold else ""
+        return f'<w:p><w:pPr>{ppr}</w:pPr><w:r>{rpr}<w:t xml:space="preserve">{text}</w:t></w:r></w:p>'
+
+    rows = '<w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc><w:p><w:r><w:t>項目</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>値</w:t></w:r></w:p></w:tc></w:tr>'
+    for i in range(80):
+        rows += f'<w:tr><w:tc><w:p><w:r><w:t>行{i + 1}</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>{i * 7}</w:t></w:r></w:p></w:tc></w:tr>'
+    body = (p("見出しの例", "Heading1") + p("本文の段落です。") + p("太字と", bold=True)
+            + '<w:p><w:r><w:t>通常</w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>斜体&amp;記号</w:t></w:r></w:p>'
+            + p("番号1", num=(1, 0)) + p("番号1-1", num=(1, 1)) + p("番号2", num=(1, 0))
+            + f'<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid>{rows}</w:tbl>'
+            + '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>')
+    lvl = lambda i, f: f'<w:lvl w:ilvl="{i}"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="{f}"/><w:lvlJc w:val="left"/></w:lvl>'
+    parts = {
+        "[Content_Types].xml": f'{hdr}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>'
+                               f'<Override PartName="/word/document.xml" ContentType="{ct}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="{ct}.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="{ct}.numbering+xml"/></Types>',
+        "_rels/.rels": f'{hdr}<Relationships xmlns="{pk}"><Relationship Id="rId1" Type="{rel}/officeDocument" Target="word/document.xml"/></Relationships>',
+        "word/_rels/document.xml.rels": f'{hdr}<Relationships xmlns="{pk}"><Relationship Id="rId1" Type="{rel}/styles" Target="styles.xml"/><Relationship Id="rId2" Type="{rel}/numbering" Target="numbering.xml"/></Relationships>',
+        "word/document.xml": f'{hdr}<w:document xmlns:w="{w}" xmlns:r="{rel}"><w:body>{body}</w:body></w:document>',
+        "word/styles.xml": f'{hdr}<w:styles xmlns:w="{w}"><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>'
+                           '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+                           '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style></w:styles>',
+        "word/numbering.xml": f'{hdr}<w:numbering xmlns:w="{w}"><w:abstractNum w:abstractNumId="0">{lvl(0, "%1.")}{lvl(1, "%1.%2")}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>',
+    }
+    with zipfile.ZipFile(OUT / "writer_basic.docx", "w", zipfile.ZIP_DEFLATED) as z:
+        for k, v in parts.items():
+            z.writestr(zipfile.ZipInfo(k, (2024, 1, 1, 0, 0, 0)), v, zipfile.ZIP_DEFLATED)
+
+
+ALL = {"basic": basic, "charts": charts, "many_slides": many_slides, "fidelity": fidelity, "animation": animation, "animation_effects": animation_effects, "animation_triggers": animation_triggers, "transitions": transitions, "notes": notes, "comments": comments, "comments_legacy": comments_legacy, "media_embedded": media_embedded, "media_external": media_external, "calc_basic": calc_basic, "calc_special": calc_special, "preserve_parts": preserve_parts, "style_basic": style_basic, "style_fonts": style_fonts, "style_halfpt": style_halfpt, "cond_basic": cond_basic, "cond_unread": cond_unread, "cond_x14": cond_x14, "validation": validation, "print_setup": print_setup, "print_breaks": print_breaks, "mini_xls": mini_xls, "rows5000": rows5000, "freeze_panes": freeze_panes, "sheet_charts": sheet_charts, "pivot_basic": pivot_basic, "chart_edit": chart_edit, "sheet_ops": sheet_ops, "struct_save": struct_save, "hidden_tabs": hidden_tabs, "writer_basic": writer_basic}
 
 if __name__ == "__main__":
     import sys
