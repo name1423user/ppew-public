@@ -570,6 +570,15 @@ impl TextInput {
         });
     }
 
+    /// 選択範囲のフォント・大きさ・文字色を変える（`from`・`to` から `Edit::SetRunStyle` を作って渡す）。
+    pub fn set_run_style(&mut self, make: impl FnOnce(Pos, Pos) -> Edit) {
+        if !self.allowed() || !self.has_selection() {
+            return;
+        }
+        let (from, to) = self.selection();
+        self.do_edit(make(from, to));
+    }
+
     /// 選択（無ければキャレット）にかかる段落すべてに段落の書式を当てる。
     pub fn set_para(&mut self, what: Para) {
         if !self.allowed() {

@@ -22,6 +22,7 @@ mod page_view;
 mod pdf_export;
 mod reader_mode;
 mod revisions_ui;
+mod run_style_ui;
 mod screen_text;
 mod sections_ui;
 mod styles_ui;
@@ -997,6 +998,77 @@ impl WriterApp {
         if on { b.bg(theme::ACCENT) } else { b }
     }
 
+    /// 右パネルの「文字」欄: フォント・大きさ・文字色。選択に当てる（`Edit::SetRunStyle`）。
+    fn text_pane(&self, cx: &mut Context<Self>) -> gpui::Div {
+        use run_style_ui::{COLORS, Choice, FONTS, SIZE_LABELS, SIZES_PT};
+        let Some(o) = self.open.as_ref() else {
+            return div();
+        };
+        let (a, b) = o.input.selection();
+        let (font, size, color) = run_style_ui::current(o.input.editor(), a, b);
+        let pick = |on: bool, btn: gpui::Stateful<gpui::Div>| {
+            if on { btn.bg(theme::ACCENT) } else { btn }
+        };
+        let mut col = div().flex().flex_col().gap_1();
+        col = col.child(panel::hint("フォント"));
+        let mut r = panel::row();
+        for (i, f) in FONTS.iter().enumerate() {
+            let on = font.as_deref() == Some(*f);
+            r = r.child(pick(
+                on,
+                panel::button(("rs-font", i), f).on_click(cx.listener(move |v, _, _, cx| {
+                    v.run_style(Choice::Font(Some((*f).to_string())), cx)
+                })),
+            ));
+        }
+        r = r.child(
+            panel::button("rs-font-none", "既定")
+                .on_click(cx.listener(|v, _, _, cx| v.run_style(Choice::Font(None), cx))),
+        );
+        col = col.child(r).child(panel::hint("大きさ（pt）"));
+        let mut r = panel::row().child(panel::button("rs-size-down", "－").on_click(cx.listener(
+            move |v, _, _, cx| v.run_style(Choice::Size(Some(run_style_ui::step(size, false))), cx),
+        )));
+        for (i, (pt, label)) in SIZES_PT.iter().zip(SIZE_LABELS).enumerate() {
+            let half = run_style_ui::half(*pt);
+            r = r.child(pick(
+                size == Some(half),
+                panel::button(("rs-size", i), label).on_click(
+                    cx.listener(move |v, _, _, cx| v.run_style(Choice::Size(Some(half)), cx)),
+                ),
+            ));
+        }
+        r = r
+            .child(
+                panel::button("rs-size-up", "＋").on_click(cx.listener(move |v, _, _, cx| {
+                    v.run_style(Choice::Size(Some(run_style_ui::step(size, true))), cx)
+                })),
+            )
+            .child(
+                panel::button("rs-size-none", "既定")
+                    .on_click(cx.listener(|v, _, _, cx| v.run_style(Choice::Size(None), cx))),
+            );
+        col = col.child(r).child(panel::hint("文字色"));
+        let mut r = panel::row();
+        for (i, (name, hex)) in COLORS.iter().enumerate() {
+            r = r.child(pick(
+                color.as_deref() == Some(*hex),
+                panel::button(("rs-color", i), name).on_click(cx.listener(move |v, _, _, cx| {
+                    v.run_style(Choice::Color(Some((*hex).to_string())), cx)
+                })),
+            ));
+        }
+        r = r.child(
+            panel::button("rs-color-none", "既定")
+                .on_click(cx.listener(|v, _, _, cx| v.run_style(Choice::Color(None), cx))),
+        );
+        col.child(r)
+    }
+
+    fn run_style(&mut self, c: run_style_ui::Choice, cx: &mut Context<Self>) {
+        self.act(cx, |t| t.set_run_style(|a, b| run_style_ui::edit(&c, a, b)));
+    }
+
     /// 右パネル。選んだ物に関係する項目だけを出す（`inspector::sections`）。
     fn inspector_pane(&self, cx: &mut Context<Self>) -> gpui::Div {
         let mut col = div().flex().flex_col().gap_1();
@@ -1010,9 +1082,7 @@ impl WriterApp {
         for sec in secs {
             match sec {
                 inspector::Section::Text => {
-                    col = col.child(panel::heading("文字")).child(panel::hint(
-                        "太字・斜体は道具バーから。フォント・大きさ・色などは準備中です",
-                    ));
+                    col = col.child(panel::heading("文字")).child(self.text_pane(cx));
                 }
                 inspector::Section::Paragraph => {
                     col = col
@@ -1044,8 +1114,27 @@ impl WriterApp {
                     col = col
                         .child(panel::heading("箇条書きと番号"))
                         .child(panel::hint(
-                            "道具バーの「箇条書き」「番号」「段下げ」「段上げ」で操作します",
-                        ));
+                            "道具バーの「箇条書き」「番号」と、ここの「段下げ」「段上げ」で操作します",
+                        ))
+                        .child(
+                            panel::row()
+                                .child(panel::button("rp-lvl-down", "段下げ").on_click(
+                                    cx.listener(|v, _, _, cx| {
+                                        v.act(cx, |t| {
+                                            t.edit_selection(|e, a, b| e.shift_list_level(a, b, 1));
+                                        })
+                                    }),
+                                ))
+                                .child(panel::button("rp-lvl-up", "段上げ").on_click(
+                                    cx.listener(|v, _, _, cx| {
+                                        v.act(cx, |t| {
+                                            t.edit_selection(|e, a, b| {
+                                                e.shift_list_level(a, b, -1)
+                                            });
+                                        })
+                                    }),
+                                )),
+                        );
                 }
                 inspector::Section::Table => {
                     col = col.child(self.table_pane(cx));
