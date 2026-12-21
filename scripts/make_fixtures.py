@@ -1760,7 +1760,77 @@ def writer_layout():
             z.writestr(zipfile.ZipInfo(k, (2024, 1, 1, 0, 0, 0)), v, zipfile.ZIP_DEFLATED)
 
 
-ALL = {"basic": basic, "charts": charts, "many_slides": many_slides, "fidelity": fidelity, "animation": animation, "animation_effects": animation_effects, "animation_triggers": animation_triggers, "transitions": transitions, "notes": notes, "comments": comments, "comments_legacy": comments_legacy, "media_embedded": media_embedded, "media_external": media_external, "calc_basic": calc_basic, "calc_special": calc_special, "preserve_parts": preserve_parts, "style_basic": style_basic, "style_fonts": style_fonts, "style_halfpt": style_halfpt, "cond_basic": cond_basic, "cond_unread": cond_unread, "cond_x14": cond_x14, "validation": validation, "print_setup": print_setup, "print_breaks": print_breaks, "mini_xls": mini_xls, "rows5000": rows5000, "freeze_panes": freeze_panes, "sheet_charts": sheet_charts, "pivot_basic": pivot_basic, "chart_edit": chart_edit, "sheet_ops": sheet_ops, "struct_save": struct_save, "hidden_tabs": hidden_tabs, "writer_basic": writer_basic, "writer_layout": writer_layout}
+def writer_poc():
+    """Writer 用 その3（POC-002）: 変更履歴・コメント・目次（sdt+フィールド）・単純/複合フィールド・脚注がそろった .docx。"""
+    import zipfile
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    pk = "http://schemas.openxmlformats.org/package/2006/relationships"
+    hdr = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    ct = "application/vnd.openxmlformats-officedocument.wordprocessingml"
+    a = 'w:author="me" w:date="2024-01-01T00:00:00Z"'
+    t = lambda x: f'<w:r><w:t xml:space="preserve">{x}</w:t></w:r>'
+    fld = lambda instr, shown: (f'<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> {instr} </w:instrText></w:r>'
+                                f'<w:r><w:fldChar w:fldCharType="separate"/></w:r>{t(shown)}<w:r><w:fldChar w:fldCharType="end"/></w:r>')
+    toc = ('<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent>'
+           f'<w:p>{fld("TOC \\o &quot;1-3&quot; \\h", "第1章 変更履歴 1")}</w:p></w:sdtContent></w:sdt>')
+    body = (toc
+            + '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:bookmarkStart w:id="0" w:name="_Toc1"/>' + t("第1章 変更履歴") + '<w:bookmarkEnd w:id="0"/></w:p>'
+            + f'<w:p>{t("残る文と")}<w:ins w:id="1" {a}>{t("挿入された文")}</w:ins><w:del w:id="2" {a}><w:r><w:delText>削除された文</w:delText></w:r></w:del></w:p>'
+            + '<w:p><w:commentRangeStart w:id="0"/>' + t("コメント付きの文") + '<w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p>'
+            + f'<w:p>{t("ページ ")}<w:fldSimple w:instr=" PAGE ">{t("1")}</w:fldSimple>{t(" / ")}{fld("NUMPAGES", "1")}</w:p>'
+            + f'<w:p>{t("脚注つき")}<w:r><w:footnoteReference w:id="2"/></w:r></w:p>'
+            + '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>')
+    parts = {
+        "[Content_Types].xml": f'{hdr}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>'
+                               f'<Override PartName="/word/document.xml" ContentType="{ct}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="{ct}.styles+xml"/>'
+                               f'<Override PartName="/word/comments.xml" ContentType="{ct}.comments+xml"/><Override PartName="/word/footnotes.xml" ContentType="{ct}.footnotes+xml"/></Types>',
+        "_rels/.rels": f'{hdr}<Relationships xmlns="{pk}"><Relationship Id="rId1" Type="{rel}/officeDocument" Target="word/document.xml"/></Relationships>',
+        "word/_rels/document.xml.rels": f'{hdr}<Relationships xmlns="{pk}"><Relationship Id="rId1" Type="{rel}/styles" Target="styles.xml"/><Relationship Id="rId2" Type="{rel}/comments" Target="comments.xml"/><Relationship Id="rId3" Type="{rel}/footnotes" Target="footnotes.xml"/></Relationships>',
+        "word/document.xml": f'{hdr}<w:document xmlns:w="{w}" xmlns:r="{rel}"><w:body>{body}</w:body></w:document>',
+        "word/styles.xml": f'{hdr}<w:styles xmlns:w="{w}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+                           '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:rPr><w:b/></w:rPr></w:style></w:styles>',
+        "word/comments.xml": f'{hdr}<w:comments xmlns:w="{w}"><w:comment w:id="0" {a} w:initials="T"><w:p><w:r><w:t>コメントの本文</w:t></w:r></w:p></w:comment></w:comments>',
+        "word/footnotes.xml": f'{hdr}<w:footnotes xmlns:w="{w}"><w:footnote w:type="separator" w:id="0"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>'
+                              '<w:footnote w:type="continuationSeparator" w:id="1"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>'
+                              '<w:footnote w:id="2"><w:p><w:r><w:t>脚注の本文</w:t></w:r></w:p></w:footnote></w:footnotes>',
+    }
+    with zipfile.ZipFile(OUT / "writer_poc.docx", "w", zipfile.ZIP_DEFLATED) as z:
+        for k, v in parts.items():
+            z.writestr(zipfile.ZipInfo(k, (2024, 1, 1, 0, 0, 0)), v, zipfile.ZIP_DEFLATED)
+
+
+def writer_30pages():
+    """Writer 用（POC-003）: 30ページ前後の自作の .docx。見出し付きの章 10 個、各章に本文 12 段落（A4・余白 1 インチ・11pt）。"""
+    import zipfile
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    pk = "http://schemas.openxmlformats.org/package/2006/relationships"
+    hdr = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    ct = "application/vnd.openxmlformats-officedocument.wordprocessingml"
+    sentence = "吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。"
+    body = ""
+    for c in range(10):
+        body += f'<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>第{c + 1}章</w:t></w:r></w:p>'
+        for i in range(12):
+            body += f'<w:p><w:r><w:t>{sentence * 6}</w:t></w:r></w:p>'
+    body += '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>'
+    parts = {
+        "[Content_Types].xml": f'{hdr}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>'
+                               f'<Override PartName="/word/document.xml" ContentType="{ct}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="{ct}.styles+xml"/></Types>',
+        "_rels/.rels": f'{hdr}<Relationships xmlns="{pk}"><Relationship Id="rId1" Type="{rel}/officeDocument" Target="word/document.xml"/></Relationships>',
+        "word/_rels/document.xml.rels": f'{hdr}<Relationships xmlns="{pk}"><Relationship Id="rId1" Type="{rel}/styles" Target="styles.xml"/></Relationships>',
+        "word/document.xml": f'{hdr}<w:document xmlns:w="{w}" xmlns:r="{rel}"><w:body>{body}</w:body></w:document>',
+        "word/styles.xml": f'{hdr}<w:styles xmlns:w="{w}"><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults>'
+                           '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>'
+                           '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:pageBreakBefore/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style></w:styles>',
+    }
+    with zipfile.ZipFile(OUT / "30pages.docx", "w", zipfile.ZIP_DEFLATED) as z:
+        for k, v in parts.items():
+            z.writestr(zipfile.ZipInfo(k, (2024, 1, 1, 0, 0, 0)), v, zipfile.ZIP_DEFLATED)
+
+
+ALL = {"basic": basic, "charts": charts, "many_slides": many_slides, "fidelity": fidelity, "animation": animation, "animation_effects": animation_effects, "animation_triggers": animation_triggers, "transitions": transitions, "notes": notes, "comments": comments, "comments_legacy": comments_legacy, "media_embedded": media_embedded, "media_external": media_external, "calc_basic": calc_basic, "calc_special": calc_special, "preserve_parts": preserve_parts, "style_basic": style_basic, "style_fonts": style_fonts, "style_halfpt": style_halfpt, "cond_basic": cond_basic, "cond_unread": cond_unread, "cond_x14": cond_x14, "validation": validation, "print_setup": print_setup, "print_breaks": print_breaks, "mini_xls": mini_xls, "rows5000": rows5000, "freeze_panes": freeze_panes, "sheet_charts": sheet_charts, "pivot_basic": pivot_basic, "chart_edit": chart_edit, "sheet_ops": sheet_ops, "struct_save": struct_save, "hidden_tabs": hidden_tabs, "writer_basic": writer_basic, "writer_layout": writer_layout, "writer_poc": writer_poc, "writer_30pages": writer_30pages}
 
 if __name__ == "__main__":
     import sys

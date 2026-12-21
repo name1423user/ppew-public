@@ -200,7 +200,7 @@
 
 - [x] **WR-M1-0a**（G-14） 自作の見本その1を `scripts/make_fixtures.py` に足す（Python の zipfile で XML を直接書く。A-4）: 段落とラン・見出しスタイル・入れ子の番号・ページをまたぐ表（見出し行の繰り返し）（PLAN:34・40）。**今回に限り `scripts/make_fixtures.py` と `tests/fixtures/` の Writer 分を許可**｜担当 writer-engine｜検証 `python3 scripts/make_fixtures.py` のあと `unzip -t tests/fixtures/<作った .docx>`
 - [x] **WR-M1-0b**（G-14） 自作の見本その2: セクション区切りと2段組み・先頭ページ別と奇数偶数別のヘッダーフッター・脚注と文末脚注・行内と四角の画像（PLAN:34・40、SPEC:117-119・125）｜担当 writer-engine｜検証 同上
-- [ ] **WR-M1-0c**（G-14） 自作の見本その3: POC-002 の部品（変更履歴・コメント・目次・フィールド・脚注）がそろった .docx と、自作の 30pages.docx（SPEC:67-68）｜担当 writer-engine｜検証 同上
+- [x] **WR-M1-0c**（G-14） 自作の見本その3: POC-002 の部品（変更履歴・コメント・目次・フィールド・脚注）がそろった .docx と、自作の 30pages.docx（SPEC:67-68）｜担当 writer-engine｜検証 同上
 - [x] **WR-M1-1a** T01-a 文書モデルの型（その1）: 文書・段落・ラン・スタイル・番号・セクション（`crates/ppew-wml/src/model/`。SPEC 13章の名前 `Document`・`Paragraph`・`Run`・`Style`・`Section`）（PLAN:31-34、SPEC:273-280）｜担当 lead（共有の型）｜検証 `bash scripts/check.sh`
 - [x] **WR-M1-1b** T01-a 文書モデルの型（その2）: 表・画像・ヘッダーフッター・脚注、元の XML への対応づけ（部品名と要素の位置。保存で変えた所だけ書き直すため。D-064・D-068 と同じ考え）（PLAN:34）｜担当 lead（共有の型）｜検証 `bash scripts/check.sh`
 - [x] **WR-M1-2a** T01-b `ppew_core::package` で上限つきに開き、`document.xml` の段落とランを読む。XML の木（または要素の数）に ppew-wml 自前の上限（D-094 は ppew-ooxml の非公開の木なので使えない。A-2）。`PPEW_FIXTURES` が無ければ実物の見本のテストは飛ばし、自作の見本で必ず回す（RM 3章:593-）（PLAN:31-35、AC-026）｜担当 writer-engine｜検証 `cargo test -p ppew-wml load_fixtures`、`PPEW_FIXTURES=~/ppew-fixtures/writer cargo test -p ppew-wml load_fixtures`
@@ -217,7 +217,7 @@
 - [ ] **WR-M1-6a** T02-d 脚注をそのページの下に置く（本文の行を押し出す）（PLAN:40、SPEC:125）｜担当 render｜検証 同上
 - [ ] **WR-M1-6b** T02-d 段組み（2段・3段）とセクションごとのページ設定（PLAN:40、SPEC:119）｜担当 render｜検証 同上
 - [ ] **WR-M1-6c** T02-d JSON との比較テスト `pagination_match`（見本が無ければ WR-M1-3b の仮の期待値で回す）（PLAN:40-41）｜担当 render｜検証 `cargo test -p ppew-wml pagination_match`、`PPEW_FIXTURES=~/ppew-fixtures/writer cargo test -p ppew-wml pagination_match`
-- [ ] **WR-M1-7a** T03 何も変えない保存: 全部品がバイト単位で同じ、変更履歴・コメント・目次・フィールド・脚注の部品と XML 要素が残る（`save_unchanged_to_vec`）（PLAN:43-46、SPEC:67、AC-020(a)）｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test roundtrip`、`PPEW_FIXTURES=~/ppew-fixtures/writer cargo test -p ppew-wml --test roundtrip`
+- [x] **WR-M1-7a** T03 何も変えない保存: 全部品がバイト単位で同じ、変更履歴・コメント・目次・フィールド・脚注の部品と XML 要素が残る（`save_unchanged_to_vec`）（PLAN:43-46、SPEC:67、AC-020(a)）｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test roundtrip`、`PPEW_FIXTURES=~/ppew-fixtures/writer cargo test -p ppew-wml --test roundtrip`
 - [ ] **WR-M1-7m**（D-052）保存の mutants: `crates/ppew-wml/src/save/` → missed を writer-engine へ｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f 'crates/ppew-wml/src/save/*.rs'`
 - [ ] **WR-M1-8a** T04 ページ割りの結果から ppew-core の描画命令の一覧（`DisplayList`）を作る。1ページ目を先に返し、残りは後から（描画の中身を UI に書かない。CLAUDE.md 3章）（PLAN:48-51）｜担当 render｜検証 `cargo test -p ppew-wml page_display`
 - [ ] **WR-M1-8b** T04 ページを描く画面（ppew-ui の canvas、D-053）。1ページ目を最優先で出し、後ろのページは入力を止めずに後から（PLAN:48-51、SPEC:68）｜担当 writer-ui｜検証 `cargo test -p ppew-writer page_view`
