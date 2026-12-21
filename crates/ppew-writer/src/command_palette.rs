@@ -49,6 +49,18 @@ pub enum Command {
     Image(usize),
     /// ページ設定の操作（`sections_ui::ITEMS` の番号）。
     Page(usize),
+    /// 選んだ範囲にコメントを付ける。
+    AddComment,
+    /// 余白の吹き出し（変更履歴・コメント・脚注）を出す／隠す。
+    ToggleMargin,
+    /// 解決済みのコメントを出す／隠す。
+    ToggleResolved,
+    /// 変更履歴の表示: すべて表示 → 変更後のみ → 変更前。
+    CycleRevisionView,
+    InsertToc,
+    UpdateToc,
+    InsertFootnote,
+    InsertEndnote,
 }
 
 pub type Entry = ppew_ui::command_palette::Entry<Command>;
@@ -142,6 +154,34 @@ pub fn entries() -> Vec<Entry> {
             "footer フッター ページ番号",
             "",
         ),
+        e(
+            C::AddComment,
+            "コメントを追加",
+            "comment コメント 注釈 レビュー",
+            "",
+        ),
+        e(
+            C::ToggleMargin,
+            "吹き出しを表示／隠す",
+            "balloon 吹き出し 変更履歴 コメント 余白",
+            "",
+        ),
+        e(
+            C::ToggleResolved,
+            "解決済みコメントを表示／隠す",
+            "comment resolved 解決",
+            "",
+        ),
+        e(
+            C::CycleRevisionView,
+            "変更履歴の表示を切り替え",
+            "track changes revision 変更履歴 すべて表示 変更後のみ",
+            "",
+        ),
+        e(C::InsertToc, "目次を挿入", "toc table of contents 目次", ""),
+        e(C::UpdateToc, "目次を更新", "toc update 目次 ページ番号", ""),
+        e(C::InsertFootnote, "脚注を挿入", "footnote 脚注 注", ""),
+        e(C::InsertEndnote, "文末脚注を挿入", "endnote 文末脚注", ""),
     ]);
     v.extend(
         crate::table_ui::ITEMS
@@ -192,12 +232,18 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         | C::Table(_)
         | C::Image(_)
         | C::Page(_)
+        | C::AddComment
+        | C::InsertToc
+        | C::UpdateToc
+        | C::InsertFootnote
+        | C::InsertEndnote
             if ctx.reader =>
         {
             Err("閲覧モードでは編集できません")
         }
         C::Table(_) if !ctx.in_table => Err("表の中を選んでください"),
         C::Image(_) if !ctx.in_image => Err("画像のある段落を選んでください"),
+        C::AddComment if !ctx.has_selection => Err("コメントを付ける文字を選んでください"),
         C::Bold | C::Italic | C::Copy | C::Cut if !ctx.has_selection => Err("文字を選んでください"),
         C::ReaderSpread | C::ReaderZoomIn | C::ReaderZoomOut | C::ReaderFind if !ctx.reader => {
             Err("閲覧モードで使えます")
