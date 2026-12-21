@@ -15,8 +15,10 @@ use std::time::{Instant, SystemTime};
 use ppew_core::package::{Limits, Package, open_package};
 use ppew_wml::docx::load_package;
 use ppew_wml::edit::Editor;
+use ppew_wml::formats::{Format, MAX_TEXT_BYTES, load_markdown_limited, load_text_limited};
 use ppew_wml::model::Document;
 use ppew_wml::save::{save_edited, save_new};
+use ppew_wml::save_text::{SaveTextError, TextFormat, detect_format, save_md, save_txt};
 
 pub use ppew_ui::files::{
     DELAY, External, POLL, Saved, Stamp, Status, Watcher, backup_in, prune_expired, writable,
@@ -32,7 +34,28 @@ pub const MSG_NO_PATH: &str = "保存先がまだありません。別名で保�
 /// 上書きしない形式（.doc・.rtf・.txt・.md）の理由。
 pub fn overwrite_refusal(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    matches!(ext.as_str(), "doc" | "rtf" | "txt" | "md").then_some(MSG_NO_OVERWRITE)
+    matches!(ext.as_str(), "doc" | "rtf").then_some(MSG_NO_OVERWRITE)
+}
+
+/// .txt・.md を開いたときの保存のための記録（WR-M5-1g）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TextState {
+    md: bool,
+    /// .txt の元の文字コード・改行。
+    fmt: TextFormat,
+    /// 読めない文字を置き換えて開いた。
+    replaced: bool,
+}
+
+const MSG_UNENCODABLE: &str =
+    "元の文字コードで書けない文字があるため、上書きしません。「別名で保存」で .docx にしてください";
+
+fn text_kind(path: &Path) -> Option<bool> {
+    match Format::from_extension(path.extension()?.to_str()?)? {
+        Format::Txt => Some(false),
+        Format::Md => Some(true),
+        _ => None,
+    }
 }
 
 /// 控えのフォルダ。macOS `~/Library/Application Support/PPEWWriter/backups`、Windows `%APPDATA%\PPEWWriter\backups`。
@@ -65,10 +88,21 @@ fn make_backup(path: &Path) -> bool {
 }
 
 /// 開いている文書の保存の状態。
+fn backup_text(path: &Path) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("txt");
+    let Some(dir) = backup_dir() else {
+        return false;
+    };
+    backup_in(&dir, path, SystemTime::now(), "writer", ext)
+        .inspect_err(|e| eprintln!("控えを作れませんでした: {e}"))
+        .is_ok()
+}
+
 pub struct Autosave {
     path: Option<PathBuf>,
     /// 開いた時の .docx（新しい文書は無い）。
     pkg: Option<Package>,
+    text: Option<TextState>,
     pub(crate) watcher: Watcher,
     saved_rev: u64,
     last_edit: Option<Instant>,
@@ -84,6 +118,7 @@ impl Autosave {
         Self {
             path: None,
             pkg: None,
+            text: None,
             watcher: Watcher::new(None),
             saved_rev: 0,
             last_edit: None,
@@ -111,6 +146,49 @@ impl Autosave {
             Self {
                 path: Some(path),
                 pkg: Some(pkg),
+                text: None,
+                watcher: Watcher::new(stamp),
+                saved_rev: 0,
+                last_edit: None,
+                held,
+                failed: None,
+            },
+        ))
+    }
+
+    /// 拡張子で .txt・.md なら元のバイト列を読んで開き、そうでなければ .docx として開く。
+    pub fn open(path: PathBuf) -> Result<(Document, Self), String> {
+        let Some(md) = text_kind(&path) else {
+            return Self::open_docx(path);
+        };
+        let stamp = Stamp::read(&path);
+        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+        let loaded = if md {
+            load_markdown_limited(&bytes, MAX_TEXT_BYTES)
+        } else {
+            load_text_limited(&bytes, MAX_TEXT_BYTES)
+        }
+        .map_err(|e| e.to_string())?;
+        let held = if loaded.replaced {
+            Some(MSG_NO_OVERWRITE)
+        } else if !writable(&path) {
+            Some(MSG_READONLY)
+        } else if !backup_text(&path) {
+            Some(MSG_NO_BACKUP)
+        } else {
+            None
+        };
+        let state = TextState {
+            md,
+            fmt: detect_format(&bytes),
+            replaced: loaded.replaced,
+        };
+        Ok((
+            loaded.doc,
+            Self {
+                path: Some(path),
+                pkg: None,
+                text: Some(state),
                 watcher: Watcher::new(stamp),
                 saved_rev: 0,
                 last_edit: None,
@@ -167,7 +245,20 @@ impl Autosave {
         }
     }
 
-    fn bytes(&self, ed: &Editor) -> Result<Vec<u8>, String> {
+    fn bytes(&mut self, ed: &Editor) -> Result<Vec<u8>, String> {
+        if let Some(t) = self.text {
+            let r = if t.md {
+                save_md(ed.document(), t.replaced)
+            } else {
+                save_txt(ed.document(), &t.fmt, t.replaced)
+            };
+            return r.map_err(|e| {
+                if e == SaveTextError::Unencodable {
+                    self.held = Some(MSG_UNENCODABLE);
+                }
+                e.to_string()
+            });
+        }
         match &self.pkg {
             Some(pkg) => save_edited(pkg, ed),
             None => save_new(ed.document()),
@@ -191,11 +282,28 @@ impl Autosave {
 
     /// 別名で保存（選んだ先へ。先が既にあれば、OS の選択画面で上書きを確かめた後）。以後はその先が本体。
     pub fn save_as(&mut self, path: PathBuf, ed: &Editor, rev: u64) -> Result<(), String> {
-        let bytes = self.bytes(ed)?;
+        // 保存先の拡張子で形式を決める（.txt・.md はそのまま書く、それ以外は .docx）。
+        let target = text_kind(&path);
+        let prev = self.text;
+        self.text = target.map(|md| TextState {
+            md,
+            fmt: prev.map_or_else(|| detect_format(b"\n"), |t| t.fmt),
+            replaced: false,
+        });
+        let bytes = match self.bytes(ed) {
+            Ok(b) => b,
+            Err(e) => {
+                self.text = prev;
+                return Err(e);
+            }
+        };
         let known = Stamp::read(&path);
         let r = ppew_ui::files::write_unless_changed(&path, known, |f| f.write_all(&bytes));
         match r {
             Ok(Saved::Done(stamp)) => {
+                if target.is_some() {
+                    self.pkg = None;
+                }
                 self.watcher.saved(stamp);
                 self.path = Some(path);
                 self.held = None;
@@ -203,8 +311,14 @@ impl Autosave {
                 self.failed = None;
                 Ok(())
             }
-            Ok(Saved::External(_)) => Err(MSG_NO_OVERWRITE_RACE.into()),
-            Err(e) => Err(self.fail(e.to_string())),
+            Ok(Saved::External(_)) => {
+                self.text = prev;
+                Err(MSG_NO_OVERWRITE_RACE.into())
+            }
+            Err(e) => {
+                self.text = prev;
+                Err(self.fail(e.to_string()))
+            }
         }
     }
 
@@ -260,13 +374,15 @@ mod autosave_atomic {
 
     #[test]
     fn refuses_other_formats() {
-        for e in ["a.doc", "a.RTF", "a.txt", "a.md"] {
+        for e in ["a.doc", "a.RTF"] {
             assert_eq!(
                 overwrite_refusal(Path::new(e)),
                 Some(MSG_NO_OVERWRITE),
                 "{e}"
             );
         }
+        assert_eq!(overwrite_refusal(Path::new("a.txt")), None, "WR-M5-1g");
+        assert_eq!(overwrite_refusal(Path::new("a.md")), None);
         assert_eq!(overwrite_refusal(Path::new("a.docx")), None);
         assert_eq!(overwrite_refusal(Path::new("a.docm")), None);
     }
@@ -345,5 +461,41 @@ mod autosave_atomic {
         assert_eq!(a.path(), Some(p.as_path()));
         assert!(!a.dirty(3) && a.dirty(4));
         assert!(a.save(&ed, 4).is_ok());
+    }
+
+    #[test]
+    fn text_files_save_in_place_with_their_own_form() {
+        let d = dir("text");
+        let p = d.join("a.txt");
+        // Shift_JIS の「あい」「う」（CRLF）
+        let sjis: &[u8] = &[0x82, 0xA0, 0x82, 0xA2, 13, 10, 0x82, 0xA4, 13, 10];
+        std::fs::write(&p, sjis).expect("write");
+        let (doc, mut a) = Autosave::open(p.clone()).expect("open");
+        let ed = Editor::new(doc);
+        if a.stopped().is_none() {
+            assert!(a.save(&ed, 0).is_ok());
+            assert_eq!(std::fs::read(&p).expect("read"), sjis);
+        }
+        // .docx で別名保存すると以後は .docx として書く
+        let q = d.join("b.docx");
+        a.save_as(q.clone(), &ed, 1).expect("save_as docx");
+        assert_eq!(&std::fs::read(&q).expect("read")[..2], b"PK");
+        assert!(a.save(&ed, 1).is_ok());
+        assert_eq!(&std::fs::read(&q).expect("read")[..2], b"PK");
+    }
+
+    #[test]
+    fn replaced_text_is_never_overwritten() {
+        let d = dir("repl");
+        let p = d.join("a.md");
+        std::fs::write(&p, [0x61, 0xFF, 0xFE, 0xFD, 0x0A]).expect("write");
+        let (doc, mut a) = Autosave::open(p.clone()).expect("open");
+        let ed = Editor::new(doc);
+        assert_eq!(a.stopped(), Some(MSG_NO_OVERWRITE));
+        assert!(a.save(&ed, 1).is_err());
+        assert_eq!(
+            std::fs::read(&p).expect("read"),
+            [0x61, 0xFF, 0xFE, 0xFD, 0x0A]
+        );
     }
 }
