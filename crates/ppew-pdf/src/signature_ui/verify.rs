@@ -4,8 +4,10 @@
 use ppew_pdfcore::load::Limits;
 use ppew_pdfcore::sign::{
     SignTime, SignatureFieldInfo, SignatureInfo, SignatureStatus, appended_after_signatures,
-    list_signature_fields, verify_signatures,
+    appended_after_signatures_with_password, list_signature_fields,
+    list_signature_fields_with_password, verify_signatures, verify_signatures_with_password,
 };
+use zeroize::Zeroizing;
 
 use crate::inspector::Row;
 
@@ -106,11 +108,26 @@ pub fn rows(
 }
 
 /// ファイルの中身を検証して行にする（裏で呼ぶ）。
+#[cfg(test)] // 製品は `check_with` を使う
 pub fn check(data: &[u8]) -> Vec<Row> {
+    check_with(data, None)
+}
+
+/// [`check`]。`password` があれば暗号化した PDF をそれで開いて検証する。
+pub fn check_with(data: &[u8], password: Option<&str>) -> Vec<Row> {
     let limits = Limits::default();
-    let signatures = verify_signatures(data, &limits).ok();
-    let fields = list_signature_fields(data, &limits).ok();
-    let appended = appended_after_signatures(data, &limits).ok();
+    let (signatures, fields, appended) = match password {
+        Some(p) => (
+            verify_signatures_with_password(data, p, &limits).ok(),
+            list_signature_fields_with_password(data, Zeroizing::new(p.to_owned()), &limits).ok(),
+            appended_after_signatures_with_password(data, p, &limits).ok(),
+        ),
+        None => (
+            verify_signatures(data, &limits).ok(),
+            list_signature_fields(data, &limits).ok(),
+            appended_after_signatures(data, &limits).ok(),
+        ),
+    };
     rows(
         signatures.as_deref(),
         appended.as_deref(),

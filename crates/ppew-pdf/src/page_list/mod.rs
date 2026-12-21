@@ -164,9 +164,19 @@ pub struct Built {
     pub breaks_signature: bool,
 }
 
+#[cfg(test)] // 製品は `build_with` を使う
 pub fn build(data: &[u8], op: &Op) -> Result<Built, &'static str> {
+    build_with(data, op, None)
+}
+
+/// [`build`]。`password` があれば、暗号化した PDF を暗号を保ったまま組み直す。
+pub fn build_with(data: &[u8], op: &Op, password: Option<&str>) -> Result<Built, &'static str> {
     let limits = Limits::default();
-    let mut doc = PageDoc::open(data, &limits).map_err(text)?;
+    let mut doc = match password {
+        Some(p) => PageDoc::open_with_password(data, p, &limits),
+        None => PageDoc::open(data, &limits),
+    }
+    .map_err(text)?;
     let breaks_signature = op.rewrites_original() && doc.invalidates_signatures();
     match op {
         Op::Move { from, to } => {

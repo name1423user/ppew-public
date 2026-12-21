@@ -12,7 +12,7 @@ use ppew_ui::{panel, theme};
 
 use super::{
     BUSY_TEXT, DONE_TEXT, EXTRACTED_TEXT, ITEMS, Item, NO_PATH_TEXT, Op, SAVE_FIRST_TEXT,
-    SIGNED_DETAIL, SIGNED_TITLE, build, commit, confirm_text, extract_name, read_pdf, targets,
+    SIGNED_DETAIL, SIGNED_TITLE, build_with, commit, confirm_text, extract_name, read_pdf, targets,
     write_new,
 };
 use crate::{Field, PdfApp, State, annotate_ui, form_ui, page_view, search_ui, ui_layout, viewer};
@@ -345,17 +345,22 @@ impl PdfApp {
         self.saving = true;
         self.error = None;
         self.annot.status = Some("保存しています…");
+        let pw = self.password.clone();
         cx.spawn_in(window, async move |this, cx| {
             let source = path.clone();
             let built = cx
                 .background_executor()
                 .spawn(async move {
                     let data = read_pdf(&source)?;
-                    let built = build(&data, &op)?;
+                    let built = build_with(&data, &op, pw.as_ref().map(|p| p.as_str()))?;
                     // 開けない結果は書かない。
                     let doc = if rewrites {
                         let bytes = Arc::new(built.bytes.clone());
-                        Some(page_view::document(bytes).map_err(|_| REOPEN_TEXT)?)
+                        let d = match pw {
+                            Some(p) => page_view::document_with_password(bytes, p).ok(),
+                            None => page_view::document(bytes).ok(),
+                        };
+                        Some(d.ok_or(REOPEN_TEXT)?)
                     } else {
                         None
                     };

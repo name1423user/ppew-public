@@ -17,7 +17,7 @@ use ppew_pdfcore::load::{
 use ppew_pdfcore::model::Entry;
 use ppew_pdfcore::outline::{OutlineItem, OutlineOptions, outline as read_outline};
 use ppew_pdfcore::render::{PageGeometry, RenderedPage, page_geometry, page_size, render_page};
-use ppew_pdfcore::save::{Annotation, load_annotations};
+use ppew_pdfcore::save::{Annotation, load_annotations, load_annotations_with_password};
 use ppew_pdfcore::search::{SearchHit, SearchOptions, search as search_pdf};
 use ppew_pdfcore::text_edit::{TextLine, page_text_blocks_with_invisible};
 use zeroize::Zeroizing;
@@ -114,12 +114,25 @@ pub enum Opened {
 
 /// ファイルを読み、全ページの大きさを調べる。描くのは `Doc::render`。
 pub fn open_document(path: &Path) -> Result<Opened, &'static str> {
+    open_document_with(path, None)
+}
+
+/// [`open_document`]。`password` があれば、暗号化した PDF をそれで開く（保存後の読み直し用）。
+pub fn open_document_with(
+    path: &Path,
+    password: Option<Zeroizing<String>>,
+) -> Result<Opened, &'static str> {
     let limits = Limits::default();
     let len = std::fs::metadata(path).map_err(|_| OPEN_ERROR_TEXT)?.len();
     if len > limits.max_input_bytes as u64 {
         return Err(OPEN_ERROR_TEXT);
     }
     let data = Arc::new(std::fs::read(path).map_err(|_| OPEN_ERROR_TEXT)?);
+    if let Some(p) = password {
+        return document_with_password(data, p)
+            .map(Opened::Doc)
+            .map_err(|_| OPEN_ERROR_TEXT);
+    }
     match document(Arc::clone(&data)) {
         Ok(doc) => Ok(Opened::Doc(doc)),
         Err(OpenError::Password) => Ok(Opened::Locked(data)),
@@ -154,6 +167,11 @@ fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc
         )?)),
         None => None,
     };
+    let annotations = match &password {
+        Some(p) => load_annotations_with_password(&bytes, p, &limits),
+        None => load_annotations(&bytes, &limits),
+    }
+    .unwrap_or_default();
     let pdf = match password {
         None => open_hayro((*bytes).clone(), "", &limits).map_err(PasswordError::Open)?,
         Some(p) => open_hayro_with_password((*bytes).clone(), p, &limits)?,
@@ -169,7 +187,6 @@ fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc
     if sizes.is_empty() {
         return Err(PasswordError::Open(OpenError::Invalid));
     }
-    let annotations = load_annotations(&bytes, &limits).unwrap_or_default();
     let (p, lp) = (Arc::clone(&pdf), Arc::clone(&pdf));
     let text_lines: Arc<TextLinesFn> = Arc::new(move |i| {
         let blocks = page_text_blocks_with_invisible(&lp, i, &Limits::default())?;

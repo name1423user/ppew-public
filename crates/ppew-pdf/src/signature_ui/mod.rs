@@ -6,10 +6,12 @@
 
 use ppew_ui::files::Stamp;
 use std::path::{Path, PathBuf};
+use zeroize::Zeroizing;
 
 use ppew_pdfcore::load::{Limits, OpenError};
 use ppew_pdfcore::save::{
-    Annotation, AnnotationKind, Geometry, MAX_INK_POINTS, MAX_INK_STROKES, SaveError, append_ink,
+    Annotation, AnnotationKind, Geometry, MAX_INK_POINTS, MAX_INK_STROKES, SaveError,
+    append_image_stamp, append_image_stamp_with_password, append_ink, append_ink_with_password,
 };
 
 use ppew_ui::line_input::LineInput;
@@ -483,7 +485,7 @@ pub fn check_image(bytes: &[u8], transparent: bool) -> Result<Ext, &'static str>
         return Err(IMAGE_BIG);
     }
     let ext = image_ext(bytes).ok_or(IMAGE_BAD)?;
-    ppew_pdfcore::save::append_image_stamp(
+    append_image_stamp(
         &blank_pdf(),
         &stamp(0, [10.0, 10.0, 60.0, 40.0]),
         bytes,
@@ -540,6 +542,7 @@ fn image_bytes(dir: &Path, r: &Registered) -> Result<Vec<u8>, &'static str> {
 // ---- 配置 ----
 
 /// 登録した署名を、表示の矩形 `rect`（表示の pt）に置いた PDF のバイト列（追記保存）。
+#[cfg(test)] // 製品は `place_with` を使う
 pub fn place(
     data: &[u8],
     r: &Registered,
@@ -547,6 +550,19 @@ pub fn place(
     page: usize,
     geom: &PageGeom,
     rect: [f32; 4],
+) -> Result<Vec<u8>, &'static str> {
+    place_with(data, r, image, page, geom, rect, None)
+}
+
+/// [`place`]。`password` があれば、暗号化した PDF に暗号を保ったまま追記する。
+pub fn place_with(
+    data: &[u8],
+    r: &Registered,
+    image: Option<&[u8]>,
+    page: usize,
+    geom: &PageGeom,
+    rect: [f32; 4],
+    password: Option<&str>,
 ) -> Result<Vec<u8>, &'static str> {
     let limits = Limits::default();
     match (&r.kind, image) {
@@ -565,17 +581,22 @@ pub fn place(
                 geometry: Geometry::Strokes(user.clone()),
                 ..Default::default()
             };
-            append_ink(data, &a, &user, INK_WIDTH, 1.0, &limits).map_err(place_error)
+            match password {
+                Some(p) => append_ink_with_password(data, &a, &user, INK_WIDTH, 1.0, p, &limits),
+                None => append_ink(data, &a, &user, INK_WIDTH, 1.0, &limits),
+            }
+            .map_err(place_error)
         }
-        (Kind::Image { transparent, .. }, Some(bytes)) => ppew_pdfcore::save::append_image_stamp(
-            data,
-            &stamp(page, geom.rect_to_user(rect)),
-            bytes,
-            *transparent,
-            0.0,
-            &limits,
-        )
-        .map_err(place_error),
+        (Kind::Image { transparent, .. }, Some(bytes)) => {
+            let s = stamp(page, geom.rect_to_user(rect));
+            match password {
+                Some(p) => {
+                    append_image_stamp_with_password(data, &s, bytes, *transparent, 0.0, p, &limits)
+                }
+                None => append_image_stamp(data, &s, bytes, *transparent, 0.0, &limits),
+            }
+            .map_err(place_error)
+        }
         _ => Err(MISSING),
     }
 }
@@ -596,6 +617,8 @@ pub struct PlaceJob {
     pub page: usize,
     pub geom: PageGeom,
     pub rect: [f32; 4],
+    /// 暗号化した PDF の権限パスワード。
+    pub password: Option<Zeroizing<String>>,
 }
 
 /// 置いて、元のファイルを差し替える。控えは `backup` のとき先に作る。
@@ -605,13 +628,14 @@ pub fn place_and_write(job: PlaceJob) -> Result<(), &'static str> {
     let image = matches!(job.sig.kind, Kind::Image { .. })
         .then(|| image_bytes(&job.dir, &job.sig))
         .transpose()?;
-    let out = place(
+    let out = place_with(
         &data,
         &job.sig,
         image.as_deref(),
         job.page,
         &job.geom,
         job.rect,
+        job.password.as_ref().map(|p| p.as_str()),
     )?;
     if job.backup {
         make_backup(&job.file).map_err(|_| BACKUP_FAILED)?;

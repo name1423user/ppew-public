@@ -136,3 +136,26 @@ fn page_list_signed_pdf_warns_only_when_the_original_is_rewritten() {
     assert!(!build(&three_pages(), &rotate).unwrap().breaks_signature);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn page_list_build_with_password_refuses_unsupported_and_keeps_plain_working() {
+    let data = three_pages();
+    let op = Op::Rotate {
+        pages: vec![0],
+        degrees: 90,
+    };
+    // 暗号化していない PDF にパスワードを渡しても、同じ結果になる。
+    let a = build_with(&data, &op, Some("pw")).unwrap().bytes;
+    assert_eq!(widths(&a), widths(&built(&data, op)));
+    // 読めない暗号の宣言だけの PDF は書かずに断る。
+    let mut enc = data.clone();
+    let marker = b"/Root 1 0 R";
+    if let Some(at) = enc.windows(marker.len()).position(|w| w == marker) {
+        enc.splice(
+            at + marker.len()..at + marker.len(),
+            *b" /Encrypt << /Filter /Standard >>",
+        );
+        let op = Op::Delete(vec![0]);
+        assert!(build_with(&enc, &op, Some("pw")).is_err());
+    }
+}

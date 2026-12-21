@@ -9,8 +9,12 @@ use std::path::{Path, PathBuf};
 
 use ppew_pdfcore::form::SignatureFieldInfo;
 use ppew_pdfcore::load::{Limits, OpenError};
-use ppew_pdfcore::save::{Annotation, AnnotationKind, SaveError, append_image_stamp};
-use ppew_pdfcore::sign::{SignError, SignRequest, SignTime, read_cert_summary, sign_pdf};
+use ppew_pdfcore::save::{
+    Annotation, AnnotationKind, SaveError, append_image_stamp, append_image_stamp_with_password,
+};
+use ppew_pdfcore::sign::{
+    SignError, SignRequest, SignTime, read_cert_summary, sign_pdf, sign_pdf_with_password,
+};
 use ppew_ui::line_input::LineInput;
 use zeroize::Zeroizing;
 
@@ -351,6 +355,7 @@ impl SignFlow {
                 target,
                 time: sign_time_from_unix(unix_now()),
                 today: day_of(sign_time_from_unix(unix_now())),
+                pdf_password: None,
             },
         })
     }
@@ -409,6 +414,8 @@ pub struct SignJob {
     pub target: Target,
     pub time: SignTime,
     pub today: Day,
+    /// 暗号化した PDF の権限パスワード（証明書の `password` とは別）。
+    pub pdf_password: Option<Zeroizing<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -439,6 +446,7 @@ pub fn sign_and_write(job: SignJob) -> Result<(), JobError> {
         }
         known = Stamp::read(&job.path);
         let mut data = std::fs::read(&job.path).map_err(|_| JobError::Io(READ_TEXT))?;
+        let pdf_pw = job.pdf_password.as_ref().map(|p| p.as_str());
         let (page, rect, field) = match &job.target {
             Target::Field(f) => (f.page, f.rect, Some(f.name.as_str())),
             Target::Rect { page, rect } => (*page, *rect, None),
@@ -456,13 +464,16 @@ pub fn sign_and_write(job: SignJob) -> Result<(), JobError> {
                 rect: ir,
                 ..Default::default()
             };
-            data =
-                append_image_stamp(&data, &stamp, &bytes, false, 0.0, &limits).map_err(
-                    |e| match e {
-                        SaveError::Open(OpenError::Password) => JobError::Io(ENCRYPTED_TEXT),
-                        _ => JobError::Io(IMAGE_TEXT),
-                    },
-                )?;
+            data = match pdf_pw {
+                Some(p) => {
+                    append_image_stamp_with_password(&data, &stamp, &bytes, false, 0.0, p, &limits)
+                }
+                None => append_image_stamp(&data, &stamp, &bytes, false, 0.0, &limits),
+            }
+            .map_err(|e| match e {
+                SaveError::Open(OpenError::Password) => JobError::Io(ENCRYPTED_TEXT),
+                _ => JobError::Io(IMAGE_TEXT),
+            })?;
             if field.is_none() {
                 sign_rect = tr;
             }
@@ -472,24 +483,24 @@ pub fn sign_and_write(job: SignJob) -> Result<(), JobError> {
         } else {
             &job.name
         };
-        sign_pdf(
-            &data,
-            SignRequest {
-                p12: &p12,
-                password: job.password,
-                page,
-                rect: sign_rect,
-                field,
-                signer_name: name,
-                time: job.time,
-                reason: None,
-                location: None,
-                contact: None,
-                // shortcut: 同梱フォントに無い字（絵文字など）があると署名できない。代わりの字が要るなら pdfcore に足す。
-                appearance_font: Some(crate::form_ui::FONT.to_vec()),
-            },
-            &limits,
-        )
+        let request = SignRequest {
+            p12: &p12,
+            password: job.password,
+            page,
+            rect: sign_rect,
+            field,
+            signer_name: name,
+            time: job.time,
+            reason: None,
+            location: None,
+            contact: None,
+            // shortcut: 同梱フォントに無い字（絵文字など）があると署名できない。代わりの字が要るなら pdfcore に足す。
+            appearance_font: Some(crate::form_ui::FONT.to_vec()),
+        };
+        match pdf_pw {
+            Some(p) => sign_pdf_with_password(&data, request, p, &limits),
+            None => sign_pdf(&data, request, &limits),
+        }
         .map_err(JobError::Sign)?
     };
     if job.backup {
