@@ -1,7 +1,10 @@
 //! 変更履歴の表示（WR-M4-1a）と記録・承諾・却下（WR-M4-2a）。読み込んだ印（`Paragraph::revisions`）から、
 //! 「すべて表示」「変更後のみ」「変更前」の文字列の並びを返す。記録・承諾・却下は下の `impl Editor`。
 
-use crate::edit::{Edit, EditError, Editor, Step, char_len, insert_text, slice_runs, split_runs};
+use crate::clipboard::Clip;
+use crate::edit::{
+    Edit, EditError, Editor, Pos, Step, char_len, insert_text, slice_runs, split_runs,
+};
 use crate::model::{Block, Document, Paragraph, RevisionKind, RevisionMark, Run};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,7 +140,8 @@ pub fn list(doc: &Document) -> Vec<RevisionEntry> {
 // ---- 記録・承諾・却下（WR-M4-2a） ----
 //
 // shortcut: 記録できるのは1つの段落の中の文字の追加・削除と太字・斜体の変更だけ（段落をまたぐ削除・段落の分割・
-// 貼り付け・段落の書式の変更は記録しない。またぐ削除は断る）。読み込んだ変更履歴の承諾・却下は画面の文書では
+// 段落の書式の変更は記録しない。段落をまたぐ削除は段落ごとの取り消し線で、貼り付けは貼った文字だけ挿入の印にする。
+// 段落記号の挿入・削除（Enter・段落の結合）は印のモデルが無いので記録しない）。読み込んだ変更履歴の承諾・却下は画面の文書では
 // 効くが、保存は `Unsupported`（元の XML の `w:ins` などを書き換えられないため）。
 
 /// 作成者名の初期値（設定で変える。D-xxx 仮決め: 記録を始めるときに呼び出し側が渡す）。
@@ -445,13 +449,15 @@ impl Editor {
                 Step::Body(pos.block, 1, vec![Block::Paragraph(p)])
             }
             Edit::DeleteRange { from, to } => {
-                if from.block != to.block {
-                    return Err(EditError::OutOfRange);
+                // 段落をまたぐ削除は、段落ごとに取り消し線にする（段落記号の削除は記録しない: 段落はつながらず残る）
+                let spans = self.spans(*from, *to)?;
+                let mut with = vec![];
+                for (b, s, e) in &spans {
+                    let mut p = self.para(*b)?.clone();
+                    t_delete(&mut p, *s, *e, &mut rec);
+                    with.push(Block::Paragraph(p));
                 }
-                self.spans(*from, *to)?;
-                let mut p = self.para(from.block)?.clone();
-                t_delete(&mut p, from.offset, to.offset, &mut rec);
-                Step::Body(from.block, 1, vec![Block::Paragraph(p)])
+                Step::Body(from.block, spans.len(), with)
             }
             Edit::SetRunFormat {
                 from,
@@ -470,6 +476,77 @@ impl Editor {
             }
             _ => return Ok(None),
         }))
+    }
+
+    /// 記録中の貼り付け。貼った文字を挿入の印にする（段落の分かれ目そのものは記録しない）。記録中でなければ `None`。
+    pub(crate) fn tracked_paste(&self, pos: Pos, clip: &Clip) -> Result<Option<Step>, EditError> {
+        let Some(mut rec) = self.recorder() else {
+            return Ok(None);
+        };
+        let p = self.checked(pos)?;
+        let lens: Vec<usize> = clip.paras.iter().map(|q| char_len(&q.runs)).collect();
+        let Some(&last_len) = lens.last() else {
+            return Ok(None);
+        };
+        let total = char_len(&p.runs);
+        let head = slice_runs(&p.runs, 0, pos.offset);
+        let tail = slice_runs(&p.runs, pos.offset, total);
+        let ins =
+            |rec: &mut Rec, a: usize, b: usize| rec.mark(RevisionKind::Insert, a, b, String::new());
+        let mut first = p.clone();
+        first.runs = head;
+        first.runs.extend(clip.paras[0].runs.iter().cloned());
+        let mut with = vec![];
+        if clip.paras.len() == 1 {
+            first.runs.extend(tail);
+            marks_after_insert(&mut first, pos.offset, last_len);
+            let inside = first.revisions.iter().any(|m| {
+                m.kind == RevisionKind::Insert
+                    && m.start < pos.offset
+                    && pos.offset + last_len <= m.end
+            });
+            if last_len > 0 && !inside {
+                first
+                    .revisions
+                    .push(ins(&mut rec, pos.offset, pos.offset + last_len));
+            }
+            refresh_marks(&mut first);
+            with.push(Block::Paragraph(first));
+        } else {
+            let mut next = rec.next;
+            let (l, r) = split_marks(&p.revisions, pos.offset, &mut next);
+            rec.next = next;
+            first.revisions = l;
+            if lens[0] > 0 {
+                first
+                    .revisions
+                    .push(ins(&mut rec, pos.offset, pos.offset + lens[0]));
+            }
+            refresh_marks(&mut first);
+            with.push(Block::Paragraph(first));
+            let n = clip.paras.len();
+            for (i, q) in clip.paras.iter().enumerate().skip(1) {
+                let mut q = q.clone();
+                q.revisions = vec![];
+                if i == n - 1 {
+                    q.runs.extend(tail.clone());
+                    q.revisions = r
+                        .iter()
+                        .map(|m| RevisionMark {
+                            start: m.start + last_len,
+                            end: m.end + last_len,
+                            ..m.clone()
+                        })
+                        .collect();
+                }
+                if lens[i] > 0 {
+                    q.revisions.push(ins(&mut rec, 0, lens[i]));
+                }
+                refresh_marks(&mut q);
+                with.push(Block::Paragraph(q));
+            }
+        }
+        Ok(Some(Step::Body(pos.block, 1, with)))
     }
 
     /// 変更履歴 `id` を承諾する（挿入・削除・書式を確定）。

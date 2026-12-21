@@ -62,6 +62,9 @@ impl Editor {
         if pos.offset > char_len(&p.runs) {
             return Err(EditError::OutOfRange);
         }
+        if let Some(step) = self.tracked_paste(pos, clip)? {
+            return self.run(step);
+        }
         let head = slice_runs(&p.runs, 0, pos.offset);
         let tail = slice_runs(&p.runs, pos.offset, char_len(&p.runs));
         let mut first = p.clone();
