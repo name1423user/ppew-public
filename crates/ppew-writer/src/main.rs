@@ -22,6 +22,7 @@ mod page_view;
 mod pdf_export;
 mod reader_mode;
 mod revisions_ui;
+mod screen_text;
 mod sections_ui;
 mod styles_ui;
 mod table_ui;
@@ -227,7 +228,9 @@ impl WriterApp {
             &self.md_confirmed,
         )
         .is_none();
-        if md_ok && o.save.due(o.input.rev, Instant::now()) {
+        if screen_text::autosave_allowed(self.reader.on, md_ok)
+            && o.save.due(o.input.rev, Instant::now())
+        {
             o.message = o.save.save(o.input.editor(), o.input.rev).err();
             changed = true;
         }
@@ -262,7 +265,13 @@ impl WriterApp {
                 self.open = Some(Open::new(save, notices, TextInput::new(doc, false)));
                 self.need_focus = true;
             }
-            Err(e) => self.error = Some(format!("開けませんでした: {e}")),
+            Err(e) => {
+                let mut head = [0u8; 8];
+                let n = std::fs::File::open(&path)
+                    .and_then(|mut f| std::io::Read::read(&mut f, &mut head))
+                    .unwrap_or(0);
+                self.error = Some(screen_text::open_error_message(&path, &head[..n], &e));
+            }
         }
         cx.notify();
     }
@@ -412,6 +421,20 @@ impl WriterApp {
     /// 通知バー（外での変更・開く前の確認・保存の結果・無いフォントなど）。
     fn bars(&self, cx: &mut Context<Self>) -> Vec<gpui::Div> {
         let mut bars = vec![];
+        // 編集中に別のファイルを開けなかったとき（起動画面では start_screen が出す）。
+        if let (Some(e), Some(_)) = (&self.error, &self.open) {
+            bars.push(
+                notice::bar()
+                    .text_color(theme::ERROR)
+                    .child(notice::body(e.clone()))
+                    .child(notice::close_button("open-error-close", "閉じる").on_click(
+                        cx.listener(|v, _, _, cx| {
+                            v.error = None;
+                            cx.notify();
+                        }),
+                    )),
+            );
+        }
         let Some(o) = self.open.as_ref() else {
             return bars;
         };
@@ -567,6 +590,14 @@ impl WriterApp {
                     self.act(cx, |t| t.paste(text.as_deref(), shift));
                 }
                 _ => return,
+            }
+            cx.stop_propagation();
+            return;
+        }
+        // 道具バーのボタンなどに焦点がある間は、Enter・Space などを本文へ渡さない（Esc で本文へ戻す）。
+        if !self.focus.is_focused(window) {
+            if screen_text::off_body_key(key) == screen_text::OffBody::ReturnFocus {
+                window.focus(&self.focus, cx);
             }
             cx.stop_propagation();
             return;
@@ -823,6 +854,14 @@ impl WriterApp {
             );
         if let Some(e) = &self.error {
             col = col.child(div().text_color(theme::ERROR).child(e.clone()));
+        }
+        if self.recent.is_empty() && self.error.is_none() {
+            col = col.child(
+                div()
+                    .text_sm()
+                    .text_color(theme::TEXT_MUTED)
+                    .child(screen_text::EMPTY_RECENT),
+            );
         }
         for (i, p) in self.recent.iter().enumerate() {
             let path = p.clone();
@@ -1137,12 +1176,21 @@ impl WriterApp {
             return String::new();
         };
         let h = o.input.head();
+        let page = o.view.page_of_block(h.block).unwrap_or(0);
         let mut s = format!(
-            "{} ページ ・ 段落 {} ・ {} 文字目",
-            o.view.page_count(),
+            "{} ・ 段落 {} ・ {} 文字目",
+            screen_text::page_and_chars(
+                page,
+                o.view.page_count(),
+                screen_text::char_count(o.input.editor().document())
+            ),
             h.block + 1,
             h.offset
         );
+        if o.prepared.iter().any(Option::is_none) {
+            s.push_str(" ・ ");
+            s.push_str(screen_text::COMPUTING);
+        }
         s.push_str(" ・ ");
         s.push_str(o.save.status(o.input.rev).label());
         s.push_str(" ・ ");
@@ -1185,28 +1233,32 @@ impl WriterApp {
             .bg(theme::PANEL)
             .border_b_1()
             .border_color(theme::BORDER)
-            .child(
-                panel::button("tb-open", "開く")
-                    .on_click(cx.listener(|v, _, w, cx| v.prompt_open(w, cx))),
-            )
+            .when(!self.reader.on, |d| {
+                d.child(
+                    panel::button("tb-open", "開く")
+                        .on_click(cx.listener(|v, _, w, cx| v.prompt_open(w, cx))),
+                )
+            })
             .child(
                 panel::button("tb-outline", "見出し").on_click(cx.listener(|v, _, _, cx| {
                     v.outline_open = !v.outline_open;
                     cx.notify();
                 })),
             )
-            .child(
-                panel::button("tb-right", "書式").on_click(cx.listener(|v, _, _, cx| {
-                    v.right_open = !v.right_open;
-                    cx.notify();
-                })),
-            )
-            .child(
-                panel::button("tb-palette", "機能検索").on_click(cx.listener(|v, _, _, cx| {
-                    v.palette = Some(OpenPalette::new());
-                    cx.notify();
-                })),
-            )
+            .when(!self.reader.on, |d| {
+                d.child(
+                    panel::button("tb-right", "書式").on_click(cx.listener(|v, _, _, cx| {
+                        v.right_open = !v.right_open;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    panel::button("tb-palette", "機能検索").on_click(cx.listener(|v, _, _, cx| {
+                        v.palette = Some(OpenPalette::new());
+                        cx.notify();
+                    })),
+                )
+            })
             .child(
                 panel::button(
                     "tb-reader",
@@ -1218,69 +1270,75 @@ impl WriterApp {
                 )
                 .on_click(cx.listener(|v, _, w, cx| v.run_command(Command::ReaderMode, w, cx))),
             )
-            .child(
-                panel::button("tb-bold", "太字")
-                    .on_click(cx.listener(|v, _, _, cx| v.act(cx, |t| t.toggle(true)))),
-            )
-            .child(
-                panel::button("tb-italic", "斜体")
-                    .on_click(cx.listener(|v, _, _, cx| v.act(cx, |t| t.toggle(false)))),
-            )
-            .child(self.list_button("tb-bullet", "箇条書き", ListKind::Bullet, cx))
-            .child(self.list_button("tb-number", "番号", ListKind::Number, cx))
-            .child(
-                panel::button("tb-lvl-down", "段下げ").on_click(cx.listener(|v, _, _, cx| {
-                    v.act(cx, |t| {
-                        t.edit_selection(|e, a, b| e.shift_list_level(a, b, 1));
-                    })
-                })),
-            )
-            .child(
-                panel::button("tb-lvl-up", "段上げ").on_click(cx.listener(|v, _, _, cx| {
-                    v.act(cx, |t| {
-                        t.edit_selection(|e, a, b| e.shift_list_level(a, b, -1));
-                    })
-                })),
-            )
-            .child(
-                panel::button("tb-undo", "元に戻す")
-                    .on_click(cx.listener(|v, _, _, cx| v.act(cx, TextInput::undo))),
-            )
-            .child(
-                panel::button("tb-redo", "やり直す")
-                    .on_click(cx.listener(|v, _, _, cx| v.act(cx, TextInput::redo))),
-            )
-            .child(
-                panel::button("tb-comment", "コメント")
-                    .on_click(cx.listener(|v, _, w, cx| v.run_command(Command::AddComment, w, cx))),
-            )
-            .child(
-                panel::button("tb-toc", "目次")
-                    .on_click(cx.listener(|v, _, w, cx| v.run_command(Command::InsertToc, w, cx))),
-            )
-            .child(
-                panel::button("tb-footnote", "脚注").on_click(
-                    cx.listener(|v, _, w, cx| v.run_command(Command::InsertFootnote, w, cx)),
-                ),
-            )
-            .child(
-                panel::button(
-                    "tb-track",
-                    if self.open.as_ref().is_some_and(|o| o.input.is_tracking()) {
-                        "履歴を記録中"
-                    } else {
-                        "変更履歴"
-                    },
+            // 閲覧中は「見出し」「閲覧を終える」と検索（reader_bar）だけにする。
+            .when(!self.reader.on, |d| {
+                d.child(
+                    panel::button("tb-bold", "太字")
+                        .on_click(cx.listener(|v, _, _, cx| v.act(cx, |t| t.toggle(true)))),
                 )
-                .on_click(cx.listener(|v, _, w, cx| v.run_command(Command::ToggleTracking, w, cx))),
-            )
-            .child(
-                panel::button("tb-save", "保存").on_click(cx.listener(|v, _, w, cx| v.save(w, cx))),
-            )
-            .child(
-                panel::button("tb-pdf", "PDF")
-                    .on_click(cx.listener(|v, _, w, cx| v.export_pdf(w, cx))),
-            )
+                .child(
+                    panel::button("tb-italic", "斜体")
+                        .on_click(cx.listener(|v, _, _, cx| v.act(cx, |t| t.toggle(false)))),
+                )
+                .child(self.list_button("tb-bullet", "箇条書き", ListKind::Bullet, cx))
+                .child(self.list_button("tb-number", "番号", ListKind::Number, cx))
+                .child(panel::button("tb-lvl-down", "段下げ").on_click(cx.listener(
+                    |v, _, _, cx| {
+                        v.act(cx, |t| {
+                            t.edit_selection(|e, a, b| e.shift_list_level(a, b, 1));
+                        })
+                    },
+                )))
+                .child(
+                    panel::button("tb-lvl-up", "段上げ").on_click(cx.listener(|v, _, _, cx| {
+                        v.act(cx, |t| {
+                            t.edit_selection(|e, a, b| e.shift_list_level(a, b, -1));
+                        })
+                    })),
+                )
+                .child(
+                    panel::button("tb-undo", "元に戻す")
+                        .on_click(cx.listener(|v, _, _, cx| v.act(cx, TextInput::undo))),
+                )
+                .child(
+                    panel::button("tb-redo", "やり直す")
+                        .on_click(cx.listener(|v, _, _, cx| v.act(cx, TextInput::redo))),
+                )
+                .child(
+                    panel::button("tb-comment", "コメント").on_click(
+                        cx.listener(|v, _, w, cx| v.run_command(Command::AddComment, w, cx)),
+                    ),
+                )
+                .child(
+                    panel::button("tb-toc", "目次").on_click(
+                        cx.listener(|v, _, w, cx| v.run_command(Command::InsertToc, w, cx)),
+                    ),
+                )
+                .child(panel::button("tb-footnote", "脚注").on_click(
+                    cx.listener(|v, _, w, cx| v.run_command(Command::InsertFootnote, w, cx)),
+                ))
+                .child(
+                    panel::button(
+                        "tb-track",
+                        if self.open.as_ref().is_some_and(|o| o.input.is_tracking()) {
+                            "履歴を記録中"
+                        } else {
+                            "変更履歴"
+                        },
+                    )
+                    .on_click(
+                        cx.listener(|v, _, w, cx| v.run_command(Command::ToggleTracking, w, cx)),
+                    ),
+                )
+                .child(
+                    panel::button("tb-save", "保存")
+                        .on_click(cx.listener(|v, _, w, cx| v.save(w, cx))),
+                )
+                .child(
+                    panel::button("tb-pdf", "PDF")
+                        .on_click(cx.listener(|v, _, w, cx| v.export_pdf(w, cx))),
+                )
+            })
             .child(div().text_color(theme::TEXT_MUTED).child(title));
         let mut body = div().flex().flex_1().min_h_0();
         if panes.outline {

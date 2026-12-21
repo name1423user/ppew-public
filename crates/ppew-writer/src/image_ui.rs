@@ -8,6 +8,7 @@ use ppew_wml::model::{Block, Document, Wrap};
 
 /// 96 dpi の1画素の EMU。
 pub const EMU_PER_PX: u64 = 9525;
+const MAX_PX: u32 = 65_535;
 /// 挿入時に収める最大の幅（6 inch）。
 pub const FIT_WIDTH_EMU: u64 = 914_400 * 6;
 /// 拡大縮小の1歩（%）。
@@ -122,7 +123,11 @@ pub fn pixel_size(ext: &str, b: &[u8]) -> Option<(u32, u32)> {
 
 /// 画素の大きさ → 挿入するときの EMU（1画素 = 96 dpi、本文の幅 `FIT_WIDTH_EMU` を超えるなら縦横比を保って収める）。
 pub fn fit_emu(w: u32, h: u32) -> (u64, u64) {
-    let (cx, cy) = (u64::from(w) * EMU_PER_PX, u64::from(h) * EMU_PER_PX);
+    // 宣言された寸法は信用しない（あふれ防止に 65535 画素まで）。
+    let (cx, cy) = (
+        u64::from(w.min(MAX_PX)) * EMU_PER_PX,
+        u64::from(h.min(MAX_PX)) * EMU_PER_PX,
+    );
     if cx <= FIT_WIDTH_EMU {
         (cx, cy)
     } else {
@@ -238,6 +243,13 @@ mod image_ui {
         assert_eq!(pixel_size("jpeg", &jpg[..12]), None);
         assert_eq!(pixel_size("png", &[1, 2, 3]), None);
         assert_eq!(pixel_size("webp", &png(1, 1)), None);
+    }
+
+    #[test]
+    fn huge_declared_size_does_not_overflow() {
+        let (cx, cy) = fit_emu(u32::MAX, u32::MAX);
+        assert_eq!(cx, FIT_WIDTH_EMU);
+        assert!(cy >= 1 && cy <= FIT_WIDTH_EMU);
     }
 
     #[test]
