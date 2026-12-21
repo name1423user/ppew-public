@@ -82,3 +82,46 @@ fn markdown_structure() {
     assert!(d.images.is_empty());
     assert!(d.styles.iter().any(|s| s.id == "Heading1"));
 }
+
+fn zip_of(parts: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write;
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (n, b) in parts {
+        w.start_file(*n, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(b).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+#[test]
+fn docm_keeps_macro_part_unexecuted() {
+    let ct = br#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.ms-word.document.macroEnabled.main+xml"/></Types>"#;
+    let rels = br#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+    let doc = br#"<?xml version="1.0"?><w:document xmlns:w="w"><w:body><w:p><w:r><w:t>x</w:t></w:r></w:p></w:body></w:document>"#;
+    let macro_bytes = b"\xD0\xCF\x11\xE0 not run";
+    let bytes = zip_of(&[
+        ("[Content_Types].xml", ct),
+        ("_rels/.rels", rels),
+        ("word/document.xml", doc),
+        ("word/vbaProject.bin", macro_bytes),
+    ]);
+    let d = ppew_wml::docx::load_docx_bytes(bytes.clone()).unwrap();
+    assert!(d.has_macros);
+    let out = ppew_wml::save::roundtrip_bytes(bytes).unwrap();
+    let pkg = ppew_core::package::open_package_bytes(out, &Default::default()).unwrap();
+    assert_eq!(pkg.read_part("/word/vbaProject.bin").unwrap(), macro_bytes);
+}
+
+#[test]
+fn save_modes() {
+    use ppew_wml::formats::{Format, SaveMode};
+    let m = |e| Format::from_extension(e).unwrap().save_mode();
+    assert_eq!(m("DOCX"), SaveMode::InPlace);
+    assert_eq!(m("docm"), SaveMode::InPlace);
+    assert_eq!(m("doc"), SaveMode::DocxSaveAsOnly);
+    assert_eq!(m("rtf"), SaveMode::DocxSaveAsOnly);
+    assert_eq!(m("txt"), SaveMode::InPlaceOrDocxSaveAs);
+    assert_eq!(m("md"), SaveMode::InPlaceOrDocxSaveAs);
+    assert!(Format::from_extension("pdf").is_none());
+}

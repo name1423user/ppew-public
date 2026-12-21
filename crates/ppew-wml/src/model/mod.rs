@@ -23,6 +23,44 @@ pub struct Document {
     pub even_odd_headers: bool,
     /// 本文の部品名（例 `/word/document.xml`）。
     pub main_part: String,
+    /// マクロ（`vbaProject.bin`）を持つ。実行はしない。保存では部品をそのまま残す。
+    pub has_macros: bool,
+    /// 本文・スタイルで指定されたフォント名（`w:rFonts`）。
+    pub fonts: std::collections::BTreeSet<String>,
+    /// 本文と `settings.xml` の rels にある外部の参照（読まずに記録だけ。AC-027）。
+    pub external_rels: Vec<ExternalRef>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalKind {
+    Image,
+    Hyperlink,
+    Template,
+    /// リンクされたファイル（OLE・差し込みなど）。
+    LinkedFile,
+    /// フィールド（INCLUDETEXT・INCLUDEPICTURE・LINK・IMPORT など）。
+    Field,
+}
+
+/// 外部の参照。`target` は確認を取るまで読まない（`open_target`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalRef {
+    pub kind: ExternalKind,
+    pub target: String,
+}
+
+impl ExternalRef {
+    /// 利用者が確認したときだけ参照先を渡す。読み取りはこの戻り値を受けた側が行う。
+    pub fn open_target(&self, user_confirmed: bool) -> Option<&str> {
+        user_confirmed.then_some(self.target.as_str())
+    }
+}
+
+/// フィールド（`w:fldSimple` と `fldChar` の組）。`cached` は保存されている表示値。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Field {
+    pub instr: String,
+    pub cached: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +78,7 @@ pub struct Paragraph {
     pub runs: Vec<Run>,
     /// 段落自身の書式（`w:pPr`）。スタイルの指定は `resolve_style` 側。
     pub props: ParaProps,
+    pub fields: Vec<Field>,
     pub source: Source,
 }
 

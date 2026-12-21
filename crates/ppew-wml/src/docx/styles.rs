@@ -112,6 +112,17 @@ pub(super) fn parse_numbering_xml(xml: &[u8], lim: &XmlLimits) -> Result<Numberi
     Ok(out)
 }
 
+pub(super) fn parse_fonts(
+    xml: &[u8],
+    lim: &XmlLimits,
+    out: &mut std::collections::BTreeSet<String>,
+) -> Result<(), LoadError> {
+    if let Some(r) = parse_tree(xml, lim)? {
+        super::document::collect_fonts(&r, out);
+    }
+    Ok(())
+}
+
 pub(super) fn parse_even_odd(xml: &[u8], lim: &XmlLimits) -> Result<bool, LoadError> {
     Ok(parse_tree(xml, lim)?.is_some_and(|r| r.flag("evenAndOddHeaders")))
 }

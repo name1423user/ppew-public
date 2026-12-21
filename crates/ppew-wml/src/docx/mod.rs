@@ -88,6 +88,45 @@ fn read_rels(pkg: &Package, part: &str, lim: &XmlLimits) -> Result<Vec<Rel>, Loa
         .collect())
 }
 
+/// rels の外部の Target を記録する（読まない）。部品の rels が無ければ空。
+fn read_external(
+    pkg: &Package,
+    part: &str,
+    lim: &XmlLimits,
+) -> Result<Vec<ExternalRef>, LoadError> {
+    let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
+    let rels_part = format!("{dir}/_rels/{file}.rels");
+    if !pkg.contains(&rels_part) {
+        return Ok(vec![]);
+    }
+    let root = parse_tree(&pkg.read_xml_part(&rels_part)?, lim)?;
+    Ok(root
+        .iter()
+        .flat_map(|r| &r.children)
+        .filter(|n| n.name == "Relationship")
+        .filter(|n| {
+            n.attr("TargetMode")
+                .is_some_and(|m| m.eq_ignore_ascii_case("External"))
+        })
+        .filter_map(|n| {
+            let ty = n.attr("Type")?;
+            let kind = if ty.ends_with("/image") {
+                ExternalKind::Image
+            } else if ty.ends_with("/hyperlink") {
+                ExternalKind::Hyperlink
+            } else if ty.ends_with("/attachedTemplate") {
+                ExternalKind::Template
+            } else {
+                ExternalKind::LinkedFile
+            };
+            Some(ExternalRef {
+                kind,
+                target: n.attr("Target")?.into(),
+            })
+        })
+        .collect())
+}
+
 pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
     let lim = XmlLimits::default();
     let main = main_part_name(pkg)?;
@@ -96,15 +135,21 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
     let rels = read_rels(pkg, &main, &lim)?;
     let by_type = |suffix: &str| rels.iter().find(|r| r.ty.ends_with(suffix));
 
+    doc.has_macros = pkg
+        .part_names()
+        .any(|n| n.eq_ignore_ascii_case("/word/vbaProject.bin"));
+    doc.external_rels = read_external(pkg, &main, &lim)?;
     if let Some(r) = by_type("/styles") {
-        (doc.default_size, doc.styles) =
-            styles::parse_styles_xml(&pkg.read_xml_part(&r.part)?, &r.part, &lim)?;
+        let xml = pkg.read_xml_part(&r.part)?;
+        (doc.default_size, doc.styles) = styles::parse_styles_xml(&xml, &r.part, &lim)?;
+        styles::parse_fonts(&xml, &lim, &mut doc.fonts)?;
     }
     if let Some(r) = by_type("/numbering") {
         doc.numbering = styles::parse_numbering_xml(&pkg.read_xml_part(&r.part)?, &lim)?;
     }
     if let Some(r) = by_type("/settings") {
         doc.even_odd_headers = styles::parse_even_odd(&pkg.read_xml_part(&r.part)?, &lim)?;
+        doc.external_rels.extend(read_external(pkg, &r.part, &lim)?);
     }
     for img in &mut doc.images {
         img.part = img.rel_id.as_deref().and_then(|id| {

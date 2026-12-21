@@ -250,3 +250,47 @@ impl MdBuilder {
         }
     }
 }
+
+/// 開ける形式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Docx,
+    Docm,
+    Doc,
+    Rtf,
+    Txt,
+    Md,
+}
+
+/// 保存のしかた（WR-M2-2d、SPEC 113）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveMode {
+    /// そのままの形式で保存できる。
+    InPlace,
+    /// .docx で別名保存を求める（.doc・.rtf）。
+    DocxSaveAsOnly,
+    /// そのまま保存も .docx で別名保存も選べる（.txt・.md。書式は消える旨を伝える）。
+    InPlaceOrDocxSaveAs,
+}
+
+impl Format {
+    pub fn from_extension(ext: &str) -> Option<Format> {
+        Some(match ext.to_ascii_lowercase().as_str() {
+            "docx" => Format::Docx,
+            "docm" => Format::Docm,
+            "doc" => Format::Doc,
+            "rtf" => Format::Rtf,
+            "txt" => Format::Txt,
+            "md" | "markdown" => Format::Md,
+            _ => return None,
+        })
+    }
+
+    pub fn save_mode(self) -> SaveMode {
+        match self {
+            Format::Docx | Format::Docm => SaveMode::InPlace,
+            Format::Doc | Format::Rtf => SaveMode::DocxSaveAsOnly,
+            Format::Txt | Format::Md => SaveMode::InPlaceOrDocxSaveAs,
+        }
+    }
+}

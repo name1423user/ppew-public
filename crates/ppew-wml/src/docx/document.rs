@@ -25,6 +25,8 @@ impl Default for XmlLimits {
 pub(super) struct Collect {
     pub sections: Vec<Section>,
     pub images: Vec<Image>,
+    /// 組み立て中の複雑なフィールド（instr, 結果, 結果の側に入ったか）。入れ子は未対応。
+    fld: Option<(String, String, bool)>,
 }
 
 fn num(n: &Node, key: &str) -> Option<u32> {
@@ -39,6 +41,9 @@ pub fn parse_document_xml(xml: &[u8], part: &str, lim: &XmlLimits) -> Result<Doc
     }
     doc.sections = cx.sections;
     doc.images = cx.images;
+    if let Some(r) = parse_tree(xml, lim)? {
+        collect_fonts(&r, &mut doc.fonts);
+    }
     Ok(doc)
 }
 
@@ -88,6 +93,61 @@ fn parse_table(t: &Node, source: Source, cx: &mut Collect) -> Table {
         })
         .collect();
     Table { rows, source }
+}
+
+pub(super) fn collect_fonts(root: &Node, out: &mut std::collections::BTreeSet<String>) {
+    root.walk(&mut |n| {
+        if n.name == "rFonts" {
+            for k in ["ascii", "hAnsi", "eastAsia", "cs"] {
+                if let Some(v) = n.attr(k).filter(|v| !v.is_empty()) {
+                    out.insert(v.into());
+                }
+            }
+        }
+    });
+}
+
+fn text_of(n: &Node) -> String {
+    let mut s = String::new();
+    n.walk(&mut |c| {
+        if c.name == "t" {
+            s.push_str(&c.text)
+        }
+    });
+    s
+}
+
+/// `w:r` の中の `fldChar`・`instrText` から複雑なフィールドを組み立てる。
+fn track_field(r: &Node, para: &mut Paragraph, cx: &mut Collect) {
+    for c in &r.children {
+        match (c.name.as_str(), c.attr("fldCharType")) {
+            ("fldChar", Some("begin")) => cx.fld = Some(Default::default()),
+            ("fldChar", Some("separate")) => {
+                if let Some(f) = &mut cx.fld {
+                    f.2 = true;
+                }
+            }
+            ("fldChar", Some("end")) => {
+                if let Some((instr, cached, _)) = cx.fld.take() {
+                    para.fields.push(Field {
+                        instr: instr.trim().into(),
+                        cached,
+                    });
+                }
+            }
+            ("instrText", _) => {
+                if let Some(f) = cx.fld.as_mut().filter(|f| !f.2) {
+                    f.0.push_str(&c.text);
+                }
+            }
+            ("t", _) => {
+                if let Some(f) = cx.fld.as_mut().filter(|f| f.2) {
+                    f.1.push_str(&c.text);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn int(n: &Node, key: &str) -> Option<i32> {
@@ -150,7 +210,14 @@ fn parse_paragraph(p: &Node, source: Source, cx: &mut Collect) -> Paragraph {
 /// `w:r` を探す。`hyperlink`・`ins` などの中も辿るが、ラン自体の中（テキストボックス）は辿らない。
 fn collect_runs(n: &Node, para: &mut Paragraph, cx: &mut Collect) {
     for c in n.children.iter().filter(|c| c.name != "pPr") {
+        if c.name == "fldSimple" {
+            para.fields.push(Field {
+                instr: c.attr("instr").unwrap_or_default().trim().into(),
+                cached: text_of(c),
+            });
+        }
         if c.name == "r" {
+            track_field(c, para, cx);
             let source = Source {
                 part: para.source.part.clone(),
                 index: para.runs.len(),
