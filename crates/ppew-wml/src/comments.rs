@@ -1,6 +1,6 @@
 //! コメントの表示・追加・返信・解決・削除（WR-M4-3a）。
-//! shortcut: 範囲（`Comment::range`）は本文を編集しても追従しない。コメントの保存は未対応
-//! （`save_edited` は変えたコメントを Unsupported で断る。元のコメントは変えなければ元のまま残る）。
+//! shortcut: 範囲（`Comment::range`）は本文を編集しても追従しない。保存は `save/comments.rs`
+//! （新しいコメント・返信・解決・削除。元からあるコメントの本文の変更は Unsupported）。
 
 use crate::edit::{EditError, Editor, Pos, Step};
 use crate::model::{Block, Comment, Document, Paragraph, Run};

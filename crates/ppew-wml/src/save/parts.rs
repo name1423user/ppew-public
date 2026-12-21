@@ -15,7 +15,7 @@ pub(super) const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2
 pub(super) const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const PKG_R: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const CT_PART: &str = "/[Content_Types].xml";
-const CT_WML: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
+pub(super) const CT_WML: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
 
 /// 保存で足す関係・内容の種類・部品を集める。
 pub(super) struct Ctx<'a> {
@@ -31,7 +31,7 @@ pub(super) struct Ctx<'a> {
     rewritten: PartChanges,
 }
 
-fn rels_name(owner: &str) -> String {
+pub(super) fn rels_name(owner: &str) -> String {
     let (dir, file) = owner.rsplit_once('/').unwrap_or(("", owner));
     format!("{dir}/_rels/{file}.rels")
 }
@@ -80,16 +80,16 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn dir(&self) -> &str {
+    pub(super) fn dir(&self) -> &str {
         self.main.rsplit_once('/').map_or("", |(d, _)| d)
     }
 
-    fn has(&self, name: &str) -> bool {
+    pub(super) fn has(&self, name: &str) -> bool {
         self.pkg.is_some_and(|p| p.contains(name)) || self.parts.contains_key(name)
     }
 
     /// 本文の部品の中の相対の Target にする。本文と同じ階層の下でなければ断る。
-    fn target(&self, part: &str) -> Result<String, SaveError> {
+    pub(super) fn target(&self, part: &str) -> Result<String, SaveError> {
         part.strip_prefix(&format!("{}/", self.dir()))
             .filter(|t| !t.contains("..") && !t.is_empty())
             .map(str::to_string)
@@ -98,10 +98,16 @@ impl<'a> Ctx<'a> {
             ))
     }
 
-    fn add_rel(&mut self, owner: &str, id: &str, ty: &str, target: &str) {
+    pub(super) fn add_rel(&mut self, owner: &str, id: &str, ty: &str, target: &str) {
+        self.add_rel_full(owner, id, &format!("{R}/{ty}"), target);
+    }
+
+    /// 関係の型を URL ごと渡す版（Microsoft の拡張の部品用）。
+    pub(super) fn add_rel_full(&mut self, owner: &str, id: &str, ty: &str, target: &str) {
         let x = format!(
-            "<Relationship Id=\"{}\" Type=\"{R}/{ty}\" Target=\"{}\"/>",
+            "<Relationship Id=\"{}\" Type=\"{}\" Target=\"{}\"/>",
             esc(id),
+            esc(ty),
             esc(target)
         );
         self.rels
@@ -111,7 +117,11 @@ impl<'a> Ctx<'a> {
     }
 
     /// 新しい部品（部品が無ければ作り、あれば断る。同じ名前を2回足さない）。
-    fn add_part(&mut self, name: &str, data: Vec<u8>) -> Result<(), SaveError> {
+    pub(super) fn add_override(&mut self, part: &str, ct: &str) {
+        self.overrides.push((part.to_string(), ct.to_string()));
+    }
+
+    pub(super) fn add_part(&mut self, name: &str, data: Vec<u8>) -> Result<(), SaveError> {
         if self.has(name) {
             return Err(SaveError::Unsupported("同じ名前の部品が既にあります"));
         }
@@ -316,7 +326,7 @@ pub(super) fn headers_footers(
 
 impl Ctx<'_> {
     /// 元からある部品の書き直し。
-    fn parts_replace(&mut self, name: &str, data: Vec<u8>) {
+    pub(super) fn parts_replace(&mut self, name: &str, data: Vec<u8>) {
         self.rewritten.insert(name.to_string(), data);
     }
 }

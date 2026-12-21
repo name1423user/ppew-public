@@ -229,7 +229,7 @@ fn wrap(pfx: &str, name: &str, inner: Vec<u8>) -> Vec<u8> {
 }
 
 /// `w:r` を探す。`document::collect_runs` と同じ順に辿る（`Run::source.index` と対応させるため）。
-fn raw_runs<'a>(n: &'a Raw, out: &mut Vec<&'a Raw>) {
+pub(super) fn raw_runs<'a>(n: &'a Raw, out: &mut Vec<&'a Raw>) {
     for c in n.kids.iter().filter(|c| c.name != "pPr") {
         if c.name == "r" {
             out.push(c)
