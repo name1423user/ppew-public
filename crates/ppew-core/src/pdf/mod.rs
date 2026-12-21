@@ -13,9 +13,11 @@ use std::sync::Arc;
 
 use krilla::Document;
 use krilla::color::rgb;
+use krilla::destination::XyzDestination;
 use krilla::geom::{PathBuilder, Point as KPoint, Size as KSize, Transform};
 use krilla::image::Image;
 use krilla::num::NormalizedF32;
+use krilla::outline::{Outline, OutlineNode};
 use krilla::page::PageSettings;
 use krilla::paint::{Fill, FillRule, LinearGradient, Stop, Stroke};
 use krilla::surface::{Location, Surface};
@@ -85,7 +87,16 @@ pub fn export_presentation(
 /// 描画命令の一覧（1枚＝1ページ）を `path` に PDF で保存する。
 /// 同じフォルダの一時ファイルに書き切ってから差し替えるので、失敗しても元のファイルは残る。
 pub fn export_pdf(lists: &[DisplayList], path: &Path) -> Result<(), PdfError> {
-    let bytes = render_pdf(lists)?;
+    export_pdf_with_outline(lists, &[], path)
+}
+
+/// `export_pdf` にしおり（アウトライン）を付ける。`outline` が空なら `export_pdf` と同じバイト列。
+pub fn export_pdf_with_outline(
+    lists: &[DisplayList],
+    outline: &[OutlineEntry],
+    path: &Path,
+) -> Result<(), PdfError> {
+    let bytes = render_pdf_with_outline(lists, outline)?;
     let tmp = temp_path(path);
     let result = (|| {
         let mut f = File::create(&tmp)?;
@@ -101,6 +112,51 @@ pub fn export_pdf(lists: &[DisplayList], path: &Path) -> Result<(), PdfError> {
 
 /// 描画命令の一覧を PDF のバイト列にする。
 pub fn render_pdf(lists: &[DisplayList]) -> Result<Vec<u8>, PdfError> {
+    render_pdf_with_outline(lists, &[])
+}
+
+/// しおりの1項目。`level` は 1 が最上位（飛ばした段は直前の親の子にする）、`page` は 0 始まり、`y` はページ上端からのポイント。
+/// ページ数の範囲外の項目は捨てる（krilla は範囲外で panic するため）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineEntry {
+    pub level: u8,
+    pub title: String,
+    pub page: usize,
+    pub y: f32,
+}
+
+/// 項目の並びを段で入れ子にした krilla のしおりにする。有効な項目が無ければ `None`。
+fn build_outline(entries: &[OutlineEntry], pages: usize) -> Option<Outline> {
+    fn attach(stack: &mut Vec<(u8, OutlineNode)>, out: &mut Outline, until: u8) {
+        while stack.last().is_some_and(|(l, _)| *l >= until) {
+            let Some((_, node)) = stack.pop() else { break };
+            match stack.last_mut() {
+                Some((_, parent)) => parent.push_child(node),
+                None => out.push_child(node),
+            }
+        }
+    }
+    let mut out = Outline::new();
+    let mut stack: Vec<(u8, OutlineNode)> = vec![];
+    let mut any = false;
+    for e in entries.iter().filter(|e| e.page < pages) {
+        any = true;
+        attach(&mut stack, &mut out, e.level);
+        let dest = XyzDestination::new(e.page, KPoint::from_xy(0.0, e.y.max(0.0)));
+        stack.push((
+            e.level,
+            OutlineNode::new(e.title.clone(), dest).with_open(true),
+        ));
+    }
+    attach(&mut stack, &mut out, 0);
+    any.then_some(out)
+}
+
+/// `render_pdf` にしおりを付ける。`outline` が空（または全部範囲外）なら `render_pdf` と同じバイト列。
+pub fn render_pdf_with_outline(
+    lists: &[DisplayList],
+    outline: &[OutlineEntry],
+) -> Result<Vec<u8>, PdfError> {
     if lists.is_empty() {
         return Err(PdfError::NoPages);
     }
@@ -115,6 +171,9 @@ pub fn render_pdf(lists: &[DisplayList]) -> Result<Vec<u8>, PdfError> {
         surface.finish();
         page.finish();
         drawn.map_err(|()| PdfError::BadFont { page: page_no })?;
+    }
+    if let Some(o) = build_outline(outline, lists.len()) {
+        doc.set_outline(o);
     }
     doc.finish().map_err(|e| PdfError::Encode(format!("{e:?}")))
 }

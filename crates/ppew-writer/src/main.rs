@@ -389,7 +389,8 @@ impl WriterApp {
                 }
                 let _ = this.update(cx, |v, cx| {
                     if let Some(o) = v.open.as_mut() {
-                        o.message = pdf_export::export(&o.view, &path).err();
+                        o.message =
+                            pdf_export::export(o.input.editor().document(), &o.view, &path).err();
                     }
                     cx.notify();
                 });

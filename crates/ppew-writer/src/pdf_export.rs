@@ -1,10 +1,12 @@
 //! PDF 書き出し（WR-M2-9a）。画面と同じページ割り（`PageView`）の描画命令を、ppew-core の `export_pdf` に渡す。
-//! 文字は PDF に文字として入る（検索・コピーできる）。しおり（目次・見出し）は WR-M2-9b。
+//! 文字は PDF に文字として入る（検索・コピーできる）。しおりは見出しスタイルの段落から作る（WR-M2-9b）。
 
 use std::path::Path;
 
-use ppew_core::pdf::export_pdf;
+use ppew_core::pdf::{OutlineEntry, export_pdf_with_outline};
+use ppew_wml::model::Document;
 
+use crate::outline::headings;
 use crate::page_view::PageView;
 
 pub const MSG_FAILED: &str = "PDF に書き出せませんでした";
@@ -18,11 +20,23 @@ pub fn default_name(doc_path: Option<&Path>) -> String {
 }
 
 /// 全ページを `path` に書く。同じフォルダの一時ファイルに書き切ってから差し替える。
-pub fn export(view: &PageView, path: &Path) -> Result<(), String> {
+pub fn export(doc: &Document, view: &PageView, path: &Path) -> Result<(), String> {
     let lists: Vec<_> = (0..view.page_count())
         .filter_map(|i| view.page(i))
         .collect();
-    export_pdf(&lists, path).map_err(|e| format!("{MSG_FAILED}（{e}）"))
+    // shortcut: 行き先は見出しのあるページの上端（段落の行の位置までは使わない）。
+    let outline: Vec<OutlineEntry> = headings(doc)
+        .into_iter()
+        .filter_map(|h| {
+            Some(OutlineEntry {
+                level: h.level,
+                title: h.text,
+                page: view.page_of_block(h.block)?,
+                y: 0.0,
+            })
+        })
+        .collect();
+    export_pdf_with_outline(&lists, &outline, path).map_err(|e| format!("{MSG_FAILED}（{e}）"))
 }
 
 #[cfg(test)]
@@ -50,7 +64,7 @@ mod tests {
             t.editor().document(),
             ppew_wml::revisions::RevisionView::AllMarkup,
         );
-        export(&view, &out).expect("export");
+        export(t.editor().document(), &view, &out).expect("export");
         let bytes = std::fs::read(&out).expect("read");
         assert!(bytes.starts_with(b"%PDF"));
         // poppler が無ければここまで。
@@ -70,5 +84,33 @@ mod tests {
             .output()
             .expect("pdftotext");
         assert!(String::from_utf8_lossy(&text.stdout).contains("Hello searchable PDF"));
+    }
+
+    #[test]
+    fn headings_become_bookmarks() {
+        use ppew_wml::model::{Block, Paragraph, Run};
+        let para = |style: Option<&str>, text: &str| {
+            Block::Paragraph(Paragraph {
+                style_id: style.map(Into::into),
+                runs: vec![Run {
+                    text: text.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        };
+        let mut doc = Document::new_blank();
+        doc.body = vec![
+            para(Some("Heading1"), "第一章"),
+            para(None, "本文"),
+            para(Some("Heading2"), "第一節"),
+        ];
+        let view = PageView::new(&doc, ppew_wml::revisions::RevisionView::AllMarkup);
+        let d = std::env::temp_dir().join(format!("ppew-writer-pdf-ol-{}", std::process::id()));
+        std::fs::create_dir_all(&d).expect("dir");
+        let out = d.join("a.pdf");
+        export(&doc, &view, &out).expect("export");
+        let bytes = std::fs::read(&out).expect("read");
+        assert!(bytes.windows(9).any(|w| w == b"/Outlines"));
     }
 }
