@@ -15,5 +15,7 @@ encoding_rs.workspace = true
 # 新しい .docx の zip を書く（D-004 の版。D-061 と同じ形）
 zip.workspace = true
 # SPEC 8章の技術スタック（Markdown 読み込み）。workspace への足しはリードへ報告
+# .doc の読み込み（D-004・SPEC 8章の技術スタック。ppew-ooxml・ppew-sml と同じ版）
+office_oxide = "0.1.17"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 

@@ -20,6 +20,8 @@ pub enum LoadError {
     Xml,
     /// XML の要素数または深さが ppew-wml の上限を超えた（AC-026）。
     TooComplex,
+    /// .doc・.rtf の中身が壊れている・対応していない。
+    BadFormat,
 }
 
 impl From<OpenError> for LoadError {
@@ -38,6 +40,10 @@ impl std::fmt::Display for LoadError {
             LoadError::Xml => write!(
                 f,
                 "このファイルは開けません（理由: 中の XML が壊れています）"
+            ),
+            LoadError::BadFormat => write!(
+                f,
+                "このファイルは開けません（理由: 中身が壊れているか、対応していない形式です）"
             ),
             LoadError::TooComplex => write!(
                 f,

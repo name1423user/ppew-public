@@ -32,7 +32,7 @@ pub fn decode_text(bytes: &[u8]) -> (String, bool) {
     (String::from_utf8_lossy(bytes).into_owned(), true)
 }
 
-fn check_size(bytes: &[u8], max: usize) -> Result<(), LoadError> {
+pub(crate) fn check_size(bytes: &[u8], max: usize) -> Result<(), LoadError> {
     if bytes.len() > max {
         return Err(LoadError::Open(OpenError::TotalTooLarge));
     }
@@ -72,39 +72,28 @@ pub fn load_markdown_bytes(bytes: &[u8]) -> Result<Loaded, LoadError> {
 }
 
 /// 番号の定義: 1 = 箇条書き、2 = 番号つき。
-const NUM_BULLET: u32 = 1;
-const NUM_DECIMAL: u32 = 2;
+pub(crate) const NUM_BULLET: u32 = 1;
+pub(crate) const NUM_DECIMAL: u32 = 2;
 /// 入れ子の深さの上限（Word の段落の番号は 9 段）。
-const MAX_LEVEL: u32 = 8;
+pub(crate) const MAX_LEVEL: u32 = 8;
 
 fn heading_style(l: HeadingLevel) -> String {
     format!("Heading{}", l as usize)
 }
 
-pub fn load_markdown_limited(bytes: &[u8], max: usize) -> Result<Loaded, LoadError> {
-    check_size(bytes, max)?;
-    let (text, replaced) = decode_text(bytes);
-    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
-    let mut b = MdBuilder::default();
-    for ev in Parser::new_ext(&text, opts) {
-        b.event(ev);
-    }
-    b.flush();
-    let mut doc = Document {
-        body: b.out,
-        styles: (1..=6)
-            .map(|i| (format!("Heading{i}"), format!("heading {i}")))
-            .chain([("Code".into(), "Code".into())])
-            .map(|(id, name): (String, String)| Style {
-                bold: id.starts_with('H').then_some(true),
-                is_paragraph: true,
-                id,
-                name,
-                ..Default::default()
-            })
-            .collect(),
-        ..Default::default()
-    };
+/// 見出し 1〜6・Code のスタイルと、箇条書き（1）・番号つき（2）の定義を足す（.md・.doc・.rtf の読み込み共通）。
+pub(crate) fn add_default_defs(doc: &mut Document) {
+    doc.styles = (1..=6)
+        .map(|i| (format!("Heading{i}"), format!("heading {i}")))
+        .chain([("Code".into(), "Code".into())])
+        .map(|(id, name): (String, String)| Style {
+            bold: id.starts_with('H').then_some(true),
+            is_paragraph: true,
+            id,
+            name,
+            ..Default::default()
+        })
+        .collect();
     for (id, fmt, t) in [(NUM_BULLET, "bullet", "•"), (NUM_DECIMAL, "decimal", "%1.")] {
         doc.numbering.abstracts.push(AbstractNum {
             id,
@@ -122,6 +111,22 @@ pub fn load_markdown_limited(bytes: &[u8], max: usize) -> Result<Loaded, LoadErr
             abstract_id: id,
         });
     }
+}
+
+pub fn load_markdown_limited(bytes: &[u8], max: usize) -> Result<Loaded, LoadError> {
+    check_size(bytes, max)?;
+    let (text, replaced) = decode_text(bytes);
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+    let mut b = MdBuilder::default();
+    for ev in Parser::new_ext(&text, opts) {
+        b.event(ev);
+    }
+    b.flush();
+    let mut doc = Document {
+        body: b.out,
+        ..Default::default()
+    };
+    add_default_defs(&mut doc);
     Ok(Loaded { doc, replaced })
 }
 

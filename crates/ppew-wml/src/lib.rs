@@ -4,6 +4,7 @@ pub mod docx;
 pub mod edit;
 pub mod fields;
 pub mod formats;
+pub mod legacy;
 pub mod model;
 pub mod new_document;
 pub mod page_display;

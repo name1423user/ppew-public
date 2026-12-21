@@ -125,3 +125,49 @@ fn save_modes() {
     assert_eq!(m("md"), SaveMode::InPlaceOrDocxSaveAs);
     assert!(Format::from_extension("pdf").is_none());
 }
+
+mod doc {
+    use ppew_wml::legacy::*;
+
+    #[test]
+    fn not_ole_is_refused() {
+        assert!(!is_ole(b"PK\x03\x04"));
+        assert!(load_doc_bytes(b"PK\x03\x04abcd").is_err());
+        assert!(load_doc_bytes(b"").is_err());
+    }
+
+    #[test]
+    fn broken_ole_does_not_panic() {
+        let magic = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+        // 先頭だけ正しい・途中で切れた・ごみが続く .doc（AC-026）
+        for tail in [
+            vec![],
+            vec![0u8; 16],
+            vec![0xFF; 600],
+            (0..=255u8).cycle().take(4096).collect(),
+        ] {
+            let mut b = magic.to_vec();
+            b.extend(tail);
+            assert!(load_doc_bytes(&b).is_err());
+        }
+    }
+
+    /// 見本の .doc（環境変数 PPEW_FIXTURES の writer/ の下。無ければ飛ばす）が開けて文字がある。
+    #[test]
+    fn external_doc_fixtures_open() {
+        let Ok(dir) = std::env::var("PPEW_FIXTURES") else {
+            return;
+        };
+        let Ok(rd) = std::fs::read_dir(std::path::Path::new(&dir).join("writer")) else {
+            return;
+        };
+        for p in rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "doc"))
+        {
+            let l = load_doc_bytes(&std::fs::read(&p).unwrap()).unwrap();
+            assert!(!l.doc.body.is_empty(), "{p:?}");
+        }
+    }
+}
