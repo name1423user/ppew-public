@@ -92,6 +92,34 @@ impl Editor {
         self.run(Step::Note(b, 1, vec![Block::Paragraph(p)], notes))
     }
 
+    /// 脚注の本文を `text` 1段落に書き換える（1歩で元に戻る）。先頭の段落の段落書式は残し、2段落目以降は無くなる。
+    /// 開いた時からある脚注も保存できる（書き換えた本文だけを書き直す）。
+    pub fn set_note_text(&mut self, id: i32, endnote: bool, text: &str) -> Result<(), EditError> {
+        let hit = |r: &Run| r.note_ref == Some(NoteRef { id, endnote });
+        let b = self
+            .document()
+            .body
+            .iter()
+            .position(|b| matches!(b, Block::Paragraph(p) if p.runs.iter().any(hit)))
+            .ok_or(EditError::OutOfRange)?;
+        let mut notes = self.document().footnotes.clone();
+        let n = notes
+            .iter_mut()
+            .find(|n| n.id == id && n.endnote == endnote)
+            .ok_or(EditError::OutOfRange)?;
+        let mut p = match n.blocks.first() {
+            Some(Block::Paragraph(p)) => p.clone(),
+            _ => Paragraph::default(),
+        };
+        p.runs = vec![Run {
+            text: text.to_string(),
+            ..Default::default()
+        }];
+        n.blocks = vec![Block::Paragraph(p)];
+        let para = self.para(b)?.clone();
+        self.run(Step::Note(b, 1, vec![Block::Paragraph(para)], notes))
+    }
+
     /// 参照を `to` へ動かす（番号は参照の順で振り直される）。
     /// 参照は文字を持たないので、`to` の文字の位置はそのまま使える。動かす元は `to.block` の段落の中だけ。
     pub fn move_note_ref(&mut self, id: i32, endnote: bool, to: Pos) -> Result<(), EditError> {
@@ -200,5 +228,25 @@ mod tests {
             ),
             Err(EditError::OutOfRange)
         );
+    }
+
+    #[test]
+    fn set_note_text_replaces_and_undoes() {
+        let mut e = editor();
+        let at = Pos {
+            block: 0,
+            offset: 2,
+        };
+        let id = e.add_note(at, false, "old").unwrap();
+        e.set_note_text(id, false, "new text").unwrap();
+        let text = |e: &Editor| match &e.document().footnotes[0].blocks[..] {
+            [Block::Paragraph(p)] => p.runs.iter().map(|r| r.text.clone()).collect::<String>(),
+            _ => String::new(),
+        };
+        assert_eq!(text(&e), "new text");
+        assert!(e.undo());
+        assert_eq!(text(&e), " old");
+        assert_eq!(e.set_note_text(99, false, "x"), Err(EditError::OutOfRange));
+        assert_eq!(e.set_note_text(id, true, "x"), Err(EditError::OutOfRange));
     }
 }

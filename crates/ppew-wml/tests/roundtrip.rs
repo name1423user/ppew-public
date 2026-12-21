@@ -521,6 +521,22 @@ mod parts {
     }
 
     #[test]
+    fn set_note_text_saves_the_existing_note() {
+        let pkg = open("writer_poc.docx");
+        let mut ed = Editor::new(load_package(&pkg).unwrap());
+        ed.set_note_text(2, false, "書き換えた脚注").unwrap();
+        let (_, back) = reopen(save_edited(&pkg, &ed).unwrap());
+        let n = back.footnotes.iter().find(|n| n.id == 2).unwrap();
+        let Block::Paragraph(p) = &n.blocks[0] else {
+            panic!()
+        };
+        assert_eq!(
+            p.runs.iter().map(|r| r.text.as_str()).collect::<String>(),
+            "書き換えた脚注"
+        );
+    }
+
+    #[test]
     fn annotations_survive_edits_or_the_save_is_refused() {
         let pkg = open("writer_poc.docx");
         let before = String::from_utf8(pkg.read_part("/word/document.xml").unwrap()).unwrap();
