@@ -25,7 +25,13 @@ impl WriterApp {
             }
             Command::ToggleMargin => self.margin_open = !self.margin_open,
             Command::ToggleResolved => self.show_resolved = !self.show_resolved,
-            Command::CycleRevisionView => self.rev_view = revisions_ui::next_view(self.rev_view),
+            Command::CycleRevisionView => {
+                self.rev_view = revisions_ui::next_view(self.rev_view);
+                let v = self.rev_view;
+                if let Some(o) = self.open.as_mut() {
+                    o.refresh(v);
+                }
+            }
             Command::ToggleTracking => {
                 let author = self.author_name();
                 if let Some(o) = self.open.as_mut() {

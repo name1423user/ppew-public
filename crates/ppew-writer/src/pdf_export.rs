@@ -46,7 +46,10 @@ mod tests {
         let out = d.join("a.pdf");
         let mut t = crate::text_input::TextInput::new_blank();
         t.insert("Hello searchable PDF");
-        let view = PageView::new(t.editor().document());
+        let view = PageView::new(
+            t.editor().document(),
+            ppew_wml::revisions::RevisionView::AllMarkup,
+        );
         export(&view, &out).expect("export");
         let bytes = std::fs::read(&out).expect("read");
         assert!(bytes.starts_with(b"%PDF"));

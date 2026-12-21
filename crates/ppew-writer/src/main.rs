@@ -73,12 +73,13 @@ struct Open {
     input: TextInput,
     /// `view` を作ったときの `input.rev`。
     shown_rev: u64,
+    shown_view: ppew_wml::revisions::RevisionView,
 }
 
 impl Open {
     fn new(save: Autosave, notices: Notices, input: TextInput) -> Self {
         let doc = input.editor().document();
-        let view = PageView::new(doc);
+        let view = PageView::new(doc, ppew_wml::revisions::RevisionView::AllMarkup);
         Self {
             save,
             notices,
@@ -88,20 +89,22 @@ impl Open {
             prepared: vec![None; view.page_count()],
             view,
             shown_rev: input.rev,
+            shown_view: ppew_wml::revisions::RevisionView::AllMarkup,
             input,
         }
     }
 
     /// 文書が変わっていたらページと見出しを組み直す。shortcut: 全ページをやり直す（WR-M3-2 の差分の組み直しの後で置き換える）。
-    fn refresh(&mut self) {
-        if self.shown_rev == self.input.rev {
+    fn refresh(&mut self, rev_view: ppew_wml::revisions::RevisionView) {
+        if self.shown_rev == self.input.rev && self.shown_view == rev_view {
             return;
         }
         let doc = self.input.editor().document();
-        self.view = PageView::new(doc);
+        self.view = PageView::new(doc, rev_view);
         self.headings = headings(doc);
         self.prepared = vec![None; self.view.page_count()];
         self.shown_rev = self.input.rev;
+        self.shown_view = rev_view;
     }
 }
 
@@ -518,7 +521,7 @@ impl WriterApp {
         if let Some(o) = self.open.as_mut() {
             f(&mut o.input);
             o.save.edited(o.input.rev, Instant::now());
-            o.refresh();
+            o.refresh(self.rev_view);
             cx.notify();
         }
     }
