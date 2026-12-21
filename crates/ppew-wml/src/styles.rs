@@ -15,15 +15,14 @@ impl Editor {
         to: usize,
         style_id: Option<&str>,
     ) -> Result<(), EditError> {
-        if let Some(id) = style_id {
-            if !self
+        if let Some(id) = style_id
+            && !self
                 .document()
                 .styles
                 .iter()
                 .any(|s| s.id == id && s.is_paragraph)
-            {
-                return Err(EditError::NoSuchStyle);
-            }
+        {
+            return Err(EditError::NoSuchStyle);
         }
         let body = &self.document().body;
         if from > to || to >= body.len() {

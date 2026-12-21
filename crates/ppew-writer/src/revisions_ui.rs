@@ -84,6 +84,7 @@ mod revisions_ui {
             start,
             end,
             text: text.into(),
+            old_format: None,
         };
         Document {
             body: vec![Block::Paragraph(Paragraph {

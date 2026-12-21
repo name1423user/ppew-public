@@ -51,7 +51,7 @@ use reader_mode::ReaderMode;
 use outline::{Heading, headings};
 use page_view::{PAGE_GAP, PageView};
 use styles_ui::ListKind;
-use text_input::{Key, Para, TextInput};
+use text_input::{Key, TextInput};
 
 /// ダークテーマの背景と文字（ppew-sheets と同じ色）。
 const BACKGROUND_HEX: u32 = 0x1e1f22;
