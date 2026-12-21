@@ -10,7 +10,7 @@ fn load_fixtures() {
     let d = load_docx(fixtures().join("writer_basic.docx")).unwrap();
     assert_eq!(d.main_part, "/word/document.xml");
     // 見出し・本文・太字・通常+斜体・番号3つ・表・sectPr
-    assert_eq!(d.body.len(), 10);
+    assert_eq!(d.body.len(), 9);
     let Block::Paragraph(h) = &d.body[0] else {
         panic!()
     };
@@ -36,7 +36,7 @@ fn load_fixtures() {
         ),
         (1, 1)
     );
-    assert!(matches!(d.body[6], Block::Other(_)));
+    assert!(matches!(d.body[7], Block::Other(_)));
 
     // PPEW_FIXTURES の実物は開けることだけ確かめる（無ければ飛ばす）
     if let Some(dir) = std::env::var_os("PPEW_FIXTURES") {
