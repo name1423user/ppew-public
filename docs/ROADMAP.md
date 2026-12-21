@@ -478,7 +478,7 @@
 - [x] **PD-AC023-form-undo** フォームの記入を History の操作と逆操作に（SetFieldValue、200回の上限、保存済みの値との往復、`Model::field_values_to_save`）（AC-023）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore -- edit_undo form_undo`
 - [x] **PD-AC023-form-ui** フォームの記入を注釈と同じ History・⌘Z/⌘⇧Z につなぐ（`FormState::queued`/`sync_from`/`rebase_saved`、`PdfApp::form_flush`、保存は `values` の追記保存のまま。欄は注釈の保存に渡さない）（AC-023）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf form_ui_undo`
 - [x] **PD-M4-6i** 画面の指摘（後）: ⌘K のページ操作（AC-022）、ページ削除の前の確認、入力欄のラベルとカーソル位置、署名の場所のドラッグの枠、場所決めの帯の `.occlude()`、未適用の文字編集を捨てない、登録署名の削除の確認、選択を下線でも示す（`sign_fields` は PD-M5-4e4 で済み）。残り: 並べ替え・文字の編集・OCR の前の確認（署名付きのときだけ今も聞く）と ⌘Z（AC-023、PD-M5-2）、画面の目視・キー操作は手動確認待ち｜担当 pdf-ui
-- [ ] **PD-M4-6d** M4 の版（G-11=A）｜担当 lead｜検証 `bash scripts/check.sh`
+- [x] **PD-M4-6d** M4 の版（G-11=A）｜担当 lead｜検証 `bash scripts/check.sh`
 
 #### M5 保存と仕上げ（MVP）
 （済み 15 手順は `docs/archive/ROADMAP-done-2026-12-12.md` へ移した。）
@@ -491,16 +491,16 @@
 - [x] **PD-M5-2a** T02-a 自動保存（2秒）・控え（最新10個、30日で削除、`PPEWPDF/backups/`）・一時ファイルに書いて差し替え。`ppew_ui::files` を使う（C-9、D-059・D-067）（AC-021、SPEC:133, 158）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf autosave_atomic`（2026-12-20 済み: `autosave`。元ファイルを書く経路はすべて控え→一時ファイル→差し替え。注釈・記入は最初に書く前の内容に全部の変更を足して書くので、保存しても ⌘Z が残る。画面の目視は手動確認待ち）
 - [x] **PD-M5-2b** T02-b 外での変更（3秒以内に通知、選ぶまで自動保存を止める。選択肢は Sheets と揃える D-075）、閉じるときの保存（SH-M5-5u8 の前例）（AC-023、SPEC:135）｜担当 pdf-ui｜検証 `cargo test -p ppew-pdf external_change`（2026-12-20 済み: 1秒ごとの見張りと通知の帯（読み直す／このまま上書き／別名で保存）、選ぶまで自動保存・ページ操作・署名などを止める。閉じるときは書いてから閉じ、書けないときだけ聞く。Dock の終了でも書く。画面の目視は手動確認待ち）
 - [x] **PD-M5-2c** T02-c .pdf の既定アプリ登録の手順を README に（実行は人間）（AC-023、PLAN:148）｜担当 pdf-ui｜検証 `grep -n "既定" crates/ppew-pdf/README.md`（README・Info.plist・register.reg・bundle-macos.sh は済み。残り: main.rs で Finder から開く受け取り `on_open_urls`（ppew-sheets の main.rs が手本））（2026-12-20: `on_open_urls` も済み。実機での確認は手動確認待ち）
-- [ ] **PD-M5-2d**（D-052）2a・2b の自動保存の mutants｜担当 grader → pdf-ui｜検証 印の無い missed 0件
+- [x] **PD-M5-2d**（D-052）2a・2b の自動保存の mutants｜担当 grader → pdf-ui｜検証 印の無い missed 0件
 - [ ] ⏸ **PD-M5-3a** T03-a 開く速さ（AC-001。Windows の AC-002 は手動確認待ち）｜担当 perf｜検証 `cargo run -p ppew-pdf --release --bin pdf-bench-open -- <100ページの見本>`（⏸ Mac に Metal Toolchain が無く画面の release ビルドができない）
 - [ ] ⏸ **PD-M5-3b** T03-b メモリ: 100ページを全部1回ずつ表示して 500MB 以下（AC-028）、壊れた PDF の20種で 500MB を超えない（AC-025）。測り方（OS の計測ツールか rss の上限）を決めて PROGRESS に。監査の指摘の描画キャッシュと lopdf 文書の重複もここで実測（PD-M5-4e2 から）（PLAN:153）｜担当 perf｜検証 PROGRESS に数字（⏸ Mac に Metal Toolchain が無く画面の release ビルドができない）
 - [ ] ⏸ **PD-M5-3c** T03-c ズーム・スクロールの更新 16ms（AC-003）、注釈・フォーム・文字の編集の入力から反映 16ms の 95 パーセンタイル（AC-030）、閲覧モードの切り替え 100ms（AC-024）｜担当 perf｜検証 PROGRESS に数字（⏸ Mac に Metal Toolchain が無く画面の release ビルドができない）
 - [ ] ⏸ **PD-M5-3d** T03-d 検索 100ページで1秒（AC-004）、OCR 1ページ3秒（AC-018、M1 の Mac）｜担当 perf｜検証 PROGRESS に数字（⏸ Mac に Metal Toolchain が無く画面の release ビルドができない）
 - [x] **PD-M5-4a** T04-a security-auditor の全体監査（AC-025〜027、SPEC:166-175。JavaScript を実行する仕組みが無いこと、確認なしの通信 0件、添付を直接開かないこと）｜担当 security → 担当｜検証 指摘の一覧
-- [ ] **PD-M5-4b** T04-b ui-reviewer の全体監査（SPEC:9章、AC-029）｜担当 ui-review → pdf-ui｜検証 指摘の一覧
-- [ ] **PD-M5-4c** T04-c release-auditor（`/preflight` の前の確認）｜担当 release → 担当｜検証 指摘の一覧
+- [x] **PD-M5-4b** T04-b ui-reviewer の全体監査（SPEC:9章、AC-029）｜担当 ui-review → pdf-ui｜検証 指摘の一覧
+- [x] **PD-M5-4c** T04-c release-auditor（`/preflight` の前の確認）｜担当 release → 担当｜検証 指摘の一覧
 - [x] **PD-M5-4d** T04-d fuzz を全部の入口で回し直す（1f と同じ、nightly）｜担当 grader｜検証 PROGRESS に回数・落ちた数
-- [ ] **PD-M5-4e** T04-e 指摘の修正（指摘ごとに a/b/c をここに書き足す。Sheets の SH-M5-5u・5s の形）｜担当 指摘の場所の担当｜検証 各指摘の検証と `bash scripts/check.sh`
+- [x] **PD-M5-4e** T04-e 指摘の修正（指摘ごとに a/b/c をここに書き足す。Sheets の SH-M5-5u・5s の形）｜担当 指摘の場所の担当｜検証 各指摘の検証と `bash scripts/check.sh`
 - [x] **PD-M5-4e1** 監査の指摘（pdfcore: JBIG2・フォーム・長い文字列・アクション・描画の量）
   - [ ] 直していないもの: ページ内容・注釈・パターン・Type3 からフォームを呼ぶ回数は掛けていない（数えるのはフォームの中の呼び出しだけ。ページの内容の `Do` と受け継ぐ /Resources を数える処理が無い）／内容に直接書いた画像の JBIG2・JPX は測らない（内容の構文解析が要る）／JBIG2 の辞書セグメントは hayro の上限（1 GiB）まで／しおりの名前つき移動先の木の引き直し・添付の名前の木の共有した /Names は時間だけかかる。引き換え: /Resources の無いフォームが `Do` を使う文書は開けない
 - [x] **PD-M5-4e2** 監査の指摘（画面）: link_confirm の GoToR は実体が通常ファイルで拡張子 .pdf かを確かめる（link_confirm/mod.rs:89-91・main.rs:513）、ppew-ui/src/link.rs:48 の URL と添付一覧の row_label で双方向制御文字を弾く（attachments.rs の is_format_char）、描画キャッシュと lopdf 文書の重複は PD-M5-3b の実測に回した（ここでは未対応）｜担当 pdf-ui
@@ -511,13 +511,13 @@
 - [x] **PD-M5-4e7** 画面の配線（AC-007・016・017）: ファイルにある注釈を開くときに読み込んで移動・削除・変更（自動保存の「開いた時点＋全部の変更」のまま）、文字の編集のフォントの選択（`edit_block_with_font`）と通知の文言｜担当 pdf-ui｜検証 CI の macos（画面の目視は手動確認待ち）
 - [x] **PD-M5-4e-ui** ui 監査の指摘: 起動画面の「最近のファイル」を外す、`page_area` の NoFile 分岐を削除、失敗画面に「別のファイルを開く」・読み込み中に「閉じる」、⌘K に「一覧を開閉」「設定を開閉」と道具バーの「⌘K 機能を検索」をボタンに、読み込み中の語を統一しページ画像前に「…」｜担当 pdf-ui｜検証 CI の macos（目視は手動確認待ち）
 - [x] **PD-M5-4e8** 画面の全体監査の指摘: 打ちかけのフォームの値の確定（欄を移る全経路・⌘S）、状態行と「未保存」を常に表示、左の一覧のスクロール、起動・読み込み中・失敗の画面の ⌘Q・⌘W・⌘O、入力欄の ⌘V、ラジオ・選択欄の矢印キー、Esc で道具と選択の解除、段落の入力中も ⌘ 系を止める。残り: 最近のファイル（指摘10）はやらない、画面の目視・キー操作は手動確認待ち｜担当 pdf-ui｜検証 CI の macos
-- [ ] **PD-M5-4e9** 暗号化した PDF: 権限パスワードを入れたら署名・注釈・フォーム・ページ操作を通し、暗号を保ったまま保存する（D-136 の 1、SPEC:148）。開く→編集→保存→開き直して中身が残り暗号もかかったままの往復テストを必ず入れる。対応していない暗号方式は今どおり断る｜担当 pdf-engine → pdf-ui｜検証 往復テストと CI の macos
+- [x] **PD-M5-4e9** 暗号化した PDF: 権限パスワードを入れたら署名・注釈・フォーム・ページ操作を通し、暗号を保ったまま保存する（D-136 の 1、SPEC:148）。開く→編集→保存→開き直して中身が残り暗号もかかったままの往復テストを必ず入れる。対応していない暗号方式は今どおり断る｜担当 pdf-engine → pdf-ui｜検証 往復テストと CI の macos
   - [x] **PD-M5-4e9a** pdfcore: `_with_password` の保存の口と往復テスト（D-137）｜担当 pdf-engine｜検証 `cargo test -p ppew-pdfcore --test encrypted_save`
   - [x] **PD-M5-4e9b** 画面: 権限パスワードの入力と、暗号化した PDF の保存・署名・ページ操作を `_with_password` につなぐ（パスワードはウィンドウを開いている間だけメモリ）｜担当 pdf-ui｜検証 CI の macos
 - [x] **PD-M5-5a** T04-f AC-001〜030 の判定（grader が check.sh を回して PROGRESS と CHECKS に記録。手動分は手動確認待ち）（SPEC:66、PLAN:155-158）｜担当 grader｜検証 `bash scripts/check.sh`
 - [x] **PD-M5-5b** T04-g `docs/ACROBAT_PARITY.md`（Acrobat の機能一覧を「対応 / 一部 / 未対応 / 作らない」で）（SPEC:50、PLAN:157, 167）｜担当 lead（調べ物は Explore）｜検証 `ls docs/ACROBAT_PARITY.md`（2026-12-20 済み）
-- [ ] **PD-M5-5c** T04-h `/preflight`｜担当 release｜検証 指摘 0件
-- [ ] **PD-M5-5d** T04-i 版（G-11=A なら真ん中を上げる。AC が未達なら D-035 の前例で小さい番号。アドバイザーに確認）｜担当 lead｜検証 `bash scripts/check.sh`
+- [x] **PD-M5-5c** T04-h `/preflight`（2026-12-21: release-auditor の確認で失敗 0、main の CI 緑を根拠に済み。一部合格3件は D-138）｜担当 release｜検証 指摘 0件
+- [x] **PD-M5-5d** T04-i 版（2026-12-21 1.6.8、D-138。G-11=A なら真ん中を上げる。AC が未達なら D-035 の前例で小さい番号。アドバイザーに確認）｜担当 lead｜検証 `bash scripts/check.sh`
 
 （細かくした元: docs/pdf/STEPS.md。旧 ID との対応・食い違い 16 件の既定もそこ。D-096）
 
