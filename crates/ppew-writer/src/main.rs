@@ -6,12 +6,14 @@
 mod autosave;
 mod command_palette;
 mod external_change;
+mod inspector;
 mod notices;
 mod open_files;
 mod outline;
 mod page_view;
 mod pdf_export;
 mod reader_mode;
+mod styles_ui;
 mod text_input;
 mod ui_layout;
 
@@ -37,7 +39,8 @@ use reader_mode::ReaderMode;
 
 use outline::{Heading, headings};
 use page_view::{PAGE_GAP, PageView};
-use text_input::{Key, TextInput};
+use styles_ui::ListKind;
+use text_input::{Key, Para, TextInput};
 
 /// ダークテーマの背景と文字（ppew-sheets と同じ色）。
 const BACKGROUND_HEX: u32 = 0x1e1f22;
@@ -179,7 +182,7 @@ impl WriterApp {
 
     fn load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.pending_open = None;
-        match Autosave::open_docx(path.clone()) {
+        match Autosave::open(path.clone()) {
             Ok((doc, save)) => {
                 let notices = Notices::for_document(&doc, &mut FontSystem::new());
                 self.recent.retain(|p| p != &path);
@@ -858,6 +861,89 @@ impl WriterApp {
         )
     }
 
+    /// 箇条書き・番号のボタン。いまの選択がその一覧なら色を付ける。
+    fn list_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        kind: ListKind,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let on = self.open.as_ref().is_some_and(|o| {
+            let (a, b) = o.input.selection();
+            styles_ui::list_state(o.input.editor().document(), a.block, b.block) == Some(kind)
+        });
+        let b = panel::button(id, label).on_click(cx.listener(move |v, _, _, cx| {
+            v.act(cx, |t| {
+                t.edit_selection(|e, a, b| styles_ui::toggle_list(e, a, b, kind));
+            })
+        }));
+        if on { b.bg(theme::ACCENT) } else { b }
+    }
+
+    /// 右パネル。選んだ物に関係する項目だけを出す（`inspector::sections`）。
+    fn inspector_pane(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut col = div().flex().flex_col().gap_1();
+        let Some(o) = self.open.as_ref() else {
+            return col;
+        };
+        let (a, b) = o.input.selection();
+        let doc = o.input.editor().document();
+        for sec in inspector::sections(doc, a.block, b.block, o.input.has_selection()) {
+            match sec {
+                inspector::Section::Text => {
+                    col = col.child(panel::heading("文字")).child(panel::hint(
+                        "太字・斜体は道具バーから。フォント・大きさ・色などは準備中です",
+                    ));
+                }
+                inspector::Section::Paragraph => {
+                    col = col
+                        .child(panel::heading("段落の書式"))
+                        .child(self.para_buttons(cx));
+                }
+                inspector::Section::Style => {
+                    let choices = styles_ui::choices(doc);
+                    let cur = styles_ui::current(doc, a.block);
+                    col = col.child(panel::heading("スタイル"));
+                    for (i, (id, _)) in choices.iter().enumerate() {
+                        let id = id.clone();
+                        let on = cur.as_deref() == Some(id.as_str());
+                        let item = button::button(("style", i))
+                            .hover(|s| s.bg(theme::HOVER))
+                            .px_2()
+                            .text_xs()
+                            .child(styles_ui::label(&choices, i))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                let id = id.clone();
+                                v.act(cx, move |t| {
+                                    t.edit_selection(|e, a, b| e.apply_style(a, b, Some(&id)));
+                                })
+                            }));
+                        col = col.child(if on { item.bg(theme::ACCENT) } else { item });
+                    }
+                }
+                inspector::Section::List => {
+                    col = col
+                        .child(panel::heading("箇条書きと番号"))
+                        .child(panel::hint(
+                            "道具バーの「箇条書き」「番号」「段下げ」「段上げ」で操作します",
+                        ));
+                }
+                inspector::Section::Table => {
+                    col = col
+                        .child(panel::heading("表"))
+                        .child(panel::hint("表の設定は準備中です"));
+                }
+                inspector::Section::Page => {
+                    col = col
+                        .child(panel::heading("ページ設定"))
+                        .child(panel::hint("ページ設定は準備中です"));
+                }
+            }
+        }
+        col
+    }
+
     fn status_text(&self) -> String {
         let Some(o) = self.open.as_ref() else {
             return String::new();
@@ -944,6 +1030,22 @@ impl WriterApp {
                 panel::button("tb-italic", "斜体")
                     .on_click(cx.listener(|v, _, _, cx| v.act(cx, |t| t.toggle(false)))),
             )
+            .child(self.list_button("tb-bullet", "箇条書き", ListKind::Bullet, cx))
+            .child(self.list_button("tb-number", "番号", ListKind::Number, cx))
+            .child(
+                panel::button("tb-lvl-down", "段下げ").on_click(cx.listener(|v, _, _, cx| {
+                    v.act(cx, |t| {
+                        t.edit_selection(|e, a, b| e.shift_list_level(a, b, 1));
+                    })
+                })),
+            )
+            .child(
+                panel::button("tb-lvl-up", "段上げ").on_click(cx.listener(|v, _, _, cx| {
+                    v.act(cx, |t| {
+                        t.edit_selection(|e, a, b| e.shift_list_level(a, b, -1));
+                    })
+                })),
+            )
             .child(
                 panel::button("tb-undo", "元に戻す")
                     .on_click(cx.listener(|v, _, _, cx| v.act(cx, TextInput::undo))),
@@ -977,11 +1079,7 @@ impl WriterApp {
                     .border_l_1()
                     .border_color(theme::BORDER)
                     .p_2()
-                    .child(panel::heading("段落の書式"))
-                    .child(self.para_buttons(cx))
-                    .child(panel::hint(
-                        "フォント・大きさ・色・下線・取り消し線・上付き/下付き・揃えは準備中です",
-                    )),
+                    .child(self.inspector_pane(cx)),
             );
         }
         let (entity, focus) = (cx.entity(), self.focus.clone());

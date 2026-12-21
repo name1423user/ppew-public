@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 /// 既定のアプリに登録する拡張子（README の手順）。
-pub const EXTENSIONS: [&str; 5] = ["docx", "docm", "doc", "rtf", "md"];
+pub const EXTENSIONS: [&str; 6] = ["docx", "docm", "doc", "rtf", "txt", "md"];
 
 pub fn is_document(path: &std::path::Path) -> bool {
     path.extension()
