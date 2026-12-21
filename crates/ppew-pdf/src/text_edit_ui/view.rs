@@ -9,7 +9,7 @@ use gpui::{
     canvas, div, prelude::*, px,
 };
 use ppew_pdfcore::text_edit::{
-    EditUnit, FONT_CHOICES, FontChoice, SINGLE_LINE_NOTICE, TextBlock, TextStyle, block_text,
+    EditUnit, FontChoice, SINGLE_LINE_NOTICE, TextBlock, TextStyle, block_text, font_choices,
 };
 use ppew_ui::line_input::LineInput;
 use ppew_ui::{panel, theme};
@@ -18,7 +18,7 @@ use ppew_pdfcore::text_edit::RESIDUE_NOTICE;
 
 use super::{
     Applied, BUSY_TEXT, DONE_TEXT, NO_PATH_TEXT, NO_TEXT_HINT, OVERFLOW_TEXT, PICK_HINT,
-    SAVE_FIRST_TEXT, UNAPPLIED_HINT, apply, hit, load, step_size,
+    SAVE_FIRST_TEXT, UNAPPLIED_HINT, apply, done_text, hit, load, step_size,
 };
 use crate::page_list::{SIGNED_DETAIL, SIGNED_TITLE, commit};
 use crate::{Field, PdfApp, State, annotate_ui, marked, page_view, view_mode};
@@ -29,6 +29,8 @@ pub struct Ui {
     pub on: bool,
     pub edit: Option<Edit>,
     notice: Option<&'static str>,
+    /// 保存できたときの知らせ（使ったフォント入り）。
+    done: Option<String>,
     /// 古い読み込みの結果を捨てる番号。
     generation: u64,
 }
@@ -80,6 +82,7 @@ impl PdfApp {
     pub(crate) fn text_off(&mut self) {
         self.text.on = false;
         self.text.notice = None;
+        self.text.done = None;
         self.text_close();
     }
 
@@ -146,6 +149,7 @@ impl PdfApp {
         self.text_close();
         self.error = None;
         self.text.notice = None;
+        self.text.done = None;
         let generation = self.text.generation;
         cx.spawn_in(window, async move |this, cx| {
             let r = cx
@@ -203,6 +207,7 @@ impl PdfApp {
                 if !self.saving {
                     self.text_close();
                     self.text.notice = None;
+                    self.text.done = None;
                     cx.notify();
                 }
             }
@@ -226,6 +231,7 @@ impl PdfApp {
         self.saving = true;
         self.error = None;
         self.text.notice = None;
+        self.text.done = None;
         self.annot.status = Some("保存しています…");
         cx.spawn_in(window, async move |this, cx| {
             let source = Arc::clone(&data);
@@ -237,17 +243,18 @@ impl PdfApp {
                             bytes,
                             signed,
                             notice,
+                            font,
                         } => {
                             // 開けない結果は書かない。
                             let doc = page_view::document(Arc::new(bytes.clone()))
                                 .map_err(|_| super::UNSUPPORTED_TEXT)?;
-                            Ok((bytes, signed, notice, doc))
+                            Ok((bytes, signed, notice, font, doc))
                         }
                         other => Err(other),
                     })
                 })
                 .await;
-            let (bytes, signed, notice, doc) = match built {
+            let (bytes, signed, notice, font, doc) = match built {
                 Ok(Ok(x)) => x,
                 other => {
                     let _ = this.update(cx, |app, cx| {
@@ -298,7 +305,8 @@ impl PdfApp {
                 app.page_done(r.map(|()| Some(doc)), page, cx);
                 if ok {
                     app.annot.status = Some(DONE_TEXT);
-                    app.text.notice = Some(notice.unwrap_or(DONE_TEXT));
+                    app.text.notice = notice;
+                    app.text.done = Some(done_text(&font));
                     // 消した文字が残るのは見落とせないので、幅に関係なく出る帯にも出す。
                     if notice == Some(RESIDUE_NOTICE) {
                         app.error = notice;
@@ -314,6 +322,7 @@ impl PdfApp {
         if let Some(e) = &mut self.text.edit {
             f(e);
             self.text.notice = None;
+            self.text.done = None;
             self.field = Field::Text;
             window.focus(&self.focus, cx);
             cx.notify();
@@ -333,7 +342,11 @@ impl PdfApp {
                 .border_b_1()
                 .border_color(theme::BORDER)
                 .text_sm()
-                .child(self.text.notice.unwrap_or(PICK_HINT))
+                .child(match (&self.text.done, self.text.notice) {
+                    (_, Some(n)) => SharedString::from(n),
+                    (Some(d), None) => SharedString::from(d.clone()),
+                    _ => SharedString::from(PICK_HINT),
+                })
         })
     }
 
@@ -424,7 +437,7 @@ impl PdfApp {
             );
         }
         let mut fonts = panel::row().flex_wrap();
-        for (i, (font, name)) in FONT_CHOICES.into_iter().enumerate() {
+        for (i, (font, name)) in font_choices().into_iter().enumerate() {
             fonts = fonts.child(
                 panel::button(("text-font", i), name)
                     .when(e.font == font, marked)
@@ -454,7 +467,7 @@ impl PdfApp {
             .child(tools)
             .child(fonts)
             .child(panel::hint(
-                "文字は Noto Sans JP で入ります（合わせるのは太字・斜体だけ）。色は指定しなければ黒になります",
+                "文字は Noto Sans JP で入ります（元が明朝などのときは、見つかった OS の書体を使います）。色は指定しなければ黒になります",
             ))
             .child(
                 panel::row()

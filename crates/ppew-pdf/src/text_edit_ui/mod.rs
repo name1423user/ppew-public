@@ -17,7 +17,14 @@ mod view;
 pub use view::Ui;
 
 pub const OVERFLOW_TEXT: &str = "段落からあふれます";
-pub const DONE_TEXT: &str = "文字を変更しました。元のフォントではなく同梱の Noto Sans JP で入れました（変更前は控えに残しています）";
+pub const DONE_TEXT: &str = "文字を変更しました（変更前は控えに残しています）";
+
+/// 代わりのフォントで入れたことの知らせ（AC-017）。
+pub fn done_text(font: &str) -> String {
+    format!(
+        "文字を変更しました。元のフォントではなく {font} で入れました（変更前は控えに残しています）"
+    )
+}
 pub const PICK_HINT: &str = "文字の編集: 直したい段落を押してください";
 pub const NO_TEXT_HINT: &str = "そこには編集できる文字がありません";
 pub const UNAPPLIED_HINT: &str = "先に「適用」か「やめる」を押してください";
@@ -70,6 +77,8 @@ pub enum Applied {
         signed: bool,
         /// 編集の知らせ（消し切れなかった・1行ずつ）。
         notice: Option<&'static str>,
+        /// 新しい文字に使ったフォントの名前。
+        font: String,
     },
 }
 
@@ -93,17 +102,20 @@ pub fn apply(
         SaveError::Open(OpenError::Password) => NO_PATH_TEXT,
         _ => UNSUPPORTED_TEXT,
     };
-    let (edited, notice) = match edit_block_with_font(data, page, block, text, style, font, &limits)
-        .map_err(failed)?
+    let (edited, notice, used) = match edit_block_with_font(
+        data, page, block, text, style, font, &limits,
+    )
+    .map_err(failed)?
     {
         EditResult::Overflow { .. } => return Ok(Applied::Overflow),
-        EditResult::Applied(o) => (o.bytes, o.notice),
+        EditResult::Applied(o) => (o.bytes, o.notice, o.font),
     };
     let saved = save_document(SaveRequest::Text(&edited), &limits).map_err(failed)?;
     Ok(Applied::Built {
         bytes: saved.bytes,
         signed: saved.signed,
         notice,
+        font: used,
     })
 }
 

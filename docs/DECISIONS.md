@@ -505,3 +505,9 @@ AC-028（全ページ表示で 500MB 以下）から逆に決める（空の画�
 - 根拠: release-auditor の確認（失敗 0）と main の CI（privacy・docs・macos）が緑。mutants は定期実行（D-129）で確認、直近 success。check.sh は Mac で回さない（D-123）。
 - 捨てた案: 一部合格3件を直してから版を上げる（Writer への着手が遅れる。直す対象は ROADMAP に残す）。
 - 覆すとき: 3件を直したとき、または性能を計測したときに版と判定を更新する。
+
+## D-139 文字の編集の書体: OS の TrueType フォントを決まった名前だけ読んで系統に合わせる（仮決め（自走）、2026-12-21、PD-AC016-fonts。AC-016・017）
+- 決めたこと: 依存・フォントの同梱を足さず、`ppew-pdfcore::system_fonts` が決まった名前のファイル（Mac: Times New Roman・Georgia、Windows: 游明朝・Times New Roman・Georgia。フォルダは走査しない・32MiB まで・TrueType のみ）を読む。元のフォントの名前と Flags から系統（明朝/セリフ か ゴシック）を推し、`FontChoice::Auto` は元がセリフなら全文字が入る OS のセリフ体、無ければ Noto Sans JP。`FontChoice::System(i)` で書体を選べる（画面の一覧は `font_choices()`）。選んだ書体に無い文字（日本語など）が混ざると Noto Sans JP に戻る。太字・斜体は元に合わせ、書体に太字・斜体のファイルがあればそれを使う。通知は「元のフォントではなく〇〇」（〇〇は実際に使った書体）。
+- 根拠: Mac の日本語の明朝（ヒラギノ明朝など）は .otf/.ttc で、いまの埋め込み（TrueType の glyf）に載せられない。CFF・ttc の対応は別の手順。
+- 限界: 日本語の明朝が使えるのは Windows の游明朝だけ。Mac では英数字のセリフ体まで。画面の目視と Acrobat は手動確認待ち。
+- 覆すとき: CFF・ttc の埋め込みを足したら候補にヒラギノ明朝などを足す。
