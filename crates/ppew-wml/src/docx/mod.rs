@@ -1,5 +1,6 @@
 //! .docx の読み込み。`ppew_core::package` で上限つきに開き、`document.xml` を読む。
 
+mod comments;
 mod document;
 mod styles;
 mod xml;
@@ -7,7 +8,7 @@ mod xml;
 pub use document::{XmlLimits, parse_document_xml};
 
 use crate::model::*;
-use document::{Collect, parse_blocks};
+use document::{Collect, parse_blocks, parse_document_marks};
 use ppew_core::package::{Limits, OpenError, Package, open_package, open_package_bytes};
 use xml::parse_tree;
 
@@ -136,7 +137,7 @@ fn read_external(
 pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
     let lim = XmlLimits::default();
     let main = main_part_name(pkg)?;
-    let mut doc = parse_document_xml(&pkg.read_xml_part(&main)?, &main, &lim)?;
+    let (mut doc, marks) = parse_document_marks(&pkg.read_xml_part(&main)?, &main, &lim)?;
     doc.main_part = main.clone();
     let rels = read_rels(pkg, &main, &lim)?;
     let by_type = |suffix: &str| rels.iter().find(|r| r.ty.ends_with(suffix));
@@ -231,6 +232,20 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
                 },
             });
         }
+    }
+    if let Some(r) = by_type("/comments") {
+        let ext = rels
+            .iter()
+            .find(|r| r.ty.ends_with("/commentsExtended"))
+            .map(|r| pkg.read_xml_part(&r.part))
+            .transpose()?;
+        doc.comments = comments::parse_comments(
+            &pkg.read_xml_part(&r.part)?,
+            ext.as_deref(),
+            &r.part,
+            &marks,
+            &lim,
+        )?;
     }
     Ok(doc)
 }

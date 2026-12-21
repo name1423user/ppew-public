@@ -89,3 +89,64 @@ fn page_display_30pages_first_page_first() {
     assert!(first.items.len() > 1);
     assert_eq!(it.count(), laid.len() - 1);
 }
+
+#[test]
+fn layout_body_uses_section_vertical_distance_and_figures() {
+    use ppew_wml::model::{
+        HeaderFooter, HeaderFooterKind, HeaderFooterRef, HeaderFooterScope, Image, ImagePlacement,
+        Section, Source, Wrap,
+    };
+    let mut d = doc(&["あ"]);
+    d.sections = vec![Section {
+        vertical: true,
+        footer_distance: Some(400),
+        columns: 1,
+        header_footer_refs: vec![
+            HeaderFooterRef {
+                kind: HeaderFooterKind::Header,
+                scope: HeaderFooterScope::First,
+                rel_id: "r".into(),
+                part: Some("/word/header1.xml".into()),
+            },
+            HeaderFooterRef {
+                kind: HeaderFooterKind::Header,
+                scope: HeaderFooterScope::Default,
+                rel_id: "r".into(),
+                part: Some("/word/header1.xml".into()),
+            },
+        ],
+        ..Default::default()
+    }];
+    d.headers_footers = vec![HeaderFooter {
+        kind: HeaderFooterKind::Header,
+        scope: HeaderFooterScope::First,
+        blocks: vec![],
+        source: Source {
+            part: "/word/header1.xml".into(),
+            index: 0,
+        },
+    }];
+    d.images = vec![Image {
+        rel_id: None,
+        wrap: Wrap::TopAndBottom,
+        size: Some((0, 127000)),
+        offset: None,
+        part: None,
+        placement: ImagePlacement::Floating,
+        source: Default::default(),
+    }];
+    if let Block::Paragraph(p) = &mut d.body[0] {
+        p.images = vec![0];
+    }
+    let b = layout_body(&d);
+    assert!(b.vertical);
+    assert_eq!(b.footer_distance, 20.0);
+    assert_eq!(b.header_distance, 36.0);
+    // 段落 + 図（高さ 10pt）
+    assert_eq!(b.blocks.len(), 2);
+    assert_eq!(b.glyphs.len(), 2);
+    // 同じ部品が既定と先頭ページの両方に使われる
+    assert_eq!(b.header_footers.len(), 2);
+    assert_eq!(b.header_footers[0].scope, HeaderFooterScope::First);
+    assert_eq!(b.header_footers[1].scope, HeaderFooterScope::Default);
+}
