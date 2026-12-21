@@ -88,6 +88,7 @@ fn markdown_roundtrip_losses_list() {
             end: 1,
             text: "本".into(),
             old_format: None,
+            old_style: None,
         });
         p.style_id = Some("Title".into());
     }

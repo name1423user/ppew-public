@@ -1,0 +1,141 @@
+//! 画面監査の指摘（WR-ui4）の決まり。GPUI なし。開けなかったときの文言・状態欄の数・自動保存の可否・キーの行き先。
+
+use std::path::Path;
+
+use ppew_wml::model::{Block, Document};
+
+pub const MSG_PASSWORD: &str = "パスワード付きのファイルにはまだ対応していません。Word でパスワードを外して保存し直してから開いてください";
+pub const MSG_UNSUPPORTED: &str = "この形式のファイルには対応していません。.docx・.docm・.doc・.rtf・.txt・.md のどれかを選んでください";
+pub const MSG_BROKEN: &str = "このファイルは開けません（壊れているか、安全でない内容を含んでいます）。控えや別の保存先のファイルを開いてください";
+pub const MSG_IO: &str = "ファイルを読み込めません。場所と権限を確かめて、もう一度開いてください";
+pub const COMPUTING: &str = "ページ割り計算中";
+pub const EMPTY_RECENT: &str = "最近開いたファイルはありません。⌘O（Windows は Ctrl+O）で開くか、ここへファイルをドラッグしてください";
+
+const OLE_HEAD: [u8; 4] = [0xD0, 0xCF, 0x11, 0xE0];
+
+fn ext(path: &Path) -> String {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default()
+}
+
+/// 開けなかったときの利用者向けの文。`head` はファイルの先頭の数バイト、`raw` は読み込みの失敗の文。
+/// パスワード付き（暗号化された docx は OLE 形式で届く）・非対応形式・壊れた・読めないを分ける。
+pub fn open_error_message(path: &Path, head: &[u8], raw: &str) -> String {
+    let e = ext(path);
+    let known = ["docx", "docm", "doc", "rtf", "txt", "md"].contains(&e.as_str());
+    if matches!(e.as_str(), "docx" | "docm") && head.starts_with(&OLE_HEAD) {
+        MSG_PASSWORD.into()
+    } else if !known {
+        MSG_UNSUPPORTED.into()
+    } else if raw.contains("開けません") || raw.contains("壊れ") {
+        MSG_BROKEN.into()
+    } else {
+        MSG_IO.into()
+    }
+}
+
+/// 本文の段落の文字数（shortcut: 表の中は数えない）。
+pub fn char_count(doc: &Document) -> usize {
+    doc.body
+        .iter()
+        .map(|b| match b {
+            Block::Paragraph(p) => p.runs.iter().map(|r| r.text.chars().count()).sum(),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// 3桁区切り。
+pub fn group(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// 「3 / 12 ページ　4,321 文字」。`page` は 0 始まり。
+pub fn page_and_chars(page: usize, total: usize, chars: usize) -> String {
+    format!(
+        "{} / {} ページ　{} 文字",
+        page.min(total.saturating_sub(1)) + 1,
+        total.max(1),
+        group(chars)
+    )
+}
+
+/// 自動保存してよいか。閲覧モードでは書かない（AC-033）。
+pub fn autosave_allowed(reader_on: bool, md_confirmed: bool) -> bool {
+    !reader_on && md_confirmed
+}
+
+/// 本文に焦点が無いとき、キーを本文の編集へ渡さない。Esc は本文へ焦点を戻す合図。
+#[derive(Debug, PartialEq, Eq)]
+pub enum OffBody {
+    ReturnFocus,
+    Swallow,
+}
+
+pub fn off_body_key(key: &str) -> OffBody {
+    if key == "escape" {
+        OffBody::ReturnFocus
+    } else {
+        OffBody::Swallow
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn errors_are_told_apart() {
+        let p = PathBuf::from;
+        assert_eq!(
+            open_error_message(&p("a.docx"), &OLE_HEAD, "x"),
+            MSG_PASSWORD
+        );
+        assert_eq!(
+            open_error_message(&p("a.DOCX"), b"PK\x03\x04", "壊れ"),
+            MSG_BROKEN
+        );
+        assert_eq!(
+            open_error_message(&p("a.pdf"), b"%PDF", "x"),
+            MSG_UNSUPPORTED
+        );
+        assert_eq!(
+            open_error_message(&p("a.docx"), b"PK", "No such file"),
+            MSG_IO
+        );
+    }
+
+    #[test]
+    fn counts_and_status() {
+        assert_eq!(group(4321), "4,321");
+        assert_eq!(group(12), "12");
+        assert_eq!(group(1_000_000), "1,000,000");
+        assert_eq!(page_and_chars(2, 12, 4321), "3 / 12 ページ　4,321 文字");
+        assert_eq!(page_and_chars(99, 3, 0), "3 / 3 ページ　0 文字");
+        assert_eq!(char_count(&Document::new_blank()), 0);
+    }
+
+    #[test]
+    fn reader_mode_never_autosaves() {
+        assert!(!autosave_allowed(true, true));
+        assert!(!autosave_allowed(false, false));
+        assert!(autosave_allowed(false, true));
+    }
+
+    #[test]
+    fn off_body_keys() {
+        assert_eq!(off_body_key("escape"), OffBody::ReturnFocus);
+        assert_eq!(off_body_key("enter"), OffBody::Swallow);
+    }
+}

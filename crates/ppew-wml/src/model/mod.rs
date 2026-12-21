@@ -109,7 +109,12 @@ pub struct RevisionMark {
     pub text: String,
     /// 書式の変更を記録したときの、変更前の（太字・斜体）。読み込んだ印では `None`（承諾はできるが却下はできない）。
     pub old_format: Option<(bool, bool)>,
+    /// フォント・大きさ・色を変えたときの、変更前（`Run` の直接指定そのまま）。`None` は変えていない。却下で戻す。保存はしない。
+    pub old_style: Option<OldStyle>,
 }
+
+/// 変更前の（フォント名、大きさ（半ポイント）、文字色）。
+pub type OldStyle = (Option<String>, Option<u32>, Option<String>);
 
 /// コメント（`comments.xml`）。`range` は本文の対象範囲（本文のブロックの位置。範囲の指定が無ければ `None`）。
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -231,6 +236,12 @@ pub struct Run {
     pub text: String,
     pub bold: bool,
     pub italic: bool,
+    /// ランに直接指定したフォント名（`w:rFonts`）。`None` はスタイルのまま。
+    pub font: Option<String>,
+    /// ランに直接指定した大きさ（`w:sz`、半ポイント）。
+    pub size: Option<u32>,
+    /// ランに直接指定した文字色（`w:color`、`RRGGBB`）。
+    pub color: Option<String>,
     /// 脚注・文末脚注の参照（`w:footnoteReference`・`w:endnoteReference`）。`id` は `Footnote::id` と対応。
     pub note_ref: Option<NoteRef>,
     /// 保存で新しく足す行内画像（WR-M5-1c）。読み込んだ画像は入らない（`Document::images`）。

@@ -1,6 +1,6 @@
 //! 本文以外の部品の保存（WR-M5-1c〜1e）: 新しい画像・ヘッダーフッター・脚注の部品、rels・Content_Types の追記、
 //! 節（ページ設定）の `sectPr`。新しい部品は ppew-ooxml の `save_with_parts_to_vec`（D-058）で足す。
-//! 変更履歴・コメント・目次は文書モデルがまだ持たない（WR-M4）。持たない間は元の XML のまま残る。
+//! 変更履歴・コメント・目次は文書モデルが持つ（WR-M4）。部品の書き換えは変えた所だけ。
 
 use super::body::{blocks_xml, image_rel_id};
 use super::raw::{Raw, esc, parse_raw, splice};

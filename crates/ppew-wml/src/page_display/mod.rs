@@ -3,7 +3,7 @@
 //! 単位は pt、原点はページの左上。
 
 use ppew_core::display_list::{
-    DisplayItem, DisplayList, FontData, FontId, Paint, Path, PathEl, Point, Size,
+    Affine, DisplayItem, DisplayList, FontData, FontId, Paint, Path, PathEl, Point, Size,
 };
 use ppew_core::model::Color;
 
@@ -114,7 +114,7 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
     } else {
         geo.column_width()
     };
-    let mut fonts = Fonts::default();
+    let mut fonts = Fonts::with_vertical(vertical);
     let (mut blocks, mut glyphs, mut marks) = (vec![], vec![], vec![]);
     for b in &doc.body {
         match b {
@@ -318,8 +318,9 @@ fn header_footer_items(body: &BodyLayout, laid: &LaidPage, out: &mut Vec<Display
 }
 
 /// 縦書きの段: 配置済みの「行」を縦の列にする。列は右の余白から左へ積み、
-/// 文字は列の中央に正立のまま上から並べる。
-/// shortcut: 縦書き用の字形（句読点・括弧・長音の置き換え、英数字の回転）は無い。字は横書きの字形のまま正立で並べる。
+/// 文字は列の中央に正立のまま上から並べる。句読点・括弧・長音は配置時の `vert` 字形、
+/// 英数字（ASCII）は時計回りに 90 度回して寝かせる。
+/// shortcut: 回すのは ASCII の英数字だけ（半角カナ・全角英数は正立）。回した字の中心は字の高さの 0.35 で決め打ち。
 fn vertical_items(body: &BodyLayout, col: &Page, out: &mut Vec<DisplayItem>) {
     let g = &body.geo;
     let right = g.width - g.margins[1];
@@ -334,40 +335,104 @@ fn vertical_items(body: &BodyLayout, col: &Page, out: &mut Vec<DisplayItem>) {
         for j in lines.clone() {
             let thick = gl.para.heights[j];
             let center = right - off - thick / 2.0;
+            let top = g.margins[0] + gl.para.fmt.indent_left;
             if let Some(lg) = gl.lines.get(j) {
                 for r in &lg.runs {
-                    let glyphs = r
-                        .glyphs
-                        .iter()
-                        .map(|gy| ppew_core::display_list::Glyph {
-                            x: 0.0,
-                            // 横書きの送り（x）を縦の送りにし、ベースラインは字の高さの 0.88 に置く
-                            y: gy.x + r.size * 0.88,
-                            ..gy.clone()
-                        })
-                        .collect();
-                    out.push(DisplayItem::Glyphs {
-                        font: FontId(0),
-                        size: r.size,
-                        color: Color::BLACK,
-                        origin: Point {
-                            x: center - r.size / 2.0,
-                            y: g.margins[0] + gl.para.fmt.indent_left,
-                        },
-                        text: r.text.clone(),
-                        glyphs,
-                        variations: if r.bold {
-                            vec![(*b"wght", 700.0)]
-                        } else {
-                            vec![]
-                        },
-                        synthetic_bold: false,
-                        skew: r.italic.then_some(14.0),
-                    });
+                    for (rot, part) in vertical_parts(r) {
+                        push_vertical(out, r, &part, rot, center, top);
+                    }
                 }
             }
             off += thick;
         }
+    }
+}
+
+/// ランを「回す字（ASCII 英数字）」と「正立の字」の連続ごとに分ける。
+fn vertical_parts(
+    r: &crate::pagination::GlyphRun,
+) -> Vec<(bool, Vec<ppew_core::display_list::Glyph>)> {
+    let mut parts: Vec<(bool, Vec<ppew_core::display_list::Glyph>)> = vec![];
+    for gy in &r.glyphs {
+        let rot = r
+            .text
+            .get(gy.text_range.clone())
+            .is_some_and(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric()));
+        match parts.last_mut() {
+            Some((k, v)) if *k == rot => v.push(gy.clone()),
+            _ => parts.push((rot, vec![gy.clone()])),
+        }
+    }
+    parts
+}
+
+fn push_vertical(
+    out: &mut Vec<DisplayItem>,
+    r: &crate::pagination::GlyphRun,
+    part: &[ppew_core::display_list::Glyph],
+    rot: bool,
+    center: f32,
+    top: f32,
+) {
+    let (Some(first), Some(last)) = (part.first(), part.last()) else {
+        return;
+    };
+    let start = first.text_range.start.min(last.text_range.start);
+    let end = part.iter().map(|g| g.text_range.end).max().unwrap_or(start);
+    let text = r.text.get(start..end).unwrap_or_default().to_string();
+    let x0 = first.x;
+    let shift = |gy: &ppew_core::display_list::Glyph, x, y| ppew_core::display_list::Glyph {
+        x,
+        y,
+        text_range: gy.text_range.start - start..gy.text_range.end - start,
+        ..gy.clone()
+    };
+    // 回す字は横書きのまま並べ、まとめて 90 度回す。正立の字は送りを縦にする。
+    let glyphs = part
+        .iter()
+        .map(|gy| {
+            if rot {
+                shift(gy, gy.x - x0, 0.0)
+            } else {
+                shift(gy, 0.0, gy.x - x0 + r.size * 0.88)
+            }
+        })
+        .collect();
+    let origin = if rot {
+        Point { x: 0.0, y: 0.0 }
+    } else {
+        Point {
+            x: center - r.size / 2.0,
+            y: top + x0,
+        }
+    };
+    if rot {
+        out.push(DisplayItem::PushTransform(Affine([
+            0.0,
+            1.0,
+            -1.0,
+            0.0,
+            center - r.size * 0.35,
+            top + x0,
+        ])));
+    }
+    out.push(DisplayItem::Glyphs {
+        font: FontId(0),
+        size: r.size,
+        color: r.color.unwrap_or(Color::BLACK),
+        origin,
+        text,
+        glyphs,
+        variations: if r.bold {
+            vec![(*b"wght", 700.0)]
+        } else {
+            vec![]
+        },
+        synthetic_bold: false,
+        skew: r.italic.then_some(14.0),
+    });
+    if rot {
+        out.push(DisplayItem::Pop);
     }
 }
 
@@ -472,7 +537,7 @@ fn push_line(out: &mut Vec<DisplayItem>, line: &LineGlyphs, x: f32, top: f32) {
         out.push(DisplayItem::Glyphs {
             font: FontId(0),
             size: r.size,
-            color: Color::BLACK,
+            color: r.color.unwrap_or(Color::BLACK),
             origin: Point {
                 x,
                 y: top + line.baseline,
@@ -517,6 +582,7 @@ mod tests {
             end,
             text: text.into(),
             old_format: None,
+            old_style: None,
         };
         d.body = vec![DocBlock::Paragraph(Paragraph {
             runs: vec![Run {

@@ -110,6 +110,7 @@ mod revisions_ui {
             end,
             text: text.into(),
             old_format: None,
+            old_style: None,
         };
         Document {
             body: vec![Block::Paragraph(Paragraph {
