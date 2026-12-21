@@ -7,6 +7,7 @@ mod annotate_ui;
 mod attachments_ui;
 mod autosave;
 mod command_palette;
+mod file_undo;
 mod form_ui;
 mod inspector;
 mod link_confirm;
@@ -170,6 +171,10 @@ struct PdfApp {
     save_failed: bool,
     /// 注釈・記入を書き足す元の内容（開いた時点。ページ操作などで開き直したら入れ替える）。
     base: Option<Arc<Vec<u8>>>,
+    /// ファイル全体を書き換えた操作の元に戻す（AC-023、`file_undo`）。
+    file_hist: ppew_pdfcore::snapshot::FileHistory,
+    /// 戻す・やり直しの書き込み（次の `rebase` で記録しない）。
+    file_stepping: bool,
     /// 注釈・記入を裏で書いている間。編集は受け付け、他の書き込みは `unsaved` で止める。
     writing: bool,
     autosave_task: Option<gpui::Task<()>>,
@@ -202,6 +207,8 @@ impl PdfApp {
             tool_menu: None,
             lock: None,
             password: None,
+            file_hist: Default::default(),
+            file_stepping: false,
             search_focus: cx.focus_handle().tab_stop(true),
             page_focus: cx.focus_handle().tab_stop(true),
             focused: false,
@@ -1273,12 +1280,8 @@ impl PdfApp {
                 self.form_activate_key(cx);
                 cx.stop_propagation();
             }
-            (true, "z") if ks.modifiers.shift => self.annot_edit(cx, |a, m| {
-                a.redo(m);
-            }),
-            (true, "z") => self.annot_edit(cx, |a, m| {
-                a.undo(m);
-            }),
+            (true, "z") if ks.modifiers.shift => self.history_step(true, window, cx),
+            (true, "z") => self.history_step(false, window, cx),
             (false, "delete" | "backspace") if self.annot.selected.is_some() => {
                 self.delete_selection(cx)
             }
@@ -1864,6 +1867,10 @@ impl PdfApp {
                 let close = std::mem::take(&mut app.close_after_save);
                 match r {
                     Ok((done, doc, dest)) => {
+                        // 追記で足した注釈・記入は、前のファイル操作の履歴と混ぜない（古い版へ戻すと失われる）。
+                        if app.base.as_ref().is_none_or(|b| **b != *done.base) {
+                            app.file_hist.clear();
+                        }
                         app.base = Some(done.base);
                         app.watcher.saved(done.stamp);
                         app.save_failed = false;
@@ -1955,6 +1962,15 @@ impl PdfApp {
 
     /// ファイルを直接書き換える操作の後: 編集の状態を作り直す。`base` は開き直した中身（開けなければ None）。
     fn rebase(&mut self, base: Option<Arc<Vec<u8>>>) {
+        // ファイル全体を書き換えた操作は、前後の中身を履歴に残す（戻す・やり直しの書き込みは残さない）。
+        match (&self.base, &base) {
+            _ if std::mem::take(&mut self.file_stepping) => {}
+            (Some(b), Some(a)) if !Arc::ptr_eq(b, a) => {
+                self.file_hist.record(Arc::clone(b), Arc::clone(a));
+            }
+            (_, None) => self.file_hist.clear(),
+            _ => {}
+        }
         self.annot.saved();
         // 書き換えた後の中身（`base`）にある注釈を読み直す。自動保存の後は `base` が変わらないので読み直さない。
         if let (Some(_), State::Ready(v)) = (&base, &self.state) {
