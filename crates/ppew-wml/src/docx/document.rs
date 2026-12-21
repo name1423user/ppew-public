@@ -14,7 +14,7 @@ pub struct XmlLimits {
 impl Default for XmlLimits {
     fn default() -> Self {
         XmlLimits {
-            max_elements: 5_000_000,
+            max_elements: 1_000_000,
             max_depth: 256,
         }
     }
