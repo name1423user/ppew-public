@@ -173,10 +173,24 @@ fn md_runs(p: &Paragraph) -> String {
             (false, true) => "*",
             _ => "",
         };
-        if m.is_empty() || r.text.trim().is_empty() {
-            s.push_str(&text);
+        let text = if m.is_empty() || r.text.trim().is_empty() {
+            text
         } else {
-            s.push_str(&format!("{m}{text}{m}"));
+            format!("{m}{text}{m}")
+        };
+        match &r.md_link {
+            Some(l) => {
+                // 空白・かっこを含む行き先は <> で囲む（改行を含むものは書けないので空白にする）
+                let u = l.url.replace(['\n', '\r'], " ");
+                let u = if u.contains([' ', '(', ')', '<', '>']) || u.is_empty() {
+                    format!("<{}>", u.replace('<', "%3C").replace('>', "%3E"))
+                } else {
+                    u
+                };
+                let bang = if l.image { "!" } else { "" };
+                s.push_str(&format!("{bang}[{text}]({u})"));
+            }
+            None => s.push_str(&text),
         }
     }
     s

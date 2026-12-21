@@ -113,3 +113,33 @@ fn markdown_roundtrip_losses_list() {
     // 保存はできる（書けない書式は一覧で知らせ、本文は書く）
     assert!(save_md(&d, false).is_ok());
 }
+
+#[test]
+fn markdown_links_and_images_keep_their_paths_without_loading_them() {
+    let src = "see [**site**](https://example.com/a_b) and ![pic](<img/a b.png>) end\n";
+    let l = load_markdown_bytes(src.as_bytes()).unwrap();
+    let Block::Paragraph(p) = &l.doc.body[0] else {
+        panic!()
+    };
+    let links: Vec<_> = p.runs.iter().filter_map(|r| r.md_link.clone()).collect();
+    assert_eq!(links.len(), 2);
+    assert!(!links[0].image && links[0].url == "https://example.com/a_b");
+    assert!(links[1].image && links[1].url == "img/a b.png");
+    // 画像は読まない（AC-028）: 画像のモデルには何も足されない
+    assert!(l.doc.images.is_empty() && p.images.is_empty());
+    assert!(markdown_losses(&l.doc).is_empty());
+    let out = String::from_utf8(save_md(&l.doc, false).unwrap()).unwrap();
+    assert!(out.contains("[**site**](https://example.com/a_b)"), "{out}");
+    assert!(out.contains("![pic](<img/a b.png>)"), "{out}");
+    // 開き直しても同じ
+    let again = load_markdown_bytes(out.as_bytes()).unwrap();
+    let Block::Paragraph(q) = &again.doc.body[0] else {
+        panic!()
+    };
+    let urls: Vec<_> = q
+        .runs
+        .iter()
+        .filter_map(|r| r.md_link.as_ref().map(|l| l.url.clone()))
+        .collect();
+    assert_eq!(urls, ["https://example.com/a_b", "img/a b.png"]);
+}

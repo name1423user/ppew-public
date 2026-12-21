@@ -144,6 +144,9 @@ struct MdBuilder {
     lists: Vec<bool>,
     bold: u32,
     italic: u32,
+    /// 開いているリンク・画像の行き先。
+    link: Option<String>,
+    image: Option<String>,
 }
 
 impl MdBuilder {
@@ -187,6 +190,17 @@ impl MdBuilder {
                 text: t.into(),
                 bold: self.bold > 0,
                 italic: self.italic > 0,
+                md_link: match (&self.image, &self.link) {
+                    (Some(u), _) => Some(MdLink {
+                        url: u.clone(),
+                        image: true,
+                    }),
+                    (None, Some(u)) => Some(MdLink {
+                        url: u.clone(),
+                        image: false,
+                    }),
+                    _ => None,
+                },
                 ..Default::default()
             });
         }
@@ -205,6 +219,10 @@ impl MdBuilder {
                 self.lists.push(first.is_some());
             }
             Event::Start(Tag::Item) => self.start_para(None),
+            Event::Start(Tag::Link { dest_url, .. }) => self.link = Some(dest_url.to_string()),
+            Event::Start(Tag::Image { dest_url, .. }) => self.image = Some(dest_url.to_string()),
+            Event::End(TagEnd::Link) => self.link = None,
+            Event::End(TagEnd::Image) => self.image = None,
             Event::Start(Tag::Strong) => self.bold += 1,
             Event::Start(Tag::Emphasis) => self.italic += 1,
             // リンクの文字だけ残す。リンク先は読まない。画像の代わりは alt 文字（取得しない＝AC-028）
