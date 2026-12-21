@@ -532,6 +532,11 @@ pub(super) fn table_xml(
     t: &Table,
     orig: Option<(&Table, &Raw)>,
 ) -> Result<Vec<u8>, SaveError> {
+    if t.layout != orig.map(|(o, _)| o.layout.clone()).unwrap_or_default() {
+        return Err(SaveError::Unsupported(
+            "表の幅・結合・罫線・塗りは、まだ保存できません",
+        ));
+    }
     if let Some((o, raw)) = orig {
         let trs: Vec<&Raw> = raw.kids.iter().filter(|k| k.name == "tr").collect();
         let same = !raw.is_empty_el()

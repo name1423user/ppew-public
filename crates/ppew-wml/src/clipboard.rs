@@ -78,7 +78,7 @@ impl Editor {
                 l.runs.extend(tail);
             }
         }
-        self.run((pos.block, 1, with))
+        self.run(crate::edit::Step::Body(pos.block, 1, with))
     }
 
     /// 文字だけを貼る。書式は挿入位置の直前の文字と同じ、段落の書式は貼る先と同じ。

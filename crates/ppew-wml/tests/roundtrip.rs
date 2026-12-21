@@ -356,6 +356,7 @@ mod parts {
                     bytes: png.clone(),
                     cx: 914400,
                     cy: 457200,
+                    ..Default::default()
                 }),
                 ..Default::default()
             }],
