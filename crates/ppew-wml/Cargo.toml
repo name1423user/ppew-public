@@ -10,3 +10,4 @@ publish.workspace = true
 ppew-core.workspace = true
 ppew-ooxml.workspace = true
 quick-xml.workspace = true
+parley.workspace = true

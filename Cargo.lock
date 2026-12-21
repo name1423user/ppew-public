@@ -5059,6 +5059,7 @@ dependencies = [
 name = "ppew-wml"
 version = "1.6.8"
 dependencies = [
+ "parley",
  "ppew-core",
  "ppew-ooxml",
  "quick-xml 0.41.0",

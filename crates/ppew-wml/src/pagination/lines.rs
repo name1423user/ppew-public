@@ -1,0 +1,251 @@
+//! 段落を行に分ける（WR-M1-4a・4b）。
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use parley::fontique::{Blob, Collection, CollectionOptions, SourceCache};
+use parley::{
+    FontContext, FontFamily, FontFamilyName, FontStyle, FontWeight, IndentOptions, LayoutContext,
+    LineBreak, StyleProperty,
+};
+
+use crate::model::Run;
+
+static BUNDLED_FONT: &[u8] = include_bytes!("../../../../assets/fonts/NotoSansJP-wght.ttf");
+const FAMILY: &str = "Noto Sans JP";
+
+/// 同梱フォントだけを持つ配置の道具（端末のフォントに左右されない）。
+/// shortcut: フォント名の解決・代わりのフォントは未対応、いまは同梱の Noto Sans JP のみ。
+pub struct Fonts {
+    font_cx: FontContext,
+    layout_cx: LayoutContext<()>,
+}
+
+impl Default for Fonts {
+    fn default() -> Self {
+        let mut collection = Collection::new(CollectionOptions {
+            shared: false,
+            system_fonts: false,
+        });
+        collection.register_fonts(Blob::new(Arc::new(BUNDLED_FONT)), None);
+        Self {
+            font_cx: FontContext {
+                collection,
+                source_cache: SourceCache::default(),
+            },
+            layout_cx: LayoutContext::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LineSpacing {
+    /// 自動: フォントの行の高さの倍数（1.0 = 1行、`w:line` / 240）。
+    Auto(f32),
+    /// 固定値（pt）。
+    Exact(f32),
+    /// 最小値（pt）。
+    AtLeast(f32),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParaFormat {
+    pub line_spacing: LineSpacing,
+    pub space_before: f32,
+    pub space_after: f32,
+    pub indent_left: f32,
+    pub indent_right: f32,
+    /// 1行目のインデント（負ならぶら下げ）。
+    pub first_line: f32,
+    pub page_break_before: bool,
+    pub keep_next: bool,
+    pub keep_lines: bool,
+    /// ウィドウとオーファンの制御（Word の既定は有効）。
+    pub widow_control: bool,
+}
+
+impl Default for ParaFormat {
+    fn default() -> Self {
+        Self {
+            line_spacing: LineSpacing::Auto(1.0),
+            space_before: 0.0,
+            space_after: 0.0,
+            indent_left: 0.0,
+            indent_right: 0.0,
+            first_line: 0.0,
+            page_break_before: false,
+            keep_next: false,
+            keep_lines: false,
+            widow_control: true,
+        }
+    }
+}
+
+/// 行に分けた結果。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParaLines {
+    pub fmt: ParaFormat,
+    /// 各行の高さ（行間を適用済み）。
+    pub heights: Vec<f32>,
+    /// 各行の文字範囲（バイト）。
+    pub ranges: Vec<Range<usize>>,
+    /// 改ページ文字（U+000C）を含む行の番号。次の行から新しいページになる。
+    pub break_after: Vec<usize>,
+}
+
+/// ランをつなげた文字を `size_pt` で `width_pt` の幅に折り返す。
+/// 日本語の禁則は parley（UAX#14）の `LineBreak::Strict` に任せる（行頭禁止・行末禁止。ぶら下げは無し）。
+pub fn layout_runs(
+    fonts: &mut Fonts,
+    runs: &[Run],
+    size_pt: f32,
+    width_pt: f32,
+    fmt: &ParaFormat,
+) -> ParaLines {
+    let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+    let mut b = fonts
+        .layout_cx
+        .ranged_builder(&mut fonts.font_cx, &text, 1.0, true);
+    b.push_default(StyleProperty::FontSize(size_pt));
+    b.push_default(StyleProperty::FontFamily(FontFamily::Single(
+        FontFamilyName::Named(FAMILY.into()),
+    )));
+    b.push_default(StyleProperty::LineBreak(LineBreak::Strict));
+    let mut at = 0;
+    for r in runs {
+        let end = at + r.text.len();
+        if r.bold {
+            b.push(StyleProperty::FontWeight(FontWeight::BOLD), at..end);
+        }
+        if r.italic {
+            b.push(StyleProperty::FontStyle(FontStyle::Italic), at..end);
+        }
+        at = end;
+    }
+    let mut layout = b.build(&text);
+    layout.set_text_indent(fmt.first_line, IndentOptions::default());
+    layout.break_all_lines(Some(
+        (width_pt - fmt.indent_left - fmt.indent_right).max(1.0),
+    ));
+    let mut out = ParaLines {
+        fmt: fmt.clone(),
+        heights: vec![],
+        ranges: vec![],
+        break_after: vec![],
+    };
+    for (i, line) in layout.lines().enumerate() {
+        let natural = line.metrics().line_height;
+        out.heights.push(match fmt.line_spacing {
+            LineSpacing::Auto(m) => natural * m,
+            LineSpacing::Exact(v) => v,
+            LineSpacing::AtLeast(v) => natural.max(v),
+        });
+        let r = line.text_range();
+        if text[r.clone()].contains('\u{c}') {
+            out.break_after.push(i);
+        }
+        out.ranges.push(r);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(t: &str) -> Run {
+        Run {
+            text: t.into(),
+            ..Default::default()
+        }
+    }
+
+    fn lay(text: &str, w: f32, fmt: &ParaFormat) -> (String, ParaLines) {
+        let mut f = Fonts::default();
+        (text.into(), layout_runs(&mut f, &[run(text)], 10.0, w, fmt))
+    }
+
+    #[test]
+    fn japanese_wraps_per_character_with_fixed_width() {
+        // 10pt の全角は 10pt 幅: 35pt なら 1 行 3 文字。
+        let (t, l) = lay("あいうえおかきくけこ", 35.0, &ParaFormat::default());
+        let n: Vec<usize> = l
+            .ranges
+            .iter()
+            .map(|r| t[r.clone()].chars().count())
+            .collect();
+        assert_eq!(n, [3, 3, 3, 1]);
+    }
+
+    #[test]
+    fn line_spacing_modes() {
+        let (_, a) = lay("あ", 100.0, &ParaFormat::default());
+        let natural = a.heights[0];
+        assert!(natural > 10.0 && natural < 20.0, "{natural}");
+        let f = |ls| ParaFormat {
+            line_spacing: ls,
+            ..Default::default()
+        };
+        assert_eq!(
+            lay("あ", 100.0, &f(LineSpacing::Exact(30.0))).1.heights,
+            [30.0]
+        );
+        assert_eq!(
+            lay("あ", 100.0, &f(LineSpacing::AtLeast(5.0))).1.heights,
+            [natural]
+        );
+        assert_eq!(
+            lay("あ", 100.0, &f(LineSpacing::AtLeast(40.0))).1.heights,
+            [40.0]
+        );
+        let d = lay("あ", 100.0, &f(LineSpacing::Auto(2.0))).1.heights[0];
+        assert!((d - natural * 2.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn indent_narrows_width() {
+        let fmt = ParaFormat {
+            indent_left: 20.0,
+            indent_right: 10.0,
+            ..Default::default()
+        };
+        // 実効幅 35pt → 3 文字
+        let (t, l) = lay("あいうえお", 65.0, &fmt);
+        assert_eq!(t[l.ranges[0].clone()].chars().count(), 3);
+        // 1 行目だけ 10pt 字下げ → 1行目は 2 文字
+        let fmt = ParaFormat {
+            first_line: 10.0,
+            ..Default::default()
+        };
+        let (t, l) = lay("あいうえお", 30.0, &fmt);
+        assert_eq!(t[l.ranges[0].clone()].chars().count(), 2);
+    }
+
+    #[test]
+    fn page_break_char_recorded() {
+        let (_, l) = lay("あ\u{c}い", 100.0, &ParaFormat::default());
+        assert_eq!(l.break_after, [0]);
+    }
+
+    #[test]
+    fn kinsoku_no_prohibited_line_start_or_end() {
+        // 行頭禁止: 、。」）ぁっ ー  行末禁止: 「（
+        let text = "彼は「こんにちは」と言った。そして、（注意）して歩いた、ぁっ。ーを確かめる「」";
+        let start_ng = "、。」）ぁっー";
+        let end_ng = "「（";
+        for w in (20..=120).step_by(5) {
+            let (t, l) = lay(text, w as f32, &ParaFormat::default());
+            for (i, r) in l.ranges.iter().enumerate() {
+                let s = &t[r.clone()];
+                if i > 0 {
+                    let c = s.chars().next().unwrap();
+                    assert!(!start_ng.contains(c), "w={w} 行頭 {c}");
+                }
+                if i + 1 < l.ranges.len() {
+                    let c = s.chars().last().unwrap();
+                    assert!(!end_ng.contains(c), "w={w} 行末 {c}");
+                }
+            }
+        }
+    }
+}

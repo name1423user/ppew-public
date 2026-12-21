@@ -1,0 +1,276 @@
+//! ページ割りの数値固定テスト（行の高さを直接与える。仮の期待値で Word との一致ではない）。
+use ppew_wml::pagination::{Block, ParaFormat, ParaLines, Placement::*, RowItem, paginate};
+
+fn para(n: usize, fmt: ParaFormat) -> Block {
+    Block::Para(ParaLines {
+        fmt,
+        heights: vec![10.0; n],
+        ranges: vec![0..0; n],
+        break_after: vec![],
+    })
+}
+
+fn p(n: usize) -> Block {
+    para(n, ParaFormat::default())
+}
+
+fn para_at(l: &[(usize, usize, f32)]) -> Vec<(usize, usize, f32)> {
+    l.to_vec()
+}
+
+fn summary(pages: &[ppew_wml::pagination::Page]) -> Vec<Vec<(usize, usize, f32)>> {
+    pages
+        .iter()
+        .map(|pg| {
+            pg.placements
+                .iter()
+                .map(|pl| match pl {
+                    Para { block, lines, y } => (*block, lines.len(), *y),
+                    Rows { block, rows, y, .. } => (*block, rows.len(), *y),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn pagination_splits_lines_at_page_height() {
+    // 高さ 100pt、10pt の行 25 本 → 10・10・5
+    let pg = paginate(&[p(25)], 100.0);
+    assert_eq!(
+        summary(&pg),
+        [
+            para_at(&[(0, 10, 0.0)]),
+            para_at(&[(0, 10, 0.0)]),
+            para_at(&[(0, 5, 0.0)])
+        ]
+    );
+    assert_eq!(
+        pg[1].placements[0],
+        Para {
+            block: 0,
+            lines: 10..20,
+            y: 0.0
+        }
+    );
+}
+
+#[test]
+fn pagination_spacing_and_exact_fit() {
+    let fmt = ParaFormat {
+        space_before: 5.0,
+        space_after: 7.0,
+        ..Default::default()
+    };
+    // 5+30+7=42 → 2つ目は y=42、3つ目は 84+5+30=119 > 100 で次のページ。
+    let pg = paginate(
+        &[para(3, fmt.clone()), para(3, fmt.clone()), para(3, fmt)],
+        100.0,
+    );
+    assert_eq!(
+        summary(&pg),
+        [
+            para_at(&[(0, 3, 0.0), (1, 3, 42.0)]),
+            // 自然な改ページの直後は段落前の間隔を消す: 次のページの y は 0。
+            para_at(&[(2, 3, 0.0)])
+        ]
+    );
+    // ちょうど収まる（10 行 = 100pt）なら 1 ページ。
+    assert_eq!(paginate(&[p(10)], 100.0).len(), 1);
+    assert_eq!(paginate(&[p(11)], 100.0).len(), 2);
+}
+
+#[test]
+fn pagination_widow_and_orphan() {
+    // 9 行で 1 ページ 10 行 → 2 行目以降が余る。先に 8 行置いた後、4 行の段落:
+    // 残り 2 行に 4 行は入らず 2 行入る → 後ろは 2 行で OK。
+    let pg = paginate(&[p(8), p(4)], 100.0);
+    assert_eq!(
+        summary(&pg),
+        [
+            para_at(&[(0, 8, 0.0), (1, 2, 80.0)]),
+            para_at(&[(1, 2, 0.0)])
+        ]
+    );
+    // 3 行の段落: 2 行入るが後ろが 1 行（ウィドウ）→ 1 行に減らすとオーファン → 全部次のページ。
+    let pg = paginate(&[p(8), p(3)], 100.0);
+    assert_eq!(
+        summary(&pg),
+        [para_at(&[(0, 8, 0.0)]), para_at(&[(1, 3, 0.0)])]
+    );
+    // 9 行置いた後の 1 行分の空き: 3 行の段落はオーファンで次のページへ。
+    let pg = paginate(&[p(9), p(3)], 100.0);
+    assert_eq!(
+        summary(&pg),
+        [para_at(&[(0, 9, 0.0)]), para_at(&[(1, 3, 0.0)])]
+    );
+    // 制御を切ると 1 行だけ置く。
+    let off = ParaFormat {
+        widow_control: false,
+        ..Default::default()
+    };
+    let pg = paginate(&[p(9), para(3, off)], 100.0);
+    assert_eq!(
+        summary(&pg),
+        [
+            para_at(&[(0, 9, 0.0), (1, 1, 90.0)]),
+            para_at(&[(1, 2, 0.0)])
+        ]
+    );
+}
+
+#[test]
+fn pagination_keep_lines_and_keep_next() {
+    let kl = ParaFormat {
+        keep_lines: true,
+        ..Default::default()
+    };
+    let pg = paginate(&[p(7), para(5, kl)], 100.0);
+    assert_eq!(
+        summary(&pg),
+        [para_at(&[(0, 7, 0.0)]), para_at(&[(1, 5, 0.0)])]
+    );
+    // 見出し（1 行・keep_next）が 9 行の後ろ（残り 10pt）: 次の段落の最初の行が入らないので見出しごと次へ。
+    let kn = ParaFormat {
+        keep_next: true,
+        ..Default::default()
+    };
+    let pg = paginate(&[p(9), para(1, kn), p(2)], 100.0);
+    assert_eq!(
+        summary(&pg),
+        [
+            para_at(&[(0, 9, 0.0)]),
+            para_at(&[(1, 1, 0.0), (2, 2, 10.0)])
+        ]
+    );
+}
+
+#[test]
+fn pagination_page_breaks() {
+    let pbb = ParaFormat {
+        page_break_before: true,
+        ..Default::default()
+    };
+    let pg = paginate(&[p(2), para(2, pbb.clone()), para(2, pbb)], 100.0);
+    assert_eq!(
+        summary(&pg),
+        [
+            para_at(&[(0, 2, 0.0)]),
+            para_at(&[(1, 2, 0.0)]),
+            para_at(&[(2, 2, 0.0)])
+        ]
+    );
+    // 文書の先頭の段落前改ページは空のページを作らない。
+    assert_eq!(
+        paginate(
+            &[para(
+                2,
+                ParaFormat {
+                    page_break_before: true,
+                    ..Default::default()
+                }
+            )],
+            100.0
+        )
+        .len(),
+        1
+    );
+    // 改ページ文字（2 行目の中）: 3 行の段落が 2 行 + 1 行に分かれる。
+    let Block::Para(mut l) = p(3) else {
+        unreachable!()
+    };
+    l.break_after = vec![1];
+    let pg = paginate(&[Block::Para(l), p(1)], 100.0);
+    assert_eq!(
+        summary(&pg),
+        [
+            para_at(&[(0, 2, 0.0)]),
+            para_at(&[(0, 1, 0.0), (1, 1, 10.0)])
+        ]
+    );
+    // 改ページ文字が段落の最後の行: 次の段落は新しいページ。
+    let Block::Para(mut l) = p(2) else {
+        unreachable!()
+    };
+    l.break_after = vec![1];
+    let pg = paginate(&[Block::Para(l), p(1)], 100.0);
+    assert_eq!(
+        summary(&pg),
+        [para_at(&[(0, 2, 0.0)]), para_at(&[(1, 1, 0.0)])]
+    );
+}
+
+#[test]
+fn pagination_table_splits_and_repeats_header() {
+    let rows: Vec<RowItem> = (0..12)
+        .map(|i| RowItem {
+            height: 20.0,
+            is_header: i == 0,
+        })
+        .collect();
+    // ページ高 100: 1 ページ目に 5 行（0..5）、2 ページ目は見出し 20 + 4 行、3 ページ目は見出し + 3 行。
+    let pg = paginate(&[Block::Table(rows)], 100.0);
+    assert_eq!(pg.len(), 3);
+    assert_eq!(
+        pg[0].placements,
+        [Rows {
+            block: 0,
+            rows: 0..5,
+            repeated: 0..0,
+            y: 0.0
+        }]
+    );
+    assert_eq!(
+        pg[1].placements,
+        [Rows {
+            block: 0,
+            rows: 5..9,
+            repeated: 0..1,
+            y: 0.0
+        }]
+    );
+    assert_eq!(
+        pg[2].placements,
+        [Rows {
+            block: 0,
+            rows: 9..12,
+            repeated: 0..1,
+            y: 0.0
+        }]
+    );
+}
+
+#[test]
+fn pagination_table_after_paragraph_and_oversized_row() {
+    let rows = vec![
+        RowItem {
+            height: 30.0,
+            is_header: false,
+        },
+        RowItem {
+            height: 150.0,
+            is_header: false,
+        },
+    ];
+    let pg = paginate(&[p(8), Block::Table(rows)], 100.0);
+    // 段落 80pt の後ろに 30pt の行は入らない → 次のページ。150pt の行は次のページに置いてはみ出す。
+    assert_eq!(pg.len(), 3);
+    assert_eq!(
+        pg[1].placements,
+        [Rows {
+            block: 1,
+            rows: 0..1,
+            repeated: 0..0,
+            y: 0.0
+        }]
+    );
+    assert_eq!(
+        pg[2].placements,
+        [Rows {
+            block: 1,
+            rows: 1..2,
+            repeated: 0..0,
+            y: 0.0
+        }]
+    );
+}

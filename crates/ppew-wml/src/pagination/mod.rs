@@ -1,0 +1,9 @@
+//! ページ割り（SPEC 4章 POC-001）。段落を parley で行に分け（`lines`）、
+//! 行の高さからページに積む（`pages`）。単位はすべて pt。
+//! 文書モデルはまだ段落の書式（行間・前後の間隔・インデント等）を持たないので、
+//! 書式は `ParaFormat` で渡す。
+mod lines;
+mod pages;
+
+pub use lines::{Fonts, LineSpacing, ParaFormat, ParaLines, layout_runs};
+pub use pages::{Block, Page, Placement, RowItem, paginate};

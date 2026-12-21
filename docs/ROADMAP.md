@@ -210,10 +210,10 @@
 - [ ] **WR-M1-2m**（D-052）読み込みの mutants: `crates/ppew-wml/src/docx/` → missed を writer-engine へ（RM 5章）｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f 'crates/ppew-wml/src/docx/*.rs'`
 - [ ] ⏸ **WR-M1-3** T02-a Word の改ページ位置を見本10個ぶん JSON に記録する（るりあに Word で確かめてもらう。リポジトリには数字だけ。置き場所は `crates/ppew-wml/tests/pagination/`＝SPEC:224 の `tests/pagination/` の読み替え、D-005）（PLAN:40、SPEC:224）｜担当 lead
 - [ ] **WR-M1-3b**（G-14） JSON の形（ページ数、各ページ先頭の段落番号と行）を決め、自作の見本の期待値を手で決めて置く。**「仮」と明記し AC-003・POC-001 の合否には数えない**（SPEC:224、RM:579）｜担当 lead｜検証 `python3 -m json.tool crates/ppew-wml/tests/pagination/<名前>.json`
-- [ ] **WR-M1-4a** T02-b 段落を parley で行に分ける（`break_all_lines`・`lines()`。`docs/vendor/parley/API-NOTES.md:17-18`）、行送り（行間の指定）・段落の前後の間隔・インデント（PLAN:40、PREP 2-2）｜担当 render｜検証 `cargo test -p ppew-wml pagination`
-- [ ] **WR-M1-4b** T02-b 日本語の禁則処理。parley の行分けで足りるかを確かめ、足りなければ自前で足す。規則の根拠を報告（DECISIONS はリード）（PLAN:40、SPEC:111、PREP 3「行の情報」＝不明）｜担当 render｜検証 同上
-- [ ] **WR-M1-5a** T02-c 改ページ（段落前の改ページ・改ページの文字・次の段落と同じページ・段落を分割しない）とウィドウとオーファン（PLAN:40、SPEC:111）｜担当 render｜検証 同上
-- [ ] **WR-M1-5b** T02-c ページをまたぐ表の分割と見出し行の繰り返し（PLAN:40、SPEC:117）｜担当 render｜検証 同上
+- [x] **WR-M1-4a** T02-b 段落を parley で行に分ける（`break_all_lines`・`lines()`。`docs/vendor/parley/API-NOTES.md:17-18`）、行送り（行間の指定）・段落の前後の間隔・インデント（PLAN:40、PREP 2-2）｜担当 render｜検証 `cargo test -p ppew-wml pagination`
+- [x] **WR-M1-4b** T02-b 日本語の禁則処理。parley の行分けで足りるかを確かめ、足りなければ自前で足す。規則の根拠を報告（DECISIONS はリード）（PLAN:40、SPEC:111、PREP 3「行の情報」＝不明）｜担当 render｜検証 同上
+- [x] **WR-M1-5a** T02-c 改ページ（段落前の改ページ・改ページの文字・次の段落と同じページ・段落を分割しない）とウィドウとオーファン（PLAN:40、SPEC:111）｜担当 render｜検証 同上
+- [x] **WR-M1-5b** T02-c ページをまたぐ表の分割と見出し行の繰り返し（PLAN:40、SPEC:117）｜担当 render｜検証 同上
 - [ ] **WR-M1-6a** T02-d 脚注をそのページの下に置く（本文の行を押し出す）（PLAN:40、SPEC:125）｜担当 render｜検証 同上
 - [ ] **WR-M1-6b** T02-d 段組み（2段・3段）とセクションごとのページ設定（PLAN:40、SPEC:119）｜担当 render｜検証 同上
 - [ ] **WR-M1-6c** T02-d JSON との比較テスト `pagination_match`（見本が無ければ WR-M1-3b の仮の期待値で回す）（PLAN:40-41）｜担当 render｜検証 `cargo test -p ppew-wml pagination_match`、`PPEW_FIXTURES=~/ppew-fixtures/writer cargo test -p ppew-wml pagination_match`
