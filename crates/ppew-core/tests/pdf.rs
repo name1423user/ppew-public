@@ -190,3 +190,29 @@ fn pdf_unwritable_path_is_error_and_keeps_original() {
     assert!(std::fs::read(&existing).unwrap().starts_with(b"%PDF"));
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
 }
+
+#[test]
+fn outline_is_added_only_when_given_and_out_of_range_is_dropped() {
+    use ppew_core::pdf::{OutlineEntry, render_pdf_with_outline};
+    let list = DisplayList {
+        size: Size {
+            width: 200.0,
+            height: 100.0,
+        },
+        ..Default::default()
+    };
+    let lists = vec![list.clone(), list];
+    let plain = render_pdf(&lists).unwrap();
+    assert_eq!(render_pdf_with_outline(&lists, &[]).unwrap(), plain);
+    let e = |level, page| OutlineEntry {
+        level,
+        title: "見出し".into(),
+        page,
+        y: 0.0,
+    };
+    // 範囲外だけなら付けない。段の飛び・戻りがあっても作れる。
+    assert_eq!(render_pdf_with_outline(&lists, &[e(1, 2)]).unwrap(), plain);
+    let with =
+        render_pdf_with_outline(&lists, &[e(1, 0), e(3, 0), e(2, 1), e(1, 1), e(1, 9)]).unwrap();
+    assert!(with.windows(9).any(|w| w == b"/Outlines"));
+}
