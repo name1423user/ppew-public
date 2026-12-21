@@ -142,8 +142,8 @@ pub fn paginate_from(
     first_changed: usize,
 ) -> Vec<Page> {
     let starts_block = |pg: &Page| match pg.placements.first() {
-        Some(Placement::Para { block, lines, .. }) => Some(*block).filter(|_| lines.start == 0),
-        Some(Placement::Rows { block, rows, .. }) => Some(*block).filter(|_| rows.start == 0),
+        Some(Placement::Para { block, lines, .. }) => (lines.start == 0).then_some(*block),
+        Some(Placement::Rows { block, rows, .. }) => (rows.start == 0).then_some(*block),
         None => None,
     };
     let touches = |pg: &Page| {

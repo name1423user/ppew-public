@@ -43,12 +43,14 @@ pub fn parse_document_xml(xml: &[u8], part: &str, lim: &XmlLimits) -> Result<Doc
     parse_document_marks(xml, part, lim).map(|(d, _)| d)
 }
 
+type Mark = (i32, bool, usize, usize);
+
 /// 本文と、コメントの範囲の印（`Collect::marks`）。
 pub(super) fn parse_document_marks(
     xml: &[u8],
     part: &str,
     lim: &XmlLimits,
-) -> Result<(Document, Vec<(i32, bool, usize, usize)>), LoadError> {
+) -> Result<(Document, Vec<Mark>), LoadError> {
     let mut doc = Document::default();
     let mut cx = Collect::default();
     if let Some(body) = parse_tree(xml, lim)?.as_ref().and_then(|r| r.child("body")) {
