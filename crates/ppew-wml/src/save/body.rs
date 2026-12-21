@@ -373,6 +373,15 @@ fn rpr_raw_of<'a>(runs: &[&'a Raw], r: &Run, orig: Option<&Paragraph>) -> Option
     Some((*runs.get(r.source.index)?, o.clone()))
 }
 
+/// 印の中身が同じ（位置は文字の増減で動くので見ない）。
+fn same_marks(a: &[RevisionMark], b: &[RevisionMark]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            (x.id, x.kind, &x.author, &x.date, &x.old_format)
+                == (y.id, y.kind, &y.author, &y.date, &y.old_format)
+        })
+}
+
 /// 段落の開始タグ（空要素なら開いた形にする）。
 fn open_tag_bytes(xml: &[u8], raw: &Raw) -> Vec<u8> {
     if raw.is_empty_el() {
@@ -587,7 +596,7 @@ pub(super) fn paragraph_xml(
         ));
     }
     // 変更履歴の印が変わった: 元に印が無い段落だけ、印つきで書き直す（読み込んだ印の承諾・却下は断る）
-    if p.revisions != o.revisions {
+    if !same_marks(&p.revisions, &o.revisions) {
         if !o.revisions.is_empty() || has_hidden(raw) {
             return Err(SaveError::Unsupported(
                 "読み込んだ変更履歴の承諾・却下や、変更履歴のある段落の編集の保存は、まだできません",
