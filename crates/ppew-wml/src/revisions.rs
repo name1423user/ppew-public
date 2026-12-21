@@ -27,17 +27,10 @@ pub struct Segment {
     pub kind: SegKind,
 }
 
-/// 段落の文字列を、表示の種類に応じた断片に分ける（同じ種類は連結）。
-pub fn segments(p: &Paragraph, view: RevisionView) -> Vec<Segment> {
+/// 表示に出る文字を1つずつ。`(文字, 種類, 元の文字の番号)`。削除された文字は元の番号を持たない。
+pub fn view_chars(p: &Paragraph, view: RevisionView) -> Vec<(char, SegKind, Option<usize>)> {
     let chars: Vec<char> = p.runs.iter().flat_map(|r| r.text.chars()).collect();
-    let mut out: Vec<Segment> = vec![];
-    let mut push = |c: char, kind: SegKind| match out.last_mut() {
-        Some(l) if l.kind == kind => l.text.push(c),
-        _ => out.push(Segment {
-            text: c.to_string(),
-            kind,
-        }),
-    };
+    let mut out = vec![];
     let deletes_at = |i: usize| {
         p.revisions
             .iter()
@@ -51,7 +44,7 @@ pub fn segments(p: &Paragraph, view: RevisionView) -> Vec<Segment> {
                 } else {
                     SegKind::Normal
                 };
-                m.text.chars().for_each(|c| push(c, kind));
+                m.text.chars().for_each(|c| out.push((c, kind, None)));
             }
         }
         let Some(&c) = chars.get(i) else { break };
@@ -61,11 +54,50 @@ pub fn segments(p: &Paragraph, view: RevisionView) -> Vec<Segment> {
             .any(|m| m.kind == RevisionKind::Insert && (m.start..m.end).contains(&i));
         match (inserted, view) {
             (true, RevisionView::Original) => {}
-            (true, RevisionView::AllMarkup) => push(c, SegKind::Inserted),
-            _ => push(c, SegKind::Normal),
+            (true, RevisionView::AllMarkup) => out.push((c, SegKind::Inserted, Some(i))),
+            _ => out.push((c, SegKind::Normal, Some(i))),
         }
     }
     out
+}
+
+/// 段落の文字列を、表示の種類に応じた断片に分ける（同じ種類は連結）。
+pub fn segments(p: &Paragraph, view: RevisionView) -> Vec<Segment> {
+    let mut out: Vec<Segment> = vec![];
+    for (c, kind, _) in view_chars(p, view) {
+        match out.last_mut() {
+            Some(l) if l.kind == kind => l.text.push(c),
+            _ => out.push(Segment {
+                text: c.to_string(),
+                kind,
+            }),
+        }
+    }
+    out
+}
+
+/// 配置用: 表示の文字列のラン（元の太字・斜体を引き継ぐ。削除された文字は書式なし）と、バイトごとの種類。
+pub fn view_runs(p: &Paragraph, view: RevisionView) -> (Vec<Run>, Vec<SegKind>) {
+    let fmt: Vec<(bool, bool)> = p
+        .runs
+        .iter()
+        .flat_map(|r| r.text.chars().map(|_| (r.bold, r.italic)))
+        .collect();
+    let (mut runs, mut kinds): (Vec<Run>, Vec<SegKind>) = (vec![], vec![]);
+    for (c, kind, orig) in view_chars(p, view) {
+        let (bold, italic) = orig.and_then(|i| fmt.get(i).copied()).unwrap_or_default();
+        match runs.last_mut() {
+            Some(r) if (r.bold, r.italic) == (bold, italic) => r.text.push(c),
+            _ => runs.push(Run {
+                text: c.to_string(),
+                bold,
+                italic,
+                ..Default::default()
+            }),
+        }
+        kinds.extend(std::iter::repeat_n(kind, c.len_utf8()));
+    }
+    (runs, kinds)
 }
 
 pub fn view_text(p: &Paragraph, view: RevisionView) -> String {

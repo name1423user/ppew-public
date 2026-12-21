@@ -12,6 +12,7 @@ use crate::pagination::{
     Block, Fonts, GlyphLayout, LaidPage, LineGlyphs, Note, Page, ParaFormat, Placement,
     SectionFlow, bundled_font_data, figure_block, layout_glyphs, paginate_sections,
 };
+use crate::revisions::{RevisionView, SegKind, view_runs};
 
 /// 用紙・余白・段組み（pt）。
 #[derive(Debug, Clone, PartialEq)]
@@ -55,6 +56,8 @@ pub struct BodyLayout {
     pub blocks: Vec<Block>,
     /// `blocks` と同じ並び。段落だけ `Some`。
     pub glyphs: Vec<Option<GlyphLayout>>,
+    /// `glyphs` と同じ並び。変更履歴のある段落だけ、本文のバイトごとの種類（挿入・削除の線を引く）。
+    pub marks: Vec<Option<Vec<SegKind>>>,
     pub notes: Vec<Note>,
     /// `notes` と同じ並びの脚注の本文。
     pub note_glyphs: Vec<GlyphLayout>,
@@ -90,9 +93,14 @@ pub fn layout_body(doc: &Document) -> BodyLayout {
     layout_body_with(doc, doc.sections.first().is_some_and(|s| s.vertical))
 }
 
+/// 変更履歴を見せ方（`view`）に応じて配置する（WR-M5-1n）。`layout_body_with` は「変更後」（印なし）。
+pub fn layout_body_with(doc: &Document, vertical: bool) -> BodyLayout {
+    layout_body_view(doc, vertical, RevisionView::Final)
+}
+
 /// `vertical` なら縦書き: 行の長さは用紙の高さ（上下の余白の内側）、行を積む幅は用紙の幅（左右の余白の内側）。
 /// shortcut: 縦書きは 1 段だけ。
-pub fn layout_body_with(doc: &Document, vertical: bool) -> BodyLayout {
+pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> BodyLayout {
     let mut geo = doc
         .sections
         .first()
@@ -107,7 +115,7 @@ pub fn layout_body_with(doc: &Document, vertical: bool) -> BodyLayout {
         geo.column_width()
     };
     let mut fonts = Fonts::default();
-    let (mut blocks, mut glyphs) = (vec![], vec![]);
+    let (mut blocks, mut glyphs, mut marks) = (vec![], vec![], vec![]);
     for b in &doc.body {
         match b {
             DocBlock::Paragraph(p) => {
@@ -118,15 +126,28 @@ pub fn layout_body_with(doc: &Document, vertical: bool) -> BodyLayout {
                     .and_then(|s| s.size)
                     .or(doc.default_size)
                     .map_or(DEFAULT_SIZE_PT, |h| h as f32 / 2.0);
-                let l = layout_glyphs(&mut fonts, &p.runs, size, line_len, &fmt);
+                let (l, m) = if p.revisions.is_empty() {
+                    (
+                        layout_glyphs(&mut fonts, &p.runs, size, line_len, &fmt),
+                        None,
+                    )
+                } else {
+                    let (runs, kinds) = view_runs(p, view);
+                    (
+                        layout_glyphs(&mut fonts, &runs, size, line_len, &fmt),
+                        Some(kinds),
+                    )
+                };
                 blocks.push(Block::Para(l.para.clone()));
                 glyphs.push(Some(l));
+                marks.push(m);
                 // 図は段落の後ろに、高さを持つブロックとして差し込む（折り返しに応じて流れに影響する）
                 for img in p.images.iter().filter_map(|&i| doc.images.get(i)) {
                     let h = img.size.map_or(0.0, |(_, cy)| cy as f32 / 12700.0);
                     if let Some(fb) = figure_block(&img.wrap, h) {
                         blocks.push(fb);
                         glyphs.push(None);
+                        marks.push(None);
                     }
                 }
             }
@@ -141,6 +162,7 @@ pub fn layout_body_with(doc: &Document, vertical: bool) -> BodyLayout {
                         .collect(),
                 ));
                 glyphs.push(None);
+                marks.push(None);
             }
             DocBlock::Other(_) => {}
         }
@@ -193,6 +215,7 @@ pub fn layout_body_with(doc: &Document, vertical: bool) -> BodyLayout {
         geo,
         blocks,
         glyphs,
+        marks,
         notes: vec![],
         note_glyphs: vec![],
         vertical,
@@ -366,7 +389,13 @@ fn column_items(body: &BodyLayout, col: &Page, x0: f32, out: &mut Vec<DisplayIte
         let mut line_top = top + y + before;
         for j in lines.clone() {
             if let Some(lg) = gl.lines.get(j) {
-                push_line(out, lg, x0 + gl.para.fmt.indent_left, line_top);
+                let x = x0 + gl.para.fmt.indent_left;
+                push_line(out, lg, x, line_top);
+                if let (Some(Some(kinds)), Some(r)) =
+                    (body.marks.get(*block), gl.para.ranges.get(j))
+                {
+                    push_marks(out, lg, r.start, kinds, x, line_top);
+                }
             }
             line_top += gl.para.heights[j];
         }
@@ -381,6 +410,60 @@ fn column_items(body: &BodyLayout, col: &Page, x0: f32, out: &mut Vec<DisplayIte
             push_line(out, lg, x0, ny);
             ny += gl.para.heights[j];
         }
+    }
+}
+
+const INSERT_COLOR: Color = Color::rgb(0, 90, 200);
+const DELETE_COLOR: Color = Color::rgb(200, 30, 30);
+
+/// 挿入の下線・削除の取り消し線。連続する同じ種類の字を1本の線にする。
+/// shortcut: ラン先頭の位置は「行の先頭から、前のランの長さの合計」で決める（結合・合字で字数がずれると線がずれる）。縦書き・脚注は線なし。
+fn push_marks(
+    out: &mut Vec<DisplayItem>,
+    line: &LineGlyphs,
+    line_start: usize,
+    kinds: &[SegKind],
+    x: f32,
+    top: f32,
+) {
+    let mut at = line_start;
+    for r in &line.runs {
+        let mut cur: Option<(SegKind, f32, f32)> = None;
+        let mut flush = |c: &mut Option<(SegKind, f32, f32)>| {
+            if let Some((k, x0, x1)) = c.take() {
+                let (dy, color) = if k == SegKind::Inserted {
+                    (r.size * 0.12, INSERT_COLOR)
+                } else {
+                    (-r.size * 0.3, DELETE_COLOR)
+                };
+                let y = top + line.baseline + dy;
+                out.push(DisplayItem::Stroke {
+                    path: Path(vec![
+                        PathEl::MoveTo(Point { x: x + x0, y }),
+                        PathEl::LineTo(Point { x: x + x1, y }),
+                    ]),
+                    paint: Paint::Solid(color),
+                    width: 0.7,
+                });
+            }
+        };
+        for g in &r.glyphs {
+            let k = kinds
+                .get(at + g.text_range.start)
+                .copied()
+                .unwrap_or(SegKind::Normal);
+            let (g0, g1) = (g.x, g.x + g.advance);
+            match (&mut cur, k) {
+                (Some((ck, _, e)), k2) if *ck == k2 && k2 != SegKind::Normal => *e = g1,
+                (_, SegKind::Normal) => flush(&mut cur),
+                _ => {
+                    flush(&mut cur);
+                    cur = Some((k, g0, g1));
+                }
+            }
+        }
+        flush(&mut cur);
+        at += r.text.len();
     }
 }
 
@@ -416,4 +499,65 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Path {
         PathEl::LineTo(p(x, y + h)),
         PathEl::Close,
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Paragraph, RevisionKind, RevisionMark, Run};
+
+    fn doc() -> Document {
+        let mut d = Document::new_blank();
+        let mark = |kind, start, end, text: &str| RevisionMark {
+            id: 1,
+            kind,
+            author: "a".into(),
+            date: String::new(),
+            start,
+            end,
+            text: text.into(),
+            old_format: None,
+        };
+        d.body = vec![DocBlock::Paragraph(Paragraph {
+            runs: vec![Run {
+                text: "あいう".into(),
+                ..Default::default()
+            }],
+            revisions: vec![
+                mark(RevisionKind::Insert, 1, 3, ""),
+                mark(RevisionKind::Delete, 1, 1, "xy"),
+            ],
+            ..Default::default()
+        })];
+        d
+    }
+
+    fn strokes(d: &Document, v: RevisionView) -> (usize, String) {
+        let b = layout_body_view(d, false, v);
+        let l = paginate_body(&b);
+        let pg = page_display(&b, &l[0]);
+        let n = pg
+            .items
+            .iter()
+            .filter(|i| matches!(i, DisplayItem::Stroke { .. }))
+            .count();
+        let t = pg
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::Glyphs { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        (n, t)
+    }
+
+    #[test]
+    fn markup_draws_insert_underline_and_delete_strike() {
+        let d = doc();
+        let (n, t) = strokes(&d, RevisionView::AllMarkup);
+        assert_eq!((n, t.as_str()), (2, "あxyいう"));
+        assert_eq!(strokes(&d, RevisionView::Final), (0, "あいう".into()));
+        assert_eq!(strokes(&d, RevisionView::Original), (0, "あxy".into()));
+    }
 }
