@@ -27,6 +27,8 @@ pub enum EditError {
     NotParagraph,
     OutOfRange,
     TooLarge,
+    NoSuchStyle,
+    NoSuchNumbering,
 }
 
 impl std::fmt::Display for EditError {
@@ -36,6 +38,8 @@ impl std::fmt::Display for EditError {
             EditError::NotParagraph => "段落でない所は編集できません",
             EditError::OutOfRange => "範囲が正しくありません",
             EditError::TooLarge => "大きすぎて貼り付けられません",
+            EditError::NoSuchStyle => "そのスタイルがありません",
+            EditError::NoSuchNumbering => "その番号の定義がありません",
         })
     }
 }
