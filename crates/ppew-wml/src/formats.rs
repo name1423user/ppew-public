@@ -6,8 +6,17 @@ use crate::model::*;
 use ppew_core::package::OpenError;
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
-/// .txt・.md の大きさの上限（バイト）。docx の `max_part_size` と同じ。
-pub const MAX_TEXT_BYTES: usize = 512 << 20;
+/// .txt・.md・.rtf・.doc の大きさの上限（バイト）。改行だけの巨大ファイルで段落が億になるのを防ぐ。
+pub const MAX_TEXT_BYTES: usize = 64 << 20;
+/// テキスト系で読む段落・ブロック数の上限。
+pub const MAX_BLOCKS: usize = 1_000_000;
+
+pub(crate) fn check_blocks(n: usize, max: usize) -> Result<(), LoadError> {
+    if n > max {
+        return Err(LoadError::TooComplex);
+    }
+    Ok(())
+}
 
 /// 読み込んだ文書と、読めない文字を置き換えたか（置き換えたら上書き保存は断る＝D-065）。
 pub struct Loaded {
@@ -44,20 +53,27 @@ pub fn load_text_bytes(bytes: &[u8]) -> Result<Loaded, LoadError> {
 }
 
 pub fn load_text_limited(bytes: &[u8], max: usize) -> Result<Loaded, LoadError> {
+    load_text_with_blocks(bytes, max, MAX_BLOCKS)
+}
+
+pub fn load_text_with_blocks(
+    bytes: &[u8],
+    max: usize,
+    max_blocks: usize,
+) -> Result<Loaded, LoadError> {
     check_size(bytes, max)?;
     let (text, replaced) = decode_text(bytes);
-    let body = text
-        .lines()
-        .map(|l| {
-            Block::Paragraph(Paragraph {
-                runs: vec![Run {
-                    text: l.into(),
-                    ..Default::default()
-                }],
+    let mut body = Vec::new();
+    for l in text.lines() {
+        check_blocks(body.len() + 1, max_blocks)?;
+        body.push(Block::Paragraph(Paragraph {
+            runs: vec![Run {
+                text: l.into(),
                 ..Default::default()
-            })
-        })
-        .collect();
+            }],
+            ..Default::default()
+        }));
+    }
     Ok(Loaded {
         doc: Document {
             body,
@@ -114,14 +130,24 @@ pub(crate) fn add_default_defs(doc: &mut Document) {
 }
 
 pub fn load_markdown_limited(bytes: &[u8], max: usize) -> Result<Loaded, LoadError> {
+    load_markdown_with_blocks(bytes, max, MAX_BLOCKS)
+}
+
+pub fn load_markdown_with_blocks(
+    bytes: &[u8],
+    max: usize,
+    max_blocks: usize,
+) -> Result<Loaded, LoadError> {
     check_size(bytes, max)?;
     let (text, replaced) = decode_text(bytes);
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
     let mut b = MdBuilder::default();
     for ev in Parser::new_ext(&text, opts) {
         b.event(ev);
+        check_blocks(b.out.len(), max_blocks)?;
     }
     b.flush();
+    check_blocks(b.out.len(), max_blocks)?;
     let mut doc = Document {
         body: b.out,
         ..Default::default()
@@ -315,5 +341,23 @@ impl Format {
             Format::Doc | Format::Rtf => SaveMode::DocxSaveAsOnly,
             Format::Txt | Format::Md => SaveMode::InPlaceOrDocxSaveAs,
         }
+    }
+}
+
+/// マクロつき文書（.docm）の別名保存の扱い。vbaProject を黙って消さない（実行はしない）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocmSaveAs {
+    /// そのまま保存してよい（マクロなし、または .docm のまま）。
+    Plain,
+    /// .docx に変えるとマクロが失われる（または壊れる）。確認してから保存する。
+    ConfirmMacroLoss,
+}
+
+/// `has_macros` の文書を `target_ext`（拡張子、ドットなし）で別名保存するときの判定。
+pub fn docm_save_as_target(has_macros: bool, target_ext: &str) -> DocmSaveAs {
+    if has_macros && !target_ext.eq_ignore_ascii_case("docm") {
+        DocmSaveAs::ConfirmMacroLoss
+    } else {
+        DocmSaveAs::Plain
     }
 }
