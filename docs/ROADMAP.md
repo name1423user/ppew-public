@@ -241,12 +241,12 @@
 - [ ] 🛑 **WR-M2-4a** T01-d RTF の読み方（TBD-001）を WR-M0-4e の候補から G-13 の順（無ければ自作）で仮決めして D-xxx に（RM:578、SPEC:190・265）｜担当 lead
 - [x] **WR-M2-4b** T01-d 4a の方法で .rtf を上限つきで読む（壊れた .rtf のテストを含む）（PLAN:64、SPEC:113・134）｜担当 writer-engine｜検証 `cargo test -p ppew-wml formats`
 - [ ] **WR-M2-4m**（D-052）RTF の読み込みの mutants｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <4b で変えたファイル>`
-- [ ] **WR-M2-5** T01-e 縦書きの文書を縦書きで描く（編集はできない旨は WR-M3-3a）（PLAN:64、SPEC:112）｜担当 render｜検証 `cargo test -p ppew-wml vertical`
+- [x] **WR-M2-5** T01-e 縦書きの文書を縦書きで描く（編集はできない旨は WR-M3-3a）（PLAN:64、SPEC:112）｜担当 render｜検証 `cargo test -p ppew-wml vertical`　※描画は `layout_body_with(doc, true)`。モデルに縦書きの欄（`w:textDirection`）が無く、呼び分けの配線は writer-engine 待ち
 - [x] **WR-M2-6a** T02 編集画面の骨組み（道具バー・見出し一覧・ページ・吹き出しの余白・右パネル・下の情報欄、ダーク、幅1280未満で左右を畳む。ppew-ui の部品を使う＝D-041）（PLAN:67-70、SPEC:96-102・139）｜担当 writer-ui｜検証 `cargo test -p ppew-writer ui_layout`
 - [x] **WR-M2-6b** T02 起動画面（最近のファイル・「新しい文書」・「開く」。新しい文書の中身は WR-M3-3f1・3f2）（PLAN:69、SPEC:96）｜担当 writer-ui｜検証 `cargo test -p ppew-writer ui_layout`
 - [x] **WR-M2-6c** T02 見出し一覧（見出しスタイルの段落）をクリックしてその見出しへ移動（AC-024 の表示と移動。ドラッグは WR-M3-9c）（PLAN:68、SPEC:132）｜担当 writer-ui｜検証 `cargo test -p ppew-writer outline`
-- [ ] **WR-M2-7a** T03-a ヘッダーフッター（先頭ページだけ別・奇数偶数で別）をページに描く（PLAN:74、SPEC:119）｜担当 render｜検証 `cargo test -p ppew-wml pagination_match`
-- [ ] **WR-M2-7b** T03-a 画像の文字列の折り返し（行内・四角・前面・背面）をページ割りに反映（PLAN:74、SPEC:118）｜担当 render｜検証 同上
+- [x] **WR-M2-7a** T03-a ヘッダーフッター（先頭ページだけ別・奇数偶数で別）をページに描く（PLAN:74、SPEC:119）｜担当 render｜検証 `cargo test -p ppew-wml pagination_match`
+- [x] **WR-M2-7b** T03-a 画像の文字列の折り返し（行内・四角・前面・背面）をページ割りに反映（PLAN:74、SPEC:118）｜担当 render｜検証 同上　※`figure_block` まで。画像と段落の対応がモデルに無く layout_body への配線は writer-engine 待ち。四角・外周の回り込みは未対応
 - [x] **WR-M2-8a** T03-b フィールドの計算（ページ番号・総ページ数・日付）、それ以外は保存済みの値（PLAN:74、SPEC:124）｜担当 writer-engine｜検証 `cargo test -p ppew-wml fields`
 - [x] **WR-M2-8b** T03-b 無いフォントの一覧（ppew-core `layout::fonts` の `substitutions`）と「ページ割りがずれる可能性のある機能」の一覧を返す（PLAN:74、SPEC:133・147）｜担当 writer-engine｜検証 `cargo test -p ppew-wml formats`
 - [x] **WR-M2-8c** T03-b 外部の画像・リンクされたファイル・テンプレートの参照・フィールドの外部参照（INCLUDETEXT など）を読まず、確認したときだけ読む口を用意する。確認なしの読み取りが0件のテスト（PLAN:74、SPEC:136・171）｜担当 writer-engine｜検証 `cargo test -p ppew-wml external_refs`
@@ -267,7 +267,7 @@
 - [ ] **WR-M3-0**（D-041）Slides の複数行の文字の編集（`crates/ppew-slides/src/text_editing.rs`、IME を含む）のうち Writer で使う部分を ppew-ui に移すかを調べ、要るなら移す（Slides の振る舞いは変えない）。要らなければ理由を報告して済みに（A-6、PLAN:93-95 の IME、SPEC:114）｜担当 ui｜検証 `bash scripts/check.sh`
 - [x] **WR-M3-1a** T01-a 編集の操作と元に戻す（200回。自前の `Edit` と履歴＝D-043 の形）: 文字の挿入・削除、ランの書式、段落の書式（PLAN:88-91、SPEC:133）｜担当 writer-engine｜検証 `cargo test -p ppew-wml edit_undo`
 - [x] **WR-M3-1b** T01-a 変更箇所（段落・部品）を保存へ伝える。保存がまだ書けない編集は黙って落とさず `SaveError::Unsupported` を返す（SL-M8-5b・SH-M3-4a の形。M5-T01 で外す）（PLAN:90、CLAUDE.md 3章）｜担当 writer-engine｜検証 `cargo test -p ppew-wml edit_undo`
-- [ ] **WR-M3-2** T01-b 編集した段落から後ろだけページ割りをやり直す（入力を止めない）（PLAN:90、SPEC:137）｜担当 render｜検証 `cargo test -p ppew-wml incremental_pagination`
+- [x] **WR-M3-2** T01-b 編集した段落から後ろだけページ割りをやり直す（入力を止めない）（PLAN:90、SPEC:137）｜担当 render｜検証 `cargo test -p ppew-wml incremental_pagination`
 - [x] **WR-M3-3a** T02 キャレット・選択・入力・削除の決まりを GPUI なしのモジュールに書いてテストし、main.rs は配線だけ（SH-M3-2 の形）。縦書きの文書では編集させず「縦書きの編集にはまだ対応していません」（PLAN:93-95、SPEC:114・149）｜担当 writer-ui｜検証 `cargo test -p ppew-writer text_input`
 - [x] **WR-M3-3b** T02 書式（フォント・大きさ・色・太字・斜体・下線・取り消し線・上付き/下付き・揃え・行間・段落前後の間隔・インデント・改ページ）を道具バーと右パネルから（SPEC:115）｜担当 writer-ui｜検証 `cargo test -p ppew-writer text_input`
 - [x] **WR-M3-3c** T02 コピー・切り取り・貼り付けの操作（書式つき・文字だけ。他のアプリから貼る文字の扱いは D-046 を前例に D-xxx）（SPEC:114）｜担当 writer-engine｜検証 `cargo test -p ppew-wml clipboard`

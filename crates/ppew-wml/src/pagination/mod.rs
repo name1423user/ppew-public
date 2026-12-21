@@ -10,5 +10,8 @@ pub use lines::{
     Fonts, GlyphLayout, GlyphRun, LineGlyphs, LineSpacing, ParaFormat, ParaLines,
     bundled_font_data, layout_glyphs, layout_runs,
 };
-pub use pages::{Block, Note, Page, Placement, RowItem, paginate, paginate_with_notes};
+pub use pages::{
+    Block, Note, Page, Placement, RowItem, figure_block, paginate, paginate_from,
+    paginate_with_notes,
+};
 pub use sections::{LaidPage, SectionFlow, paginate_sections};
