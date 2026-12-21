@@ -325,7 +325,7 @@
 - [x] **WR-M5-1d** T01 セクション・ページ設定・ヘッダーフッターの保存（新しいヘッダーフッターの部品を含む）（SPEC:119）｜担当 writer-engine｜検証 同上
 - [x] **WR-M5-1e** T01 変更履歴・コメント・脚注・目次の保存（脚注は部品の追加まで。変更履歴・コメント・目次は元のXMLを保つ・消すなら断る。モデルを作る編集は WR-M4-2a・3a・4a の時に保存も足す）（SPEC:121-125）｜担当 writer-engine｜検証 同上
 - [x] **WR-M5-1f**（AC-005）元の zip が無い文書（.doc・.rtf・.txt・.md・新しい文書）から新しい .docx を書く（D-061 の形）（SPEC:113・156、WD-09）｜担当 writer-engine｜検証 `cargo test -p ppew-wml save_new`
-- [ ] **WR-M5-1g**（AC-005・019）.txt と .md のそのままの保存（.txt は元の文字コードのまま、置き換えて読んだものは断る＝D-065）（SPEC:113・156）｜担当 writer-engine｜検証 `cargo test -p ppew-wml save_text`
+- [x] **WR-M5-1g**（AC-005・019）.txt と .md のそのままの保存（.txt は元の文字コードのまま、置き換えて読んだものは断る＝D-065）（SPEC:113・156）｜担当 writer-engine｜検証 `cargo test -p ppew-wml save_text`
 - [ ] **WR-M5-1m**（D-052）保存の mutants: 1a〜1g で変えたファイル → missed を writer-engine へ（印の無い missed 0 で済み）｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <1a〜1g で変えたファイル>`
 - [ ] **WR-M5-1x** 外部ツールでの確認: 書いた .docx を unzip と XML の整形式の検査で読み返す（python-docx を入れるかは A-4）。Word で修復ダイアログが出ないかは手動確認待ち（SPEC:128、CLAUDE.md 8章「外部ツールでも確かめる」）｜担当 grader
 - [x] **WR-M5-2a** T02 自動保存（2秒）・控え（最新10個・30日）・一時ファイルに書いて差し替え（ppew-ui の `files`＝D-059・D-067。.doc・.rtf は上書きせず自動保存を止める）（PLAN:151-154、SPEC:129・157）｜担当 writer-ui｜検証 `cargo test -p ppew-writer autosave_atomic`
