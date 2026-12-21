@@ -1,7 +1,8 @@
 //! ページ割りの数値固定テスト（行の高さを直接与える。仮の期待値で Word との一致ではない）。
+use ppew_wml::model::Wrap;
 use ppew_wml::pagination::{
-    Block, Note, ParaFormat, ParaLines, Placement::*, RowItem, SectionFlow, paginate,
-    paginate_sections, paginate_with_notes,
+    Block, Note, ParaFormat, ParaLines, Placement::*, RowItem, SectionFlow, figure_block, paginate,
+    paginate_from, paginate_sections, paginate_with_notes,
 };
 
 fn para(n: usize, fmt: ParaFormat) -> Block {
@@ -362,4 +363,71 @@ fn pagination_sections_start_new_pages_with_own_columns() {
     assert_eq!((pages[0].section, pages[0].columns.len()), (0, 1));
     assert_eq!((pages[1].section, pages[1].columns.len()), (1, 3));
     assert_eq!(pages[1].columns[2].placements.len(), 1);
+}
+
+#[test]
+fn incremental_pagination_equals_full_after_edit() {
+    let fmts = |i: usize| ParaFormat {
+        space_before: if i % 3 == 0 { 4.0 } else { 0.0 },
+        keep_next: i % 5 == 0,
+        page_break_before: i == 9,
+        ..Default::default()
+    };
+    let base: Vec<Block> = (0..14).map(|i| para(3 + i % 4, fmts(i))).collect();
+    let prev = paginate(&base, 100.0);
+    assert!(prev.len() >= 4, "{}", prev.len());
+    for edited in 0..14 {
+        for lines in [1, 4, 12, 25] {
+            let mut b = base.clone();
+            b[edited] = para(lines, fmts(edited));
+            assert_eq!(
+                paginate_from(&b, &[], 100.0, &prev, edited),
+                paginate(&b, 100.0),
+                "edited={edited} lines={lines}"
+            );
+        }
+    }
+}
+
+#[test]
+fn incremental_pagination_keeps_pages_before_the_edit() {
+    let base: Vec<Block> = (0..10).map(|_| p(5)).collect();
+    let prev = paginate(&base, 100.0);
+    let mut b = base.clone();
+    b[8] = p(30);
+    let now = paginate_from(&b, &[], 100.0, &prev, 8);
+    assert_eq!(now[..3], prev[..3]);
+    assert_eq!(now, paginate(&b, 100.0));
+    // 末尾に足す・先頭を変えるときも同じ
+    b.push(p(2));
+    assert_eq!(
+        paginate_from(&b, &[], 100.0, &prev, 10),
+        paginate(&b, 100.0)
+    );
+    b[0] = p(1);
+    assert_eq!(paginate_from(&b, &[], 100.0, &prev, 0), paginate(&b, 100.0));
+}
+
+#[test]
+fn pagination_match_figure_wrap_takes_height_only_inline_and_top_bottom() {
+    assert!(figure_block(&Wrap::Behind, 50.0).is_none());
+    assert!(figure_block(&Wrap::InFront, 50.0).is_none());
+    assert!(figure_block(&Wrap::Square, 50.0).is_none());
+    let blocks = |w: &Wrap| {
+        let mut v = vec![p(5)];
+        v.extend(figure_block(w, 60.0));
+        v.push(p(3));
+        v
+    };
+    // 50 + 60 は 100 に入らない → 図は次のページ、後ろの段落もそこに続く
+    let pg = paginate(&blocks(&Wrap::TopAndBottom), 100.0);
+    assert_eq!(
+        summary(&pg),
+        [
+            para_at(&[(0, 5, 0.0)]),
+            para_at(&[(1, 1, 0.0), (2, 3, 60.0)])
+        ]
+    );
+    assert_eq!(paginate(&blocks(&Wrap::Inline), 100.0), pg);
+    assert_eq!(paginate(&blocks(&Wrap::Behind), 100.0).len(), 1);
 }

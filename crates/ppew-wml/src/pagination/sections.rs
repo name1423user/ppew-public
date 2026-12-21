@@ -16,6 +16,10 @@ pub struct SectionFlow {
 #[derive(Debug, Clone, PartialEq)]
 pub struct LaidPage {
     pub section: usize,
+    /// 文書全体での通し番号（0 始まり）。ヘッダーフッターの奇数偶数の判定に使う。
+    pub number: usize,
+    /// セクションの最初のページ（先頭ページ別のヘッダーフッターを使う）。
+    pub first_in_section: bool,
     pub columns: Vec<Page>,
 }
 
@@ -26,9 +30,11 @@ pub fn paginate_sections(secs: &[SectionFlow]) -> Vec<LaidPage> {
     for (si, s) in secs.iter().enumerate() {
         let cols = s.columns.max(1);
         let flow = paginate_with_notes(&s.blocks, &s.notes, s.col_h);
-        for chunk in flow.chunks(cols) {
+        for (ci, chunk) in flow.chunks(cols).enumerate() {
             out.push(LaidPage {
                 section: si,
+                number: out.len(),
+                first_in_section: ci == 0,
                 columns: chunk.to_vec(),
             });
         }
