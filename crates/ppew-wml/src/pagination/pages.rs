@@ -91,6 +91,11 @@ pub fn paginate(blocks: &[Block], page_h: f32) -> Vec<Page> {
 
 /// 脚注つき。参照のある行が置かれるページの下に脚注を置き、その高さぶん本文を押し出す。
 pub fn paginate_with_notes(blocks: &[Block], notes: &[Note], page_h: f32) -> Vec<Page> {
+    run(blocks, notes, page_h, 0, false)
+}
+
+/// ブロック `from` から後ろだけを、`soft_top` の状態で積み直す（`paginate_from` の本体）。
+fn run(blocks: &[Block], notes: &[Note], page_h: f32, from: usize, soft_top: bool) -> Vec<Page> {
     let mut s = St {
         pages: vec![],
         cur: vec![],
@@ -98,9 +103,9 @@ pub fn paginate_with_notes(blocks: &[Block], notes: &[Note], page_h: f32) -> Vec
         cur_notes: vec![],
         notes_h: 0.0,
         y: 0.0,
-        soft_top: false,
+        soft_top,
     };
-    for (i, b) in blocks.iter().enumerate() {
+    for (i, b) in blocks.iter().enumerate().skip(from) {
         match b {
             Block::Para(p) => place_para(&mut s, i, p, blocks.get(i + 1), page_h),
             Block::Table(rows) => place_table(&mut s, i, rows, page_h),
@@ -110,6 +115,70 @@ pub fn paginate_with_notes(blocks: &[Block], notes: &[Note], page_h: f32) -> Vec
         s.new_page(true);
     }
     s.pages
+}
+
+/// 図の折り返し（WR-M2-7b）を高さを持つブロックにする。行内・上下は本文の流れの中で `height`（pt）を取り、
+/// 前面・背面は流れに影響しない（`None`）。1 行の表と同じ扱い（行の途中では分けない）。
+/// shortcut: 四角・外周・内側は本来は本文が図の横に回り込む（行幅を狭める）が、まだ流れに影響させない（`None`）。
+pub fn figure_block(wrap: &crate::model::Wrap, height: f32) -> Option<Block> {
+    use crate::model::Wrap;
+    matches!(wrap, Wrap::Inline | Wrap::TopAndBottom).then(|| {
+        Block::Table(vec![RowItem {
+            height,
+            is_header: false,
+        }])
+    })
+}
+
+/// 編集した段落から後ろだけをやり直す（WR-M3-2）。`prev` は編集前のページ割り、`first_changed` は
+/// 変わった最初のブロック番号（それより前のブロックの数と中身は変わっていないこと）。
+/// 変わったブロックの1つ前（`keep_next` で影響を受ける）が載るページから、段落の先頭で始まる所まで戻って積み直し、それより前のページは `prev` のまま使う。
+/// shortcut: 積み直した結果が元と合う所で打ち切る最適化はしない（最後まで積み直す）。
+pub fn paginate_from(
+    blocks: &[Block],
+    notes: &[Note],
+    page_h: f32,
+    prev: &[Page],
+    first_changed: usize,
+) -> Vec<Page> {
+    let starts_block = |pg: &Page| match pg.placements.first() {
+        Some(Placement::Para { block, lines, .. }) => Some(*block).filter(|_| lines.start == 0),
+        Some(Placement::Rows { block, rows, .. }) => Some(*block).filter(|_| rows.start == 0),
+        None => None,
+    };
+    let touches = |pg: &Page| {
+        pg.placements.iter().any(|pl| match pl {
+            Placement::Para { block, .. } | Placement::Rows { block, .. } => {
+                *block + 1 >= first_changed
+            }
+        })
+    };
+    let Some(hit) = prev.iter().position(touches) else {
+        return paginate_with_notes(blocks, notes, page_h);
+    };
+    // 戻り先: 先頭ページか、ブロックの先頭から始まるページ（1つ前のページが変更より前で終わっている）。
+    let Some(k) = (1..=hit)
+        .rev()
+        .find(|&k| starts_block(&prev[k]).is_some())
+        .filter(|_| first_changed > 0)
+    else {
+        return paginate_with_notes(blocks, notes, page_h);
+    };
+    let Some(first) = starts_block(&prev[k]) else {
+        return paginate_with_notes(blocks, notes, page_h);
+    };
+    // 戻り先の前のページが強制の改ページで終わったか（段落前の間隔を消すかどうか）。
+    let forced = |b: usize| match (prev[k - 1].placements.last(), blocks.get(b)) {
+        (_, Some(Block::Para(p))) if p.fmt.page_break_before => true,
+        (Some(Placement::Para { block, lines, .. }), _) => matches!(
+            blocks.get(*block),
+            Some(Block::Para(p)) if lines.end > 0 && p.break_after.contains(&(lines.end - 1))
+        ),
+        _ => false,
+    };
+    let mut out = prev[..k].to_vec();
+    out.extend(run(blocks, notes, page_h, first, !forced(first)));
+    out
 }
 
 /// 段落 `i` の行 `line` に付く脚注（`notes` の番号）。
