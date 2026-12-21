@@ -10,4 +10,5 @@ pub mod new_document;
 pub mod page_display;
 pub mod pagination;
 pub mod report;
+pub mod rtf;
 pub mod save;

@@ -171,3 +171,110 @@ mod doc {
         }
     }
 }
+
+mod rtf {
+    use ppew_wml::model::*;
+    use ppew_wml::rtf::*;
+
+    fn text(b: &Block) -> String {
+        match b {
+            Block::Paragraph(p) => p.runs.iter().map(|r| r.text.as_str()).collect(),
+            _ => String::from("<表>"),
+        }
+    }
+
+    #[test]
+    fn japanese_via_codepage_and_unicode() {
+        // `\'82\'a0` = Shift_JIS の「あ」、`\u12356?` = 「い」（uc1 の代替文字 ? を読み飛ばす）、改行・タブ・記号
+        let src = br"{\rtf1\ansi\ansicpg932\deff0{\fonttbl{\f0 MS Mincho;}}{\colortbl;\red0\green0\blue0;}
+\pard \'82\'a0\u12356?x\tab y\par second {\b bold}{\i  it}\par}";
+        let l = load_rtf_bytes(src).unwrap();
+        assert!(!l.replaced);
+        assert_eq!(text(&l.doc.body[0]), "あいx\ty");
+        assert_eq!(text(&l.doc.body[1]), "second bold it");
+        let Block::Paragraph(p) = &l.doc.body[1] else {
+            panic!()
+        };
+        assert!(
+            p.runs
+                .iter()
+                .any(|r| r.text == "bold" && r.bold && !r.italic)
+        );
+        assert!(
+            p.runs
+                .iter()
+                .any(|r| r.text == " it" && r.italic && !r.bold)
+        );
+        // フォント表・色表は文字にならない
+        assert!(!l.doc.body.iter().any(|b| text(b).contains("Mincho")));
+    }
+
+    #[test]
+    fn uc2_skips_two_fallback_bytes_and_surrogates() {
+        let src = br"{\rtf1\ansicpg932\uc2\u12354\'82\'a0z \u-10179\u-8704?}";
+        let l = load_rtf_bytes(src).unwrap();
+        assert_eq!(text(&l.doc.body[0]), "あz \u{1F600}");
+    }
+
+    #[test]
+    fn table_rows_and_cells() {
+        let src = br"{\rtf1\ansi\trowd\cellx1000\cellx2000\intbl a\cell b\cell\row\trowd\cellx1000\cellx2000\intbl c\cell d\cell\row\pard after\par}";
+        let l = load_rtf_bytes(src).unwrap();
+        let Block::Table(t) = &l.doc.body[0] else {
+            panic!("{:?}", l.doc.body)
+        };
+        assert_eq!((t.rows.len(), t.rows[0].cells.len()), (2, 2));
+        assert_eq!(text(&t.rows[1].cells[1][0]), "d");
+        assert_eq!(text(&l.doc.body[1]), "after");
+    }
+
+    #[test]
+    fn pictures_and_ignorable_groups_are_skipped() {
+        let src = br"{\rtf1 a{\pict\pngblip 89504e47}b{\*\unknown secret}c\'zz}";
+        let l = load_rtf_bytes(src).unwrap();
+        assert_eq!(text(&l.doc.body[0]), "abczz");
+        assert!(l.replaced); // `\'zz` は読めない
+    }
+
+    #[test]
+    fn broken_files_are_refused_or_partial() {
+        assert!(load_rtf_bytes(b"").is_err());
+        assert!(load_rtf_bytes(b"plain text").is_err());
+        assert!(load_rtf_bytes(br"{\rtf1 a}}").is_ok()); // 閉じた後のごみは読まない
+        assert!(load_rtf_bytes(br"{\rtf1 a}}").unwrap().doc.body.len() == 1);
+        // `\bin` が残りより長い
+        assert!(load_rtf_bytes(br"{\rtf1 \bin999999999 ab}").is_err());
+        // 途中で切れた: 読めた所まで、上書きは断る
+        let l = load_rtf_bytes(br"{\rtf1 abc{\b de").unwrap();
+        assert!(l.replaced);
+        assert_eq!(text(&l.doc.body[0]), "abcde");
+    }
+
+    #[test]
+    fn depth_limit_exact_and_over() {
+        let mk = |n: usize| format!("{{\\rtf1{}a{}", "{".repeat(n - 1), "}".repeat(n));
+        assert!(load_rtf_bytes(mk(MAX_DEPTH).as_bytes()).is_ok());
+        assert!(load_rtf_bytes(mk(MAX_DEPTH + 1).as_bytes()).is_err());
+    }
+
+    #[test]
+    fn size_limit_exact_and_over() {
+        let b = br"{\rtf1 a}";
+        assert!(load_rtf_limited(b, b.len()).is_ok());
+        assert!(load_rtf_limited(b, b.len() - 1).is_err());
+    }
+
+    /// どこで切っても・どのバイトを壊しても落ちない（AC-026）。
+    #[test]
+    fn every_truncation_and_corruption_is_safe() {
+        let src = br"{\rtf1\ansicpg932{\fonttbl{\f0 x;}}\uc2\u12354\'82\'a0 {\b a}\trowd\intbl b\cell\row\par{\pict 00ff}\bin3 abc}".to_vec();
+        for n in 0..src.len() {
+            let _ = load_rtf_bytes(&src[..n]);
+            let mut c = src.clone();
+            c[n] = 0xFF;
+            let _ = load_rtf_bytes(&c);
+            c[n] = b'\\';
+            let _ = load_rtf_bytes(&c);
+        }
+    }
+}
