@@ -311,6 +311,7 @@ fn mark(n: &Node, kind: RevisionKind, start: usize, end: usize, text: String) ->
         start,
         end,
         text,
+        old_format: None,
     }
 }
 

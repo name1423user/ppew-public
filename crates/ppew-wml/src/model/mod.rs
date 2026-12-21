@@ -97,7 +97,7 @@ pub enum RevisionKind {
 
 /// 変更履歴の1件。範囲は段落の文字（char）の位置。削除は `start == end`（変更後の文字列に無い）で、
 /// 消された文字列を `text` に持つ。
-/// shortcut: 段落を編集しても範囲は追従しない（編集後は保存できない・WR-M4-2a で扱う）。
+/// 文字の挿入・削除・分割では `revisions.rs` が範囲を追従させる（貼り付け・目次の更新などは追従しない）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RevisionMark {
     pub id: i32,
@@ -107,6 +107,8 @@ pub struct RevisionMark {
     pub start: usize,
     pub end: usize,
     pub text: String,
+    /// 書式の変更を記録したときの、変更前の（太字・斜体）。読み込んだ印では `None`（承諾はできるが却下はできない）。
+    pub old_format: Option<(bool, bool)>,
 }
 
 /// コメント（`comments.xml`）。`range` は本文の対象範囲（本文のブロックの位置。範囲の指定が無ければ `None`）。

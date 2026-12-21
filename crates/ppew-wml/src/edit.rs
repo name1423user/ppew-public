@@ -8,6 +8,10 @@ use crate::model::{
     Block, Comment, Document, Footnote, HeaderFooter, Numbering, ParaProps, Paragraph, Run,
     Section, Style,
 };
+use crate::revisions::{
+    marks_after_delete, marks_after_insert, next_revision_id, refresh_marks, split_marks,
+    tail_marks,
+};
 use std::collections::VecDeque;
 
 pub const UNDO_LIMIT: usize = 200;
@@ -105,6 +109,8 @@ pub struct Editor {
     original_headers_footers: Vec<HeaderFooter>,
     original_footnotes: Vec<Footnote>,
     original_comments: Vec<Comment>,
+    /// 変更履歴の記録中の `(作成者名, 日時)`（WR-M4-2a。`None` は記録しない）。
+    pub(crate) tracking: Option<(String, String)>,
     undo: VecDeque<Step>,
     redo: Vec<Step>,
 }
@@ -146,7 +152,7 @@ pub(crate) fn slice_runs(runs: &[Run], a: usize, b: usize) -> Vec<Run> {
     v
 }
 
-fn insert_text(runs: &mut Vec<Run>, offset: usize, text: &str) {
+pub(crate) fn insert_text(runs: &mut Vec<Run>, offset: usize, text: &str) {
     let mut acc = 0;
     for r in runs.iter_mut() {
         let l = r.text.chars().count();
@@ -173,6 +179,7 @@ impl Editor {
             original_headers_footers: doc.headers_footers.clone(),
             original_footnotes: doc.footnotes.clone(),
             original_comments: doc.comments.clone(),
+            tracking: None,
             doc,
             undo: VecDeque::new(),
             redo: Vec::new(),
@@ -289,7 +296,7 @@ impl Editor {
         }
     }
 
-    fn checked(&self, pos: Pos) -> Result<&Paragraph, EditError> {
+    pub(crate) fn checked(&self, pos: Pos) -> Result<&Paragraph, EditError> {
         let p = self.para(pos.block)?;
         if pos.offset > char_len(&p.runs) {
             return Err(EditError::OutOfRange);
@@ -319,7 +326,10 @@ impl Editor {
     }
 
     pub fn apply(&mut self, edit: Edit) -> Result<(), EditError> {
-        let step = self.plan(edit)?;
+        let step = match self.tracked_plan(&edit)? {
+            Some(s) => s,
+            None => self.plan(edit)?,
+        };
         self.run(step)
     }
 
@@ -329,17 +339,25 @@ impl Editor {
             Edit::InsertText { pos, text } => {
                 let mut p = self.checked(pos)?.clone();
                 insert_text(&mut p.runs, pos.offset, &text);
+                marks_after_insert(&mut p, pos.offset, text.chars().count());
                 one(pos.block, p)
             }
             Edit::DeleteRange { from, to } => {
                 let spans = self.spans(from, to)?;
                 let mut p = self.para(from.block)?.clone();
                 let last = self.para(to.block)?;
+                let first_len = char_len(&p.runs);
                 p.runs = slice_runs(&p.runs, 0, from.offset);
                 p.runs
                     .extend(slice_runs(&last.runs, to.offset, char_len(&last.runs)));
                 if to.block > from.block {
                     p.fields.extend(last.fields.iter().cloned());
+                    marks_after_delete(&mut p, from.offset, first_len);
+                    p.revisions
+                        .extend(tail_marks(&last.revisions, to.offset, from.offset));
+                    refresh_marks(&mut p);
+                } else {
+                    marks_after_delete(&mut p, from.offset, to.offset);
                 }
                 Step::Body(from.block, spans.len(), vec![Block::Paragraph(p)])
             }
@@ -353,8 +371,8 @@ impl Editor {
                 let mut with = Vec::new();
                 for (b, s, e) in &spans {
                     let mut p = self.para(*b)?.clone();
-                    let j = split_runs(&mut p.runs, *e);
                     let i = split_runs(&mut p.runs, *s);
+                    let j = split_runs(&mut p.runs, *e);
                     for r in p.runs.iter_mut().take(j).skip(i) {
                         r.bold = bold.unwrap_or(r.bold);
                         r.italic = italic.unwrap_or(r.italic);
@@ -374,6 +392,11 @@ impl Editor {
                 let mut right = p.clone();
                 left.runs = slice_runs(&p.runs, 0, pos.offset);
                 right.runs = slice_runs(&p.runs, pos.offset, char_len(&p.runs));
+                let mut next = next_revision_id(&self.doc);
+                (left.revisions, right.revisions) =
+                    split_marks(&p.revisions, pos.offset, &mut next);
+                refresh_marks(&mut left);
+                refresh_marks(&mut right);
                 right.fields.clear();
                 right.source = Default::default();
                 Step::Body(

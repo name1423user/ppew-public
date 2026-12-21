@@ -1,8 +1,9 @@
 //! 検索と置換（WR-M3-8a）。本文の段落だけが対象（表のセル・ヘッダー・脚注の中は WR-M3-8b 以降）。
-//! 置換は全部まとめて本文の差し替え1歩なので、1回で元に戻せる。変更履歴の記録中の置換は WR-M4-2a。
+//! 置換は全部まとめて本文の差し替え1歩なので、1回で元に戻せる。変更履歴の記録中の置換は削除と挿入の印になる（WR-M4-2a、`revisions.rs`）。
 
 use crate::edit::{EditError, Editor, PASTE_MAX_CHARS, Pos, Step, char_len, slice_runs};
 use crate::model::*;
+use crate::revisions::tracked_replace;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FindOptions {
@@ -128,6 +129,7 @@ impl Editor {
         }
         let (a, z) = (first.from.block, last.from.block);
         let mut blocks = vec![];
+        let mut rec = self.recorder();
         for b in a..=z {
             let para = match self.document().body.get(b) {
                 Some(Block::Paragraph(p)) => p.clone(),
@@ -144,6 +146,19 @@ impl Editor {
                 continue;
             }
             let len = char_len(&para.runs);
+            if let Some(rec) = rec.as_mut() {
+                let mut spans = vec![];
+                let mut at = 0;
+                for m in &mine {
+                    if m.from.offset < at || m.to.offset > len || m.from.offset > m.to.offset {
+                        return Err(EditError::OutOfRange);
+                    }
+                    spans.push((m.from.offset, m.to.offset));
+                    at = m.to.offset;
+                }
+                blocks.push(Block::Paragraph(tracked_replace(&para, &spans, with, rec)));
+                continue;
+            }
             let mut runs = vec![];
             let mut at = 0;
             for m in mine {
