@@ -15,7 +15,10 @@ use std::time::{Instant, SystemTime};
 use ppew_core::package::{Limits, Package, open_package};
 use ppew_wml::docx::load_package;
 use ppew_wml::edit::Editor;
-use ppew_wml::formats::{Format, MAX_TEXT_BYTES, load_markdown_limited, load_text_limited};
+use ppew_wml::formats::{
+    DocmSaveAs, Format, MAX_TEXT_BYTES, docm_save_as_target, load_markdown_limited,
+    load_text_limited,
+};
 use ppew_wml::model::Document;
 use ppew_wml::save::{save_edited, save_new};
 use ppew_wml::save_text::{SaveTextError, TextFormat, detect_format, save_md, save_txt};
@@ -29,12 +32,23 @@ pub const MSG_NO_OVERWRITE: &str =
 pub const MSG_NO_BACKUP: &str =
     "控えを作れないため、自動保存を止めています（元のファイルは上書きしません）";
 pub const MSG_READONLY: &str = "この場所には保存できません。別名で保存してください";
+pub const MSG_MACRO_KEEP: &str =
+    "マクロを含むため .docm のまま保存してください（マクロは消しません）";
 pub const MSG_NO_PATH: &str = "保存先がまだありません。別名で保存してください";
 
 /// 上書きしない形式（.doc・.rtf・.txt・.md）の理由。
 pub fn overwrite_refusal(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     matches!(ext.as_str(), "doc" | "rtf").then_some(MSG_NO_OVERWRITE)
+}
+
+/// 読む前に大きさを見る（上限超えはメモリへ読まずに断る）。
+fn check_len(path: &Path) -> Result<(), String> {
+    let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if len > MAX_TEXT_BYTES as u64 {
+        return Err("このファイルは大きすぎて開けません".into());
+    }
+    Ok(())
 }
 
 /// .txt・.md を開いたときの保存のための記録（WR-M5-1g）。
@@ -127,6 +141,51 @@ impl Autosave {
         }
     }
 
+    /// .docx 以外（.doc・.rtf）は先頭バイトで分け、読んだ文書を別名保存でだけ書ける形で開く（上書きは断る）。
+    fn open_by_head(path: PathBuf) -> Result<(Document, Self), String> {
+        use std::io::Read;
+        let mut head = [0u8; 8];
+        let n = std::fs::File::open(&path)
+            .and_then(|mut f| f.read(&mut head))
+            .map_err(|e| e.to_string())?;
+        let head = &head[..n];
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        let docx_name = matches!(ext.as_deref(), Some("docx" | "docm"));
+        let ole = !docx_name && ppew_wml::legacy::is_ole(head);
+        let rtf = !docx_name && head.starts_with(b"{\\rtf");
+        if !ole && !rtf {
+            return Self::open_docx(path);
+        }
+        check_len(&path)?;
+        let stamp = Stamp::read(&path);
+        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+        let loaded = if ole {
+            ppew_wml::legacy::load_doc_limited(&bytes, MAX_TEXT_BYTES)
+        } else {
+            ppew_wml::rtf::load_rtf_limited(&bytes, MAX_TEXT_BYTES)
+        }
+        .map_err(|e| e.to_string())?;
+        // .doc・.rtf は上書きしない。控えは拡張子のまま取る。
+        let held = Some(MSG_NO_OVERWRITE);
+        backup_text(&path);
+        Ok((
+            loaded.doc,
+            Self {
+                path: Some(path),
+                pkg: None,
+                text: None,
+                watcher: Watcher::new(stamp),
+                saved_rev: 0,
+                last_edit: None,
+                held,
+                failed: None,
+            },
+        ))
+    }
+
     /// .docx を開く。読む前の形を覚え（読む間の変更も外での変更として拾う）、控えを作る。
     pub fn open_docx(path: PathBuf) -> Result<(Document, Self), String> {
         let stamp = Stamp::read(&path);
@@ -156,11 +215,12 @@ impl Autosave {
         ))
     }
 
-    /// 拡張子で .txt・.md なら元のバイト列を読んで開き、そうでなければ .docx として開く。
+    /// 拡張子で .txt・.md なら元のバイト列を読んで開く。それ以外は先頭バイトで .doc（OLE）・.rtf・.docx を分ける。
     pub fn open(path: PathBuf) -> Result<(Document, Self), String> {
         let Some(md) = text_kind(&path) else {
-            return Self::open_docx(path);
+            return Self::open_by_head(path);
         };
+        check_len(&path)?;
         let stamp = Stamp::read(&path);
         let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
         let loaded = if md {
@@ -282,6 +342,10 @@ impl Autosave {
 
     /// 別名で保存（選んだ先へ。先が既にあれば、OS の選択画面で上書きを確かめた後）。以後はその先が本体。
     pub fn save_as(&mut self, path: PathBuf, ed: &Editor, rev: u64) -> Result<(), String> {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if docm_save_as_target(ed.document().has_macros, ext) == DocmSaveAs::ConfirmMacroLoss {
+            return Err(MSG_MACRO_KEEP.into());
+        }
         // 保存先の拡張子で形式を決める（.txt・.md はそのまま書く、それ以外は .docx）。
         let target = text_kind(&path);
         let prev = self.text;
@@ -497,5 +561,23 @@ mod autosave_atomic {
             std::fs::read(&p).expect("read"),
             [0x61, 0xFF, 0xFE, 0xFD, 0x0A]
         );
+    }
+
+    #[test]
+    fn macro_document_is_not_saved_as_other_format() {
+        let mut ed = Editor::new(Document::new_blank());
+        let mut a = Autosave::new_document();
+        // has_macros を立てるには Document の欄を直接触る。
+        let mut doc = ed.document().clone();
+        doc.has_macros = true;
+        ed = Editor::new(doc);
+        let dir = std::env::temp_dir().join("ppew-macro-keep-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let out = dir.join("x.docx");
+        assert_eq!(
+            a.save_as(out.clone(), &ed, 1),
+            Err(MSG_MACRO_KEEP.to_string())
+        );
+        assert!(!out.exists());
     }
 }
