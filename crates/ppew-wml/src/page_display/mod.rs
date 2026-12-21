@@ -10,7 +10,7 @@ use ppew_core::model::Color;
 use crate::model::{Block as DocBlock, Document, HeaderFooterKind, HeaderFooterScope, Section};
 use crate::pagination::{
     Block, Fonts, GlyphLayout, LaidPage, LineGlyphs, Note, Page, ParaFormat, Placement,
-    SectionFlow, bundled_font_data, layout_glyphs, paginate_sections,
+    SectionFlow, bundled_font_data, figure_block, layout_glyphs, paginate_sections,
 };
 
 /// 用紙・余白・段組み（pt）。
@@ -65,6 +65,9 @@ pub struct BodyLayout {
     pub even_odd: bool,
     /// ヘッダーフッターの段落を配置したもの（WR-M2-7a）。
     pub header_footers: Vec<HfLayout>,
+    /// ヘッダー・フッターの用紙の端からの距離（pt）。
+    pub header_distance: f32,
+    pub footer_distance: f32,
 }
 
 /// 配置済みのヘッダーまたはフッター（本文の幅で折り返す）。
@@ -74,8 +77,7 @@ pub struct HfLayout {
     pub paras: Vec<GlyphLayout>,
 }
 
-/// ヘッダーフッターの用紙の端からの距離（pt）。
-/// shortcut: Word の既定（720 twip）固定。`w:pgMar` の header・footer はモデルが持っていない。
+/// ヘッダーフッターの用紙の端からの距離の既定（pt。Word の既定 720 twip）。
 const HF_DISTANCE_PT: f32 = 36.0;
 
 const DEFAULT_SIZE_PT: f32 = 10.5;
@@ -85,11 +87,11 @@ const TABLE_ROW_PT: f32 = 20.0;
 /// 本文を配置する。shortcut: 最初のセクションの用紙設定を全体に使う（段落とセクションの対応づけがモデルに無い）。
 /// 脚注の参照位置もモデルに無いので脚注は空。
 pub fn layout_body(doc: &Document) -> BodyLayout {
-    layout_body_with(doc, false)
+    layout_body_with(doc, doc.sections.first().is_some_and(|s| s.vertical))
 }
 
 /// `vertical` なら縦書き: 行の長さは用紙の高さ（上下の余白の内側）、行を積む幅は用紙の幅（左右の余白の内側）。
-/// shortcut: 縦書きは 1 段だけ。モデルに縦書きの指定（`w:textDirection`）がまだ無いので、呼ぶ側が渡す。
+/// shortcut: 縦書きは 1 段だけ。
 pub fn layout_body_with(doc: &Document, vertical: bool) -> BodyLayout {
     let mut geo = doc
         .sections
@@ -119,6 +121,14 @@ pub fn layout_body_with(doc: &Document, vertical: bool) -> BodyLayout {
                 let l = layout_glyphs(&mut fonts, &p.runs, size, line_len, &fmt);
                 blocks.push(Block::Para(l.para.clone()));
                 glyphs.push(Some(l));
+                // 図は段落の後ろに、高さを持つブロックとして差し込む（折り返しに応じて流れに影響する）
+                for img in p.images.iter().filter_map(|&i| doc.images.get(i)) {
+                    let h = img.size.map_or(0.0, |(_, cy)| cy as f32 / 12700.0);
+                    if let Some(fb) = figure_block(&img.wrap, h) {
+                        blocks.push(fb);
+                        glyphs.push(None);
+                    }
+                }
             }
             DocBlock::Table(t) => {
                 blocks.push(Block::Table(
@@ -136,36 +146,49 @@ pub fn layout_body_with(doc: &Document, vertical: bool) -> BodyLayout {
         }
     }
     let hf_width = geo.width - geo.margins[1] - geo.margins[3];
-    let header_footers = doc
-        .headers_footers
-        .iter()
-        .map(|h| HfLayout {
-            kind: h.kind.clone(),
-            scope: h.scope.clone(),
-            paras: h
-                .blocks
-                .iter()
-                .filter_map(|b| match b {
-                    DocBlock::Paragraph(p) => {
-                        let st = doc.resolve_style(p.style_id.as_deref());
-                        let size = st
-                            .as_ref()
-                            .and_then(|s| s.size)
-                            .or(doc.default_size)
-                            .map_or(DEFAULT_SIZE_PT, |h| h as f32 / 2.0);
-                        Some(layout_glyphs(
-                            &mut fonts,
-                            &p.runs,
-                            size,
-                            hf_width,
-                            &p.para_format(st.as_ref()),
-                        ))
-                    }
-                    _ => None,
-                })
-                .collect(),
-        })
-        .collect();
+    let first = doc.sections.first();
+    let mut header_footers = vec![];
+    for h in &doc.headers_footers {
+        let paras: Vec<GlyphLayout> = h
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                DocBlock::Paragraph(p) => {
+                    let st = doc.resolve_style(p.style_id.as_deref());
+                    let size = st
+                        .as_ref()
+                        .and_then(|s| s.size)
+                        .or(doc.default_size)
+                        .map_or(DEFAULT_SIZE_PT, |h| h as f32 / 2.0);
+                    Some(layout_glyphs(
+                        &mut fonts,
+                        &p.runs,
+                        size,
+                        hf_width,
+                        &p.para_format(st.as_ref()),
+                    ))
+                }
+                _ => None,
+            })
+            .collect();
+        // 同じ部品が別の適用先（既定と先頭ページなど）で使われることがある。適用先は節の参照を正とし、参照が無ければ部品自身の値。
+        let mut uses: Vec<(HeaderFooterKind, HeaderFooterScope)> = first
+            .into_iter()
+            .flat_map(|s| &s.header_footer_refs)
+            .filter(|r| r.part.as_deref() == Some(h.source.part.as_str()))
+            .map(|r| (r.kind.clone(), r.scope.clone()))
+            .collect();
+        if uses.is_empty() {
+            uses.push((h.kind.clone(), h.scope.clone()));
+        }
+        for (kind, scope) in uses {
+            header_footers.push(HfLayout {
+                kind,
+                scope,
+                paras: paras.clone(),
+            });
+        }
+    }
     BodyLayout {
         geo,
         blocks,
@@ -176,6 +199,12 @@ pub fn layout_body_with(doc: &Document, vertical: bool) -> BodyLayout {
         title_pg: doc.sections.first().is_some_and(|s| s.title_pg),
         even_odd: doc.even_odd_headers,
         header_footers,
+        header_distance: first
+            .and_then(|s| s.header_distance)
+            .map_or(HF_DISTANCE_PT, |v| v as f32 / 20.0),
+        footer_distance: first
+            .and_then(|s| s.footer_distance)
+            .map_or(HF_DISTANCE_PT, |v| v as f32 / 20.0),
     }
 }
 
@@ -252,9 +281,9 @@ fn header_footer_items(body: &BodyLayout, laid: &LaidPage, out: &mut Vec<Display
         };
         let total: f32 = hf.paras.iter().flat_map(|p| &p.para.heights).sum();
         let mut y = if kind == HeaderFooterKind::Header {
-            HF_DISTANCE_PT
+            body.header_distance
         } else {
-            g.height - HF_DISTANCE_PT - total
+            g.height - body.footer_distance - total
         };
         for gl in &hf.paras {
             for (j, lg) in gl.lines.iter().enumerate() {

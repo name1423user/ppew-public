@@ -79,6 +79,8 @@ pub struct Paragraph {
     /// 段落自身の書式（`w:pPr`）。スタイルの指定は `resolve_style` 側。
     pub props: ParaProps,
     pub fields: Vec<Field>,
+    /// この段落のラン内にある画像（`Document::images` の番号）。本文の段落だけ有効（ヘッダー・脚注の段落では使わない）。
+    pub images: Vec<usize>,
     pub source: Source,
 }
 
@@ -293,6 +295,11 @@ pub struct Section {
     pub break_kind: SectionBreak,
     /// 先頭ページだけ別のヘッダーフッター（`titlePg`）。
     pub title_pg: bool,
+    /// 縦書き（`w:textDirection` が `tbRl`・`tbRlV`）。
+    pub vertical: bool,
+    /// ヘッダー・フッターの用紙の端からの距離（`w:pgMar` の header・footer。twip）。
+    pub header_distance: Option<u32>,
+    pub footer_distance: Option<u32>,
     pub header_footer_refs: Vec<HeaderFooterRef>,
     pub source: Source,
 }

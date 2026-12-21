@@ -27,6 +27,8 @@ pub(super) struct Collect {
     pub images: Vec<Image>,
     /// 組み立て中の複雑なフィールド（instr, 結果, 結果の側に入ったか）。入れ子は未対応。
     fld: Option<(String, String, bool)>,
+    /// 直前のランで足した画像の番号（段落に移す）。
+    last_image: Option<usize>,
 }
 
 fn num(n: &Node, key: &str) -> Option<u32> {
@@ -227,6 +229,7 @@ fn collect_runs(n: &Node, para: &mut Paragraph, cx: &mut Collect) {
                 index: para.runs.len(),
             };
             para.runs.push(parse_run(c, source, cx));
+            para.images.extend(cx.last_image.take());
         } else {
             collect_runs(c, para, cx);
         }
@@ -259,6 +262,7 @@ fn parse_run(r: &Node, source: Source, cx: &mut Collect) -> Run {
     }
     if let Some(img) = r.find("drawing").and_then(|d| parse_image(d, &run.source)) {
         cx.images.push(img);
+        cx.last_image = Some(cx.images.len() - 1);
     }
     run
 }
@@ -326,6 +330,8 @@ fn parse_section(sp: &Node, source: Source) -> Section {
     }
     if let Some(m) = sp.child("pgMar") {
         s.margins = Some(["top", "right", "bottom", "left"].map(|k| num(m, k).unwrap_or(0)));
+        s.header_distance = num(m, "header");
+        s.footer_distance = num(m, "footer");
     }
     if let Some(c) = sp.child("cols") {
         s.columns = num(c, "num").unwrap_or(1).max(1);
@@ -339,6 +345,10 @@ fn parse_section(sp: &Node, source: Source) -> Section {
         _ => SectionBreak::NextPage,
     };
     s.title_pg = sp.flag("titlePg");
+    s.vertical = matches!(
+        sp.child("textDirection").and_then(|t| t.attr("val")),
+        Some("tbRl" | "tbRlV")
+    );
     for c in &sp.children {
         let kind = match c.name.as_str() {
             "headerReference" => HeaderFooterKind::Header,
@@ -439,6 +449,20 @@ mod tests {
                 endnote: true
             })
         );
+    }
+
+    #[test]
+    fn section_vertical_distances_and_paragraph_images() {
+        let x = b"<w:document xmlns:w=\"w\" xmlns:wp=\"wp\"><w:body><w:p><w:r><w:drawing><wp:inline><wp:extent cx=\"12700\" cy=\"25400\"/></wp:inline></w:drawing></w:r></w:p><w:sectPr><w:pgMar w:top=\"1\" w:right=\"2\" w:bottom=\"3\" w:left=\"4\" w:header=\"500\" w:footer=\"600\"/><w:textDirection w:val=\"tbRl\"/></w:sectPr></w:body></w:document>";
+        let d = parse_document_xml(x, "d", &XmlLimits::default()).unwrap();
+        let s = &d.sections[0];
+        assert!(s.vertical);
+        assert_eq!((s.header_distance, s.footer_distance), (Some(500), Some(600)));
+        let Block::Paragraph(p) = &d.body[0] else {
+            panic!()
+        };
+        assert_eq!(p.images, vec![0]);
+        assert_eq!(d.images[0].size, Some((12700, 25400)));
     }
 
     #[test]
