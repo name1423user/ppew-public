@@ -3,7 +3,8 @@ use ppew_core::display_list::{DisplayItem, DisplayList, PathEl};
 use ppew_core::model::Color;
 use ppew_wml::docx::{load_docx, load_docx_bytes};
 use ppew_wml::model::{
-    Block, CellMerge, Document, Paragraph, Run, Section, SectionBreak, Source, Table, TableRow,
+    Block, CellMerge, Document, HeaderFooter, HeaderFooterKind, HeaderFooterScope, Paragraph, Run,
+    Section, SectionBreak, Source, Table, TableRow,
 };
 use ppew_wml::page_display::{
     CellRect, layout_body, page_cells, page_display, page_displays, paginate_body,
@@ -880,4 +881,31 @@ fn loaded_header_images_are_drawn_from_the_header_rels() {
     let dl = page_display(&b, &paginate_body(&b)[0]);
     let drawn: Vec<Vec<u8>> = pictures(&dl).into_iter().map(|p| p.5).collect();
     assert_eq!(drawn, [b"body".to_vec(), b"head".to_vec()]);
+}
+
+#[test]
+fn vertical_document_keeps_horizontal_glyphs_in_header() {
+    use ppew_wml::page_display::layout_body_with;
+    let mut d = doc(&["本文"]);
+    d.headers_footers = vec![HeaderFooter {
+        kind: HeaderFooterKind::Header,
+        scope: HeaderFooterScope::Default,
+        blocks: doc(&["ヘッダー。"]).body,
+        wrapped: vec![],
+        source: Source {
+            part: "/word/header1.xml".into(),
+            index: 0,
+        },
+    }];
+    let ids = |vertical| -> Vec<u32> {
+        let body = layout_body_with(&d, vertical);
+        let gl = &body.sections[0].header_footers[0].paras[0].glyphs;
+        gl.lines
+            .iter()
+            .flat_map(|l| &l.runs)
+            .flat_map(|r| &r.glyphs)
+            .map(|g| g.id)
+            .collect()
+    };
+    assert_eq!(ids(true), ids(false));
 }

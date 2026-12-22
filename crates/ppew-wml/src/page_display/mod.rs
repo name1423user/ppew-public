@@ -501,6 +501,8 @@ fn layout_pass(
         marks.push(None);
     }
     block_sections.resize(blocks.len(), geos.len() - 1);
+    // 縦書きの文書でも、ヘッダーフッターは横組みで描く（縦書き用の字形を使わない）。
+    fonts.vertical = false;
     let sections = layout_sections(&mut fonts, doc, geos);
     BodyLayout {
         geo: sections[0].geo.clone(),
