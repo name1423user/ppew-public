@@ -4,6 +4,8 @@ use ppew_wml::model::*;
 use ppew_wml::page_display::{
     BodyLayout, layout_body, layout_body_with, page_cells, page_display, paginate_body,
 };
+use ppew_wml::revisions::RevisionView;
+use ppew_wml::{edit::Pos, pagination::CaretMap};
 
 fn run(text: &str) -> Run {
     Run {
@@ -445,4 +447,107 @@ fn vertical_part_ranges_start_at_their_own_text() {
             ("CD", vec![0..1, 1..2]),
         ]
     );
+}
+
+fn new_page_sections(mut d: Document) -> Document {
+    d.sections = vec![
+        Section {
+            columns: 1,
+            ..Default::default()
+        };
+        2
+    ];
+    // 1つ目の節は、同じ `source` の段落（先頭）で終わる。
+    let source = Source {
+        part: "d".into(),
+        index: 0,
+    };
+    d.sections[0].source = source.clone();
+    if let Block::Paragraph(p) = &mut d.body[0] {
+        p.source = source;
+    }
+    d
+}
+
+#[test]
+fn next_page_section_with_the_same_paper_starts_a_new_page() {
+    let d = new_page_sections(doc(vec![plain("一"), plain("二")]));
+    assert_eq!(paginate_body(&layout_body(&d)).len(), 2);
+}
+
+#[test]
+fn footnotes_stay_with_their_reference_in_the_second_section() {
+    let refer = |id| Run {
+        note_ref: Some(NoteRef { id, endnote: false }),
+        ..Default::default()
+    };
+    let mut d = new_page_sections(doc(vec![
+        para(vec![run("あ"), refer(1)], ParaProps::default()),
+        para(vec![run("い"), refer(2)], ParaProps::default()),
+    ]));
+    d.footnotes = [(1, "甲"), (2, "乙")]
+        .map(|(id, text)| Footnote {
+            id,
+            endnote: false,
+            blocks: vec![plain(text)],
+            source: Default::default(),
+        })
+        .into();
+    let b = layout_body(&d);
+    let pages = paginate_body(&b);
+    let second = texts(&page_display(&b, &pages[1]));
+    assert!(second.iter().any(|t| t.0 == "乙"), "{second:?}");
+    assert!(second.iter().all(|t| t.0 != "甲"), "{second:?}");
+}
+
+#[test]
+fn first_page_header_is_not_also_the_default_header() {
+    let mut d = hf_doc();
+    d.headers_footers.truncate(1);
+    d.sections[0].header_footer_refs = vec![HeaderFooterRef {
+        kind: HeaderFooterKind::Header,
+        scope: HeaderFooterScope::First,
+        part: Some("h".into()),
+        rel_id: String::new(),
+    }];
+    let b = layout_body(&d);
+    let scopes: Vec<_> = b.sections[0]
+        .header_footers
+        .iter()
+        .map(|h| h.scope.clone())
+        .collect();
+    assert_eq!(scopes, [HeaderFooterScope::First]);
+}
+
+#[test]
+fn caret_after_a_page_field_longer_than_its_saved_value() {
+    let field = Run {
+        field: Some(FieldMark {
+            id: 0,
+            instr: "PAGE".into(),
+            cached: "1".into(),
+        }),
+        ..run("1")
+    };
+    let mut d = doc(vec![para(vec![field, run("後")], ParaProps::default())]);
+    d.sections = vec![Section {
+        columns: 1,
+        page_start: Some(10),
+        ..Default::default()
+    }];
+    let b = layout_body(&d);
+    let t = texts(&first_page(&b));
+    assert_eq!(t[0].0, "10後");
+    let laid = paginate_body(&b);
+    let map = CaretMap::new(&d, &b, &laid, RevisionView::Final);
+    let x = |offset| map.caret(Pos { block: 0, offset }).unwrap().1.x;
+    // 「後」の前のキャレットは、2桁ぶんの後ろ。
+    let advance: f32 = b.glyphs[0].as_ref().unwrap().lines[0]
+        .runs
+        .iter()
+        .flat_map(|r| &r.glyphs)
+        .take(2)
+        .map(|g| g.advance)
+        .sum();
+    near(x(1) - x(0), advance);
 }
