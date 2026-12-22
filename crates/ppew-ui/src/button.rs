@@ -8,11 +8,11 @@ use crate::theme::{self, AppColor};
 
 /// 押せるボタンの土台。見た目（余白・地・文字の大きさ・ホバー）は呼ぶ側で足す（GPUI の hover は1回しか付けられない）。
 pub fn button(id: impl Into<gpui::ElementId>) -> Stateful<gpui::Div> {
-    let id: ElementId = id.into();
+    let id = id.into();
     let name = id.clone();
     div()
         .id(id)
-        // 画面の操作テストが場所を引くための名前（テストの組み立てだけで働く）。
+        // テストが場所を探す名前（`testkit/window.rs`）。通常のビルドでは何もしない。
         .debug_selector(move || name.to_string())
         .tab_index(0)
         .border_1()
