@@ -392,6 +392,9 @@ pub struct Style {
     pub face: Face,
     /// `w:pPr`（段落スタイルの書式）。
     pub para: ParaProps,
+    /// スタイル側の `w:numPr`（`numId`・`ilvl`）。指定の無い方は `basedOn` の親から。
+    pub num_id: Option<u32>,
+    pub num_level: Option<u32>,
     pub source: Source,
 }
 
@@ -447,9 +450,23 @@ impl Document {
             out.size = out.size.or(base.size);
             out.face = out.face.or(&base.face);
             out.para = out.para.or(&base.para);
+            out.num_id = out.num_id.or(base.num_id);
+            out.num_level = out.num_level.or(base.num_level);
             cur = base;
         }
         Some(out)
+    }
+
+    /// 段落に効いている番号。段落の `w:numPr` が無ければスタイルのもの。`numId` 0 は番号なし。
+    pub fn numbering_of(&self, p: &Paragraph) -> Option<NumRef> {
+        let r = p.numbering.clone().or_else(|| {
+            let s = self.resolve_style(p.style_id.as_deref())?;
+            Some(NumRef {
+                num_id: s.num_id?,
+                level: s.num_level.unwrap_or(0),
+            })
+        })?;
+        (r.num_id != 0).then_some(r)
     }
 }
 
@@ -475,13 +492,23 @@ pub struct Num {
     pub abstract_id: u32,
 }
 
-/// `numbering.xml`（`lvlOverride` はまだ読まない）。
+/// `numbering.xml`（`lvlOverride` は `startOverride` だけ読む）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Numbering {
     /// 部品名（例 `/word/numbering.xml`）。部品が無い文書は `None`。
     pub part: Option<String>,
     pub abstracts: Vec<AbstractNum>,
     pub nums: Vec<Num>,
+    /// `w:lvlOverride/w:startOverride`。
+    pub start_overrides: Vec<StartOverride>,
+}
+
+/// `num` ごとの開始番号の上書き。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StartOverride {
+    pub num_id: u32,
+    pub level: u32,
+    pub start: u32,
 }
 
 impl Numbering {
