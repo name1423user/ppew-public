@@ -12,11 +12,8 @@
 - mutants は2時間ごとの定期実行（D-129）。未処理の漏れ: pdfcore 印なし24件（run 50549490003）、4e9a の分は定期実行の結果を見て印を付ける。
 - 台帳 ruria-versions-registry の ppew は旧形式（README の表）。新形式への移行はるりあが後で（D-136）。
 
-## 担当への決まり（毎回依頼文に書く）
-- **D-xxx（DECISIONS）で決め済みの依存は、担当が Cargo.toml に足してよい**（例: D-117 の `hayro =0.10.0`）。D-xxx に無い依存は足さず、報告に「必要な変更」を書く。
-- **Mac と CI の分担（D-123）:** Mac は `cargo fmt`・変更したクレートだけの `cargo check -p`・privacy_check・1本のテスト（`cargo test -p <crate> <名前> -j 2`）まで。clippy 全体・全テスト・mutants は CI。
-- 使用量は区切りごとに `get_usage`。5時間の枠 85% 未満なら担当を並べ、95% で締める。
-- docs だけの PR は1日1回程度にまとめる。CHECKS.md は全文を読まず、自分の AC の節だけ引く。
+## 進め方
+- 正は CLAUDE.md 8章（D-150）。依頼文のひな形は `docs/ROADMAP.md` 0章。
 
 ## るりあにしてほしいこと
 - Mac の Metal Toolchain が無く gpui を使うクレート（ppew-pdf など）が Mac でビルドできない（CI では可）。`xcodebuild -downloadComponent MetalToolchain` を1回実行してほしい（急がない）。

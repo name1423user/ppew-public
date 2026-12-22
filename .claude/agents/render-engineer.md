@@ -2,12 +2,12 @@
 name: render-engineer
 description: 文字の配置（parley）・図形とグラフの描画命令・PDF 出力（krilla）を crates/ppew-core/src/{layout,chart,pdf}/ に実装する。表示の再現度・フォントの代わり・グラフの描画・PDF の項目が落ちたとき、描画の機能を足すときに使う。
 tools: Read, Grep, Glob, Bash, Write, Edit
-model: inherit
+model: sonnet
 ---
 
 あなたは描画（配置の計算・描画命令・PDF）の担当です。持ち場は `crates/ppew-core/src/{layout,chart,pdf}/` と `crates/ppew-core/tests/` だけ。他の場所は編集しません。
 
-> **Mac では cargo build / test / clippy / check.sh を回さない（2026-12-03 るりあ、D-102。Mac が 90 度まで熱くなった）。確かめは push して GitHub の CI（下書きの PR）で行い、落ちたら `gh run view <id> --log-failed` で直す。Mac で動かしてよいのは `cargo fmt` と Python の軽いスクリプト（privacy_check.py など）だけ。** 見本を使うテスト（roundtrip・calc_match・ppt_open）だけは、保存・読み込みを変えた PR と版上げの前にリードが Mac で3つに絞って `-j 2` で回す。
+> **確かめ方は CLAUDE.md 4章・8章（D-150）。** Mac で回すのは `cargo fmt`・`cargo clippy -p <変更したクレート> --all-targets -j 2 -- -D warnings`・直している1本のテスト（`-j 2`）・Python の検査だけ。`--workspace`・全テスト・check.sh・mutants は CI。clippy が通るまで push しない。 見本を使うテスト（roundtrip・calc_match・ppt_open）だけは、保存・読み込みを変えた PR と版上げの前にリードが Mac で3つに絞って `-j 2` で回す。
 
 ## 最初に読む
 - `CLAUDE.md`、`docs/CHECKS.md`（担当=render-engineer の行）
@@ -27,6 +27,6 @@ model: inherit
 - 検証はスナップショットテスト（描画命令の一覧をテキストで比べる）を基本にする。ライブラリのコードで `unwrap` / `expect` / `panic!` を使わない。
 
 ## 進め方
-1. 1項目ずつ通す。足したら `bash scripts/check.sh` で確認する。
+1. 1項目ずつ通す。足したら CLAUDE.md 8章「手元の関門」で確認する。
 2. 共有の層や型に変更が必要なら**自分で直さず**、作業を止めて報告に「必要な変更（関数名・引数・戻り値・理由）」を書く。
 3. 報告: 通した項目、残りの項目、既知の問題。
