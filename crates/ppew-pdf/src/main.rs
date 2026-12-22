@@ -196,7 +196,7 @@ struct PdfApp {
     writing: bool,
     autosave_task: Option<gpui::Task<()>>,
     /// 自動保存を予約した時点の編集の状態。
-    seen: (u64, BTreeMap<String, String>),
+    seen: (u64, BTreeMap<String, String>, BTreeMap<String, f32>),
     /// 表示中のページの画像に含まれている注釈の編集の回数。
     shown: u64,
     /// 保存などの失敗（目立つ帯に出し、次の操作まで残す）。
@@ -1724,7 +1724,11 @@ impl PdfApp {
             return;
         }
         let mode = self.edit_mode();
+        let prior = (!self.form.clears.is_empty()).then(|| self.annot.model.fields.clone());
         f(&mut self.annot, mode);
+        if let Some(prior) = prior {
+            self.form.finish_clear(&mut self.annot, mode, &prior);
+        }
         // 元に戻す・やり直すで変わった記入を、欄の表示と保存の値に合わせる。
         self.form.sync_from(&self.annot.model.fields);
         self.error = None;
@@ -1792,6 +1796,12 @@ impl PdfApp {
                 ..self.annot.model.clone()
             },
             values: self.form.pending(),
+            sizes: self
+                .form
+                .sizes
+                .iter()
+                .map(|(k, v)| (k.clone(), *v))
+                .collect(),
             backup: !self.backed_up,
             password: self.password.clone(),
         })
@@ -1814,6 +1824,8 @@ impl PdfApp {
         self.annot.dirty = false;
         let written = self.form.values.clone();
         let form_saved = std::mem::replace(&mut self.form.saved, written.clone());
+        let sized = self.form.sizes.clone();
+        let sizes_saved = std::mem::replace(&mut self.form.saved_sizes, sized.clone());
         self.writing = true;
         self.error = None;
         self.annot.status = Some("保存しています…");
@@ -1853,7 +1865,7 @@ impl PdfApp {
                             app.path = Some(dest);
                         }
                         app.annot.status = Some("保存しました");
-                        app.form.rebase_saved(&written);
+                        app.form.rebase_saved(&written, &sized);
                         app.form.sync_from(&app.annot.model.fields);
                         match (doc, &mut app.state) {
                             (Some(doc), State::Ready(v)) => {
@@ -1875,6 +1887,7 @@ impl PdfApp {
                     Err(t) => {
                         app.annot.dirty = true;
                         app.form.saved = form_saved;
+                        app.form.saved_sizes = sizes_saved;
                         app.save_failed = true;
                         app.annot.status = None;
                         app.error = Some(t);
@@ -1890,10 +1903,17 @@ impl PdfApp {
 
     /// 編集があれば、手が止まって2秒後の保存を予約し直す（編集の入口が多いので、描画の時に1か所で見る）。
     fn watch_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.seen.0 == self.annot.edits && self.seen.1 == self.form.values {
+        if self.seen.0 == self.annot.edits
+            && self.seen.1 == self.form.values
+            && self.seen.2 == self.form.sizes
+        {
             return;
         }
-        self.seen = (self.annot.edits, self.form.values.clone());
+        self.seen = (
+            self.annot.edits,
+            self.form.values.clone(),
+            self.form.sizes.clone(),
+        );
         self.autosave_task = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(ppew_ui::files::DELAY).await;
@@ -1949,6 +1969,9 @@ impl PdfApp {
         }
         self.form.values.clear();
         self.form.saved.clear();
+        self.form.sizes.clear();
+        self.form.saved_sizes.clear();
+        self.form.clears.clear();
         self.annot.model.fields = self.form.model_fields();
         self.base = base;
         self.shown = self.annot.edits;

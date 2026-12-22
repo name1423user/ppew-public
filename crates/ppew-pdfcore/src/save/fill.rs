@@ -37,6 +37,8 @@ struct Target {
     opts: Vec<(String, String)>,
     widgets: Vec<Widget>,
     value: String,
+    /// 指定された文字の大きさ（pt。0 は自動）。/DA を書き換える。
+    size: Option<f32>,
 }
 
 #[derive(Clone, Default)]
@@ -257,6 +259,7 @@ fn find(
                 opts: opts_list,
                 widgets,
                 value,
+                size: None,
             },
         );
     }
@@ -303,6 +306,18 @@ fn color_op(doc: &Document, wd: &Dictionary, key: &[u8], stroke: bool) -> Option
         [r, gg, b] => Some(format!("{r:.3} {gg:.3} {b:.3} {rg}")),
         _ => None,
     }
+}
+
+/// `da` の `Tf` の大きさだけを差し替える。`Tf` が無ければ Helv で作る。色などはそのまま。
+fn with_size(da: &str, size: f32) -> String {
+    let mut t: Vec<String> = da.split_whitespace().map(String::from).collect();
+    match t.iter().rposition(|w| w == "Tf") {
+        Some(i) if i >= 1 => t[i - 1] = size.to_string(),
+        _ => t
+            .splice(0..0, ["/Helv".into(), size.to_string(), "Tf".into()])
+            .for_each(drop),
+    }
+    t.join(" ")
 }
 
 /// 表示する行を折り返す（幅 `max` に収まるまで。1文字が収まらなくても1文字は置く）。
@@ -436,6 +451,20 @@ pub fn save_form_values(
     guard(|| Ok(fill(data, values, font, None, limits))).map_err(SaveError::from)?
 }
 
+/// [`save_form_values`] に加えて、`sizes`（欄の完全修飾名, pt。0 は自動）の欄の文字の大きさを /DA に書き、
+/// 見た目もその大きさで作り直す。`sizes` の欄は `values` にも入れる。
+pub fn save_form_values_sized(
+    data: &[u8],
+    values: &[(&str, &str)],
+    sizes: &[(&str, f32)],
+    font: &[u8],
+    password: Option<&str>,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
+    guard(|| Ok(fill_sized(data, values, sizes, font, password, limits)))
+        .map_err(SaveError::from)?
+}
+
 /// [`save_form_values`] の暗号化した PDF 版（暗号を保ったまま追記する）。
 pub fn save_form_values_with_password(
     data: &[u8],
@@ -454,10 +483,23 @@ pub(super) fn fill(
     password: Option<&str>,
     limits: &Limits,
 ) -> Result<Vec<u8>, SaveError> {
+    fill_sized(data, values, &[], font, password, limits)
+}
+
+fn fill_sized(
+    data: &[u8],
+    values: &[(&str, &str)],
+    sizes: &[(&str, f32)],
+    font: &[u8],
+    password: Option<&str>,
+    limits: &Limits,
+) -> Result<Vec<u8>, SaveError> {
     if !data.starts_with(b"%PDF-") {
         return Err(SaveError::Unsupported);
     }
-    if values.iter().any(|(_, v)| v.len() > MAX_VALUE_LEN) {
+    if values.iter().any(|(_, v)| v.len() > MAX_VALUE_LEN)
+        || sizes.iter().any(|(_, s)| !(0.0..=1000.0).contains(s))
+    {
         return Err(SaveError::Invalid);
     }
     let doc = open_full(data, password, limits)?;
@@ -469,9 +511,14 @@ pub(super) fn fill(
         return Err(SaveError::Unsupported);
     }
     let want: HashMap<&str, &str> = values.iter().copied().collect();
-    let found = find(&doc, &want, &FormOptions::from_limits(limits))?;
+    let mut found = find(&doc, &want, &FormOptions::from_limits(limits))?;
     if found.len() != want.len() {
         return Err(SaveError::NoField);
+    }
+    for (name, size) in sizes {
+        let t = found.get_mut(*name).ok_or(SaveError::NoField)?;
+        t.da = with_size(&t.da, *size);
+        t.size = Some(*size);
     }
     // 検査と、書く物（/V・各ウィジェットの /AS・表示する行）を決める。
     type Lines = Vec<(String, bool)>;
@@ -648,6 +695,10 @@ pub(super) fn fill(
             if let Some(a) = ap_id {
                 d.set("AP", lopdf::dictionary! { "N" => a });
             }
+            // ウィジェット自身の /DA は欄の /DA より優先されるので、そちらも合わせる。
+            if t.size.is_some() && d.has(b"DA") {
+                d.set("DA", Object::string_literal(t.da.as_str()));
+            }
         }
         inc.opt_clone_object_to_new_document(t.id)
             .map_err(|_| SaveError::Unsupported)?;
@@ -660,6 +711,9 @@ pub(super) fn fill(
         }
         if t.kind == FieldKind::Choice {
             d.remove(b"I");
+        }
+        if t.size.is_some() {
+            d.set("DA", Object::string_literal(t.da.as_str()));
         }
     }
     let mut out = Vec::with_capacity(data.len() + 4096);

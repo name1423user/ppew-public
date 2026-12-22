@@ -299,6 +299,23 @@ impl PdfApp {
                     plain("tool-form", "次の欄").on_click(
                         cx.listener(|app, _, window, cx| app.open_form(false, window, cx)),
                     ),
+                )
+                .child(
+                    tool(
+                        "form-tint",
+                        icon::EYE,
+                        "欄に色をつける",
+                        !self.form.plain,
+                        true,
+                    )
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.form.plain = !app.form.plain;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    plain("form-clear", "記入を消す")
+                        .on_click(cx.listener(|app, _, _, cx| app.form_clear(cx))),
                 ),
             ToolTab::Sign if !self.edit_mode().allows_edit() => {
                 bar.child(text("この PDF は編集できません", 12., theme::TEXT_MUTED))

@@ -138,6 +138,8 @@ pub struct Job {
     pub model: Model,
     /// 記入した欄の (名前, 値)。
     pub values: Vec<(String, String)>,
+    /// 文字の大きさを変えた欄の (名前, pt)。
+    pub sizes: Vec<(String, f32)>,
     pub backup: bool,
     /// 暗号化した PDF の権限パスワード（保存のあいだだけ持つ。Debug は持たない）。
     pub password: Option<Zeroizing<String>>,
@@ -186,7 +188,7 @@ fn build(job: &Job) -> Result<(Arc<Vec<u8>>, Vec<u8>), &'static str> {
     let mut out = base.to_vec();
     let pw = job.password.as_ref().map(|p| p.as_str());
     if !job.values.is_empty() {
-        out = crate::form_ui::save_values_with(&out, &job.values, pw)?;
+        out = crate::form_ui::save_values_with(&out, &job.values, &job.sizes, pw)?;
     }
     if !job.model.changes().is_empty() {
         let limits = Limits::default();

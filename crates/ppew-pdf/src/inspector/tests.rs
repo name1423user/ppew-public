@@ -23,6 +23,7 @@ fn field() -> FieldInfo {
         required: true,
         max_len: None,
         multiline: false,
+        font_size: 0.0,
         calculated: false,
         validated: false,
         formatted: false,
