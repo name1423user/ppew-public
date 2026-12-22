@@ -279,7 +279,28 @@ pub struct Run {
     /// Markdown のリンク・画像の行き先（WR-M5-1o）。.md から開いたときだけ入り、.md に書くときに使う。
     /// 画像の行き先は読みに行かない（AC-028）。
     pub md_link: Option<MdLink>,
+    /// 新しく挿入したページ番号・総ページ数のフィールド（WR-M2-13）。`text` は表示値で、保存で `w:fldSimple` にする。
+    /// 読み込んだフィールドはここに入らない（`Paragraph::fields`）。
+    pub new_field: Option<PageField>,
     pub source: Source,
+}
+
+/// 挿入できるフィールド。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageField {
+    /// このページの番号（`PAGE`）。
+    Page,
+    /// 総ページ数（`NUMPAGES`）。
+    NumPages,
+}
+
+impl PageField {
+    pub fn instr(self) -> &'static str {
+        match self {
+            PageField::Page => "PAGE",
+            PageField::NumPages => "NUMPAGES",
+        }
+    }
 }
 
 /// Markdown のリンク `[文字](url)`・画像 `![代替文字](url)` の行き先。ランの文字が表示の文字・代替文字。

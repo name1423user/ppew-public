@@ -235,6 +235,7 @@
 - [ ] **WR-M2-12b**（AC-009）表の罫線と文字を描き、行の高さを中身から決める｜担当 render
 - [ ] **WR-M2-12c**（AC-010・018）画像を描く｜担当 render
 - [ ] **WR-M2-12d**（AC-017）脚注を配置に渡す｜担当 render
+- [x] **WR-M2-13**（AC-011）ページ番号・総ページ数（`PAGE`・`NUMPAGES`）を本文とヘッダー・フッターに挿入する操作（`Editor::insert_field`・`insert_header_footer_field`。元に戻せて `w:fldSimple` で保存）。画面の配線と、ページごとの番号を描くのは別の手順｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test page_fields`
 
 #### M3 編集
 （済み 16 手順は `docs/archive/ROADMAP-done-2026-12-12.md` へ移した。）
