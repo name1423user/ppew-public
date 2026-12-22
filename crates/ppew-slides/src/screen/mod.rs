@@ -23,7 +23,7 @@ use ppew_ui::notice;
 use ppew_ui::start::{recent_row, start_screen};
 use ppew_ui::{icon, shell, theme};
 
-use super::{Doc, EMPTY_HINT, OPEN_LABEL, Overlay, Phase, Viewer, file_name, message, parent_dir};
+use super::{EMPTY_HINT, OPEN_LABEL, Overlay, Phase, Viewer, file_name, message, parent_dir};
 
 const APP: theme::AppColor = theme::SLIDES;
 
@@ -179,26 +179,9 @@ impl Viewer {
         )
     }
 
-    /// 上の知らせの帯（無いフォント・外での変更・結果の知らせ）。
-    fn notice_bars(&self, doc: &Doc, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// 上の知らせの帯（外での変更・結果の知らせ）。無いフォントは状態の帯（紙を隠さない）。
+    fn notice_bars(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut bars = Vec::new();
-        if let Some(text) = doc.missing.text() {
-            bars.push(
-                notice::message(notice::Kind::Warn, text)
-                    .id("missing-fonts")
-                    .child(
-                        notice::close_button("missing-fonts-close", "閉じる").on_click(
-                            cx.listener(|v, _, _, cx| {
-                                if let Phase::Ready(doc) = &mut v.phase {
-                                    doc.missing.dismiss();
-                                    cx.notify();
-                                }
-                            }),
-                        ),
-                    )
-                    .into_any_element(),
-            );
-        }
         if let Some(bar) = self.external_bar(cx) {
             bars.push(bar.into_any_element());
         }
@@ -406,7 +389,7 @@ impl Render for Viewer {
         }
         // 知らせは中央の上に重ねる（出入りで紙の位置と大きさを変えない）。
         let bars = self
-            .notice_bars(doc, cx)
+            .notice_bars(cx)
             .into_iter()
             .map(|b| div().occlude().child(b));
         let mut row = div().flex_1().min_h_0().flex();

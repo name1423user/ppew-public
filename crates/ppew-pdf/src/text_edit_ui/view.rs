@@ -526,7 +526,7 @@ impl PdfApp {
                 ))
             })
             .child(screen::note(
-                "文字は Noto Sans JP で入ります（元が明朝などのときは、見つかった OS の書体を使います）。色は指定しなければ黒になります",
+                "文字は Noto Sans JP で入ります（元が明朝などのときは、見つかった OS の書体を使います）。色は指定しなければ元の色のままです",
             ))
             .child(
                 screen::row()

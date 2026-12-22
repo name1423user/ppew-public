@@ -92,6 +92,89 @@ fn find_replace_external_fixtures() {
     }
 }
 
+/// AC-043: 切り替え・アニメーション・コメントを1つずつ足して保存。変わるのはその編集の部品だけ
+/// （置換とノートは `find_replace_external_fixtures`・`notes_roundtrip_external_fixtures`）。
+/// 自作の見本と `PPEW_FIXTURES` の見本の両方で回す。
+#[test]
+fn stage2_edits_keep_other_parts() {
+    use ppew_core::model::{AnimationStep, Effect, EffectClass, EffectKind, EffectStart};
+    let external = common::external_fixtures("stage2_edits_keep_other_parts");
+    for path in common::own_fixtures().into_iter().chain(external) {
+        let pkg = open_package(&path, &Limits::default()).unwrap();
+        let base = load_presentation(&pkg).unwrap();
+        let Some(first) = base.slides.first() else {
+            continue;
+        };
+        let transition = match &first.transition {
+            Some(t) if t.kind == TransitionKind::Fade => TransitionKind::Push(Direction::Left),
+            _ => TransitionKind::Fade,
+        };
+        let mut edits = vec![(
+            "切り替え",
+            Op::SetTransition {
+                slide: 0,
+                transition: tr(transition, 700),
+            },
+        )];
+        let mut steps = first.animation.clone();
+        if steps.pop().is_none()
+            && let Some(shape) = first.shapes.iter().find(|s| !s.inherited)
+        {
+            steps.push(AnimationStep {
+                on_click: true,
+                trigger_shape: None,
+                effects: vec![Effect {
+                    shape_id: shape.id,
+                    class: EffectClass::Entrance,
+                    kind: EffectKind::Fade,
+                    start: EffectStart::OnClick,
+                    delay_ms: 0,
+                    duration_ms: 500,
+                    motion_path: None,
+                    preset: None,
+                }],
+            });
+        }
+        if steps != first.animation {
+            edits.push(("アニメーション", Op::SetAnimation { slide: 0, steps }));
+        }
+        edits.push((
+            "コメント",
+            super::comments::add(0, first.comments.len(), "新 太郎"),
+        ));
+        for (name, op) in edits {
+            let label = format!("{}: {name}", path.display());
+            let comment = matches!(op, Op::InsertComment { .. });
+            let mut pres = base.clone();
+            History::new().apply(&mut pres, op).unwrap();
+            let (after, reloaded) = save_reload(&pkg, &base, &pres);
+            if comment {
+                // 新しいコメントは部品の番号などが読み直しで付くので、件数と他の中身で比べる
+                assert_eq!(
+                    reloaded.slides[0].comments.len(),
+                    pres.slides[0].comments.len(),
+                    "{label}"
+                );
+            } else {
+                assert_same_model(&pres, &reloaded);
+            }
+            let changed = changed_parts(&pkg, &after);
+            assert!(!changed.is_empty(), "{label}");
+            for p in &changed {
+                let slide = p.starts_with("/ppt/slides/slide") && p.ends_with(".xml");
+                let ok = slide
+                    || (comment
+                        && (p.starts_with("/ppt/slides/_rels/")
+                            || p.starts_with("/ppt/comments/")
+                            || p == "/ppt/authors.xml"
+                            || p == "/ppt/_rels/presentation.xml.rels"
+                            || p == "/[Content_Types].xml"));
+                assert!(ok, "{label}: {p} が変わりました");
+            }
+        }
+    }
+}
+
 fn tr(kind: TransitionKind, duration_ms: u32) -> Option<Transition> {
     Some(Transition { kind, duration_ms })
 }

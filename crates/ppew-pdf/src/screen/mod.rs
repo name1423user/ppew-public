@@ -148,6 +148,7 @@ impl Render for PdfApp {
             self.focused = true;
             window.focus(&self.focus, cx);
         }
+        self.release_images(window, cx);
         if !matches!(self.state, State::Ready(_)) {
             let simple = match &self.state {
                 State::Loading => Some(SimpleScreen::loading()),
@@ -174,12 +175,14 @@ impl Render for PdfApp {
         let width: f32 = window.viewport_size().width.into();
         let height: f32 = window.viewport_size().height.into();
         self.view_px = self.panels.view(width, height);
-        self.pages_frame(cx);
+        self.pages_frame();
         // 格子を出している間は、下の紙を描かない。
         let grid = self.page_grid_shown();
         let layout = (!grid)
             .then(|| self.pump(window.scale_factor(), cx))
             .flatten();
+        // この描画で描く画像も覚えておく（次の描画までに入れ替わっても手放せる）。
+        self.release_images(window, cx);
         let mut body = div().flex_1().min_h_0().flex();
         if self.panels.left_visible() {
             body = body.child(self.left_panel(cx));
