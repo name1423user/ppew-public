@@ -12,6 +12,7 @@ use ppew_core::search::Hit;
 use ppew_slides::canvas::paint::PreparedSlide;
 use ppew_slides::find_replace::{FindKey, FindReplace};
 use ppew_slides::selection_transform::Selection;
+use ppew_ui::menu::menu_bar;
 use ppew_ui::{button, icon, shell};
 
 use super::line::{Line, LineTarget};
@@ -249,7 +250,7 @@ impl Viewer {
         let (q, w) = (f.query.clone(), f.with.clone());
         let has_hits = f.at.is_some();
         // 選んだ物の帯と同じ高さ（入れ替わっても紙が動かないように、折り返さない）。
-        let mut bar = div()
+        let mut bar = menu_bar(div())
             .flex_none()
             .flex()
             .items_center()

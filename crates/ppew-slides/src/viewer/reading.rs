@@ -5,6 +5,7 @@
 
 use gpui::{Context, KeyDownEvent, ScrollEvent, Window, div, prelude::*, px};
 use ppew_slides::reader::{self, Mode, ReaderKey};
+use ppew_ui::menu::menu_bar;
 use ppew_ui::{icon, shell};
 
 use super::line::{Line, LineTarget};
@@ -144,7 +145,7 @@ impl Viewer {
                 })
                 .on_click(cx.listener(move |v, _, _, cx| v.open_line(LineTarget::Search, &q, cx)))
         };
-        div()
+        menu_bar(div())
             .h(px(40.))
             .flex_none()
             .flex()

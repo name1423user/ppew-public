@@ -1,312 +1,328 @@
-//! 画面の操作の通し（GPUI の test-support）: 本物のクリックとキーを窓に流して、資料とファイルを確かめる。
-//! OS のダイアログと IME は、テスト用の土台の返事・`EntityInputHandler` の呼び出しで代える。
+//! 本物の窓の道（クリック・キー・焦点・メニュー）を流す通しのテスト。土台は ppew-ui の testkit（D-160）。
+//! OS のダイアログは土台の返事、IME は `EntityInputHandler` の呼び出しで代える。
 
 use std::path::{Path, PathBuf};
 
-use gpui::{
-    Entity, EntityInputHandler, Modifiers, MouseButton, MouseDownEvent, Pixels, Point,
-    TestAppContext, VisualTestContext, point, px,
-};
+use gpui::{Modifiers, MouseButton, MouseDownEvent, Pixels, Point, point, px, size};
 use ppew_core::edit::{ShapeAddr, TextTarget, text_body};
-use ppew_core::model::{Rect, ShapeKind};
+use ppew_core::model::{Rect, Run, ShapeKind};
+use ppew_slides::canvas::paint::{MARGIN, slide_rect};
 use ppew_slides::insert::{ChartPreset, ShapePreset};
 use ppew_slides::slide_ops::MenuItem;
 
 use super::screen::Menu;
-use super::{Phase, Viewer};
-use ppew_slides::canvas::paint::{MARGIN, slide_rect};
+use super::{Doc, Phase, Viewer};
+use crate::testkit::Win;
 
-type Cx<'a> = &'a mut VisualTestContext;
-
+/// テストの置き場所。アプリのデータ（最近使ったファイル・控え・パネルの開閉・設定）もここに向け、
+/// 使う人の本物のフォルダには触らない。窓を開く前に必ず呼ぶ。
 fn root() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ppew-slides-flow-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    // 本物の設定・控えのフォルダには書かない。
     ppew_slides::ui::recent::set_app_dir(dir.join("app"));
     dir
 }
 
 /// 見本の写し。
-fn copy(fixture: &str, name: &str) -> PathBuf {
+fn copy(name: &str) -> PathBuf {
     let path = root().join(format!("{name}.pptx"));
-    let from = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures")
-        .join(fixture);
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/animation.pptx");
     std::fs::copy(from, &path).unwrap();
     path
 }
 
-fn window<'a>(cx: &'a mut TestAppContext, path: Option<PathBuf>) -> (Entity<Viewer>, Cx<'a>) {
-    root();
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        Viewer::watch_close(window, cx);
-        Viewer::new(path, false, window, cx)
-    });
-    cx.run_until_parked();
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    (view, cx)
+struct App {
+    win: Win<Viewer>,
+    path: PathBuf,
 }
 
-fn ready<R>(view: &Entity<Viewer>, cx: Cx, f: impl FnOnce(&super::Doc) -> R) -> R {
-    view.read_with(cx, |v, _| match &v.phase {
-        Phase::Ready(d) => f(d),
-        _ => panic!("資料が開いていない"),
-    })
-}
-
-/// 開いて、1枚目の図形を右の矢印で1回動かした（まだ保存していない）状態。
-fn edited<'a>(cx: &'a mut TestAppContext, name: &str) -> (Entity<Viewer>, Cx<'a>, PathBuf) {
-    let path = copy("animation.pptx", name);
-    let (view, cx) = window(cx, Some(path.clone()));
-    view.update(cx, |v, cx| match &mut v.phase {
-        Phase::Ready(d) => {
-            d.selection.shapes = vec![0];
-            cx.notify();
-        }
-        _ => panic!("資料が開いていない"),
-    });
-    cx.simulate_keystrokes("right");
-    assert!(ready(&view, cx, |d| d.autosave.dirty()));
-    (view, cx, path)
-}
-
-fn x_of(path: &Path) -> i64 {
-    let pkg = ppew_core::package::open_package(path, &Default::default()).unwrap();
-    let pres = ppew_ooxml::load_presentation(&pkg).unwrap();
-    pres.slides[0].shapes[0].transform.rect.x.0
-}
-
-fn click(cx: Cx, selector: &'static str) {
-    cx.run_until_parked();
-    let b = cx
-        .debug_bounds(selector)
-        .unwrap_or_else(|| panic!("{selector} が画面にない"));
-    cx.simulate_click(b.center(), Default::default());
-}
-
-/// スライドの上の EMU の点を、今の画面の点にする。紙の場所は描いた要素の枠から出し、
-/// 当たり判定が使う記録（`slide_area`）と同じことも確かめる。
-fn at(view: &Entity<Viewer>, cx: Cx, x: i64, y: i64) -> Point<Pixels> {
-    cx.run_until_parked();
-    let bounds = cx.debug_bounds("slide-view").expect("紙が描かれていない");
-    view.read_with(cx, |v, _| {
-        let Phase::Ready(d) = &v.phase else {
-            panic!("資料が開いていない")
-        };
-        let list = &d.prepared(d.current).expect("配置がまだ").list;
-        let (_, a) = slide_rect(list, bounds, MARGIN).expect("紙が無い");
-        assert_eq!(v.slide_area(d), Some((a.x0, a.y0, a.x1, a.y1)));
-        let (w, h) = d.size();
-        point(
-            px(a.x0 + (a.x1 - a.x0) * x as f32 / w as f32),
-            px(a.y0 + (a.y1 - a.y0) * y as f32 / h as f32),
-        )
-    })
-}
-
-fn rect(view: &Entity<Viewer>, cx: Cx, slide: usize, shape: usize) -> Rect {
-    ready(view, cx, |d| {
-        d.presentation.slides[slide].shapes[shape].transform.rect
-    })
-}
-
-/// 図形の中の点（左上から幅・高さの割合）。
-fn inside(view: &Entity<Viewer>, cx: Cx, shape: usize, fx: f32, fy: f32) -> Point<Pixels> {
-    let i = ready(view, cx, |d| d.current);
-    let r = rect(view, cx, i, shape);
-    let x = r.x.0 + (r.width.0 as f32 * fx) as i64;
-    let y = r.y.0 + (r.height.0 as f32 * fy) as i64;
-    at(view, cx, x, y)
-}
-
-fn drag(cx: Cx, from: Point<Pixels>, to: Point<Pixels>) {
-    let none = Modifiers::default();
-    cx.simulate_mouse_down(from, MouseButton::Left, none);
-    cx.simulate_mouse_move(to, MouseButton::Left, none);
-    cx.simulate_mouse_up(to, MouseButton::Left, none);
-}
-
-fn double_click(cx: Cx, p: Point<Pixels>) {
-    for click_count in [1, 2] {
-        cx.simulate_event(MouseDownEvent {
-            position: p,
-            modifiers: Default::default(),
-            button: MouseButton::Left,
-            click_count,
-            first_mouse: false,
-        });
-        cx.simulate_mouse_up(p, MouseButton::Left, Default::default());
+impl std::ops::Deref for App {
+    type Target = Win<Viewer>;
+    fn deref(&self) -> &Self::Target {
+        &self.win
     }
 }
 
-#[gpui::test]
-fn closing_writes_the_pending_edit_first(cx: &mut TestAppContext) {
-    let (_view, cx, path) = edited(cx, "close-save");
-    let before = x_of(&path);
-    assert!(cx.simulate_close(), "書けたら閉じる");
-    assert!(x_of(&path) > before, "2秒待たなくても書かれている");
+impl std::ops::DerefMut for App {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.win
+    }
 }
 
-#[gpui::test]
-fn closing_asks_when_it_cannot_write(cx: &mut TestAppContext) {
-    let (view, cx, path) = edited(cx, "close-ask");
-    let before = x_of(&path);
-    view.update(cx, |v, _| match &mut v.phase {
-        Phase::Ready(d) => d.autosave.read_only(),
-        _ => panic!("資料が開いていない"),
-    });
-    assert!(!cx.simulate_close(), "書けないので閉じない");
-    cx.run_until_parked();
+fn window(path: Option<PathBuf>) -> Win<Viewer> {
+    root();
+    Win::open(1920., 1080., |w, cx| {
+        Viewer::watch_close(w, cx);
+        Viewer::new(path, false, w, cx)
+    })
+}
+
+impl App {
+    fn new(name: &str) -> Self {
+        let path = copy(name);
+        let mut win = window(Some(path.clone()));
+        // 最初の描画の後、配置ができた姿にする。
+        win.update(|_, w, _| w.refresh());
+        Self { win, path }
+    }
+
+    fn doc<R>(&self, f: impl FnOnce(&Doc) -> R) -> R {
+        self.read(|v| match &v.phase {
+            Phase::Ready(d) => f(d),
+            _ => panic!("資料が開いていない"),
+        })
+    }
+
+    fn read_only(&mut self) {
+        self.update(|v, _, _| match &mut v.phase {
+            Phase::Ready(d) => d.autosave.read_only(),
+            _ => panic!("資料が開いていない"),
+        });
+    }
+
+    /// 1枚目の図形を右の矢印で1回動かした（まだ保存していない）状態にする。
+    fn edited(name: &str) -> Self {
+        let mut app = Self::new(name);
+        app.update(|v, _, cx| match &mut v.phase {
+            Phase::Ready(d) => {
+                d.selection.shapes = vec![0];
+                cx.notify();
+            }
+            _ => panic!("資料が開いていない"),
+        });
+        app.keys("right");
+        assert!(app.doc(|d| d.autosave.dirty()));
+        app
+    }
+
+    /// スライドの上の EMU の点を、今の画面の点にする。紙の場所は描いた要素の枠から出し、
+    /// 当たり判定が使う記録（`slide_area`）と同じことも確かめる。
+    fn at(&mut self, x: i64, y: i64) -> Point<Pixels> {
+        let bounds = self.find("slide-view").expect("紙が描かれていない");
+        self.read(|v| {
+            let Phase::Ready(d) = &v.phase else {
+                panic!("資料が開いていない")
+            };
+            let list = &d.prepared(d.current).expect("配置がまだ").list;
+            let (_, a) = slide_rect(list, bounds, MARGIN).expect("紙が無い");
+            assert_eq!(v.slide_area(d), Some((a.x0, a.y0, a.x1, a.y1)));
+            let (w, h) = d.size();
+            point(
+                px(a.x0 + (a.x1 - a.x0) * x as f32 / w as f32),
+                px(a.y0 + (a.y1 - a.y0) * y as f32 / h as f32),
+            )
+        })
+    }
+
+    fn rect(&self, shape: usize) -> Rect {
+        self.doc(|d| {
+            d.presentation.slides[d.current].shapes[shape]
+                .transform
+                .rect
+        })
+    }
+
+    /// 図形の中の点（左上から幅・高さの割合）。
+    fn inside(&mut self, shape: usize, fx: f32, fy: f32) -> Point<Pixels> {
+        let r = self.rect(shape);
+        let x = r.x.0 + (r.width.0 as f32 * fx) as i64;
+        let y = r.y.0 + (r.height.0 as f32 * fy) as i64;
+        self.at(x, y)
+    }
+
+    fn double_click(&mut self, at: Point<Pixels>) {
+        for click_count in [1, 2] {
+            self.cx.simulate_event(MouseDownEvent {
+                position: at,
+                modifiers: Modifiers::default(),
+                button: MouseButton::Left,
+                click_count,
+                first_mouse: false,
+            });
+            self.cx
+                .simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+            self.settle();
+        }
+    }
+
+    fn right_click(&mut self, id: &str) {
+        let at = self.find(id).expect("右クリックする物").center();
+        let none = Modifiers::default();
+        self.cx.simulate_mouse_down(at, MouseButton::Right, none);
+        self.cx.simulate_mouse_up(at, MouseButton::Right, none);
+        self.settle();
+    }
+
+    /// 2枚目の図形（文字を持つ）の文字と、最後の run。
+    fn text(&self) -> String {
+        self.runs().into_iter().map(|r| r.text).collect()
+    }
+
+    fn last_run(&self) -> Run {
+        self.runs().pop().unwrap()
+    }
+
+    fn runs(&self) -> Vec<Run> {
+        self.doc(|d| {
+            let target = TextTarget {
+                shape: ShapeAddr::top(0, 1),
+                cell: None,
+            };
+            let body = text_body(&d.presentation, &target).unwrap();
+            body.paragraphs
+                .iter()
+                .flat_map(|p| p.runs.clone())
+                .collect()
+        })
+    }
+
+    fn menu(&self) -> Option<Menu> {
+        self.read(|v| v.menu)
+    }
+
+    fn shapes(&self) -> usize {
+        self.doc(|d| d.presentation.slides[d.current].shapes.len())
+    }
+
+    fn parts(&self) -> Vec<String> {
+        self.doc(|d| {
+            let slides = d.presentation.slides.iter();
+            slides.map(|s| s.source.part.clone()).collect()
+        })
+    }
+}
+
+fn load(path: &Path) -> ppew_core::model::Presentation {
+    let pkg = ppew_core::package::open_package(path, &Default::default()).unwrap();
+    ppew_ooxml::load_presentation(&pkg).unwrap()
+}
+
+fn x_of(path: &Path) -> i64 {
+    load(path).slides[0].shapes[0].transform.rect.x.0
+}
+
+#[test]
+fn closing_writes_the_pending_edit_first() {
+    let mut app = App::edited("close-save");
+    let before = x_of(&app.path);
+    assert!(app.cx.simulate_close(), "書けたら閉じる");
+    assert!(x_of(&app.path) > before, "2秒待たなくても書かれている");
+}
+
+#[test]
+fn closing_asks_when_it_cannot_write() {
+    let mut app = App::edited("close-ask");
+    let before = x_of(&app.path);
+    app.read_only();
+    assert!(!app.cx.simulate_close(), "書けないので閉じない");
+    app.settle();
     assert_eq!(
-        view.read_with(cx, |v, _| v.close_ask.clone()),
+        app.read(|v| v.close_ask.clone()),
         Some(Some(ppew_slides::autosave::MSG_READONLY.to_string()))
     );
     // 閉じない: 問いが消え、資料はそのまま。
-    click(cx, "dlg-cancel");
-    assert_eq!(view.read_with(cx, |v, _| v.close_ask.clone()), None);
-    assert!(ready(&view, cx, |d| d.autosave.dirty()));
-    assert_eq!(x_of(&path), before);
+    app.press("dlg-cancel");
+    assert_eq!(app.read(|v| v.close_ask.clone()), None);
+    assert!(app.doc(|d| d.autosave.dirty()));
+    assert_eq!(x_of(&app.path), before);
 }
 
-#[gpui::test]
-fn closing_can_save_as_and_then_closes(cx: &mut TestAppContext) {
-    let (view, cx, path) = edited(cx, "close-save-as");
-    let before = x_of(&path);
-    view.update(cx, |v, _| match &mut v.phase {
-        Phase::Ready(d) => d.autosave.read_only(),
-        _ => panic!("資料が開いていない"),
-    });
-    assert!(!cx.simulate_close());
-    cx.run_until_parked();
-    let other = path.with_file_name("close-save-as-copy.pptx");
-    click(cx, "dlg-ok");
+#[test]
+fn closing_can_save_as_and_then_closes() {
+    let mut app = App::edited("close-save-as");
+    let before = x_of(&app.path);
+    app.read_only();
+    assert!(!app.cx.simulate_close());
+    app.settle();
+    let other = app.path.with_file_name("close-save-as-copy.pptx");
+    app.press("dlg-ok");
     let to = other.clone();
-    cx.simulate_new_path_selection(move |_| Some(to));
-    cx.run_until_parked();
+    app.cx.simulate_new_path_selection(move |_| Some(to));
+    app.cx.run_until_parked();
     assert!(x_of(&other) > before);
-    assert_eq!(x_of(&path), before, "元は書き換えない");
-    assert!(cx.windows().is_empty(), "書けたら窓を閉じる");
+    assert_eq!(x_of(&app.path), before, "元は書き換えない");
+    assert!(app.cx.windows().is_empty(), "書けたら窓を閉じる");
 }
 
-#[gpui::test]
-fn closing_can_throw_the_edit_away(cx: &mut TestAppContext) {
-    let (view, cx, path) = edited(cx, "close-discard");
-    let before = x_of(&path);
-    view.update(cx, |v, cx| v.toggle_reader(cx));
-    assert!(!cx.simulate_close(), "閲覧中は勝手に書かずに聞く");
-    cx.run_until_parked();
-    click(cx, "dlg-discard");
-    cx.run_until_parked();
-    assert!(cx.windows().is_empty());
-    assert_eq!(x_of(&path), before);
+#[test]
+fn closing_can_throw_the_edit_away() {
+    let mut app = App::edited("close-discard");
+    let before = x_of(&app.path);
+    app.update(|v, _, cx| v.toggle_reader(cx));
+    assert!(!app.cx.simulate_close(), "閲覧中は勝手に書かずに聞く");
+    app.settle();
+    // 押すと窓が無くなるので、描き直しは待たない。
+    let at = app.find("dlg-discard").unwrap().center();
+    app.cx.simulate_click(at, Modifiers::default());
+    app.cx.run_until_parked();
+    assert!(app.cx.windows().is_empty());
+    assert_eq!(x_of(&app.path), before);
 }
 
-#[gpui::test]
-fn quitting_writes_the_pending_edit(cx: &mut TestAppContext) {
-    let (_view, cx, path) = edited(cx, "close-quit");
-    let before = x_of(&path);
-    cx.cx.update(|cx| cx.shutdown());
-    assert!(x_of(&path) > before);
+#[test]
+fn quitting_writes_the_pending_edit() {
+    let app = App::edited("close-quit");
+    let before = x_of(&app.path);
+    app.cx.cx.update(|cx| cx.shutdown());
+    assert!(x_of(&app.path) > before);
 }
 
-#[gpui::test]
-fn a_notice_does_not_move_the_paper_and_the_first_drag_moves_the_shape(cx: &mut TestAppContext) {
+#[test]
+fn a_notice_does_not_move_the_paper_and_the_first_drag_moves_the_shape() {
     // 開いた直後は「無いフォント」の知らせが出ている。
-    let (view, cx) = window(cx, Some(copy("animation.pptx", "first-drag")));
-    assert!(ready(&view, cx, |d| d.missing.text().is_some()));
-    let paper = at(&view, cx, 0, 0);
-    let before = rect(&view, cx, 0, 1);
-    let from = inside(&view, cx, 1, 0.5, 0.5);
-    drag(cx, from, from + point(px(40.), px(0.)));
-    let after = rect(&view, cx, 0, 1);
+    let mut app = App::new("first-drag");
+    assert!(app.doc(|d| d.missing.text().is_some()));
+    let paper = app.at(0, 0);
+    let before = app.rect(1);
+    let from = app.inside(1, 0.5, 0.5);
+    app.drag(from, from + point(px(40.), px(0.)));
+    let after = app.rect(1);
     assert!(
         after.x.0 > before.x.0 && after.y == before.y,
         "押した図形が横に動く"
     );
-    view.update(cx, |v, cx| v.notify("知らせ", false, cx));
-    cx.run_until_parked();
-    assert_eq!(at(&view, cx, 0, 0), paper);
-    click(cx, "missing-fonts-close");
-    assert_eq!(at(&view, cx, 0, 0), paper);
+    app.update(|v, _, cx| v.notify("知らせ", false, cx));
+    assert_eq!(app.at(0, 0), paper);
+    app.press("missing-fonts-close");
+    assert_eq!(app.at(0, 0), paper);
     // 窓の大きさを変えた直後も、記録と描いた場所が合う。
-    cx.simulate_resize(gpui::size(px(1280.), px(800.)));
-    at(&view, cx, 0, 0);
+    app.cx.simulate_resize(size(px(1280.), px(800.)));
+    app.settle();
+    app.at(0, 0);
 }
 
-#[gpui::test]
-fn double_click_edits_text_and_typing_goes_in(cx: &mut TestAppContext) {
-    let (view, cx) = window(cx, Some(copy("animation.pptx", "type")));
-    let p = inside(&view, cx, 1, 0.8, 0.8);
-    double_click(cx, p);
-    assert!(ready(&view, cx, |d| d.text.is_some()), "文字の編集に入る");
-    let text = |view: &Entity<Viewer>, cx: Cx| {
-        ready(view, cx, |d| {
-            let b = text_body(
-                &d.presentation,
-                &TextTarget {
-                    shape: ShapeAddr::top(0, 1),
-                    cell: None,
-                },
-            )
-            .unwrap();
-            b.paragraphs
-                .iter()
-                .flat_map(|p| p.runs.iter().map(|r| r.text.clone()))
-                .collect::<String>()
-        })
-    };
-    let old = text(&view, cx);
-    cx.simulate_keystrokes("end");
-    cx.simulate_input("abc");
-    assert_eq!(text(&view, cx), format!("{old}abc"));
+#[test]
+fn double_click_edits_text_and_typing_goes_in() {
+    let mut app = App::new("type");
+    let p = app.inside(1, 0.8, 0.8);
+    app.double_click(p);
+    assert!(app.doc(|d| d.text.is_some()), "文字の編集に入る");
+    let old = app.text();
+    app.keys("end");
+    app.typ("abc");
+    assert_eq!(app.text(), format!("{old}abc"));
     // 日本語入力: 変換中は資料に入らず、確定で入る。
-    view.update_in(cx, |v, w, cx| {
-        v.replace_and_mark_text_in_range(None, "かんじ", None, w, cx)
-    });
-    cx.run_until_parked();
-    assert_eq!(text(&view, cx), format!("{old}abc"));
-    view.update_in(cx, |v, w, cx| v.replace_text_in_range(None, "漢字", w, cx));
-    cx.run_until_parked();
-    assert_eq!(text(&view, cx), format!("{old}abc漢字"));
+    app.compose(&["か", "かんじ"]);
+    assert_eq!(app.text(), format!("{old}abc"));
+    app.confirm("漢字");
+    assert_eq!(app.text(), format!("{old}abc漢字"));
     // 打った分は1回で戻る（1文字ずつではない）。
-    cx.simulate_keystrokes("cmd-z");
-    assert_eq!(text(&view, cx), old);
+    app.keys("secondary-z");
+    assert_eq!(app.text(), old);
     // 何も選ばずに太字・大きさを押してから打つ。
-    cx.simulate_keystrokes("end");
-    click(cx, "tb-bold");
-    click(cx, "pt-up");
-    cx.simulate_input("z");
-    let last = ready(&view, cx, |d| {
-        let b = text_body(
-            &d.presentation,
-            &TextTarget {
-                shape: ShapeAddr::top(0, 1),
-                cell: None,
-            },
-        )
-        .unwrap();
-        b.paragraphs.last().unwrap().runs.last().unwrap().clone()
-    });
+    app.keys("end");
+    app.press("tb-bold");
+    app.press("pt-up");
+    app.typ("z");
+    let last = app.last_run();
     assert_eq!(last.text, "z");
     assert!(last.props.bold);
     assert_eq!(last.props.size, 1900);
     // 日本語入力でも同じ（斜体を押してから変換して確定）。
-    click(cx, "tb-italic");
-    view.update_in(cx, |v, w, cx| {
-        v.replace_and_mark_text_in_range(None, "かんじ", None, w, cx)
-    });
-    cx.run_until_parked();
-    view.update_in(cx, |v, w, cx| v.replace_text_in_range(None, "漢字", w, cx));
-    cx.run_until_parked();
-    let last = ready(&view, cx, |d| {
-        let target = TextTarget {
-            shape: ShapeAddr::top(0, 1),
-            cell: None,
-        };
-        let b = text_body(&d.presentation, &target).unwrap();
-        b.paragraphs.last().unwrap().runs.last().unwrap().clone()
-    });
+    app.press("tb-italic");
+    app.compose(&["かんじ"]);
+    app.confirm("漢字");
+    let last = app.last_run();
     assert_eq!((last.text.as_str(), last.props.italic), ("漢字", true));
 }
 
@@ -319,279 +335,236 @@ const PNG: &[u8] = &[
     0x44, 0xae, 0x42, 0x60, 0x82,
 ];
 
-fn menu(view: &Entity<Viewer>, cx: Cx) -> Option<Menu> {
-    view.read_with(cx, |v, _| v.menu)
-}
-
-fn shapes(view: &Entity<Viewer>, cx: Cx) -> usize {
-    ready(view, cx, |d| d.presentation.slides[d.current].shapes.len())
-}
-
-#[gpui::test]
-fn move_resize_and_undo_with_the_mouse(cx: &mut TestAppContext) {
-    let (view, cx) = window(cx, Some(copy("animation.pptx", "resize")));
-    let before = rect(&view, cx, 0, 1);
-    let from = inside(&view, cx, 1, 0.5, 0.5);
-    drag(cx, from, from + point(px(30.), px(20.)));
-    let moved = rect(&view, cx, 0, 1);
+#[test]
+fn move_resize_and_undo_with_the_mouse() {
+    let mut app = App::new("resize");
+    let before = app.rect(1);
+    let from = app.inside(1, 0.5, 0.5);
+    app.drag(from, from + point(px(30.), px(20.)));
+    let moved = app.rect(1);
     assert!(moved.x.0 > before.x.0 && moved.y.0 > before.y.0);
     assert_eq!(moved.width, before.width);
     // 右下のつまみ。
-    let corner = inside(&view, cx, 1, 1.0, 1.0);
-    drag(cx, corner, corner + point(px(25.), px(15.)));
-    let sized = rect(&view, cx, 0, 1);
+    let corner = app.inside(1, 1.0, 1.0);
+    app.drag(corner, corner + point(px(25.), px(15.)));
+    let sized = app.rect(1);
     assert!(sized.width.0 > moved.width.0 && sized.height.0 > moved.height.0);
     assert_eq!((sized.x, sized.y), (moved.x, moved.y));
-    cx.simulate_keystrokes("cmd-z");
-    assert_eq!(rect(&view, cx, 0, 1), moved);
-    click(cx, "tb-undo");
-    assert_eq!(rect(&view, cx, 0, 1), before);
+    app.keys("secondary-z");
+    assert_eq!(app.rect(1), moved);
+    app.press("tb-undo");
+    assert_eq!(app.rect(1), before);
 }
 
-#[gpui::test]
-fn add_reorder_and_delete_slides(cx: &mut TestAppContext) {
-    let (view, cx) = window(cx, Some(copy("animation.pptx", "slides")));
-    let parts = |view: &Entity<Viewer>, cx: Cx| {
-        ready(view, cx, |d| {
-            d.presentation
-                .slides
-                .iter()
-                .map(|s| s.source.part.clone())
-                .collect::<Vec<_>>()
-        })
-    };
-    let first = parts(&view, cx);
-    click(cx, "tb-add");
-    click(cx, "add-0");
-    assert_eq!(parts(&view, cx).len(), first.len() + 1);
-    cx.simulate_keystrokes("cmd-z");
-    assert_eq!(parts(&view, cx), first);
+#[test]
+fn add_reorder_and_delete_slides() {
+    let mut app = App::new("slides");
+    let first = app.parts();
+    app.press("tb-add");
+    app.press("add-0");
+    assert_eq!(app.parts().len(), first.len() + 1);
+    app.keys("secondary-z");
+    assert_eq!(app.parts(), first);
     // 1枚目を3枚目の場所へドラッグする。
-    cx.run_until_parked();
-    let (a, b) = (
-        cx.debug_bounds("slide-row-0").unwrap().center(),
-        cx.debug_bounds("slide-row-2").unwrap().center(),
-    );
-    cx.simulate_mouse_down(a, MouseButton::Left, Default::default());
-    cx.simulate_mouse_move(
-        a + point(px(0.), px(20.)),
-        MouseButton::Left,
-        Default::default(),
-    );
-    cx.simulate_mouse_move(b, MouseButton::Left, Default::default());
-    cx.simulate_mouse_up(b, MouseButton::Left, Default::default());
+    let a = app.find("slide-row-0").unwrap().center();
+    let b = app.find("slide-row-2").unwrap().center();
+    app.drag(a, b);
     assert_eq!(
-        parts(&view, cx),
+        app.parts(),
         [first[1].clone(), first[2].clone(), first[0].clone()]
     );
     // 右クリックのメニューから削除。
-    let p = cx.debug_bounds("slide-row-0").unwrap().center();
-    cx.simulate_mouse_down(p, MouseButton::Right, Default::default());
-    cx.simulate_mouse_up(p, MouseButton::Right, Default::default());
-    let last = view.read_with(cx, |v, _| v.slide_menu.as_ref().unwrap().items.len() - 1);
-    assert_eq!(last, menu_delete_index(&view, cx));
-    click_owned(cx, format!("slide-menu-{last}"));
-    assert_eq!(parts(&view, cx), [first[2].clone(), first[0].clone()]);
-}
-
-fn menu_delete_index(view: &Entity<Viewer>, cx: Cx) -> usize {
-    view.read_with(cx, |v, _| {
+    app.right_click("slide-row-0");
+    let delete = app.read(|v| {
         let items = &v.slide_menu.as_ref().unwrap().items;
         items.iter().position(|i| *i == MenuItem::Delete).unwrap()
-    })
+    });
+    app.press(&format!("slide-menu-{delete}"));
+    assert_eq!(app.parts(), [first[2].clone(), first[0].clone()]);
 }
 
-fn click_owned(cx: Cx, selector: String) {
-    click(cx, Box::leak(selector.into_boxed_str()));
-}
-
-#[gpui::test]
-fn every_insert_item_adds_something_and_survives_reopening(cx: &mut TestAppContext) {
-    let path = copy("animation.pptx", "insert");
-    let (view, cx) = window(cx, Some(path.clone()));
-    let start = shapes(&view, cx);
-    let mut expected = start;
+#[test]
+fn every_insert_item_adds_something_and_survives_reopening() {
+    let mut app = App::new("insert");
+    let mut expected = app.shapes();
     let mut items: Vec<String> = vec!["in-0".into()];
     items.extend((0..ShapePreset::ALL.len()).map(|i| format!("in-shape-{i}")));
     items.extend((0..ChartPreset::ALL.len()).map(|i| format!("in-chart-{i}")));
     items.push("table-size-203".into());
     for item in items {
-        click(cx, "tb-insert");
-        click_owned(cx, item.clone());
+        app.press("tb-insert");
+        app.press(&item);
         expected += 1;
-        assert_eq!(shapes(&view, cx), expected, "{item}");
-        cx.simulate_keystrokes("escape escape");
+        assert_eq!(app.shapes(), expected, "{item}");
+        app.keys("escape escape");
     }
     // 画像: 選ぶ画面の返事を代える。
     let png = root().join("dot.png");
     std::fs::write(&png, PNG).unwrap();
-    click(cx, "tb-insert");
-    click(cx, "in-1");
-    cx.simulate_path_prompt_response(move |_| Some(vec![png]));
-    cx.run_until_parked();
-    assert_eq!(shapes(&view, cx), expected + 1);
-    // 表はキーボードでも選べる。
-    click(cx, "tb-insert");
-    // Tab だけでマス目まで行ける。
-    let on_grid =
-        |view: &Entity<Viewer>, cx: Cx| view.update_in(cx, |v, w, _| v.grid.is_focused(w));
+    app.press("tb-insert");
+    app.press("in-1");
+    app.cx
+        .simulate_path_prompt_response(move |_| Some(vec![png]));
+    app.settle();
+    assert_eq!(app.shapes(), expected + 1);
+    // 表はキーボードでも選べる。Tab だけでマス目まで行ける。
+    app.press("tb-insert");
+    let on_grid = |app: &mut App| app.update(|v, w, _| v.grid.is_focused(w));
     for _ in 0..80 {
-        if on_grid(&view, cx) {
+        if on_grid(&mut app) {
             break;
         }
-        cx.simulate_keystrokes("tab");
+        app.keys("tab");
     }
-    assert!(on_grid(&view, cx));
-    cx.simulate_keystrokes("right down right right enter");
-    assert_eq!(menu(&view, cx), None);
-    let (rows, columns) = ready(&view, cx, |d| {
-        match &d.presentation.slides[0].shapes.last().unwrap().kind {
-            ShapeKind::Table(t) => (t.rows.len(), t.column_widths.len()),
-            k => panic!("表ではない: {k:?}"),
-        }
-    });
+    assert!(on_grid(&mut app));
+    app.keys("right down right right enter");
+    assert_eq!(app.menu(), None);
+    let (rows, columns) =
+        app.doc(
+            |d| match &d.presentation.slides[0].shapes.last().unwrap().kind {
+                ShapeKind::Table(t) => (t.rows.len(), t.column_widths.len()),
+                k => panic!("表ではない: {k:?}"),
+            },
+        );
     assert_eq!((rows, columns), (2, 3));
-    cx.simulate_keystrokes("cmd-s");
-    cx.run_until_parked();
-    assert_eq!(
-        view.read_with(cx, |v, _| v.notice.clone().filter(|n| n.1)),
-        None
-    );
-    let pkg = ppew_core::package::open_package(&path, &Default::default()).unwrap();
-    let pres = ppew_ooxml::load_presentation(&pkg).unwrap();
-    let now = shapes(&view, cx);
-    assert_eq!(pres.slides[0].shapes.len(), now);
+    app.keys("secondary-s");
+    assert_eq!(app.read(|v| v.notice.clone().filter(|n| n.1)), None);
+    assert_eq!(load(&app.path).slides[0].shapes.len(), app.shapes());
 }
 
-#[gpui::test]
-fn menus_close_and_switch_in_one_click(cx: &mut TestAppContext) {
-    let (view, cx) = window(cx, Some(copy("animation.pptx", "menus")));
-    click(cx, "tb-insert");
-    assert_eq!(menu(&view, cx), Some(Menu::Insert));
-    click(cx, "tb-insert");
-    assert_eq!(menu(&view, cx), None, "同じボタンで閉じる");
-    click(cx, "tb-insert");
-    cx.simulate_keystrokes("escape");
-    assert_eq!(menu(&view, cx), None);
+#[test]
+fn menus_close_and_switch_in_one_click() {
+    let mut app = App::new("menus");
+    app.press("tb-insert");
+    assert_eq!(app.menu(), Some(Menu::Insert));
+    app.press("tb-insert");
+    assert_eq!(app.menu(), None, "同じボタンで閉じる");
+    app.press("tb-insert");
+    app.keys("escape");
+    assert_eq!(app.menu(), None);
     // 外を押すと閉じ、押した所の図形は選ばれない。
-    click(cx, "tb-export");
-    let p = inside(&view, cx, 1, 0.5, 0.5);
-    cx.simulate_click(p, Default::default());
-    assert_eq!(menu(&view, cx), None);
-    assert_eq!(
-        ready(&view, cx, |d| d.selection.clone()),
-        Default::default()
-    );
+    app.press("tb-export");
+    let p = app.inside(1, 0.5, 0.5);
+    app.press_at(p);
+    assert_eq!(app.menu(), None);
+    assert_eq!(app.doc(|d| d.selection.clone()), Default::default());
     // 別のボタンへは1回で移る（道具バー・題名の帯）。
-    click(cx, "tb-export");
-    click(cx, "tb-show");
-    assert_eq!(menu(&view, cx), Some(Menu::Show));
-    click(cx, "tb-file");
-    assert_eq!(menu(&view, cx), Some(Menu::File));
-    click(cx, "tb-add");
-    assert_eq!(menu(&view, cx), Some(Menu::AddSlide));
-    // 開いたまま効くボタン（元に戻すの隣の表示切り替えなど）。
-    click(cx, "tb-list");
-    assert_eq!(menu(&view, cx), None);
-    assert!(!view.read_with(cx, |v, _| v.panels.list), "1回で効く");
+    app.press("tb-export");
+    app.press("tb-show");
+    assert_eq!(app.menu(), Some(Menu::Show));
+    app.press("tb-file");
+    assert_eq!(app.menu(), Some(Menu::File));
+    app.press("tb-add");
+    assert_eq!(app.menu(), Some(Menu::AddSlide));
+    // メニューでないボタンも、開いたまま1回で効く（道具バー・下の帯・右の欄）。
+    app.press("tb-list");
+    assert_eq!(app.menu(), None);
+    assert!(!app.read(|v| v.panels.list), "道具バー");
+    let notes = app.read(|v| v.notes.is_open());
+    app.press("tb-export");
+    app.press("status-notes");
+    assert_eq!(app.menu(), None);
+    assert_ne!(app.read(|v| v.notes.is_open()), notes, "下の帯");
 }
 
-#[gpui::test]
-fn slideshow_starts_advances_and_ends(cx: &mut TestAppContext) {
-    let (view, cx) = window(cx, Some(copy("animation.pptx", "show")));
-    let showing = |view: &Entity<Viewer>, cx: Cx| view.read_with(cx, |v, _| v.show.is_some());
+#[test]
+fn slideshow_starts_advances_and_ends() {
+    let mut app = App::new("show");
+    let position = |app: &App| {
+        app.view.read_with(&app.cx, |v, cx| {
+            v.show.as_ref().unwrap().show.read(cx).position()
+        })
+    };
     for item in ["sh-0", "sh-1", "sh-2"] {
-        click(cx, "tb-show");
-        click(cx, item);
-        cx.run_until_parked();
-        assert!(showing(&view, cx), "{item}");
-        let position = |view: &Entity<Viewer>, cx: Cx| {
-            view.read_with(cx, |v, cx| {
-                v.show.as_ref().unwrap().show.read(cx).position()
-            })
-        };
-        let first = position(&view, cx);
+        app.press("tb-show");
+        // 発表中は描き続けることがあるので、描き終わりは待たない。
+        let at = app.find(item).unwrap().center();
+        app.cx.simulate_click(at, Modifiers::default());
+        app.cx.run_until_parked();
+        assert!(app.read(|v| v.show.is_some()), "{item}");
+        let first = position(&app);
         for _ in 0..30 {
-            if position(&view, cx) != first {
+            if position(&app) != first {
                 break;
             }
-            cx.simulate_keystrokes("right");
+            app.cx.simulate_keystrokes("right");
         }
-        assert_ne!(position(&view, cx), first, "{item}: 次のスライドへ進む");
-        cx.simulate_keystrokes("left escape");
-        cx.run_until_parked();
-        assert!(!showing(&view, cx), "{item}");
+        assert_ne!(position(&app), first, "{item}: 次のスライドへ進む");
+        app.cx.simulate_keystrokes("left escape");
+        app.settle();
+        assert!(app.read(|v| v.show.is_none()), "{item}");
     }
 }
 
-#[gpui::test]
-fn palette_runs_a_command_while_text_is_being_edited(cx: &mut TestAppContext) {
-    let (view, cx) = window(cx, Some(copy("animation.pptx", "palette")));
-    let p = inside(&view, cx, 1, 0.8, 0.8);
-    double_click(cx, p);
-    cx.simulate_keystrokes("end cmd-k");
-    let before = shapes(&view, cx);
-    cx.simulate_input("四角");
-    cx.simulate_keystrokes("enter");
-    assert_eq!(shapes(&view, cx), before + 1);
+#[test]
+fn palette_runs_a_command_while_text_is_being_edited() {
+    let mut app = App::new("palette");
+    let p = app.inside(1, 0.8, 0.8);
+    app.double_click(p);
+    app.keys("end secondary-k");
+    let before = app.shapes();
+    app.typ("四角");
+    app.keys("enter");
+    assert_eq!(app.shapes(), before + 1);
 }
 
-#[gpui::test]
-fn start_screen_opens_a_recent_file(cx: &mut TestAppContext) {
-    let path = copy("animation.pptx", "start");
-    let (view, cx) = window(cx, None);
-    view.update(cx, |v, cx| {
-        v.recent = vec![path.clone()];
+#[test]
+fn start_screen_opens_a_recent_file() {
+    let path = copy("start");
+    let mut win = window(None);
+    let recent = path.clone();
+    win.update(|v, _, cx| {
+        v.recent = vec![recent];
         cx.notify();
     });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("open").is_some() && cx.debug_bounds("new").is_some());
-    click(cx, "recent-0");
-    cx.run_until_parked();
-    assert_eq!(ready(&view, cx, |d| d.path.clone()), path);
+    assert!(win.shown("open") && win.shown("new"));
+    win.press("recent-0");
+    let opened = win.read(|v| match &v.phase {
+        Phase::Ready(d) => Some(d.path.clone()),
+        _ => None,
+    });
+    assert_eq!(opened, Some(path));
 }
 
-#[gpui::test]
-fn reload_asks_before_throwing_edits_away(cx: &mut TestAppContext) {
-    let (view, cx) = window(cx, Some(copy("animation.pptx", "reload")));
-    let before = rect(&view, cx, 0, 1);
-    let from = inside(&view, cx, 1, 0.5, 0.5);
-    drag(cx, from, from + point(px(40.), px(0.)));
-    let edited = rect(&view, cx, 0, 1);
+#[test]
+fn reload_asks_before_throwing_edits_away() {
+    let mut app = App::new("reload");
+    let before = app.rect(1);
+    let from = app.inside(1, 0.5, 0.5);
+    app.drag(from, from + point(px(40.), px(0.)));
+    let edited = app.rect(1);
     assert_ne!(edited, before);
-    view.update_in(cx, |v, w, cx| v.reload(w, cx));
-    click(cx, "dlg-cancel");
-    assert_eq!(rect(&view, cx, 0, 1), edited);
-    view.update_in(cx, |v, w, cx| v.reload(w, cx));
-    cx.simulate_keystrokes("escape");
-    assert!(!view.read_with(cx, |v, _| v.reload_ask));
-    view.update_in(cx, |v, w, cx| v.reload(w, cx));
-    click(cx, "dlg-discard");
-    cx.run_until_parked();
-    assert_eq!(rect(&view, cx, 0, 1), before);
+    app.update(|v, w, cx| v.reload(w, cx));
+    app.press("dlg-cancel");
+    assert_eq!(app.rect(1), edited);
+    app.update(|v, w, cx| v.reload(w, cx));
+    app.keys("escape");
+    assert!(!app.read(|v| v.reload_ask));
+    app.update(|v, w, cx| v.reload(w, cx));
+    app.press("dlg-discard");
+    assert_eq!(app.rect(1), before);
 }
 
-#[gpui::test]
-fn zoomed_paper_stays_centered_while_it_fits(cx: &mut TestAppContext) {
-    let (view, cx) = window(cx, Some(copy("animation.pptx", "zoom")));
+#[test]
+fn zoomed_paper_stays_centered_while_it_fits() {
+    let mut app = App::new("zoom");
     // 横に長い窓: 高さで決まるので、110% でも紙は欄の幅より狭い。
-    cx.simulate_resize(gpui::size(px(1800.), px(700.)));
-    let middle = |view: &Entity<Viewer>, cx: Cx| {
-        let (w, _) = ready(view, cx, |d| d.size());
-        let left = at(view, cx, 0, 0);
-        let right = at(view, cx, w, 0);
+    app.cx.simulate_resize(size(px(1800.), px(700.)));
+    app.settle();
+    let middle = |app: &mut App| {
+        let (w, _) = app.doc(|d| d.size());
+        let (left, right) = (app.at(0, 0), app.at(w, 0));
         (
             f32::from(left.x + right.x) / 2.,
             f32::from(right.x - left.x),
         )
     };
-    let (center, width) = middle(&view, cx);
-    view.update(cx, |v, cx| {
+    let (center, width) = middle(&mut app);
+    app.update(|v, _, cx| {
         v.zoom = 1.1;
         cx.notify();
     });
-    cx.run_until_parked();
-    let (zoomed_center, zoomed_width) = middle(&view, cx);
+    let (zoomed_center, zoomed_width) = middle(&mut app);
     assert!(
         (zoomed_width - width * 1.1).abs() < 1.0,
         "{width} {zoomed_width}"
@@ -600,38 +573,39 @@ fn zoomed_paper_stays_centered_while_it_fits(cx: &mut TestAppContext) {
         (zoomed_center - center).abs() < 1.0,
         "{center} {zoomed_center}"
     );
-    let before = rect(&view, cx, 0, 1);
-    let from = inside(&view, cx, 1, 0.5, 0.5);
-    drag(cx, from, from + point(px(zoomed_width / 10.), px(0.)));
-    let (w, _) = ready(&view, cx, |d| d.size());
-    let moved = rect(&view, cx, 0, 1).x.0 - before.x.0;
+    let before = app.rect(1);
+    let from = app.inside(1, 0.5, 0.5);
+    app.drag(from, from + point(px(zoomed_width / 10.), px(0.)));
+    let (w, _) = app.doc(|d| d.size());
+    let moved = app.rect(1).x.0 - before.x.0;
     assert!((moved - w / 10).abs() < w / 100, "{moved}");
 }
 
-#[gpui::test]
-fn find_and_replace_bar_does_not_move_the_paper(cx: &mut TestAppContext) {
-    let (view, cx) = window(cx, Some(copy("animation.pptx", "find")));
-    cx.simulate_resize(gpui::size(px(1280.), px(800.)));
-    let paper = at(&view, cx, 0, 0);
-    cx.simulate_keystrokes("cmd-f");
-    assert!(cx.debug_bounds("find-close").is_some());
-    assert_eq!(at(&view, cx, 0, 0), paper);
-    click(cx, "find-show-replace");
-    assert_eq!(at(&view, cx, 0, 0), paper);
+#[test]
+fn find_and_replace_bar_does_not_move_the_paper() {
+    let mut app = App::new("find");
+    app.cx.simulate_resize(size(px(1280.), px(800.)));
+    app.settle();
+    let paper = app.at(0, 0);
+    app.keys("secondary-f");
+    assert!(app.shown("find-close"));
+    assert_eq!(app.at(0, 0), paper);
+    app.press("find-show-replace");
+    assert_eq!(app.at(0, 0), paper);
     for id in ["find-with", "replace-all", "find-close"] {
-        let b = cx.debug_bounds(id).expect(id);
+        let b = app.find(id).expect(id);
         assert!(b.right() <= px(1280.), "{id} {b:?}");
     }
-    click(cx, "find-close");
-    assert_eq!(at(&view, cx, 0, 0), paper);
+    app.press("find-close");
+    assert_eq!(app.at(0, 0), paper);
 }
 
-#[gpui::test]
-fn start_screen_shows_why_a_new_file_could_not_be_made(cx: &mut TestAppContext) {
-    let (_view, cx) = window(cx, None);
-    click(cx, "new");
+#[test]
+fn start_screen_shows_why_a_new_file_could_not_be_made() {
+    let mut win = window(None);
+    win.press("new");
     let bad = root().join("no-such-dir").join("a.pptx");
-    cx.simulate_new_path_selection(move |_| Some(bad));
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("notice-close").is_some());
+    win.cx.simulate_new_path_selection(move |_| Some(bad));
+    win.settle();
+    assert!(win.shown("notice-close"));
 }

@@ -7,6 +7,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use ppew_ui::theme;
+#[cfg(test)]
+#[path = "../../ppew-ui/testkit/window.rs"]
+mod testkit;
 mod viewer;
 
 use std::cell::RefCell;
