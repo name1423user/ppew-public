@@ -13,9 +13,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui::{
-    App, AsyncApp, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
-};
+use gpui::{App, AsyncApp, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 
 /// OS から開く要求が来たときの受け口。起動が終わる前に来た分は `pending` に溜める。
 #[derive(Default)]
@@ -38,10 +36,7 @@ fn open_window(path: Option<PathBuf>, present: bool, cx: &mut App) {
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(title.into()),
-                ..Default::default()
-            }),
+            titlebar: Some(ppew_ui::shell::titlebar_options(title)),
             ..Default::default()
         },
         |window, cx| cx.new(|cx| viewer::Viewer::new(path, present, window, cx)),

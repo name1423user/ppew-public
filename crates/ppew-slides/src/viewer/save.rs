@@ -6,9 +6,12 @@
 //! 保存は開いた時の `Package` と `base` を使い続け、保存後も差し替えない（履歴も消さない）。
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{Context, PromptButton, PromptLevel, SharedString, Window, prelude::*};
+use ppew_core::model::Presentation;
+use ppew_core::package::Package;
 use ppew_slides::autosave::{self as au, classify};
 use ppew_slides::external::{self as ex, Saved, Stamp};
 
@@ -284,15 +287,97 @@ impl Viewer {
         .detach();
     }
 
-    /// 保存の表示（道具バーの右）と、失敗中か。
-    pub(super) fn save_label(&self) -> Option<(&'static str, bool)> {
-        match &self.phase {
-            Phase::Ready(doc) => {
-                let s = doc.autosave.status();
-                Some((s.label(), s == au::Status::Failed))
-            }
-            _ => None,
+    /// 「新しい資料を作る」: 保存先を選んで白紙1枚の .pptx を書き、開く。
+    // mutants: untested — 保存先の選択画面の配線（中身は screen の blank_deck_saves_and_opens でテスト済み）
+    pub(super) fn new_deck(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = match &self.phase {
+            Phase::Ready(doc) => doc.path.parent().map(Path::to_path_buf),
+            _ => std::env::var_os("HOME").map(PathBuf::from),
         }
+        .unwrap_or_default();
+        let pres = std::sync::Arc::new(ppew_slides::slide_ops::blank_deck());
+        self.write_pptx(dir, "無題.pptx".into(), None, pres, true, window, cx);
+    }
+
+    /// 「.pptx の写し」: 開いている資料の場所・自動保存はそのままで、別のファイルに書く。
+    // mutants: untested — 保存先の選択画面の配線
+    pub(super) fn export_copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let dir = doc.path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let name = copy_name(&au::pptx_path(doc.path.with_extension("")))
+            .unwrap_or_else(|| "無題.pptx".into());
+        let from = doc.package.clone().map(|p| (p, doc.base.clone()));
+        let pres = doc.presentation.clone();
+        self.write_pptx(dir, name, from, pres, false, window, cx);
+    }
+
+    /// 保存先を選んで `pres` を .pptx で書く。開いているファイル自身には書かない。
+    /// 既にあるファイルを選んだら、控えを取ってから書く。`then_open` なら書いた物を開く。
+    // mutants: untested — 保存先の選択画面と spawn_in の配線
+    #[allow(clippy::too_many_arguments)]
+    fn write_pptx(
+        &mut self,
+        dir: PathBuf,
+        name: String,
+        from: Option<(Arc<Package>, Arc<Presentation>)>,
+        pres: Arc<Presentation>,
+        then_open: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open_now = match &self.phase {
+            Phase::Ready(doc) => Some(doc.path.clone()),
+            _ => None,
+        };
+        let rx = cx.prompt_for_new_path(&dir, Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match rx.await {
+                Ok(Ok(Some(path))) => au::pptx_path(path),
+                Ok(Err(e)) => {
+                    eprintln!("保存先の選択画面を出せませんでした: {e:#}");
+                    let _ = this.update(cx, |v, cx| {
+                        v.notify("保存先の選択画面を出せませんでした", true, cx)
+                    });
+                    return;
+                }
+                _ => return, // 取り消した
+            };
+            let target = path.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    if open_now.is_some_and(|o| ex::same_file(&o, &target)) {
+                        return Err("開いているファイルと同じ場所には書き出せません".into());
+                    }
+                    if target.exists() && !au::make_backup(&target) {
+                        return Err(au::MSG_NO_BACKUP.to_string());
+                    }
+                    match from {
+                        Some((pkg, base)) => {
+                            ppew_ooxml::save_presentation(&pkg, &base, &pres, &target).map(|()| 0)
+                        }
+                        None => ppew_ooxml::save_presentation_new(&pres, &target),
+                    }
+                    .map_err(|e| classify(&e).message)
+                })
+                .await;
+            let _ = this.update_in(cx, |v, window, cx| match result {
+                Ok(omitted) => {
+                    if let Some(msg) = au::omitted_message(omitted) {
+                        v.notify(msg, true, cx);
+                    } else if !then_open {
+                        v.notify("写しを書き出しました", false, cx);
+                    }
+                    if then_open {
+                        v.open_from_menu(path, window, cx);
+                    }
+                }
+                Err(why) => v.notify(why, true, cx),
+            });
+        })
+        .detach();
     }
 
     /// 保存に失敗し続けている（その間はエラーの知らせを他の知らせで上書きしない）。
@@ -439,7 +524,7 @@ impl Viewer {
                 .px_2()
                 .rounded_sm()
                 .bg(theme::HOVER)
-                .hover(|s| s.bg(theme::ACCENT))
+                .hover(|s| s.bg(theme::SLIDES.accent))
                 .child(label)
         };
         Some(

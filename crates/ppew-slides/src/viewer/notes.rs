@@ -15,9 +15,7 @@ use ppew_core::model::TextBody;
 use ppew_slides::canvas::paint::{PreparedSlide, paint_slide, slide_rect};
 use ppew_slides::notes_pane::{self as np, PAD_PT, PANE_H, PX_PER_PT};
 use ppew_slides::text_editing as te;
-use ppew_slides::ui::layout as ly;
 
-use super::button;
 use super::text::{TextGeom, TextOverlay};
 use super::{Doc, Phase, Viewer};
 use crate::theme;
@@ -170,7 +168,8 @@ impl Viewer {
     pub(super) fn notes_pane(
         &mut self,
         width: f32,
-        show_panel: bool,
+        // 左の一覧と右の欄が使う幅。
+        used: f32,
         overlay: Option<TextOverlay>,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
@@ -181,34 +180,10 @@ impl Viewer {
             return None;
         };
         doc.slide()?;
-        let small = |id: &'static str, label: &'static str| {
-            button(id)
-                .px_2()
-                .rounded_sm()
-                .text_xs()
-                .text_color(theme::TEXT_MUTED)
-                .hover(|s| s.bg(theme::HOVER))
-                .child(label)
-        };
         if !self.notes.shown(self.mode) {
-            return Some(
-                div()
-                    .flex_none()
-                    .flex()
-                    .justify_end()
-                    .px_2()
-                    .py_0p5()
-                    .border_t_1()
-                    .border_color(theme::BORDER)
-                    .bg(theme::PANEL)
-                    .child(
-                        small("notes-show", "ノートを表示")
-                            .on_click(cx.listener(|v, _, _, cx| v.toggle_notes(cx))),
-                    )
-                    .into_any_element(),
-            );
+            return None;
         }
-        let pane_w = width - ly::SLIDE_LIST_W - if show_panel { ly::RIGHT_PANEL_W } else { 0.0 };
+        let pane_w = width - used;
         let editing = doc.text.as_ref().is_some_and(|e| e.target.is_notes());
         let empty = np::is_empty(doc.slide()?.notes.as_ref());
         let unreadable = np::unreadable(&doc.base, doc.slide()?);
@@ -275,11 +250,7 @@ impl Viewer {
                         .px_2()
                         .text_xs()
                         .text_color(theme::TEXT_MUTED)
-                        .child(div().flex_1().child("ノート"))
-                        .child(
-                            small("notes-hide", "隠す")
-                                .on_click(cx.listener(|v, _, _, cx| v.toggle_notes(cx))),
-                        ),
+                        .child("ノート"),
                 )
                 .child(
                     div()

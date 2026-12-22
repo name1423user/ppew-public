@@ -19,17 +19,15 @@ use ppew_core::layout::{
     TextBoxLayout, TextRect, invert, layout_text_box, mul, shape_affine, table_cell_at,
     table_cell_rect, transform_point,
 };
-use ppew_core::model::{Emu, RunProps, ShapeKind};
+use ppew_core::model::{Align, Emu, ShapeKind};
 use ppew_slides::canvas::paint::{MARGIN, slide_rect};
 use ppew_slides::slide_ops::Effect;
 use ppew_slides::text_editing::{
     self as te, EditCtx, KeyCommand, Move, TextEditor, Toggle, key_command,
 };
 
-use super::panel::rgba;
 use super::{Doc, Phase, Viewer};
 use crate::theme;
-use ppew_slides::inspector::{COLORS, FONTS};
 
 /// カーソルの点滅の間隔（ミリ秒）。
 const BLINK_MS: u128 = 530;
@@ -55,7 +53,8 @@ pub(super) enum TextAction {
     Set(Format),
     Toggle(Toggle),
     Bullet,
-    /// 大きさを1段上げる（真）・下げる。
+    Align(Align),
+    /// 大きさを1pt上げる（真）・下げる。
     Grow(bool),
 }
 
@@ -462,6 +461,7 @@ impl Viewer {
                     TextAction::Set(f) => e.format(c, &f),
                     TextAction::Toggle(t) => e.toggle(c, t),
                     TextAction::Bullet => e.toggle_bullet(c),
+                    TextAction::Align(a) => e.align(c, a),
                     TextAction::Grow(up) => {
                         let cur = e.current_props(c.pres).unwrap_or_default().size;
                         e.format(c, &Format::Size(te::step_size(cur, up)))
@@ -486,10 +486,14 @@ impl Viewer {
             })
             .filter(|t| text_body(pres, t).is_some_and(|b| !b.paragraphs.is_empty()))
             .filter_map(|t| {
+                if let TextAction::Align(a) = action {
+                    return Some(te::align_ops(pres, &t, 0..usize::MAX, a));
+                }
                 match &action {
                     TextAction::Set(f) => te::format_whole_op(pres, &t, f),
                     TextAction::Toggle(w) => te::toggle_whole_op(pres, &t, *w),
                     TextAction::Bullet => te::bullet_whole_op(pres, &t),
+                    TextAction::Align(_) => return None,
                     TextAction::Grow(up) => {
                         let cur = text_body(pres, &t)
                             .and_then(|b| te::props_at(b, TextPos::default()))
@@ -499,7 +503,9 @@ impl Viewer {
                     }
                 }
                 .ok()
+                .map(|op| vec![op])
             })
+            .flatten()
             .collect();
         self.edit(ops, cx);
     }
@@ -597,142 +603,6 @@ impl Viewer {
                 .child(text),
         )
     }
-
-    /// 右パネルの「文字」（編集中か、文字のある図形を選んでいるとき）。
-    pub(super) fn text_panel(&self, doc: &Doc, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let props: RunProps = match &doc.text {
-            Some(ed) => ed.current_props(&doc.presentation).unwrap_or_default(),
-            None => {
-                let body = doc.selection.shapes.iter().find_map(|&i| {
-                    let t = TextTarget {
-                        shape: ShapeAddr::top(doc.current, i),
-                        cell: None,
-                    };
-                    text_body(&doc.presentation, &t).filter(|b| !b.paragraphs.is_empty())
-                })?;
-                te::props_at(body, TextPos::default()).unwrap_or_default()
-            }
-        };
-        let button = |id: &'static str, label: String, active: bool, action: TextAction| {
-            div()
-                .id(id)
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .border_1()
-                .border_color(theme::BORDER)
-                .when(active, |d| d.bg(theme::ACCENT))
-                .text_xs()
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::HOVER))
-                .on_click(cx.listener(move |v, _, _, cx| v.text_action(action.clone(), cx)))
-                .child(label)
-        };
-        let row = || div().flex().flex_wrap().items_center().gap_1();
-        let font = if props.east_asian_font.is_empty() {
-            props.latin_font.clone()
-        } else {
-            props.east_asian_font.clone()
-        };
-        let bullet_on = match &doc.text {
-            Some(ed) => text_body(&doc.presentation, &ed.target)
-                .and_then(|b| b.paragraphs.get(ed.selection().0.paragraph))
-                .is_some_and(|p| p.bullet.is_some()),
-            None => false,
-        };
-        let size_label = format!("{} pt", f64::from(props.size) / 100.0);
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .pt_2()
-                .child(div().text_color(theme::TEXT).child("文字"))
-                .child(
-                    row()
-                        .child(button(
-                            "text-bold",
-                            "太字".into(),
-                            props.bold,
-                            TextAction::Toggle(Toggle::Bold),
-                        ))
-                        .child(button(
-                            "text-italic",
-                            "斜体".into(),
-                            props.italic,
-                            TextAction::Toggle(Toggle::Italic),
-                        ))
-                        .child(button(
-                            "text-underline",
-                            "下線".into(),
-                            props.underline,
-                            TextAction::Toggle(Toggle::Underline),
-                        ))
-                        .child(button(
-                            "text-bullet",
-                            "箇条書き".into(),
-                            bullet_on,
-                            TextAction::Bullet,
-                        )),
-                )
-                .child(
-                    row()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme::TEXT_MUTED)
-                                .child("大きさ"),
-                        )
-                        .child(button(
-                            "text-smaller",
-                            "小さく".into(),
-                            false,
-                            TextAction::Grow(false),
-                        ))
-                        .child(div().text_xs().child(size_label))
-                        .child(button(
-                            "text-larger",
-                            "大きく".into(),
-                            false,
-                            TextAction::Grow(true),
-                        )),
-                )
-                .child(div().text_xs().text_color(theme::TEXT_MUTED).child(format!(
-                    "フォント: {}",
-                    if font.is_empty() {
-                        "（既定）"
-                    } else {
-                        &font
-                    }
-                )))
-                .child(row().children(FONTS.map(|f| {
-                    button(
-                        f,
-                        f.into(),
-                        font == f,
-                        TextAction::Set(Format::Font(f.into())),
-                    )
-                })))
-                .child(div().text_xs().text_color(theme::TEXT_MUTED).child("色"))
-                .child(row().children(COLORS.map(|(name, c)| {
-                    div()
-                        .id(name)
-                        .size(px(20.))
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(if props.color == c {
-                            theme::ACCENT
-                        } else {
-                            theme::BORDER
-                        })
-                        .bg(rgba(c))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |v, _, _, cx| {
-                            v.text_action(TextAction::Set(Format::Color(c)), cx)
-                        }))
-                }))),
-        )
-    }
 }
 
 impl TextOverlay {
@@ -745,7 +615,7 @@ impl TextOverlay {
         };
         let fill = Rgba {
             a: 0.35,
-            ..theme::ACCENT
+            ..theme::SLIDES.accent
         };
         for r in &self.selection {
             let mut b = PathBuilder::fill();

@@ -335,7 +335,6 @@ mod tests {
             can_undo: false,
             can_redo: false,
             slides: 3,
-            narrow: false,
             external: crate::external::External::None,
             can_overwrite: false,
         };

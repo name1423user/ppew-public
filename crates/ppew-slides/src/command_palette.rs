@@ -12,7 +12,7 @@ use crate::inspector::{
 };
 use crate::selection_transform::Align;
 use crate::text_editing::Toggle;
-use ppew_core::model::Direction;
+use ppew_core::model::{Align as TextAlign, Direction};
 
 /// 文字の書式（右パネルの「文字」と同じ）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +20,8 @@ pub enum TextCmd {
     Toggle(Toggle),
     Bullet,
     Grow(bool),
+    /// 段落のそろえ。
+    Align(TextAlign),
     /// `FONTS` の番号。
     Font(usize),
     /// `COLORS` の番号。
@@ -41,6 +43,8 @@ pub enum InsertCmd {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    /// 新しい資料を作る（保存先を選ぶ）。
+    New,
     /// 保存（.ppt から開いた資料は .pptx の別名保存）。
     Save,
     /// 別名で保存（外での変更の通知バーの「別名で保存」と同じ）。
@@ -50,10 +54,21 @@ pub enum Command {
     /// 外の版の控えを取ってから、自分の編集で上書きする（通知バーと同じ）。
     Overwrite,
     ExportPdf,
+    /// 開いている資料はそのままで、.pptx の写しを書き出す。
+    ExportCopy,
     StartShow,
+    /// 今のスライドから発表する。
+    StartShowHere,
     ToggleReader,
     Open,
     TogglePanel,
+    /// 左のスライド一覧の開け閉め。
+    ToggleList,
+    /// 右の欄の「動き」を開く。
+    ShowMotion,
+    /// 中央のスライドの拡大（真）・縮小。
+    Zoom(bool),
+    ZoomFit,
     Undo,
     Redo,
     /// スライドの追加（`None` は今のスライドと同じレイアウト）。
@@ -113,8 +128,6 @@ pub struct Ctx {
     pub can_undo: bool,
     pub can_redo: bool,
     pub slides: usize,
-    /// 狭い幅で右パネルの開閉ボタンが出ている。
-    pub narrow: bool,
     /// 外での変更の状態（AC-020）。
     pub external: External,
     /// 「このまま上書き」ができる（`external::can_overwrite` かつ閲覧モードでない・保存中でない）。
@@ -139,6 +152,12 @@ pub fn entries(layouts: &[String]) -> Vec<Entry> {
         })
     };
     use Command::*;
+    add(
+        New,
+        "新しい資料を作る".into(),
+        "新規 新規作成 new まっさら",
+        "",
+    );
     add(
         Save,
         "保存".into(),
@@ -167,6 +186,38 @@ pub fn entries(layouts: &[String]) -> Vec<Entry> {
         ExportPdf,
         "PDF に書き出す".into(),
         "pdf 書き出し エクスポート 出力 保存",
+        "",
+    );
+    add(
+        ExportCopy,
+        ".pptx の写しを書き出す".into(),
+        "pptx コピー 複製 書き出し エクスポート powerpoint",
+        "",
+    );
+    add(
+        StartShowHere,
+        "今のスライドから発表".into(),
+        "スライドショー 途中から 現在のスライド プレゼン",
+        "",
+    );
+    add(
+        ToggleList,
+        "スライド一覧を開く・閉じる".into(),
+        "サムネイル 左の欄",
+        "",
+    );
+    add(
+        ShowMotion,
+        "動きの欄を開く".into(),
+        "アニメーション 画面切り替え 右パネル",
+        "",
+    );
+    add(Zoom(true), "表示を拡大".into(), "ズーム zoom 大きく", "");
+    add(Zoom(false), "表示を縮小".into(), "ズーム zoom 小さく", "");
+    add(
+        ZoomFit,
+        "表示を画面に合わせる".into(),
+        "ズーム zoom 100",
         "",
     );
     add(
@@ -382,6 +433,14 @@ pub fn entries(layouts: &[String]) -> Vec<Entry> {
     for (t, name, kw, s) in text {
         add(Text(t), name.into(), kw, s);
     }
+    for (a, name) in [
+        (TextAlign::Left, "文字を左にそろえる"),
+        (TextAlign::Center, "文字を中央にそろえる"),
+        (TextAlign::Right, "文字を右にそろえる"),
+        (TextAlign::Justify, "文字を両端にそろえる"),
+    ] {
+        add(Text(TextCmd::Align(a)), name.into(), "段落 文字揃え", "");
+    }
     for (i, f) in FONTS.iter().enumerate() {
         add(
             Text(TextCmd::Font(i)),
@@ -462,8 +521,13 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
     use Command::*;
     let read_ok = matches!(
         cmd,
-        ExportPdf
+        New | ExportPdf
+            | ExportCopy
             | StartShow
+            | StartShowHere
+            | ToggleList
+            | Zoom(_)
+            | ZoomFit
             | StartPresenter
             | ToggleReader
             | Open
@@ -481,7 +545,9 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
     match cmd {
         ExportPdf
         | StartShow
+        | StartShowHere
         | StartPresenter
+        | ShowMotion
         | NextSlide
         | PrevSlide
         | DuplicateSlide
@@ -504,7 +570,6 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
         Reload | Overwrite if ctx.external == External::None => Err("外での変更はありません"),
         Reload if !ctx.external.can_reload() => Err("元のファイルが見つからないため読み直せません"),
         Overwrite if !ctx.can_overwrite => Err("このファイルには上書きできません"),
-        TogglePanel if !ctx.narrow => Err("右パネルは表示されています"),
         Undo if !ctx.can_undo => Err("元に戻す操作がありません"),
         Redo if !ctx.can_redo => Err("やり直す操作がありません"),
         AnimationAdd(_) | AnimationDelete | AnimationTweak(_) if !single => {
@@ -542,7 +607,6 @@ mod tests {
             can_undo: true,
             can_redo: false,
             slides: 3,
-            narrow: false,
             external: External::None,
             can_overwrite: false,
         }
@@ -726,6 +790,26 @@ mod tests {
             assert!(has(Insert(InsertCmd::Chart(p))));
         }
         assert!(e.iter().any(|x| x.name == "グラフを挿入: 散布図"));
+        for c in [
+            New,
+            ExportCopy,
+            StartShowHere,
+            ToggleList,
+            ShowMotion,
+            Zoom(true),
+            Zoom(false),
+            ZoomFit,
+        ] {
+            assert!(has(c), "{c:?}");
+        }
+        for a in [
+            TextAlign::Left,
+            TextAlign::Center,
+            TextAlign::Right,
+            TextAlign::Justify,
+        ] {
+            assert!(has(Text(TextCmd::Align(a))));
+        }
         // 名前は重ならない
         let mut names: Vec<&str> = e.iter().map(|x| x.name.as_str()).collect();
         names.sort();
@@ -750,7 +834,7 @@ mod tests {
         assert!(available(Focus(Field::X), &ctx(PanelKind::Multi)).is_err());
         assert!(available(EditChart, &ctx(PanelKind::Chart(1))).is_ok());
         assert!(available(Text(TextCmd::Bullet), &ctx(PanelKind::Text(0))).is_err());
-        assert!(available(TogglePanel, &c).is_err());
+        assert!(available(TogglePanel, &c).is_ok());
         let r = Ctx {
             reading: true,
             ..ctx(PanelKind::Shape(0))

@@ -6,6 +6,7 @@ use gpui::{Context, Window};
 use ppew_core::edit::{Format, ShapeAddr, TextTarget, text_body};
 use ppew_slides::command_palette::{self as cp, Command, Ctx, Palette, TextCmd};
 use ppew_slides::inspector::{self as ins, COLORS, FONTS};
+use ppew_slides::ui::layout::{self as ly, SideTab};
 
 use super::line::{Line, LineTarget};
 use super::text::TextAction;
@@ -59,7 +60,7 @@ impl Viewer {
         self.open_line(LineTarget::Palette(Palette::default()), "", cx);
     }
 
-    fn command_ctx(&self) -> Option<Ctx> {
+    pub(super) fn command_ctx(&self) -> Option<Ctx> {
         let Phase::Ready(doc) = &self.phase else {
             return None;
         };
@@ -70,7 +71,6 @@ impl Viewer {
             can_undo: doc.history.can_undo(),
             can_redo: doc.history.can_redo(),
             slides: doc.slides.len(),
-            narrow: self.narrow,
             external: doc.watcher.state(),
             can_overwrite: self.can_overwrite(),
         })
@@ -92,12 +92,19 @@ impl Viewer {
             return;
         }
         match cmd {
+            Command::New => self.new_deck(window, cx),
             Command::Save => self.save_manual(window, cx),
+            Command::ExportCopy => self.export_copy(window, cx),
             Command::SaveAs => self.save_as(window, cx),
             Command::Reload => self.reload(window, cx),
             Command::Overwrite => self.overwrite(cx),
             Command::ExportPdf => self.export_pdf(window, cx),
-            Command::StartShow => self.start_show(window, cx),
+            Command::StartShow => self.start_show(0, window, cx),
+            Command::StartShowHere => {
+                if let Phase::Ready(doc) = &self.phase {
+                    self.start_show(doc.current, window, cx);
+                }
+            }
             Command::ToggleReader => self.toggle_reader(cx),
             Command::Open => self.prompt_open(window, cx),
             Command::Find if self.reading() => {
@@ -107,7 +114,20 @@ impl Viewer {
             Command::Find => self.open_find(false, cx),
             Command::Replace => self.open_find(true, cx),
             Command::TogglePanel => {
-                self.panel.toggle();
+                self.toggle_side(f32::from(window.viewport_size().width), cx);
+            }
+            Command::ToggleList => {
+                self.panels.list = !self.panels.list;
+                ly::save(self.panels);
+                cx.notify();
+            }
+            Command::ShowMotion => self.show_tab(SideTab::Motion, cx),
+            Command::Zoom(up) => {
+                self.zoom = ppew_slides::reader::zoom_step(self.zoom, up);
+                cx.notify();
+            }
+            Command::ZoomFit => {
+                self.zoom = 1.0;
                 cx.notify();
             }
             Command::Undo => self.undo_redo(false, cx),
@@ -132,6 +152,7 @@ impl Viewer {
                     TextCmd::Toggle(w) => TextAction::Toggle(w),
                     TextCmd::Bullet => TextAction::Bullet,
                     TextCmd::Grow(up) => TextAction::Grow(up),
+                    TextCmd::Align(a) => TextAction::Align(a),
                     TextCmd::Font(i) => match FONTS.get(i) {
                         Some(f) => TextAction::Set(Format::Font((*f).into())),
                         None => return,

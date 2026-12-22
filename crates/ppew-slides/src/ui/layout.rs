@@ -1,72 +1,117 @@
-//! レイアウト A（定番3列）の寸法と、右パネルを畳む決まり（SPEC 9章、AC-031）。
+//! 編集画面の寸法と、左の一覧・右の欄の開け閉め（SPEC 9章、AC-031、docs/UI-DESIGN.md）。
 
-/// この幅以上なら3列すべてを出す。未満なら右パネルを畳む。
+use std::path::Path;
+
+/// この幅以上なら開いた欄をそのまま出す。未満なら右の欄は畳んで始め、ボタンで開ける（AC-031）。
 pub const WIDE_MIN: f32 = 1280.0;
-pub const TOOLBAR_H: f32 = 40.0;
 pub const SLIDE_LIST_W: f32 = 200.0;
-pub const RIGHT_PANEL_W: f32 = 280.0;
+/// `ppew_ui::side::panel` の幅。
+pub const RIGHT_PANEL_W: f32 = 273.0;
 /// スライド一覧の1行の高さ（番号とサムネイル）。
 pub const THUMB_ROW_H: f32 = 112.0;
 
-/// 道具バーの左側（作る物）と右側（書き出し・発表）。SPEC 5章の並び。
-pub const TOOLS_CREATE: [&str; 5] = [TOOL_TEXT, TOOL_SHAPE, TOOL_IMAGE, TOOL_TABLE, TOOL_CHART];
-pub const TOOLS_OUTPUT: [&str; 3] = [TOOL_PDF, TOOL_SHOW, TOOL_READER];
+/// 右の欄の見出し。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SideTab {
+    Format,
+    Motion,
+    Comments,
+}
 
-pub const TOOL_TEXT: &str = "文字";
-pub const TOOL_SHAPE: &str = "図形";
-pub const TOOL_IMAGE: &str = "画像";
-pub const TOOL_TABLE: &str = "表";
-pub const TOOL_CHART: &str = "グラフ";
-
-/// PDF に書き出す道具。
-pub const TOOL_PDF: &str = "PDF";
-/// スライドショーを始める道具。
-pub const TOOL_SHOW: &str = "発表";
-/// 閲覧モードに切り替える道具（AC-032）。
-pub const TOOL_READER: &str = "閲覧";
-
-/// スライド一覧の上の操作（M3-T08）。
-pub const SLIDE_ADD: &str = "追加";
-pub const SLIDE_DUPLICATE: &str = "複製";
-pub const SLIDE_DELETE: &str = "削除";
-
-/// コマンド検索の案内（Mac は ⌘、それ以外は Ctrl）。
-pub const SEARCH_HINT: &str = if cfg!(target_os = "macos") {
-    "⌘K 機能を検索"
-} else {
-    "Ctrl+K 機能を検索"
-};
-
-/// 右パネルの開閉。広い幅では常に出し、狭い幅では既定で畳んでボタンで開ける。
-#[derive(Debug, Default)]
-pub struct RightPanel {
+/// 左の一覧と右の欄の開け閉め。右の欄は始めは閉じ、次に開いたときも覚えている。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Panels {
+    pub list: bool,
+    pub side: Option<SideTab>,
+    /// 狭い幅で開いた（記録しない）。
     opened_narrow: bool,
 }
 
-impl RightPanel {
-    /// 幅 `width` で右パネルを出すか。広い幅に戻ったら、狭いときに開いた状態は忘れる
-    /// （次に狭くなったら畳んだ状態から始める）。
-    pub fn visible(&mut self, width: f32) -> bool {
+impl Default for Panels {
+    fn default() -> Self {
+        Self {
+            list: true,
+            side: None,
+            opened_narrow: false,
+        }
+    }
+}
+
+impl Panels {
+    /// 幅 `width` で出す右の欄。広い幅に戻ったら、狭いときに開いた状態は忘れる。
+    pub fn shown(&mut self, width: f32) -> Option<SideTab> {
         if width >= WIDE_MIN {
             self.opened_narrow = false;
-            true
+            self.side
         } else {
-            self.opened_narrow
+            self.side.filter(|_| self.opened_narrow)
         }
     }
 
-    /// 開閉ボタンを出すか（狭い幅のときだけ）。
-    pub fn has_toggle(width: f32) -> bool {
-        width < WIDE_MIN
-    }
-
-    pub fn toggle(&mut self) {
-        self.opened_narrow = !self.opened_narrow;
-    }
-
-    /// 狭い幅でも開く（コマンド検索から右パネルの欄に移るとき）。
-    pub fn open(&mut self) {
+    /// `tab` を開く（狭い幅でも出す）。
+    pub fn open(&mut self, tab: SideTab) {
+        self.side = Some(tab);
         self.opened_narrow = true;
+    }
+
+    pub fn close(&mut self) {
+        self.side = None;
+    }
+
+    /// 右の欄のボタン: 出ていれば閉じ、出ていなければ開く。
+    pub fn toggle(&mut self, width: f32) {
+        if self.shown(width).is_some() {
+            self.close();
+        } else {
+            self.open(self.side.unwrap_or(SideTab::Format));
+        }
+    }
+}
+
+const FILE: &str = "panels.txt";
+
+pub fn parse(text: &str) -> Panels {
+    let mut p = Panels::default();
+    for line in text.lines() {
+        match line.trim() {
+            "no-list" => p.list = false,
+            "format" => p.side = Some(SideTab::Format),
+            "motion" => p.side = Some(SideTab::Motion),
+            "comments" => p.side = Some(SideTab::Comments),
+            _ => {}
+        }
+    }
+    p
+}
+
+pub fn serialize(p: Panels) -> String {
+    let side = match p.side {
+        Some(SideTab::Format) => "format\n",
+        Some(SideTab::Motion) => "motion\n",
+        Some(SideTab::Comments) => "comments\n",
+        None => "",
+    };
+    format!("{}{side}", if p.list { "" } else { "no-list\n" })
+}
+
+pub fn load_from(dir: &Path) -> Panels {
+    std::fs::read_to_string(dir.join(FILE))
+        .map(|t| parse(&t))
+        .unwrap_or_default()
+}
+
+// mutants: untested — 本物の設定フォルダを読む入口（load_from・parse でテスト済み）
+pub fn load() -> Panels {
+    super::recent::app_dir().map_or_else(Panels::default, |d| load_from(&d))
+}
+
+// mutants: untested — 本物の設定フォルダに書く入口
+pub fn save(p: Panels) {
+    if let Some(d) = super::recent::app_dir()
+        && let Err(e) =
+            std::fs::create_dir_all(&d).and_then(|()| std::fs::write(d.join(FILE), serialize(p)))
+    {
+        eprintln!("欄の開け閉めを記録できませんでした: {e}");
     }
 }
 
@@ -75,33 +120,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ui_layout_wide_shows_three_columns() {
-        let mut p = RightPanel::default();
-        assert!(p.visible(1280.0));
-        assert!(p.visible(1600.0));
-        assert!(!RightPanel::has_toggle(1280.0));
+    fn ui_layout_side_starts_closed_and_is_remembered() {
+        assert_eq!(parse(""), Panels::default());
+        assert!(Panels::default().list && Panels::default().side.is_none());
+        for side in [
+            None,
+            Some(SideTab::Format),
+            Some(SideTab::Motion),
+            Some(SideTab::Comments),
+        ] {
+            for list in [true, false] {
+                let p = Panels {
+                    list,
+                    side,
+                    ..Panels::default()
+                };
+                assert_eq!(parse(&serialize(p)), p);
+            }
+        }
+        assert_eq!(load_from(Path::new("/nonexistent")), Panels::default());
     }
 
     #[test]
     fn ui_layout_narrow_collapses_and_button_opens() {
-        let mut p = RightPanel::default();
-        assert!(!p.visible(1279.0));
-        assert!(RightPanel::has_toggle(1279.0));
-        p.toggle();
-        assert!(p.visible(1200.0));
-        p.toggle();
-        assert!(!p.visible(1200.0));
-        p.open();
-        p.open();
-        assert!(p.visible(1200.0));
+        let mut p = parse("format\n");
+        assert_eq!(p.shown(1280.0), Some(SideTab::Format));
+        assert_eq!(p.shown(1279.0), None, "覚えていても狭い幅では畳む");
+        p.toggle(1279.0);
+        assert_eq!(p.shown(1100.0), Some(SideTab::Format));
+        p.toggle(1100.0);
+        assert_eq!(p.shown(1100.0), None);
+        p.open(SideTab::Motion);
+        assert_eq!(p.shown(1100.0), Some(SideTab::Motion));
     }
 
     #[test]
     fn ui_layout_widening_resets_narrow_state() {
-        let mut p = RightPanel::default();
-        p.toggle();
-        assert!(p.visible(1000.0));
-        assert!(p.visible(1400.0));
-        assert!(!p.visible(1000.0));
+        let mut p = Panels::default();
+        p.toggle(1000.0);
+        assert_eq!(p.shown(1000.0), Some(SideTab::Format));
+        assert_eq!(p.shown(1400.0), Some(SideTab::Format));
+        assert_eq!(p.shown(1000.0), None);
     }
 }

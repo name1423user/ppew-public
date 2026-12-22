@@ -219,7 +219,7 @@ impl Viewer {
             .rounded_md()
             .border_1()
             .border_color(if focused {
-                theme::ACCENT
+                theme::SLIDES.accent
             } else {
                 theme::BORDER
             })

@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use gpui::{Context, div, prelude::*, px};
 use ppew_slides::comments_panel as cm;
-use ppew_slides::ui::{layout as ly, settings};
+use ppew_slides::ui::{layout::SideTab, settings};
 
 use super::line::LineTarget;
 use super::{Doc, Phase, Viewer};
@@ -125,7 +125,10 @@ impl Viewer {
                 item = item.pl_4().border_l_1().border_color(theme::BORDER);
             }
             if r.depth == 0 && self.comment_focus.is(slide, r.index) {
-                item = item.border_1().border_color(theme::ACCENT).rounded_sm();
+                item = item
+                    .border_1()
+                    .border_color(theme::SLIDES.accent)
+                    .rounded_sm();
             }
             sec = sec.child(item);
         }
@@ -184,7 +187,7 @@ impl Viewer {
                     .top(px(m.y - f32::from(bounds.origin.y) - cm::MARKER_PX / 2.0))
                     .size(px(cm::MARKER_PX))
                     .rounded_full()
-                    .bg(theme::ACCENT)
+                    .bg(theme::SLIDES.accent)
                     .border_1()
                     .border_color(theme::TEXT)
                     .when(m.resolved, |d| d.opacity(0.5))
@@ -200,40 +203,15 @@ impl Viewer {
             .collect()
     }
 
-    /// 印を押した: 一覧（何も選んでいないときのパネル）に移り、該当を強調する。
+    /// 印を押した: 一覧に移り、該当を強調する。
     fn reveal_comment(&mut self, slide: usize, index: usize, cx: &mut Context<Self>) {
         self.comment_focus.reveal(slide, index);
         self.show_comments(cx);
     }
 
-    /// ⌘K「コメント一覧を開く」: 選択を外して右パネルを出す（狭い幅でも開く）。
+    /// ⌘K「コメント一覧を開く」: 右の欄の「コメント」を出す（狭い幅でも開く）。
     pub(super) fn show_comments(&mut self, cx: &mut Context<Self>) {
-        if !self.reading()
-            && let Phase::Ready(doc) = &mut self.phase
-        {
-            doc.selection = Default::default();
-        }
-        self.panel.open();
-        cx.notify();
-    }
-
-    /// 閲覧モードのパネル（コメントの一覧だけ。書き換えの入口は出さない。AC-042）。
-    pub(super) fn reader_comments_panel(
-        &self,
-        doc: &Doc,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        div()
-            .id("reader-comments")
-            .w(px(ly::RIGHT_PANEL_W))
-            .flex_none()
-            .h_full()
-            .overflow_y_scroll()
-            .p_3()
-            .bg(theme::PANEL)
-            .border_l_1()
-            .border_color(theme::BORDER)
-            .child(self.comments_section(doc, cx))
+        self.show_tab(SideTab::Comments, cx);
     }
 
     /// 「追加」・Enter: 欄の本文を今のスライドに足す。作者名が未設定なら先に聞く。

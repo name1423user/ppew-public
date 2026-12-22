@@ -178,6 +178,28 @@ pub fn bullet_whole_op(pres: &Presentation, target: &TextTarget) -> Result<Op, E
     bullet_op(pres, target, 0..body.paragraphs.len(), next_bullet(on))
 }
 
+/// `paragraphs` の段落のそろえを `align` にする操作（もう同じ段落は触らない）。
+pub fn align_ops(
+    pres: &Presentation,
+    target: &TextTarget,
+    paragraphs: Range<usize>,
+    align: Align,
+) -> Vec<Op> {
+    let Some(body) = text_body(pres, target) else {
+        return Vec::new();
+    };
+    body.paragraphs
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| paragraphs.contains(i) && p.align != align)
+        .map(|(i, p)| Op::ReplaceParagraph {
+            target: target.clone(),
+            paragraph: i,
+            new: Box::new(Paragraph { align, ..p.clone() }),
+        })
+        .collect()
+}
+
 fn toggled(cur: &RunProps, which: Toggle) -> Format {
     match which {
         Toggle::Bold => Format::Bold(!cur.bold),
@@ -650,6 +672,18 @@ impl TextEditor {
         Ok(st.out)
     }
 
+    /// 選択にかかる段落のそろえを変える（1回の元に戻す）。
+    pub fn align(&mut self, ctx: &mut EditCtx, align: Align) -> Result<Vec<Effect>, EditError> {
+        self.typing.reset();
+        let (s, e) = self.selection();
+        let ops = align_ops(ctx.pres, &self.target, s.paragraph..e.paragraph + 1, align);
+        let mut st = steps(ctx, false);
+        for op in ops {
+            st.step(op)?;
+        }
+        Ok(st.out)
+    }
+
     /// 元に戻す・やり直しの後: まとめを切り、位置を収める。
     pub fn after_undo(&mut self, pres: &Presentation) {
         self.typing.reset();
@@ -857,23 +891,12 @@ pub fn key_command(key: &str, shift: bool, secondary: bool, mac: bool) -> Option
     }
 }
 
-/// 大きさの段（1/100 ポイント。PowerPoint の「フォントサイズの拡大・縮小」と同じ並び）。
-pub const SIZE_STEPS: [u32; 24] = [
-    800, 900, 1000, 1050, 1100, 1200, 1400, 1600, 1800, 2000, 2400, 2800, 3200, 3600, 4000, 4400,
-    4800, 5400, 6000, 6600, 7200, 8000, 8800, 9600,
-];
-
-/// 1段大きく・小さくした大きさ。段の外は端の段か、それを超えたら 10pt ずつ（1〜4000pt）。
+/// 大きさを 1pt 大きく・小さくする（1〜4000pt。D-157）。
 pub fn step_size(cur: u32, up: bool) -> u32 {
-    let next = if up {
-        SIZE_STEPS.iter().copied().find(|&s| s > cur)
+    if up {
+        cur.saturating_add(100)
     } else {
-        SIZE_STEPS.iter().rev().copied().find(|&s| s < cur)
-    };
-    match next {
-        Some(s) => s,
-        None if up => cur.saturating_add(1000),
-        None => cur.saturating_sub(100),
+        cur.saturating_sub(100)
     }
     .clamp(100, 400_000)
 }
@@ -1306,13 +1329,11 @@ mod tests {
 
     #[test]
     fn size_steps() {
-        assert_eq!(step_size(1800, true), 2000);
-        assert_eq!(step_size(1800, false), 1600);
-        assert_eq!(step_size(1700, true), 1800);
-        assert_eq!(step_size(1700, false), 1600);
-        assert_eq!(step_size(9600, true), 10_600);
-        assert_eq!(step_size(800, false), 700);
+        assert_eq!(step_size(1800, true), 1900);
+        assert_eq!(step_size(1800, false), 1700);
+        assert_eq!(step_size(1050, true), 1150);
         assert_eq!(step_size(100, false), 100);
+        assert_eq!(step_size(0, false), 100);
         assert_eq!(step_size(400_000, true), 400_000);
     }
 
