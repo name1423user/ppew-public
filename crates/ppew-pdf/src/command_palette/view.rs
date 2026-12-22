@@ -175,6 +175,7 @@ impl PdfApp {
             Command::OpenOutline => self.open_left(LeftTab::Outline, width, cx),
             Command::OpenAttachments => self.open_left(LeftTab::Attachments, width, cx),
             Command::ToggleReader => self.toggle_reader(cx),
+            Command::Versions => self.open_versions(window, cx),
             Command::ToggleLeft => {
                 self.panels.toggle_left();
                 cx.notify();

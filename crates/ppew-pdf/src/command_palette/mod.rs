@@ -48,6 +48,8 @@ pub enum Command {
     OpenOutline,
     OpenAttachments,
     ToggleReader,
+    /// 前の版をのぞく（UX-01）。
+    Versions,
     /// 左（一覧）・右（設定）のパネルの開閉（狭い幅のときだけ効く）。
     ToggleLeft,
     ToggleRight,
@@ -316,6 +318,12 @@ pub fn entries() -> Vec<Entry> {
         Command::OpenAttachments,
         "添付を開く",
         "attachment 添付ファイル てんぷ",
+        "",
+    );
+    add(
+        Command::Versions,
+        "前の版をのぞく",
+        "まえのはん 版 履歴 りれき 控え ひかえ 戻す もどす バックアップ version history backup",
         "",
     );
     add(
