@@ -137,7 +137,7 @@ impl Doc {
     }
 
     /// 数式の木をたどって本を変える操作（入力・計算）を大きなスタックで（D-083）。落ちたら以後を断る。
-    fn calc<R: Send>(
+    pub(crate) fn calc<R: Send>(
         &mut self,
         f: impl FnOnce(&mut Workbook, &mut FontSystem) -> Result<R, String> + Send,
     ) -> Result<R, String> {
@@ -345,6 +345,8 @@ pub struct Book {
     pub filter: Option<sort_filter::FilterPanel>,
     /// 右パネルの検索と置換の欄（⌘F・⌘H）。
     pub find: find_replace::FindPanel,
+    /// 右パネルのデータの掃除の欄。
+    pub clean: Option<crate::clean_ui::CleanPanel>,
     /// 開いているコマンド検索（⌘K。打った文字は何より先にここへ）。
     pub palette: Option<command_palette::OpenPalette>,
     /// 右パネルの条件付き書式の欄。
@@ -391,6 +393,7 @@ impl Book {
             sort: sort_filter::SortPanel::default(),
             filter: None,
             find: find_replace::FindPanel::default(),
+            clean: None,
             palette: None,
             cond: conditional_format::CondPanel::default(),
             valid: validation::ValidPanel::default(),
@@ -1404,6 +1407,7 @@ impl Book {
                 p.ref_boxes.push(b);
             }
         }
+        self.clean_marks(&mut p, view);
         p.copy_box = self
             .clip
             .mark
@@ -1945,10 +1949,11 @@ fn plan_block(
             let (mut w, h) = render_format::cell_extent(m, r, c, ca, ra);
             let align = render_format::resolve_align(st.halign, &v);
             let size = st.size.unwrap_or(12.0);
+            let hidden = st.data_bar.is_some_and(|b| !b.show_value);
             let span = render_format::overflow_cols_skip(
                 align,
                 st.wrap,
-                &v,
+                if hidden { "" } else { &v },
                 size,
                 |n| ca.size(n),
                 (c, src.cols()),
@@ -2004,6 +2009,8 @@ fn plan_block(
                 let (x, bw, color) = render_format::data_bar_span(bar, w);
                 piece(x, 1.0, bw, h - 2.0, color)
             });
+            // データバーの「値を出さない」（アイコンは残す）
+            let v = if hidden { String::new() } else { v };
             let text = match st.icon {
                 Some(i) => format!("{} {v}", render_format::icon_glyph(i.icon)),
                 None => v,
@@ -2316,6 +2323,7 @@ mod tests {
             color: 0x638ec6,
             negative_color: 0xff0000,
             axis: 0.0,
+            show_value: true,
         };
         let src = T::new(1, 1, &[(0, 30.0)], &[])
             .val(0, 0, "7")
@@ -2345,6 +2353,23 @@ mod tests {
         assert!(c.style.wrap);
         assert_eq!((c.line_h, c.text_top), (12.0 * 1.3, 30.0 - 12.0 * 1.3));
         assert_eq!(c.text, format!("{} 7", render_format::icon_glyph(0)));
+        let hidden = ppew_sml::DataBarFmt {
+            show_value: false,
+            ..bar
+        };
+        let src = T::new(1, 2, &[], &[])
+            .val(0, 0, "abcdefghijklmnop")
+            .style(0, 0, |s| s.data_bar = Some(hidden));
+        let p = plan_grid(
+            &src,
+            &GridState::new(),
+            (0, 0),
+            rect(0, 0, 0, 0),
+            (HDR_W + 128.0, HDR_H + 20.0),
+        );
+        // 値は出さず、右の空のセルへも広がらない。バーは残る
+        let c = &p.cells[0];
+        assert_eq!((c.text.as_str(), c.w, c.bar.is_some()), ("", 64.0, true));
     }
 
     #[test]

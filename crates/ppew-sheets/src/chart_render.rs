@@ -9,8 +9,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ppew_core::chart::chart_display_list;
-use ppew_core::display_list::{DisplayList, Size};
+use ppew_core::display_list::{DisplayItem, DisplayList, Paint, Size};
 use ppew_core::layout::{FontSystem, UNSUPPORTED_CHART};
+use ppew_core::model::Color;
 use ppew_sml::{CellAnchor, ChartAnchor, ChartContent, SheetChart};
 
 use crate::grid::{Axis, COL_W, CellSource, Frozen, GridState, HDR_H, HDR_W, ROW_H};
@@ -22,6 +23,17 @@ static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 pub const EMU_PER_PX: f64 = 9525.0;
 /// px → ポイント（グラフの文字は Excel と同じポイントで描く）。
 pub const PT_PER_PX: f32 = 0.75;
+
+/// `ppew_core::chart` が目盛り線に使う色と太さ。`Chart` に目盛り線の有無の欄が無いので、消すときは
+/// 描画命令から抜く（core 側を変えたらこの2つも直す。`gridlines_off_drops_only_the_gridlines` が気づく）。
+const GRID: Color = Color::rgb(0xD9, 0xD9, 0xD9);
+const GRID_W: f32 = 0.75;
+
+fn drop_gridlines(list: &mut DisplayList) {
+    list.items.retain(|i| {
+        !matches!(i, DisplayItem::Stroke { paint: Paint::Solid(c), width, .. } if *c == GRID && *width == GRID_W)
+    });
+}
 
 /// 軸に沿った矩形（px）。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -252,7 +264,12 @@ pub fn build_view(c: SheetChart, ca: &Axis, ra: &Axis, fonts: &mut FontSystem) -
                 height: r.h * PT_PER_PX,
             };
             match chart_display_list(chart, size, fonts) {
-                Some(list) => Body::List(list),
+                Some(mut list) => {
+                    if !c.gridlines {
+                        drop_gridlines(&mut list);
+                    }
+                    Body::List(list)
+                }
                 None => Body::Frame(UNSUPPORTED_CHART.to_string()),
             }
         }
@@ -484,6 +501,7 @@ mod tests {
             anchor: two(cell(1, 1, 0, 0), cell(11, 5, 0, 0)), // 256×200 px
             part: String::new(),
             content: ChartContent::Chart(chart),
+            gridlines: true,
         };
         let mut fonts = FontSystem::bundled_only();
         let v = build_view(c, &ca, &ra, &mut fonts);
@@ -496,11 +514,44 @@ mod tests {
             anchor: two(cell(1, 1, 0, 0), cell(2, 2, 0, 0)),
             part: String::new(),
             content: ChartContent::Broken,
+            gridlines: false,
         };
         assert!(matches!(
             build_view(broken, &ca, &ra, &mut fonts).body,
             Body::Frame(t) if t == UNSUPPORTED_CHART
         ));
+    }
+
+    #[test]
+    fn gridlines_off_drops_only_the_gridlines() {
+        let ca = Axis::new(10, 64.0, &[]);
+        let ra = Axis::new(10, 20.0, &[]);
+        let mut fonts = FontSystem::bundled_only();
+        let mut strokes = |gridlines| {
+            let c = SheetChart {
+                anchor: two(cell(1, 1, 0, 0), cell(11, 5, 0, 0)),
+                part: String::new(),
+                content: ChartContent::Chart(ppew_core::model::Chart {
+                    kind: ppew_core::model::ChartKind::Bar,
+                    series: vec![ppew_core::model::ChartSeries {
+                        values: vec![Some(1.0), Some(3.0)],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+                gridlines,
+            };
+            let Body::List(list) = build_view(c, &ca, &ra, &mut fonts).body else {
+                panic!("棒グラフは描ける");
+            };
+            list.items
+                .iter()
+                .filter(|i| matches!(i, DisplayItem::Stroke { .. }))
+                .count()
+        };
+        // 消すと分類の軸の線だけが残る。
+        assert!(strokes(true) > 1);
+        assert_eq!(strokes(false), 1);
     }
 
     #[test]

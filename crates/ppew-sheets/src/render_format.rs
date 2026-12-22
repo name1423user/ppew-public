@@ -508,6 +508,7 @@ mod tests {
             color: 1,
             negative_color: 2,
             axis,
+            show_value: true,
         };
         assert_eq!(data_bar_span(&bar(0.5, 0.0), 64.0), (0.0, 32.0, 1));
         assert_eq!(data_bar_span(&bar(1.0, 0.0), 64.0), (0.0, 64.0, 1));

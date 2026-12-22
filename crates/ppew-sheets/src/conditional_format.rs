@@ -64,7 +64,10 @@ impl CfKind {
                 percent: false,
                 style,
             },
-            CfKind::DataBar => CfRuleSpec::DataBar { color: BAR_COLOR },
+            CfKind::DataBar => CfRuleSpec::DataBar {
+                color: BAR_COLOR,
+                show_value: true,
+            },
             CfKind::ColorScale => CfRuleSpec::ColorScale {
                 colors: SCALE2.to_vec(),
             },
@@ -206,13 +209,20 @@ impl CfForm {
     /// 色: データバーの色、カラースケールの `i` 番目の色。
     pub fn set_color(&mut self, i: usize, c: u32) {
         match &mut self.spec {
-            CfRuleSpec::DataBar { color } => *color = c,
+            CfRuleSpec::DataBar { color, .. } => *color = c,
             CfRuleSpec::ColorScale { colors } => {
                 if let Some(x) = colors.get_mut(i) {
                     *x = c;
                 }
             }
             _ => {}
+        }
+    }
+
+    /// データバーの「値も出す」を切り替える。
+    pub fn toggle_show_value(&mut self) {
+        if let CfRuleSpec::DataBar { show_value, .. } = &mut self.spec {
+            *show_value = !*show_value;
         }
     }
 
@@ -603,7 +613,15 @@ mod tests {
         f.toggle_flag(CfFlag::Bold);
         assert!(!f.flag(CfFlag::Bold));
         f.set_color(0, 0x00B050);
-        assert_eq!(f.rule(), Ok(CfRuleSpec::DataBar { color: 0x00B050 }));
+        let bar = |show_value| {
+            Ok(CfRuleSpec::DataBar {
+                color: 0x00B050,
+                show_value,
+            })
+        };
+        assert_eq!(f.rule(), bar(true));
+        f.toggle_show_value();
+        assert_eq!(f.rule(), bar(false));
 
         f.set_kind(CfKind::ColorScale);
         f.set_color(1, 0x7030A0);

@@ -407,6 +407,7 @@ impl SheetsApp {
                         ("フィルターの切り替え", Command::ToggleFilter),
                         ("条件付き書式…", Command::OpenRules(false)),
                         ("入力規則…", Command::OpenRules(true)),
+                        ("データの掃除…", Command::CleanData),
                         ("枠を固定", Command::Freeze),
                         ("固定を解除", Command::Unfreeze),
                     ]

@@ -46,6 +46,7 @@ mod chart_render {
             anchor,
             part,
             content,
+            gridlines: false,
         }
     }
 

@@ -87,6 +87,13 @@ pub enum Edit {
         col: i32,
         text: String,
     },
+    /// データの掃除（`Workbook::apply_clean`）: セルに入力してから行を削除する。1歩で元に戻す。
+    /// `delete_rows` は削除する行（入力する前の番号）。
+    Clean {
+        sheet: u32,
+        cells: Vec<(i32, i32, String)>,
+        delete_rows: Vec<i32>,
+    },
     /// 同じシートの複数のセルに入力する（1歩で元に戻す。Delete の範囲・貼り付けなど）。
     /// 1つでも弾かれたら何も変えない。空文字は空のセル。
     SetInputs {
@@ -251,6 +258,12 @@ pub enum Edit {
         cols: Vec<AxisField>,
         pages: Vec<PageField>,
         data: Vec<DataField>,
+    },
+    /// ピボットの総計の行と列（`rowGrandTotals`・`colGrandTotals`）をまとめて出す・消す。
+    SetPivotGrandTotals {
+        sheet: u32,
+        index: usize,
+        show: bool,
     },
     /// シート `source_sheet` の範囲 `source`（1行目が見出し）からピボットテーブルを新しく作り、
     /// `dest` に置く。行・列・フィルター・値の決まりは `SetPivotFields` と同じ。新しいシートに置くときは
@@ -760,6 +773,13 @@ impl Workbook {
             Some(self.run_sheet(edit))
         } else if edit.pivot_sheet().is_some() {
             Some(self.run_pivot_sheet(edit))
+        } else if let Edit::Clean {
+            sheet,
+            cells,
+            delete_rows,
+        } = edit
+        {
+            Some(self.run_clean(*sheet, cells, delete_rows))
         } else {
             None
         }
@@ -782,6 +802,7 @@ impl Workbook {
             Edit::DeleteSheet { sheet } | Edit::RenameSheet { sheet, .. } => sheet,
             Edit::MoveSheet { sheet, .. } if undone => sheet,
             Edit::MoveSheet { to, .. } => to,
+            Edit::Clean { sheet, .. } => sheet,
             _ => edit.structure().map_or(0, |st| st.sheet),
         };
         Applied {
@@ -913,12 +934,64 @@ impl Workbook {
         }))
     }
 
+    #[cfg(test)]
+    pub(crate) fn history_len(&self) -> usize {
+        self.history.undo.len()
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.history.undo.is_empty()
     }
 
     pub fn can_redo(&self) -> bool {
         !self.history.redo.is_empty()
+    }
+
+    /// 入力と行の削除をまとめて当てる。どれかが断られたら全部戻す。
+    // shortcut: 削除する行のかたまりごとにブック全体を控える（`run_structure`）。かたまりが
+    // 何百もあって遅ければ、まとめて削除する形にする。
+    fn run_clean(
+        &mut self,
+        sheet: u32,
+        cells: &[(i32, i32, String)],
+        delete_rows: &[i32],
+    ) -> Result<StructSnap, String> {
+        let snap = self.whole_snap();
+        let rows: BTreeSet<i32> = delete_rows.iter().copied().collect();
+        let mut r = self
+            .run(&Edit::SetInputs {
+                sheet,
+                cells: cells.to_vec(),
+            })
+            .map(|_| ());
+        // 下から消すので、上の行の番号は変わらない。続いた行はまとめて消す
+        let mut it = rows.into_iter().rev().peekable();
+        while r.is_ok() {
+            let Some(mut at) = it.next() else {
+                break;
+            };
+            let mut count = 1;
+            while it.next_if_eq(&(at - 1)).is_some() {
+                at -= 1;
+                count += 1;
+            }
+            r = self
+                .run_structure(Structure {
+                    sheet,
+                    cols: false,
+                    insert: false,
+                    at,
+                    count,
+                })
+                .map(|_| ());
+        }
+        match r {
+            Ok(()) => Ok(snap),
+            Err(e) => {
+                self.restore_structure(&snap)?;
+                Err(e)
+            }
+        }
     }
 
     /// 操作を適用し、変える前の各セルを返す。途中で失敗したら変えたセルを戻し、何も変えない。
@@ -978,7 +1051,10 @@ impl Workbook {
             Edit::AddValidation { .. }
             | Edit::UpdateValidation { .. }
             | Edit::DeleteValidation { .. } => return self.run_validation(edit),
-            Edit::RefreshPivot { .. } | Edit::SetPivotFields { .. } | Edit::AddPivot { .. } => {
+            Edit::RefreshPivot { .. }
+            | Edit::SetPivotFields { .. }
+            | Edit::SetPivotGrandTotals { .. }
+            | Edit::AddPivot { .. } => {
                 return self.run_pivot(edit);
             }
             Edit::AddChart { .. }
@@ -992,7 +1068,8 @@ impl Workbook {
             | Edit::AddSheet { .. }
             | Edit::DeleteSheet { .. }
             | Edit::RenameSheet { .. }
-            | Edit::MoveSheet { .. } => {
+            | Edit::MoveSheet { .. }
+            | Edit::Clean { .. } => {
                 return Err("行・列・シートの操作はここでは扱えません".to_string());
             }
         };

@@ -48,6 +48,8 @@ pub struct EncodingPick {
     pub choice: usize,
     /// 読めない文字を U+FFFD に置き換える（置き換えたら上書きしない。D-065）。
     pub replace: bool,
+    /// 区切り。None は先頭の行から判定する。
+    pub delimiter: Option<u8>,
     /// 選んだ設定でも読めなかった。
     pub failed: bool,
 }
@@ -56,7 +58,7 @@ impl EncodingPick {
     pub fn options(&self) -> CsvOptions {
         CsvOptions {
             encoding: CsvEncoding::ALL.get(self.choice).copied(),
-            delimiter: None,
+            delimiter: self.delimiter,
             replace_invalid: self.replace,
         }
     }
@@ -82,6 +84,14 @@ impl EncodingPick {
         };
     }
 }
+
+/// 読み込みの画面で選べる区切り（値・ボタンの id・名前）。
+pub const DELIMITERS: [(Option<u8>, &str, &str); 4] = [
+    (None, "csv-delim-auto", "自動"),
+    (Some(b','), "csv-delim-comma", "カンマ"),
+    (Some(b';'), "csv-delim-semicolon", "セミコロン"),
+    (Some(b'\t'), "csv-delim-tab", "タブ"),
+];
 
 /// 起動画面と文字コードを選ぶ欄のキー（画面の入れ物で受ける。ボタンの Enter・Space は GPUI がボタンに渡す）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
