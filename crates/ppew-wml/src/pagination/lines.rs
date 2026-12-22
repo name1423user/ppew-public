@@ -147,6 +147,43 @@ pub struct ParaLines {
     pub break_after: Vec<usize>,
 }
 
+/// 本文が避けて流れる四角い図（pt）。上下は段落の文字の上端から、左右は段の左端から。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Float {
+    pub top: f32,
+    pub bottom: f32,
+    pub left: f32,
+    pub right: f32,
+}
+
+/// 図と文字の間（Word の既定 114300 EMU）。
+const FLOAT_GAP: f32 = 9.0;
+/// 図の横にこれより狭い所しか残らなければ、避けずに全幅で置く。
+const MIN_BESIDE: f32 = 36.0;
+
+/// 上端が `y` の行の（左へのずれ, 使える幅）。図にかかる行は、左右の広い方に置く。
+/// shortcut: 両側への回り込み（`wrapText="bothSides"`）と輪郭に沿う回り込みはせず、外接の四角で片側に流す。
+/// 行の高さは字の大きさの 1.45 倍と見積もる。
+fn line_room(float: &Float, y: f32, size: f32, width: f32, fmt: &ParaFormat) -> (f32, f32) {
+    let full = (0.0, (width - fmt.indent_left - fmt.indent_right).max(1.0));
+    if y >= float.bottom || y + size * 1.45 <= float.top {
+        return full;
+    }
+    let (from, to) = (fmt.indent_left, width - fmt.indent_right);
+    let left = (from, to.min(float.left - FLOAT_GAP));
+    let right = (from.max(float.right + FLOAT_GAP), to);
+    let (a, b) = if left.1 - left.0 >= right.1 - right.0 {
+        left
+    } else {
+        right
+    };
+    if b - a < MIN_BESIDE {
+        full
+    } else {
+        (a - from, b - a)
+    }
+}
+
 /// ランをつなげた文字を `size_pt` で `width_pt` の幅に折り返す。
 /// 日本語の禁則は parley（UAX#14）の `LineBreak::Strict` に任せる（行頭禁止・行末禁止。ぶら下げは無し）。
 pub fn layout_runs(
@@ -156,7 +193,7 @@ pub fn layout_runs(
     width_pt: f32,
     fmt: &ParaFormat,
 ) -> ParaLines {
-    layout(fonts, runs, size_pt, width_pt, fmt, false).0
+    layout(fonts, runs, size_pt, width_pt, fmt, None, false).0
 }
 
 /// 配置済みのグリフ 1 まとまり（同じ書式）。位置は行の左端・ベースラインからの相対。
@@ -201,7 +238,19 @@ pub fn layout_glyphs(
     width_pt: f32,
     fmt: &ParaFormat,
 ) -> GlyphLayout {
-    let (para, lines) = layout(fonts, runs, size_pt, width_pt, fmt, true);
+    layout_glyphs_around(fonts, runs, size_pt, width_pt, fmt, None)
+}
+
+/// `layout_glyphs` の、図を避けて行を狭める版（四角・外周の回り込み）。
+pub fn layout_glyphs_around(
+    fonts: &mut Fonts,
+    runs: &[Run],
+    size_pt: f32,
+    width_pt: f32,
+    fmt: &ParaFormat,
+    float: Option<&Float>,
+) -> GlyphLayout {
+    let (para, lines) = layout(fonts, runs, size_pt, width_pt, fmt, float, true);
     GlyphLayout { para, lines }
 }
 
@@ -217,6 +266,7 @@ fn layout(
     size_pt: f32,
     width_pt: f32,
     fmt: &ParaFormat,
+    float: Option<&Float>,
     want_glyphs: bool,
 ) -> (ParaLines, Vec<LineGlyphs>) {
     let text: String = runs.iter().map(|r| r.text.as_str()).collect();
@@ -260,7 +310,31 @@ fn layout(
     let mut layout = b.build(&broken);
     layout.set_text_indent(fmt.first_line, IndentOptions::default());
     let avail = (width_pt - fmt.indent_left - fmt.indent_right).max(1.0);
-    layout.break_all_lines(Some(avail));
+    let spaced = |natural: f32| match fmt.line_spacing {
+        LineSpacing::Auto(m) => natural * m,
+        LineSpacing::Exact(v) => v,
+        LineSpacing::AtLeast(v) => natural.max(v),
+    };
+    // 図を避ける行の（左へのずれ, 幅）。
+    let mut rooms = vec![];
+    if let Some(float) = float {
+        let mut breaker = layout.break_lines();
+        breaker.state_mut().set_layout_max_advance(avail);
+        let mut y = 0.0;
+        loop {
+            let room = line_room(float, y, size_pt, width_pt, fmt);
+            breaker.state_mut().set_line_max_advance(room.1);
+            let top = breaker.committed_y();
+            if breaker.break_next().is_none() {
+                break;
+            }
+            y += spaced((breaker.committed_y() - top) as f32);
+            rooms.push(room);
+        }
+        breaker.finish();
+    } else {
+        layout.break_all_lines(Some(avail));
+    }
     let mut out = ParaLines {
         fmt: fmt.clone(),
         heights: vec![],
@@ -270,11 +344,7 @@ fn layout(
     let mut glyph_lines = vec![];
     for (i, line) in layout.lines().enumerate() {
         let natural = line.metrics().line_height;
-        out.heights.push(match fmt.line_spacing {
-            LineSpacing::Auto(m) => natural * m,
-            LineSpacing::Exact(v) => v,
-            LineSpacing::AtLeast(v) => natural.max(v),
-        });
+        out.heights.push(spaced(natural));
         let r = line.text_range();
         if text[r.clone()].contains('\u{c}') {
             out.break_after.push(i);
@@ -285,7 +355,11 @@ fn layout(
             let line_text = &text[out.ranges[i].clone()];
             let last = i + 1 == layout.len() || line_text.ends_with(['\n', '\u{c}']);
             let indent = if i == 0 { fmt.first_line } else { 0.0 };
-            align_line(&mut lg, fmt.align, avail, indent, last);
+            let (dx, room) = rooms.get(i).copied().unwrap_or((0.0, avail));
+            align_line(&mut lg, fmt.align, room, indent, last);
+            for g in lg.runs.iter_mut().flat_map(|r| &mut r.glyphs) {
+                g.x += dx;
+            }
             glyph_lines.push(lg);
         }
     }

@@ -582,3 +582,61 @@ fn vertical_lines_flow_right_to_left_and_wrap_at_page_height() {
     assert_eq!(xs.len(), 2);
     assert!(xs[1] < xs[0]);
 }
+
+#[test]
+fn pagination_match_square_wrap_narrows_lines_beside_the_figure() {
+    use ppew_wml::model::{Block as B, Document, Image, ImagePlacement, Paragraph, Run, Source};
+    use ppew_wml::page_display::layout_body;
+    let para = |n: usize| {
+        B::Paragraph(Paragraph {
+            runs: vec![Run {
+                text: "あ".repeat(n),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+    };
+    // 図の左端の x（pt）を指定して、(行の文字数, 行の最初の字の x) を段落ごとに返す。
+    let lay = |wrap: Wrap, x: i64| {
+        let mut d = Document::new_blank();
+        d.body = vec![para(100), para(100)];
+        d.images = vec![Image {
+            rel_id: None,
+            wrap,
+            size: Some((200 * 12700, 40 * 12700)),
+            offset: Some((x * 12700, 0)),
+            part: None,
+            placement: ImagePlacement::Floating,
+            source: Source::default(),
+        }];
+        let B::Paragraph(p) = &mut d.body[0] else {
+            panic!("paragraph")
+        };
+        p.images = vec![0];
+        let body = layout_body(&d);
+        let lines = |i: usize| -> Vec<(usize, f32)> {
+            let gl = body.glyphs[i].as_ref().unwrap();
+            let chars = gl.para.ranges.iter().map(|r| r.len() / 3);
+            chars
+                .zip(&gl.lines)
+                .map(|(n, l)| (n, l.runs[0].glyphs[0].x))
+                .collect()
+        };
+        (lines(0), lines(1))
+    };
+    let (plain, _) = lay(Wrap::Behind, 0);
+    let (full, _) = plain[0];
+    // 左の図: 右側に寄せる。
+    let (a, b) = lay(Wrap::Square, 0);
+    assert!(a[0].0 < full, "{a:?}");
+    assert_eq!(a[0].1, 209.0, "{a:?}");
+    // 図より下の行は元の幅。
+    assert_eq!(*a.last().unwrap(), (a.last().unwrap().0, 0.0));
+    assert_eq!(b[0], (full, 0.0));
+    // 右の図: 左側に残す（ずれは無い）。
+    let (c, _) = lay(Wrap::Tight, 250);
+    assert!(c[0].0 < full && c[0].1 == 0.0, "{c:?}");
+    // 左が狭ければ広い右側へ。
+    let (d, _) = lay(Wrap::Square, 20);
+    assert_eq!(d[0].1, 229.0, "{d:?}");
+}

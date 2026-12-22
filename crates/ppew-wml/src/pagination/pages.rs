@@ -84,7 +84,7 @@ fn first_height(b: Option<&Block>) -> f32 {
 }
 
 /// `page_h` は本文の高さ（pt）。ページごとの置き場所を返す。
-/// shortcut: 図の回り込み・`keep_next` の連鎖（2段以上）・脚注の次ページへの続き・脚注の区切り線の高さは未対応。
+/// shortcut: `keep_next` の連鎖（2段以上）・脚注の次ページへの続き・脚注の区切り線の高さは未対応。
 pub fn paginate(blocks: &[Block], page_h: f32) -> Vec<Page> {
     paginate_with_notes(blocks, &[], page_h)
 }
@@ -119,7 +119,7 @@ fn run(blocks: &[Block], notes: &[Note], page_h: f32, from: usize, soft_top: boo
 
 /// 図の折り返し（WR-M2-7b）を高さを持つブロックにする。行内・上下は本文の流れの中で `height`（pt）を取り、
 /// 前面・背面は流れに影響しない（`None`）。1 行の表と同じ扱い（行の途中では分けない）。
-/// shortcut: 四角・外周・内側は本来は本文が図の横に回り込む（行幅を狭める）が、まだ流れに影響させない（`None`）。
+/// 四角・外周・内側も高さは取らず、行を狭めて避ける（`Float`）。
 pub fn figure_block(wrap: &crate::model::Wrap, height: f32) -> Option<Block> {
     use crate::model::Wrap;
     matches!(wrap, Wrap::Inline | Wrap::TopAndBottom).then(|| {

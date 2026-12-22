@@ -22,8 +22,9 @@ use crate::model::{
 };
 use crate::notes::display_numbers;
 use crate::pagination::{
-    Block, Fonts, GlyphLayout, LaidPage, LineGlyphs, Note, Page, ParaFormat, Placement,
-    SectionFlow, face_data, figure_block, layout_glyphs, paginate_sections, parse_color,
+    Block, Float, Fonts, GlyphLayout, LaidPage, LineGlyphs, Note, Page, ParaFormat, Placement,
+    SectionFlow, face_data, figure_block, layout_glyphs, layout_glyphs_around, paginate_sections,
+    parse_color,
 };
 use crate::revisions::{RevisionView, SegKind, view_chars, view_runs};
 
@@ -324,6 +325,9 @@ fn layout_pass(
     let (mut notes, mut note_glyphs, mut note_marks) = (vec![], vec![], vec![]);
     let mut endnotes = vec![];
     let mut numbers = display_numbers(doc).into_iter();
+    // 回り込む図。上下は次に置く段落の始まりから、と（その節）。
+    // shortcut: 図は同時に1つ。改ページで図と別のページになった続きの段落も狭くなる。縦書き・表・脚注は避けない。
+    let mut float: Option<(Float, usize)> = None;
     for (body_index, (b, (number, cell_numbers))) in doc
         .body
         .iter()
@@ -362,7 +366,32 @@ fn layout_pass(
                 }
                 let runs = faced(doc, st.as_ref(), runs);
                 let label = para_label(&mut fonts, p, st.as_ref(), &runs, size, number, &mut fmt);
-                let mut l = layout_glyphs(&mut fonts, &runs, size, line_len, &fmt);
+                if fmt.page_break_before {
+                    float = None;
+                }
+                float = float.filter(|f| f.1 == section);
+                for fig in figures(doc, p) {
+                    if vertical || !matches!(fig.wrap, Wrap::Square | Wrap::Tight | Wrap::Through) {
+                        continue;
+                    }
+                    let (x, y) = figure_at(&fig, false, &fmt, line_len);
+                    let (s, top) = (fig.pt(), y + fmt.space_before);
+                    let f = Float {
+                        top,
+                        bottom: top + s.height,
+                        left: x,
+                        right: x + s.width,
+                    };
+                    float = Some((f, section));
+                }
+                let around = float.map(|(f, _)| Float {
+                    top: f.top - fmt.space_before,
+                    bottom: f.bottom - fmt.space_before,
+                    ..f
+                });
+                let mut l =
+                    layout_glyphs_around(&mut fonts, &runs, size, line_len, &fmt, around.as_ref());
+                let mut used = para_height(&l);
                 let mut offset = 0;
                 for r in &p.runs {
                     offset += r.text.chars().count();
@@ -423,18 +452,25 @@ fn layout_pass(
                             x,
                             y,
                             size,
-                            // 回り込みは未対応なので、文字が読めるよう後ろに描く。
+                            // 前面のほかは、文字が読めるよう後ろに描く。
                             behind: !matches!(fig.wrap, Wrap::InFront) && flow.is_none(),
                         });
                     }
                     if let Some(fb) = flow {
+                        used += size.height;
                         blocks.push(fb);
                         glyphs.push(None);
                         marks.push(None);
                     }
                 }
+                float = float.and_then(|(mut f, s)| {
+                    f.top -= used;
+                    f.bottom -= used;
+                    (f.bottom > 0.0).then_some((f, s))
+                });
             }
             DocBlock::Table(t) => {
+                float = None;
                 let mut tg = layout_table(&mut fonts, doc, t, &cell_numbers, line_len, view);
                 tg.body_index = body_index;
                 blocks.push(Block::Table(
@@ -767,12 +803,9 @@ fn faced<'a>(doc: &Document, st: Option<&Style>, runs: Cow<'a, [Run]>) -> Cow<'a
     };
     let bold = st.and_then(|s| s.bold) == Some(true);
     let italic = st.and_then(|s| s.italic) == Some(true);
-    if runs
-        .iter()
-        .all(|r| {
-            of(r) == r.face && (r.bold || !bold) && (r.italic || !italic) && r.md_link.is_none()
-        })
-    {
+    if runs.iter().all(|r| {
+        of(r) == r.face && (r.bold || !bold) && (r.italic || !italic) && r.md_link.is_none()
+    }) {
         return runs;
     }
     let mut runs = runs.into_owned();
@@ -782,7 +815,11 @@ fn faced<'a>(doc: &Document, st: Option<&Style>, runs: Cow<'a, [Run]>) -> Cow<'a
         r.italic |= italic;
         // Markdown のリンクは色と下線。画像は取りに行かず（AC-028）、代わりの文字を灰色にする（枠は線で描く）。
         if let Some(link) = &r.md_link {
-            let color = if link.image { IMAGE_ALT_COLOR } else { LINK_COLOR };
+            let color = if link.image {
+                IMAGE_ALT_COLOR
+            } else {
+                LINK_COLOR
+            };
             r.color.get_or_insert_with(|| color.into());
             r.underline |= !link.image;
         }
