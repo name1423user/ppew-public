@@ -3,6 +3,7 @@
 //! 単位は pt、原点はページの左上。
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -118,8 +119,6 @@ struct TableGlyphs {
 struct CellGlyphs {
     /// `TableRow::cells` の添字（結合で隠れるセルは並びに無い）。
     index: usize,
-    /// 結合の先頭のセル（行, 添字）。結合していなければ自分。
-    head: (usize, usize),
     /// 段の左端からの位置と幅。
     x: f32,
     width: f32,
@@ -539,8 +538,7 @@ fn para_height(gl: &GlyphLayout) -> f32 {
 
 /// 列の幅は編集で決めた値、無ければ等分。行の高さはセルの中身から決める。
 /// 罫線は指定が無ければ 0.5pt の黒（表スタイルは読み込んでいない）。
-/// shortcut: 読み込んだ表の列幅・横の結合はモデルに無いので、行ごとにセル数で等分する。
-/// 入れ子の表・セルの中の番号と画像は描かない。
+/// shortcut: 入れ子の表・セルの中の番号と画像は描かない。
 fn layout_table(
     fonts: &mut Fonts,
     doc: &Document,
@@ -549,34 +547,28 @@ fn layout_table(
     view: RevisionView,
 ) -> TableGlyphs {
     let l = &t.layout;
-    let ncols = t.rows.iter().map(|r| r.cells.len()).max().unwrap_or(0);
+    let ncols = t.cols();
+    let w: Vec<f32> = (0..ncols)
+        .map(|c| {
+            l.col_widths
+                .get(c)
+                .copied()
+                .flatten()
+                .map_or(width / ncols as f32, |t| t as f32 / 20.0)
+        })
+        .collect();
+    let merges = t.merge_map();
+    let fills: HashMap<_, _> = l.fills.iter().map(|f| ((f.0, f.1), &f.2)).collect();
     let mut rows = vec![];
     for (ri, row) in t.rows.iter().enumerate() {
-        let n = if l.col_widths.is_empty() && l.merges.is_empty() {
-            row.cells.len()
-        } else {
-            ncols
-        };
-        let w: Vec<f32> = (0..n)
-            .map(|c| {
-                l.col_widths
-                    .get(c)
-                    .copied()
-                    .flatten()
-                    .map_or(width / n as f32, |t| t as f32 / 20.0)
-            })
-            .collect();
         let mut cells = vec![];
         let mut x = 0.0;
         for (ci, cell) in row.cells.iter().enumerate() {
             let cx = x;
             x += w.get(ci).copied().unwrap_or(0.0);
-            let merge = l.merges.iter().find(|m| {
-                (m.row..m.row + m.row_span).contains(&ri)
-                    && (m.col..m.col + m.col_span).contains(&ci)
-            });
-            if merge.is_some_and(|m| (m.row, m.col) != (ri, ci)) {
-                continue; // 結合で隠れるセル
+            let merge = merges.get(&(ri, ci));
+            if ci < row.grid_before || merge.is_some_and(|m| (m.row, m.col) != (ri, ci)) {
+                continue; // 行の前の空きと、結合で隠れるセル
             }
             let (row_span, col_span) = merge.map_or((1, 1), |m| (m.row_span, m.col_span));
             let width: f32 = w.iter().skip(ci).take(col_span).sum();
@@ -597,14 +589,9 @@ fn layout_table(
                     })
                 })
                 .collect();
-            let fill = l
-                .fills
-                .iter()
-                .find(|f| (f.0, f.1) == (ri, ci))
-                .and_then(|f| parse_color(&f.2));
+            let fill = fills.get(&(ri, ci)).and_then(|f| parse_color(f));
             cells.push(CellGlyphs {
                 index: ci,
-                head: t.merge_head(ri, ci),
                 x: cx,
                 width,
                 row_span,
@@ -845,14 +832,13 @@ pub struct CellRect {
 
 /// このページの表のセル（クリックの当たりと選択の枠に使う）。位置は `page_display` が描くのと同じ。
 /// 結合したセルは、続きの部分もすべて先頭のセルの番号で返す（同じ番号の四角形が複数になる）。
-/// shortcut: 読み込んだ縦結合は1つの枠にせず、行ごとの四角形のまま描く。列の幅を読み込むときに1つにする。
 pub fn page_cells(body: &BodyLayout, laid: &LaidPage) -> Vec<CellRect> {
     page_tables(body, laid)
         .flat_map(|(t, parts)| {
             parts.into_iter().map(|p| CellRect {
                 block: t.body_index,
-                row: p.cell.head.0,
-                cell: p.cell.head.1,
+                row: p.row,
+                cell: p.cell.index,
                 rect: p.rect,
             })
         })

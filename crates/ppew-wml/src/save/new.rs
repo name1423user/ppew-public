@@ -16,16 +16,15 @@ const PKG: &str = "http://schemas.openxmlformats.org/package/2006";
 /// 本文が節の設定だけの .docx。
 fn skeleton(doc: &Document) -> Result<Vec<u8>, SaveError> {
     let (w, h) = crate::new_document::A4_TWIP;
-    let [top, right, bottom, left] = crate::new_document::MARGINS_TWIP;
-    // 距離の指定が無い節は、画面と同じ Word の既定（720）
-    let (head, foot) = doc.sections.first().map_or((851, 992), |s| {
+    // 指定の無い余白と距離は、画面と同じ Word の既定（1440 と 720）
+    let (head, foot) = doc.sections.first().map_or((720, 720), |s| {
         (
             s.header_distance.unwrap_or(720),
             s.footer_distance.unwrap_or(720),
         )
     });
     let sect = format!(
-        "<w:sectPr><w:pgSz w:w=\"{w}\" w:h=\"{h}\"/><w:pgMar w:top=\"{top}\" w:right=\"{right}\" w:bottom=\"{bottom}\" w:left=\"{left}\" w:header=\"{head}\" w:footer=\"{foot}\" w:gutter=\"0\"/><w:cols w:space=\"0\"/></w:sectPr>"
+        "<w:sectPr><w:pgSz w:w=\"{w}\" w:h=\"{h}\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"{head}\" w:footer=\"{foot}\" w:gutter=\"0\"/><w:cols w:space=\"0\"/></w:sectPr>"
     );
     let font = doc.fonts.iter().next().map_or(String::new(), |f| {
         let f = esc(f);

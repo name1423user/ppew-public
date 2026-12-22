@@ -5,6 +5,7 @@
 //! つないだり割ったりする編集は断る。貼り付けで増えた段落は元のランの `rPr` を引けない。
 
 use super::raw::{Raw, build_kids, esc, parse_raw, splice};
+use super::table::table_xml;
 use crate::edit::char_len;
 use crate::model::*;
 use crate::revisions::{Decisions, mark_key, para_mark_align, resolve_para, restore_format};
@@ -302,7 +303,7 @@ pub(super) fn rpr_inner_run(
     build_kids(xml, old, RPR_ORDER, &groups)
 }
 
-fn wrap(pfx: &str, name: &str, inner: Vec<u8>) -> Vec<u8> {
+pub(super) fn wrap(pfx: &str, name: &str, inner: Vec<u8>) -> Vec<u8> {
     if inner.is_empty() {
         return vec![];
     }
@@ -1394,116 +1395,6 @@ pub(super) fn blocks_xml(
         }
     }
     Ok(out)
-}
-
-/// 表。元と行・セルの並びが同じなら、表・行・セルの開始タグと `tblPr`・`tblGrid`・`trPr`・`tcPr` は元のまま
-/// セルの中身だけ書く。並びが変わった表と新しい表は新しく書く。
-///
-/// shortcut: 並びが変わった表は `tblPr` などの書式を持ち越さず（罫線だけの素の表）、`Other`（セルの
-/// プロパティ以外の理解しない要素）を落とす。行の挿入・削除の操作ができる WR-M3 の表の編集で見直す。
-/// 行の見出し・分割禁止の変更は元の `trPr` のままでは書き換わらない。
-pub(super) fn table_xml(
-    xml: &[u8],
-    pfx: &str,
-    part: &str,
-    t: &Table,
-    orig: Option<(&Table, &Raw)>,
-    decisions: &Decisions,
-) -> Result<Vec<u8>, SaveError> {
-    if t.layout != orig.map(|(o, _)| o.layout.clone()).unwrap_or_default() {
-        return Err(SaveError::Unsupported(
-            "表の幅・結合・罫線・塗りは、まだ保存できません",
-        ));
-    }
-    if let Some((o, raw)) = orig {
-        let trs: Vec<&Raw> = raw.kids.iter().filter(|k| k.name == "tr").collect();
-        let same = !raw.is_empty_el()
-            && t.same_shape(o)
-            && trs.len() == o.rows.len()
-            && o.rows
-                .iter()
-                .zip(&trs)
-                .all(|(r, tr)| tr.kids.iter().filter(|k| k.name == "tc").count() == r.cells.len());
-        if same {
-            let mut reps = vec![];
-            for ((nr, or), tr) in t.rows.iter().zip(&o.rows).zip(&trs) {
-                let tcs = tr.kids.iter().filter(|k| k.name == "tc");
-                for ((now, was), c) in nr.cells.iter().zip(&or.cells).zip(tcs) {
-                    if now == was {
-                        continue;
-                    }
-                    if c.is_empty_el() {
-                        return Err(SaveError::Broken);
-                    }
-                    let cell = blocks_xml(xml, pfx, part, &c.kids, was, now, decisions)?;
-                    reps.push((c.open_end - raw.start..c.close_start - raw.start, cell));
-                }
-            }
-            return Ok(splice(&xml[raw.start..raw.end], reps));
-        }
-    }
-    let cols = t
-        .rows
-        .iter()
-        .map(|r| r.cells.len())
-        .max()
-        .unwrap_or(1)
-        .max(1);
-    let w = 9000 / cols;
-    let mut v = format!(
-        "<{pfx}tbl><{pfx}tblPr><{pfx}tblW {pfx}w=\"0\" {pfx}type=\"auto\"/><{pfx}tblBorders>"
-    )
-    .into_bytes();
-    for side in ["top", "left", "bottom", "right", "insideH", "insideV"] {
-        v.extend(format!("<{pfx}{side} {pfx}val=\"single\" {pfx}sz=\"4\" {pfx}space=\"0\" {pfx}color=\"auto\"/>").into_bytes());
-    }
-    v.extend(format!("</{pfx}tblBorders></{pfx}tblPr><{pfx}tblGrid>").into_bytes());
-    for _ in 0..cols {
-        v.extend(format!("<{pfx}gridCol {pfx}w=\"{w}\"/>").into_bytes());
-    }
-    v.extend(format!("</{pfx}tblGrid>").into_bytes());
-    for r in &t.rows {
-        v.extend(format!("<{pfx}tr>").into_bytes());
-        if r.is_header || r.cant_split {
-            v.extend(format!("<{pfx}trPr>").into_bytes());
-            if r.cant_split {
-                v.extend(format!("<{pfx}cantSplit/>").into_bytes());
-            }
-            if r.is_header {
-                v.extend(format!("<{pfx}tblHeader/>").into_bytes());
-            }
-            v.extend(format!("</{pfx}trPr>").into_bytes());
-        }
-        for cell in &r.cells {
-            v.extend(
-                format!(
-                    "<{pfx}tc><{pfx}tcPr><{pfx}tcW {pfx}w=\"{w}\" {pfx}type=\"dxa\"/></{pfx}tcPr>"
-                )
-                .into_bytes(),
-            );
-            let blocks: Vec<&Block> = cell
-                .iter()
-                .filter(|b| !matches!(b, Block::Other(_)))
-                .collect();
-            for b in &blocks {
-                match b {
-                    Block::Paragraph(p) => {
-                        v.extend(paragraph_xml(xml, pfx, p, None, Siblings::default())?)
-                    }
-                    Block::Table(n) => v.extend(table_xml(xml, pfx, part, n, None, decisions)?),
-                    Block::Other(_) => {}
-                }
-            }
-            // セルは段落で終わらないと Word が開けない
-            if !matches!(blocks.last(), Some(Block::Paragraph(_))) {
-                v.extend(format!("<{pfx}p/>").into_bytes());
-            }
-            v.extend(format!("</{pfx}tc>").into_bytes());
-        }
-        v.extend(format!("</{pfx}tr>").into_bytes());
-    }
-    v.extend(format!("</{pfx}tbl>").into_bytes());
-    Ok(v)
 }
 
 /// `document.xml` の本文を、いまのブロックの並びで書き直す。変えていないブロックは元のバイト列。

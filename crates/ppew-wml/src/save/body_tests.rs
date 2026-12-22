@@ -252,17 +252,16 @@ fn table(rows: &[&[usize]]) -> Table {
             .iter()
             .enumerate()
             .map(|(i, cells)| TableRow {
-                is_header: false,
-                cant_split: false,
                 cells: cells
                     .iter()
                     .map(|&n| vec![Block::Paragraph(para(n, vec![]))])
                     .collect(),
+                cell_from: (0..cells.len()).map(|c| vec![(i, c)]).collect(),
                 source: src(i),
+                ..Default::default()
             })
             .collect(),
         layout: TableLayout::default(),
-        loaded_merges: Default::default(),
         source: src(0),
     }
 }
@@ -274,23 +273,34 @@ fn save_table(xml: &str, o: &Table, t: &Table) -> String {
 }
 
 #[test]
-fn table_is_rebuilt_when_its_shape_changes() {
-    let tc = "<w:tc><w:p/></w:tc>";
-    let one = format!("<w:tbl><w:tr>{tc}</w:tr></w:tbl>");
-    let o = table(&[&[0]]);
-    let rebuilt = |xml: &str, t: &Table| save_table(xml, &o, t).contains("tblBorders");
-    assert!(!rebuilt(&one, &o));
-    // 行が増えた
-    assert!(rebuilt(&one, &table(&[&[0], &[0]])));
-    // セルが増えた
-    assert!(rebuilt(&one, &table(&[&[0, 0]])));
-    // 行の元が違う
+fn a_changed_table_keeps_its_own_settings() {
+    let tc = "<w:tc><w:tcPr><w:noWrap/></w:tcPr><w:p/></w:tc>";
+    let head = "<w:tbl><w:tblPr><w:tblStyle w:val=\"S\"/></w:tblPr>";
+    let one = format!("{head}<w:tr w:rsidR=\"1\">{tc}</w:tr></w:tbl>");
+    let mut o = table(&[&[1]]);
+    assert_eq!(save_table(&one, &o, &o), one);
+    // 行を足しても、元の行と表の設定は元のバイト列
+    let mut t = o.clone();
+    t.rows.push(TableRow {
+        cells: vec![vec![]],
+        ..Default::default()
+    });
+    let out = save_table(&one, &o, &t);
+    assert!(
+        out.starts_with(&one[..one.len() - "</w:tbl>".len()]),
+        "{out}"
+    );
+    assert_eq!(out.matches("<w:tr").count(), 2);
+    // 行の元が引けなければ新しい行として書く
     let mut t = o.clone();
     t.rows[0].source = src(5);
-    assert!(rebuilt(&one, &t));
-    // XML のセルの数がモデルと合わない
-    let two = format!("<w:tbl><w:tr>{tc}{tc}</w:tr></w:tbl>");
-    assert!(rebuilt(&two, &o));
+    assert_eq!(save_table(&one, &o, &t).matches("rsidR").count(), 0);
+    // XML のセルの数がモデルと合わなければ断る
+    o.rows[0].cell_from.push(vec![(0, 1)]);
+    o.rows[0].cells.push(vec![]);
+    let raw = parse_raw(one.as_bytes()).unwrap();
+    let dec = Decisions::default();
+    assert!(table_xml(one.as_bytes(), "w:", "doc", &o, Some((&o, &raw)), &dec).is_err());
 }
 
 #[test]

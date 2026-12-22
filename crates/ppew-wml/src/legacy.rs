@@ -211,10 +211,7 @@ impl Cx {
                             ..Default::default()
                         });
                     }
-                    out.push(Block::Table(Table {
-                        rows,
-                        ..Default::default()
-                    }));
+                    out.push(Block::Table(Table::from_uneven(rows)));
                 }
                 Element::List(l) => self.list(l, out, depth),
                 Element::PageBreak => {

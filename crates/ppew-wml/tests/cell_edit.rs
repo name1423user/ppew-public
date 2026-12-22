@@ -534,26 +534,30 @@ fn loaded_vertical_merges_point_to_the_first_cell() {
     let Block::Table(t) = &e.document().body[0] else {
         panic!()
     };
-    let merges: Vec<_> = t.loaded_merges.iter().map(|(a, b)| (*a, *b)).collect();
-    assert_eq!(merges, [((1, 0), (0, 1))]);
+    let m = |row, col, row_span, col_span| CellMerge {
+        row,
+        col,
+        row_span,
+        col_span,
+    };
+    // 上と幅の違う縦の続き（4行目の2つ目）は、つながない
+    assert_eq!(t.layout.merges, [m(0, 1, 2, 1), m(3, 0, 1, 2)]);
     let (b, l) = lay(e.document());
     let heads: Vec<_> = page_cells(&b, &l[0])
         .iter()
         .map(|c| (c.row, c.cell))
         .collect();
-    assert_eq!(
-        heads,
-        [(0, 0), (0, 1), (0, 1), (2, 0), (2, 1), (3, 0), (3, 1)]
-    );
+    assert_eq!(heads, [(0, 0), (0, 1), (2, 0), (2, 1), (3, 0), (3, 2)]);
     let at = |row, cell| CellAt {
         block: 0,
         row,
         cell,
     };
     assert_eq!(
-        e.apply_in_cell(at(1, 0), ins(pos(1, 0), "x")),
+        e.apply_in_cell(at(1, 1), ins(pos(1, 0), "x")),
         Err(EditError::OutOfRange)
     );
+    assert!(e.apply_in_cell(at(1, 0), ins(pos(0, 0), "x")).is_err());
     assert_eq!(e.merge_cells(0, 0, 0, 1, 2), Err(EditError::OutOfRange));
     // 先頭のセルを変えても結合は残る。
     e.apply_in_cell(at(0, 1), ins(pos(1, 1), "!")).unwrap();
@@ -563,19 +567,14 @@ fn loaded_vertical_merges_point_to_the_first_cell() {
         body.matches("vMerge").count()
     );
     assert_eq!(look(&back, at(0, 1)), [[run("頭!", false, false)]]);
-    // 行を足すと保存で結合が無くなるので、対応も外す（元に戻せば戻る）。
+    // 結合の中に行を足すと、結合が伸びて保存でも残る。消せば元の XML に戻る。
     e.insert_row(0, 1).unwrap();
-    let loaded = |e: &Editor| match &e.document().body[0] {
-        Block::Table(t) => t.loaded_merges.len(),
-        _ => 0,
+    let (_, back) = save(&pkg, &e);
+    let Block::Table(t) = &back.body[0] else {
+        panic!()
     };
-    assert_eq!(loaded(&e), 0);
-    assert!(e.undo());
-    assert_eq!(loaded(&e), 1);
-    // 足した行を消して元の並びに戻ると、保存は元の `tcPr` を残すので対応も戻る。
-    e.insert_row(0, 1).unwrap();
+    assert_eq!(t.layout.merges, [m(0, 1, 3, 1), m(4, 0, 1, 2)]);
     e.delete_row(0, 1).unwrap();
-    assert_eq!(loaded(&e), 1);
     assert_eq!(save(&pkg, &e).0, xml);
 }
 
