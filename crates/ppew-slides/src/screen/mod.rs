@@ -346,6 +346,9 @@ impl Render for Viewer {
                 None => div().size_full().child(s.show.clone()),
             };
         }
+        if let (Phase::Ready(_), Some(v)) = (&self.phase, &self.versions) {
+            return div().size_full().child(self.versions_view(v, cx));
+        }
         self.sync_find_layer(cx);
         let (text_overlay, notes_overlay) = match self.text_overlay() {
             Some(t) if t.notes => (None, Some(t)),

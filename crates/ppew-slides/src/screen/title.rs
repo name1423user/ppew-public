@@ -139,6 +139,7 @@ impl Viewer {
             let mut m = menu(&self.over, 340., close)
                 .child(self.command_row(("fl", 0), "新しい資料…", false, Command::New, cx))
                 .child(self.command_row(("fl", 1), "開く…", false, Command::Open, cx))
+                .child(self.command_row(("fl", 9), "前の版をのぞく", false, Command::Versions, cx))
                 .child(menu_sep())
                 .child(
                     text("最近使ったファイル", 11., theme::TEXT_MUTED)

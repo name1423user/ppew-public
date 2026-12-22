@@ -55,6 +55,7 @@ mod panel;
 mod reading;
 mod save;
 mod text;
+mod versions;
 
 enum Phase {
     /// 起動画面（引数なしで起動、または開けなかった）。開けなかったときは理由を上に出す。
@@ -315,6 +316,8 @@ pub struct Viewer {
     reload_ask: bool,
     /// 「捨てて閉じる」を選んだ（終了の直前にも書かない）。
     discarded: bool,
+    /// 開いている「前の版をのぞく」。
+    versions: Option<versions::Versions>,
     /// 自分が最後に書いた形。裏の保存と閉じる前の保存が同時に書かないための鍵も兼ねる。
     written: Arc<Mutex<Option<Stamp>>>,
     /// 予約した自動保存（予約し直すと前のものは捨てる）。
@@ -401,6 +404,7 @@ impl Viewer {
             closing: false,
             reload_ask: false,
             discarded: false,
+            versions: None,
             written: Arc::default(),
             autosave_task: None,
             watch_task: None,
@@ -514,6 +518,7 @@ impl Viewer {
         }
         window.focus(&self.focus, cx);
         self.line = None;
+        self.versions = None;
         self.mode = Mode::Edit;
         self.zoom = 1.0;
         self.search = Search::default();
@@ -790,6 +795,10 @@ impl Viewer {
                 }
             }
             cx.stop_propagation();
+            return;
+        }
+        if self.versions.is_some() {
+            self.versions_key(event, window, cx);
             return;
         }
         if self.menu.is_some() {
