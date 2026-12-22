@@ -322,7 +322,7 @@
   - [ ] **WR-M5-4d-3** .rtf・.doc のブロック数の上限が読み終わった後（`rtf.rs`・`legacy.rs`）｜担当 writer-engine
   - [ ] **WR-M5-4d-4** 二乗の処理（`docx/document.rs`・`docx/mod.rs`・`docx/comments.rs`）｜担当 writer-engine
   - [ ] **WR-M5-4d-5** 要素数の上限が部品ごと（`docx/document.rs` の `XmlLimits`）｜担当 writer-engine
-  - [ ] **WR-M5-4d-6** 読み込みが画面スレッドで、panic を捕まえるのは .doc だけ（`ppew-writer/src/main.rs`）｜担当 writer-ui
+  - [x] **WR-M5-4d-6** 読み込みが画面スレッドで、panic を捕まえるのは .doc だけ（`ppew-writer/src/main.rs`）｜担当 writer-ui
   - [ ] **WR-M5-4d-7** `numbering.rs` の start・hanging の桁あふれ、`.markdown` の保存の確認漏れ（`markdown_save::is_md`）、vbaProject の判定が名前だけ（`docx/mod.rs`）｜担当 writer-engine・writer-ui
   - [x] **WR-M5-4d-8** 段落をつなぐと2つ目の記号・図・ブックマークが黙って消える／書式を1つ目のランから取り違える: 移したランは元の段落を引き、なくなる段落に書けない中身があれば保存を断る（`edit.rs`・`save/body.rs`）｜担当 writer-engine
 - [ ] **WR-M5-5** T04-b AC-001〜033 の判定（grader が check.sh を回して PROGRESS・CHECKS に記録）、`docs/WORD_PARITY.md`（SPEC:48）、`/preflight`、MVP の版（G-11=A で真ん中の番号。判定の前に advisor）（PLAN:160-163、SPEC:61）｜担当 grader → lead｜検証 `bash scripts/check.sh`
