@@ -1,4 +1,4 @@
-//! 左の欄（ページ一覧・しおり・検索・添付）と、検索・ページ番号の入力欄。
+//! 左の欄（ページ一覧・しおり・添付）と、検索・ページ番号の入力欄。
 // mutants: untested — GPUI の要素の組み立て（決まりは各モジュールでテスト済み）
 
 use gpui::{
@@ -12,7 +12,7 @@ use ppew_ui::{button, side, theme};
 use super::{APP, input_frame, note};
 use crate::navigation::OutlineState;
 use crate::ui_layout::{self, LeftTab};
-use crate::{Field, PdfApp, attachments_ui, search_ui};
+use crate::{Field, PdfApp, attachments_ui};
 
 /// 左の欄の幅（docs/UI-DESIGN.md の Writer と同じ）。
 pub(crate) const LEFT_W: f32 = ui_layout::LEFT_W;
@@ -40,7 +40,6 @@ impl PdfApp {
         let body = match tab {
             LeftTab::Pages => self.pages_list(body, cx),
             LeftTab::Outline => self.outline_list(body, cx),
-            LeftTab::Search => self.search_list(body, cx),
             LeftTab::Attachments => self.attachments_list(body, cx),
         };
         menu_bar(
@@ -168,53 +167,9 @@ impl PdfApp {
         body
     }
 
-    fn search_list(&self, body: Div, cx: &mut Context<Self>) -> Div {
-        let s = &self.search;
-        let mut body = body
-            .gap(px(8.0))
-            .child(self.text_box(Field::Search, 0, cx))
-            .child(
-                super::row()
-                    .child(
-                        button::normal("search-prev", "前へ", APP)
-                            .on_click(cx.listener(|app, _, _, cx| app.search_step(false, cx))),
-                    )
-                    .child(
-                        button::normal("search-next", "次へ", APP)
-                            .on_click(cx.listener(|app, _, _, cx| app.search_step(true, cx))),
-                    ),
-            )
-            .child(
-                side::toggle("search-case", "大文字と小文字を区別", s.case_sensitive, APP)
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.search.case_sensitive = !app.search.case_sensitive;
-                        app.run_search(cx);
-                    })),
-            )
-            .child(note(s.message()));
-        for i in search_ui::list_window(s.hits.len(), s.current, search_ui::LIST_ROWS) {
-            let h = &s.hits[i];
-            let label = format!(
-                "{}  {}",
-                h.page + 1,
-                h.line.chars().take(40).collect::<String>()
-            );
-            body = body.child(
-                Self::list_row(("hit-row", i), label, 0.0, s.current == Some(i)).on_click(
-                    cx.listener(move |app, _, _, cx| {
-                        app.search.current = Some(i);
-                        app.show_current_hit();
-                        cx.notify();
-                    }),
-                ),
-            );
-        }
-        body
-    }
-
     /// 入力欄。開いている欄には文字とカーソルを出し、打った文字をここで受ける。
     /// 閉じている欄は `idle`（ページ番号なら今のページ）を出し、押すと開く。
-    pub(super) fn text_box(
+    pub(crate) fn text_box(
         &self,
         field: Field,
         idle: usize,

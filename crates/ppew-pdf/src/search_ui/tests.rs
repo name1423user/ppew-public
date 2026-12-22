@@ -138,3 +138,20 @@ fn search_ui_single_hit_step_stays() {
     assert!(s.step(false));
     assert_eq!(s.current, Some(0));
 }
+
+#[test]
+fn search_ui_snippet_cuts_around_hit() {
+    let line = "あいうえおかきくけこ料金表さしすせそたちつてとなにぬねの";
+    let (a, q, b) = snippet(line, 10, 12);
+    assert_eq!((a.as_str(), q.as_str()), ("…うえおかきくけこ", "料金"));
+    assert_eq!(b.chars().count(), 14);
+    assert_eq!(
+        snippet("料金", 0, 2),
+        (String::new(), "料金".into(), String::new())
+    );
+    // 範囲が壊れていても落ちない。
+    assert_eq!(
+        snippet("ab", 9, 1),
+        ("ab".into(), String::new(), String::new())
+    );
+}

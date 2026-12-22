@@ -4,6 +4,8 @@ pub const LEFT_W: f32 = 232.0;
 pub const RIGHT_W: f32 = 273.0;
 /// 中央の上下にある帯の高さ（題名 38・道具 47×2・状態 29）。
 const BARS_H: f32 = 161.0;
+/// 閲覧モード（題名 38・閲覧の帯 43・状態 29）。
+const READER_BARS_H: f32 = 110.0;
 
 pub const START_OPEN: &str = "開く";
 pub const START_OPEN_OTHER: &str = "別のファイルを開く";
@@ -144,17 +146,15 @@ pub enum LeftTab {
     #[default]
     Pages,
     Outline,
-    Search,
     Attachments,
 }
 
 impl LeftTab {
-    pub const ALL: [Self; 4] = [Self::Pages, Self::Outline, Self::Search, Self::Attachments];
+    pub const ALL: [Self; 3] = [Self::Pages, Self::Outline, Self::Attachments];
     pub fn label(self) -> &'static str {
         match self {
             Self::Pages => "ページ一覧",
             Self::Outline => "しおり",
-            Self::Search => "検索",
             Self::Attachments => "添付",
         }
     }
@@ -182,7 +182,7 @@ impl Panels {
         (
             (width - side(self.left_visible(), LEFT_W) - side(self.right_visible(), RIGHT_W))
                 .max(100.0),
-            (height - BARS_H).max(100.0),
+            (height - if self.reader { READER_BARS_H } else { BARS_H }).max(100.0),
         )
     }
 }
@@ -200,6 +200,7 @@ mod tests {
         assert_eq!(p.view(1280.0, 800.0), (775.0, 639.0));
         p.reader = true;
         assert!(p.left_visible() && !p.right_visible());
+        assert_eq!(p.view(1280.0, 800.0), (1048.0, 690.0));
         assert_eq!(p.view(100.0, 100.0), (100.0, 100.0));
     }
 
@@ -280,6 +281,6 @@ mod tests {
     #[test]
     fn ui_layout_left_tabs_listed() {
         assert_eq!(LeftTab::ALL[0], LeftTab::default());
-        assert_eq!(LeftTab::ALL[2].label(), "検索");
+        assert_eq!(LeftTab::ALL[2].label(), "添付");
     }
 }

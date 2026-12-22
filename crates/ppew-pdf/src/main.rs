@@ -132,6 +132,8 @@ struct PdfApp {
     lock: Option<&'static str>,
     /// 暗号化した PDF の権限パスワード。このウィンドウを開いている間だけ持つ（ディスク・ログには出さない。D-137）。
     password: Option<zeroize::Zeroizing<String>>,
+    /// このファイルのパスワードがキーチェーンにある（⌘K から消せる）。
+    saved_password: bool,
     /// 検索欄・ページ番号欄の焦点（Tab で入れる。入力欄のキーはその欄に焦点があるときだけ扱う）。
     search_focus: FocusHandle,
     page_focus: FocusHandle,
@@ -229,6 +231,7 @@ impl PdfApp {
             settings_dir: None,
             lock: None,
             password: None,
+            saved_password: false,
             file_hist: Default::default(),
             file_stepping: false,
             search_focus: cx.focus_handle().tab_stop(true),
@@ -562,6 +565,7 @@ impl PdfApp {
                     }
                     Ok(page_view::Opened::Locked(data)) => {
                         app.field = Field::Password;
+                        app.load_saved_password(cx);
                         State::Locked {
                             data,
                             dialog: Box::new(PasswordDialog::new()),
@@ -703,6 +707,7 @@ impl PdfApp {
 
     /// 次／前の当たりへ。語や設定が変わっていたら先に検索し直す。
     fn search_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.search.open = true;
         if self.search.needs_search() {
             self.run_search(cx);
         } else if self.search.step(forward) {
@@ -713,10 +718,19 @@ impl PdfApp {
 
     fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.form_commit();
-        self.tab = LeftTab::Search;
-        self.panels.left = true;
+        self.search.open = true;
         self.field = Field::Search;
         window.focus(&self.search_focus, cx);
+        cx.notify();
+    }
+
+    /// 検索の箱を閉じる。強調も消す（打った語は残す）。
+    fn close_search(&mut self, cx: &mut Context<Self>) {
+        self.search.open = false;
+        self.search.invalidate();
+        if self.field == Field::Search {
+            self.field = Field::None;
+        }
         cx.notify();
     }
 
@@ -791,19 +805,29 @@ impl PdfApp {
         };
         if let Submit::Attempt(pw) = dialog.submit() {
             let data = Arc::clone(data);
-            cx.spawn(async move |this, cx| {
-                let r = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let r = page_view::document_with_password(data, pw.clone());
-                        (r, pw)
-                    })
-                    .await;
-                let _ = this.update(cx, |app, cx| app.password_done(r.0, r.1, cx));
-            })
-            .detach();
+            self.password_attempt(data, pw, cx);
         }
         cx.notify();
+    }
+
+    /// 裏で開けるか確かめる。
+    fn password_attempt(
+        &mut self,
+        data: Arc<Vec<u8>>,
+        pw: zeroize::Zeroizing<String>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let r = cx
+                .background_executor()
+                .spawn(async move {
+                    let r = page_view::document_with_password(data, pw.clone());
+                    (r, pw)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| app.password_done(r.0, r.1, cx));
+        })
+        .detach();
     }
 
     fn password_done(
@@ -815,9 +839,14 @@ impl PdfApp {
         let State::Locked { dialog, .. } = &mut self.state else {
             return;
         };
+        let (remember, saved) = (dialog.remember(), dialog.is_saved_attempt());
         match result {
             Ok(doc) => {
                 dialog.finish(Ok(()));
+                self.saved_password = saved;
+                if remember && !saved {
+                    self.save_password(&password, cx);
+                }
                 self.password = Some(password);
                 self.base = Some(Arc::clone(&doc.bytes));
                 self.annot = annotate_ui::AnnotState::default();
@@ -827,7 +856,14 @@ impl PdfApp {
                 self.field = Field::None;
                 self.load_outline(cx);
             }
-            Err(e) => dialog.finish(Err(e)),
+            Err(e) => {
+                let stale = saved && matches!(e, ppew_pdfcore::load::PasswordError::Wrong);
+                dialog.finish(Err(e));
+                // 合わなくなった保存は消す（開くたびに失敗させない）。
+                if stale {
+                    self.forget_password(false, cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -1004,6 +1040,7 @@ impl PdfApp {
             return false;
         }
         match event.keystroke.key.as_str() {
+            "escape" if field == Field::Search => self.close_search(cx),
             "escape" => self.field = Field::None,
             "enter" if field == Field::Search => return self.enter_search(shift, cx),
             "enter" => {
@@ -1269,6 +1306,10 @@ impl PdfApp {
                     self.form.active = None;
                 }
                 cx.notify();
+            }
+            (false, "escape") if self.search.open => {
+                self.close_search(cx);
+                window.focus(&self.focus, cx);
             }
             (false, "space" | "enter") if self.form.active.is_some() => {
                 self.form_activate_key(cx);

@@ -5,10 +5,10 @@ use std::path::Path;
 
 use gpui::{AnyElement, Context, ElementInputHandler, SharedString, canvas, div, prelude::*, px};
 use ppew_ui::start::{recent_row, start_screen};
-use ppew_ui::{button, icon, theme};
+use ppew_ui::{button, icon, side, theme};
 
 use super::{APP, button_row, card, caret, error_line, input_frame, note};
-use crate::password_dialog::{self, Phase};
+use crate::password_dialog::{self, Phase, REMEMBER_LABEL};
 use crate::ui_layout::{self, SimpleScreen};
 use crate::{PdfApp, State};
 
@@ -106,6 +106,16 @@ impl PdfApp {
             .child(error_line(SharedString::from(
                 dialog.notice().unwrap_or_default(),
             )))
+            .child(
+                side::toggle("pw-remember", REMEMBER_LABEL, dialog.remember(), APP).on_click(
+                    cx.listener(|app, _, _, cx| {
+                        if let State::Locked { dialog, .. } = &mut app.state {
+                            dialog.toggle_remember();
+                            cx.notify();
+                        }
+                    }),
+                ),
+            )
             .child(
                 button_row()
                     .child(

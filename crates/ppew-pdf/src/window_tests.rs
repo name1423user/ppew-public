@@ -118,3 +118,39 @@ fn window_buttons_say_why_nothing_happened() {
     win.press("page-op-3");
     assert_eq!(win.read(|v| v.annot.status), Some("最後のページです"));
 }
+
+#[test]
+fn window_floating_search_and_reader_bar() {
+    let (mut win, _dir) = opened("find");
+    win.keys("secondary-f");
+    assert!(win.shown("search-field") && win.shown("search-close"));
+    assert!(win.read(|v| !v.panels.left), "左の欄は開かない");
+    win.keys("escape");
+    assert!(!win.shown("search-field") && win.read(|v| !v.search.open));
+    win.press("mode-read");
+    assert!(win.shown("read-find") && win.shown("mode-2"));
+    win.press("read-find");
+    assert!(win.shown("search-field"));
+    win.press("search-close");
+    assert!(!win.shown("search-field"));
+    assert!(!win.shown("signed-badge"));
+}
+
+#[test]
+fn window_password_remember_is_off_until_chosen() {
+    let (mut win, _dir) = opened("remember");
+    win.update(|v, _, cx| {
+        cx.notify();
+        v.state = State::Locked {
+            data: std::sync::Arc::new(Vec::new()),
+            dialog: Box::default(),
+        };
+    });
+    let remember = |v: &PdfApp| match &v.state {
+        State::Locked { dialog, .. } => dialog.remember(),
+        _ => false,
+    };
+    assert!(!win.read(remember));
+    win.press("pw-remember");
+    assert!(win.read(remember));
+}

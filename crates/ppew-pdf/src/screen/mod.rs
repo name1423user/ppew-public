@@ -8,7 +8,9 @@ mod start;
 
 pub(crate) use chrome::tool_icon;
 
-use gpui::{Context, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px, rgba};
+use gpui::{
+    BoxShadow, Context, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px, rgba,
+};
 use ppew_ui::{button, shell, theme};
 
 use crate::ui_layout::SimpleScreen;
@@ -26,6 +28,11 @@ pub(crate) enum ToolTab {
     Page,
     Text,
     Ocr,
+}
+
+/// 浮いた物の影（`ppew_ui::menu` の物と同じ値。あちらは非公開）。
+pub(crate) fn float_shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow::new(px(0.), px(12.), rgba(0x00000080).into()).blur_radius(px(32.))]
 }
 
 /// 文字とカーソル（`before` と `after` の間に縦線）。
@@ -165,13 +172,22 @@ impl Render for PdfApp {
         if self.panels.left_visible() {
             body = body.child(self.left_panel(cx));
         }
-        body = body.child(self.page_area(layout, cx));
+        body = body.child(
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .child(self.page_area(layout, cx))
+                .children(self.search_box_view(cx)),
+        );
         if self.panels.right_visible() {
             body = body.child(self.right_panel(cx));
         }
         root.child(self.title_bar(cx))
             .children((!self.panels.reader).then(|| self.tool_bar(cx)))
             .children((!self.panels.reader).then(|| self.sub_bar(width, cx)))
+            .children(self.panels.reader.then(|| self.reader_bar(cx)))
             .children(self.notice_bars(cx))
             .child(body)
             .child(self.status_bar(cx))
