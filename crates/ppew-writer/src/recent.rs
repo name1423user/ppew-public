@@ -11,16 +11,28 @@ fn app_dir() -> Option<PathBuf> {
 }
 
 /// 設定フォルダを決める環境変数。テストでは利用者の本物のフォルダに触らず、テストごとの一時フォルダにする。
+#[cfg(not(test))]
 pub(crate) fn env(key: &str) -> Option<std::ffi::OsString> {
-    if cfg!(test) {
-        let name = format!(
+    std::env::var_os(key)
+}
+
+#[cfg(test)]
+pub(crate) fn env(_: &str) -> Option<std::ffi::OsString> {
+    /// テストのスレッドが終わると消える。
+    struct Home(PathBuf);
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    thread_local! {
+        static HOME: Home = Home(std::env::temp_dir().join(format!(
             "ppew-writer-home-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
-        );
-        return Some(std::env::temp_dir().join(name).into());
+        )));
     }
-    std::env::var_os(key)
+    HOME.with(|h| Some(h.0.clone().into()))
 }
 
 /// `var` は環境変数の引き方（テストで差し替える）。

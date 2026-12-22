@@ -34,10 +34,6 @@ pub(crate) struct Desk {
 impl Drop for Desk {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
-        // このテストの設定フォルダ（控えなど）。
-        if let Some(home) = crate::recent::env("HOME") {
-            let _ = std::fs::remove_dir_all(home);
-        }
     }
 }
 
