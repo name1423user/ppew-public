@@ -572,6 +572,11 @@ fn loaded_vertical_merges_point_to_the_first_cell() {
     assert_eq!(loaded(&e), 0);
     assert!(e.undo());
     assert_eq!(loaded(&e), 1);
+    // 足した行を消して元の並びに戻ると、保存は元の `tcPr` を残すので対応も戻る。
+    e.insert_row(0, 1).unwrap();
+    e.delete_row(0, 1).unwrap();
+    assert_eq!(loaded(&e), 1);
+    assert_eq!(save(&pkg, &e).0, xml);
 }
 
 /// セルの中の下線・取り消し線と、変更履歴の線も描く。

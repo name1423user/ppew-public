@@ -23,6 +23,11 @@ impl Editor {
     ) -> Result<(), EditError> {
         let mut t = table(self.document(), block)?.clone();
         f(&mut t)?;
+        // 読み込んだ縦結合は、保存が元の `tcPr` を残す間だけ生きている
+        t.loaded_merges = match self.original_body().get(t.source.index) {
+            Some(Block::Table(o)) if t.same_shape(o) => o.loaded_merges.clone(),
+            _ => Default::default(),
+        };
         self.run(Step::Body(block, 1, vec![Block::Table(t)]))
     }
 
@@ -56,7 +61,6 @@ impl Editor {
                 ..Default::default()
             };
             t.rows.insert(at, row);
-            t.loaded_merges.clear();
             let l = &mut t.layout;
             for m in &mut l.merges {
                 if m.row >= at {
@@ -81,7 +85,6 @@ impl Editor {
                 return Err(EditError::OutOfRange);
             }
             t.rows.remove(row);
-            t.loaded_merges.clear();
             let l = &mut t.layout;
             l.fills.retain(|f| f.0 != row);
             for f in &mut l.fills {
@@ -100,7 +103,6 @@ impl Editor {
             if at > width(t) || width(t) >= 63 {
                 return Err(EditError::OutOfRange);
             }
-            t.loaded_merges.clear();
             for r in &mut t.rows {
                 r.cells.insert(at.min(r.cells.len()), empty_cell());
             }
@@ -130,7 +132,6 @@ impl Editor {
             if col >= width(t) || width(t) == 1 {
                 return Err(EditError::OutOfRange);
             }
-            t.loaded_merges.clear();
             for r in &mut t.rows {
                 if col < r.cells.len() {
                     r.cells.remove(col);

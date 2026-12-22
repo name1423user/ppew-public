@@ -1240,13 +1240,12 @@ pub(super) fn table_xml(
     if let Some((o, raw)) = orig {
         let trs: Vec<&Raw> = raw.kids.iter().filter(|k| k.name == "tr").collect();
         let same = !raw.is_empty_el()
-            && t.rows.len() == o.rows.len()
+            && t.same_shape(o)
             && trs.len() == o.rows.len()
-            && t.rows.iter().zip(&o.rows).zip(&trs).all(|((a, b), tr)| {
-                a.cells.len() == b.cells.len()
-                    && a.source == b.source
-                    && tr.kids.iter().filter(|k| k.name == "tc").count() == a.cells.len()
-            });
+            && o.rows
+                .iter()
+                .zip(&trs)
+                .all(|(r, tr)| tr.kids.iter().filter(|k| k.name == "tc").count() == r.cells.len());
         if same {
             let mut reps = vec![];
             for ((nr, or), tr) in t.rows.iter().zip(&o.rows).zip(&trs) {
