@@ -1,12 +1,12 @@
 //! コマンド検索の画面と実行。実行は道具バー・右パネルのボタンと同じ関数を呼ぶ。
 
 use gpui::{
-    ClipboardItem, Context, Div, ElementInputHandler, KeyDownEvent, MouseButton, SharedString,
-    Stateful, Window, canvas, deferred, div, prelude::*, px,
+    Context, Div, ElementInputHandler, KeyDownEvent, MouseButton, SharedString, Stateful, Window,
+    canvas, deferred, div, prelude::*, px,
 };
 use ppew_ui::icon::icon;
 use ppew_ui::line_input::LineInput;
-use ppew_ui::quick::{self, Quick};
+use ppew_ui::quick::Quick;
 use ppew_ui::theme;
 
 use super::{Command, Ctx, Entry, Palette, available, category, entries, quick_entries};
@@ -148,12 +148,6 @@ impl PdfApp {
     fn run_quick(&mut self, q: Quick, window: &mut Window, cx: &mut Context<Self>) {
         // mutants: untested — クリップボード・window の配線。候補は quick_entries_* でテスト済み
         match q {
-            Quick::Calc(bits) => {
-                let text = quick::number(bits);
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                self.annot.status = Some("計算の結果をコピーしました");
-                cx.notify();
-            }
             Quick::Nth(page) => self.go_to(page, cx),
             Quick::Find => {
                 let word = self.palette_query.trim().to_string();

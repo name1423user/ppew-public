@@ -1,5 +1,4 @@
-//! 「なんでも打てる検索」（UX-04）: ⌘K の欄に打った計算・行き先・大きさ・色・最近のファイル名を候補にする。
-//! 打った物をプログラムとして動かすことはしない（計算は四則と括弧だけの自前の解析）。
+//! 「なんでも打てる検索」（UX-04）: ⌘K の欄に打った行き先・大きさ・色・最近のファイル名を候補にする。
 
 use std::path::PathBuf;
 
@@ -8,8 +7,6 @@ use crate::command_palette::{Entry, norm};
 /// 打った文字から作る候補の中身。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quick {
-    /// 計算の結果（`f64` のビット。`number` で文字にする）。Enter でコピーする。
-    Calc(u64),
     /// N 枚目・N ページへ（0 始まり）。
     Nth(usize),
     /// セルへ（シート, 行, 列。0 始まり）。
@@ -121,116 +118,6 @@ pub fn cell(query: &str) -> Option<(usize, usize)> {
     Some((row.checked_sub(1)?, col - 1))
 }
 
-/// 四則と括弧の式の値。演算子の無いただの数・読めない式・0 で割る式は `None`。
-pub fn calc(query: &str) -> Option<f64> {
-    let q = norm(query);
-    // shortcut: 長さで再帰の深さを抑える。長い式が要るなら繰り返しの解析にする。
-    if q.len() > 200 {
-        return None;
-    }
-    let s: Vec<char> = q
-        .trim()
-        .trim_end_matches('=')
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != ',')
-        .map(|c| match c {
-            '×' => '*',
-            '÷' => '/',
-            '−' | 'ー' => '-',
-            c => c,
-        })
-        .collect();
-    // 先頭の符号を除いて演算子が要る。
-    if !s.iter().skip(1).any(|c| "+-*/".contains(*c)) {
-        return None;
-    }
-    let mut p = Parser { s: &s, i: 0 };
-    let v = p.sum()?;
-    (p.i == s.len() && v.is_finite()).then_some(v)
-}
-
-struct Parser<'a> {
-    s: &'a [char],
-    i: usize,
-}
-
-impl Parser<'_> {
-    fn eat(&mut self, c: char) -> bool {
-        let hit = self.s.get(self.i) == Some(&c);
-        self.i += usize::from(hit);
-        hit
-    }
-
-    fn sum(&mut self) -> Option<f64> {
-        let mut v = self.product()?;
-        loop {
-            if self.eat('+') {
-                v += self.product()?;
-            } else if self.eat('-') {
-                v -= self.product()?;
-            } else {
-                return Some(v);
-            }
-        }
-    }
-
-    fn product(&mut self) -> Option<f64> {
-        let mut v = self.atom()?;
-        loop {
-            if self.eat('*') {
-                v *= self.atom()?;
-            } else if self.eat('/') {
-                v /= self.atom()?;
-                if !v.is_finite() {
-                    return None;
-                }
-            } else {
-                return Some(v);
-            }
-        }
-    }
-
-    fn atom(&mut self) -> Option<f64> {
-        if self.eat('-') {
-            return Some(-self.atom()?);
-        }
-        if self.eat('(') {
-            let v = self.sum()?;
-            return self.eat(')').then_some(v);
-        }
-        let start = self.i;
-        while self
-            .s
-            .get(self.i)
-            .is_some_and(|c| c.is_ascii_digit() || *c == '.')
-        {
-            self.i += 1;
-        }
-        self.s[start..self.i]
-            .iter()
-            .collect::<String>()
-            .parse()
-            .ok()
-    }
-}
-
-/// 計算の結果の表示（有効 12 桁。0.1+0.2 は 0.3）。
-pub fn number(bits: u64) -> String {
-    let v = f64::from_bits(bits);
-    let v: f64 = format!("{v:.11e}").parse().unwrap_or(v);
-    // -0 は 0
-    format!("{}", v + 0.0)
-}
-
-/// 計算の候補（どのアプリでも同じ）。
-pub fn calc_entry<C>(query: &str, wrap: impl Fn(Quick) -> C) -> Option<Entry<C>> {
-    let bits = calc(query)?.to_bits();
-    Some(entry(
-        wrap(Quick::Calc(bits)),
-        format!("{} = {}（Enter でコピー）", query.trim(), number(bits)),
-    ))
-}
-
 /// 最近開いたファイルのうち、名前に打った語を含むもの（5件まで）。フォルダは調べない。
 pub fn recent_entries<C>(
     query: &str,
@@ -274,22 +161,6 @@ pub fn excerpt(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn quick_calc_is_four_operations_only() {
-        let n = |q| calc(q).map(|v| number(v.to_bits()));
-        assert_eq!(n("420-372.9").as_deref(), Some("47.1"));
-        assert_eq!(n("１＋２×３").as_deref(), Some("7"));
-        assert_eq!(n("(1,000+1)÷7=").as_deref(), Some("143"));
-        assert_eq!(n("-(2-5)*2").as_deref(), Some("6"));
-        assert_eq!(n("0.1+0.2").as_deref(), Some("0.3"));
-        for bad in [
-            "5", "-5", "1/0", "1+", "(1+2", "1+2)", "a+1", "=sum(1)", "1..2+1", "",
-        ] {
-            assert_eq!(calc(bad), None, "{bad}");
-        }
-        assert_eq!(calc(&"(".repeat(10_000)), None);
-    }
 
     #[test]
     fn quick_reads_places_sizes_and_colors() {
