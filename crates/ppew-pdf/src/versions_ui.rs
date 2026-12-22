@@ -259,6 +259,13 @@ pub(crate) struct Versions {
     seq: u64,
 }
 
+impl Versions {
+    /// いま持っている画像。
+    pub(crate) fn held(&self) -> impl Iterator<Item = &Arc<Image>> {
+        self.images.values()
+    }
+}
+
 impl PdfApp {
     pub(crate) fn open_versions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let State::Ready(v) = &self.state else {

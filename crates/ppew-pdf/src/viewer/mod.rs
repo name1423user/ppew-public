@@ -67,6 +67,12 @@ impl Viewer {
         vm::layout(self.mode, &self.doc.sizes, self.zoom, self.current)
     }
 
+    /// 持っている画像の画素バイト数（計測のテスト用）。
+    #[cfg(test)]
+    pub fn cached_bytes(&self) -> usize {
+        self.cache.total_bytes()
+    }
+
     pub fn page_count(&self) -> usize {
         self.doc.sizes.len()
     }
