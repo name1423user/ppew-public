@@ -392,7 +392,11 @@ fn run_xml(
     if orig.is_some_and(|(_, raw)| !rewritable(raw)) {
         return Err(LOSES_CONTENT);
     }
-    let mut v = format!("<{pfx}r>").into_bytes();
+    let mut v = match r.new_field {
+        Some(f) => format!("<{pfx}fldSimple {pfx}instr=\" {} \"><{pfx}r>", f.instr()),
+        None => format!("<{pfx}r>"),
+    }
+    .into_bytes();
     // 新しい脚注の参照は上付きにする（元の書式があればそれを使う）
     if r.note_ref.is_some() && rpr.is_empty() {
         v.extend(
@@ -436,6 +440,9 @@ fn run_xml(
     }
     flush(&mut seg, &mut v);
     v.extend(format!("</{pfx}r>").into_bytes());
+    if r.new_field.is_some() {
+        v.extend(format!("</{pfx}fldSimple>").into_bytes());
+    }
     Ok(v)
 }
 
@@ -803,7 +810,11 @@ fn inject_rpr_change(run: Vec<u8>, pfx: &str, change: &str) -> Vec<u8> {
             &s[..i],
             &s[i + empty.len()..]
         )
-    } else if let Some(i) = s.find('>') {
+    } else if let Some(i) = s
+        .find(&format!("<{pfx}r>"))
+        .map(|r| r + pfx.len() + 2)
+        .or_else(|| s.find('>'))
+    {
         format!("{}<{pfx}rPr>{change}</{pfx}rPr>{}", &s[..=i], &s[i + 1..])
     } else {
         s

@@ -173,7 +173,13 @@ impl Rec {
         self.next = self.next.saturating_add(1);
         i
     }
-    fn mark(&mut self, kind: RevisionKind, start: usize, end: usize, text: String) -> RevisionMark {
+    pub(crate) fn mark(
+        &mut self,
+        kind: RevisionKind,
+        start: usize,
+        end: usize,
+        text: String,
+    ) -> RevisionMark {
         RevisionMark {
             id: self.id(),
             kind,

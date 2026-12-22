@@ -1,6 +1,80 @@
 //! フィールドの計算（WR-M2-8a）。ページ番号・総ページ数・日付だけ計算し、
 //! それ以外は保存されている値（`cached`）をそのまま返す。
-use crate::model::Field;
+use crate::edit::{EditError, Editor, Pos, Step, char_len, split_runs};
+use crate::model::*;
+use crate::revisions::marks_after_insert;
+
+/// `offset` の位置にフィールドのランを入れる。表示値は描く側が計算するまでの仮の「1」。
+fn put_field(p: &mut Paragraph, offset: usize, field: PageField) {
+    let i = split_runs(&mut p.runs, offset);
+    // 書式は直前の文字に合わせる
+    let like = i.checked_sub(1).and_then(|j| p.runs.get(j));
+    let like = like.or_else(|| p.runs.get(i)).cloned().unwrap_or_default();
+    let run = Run {
+        text: "1".into(),
+        new_field: Some(field),
+        note_ref: None,
+        new_image: None,
+        md_link: None,
+        source: Default::default(),
+        ..like
+    };
+    p.runs.insert(i, run);
+    marks_after_insert(p, offset, 1);
+}
+
+impl Editor {
+    /// 本文の段落の `pos` にページ番号・総ページ数を入れる（1歩で戻る。変更履歴の記録中は挿入の印を付ける）。
+    pub fn insert_field(&mut self, pos: Pos, field: PageField) -> Result<(), EditError> {
+        let mut p = self.checked(pos)?.clone();
+        put_field(&mut p, pos.offset, field);
+        if let Some(mut rec) = self.recorder() {
+            let m = rec.mark(RevisionKind::Insert, pos.offset, pos.offset + 1, "1".into());
+            p.revisions.push(m);
+        }
+        self.run(Step::Body(pos.block, 1, vec![Block::Paragraph(p)]))
+    }
+
+    /// 節のヘッダー（フッター）の最初の段落の `offset` 文字目に入れる。部品や段落が無ければ作る。
+    pub fn insert_header_footer_field(
+        &mut self,
+        section: usize,
+        kind: HeaderFooterKind,
+        scope: HeaderFooterScope,
+        offset: usize,
+        field: PageField,
+    ) -> Result<(), EditError> {
+        let mut secs = self.document().sections.clone();
+        let mut hfs = self.document().headers_footers.clone();
+        let part =
+            crate::sections_edit::header_footer_part(&mut secs, &hfs, section, &kind, &scope)?;
+        let i = hfs.iter().position(|h| h.source.part == part);
+        let i = i.unwrap_or_else(|| {
+            hfs.push(HeaderFooter {
+                kind,
+                scope,
+                blocks: vec![],
+                source: Source { part, index: 0 },
+            });
+            hfs.len() - 1
+        });
+        let blocks = &mut hfs[i].blocks;
+        if !blocks.iter().any(|b| matches!(b, Block::Paragraph(_))) {
+            blocks.push(Block::Paragraph(Paragraph::default()));
+        }
+        let Some(p) = blocks.iter_mut().find_map(|b| match b {
+            Block::Paragraph(p) => Some(p),
+            _ => None,
+        }) else {
+            return Err(EditError::NotParagraph);
+        };
+        if offset > char_len(&p.runs) {
+            return Err(EditError::OutOfRange);
+        }
+        put_field(p, offset, field);
+        self.run(Step::Layout(secs, hfs))
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct FieldCtx {

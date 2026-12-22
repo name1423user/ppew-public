@@ -1,14 +1,60 @@
 //! ページ設定・段組み・節の区切り・ヘッダーフッターの編集（WR-M3-7a）。1操作が1歩で元に戻る。
 //!
 //! shortcut: 節の追加・削除（セクション区切りの挿入）は、節と本文の位置を結ぶ欄が文書モデルに無く
-//! 保存も未対応なので持たない（区切りの種類の変更だけ）。ページ番号のフィールドと奇偶別の設定
-//! （`Document::even_odd_headers`）は WR-M5 で。
+//! 保存も未対応なので持たない（区切りの種類の変更だけ）。奇偶別の設定
+//! （`Document::even_odd_headers`）の切り替えもまだ。ページ番号の挿入は `fields.rs`。
 
 use crate::edit::{EditError, Editor};
 use crate::model::*;
 
 const MAX_TWIP: u32 = 31680; // 22 inch
 const MAX_COLUMNS: u32 = 45;
+
+/// 節のヘッダー（フッター）の部品名。無ければ参照（関係の id と部品名）を節に足す。
+pub(crate) fn header_footer_part(
+    secs: &mut [Section],
+    hfs: &[HeaderFooter],
+    section: usize,
+    kind: &HeaderFooterKind,
+    scope: &HeaderFooterScope,
+) -> Result<String, EditError> {
+    let taken: Vec<String> = hfs
+        .iter()
+        .map(|h| h.source.part.clone())
+        .chain(
+            secs.iter()
+                .flat_map(|s| &s.header_footer_refs)
+                .filter_map(|r| r.part.clone()),
+        )
+        .collect();
+    let sec = secs.get_mut(section).ok_or(EditError::OutOfRange)?;
+    let existing = sec
+        .header_footer_refs
+        .iter()
+        .find(|r| r.kind == *kind && r.scope == *scope)
+        .and_then(|r| r.part.clone());
+    let part = match existing {
+        Some(p) => p,
+        None => {
+            let tag = match kind {
+                HeaderFooterKind::Header => "header",
+                HeaderFooterKind::Footer => "footer",
+            };
+            let n = (1..)
+                .find(|n| !taken.contains(&format!("/word/{tag}ppew{n}.xml")))
+                .unwrap_or(1);
+            let part = format!("/word/{tag}ppew{n}.xml");
+            sec.header_footer_refs.push(HeaderFooterRef {
+                kind: kind.clone(),
+                scope: scope.clone(),
+                rel_id: format!("rIdPpew{tag}{n}"),
+                part: Some(part.clone()),
+            });
+            part
+        }
+    };
+    Ok(part)
+}
 
 impl Editor {
     fn edit_section(
@@ -88,16 +134,7 @@ impl Editor {
     ) -> Result<(), EditError> {
         let mut secs = self.document().sections.clone();
         let mut hfs = self.document().headers_footers.clone();
-        let taken: Vec<String> = hfs
-            .iter()
-            .map(|h| h.source.part.clone())
-            .chain(
-                secs.iter()
-                    .flat_map(|s| &s.header_footer_refs)
-                    .filter_map(|r| r.part.clone()),
-            )
-            .collect();
-        let sec = secs.get_mut(section).ok_or(EditError::OutOfRange)?;
+        let part = header_footer_part(&mut secs, &hfs, section, &kind, &scope)?;
         let blocks = vec![Block::Paragraph(Paragraph {
             runs: if text.is_empty() {
                 vec![]
@@ -109,31 +146,6 @@ impl Editor {
             },
             ..Default::default()
         })];
-        let existing = sec
-            .header_footer_refs
-            .iter()
-            .find(|r| r.kind == kind && r.scope == scope)
-            .and_then(|r| r.part.clone());
-        let part = match existing {
-            Some(p) => p,
-            None => {
-                let tag = match kind {
-                    HeaderFooterKind::Header => "header",
-                    HeaderFooterKind::Footer => "footer",
-                };
-                let n = (1..)
-                    .find(|n| !taken.contains(&format!("/word/{tag}ppew{n}.xml")))
-                    .unwrap_or(1);
-                let part = format!("/word/{tag}ppew{n}.xml");
-                sec.header_footer_refs.push(HeaderFooterRef {
-                    kind: kind.clone(),
-                    scope: scope.clone(),
-                    rel_id: format!("rIdPpew{tag}{n}"),
-                    part: Some(part.clone()),
-                });
-                part
-            }
-        };
         match hfs.iter_mut().find(|h| h.source.part == part) {
             Some(h) => h.blocks = blocks,
             None => hfs.push(HeaderFooter {
