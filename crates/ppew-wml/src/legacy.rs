@@ -257,6 +257,7 @@ impl Cx {
     }
 
     fn list(&mut self, l: &office_oxide::ir::List, out: &mut Vec<Block>, depth: usize) {
+        // mutants: equivalent — 深さ 32 では項目の中身も入れ子（33）も読まないので、`>` を `>=`・`==` にしても出力は同じ
         if depth > 32 {
             return;
         }

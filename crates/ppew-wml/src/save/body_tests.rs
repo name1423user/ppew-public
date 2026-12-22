@@ -228,6 +228,10 @@ fn stale_source_index_is_written_as_new() {
     let dec = Decisions::default();
     let out = blocks_xml(xml, "w:", "doc", &body.kids, &orig, &now, &dec).unwrap();
     assert!(text(out).contains(">n</w:t>"));
+    // XML の子より多い元の本文があっても、XML に無い番号は新しい段落
+    let two = [orig[0].clone(), orig[0].clone()];
+    let out = blocks_xml(xml, "w:", "doc", &body.kids[..1], &two, &now, &dec).unwrap();
+    assert!(text(out).contains(">n</w:t>"));
     assert!(
         body_xml(
             b"<w:document><w:body><w:p/></w:body></w:document>",
@@ -295,4 +299,37 @@ fn new_table_widths_and_cell_paragraphs() {
     assert!(out.contains("<w:gridCol w:w=\"4500\"/>"), "{out}");
     // 段落で終わるセルには足さず、空のセルにだけ足す
     assert_eq!(out.matches("<w:p/>").count(), 1, "{out}");
+    assert!(!out.contains("</w:p><w:p/>"), "{out}");
+}
+
+#[test]
+fn markers_and_characters_survive_resolving() {
+    let xml = b"<w:ins><w:bookmarkStart w:id=\"1\"/><w:r/></w:ins>";
+    let root = parse_raw(xml).unwrap();
+    assert_eq!(markers(xml, &root), b"<w:bookmarkStart w:id=\"1\"/>");
+    // ランの分け方と元が違っても、文字と書式が同じなら同じ
+    let one = para(0, vec![run("ab", 0)]);
+    let two = para(0, vec![run("a", 1), run("b", 2)]);
+    assert_eq!(formatted_chars(&one), formatted_chars(&two));
+    assert_eq!(formatted_chars(&one).len(), 2);
+    let mut img = two.clone();
+    img.runs[0].new_image = Some(NewImage {
+        id: 1,
+        ext: "png".into(),
+        bytes: vec![],
+        cx: 1,
+        cy: 1,
+        wrap: None,
+    });
+    assert_eq!(formatted_chars(&one), formatted_chars(&img));
+}
+
+#[test]
+fn rpr_change_goes_into_the_run() {
+    let inject = |run: &str, pfx: &str| text(inject_rpr_change(run.into(), pfx, "C"));
+    assert_eq!(
+        inject("<w:x/><w:r><w:t/></w:r>", "w:"),
+        "<w:x/><w:r><w:rPr>C</w:rPr><w:t/></w:r>"
+    );
+    assert_eq!(inject("<r><t/></r>", ""), "<r><rPr>C</rPr><t/></r>");
 }

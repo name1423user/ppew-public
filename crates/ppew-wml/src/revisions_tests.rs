@@ -183,6 +183,25 @@ fn tracked_format_marks_only_changed_text() {
     let bold = |r: &mut Run| r.bold = true;
     t_format(&mut p, 0, 4, &bold, &mut rec());
     assert_eq!(spans(&p.revisions), [(Format, 0, 2), (Format, 2, 4)]);
+    // 文字の無いランには付けない
+    let mut p = para("", vec![]);
+    p.runs = vec![run(""), run("ab")];
+    t_format(&mut p, 0, 2, &bold, &mut rec());
+    assert_eq!(spans(&p.revisions), [(Format, 0, 2)]);
+    // 前の印の外へ出る範囲は新しい印
+    let mut p = para("", vec![mark(Format, 0, 3)]);
+    p.runs = vec![run("a"), run("bcd")];
+    t_format(&mut p, 1, 4, &bold, &mut rec());
+    assert_eq!(p.revisions.len(), 2);
+    assert_eq!(
+        effects_code(&Run {
+            underline: true,
+            strike: true,
+            vert_align: Some(VertAlign::Superscript),
+            ..Default::default()
+        }),
+        "us^"
+    );
     let mut p = para("ab", vec![]);
     p.runs[0].bold = true;
     t_format(&mut p, 0, 2, &bold, &mut rec());
@@ -233,7 +252,7 @@ fn tracked_paste_of_one_paragraph() {
 
 #[test]
 fn tracked_paste_of_several_paragraphs() {
-    let got = pasted("abcdef", vec![mark(Format, 4, 6)], 2, &["", "XYZ"]);
+    let got = pasted("abcdefgh", vec![mark(Format, 4, 6)], 2, &["", "XYZ"]);
     assert!(got[0].revisions.is_empty());
     assert_eq!(spans(&got[1].revisions), [(Format, 5, 7), (Insert, 0, 3)]);
     let got = pasted("ab", vec![], 1, &["X", ""]);
