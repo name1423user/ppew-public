@@ -10,12 +10,14 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use gpui::{App, Context, PromptButton, PromptLevel, SharedString, Window, prelude::*};
+use gpui::{App, Context, SharedString, Window, prelude::*};
+use ppew_ui::button;
+use ppew_ui::dialog::dialog;
 
 use crate::autosave::{self as au, CloseAction, CloseChoice, OpenFile, Saved, Stamp};
 use crate::csv_open;
 use crate::{Phase, SheetsApp, theme};
-use ppew_ui::{notice, panel};
+use ppew_ui::notice;
 
 /// 何のために今の本から離れるか（⌘Q は閉じ終えたら次のウィンドウへ進む）。
 #[derive(Debug, Clone)]
@@ -196,6 +198,7 @@ impl SheetsApp {
         if self.closing.take().is_none() {
             return false;
         }
+        self.close_ask = None;
         if let Phase::Ready(b) = &mut self.phase
             && b.notice.as_deref() == Some(au::MSG_SAVING_FIRST)
         {
@@ -243,6 +246,7 @@ impl SheetsApp {
         let leave = intent.leave();
         let action = leave.action(self.close_action());
         self.note_saving(&action, cx);
+        self.close_ask = None;
         match action {
             CloseAction::Wait => {}
             CloseAction::Save => self.save_now(cx),
@@ -254,7 +258,7 @@ impl SheetsApp {
                 let this = cx.weak_entity();
                 cx.defer(move |cx| {
                     let _ = handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |v, cx| v.ask_close(leave, &why, window, cx));
+                        let _ = this.update(cx, |v, cx| v.ask_close(why.to_string(), window, cx));
                     });
                 });
             }
@@ -262,36 +266,59 @@ impl SheetsApp {
     }
 
     /// 書けない本から離れる前に聞く（別名で保存 / 保存せずに閉じる・開く・読み直す / やめる）。
-    // mutants: untested — GPUI の問いの画面と spawn_in の配線。文言は Leave::prompt、答えの読み方は close_choice（autosave_leave_*・autosave_close_choice）でテスト済み
-    fn ask_close(
-        &mut self,
-        leave: au::Leave,
-        why: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // Return は「別名で保存」、Esc は「やめる」（捨てる側をどちらのキーにも割り当てない）。答えはこの並びの番号。
-        let (head, [save_as, discard, cancel]) = leave.prompt();
+    // mutants: untested — 状態と焦点の配線。文言は Leave::prompt でテスト済み
+    fn ask_close(&mut self, why: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        if let Phase::Ready(b) = &mut self.phase {
+            b.palette = None;
+        }
+        self.close_ask = Some(why);
+        // Return が主なボタンに効くように、始めの焦点を置く。
+        window.focus(&self.primary_focus, cx);
+        cx.notify();
+    }
+
+    /// 閉じる前の問いの画面。Esc・「やめる」は閉じない（捨てる側は押したときだけ）。
+    // mutants: untested — GPUI の要素とクリックの配線。答えの意味は close_answer（window_tests）でテスト済み
+    pub(crate) fn close_dialog(&self, cx: &mut Context<Self>) -> Option<gpui::Deferred> {
+        let why = self.close_ask.clone()?;
+        let (intent, _) = self.closing.as_ref()?;
+        let (head, [save_as, discard, cancel]) = intent.leave().prompt();
+        let answer = |a: CloseChoice| {
+            cx.listener(move |v: &mut Self, _: &gpui::ClickEvent, window, cx| {
+                v.close_answer(a, window, cx)
+            })
+        };
         let buttons = [
-            PromptButton::ok(save_as),
-            PromptButton::new(discard),
-            PromptButton::cancel(cancel),
+            button::normal("close-cancel", cancel, theme::SHEETS)
+                .on_click(answer(CloseChoice::Cancel)),
+            button::normal("close-discard", discard, theme::SHEETS)
+                .on_click(answer(CloseChoice::Discard)),
+            button::primary("close-save-as", save_as, theme::SHEETS)
+                .track_focus(&self.primary_focus)
+                .on_click(answer(CloseChoice::SaveAs)),
         ];
-        let rx = window.prompt(PromptLevel::Warning, head, Some(why), &buttons, cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = rx.await.ok();
-            let _ = this.update_in(cx, |v, window, cx| match au::close_choice(answer) {
-                // 閉じる途中のまま。書けたら resume_close が閉じる。取り消し・失敗なら閉じない。
-                CloseChoice::SaveAs => v.save_as(window, cx),
-                CloseChoice::Discard => {
-                    if let Some((intent, handle)) = v.closing.take() {
-                        cx.defer(move |cx| finish_close(intent, handle, cx));
-                    }
+        let esc = cx.listener(|v: &mut Self, _: &(), window, cx| {
+            v.close_answer(CloseChoice::Cancel, window, cx)
+        });
+        Some(dialog(&self.over, head, why, buttons, esc))
+    }
+
+    // mutants: untested — 保存先の選択画面・cx.defer の配線
+    fn close_answer(&mut self, answer: CloseChoice, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_ask = None;
+        window.focus(&self.focus, cx);
+        match answer {
+            // 閉じる途中のまま。書けたら resume_close が閉じる。取り消し・失敗なら閉じない。
+            CloseChoice::SaveAs => self.save_as(window, cx),
+            CloseChoice::Discard => {
+                if let Some((intent, handle)) = self.closing.take() {
+                    cx.defer(move |cx| finish_close(intent, handle, cx));
                 }
-                CloseChoice::Cancel => v.closing = None,
-            });
-        })
-        .detach();
+            }
+            CloseChoice::Cancel => self.closing = None,
+        }
+        cx.notify();
     }
 
     /// 終了の直前（Dock の「終了」・ログアウトなど、⌘Q を通らない終了。取り消せない）: 書ける編集だけ
@@ -870,30 +897,27 @@ impl SheetsApp {
         let text = state.message()?;
         let overwrite = b.file.as_ref().is_some_and(|f| f.can_overwrite());
         Some(
-            notice::bar()
-                .text_color(theme::ERROR)
-                .child(notice::body(SharedString::from(text)))
+            notice::message(notice::Kind::Warn, SharedString::from(text))
                 .children(state.can_reload().then(|| {
-                    panel::button("external-reload", au::RELOAD)
-                        .text_color(theme::TEXT)
+                    notice::action("external-reload", au::RELOAD, theme::SHEETS)
                         .on_click(cx.listener(|v, _, window, cx| v.reload(window, cx)))
                 }))
                 .children(overwrite.then(|| {
-                    panel::button("external-overwrite", au::OVERWRITE)
-                        .text_color(theme::TEXT)
-                        .on_click(cx.listener(|v, _, window, cx| {
+                    notice::action("external-overwrite", au::OVERWRITE, theme::SHEETS).on_click(
+                        cx.listener(|v, _, window, cx| {
                             // 帯ごとボタンが消えるので、焦点は表へ戻す。
                             window.focus(&v.focus, cx);
                             v.overwrite(cx)
-                        }))
+                        }),
+                    )
                 }))
                 .child(
-                    panel::button("external-save-as", au::SAVE_AS)
-                        .text_color(theme::TEXT)
-                        .on_click(cx.listener(|v, _, window, cx| {
+                    notice::action("external-save-as", au::SAVE_AS, theme::SHEETS).on_click(
+                        cx.listener(|v, _, window, cx| {
                             window.focus(&v.focus, cx);
                             v.save_as(window, cx)
-                        })),
+                        }),
+                    ),
                 ),
         )
     }

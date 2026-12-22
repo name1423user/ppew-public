@@ -39,6 +39,22 @@ pub struct Placed {
     pub clip: Rect,
 }
 
+impl Placed {
+    /// 画面の拡大率を掛ける（中身は枠の大きさに合わせて描くので一緒に拡大する）。
+    pub fn scaled(self, z: f32) -> Self {
+        let r = |r: Rect| Rect {
+            x: r.x * z,
+            y: r.y * z,
+            w: r.w * z,
+            h: r.h * z,
+        };
+        Self {
+            rect: r(self.rect),
+            clip: r(self.clip),
+        }
+    }
+}
+
 /// グラフの中身の描き方。
 #[derive(Clone, Debug)]
 pub enum Body {
