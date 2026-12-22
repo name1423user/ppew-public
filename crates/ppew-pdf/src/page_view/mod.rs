@@ -245,4 +245,4 @@ fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

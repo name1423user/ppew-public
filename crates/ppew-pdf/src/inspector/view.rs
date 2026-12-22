@@ -1,16 +1,18 @@
 //! 右パネルの画面。選んだ物の設定だけを出す（決まりは親の純関数）。
 
-use gpui::{Context, div, prelude::*, px};
-use ppew_ui::{panel, theme};
+use gpui::{Context, Div, FontWeight, div, prelude::*};
+use ppew_ui::shell::{stepper, zoom_button};
+use ppew_ui::{button, icon, side, theme};
 
 use super::{Action, EMPTY_HINT, Kind, READER_HINT, Row};
-use crate::{PdfApp, State, annotate_ui, ui_layout};
+use crate::screen::{self, APP, note};
+use crate::{PdfApp, State, annotate_ui};
 
 fn rows<E: ParentElement>(mut p: E, rows: Vec<Row>) -> E {
     for r in rows {
         p = match r {
-            Row::Item(k, v) => p.child(panel::hint(format!("{k}: {v}"))),
-            Row::Note(t) => p.child(panel::hint(t)),
+            Row::Item(k, v) => p.child(note(format!("{k}: {v}"))),
+            Row::Note(t) => p.child(note(t)),
         };
     }
     p
@@ -37,28 +39,24 @@ impl PdfApp {
         }
     }
 
-    pub(crate) fn right_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut p = div()
-            .w(px(ui_layout::RIGHT_W))
-            .flex_none()
-            .p_2()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .bg(theme::PANEL)
-            .border_l_1()
-            .border_color(theme::BORDER)
-            .child(panel::heading("設定"));
+    pub(crate) fn right_panel(&self, cx: &mut Context<Self>) -> Div {
+        let panel = side::panel().min_h_0();
         if self.panels.reader {
-            return p.child(panel::hint(READER_HINT));
+            return panel.child(side::section("設定").child(note(READER_HINT)));
         }
         let kind = self.inspector_kind();
         let a = &self.annot;
+        let title = match kind {
+            Kind::Annotation => "注釈",
+            Kind::Field => "フォームの欄",
+            _ => "ページ",
+        };
+        let mut body = side::section(title);
         match kind {
             Kind::Annotation => {
                 if let Some(e) = a.selected.and_then(|i| a.model.annotations.get(i)) {
                     let (w, o) = annotate_ui::style_of(&e.value);
-                    p = self.annotation_controls(p, w, o, cx);
+                    body = self.annotation_controls(body, w, o, cx);
                 }
             }
             Kind::Field => {
@@ -69,132 +67,97 @@ impl PdfApp {
                         .get(i)
                         .map(|f| (f, self.form.value(i)))
                 }) {
-                    p = rows(p, super::field_rows(f.0, f.1));
+                    body = rows(body, super::field_rows(f.0, f.1));
                 }
             }
             Kind::Page => {
                 if let State::Ready(v) = &self.state
                     && let Some(&size) = v.doc.sizes.get(v.current)
                 {
-                    p = rows(p, super::page_rows(v.current, size, 0));
+                    body = rows(body, super::page_rows(v.current, size, 0));
                 } else {
-                    p = p.child(panel::hint(EMPTY_HINT));
+                    body = body.child(note(EMPTY_HINT));
                 }
             }
             Kind::Signature | Kind::TextBlock => {}
         }
-        let p = self.footer(p, kind, cx);
+        let panel = panel.child(body);
         if self.signatures.is_empty() {
-            return p;
+            return panel;
         }
-        p.child(panel::heading("署名")).child(rows(
+        panel.child(
             div()
                 .id("sig-check")
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap_1(),
-            self.signatures.clone(),
-        ))
+                .child(rows(side::section("署名"), self.signatures.clone())),
+        )
     }
 
-    fn annotation_controls(
-        &self,
-        p: gpui::Div,
-        w: f32,
-        o: f32,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let mut colors = panel::row();
+    fn annotation_controls(&self, p: Div, w: f32, o: f32, cx: &mut Context<Self>) -> Div {
+        let acts = super::actions(Kind::Annotation);
+        let chosen = self
+            .annot
+            .selected
+            .and_then(|i| self.annot.model.annotations.get(i));
+        let mut colors = screen::row();
         for (i, (name, c)) in annotate_ui::PALETTE.into_iter().enumerate() {
-            colors = colors.child(panel::button(("ann-color", i), name).on_click(cx.listener(
-                move |app, _, _, cx| {
+            let rgb = gpui::Rgba {
+                r: c[0],
+                g: c[1],
+                b: c[2],
+                a: 1.0,
+            };
+            let on = chosen.is_some_and(|e| e.value.color == c);
+            colors = colors.child(side::swatch(("ann-color", i), rgb, name, on, APP).on_click(
+                cx.listener(move |app, _, _, cx| {
                     app.annot_edit(cx, |a, m| {
                         a.set_color(m, c);
                     })
-                },
-            )));
+                }),
+            ));
         }
-        p.child(panel::hint("色"))
-            .child(colors)
-            .child(panel::hint(format!("太さ {w:.1}")))
-            .child(
-                panel::row()
-                    .child(panel::button("ann-w-", "細く").on_click(cx.listener(
-                        |app, _, _, cx| {
-                            app.annot_edit(cx, |a, m| {
-                                a.nudge_width(m, -annotate_ui::WIDTH_STEP);
-                            })
-                        },
-                    )))
-                    .child(panel::button("ann-w+", "太く").on_click(cx.listener(
-                        |app, _, _, cx| {
-                            app.annot_edit(cx, |a, m| {
-                                a.nudge_width(m, annotate_ui::WIDTH_STEP);
-                            })
-                        },
-                    ))),
-            )
-            .child(panel::hint(format!("透明度 {:.0}%", o * 100.0)))
-            .child(
-                panel::row()
-                    .child(panel::button("ann-o-", "薄く").on_click(cx.listener(
-                        |app, _, _, cx| {
-                            app.annot_edit(cx, |a, m| {
-                                a.nudge_opacity(m, -annotate_ui::OPACITY_STEP);
-                            })
-                        },
-                    )))
-                    .child(panel::button("ann-o+", "濃く").on_click(cx.listener(
-                        |app, _, _, cx| {
-                            app.annot_edit(cx, |a, m| {
-                                a.nudge_opacity(m, annotate_ui::OPACITY_STEP);
-                            })
-                        },
-                    ))),
-            )
-            .child(
-                panel::button("ann-del", "削除").on_click(cx.listener(|app, _, _, cx| {
-                    app.annot_edit(cx, |a, m| {
-                        a.delete_selected(m);
-                    })
-                })),
-            )
-    }
-
-    /// 戻す・やり直す・保存と、その結果（`super::actions` が出す種類だけ）。
-    fn footer(&self, p: gpui::Div, kind: Kind, cx: &mut Context<Self>) -> gpui::Div {
-        let acts = super::actions(kind);
-        let p = if !acts.contains(&Action::Undo) {
-            p
-        } else {
-            p.child(
-                panel::row()
-                    .child(panel::button("ann-undo", "戻す").on_click(cx.listener(
-                        |app, _, _, cx| {
-                            app.annot_edit(cx, |a, m| {
-                                a.undo(m);
-                            })
-                        },
-                    )))
-                    .child(panel::button("ann-redo", "やり直す").on_click(cx.listener(
-                        |app, _, _, cx| {
-                            app.annot_edit(cx, |a, m| {
-                                a.redo(m);
-                            })
-                        },
-                    )))
-                    .child(panel::button("ann-save", "保存").on_click(
-                        cx.listener(|app, _, window, cx| app.save_annotations(window, cx)),
-                    )),
-            )
+        let width_step = |id: &'static str, glyph, name, delta: f32| {
+            zoom_button(id, glyph, name, APP).on_click(cx.listener(move |app, _, _, cx| {
+                app.annot_edit(cx, |a, m| {
+                    a.nudge_width(m, delta);
+                })
+            }))
         };
-        match (self.annot.status, self.changed()) {
-            (Some(t), _) => p.child(panel::hint(t)),
-            (None, true) => p.child(panel::hint("未保存の変更があります（⌘S で保存）")),
-            _ => p,
-        }
+        let width = stepper(
+            format!("{w:.1}"),
+            width_step("ann-w-", icon::MINUS, "細く", -annotate_ui::WIDTH_STEP),
+            width_step("ann-w+", icon::PLUS, "太く", annotate_ui::WIDTH_STEP),
+        );
+        let opacity_step = |id: &'static str, glyph, name, delta: f32| {
+            zoom_button(id, glyph, name, APP).on_click(cx.listener(move |app, _, _, cx| {
+                app.annot_edit(cx, |a, m| {
+                    a.nudge_opacity(m, delta);
+                })
+            }))
+        };
+        let opacity = stepper(
+            format!("{:.0}%", o * 100.0),
+            opacity_step("ann-o-", icon::MINUS, "薄く", -annotate_ui::OPACITY_STEP),
+            opacity_step("ann-o+", icon::PLUS, "濃く", annotate_ui::OPACITY_STEP),
+        );
+        p.when(acts.contains(&Action::Color), |p| {
+            p.child(side::row("色", colors))
+        })
+        .child(side::row("太さ", width))
+        .child(side::row("不透明度", opacity))
+        .child(
+            div().flex().child(
+                button::normal("ann-del", "削除", APP)
+                    .text_color(theme::ERROR)
+                    .font_weight(FontWeight::MEDIUM)
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.annot_edit(cx, |a, m| {
+                            a.delete_selected(m);
+                        })
+                    })),
+            ),
+        )
     }
 }

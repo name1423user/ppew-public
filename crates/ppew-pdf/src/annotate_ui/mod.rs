@@ -511,8 +511,6 @@ pub struct Pending {
 /// 注釈まわりの画面の状態。確定した注釈は `model` に入り、保存（2d の `save_changes`）は後の手順で配線する。
 #[derive(Default)]
 pub struct AnnotState {
-    /// 道具の列を開いているか。
-    pub menu: bool,
     pub tool: Option<Tool>,
     pub draft: Option<Draft>,
     /// 選んでいるスタンプの種類（`STAMP_NAMES` の番号）。

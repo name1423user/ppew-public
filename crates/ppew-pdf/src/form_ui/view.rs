@@ -1,12 +1,14 @@
 //! フォームの画面（ページの上の入力部品・上部の帯・キー）。決まりは親の純関数。
 
+use crate::screen::APP;
 use gpui::{
     AnyElement, Context, ElementInputHandler, FontWeight, MouseButton, SharedString, Window,
     canvas, div, prelude::*, px,
 };
 use ppew_pdfcore::model::FieldKind;
 use ppew_ui::line_input::LineInput;
-use ppew_ui::{panel, theme};
+use ppew_ui::notice;
+use ppew_ui::theme;
 
 use super::Reject;
 use crate::{Field, PdfApp, State, page_geom, reader_mode, view_mode};
@@ -270,7 +272,7 @@ impl PdfApp {
                     .overflow_hidden()
                     .border_1()
                     .border_color(if active {
-                        theme::ACCENT
+                        APP.accent
                     } else {
                         gpui::rgba(0x00000033)
                     })
@@ -373,7 +375,7 @@ impl PdfApp {
             .px_1()
             .flex()
             .child(SharedString::from(before.to_string()))
-            .child(div().flex_none().w(px(1.0)).h_full().bg(theme::ACCENT))
+            .child(div().flex_none().w(px(1.0)).h_full().bg(APP.accent))
             .child(SharedString::from(after.to_string()))
             .child(
                 canvas(
@@ -391,28 +393,16 @@ impl PdfApp {
     pub(crate) fn form_banner(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let b = self.form.banner()?;
         Some(
-            div()
-                .flex_none()
-                .px_2()
-                .py_1()
-                .flex()
-                .items_center()
-                .gap_2()
-                .bg(theme::PANEL)
-                .border_b_1()
-                .border_color(theme::BORDER)
-                .text_color(theme::TEXT)
-                .child(div().flex_1().child(b.text))
-                .when(b.closable, |d| {
-                    d.child(
-                        panel::button("form-banner-close", "閉じる").on_click(cx.listener(
-                            |app, _, _, cx| {
-                                app.form.close_banner();
-                                cx.notify();
-                            },
-                        )),
-                    )
-                }),
+            notice::message(notice::Kind::Info, b.text).when(b.closable, |d| {
+                d.child(
+                    notice::close_button("form-banner-close", "閉じる").on_click(cx.listener(
+                        |app, _, _, cx| {
+                            app.form.close_banner();
+                            cx.notify();
+                        },
+                    )),
+                )
+            }),
         )
     }
 }

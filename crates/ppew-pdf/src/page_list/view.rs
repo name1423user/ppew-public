@@ -1,6 +1,8 @@
 //! ページ一覧の画面と配線（PD-M4-3c）。決まりは親モジュール。ここは GPUI の窓・非同期の結線だけ。
 // mutants: untested — GPUI の Window・Context が要る配線（決まりと保存は親モジュールでテスト済み）。手動確認待ち
 
+use crate::screen::{self, APP};
+use ppew_ui::menu::{menu, menu_row};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -8,7 +10,7 @@ use gpui::{
     Context, MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Point, SharedString, Window,
     div, prelude::*, px,
 };
-use ppew_ui::{panel, theme};
+use ppew_ui::theme;
 
 use super::{
     BUSY_TEXT, DONE_TEXT, EXTRACTED_TEXT, ITEMS, Item, NO_PATH_TEXT, Op, SAVE_FIRST_TEXT,
@@ -40,7 +42,7 @@ impl Render for DraggedPage {
             .rounded_md()
             .bg(theme::PANEL)
             .border_1()
-            .border_color(theme::ACCENT)
+            .border_color(APP.accent)
             .text_xs()
             .text_color(theme::TEXT)
             .child(format!("{} ページ", self.0 + 1))
@@ -50,7 +52,7 @@ impl Render for DraggedPage {
 impl PdfApp {
     pub(crate) fn pages_list(&self, body: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
         let State::Ready(v) = &self.state else {
-            return body.child(panel::hint("ページがここに並びます"));
+            return body.child(screen::note("ページがここに並びます"));
         };
         let range = search_ui::list_window(v.page_count(), Some(v.current), 200);
         let note = ui_layout::more_note(v.page_count(), range.len());
@@ -92,7 +94,7 @@ impl PdfApp {
         }
         let body = body.child(rows);
         match note {
-            Some(n) => body.child(panel::hint(n)),
+            Some(n) => body.child(screen::note(n)),
             None => body,
         }
     }
@@ -109,16 +111,6 @@ impl PdfApp {
             self.pages.selection = Some((page, page));
             self.go_to(page, cx);
         }
-    }
-
-    /// 今のページの操作メニューを `at` に出す（道具バーの「ページ」）。
-    pub(crate) fn page_menu_open(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let current = match &self.state {
-            State::Ready(v) if self.edit_mode().allows_edit() => v.current,
-            _ => return,
-        };
-        self.pages.menu = Some((current, at));
-        cx.notify();
     }
 
     /// 右クリックのメニューを閉じる。開いていたら `true`。
@@ -145,29 +137,22 @@ impl PdfApp {
         } else {
             format!("{} ページ", page + 1)
         };
-        let mut menu = div()
-            .id("page-menu")
-            .absolute()
-            .left(x)
-            .top(y)
-            .w(px(MENU_W))
-            .p_1()
-            .flex()
-            .flex_col()
-            .bg(theme::PANEL)
-            .border_1()
-            .border_color(theme::BORDER)
-            .rounded_md()
-            .occlude()
-            .on_mouse_down_out(cx.listener(|app, _, _, cx| {
-                app.page_menu_close(cx);
-            }))
-            .child(panel::hint(SharedString::from(title)));
+        let close = cx.listener(|app: &mut Self, _: &(), _, cx| {
+            app.page_menu_close(cx);
+        });
+        let mut rows = menu(&self.over, MENU_W, close).child(
+            div()
+                .px(px(10.0))
+                .py(px(3.0))
+                .text_color(theme::TEXT_MUTED)
+                .child(SharedString::from(title)),
+        );
         for (i, (item, label)) in ITEMS.into_iter().enumerate() {
-            menu = menu.child(panel::button(("page-menu-item", i), label).on_click(
+            rows = rows.child(menu_row(("page-menu-item", i), label, "").on_click(
                 cx.listener(move |app, _, window, cx| app.page_pick(item, page, window, cx)),
             ));
         }
+        let menu = div().absolute().left(x).top(y).child(rows);
         Some(menu)
     }
 

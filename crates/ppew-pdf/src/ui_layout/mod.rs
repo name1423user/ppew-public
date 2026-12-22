@@ -1,20 +1,9 @@
 //! 編集画面の配置の決まり（SPEC 9章、AC-029）。ウィンドウなしでテストできるよう純関数にしてある。
 
-/// この幅以上なら3列すべてを出す。未満なら左右のパネルを畳む。
-pub const WIDE_MIN: f32 = 1280.0;
-pub const TOOLBAR_H: f32 = 40.0;
-pub const LEFT_W: f32 = 200.0;
-pub const RIGHT_W: f32 = 280.0;
-
-/// 道具バーの並び（SPEC 5章・9章）。
-pub const TOOLS: [&str; 7] = ["注釈", "フォーム", "署名", "ページ", "文字", "OCR", "閲覧"];
-
-/// コマンド検索の案内（Mac は ⌘、それ以外は Ctrl）。
-pub const SEARCH_HINT: &str = if cfg!(target_os = "macos") {
-    "⌘K 機能を検索"
-} else {
-    "Ctrl+K 機能を検索"
-};
+pub const LEFT_W: f32 = 232.0;
+pub const RIGHT_W: f32 = 273.0;
+/// 中央の上下にある帯の高さ（題名 38・道具 47×2・状態 29）。
+const BARS_H: f32 = 161.0;
 
 pub const START_OPEN: &str = "開く";
 pub const START_OPEN_OTHER: &str = "別のファイルを開く";
@@ -107,40 +96,6 @@ pub fn paste_text(s: &str, multiline: bool) -> String {
         .collect()
 }
 
-/// 道具バーの下に出す項目。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolItem {
-    PageOps,
-    PageList,
-    Split,
-    Merge,
-    Sign,
-    PlaceSignature,
-    RegisterSignature,
-}
-
-pub fn sub_items(tool: &str) -> &'static [(ToolItem, &'static str)] {
-    match tool {
-        "ページ" => &[
-            (ToolItem::PageOps, "このページを操作…"),
-            (ToolItem::PageList, "ページ一覧"),
-            (ToolItem::Split, "分割…"),
-            (ToolItem::Merge, "結合…"),
-        ],
-        "署名" => &[
-            (ToolItem::Sign, "電子署名…"),
-            (ToolItem::PlaceSignature, "画面の署名を置く…"),
-            (ToolItem::RegisterSignature, "署名を登録…"),
-        ],
-        _ => &[],
-    }
-}
-
-/// 右パネルが見えないときに、状態の文を帯に出す。
-pub fn status_bar(status: Option<&'static str>, right_visible: bool) -> Option<&'static str> {
-    status.filter(|_| !right_visible)
-}
-
 /// 読み込み中・失敗の単純な画面（道具バーもパネルも出さない）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SimpleScreen {
@@ -205,45 +160,30 @@ impl LeftTab {
     }
 }
 
-/// 左右パネルの開閉。広い幅では常に出し、狭い幅では既定で畳んでボタンで開ける。
-/// 閲覧モードでは道具バーと右パネルを隠す（SPEC 画面一覧3）。
+/// 左右の欄の開閉。初めは閉じていて、ボタンで開け閉めする（D-157）。
+/// 閲覧モードでは道具バーと右の欄を隠す（SPEC 画面一覧3）。
 #[derive(Debug, Default)]
 pub struct Panels {
-    left_narrow: bool,
-    right_narrow: bool,
+    pub left: bool,
+    pub right: bool,
     pub reader: bool,
 }
 
 impl Panels {
-    /// 幅 `width` で開閉の状態を整える。広い幅に戻ったら狭いときに開いた状態は忘れる。
-    pub fn fit(&mut self, width: f32) {
-        if width >= WIDE_MIN {
-            self.left_narrow = false;
-            self.right_narrow = false;
-        }
+    pub fn left_visible(&self) -> bool {
+        self.left
     }
-    pub fn left_visible(&self, width: f32) -> bool {
-        width >= WIDE_MIN || self.left_narrow
+    pub fn right_visible(&self) -> bool {
+        self.right && !self.reader
     }
-    pub fn right_visible(&self, width: f32) -> bool {
-        !self.reader && (width >= WIDE_MIN || self.right_narrow)
-    }
-    pub fn toolbar_visible(&self) -> bool {
-        !self.reader
-    }
-    /// 開閉ボタンを出すか（狭い幅のときだけ）。
-    pub fn has_toggle(width: f32) -> bool {
-        width < WIDE_MIN
-    }
-    /// 閲覧モードの上部の帯に「一覧」ボタンを出すか（狭いときだけ。左パネルを開く手段が他に無い）。
-    pub fn reader_list_button(&self, width: f32) -> bool {
-        self.reader && width < WIDE_MIN
-    }
-    pub fn toggle_left(&mut self) {
-        self.left_narrow = !self.left_narrow;
-    }
-    pub fn toggle_right(&mut self) {
-        self.right_narrow = !self.right_narrow;
+    /// 窓の大きさから見た、中央の表示領域の大きさ。
+    pub fn view(&self, width: f32, height: f32) -> (f32, f32) {
+        let side = |on: bool, w: f32| if on { w } else { 0.0 };
+        (
+            (width - side(self.left_visible(), LEFT_W) - side(self.right_visible(), RIGHT_W))
+                .max(100.0),
+            (height - BARS_H).max(100.0),
+        )
     }
 }
 
@@ -252,52 +192,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ui_layout_wide_shows_three_columns() {
-        let p = Panels::default();
-        assert!(p.left_visible(1280.0) && p.right_visible(1280.0));
-        assert!(!Panels::has_toggle(1280.0));
-    }
-
-    #[test]
-    fn ui_layout_narrow_collapses_both_sides() {
+    fn ui_layout_panels_start_closed_and_reader_hides_right() {
         let mut p = Panels::default();
-        assert!(!p.left_visible(1279.0) && !p.right_visible(1279.0));
-        assert!(Panels::has_toggle(1279.0));
-        p.toggle_left();
-        assert!(p.left_visible(1000.0) && !p.right_visible(1000.0));
-        p.toggle_right();
-        assert!(p.right_visible(1000.0));
-        p.toggle_left();
-        assert!(!p.left_visible(1000.0));
-    }
-
-    #[test]
-    fn ui_layout_widening_resets_narrow_state() {
-        let mut p = Panels::default();
-        p.toggle_left();
-        p.fit(1400.0);
-        assert!(!p.left_visible(1000.0));
-    }
-
-    #[test]
-    fn ui_layout_reader_hides_toolbar_and_right() {
-        let p = Panels {
-            reader: true,
-            ..Default::default()
-        };
-        assert!(!p.toolbar_visible() && !p.right_visible(1600.0));
-        assert!(p.left_visible(1600.0));
-    }
-
-    #[test]
-    fn ui_layout_reader_list_button_only_when_narrow() {
-        let mut p = Panels::default();
-        assert!(!p.reader_list_button(1000.0));
+        assert!(!p.left_visible() && !p.right_visible());
+        assert_eq!(p.view(1280.0, 800.0), (1280.0, 639.0));
+        (p.left, p.right) = (true, true);
+        assert_eq!(p.view(1280.0, 800.0), (775.0, 639.0));
         p.reader = true;
-        assert!(p.reader_list_button(1279.0));
-        assert!(!p.reader_list_button(1280.0));
-        p.toggle_left();
-        assert!(p.left_visible(1279.0));
+        assert!(p.left_visible() && !p.right_visible());
+        assert_eq!(p.view(100.0, 100.0), (100.0, 100.0));
     }
 
     #[test]
@@ -350,17 +253,6 @@ mod tests {
     }
 
     #[test]
-    fn ui_layout_sub_items_and_status_bar() {
-        let has = |t, i| sub_items(t).iter().any(|x| x.0 == i);
-        assert!(has("ページ", ToolItem::Split) && has("ページ", ToolItem::Merge));
-        assert!(has("ページ", ToolItem::PageOps));
-        assert!(has("署名", ToolItem::Sign));
-        assert!(sub_items("閲覧").is_empty());
-        assert_eq!(status_bar(Some("x"), false), Some("x"));
-        assert_eq!(status_bar(Some("x"), true), None);
-    }
-
-    #[test]
     fn ui_layout_simple_screens() {
         let l = SimpleScreen::loading();
         assert!(!l.error && l.close_button && !l.open_button);
@@ -389,11 +281,5 @@ mod tests {
     fn ui_layout_left_tabs_listed() {
         assert_eq!(LeftTab::ALL[0], LeftTab::default());
         assert_eq!(LeftTab::ALL[2].label(), "検索");
-    }
-
-    #[test]
-    fn ui_layout_toolbar_order() {
-        assert_eq!(TOOLS[0], "注釈");
-        assert_eq!(TOOLS[6], "閲覧");
     }
 }

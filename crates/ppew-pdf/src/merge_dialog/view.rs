@@ -1,13 +1,15 @@
 //! 結合・分割のダイアログの画面と配線（PD-M4-3d）。決まりは親モジュール。
 // mutants: untested — GPUI の Window・Context が要る配線（決まりと保存は親モジュールでテスト済み）。手動確認待ち
 
+use crate::screen::{self, APP};
+use ppew_ui::button;
 use std::path::PathBuf;
 
 use gpui::{
     Context, ElementInputHandler, KeyDownEvent, PathPromptOptions, SharedString, Window, canvas,
     div, prelude::*, px,
 };
-use ppew_ui::{panel, theme};
+use ppew_ui::theme;
 
 use super::{
     Built, Dialog, Job, Kind, MERGED_TEXT, SIGNED_DETAIL, SPLIT_TEXT, SplitBy, move_file, run,
@@ -15,7 +17,8 @@ use super::{
 };
 use crate::page_list::{BUSY_TEXT, SAVE_FIRST_TEXT, SIGNED_TITLE};
 use crate::password_dialog::split_at_cursor;
-use crate::{Field, PdfApp, State, caret, marked, ui_layout};
+use crate::screen::caret;
+use crate::{Field, PdfApp, State, ui_layout};
 
 impl PdfApp {
     /// 結合のダイアログを開く。編集画面からなら、開いている PDF を1つ目に入れる。
@@ -279,7 +282,7 @@ impl PdfApp {
             .flex()
             .items_center()
             .border_1()
-            .border_color(theme::ACCENT)
+            .border_color(APP.accent)
             .child(caret(before, after))
             .when(empty, |d| {
                 d.child(div().text_color(theme::TEXT_MUTED).child(placeholder))
@@ -298,20 +301,13 @@ impl PdfApp {
 
     pub(crate) fn merge_view(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let d = self.merge.as_ref()?;
-        let mut card = div()
-            .w(px(480.0))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .bg(theme::PANEL)
-            .border_1()
-            .border_color(theme::BORDER)
-            .text_color(theme::TEXT);
-        // 選択中のボタンに色を付ける。
-        let choice = |id: &'static str, label: &'static str, on: bool| {
-            panel::button(id, label).when(on, marked)
+        let title = match &d.kind {
+            Kind::Merge { .. } => "PDF を結合",
+            Kind::Split { .. } => "PDF を分割",
         };
+        let mut card = screen::card(title);
+        // 選択中のボタンに色を付ける。
+        let choice = |id: &'static str, label: &'static str, on: bool| screen::chip(id, label, on);
         match &d.kind {
             Kind::Merge { files, options } => {
                 let mut list = div()
@@ -324,7 +320,7 @@ impl PdfApp {
                     let name = p
                         .file_name()
                         .map_or(String::new(), |n| n.to_string_lossy().into_owned());
-                    let mut row = panel::row().child(
+                    let mut row = screen::row().child(
                         div()
                             .flex_1()
                             .min_w_0()
@@ -333,18 +329,18 @@ impl PdfApp {
                     );
                     for (key, label, down) in [("merge-up", "↑", false), ("merge-down", "↓", true)]
                     {
-                        row = row.child(panel::button((key, i), label).on_click(cx.listener(
-                            move |app, _, _, cx| {
+                        row = row.child(button::normal((key, i), label, APP).on_click(
+                            cx.listener(move |app, _, _, cx| {
                                 app.merge_edit(cx, |k| {
                                     if let Kind::Merge { files, .. } = k {
                                         move_file(files, i, down);
                                     }
                                 })
-                            },
-                        )));
+                            }),
+                        ));
                     }
                     list = list.child(row.child(
-                        panel::button(("merge-remove", i), "外す").on_click(cx.listener(
+                        button::normal(("merge-remove", i), "外す", APP).on_click(cx.listener(
                             move |app, _, _, cx| {
                                 app.merge_edit(cx, |k| {
                                     if let Kind::Merge { files, .. } = k
@@ -358,16 +354,15 @@ impl PdfApp {
                     ));
                 }
                 card = card
-                    .child(panel::heading("PDF を結合"))
                     .child(list)
                     .child(
-                        panel::row().child(
-                            panel::button("merge-add", "ファイルを追加…")
+                        screen::row().child(
+                            button::normal("merge-add", "ファイルを追加…", APP)
                                 .on_click(cx.listener(|app, _, _, cx| app.merge_add(cx))),
                         ),
                     )
                     .child(
-                        panel::row()
+                        screen::row()
                             .child(
                                 choice("merge-bookmarks", "しおりを引き継ぐ", options.bookmarks)
                                     .on_click(cx.listener(|app, _, _, cx| {
@@ -398,7 +393,7 @@ impl PdfApp {
             }
             Kind::Split { by, deep, .. } => {
                 let (by, deep) = (*by, *deep);
-                let mut ways = panel::row();
+                let mut ways = screen::row();
                 for (id, label, way) in [
                     ("split-ranges", "範囲", SplitBy::Ranges),
                     ("split-every", "ページ数ごと", SplitBy::Every),
@@ -415,15 +410,15 @@ impl PdfApp {
                         },
                     )));
                 }
-                card = card.child(panel::heading("PDF を分割")).child(ways);
+                card = card.child(ways);
                 card = match by {
                     SplitBy::Ranges => card
-                        .child(panel::hint("ページの範囲"))
+                        .child(screen::note("ページの範囲"))
                         .child(self.merge_input("例: 1-3,4-8（範囲ごとに1ファイル）", cx)),
                     SplitBy::Every => card
-                        .child(panel::hint("ページ数"))
+                        .child(screen::note("ページ数"))
                         .child(self.merge_input("1ファイルのページ数", cx)),
-                    SplitBy::Bookmarks => card.child(panel::row().child(
+                    SplitBy::Bookmarks => card.child(screen::row().child(
                         choice("split-deep", "2段目のしおりでも分ける", deep).on_click(
                             cx.listener(|app, _, _, cx| {
                                 app.merge_edit(cx, |k| {
@@ -439,35 +434,18 @@ impl PdfApp {
         }
         let run_label = if d.busy { "実行中…" } else { "実行" };
         card = card
+            .child(screen::error_line(d.error.unwrap_or_default()))
             .child(
-                div()
-                    .min_h(px(18.0))
-                    .text_sm()
-                    .text_color(theme::ERROR)
-                    .child(SharedString::from(d.error.unwrap_or_default())),
-            )
-            .child(
-                panel::row()
+                screen::button_row()
                     .child(
-                        panel::button("merge-run", run_label)
-                            .on_click(cx.listener(|app, _, window, cx| app.merge_run(window, cx))),
+                        button::normal("merge-cancel", "キャンセル", APP)
+                            .on_click(cx.listener(|app, _, _, cx| app.merge_close(cx))),
                     )
                     .child(
-                        panel::button("merge-cancel", "キャンセル")
-                            .on_click(cx.listener(|app, _, _, cx| app.merge_close(cx))),
+                        button::primary("merge-run", run_label, APP)
+                            .on_click(cx.listener(|app, _, window, cx| app.merge_run(window, cx))),
                     ),
             );
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .occlude()
-                .child(self.modal_card(card, cx)),
-        )
+        Some(screen::backdrop(self.modal_card(card, cx)))
     }
 }

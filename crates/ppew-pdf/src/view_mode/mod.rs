@@ -28,14 +28,6 @@ impl ViewMode {
             Self::Spread => "見開き",
         }
     }
-    /// 選ばれているときのボタンの文言。
-    pub fn label_on(self) -> &'static str {
-        match self {
-            Self::Single => "[単ページ]",
-            Self::Continuous => "[連続]",
-            Self::Spread => "[見開き]",
-        }
-    }
 }
 
 /// 10〜800% に収め、1% 単位に丸める。数でないものは 100%。

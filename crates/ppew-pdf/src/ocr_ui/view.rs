@@ -1,12 +1,13 @@
 //! OCR の画面と配線。決まりは親モジュール。ここは GPUI の窓・非同期の結線だけ。
 // mutants: untested — GPUI の Window・Context が要る配線（決まりは親モジュールでテスト済み）。手動確認待ち
 
+use crate::screen::APP;
 use std::sync::Arc;
 
-use gpui::{Context, Window, div, prelude::*, px};
+use gpui::{Context, Window, prelude::*};
 use ppew_pdfcore::load::Limits;
 use ppew_pdfcore::save::has_signatures;
-use ppew_ui::{panel, theme};
+use ppew_ui::{button, notice};
 
 use super::{
     BROKEN_TEXT, BUSY_TEXT, LANGUAGE_TEXT, NO_PATH_TEXT, PREPARING_TEXT, Page, SAVE_FIRST_TEXT,
@@ -226,18 +227,7 @@ impl PdfApp {
         if !self.ocr.open {
             return None;
         }
-        let bar = div()
-            .flex_none()
-            .min_h(px(28.0))
-            .px_2()
-            .flex()
-            .items_center()
-            .gap_2()
-            .bg(theme::PANEL)
-            .border_b_1()
-            .border_color(theme::BORDER)
-            .text_sm()
-            .child(LANGUAGE_TEXT);
+        let bar = notice::bar().child(LANGUAGE_TEXT);
         Some(match self.ocr.job {
             Some((done, total)) => bar
                 .child(if done == 0 && !is_warm() {
@@ -248,12 +238,12 @@ impl PdfApp {
                     format!("文字認識中… {} / {total} ページ", done + 1)
                 })
                 .child(
-                    panel::button("ocr-cancel", "やめる")
+                    button::normal("ocr-cancel", "やめる", APP)
                         .on_click(cx.listener(|app, _, _, cx| app.ocr_cancel(cx))),
                 ),
             None => bar
                 .child(
-                    panel::button("ocr-start", "文字認識を始める")
+                    button::normal("ocr-start", "文字認識を始める", APP)
                         .on_click(cx.listener(|app, _, window, cx| app.ocr_start(window, cx))),
                 )
                 .children(self.ocr.notice.clone()),

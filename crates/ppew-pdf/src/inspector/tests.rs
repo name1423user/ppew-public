@@ -35,11 +35,7 @@ fn field() -> FieldInfo {
 fn actions_per_kind() {
     assert!(actions(Kind::Annotation).contains(&Action::Color));
     assert!(actions(Kind::Annotation).contains(&Action::Delete));
-    assert_eq!(
-        actions(Kind::Page),
-        &[Action::Undo, Action::Redo, Action::Save]
-    );
-    for k in [Kind::Field, Kind::Signature, Kind::TextBlock] {
+    for k in [Kind::Page, Kind::Field, Kind::Signature, Kind::TextBlock] {
         assert!(actions(k).is_empty());
     }
 }

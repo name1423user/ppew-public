@@ -120,26 +120,10 @@ impl PdfApp {
             cx.notify();
             return;
         }
-        let width: f32 = window.viewport_size().width.into();
         match cmd {
-            Command::Tool(t) => {
-                self.annot.menu = true;
-                self.annot.tool = annotate_ui::toggle(self.annot.tool, t);
-                cx.notify();
-            }
+            Command::Tool(t) => self.pick_tool(Some(t), cx),
             Command::TextEdit => self.text_toggle(cx),
             Command::Ocr => self.ocr_toggle(cx),
-            Command::AnnotMenu => {
-                if self.text_keep(cx) {
-                    return;
-                }
-                self.text_off();
-                self.annot.menu = !self.annot.menu;
-                if !self.annot.menu {
-                    self.annot.tool = None;
-                }
-                cx.notify();
-            }
             Command::ClearSelection => {
                 self.annot.tool = None;
                 self.annot.selected = None;
@@ -168,21 +152,15 @@ impl PdfApp {
             Command::FitWidth => self.with_viewer(cx, |v, p| v.fit_width(p.0)),
             Command::FitPage => self.with_viewer(cx, |v, p| v.fit_page(p.0, p.1)),
             Command::View(m) => self.with_viewer(cx, |v, _| v.set_mode(m)),
-            Command::Find => self.open_search(width, window, cx),
+            Command::Find => self.open_search(window, cx),
             Command::FindNext => self.search_step(true, cx),
             Command::FindPrev => self.search_step(false, cx),
-            Command::OpenPages => self.open_left(LeftTab::Pages, width, cx),
-            Command::OpenOutline => self.open_left(LeftTab::Outline, width, cx),
-            Command::OpenAttachments => self.open_left(LeftTab::Attachments, width, cx),
+            Command::OpenPages => self.open_left(LeftTab::Pages, cx),
+            Command::OpenOutline => self.open_left(LeftTab::Outline, cx),
+            Command::OpenAttachments => self.open_left(LeftTab::Attachments, cx),
             Command::ToggleReader => self.toggle_reader(cx),
-            Command::ToggleLeft => {
-                self.panels.toggle_left();
-                cx.notify();
-            }
-            Command::ToggleRight => {
-                self.panels.toggle_right();
-                cx.notify();
-            }
+            Command::ToggleLeft => self.toggle_side(true, cx),
+            Command::ToggleRight => self.toggle_side(false, cx),
             Command::FirstPage => self.go_to(0, cx),
             Command::LastPage => self.go_to(usize::MAX, cx),
             Command::NextPage => self.with_viewer(cx, |v, _| v.step_page(true)),
@@ -217,16 +195,14 @@ impl PdfApp {
         }
     }
 
-    fn open_left(&mut self, tab: LeftTab, width: f32, cx: &mut Context<Self>) {
+    fn open_left(&mut self, tab: LeftTab, cx: &mut Context<Self>) {
         self.tab = tab;
-        if !self.panels.left_visible(width) {
-            self.panels.toggle_left();
-        }
+        self.panels.left = true;
         cx.notify();
     }
 
     /// 画面の上に重ねるコマンド検索。外を押すと閉じる。
-    pub(crate) fn palette_view(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(crate) fn palette_view(&self, cx: &mut Context<Self>) -> Option<gpui::Deferred> {
         let p = self.palette.as_ref()?;
         let ctx = self.palette_ctx();
         let (entity, focus, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
@@ -238,6 +214,15 @@ impl PdfApp {
             .size_full()
             .flex()
             .items_center()
+            .child(SharedString::from(before.to_string()))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(1.0))
+                    .h(px(14.0))
+                    .bg(theme::PDF.accent),
+            )
+            .child(SharedString::from(after.to_string()))
             .when(text.is_empty(), |d| {
                 d.child(
                     div()
@@ -245,9 +230,6 @@ impl PdfApp {
                         .child("機能を検索（例: マーカー、保存）"),
                 )
             })
-            .child(SharedString::from(before.to_string()))
-            .child(div().flex_none().w(px(1.0)).h(px(14.0)).bg(theme::ACCENT))
-            .child(SharedString::from(after.to_string()))
             .child(
                 canvas(
                     move |b, _, _| cell.set(Some(b)),
@@ -258,16 +240,21 @@ impl PdfApp {
                 .absolute()
                 .size_full(),
             );
-        Some(ppew_ui::command_palette::view(
+        Some(ppew_ui::command_palette::window_view(
             p,
             &self.commands,
+            theme::PDF,
+            |c| match c {
+                Command::Tool(t) => Some(crate::screen::tool_icon(t)),
+                _ => None,
+            },
             |c| available(c, &ctx).err(),
             shown,
             |app: &mut Self, cmd, window, cx| {
                 app.close_palette(cx);
                 app.run_command(cmd, window, cx);
             },
-            |app: &mut Self, cx| app.close_palette(cx),
+            |app: &mut Self, _, cx| app.close_palette(cx),
             cx,
         ))
     }

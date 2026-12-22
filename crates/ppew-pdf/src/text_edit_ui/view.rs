@@ -1,6 +1,8 @@
 //! 文字の編集の画面と配線（PD-M4-4b）。決まりは親モジュール。ここは GPUI の窓・非同期の結線だけ。
 // mutants: untested — GPUI の Window・Context が要る配線（決まりは親モジュールでテスト済み）。手動確認待ち
 
+use crate::screen::{self, APP};
+use ppew_ui::{button, notice};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -12,7 +14,7 @@ use ppew_pdfcore::text_edit::{
     EditUnit, FontChoice, SINGLE_LINE_NOTICE, TextBlock, TextStyle, block_text, font_choices,
 };
 use ppew_ui::line_input::LineInput;
-use ppew_ui::{panel, theme};
+use ppew_ui::theme;
 
 use ppew_pdfcore::text_edit::RESIDUE_NOTICE;
 
@@ -21,7 +23,7 @@ use super::{
     SAVE_FIRST_TEXT, UNAPPLIED_HINT, apply, done_text, hit, load, step_size,
 };
 use crate::page_list::{SIGNED_DETAIL, SIGNED_TITLE, commit};
-use crate::{Field, PdfApp, State, annotate_ui, marked, page_view, view_mode};
+use crate::{Field, PdfApp, State, annotate_ui, page_view, view_mode};
 
 #[derive(Default)]
 pub struct Ui {
@@ -62,7 +64,6 @@ impl PdfApp {
         self.text_off();
         self.text.on = on;
         if on {
-            self.annot.menu = false;
             self.annot.tool = None;
             self.annot.selected = None;
         }
@@ -332,21 +333,12 @@ impl PdfApp {
     /// 道具バーの下の帯（案内と結果の通知）。
     pub(crate) fn text_bar(&self) -> Option<gpui::Div> {
         self.text.on.then(|| {
-            div()
-                .flex_none()
-                .min_h(px(28.0))
-                .px_2()
-                .flex()
-                .items_center()
-                .bg(theme::PANEL)
-                .border_b_1()
-                .border_color(theme::BORDER)
-                .text_sm()
-                .child(match (&self.text.done, self.text.notice) {
-                    (_, Some(n)) => SharedString::from(n),
-                    (Some(d), None) => SharedString::from(d.clone()),
-                    _ => SharedString::from(PICK_HINT),
-                })
+            let text = match (&self.text.done, self.text.notice) {
+                (_, Some(n)) => SharedString::from(n),
+                (Some(d), None) => SharedString::from(d.clone()),
+                _ => SharedString::from(PICK_HINT),
+            };
+            notice::message(notice::Kind::Info, text)
         })
     }
 
@@ -367,7 +359,7 @@ impl PdfApp {
                 .w(px((x1 - x0) * scale))
                 .h(px((bottom - top) * scale))
                 .border_1()
-                .border_color(theme::ACCENT),
+                .border_color(APP.accent),
         )
     }
 
@@ -386,7 +378,7 @@ impl PdfApp {
             .overflow_y_scroll()
             .p_1()
             .border_1()
-            .border_color(theme::ACCENT)
+            .border_color(APP.accent)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|app, _, window, cx| app.text_style(window, cx, |_| {})),
@@ -411,14 +403,12 @@ impl PdfApp {
             .font_size
             .or(e.block.lines.first().map(|l| l.font_size))
             .unwrap_or(12.0);
-        let mut tools = panel::row()
-            .flex_wrap()
-            .child(panel::hint(format!("大きさ {size:.1}")));
+        let mut tools = screen::row().child(screen::note(format!("大きさ {size:.1}")));
         for (id, label, delta) in [
             ("text-smaller", "小さく", -1.0),
             ("text-larger", "大きく", 1.0),
         ] {
-            tools = tools.child(panel::button(id, label).on_click(cx.listener(
+            tools = tools.child(button::normal(id, label, APP).on_click(cx.listener(
                 move |app, _, window, cx| {
                     app.text_style(window, cx, |e| {
                         e.style.font_size = Some(step_size(size, delta));
@@ -429,21 +419,19 @@ impl PdfApp {
         for (i, (name, c)) in annotate_ui::PALETTE.into_iter().enumerate() {
             let color = c.map(f64::from);
             tools = tools.child(
-                panel::button(("text-color", i), name)
-                    .when(e.style.color == Some(color), marked)
-                    .on_click(cx.listener(move |app, _, window, cx| {
+                screen::chip(("text-color", i), name, e.style.color == Some(color)).on_click(
+                    cx.listener(move |app, _, window, cx| {
                         app.text_style(window, cx, |e| e.style.color = Some(color))
-                    })),
+                    }),
+                ),
             );
         }
-        let mut fonts = panel::row().flex_wrap();
+        let mut fonts = screen::row();
         for (i, (font, name)) in font_choices().into_iter().enumerate() {
             fonts = fonts.child(
-                panel::button(("text-font", i), name)
-                    .when(e.font == font, marked)
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        app.text_style(window, cx, |e| e.font = font)
-                    })),
+                screen::chip(("text-font", i), name, e.font == font).on_click(cx.listener(
+                    move |app, _, window, cx| app.text_style(window, cx, |e| e.font = font),
+                )),
             );
         }
         let card = div()
@@ -458,25 +446,26 @@ impl PdfApp {
             .bg(theme::PANEL)
             .border_1()
             .border_color(theme::BORDER)
-            .rounded_md()
+            .rounded(px(10.0))
+            .text_size(px(12.0))
             .occlude()
             .when(e.block.unit == EditUnit::SingleLine, |d| {
-                d.child(panel::hint(SINGLE_LINE_NOTICE))
+                d.child(screen::note(SINGLE_LINE_NOTICE))
             })
             .child(field)
             .child(tools)
             .child(fonts)
-            .child(panel::hint(
+            .child(screen::note(
                 "文字は Noto Sans JP で入ります（元が明朝などのときは、見つかった OS の書体を使います）。色は指定しなければ黒になります",
             ))
             .child(
-                panel::row()
+                screen::row()
                     .child(
-                        panel::button("text-apply", "適用（Enter）")
+                        button::primary("text-apply", "適用（Enter）", APP)
                             .on_click(cx.listener(|app, _, window, cx| app.text_apply(window, cx))),
                     )
                     .child(
-                        panel::button("text-cancel", "やめる（Esc）").on_click(cx.listener(
+                        button::normal("text-cancel", "やめる（Esc）", APP).on_click(cx.listener(
                             |app, _, _, cx| {
                                 if !app.saving {
                                     app.text_close();

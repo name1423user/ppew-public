@@ -1,18 +1,21 @@
 //! 画面の署名の登録・選択・配置の画面と配線（PD-M4-2b）。決まりは親モジュール。ここは GPUI の窓・非同期の結線だけ。
 // mutants: untested — GPUI の Window・Context が要る配線（決まりと保存は親モジュールでテスト済み）。手動確認待ち
 
+use crate::screen::{self, APP};
 use gpui::{
     Context, ElementInputHandler, KeyDownEvent, MouseButton, PathPromptOptions, SharedString,
     Window, canvas, div, point, prelude::*, px,
 };
 use ppew_ui::line_input::LineInput;
-use ppew_ui::{panel, theme};
+use ppew_ui::theme;
+use ppew_ui::{button, notice, side};
 
 use super::{
     Kind, PLACED_TEXT, Placing, Register, Registered, default_dir, delete, list, place_and_write,
 };
 use crate::password_dialog::split_at_cursor;
-use crate::{Field, PdfApp, State, annotate_ui, caret, marked, page_geom, page_view};
+use crate::screen::caret;
+use crate::{Field, PdfApp, State, annotate_ui, page_geom, page_view};
 
 const REOPEN_FAILED: &str = "署名を置きましたが、開き直せませんでした。開き直してください";
 const PAD_W: f32 = 360.0;
@@ -334,15 +337,8 @@ impl PdfApp {
         let empty = name.text().is_empty();
         let (before, after) = split_at_cursor(name);
         let (before, after) = (before.to_string(), after.to_string());
-        div()
-            .relative()
+        screen::input_frame(true)
             .w(px(PAD_W))
-            .h(px(24.0))
-            .px_1()
-            .flex()
-            .items_center()
-            .border_1()
-            .border_color(theme::ACCENT)
             .when(empty, |d| {
                 d.child(
                     div()
@@ -443,45 +439,36 @@ impl PdfApp {
             )
     }
 
-    fn sig_modal(card: gpui::Div) -> gpui::Div {
-        div()
-            .absolute()
-            .size_full()
-            .occlude()
-            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.5))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(card)
+    /// 署名を置く範囲を引く間の帯。
+    pub(crate) fn sig_place_bar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let pl = self.sigui.placing.as_ref()?;
+        Some(
+            notice::message(notice::Kind::Info, super::PLACE_HINT)
+                .child(screen::error_line(SharedString::from(
+                    pl.notice.unwrap_or_default(),
+                )))
+                .child(
+                    notice::action("sig-stop", "中止", APP)
+                        .on_click(cx.listener(|app, _, _, cx| app.sig_close(cx))),
+                ),
+        )
     }
 
-    fn sig_card() -> gpui::Div {
-        div()
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .bg(theme::PANEL)
-            .border_1()
-            .border_color(theme::BORDER)
-            .text_color(theme::TEXT)
-    }
-
-    /// 署名の画面（登録・一覧・置く範囲の案内）。
+    /// 署名の画面（登録・一覧）。
     pub(crate) fn sig_view(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         if let Some(reg) = &self.sigui.register {
             let notice = SharedString::from(reg.notice.unwrap_or_default());
             let mode_btn =
                 |id: &'static str, label: &'static str, image: bool, cx: &mut Context<Self>| {
-                    panel::button(id, label)
-                        .when(reg.image_mode == image, marked)
-                        .on_click(cx.listener(move |app, _, _, cx| {
+                    screen::chip(id, label, reg.image_mode == image).on_click(cx.listener(
+                        move |app, _, _, cx| {
                             if let Some(r) = &mut app.sigui.register {
                                 r.image_mode = image;
                                 r.notice = None;
                             }
                             cx.notify();
-                        }))
+                        },
+                    ))
                 };
             let body: gpui::AnyElement = if reg.image_mode {
                 let label = reg
@@ -496,30 +483,26 @@ impl PdfApp {
                     .flex_col()
                     .gap_2()
                     .child(
-                        panel::row()
+                        screen::row()
                             .child(
-                                panel::button("sig-image", "画像を選ぶ…")
+                                button::normal("sig-image", "画像を選ぶ…", APP)
                                     .on_click(cx.listener(|app, _, _, cx| app.sig_pick_image(cx))),
                             )
                             .child(div().child(SharedString::from(label))),
                     )
                     .child(
-                        panel::row()
-                            .child(
-                                panel::button(
-                                    "sig-transparent",
-                                    if reg.transparent { "[x]" } else { "[ ]" },
-                                )
-                                .on_click(cx.listener(
-                                    |app, _, _, cx| {
-                                        if let Some(r) = &mut app.sigui.register {
-                                            r.transparent = !r.transparent;
-                                        }
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(div().child("白い背景を透明にする")),
+                        side::toggle(
+                            "sig-transparent",
+                            "白い背景を透明にする",
+                            reg.transparent,
+                            APP,
+                        )
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            if let Some(r) = &mut app.sigui.register {
+                                r.transparent = !r.transparent;
+                            }
+                            cx.notify();
+                        })),
                     )
                     .into_any_element()
             } else {
@@ -529,56 +512,49 @@ impl PdfApp {
                     .gap_2()
                     .child(self.sig_pad(reg, cx))
                     .child(
-                        panel::row()
-                            .child(panel::button("sig-undo", "1本戻す").on_click(cx.listener(
-                                |app, _, _, cx| {
+                        screen::row()
+                            .child(button::normal("sig-undo", "1本戻す", APP).on_click(
+                                cx.listener(|app, _, _, cx| {
                                     if let Some(r) = &mut app.sigui.register {
                                         r.pad.undo();
                                     }
                                     cx.notify();
-                                },
-                            )))
-                            .child(panel::button("sig-clear", "クリア").on_click(cx.listener(
-                                |app, _, _, cx| {
+                                }),
+                            ))
+                            .child(button::normal("sig-clear", "クリア", APP).on_click(
+                                cx.listener(|app, _, _, cx| {
                                     if let Some(r) = &mut app.sigui.register {
                                         r.pad.clear();
                                     }
                                     cx.notify();
-                                },
-                            ))),
+                                }),
+                            )),
                     )
                     .into_any_element()
             };
-            let card = Self::sig_card()
-                .w(px(PAD_W + 40.0))
-                .child(panel::heading("署名を登録"))
+            let card = screen::card("署名を登録")
+                .w(px(PAD_W + 42.0))
                 .child(
-                    panel::row()
+                    screen::row()
                         .child(mode_btn("sig-mode-ink", "手書き", false, cx))
                         .child(mode_btn("sig-mode-image", "画像", true, cx)),
                 )
                 .child(body)
-                .child(panel::hint("署名の名前"))
+                .child(screen::note("署名の名前"))
                 .child(self.sig_name_box(&reg.name, cx))
+                .child(screen::error_line(notice))
                 .child(
-                    div()
-                        .min_h(px(18.0))
-                        .text_sm()
-                        .text_color(theme::ERROR)
-                        .child(notice),
-                )
-                .child(
-                    panel::row()
+                    screen::button_row()
                         .child(
-                            panel::button("sig-save", "登録")
-                                .on_click(cx.listener(|app, _, _, cx| app.sig_submit(cx))),
+                            button::normal("sig-cancel", "キャンセル", APP)
+                                .on_click(cx.listener(|app, _, _, cx| app.sig_close(cx))),
                         )
                         .child(
-                            panel::button("sig-cancel", "キャンセル")
-                                .on_click(cx.listener(|app, _, _, cx| app.sig_close(cx))),
+                            button::primary("sig-save", "登録", APP)
+                                .on_click(cx.listener(|app, _, _, cx| app.sig_submit(cx))),
                         ),
                 );
-            return Some(Self::sig_modal(self.modal_card(card, cx)));
+            return Some(screen::backdrop(self.modal_card(card, cx)));
         }
         if let Some(items) = &self.sigui.menu {
             let mut rows = div().flex().flex_col().gap_1();
@@ -597,67 +573,36 @@ impl PdfApp {
                     "画像"
                 };
                 rows = rows.child(
-                    panel::row()
+                    screen::row()
                         .child(div().w(px(220.0)).child(SharedString::from(r.name.clone())))
                         .child(div().w(px(50.0)).text_xs().child(kind))
-                        .child(panel::button(("sig-place", i), "置く").on_click(
+                        .child(button::normal(("sig-place", i), "置く", APP).on_click(
                             cx.listener(move |app, _, _, cx| app.sig_choose(r1.clone(), cx)),
                         ))
-                        .child(panel::button(("sig-del", i), "削除").on_click(cx.listener(
-                            move |app, _, window, cx| app.sig_delete(id.clone(), window, cx),
-                        ))),
-                );
-            }
-            let card = Self::sig_card()
-                .w(px(420.0))
-                .child(panel::heading("登録した署名"))
-                .child(rows)
-                .child(
-                    div()
-                        .min_h(px(18.0))
-                        .text_sm()
-                        .text_color(theme::ERROR)
-                        .child(SharedString::from(
-                            self.sigui.menu_notice.unwrap_or_default(),
-                        )),
-                )
-                .child(
-                    panel::row()
-                        .child(panel::button("sig-new", "新しく登録…").on_click(
-                            cx.listener(|app, _, window, cx| app.sig_open_register(window, cx)),
-                        ))
                         .child(
-                            panel::button("sig-close", "閉じる")
-                                .on_click(cx.listener(|app, _, _, cx| app.sig_close(cx))),
+                            button::normal(("sig-del", i), "削除", APP).on_click(cx.listener(
+                                move |app, _, window, cx| app.sig_delete(id.clone(), window, cx),
+                            )),
                         ),
                 );
-            return Some(Self::sig_modal(self.modal_card(card, cx)));
+            }
+            let card = screen::card("登録した署名")
+                .child(rows)
+                .child(screen::error_line(SharedString::from(
+                    self.sigui.menu_notice.unwrap_or_default(),
+                )))
+                .child(
+                    screen::button_row()
+                        .child(
+                            button::normal("sig-close", "閉じる", APP)
+                                .on_click(cx.listener(|app, _, _, cx| app.sig_close(cx))),
+                        )
+                        .child(button::primary("sig-new", "新しく登録…", APP).on_click(
+                            cx.listener(|app, _, window, cx| app.sig_open_register(window, cx)),
+                        )),
+                );
+            return Some(screen::backdrop(self.modal_card(card, cx)));
         }
-        let pl = self.sigui.placing.as_ref()?;
-        Some(
-            div().absolute().top_0().left_0().right_0().child(
-                div()
-                    .px_2()
-                    .py_1()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .bg(theme::PANEL)
-                    .border_b_1()
-                    .border_color(theme::ACCENT)
-                    .occlude()
-                    .child(div().flex_1().child(super::PLACE_HINT))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme::ERROR)
-                            .child(SharedString::from(pl.notice.unwrap_or_default())),
-                    )
-                    .child(
-                        panel::button("sig-stop", "中止")
-                            .on_click(cx.listener(|app, _, _, cx| app.sig_close(cx))),
-                    ),
-            ),
-        )
+        None
     }
 }

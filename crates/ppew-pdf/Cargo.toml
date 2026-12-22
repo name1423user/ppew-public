@@ -19,3 +19,5 @@ zeroize.workspace = true
 p12-keystore.workspace = true
 p256.workspace = true
 x509-cert = { workspace = true, features = ["builder"] }
+# 本物のクリックとキーを窓に流すテスト用（D-160）。
+gpui = { workspace = true, features = ["test-support"] }

@@ -18,7 +18,6 @@ pub type Entry = UiEntry<Command>;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
     Tool(Tool),
-    AnnotMenu,
     TextEdit,
     Ocr,
     ClearSelection,
@@ -126,12 +125,6 @@ pub fn entries() -> Vec<Entry> {
     for (t, kw) in Tool::ALL.into_iter().zip(TOOL_KEYWORDS) {
         add(Command::Tool(t), t.label(), kw, "");
     }
-    add(
-        Command::AnnotMenu,
-        "注釈の道具を開く・閉じる",
-        "annotation tools ちゅうしゃく",
-        "",
-    );
     add(
         Command::TextEdit,
         "文字を編集",
@@ -399,7 +392,6 @@ pub fn is_edit(cmd: Command) -> bool {
     matches!(
         cmd,
         Tool(_)
-            | AnnotMenu
             | TextEdit
             | Ocr
             | SelectNext
