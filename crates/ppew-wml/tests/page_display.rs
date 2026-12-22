@@ -1,7 +1,9 @@
 //! ページ割りの結果から作る描画命令の数値固定テスト（WR-M1-8a）。
-use ppew_core::display_list::DisplayItem;
+use ppew_core::display_list::{DisplayItem, DisplayList};
 use ppew_wml::docx::{load_docx, load_docx_bytes};
-use ppew_wml::model::{Block, CellMerge, Document, Paragraph, Run, Table, TableRow};
+use ppew_wml::model::{
+    Block, CellMerge, Document, Paragraph, Run, Section, SectionBreak, Source, Table, TableRow,
+};
 use ppew_wml::page_display::{
     CellRect, layout_body, page_cells, page_display, page_displays, paginate_body,
 };
@@ -98,7 +100,7 @@ fn page_display_30pages_first_page_first() {
 fn layout_body_uses_section_vertical_distance_and_figures() {
     use ppew_wml::model::{
         HeaderFooter, HeaderFooterKind, HeaderFooterRef, HeaderFooterScope, Image, ImagePlacement,
-        Section, Source, Wrap,
+        Wrap,
     };
     let mut d = doc(&["あ"]);
     d.sections = vec![Section {
@@ -125,6 +127,7 @@ fn layout_body_uses_section_vertical_distance_and_figures() {
         kind: HeaderFooterKind::Header,
         scope: HeaderFooterScope::First,
         blocks: vec![],
+        wrapped: vec![],
         source: Source {
             part: "/word/header1.xml".into(),
             index: 0,
@@ -144,15 +147,21 @@ fn layout_body_uses_section_vertical_distance_and_figures() {
     }
     let b = layout_body(&d);
     assert!(b.vertical);
-    assert_eq!(b.footer_distance, 20.0);
-    assert_eq!(b.header_distance, 36.0);
+    assert_eq!(b.sections[0].footer_distance, 20.0);
+    assert_eq!(b.sections[0].header_distance, 36.0);
     // 段落 + 図（高さ 10pt）
     assert_eq!(b.blocks.len(), 2);
     assert_eq!(b.glyphs.len(), 2);
     // 同じ部品が既定と先頭ページの両方に使われる
-    assert_eq!(b.header_footers.len(), 2);
-    assert_eq!(b.header_footers[0].scope, HeaderFooterScope::First);
-    assert_eq!(b.header_footers[1].scope, HeaderFooterScope::Default);
+    assert_eq!(b.sections[0].header_footers.len(), 2);
+    assert_eq!(
+        b.sections[0].header_footers[0].scope,
+        HeaderFooterScope::First
+    );
+    assert_eq!(
+        b.sections[0].header_footers[1].scope,
+        HeaderFooterScope::Default
+    );
 }
 
 fn glyph_items(d: &Document, vertical: bool) -> Vec<DisplayItem> {
@@ -651,4 +660,57 @@ fn page_cells_cover_the_second_page_and_repeated_header() {
     assert!(second[2].row > 1);
     assert_eq!(second[0].rect.y, pages[0][0].rect.y);
     centers(second);
+}
+
+#[test]
+fn each_section_uses_its_own_paper_and_header() {
+    let from = |index| Source {
+        part: "word/document.xml".into(),
+        index,
+    };
+    let para = |text: &str, index| {
+        Block::Paragraph(Paragraph {
+            runs: vec![Run {
+                text: text.into(),
+                ..Default::default()
+            }],
+            source: from(index),
+            ..Default::default()
+        })
+    };
+    let section = |size, index| Section {
+        page_size: Some(size),
+        source: from(index),
+        ..Default::default()
+    };
+    let mut d = Document::new_blank();
+    d.body = vec![para("一", 0), para("二", 1), para("三", 2)];
+    d.sections = vec![
+        section((11906, 16838), 0),
+        section((16838, 11906), 1),
+        // 用紙が同じ連続の区切りは改ページしない。
+        Section {
+            break_kind: SectionBreak::Continuous,
+            ..section((16838, 11906), 9)
+        },
+    ];
+    assert_eq!(d.block_sections(), [0, 1, 2]);
+    let b = layout_body(&d);
+    let pages: Vec<DisplayList> = page_displays(&b, &paginate_body(&b)).collect();
+    let widths: Vec<u32> = pages.iter().map(|p| p.size.width.round() as u32).collect();
+    assert_eq!(widths, [595, 842]);
+    assert_eq!(
+        (texts(&pages[0]), texts(&pages[1])),
+        ("一".into(), "二三".into())
+    );
+}
+
+fn texts(dl: &DisplayList) -> String {
+    let items = dl.items.iter();
+    items
+        .filter_map(|i| match i {
+            DisplayItem::Glyphs { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
 }

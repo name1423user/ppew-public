@@ -323,6 +323,7 @@ pub(crate) fn apply_style(
 ) {
     if let Some(f) = font {
         r.font = f.clone();
+        r.face = Default::default();
     }
     if let Some(s) = size {
         r.size = s;

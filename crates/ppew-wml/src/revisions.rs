@@ -96,6 +96,8 @@ pub fn view_runs(p: &Paragraph, view: RevisionView) -> (Vec<Run>, Vec<SegKind>) 
             (r.bold, r.italic, &r.font, r.size, &r.color)
                 == (s.bold, s.italic, &s.font, s.size, &s.color)
                 && (r.underline, r.strike, r.vert_align) == (s.underline, s.strike, s.vert_align)
+                && r.field == s.field
+                && r.face == s.face
         };
         match runs.last_mut() {
             Some(r) if same(r, src) => r.text.push(c),
@@ -109,6 +111,8 @@ pub fn view_runs(p: &Paragraph, view: RevisionView) -> (Vec<Run>, Vec<SegKind>) 
                 underline: src.is_some_and(|s| s.underline),
                 strike: src.is_some_and(|s| s.strike),
                 vert_align: src.and_then(|s| s.vert_align),
+                field: src.and_then(|s| s.field.clone()),
+                face: src.map(|s| s.face.clone()).unwrap_or_default(),
                 ..Default::default()
             }),
         }
@@ -436,6 +440,7 @@ pub(crate) fn restore_format(r: &mut Run, m: &RevisionMark) -> Result<(), EditEr
     (r.bold, r.italic) = m.old_format.ok_or(EditError::OutOfRange)?;
     if let Some((font, size, color)) = &m.old_style {
         (r.font, r.size, r.color) = (font.clone(), *size, color.clone());
+        r.face = Default::default();
     }
     r.underline = m.text.contains('u');
     r.strike = m.text.contains('s');

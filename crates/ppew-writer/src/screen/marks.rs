@@ -40,11 +40,7 @@ impl WriterApp {
     }
 
     /// ページごとの印。`page_w` は紙の幅（px）。
-    pub(super) fn mark_chips(
-        &self,
-        page_w: f32,
-        cx: &mut Context<Self>,
-    ) -> Vec<Vec<gpui::AnyElement>> {
+    pub(super) fn mark_chips(&self, cx: &mut Context<Self>) -> Vec<Vec<gpui::AnyElement>> {
         let pages = self.open.as_ref().map_or(0, |o| o.view.page_count());
         let mut out: Vec<Vec<gpui::AnyElement>> = (0..pages).map(|_| vec![]).collect();
         let scale = PX_PER_PT * self.page_scale;
@@ -91,7 +87,8 @@ impl WriterApp {
             let x = if left {
                 -CHIP - CHIP_GAP
             } else {
-                page_w + CHIP_GAP
+                let width = self.open.as_ref().map(|o| o.view.page_size_px(m.page).0);
+                width.unwrap_or_default() * self.page_scale + CHIP_GAP
             };
             page.push(
                 div()
