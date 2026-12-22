@@ -5,8 +5,8 @@
 
 use ppew_core::edit::{self as te, CellRange, EditError, Op, ShapeAddr};
 use ppew_core::model::{
-    Chart, ChartKind, Color, Dash, Direction, Emu, Fill, Line, Presentation, Shape, ShapeKind,
-    Slide, Table, Transition, TransitionKind,
+    Chart, ChartKind, Color, Dash, Direction, Emu, Fill, Line, Picture, Presentation, Shape,
+    ShapeKind, Slide, Table, Transition, TransitionKind,
 };
 use ppew_ooxml::ChartEditError;
 
@@ -89,6 +89,8 @@ pub enum Field {
     RowHeight,
     /// 今のスライドの画面切り替えの長さ（秒）。図形の番号は使わない。
     TransitionDuration,
+    /// 画像の代わりの文（数値でなく文字の欄）。
+    AltText,
     /// グラフのデータ表の1セル（`x` は散布図の x の値）。
     Chart {
         series: usize,
@@ -109,6 +111,7 @@ impl Field {
             Field::ColumnWidth => "列の幅",
             Field::RowHeight => "行の高さ",
             Field::TransitionDuration => "長さ",
+            Field::AltText => "代わりの文",
             Field::Chart { .. } => "値",
         }
     }
@@ -158,6 +161,10 @@ pub fn field_value(pres: &Presentation, slide: usize, shape: usize, field: Field
         Field::Y => format_cm(r.y),
         Field::Width => format_cm(r.width),
         Field::Height => format_cm(r.height),
+        Field::AltText => match &s.kind {
+            ShapeKind::Picture(p) => p.descr.clone(),
+            _ => String::new(),
+        },
         Field::ColumnWidth | Field::RowHeight | Field::TransitionDuration | Field::Chart { .. } => {
             String::new()
         }
@@ -268,6 +275,25 @@ pub fn table_style_op(
             first_row,
             band_row,
             ..t.clone()
+        }),
+    })
+}
+
+/// 画像の代わりの文を `text` にする（空は消す）。画像でない・変わらないなら `None`。
+pub fn alt_text_op(pres: &Presentation, slide: usize, shape: usize, text: &str) -> Option<Op> {
+    let s = pres.slides.get(slide)?.shapes.get(shape)?;
+    let ShapeKind::Picture(p) = &s.kind else {
+        return None;
+    };
+    let descr = text.trim();
+    (p.descr != descr).then(|| Op::ReplaceShape {
+        shape: ShapeAddr::top(slide, shape),
+        new: Box::new(Shape {
+            kind: ShapeKind::Picture(Picture {
+                descr: descr.to_owned(),
+                ..p.clone()
+            }),
+            ..s.clone()
         }),
     })
 }
@@ -1215,12 +1241,23 @@ mod tests {
     }
 
     #[test]
-    fn dash_and_table_style_ops_undo() -> Result<(), EditError> {
+    fn dash_table_style_and_alt_text_ops_undo() -> Result<(), EditError> {
+        let picture = ShapeKind::Picture(Picture {
+            image: ppew_core::model::Image {
+                part: String::new(),
+                data: std::sync::Arc::from(Vec::new()),
+            },
+            crop: [0; 4],
+            shadow: None,
+            media: None,
+            descr: String::new(),
+        });
         let mut p = Presentation {
             slides: vec![Slide {
                 shapes: vec![
                     shape(ShapeKind::Geometry(Geometry::default())),
                     shape(ShapeKind::Table(table(2, 2))),
+                    shape(picture),
                 ],
                 ..Slide::default()
             }],
@@ -1243,6 +1280,13 @@ mod tests {
         assert_eq!(table_style_op(&p, 0, 1, false, false), None);
         let op = table_style_op(&p, 0, 1, true, false).ok_or(EditError::WrongTarget)?;
         h.apply(&mut p, op)?;
+
+        assert_eq!(alt_text_op(&p, 0, 2, "  "), None);
+        assert_eq!(alt_text_op(&p, 0, 0, "図形"), None);
+        let op = alt_text_op(&p, 0, 2, " 猫 ").ok_or(EditError::WrongTarget)?;
+        h.apply(&mut p, op)?;
+        assert_eq!(field_value(&p, 0, 2, Field::AltText), "猫");
+
         while h.undo(&mut p)? {}
         assert_eq!(p, base);
         Ok(())

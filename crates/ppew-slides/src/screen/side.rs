@@ -104,6 +104,12 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let active = self.field_active(field, shape);
+        // 文字の欄は今の文を直せるように入れておく。数値の欄は空から打ち直す。
+        let initial = if field == Field::AltText {
+            value.clone()
+        } else {
+            String::new()
+        };
         let content = if active {
             self.line_view(&value, cx)
         } else {
@@ -119,7 +125,7 @@ impl Viewer {
                             slide,
                             shape,
                         },
-                        "",
+                        &initial,
                         cx,
                     )
                 }
@@ -170,6 +176,7 @@ impl Viewer {
             Some(ShapeKind::Table(t)) => {
                 out.push(self.table_style_section(t.first_row, t.band_row, cx));
             }
+            Some(ShapeKind::Picture(_)) => out.push(self.alt_text_section(doc, index, cx)),
             _ => {}
         }
         out
@@ -220,6 +227,25 @@ impl Viewer {
             ))
             .child(note(
                 "この画面と PDF の見た目は変わりません。PowerPoint では表にスタイルがあるときに反映されます",
+            ))
+    }
+
+    fn alt_text_section(&self, doc: &Doc, index: usize, cx: &mut Context<Self>) -> gpui::Div {
+        let f = Field::AltText;
+        let value = ins::field_value(&doc.presentation, doc.current, index, f);
+        side::section(f.label())
+            .child(div().flex().child(self.field_box(
+                "alt-text".into(),
+                f,
+                "",
+                "",
+                index,
+                doc.current,
+                value,
+                cx,
+            )))
+            .child(note(
+                "画像の内容を文で書きます。Enter で反映します（空にすると消えます）",
             ))
     }
 

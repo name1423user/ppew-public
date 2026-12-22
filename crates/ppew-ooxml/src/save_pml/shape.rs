@@ -943,6 +943,11 @@ impl Writer<'_> {
             el.ensure("p:blipFill", SP_ORDER)
                 .put(&["a:srcRect"], src, BLIPFILL_ORDER);
         }
+        if b.map_or(!n.descr.is_empty(), |b| b.descr != n.descr)
+            && let Some(c) = c_nv_pr(el)
+        {
+            c.set("descr", (!n.descr.is_empty()).then(|| n.descr.clone()));
+        }
         if b.is_none_or(|b| b.shadow != n.shadow) && (b.is_some() || n.shadow.is_some()) {
             el.ensure("p:spPr", SP_ORDER).put(
                 &["a:effectLst", "a:effectDag"],
@@ -1469,6 +1474,7 @@ mod tests {
 
     fn pic(part: &str, data: &[u8]) -> Picture {
         Picture {
+            descr: String::new(),
             image: Image {
                 part: part.to_owned(),
                 data: Arc::from(data),

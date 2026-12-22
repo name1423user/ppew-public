@@ -1192,6 +1192,10 @@ impl<'a> Loader<'a> {
                                 el.child("p:style"),
                             ),
                             media: ctx.rels.media(el),
+                            descr: c_nv_pr
+                                .and_then(|c| c.attr("descr"))
+                                .unwrap_or_default()
+                                .to_owned(),
                         })
                     }
                     // 外部の画像（r:link）は取りに行かない（AC-027）。枠だけ表示する

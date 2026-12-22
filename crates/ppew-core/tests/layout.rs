@@ -303,6 +303,7 @@ fn sample_slide() -> Slide {
             shape(
                 tf(40.0, 320.0, 100.0, 100.0),
                 ShapeKind::Picture(Picture {
+                    descr: String::new(),
                     image: img.clone(),
                     crop: [10_000, 0, 10_000, 0],
                     shadow: Some(Shadow {
@@ -880,6 +881,7 @@ fn layout_picture_crop_origin_and_size() {
         shapes: vec![shape(
             tf(0.0, 0.0, 100.0, 50.0),
             ShapeKind::Picture(Picture {
+                descr: String::new(),
                 image: img,
                 crop: [20_000, 10_000, 30_000, 40_000],
                 shadow: None,

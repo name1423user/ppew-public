@@ -532,6 +532,8 @@ pub struct Picture {
     pub shadow: Option<Shadow>,
     /// 動画・音声の印（`a:videoFile`・`a:audioFile`・`p14:media`）。画像は動画のポスター。
     pub media: Option<Media>,
+    /// 代わりの文（`p:cNvPr/@descr`）。
+    pub descr: String,
 }
 
 /// 動画・音声の種類。
