@@ -199,7 +199,7 @@
 ⇉ 並列: writer-engine の列（1a→2a→2b→2c→2d→3→4b→8a→8b→8c。2b は WR-M0-4c、4b は WR-M2-4a の後）と writer-ui の列（6a→6b→6c→9a→10）を同時に。render の列（5→7a→7b→9b）は writer-ui の列が終わってから writer-engine と組む。1b（io）は 1a の後、engine と組まない時に。**mutants（*m）と fuzz の実行（1c）は CPU を使い切るので、ほかにビルドする担当がいない時だけ（RM:210）。**
 
 - [x] **WR-M2-1a** T01-a 上限つき読み込みと壊れたファイル: zip 爆弾・XML 爆弾・パス操作・壊れた .docx を自作で作り「このファイルは開けません」の Err。上限は「ちょうど」と「1つ超え」の両方（PLAN:62-65、SPEC:134、CLAUDE.md 8章）｜担当 writer-engine｜検証 `cargo test -p ppew-wml security`
-- [ ] **WR-M2-1b**（AC-026 の fuzz） `crates/ppew-core/fuzz` に入口 `open_docx_bytes` を足し、`tests/security.rs` の再現ファイルを種に（前例 SH-M5-5s2f）（SPEC:134）｜担当 io｜検証 `cargo +nightly fuzz build open_docx_bytes`
+- [x] **WR-M2-1b**（AC-026 の fuzz） `crates/ppew-core/fuzz` に入口 `open_docx_bytes` を足し、`tests/security.rs` の再現ファイルを種に（前例 SH-M5-5s2f）（SPEC:134）｜担当 io｜検証 `cargo +nightly fuzz build open_docx_bytes`
 - [ ] **WR-M2-1c** fuzz を nightly で回して PROGRESS に記録（前例 SH-M5-5s9: `-max_total_time=600 -jobs=1`）（SPEC:134）｜担当 grader｜検証 `cargo +nightly fuzz run open_docx_bytes -- -max_total_time=600 -jobs=1`
 - [ ] **WR-M2-1m**（D-052）読み込みの上限の mutants（1a で変えたファイル）｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <1a で変えたファイル>`
 - [x] **WR-M2-2a** T01-b .docm: マクロを実行せず、保存後も vbaProject 部品が残る（PLAN:64、SPEC:135）｜担当 writer-engine｜検証 `cargo test -p ppew-wml formats`
@@ -265,6 +265,11 @@
 - [x] **WR-M3-10** T08 閲覧モード（⌘⇧R / Ctrl+Shift+R・道具バー・コマンド検索。見出し一覧とページだけ、連続／見開き、ズーム、全文検索、吹き出しは表示だけ、打っても内容が変わらず自動保存もしない、100ms 以内）（PLAN:117-120、SPEC:141・218）｜担当 writer-ui｜検証 `cargo test -p ppew-writer reader_mode`
 - [ ] **WR-M3-11a** 画面の監査（配置・ダークテーマ・状態の抜け。SPEC 9章:199-219、AC-031）｜担当 ui-review（読むだけ）
 - [ ] **WR-M3-11b** 11a の指摘を担当へ振って直す（大きければ a/b/c に分けて書き足す）｜担当 writer-ui（共通部品なら ui）
+- [x] **WR-M3-11b-1** 監査の指摘の1本目: 閉じる前の確認、閲覧モードの右パネルと欄、縦書き、⌘O・起動画面のキー、ドラッグで開く、右パネルと見出し一覧のスクロール、コメントの作成者名｜担当 writer-ui｜検証 `cargo test -p ppew-writer close_never`
+- [ ] **WR-M3-11b-2** 本文のキャレット・選択の表示とクリックでの位置決め｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
+- [ ] **WR-M3-11b-3** 幅1280で A4 のページが切れる・Tab でのフォーカス移動・TEXT_MUTED のコントラスト（色が ppew-ui なら担当 ui）｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
+- [ ] **WR-M3-11b-4** 下線・揃えなどの書式の操作（資料モデル・`Edit` に無い分は writer-engine が先）・置換の ⌘H（macOS の「隠す」との兼ね合いを確かめる）｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
+- [ ] **WR-M3-11b-5** 見出し一覧の現在位置・「確認して読み込む」が空振り（読み込むか、ボタンを出さない）・最近のファイルの保存｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
 - [ ] **WR-M3-11c** M3 の検証（check.sh・CHECKS）と版（G-11=A）。IME は手動確認待ち（PLAN:95）｜担当 grader → lead｜検証 `bash scripts/check.sh`
 
 #### M4 やり取り
@@ -321,6 +326,7 @@
   - [x] **WR-M5-4d-7a** `numbering.rs` の start の桁あふれと、英字・ローマ数字の巨大な文字列（32767 まで）｜担当 writer-engine
   - [ ] **WR-M5-4d-7b** `.markdown` の保存の確認漏れ（`ppew-writer/src/markdown_save.rs` の `is_md`。`Format::from_extension` を使う）｜担当 writer-ui
   - [ ] **WR-M5-4d-7c** `docx` の hanging の桁あふれ、vbaProject の判定が名前だけ（`docx/mod.rs`）｜担当 writer-engine
+  - [x] **WR-M5-4d-8** 段落をつなぐと2つ目の記号・図・ブックマークが黙って消える／書式を1つ目のランから取り違える: 移したランは元の段落を引き、なくなる段落に書けない中身があれば保存を断る（`edit.rs`・`save/body.rs`）｜担当 writer-engine
 - [ ] **WR-M5-5** T04-b AC-001〜033 の判定（grader が check.sh を回して PROGRESS・CHECKS に記録）、`docs/WORD_PARITY.md`（SPEC:48）、`/preflight`、MVP の版（G-11=A で真ん中の番号。判定の前に advisor）（PLAN:160-163、SPEC:61）｜担当 grader → lead｜検証 `bash scripts/check.sh`
 
 （細かくした元: docs/writer/STEPS.md。旧 ID との対応・WD-01〜16 の決め所もそこ。D-096）

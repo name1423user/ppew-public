@@ -112,6 +112,14 @@ fn backup_text(path: &Path) -> bool {
         .is_ok()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnClose {
+    Close,
+    /// 書いてから閉じる（書けなければ聞く）。
+    Save,
+    Ask,
+}
+
 pub struct Autosave {
     path: Option<PathBuf>,
     /// 開いた時の .docx（新しい文書は無い）。
@@ -276,6 +284,17 @@ impl Autosave {
     /// 勝手に書いてよい状態か（保存先があり、止める理由も外での変更も無い）。
     fn can_write(&self) -> bool {
         self.path.is_some() && self.held.is_none() && self.watcher.state() == External::None
+    }
+
+    /// ウィンドウを閉じる・終了の前に何をするか。`auto_ok` は確認なしに書いてよい画面の状態か。
+    pub fn on_close(&self, rev: u64, auto_ok: bool) -> OnClose {
+        if !self.dirty(rev) {
+            OnClose::Close
+        } else if auto_ok && self.can_write() {
+            OnClose::Save
+        } else {
+            OnClose::Ask
+        }
     }
 
     /// 自動保存の時か（手が止まって `DELAY` 経った）。
@@ -483,6 +502,19 @@ mod autosave_atomic {
         assert!(a.due(1, t0 + DELAY));
         a.held = Some(MSG_NO_BACKUP);
         assert!(!a.due(1, t0 + DELAY), "止めているときは書かない");
+    }
+
+    #[test]
+    fn close_never_drops_edits_silently() {
+        let mut a = Autosave::new_document();
+        assert_eq!(a.on_close(0, true), OnClose::Close);
+        assert_eq!(a.on_close(1, true), OnClose::Ask, "保存先の無い新規文書");
+        a.held = None;
+        a.path = Some(PathBuf::from("x.docx"));
+        assert_eq!(a.on_close(1, true), OnClose::Save);
+        assert_eq!(a.on_close(1, false), OnClose::Ask, "閲覧中・.md の確認前");
+        a.held = Some(MSG_NO_BACKUP);
+        assert_eq!(a.on_close(1, true), OnClose::Ask);
     }
 
     #[test]

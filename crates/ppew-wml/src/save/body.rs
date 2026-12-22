@@ -2,7 +2,7 @@
 //!
 //! shortcut: 文字を変えた段落は、書式（`pPr`）と各ランの `rPr` は元を引き継ぐが、ラン以外の子
 //! はブックマークだけ写し（段落全体に広がる）、
-//! ほかに書けないものがあれば保存を断る。段落の分割・貼り付けで増えた段落は
+//! ほかに書けないものがあれば保存を断る（つないでなくなる段落も同じ）。貼り付けで増えた段落は
 //! 元のランの `rPr` を引けない。表の編集の保存は WR-M5-1c。
 
 use super::raw::{Raw, build_kids, esc, parse_raw, splice};
@@ -327,6 +327,9 @@ fn run_xml(
             vec![(range.start - at..range.end - at, rpr)],
         ));
     }
+    if orig.is_none() && r.text.is_empty() && r.note_ref.is_none() && r.new_image.is_none() {
+        return Ok(Vec::new());
+    }
     if orig.is_some_and(|(_, raw)| !rewritable(raw)) {
         return Err(LOSES_CONTENT);
     }
@@ -431,9 +434,86 @@ fn kept_marks(xml: &[u8], raw: &Raw) -> Result<(Vec<u8>, Vec<u8>), SaveError> {
     Ok((head, tail))
 }
 
-fn rpr_raw_of<'a>(runs: &[&'a Raw], r: &Run, orig: Option<&Paragraph>) -> Option<(&'a Raw, Run)> {
-    let o = orig?.runs.get(r.source.index)?;
-    Some((*runs.get(r.source.index)?, o.clone()))
+/// 段落のまわり。別の段落から移ったランの元を引く（`orig`・`raw` は元の並び、`now` はいまの並び）。
+#[derive(Clone, Copy, Default)]
+pub(super) struct Siblings<'a> {
+    orig: &'a [Block],
+    raw: &'a [Raw],
+    now: &'a [Block],
+}
+
+/// 別の段落から移ったランの `(部品, 元の段落の位置)`（`edit::mark_moved` の印）。
+fn moved_from(r: &Run) -> Option<(&str, usize)> {
+    let (part, i) = r.source.part.rsplit_once('#')?;
+    Some((part, i.parse().ok()?))
+}
+
+/// ランが `o` 自身のものか。
+fn is_own(r: &Run, o: &Paragraph) -> bool {
+    r.source.part == o.source.part
+        || moved_from(r) == Some((o.source.part.as_str(), o.source.index))
+}
+
+/// ランの元（XML とモデル）。自分の段落のものでも移ってきたものでもなければ `None`。
+fn rpr_raw_of<'a>(
+    own_raw: &[&'a Raw],
+    r: &Run,
+    own: Option<&Paragraph>,
+    sib: Siblings<'a>,
+) -> Option<(&'a Raw, Run)> {
+    let i = r.source.index;
+    if let Some(o) = own
+        && is_own(r, o)
+    {
+        return Some((*own_raw.get(i)?, o.runs.get(i)?.clone()));
+    }
+    let (_, j) = moved_from(r)?;
+    let Block::Paragraph(o) = sib.orig.get(j)? else {
+        return None;
+    };
+    let mut runs = Vec::new();
+    raw_runs(sib.raw.get(j)?, &mut runs);
+    Some((*runs.get(i)?, o.runs.get(i)?.clone()))
+}
+
+/// つないでなくなった段落のブックマーク。書けない中身があれば断る。同じ段落を引くものが複数あれば先頭だけが引き受ける。
+fn joined_marks(
+    xml: &[u8],
+    p: &Paragraph,
+    own: Option<&Paragraph>,
+    sib: Siblings,
+) -> Result<(Vec<u8>, Vec<u8>), SaveError> {
+    let (mut head, mut tail) = (Vec::new(), Vec::new());
+    let mut from: Vec<usize> = p
+        .runs
+        .iter()
+        .filter(|r| !own.is_some_and(|o| is_own(r, o)))
+        .filter_map(|r| moved_from(r).map(|(_, j)| j))
+        .collect();
+    from.dedup();
+    for j in from {
+        let (Some(Block::Paragraph(o)), Some(raw)) = (sib.orig.get(j), sib.raw.get(j)) else {
+            continue;
+        };
+        let kept = |b: &Block| matches!(b, Block::Paragraph(q) if q.source == o.source);
+        let first = sib.now.iter().find_map(|b| match b {
+            Block::Paragraph(q)
+                if q.runs
+                    .iter()
+                    .any(|r| moved_from(r).is_some_and(|m| m.1 == j)) =>
+            {
+                Some(q)
+            }
+            _ => None,
+        });
+        if sib.now.iter().any(kept) || !first.is_some_and(|q| std::ptr::eq(q, p)) {
+            continue;
+        }
+        let (h, t) = kept_marks(xml, raw)?;
+        head.extend(h);
+        tail.extend(t);
+    }
+    Ok((head, tail))
 }
 
 /// 印の中身が同じ（位置は文字の増減で動くので見ない）。
@@ -617,7 +697,16 @@ pub(super) fn paragraph_xml(
     pfx: &str,
     p: &Paragraph,
     orig: Option<(&Paragraph, &Raw)>,
+    sib: Siblings,
 ) -> Result<Vec<u8>, SaveError> {
+    let own = orig.map(|(o, _)| o);
+    let (joined_head, joined_tail) = joined_marks(xml, p, own, sib)?;
+    // 引き継ぐものが無ければ、空の移し印は落として元のバイト列を使う道に乗せる
+    let mut p = std::borrow::Cow::Borrowed(p);
+    if joined_head.is_empty() && p.runs.iter().any(|r| r.source.index == usize::MAX) {
+        p.to_mut().runs.retain(|r| r.source.index != usize::MAX);
+    }
+    let p = p.as_ref();
     let mut runs_raw = Vec::new();
     if let Some((_, raw)) = orig {
         raw_runs(raw, &mut runs_raw);
@@ -645,13 +734,22 @@ pub(super) fn paragraph_xml(
     let Some((o, raw)) = orig else {
         let mut v = format!("<{pfx}p>").into_bytes();
         v.extend(ppr);
+        v.extend(joined_head);
+        let lookup = |r: &Run| rpr_raw_of(&[], r, None, sib).map(|(raw, run)| (run, raw));
         if p.revisions.is_empty() {
             for r in &p.runs {
-                v.extend(run_xml(xml, pfx, r, None)?);
+                let found = lookup(r);
+                v.extend(run_xml(
+                    xml,
+                    pfx,
+                    r,
+                    found.as_ref().map(|(o, raw)| (o, *raw)),
+                )?);
             }
         } else {
-            v.extend(revision_runs_xml(xml, pfx, p, &|_| None)?);
+            v.extend(revision_runs_xml(xml, pfx, p, &lookup)?);
         }
+        v.extend(joined_tail);
         v.extend(format!("</{pfx}p>").into_bytes());
         return Ok(v);
     };
@@ -671,8 +769,10 @@ pub(super) fn paragraph_xml(
         let mut v = open_tag_bytes(xml, raw);
         v.extend(ppr);
         v.extend(head);
-        let lookup = |r: &Run| rpr_raw_of(&runs_raw, r, Some(o)).map(|(raw, run)| (run, raw));
+        v.extend(joined_head);
+        let lookup = |r: &Run| rpr_raw_of(&runs_raw, r, own, sib).map(|(raw, run)| (run, raw));
         v.extend(revision_runs_xml(xml, pfx, p, &lookup)?);
+        v.extend(joined_tail);
         v.extend(tail);
         v.extend(format!("</{}>", raw.qname).into_bytes());
         return Ok(v);
@@ -689,7 +789,10 @@ pub(super) fn paragraph_xml(
     let same_shape = !raw.is_empty_el()
         && p.runs.len() == o.runs.len()
         && runs_raw.len() == o.runs.len()
-        && p.runs.iter().enumerate().all(|(i, r)| r.source.index == i);
+        && p.runs
+            .iter()
+            .enumerate()
+            .all(|(i, r)| r.source.index == i && is_own(r, o));
     if same_shape {
         let at = raw.start;
         let mut reps = vec![(
@@ -715,8 +818,9 @@ pub(super) fn paragraph_xml(
     let mut v = open_tag_bytes(xml, raw);
     v.extend(ppr);
     v.extend(head);
+    v.extend(joined_head);
     for r in &p.runs {
-        let orig_run = rpr_raw_of(&runs_raw, r, Some(o));
+        let orig_run = rpr_raw_of(&runs_raw, r, own, sib);
         v.extend(run_xml(
             xml,
             pfx,
@@ -724,6 +828,7 @@ pub(super) fn paragraph_xml(
             orig_run.as_ref().map(|(raw, run)| (run, *raw)),
         )?);
     }
+    v.extend(joined_tail);
     v.extend(tail);
     v.extend(format!("</{}>", raw.qname).into_bytes());
     Ok(v)
@@ -740,6 +845,11 @@ pub(super) fn blocks_xml(
     now: &[Block],
 ) -> Result<Vec<u8>, SaveError> {
     let mut out = Vec::new();
+    let sib = Siblings {
+        orig,
+        raw: raw_kids,
+        now,
+    };
     for b in now {
         let src = match b {
             Block::Paragraph(p) => &p.source,
@@ -757,7 +867,7 @@ pub(super) fn blocks_xml(
                 let Block::Paragraph(o) = &orig[i] else {
                     return Err(SaveError::Broken);
                 };
-                out.extend(paragraph_xml(xml, pfx, p, Some((o, &raw_kids[i])))?)
+                out.extend(paragraph_xml(xml, pfx, p, Some((o, &raw_kids[i])), sib)?)
             }
             (Some(i), Block::Table(t)) => {
                 let Block::Table(o) = &orig[i] else {
@@ -765,7 +875,7 @@ pub(super) fn blocks_xml(
                 };
                 out.extend(table_xml(xml, pfx, part, t, Some((o, &raw_kids[i])))?)
             }
-            (None, Block::Paragraph(p)) => out.extend(paragraph_xml(xml, pfx, p, None)?),
+            (None, Block::Paragraph(p)) => out.extend(paragraph_xml(xml, pfx, p, None, sib)?),
             (None, Block::Table(t)) => out.extend(table_xml(xml, pfx, part, t, None)?),
             _ => {
                 return Err(SaveError::Unsupported(
@@ -881,7 +991,9 @@ pub(super) fn table_xml(
                 .collect();
             for b in &blocks {
                 match b {
-                    Block::Paragraph(p) => v.extend(paragraph_xml(xml, pfx, p, None)?),
+                    Block::Paragraph(p) => {
+                        v.extend(paragraph_xml(xml, pfx, p, None, Siblings::default())?)
+                    }
                     Block::Table(n) => v.extend(table_xml(xml, pfx, part, n, None)?),
                     Block::Other(_) => {}
                 }
