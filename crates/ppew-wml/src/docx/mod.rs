@@ -147,8 +147,16 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
     doc.external_rels = external;
     if let Some(r) = by_type("/styles") {
         let xml = pkg.read_xml_part(&r.part)?;
-        (doc.default_size, doc.styles) =
+        (doc.default_size, doc.default_face, doc.styles) =
             styles::parse_styles_xml(&xml, &r.part, budget, &mut doc.fonts)?;
+    }
+    if let Some(r) = by_type("/theme") {
+        // テーマが読めなくても文書は開く（代わりのフォントで出る）。
+        if let Ok(xml) = pkg.read_xml_part(&r.part)
+            && let Ok(fonts) = styles::parse_theme_fonts(&xml, budget)
+        {
+            doc.theme_fonts = fonts;
+        }
     }
     if let Some(r) = by_type("/numbering") {
         doc.numbering = styles::parse_numbering_xml(&pkg.read_xml_part(&r.part)?, budget)?;

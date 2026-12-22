@@ -3,11 +3,13 @@
 //! 文書モデルはまだ段落の書式（行間・前後の間隔・インデント等）を持たないので、
 //! 書式は `ParaFormat` で渡す。
 mod caret;
+mod faces;
 mod lines;
 mod pages;
 mod sections;
 
 pub use caret::CaretMap;
+pub use faces::{face_data, use_system_fonts};
 pub(crate) use lines::parse_color;
 pub use lines::{
     Fonts, GlyphLayout, GlyphRun, LineGlyphs, LineSpacing, ParaFormat, ParaLines,

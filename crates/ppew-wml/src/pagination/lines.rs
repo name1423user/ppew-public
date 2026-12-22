@@ -3,12 +3,13 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use parley::fontique::{Blob, Collection, CollectionOptions, SourceCache};
+use parley::fontique::Synthesis;
 use parley::{
     FontContext, FontFamily, FontFamilyName, FontStyle, FontWeight, IndentOptions, LayoutContext,
     LineBreak, StyleProperty,
 };
 
+use super::faces::{face_id, family_stack, sources};
 use crate::model::{Align, Run, VertAlign};
 use ppew_core::display_list::Glyph;
 use ppew_core::model::Color;
@@ -53,16 +54,14 @@ pub(crate) fn parse_color(s: &str) -> Option<Color> {
     Some(Color::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
 }
 
-static BUNDLED_FONT: &[u8] = include_bytes!("../../../../assets/fonts/NotoSansJP-wght.ttf");
-const FAMILY: &str = "Noto Sans JP";
+pub(super) static BUNDLED_FONT: &[u8] =
+    include_bytes!("../../../../assets/fonts/NotoSansJP-wght.ttf");
+pub(super) const FAMILY: &str = "Noto Sans JP";
 
-/// 同梱フォントだけを持つ配置の道具（端末のフォントに左右されない）。
-/// shortcut: フォント名の解決・代わりのフォントは未対応、いまは同梱の Noto Sans JP のみ。
+/// 配置の道具。フォントは `faces::sources`（アプリは端末のフォントも、テストは同梱フォントだけ）。
 pub struct Fonts {
     font_cx: FontContext,
     layout_cx: LayoutContext<()>,
-    /// 無いフォントの代わりの表（ppew-core と同じ。同梱フォントだけなので行き先は Noto Sans JP）。
-    subst: ppew_core::layout::FontSystem,
     /// 縦書きの字形（OpenType の `vert`: 句読点・括弧・長音）を使う。行分けは変わらない（全角の送りは同じ）。
     pub vertical: bool,
 }
@@ -74,27 +73,17 @@ impl Fonts {
             ..Self::default()
         }
     }
-
-    /// 代わりに使ったフォント（元の名前 → 使った名前）。UI の「無いフォント」表示用。
-    pub fn substitutions(&self) -> &std::collections::BTreeMap<String, String> {
-        self.subst.substitutions()
-    }
 }
 
 impl Default for Fonts {
     fn default() -> Self {
-        let mut collection = Collection::new(CollectionOptions {
-            shared: false,
-            system_fonts: false,
-        });
-        collection.register_fonts(Blob::new(Arc::new(BUNDLED_FONT)), None);
+        let (collection, source_cache) = sources();
         Self {
             font_cx: FontContext {
                 collection,
-                source_cache: SourceCache::default(),
+                source_cache,
             },
             layout_cx: LayoutContext::new(),
-            subst: ppew_core::layout::FontSystem::bundled_only(),
             vertical: false,
         }
     }
@@ -179,8 +168,14 @@ pub struct GlyphRun {
     pub italic: bool,
     /// ランの文字色。`None` は既定（黒）。
     pub color: Option<Color>,
-    /// ランに指定されたフォント名（元のまま）。描画は同梱フォント。
+    /// ランに指定されたフォント名（元のまま）。
     pub font: Option<String>,
+    /// 実際に使うフォントの番号（`face_data`）。0 は同梱フォント。
+    pub face: u32,
+    /// 太さなどの軸の値と、太字・斜体の代わりの加工（フォントに無いとき）。
+    pub variations: Vec<([u8; 4], f32)>,
+    pub embolden: bool,
+    pub skew: Option<f32>,
     pub glyphs: Vec<Glyph>,
 }
 
@@ -239,8 +234,15 @@ fn layout(
     let mut at = 0;
     for r in runs {
         let end = at + r.text.len();
-        if let Some(f) = &r.font {
-            fonts.subst.resolve_family(f);
+        if r.face.latin.is_some() || r.face.east_asia.is_some() {
+            let list = family_stack(&r.face)
+                .into_iter()
+                .map(|n| FontFamilyName::Named(n.to_string().into()))
+                .collect::<Vec<_>>();
+            b.push(
+                StyleProperty::FontFamily(FontFamily::List(list.into())),
+                at..end,
+            );
         }
         if r.size.is_some() || r.vert_align.is_some() {
             b.push(StyleProperty::FontSize(run_size(r, size_pt)), at..end);
@@ -358,29 +360,54 @@ fn line_glyphs(line: &parley::Line<'_, ()>, text: &str, runs: &[Run], size_pt: f
         baseline: m.baseline - m.block_min_coord,
         runs: vec![],
     };
+    // 1つのランが複数の塊に分かれることがあるので、クラスターはラン単位で読み進める。
+    let mut clusters = None;
     for item in line.items() {
         let parley::PositionedLayoutItem::GlyphRun(gr) = item else {
             continue;
         };
         let run = gr.run();
-        let range = run.text_range();
+        if clusters.as_ref().map(|(i, _)| *i) != Some(run.index()) {
+            clusters = Some((run.index(), run.visual_clusters().peekable()));
+        }
         let glyphs: Vec<parley::layout::Glyph> = gr.positioned_glyphs().collect();
         if glyphs.is_empty() {
             continue;
         }
-        // 1 グリフ = 1 クラスターとみなす（shortcut: 合字・結合文字は範囲がずれる）。
-        let mut cl = run.visual_clusters();
-        let mut out_g = Vec::with_capacity(glyphs.len());
-        for g in &glyphs {
-            let r = cl.next().map_or(range.end..range.end, |c| c.text_range());
-            out_g.push(Glyph {
+        // 各グリフが表す文字の範囲。グリフを持たないクラスター（合字の続き）は直前の範囲に含める。
+        let mut ranges: Vec<Range<usize>> = Vec::with_capacity(glyphs.len());
+        if let Some((_, it)) = clusters.as_mut() {
+            while let Some(c) =
+                it.next_if(|c| ranges.len() < glyphs.len() || c.glyphs().next().is_none())
+            {
+                let r = c.text_range();
+                match (c.glyphs().count(), ranges.last_mut()) {
+                    (0, Some(last)) => {
+                        last.start = last.start.min(r.start);
+                        last.end = last.end.max(r.end);
+                    }
+                    (n, _) => ranges.extend(std::iter::repeat_n(r, n)),
+                }
+            }
+        }
+        let fallback = run.text_range();
+        ranges.resize(glyphs.len(), fallback.end..fallback.end);
+        let start_of = ranges.iter().map(|r| r.start).min();
+        let end_of = ranges.iter().map(|r| r.end).max();
+        let range = start_of.unwrap_or(fallback.start)..end_of.unwrap_or(fallback.end);
+        let out_g: Vec<Glyph> = glyphs
+            .iter()
+            .zip(ranges)
+            .map(|(g, r)| Glyph {
                 id: g.id,
                 x: g.x,
                 y: g.y - m.baseline + run_at(runs, r.start).map_or(0.0, |s| rise(s, size_pt)),
                 advance: g.advance,
                 text_range: r,
-            });
-        }
+            })
+            .collect();
+        let face = face_id(run.font());
+        let (variations, embolden, skew) = synthesis(face, run.synthesis());
         // parley は色やフォント名の違いでは塊を分けないので、元のランの書式が変わる所で分ける。
         // shortcut: 左から右だけ分ける（グリフが文字の順に並ぶ前提）。右から左の塊は先頭の書式のまま。
         let rtl = run.is_rtl();
@@ -412,12 +439,35 @@ fn line_glyphs(line: &parley::Line<'_, ()>, text: &str, runs: &[Run], size_pt: f
                 italic,
                 color,
                 font: font.map(str::to_string),
+                face,
+                // 同梱フォントの既定は 100（極細）なので、ふつうの文字にも太さを渡す。
+                variations: match face {
+                    0 => vec![(*b"wght", if bold { 700.0 } else { 400.0 })],
+                    _ => variations.clone(),
+                },
+                embolden,
+                skew: match face {
+                    0 => italic.then_some(14.0),
+                    _ => skew,
+                },
                 glyphs: part,
             });
             start = end;
         }
     }
     out
+}
+
+type Variations = Vec<([u8; 4], f32)>;
+
+/// 端末のフォントの軸の値と加工。同梱フォントは書式から決める。
+fn synthesis(face: u32, s: Synthesis) -> (Variations, bool, Option<f32>) {
+    if face == 0 {
+        return (vec![], false, None);
+    }
+    let v = s.variation_settings().iter();
+    let v = v.map(|(tag, value)| (tag.to_be_bytes(), *value)).collect();
+    (v, s.embolden(), s.skew())
 }
 
 #[cfg(test)]

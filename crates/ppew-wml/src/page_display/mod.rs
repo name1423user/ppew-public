@@ -9,7 +9,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use ppew_core::display_list::{
-    Affine, DisplayItem, DisplayList, FontData, FontId, ImageId, Paint, Path, PathEl, Point, Size,
+    Affine, DisplayItem, DisplayList, FontId, ImageId, Paint, Path, PathEl, Point, Size,
 };
 use ppew_core::layout::TextRect;
 use ppew_core::model::Color;
@@ -17,13 +17,13 @@ use ppew_core::model::Color;
 use crate::cell_edit::CellAt;
 use crate::fields::{substitute, value_at};
 use crate::model::{
-    Align, Block as DocBlock, Document, Field, FieldMark, HeaderFooter, HeaderFooterKind,
+    Align, Block as DocBlock, Document, Face, Field, FieldMark, HeaderFooter, HeaderFooterKind,
     HeaderFooterScope, Paragraph, Run, Section, SectionBreak, Style, Table, VertAlign, Wrap,
 };
 use crate::notes::display_numbers;
 use crate::pagination::{
     Block, Fonts, GlyphLayout, LaidPage, LineGlyphs, Note, Page, ParaFormat, Placement,
-    SectionFlow, bundled_font_data, figure_block, layout_glyphs, paginate_sections, parse_color,
+    SectionFlow, face_data, figure_block, layout_glyphs, paginate_sections, parse_color,
 };
 use crate::revisions::{RevisionView, SegKind, view_chars, view_runs};
 
@@ -351,6 +351,7 @@ fn layout_pass(
                         field_chars.insert(blocks.len(), chars.clone());
                     }
                 }
+                let runs = faced(doc, st.as_ref(), runs);
                 let label = para_label(&mut fonts, p, st.as_ref(), &runs, size, number, &mut fmt);
                 let mut l = layout_glyphs(&mut fonts, &runs, size, line_len, &fmt);
                 let mut offset = 0;
@@ -519,18 +520,19 @@ fn layout_sections(
                     .map(|p| {
                         let st = doc.resolve_style(p.style_id.as_deref());
                         let (size, fmt) = (para_size(doc, st.as_ref()), p.para_format(st.as_ref()));
+                        let runs = faced(doc, st.as_ref(), Cow::Borrowed(p.runs.as_slice()));
                         let live = p
                             .runs
                             .iter()
                             .any(|r| r.field.is_some() || r.new_field.is_some())
                             .then(|| LiveRuns {
-                                runs: p.runs.clone(),
+                                runs: runs.to_vec(),
                                 size,
                                 width,
                                 fmt: fmt.clone(),
                             });
                         HfPara {
-                            glyphs: layout_glyphs(fonts, &p.runs, size, width, &fmt),
+                            glyphs: layout_glyphs(fonts, &runs, size, width, &fmt),
                             live,
                         }
                     })
@@ -705,6 +707,43 @@ fn figures<'a>(doc: &'a Document, p: &'a Paragraph) -> impl Iterator<Item = Figu
     loaded.chain(new)
 }
 
+/// ランに使うフォントを決めた写し: ランの指定 → 段落スタイル → 文書の既定。指定が無ければ写さない。
+fn faced<'a>(doc: &Document, st: Option<&Style>, runs: Cow<'a, [Run]>) -> Cow<'a, [Run]> {
+    let base = st.map_or_else(
+        || doc.default_face.clone(),
+        |s| s.face.or(&doc.default_face),
+    );
+    let theme = |name: Option<String>| match name {
+        Some(n) => match n.strip_prefix('+') {
+            Some(key) => doc.theme_fonts.get(key).cloned(),
+            None => Some(n),
+        },
+        None => None,
+    };
+    let of = |r: &Run| {
+        let own = match &r.face {
+            f if *f == Face::default() => Face {
+                latin: r.font.clone(),
+                east_asia: r.font.clone(),
+            },
+            f => f.clone(),
+        };
+        let f = own.or(&base);
+        Face {
+            latin: theme(f.latin),
+            east_asia: theme(f.east_asia),
+        }
+    };
+    if runs.iter().all(|r| of(r) == r.face) {
+        return runs;
+    }
+    let mut runs = runs.into_owned();
+    for r in &mut runs {
+        r.face = of(r);
+    }
+    Cow::Owned(runs)
+}
+
 /// 段落をスタイルの書式と大きさで `width` に配置する（ヘッダーフッター・表のセル）。
 fn layout_para(
     fonts: &mut Fonts,
@@ -715,7 +754,8 @@ fn layout_para(
 ) -> GlyphLayout {
     let st = doc.resolve_style(p.style_id.as_deref());
     let size = para_size(doc, st.as_ref());
-    layout_glyphs(fonts, runs, size, width, &p.para_format(st.as_ref()))
+    let runs = faced(doc, st.as_ref(), Cow::Borrowed(runs));
+    layout_glyphs(fonts, &runs, size, width, &p.para_format(st.as_ref()))
 }
 
 fn para_size(doc: &Document, st: Option<&Style>) -> f32 {
@@ -776,6 +816,7 @@ fn cell_para(
     let st = doc.resolve_style(p.style_id.as_deref());
     let mut fmt = p.para_format(st.as_ref());
     let size = para_size(doc, st.as_ref());
+    let runs = faced(doc, st.as_ref(), runs);
     let label = para_label(fonts, p, st.as_ref(), &runs, size, number, &mut fmt);
     let gl = layout_glyphs(fonts, &runs, size, width, &fmt);
     let mut figures_height = 0.0;
@@ -1284,16 +1325,25 @@ pub fn page_display(body: &BodyLayout, laid: &LaidPage) -> DisplayList {
     }
     picture_items(body, laid, false, &mut images, &mut items);
     header_footer_items(body, laid, &mut items);
+    // 全体の番号を、このページのフォントの並びの番号に直す。先頭は同梱フォント。
+    let mut faces = vec![0u32];
+    for item in &mut items {
+        if let DisplayItem::Glyphs { font, .. } = item {
+            let at = faces.iter().position(|f| *f == font.0);
+            let at = at.unwrap_or_else(|| {
+                faces.push(font.0);
+                faces.len() - 1
+            });
+            *font = FontId(at as u32);
+        }
+    }
     DisplayList {
         size: Size {
             width: g.width,
             height: g.height,
         },
         items,
-        fonts: vec![FontData {
-            data: bundled_font_data(),
-            index: 0,
-        }],
+        fonts: faces.into_iter().map(face_data).collect(),
         images,
     }
 }
@@ -1516,16 +1566,15 @@ fn push_vertical(
         ])));
     }
     out.push(DisplayItem::Glyphs {
-        font: FontId(0),
+        font: FontId(r.face),
         size: r.size,
         color: r.color.unwrap_or(Color::BLACK),
         origin,
         text,
         glyphs,
-        // 同梱フォントの既定は 100（極細）なので、ふつうの文字にも太さを渡す。
-        variations: vec![(*b"wght", if r.bold { 700.0 } else { 400.0 })],
-        synthetic_bold: false,
-        skew: r.italic.then_some(14.0),
+        variations: r.variations.clone(),
+        synthetic_bold: r.embolden,
+        skew: r.skew,
     });
     if rot {
         out.push(DisplayItem::Pop);
@@ -1724,7 +1773,7 @@ fn push_spans<K: PartialEq + Copy>(
 fn push_line(out: &mut Vec<DisplayItem>, line: &LineGlyphs, x: f32, top: f32) {
     for r in &line.runs {
         out.push(DisplayItem::Glyphs {
-            font: FontId(0),
+            font: FontId(r.face),
             size: r.size,
             color: r.color.unwrap_or(Color::BLACK),
             origin: Point {
@@ -1733,10 +1782,9 @@ fn push_line(out: &mut Vec<DisplayItem>, line: &LineGlyphs, x: f32, top: f32) {
             },
             text: r.text.clone(),
             glyphs: r.glyphs.clone(),
-            // 同梱フォントの既定は 100（極細）なので、ふつうの文字にも太さを渡す。
-            variations: vec![(*b"wght", if r.bold { 700.0 } else { 400.0 })],
-            synthetic_bold: false,
-            skew: r.italic.then_some(14.0),
+            variations: r.variations.clone(),
+            synthetic_bold: r.embolden,
+            skew: r.skew,
         });
     }
 }

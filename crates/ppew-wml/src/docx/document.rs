@@ -547,6 +547,20 @@ fn mark(n: &Node, kind: RevisionKind, start: usize, end: usize, text: String) ->
     }
 }
 
+/// `w:rFonts` の欧文と和文の指定。テーマの指定は名前より優先し、`+` を付けて持つ。
+pub(super) fn face(f: &Node) -> Face {
+    let pick = |theme: &str, names: &[&str]| {
+        let attr = |a: &str| f.attr(a).filter(|v| !v.is_empty());
+        attr(theme)
+            .map(|t| format!("+{t}"))
+            .or_else(|| names.iter().find_map(|a| attr(a)).map(str::to_string))
+    };
+    Face {
+        latin: pick("asciiTheme", &["ascii", "hAnsi"]),
+        east_asia: pick("eastAsiaTheme", &["eastAsia"]),
+    }
+}
+
 fn run_props(rpr: &Node, run: &mut Run) {
     run.bold = rpr.flag("b");
     run.italic = rpr.flag("i");
@@ -566,6 +580,7 @@ fn run_props(rpr: &Node, run: &mut Run) {
             .find_map(|a| f.attr(a).filter(|v| !v.is_empty()))
             .map(str::to_string)
     });
+    run.face = rpr.child("rFonts").map(face).unwrap_or_default();
     run.size = rpr
         .child("sz")
         .and_then(|k| k.attr("val")?.trim().parse().ok());
