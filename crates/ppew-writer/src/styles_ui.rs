@@ -4,6 +4,52 @@
 use ppew_wml::edit::{EditError, Editor};
 use ppew_wml::model::{Block, Document};
 
+/// スタイルの定義を変える操作（AC-008）。元に戻す履歴には入らない（`Editor::update_style`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StyleDef {
+    Bold,
+    Italic,
+    Bigger,
+    Smaller,
+    /// いまの段落の書式を定義に写す。
+    Paragraph,
+}
+
+pub const DEF_ITEMS: [(&str, StyleDef); 5] = [
+    ("スタイル定義: 太字を切り替え", StyleDef::Bold),
+    ("スタイル定義: 斜体を切り替え", StyleDef::Italic),
+    ("スタイル定義: 文字を大きく", StyleDef::Bigger),
+    ("スタイル定義: 文字を小さく", StyleDef::Smaller),
+    ("スタイル定義: この段落の書式を反映", StyleDef::Paragraph),
+];
+
+/// `block` の段落のスタイルの定義を変える。そのスタイルの段落すべてに効く。
+pub fn redefine(ed: &mut Editor, block: usize, what: StyleDef) -> Result<(), EditError> {
+    let doc = ed.document();
+    let id = current(doc, block).ok_or(EditError::NoSuchStyle)?;
+    let mut style = doc
+        .styles
+        .iter()
+        .find(|s| s.id == id)
+        .cloned()
+        .ok_or(EditError::NoSuchStyle)?;
+    let now = doc.resolve_style(Some(&id)).ok_or(EditError::NoSuchStyle)?;
+    let size = now.size.or(doc.default_size);
+    match what {
+        StyleDef::Bold => style.bold = Some(!now.bold.unwrap_or(false)),
+        StyleDef::Italic => style.italic = Some(!now.italic.unwrap_or(false)),
+        StyleDef::Bigger => style.size = Some(crate::run_style_ui::step(size, true)),
+        StyleDef::Smaller => style.size = Some(crate::run_style_ui::step(size, false)),
+        StyleDef::Paragraph => {
+            let Some(Block::Paragraph(p)) = doc.body.get(block) else {
+                return Err(EditError::NotParagraph);
+            };
+            style.para = p.props.or(&style.para);
+        }
+    }
+    ed.update_style(style)
+}
+
 /// 道具バーに並べるスタイル（段落スタイルだけ。(ID, 表示名)）。
 pub fn choices(doc: &Document) -> Vec<(String, String)> {
     doc.styles
@@ -151,6 +197,45 @@ mod styles_ui {
         assert_eq!(list_state(ed.document(), 0, 1), Some(ListKind::Number));
         toggle_list(&mut ed, 0, 1, ListKind::Number).expect("off");
         assert_eq!(list_state(ed.document(), 0, 1), None);
+    }
+
+    #[test]
+    fn redefine_changes_the_style_of_the_block() {
+        let mut ed = Editor::new(doc());
+        ed.apply_style(0, 1, Some("Heading1")).expect("apply");
+        redefine(&mut ed, 0, StyleDef::Bold).expect("bold");
+        redefine(&mut ed, 0, StyleDef::Bigger).expect("size");
+        let s = ed
+            .document()
+            .resolve_style(Some("Heading1"))
+            .expect("style");
+        assert_eq!((s.bold, s.size), (Some(true), Some(24)));
+        redefine(&mut ed, 1, StyleDef::Bold).expect("off");
+        redefine(&mut ed, 1, StyleDef::Italic).expect("italic");
+        redefine(&mut ed, 1, StyleDef::Smaller).expect("small");
+        let s = ed
+            .document()
+            .resolve_style(Some("Heading1"))
+            .expect("style");
+        assert_eq!(
+            (s.bold, s.italic, s.size),
+            (Some(false), Some(true), Some(22))
+        );
+        ed.apply(ppew_wml::edit::Edit::SetParaProps {
+            block: 0,
+            props: ppew_wml::model::ParaProps {
+                before: Some(120),
+                ..Default::default()
+            },
+        })
+        .expect("props");
+        redefine(&mut ed, 0, StyleDef::Paragraph).expect("para");
+        let s = ed
+            .document()
+            .resolve_style(Some("Heading1"))
+            .expect("style");
+        assert_eq!(s.para.before, Some(120));
+        assert!(redefine(&mut ed, 9, StyleDef::Bold).is_err());
     }
 
     #[test]

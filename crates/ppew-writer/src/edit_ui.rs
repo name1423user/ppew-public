@@ -13,7 +13,7 @@ use crate::find_replace::{FindBar, Match};
 use crate::image_ui;
 use crate::sections_ui::{self, Prompt, PromptKind};
 use crate::table_ui::{self, Dir, TableSel};
-use crate::{WriterApp, outline};
+use crate::{WriterApp, outline, styles_ui};
 
 /// 文字を入れる1行の欄（キャレット付き）。
 fn line_box(
@@ -180,6 +180,37 @@ impl WriterApp {
         });
     }
 
+    pub(crate) fn run_field(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some((_, target, field)) = sections_ui::FIELD_ITEMS.get(i).copied() else {
+            return;
+        };
+        let s = self.section;
+        self.act(cx, |t| {
+            let at = t.head();
+            let ok = t.edit_selection(|e, _, _| sections_ui::insert_field(e, s, at, target, field));
+            // 本文ではキャレットを入れた番号の後ろへ。
+            if ok && target == sections_ui::FieldTarget::Body {
+                t.click(
+                    Pos {
+                        offset: at.offset + 1,
+                        ..at
+                    },
+                    false,
+                );
+            }
+        });
+    }
+
+    pub(crate) fn redefine_style(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some((_, what)) = styles_ui::DEF_ITEMS.get(i).copied() else {
+            return;
+        };
+        self.act(cx, |t| {
+            let at = t.head().block;
+            t.edit_selection(|e, _, _| styles_ui::redefine(e, at, what));
+        });
+    }
+
     pub(crate) fn open_prompt(&mut self, kind: PromptKind, cx: &mut Context<Self>) {
         if self.reader.on {
             return;
@@ -251,8 +282,13 @@ impl WriterApp {
     fn goto_match(&mut self, m: Match, cx: &mut Context<Self>) {
         let Some(o) = self.open.as_mut() else { return };
         o.input.select(m.from, m.to);
-        let page = outline::page_block(o.input.editor().document(), m.from.block);
-        self.jump_to_heading(page, cx);
+        // キャレットの位置が分かればそこまで、分からなければ（表の中など）ページの頭へ。
+        if o.head_caret().is_some() {
+            self.follow = true;
+        } else {
+            let page = outline::page_block(o.input.editor().document(), m.from.block);
+            self.jump_to_heading(page, cx);
+        }
     }
 
     /// 検索の欄の文字が変わった: 引き直して最初の該当を選ぶ。
@@ -398,6 +434,24 @@ impl WriterApp {
                     v.find_changed(cx);
                 })),
                 bar.opts.whole_word,
+            ))
+            .child(on(
+                panel::button("fb-bold", "太字のみ").on_click(cx.listener(|v, _, _, cx| {
+                    if let Some(b) = v.find.as_mut() {
+                        b.toggle_bold();
+                    }
+                    v.find_changed(cx);
+                })),
+                bar.opts.bold.is_some(),
+            ))
+            .child(on(
+                panel::button("fb-italic", "斜体のみ").on_click(cx.listener(|v, _, _, cx| {
+                    if let Some(b) = v.find.as_mut() {
+                        b.toggle_italic();
+                    }
+                    v.find_changed(cx);
+                })),
+                bar.opts.italic.is_some(),
             ));
         if bar.show_replace && !self.reader.on {
             row = row

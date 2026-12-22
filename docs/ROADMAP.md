@@ -281,6 +281,7 @@
 - [x] **WR-M3-11b-4b** 4a の操作の画面の配線（道具バー・コマンド検索）と置換の ⌘H（macOS の「隠す」との兼ね合いを確かめる）｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
 - [x] **WR-M3-11b-4c** 揃え（中央・右・両端・均等）と上付き/下付きの行の配置への反映（`ParaFormat` に揃えを足し、`pagination/lines.rs` で配置。キャレット位置も合わせる）｜担当 render-engineer（`model::Paragraph::para_format` の1行は許可が要る）｜検証 `cargo test -p ppew-wml --test pagination`
 - [x] **WR-M3-11b-5** 見出し一覧の現在位置・「確認して読み込む」が空振り（読み込むか、ボタンを出さない）・最近のファイルの保存｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト） — 済み（現在位置は ACCENT の背景。読み込みは未実装なのでボタンを外した。`PPEWWriter/recent.txt`）
+- [x] **WR-M3-12** engine にあって画面に無かった操作の配線: ページ番号・総ページ数の挿入（AC-011）、太字・斜体の書式つき検索（AC-012）、脚注の移動（AC-017。同じ段落の中だけ）、スタイル定義の変更（AC-008）、キャレットへの自動スクロール、README｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト） — 残り: 段落をまたぐ脚注の移動（engine）、先頭別・奇偶別のヘッダーへの番号の挿入
 - [ ] **WR-M3-11c** M3 の検証（check.sh・CHECKS）と版（G-11=A）。IME は手動確認待ち（PLAN:95）｜担当 grader → lead｜検証 `bash scripts/check.sh`
 
 #### M4 やり取り

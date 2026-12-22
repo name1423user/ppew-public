@@ -1,11 +1,13 @@
 //! 右パネルのページ設定・セクション・ヘッダーフッターの画面の決まり（WR-M3-7b、SPEC:101・119）。GPUI なし。
 //! 操作そのものは `ppew_wml` の `sections_edit`（`Editor`）を呼ぶだけ。
 //! shortcut: 本文の位置とセクションを結ぶ欄が文書モデルに無い（WR-M3-7a）ので、編集するセクションは
-//! 右パネルの番号で選ぶ。ページ番号のフィールドと奇偶別は WR-M5 で。
+//! 右パネルの番号で選ぶ。ヘッダーフッターへの挿入は既定の種類の末尾だけ（先頭別・奇偶別は未対応）。
 
 use ppew_ui::line_input::LineInput;
-use ppew_wml::edit::{EditError, Editor};
-use ppew_wml::model::{Block, Document, HeaderFooterKind, HeaderFooterScope, SectionBreak};
+use ppew_wml::edit::{EditError, Editor, Pos};
+use ppew_wml::model::{
+    Block, Document, HeaderFooterKind, HeaderFooterScope, PageField, SectionBreak,
+};
 use ppew_wml::new_document::A4_TWIP;
 
 /// 用紙（縦のときの幅・高さ、twip）。
@@ -71,6 +73,69 @@ pub const ITEMS: [(&str, PageCmd); 17] = [
         PageCmd::ToggleTitlePage,
     ),
 ];
+
+/// ページ番号・総ページ数を入れる先。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldTarget {
+    Body,
+    Header,
+    Footer,
+}
+
+/// コマンド検索と右パネルに並べる挿入（名前・先・種類）。
+pub const FIELD_ITEMS: [(&str, FieldTarget, PageField); 6] = [
+    ("ページ番号を挿入", FieldTarget::Body, PageField::Page),
+    ("総ページ数を挿入", FieldTarget::Body, PageField::NumPages),
+    (
+        "ヘッダーにページ番号を挿入",
+        FieldTarget::Header,
+        PageField::Page,
+    ),
+    (
+        "ヘッダーに総ページ数を挿入",
+        FieldTarget::Header,
+        PageField::NumPages,
+    ),
+    (
+        "フッターにページ番号を挿入",
+        FieldTarget::Footer,
+        PageField::Page,
+    ),
+    (
+        "フッターに総ページ数を挿入",
+        FieldTarget::Footer,
+        PageField::NumPages,
+    ),
+];
+
+/// 本文なら `caret` の位置へ、ヘッダー・フッターなら `section` の最初の段落の末尾へ入れる。
+pub fn insert_field(
+    ed: &mut Editor,
+    section: usize,
+    caret: Pos,
+    target: FieldTarget,
+    field: PageField,
+) -> Result<(), EditError> {
+    let header = match target {
+        FieldTarget::Body => return ed.insert_field(caret, field),
+        FieldTarget::Header => true,
+        FieldTarget::Footer => false,
+    };
+    let end = hf_blocks(ed.document(), section, header)
+        .iter()
+        .find_map(|b| match b {
+            Block::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.chars().count()).sum()),
+            _ => None,
+        })
+        .unwrap_or(0);
+    ed.insert_header_footer_field(
+        section,
+        hf_kind(header),
+        HeaderFooterScope::Default,
+        end,
+        field,
+    )
+}
 
 /// 画面に出すいまの設定。
 #[derive(Debug, Clone, PartialEq)]
@@ -184,33 +249,32 @@ fn hf_kind(h: bool) -> HeaderFooterKind {
     }
 }
 
-/// いまのヘッダー（フッター）の文字（無ければ空）。
-pub fn hf_text(doc: &Document, section: usize, header: bool) -> String {
+/// 既定のヘッダー（フッター）の中身（無ければ空）。
+fn hf_blocks(doc: &Document, section: usize, header: bool) -> &[Block] {
     let kind = hf_kind(header);
-    let Some(r) = doc.sections.get(section).and_then(|s| {
+    let part = doc.sections.get(section).and_then(|s| {
         s.header_footer_refs
             .iter()
-            .find(|r| r.kind == kind && r.scope == HeaderFooterScope::Default)
-    }) else {
-        return String::new();
-    };
-    let Some(part) = &r.part else {
-        return String::new();
-    };
+            .find(|r| r.kind == kind && r.scope == HeaderFooterScope::Default)?
+            .part
+            .as_ref()
+    });
     doc.headers_footers
         .iter()
-        .find(|h| &h.source.part == part)
-        .map(|h| {
-            h.blocks
-                .iter()
-                .filter_map(|b| match b {
-                    Block::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.as_str()).collect()),
-                    _ => None,
-                })
-                .collect::<Vec<String>>()
-                .join(" ")
+        .find(|h| Some(&h.source.part) == part)
+        .map_or(&[], |h| &h.blocks)
+}
+
+/// いまのヘッダー（フッター）の文字（無ければ空）。
+pub fn hf_text(doc: &Document, section: usize, header: bool) -> String {
+    hf_blocks(doc, section, header)
+        .iter()
+        .filter_map(|b| match b {
+            Block::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.as_str()).collect()),
+            _ => None,
         })
-        .unwrap_or_default()
+        .collect::<Vec<String>>()
+        .join(" ")
 }
 
 impl Prompt {
@@ -256,6 +320,17 @@ impl Prompt {
             .collect();
         let scope = HeaderFooterScope::Default;
         match self.kind {
+            // 変えていなければ書き直さない（書き直すとページ番号が普通の文字になる）。
+            PromptKind::Header(s)
+                if text == hf_text(ed.document(), s, true) && !text.is_empty() =>
+            {
+                Ok(())
+            }
+            PromptKind::Footer(s)
+                if text == hf_text(ed.document(), s, false) && !text.is_empty() =>
+            {
+                Ok(())
+            }
             PromptKind::Header(s) => {
                 ed.set_header_footer_text(s, HeaderFooterKind::Header, scope, &text)
             }
@@ -346,6 +421,41 @@ mod sections_ui {
         assert!(f.commit(&mut e, "A").is_err());
         assert!(e.undo());
         assert_eq!(hf_text(e.document(), 0, true), "");
+    }
+
+    #[test]
+    fn page_fields_go_to_body_header_and_footer() {
+        let mut e = ed();
+        let start = Pos {
+            block: 0,
+            offset: 0,
+        };
+        for (_, target, field) in FIELD_ITEMS {
+            insert_field(&mut e, 0, start, target, field).unwrap();
+        }
+        let d = e.document();
+        let Block::Paragraph(p) = &d.body[0] else {
+            panic!("段落");
+        };
+        assert_eq!(p.runs.iter().filter(|r| r.new_field.is_some()).count(), 2);
+        // 2つ目は末尾に足す。
+        assert_eq!(hf_text(d, 0, true), "11");
+        assert_eq!(hf_text(d, 0, false), "11");
+        // 文字を変えずに決定してもフィールドは残る。
+        Prompt::open(e.document(), PromptKind::Footer(0))
+            .commit(&mut e, "A")
+            .unwrap();
+        let fields = hf_blocks(e.document(), 0, false)
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .flat_map(|p| &p.runs)
+            .filter(|r| r.new_field.is_some())
+            .count();
+        assert_eq!(fields, 2);
+        assert!(insert_field(&mut e, 9, start, FieldTarget::Header, PageField::Page).is_err());
     }
 
     #[test]

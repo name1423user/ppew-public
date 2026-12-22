@@ -71,6 +71,10 @@ pub enum Command {
     SetAuthor,
     AcceptAllRevisions,
     RejectAllRevisions,
+    /// ページ番号・総ページ数の挿入（`sections_ui::FIELD_ITEMS` の番号）。
+    Field(usize),
+    /// スタイル定義の変更（`styles_ui::DEF_ITEMS` の番号）。
+    StyleDef(usize),
 }
 
 pub type Entry = ppew_ui::command_palette::Entry<Command>;
@@ -250,6 +254,18 @@ pub fn entries() -> Vec<Entry> {
             .enumerate()
             .map(|(i, (n, _))| e(C::Page(i), n, "page 用紙 余白 段組み セクション", "")),
     );
+    v.extend(
+        crate::sections_ui::FIELD_ITEMS
+            .iter()
+            .enumerate()
+            .map(|(i, (n, ..))| e(C::Field(i), n, "page number NUMPAGES ページ番号", "")),
+    );
+    v.extend(
+        crate::styles_ui::DEF_ITEMS
+            .iter()
+            .enumerate()
+            .map(|(i, (n, _))| e(C::StyleDef(i), n, "style スタイル 更新 見出し", "")),
+    );
     v
 }
 
@@ -298,6 +314,8 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         | C::ToggleTracking
         | C::AcceptAllRevisions
         | C::RejectAllRevisions
+        | C::Field(_)
+        | C::StyleDef(_)
             if ctx.reader =>
         {
             Err("閲覧モードでは編集できません")
