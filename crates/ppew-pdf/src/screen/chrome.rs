@@ -181,6 +181,53 @@ impl PdfApp {
             })
     }
 
+    /// 閲覧モードの帯: 表示の切り替え・検索・「読み取り専用」。
+    pub(super) fn reader_bar(&self, cx: &mut Context<Self>) -> Div {
+        let find = shell::tool("read-find", icon::SEARCH, "検索", self.search.open, APP)
+            .on_click(cx.listener(|app, _, w, cx| app.open_search(w, cx)));
+        menu_bar(
+            shell::tool_bar()
+                .h(px(43.))
+                .px(px(14.))
+                .child(self.view_modes(cx))
+                .child(shell::sep())
+                .child(find)
+                .child(spacer())
+                .child(text("読み取り専用", 12., theme::TEXT_MUTED)),
+        )
+    }
+
+    /// 単ページ・連続・見開きの切り替え（編集中は状態の帯、閲覧中は閲覧の帯）。
+    fn view_modes(&self, cx: &mut Context<Self>) -> Div {
+        let current = match &self.state {
+            State::Ready(v) => Some(v.mode),
+            _ => None,
+        };
+        let mut modes = div().flex().flex_none().items_center().gap(px(2.));
+        for (i, mode) in [ViewMode::Single, ViewMode::Continuous, ViewMode::Spread]
+            .into_iter()
+            .enumerate()
+        {
+            let on = current == Some(mode);
+            modes = modes.child(
+                button(("mode", i))
+                    .px(px(7.))
+                    .rounded(px(5.))
+                    .hover(|s| s.bg(theme::HOVER))
+                    .when(on, |b| b.bg(APP.tint))
+                    .child(text(
+                        mode.label(),
+                        12.,
+                        if on { APP.accent } else { theme::TEXT_MUTED },
+                    ))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.with_viewer(cx, |v, _| v.set_mode(mode));
+                    })),
+            );
+        }
+        modes
+    }
+
     /// プルダウンの1行: 先に閉じて焦点を戻してから実行する。
     fn pick_row(
         &self,
@@ -522,28 +569,6 @@ impl PdfApp {
                 )
                 .child(format!("/ {}", v.page_count())),
         );
-        let mut modes = div().flex().flex_none().items_center().gap(px(2.));
-        for (i, mode) in [ViewMode::Single, ViewMode::Continuous, ViewMode::Spread]
-            .into_iter()
-            .enumerate()
-        {
-            let on = v.mode == mode;
-            modes = modes.child(
-                button(("mode", i))
-                    .px(px(7.))
-                    .rounded(px(5.))
-                    .hover(|s| s.bg(theme::HOVER))
-                    .when(on, |b| b.bg(APP.tint))
-                    .child(text(
-                        mode.label(),
-                        12.,
-                        if on { APP.accent } else { theme::TEXT_MUTED },
-                    ))
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.with_viewer(cx, |v, _| v.set_mode(mode));
-                    })),
-            );
-        }
         let status = match (self.annot.status, self.changed()) {
             (Some(t), _) => t,
             (None, true) if MAC => "未保存の変更があります（⌘S で保存）",
@@ -557,7 +582,25 @@ impl PdfApp {
                 .hover(|s| s.bg(theme::HOVER))
                 .child(text(label, 12., theme::TEXT_MUTED))
         };
-        bar.child(modes)
+        if crate::signature_ui::verify::is_signed(&self.signatures) {
+            let color = if crate::signature_ui::verify::has_problem(&self.signatures) {
+                theme::WARN
+            } else {
+                theme::OK
+            };
+            bar = bar.child(
+                div()
+                    .debug_selector(|| "signed-badge".into())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(5.))
+                    .child(icon::icon(icon::SHIELD, 14., color))
+                    .child(text("署名あり", 12., color)),
+            );
+        }
+        // 閲覧モードの切り替えは上の帯にある。
+        bar.children((!self.panels.reader).then(|| self.view_modes(cx)))
             .child(div().flex_1().min_w_0().truncate().child(status))
             .child(
                 div()

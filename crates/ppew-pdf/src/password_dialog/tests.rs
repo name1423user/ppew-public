@@ -145,3 +145,24 @@ fn password_dialog_lock_notice_with_refuses_unsupported_and_allows_plain() {
         Some(ENCRYPTED_TEXT)
     );
 }
+
+#[test]
+fn password_dialog_saved_password_attempt() {
+    // 打ち始めていたら、保存した方は使わない。
+    let mut d = PasswordDialog::new();
+    typed(&mut d, "a");
+    assert!(!d.start_saved() && !d.is_saved_attempt());
+
+    let mut d = PasswordDialog::new();
+    assert!(!d.remember(), "初めは保存しない");
+    d.toggle_remember();
+    assert!(d.remember() && d.start_saved() && d.is_saved_attempt());
+    assert_eq!(d.phase(), Phase::Checking);
+    d.finish(Err(PasswordError::Wrong));
+    assert_eq!(d.notice(), Some(SAVED_WRONG_TEXT));
+    assert_eq!(d.attempts(), 0);
+    // 次に打つ分は、ふつうの入力。
+    typed(&mut d, "y");
+    attempt(&mut d);
+    assert!(!d.is_saved_attempt());
+}

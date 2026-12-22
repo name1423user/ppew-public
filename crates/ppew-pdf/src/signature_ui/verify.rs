@@ -107,6 +107,22 @@ pub fn rows(
     r
 }
 
+/// 検証できた署名が1つ以上あるか（状態の帯の「署名あり」）。
+pub fn is_signed(rows: &[Row]) -> bool {
+    rows.iter()
+        .any(|r| matches!(r, Row::Note(n) if n == NOT_GUARANTEED))
+}
+
+/// 「署名後に変更あり」「確認できない」の署名があるか（印の色を変える）。
+pub fn has_problem(rows: &[Row]) -> bool {
+    [SignatureStatus::Modified, SignatureStatus::Unverifiable]
+        .into_iter()
+        .any(|s| {
+            rows.iter()
+                .any(|r| matches!(r, Row::Item(_, v) if v == status_text(s)))
+        })
+}
+
 /// ファイルの中身を検証して行にする（裏で呼ぶ）。
 #[cfg(test)] // 製品は `check_with` を使う
 pub fn check(data: &[u8]) -> Vec<Row> {
@@ -243,5 +259,27 @@ mod tests {
         assert!(!v.contains(['\n', '\u{202E}']));
         assert_eq!(v.chars().count(), TEXT_MAX_CHARS + 1);
         assert_eq!(clean(Some("\n")), "不明");
+    }
+}
+
+#[cfg(test)]
+mod badge_tests {
+    use super::*;
+
+    #[test]
+    fn signature_ui_signed_badge() {
+        // 署名が無い・読めないときは出さない。
+        assert!(!is_signed(&rows(Some(&[]), Some(&[]), Some(&[]))));
+        assert!(!is_signed(&rows(None, None, None)));
+        let signed = vec![
+            Row::Item("状態", status_text(SignatureStatus::Valid).into()),
+            Row::Note(NOT_GUARANTEED.into()),
+        ];
+        assert!(is_signed(&signed) && !has_problem(&signed));
+        let changed = vec![Row::Item(
+            "状態",
+            status_text(SignatureStatus::Modified).into(),
+        )];
+        assert!(has_problem(&changed));
     }
 }
