@@ -107,9 +107,10 @@ pub struct RevisionMark {
     pub start: usize,
     pub end: usize,
     pub text: String,
-    /// 書式の変更を記録したときの、変更前の（太字・斜体）。読み込んだ印では `None`（承諾はできるが却下はできない）。
+    /// 書式の変更の、変更前の（太字・斜体）。`None` は承諾だけできる。下線などと段落の揃えは `text` に持つ
+    /// （`revisions::PARA_MARK` のある所）。
     pub old_format: Option<(bool, bool)>,
-    /// フォント・大きさ・色を変えたときの、変更前（`Run` の直接指定そのまま）。`None` は変えていない。却下で戻す。保存はしない。
+    /// 書式の変更の、変更前のフォント・大きさ・色（`Run` の直接指定そのまま）。却下で戻し、`rPrChange` に書く。
     pub old_style: Option<OldStyle>,
 }
 

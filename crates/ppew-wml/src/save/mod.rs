@@ -39,6 +39,7 @@ pub fn save_edited(pkg: &Package, ed: &crate::edit::Editor) -> Result<Vec<u8>, S
             main,
             ed.original_body(),
             &doc.body,
+            &ed.resolved,
         )?);
         cx.add_images(&doc.body)?;
     }

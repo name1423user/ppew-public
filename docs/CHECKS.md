@@ -243,8 +243,8 @@
 | AC-010 | 一部合格 | `image_wrap_*`・`insert_resize_wrap_and_cycle`。不足: 画像が画面と PDF に描かれない（`page_display` の `images: vec![]`）。四角・外周の回り込みは未対応 |
 | AC-011 | 一部合格 | `sections_*`（wml）・`paper_margins_and_landscape_keep_each_other`・`columns_break_title_page_and_range_errors`・`pagination_match_header_footer_first_and_even_odd`。不足: 画面の配置は最初のセクションの用紙・段組みだけ。ページ番号のフィールドを足せず、描画で計算しない。手動: Word |
 | AC-012 | 一部合格 | `find_replace_options`・`find_replace_all_is_one_undo_and_keeps_format`・`revisions_replace_is_recorded_as_delete_plus_insert`。不足: 書式つき検索の指定が画面に無い（engine の `FindOptions.bold/italic` だけ） |
-| AC-013 | 一部合格 | `revisions_accept_and_reject`・`view_cycles_through_all_three`・`balloons_follow_view`。不足: 読み込んだ文書の変更の承諾・却下は保存できない（`revisions_save_refuses_loaded_marks_instead_of_dropping`）。手動: Word と同じ結果 |
-| AC-014 | 一部合格 | `revisions_record_insert_delete_and_views`・`tracking_records_typing_with_author_and_stops`・`revisions_save_roundtrip_insert_delete_format`。不足: 保存される書式の変更は太字・斜体だけ（下線・大きさ・色などは rPrChange にならない）。手動: Word |
+| AC-013 | 合格（自動） | `revisions_accept_and_reject`・`revisions_save_accept_and_reject_loaded_marks`・`view_cycles_through_all_three`・`balloons_follow_view`。制限: 段落の編集と混ぜた保存は断る（`revisions_save_refuses_loaded_marks_mixed_with_edits`）、揃え以外の段落の書式の変更は却下できない。手動: Word と同じ結果 |
+| AC-014 | 合格（自動） | `revisions_record_insert_delete_and_views`・`tracking_records_typing_with_author_and_stops`・`revisions_save_roundtrip_insert_delete_format`・`revisions_save_records_all_run_formats_and_align`。制限: 読み込んだ変更履歴のある段落に文字の書式の記録を足した保存は断る。手動: Word |
 | AC-015 | 合格（自動） | `comments_add_reply_resolve_saved_and_reopened`・`comments_delete_loaded_comment_removes_marks`・`add_reply_resolve_delete_cards`。手動: Word で同じスレッド |
 | AC-016 | 一部合格 | `insert_and_update_toc`・`insert_then_update_uses_page_numbers`・`page_numpages_date_and_cached`。不足: 画面と PDF はフィールドを計算せず保存済みの値（`fields::eval` を使うのは目次だけ） |
 | AC-017 | 一部合格 | `numbers_follow_reference_order`・`insert_numbers_by_reference_order`・`pagination_footnote_*`。不足: 画面と PDF の配置に脚注が渡らない（`page_display/mod.rs` の `notes: vec![]`）。順番の入れ替えの画面が無い（`move_note_ref` は未配線） |
