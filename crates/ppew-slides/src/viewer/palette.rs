@@ -2,7 +2,7 @@
 //!
 //! 一覧・使えるかどうかは `ppew_slides::command_palette`、検索と一覧の描画は `ppew_ui::command_palette`。実行は道具バー・右パネルのボタンと同じ関数を呼ぶ。
 
-use gpui::{Context, Deferred, Window};
+use gpui::{ClipboardItem, Context, Deferred, Window};
 use ppew_core::edit::{Format, ShapeAddr, TextTarget, text_body};
 use ppew_core::model::Color;
 use ppew_core::search;
@@ -10,7 +10,7 @@ use ppew_slides::command_palette::{self as cp, Command, Ctx, Palette, TextCmd};
 use ppew_slides::inspector::{self as ins, COLORS, FONTS};
 use ppew_slides::ui::layout::{self as ly, SideTab};
 use ppew_ui::icon;
-use ppew_ui::quick::Quick;
+use ppew_ui::quick::{self, Quick};
 
 use super::line::{Line, LineTarget};
 use super::text::TextAction;
@@ -149,6 +149,11 @@ impl Viewer {
     fn run_quick(&mut self, q: Quick, window: &mut Window, cx: &mut Context<Self>) {
         // mutants: untested — クリップボード・window の配線。候補は quick_entries_* でテスト済み
         match q {
+            Quick::Calc(v) => {
+                let text = quick::number(v);
+                self.notify(format!("{} をコピーしました", quick::grouped(v)), false, cx);
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
             Quick::Nth(i) => self.go(i, cx),
             Quick::Size(s) => self.text_action(TextAction::Set(Format::Size(s)), cx),
             Quick::Color(c) => {

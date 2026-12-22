@@ -50,7 +50,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use ppew_ui::button::button;
-use ppew_ui::quick::Quick;
+use ppew_ui::quick::{self, Quick};
 use ppew_ui::{notice, shell};
 use std::ops::Range;
 
@@ -1088,10 +1088,18 @@ impl SheetsApp {
         let Phase::Ready(b) = &mut self.phase else {
             return;
         };
-        if let Quick::Cell(s, r, c) = q {
-            self.pane = Pane::Grid;
-            window.focus(&self.focus, cx);
-            b.show_cell((s, r, c), view);
+        match q {
+            Quick::Calc(v) => {
+                let text = quick::number(v);
+                b.notice = Some(format!("{} をコピーしました", quick::grouped(v)));
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            }
+            Quick::Cell(s, r, c) => {
+                self.pane = Pane::Grid;
+                window.focus(&self.focus, cx);
+                b.show_cell((s, r, c), view);
+            }
+            _ => {}
         }
         cx.notify();
     }
