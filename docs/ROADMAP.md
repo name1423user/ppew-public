@@ -293,6 +293,7 @@
 - [x] **WR-M4-6b** T05 .md で保存する前の「Markdown にできない書式は消えます（〇〇）」の確認（SPEC:127・150）｜担当 writer-ui｜検証 `cargo test -p ppew-writer markdown_save` — 済み（`markdown_save.rs`。保存・別名保存で確認、自動保存は未了承の間止める）
 - [ ] **WR-M4-6m**（D-052）Markdown の書き出しの mutants（ファイルを書く所）｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <6a で変えたファイル>`
 - [x] **WR-M4-7a** M4 の検証（check.sh・CHECKS）。Word での見え方は手動確認待ち｜担当 grader｜検証 `bash scripts/check.sh` — 照合済み（2026-12-22、CHECKS の Writer 節。AC の合格は意味しない。一部合格が残る）
+- [x] **WR-M4-8** 読み込んだ変更履歴の承諾・却下の保存（AC-013）と、記録する書式変更の残り（下線・取り消し線・上付き/下付き・フォント・大きさ・色を rPrChange に、揃えを pPrChange に。AC-014）｜担当 writer-engine｜検証 `cargo test -p ppew-wml revisions` — 済み。残り: 変更履歴のある段落の編集や新しい書式の記録を混ぜた保存は断る。読み込んだ pPrChange で揃え以外も変わったものは却下できない。Word は手動確認待ち
 - [ ] **WR-M4-7b** M4 の版（G-11=A）｜担当 lead｜検証 `python3 scripts/project_check.py`
 
 #### M5 保存と仕上げ（MVP）

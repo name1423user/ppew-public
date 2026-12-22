@@ -292,6 +292,7 @@ pub(super) fn headers_footers(
                 &root.kids,
                 &orig.blocks,
                 &hf.blocks,
+                &Default::default(),
             )?;
             cx.parts_replace(part, replace_children(&xml, &root, new));
             continue;
@@ -310,7 +311,15 @@ pub(super) fn headers_footers(
                 "新しいヘッダー・フッターを参照する節がありません",
             ))?;
         let target = cx.target(part)?;
-        let body = blocks_xml(b"", main_pfx, part, &[], &[], &hf.blocks)?;
+        let body = blocks_xml(
+            b"",
+            main_pfx,
+            part,
+            &[],
+            &[],
+            &hf.blocks,
+            &Default::default(),
+        )?;
         let xml = format!(
             "{DECL}<w:{tag} xmlns:w=\"{W}\" xmlns:r=\"{R}\">{}</w:{tag}>",
             String::from_utf8_lossy(&body)
@@ -374,9 +383,16 @@ pub(super) fn footnotes(cx: &mut Ctx, ed: &Editor, pkg: &Package) -> Result<(), 
         for n in kind_notes {
             if n.source.part.is_empty() {
                 let pfx = root.as_ref().map_or("w:", |r| r.prefix());
-                let inner =
-                    String::from_utf8_lossy(&blocks_xml(b"", pfx, "", &[], &[], &n.blocks)?)
-                        .into_owned();
+                let inner = String::from_utf8_lossy(&blocks_xml(
+                    b"",
+                    pfx,
+                    "",
+                    &[],
+                    &[],
+                    &n.blocks,
+                    &Default::default(),
+                )?)
+                .into_owned();
                 // 新しい脚注の最初の段落の頭に、番号の印（`w:footnoteRef`）を足す
                 let mark = if endnote { "endnoteRef" } else { "footnoteRef" };
                 let open = format!("<{pfx}p>");
@@ -413,6 +429,7 @@ pub(super) fn footnotes(cx: &mut Ctx, ed: &Editor, pkg: &Package) -> Result<(), 
                 &el.kids,
                 &orig.blocks,
                 &n.blocks,
+                &Default::default(),
             )?;
             edits.push((el.open_end..el.close_start, new));
         }
