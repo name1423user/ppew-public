@@ -1,13 +1,14 @@
-//! 道具バーの下の帯（検索と置換・文字の入力）。
+//! 道具バーの下の帯（検索と置換・文字の入力・閲覧）。
 // mutants: untested — GPUI の要素の組み立て（決まりは find_replace・sections_ui でテスト済み）
 
 use gpui::{Context, ElementId, Stateful, Window, div, prelude::*, px};
 use ppew_ui::line_input::LineInput;
 use ppew_ui::shell::{self, spacer, text};
-use ppew_ui::{button, icon, theme};
+use ppew_ui::{button, icon, side, theme};
 
 use super::APP;
 use crate::WriterApp;
+use crate::command_palette::Command;
 
 /// 帯の地。幅が足りなければ折り返す。
 pub(super) fn strip() -> gpui::Div {
@@ -184,5 +185,84 @@ impl WriterApp {
                     |v, _, _| v.prompt = None,
                 )),
         )
+    }
+
+    /// 閲覧モードの帯（表示の切り替え・拡大縮小・文書内の検索）。
+    pub(super) fn reader_bar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if !self.reader.on {
+            return None;
+        }
+        let r = &self.reader;
+        let count = if r.find.text().is_empty() {
+            String::new()
+        } else if r.hits.is_empty() {
+            "見つかりません".to_string()
+        } else {
+            format!("{}件中 {}", r.hits.len(), r.hit + 1)
+        };
+        let pick = |i: usize, label: &'static str, spread: bool, cx: &mut Context<Self>| {
+            self.bar_button(
+                side::pick_item(("rd-spread", i), label, r.spread == spread, APP),
+                cx,
+                move |v, w, cx| {
+                    if v.reader.spread != spread {
+                        v.run_command(Command::ReaderSpread, w, cx);
+                    }
+                },
+            )
+        };
+        let zoom = |id: &'static str, glyph, name, c: Command, cx: &mut Context<Self>| {
+            self.bar_button(
+                shell::zoom_button(id, glyph, name, APP),
+                cx,
+                move |v, w, cx| v.run_command(c, w, cx),
+            )
+        };
+        let mut row = strip()
+            .child(icon::icon(icon::EYE, 16., APP.accent))
+            .child(text("閲覧モード（読み取り専用）", 12., theme::TEXT).mr(px(6.)))
+            .child(
+                side::pick()
+                    .flex_none()
+                    .w(px(140.))
+                    .child(pick(0, "連続", false, cx))
+                    .child(pick(1, "見開き", true, cx)),
+            )
+            .child(zoom(
+                "rd-out",
+                icon::MINUS,
+                "縮小",
+                Command::ReaderZoomOut,
+                cx,
+            ))
+            .child(text(format!("{}%", r.zoom_pct), 12., theme::TEXT_MUTED))
+            .child(zoom("rd-in", icon::PLUS, "拡大", Command::ReaderZoomIn, cx))
+            .child(spacer())
+            .child(icon::icon(icon::SEARCH, 16., theme::TEXT_MUTED))
+            .child(
+                line_box("reader-find", &r.find, r.find_active, 220., "文書内を検索").on_click(
+                    cx.listener(|v, _, w, cx| {
+                        v.reader.find_active = true;
+                        w.focus(&v.focus, cx);
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(text(count, 11., theme::TEXT_MUTED).min_w(px(72.)));
+        for (i, glyph, name, forward) in [
+            (0usize, icon::UP, "前へ（⇧Enter）", false),
+            (1, icon::DOWN, "次へ（Enter）", true),
+        ] {
+            row = row.child(self.bar_button(
+                shell::icon_button(("rd-step", i), glyph, name, false, APP),
+                cx,
+                move |v, _, cx| {
+                    if let Some(block) = v.reader.step(forward) {
+                        v.jump_to_heading(block, cx);
+                    }
+                },
+            ));
+        }
+        Some(row)
     }
 }

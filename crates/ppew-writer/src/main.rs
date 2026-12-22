@@ -51,7 +51,7 @@ use gpui::{
 };
 use ppew_core::layout::FontSystem;
 use ppew_ui::canvas::paint::{FontRegistry, PreparedSlide};
-use ppew_ui::{button, notice, panel, shell, theme};
+use ppew_ui::{shell, theme};
 use ppew_wml::edit::Pos;
 
 use autosave::Autosave;
@@ -290,6 +290,13 @@ struct WriterApp {
     author: String,
     /// 閉じる前の問いを出している間（二重に出さない）。
     closing: bool,
+    /// 閉じる前の問い（中身は保存できない理由）。
+    close_ask: Option<Option<String>>,
+    /// 外での変更の3択・通知の全文のダイアログを開いているか。
+    show_external: bool,
+    show_notices: bool,
+    /// 前の描画でダイアログを出していた（閉じたら焦点を本文へ戻す）。
+    dialog_shown: bool,
     /// 「保存せずに閉じる」を選んだ（終了の直前にも書かない）。
     discarded: bool,
 }
@@ -349,6 +356,10 @@ impl WriterApp {
             focus_over: false,
             author: String::new(),
             closing: false,
+            close_ask: None,
+            show_external: false,
+            show_notices: false,
+            dialog_shown: false,
             discarded: false,
             image_run: None,
             section: 0,
@@ -470,6 +481,8 @@ impl WriterApp {
                     // 前の文書の保存の確認は持ち越さない。
                     self.md_ask = None;
                     self.menu = None;
+                    self.show_external = false;
+                    self.show_notices = false;
                     self.open = Some(open);
                     self.need_focus = true;
                 }
@@ -681,113 +694,6 @@ impl WriterApp {
         cx.notify();
     }
 
-    /// 通知バー（外での変更・開く前の確認・保存の結果・無いフォントなど）。
-    fn bars(&self, cx: &mut Context<Self>) -> Vec<gpui::Div> {
-        let mut bars = vec![];
-        if self.loading && self.open.is_some() {
-            bars.push(notice::bar().child(notice::body(screen_text::LOADING)));
-        }
-        // 編集中に別のファイルを開けなかったとき（起動画面では start_screen が出す）。
-        if let (Some(e), Some(_)) = (&self.error, &self.open) {
-            bars.push(
-                notice::bar()
-                    .text_color(theme::ERROR)
-                    .child(notice::body(e.clone()))
-                    .child(notice::close_button("open-error-close", "閉じる").on_click(
-                        cx.listener(|v, _, _, cx| {
-                            v.error = None;
-                            cx.notify();
-                        }),
-                    )),
-            );
-        }
-        let Some(o) = self.open.as_ref() else {
-            return bars;
-        };
-        if let Some(p) = &self.pending_open {
-            let p2 = p.clone();
-            bars.push(
-                notice::bar()
-                    .child(notice::body(external_change::CLOSE_ASK))
-                    .child(
-                        notice::close_button("ask-discard", "保存せずに開く")
-                            .on_click(cx.listener(move |v, _, _, cx| v.load(p2.clone(), cx))),
-                    )
-                    .child(
-                        notice::close_button("ask-cancel", external_change::CANCEL).on_click(
-                            cx.listener(|v, _, _, cx| {
-                                v.pending_open = None;
-                                cx.notify();
-                            }),
-                        ),
-                    ),
-            );
-        }
-        if let Some((losses, _)) = &self.md_ask {
-            bars.push(
-                notice::bar()
-                    .child(notice::body(markdown_save::message(losses)))
-                    .child(
-                        notice::close_button("md-ok", "保存する")
-                            .on_click(cx.listener(|v, _, w, cx| v.confirm_md(w, cx))),
-                    )
-                    .child(
-                        notice::close_button("md-cancel", external_change::CANCEL).on_click(
-                            cx.listener(|v, _, _, cx| {
-                                v.md_ask = None;
-                                cx.notify();
-                            }),
-                        ),
-                    ),
-            );
-        }
-        let ext = o.save.external();
-        if let Some(m) = ext.message() {
-            let mut bar = notice::bar().child(notice::body(m));
-            for (i, (c, label)) in external_change::choices(ext).into_iter().enumerate() {
-                bar = bar.child(
-                    notice::close_button(("ext", i), label)
-                        .on_click(cx.listener(move |v, _, w, cx| v.choose(c, w, cx))),
-                );
-            }
-            bars.push(bar);
-        }
-        if let Some(m) = &o.message {
-            bars.push(
-                notice::bar()
-                    .text_color(theme::ERROR)
-                    .child(notice::body(notice::text(m, true)))
-                    .child(
-                        notice::close_button("msg-close", "閉じる").on_click(cx.listener(
-                            |v, _, _, cx| {
-                                if let Some(o) = v.open.as_mut() {
-                                    o.message = None;
-                                }
-                                cx.notify();
-                            },
-                        )),
-                    ),
-            );
-        }
-        if !o.notices_hidden {
-            let lines = o.notices.lines();
-            if !lines.is_empty() {
-                let bar = notice::bar().child(notice::body(lines.join(" ／ ")));
-                bars.push(
-                    bar.child(notice::close_button("notices-close", "閉じる").on_click(
-                        cx.listener(|v, _, _, cx| {
-                            if let Some(o) = v.open.as_mut() {
-                                o.notices_hidden = true;
-                            }
-                            cx.notify();
-                        }),
-                    )),
-                );
-            }
-        }
-        bars
-    }
-
     /// 文書を変える操作を1つ行い、組み直しを頼む。表のセルを選んでいる間は断る。
     fn act(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TextInput)) {
         self.act_on(false, cx, f);
@@ -839,6 +745,16 @@ impl WriterApp {
             }
             return;
         }
+        // ダイアログを開いている間の ⌘Z などは捨てる（Esc・Tab はダイアログが受ける）。
+        if self.asking().is_some() {
+            if key == "enter" && self.over.is_focused(window) {
+                self.ask_enter(window, cx);
+            }
+            if m.secondary(cx) || key == "enter" {
+                cx.stop_propagation();
+            }
+            return;
+        }
         // プルダウンが開いている間の ⌘Z などは捨てる（Esc・Tab・↑↓はメニューが受ける）。
         if self.menu.is_some() {
             if m.secondary(cx) {
@@ -851,6 +767,8 @@ impl WriterApp {
                 Some(_) => None,
                 None => Some(OpenPalette::new()),
             };
+            // 打った文字は本文と同じ経路（IME）で欄に届く。
+            window.focus(&self.focus, cx);
             cx.stop_propagation();
             cx.notify();
             return;
@@ -1227,170 +1145,15 @@ impl WriterApp {
         window.request_animation_frame();
     }
 
-    fn start_screen(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut col = div()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .child(div().text_xl().child("PPEW Writer"))
-            .child(
-                panel::row()
-                    .child(panel::button("new", "新しい文書").on_click(cx.listener(
-                        |v, _, _, cx| {
-                            v.open = Some(Open::new(
-                                Autosave::new_document(),
-                                Notices::default(),
-                                TextInput::new_blank(),
-                            ));
-                            v.need_focus = true;
-                            cx.notify();
-                        },
-                    )))
-                    .child(
-                        panel::button("open", "開く")
-                            .on_click(cx.listener(|v, _, w, cx| v.prompt_open(w, cx))),
-                    ),
-            );
-        if self.loading {
-            col = col.child(
-                div()
-                    .text_color(theme::TEXT_MUTED)
-                    .child(screen_text::LOADING),
-            );
-        }
-        if let Some(e) = &self.error {
-            col = col.child(div().text_color(theme::ERROR).child(e.clone()));
-        }
-        if self.recent.is_empty() && self.error.is_none() {
-            col = col.child(
-                div()
-                    .text_sm()
-                    .text_color(theme::TEXT_MUTED)
-                    .child(screen_text::EMPTY_RECENT),
-            );
-        }
-        for (i, p) in self.recent.iter().enumerate() {
-            let path = p.clone();
-            let name = p
-                .file_name()
-                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            col = col.child(
-                button::button(("recent", i))
-                    .hover(|s| s.bg(theme::HOVER))
-                    .px_2()
-                    .child(name)
-                    .on_click(cx.listener(move |v, _, _, cx| v.open_path(path.clone(), cx))),
-            );
-        }
-        col
-    }
-
-    /// 閲覧モードの操作の帯（表示の切り替え・拡大縮小・文書内の検索）。
-    // mutants: untested — GPUI の要素の組み立て（状態の決まりは reader_mode でテスト済み）
-    fn reader_bar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        if !self.reader.on {
-            return None;
-        }
-        let r = &self.reader;
-        let (before, after) = r
-            .find
-            .text()
-            .split_at(r.find.cursor().min(r.find.text().len()));
-        let mut find = div()
-            .id("reader-find")
-            .flex()
-            .items_center()
-            .w(px(220.))
-            .px_1()
-            .border_1()
-            .border_color(theme::BORDER)
-            .on_click(cx.listener(|v, _, _, cx| {
-                v.reader.find_active = true;
-                cx.notify();
-            }))
-            .child(before.to_string());
-        if r.find_active {
-            find = find.child(div().flex_none().w(px(1.)).h(px(14.)).bg(theme::TEXT));
-        }
-        find = find.child(after.to_string());
-        if r.find.text().is_empty() && !r.find_active {
-            find = find.child(div().text_color(theme::TEXT_MUTED).child("文書内を検索"));
-        }
-        let count = if r.find.text().is_empty() {
-            String::new()
-        } else if r.hits.is_empty() {
-            "該当なし".to_string()
-        } else {
-            format!("{} / {}", r.hit + 1, r.hits.len())
-        };
-        Some(
-            panel::row()
-                .flex_none()
-                .px_2()
-                .py_1()
-                .bg(theme::PANEL)
-                .child(div().text_sm().child("閲覧モード（読み取り専用）"))
-                .child(
-                    panel::button("rd-spread", if r.spread { "連続" } else { "見開き" }).on_click(
-                        cx.listener(|v, _, w, cx| v.run_command(Command::ReaderSpread, w, cx)),
-                    ),
-                )
-                .child(panel::button("rd-out", "縮小").on_click(
-                    cx.listener(|v, _, w, cx| v.run_command(Command::ReaderZoomOut, w, cx)),
-                ))
-                .child(div().text_sm().child(format!("{}%", r.zoom_pct)))
-                .child(panel::button("rd-in", "拡大").on_click(
-                    cx.listener(|v, _, w, cx| v.run_command(Command::ReaderZoomIn, w, cx)),
-                ))
-                .child(find)
-                .child(div().text_sm().text_color(theme::TEXT_MUTED).child(count)),
-        )
-    }
-
-    /// コマンド検索（⌘K）の重ね表示。
-    // mutants: untested — GPUI の要素の組み立て（候補・並べ方は command_palette と ppew_ui::command_palette でテスト済み）
-    fn palette_view(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let open = self.palette.as_ref()?;
-        let ctx = self.ctx();
-        let text = open.input.text();
-        let (before, after) = text.split_at(open.input.cursor().min(text.len()));
-        let mut input = div()
-            .flex()
-            .items_center()
-            .w_full()
-            .h_full()
-            .child(before.to_string())
-            .child(div().flex_none().w(px(1.)).h(px(14.)).bg(theme::TEXT))
-            .child(after.to_string());
-        if text.is_empty() {
-            input = input.child(
-                div()
-                    .text_color(theme::TEXT_MUTED)
-                    .child("機能を検索（例: 太字、行間、PDF）"),
-            );
-        }
-        Some(
-            ppew_ui::command_palette::view(
-                &open.palette,
-                &open.entries,
-                |c| command_palette::available(c, &ctx).err(),
-                input,
-                |v: &mut Self, c, window, cx| {
-                    v.palette = None;
-                    v.run_command(c, window, cx);
-                    cx.notify();
-                },
-                |v: &mut Self, cx| {
-                    v.palette = None;
-                    cx.notify();
-                },
-                cx,
-            )
-            .occlude(),
-        )
+    /// このウィンドウで新しい文書を始める（起動画面の「新しく作る」）。
+    fn new_here(&mut self, cx: &mut Context<Self>) {
+        self.open = Some(Open::new(
+            Autosave::new_document(),
+            Notices::default(),
+            TextInput::new_blank(),
+        ));
+        self.need_focus = true;
+        cx.notify();
     }
 
     fn author_name(&self) -> String {
@@ -1412,6 +1175,7 @@ impl Render for WriterApp {
         self.update_layout(f32::from(window.viewport_size().width));
         self.follow_caret(window);
         self.sync_marks(window, cx);
+        self.sync_dialog(window, cx);
         if std::mem::take(&mut self.focus_over) {
             window.focus(&self.over, cx);
         }
@@ -1433,7 +1197,9 @@ impl Render for WriterApp {
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::key_down))
                     .child(self.title_bar(cx))
-                    .child(self.start_screen(cx)),
+                    .children(self.bars(cx))
+                    .child(self.start_view(cx))
+                    .children(self.palette_view(cx)),
             )
         }
     }

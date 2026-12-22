@@ -52,6 +52,14 @@ pub fn spacer() -> Div {
 
 /// 題名の帯: 信号の丸の場所・アプリの印・ファイル名。右側は呼ぶ側で足す。
 pub fn title_bar(mark: &Mark, file: impl Into<SharedString>) -> Div {
+    title_bar_with(
+        mark,
+        text(file, 13., theme::TEXT).font_weight(FontWeight::MEDIUM),
+    )
+}
+
+/// ファイル名の所に部品を置く `title_bar`（文書名のメニューなど）。
+pub fn title_bar_with(mark: &Mark, file: impl IntoElement) -> Div {
     div()
         .flex_none()
         .flex()
@@ -68,7 +76,7 @@ pub fn title_bar(mark: &Mark, file: impl Into<SharedString>) -> Div {
                 .gap(px(8.))
                 .min_w_0()
                 .child(icon::mark(mark, 18.))
-                .child(text(file, 13., theme::TEXT).font_weight(FontWeight::MEDIUM)),
+                .child(file),
         )
 }
 

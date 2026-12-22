@@ -2,9 +2,11 @@
 // mutants: untested — GPUI の要素の組み立て（決まりは各モジュールでテスト済み）
 
 mod bars;
+mod dialogs;
 mod marks;
 mod pages;
 mod side;
+mod start;
 mod toolbar;
 
 use gpui::{
@@ -45,6 +47,8 @@ pub(crate) enum Menu {
     Mark(Item),
     /// 状態の帯の「変更履歴」。
     Review,
+    /// 題名の帯の文書名。
+    File,
 }
 
 impl WriterApp {
@@ -169,7 +173,15 @@ impl WriterApp {
                 .gap(px(4.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
-        let mut bar = shell::title_bar(&icon::WRITER_MARK, name);
+        let mut bar = if self.open.is_some() {
+            // 文書名のメニュー。押す操作は帯（窓の移動）に渡さない。
+            let menu = self
+                .file_menu(name, cx)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            shell::title_bar_with(&icon::WRITER_MARK, menu)
+        } else {
+            shell::title_bar(&icon::WRITER_MARK, name)
+        };
         if let Some(o) = self.open.as_ref() {
             let status = o.save.status(o.input.rev);
             let (glyph, failed) = match status {
@@ -345,6 +357,7 @@ impl WriterApp {
             .children(self.bars(cx))
             .child(body)
             .child(self.status_bar(cx))
+            .children(self.dialog_view(cx))
             .child(
                 // 打った文字と IME をこのビューへ回す。
                 canvas(

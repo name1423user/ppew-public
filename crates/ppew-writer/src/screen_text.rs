@@ -10,7 +10,6 @@ pub const MSG_BROKEN: &str = "このファイルは開けません（壊れて�
 pub const MSG_IO: &str = "ファイルを読み込めません。場所と権限を確かめて、もう一度開いてください";
 pub const COMPUTING: &str = "ページ割り計算中";
 pub const LOADING: &str = "読み込み中…";
-pub const EMPTY_RECENT: &str = "最近開いたファイルはありません。⌘O（Windows は Ctrl+O）で開くか、ここへファイルをドラッグしてください";
 
 const OLE_HEAD: [u8; 4] = [0xD0, 0xCF, 0x11, 0xE0];
 

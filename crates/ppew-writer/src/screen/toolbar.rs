@@ -220,13 +220,7 @@ impl WriterApp {
             for (i, (label, c)) in items.into_iter().enumerate() {
                 m = m.child(v.command_row(("ex", i), label, false, c, cx));
             }
-            m.child(menu_sep()).child(v.command_row(
-                ("ex", 4),
-                "別の名前で保存…",
-                false,
-                Command::SaveAs,
-                cx,
-            ))
+            m
         })
     }
 
