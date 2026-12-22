@@ -60,6 +60,7 @@ impl Viewer {
                 self.recent = ppew_slides::ui::recent::load();
             }
             self.slide_menu = None;
+            self.table_pick = (0, 0);
             self.menu = Some(m);
             window.focus(&self.over, cx);
         }
@@ -397,7 +398,7 @@ impl Render for Viewer {
         root = root
             .child(row)
             .child(self.status_bar(doc, cx))
-            .children(self.slide_menu_view(cx))
+            .children(self.slide_menu_view(height, cx))
             .children(self.palette_view(cx))
             .children(self.close_dialog(cx));
         div().size_full().child(root)

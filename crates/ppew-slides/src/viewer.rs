@@ -296,6 +296,9 @@ pub struct Viewer {
     find_layer: Option<(find::LayerKey, Option<Arc<PreparedSlide>>)>,
     /// スライド一覧の右クリックメニュー（M5-T01）。
     slide_menu: Option<SlideMenu>,
+    /// 「挿入」の表のマス目で選んでいる大きさ（行, 列。(0, 0) は未選択）と、マス目の焦点。
+    table_pick: (usize, usize),
+    grid: FocusHandle,
     /// 開いているプルダウンと、その間の焦点。
     menu: Option<screen::Menu>,
     over: FocusHandle,
@@ -383,6 +386,8 @@ impl Viewer {
             find: None,
             find_layer: None,
             slide_menu: None,
+            table_pick: (0, 0),
+            grid: cx.focus_handle().tab_stop(true),
             menu: None,
             over: cx.focus_handle(),
             moving: false,

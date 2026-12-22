@@ -9,7 +9,6 @@ use ppew_slides::insert::{ChartPreset, ShapePreset, TABLE_MAX};
 use ppew_slides::inspector::{self as ins, COLORS, FONTS, PanelKind, TableAction};
 use ppew_slides::selection_transform::Align as ShapeAlign;
 use ppew_slides::text_editing::{self as te, Toggle};
-use ppew_ui::button::button;
 use ppew_ui::menu::{menu, menu_anchor, menu_bar, menu_row, menu_scroll, menu_sep};
 use ppew_ui::shell::{self, spacer, text};
 use ppew_ui::{icon, side, theme};
@@ -378,27 +377,7 @@ impl Viewer {
                 .child(v.command_row(("in", 1), "画像…", false, insert(InsertCmd::Image), cx))
                 .child(v.command_row(("in", 2), "コメント", false, Command::AddComment, cx))
                 .child(menu_sep())
-                .child(heading("表（行×列）"));
-            for r in 1..=TABLE_MAX {
-                let mut row = div().flex().flex_none().gap(px(3.)).px(px(9.)).py(px(1.));
-                for c in 1..=TABLE_MAX {
-                    row = row.child(
-                        button(("table-size", r * 100 + c))
-                            .flex_1()
-                            .flex()
-                            .justify_center()
-                            .py(px(2.))
-                            .rounded(px(4.))
-                            .bg(theme::BACKGROUND)
-                            .hover(|s| s.bg(theme::HOVER))
-                            .child(text(format!("{r}×{c}"), 11., theme::TEXT))
-                            .on_click(cx.listener(move |v, _, w, cx| {
-                                v.pick(Command::Insert(InsertCmd::Table(r, c)), w, cx)
-                            })),
-                    );
-                }
-                list = list.child(row);
-            }
+                .child(v.table_grid(cx));
             list = list.child(menu_sep()).child(heading("図形"));
             for (i, p) in ShapePreset::ALL.into_iter().enumerate() {
                 let c = insert(InsertCmd::Shape(p));
@@ -411,6 +390,78 @@ impl Viewer {
             }
             m.child(list)
         })
+    }
+
+    /// 表の大きさをマス目で選ぶ。なぞって（または矢印で）大きさを決め、押して（Enter で）入れる。
+    fn table_grid(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let (pr, pc) = self.table_pick;
+        let label = if pr == 0 {
+            "表（マス目で大きさを選ぶ）".to_string()
+        } else {
+            format!("表: {pr}行×{pc}列")
+        };
+        let mut grid = div()
+            .id("table-grid")
+            .debug_selector(|| "table-grid".into())
+            .track_focus(&self.grid)
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(3.))
+            .px(px(10.))
+            .py(px(4.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(|s| s.border_color(theme::FOCUS))
+            .on_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, w, cx| {
+                let (r, c) = v.table_pick;
+                let next = match e.keystroke.key.as_str() {
+                    "right" => (r.max(1), (c + 1).min(TABLE_MAX)),
+                    "left" => (r.max(1), c.saturating_sub(1).max(1)),
+                    "down" if r < TABLE_MAX => (r + 1, c.max(1)),
+                    // 一番上の行の ↑ は、メニューの前の項目へ抜ける。
+                    "up" if r > 1 => (r - 1, c),
+                    "enter" | "space" if r > 0 => {
+                        cx.stop_propagation();
+                        v.pick(Command::Insert(InsertCmd::Table(r, c)), w, cx);
+                        return;
+                    }
+                    _ => return,
+                };
+                cx.stop_propagation();
+                v.table_pick = next;
+                cx.notify();
+            }))
+            .child(text(label, 11., theme::TEXT_MUTED).py(px(2.)));
+        for r in 1..=TABLE_MAX {
+            let mut row = div().flex().gap(px(3.));
+            for c in 1..=TABLE_MAX {
+                let on = r <= pr && c <= pc;
+                row = row.child(
+                    div()
+                        .id(("table-size", r * 100 + c))
+                        .debug_selector(move || format!("table-size-{}", r * 100 + c))
+                        .size(px(20.))
+                        .rounded(px(3.))
+                        .border_1()
+                        .border_color(if on { APP.accent } else { theme::EDGE })
+                        .bg(if on { APP.tint } else { theme::BACKGROUND })
+                        .cursor_pointer()
+                        .on_mouse_move(cx.listener(move |v, _, _, cx| {
+                            if v.table_pick != (r, c) {
+                                v.table_pick = (r, c);
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            v.pick(Command::Insert(InsertCmd::Table(r, c)), w, cx)
+                        })),
+                );
+            }
+            grid = grid.child(row);
+        }
+        grid
     }
 
     /// 選んだ物に合わせた帯。何も選んでいないときも空の帯を出す

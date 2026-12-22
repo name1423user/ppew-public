@@ -8,8 +8,11 @@ use gpui::{
     TestAppContext, VisualTestContext, point, px,
 };
 use ppew_core::edit::{ShapeAddr, TextTarget, text_body};
-use ppew_core::model::Rect;
+use ppew_core::model::{Rect, ShapeKind};
+use ppew_slides::insert::{ChartPreset, ShapePreset};
+use ppew_slides::slide_ops::MenuItem;
 
+use super::screen::Menu;
 use super::{Phase, Viewer};
 
 type Cx<'a> = &'a mut VisualTestContext;
@@ -280,4 +283,192 @@ fn double_click_edits_text_and_typing_goes_in(cx: &mut TestAppContext) {
     assert_eq!(last.text, "z");
     assert!(last.props.bold);
     assert_eq!(last.props.size, 1900);
+}
+
+/// 1x1 の PNG。
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+    0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44, 0x41, 0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
+    0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xdd, 0x8d, 0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e,
+    0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+fn menu(view: &Entity<Viewer>, cx: Cx) -> Option<Menu> {
+    view.read_with(cx, |v, _| v.menu)
+}
+
+fn shapes(view: &Entity<Viewer>, cx: Cx) -> usize {
+    ready(view, cx, |d| d.presentation.slides[d.current].shapes.len())
+}
+
+#[gpui::test]
+fn move_resize_and_undo_with_the_mouse(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Some(copy("animation.pptx", "resize")));
+    let before = rect(&view, cx, 0, 1);
+    let from = inside(&view, cx, 1, 0.5, 0.5);
+    drag(cx, from, from + point(px(30.), px(20.)));
+    let moved = rect(&view, cx, 0, 1);
+    assert!(moved.x.0 > before.x.0 && moved.y.0 > before.y.0);
+    assert_eq!(moved.width, before.width);
+    // 右下のつまみ。
+    let corner = inside(&view, cx, 1, 1.0, 1.0);
+    drag(cx, corner, corner + point(px(25.), px(15.)));
+    let sized = rect(&view, cx, 0, 1);
+    assert!(sized.width.0 > moved.width.0 && sized.height.0 > moved.height.0);
+    assert_eq!((sized.x, sized.y), (moved.x, moved.y));
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(rect(&view, cx, 0, 1), moved);
+    click(cx, "tb-undo");
+    assert_eq!(rect(&view, cx, 0, 1), before);
+}
+
+#[gpui::test]
+fn add_reorder_and_delete_slides(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Some(copy("animation.pptx", "slides")));
+    let parts = |view: &Entity<Viewer>, cx: Cx| {
+        ready(view, cx, |d| {
+            d.presentation
+                .slides
+                .iter()
+                .map(|s| s.source.part.clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    let first = parts(&view, cx);
+    click(cx, "tb-add");
+    click(cx, "add-0");
+    assert_eq!(parts(&view, cx).len(), first.len() + 1);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(parts(&view, cx), first);
+    // 1枚目を3枚目の場所へドラッグする。
+    cx.run_until_parked();
+    let (a, b) = (
+        cx.debug_bounds("slide-row-0").unwrap().center(),
+        cx.debug_bounds("slide-row-2").unwrap().center(),
+    );
+    cx.simulate_mouse_down(a, MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(
+        a + point(px(0.), px(20.)),
+        MouseButton::Left,
+        Default::default(),
+    );
+    cx.simulate_mouse_move(b, MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(b, MouseButton::Left, Default::default());
+    assert_eq!(
+        parts(&view, cx),
+        [first[1].clone(), first[2].clone(), first[0].clone()]
+    );
+    // 右クリックのメニューから削除。
+    let p = cx.debug_bounds("slide-row-0").unwrap().center();
+    cx.simulate_mouse_down(p, MouseButton::Right, Default::default());
+    cx.simulate_mouse_up(p, MouseButton::Right, Default::default());
+    let last = view.read_with(cx, |v, _| v.slide_menu.as_ref().unwrap().items.len() - 1);
+    assert_eq!(last, menu_delete_index(&view, cx));
+    click_owned(cx, format!("slide-menu-{last}"));
+    assert_eq!(parts(&view, cx), [first[2].clone(), first[0].clone()]);
+}
+
+fn menu_delete_index(view: &Entity<Viewer>, cx: Cx) -> usize {
+    view.read_with(cx, |v, _| {
+        let items = &v.slide_menu.as_ref().unwrap().items;
+        items.iter().position(|i| *i == MenuItem::Delete).unwrap()
+    })
+}
+
+fn click_owned(cx: Cx, selector: String) {
+    click(cx, Box::leak(selector.into_boxed_str()));
+}
+
+#[gpui::test]
+fn every_insert_item_adds_something_and_survives_reopening(cx: &mut TestAppContext) {
+    let path = copy("animation.pptx", "insert");
+    let (view, cx) = window(cx, Some(path.clone()));
+    let start = shapes(&view, cx);
+    let mut expected = start;
+    let mut items: Vec<String> = vec!["in-0".into()];
+    items.extend((0..ShapePreset::ALL.len()).map(|i| format!("in-shape-{i}")));
+    items.extend((0..ChartPreset::ALL.len()).map(|i| format!("in-chart-{i}")));
+    items.push("table-size-203".into());
+    for item in items {
+        click(cx, "tb-insert");
+        click_owned(cx, item.clone());
+        expected += 1;
+        assert_eq!(shapes(&view, cx), expected, "{item}");
+        cx.simulate_keystrokes("escape escape");
+    }
+    // 画像: 選ぶ画面の返事を代える。
+    let png = root().join("dot.png");
+    std::fs::write(&png, PNG).unwrap();
+    click(cx, "tb-insert");
+    click(cx, "in-1");
+    cx.simulate_path_prompt_response(move |_| Some(vec![png]));
+    cx.run_until_parked();
+    assert_eq!(shapes(&view, cx), expected + 1);
+    // 表はキーボードでも選べる。
+    click(cx, "tb-insert");
+    view.update_in(cx, |v, w, cx| w.focus(&v.grid.clone(), cx));
+    cx.simulate_keystrokes("right down right right enter");
+    assert_eq!(menu(&view, cx), None);
+    let (rows, columns) = ready(&view, cx, |d| {
+        match &d.presentation.slides[0].shapes.last().unwrap().kind {
+            ShapeKind::Table(t) => (t.rows.len(), t.column_widths.len()),
+            k => panic!("表ではない: {k:?}"),
+        }
+    });
+    assert_eq!((rows, columns), (2, 3));
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |v, _| v.notice.clone().filter(|n| n.1)),
+        None
+    );
+    let pkg = ppew_core::package::open_package(&path, &Default::default()).unwrap();
+    let pres = ppew_ooxml::load_presentation(&pkg).unwrap();
+    let now = shapes(&view, cx);
+    assert_eq!(pres.slides[0].shapes.len(), now);
+}
+
+#[gpui::test]
+fn menus_close_and_switch_in_one_click(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Some(copy("animation.pptx", "menus")));
+    click(cx, "tb-insert");
+    assert_eq!(menu(&view, cx), Some(Menu::Insert));
+    click(cx, "tb-insert");
+    assert_eq!(menu(&view, cx), None, "同じボタンで閉じる");
+    click(cx, "tb-insert");
+    cx.simulate_keystrokes("escape");
+    assert_eq!(menu(&view, cx), None);
+    // 外を押すと閉じ、押した所の図形は選ばれない。
+    click(cx, "tb-export");
+    let p = inside(&view, cx, 1, 0.5, 0.5);
+    cx.simulate_click(p, Default::default());
+    assert_eq!(menu(&view, cx), None);
+    // 別のボタンへは1回で移る（道具バー・題名の帯）。
+    click(cx, "tb-export");
+    click(cx, "tb-show");
+    assert_eq!(menu(&view, cx), Some(Menu::Show));
+    click(cx, "tb-file");
+    assert_eq!(menu(&view, cx), Some(Menu::File));
+    click(cx, "tb-add");
+    assert_eq!(menu(&view, cx), Some(Menu::AddSlide));
+    // 開いたまま効くボタン（元に戻すの隣の表示切り替えなど）。
+    click(cx, "tb-list");
+    assert_eq!(menu(&view, cx), None);
+    assert!(!view.read_with(cx, |v, _| v.panels.list), "1回で効く");
+}
+
+#[gpui::test]
+fn slideshow_starts_advances_and_ends(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Some(copy("animation.pptx", "show")));
+    let showing = |view: &Entity<Viewer>, cx: Cx| view.read_with(cx, |v, _| v.show.is_some());
+    for item in ["sh-0", "sh-1", "sh-2"] {
+        click(cx, "tb-show");
+        click(cx, item);
+        cx.run_until_parked();
+        assert!(showing(&view, cx), "{item}");
+        cx.simulate_keystrokes("right right left escape");
+        cx.run_until_parked();
+        assert!(!showing(&view, cx), "{item}");
+    }
 }
