@@ -7,6 +7,7 @@ use crate::edit::{
     Edit, EditError, Editor, PASTE_MAX_CHARS, Pos, char_len, divide_runs, keep_joined, split_runs,
 };
 use crate::model::{Block, Paragraph, Run};
+use crate::revisions::{marks_after_insert, next_revision_id, refresh_marks, split_marks};
 
 /// 書式つきの断片。1段落以上。
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -85,15 +86,33 @@ impl Editor {
         let mut first = p.clone();
         first.runs = head;
         first.runs.extend(clip.paras[0].runs.iter().cloned());
+        let added = char_len(&clip.paras[0].runs);
         let mut with = vec![Block::Paragraph(first)];
         if n == 1 {
             if let Some(Block::Paragraph(f)) = with.first_mut() {
                 f.runs.extend(tail);
+                marks_after_insert(f, pos.offset, added);
             }
         } else {
+            // 変更履歴の印は、付いている文字と一緒に分ける
+            let mut next = next_revision_id(self.document()).max(self.revision_floor);
+            let (left, right) = split_marks(&p.revisions, pos.offset, &mut next);
+            let last = char_len(&clip.paras[n - 1].runs);
             with.extend(clip.paras[1..].iter().cloned().map(Block::Paragraph));
             if let Some(Block::Paragraph(l)) = with.last_mut() {
                 l.runs.extend(tail);
+                l.revisions = right
+                    .into_iter()
+                    .map(|mut m| {
+                        (m.start, m.end) = (m.start + last, m.end + last);
+                        m
+                    })
+                    .collect();
+                refresh_marks(l);
+            }
+            if let Some(Block::Paragraph(f)) = with.first_mut() {
+                f.revisions = left;
+                refresh_marks(f);
             }
             // 後ろの段落へ回る文字は、元の書式と書けない中身をこの段落から引く
             if let [Block::Paragraph(f), .., Block::Paragraph(l)] = &mut with[..] {

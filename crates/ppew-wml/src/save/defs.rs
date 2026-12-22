@@ -209,6 +209,12 @@ fn lvl_groups(
 fn new_lvl(xml: &[u8], pfx: &str, l: &NumLevel) -> Vec<u8> {
     let mut v = format!("<{pfx}lvl {pfx}ilvl=\"{}\">", l.level).into_bytes();
     v.extend(build_kids(xml, None, LVL_ORDER, &lvl_groups(l, pfx, None)));
+    // 字下げは画面の既定（page_display の段ごとに 36pt、ぶら下げ 18pt）と同じ値を書く。
+    let left = 720 * (l.level.min(8) + 1);
+    v.extend(
+        format!("<{pfx}pPr><{pfx}ind {pfx}left=\"{left}\" {pfx}hanging=\"360\"/></{pfx}pPr>")
+            .bytes(),
+    );
     v.extend(format!("</{pfx}lvl>").into_bytes());
     v
 }
@@ -462,7 +468,7 @@ mod tests {
             &[(3, 5), (4, 5), (8, 9)],
         );
         let changed = "<w:lvl w:ilvl=\"1\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"D\"/></w:lvl>";
-        let added = "<w:abstractNum w:abstractNumId=\"9\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"n\"/></w:lvl></w:abstractNum>";
+        let added = "<w:abstractNum w:abstractNumId=\"9\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"n\"/><w:pPr><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr></w:lvl></w:abstractNum>";
         let want = format!(
             "<w:numbering>{}{}{added}{}{}{}{CLEANUP}</w:numbering>",
             abs_xml(5, &lvl_xml(0, "a")),

@@ -20,7 +20,7 @@ use ppew_wml::formats::{
     load_text_limited,
 };
 use ppew_wml::model::Document;
-use ppew_wml::save::{save_edited, save_new};
+use ppew_wml::save::{SaveCheck, save_edited, save_new};
 use ppew_wml::save_text::{SaveTextError, TextFormat, detect_format, save_md, save_txt};
 
 pub use ppew_ui::files::{
@@ -377,6 +377,12 @@ impl Autosave {
         } else {
             Status::Saved
         }
+    }
+
+    /// 操作の時に「保存できるか」を調べる道具（開いた .docx を書き直す文書だけ）。
+    pub fn save_check(&self, ed: &Editor) -> Option<SaveCheck> {
+        let pkg = self.pkg.as_ref().filter(|_| self.text.is_none())?;
+        SaveCheck::new(pkg, &ed.document().main_part)
     }
 
     fn bytes(&mut self, ed: &Editor) -> Result<Vec<u8>, String> {
