@@ -81,6 +81,26 @@
 
 ## 1. チェックリスト
 
+### ★ 画面を先に作る（docs/UI-DESIGN.md、D-156）— ここを最初に取る
+**画面を先に作り、中身は後から埋める（2026-12-22 るりあ）。** 画面の手順はこの節の順に進める。空いた枠では、画面のファイルに触らない手順（下の各アプリの engine・テスト・mutants）を並べてよい。
+
+- **動かないボタンを普段の画面に出さない。** 中身がまだの物は、環境変数 `PPEW_UI_PREVIEW=1` の時だけ見せ、「準備中」と分かるようにする。見本のデータもその時だけ使い、ユーザーのファイルには書かない。
+- **いま動く機能を落とさない。** すでにある操作は新しい画面へつなぎ替え、既存のテストを通す。保存・読み込みに触れたら往復のテストも通す。
+- 画面の手順は、ウィンドウを撮ってモックアップと見比べ、違いを報告に書く（この Mac で組めることを 2026-12-22 に確認）。区切りごとにるりあに画像を見せるが、返事は待たない。
+
+- [x] **UI-0** 試作: Writer の編集画面を GPUI で描けるかを確かめる（`crates/ppew-writer/examples/mock_shell.rs`）｜担当 lead｜検証 `cargo build -p ppew-writer --example mock_shell -j 2`
+- [ ] **UI-1a** 共通の土台: 配色とアプリの色、アイコン、画面の文字（同梱フォントの太さを確かめる）、差 4.5:1 のテスト｜担当 ui（ppew-ui）
+- [ ] **UI-1b** 共通の部品: 題名の帯・道具バー・状態の帯・右の欄（まとまり・入力欄・選ぶ欄・切り替え・色見本）｜担当 ui（ppew-ui）
+- [ ] **UI-1c** 共通の部品: メニュー・ダイアログ・通知の帯・⌘K・ツールチップ・起動画面・`PPEW_UI_PREVIEW` の仕組み｜担当 ui（ppew-ui）
+- [ ] **UI-2** Writer の画面を作り直す（旧 WR-M3-14 の4つの指摘を含む: 道具バーのまとまり／幅1280で中央が紙より狭い／右の欄が長いボタンの羅列／警告の帯の文が長い）。a 外枠と道具バー → b 右の欄 → c 吹き出しと見出し一覧 → d 検索・ダイアログ・閲覧・起動 に分ける｜担当 writer-ui
+- [ ] **UI-3** Slides の画面（外枠・右の欄・スライド一覧・通知・閲覧・発表者ツール・起動）。着手時に分ける｜担当 ui
+- [ ] **UI-4** Sheets の画面（外枠・数式バー・シートタブ・右の欄・各ダイアログ・閲覧・起動）。着手時に分ける｜担当 sheets-ui
+- [ ] **UI-5** PDF の画面（外枠・注釈・フォーム・署名・ページ・OCR・閲覧・起動）。着手時に分ける｜担当 pdf-ui
+- [ ] **UI-6** 14案の画面（見本のデータで動く所まで。`PPEW_UI_PREVIEW=1` の時だけ）。UX-03・10・12 は、先にリードがデータの置き場所と守り方を決めてから｜担当 各 ui
+- [ ] **UI-7** 画面の見直し: 状態の抜け・キーボード・幅1280・文字の差｜担当 ui-review → 各 ui
+
+UI-3・4・5 は別の crate なので、UI-1 の後は並べてよい。
+
 ### Slides M7 の仕上げ → 1.3.0（slides/PLAN.md M7）
 （済み 5 手順は `docs/archive/ROADMAP-done-2026-12-12.md` へ移した。）
 
@@ -295,7 +315,7 @@
 - [x] **WR-M3-11b-5** 見出し一覧の現在位置・「確認して読み込む」が空振り（読み込むか、ボタンを出さない）・最近のファイルの保存｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト） — 済み（現在位置は ACCENT の背景。読み込みは未実装なのでボタンを外した。`PPEWWriter/recent.txt`）
 - [x] **WR-M3-12** engine にあって画面に無かった操作の配線: ページ番号・総ページ数の挿入（AC-011）、太字・斜体の書式つき検索（AC-012）、脚注の移動（AC-017。同じ段落の中だけ）、スタイル定義の変更（AC-008）、キャレットへの自動スクロール、README｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト） — 残り: 段落をまたぐ脚注の移動（engine）、先頭別・奇偶別のヘッダーへの番号の挿入
 - [ ] **WR-M3-13**（AC-011・017）#303 の残り: 段落をまたぐ脚注の移動（`crates/ppew-wml/src/notes.rs`）、先頭ページ別・奇偶別のヘッダーフッターへの番号の挿入（`src/fields.rs`・`crates/ppew-writer/src/sections_ui.rs`、今回に限り writer-engine に許可）。#303 のマージ後｜担当 writer-engine｜検証 `cargo test -p ppew-wml footnotes`・`--test page_fields`
-- [ ] ⏸ **WR-M3-14** 画面の見た目の作り直し（**るりあが後日、2026-12-22**。それまで着手しない）: 道具バーのまとまりが無い／1280px の窓で中央が紙より狭い（#304 は横スクロールで届くようにしただけ）／右の欄が縦に長いボタンの羅列／警告の帯の文が長い。触る見込み: `crates/ppew-writer/src/{main.rs,ui_layout.rs,inspector.rs,notices.rs,screen_text.rs}`、`crates/ppew-ui/`｜担当 writer-ui（共通部品は ui）
+- 移動: **WR-M3-14** 画面の見た目の作り直し → 1章の最初の UI-2（D-156）
 - [ ] **WR-M3-11c** M3 の検証（check.sh・CHECKS）と版（G-11=A）。IME は手動確認待ち（PLAN:95）｜担当 grader → lead｜検証 `bash scripts/check.sh`
 
 #### M4 やり取り
@@ -542,22 +562,22 @@
 （細かくした元: docs/pdf/STEPS.md。旧 ID との対応・食い違い 16 件の既定もそこ。D-096）
 
 ### 使い勝手の追加（docs/UX-IDEAS.md、D-155）
-**着手の条件: Writer の MVP の後（WR-M5 の判定まで。⏸ は除く）。それまでは取らない。** 1案ずつ、着手時に a/b/c に分け、そのアプリの SPEC に AC を、PLAN にタスクを足してから作る。Writer の画面が要るもの（★）は WR-M3-14 の後（まだ ⏸ なら、Writer の分だけ後に回してほかのアプリから作る）。順番は仮決め: おすすめ3つ → 小 → 中 → 大。
+**画面は上の UI-6 で先に作る。ここは中身。着手の条件: UI-6 と Writer の MVP の後（WR-M5 の判定まで。⏸ は除く）。** 1案ずつ、着手時に a/b/c に分け、そのアプリの SPEC に AC を、PLAN にタスクを足してから作る。中身ができた案から普段の画面に出す。順番は仮決め: おすすめ3つ → 小 → 中 → 大。
 
 - [ ] **UX-07** この数字はどこから（Sheets）｜担当 sheets-engine → sheets-ui
-- [ ] **UX-02** 出す前の点検（4アプリ ★。Writer から）｜担当 各 engine → 各 ui
-- [ ] **UX-01** 前の版をのぞく（4アプリ ★）｜担当 ui（ppew-ui の共通部品）→ 各 ui
+- [ ] **UX-02** 出す前の点検（4アプリ。Writer から）｜担当 各 engine → 各 ui
+- [ ] **UX-01** 前の版をのぞく（4アプリ）｜担当 ui（ppew-ui の共通部品）→ 各 ui
 - [ ] **UX-06** 練習の記録（Slides）｜担当 ui
-- [ ] **UX-11** 見出しを整える（Writer ★）｜担当 writer-engine → writer-ui
+- [ ] **UX-11** 見出しを整える（Writer）｜担当 writer-engine → writer-ui
 - [ ] **UX-14** 注釈のまとめ（PDF）｜担当 pdf-engine → pdf-ui（.docx を作る方法を先にリードが決める）
-- [ ] **UX-04** なんでも打てる検索（4アプリ ★）｜担当 ui（ppew-ui）→ 各 ui
+- [ ] **UX-04** なんでも打てる検索（4アプリ）｜担当 ui（ppew-ui）→ 各 ui
 - [ ] **UX-05** ばらつきをそろえる（Slides）｜担当 render → ui
 - [ ] **UX-08** データの掃除（Sheets）｜担当 sheets-engine → sheets-ui
 - [ ] **UX-09** 試し書き（Sheets）｜担当 sheets-engine → sheets-ui
-- [ ] **UX-10** 空欄を順に埋める（Writer ★・PDF）｜担当 writer-engine・pdf-engine → 各 ui（覚える内容の守り方を security に確認）
+- [ ] **UX-10** 空欄を順に埋める（Writer・PDF）｜担当 writer-engine・pdf-engine → 各 ui（覚える内容の守り方を security に確認）
 - [ ] **UX-13** その場でのぞく（PDF）｜担当 pdf-engine → pdf-ui
-- [ ] **UX-12** 資料を横に置いて書く（Writer ★）｜担当 リード（crate の依存を決める）→ writer-ui
-- [ ] **UX-03** つながった数字（Slides・Writer ★・Sheets）｜担当 リード（保存先を決める）→ 各 engine → 各 ui
+- [ ] **UX-12** 資料を横に置いて書く（Writer）｜担当 リード（crate の依存を決める）→ writer-ui
+- [ ] **UX-03** つながった数字（Slides・Writer・Sheets）｜担当 リード（保存先を決める）→ 各 engine → 各 ui
 
 ## 2. 関門と既定の答え（🛑 は仮決めして進む・⏸ は飛ばして先へ）
 
