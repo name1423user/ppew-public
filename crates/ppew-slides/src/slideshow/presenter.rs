@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Context, Entity, FocusHandle, KeyDownEvent, Subscription, Task, Window, black, canvas, div,
-    prelude::*, px, relative, rgb,
+    prelude::*, px, relative,
 };
 use ppew_core::layout::FontSystem;
+use ppew_ui::theme;
 
 use super::clock::{clock_text, local_hm};
 use super::elapsed_text;
@@ -129,7 +130,7 @@ fn label(text: impl Into<gpui::SharedString>) -> gpui::Div {
     div()
         .flex_none()
         .text_sm()
-        .text_color(rgb(0x9aa0a6))
+        .text_color(theme::TEXT_MUTED)
         .child(text.into())
 }
 
@@ -188,8 +189,8 @@ impl Render for Presenter {
             .gap_6()
             .px_4()
             .py_2()
-            .bg(rgb(0x2b2d31))
-            .text_color(rgb(0xe8eaed))
+            .bg(theme::PANEL)
+            .text_color(theme::TEXT)
             .child(div().text_xl().child(elapsed_text(now - self.started)))
             .child(div().text_xl().child(clock_text(local_hm())))
             .child(label(if ended {
@@ -197,20 +198,13 @@ impl Render for Presenter {
             } else {
                 format!("{n} / {total}")
             }))
-            .children(self.message.map(|m| label(m).text_color(rgb(0xf2c94c))))
+            .children(self.message.map(|m| label(m).text_color(theme::WARN)))
             .child(div().flex_1())
             .child(
-                div()
-                    .id("presenter-exit")
-                    .px_3()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(0x3a3d42)))
+                ppew_ui::button::normal("presenter-exit", "発表を終了（Esc）", theme::SLIDES)
                     .on_click(
                         cx.listener(|v, _, _, cx| v.show.update(cx, |s, cx| s.key("escape", cx))),
-                    )
-                    .child("発表を終了（Esc）"),
+                    ),
             );
         let main = div()
             .id("presenter-current")
@@ -243,7 +237,7 @@ impl Render for Presenter {
                             .flex()
                             .justify_center()
                             .items_center()
-                            .text_color(rgb(0x9aa0a6))
+                            .text_color(theme::TEXT_MUTED)
                             .child("最後のスライドです"),
                     }),
             )
@@ -262,8 +256,8 @@ impl Render for Presenter {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x151413))
-            .text_color(rgb(0xe8eaed))
+            .bg(theme::BACKGROUND)
+            .text_color(theme::TEXT)
             .child(header)
             .child(div().flex_1().min_h_0().flex().child(main).child(side))
     }

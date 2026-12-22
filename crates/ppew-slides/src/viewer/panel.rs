@@ -117,7 +117,7 @@ impl Viewer {
         };
         let now = doc.slide().and_then(|s| s.transition.as_ref());
         if ins::transition_direction(now).is_none() {
-            self.notify("方向はプッシュかワイプで選べます", true, cx);
+            self.notify("方向はプッシュかワイプで選べます", false, cx);
             return;
         }
         let ops = ins::transition_direction_op(&doc.presentation, doc.current, dir)
