@@ -17,6 +17,11 @@ pub const ACCENT: Rgba = rgb_const(0x285bbd);
 pub const FOCUS: Rgba = TEXT;
 pub const ERROR: Rgba = rgb_const(0xf2777a);
 
+/// 薄い文字の色。地が HOVER（`highlighted`）のときは 4.5:1 に足りないので TEXT。
+pub fn muted_on(highlighted: bool) -> Rgba {
+    if highlighted { TEXT } else { TEXT_MUTED }
+}
+
 const fn rgb_const(hex: u32) -> Rgba {
     Rgba {
         r: ((hex >> 16) & 0xff) as f32 / 255.0,
@@ -63,6 +68,14 @@ mod tests {
         }
         // 白と黒は 21:1（計算の確かめ）。
         assert!((contrast(rgb_const(0xffffff), rgb_const(0)) - 21.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn muted_text_stays_readable_on_hover() {
+        assert!(contrast(muted_on(false), PANEL) >= 4.5);
+        assert!(contrast(muted_on(true), HOVER) >= 4.5);
+        // TEXT_MUTED のままだと足りない（約3.8:1）。
+        assert!(contrast(TEXT_MUTED, HOVER) < 4.5);
     }
 
     #[test]

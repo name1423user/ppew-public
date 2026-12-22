@@ -269,7 +269,8 @@
 - [x] **WR-M3-11b-1** 監査の指摘の1本目: 閉じる前の確認、閲覧モードの右パネルと欄、縦書き、⌘O・起動画面のキー、ドラッグで開く、右パネルと見出し一覧のスクロール、コメントの作成者名｜担当 writer-ui｜検証 `cargo test -p ppew-writer close_never`
 - [x] **WR-M3-11b-2a** 本文のキャレット・クリック位置・選択範囲の公開関数（`ppew_wml::pagination::CaretMap`。表の中・脚注・ヘッダーフッター・縦書きは対象外）｜担当 render｜検証 `cargo test -p ppew-wml --test pagination caret`
 - [x] **WR-M3-11b-2b** 画面の配線: `CaretMap` で本文のキャレット・選択の表示とクリックでの位置決め｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
-- [ ] **WR-M3-11b-3** 幅1280で A4 のページが切れる・Tab でのフォーカス移動・TEXT_MUTED のコントラスト（色が ppew-ui なら担当 ui）｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
+- [x] **WR-M3-11b-3** 幅1280で A4 のページが切れる・Tab でのフォーカス移動・TEXT_MUTED のコントラスト（色が ppew-ui なら担当 ui）｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト） — 済み（ページは横スクロール。本文の Tab は文字のタブ、F6／Shift+F6 でボタンへ移り、ボタンの上は Tab／Shift+Tab）
+- [ ] **WR-M3-11b-6** IME の候補窓の位置: `CaretMap::caret` を `bounds_for_range` に配線｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
 - [x] **WR-M3-11b-4a** 下線・取り消し線・上付き/下付き・段落の揃えの資料モデル・操作（`Edit::SetRunEffects`・`SetAlign`、`Editor::run_effects`・`align`）・docx の往復、下線と取り消し線の描画（AC-007）｜担当 writer-engine｜検証 `cargo test -p ppew-wml run_effects`
 - [x] **WR-M3-11b-4b** 4a の操作の画面の配線（道具バー・コマンド検索）と置換の ⌘H（macOS の「隠す」との兼ね合いを確かめる）｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
 - [x] **WR-M3-11b-4c** 揃え（中央・右・両端・均等）と上付き/下付きの行の配置への反映（`ParaFormat` に揃えを足し、`pagination/lines.rs` で配置。キャレット位置も合わせる）｜担当 render-engineer（`model::Paragraph::para_format` の1行は許可が要る）｜検証 `cargo test -p ppew-wml --test pagination`
