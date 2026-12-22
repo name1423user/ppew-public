@@ -1262,9 +1262,11 @@ impl Book {
     }
 
     /// 数式バーを押した: そこで編集する（編集中なら文字の中のカーソルの扱いに変える）。
-    /// 合計: 選んだセル（範囲なら、左の列の下のセル）に式を入れ始める。
+    /// 合計: 1つのセルを選んでいれば、そこに式を入れ始める。範囲なら下のセル（横1行なら右のセル）に。
+    /// 入れる先に値があるとき・表の外のときは、入れずに知らせる。
     pub fn auto_sum(&mut self, vp: (f32, f32)) {
         let r = self.sel.rect(self.state.sel);
+        let name = |row: usize, col: usize| format!("{}{}", crate::grid::col_name(col), row + 1);
         let (at, formula) = if r.is_single() {
             let (row, col) = self.state.sel;
             (
@@ -1272,16 +1274,28 @@ impl Book {
                 crate::format_panel::sum_formula(self.src(), row, col),
             )
         } else {
-            // shortcut: 複数の列を選んでも左の列だけ。要るなら列ごとに式を書く。
-            let col = crate::grid::col_name(r.c0);
+            // shortcut: 複数の行と列を選んでも左の列だけ。要るなら列ごとに式を書く。
+            let (at, end) = if r.r0 == r.r1 {
+                ((r.r0, r.c1.saturating_add(1)), (r.r0, r.c1))
+            } else {
+                ((r.r1.saturating_add(1), r.c0), (r.r1, r.c0))
+            };
+            if at.0 >= self.src().rows() || at.1 >= self.src().cols() {
+                self.notice = Some("合計を入れるセルがありません".into());
+                return;
+            }
+            if !self.src().value(at.0, at.1).is_empty() {
+                self.notice = Some(format!(
+                    "{} に値があるので、合計を入れませんでした",
+                    name(at.0, at.1)
+                ));
+                return;
+            }
             (
-                (r.r1 + 1, r.c0),
-                format!("=SUM({col}{}:{col}{})", r.r0 + 1, r.r1 + 1),
+                at,
+                format!("=SUM({}:{})", name(r.r0, r.c0), name(end.0, end.1)),
             )
         };
-        if at.0 >= self.src().rows() {
-            return;
-        }
         let fz = self.panes();
         self.sel.collapse();
         let src = &*self.sheets[self.active].1;

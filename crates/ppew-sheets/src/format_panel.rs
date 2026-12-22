@@ -303,8 +303,12 @@ pub const TOOLBAR_FILL: u32 = 0xFFFF00;
 
 /// 文字の大きさ（pt）を 1 上げ下げする（Excel の 1〜409 の外へは出ない）。
 pub fn step_size(size: f32, up: bool) -> Option<i32> {
-    let now = size.round() as i32;
-    let next = if up { now + 1 } else { now - 1 };
+    // 10.5pt のような半端な大きさは、すぐ上・下の整数へ。
+    let next = if up {
+        size.floor() as i32 + 1
+    } else {
+        size.ceil() as i32 - 1
+    };
     (1..=409).contains(&next).then_some(next)
 }
 
@@ -411,8 +415,42 @@ mod step_tests {
     #[test]
     fn size_steps_by_one_point_within_limits() {
         assert_eq!(step_size(11.0, true), Some(12));
+        assert_eq!(step_size(11.0, false), Some(10));
+        assert_eq!(step_size(10.5, true), Some(11));
+        assert_eq!(step_size(10.5, false), Some(10));
         assert_eq!(step_size(1.0, false), None);
         assert_eq!(step_size(409.0, true), None);
+    }
+
+    #[test]
+    fn auto_sum_goes_below_or_right_and_never_overwrites() {
+        let mut b = crate::sheet_view::new_book().unwrap();
+        let vp = (800.0, 600.0);
+        let select = |b: &mut crate::sheet_view::Book, to: (usize, usize)| {
+            b.sel.collapse();
+            b.sel.start_drag((1, 1));
+            b.state.sel = to;
+        };
+        let text =
+            |b: &crate::sheet_view::Book| b.edit.as_ref().map(|e| e.input.text().to_string());
+        select(&mut b, (1, 3));
+        b.auto_sum(vp);
+        assert_eq!(
+            (b.state.sel, text(&b).as_deref()),
+            ((1, 4), Some("=SUM(B2:D2)"))
+        );
+        b.cancel_edit();
+        select(&mut b, (3, 1));
+        b.auto_sum(vp);
+        assert_eq!(
+            (b.state.sel, text(&b).as_deref()),
+            ((4, 1), Some("=SUM(B2:B4)"))
+        );
+        assert!(b.commit_edit());
+        select(&mut b, (3, 1));
+        b.auto_sum(vp);
+        assert!(b.edit.is_none(), "値のあるセルには入れない");
+        assert!(b.notice.is_some());
     }
 
     #[test]

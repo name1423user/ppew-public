@@ -41,12 +41,20 @@ impl SheetsApp {
         c: Command,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let why = match &self.phase {
-            Phase::Ready(b) => cp::available(c, &cp::Ctx::of(b)).err(),
-            _ => None,
+        // いま効いている書式には印を付ける。
+        let (why, on) = match &self.phase {
+            Phase::Ready(b) => {
+                let ctx = cp::Ctx::of(b);
+                let on = c
+                    .format_cmd()
+                    .zip(ctx.ins.as_ref())
+                    .is_some_and(|(f, i)| i.pressed(&f));
+                (cp::available(c, &ctx).err(), on)
+            }
+            _ => (None, false),
         };
         match why {
-            None => menu_row(id, label, "")
+            None => menu_row(id, label, if on { "✓" } else { "" })
                 .on_click(cx.listener(move |v, _, w, cx| {
                     v.close_menu(w, cx);
                     v.run_command(c, w, cx);
@@ -176,6 +184,8 @@ impl SheetsApp {
         let fill = ins.and_then(|i| same(&i.fill));
         let pick = b.border_pick;
         let chart = b.chart_index().is_some();
+        // 未対応の種類のグラフは、種類を変えられない（削除だけ）。
+        let spec = b.selected_spec();
         let pivot = b.pivot_here().is_some();
 
         let mut bar = menu_bar(shell::tool_bar())
@@ -409,14 +419,16 @@ impl SheetsApp {
                 }),
             ));
         if chart {
-            bar = bar
-                .child(shell::sep())
-                .child(menu_anchor(
+            bar = bar.child(shell::sep());
+            if let Some(spec) = &spec {
+                let now = NewKind::of(&spec.kind);
+                bar = bar.child(menu_anchor(
                     shell::icon_button("tb-chart", icon::CHART, "グラフの種類", false, APP)
                         .on_click(self.opener(Menu::ChartKind, cx)),
                     self.dropdown(Menu::ChartKind, 180., cx, |_, mut m, cx| {
                         for (i, k) in NewKind::ALL.into_iter().enumerate() {
-                            m = m.child(menu_row(("kind", i), k.label(), "").on_click(
+                            let mark = if now == Some(k) { "✓" } else { "" };
+                            m = m.child(menu_row(("kind", i), k.label(), mark).on_click(
                                 cx.listener(move |v, _, w, cx| {
                                     v.close_menu(w, cx);
                                     v.book_op(
@@ -430,7 +442,9 @@ impl SheetsApp {
                         }
                         m
                     }),
-                ))
+                ));
+            }
+            bar = bar
                 .child(
                     shell::icon_button("tb-chart-panel", icon::PEN, "グラフの設定", false, APP)
                         .on_click(cx.listener(|v, _, w, cx| v.show_panel(w, cx))),

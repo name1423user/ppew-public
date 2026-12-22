@@ -8,6 +8,7 @@ mod toolbar;
 
 use gpui::{Context, ElementInputHandler, MouseButton, Window, canvas, div, prelude::*, px};
 use ppew_ui::button::button;
+use ppew_ui::menu::menu_bar;
 use ppew_ui::{notice, panel, shell};
 
 use crate::grid::HDR_W;
@@ -221,7 +222,7 @@ impl SheetsApp {
         });
         if external.is_some() || ask.is_some() {
             grid = grid.child(
-                div()
+                menu_bar(div())
                     .absolute()
                     .top_0()
                     .left_0()
@@ -234,7 +235,7 @@ impl SheetsApp {
         }
         if let Some(n) = b.notice.clone() {
             grid = grid.child(
-                div()
+                menu_bar(div())
                     .absolute()
                     .bottom_0()
                     .left_0()
@@ -270,7 +271,13 @@ impl SheetsApp {
         }
         let mut middle = div().flex().flex_none().h(px(l.grid_size.1)).child(grid);
         if panel_open {
-            middle = middle.child(self.format_panel(b, ins.as_ref(), pane == Pane::Panel, cx));
+            // メニューを開いたまま右の欄を押しても1回で効くように包む。
+            middle = middle.child(menu_bar(div().flex().h_full().child(self.format_panel(
+                b,
+                ins.as_ref(),
+                pane == Pane::Panel,
+                cx,
+            ))));
         }
 
         // シートタブ（名前の変更・ドラッグで並べ替え）・シートの追加と削除・合計。
@@ -357,7 +364,7 @@ impl SheetsApp {
                         .flex_none(),
                     )
             });
-        let bottom = shell::status_bar()
+        let bottom = menu_bar(shell::status_bar())
             .pl(px(4.))
             .justify_between()
             .track_focus(&self.tabs_focus)
@@ -370,18 +377,25 @@ impl SheetsApp {
 
         shell::root()
             .on_key_down(cx.listener(Self::pane_key))
-            .child(self.title_bar(cx))
-            .when(!reader, |d| {
-                d.child(
-                    self.tool_bar(b, width, panel_open, cx)
-                        .track_focus(&self.toolbar_focus)
-                        // 地を押しても表から焦点を奪わない（文字の入力は表の焦点で受ける）。
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .when(pane == Pane::Toolbar, |d| {
-                            d.border_1().border_color(theme::FOCUS)
-                        }),
-                )
-            })
+            .child(
+                // 題名の帯と道具バーは、キーボードでは1つの枠（F6・Tab）。
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .track_focus(&self.toolbar_focus)
+                    // 地を押しても表から焦点を奪わない（文字の入力は表の焦点で受ける）。
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .child(self.title_bar(cx))
+                    .when(!reader, |d| {
+                        d.child(
+                            self.tool_bar(b, width, panel_open, cx)
+                                .when(pane == Pane::Toolbar, |d| {
+                                    d.border_1().border_color(theme::FOCUS)
+                                }),
+                        )
+                    }),
+            )
             .child(formula_bar)
             .child(middle)
             .child(bottom)

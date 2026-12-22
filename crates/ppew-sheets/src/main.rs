@@ -964,6 +964,7 @@ impl SheetsApp {
     /// ⌘K・道具バーの「機能を検索」: コマンド検索を開閉する。打つ文字が届くよう焦点は表（入力の経路）へ。
     // mutants: untested — window.focus と cx.notify の配線。開閉と欄の扱いは Book::toggle_palette（command_palette_*）でテスト済み
     fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
         if let Phase::Ready(b) = &mut self.phase {
             b.toggle_palette();
             self.pane = Pane::Grid;
@@ -974,6 +975,7 @@ impl SheetsApp {
 
     // mutants: untested — window.focus と cx.notify の配線。切り替えと片付けは Book::toggle_reader（reader_mode_*）でテスト済み
     fn toggle_reader(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
         if let Phase::Ready(b) = &mut self.phase
             && b.toggle_reader()
         {
@@ -1717,7 +1719,13 @@ fn grid_cells(b: &Book, vw: f32, vh: f32) -> gpui::Div {
             .children(p.edges.iter().map(edge))
             .children(p.bar.as_ref().map(|bar| edge(bar).opacity(0.6)));
         if p.active {
-            el = el.border_1().border_color(theme::SELECT_BORDER);
+            el = el.border_1().border_color(theme::SELECT_BORDER).child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .border_1()
+                    .border_color(theme::INK),
+            );
         }
         if p.caret.is_some() {
             return el

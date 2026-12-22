@@ -177,6 +177,11 @@ impl SheetsApp {
         let Phase::Ready(b) = &mut self.phase else {
             return false;
         };
+        // 打ちかけも編集に数える（先に当ててから、断るかを決める）。
+        if !b.settle() {
+            cx.notify();
+            return true;
+        }
         if !b.unsaved_new() {
             return false;
         }
