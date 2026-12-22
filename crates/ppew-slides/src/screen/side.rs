@@ -371,6 +371,14 @@ impl Viewer {
                 cx,
             )));
         }
+        if !matches!(now.map(|t| &t.kind), Some(TransitionKind::Other(_))) {
+            section = section.child(
+                div().flex().child(
+                    button::normal("transition-all", "すべてのスライドに使う", APP)
+                        .on_click(cx.listener(|v, _, _, cx| v.transition_to_all(cx))),
+                ),
+            );
+        }
         section
     }
 

@@ -659,3 +659,27 @@ fn chart_legend_and_gridlines_toggle_and_survive_reopening() {
     app.keys("secondary-s");
     assert_eq!(chart_flags(&app.path), (false, false));
 }
+
+#[test]
+fn transition_to_all_slides_undoes_at_once() {
+    let mut app = App::new("transition-all");
+    let kinds = |app: &App| {
+        app.doc(|d| {
+            let s = d.presentation.slides.iter();
+            s.map(|s| s.transition.clone()).collect::<Vec<_>>()
+        })
+    };
+    app.update(|v, _, cx| {
+        v.set_transition(ppew_slides::inspector::TransitionChoice::Wipe, cx);
+    });
+    let before = kinds(&app);
+    assert!(before.len() > 1);
+    app.update(|v, _, cx| v.transition_to_all(cx));
+    let after = kinds(&app);
+    assert!(after.iter().all(|t| *t == before[0]));
+    app.keys("secondary-s");
+    let saved = load(&app.path);
+    assert!(saved.slides.iter().all(|s| s.transition == before[0]));
+    app.keys("secondary-z");
+    assert_eq!(kinds(&app), before);
+}

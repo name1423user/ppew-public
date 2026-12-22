@@ -144,6 +144,20 @@ impl Viewer {
         self.edit(ops, cx);
     }
 
+    /// 今のスライドの画面切り替えをすべてのスライドに使う。
+    pub(super) fn transition_to_all(&mut self, cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        match ins::transition_all_ops(&doc.presentation, doc.current) {
+            Ok(ops) => {
+                self.edit(ops, cx);
+                self.notify("画面切り替えをすべてのスライドに使いました", false, cx);
+            }
+            Err(why) => self.notify(why, true, cx),
+        }
+    }
+
     /// 塗り（右パネル・コマンド検索）。
     pub(super) fn set_fill(&mut self, color: Option<usize>, cx: &mut Context<Self>) {
         self.geometry_edit(color, ins::fill_op, cx);
