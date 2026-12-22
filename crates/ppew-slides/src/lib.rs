@@ -10,6 +10,7 @@ pub mod find_replace;
 pub mod insert;
 pub mod inspector;
 pub mod link;
+pub mod linked;
 pub mod media_backend;
 pub mod media_playback;
 pub mod notes_pane;

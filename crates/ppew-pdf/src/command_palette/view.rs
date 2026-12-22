@@ -6,9 +6,10 @@ use gpui::{
 };
 use ppew_ui::icon::icon;
 use ppew_ui::line_input::LineInput;
+use ppew_ui::quick::Quick;
 use ppew_ui::theme;
 
-use super::{Command, Ctx, Entry, Palette, available, category, entries};
+use super::{Command, Ctx, Entry, Palette, available, category, entries, quick_entries};
 use crate::screen::float_shadow;
 use crate::view_mode::{zoom_in, zoom_out};
 use crate::{Field, PdfApp, State, annotate_ui, ui_layout::LeftTab};
@@ -39,6 +40,9 @@ impl PdfApp {
         if self.palette.take().is_some() {
             self.field = Field::None;
         } else {
+            if let Some(dir) = &self.settings_dir {
+                self.recent = crate::settings::recent(dir);
+            }
             let mut p = Palette::default();
             self.palette_input = LineInput::default();
             self.palette_query = String::new();
@@ -94,15 +98,69 @@ impl PdfApp {
         true
     }
 
-    /// 描く前に、打った文字に合わせて候補を更新する。
+    /// 描く前に、打った文字に合わせて候補を更新し、行き先を試す。
     pub(crate) fn palette_sync(&mut self) {
-        let Some(p) = &mut self.palette else {
+        let ctx = self.palette_ctx();
+        if let Some(p) = &mut self.palette {
+            let text = self.palette_input.text();
+            if text != self.palette_query {
+                self.palette_query = text.to_string();
+                let (top, bottom) = quick_entries(text, &ctx, &self.recent);
+                p.update_quick(&mut self.commands, top, bottom, text);
+            }
+        }
+        self.palette_preview();
+    }
+
+    /// 選んでいる候補が行き先なら、そのページを見せる。そうでなければ（閉じた後も）元に戻す。
+    /// 表示の位置だけを変える。
+    pub(crate) fn palette_preview(&mut self) {
+        let target = self
+            .palette
+            .as_ref()
+            .and_then(Palette::chosen)
+            .and_then(|i| self.commands.get(i))
+            .and_then(|e| match e.command {
+                Command::Quick(Quick::Nth(i)) => Some(i),
+                _ => None,
+            });
+        let State::Ready(v) = &mut self.state else {
+            self.preview = None;
             return;
         };
-        let text = self.palette_input.text();
-        if text != self.palette_query {
-            self.palette_query = text.to_string();
-            p.update(&self.commands, text);
+        match target {
+            Some(page) => {
+                self.preview.get_or_insert((v.current, v.scroll));
+                if v.current != page {
+                    v.goto_page(page);
+                }
+            }
+            None => {
+                if let Some((current, scroll)) = self.preview.take() {
+                    v.current = current;
+                    v.scroll = scroll;
+                }
+            }
+        }
+    }
+
+    /// 打った文字から作った候補を実行する。
+    fn run_quick(&mut self, q: Quick, window: &mut Window, cx: &mut Context<Self>) {
+        // mutants: untested — クリップボード・window の配線。候補は quick_entries_* でテスト済み
+        match q {
+            Quick::Nth(page) => self.go_to(page, cx),
+            Quick::Find => {
+                let word = self.palette_query.trim().to_string();
+                self.search.input = LineInput::new(&word);
+                self.open_search(window, cx);
+                self.run_search(cx);
+            }
+            Quick::Recent(i) => {
+                if let Some(path) = self.recent.get(i).cloned() {
+                    self.open_recent(path, window, cx);
+                }
+            }
+            Quick::Cell(..) | Quick::Size(_) | Quick::Color(_) => {}
         }
     }
 
@@ -113,6 +171,8 @@ impl PdfApp {
         cx: &mut Context<Self>,
     ) {
         // mutants: untested — GPUI の Window・Context が要る配線（可否は `available`、各操作は個別にテスト済み）。手動確認待ち
+        // 試していた行き先から戻ってから実行する。
+        self.palette_preview();
         if let Err(why) = available(cmd, &self.palette_ctx()) {
             self.annot.status = Some(why);
             cx.notify();
@@ -125,6 +185,7 @@ impl PdfApp {
             return;
         }
         match cmd {
+            Command::Quick(q) => self.run_quick(q, window, cx),
             Command::Tool(t) => self.pick_tool(Some(t), cx),
             Command::TextEdit => self.text_toggle(cx),
             Command::Ocr => self.ocr_toggle(cx),
@@ -237,7 +298,7 @@ impl PdfApp {
                 d.child(
                     div()
                         .text_color(theme::TEXT_MUTED)
-                        .child("機能を検索（例: マーカー、保存）"),
+                        .child("機能を検索（例: マーカー、3ページ、420-372.9）"),
                 )
             })
             .child(
