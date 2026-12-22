@@ -346,6 +346,47 @@ pub(super) fn numbering_xml(
     Ok(Some(splice(xml, reps)))
 }
 
+/// `settings.xml` の `mirrorMargins` を足すか消す。ほかの設定は元のまま。
+pub(super) fn mirror_xml(xml: &[u8], on: bool) -> Result<Option<Vec<u8>>, SaveError> {
+    /// 設定の並びで `mirrorMargins` より前に置くもの。
+    const BEFORE: [&str; 14] = [
+        "writeProtection",
+        "view",
+        "zoom",
+        "removePersonalInformation",
+        "removeDateAndTime",
+        "doNotDisplayPageBoundaries",
+        "displayBackgroundShape",
+        "printPostScriptOverText",
+        "printFractionalCharacterWidth",
+        "printFormsData",
+        "embedTrueTypeFonts",
+        "embedSystemFonts",
+        "saveSubsetFonts",
+        "saveFormsData",
+    ];
+    let root = parse_raw(xml)?;
+    let p = root.prefix().to_string();
+    let el = if on {
+        format!("<{p}mirrorMargins/>")
+    } else {
+        String::new()
+    };
+    let at = match root.kid("mirrorMargins") {
+        Some(k) => k.start..k.end,
+        None if !on => return Ok(None),
+        None if root.is_empty_el() => {
+            return super::parts::append_to_root(xml, &el).map(Some);
+        }
+        None => {
+            let next = root.kids.iter().find(|k| !BEFORE.contains(&&*k.name));
+            let i = next.map_or(root.close_start, |k| k.start);
+            i..i
+        }
+    };
+    Ok(Some(splice(xml, vec![(at, el.into_bytes())])))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -627,6 +627,8 @@ fn export_menu_writes_copies_and_images_come_in_through_the_file_picker() {
         ("ex-1", "docx", b"PK"),
         ("ex-2", "md", "あいう".as_bytes()),
         ("ex-3", "txt", "あいう".as_bytes()),
+        ("ex-4", "rtf", b"{\\rtf1"),
+        ("ex-5", "html", b"<!DOCTYPE html>"),
     ] {
         let to = doc.with_extension(format!("copy.{ext}"));
         a.press("tb-export");
@@ -653,4 +655,134 @@ fn export_menu_writes_copies_and_images_come_in_through_the_file_picker() {
     a.settle();
     assert_eq!(a.input(|t| t.rev), rev);
     assert!(a.read(|v| v.open.as_ref().unwrap().save.path() == Some(doc.as_path())));
+}
+
+#[test]
+fn numbers_typed_in_the_side_panel_reach_the_document() {
+    let mut a = App::new("value", "あいう");
+    a.press("tb-side");
+    a.press("num-0");
+    a.typ("1.25");
+    a.keys("enter");
+    assert_eq!(a.para(0).props.line.map(|l| l.0), Some(300));
+    assert!(a.read(|v| v.prompt.is_none()));
+    // 読めない数は欄を閉じずに理由を出す。
+    a.press("num-1");
+    a.typ("9999");
+    a.keys("enter");
+    assert!(a.read(|v| v.prompt.is_some()));
+    assert!(a.input(|t| t.notice.is_some()));
+    a.keys("escape");
+    a.press("tb-page");
+    a.press("num-4");
+    assert_eq!(
+        a.read(|v| v.prompt.as_ref().map(|p| p.initial.clone())),
+        Some("210 297".to_string())
+    );
+    a.keys("backspace backspace backspace backspace backspace backspace backspace");
+    a.typ("100 200");
+    a.keys("enter");
+    let size = a.input(|t| t.editor().document().sections[0].page_size);
+    assert_eq!(size, Some((5669, 11339)));
+}
+
+#[test]
+fn image_size_typed_in_the_object_bar_keeps_or_breaks_the_ratio() {
+    let mut a = App::new("ratio", "あいう");
+    a.update(|v, _, cx| {
+        v.act(cx, |t| {
+            let at = t.head();
+            t.edit_body(|e, _, _| e.insert_image(at, "png", vec![0], 720_000, 360_000));
+        });
+    });
+    let size = |a: &App| {
+        let runs = a.para(0).runs;
+        let i = runs.iter().find_map(|r| r.new_image.clone()).unwrap();
+        (i.cx, i.cy)
+    };
+    let width = |a: &mut App, cm: &str| {
+        a.press("num-7");
+        a.keys("backspace backspace backspace backspace");
+        a.typ(cm);
+        a.keys("enter");
+    };
+    width(&mut a, "4");
+    assert_eq!(size(&a), (1_440_000, 720_000));
+    a.press("im-ratio");
+    width(&mut a, "1");
+    assert_eq!(size(&a), (360_000, 720_000));
+}
+
+#[test]
+fn the_default_font_of_a_new_document_survives_saving() {
+    let path = std::env::temp_dir().join(format!("ppew-writer-font-{}.docx", std::process::id()));
+    let mut save = crate::autosave::Autosave::new_document();
+    let input = TextInput::new_blank();
+    save.save_as(path.clone(), input.editor(), 1).unwrap();
+    let (doc, _) = crate::autosave::Autosave::open(path.clone()).unwrap();
+    let _ = std::fs::remove_file(path);
+    assert_eq!(crate::toolbar_state::unset_font(&doc), "游明朝");
+}
+
+#[test]
+fn command_search_applies_font_color_style_and_spread() {
+    let mut a = App::new("look", "あいう");
+    a.keys("secondary-a");
+    let run = |a: &mut App, q: &str| {
+        a.keys("secondary-k");
+        let q = q.to_string();
+        a.update(move |v, _, _| {
+            let p = v.palette.as_mut().unwrap();
+            p.input.replace(None, &q);
+            p.refresh();
+        });
+        a.keys("enter");
+    };
+    run(&mut a, "書体 Arial");
+    run(&mut a, "文字の色 赤");
+    let first = a.para(0).runs[0].clone();
+    assert_eq!(first.font.as_deref(), Some("Arial"));
+    assert_eq!(first.color.as_deref(), Some("C00000"));
+    let styles = a.input(|t| crate::styles_ui::choices(t.editor().document()));
+    let (id, name) = styles.last().unwrap().clone();
+    run(&mut a, &format!("スタイル: {name}"));
+    assert_eq!(a.para(0).style_id, Some(id));
+    run(&mut a, "1ページ／見開き");
+    assert!(a.read(|v| v.spread));
+}
+
+#[test]
+fn arrows_in_a_long_style_menu_scroll_to_the_focused_row() {
+    let mut a = App::new("longmenu", "あいう");
+    a.update(|v, _, cx| {
+        v.act(cx, |t| {
+            t.edit_document(|e| {
+                let base = ppew_wml::model::Style {
+                    is_paragraph: true,
+                    ..Default::default()
+                };
+                e.set_styles(
+                    (0..60)
+                        .map(|i| ppew_wml::model::Style {
+                            id: format!("S{i}"),
+                            name: format!("style {i}"),
+                            ..base.clone()
+                        })
+                        .collect(),
+                );
+                Ok(())
+            });
+        });
+    });
+    a.press("tb-style");
+    for _ in 0..50 {
+        a.keys("down");
+    }
+    let at = a.read(|v| v.menu_row_at).unwrap();
+    assert!(at >= 40, "{at}");
+    let row = a.find(&format!("st-{at}")).unwrap();
+    let list = a.read(|v| v.menu_list.bounds());
+    assert!(list.contains(&row.center()), "{row:?} {list:?}");
+    a.press(&format!("st-{at}"));
+    assert_eq!(a.para(0).style_id, Some(format!("S{at}")));
 }

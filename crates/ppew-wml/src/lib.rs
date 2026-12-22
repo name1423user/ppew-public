@@ -1,10 +1,12 @@
 //! PPEW Writer の .docx（WordprocessingML）の読み書き。
 pub mod bench;
+pub mod caption;
 pub mod cell_edit;
 pub mod clipboard;
 pub mod comments;
 pub mod docx;
 pub mod edit;
+pub mod export;
 pub mod fields;
 pub mod find_replace;
 pub mod formats;

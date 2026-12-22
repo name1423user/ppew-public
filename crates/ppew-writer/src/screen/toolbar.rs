@@ -9,12 +9,11 @@ use ppew_wml::model::Align;
 
 use super::{APP, Menu};
 use crate::command_palette::Command;
-use crate::command_palette::OpenPalette;
 use crate::run_style_ui::{self, Choice};
 use crate::styles_ui::{self, ListKind};
 use crate::table_ui::{Dir, TableCmd};
 use crate::text_input::{ALIGN_ITEMS, IN_CELL};
-use crate::toolbar_state::{Val, points};
+use crate::toolbar_state::{self, Val, points};
 use crate::ui_layout::SideTab;
 use crate::{WriterApp, image_ui, table_ui, ui_layout};
 
@@ -83,7 +82,7 @@ impl WriterApp {
                 Val::One(s) => s.clone(),
                 _ => None,
             };
-            let mut list = menu_scroll("style-list", max_h);
+            let mut list = menu_scroll("style-list", max_h).track_scroll(&v.menu_list);
             for (i, (id, _)) in choices.iter().enumerate() {
                 let on = cur.as_deref() == Some(id.as_str());
                 let id = id.clone();
@@ -93,6 +92,7 @@ impl WriterApp {
                         styles_ui::label(&choices, i),
                         if on { "✓" } else { "" },
                     )
+                    .when_some(v.menu_rows.get(i), |d, h| d.track_focus(h))
                     .on_click(cx.listener(move |v, _, w, cx| {
                         let id = id.clone();
                         v.close_menu(w, cx);
@@ -106,6 +106,11 @@ impl WriterApp {
         })
     }
 
+    fn unset_font(&self) -> String {
+        let doc = self.open.as_ref().map(|o| o.input.editor().document());
+        doc.map(toolbar_state::unset_font).unwrap_or_default()
+    }
+
     fn font_menu(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         self.dropdown(Menu::Font, 200., cx, |v, mut m, cx| {
             let cur = v.sel_state().font.clone();
@@ -116,7 +121,8 @@ impl WriterApp {
                 m = m.child(
                     menu_row(
                         ("fo", i),
-                        f.clone().unwrap_or_else(|| "既定".to_string()),
+                        f.clone()
+                            .unwrap_or_else(|| format!("既定（{}）", v.unset_font())),
                         if on { "✓" } else { "" },
                     )
                     .on_click(cx.listener(move |v, _, w, cx| {
@@ -183,6 +189,14 @@ impl WriterApp {
             for (i, (label, c)) in items.into_iter().enumerate() {
                 m = m.child(v.command_row(("in", i), label, false, c, cx));
             }
+            let captions = [
+                ("図の図表番号", Command::FigureCaption),
+                ("表の図表番号", Command::TableCaption),
+                ("図表番号を振り直す", Command::UpdateCaptions),
+            ];
+            for (i, (label, c)) in captions.into_iter().enumerate() {
+                m = m.child(v.command_row(("cap", i), label, false, c, cx));
+            }
             let broken = v.sel_state().para.page_break_before == Some(true);
             let break_label = if broken {
                 "この段落の前の改ページを外す"
@@ -217,6 +231,8 @@ impl WriterApp {
                 ("Word（.docx）", Command::Export(0)),
                 ("Markdown（.md）", Command::Export(1)),
                 ("文字だけ（.txt）", Command::Export(2)),
+                ("リッチテキスト（.rtf）", Command::Export(3)),
+                ("Web ページ（.html）", Command::Export(4)),
             ];
             for (i, (label, c)) in items.into_iter().enumerate() {
                 m = m.child(v.command_row(("ex", i), label, false, c, cx));
@@ -250,15 +266,20 @@ impl WriterApp {
         let style = self.open.as_ref().map_or_else(Default::default, |o| {
             let choices = styles_ui::choices(o.input.editor().document());
             match &s.style {
-                Val::One(Some(id)) => choices
-                    .iter()
-                    .position(|c| &c.0 == id)
-                    .map(|i| styles_ui::label(&choices, i)),
+                Val::One(Some(id)) => Some(
+                    choices
+                        .iter()
+                        .position(|c| &c.0 == id)
+                        .map_or_else(|| id.clone(), |i| styles_ui::label(&choices, i)),
+                ),
                 Val::Mixed => Some("混在".to_string()),
-                _ => None,
+                // 既定のスタイルが無い文書の段落は、Word と同じく「標準」。
+                Val::One(None) => Some("標準".to_string()),
+                Val::None => None,
             }
         });
-        let style = format!("スタイル：{}", style.as_deref().unwrap_or("指定なし"));
+        let style = format!("スタイル：{}", style.as_deref().unwrap_or("—"));
+        let unset = self.unset_font();
         let size = match s.size {
             Val::One(h) => format!("{} pt", points(h)),
             Val::Mixed => "混在".to_string(),
@@ -301,7 +322,7 @@ impl WriterApp {
                 self.style_menu(230., max_h, cx),
             ))
             .child(menu_anchor(
-                field("tb-font", named("書体", &s.font, "既定"), 140., "書体")
+                field("tb-font", named("書体", &s.font, &unset), 140., "書体")
                     .on_click(self.opener(Menu::Font, cx)),
                 self.font_menu(cx),
             ))
@@ -407,7 +428,7 @@ impl WriterApp {
                     .when(narrow, |b| b.w(px(148.)))
                     .on_click(cx.listener(|v, _, w, cx| {
                         v.close_menu(w, cx);
-                        v.palette = Some(OpenPalette::new());
+                        v.palette = Some(v.new_palette());
                     })),
             )
             .child(menu_anchor(
@@ -540,13 +561,19 @@ impl WriterApp {
             let wrap = info.as_ref().map(|i| i.2.clone());
             if let Some((w, h, _)) = info {
                 let cm = |e: u64| e as f64 / 360_000.0;
+                for (i, shown) in [(7, ("幅", w)), (8, ("高さ", h))] {
+                    let label = format!("{} {:.1} cm", shown.0, cm(shown.1));
+                    bar = bar.child(self.value_drop(i, label, cx).flex_none().w(px(104.)));
+                }
                 bar = bar.child(
-                    text(
-                        format!("{:.1} × {:.1} cm", cm(w), cm(h)),
-                        12.,
-                        theme::TEXT_MUTED,
+                    shell::tool(
+                        "im-ratio",
+                        icon::LOCK,
+                        "縦横の比を保つ",
+                        self.keep_ratio,
+                        APP,
                     )
-                    .mr(px(6.)),
+                    .on_click(self.runner(Command::KeepRatio, cx)),
                 );
             }
             for (i, glyph, name) in [(0usize, icon::PLUS, "拡大"), (1, icon::MINUS, "縮小")] {

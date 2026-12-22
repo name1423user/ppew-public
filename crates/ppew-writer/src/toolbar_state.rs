@@ -145,6 +145,16 @@ pub fn points(half: u32) -> String {
     }
 }
 
+/// 書体を指定していない文字の書体の名前。文書の既定が分からなければ、描画に使う同梱の書体。
+// shortcut: スタイルの書体（`w:style` の `rFonts`）は読んでいない。スタイルで書体を変えた文書では既定の名前が出る。
+pub fn unset_font(doc: &ppew_wml::model::Document) -> String {
+    let f = &doc.default_face;
+    f.east_asia
+        .clone()
+        .or_else(|| f.latin.clone())
+        .unwrap_or_else(|| ppew_core::layout::BUNDLED_FAMILY.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,6 +206,12 @@ mod tests {
         assert_eq!(s.style, Val::One(Some("H".into())));
         t.select(at(2), at(4));
         assert_eq!(compute(&t).size, Val::One(21));
+    }
+
+    #[test]
+    fn unset_font_is_named_after_the_document() {
+        assert_eq!(unset_font(&Document::new_blank()), "游明朝");
+        assert_eq!(unset_font(&Document::default()), "Noto Sans JP");
     }
 
     #[test]

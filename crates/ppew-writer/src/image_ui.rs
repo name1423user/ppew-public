@@ -174,6 +174,17 @@ pub fn scaled(cx: u64, cy: u64, pct: u64) -> (u64, u64) {
     ((cx * pct / 100).max(1), (cy * pct / 100).max(1))
 }
 
+/// 片方の辺を `new` にする。`keep` なら縦横の比を保って、もう片方も変える。
+pub fn with_side(cx: u64, cy: u64, new: u64, wide: bool, keep: bool) -> (u64, u64) {
+    let other = |from: u64, to: u64| (to.saturating_mul(new) / from.max(1)).max(1);
+    match (wide, keep) {
+        (true, true) => (new, other(cx, cy)),
+        (true, false) => (new, cy),
+        (false, true) => (other(cy, cx), new),
+        (false, false) => (cx, new),
+    }
+}
+
 /// 拡大（`true`）・縮小して `Editor` に1歩で入れる。
 pub fn resize_step(
     ed: &mut Editor,
@@ -263,6 +274,14 @@ mod image_ui {
         assert_eq!(prepare(p, &png(10, 10)).map(|x| x.0), Ok("png"));
         assert!(prepare(std::path::Path::new("a.txt"), &png(1, 1)).is_err());
         assert!(prepare(p, b"nope").is_err());
+    }
+
+    #[test]
+    fn one_side_keeps_or_breaks_the_ratio() {
+        assert_eq!(with_side(1000, 500, 2000, true, true), (2000, 1000));
+        assert_eq!(with_side(1000, 500, 2000, true, false), (2000, 500));
+        assert_eq!(with_side(1000, 500, 1000, false, true), (2000, 1000));
+        assert_eq!(with_side(1000, 500, 1000, false, false), (1000, 1000));
     }
 
     #[test]

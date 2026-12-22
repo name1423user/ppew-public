@@ -121,23 +121,13 @@ impl WriterApp {
                 move |v, _, cx| v.find_step(forward, cx),
             ));
         }
-        let toggles = [
-            ("大/小を区別", bar.opts.case_sensitive),
-            ("単語のみ", bar.opts.whole_word),
-            ("太字のみ", bar.opts.bold.is_some()),
-            ("斜体のみ", bar.opts.italic.is_some()),
-        ];
-        for (i, (label, on)) in toggles.into_iter().enumerate() {
+        let doc = self.open.as_ref()?.input.editor().document();
+        for (i, (label, on)) in bar.toggles(doc).into_iter().enumerate() {
             let b = button::normal(("fb-opt", i), label, APP)
                 .when(on, |b| b.bg(APP.tint).text_color(APP.accent));
             row = row.child(self.bar_button(b, cx, move |v, _, cx| {
-                if let Some(b) = v.find.as_mut() {
-                    match i {
-                        0 => b.toggle_case(),
-                        1 => b.toggle_word(),
-                        2 => b.toggle_bold(),
-                        _ => b.toggle_italic(),
-                    }
+                if let (Some(o), Some(b)) = (v.open.as_ref(), v.find.as_mut()) {
+                    b.toggle(i, o.input.editor().document());
                 }
                 v.find_changed(cx);
             }));
