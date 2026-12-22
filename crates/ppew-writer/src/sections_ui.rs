@@ -232,6 +232,8 @@ pub enum PromptKind {
     Reply(i32),
     /// その位置の脚注（true は文末脚注）。
     Note(ppew_wml::edit::Pos, bool),
+    /// ある脚注（id・文末脚注か）の文字を直す。
+    NoteText(i32, bool),
     /// 変更履歴の作成者名（文書は変えない。決定は画面側で受ける）。
     Author,
 }
@@ -291,6 +293,10 @@ impl Prompt {
             | PromptKind::Reply(_)
             | PromptKind::Note(..)
             | PromptKind::Author => String::new(),
+            PromptKind::NoteText(id, endnote) => crate::footnotes_ui::items(doc)
+                .into_iter()
+                .find(|i| i.id == id && i.endnote == endnote)
+                .map_or_else(String::new, |i| i.text),
             PromptKind::Header(s) => hf_text(doc, s, true),
             PromptKind::Footer(s) => hf_text(doc, s, false),
             PromptKind::CellText(b, r, c) => {
@@ -311,6 +317,8 @@ impl Prompt {
             PromptKind::Reply(_) => "返信",
             PromptKind::Note(_, false) => "脚注の文字",
             PromptKind::Note(_, true) => "文末脚注の文字",
+            PromptKind::NoteText(_, false) => "脚注の文字",
+            PromptKind::NoteText(_, true) => "文末脚注の文字",
             PromptKind::Author => "変更履歴の作成者名",
         }
     }
@@ -322,6 +330,16 @@ impl Prompt {
             let cell = crate::table_ui::TableSel { row: r, col: c };
             let now = crate::table_ui::cell_text(t.editor().document(), b, cell);
             if one_line(&self.input.committed()) == one_line(&now) {
+                return;
+            }
+        }
+        if let PromptKind::NoteText(id, endnote) = self.kind {
+            let same = crate::footnotes_ui::items(t.editor().document())
+                .iter()
+                .any(|i| {
+                    i.id == id && i.endnote == endnote && i.text == self.input.committed().trim()
+                });
+            if same {
                 return;
             }
         }
@@ -364,6 +382,9 @@ impl Prompt {
                 crate::comments_ui::reply(ed, id, author, &text, &now).map(|_| ())
             }
             PromptKind::Author => Ok(()),
+            PromptKind::NoteText(id, endnote) => {
+                crate::footnotes_ui::set_text(ed, id, endnote, &text)
+            }
             PromptKind::Note(pos, endnote) => {
                 crate::footnotes_ui::insert(ed, pos, endnote, &text).map(|_| ())
             }

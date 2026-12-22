@@ -10,8 +10,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    App, BoxShadow, Div, ElementId, FocusHandle, MouseButton, MouseDownEvent, Pixels, Point,
-    SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px, rgba,
+    Anchor, App, BoxShadow, Div, ElementId, FocusHandle, MouseButton, MouseDownEvent, Pixels,
+    Point, SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px, rgba,
 };
 
 use crate::button::button;
@@ -36,6 +36,10 @@ pub(crate) fn float_shadow() -> Vec<BoxShadow> {
 
 /// `trigger`（開くボタン）を包み、開いていれば下に `menu` を出す。画面の端では内側に寄せる。
 pub fn menu_anchor(trigger: impl IntoElement, menu: Option<Div>) -> Div {
+    anchor_at(trigger, menu, false)
+}
+
+fn anchor_at(trigger: impl IntoElement, menu: Option<Div>, up: bool) -> Div {
     div()
         .relative()
         .flex_none()
@@ -48,17 +52,31 @@ pub fn menu_anchor(trigger: impl IntoElement, menu: Option<Div>) -> Div {
         .child(trigger)
         .when_some(menu, |d, menu| {
             d.child(
-                div().absolute().top_full().left_0().child(
-                    deferred(
-                        anchored()
-                            .snap_to_window_with_margin(px(8.))
-                            .child(menu.mt(px(4.))),
-                    )
-                    // ダイアログの中でも上に出す。
-                    .with_priority(3),
-                ),
+                div()
+                    .absolute()
+                    .left_0()
+                    .map(|d| if up { d.bottom_full() } else { d.top_full() })
+                    .child(
+                        deferred(
+                            anchored()
+                                .anchor(if up {
+                                    Anchor::BottomLeft
+                                } else {
+                                    Anchor::TopLeft
+                                })
+                                .snap_to_window_with_margin(px(8.))
+                                .child(if up { menu.mb(px(4.)) } else { menu.mt(px(4.)) }),
+                        )
+                        // ダイアログの中でも上に出す。
+                        .with_priority(3),
+                    ),
             )
         })
+}
+
+/// 下の帯のボタン用: 開いていれば `trigger` の上に `menu` を出す。
+pub fn menu_anchor_up(trigger: impl IntoElement, menu: Option<Div>) -> Div {
+    anchor_at(trigger, menu, true)
 }
 
 /// メニューの箱。中に `menu_row`・`menu_row_off`・`menu_sep` を並べる。

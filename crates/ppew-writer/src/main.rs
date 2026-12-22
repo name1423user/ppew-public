@@ -14,8 +14,8 @@ mod find_replace;
 mod footnotes_ui;
 mod image_ui;
 mod load_guard;
-mod margin_ui;
 mod markdown_save;
+mod marks;
 mod notices;
 mod open_files;
 mod outline;
@@ -24,6 +24,7 @@ mod page_view;
 mod pdf_export;
 mod reader_mode;
 mod recent;
+mod review_ui;
 mod revisions_ui;
 mod run_style_ui;
 mod screen;
@@ -82,6 +83,8 @@ struct Open {
     /// 保存・書き出しの結果の一言。
     message: Option<String>,
     headings: Vec<Heading>,
+    /// 余白の印を付ける物の紙の上の場所（紙の順）。
+    anchors: Vec<marks::Anchor>,
     view: PageView,
     prepared: Vec<Option<Arc<PreparedSlide>>>,
     input: TextInput,
@@ -104,22 +107,13 @@ struct Open {
 struct DocInfo {
     chars: usize,
     revisions: usize,
-    /// いまの表示の種類で出る変更履歴があるか。
-    balloons: bool,
-    comments: bool,
-    open_comments: bool,
-    notes: bool,
 }
 
 impl DocInfo {
-    fn new(doc: &ppew_wml::model::Document, view: ppew_wml::revisions::RevisionView) -> Self {
+    fn new(doc: &ppew_wml::model::Document) -> Self {
         Self {
             chars: screen_text::char_count(doc),
             revisions: ppew_wml::revisions::list(doc).len(),
-            balloons: !revisions_ui::balloons(doc, view).is_empty(),
-            comments: !comments_ui::cards(doc, true).is_empty(),
-            open_comments: !comments_ui::cards(doc, false).is_empty(),
-            notes: !footnotes_ui::items(doc).is_empty(),
         }
     }
 }
@@ -134,11 +128,12 @@ impl Open {
             notices_hidden: false,
             message: None,
             headings: headings(doc),
+            anchors: anchors(doc, &view, ppew_wml::revisions::RevisionView::AllMarkup),
             prepared: vec![None; view.page_count()],
             view,
             shown_rev: input.rev,
             shown_view: ppew_wml::revisions::RevisionView::AllMarkup,
-            info: DocInfo::new(doc, ppew_wml::revisions::RevisionView::AllMarkup),
+            info: DocInfo::new(doc),
             sel: SelState::default(),
             sel_key: None,
             cell: None,
@@ -155,7 +150,8 @@ impl Open {
         let doc = self.input.editor().document();
         self.view = PageView::new(doc, rev_view);
         self.headings = headings(doc);
-        self.info = DocInfo::new(doc, rev_view);
+        self.info = DocInfo::new(doc);
+        self.anchors = anchors(doc, &self.view, rev_view);
         self.prepared = vec![None; self.view.page_count()];
         self.shown_rev = self.input.rev;
         self.shown_view = rev_view;
@@ -169,6 +165,47 @@ impl Open {
             self.sel_key = Some(key);
         }
     }
+}
+
+/// 印を付ける物の紙の上の場所。場所が分からない物（範囲の無いコメント・表の中など）も、
+/// そのページの上端に置く（落とすと操作できない）。
+fn anchors(
+    doc: &ppew_wml::model::Document,
+    view: &PageView,
+    rev_view: ppew_wml::revisions::RevisionView,
+) -> Vec<marks::Anchor> {
+    let map = view.caret_map(doc);
+    let mut out: Vec<_> = marks::targets(doc, rev_view)
+        .into_iter()
+        .map(|t| {
+            let caret = t.block.and_then(|block| {
+                map.caret(Pos {
+                    block,
+                    offset: t.offset,
+                })
+            });
+            let (page, y) = caret.map_or_else(
+                || {
+                    let block = t.block.map_or(0, |b| outline::page_block(doc, b));
+                    let page = view.page_of_block(block).unwrap_or(0);
+                    let cell = view
+                        .cells(page)
+                        .into_iter()
+                        .find(|c| Some(c.block) == t.block);
+                    (page, cell.map_or(72.0, |c| c.rect.y))
+                },
+                |(page, r)| (page, r.y),
+            );
+            marks::Anchor {
+                item: t.item,
+                resolved: t.resolved,
+                page,
+                y,
+            }
+        })
+        .collect();
+    marks::sort(&mut out);
+    out
 }
 
 /// 文書を読んで最初のページ割りまで作る（裏のスレッドで呼ぶ）。失敗は利用者向けの文。
@@ -245,6 +282,10 @@ struct WriterApp {
     md_ask: Option<(Vec<String>, MdTarget)>,
     /// 「保存する」と答えた失う書式の一覧（同じ内容のあいだは聞かない）。
     md_confirmed: Vec<String>,
+    /// 次の描画で、開いた吹き出しの印までスクロールする。
+    follow_mark: bool,
+    /// 次の描画で、焦点を重ねて出した物（`over`）へ移す。
+    focus_over: bool,
     /// 変更履歴の作成者名（この起動の間だけ。空なら既定）。
     author: String,
     /// 閉じる前の問いを出している間（二重に出さない）。
@@ -304,6 +345,8 @@ impl WriterApp {
             show_resolved: true,
             md_ask: None,
             md_confirmed: vec![],
+            follow_mark: false,
+            focus_over: false,
             author: String::new(),
             closing: false,
             discarded: false,
@@ -1368,6 +1411,10 @@ impl Render for WriterApp {
         // 倍率は追従（`follow_caret`）より先に決める。
         self.update_layout(f32::from(window.viewport_size().width));
         self.follow_caret(window);
+        self.sync_marks(window, cx);
+        if std::mem::take(&mut self.focus_over) {
+            window.focus(&self.over, cx);
+        }
         let root = div()
             .size_full()
             // ファイルを落とすと開く。2つ目以降は別のウィンドウで。
