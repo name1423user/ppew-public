@@ -122,3 +122,12 @@ fn a_notice_does_not_move_the_grid_or_cover_the_headers() {
     w.press("notice-close");
     assert!(book(&w, |b| b.notice.is_none()));
 }
+
+/// 起動画面は題名の帯の下に出て、そこから新しい表を作れる。
+#[test]
+fn start_screen_creates_a_new_book() {
+    let mut w = Win::open(1280.0, 800.0, |window, cx| SheetsApp::new(None, window, cx));
+    assert!(w.find("new").unwrap().top() > px(TITLE_H));
+    w.press("new");
+    assert!(w.read(|v| matches!(v.phase, Phase::Ready(_))));
+}

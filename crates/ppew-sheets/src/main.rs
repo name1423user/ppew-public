@@ -1869,91 +1869,45 @@ impl SheetsApp {
         home: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let mut col = div()
-            .w(px(560.))
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(div().text_2xl().child("PPEW Sheets"));
+        let body = div().size_full().flex().flex_col();
         if loading {
-            return Self::centered(
-                col.child(div().text_color(theme::TEXT_MUTED).child("読み込み中…")),
-            );
+            return body.child(notice::message(notice::Kind::Info, "読み込み中…"));
         }
-        if let Some(e) = error {
-            col = col.child(div().text_color(theme::ERROR).child(e.to_string()));
-        }
-        col = col.child(
-            button("new")
-                .w(px(160.))
-                .py_1()
-                .rounded_md()
-                .bg(theme::PANEL)
-                .text_color(theme::TEXT)
-                .flex()
-                .justify_center()
-                .hover(|s| s.bg(theme::HOVER))
-                .on_click(cx.listener(|v, _, window, cx| v.new_command(window, cx)))
-                .child(if cfg!(target_os = "macos") {
-                    "新しい表 ⌘N"
-                } else {
-                    "新しい表 Ctrl+N"
-                }),
-        );
-        col = col.child(
-            button("open")
-                .w(px(160.))
-                .py_1()
-                .rounded_md()
-                .bg(theme::ACCENT)
-                .text_color(theme::TEXT)
-                .flex()
-                .justify_center()
-                .when(home, |d| d.border_color(theme::FOCUS))
-                .on_click(cx.listener(|v, _, window, cx| v.prompt_open(window, cx)))
-                .child(if cfg!(target_os = "macos") {
-                    "ファイルを開く ⌘O"
-                } else {
-                    "ファイルを開く Ctrl+O"
-                }),
-        );
-        col = col.child(
-            div()
-                .pt_4()
-                .text_sm()
-                .text_color(theme::TEXT_MUTED)
-                .child("最近使ったファイル"),
-        );
-        if self.recent.is_empty() {
-            col = col.child(
-                div()
-                    .text_sm()
-                    .text_color(theme::TEXT_MUTED)
-                    .child("まだありません"),
-            );
-        }
-        for (i, path) in self.recent.iter().enumerate() {
-            let p = path.clone();
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let dir = path
-                .parent()
-                .map(|d| d.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            col = col.child(
-                button(("recent", i))
-                    .hover(|s| s.bg(theme::HOVER))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
+        let new = ppew_ui::button::primary("new", "新しい表", theme::SHEETS)
+            .on_click(cx.listener(|v, _, window, cx| v.new_command(window, cx)));
+        // 画面の入れ物に焦点がある間は Enter で開くので、「開く」に枠を出す。
+        let open = ppew_ui::button::normal("open", "ファイルを開く", theme::SHEETS)
+            .when(home, |d| d.border_color(theme::FOCUS))
+            .on_click(cx.listener(|v, _, window, cx| v.prompt_open(window, cx)));
+        let recent = self
+            .recent
+            .iter()
+            .enumerate()
+            .map(|(i, path)| {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                // ホームの下は `~/` で出す。
+                let place = path.parent().map_or_else(String::new, |d| {
+                    d.strip_prefix(home_dir()).map_or_else(
+                        |_| d.display().to_string(),
+                        |d| format!("~/{}", d.display()),
+                    )
+                });
+                let p = path.clone();
+                ppew_ui::start::recent_row(("recent", i), name, place, theme::SHEETS)
                     .on_click(cx.listener(move |v, _, window, cx| v.open(p.clone(), window, cx)))
-                    .child(div().child(name))
-                    .child(div().text_xs().text_color(theme::TEXT_MUTED).child(dir)),
-            );
-        }
-        Self::centered(col)
+            })
+            .collect();
+        body.children(error.map(|e| notice::message(notice::Kind::Error, e.to_string())))
+            .child(ppew_ui::start::start_screen(
+                &ppew_ui::icon::SHEETS_MARK,
+                "PPEW Sheets",
+                new,
+                open,
+                recent,
+            ))
     }
 
     /// CSV の文字コードを選ぶ欄（文字コードの一覧・「読めない文字を置き換える」・開く・やめる）。
