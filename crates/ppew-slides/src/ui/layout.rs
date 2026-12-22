@@ -18,23 +18,13 @@ pub enum SideTab {
     Comments,
 }
 
-/// 左の一覧と右の欄の開け閉め。右の欄は始めは閉じ、次に開いたときも覚えている。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// 左の一覧と右の欄の開け閉め。どちらも始めは閉じ、次に開いたときも覚えている（D-157）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Panels {
     pub list: bool,
     pub side: Option<SideTab>,
     /// 狭い幅で開いた（記録しない）。
     opened_narrow: bool,
-}
-
-impl Default for Panels {
-    fn default() -> Self {
-        Self {
-            list: true,
-            side: None,
-            opened_narrow: false,
-        }
-    }
 }
 
 impl Panels {
@@ -74,7 +64,7 @@ pub fn parse(text: &str) -> Panels {
     let mut p = Panels::default();
     for line in text.lines() {
         match line.trim() {
-            "no-list" => p.list = false,
+            "list" => p.list = true,
             "format" => p.side = Some(SideTab::Format),
             "motion" => p.side = Some(SideTab::Motion),
             "comments" => p.side = Some(SideTab::Comments),
@@ -91,7 +81,7 @@ pub fn serialize(p: Panels) -> String {
         Some(SideTab::Comments) => "comments\n",
         None => "",
     };
-    format!("{}{side}", if p.list { "" } else { "no-list\n" })
+    format!("{}{side}", if p.list { "list\n" } else { "" })
 }
 
 pub fn load_from(dir: &Path) -> Panels {
@@ -122,7 +112,7 @@ mod tests {
     #[test]
     fn ui_layout_side_starts_closed_and_is_remembered() {
         assert_eq!(parse(""), Panels::default());
-        assert!(Panels::default().list && Panels::default().side.is_none());
+        assert!(!Panels::default().list && Panels::default().side.is_none());
         for side in [
             None,
             Some(SideTab::Format),

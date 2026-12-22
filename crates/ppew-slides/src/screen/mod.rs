@@ -251,7 +251,12 @@ impl Viewer {
             .flex_none()
             .child(
                 canvas(
-                    move |bounds, _, _| center.set(Some(bounds)),
+                    move |bounds, window, _| {
+                        // コメントの印は前の回の位置から置くので、位置が変わったらもう一度描く。
+                        if center.replace(Some(bounds)) != Some(bounds) {
+                            window.request_animation_frame();
+                        }
+                    },
                     move |bounds, (), window, cx| {
                         paint_slide(&slide, bounds, MARGIN, window, cx);
                         if let Some(f) = &found {

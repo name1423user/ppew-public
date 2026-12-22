@@ -4,7 +4,7 @@
 use gpui::{ClickEvent, Context, Window, div, prelude::*, px};
 use ppew_core::edit::{ShapeAddr, TextPos, TextTarget, text_body};
 use ppew_core::model::{Align, Color, Fill, RunProps, ShapeKind};
-use ppew_slides::command_palette::{Command, InsertCmd, TextCmd};
+use ppew_slides::command_palette::{self as cp, Command, InsertCmd, TextCmd};
 use ppew_slides::insert::{ChartPreset, ShapePreset, TABLE_MAX};
 use ppew_slides::inspector::{self as ins, COLORS, FONTS, PanelKind, TableAction};
 use ppew_slides::selection_transform::Align as ShapeAlign;
@@ -140,6 +140,11 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let state = text_state(doc);
+        // 文字を選んでいない間は、書式の道具を薄くする（押すと理由が出る）。
+        let off = self.command_ctx().is_none_or(|x| {
+            cp::available(Command::Text(TextCmd::Toggle(Toggle::Bold)), &x).is_err()
+        });
+        let dim = |d: gpui::Stateful<gpui::Div>| d.when(off, |d| d.opacity(0.4));
         let props = state.as_ref().map(|s| &s.props);
         let font = props.map(|p| {
             if p.east_asian_font.is_empty() {
@@ -216,7 +221,7 @@ impl Viewer {
             ))
             .child(shell::sep())
             .child(menu_anchor(
-                side::drop("tb-font", font_label, APP)
+                dim(side::drop("tb-font", font_label, APP))
                     .flex_none()
                     .w(px(150.))
                     .h(px(30.))
@@ -232,61 +237,65 @@ impl Viewer {
                     m
                 }),
             ))
-            .child(shell::stepper(
-                size,
-                shell::zoom_button("pt-down", icon::MINUS, "文字を 1pt 小さく", APP)
-                    .on_click(self.runner(Command::Text(TextCmd::Grow(false)), cx)),
-                shell::zoom_button("pt-up", icon::PLUS, "文字を 1pt 大きく", APP)
-                    .on_click(self.runner(Command::Text(TextCmd::Grow(true)), cx)),
-            ))
             .child(
-                shell::icon_button(
-                    "tb-bold",
-                    icon::BOLD,
-                    "太字",
-                    props.is_some_and(|p| p.bold),
-                    APP,
-                )
-                .on_click(self.runner(Command::Text(TextCmd::Toggle(Toggle::Bold)), cx)),
+                div().when(off, |d| d.opacity(0.4)).child(shell::stepper(
+                    size,
+                    shell::zoom_button("pt-down", icon::MINUS, "文字を 1pt 小さく", APP)
+                        .on_click(self.runner(Command::Text(TextCmd::Grow(false)), cx)),
+                    shell::zoom_button("pt-up", icon::PLUS, "文字を 1pt 大きく", APP)
+                        .on_click(self.runner(Command::Text(TextCmd::Grow(true)), cx)),
+                )),
             )
-            .child(
-                shell::icon_button(
-                    "tb-italic",
-                    icon::ITALIC,
-                    "斜体",
-                    props.is_some_and(|p| p.italic),
-                    APP,
-                )
-                .on_click(self.runner(Command::Text(TextCmd::Toggle(Toggle::Italic)), cx)),
+            .child(dim(shell::icon_button(
+                "tb-bold",
+                icon::BOLD,
+                "太字",
+                props.is_some_and(|p| p.bold),
+                APP,
             )
-            .child(
-                shell::icon_button(
-                    "tb-under",
-                    icon::UNDERLINE,
-                    "下線",
-                    props.is_some_and(|p| p.underline),
-                    APP,
-                )
-                .on_click(self.runner(Command::Text(TextCmd::Toggle(Toggle::Underline)), cx)),
+            .on_click(
+                self.runner(Command::Text(TextCmd::Toggle(Toggle::Bold)), cx),
+            )))
+            .child(dim(shell::icon_button(
+                "tb-italic",
+                icon::ITALIC,
+                "斜体",
+                props.is_some_and(|p| p.italic),
+                APP,
             )
+            .on_click(
+                self.runner(Command::Text(TextCmd::Toggle(Toggle::Italic)), cx),
+            )))
+            .child(dim(shell::icon_button(
+                "tb-under",
+                icon::UNDERLINE,
+                "下線",
+                props.is_some_and(|p| p.underline),
+                APP,
+            )
+            .on_click(
+                self.runner(Command::Text(TextCmd::Toggle(Toggle::Underline)), cx),
+            )))
             .child(menu_anchor(
-                shell::icon_button("tb-color", icon::FORMAT, "文字の色", false, APP)
-                    .relative()
-                    .when_some(now_color, |b, c| {
-                        b.child(
-                            // 暗い地でも見えるように、いまの色の線に枠を付ける。
-                            div()
-                                .absolute()
-                                .bottom(px(1.))
-                                .left(px(6.))
-                                .w(px(16.))
-                                .h(px(5.))
-                                .border_1()
-                                .border_color(theme::EDGE)
-                                .bg(rgba(c)),
-                        )
-                    })
-                    .on_click(self.opener(Menu::Color, cx)),
+                dim(
+                    shell::icon_button("tb-color", icon::FORMAT, "文字の色", false, APP)
+                        .relative()
+                        .when_some(now_color, |b, c| {
+                            b.child(
+                                // 暗い地でも見えるように、いまの色の線に枠を付ける。
+                                div()
+                                    .absolute()
+                                    .bottom(px(1.))
+                                    .left(px(6.))
+                                    .w(px(16.))
+                                    .h(px(5.))
+                                    .border_1()
+                                    .border_color(theme::EDGE)
+                                    .bg(rgba(c)),
+                            )
+                        })
+                        .on_click(self.opener(Menu::Color, cx)),
+                ),
                 self.dropdown(Menu::Color, 190., cx, |_, m, cx| {
                     m.children(palette_of("co", now_color, None, cx, |i| {
                         Command::Text(TextCmd::Color(i.unwrap_or(0)))
@@ -294,8 +303,10 @@ impl Viewer {
                 }),
             ))
             .child(menu_anchor(
-                shell::icon_button("tb-align", align_icon, "文字のそろえ", false, APP)
-                    .on_click(self.opener(Menu::Align, cx)),
+                dim(
+                    shell::icon_button("tb-align", align_icon, "文字のそろえ", false, APP)
+                        .on_click(self.opener(Menu::Align, cx)),
+                ),
                 self.dropdown(Menu::Align, 200., cx, |v, mut m, cx| {
                     for (i, (a, label, _)) in TEXT_ALIGNS.into_iter().enumerate() {
                         let on = now_align == Some(a);
@@ -486,7 +497,7 @@ impl Viewer {
             bar = bar
                 .child(
                     text(
-                        format!("{}行・{}列目", span(r0, r1), span(c0, c1)),
+                        format!("対象のセル: {}行・{}列目", span(r0, r1), span(c0, c1)),
                         12.,
                         theme::TEXT_MUTED,
                     )

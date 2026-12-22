@@ -12,8 +12,6 @@ use ppew_core::model::{
     ShapeKind, Slide,
 };
 
-use crate::reader::Mode;
-
 pub const HEADING: &str = "アニメーション";
 pub const EMPTY: &str = "このスライドにアニメーションはありません";
 pub const ADD_HINT: &str = "図形を選ぶと効果を追加できます";
@@ -155,11 +153,6 @@ pub fn rows(slide: Option<&Slide>) -> Vec<Row> {
             unsupported: matches!(e.kind, EffectKind::Other(_)) || e.class == EffectClass::Other,
         })
         .collect()
-}
-
-/// 追加・削除・入れ替えの入口を出すか（閲覧モードでは出さない）。
-pub fn entry_shown(mode: Mode) -> bool {
-    mode.allows_edit()
 }
 
 fn slide_of(pres: &Presentation, slide: usize) -> Result<&Slide, String> {
@@ -508,12 +501,6 @@ mod tests {
         undo(&mut p, &mut h)?;
         assert_eq!(starts(&p)[0].0, 1);
         Ok(())
-    }
-
-    #[test]
-    fn animation_panel_entry_hidden_in_read_mode() {
-        assert!(entry_shown(Mode::Edit));
-        assert!(!entry_shown(Mode::Read));
     }
 
     #[test]

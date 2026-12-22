@@ -55,36 +55,6 @@ pub enum PanelKind {
     Multi,
 }
 
-/// 右パネルの区切り。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Section {
-    Arrange,
-    Position,
-    FillLine,
-    Text,
-    Table,
-    Chart,
-    Background,
-    Layout,
-    Transition,
-}
-
-impl Section {
-    pub fn title(self) -> &'static str {
-        match self {
-            Section::Arrange => "配置",
-            Section::Position => "位置とサイズ",
-            Section::FillLine => "塗りと線",
-            Section::Text => "文字",
-            Section::Table => "表",
-            Section::Chart => "グラフのデータ",
-            Section::Background => "背景",
-            Section::Layout => "レイアウト",
-            Section::Transition => "画面切り替え",
-        }
-    }
-}
-
 pub fn panel_kind(slide: Option<&Slide>, sel: &Selection) -> PanelKind {
     let shape = |i: usize| slide.and_then(|s| s.shapes.get(i));
     match sel.shapes[..] {
@@ -104,21 +74,6 @@ pub fn panel_kind(slide: Option<&Slide>, sel: &Selection) -> PanelKind {
             None => PanelKind::Slide,
         },
         _ => PanelKind::Multi,
-    }
-}
-
-/// その種類で出す区切り（この順に並べる）。図形の文字は文字があるときだけ。
-pub fn sections(kind: PanelKind, shape_has_text: bool) -> Vec<Section> {
-    use Section::*;
-    match kind {
-        PanelKind::Slide => vec![Background, Layout, Transition],
-        PanelKind::Shape(_) if shape_has_text => vec![Position, FillLine, Text, Arrange],
-        PanelKind::Shape(_) => vec![Position, FillLine, Arrange],
-        PanelKind::Text(_) => vec![Position, Text, Arrange],
-        PanelKind::Table(_) => vec![Position, Table, Arrange],
-        PanelKind::Chart(_) => vec![Position, Chart, Arrange],
-        PanelKind::Object(_) => vec![Position, Arrange],
-        PanelKind::Multi => vec![Arrange, Text],
     }
 }
 
@@ -859,26 +814,19 @@ mod tests {
     }
 
     /// AC-018: 種類ごとにその設定だけが出る。何も選ばないときはスライドの設定。
+
     #[test]
-    fn inspector_sections_follow_selection() {
+    fn inspector_panel_kind_follows_selection() {
         let p = pres();
-        let s = p.slides.first();
-        use Section::*;
-        let k = |v: &[usize]| panel_kind(s, &sel(v));
+        let k = |v: &[usize]| panel_kind(p.slides.first(), &sel(v));
         assert_eq!(k(&[]), PanelKind::Slide);
-        assert_eq!(sections(k(&[]), false), [Background, Layout, Transition]);
         assert_eq!(k(&[0]), PanelKind::Shape(0));
-        assert_eq!(sections(k(&[0]), true), [Position, FillLine, Text, Arrange]);
         assert_eq!(k(&[1]), PanelKind::Text(1));
-        assert!(!sections(k(&[1]), true).contains(&FillLine));
         assert_eq!(k(&[2]), PanelKind::Table(2));
-        assert_eq!(sections(k(&[2]), false), [Position, Table, Arrange]);
         assert_eq!(k(&[3]), PanelKind::Chart(3));
-        assert_eq!(sections(k(&[3]), false), [Position, Chart, Arrange]);
         assert_eq!(k(&[4]), PanelKind::Object(4));
         assert_eq!(k(&[0, 1]), PanelKind::Multi);
         assert_eq!(k(&[99]), PanelKind::Slide);
-        assert_eq!(Section::Chart.title(), "グラフのデータ");
     }
 
     #[test]
