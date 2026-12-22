@@ -7,7 +7,7 @@ use ppew_slides::command_palette::Command;
 use ppew_ui::button::button;
 use ppew_ui::menu::{menu, menu_anchor, menu_bar, menu_scroll, menu_sep};
 use ppew_ui::shell::{self, spacer, text};
-use ppew_ui::{icon, theme};
+use ppew_ui::{icon, notice, theme};
 
 use super::{APP, Menu};
 use crate::viewer::{Doc, Phase, Viewer, file_name};
@@ -185,6 +185,30 @@ impl Viewer {
         let count = doc.slides.len();
         let at = if count == 0 { 0 } else { doc.current + 1 };
         let mut bar = menu_bar(shell::status_bar()).child(format!("スライド {at} / {count}"));
+        // 無いフォントは紙に重ねず、ここに出す（出し続ける知らせなので）。
+        if let Some(missing) = doc.missing.text() {
+            bar = bar.child(
+                div()
+                    .id("missing-fonts")
+                    .debug_selector(|| "missing-fonts".into())
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .gap(px(5.))
+                    .child(icon::icon(icon::WARNING, 13., theme::WARN))
+                    .child(div().min_w_0().truncate().child(missing))
+                    .child(
+                        notice::close_button("missing-fonts-close", "閉じる").on_click(
+                            cx.listener(|v, _, _, cx| {
+                                if let Phase::Ready(doc) = &mut v.phase {
+                                    doc.missing.dismiss();
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                    ),
+            );
+        }
         // 閲覧モードの拡大率は閲覧の帯にある。
         if self.reading() {
             return bar;

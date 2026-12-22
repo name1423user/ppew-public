@@ -1,6 +1,6 @@
 //! 脚注・文末脚注の追加・削除と番号（WR-M4-5a）。表示の番号は「本文での参照の順」で決まり、
 //! 追加・削除・参照の移動のたびに自動で振り直される（Word と同じ。`id` は変えない）。
-//! shortcut: 表の中・ヘッダーの中の参照は数えない。
+//! 表のセルの中の参照も文書の順に数える。shortcut: ヘッダーの中の参照は数えない。
 
 use crate::edit::{EditError, Editor, Pos, Step, char_len, mark_moved, split_runs};
 use crate::model::{Block, Document, Footnote, NoteRef, Paragraph, Run};
@@ -9,15 +9,52 @@ use crate::model::{Block, Document, Footnote, NoteRef, Paragraph, Run};
 pub fn display_numbers(doc: &Document) -> Vec<(NoteRef, usize)> {
     let (mut f, mut e) = (0, 0);
     let mut out = vec![];
-    for b in &doc.body {
-        let Block::Paragraph(p) = b else { continue };
+    for_each_para(&doc.body, &mut |p| {
         for nr in p.runs.iter().filter_map(|r| r.note_ref) {
             let n = if nr.endnote { &mut e } else { &mut f };
             *n += 1;
             out.push((nr, *n));
         }
-    }
+    });
     out
+}
+
+/// 本文の段落を、表のセルの中も含めて文書の順に。
+fn for_each_para(blocks: &[Block], f: &mut impl FnMut(&Paragraph)) {
+    for b in blocks {
+        match b {
+            Block::Paragraph(p) => f(p),
+            Block::Table(t) => {
+                for cell in t.rows.iter().flat_map(|r| &r.cells) {
+                    for_each_para(cell, f);
+                }
+            }
+            Block::Other(_) => {}
+        }
+    }
+}
+
+/// 参照 `of` のある本文のブロック（段落か、セルに参照のある表）。
+fn block_of(doc: &Document, of: NoteRef) -> Option<usize> {
+    doc.body.iter().position(|b| {
+        let mut found = false;
+        for_each_para(std::slice::from_ref(b), &mut |p| {
+            found |= p.runs.iter().any(|r| r.note_ref == Some(of));
+        });
+        found
+    })
+}
+
+fn remove_ref(block: &mut Block, of: NoteRef) {
+    match block {
+        Block::Paragraph(p) => p.runs.retain(|r| r.note_ref != Some(of)),
+        Block::Table(t) => {
+            for cell in t.rows.iter_mut().flat_map(|r| &mut r.cells) {
+                cell.iter_mut().for_each(|b| remove_ref(b, of));
+            }
+        }
+        Block::Other(_) => {}
+    }
 }
 
 pub fn number_of(doc: &Document, id: i32, endnote: bool) -> Option<usize> {
@@ -72,15 +109,10 @@ impl Editor {
 
     /// 参照と本文を消す。保存では、参照の無くなった注を部品からも消す。
     pub fn remove_note(&mut self, id: i32, endnote: bool) -> Result<(), EditError> {
-        let hit = |r: &Run| r.note_ref == Some(NoteRef { id, endnote });
-        let b = self
-            .document()
-            .body
-            .iter()
-            .position(|b| matches!(b, Block::Paragraph(p) if p.runs.iter().any(hit)))
-            .ok_or(EditError::OutOfRange)?;
-        let mut p = self.para(b)?.clone();
-        p.runs.retain(|r| !hit(r));
+        let of = NoteRef { id, endnote };
+        let b = block_of(self.document(), of).ok_or(EditError::OutOfRange)?;
+        let mut block = self.document().body[b].clone();
+        remove_ref(&mut block, of);
         let notes = self
             .document()
             .footnotes
@@ -88,19 +120,14 @@ impl Editor {
             .filter(|n| !(n.id == id && n.endnote == endnote))
             .cloned()
             .collect();
-        self.run(Step::Note(b, 1, vec![Block::Paragraph(p)], notes))
+        self.run(Step::Note(b, 1, vec![block], notes))
     }
 
     /// 脚注の本文を `text` 1段落に書き換える（1歩で元に戻る）。先頭の段落の段落書式は残し、2段落目以降は無くなる。
     /// 開いた時からある脚注も保存できる（書き換えた本文だけを書き直す）。
     pub fn set_note_text(&mut self, id: i32, endnote: bool, text: &str) -> Result<(), EditError> {
-        let hit = |r: &Run| r.note_ref == Some(NoteRef { id, endnote });
-        let b = self
-            .document()
-            .body
-            .iter()
-            .position(|b| matches!(b, Block::Paragraph(p) if p.runs.iter().any(hit)))
-            .ok_or(EditError::OutOfRange)?;
+        let of = NoteRef { id, endnote };
+        let b = block_of(self.document(), of).ok_or(EditError::OutOfRange)?;
         let mut notes = self.document().footnotes.clone();
         let n = notes
             .iter_mut()
@@ -125,12 +152,13 @@ impl Editor {
             });
         }
         n.blocks = vec![Block::Paragraph(p)];
-        let para = self.para(b)?.clone();
-        self.run(Step::Note(b, 1, vec![Block::Paragraph(para)], notes))
+        let block = self.document().body[b].clone();
+        self.run(Step::Note(b, 1, vec![block], notes))
     }
 
     /// 参照を `to` へ動かす（番号は参照の順で振り直される）。本文の別の段落へも動かせる（1歩で戻る）。
     /// 参照は文字を持たないので、`to` の文字の位置はそのまま使える。
+    /// shortcut: 表のセルの中の参照は動かせない（`Pos` が本文の段落しか指せない）。
     pub fn move_note_ref(&mut self, id: i32, endnote: bool, to: Pos) -> Result<(), EditError> {
         let hit = |r: &Run| r.note_ref == Some(NoteRef { id, endnote });
         self.checked(to)?;

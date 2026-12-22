@@ -47,7 +47,7 @@ fn special_cells_show_saved_values_and_are_marked() {
     assert_eq!(wb.web_function_cells(), vec![(0, 3, 1)]);
     assert_eq!(wb.external_ref_cells(), vec![(0, 4, 1)]);
     assert_eq!(wb.warnings().len(), 2);
-    assert!(wb.warnings()[0].contains("外部参照は更新しません"));
+    assert!(wb.warnings()[0].contains("外部参照は保存された値"));
     assert!(wb.warnings()[1].contains("Web 関数は更新しません"));
     // 別のセルを編集して再計算しても、保存値のまま。普通の数式は再計算される。
     wb.set_input(0, 1, 1, "6").unwrap();
@@ -156,4 +156,30 @@ fn shared_formula_is_classified_once_and_every_cell_is_frozen() {
     }
     assert_eq!(wb.value(0, 1, 2), Value::Number(2.0));
     assert!(wb.unsupported_function_cells().is_empty());
+}
+
+#[test]
+fn dependents_of_external_ref_keep_the_saved_value_after_recalculation() {
+    let (_, mut wb) = open_special();
+    wb.set_input(0, 20, 1, "=A4+1").unwrap();
+    assert_eq!(wb.value(0, 20, 1), Value::Number(43.0));
+    assert_eq!(wb.value(0, 4, 1), Value::Number(42.0));
+}
+
+#[test]
+fn refresh_reads_external_values_only_when_asked_and_saves_them() {
+    let (orig, mut wb) = open_special();
+    assert_eq!(external_links(&orig), vec![Some("/other.xlsx".to_string())]);
+    wb.set_input(0, 20, 1, "=A4+1").unwrap();
+    // 相手が読めなければ前の値のまま
+    assert_eq!(wb.refresh_external(&[None]).unwrap(), 0);
+    let mut other = new_workbook().unwrap();
+    other.set_input(0, 1, 1, "7").unwrap();
+    assert_eq!(wb.refresh_external(&[Some(other)]).unwrap(), 1);
+    assert_eq!(wb.value(0, 4, 1), Value::Number(7.0));
+    assert_eq!(wb.value(0, 20, 1), Value::Number(8.0));
+    assert_eq!(wb.sheet_names(), ["Sheet1"]);
+    let again = open_xlsx_bytes(&save_xlsx_preserving(&orig, &wb).unwrap()).unwrap();
+    assert_eq!(again.cell_input(0, 4, 1), "=[1]Sheet1!$A$1");
+    assert_eq!(again.value(0, 4, 1), Value::Number(7.0));
 }

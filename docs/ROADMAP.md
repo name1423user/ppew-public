@@ -184,7 +184,7 @@ UI-3・4・5 は別の crate なので、UI-1 の後は並べてよい。
 #### M5 保存と仕上げ（MVP）
 （済み 15 手順は `docs/archive/ROADMAP-done-2026-12-12.md` へ移した。）
 
-- [ ] ⏸ **SH-M5-7** Sheets の MVP 判定 → 1.7.0（D-106）。るりあの返事が要る: AC-008（D-100）・009・010（D-086）と POC-001 を既知の差と認めるか、Google の書き出し .xlsx の見本、手動確認。AC-029 の fuzz の回し直しも｜担当 lead
+- [ ] ⏸ **SH-M5-7** Sheets の MVP 判定 → 1.7.0（D-106）。AC-008・010・POC-001 は D-169 で直した（実物の見本の確認は Mac）。るりあの返事が要る: AC-009（全体を再計算する。100 ms 以内）を既知の差と認めるか、Google の書き出し .xlsx の見本、手動確認。AC-029 の fuzz の回し直しも｜担当 lead
 
 > **順番の入れ替え（2026-12-08 るりあ、D-110）: Writer より下の「PDF」を先に進める。** PDF の MVP の最後の手順（⏸ を除く）まで終わってから Writer に戻る。Writer は下調べ（WR-M0-1b・1c・4a〜4e）まで済み。
 
@@ -309,8 +309,8 @@ UI-3・4・5 は別の crate なので、UI-1 の後は並べてよい。
 - [x] **WR-M3-3b** T02 書式（フォント・大きさ・色・太字・斜体・下線・取り消し線・上付き/下付き・揃え・行間・段落前後の間隔・インデント・改ページ）を道具バーと右パネルから（SPEC:115）｜担当 writer-ui｜検証 `cargo test -p ppew-writer text_input`　※engine 側: `Edit::SetRunStyle`（フォント名・大きさ・色、WR-engine4）。道具バーの配線は writer-ui 待ち
 - [x] **WR-M3-3c** T02 コピー・切り取り・貼り付けの操作（書式つき・文字だけ。他のアプリから貼る文字の扱いは D-046 を前例に D-xxx）（SPEC:114）｜担当 writer-engine｜検証 `cargo test -p ppew-wml clipboard`
 - [x] **WR-M3-3d** T02 ⌘C・⌘X・⌘V と文字だけの貼り付けを OS のクリップボードとつなぐ（SPEC:114）｜担当 writer-ui｜検証 `cargo test -p ppew-writer clipboard`
-- [ ] 🛑 **WR-M3-3e1**（AC-032）Noto Serif JP（SIL OFL 1.1）を `assets/fonts/` に同梱しライセンス表記を足す（D-006 の形。同梱フォントの追加なので D-xxx に仮決めとして残す）（SPEC:140・176、PREP 2-5）｜担当 lead
-- [ ] **WR-M3-3e2**（AC-032）ppew-core の代わりの表で游明朝の行き先を 3e1 のフォントにする。共用 crate の変更なので Slides・Sheets の SPEC と食い違わないかを確かめ、Slides の snapshot の変化は意図したものだけにする（RM:580、CLAUDE.md 0章）（`crates/ppew-core/src/layout/fonts.rs:36-60`）｜担当 render｜検証 `cargo test -p ppew-core fonts`、`bash scripts/check.sh`
+- [x] **WR-M3-3e1**（AC-032）Noto Serif JP（SIL OFL 1.1）を `assets/fonts/` に同梱しライセンス表記を足す（D-006 の形。同梱フォントの追加なので D-xxx に仮決めとして残す）（SPEC:140・176、PREP 2-5）｜担当 lead
+- [x] **WR-M3-3e2**（AC-032）ppew-core の代わりの表で游明朝の行き先を 3e1 のフォントにする。共用 crate の変更なので Slides・Sheets の SPEC と食い違わないかを確かめ、Slides の snapshot の変化は意図したものだけにする（RM:580、CLAUDE.md 0章）（`crates/ppew-core/src/layout/fonts.rs:36-60`）｜担当 render｜検証 `cargo test -p ppew-core fonts`、`bash scripts/check.sh`
 - [x] **WR-M3-3f1**（AC-032）新しい文書（A4 縦・Word の既定に近い余白とスタイル、本文は游明朝相当・無ければ Noto Serif JP）を作る入口。既定の値は根拠（WR-M0-4b の資料）を付けて報告（DECISIONS はリード）（SPEC:140、WD-07）｜担当 writer-engine｜検証 `cargo test -p ppew-wml new_document`
 - [x] **WR-M3-3f2**（AC-032）⌘N・起動画面の「新しい文書」を 3f1 につなぐ。保存先の無い文書の自動保存の止め方と閉じ方は D-080 の形（SPEC:96・140）｜担当 writer-ui｜検証 `cargo test -p ppew-writer new_document`
 - [x] **WR-M3-4a** T03 スタイルを当てる・スタイルの定義を変えるとその段落がすべて変わる（PLAN:97-99、SPEC:116）｜担当 writer-engine｜検証 `cargo test -p ppew-wml styles`

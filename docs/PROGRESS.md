@@ -2,6 +2,8 @@
 
 | 日時 | 版 | 合格/総数 | スコア | メモ |
 |---|---|---|---|---|
+| 2026-12-23 JST | 1.6.8 | `cargo clippy` と `cargo test -p ppew-ui -p ppew-sheets -p ppew-slides -p ppew-pdf`（クラウドの Linux。Slides の menus_close_and_switch_in_one_click は変更前から Linux で落ちる） | - | **⌘K の計算（UX-04、D-169）。手動確認待ち: Mac で ⌘K に式を打って Enter でコピーできるか、日本語入力のままでも打てるか（Sheets・Slides・PDF）。Writer は別の手順でつなぐ。** |
+| 2026-12-23 JST | 1.6.8 | `cargo test -p ppew-sml -p ppew-sheets` と clippy（クラウドの Linux） | - | **Sheets の合格の残り（D-172）: 日本語の定義名、外部参照を使う式のエラー、「外部参照を更新」。手動確認待ち: (1) Sheets で ⌘K →「外部参照を更新」→ 確認に相手のファイル名が出る → 更新でセルが新しい値になる（Excel で別のブックを参照する式を入れて保存した .xlsx を使う） (2) グラフが未対応の枠の文が切れない (3) 起動画面のボタンが「開く」。** |
 | 2026-12-23 JST | 1.6.8 | `cargo test`（ppew-core・ooxml・sheets・slides）と clippy（クラウドの Linux） | - | **UX-03 つながった数字（Sheets・Slides の画面。仮の決定 D-167）。手動確認待ち: Mac で Sheets から Slides へのコピー（クリップボードの控えが2つのアプリの間で残るか）・右の欄の見た目・PowerPoint で開いて保存してもつながりが残るか。** |
 | 2026-12-22 JST | 1.6.8 | `cargo test`（ppew-ui の quick・各アプリの palette）と触った crate の clippy（Linux） | - | **UX-04 なんでも打てる検索（Sheets・Slides・PDF。Writer は未接続）。手動確認待ち: Mac の日本語入力で打つ操作、Slides・PDF の試しの見た目。** |
 | 2026-12-22 JST | 1.6.8 | `cargo clippy -p ppew-pdf -p ppew-pdfcore -p ppew-ocr --all-targets`・同3クレートの `cargo test`（Linux） | - | **UI-5b〜5h。** docs/UI-MISSING.md の PDF の32件を実装。**手動確認待ち: Mac の実機で全画面の見た目、サムネイルと整理の格子のドラッグ、注釈のメモと日本語入力、署名（手書き・画像）と証明書、OCR の認識と進み具合（Vision）、キーチェーンの保存と読み出し、検索の箱、太字・揃えの見た目、Acrobat で開いて署名と注釈を確かめる。** |
@@ -110,6 +112,7 @@
 
 ## 手動確認待ち
 
+- Writer（2026-12-23）: 日本語の番号形式が Word と同じか（かなは先頭に戻る・丸数字は21から算用数字・大字の「壱拾」は記憶に基づく）、セル内の脚注の改ページ、BMP・TIFF を含む PDF の見た目、游明朝が無い端末で Noto Serif JP になるか、縦書きの文書のヘッダー。
 - Writer（WR-M*、画面と実機・Word。見本とテストでは分からないもの）: 画面全般の目視（ダークテーマ・狭い幅・道具バー）、IME の入力、ドラッグでの選択と移動、Windows の `cargo check`（gpui の build.rs が windres を要求するため Mac からは確かめられない）、Word で開いたときの修復ダイアログの有無、変更履歴とコメントの Word での見え方（D-148・D-149）。
 - PD-M5-5a（全体の完成時にまとめて）: PDF の画面の目視とキー操作、Acrobat・ブラウザでの見え方（AC-007・008・010・014・016・019・020）、実機の ⌘K・外での変更の通知・ダブルクリックで開く（AC-022・023）、強制終了しても本体が壊れない（AC-021）、Windows（AC-002・018、POC-004）。見本が要るもの: AC-003・019、POC-001・003・004。速さ・メモリ（AC-001〜004・018・024・028・030）は後の最適化の段階。
 - PD-M4-6a（画面。Mac に Metal Toolchain が無く未目視）: Tab の順、道具バー、狭い幅の状態帯、回転ページ/CropBox の注釈位置、本文の IME 入力、署名欄の枠、キー操作。

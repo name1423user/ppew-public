@@ -63,6 +63,7 @@ fn save_new_numbering_and_page_break() {
             abstract_id: 0,
         }],
         part: None,
+        start_overrides: vec![],
     };
     d.body = vec![para("a\u{c}b", false)];
     let Block::Paragraph(p) = &mut d.body[0] else {

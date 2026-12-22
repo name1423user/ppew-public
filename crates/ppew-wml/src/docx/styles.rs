@@ -36,6 +36,7 @@ pub(super) fn parse_styles_xml(
         .filter(|(_, s)| s.name == "style")
         .filter_map(|(i, s)| {
             let rpr = s.child("rPr");
+            let num_pr = s.child("pPr").and_then(|p| p.child("numPr"));
             Some(Style {
                 id: s.attr("styleId")?.into(),
                 name: s
@@ -65,6 +66,8 @@ pub(super) fn parse_styles_xml(
                     .child("pPr")
                     .map(super::document::parse_para_props)
                     .unwrap_or_default(),
+                num_id: num_pr.and_then(|n| u32_attr(n.child("numId")?, "val")),
+                num_level: num_pr.and_then(|n| u32_attr(n.child("ilvl")?, "val")),
                 source: Source {
                     part: part.into(),
                     index: i,
@@ -153,6 +156,14 @@ pub(super) fn parse_numbering_xml(xml: &[u8], budget: &mut Budget) -> Result<Num
                     n.child("abstractNumId").and_then(|a| u32_attr(a, "val")),
                 ) {
                     out.nums.push(Num { id, abstract_id });
+                    let overrides = n.children.iter().filter(|o| o.name == "lvlOverride");
+                    out.start_overrides.extend(overrides.filter_map(|o| {
+                        Some(StartOverride {
+                            num_id: id,
+                            level: u32_attr(o, "ilvl")?,
+                            start: u32_attr(o.child("startOverride")?, "val")?,
+                        })
+                    }));
                 }
             }
             _ => {}

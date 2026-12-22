@@ -94,6 +94,8 @@ pub enum Command {
     OpenRules(bool),
     /// 選んだセルのピボットテーブルを元の範囲から集計し直す。
     RefreshPivot,
+    /// 確認してから外部参照の相手を読んで値を取り直す（AC-010）。
+    RefreshExternal,
     /// 選んだ範囲（1セルなら周りの表）からピボットテーブルを新しいシートに作る。
     AddPivot,
     CleanData,
@@ -608,6 +610,12 @@ pub fn entries() -> Vec<Entry> {
         "",
     );
     add(
+        RefreshExternal,
+        "外部参照を更新".into(),
+        "がいぶさんしょう 更新 こうしん 外部ブック リンク external link refresh",
+        "",
+    );
+    add(
         RefreshPivot,
         "ピボットの更新".into(),
         "ぴぼっと ピボットテーブル 更新 こうしん 集計 refresh pivot",
@@ -1068,7 +1076,7 @@ impl Book {
         };
         let q = p.input.text().to_string();
         let recent = quick::recent_entries(&q, &p.recent, Command::Quick);
-        let mut top: Vec<Entry> = Vec::new();
+        let mut top: Vec<Entry> = quick::calc_entry(&q, Command::Quick).into_iter().collect();
         let src = self.src();
         if let Some((r, c)) = quick::cell(&q)
             && r < src.rows()

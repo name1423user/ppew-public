@@ -16,6 +16,7 @@ mod command_palette;
 mod conditional_format;
 mod csv_open;
 mod explain_ui;
+mod external_ui;
 mod find_replace;
 mod format_panel;
 mod formula_input;
@@ -50,7 +51,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use ppew_ui::button::button;
-use ppew_ui::quick::Quick;
+use ppew_ui::quick::{self, Quick};
 use ppew_ui::{notice, shell};
 use std::ops::Range;
 
@@ -1088,10 +1089,18 @@ impl SheetsApp {
         let Phase::Ready(b) = &mut self.phase else {
             return;
         };
-        if let Quick::Cell(s, r, c) = q {
-            self.pane = Pane::Grid;
-            window.focus(&self.focus, cx);
-            b.show_cell((s, r, c), view);
+        match q {
+            Quick::Calc(v) => {
+                let text = quick::number(v);
+                b.notice = Some(format!("{} をコピーしました", quick::grouped(v)));
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            }
+            Quick::Cell(s, r, c) => {
+                self.pane = Pane::Grid;
+                window.focus(&self.focus, cx);
+                b.show_cell((s, r, c), view);
+            }
+            _ => {}
         }
         cx.notify();
     }
@@ -1234,6 +1243,7 @@ impl SheetsApp {
             C::Explain => self.book_op(Book::open_explain, cx),
             C::WhatIf => self.book_op(Book::open_whatif, cx),
             C::Versions => self.open_versions(window, cx),
+            C::RefreshExternal => self.ask_refresh_external(window, cx),
             C::CopyLink => {
                 b.notice = Some(match b.copy_link() {
                     Ok(copied) => {
@@ -1506,8 +1516,9 @@ fn chart_frame(at: chart_render::Placed, zoom: f32, text: String) -> gpui::Div {
                 .border_1()
                 .border_color(theme::rgb(theme::CHART_FRAME_LINE))
                 .p_2()
+                // 縦並びにして文の幅を枠に合わせる（横並びだと1行の幅のまま左右が切れる）。
                 .flex()
-                .items_center()
+                .flex_col()
                 .justify_center()
                 .text_center()
                 .text_size(px(16.0 * zoom))
@@ -2053,7 +2064,7 @@ impl SheetsApp {
         let new = ppew_ui::button::primary("new", "新しい表", theme::SHEETS)
             .on_click(cx.listener(|v, _, window, cx| v.new_command(window, cx)));
         // 画面の入れ物に焦点がある間は Enter で開くので、「開く」に枠を出す。
-        let open = ppew_ui::button::normal("open", "ファイルを開く", theme::SHEETS)
+        let open = ppew_ui::button::normal("open", "開く", theme::SHEETS)
             .when(home, |d| d.border_color(theme::FOCUS))
             .on_click(cx.listener(|v, _, window, cx| v.prompt_open(window, cx)));
         let recent = self

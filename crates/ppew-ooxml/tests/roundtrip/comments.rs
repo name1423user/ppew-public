@@ -312,7 +312,7 @@ fn who(name: &str) -> CommentAuthor {
     }
 }
 
-fn add(slide: usize, index: usize, author: &str) -> Op {
+pub(super) fn add(slide: usize, index: usize, author: &str) -> Op {
     Op::InsertComment {
         slide,
         index,
