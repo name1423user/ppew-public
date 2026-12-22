@@ -214,3 +214,27 @@ fn render_page_size_rejects_when_only_one_side_is_too_long() {
     // 200×100 の400倍。高さ 40000 は収まるが幅 80000 は u16 を超える。
     assert_eq!(page_size(&pdf, 0, 400.0), Err(OpenError::Invalid));
 }
+
+#[test]
+fn japanese_without_embedded_font_is_drawn_and_searchable() {
+    let l = Limits::default();
+    // 画素の暗い量。用紙の上端の行だけを見る。
+    let ink = |text: &str| -> u64 {
+        let pdf = open_hayro(fx::text_ja_unijis(text), "", &l).unwrap();
+        let page = render_page(&pdf, 0, 2.0, &l).unwrap();
+        page.rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| u64::from(255 - p[0]))
+            .sum::<u64>()
+            / 255
+    };
+    // 1字ごとに字形があり、太さは Regular（同梱フォントの既定の Thin では足りない）。
+    let (one, kanji) = (ink("一"), ink("鬱"));
+    assert!(one > 100 && kanji > one * 3, "{one} {kanji}");
+    assert!(kanji > 500, "{kanji}");
+    let pdf = open_hayro(fx::text_ja_unijis("日本語の本文"), "", &l).unwrap();
+    let hits = ppew_pdfcore::search::search(&pdf, "本語", &Default::default(), &l).unwrap();
+    assert_eq!(hits.len(), 1);
+}
