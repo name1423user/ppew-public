@@ -52,6 +52,8 @@ pub struct SheetChart {
     /// グラフの部品名（`/xl/charts/chart1.xml`）。無いときは空。
     pub part: String,
     pub content: ChartContent,
+    /// 値の軸の目盛り線があるか（`ppew_core` の `Chart` に欄が無いので、描く側がこれを見る）。
+    pub gridlines: bool,
 }
 
 /// グラフの種類・見た目・データ範囲（`Edit::AddChart`・`Edit::SetChart` の入力。AC-020）。
@@ -63,6 +65,8 @@ pub struct ChartSpec {
     pub title: Option<String>,
     /// 凡例を出すか（出すときは右）。
     pub legend: bool,
+    /// 値の軸の目盛り線を出すか。円では常に false（軸が無い）。
+    pub gridlines: bool,
     /// 横軸（下の軸）のタイトル。円では書かない。
     pub x_title: Option<String>,
     /// 縦軸（左の軸）のタイトル。円では書かない。
@@ -258,6 +262,7 @@ impl Workbook {
                             kind: chart.kind.clone(),
                             title: chart.title.clone(),
                             legend: chart.show_legend,
+                            gridlines: read.gridlines,
                             x_title: read.titles.0.clone(),
                             y_title: read.titles.1.clone(),
                             colors: chart.series.iter().map(|s| s.color).collect(),
@@ -270,6 +275,7 @@ impl Workbook {
                             anchor: *anchor,
                             part: part.clone(),
                             content: read.content,
+                            gridlines: read.gridlines,
                         },
                         refs: read.refs,
                         spec,
@@ -365,6 +371,7 @@ struct PartRead {
     refs: Vec<SeriesRefs>,
     /// 軸のタイトル（横, 縦）。描けるグラフだけ読む。
     titles: (Option<String>, Option<String>),
+    gridlines: bool,
 }
 
 impl PartRead {
@@ -373,22 +380,28 @@ impl PartRead {
             content: ChartContent::Broken,
             refs: Vec::new(),
             titles: (None, None),
+            gridlines: false,
         }
     }
 
     fn read(pkg: &Package, part: &str) -> Self {
         let (content, refs) = chart_content(pkg, part);
-        let titles = match content {
-            ChartContent::Chart(_) => pkg
-                .read_xml_part(part)
-                .map(|x| crate::chart_save::axis_titles(&x))
-                .unwrap_or_default(),
-            _ => (None, None),
+        let xml = match content {
+            ChartContent::Chart(_) => pkg.read_xml_part(part).ok(),
+            _ => None,
         };
+        let titles = xml
+            .as_deref()
+            .map(crate::chart_save::axis_titles)
+            .unwrap_or_default();
+        let gridlines = xml
+            .as_deref()
+            .is_some_and(crate::chart_save::value_gridlines);
         PartRead {
             content,
             refs,
             titles,
+            gridlines,
         }
     }
 
@@ -660,6 +673,7 @@ mod tests {
                 x: s("abcde"),
             }],
             titles: (s("x"), s("yy")),
+            gridlines: true,
         };
         // 256 + 参照 (2+3+4+5+64) + 題 1 + 分類 (2+24) + 系列 (1+64+16*3) + 軸の題 1+2
         assert_eq!(read.weight(), 256 + 78 + 1 + 26 + 113 + 1 + 2);

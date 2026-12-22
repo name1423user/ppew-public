@@ -45,6 +45,7 @@ pub(super) enum Menu {
     Rows,
     CellFill,
     Layout,
+    SlideSize,
     /// 「動き」の欄の「効果を足す」。
     Effect,
 }

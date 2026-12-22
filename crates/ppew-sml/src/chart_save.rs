@@ -287,6 +287,36 @@ pub(crate) fn axis_titles(xml: &[u8]) -> (Option<String>, Option<String>) {
     if stack.is_empty() { out } else { (None, None) }
 }
 
+/// 値の軸（plotArea の直下の `valAx`）のどれかに目盛り線があるか。`axis_titles` と同じく流し読みする。
+pub(crate) fn value_gridlines(xml: &[u8]) -> bool {
+    let mut r = Reader::from_reader(xml);
+    let mut buf = Vec::new();
+    let mut stack: Vec<Vec<u8>> = Vec::new();
+    while let Ok(ev) = r.read_event_into(&mut buf) {
+        let (e, open) = match &ev {
+            Event::Start(e) => (e, true),
+            Event::Empty(e) => (e, false),
+            Event::End(_) => {
+                stack.pop();
+                continue;
+            }
+            Event::Eof => break,
+            _ => continue,
+        };
+        let name = e.local_name().as_ref().to_vec();
+        if name == b"majorGridlines"
+            && matches!(stack.as_slice(), [.., p, a] if p == b"plotArea" && a == b"valAx")
+        {
+            return true;
+        }
+        if open {
+            stack.push(name);
+        }
+        buf.clear();
+    }
+    false
+}
+
 /// 書き換え（範囲 → 新しい中身。空の範囲は差し込み）を後ろから当てる。同じ位置の差し込みは足した順。
 pub(crate) fn splice(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> String {
     edits.reverse();
@@ -856,8 +886,21 @@ fn patch_chart(
             }
         }
     }
+    let scatter = now.kind == ChartKind::Scatter;
     for ax in axes(&els, plot) {
         let h = horizontal(&els, ax);
+        // 目盛り線はタイトルより先に足す（同じ位置の差し込みは足した順。CT_ValAx の並び）
+        if was.gridlines != now.gridlines && ax.name() == "valAx" {
+            match child(&els, ax, "majorGridlines") {
+                Some(g) if !now.gridlines => edits.push((g.span.clone(), String::new())),
+                // 散布図は両方の軸が valAx なので、足すのは縦の軸だけ
+                None if now.gridlines && !(scatter && h) => {
+                    let at = child(&els, ax, "axPos").map_or(ax.inner.start, |e| e.span.end);
+                    edits.push((at..at, format!("<{p}majorGridlines/>")));
+                }
+                _ => {}
+            }
+        }
         let (a, b) = if h {
             (&was.x_title, &now.x_title)
         } else {
@@ -1079,6 +1122,7 @@ fn group_xml(p: &str, spec: &ChartSpec, chart: &Chart, refs: &[SeriesRefs]) -> S
 fn axes_xml(p: &str, spec: &ChartSpec) -> String {
     let title = |t: &Option<String>| t.as_deref().map(|t| title_xml(p, t)).unwrap_or_default();
     let (xt, yt) = (title(&spec.x_title), title(&spec.y_title));
+    let lines = spec.gridlines;
     let head = |id: u32, pos: &str| {
         format!(
             "<{p}axId val=\"{id}\"/><{p}scaling><{p}orientation val=\"minMax\"/></{p}scaling><{p}delete val=\"0\"/><{p}axPos val=\"{pos}\"/>"
@@ -1113,17 +1157,17 @@ fn axes_xml(p: &str, spec: &ChartSpec) -> String {
         ChartKind::Scatter => format!(
             "{}{}",
             val(AX1, "b", AX2, &xt, false, "midCat"),
-            val(AX2, "l", AX1, &yt, true, "midCat")
+            val(AX2, "l", AX1, &yt, lines, "midCat")
         ),
         ChartKind::BarHorizontal => format!(
             "{}{}",
             cat(AX1, "l", AX2, &yt),
-            val(AX2, "b", AX1, &xt, true, "between")
+            val(AX2, "b", AX1, &xt, lines, "between")
         ),
         _ => format!(
             "{}{}",
             cat(AX1, "b", AX2, &xt),
-            val(AX2, "l", AX1, &yt, true, "between")
+            val(AX2, "l", AX1, &yt, lines, "between")
         ),
     }
 }
@@ -1477,6 +1521,7 @@ mod tests {
             kind,
             title: None,
             legend: false,
+            gridlines: false,
             x_title: None,
             y_title: None,
             colors: Vec::new(),
@@ -1495,6 +1540,7 @@ mod tests {
                 },
                 part: String::new(),
                 content: ChartContent::Broken,
+                gridlines: false,
             },
             refs: vec![SeriesRefs {
                 val: Some("Sheet1!$B$2:$B$3".into()),

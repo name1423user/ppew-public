@@ -326,6 +326,41 @@ fn double_click_edits_text_and_typing_goes_in() {
     assert_eq!((last.text.as_str(), last.props.italic), ("漢字", true));
 }
 
+#[test]
+fn slide_size_from_the_side_panel_and_the_palette() {
+    use ppew_slides::slide_ops::SLIDE_SIZES;
+    let mut app = App::new("slide-size");
+    let size = |app: &App| app.doc(|d| d.presentation.slide_size);
+    let (before, old) = (app.rect(1), size(&app));
+    assert_eq!(old, SLIDE_SIZES[1].1);
+    // 何も選んでいないときの右の欄。
+    app.update(|v, _, cx| {
+        v.panels.open(ppew_slides::ui::layout::SideTab::Format);
+        cx.notify();
+    });
+    app.settle();
+    app.press("slide-size");
+    app.press("slide-size-0");
+    assert_eq!(size(&app), SLIDE_SIZES[0].1);
+    assert_eq!(app.rect(1).x.0, before.x.0 + 1_524_000, "中央に寄る");
+    app.at(0, 0); // 紙も新しい形で描き直っている
+    app.doc(|d| {
+        let slides = 0..d.slides.len();
+        let widths = slides.map(|i| d.prepared(i).expect("配置がまだ").list.size.width);
+        assert!(widths.into_iter().all(|w| w == 960.));
+    });
+    app.keys("secondary-z");
+    assert_eq!((size(&app), app.rect(1)), (old, before));
+    // ⌘K から変えて、保存して開き直す。
+    app.update(|v, w, cx| {
+        v.run_command(ppew_slides::command_palette::Command::SlideSize(2), w, cx)
+    });
+    app.settle();
+    assert!(app.doc(|d| d.autosave.dirty()));
+    assert!(app.cx.simulate_close());
+    assert_eq!(load(&app.path).slide_size, SLIDE_SIZES[2].1);
+}
+
 /// 1x1 の PNG。
 const PNG: &[u8] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -608,4 +643,108 @@ fn start_screen_shows_why_a_new_file_could_not_be_made() {
     win.cx.simulate_new_path_selection(move |_| Some(bad));
     win.settle();
     assert!(win.shown("notice-close"));
+}
+
+fn chart_flags(path: &Path) -> (bool, bool) {
+    let pres = load(path);
+    let chart = pres.slides[0]
+        .shapes
+        .iter()
+        .find_map(|s| match &s.kind {
+            ShapeKind::Chart(c) => c.chart.as_ref(),
+            _ => None,
+        })
+        .unwrap();
+    (chart.show_legend, !chart.hide_gridlines)
+}
+
+/// 凡例・目盛線の切り替え: 新しいグラフも、開き直した元からあるグラフも保存に残り、元に戻せる。
+#[test]
+fn chart_legend_and_gridlines_toggle_and_survive_reopening() {
+    let mut app = App::new("chart-options");
+    app.press("tb-insert");
+    app.press("in-chart-0");
+    app.keys("secondary-s");
+    assert_eq!(chart_flags(&app.path), (true, true));
+    let path = app.path.clone();
+    drop(app);
+    let mut win = window(Some(path.clone()));
+    win.update(|_, w, _| w.refresh());
+    let mut app = App { win, path };
+    let index = app.shapes() - 1;
+    app.update(|v, _, cx| {
+        v.set_chart_options(index, false, false, cx);
+    });
+    app.keys("secondary-s");
+    assert_eq!(chart_flags(&app.path), (false, false));
+    app.keys("secondary-z");
+    app.keys("secondary-s");
+    assert_eq!(chart_flags(&app.path), (true, true));
+    // 右パネルのボタンから。
+    app.update(|v, _, cx| v.show_tab(ppew_slides::ui::layout::SideTab::Format, cx));
+    app.update(|v, _, cx| match &mut v.phase {
+        Phase::Ready(d) => {
+            d.selection.shapes = vec![index];
+            cx.notify();
+        }
+        _ => panic!("資料が開いていない"),
+    });
+    app.press("chart-legend-0");
+    app.press("chart-grid-lines-0");
+    app.keys("secondary-s");
+    assert_eq!(chart_flags(&app.path), (false, false));
+}
+
+#[test]
+fn transition_to_all_slides_undoes_at_once() {
+    let mut app = App::new("transition-all");
+    let kinds = |app: &App| {
+        app.doc(|d| {
+            let s = d.presentation.slides.iter();
+            s.map(|s| s.transition.clone()).collect::<Vec<_>>()
+        })
+    };
+    app.update(|v, _, cx| {
+        v.set_transition(ppew_slides::inspector::TransitionChoice::Wipe, cx);
+    });
+    let before = kinds(&app);
+    assert!(before.len() > 1);
+    app.update(|v, _, cx| v.transition_to_all(cx));
+    let after = kinds(&app);
+    assert!(after.iter().all(|t| *t == before[0]));
+    app.keys("secondary-s");
+    let saved = load(&app.path);
+    assert!(saved.slides.iter().all(|s| s.transition == before[0]));
+    app.keys("secondary-z");
+    assert_eq!(kinds(&app), before);
+}
+
+/// 画面の操作で足したコメントが、保存して開き直しても残る。
+#[test]
+fn comment_added_on_screen_survives_reopening() {
+    let mut app = App::new("comment");
+    let before = load(&app.path).slides[0].comments.len();
+    app.update(|v, window, cx| {
+        v.run_command(
+            ppew_slides::command_palette::Command::AddComment,
+            window,
+            cx,
+        )
+    });
+    app.settle();
+    app.typ("check");
+    app.keys("enter");
+    // 作者名が未設定なら聞かれる。
+    if app.read(|v| v.line.is_some()) {
+        app.typ("tester");
+        app.keys("enter");
+    }
+    assert_eq!(
+        app.doc(|d| d.presentation.slides[0].comments.len()),
+        before + 1
+    );
+    app.keys("secondary-s");
+    assert_eq!(app.read(|v| v.notice.clone().filter(|n| n.1)), None);
+    let saved = load(&app.path);
+    assert_eq!(saved.slides[0].comments.len(), before + 1);
 }

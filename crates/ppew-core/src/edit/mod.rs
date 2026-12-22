@@ -11,8 +11,8 @@ use std::fmt;
 use std::ops::Range;
 
 use crate::model::{
-    AnimationStep, Comment, CommentReply, Fill, Paragraph, Presentation, Run, Shape, ShapeKind,
-    Slide, SourceRef, Table, TextBody, Transform, Transition,
+    AnimationStep, Comment, CommentReply, Emu, Fill, Paragraph, Presentation, Run, Shape,
+    ShapeKind, Slide, SourceRef, Table, TextBody, Transform, Transition,
 };
 
 fn collect_shape_ids(shapes: &[Shape], out: &mut std::collections::HashSet<u32>) {
@@ -24,8 +24,10 @@ fn collect_shape_ids(shapes: &[Shape], out: &mut std::collections::HashSet<u32>)
     }
 }
 
+mod slide_size;
 mod table_edit;
 mod text_edit;
+pub use slide_size::*;
 pub use table_edit::*;
 pub use text_edit::*;
 
@@ -137,6 +139,12 @@ pub enum Op {
         index: usize,
         value: Option<f64>,
     },
+    /// グラフの凡例の有無と目盛線の有無（逆操作は元の2つ）。
+    SetChartOptions {
+        shape: ShapeAddr,
+        show_legend: bool,
+        hide_gridlines: bool,
+    },
     /// 散布図の x の値を1つ変える（M3-T07）。保存は `SetChartValue` と同じく部品の比べ直しで書き換える。
     SetChartXValue {
         shape: ShapeAddr,
@@ -156,6 +164,14 @@ pub enum Op {
     MoveSlide {
         from: usize,
         to: usize,
+    },
+    /// 資料のスライドの大きさ。中身は [`resize_slides`] で新しい大きさに合わせる（D-164）。
+    SetSlideSize {
+        size: (Emu, Emu),
+    },
+    /// 資料を丸ごと置き換える（`SetSlideSize` の逆操作。丸めで元の位置がずれないように）。
+    ReplacePresentation {
+        new: Box<Presentation>,
     },
     /// スライドの背景（`None` は背景なし＝白）。
     SetSlideBackground {
@@ -236,6 +252,8 @@ pub enum Change {
     Chart { part: String },
     /// スライドの並び・枚数（`presentation.xml`）。
     SlideList,
+    /// スライドの大きさ（全部のスライド・レイアウト・マスターと `presentation.xml`）。
+    SlideSize,
     /// スライド自体の設定（背景・レイアウトとの関係・画面切り替え）。
     Slide { slide_part: String },
     /// スライドのノート（`slide_part` はスライドの部品名。新しいスライドでは空）。
@@ -257,6 +275,8 @@ pub enum EditError {
     BadOffset,
     /// 従来の形式で読んだコメント（表示のみ。D-024）。
     CommentLocked,
+    /// スライドの大きさが OOXML の範囲の外。
+    BadSlideSize,
 }
 
 impl fmt::Display for EditError {
@@ -268,6 +288,7 @@ impl fmt::Display for EditError {
             Self::WrongTarget => "対象が見つかりません",
             Self::BadOffset => "文字の位置が正しくありません",
             Self::CommentLocked => "古い形式のコメントは編集できません",
+            Self::BadSlideSize => "スライドの幅と高さは 2.54〜142.24 cm にしてください",
         };
         write!(f, "編集できません（理由: {why}）")
     }
@@ -396,6 +417,26 @@ pub fn apply(pres: &mut Presentation, op: Op, changes: &mut Vec<Change>) -> Resu
                 new: Box::new(old),
             })
         }
+        Op::SetChartOptions {
+            shape,
+            show_legend,
+            hide_gridlines,
+        } => {
+            let (_, s) = shape_mut(pres, &shape)?;
+            let ShapeKind::Chart(c) = &mut s.kind else {
+                return Err(EditError::WrongTarget);
+            };
+            let chart = c.chart.as_mut().ok_or(EditError::WrongTarget)?;
+            let inverse = Op::SetChartOptions {
+                shape,
+                show_legend: std::mem::replace(&mut chart.show_legend, show_legend),
+                hide_gridlines: std::mem::replace(&mut chart.hide_gridlines, hide_gridlines),
+            };
+            changes.push(Change::Chart {
+                part: c.part.clone(),
+            });
+            Ok(inverse)
+        }
         Op::SetChartValue {
             shape,
             series,
@@ -452,6 +493,20 @@ pub fn apply(pres: &mut Presentation, op: Op, changes: &mut Vec<Change>) -> Resu
             pres.slides.insert(to, s);
             changes.push(Change::SlideList);
             Ok(Op::MoveSlide { from: to, to: from })
+        }
+        Op::SetSlideSize { size } => {
+            if !slide_size::valid(size) {
+                return Err(EditError::BadSlideSize);
+            }
+            let old = Box::new(pres.clone());
+            resize_slides(pres, size);
+            changes.push(Change::SlideSize);
+            Ok(Op::ReplacePresentation { new: old })
+        }
+        Op::ReplacePresentation { mut new } => {
+            std::mem::swap(pres, &mut new);
+            changes.push(Change::SlideSize);
+            Ok(Op::ReplacePresentation { new })
         }
         Op::SetSlideBackground { index, fill } => {
             let slide = pres
@@ -1127,6 +1182,8 @@ mod tests {
                 Shape {
                     id: 4,
                     kind: ShapeKind::Table(Table {
+                        band_row: false,
+                        first_row: false,
                         column_widths: vec![Emu(100)],
                         column_sources: vec![],
                         rows: vec![TableRow {

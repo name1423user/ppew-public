@@ -203,6 +203,7 @@ fn build(
     }
     Ok(Presentation {
         slide_size: (master_to_emu(w), master_to_emu(h)),
+        prev_sizes: Vec::new(),
         slides,
         fonts_used: loader.fonts.into_inner(),
         // .ppt はレイアウトを読まない（スライドの `layout` も `None`）
@@ -596,6 +597,7 @@ impl Loader<'_> {
                     (i64::from(v) * 100_000 / 65_536) as i32
                 };
                 ShapeKind::Picture(Picture {
+                    descr: String::new(),
                     image,
                     crop: [c(0x0102), c(0x0100), c(0x0103), c(0x0101)],
                     shadow: None,
@@ -750,6 +752,7 @@ fn line(raw: &RawShape, scheme: &[Color; 8], default_on: bool) -> Option<Line> {
         .map_or(Some(Color::BLACK), |&v| color(v, scheme))?;
     let width = raw.props.get(&0x01CB).map_or(9525, |&v| i64::from(v));
     Some(Line {
+        dash: Default::default(),
         color: c,
         width: Emu(width),
     })

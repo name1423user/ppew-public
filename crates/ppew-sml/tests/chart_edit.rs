@@ -98,6 +98,7 @@ mod chart_edit_roundtrip {
             kind: ChartKind::Bar,
             title: Some("売上と費用".into()),
             legend: true,
+            gridlines: true,
             x_title: None,
             y_title: Some("金額".into()),
             colors: vec![rgb(0x4472C4), rgb(0xED7D31)],
@@ -230,7 +231,7 @@ mod chart_edit_roundtrip {
             let mut want = spec.clone();
             if kind == ChartKind::Pie {
                 // 円には軸が無いので軸のタイトルは持たない
-                (want.x_title, want.y_title) = (None, None);
+                (want.x_title, want.y_title, want.gridlines) = (None, None, false);
             }
             assert_eq!(wb.chart_spec(0, 0), Some(want.clone()), "{kind:?}");
             assert_eq!(again.chart_spec(0, 0), Some(want), "{kind:?}");
@@ -249,6 +250,44 @@ mod chart_edit_roundtrip {
                 assert_eq!(a.categories, vec!["Q1", "Q2"]);
             }
         }
+    }
+
+    #[test]
+    fn gridlines_toggle_patches_only_the_element_and_reopens() {
+        let (b, mut wb) = open();
+        let mut spec = bar_spec();
+        spec.gridlines = false;
+        let set = |wb: &mut Workbook, spec: &ChartSpec| {
+            wb.apply(Edit::SetChart {
+                sheet: 0,
+                index: 0,
+                spec: spec.clone(),
+            })
+            .expect("変更");
+        };
+        set(&mut wb, &spec);
+        assert!(!wb.charts(0)[0].gridlines);
+        let saved = save_xlsx_preserving(&b, &wb).expect("保存");
+        same_except(&b, &saved, &["xl/charts/chart1.xml"]);
+        let orig = text(&entries(&b), "xl/charts/chart1.xml");
+        assert_eq!(
+            text(&entries(&saved), "xl/charts/chart1.xml"),
+            orig.replace("<c:majorGridlines/>", "")
+        );
+        let mut again = open_xlsx_bytes(&saved).expect("開き直す");
+        assert_eq!(again.chart_spec(0, 0), Some(spec.clone()));
+        assert!(!again.charts(0)[0].gridlines);
+        // 出し直すと元の位置（axPos の後・title の前）に戻る
+        spec.gridlines = true;
+        set(&mut again, &spec);
+        let back = save_xlsx_preserving(&saved, &again).expect("保存");
+        assert_eq!(text(&entries(&back), "xl/charts/chart1.xml"), orig);
+        // 種類を変えて作り直しても、消した指定は残る
+        spec.gridlines = false;
+        spec.kind = ChartKind::Line;
+        set(&mut again, &spec);
+        let line = save_xlsx_preserving(&saved, &again).expect("保存");
+        assert!(!text(&entries(&line), "xl/charts/chart1.xml").contains("majorGridlines"));
     }
 
     #[test]
@@ -396,7 +435,7 @@ mod chart_edit_roundtrip {
         })
         .expect("作る");
         assert_eq!(wb.chart_anchors(1), vec![anchor]);
-        (spec.colors, spec.y_title) = (vec![None], None);
+        (spec.colors, spec.y_title, spec.gridlines) = (vec![None], None, false);
         assert_eq!(wb.chart_spec(1, 0), Some(spec));
         let ChartContent::Chart(c) = &wb.charts(1)[0].content else {
             panic!("描けない");

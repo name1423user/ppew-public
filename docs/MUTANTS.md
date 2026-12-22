@@ -197,3 +197,4 @@
 | crates/ppew-wml/src/save/comments.rs | `save_comments`（`range: o.range`） | equivalent | 読み込んだコメントの範囲を動かす操作が無い |
 | crates/ppew-wml/src/save/comments.rs | `save_comments`（消したコメントを探す `c.source == o.source && c.id == o.id`） | equivalent | 残すコメントは両方が一致し、同じ id はまとめて消える |
 | crates/ppew-wml/src/save/comments.rs | `save_comments`（`None if !new.is_empty()`） | equivalent | 部品が無ければ元のコメントも無く、新しいコメントが無ければ手前の一致で戻る |
+| crates/ppew-sheets/src/clean_ui.rs | `check_box`・`clean_button`・`clean_section`・`clean_item` | untested | GPUI の要素とクリックの配線。選び方・直し方は `clean_ui_*` と window_tests の `clean_data_*` で |

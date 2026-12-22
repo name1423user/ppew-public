@@ -1,6 +1,6 @@
 //! テーマ・色・塗り・線の解決（DrawingML）。
 
-use ppew_core::model::{Color, Emu, Fill, Image, Line, Shadow};
+use ppew_core::model::{Color, Dash, Emu, Fill, Image, Line, Shadow};
 
 use crate::xml::Element;
 
@@ -191,12 +191,27 @@ impl ColorCtx<'_> {
         match fill {
             Some(None) => Some(None),
             Some(Some(color)) => Some(Some(Line {
+                dash: dash_of(ln).unwrap_or_default(),
                 color,
                 width: width.unwrap_or(Emu(12_700)),
             })),
             None => None,
         }
     }
+}
+
+/// `a:ln` の線種。指定が無ければ `None`。`custDash` は破線として扱う（元の XML は残る）。
+pub fn dash_of(ln: &Element) -> Option<Dash> {
+    if ln.child("a:custDash").is_some() {
+        return Some(Dash::Dash);
+    }
+    Some(match ln.child("a:prstDash")?.attr("val")? {
+        "dot" | "sysDot" => Dash::Dot,
+        "dash" | "sysDash" => Dash::Dash,
+        "lgDash" => Dash::LongDash,
+        "dashDot" | "sysDashDot" | "lgDashDot" | "lgDashDotDot" | "sysDashDotDot" => Dash::DashDot,
+        _ => Dash::Solid,
+    })
 }
 
 fn is_color(name: &str) -> bool {
@@ -416,6 +431,7 @@ mod tests {
         assert_eq!(
             cc.line(&ln, None),
             Some(Some(Line {
+                dash: Default::default(),
                 color: Color::rgb(0x77, 0x88, 0x99),
                 width: Emu(25_400),
             }))

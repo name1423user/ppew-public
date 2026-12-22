@@ -3,7 +3,9 @@
 
 use std::ops::Range;
 
-use ppew_core::display_list::DisplayList;
+use ppew_core::display_list::{
+    Affine, DisplayItem, DisplayList, FontId, Paint, Path, PathEl, Point,
+};
 use ppew_core::layout::{FontSystem, layout_slide};
 use ppew_core::model::{
     Align, Color, Emu, Fill, Geometry, Paragraph, Rect, Run, RunProps, Shape, ShapeKind, Slide,
@@ -11,9 +13,11 @@ use ppew_core::model::{
 };
 use ppew_core::pdf::{PdfError, render_pdf};
 
+use crate::chart_render::{Body, ChartView, build_view, charts_extent, content_rect};
 use crate::grid::{Axis, CellSource, CellStyle};
 use crate::render_format::{
-    Align as RAlign, Merge, cell_extent, is_merge_hidden, overflow_cols, resolve_align,
+    Align as RAlign, Merge, cell_extent, data_bar_span, is_merge_hidden, overflow_cols,
+    resolve_align,
 };
 
 /// 画面の 1px = 印刷の 0.75pt（96dpi → 72dpi）。
@@ -440,7 +444,7 @@ fn page_shapes(
         if !rows.contains(&r) || !cols.contains(&c) || is_merge_hidden(src.merge_at(r, c), r, c) {
             continue;
         }
-        let (st, text) = (src.style(r, c), src.value(r, c));
+        let (st, mut text) = (src.style(r, c), src.value(r, c));
         if text.is_empty() && st == CellStyle::default() {
             continue;
         }
@@ -448,6 +452,10 @@ fn page_shapes(
         // 高さ 0 の行・幅 0 の列（非表示）のセルは Excel と同じく印刷しない（結合は全体の大きさで見る）。
         if cw <= 0.0 || ch <= 0.0 {
             continue;
+        }
+        // データバーの「値を出さない」
+        if st.data_bar.is_some_and(|b| !b.show_value) {
+            text.clear();
         }
         let mut w = cw;
         if !text.is_empty() {
@@ -465,7 +473,22 @@ fn page_shapes(
         }
         let (x, y) = (x_of(c), y_of(r));
         let body = (!text.is_empty()).then(|| text_body(&text, &st, k));
-        shapes.push(rect_shape((x, y, w * kp, ch * kp), st.bg.map(color), body));
+        let cell = (x, y, w * kp, ch * kp);
+        match &st.data_bar {
+            // 塗り → バー → 文字の順に重ねる
+            Some(bar) => {
+                shapes.push(rect_shape(cell, st.bg.map(color), None));
+                let (bx, bw, ink) = data_bar_span(bar, cw);
+                if bw > 0.0 {
+                    let area = (x + bx * kp, y + kp, bw * kp, (ch - 2.0) * kp);
+                    shapes.push(rect_shape(area, Some(color(ink)), None));
+                }
+                if body.is_some() {
+                    shapes.push(rect_shape(cell, None, body));
+                }
+            }
+            None => shapes.push(rect_shape(cell, st.bg.map(color), body)),
+        }
         let (cw, ch) = (cw * kp, ch * kp);
         let b = st.borders;
         for (side, horizontal, bx, by, len) in [
@@ -489,12 +512,103 @@ fn page_shapes(
     shapes
 }
 
-/// シートを印刷設定どおりに割って PDF のバイト列にする。印刷範囲が空なら `PdfError::NoPages`。
+/// グラフ無しの書き出し（テスト用。画面からは `PdfJob` が `export_with_charts` を呼ぶ）。
+#[cfg(test)]
 pub fn export_sheet_pdf(
     src: &dyn CellSource,
     setup: &PrintSetup,
     fonts: &mut FontSystem,
 ) -> Result<Vec<u8>, PdfError> {
+    export_with_charts(src, setup, &[], fonts)
+}
+
+/// 印刷範囲の指定が無ければ、使用範囲をグラフの終わりまで延ばす（Excel と同じ）。
+fn with_chart_range(src: &dyn CellSource, setup: &PrintSetup, charts: &[ChartView]) -> PrintSetup {
+    let mut s = setup.clone();
+    if s.range.is_none() && !charts.is_empty() {
+        let anchors: Vec<_> = charts.iter().map(|c| c.anchor).collect();
+        let (er, ec) = charts_extent(&anchors, src.col_axis(), src.row_axis());
+        let (ur, uc) = src.used();
+        let (r, c) = (ur.max(er).min(src.rows()), uc.max(ec).min(src.cols()));
+        if r > 0 && c > 0 {
+            s.range = Some(Merge {
+                r0: 0,
+                c0: 0,
+                r1: r - 1,
+                c1: c - 1,
+            });
+        }
+    }
+    s
+}
+
+fn rect_path(x0: f32, y0: f32, x1: f32, y1: f32) -> Path {
+    let at = |x, y| Point { x, y };
+    Path(vec![
+        PathEl::MoveTo(at(x0, y0)),
+        PathEl::LineTo(at(x1, y0)),
+        PathEl::LineTo(at(x1, y1)),
+        PathEl::LineTo(at(x0, y1)),
+        PathEl::Close,
+    ])
+}
+
+/// ページに掛かるグラフをセルの上に白地で重ねる。ページをまたぐグラフは切り分ける。
+fn draw_charts(
+    list: &mut DisplayList,
+    src: &dyn CellSource,
+    (rows, cols): (&Range<usize>, &Range<usize>),
+    charts: &[ChartView],
+    setup: &PrintSetup,
+    k: f32,
+) {
+    let (ca, ra) = (src.col_axis(), src.row_axis());
+    let m = setup.margins_pt();
+    let kp = k * PX_PT;
+    let right = m.left + (ca.start(cols.end) - ca.start(cols.start)) * kp;
+    let bottom = m.top + (ra.start(rows.end) - ra.start(rows.start)) * kp;
+    for chart in charts {
+        let Body::List(body) = &chart.body else {
+            continue;
+        };
+        let r = content_rect(&chart.anchor, ca, ra);
+        let x = m.left + (r.x - ca.start(cols.start)) * kp;
+        let y = m.top + (r.y - ra.start(rows.start)) * kp;
+        let (w, h) = (r.w * kp, r.h * kp);
+        if x >= right || y >= bottom || x + w <= m.left || y + h <= m.top {
+            continue;
+        }
+        let base = list.fonts.len() as u32;
+        list.fonts.extend(body.fonts.iter().cloned());
+        list.items.push(DisplayItem::PushClip(rect_path(
+            m.left, m.top, right, bottom,
+        )));
+        list.items.push(DisplayItem::Fill {
+            path: rect_path(x, y, x + w, y + h),
+            paint: Paint::Solid(Color::rgb(0xFF, 0xFF, 0xFF)),
+        });
+        list.items
+            .push(DisplayItem::PushTransform(Affine([k, 0.0, 0.0, k, x, y])));
+        for item in &body.items {
+            let mut item = item.clone();
+            if let DisplayItem::Glyphs { font, .. } = &mut item {
+                *font = FontId(font.0 + base);
+            }
+            list.items.push(item);
+        }
+        list.items.extend([DisplayItem::Pop, DisplayItem::Pop]);
+    }
+}
+
+/// シートを印刷設定どおりに割って PDF のバイト列にする。印刷範囲が空なら `PdfError::NoPages`。
+/// グラフはセルの上に重ねる。描けないグラフ（未対応・壊れた）は出さない。
+pub fn export_with_charts(
+    src: &dyn CellSource,
+    setup: &PrintSetup,
+    charts: &[ChartView],
+    fonts: &mut FontSystem,
+) -> Result<Vec<u8>, PdfError> {
+    let setup = &with_chart_range(src, setup, charts);
     let (k, pages) = plan(src, setup)?;
     let by_page = cells_by_page(src, &pages, MAX_PDF_CELLS)?;
     let (pw, ph) = setup.page_pt();
@@ -507,7 +621,9 @@ pub fn export_sheet_pdf(
                 shapes: page_shapes(src, (r, c), cells, setup, k),
                 ..Slide::default()
             };
-            layout_slide(&slide, size, fonts)
+            let mut list = layout_slide(&slide, size, fonts);
+            draw_charts(&mut list, src, (r, c), charts, setup, k);
+            list
         })
         .collect();
     render_pdf(&lists)
@@ -618,7 +734,13 @@ impl PdfJob {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let mut fonts = FontSystem::new();
                         let g = crate::book::SheetGrid::from_sheet(wb, sheet, &mut fonts);
-                        export_sheet_pdf(&g, setup, &mut fonts).map_err(|e| error_text(&e))
+                        let charts: Vec<ChartView> = wb
+                            .charts(sheet)
+                            .into_iter()
+                            .map(|c| build_view(c, g.col_axis(), g.row_axis(), &mut fonts))
+                            .collect();
+                        export_with_charts(&g, setup, &charts, &mut fonts)
+                            .map_err(|e| error_text(&e))
                     }))
                     .unwrap_or_else(|_| Err(broken()))
                 },
@@ -956,6 +1078,30 @@ mod tests {
 
     /// 濃い塗りの上の白い文字も、ファイルの指定どおりに書き出す。
     #[test]
+    fn data_bar_is_drawn_and_value_can_be_hidden() {
+        let st = |show_value| CellStyle {
+            data_bar: Some(ppew_sml::DataBarFmt {
+                len: 0.5,
+                color: 0x638ec6,
+                negative_color: 0xff0000,
+                axis: 0.0,
+                show_value,
+            }),
+            ..CellStyle::default()
+        };
+        let src = Fix::new(vec![((0, 0), "7", st(true)), ((1, 0), "7", st(false))]);
+        let setup = PrintSetup::default();
+        let shapes = page_shapes(&src, (&(0..2), &(0..1)), &[(0, 0), (1, 0)], &setup, 1.0);
+        let has_text = |s: &Shape| matches!(&s.kind, ShapeKind::Geometry(g) if g.text.is_some());
+        // 値を出すセルは 塗り・バー・文字、出さないセルは 塗り・バー
+        assert_eq!(
+            shapes.iter().map(has_text).collect::<Vec<_>>(),
+            [false, false, true, false, false]
+        );
+        assert_eq!(rect_of(&shapes[1]).2.0, rect_of(&shapes[0]).2.0 / 2);
+    }
+
+    #[test]
     fn text_color_is_kept_as_specified() {
         let ink = |c| {
             let st = CellStyle {
@@ -1284,6 +1430,58 @@ mod tests {
         let missing = dir.join("no/such/dir.pdf");
         assert!(write_atomic(&missing, b"x").is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn charts_are_drawn_and_extend_the_print_range() {
+        use ppew_sml::{CellAnchor, ChartAnchor, ChartContent, SheetChart};
+        let at = |row, col| CellAnchor {
+            row,
+            col,
+            row_off: 0,
+            col_off: 0,
+        };
+        let src = DemoSource::new(30, 8);
+        let mut fonts = FontSystem::bundled_only();
+        let chart = SheetChart {
+            anchor: ChartAnchor::TwoCell {
+                from: at(2, 2),
+                to: at(12, 6),
+            },
+            part: String::new(),
+            content: ChartContent::Chart(ppew_core::model::Chart {
+                kind: ppew_core::model::ChartKind::Bar,
+                title: Some("CHARTTITLE".into()),
+                series: vec![ppew_core::model::ChartSeries {
+                    values: vec![Some(1.0), Some(3.0)],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            gridlines: true,
+        };
+        let views = vec![build_view(
+            chart,
+            src.col_axis(),
+            src.row_axis(),
+            &mut fonts,
+        )];
+        let s = PrintSetup::default();
+        assert_eq!(with_chart_range(&src, &s, &[]), s);
+        let bytes = export_with_charts(&src, &s, &views, &mut fonts).unwrap();
+        assert_ne!(bytes, export_sheet_pdf(&src, &s, &mut fonts).unwrap());
+        let p = std::env::temp_dir().join(format!("ppew-sheets-chart-{}.pdf", std::process::id()));
+        std::fs::write(&p, &bytes).unwrap();
+        let out = std::process::Command::new("pdftotext")
+            .args(["-enc", "UTF-8"])
+            .arg(&p)
+            .arg("-")
+            .output();
+        let _ = std::fs::remove_file(&p);
+        if let Ok(o) = out {
+            let t = String::from_utf8_lossy(&o.stdout);
+            assert!(t.contains("CHARTTITLE"), "{t}");
+        }
     }
 
     #[test]

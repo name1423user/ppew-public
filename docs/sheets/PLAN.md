@@ -187,6 +187,18 @@
 | 画面を先に（D-156） | 共通の部品 UI-1、このアプリの画面 UI-4、14案の画面 UI-6。ROADMAP 1章「★ 画面を先に作る」（MVP の残りより先） | 節目ごとに小さい番号 |
 | 使い勝手（D-155） | `docs/UX-IDEAS.md` の UX-01〜04（共通）と UX-07、UX-08、UX-09。順番は ROADMAP 1章「使い勝手の追加」。AC とタスクは着手時に足す | 節目ごとに小さい番号 |
 
+### UX-08-T01: データの掃除の中身（画面なし）
+- 対応: AC-036 / 依存: M3-T01
+- やること: `ppew-sml` の `clean.rs`（`Workbook::clean_scan`・`apply_clean`）。画面は別の手順。
+- 検証コマンド: `cargo test -p ppew-sml clean`
+
+### UX-07a: この数字はどこから（中身）
+- 対応: AC-037・AC-038・AC-039・AC-040。`crates/ppew-sml/src/explain.rs` の `Workbook::explain`。
+- 検証コマンド: `cargo test -p ppew-sml explain`
+- 残り: 画面（UX-07b。明るく残す表示・もとの数へ進む・使っている所の一覧）。
+
+---
+
 ## 対応表
 
 | AC / POC | タスク |
@@ -229,4 +241,5 @@
 | AC-033 | M5-T03 |
 | AC-034 | M2-T02 |
 | AC-035 | M3-T09 |
+| AC-036 | UX-08-T01 |
 | 基盤 | M0-T01, M0-T02 |

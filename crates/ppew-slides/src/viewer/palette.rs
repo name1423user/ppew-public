@@ -173,6 +173,7 @@ impl Viewer {
             Command::EditChart => self.edit_chart(cx),
             Command::Background(c) => self.set_background(c, cx),
             Command::SetLayout(i) => self.set_layout(i, cx),
+            Command::SlideSize(i) => self.set_slide_size(i, cx),
             Command::AnimationAdd(i) => self.add_animation_selected(i, cx),
             Command::AnimationDelete => self.delete_animation_selected(cx),
             Command::AnimationTweak(t) => self.tweak_animation_selected(t, cx),

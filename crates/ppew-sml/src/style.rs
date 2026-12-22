@@ -126,6 +126,8 @@ pub struct DataBarFmt {
     pub negative_color: u32,
     /// 0 の位置（セル幅に対する 0..1）。
     pub axis: f64,
+    /// 偽ならセルの値を出さない。
+    pub show_value: bool,
 }
 
 /// アイコンセットの 1 つ。`icon` は IronCalc の `Icon` の並び順の番号（0 = ArrowUp, 1 = ArrowRight, 2 = ArrowDown …）。
@@ -502,6 +504,7 @@ impl Workbook {
                 color: self.rgb(&d.positive_color).unwrap_or(0x638EC6),
                 negative_color: self.rgb(&d.negative_color).unwrap_or(0xFF0000),
                 axis: d.axis_position,
+                show_value: d.show_value,
             }),
             icon: ext.icon.map(|i| IconFmt {
                 icon: i.icon as u32,
