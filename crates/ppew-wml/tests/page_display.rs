@@ -455,3 +455,73 @@ fn loaded_docx_keeps_image_bytes() {
         (10.0, 10.0, &[7u8, 8, 9][..])
     );
 }
+
+#[test]
+fn footnotes_sit_at_the_page_bottom_and_endnotes_follow_the_body() {
+    use ppew_wml::edit::Pos;
+    use ppew_wml::model::{Footnote, NoteRef};
+    use ppew_wml::pagination::CaretMap;
+    use ppew_wml::revisions::RevisionView;
+    let mut d = doc(&["あい"]);
+    let note = |id, endnote, text: &str| Footnote {
+        id,
+        endnote,
+        blocks: doc(&[text]).body,
+        source: Default::default(),
+    };
+    d.footnotes = vec![note(1, false, "注"), note(2, true, "末")];
+    let Block::Paragraph(p) = &mut d.body[0] else {
+        panic!("paragraph")
+    };
+    let reference = |id, endnote| Run {
+        note_ref: Some(NoteRef { id, endnote }),
+        ..Default::default()
+    };
+    p.runs = vec![
+        Run {
+            text: "あ".into(),
+            ..Default::default()
+        },
+        reference(1, false),
+        Run {
+            text: "い".into(),
+            ..Default::default()
+        },
+        reference(2, true),
+    ];
+    let t = texts_at(&d);
+    let got: Vec<&str> = t.iter().map(|t| t.0.as_str()).collect();
+    // 番号、本文、文末脚注の段落、ページ下の脚注の順。
+    assert_eq!(got, ["1", "i", "あい", "i", "末", "1", "注"]);
+    let body = layout_body(&d);
+    let h = ppew_wml_line_height(&body);
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    // 本文の番号は「あ」の直後、後ろの「い」は番号の幅だけ右へ。
+    assert!(near(t[0].1, 82.0), "{}", t[0].1);
+    let laid = paginate_body(&body);
+    let dl = page_display(&body, &laid[0]);
+    let xs: Vec<f32> = dl
+        .items
+        .iter()
+        .find_map(|i| match i {
+            DisplayItem::Glyphs { text, glyphs, .. } if text == "あい" => {
+                Some(glyphs.iter().map(|g| g.x).collect())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(xs[1] > 10.0 && near(t[1].1, 72.0 + xs[1] + 10.0), "{xs:?}");
+    // 脚注は下余白の上端（841.9 - 72）にそろう。
+    let bottom = 841.9 - 72.0;
+    assert!(t[6].2 > bottom - h && t[6].2 < bottom, "{}", t[6].2);
+    // キャレットは描いた字と同じ所。
+    let map = CaretMap::new(&d, &body, &laid, RevisionView::Final);
+    let caret = map
+        .caret(Pos {
+            block: 0,
+            offset: 1,
+        })
+        .unwrap()
+        .1;
+    assert!(near(caret.x, 72.0 + xs[1]), "{}", caret.x);
+}

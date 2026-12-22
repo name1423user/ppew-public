@@ -12,13 +12,14 @@ use ppew_core::model::Color;
 
 use crate::model::{
     Align, Block as DocBlock, Document, HeaderFooterKind, HeaderFooterScope, Paragraph, Run,
-    Section, Table, Wrap,
+    Section, Table, VertAlign, Wrap,
 };
+use crate::notes::display_numbers;
 use crate::pagination::{
     Block, Fonts, GlyphLayout, LaidPage, LineGlyphs, Note, Page, ParaFormat, Placement,
     SectionFlow, bundled_font_data, figure_block, layout_glyphs, paginate_sections, parse_color,
 };
-use crate::revisions::{RevisionView, SegKind, view_runs};
+use crate::revisions::{RevisionView, SegKind, view_chars, view_runs};
 
 /// 用紙・余白・段組み（pt）。
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +70,8 @@ pub struct BodyLayout {
     /// `blocks` と同じ並び（足りない分は `None`）。表だけ、セルの配置。
     tables: Vec<Option<TableGlyphs>>,
     pictures: Vec<Picture>,
+    /// 本文の脚注・文末脚注の番号: （ブロック, 行, 行の原点からの x, 番号）。本文の文字には含めない。
+    note_marks: Vec<(usize, usize, f32, GlyphLayout)>,
     /// `glyphs` と同じ並び。下線か取り消し線のある段落だけ、本文のバイトごとの（下線, 取り消し線）。
     pub decorations: Vec<Option<Vec<(bool, bool)>>>,
     pub notes: Vec<Note>,
@@ -136,7 +139,6 @@ const CELL_PAD_PT: f32 = 5.4;
 const EMU_PER_PT: f32 = 12700.0;
 
 /// 本文を配置する。shortcut: 最初のセクションの用紙設定を全体に使う（段落とセクションの対応づけがモデルに無い）。
-/// 脚注の参照位置もモデルに無いので脚注は空。
 pub fn layout_body(doc: &Document) -> BodyLayout {
     layout_body_with(doc, doc.sections.first().is_some_and(|s| s.vertical))
 }
@@ -168,6 +170,9 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
     let mut labels = vec![];
     let mut tables = vec![];
     let mut pictures = vec![];
+    let (mut notes, mut note_glyphs, mut note_marks) = (vec![], vec![], vec![]);
+    let mut endnotes = vec![];
+    let mut numbers = display_numbers(doc).into_iter();
     for (b, number) in doc.body.iter().zip(crate::numbering::labels(doc)) {
         match b {
             DocBlock::Paragraph(p) => {
@@ -200,7 +205,46 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
                     }
                     list_label(&mut fonts, t, size, &mut fmt)
                 });
-                let l = layout_glyphs(&mut fonts, &runs, size, line_len, &fmt);
+                let mut l = layout_glyphs(&mut fonts, &runs, size, line_len, &fmt);
+                let mut offset = 0;
+                for r in &p.runs {
+                    offset += r.text.chars().count();
+                    let Some(nr) = r.note_ref else { continue };
+                    let Some((_, n)) = numbers.next() else { break };
+                    let number = if nr.endnote {
+                        crate::numbering::format("lowerRoman", n as u32)
+                    } else {
+                        n.to_string()
+                    };
+                    let byte = view_chars(p, view)
+                        .into_iter()
+                        .take_while(|c| c.2.is_none_or(|i| i < offset))
+                        .map(|c| c.0.len_utf8())
+                        .sum();
+                    let (line, x, mark) = note_mark(&mut fonts, &mut l, byte, &number, size);
+                    note_marks.push((blocks.len(), line, x, mark));
+                    let Some(note) = doc
+                        .footnotes
+                        .iter()
+                        .find(|f| f.id == nr.id && f.endnote == nr.endnote)
+                    else {
+                        continue;
+                    };
+                    let paras = note_paras(&mut fonts, doc, &note.blocks, &number, line_len);
+                    if nr.endnote {
+                        endnotes.extend(paras);
+                    } else if !vertical {
+                        // shortcut: 縦書きは脚注を描かない。
+                        for gl in paras {
+                            notes.push(Note {
+                                block: blocks.len(),
+                                line,
+                                height: gl.para.heights.iter().sum(),
+                            });
+                            note_glyphs.push(gl);
+                        }
+                    }
+                }
                 labels.resize(glyphs.len(), None);
                 labels.push(label);
                 decorations.resize(glyphs.len(), None);
@@ -269,6 +313,12 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
             DocBlock::Other(_) => {}
         }
     }
+    // 文末脚注は本文の後ろに段落として続ける。
+    for gl in endnotes {
+        blocks.push(Block::Para(gl.para.clone()));
+        glyphs.push(Some(gl));
+        marks.push(None);
+    }
     let hf_width = geo.width - geo.margins[1] - geo.margins[3];
     let first = doc.sections.first();
     let mut header_footers = vec![];
@@ -308,8 +358,9 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
         tables,
         pictures,
         decorations,
-        notes: vec![],
-        note_glyphs: vec![],
+        notes,
+        note_glyphs,
+        note_marks,
         vertical,
         title_pg: doc.sections.first().is_some_and(|s| s.title_pg),
         even_odd: doc.even_odd_headers,
@@ -321,6 +372,85 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
             .and_then(|s| s.footer_distance)
             .map_or(HF_DISTANCE_PT, |v| v as f32 / 20.0),
     }
+}
+
+/// 行 `byte` の位置に番号の幅だけ隙間を空け、（行, 行の原点からの x, 番号の配置）を返す。
+/// shortcut: 行は分け直さないので、詰まった行は番号の幅だけ右の余白にはみ出す。
+fn note_mark(
+    fonts: &mut Fonts,
+    gl: &mut GlyphLayout,
+    byte: usize,
+    number: &str,
+    size: f32,
+) -> (usize, f32, GlyphLayout) {
+    let run = Run {
+        text: number.into(),
+        vert_align: Some(VertAlign::Superscript),
+        ..Default::default()
+    };
+    let mark = layout_glyphs(fonts, &[run], size, f32::MAX, &ParaFormat::default());
+    let width: f32 = mark
+        .lines
+        .iter()
+        .flat_map(|l| &l.runs)
+        .flat_map(|r| &r.glyphs)
+        .map(|g| g.advance)
+        .sum();
+    // 直前の文字がある行（番号は前の語に付く）。
+    let line = gl
+        .para
+        .ranges
+        .iter()
+        .position(|r| r.contains(&byte.saturating_sub(1)))
+        .unwrap_or(0);
+    let mut at = gl.para.ranges.get(line).map_or(0, |r| r.start);
+    let (mut end, mut next) = (gl.para.fmt.first_line.max(0.0), None);
+    if line > 0 {
+        end = 0.0;
+    }
+    for r in gl.lines.get_mut(line).into_iter().flat_map(|l| &mut l.runs) {
+        for g in &mut r.glyphs {
+            if at + g.text_range.start < byte {
+                end = g.x + g.advance;
+            } else {
+                next.get_or_insert(g.x);
+                g.x += width;
+            }
+        }
+        at += r.text.len();
+    }
+    (line, next.unwrap_or(end), mark)
+}
+
+/// 脚注の段落。最初の段落の頭に番号を付ける。
+fn note_paras(
+    fonts: &mut Fonts,
+    doc: &Document,
+    blocks: &[DocBlock],
+    number: &str,
+    width: f32,
+) -> Vec<GlyphLayout> {
+    let paras = blocks.iter().filter_map(|b| match b {
+        DocBlock::Paragraph(p) => Some(p),
+        _ => None,
+    });
+    paras
+        .enumerate()
+        .map(|(i, p)| {
+            let mut runs = p.runs.clone();
+            if i == 0 {
+                runs.insert(
+                    0,
+                    Run {
+                        text: number.into(),
+                        vert_align: Some(VertAlign::Superscript),
+                        ..Default::default()
+                    },
+                );
+            }
+            layout_para(fonts, doc, p, &runs, width)
+        })
+        .collect()
 }
 
 struct Figure {
@@ -861,6 +991,12 @@ fn column_items(body: &BodyLayout, col: &Page, x0: f32, out: &mut Vec<DisplayIte
         for j in lines.clone() {
             if let Some(lg) = gl.lines.get(j) {
                 let x = x0 + gl.para.fmt.indent_left;
+                for (_, _, nx, mark) in body.note_marks.iter().filter(|m| (m.0, m.1) == (*block, j))
+                {
+                    if let Some(m) = mark.lines.first() {
+                        push_line(out, m, x + nx, line_top + lg.baseline - m.baseline);
+                    }
+                }
                 push_line(out, lg, x, line_top);
                 if let (Some(Some(deco)), Some(r)) =
                     (body.decorations.get(*block), gl.para.ranges.get(j))

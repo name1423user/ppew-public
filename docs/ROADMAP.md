@@ -235,7 +235,7 @@
 - [x] **WR-M2-12a**（AC-008・018）本文の箇条書き・番号の記号を画面と PDF に描く（`numbering::labels`。字下げの指定が無ければ段ごとに 36pt・ぶら下げ 18pt。番号の定義の字下げはモデルに無い）｜担当 render｜検証 `cargo test -p ppew-wml --test page_display`
 - [x] **WR-M2-12b**（AC-009）表の罫線と文字を描き、行の高さを中身から決める（読み込んだ表の列幅・結合はモデルに無いので行ごとに等分。表の中のキャレットは対象外）｜担当 render｜検証 `cargo test -p ppew-wml --test page_display`
 - [x] **WR-M2-12c**（AC-010・018）画像を画面と PDF に描く（`Document::media` に中身を持つ。行内・上下は流れの中、ほかは段落基準の位置に重ねる。表の中・ヘッダーフッター・縦書きは対象外）｜担当 render｜検証 `cargo test -p ppew-wml --test page_display`
-- [ ] **WR-M2-12d**（AC-017）脚注を配置に渡す｜担当 render
+- [x] **WR-M2-12d**（AC-017）脚注を配置に渡し、本文の番号を描く（脚注はページの下、文末脚注は本文の後ろ。表の中の参照は対象外）｜担当 render｜検証 `cargo test -p ppew-wml --test page_display`
 - [x] **WR-M2-13**（AC-011）ページ番号・総ページ数（`PAGE`・`NUMPAGES`）を本文とヘッダー・フッターに挿入する操作（`Editor::insert_field`・`insert_header_footer_field`。元に戻せて `w:fldSimple` で保存）。画面の配線と、ページごとの番号を描くのは別の手順｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test page_fields`
 
 #### M3 編集
