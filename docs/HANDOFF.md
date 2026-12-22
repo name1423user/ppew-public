@@ -2,18 +2,21 @@
 
 読む順: このファイル → `docs/ROADMAP.md` → `CLAUDE.md`。増えていく一覧（仮決め・待っていること・未決・既知の問題）は `docs/HANDOFF-LISTS.md`、手動確認待ちは `docs/PROGRESS.md`、古い記録は `docs/archive/`。
 
-最終更新: 2026-12-21 ／ PDF の版 1.6.8 ／ 必須は privacy・docs・macos（D-122。windows は止めてある）。
+最終更新: 2026-12-22 ／ 版 1.6.8（PDF 1.6.8） ／ 必須は privacy・docs・macos（D-122。windows は止めてある）。
 
 ## いまの位置
-- **PPEW PDF は自動で確かめられる部分が完了（D-138、版 1.6.8）。** 残りは後の段階（性能 AC-001/002/028/030、画面の目視、Windows、Acrobat）。一部合格3件（AC-016・017・023）は後で直す。
-- **Writer は M0〜M5 の大部分を実装済み（PR #246〜#259。engine・ui・保存・監査）。** 次は `docs/ROADMAP.md` の Writer 節の `[ ]` を順に進める。
-- **残りの Writer の手順:** ⏸ 手動（WR-M1-3 の Word の改ページ記録、WR-M3-3e1 の Noto Serif JP の同梱）、mutants の `*m`、fuzz（WR-M2-1b/1c）、性能（WR-M5-3a/b）、M5-4c・5 の判定、WR-M1-8c（bench）、WR-M2-9b（PDF のしおり）、WR-M3-3e2、道具バーの整理、フォントの色・サイズの画面。
-- 仮決めは `docs/HANDOFF-LISTS.md` と DECISIONS の D-142〜D-149（Writer の土台・依存・貼り付けと既定値・.rtf/.doc・.docm・入力上限・commentsExtended・変更履歴）。
-- mutants は2時間ごとの定期実行（D-129）。未処理の漏れ: pdfcore 印なし24件（run 50549490003）、4e9a の分は定期実行の結果を見て印を付ける。
-- 台帳 ruria-versions-registry の ppew は旧形式（README の表）。新形式への移行はるりあが後で（D-136）。
+- **PPEW PDF は自動で確かめられる部分が完了（D-138）。** 残りは後の段階（性能、画面の目視、Windows、Acrobat）と一部合格3件（AC-016・017・023）。
+- **Writer は M0〜M5 の大部分を実装済み。** 2026-12-22 に #268〜#307 をマージ（画面の配線・描画・往復保存・fuzz・再採点）。進行中の手順と途中のブランチは無い。
+- **UI は未完成。** 基本の操作は動くが、仕上げと表示の穴が残る。画面の作り直しは ⏸ WR-M3-14（るりあが後日。それまで着手しない）。
+- Writer の再採点は c75ccc4 時点: 合格15・一部13・見本待ち1・後の段階4。**#303・#306・#307 は数えていない**（AC-008〜011・017・022・026 の行を次の grader で照合）。
+- 次の候補（ROADMAP の `[ ]`）: WR-M2-15（番号を各ページで計算）・M2-14a/b（用紙と段組み）・M2-16a/b（フォントの反映）・M3-13（#303 の残り）・M2-17〜20・WR-M3-11c。
+- 実機で見たのは開く・入力・下線と揃え・閲覧モード・見出しジャンプだけ。不具合2件は直した（#304・#305）。IME・表と画像の目視・ドラッグ選択は未確認。
+- mutants は2時間ごとの定期実行（D-129）。pdfcore の未処理の漏れは run 50549490003。台帳の ppew は旧形式（移行はるりあが後で、D-136）。
+- 未確認の懸念: quick-xml の名前空間の接頭辞の解決が二次時間になるかもしれない。
+- 仮決めは `docs/HANDOFF-LISTS.md` と DECISIONS の D-142〜D-154。
 
 ## 進め方
 - 正は CLAUDE.md 8章（D-150）。依頼文のひな形は `docs/ROADMAP.md` 0章。
 
 ## るりあにしてほしいこと
-- Mac の Metal Toolchain が無く gpui を使うクレート（ppew-pdf など）が Mac でビルドできない（CI では可）。`xcodebuild -downloadComponent MetalToolchain` を1回実行してほしい（急がない）。
+- 急ぎは無い。画面の作り直しを再開するときは「WR-M3-14 をやって」と伝える。
