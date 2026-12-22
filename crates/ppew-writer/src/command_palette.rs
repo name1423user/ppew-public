@@ -69,6 +69,9 @@ pub enum Command {
     CycleRevisionView,
     InsertToc,
     UpdateToc,
+    FigureCaption,
+    TableCaption,
+    UpdateCaptions,
     InsertFootnote,
     InsertEndnote,
     /// 変更履歴の記録のオン／オフ。
@@ -260,6 +263,24 @@ pub fn entries() -> Vec<Entry> {
         ),
         e(C::InsertToc, "目次を挿入", "toc table of contents 目次", ""),
         e(C::UpdateToc, "目次を更新", "toc update 目次 ページ番号", ""),
+        e(
+            C::FigureCaption,
+            "図の図表番号を挿入",
+            "caption 図表番号 キャプション 見出し seq",
+            "",
+        ),
+        e(
+            C::TableCaption,
+            "表の図表番号を挿入",
+            "caption 図表番号 キャプション 見出し seq",
+            "",
+        ),
+        e(
+            C::UpdateCaptions,
+            "図表番号を振り直す",
+            "caption update 図表番号 更新 seq",
+            "",
+        ),
         e(C::InsertFootnote, "脚注を挿入", "footnote 脚注 注", ""),
         e(C::InsertEndnote, "文末脚注を挿入", "endnote 文末脚注", ""),
         e(
@@ -363,6 +384,9 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         | C::AddComment
         | C::InsertToc
         | C::UpdateToc
+        | C::FigureCaption
+        | C::TableCaption
+        | C::UpdateCaptions
         | C::InsertFootnote
         | C::InsertEndnote
         | C::ToggleTracking

@@ -183,6 +183,14 @@ impl WriterApp {
             for (i, (label, c)) in items.into_iter().enumerate() {
                 m = m.child(v.command_row(("in", i), label, false, c, cx));
             }
+            let captions = [
+                ("図の図表番号", Command::FigureCaption),
+                ("表の図表番号", Command::TableCaption),
+                ("図表番号を振り直す", Command::UpdateCaptions),
+            ];
+            for (i, (label, c)) in captions.into_iter().enumerate() {
+                m = m.child(v.command_row(("cap", i), label, false, c, cx));
+            }
             let broken = v.sel_state().para.page_break_before == Some(true);
             let break_label = if broken {
                 "この段落の前の改ページを外す"

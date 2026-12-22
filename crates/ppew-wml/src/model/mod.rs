@@ -294,6 +294,10 @@ pub enum PageField {
     Page,
     /// 総ページ数（`NUMPAGES`）。
     NumPages,
+    /// 図の図表番号（`SEQ 図`、`caption.rs`）。
+    SeqFigure,
+    /// 表の図表番号（`SEQ 表`）。
+    SeqTable,
 }
 
 impl PageField {
@@ -301,6 +305,8 @@ impl PageField {
         match self {
             PageField::Page => "PAGE",
             PageField::NumPages => "NUMPAGES",
+            PageField::SeqFigure => "SEQ 図 \\* ARABIC",
+            PageField::SeqTable => "SEQ 表 \\* ARABIC",
         }
     }
 }
