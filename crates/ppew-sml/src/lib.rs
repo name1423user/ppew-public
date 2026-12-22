@@ -5,6 +5,7 @@ use ironcalc::base::types::{Cell, FormulaValue};
 use ppew_core::package::{Limits, open_package_bytes};
 mod chart;
 mod chart_save;
+mod clean;
 mod cond_save;
 mod csv;
 mod edit;
@@ -29,6 +30,7 @@ pub use chart::{
     CHART_RANGE_MAX_CELLS, CellAnchor, ChartAnchor, ChartContent, ChartSpec, MSG_TOO_MANY_CHARTS,
     SheetChart,
 };
+pub use clean::{Candidate, CleanKind};
 pub use csv::{
     CELL_MAX_CHARS, CsvEncoding, CsvOptions, CsvSaveInfo, MSG_CSV_CELL_CUT, MSG_CSV_REPLACED,
     MSG_CSV_UNMAPPABLE, check_csv_overwrite, csv_save_warning, open_csv_bytes,
