@@ -879,3 +879,168 @@ fn find_conditions_are_in_the_command_search() {
     a.typ("ab");
     assert_eq!(a.read(|v| v.find.as_ref().unwrap().hits.len()), 1);
 }
+
+/// 前の版をのぞく（UX-01）。控えのファイルは読むだけ。
+fn kept(path: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let dir = crate::autosave::backup_dir().unwrap();
+    ppew_ui::files::versions_of(&dir, path)
+        .unwrap()
+        .into_iter()
+        .map(|(p, _)| {
+            let bytes = std::fs::read(&p).unwrap();
+            (p, bytes)
+        })
+        .collect()
+}
+
+fn texts(a: &App) -> Vec<String> {
+    a.input(|t| {
+        let body = &t.editor().document().body;
+        body.iter()
+            .filter(|b| !matches!(b, Block::Other(_)))
+            .map(crate::version_diff::text_of)
+            .collect()
+    })
+}
+
+/// 打った段落に印が付き、ここだけ戻すと1回の元に戻すで行き来でき、控えは変わらない。
+#[test]
+fn versions_restore_one_paragraph() {
+    let mut a = App::new("ver-one", "一\n二\n三");
+    a.update(|v, _, cx| v.act(cx, |t| t.commit("追")));
+    let before = texts(&a);
+    let path = a.desk.path.clone();
+    let backups = kept(&path);
+    assert!(!backups.is_empty());
+    a.update(|v, w, cx| v.open_versions(w, cx));
+    assert!(a.shown("version-pages"));
+    a.read(|v| assert_eq!(v.versions.as_ref().unwrap().diff.len(), 1));
+    a.press("restore-here-0");
+    assert_eq!(texts(&a), ["一", "二", "三"]);
+    a.read(|v| assert!(v.versions.as_ref().unwrap().diff.is_empty()));
+    a.keys("secondary-z");
+    assert_eq!(texts(&a), before);
+    a.keys("escape");
+    assert!(a.read(|v| v.versions.is_none()));
+    for (p, bytes) in backups {
+        assert_eq!(std::fs::read(p).unwrap(), bytes, "控えは変わらない");
+    }
+}
+
+/// 前の保存の版（開いた時の本文に無い段落）も、ここだけ戻せて、保存して開き直しても残る。
+/// 段落の追加と削除は、足す・消すで戻る。
+#[test]
+fn versions_restore_older_paragraphs_and_save() {
+    let mut a = App::new("ver-old", "一\n二\n三");
+    a.update(|v, w, cx| {
+        v.act(cx, |t| {
+            t.click(
+                Pos {
+                    block: 1,
+                    offset: 1,
+                },
+                false,
+            );
+            t.commit("改");
+            t.click(
+                Pos {
+                    block: 2,
+                    offset: 1,
+                },
+                false,
+            );
+            t.key(crate::text_input::Key::Enter, false);
+            t.commit("四");
+        });
+        v.save(w, cx);
+    });
+    let App { win, desk } = a;
+    drop(win);
+    // 開き直すと、前の版は開いた時の本文と違う。
+    let mut a = App::on(desk);
+    assert_eq!(texts(&a), ["一", "二改", "三", "四"]);
+    a.update(|v, w, cx| v.open_versions(w, cx));
+    // 直す前の内容の控え。
+    let old = a.read(|v| {
+        let items = &v.versions.as_ref().unwrap().items;
+        items.iter().rposition(|(p, _)| {
+            let d = crate::autosave::read_version(p).unwrap();
+            let body = d.body.iter().filter(|b| !matches!(b, Block::Other(_)));
+            body.map(crate::version_diff::text_of)
+                .eq(["一", "二", "三"])
+        })
+    });
+    a.update(|v, w, cx| v.pick_version(old.unwrap(), w, cx));
+    a.read(|v| assert_eq!(v.versions.as_ref().unwrap().diff.len(), 2));
+    a.press("restore-here-1");
+    a.press("restore-here-0");
+    assert_eq!(texts(&a), ["一", "二", "三"]);
+    a.update(|v, w, cx| v.save(w, cx));
+    let doc = crate::autosave::read_version(&a.desk.path).unwrap();
+    let saved: Vec<_> = doc
+        .body
+        .iter()
+        .filter(|b| !matches!(b, Block::Other(_)))
+        .map(crate::version_diff::text_of)
+        .collect();
+    assert_eq!(saved, ["一", "二", "三"]);
+}
+
+/// 全部戻す: 確認の後、いまの内容の控えを足し、ファイルは版のバイト列そのままになる。
+#[test]
+fn versions_restore_all_keeps_current_first() {
+    let mut a = App::new("ver-all", "一\n二");
+    let path = a.desk.path.clone();
+    let original = std::fs::read(&path).unwrap();
+    a.update(|v, _, cx| v.act(cx, |t| t.commit("追")));
+    let edited = texts(&a);
+    let before = kept(&path);
+    a.update(|v, w, cx| v.open_versions(w, cx));
+    a.press("restore-all");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        original,
+        "確認の前は書かない"
+    );
+    a.press("restore-ok");
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert_eq!(texts(&a), ["一", "二"]);
+    a.input(|t| assert_eq!(t.notice.as_deref(), Some(crate::versions_ui::RESTORED)));
+    let after = kept(&path);
+    for b in &before {
+        assert!(after.contains(b), "元の控えは変わらない");
+    }
+    let current = after.iter().any(|(p, _)| {
+        let doc = crate::autosave::read_version(p).unwrap();
+        let body = doc.body.iter().filter(|b| !matches!(b, Block::Other(_)));
+        body.map(crate::version_diff::text_of).collect::<Vec<_>>() == edited
+    });
+    assert!(current, "戻す前の内容の控え");
+}
+
+/// 閲覧モードは見るだけ。壊れた控えは落ちずに理由を出す。写しは開いているファイルと控えへは書かない。
+#[test]
+fn versions_read_only_broken_and_copy_guard() {
+    let mut a = App::new("ver-guard", "一");
+    let path = a.desk.path.clone();
+    let (backup, _) = kept(&path).pop().unwrap();
+    let to = path.with_extension("copy.docx");
+    assert!(crate::autosave::copy_version(&backup, &path, path.clone()).is_err());
+    assert!(crate::autosave::copy_version(&backup, &path, backup.clone()).is_err());
+    crate::autosave::copy_version(&backup, &path, to.clone()).unwrap();
+    assert_eq!(std::fs::read(&to).unwrap(), std::fs::read(&backup).unwrap());
+    let _ = std::fs::remove_file(to);
+    a.update(|v, w, cx| {
+        v.run_command(Command::ReaderMode, w, cx);
+        v.run_command(Command::Versions, w, cx);
+    });
+    assert!(a.shown("version-pages") && a.shown("open-copy"));
+    assert!(!a.shown("restore-all"));
+    a.keys("escape");
+    std::fs::write(&backup, b"broken").unwrap();
+    a.update(|v, w, cx| v.open_versions(w, cx));
+    a.read(|v| {
+        let m = v.versions.as_ref().unwrap().message.clone().unwrap();
+        assert!(m.starts_with(crate::versions_ui::BROKEN), "{m}");
+    });
+}
