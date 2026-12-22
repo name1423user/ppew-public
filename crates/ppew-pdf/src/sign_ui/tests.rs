@@ -236,6 +236,8 @@ pub(crate) fn job(dir: &Path, m: &Made, password: &str) -> SignJob {
         cert_path: dir.join("me.p12"),
         password: Zeroizing::new(password.to_string()),
         name: String::new(),
+        reason: String::new(),
+        ink: None,
         image: None,
         target: Target::Rect {
             page: 0,
@@ -358,4 +360,109 @@ fn sign_ui_drag_rect_is_normalized() {
         cur: [10.0, 25.0],
     };
     assert_eq!(d.rect(), [10.0, 5.0, 30.0, 25.0]);
+}
+
+#[test]
+fn sign_ui_reason_and_handwriting_go_into_the_signature() {
+    let m = make_p12(3600);
+    let dir = tmp_dir("reason");
+    std::fs::write(dir.join("a.pdf"), tiny_pdf()).unwrap();
+    let mut j = job(&dir, &m, &m.password);
+    j.reason = "申請のため".into();
+    j.ink = Some(vec![vec![[0.0, 0.0], [60.0, 20.0]]]);
+    sign_and_write(j).unwrap();
+    let saved = std::fs::read(dir.join("a.pdf")).unwrap();
+    assert!(saved.windows(9).any(|w| w == b"q 1 w 1 J"));
+    let v = verify_signatures_with_roots(&saved, &Limits::default(), &[&m.cert]).unwrap();
+    assert_eq!(v[0].status, SignatureStatus::Valid);
+    assert_eq!(v[0].reason.as_deref(), Some("申請のため"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn sign_ui_flow_look_needs_its_material_and_reason_has_a_limit() {
+    let mut f = SignFlow::new();
+    f.select_cert(PathBuf::from("me.p12"));
+    f.set_saved(Path::new("me.p12"), Zeroizing::new("pw".into()));
+    f.set_look(Look::Hand);
+    assert!(!f.next());
+    assert_eq!(f.notice(), Some(NO_HAND_TEXT));
+    f.set_look(Look::Image);
+    assert!(!f.next());
+    assert_eq!(f.notice(), Some(NO_IMAGE_TEXT));
+    f.set_look(Look::Name);
+    f.reason.replace(Some(0..0), &"あ".repeat(257));
+    assert!(!f.next());
+    assert_eq!(f.notice(), Some(LONG_REASON_TEXT));
+    f.reason.replace(Some(0..1), "");
+    assert!(f.next());
+    assert_eq!(Focus::Name.step(false), Some(Focus::Reason));
+    assert_eq!(Focus::Reason.step(false), None);
+}
+
+/// 自作の証明書で署名した1ページの文書を、窓で開く。
+fn signed_window(tag: &str) -> (crate::testkit::Win<crate::PdfApp>, PathBuf, Vec<u8>) {
+    let m = make_p12(3600);
+    let dir = tmp_dir(tag);
+    let path = dir.join("a.pdf");
+    std::fs::write(&path, crate::page_view::tests::tiny_pdf()).unwrap();
+    let mut j = job(&dir, &m, &m.password);
+    j.reason = "申請のため".into();
+    sign_and_write(j).unwrap();
+    let signed = std::fs::read(&path).unwrap();
+    let settings_dir = dir.clone();
+    let win = crate::testkit::Win::open(1280., 800., move |_, cx| {
+        let mut app = crate::PdfApp::new(Some(path.clone()), cx);
+        app.use_settings(settings_dir, Some(&path));
+        app
+    });
+    (win, dir, signed)
+}
+
+#[test]
+fn window_signature_panel_shows_the_certificate_and_rechecks() {
+    let (mut win, dir, _) = signed_window("panel");
+    win.press("toggle-right");
+    assert!(win.shown("sig-row-0"));
+    win.press("sig-cert-view");
+    assert!(win.shown("sig-cert-close"));
+    win.keys("escape");
+    assert!(!win.shown("sig-cert-close"));
+    win.press("toggle-right");
+    win.press("tab-sign");
+    win.press("sig-recheck");
+    assert!(win.shown("sig-row-0"), "右の欄を開いて出す");
+    assert_eq!(win.read(|v| v.annot.status), Some("署名を確かめ直しました"));
+    win.press("sign-cert-start");
+    win.press("sign-look-hand");
+    assert!(win.shown("sig-pad") || win.shown("sign-ink-clear"));
+    // 手書きの欄を出しても、下のボタンは 1280×800 の窓に収まる（press は窓の外なら落ちる）。
+    win.press("sign-cancel");
+    win.press("sign-cert-start");
+    win.press("sign-look-hand");
+    win.press("sign-next");
+    win.press("sign-look-name");
+    assert!(!win.shown("sign-ink-clear"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn window_continue_on_a_copy_keeps_the_signed_original() {
+    let (mut win, dir, signed) = signed_window("copy");
+    win.press("tab-page");
+    win.press("page-card-0");
+    win.press("sel-right");
+    assert!(win.cx.has_pending_prompt());
+    win.cx.simulate_prompt_answer("写しを作って続ける");
+    win.settle();
+    let copy = dir.join("a の写し.pdf");
+    assert_eq!(
+        std::fs::read(dir.join("a.pdf")).unwrap(),
+        signed,
+        "元は変えない"
+    );
+    assert_ne!(std::fs::read(&copy).unwrap(), signed, "写しを回した");
+    assert_eq!(win.read(|v| v.path.clone()), Some(copy));
+    assert!(win.read(|v| v.error.is_none() && !v.saving));
+    std::fs::remove_dir_all(&dir).unwrap();
 }

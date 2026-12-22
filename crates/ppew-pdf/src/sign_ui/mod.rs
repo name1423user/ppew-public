@@ -13,7 +13,8 @@ use ppew_pdfcore::save::{
     Annotation, AnnotationKind, SaveError, append_image_stamp, append_image_stamp_with_password,
 };
 use ppew_pdfcore::sign::{
-    SignError, SignRequest, SignTime, read_cert_summary, sign_pdf, sign_pdf_with_password,
+    GRAPHIC_SHARE, MAX_INFO_CHARS, SignError, SignRequest, SignTime, read_cert_summary, sign_pdf,
+    sign_pdf_with_password,
 };
 use ppew_ui::line_input::LineInput;
 use zeroize::Zeroizing;
@@ -21,6 +22,7 @@ use zeroize::Zeroizing;
 use crate::annotate_ui::PageGeom;
 use crate::autosave::{CHANGED_TEXT, Fail, make_backup, replace};
 use crate::sign_cert_ui::{CertDialog, CertSummary, Day, ENCRYPTED_TEXT, Submit};
+use crate::signature_ui::{Kind, Pad, Registered};
 
 pub const KEYCHAIN_DELETE_FAILED: &str = "キーチェーンの登録を消せませんでした";
 pub const SIGNED_TEXT: &str = "署名しました";
@@ -36,10 +38,11 @@ pub const READ_TEXT: &str = "ファイルを読めませんでした";
 pub const IMAGE_TEXT: &str = "署名の画像を読めませんでした";
 pub const WRITE_TEXT: &str = "署名を保存できませんでした。元のファイルは変わっていません";
 pub const BACKUP_TEXT: &str = "元ファイルの控えを作れなかったので、署名しませんでした";
+pub const NO_HAND_TEXT: &str = "手書きで署名を書くか、「名前だけ」を選んでください";
+pub const NO_IMAGE_TEXT: &str = "署名の画像を選ぶか、「名前だけ」を選んでください";
+pub const LONG_REASON_TEXT: &str = "署名する理由は256文字までです";
 /// これ未満のドラッグは、範囲ではなくクリックとみなす（pt）。
 pub const MIN_DRAG: f32 = 12.0;
-/// 画像と文字を並べるときの、画像の幅の割合。
-const IMAGE_SHARE: f32 = 0.4;
 
 /// 署名を始めてよいか。未保存の変更があると、署名の後に保存して署名を壊すので先に保存を促す。
 pub fn can_start(unsaved: bool, saving: bool, has_path: bool) -> Result<(), &'static str> {
@@ -116,7 +119,7 @@ pub fn drag_rect(geom: &PageGeom, start: [f32; 2], cur: [f32; 2]) -> Option<[f32
 pub fn split_for_image(rect: [f32; 4]) -> ([f32; 4], [f32; 4]) {
     let (x0, x1) = (rect[0].min(rect[2]), rect[0].max(rect[2]));
     let (y0, y1) = (rect[1].min(rect[3]), rect[1].max(rect[3]));
-    let mid = x0 + (x1 - x0) * IMAGE_SHARE;
+    let mid = x0 + (x1 - x0) * GRAPHIC_SHARE;
     ([x0, y0, mid, y1], [mid, y0, x1, y1])
 }
 
@@ -152,13 +155,43 @@ impl Drag {
 pub enum Focus {
     Password,
     Name,
+    Reason,
+}
+
+impl Focus {
+    /// Tab で次の欄。端を越えるときは `None`。
+    pub fn step(self, back: bool) -> Option<Self> {
+        match (self, back) {
+            (Self::Password, false) | (Self::Reason, true) => Some(Self::Name),
+            (Self::Name, false) => Some(Self::Reason),
+            (Self::Name, true) => Some(Self::Password),
+            _ => None,
+        }
+    }
+}
+
+/// 署名の見た目。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Look {
+    /// 手書きの線と、名前・日時。
+    Hand,
+    #[default]
+    Name,
+    /// 画像と、名前・日時。
+    Image,
 }
 
 pub struct SignFlow {
     pub stage: Stage,
     pub cert: CertDialog,
     pub name: LineInput,
+    pub reason: LineInput,
     pub focus: Focus,
+    pub look: Look,
+    /// 手書きの見た目の線。
+    pub pad: Pad,
+    /// 登録してある手書きの署名（選ぶと `pad` に読み込む）。
+    pub saved_ink: Vec<Registered>,
     pub image: Option<PathBuf>,
     pub drag: Option<Drag>,
     /// キーチェーンから読めたパスワード（あれば欄を省略する）。
@@ -186,7 +219,11 @@ impl SignFlow {
             stage: Stage::Setup,
             cert: CertDialog::new(),
             name: LineInput::default(),
+            reason: LineInput::default(),
             focus: Focus::Password,
+            look: Look::default(),
+            pad: Pad::default(),
+            saved_ink: Vec::new(),
             image: None,
             drag: None,
             saved: None,
@@ -209,6 +246,7 @@ impl SignFlow {
         }
         match self.focus {
             Focus::Name => Some(&mut self.name),
+            Focus::Reason => Some(&mut self.reason),
             Focus::Password if self.saved.is_none() => self.cert.input_mut(),
             Focus::Password => None,
         }
@@ -244,6 +282,33 @@ impl SignFlow {
         }
     }
 
+    /// 登録してある手書きの署名を受け取り、あれば最初のものを見た目にする。
+    pub fn offer_ink(&mut self, registered: Vec<Registered>) {
+        self.saved_ink = registered
+            .into_iter()
+            .filter(|r| matches!(r.kind, Kind::Ink(_)))
+            .collect();
+        if self.use_ink(0) {
+            self.look = Look::Hand;
+        }
+    }
+
+    /// `saved_ink` の `i` 番目を手書きの線にする。
+    pub fn use_ink(&mut self, i: usize) -> bool {
+        match self.saved_ink.get(i).map(|r| &r.kind) {
+            Some(Kind::Ink(strokes)) => {
+                self.pad.load(strokes.clone());
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn set_look(&mut self, look: Look) {
+        self.look = look;
+        self.notice = None;
+    }
+
     pub fn select_image(&mut self, path: Option<PathBuf>) {
         match path {
             Some(p) if !is_image_path(&p) => self.notice = Some(BAD_IMAGE_TEXT),
@@ -268,6 +333,16 @@ impl SignFlow {
         }
         if self.saved.is_none() && self.cert.input().text().is_empty() {
             self.notice = Some(crate::sign_cert_ui::EMPTY_TEXT);
+            return false;
+        }
+        let missing = match self.look {
+            Look::Hand if self.pad.finish().is_none() => Some(NO_HAND_TEXT),
+            Look::Image if self.image.is_none() => Some(NO_IMAGE_TEXT),
+            _ => None,
+        };
+        let long = self.reason.committed().trim().chars().count() > MAX_INFO_CHARS;
+        if let Some(t) = missing.or(long.then_some(LONG_REASON_TEXT)) {
+            self.notice = Some(t);
             return false;
         }
         self.notice = None;
@@ -351,7 +426,13 @@ impl SignFlow {
                 cert_path: path,
                 password,
                 name,
-                image: self.image.clone(),
+                reason: self.reason.committed().trim().to_string(),
+                ink: (self.look == Look::Hand)
+                    .then(|| self.pad.finish())
+                    .flatten(),
+                image: (self.look == Look::Image)
+                    .then(|| self.image.clone())
+                    .flatten(),
                 target,
                 time: sign_time_from_unix(unix_now()),
                 today: day_of(sign_time_from_unix(unix_now())),
@@ -410,6 +491,10 @@ pub struct SignJob {
     pub password: Zeroizing<String>,
     /// 空なら証明書の主体の名前。
     pub name: String,
+    /// 空なら書かない。
+    pub reason: String,
+    /// 見た目の手書きの線。
+    pub ink: Option<Vec<Vec<[f32; 2]>>>,
     pub image: Option<PathBuf>,
     pub target: Target,
     pub time: SignTime,
@@ -483,6 +568,12 @@ pub fn sign_and_write(job: SignJob) -> Result<(), JobError> {
         } else {
             &job.name
         };
+        // 既にある欄に画像を置くときは、文字を右に寄せて画像と重ねない。
+        let ink: Option<&[Vec<[f32; 2]>]> = match (&job.ink, &job.image, field) {
+            (Some(s), _, _) => Some(s),
+            (None, Some(_), Some(_)) => Some(&[]),
+            _ => None,
+        };
         let request = SignRequest {
             p12: &p12,
             password: job.password,
@@ -491,11 +582,12 @@ pub fn sign_and_write(job: SignJob) -> Result<(), JobError> {
             field,
             signer_name: name,
             time: job.time,
-            reason: None,
+            reason: (!job.reason.is_empty()).then(|| job.reason.clone()),
             location: None,
             contact: None,
             // shortcut: 同梱フォントに無い字（絵文字など）があると署名できない。代わりの字が要るなら pdfcore に足す。
             appearance_font: Some(crate::form_ui::FONT.to_vec()),
+            ink,
         };
         match pdf_pw {
             Some(p) => sign_pdf_with_password(&data, request, p, &limits),
@@ -578,7 +670,10 @@ pub fn sign_time_from_unix(secs: u64) -> SignTime {
     }
 }
 
+mod copy;
 mod view;
+
+pub(crate) use copy::ask_signed;
 
 #[cfg(test)]
 pub(crate) mod tests;
