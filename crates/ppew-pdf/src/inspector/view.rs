@@ -287,6 +287,9 @@ impl PdfApp {
         if self.panels.reader {
             return panel.child(side::section("設定").child(note(READER_HINT)));
         }
+        if self.ocr.open {
+            return panel.child(self.ocr_panel(cx));
+        }
         if self.page_grid_shown() {
             return panel.child(self.page_selection_panel(cx));
         }

@@ -4,7 +4,10 @@
 #[cfg(any(target_os = "macos", windows))]
 #[test]
 fn ocr_japanese() {
-    let result = ppew_ocr::recognize(include_bytes!("ocr_japanese.png"));
+    let result = ppew_ocr::recognize(
+        include_bytes!("ocr_japanese.png"),
+        ppew_ocr::Languages::Both,
+    );
     // CI の Windows には日本語の言語パックが無いことがある。失敗にせず、ログに理由を残す
     if cfg!(windows) && matches!(result, Err(ppew_ocr::Error::NoJapanese)) {
         use std::io::Write;
@@ -36,7 +39,7 @@ fn ocr_japanese() {
 fn ocr_rejects_non_image() {
     for bytes in [&b""[..], b"not an image"] {
         assert_eq!(
-            ppew_ocr::recognize(bytes).err(),
+            ppew_ocr::recognize(bytes, Default::default()).err(),
             Some(ppew_ocr::Error::Failed)
         );
     }
@@ -46,7 +49,7 @@ fn ocr_rejects_non_image() {
 #[test]
 fn ocr_unsupported() {
     assert_eq!(
-        ppew_ocr::recognize(b"").err(),
+        ppew_ocr::recognize(b"", Default::default()).err(),
         Some(ppew_ocr::Error::Unsupported)
     );
 }
@@ -58,4 +61,13 @@ fn ocr_no_japanese_message() {
         ppew_ocr::Error::NoJapanese.to_string(),
         "日本語の文字認識には Windows の日本語言語パックが必要です"
     );
+}
+
+/// 画面で選んだ言語が、そのまま OS の認識に渡る印になる。
+#[test]
+fn ocr_language_tags() {
+    use ppew_ocr::Languages;
+    assert_eq!(Languages::Japanese.tags(), ["ja-JP"]);
+    assert_eq!(Languages::English.tags(), ["en-US"]);
+    assert_eq!(Languages::default().tags(), ["ja-JP", "en-US"]);
 }
