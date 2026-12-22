@@ -2418,10 +2418,11 @@ fn new_book_action(cx: &mut App) {
 // mutants: untested — GPUI のメニューとキーの配線（キーは ui_layout::app_keys でテスト済み）
 fn set_app_menus(cx: &mut App) {
     // 終了・閉じるは、書いていない編集を書いてから（書けない本は聞いてから）。
-    cx.on_action(|_: &Quit, cx: &mut App| save_view::quit_all(cx));
+    // 操作はウィンドウの更新中に届くので、同じウィンドウを借りる処理は後に回す（直に借りると失敗して何も起きない）。
+    cx.on_action(|_: &Quit, cx: &mut App| cx.defer(save_view::quit_all));
     // アプリ全体で受ける（表に焦点が無くてもメニューから届く）。
-    cx.on_action(|_: &CloseWindow, cx: &mut App| save_view::close_active(cx));
-    cx.on_action(|_: &NewBook, cx: &mut App| new_book_action(cx));
+    cx.on_action(|_: &CloseWindow, cx: &mut App| cx.defer(save_view::close_active));
+    cx.on_action(|_: &NewBook, cx: &mut App| cx.defer(new_book_action));
     let mac = cfg!(target_os = "macos");
     let (quit, close) = ui_layout::app_keys(mac);
     cx.bind_keys(
