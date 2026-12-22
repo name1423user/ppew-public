@@ -2,10 +2,12 @@
 //! 行の高さからページに積む（`pages`）。単位はすべて pt。
 //! 文書モデルはまだ段落の書式（行間・前後の間隔・インデント等）を持たないので、
 //! 書式は `ParaFormat` で渡す。
+mod caret;
 mod lines;
 mod pages;
 mod sections;
 
+pub use caret::CaretMap;
 pub use lines::{
     Fonts, GlyphLayout, GlyphRun, LineGlyphs, LineSpacing, ParaFormat, ParaLines,
     bundled_font_data, layout_glyphs, layout_runs,
