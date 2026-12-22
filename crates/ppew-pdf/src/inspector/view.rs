@@ -11,7 +11,10 @@ use ppew_ui::{button, icon, side, theme};
 use super::{Action, EMPTY_HINT, Kind, READER_HINT, Row};
 use crate::annotate_ui::{self, Prop};
 use crate::screen::{self, APP, ToolTab, note, tool_icon};
-use crate::{Field, PdfApp, State, view_mode};
+use crate::{Field, PdfApp, State, ui_layout, view_mode};
+
+/// 一覧に出す件数の上限。
+const LIST_MAX: usize = 500;
 
 fn progress_section(done: usize, all: usize) -> Div {
     let rest = if done < all {
@@ -226,7 +229,8 @@ impl PdfApp {
                     .px(px(8.))
                     .font_weight(FontWeight::BOLD),
             );
-        for i in ids {
+        let total = ids.len();
+        for i in ids.into_iter().take(LIST_MAX) {
             let a = &self.annot.model.annotations[i].value;
             let on = self.annot.selected == Some(i);
             let row: Stateful<Div> = button::button(("ann-row", i))
@@ -259,7 +263,7 @@ impl PdfApp {
                 .on_click(cx.listener(move |app, _, _, cx| app.annot_go(i, cx)));
             list = list.child(row);
         }
-        list
+        list.children(ui_layout::more_note(total, LIST_MAX).map(note))
     }
 
     /// いま選んでいる物の種類（注釈 > フォームの欄 > ページ）。

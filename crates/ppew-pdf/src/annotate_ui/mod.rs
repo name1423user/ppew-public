@@ -552,8 +552,10 @@ pub fn kind_tool(a: &Annotation) -> Tool {
 
 /// 一覧の1行の文: メモの1行目、無ければスタンプの文字か種類の名前。
 pub fn title_of(a: &Annotation) -> String {
+    // 中身は 64KiB まであり、共有した文字列を何千件も持つ PDF もあるので切る。
+    const TITLE_CHARS: usize = 200;
     if let Some(line) = a.contents.lines().map(str::trim).find(|l| !l.is_empty()) {
-        return line.to_string();
+        return line.chars().take(TITLE_CHARS).collect();
     }
     STAMP_NAMES
         .iter()

@@ -14,7 +14,9 @@ const DELETED: &str = "保存したパスワードを消しました";
 
 /// キーチェーンの項目の名前（ファイルごと。パスワード自体は含めない）。
 pub fn keychain_url(pdf: &Path) -> String {
-    format!("ppew-pdf:{}", pdf.display())
+    // 相対パスのまま使うと、別のフォルダの同じ名前の PDF と混ざる。
+    let abs = std::path::absolute(pdf).unwrap_or_else(|_| pdf.to_path_buf());
+    format!("ppew-pdf:{}", abs.display())
 }
 
 impl PdfApp {

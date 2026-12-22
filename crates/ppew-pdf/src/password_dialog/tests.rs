@@ -166,3 +166,10 @@ fn password_dialog_saved_password_attempt() {
     attempt(&mut d);
     assert!(!d.is_saved_attempt());
 }
+
+#[test]
+fn password_dialog_keychain_url_is_absolute() {
+    let url = super::keychain::keychain_url(std::path::Path::new("a.pdf"));
+    assert!(url.starts_with("ppew-pdf:"));
+    assert!(std::path::Path::new(&url["ppew-pdf:".len()..]).is_absolute());
+}

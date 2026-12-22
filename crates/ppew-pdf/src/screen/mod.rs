@@ -167,7 +167,7 @@ impl Render for PdfApp {
         let width: f32 = window.viewport_size().width.into();
         let height: f32 = window.viewport_size().height.into();
         self.view_px = self.panels.view(width, height);
-        self.pages_frame();
+        self.pages_frame(cx);
         // 格子を出している間は、下の紙を描かない。
         let grid = self.page_grid_shown();
         let layout = (!grid)

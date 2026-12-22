@@ -102,6 +102,7 @@ pub(crate) async fn ask_signed(
                 app.watcher = Watcher::new(Stamp::read(&dest));
                 app.base_dir = dest.parent().map(PathBuf::from);
                 app.path = Some(dest.clone());
+                app.saved_password = false;
                 // 写しは今作ったばかりで、元が控えの役をする。
                 app.backed_up = true;
                 cx.notify();

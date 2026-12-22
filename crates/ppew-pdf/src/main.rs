@@ -1917,6 +1917,7 @@ impl PdfApp {
                             window.set_window_title(&ui_layout::window_title(Some(&dest)));
                             app.base_dir = dest.parent().map(PathBuf::from);
                             app.path = Some(dest);
+                            app.saved_password = false;
                         }
                         app.annot.status = Some("保存しました");
                         app.form.rebase_saved(&written, &sized);

@@ -85,11 +85,14 @@ impl PdfApp {
     }
 
     /// 描画の始めに、サムネイルの持ち物を今の文書に合わせ、左の一覧を今のページへ送る。
-    pub(crate) fn pages_frame(&mut self) {
+    pub(crate) fn pages_frame(&mut self, cx: &mut Context<Self>) {
         let State::Ready(v) = &self.state else {
             return;
         };
         self.pages.thumbs.frame(&v.doc.render);
+        for image in self.pages.thumbs.take_gone(false) {
+            image.remove_asset(cx);
+        }
         let n = v.page_count();
         self.pages.selected.retain(|&p| p < n);
         if self.pages.shown != Some(v.current) {
@@ -708,6 +711,9 @@ impl PdfApp {
                 self.attachments = None;
                 self.outline = Default::default();
                 self.pages.clear_selection();
+                for image in self.pages.thumbs.take_gone(true) {
+                    image.remove_asset(cx);
+                }
                 self.pages.thumbs = Default::default();
                 self.pages.shown = None;
                 self.backed_up = true;
