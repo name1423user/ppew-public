@@ -786,3 +786,96 @@ fn arrows_in_a_long_style_menu_scroll_to_the_focused_row() {
     a.press(&format!("st-{at}"));
     assert_eq!(a.para(0).style_id, Some(format!("S{at}")));
 }
+
+/// ボタンへは F6 と Tab で移る（マウスは焦点を移さない）。「決定」を見つけたら、その次が「やめる」。
+#[test]
+fn enter_on_the_cancel_button_does_not_commit() {
+    let mut a = App::new("cancel", "あいう");
+    // F6 の後、Tab を n 回した先のボタンで Enter を押して離す。
+    let press = |a: &mut App, n: usize| {
+        a.update(|v, w, cx| {
+            (v.menu, v.find, v.palette) = (None, None, None);
+            v.reader.on = false;
+            v.open_value(crate::value_ui::Field::Line, cx);
+            w.focus(&v.focus, cx);
+        });
+        a.typ("2");
+        a.keys("f6");
+        for _ in 0..n {
+            a.keys("tab");
+        }
+        // 押した時点では、どのボタンでも欄は決定されない。
+        a.keys("enter");
+        assert!(a.read(|v| v.prompt.is_some()), "{n}");
+        assert_eq!(a.para(0).props.line, None, "{n}");
+        a.cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        a.settle();
+    };
+    let ok = (0..80).find(|&n| {
+        press(&mut a, n);
+        a.para(0).props.line.is_some()
+    });
+    let cancel = ok.expect("決定のボタン") + 1;
+    a.update(|v, _, cx| v.act(cx, TextInput::undo));
+    press(&mut a, cancel);
+    assert!(a.read(|v| v.prompt.is_none()));
+    assert_eq!(a.para(0).props.line, None);
+}
+
+#[test]
+fn a_prefilled_number_is_replaced_by_typing_and_select_all() {
+    let mut a = App::new("replace", "あいう");
+    a.press("tb-page");
+    a.press("num-4");
+    let field = |a: &App| a.read(|v| v.prompt.as_ref().unwrap().input.text().to_string());
+    a.typ("1");
+    assert_eq!(field(&a), "1");
+    a.keys("secondary-a");
+    a.typ("23");
+    assert_eq!(field(&a), "23");
+    assert!(!a.input(|t| t.has_selection()));
+    // 断られたら帯に理由が残る。
+    a.keys("enter");
+    assert!(a.read(|v| v.prompt.as_ref().unwrap().why.is_some()));
+}
+
+#[test]
+fn a_refused_style_name_keeps_the_bar_open() {
+    let mut a = App::new("style", "あいう");
+    a.update(|v, w, cx| v.run_command(Command::StyleDef(5), w, cx));
+    a.keys("enter");
+    assert!(a.read(|v| v.prompt.as_ref().is_some_and(|p| p.why.is_some())));
+}
+
+#[test]
+fn renumbering_nothing_and_exporting_leave_a_notice() {
+    let mut a = App::new("notice", "あいう");
+    a.update(|v, w, cx| v.run_command(Command::UpdateCaptions, w, cx));
+    assert_eq!(a.input(|t| t.rev), 0);
+    assert_eq!(
+        a.input(|t| t.notice.clone()).as_deref(),
+        Some("振り直す図表番号はありません")
+    );
+    let to = a.desk.path.with_extension("copy.txt");
+    a.press("tb-export");
+    a.press("ex-3");
+    a.cx.simulate_new_path_selection(|_| Some(to.clone()));
+    a.settle();
+    let name = to.file_name().unwrap().to_string_lossy().into_owned();
+    let _ = std::fs::remove_file(&to);
+    assert_eq!(
+        a.input(|t| t.notice.clone()),
+        Some(format!("書き出しました: {name}"))
+    );
+}
+
+#[test]
+fn find_conditions_are_in_the_command_search() {
+    let mut a = App::new("findopt", "Ab ab");
+    a.update(|v, w, cx| v.run_command(Command::FindOpt(0), w, cx));
+    assert!(a.read(|v| v.find.as_ref().is_some_and(|b| b.opts.case_sensitive)));
+    a.typ("ab");
+    assert_eq!(a.read(|v| v.find.as_ref().unwrap().hits.len()), 1);
+}

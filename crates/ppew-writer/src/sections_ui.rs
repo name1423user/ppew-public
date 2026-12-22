@@ -292,6 +292,8 @@ pub struct Prompt {
     /// 開いたときの文字（数値の欄は、変えていなければ何もしない）。
     pub initial: String,
     pub input: LineInput,
+    /// 決定が断られた理由（帯の中に出す）。
+    pub why: Option<String>,
 }
 
 fn hf_kind(h: bool) -> HeaderFooterKind {
@@ -367,6 +369,7 @@ impl Prompt {
             kind,
             initial: text,
             input,
+            why: None,
         }
     }
 

@@ -641,6 +641,9 @@ impl WriterApp {
                             None => pdf_export::export(o.input.editor().document(), &o.view, &path)
                                 .err(),
                         };
+                        if o.message.is_none() {
+                            o.input.notice = Some(screen_text::exported(&path));
+                        }
                     }
                     cx.notify();
                 });
@@ -662,6 +665,9 @@ impl WriterApp {
             self.md_ask = Some((l, MdTarget::Export(path)));
         } else {
             o.message = o.save.export_copy(&path, o.input.editor()).err();
+            if o.message.is_none() {
+                o.input.notice = Some(screen_text::exported(&path));
+            }
         }
         cx.notify();
     }
@@ -808,6 +814,14 @@ impl WriterApp {
         // 1行の欄に打っている間、編集のキーを本文に効かせない（⌘V は欄に入れる）。
         if m.secondary(cx) && self.focus.is_focused(window) && self.line_input().is_some() {
             let combo = screen_text::line_combo(key);
+            if combo == LineCombo::SelectAll {
+                if let Some(l) = self.line_input() {
+                    l.select_all();
+                    cx.notify();
+                }
+                cx.stop_propagation();
+                return;
+            }
             if combo != LineCombo::Pass {
                 let text = cx.read_from_clipboard().and_then(|i| i.text());
                 if let (LineCombo::Paste, Some(t), Some(l)) = (combo, text, self.line_input()) {
@@ -821,6 +835,11 @@ impl WriterApp {
         // ボタンの上の Tab は、開いている欄より先に焦点を移す。
         let on_button = !self.focus.is_focused(window);
         if plain && on_button && self.palette.is_none() && self.move_focus(key, shift, window, cx) {
+            return;
+        }
+        // ボタンの上の Enter・Space は、開いている欄に効かせない（押す動作はキーを離した時）。
+        if on_button && self.palette.is_none() && matches!(key, "enter" | "space") {
+            cx.stop_propagation();
             return;
         }
         if self.line_key(key, !m.secondary(cx), shift, window, cx) {
@@ -1051,7 +1070,10 @@ impl WriterApp {
             return;
         }
         // 欄を開く操作は、ボタンに焦点があっても打った文字が欄に届くようにする。
-        if matches!(c, Command::Find | Command::Replace | Command::ReaderFind) {
+        if matches!(
+            c,
+            Command::Find | Command::Replace | Command::ReaderFind | Command::FindOpt(_)
+        ) {
             window.focus(&self.focus, cx);
         }
         match c {
@@ -1118,6 +1140,10 @@ impl WriterApp {
             Command::Find if self.reader.on => self.reader.find_active = true,
             Command::Find => self.open_find(false, cx),
             Command::Replace => self.open_find(true, cx),
+            Command::FindOpt(i) => {
+                self.open_find(false, cx);
+                self.toggle_find_opt(i, cx);
+            }
             Command::InsertTable => self.insert_table(cx),
             Command::InsertImage => self.insert_image(window, cx),
             Command::PageSetup => {
@@ -1282,6 +1308,8 @@ fn open_window(cx: &mut App, blank: bool, path: Option<PathBuf>) {
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             // Windows は帯の右上のボタンを自分で描く必要があるので、まだ OS の題名の帯のまま。
+            // これより狭いと道具バーが切れる。
+            window_min_size: Some(size(px(1200.), px(560.))),
             titlebar: Some(if cfg!(windows) {
                 gpui::TitlebarOptions {
                     title: Some("PPEW Writer".into()),

@@ -52,12 +52,18 @@ pub(super) fn line_box(
         .border_1()
         .border_color(if active { APP.accent } else { theme::BORDER })
         .bg(theme::BACKGROUND)
-        .cursor_text()
-        .child(before.to_string());
+        .cursor_text();
+    // すべて選んでいる間は、文字の後ろに地の色を敷く（打つと置き換わる）。
+    let part = |s: &str| {
+        div()
+            .when(input.all_selected(), |d| d.bg(APP.tint))
+            .child(s.to_string())
+    };
+    b = b.child(part(before));
     if active {
         b = b.child(div().flex_none().w(px(1.)).h(px(14.)).bg(theme::TEXT));
     }
-    b = b.child(after.to_string());
+    b = b.child(part(after));
     if text.is_empty() {
         b = b.child(div().text_color(theme::TEXT_MUTED).child(hint));
     }
@@ -125,12 +131,7 @@ impl WriterApp {
         for (i, (label, on)) in bar.toggles(doc).into_iter().enumerate() {
             let b = button::normal(("fb-opt", i), label, APP)
                 .when(on, |b| b.bg(APP.tint).text_color(APP.accent));
-            row = row.child(self.bar_button(b, cx, move |v, _, cx| {
-                if let (Some(o), Some(b)) = (v.open.as_ref(), v.find.as_mut()) {
-                    b.toggle(i, o.input.editor().document());
-                }
-                v.find_changed(cx);
-            }));
+            row = row.child(self.bar_button(b, cx, move |v, _, cx| v.toggle_find_opt(i, cx)));
         }
         if bar.show_replace && !self.reader.on {
             row = row.child(shell::sep()).child(
@@ -174,7 +175,8 @@ impl WriterApp {
                     button::normal("pr-cancel", "やめる", APP),
                     cx,
                     |v, _, _| v.prompt = None,
-                )),
+                ))
+                .children(p.why.clone().map(|w| text(w, 11., theme::ERROR))),
         )
     }
 

@@ -46,6 +46,8 @@ pub enum Command {
     /// 文書内の検索（⌘F）・置換（⌘H）。
     Find,
     Replace,
+    /// 検索の条件の切り替え（`FIND_OPT_ITEMS` の番号）。
+    FindOpt(usize),
     InsertTable,
     InsertImage,
     /// 右パネルのページ設定を開く。
@@ -111,6 +113,16 @@ pub const VALUE_ITEMS: [&str; 9] = [
     "左右の余白を数値で指定",
     "画像の幅を数値で指定",
     "画像の高さを数値で指定",
+];
+
+/// 検索の条件（`FindBar::toggles` の順）。
+pub const FIND_OPT_ITEMS: [&str; 6] = [
+    "検索: 大/小を区別を切り替え",
+    "検索: 単語のみを切り替え",
+    "検索: 太字のみを切り替え",
+    "検索: 斜体のみを切り替え",
+    "検索: 下線のみを切り替え",
+    "検索: スタイルの条件を切り替え",
 ];
 
 /// PDF 以外の書き出し（名前・拡張子）。
@@ -338,6 +350,12 @@ pub fn entries() -> Vec<Entry> {
         ),
     ]);
     v.extend(
+        FIND_OPT_ITEMS
+            .iter()
+            .enumerate()
+            .map(|(i, n)| e(C::FindOpt(i), n, "find search 条件 書式", "")),
+    );
+    v.extend(
         crate::table_ui::ITEMS
             .iter()
             .enumerate()
@@ -434,6 +452,8 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         {
             Err("閲覧モードでは編集できません")
         }
+        // 閲覧の検索には条件が無い。
+        C::FindOpt(_) if ctx.reader => Err("閲覧モードでは使えません"),
         C::Replace
         | C::InsertTable
         | C::InsertImage

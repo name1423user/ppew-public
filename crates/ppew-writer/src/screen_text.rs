@@ -107,12 +107,20 @@ pub fn off_body_key(key: &str) -> OffBody {
     }
 }
 
+/// 書き出しに成功した時の一言。
+pub fn exported(path: &std::path::Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    format!("書き出しました: {name}")
+}
+
 /// 1行の欄（検索・入力の帯・機能の検索）に打っている間の、⌘ 付きの編集キー。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineCombo {
     /// クリップボードの文字を欄に入れる。
     Paste,
-    /// 本文に効かせない（欄には選択が無いので何もしない）。
+    /// 欄の文字をすべて選ぶ。
+    SelectAll,
+    /// 本文に効かせない（欄では何もしない）。
     Swallow,
     /// 保存・検索などはそのまま効く。
     Pass,
@@ -121,7 +129,8 @@ pub enum LineCombo {
 pub fn line_combo(key: &str) -> LineCombo {
     match key {
         "v" => LineCombo::Paste,
-        "a" | "b" | "c" | "i" | "u" | "x" | "z" => LineCombo::Swallow,
+        "a" => LineCombo::SelectAll,
+        "b" | "c" | "i" | "u" | "x" | "z" => LineCombo::Swallow,
         _ => LineCombo::Pass,
     }
 }
@@ -215,7 +224,8 @@ mod tests {
     #[test]
     fn editing_keys_in_a_line_box_never_reach_the_body() {
         assert_eq!(line_combo("v"), LineCombo::Paste);
-        for k in ["a", "b", "c", "i", "u", "x", "z"] {
+        assert_eq!(line_combo("a"), LineCombo::SelectAll);
+        for k in ["b", "c", "i", "u", "x", "z"] {
             assert_eq!(line_combo(k), LineCombo::Swallow);
         }
         for k in ["s", "f", "h", "k", "o", "n", "r"] {

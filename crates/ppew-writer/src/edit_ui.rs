@@ -280,6 +280,8 @@ impl WriterApp {
         if let (Some(o), Some(p)) = (self.open.as_ref(), self.prompt.as_mut()) {
             let text = value_ui::prefill(o.input.editor().document(), &para, field);
             *p = Prompt::with(p.kind, text);
+            // 打てばそのまま置き換わるように。
+            p.input.select_all();
         }
     }
 
@@ -290,11 +292,23 @@ impl WriterApp {
             return;
         }
         let mut refused = None;
-        self.act(cx, |t| refused = value_ui::apply(t, field, &text).err());
-        if let (Some(why), Some(o)) = (refused, self.open.as_mut()) {
-            o.input.notice = Some(why);
-            self.prompt = Some(p);
+        self.act(cx, |t| {
+            refused = value_ui::apply(t, field, &text)
+                .err()
+                .or_else(|| t.notice.clone());
+        });
+        if let Some(why) = refused {
+            self.refuse_prompt(p, why);
         }
+    }
+
+    /// 断られた: 理由を帯の中と下の欄に出して、帯を開いたままにする。
+    fn refuse_prompt(&mut self, mut p: Prompt, why: String) {
+        if let Some(o) = self.open.as_mut() {
+            o.input.notice = Some(why.clone());
+        }
+        p.why = Some(why);
+        self.prompt = Some(p);
     }
 
     /// 入力欄つきの編集のキー。受け取ったら true。
@@ -315,7 +329,14 @@ impl WriterApp {
                         self.commit_value(field, p, cx);
                     } else {
                         let author = self.author_name();
-                        self.act(cx, |t| p.commit_into(t, &author));
+                        let mut refused = None;
+                        self.act(cx, |t| {
+                            p.commit_into(t, &author);
+                            refused = t.notice.clone();
+                        });
+                        if let Some(why) = refused.filter(|_| p.kind == PromptKind::NewStyle) {
+                            self.refuse_prompt(p, why);
+                        }
                     }
                 }
             }
@@ -357,6 +378,14 @@ impl WriterApp {
             let page = outline::page_block(o.input.editor().document(), m.from.block);
             self.jump_to_heading(page, cx);
         }
+    }
+
+    /// 検索の条件を1つ切り替えて、引き直す（番号は `FindBar::toggles` の順）。
+    pub(crate) fn toggle_find_opt(&mut self, i: usize, cx: &mut Context<Self>) {
+        if let (Some(o), Some(b)) = (self.open.as_ref(), self.find.as_mut()) {
+            b.toggle(i, o.input.editor().document());
+        }
+        self.find_changed(cx);
     }
 
     /// 検索の欄の文字が変わった: 引き直して最初の該当を選ぶ。
