@@ -7,6 +7,8 @@ use ppew_pdfcore::load::{Limit, OpenError};
 use ppew_pdfcore::search::{MAX_QUERY_CHARS, SearchHit};
 use ppew_ui::line_input::LineInput;
 
+mod view;
+
 pub const TOO_MANY_TEXT: &str = "当たりが多すぎます。語を絞ってください";
 pub const TOO_LONG_TEXT: &str = "検索語が長すぎます";
 pub const FAILED_TEXT: &str = "検索できませんでした";
@@ -31,6 +33,8 @@ pub enum Status {
 
 #[derive(Default)]
 pub struct SearchState {
+    /// 紙の上の検索の箱を出しているか。
+    pub open: bool,
     pub input: LineInput,
     pub case_sensitive: bool,
     pub hits: Vec<SearchHit>,
@@ -125,6 +129,22 @@ impl SearchState {
             ),
         }
     }
+}
+
+/// 一覧の1行に出す抜き出し（前・当たった語・後ろ）。`start`・`end` は文字単位。
+pub fn snippet(line: &str, start: usize, end: usize) -> (String, String, String) {
+    const BEFORE: usize = 8;
+    const AFTER: usize = 14;
+    let c: Vec<char> = line.chars().collect();
+    let start = start.min(c.len());
+    let end = end.clamp(start, c.len());
+    let from = start.saturating_sub(BEFORE);
+    let lead = if from > 0 { "…" } else { "" };
+    (
+        lead.chars().chain(c[from..start].iter().copied()).collect(),
+        c[start..end].iter().collect(),
+        c[end..(end + AFTER).min(c.len())].iter().collect(),
+    )
 }
 
 /// 当たり番号の循環移動。当たりが無ければ None。選んでいなければ、次は最初・前は最後。

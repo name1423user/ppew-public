@@ -364,6 +364,9 @@ impl Draft {
             annotation: Annotation {
                 geometry,
                 style: None,
+                author: String::new(),
+                modified: String::new(),
+                stamp: String::new(),
                 kind: self.tool.kind(),
                 page: self.page,
                 rect,
@@ -435,11 +438,13 @@ pub const WIDTH_STEP: f32 = 0.5;
 pub const OPACITY_MIN: f32 = 0.1;
 pub const OPACITY_STEP: f32 = 0.1;
 /// 右パネルの色の候補（RGB 0〜1）。
-pub const PALETTE: [(&str, [f32; 3]); 6] = [
+pub const PALETTE: [(&str, [f32; 3]); 8] = [
     ("赤", [0.85, 0.1, 0.1]),
+    ("朱", [1.0, 0.616, 0.478]),
     ("黄", [1.0, 0.9, 0.0]),
     ("緑", [0.1, 0.65, 0.2]),
     ("青", [0.1, 0.35, 0.85]),
+    ("紺", [0.122, 0.247, 0.561]),
     ("黒", [0.0, 0.0, 0.0]),
     ("白", [1.0, 1.0, 1.0]),
 ];
@@ -508,11 +513,104 @@ pub struct Pending {
     pub input: LineInput,
 }
 
+/// 右パネルで打ち込む注釈の値。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Prop {
+    Memo,
+    Width,
+    Opacity,
+}
+
+/// 打ち込み中の値。`before` と同じままなら何もしない。
+pub struct PropEdit {
+    pub prop: Prop,
+    pub index: usize,
+    pub input: LineInput,
+    before: String,
+}
+
+pub const MSG_NOT_NUMBER: &str = "数値を入力してください";
+pub const MSG_MEMO_LONG: &str = "このメモは長すぎます。短くしてください";
+pub const MSG_EMPTY_TEXT: &str = "文字の注釈は空にできません（消すには「削除」）";
+
+/// 一覧・右パネルに出す種類の名前。
+pub fn kind_label(a: &Annotation) -> &'static str {
+    kind_tool(a).label()
+}
+
+/// 注釈の種類を作る道具（アイコンと名前に使う）。
+pub fn kind_tool(a: &Annotation) -> Tool {
+    let arrow = matches!(a.geometry, Geometry::Line { end, .. } if end != LineEnding::None);
+    if arrow {
+        return Tool::Arrow;
+    }
+    Tool::ALL
+        .into_iter()
+        .find(|t| t.kind() == a.kind)
+        .unwrap_or(Tool::Note)
+}
+
+/// 一覧の1行の文: メモの1行目、無ければスタンプの文字か種類の名前。
+pub fn title_of(a: &Annotation) -> String {
+    // 中身は 64KiB まであり、共有した文字列を何千件も持つ PDF もあるので切る。
+    const TITLE_CHARS: usize = 200;
+    if let Some(line) = a.contents.lines().map(str::trim).find(|l| !l.is_empty()) {
+        return line.chars().take(TITLE_CHARS).collect();
+    }
+    STAMP_NAMES
+        .iter()
+        .find(|(n, _)| *n == a.stamp)
+        .map_or_else(|| kind_label(a).to_string(), |(_, l)| (*l).to_string())
+}
+
+/// 作者にする名前。OS のログイン名は本名のことがあるので、指定されたときだけ書く。
+fn user_name() -> String {
+    std::env::var("PPEW_PDF_AUTHOR")
+        .ok()
+        .filter(|n| n.len() <= ppew_pdfcore::model::MAX_NAME_LEN)
+        .unwrap_or_default()
+}
+
+/// UNIX 秒を PDF の日時にする。
+// shortcut: 日本時間に固定（標準ライブラリに地方時が無い）。ほかの地域で使うなら OS の localtime を呼ぶ。
+pub fn pdf_date(secs: u64) -> String {
+    let t = crate::sign_ui::sign_time_from_unix(secs + 9 * 3600);
+    format!(
+        "D:{:04}{:02}{:02}{:02}{:02}{:02}+09'00'",
+        t.year, t.month, t.day, t.hour, t.minute, t.second
+    )
+}
+
+fn pdf_now() -> String {
+    pdf_date(crate::sign_ui::unix_now())
+}
+
+/// PDF の日時の月日（「12月22日」）。読めなければ `None`。
+pub fn date_label(m: &str) -> Option<String> {
+    let d = m.strip_prefix("D:").unwrap_or(m);
+    let month: u8 = d.get(4..6)?.parse().ok()?;
+    let day: u8 = d.get(6..8)?.parse().ok()?;
+    ((1..=12).contains(&month) && (1..=31).contains(&day)).then(|| format!("{month}月{day}日"))
+}
+
+/// 打った数。全角の数字と単位（pt・%）も受ける。
+fn parse_number(s: &str) -> Option<f32> {
+    let half: String = s
+        .chars()
+        .map(|c| match c {
+            '０'..='９' => char::from(b'0' + (c as u32 - '０' as u32) as u8),
+            '．' => '.',
+            '％' => '%',
+            c => c,
+        })
+        .collect();
+    let half = half.trim().trim_end_matches("pt").trim_end_matches('%');
+    half.trim().parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
 /// 注釈まわりの画面の状態。確定した注釈は `model` に入り、保存（2d の `save_changes`）は後の手順で配線する。
 #[derive(Default)]
 pub struct AnnotState {
-    /// 道具の列を開いているか。
-    pub menu: bool,
     pub tool: Option<Tool>,
     pub draft: Option<Draft>,
     /// 選んでいるスタンプの種類（`STAMP_NAMES` の番号）。
@@ -529,6 +627,8 @@ pub struct AnnotState {
     /// 選んでいる注釈（`model.annotations` の番号）。
     pub selected: Option<usize>,
     pub moving: Option<Moving>,
+    /// 右パネルで打ち込み中の値。
+    pub edit: Option<PropEdit>,
     /// 右パネルに出す保存などの結果。
     pub status: Option<&'static str>,
 }
@@ -555,6 +655,8 @@ impl AnnotState {
         let Some(mut c) = d.finish(geom, lines) else {
             return false;
         };
+        c.annotation.author = user_name();
+        c.annotation.modified = pdf_now();
         match d.tool {
             Tool::Note | Tool::Text => {
                 self.pending = Some(Pending {
@@ -565,7 +667,7 @@ impl AnnotState {
             }
             Tool::Stamp => {
                 if let Some((name, _)) = STAMP_NAMES.get(self.stamp) {
-                    c.annotation.contents = (*name).to_string();
+                    c.annotation.stamp = (*name).to_string();
                 }
             }
             _ => {}
@@ -601,7 +703,21 @@ impl AnnotState {
 
     /// 閲覧モードでは拒否し、編集の操作として適用する。
     fn apply(&mut self, mode: Mode, op: Op) -> bool {
+        let index = match &op {
+            Op::MoveAnnotation { index, .. }
+            | Op::SetAnnotationColor { index, .. }
+            | Op::SetAnnotationWidth { index, .. }
+            | Op::SetAnnotationOpacity { index, .. }
+            | Op::SetAnnotationContents { index, .. } => Some(*index),
+            _ => None,
+        };
         let ok = mode.allows_edit() && self.history.apply(&mut self.model, op).is_ok();
+        if let Some(e) = index
+            .filter(|_| ok)
+            .and_then(|i| self.model.annotations.get_mut(i))
+        {
+            e.value.modified = pdf_now();
+        }
         self.changed(ok);
         ok
     }
@@ -736,9 +852,85 @@ impl AnnotState {
         self.apply(mode, Op::SetAnnotationOpacity { index, opacity })
     }
 
+    /// 一覧に出す注釈の番号（ページ順。同じページは作った順）。
+    pub fn listed(&self) -> Vec<usize> {
+        let mut ids: Vec<usize> = (0..self.model.annotations.len())
+            .filter(|&i| self.model.annotations[i].change != Change::Deleted)
+            .collect();
+        ids.sort_by_key(|&i| self.model.annotations[i].value.page);
+        ids
+    }
+
+    /// 選んでいる注釈の値を打ち込み始める。
+    pub fn edit_prop(&mut self, mode: Mode, prop: Prop) -> bool {
+        let Some(index) = self.selected.filter(|_| mode.allows_edit()) else {
+            return false;
+        };
+        let a = &self.model.annotations[index].value;
+        let (width, opacity) = style_of(a);
+        let before = match prop {
+            Prop::Memo => a.contents.clone(),
+            Prop::Width => format!("{width:.1}"),
+            Prop::Opacity => format!("{:.0}", opacity * 100.0),
+        };
+        self.edit = Some(PropEdit {
+            prop,
+            index,
+            input: LineInput::new(before.clone()),
+            before,
+        });
+        true
+    }
+
+    /// 打ち込みを確定する。`Err` は状態に出す文（長すぎるメモだけは打ち込みを残す）。
+    pub fn commit_prop(&mut self, mode: Mode) -> Result<(), &'static str> {
+        let Some(e) = self.edit.take() else {
+            return Ok(());
+        };
+        let text = e.input.committed();
+        let index = e.index;
+        if text == e.before {
+            return Ok(());
+        }
+        let op = match e.prop {
+            Prop::Memo => {
+                if text.len() > ppew_pdfcore::model::MAX_VALUE_LEN {
+                    self.edit = Some(e);
+                    return Err(MSG_MEMO_LONG);
+                }
+                let free = self
+                    .model
+                    .annotations
+                    .get(index)
+                    .is_some_and(|a| a.value.kind == AnnotationKind::FreeText);
+                if free && text.trim().is_empty() {
+                    return Err(MSG_EMPTY_TEXT);
+                }
+                Op::SetAnnotationContents {
+                    index,
+                    contents: text,
+                }
+            }
+            Prop::Width => Op::SetAnnotationWidth {
+                index,
+                width: parse_number(&text)
+                    .ok_or(MSG_NOT_NUMBER)?
+                    .clamp(WIDTH_MIN, WIDTH_MAX),
+            },
+            Prop::Opacity => Op::SetAnnotationOpacity {
+                index,
+                opacity: (parse_number(&text).ok_or(MSG_NOT_NUMBER)? / 100.0)
+                    .clamp(OPACITY_MIN, 1.0),
+            },
+        };
+        self.apply(mode, op);
+        Ok(())
+    }
+
     /// フォームの記入を編集の操作として履歴に入れる（注釈と同じ履歴・同じ ⌘Z）。
-    pub fn set_field(&mut self, mode: Mode, index: usize, value: String) -> bool {
-        self.apply(mode, Op::SetFieldValue { index, value })
+    /// 欄の値をまとめて1手で変える。
+    pub fn set_fields(&mut self, mode: Mode, values: Vec<(usize, String)>) -> bool {
+        self.apply(mode, Op::SetFieldValues(values))
     }
 
     pub fn undo(&mut self, mode: Mode) -> bool {
@@ -772,6 +964,7 @@ impl AnnotState {
         self.model.annotations.clear();
         self.history = History::new();
         self.pending = None;
+        self.edit = None;
         self.selected = None;
         self.moving = None;
         self.dirty = false;

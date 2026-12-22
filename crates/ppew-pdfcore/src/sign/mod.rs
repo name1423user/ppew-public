@@ -3,14 +3,14 @@
 //!
 //! 証明書は .p12 で受け取る。パスワードは `Zeroizing` で受け取り、使い終わったら（この関数を出るときに）消す。
 //! 証明書・パスワードはログにも `Debug` にも出さない（`SignRequest` は `Debug` を持たない）。
-//! 見た目は名前と日付だけ（画像は後）。文字は既定で Helvetica（ASCII 以外は `?`）。`appearance_font` があればその TTF で描く。
+//! 見た目は名前・日付・理由の文字と、手書きの線（左側）。文字は既定で Helvetica（ASCII 以外は `?`）。`appearance_font` があればその TTF で描く。
 
 mod cms_sig;
 mod verify;
 
 pub use crate::form::SignatureFieldInfo;
 pub use verify::{
-    SignatureInfo, SignatureStatus, appended_after_signatures,
+    SignatureInfo, SignatureStatus, SignerCert, appended_after_signatures,
     appended_after_signatures_with_password, verify_signatures, verify_signatures_with_password,
     verify_signatures_with_roots, verify_signatures_with_roots_and_password,
 };
@@ -128,7 +128,13 @@ pub struct SignRequest<'a> {
     /// 見た目の文字に使う TrueType（.ttf）。あれば名前の日本語も描く（使う文字だけ部分化）。
     /// 無ければ Helvetica で、ASCII 以外は `?`。フォントに無い文字があれば `Invalid`。
     pub appearance_font: Option<Vec<u8>>,
+    /// 見た目の左側に描く手書きの線（y は下向き、単位は任意）。`Some` なら文字は右側に寄せる。
+    /// 空なら左側を空けるだけ（画像を別に置くとき）。
+    pub ink: Option<&'a [Vec<[f32; 2]>]>,
 }
+
+/// 左側（手書き・画像）が占める幅の割合。
+pub const GRAPHIC_SHARE: f32 = 0.4;
 
 /// 理由・場所・連絡先の最大の文字数。
 pub const MAX_INFO_CHARS: usize = 256;
@@ -212,53 +218,120 @@ fn pdf_ascii(s: &str) -> String {
     out
 }
 
-/// 外観の2行。
-fn appearance_lines(name: &str, t: &SignTime) -> [String; 2] {
-    [
+/// 外観の行（理由があれば3行）。
+fn appearance_lines(name: &str, t: &SignTime, reason: Option<&str>) -> Vec<String> {
+    let mut v = vec![
         format!("Digitally signed by {name}"),
         format!(
             "Date: {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
             t.year, t.month, t.day, t.hour, t.minute, t.second
         ),
-    ]
+    ];
+    if let Some(r) = reason {
+        v.push(format!("Reason: {r}"));
+    }
+    v
+}
+
+/// 手書きの線を、縦横比を保って `(幅, 高さ)` の枠の中央に収める描画命令（y は上向きにする）。
+fn ink_ops(strokes: &[Vec<[f32; 2]>], w: f32, h: f32) -> String {
+    let pts = || {
+        strokes
+            .iter()
+            .flatten()
+            .filter(|p| p[0].is_finite() && p[1].is_finite())
+    };
+    let min = |i: usize| pts().map(|p| p[i]).fold(f32::INFINITY, f32::min);
+    let max = |i: usize| pts().map(|p| p[i]).fold(f32::NEG_INFINITY, f32::max);
+    let (x0, y0) = (min(0), min(1));
+    let (sw, sh) = (max(0) - x0, max(1) - y0);
+    let (bw, bh) = ((w - 4.0).max(0.0), (h - 4.0).max(0.0));
+    let scale = (bw / sw).min(bh / sh);
+    // 点が無い・1点・枠が無いときは描かない（一直線は片方が無限大でも min で有限になる）。
+    if !scale.is_finite() || scale <= 0.0 {
+        return String::new();
+    }
+    let (ox, oy) = (2.0 + (bw - sw * scale) / 2.0, 2.0 + (bh - sh * scale) / 2.0);
+    let mut out = String::from("q 1 w 1 J 1 j ");
+    for s in strokes {
+        let mut op = "m";
+        for p in s.iter().filter(|p| p[0].is_finite() && p[1].is_finite()) {
+            let x = ox + (p[0] - x0) * scale;
+            let y = h - (oy + (p[1] - y0) * scale);
+            out.push_str(&format!("{x:.2} {y:.2} {op} "));
+            op = "l";
+        }
+        if op == "l" {
+            out.push_str("S ");
+        }
+    }
+    out.push_str("Q ");
+    out
+}
+
+/// Helvetica の文字列の幅（em）の多めの見積もり。
+// shortcut: 字を幅の近い組に分けた上限。詰めるなら AFM の幅の表を持つ。
+fn helvetica_em(s: &str) -> f32 {
+    pdf_ascii(s)
+        .chars()
+        .map(|c| match c {
+            'W' | 'M' | 'm' | '@' | '%' => 1.02,
+            ' ' | '.' | ',' | ':' | ';' | '/' | '\\' | 'i' | 'j' | 'l' | 'I' | 'f' | 't' => 0.28,
+            'r' | '(' | ')' | '-' => 0.34,
+            'w' | 'A'..='Z' => 0.8,
+            _ => 0.6,
+        })
+        .sum()
 }
 
 /// 外観の作成。`font` があれば（部分化したフォント、追記する Type0 の番号）それで描く。
 fn appearance(
     rect: [f32; 4],
-    lines: &[String; 2],
+    lines: &[String],
+    ink: Option<&[Vec<[f32; 2]>]>,
     font: Option<(&EmbeddedFont, lopdf::ObjectId)>,
 ) -> Result<Stream, SignError> {
     let (w, h) = ((rect[2] - rect[0]).abs(), (rect[3] - rect[1]).abs());
-    let size = (h / 4.0).clamp(4.0, 10.0);
     let (res, name, shown) = match font {
-        Some((ef, id)) => {
-            let shown = |l: &str| ef.show(l).map_err(|_| SignError::Invalid);
-            (
-                dictionary! { ef.resource_name() => id },
-                ef.resource_name(),
-                [shown(&lines[0])?, shown(&lines[1])?],
-            )
-        }
+        Some((ef, id)) => (
+            dictionary! { ef.resource_name() => id },
+            ef.resource_name(),
+            lines
+                .iter()
+                .map(|l| ef.show(l).map_err(|_| SignError::Invalid))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
         None => (
             dictionary! { "F1" => dictionary! {
                 "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
             } },
             "F1".to_owned(),
-            [
-                format!("({}) Tj", pdf_ascii(&lines[0])),
-                format!("({}) Tj", pdf_ascii(&lines[1])),
-            ],
+            lines
+                .iter()
+                .map(|l| format!("({}) Tj", pdf_ascii(l)))
+                .collect(),
         ),
     };
+    let (graphic, text_x) = match ink {
+        Some(s) => (ink_ops(s, w * GRAPHIC_SHARE, h), w * GRAPHIC_SHARE + 2.0),
+        None => (String::new(), 4.0),
+    };
+    let widest = lines
+        .iter()
+        .map(|l| match font {
+            Some((ef, _)) => l.chars().filter_map(|c| ef.advance(c)).sum::<i64>() as f32 / 1000.0,
+            None => helvetica_em(l),
+        })
+        .fold(0.0, f32::max);
+    // 高さから決めた大きさを、いちばん長い行が枠に入るまで縮める（下限は置かない。切れるより小さい方がよい）。
+    let size = (h / (lines.len() as f32 + 2.0)).clamp(4.0, 10.0);
+    let size = size.min((w - text_x - 2.0).max(1.0) / widest.max(1.0));
+    let text = shown.join(&format!(" 0 -{} Td ", size + 2.0));
     let content = format!(
-        "0.5 w 0.25 0.25 {} {} re S BT /{name} {size} Tf 4 {} Td {} 0 -{} Td {} ET",
+        "0.5 w 0.25 0.25 {} {} re S {graphic}BT /{name} {size} Tf {text_x} {} Td {text} ET",
         (w - 0.5).max(0.0),
         (h - 0.5).max(0.0),
         h - size - 3.0,
-        shown[0],
-        size + 2.0,
-        shown[1],
     );
     let dict = dictionary! {
         "Type" => "XObject",
@@ -271,7 +344,11 @@ fn appearance(
 
 /// 欄の名前（PDFDocEncoding の ASCII か UTF-16BE）を文字列にする。
 fn field_name(d: &Dictionary) -> Option<String> {
-    let s = d.get(b"T").ok()?.as_str().ok()?;
+    text_string(d.get(b"T").ok()?.as_str().ok()?)
+}
+
+/// PDF の文字列（BOM つき UTF-16BE か、1バイト1文字）を読む。
+fn text_string(s: &[u8]) -> Option<String> {
     match s.strip_prefix(&[0xFE, 0xFF]) {
         Some(u) => String::from_utf16(
             &u.as_chunks::<2>()
@@ -448,7 +525,7 @@ fn sign(
     let visible = r > l && tp > b;
     let rect_obj = Object::Array(rect.iter().map(|&v| Object::Real(f64::from(v))).collect());
     let ap = if visible {
-        let lines = appearance_lines(req.signer_name, t);
+        let lines = appearance_lines(req.signer_name, t, req.reason.as_deref());
         let font = match &req.appearance_font {
             Some(ttf) => {
                 let ef = embed_subset(ttf, "PPEWSign", &lines.concat())
@@ -458,7 +535,7 @@ fn sign(
             }
             None => None,
         };
-        let stream = appearance(rect, &lines, font.as_ref().map(|(e, i)| (e, *i)))?;
+        let stream = appearance(rect, &lines, req.ink, font.as_ref().map(|(e, i)| (e, *i)))?;
         let id = inc.new_document.add_object(stream);
         Some(dictionary! { "N" => id })
     } else {
@@ -610,4 +687,35 @@ fn check_written(
 enum Target {
     Existing(lopdf::ObjectId, Dictionary),
     New(lopdf::ObjectId, Dictionary, String),
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+
+    #[test]
+    fn long_line_shrinks_to_fit_beside_ink() {
+        let lines = appearance_lines(
+            &"W".repeat(20),
+            &SignTime {
+                year: 2026,
+                month: 1,
+                day: 2,
+                hour: 3,
+                minute: 4,
+                second: 5,
+            },
+            None,
+        );
+        let s = appearance([0.0, 0.0, 200.0, 60.0], &lines, Some(&[]), None).unwrap();
+        let c = String::from_utf8(s.content).unwrap();
+        let size: f32 = c
+            .split(" Tf ")
+            .next()
+            .and_then(|a| a.rsplit(' ').next())
+            .and_then(|a| a.parse().ok())
+            .unwrap();
+        let right = 200.0 * GRAPHIC_SHARE + 2.0 + size * helvetica_em(&lines[0]);
+        assert!(right <= 200.0 && size > 1.0, "{size} {right}");
+    }
 }

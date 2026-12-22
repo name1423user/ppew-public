@@ -113,9 +113,15 @@ impl Viewer {
             String::new()
         };
         let content = if active {
-            self.line_view(&value, cx)
+            // 長い文は左へ逃がし、末尾のキャレットを見せる。
+            div()
+                .min_w_0()
+                .flex()
+                .justify_end()
+                .overflow_hidden()
+                .child(self.line_view(&value, cx).flex_shrink_0())
         } else {
-            div().child(value)
+            div().min_w_0().truncate().child(value)
         };
         side::number(gpui::SharedString::from(id), label, content, unit, APP)
             .when(active, |b| b.border_color(APP.accent))

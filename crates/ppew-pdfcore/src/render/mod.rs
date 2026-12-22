@@ -15,6 +15,9 @@ use hayro_interpret::{
     InterpreterCache, InterpreterSettings, SoftMask, TransformExt, interpret_page,
 };
 
+mod fallback;
+pub(crate) use fallback::interpreter_settings;
+
 use crate::load::{Limit, Limits, OpenError, guard};
 
 /// 描いた画像。`rgba` は幅×高さ×4 バイトで、白い不透明の背景に描く（アルファは常に 255）。
@@ -123,7 +126,7 @@ pub fn render_tile(
         let transform = Affine::translate((-f64::from(tile.x), -f64::from(tile.y)))
             * Affine::scale(f64::from(scale))
             * page.initial_transform(true).to_kurbo();
-        let settings = InterpreterSettings::default();
+        let settings = interpreter_settings();
 
         check_images(page, transform, &settings, limits)?;
 

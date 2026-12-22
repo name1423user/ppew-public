@@ -4,6 +4,8 @@
 
 use ppew_ui::line_input::LineInput;
 
+use crate::run_style_ui::{COLORS, FONTS};
+use crate::styles_ui;
 use crate::text_input::{ALIGN_ITEMS, EFFECT_ITEMS, IN_CELL, PARA_ITEMS, Para};
 
 pub use ppew_ui::command_palette::{Palette, is_palette_key};
@@ -69,6 +71,9 @@ pub enum Command {
     CycleRevisionView,
     InsertToc,
     UpdateToc,
+    FigureCaption,
+    TableCaption,
+    UpdateCaptions,
     InsertFootnote,
     InsertEndnote,
     /// 変更履歴の記録のオン／オフ。
@@ -81,13 +86,40 @@ pub enum Command {
     Field(usize),
     /// スタイル定義の変更（`styles_ui::DEF_ITEMS` の番号）。
     StyleDef(usize),
+    /// 数値の欄を開く（`VALUE_ITEMS` の番号）。
+    Value(usize),
+    /// 画像の大きさを数値で入れるとき、縦横の比を保つかの切り替え。
+    KeepRatio,
+    /// 書体（0 は既定に戻す、1 から `run_style_ui::FONTS`）。
+    Font(usize),
+    /// 文字の色（0 は既定に戻す、1 から `run_style_ui::COLORS`）。
+    Color(usize),
+    /// 段落のスタイル（`styles_ui::choices` の番号）。
+    Style(usize),
+    /// 編集中の1ページ／見開き。
+    Spread,
 }
 
+/// 数値で入れる欄（名前・言い換え）。番号は `edit_ui` の `value_field` と同じ並び。
+pub const VALUE_ITEMS: [&str; 9] = [
+    "行間を数値で指定",
+    "段落の前の間隔を数値で指定",
+    "段落の後の間隔を数値で指定",
+    "1行目の字下げを数値で指定",
+    "紙の大きさを数値で指定",
+    "上下の余白を数値で指定",
+    "左右の余白を数値で指定",
+    "画像の幅を数値で指定",
+    "画像の高さを数値で指定",
+];
+
 /// PDF 以外の書き出し（名前・拡張子）。
-pub const EXPORT_ITEMS: [(&str, &str); 3] = [
+pub const EXPORT_ITEMS: [(&str, &str); 5] = [
     ("Word（.docx）に書き出す", "docx"),
     ("Markdown（.md）に書き出す", "md"),
     ("文字だけ（.txt）に書き出す", "txt"),
+    ("リッチテキスト（.rtf）に書き出す", "rtf"),
+    ("Web ページ（.html）に書き出す", "html"),
 ];
 
 /// 箇条書きと番号の操作。
@@ -260,6 +292,24 @@ pub fn entries() -> Vec<Entry> {
         ),
         e(C::InsertToc, "目次を挿入", "toc table of contents 目次", ""),
         e(C::UpdateToc, "目次を更新", "toc update 目次 ページ番号", ""),
+        e(
+            C::FigureCaption,
+            "図の図表番号を挿入",
+            "caption 図表番号 キャプション 見出し seq",
+            "",
+        ),
+        e(
+            C::TableCaption,
+            "表の図表番号を挿入",
+            "caption 図表番号 キャプション 見出し seq",
+            "",
+        ),
+        e(
+            C::UpdateCaptions,
+            "図表番号を振り直す",
+            "caption update 図表番号 更新 seq",
+            "",
+        ),
         e(C::InsertFootnote, "脚注を挿入", "footnote 脚注 注", ""),
         e(C::InsertEndnote, "文末脚注を挿入", "endnote 文末脚注", ""),
         e(
@@ -317,6 +367,38 @@ pub fn entries() -> Vec<Entry> {
             .enumerate()
             .map(|(i, (n, _))| e(C::StyleDef(i), n, "style スタイル 更新 見出し", "")),
     );
+    v.push(e(
+        C::Spread,
+        "編集: 1ページ／見開きを切り替え",
+        "spread 見開き 並べ方",
+        "",
+    ));
+    let fonts = std::iter::once("書体を既定に戻す".to_string())
+        .chain(FONTS.iter().map(|f| format!("書体 {f}")));
+    let colors = std::iter::once("文字の色を既定に戻す".to_string())
+        .chain(COLORS.iter().map(|c| format!("文字の色 {}", c.0)));
+    v.extend(
+        fonts
+            .enumerate()
+            .map(|(i, n)| e(C::Font(i), &n, "font フォント 文字", "")),
+    );
+    v.extend(
+        colors
+            .enumerate()
+            .map(|(i, n)| e(C::Color(i), &n, "color カラー 色", "")),
+    );
+    v.push(e(
+        C::KeepRatio,
+        "画像の縦横の比を保つを切り替え",
+        "image 画像 比率 アスペクト",
+        "",
+    ));
+    v.extend(
+        VALUE_ITEMS
+            .iter()
+            .enumerate()
+            .map(|(i, n)| e(C::Value(i), n, "数値 大きさ pt mm cm", "")),
+    );
     v
 }
 
@@ -363,6 +445,9 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         | C::AddComment
         | C::InsertToc
         | C::UpdateToc
+        | C::FigureCaption
+        | C::TableCaption
+        | C::UpdateCaptions
         | C::InsertFootnote
         | C::InsertEndnote
         | C::ToggleTracking
@@ -370,6 +455,11 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         | C::RejectAllRevisions
         | C::Field(_)
         | C::StyleDef(_)
+        | C::Value(_)
+        | C::Font(_)
+        | C::Color(_)
+        | C::Style(_)
+        | C::Spread
             if ctx.reader =>
         {
             Err("閲覧モードでは編集できません")
@@ -390,6 +480,7 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
             Err(IN_CELL)
         }
         C::Table(_) if !ctx.in_table => Err("表の中を選んでください"),
+        C::Value(7..) if !ctx.in_image => Err("画像のある段落を選んでください"),
         C::Image(_) if !ctx.in_image => Err("画像のある段落を選んでください"),
         C::AddComment if !ctx.has_selection => Err("コメントを付ける文字を選んでください"),
         C::Copy | C::Cut if !ctx.has_selection => Err("文字を選んでください"),
@@ -414,8 +505,13 @@ pub struct OpenPalette {
 }
 
 impl OpenPalette {
-    pub fn new() -> Self {
-        let entries = entries();
+    /// `styles` は開いている文書の段落スタイル（`styles_ui::choices`）。
+    pub fn new(styles: &[(String, String)]) -> Self {
+        let mut entries = entries();
+        entries.extend((0..styles.len()).map(|i| {
+            let name = format!("スタイル: {}", styles_ui::label(styles, i));
+            e(Command::Style(i), &name, "style 見出し 本文", "")
+        }));
         let mut palette = Palette::default();
         palette.update(&entries, "");
         Self {
@@ -518,7 +614,7 @@ mod tests {
 
     #[test]
     fn command_palette_finds_by_english_and_enter_runs() {
-        let mut p = OpenPalette::new();
+        let mut p = OpenPalette::new(&[]);
         p.input.replace(None, "bold");
         p.refresh();
         assert_eq!(p.chosen(), Some(Command::Bold));
@@ -560,7 +656,7 @@ mod tests {
 
     #[test]
     fn command_palette_keys_edit_query_and_move() {
-        let mut p = OpenPalette::new();
+        let mut p = OpenPalette::new(&[]);
         let ctx = Ctx::default();
         p.input.replace(None, "太");
         p.refresh();

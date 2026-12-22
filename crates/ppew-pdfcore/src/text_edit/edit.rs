@@ -16,7 +16,7 @@ use hayro_interpret::font::GlyphRun;
 use hayro_interpret::hayro_cmap::WritingMode;
 use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
-    InterpreterCache, InterpreterSettings, SoftMask, TransformExt, interpret_page,
+    InterpreterCache, SoftMask, TransformExt, interpret_page,
 };
 use lopdf::content::{Content, Operation};
 use lopdf::{Document, Object};
@@ -26,6 +26,7 @@ use crate::font_embed::{
     EmbeddedFont, append_replacing, embed_subset, embed_subset_at, embed_weight,
 };
 use crate::load::{Limit, Limits, OpenError, guard, open_hayro, open_lopdf};
+use crate::render::interpreter_settings;
 use crate::save::SaveError;
 use crate::system_fonts::{self, Family, family_of};
 
@@ -215,7 +216,7 @@ fn measure(
             Rect::new(0.0, 0.0, f64::from(u16::MAX), f64::from(u16::MAX)),
             &cache,
             page.xref(),
-            InterpreterSettings::default(),
+            interpreter_settings(),
         );
         let mut p = Positions {
             left: limits.max_text_chars.saturating_mul(3),
@@ -554,6 +555,148 @@ pub struct TextStyle {
     pub font_size: Option<f64>,
     /// RGB（各 0.0〜1.0）。
     pub color: Option<[f64; 3]>,
+    /// 太字にする・しない。`None` は元の文字（または [`FontChoice`]）のまま。
+    pub bold: Option<bool>,
+    /// 揃え。`None` は元の揃えのまま。[`EditUnit::SingleLine`] は `Left` 以外は `Invalid`。
+    pub align: Option<Align>,
+}
+
+/// 段落の揃え。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Align {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+/// 揃えの基準にする左右の端（pt）と、いまの揃え。2行以上は段落の幅。1行は、ページの文字の一番狭い余白
+/// （上限 72pt）を左右に取った幅。`page` は同じページの全部のブロック（1行のときだけ使う）。
+fn align_of(page: &[TextBlock], block: &TextBlock, width: f64) -> (Align, f64, f64) {
+    let lines = &block.lines;
+    let left = lines.iter().map(|l| l.x0).fold(f64::INFINITY, f64::min);
+    let right = lines.iter().map(|l| l.x1).fold(f64::NEG_INFINITY, f64::max);
+    let Some(first) = lines.first() else {
+        return (Align::Left, left, right);
+    };
+    let size = first.font_size;
+    let mid = |l: &super::TextLine| (l.x0 + l.x1) / 2.0;
+    if let [only] = lines.as_slice() {
+        let margin = page
+            .iter()
+            .flat_map(|b| &b.lines)
+            .map(|l| l.x0.min(width - l.x1))
+            .fold(72.0, f64::min)
+            .max(0.0);
+        let (l, r) = (margin, width - margin);
+        let align = if only.x0 <= l + size {
+            Align::Left
+        } else if (mid(only) - width / 2.0).abs() <= 0.5 * size {
+            Align::Center
+        } else if (only.x1 - r).abs() <= 0.5 * size {
+            Align::Right
+        } else {
+            Align::Left
+        };
+        return (align, l, r);
+    }
+    // 字下げした1行目は左の判定に入れない。
+    let body = if lines.len() > 2 {
+        &lines[1..]
+    } else {
+        &lines[..]
+    };
+    // 左・中央・右のうち、いちばん行がそろっている所（字形の端と送り幅の差があるので、ぴったりにはならない）。
+    let spread = |of: &[super::TextLine], f: &dyn Fn(&super::TextLine) -> f64| {
+        let (lo, hi) = of
+            .iter()
+            .map(f)
+            .fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
+        hi - lo
+    };
+    let (l, c, r) = (
+        spread(body, &|l| l.x0),
+        spread(lines, &mid),
+        spread(lines, &|l| l.x1),
+    );
+    let indented = lines.len() == 2 && {
+        let d = lines[0].x0 - lines[1].x0;
+        d > 0.0 && d <= 2.2 * size
+    };
+    let align = if l <= c.min(r) + 0.05 * size {
+        Align::Left
+    } else if c <= r && c <= 0.4 * size {
+        Align::Center
+    } else if !indented && r <= 0.5 * size {
+        Align::Right
+    } else {
+        Align::Left
+    };
+    (align, left, right)
+}
+
+/// 開いた文書のページ（回転なし・MediaBox の原点が 0）の番号と大きさと内容。
+fn page_parts(
+    doc: &Document,
+    page: usize,
+    limits: &Limits,
+) -> Result<(lopdf::ObjectId, f64, f64, Vec<u8>), SaveError> {
+    let id = *doc
+        .get_pages()
+        .get(&(u32::try_from(page + 1).map_err(|_| SaveError::NoPage)?))
+        .ok_or(SaveError::NoPage)?;
+    let rotated = inherited(doc, id, b"Rotate")
+        .and_then(|o| o.as_i64().ok())
+        .is_some_and(|r| r % 360 != 0);
+    let mb: Vec<f64> = inherited(doc, id, b"MediaBox")
+        .and_then(|o| o.as_array().ok().map(|a| nums(a)))
+        .unwrap_or_default();
+    let [0.0, 0.0, width, height] = mb[..] else {
+        return Err(SaveError::Unsupported);
+    };
+    if rotated {
+        return Err(SaveError::Unsupported);
+    }
+    let content = doc
+        .get_page_content_with_limit(id, limits.max_page_contents_bytes)
+        .map_err(|_| SaveError::Unsupported)?;
+    Ok((id, width, height, content))
+}
+
+/// 1行のブロックの揃えを見るためのページ全体のブロック（2行以上なら読まない）。
+fn margin_blocks(
+    data: &[u8],
+    page: usize,
+    block: &TextBlock,
+    limits: &Limits,
+) -> Result<Vec<TextBlock>, SaveError> {
+    if block.lines.len() != 1 {
+        return Ok(Vec::new());
+    }
+    let pdf = open_hayro(data.to_vec(), "", limits)?;
+    Ok(super::page_text_blocks(&pdf, page, limits)?)
+}
+
+/// 段落のいまの（太字, 揃え）。画面の切り替えの初めの状態に使う。
+pub fn block_style(
+    data: &[u8],
+    page: usize,
+    block: &TextBlock,
+    limits: &Limits,
+) -> Result<(bool, Align), SaveError> {
+    let doc = open_lopdf(data, "", limits)?;
+    let (id, width, height, content) = page_parts(&doc, page, limits)?;
+    let hidden = hide(&content, block, height, |_, n| Ok(vec![None; n]))?;
+    let bold = hidden
+        .font
+        .as_deref()
+        .is_some_and(|n| face_of(&doc, id, n).0);
+    let align = if block.unit == EditUnit::SingleLine {
+        Align::Left
+    } else {
+        align_of(&margin_blocks(data, page, block, limits)?, block, width).0
+    };
+    Ok((bold, align))
 }
 
 /// 段落からあふれるかを確かめる編集の結果。
@@ -728,26 +871,11 @@ fn edit_inner(
     if new_text.chars().count() > limits.max_text_chars {
         return Err(OpenError::TooLarge(Limit::TextChars).into());
     }
-    let doc = open_lopdf(data, "", limits)?;
-    let id = *doc
-        .get_pages()
-        .get(&(u32::try_from(page + 1).map_err(|_| SaveError::NoPage)?))
-        .ok_or(SaveError::NoPage)?;
-    let rotated = inherited(&doc, id, b"Rotate")
-        .and_then(|o| o.as_i64().ok())
-        .is_some_and(|r| r % 360 != 0);
-    let mb: Vec<f64> = inherited(&doc, id, b"MediaBox")
-        .and_then(|o| o.as_array().ok().map(|a| nums(a)))
-        .unwrap_or_default();
-    let [0.0, 0.0, _, height] = mb[..] else {
-        return Err(SaveError::Unsupported);
-    };
-    if rotated {
-        return Err(SaveError::Unsupported);
+    if single && !matches!(style.align, None | Some(Align::Left)) {
+        return Err(SaveError::Invalid);
     }
-    let original = doc
-        .get_page_content_with_limit(id, limits.max_page_contents_bytes)
-        .map_err(|_| SaveError::Unsupported)?;
+    let doc = open_lopdf(data, "", limits)?;
+    let (id, width, height, original) = page_parts(&doc, page, limits)?;
     let visible: String = new_text.chars().filter(|c| *c != '\n').collect();
     let font = embed_subset(
         FONT,
@@ -777,6 +905,7 @@ fn edit_inner(
             .as_deref()
             .map_or((false, false, Family::Sans), |n| face_of(&doc, id, n)),
     };
+    let bold = style.bold.unwrap_or(bold);
     // 元が明朝なら OS の明朝（全部の文字が入る物）、書体を選んだときはその書体。入らなければ Noto Sans JP。
     let installed = system_fonts::available();
     let wanted: Vec<&system_fonts::SystemFont> = match choice {
@@ -792,6 +921,10 @@ fn edit_inner(
         let Some((bytes, face, real_bold, real_italic)) = f.load(bold, italic) else {
             continue;
         };
+        // 太字の無い書体は使わない（細いままになる）。Noto の太字に回す。
+        if bold && !real_bold {
+            continue;
+        }
         let name = f.ps_name(real_bold, real_italic);
         if let Ok(e) = embed_subset_at(&bytes, face, &name, shown) {
             system = Some((e, f.label.to_string(), real_italic));
@@ -815,15 +948,44 @@ fn edit_inner(
         None => (font, family.to_string(), italic),
     };
     let skew = if italic { 0.21 } else { 0.0 };
-    let right = block.lines.iter().map(|l| l.x1).fold(f64::MIN, f64::max);
-    let x_of = |i: usize| match (i, block.lines.get(1)) {
+    let (found, left, right) = if single {
+        let right = first.x1;
+        (Align::Left, first.x0, right)
+    } else {
+        align_of(&margin_blocks(data, page, block, limits)?, block, width)
+    };
+    let align = style.align.unwrap_or(found);
+    // 左のままなら字下げを保つ。
+    let keep = align == Align::Left && found == Align::Left;
+    let right = if keep {
+        block.lines.iter().map(|l| l.x1).fold(f64::MIN, f64::max)
+    } else {
+        right
+    };
+    let indent_x = |i: usize| match (i, block.lines.get(1)) {
         (0, _) | (_, None) => first.x0,
         (_, Some(l)) => l.x0,
     };
     let lines = if single {
         vec![new_text.to_string()]
     } else {
-        wrap(&font, new_text, size, |i| right - x_of(i))
+        // 行の右端は字形の端で測るので、送り幅の和より少し短い。同じ文字が次の編集で1行あふれないようにする。
+        wrap(&font, new_text, size, |i| {
+            right - if keep { indent_x(i) } else { left } + 0.25 * size
+        })
+    };
+    let x_of = |i: usize, line: &str| {
+        let w = || -> f64 {
+            line.chars()
+                .map(|c| font.advance(c).unwrap_or(1000) as f64 * size / 1000.0)
+                .sum()
+        };
+        match align {
+            _ if keep => indent_x(i),
+            Align::Left => left,
+            Align::Center => (left + right - w()) / 2.0,
+            Align::Right => right - w(),
+        }
     };
     if enforce && !single && lines.len() > block.lines.len() {
         return Ok(EditResult::Overflow {
@@ -849,7 +1011,11 @@ fn edit_inner(
             continue;
         }
         let y = height - (first.baseline + leading * i as f64);
-        content += &format!("1 0 {skew} 1 {} {y} Tm {}\n", x_of(i), font.show(line)?);
+        content += &format!(
+            "1 0 {skew} 1 {} {y} Tm {}\n",
+            x_of(i, line),
+            font.show(line)?
+        );
     }
     content += "ET Q\n";
     let bytes = append_replacing(
@@ -899,6 +1065,7 @@ mod tests {
             unit: EditUnit::Paragraph,
             lines: vec![TextLine {
                 text: "x".into(),
+                cells: Vec::new(),
                 x0: 50.0,
                 x1: 150.0,
                 baseline: 100.0,

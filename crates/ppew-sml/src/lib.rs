@@ -26,6 +26,7 @@ mod struct_save;
 mod style;
 mod style_save;
 mod view_save;
+mod whatif;
 mod xls;
 pub use chart::{
     CHART_RANGE_MAX_CELLS, CellAnchor, ChartAnchor, ChartContent, ChartSpec, MSG_TOO_MANY_CHARTS,
@@ -63,6 +64,7 @@ pub use style::{
     BorderSide, CellFmt, CellFmtDiff, DEFAULT_COL_PX, DEFAULT_ROW_PX, DataBarFmt, HAlign, IconFmt,
     LineStyle, VAlign,
 };
+pub use whatif::{Outcome, TRIAL_INPUT_MAX, Trial, TrialCell, WhatIf};
 pub use xls::open_xls_bytes;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

@@ -7,12 +7,14 @@ use std::path::PathBuf;
 use gpui::{Context, PathPromptOptions, Window};
 use ppew_wml::edit::{Editor, Pos};
 
+use crate::command_palette::{Command, OpenPalette};
 use crate::find_replace::{FindBar, Match};
 use crate::image_ui;
+use crate::run_style_ui::{self, Choice};
 use crate::sections_ui::{self, Prompt, PromptKind};
 use crate::table_ui::{self, Dir, TableSel};
 use crate::text_input::TextInput;
-use crate::{WriterApp, outline, styles_ui};
+use crate::{WriterApp, outline, styles_ui, value_ui};
 
 impl WriterApp {
     /// 選んだ所の最初の表の本文の番号と、操作の相手のセル（本文から選んでいるときは先頭のセル）。
@@ -197,6 +199,9 @@ impl WriterApp {
         let Some((_, what)) = styles_ui::DEF_ITEMS.get(i).copied() else {
             return;
         };
+        if what == styles_ui::StyleDef::New {
+            return self.open_prompt(PromptKind::NewStyle, cx);
+        }
         self.act(cx, |t| {
             let at = t.head().block;
             t.edit_selection(|e, _, _| styles_ui::redefine(e, at, what));
@@ -215,6 +220,83 @@ impl WriterApp {
         }
     }
 
+    /// ⌘K を開いたときの中身（いまの文書のスタイルも並ぶ）。
+    pub(crate) fn new_palette(&self) -> OpenPalette {
+        let doc = self.open.as_ref().map(|o| o.input.editor().document());
+        OpenPalette::new(&doc.map(styles_ui::choices).unwrap_or_default())
+    }
+
+    /// 書体・文字の色・スタイル（道具バーのプルダウンと ⌘K）。
+    pub(crate) fn run_look(&mut self, c: Command, cx: &mut Context<Self>) {
+        let pick = |i: usize, all: &[&str]| {
+            let at = i.checked_sub(1);
+            at.and_then(|i| all.get(i)).map(|s| s.to_string())
+        };
+        let choice = match c {
+            Command::Font(i) => Choice::Font(pick(i, &run_style_ui::FONTS)),
+            Command::Color(i) => Choice::Color(pick(i, &run_style_ui::COLORS.map(|c| c.1))),
+            Command::Style(i) => {
+                let doc = self.open.as_ref().map(|o| o.input.editor().document());
+                let choices = doc.map(styles_ui::choices).unwrap_or_default();
+                let Some((id, _)) = choices.get(i).cloned() else {
+                    return;
+                };
+                return self.act(cx, |t| {
+                    t.edit_selection(|e, a, b| e.apply_style(a, b, Some(&id)));
+                });
+            }
+            _ => return,
+        };
+        self.act(cx, |t| t.set_run_style(&choice));
+    }
+
+    /// `command_palette::VALUE_ITEMS` の番号の欄。
+    pub(crate) fn value_field(&self, i: usize) -> Option<value_ui::Field> {
+        use value_ui::Field as F;
+        let s = self.section;
+        Some(match i {
+            0 => F::Line,
+            1 => F::Before,
+            2 => F::After,
+            3 => F::FirstLine,
+            4 => F::Paper(s),
+            5 => F::MarginsTopBottom(s),
+            6 => F::MarginsLeftRight(s),
+            _ => {
+                let (b, r) = self.image_target()?;
+                if i == 7 {
+                    F::ImageWidth(b, r, self.keep_ratio)
+                } else {
+                    F::ImageHeight(b, r, self.keep_ratio)
+                }
+            }
+        })
+    }
+
+    /// 数値の欄を開く（`value_ui`）。
+    pub(crate) fn open_value(&mut self, field: value_ui::Field, cx: &mut Context<Self>) {
+        self.open_prompt(PromptKind::Value(field), cx);
+        let para = self.sel_state().para;
+        if let (Some(o), Some(p)) = (self.open.as_ref(), self.prompt.as_mut()) {
+            let text = value_ui::prefill(o.input.editor().document(), &para, field);
+            *p = Prompt::with(p.kind, text);
+        }
+    }
+
+    /// 数値の欄の決定。読めない数なら、理由を出して欄を開いたままにする。
+    fn commit_value(&mut self, field: value_ui::Field, p: Prompt, cx: &mut Context<Self>) {
+        let text = p.input.committed().to_string();
+        if text == p.initial {
+            return;
+        }
+        let mut refused = None;
+        self.act(cx, |t| refused = value_ui::apply(t, field, &text).err());
+        if let (Some(why), Some(o)) = (refused, self.open.as_mut()) {
+            o.input.notice = Some(why);
+            self.prompt = Some(p);
+        }
+    }
+
     /// 入力欄つきの編集のキー。受け取ったら true。
     pub(crate) fn prompt_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let Some(p) = self.prompt.as_mut() else {
@@ -229,6 +311,8 @@ impl WriterApp {
                 if let Some(p) = self.prompt.take() {
                     if p.kind == PromptKind::Author {
                         self.set_author(p.input.committed().to_string(), cx);
+                    } else if let PromptKind::Value(field) = p.kind {
+                        self.commit_value(field, p, cx);
                     } else {
                         let author = self.author_name();
                         self.act(cx, |t| p.commit_into(t, &author));

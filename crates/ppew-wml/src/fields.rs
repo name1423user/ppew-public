@@ -39,6 +39,7 @@ impl Editor {
     }
 
     /// 節のヘッダー（フッター）の最初の段落の `offset` 文字目に入れる。部品や段落が無ければ作る。
+    /// 先頭ページ用に入れると、その節は「先頭ページだけ別」になる。
     pub fn insert_header_footer_field(
         &mut self,
         section: usize,
@@ -51,6 +52,11 @@ impl Editor {
         let mut hfs = self.document().headers_footers.clone();
         let part =
             crate::sections_edit::header_footer_part(&mut secs, &hfs, section, &kind, &scope)?;
+        if scope == HeaderFooterScope::First
+            && let Some(s) = secs.get_mut(section)
+        {
+            s.title_pg = true;
+        }
         let i = hfs.iter().position(|h| h.source.part == part);
         let i = i.unwrap_or_else(|| {
             hfs.push(HeaderFooter {

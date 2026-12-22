@@ -7,13 +7,13 @@ use ppew_ui::shell::{self, spacer, text};
 use ppew_ui::{button, icon, side, theme};
 
 use super::{APP, Menu};
-use crate::WriterApp;
 use crate::command_palette::Command;
 use crate::sections_ui::{self, PageCmd, PromptKind};
 use crate::styles_ui;
 use crate::text_input::{PARA_ITEMS, Para};
 use crate::toolbar_state::Val;
 use crate::ui_layout::SideTab;
+use crate::{WriterApp, value_ui};
 
 /// 二つ・三つ並ぶ小さなボタンの折り返しの行。
 fn wrap_row() -> gpui::Div {
@@ -24,8 +24,8 @@ fn small(id: (&'static str, usize), label: &'static str) -> gpui::Stateful<gpui:
     ppew_ui::button::normal(id, label, APP)
 }
 
-fn mm(twip: u32) -> f32 {
-    twip as f32 * 25.4 / 1440.0
+fn mm(twip: u32) -> String {
+    value_ui::mm(twip.into())
 }
 
 impl WriterApp {
@@ -80,6 +80,20 @@ impl WriterApp {
         }))
     }
 
+    /// 数値の欄（押すと入力の帯を開く。`i` は `VALUE_ITEMS` の番号）。
+    pub(super) fn value_drop(
+        &self,
+        i: usize,
+        shown: String,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        side::drop(("num", i), shown, APP).on_click(cx.listener(move |v, _, w, cx| {
+            // 入力の帯に文字が届くように焦点を戻す。
+            v.close_menu(w, cx);
+            v.run_command(Command::Value(i), w, cx);
+        }))
+    }
+
     fn para_sections(&self, cx: &mut Context<Self>) -> Vec<gpui::Div> {
         let s = self.sel_state();
         let p = &s.para;
@@ -100,15 +114,40 @@ impl WriterApp {
         let after = side::pick()
             .child(self.para_pick(5, "0pt", is(5), cx))
             .child(self.para_pick(6, "12pt", is(6), cx));
+        let first = p.first_line;
+        let firsts = side::pick()
+            .child(self.para_pick(11, "なし", first == Some(0), cx))
+            .child(self.para_pick(10, "1字", first == Some(210), cx));
         let indent = side::pick()
             .child(self.para_pick(8, "浅く", false, cx))
             .child(self.para_pick(7, "深く", false, cx));
         let mut out = vec![
             side::section("段落")
                 .child(side::row("行間", lines))
+                .child(side::row(
+                    "",
+                    self.value_drop(0, value_ui::line_text(p), cx),
+                ))
                 .child(side::row("前の間", before))
+                .child(side::row(
+                    "",
+                    self.value_drop(1, value_ui::gap_text(p.before), cx),
+                ))
                 .child(side::row("後の間", after))
-                .child(side::row("字下げ", indent)),
+                .child(side::row(
+                    "",
+                    self.value_drop(2, value_ui::gap_text(p.after), cx),
+                ))
+                .child(side::row("字下げ", indent))
+                .child(side::row("1行目", firsts))
+                .child(side::row(
+                    "",
+                    self.value_drop(
+                        3,
+                        format!("{} mm", value_ui::mm(first.unwrap_or(0).into())),
+                        cx,
+                    ),
+                )),
         ];
 
         let effect = |i: usize, label: &'static str, on: bool, cx: &mut Context<Self>| {
@@ -137,7 +176,7 @@ impl WriterApp {
         });
         if let Some(name) = name {
             let mut defs = wrap_row();
-            for (i, label) in ["太字", "斜体", "大きく", "小さく", "この段落の書式を反映"]
+            for (i, label) in ["太字", "斜体", "大きく", "小さく", "スタイルに反映"]
                 .into_iter()
                 .enumerate()
             {
@@ -153,10 +192,16 @@ impl WriterApp {
                         div()
                             .text_size(px(11.))
                             .text_color(theme::TEXT_MUTED)
-                            .child("同じスタイルの段落すべてに効きます。元に戻せません。"),
+                            .child("同じスタイルの段落すべてに効きます。"),
                     ),
             );
         }
+        let new = styles_ui::DEF_ITEMS.len() - 1;
+        out.push(side::section("新しいスタイル").child(
+            small(("style-def", new), "この段落から作る…").on_click(
+                cx.listener(move |v, _, w, cx| v.run_command(Command::StyleDef(new), w, cx)),
+            ),
+        ));
         out
     }
 
@@ -210,7 +255,7 @@ impl WriterApp {
                 ),
             );
         }
-        // `sections_ui::ITEMS` の番号: 用紙 0〜3、余白 4〜6、向き 7、段組み 8〜10、区切り 11〜15、先頭だけ別 16。
+        // `sections_ui::ITEMS` の番号: 用紙 0〜3、余白 4〜6、向き 7、段組み 8〜10、区切り 11〜15、先頭だけ別 16、見開き 17。
         let mut papers = wrap_row();
         for (i, (name, _)) in sections_ui::PAPERS.into_iter().enumerate() {
             let on = info.paper == Some(i);
@@ -252,7 +297,7 @@ impl WriterApp {
                 .child(papers)
                 .child(side::row(
                     "幅×高さ",
-                    text(format!("{:.0} × {:.0} mm", mm(w), mm(h)), 12., theme::TEXT),
+                    self.value_drop(4, format!("{} × {} mm", mm(w), mm(h)), cx),
                 ))
                 .child(side::row(
                     "向き",
@@ -319,18 +364,27 @@ impl WriterApp {
                 matches!(sections_ui::ITEMS[i].1, PageCmd::Margins(m) if info.margins == Some(m));
             presets = presets.child(self.page_pick(i, label, on, cx));
         }
-        let [top, right, bottom, left] = margins.map(mm);
+        let [top, right, bottom, left] = margins;
         out.push(
             side::section("余白")
                 .child(side::row("大きさ", presets))
                 .child(side::row(
                     "上下",
-                    text(format!("{top:.0} / {bottom:.0} mm"), 12., theme::TEXT),
+                    self.value_drop(5, format!("{} / {} mm", mm(top), mm(bottom)), cx),
                 ))
                 .child(side::row(
                     "左右",
-                    text(format!("{left:.0} / {right:.0} mm"), 12., theme::TEXT),
-                )),
+                    self.value_drop(6, format!("{} / {} mm", mm(left), mm(right)), cx),
+                ))
+                .child(
+                    side::toggle(
+                        "mirror",
+                        "見開きで左右対称（左がとじる側）",
+                        info.mirror,
+                        APP,
+                    )
+                    .on_click(cx.listener(|v, _, w, cx| v.run_command(Command::Page(17), w, cx))),
+                ),
         );
 
         let edit = |i: usize, label: &'static str, kind: PromptKind, cx: &mut Context<Self>| {

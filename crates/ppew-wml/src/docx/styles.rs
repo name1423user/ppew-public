@@ -161,6 +161,9 @@ pub(super) fn parse_numbering_xml(xml: &[u8], budget: &mut Budget) -> Result<Num
     Ok(out)
 }
 
-pub(super) fn parse_even_odd(xml: &[u8], budget: &mut Budget) -> Result<bool, LoadError> {
-    Ok(parse_tree(xml, budget)?.is_some_and(|r| r.flag("evenAndOddHeaders")))
+/// `settings.xml` の（`evenAndOddHeaders`, `mirrorMargins`）。
+pub(super) fn parse_settings(xml: &[u8], budget: &mut Budget) -> Result<(bool, bool), LoadError> {
+    Ok(parse_tree(xml, budget)?.map_or((false, false), |r| {
+        (r.flag("evenAndOddHeaders"), r.flag("mirrorMargins"))
+    }))
 }

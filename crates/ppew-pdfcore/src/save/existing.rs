@@ -15,7 +15,7 @@ use super::{
 };
 use crate::font_embed;
 use crate::load::{Limits, guard, open_full, open_lopdf, open_tree, save_error};
-use crate::model::{Entry, MAX_VALUE_LEN};
+use crate::model::{Entry, MAX_NAME_LEN, MAX_VALUE_LEN};
 use crate::outline::decode_text;
 
 /// モデルに読み込む注釈の数の上限（超えた分は編集できないだけで、ファイルに残る）。
@@ -227,7 +227,22 @@ fn read(doc: &Document, d: &Dictionary, page: usize) -> Option<Annotation> {
         AnnotationKind::Highlight => c.unwrap_or([1.0, 1.0, 0.0]),
         _ => c.unwrap_or([0.0; 3]),
     };
+    let string = |key: &[u8]| {
+        get(doc, d, key)
+            .and_then(|o| o.as_str().ok())
+            .filter(|b| b.len() <= MAX_NAME_LEN)
+            .map(decode_text)
+            .unwrap_or_default()
+    };
+    let stamp = (kind == AnnotationKind::Stamp)
+        .then(|| get(doc, d, b"Name").and_then(|o| o.as_name().ok()))
+        .flatten()
+        .and_then(|n| STAMP_NAMES.iter().find(|(name, _)| name.as_bytes() == n))
+        .map_or_else(String::new, |(name, _)| (*name).to_string());
     Some(Annotation {
+        author: string(b"T"),
+        modified: string(b"M"),
+        stamp,
         kind,
         page,
         rect: norm([x0, y0, x1, y1]),
@@ -468,6 +483,9 @@ fn write(
         return Ok(data.to_vec());
     }
 
+    if !new.modified.is_empty() {
+        d.set("M", text(&new.modified));
+    }
     if moved {
         transform(full, &mut d, old.rect, rect);
     }

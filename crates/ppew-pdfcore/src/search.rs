@@ -1,7 +1,7 @@
 //! 全文検索（PD-M2-4a、AC-004）。文字の取り出しは [`page_text_blocks_with_invisible`] を使う（OCR の見えない文字も探す）。
 //!
-//! 座標は text_edit と同じ（左上原点・下向き・pt）。限界（shortcut）: 当たりの横幅は行の幅を文字数で
-//! 等分した推定で、行をまたぐ語は探さない。大文字小文字は1文字ずつの
+//! 座標は text_edit と同じ（左上原点・下向き・pt）。当たりの横幅は字ごとの位置（`TextLine::cells`）から出す。
+//! 限界（shortcut）: 字の位置が無い行は行の幅を文字数で等分し、行をまたぐ語は探さない。大文字小文字は1文字ずつの
 //! 小文字化で畳む（全角と半角の同一視はしない）。
 
 use hayro::hayro_syntax::Pdf;
@@ -104,15 +104,20 @@ pub fn search(
 }
 
 fn hit(page: usize, l: &TextLine, chars: &[char], start: usize, len: usize) -> SearchHit {
-    let w = (l.x1 - l.x0) / chars.len() as f64;
+    let (x0, x1) = if l.cells.len() == chars.len() {
+        (l.cells[start].0, l.cells[start + len - 1].1)
+    } else {
+        let w = (l.x1 - l.x0) / chars.len() as f64;
+        (l.x0 + w * start as f64, l.x0 + w * (start + len) as f64)
+    };
     SearchHit {
         page,
         line: l.text.clone(),
         start,
         end: start + len,
-        x0: l.x0 + w * start as f64,
+        x0,
         y0: l.baseline - 0.8 * l.font_size,
-        x1: l.x0 + w * (start + len) as f64,
+        x1,
         y1: l.baseline + 0.2 * l.font_size,
     }
 }
@@ -134,6 +139,7 @@ mod tests {
             x1: 17.0,
             baseline: 100.0,
             font_size: 10.0,
+            cells: Vec::new(),
         };
         let chars: Vec<char> = l.text.chars().collect();
         let h = hit(2, &l, &chars, 1, 2);
@@ -144,5 +150,20 @@ mod tests {
         assert!(close(first.x0, 10.0) && close(first.x1, 11.75));
         let last = hit(0, &l, &chars, 3, 1);
         assert!(close(last.x0, 15.25) && close(last.x1, 17.0));
+    }
+
+    #[test]
+    fn hit_uses_char_positions() {
+        let l = TextLine {
+            text: "あab".into(),
+            x0: 0.0,
+            x1: 20.0,
+            baseline: 100.0,
+            font_size: 10.0,
+            cells: vec![(0.0, 10.0), (10.0, 15.0), (15.0, 20.0)],
+        };
+        let chars: Vec<char> = l.text.chars().collect();
+        let h = hit(0, &l, &chars, 1, 1);
+        assert!(close(h.x0, 10.0) && close(h.x1, 15.0), "{h:?}");
     }
 }

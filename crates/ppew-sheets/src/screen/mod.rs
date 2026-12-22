@@ -6,7 +6,10 @@ mod side;
 mod title;
 mod toolbar;
 
-use gpui::{Context, ElementInputHandler, MouseButton, Window, canvas, div, prelude::*, px};
+use gpui::{
+    Context, ElementInputHandler, MouseButton, MouseDownEvent, Window, anchored, canvas, deferred,
+    div, point, prelude::*, px,
+};
 use ppew_ui::button::button;
 use ppew_ui::menu::menu_bar;
 use ppew_ui::{icon, notice, panel, shell};
@@ -37,6 +40,11 @@ pub(crate) enum Menu {
     Data,
     ChartKind,
     Export,
+    /// 表を右クリックした所（ウィンドウの座標）。
+    Cell {
+        x: f32,
+        y: f32,
+    },
 }
 
 impl SheetsApp {
@@ -111,6 +119,34 @@ impl SheetsApp {
             window.focus(&self.over, cx);
             cx.notify();
         }
+    }
+
+    /// 表を右クリック: 選んだ範囲の外ならそのセルを選んで、セルのメニューを出す。
+    // mutants: untested — MouseDownEvent と焦点の配線（window_tests の explain_opens_from_a_right_click で通す）
+    fn right_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let l = self.layout(window);
+        let Phase::Ready(b) = &mut self.phase else {
+            return;
+        };
+        let (x, y) = sheet_view::to_grid(&l, f32::from(e.position.x), f32::from(e.position.y));
+        let fz = b.panes();
+        let src = &*b.sheets[b.active].1;
+        let Some(at) = b.state.hit_test(x, y, src, fz) else {
+            return;
+        };
+        b.leave_field();
+        if !b.commit_edit() {
+            cx.notify();
+            return;
+        }
+        if !b.sel.rect(b.state.sel).contains(at.0, at.1) {
+            let src = &*b.sheets[b.active].1;
+            b.state.select(at.0, at.1, src, l.view(), fz);
+            b.sel.collapse();
+        }
+        self.menu = None;
+        let (x, y) = (f32::from(e.position.x), f32::from(e.position.y));
+        self.toggle_menu(Menu::Cell { x, y }, window, cx);
     }
 
     /// メニューを閉じて、文字の入力（IME）を受ける焦点に戻す。
@@ -209,6 +245,7 @@ impl SheetsApp {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_scroll(cx.listener(Self::scroll))
@@ -311,6 +348,20 @@ impl SheetsApp {
                     .children(ask)
                     .children(note),
             );
+        }
+        if let Some(m @ Menu::Cell { x, y }) = self.menu {
+            let menu = self.dropdown(m, 240., cx, |v, menu, cx| {
+                menu.child(v.command_row(("cell", 0), "この数字はどこから", Command::Explain, cx))
+            });
+            grid = grid.children(menu.map(|menu| {
+                deferred(
+                    anchored()
+                        .position(point(px(x), px(y)))
+                        .snap_to_window_with_margin(px(8.))
+                        .child(menu),
+                )
+                .with_priority(3)
+            }));
         }
         let mut middle = div().flex().flex_none().h(px(l.grid_size.1)).child(grid);
         if panel_open {

@@ -97,6 +97,7 @@ fn main() {
             q.cx = Some(cx.to_async());
             paths.append(&mut q.pending);
         }
+        viewer::set_app_menus(cx);
         if paths.is_empty() {
             open_window(None, false, cx);
         }

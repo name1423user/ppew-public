@@ -41,6 +41,7 @@ mod text_input;
 mod toc_ui;
 mod toolbar_state;
 mod ui_layout;
+mod value_ui;
 #[cfg(test)]
 mod window_tests;
 
@@ -247,6 +248,10 @@ struct WriterApp {
     /// 開いているプルダウンと、その焦点。
     menu: Option<Menu>,
     over: FocusHandle,
+    /// 長いプルダウン（スタイル）の行の焦点・スクロール・前の描画で焦点のあった行。
+    menu_rows: Vec<FocusHandle>,
+    menu_list: ScrollHandle,
+    menu_row_at: Option<usize>,
     /// 利用者が決めた拡大率（%）。`None` は幅に合わせる。
     zoom: Option<u32>,
     /// いま紙を描く倍率（`update_layout` が決める）。
@@ -284,6 +289,8 @@ struct WriterApp {
     /// 右パネルで選んでいる画像のラン・セクション。
     image_run: Option<usize>,
     section: usize,
+    /// 画像の大きさを数値で入れるとき、縦横の比を保つか。
+    keep_ratio: bool,
     /// 余白の吹き出し（変更履歴・コメント・脚注）を出すか、変更履歴の表示の種類、解決済みコメントを出すか。
     margin_open: bool,
     rev_view: ppew_wml::revisions::RevisionView,
@@ -374,6 +381,7 @@ impl WriterApp {
             discarded: false,
             image_run: None,
             section: 0,
+            keep_ratio: true,
             need_focus: true,
             focus: cx.focus_handle(),
             recent: recent::load(),
@@ -382,6 +390,9 @@ impl WriterApp {
             side: panels.side,
             menu: None,
             over: cx.focus_handle(),
+            menu_rows: vec![],
+            menu_list: ScrollHandle::new(),
+            menu_row_at: None,
             zoom: None,
             page_scale: 1.0,
             relayout: false,
@@ -786,7 +797,7 @@ impl WriterApp {
         if command_palette::is_palette_key(key, m.secondary(cx), shift) {
             self.palette = match self.palette {
                 Some(_) => None,
-                None => Some(OpenPalette::new()),
+                None => Some(self.new_palette()),
             };
             // 打った文字は本文と同じ経路（IME）で欄に届く。
             window.focus(&self.focus, cx);
@@ -1124,6 +1135,17 @@ impl WriterApp {
             Command::Page(i) => self.run_page(i, cx),
             Command::Field(i) => self.run_field(i, cx),
             Command::StyleDef(i) => self.redefine_style(i, cx),
+            Command::Font(_) | Command::Color(_) | Command::Style(_) => self.run_look(c, cx),
+            Command::Spread => {
+                self.spread = !self.spread;
+                self.follow = true;
+            }
+            Command::KeepRatio => self.keep_ratio = !self.keep_ratio,
+            Command::Value(i) => {
+                if let Some(f) = self.value_field(i) {
+                    self.open_value(f, cx);
+                }
+            }
             _ => {
                 self.run_review_command(c, cx);
             }
@@ -1216,6 +1238,7 @@ impl Render for WriterApp {
         self.sync_hits(window);
         self.sync_marks(window, cx);
         self.sync_dialog(window, cx);
+        self.follow_menu_focus(window);
         if std::mem::take(&mut self.focus_over) {
             window.focus(&self.over, cx);
         }

@@ -2,7 +2,7 @@
 //! 追加・削除・参照の移動のたびに自動で振り直される（Word と同じ。`id` は変えない）。
 //! shortcut: 表の中・ヘッダーの中の参照は数えない。
 
-use crate::edit::{EditError, Editor, Pos, Step, char_len, split_runs};
+use crate::edit::{EditError, Editor, Pos, Step, char_len, mark_moved, split_runs};
 use crate::model::{Block, Document, Footnote, NoteRef, Paragraph, Run};
 
 /// 本文の参照の順に `(参照, 表示の番号 1 始まり)`。脚注と文末脚注は別々に数える。
@@ -129,20 +129,39 @@ impl Editor {
         self.run(Step::Note(b, 1, vec![Block::Paragraph(para)], notes))
     }
 
-    /// 参照を `to` へ動かす（番号は参照の順で振り直される）。
-    /// 参照は文字を持たないので、`to` の文字の位置はそのまま使える。動かす元は `to.block` の段落の中だけ。
+    /// 参照を `to` へ動かす（番号は参照の順で振り直される）。本文の別の段落へも動かせる（1歩で戻る）。
+    /// 参照は文字を持たないので、`to` の文字の位置はそのまま使える。
     pub fn move_note_ref(&mut self, id: i32, endnote: bool, to: Pos) -> Result<(), EditError> {
         let hit = |r: &Run| r.note_ref == Some(NoteRef { id, endnote });
-        let mut p = self.para(to.block)?.clone();
-        if to.offset > char_len(&p.runs) {
-            return Err(EditError::OutOfRange);
-        }
+        self.checked(to)?;
+        let from = self
+            .document()
+            .body
+            .iter()
+            .position(|b| matches!(b, Block::Paragraph(p) if p.runs.iter().any(hit)))
+            .ok_or(EditError::OutOfRange)?;
+        let lo = from.min(to.block);
+        let mut blocks = self
+            .document()
+            .body
+            .get(lo..=from.max(to.block))
+            .ok_or(EditError::OutOfRange)?
+            .to_vec();
+        let Some(Block::Paragraph(p)) = blocks.get_mut(from - lo) else {
+            return Err(EditError::NotParagraph);
+        };
         let i = p.runs.iter().position(hit).ok_or(EditError::OutOfRange)?;
-        let run = p.runs.remove(i);
+        let mut run = p.runs.remove(i);
+        if from != to.block {
+            // 保存が元のランの XML を引けるように、元の段落を書き添える
+            mark_moved(std::slice::from_mut(&mut run), &p.source);
+        }
+        let Some(Block::Paragraph(p)) = blocks.get_mut(to.block - lo) else {
+            return Err(EditError::NotParagraph);
+        };
         let at = split_runs(&mut p.runs, to.offset);
         p.runs.insert(at, run);
-        let notes = self.document().footnotes.clone();
-        self.run(Step::Note(to.block, 1, vec![Block::Paragraph(p)], notes))
+        self.run(Step::Body(lo, blocks.len(), blocks))
     }
 }
 

@@ -465,6 +465,26 @@ fn dragging_and_shift_click_stay_in_the_cell_where_they_started() {
 }
 
 #[test]
+fn a_new_style_from_a_cell_is_one_undo_step_and_survives_reopen() {
+    let mut d = table_desk("newstyle");
+    press_cell(&mut d, 0, 0);
+    d.act(|t| t.commit("セル"));
+    let mut p = Prompt::open(d.doc(), PromptKind::NewStyle);
+    p.input.replace(None, "表の見出し");
+    d.act(|t| p.commit_into(t, ""));
+    assert_eq!(d.o.input.notice, None);
+    let id = cell_paras(&d, 0, 0)[0].style_id.clone();
+    assert!(d.doc().styles.iter().any(|s| Some(&s.id) == id.as_ref()));
+    d.act(TextInput::undo);
+    assert!(!d.doc().styles.iter().any(|s| s.name == "表の見出し"));
+    d.act(TextInput::redo);
+    d.save_and_reopen();
+    let id = cell_paras(&d, 0, 0)[0].style_id.clone();
+    let style = d.doc().styles.iter().find(|s| Some(&s.id) == id.as_ref());
+    assert_eq!(style.map(|s| s.name.as_str()), Some("表の見出し"));
+}
+
+#[test]
 fn tab_arrows_and_escape_move_between_cells_and_the_body() {
     let mut d = table_desk("keys");
     let cell = |d: &Desk| d.o.input.cell().map(|c| (c.row, c.cell));

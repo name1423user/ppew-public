@@ -124,6 +124,11 @@ impl Editor {
         })
     }
 
+    /// 見開きで左右の余白を入れ替える（`mirrorMargins`。文書全体の設定）。
+    pub fn set_mirror_margins(&mut self, on: bool) -> Result<(), EditError> {
+        self.run(crate::edit::Step::Mirror(on))
+    }
+
     /// 節のヘッダー（フッター）を1段落の文字にする。無ければ新しい部品を作る（関係の id も足す）。
     pub fn set_header_footer_text(
         &mut self,

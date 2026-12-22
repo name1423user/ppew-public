@@ -1,27 +1,30 @@
 //! 文字の編集の画面と配線（PD-M4-4b）。決まりは親モジュール。ここは GPUI の窓・非同期の結線だけ。
 // mutants: untested — GPUI の Window・Context が要る配線（決まりは親モジュールでテスト済み）。手動確認待ち
 
+use crate::screen::{self, APP};
+use ppew_ui::{button, notice};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    Context, ElementInputHandler, KeyDownEvent, MouseButton, MouseDownEvent, SharedString, Window,
-    canvas, div, prelude::*, px,
+    Context, Div, ElementInputHandler, KeyDownEvent, MouseButton, MouseDownEvent, SharedString,
+    Stateful, Window, canvas, div, prelude::*, px,
 };
 use ppew_pdfcore::text_edit::{
-    EditUnit, FontChoice, SINGLE_LINE_NOTICE, TextBlock, TextStyle, block_text, font_choices,
+    Align, EditUnit, FontChoice, SINGLE_LINE_NOTICE, TextBlock, TextStyle, block_text, font_choices,
 };
 use ppew_ui::line_input::LineInput;
-use ppew_ui::{panel, theme};
+use ppew_ui::shell::{stepper, zoom_button};
+use ppew_ui::{icon, side};
 
 use ppew_pdfcore::text_edit::RESIDUE_NOTICE;
 
 use super::{
     Applied, BUSY_TEXT, DONE_TEXT, NO_PATH_TEXT, NO_TEXT_HINT, OVERFLOW_TEXT, PICK_HINT,
-    SAVE_FIRST_TEXT, UNAPPLIED_HINT, apply, done_text, hit, load, step_size,
+    SAVE_FIRST_TEXT, UNAPPLIED_HINT, apply, done_text, open_block, step_size,
 };
-use crate::page_list::{SIGNED_DETAIL, SIGNED_TITLE, commit};
-use crate::{Field, PdfApp, State, annotate_ui, marked, page_view, view_mode};
+use crate::page_list::{SIGNED_DETAIL, commit};
+use crate::{Field, PdfApp, State, annotate_ui, page_view, view_mode};
 
 #[derive(Default)]
 pub struct Ui {
@@ -41,8 +44,10 @@ pub struct Edit {
     /// `block` を読み取ったときのファイルの中身。
     data: Arc<Vec<u8>>,
     pub input: LineInput,
-    style: TextStyle,
+    pub style: TextStyle,
     font: FontChoice,
+    /// 開いたときの（太字, 揃え）。同じ値に戻した指定は「変えない」にする。
+    found: (bool, Align),
 }
 
 impl Edit {
@@ -58,11 +63,15 @@ impl PdfApp {
         if self.saving || self.text_keep(cx) {
             return;
         }
-        let on = !self.text.on && !self.panels.reader && matches!(self.state, State::Ready(_));
+        let on = !self.text.on
+            && !self.panels.reader
+            && self.lock.is_none()
+            && matches!(self.state, State::Ready(_));
         self.text_off();
         self.text.on = on;
         if on {
-            self.annot.menu = false;
+            // 編集の道具は右の欄にある。
+            self.panels.right = true;
             self.annot.tool = None;
             self.annot.selected = None;
         }
@@ -154,7 +163,7 @@ impl PdfApp {
         cx.spawn_in(window, async move |this, cx| {
             let r = cx
                 .background_executor()
-                .spawn(async move { load(&path, page) })
+                .spawn(async move { open_block(&path, page, at) })
                 .await;
             let _ = this.update_in(cx, |app, window, cx| {
                 if app.text.generation != generation {
@@ -162,22 +171,21 @@ impl PdfApp {
                 }
                 match r {
                     Err(t) => app.error = Some(t),
-                    Ok((data, mut blocks)) => match hit(&blocks, at) {
-                        None => app.text.notice = Some(NO_TEXT_HINT),
-                        Some(i) => {
-                            let block = blocks.swap_remove(i);
-                            app.text.edit = Some(Edit {
-                                page,
-                                input: LineInput::new(block_text(&block)),
-                                block,
-                                data,
-                                style: TextStyle::default(),
-                                font: FontChoice::Auto,
-                            });
-                            app.field = Field::Text;
-                            window.focus(&app.focus, cx);
-                        }
-                    },
+                    Ok(None) => app.text.notice = Some(NO_TEXT_HINT),
+                    Ok(Some((data, block, found))) => {
+                        app.text.edit = Some(Edit {
+                            page,
+                            input: LineInput::new(block_text(&block)),
+                            block,
+                            data,
+                            style: TextStyle::default(),
+                            font: FontChoice::Auto,
+                            found,
+                        });
+                        app.field = Field::Text;
+                        app.panels.right = true;
+                        window.focus(&app.focus, cx);
+                    }
                 }
                 cx.notify();
             });
@@ -270,32 +278,28 @@ impl PdfApp {
                     return;
                 }
             };
-            if signed {
-                let answer = this.update_in(cx, |_, window, cx| {
-                    window.prompt(
-                        gpui::PromptLevel::Warning,
-                        SIGNED_TITLE,
-                        Some(SIGNED_DETAIL),
-                        &[
-                            gpui::PromptButton::ok("続ける"),
-                            gpui::PromptButton::cancel("キャンセル"),
-                        ],
-                        cx,
-                    )
-                });
-                let go = match answer {
-                    Ok(a) => a.await == Ok(0),
-                    Err(_) => false,
-                };
-                if !go {
+            let (path, backup) = if signed {
+                let go = crate::sign_ui::ask_signed(
+                    &this,
+                    cx,
+                    SIGNED_DETAIL,
+                    path.clone(),
+                    Arc::clone(&data),
+                    backup,
+                )
+                .await;
+                let Some(go) = go else {
                     let _ = this.update(cx, |app, cx| {
                         app.saving = false;
                         app.annot.status = None;
                         cx.notify();
                     });
                     return;
-                }
-            }
+                };
+                go
+            } else {
+                (path, backup)
+            };
             let r = cx
                 .background_executor()
                 .spawn(async move { commit(&path, &data, &bytes, backup) })
@@ -332,21 +336,12 @@ impl PdfApp {
     /// 道具バーの下の帯（案内と結果の通知）。
     pub(crate) fn text_bar(&self) -> Option<gpui::Div> {
         self.text.on.then(|| {
-            div()
-                .flex_none()
-                .min_h(px(28.0))
-                .px_2()
-                .flex()
-                .items_center()
-                .bg(theme::PANEL)
-                .border_b_1()
-                .border_color(theme::BORDER)
-                .text_sm()
-                .child(match (&self.text.done, self.text.notice) {
-                    (_, Some(n)) => SharedString::from(n),
-                    (Some(d), None) => SharedString::from(d.clone()),
-                    _ => SharedString::from(PICK_HINT),
-                })
+            let text = match (&self.text.done, self.text.notice) {
+                (_, Some(n)) => SharedString::from(n),
+                (Some(d), None) => SharedString::from(d.clone()),
+                _ => SharedString::from(PICK_HINT),
+            };
+            notice::message(notice::Kind::Info, text)
         })
     }
 
@@ -367,13 +362,29 @@ impl PdfApp {
                 .w(px((x1 - x0) * scale))
                 .h(px((bottom - top) * scale))
                 .border_1()
-                .border_color(theme::ACCENT),
+                .border_color(APP.accent),
         )
     }
 
-    /// 段落の入力欄（画面の下に重ねる）。
-    pub(crate) fn text_view(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let e = self.text.edit.as_ref()?;
+    /// 右の欄の「文字を直す」。
+    pub(crate) fn text_panel(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let section = side::section("文字を直す");
+        let body = match &self.text.edit {
+            None => section.child(screen::note("直したい段落を押してください")),
+            Some(e) => self.text_controls(section, e, cx),
+        };
+        self.modal_card(
+            div()
+                .id("text-panel")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(body),
+            cx,
+        )
+    }
+
+    fn text_controls(&self, section: Div, e: &Edit, cx: &mut Context<Self>) -> Div {
         let (entity, focus, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
         let text = e.input.text();
         let (before, after) = text.split_at(e.input.cursor().min(text.len()));
@@ -381,12 +392,13 @@ impl PdfApp {
         let shown = format!("{before}\u{2502}{after}");
         let field = div()
             .id("text-field")
+            .debug_selector(|| "text-field".into())
             .relative()
-            .max_h(px(160.0))
+            .max_h(px(200.0))
             .overflow_y_scroll()
             .p_1()
             .border_1()
-            .border_color(theme::ACCENT)
+            .border_color(APP.accent)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|app, _, window, cx| app.text_style(window, cx, |_| {})),
@@ -394,6 +406,7 @@ impl PdfApp {
             .child(
                 div()
                     .when(e.input.is_composing(), |d| d.underline())
+                    .when(e.input.all_selected(), |d| d.bg(APP.tint))
                     .child(SharedString::from(shown)),
             )
             .child(
@@ -411,72 +424,119 @@ impl PdfApp {
             .font_size
             .or(e.block.lines.first().map(|l| l.font_size))
             .unwrap_or(12.0);
-        let mut tools = panel::row()
-            .flex_wrap()
-            .child(panel::hint(format!("大きさ {size:.1}")));
-        for (id, label, delta) in [
-            ("text-smaller", "小さく", -1.0),
-            ("text-larger", "大きく", 1.0),
-        ] {
-            tools = tools.child(panel::button(id, label).on_click(cx.listener(
+        let size_step = |id: &'static str, glyph, name, delta: f64| {
+            zoom_button(id, glyph, name, APP).on_click(cx.listener(move |app, _, window, cx| {
+                app.text_style(window, cx, |e| {
+                    e.style.font_size = Some(step_size(size, delta));
+                })
+            }))
+        };
+        let sizes = stepper(
+            format!("{size:.1}"),
+            size_step("text-smaller", icon::MINUS, "小さく", -1.0),
+            size_step("text-larger", icon::PLUS, "大きく", 1.0),
+        );
+
+        let bold = e.style.bold.unwrap_or(match e.font {
+            FontChoice::Regular | FontChoice::Italic => false,
+            FontChoice::Bold | FontChoice::BoldItalic => true,
+            _ => e.found.0,
+        });
+        let bold_button = side::pick().child(
+            side::pick_icon("text-bold", icon::BOLD, "太字", bold, APP).on_click(cx.listener(
                 move |app, _, window, cx| {
                     app.text_style(window, cx, |e| {
-                        e.style.font_size = Some(step_size(size, delta));
+                        // 開いたときのままの書体なら、元に戻した指定は「変えない」。
+                        let same = e.font == FontChoice::Auto && e.found.0 != bold;
+                        e.style.bold = (!same).then_some(!bold);
                     })
                 },
-            )));
-        }
+            )),
+        );
+
+        let mut colors = screen::row();
         for (i, (name, c)) in annotate_ui::PALETTE.into_iter().enumerate() {
             let color = c.map(f64::from);
-            tools = tools.child(
-                panel::button(("text-color", i), name)
-                    .when(e.style.color == Some(color), marked)
-                    .on_click(cx.listener(move |app, _, window, cx| {
+            let rgb = gpui::Rgba {
+                r: c[0],
+                g: c[1],
+                b: c[2],
+                a: 1.0,
+            };
+            let on = e.style.color == Some(color);
+            colors = colors.child(
+                side::swatch(("text-color", i), rgb, name, on, APP).on_click(cx.listener(
+                    move |app, _, window, cx| {
                         app.text_style(window, cx, |e| e.style.color = Some(color))
-                    })),
+                    },
+                )),
             );
         }
-        let mut fonts = panel::row().flex_wrap();
-        for (i, (font, name)) in font_choices().into_iter().enumerate() {
+
+        let single = e.block.unit == EditUnit::SingleLine;
+        let align = e.style.align.unwrap_or(e.found.1);
+        let mut aligns = side::pick();
+        for (id, glyph, name, value) in [
+            ("text-left", icon::ALIGN_LEFT, "左揃え", Align::Left),
+            ("text-center", icon::ALIGN_CENTER, "中央揃え", Align::Center),
+            ("text-right", icon::ALIGN_RIGHT, "右揃え", Align::Right),
+        ] {
+            aligns = aligns.child(
+                side::pick_icon(id, glyph, name, align == value, APP).on_click(cx.listener(
+                    move |app, _, window, cx| {
+                        app.text_style(window, cx, |e| {
+                            e.style.align = (value != e.found.1).then_some(value);
+                        })
+                    },
+                )),
+            );
+        }
+
+        let mut fonts = screen::row().flex_wrap();
+        // 太字は上の切り替えで選ぶ（同じ操作を2か所に置かない）。
+        let choices = font_choices()
+            .into_iter()
+            .filter(|(f, _)| !matches!(f, FontChoice::Bold | FontChoice::BoldItalic));
+        for (i, (font, name)) in choices.enumerate() {
             fonts = fonts.child(
-                panel::button(("text-font", i), name)
-                    .when(e.font == font, marked)
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        app.text_style(window, cx, |e| e.font = font)
-                    })),
+                screen::chip(("text-font", i), name, e.font == font).on_click(cx.listener(
+                    move |app, _, window, cx| app.text_style(window, cx, |e| e.font = font),
+                )),
             );
         }
-        let card = div()
-            .absolute()
-            .bottom(px(8.0))
-            .left(px(8.0))
-            .right(px(8.0))
-            .p_2()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .bg(theme::PANEL)
-            .border_1()
-            .border_color(theme::BORDER)
-            .rounded_md()
-            .occlude()
-            .when(e.block.unit == EditUnit::SingleLine, |d| {
-                d.child(panel::hint(SINGLE_LINE_NOTICE))
-            })
+
+        section
+            .text_size(px(12.0))
+            .when(single, |d| d.child(screen::note(SINGLE_LINE_NOTICE)))
             .child(field)
-            .child(tools)
+            .child(side::row("大きさ", sizes))
+            .child(side::row("太字", bold_button))
+            .map(|d| {
+                if single {
+                    d.child(screen::note("1行ずつの編集になる部分は、揃えを変えられません"))
+                } else {
+                    d.child(side::row("揃え", aligns))
+                }
+            })
+            .child(side::row("色", colors.flex_wrap()))
             .child(fonts)
-            .child(panel::hint(
+            .when(bold && matches!(e.font, FontChoice::System(_)), |d| {
+                d.child(screen::note(
+                    "選んだ書体に太字が無いときは、Noto Sans JP の太字で入ります",
+                ))
+            })
+            .child(screen::note(
                 "文字は Noto Sans JP で入ります（元が明朝などのときは、見つかった OS の書体を使います）。色は指定しなければ黒になります",
             ))
             .child(
-                panel::row()
+                screen::row()
+                    .flex_wrap()
                     .child(
-                        panel::button("text-apply", "適用（Enter）")
+                        button::primary("text-apply", "適用（Enter）", APP)
                             .on_click(cx.listener(|app, _, window, cx| app.text_apply(window, cx))),
                     )
                     .child(
-                        panel::button("text-cancel", "やめる（Esc）").on_click(cx.listener(
+                        button::normal("text-cancel", "やめる（Esc）", APP).on_click(cx.listener(
                             |app, _, _, cx| {
                                 if !app.saving {
                                     app.text_close();
@@ -485,7 +545,6 @@ impl PdfApp {
                             },
                         )),
                     ),
-            );
-        Some(self.modal_card(card, cx))
+            )
     }
 }

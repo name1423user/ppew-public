@@ -9,7 +9,7 @@ use gpui::{Context, Window};
 use ppew_pdfcore::load::Limits;
 use ppew_pdfcore::snapshot::step_breaks_signature;
 
-use crate::page_list::{SIGNED_TITLE, commit};
+use crate::page_list::commit;
 use crate::{PdfApp, State, page_view};
 
 const SIGNED_UNDO_DETAIL: &str = "続けると、いまの署名は確認できなくなる（消える）ことがあります。変更前のファイルは控えに残します。";
@@ -86,28 +86,24 @@ impl PdfApp {
                     return;
                 }
             };
-            if signed {
-                let answer = this.update_in(cx, |_, window, cx| {
-                    window.prompt(
-                        gpui::PromptLevel::Warning,
-                        SIGNED_TITLE,
-                        Some(SIGNED_UNDO_DETAIL),
-                        &[
-                            gpui::PromptButton::ok("続ける"),
-                            gpui::PromptButton::cancel("キャンセル"),
-                        ],
-                        cx,
-                    )
-                });
-                let go = match answer {
-                    Ok(a) => a.await == Ok(0),
-                    Err(_) => false,
-                };
-                if !go {
+            let (path, backup) = if signed {
+                let go = crate::sign_ui::ask_signed(
+                    &this,
+                    cx,
+                    SIGNED_UNDO_DETAIL,
+                    path.clone(),
+                    Arc::clone(&current),
+                    backup,
+                )
+                .await;
+                let Some(go) = go else {
                     let _ = this.update(cx, |app, cx| app.file_step_failed(redo, None, cx));
                     return;
-                }
-            }
+                };
+                go
+            } else {
+                (path, backup)
+            };
             let r = cx
                 .background_executor()
                 .spawn(async move { commit(&path, &current, &target, backup) })

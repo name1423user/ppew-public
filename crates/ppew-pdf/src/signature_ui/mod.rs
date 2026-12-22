@@ -159,6 +159,12 @@ impl Pad {
         self.end_with(None);
     }
 
+    /// 登録した署名の線を読み込む。
+    pub fn load(&mut self, strokes: Vec<Vec<[f32; 2]>>) {
+        self.strokes = strokes;
+        self.drawing = false;
+    }
+
     pub fn clear(&mut self) {
         self.strokes.clear();
         self.drawing = false;
@@ -740,6 +746,12 @@ pub struct Ui {
     pub menu_notice: Option<&'static str>,
     pub register: Option<Register>,
     pub placing: Option<Placing>,
+    /// 右の欄で選んでいる署名。
+    pub selected: usize,
+    /// 開いている「証明書を見る」。
+    pub cert_view: Option<ppew_pdfcore::sign::SignerCert>,
+    /// 「確かめ直す」の結果を待っている。
+    pub recheck: bool,
     /// 手書き欄の窓での位置。
     pub pad_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
 }

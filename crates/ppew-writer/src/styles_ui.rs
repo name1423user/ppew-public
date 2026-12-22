@@ -4,7 +4,7 @@
 use ppew_wml::edit::{EditError, Editor};
 use ppew_wml::model::{Block, Document};
 
-/// スタイルの定義を変える操作（AC-008）。元に戻す履歴には入らない（`Editor::update_style`）。
+/// スタイルの定義を変える・作る操作（AC-008）。どれも1歩で元に戻せる。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StyleDef {
     Bold,
@@ -13,14 +13,17 @@ pub enum StyleDef {
     Smaller,
     /// いまの段落の書式を定義に写す。
     Paragraph,
+    /// いまの段落から新しいスタイルを作る（名前は画面で聞く）。
+    New,
 }
 
-pub const DEF_ITEMS: [(&str, StyleDef); 5] = [
+pub const DEF_ITEMS: [(&str, StyleDef); 6] = [
     ("スタイル定義: 太字を切り替え", StyleDef::Bold),
     ("スタイル定義: 斜体を切り替え", StyleDef::Italic),
     ("スタイル定義: 文字を大きく", StyleDef::Bigger),
     ("スタイル定義: 文字を小さく", StyleDef::Smaller),
     ("スタイル定義: この段落の書式を反映", StyleDef::Paragraph),
+    ("新しいスタイルを作る…", StyleDef::New),
 ];
 
 /// `block` の段落のスタイルの定義を変える。そのスタイルの段落すべてに効く。
@@ -40,12 +43,8 @@ pub fn redefine(ed: &mut Editor, block: usize, what: StyleDef) -> Result<(), Edi
         StyleDef::Italic => style.italic = Some(!now.italic.unwrap_or(false)),
         StyleDef::Bigger => style.size = Some(crate::run_style_ui::step(size, true)),
         StyleDef::Smaller => style.size = Some(crate::run_style_ui::step(size, false)),
-        StyleDef::Paragraph => {
-            let Some(Block::Paragraph(p)) = doc.body.get(block) else {
-                return Err(EditError::NotParagraph);
-            };
-            style.para = p.props.or(&style.para);
-        }
+        StyleDef::Paragraph => return ed.update_style_from_paragraph(block),
+        StyleDef::New => return Ok(()), // 画面が名前を聞いてから `create_style` を呼ぶ
     }
     ed.update_style(style)
 }

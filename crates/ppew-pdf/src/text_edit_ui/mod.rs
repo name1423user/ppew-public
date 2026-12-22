@@ -7,8 +7,8 @@ use std::sync::Arc;
 use ppew_pdfcore::load::{Limits, OpenError, open_hayro};
 use ppew_pdfcore::save::{SaveError, SaveRequest, save_document};
 use ppew_pdfcore::text_edit::{
-    EditResult, FontChoice, TextBlock, TextStyle, block_text, edit_block_with_font,
-    page_text_blocks,
+    Align, EditResult, FontChoice, TextBlock, TextStyle, block_style, block_text,
+    edit_block_with_font, page_text_blocks,
 };
 
 use crate::page_list::read_pdf;
@@ -45,6 +45,21 @@ pub fn load(path: &Path, page: usize) -> Result<(Arc<Vec<u8>>, Vec<TextBlock>), 
     })?;
     let blocks = page_text_blocks(&pdf, page, &limits).map_err(|_| UNSUPPORTED_TEXT)?;
     Ok((Arc::new(data), blocks))
+}
+
+/// 読み込んだ中身・押した段落・その（太字, 揃え）。
+pub type Opened = (Arc<Vec<u8>>, TextBlock, (bool, Align));
+
+/// `at` の段落を開く。文字が無ければ `None`。
+pub fn open_block(path: &Path, page: usize, at: [f32; 2]) -> Result<Option<Opened>, &'static str> {
+    let (data, mut blocks) = load(path, page)?;
+    let Some(i) = hit(&blocks, at) else {
+        return Ok(None);
+    };
+    let block = blocks.swap_remove(i);
+    let found =
+        block_style(&data, page, &block, &Limits::default()).map_err(|_| UNSUPPORTED_TEXT)?;
+    Ok(Some((data, block, found)))
 }
 
 /// 表示の座標（pt、左上が原点）にある編集の単位。

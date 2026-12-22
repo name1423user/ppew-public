@@ -5,7 +5,7 @@ use crate::edit::{EditError, Editor, PASTE_MAX_CHARS, Pos, Step, char_len, split
 use crate::model::*;
 use crate::revisions::tracked_replace;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FindOptions {
     pub case_sensitive: bool,
     /// 前後が文字・数字でないときだけ該当にする。
@@ -13,6 +13,9 @@ pub struct FindOptions {
     /// 指定した書式のランだけを該当にする（`None` は問わない）。
     pub bold: Option<bool>,
     pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    /// この段落スタイル（id）の段落の中だけを該当にする。
+    pub style: Option<String>,
 }
 
 /// 該当の範囲（`to` は含めない。段落をまたがない）。
@@ -26,12 +29,25 @@ fn same(a: char, b: char, case: bool) -> bool {
     a == b || (!case && a.to_lowercase().eq(b.to_lowercase()))
 }
 
-fn para_matches(p: &Paragraph, q: &[char], o: &FindOptions) -> Vec<(usize, usize)> {
-    // 文字ごとの (文字, 太字, 斜体)
-    let cs: Vec<(char, bool, bool)> = p
+fn para_matches(doc: &Document, p: &Paragraph, q: &[char], o: &FindOptions) -> Vec<(usize, usize)> {
+    let style = doc.resolve_style(p.style_id.as_deref());
+    if let Some(want) = &o.style
+        && style.as_ref().map(|s| &s.id) != Some(want)
+    {
+        return vec![];
+    }
+    // 太字・斜体は段落スタイルの指定も数える（画面に見える書式）。
+    // shortcut: ランで明示的に切った太字（`w:b w:val="0"`）は区別しない。
+    let bold = style.as_ref().and_then(|s| s.bold) == Some(true);
+    let italic = style.as_ref().and_then(|s| s.italic) == Some(true);
+    // 文字ごとの (文字, 太字, 斜体, 下線)
+    let cs: Vec<(char, bool, bool, bool)> = p
         .runs
         .iter()
-        .flat_map(|r| r.text.chars().map(|c| (c, r.bold, r.italic)))
+        .flat_map(|r| {
+            let f = (r.bold || bold, r.italic || italic, r.underline);
+            r.text.chars().map(move |c| (c, f.0, f.1, f.2))
+        })
         .collect();
     let word = |i: Option<usize>| {
         i.and_then(|i| cs.get(i))
@@ -45,8 +61,11 @@ fn para_matches(p: &Paragraph, q: &[char], o: &FindOptions) -> Vec<(usize, usize
             .iter()
             .zip(q)
             .all(|(c, &x)| same(c.0, x, o.case_sensitive))
-            && w.iter()
-                .all(|c| o.bold.is_none_or(|b| c.1 == b) && o.italic.is_none_or(|v| c.2 == v))
+            && w.iter().all(|c| {
+                o.bold.is_none_or(|b| c.1 == b)
+                    && o.italic.is_none_or(|v| c.2 == v)
+                    && o.underline.is_none_or(|v| c.3 == v)
+            })
             && (!o.whole_word || (!word(i.checked_sub(1)) && !word(Some(i + q.len()))));
         if hit {
             out.push((i, i + q.len()));
@@ -68,7 +87,7 @@ impl Editor {
         let mut out = vec![];
         for (b, blk) in self.document().body.iter().enumerate() {
             if let Block::Paragraph(p) = blk {
-                for (s, e) in para_matches(p, &q, opts) {
+                for (s, e) in para_matches(self.document(), p, &q, opts) {
                     out.push(Match {
                         from: Pos {
                             block: b,
