@@ -33,6 +33,7 @@
 | crates/ppew-core/src/layout/caret.rs | `move_lines`（`c.height / 2.0`） | equivalent | c.y は行の上端で行の高さは 2pt 超なので、`%` にしても同じ行の中に収まる |
 | crates/ppew-core/src/layout/caret.rs | `move_lines`（`mid < bottom`） | equivalent | mid は行の中央なので下端ちょうどにならない |
 | crates/ppew-core/src/layout/caret.rs | `move_lines`（`delta < 0`） | equivalent | delta == 0 で範囲外になるのは行が無いときだけで、先頭も末尾も同じ位置 |
+| crates/ppew-wml/src/formats.rs | `load_markdown_with_blocks`（`Options` の `\|`） | equivalent | 別々のビットなので `^` でも同じ値 |
 | crates/ppew-ooxml/src/chart.rs | `find_chart_value`（`f_text.clear()` の分岐） | equivalent | f_text は End の `mem::take` で毎回空になる |
 | crates/ppew-ooxml/src/chart.rs | `replace_cell`（`Event::Start(e) if found.is_some()`） | equivalent | 通しても、セルを見つけた時点で depth を 1 に戻す |
 | crates/ppew-ooxml/src/chart.rs | `replace_cell`（`Event::Empty(e) if found.is_some()`） | equivalent | セルの外に f は無い |
