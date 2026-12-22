@@ -114,7 +114,7 @@
 - [ ] **UI-3** Slides の画面｜担当 ui
   - [x] **UI-3a** 外枠・道具バー・スライド一覧・右の欄・状態の帯
   - [x] **UI-3b** 窓を閉じるときに保存を流し切る（直前の編集が消えるおそれ）、一覧は始めから開く・ノートは始め閉じる、操作の自動テスト、通知・⌘K・検索と置換・ダイアログ・閲覧・発表者ツール・起動の見た目 — 済み。残り（UI-7 へ）: 知らせの帯が紙の上端に少し重なる、Dock の終了で書けない編集の確認が出ない、⌘Q が無い
-  - [x] **UI-3c** スライドの大きさの変更（ppew-core::edit に操作、ppew-ooxml に保存、画面） — 済み（D-162。右の欄「大きさ」と ⌘K。16:9・4:3・16:10・A4）。残り: 縦向き・数値の入力・「最大化」、PowerPoint での目視
+  - [x] **UI-3c** スライドの大きさの変更（ppew-core::edit に操作、ppew-ooxml に保存、画面） — 済み（D-164。右の欄「大きさ」と ⌘K。16:9・4:3・16:10・A4）。残り: 縦向き・数値の入力・「最大化」、PowerPoint での目視
 - [x] **UI-4** Sheets の画面｜担当 sheets-ui
   - [x] **UI-4a** 外枠（題名の帯・道具バー・数式バー・シートタブ・右の欄の開閉・下の帯）、合計・小数の桁・文字の大きさ±1pt、窓のテスト。打ちかけのセルを閉じる前に確定する
   - [x] **UI-4b** セルの地を白くする（塗りの無いセル・既定の文字色・枠線。AC-034）。PDF でも文字色を指定どおりに出す
@@ -285,11 +285,11 @@ UI-3・4・5 は別の crate なので、UI-1 の後は並べてよい。
 
 ##### 再採点（2026-12-22）で足した穴埋め
 ⇉ 並列の注意: 14b・15・16b・18・19・20 はどれも `crates/ppew-wml/src/page_display/mod.rs` を触るので同時に1人だけ。14a・17 は `docx/document.rs`（混むファイル）を触るので順に。並行できるのは engine の 14a→17 と render の 15。#303・#306 のマージ後に始める。
-- [ ] **WR-M2-15**（AC-011・016）ヘッダー・フッターと本文の `PAGE`・`NUMPAGES`・日付を `fields::eval` でページごとに計算して描く（いまは保存値。挿入直後は常に 1）。触る: `crates/ppew-wml/src/page_display/mod.rs`（`header_footer_items`・`layout_body_view`）、`src/fields.rs`、`tests/page_display.rs`｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test page_display`
-- [ ] **WR-M2-14a**（AC-003・011）段落がどのセクションかを資料モデルに持つ（共有の型なので先に小さな PR）。触る: `crates/ppew-wml/src/model/mod.rs`、`src/docx/document.rs`（`sectPr`）、`src/docx/mod.rs`、節を足す操作の `src/sections_edit.rs`｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test sections`
-- [ ] **WR-M2-14b**（AC-003・011）セクションごとの用紙・余白・向き・段組み・ヘッダーフッターで配置して描く（`paginate_body` はいま1区画）。触る: `page_display/mod.rs`、`pagination/sections.rs`・`caret.rs`、ページの大きさが混ざる分の `crates/ppew-writer/src/page_view.rs`（今回に限り許可）｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test page_display`・`--test pagination`
-- [ ] **WR-M2-16a**（AC-007・025・032）フォント名を字形に反映する方針を決めて D-xxx に（端末のフォントを parley/fontique で引く・無ければ明朝/ゴシック/等幅の代わり・CI の snapshot を決定的に保つ方法）｜担当 lead（判定の前に advisor）
-- [ ] **WR-M2-16b**（AC-007・018・025）16a の方針で実装（`Code` は等幅）。触る: `pagination/lines.rs`、`page_display/mod.rs`（`fonts`・`FontId`）、`crates/ppew-core/src/layout/fonts.rs`、`tests/pagination/`｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test pagination`、`cargo test -p ppew-core fonts`
+- [x] **WR-M2-15**（AC-011・016）ヘッダー・フッターと本文の `PAGE`・`NUMPAGES`・日付を `fields::eval` でページごとに計算して描く（いまは保存値。挿入直後は常に 1）。触る: `crates/ppew-wml/src/page_display/mod.rs`（`header_footer_items`・`layout_body_view`）、`src/fields.rs`、`tests/page_display.rs`｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test page_display`
+- [x] **WR-M2-14a**（AC-003・011）段落がどのセクションかを資料モデルに持つ（共有の型なので先に小さな PR）。触る: `crates/ppew-wml/src/model/mod.rs`、`src/docx/document.rs`（`sectPr`）、`src/docx/mod.rs`、節を足す操作の `src/sections_edit.rs`｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test sections`
+- [x] **WR-M2-14b**（AC-003・011）セクションごとの用紙・余白・向き・段組み・ヘッダーフッターで配置して描く（`paginate_body` はいま1区画）。触る: `page_display/mod.rs`、`pagination/sections.rs`・`caret.rs`、ページの大きさが混ざる分の `crates/ppew-writer/src/page_view.rs`（今回に限り許可）｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test page_display`・`--test pagination`
+- [x] **WR-M2-16a**（AC-007・025・032）フォント名を字形に反映する方針を決めて D-xxx に（端末のフォントを parley/fontique で引く・無ければ明朝/ゴシック/等幅の代わり・CI の snapshot を決定的に保つ方法）｜担当 lead（判定の前に advisor）
+- [x] **WR-M2-16b**（AC-007・018・025）16a の方針で実装（`Code` は等幅）。触る: `pagination/lines.rs`、`page_display/mod.rs`（`fonts`・`FontId`）、`crates/ppew-core/src/layout/fonts.rs`、`tests/pagination/`｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test pagination`、`cargo test -p ppew-core fonts`
 - [ ] **WR-M2-17**（AC-009）読み込んだ表の列幅（`gridCol`）・結合（`gridSpan`・`vMerge`）・塗り・罫線を `TableLayout` に入れる（描画は対応済み。触っていない表は元の XML のまま保存）。触る: `src/docx/document.rs`、`src/table_edit.rs`、`src/save/body.rs`（書き直しが二重にならないか）、`tests/table_edit.rs`｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test table_edit`・`--test roundtrip`
 - [ ] **WR-M2-18**（AC-008・010）表の中・ヘッダーフッターの番号の記号と画像を描く。触る: `page_display/mod.rs`、`tests/page_display.rs`｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test page_display`
 - [ ] **WR-M2-19**（AC-003・010）四角・外周の回り込み（行幅を狭める）。触る: `pagination/pages.rs`・`lines.rs`、`page_display/mod.rs`｜担当 render-engineer（大きければ分ける）｜検証 `cargo test -p ppew-wml --test pagination`

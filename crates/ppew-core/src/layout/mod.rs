@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 pub use caret::{TextBoxLayout, TextRect, invert, layout_text_box, transform_point};
-pub use fonts::{BUNDLED_FAMILY, FontSystem};
+pub use fonts::{BUNDLED_FAMILY, FontSystem, similar_families};
 pub use highlight::{HIGHLIGHT_CURRENT, HIGHLIGHT_OTHER, highlight_hits};
 pub use table::{table_cell_at, table_cell_rect};
 

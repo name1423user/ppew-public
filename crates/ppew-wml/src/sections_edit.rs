@@ -152,6 +152,7 @@ impl Editor {
                 kind,
                 scope,
                 blocks,
+                wrapped: vec![],
                 source: Source { part, index: 0 },
             }),
         }

@@ -71,7 +71,25 @@ const SIMILAR: &[(&[&str], &[&str])] = &[
         &["Times New Roman", "Times"],
         &["Times New Roman", "Times", "Liberation Serif"],
     ),
+    (
+        &["Menlo", "Consolas", "Courier New"],
+        &[
+            "Menlo",
+            "Consolas",
+            "Courier New",
+            "Liberation Mono",
+            "DejaVu Sans Mono",
+        ],
+    ),
 ];
+
+/// 端末に無いフォントの代わりに探す名前（似たもの）。
+pub fn similar_families(name: &str) -> impl Iterator<Item = &'static str> {
+    SIMILAR
+        .iter()
+        .filter(move |(names, _)| names.iter().any(|n| n.eq_ignore_ascii_case(name)))
+        .flat_map(|(_, c)| c.iter().copied())
+}
 
 /// 文字配置のためのフォント一式。アプリで1つ作って使い回す。
 pub struct FontSystem {
@@ -124,14 +142,11 @@ impl FontSystem {
         } else if self.has_family(name) {
             name.to_string()
         } else {
-            let candidates = SIMILAR
-                .iter()
-                .filter(|(names, _)| names.iter().any(|n| n.eq_ignore_ascii_case(name)))
-                .flat_map(|(_, c)| c.iter());
+            let candidates = similar_families(name);
             let mut pick = BUNDLED_FAMILY.to_string();
             for c in candidates {
                 if self.has_family(c) {
-                    pick = (*c).to_string();
+                    pick = c.to_string();
                     break;
                 }
             }

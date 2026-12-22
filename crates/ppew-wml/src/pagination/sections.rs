@@ -20,6 +20,9 @@ pub struct LaidPage {
     pub number: usize,
     /// セクションの最初のページ（先頭ページ別のヘッダーフッターを使う）。
     pub first_in_section: bool,
+    /// ページ番号（開始番号の指定を反映）と総ページ数。
+    pub page_no: u32,
+    pub total: u32,
     pub columns: Vec<Page>,
 }
 
@@ -35,9 +38,15 @@ pub fn paginate_sections(secs: &[SectionFlow]) -> Vec<LaidPage> {
                 section: si,
                 number: out.len(),
                 first_in_section: ci == 0,
+                page_no: out.len() as u32 + 1,
+                total: 0,
                 columns: chunk.to_vec(),
             });
         }
+    }
+    let total = out.len() as u32;
+    for p in &mut out {
+        p.total = total;
     }
     out
 }
