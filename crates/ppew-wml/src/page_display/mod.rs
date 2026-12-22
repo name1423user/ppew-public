@@ -707,7 +707,8 @@ fn figures<'a>(doc: &'a Document, p: &'a Paragraph) -> impl Iterator<Item = Figu
     loaded.chain(new)
 }
 
-/// ランに使うフォントを決めた写し: ランの指定 → 段落スタイル → 文書の既定。指定が無ければ写さない。
+/// ランに使うフォントと太字・斜体を決めた写し: ランの指定 → 段落スタイル → 文書の既定。変わらなければ写さない。
+/// shortcut: ランの太字・斜体は「無し」と「指定なし」を区別できないので、スタイルの太字はランで打ち消せない。
 fn faced<'a>(doc: &Document, st: Option<&Style>, runs: Cow<'a, [Run]>) -> Cow<'a, [Run]> {
     let base = st.map_or_else(
         || doc.default_face.clone(),
@@ -734,12 +735,19 @@ fn faced<'a>(doc: &Document, st: Option<&Style>, runs: Cow<'a, [Run]>) -> Cow<'a
             east_asia: theme(f.east_asia),
         }
     };
-    if runs.iter().all(|r| of(r) == r.face) {
+    let bold = st.and_then(|s| s.bold) == Some(true);
+    let italic = st.and_then(|s| s.italic) == Some(true);
+    if runs
+        .iter()
+        .all(|r| of(r) == r.face && (r.bold || !bold) && (r.italic || !italic))
+    {
         return runs;
     }
     let mut runs = runs.into_owned();
     for r in &mut runs {
         r.face = of(r);
+        r.bold |= bold;
+        r.italic |= italic;
     }
     Cow::Owned(runs)
 }
