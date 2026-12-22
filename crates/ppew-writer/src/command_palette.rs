@@ -84,7 +84,22 @@ pub enum Command {
     Field(usize),
     /// スタイル定義の変更（`styles_ui::DEF_ITEMS` の番号）。
     StyleDef(usize),
+    /// 数値の欄を開く（`VALUE_ITEMS` の番号）。
+    Value(usize),
 }
+
+/// 数値で入れる欄（名前・言い換え）。番号は `edit_ui` の `value_field` と同じ並び。
+pub const VALUE_ITEMS: [&str; 9] = [
+    "行間を数値で指定",
+    "段落の前の間隔を数値で指定",
+    "段落の後の間隔を数値で指定",
+    "1行目の字下げを数値で指定",
+    "紙の大きさを数値で指定",
+    "上下の余白を数値で指定",
+    "左右の余白を数値で指定",
+    "画像の幅を数値で指定",
+    "画像の高さを数値で指定",
+];
 
 /// PDF 以外の書き出し（名前・拡張子）。
 pub const EXPORT_ITEMS: [(&str, &str); 3] = [
@@ -338,6 +353,12 @@ pub fn entries() -> Vec<Entry> {
             .enumerate()
             .map(|(i, (n, _))| e(C::StyleDef(i), n, "style スタイル 更新 見出し", "")),
     );
+    v.extend(
+        VALUE_ITEMS
+            .iter()
+            .enumerate()
+            .map(|(i, n)| e(C::Value(i), n, "数値 大きさ pt mm cm", "")),
+    );
     v
 }
 
@@ -394,6 +415,7 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         | C::RejectAllRevisions
         | C::Field(_)
         | C::StyleDef(_)
+        | C::Value(_)
             if ctx.reader =>
         {
             Err("閲覧モードでは編集できません")
@@ -414,6 +436,7 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
             Err(IN_CELL)
         }
         C::Table(_) if !ctx.in_table => Err("表の中を選んでください"),
+        C::Value(7..) if !ctx.in_image => Err("画像のある段落を選んでください"),
         C::Image(_) if !ctx.in_image => Err("画像のある段落を選んでください"),
         C::AddComment if !ctx.has_selection => Err("コメントを付ける文字を選んでください"),
         C::Copy | C::Cut if !ctx.has_selection => Err("文字を選んでください"),

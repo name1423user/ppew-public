@@ -654,3 +654,32 @@ fn export_menu_writes_copies_and_images_come_in_through_the_file_picker() {
     assert_eq!(a.input(|t| t.rev), rev);
     assert!(a.read(|v| v.open.as_ref().unwrap().save.path() == Some(doc.as_path())));
 }
+
+#[test]
+fn numbers_typed_in_the_side_panel_reach_the_document() {
+    let mut a = App::new("value", "あいう");
+    a.press("tb-side");
+    a.press("num-0");
+    a.typ("1.25");
+    a.keys("enter");
+    assert_eq!(a.para(0).props.line.map(|l| l.0), Some(300));
+    assert!(a.read(|v| v.prompt.is_none()));
+    // 読めない数は欄を閉じずに理由を出す。
+    a.press("num-1");
+    a.typ("9999");
+    a.keys("enter");
+    assert!(a.read(|v| v.prompt.is_some()));
+    assert!(a.input(|t| t.notice.is_some()));
+    a.keys("escape");
+    a.press("tb-page");
+    a.press("num-4");
+    assert_eq!(
+        a.read(|v| v.prompt.as_ref().map(|p| p.initial.clone())),
+        Some("210 297".to_string())
+    );
+    a.keys("backspace backspace backspace backspace backspace backspace backspace");
+    a.typ("100 200");
+    a.keys("enter");
+    let size = a.input(|t| t.editor().document().sections[0].page_size);
+    assert_eq!(size, Some((5669, 11339)));
+}

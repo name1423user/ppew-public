@@ -246,12 +246,16 @@ pub enum PromptKind {
     Author,
     /// いまの段落から作る新しいスタイルの名前。
     NewStyle,
+    /// 数値の欄（決定は画面側で受ける、`value_ui`）。
+    Value(crate::value_ui::Field),
 }
 
 /// 1行の欄で文字を入れて決める編集（ヘッダー・フッター・脚注・コメント）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prompt {
     pub kind: PromptKind,
+    /// 開いたときの文字（数値の欄は、変えていなければ何もしない）。
+    pub initial: String,
     pub input: LineInput,
 }
 
@@ -303,7 +307,8 @@ impl Prompt {
             | PromptKind::Reply(_)
             | PromptKind::Note(..)
             | PromptKind::Author
-            | PromptKind::NewStyle => String::new(),
+            | PromptKind::NewStyle
+            | PromptKind::Value(_) => String::new(),
             PromptKind::NoteText(id, endnote) => crate::footnotes_ui::items(doc)
                 .into_iter()
                 .find(|i| i.id == id && i.endnote == endnote)
@@ -311,9 +316,18 @@ impl Prompt {
             PromptKind::Header(s) => hf_text(doc, s, true),
             PromptKind::Footer(s) => hf_text(doc, s, false),
         };
-        let mut input = LineInput::new(text);
+        Self::with(kind, text)
+    }
+
+    /// `text` を入れた欄。
+    pub fn with(kind: PromptKind, text: String) -> Self {
+        let mut input = LineInput::new(text.clone());
         input.end();
-        Self { kind, input }
+        Self {
+            kind,
+            initial: text,
+            input,
+        }
     }
 
     pub fn label(&self) -> &'static str {
@@ -328,6 +342,7 @@ impl Prompt {
             PromptKind::NoteText(_, true) => "文末脚注の文字",
             PromptKind::Author => "変更履歴の作成者名",
             PromptKind::NewStyle => "新しいスタイルの名前",
+            PromptKind::Value(f) => crate::value_ui::label(f),
         }
     }
 
@@ -384,7 +399,7 @@ impl Prompt {
                 let now = crate::comments_ui::now();
                 crate::comments_ui::reply(ed, id, author, &text, &now).map(|_| ())
             }
-            PromptKind::Author | PromptKind::NewStyle => Ok(()),
+            PromptKind::Author | PromptKind::NewStyle | PromptKind::Value(_) => Ok(()),
             PromptKind::NoteText(id, endnote) => {
                 crate::footnotes_ui::set_text(ed, id, endnote, &text)
             }

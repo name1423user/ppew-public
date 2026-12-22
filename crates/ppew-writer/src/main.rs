@@ -41,6 +41,7 @@ mod text_input;
 mod toc_ui;
 mod toolbar_state;
 mod ui_layout;
+mod value_ui;
 #[cfg(test)]
 mod window_tests;
 
@@ -283,6 +284,8 @@ struct WriterApp {
     /// 右パネルで選んでいる画像のラン・セクション。
     image_run: Option<usize>,
     section: usize,
+    /// 画像の大きさを数値で入れるとき、縦横の比を保つか。
+    keep_ratio: bool,
     /// 余白の吹き出し（変更履歴・コメント・脚注）を出すか、変更履歴の表示の種類、解決済みコメントを出すか。
     margin_open: bool,
     rev_view: ppew_wml::revisions::RevisionView,
@@ -373,6 +376,7 @@ impl WriterApp {
             discarded: false,
             image_run: None,
             section: 0,
+            keep_ratio: true,
             need_focus: true,
             focus: cx.focus_handle(),
             recent: recent::load(),
@@ -1123,6 +1127,11 @@ impl WriterApp {
             Command::Page(i) => self.run_page(i, cx),
             Command::Field(i) => self.run_field(i, cx),
             Command::StyleDef(i) => self.redefine_style(i, cx),
+            Command::Value(i) => {
+                if let Some(f) = self.value_field(i) {
+                    self.open_value(f, cx);
+                }
+            }
             _ => {
                 self.run_review_command(c, cx);
             }
