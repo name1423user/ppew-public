@@ -157,3 +157,11 @@ fn shared_formula_is_classified_once_and_every_cell_is_frozen() {
     assert_eq!(wb.value(0, 1, 2), Value::Number(2.0));
     assert!(wb.unsupported_function_cells().is_empty());
 }
+
+#[test]
+fn dependents_of_external_ref_keep_the_saved_value_after_recalculation() {
+    let (_, mut wb) = open_special();
+    wb.set_input(0, 20, 1, "=A4+1").unwrap();
+    assert_eq!(wb.value(0, 20, 1), Value::Number(43.0));
+    assert_eq!(wb.value(0, 4, 1), Value::Number(42.0));
+}
