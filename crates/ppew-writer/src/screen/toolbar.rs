@@ -233,6 +233,7 @@ impl WriterApp {
                 ("文字だけ（.txt）", Command::Export(2)),
                 ("リッチテキスト（.rtf）", Command::Export(3)),
                 ("Web ページ（.html）", Command::Export(4)),
+                ("PNG 画像（ページごと）", Command::ExportPng),
             ];
             for (i, (label, c)) in items.into_iter().enumerate() {
                 m = m.child(v.command_row(("ex", i), label, false, c, cx));

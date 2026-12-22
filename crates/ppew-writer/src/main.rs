@@ -24,6 +24,7 @@ mod outline;
 mod outline_drag;
 mod page_view;
 mod pdf_export;
+mod png_export;
 mod reader_mode;
 mod recent;
 mod review_ui;
@@ -652,6 +653,54 @@ impl WriterApp {
         .detach();
     }
 
+    // mutants: untested — 保存先の選択画面の結果を png_export::export に渡すだけ（書き出しは png_export でテスト済み）
+    fn export_png(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(o) = self.open.as_ref() else {
+            return;
+        };
+        let name = export_name(o.save.path(), "png");
+        let rx = cx.prompt_for_new_path(&home_dir(), Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(typed))) = rx.await else {
+                return;
+            };
+            let path = with_export_ext(typed.clone(), "png");
+            let Ok(Some(lists)) = this.update(cx, |v, cx| {
+                let o = v.open.as_mut()?;
+                o.input.notice = Some("PNG に書き出しています…".into());
+                cx.notify();
+                Some(
+                    (0..o.view.page_count())
+                        .filter_map(|i| o.view.page(i))
+                        .collect::<Vec<_>>(),
+                )
+            }) else {
+                return;
+            };
+            // ページ数だけ時間がかかるので、画面を止めない。
+            let done = cx
+                .background_spawn(async move { png_export::export(&lists, &path, &typed) })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                if let Some(o) = v.open.as_mut() {
+                    o.input.clear_notice();
+                    match done {
+                        Ok(files) => {
+                            o.message = None;
+                            o.input.notice = files.first().map(|f| match files.len() {
+                                1 => screen_text::exported(f),
+                                n => format!("{} ほか {} 枚", screen_text::exported(f), n - 1),
+                            });
+                        }
+                        Err(e) => o.message = Some(e),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// 写しを書き出す（いまの文書の保存先は変えない）。.md で消える書式があれば先に聞く。
     fn export_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let Some(o) = self.open.as_mut() else {
@@ -1082,6 +1131,7 @@ impl WriterApp {
             Command::Save => self.save(window, cx),
             Command::SaveAs => self.save_as(window, cx),
             Command::ExportPdf => self.export_pdf(window, cx),
+            Command::ExportPng => self.export_png(window, cx),
             Command::Undo => self.act(cx, TextInput::undo),
             Command::Redo => self.act(cx, TextInput::redo),
             Command::Bold => self.act(cx, |t| t.toggle(true)),

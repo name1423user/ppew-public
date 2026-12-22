@@ -407,6 +407,7 @@ UI-3・4・5 は別の crate なので、UI-1 の後は並べてよい。
   - [x] **WR-M5-4d-12** ins・del・fldSimple の深い入れ子で中の文字を段ごとに写す（8段を超えたら断る。`docx/xml.rs`）、保存の `save/raw.rs` の属性の重複検査（二乗）を外す｜担当 writer-engine
 - [ ] **WR-M5-5** T04-b AC-001〜033 の判定（grader が check.sh を回して PROGRESS・CHECKS に記録）、`docs/WORD_PARITY.md`（SPEC:48）、`/preflight`、MVP の版（G-11=A で真ん中の番号。判定の前に advisor）（PLAN:160-163、SPEC:61）｜担当 grader → lead｜検証 `bash scripts/check.sh`
 - [x] **WR-M5-6** 表のセルの中の検索と置換（画面の移動と強調まで）｜担当 writer-engine・writer-ui｜検証 `cargo test -p ppew-wml find_and_replace_reach_cells`
+- [x] **WR-M5-7** PNG の書き出し（ページごと、D-166）｜担当 writer-ui｜検証 `cargo test -p ppew-writer png_export`
 
 （細かくした元: docs/writer/STEPS.md。旧 ID との対応・WD-01〜16 の決め所もそこ。D-096）
 

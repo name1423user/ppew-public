@@ -11,6 +11,9 @@ default-run = "ppew-writer"
 ppew-core.workspace = true
 ppew-wml.workspace = true
 ppew-ui.workspace = true
+# PNG の書き出し（D-166）。hayro は ppew-pdfcore と同じ版（描いた画素を PNG にする Pixmap だけ使う）。
+ppew-pdfcore = { path = "../ppew-pdfcore" }
+hayro.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 

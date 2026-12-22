@@ -17,6 +17,7 @@ pub enum Command {
     Save,
     SaveAs,
     ExportPdf,
+    ExportPng,
     /// 写しの書き出し（`EXPORT_ITEMS` の番号）。
     Export(usize),
     /// 箇条書き・番号（`LIST_ITEMS` の番号）。
@@ -173,6 +174,12 @@ pub fn entries() -> Vec<Entry> {
             sc("⌘⇧S", "Ctrl+Shift+S"),
         ),
         e(C::ExportPdf, "PDF に書き出す", "pdf export 書き出し", ""),
+        e(
+            C::ExportPng,
+            "PNG 画像に書き出す（ページごと）",
+            "png image export 書き出し 画像",
+            "",
+        ),
         e(C::Undo, "元に戻す", "undo", sc("⌘Z", "Ctrl+Z")),
         e(C::Redo, "やり直す", "redo", sc("⌘⇧Z", "Ctrl+Shift+Z")),
         e(C::Bold, "太字", "bold ボールド", sc("⌘B", "Ctrl+B")),
