@@ -44,9 +44,16 @@ fn find_rel(pkg: &Package, main: &str, suffix: &str) -> Option<String> {
 }
 
 fn comment_xml(pfx: &str, c: &Comment) -> Result<String, SaveError> {
-    let mut inner =
-        String::from_utf8_lossy(&super::body::blocks_xml(b"", pfx, "", &[], &[], &c.blocks)?)
-            .into_owned();
+    let mut inner = String::from_utf8_lossy(&super::body::blocks_xml(
+        b"",
+        pfx,
+        "",
+        &[],
+        &[],
+        &c.blocks,
+        &Default::default(),
+    )?)
+    .into_owned();
     if !matches!(c.blocks.last(), Some(Block::Paragraph(_))) {
         inner.push_str(&format!("<{pfx}p/>"));
     }

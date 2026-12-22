@@ -32,7 +32,8 @@ pub fn close_button(
     label: &'static str,
 ) -> gpui::Stateful<gpui::Div> {
     crate::button::button(id)
-        .hover(|s| s.bg(theme::HOVER))
+        // HOVER の上の TEXT_MUTED はコントラストが足りない。
+        .hover(|s| s.bg(theme::HOVER).text_color(theme::TEXT))
         .px_2()
         .rounded_sm()
         .text_color(theme::TEXT_MUTED)

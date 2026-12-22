@@ -57,8 +57,16 @@ pub fn save_new(doc: &Document) -> Result<Vec<u8>, SaveError> {
     if let Some((_, why)) = refuse.iter().find(|(has, _)| *has) {
         return Err(SaveError::Unsupported(why));
     }
-    let body =
-        String::from_utf8_lossy(&blocks_xml(b"", "w:", MAIN, &[], &[], &doc.body)?).into_owned();
+    let body = String::from_utf8_lossy(&blocks_xml(
+        b"",
+        "w:",
+        MAIN,
+        &[],
+        &[],
+        &doc.body,
+        &Default::default(),
+    )?)
+    .into_owned();
     let document = format!(
         "{DECL}<w:document xmlns:w=\"{W}\" xmlns:r=\"{R}\"><w:body>{body}{}</w:body></w:document>",
         sect_xml(doc.sections.first())

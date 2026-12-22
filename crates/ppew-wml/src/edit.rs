@@ -82,7 +82,7 @@ pub enum Edit {
         color: Option<Option<String>>,
     },
     /// ランの下線・取り消し線・上付き/下付き。外側の `None` は変えない。
-    /// `vert_align` の `Some(None)` は直接指定を外す。変更履歴の記録中でも記録しない。
+    /// `vert_align` の `Some(None)` は直接指定を外す。
     SetRunEffects {
         from: Pos,
         to: Pos,
@@ -143,6 +143,8 @@ pub struct Editor {
     original_comments: Vec<Comment>,
     /// 変更履歴の記録中の `(作成者名, 日時)`（WR-M4-2a。`None` は記録しない）。
     pub(crate) tracking: Option<(String, String)>,
+    /// 承諾・却下した印（保存が使う）。
+    pub(crate) resolved: crate::revisions::Decisions,
     undo: VecDeque<Step>,
     redo: Vec<Step>,
 }
@@ -288,6 +290,7 @@ impl Editor {
             original_footnotes: doc.footnotes.clone(),
             original_comments: doc.comments.clone(),
             tracking: None,
+            resolved: Default::default(),
             doc,
             undo: VecDeque::new(),
             redo: Vec::new(),

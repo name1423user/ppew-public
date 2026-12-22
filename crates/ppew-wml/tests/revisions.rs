@@ -261,7 +261,7 @@ fn revisions_save_roundtrip_insert_delete_format() {
 }
 
 #[test]
-fn revisions_save_refuses_loaded_marks_instead_of_dropping() {
+fn revisions_save_refuses_loaded_marks_mixed_with_edits() {
     let bytes = mini_docx(
         "<w:p><w:r><w:t>a</w:t></w:r><w:ins w:id=\"1\" w:author=\"A\" w:date=\"d\"><w:r><w:t>b</w:t></w:r></w:ins></w:p>",
         &[],
@@ -271,5 +271,150 @@ fn revisions_save_refuses_loaded_marks_instead_of_dropping() {
     let pkg = open_package_bytes(bytes, &Limits::default()).unwrap();
     let mut e = Editor::new(load_package(&pkg).unwrap());
     e.accept_all_revisions().unwrap();
+    ins(&mut e, 0, "z");
     assert!(save_edited(&pkg, &e).is_err());
+}
+
+/// 読み込んだ印（挿入・削除・文字の書式・段落の揃え）と、隣の触っていない要素。
+const LOADED: &str = "<w:p><w:pPr><w:jc w:val=\"center\"/><w:pPrChange w:id=\"4\" w:author=\"A\" w:date=\"d\"><w:pPr><w:jc w:val=\"right\"/></w:pPr></w:pPrChange></w:pPr><w:bookmarkStart w:id=\"9\" w:name=\"k\"/><w:r><w:t>a</w:t></w:r><w:ins w:id=\"1\" w:author=\"A\" w:date=\"d\"><w:r><w:t>b</w:t></w:r></w:ins><w:del w:id=\"2\" w:author=\"A\" w:date=\"d\"><w:r><w:delText>c</w:delText></w:r></w:del><w:r><w:rPr><w:b/><w:highlight w:val=\"red\"/><w:rPrChange w:id=\"3\" w:author=\"A\" w:date=\"d\"><w:rPr><w:u w:val=\"single\"/><w:highlight w:val=\"red\"/></w:rPr></w:rPrChange></w:rPr><w:t>d</w:t></w:r><w:bookmarkEnd w:id=\"9\"/></w:p><w:p><w:r><w:rPr><w:caps/></w:rPr><w:t>keep</w:t></w:r></w:p>";
+
+fn document_xml(docx: Vec<u8>) -> String {
+    let pkg = open_package_bytes(docx, &Limits::default()).unwrap();
+    String::from_utf8(pkg.read_xml_part("/word/document.xml").unwrap().to_vec()).unwrap()
+}
+
+fn first_para(docx: Vec<u8>) -> Paragraph {
+    let back = load_docx_bytes(docx).unwrap();
+    let Block::Paragraph(x) = &back.body[0] else {
+        panic!()
+    };
+    x.clone()
+}
+
+#[test]
+fn revisions_save_accept_and_reject_loaded_marks() {
+    let untouched = "<w:p><w:r><w:rPr><w:caps/></w:rPr><w:t>keep</w:t></w:r></w:p>";
+    let out = saved(LOADED, |e| e.accept_all_revisions().unwrap());
+    let x = document_xml(out.clone());
+    for gone in ["w:ins ", "w:del ", "Change", "delText"] {
+        assert!(!x.contains(gone), "{gone}: {x}");
+    }
+    assert!(x.contains(untouched) && x.contains("bookmarkStart") && x.contains("highlight"));
+    let got = first_para(out);
+    assert_eq!(view_text(&got, RevisionView::Final), "abd");
+    assert_eq!(got.props.align, Some(Align::Center));
+    assert!(got.runs.iter().any(|r| r.text == "d" && r.bold));
+
+    let out = saved(LOADED, |e| e.reject_all_revisions().unwrap());
+    let x = document_xml(out.clone());
+    for gone in ["w:ins ", "w:del ", "Change", "delText"] {
+        assert!(!x.contains(gone), "{gone}: {x}");
+    }
+    assert!(x.contains(untouched) && x.contains("highlight"));
+    let got = first_para(out);
+    assert_eq!(view_text(&got, RevisionView::Final), "acd");
+    assert_eq!(got.props.align, Some(Align::Right));
+    assert!(
+        got.runs
+            .iter()
+            .any(|r| r.text == "d" && !r.bold && r.underline)
+    );
+
+    // 1件だけ: 挿入を却下し、ほかの印は残る
+    let out = saved(LOADED, |e| e.reject_revision(1).unwrap());
+    let got = first_para(out);
+    assert_eq!(view_text(&got, RevisionView::Final), "ad");
+    let ids: Vec<i32> = got.revisions.iter().map(|m| m.id).collect();
+    assert_eq!(ids, [4, 2, 3]);
+}
+
+#[test]
+fn revisions_save_records_all_run_formats_and_align() {
+    use ppew_wml::edit::Edit::*;
+    let body = "<w:p><w:r><w:rPr><w:i/><w:lang w:val=\"ja\"/></w:rPr><w:t>abcdef</w:t></w:r></w:p>";
+    let apply = |e: &mut Editor| {
+        e.set_tracking("Bob", "d");
+        let (from, to) = (p(1), p(3));
+        e.apply(SetRunEffects {
+            from,
+            to,
+            underline: Some(true),
+            strike: Some(true),
+            vert_align: Some(Some(VertAlign::Superscript)),
+        })
+        .unwrap();
+        e.apply(SetRunStyle {
+            from,
+            to,
+            font: Some(Some("Arial".into())),
+            size: Some(Some(40)),
+            color: Some(Some("FF0000".into())),
+        })
+        .unwrap();
+        e.apply(SetAlign {
+            from,
+            to,
+            align: Some(Align::Center),
+        })
+        .unwrap();
+    };
+    let out = saved(body, apply);
+    let x = document_xml(out.clone());
+    assert!(
+        x.contains("<w:pPrChange ") && x.contains("<w:rPrChange "),
+        "{x}"
+    );
+    let got = first_para(out.clone());
+    let changed = got.runs.iter().find(|r| r.text == "bc").unwrap();
+    assert!(changed.underline && changed.strike && changed.size == Some(40));
+
+    // 保存した印を却下して保存すると、記録の前に戻る
+    let pkg = open_package_bytes(out, &Limits::default()).unwrap();
+    let mut e = Editor::new(load_package(&pkg).unwrap());
+    e.reject_all_revisions().unwrap();
+    let back = save_edited(&pkg, &e).unwrap();
+    assert_wellformed_docx(&back);
+    let got = first_para(back.clone());
+    assert_eq!(got.props.align, None);
+    assert!(got.runs.iter().all(|r| {
+        r.italic && !r.underline && !r.strike && r.vert_align.is_none() && r.size.is_none()
+    }));
+    assert!(
+        got.runs
+            .iter()
+            .all(|r| r.font.is_none() && r.color.is_none())
+    );
+    assert!(document_xml(back).contains("<w:lang "));
+
+    // 画面の上の却下も、続けて重ねた書式の最初の状態に戻る
+    let mut e = Editor::new(doc("abcdef"));
+    apply(&mut e);
+    e.reject_all_revisions().unwrap();
+    assert!(
+        para(&e)
+            .runs
+            .iter()
+            .all(|r| { !r.underline && r.size.is_none() && r.color.is_none() })
+    );
+    assert_eq!(para(&e).props.align, None);
+}
+
+#[test]
+fn revisions_save_records_align_beside_loaded_marks() {
+    let out = saved(
+        "<w:p><w:ins w:id=\"1\" w:author=\"A\" w:date=\"d\"><w:r><w:t>b</w:t></w:r></w:ins></w:p>",
+        |e| {
+            e.set_tracking("Bob", "d");
+            e.apply(Edit::SetAlign {
+                from: p(0),
+                to: p(0),
+                align: Some(Align::Right),
+            })
+            .unwrap();
+        },
+    );
+    let got = first_para(out);
+    let ids: Vec<i32> = got.revisions.iter().map(|m| m.id).collect();
+    assert_eq!(ids, [2, 1]);
+    assert_eq!(got.props.align, Some(Align::Right));
 }

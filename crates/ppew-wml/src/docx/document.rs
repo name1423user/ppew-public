@@ -3,6 +3,7 @@
 use super::LoadError;
 use super::xml::{Budget, Node, parse_tree};
 use crate::model::*;
+use crate::revisions::{effects_code, para_code};
 
 /// ppew-wml 自前の XML の上限（D-094 の木は ppew-ooxml の非公開なので使えない）。
 #[derive(Debug, Clone)]
@@ -226,15 +227,9 @@ fn parse_paragraph(p: &Node, source: Source, cx: &mut Collect) -> Paragraph {
             .and_then(|s| s.attr("val"))
             .map(Into::into);
         para.props = parse_para_props(ppr);
+        para.numbering = parse_num(ppr);
         if let Some(ch) = ppr.child("pPrChange") {
-            para.revisions
-                .push(mark(ch, RevisionKind::Format, 0, 0, String::new()));
-        }
-        if let Some(np) = ppr.child("numPr") {
-            para.numbering = Some(NumRef {
-                num_id: np.child("numId").and_then(|n| num(n, "val")).unwrap_or(0),
-                level: np.child("ilvl").and_then(|n| num(n, "val")).unwrap_or(0),
-            });
+            para.revisions.push(para_change(ch, &para));
         }
         if let Some(sp) = ppr.child("sectPr") {
             cx.sections.push(parse_section(sp, para.source.clone()));
@@ -242,6 +237,44 @@ fn parse_paragraph(p: &Node, source: Source, cx: &mut Collect) -> Paragraph {
     }
     collect_runs(p, &mut para, &mut 0, cx);
     para
+}
+
+fn parse_num(ppr: &Node) -> Option<NumRef> {
+    ppr.child("numPr").map(|np| NumRef {
+        num_id: np.child("numId").and_then(|n| num(n, "val")).unwrap_or(0),
+        level: np.child("ilvl").and_then(|n| num(n, "val")).unwrap_or(0),
+    })
+}
+
+/// `w:pPrChange`。変更前のモデルに持てるのは揃えだけなので、ほかも違えば却下できない印にする。
+fn para_change(ch: &Node, para: &Paragraph) -> RevisionMark {
+    let old = ch.child("pPr");
+    let props = old.map(parse_para_props).unwrap_or_default();
+    let style = old.and_then(|p| p.child("pStyle")?.attr("val"));
+    let mut m = mark(ch, RevisionKind::Format, 0, 0, para_code(props.align));
+    let now = ParaProps {
+        align: props.align,
+        ..para.props.clone()
+    };
+    if now == props
+        && style == para.style_id.as_deref()
+        && old.and_then(parse_num) == para.numbering
+    {
+        m.old_format = Some((false, false));
+    }
+    m
+}
+
+/// `w:rPrChange`。変更前の書式を印に持たせる。
+fn run_change(ch: &Node, start: usize, end: usize) -> RevisionMark {
+    let mut old = Run::default();
+    if let Some(rpr) = ch.child("rPr") {
+        run_props(rpr, &mut old);
+    }
+    let mut m = mark(ch, RevisionKind::Format, start, end, effects_code(&old));
+    m.old_format = Some((old.bold, old.italic));
+    m.old_style = Some((old.font, old.size, old.color));
+    m
 }
 
 /// `w:r` を探す。`hyperlink`・`ins` などの中も辿るが、ラン自体の中（テキストボックス）は辿らない。
@@ -274,8 +307,7 @@ fn collect_runs(n: &Node, para: &mut Paragraph, len: &mut usize, cx: &mut Collec
             para.runs.push(run);
             para.images.extend(cx.last_image.take());
             if let Some(ch) = c.child("rPr").and_then(|r| r.child("rPrChange")) {
-                para.revisions
-                    .push(mark(ch, RevisionKind::Format, start, *len, String::new()));
+                para.revisions.push(run_change(ch, start, *len));
             }
         } else if matches!(c.name.as_str(), "ins" | "del") {
             let (start, first) = (*len, para.runs.len());
@@ -314,38 +346,42 @@ fn mark(n: &Node, kind: RevisionKind, start: usize, end: usize, text: String) ->
     }
 }
 
+fn run_props(rpr: &Node, run: &mut Run) {
+    run.bold = rpr.flag("b");
+    run.italic = rpr.flag("i");
+    run.underline = rpr
+        .child("u")
+        .and_then(|u| u.attr("val"))
+        .is_some_and(|v| v != "none");
+    run.strike = rpr.flag("strike") || rpr.flag("dstrike");
+    run.vert_align = rpr.child("vertAlign").and_then(|v| match v.attr("val")? {
+        "superscript" => Some(VertAlign::Superscript),
+        "subscript" => Some(VertAlign::Subscript),
+        _ => None,
+    });
+    run.font = rpr.child("rFonts").and_then(|f| {
+        ["ascii", "eastAsia", "hAnsi"]
+            .iter()
+            .find_map(|a| f.attr(a).filter(|v| !v.is_empty()))
+            .map(str::to_string)
+    });
+    run.size = rpr
+        .child("sz")
+        .and_then(|k| k.attr("val")?.trim().parse().ok());
+    run.color = rpr
+        .child("color")
+        .and_then(|k| k.attr("val"))
+        .filter(|v| v.len() == 6 && v.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(str::to_string);
+}
+
 fn parse_run(r: &Node, source: Source, cx: &mut Collect) -> Run {
     let mut run = Run {
         source,
         ..Default::default()
     };
     if let Some(rpr) = r.child("rPr") {
-        run.bold = rpr.flag("b");
-        run.italic = rpr.flag("i");
-        run.underline = rpr
-            .child("u")
-            .and_then(|u| u.attr("val"))
-            .is_some_and(|v| v != "none");
-        run.strike = rpr.flag("strike") || rpr.flag("dstrike");
-        run.vert_align = rpr.child("vertAlign").and_then(|v| match v.attr("val")? {
-            "superscript" => Some(VertAlign::Superscript),
-            "subscript" => Some(VertAlign::Subscript),
-            _ => None,
-        });
-        run.font = rpr.child("rFonts").and_then(|f| {
-            ["ascii", "eastAsia", "hAnsi"]
-                .iter()
-                .find_map(|a| f.attr(a).filter(|v| !v.is_empty()))
-                .map(str::to_string)
-        });
-        run.size = rpr
-            .child("sz")
-            .and_then(|k| k.attr("val")?.trim().parse().ok());
-        run.color = rpr
-            .child("color")
-            .and_then(|k| k.attr("val"))
-            .filter(|v| v.len() == 6 && v.chars().all(|c| c.is_ascii_hexdigit()))
-            .map(str::to_string);
+        run_props(rpr, &mut run);
     }
     for c in &r.children {
         match c.name.as_str() {

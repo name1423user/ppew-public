@@ -6,7 +6,7 @@ use crate::edit::{
     Edit, EditError, Editor, Pos, Step, char_len, divide_runs, insert_text, remove_range,
     slice_runs, split_runs,
 };
-use crate::model::{Block, Document, Paragraph, RevisionKind, RevisionMark, Run};
+use crate::model::{Align, Block, Document, Paragraph, RevisionKind, RevisionMark, Run, VertAlign};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RevisionView {
@@ -153,10 +153,10 @@ pub fn list(doc: &Document) -> Vec<RevisionEntry> {
 
 // ---- 記録・承諾・却下（WR-M4-2a） ----
 //
-// shortcut: 記録できるのは1つの段落の中の文字の追加・削除と太字・斜体の変更だけ（段落をまたぐ削除・段落の分割・
-// 段落の書式の変更は記録しない。段落をまたぐ削除は段落ごとの取り消し線で、貼り付けは貼った文字だけ挿入の印にする。
-// 段落記号の挿入・削除（Enter・段落の結合）は印のモデルが無いので記録しない）。読み込んだ変更履歴の承諾・却下は画面の文書では
-// 効くが、保存は `Unsupported`（元の XML の `w:ins` などを書き換えられないため）。
+// shortcut: 記録できるのは1つの段落の中の文字の追加・削除、文字の書式の変更、段落の揃えの変更だけ（段落をまたぐ
+// 削除は段落ごとの取り消し線で、貼り付けは貼った文字だけ挿入の印にする。段落記号の挿入・削除（Enter・段落の結合）は
+// 印のモデルが無いので記録しない）。変更履歴のある段落に新しい記録を足した保存は `Unsupported`。読み込んだ
+// `pPrChange` は、揃え以外も変わっていると却下できない（承諾はできる）。
 
 /// 作成者名の初期値（設定で変える。D-xxx 仮決め: 記録を始めるときに呼び出し側が渡す）。
 pub const DEFAULT_AUTHOR: &str = "るりあ";
@@ -260,7 +260,7 @@ pub(crate) fn marks_after_delete(p: &mut Paragraph, a: usize, b: usize) {
 pub(crate) fn tail_marks(marks: &[RevisionMark], to: usize, base: usize) -> Vec<RevisionMark> {
     marks
         .iter()
-        .filter(|m| m.start >= to || m.end > to)
+        .filter(|m| (m.start >= to || m.end > to) && para_mark_align(m).is_none())
         .map(|m| {
             let mut m = m.clone();
             m.start = base + m.start.saturating_sub(to);
@@ -378,42 +378,72 @@ fn t_delete(p: &mut Paragraph, a: usize, b: usize, rec: &mut Rec) {
     }
 }
 
-fn set_format(runs: &mut Vec<Run>, a: usize, b: usize, f: (Option<bool>, Option<bool>)) {
-    let i = split_runs(runs, a);
-    let j = split_runs(runs, b);
-    for r in runs.iter_mut().take(j).skip(i) {
-        r.bold = f.0.unwrap_or(r.bold);
-        r.italic = f.1.unwrap_or(r.italic);
+/// 書式の変更の `RevisionMark::text`。ランの印は変更前の下線・取り消し線・上付き/下付き（`u` `s` `^` `_`）、
+/// 段落の印（`pPrChange`、`start == end == 0`）は `¶` と変更前の揃え。
+pub(crate) const PARA_MARK: char = '¶';
+
+pub(crate) fn effects_code(r: &Run) -> String {
+    let mut s = String::new();
+    if r.underline {
+        s.push('u');
     }
+    if r.strike {
+        s.push('s');
+    }
+    match r.vert_align {
+        Some(VertAlign::Superscript) => s.push('^'),
+        Some(VertAlign::Subscript) => s.push('_'),
+        None => {}
+    }
+    s
 }
 
-fn t_format(p: &mut Paragraph, a: usize, b: usize, f: (Option<bool>, Option<bool>), rec: &mut Rec) {
-    let i = split_runs(&mut p.runs, a);
-    let j = split_runs(&mut p.runs, b);
-    let mut off: usize = p.runs.iter().take(i).map(|r| r.text.chars().count()).sum();
-    for k in i..j {
-        let Some(r) = p.runs.get_mut(k) else { break };
-        let l = r.text.chars().count();
-        let old = (r.bold, r.italic);
-        let new = (f.0.unwrap_or(old.0), f.1.unwrap_or(old.1));
-        if new != old && l > 0 {
-            (r.bold, r.italic) = new;
-            let mut m = rec.mark(RevisionKind::Format, off, off + l, String::new());
-            m.old_format = Some(old);
-            p.revisions.push(m);
-        }
-        off += l;
-    }
+const ALIGNS: [(Align, char); 5] = [
+    (Align::Left, 'l'),
+    (Align::Center, 'c'),
+    (Align::Right, 'r'),
+    (Align::Justify, 'j'),
+    (Align::Distribute, 'd'),
+];
+
+pub(crate) fn para_code(align: Option<Align>) -> String {
+    let c = ALIGNS.iter().find(|(a, _)| Some(*a) == align);
+    std::iter::once(PARA_MARK)
+        .chain(c.map(|(_, c)| *c))
+        .collect()
 }
 
-type StyleArg<'a> = (
-    &'a Option<Option<String>>,
-    Option<Option<u32>>,
-    &'a Option<Option<String>>,
-);
+/// 段落の印なら、変更前の揃え。
+pub(crate) fn para_mark_align(m: &RevisionMark) -> Option<Option<Align>> {
+    let code = m.text.strip_prefix(PARA_MARK)?;
+    Some(
+        ALIGNS
+            .iter()
+            .find(|(_, c)| code.starts_with(*c))
+            .map(|(a, _)| *a),
+    )
+}
 
-/// 記録中のフォント・大きさ・色の変更。印は書式の変更として残す（変更前の太字・斜体とフォント・大きさ・色を持つので、却下で戻る）。
-fn t_style(p: &mut Paragraph, a: usize, b: usize, f: StyleArg, rec: &mut Rec) {
+/// 書式の印が持つ変更前の書式をランに戻す。
+pub(crate) fn restore_format(r: &mut Run, m: &RevisionMark) -> Result<(), EditError> {
+    (r.bold, r.italic) = m.old_format.ok_or(EditError::OutOfRange)?;
+    if let Some((font, size, color)) = &m.old_style {
+        (r.font, r.size, r.color) = (font.clone(), *size, color.clone());
+    }
+    r.underline = m.text.contains('u');
+    r.strike = m.text.contains('s');
+    r.vert_align = if m.text.contains('^') {
+        Some(VertAlign::Superscript)
+    } else if m.text.contains('_') {
+        Some(VertAlign::Subscript)
+    } else {
+        None
+    };
+    Ok(())
+}
+
+/// `a`〜`b` の書式を `change` で変え、変えたランに変更前を持つ印を付ける。印がもうある所は最初の状態を残す。
+fn t_format(p: &mut Paragraph, a: usize, b: usize, change: &dyn Fn(&mut Run), rec: &mut Rec) {
     let i = split_runs(&mut p.runs, a);
     let j = split_runs(&mut p.runs, b);
     let mut off: usize = p.runs.iter().take(i).map(|r| r.text.chars().count()).sum();
@@ -421,10 +451,13 @@ fn t_style(p: &mut Paragraph, a: usize, b: usize, f: StyleArg, rec: &mut Rec) {
         let Some(r) = p.runs.get_mut(k) else { break };
         let l = r.text.chars().count();
         let before = r.clone();
-        crate::edit::apply_style(r, f.0, f.1, f.2);
-        if (&before.font, before.size, &before.color) != (&r.font, r.size, &r.color) && l > 0 {
-            let mut m = rec.mark(RevisionKind::Format, off, off + l, String::new());
-            m.old_format = Some((r.bold, r.italic));
+        change(r);
+        let marked = p.revisions.iter().any(|m| {
+            m.kind == RevisionKind::Format && m.start <= off && off + l <= m.end && m.start < m.end
+        });
+        if before != *r && l > 0 && !marked {
+            let mut m = rec.mark(RevisionKind::Format, off, off + l, effects_code(&before));
+            m.old_format = Some((before.bold, before.italic));
             m.old_style = Some((before.font, before.size, before.color));
             p.revisions.push(m);
         }
@@ -502,34 +535,65 @@ impl Editor {
                 to,
                 bold,
                 italic,
-            } => {
-                let spans = self.spans(*from, *to)?;
-                let mut with = vec![];
-                for (b, s, e) in &spans {
-                    let mut p = self.para(*b)?.clone();
-                    t_format(&mut p, *s, *e, (*bold, *italic), &mut rec);
-                    with.push(Block::Paragraph(p));
-                }
-                Step::Body(from.block, spans.len(), with)
-            }
+            } => self.tracked_runs(*from, *to, &mut rec, &|r| {
+                r.bold = bold.unwrap_or(r.bold);
+                r.italic = italic.unwrap_or(r.italic);
+            })?,
             Edit::SetRunStyle {
                 from,
                 to,
                 font,
                 size,
                 color,
-            } => {
+            } => self.tracked_runs(*from, *to, &mut rec, &|r| {
+                crate::edit::apply_style(r, font, *size, color)
+            })?,
+            Edit::SetRunEffects {
+                from,
+                to,
+                underline,
+                strike,
+                vert_align,
+            } => self.tracked_runs(*from, *to, &mut rec, &|r| {
+                r.underline = underline.unwrap_or(r.underline);
+                r.strike = strike.unwrap_or(r.strike);
+                r.vert_align = vert_align.unwrap_or(r.vert_align);
+            })?,
+            Edit::SetAlign { from, to, align } => {
                 let spans = self.spans(*from, *to)?;
                 let mut with = vec![];
-                for (b, s, e) in &spans {
+                for (b, _, _) in &spans {
                     let mut p = self.para(*b)?.clone();
-                    t_style(&mut p, *s, *e, (font, *size, color), &mut rec);
+                    let marked = p.revisions.iter().any(|m| para_mark_align(m).is_some());
+                    if p.props.align != *align && !marked {
+                        let mut m = rec.mark(RevisionKind::Format, 0, 0, para_code(p.props.align));
+                        m.old_format = Some((false, false));
+                        p.revisions.push(m);
+                    }
+                    p.props.align = *align;
                     with.push(Block::Paragraph(p));
                 }
                 Step::Body(from.block, spans.len(), with)
             }
             _ => return Ok(None),
         }))
+    }
+
+    fn tracked_runs(
+        &self,
+        from: Pos,
+        to: Pos,
+        rec: &mut Rec,
+        change: &dyn Fn(&mut Run),
+    ) -> Result<Step, EditError> {
+        let spans = self.spans(from, to)?;
+        let mut with = vec![];
+        for (b, s, e) in &spans {
+            let mut p = self.para(*b)?.clone();
+            t_format(&mut p, *s, *e, change, rec);
+            with.push(Block::Paragraph(p));
+        }
+        Ok(Step::Body(from.block, spans.len(), with))
     }
 
     /// 記録中の貼り付け。貼った文字を挿入の印にする（段落の分かれ目そのものは記録しない）。記録中でなければ `None`。
@@ -634,8 +698,16 @@ impl Editor {
         if hit == 0 {
             return Ok(());
         }
+        let done: Vec<_> = list(self.document())
+            .iter()
+            .filter(|e| only.is_none_or(|id| e.mark.id == id))
+            .map(|e| (mark_key(&e.mark), accept))
+            .collect();
         let n = self.document().body.len();
-        self.run(Step::Body(0, n, body))
+        self.run(Step::Body(0, n, body))?;
+        // 保存が承諾と却下を見分ける控え（元に戻した分は印が残るので使われない）
+        self.resolved.extend(done);
+        Ok(())
     }
 }
 
@@ -647,7 +719,11 @@ fn resolve_blocks(
 ) -> Result<(), EditError> {
     for b in blocks {
         match b {
-            Block::Paragraph(p) => resolve_para(p, only, accept, hit)?,
+            Block::Paragraph(p) => resolve_para(
+                p,
+                &|m| only.is_none_or(|id| m.id == id).then_some(accept),
+                hit,
+            )?,
             Block::Table(t) => {
                 for c in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut()) {
                     resolve_blocks(c, only, accept, hit)?;
@@ -659,16 +735,31 @@ fn resolve_blocks(
     Ok(())
 }
 
-fn resolve_para(
+/// 承諾か却下か（`true` が承諾）。キーは `mark_key`。
+pub(crate) type Decisions = std::collections::BTreeMap<(u8, i32), bool>;
+
+/// 印の種類（挿入 0・削除 1・文字の書式 2・段落の書式 3）と id。
+pub(crate) fn mark_key(m: &RevisionMark) -> (u8, i32) {
+    let k = match m.kind {
+        RevisionKind::Insert => 0,
+        RevisionKind::Delete => 1,
+        RevisionKind::Format if para_mark_align(m).is_none() => 2,
+        RevisionKind::Format => 3,
+    };
+    (k, m.id)
+}
+
+/// `p` の印のうち `pick` が `Some` を返すものを承諾（`true`）か却下する。
+pub(crate) fn resolve_para(
     p: &mut Paragraph,
-    only: Option<i32>,
-    accept: bool,
+    pick: &dyn Fn(&RevisionMark) -> Option<bool>,
     hit: &mut usize,
 ) -> Result<(), EditError> {
-    while let Some(i) = p
+    while let Some((i, accept)) = p
         .revisions
         .iter()
-        .position(|m| only.is_none_or(|id| m.id == id))
+        .enumerate()
+        .find_map(|(i, m)| pick(m).map(|a| (i, a)))
     {
         let m = p.revisions.remove(i);
         *hit += 1;
@@ -682,14 +773,15 @@ fn resolve_para(
                 marks_after_insert(p, m.start, m.text.chars().count());
             }
             RevisionKind::Format => {
-                let (b, it) = m.old_format.ok_or(EditError::OutOfRange)?;
-                set_format(&mut p.runs, m.start, m.end, (Some(b), Some(it)));
-                if let Some((font, size, color)) = m.old_style {
-                    let i = split_runs(&mut p.runs, m.start);
-                    let j = split_runs(&mut p.runs, m.end);
-                    for r in p.runs.iter_mut().take(j).skip(i) {
-                        (r.font, r.size, r.color) = (font.clone(), size, color.clone());
-                    }
+                if let Some(align) = para_mark_align(&m) {
+                    m.old_format.ok_or(EditError::OutOfRange)?;
+                    p.props.align = align;
+                    continue;
+                }
+                let i = split_runs(&mut p.runs, m.start);
+                let j = split_runs(&mut p.runs, m.end);
+                for r in p.runs.iter_mut().take(j).skip(i) {
+                    restore_format(r, &m)?;
                 }
             }
         }

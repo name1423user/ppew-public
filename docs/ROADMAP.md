@@ -231,6 +231,10 @@
 - [ ] **WR-M2-11b** 11a の指摘を持ち場の担当へ振って直す（大きければ a/b/c に分けてここに書き足す）｜担当 指摘の場所の持ち場
 - [x] **WR-M2-11c** M2 の検証（check.sh・`docs/CHECKS.md` の Writer の行・pdfinfo と pdftotext での確認）｜担当 grader｜検証 `bash scripts/check.sh` — 照合済み（2026-12-22、CHECKS の Writer 節。AC の合格は意味しない。一部合格が残る）
 - [ ] **WR-M2-11d** M2 の版（G-11=A）｜担当 lead｜検証 `python3 scripts/project_check.py`
+- [x] **WR-M2-12a**（AC-008・018）本文の箇条書き・番号の記号を画面と PDF に描く（`numbering::labels`。字下げの指定が無ければ段ごとに 36pt・ぶら下げ 18pt。番号の定義の字下げはモデルに無い）｜担当 render｜検証 `cargo test -p ppew-wml --test page_display`
+- [ ] **WR-M2-12b**（AC-009）表の罫線と文字を描き、行の高さを中身から決める｜担当 render
+- [ ] **WR-M2-12c**（AC-010・018）画像を描く｜担当 render
+- [ ] **WR-M2-12d**（AC-017）脚注を配置に渡す｜担当 render
 
 #### M3 編集
 （済み 16 手順は `docs/archive/ROADMAP-done-2026-12-12.md` へ移した。）
@@ -269,7 +273,8 @@
 - [x] **WR-M3-11b-1** 監査の指摘の1本目: 閉じる前の確認、閲覧モードの右パネルと欄、縦書き、⌘O・起動画面のキー、ドラッグで開く、右パネルと見出し一覧のスクロール、コメントの作成者名｜担当 writer-ui｜検証 `cargo test -p ppew-writer close_never`
 - [x] **WR-M3-11b-2a** 本文のキャレット・クリック位置・選択範囲の公開関数（`ppew_wml::pagination::CaretMap`。表の中・脚注・ヘッダーフッター・縦書きは対象外）｜担当 render｜検証 `cargo test -p ppew-wml --test pagination caret`
 - [x] **WR-M3-11b-2b** 画面の配線: `CaretMap` で本文のキャレット・選択の表示とクリックでの位置決め｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
-- [ ] **WR-M3-11b-3** 幅1280で A4 のページが切れる・Tab でのフォーカス移動・TEXT_MUTED のコントラスト（色が ppew-ui なら担当 ui）｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
+- [x] **WR-M3-11b-3** 幅1280で A4 のページが切れる・Tab でのフォーカス移動・TEXT_MUTED のコントラスト（色が ppew-ui なら担当 ui）｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト） — 済み（ページは横スクロール。本文の Tab は文字のタブ、F6／Shift+F6 でボタンへ移り、ボタンの上は Tab／Shift+Tab）
+- [ ] **WR-M3-11b-6** IME の候補窓の位置: `CaretMap::caret` を `bounds_for_range` に配線｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
 - [x] **WR-M3-11b-4a** 下線・取り消し線・上付き/下付き・段落の揃えの資料モデル・操作（`Edit::SetRunEffects`・`SetAlign`、`Editor::run_effects`・`align`）・docx の往復、下線と取り消し線の描画（AC-007）｜担当 writer-engine｜検証 `cargo test -p ppew-wml run_effects`
 - [x] **WR-M3-11b-4b** 4a の操作の画面の配線（道具バー・コマンド検索）と置換の ⌘H（macOS の「隠す」との兼ね合いを確かめる）｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
 - [x] **WR-M3-11b-4c** 揃え（中央・右・両端・均等）と上付き/下付きの行の配置への反映（`ParaFormat` に揃えを足し、`pagination/lines.rs` で配置。キャレット位置も合わせる）｜担当 render-engineer（`model::Paragraph::para_format` の1行は許可が要る）｜検証 `cargo test -p ppew-wml --test pagination`
@@ -293,6 +298,7 @@
 - [x] **WR-M4-6b** T05 .md で保存する前の「Markdown にできない書式は消えます（〇〇）」の確認（SPEC:127・150）｜担当 writer-ui｜検証 `cargo test -p ppew-writer markdown_save` — 済み（`markdown_save.rs`。保存・別名保存で確認、自動保存は未了承の間止める）
 - [ ] **WR-M4-6m**（D-052）Markdown の書き出しの mutants（ファイルを書く所）｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <6a で変えたファイル>`
 - [x] **WR-M4-7a** M4 の検証（check.sh・CHECKS）。Word での見え方は手動確認待ち｜担当 grader｜検証 `bash scripts/check.sh` — 照合済み（2026-12-22、CHECKS の Writer 節。AC の合格は意味しない。一部合格が残る）
+- [x] **WR-M4-8** 読み込んだ変更履歴の承諾・却下の保存（AC-013）と、記録する書式変更の残り（下線・取り消し線・上付き/下付き・フォント・大きさ・色を rPrChange に、揃えを pPrChange に。AC-014）｜担当 writer-engine｜検証 `cargo test -p ppew-wml revisions` — 済み。残り: 変更履歴のある段落の編集や新しい書式の記録を混ぜた保存は断る。読み込んだ pPrChange で揃え以外も変わったものは却下できない。Word は手動確認待ち
 - [ ] **WR-M4-7b** M4 の版（G-11=A）｜担当 lead｜検証 `python3 scripts/project_check.py`
 
 #### M5 保存と仕上げ（MVP）
