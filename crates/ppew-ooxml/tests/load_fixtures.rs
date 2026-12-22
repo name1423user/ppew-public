@@ -308,6 +308,7 @@ fn load_fixtures_table_sources_and_defaults() {
     assert_eq!(cell.text.anchor, VerticalAnchor::Top);
     // shortcut: 表の様式を読まないので、指定の無い辺は細い黒線
     let thin = Some(ppew_core::model::Line {
+        dash: Default::default(),
         color: Color::BLACK,
         width: Emu(9_525),
     });

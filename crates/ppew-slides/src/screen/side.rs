@@ -3,7 +3,7 @@
 
 use gpui::{ClickEvent, Context, div, prelude::*, px};
 use ppew_core::edit::ShapeAddr;
-use ppew_core::model::{Color, Fill, TransitionKind};
+use ppew_core::model::{Color, Fill, Line, ShapeKind, TransitionKind};
 use ppew_slides::animation_panel as ap;
 use ppew_slides::command_palette::Command;
 use ppew_slides::inspector::{
@@ -106,6 +106,12 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let active = self.field_active(field, shape);
+        // 文字の欄は今の文を直せるように入れておく。数値の欄は空から打ち直す。
+        let initial = if field == Field::AltText {
+            value.clone()
+        } else {
+            String::new()
+        };
         let content = if active {
             self.line_view(&value, cx)
         } else {
@@ -121,7 +127,7 @@ impl Viewer {
                             slide,
                             shape,
                         },
-                        "",
+                        &initial,
                         cx,
                     )
                 }
@@ -163,7 +169,86 @@ impl Viewer {
             PanelKind::Chart(_) => out.push(self.chart_section(doc, index, cx)),
             _ => {}
         }
+        match doc
+            .slide()
+            .and_then(|s| s.shapes.get(index))
+            .map(|s| &s.kind)
+        {
+            Some(ShapeKind::Geometry(g)) => out.push(self.line_section(g.line.as_ref(), cx)),
+            Some(ShapeKind::Table(t)) => {
+                out.push(self.table_style_section(t.first_row, t.band_row, cx));
+            }
+            Some(ShapeKind::Picture(_)) => out.push(self.alt_text_section(doc, index, cx)),
+            _ => {}
+        }
         out
+    }
+
+    fn line_section(&self, line: Option<&Line>, cx: &mut Context<Self>) -> gpui::Div {
+        let section = side::section("線の種類");
+        let Some(line) = line else {
+            return section.child(note("線がありません。上の帯の「線」で色を選んでください"));
+        };
+        let mut pick = side::pick();
+        for (i, (dash, label)) in ins::DASHES.into_iter().enumerate() {
+            pick = pick.child(
+                side::pick_item(("dash", i), label, line.dash == dash, APP)
+                    .on_click(cx.listener(move |v, _, _, cx| v.set_dash(dash, cx))),
+            );
+        }
+        section.child(div().flex().child(pick))
+    }
+
+    fn table_style_section(
+        &self,
+        first_row: bool,
+        band_row: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let toggle = |id: &'static str, label: &str, on: bool, first: bool, band: bool| {
+            let mark = if on { "✓ " } else { "" };
+            div().flex().child(
+                button::normal(id, format!("{mark}{label}"), APP)
+                    .on_click(cx.listener(move |v, _, _, cx| v.set_table_style(first, band, cx))),
+            )
+        };
+        side::section("表の見出しと縞")
+            .child(toggle(
+                "tbl-first-row",
+                "1行目を見出しにする",
+                first_row,
+                !first_row,
+                band_row,
+            ))
+            .child(toggle(
+                "tbl-band-row",
+                "1行おきに塗る",
+                band_row,
+                first_row,
+                !band_row,
+            ))
+            .child(note(
+                "この画面と PDF の見た目は変わりません。PowerPoint では表にスタイルがあるときに反映されます",
+            ))
+    }
+
+    fn alt_text_section(&self, doc: &Doc, index: usize, cx: &mut Context<Self>) -> gpui::Div {
+        let f = Field::AltText;
+        let value = ins::field_value(&doc.presentation, doc.current, index, f);
+        side::section(f.label())
+            .child(div().flex().child(self.field_box(
+                "alt-text".into(),
+                f,
+                "",
+                "",
+                index,
+                doc.current,
+                value,
+                cx,
+            )))
+            .child(note(
+                "画像の内容を文で書きます。Enter で反映します（空にすると消えます）",
+            ))
     }
 
     fn table_size_section(

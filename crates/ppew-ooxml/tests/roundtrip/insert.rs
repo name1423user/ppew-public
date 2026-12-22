@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use ppew_core::edit::{History, Op, ShapeAddr};
 use ppew_core::model::{
-    Chart, ChartKind, ChartRef, ChartSeries, Color, Emu, Fill, Geometry, Image, Line, Paragraph,
-    Picture, Presentation, Rect, Run, RunProps, Shape, ShapeKind, SourceRef, Table, TableCell,
-    TableRow, TextBody, Transform,
+    Chart, ChartKind, ChartRef, ChartSeries, Color, Dash, Emu, Fill, Geometry, Image, Line,
+    Paragraph, Picture, Presentation, Rect, Run, RunProps, Shape, ShapeKind, SourceRef, Table,
+    TableCell, TableRow, TextBody, Transform,
 };
 use ppew_core::package::Package;
 use ppew_ooxml::{save_presentation_new_to_vec, save_presentation_to_vec, set_chart_value};
@@ -95,6 +95,7 @@ fn geometry(preset: &str, fill: Option<Fill>, body: Option<TextBody>) -> ShapeKi
         preset: Some(preset.into()),
         fill,
         line: Some(Line {
+            dash: Default::default(),
             color: Color::rgb(0x2F, 0x52, 0x8F),
             width: Emu(12_700),
         }),
@@ -106,6 +107,7 @@ fn geometry(preset: &str, fill: Option<Fill>, body: Option<TextBody>) -> ShapeKi
 /// `part` は画面が付ける部品名（`/ppt/media/ppew-imageN.ext`）。空なら保存が名前を付ける。
 fn picture(part: &str, data: &[u8]) -> ShapeKind {
     ShapeKind::Picture(Picture {
+        descr: String::new(),
         image: Image {
             part: part.into(),
             data: Arc::from(data),
@@ -127,6 +129,8 @@ fn table(rows: usize, cols: usize) -> ShapeKind {
         source: None,
     };
     ShapeKind::Table(Table {
+        band_row: false,
+        first_row: false,
         column_widths: vec![Emu(914_400); cols],
         column_sources: vec![None; cols],
         rows: (0..rows)
@@ -552,4 +556,76 @@ fn new_charts_in_exported_presentation() {
     let want: Vec<&Chart> = charts_of(&pres, 0).into_iter().map(|(_, c)| c).collect();
     let got: Vec<&Chart> = charts_of(&back, 0).into_iter().map(|(_, c)| c).collect();
     assert_eq!(got, want);
+}
+
+/// 線種・表の見出しと縞・画像の代わりの文は、保存して開き直すと残り、直せて、元に戻せる。
+#[test]
+fn dash_table_style_and_alt_text_roundtrip() {
+    let (pkg, base) = open("basic.pptx");
+    let mut pres = base.clone();
+    let shapes = vec![
+        shape(201, "四角形 1", 0, geometry("rect", None, None)),
+        shape(202, "図 2", 400_000, picture("", PNG)),
+        shape(203, "表 3", 800_000, table(2, 2)),
+    ];
+    insert_all(&mut pres, 0, shapes);
+    let first = save_presentation_to_vec(&pkg, &base, &pres).unwrap();
+
+    let pkg = ppew_core::package::open_package_bytes(first, &Default::default()).unwrap();
+    let base = ppew_ooxml::load_presentation(&pkg).unwrap();
+    let start = base.slides[0].shapes.len() - 3;
+    let edit = |p: &Presentation, dash: Dash, on: bool, descr: &str| {
+        let ops: Vec<Op> = (start..start + 3)
+            .map(|i| {
+                let mut s = p.slides[0].shapes[i].clone();
+                let at = ShapeAddr::top(0, i);
+                match &mut s.kind {
+                    ShapeKind::Geometry(g) => g.line.as_mut().unwrap().dash = dash,
+                    ShapeKind::Picture(pic) => pic.descr = descr.into(),
+                    ShapeKind::Table(t) => (t.first_row, t.band_row) = (on, on),
+                    _ => unreachable!(),
+                }
+                Op::ReplaceShape {
+                    shape: at,
+                    new: Box::new(s),
+                }
+            })
+            .collect();
+        ops
+    };
+    let mut pres = base.clone();
+    let mut h = History::new();
+    h.apply_group(&mut pres, edit(&base, Dash::DashDot, true, "猫 <&> の写真"))
+        .unwrap();
+    let edited = pres.clone();
+    h.undo(&mut pres).unwrap();
+    assert_eq!(pres, base);
+    h.redo(&mut pres).unwrap();
+    assert_eq!(pres, edited);
+    let bytes = save_presentation_to_vec(&pkg, &base, &pres).unwrap();
+    let (_, reloaded) = save_reload(&pkg, &base, &pres);
+    assert_same_model(&pres, &reloaded);
+    check_with_python(
+        "dash_table_style_and_alt_text",
+        &bytes,
+        r#"
+import sys
+from pptx import Presentation
+s = {sh.shape_id: sh for sh in Presentation(sys.argv[1]).slides[0].shapes}
+assert str(s[201].line.dash_style).startswith("DASH_DOT"), s[201].line.dash_style
+assert s[202]._element.nvPicPr.cNvPr.get("descr") == "猫 <&> の写真"
+assert s[203].table.first_row and s[203].table.horz_banding
+"#,
+        &[],
+    );
+
+    // 戻す（実線・なし・空）も保存に出る
+    let pkg = ppew_core::package::open_package_bytes(bytes, &Default::default()).unwrap();
+    let base = ppew_ooxml::load_presentation(&pkg).unwrap();
+    let mut pres = base.clone();
+    History::new()
+        .apply_group(&mut pres, edit(&base, Dash::Solid, false, ""))
+        .unwrap();
+    let (_, reloaded) = save_reload(&pkg, &base, &pres);
+    assert_same_model(&pres, &reloaded);
 }

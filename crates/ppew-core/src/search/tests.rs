@@ -66,6 +66,8 @@ fn pres() -> Presentation {
     let table = shape(
         2,
         ShapeKind::Table(Table {
+            band_row: false,
+            first_row: false,
             column_widths: vec![Emu(1), Emu(1)],
             column_sources: vec![None, None],
             rows: vec![TableRow {

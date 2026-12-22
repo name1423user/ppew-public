@@ -25,7 +25,7 @@ pub use table::{table_cell_at, table_cell_rect};
 use crate::display_list::{
     Affine, DisplayItem, DisplayList, FontData, FontId, ImageId, Paint, Path, PathEl, Point, Size,
 };
-use crate::model::{self, Color, Emu, Fill, Shadow, Shape, ShapeKind, Transform};
+use crate::model::{self, Color, Dash, Emu, Fill, Line, Shadow, Shape, ShapeKind, Transform};
 
 /// parley に渡す文字の色（`Brush` は `Default` が要るので包む）。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -139,6 +139,25 @@ impl Builder {
         }
     }
 
+    /// 資料の線（線種つき）。
+    fn line(&mut self, path: Path, line: &Line) {
+        let width = pt(line.width);
+        // 長さは線の太さの倍数（OOXML の線種の決め方）。細い線でも間が見えるよう 0.75pt を下限にする
+        let unit: &[f32] = match line.dash {
+            Dash::Solid => return self.stroke(path, line.color, width),
+            Dash::Dot => &[1.0, 3.0],
+            Dash::Dash => &[4.0, 3.0],
+            Dash::DashDot => &[4.0, 3.0, 1.0, 3.0],
+            Dash::LongDash => &[8.0, 3.0],
+        };
+        self.push(DisplayItem::DashedStroke {
+            path,
+            paint: Paint::Solid(line.color),
+            width,
+            dash: unit.iter().map(|u| u * width.max(0.75)).collect(),
+        });
+    }
+
     fn stroke(&mut self, path: Path, color: Color, width: f32) {
         self.push(DisplayItem::Stroke {
             path,
@@ -227,7 +246,7 @@ impl Builder {
                     self.fill(path.clone(), fill, size);
                 }
                 if let Some(line) = &g.line {
-                    self.stroke(path, line.color, pt(line.width));
+                    self.line(path, line);
                 }
                 self.push(DisplayItem::Pop);
                 if let Some(body) = &g.text {
@@ -434,7 +453,7 @@ impl Builder {
                 if let Some(fill) = &cell.fill {
                     self.fill(r.clone(), fill, size);
                 }
-                // 罫線（左・上・右・下）を辺ごとに引く。線種（破線など）は shortcut: 実線で描く。線種をモデルに足したら反映する
+                // 罫線（左・上・右・下）を辺ごとに引く
                 let (w, h) = (size.width, size.height);
                 let sides = [
                     ((0.0, 0.0), (0.0, h)),
@@ -448,7 +467,7 @@ impl Builder {
                             PathEl::MoveTo(Point { x: a.0, y: a.1 }),
                             PathEl::LineTo(Point { x: b.0, y: b.1 }),
                         ]);
-                        self.stroke(path, line.color, pt(line.width));
+                        self.line(path, line);
                     }
                 }
                 text::layout_text(self, fonts, &cell.text, size);

@@ -45,6 +45,7 @@ fn geom(preset: &str, fill: Option<Fill>, text: Option<TextBody>) -> ShapeKind {
         preset: Some(preset.into()),
         fill,
         line: Some(Line {
+            dash: Default::default(),
             color: Color::BLACK,
             width: Emu(12_700),
         }),
@@ -191,6 +192,8 @@ fn sample_slide() -> Slide {
     rotated.rotation = 45 * 60_000;
     rotated.flip_h = true;
     let table = Table {
+        band_row: false,
+        first_row: false,
         column_widths: vec![pt(100.0), pt(100.0)],
         column_sources: vec![],
         rows: vec![
@@ -205,14 +208,17 @@ fn sample_slide() -> Slide {
                         borders: [
                             None,
                             Some(Line {
+                                dash: Default::default(),
                                 color: Color::rgb(200, 0, 0),
                                 width: pt(3.0),
                             }),
                             Some(Line {
+                                dash: Default::default(),
                                 color: Color::BLACK,
                                 width: pt(1.0),
                             }),
                             Some(Line {
+                                dash: Default::default(),
                                 color: Color::BLACK,
                                 width: pt(1.0),
                             }),
@@ -297,6 +303,7 @@ fn sample_slide() -> Slide {
             shape(
                 tf(40.0, 320.0, 100.0, 100.0),
                 ShapeKind::Picture(Picture {
+                    descr: String::new(),
                     image: img.clone(),
                     crop: [10_000, 0, 10_000, 0],
                     shadow: Some(Shadow {
@@ -874,6 +881,7 @@ fn layout_picture_crop_origin_and_size() {
         shapes: vec![shape(
             tf(0.0, 0.0, 100.0, 50.0),
             ShapeKind::Picture(Picture {
+                descr: String::new(),
                 image: img,
                 crop: [20_000, 10_000, 30_000, 40_000],
                 shadow: None,
@@ -900,4 +908,45 @@ fn layout_picture_crop_origin_and_size() {
         near(origin.x, -0.2 * 200.0) && near(origin.y, -0.1 * 100.0),
         "{origin:?}"
     );
+}
+
+/// 破線は線の太さに比例した長さの `DashedStroke` になり、PDF にも書ける。
+#[test]
+fn dashed_line_becomes_dashed_stroke() {
+    let shape = Shape {
+        id: 1,
+        name: String::new(),
+        transform: Transform {
+            rect: Rect {
+                x: Emu(0),
+                y: Emu(0),
+                width: Emu(1_270_000),
+                height: Emu(1_270_000),
+            },
+            ..Transform::default()
+        },
+        kind: ShapeKind::Geometry(Geometry {
+            preset: Some("rect".into()),
+            line: Some(Line {
+                color: Color::BLACK,
+                width: Emu(2 * Emu::PER_POINT),
+                dash: Dash::Dash,
+            }),
+            ..Geometry::default()
+        }),
+        source: Default::default(),
+        inherited: false,
+        hyperlink: None,
+        placeholder: None,
+    };
+    let list = run(&Slide {
+        shapes: vec![shape],
+        ..Slide::default()
+    });
+    assert!(list.items.iter().any(|i| matches!(
+        i,
+        DisplayItem::DashedStroke { dash, .. } if *dash == [8.0, 6.0]
+    )));
+    let pdf = ppew_core::pdf::render_pdf(std::slice::from_ref(&list));
+    assert!(pdf.is_ok_and(|b| b.starts_with(b"%PDF")));
 }

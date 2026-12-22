@@ -4,7 +4,7 @@
 use gpui::{Context, Rgba};
 use ppew_core::edit::{CellRange, ShapeAddr};
 use ppew_core::layout::table_cell_rect;
-use ppew_core::model::{Color, Direction, Emu, Rect as EmuRect, ShapeKind};
+use ppew_core::model::{Color, Dash, Direction, Emu, Rect as EmuRect, ShapeKind};
 use ppew_slides::inspector::{
     self as ins, COLORS, Field, PanelKind, TableAction, TransitionChoice, chart_grid, chart_of,
 };
@@ -147,6 +147,39 @@ impl Viewer {
 
     pub(super) fn set_line(&mut self, color: Option<usize>, cx: &mut Context<Self>) {
         self.geometry_edit(color, ins::line_op, cx);
+    }
+
+    /// 右の欄の線種。
+    pub(super) fn set_dash(&mut self, dash: Dash, cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let Some(index) = single(ins::panel_kind(doc.slide(), &doc.selection)) else {
+            return;
+        };
+        let ops = ins::dash_op(&doc.presentation, doc.current, index, dash)
+            .into_iter()
+            .collect();
+        self.edit(ops, cx);
+    }
+
+    /// 右の欄の表の見出し・縞。
+    pub(super) fn set_table_style(
+        &mut self,
+        first_row: bool,
+        band_row: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let PanelKind::Table(index) = ins::panel_kind(doc.slide(), &doc.selection) else {
+            return;
+        };
+        let ops = ins::table_style_op(&doc.presentation, doc.current, index, first_row, band_row)
+            .into_iter()
+            .collect();
+        self.edit(ops, cx);
     }
 
     fn geometry_edit(

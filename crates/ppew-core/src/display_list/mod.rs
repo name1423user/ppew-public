@@ -96,6 +96,13 @@ pub enum DisplayItem {
         paint: Paint,
         width: f32,
     },
+    /// 破線・点線の線。`dash` は線と隙間の長さ（ポイント）の繰り返し。
+    DashedStroke {
+        path: Path,
+        paint: Paint,
+        width: f32,
+        dash: Vec<f32>,
+    },
     Image {
         image: ImageId,
         origin: Point,

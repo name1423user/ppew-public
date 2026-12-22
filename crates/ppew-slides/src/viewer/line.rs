@@ -204,7 +204,8 @@ impl Viewer {
         };
         let (field, slide, shape) = (*field, *slide, *shape);
         let text = input.committed();
-        if text.trim().is_empty() {
+        // 代わりの文は、空で確定すると消す。
+        if text.trim().is_empty() && field != Field::AltText {
             self.close_line(cx);
             return;
         }
@@ -239,6 +240,9 @@ impl Viewer {
                 let range = panel::table_range(doc, shape).ok_or("表が見つかりません")?;
                 inspector::table_len_ops(pres, &addr, range, field, text)
             }
+            Field::AltText => Ok(inspector::alt_text_op(pres, slide, shape, text)
+                .into_iter()
+                .collect()),
             Field::Chart { .. } => inspector::chart_value_op(pres, &addr, field, text)
                 .map(|op| op.into_iter().collect()),
             Field::TransitionDuration => inspector::transition_duration_op(pres, slide, text)

@@ -506,6 +506,18 @@ pub enum Fill {
 pub struct Line {
     pub color: Color,
     pub width: Emu,
+    pub dash: Dash,
+}
+
+/// 線種（`a:prstDash`）。`sys*` などは近いものに読み、線種を変えない限り元の値を保存する。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dash {
+    #[default]
+    Solid,
+    Dot,
+    Dash,
+    DashDot,
+    LongDash,
 }
 
 /// 画像のデータ。同じ部品は `Arc` で共有する。
@@ -524,6 +536,8 @@ pub struct Picture {
     pub shadow: Option<Shadow>,
     /// 動画・音声の印（`a:videoFile`・`a:audioFile`・`p14:media`）。画像は動画のポスター。
     pub media: Option<Media>,
+    /// 代わりの文（`p:cNvPr/@descr`）。
+    pub descr: String,
 }
 
 /// 動画・音声の種類。
@@ -550,6 +564,10 @@ pub struct Table {
     /// 各列の元の `a:gridCol` の番号。足した列は `None`。
     pub column_sources: Vec<Option<u32>>,
     pub rows: Vec<TableRow>,
+    /// `a:tblPr/@firstRow`（1行目を見出しにする）。
+    pub first_row: bool,
+    /// `a:tblPr/@bandRow`（1行おきに塗る）。
+    pub band_row: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

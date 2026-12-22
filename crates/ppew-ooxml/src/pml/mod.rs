@@ -1193,6 +1193,10 @@ impl<'a> Loader<'a> {
                                 el.child("p:style"),
                             ),
                             media: ctx.rels.media(el),
+                            descr: c_nv_pr
+                                .and_then(|c| c.attr("descr"))
+                                .unwrap_or_default()
+                                .to_owned(),
                         })
                     }
                     // 外部の画像（r:link）は取りに行かない（AC-027）。枠だけ表示する
@@ -1294,6 +1298,14 @@ impl<'a> Loader<'a> {
                 cc.line(s, cc.color_in(r, None))
             })
             .flatten();
+        // 線種は色と別に継承する（`a:ln` に線種だけがある場合もある）
+        let dash = sp_prs
+            .iter()
+            .filter_map(|p| p.child("a:ln"))
+            .find_map(color::dash_of);
+        if let (Some(line), Some(dash)) = (&mut geometry.line, dash) {
+            line.dash = dash;
+        }
         geometry.shadow = self.shadow(&cc, &sp_prs, style);
 
         if let Some(tx) = el.child("p:txBody") {
@@ -1547,6 +1559,7 @@ impl<'a> Loader<'a> {
                             // shortcut: 表の様式（tableStyleId）を読まないので、指定の無い辺は細い黒線。
                             // 様式を反映するときに様式の罫線へ差し替える
                             None => Some(Line {
+                                dash: Default::default(),
                                 color: Color::BLACK,
                                 width: Emu(9_525),
                             }),
@@ -1570,7 +1583,10 @@ impl<'a> Loader<'a> {
                     .collect(),
             })
             .collect();
+        let pr = |n: &str| tbl.child("a:tblPr").and_then(|p| p.attr_bool(n)) == Some(true);
         Table {
+            first_row: pr("firstRow"),
+            band_row: pr("bandRow"),
             column_widths,
             column_sources,
             rows,
