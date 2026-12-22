@@ -237,6 +237,18 @@
 - [ ] **WR-M2-12d**（AC-017）脚注を配置に渡す｜担当 render
 - [x] **WR-M2-13**（AC-011）ページ番号・総ページ数（`PAGE`・`NUMPAGES`）を本文とヘッダー・フッターに挿入する操作（`Editor::insert_field`・`insert_header_footer_field`。元に戻せて `w:fldSimple` で保存）。画面の配線と、ページごとの番号を描くのは別の手順｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test page_fields`
 
+##### 再採点（2026-12-22）で足した穴埋め
+⇉ 並列の注意: 14b・15・16b・18・19・20 はどれも `crates/ppew-wml/src/page_display/mod.rs` を触るので同時に1人だけ。14a・17 は `docx/document.rs`（混むファイル）を触るので順に。並行できるのは engine の 14a→17 と render の 15。#303・#305・#306 のマージ後に始める。
+- [ ] **WR-M2-15**（AC-011・016）ヘッダー・フッターと本文の `PAGE`・`NUMPAGES`・日付を `fields::eval` でページごとに計算して描く（いまは保存値。挿入直後は常に 1）。触る: `crates/ppew-wml/src/page_display/mod.rs`（`header_footer_items`・`layout_body_view`）、`src/fields.rs`、`tests/page_display.rs`｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test page_display`
+- [ ] **WR-M2-14a**（AC-003・011）段落がどのセクションかを資料モデルに持つ（共有の型なので先に小さな PR）。触る: `crates/ppew-wml/src/model/mod.rs`、`src/docx/document.rs`（`sectPr`）、`src/docx/mod.rs`、節を足す操作の `src/sections_edit.rs`｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test sections`
+- [ ] **WR-M2-14b**（AC-003・011）セクションごとの用紙・余白・向き・段組み・ヘッダーフッターで配置して描く（`paginate_body` はいま1区画）。触る: `page_display/mod.rs`、`pagination/sections.rs`・`caret.rs`、ページの大きさが混ざる分の `crates/ppew-writer/src/page_view.rs`（今回に限り許可）｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test page_display`・`--test pagination`
+- [ ] **WR-M2-16a**（AC-007・025・032）フォント名を字形に反映する方針を決めて D-xxx に（端末のフォントを parley/fontique で引く・無ければ明朝/ゴシック/等幅の代わり・CI の snapshot を決定的に保つ方法）｜担当 lead（判定の前に advisor）
+- [ ] **WR-M2-16b**（AC-007・018・025）16a の方針で実装（`Code` は等幅）。触る: `pagination/lines.rs`、`page_display/mod.rs`（`fonts`・`FontId`）、`crates/ppew-core/src/layout/fonts.rs`、`tests/pagination/`｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test pagination`、`cargo test -p ppew-core fonts`
+- [ ] **WR-M2-17**（AC-009）読み込んだ表の列幅（`gridCol`）・結合（`gridSpan`・`vMerge`）・塗り・罫線を `TableLayout` に入れる（描画は対応済み。触っていない表は元の XML のまま保存）。触る: `src/docx/document.rs`、`src/table_edit.rs`、`src/save/body.rs`（書き直しが二重にならないか）、`tests/table_edit.rs`｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test table_edit`・`--test roundtrip`
+- [ ] **WR-M2-18**（AC-008・010）表の中・ヘッダーフッターの番号の記号と画像を描く。触る: `page_display/mod.rs`、`tests/page_display.rs`｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test page_display`
+- [ ] **WR-M2-19**（AC-003・010）四角・外周の回り込み（行幅を狭める）。触る: `pagination/pages.rs`・`lines.rs`、`page_display/mod.rs`｜担当 render-engineer（大きければ分ける）｜検証 `cargo test -p ppew-wml --test pagination`
+- [ ] **WR-M2-20**（AC-018）Markdown のリンクの見た目（下線・色）と、画像の場所に枠と代わりの文字を出す（画像ファイルは確認なしに読まない＝AC-028）。触る: `page_display/mod.rs`、`tests/page_display.rs`｜担当 render-engineer｜検証 同上
+
 #### M3 編集
 （済み 16 手順は `docs/archive/ROADMAP-done-2026-12-12.md` へ移した。）
 ⇉ 並列: WR-M3-0 と WR-M3-1a の後、writer-engine の列（1b→3c→3f1→4a→4b→5a→6a→7a→8a→9c）と writer-ui の列（3a→3b→3d→3f2→4c→5b→6b→7b→8b→9a→9b→9d→10）を同時に。WR-M3-2・3e2（render）は 1a の後、writer-ui と入れ替わりで。3e1（lead）はいつでも。各 ui の手順は同じ番号の engine の手順が main に入ってから。
@@ -280,6 +292,8 @@
 - [x] **WR-M3-11b-4b** 4a の操作の画面の配線（道具バー・コマンド検索）と置換の ⌘H（macOS の「隠す」との兼ね合いを確かめる）｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
 - [x] **WR-M3-11b-4c** 揃え（中央・右・両端・均等）と上付き/下付きの行の配置への反映（`ParaFormat` に揃えを足し、`pagination/lines.rs` で配置。キャレット位置も合わせる）｜担当 render-engineer（`model::Paragraph::para_format` の1行は許可が要る）｜検証 `cargo test -p ppew-wml --test pagination`
 - [x] **WR-M3-11b-5** 見出し一覧の現在位置・「確認して読み込む」が空振り（読み込むか、ボタンを出さない）・最近のファイルの保存｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト） — 済み（現在位置は ACCENT の背景。読み込みは未実装なのでボタンを外した。`PPEWWriter/recent.txt`）
+- [ ] **WR-M3-13**（AC-011・017）#303 の残り: 段落をまたぐ脚注の移動（`crates/ppew-wml/src/notes.rs`）、先頭ページ別・奇偶別のヘッダーフッターへの番号の挿入（`src/fields.rs`・`crates/ppew-writer/src/sections_ui.rs`、今回に限り writer-engine に許可）。#303 のマージ後｜担当 writer-engine｜検証 `cargo test -p ppew-wml footnotes`・`--test page_fields`
+- [ ] ⏸ **WR-M3-14** 画面の見た目の作り直し（**るりあが後日、2026-12-22**。それまで着手しない）: 道具バーのまとまりが無い／1280px の窓で中央が紙より狭い（#304 は横スクロールで届くようにしただけ）／右の欄が縦に長いボタンの羅列／警告の帯の文が長い。触る見込み: `crates/ppew-writer/src/{main.rs,ui_layout.rs,inspector.rs,notices.rs,screen_text.rs}`、`crates/ppew-ui/`｜担当 writer-ui（共通部品は ui）
 - [ ] **WR-M3-11c** M3 の検証（check.sh・CHECKS）と版（G-11=A）。IME は手動確認待ち（PLAN:95）｜担当 grader → lead｜検証 `bash scripts/check.sh`
 
 #### M4 やり取り
@@ -324,7 +338,7 @@
 - [ ] **WR-M5-2m**（D-052）保存の mutants: `crates/ppew-writer/src/autosave.rs`（ppew-ui の files を変えたらそれも、`--test-package ppew-ui,ppew-slides,ppew-sheets,ppew-writer`）｜担当 grader｜検証 `cargo mutants --jobs 1 -f crates/ppew-writer/src/autosave.rs`
 - [ ] **WR-M5-3a** T03 計測: 30pages.docx の開く時間（5回の中央値）・入力から画面反映（95パーセンタイル）・全ページ表示のメモリ（WD-11: POC-003 も AC-029 の 95 パーセンタイルに寄せる）（PLAN:156-158、SPEC:109・137-138）｜担当 perf｜検証 `cargo run -p ppew-writer --release --bin writer-bench-open -- tests/fixtures/30pages.docx`　※engine 側の土台は済み: `ppew_wml::bench::{open_to_first_page, median_open}`（開く〜1ページ目の描画命令）。bin `writer-bench-open` は済み（WR-ui5）。計測手順は PROGRESS の WR-ui5 の行
 - [ ] **WR-M5-3b** T03 3a で基準を超えた所を直す（大きければ a/b/c に分けて書き足す）｜担当 perf（持ち場は依頼で指定）
-- [ ] **WR-M5-4a** T04-a 危ないファイルの監査（AC-026〜028、保存の壊れ方）｜担当 security（読むだけ）
+- [ ] **WR-M5-4a** T04-a 危ないファイルの監査（AC-026〜028、保存の壊れ方）。2026-12-22 の追加分: 画像の描画（#302）の復号に画素数の上限があるかも見る｜担当 security（読むだけ）
 - [ ] **WR-M5-4b** T04-a 画面の監査（AC-031・033・SPEC 9章）｜担当 ui-review（読むだけ）
 - [ ] **WR-M5-4c** T04-a `/preflight` 前の最終確認｜担当 release（読むだけ）
 - [ ] **WR-M5-4d** T04-a 4a〜4c の指摘を持ち場の担当へ振って直す（指摘ごとに a/b/c で書き足す。保存・読み込みを直したら mutants）｜担当 指摘の場所の持ち場
