@@ -258,3 +258,50 @@ fn window_password_remember_is_off_until_chosen() {
     win.press("pw-remember");
     assert!(win.read(remember));
 }
+
+#[test]
+fn window_annotation_memo_numbers_colors_and_list_survive_save() {
+    let (mut win, dir) = opened("annot-panel");
+    win.press("toggle-right");
+    win.press(&format!("annot-tool-{}", Tool::Square as usize));
+    let area = win.read(|v| v.canvas_bounds.get()).unwrap();
+    // ページは 40×20 pt で、表示の上端近くの中央にある。
+    let at =
+        |dx: f32, y: f32| gpui::point(area.center().x + gpui::px(dx), area.origin.y + gpui::px(y));
+    win.drag(at(-15., 17.), at(15., 27.));
+    win.press("tool-select");
+    assert!(win.shown("ann-row-0"));
+    win.press("ann-row-0");
+    assert_eq!(win.read(|v| v.annot.selected), Some(0));
+    // 紺（PALETTE の 5 番目から数えて 6 個目）。
+    win.press("ann-color-5");
+    win.press("ann-memo");
+    win.typ("ab");
+    win.keys("enter");
+    win.typ("c");
+    win.keys("escape");
+    win.press("ann-w-num");
+    win.keys("backspace backspace backspace");
+    win.typ("7");
+    win.keys("enter");
+    win.press("ann-o-num");
+    win.keys("backspace backspace backspace");
+    win.typ("40");
+    // 確定せずに保存しても入る。
+    win.keys("secondary-s");
+    win.settle();
+    let data = std::fs::read(dir.join("a.pdf")).unwrap();
+    let limits = ppew_pdfcore::load::Limits::default();
+    let saved = ppew_pdfcore::save::load_annotations(&data, &limits).unwrap();
+    let a = &saved[0].value;
+    assert_eq!(a.contents, "ab\nc");
+    assert_eq!(a.color, [0.122, 0.247, 0.561]);
+    let st = a.style.unwrap();
+    assert_eq!((st.width, st.opacity), (7.0, 0.4));
+    // 名前は PPEW_PDF_AUTHOR を指定したときだけ書く。
+    assert_eq!(
+        a.author,
+        std::env::var("PPEW_PDF_AUTHOR").unwrap_or_default()
+    );
+    assert!(crate::annotate_ui::date_label(&a.modified).is_some());
+}

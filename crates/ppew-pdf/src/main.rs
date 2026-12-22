@@ -97,6 +97,8 @@ enum Field {
     Text,
     /// 付箋・文字の注釈の本文の入力欄。
     AnnotText,
+    /// 右パネルのメモ・太さ・濃さの入力欄。
+    AnnotProp,
 }
 
 struct PdfApp {
@@ -283,7 +285,7 @@ impl PdfApp {
     }
 
     fn unsaved(&self) -> bool {
-        self.writing || self.annot.pending.is_some() || self.changed()
+        self.writing || self.annot.pending.is_some() || self.annot.edit.is_some() || self.changed()
     }
 
     /// まだファイルに書いていない注釈・記入がある。
@@ -755,12 +757,16 @@ impl PdfApp {
             | Field::SigName
             | Field::Merge
             | Field::Text
-            | Field::AnnotText => self.focus.is_focused(window),
+            | Field::AnnotText
+            | Field::AnnotProp => self.focus.is_focused(window),
         }
     }
 
     /// Tab で欄に焦点が入ったら、その欄を開く。欄から焦点が出たら閉じる。
     fn sync_field(&mut self, window: &Window) {
+        if self.field == Field::AnnotProp && !self.focus.is_focused(window) {
+            self.prop_commit();
+        }
         if self.search_focus.is_focused(window) {
             self.form_commit();
             self.field = Field::Search;
@@ -789,6 +795,7 @@ impl PdfApp {
             Field::Merge => self.merge.as_mut().map(|d| &mut d.input),
             Field::Text => self.text.edit.as_mut().map(|e| &mut e.input),
             Field::AnnotText => self.annot.pending.as_mut().map(|p| &mut p.input),
+            Field::AnnotProp => self.annot.edit.as_mut().map(|e| &mut e.input),
             Field::Sign => self.sign.as_mut().and_then(sign_ui::SignFlow::input_mut),
             Field::SigName => self.sigui.register.as_mut().map(|r| &mut r.name),
             Field::Password => match &mut self.state {
@@ -1028,6 +1035,9 @@ impl PdfApp {
                 self.annot_text_done(key == "enter", cx);
                 return true;
             }
+        }
+        if field == Field::AnnotProp && self.prop_key(event.keystroke.key.as_str(), cx) {
+            return true;
         }
         if field == Field::Form && self.form_key(event, cx) {
             return true;
@@ -1774,6 +1784,10 @@ impl PdfApp {
             cx.notify();
             return;
         }
+        if !self.prop_commit() {
+            cx.notify();
+            return;
+        }
         let mode = self.edit_mode();
         let prior = (!self.form.clears.is_empty()).then(|| self.annot.model.fields.clone());
         f(&mut self.annot, mode);
@@ -2469,6 +2483,11 @@ impl EntityInputHandler for PdfApp {
                 .pending
                 .as_ref()
                 .and_then(|p| p.input.marked_utf16()),
+            Field::AnnotProp => self
+                .annot
+                .edit
+                .as_ref()
+                .and_then(|e| e.input.marked_utf16()),
             Field::None => None,
         }
     }

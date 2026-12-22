@@ -1,12 +1,17 @@
 //! 右パネルの画面。選んだ物の設定だけを出す（決まりは親の純関数）。
 
-use gpui::{Context, Div, FontWeight, div, prelude::*, px, relative};
-use ppew_ui::shell::{stepper, zoom_button};
+use gpui::{
+    Context, Div, ElementInputHandler, FontWeight, SharedString, Stateful, div, prelude::*, px,
+    relative,
+};
+use ppew_ui::line_input::LineInput;
+use ppew_ui::shell::{spacer, stepper, text, zoom_button};
 use ppew_ui::{button, icon, side, theme};
 
 use super::{Action, EMPTY_HINT, Kind, READER_HINT, Row};
-use crate::screen::{self, APP, note};
-use crate::{PdfApp, State, annotate_ui};
+use crate::annotate_ui::{self, Prop};
+use crate::screen::{self, APP, ToolTab, note, tool_icon};
+use crate::{Field, PdfApp, State, view_mode};
 
 fn progress_section(done: usize, all: usize) -> Div {
     let rest = if done < all {
@@ -42,6 +47,221 @@ fn rows<E: ParentElement>(mut p: E, rows: Vec<Row>) -> E {
 }
 
 impl PdfApp {
+    /// 打ち込み中のメモ・数値を確定する。長すぎて入らなければ `false`。
+    pub(crate) fn prop_commit(&mut self) -> bool {
+        if self.annot.edit.is_none() {
+            return true;
+        }
+        if self.saving {
+            return false;
+        }
+        let mode = self.edit_mode();
+        let edits = self.annot.edits;
+        let r = self.annot.commit_prop(mode);
+        if self.annot.edit.is_none() && self.field == Field::AnnotProp {
+            self.field = Field::None;
+        }
+        match r {
+            Err(t) => self.annot.status = Some(t),
+            Ok(()) if self.annot.edits != edits => self.annot.status = None,
+            Ok(()) => {}
+        }
+        self.annot.edit.is_none()
+    }
+
+    /// 右パネルの入力欄の Enter・Esc。メモの Enter は改行、Esc は確定。数値の Esc は取りやめ。
+    pub(crate) fn prop_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let Some(e) = &mut self.annot.edit else {
+            return false;
+        };
+        if e.input.is_composing() {
+            return false;
+        }
+        match (key, e.prop) {
+            // `replace` は改行を捨てるので、作り直して入れる（貼り付けの改行は入らない）。
+            ("enter", Prop::Memo) => {
+                let (t, at) = (e.input.text(), e.input.cursor());
+                let mut next = LineInput::new(format!("{}\n{}", &t[..at], &t[at..]));
+                next.set_cursor_byte(at + 1);
+                e.input = next;
+            }
+            ("escape", Prop::Width | Prop::Opacity) => {
+                self.annot.edit = None;
+                self.field = Field::None;
+            }
+            ("enter" | "escape", _) => {
+                self.prop_commit();
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    fn prop_start(&mut self, prop: Prop, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self
+            .annot
+            .edit
+            .as_ref()
+            .is_none_or(|e| e.prop != prop || self.field != Field::AnnotProp)
+        {
+            if !self.form_commit() {
+                return;
+            }
+            self.form.active = None;
+            let mode = self.edit_mode();
+            if !self.annot.edit_prop(mode, prop) {
+                return;
+            }
+            self.field = Field::AnnotProp;
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// 一覧の行を押した: その注釈を選んで、見える所まで動かす。
+    fn annot_go(&mut self, i: usize, cx: &mut Context<Self>) {
+        if !self.form_commit() {
+            return;
+        }
+        let Some(a) = self.annot.model.annotations.get(i).map(|e| &e.value) else {
+            return;
+        };
+        let (page, rect) = (a.page, a.rect);
+        self.form.active = None;
+        self.annot.tool = None;
+        self.annot.moving = None;
+        self.annot.selected = Some(i);
+        if let State::Ready(v) = &mut self.state {
+            v.goto_page(page);
+            let top = crate::page_geom(v, page).rect_to_display(rect)[1];
+            let layout: view_mode::Layout = v.layout();
+            if let Some(b) = layout.boxes.iter().find(|b| b.page == page) {
+                let scale = b.w / v.doc.sizes[page].0.max(1.0);
+                v.scroll_by(0.0, (top * scale - 200.0).max(0.0));
+            }
+        }
+        cx.notify();
+    }
+
+    /// 打ち込める欄の中身（カーソルと IME の受け口つき）。
+    fn prop_input(&self, prop: Prop, shown: &str, cx: &mut Context<Self>) -> Div {
+        let editing = self
+            .annot
+            .edit
+            .as_ref()
+            .filter(|e| e.prop == prop && self.field == Field::AnnotProp);
+        let Some(e) = editing else {
+            return div().child(SharedString::from(shown.to_string()));
+        };
+        let t = e.input.text();
+        let (before, after) = t.split_at(e.input.cursor().min(t.len()));
+        let (entity, focus, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
+        div()
+            .relative()
+            .when(e.input.is_composing(), |d| d.underline())
+            .child(SharedString::from(format!("{before}\u{2502}{after}")))
+            .child(
+                gpui::canvas(
+                    move |b, _, _| cell.set(Some(b)),
+                    move |bounds, (), window, cx| {
+                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+    }
+
+    fn memo_box(&self, a: &ppew_pdfcore::save::Annotation, cx: &mut Context<Self>) -> Div {
+        let label = if a.kind == ppew_pdfcore::save::AnnotationKind::FreeText {
+            "本文（Esc で確定）"
+        } else {
+            "メモ（Esc で確定）"
+        };
+        let editing = self
+            .annot
+            .edit
+            .as_ref()
+            .is_some_and(|e| e.prop == Prop::Memo);
+        let empty = a.contents.is_empty() && !editing;
+        let shown = if empty {
+            "メモを書く"
+        } else {
+            &a.contents
+        };
+        let field = button::button("ann-memo")
+            .w_full()
+            .min_h(px(64.))
+            .px(px(8.))
+            .py(px(6.))
+            .rounded(px(5.))
+            .border_color(theme::BORDER)
+            .bg(theme::BACKGROUND)
+            .cursor_text()
+            .text_size(px(12.))
+            .when(empty, |d| d.text_color(theme::TEXT_MUTED))
+            .on_click(cx.listener(|app, _, w, cx| app.prop_start(Prop::Memo, w, cx)))
+            .child(self.prop_input(Prop::Memo, shown, cx));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(text(label, 12., theme::TEXT_MUTED))
+            .child(field)
+    }
+
+    /// 「注釈 N件」の一覧。
+    fn annot_list(&self, cx: &mut Context<Self>) -> Div {
+        let ids = self.annot.listed();
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .pt(px(14.))
+            .pb(px(16.))
+            .px(px(8.))
+            .gap(px(2.))
+            .child(
+                text(format!("注釈 {}件", ids.len()), 12., theme::TEXT)
+                    .px(px(8.))
+                    .font_weight(FontWeight::BOLD),
+            );
+        for i in ids {
+            let a = &self.annot.model.annotations[i].value;
+            let on = self.annot.selected == Some(i);
+            let row: Stateful<Div> = button::button(("ann-row", i))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(7.))
+                .py(px(6.))
+                .rounded(px(5.))
+                .when(on, |d| d.bg(theme::HOVER))
+                .hover(|d| d.bg(theme::HOVER))
+                .child(icon::icon(
+                    tool_icon(annotate_ui::kind_tool(a)),
+                    16.,
+                    annotate_ui::to_rgba(a.color),
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.))
+                        .child(SharedString::from(annotate_ui::title_of(a))),
+                )
+                .child(text(
+                    format!("{}ページ", a.page + 1),
+                    11.,
+                    theme::TEXT_MUTED,
+                ))
+                .on_click(cx.listener(move |app, _, _, cx| app.annot_go(i, cx)));
+            list = list.child(row);
+        }
+        list
+    }
+
     /// いま選んでいる物の種類（注釈 > フォームの欄 > ページ）。
     fn inspector_kind(&self) -> Kind {
         let a = &self.annot;
@@ -110,11 +330,21 @@ impl PdfApp {
             }
             Kind::Signature | Kind::TextBlock => {}
         }
-        let mut panel = panel.child(body);
+        let mut top = div()
+            .id("panel-body")
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(body.flex_none());
+        if kind == Kind::Annotation || self.tool_tab == ToolTab::Annot {
+            top = top.child(self.annot_list(cx).flex_none());
+        }
         let (done, all) = self.form.progress();
         if all > 0 && (kind == Kind::Field || self.tool_tab == screen::ToolTab::Form) {
-            panel = panel.child(progress_section(done, all));
+            top = top.child(progress_section(done, all).flex_none());
         }
+        let panel = panel.child(top);
         if self.signatures.is_empty() {
             return panel;
         }
@@ -163,6 +393,19 @@ impl PdfApp {
                 }),
             ));
         }
+        let number = |id: &'static str, prop: Prop, value: String, unit, cx: &mut Context<Self>| {
+            let value = self.prop_input(prop, &value, cx);
+            side::number(id, "", value, unit, APP)
+                .on_click(cx.listener(move |app, _, w, cx| app.prop_start(prop, w, cx)))
+        };
+        let width_num = number("ann-w-num", Prop::Width, format!("{w:.1}"), "pt", cx);
+        let opacity_num = number(
+            "ann-o-num",
+            Prop::Opacity,
+            format!("{:.0}", o * 100.0),
+            "%",
+            cx,
+        );
         let width_step = |id: &'static str, glyph, name, delta: f32| {
             zoom_button(id, glyph, name, APP).on_click(cx.listener(move |app, _, _, cx| {
                 app.annot_edit(cx, |a, m| {
@@ -170,11 +413,22 @@ impl PdfApp {
                 })
             }))
         };
-        let width = stepper(
-            format!("{w:.1}"),
-            width_step("ann-w-", icon::MINUS, "細く", -annotate_ui::WIDTH_STEP),
-            width_step("ann-w+", icon::PLUS, "太く", annotate_ui::WIDTH_STEP),
-        );
+        let width = screen::row()
+            .flex_nowrap()
+            .w_full()
+            .child(width_step(
+                "ann-w-",
+                icon::MINUS,
+                "細く",
+                -annotate_ui::WIDTH_STEP,
+            ))
+            .child(width_num)
+            .child(width_step(
+                "ann-w+",
+                icon::PLUS,
+                "太く",
+                annotate_ui::WIDTH_STEP,
+            ));
         let opacity_step = |id: &'static str, glyph, name, delta: f32| {
             zoom_button(id, glyph, name, APP).on_click(cx.listener(move |app, _, _, cx| {
                 app.annot_edit(cx, |a, m| {
@@ -182,16 +436,38 @@ impl PdfApp {
                 })
             }))
         };
-        let opacity = stepper(
-            format!("{:.0}%", o * 100.0),
-            opacity_step("ann-o-", icon::MINUS, "薄く", -annotate_ui::OPACITY_STEP),
-            opacity_step("ann-o+", icon::PLUS, "濃く", annotate_ui::OPACITY_STEP),
-        );
+        let opacity = screen::row()
+            .flex_nowrap()
+            .w_full()
+            .child(opacity_step(
+                "ann-o-",
+                icon::MINUS,
+                "薄く",
+                -annotate_ui::OPACITY_STEP,
+            ))
+            .child(opacity_num)
+            .child(opacity_step(
+                "ann-o+",
+                icon::PLUS,
+                "濃く",
+                annotate_ui::OPACITY_STEP,
+            ));
+        let Some(a) = chosen.map(|e| &e.value) else {
+            return p;
+        };
+        let by = [Some(a.author.clone()), annotate_ui::date_label(&a.modified)];
+        let by: Vec<String> = by.into_iter().flatten().filter(|s| !s.is_empty()).collect();
+        let head = screen::row()
+            .child(text(annotate_ui::kind_label(a), 14., theme::TEXT).font_weight(FontWeight::BOLD))
+            .child(spacer())
+            .child(text(by.join("　"), 12., theme::TEXT_MUTED));
+        let p = p.child(head);
         p.when(acts.contains(&Action::Color), |p| {
             p.child(side::row("色", colors))
         })
         .child(side::row("太さ", width))
-        .child(side::row("不透明度", opacity))
+        .child(side::row("濃さ", opacity))
+        .child(self.memo_box(a, cx))
         .child(
             div().flex().child(
                 button::normal("ann-del", "削除", APP)
