@@ -1,0 +1,157 @@
+//! 左のスライド一覧と、その右クリックメニュー。
+// mutants: untested — GPUI の要素の組み立て（並べ替えとメニューの決まりは slide_ops でテスト済み）
+
+use gpui::{
+    Context, MouseButton, MouseDownEvent, anchored, deferred, div, point, prelude::*, px,
+    uniform_list,
+};
+use ppew_slides::slide_ops::MenuItem;
+use ppew_slides::ui::layout as ly;
+use ppew_ui::menu::{menu_row, menu_row_off};
+use ppew_ui::theme;
+
+use super::APP;
+use super::toolbar::layout_name;
+use crate::viewer::{Doc, DraggedSlide, Phase, Viewer, message, slide_view};
+
+impl Viewer {
+    pub(super) fn slide_list(&self, doc: &Doc, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = doc.slides.len();
+        div()
+            .w(px(ly::SLIDE_LIST_W))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(theme::PANEL)
+            .border_r_1()
+            .border_color(theme::BORDER)
+            .child(
+                uniform_list(
+                    "slides",
+                    count,
+                    cx.processor(|v, range: std::ops::Range<usize>, _window, cx| {
+                        let Phase::Ready(doc) = &v.phase else {
+                            return Vec::new();
+                        };
+                        range
+                            .map(|i| {
+                                let selected = i == doc.current;
+                                let thumb = match doc.prepared(i) {
+                                    Some(s) => div().size_full().child(slide_view(s, 2.0)),
+                                    None => message("…"),
+                                };
+                                let row = div()
+                                    .id(("slide", i))
+                                    .h(px(ly::THUMB_ROW_H))
+                                    .flex()
+                                    .gap_1()
+                                    .p_1()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |v, _, _, cx| v.go(i, cx)))
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                                            v.open_slide_menu(i, e, cx)
+                                        }),
+                                    );
+                                // 閲覧モードでは並べ替えない。
+                                let row = if v.reading() {
+                                    row
+                                } else {
+                                    row.on_drag(DraggedSlide(i), |d, _, _, cx| cx.new(|_| *d))
+                                        .drag_over::<DraggedSlide>(|s, _, _, _| s.bg(theme::HOVER))
+                                        .on_drop(cx.listener(move |v, d: &DraggedSlide, _, cx| {
+                                            v.drop_slide(d.0, i, cx)
+                                        }))
+                                };
+                                row.child(
+                                    div()
+                                        .w(px(20.))
+                                        .text_size(px(11.))
+                                        .text_color(if selected {
+                                            APP.accent
+                                        } else {
+                                            theme::TEXT_MUTED
+                                        })
+                                        .child(format!("{}", i + 1)),
+                                )
+                                .child(
+                                    div()
+                                        // uniform_list の行は中身の幅で測られるので、幅を決めて渡す。
+                                        .w(px(ly::SLIDE_LIST_W - 40.))
+                                        .h_full()
+                                        .rounded_sm()
+                                        .border_2()
+                                        .border_color(if selected {
+                                            APP.accent
+                                        } else {
+                                            theme::PANEL
+                                        })
+                                        .child(thumb),
+                                )
+                            })
+                            .collect()
+                    }),
+                )
+                .track_scroll(&self.list_scroll)
+                .flex_1()
+                .min_h_0(),
+            )
+    }
+
+    pub(super) fn slide_menu_view(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let menu = self.slide_menu.as_ref().filter(|_| !self.reading())?;
+        let Phase::Ready(doc) = &self.phase else {
+            return None;
+        };
+        let rows = menu.items.iter().enumerate().map(|(i, &item)| {
+            let label = match item {
+                MenuItem::New(None) => "新しいスライド".to_string(),
+                MenuItem::New(Some(l)) => format!("新しいスライド: {}", layout_name(doc, l)),
+                MenuItem::Duplicate => "複製".to_string(),
+                MenuItem::Delete => "削除".to_string(),
+            };
+            if doc.slides.is_empty() && matches!(item, MenuItem::Duplicate | MenuItem::Delete) {
+                return menu_row_off(label, "スライドがありません").into_any_element();
+            }
+            menu_row(("slide-menu", i), label, "")
+                .when(i == menu.selected, |d| d.bg(theme::HOVER))
+                .on_click(cx.listener(move |v, _, _, cx| v.run_menu_item(item, cx)))
+                .into_any_element()
+        });
+        let at = point(px(menu.at.0), px(menu.at.1));
+        Some(
+            deferred(
+                anchored()
+                    .position(at)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(
+                        div()
+                            .id("slide-menu")
+                            .occlude()
+                            .flex()
+                            .flex_col()
+                            .w(px(260.))
+                            .max_h(px(360.))
+                            .overflow_y_scroll()
+                            .p(px(6.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(theme::BORDER)
+                            .bg(theme::RAISE)
+                            .shadow_lg()
+                            // 右クリックは別の行のメニューを開く操作なので、ここでは左ボタンだけで閉じる。
+                            .on_mouse_down_out(cx.listener(|v, e: &MouseDownEvent, _, cx| {
+                                if e.button == MouseButton::Left {
+                                    v.slide_menu = None;
+                                    cx.notify();
+                                }
+                            }))
+                            .children(rows),
+                    ),
+            )
+            .priority(1),
+        )
+    }
+}

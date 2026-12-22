@@ -1,15 +1,14 @@
-//! 右パネルのアニメーション欄（PLAN M9-T06-a）。並べる中身と決まりは `ppew_slides::animation_panel`。
+//! アニメーションの操作（PLAN M9-T06-a）。決まりは `ppew_slides::animation_panel`、見た目は `screen/side.rs`。
 //! 編集は `Op::SetAnimation` を `edit` に通す（元に戻せる。閲覧モードでは入口を出さず、`edit` も何もしない）。
 
-use gpui::{Context, div, prelude::*};
+use gpui::Context;
 use ppew_slides::animation_panel as ap;
 use ppew_slides::inspector::PanelKind;
 
-use super::{Doc, Phase, Viewer};
-use crate::theme;
+use super::{Phase, Viewer};
 
 /// 選んでいる図形の id（図形・文字・表・グラフ・その他のときだけ）。
-fn shape_id_of(slide: Option<&ppew_core::model::Slide>, kind: PanelKind) -> Option<u32> {
+pub(super) fn shape_id_of(slide: Option<&ppew_core::model::Slide>, kind: PanelKind) -> Option<u32> {
     match kind {
         PanelKind::Shape(i)
         | PanelKind::Text(i)
@@ -18,11 +17,6 @@ fn shape_id_of(slide: Option<&ppew_core::model::Slide>, kind: PanelKind) -> Opti
         | PanelKind::Object(i) => slide.and_then(|s| s.shapes.get(i)).map(|s| s.id),
         _ => None,
     }
-}
-
-/// 一覧の「手順の中の操作」ボタンの識別番号（行 `i` の `n` 番目）。
-fn tweak_button_id(i: usize, n: usize) -> usize {
-    i * 10 + n
 }
 
 /// ⌘K 用: 選んだ図形の最後の効果の `(スライド, 通し番号)`。外側の `None` は図形が選ばれていない、
@@ -37,128 +31,14 @@ fn last_effect_target(
 }
 
 impl Viewer {
-    pub(super) fn animation_section(
-        &self,
-        doc: &Doc,
-        kind: PanelKind,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let rows = ap::rows(doc.slide());
-        let entry = ap::entry_shown(self.mode);
-        let slide = doc.current;
-        let mut sec = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(div().pt_2().text_color(theme::TEXT).child(ap::HEADING));
-        if rows.is_empty() {
-            sec = sec.child(
-                div()
-                    .text_xs()
-                    .text_color(theme::TEXT_MUTED)
-                    .child(ap::EMPTY),
-            );
-        }
-        let small = |id: (&'static str, usize), label: &'static str| {
-            super::button(id)
-                .px_2()
-                .rounded_sm()
-                .text_xs()
-                .text_color(theme::TEXT_MUTED)
-                .hover(|s| s.bg(theme::HOVER))
-                .child(label)
-        };
-        for r in rows {
-            let i = r.index;
-            let mut item = div().flex().flex_col().text_xs().child(format!(
-                "{}. {}（{}・{}・遅れ {:.1}秒・長さ {:.1}秒）",
-                i + 1,
-                r.shape,
-                r.kind,
-                r.start,
-                f64::from(r.delay_ms) / 1000.0,
-                f64::from(r.duration_ms) / 1000.0
-            ));
-            if r.unsupported {
-                item = item.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::TEXT_MUTED)
-                        .child(ap::UNSUPPORTED),
-                );
-            }
-            if entry {
-                let mut ctl = div().flex().flex_wrap().gap_1();
-                if r.can_up {
-                    ctl = ctl.child(small(("anim-up", i), "上へ").on_click(
-                        cx.listener(move |v, _, _, cx| v.move_animation(slide, i, true, cx)),
-                    ));
-                }
-                if r.can_down {
-                    ctl = ctl.child(small(("anim-down", i), "下へ").on_click(
-                        cx.listener(move |v, _, _, cx| v.move_animation(slide, i, false, cx)),
-                    ));
-                }
-                for (n, t) in ap::Tweak::ALL.into_iter().enumerate() {
-                    let label = match t {
-                        ap::Tweak::Start => "開始",
-                        ap::Tweak::Kind => "種類",
-                        ap::Tweak::Delay(true) => "遅れ+",
-                        ap::Tweak::Delay(false) => "遅れ-",
-                        ap::Tweak::Duration(true) => "長さ+",
-                        ap::Tweak::Duration(false) => "長さ-",
-                    };
-                    ctl = ctl.child(
-                        small(("anim-tweak", tweak_button_id(i, n)), label).on_click(
-                            cx.listener(move |v, _, _, cx| v.tweak_animation(slide, i, t, cx)),
-                        ),
-                    );
-                }
-                ctl = ctl
-                    .child(small(("anim-delete", i), "削除").on_click(
-                        cx.listener(move |v, _, _, cx| v.delete_animation(slide, i, cx)),
-                    ));
-                item = item.child(ctl);
-            }
-            sec = sec.child(item);
-        }
-        if entry {
-            let shape_id = shape_id_of(doc.slide(), kind);
-            match shape_id {
-                None => {
-                    sec = sec.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::TEXT_MUTED)
-                            .child(ap::ADD_HINT),
-                    );
-                }
-                Some(id) => {
-                    let mut add = div().flex().flex_wrap().gap_1();
-                    for (n, c) in ap::CHOICES.into_iter().enumerate() {
-                        add = add.child(
-                            super::button(("anim-add", n))
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .border_color(theme::BORDER)
-                                .text_xs()
-                                .hover(|s| s.bg(theme::HOVER))
-                                .child(c.label)
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    v.add_animation(slide, id, c, cx)
-                                })),
-                        );
-                    }
-                    sec = sec.child(add);
-                }
-            }
-        }
-        sec
-    }
-
     // mutants: untested — GPUI の Context が要る転送だけ（Op は animation_panel の純関数でテスト済み）
-    fn add_animation(&mut self, slide: usize, shape: u32, c: ap::Choice, cx: &mut Context<Self>) {
+    pub(super) fn add_animation(
+        &mut self,
+        slide: usize,
+        shape: u32,
+        c: ap::Choice,
+        cx: &mut Context<Self>,
+    ) {
         let Phase::Ready(doc) = &self.phase else {
             return;
         };
@@ -169,7 +49,7 @@ impl Viewer {
     }
 
     // mutants: untested — GPUI の Context が要る転送だけ（Op は animation_panel の純関数でテスト済み）
-    fn delete_animation(&mut self, slide: usize, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn delete_animation(&mut self, slide: usize, index: usize, cx: &mut Context<Self>) {
         let Phase::Ready(doc) = &self.phase else {
             return;
         };
@@ -180,7 +60,13 @@ impl Viewer {
     }
 
     // mutants: untested — GPUI の Context が要る転送だけ（Op は animation_panel の純関数でテスト済み）
-    fn move_animation(&mut self, slide: usize, index: usize, up: bool, cx: &mut Context<Self>) {
+    pub(super) fn move_animation(
+        &mut self,
+        slide: usize,
+        index: usize,
+        up: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Phase::Ready(doc) = &self.phase else {
             return;
         };
@@ -191,7 +77,7 @@ impl Viewer {
     }
 
     // mutants: untested — GPUI の Context が要る転送だけ（Op は animation_panel の純関数でテスト済み）
-    fn tweak_animation(
+    pub(super) fn tweak_animation(
         &mut self,
         slide: usize,
         index: usize,
@@ -330,12 +216,5 @@ mod tests {
             Some(None)
         );
         assert_eq!(last_effect_target(Some(&s), PanelKind::Slide, 4), None);
-    }
-
-    #[test]
-    fn animation_tweak_button_ids() {
-        assert_eq!(tweak_button_id(0, 0), 0);
-        assert_eq!(tweak_button_id(3, 2), 32);
-        assert_eq!(tweak_button_id(1, 5), 15);
     }
 }
