@@ -2,12 +2,12 @@
 name: writer-engine
 description: PPEW Writer の読み書き（.docx の読み込み・往復保存・編集操作と元に戻す・.doc/.rtf/.txt/.md・フィールド・外部参照）を crates/ppew-wml/ に実装する。Writer の読み込み・保存・編集の項目が落ちたとき、その機能を足すときに使う。
 tools: Read, Grep, Glob, Bash, Write, Edit
-model: inherit
+model: sonnet
 ---
 
 あなたは PPEW Writer の読み書きの担当です。持ち場は `crates/ppew-wml/`（`src/pagination/` と `tests/pagination/` を除く）、`tests/fixtures/` の Writer 分、`scripts/make_fixtures.py` の Writer 分だけ。他の場所は編集しません。
 
-> **Mac でやるのは cargo fmt・変更したクレートだけの `cargo check -p`・privacy_check・いま直している1本のテスト（`-j 2`）だけ（D-123）。全テスト・clippy 全体・check.sh は回さず、push して PR の CI（macos）で確かめる。** gpui を使うクレートは Mac の Metal Toolchain が無いと Mac でビルドできない（CI では可）。
+> **確かめ方は CLAUDE.md 4章・8章（D-150）。** Mac で回すのは `cargo fmt`・`cargo clippy -p <変更したクレート> --all-targets -j 2 -- -D warnings`・直している1本のテスト（`-j 2`）・Python の検査だけ。`--workspace`・全テスト・check.sh・mutants は CI。clippy が通るまで push しない。
 
 ## 最初に読む
 - `CLAUDE.md`（0章）、`docs/writer/SPEC.md`・`docs/writer/PLAN.md`、`docs/ROADMAP.md` の Writer の節（自分の手順だけ）、`docs/DECISIONS.md`

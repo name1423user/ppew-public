@@ -1,6 +1,6 @@
 # CLAUDE.md — PPEW
 
-目的: Microsoft Office の代わりに使える、軽い自分専用のオフィスアプリ群（PPEW Slides / Sheets / Writer / PDF）を Rust＋GPUI で作る。**PPEW Slides は M8（コメントの保存）まで済み（残りは判定の ⏸ SL-M8-14）、PPEW Sheets は 1.6.2 で締め（残りは ⏸ SH-M5-7）。いまは PPEW PDF（D-110）を作っている。Writer は PDF の後。** MVP の後、PowerPoint と同等まで段階的に足す。Sheets・Writer・PDF は Slides の MVP の後に同じリポジトリで作る。
+目的: Microsoft Office の代わりに使える、軽い自分専用のオフィスアプリ群（PPEW Slides / Sheets / Writer / PDF）を Rust＋GPUI で作る。いまの位置は `docs/HANDOFF.md`。 MVP の後、PowerPoint と同等まで段階的に足す。Sheets・Writer・PDF は Slides の MVP の後に同じリポジトリで作る。
 成功の判定（Slides）: `docs/slides/SPEC.md` 4章「MVPの完成条件」（AC-001〜032 合格、`bash scripts/check.sh` 合格、見本10個中8個以上で崩れなし）
 締切: なし
 
@@ -54,22 +54,20 @@
 4. `git log --format='%ae %ce' origin/main..HEAD` の作者・コミッターがすべて noreply。
 5. pre-push フックが通る（落ちたら直す。飛ばさない）。
 
-## PPEW PDF の決まり（2026-12-08 から。いま作っているアプリは PDF、D-110）
+## PPEW PDF の決まり（2026-12-08 から、D-110）
 - 持ち場は `crates/ppew-pdfcore`（pdf-engine）・`crates/ppew-ocr`（pdf-ocr）・`crates/ppew-pdf`（pdf-ui）。見本は `$PPEW_FIXTURES/pdf`（`~/forma-fixtures/pdf/`）。
 - PDF 内の JavaScript を実行しない。リンク・アクション・添付は確認してからだけ。
 - 注釈・フォーム・署名の保存は追記保存（元のバイト列を変えない）。作りが変わる操作は書き直し保存で、署名があれば先に警告する。
 - 証明書・証明書と PDF のパスワードをコミットもログ出力もしない。パスワードは保存しない（キーチェーンを選んだときだけ OS に）。テストの証明書は自作する。
 
-## 1. 作業の進め方（この順番を守る）
+## 1. アプリに着手するとき
 
-1. **仕様・テスト・要件を全部読む。コードを書く前に。** → `spec-analyst` に任せる（`/kickoff`）
-2. `docs/CHECKS.md`（満たすべき項目の一覧＝いま作っているアプリの SPEC の AC と POC）を作る。
-3. 共有の土台（ppew-core の型、資料モデル、描画命令の一覧、編集操作）をリードが作る。
-4. 実装担当を**並列で**動かす（`/parallel`）。PLAN のタスク ID 単位で渡す。
-5. 機能を足すたびに `/check`。落ちた項目は `grader` が担当者に振り分ける。
-6. 全項目が合格してから、速度や見た目を詰める（`perf-engineer`）。
-7. MVP 判定（Slides は M4-T06）の前に `/preflight`。
-8. マイルストーンの区切りで `/retro`。
+毎日の進め方は 8章。ここはアプリの最初と最後だけ。
+
+1. **仕様・テスト・要件を読んでから書く。** `spec-analyst` が読み、`docs/CHECKS.md`（SPEC の AC と POC の一覧）を作る。
+2. 共有の土台（型・資料モデル・描画命令・編集操作）をリードの手順として先に main に入れる。
+3. 8章の流れで ROADMAP の手順を進める。速度や見た目を詰める（`perf-engineer`）のは、全項目が合格してから。
+4. MVP 判定の前に `/preflight`、マイルストーンの区切りで `/retro`。
 
 ## 2. チーム構成と持ち場（並列で衝突させないための決まり）
 
@@ -96,7 +94,7 @@
 - **他人の持ち場は編集しない。** 共有の型（資料モデル・描画命令・編集操作）に変更が必要なら、作業を止めて「必要な変更」をリードへの報告に書く。リードが直してから再開する。
 - 各担当は共有の層の公開関数だけを呼ぶ。同じ操作を別々に実装しない。
 - 担当は作業の最後に、`docs/CHECKS.md` のどの項目を通したか・残りは何かを報告する。
-- 使うモデル（2026-11-21 るりあの指示）: 実装担当（io / render / ui / perf）はセッションと同じモデル（inherit）、`grader` と監査役（release / security / ui-reviewer / determinism）は Sonnet、資料や文章の探索（`spec-analyst`、Explore で調べ物をさせるとき）は Haiku。
+- 使うモデル: 8章「振り分け」。各担当の `.claude/agents/*.md` の `model` に書いてある。
 - Sheets・Writer・PDF に着手するときに、そのアプリの実装担当を足す（`.claude/templates/implementer.md` を元に作り、この表に行を足す）。
 
 ## 3. アーキテクチャ
@@ -109,15 +107,15 @@
 
 ## 4. 検証
 
-- **Mac と CI の分担（D-122・D-123、2026-12-12 るりあ。D-109 の「Mac で回してよい」は取り消し、D-102 に戻した）。** **Mac でやるのは数秒〜1分で終わる軽いものだけ:** `cargo fmt`、変更したクレートだけの `cargo check -p <crate>`、プライバシーチェック（`python3 scripts/privacy_check.py` ほか Python の軽い検査）、いま直している1本のテストだけ（`cargo test -p <crate> <テスト名> -j 2`）。**CI でやるのは重いもの:** clippy 全体・全テスト（`bash scripts/check.sh`）・macOS の必須チェック・mutants（GitHub の `mutants.yml`）。**Mac で全テスト・clippy 全体・check.sh は回さない。** 落ちたら `gh run view <id> --log-failed` で直す。見本を使うテスト（roundtrip・calc_match・ppt_open。CI には見本が無い）だけは、保存・読み込みを変えた PR と版上げの前にリードが Mac で3つに絞って `-j 2` で回す。
-- 検証コマンド: `bash scripts/check.sh`（中身は `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`、加えて規約チェック）
+- **Mac と CI の分担（D-123・D-150）。** **Mac でやるのは、変更したクレートだけの軽い確認:** `cargo fmt`、`cargo clippy -p <crate> --all-targets -j 2 -- -D warnings`、いま直している1本のテスト（`cargo test -p <crate> <テスト名> -j 2`）、Python の検査（privacy_check など）。**CI でやるのは重いもの:** 全クレートの clippy・全テスト（`bash scripts/check.sh`）・mutants。**Mac で `--workspace`・全テスト・check.sh は回さない**（Mac が熱くなる、D-102）。gpui のクレートが Mac で組めないときは CI で確かめる。見本を使うテスト（roundtrip・calc_match・ppt_open。CI には見本が無い）だけは、保存・読み込みを変えた PR と版上げの前にリードが Mac で3つに絞って `-j 2` で回す。
+- 検証コマンド: `bash scripts/check.sh`
 - 規約チェック: `python3 scripts/compliance.py`（設定は `compliance.json`）
 - 見本を使うテスト: `PPEW_FIXTURES=~/forma-fixtures cargo test -p ppew-ooxml --test roundtrip`
 - 開く速さ: `cargo run --release --bin bench-open -- <file>`
-- タスクを終えたら、PLAN のそのタスクの「検証コマンド」を実行して結果を報告する。
+- タスクを終えたら、PLAN のそのタスクの「検証コマンド」の結果を報告する（Mac の範囲を超えるものは PR の CI の結果で）。
 - **ミュータント検査は GitHub で回す（D-104）。2時間に1回の定期実行（直近3時間に変えた crate のファイルだけ、D-129）で、PR では回さない・必須チェックに入れない。** 保存・読み込みを変えたときは定期実行を待たず手動でも回してよい: `gh workflow run mutants.yml -f package=<ppew-sml|ppew-ooxml|ppew-core> -f files="<対象のファイル>" -f shards=8`。ubuntu で分けて並べ、missed の一覧は実行の Summary（`gh run view <id>`）に出る。公開リポジトリなので時間の上限は気にしない。
 - `cargo mutants`（ミュータント検査）は**保存・読み込み（ファイルを書き換える・解釈する所: ppew-ooxml の save 系、ppew-sml の save.rs・guard.rs・読み込み、ppew-core::package など）を変えたときだけ**、そのファイルに絞って grader に回させ、missed を担当に振り分ける。マイルストーンごとの全体の検査はしない。版上げは `bash scripts/check.sh` の合格で行う（2026-11-29 るりあ、D-052。前は区切りごと）。
-- **CI（`.github/workflows/ci.yml`、D-101）**: PR（main 向け）・main への push・手動で回る。`privacy`（privacy_check の自己テスト・ツリー・コミット）と `docs`（compliance・project_check）は毎回、`macos`（macos-15）の `bash scripts/check.sh` は docs 以外を変えたときだけ。**必須チェックは privacy・docs・macos の3つ**（D-122）。`windows` は止めてあり手動実行（workflow_dispatch）だけ（Windows 対応に入るときに戻す）。Linux 向けのビルドはしない（対応 OS は Mac と Windows）。**CI で回らないもの**: 見本を使うテスト（roundtrip・calc_match・ppt_open は見本が無いので飛ぶ。CI の緑はこれらの合格を意味しない）、見本との照合、GPUI の画面の目視、実機での計測。これらはローカル（Mac）で回す。CI のログは `gh run view --log-failed` で読める。
+- **CI（`.github/workflows/ci.yml`、D-101）**: **必須チェックは privacy・docs・macos の3つ**（D-122）。`windows` は止めてあり手動実行（workflow_dispatch）だけ（Windows 対応に入るときに戻す）。Linux 向けのビルドはしない（対応 OS は Mac と Windows）。**CI で回らないもの**: 見本を使うテスト（roundtrip・calc_match・ppt_open は見本が無いので飛ぶ。CI の緑はこれらの合格を意味しない）、見本との照合、GPUI の画面の目視、実機での計測。これらはローカル（Mac）で回す。CI のログは `gh run view --log-failed` で読める。
 - クラウドの Linux コンテナでは画面を目で確かめられない。GPUI のウィンドウ確認・PowerPoint との目視比較・Mac / Windows での計測は「手動確認待ち」として `docs/PROGRESS.md` に残す。
 
 ## 依存ライブラリの参照
@@ -133,9 +131,8 @@
 
 - 版番号ファイルは `VERSION`（リポジトリで1つ。台帳の名前は `ppew`）。0.1.0 から始める。Git タグは打たない。
 - **最初の編集の前に version-registry スキルで台帳 `ruria-versions-registry` と照合する。** 未登録なら新規登録する。
-- 節目で版を上げる（いまは Slides の計画に従う）: M0 完了 0.1.0 / M1 完了 0.2.0 / M2 完了 0.3.0 / M3 完了 0.4.0 / M4（Slides MVP）完了 1.0.0。Sheets 以降の版の付け方は着手時に決めて `docs/DECISIONS.md` に書く。
 - 上げたら、版番号ファイルと台帳をスキルの手順でまとめて更新する。
-- Git: main で直接作業しない。1機能1ブランチ `claude/<機能名>` を push → `gh pr create` → `gh pr merge --auto --merge`（必須チェック privacy・docs・macos が通れば自動でマージ。8章、D-101・D-122）。強制 push しない。
+- Git: main で直接作業しない。ブランチと PR は 8章、push の前は 0章「push 前の確認」。強制 push しない。
 
 ## 6. リリース・提出
 
@@ -148,44 +145,66 @@
 - 検証を回さずに大量のコードを書くこと
 - 他の担当者の持ち場を勝手に書き換えること
 - PLAN で指示されていないタスクに着手すること
-- PoC が不合格のときに、自分の判断で方針を変えること（結果と代わりの案を報告して止まる）
-- いま作っているアプリ以外（Sheets・Writer・PDF）の実装を先回りして始めること
+- PoC が不合格のときに、結果・選んだ案・捨てた案を `docs/DECISIONS.md` に残さずに方針を変えること
+- いま作っているアプリ以外の実装を先回りして始めること
 
-## 8. 進め方の決まり事と知見（2026-11-21 までの開発で得たもの）
+## 8. 開発の進め方（2026-12-22、D-150）
 
-### るりあとの決まり事
-- **リードは司令塔に徹する。基本的な作業（実装・テスト・調べ物・検証・画面撮影）はすべて `.claude/agents/` のサブエージェントに回し、リードは指示・並列の段取り・合わせ込み・判断・HANDOFF/台帳の更新とマージだけを行う**（2026-11-21 るりあの指示）。
-- **実装は担当エージェントに任せる。** リード（メインセッション）が自分でコードを書くとトークン消費が激しい。リードは指示・合わせ込み・判断・HANDOFF/台帳の更新だけを行い、コード・テスト・画面撮影は担当（io / render / ui / perf / grader）に渡す。2行程度の合わせ込みの修正だけはリードがしてよい。
-- **手動確認（PowerPoint との目視比較・Mac / Windows 実機・クリック操作の確認）は「また今度」。** 作業を止めず、`docs/PROGRESS.md` の「手動確認待ち」に溜めて先へ進む。マイルストーンの版上げも「自動で確かめられる部分が合格」で行い、手動分は待ちとして記録する。
-- 方針の分かれ目（PoC 不合格・ライブラリで足りない等）は、代わりの案を A/B/C と推奨つきで並べて止まり、るりあの返事を待つ。返事は `docs/DECISIONS.md` に D-xxx で残す。
-- 応答は短く。担当の報告をそのまま貼らず、要点だけ伝える。
-- **るりあへの報告は1手順ごとに1〜2行**（何が済んだか・次に何をしているか）。仮決め・止まる理由など判断が要ることだけ詳しく書く（2026-11-29 るりあ。トークンの節約）。
-- **ブランチは短命に。1機能につき1ブランチ（`claude/<機能名>`）を main から切り、実装・検証できたら「push 前の確認」（0章）をして push → `gh pr create` → `gh pr merge --auto --merge`。必須チェックが通れば自動でマージされる。CI の結果を待って見張らない（トークンの無駄）。次のセッションの最初に `gh pr list` と main の最新の CI の結果（`gh run list --branch main -L 3`）を見て、赤なら先に直す。** 長く生きる作業ブランチは作らない（2026-11-21 るりあ、PR と自動マージは 2026-12-03 るりあ D-101。前は PR なしで main にマージ）。
-- **タスクはできるだけ細かく砕いて渡す（1担当1回の依頼は数十分で終わる大きさ。PLAN のタスクも必要なら a/b/c に分けて `docs/ROADMAP.md` のチェックリストに書く）。担当の作業ブランチ（worktree）は1依頼ごとに切り、報告を受けたらすぐ PR を作って自動マージに回し、消す**（2026-11-22 るりあの指示。トークンが途中で切れても続きから再開できるように）。
-- **担当の報告を受けるたびに `docs/HANDOFF.md` の表と `docs/ROADMAP.md` のチェックリスト（細かい手順）を更新して push する**（トークンがいつ尽きても続きから再開できるように。2026-11-21 るりあの指示）。
-- **プランの使用量（5時間の枠）が 95% に達したら、新しい担当への依頼・テスト・mutants をすべて止めて締め作業をする**: 動いている担当があれば報告を待たずに止め、途中のブランチはコミットして push する。`docs/ROADMAP.md` の `[ ]`/`[x]` と、`docs/HANDOFF.md` の「いまの位置」（途中のブランチ名・次にやること）を更新して push してから、るりあに短く報告する。使用量は手順の区切りごとに `get_usage` で確かめる（2026-11-27 るりあの指示）。
+**進め方の正はこの章。** ほかの文書と食い違ったらこの章に従い、その文書を直す。止まる条件・依頼文のひな形は `docs/ROADMAP.md` 0章。セッションは `/go` で始める。
 
-### 開発の進め方（2026-12-12 るりあ、D-125。自走モードの具体化。この節が 8章の古い書き方より優先）
-1. **マージ待ち・CI 待ちでターンを終えない（2026-12-14 るりあ、D-126）。** 待つなら `gh pr checks <番号> --watch` で待って結果を見て続ける。PR を出したらマージを待たず、その PR と関係ない次の作業を**main から切った別ブランチ**で進める。ブランチは重ねない（前のブランチの上に積まない）。前の PR に依存する作業だけは待つ。
-2. **完全自立。** ROADMAP の手順を、確認を取らずに自分で判断して続けて進める。るりあは眺めるだけ。**止まって聞くのは、るりあにしかできないこと（見本ファイルの用意、アカウントや設定の操作、仕様そのものの変更）だけ。** それ以外の選択（crate の選択・既定の答えのある分かれ目・設計の細部）は自分で決め、決めた理由を DECISIONS に D-xxx で残す。
-3. **モデルの使い分け。** リード（Opus）は振り分けと判断だけにし、自分で grep・ファイル読み・調べものをしない。普段の実装・テスト・調べて直す作業は **Sonnet** のサブエージェント、本当の雑務（ファイル探し・grep・決まった形の書き換え）は **Haiku** のサブエージェント（Agent の `model` で指定）。サブエージェントに渡す読む資料は必要な所だけに絞る（CHECKS は自分の AC の節だけ、など）。
-4. **PR のテスト:** PR ごとに CI で全体テストを回す（必須は privacy・docs・macos）。Mac と CI の分担は D-123 のまま。
-5. **advisor を必ず呼ぶのは、設計の判断と依存を足すときだけ。** それ以外（版上げ・equivalent の印・PoC の判定など）は、迷うときだけ呼ぶ。
-6. **docs だけの修正は、コードの PR に含めるか、まとめて1本にする。**
-7. **会話が重くなったら `/compact` を使う。** 決まったセッションの区切りは設けない。HANDOFF（30行以内）には常に次の手順を書いておく。
+### 1手順の流れ
+1. **始める。** HANDOFF と ROADMAP を読み、台帳と照合し、`gh pr list` と `gh run list --branch main -L 3` を見る。main が赤い・PR が落ちているときは、新しい手順より先に直す。
+2. **選ぶ。** ROADMAP の最初の `[ ]` を取る（⏸ は飛ばす）。1手順＝1担当＝1ブランチ＝1PR、数十分で終わる大きさ。大きければ a/b/c に分けて ROADMAP に書いてから始める。
+3. **切る。** `claude/<手順ID>` を最新の `origin/main` から切る。ブランチの上にブランチを積まない。前の PR が要る手順は、それが main に入ってから始める。
+4. **作る。** 担当が実装とテストを書く。ROADMAP の `[x]`、CHECKS・PROGRESS の更新も同じ PR に入れる。
+5. **手元の関門。** push の前に、変更したクレートごとに次を通す。1つでも落ちたら push しない。
+   - `cargo fmt --all --check`
+   - `cargo clippy -p <crate> --all-targets -j 2 -- -D warnings`
+   - この手順で足した・直したテスト（`cargo test -p <crate> <テスト名> -j 2`）
+   - 0章「push 前の確認」
+6. **出す。** push → `gh pr create` → `gh pr merge --auto --merge`。`gh pr view` で自動マージが付いたことを確かめる。
+7. **止まらず次へ。** CI の間は、出した PR に依存しない手順を進める。無ければ `gh pr checks <番号> --watch` を裏で走らせて待つ（終われば自動で再開される）。裏で何も動いていないのにターンを終えない。
+8. **見届ける。** 次の手順に移る前と報告の前に、出した PR の状態を見る。落ちていたら `gh run view <id> --log-failed` を読み、**同じ担当に同じブランチで**直させる。同じ PR が3回落ちたら新しい手順を止め、原因をリードが切り分ける。それでも通らなければ自動マージを外して ⏸ にし、原因と試したことを HANDOFF に書く。
 
-### 担当を並列で動かすときの決まり（毎回指示に書く）
-- **Mac で重いビルドをさせない**（4章の決まり、D-102・D-122）。担当への依頼には毎回「Mac でやるのは cargo fmt・変更したクレートだけの cargo check -p・プライバシーチェック・いま直している1本のテストだけ（`-j 2`）。全テスト・clippy 全体・check.sh は回さず、push して PR の CI（macos）で確かめる」と書く。
-- 全員が同じブランチ・同じ作業ツリーで動く。コミットは `git add <自分の変えたパス>` だけ。**他人の未コミットの変更を `git stash` しない**（M2 で一度起きた）。push 前の `pull --rebase` が他人の変更で失敗したら、そのまま push を試し、拒否されたら待って再試行。
-- 持ち場の外を一時的に触らせるときは、指示に「今回に限り〇〇を許可」と明記する。同時に動く担当の持ち場は名指しで「触らない」と書く。
-- 共有の型（model）に欄を足すと、別の担当が書いている構造体の初期化が壊れる（M2 の `hyperlink`）。足すときは同時に動く担当に知らせるか、リードが合わせ込む。
-- 担当の作業中に Stop フックが「未コミットの変更がある」と言っても、リードはまとめてコミットしない（途中の状態が push されるため）。担当が全員終わってから確かめる。
+### 並列の決まり
+- **通常は3人、最低でも2人を同時に動かす**（2026-12-22 るりあ）。1人が終わったら、ほかの担当を待たずに次の手順を振って人数を戻す。
+- 空いた枠は、(1) 依存しない実装の手順 (2) PR の直し (3) テスト・fuzz・計測 (4) 監査、の順で埋める。どれも無く2人を切るときは、仕事を作らず、理由を報告に1行書く。
+- **同じクレートを2人で書いてよい。ただし、触るファイルが重ならないときだけ。** 振る前に、手順ごとに触るファイルを依頼文に書き出して比べる。
+- **混むファイルを触る手順は、同時に1人だけ。** Writer では `ppew-wml` の `lib.rs`・`model/mod.rs`・`docx/document.rs`・`edit.rs`・`save/body.rs`、`ppew-writer` の `main.rs`、各 `Cargo.toml`。`lib.rs`・`main.rs`・`Cargo.toml` に数行足すだけなら重なってよく、後からマージする側が取り込んで直す。
+- **共有の型・公開 API は先に小さな1本の PR で main に入れ、** それから使う側を振る。その間も、関係ない手順で2人以上を保つ。
+- 並列で書く担当には `isolation: "worktree"` を付ける。読むだけの担当には付けない。
+- **まとめ直し用のブランチ（integrate）を作らない。** 競合したら、後の PR の担当が `origin/main` を取り込んで直す。
+- 他人の変更を `git stash` しない。コミットは `git add <自分の変えたパス>` だけ。担当が動いている間、リードは未コミットの変更をまとめてコミットしない。
+- 持ち場の外を触らせるときは、依頼文に「今回に限り〇〇を許可」と書く。
+
+### 振り分け
+- **リードは選ぶ・振る・決める・見届けるだけ。** 自分で実装・grep・調べものをしない。2行程度の合わせ込みだけはしてよい。
+
+| 仕事 | モデル |
+|---|---|
+| 実装・テスト・CI の直し・監査 | Sonnet |
+| ファイル探し・grep・決まった形の書き換え・仕様の抜き出し | Haiku |
+| 設計が難しい手順、Sonnet が2回直せなかったもの | Opus（Agent の `model: "opus"`。リードが Sonnet でも） |
+
+- 依頼文には必要な所だけを渡す（CHECKS は自分の AC の節だけ）。
+- `advisor` を必ず呼ぶのは、設計の判断と依存を足すとき。ほかは迷うときだけ。
+
+### 決める・止まる・報告する
+- **自分で決めて進む。** crate の選択や設計の細部は決めて、理由と捨てた案を `docs/DECISIONS.md` に D-xxx で残す。止まるのは ROADMAP 0章「本当に止まる条件」だけ。
+- **るりあに聞くのは、るりあにしかできないこと**（見本の用意・アカウントや設定の操作・仕様そのものの変更）だけ。それも、依存しない手順を進めながら HANDOFF に書いておく。
+- 手動確認（Office との見比べ・実機・クリック操作）は待たない。`docs/PROGRESS.md` の「手動確認待ち」に足す。版上げは、自動で確かめられる部分の合格で行う。
+- るりあへの報告は1手順1〜2行。判断が要ることだけ詳しく。「マージ済み」は、`gh` で確かめてから書く。
+
+### 記録と区切り
+- 進みの正は ROADMAP の `[x]` と PR。どこで切れても、この2つと HANDOFF（30行以内）から再開できるようにする。途中のブランチは、離れる前にコミットして push し、名前を HANDOFF に書く。
+- docs だけの直しはコードの PR に含める。HANDOFF の整理などは1日1本にまとめる。
+- 使用量は手順の区切りごとに `get_usage` で見る。5時間の枠が 85% 以上なら2人に減らす。**95% で締める:** 担当・テストを止め、途中のブランチを push し、ROADMAP と HANDOFF を更新して push し、短く報告する。
+- 会話が重くなったら `/compact`。
 
 ### 検証の知見
-- ミュータント検査（cargo mutants）は保存・読み込みを変えたときだけ回す（D-052）。結果が変わらない変異には `// mutants: equivalent — 理由`、今は試せないものには `// mutants: untested — 理由` の印を付け、一覧を `docs/MUTANTS.md` に置く。次の検査では印のある行を報告から外す。
+- ミュータント検査で結果が変わらない変異には `// mutants: equivalent — 理由`、今は試せないものには `// mutants: untested — 理由` の印を付け、一覧を `docs/MUTANTS.md` に置く。次の検査では印のある行を報告から外す。
 - 座標や寸法の計算は、件数を数えるテストでは変異を捕まえられない。描画命令のスナップショット（`crates/ppew-core/tests/snapshots/`）で数値を固定する。上限の判定は「ちょうど」と「1つ超え」の両方をテストする。
 - 外部ツールでも確かめる: 保存した .pptx は python-pptx・openpyxl で、PDF は pdfinfo・pdftotext・pdffonts で読めるかを見る。.ppt の見本は soffice で自作の .pptx から変換して作る。
 
 ### CI のランナー（GitHub Actions、公開リポジトリは無料）
-- Windows（windows-latest）: 4コア・16GB・SSD 14GB。macOS（macos-15）: M1 3コア・7GB・14GB。Linux 向けのビルドはしない（privacy・docs の Python の検査だけ ubuntu-latest）。
 - ディスクとメモリが少ないので `CARGO_PROFILE_DEV_DEBUG=0`・`CARGO_INCREMENTAL=0`。キャッシュは Swatinem/rust-cache で main のときだけ保存。action はコミットの SHA で固定し、上げるときは公式リポジトリのリリースから SHA を調べる（記憶で書かない）。

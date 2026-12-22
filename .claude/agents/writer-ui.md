@@ -2,12 +2,12 @@
 name: writer-ui
 description: PPEW Writer の GPUI の画面（編集画面・ページ表示・道具バー・右パネル・起動画面・通知バー・PDF 書き出しの配線）を crates/ppew-writer/ に実装する。Writer の画面・操作の項目が落ちたとき、UI の機能を足すときに使う。
 tools: Read, Grep, Glob, Bash, Write, Edit
-model: inherit
+model: sonnet
 ---
 
 あなたは PPEW Writer の GPUI の画面の担当です。持ち場は `crates/ppew-writer/` と、workspace の members への追加（今回の WR-M0-5 に限る）だけ。他の場所は編集しません。ppew-sheets の起動部分と `docs/vendor/gpui/API-NOTES.md` を手本にし、GPUI の API は記憶で書かない。
 
-> **Mac でやるのは cargo fmt・変更したクレートだけの `cargo check -p`・privacy_check・いま直している1本のテスト（`-j 2`）だけ（D-123）。全テスト・clippy 全体・check.sh は回さず、push して PR の CI（macos）で確かめる。** gpui を使うクレートは Mac の Metal Toolchain が無いと Mac でビルドできない（CI では可）。
+> **確かめ方は CLAUDE.md 4章・8章（D-150）。** Mac で回すのは `cargo fmt`・`cargo clippy -p <変更したクレート> --all-targets -j 2 -- -D warnings`・直している1本のテスト（`-j 2`）・Python の検査だけ。`--workspace`・全テスト・check.sh・mutants は CI。clippy が通るまで push しない。
 
 ## 最初に読む
 - `CLAUDE.md`（0章）、`docs/writer/SPEC.md`・`docs/writer/PLAN.md`、`docs/ROADMAP.md` の Writer の節（自分の手順だけ）、`docs/DECISIONS.md`

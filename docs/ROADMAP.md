@@ -8,13 +8,7 @@
 
 ## 0. 毎回のセッションの回し方
 
-1. `docs/HANDOFF.md` → このファイル → `CLAUDE.md` の順に読む。
-2. version-registry スキルで台帳と `VERSION` を照らし合わせる（CLAUDE.md 5章）。
-3. 下のチェックリストから、まだ `[ ]` の最初の手順を取る（⏸ の手順は飛ばす）。🛑 の手順は 2章の既定の答えで仮決めして進む（下の「自走の決まり」）。
-4. 手順の「担当」を、下の「サブエージェントへの振り分け」の表の `subagent_type` に振る。依頼の文はひな形を埋める。節の頭に「⇉ 並列」の行があれば、そこに書いた組を同時に振る。
-5. 担当の報告を受けたら、手順の「検証」を回し、続けて `bash scripts/check.sh` を回す。**緑になるまで PR を作らない。**
-6. CLAUDE.md 0章「push 前の確認」をしてから `claude/<手順ID>` を push し、`gh pr create` → `gh pr merge --auto --merge`（必須チェックは privacy・docs・macos の3つ（D-122）。重い cargo は Mac で回さず CI の macos に任せる。windows は止めてあり手動実行だけ。落ちたら `gh run view <id> --log-failed` で直す。CI を待って見張らない。D-101）。このファイルの `[ ]` を `[x]` にし、HANDOFF の「いまの位置」を直して push する。
-7. **3 に戻る。** 「本当に止まる条件」に当たるまで、ターンを終えずに次の手順へ進む。
+**進め方（1手順の流れ・並列・振り分け・報告・記録）の正は CLAUDE.md 8章（D-150）。** ここには、自走で決める・止まるときの細部と、依頼文のひな形だけを書く。
 
 ### 自走の決まり（D-026、2026-11-23 るりあ。CLAUDE.md の「止まって聞く」より優先）
 
@@ -23,29 +17,13 @@
 - **🛑（判断の分かれ目）:** 2章のその関門の「既定の答え」で仮決めする。`docs/DECISIONS.md` に D-xxx「仮決め（自走）」として理由と捨てた案を書き、HANDOFF「仮決めしたこと」に1行足して、そのまま次へ進む。既定の答えが無い分かれ目では、(1) SPEC の「仮定」(2) 変える範囲が一番小さく後で戻しやすい案 (3) PLAN に近い案、の順で選ぶ。
 - **⏸（るりあの物が要る）:** 見本・Word や PowerPoint での確認・実機の操作など。その手順を `- [ ] ⏸` にし、HANDOFF「待っていること」に何が要るかを書いて、**依存していない次の手順へ進む。** 代わりの手段（自作の見本で仮の判定など）が 2章に書いてあれば、それで進めて「仮」と記録する。
 - **手動確認:** 待たない。`docs/PROGRESS.md` の「手動確認待ち」に足す。
-- **検証が通らない:** 担当に直させる → だめならリードが原因を切り分けて担当に指示し直す → それでも3周で緑にならなければ、そのブランチは main にマージしない（push だけして残す）。手順を ⏸ にし、HANDOFF に原因と試したことを書いて、依存していない次の手順へ進む。
+- **検証が通らない:** CLAUDE.md 8章「1手順の流れ」の8。
 - **版:** 終わった順に次の番号を取る（M8 が見本待ちで後になれば、先に終わった M9 が 1.4.0 になる）。番号が PLAN とずれたら HANDOFF に書く。
 - **ターンを終えない:** 1つの手順が終わるたびに報告して止まらない。コンテキストが長くなっても自動で要約されるので、そのまま続ける。セッションが切れたら、次のセッションは HANDOFF とこのファイルから続きを取る（同じプロンプトでよい）。
 
-#### アドバイザー（Opus）に相談する場面
-**2026-12-12（D-125）: 必ず呼ぶのは「設計の判断」と「依存を足すとき」だけ。下の表のそれ以外の場面は、迷うときだけ呼ぶ。るりあに聞くのは「るりあにしかできないこと」（見本・アカウントや設定の操作・仕様の変更）だけで、ほかの選択は自分で決めて D-xxx に残す。実装・テストは Sonnet（Agent の `model: "sonnet"`）、雑務は Haiku に振る。**
-
-自走では、るりあに聞く代わりに `advisor` ツール（Opus）に相談する。引数は無く、これまでの会話がそのまま渡るので、何を決めたいかを直前に一言書いてから呼ぶ。**次の場面では必ず呼ぶ。** それ以外の細かい手順のたびには呼ばない。
-
-| 場面 | 確かめること |
-|---|---|
-| 🛑 で仮決めする直前 | 既定の答えのままでよいか、もっと良い案はないか |
-| PoC の判定（SH-M1-7・WR-M1-9・PD-M1-10） | 合格・不合格の見立て、不合格なら進む案 |
-| 公開 API の変更・新しい依存を選ぶ前 | 他のアプリの SPEC と食い違わないか、選んだ crate で足りるか |
-| 検証が2周続けて通らないとき（3周目の前） | 原因の見立てと直し方 |
-| mutants の頻度（2026-11-29 るりあ、D-052） | 保存・読み込みを変えたときだけ、そのファイルに絞る。マイルストーンごとの全体の検査はしない。版上げは check.sh の合格で |
-| mutants の `equivalent` の印を認める前 | 理由が本当に成り立つか（テストを足すべきではないか） |
-| 版を上げる前（「〜の検証と版」の手順） | そのマイルストーンが本当に終わっているか、取りこぼしは無いか |
-| 「本当に止まる条件」で止まる前 | 本当に進める手順が無いか |
-
-- **アドバイザーの答えは重く扱う。** 自分の考えと分かれたら、両方の案を D-xxx に書き、アドバイザーの案で進む。ただし、ファイルやテストの結果など手元の証拠がアドバイザーの言うことと食い違うときは、その証拠を書いてもう一度だけ相談し、その答えで進む。
-- アドバイザーの答えで進めたことも「仮決め（自走）」として HANDOFF に残す。相談したことは、D-xxx の理由に「アドバイザーに確認」と書く。
-- アドバイザーが使えないとき（ツールが無い・失敗した）は、止まらずに既定の答えで進み、HANDOFF にそう書く。
+#### アドバイザーに相談するとき
+- 必ず呼ぶのは設計の判断と依存を足すときだけ。ほか（PoC の判定・版上げ・mutants の `equivalent` の印など）は迷うときだけ。引数は無いので、何を決めたいかを直前に一言書いてから呼ぶ。
+- 自分の考えと分かれたら、両方の案を D-xxx に書いてアドバイザーの案で進む。手元の証拠（ファイル・テストの結果）と食い違うときは、証拠を書いてもう一度だけ相談する。使えないときは既定の答えで進む。
 
 #### 本当に止まる条件（これだけ）
 1. 残りの手順がすべて ⏸ か、⏸ の手順に依存している（進められる手順が1つも無い）。止まる前に、HANDOFF に「るりあにしてほしいこと」の一覧を書いて push する。
@@ -68,52 +46,35 @@
 
 ### サブエージェントへの振り分け（どこで・どう振るか）
 
-**振る場所: 1章の各手順の「担当」。** `lead` 以外の担当の手順は、リードが Agent ツールで下の `subagent_type` に振る。リードは自分でコードもテストも書かない（CLAUDE.md 8章）。
+1章の各手順の「担当」を、下の `subagent_type` に振る。モデルは CLAUDE.md 8章「振り分け」と各担当の定義、持ち場は CLAUDE.md 2章の表が正。
 
-| 担当 | subagent_type | モデル | 持ち場（書いてよい場所） | 振る手順 |
-|---|---|---|---|---|
-| io | `io-engineer` | 同じ | `crates/ppew-ooxml/`、`crates/ppew-core/src/package/`、`crates/ppew-core/fuzz/` | 読み込み・保存・見本づくり |
-| render | `render-engineer` | 同じ | `crates/ppew-core/src/{layout,chart,pdf}/`、`crates/ppew-core/tests/` | 配置・描画命令・PDF・ページ割り |
-| ui | `ui-engineer` | 同じ | `crates/ppew-slides/` | 画面・操作・発表 |
-| perf | `perf-engineer` | 同じ | 依頼の文で指定した範囲 | 計測と速さ・メモリ |
-| grader | `grader` | Sonnet | `docs/CHECKS.md` の状態欄、`docs/PROGRESS.md` | 検証・mutants・外部ツールでの確認 |
-| security | `security-auditor` | Sonnet | なし（読むだけ） | 監査 |
-| release | `release-auditor` | Sonnet | なし（読むだけ） | `/preflight` |
-| ui-review | `ui-reviewer` | Sonnet | なし（読むだけ） | 画面の監査 |
-| 調べ物 | `Explore` | Haiku | なし（読むだけ） | 資料・見本・ソースを調べる（lead の手順の中で） |
-| `<app>-engine`・`<app>-ui` | 各アプリの M0 で作る | 同じ | M0 で決めて CLAUDE.md 2章の表に書く | そのアプリの実装 |
+| 手順の「担当」 | subagent_type | 振る手順 |
+|---|---|---|
+| io・render・ui・perf | `<名前>-engineer` | 読み込みと保存・描画・Slides の画面・計測 |
+| `<app>-engine`・`<app>-ui`・`pdf-ocr` | そのままの名前 | そのアプリの実装 |
+| grader | `grader` | CI の結果の読み取り・切り分け・CHECKS の更新・mutants |
+| security・release・ui-review | `security-auditor`・`release-auditor`・`ui-reviewer` | 監査（読むだけ） |
+| 調べ物 | `Explore` | 資料・見本・ソースを調べる（読むだけ） |
 
 - **`lead` の手順は振らない。** 共有の型（ppew-core の `model`・`display_list`・`edit`）・`Cargo.toml`・`docs/DECISIONS.md`・版上げ・🛑 の質問はリードがする。調べ物だけ `Explore` に振ってよい。
 - **担当が2つ並ぶ手順**（例「sheets-engine・sheets-ui」）は、先に書いた担当（土台）を振り、終わってから後の担当（画面）を振る。
 - 監査役（security・release・ui-review）の指摘は、指摘の場所の持ち場の担当に振り直す。
 
-#### ブランチは短命にする（CLAUDE.md 8章、2026-11-21 るりあの指示）
-- **1手順＝1ブランチ。** `claude/<手順ID>`（例 `claude/SL-M8-5`）を、その手順を始める直前に main の最新から切る。
-- 手順の検証と check.sh が通ったら、**その日のうちに** PR を作って自動マージに回し、マージされたらブランチは手元もリモートも消す（D-101。前は PR なしで main にマージ）。
-- 長く生きる作業ブランチ（マイルストーンごと・アプリごとのブランチなど）は作らない。次の手順は、マージ後の main から新しく切る。
-- 手順が終わらずにセッションを閉じるときは、途中まででもコミットして push し、HANDOFF の「いまの位置」にブランチ名を書く。次のセッションはそれをマージしてから進める。
-
-#### 1人だけ振るとき
-`claude/<手順ID>` を main から切り、`isolation` なしで振る。報告を受けたら検証して main にマージする。
-
-#### 並列に振るとき（1章の「⇉ 並列」の行）
-- **重い cargo は Mac で回さない（D-122）。** 確かめは push して PR の CI（macos）で行う。担当の同時数は、使用量（HANDOFF）と持ち場の重なりで決める。同じ crate の別ファイルを2人が触るときは、依頼文に触らないファイルを書く。
-- 1つのメッセージで複数の Agent 呼び出しを出す。**持ち場が重ならない担当だけ**を同時に動かす（同じ担当を2つ同時に動かさない）。
-- 書く担当には `isolation: "worktree"` を付ける（別ブランチになる）。読むだけの担当（grader の確認・監査役・Explore）は付けない。
-- 全員が戻ったら、1人ずつ check.sh を見てから main にマージする。マージの後に `touch crates/*/src/lib.rs crates/*/tests/*.rs` をしてから全体の check.sh（古いテストのバイナリ対策。HANDOFF「既知の問題」）。
-- 終わった worktree とブランチは消す。
-
 #### 依頼の文のひな形（毎回これを埋めて渡す）
 ```text
 手順 <ID>（docs/ROADMAP.md）／PLAN <app> <タスク ID> を担当してください。
 やること: <ROADMAP の中身をそのまま>
-最初に読む: CLAUDE.md、docs/<app>/SPEC.md の <AC の行>、docs/<app>/PLAN.md の <タスク>、<関係する API-NOTES>。docs/CHECKS.md は約5万字あるので全文を読まず、自分の AC の節だけを grep で引く。
-持ち場: <上の表の持ち場>。それ以外は編集しない。共有の型や公開 API の変更が要るなら、自分で直さず止めて「必要な変更」を報告する。
-同時に動いている担当: <名前と持ち場。触らない>（いなければ「なし」）
-検証: <ROADMAP の検証コマンド>。Mac でやるのは cargo fmt・変更したクレートだけの `cargo check -p`・privacy_check・いま直している1本のテスト（`cargo test -p <crate> <名前> -j 2`）だけ（D-123）。全テスト・clippy 全体・check.sh は回さず、push して PR の CI（macos）で確かめる。
+最初に読む: CLAUDE.md の 0章・2章・8章、docs/<app>/SPEC.md の <AC の行>、docs/<app>/PLAN.md の <タスク>、<関係する API-NOTES>。docs/CHECKS.md は約5万字あるので、自分の AC の節だけを grep で引く。
+持ち場: <CLAUDE.md 2章の持ち場>。それ以外は編集しない。共有の型や公開 API の変更が要るなら、自分で直さず止めて「必要な変更」を報告する。
+触るファイル: <この手順で変える予定のファイル。増えそうなら書く前に報告する>
+同時に動いている担当: <名前と触るファイル。触らない>（いなければ「なし」）
+ブランチ: claude/<手順ID>（最新の origin/main から）
+手元の関門（全部通るまで push しない）: cargo fmt --all --check ／ cargo clippy -p <crate> --all-targets -j 2 -- -D warnings ／ cargo test -p <crate> <足した・直したテスト> -j 2 ／ CLAUDE.md 0章「push 前の確認」。--workspace・全テスト・check.sh は Mac で回さない（CI がやる）。
+検証: <ROADMAP の検証コマンド>（Mac の範囲を超えるものは PR の CI で）
+出す: push → gh pr create → gh pr merge --auto --merge。gh pr view で自動マージが付いたか確かめる。CI が落ちたら同じブランチで直す。
 完了の判定: <ROADMAP の完了。無ければ「検証が通る」>
 コミット: git add <自分の変えたパス> だけ。他人の変更を git stash しない。強制 push しない。手順の [x]・docs/PROGRESS.md・CHECKS の状態欄は実装の PR に含める（docs だけの PR を別に作らない）。D-xxx で決め済みの依存は Cargo.toml に足してよい。
-報告: 通した AC・残り・必要な共有層の変更・手動確認待ちに足すもの（短く）。
+報告: PR の番号と状態・通した AC・残り・必要な共有層の変更・手動確認待ちに足すもの（短く）。
 ```
 
 ---
@@ -183,6 +144,16 @@
 
 ### Writer（writer/PLAN.md）
 
+**通常3人・最低2人（CLAUDE.md 8章「並列の決まり」）。** 列の分け方:
+
+| 列 | 担当 | 書く場所 |
+|---|---|---|
+| 1 読み書き・編集 | `writer-engine` | `crates/ppew-wml/`（`pagination/` を除く） |
+| 2 画面 | `writer-ui` | `crates/ppew-writer/` |
+| 3 そのほか | 手順の担当（`render-engineer`・`io-engineer`・`perf-engineer`・`grader`・監査役） | ページ割り・fuzz・計測・mutants の読み取り・監査 |
+
+列3に手順が無いときは、触るファイルが重ならない2本目の `writer-engine` か `writer-ui` を入れる（読み込みと保存、別々の画面など）。
+
 #### M0 準備
 （済み 26 手順は `docs/archive/ROADMAP-done-2026-12-12.md` へ移した。）
 ⇉ 並列: WR-M0-3 の後、WR-M0-4a〜4e（Explore。読むだけ・ビルドなし）と WR-M0-5（writer-ui）を同時に。
@@ -196,7 +167,7 @@
 
 #### M1 PoC
 （済み 6 手順は `docs/archive/ROADMAP-done-2026-12-12.md` へ移した。）
-⇉ 並列（ビルドするのは2人まで）: WR-M1-1a・1b の後、writer-engine の列（0a→0b→0c→2a→2b→2c→2d→7a）と render の列（4a→4b→5a→5b→6a→6b→6c→8a）を同時に。render の列は 2a が main に入ってから始める。WR-M1-3b（lead、ビルドなし）はいつでも。WR-M1-8b・8c は 8a の後（render と入れ替わりで）。**2m・7m（grader の mutants）は列に入れず、ほかにビルドする担当がいない時だけ回す（RM:210）。**
+⇉ 並列: WR-M1-1a・1b の後、writer-engine の列（0a→0b→0c→2a→2b→2c→2d→7a）と render の列（4a→4b→5a→5b→6a→6b→6c→8a）を同時に。render の列は 2a が main に入ってから始める。WR-M1-3b（lead、ビルドなし）はいつでも。WR-M1-8b・8c は 8a の後（render と入れ替わりで）。**2m・7m（grader の mutants）は列に入れず、ほかにビルドする担当がいない時だけ回す（RM:210）。**
 
 - [x] **WR-M1-0a**（G-14） 自作の見本その1を `scripts/make_fixtures.py` に足す（Python の zipfile で XML を直接書く。A-4）: 段落とラン・見出しスタイル・入れ子の番号・ページをまたぐ表（見出し行の繰り返し）（PLAN:34・40）。**今回に限り `scripts/make_fixtures.py` と `tests/fixtures/` の Writer 分を許可**｜担当 writer-engine｜検証 `python3 scripts/make_fixtures.py` のあと `unzip -t tests/fixtures/<作った .docx>`
 - [x] **WR-M1-0b**（G-14） 自作の見本その2: セクション区切りと2段組み・先頭ページ別と奇数偶数別のヘッダーフッター・脚注と文末脚注・行内と四角の画像（PLAN:34・40、SPEC:117-119・125）｜担当 writer-engine｜検証 同上
@@ -225,7 +196,7 @@
 - [ ] 🛑 **WR-M1-9** T05 PoC の判定（実物の見本が無ければ仮の判定。D-039 の形で POC-001〜003 を個別に記録）。不合格なら原因を分類して「PoC の不合格」の既定の答え（RM:582-583）で進む。M1 の版（G-11=A）（PLAN:54-57）｜担当 lead（判定の前に advisor）｜検証 `python3 scripts/project_check.py`
 
 #### M2 表示
-⇉ 並列（2列まで）: writer-engine の列（1a→2a→2b→2c→2d→3→4b→8a→8b→8c。2b は WR-M0-4c、4b は WR-M2-4a の後）と writer-ui の列（6a→6b→6c→9a→10）を同時に。render の列（5→7a→7b→9b）は writer-ui の列が終わってから writer-engine と組む。1b（io）は 1a の後、engine と組まない時に。**mutants（*m）と fuzz の実行（1c）は CPU を使い切るので、ほかにビルドする担当がいない時だけ（RM:210）。**
+⇉ 並列: writer-engine の列（1a→2a→2b→2c→2d→3→4b→8a→8b→8c。2b は WR-M0-4c、4b は WR-M2-4a の後）と writer-ui の列（6a→6b→6c→9a→10）を同時に。render の列（5→7a→7b→9b）は writer-ui の列が終わってから writer-engine と組む。1b（io）は 1a の後、engine と組まない時に。**mutants（*m）と fuzz の実行（1c）は CPU を使い切るので、ほかにビルドする担当がいない時だけ（RM:210）。**
 
 - [x] **WR-M2-1a** T01-a 上限つき読み込みと壊れたファイル: zip 爆弾・XML 爆弾・パス操作・壊れた .docx を自作で作り「このファイルは開けません」の Err。上限は「ちょうど」と「1つ超え」の両方（PLAN:62-65、SPEC:134、CLAUDE.md 8章）｜担当 writer-engine｜検証 `cargo test -p ppew-wml security`
 - [ ] **WR-M2-1b**（AC-026 の fuzz） `crates/ppew-core/fuzz` に入口 `open_docx_bytes` を足し、`tests/security.rs` の再現ファイルを種に（前例 SH-M5-5s2f）（SPEC:134）｜担当 io｜検証 `cargo +nightly fuzz build open_docx_bytes`
@@ -262,7 +233,7 @@
 
 #### M3 編集
 （済み 16 手順は `docs/archive/ROADMAP-done-2026-12-12.md` へ移した。）
-⇉ 並列（2列まで）: WR-M3-0 と WR-M3-1a の後、writer-engine の列（1b→3c→3f1→4a→4b→5a→6a→7a→8a→9c）と writer-ui の列（3a→3b→3d→3f2→4c→5b→6b→7b→8b→9a→9b→9d→10）を同時に。WR-M3-2・3e2（render）は 1a の後、writer-ui と入れ替わりで。3e1（lead）はいつでも。各 ui の手順は同じ番号の engine の手順が main に入ってから。
+⇉ 並列: WR-M3-0 と WR-M3-1a の後、writer-engine の列（1b→3c→3f1→4a→4b→5a→6a→7a→8a→9c）と writer-ui の列（3a→3b→3d→3f2→4c→5b→6b→7b→8b→9a→9b→9d→10）を同時に。WR-M3-2・3e2（render）は 1a の後、writer-ui と入れ替わりで。3e1（lead）はいつでも。各 ui の手順は同じ番号の engine の手順が main に入ってから。
 
 - [ ] **WR-M3-0**（D-041）Slides の複数行の文字の編集（`crates/ppew-slides/src/text_editing.rs`、IME を含む）のうち Writer で使う部分を ppew-ui に移すかを調べ、要るなら移す（Slides の振る舞いは変えない）。要らなければ理由を報告して済みに（A-6、PLAN:93-95 の IME、SPEC:114）｜担当 ui｜検証 `bash scripts/check.sh`
 - [x] **WR-M3-1a** T01-a 編集の操作と元に戻す（200回。自前の `Edit` と履歴＝D-043 の形）: 文字の挿入・削除、ランの書式、段落の書式（PLAN:88-91、SPEC:133）｜担当 writer-engine｜検証 `cargo test -p ppew-wml edit_undo`
@@ -297,7 +268,7 @@
 - [ ] **WR-M3-11c** M3 の検証（check.sh・CHECKS）と版（G-11=A）。IME は手動確認待ち（PLAN:95）｜担当 grader → lead｜検証 `bash scripts/check.sh`
 
 #### M4 やり取り
-⇉ 並列（2列まで）: writer-engine の列（1a→2a→3a→4a→5a→6a）と writer-ui の列（1b→2b→3b→4b→5b→6b）。ui の各手順は同じ番号の engine が main に入ってから。
+⇉ 並列: writer-engine の列（1a→2a→3a→4a→5a→6a）と writer-ui の列（1b→2b→3b→4b→5b→6b）。ui の各手順は同じ番号の engine が main に入ってから。
 
 - [x] **WR-M4-1a** T01-a 変更履歴を読み、すべて表示／変更後のみの切り替えの元を返す（PLAN:125-127、SPEC:121）｜担当 writer-engine｜検証 `cargo test -p ppew-wml revisions` — 済み（`revisions.rs`。挿入・削除・書式を読み、すべて表示／変更後／変更前。記録・承諾は 2a）
 - [x] **WR-M4-1b** T01-a 右の余白の吹き出し（挿入・削除・書式変更）と表示の切り替え（SPEC:100・121・217）｜担当 writer-ui｜検証 `cargo test -p ppew-writer revisions_ui` — 済み（`revisions_ui.rs`・`margin_ui.rs`。右の吹き出し欄と3種の表示の切り替え。ページ本文への取り消し線・下線は配置が表示の種類を受けるのを待つ）
@@ -317,7 +288,7 @@
 
 #### M5 保存と仕上げ（MVP）
 （済み 15 手順は `docs/archive/ROADMAP-done-2026-12-12.md` へ移した。）
-⇉ 並列（2列まで）: writer-engine の列（1a→1b→1c→1d→1e→1f→1g）と writer-ui の列（2a→2b→2c）。1m・2m（grader の mutants）は他にビルドする担当がいない時だけ（RM:210）。
+⇉ 並列: writer-engine の列（1a→1b→1c→1d→1e→1f→1g）と writer-ui の列（2a→2b→2c）。1m・2m（grader の mutants）は他にビルドする担当がいない時だけ（RM:210）。
 
 - [x] **WR-M5-1a** T01 文字と書式を変えた段落だけ `document.xml` で書き直す（他の要素は元の XML のまま。WR-M3-1b の Unsupported を外す）（PLAN:147-149、SPEC:128、AC-020(b)）｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test roundtrip`
 - [x] **WR-M5-1b** T01 スタイル・番号の定義の変更の保存（`styles.xml`・`numbering.xml`）（SPEC:116）｜担当 writer-engine｜検証 同上
