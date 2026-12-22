@@ -6,6 +6,7 @@ mod defs;
 mod new;
 mod parts;
 mod raw;
+mod source;
 mod table;
 
 pub use new::save_new;
@@ -23,6 +24,42 @@ pub fn save_unchanged(pkg: &Package) -> Result<Vec<u8>, SaveError> {
 pub fn roundtrip_bytes(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     let pkg = open_package_bytes(bytes, &Limits::default()).map_err(|e| e.to_string())?;
     save_unchanged(&pkg).map_err(|e| e.to_string())
+}
+
+/// 開いた文書の本文が、いまの編集のまま保存できるかを調べる（UI-2k）。保存の時ではなく、操作の時に
+/// 知らせるため。本文の部品は開いた時に一度だけ読む。
+pub struct SaveCheck {
+    main: String,
+    xml: Vec<u8>,
+    root: raw::Raw,
+}
+
+impl SaveCheck {
+    pub fn new(pkg: &Package, main: &str) -> Option<Self> {
+        let xml = pkg.read_xml_part(main).ok()?.to_vec();
+        let root = raw::parse_raw(&xml).ok()?;
+        Some(Self {
+            main: main.into(),
+            xml,
+            root,
+        })
+    }
+
+    /// 本文を保存と同じ書き方で組み立ててみる。書けなければ、保存が断る理由。
+    pub fn check(&self, ed: &crate::edit::Editor) -> Result<(), SaveError> {
+        if !ed.is_modified() {
+            return Ok(());
+        }
+        body::body_xml_at(
+            &self.xml,
+            &self.root,
+            &self.main,
+            ed.original_body(),
+            &ed.document().body,
+            &ed.resolved,
+        )
+        .map(drop)
+    }
 }
 
 /// 編集した文書の保存（WR-M5-1a〜1e）。変えた本文・表・スタイル・番号・節・ヘッダーフッター・脚注の部品だけ
