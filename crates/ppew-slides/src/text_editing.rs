@@ -66,6 +66,8 @@ pub struct TextEditor {
     goal_x: Option<f32>,
     pub marked: Option<Marked>,
     typing: TypingGroup,
+    /// 何も選ばずに指定した書式。次に打つ文字に当てる（カーソルを動かすと消える）。
+    pending: Vec<Format>,
 }
 
 /// 手順を1回の元に戻すにまとめて適用する（最初の手順だけ `merge_first` に従う）。
@@ -280,6 +282,7 @@ impl TextEditor {
             goal_x: None,
             marked: None,
             typing: TypingGroup::default(),
+            pending: Vec::new(),
         }
     }
 
@@ -298,6 +301,7 @@ impl TextEditor {
 
     /// 位置を文字の範囲に収める（元に戻すなどで文字が変わったとき）。
     pub fn clamp(&mut self, pres: &Presentation) {
+        self.pending.clear();
         let body = self.body(pres);
         let n = body.map_or(0, |b| b.paragraphs.len());
         let fix = |p: TextPos| {
@@ -321,6 +325,7 @@ impl TextEditor {
 
     /// クリック（Shift なら選択を広げる）。
     pub fn click(&mut self, pos: TextPos, extend: bool) {
+        self.pending.clear();
         if !extend {
             self.anchor = pos;
         }
@@ -331,11 +336,13 @@ impl TextEditor {
 
     /// ドラッグで選択を広げる。
     pub fn drag_to(&mut self, pos: TextPos) {
+        self.pending.clear();
         self.cursor = pos;
         self.goal_x = None;
     }
 
     pub fn select_all(&mut self, pres: &Presentation) {
+        self.pending.clear();
         if let Some(b) = self.body(pres) {
             (self.anchor, self.cursor) = whole_range(b);
         }
@@ -351,6 +358,7 @@ impl TextEditor {
         mv: Move,
         extend: bool,
     ) {
+        self.pending.clear();
         self.typing.reset();
         let body = self.body(pres);
         let n = body.map_or(0, |b| b.paragraphs.len());
@@ -476,6 +484,7 @@ impl TextEditor {
         let mut st = self.begin(ctx, TypingKind::Insert, after, now_ms);
         self.ensure_paragraph(&mut st)?;
         self.delete_selection(&mut st)?;
+        let start = self.cursor;
         for (i, seg) in text.split('\n').enumerate() {
             if i > 0 {
                 let (op, pos) = split_paragraph_op(st.ctx.pres, &self.target, self.cursor)?;
@@ -490,6 +499,12 @@ impl TextEditor {
                     text: seg.to_string(),
                 })?;
                 self.cursor.offset += seg.len();
+            }
+        }
+        if !text.contains('\n') {
+            for f in std::mem::take(&mut self.pending) {
+                let op = format_op(st.ctx.pres, &self.target, start, self.cursor, &f)?;
+                st.step(op)?;
             }
         }
         let out = st.out;
@@ -537,6 +552,7 @@ impl TextEditor {
         now_ms: u64,
         forward: bool,
     ) -> Result<Vec<Effect>, EditError> {
+        self.pending.clear();
         let c = self.cursor;
         let body = self.body(ctx.pres);
         let n = body.map_or(0, |b| b.paragraphs.len());
@@ -635,6 +651,12 @@ impl TextEditor {
     pub fn format(&mut self, ctx: &mut EditCtx, format: &Format) -> Result<Vec<Effect>, EditError> {
         self.typing.reset();
         let (s, e) = self.format_range(ctx.pres);
+        if s == e {
+            let same = std::mem::discriminant(format);
+            self.pending.retain(|f| std::mem::discriminant(f) != same);
+            self.pending.push(format.clone());
+            return Ok(Vec::new());
+        }
         let op = format_op(ctx.pres, &self.target, s, e, format)?;
         let mut st = steps(ctx, false);
         st.step(op)?;
@@ -644,7 +666,25 @@ impl TextEditor {
     /// 選択の頭の書式（右パネルの表示と、切り替えの向きに使う）。
     pub fn current_props(&self, pres: &Presentation) -> Option<RunProps> {
         let (s, _) = self.format_range(pres);
-        props_at(self.body(pres)?, s)
+        let at = self.body(pres).and_then(|b| props_at(b, s));
+        if self.pending.is_empty() {
+            return at;
+        }
+        let mut p = at.unwrap_or_default();
+        for f in &self.pending {
+            match f {
+                Format::Font(n) => {
+                    p.latin_font = n.clone();
+                    p.east_asian_font = n.clone();
+                }
+                Format::Size(v) => p.size = *v,
+                Format::Color(c) => p.color = *c,
+                Format::Bold(v) => p.bold = *v,
+                Format::Italic(v) => p.italic = *v,
+                Format::Underline(v) => p.underline = *v,
+            }
+        }
+        Some(p)
     }
 
     /// 太字・斜体・下線を切り替える。
@@ -1294,6 +1334,49 @@ mod tests {
         t.ed.cursor = at(3, 99);
         t.ed.clamp(&t.pres);
         assert_eq!(t.ed.cursor, at(0, 6));
+    }
+
+    #[test]
+    fn format_with_nothing_selected_applies_to_next_input() {
+        let mut p = Presentation {
+            slides: vec![Slide {
+                shapes: vec![Shape {
+                    id: 1,
+                    name: String::new(),
+                    transform: Default::default(),
+                    kind: ShapeKind::Geometry(Geometry {
+                        text: Some(TextBody::default()),
+                        ..Geometry::default()
+                    }),
+                    source: Default::default(),
+                    inherited: false,
+                    hyperlink: None,
+                    placeholder: None,
+                }],
+                ..Slide::default()
+            }],
+            ..Presentation::default()
+        };
+        let (mut history, mut effects) = (History::new(), Effects::default());
+        let mut c = EditCtx {
+            pres: &mut p,
+            history: &mut history,
+            effects: &mut effects,
+        };
+        let target = TextTarget {
+            shape: ShapeAddr::top(0, 0),
+            cell: None,
+        };
+        let mut ed = TextEditor::new(target.clone(), TextPos::default());
+        ed.toggle(&mut c, Toggle::Bold).unwrap();
+        assert!(ed.current_props(c.pres).unwrap().bold, "道具に出る");
+        ed.insert(&mut c, "太い", 0).unwrap();
+        let run = |p: &Presentation| text_body(p, &target).unwrap().paragraphs[0].runs[0].clone();
+        assert!(run(c.pres).props.bold && run(c.pres).text == "太い");
+        // カーソルを動かすと捨てる。
+        ed.toggle(&mut c, Toggle::Italic).unwrap();
+        ed.click(TextPos::default(), false);
+        assert!(!ed.current_props(c.pres).unwrap().italic);
     }
 
     #[test]

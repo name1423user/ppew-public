@@ -355,7 +355,7 @@ impl Render for Viewer {
         } else {
             root = root
                 .child(self.tool_bar(doc, width, height, side.is_some(), cx))
-                .children(self.object_bar(doc, cx))
+                .child(self.object_bar(doc, cx))
                 .children(self.find_bar(cx));
         }
         let mut row = div().flex_1().min_h_0().flex();

@@ -10,7 +10,7 @@ use ppew_slides::inspector::{self as ins, COLORS, FONTS, PanelKind, TableAction}
 use ppew_slides::selection_transform::Align as ShapeAlign;
 use ppew_slides::text_editing::{self as te, Toggle};
 use ppew_ui::button::button;
-use ppew_ui::menu::{menu, menu_anchor, menu_row, menu_scroll, menu_sep};
+use ppew_ui::menu::{menu, menu_anchor, menu_bar, menu_row, menu_scroll, menu_sep};
 use ppew_ui::shell::{self, spacer, text};
 use ppew_ui::{icon, side, theme};
 
@@ -172,7 +172,7 @@ impl Viewer {
         let now_color = props.map(|p| p.color);
         let now_align = state.as_ref().map(|s| s.align);
 
-        shell::tool_bar()
+        menu_bar(shell::tool_bar())
             .child(
                 shell::icon_button(
                     "tb-list",
@@ -413,11 +413,24 @@ impl Viewer {
         })
     }
 
-    /// 選んだ物に合わせた帯。何も選んでいない・ノートの編集中は出さない。
-    pub(super) fn object_bar(&self, doc: &Doc, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    /// 選んだ物に合わせた帯。何も選んでいないときも空の帯を出す
+    /// （出たり消えたりすると紙がずれて、押した所とポインターが合わなくなる）。
+    pub(super) fn object_bar(&self, doc: &Doc, cx: &mut Context<Self>) -> gpui::Div {
+        let mut bar = menu_bar(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .h(px(40.))
+                .px(px(10.))
+                .gap(px(4.))
+                .bg(theme::PANEL)
+                .border_b_1()
+                .border_color(theme::BORDER),
+        );
         let kind = ins::panel_kind(doc.slide(), &doc.selection);
         if kind == PanelKind::Slide || doc.text.as_ref().is_some_and(|e| e.target.is_notes()) {
-            return None;
+            return bar;
         }
         let shape = single(kind).and_then(|i| doc.slide()?.shapes.get(i));
         let label = match kind {
@@ -428,17 +441,7 @@ impl Viewer {
             PanelKind::Multi => "複数",
             _ => "選んだ物",
         };
-        let mut bar = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .h(px(40.))
-            .px(px(10.))
-            .gap(px(4.))
-            .bg(theme::PANEL)
-            .border_b_1()
-            .border_color(theme::BORDER)
-            .child(text(label, 12., APP.accent).mr(px(6.)));
+        bar = bar.child(text(label, 12., APP.accent).mr(px(6.)));
         if let Some(s) = text_state(doc) {
             bar = bar.child(
                 shell::tool("ob-bullet", icon::BULLETS, "箇条書き", s.bullet, APP)
@@ -542,23 +545,15 @@ impl Viewer {
                     .on_click(self.runner(Command::EditChart, cx)),
             );
         }
-        Some(
-            bar.child(menu_anchor(
-                shell::tool("ob-arrange", icon::ALIGN_LEFT, "配置", false, APP)
-                    .on_click(self.opener(Menu::Arrange, cx)),
-                self.dropdown(Menu::Arrange, 220., cx, |v, mut m, cx| {
-                    for (i, a) in ShapeAlign::ALL.into_iter().enumerate() {
-                        m = m.child(v.command_row(
-                            ("ar", i),
-                            a.label(),
-                            false,
-                            Command::Align(a),
-                            cx,
-                        ));
-                    }
-                    m
-                }),
-            )),
-        )
+        bar.child(menu_anchor(
+            shell::tool("ob-arrange", icon::ALIGN_LEFT, "配置", false, APP)
+                .on_click(self.opener(Menu::Arrange, cx)),
+            self.dropdown(Menu::Arrange, 220., cx, |v, mut m, cx| {
+                for (i, a) in ShapeAlign::ALL.into_iter().enumerate() {
+                    m = m.child(v.command_row(("ar", i), a.label(), false, Command::Align(a), cx));
+                }
+                m
+            }),
+        ))
     }
 }
