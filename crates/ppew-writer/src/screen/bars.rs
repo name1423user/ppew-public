@@ -3,6 +3,7 @@
 
 use gpui::{Context, ElementId, Stateful, Window, div, prelude::*, px};
 use ppew_ui::line_input::LineInput;
+use ppew_ui::menu::menu_bar;
 use ppew_ui::shell::{self, spacer, text};
 use ppew_ui::{button, icon, side, theme};
 
@@ -12,7 +13,7 @@ use crate::command_palette::Command;
 
 /// 帯の地。幅が足りなければ折り返す。
 pub(super) fn strip() -> gpui::Div {
-    div()
+    menu_bar(div())
         .flex_none()
         .flex()
         .flex_wrap()

@@ -2,7 +2,7 @@
 // mutants: untested — GPUI の要素の組み立て（決まりは text_input・sections_ui でテスト済み）
 
 use gpui::{ClickEvent, Context, div, prelude::*, px};
-use ppew_ui::menu::{menu, menu_anchor, menu_row};
+use ppew_ui::menu::{menu, menu_anchor, menu_bar, menu_row};
 use ppew_ui::shell::{self, spacer, text};
 use ppew_ui::{button, icon, side, theme};
 
@@ -64,7 +64,7 @@ impl WriterApp {
                 SideTab::Para => self.para_sections(cx),
                 SideTab::Page => self.page_sections(cx),
             });
-        side::panel().h_full().child(head).child(body)
+        menu_bar(side::panel()).h_full().child(head).child(body)
     }
 
     /// 段落の書式の1つのボタンを押す。
@@ -180,7 +180,8 @@ impl WriterApp {
         let doc = o.input.editor().document();
         let sec = sections_ui::clamp_section(doc, self.section);
         let Some(info) = sections_ui::info(doc, sec) else {
-            return vec![];
+            let why = "このファイルにはページの設定がありません";
+            return vec![side::section("ページ").child(text(why, 12., theme::TEXT_MUTED))];
         };
         let n = doc.sections.len();
         let mut out = vec![];

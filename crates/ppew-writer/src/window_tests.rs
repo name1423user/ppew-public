@@ -2,18 +2,22 @@
 
 use gpui::{Pixels, Point, point, px};
 use ppew_wml::edit::Pos;
+use ppew_wml::model::{Block, Paragraph};
 
 use crate::WriterApp;
+use crate::command_palette::Command;
 use crate::flow_tests::Desk;
 use crate::page_view::PX_PER_PT;
 use crate::screen::Menu;
+use crate::table_ui::{self, TableSel};
 use crate::testkit::Win;
+use crate::text_input::TextInput;
 use crate::ui_layout::SideTab;
 
-/// 文書を開いた窓。`_desk` は一時ファイルの持ち主。
+/// 文書を開いた窓。`desk` は一時ファイルの持ち主。
 struct App {
     win: Win<WriterApp>,
-    _desk: Desk,
+    desk: Desk,
 }
 
 impl std::ops::Deref for App {
@@ -42,11 +46,66 @@ impl App {
             WriterApp::new(cx, false, Some(path))
         });
         assert!(win.read(|v| v.open.is_some() && !v.loading));
-        Self { win, _desk: desk }
+        Self { win, desk }
     }
 
     fn text(&self) -> String {
         self.read(|v| v.open.as_ref().unwrap().input.text())
+    }
+
+    fn input<R>(&self, f: impl FnOnce(&TextInput) -> R) -> R {
+        self.read(|v| f(&v.open.as_ref().unwrap().input))
+    }
+
+    fn head(&self) -> Pos {
+        self.input(|t| t.head())
+    }
+
+    fn para(&self, block: usize) -> Paragraph {
+        self.input(|t| match &t.editor().document().body[block] {
+            Block::Paragraph(p) => p.clone(),
+            other => panic!("{other:?}"),
+        })
+    }
+
+    /// キャレットのあるセル（行・列）。
+    fn cell(&self) -> Option<(usize, usize)> {
+        self.input(|t| t.cell().map(|c| (c.row, c.cell)))
+    }
+
+    /// 最初の表のセルの文字（段落は `/` でつなぐ）。
+    fn cell_text(&self, row: usize, col: usize) -> String {
+        self.input(|t| {
+            let body = &t.editor().document().body;
+            let t = body.iter().find_map(|b| match b {
+                Block::Table(t) => Some(t),
+                _ => None,
+            });
+            let paras = t.unwrap().rows[row].cells[col]
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.as_str()).collect()),
+                    _ => None,
+                });
+            paras.collect::<Vec<String>>().join("/")
+        })
+    }
+
+    /// 1ページ目のセルの真ん中の、画面の上の点。
+    fn cell_at(&self, row: usize, col: usize) -> Point<Pixels> {
+        self.read(|v| {
+            let cells = v.open.as_ref().unwrap().view.cells(0);
+            let c = cells.iter().find(|c| (c.row, c.cell) == (row, col));
+            let r = c.unwrap().rect;
+            on_paper(v, 0, r.x + r.width / 2.0, r.y + r.height / 2.0)
+        })
+    }
+
+    fn scroll_to(&mut self, y: f32) {
+        self.update(|v, _, cx| {
+            v.scroll.set_offset(point(px(0.), px(y)));
+            cx.notify();
+        });
     }
 
     /// 本文の位置の、画面の上の点。
@@ -74,6 +133,481 @@ fn click_on_the_paper_then_type() {
     assert_eq!(a.text(), "あいう\nかx Yきく");
 }
 
+/// 道具バーでメニューを開くボタンと、そのメニュー・最初の行。
+const MENUS: [(&str, Menu, &str); 8] = [
+    ("tb-style", Menu::Style, "st-0"),
+    ("tb-font", Menu::Font, "fo-0"),
+    ("pt-list", Menu::Size, "sz-0"),
+    ("tb-color", Menu::Color, "co-0"),
+    ("tb-list", Menu::List, "li-0"),
+    ("tb-align", Menu::Align, "al-0"),
+    ("tb-insert", Menu::Insert, "in-0"),
+    ("tb-export", Menu::Export, "ex-0"),
+];
+
+#[test]
+fn toolbar_menus_open_and_close_by_escape_outside_and_another_button() {
+    let mut a = App::new("menus", "あいう");
+    let paper = a.at(0, 1);
+    for (i, (id, menu, row)) in MENUS.into_iter().enumerate() {
+        let open = |a: &App| a.read(|v| v.menu);
+        a.press(id);
+        assert!(open(&a) == Some(menu) && a.shown(row), "{id}");
+        // 自分のボタンで閉じる。
+        a.press(id);
+        assert!(open(&a).is_none() && !a.shown(row), "{id}");
+        // Esc で閉じて、本文に打てる。
+        a.press(id);
+        a.keys("escape");
+        assert!(open(&a).is_none(), "{id}");
+        // 紙を押すと閉じるだけ（キャレットは動かない）。
+        let head = a.head();
+        a.press(id);
+        a.press_at(paper);
+        assert_eq!((open(&a), a.head()), (None, head), "{id}");
+        // 別のメニューのボタンは、1回で入れ替わる。
+        let (other, next, _) = MENUS[(i + 1) % MENUS.len()];
+        a.press(id);
+        a.press(other);
+        assert_eq!(open(&a), Some(next), "{id}");
+        a.keys("escape");
+        a.typ("x");
+    }
+    assert_eq!(a.text(), format!("{}あいう", "x".repeat(MENUS.len())));
+}
+
+#[test]
+fn every_toolbar_button_works_in_one_press_even_over_an_open_menu() {
+    for over_menu in [false, true] {
+        let mut a = App::new(&format!("bar-{over_menu}"), "あいう\nかきく");
+        let from = a.at(0, 0);
+        let to = a.at(0, 3);
+        a.drag(from, to);
+        let press = |a: &mut App, id: &str| {
+            if over_menu && a.shown("tb-insert") {
+                a.press("tb-insert");
+            }
+            a.press(id);
+            assert!(a.read(|v| v.menu.is_none()), "{id}");
+        };
+        let pick = |a: &mut App, button: &str, row: &str| {
+            if over_menu {
+                a.press("tb-insert");
+            }
+            a.press(button);
+            a.press(row);
+            assert!(a.read(|v| v.menu.is_none()), "{row}");
+        };
+        press(&mut a, "tb-bold");
+        press(&mut a, "tb-italic");
+        press(&mut a, "tb-under");
+        pick(&mut a, "tb-font", "fo-3");
+        pick(&mut a, "pt-list", "sz-3");
+        press(&mut a, "pt-up");
+        press(&mut a, "pt-up");
+        press(&mut a, "pt-down");
+        pick(&mut a, "tb-color", "co-1");
+        let r = a.para(0).runs[0].clone();
+        assert!(r.bold && r.italic && r.underline && r.text == "あいう");
+        assert_eq!(
+            (r.font.as_deref(), r.size, r.color.as_deref()),
+            (Some("Arial"), Some(30), Some("C00000"))
+        );
+        assert!(!a.para(1).runs[0].bold);
+        pick(&mut a, "tb-align", "al-1");
+        pick(&mut a, "tb-list", "li-0");
+        pick(&mut a, "tb-style", "st-1");
+        let p = a.para(0);
+        assert!(p.props.align.is_some() && p.numbering.is_some() && p.style_id.is_some());
+
+        let state = |a: &App| {
+            a.read(|v| {
+                let t = v.open.as_ref().unwrap().input.is_tracking();
+                (v.outline_open, v.side, t, v.palette.is_some())
+            })
+        };
+        assert_eq!(state(&a), (false, None, false, false));
+        press(&mut a, "tb-nav");
+        press(&mut a, "tb-page");
+        assert_eq!(state(&a), (true, Some(SideTab::Page), false, false));
+        press(&mut a, "tb-side");
+        press(&mut a, "tb-track");
+        assert_eq!(state(&a), (true, Some(SideTab::Para), true, false));
+        press(&mut a, "tb-track");
+        press(&mut a, "tb-side");
+        press(&mut a, "tb-nav");
+        assert_eq!(state(&a), (false, None, false, false));
+        // 選んだまま残っている。打つと置き換わり、題名の帯のボタンで戻す・やり直す。
+        a.typ("z");
+        assert_eq!(a.text(), "z\nかきく");
+        press(&mut a, "tb-undo");
+        press(&mut a, "tb-undo");
+        assert_eq!(a.text(), "あいう\nかきく");
+        press(&mut a, "tb-redo");
+        press(&mut a, "tb-redo");
+        assert_eq!(a.text(), "z\nかきく");
+        // 下の帯と右の欄のボタンも同じ。
+        let scale = a.read(|v| v.page_scale);
+        press(&mut a, "zoom-out");
+        assert!(a.read(|v| v.page_scale) < scale);
+        press(&mut a, "tb-side");
+        press(&mut a, "tab-page");
+        press(&mut a, "side-close");
+        assert_eq!(state(&a), (false, None, false, false));
+        press(&mut a, "mode-read");
+        press(&mut a, "mode-edit");
+        assert!(!a.read(|v| v.reader.on));
+        press(&mut a, "tb-search");
+        assert_eq!(state(&a), (false, None, false, true));
+    }
+}
+
+#[test]
+fn insert_menu_puts_things_where_the_caret_is() {
+    let mut a = App::new("insert", "あいう\nかきく");
+    let p = a.at(0, 3);
+    a.press_at(p);
+    // ページ番号。
+    a.press("tb-insert");
+    a.press("in-7");
+    assert!(a.para(0).runs.iter().any(|r| r.new_field.is_some()));
+    // 脚注は帯で文字を入れる。
+    a.press("tb-insert");
+    a.press("in-2");
+    a.typ("note");
+    assert_eq!(
+        a.read(|v| v.prompt.as_ref().unwrap().input.text().to_string()),
+        "note"
+    );
+    a.press("pr-ok");
+    assert!(a.read(|v| v.prompt.is_none()));
+    assert!(a.para(0).runs.iter().any(|r| r.note_ref.is_some()));
+    // 選んだ文字にコメント。
+    let (from, to) = (a.at(1, 0), a.at(1, 2));
+    a.drag(from, to);
+    a.press("tb-insert");
+    a.press("in-6");
+    a.typ("hi");
+    a.keys("enter");
+    // 改ページ。
+    a.press("tb-insert");
+    a.press("in-break");
+    assert_eq!(a.para(1).props.page_break_before, Some(true));
+    // 表。そのまま最初のセルに打てる。
+    a.press("tb-insert");
+    a.press("in-0");
+    a.typ("c");
+    assert_eq!((a.cell(), a.cell_text(0, 0).as_str()), (Some((0, 0)), "c"));
+    assert_eq!(a.read(|v| v.open.as_ref().unwrap().anchors.len()), 2);
+}
+
+#[test]
+fn a_mark_opens_its_popover_and_the_popover_edits_the_document() {
+    let mut a = App::new("marks", "あいう\nかきく");
+    let (from, to) = (a.at(0, 0), a.at(0, 2));
+    a.drag(from, to);
+    a.press("tb-insert");
+    a.press("in-6");
+    a.typ("first");
+    a.keys("enter");
+    let p = a.at(1, 1);
+    a.press_at(p);
+    a.press("tb-track");
+    a.typ("new");
+    assert_eq!(a.text(), "あいう\nかnewきく");
+    let mark = |a: &App| a.read(|v| matches!(v.menu, Some(Menu::Mark(_))));
+    // 開く・閉じる（印・Esc・紙）。
+    a.press("mark-0");
+    assert!(mark(&a) && a.shown("cm-reply"));
+    a.press("mark-0");
+    assert!(!mark(&a));
+    a.press("mark-0");
+    a.keys("escape");
+    assert!(!mark(&a));
+    a.press("mark-0");
+    let paper = a.at(0, 2);
+    a.press_at(paper);
+    assert!(!mark(&a));
+    // 返信と解決。
+    a.press("mark-0");
+    a.press("cm-reply");
+    a.typ("yes");
+    a.press("pr-ok");
+    a.press("mark-0");
+    a.press("cm-done");
+    let c = |a: &App| {
+        a.read(|v| {
+            v.open
+                .as_ref()
+                .unwrap()
+                .input
+                .editor()
+                .document()
+                .comments
+                .clone()
+        })
+    };
+    assert_eq!(c(&a).len(), 2);
+    assert!(c(&a)[0].resolved);
+    // 次の印へ移り、変更を却下する。
+    a.press("mark-0");
+    a.press("mk-next");
+    assert!(a.shown("rev-rej") && !a.shown("cm-reply"));
+    a.press("rev-rej");
+    assert_eq!(a.text(), "あいう\nかきく");
+    assert!(!mark(&a));
+    // 状態の帯のメニューから印を隠す。
+    a.press("st-review");
+    a.press("rv-3");
+    assert!(!a.shown("mark-0"));
+}
+
+#[test]
+fn find_and_command_search_take_the_keys_wherever_the_focus_was() {
+    let mut a = App::new("find", "abc\nxbz\nb");
+    let p = a.at(0, 0);
+    a.press_at(p);
+    // ボタンに焦点があっても、打った文字は欄に入る。
+    a.keys("f6");
+    a.keys("secondary-f");
+    a.typ("b");
+    let find = |a: &App| {
+        a.read(|v| {
+            v.find
+                .as_ref()
+                .map(|b| (b.find.text().to_string(), b.hits.len(), b.cur))
+        })
+    };
+    assert_eq!(find(&a), Some(("b".into(), 3, 0)));
+    a.keys("enter");
+    assert_eq!(find(&a), Some(("b".into(), 3, 1)));
+    a.press("fb-step-0");
+    assert_eq!(find(&a), Some(("b".into(), 3, 0)));
+    // 欄で打つ編集キーは本文に効かない。
+    a.keys("secondary-z secondary-b secondary-x backspace");
+    assert_eq!(
+        (a.text().as_str(), find(&a)),
+        ("abc\nxbz\nb", Some((String::new(), 0, 0)))
+    );
+    a.compose(&["び", "びー"]);
+    a.confirm("x");
+    assert_eq!(find(&a), Some(("x".into(), 1, 0)));
+    // 紙を押すと本文に戻り、欄は残る。
+    let p = a.at(2, 1);
+    a.press_at(p);
+    a.typ("!");
+    assert_eq!(
+        (a.text().as_str(), find(&a).is_some()),
+        ("abc\nxbz\nb!", true)
+    );
+    a.keys("escape");
+    assert_eq!(find(&a), None);
+    // 置換。
+    a.keys("secondary-h");
+    a.typ("!");
+    a.keys("tab");
+    a.typ("?");
+    a.press("fb-repl-go-1");
+    assert_eq!(a.text(), "abc\nxbz\nb?");
+    a.press("fb-close");
+    // 機能の検索。
+    a.keys("f6");
+    a.keys("secondary-k");
+    a.typ("bold");
+    assert_eq!(
+        a.read(|v| v.palette.as_ref().unwrap().input.text().to_string()),
+        "bold"
+    );
+    a.keys("enter");
+    assert!(a.read(|v| v.palette.is_none()));
+    let p = a.at(0, 3);
+    a.press_at(p);
+    a.keys("secondary-k");
+    a.typ("bold");
+    a.keys("enter");
+    a.typ("d");
+    let last = a.para(0).runs.last().unwrap().clone();
+    assert_eq!((last.text.as_str(), last.bold), ("d", true));
+    a.keys("secondary-k");
+    a.keys("escape");
+    a.typ("e");
+    assert_eq!(a.text(), "abcde\nxbz\nb?");
+}
+
+#[test]
+fn cells_take_clicks_tab_and_the_bar_without_moving_the_paper() {
+    // 送れるだけの長さにする。
+    let lines = vec!["行"; 60].join("\n");
+    let mut a = App::new("cells", &lines);
+    let p = a.at(4, 1);
+    a.press_at(p);
+    a.press("tb-insert");
+    a.press("in-0");
+    a.keys("escape");
+    assert_eq!(a.cell(), None);
+    let p = a.at(2, 0);
+    a.press_at(p);
+    a.scroll_to(-100.0);
+    let paper = |a: &App| a.read(|v| v.page_bounds.borrow()[0].origin.y);
+    let before = paper(&a);
+    // 表の帯が出ても、紙は動かない。続けて押しても同じセル。
+    let c = a.cell_at(1, 1);
+    a.press_at(c);
+    assert!(a.shown("tc-rows"));
+    assert_eq!((a.cell(), paper(&a)), (Some((1, 1)), before));
+    assert_eq!(a.cell_at(1, 1), c);
+    a.press_at(c);
+    a.typ("m");
+    a.keys("tab");
+    a.typ("n");
+    a.keys("tab");
+    a.keys("shift-tab");
+    a.typ("o");
+    assert_eq!(
+        (a.cell_text(1, 1).as_str(), a.cell_text(1, 2).as_str()),
+        ("m", "no")
+    );
+    // 帯のボタンとメニュー。
+    a.press("cell-0");
+    assert_eq!(a.cell(), Some((0, 2)));
+    a.press("tc-rows");
+    a.press("tr-1");
+    assert_eq!(a.cell(), Some((1, 2)));
+    a.press("tc-rows");
+    a.press("tc-look");
+    a.press("tk-14");
+    let fill = a.read(|v| {
+        let d = v.open.as_ref().unwrap().input.editor().document();
+        table_ui::fill_at(d, 5, TableSel { row: 1, col: 2 }).map(String::from)
+    });
+    assert_eq!(fill.as_deref(), Some("DDEBF7"));
+    // 本文に戻ると帯が消え、紙はやはり動かない。
+    let p = a.at(2, 1);
+    a.press_at(p);
+    assert!(!a.shown("tc-rows"));
+    assert_eq!((a.cell(), paper(&a)), (None, before));
+}
+
+#[test]
+fn reading_mode_clears_the_notice_and_never_edits() {
+    let mut a = App::new("read", "あいう\nかきく");
+    let p = a.at(0, 1);
+    a.press_at(p);
+    // 選んでいないとコピーできない、の案内。
+    a.keys("secondary-k");
+    a.typ("cut");
+    a.update(|v, w, cx| v.run_command(Command::Cut, w, cx));
+    let notice = |a: &App| a.read(|v| v.open.as_ref().unwrap().input.notice.clone());
+    assert!(notice(&a).is_some());
+    a.keys("escape");
+    a.press("mode-read");
+    assert!(a.read(|v| v.reader.on) && notice(&a).is_none());
+    assert!(!a.shown("tb-bold"));
+    let p = a.at(0, 1);
+    a.press_at(p);
+    a.typ("x");
+    a.keys("backspace secondary-b");
+    assert_eq!(a.text(), "あいう\nかきく");
+    // 閲覧の検索。
+    a.keys("secondary-f");
+    a.typ("き");
+    assert_eq!(a.read(|v| v.reader.hits.clone()), [1]);
+    a.press("rd-in");
+    a.press("rd-spread-1");
+    assert!(a.read(|v| v.reader.spread && v.reader.zoom_pct == 110));
+    a.press("mode-edit");
+    let p = a.at(0, 1);
+    a.press_at(p);
+    a.typ("x");
+    assert_eq!(a.text(), "あxいう\nかきく");
+}
+
+#[test]
+fn clicks_land_on_the_same_letter_after_zoom_and_spread() {
+    let lines = vec!["あいうえお"; 90].join("\n");
+    let mut a = App::new("zoom", &lines);
+    let hit = |a: &mut App, block: usize| {
+        let want = Pos { block, offset: 3 };
+        let p = a.at(block, 3);
+        a.press_at(p);
+        assert_eq!(a.head(), want);
+    };
+    hit(&mut a, 2);
+    for id in ["zoom-out", "zoom-out", "zoom-in", "zoom-fit"] {
+        a.press(id);
+        hit(&mut a, 3);
+    }
+    a.press("tb-page");
+    a.press("spread-1");
+    assert!(a.read(|v| v.spread));
+    hit(&mut a, 3);
+    a.press("tb-page");
+    let second = a.read(|v| {
+        let o = v.open.as_ref().unwrap();
+        (0..90)
+            .find(|&b| o.view.page_of_block(b) == Some(1))
+            .unwrap()
+    });
+    a.press("zoom-out");
+    let (left, right) = a.read(|v| (v.page_bounds.borrow()[0], v.page_bounds.borrow()[1]));
+    assert!(left.origin.y == right.origin.y && left.right() < right.left());
+    hit(&mut a, second + 1);
+    hit(&mut a, 1);
+}
+
+#[test]
+fn composing_then_confirming_in_the_body_and_in_a_cell() {
+    let mut a = App::new("ime", "あい\n次");
+    let p = a.at(0, 1);
+    a.press_at(p);
+    a.keys("secondary-b");
+    a.compose(&["k", "か", "かん"]);
+    // 変換中の Enter・矢印は IME の物。
+    a.keys("left");
+    assert_eq!(a.text(), "あかんい\n次");
+    a.confirm("漢");
+    assert_eq!(a.text(), "あ漢い\n次");
+    assert!(a.para(0).runs.iter().any(|r| r.text == "漢" && r.bold));
+    a.keys("secondary-z");
+    assert_eq!(
+        (a.text().as_str(), a.head()),
+        (
+            "あい\n次",
+            Pos {
+                block: 0,
+                offset: 1
+            }
+        )
+    );
+    a.press("tb-insert");
+    a.press("in-0");
+    a.compose(&["せ", "せる"]);
+    a.confirm("セル");
+    a.keys("enter");
+    a.typ("2");
+    assert_eq!(a.cell_text(0, 0), "セル/2");
+}
+
+#[test]
+fn save_with_the_keys_then_open_again() {
+    let mut a = App::new("save", "あいう\nかきく");
+    let p = a.at(0, 3);
+    a.press_at(p);
+    a.keys("enter");
+    a.keys("secondary-u");
+    a.typ("new");
+    a.keys("secondary-s");
+    assert!(a.read(|v| {
+        let o = v.open.as_ref().unwrap();
+        !o.save.dirty(o.input.rev) && o.message.is_none()
+    }));
+    let App { win, desk } = a;
+    drop(win);
+    let a = App::on(desk);
+    assert_eq!(a.text(), "あいう\nnew\nかきく");
+    assert!(a.para(1).runs.iter().all(|r| r.underline));
+}
+
 #[test]
 fn a_toolbar_button_works_in_one_press_while_a_menu_is_open() {
     let mut a = App::new("menu-bar", "あ");
@@ -82,4 +616,41 @@ fn a_toolbar_button_works_in_one_press_while_a_menu_is_open() {
     assert!(a.shown("in-0"));
     a.press("tb-page");
     assert!(a.read(|v| v.menu.is_none() && v.side == Some(SideTab::Page)));
+}
+
+#[test]
+fn export_menu_writes_copies_and_images_come_in_through_the_file_picker() {
+    let mut a = App::new("export", "あいう\nかきく");
+    let doc = a.desk.path.clone();
+    for (row, ext, head) in [
+        ("ex-0", "pdf", "%PDF".as_bytes()),
+        ("ex-1", "docx", b"PK"),
+        ("ex-2", "md", "あいう".as_bytes()),
+        ("ex-3", "txt", "あいう".as_bytes()),
+    ] {
+        let to = doc.with_extension(format!("copy.{ext}"));
+        a.press("tb-export");
+        a.press(row);
+        assert!(a.cx.did_prompt_for_new_path(), "{ext}");
+        a.cx.simulate_new_path_selection(|_| Some(to.clone()));
+        a.settle();
+        // Markdown で消える書式（ページの設定）は、先に聞く。
+        if ext == "md" {
+            assert!(!to.exists());
+            a.press("dlg-ok");
+        }
+        let bytes = std::fs::read(&to).unwrap();
+        std::fs::remove_file(&to).unwrap();
+        assert!(bytes.starts_with(head), "{ext}");
+        assert_eq!(a.read(|v| v.open.as_ref().unwrap().message.clone()), None);
+    }
+    // やめたら何もしない。
+    let rev = a.input(|t| t.rev);
+    a.press("tb-insert");
+    a.press("in-1");
+    assert!(a.cx.did_prompt_for_paths());
+    a.cx.simulate_path_prompt_response(|_| None);
+    a.settle();
+    assert_eq!(a.input(|t| t.rev), rev);
+    assert!(a.read(|v| v.open.as_ref().unwrap().save.path() == Some(doc.as_path())));
 }
