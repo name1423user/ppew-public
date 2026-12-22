@@ -1475,6 +1475,8 @@ fn chart_outline(b: &Book, l: Layout) -> Option<gpui::Div> {
     Some(
         div()
             .absolute()
+            .top_0()
+            .left_0()
             .size_full()
             .child(
                 at(r)
@@ -2168,7 +2170,11 @@ impl SheetsApp {
         }
         Some(
             div()
+                .debug_selector(|| "chart-layer".into())
+                // 左上を指定しないと、表の後ろ（画面の外）から始まる位置に置かれる。
                 .absolute()
+                .top_0()
+                .left_0()
                 .size_full()
                 .child(
                     canvas(

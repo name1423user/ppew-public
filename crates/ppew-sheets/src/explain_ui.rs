@@ -654,7 +654,8 @@ impl SheetsApp {
             used = used.child(if c.hidden {
                 link_row(div().id(id), &c.name, "非表示のシート").into_any_element()
             } else {
-                link_row(button(id), &c.name, "")
+                // 値の欄は空白（"" だと空のセルの「（空）」が出る）。
+                link_row(button(id), &c.name, " ")
                     .hover(|s| s.bg(theme::HOVER))
                     .on_click(cx.listener(move |v, _, w, cx| {
                         v.grid_op(|b, vp| b.explain_chart(sheet, index, vp), w, cx)

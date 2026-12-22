@@ -53,6 +53,9 @@ fn toolbar_fits_1280_also_with_chart_tools() {
         );
     });
     assert!(w.shown("tb-chart-delete"), "グラフを作ると道具が出る");
+    // グラフの層は表の左上から始まる（ずれると画面の外に描いて何も見えない）。
+    let top = w.find("chart-layer").unwrap().top();
+    assert_eq!(top, px(TITLE_H + TOOLBAR_H + FORMULA_H));
     assert!(right(&mut w) <= px(1280.0), "{:?}", right(&mut w));
 }
 
