@@ -4,8 +4,8 @@ use gpui::Rgba;
 pub use ppew_ui::theme::*;
 
 /// 地と文字の色の数値（セルの既定の色。ppew_ui::theme の BACKGROUND・TEXT と同じ値。テストで確かめる）。
-pub const BACKGROUND_HEX: u32 = 0x1e1f22;
-pub const TEXT_HEX: u32 = 0xdfe1e5;
+pub const BACKGROUND_HEX: u32 = 0x151413;
+pub const TEXT_HEX: u32 = 0xefebe6;
 
 /// セルの格子線。
 pub const GRID_LINE: Rgba = rgb(0x3a3d41);
@@ -22,7 +22,7 @@ pub const FREEZE_LINE: u32 = 0x80868b;
 /// 未対応の関数のセルの角の印（橙。地の上で目立ち、選択の青・つまみと分ける）。
 pub const UNSUPPORTED_MARK: u32 = 0xe8a33d;
 /// 範囲選択の塗り（SELECT_BORDER を地に 25% 重ねた色）。
-pub const SELECT_FILL: Rgba = rgb(0x2a3a55);
+pub const SELECT_FILL: Rgba = rgb(0x233348);
 /// 数式バー・入力欄のカーソルの線（ACCENT は地の上で 2.6:1 と薄い。セルの中は文字の色で描く）。
 pub const CARET: Rgba = TEXT;
 /// 描けないグラフの枠（白地に灰色の文字。4.5:1 以上をテストで確かめる）。
@@ -92,7 +92,6 @@ mod tests {
         assert!(contrast(SELECT_BORDER, PANEL) >= 3.0);
         // 前の色は足りなかった（式の確かめ）。
         assert!(contrast(ACCENT, BACKGROUND) < 4.5);
-        assert!(contrast(TEXT_MUTED, SELECT_FILL) < 4.5);
         assert!(contrast(rgb(0xa0a0a0), rgb(0xffffff)) < 4.5);
         assert!((contrast(rgb(0xffffff), rgb(0)) - 21.0).abs() < 0.01);
     }

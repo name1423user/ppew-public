@@ -1,120 +1,29 @@
 //! 試作: モックアップの Writer の編集画面を GPUI で描く（見本の文字だけ。ファイルは読まない）。
 use gpui::{
     App, Bounds, BoxShadow, Context, Div, FontWeight, Hsla, StyledText, TextRun, Window,
-    WindowBounds, WindowOptions, div, font, point, prelude::*, px, rgb, rgba, size, svg,
+    WindowBounds, WindowOptions, div, font, prelude::*, px, rgb, rgba, size,
 };
+use ppew_ui::icon;
+use ppew_ui::shell::{self, spacer, text};
+use ppew_ui::side;
+use ppew_ui::theme::{self, WRITER};
 
-const DESK: u32 = 0x151413;
-const PANEL: u32 = 0x1f1d1c;
-const HOVER: u32 = 0x363330;
-const LINE: u32 = 0x35322f;
-const TEXT: u32 = 0xefebe6;
-const MUTE: u32 = 0xaaa39b;
-const WARN: u32 = 0xe9c558;
-const AC: u32 = 0x86b2f5;
-const TINT: u32 = 0x25324a;
 const INK: u32 = 0x1d1d1f;
 const HEAD: u32 = 0x24456f;
 const SERIF: &str = "Hiragino Mincho ProN";
 
-fn icon(d: &str, s: f32, c: u32) -> gpui::Svg {
-    let x = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="{d}"/></svg>"##
-    );
-    svg()
-        .data(x.as_bytes())
-        .size(px(s))
-        .flex_none()
-        .text_color(rgb(c))
-}
-fn layer(body: &str, c: u32, a: f32) -> gpui::Svg {
-    let x = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" fill="none">{body}</svg>"##
-    );
-    let mut h: Hsla = rgb(c).into();
-    h.a = a;
-    svg()
-        .data(x.as_bytes())
-        .absolute()
-        .top_0()
-        .left_0()
-        .size(px(18.))
-        .text_color(h)
-}
 fn row() -> Div {
     div().flex().items_center()
 }
 fn t(s: &'static str, z: f32, c: u32) -> Div {
-    div()
-        .text_size(px(z))
-        .text_color(rgb(c))
-        .whitespace_nowrap()
-        .child(s)
+    text(s, z, rgb(c))
 }
-fn sep() -> Div {
-    div()
-        .w(px(1.))
-        .h(px(20.))
-        .mx(px(5.))
-        .flex_none()
-        .bg(rgb(LINE))
+/// 道具バーのアイコンだけのボタン。
+fn ib(id: &'static str, d: &'static str, name: &'static str) -> gpui::Stateful<Div> {
+    shell::icon_button(id, d, name, false, WRITER)
 }
-fn tool(id: &'static str, d: &str, label: &'static str, on: bool) -> gpui::Stateful<Div> {
-    let c = if on { AC } else { TEXT };
-    row()
-        .id(id)
-        .h(px(30.))
-        .gap(px(6.))
-        .px(px(if label.is_empty() { 7. } else { 9. }))
-        .rounded(px(5.))
-        .when(on, |s| s.bg(rgb(TINT)))
-        .hover(|s| s.bg(rgb(HOVER)))
-        .child(icon(d, 16., c))
-        .when(!label.is_empty(), |s| s.child(t(label, 12., c)))
-}
-fn field() -> Div {
-    row()
-        .h(px(28.))
-        .px(px(8.))
-        .gap(px(4.))
-        .rounded(px(5.))
-        .border_1()
-        .border_color(rgb(LINE))
-        .bg(rgb(DESK))
-}
-fn num(l: &'static str, v: &'static str, u: &'static str) -> Div {
-    field()
-        .flex_1()
-        .child(t(l, 11., MUTE))
-        .child(div().flex_1())
-        .child(t(v, 12., TEXT))
-        .child(t(u, 11., MUTE))
-}
-fn drop(s: &'static str) -> Div {
-    field()
-        .flex_1()
-        .justify_between()
-        .child(t(s, 12., TEXT))
-        .child(icon("M4.5 6.5L8 10l3.5-3.5", 12., MUTE))
-}
-fn prop(l: &'static str, body: Div) -> Div {
-    row()
-        .min_h(px(28.))
-        .gap(px(8.))
-        .child(t(l, 12., MUTE).w(px(64.)).flex_none())
-        .child(body.flex_1())
-}
-fn sec(title: &'static str) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(10.))
-        .pt(px(14.))
-        .pb(px(16.))
-        .px(px(16.))
-        .border_b_1()
-        .border_color(rgb(LINE))
-        .child(t(title, 12., TEXT).font_weight(FontWeight::BOLD))
+fn tool(id: &'static str, d: &'static str, label: &'static str, on: bool) -> gpui::Stateful<Div> {
+    shell::tool(id, d, label, on, WRITER)
 }
 /// 紙の中の文字（位置はモックアップの実測）。
 fn at(x: f32, y: f32) -> Div {
@@ -160,7 +69,7 @@ fn card(
     who: &'static str,
     when: &'static str,
     kind: &'static str,
-    kc: u32,
+    kc: gpui::Rgba,
     body: &'static str,
 ) -> Div {
     div()
@@ -171,15 +80,15 @@ fn card(
         .p(px(10.))
         .rounded(px(6.))
         .border_1()
-        .border_color(rgb(LINE))
-        .bg(rgb(PANEL))
+        .border_color(theme::BORDER)
+        .bg(theme::PANEL)
         .child(
             row()
                 .gap(px(8.))
-                .child(t(who, 12., TEXT).font_weight(FontWeight::BOLD))
-                .child(t(when, 11., MUTE)),
+                .child(text(who, 12., theme::TEXT).font_weight(FontWeight::BOLD))
+                .child(text(when, 11., theme::TEXT_MUTED)),
         )
-        .child(t(kind, 11., kc).mt(px(2.)))
+        .child(text(kind, 11., kc).mt(px(2.)))
         .child(
             div()
                 .mt(px(2.))
@@ -192,54 +101,59 @@ fn card(
 struct Root;
 impl Render for Root {
     fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let title = row().flex_none().h(px(38.)).pl(px(86.)).pr(px(10.)).gap(px(12.)).bg(rgb(PANEL))
-            .child(row().gap(px(8.))
-                .child(div().relative().size(px(18.)).flex_none()
-                    .child(layer(r##"<path d="M5 2h16l6 6v22H5z" fill="#000"/>"##, AC, 1.))
-                    .child(layer(r##"<path d="M21 2v6h6z" fill="#000"/>"##, 0x171311, 0.38))
-                    .child(layer(r##"<path d="M10 13h12M10 18.5h12M10 24h7" stroke="#000" stroke-width="2.6"/>"##, 0x171311, 1.)))
-                .child(t("開館準備報告書.docx", 13., TEXT).font_weight(FontWeight::MEDIUM)))
-            .child(row().gap(px(5.)).child(icon("M3 8.5L6.5 12L13 4.5", 12., MUTE)).child(t("保存済み", 12., MUTE)))
-            .child(div().flex_1())
-            .child(row().child(tool("undo", "M5.5 3L2.5 6l3 3M2.5 6H10a3.5 3.5 0 0 1 0 7H6", "", false))
-                .child(tool("redo", "M10.5 3l3 3l-3 3M13.5 6H6a3.5 3.5 0 0 0 0 7h4", "", false)))
-            .child(row().h(px(26.)).p(px(2.)).rounded(px(6.)).bg(rgb(DESK))
-                .child(row().h(px(22.)).px(px(10.)).gap(px(5.)).rounded(px(4.)).bg(rgb(HOVER)).child(icon("M3 13l.6-2.8L11 2.8l2.2 2.2l-7.4 7.4zM9.6 4.2l2.2 2.2", 13., TEXT)).child(t("編集", 12., TEXT)))
-                .child(row().h(px(22.)).px(px(10.)).gap(px(5.)).child(icon("M1.5 8S4 3.5 8 3.5S14.5 8 14.5 8S12 12.5 8 12.5S1.5 8 1.5 8zM10 8a2 2 0 1 1-4 0a2 2 0 0 1 4 0z", 13., MUTE)).child(t("閲覧", 12., MUTE))));
+        let title = shell::title_bar(&icon::WRITER_MARK, "開館準備報告書.docx")
+            .child(shell::save_state(icon::CHECK, "保存済み", false))
+            .child(spacer())
+            .child(
+                row()
+                    .child(ib("undo", icon::UNDO, "元に戻す（⌘Z）"))
+                    .child(ib("redo", icon::REDO, "やり直す（⇧⌘Z）")),
+            )
+            .child(
+                shell::mode_switch()
+                    .child(shell::mode("edit", icon::PEN, "編集", true, WRITER))
+                    .child(shell::mode("read", icon::EYE, "閲覧", false, WRITER)),
+            );
 
-        let tools = row().flex_none().h(px(47.)).px(px(10.)).gap(px(2.)).bg(rgb(PANEL)).border_b_1().border_color(rgb(LINE))
-            .child(field().w(px(112.)).h(px(30.)).flex_none().px(px(10.)).justify_between().child(t("標準", 12., TEXT)).child(icon("M4.5 6.5L8 10l3.5-3.5", 12., MUTE)))
-            .child(tool("b", "M5 3h3.7a2.4 2.4 0 0 1 0 4.8H5zM5 7.8h4.3a2.6 2.6 0 0 1 0 5.2H5z", "", false).ml(px(4.)))
-            .child(tool("i", "M7 3h5M4 13h5M9.7 3L6.3 13", "", false))
-            .child(tool("u", "M4.5 2.5V7a3.5 3.5 0 0 0 7 0V2.5M3.5 13.5h9", "", false))
-            .child(tool("s", "M2.5 8h11M11 4.7C10.6 3.5 9.5 3 8 3C6.3 3 5 3.8 5 5.2C5 6.5 6 7.2 8 8c2 .7 3.2 1.4 3.2 2.8C11.2 12.2 9.8 13 8 13s-3-.6-3.3-2", "", false))
-            .child(tool("f", "M7.5 2L2.5 7l5 5l5-5zM2.5 7h10M14 10.5c-.8 1.1-1.2 1.7-1.2 2.2a1.2 1.2 0 0 0 2.4 0c0-.5-.4-1.1-1.2-2.2z", "", false))
-            .child(sep())
-            .child(tool("bl", "M6 4h8M6 8h8M6 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01", "", false))
-            .child(tool("nl", "M6.5 4h7.5M6.5 8h7.5M6.5 12h7.5M2 3l1-.6V6M2 9.8h1.8L2 12.2h2", "", false))
-            .child(tool("al", "M2 3.5h12M2 6.5h8M2 9.5h12M2 12.5h6", "", false))
-            .child(sep())
-            .child(tool("tb", "M2 3h12v10H2zM2 6.4h12M2 9.7h12M6.5 3v10", "表", false))
-            .child(tool("im", "M2 3h12v10H2zM2 11l3.5-3.5L9 11l2-2l3 3M10.7 5.8a.9.9 0 1 0 .01 0", "画像", false))
-            .child(tool("fn", "M2 3h12M2 6h7M12 6v5M12 6l1.5 0M2 9h7M2 12h5", "脚注", false))
-            .child(tool("tc", "M2 3.5h7M2 8h7M2 12.5h7M12 3.5h2M12 8h2M12 12.5h2", "目次", false))
-            .child(sep())
-            .child(tool("tr", "M3 3.2V6h2.8M3.2 6A5.5 5.5 0 1 1 2.5 8.5M8 5v3.3l2.3 1.4", "変更履歴", true))
-            .child(tool("cm", "M2 3h12v8H7.5L4.5 13.5V11H2z", "コメント", false))
-            .child(div().flex_1())
-            .child(field().w(px(208.)).h(px(30.)).mx(px(6.)).pl(px(10.)).gap(px(8.)).child(icon("M11.5 7a4.5 4.5 0 1 1-9 0a4.5 4.5 0 0 1 9 0zM10.4 10.4L14 14", 14., MUTE)).child(t("機能を検索", 12., MUTE).flex_1()).child(t("⌘K", 11., MUTE)))
-            .child(tool("pdf", "M9 2H4v12h8V5zM9 2v3h3M8 7.5v4M6.3 10L8 11.7L9.7 10", "PDF", false));
+        let tools = shell::tool_bar()
+            .child(
+                side::drop("style-tool", "標準", WRITER)
+                    .w(px(112.))
+                    .h(px(30.))
+                    .flex_none()
+                    .px(px(9.)),
+            )
+            .child(ib("b", icon::BOLD, "太字").ml(px(4.)))
+            .child(ib("i", icon::ITALIC, "斜体"))
+            .child(ib("u", icon::UNDERLINE, "下線"))
+            .child(ib("s", icon::STRIKE, "打ち消し線"))
+            .child(ib("f", icon::FILL, "塗りの色"))
+            .child(shell::sep())
+            .child(ib("bl", icon::BULLETS, "箇条書き"))
+            .child(ib("nl", icon::NUMBERS, "番号付き"))
+            .child(ib("al", icon::ALIGN_LEFT, "そろえ"))
+            .child(shell::sep())
+            .child(tool("tb", icon::TABLE, "表", false))
+            .child(tool("im", icon::IMAGE, "画像", false))
+            .child(tool("fn", icon::NOTE, "脚注", false))
+            .child(tool("tc", icon::TOC, "目次", false))
+            .child(shell::sep())
+            .child(tool("tr", icon::HISTORY, "変更履歴", true))
+            .child(tool("cm", icon::COMMENT, "コメント", false))
+            .child(spacer())
+            .child(shell::search_box("search", WRITER))
+            .child(tool("pdf", icon::PDF, "PDF", false));
 
         let nav = div()
             .flex_none()
             .w(px(217.))
             .p(px(8.))
             .pt(px(12.))
-            .bg(rgb(PANEL))
+            .bg(theme::PANEL)
             .border_r_1()
-            .border_color(rgb(LINE))
+            .border_color(theme::BORDER)
             .child(
-                t("見出し", 12., MUTE)
+                text("見出し", 12., theme::TEXT_MUTED)
                     .px(px(8.))
                     .mb(px(8.))
                     .font_weight(FontWeight::MEDIUM),
@@ -266,10 +180,10 @@ impl Render for Root {
                         .h(px(30.))
                         .pl(px(if k == 0 { 8. } else { 22. }))
                         .rounded(px(5.))
-                        .hover(|s| s.bg(rgb(HOVER)))
-                        .when(k == 2, |s| s.bg(rgb(TINT)))
+                        .hover(|s| s.bg(theme::HOVER))
+                        .when(k == 2, |s| s.bg(WRITER.tint))
                         .child(
-                            t(s, 12., if k == 2 { AC } else { TEXT })
+                            text(s, 12., if k == 2 { WRITER.accent } else { theme::TEXT })
                                 .when(k == 0, |s| s.font_weight(FontWeight::BOLD)),
                         )
                 }),
@@ -350,7 +264,7 @@ impl Render for Root {
                         "確認担当",
                         "12月21日 10:12",
                         "文字の変更",
-                        AC,
+                        WRITER.accent,
                         "約370万円 → 372.9万円",
                     ))
                     .child(card(
@@ -358,7 +272,7 @@ impl Render for Root {
                         "確認担当",
                         "12月21日 10:15",
                         "コメント",
-                        WARN,
+                        theme::WARN,
                         "いちばん割合が高い家具（97.5%）にも触れてはどうでしょう。",
                     ))
                     .child(card(
@@ -366,7 +280,7 @@ impl Render for Root {
                         "るりあ",
                         "12月21日 15:40",
                         "文字の追加",
-                        AC,
+                        WRITER.accent,
                         "このうち30万円を図書の追加に、残りを棚と床の修理にあてます。",
                     ))
                     .child(card(
@@ -374,62 +288,117 @@ impl Render for Root {
                         "るりあ",
                         "12月21日 15:41",
                         "文字の削除",
-                        AC,
+                        WRITER.accent,
                         "使いみちは未定です。",
                     )),
             );
 
-        let side = div().flex_none().w(px(273.)).bg(rgb(PANEL)).border_l_1().border_color(rgb(LINE))
-            .child(row().h(px(41.)).pl(px(10.)).pr(px(10.)).border_b_1().border_color(rgb(LINE))
-                .child(row().h_full().px(px(8.)).border_b_2().border_color(rgb(AC)).child(t("文字と段落", 12., TEXT).font_weight(FontWeight::BOLD)))
-                .child(t("ページ設定", 12., MUTE).px(px(8.))).child(div().flex_1())
-                .child(icon("M2 3h12v10H2zM10 3v10", 16., TEXT)))
-            .child(sec("スタイル").child(row().child(drop("標準"))))
-            .child(sec("文字")
-                .child(prop("書体", row().child(drop("Noto Serif JP"))))
-                .child(prop("大きさ", row().gap(px(2.)).child(num("", "11", "pt").flex_none().w(px(78.)))
-                    .child(tool("b2", "M5 3h3.7a2.4 2.4 0 0 1 0 4.8H5zM5 7.8h4.3a2.6 2.6 0 0 1 0 5.2H5z", "", false).ml(px(4.)))
-                    .child(tool("i2", "M7 3h5M4 13h5M9.7 3L6.3 13", "", false))
-                    .child(tool("u2", "M4.5 2.5V7a3.5 3.5 0 0 0 7 0V2.5M3.5 13.5h9", "", false))))
-                .child(prop("色", row().gap(px(5.)).children([0x1d1d1f, 0x24456f, 0xb3372c, 0x2d6b48, 0x8a5b00, 0x5b6470].map(|c| div().size(px(20.)).rounded(px(4.)).border_1().border_color(rgb(0x77706a)).bg(rgb(c)))))))
-            .child(sec("段落")
-                .child(prop("そろえ", row().children([("M2 3.5h12M2 6.5h8M2 9.5h12M2 12.5h6", false), ("M2 3.5h12M4 6.5h8M2 9.5h12M5 12.5h6", false), ("M2 3.5h12M6 6.5h8M2 9.5h12M8 12.5h6", false), ("M2 3.5h12M2 6.5h12M2 9.5h12M2 12.5h12", true)]
-                    .map(|(d, on)| row().size(px(28.)).justify_center().rounded(px(5.)).when(on, |s| s.bg(rgb(TINT))).child(icon(d, 16., if on { AC } else { TEXT }))))))
-                .child(prop("行間", row().child(num("", "1.9", "倍"))))
-                .child(prop("前後", row().gap(px(6.)).child(num("前", "0", "pt")).child(num("後", "8", "pt"))))
-                .child(prop("字下げ", row().gap(px(6.)).child(num("左", "0", "字")).child(num("1行目", "0", "字")))));
+        let swatches = [
+            (0x1d1d1f, "黒"),
+            (0x24456f, "紺"),
+            (0xb3372c, "赤"),
+            (0x2d6b48, "緑"),
+            (0x8a5b00, "茶"),
+            (0x5b6470, "灰"),
+        ];
+        let align = [
+            (icon::ALIGN_LEFT, "左そろえ"),
+            (icon::ALIGN_CENTER, "中央そろえ"),
+            (icon::ALIGN_RIGHT, "右そろえ"),
+            (icon::ALIGN_JUSTIFY, "両端そろえ"),
+        ];
+        let size_row = row()
+            .gap(px(2.))
+            .child(
+                side::number("size", "", "11", "pt", WRITER)
+                    .flex_none()
+                    .w(px(78.))
+                    .mr(px(4.)),
+            )
+            .child(ib("b2", icon::BOLD, "太字"))
+            .child(ib("i2", icon::ITALIC, "斜体"))
+            .child(ib("u2", icon::UNDERLINE, "下線"));
+        let side = side::panel()
+            .child(
+                side::tabs()
+                    .child(side::tab("t-text", "文字と段落", true, WRITER))
+                    .child(side::tab("t-page", "ページ設定", false, WRITER))
+                    .child(spacer())
+                    .child(ib("panel", icon::PANEL_RIGHT, "右の欄を閉じる")),
+            )
+            .child(
+                side::section("スタイル").child(row().child(side::drop("style", "標準", WRITER))),
+            )
+            .child(
+                side::section("文字")
+                    .child(side::row(
+                        "書体",
+                        side::drop("font", "Noto Serif JP", WRITER),
+                    ))
+                    .child(side::row("大きさ", size_row))
+                    .child(side::row(
+                        "色",
+                        row()
+                            .gap(px(5.))
+                            .children(swatches.into_iter().enumerate().map(|(i, (c, name))| {
+                                side::swatch(("color", i), rgb(c), name, false, WRITER)
+                            })),
+                    )),
+            )
+            .child(
+                side::section("段落")
+                    .child(side::row(
+                        "そろえ",
+                        row().children(align.into_iter().enumerate().map(|(i, (d, name))| {
+                            shell::icon_button(("align", i), d, name, i == 3, WRITER).size(px(28.))
+                        })),
+                    ))
+                    .child(side::row(
+                        "行間",
+                        side::number("line", "", "1.9", "倍", WRITER),
+                    ))
+                    .child(side::row(
+                        "前後",
+                        row()
+                            .flex_1()
+                            .gap(px(6.))
+                            .child(side::number("before", "前", "0", "pt", WRITER))
+                            .child(side::number("after", "後", "8", "pt", WRITER)),
+                    ))
+                    .child(side::row(
+                        "字下げ",
+                        row()
+                            .flex_1()
+                            .gap(px(6.))
+                            .child(side::number("indent", "左", "0", "字", WRITER))
+                            .child(side::number("first", "1行目", "0", "字", WRITER)),
+                    )),
+            );
 
-        let foot = row()
-            .flex_none()
-            .h(px(29.))
-            .pl(px(16.))
-            .pr(px(12.))
-            .gap(px(16.))
-            .bg(rgb(PANEL))
-            .border_t_1()
-            .border_color(rgb(LINE))
-            .child(t("3 / 5ページ", 12., MUTE))
-            .child(t("1,222文字", 12., MUTE))
+        let foot = shell::status_bar()
+            .child("3 / 5ページ")
+            .child("1,222文字")
             .child(
                 row()
                     .gap(px(6.))
-                    .child(div().size(px(7.)).rounded_full().bg(rgb(AC)))
-                    .child(t("変更を記録中", 12., TEXT)),
+                    .child(div().size(px(7.)).rounded_full().bg(WRITER.accent))
+                    .child(text("変更を記録中", 12., theme::TEXT)),
             )
-            .child(div().flex_1())
-            .child(icon("M3 8h10", 12., TEXT))
-            .child(t("86%", 12., MUTE))
-            .child(icon("M8 3v10M3 8h10", 12., TEXT));
+            .child(spacer())
+            .child(
+                row()
+                    .gap(px(2.))
+                    .child(shell::zoom_button("zoom-out", icon::MINUS, "縮小", WRITER))
+                    .child(
+                        text("86%", 12., theme::TEXT_MUTED)
+                            .w(px(40.))
+                            .flex()
+                            .justify_center(),
+                    )
+                    .child(shell::zoom_button("zoom-in", icon::PLUS, "拡大", WRITER)),
+            );
 
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(DESK))
-            .text_color(rgb(TEXT))
-            .font_family("Hiragino Sans")
-            .text_size(px(13.))
-            .line_height(px(18.))
+        shell::root()
             .child(title)
             .child(tools)
             .child(
@@ -451,11 +420,7 @@ fn main() {
         let r = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(gpui::TitlebarOptions {
-                    title: Some("PPEW UI 試作".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(14.), px(12.))),
-                }),
+                titlebar: Some(shell::titlebar_options("PPEW UI 試作")),
                 ..Default::default()
             },
             |_, cx| cx.new(|_| Root),
