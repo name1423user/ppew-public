@@ -156,6 +156,20 @@ pub(super) fn ppr_inner(
             flag(pfx, "widowControl", new_p.widow_control),
         ),
         (
+            &["jc"],
+            old_p.align != new_p.align,
+            new_p.align.map_or(String::new(), |a| {
+                let v = match a {
+                    Align::Left => "left",
+                    Align::Center => "center",
+                    Align::Right => "right",
+                    Align::Justify => "both",
+                    Align::Distribute => "distribute",
+                };
+                format!("<{pfx}jc {pfx}val=\"{v}\"/>")
+            }),
+        ),
+        (
             &["numPr"],
             old_n != new_n,
             new_n.map_or(String::new(), |r| {
@@ -206,22 +220,28 @@ pub(super) fn rpr_inner(
     n: (Option<bool>, Option<bool>, Option<u32>),
 ) -> Vec<u8> {
     let none = (None, None);
-    rpr_inner_run(xml, pfx, old, (o, none), (n, none))
+    let fx = Effects::default();
+    rpr_inner_run(xml, pfx, old, (o, none, fx), (n, none, fx))
 }
+
+/// 下線・取り消し線・上付き/下付き。
+type Effects = (bool, bool, Option<VertAlign>);
 
 /// フォント名と文字色（`RRGGBB`）。
 type FontColor<'a> = (Option<&'a str>, Option<&'a str>);
 /// 太字・斜体・サイズ。
 type BoldItalicSize = (Option<bool>, Option<bool>, Option<u32>);
 
-/// `rpr_inner` に、フォント名と文字色を足したもの。
+/// `rpr_inner` に、フォント名・文字色・下線などを足したもの。
 pub(super) fn rpr_inner_run(
     xml: &[u8],
     pfx: &str,
     old: Option<&Raw>,
-    (o, of): (BoldItalicSize, FontColor),
-    (n, nf): (BoldItalicSize, FontColor),
+    (o, of, oe): (BoldItalicSize, FontColor, Effects),
+    (n, nf, ne): (BoldItalicSize, FontColor, Effects),
 ) -> Vec<u8> {
+    // 外すときは、元に指定があった場合だけ「なし」を書く（無ければ何も足さない）
+    let had = |name: &str| old.is_some_and(|p| p.kid(name).is_some());
     let groups: Vec<(&[&str], bool, String)> = vec![
         (
             &["rFonts"],
@@ -235,6 +255,34 @@ pub(super) fn rpr_inner_run(
         ),
         (&["b"], o.0 != n.0, flag(pfx, "b", n.0)),
         (&["i"], o.1 != n.1, flag(pfx, "i", n.1)),
+        (
+            &["strike", "dstrike"],
+            oe.1 != ne.1,
+            flag(
+                pfx,
+                "strike",
+                (ne.1 || had("strike") || had("dstrike")).then_some(ne.1),
+            ),
+        ),
+        (
+            &["u"],
+            oe.0 != ne.0,
+            (ne.0 || had("u")).then_some(ne.0).map_or(String::new(), |on| {
+                let v = if on { "single" } else { "none" };
+                format!("<{pfx}u {pfx}val=\"{v}\"/>")
+            }),
+        ),
+        (
+            &["vertAlign"],
+            oe.2 != ne.2,
+            ne.2.map_or(String::new(), |v| {
+                let v = match v {
+                    VertAlign::Superscript => "superscript",
+                    VertAlign::Subscript => "subscript",
+                };
+                format!("<{pfx}vertAlign {pfx}val=\"{v}\"/>")
+            }),
+        ),
         (
             &["color"],
             of.1 != nf.1,
@@ -297,8 +345,12 @@ fn run_xml(
         (o.size, o.font.as_deref(), o.color.as_deref())
     });
     let (nsz, nfont, ncol) = (r.size, r.font.as_deref(), r.color.as_deref());
+    let oe = orig.map_or_else(Effects::default, |(o, _)| {
+        (o.underline, o.strike, o.vert_align)
+    });
+    let ne = (r.underline, r.strike, r.vert_align);
     let rpr = match old_rpr {
-        Some(p) if (ob, oi, osz, ofont, ocol) == (nb, ni, nsz, nfont, ncol) => {
+        Some(p) if (ob, oi, osz, ofont, ocol, oe) == (nb, ni, nsz, nfont, ncol, ne) => {
             xml[p.start..p.end].to_vec()
         }
         _ => wrap(
@@ -308,8 +360,8 @@ fn run_xml(
                 xml,
                 pfx,
                 old_rpr,
-                ((ob, oi, osz), (ofont, ocol)),
-                ((nb, ni, nsz), (nfont, ncol)),
+                ((ob, oi, osz), (ofont, ocol), oe),
+                ((nb, ni, nsz), (nfont, ncol), ne),
             ),
         ),
     };
