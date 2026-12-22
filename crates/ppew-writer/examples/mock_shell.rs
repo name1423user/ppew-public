@@ -40,11 +40,33 @@ const EXPORTS: [(&str, &str, bool); 7] = [
     ("画像（.png）", "ページごとに1枚", false),
 ];
 
+const STYLES: [(&str, &str); 4] = [
+    ("標準", "ふつうの文"),
+    ("見出し 1", "章の題"),
+    ("見出し 2", "節の題"),
+    ("引用", "ほかから引いた文"),
+];
+const FONTS: [(&str, &str); 3] = [
+    ("ヒラギノ明朝", SERIF),
+    ("ヒラギノ角ゴ", "Hiragino Sans"),
+    ("丸ゴシック", "Hiragino Maru Gothic ProN"),
+];
+const COLORS: [(u32, &str); 6] = [
+    (INK, "黒"),
+    (HEAD, "紺"),
+    (0xb3372c, "赤"),
+    (0x2d6b48, "緑"),
+    (0x8a5b00, "茶"),
+    (0x5b6470, "灰"),
+];
+
 #[derive(Clone, Copy, PartialEq)]
 enum Menu {
     Insert,
     Export,
     Style,
+    Font,
+    Color,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Side {
@@ -74,6 +96,10 @@ struct Root {
     side: Option<Side>,
     menu: Option<Menu>,
     card: Option<usize>,
+    style: usize,
+    font: usize,
+    color: usize,
+    track: bool,
     pt: u32,
     paper: usize,
     landscape: bool,
@@ -88,15 +114,15 @@ fn ib(id: &'static str, d: &'static str, name: &'static str, on: bool) -> Statef
     shell::icon_button(id, d, name, on, WRITER)
 }
 /// 色・打ち消し・下線・地の色が混ざる文。
-fn rich(parts: &[(&str, u8)]) -> StyledText {
+fn rich(face: &'static str, ink: u32, parts: &[(&str, u8)]) -> StyledText {
     let mut s = String::new();
     let mut runs = vec![];
     for (p, k) in parts {
         s.push_str(p);
-        let c: Hsla = rgb([INK, 0xb3372c, 0x1d5bb8, INK][*k as usize]).into();
+        let c: Hsla = rgb([ink, 0xb3372c, 0x1d5bb8, ink][*k as usize]).into();
         runs.push(TextRun {
             len: p.len(),
-            font: font(SERIF),
+            font: font(face),
             color: c,
             background_color: (*k == 3).then(|| rgb(0xfff0c9).into()),
             underline: (*k == 2).then(|| gpui::UnderlineStyle {
@@ -112,13 +138,16 @@ fn rich(parts: &[(&str, u8)]) -> StyledText {
     }
     StyledText::new(s).with_runs(runs)
 }
-fn para(z: f32, pt: u32, parts: &[(&str, u8)]) -> Div {
+fn para(z: f32, parts: &[(&str, u8)]) -> Div {
+    para_in(z, 11, SERIF, INK, parts)
+}
+fn para_in(z: f32, pt: u32, face: &'static str, ink: u32, parts: &[(&str, u8)]) -> Div {
     let s = 12.67 * z * pt as f32 / 11.;
     div()
         .relative()
         .text_size(px(s))
         .line_height(px(s * 1.9))
-        .child(rich(parts))
+        .child(rich(face, ink, parts))
 }
 fn heading(z: f32, s: f32, t: &'static str) -> Div {
     text(t, s * z, rgb(HEAD))
@@ -413,9 +442,9 @@ impl Root {
             return page
                 .child(heading(z, 19., "3　建物と設備"))
                 .child(heading(z, 14.3, "3.1　部屋のつくり"))
-                .child(para(z, 11, &[("入口の近くに子どもの本の棚を置き、奥に机と椅子を並べました。窓の側は、海を見ながら座って読める場所にしています。", 0)]))
+                .child(para(z, &[("入口の近くに子どもの本の棚を置き、奥に机と椅子を並べました。窓の側は、海を見ながら座って読める場所にしています。", 0)]))
                 .child(heading(z, 14.3, "3.2　設備"))
-                .child(para(z, 11, &[("照明は明るさを変えられる物に替えました。案内用のタブレットは入口に1台あります。", 0)]));
+                .child(para(z, &[("照明は明るさを変えられる物に替えました。案内用のタブレットは入口に1台あります。", 0)]));
         }
         let cols = [
             "区分|予算|実績|残り|使った割合",
@@ -453,7 +482,7 @@ impl Root {
             .child(self.mark(1, z, tight, cx));
         page.child(heading(z, 19., "2　予算と実績"))
             .child(
-                para(z, self.pt, &[("予算は420万円、実績は", 0), ("約370万円", 1), ("372.9万円", 2), ("でした。使った割合は88.8%で、", 0), ("5つの区分すべてが予算の中に収まりました", 3), ("。区分ごとの金額は表1のとおりです。", 0)])
+                para_in(z, self.pt, FONTS[self.font].1, COLORS[self.color].0, &[("予算は420万円、実績は", 0), ("約370万円", 1), ("372.9万円", 2), ("でした。使った割合は88.8%で、", 0), ("5つの区分すべてが予算の中に収まりました", 3), ("。区分ごとの金額は表1のとおりです。", 0)])
                     .child(self.mark(0, z, tight, cx)),
             )
             .child(
@@ -463,16 +492,16 @@ impl Root {
             )
             .child(table)
             .child(heading(z, 14.3, "2.1　区分ごとの使いみち"))
-            .child(para(z, 11, &[("内装は床の張り替えと壁の塗装に、手すりと段差の工事を足しました。家具は本棚14台、閲覧テーブル4台、椅子16脚が中心です。図書は児童書320冊を含む835冊と、雑誌12誌の定期購読にあてています。", 0)]))
+            .child(para(z, &[("内装は床の張り替えと壁の塗装に、手すりと段差の工事を足しました。家具は本棚14台、閲覧テーブル4台、椅子16脚が中心です。図書は児童書320冊を含む835冊と、雑誌12誌の定期購読にあてています。", 0)]))
             .child(heading(z, 14.3, "2.2　残りの使いみち"))
             .child(
-                para(z, 11, &[("残りは47.1万円です。", 0), ("このうち30万円を図書の追加に、残りを棚と床の修理にあてます。", 2), ("使いみちは未定です。", 1)])
+                para(z, &[("残りは47.1万円です。", 0), ("このうち30万円を図書の追加に、残りを棚と床の修理にあてます。", 2), ("使いみちは未定です。", 1)])
                     .child(self.mark(2, z, tight, cx)),
             )
-            .child(para(z, 11, &[("棚の空きは全体の2割ほどあります。来館した人の希望を聞いてから選ぶため、追加の購入は1月のふり返りの後に始めます。", 0)]))
+            .child(para(z, &[("棚の空きは全体の2割ほどあります。来館した人の希望を聞いてから選ぶため、追加の購入は1月のふり返りの後に始めます。", 0)]))
     }
 
-    fn tools(&self, cx: &mut Context<Self>) -> Div {
+    fn tools(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
         let toggle = |m: Menu| {
             cx.listener(move |s: &mut Self, _: &gpui::ClickEvent, window, cx| {
                 let open = s.menu != Some(m);
@@ -501,12 +530,12 @@ impl Root {
                 cx.notify();
             })
         };
-        let styles = [
-            ("標準", "ふつうの文"),
-            ("見出し 1", "章の題"),
-            ("見出し 2", "節の題"),
-            ("引用", "ほかから引いた文"),
-        ];
+        let set = |f: fn(&mut Self, usize), i: usize| {
+            cx.listener(move |s: &mut Self, _: &gpui::ClickEvent, window, cx| {
+                f(s, i);
+                s.close(window, cx);
+            })
+        };
         shell::tool_bar()
             .child(
                 ib("nav", icon::TOC, "見出しの一覧", self.nav).on_click(cx.listener(
@@ -518,18 +547,40 @@ impl Root {
             )
             .child(shell::sep())
             .child(menu_anchor(
-                side::drop("style", "スタイル：標準", WRITER)
-                    .w(px(136.))
-                    .h(px(30.))
-                    .flex_none()
-                    .tooltip(shell::tip("段落の種類（見出し・ふつうの文など）を選ぶ"))
-                    .on_click(toggle(Menu::Style)),
+                side::drop(
+                    "style",
+                    format!("スタイル：{}", STYLES[self.style].0),
+                    WRITER,
+                )
+                .w(px(148.))
+                .h(px(30.))
+                .flex_none()
+                .tooltip(shell::tip("段落の種類（見出し・ふつうの文など）を選ぶ"))
+                .on_click(toggle(Menu::Style)),
                 (self.menu == Some(Menu::Style)).then(|| {
-                    menu(&self.over, 230., dismiss()).children(
-                        styles.into_iter().enumerate().map(|(i, (a, b))| {
-                            menu_row(("st", i), a, b).on_click(toggle(Menu::Style))
-                        }),
-                    )
+                    menu(&self.over, 230., dismiss()).children(STYLES.into_iter().enumerate().map(
+                        |(i, (a, b))| {
+                            menu_row(("st", i), a, b).on_click(set(|s, i| s.style = i, i))
+                        },
+                    ))
+                }),
+            ))
+            .child(menu_anchor(
+                side::drop("font", FONTS[self.font].0, WRITER)
+                    .w(px(124.))
+                    .h(px(30.))
+                    .ml(px(4.))
+                    .flex_none()
+                    .tooltip(shell::tip("書体"))
+                    .on_click(toggle(Menu::Font)),
+                (self.menu == Some(Menu::Font)).then(|| {
+                    menu(&self.over, 200., dismiss()).children(FONTS.into_iter().enumerate().map(
+                        |(i, (a, face))| {
+                            menu_row(("fo", i), a, "")
+                                .font_family(face)
+                                .on_click(set(|s, i| s.font = i, i))
+                        },
+                    ))
                 }),
             ))
             .child(shell::stepper(
@@ -542,6 +593,31 @@ impl Root {
             .child(ib("b", icon::BOLD, "太字", false))
             .child(ib("i", icon::ITALIC, "斜体", false))
             .child(ib("u", icon::UNDERLINE, "下線", false))
+            .child(menu_anchor(
+                ib("color", icon::FORMAT, "文字の色", false)
+                    .relative()
+                    .child(
+                        // 暗い地でも見えるように、いまの色の線に枠を付ける。
+                        div()
+                            .absolute()
+                            .bottom(px(1.))
+                            .left(px(6.))
+                            .w(px(16.))
+                            .h(px(5.))
+                            .border_1()
+                            .border_color(theme::EDGE)
+                            .bg(rgb(COLORS[self.color].0)),
+                    )
+                    .on_click(toggle(Menu::Color)),
+                (self.menu == Some(Menu::Color)).then(|| {
+                    menu(&self.over, 176., dismiss()).child(row().p(px(4.)).gap(px(6.)).children(
+                        COLORS.into_iter().enumerate().map(|(i, (c, n))| {
+                            side::swatch(("co", i), rgb(c), n, i == self.color, WRITER)
+                                .on_click(set(|s, i| s.color = i, i))
+                        }),
+                    ))
+                }),
+            ))
             .child(ib("bl", icon::BULLETS, "箇条書き", false))
             .child(ib("al", icon::ALIGN_LEFT, "そろえ", false))
             .child(shell::sep())
@@ -571,9 +647,18 @@ impl Root {
                 )
                 .on_click(open_side(Side::Page)),
             )
+            .child(
+                shell::tool("track", icon::HISTORY, "変更を記録", self.track, WRITER).on_click(
+                    cx.listener(|s, _, _, cx| {
+                        s.track = !s.track;
+                        cx.notify();
+                    }),
+                ),
+            )
             .child(spacer())
             .child(
                 shell::search_box("search", WRITER)
+                    .when(narrow, |b| b.w(px(148.)))
                     .on_click(cx.listener(|s, _, window, cx| s.open_palette(window, cx))),
             )
             .child(menu_anchor(
@@ -601,7 +686,7 @@ impl Root {
                 ib(
                     "side",
                     icon::PANEL_RIGHT,
-                    "細かい書式",
+                    "段落の細かい設定",
                     self.side == Some(Side::Text),
                 )
                 .on_click(open_side(Side::Text)),
@@ -611,7 +696,7 @@ impl Root {
     fn side_panel(&self, k: Side, cx: &mut Context<Self>) -> Div {
         let head = side::tabs()
             .child(
-                side::tab("t1", "文字と段落", k == Side::Text, WRITER).on_click(cx.listener(
+                side::tab("t1", "段落", k == Side::Text, WRITER).on_click(cx.listener(
                     |s, _, _, cx| {
                         s.side = Some(Side::Text);
                         cx.notify();
@@ -635,53 +720,28 @@ impl Root {
             );
         let two = |a: Stateful<Div>, b: Stateful<Div>| row().flex_1().gap(px(6.)).child(a).child(b);
         if k == Side::Text {
-            // 道具バーにある物（スタイル・大きさ・太字・そろえ）は、ここに重ねて置かない。
-            let colors = [
-                (0x1d1d1f, "黒"),
-                (0x24456f, "紺"),
-                (0xb3372c, "赤"),
-                (0x2d6b48, "緑"),
-                (0x8a5b00, "茶"),
-                (0x5b6470, "灰"),
-            ];
-            return side::panel()
-                .child(head)
-                .child(
-                    side::section("文字")
-                        .child(side::row(
-                            "書体",
-                            side::drop("font", "Noto Serif JP", WRITER),
-                        ))
-                        .child(side::row(
-                            "色",
-                            row()
-                                .gap(px(5.))
-                                .children(colors.into_iter().enumerate().map(|(i, (c, n))| {
-                                    side::swatch(("color", i), rgb(c), n, i == 0, WRITER)
-                                })),
-                        )),
-                )
-                .child(
-                    side::section("段落")
-                        .child(side::row(
-                            "行間",
-                            side::number("ln", "", "1.9", "倍", WRITER),
-                        ))
-                        .child(side::row(
-                            "前後",
-                            two(
-                                side::number("bf", "前", "0", "pt", WRITER),
-                                side::number("af", "後", "8", "pt", WRITER),
-                            ),
-                        ))
-                        .child(side::row(
-                            "字下げ",
-                            two(
-                                side::number("in", "左", "0", "字", WRITER),
-                                side::number("fi", "1行目", "0", "字", WRITER),
-                            ),
-                        )),
-                );
+            // 道具バーにある物（書体・大きさ・色・太字・そろえ）は、ここに重ねて置かない。
+            return side::panel().child(head).child(
+                side::section("段落")
+                    .child(side::row(
+                        "行間",
+                        side::number("ln", "", "1.9", "倍", WRITER),
+                    ))
+                    .child(side::row(
+                        "前後",
+                        two(
+                            side::number("bf", "前", "0", "pt", WRITER),
+                            side::number("af", "後", "8", "pt", WRITER),
+                        ),
+                    ))
+                    .child(side::row(
+                        "字下げ",
+                        two(
+                            side::number("in", "左", "0", "字", WRITER),
+                            side::number("fi", "1行目", "0", "字", WRITER),
+                        ),
+                    )),
+            );
         }
         let pick2 = |id: &'static str, a, b, on: bool, set: fn(&mut Self, bool)| {
             side::pick()
@@ -876,12 +936,16 @@ impl Render for Root {
         let foot = shell::status_bar()
             .child("3 / 5ページ")
             .child("1,222文字")
-            .child("変更を記録中")
+            .child(if self.track {
+                "変更を記録中"
+            } else {
+                "変更は記録していません"
+            })
             .child(spacer())
             .child(format!("{}%", (z * 78.6).round()));
 
         let root = root
-            .child(self.tools(cx))
+            .child(self.tools(window.viewport_size().width < px(1360.), cx))
             .when_some(self.notice, |d, kind| d.child(self.banner(kind, cx)))
             .child(
                 div()
@@ -921,6 +985,10 @@ fn main() {
                     side: matches!(&*start, "page" | "spread").then_some(Side::Page),
                     menu: (start == "export").then_some(Menu::Export),
                     card: (start == "comment").then_some(1),
+                    style: 0,
+                    font: 0,
+                    color: 0,
+                    track: true,
                     pt: 11,
                     paper: 0,
                     landscape: start == "page",
