@@ -545,7 +545,11 @@ impl Editor {
         };
         let total = char_len(&p.runs);
         let head = slice_runs(&p.runs, 0, pos.offset);
-        let tail = slice_runs(&p.runs, pos.offset, total);
+        let mut tail = slice_runs(&p.runs, pos.offset, total);
+        if clip.paras.len() > 1 {
+            crate::edit::mark_moved(&mut tail, &p.source);
+        }
+        crate::edit::keep_joined(&mut tail, &p.runs);
         let ins =
             |rec: &mut Rec, a: usize, b: usize| rec.mark(RevisionKind::Insert, a, b, String::new());
         let mut first = p.clone();
