@@ -320,7 +320,13 @@ impl Writer<'_> {
         let old = was.map(|(w, k)| (&w.look.t.rows[k], w.look.grid_after(k)));
         let mut reps: Reps = vec![];
 
-        let (before, after) = (row.grid_before, self.now.grid_after(r));
+        // セルがすべてコンテンツコントロール（`w:sdt`）の中の行は、モデルでは空に見える。設定も中身も触らない
+        let has_tc = |raw: &Raw| raw.kids.iter().any(|k| k.name == "tc");
+        let unseen = raw.is_some_and(|raw| !has_tc(raw));
+        let (before, after) = match old {
+            Some((o, after)) if unseen => (o.grid_before, after),
+            _ => (row.grid_before, self.now.grid_after(r)),
+        };
         let count = |name: &str, n: usize| match n {
             0 => String::new(),
             n => format!("<{pfx}{name} {pfx}val=\"{n}\"/>"),
@@ -334,6 +340,8 @@ impl Writer<'_> {
             false => String::new(),
         };
         let new_before = before != old.map_or(0, |o| o.0.grid_before);
+        let old_pr = raw.and_then(|raw| raw.kid("trPr"));
+        let has_after = old_pr.is_some_and(|p| p.kid("gridAfter").is_some());
         let new_after = after != old.map_or(0, |o| o.1);
         let cols = self.now.cols;
         let groups: &[(&[&str], bool, String)] = &[
@@ -346,7 +354,8 @@ impl Writer<'_> {
             ),
             (
                 &["wAfter"],
-                new_after || (self.widths && after > 0),
+                // `gridAfter` を書いていない短い行には足さない
+                new_after || (self.widths && has_after),
                 space("wAfter", after, self.now.width(cols - after..cols)),
             ),
             (
@@ -362,8 +371,7 @@ impl Writer<'_> {
         ];
         let mut pr = vec![];
         if groups.iter().any(|g| g.1) {
-            let old = raw.and_then(|raw| raw.kid("trPr"));
-            pr = wrap(pfx, "trPr", build_kids(xml, old, TR_PR_ORDER, groups));
+            pr = wrap(pfx, "trPr", build_kids(xml, old_pr, TR_PR_ORDER, groups));
             if let Some(raw) = raw {
                 let at = raw.kid("tblPrEx").map_or(raw.open_end, |k| k.end);
                 set_kid(raw, "trPr", at, std::mem::take(&mut pr), &mut reps);
@@ -386,7 +394,7 @@ impl Writer<'_> {
             cells.push((range, new));
         }
         // `w:tc` の無い行は Word が開けない
-        if cells.is_empty() {
+        if cells.is_empty() && !unseen {
             cells.push((at..at, format!("<{pfx}tc><{pfx}p/></{pfx}tc>").into_bytes()));
         }
         let Some(raw) = raw else {

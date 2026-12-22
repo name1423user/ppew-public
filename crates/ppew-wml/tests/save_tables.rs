@@ -527,3 +527,17 @@ fn labels_and_images_in_cells_are_drawn() {
     assert_eq!(blocks.iter().map(n).sum::<usize>(), 1);
     same("画像", e.document(), back.document());
 }
+
+/// セルがコンテンツコントロールの中にある行は、別のセルや表の幅を直しても元のバイト列のまま。
+#[test]
+fn rows_whose_cells_are_in_content_controls_stay_as_they_were() {
+    let tc = "<w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc>";
+    let sdt = format!("<w:tr><w:sdt><w:sdtContent>{tc}{tc}</w:sdtContent></w:sdt></w:tr>");
+    let body = format!("<w:tbl><w:tblPr/><w:tr>{tc}{tc}</w:tr>{sdt}</w:tbl><w:p/>");
+    let (pkg, mut e) = open(mini_docx(&body, &[], "", ""));
+    e.set_cell_text(0, 0, 0, "z").unwrap();
+    e.set_col_width(0, 0, 1500).unwrap();
+    let out = save_edited(&pkg, &e).unwrap();
+    let x = part_text(&out, "word/document.xml");
+    assert!(x.contains(&format!("{sdt}</w:tbl>")), "{x}");
+}

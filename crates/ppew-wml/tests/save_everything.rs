@@ -174,6 +174,7 @@ fn open(fixture: Option<&str>) -> (Option<Package>, Editor) {
     let Some(name) = fixture else {
         let mut d = Document::new_blank();
         d.body = with;
+        d.even_odd_headers = true;
         return (None, Editor::new(d));
     };
     let path = format!("{}/../../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -299,7 +300,7 @@ fn look_blocks(d: &Document, blocks: &[Block], out: &mut Vec<String>) {
 
 /// 画面に出る物の並び。
 fn look(d: &Document) -> Vec<String> {
-    let mut out = vec![];
+    let mut out = vec![format!("奇数偶数 {}", d.even_odd_headers)];
     look_blocks(d, &d.body, &mut out);
     out.extend(labels(d).into_iter().flatten());
     let mut rest = vec![];
