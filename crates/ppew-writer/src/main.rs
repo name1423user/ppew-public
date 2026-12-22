@@ -1793,7 +1793,7 @@ impl Render for WriterApp {
             self.need_focus = false;
         }
         self.prepare_next_page(cx);
-        self.follow_caret(cx);
+        self.follow_caret(window);
         let root = div()
             .size_full()
             .bg(rgb(BACKGROUND_HEX))

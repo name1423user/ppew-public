@@ -147,7 +147,7 @@ impl WriterApp {
     /// キャレットが画面の外ならスクロールする。位置は前の描画の `page_bounds` を使うので、
     /// まだ描いていないページは次の描画でやり直す。
     // mutants: untested — 描いた位置が要る。量は follow でテスト済み
-    pub(crate) fn follow_caret(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn follow_caret(&mut self, window: &mut Window) {
         if !self.follow {
             return;
         }
@@ -157,7 +157,8 @@ impl WriterApp {
         };
         let painted = self.page_bounds.borrow().get(page).copied();
         let Some(b) = painted.filter(|b| b.size.width > px(0.)) else {
-            cx.notify();
+            // render 中の cx.notify() は次の描画を予約しないので、フレームを頼む。
+            window.request_animation_frame();
             return;
         };
         self.follow = false;
@@ -178,7 +179,6 @@ impl WriterApp {
         if dx != 0.0 || dy != 0.0 {
             self.scroll
                 .set_offset(self.scroll.offset() + point(px(dx), px(dy)));
-            cx.notify();
         }
     }
 
