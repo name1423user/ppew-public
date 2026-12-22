@@ -93,6 +93,29 @@ pub struct Layout {
     pub grid_origin: (f32, f32),
     /// 表の領域の大きさ（`GridState` の viewport に渡す）。
     pub grid_size: (f32, f32),
+    /// 表の拡大率（1.0 = 100%）。表の中の計算は 100% の座標でして、画面との出入りでだけ掛ける
+    /// （出: `GridPlan::scaled` など、入: `sheet_view::to_grid` と `view`）。
+    pub zoom: f32,
+}
+
+impl Layout {
+    /// 100% の座標で見た表の領域の大きさ（当たり判定・スクロール・描画の計画に渡す）。
+    pub fn view(&self) -> (f32, f32) {
+        (self.grid_size.0 / self.zoom, self.grid_size.1 / self.zoom)
+    }
+}
+
+/// 拡大率の段（下の帯の −・＋、⌘−・⌘＋）。
+pub const ZOOM_STEPS: [f32; 9] = [0.5, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
+
+/// 次の段。端ではそのまま。
+pub fn step_zoom(zoom: f32, bigger: bool) -> f32 {
+    let next = if bigger {
+        ZOOM_STEPS.into_iter().find(|&z| z > zoom + 0.001)
+    } else {
+        ZOOM_STEPS.into_iter().rev().find(|&z| z < zoom - 0.001)
+    };
+    next.unwrap_or(zoom)
 }
 
 /// `toolbar` が false（閲覧モード）なら道具バーの分も表に回す。
@@ -101,6 +124,7 @@ pub fn layout(width: f32, height: f32, panel_visible: bool, toolbar: bool) -> La
     let top = TITLE_H + if toolbar { TOOLBAR_H } else { READER_BAR_H } + FORMULA_H;
     Layout {
         grid_origin: (0.0, top),
+        zoom: 1.0,
         grid_size: ((width - right).max(0.0), (height - top - TABS_H).max(0.0)),
     }
 }
@@ -374,6 +398,18 @@ mod tests {
         assert!(q.visible(1000.0));
         assert!(q.visible(1280.0));
         assert!(!q.visible(1000.0), "広い幅を挟むと忘れる");
+    }
+
+    #[test]
+    fn ui_layout_zoom_steps_and_view() {
+        assert_eq!(step_zoom(1.0, true), 1.1);
+        assert_eq!(step_zoom(1.0, false), 0.9);
+        assert_eq!(step_zoom(2.0, true), 2.0);
+        assert_eq!(step_zoom(0.5, false), 0.5);
+        let mut l = layout(1280.0, 800.0, false, true);
+        assert_eq!(l.view(), l.grid_size, "100% は画面のまま");
+        l.zoom = 2.0;
+        assert_eq!(l.view().0, 640.0);
     }
 
     #[test]

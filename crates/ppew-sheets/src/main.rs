@@ -141,6 +141,10 @@ struct SheetsApp {
     watch_task: Option<gpui::Task<()>>,
     /// 閉じる途中（保存を待つ・問いを出している）。重ねて閉じる頼みは待たせる。
     closing: Option<(save_view::Intent, gpui::AnyWindowHandle)>,
+    /// 表の拡大率（ファイルには書かない）。
+    zoom: f32,
+    /// 閉じる前の問いの主なボタンの焦点（Return で押せる）。
+    primary_focus: FocusHandle,
     /// 閉じる前の問いを出している（中身は閉じられない理由）。
     close_ask: Option<String>,
     /// 入力規則のプルダウンの送り（↑↓ で選んだ行を見せる）。
@@ -173,6 +177,8 @@ impl SheetsApp {
             watch_task: None,
             closing: None,
             close_ask: None,
+            zoom: 1.0,
+            primary_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             list_scroll: gpui::ScrollHandle::new(),
             menu: None,
             over: cx.focus_handle(),
@@ -202,7 +208,9 @@ impl SheetsApp {
     fn layout(&mut self, window: &Window) -> Layout {
         let (w, h) = Self::viewport(window);
         let normal = self.panel.visible(w);
-        reader_mode::frame(w, h, self.reader(), normal)
+        let mut l = reader_mode::frame(w, h, self.reader(), normal);
+        l.zoom = self.zoom;
+        l
     }
 
     /// 右パネルを出すか（閲覧モードは検索の欄を開いている間だけ）。
@@ -483,7 +491,7 @@ impl SheetsApp {
 
     // mutants: untested — KeyDownEvent・クリップボード・cx.stop_propagation・cx.notify の配線。キーの意味は sheet_view::cell_key、当て方は Book::key・Book::clip_key（⌘D・⌘R は autofill_* ）でテスト済み
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let vp = self.layout(window).grid_size;
+        let vp = self.layout(window).view();
         let width = Self::viewport(window).0;
         let m = e.keystroke.modifiers;
         let secondary = m.secondary(cx);
@@ -496,6 +504,11 @@ impl SheetsApp {
             return;
         };
         let key = e.keystroke.key.as_str();
+        if let Some(c) = command_palette::zoom_key(key, secondary) {
+            self.run_command(c, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         // ⌘K で開閉。開いている間のキーは検索の欄へ（文字と変換中は入力の経路へ）。
         if command_palette::is_palette_key(key, secondary, m.shift) {
             self.toggle_palette(window, cx);
@@ -631,6 +644,11 @@ impl SheetsApp {
             cx.stop_propagation();
             return;
         }
+        if let Some(c) = command_palette::zoom_key(&e.keystroke.key, m.secondary(cx)) {
+            self.run_command(c, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         let now = self.current_pane(window, cx);
         let panel_open = self.panel_open(Self::viewport(window).0);
         let Phase::Ready(b) = &mut self.phase else {
@@ -715,15 +733,15 @@ impl SheetsApp {
         }
         let (x, y) = sheet_view::to_grid(&l, f32::from(e.position.x), f32::from(e.position.y));
         // 候補の一覧の上は一覧の項目が扱う。それ以外を押したら一覧は閉じる（▼なら下で開閉）。
-        if b.hit_list_menu(x, y, l.grid_size) {
+        if b.hit_list_menu(x, y, l.view()) {
             return;
         }
-        let on_list_button = b.hit_list_button(x, y, l.grid_size);
+        let on_list_button = b.hit_list_button(x, y, l.view());
         if !on_list_button {
             b.list_menu = None;
         }
         // グラフはセルの上に重なるので、つまみ・セルより先（外なら選択を外して先へ）。
-        if b.chart_mouse_down(x, y, l.grid_size) {
+        if b.chart_mouse_down(x, y, l.view()) {
             cx.notify();
             return;
         }
@@ -733,7 +751,7 @@ impl SheetsApp {
             return;
         }
         // つまみは右下のセルに重なるので、セルより先。
-        if b.begin_fill(x, y, l.grid_size) {
+        if b.begin_fill(x, y, l.view()) {
             cx.notify();
             return;
         }
@@ -778,7 +796,7 @@ impl SheetsApp {
             } else {
                 b.sel.start_drag(at);
             }
-            b.state.select(at.0, at.1, src, l.grid_size, fz);
+            b.state.select(at.0, at.1, src, l.view(), fz);
             cx.notify();
         } else if let Some(h) = b.state.hit_head(x, y, src, fz) {
             b.click_head(h, e.modifiers.shift);
@@ -860,7 +878,7 @@ impl SheetsApp {
         let fz = b.panes();
         let src = &*b.sheets[b.active].1;
         if let Some((r, c)) = b.state.hit_test(x, y, src, fz) {
-            b.state.select(r, c, src, l.grid_size, fz);
+            b.state.select(r, c, src, l.view(), fz);
             cx.notify();
         }
     }
@@ -897,14 +915,15 @@ impl SheetsApp {
 
     // mutants: untested — ScrollEvent・cx.notify の配線。向きは sheet_view::wheel_scroll、範囲は grid.rs の scroll_by でテスト済み
     fn scroll(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let vp = self.layout(window).grid_size;
+        let vp = self.layout(window).view();
         let Phase::Ready(b) = &mut self.phase else {
             return;
         };
         let d = e.delta.pixel_delta(px(ROW_H));
+        let zoom = self.zoom;
         let src = &*b.sheets[b.active].1;
         let (dx, dy) = sheet_view::wheel_scroll(f32::from(d.x), f32::from(d.y));
-        b.state.scroll_by(dx, dy, src, vp);
+        b.state.scroll_by(dx / zoom, dy / zoom, src, vp);
         cx.notify();
     }
 
@@ -981,7 +1000,7 @@ impl SheetsApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let vp = self.layout(window).grid_size;
+        let vp = self.layout(window).view();
         if let Phase::Ready(b) = &mut self.phase {
             op(b, vp);
             cx.notify();
@@ -1050,6 +1069,8 @@ impl SheetsApp {
             return;
         }
         match cmd {
+            C::Zoom(bigger) => self.set_zoom(ui_layout::step_zoom(self.zoom, bigger), cx),
+            C::ZoomReset => self.set_zoom(1.0, cx),
             C::FontStep(up) => {
                 if let Some(format_panel::Mixed::Same(s)) = ctx.ins.map(|i| i.size)
                     && let Some(next) = format_panel::step_size(s, up)
@@ -1221,6 +1242,12 @@ impl SheetsApp {
         }
     }
 
+    // mutants: untested — cx.notify の配線。段は ui_layout::step_zoom（ui_layout_zoom_*）でテスト済み
+    fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        self.zoom = zoom;
+        cx.notify();
+    }
+
     /// 右の欄を出す（グラフ・ピボットの道具から）。
     // mutants: untested — RightPanel::reveal と cx.notify の配線
     fn show_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1306,7 +1333,7 @@ fn input_children(
     let text = input.text();
     let (before, after) = text.split_at(input.cursor().min(text.len()));
     el.child(div().child(before.to_string()))
-        .child(caret(theme::CARET))
+        .child(caret(theme::CARET, 14.0))
         .child(div().child(after.to_string()))
         .child(
             canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
@@ -1366,7 +1393,7 @@ fn cell(left: f32, top: f32, w: f32, h: f32, bg: Rgba) -> gpui::Div {
 /// 文字のカーソル（編集中のセルと数式バー）。
 /// 未対応・壊れたグラフの枠と文言（白地・灰色の線。Slides の枠と同じ色）。表の外へ出る分は切る。
 // mutants: untested — GPUI の div を組むだけ（位置は chart_render::place でテスト済み）
-fn chart_frame(at: chart_render::Placed, text: String) -> gpui::Div {
+fn chart_frame(at: chart_render::Placed, zoom: f32, text: String) -> gpui::Div {
     let (r, c) = (at.rect, at.clip);
     div()
         .absolute()
@@ -1390,7 +1417,7 @@ fn chart_frame(at: chart_render::Placed, text: String) -> gpui::Div {
                 .items_center()
                 .justify_center()
                 .text_center()
-                .text_size(px(16.0))
+                .text_size(px(16.0 * zoom))
                 .text_color(theme::rgb(theme::CHART_FRAME_TEXT))
                 .child(text),
         )
@@ -1398,15 +1425,16 @@ fn chart_frame(at: chart_render::Placed, text: String) -> gpui::Div {
 
 /// 選んだグラフの枠と四隅のつまみ（閲覧モードは枠だけ）。ドラッグ中は動かした先の枠。
 // mutants: untested — GPUI の div を組むだけ（枠・つまみの位置は Book::chart_outline と chart_edit::handles でテスト済み）
-fn chart_outline(b: &Book, view: (f32, f32)) -> Option<gpui::Div> {
-    let (r, grips) = b.chart_outline(view)?;
+fn chart_outline(b: &Book, l: Layout) -> Option<gpui::Div> {
+    let z = l.zoom;
+    let (r, grips) = b.chart_outline(l.view())?;
     let at = |r: chart_render::Rect| {
         div()
             .absolute()
-            .left(px(r.x))
-            .top(px(r.y))
-            .w(px(r.w))
-            .h(px(r.h))
+            .left(px(r.x * z))
+            .top(px(r.y * z))
+            .w(px(r.w * z))
+            .h(px(r.h * z))
     };
     Some(
         div()
@@ -1426,8 +1454,8 @@ fn chart_outline(b: &Book, view: (f32, f32)) -> Option<gpui::Div> {
     )
 }
 
-fn caret(color: gpui::Rgba) -> gpui::Div {
-    div().flex_none().w(px(1.)).h(px(14.)).bg(color)
+fn caret(color: gpui::Rgba, height: f32) -> gpui::Div {
+    div().flex_none().w(px(1.)).h(px(height)).bg(color)
 }
 
 /// 編集中の文字（参照は色つき）とカーソル。
@@ -1435,11 +1463,12 @@ fn caret(color: gpui::Rgba) -> gpui::Div {
 fn edit_line(
     runs: Vec<formula_input::Run>,
     caret_color: gpui::Rgba,
+    caret_h: f32,
 ) -> impl Iterator<Item = gpui::Div> {
     runs.into_iter().map(move |r| match r {
         formula_input::Run::Text(s, Some(c)) => div().text_color(theme::rgb(c)).child(s),
         formula_input::Run::Text(s, None) => div().child(s),
-        formula_input::Run::Caret => caret(caret_color),
+        formula_input::Run::Caret => caret(caret_color, caret_h),
     })
 }
 
@@ -1482,12 +1511,13 @@ fn popup(p: sheet_view::Popup, at: (f32, f32)) -> gpui::Div {
 // mutants: untested — GPUI の要素とクリックの配線（位置・当たり判定・入力は Book::list_menu_box・hit_list_menu・pick_list_item でテスト済み）
 fn list_menu(
     b: &Book,
-    view: (f32, f32),
+    l: Layout,
     scroll: &gpui::ScrollHandle,
     cx: &mut Context<SheetsApp>,
 ) -> Option<gpui::Stateful<gpui::Div>> {
     let m = b.list_menu.as_ref()?;
-    let p = b.list_menu_box(view)?;
+    let z = l.zoom;
+    let p = b.list_menu_box(l.view())?.scaled(z);
     let shown = m.items.iter().take(validation::LIST_SHOWN).enumerate();
     Some(
         div()
@@ -1504,7 +1534,7 @@ fn list_menu(
             .border_1()
             .border_color(theme::BORDER)
             .rounded_sm()
-            .text_sm()
+            .text_size(px(14.0 * z))
             .text_color(theme::TEXT)
             .when(m.items.is_empty(), |d| {
                 d.child(
@@ -1518,7 +1548,7 @@ fn list_menu(
                 // キーボードは ↑↓・Enter で選ぶ（Tab で止めると Enter が選んだ行と食い違う）。
                 button(("list-item", i))
                     .tab_stop(false)
-                    .h(px(validation::LIST_ROW_H))
+                    .h(px(validation::LIST_ROW_H * z))
                     .px_2()
                     .flex()
                     .items_center()
@@ -1744,11 +1774,14 @@ fn swatch_row(
 
 /// 見えているセルだけを描く（5000 行以上でも軽い）。
 // mutants: untested — Book::plan の計画を GPUI の要素に写すだけ（座標・範囲・罫線・はみ出し・順・編集中の文字・オートフィルのつまみと枠・未対応の関数の角の印は plan_grid と Book::plan、フィルターの▼は Book::filter_buttons でテスト済み）
-fn grid_cells(b: &Book, vw: f32, vh: f32) -> gpui::Div {
-    let plan = b.plan((vw, vh));
+fn grid_cells(b: &Book, l: Layout) -> gpui::Div {
+    let (view, z) = (l.view(), l.zoom);
+    let (vw, vh) = l.grid_size;
+    let plan = b.plan(view).scaled(z);
     let cells = plan.cells.into_iter().map(|p| {
         let st = &p.style;
         let mut el = cell(p.left, p.top, p.w, p.h, theme::rgb(p.bg))
+            .px(px(4.0 * z))
             .text_color(theme::rgb(p.fg))
             .text_size(px(p.size));
         if let Some(f) = &st.font {
@@ -1785,6 +1818,7 @@ fn grid_cells(b: &Book, vw: f32, vh: f32) -> gpui::Div {
                 .children(edit_line(
                     b.edit_runs().unwrap_or_default(),
                     theme::rgb(p.fg),
+                    14.0 * z,
                 ));
         }
         // 縦の配置: 文字の塊を plan の上端に置く（セルの枠で切る）。
@@ -1793,7 +1827,7 @@ fn grid_cells(b: &Book, vw: f32, vh: f32) -> gpui::Div {
                 .absolute()
                 .left_0()
                 .right_0()
-                .px_1()
+                .px(px(4.0 * z))
                 .top(px(p.text_top))
                 .line_height(px(p.line_h))
                 .child(p.text),
@@ -1806,6 +1840,7 @@ fn grid_cells(b: &Book, vw: f32, vh: f32) -> gpui::Div {
             theme::PANEL
         };
         cell(h.left, h.top, h.w, h.h, bg)
+            .text_size(px(12.0 * z))
             .border_color(theme::BORDER)
             .text_center()
             // 選択中の見出しは TEXT（SELECT_FILL の地に TEXT_MUTED は 4.17:1 で足りない）。
@@ -1844,23 +1879,23 @@ fn grid_cells(b: &Book, vw: f32, vh: f32) -> gpui::Div {
                 .border_color(theme::rgb(r.color))
         }))
         // ▼はつまみの下（押したときはつまみが先）。
-        .children(b.filter_buttons((vw, vh)).into_iter().map(|f| {
-            edge(&f.piece)
+        .children(b.filter_buttons(view).into_iter().map(|f| {
+            edge(&f.piece.scaled(z))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded_sm()
-                .text_size(px(9.))
+                .text_size(px(9.0 * z))
                 .text_color(theme::rgb(0xFFFFFF))
                 .child(f.label())
         }))
-        .children(b.list_button((vw, vh)).map(|p| {
-            edge(&p)
+        .children(b.list_button(view).map(|p| {
+            edge(&p.scaled(z))
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded_sm()
-                .text_size(px(9.))
+                .text_size(px(9.0 * z))
                 .text_color(theme::rgb(0xFFFFFF))
                 .child("▼")
         }))
@@ -1902,8 +1937,8 @@ fn grid_cells(b: &Book, vw: f32, vh: f32) -> gpui::Div {
         }))
         .children(plan.col_heads.into_iter().map(head))
         .children(plan.row_heads.into_iter().map(head))
-        .child(cell(0.0, 0.0, HDR_W, HDR_H, theme::PANEL).border_color(theme::BORDER))
-        .children(b.resize_guide((vw, vh)).map(|p| edge(&p)))
+        .child(cell(0.0, 0.0, HDR_W * z, HDR_H * z, theme::PANEL).border_color(theme::BORDER))
+        .children(b.resize_guide(view).map(|p| edge(&p.scaled(z))))
 }
 
 impl SheetsApp {
@@ -2041,7 +2076,7 @@ impl SheetsApp {
 
     /// 表の上のグラフの層（見えている物だけ）。グラフが無ければ None。
     // mutants: untested — GPUI の canvas と div を組むだけ（ウィンドウなしでは描けない）。位置・控えの取り直しは chart_render でテスト済み
-    fn chart_layer(&mut self, view: (f32, f32), cx: &mut Context<Self>) -> Option<gpui::Div> {
+    fn chart_layer(&mut self, l: Layout, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let Phase::Ready(b) = &mut self.phase else {
             return None;
         };
@@ -2070,11 +2105,14 @@ impl SheetsApp {
         let mut lists = Vec::new();
         let mut frames = Vec::new();
         for (v, prep) in b.charts.views.iter().zip(&self.chart_prep.1) {
-            let Some(at) = chart_render::place(&v.anchor, src, &b.state, fz, view) else {
+            let Some(at) = chart_render::place(&v.anchor, src, &b.state, fz, l.view()) else {
                 continue;
             };
+            let at = at.scaled(l.zoom);
             match (&v.body, prep) {
-                (chart_render::Body::Frame(t), _) => frames.push(chart_frame(at, t.clone())),
+                (chart_render::Body::Frame(t), _) => {
+                    frames.push(chart_frame(at, l.zoom, t.clone()))
+                }
                 (_, Some(p)) => lists.push((p.clone(), at)),
                 _ => {}
             }

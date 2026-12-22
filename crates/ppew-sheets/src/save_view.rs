@@ -273,7 +273,8 @@ impl SheetsApp {
             b.palette = None;
         }
         self.close_ask = Some(why);
-        window.focus(&self.over, cx);
+        // Return が主なボタンに効くように、始めの焦点を置く。
+        window.focus(&self.primary_focus, cx);
         cx.notify();
     }
 
@@ -294,6 +295,7 @@ impl SheetsApp {
             button::normal("close-discard", discard, theme::SHEETS)
                 .on_click(answer(CloseChoice::Discard)),
             button::primary("close-save-as", save_as, theme::SHEETS)
+                .track_focus(&self.primary_focus)
                 .on_click(answer(CloseChoice::SaveAs)),
         ];
         let esc = cx.listener(|v: &mut Self, _: &(), window, cx| {

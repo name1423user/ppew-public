@@ -38,6 +38,8 @@ pub fn allows_command(cmd: Command) -> bool {
     matches!(
         cmd,
         Command::Copy
+            | Command::Zoom(_)
+            | Command::ZoomReset
             | Command::Find
             | Command::FindNext
             | Command::FindPrev

@@ -1471,10 +1471,10 @@ impl Book {
         let (r, c) = self.edit.as_ref().filter(|e| e.sheet == self.active)?.at;
         let (src, fz) = (self.src(), self.panes());
         Some((
-            l.grid_origin.0 + self.state.col_x(src, fz, c),
-            l.grid_origin.1 + self.state.row_y(src, fz, r),
-            src.col_axis().size(c),
-            src.row_axis().size(r),
+            l.grid_origin.0 + self.state.col_x(src, fz, c) * l.zoom,
+            l.grid_origin.1 + self.state.row_y(src, fz, r) * l.zoom,
+            src.col_axis().size(c) * l.zoom,
+            src.row_axis().size(r) * l.zoom,
         ))
     }
 
@@ -1483,7 +1483,11 @@ impl Book {
         let (x, ..) = self.edit_bounds(l)?;
         let (r, c) = self.edit.as_ref()?.at;
         let st = self.src().style(r, c);
-        Some((x + TEXT_INSET, st.size.unwrap_or(12.0), st.font))
+        Some((
+            x + TEXT_INSET * l.zoom,
+            st.size.unwrap_or(12.0) * l.zoom,
+            st.font,
+        ))
     }
 
     /// 表示中のシートにデータのセルが 1 つも無い（使用範囲で判定）。
@@ -1718,7 +1722,10 @@ pub fn cell_key(
 
 /// ウィンドウ内の座標 → 表（見出し込み）の左上からの座標。
 pub fn to_grid(l: &Layout, x: f32, y: f32) -> (f32, f32) {
-    (x - l.grid_origin.0, y - l.grid_origin.1)
+    (
+        (x - l.grid_origin.0) / l.zoom,
+        (y - l.grid_origin.1) / l.zoom,
+    )
 }
 
 /// ホイールの移動量 → スクロール量（下へ回すと表は上へ流れる）。
@@ -1745,6 +1752,40 @@ pub struct Piece {
     pub w: f32,
     pub h: f32,
     pub color: u32,
+}
+
+impl Piece {
+    /// 画面の拡大率を掛ける。
+    pub fn scaled(mut self, z: f32) -> Self {
+        (self.x, self.y, self.w, self.h) = (self.x * z, self.y * z, self.w * z, self.h * z);
+        self
+    }
+}
+
+impl GridPlan {
+    /// 100% の座標で作った計画を、画面に出す大きさにする。
+    pub fn scaled(mut self, z: f32) -> Self {
+        for c in &mut self.cells {
+            (c.left, c.top, c.w, c.h) = (c.left * z, c.top * z, c.w * z, c.h * z);
+            (c.size, c.line_h, c.text_top) = (c.size * z, c.line_h * z, c.text_top * z);
+            for e in &mut c.edges {
+                *e = e.scaled(z);
+            }
+            c.bar = c.bar.map(|b| b.scaled(z));
+        }
+        for h in self.col_heads.iter_mut().chain(&mut self.row_heads) {
+            (h.left, h.top, h.w, h.h) = (h.left * z, h.top * z, h.w * z, h.h * z);
+        }
+        for p in self.ref_boxes.iter_mut().chain(&mut self.unsupported) {
+            *p = p.scaled(z);
+        }
+        self.copy_box = self.copy_box.map(|p| p.scaled(z));
+        self.fill_box = self.fill_box.map(|p| p.scaled(z));
+        self.fill_handle = self.fill_handle.map(|p| p.scaled(z));
+        self.freeze_x = self.freeze_x.map(|x| x * z);
+        self.freeze_y = self.freeze_y.map(|y| y * z);
+        self
+    }
 }
 
 /// 1 セルの描き方。座標は表（見出し込み）の左上から。
@@ -2423,6 +2464,7 @@ mod tests {
     #[test]
     fn pointer_and_wheel_conversions() {
         let l = Layout {
+            zoom: 1.0,
             grid_origin: (10.0, 68.0),
             grid_size: (500.0, 400.0),
         };
@@ -2813,6 +2855,7 @@ mod tests {
         assert!(b.edit.is_none());
         assert!(b.commit_edit());
         let l = Layout {
+            zoom: 1.0,
             grid_origin: (0.0, 0.0),
             grid_size: (100.0, 100.0),
         };
@@ -2843,6 +2886,7 @@ mod tests {
     fn cell_input_edit_bounds_follow_scroll() {
         let mut b = fixture_book("calc_basic.xlsx");
         let l = Layout {
+            zoom: 1.0,
             grid_origin: (10.0, 68.0),
             grid_size: (500.0, 400.0),
         };
@@ -2925,6 +2969,7 @@ mod tests {
         assert_eq!(runs("ab", Some(7), &[]), [t("ab"), Run::Caret]);
         let mut b = fixture_book("calc_basic.xlsx");
         let l = Layout {
+            zoom: 1.0,
             grid_origin: (10.0, 68.0),
             grid_size: (500.0, 400.0),
         };
@@ -3358,6 +3403,7 @@ mod tests {
         assert!(b.edit.is_some());
         assert_eq!(
             b.edit_bounds(&Layout {
+                zoom: 1.0,
                 grid_origin: (0.0, 0.0),
                 grid_size: VP
             }),

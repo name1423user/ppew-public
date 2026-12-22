@@ -46,6 +46,9 @@ pub enum Command {
     ChartKind(NewKind),
     ChartDelete,
     ChartLegend,
+    /// 表の拡大（true）・縮小と、100% に戻す。
+    Zoom(bool),
+    ZoomReset,
     /// 右パネルの入力欄に移る（書式コード・フォント・大きさ・幅・高さ）。
     Field(Field),
     /// 行・列の挿入・削除・非表示・再表示。
@@ -358,6 +361,18 @@ pub fn entries() -> Vec<Entry> {
         ),
     ] {
         add(c, name.into(), kw, "");
+    }
+    for (c, name, shortcut) in [
+        (Zoom(true), "表を拡大", sc("⌘+", "Ctrl++")),
+        (Zoom(false), "表を縮小", sc("⌘-", "Ctrl+-")),
+        (ZoomReset, "表を 100% にする", sc("⌘0", "Ctrl+0")),
+    ] {
+        add(
+            c,
+            name.into(),
+            "かくだい しゅくしょう ばいりつ zoom",
+            shortcut,
+        );
     }
     // 行と列
     for s in StructCmd::BUTTONS {
@@ -740,6 +755,17 @@ pub const NOT_EDITABLE: &str = "この表は編集できません";
 pub const NO_CHART: &str = "グラフを選んでから使ってください";
 pub const WHILE_EDITING: &str = "セルの編集中は使えません";
 
+/// 拡大のキー（⌘＋・⌘−・⌘0）。`=` は Shift なしの ＋。
+pub fn zoom_key(key: &str, secondary: bool) -> Option<Command> {
+    match key {
+        _ if !secondary => None,
+        "=" | "+" => Some(Command::Zoom(true)),
+        "-" => Some(Command::Zoom(false)),
+        "0" => Some(Command::ZoomReset),
+        _ => None,
+    }
+}
+
 /// 使えるか。使えなければ理由（候補に薄く出し、選ばれたら通知に出す）。
 pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
     if ctx.reader && !crate::reader_mode::allows_command(cmd) {
@@ -750,6 +776,8 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
             cmd,
             Command::ExportPdf
                 | Command::Open
+                | Command::Zoom(_)
+                | Command::ZoomReset
                 | Command::NewBook
                 | Command::TogglePanel
                 | Command::Freeze
@@ -1203,7 +1231,16 @@ mod tests {
         assert_eq!(sc_of(Command::Save), Some(sc("⌘S", "Ctrl+S")));
         assert_eq!(crate::ui_layout::new_key(MAC), sc("cmd-n", "ctrl-n"));
         assert_eq!(sc_of(Command::NewBook), Some(sc("⌘N", "Ctrl+N")));
-        assert_eq!(e.iter().filter(|x| !x.shortcut.is_empty()).count(), 12);
+        for (key, c) in [
+            ("=", Command::Zoom(true)),
+            ("-", Command::Zoom(false)),
+            ("0", Command::ZoomReset),
+        ] {
+            assert_eq!(zoom_key(key, true), Some(c));
+            assert_eq!(zoom_key(key, false), None);
+            assert_ne!(sc_of(c), Some(""));
+        }
+        assert_eq!(e.iter().filter(|x| !x.shortcut.is_empty()).count(), 15);
     }
 
     #[test]
@@ -1263,7 +1300,9 @@ mod tests {
                 | Command::Open
                 | Command::NewBook
                 | Command::ToggleReader
-                | Command::TogglePanel => {
+                | Command::TogglePanel
+                | Command::Zoom(_)
+                | Command::ZoomReset => {
                     assert_eq!(r, Ok(()), "{}", x.name)
                 }
                 Command::Freeze => assert_eq!(r.is_ok(), b.can_freeze()),

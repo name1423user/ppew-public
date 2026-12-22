@@ -11,6 +11,7 @@ use ppew_ui::button::button;
 use ppew_ui::menu::menu_bar;
 use ppew_ui::{icon, notice, panel, shell};
 
+use crate::command_palette::Command;
 use crate::grid::HDR_W;
 use crate::sheet_view::{self, Book, Pane};
 use crate::ui_layout::{self, FORMULA_H, Layout, NAME_BOX_W, READER_BAR_H};
@@ -39,6 +40,41 @@ pub(crate) enum Menu {
 }
 
 impl SheetsApp {
+    /// 下の帯の − ・ 100% ・ ＋（Writer・Slides と同じ並び）。
+    fn zoom_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let run = |c: Command| {
+            cx.listener(move |v: &mut Self, _: &gpui::ClickEvent, w, cx| v.run_command(c, w, cx))
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .child(
+                shell::zoom_button("zoom-out", icon::MINUS, "縮小", APP)
+                    .on_click(run(Command::Zoom(false))),
+            )
+            .child(
+                button("zoom-reset")
+                    .rounded(px(5.))
+                    .hover(|s| s.bg(theme::HOVER))
+                    .w(px(46.))
+                    .flex()
+                    .justify_center()
+                    .tooltip(shell::tip("100% に戻す"))
+                    .child(shell::text(
+                        format!("{}%", (self.zoom * 100.0).round()),
+                        12.,
+                        theme::TEXT_MUTED,
+                    ))
+                    .on_click(run(Command::ZoomReset)),
+            )
+            .child(
+                shell::zoom_button("zoom-in", icon::PLUS, "拡大", APP)
+                    .on_click(run(Command::Zoom(true))),
+            )
+    }
+
     /// 閲覧の帯: 読むだけであることと、検索。
     fn reader_bar(&self, cx: &mut Context<Self>) -> gpui::Div {
         menu_bar(div())
@@ -54,9 +90,8 @@ impl SheetsApp {
             .child(icon::icon(icon::EYE, 16., APP.accent))
             .child(shell::text("閲覧モード（読み取り専用）", 12., theme::TEXT).mr(px(6.)))
             .child(
-                shell::tool("reader-find", icon::SEARCH, "検索", false, APP).on_click(cx.listener(
-                    |v, _, w, cx| v.run_command(crate::command_palette::Command::Find, w, cx),
-                )),
+                shell::tool("reader-find", icon::SEARCH, "検索", false, APP)
+                    .on_click(cx.listener(|v, _, w, cx| v.run_command(Command::Find, w, cx))),
             )
     }
 
@@ -93,7 +128,7 @@ impl SheetsApp {
         pane: Pane,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let chart_el = self.chart_layer(l.grid_size, cx);
+        let chart_el = self.chart_layer(l, cx);
         let panel_open = self.panel_open(width);
         let Phase::Ready(b) = &self.phase else {
             return div();
@@ -104,8 +139,11 @@ impl SheetsApp {
         let formula = b.formula_text();
         let formula_note = b.formula_note();
         let formula_runs = b.edit_runs();
-        let popup_el = b.popup().map(|p| popup(p, b.popup_at()));
-        let list_el = list_menu(b, l.grid_size, &self.list_scroll, cx);
+        let popup_el = b.popup().map(|p| {
+            let at = b.popup_at();
+            popup(p, (at.0 * l.zoom, at.1 * l.zoom))
+        });
+        let list_el = list_menu(b, l, &self.list_scroll, cx);
         let summary = ui_layout::summary_text(&rect, &ui_layout::summarize(b.src(), &rect));
         // グラフだけのシート（別のシートを参照する集計など）には「空です」を出さない。
         let blank = b.is_blank() && b.charts.views.is_empty();
@@ -155,7 +193,7 @@ impl SheetsApp {
                         }),
                     )
                     .map(|d| match formula_runs {
-                        Some(runs) => d.children(edit_line(runs, theme::CARET)),
+                        Some(runs) => d.children(edit_line(runs, theme::CARET, 14.0)),
                         None => d.child(formula.clone()),
                     }),
             )
@@ -181,9 +219,9 @@ impl SheetsApp {
             .when(pane == Pane::Grid, |d| {
                 d.focus_visible(|s| s.border_1().border_color(theme::FOCUS))
             })
-            .child(grid_cells(b, l.grid_size.0, l.grid_size.1))
+            .child(grid_cells(b, l))
             .children(chart_el)
-            .children(chart_outline(b, l.grid_size))
+            .children(chart_outline(b, l))
             .children(popup_el)
             .children(list_el)
             .child({
@@ -202,8 +240,8 @@ impl SheetsApp {
             grid = grid.child(
                 div()
                     .absolute()
-                    .top(px(sheet_view::BLANK_NOTE_TOP))
-                    .left(px(HDR_W))
+                    .top(px(sheet_view::BLANK_NOTE_TOP * l.zoom))
+                    .left(px(HDR_W * l.zoom))
                     .right_0()
                     .flex()
                     .justify_center()
@@ -378,7 +416,15 @@ impl SheetsApp {
                 d.border_1().border_color(theme::FOCUS)
             })
             .child(tabs)
-            .child(div().flex_none().child(summary));
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(summary)
+                    .child(self.zoom_controls(cx)),
+            );
 
         shell::root()
             .on_key_down(cx.listener(Self::pane_key))
