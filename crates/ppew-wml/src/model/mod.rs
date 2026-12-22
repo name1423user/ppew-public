@@ -164,6 +164,28 @@ pub struct ParaProps {
     pub keep_next: Option<bool>,
     pub keep_lines: Option<bool>,
     pub widow_control: Option<bool>,
+    /// 段落の揃え（`w:jc`）。知らない値は `None`（揃えを変えなければ元のまま残る）。
+    pub align: Option<Align>,
+}
+
+/// 段落の揃え。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Align {
+    #[default]
+    Left,
+    Center,
+    Right,
+    /// 両端揃え（`both`）。
+    Justify,
+    /// 均等割り付け（`distribute`）。
+    Distribute,
+}
+
+/// 上付き・下付き（`w:vertAlign`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VertAlign {
+    Superscript,
+    Subscript,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -189,6 +211,7 @@ impl ParaProps {
             keep_next: self.keep_next.or(base.keep_next),
             keep_lines: self.keep_lines.or(base.keep_lines),
             widow_control: self.widow_control.or(base.widow_control),
+            align: self.align.or(base.align),
         }
     }
 }
@@ -236,6 +259,11 @@ pub struct Run {
     pub text: String,
     pub bold: bool,
     pub italic: bool,
+    /// 下線（`w:u`。種類は持たず、変えなければ元のまま）。
+    pub underline: bool,
+    /// 取り消し線（`w:strike`・`w:dstrike`）。
+    pub strike: bool,
+    pub vert_align: Option<VertAlign>,
     /// ランに直接指定したフォント名（`w:rFonts`）。`None` はスタイルのまま。
     pub font: Option<String>,
     /// ランに直接指定した大きさ（`w:sz`、半ポイント）。

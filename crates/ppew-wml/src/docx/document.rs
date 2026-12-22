@@ -189,6 +189,14 @@ pub(super) fn parse_para_props(ppr: &Node) -> ParaProps {
         widow_control: b("widowControl"),
         ..Default::default()
     };
+    p.align = ppr.child("jc").and_then(|j| match j.attr("val")? {
+        "left" | "start" => Some(Align::Left),
+        "center" => Some(Align::Center),
+        "right" | "end" => Some(Align::Right),
+        "both" => Some(Align::Justify),
+        "distribute" => Some(Align::Distribute),
+        _ => None,
+    });
     if let Some(s) = ppr.child("spacing") {
         p.before = num(s, "before");
         p.after = num(s, "after");
@@ -314,6 +322,16 @@ fn parse_run(r: &Node, source: Source, cx: &mut Collect) -> Run {
     if let Some(rpr) = r.child("rPr") {
         run.bold = rpr.flag("b");
         run.italic = rpr.flag("i");
+        run.underline = rpr
+            .child("u")
+            .and_then(|u| u.attr("val"))
+            .is_some_and(|v| v != "none");
+        run.strike = rpr.flag("strike") || rpr.flag("dstrike");
+        run.vert_align = rpr.child("vertAlign").and_then(|v| match v.attr("val")? {
+            "superscript" => Some(VertAlign::Superscript),
+            "subscript" => Some(VertAlign::Subscript),
+            _ => None,
+        });
         run.font = rpr.child("rFonts").and_then(|f| {
             ["ascii", "eastAsia", "hAnsi"]
                 .iter()

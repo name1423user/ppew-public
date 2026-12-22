@@ -109,12 +109,19 @@ impl Editor {
             return Err(EditError::TooLarge);
         }
         let p = self.para(pos.block)?;
-        let (mut bold, mut italic) = (false, false);
+        let mut like = Run::default();
         let mut acc = 0;
         for r in &p.runs {
             let l = r.text.chars().count();
             if pos.offset > acc {
-                (bold, italic) = (r.bold, r.italic);
+                like = Run {
+                    bold: r.bold,
+                    italic: r.italic,
+                    underline: r.underline,
+                    strike: r.strike,
+                    vert_align: r.vert_align,
+                    ..Default::default()
+                };
             }
             acc += l;
             if pos.offset <= acc {
@@ -132,9 +139,7 @@ impl Editor {
                 } else {
                     vec![Run {
                         text: line.to_string(),
-                        bold,
-                        italic,
-                        ..Default::default()
+                        ..like.clone()
                     }]
                 },
                 ..Default::default()

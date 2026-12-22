@@ -268,7 +268,9 @@
 - [x] **WR-M3-11b-1** 監査の指摘の1本目: 閉じる前の確認、閲覧モードの右パネルと欄、縦書き、⌘O・起動画面のキー、ドラッグで開く、右パネルと見出し一覧のスクロール、コメントの作成者名｜担当 writer-ui｜検証 `cargo test -p ppew-writer close_never`
 - [ ] **WR-M3-11b-2** 本文のキャレット・選択の表示とクリックでの位置決め｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
 - [ ] **WR-M3-11b-3** 幅1280で A4 のページが切れる・Tab でのフォーカス移動・TEXT_MUTED のコントラスト（色が ppew-ui なら担当 ui）｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
-- [ ] **WR-M3-11b-4** 下線・揃えなどの書式の操作（資料モデル・`Edit` に無い分は writer-engine が先）・置換の ⌘H（macOS の「隠す」との兼ね合いを確かめる）｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
+- [x] **WR-M3-11b-4a** 下線・取り消し線・上付き/下付き・段落の揃えの資料モデル・操作（`Edit::SetRunEffects`・`SetAlign`、`Editor::run_effects`・`align`）・docx の往復、下線と取り消し線の描画（AC-007）｜担当 writer-engine｜検証 `cargo test -p ppew-wml run_effects`
+- [ ] **WR-M3-11b-4b** 4a の操作の画面の配線（道具バー・コマンド検索）と置換の ⌘H（macOS の「隠す」との兼ね合いを確かめる）｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
+- [ ] **WR-M3-11b-4c** 揃え（中央・右・両端・均等）と上付き/下付きの行の配置への反映（`ParaFormat` に揃えを足し、`pagination/lines.rs` で配置。キャレット位置も合わせる）｜担当 render-engineer（`model::Paragraph::para_format` の1行は許可が要る）｜検証 `cargo test -p ppew-wml --test pagination`
 - [ ] **WR-M3-11b-5** 見出し一覧の現在位置・「確認して読み込む」が空振り（読み込むか、ボタンを出さない）・最近のファイルの保存｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
 - [ ] **WR-M3-11c** M3 の検証（check.sh・CHECKS）と版（G-11=A）。IME は手動確認待ち（PLAN:95）｜担当 grader → lead｜検証 `bash scripts/check.sh`
 

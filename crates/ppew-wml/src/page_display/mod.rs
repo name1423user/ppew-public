@@ -7,7 +7,9 @@ use ppew_core::display_list::{
 };
 use ppew_core::model::Color;
 
-use crate::model::{Block as DocBlock, Document, HeaderFooterKind, HeaderFooterScope, Section};
+use crate::model::{
+    Block as DocBlock, Document, HeaderFooterKind, HeaderFooterScope, Run, Section,
+};
 use crate::pagination::{
     Block, Fonts, GlyphLayout, LaidPage, LineGlyphs, Note, Page, ParaFormat, Placement,
     SectionFlow, bundled_font_data, figure_block, layout_glyphs, paginate_sections,
@@ -58,6 +60,8 @@ pub struct BodyLayout {
     pub glyphs: Vec<Option<GlyphLayout>>,
     /// `glyphs` と同じ並び。変更履歴のある段落だけ、本文のバイトごとの種類（挿入・削除の線を引く）。
     pub marks: Vec<Option<Vec<SegKind>>>,
+    /// `glyphs` と同じ並び。下線か取り消し線のある段落だけ、本文のバイトごとの（下線, 取り消し線）。
+    pub decorations: Vec<Option<Vec<(bool, bool)>>>,
     pub notes: Vec<Note>,
     /// `notes` と同じ並びの脚注の本文。
     pub note_glyphs: Vec<GlyphLayout>,
@@ -116,6 +120,7 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
     };
     let mut fonts = Fonts::with_vertical(vertical);
     let (mut blocks, mut glyphs, mut marks) = (vec![], vec![], vec![]);
+    let mut decorations = vec![];
     for b in &doc.body {
         match b {
             DocBlock::Paragraph(p) => {
@@ -138,6 +143,12 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
                         Some(kinds),
                     )
                 };
+                decorations.resize(glyphs.len(), None);
+                decorations.push(if p.revisions.is_empty() {
+                    decoration_bytes(&p.runs)
+                } else {
+                    decoration_bytes(&view_runs(p, view).0)
+                });
                 blocks.push(Block::Para(l.para.clone()));
                 glyphs.push(Some(l));
                 marks.push(m);
@@ -216,6 +227,7 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
         blocks,
         glyphs,
         marks,
+        decorations,
         notes: vec![],
         note_glyphs: vec![],
         vertical,
@@ -456,6 +468,11 @@ fn column_items(body: &BodyLayout, col: &Page, x0: f32, out: &mut Vec<DisplayIte
             if let Some(lg) = gl.lines.get(j) {
                 let x = x0 + gl.para.fmt.indent_left;
                 push_line(out, lg, x, line_top);
+                if let (Some(Some(deco)), Some(r)) =
+                    (body.decorations.get(*block), gl.para.ranges.get(j))
+                {
+                    push_decorations(out, lg, r.start, deco, x, line_top);
+                }
                 if let (Some(Some(kinds)), Some(r)) =
                     (body.marks.get(*block), gl.para.ranges.get(j))
                 {
@@ -481,8 +498,44 @@ fn column_items(body: &BodyLayout, col: &Page, x0: f32, out: &mut Vec<DisplayIte
 const INSERT_COLOR: Color = Color::rgb(0, 90, 200);
 const DELETE_COLOR: Color = Color::rgb(200, 30, 30);
 
-/// 挿入の下線・削除の取り消し線。連続する同じ種類の字を1本の線にする。
-/// shortcut: ラン先頭の位置は「行の先頭から、前のランの長さの合計」で決める（結合・合字で字数がずれると線がずれる）。縦書き・脚注は線なし。
+/// 下線・取り消し線の高さ（字の大きさに対する、ベースラインからの比）。
+const UNDERLINE_DY: f32 = 0.12;
+const STRIKE_DY: f32 = -0.3;
+
+fn decoration_bytes(runs: &[Run]) -> Option<Vec<(bool, bool)>> {
+    runs.iter().any(|r| r.underline || r.strike).then(|| {
+        runs.iter()
+            .flat_map(|r| std::iter::repeat_n((r.underline, r.strike), r.text.len()))
+            .collect()
+    })
+}
+
+/// 文字の下線・取り消し線。色は文字色。
+fn push_decorations(
+    out: &mut Vec<DisplayItem>,
+    line: &LineGlyphs,
+    line_start: usize,
+    deco: &[(bool, bool)],
+    x: f32,
+    top: f32,
+) {
+    for (dy, strike) in [(UNDERLINE_DY, false), (STRIKE_DY, true)] {
+        push_spans(
+            out,
+            line,
+            line_start,
+            (x, top),
+            |at| {
+                deco.get(at)
+                    .filter(|d| if strike { d.1 } else { d.0 })
+                    .map(|_| ())
+            },
+            |(), r| (r.size * dy, r.color.unwrap_or(Color::BLACK)),
+        );
+    }
+}
+
+/// 挿入の下線・削除の取り消し線。
 fn push_marks(
     out: &mut Vec<DisplayItem>,
     line: &LineGlyphs,
@@ -491,16 +544,38 @@ fn push_marks(
     x: f32,
     top: f32,
 ) {
+    push_spans(
+        out,
+        line,
+        line_start,
+        (x, top),
+        |at| kinds.get(at).copied().filter(|k| *k != SegKind::Normal),
+        |k, r| {
+            if k == SegKind::Inserted {
+                (r.size * UNDERLINE_DY, INSERT_COLOR)
+            } else {
+                (r.size * STRIKE_DY, DELETE_COLOR)
+            }
+        },
+    );
+}
+
+/// `key` が同じ値を返す字の連続を1本の線にする。`style` は（ベースラインからの高さ, 色）。
+/// shortcut: ラン先頭の位置は「行の先頭から、前のランの長さの合計」で決める（結合・合字で字数がずれると線がずれる）。縦書き・脚注・ヘッダーは線なし。
+fn push_spans<K: PartialEq + Copy>(
+    out: &mut Vec<DisplayItem>,
+    line: &LineGlyphs,
+    line_start: usize,
+    (x, top): (f32, f32),
+    key: impl Fn(usize) -> Option<K>,
+    style: impl Fn(K, &crate::pagination::GlyphRun) -> (f32, Color),
+) {
     let mut at = line_start;
     for r in &line.runs {
-        let mut cur: Option<(SegKind, f32, f32)> = None;
-        let mut flush = |c: &mut Option<(SegKind, f32, f32)>| {
+        let mut cur: Option<(K, f32, f32)> = None;
+        let mut flush = |c: &mut Option<(K, f32, f32)>| {
             if let Some((k, x0, x1)) = c.take() {
-                let (dy, color) = if k == SegKind::Inserted {
-                    (r.size * 0.12, INSERT_COLOR)
-                } else {
-                    (-r.size * 0.3, DELETE_COLOR)
-                };
+                let (dy, color) = style(k, r);
                 let y = top + line.baseline + dy;
                 out.push(DisplayItem::Stroke {
                     path: Path(vec![
@@ -513,17 +588,13 @@ fn push_marks(
             }
         };
         for g in &r.glyphs {
-            let k = kinds
-                .get(at + g.text_range.start)
-                .copied()
-                .unwrap_or(SegKind::Normal);
+            let k = key(at + g.text_range.start);
             let (g0, g1) = (g.x, g.x + g.advance);
             match (&mut cur, k) {
-                (Some((ck, _, e)), k2) if *ck == k2 && k2 != SegKind::Normal => *e = g1,
-                (_, SegKind::Normal) => flush(&mut cur),
+                (Some((ck, _, e)), Some(k)) if *ck == k => *e = g1,
                 _ => {
                     flush(&mut cur);
-                    cur = Some((k, g0, g1));
+                    cur = k.map(|k| (k, g0, g1));
                 }
             }
         }
@@ -569,7 +640,7 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Path {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Paragraph, RevisionKind, RevisionMark, Run};
+    use crate::model::{Paragraph, RevisionKind, RevisionMark};
 
     fn doc() -> Document {
         let mut d = Document::new_blank();
@@ -616,6 +687,22 @@ mod tests {
             })
             .collect();
         (n, t)
+    }
+
+    #[test]
+    fn underline_and_strike_draw_one_line_each() {
+        let mut d = Document::new_blank();
+        let run = |t: &str, underline, strike| Run {
+            text: t.into(),
+            underline,
+            strike,
+            ..Default::default()
+        };
+        d.body = vec![DocBlock::Paragraph(Paragraph {
+            runs: vec![run("あ", false, false), run("いう", true, true)],
+            ..Default::default()
+        })];
+        assert_eq!(strokes(&d, RevisionView::Final), (2, "あいう".into()));
     }
 
     #[test]
