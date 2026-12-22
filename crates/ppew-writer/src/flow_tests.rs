@@ -24,22 +24,26 @@ use crate::text_input::{Effect, IN_CELL, Key, Para, TextInput};
 const VIEW: RevisionView = RevisionView::AllMarkup;
 
 /// 開いた文書と、紙の並べ方（列の数・倍率）。
-struct Desk {
+pub(crate) struct Desk {
     o: Open,
     columns: usize,
     zoom: f32,
-    path: PathBuf,
+    pub(crate) path: PathBuf,
 }
 
 impl Drop for Desk {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
+        // このテストの設定フォルダ（控えなど）。
+        if let Some(home) = crate::recent::env("HOME") {
+            let _ = std::fs::remove_dir_all(home);
+        }
     }
 }
 
 impl Desk {
     /// 見本（スタイルと番号の部品がある .docx）の本文を `text` にして保存し、開き直したものを机に置く。
-    fn new(name: &str, text: &str) -> Self {
+    pub(crate) fn new(name: &str, text: &str) -> Self {
         let path = std::env::temp_dir().join(format!(
             "ppew-writer-flow-{}-{name}.docx",
             std::process::id()

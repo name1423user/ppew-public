@@ -34,10 +34,15 @@ mod screen_text;
 mod sections_ui;
 mod styles_ui;
 mod table_ui;
+#[cfg(test)]
+#[path = "../../ppew-ui/testkit/window.rs"]
+mod testkit;
 mod text_input;
 mod toc_ui;
 mod toolbar_state;
 mod ui_layout;
+#[cfg(test)]
+mod window_tests;
 
 use std::cell::RefCell;
 use std::ops::Range;

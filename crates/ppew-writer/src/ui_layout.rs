@@ -91,7 +91,7 @@ pub fn save(p: Panels) {
 }
 
 fn dir() -> Option<std::path::PathBuf> {
-    crate::recent::app_dir_with(|k| std::env::var_os(k))
+    crate::recent::app_dir_with(crate::recent::env)
 }
 
 #[cfg(test)]

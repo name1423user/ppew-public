@@ -7,7 +7,20 @@ const FILE: &str = "recent.txt";
 
 // mutants: untested — 本物の環境変数を読む入口だけ（中身は app_dir_with でテスト済み）
 fn app_dir() -> Option<PathBuf> {
-    app_dir_with(|k| std::env::var_os(k))
+    app_dir_with(env)
+}
+
+/// 設定フォルダを決める環境変数。テストでは利用者の本物のフォルダに触らず、テストごとの一時フォルダにする。
+pub(crate) fn env(key: &str) -> Option<std::ffi::OsString> {
+    if cfg!(test) {
+        let name = format!(
+            "ppew-writer-home-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        );
+        return Some(std::env::temp_dir().join(name).into());
+    }
+    std::env::var_os(key)
 }
 
 /// `var` は環境変数の引き方（テストで差し替える）。
