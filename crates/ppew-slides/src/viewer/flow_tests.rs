@@ -782,3 +782,44 @@ fn menu_keys_close_the_window_after_saving() {
     app.cx.simulate_keystrokes(key);
     assert!(app.win.cx.cx.windows().is_empty());
 }
+
+/// UX-03（D-167）: コピーした表の数字をつないで貼り、表が変わったら比べて、押した時だけ直す。
+#[test]
+fn a_linked_number_is_pasted_checked_and_updated() {
+    use ppew_slides::command_palette::Command;
+
+    let mut app = App::new("linked");
+    let table = app.path.with_file_name("linked-table.csv");
+    std::fs::write(&table, "1234\n").unwrap();
+    let (book, _) = ppew_sml::open_csv_bytes(b"1234\n", &Default::default()).unwrap();
+    let sheet = book.sheet_names()[0].clone();
+    let copied = ppew_core::links::Copied {
+        path: std::fs::canonicalize(&table).unwrap().display().to_string(),
+        sheet,
+        cell: "A1".into(),
+        value: "1234".into(),
+    };
+    let p = app.inside(1, 0.8, 0.8);
+    app.double_click(p);
+    app.update(|v, w, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string_with_metadata(
+            copied.value.clone(),
+            copied.encode(),
+        ));
+        v.run_command(Command::PasteLinked, w, cx);
+    });
+    assert!(app.text().contains("1234"), "数字が入る");
+    assert_eq!(app.doc(|d| d.links.len()), 1);
+    app.update(|v, _, _| v.save_blocking().unwrap());
+    let pkg = ppew_core::package::open_package(&app.path, &Default::default()).unwrap();
+    assert_eq!(ppew_ooxml::load_links(&pkg).len(), 1);
+
+    std::fs::write(&table, "5678\n").unwrap();
+    app.update(|v, w, cx| v.run_command(Command::CheckLinks, w, cx));
+    app.settle();
+    assert_eq!(app.doc(|d| d.stale.clone().unwrap().len()), 1);
+    assert!(app.text().contains("1234"), "比べただけでは書き換えない");
+    app.update(|v, _, cx| v.update_links(None, cx));
+    assert!(app.text().contains("5678"));
+    assert!(app.doc(|d| d.stale.as_ref().unwrap().is_empty()));
+}

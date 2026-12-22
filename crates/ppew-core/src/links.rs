@@ -2,6 +2,8 @@
 //! Sheets のどのファイル・シート・セルから入れた数字かを覚える。
 //! 元のファイルを読むのは呼ぶ側（利用者に確かめてから）。ここは読み書きと比較だけ。
 
+use std::path::{Component, Path};
+
 use quick_xml::Reader;
 use quick_xml::XmlVersion;
 use quick_xml::escape::escape;
@@ -33,6 +35,67 @@ pub fn safe_source_path(path: &str) -> bool {
     !path.contains(['\\', ':']) && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
+/// `source` を、文書 `doc` のフォルダから見た相対パスにする。同じフォルダかその下でなければ `None`。
+pub fn relative_source(doc: &Path, source: &Path) -> Option<String> {
+    let rest = source.strip_prefix(doc.parent()?).ok()?;
+    let parts = rest
+        .components()
+        .map(|c| match c {
+            Component::Normal(s) => s.to_str(),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(parts.join("/")).filter(|p| safe_source_path(p))
+}
+
+/// `B3` の形を（行, 列）にする（どちらも 1 から）。
+pub fn parse_cell(cell: &str) -> Option<(i32, i32)> {
+    let digits = cell.find(|c: char| c.is_ascii_digit())?;
+    let (letters, row) = cell.split_at(digits);
+    if letters.is_empty() || letters.len() > 3 || !letters.bytes().all(|b| b.is_ascii_uppercase()) {
+        return None;
+    }
+    let col = letters
+        .bytes()
+        .fold(0, |n, b| n * 26 + i32::from(b - b'A' + 1));
+    let row: i32 = row.parse().ok()?;
+    (row > 0).then_some((row, col))
+}
+
+/// Sheets の「つなげる形でコピー」がクリップボードに付ける控え。絶対パスを持つのはここだけで、
+/// 文書に書くときは [`relative_source`] を通す。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Copied {
+    pub path: String,
+    pub sheet: String,
+    pub cell: String,
+    pub value: String,
+}
+
+const CLIP_TAG: &str = "ppew-link1";
+const CLIP_SEP: char = '\u{1f}';
+
+impl Copied {
+    pub fn encode(&self) -> String {
+        [CLIP_TAG, &self.path, &self.sheet, &self.cell, &self.value].join("\u{1f}")
+    }
+
+    pub fn decode(text: &str) -> Option<Self> {
+        let mut parts = text.split(CLIP_SEP);
+        if parts.next()? != CLIP_TAG {
+            return None;
+        }
+        let mut next = || parts.next().map(str::to_owned);
+        let copied = Self {
+            path: next()?,
+            sheet: next()?,
+            cell: next()?,
+            value: next()?,
+        };
+        parts.next().is_none().then_some(copied)
+    }
+}
+
 /// customXml の部品にする。`safe_source_path` でないつながりは書かない。
 pub fn to_xml(links: &[Link]) -> String {
     let mut xml = format!(r#"<?xml version="1.0" encoding="UTF-8"?><links xmlns="{NS}">"#);
@@ -51,6 +114,12 @@ pub fn to_xml(links: &[Link]) -> String {
         );
     }
     xml + "</links>"
+}
+
+/// この部品が私たちのつながりの一覧か（書き直す部品を選ぶため。中身が空でも真）。
+pub fn is_links_part(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(256)];
+    head.windows(NS.len()).any(|w| w == NS.as_bytes())
 }
 
 /// 部品を読む。ほかの customXml（根が違う）は空。危ないパスのつながりは捨てる。
@@ -141,6 +210,31 @@ mod tests {
                 .is_empty()
         );
         assert!(from_xml(b"<!DOCTYPE links []><links/>").is_err());
+    }
+
+    #[test]
+    fn relative_paths_and_clipboard() {
+        assert_eq!(parse_cell("B3"), Some((3, 2)));
+        assert_eq!(parse_cell("AA10"), Some((10, 27)));
+        for bad in ["", "3", "B", "b3", "B0", "ABCD1", "B-1"] {
+            assert_eq!(parse_cell(bad), None, "{bad}");
+        }
+        let doc = Path::new("/w/資料/a.pptx");
+        let rel = |s: &str| relative_source(doc, Path::new(s));
+        assert_eq!(rel("/w/資料/表/b.xlsx").as_deref(), Some("表/b.xlsx"));
+        assert_eq!(rel("/w/b.xlsx"), None);
+        assert_eq!(rel("/w/資料/../b.xlsx"), None);
+        let c = Copied {
+            path: "/w/b.xlsx".into(),
+            sheet: "s".into(),
+            cell: "A1".into(),
+            value: "1,000".into(),
+        };
+        assert_eq!(Copied::decode(&c.encode()), Some(c.clone()));
+        assert_eq!(Copied::decode("1,000"), None);
+        assert_eq!(Copied::decode(&(c.encode() + "\u{1f}x")), None);
+        assert!(is_links_part(to_xml(&[]).as_bytes()));
+        assert!(!is_links_part(b"<other/>"));
     }
 
     #[test]

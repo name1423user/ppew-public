@@ -32,6 +32,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use ppew_core::edit::{SlideFit, slide_fits};
+use ppew_core::links::{self, Link};
 use ppew_core::model::{Chart, Image, Presentation, Shape, ShapeKind, Slide, SourceRef};
 use ppew_core::package::{Package, normalize_part_name, part_key, resolve_target};
 
@@ -47,6 +48,8 @@ pub(crate) const NS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/
 pub(crate) const NS_P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
 pub(crate) const NS_R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const NS_RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+const REL_CUSTOM_XML: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml";
 const REL_SLIDE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide";
 const REL_LAYOUT: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout";
@@ -102,10 +105,51 @@ pub fn save_presentation_with(
     path: impl AsRef<Path>,
     before_replace: impl FnOnce(&Path) -> Result<(), SaveError>,
 ) -> Result<(), SaveError> {
+    save_presentation_linked(pkg, base, pres, None, path, before_replace)
+}
+
+/// [`save_presentation_with`] に、つながった数字の一覧（D-167）の書き込みを足したもの。
+/// `links` が `None` なら元の部品のまま。
+pub fn save_presentation_linked(
+    pkg: &Package,
+    base: &Presentation,
+    pres: &Presentation,
+    links: Option<&[Link]>,
+    path: impl AsRef<Path>,
+    before_replace: impl FnOnce(&Path) -> Result<(), SaveError>,
+) -> Result<(), SaveError> {
     let base = resize::resized_base(base, pres);
     let mut w = Writer::new(pkg, &base)?;
     w.run(pres)?;
+    if let Some(links) = links {
+        w.write_links(links)?;
+    }
     write_atomically(path.as_ref(), |f| w.finish(f).map(drop), before_replace)
+}
+
+/// つながった数字の部品の名前。PowerPoint が名前を変えても中身の名前空間で見つける。
+fn links_part(pkg: &Package) -> Option<String> {
+    let name = pkg.part_names().find(|n| {
+        let n = n.to_ascii_lowercase();
+        n.trim_start_matches('/').starts_with("customxml/")
+            && n.ends_with(".xml")
+            && pkg
+                .read_xml_part(n.as_str())
+                .is_ok_and(|b| links::is_links_part(&b))
+    })?;
+    Some(if name.starts_with('/') {
+        name.to_owned()
+    } else {
+        format!("/{name}")
+    })
+}
+
+/// 資料に覚えてある、つながった数字（D-167）。無い・壊れているときは空。
+pub fn load_links(pkg: &Package) -> Vec<Link> {
+    links_part(pkg)
+        .and_then(|n| pkg.read_xml_part(&n).ok())
+        .and_then(|b| links::from_xml(&b).ok())
+        .unwrap_or_default()
 }
 
 /// [`save_presentation`] の結果をバイト列で返す。何も変えていなければ全部品が元のバイト列のまま。
@@ -850,6 +894,27 @@ impl<'a> Writer<'a> {
         }
         self.finish_authors();
         self.collect_garbage()
+    }
+
+    /// つながった数字の部品を書き直すか、無ければ資料の本体からの関係と一緒に足す。
+    fn write_links(&mut self, links: &[Link]) -> Result<(), SaveError> {
+        let xml = links::to_xml(links).into_bytes();
+        match links_part(self.pkg) {
+            Some(name) => {
+                self.out.insert(name, xml);
+            }
+            None => {
+                if links.is_empty() {
+                    return Ok(());
+                }
+                let name = self.new_part_name("/customXml/", "ppewLinks", ".xml");
+                self.add_default("xml", "application/xml")?;
+                self.add_part(&name, xml, None)?;
+                let main = self.main_part()?;
+                self.add_internal_rel(&main, REL_CUSTOM_XML, &name)?;
+            }
+        }
+        Ok(())
     }
 
     fn finish<W: Write + Seek>(mut self, out: W) -> Result<W, SaveError> {

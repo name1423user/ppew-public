@@ -682,3 +682,29 @@ fn versions_open_as_copy() {
     assert_eq!(std::fs::read(&backup).unwrap(), before);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// UX-03（D-167）: 保存してある表のセルは、場所と表示どおりの文字を持ってコピーできる。
+#[test]
+fn a_saved_cell_can_be_copied_as_a_link() {
+    let path = std::env::temp_dir().join(format!("ppew-sheets-link-{}.csv", std::process::id()));
+    std::fs::write(&path, "a,b\nc,1234\n").unwrap();
+    let file = path.clone();
+    let mut w = Win::open(1280.0, 800.0, move |window, cx| {
+        SheetsApp::new(Some(file.into()), window, cx)
+    });
+    w.settle();
+    with_book(&mut w, |b| b.state.sel = (1, 1));
+    let copied = book(&w, |b| b.copy_link()).unwrap();
+    assert_eq!(
+        (copied.cell.as_str(), copied.value.as_str()),
+        ("B2", "1234")
+    );
+    with_book(&mut w, |b| {
+        b.begin_edit(Some("9"));
+    });
+    assert!(
+        book(&w, |b| b.copy_link()).is_err(),
+        "打っている間は使えない"
+    );
+    std::fs::remove_file(&path).unwrap();
+}

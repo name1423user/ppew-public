@@ -2,6 +2,7 @@
 
 | 日時 | 版 | 合格/総数 | スコア | メモ |
 |---|---|---|---|---|
+| 2026-12-23 JST | 1.6.8 | `cargo test`（ppew-core・ooxml・sheets・slides）と clippy（クラウドの Linux） | - | **UX-03 つながった数字（Sheets・Slides の画面。仮の決定 D-167）。手動確認待ち: Mac で Sheets から Slides へのコピー（クリップボードの控えが2つのアプリの間で残るか）・右の欄の見た目・PowerPoint で開いて保存してもつながりが残るか。** |
 | 2026-12-22 JST | 1.6.8 | `cargo test`（ppew-ui の quick・各アプリの palette）と触った crate の clippy（Linux） | - | **UX-04 なんでも打てる検索（Sheets・Slides・PDF。Writer は未接続）。手動確認待ち: Mac の日本語入力で打つ操作、Slides・PDF の試しの見た目。** |
 | 2026-12-22 JST | 1.6.8 | `cargo clippy -p ppew-pdf -p ppew-pdfcore -p ppew-ocr --all-targets`・同3クレートの `cargo test`（Linux） | - | **UI-5b〜5h。** docs/UI-MISSING.md の PDF の32件を実装。**手動確認待ち: Mac の実機で全画面の見た目、サムネイルと整理の格子のドラッグ、注釈のメモと日本語入力、署名（手書き・画像）と証明書、OCR の認識と進み具合（Vision）、キーチェーンの保存と読み出し、検索の箱、太字・揃えの見た目、Acrobat で開いて署名と注釈を確かめる。** |
 | 2026-12-22 JST | 1.6.8 | `cargo clippy -p ppew-pdf --all-targets`・`cargo test -p ppew-pdf`（200本）（Linux） | - | **UI-5。** PDF の画面をモックアップの見た目に作り替えた（道具バー2段・左右の欄は始め閉じる・最近使ったファイル）。Linux の Xvfb で画面を撮って確認。**手動確認待ち: Mac の実機で全画面の見た目と文字、日本語入力（検索・付箋・文字を直す・パスワード）、題名の帯のドラッグとダブルクリック、フォームのある PDF、パスワードの画面、電子署名の場所選び、ページのドラッグと右クリック、結合、OCR の読み取り中。** |

@@ -22,6 +22,6 @@ pub use save::{
     save_with_changes_to_vec, save_with_parts_to_vec,
 };
 pub use save_pml::{
-    save_presentation, save_presentation_new, save_presentation_new_to_vec,
-    save_presentation_to_vec, save_presentation_with,
+    load_links, save_presentation, save_presentation_linked, save_presentation_new,
+    save_presentation_new_to_vec, save_presentation_to_vec, save_presentation_with,
 };

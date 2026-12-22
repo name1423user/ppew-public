@@ -187,6 +187,8 @@ impl Viewer {
             Command::Quick(q) => self.run_quick(q, window, cx),
             Command::New => self.new_deck(window, cx),
             Command::Versions => self.open_versions(window, cx),
+            Command::PasteLinked => self.paste_linked(cx),
+            Command::CheckLinks => self.check_links(cx),
             Command::Save => self.save_manual(window, cx),
             Command::ExportCopy => self.export_copy(window, cx),
             Command::SaveAs => self.save_as(window, cx),

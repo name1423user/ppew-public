@@ -60,6 +60,10 @@ pub enum Command {
     ExportPdf,
     /// 前の版をのぞく（UX-01）。
     Versions,
+    /// Sheets でコピーしたセルの数字を、つないで貼り付ける（UX-03）。
+    PasteLinked,
+    /// つながった数字を元の表と比べる（UX-03）。
+    CheckLinks,
     /// 開いている資料はそのままで、.pptx の写しを書き出す。
     ExportCopy,
     StartShow,
@@ -194,6 +198,18 @@ pub fn entries(layouts: &[String]) -> Vec<Entry> {
         Versions,
         "前の版をのぞく".into(),
         "まえのはん 版 履歴 りれき 控え ひかえ 戻す もどす バックアップ version history backup",
+        "",
+    );
+    add(
+        PasteLinked,
+        "表の数字をつないで貼り付ける".into(),
+        "つないで はりつけ 貼り付け 数字 表 sheets セル リンク paste link",
+        "",
+    );
+    add(
+        CheckLinks,
+        "つながった数字を確かめる".into(),
+        "つながった 数字 古い 更新 比べる 表 sheets link update",
         "",
     );
     add(
@@ -564,6 +580,7 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
             | Find
             | ShowComments
             | Versions
+            | CheckLinks
             | SaveAs
             | Reload
     );

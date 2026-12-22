@@ -101,6 +101,8 @@ pub enum Command {
     Explain,
     /// 前の版をのぞく（UX-01）。
     Versions,
+    /// 選んだセルの数字を、Slides につないで貼れる形でコピーする（UX-03）。
+    CopyLink,
     /// 数を仮に動かして結果を見る欄を開く（UX-09）。
     WhatIf,
     /// 選んだ範囲からグラフを作る（種類つき）。
@@ -630,6 +632,12 @@ pub fn entries() -> Vec<Entry> {
         "",
     );
     add(
+        CopyLink,
+        "つなげる形でコピー".into(),
+        "つなげて コピー 数字 つながった slides 資料 貼り付け copy link",
+        "",
+    );
+    add(
         Versions,
         "前の版をのぞく".into(),
         "まえのはん 版 履歴 りれき 控え ひかえ 戻す もどす バックアップ version history backup",
@@ -853,7 +861,7 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
     {
         return Err(NOT_EDITABLE);
     }
-    if cmd == Command::Versions && !ctx.has_file {
+    if matches!(cmd, Command::Versions | Command::CopyLink) && !ctx.has_file {
         return Err(NO_FILE);
     }
     if let Some(f) = cmd.format_cmd() {

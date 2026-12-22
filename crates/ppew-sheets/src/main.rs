@@ -1234,6 +1234,20 @@ impl SheetsApp {
             C::Explain => self.book_op(Book::open_explain, cx),
             C::WhatIf => self.book_op(Book::open_whatif, cx),
             C::Versions => self.open_versions(window, cx),
+            C::CopyLink => {
+                b.notice = Some(match b.copy_link() {
+                    Ok(copied) => {
+                        cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
+                            copied.value.clone(),
+                            copied.encode(),
+                        ));
+                        "コピーしました。Slides の「表の数字をつないで貼り付ける」で入れられます"
+                            .into()
+                    }
+                    Err(why) => why.into(),
+                });
+                cx.notify();
+            }
             C::AddPivot => {
                 self.panel.reveal(width);
                 self.book_op(
