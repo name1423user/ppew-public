@@ -498,7 +498,50 @@ fn decode_image(bytes: &Arc<[u8]>) -> Option<Image> {
             b'P',
             ..,
         ] => Image::from_webp(d, true),
+        [b'B', b'M', ..] | [b'I', b'I', 42, 0, ..] | [b'M', b'M', 0, 42, ..] => {
+            return decode_bitmap(&bytes);
+        }
         _ => return None,
     };
     r.ok()
+}
+
+/// krilla が読めない BMP と TIFF は画素にしてから渡す。画素数は呼ぶ前に `drawable` が確かめる。
+fn decode_bitmap(bytes: &[u8]) -> Option<Image> {
+    let mut reader = ::image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = ::image::Limits::default();
+    // 上限いっぱいの画素を 1 画素 8 バイト（16 bit の RGBA）で持てる分まで。
+    limits.max_alloc = Some(crate::image::MAX_IMAGE_PIXELS * 8);
+    reader.limits(limits);
+    let rgba = reader.decode().ok()?.into_rgba8();
+    let (w, h) = rgba.dimensions();
+    Some(Image::from_rgba8(rgba.into_raw(), w, h))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bmp_and_tiff_are_decoded_within_the_pixel_limit() {
+        for format in [::image::ImageFormat::Bmp, ::image::ImageFormat::Tiff] {
+            let mut out = std::io::Cursor::new(Vec::new());
+            ::image::RgbaImage::from_pixel(3, 2, ::image::Rgba([200, 0, 0, 255]))
+                .write_to(&mut out, format)
+                .unwrap();
+            let bytes: Arc<[u8]> = out.into_inner().into();
+            assert_eq!(decode_image(&bytes).map(|i| i.size()), Some((3, 2)));
+            // 中身が途中で切れていれば描かない。
+            assert!(decode_image(&bytes[..20].into()).is_none());
+        }
+        // 大きさだけ上限超えの BMP は復号しない。
+        let mut huge = b"BM".to_vec();
+        huge.resize(14, 0);
+        for v in [40i32, 10_000, 10_001] {
+            huge.extend(v.to_le_bytes());
+        }
+        assert!(decode_image(&huge.into()).is_none());
+    }
 }
