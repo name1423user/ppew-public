@@ -16,6 +16,7 @@ mod command_palette;
 mod conditional_format;
 mod csv_open;
 mod explain_ui;
+mod external_ui;
 mod find_replace;
 mod format_panel;
 mod formula_input;
@@ -1234,6 +1235,7 @@ impl SheetsApp {
             C::Explain => self.book_op(Book::open_explain, cx),
             C::WhatIf => self.book_op(Book::open_whatif, cx),
             C::Versions => self.open_versions(window, cx),
+            C::RefreshExternal => self.ask_refresh_external(window, cx),
             C::CopyLink => {
                 b.notice = Some(match b.copy_link() {
                     Ok(copied) => {

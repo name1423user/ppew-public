@@ -11,6 +11,7 @@ mod csv;
 mod diff;
 mod edit;
 mod explain;
+mod external;
 mod fn_case;
 mod format;
 mod functions;
@@ -49,6 +50,7 @@ pub use edit::{
     SortKey, TextFilter, UNDO_LIMIT, Validation, ValidationKind, ValidationOp, parse_tsv,
 };
 pub use explain::{Area, ChartUse, ExplainLimits, Explanation, Source};
+pub use external::external_links;
 pub use format::{
     BorderChange, BorderTarget, FONT_NAME_MAX_CHARS, FONT_SIZE_RANGE, FormatChange,
     NUM_FMT_CURRENCY, NUM_FMT_DATE, NUM_FMT_GENERAL, NUM_FMT_MAX_CHARS, NUM_FMT_NUMBER,
@@ -614,7 +616,7 @@ impl Workbook {
         let has = |k| self.frozen.values().any(|(_, f)| *f == k);
         if has(FrozenKind::External) {
             self.warnings
-                .push("外部参照は更新しません（保存された値を表示します）".into());
+                .push("外部参照は保存された値を表示しています（読み直すにはコマンド検索の「外部参照を更新」）".into());
         }
         if has(FrozenKind::Web) {
             self.warnings
