@@ -152,6 +152,40 @@ mod cond_save {
     }
 
     #[test]
+    fn cond_save_data_bar_hidden_value_survives_change() {
+        let orig = read("cond_basic.xlsx");
+        let bar = |color| CfRuleSpec::DataBar {
+            color,
+            show_value: false,
+        };
+        let mut wb = open_xlsx_bytes(&orig).unwrap();
+        wb.apply(add(0, vec![(1, 1, 4, 1)], bar(0x5B9BD5))).unwrap();
+        let saved = save_xlsx_preserving(&orig, &wb).unwrap();
+        let mut back = open_xlsx_bytes(&saved).unwrap();
+        let info = back
+            .cond_formats(0)
+            .into_iter()
+            .find(|i| i.rule == Some(bar(0x5B9BD5)))
+            .unwrap();
+        let shown = |wb: &Workbook| {
+            wb.conditional_format(0, 1, 0)
+                .and_then(|d| d.data_bar)
+                .map(|b| b.show_value)
+        };
+        assert_eq!(shown(&back), Some(false));
+        back.apply(Edit::UpdateCondFormat {
+            sheet: 0,
+            index: info.index,
+            ranges: info.ranges,
+            rule: bar(0xFF0000),
+        })
+        .unwrap();
+        assert_eq!(shown(&back), Some(false));
+        let again = save_xlsx_preserving(&saved, &back).unwrap();
+        assert!(cf_xml(&again).contains(r#"<dataBar showValue="0">"#));
+    }
+
+    #[test]
     fn cond_save_every_kind_reads_back() {
         let orig = read("cond_basic.xlsx");
         let mut wb = open_xlsx_bytes(&orig).unwrap();
@@ -185,7 +219,10 @@ mod cond_save {
                 percent: false,
                 style: style(None, Some(true)),
             },
-            CfRuleSpec::DataBar { color: 0x5B9BD5 },
+            CfRuleSpec::DataBar {
+                color: 0x5B9BD5,
+                show_value: true,
+            },
             CfRuleSpec::ColorScale {
                 colors: vec![0xF8696B, 0xFFEB84, 0x63BE7B],
             },
@@ -293,7 +330,10 @@ mod cond_save {
             sheet: 0,
             index: c,
             ranges: vec![(1, 3, 3, 3)],
-            rule: CfRuleSpec::DataBar { color: 0xFF0000 },
+            rule: CfRuleSpec::DataBar {
+                color: 0xFF0000,
+                show_value: true,
+            },
         })
         .unwrap();
         unsupported(save_xlsx_preserving(&orig, &wb), "x14");
@@ -356,8 +396,15 @@ mod cond_save {
     fn cond_save_with_row_insert_is_refused() {
         let orig = read("cond_basic.xlsx");
         let mut wb = open_xlsx_bytes(&orig).unwrap();
-        wb.apply(add(0, vec![(1, 5, 2, 5)], CfRuleSpec::DataBar { color: 1 }))
-            .unwrap();
+        wb.apply(add(
+            0,
+            vec![(1, 5, 2, 5)],
+            CfRuleSpec::DataBar {
+                color: 1,
+                show_value: true,
+            },
+        ))
+        .unwrap();
         let alone = save_xlsx_preserving(&orig, &wb).unwrap();
         wb.apply(Edit::InsertRows {
             sheet: 0,
@@ -403,8 +450,15 @@ mod cond_save {
     }
 
     fn add_bar(wb: &mut Workbook) {
-        wb.apply(add(0, vec![(1, 6, 2, 6)], CfRuleSpec::DataBar { color: 1 }))
-            .unwrap();
+        wb.apply(add(
+            0,
+            vec![(1, 6, 2, 6)],
+            CfRuleSpec::DataBar {
+                color: 1,
+                show_value: true,
+            },
+        ))
+        .unwrap();
     }
 
     #[test]
