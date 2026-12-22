@@ -1107,3 +1107,32 @@ fn annotations_edit_undo_moved_appears_in_pdftoppm_image() {
     std::fs::remove_dir_all(&dir).ok();
     assert!(has_red(&ppm), "動かした注釈の赤が画像に出ていない");
 }
+
+#[test]
+fn annotations_author_date_and_stamp_memo_roundtrip() {
+    let limits = Limits::default();
+    let data = fx::text_en();
+    let mut m = ppew_pdfcore::model::Model::default();
+    m.pages
+        .push(ppew_pdfcore::model::Page::new(0, 0, 200.0, 200.0).unwrap());
+    let a = Annotation {
+        kind: AnnotationKind::Stamp,
+        rect: [10.0, 10.0, 90.0, 40.0],
+        color: [1.0, 0.0, 0.0],
+        contents: "確認した".into(),
+        author: "作者".into(),
+        modified: "D:20261222120000+09'00'".into(),
+        stamp: "Confidential".into(),
+        ..Default::default()
+    };
+    m.add_annotation(a.clone()).unwrap();
+    let out = ppew_pdfcore::save::save_changes(&data, &m, &limits).unwrap();
+    let got = ppew_pdfcore::save::load_annotations(&out, &limits)
+        .unwrap()
+        .remove(0)
+        .value;
+    assert_eq!(
+        (got.contents, got.author, got.modified, got.stamp),
+        (a.contents, a.author, a.modified, a.stamp)
+    );
+}

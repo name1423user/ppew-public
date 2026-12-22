@@ -48,6 +48,9 @@ impl PdfApp {
     /// 編集中の文字欄を確定する（欄の外を押した・Tab・Enter・Esc）。
     /// 受け付けられない値は捨てて、理由を状態行に出して false（呼んだ側は続きの操作をやめる）。
     pub(crate) fn form_commit(&mut self) -> bool {
+        if !self.prop_commit() {
+            return false;
+        }
         if self.field != Field::Form {
             return true;
         }

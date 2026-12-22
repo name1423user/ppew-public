@@ -102,11 +102,13 @@ const TOOL_KEYWORDS: [&str; 11] = [
     "stamp すたんぷ 印 はんこ",
 ];
 
-const COLOR_KEYWORDS: [&str; 6] = [
+const COLOR_KEYWORDS: [&str; 8] = [
     "color colour いろ red あか",
+    "color colour いろ vermilion しゅ",
     "color colour いろ yellow きいろ",
     "color colour いろ green みどり",
     "color colour いろ blue あお",
+    "color colour いろ navy こん",
     "color colour いろ black くろ",
     "color colour いろ white しろ",
 ];
