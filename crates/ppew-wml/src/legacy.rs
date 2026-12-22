@@ -432,7 +432,6 @@ mod tests {
         let item = |t: &str, nested: Option<List>| ListItem {
             content: vec![text_para(t)],
             nested,
-            ..Default::default()
         };
         let list = |ordered, items| List {
             ordered,
@@ -472,7 +471,6 @@ mod tests {
             vec![ListItem {
                 content: vec![],
                 nested: Some(list(false, vec![item("deep", None)])),
-                ..Default::default()
             }],
         );
         cx.list(&empty, &mut out, 31);
