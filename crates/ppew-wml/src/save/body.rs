@@ -329,6 +329,7 @@ fn run_rpr(xml: &[u8], pfx: &str, r: &Run, orig: Option<(&Run, &Raw)>) -> Vec<u8
     let flag_of = |name: &str, orig_v: bool| {
         old_rpr
             .and_then(|p| p.kid(name))
+            // mutants: equivalent — 読み込みの太字・斜体は同じ val の判定なので、要素があれば orig_v と一致し `&&` と `||` は同じ
             .map(|k| orig_v && !matches!(k.attr("val"), Some("0" | "false" | "off")))
     };
     let (ob, oi) = orig.map_or((None, None), |(o, _)| {
@@ -885,6 +886,7 @@ fn revision_runs_xml<'a>(
             let ins = p
                 .revisions
                 .iter()
+                // mutants: equivalent — `a < m.end` を `<=` にしても、a == m.end の空でない断片は `b <= m.end` で外れる
                 .find(|m| m.kind == RevisionKind::Insert && m.start <= a && b <= m.end && a < m.end)
                 .filter(|_| b > a);
             if open.is_some() && open != ins.map(|m| m.id) {
@@ -1355,3 +1357,7 @@ pub(super) fn body_xml(
     out.extend_from_slice(&xml[body.kids[body.kids.len() - 1].end..]);
     Ok(out)
 }
+
+#[cfg(test)]
+#[path = "body_tests.rs"]
+mod tests;
