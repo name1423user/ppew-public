@@ -227,7 +227,7 @@
 ## PPEW Writer（docs/writer/SPEC.md 5章の AC-001〜036）
 
 - 判定: 再採点（2026-12-22、main 5751efc）。テストの合否は直近で緑の main CI（33c96b1、run 51118517827 の macos＝全アプリで 3673 件合格・失敗 0・ignored 25）。5751efc の CI（run 51176982863）は macos が取り消しで未確認。今回テストは手元で回さず、テストの存在とコードで照合。見本テストは CI では飛ぶ。テスト名は `crates/ppew-wml`・`crates/ppew-writer` のもの。
-- 集計（36件）: 合格 27（自動。自作の見本だけのものを含む）・一部合格 4（008・017・022・032）・見本待ち 1（003）・後の段階 4（001・002・029・030）。
+- 集計（36件）: 合格 30（自動。自作の見本だけのものを含む）・一部合格 1（022）・見本待ち 1（003）・後の段階 4（001・002・029・030）。
 - 状態: `合格（自動）`・`一部合格`（不足を書く）・`見本待ち`・`後の段階`（性能・Windows の計測）。Word・実機・目視で見る部分は合格に含めず「手動」と書く。
 
 | ID | 状態 | 根拠 / 残り |
@@ -239,7 +239,7 @@
 | AC-005 | 合格（自動・自作） | `txt_encodings`・`markdown_structure`・`docm_keeps_macro_part_unexecuted`・`save_modes`・`japanese_via_codepage_and_unicode`・`save_as_refuses_doc_and_rtf_names`・`text_files_save_in_place_with_their_own_form`。`external_doc_fixtures_open` は見本待ち |
 | AC-006 | 合格（自動） | `type_move_delete`・`ime_marked_then_commit`・`clipboard_copy_cut_paste`・`clipboard_copy_paste_keeps_format`・`click_places_caret_and_shift_click_selects`。手動: 実機の IME、Word で開く |
 | AC-007 | 合格（自動） | `run_effects_*`・`run_style_*`・`align_positions_glyphs`・`bold_italic_and_para_format`・`theme_and_run_fonts_reach_the_glyphs`（指定・テーマのフォントが画面と PDF の字形に出る。WR-M2-16、D-162）。手動: Word と見比べる、Mac の実機で游明朝・游ゴシック |
-| AC-008 | 一部合格 | `styles_apply_undo_and_definition_change`・`redefine_changes_the_style_of_the_block`（画面の定義変更）・`numbering_nested_and_renumber`・`numbers_and_images_show_in_table_cells_and_headers`。不足（コードで確認）: 番号の書式は英字・ローマ数字・decimalZero 以外すべて算用数字（`numbering.rs` の `format`。aiueo・iroha・丸数字・漢数字・全角数字が違う）、`lvlOverride`/`startOverride`（番号の振り直し）を読まない、スタイル側の `numPr` を読まない、番号定義の字下げがモデルに無い。手動: Word の番号 |
+| AC-008 | 合格（自動） | `styles_apply_undo_and_definition_change`・`redefine_changes_the_style_of_the_block`・`numbering_nested_and_renumber`・`numbering_formats.rs`（日本語の番号形式・`startOverride`・スタイル側の `numPr`）。限界: `lvlOverride` の定義の差し替え・`cardinalText`・`ordinalText` は読まない。手動: Word の番号と字下げ |
 | AC-009 | 合格（自動） | `table_edit_*`・`each_table_operation_survives_save_and_reopen`・`pagination_table_splits_and_repeats_header`・`table_draws_borders_text_and_grows_rows_without_moving_the_caret`。読み込んだ列幅・結合・塗り・罫線は反映（WR-M2-17）、セル内の編集は UI-2i。限界: 入れ子の表は描かない、塗りは6色から。手動: Word、改ページ位置は AC-003 |
 | AC-010 | 合格（自動） | `image_wrap_*`・`insert_resize_wrap_and_cycle`・`images_are_drawn_inline_and_floating`・`pagination_match_square_wrap_narrows_lines_beside_the_figure`・`loaded_header_images_are_drawn_from_the_header_rels`・`image_size_typed_in_the_object_bar_keeps_or_breaks_the_ratio`。限界: 読み込んだ浮動の図の `relativeFrom`・`align` は見ない（段と段落が基準）、輪郭の回り込みは四角扱い、縦書きの画像は描かない。手動: Word で同じ位置 |
 | AC-011 | 合格（自動） | `sections_*`・`paper_margins_and_landscape_keep_each_other`・`columns_break_title_page_and_range_errors`・`pagination_match_header_footer_first_and_even_odd`・`each_section_uses_its_own_paper_and_header`・`footer_page_and_total_are_computed_per_page`・`start_number_format_and_sdt_footer`・`page_fields_go_to_body_header_and_footer`。限界: 偶数・奇数ページの区切りで白紙を挟まない、用紙か段組みが変わる連続の区切りは改ページする。手動: Word |
@@ -248,12 +248,12 @@
 | AC-014 | 合格（自動） | `revisions_record_insert_delete_and_views`・`tracking_records_typing_with_author_and_stops`・`revisions_save_roundtrip_insert_delete_format`・`revisions_save_records_all_run_formats_and_align`。制限: 読み込んだ変更履歴のある段落に文字の書式の記録を足した保存は断る。手動: Word |
 | AC-015 | 合格（自動） | `comments_add_reply_resolve_saved_and_reopened`・`comments_delete_loaded_comment_removes_marks`・`add_reply_resolve_delete_cards`。手動: Word で同じスレッド |
 | AC-016 | 合格（自動） | `insert_and_update_toc`・`insert_then_update_uses_page_numbers`・`page_numpages_date_and_cached`・`body_fields_are_computed_and_caret_stays_on_the_text`・`footer_page_and_total_are_computed_per_page`・`date_is_todays_date`。限界: 表の中と変更履歴のある段落のフィールドは保存値、`w:sdt` で包まれた本文の目次は表示しない |
-| AC-017 | 一部合格 | `numbers_follow_reference_order`・`insert_numbers_by_reference_order`・`footnote_moves_to_another_paragraph_and_saves`・`footnotes_sit_at_the_page_bottom_and_endnotes_follow_the_body`・`footnotes_stay_with_their_reference_in_the_second_section`・`pagination_footnote_*`。不足: 表のセルの中の参照は番号も脚注も配置されない、縦書きは脚注を描かない（`page_display/mod.rs`）。手動: Word のページ割り |
+| AC-017 | 合格（自動） | `numbers_follow_reference_order`・`footnote_moves_to_another_paragraph_and_saves`・`footnotes_sit_at_the_page_bottom_and_endnotes_follow_the_body`・`notes_in_table_cells_are_numbered_and_sit_on_the_rows_page`・`pagination_footnote_*`。限界: セルの中の参照は移動できない、縦書きは脚注を描かない。手動: Word のページ割り |
 | AC-018 | 合格（自動） | `markdown_structure`・`markdown_links_are_underlined_and_images_get_a_framed_alt_text`・`markdown_links_and_images_keep_their_paths_without_loading_them`・`theme_and_run_fonts_reach_the_glyphs`（コードは等幅）。画像はファイルを読まず枠と代わりの文字（WR-M2-20、AC-028）。手動: 目視 |
 | AC-019 | 合格（自動） | `markdown_roundtrip_*`・`save_text_md_roundtrips_structure`・`asks_only_for_md_with_losses`・`markdown_lossy_source_is_not_overwritten` |
 | AC-020 | 合格（自動・自作）・見本待ち | `roundtrip_own_fixtures`・`unmodified_editor_saves_identical`・`edit_save_reload_keeps_content_and_untouched_parts`。`roundtrip_external_fixtures` は見本10個が必要。手動: Word が修復なしで開く |
 | AC-021 | 合格（自動） | autosave の `timing_waits_for_idle_and_edits`・`saves_atomically_and_detects_outside_change`、控え10個は `ppew-ui/src/files.rs` のテスト。手動: 強制終了 |
-| AC-022 | 一部合格 | `writes_pdf_with_every_page`・`headings_become_bookmarks`。脚注・番号・表・画像は画面と同じ描画命令。不足: BMP・TIFF・EMF の画像は PDF に出ない（`ppew-core/src/pdf/mod.rs` の `decode_image`）、表の中・縦書きの脚注（AC-017）、脚注・表・画像が PDF に出ることの専用テストは無い。見本10個は見本待ち。手動: しおりと検索 |
+| AC-022 | 一部合格 | `writes_pdf_with_every_page`・`headings_become_bookmarks`。脚注・番号・表・画像は画面と同じ描画命令。BMP・TIFF も出る（D-170）。不足: EMF の画像は出ない、脚注・表・画像が PDF に出ることの専用テストは無い。見本10個は見本待ち。手動: しおりと検索 |
 | AC-023 | 合格（自動） | `command_palette_names_unique_and_found_in_top3`・`command_palette_registers_toolbar_and_panel`・`paragraph_shows_paragraph_settings_only`。手動: ⌘K |
 | AC-024 | 合格（自動） | `picks_heading_styles_with_block_numbers`・`outline_move_*`・`section_travels_with_its_sub_headings`。手動: クリックとドラッグ |
 | AC-025 | 合格（自動） | `edit_undo_limit_200_and_redo_cleared`・`detects_then_overwrite_resumes`（1秒ごとに確認）・`keeps_only_documents`・`lists_risks_and_missing_fonts`（無いフォントは知らせる）。無いフォントは似たフォントで描く（`theme_and_run_fonts_reach_the_glyphs`、WR-M2-16）。手動: Finder のダブルクリック |
@@ -263,7 +263,7 @@
 | AC-029 | 後の段階 | 未計測。`paginate_incremental` はあるが画面は使わず、打つたびに `layout_body_view` で全体を配置し直す（後ろのページを後から計算する部分は未実装） |
 | AC-030 | 後の段階 | 未計測 |
 | AC-031 | 合格（自動） | `folds_below_1280`・`reader_mode_hides_right_pane_at_any_width`。手動: ダーク・白いページの目視 |
-| AC-032 | 一部合格 | `new_document_is_a4_portrait_with_word_like_styles`・`new_document_is_blank_a4_and_unmodified`。不足: Noto Serif JP が同梱されておらず（`assets/fonts/` は Noto Sans JP だけ）、端末に游明朝が無いとゴシックになる（WR-M3-3e1・3e2）。手動: Word の既定値と照合（D-144） |
+| AC-032 | 合格（自動） | `new_document_is_a4_portrait_with_word_like_styles`・`new_document_is_blank_a4_and_unmodified`、游明朝が無ければ同梱の Noto Serif JP（D-169）。手動: Word の既定値と照合（D-144） |
 | AC-033 | 合格（自動） | `reader_mode_layout_and_toggle`・`reader_mode_search_finds_and_cycles`・`reader_mode_never_autosaves`。100ms は未計測。手動: 実機 |
 | AC-034 | 合格（自動） | `rtf_reads_back_with_the_same_text`・`html_escapes_text_and_refers_to_nothing_outside`・`export_copy_leaves_the_document_alone`・`export_name_never_offers_the_open_file`・`export_menu_writes_copies_and_images_come_in_through_the_file_picker`。今ある .rtf は `export_refusal` で断る。手動: Word・ブラウザで開いて見た目 |
 | AC-035 | 合格（自動） | `mirror_margins_round_trip`（元に戻すを含む）・`mirror_margins_in_a_new_file`・`even_pages_swap_the_side_margins`。右の欄は `screen/side.rs`。画面と PDF の左右の入れ替えも済み（SPEC の「未」は古い）。手動: Word |
