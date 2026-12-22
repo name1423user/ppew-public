@@ -2,9 +2,30 @@
 //!
 //! 文言・出す条件・消すまでの時間はアプリ側。文字の色もアプリ側で付ける（エラーは `theme::ERROR`）。
 
-use gpui::{div, prelude::*};
+use gpui::{SharedString, div, prelude::*, px};
 
-use crate::theme;
+use crate::icon::{self, icon};
+use crate::theme::{self, AppColor};
+
+/// 帯の種類。印の形も変えるので、色だけに頼らない。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Error,
+    Warn,
+    Info,
+}
+
+/// 印＋文の帯。右に置く操作のボタンと `close_button` は呼ぶ側が `.child` で足す。
+pub fn message(kind: Kind, text: impl Into<SharedString>) -> gpui::Div {
+    let (glyph, color) = match kind {
+        Kind::Error => (icon::ERROR, theme::ERROR),
+        Kind::Warn => (icon::WARNING, theme::WARN),
+        Kind::Info => (icon::INFO, theme::TEXT_MUTED),
+    };
+    bar()
+        .child(icon(glyph, 16., color))
+        .child(body(text.into()))
+}
 
 /// 横いっぱいの帯。中身は `body` と、ボタン（`close_button` など）。
 pub fn bar() -> gpui::Div {
@@ -12,13 +33,25 @@ pub fn bar() -> gpui::Div {
         .flex_none()
         .flex()
         .items_center()
-        .gap_2()
-        .px_3()
-        .py_1()
-        .text_sm()
-        .bg(theme::PANEL)
+        .gap(px(8.))
+        // 長い文は折り返して帯が伸びる。
+        .min_h(px(36.))
+        .px(px(12.))
+        .py(px(3.))
+        .text_size(px(12.))
+        .text_color(theme::TEXT)
+        .bg(theme::RAISE)
         .border_b_1()
         .border_color(theme::BORDER)
+}
+
+/// 帯の操作のボタン。帯と同じ地なので、枠で形を見せる。
+pub fn action(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    app: AppColor,
+) -> gpui::Stateful<gpui::Div> {
+    crate::button::normal(id, label, app).border_color(theme::EDGE)
 }
 
 /// 帯の文（残りの幅に入れる）。
