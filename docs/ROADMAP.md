@@ -290,7 +290,7 @@ UI-3・4・5 は別の crate なので、UI-1 の後は並べてよい。
 - [x] **WR-M2-14b**（AC-003・011）セクションごとの用紙・余白・向き・段組み・ヘッダーフッターで配置して描く（`paginate_body` はいま1区画）。触る: `page_display/mod.rs`、`pagination/sections.rs`・`caret.rs`、ページの大きさが混ざる分の `crates/ppew-writer/src/page_view.rs`（今回に限り許可）｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test page_display`・`--test pagination`
 - [x] **WR-M2-16a**（AC-007・025・032）フォント名を字形に反映する方針を決めて D-xxx に（端末のフォントを parley/fontique で引く・無ければ明朝/ゴシック/等幅の代わり・CI の snapshot を決定的に保つ方法）｜担当 lead（判定の前に advisor）
 - [x] **WR-M2-16b**（AC-007・018・025）16a の方針で実装（`Code` は等幅）。触る: `pagination/lines.rs`、`page_display/mod.rs`（`fonts`・`FontId`）、`crates/ppew-core/src/layout/fonts.rs`、`tests/pagination/`｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test pagination`、`cargo test -p ppew-core fonts`
-- [ ] **WR-M2-17**（AC-009）読み込んだ表の列幅（`gridCol`）・結合（`gridSpan`・`vMerge`）・塗り・罫線を `TableLayout` に入れる（描画は対応済み。触っていない表は元の XML のまま保存）。触る: `src/docx/document.rs`、`src/table_edit.rs`、`src/save/body.rs`（書き直しが二重にならないか）、`tests/table_edit.rs`｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test table_edit`・`--test roundtrip`
+- [x] **WR-M2-17**（AC-009）読み込んだ表の列幅（`gridCol`）・結合（`gridSpan`・`vMerge`）・塗り・罫線を `TableLayout` に入れる（描画は対応済み。触っていない表は元の XML のまま保存）。触る: `src/docx/document.rs`、`src/table_edit.rs`、`src/save/body.rs`（書き直しが二重にならないか）、`tests/table_edit.rs`｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test table_edit`・`--test roundtrip`
 - [ ] **WR-M2-18**（AC-008・010）表の中・ヘッダーフッターの番号の記号と画像を描く。触る: `page_display/mod.rs`、`tests/page_display.rs`｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test page_display`
 - [ ] **WR-M2-19**（AC-003・010）四角・外周の回り込み（行幅を狭める）。触る: `pagination/pages.rs`・`lines.rs`、`page_display/mod.rs`｜担当 render-engineer（大きければ分ける）｜検証 `cargo test -p ppew-wml --test pagination`
 - [ ] **WR-M2-20**（AC-018）Markdown のリンクの見た目（下線・色）と、画像の場所に枠と代わりの文字を出す（画像ファイルは確認なしに読まない＝AC-028）。触る: `page_display/mod.rs`、`tests/page_display.rs`｜担当 render-engineer｜検証 同上
@@ -339,7 +339,7 @@ UI-3・4・5 は別の crate なので、UI-1 の後は並べてよい。
 - [x] **WR-M3-11b-4c** 揃え（中央・右・両端・均等）と上付き/下付きの行の配置への反映（`ParaFormat` に揃えを足し、`pagination/lines.rs` で配置。キャレット位置も合わせる）｜担当 render-engineer（`model::Paragraph::para_format` の1行は許可が要る）｜検証 `cargo test -p ppew-wml --test pagination`
 - [x] **WR-M3-11b-5** 見出し一覧の現在位置・「確認して読み込む」が空振り（読み込むか、ボタンを出さない）・最近のファイルの保存｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト） — 済み（現在位置は ACCENT の背景。読み込みは未実装なのでボタンを外した。`PPEWWriter/recent.txt`）
 - [x] **WR-M3-12** engine にあって画面に無かった操作の配線: ページ番号・総ページ数の挿入（AC-011）、太字・斜体の書式つき検索（AC-012）、脚注の移動（AC-017。同じ段落の中だけ）、スタイル定義の変更（AC-008）、キャレットへの自動スクロール、README｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト） — 残り: 段落をまたぐ脚注の移動（engine）、先頭別・奇偶別のヘッダーへの番号の挿入
-- [ ] **WR-M3-13**（AC-011・017）#303 の残り: 段落をまたぐ脚注の移動（`crates/ppew-wml/src/notes.rs`）、先頭ページ別・奇偶別のヘッダーフッターへの番号の挿入（`src/fields.rs`・`crates/ppew-writer/src/sections_ui.rs`、今回に限り writer-engine に許可）。#303 のマージ後｜担当 writer-engine｜検証 `cargo test -p ppew-wml footnotes`・`--test page_fields`
+- [x] **WR-M3-13**（AC-011・017）#303 の残り: 段落をまたぐ脚注の移動（`crates/ppew-wml/src/notes.rs`）、先頭ページ別・奇偶別のヘッダーフッターへの番号の挿入（`src/fields.rs`・`crates/ppew-writer/src/sections_ui.rs`、今回に限り writer-engine に許可）。#303 のマージ後｜担当 writer-engine｜検証 `cargo test -p ppew-wml footnotes`・`--test page_fields`
 - 移動: **WR-M3-14** 画面の見た目の作り直し → 1章の最初の UI-2（D-156）
 - [ ] **WR-M3-11c** M3 の検証（check.sh・CHECKS）と版（G-11=A）。IME は手動確認待ち（PLAN:95）｜担当 grader → lead｜検証 `bash scripts/check.sh`
 
