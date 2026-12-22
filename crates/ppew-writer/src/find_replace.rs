@@ -14,6 +14,8 @@ pub struct FindBar {
     pub replace: LineInput,
     /// 入力を受けているのが置換の欄か。
     pub on_replace: bool,
+    /// 文字の入力がこの帯に向くか（本文をクリックすると外れる）。
+    pub active: bool,
     pub opts: FindOptions,
     pub hits: Vec<Match>,
     pub cur: usize,
@@ -26,6 +28,7 @@ impl FindBar {
             find: LineInput::new(""),
             replace: LineInput::new(""),
             on_replace: false,
+            active: true,
             opts: FindOptions::default(),
             hits: vec![],
             cur: 0,

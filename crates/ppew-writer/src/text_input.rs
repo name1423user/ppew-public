@@ -227,6 +227,12 @@ impl TextInput {
         self.fix_caret();
     }
 
+    /// クリック・ドラッグした位置へ（`extend` は選択を広げる）。変換中の文字はそのまま確定する。
+    pub fn click(&mut self, pos: Pos, extend: bool) {
+        let anchor = if extend { self.anchor } else { pos };
+        self.select(anchor, pos);
+    }
+
     /// 選択を消してキャレットを始めに置く。選択が無ければ何もしない。
     fn delete_selection(&mut self) -> bool {
         if !self.has_selection() {

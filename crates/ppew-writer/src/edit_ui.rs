@@ -242,6 +242,7 @@ impl WriterApp {
         let mut bar = self.find.take().unwrap_or_else(|| FindBar::new(replace));
         bar.show_replace = replace || bar.show_replace;
         bar.on_replace = false;
+        bar.active = true;
         bar.refresh(o.input.editor(), o.input.head());
         self.find = Some(bar);
         cx.notify();
@@ -304,7 +305,7 @@ impl WriterApp {
         let Some(bar) = self.find.as_mut() else {
             return false;
         };
-        if bar.input().is_composing() {
+        if bar.input().is_composing() || (!bar.active && key != "escape") {
             return false;
         }
         match key {
@@ -335,26 +336,41 @@ impl WriterApp {
     /// 検索・置換の帯。
     pub(crate) fn find_bar_view(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let bar = self.find.as_ref()?;
+        let focus_field = |replace: bool| {
+            cx.listener(move |v: &mut Self, _: &gpui::ClickEvent, _, cx| {
+                if let Some(b) = v.find.as_mut() {
+                    b.active = true;
+                    b.on_replace = replace;
+                    cx.notify();
+                }
+            })
+        };
         let mut row = panel::row()
             .flex_none()
             .px_2()
             .py_1()
             .bg(theme::PANEL)
-            .child(line_box(
-                "fb-find",
-                &bar.find,
-                !bar.on_replace,
-                200.,
-                "検索",
-            ));
+            .child(
+                line_box(
+                    "fb-find",
+                    &bar.find,
+                    bar.active && !bar.on_replace,
+                    200.,
+                    "検索",
+                )
+                .on_click(focus_field(false)),
+            );
         if bar.show_replace {
-            row = row.child(line_box(
-                "fb-repl",
-                &bar.replace,
-                bar.on_replace,
-                200.,
-                "置換後",
-            ));
+            row = row.child(
+                line_box(
+                    "fb-repl",
+                    &bar.replace,
+                    bar.active && bar.on_replace,
+                    200.,
+                    "置換後",
+                )
+                .on_click(focus_field(true)),
+            );
         }
         row = row
             .child(

@@ -3,7 +3,7 @@
 use ppew_core::display_list::DisplayList;
 use ppew_wml::model::Document;
 use ppew_wml::page_display::{BodyLayout, layout_body_view, page_display, paginate_body};
-use ppew_wml::pagination::{LaidPage, Placement};
+use ppew_wml::pagination::{CaretMap, LaidPage, Placement};
 use ppew_wml::revisions::RevisionView;
 
 /// 1 pt を画面の何ピクセルにするか（96dpi）。shortcut: 拡大縮小は未対応、必要になったら倍率を持たせる。
@@ -14,6 +14,7 @@ pub const PAGE_GAP: f32 = 16.0;
 pub struct PageView {
     body: BodyLayout,
     laid: Vec<LaidPage>,
+    view: RevisionView,
 }
 
 impl PageView {
@@ -22,7 +23,12 @@ impl PageView {
         let vertical = doc.sections.first().is_some_and(|s| s.vertical);
         let body = layout_body_view(doc, vertical, view);
         let laid = paginate_body(&body);
-        Self { body, laid }
+        Self { body, laid, view }
+    }
+
+    /// キャレット・クリック位置の計算。`doc` はこの `PageView` を作った文書。
+    pub fn caret_map<'a>(&'a self, doc: &'a Document) -> CaretMap<'a> {
+        CaretMap::new(doc, &self.body, &self.laid, self.view)
     }
 
     pub fn page_count(&self) -> usize {
