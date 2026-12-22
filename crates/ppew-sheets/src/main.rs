@@ -141,6 +141,8 @@ struct SheetsApp {
     watch_task: Option<gpui::Task<()>>,
     /// 閉じる途中（保存を待つ・問いを出している）。重ねて閉じる頼みは待たせる。
     closing: Option<(save_view::Intent, gpui::AnyWindowHandle)>,
+    /// 閉じる前の問いを出している（中身は閉じられない理由）。
+    close_ask: Option<String>,
     /// 入力規則のプルダウンの送り（↑↓ で選んだ行を見せる）。
     list_scroll: gpui::ScrollHandle,
     /// 開いているメニューと、その焦点。
@@ -170,6 +172,7 @@ impl SheetsApp {
             autosave_task: None,
             watch_task: None,
             closing: None,
+            close_ask: None,
             list_scroll: gpui::ScrollHandle::new(),
             menu: None,
             over: cx.focus_handle(),
@@ -2267,7 +2270,8 @@ impl Render for SheetsApp {
             }
             Phase::Ready(_) => self
                 .editor(l, width, pane, cx)
-                .children(self.palette_view(cx)),
+                .children(self.palette_view(cx))
+                .children(self.close_dialog(cx)),
         }
     }
 }

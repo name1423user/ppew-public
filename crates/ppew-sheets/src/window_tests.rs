@@ -152,3 +152,18 @@ fn a_command_runs_from_the_palette() {
         ))
     })));
 }
+
+/// 書いていない新しい表は、閉じる前に聞く。「やめる」で閉じずに戻る。
+#[test]
+fn closing_an_unsaved_book_asks_first() {
+    let mut w = open();
+    with_book(&mut w, |b| {
+        b.begin_edit(Some("1"));
+    });
+    let closed =
+        w.update(|v, window, cx| v.request_close(crate::save_view::Intent::Window, window, cx));
+    assert!(!closed);
+    w.settle();
+    w.press("close-cancel");
+    assert!(w.read(|v| v.closing.is_none() && v.close_ask.is_none()));
+}
