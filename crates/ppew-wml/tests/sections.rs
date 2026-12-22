@@ -83,3 +83,31 @@ fn sections_header_footer_new_and_replace() {
         Err(EditError::OutOfRange)
     );
 }
+
+/// 寸法の上限・下限の「ちょうど」と「1つ超え」。
+#[test]
+fn sections_limits_are_exact() {
+    let mut e = ed();
+    let size = (11906, 16838);
+    assert_eq!(
+        e.set_page_setup(0, size, [16737, 0, 101, 0], false),
+        Err(EditError::OutOfRange)
+    );
+    assert_eq!(e.set_page_setup(0, size, [16737, 0, 100, 0], false), Ok(()));
+    assert_eq!(e.set_page_setup(0, (500, 500), [0; 4], false), Ok(()));
+    assert_eq!(e.set_columns(0, 2, 31680), Ok(()));
+    assert_eq!(e.set_columns(0, 2, 31681), Err(EditError::OutOfRange));
+}
+
+/// 同じ種類でも対象（先頭ページ用など）が違えば別の部品。
+#[test]
+fn sections_header_scopes_have_their_own_parts() {
+    let mut e = ed();
+    let h = HeaderFooterKind::Header;
+    e.set_header_footer_text(0, h.clone(), HeaderFooterScope::Default, "a")
+        .unwrap();
+    e.set_header_footer_text(0, h, HeaderFooterScope::First, "b")
+        .unwrap();
+    assert_eq!(e.document().headers_footers.len(), 2);
+    assert_eq!(e.document().sections[0].header_footer_refs.len(), 2);
+}

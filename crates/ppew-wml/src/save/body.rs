@@ -733,6 +733,7 @@ fn formatted_chars(p: &Paragraph) -> Vec<(char, Run)> {
                 new_image: None,
                 ..r.clone()
             };
+            // mutants: equivalent — 比べる2つの段落は同じ承諾・却下で作り空のランの並びが一致するので、`||` でも同じ結果
             let note = (r.text.is_empty() && r.note_ref.is_some()).then_some('\0');
             r.text.chars().chain(note).map(move |c| (c, f.clone()))
         })

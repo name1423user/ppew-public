@@ -211,7 +211,7 @@ UI-3・4・5 は別の crate なので、UI-1 の後は並べてよい。
 - [x] **WR-M1-2b** T01-b `styles.xml`（スタイルの継承と既定）と `numbering.xml` を読む（PLAN:34）｜担当 writer-engine｜検証 `cargo test -p ppew-wml load_fixtures`
 - [x] **WR-M1-2c** T01-b 表・画像（行内と浮動の位置・折り返しの種類）・`sectPr`（用紙・余白・向き・段組み・区切りの種類）を読む（PLAN:34）｜担当 writer-engine｜検証 同上
 - [x] **WR-M1-2d** T01-b ヘッダー・フッター・脚注・文末脚注の部品を rels からたどって読む（外部の Target は読まない。`resolve_target`、PREP 3）（PLAN:34）｜担当 writer-engine｜検証 同上
-- [ ] **WR-M1-2m**（D-052）読み込みの mutants: `crates/ppew-wml/src/docx/` → missed を writer-engine へ（RM 5章）｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f 'crates/ppew-wml/src/docx/*.rs'`
+- [x] **WR-M1-2m**（D-052）読み込みの mutants: `crates/ppew-wml/src/docx/` → missed を writer-engine へ（RM 5章）｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f 'crates/ppew-wml/src/docx/*.rs'` — 済み（run 51018182624 の見逃し122件。`tests/save_parts.rs`、印は `docs/MUTANTS.md`）
 - [ ] ⏸ **WR-M1-3** T02-a Word の改ページ位置を見本10個ぶん JSON に記録する（るりあに Word で確かめてもらう。リポジトリには数字だけ。置き場所は `crates/ppew-wml/tests/pagination/`＝SPEC:224 の `tests/pagination/` の読み替え、D-005）（PLAN:40、SPEC:224）｜担当 lead
 - [ ] **WR-M1-3b**（G-14） JSON の形（ページ数、各ページ先頭の段落番号と行）を決め、自作の見本の期待値を手で決めて置く。**「仮」と明記し AC-003・POC-001 の合否には数えない**（SPEC:224、RM:579）｜担当 lead｜検証 `python3 -m json.tool crates/ppew-wml/tests/pagination/<名前>.json`
 - [x] **WR-M1-4a** T02-b 段落を parley で行に分ける（`break_all_lines`・`lines()`。`docs/vendor/parley/API-NOTES.md:17-18`）、行送り（行間の指定）・段落の前後の間隔・インデント（PLAN:40、PREP 2-2）｜担当 render｜検証 `cargo test -p ppew-wml pagination`
@@ -222,7 +222,7 @@ UI-3・4・5 は別の crate なので、UI-1 の後は並べてよい。
 - [x] **WR-M1-6b** T02-d 段組み（2段・3段）とセクションごとのページ設定（PLAN:40、SPEC:119）｜担当 render｜検証 同上
 - [x] **WR-M1-6c** T02-d JSON との比較テスト `pagination_match`（見本が無ければ WR-M1-3b の仮の期待値で回す）（PLAN:40-41）｜担当 render｜検証 `cargo test -p ppew-wml pagination_match`、`PPEW_FIXTURES=~/ppew-fixtures/writer cargo test -p ppew-wml pagination_match`
 - [x] **WR-M1-7a** T03 何も変えない保存: 全部品がバイト単位で同じ、変更履歴・コメント・目次・フィールド・脚注の部品と XML 要素が残る（`save_unchanged_to_vec`）（PLAN:43-46、SPEC:67、AC-020(a)）｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test roundtrip`、`PPEW_FIXTURES=~/ppew-fixtures/writer cargo test -p ppew-wml --test roundtrip`
-- [ ] **WR-M1-7m**（D-052）保存の mutants: `crates/ppew-wml/src/save/` → missed を writer-engine へ｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f 'crates/ppew-wml/src/save/*.rs'`
+- [x] **WR-M1-7m**（D-052）保存の mutants: `crates/ppew-wml/src/save/` → missed を writer-engine へ｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f 'crates/ppew-wml/src/save/*.rs'` — 済み（run 51018182624 の見逃し122件。`tests/save_parts.rs`、印は `docs/MUTANTS.md`）
 - [x] **WR-M1-8a** T04 ページ割りの結果から ppew-core の描画命令の一覧（`DisplayList`）を作る。1ページ目を先に返し、残りは後から（描画の中身を UI に書かない。CLAUDE.md 3章）（PLAN:48-51）｜担当 render｜検証 `cargo test -p ppew-wml page_display`
 - [x] **WR-M1-8b** T04 ページを描く画面（ppew-ui の canvas、D-053）。1ページ目を最優先で出し、後ろのページは入力を止めずに後から（PLAN:48-51、SPEC:68）｜担当 writer-ui｜検証 `cargo test -p ppew-writer page_view`
 - [x] **WR-M1-8c**（2026-12-21、bin 済み。実測は WR-M5-3a の手動確認待ち） T04 開く時間の計測 `writer-bench-open`（WD-12、G-12）。5回の中央値を出す（SPEC:109）（PLAN:52）｜担当 perf｜検証 `cargo run -p ppew-writer --release --bin writer-bench-open -- tests/fixtures/30pages.docx`

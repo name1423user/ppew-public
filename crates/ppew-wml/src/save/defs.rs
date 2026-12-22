@@ -5,6 +5,7 @@
 //! 変更は `Unsupported`。番号は水準の開始・形式・文字と `num` の `abstractNumId` だけ。
 
 use super::body::{ppr_inner, rpr_inner};
+use super::parts::append_to_root;
 use super::raw::{Raw, build_kids, esc, parse_raw, splice};
 use crate::model::*;
 use ppew_ooxml::SaveError;
@@ -149,6 +150,7 @@ pub(super) fn styles_xml(
         let raw = root.kids.get(o.source.index).ok_or(SaveError::Broken)?;
         match now.iter().find(|s| s.id == o.id) {
             None => reps.push((raw.start..raw.end, vec![])),
+            // mutants: equivalent — 同じスタイルを書き直しても何も置き換えないので、条件を常に真にしても出力は同じ
             Some(s) if s != o => rewrite_style(xml, pfx, raw, o, s, &mut reps)?,
             Some(_) => {}
         }
@@ -279,6 +281,12 @@ pub(super) fn numbering_xml(
             reps.push((raw.start..raw.end, vec![]));
         }
     }
+    // 根の末尾（`numIdMacAtCleanup` があればその前）
+    let end = root
+        .kids
+        .iter()
+        .find(|k| k.name == "numIdMacAtCleanup")
+        .map_or(root.close_start, |k| k.start);
     let mut new_nums = Vec::new();
     for n in &now.nums {
         let raw = root
@@ -314,16 +322,177 @@ pub(super) fn numbering_xml(
             reps.push((raw.start..raw.end, vec![]));
         }
     }
+    if root.is_empty_el() {
+        let add = [new_abs, new_nums].concat();
+        return append_to_root(xml, &String::from_utf8_lossy(&add)).map(Some);
+    }
     if !new_abs.is_empty() {
         let at = root
             .kids
             .iter()
             .find(|k| k.name == "num")
-            .map_or(root.close_start, |k| k.start);
+            .map_or(end, |k| k.start);
         reps.push((at..at, new_abs));
     }
     if !new_nums.is_empty() {
-        reps.push((root.close_start..root.close_start, new_nums));
+        reps.push((end..end, new_nums));
     }
     Ok(Some(splice(xml, reps)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(v: Option<Vec<u8>>) -> String {
+        String::from_utf8(v.unwrap_or_default()).unwrap_or_default()
+    }
+
+    /// 変えた属性のほかは、元の要素を1バイトも変えない。
+    #[test]
+    fn style_change_keeps_untouched_run_properties() {
+        let (b, i, sz) = (
+            "<w:b w:val=\"true\"/>",
+            "<w:i w:val=\"false\"/>",
+            "<w:sz w:val=\"24\"/><w:szCs w:val=\"20\"/>",
+        );
+        let xml = format!(
+            "<w:styles><w:style w:styleId=\"S\"><w:name w:val=\"S\"/><w:rPr>{b}{i}{sz}</w:rPr></w:style></w:styles>"
+        );
+        let orig = Style {
+            id: "S".into(),
+            name: "S".into(),
+            bold: Some(true),
+            italic: Some(false),
+            size: Some(24),
+            ..Default::default()
+        };
+        let run = |change: fn(&mut Style)| {
+            let mut s = orig.clone();
+            change(&mut s);
+            text(styles_xml(xml.as_bytes(), std::slice::from_ref(&orig), &[s]).unwrap_or_default())
+        };
+        let out = run(|s| s.size = Some(30));
+        assert!(out.contains(b) && out.contains(i), "{out}");
+        assert!(out.contains("w:val=\"30\""), "{out}");
+        let out = run(|s| s.bold = Some(false));
+        assert!(
+            out.contains(i) && out.contains(sz) && !out.contains(b),
+            "{out}"
+        );
+        let out = run(|s| s.italic = Some(true));
+        assert!(
+            out.contains(b) && out.contains(sz) && !out.contains(i),
+            "{out}"
+        );
+    }
+
+    fn lvl(level: u32, text: &str) -> NumLevel {
+        NumLevel {
+            level,
+            start: 1,
+            fmt: "decimal".into(),
+            text: text.into(),
+        }
+    }
+
+    fn lvl_xml(level: u32, text: &str) -> String {
+        format!(
+            "<w:lvl w:ilvl=\"{level}\"> <w:start w:val=\"1\"/> <w:numFmt w:val=\"decimal\"/> <w:lvlText w:val=\"{text}\"/> </w:lvl>"
+        )
+    }
+
+    fn abs_xml(id: u32, levels: &str) -> String {
+        format!("<w:abstractNum w:abstractNumId=\"{id}\">{levels}</w:abstractNum>")
+    }
+
+    fn num_xml(id: u32, abs: u32) -> String {
+        format!("<w:num w:numId=\"{id}\"><w:abstractNumId w:val=\"{abs}\"/></w:num>")
+    }
+
+    fn numbering(abstracts: Vec<(u32, Vec<NumLevel>)>, nums: &[(u32, u32)]) -> Numbering {
+        Numbering {
+            abstracts: abstracts
+                .into_iter()
+                .map(|(id, levels)| AbstractNum { id, levels })
+                .collect(),
+            nums: nums
+                .iter()
+                .map(|&(id, abstract_id)| Num { id, abstract_id })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    const CLEANUP: &str = "<w:numIdMacAtCleanup w:val=\"9\"/>";
+
+    #[test]
+    fn numbering_rewrites_only_what_changed() {
+        let five = abs_xml(5, &[lvl_xml(0, "a"), lvl_xml(1, "b")].concat());
+        let seven = |second: &str| {
+            format!(
+                "<w:abstractNum w:abstractNumId=\"7\">{}{second}</w:abstractNum>",
+                lvl_xml(0, "c")
+            )
+        };
+        // 変えていない `num` は空白もそのまま
+        let spaced = "<w:num w:numId=\"3\"> <w:abstractNumId w:val=\"5\"/> </w:num>";
+        let xml = format!(
+            "<w:numbering>{}{five}{}{}{}{}{CLEANUP}</w:numbering>",
+            abs_xml(2, &lvl_xml(0, "z")),
+            seven(&lvl_xml(1, "d")),
+            spaced,
+            num_xml(4, 7),
+            num_xml(6, 2),
+        );
+        let orig = numbering(
+            vec![
+                (2, vec![lvl(0, "z")]),
+                (5, vec![lvl(0, "a"), lvl(1, "b")]),
+                (7, vec![lvl(0, "c"), lvl(1, "d")]),
+            ],
+            &[(3, 5), (4, 7), (6, 2)],
+        );
+        let now = numbering(
+            vec![
+                (5, vec![lvl(0, "a")]),
+                (7, vec![lvl(0, "c"), lvl(1, "D")]),
+                (9, vec![lvl(0, "n")]),
+            ],
+            &[(3, 5), (4, 5), (8, 9)],
+        );
+        let changed = "<w:lvl w:ilvl=\"1\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"D\"/></w:lvl>";
+        let added = "<w:abstractNum w:abstractNumId=\"9\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"n\"/></w:lvl></w:abstractNum>";
+        let want = format!(
+            "<w:numbering>{}{}{added}{}{}{}{CLEANUP}</w:numbering>",
+            abs_xml(5, &lvl_xml(0, "a")),
+            seven(changed),
+            spaced,
+            num_xml(4, 5),
+            num_xml(8, 9),
+        );
+        assert_eq!(
+            text(numbering_xml(xml.as_bytes(), &orig, &now).unwrap_or_default()),
+            want
+        );
+    }
+
+    #[test]
+    fn first_list_in_an_empty_numbering_part() {
+        let now = numbering(vec![(0, vec![])], &[(1, 0)]);
+        let inner = format!("{}{}", abs_xml(0, ""), num_xml(1, 0));
+        for (xml, want) in [
+            (
+                "<w:numbering />",
+                format!("<w:numbering>{inner}</w:numbering>"),
+            ),
+            (
+                "<w:numbering><w:numIdMacAtCleanup w:val=\"9\"/></w:numbering>",
+                format!("<w:numbering>{inner}{CLEANUP}</w:numbering>"),
+            ),
+        ] {
+            let out = numbering_xml(xml.as_bytes(), &Numbering::default(), &now);
+            assert_eq!(text(out.unwrap_or_default()), want);
+        }
+    }
 }
