@@ -628,3 +628,10 @@ AC-028（全ページ表示で 500MB 以下）から逆に決める（空の画�
 - 読み込んだ縦結合は `Table::loaded_merges` に分けて持つ。`layout.merges` に入れると `gridSpan` で添字がずれる。
 - 捨てた案: `Pos` にセルの場所を足す（使う所すべてに波及）。打鍵ごとに表全体を差し替える（元に戻す履歴が表の写しで膨らむ）。
 - 覆すとき: `crates/ppew-wml/src/cell_edit.rs`。表の中の表は編集を断る（`shortcut:`）。
+
+## D-160 窓にクリックとキーを流すテストのため、gpui の `test-support` をテストの時だけ使う（仮決め（自走）、2026-12-22）
+- **決めたこと:** ppew-writer と ppew-slides の dev-dependencies で、同じ固定コミットの gpui に `test-support` を付ける。Cargo.lock に41の crate が増える（proptest・criterion など。どれも gpui のテスト用の依存）。
+- **理由:** 本物の窓を操作したら、選択の色・メニュー・⌘B など、窓なしのテストでは見つからない不具合が続けて出た。毎回手で確かめる代わりに、CI で同じ操作を流したい。
+- **確かめたこと:** workspace は resolver 2。`cargo tree -p ppew-writer -e no-dev` の gpui に `test-support` は付かず、proptest も出ない（配るアプリには入らない）。
+- **捨てた案:** `raw-window-handle` で偽の窓を自作する（crate は増えないが、イベントの配り方まで自分で真似ることになり、本物とずれる）。
+- **限界:** 描く順番の間違い（選択の色が紙の下に隠れるなど）はこのテストでは捕まらない。画面の目視は続ける。
