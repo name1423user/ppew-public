@@ -635,3 +635,15 @@ AC-028（全ページ表示で 500MB 以下）から逆に決める（空の画�
 - **確かめたこと:** workspace は resolver 2。`cargo tree -p ppew-writer -e no-dev` の gpui に `test-support` は付かず、proptest も出ない（配るアプリには入らない）。
 - **捨てた案:** `raw-window-handle` で偽の窓を自作する（crate は増えないが、イベントの配り方まで自分で真似ることになり、本物とずれる）。
 - **限界:** 描く順番の間違い（選択の色が紙の下に隠れるなど）はこのテストでは捕まらない。画面の目視は続ける。
+
+## D-161 Writer のフォントは端末のものを引き、テストは同梱だけで組む（仮決め（自走）、2026-12-22、WR-M2-16a）
+- **決めたこと:** アプリ（ppew-writer）は起動時に `use_system_fonts()` を呼び、端末のフォントも使う。呼ばなければ同梱の Noto Sans JP だけで、テストの数値はどの端末でも同じ。文字ごとに「欧文の指定 → 似た名前（`ppew_core::layout::similar_families`）→ 和文の指定 → 似た名前 → 同梱」の順に探す。指定はラン → 段落スタイル → 文書の既定の順で、テーマの指定（`word/theme`）も引く。新しい文書の既定は游明朝、`Code` は Menlo。
+- 表示用の指定は `Run.face` などに分けて持ち、保存は今までどおり `Run.font` と元の XML を使う（触らない指定は変わらない）。
+- ppew-core に `similar_families` を公開し、等幅（Menlo・Consolas・Courier New）の代わりの行を足した（Slides の代わりのフォントにも効く）。
+- **捨てた案:** 游明朝・Noto Serif JP を同梱する（容量が大きい。WR-M3-3e で別に決める）。ppew-ooxml の保存の形を変える。
+- **覆すとき:** `crates/ppew-wml/src/pagination/faces.rs`。
+
+## D-162 ページ番号は描くときに計算する。日付のために ppew-wml に chrono を足す（仮決め（自走）、2026-12-22、WR-M2-15）
+- **決めたこと:** 読み込んだ `PAGE`・`NUMPAGES`・`DATE` のランに印（`Run.field`）を付け、ランの文字が保存値のままのときだけ計算した値に差し替えて描く（保存は変えない）。`w:pgNumType` の開始番号と形式、`w:sdt` の中のヘッダー・フッターの段落も表示する。日付は端末の今日（`chrono`。すでに Cargo.lock にある版）。
+- **限界:** 本文のページ番号は一度ページを割ってからもう一度配置するだけ（値の長さでページがずれても直さない）。表の中と変更履歴のある段落は保存値のまま。
+- **覆すとき:** `crates/ppew-wml/src/fields.rs`・`page_display/mod.rs`。
