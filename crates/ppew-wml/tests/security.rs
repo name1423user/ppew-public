@@ -109,3 +109,48 @@ fn xml_limits_exact() {
         Err(LoadError::TooComplex)
     ));
 }
+
+/// 画像・ヘッダーは関係の ID と種類で引く。マクロは部品名を変えてあっても関係の種類で分かる。
+#[test]
+fn rels_resolve_by_id_and_type_and_renamed_vba_is_macro() {
+    const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let doc = format!(
+        r#"<w:document xmlns:w="w" xmlns:r="{R}" xmlns:wp="wp" xmlns:a="a"><w:body><w:p><w:r><w:drawing><wp:inline><a:blip r:embed="i1"/></wp:inline></w:drawing></w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="h1"/><w:headerReference w:type="first" r:id="h1"/></w:sectPr></w:body></w:document>"#
+    );
+    let rels_of = |items: &[(&str, &str, &str)]| {
+        let body: String = items
+            .iter()
+            .map(|(id, ty, t)| format!(r#"<Relationship Id="{id}" Type="{ty}" Target="{t}"/>"#))
+            .collect();
+        format!("<Relationships>{body}</Relationships>")
+    };
+    let image = format!("{R}/image");
+    let header = format!("{R}/header");
+    let vba = "http://schemas.microsoft.com/office/2006/relationships/vbaProject";
+    let part_rels = rels_of(&[
+        ("i1", &header, "header1.xml"),
+        ("i1", &image, "media/a.png"),
+        ("i1", &image, "media/b.png"),
+        ("h1", &header, "header1.xml"),
+        ("v1", vba, "other.bin"),
+    ]);
+    let d = load_docx_bytes(zip_of(&[
+        ("[Content_Types].xml", CT.as_bytes()),
+        ("_rels/.rels", rels("word/document.xml").as_bytes()),
+        ("word/document.xml", doc.as_bytes()),
+        ("word/_rels/document.xml.rels", part_rels.as_bytes()),
+        ("word/header1.xml", b"<w:hdr xmlns:w=\"w\"><w:p/></w:hdr>"),
+        ("word/media/a.png", b"a"),
+        ("word/media/b.png", b"b"),
+        ("word/other.bin", b"v"),
+    ]))
+    .unwrap();
+    assert_eq!(d.images[0].part.as_deref(), Some("/word/media/a.png"));
+    assert_eq!(d.headers_footers.len(), 1);
+    let refs = &d.sections[0].header_footer_refs;
+    assert!(
+        refs.iter()
+            .all(|r| r.part.as_deref() == Some("/word/header1.xml"))
+    );
+    assert!(d.has_macros);
+}
