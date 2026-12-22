@@ -32,9 +32,14 @@ mod sheet_tabs;
 mod sheet_view;
 mod sort_filter;
 mod structure;
+#[cfg(test)]
+#[path = "../../ppew-ui/testkit/window.rs"]
+mod testkit;
 mod theme;
 mod ui_layout;
 mod validation;
+#[cfg(test)]
+mod window_tests;
 
 use std::cell::Cell;
 use std::path::PathBuf;

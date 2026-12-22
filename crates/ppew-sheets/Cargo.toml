@@ -13,3 +13,7 @@ ppew-sml.workspace = true
 ppew-ui.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
+
+[dev-dependencies]
+# 本物のクリックとキーを窓に流すテスト用（D-160。Slides・Writer と同じ形）。
+gpui = { workspace = true, features = ["test-support"] }

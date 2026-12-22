@@ -1,0 +1,103 @@
+//! 本物の窓の道（クリック・キー・焦点・メニュー）を流すテスト。土台は ppew-ui の testkit（D-160）。
+//! `recent::app_dir` はテストでは `None` なので、使う人のフォルダには書かない。
+
+use gpui::{point, px};
+
+use crate::format_panel::Field;
+use crate::grid::{HDR_H, HDR_W, ROW_H};
+use crate::sheet_view::Book;
+use crate::testkit::Win;
+use crate::ui_layout::{FORMULA_H, TITLE_H, TOOLBAR_H};
+use crate::{NEW_ARG, Phase, SheetsApp};
+
+fn open() -> Win<SheetsApp> {
+    Win::open(1280.0, 800.0, |window, cx| {
+        SheetsApp::new(Some(NEW_ARG.into()), window, cx)
+    })
+}
+
+fn book<R>(w: &Win<SheetsApp>, f: impl FnOnce(&Book) -> R) -> R {
+    w.read(|v| match &v.phase {
+        Phase::Ready(b) => f(b),
+        _ => panic!("表が開いていない"),
+    })
+}
+
+fn with_book(w: &mut Win<SheetsApp>, f: impl FnOnce(&mut Book)) {
+    w.update(|v, _, cx| {
+        if let Phase::Ready(b) = &mut v.phase {
+            f(b);
+        }
+        cx.notify();
+    });
+}
+
+/// 道具バーの右端（右の欄のボタン）が、グラフの道具を足した状態でも幅 1280 に収まる。
+#[test]
+fn toolbar_fits_1280_also_with_chart_tools() {
+    let mut w = open();
+    let right = |w: &mut Win<SheetsApp>| w.find("tb-side").unwrap().right();
+    assert!(right(&mut w) <= px(1280.0), "{:?}", right(&mut w));
+    with_book(&mut w, |b| {
+        for (i, v) in ["a", "b", "1", "2"].into_iter().enumerate() {
+            b.state.sel = (i / 2, i % 2);
+            b.begin_edit(Some(v));
+            b.commit_edit();
+        }
+        b.sel.start_drag((0, 0));
+        b.state.sel = (1, 1);
+        assert!(
+            b.add_chart(crate::chart_edit::NewKind::Bar),
+            "{:?}",
+            b.notice
+        );
+    });
+    assert!(w.shown("tb-chart-delete"), "グラフを作ると道具が出る");
+    assert!(right(&mut w) <= px(1280.0), "{:?}", right(&mut w));
+}
+
+/// メニューを開いたまま別の所（下の帯・道具バー）のボタンを押すと、1回で効く。
+#[test]
+fn a_button_works_once_while_a_menu_is_open() {
+    let mut w = open();
+    w.press("tb-data");
+    assert!(w.read(|v| v.menu.is_some()));
+    w.press("sheet-add");
+    assert!(w.read(|v| v.menu.is_none()));
+    assert_eq!(book(&w, |b| b.tabs().count()), 2);
+    w.press("tb-data");
+    w.press("tb-side");
+    assert!(w.read(|v| v.menu.is_none() && v.panel.is_open()));
+}
+
+/// 描いた表の位置とクリックの換算がそろっている（編集・閲覧）。
+#[test]
+fn a_click_selects_the_cell_under_it() {
+    let mut w = open();
+    let at = |top: f32| point(px(HDR_W + 64.0 + 5.0), px(top + HDR_H + ROW_H * 2.0 + 3.0));
+    w.press_at(at(TITLE_H + TOOLBAR_H + FORMULA_H));
+    assert_eq!(book(&w, |b| b.state.sel), (2, 1));
+    with_book(&mut w, |b| b.state.sel = (0, 0));
+    w.press("mode-read");
+    assert!(book(&w, |b| b.reader));
+    w.press_at(at(TITLE_H + FORMULA_H));
+    assert_eq!(book(&w, |b| b.state.sel), (2, 1));
+}
+
+/// 右の欄は始め閉じていて、検索で開く。欄に打っている間の ⌘V・⌘Z は表に効かない。
+#[test]
+fn find_opens_the_panel_and_fields_keep_paste_and_undo() {
+    let mut w = open();
+    assert!(!w.read(|v| v.panel.is_open()));
+    w.keys("secondary-f");
+    assert!(w.read(|v| v.panel.is_open()));
+    with_book(&mut w, |b| {
+        b.close_find();
+        b.begin_edit(Some("1"));
+        b.commit_edit();
+        b.open_field(Field::FontName);
+    });
+    let before = book(&w, |b| b.edits);
+    w.keys("secondary-v secondary-z");
+    assert_eq!(book(&w, |b| b.edits), before);
+}
