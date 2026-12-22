@@ -15,7 +15,7 @@ use crate::formats::{
     check_blocks, check_size,
 };
 use crate::model::*;
-use office_oxide::ir::{Element, InlineContent};
+use office_oxide::ir::{DocumentIR, Element, InlineContent};
 use office_oxide::options::ParseOptions;
 use office_oxide::{Document as OoDocument, DocumentFormat};
 
@@ -41,6 +41,7 @@ pub fn load_doc_with_blocks(
     max_blocks: usize,
 ) -> Result<Loaded, LoadError> {
     check_size(bytes, max)?;
+    // mutants: untested — `!` を消した違いは正しい .doc でしか出ない（CI に .doc の見本が無い）
     if !is_ole(bytes) {
         return Err(LoadError::BadFormat);
     }
@@ -48,6 +49,7 @@ pub fn load_doc_with_blocks(
     // office_oxide の open 系は panic を Err にするが、to_ir は捕まえない。まとめて別スレッドで守る
     let ir = std::thread::Builder::new()
         .name("ppew-doc".into())
+        // mutants: untested — スタックの大きさは深い .doc でしか違いが出ない
         .stack_size(16 << 20)
         .spawn(move || {
             let opts = ParseOptions::default();
@@ -66,7 +68,10 @@ pub fn load_doc_with_blocks(
         .map_err(|_| LoadError::BadFormat)?
         .join()
         .map_err(|_| LoadError::BadFormat)??;
+    from_ir(&ir, max_blocks)
+}
 
+fn from_ir(ir: &DocumentIR, max_blocks: usize) -> Result<Loaded, LoadError> {
     let mut cx = Cx::new(max_blocks);
     let mut doc = Document::default();
     for (i, sec) in ir.sections.iter().enumerate() {
@@ -159,7 +164,6 @@ impl Cx {
                     ..Default::default()
                 }),
                 // コメントの範囲は読まない（コメントの本文は Endnote の "Comment"）
-                InlineContent::CommentStart(_) | InlineContent::CommentRef(_) => {}
                 _ => {}
             }
         }
@@ -246,8 +250,7 @@ impl Cx {
                         source: Source::default(),
                     });
                 }
-                Element::Image(_) | Element::ThematicBreak | Element::ColumnBreak => {}
-                Element::Shape(_) => {}
+                // 画像・区切り線・段区切り・図形は読まない
                 _ => {}
             }
         }
@@ -283,7 +286,10 @@ impl Cx {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use office_oxide::ir::{CodeBlock, Table as IrTable, TableCell, TableRow as IrRow};
+    use office_oxide::ir::{
+        CodeBlock, FootnoteRef, Heading, List, ListItem, Note, PageSetup, Paragraph as IrPara,
+        Section as IrSection, Table as IrTable, TableCell, TableRow as IrRow, TextBox, TextSpan,
+    };
 
     #[test]
     fn marks_limit_exact_and_over() {
@@ -317,5 +323,184 @@ mod tests {
         assert!(!run(5).0);
         // 超えた所で打ち切る（表は作りかけのまま捨てる）
         assert_eq!(run(3), (false, 0));
+    }
+
+    fn text_para(t: &str) -> Element {
+        Element::Paragraph(IrPara {
+            content: vec![InlineContent::Text(TextSpan::plain(t))],
+            ..Default::default()
+        })
+    }
+
+    fn convert(els: &[Element], depth: usize, max: usize) -> (Vec<Block>, Vec<Footnote>) {
+        let mut cx = Cx::new(max);
+        let mut out = vec![];
+        cx.elements(els, &mut out, depth);
+        (out, cx.notes)
+    }
+
+    fn texts(blocks: &[Block]) -> Vec<String> {
+        blocks
+            .iter()
+            .map(|b| match b {
+                Block::Paragraph(p) => p.runs.iter().map(|r| r.text.as_str()).collect(),
+                _ => "table".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn runs_keep_format_breaks_and_note_refs() {
+        assert!(is_ole(&OLE_MAGIC) && !is_ole(b"PK"));
+        let mut t = TextSpan::plain("a");
+        (t.bold, t.italic) = (true, true);
+        let note = FootnoteRef {
+            note_id: 3,
+            ..Default::default()
+        };
+        let runs = Cx::new(9).runs(&[
+            InlineContent::Text(t),
+            InlineContent::LineBreak,
+            InlineContent::FootnoteRef(note.clone()),
+            InlineContent::EndnoteRef(note),
+        ]);
+        assert_eq!(runs.len(), 4);
+        assert!(runs[0].text == "a" && runs[0].bold && runs[0].italic);
+        assert_eq!(runs[1].text, "\n");
+        let refs: Vec<_> = runs[2..].iter().filter_map(|r| r.note_ref).collect();
+        assert_eq!(
+            refs.iter().map(|r| (r.id, r.endnote)).collect::<Vec<_>>(),
+            [(3, false), (3, true)]
+        );
+    }
+
+    #[test]
+    fn elements_become_blocks() {
+        let els = [
+            Element::Heading(Heading {
+                level: 2,
+                content: vec![InlineContent::Text(TextSpan::plain("h"))],
+                ..Default::default()
+            }),
+            text_para("p"),
+            Element::Table(IrTable {
+                rows: vec![IrRow {
+                    is_header: true,
+                    cells: vec![TableCell {
+                        content: vec![text_para("c")],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            Element::PageBreak,
+            Element::TextBox(TextBox {
+                content: vec![text_para("box")],
+                ..Default::default()
+            }),
+            Element::Footnote(Note {
+                id: 1,
+                content: vec![text_para("n")],
+                ..Default::default()
+            }),
+        ];
+        let (out, notes) = convert(&els, 0, 99);
+        assert_eq!(texts(&out), ["h", "p", "table", "\u{c}", "box"]);
+        let Block::Paragraph(h) = &out[0] else {
+            panic!()
+        };
+        assert_eq!(h.style_id.as_deref(), Some("Heading2"));
+        let Block::Table(t) = &out[2] else { panic!() };
+        assert!(t.rows[0].is_header);
+        assert_eq!(texts(&t.rows[0].cells[0]), ["c"]);
+        assert_eq!(texts(&notes[0].blocks), ["n"]);
+
+        // 深さ 32 までは読み、その中身（33）は読まない
+        let (out, notes) = convert(&els, 32, 99);
+        assert_eq!(texts(&out), ["h", "p", "table", "\u{c}"]);
+        let Block::Table(t) = &out[2] else { panic!() };
+        assert!(t.rows[0].cells[0].is_empty() && notes[0].blocks.is_empty());
+        assert!(convert(&els, 33, 99).0.is_empty());
+        // 上限を超えたら残りは変換しない
+        let three = [text_para("1"), text_para("2"), text_para("3")];
+        assert_eq!(convert(&three, 0, 1).0.len(), 2);
+    }
+
+    #[test]
+    fn lists_number_their_paragraphs() {
+        let item = |t: &str, nested: Option<List>| ListItem {
+            content: vec![text_para(t)],
+            nested,
+        };
+        let list = |ordered, items| List {
+            ordered,
+            items,
+            ..Default::default()
+        };
+        let nested = list(false, vec![item("in", None)]);
+        let ordered = Element::List(list(true, vec![item("num", None)]));
+        let mut outer = item("out", Some(nested));
+        outer.content.push(ordered);
+        let els = [Element::List(list(false, vec![outer]))];
+        let ids = |out: &[Block]| {
+            out.iter()
+                .map(|b| match b {
+                    Block::Paragraph(p) => p.numbering.as_ref().map(|n| n.num_id),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let (out, _) = convert(&els, 0, 99);
+        assert_eq!(texts(&out), ["out", "num", "in"]);
+        assert_eq!(
+            ids(&out),
+            [Some(NUM_BULLET), Some(NUM_DECIMAL), Some(NUM_BULLET)]
+        );
+        // 深さ 32 のリストの中身と入れ子（33）は読まない
+        assert!(convert(&els, 32, 99).0.is_empty());
+        let flat = [Element::List(list(false, vec![item("a", None)]))];
+        assert_eq!(convert(&flat, 31, 99).0.len(), 1);
+        let mut cx = Cx::new(99);
+        let mut out = vec![];
+        let Element::List(l) = &flat[0] else { panic!() };
+        cx.list(l, &mut out, 32);
+        assert!(out.is_empty(), "項目の中身は深さ 33");
+        let empty = list(
+            false,
+            vec![ListItem {
+                content: vec![],
+                nested: Some(list(false, vec![item("deep", None)])),
+            }],
+        );
+        cx.list(&empty, &mut out, 31);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn page_setup_of_the_first_section_only() {
+        let sec = |w| IrSection {
+            page_setup: Some(PageSetup {
+                width_twips: w,
+                height_twips: 2,
+                margin_top_twips: 3,
+                margin_right_twips: 4,
+                margin_bottom_twips: 5,
+                margin_left_twips: 6,
+                landscape: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let ir = DocumentIR {
+            sections: vec![sec(1), sec(9)],
+            ..Default::default()
+        };
+        let d = from_ir(&ir, 9).unwrap().doc;
+        assert_eq!(d.sections.len(), 1);
+        let s = &d.sections[0];
+        assert_eq!(s.page_size, Some((1, 2)));
+        assert_eq!(s.margins, Some([3, 4, 5, 6]));
+        assert!(s.columns == 1 && s.landscape);
     }
 }

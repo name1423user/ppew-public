@@ -8,6 +8,7 @@ mod pages;
 mod sections;
 
 pub use caret::CaretMap;
+pub(crate) use lines::parse_color;
 pub use lines::{
     Fonts, GlyphLayout, GlyphRun, LineGlyphs, LineSpacing, ParaFormat, ParaLines,
     bundled_font_data, layout_glyphs, layout_runs,
