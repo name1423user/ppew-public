@@ -231,6 +231,8 @@ impl WriterApp {
                 ("Word（.docx）", Command::Export(0)),
                 ("Markdown（.md）", Command::Export(1)),
                 ("文字だけ（.txt）", Command::Export(2)),
+                ("リッチテキスト（.rtf）", Command::Export(3)),
+                ("Web ページ（.html）", Command::Export(4)),
             ];
             for (i, (label, c)) in items.into_iter().enumerate() {
                 m = m.child(v.command_row(("ex", i), label, false, c, cx));

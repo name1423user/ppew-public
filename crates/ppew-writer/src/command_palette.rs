@@ -114,10 +114,12 @@ pub const VALUE_ITEMS: [&str; 9] = [
 ];
 
 /// PDF 以外の書き出し（名前・拡張子）。
-pub const EXPORT_ITEMS: [(&str, &str); 3] = [
+pub const EXPORT_ITEMS: [(&str, &str); 5] = [
     ("Word（.docx）に書き出す", "docx"),
     ("Markdown（.md）に書き出す", "md"),
     ("文字だけ（.txt）に書き出す", "txt"),
+    ("リッチテキスト（.rtf）に書き出す", "rtf"),
+    ("Web ページ（.html）に書き出す", "html"),
 ];
 
 /// 箇条書きと番号の操作。

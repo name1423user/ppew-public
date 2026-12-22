@@ -181,6 +181,9 @@
 | 画面を先に（D-156） | 共通の部品 UI-1、このアプリの画面 UI-2、14案の画面 UI-6。ROADMAP 1章「★ 画面を先に作る」（MVP の残りより先） | 節目ごとに小さい番号 |
 | 使い勝手（D-155） | `docs/UX-IDEAS.md` の UX-01〜04（共通）と UX-10、UX-11、UX-12。順番は ROADMAP 1章「使い勝手の追加」。AC とタスクは着手時に足す | 節目ごとに小さい番号 |
 
+### UI-2x: 書き出しの形式（AC-034）
+- 検証コマンド: `cargo test -p ppew-wml export` / `cargo test -p ppew-writer export_`
+
 ## 対応表
 
 | AC / POC | タスク |
@@ -221,4 +224,5 @@
 | AC-031 | M2-T02 |
 | AC-032 | M3-T02 |
 | AC-033 | M3-T08 |
+| AC-034 | UI-2x |
 | 基盤 | M0-T01, M0-T02 |

@@ -15,6 +15,7 @@ use std::time::{Instant, SystemTime};
 use ppew_core::package::{Limits, Package, open_package};
 use ppew_wml::docx::load_package;
 use ppew_wml::edit::Editor;
+use ppew_wml::export::{save_html, save_rtf};
 use ppew_wml::formats::{
     DocmSaveAs, Format, MAX_TEXT_BYTES, docm_save_as_target, load_markdown_limited,
     load_text_limited,
@@ -305,7 +306,12 @@ impl Autosave {
             .path
             .as_deref()
             .is_some_and(|p| p == target || same_file(p, target));
-        (current || self.refusal(target).is_some()).then_some(MSG_KEEP_ORIGINAL)
+        // .rtf は、まだ無いファイルなら写しを書ける（今ある .rtf は上書きしない）。
+        let new_rtf = target
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("rtf"))
+            && !target.exists();
+        (current || (!new_rtf && self.refusal(target).is_some())).then_some(MSG_KEEP_ORIGINAL)
     }
 
     /// 別名で保存の選択画面に出す名前（断る名前は出さない）。
@@ -476,6 +482,11 @@ impl Autosave {
             return Err(MSG_MACRO_KEEP.into());
         }
         let bytes = match text_kind(target) {
+            _ if ext.eq_ignore_ascii_case("rtf") => save_rtf(ed.document()),
+            _ if ext.eq_ignore_ascii_case("html") => {
+                let title = target.file_stem().unwrap_or_default().to_string_lossy();
+                save_html(ed.document(), &title)
+            }
             Some(true) => {
                 save_md(ed.document(), false).map_err(|e| format!("{MSG_EXPORT}（{e}）"))?
             }
@@ -657,6 +668,16 @@ mod autosave_atomic {
         assert!(a.save(&ed, 1).is_ok());
         assert_eq!(a.export_copy(&p, &ed), Err(MSG_KEEP_ORIGINAL.to_string()));
         assert!(a.export_copy(&d.join("x.doc"), &ed).is_err());
+        // .rtf と .html は新しい写しを書ける。今ある .rtf は上書きしない。
+        for (name, head) in [("d.rtf", "{\\rtf1"), ("d.html", "<!DOCTYPE html>")] {
+            a.export_copy(&d.join(name), &ed).expect(name);
+            let bytes = std::fs::read(d.join(name)).expect("read");
+            assert!(bytes.starts_with(head.as_bytes()), "{name}");
+        }
+        assert_eq!(
+            a.export_copy(&d.join("d.rtf"), &ed),
+            Err(MSG_KEEP_ORIGINAL.to_string())
+        );
     }
 
     #[test]

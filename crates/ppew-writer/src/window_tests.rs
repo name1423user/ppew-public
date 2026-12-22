@@ -627,6 +627,8 @@ fn export_menu_writes_copies_and_images_come_in_through_the_file_picker() {
         ("ex-1", "docx", b"PK"),
         ("ex-2", "md", "あいう".as_bytes()),
         ("ex-3", "txt", "あいう".as_bytes()),
+        ("ex-4", "rtf", b"{\\rtf1"),
+        ("ex-5", "html", b"<!DOCTYPE html>"),
     ] {
         let to = doc.with_extension(format!("copy.{ext}"));
         a.press("tb-export");
