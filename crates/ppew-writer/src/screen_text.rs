@@ -48,6 +48,19 @@ pub fn char_count(doc: &Document) -> usize {
         .sum()
 }
 
+/// 題名の帯に出すファイル名。長すぎると右のボタンを押し出すので、拡張子の側を残して中を省く。
+pub fn short_name(name: &str) -> String {
+    const MAX: usize = 60;
+    const TAIL: usize = 12;
+    let n = name.chars().count();
+    if n <= MAX {
+        return name.to_string();
+    }
+    let head: String = name.chars().take(MAX - TAIL - 1).collect();
+    let tail: String = name.chars().skip(n - TAIL).collect();
+    format!("{head}…{tail}")
+}
+
 /// 3桁区切り。
 pub fn group(n: usize) -> String {
     let s = n.to_string();
@@ -143,6 +156,15 @@ mod tests {
             open_error_message(&p("a.docx"), b"PK", "No such file"),
             MSG_IO
         );
+    }
+
+    #[test]
+    fn long_file_names_are_shortened() {
+        assert_eq!(short_name("a.docx"), "a.docx");
+        let long = format!("{}.docx", "あ".repeat(80));
+        let s = short_name(&long);
+        assert_eq!(s.chars().count(), 60);
+        assert!(s.ends_with("あ.docx") && s.contains('…'));
     }
 
     #[test]

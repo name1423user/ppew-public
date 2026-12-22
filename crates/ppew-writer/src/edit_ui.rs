@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use gpui::{Context, PathPromptOptions, Window, div, prelude::*, px};
 use ppew_ui::line_input::LineInput;
-use ppew_ui::{button, panel, theme};
+use ppew_ui::{panel, theme};
 use ppew_wml::edit::Pos;
 
 use crate::find_replace::{FindBar, Match};
@@ -44,6 +44,7 @@ fn line_box(
     b
 }
 
+/// 押している状態の色。
 fn on(b: gpui::Stateful<gpui::Div>, yes: bool) -> gpui::Stateful<gpui::Div> {
     if yes { b.bg(theme::ACCENT) } else { b }
 }
@@ -105,7 +106,7 @@ impl WriterApp {
         }
     }
 
-    fn move_cell(&mut self, d: Dir, cx: &mut Context<Self>) {
+    pub(crate) fn move_cell(&mut self, d: Dir, cx: &mut Context<Self>) {
         if let (Some(b), Some(o)) = (self.table_target(), self.open.as_ref()) {
             self.table_sel = table_ui::step(o.input.editor().document(), b, self.table_sel, d);
             cx.notify();
@@ -502,163 +503,6 @@ impl WriterApp {
                         cx.notify();
                     },
                 ))),
-        )
-    }
-
-    // ---- 右パネルの欄 ----
-
-    pub(crate) fn table_pane(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut col = div().flex().flex_col().gap_1().child(panel::heading("表"));
-        let (Some(b), Some(o)) = (self.table_target(), self.open.as_ref()) else {
-            return col;
-        };
-        let doc = o.input.editor().document();
-        let sel = table_ui::clamp(doc, b, self.table_sel);
-        let (rows, cols) = table_ui::dims(doc, b).unwrap_or((0, 0));
-        let arrow = |id: &'static str, label: &'static str, d: Dir, cx: &mut Context<Self>| {
-            panel::button(id, label).on_click(cx.listener(move |v, _, _, cx| v.move_cell(d, cx)))
-        };
-        col = col
-            .child(panel::hint(format!(
-                "選んだセル: {} 行 {} 列（全 {rows} 行 {cols} 列）",
-                sel.row + 1,
-                sel.col + 1
-            )))
-            .child(
-                panel::row()
-                    .child(arrow("tc-up", "↑", Dir::Up, cx))
-                    .child(arrow("tc-down", "↓", Dir::Down, cx))
-                    .child(arrow("tc-left", "←", Dir::Left, cx))
-                    .child(arrow("tc-right", "→", Dir::Right, cx)),
-            )
-            .child(panel::hint(format!(
-                "文字: {}",
-                table_ui::cell_text(doc, b, sel)
-            )))
-            .child(
-                panel::button("tc-edit", "セルの文字を編集")
-                    .on_click(cx.listener(|v, _, _, cx| v.open_cell_prompt(cx))),
-            );
-        for (i, (name, _)) in table_ui::ITEMS.iter().enumerate() {
-            col = col.child(
-                panel::button(("tbl", i), name)
-                    .on_click(cx.listener(move |v, _, _, cx| v.run_table(i, cx))),
-            );
-        }
-        col
-    }
-
-    pub(crate) fn image_pane(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut col = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(panel::heading("画像"));
-        let (Some((b, r)), Some(o)) = (self.image_target(), self.open.as_ref()) else {
-            return col;
-        };
-        let doc = o.input.editor().document();
-        let runs = image_ui::images_in(doc, b);
-        if let Some((cx_, cy, wrap)) = image_ui::info(doc, b, r) {
-            let cm = |e: u64| e as f64 / 360_000.0;
-            col = col.child(panel::hint(format!(
-                "{:.1} × {:.1} cm ・ {}",
-                cm(cx_),
-                cm(cy),
-                image_ui::WRAPS
-                    .iter()
-                    .find(|w| w.1 == wrap)
-                    .map_or("", |w| w.0)
-            )));
-        }
-        if runs.len() > 1 {
-            let (p, n) = (
-                image_ui::cycle(&runs, Some(r), false),
-                image_ui::cycle(&runs, Some(r), true),
-            );
-            col = col.child(
-                panel::row()
-                    .child(panel::button("im-prev", "前の画像").on_click(cx.listener(
-                        move |v, _, _, cx| {
-                            v.image_run = p;
-                            cx.notify();
-                        },
-                    )))
-                    .child(panel::button("im-next", "次の画像").on_click(cx.listener(
-                        move |v, _, _, cx| {
-                            v.image_run = n;
-                            cx.notify();
-                        },
-                    ))),
-            );
-        }
-        for (i, (name, _)) in image_ui::ITEMS.iter().enumerate() {
-            col = col.child(
-                panel::button(("img", i), name)
-                    .on_click(cx.listener(move |v, _, _, cx| v.run_image(i, cx))),
-            );
-        }
-        col
-    }
-
-    pub(crate) fn page_pane(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut col = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(panel::heading("ページ設定"));
-        let Some(o) = self.open.as_ref() else {
-            return col;
-        };
-        let doc = o.input.editor().document();
-        let sec = sections_ui::clamp_section(doc, self.section);
-        let n = doc.sections.len();
-        col = col.child(
-            panel::row()
-                .child(
-                    panel::button("pg-prev", "‹").on_click(cx.listener(|v, _, _, cx| {
-                        v.section = v.section.saturating_sub(1);
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .child(format!("セクション {} / {n}", sec + 1)),
-                )
-                .child(
-                    panel::button("pg-next", "›").on_click(cx.listener(move |v, _, _, cx| {
-                        v.section = (v.section + 1).min(n.saturating_sub(1));
-                        cx.notify();
-                    })),
-                ),
-        );
-        if let Some(info) = sections_ui::info(doc, sec) {
-            for (i, (name, cmd)) in sections_ui::ITEMS.iter().enumerate() {
-                let b = button::button(("page", i))
-                    .hover(|s| s.bg(theme::HOVER))
-                    .px_2()
-                    .text_xs()
-                    .child(*name)
-                    .on_click(cx.listener(move |v, _, _, cx| v.run_page(i, cx)));
-                col = col.child(if sections_ui::is_on(&info, *cmd) {
-                    b.bg(theme::ACCENT)
-                } else {
-                    b
-                });
-            }
-        }
-        col.child(
-            panel::button("pg-head", "ヘッダーを編集").on_click(cx.listener(move |v, _, _, cx| {
-                let s = v.section;
-                v.open_prompt(PromptKind::Header(s), cx);
-            })),
-        )
-        .child(
-            panel::button("pg-foot", "フッターを編集").on_click(cx.listener(move |v, _, _, cx| {
-                let s = v.section;
-                v.open_prompt(PromptKind::Footer(s), cx);
-            })),
         )
     }
 

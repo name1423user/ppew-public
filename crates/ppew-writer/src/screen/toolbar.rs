@@ -1,0 +1,600 @@
+//! 道具バーと、表・画像の中にいるときの帯。同じ操作は右の欄に置かない（docs/UI-DESIGN.md）。
+// mutants: untested — GPUI の要素の組み立て（決まりは toolbar_state・command_palette でテスト済み）
+
+use gpui::{ClickEvent, Context, Rgba, Window, div, prelude::*, px, rgb};
+use ppew_ui::menu::{menu, menu_anchor, menu_row, menu_scroll, menu_sep};
+use ppew_ui::shell::{self, spacer, text};
+use ppew_ui::{button, icon, side, theme};
+use ppew_wml::model::Align;
+
+use super::{APP, Menu};
+use crate::command_palette::Command;
+use crate::command_palette::OpenPalette;
+use crate::run_style_ui::{self, Choice};
+use crate::styles_ui::{self, ListKind};
+use crate::table_ui::Dir;
+use crate::text_input::ALIGN_ITEMS;
+use crate::toolbar_state::{Val, points};
+use crate::ui_layout::SideTab;
+use crate::{WriterApp, image_ui, table_ui};
+
+/// 大きさの一覧（pt）。
+const SIZES_PT: [u32; 7] = [9, 10, 12, 14, 18, 24, 36];
+/// この幅より狭い窓では検索の窓を縮める。
+const NARROW: f32 = 1360.0;
+
+/// 「書体：…」「スタイル：…」の欄の中身。
+fn named(label: &str, v: &Val<Option<String>>, unset: &str) -> String {
+    match v {
+        Val::One(Some(x)) => format!("{label}：{x}"),
+        Val::Mixed => format!("{label}：混在"),
+        _ => format!("{label}：{unset}"),
+    }
+}
+
+fn hex(color: &str) -> Rgba {
+    rgb(u32::from_str_radix(color, 16).unwrap_or(0))
+}
+
+/// 道具バーの選ぶ欄。
+fn field(id: &'static str, value: String, w: f32, tip: &'static str) -> gpui::Stateful<gpui::Div> {
+    side::drop(id, value, APP)
+        .flex_none()
+        .w(px(w))
+        .h(px(30.))
+        .mr(px(4.))
+        .tooltip(shell::tip(tip))
+}
+
+impl WriterApp {
+    fn opener(
+        &self,
+        m: Menu,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static {
+        cx.listener(move |v, _: &ClickEvent, w, cx| v.toggle_menu(m, w, cx))
+    }
+
+    /// 開いていればプルダウンの箱を返す。中身は `fill` で足す。
+    fn dropdown(
+        &self,
+        m: Menu,
+        width: f32,
+        cx: &mut Context<Self>,
+        fill: impl FnOnce(&Self, gpui::Div, &mut Context<Self>) -> gpui::Div,
+    ) -> Option<gpui::Div> {
+        (self.menu == Some(m)).then(|| {
+            let close = cx.listener(|v: &mut Self, _: &(), w, cx| v.close_menu(w, cx));
+            fill(self, menu(&self.over, width, close), cx)
+        })
+    }
+
+    fn run_style_choice(&mut self, c: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_menu(window, cx);
+        if let Some(o) = self.open.as_mut().filter(|o| !o.input.has_selection()) {
+            o.input.notice = Some("文字を選んでください".to_string());
+            return;
+        }
+        self.act(cx, |t| t.set_run_style(|a, b| run_style_ui::edit(&c, a, b)));
+    }
+
+    fn style_menu(&self, width: f32, max_h: f32, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        self.dropdown(Menu::Style, width, cx, |v, m, cx| {
+            let Some(o) = v.open.as_ref() else { return m };
+            let doc = o.input.editor().document();
+            let choices = styles_ui::choices(doc);
+            let cur = match &v.sel_state().style {
+                Val::One(s) => s.clone(),
+                _ => None,
+            };
+            let mut list = menu_scroll("style-list", max_h);
+            for (i, (id, _)) in choices.iter().enumerate() {
+                let on = cur.as_deref() == Some(id.as_str());
+                let id = id.clone();
+                list = list.child(
+                    menu_row(
+                        ("st", i),
+                        styles_ui::label(&choices, i),
+                        if on { "✓" } else { "" },
+                    )
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        let id = id.clone();
+                        v.close_menu(w, cx);
+                        v.act(cx, move |t| {
+                            t.edit_selection(|e, a, b| e.apply_style(a, b, Some(&id)));
+                        })
+                    })),
+                );
+            }
+            m.child(list)
+        })
+    }
+
+    fn font_menu(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        self.dropdown(Menu::Font, 200., cx, |v, mut m, cx| {
+            let cur = v.sel_state().font.clone();
+            let fonts = std::iter::once(None).chain(run_style_ui::FONTS.into_iter().map(Some));
+            for (i, f) in fonts.enumerate() {
+                let f = f.map(String::from);
+                let on = cur == Val::One(f.clone());
+                m = m.child(
+                    menu_row(
+                        ("fo", i),
+                        f.clone().unwrap_or_else(|| "既定".to_string()),
+                        if on { "✓" } else { "" },
+                    )
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.run_style_choice(Choice::Font(f.clone()), w, cx);
+                    })),
+                );
+            }
+            m
+        })
+    }
+
+    fn size_menu(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        self.dropdown(Menu::Size, 160., cx, |v, mut m, cx| {
+            let cur = v.sel_state().size;
+            for (i, pt) in SIZES_PT.into_iter().enumerate() {
+                let on = cur == Val::One(pt * 2);
+                m = m.child(
+                    menu_row(("sz", i), format!("{pt} pt"), if on { "✓" } else { "" }).on_click(
+                        cx.listener(move |v, _, w, cx| {
+                            v.run_style_choice(Choice::Size(Some(pt * 2)), w, cx);
+                        }),
+                    ),
+                );
+            }
+            m.child(menu_sep())
+                .child(menu_row("sz-none", "既定に戻す", "").on_click(cx.listener(
+                    |v, _, w, cx| {
+                        v.run_style_choice(Choice::Size(None), w, cx);
+                    },
+                )))
+        })
+    }
+
+    fn color_menu(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        self.dropdown(Menu::Color, 176., cx, |v, m, cx| {
+            let cur = v.sel_state().color.clone();
+            let mut row = div().flex().p(px(4.)).gap(px(8.));
+            for (i, (name, code)) in run_style_ui::COLORS.into_iter().enumerate() {
+                let on = cur == Val::One(Some(code.to_string()));
+                row = row.child(side::swatch(("co", i), hex(code), name, on, APP).on_click(
+                    cx.listener(move |v, _, w, cx| {
+                        v.run_style_choice(Choice::Color(Some(code.to_string())), w, cx);
+                    }),
+                ));
+            }
+            m.child(row).child(
+                menu_row("co-none", "既定の色に戻す", "").on_click(cx.listener(|v, _, w, cx| {
+                    v.run_style_choice(Choice::Color(None), w, cx);
+                })),
+            )
+        })
+    }
+
+    fn insert_menu(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        self.dropdown(Menu::Insert, 360., cx, |v, mut m, cx| {
+            let items = [
+                ("表", Command::InsertTable),
+                ("画像…", Command::InsertImage),
+                ("脚注…", Command::InsertFootnote),
+                ("文末脚注…", Command::InsertEndnote),
+                ("目次", Command::InsertToc),
+                ("目次を更新", Command::UpdateToc),
+            ];
+            for (i, (label, c)) in items.into_iter().enumerate() {
+                m = m.child(v.command_row(("in", i), label, false, c, cx));
+            }
+            let broken = v.sel_state().para.page_break_before == Some(true);
+            let break_label = if broken {
+                "この段落の前の改ページを外す"
+            } else {
+                "改ページ（この段落の前）"
+            };
+            m.child(menu_sep())
+                .child(v.command_row(("in", 6), "コメント…", false, Command::AddComment, cx))
+                .child(menu_row("in-break", break_label, "").on_click(cx.listener(
+                    move |v, _, w, cx| {
+                        v.close_menu(w, cx);
+                        v.act(cx, |t| {
+                            t.set_para(crate::text_input::Para::PageBreakBefore(!broken));
+                        });
+                    },
+                )))
+                .child(menu_sep())
+                .child(v.command_row(("in", 7), "ページ番号", false, Command::Field(0), cx))
+                .child(v.command_row(("in", 8), "総ページ数", false, Command::Field(1), cx))
+        })
+    }
+
+    fn export_menu(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        self.dropdown(Menu::Export, 320., cx, |v, mut m, cx| {
+            let items = [
+                ("PDF（見た目そのまま）", Command::ExportPdf),
+                ("Word（.docx）", Command::Export(0)),
+                ("Markdown（.md）", Command::Export(1)),
+                ("文字だけ（.txt）", Command::Export(2)),
+            ];
+            for (i, (label, c)) in items.into_iter().enumerate() {
+                m = m.child(v.command_row(("ex", i), label, false, c, cx));
+            }
+            m.child(menu_sep()).child(v.command_row(
+                ("ex", 4),
+                "別の名前で保存…",
+                false,
+                Command::SaveAs,
+                cx,
+            ))
+        })
+    }
+
+    fn runner(
+        &self,
+        c: Command,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static {
+        cx.listener(move |v, _: &ClickEvent, w, cx| v.run_command(c, w, cx))
+    }
+
+    fn stepper(
+        &self,
+        up: bool,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static {
+        cx.listener(move |v, _: &ClickEvent, w, cx| {
+            let next = run_style_ui::step(Some(v.sel_state().first_size), up);
+            v.run_style_choice(Choice::Size(Some(next)), w, cx);
+        })
+    }
+
+    pub(super) fn tool_bar(&self, width: f32, height: f32, cx: &mut Context<Self>) -> gpui::Div {
+        let s = &self.sel_state();
+        let tracking = self.open.as_ref().is_some_and(|o| o.input.is_tracking());
+        let style = self.open.as_ref().map_or_else(Default::default, |o| {
+            let choices = styles_ui::choices(o.input.editor().document());
+            match &s.style {
+                Val::One(Some(id)) => choices
+                    .iter()
+                    .position(|c| &c.0 == id)
+                    .map(|i| styles_ui::label(&choices, i)),
+                Val::Mixed => Some("混在".to_string()),
+                _ => None,
+            }
+        });
+        let style = format!("スタイル：{}", style.as_deref().unwrap_or("指定なし"));
+        let size = match s.size {
+            Val::One(h) => format!("{} pt", points(h)),
+            Val::Mixed => "混在".to_string(),
+            Val::None => "— pt".to_string(),
+        };
+        // いまの色の線。混在のときは出さない。
+        let color_line = match &s.color {
+            Val::Mixed => None,
+            Val::One(Some(c)) => Some(hex(c)),
+            _ => Some(rgb(0x000000)),
+        };
+        let align_icon = match s.align {
+            Some(Align::Center) => icon::ALIGN_CENTER,
+            Some(Align::Right) => icon::ALIGN_RIGHT,
+            Some(Align::Justify | Align::Distribute) => icon::ALIGN_JUSTIFY,
+            _ => icon::ALIGN_LEFT,
+        };
+        let list_icon = if s.list == Some(ListKind::Number) {
+            icon::NUMBERS
+        } else {
+            icon::BULLETS
+        };
+        let max_h = (height - 160.).max(120.);
+        let narrow = width < NARROW;
+
+        shell::tool_bar()
+            .child(
+                shell::icon_button("tb-nav", icon::TOC, "見出しの一覧", self.outline_open, APP)
+                    .on_click(self.runner(Command::ToggleOutline, cx)),
+            )
+            .child(shell::sep())
+            .child(menu_anchor(
+                field(
+                    "tb-style",
+                    style,
+                    160.,
+                    "段落のスタイル（見出し・本文など）",
+                )
+                .on_click(self.opener(Menu::Style, cx)),
+                self.style_menu(230., max_h, cx),
+            ))
+            .child(menu_anchor(
+                field("tb-font", named("書体", &s.font, "既定"), 140., "書体")
+                    .on_click(self.opener(Menu::Font, cx)),
+                self.font_menu(cx),
+            ))
+            .child(shell::stepper(
+                size,
+                shell::zoom_button("pt-down", icon::MINUS, "文字を 1pt 小さく", APP)
+                    .on_click(self.stepper(false, cx)),
+                shell::zoom_button("pt-up", icon::PLUS, "文字を 1pt 大きく", APP)
+                    .on_click(self.stepper(true, cx)),
+            ))
+            .child(menu_anchor(
+                shell::zoom_button("pt-list", icon::DOWN, "大きさの一覧", APP)
+                    .h(px(30.))
+                    .on_click(self.opener(Menu::Size, cx)),
+                self.size_menu(cx),
+            ))
+            .child(
+                shell::icon_button("tb-bold", icon::BOLD, "太字（⌘B）", s.bold, APP)
+                    .on_click(self.runner(Command::Bold, cx)),
+            )
+            .child(
+                shell::icon_button("tb-italic", icon::ITALIC, "斜体（⌘I）", s.italic, APP)
+                    .on_click(self.runner(Command::Italic, cx)),
+            )
+            .child(
+                shell::icon_button("tb-under", icon::UNDERLINE, "下線（⌘U）", s.underline, APP)
+                    .on_click(self.runner(Command::Effect(0), cx)),
+            )
+            .child(menu_anchor(
+                shell::icon_button("tb-color", icon::FORMAT, "文字の色", false, APP)
+                    .relative()
+                    .when_some(color_line, |b, c| {
+                        b.child(
+                            // 暗い地でも見えるように、いまの色の線に枠を付ける。
+                            div()
+                                .absolute()
+                                .bottom(px(1.))
+                                .left(px(6.))
+                                .w(px(16.))
+                                .h(px(5.))
+                                .border_1()
+                                .border_color(theme::EDGE)
+                                .bg(c),
+                        )
+                    })
+                    .on_click(self.opener(Menu::Color, cx)),
+                self.color_menu(cx),
+            ))
+            .child(menu_anchor(
+                shell::icon_button(
+                    "tb-list",
+                    list_icon,
+                    "箇条書き・番号",
+                    s.list.is_some(),
+                    APP,
+                )
+                .on_click(self.opener(Menu::List, cx)),
+                self.dropdown(Menu::List, 230., cx, |v, mut m, cx| {
+                    let cur = v.sel_state().list;
+                    for (i, label) in crate::command_palette::LIST_ITEMS.into_iter().enumerate() {
+                        let on = (i == 0 && cur == Some(ListKind::Bullet))
+                            || (i == 1 && cur == Some(ListKind::Number));
+                        m = m.child(v.command_row(("li", i), label, on, Command::List(i), cx));
+                    }
+                    m
+                }),
+            ))
+            .child(menu_anchor(
+                shell::icon_button("tb-align", align_icon, "そろえ", false, APP)
+                    .on_click(self.opener(Menu::Align, cx)),
+                self.dropdown(Menu::Align, 200., cx, |v, mut m, cx| {
+                    let now = v.sel_state().align;
+                    for (i, (label, a)) in ALIGN_ITEMS.into_iter().enumerate() {
+                        let on = now == Some(a);
+                        m = m.child(v.command_row(("al", i), label, on, Command::Align(i), cx));
+                    }
+                    m
+                }),
+            ))
+            .child(shell::sep())
+            .child(menu_anchor(
+                shell::tool("tb-insert", icon::PLUS, "挿入", false, APP)
+                    .on_click(self.opener(Menu::Insert, cx)),
+                self.insert_menu(cx),
+            ))
+            .child(
+                shell::tool(
+                    "tb-page",
+                    icon::PAGES,
+                    "ページ",
+                    self.side == Some(SideTab::Page),
+                    APP,
+                )
+                .on_click(cx.listener(|v, _, _, cx| v.toggle_side(SideTab::Page, cx))),
+            )
+            .child(
+                shell::tool("tb-track", icon::HISTORY, "変更を記録", tracking, APP)
+                    .on_click(self.runner(Command::ToggleTracking, cx)),
+            )
+            .child(spacer())
+            .child(
+                shell::search_box("tb-search", APP)
+                    .when(narrow, |b| b.w(px(148.)))
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        v.close_menu(w, cx);
+                        v.palette = Some(OpenPalette::new());
+                    })),
+            )
+            .child(menu_anchor(
+                shell::tool("tb-export", icon::PDF, "書き出し", false, APP)
+                    .on_click(self.opener(Menu::Export, cx)),
+                self.export_menu(cx),
+            ))
+            .child(
+                shell::icon_button(
+                    "tb-side",
+                    icon::PANEL_RIGHT,
+                    "段落の細かい設定",
+                    self.side == Some(SideTab::Para),
+                    APP,
+                )
+                .on_click(cx.listener(|v, _, _, cx| v.toggle_side(SideTab::Para, cx))),
+            )
+    }
+
+    /// 表・画像の中にいるときの、その道具の帯。
+    pub(super) fn object_bar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let table = self.table_target();
+        let image = self.image_target();
+        if table.is_none() && image.is_none() {
+            return None;
+        }
+        let doc = self.open.as_ref()?.input.editor().document();
+        let mut bar = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .h(px(40.))
+            .px(px(10.))
+            .gap(px(4.))
+            .bg(theme::PANEL)
+            .border_b_1()
+            .border_color(theme::BORDER);
+        let label = |s: &'static str| text(s, 12., APP.accent).mr(px(6.));
+        let menu_button =
+            |id: &'static str, glyph, name: &'static str, on| shell::tool(id, glyph, name, on, APP);
+        if let Some(b) = table {
+            let sel = table_ui::clamp(doc, b, self.table_sel);
+            let (rows, cols) = table_ui::dims(doc, b).unwrap_or((0, 0));
+            bar = bar.child(label("表"));
+            let arrows = [
+                (icon::UP, "上のセル", Dir::Up),
+                (icon::DOWN, "下のセル", Dir::Down),
+                (icon::LEFT, "左のセル", Dir::Left),
+                (icon::RIGHT, "右のセル", Dir::Right),
+            ];
+            for (i, (glyph, name, d)) in arrows.into_iter().enumerate() {
+                bar = bar.child(
+                    button::button(("cell", i))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(26.))
+                        .rounded(px(5.))
+                        .hover(|s| s.bg(theme::HOVER))
+                        .child(icon::icon(glyph, 14., theme::TEXT))
+                        .tooltip(shell::tip(name))
+                        .on_click(cx.listener(move |v, _, _, cx| v.move_cell(d, cx))),
+                );
+            }
+            bar = bar
+                .child(text(
+                    format!(
+                        "{}行{}列のセル（全{rows}行{cols}列）",
+                        sel.row + 1,
+                        sel.col + 1
+                    ),
+                    12.,
+                    theme::TEXT_MUTED,
+                ))
+                .child(
+                    menu_button("tc-edit", icon::PEN, "セルの文字…", false).on_click(cx.listener(
+                        |v, _, w, cx| {
+                            // 入力の帯に文字が届くように焦点を戻す。
+                            v.close_menu(w, cx);
+                            v.open_cell_prompt(cx);
+                        },
+                    )),
+                )
+                .child(menu_anchor(
+                    menu_button("tc-rows", icon::TABLE, "行と列", false)
+                        .on_click(self.opener(Menu::TableRows, cx)),
+                    self.dropdown(Menu::TableRows, 240., cx, |v, mut m, cx| {
+                        for (i, (name, _)) in table_ui::ITEMS.iter().enumerate().take(11) {
+                            let name = name.trim_start_matches("表: ");
+                            m = m.child(v.command_row(
+                                ("tr", i),
+                                name,
+                                false,
+                                Command::Table(i),
+                                cx,
+                            ));
+                        }
+                        m
+                    }),
+                ))
+                .child(menu_anchor(
+                    menu_button("tc-look", icon::FILL, "塗りと罫線", false)
+                        .on_click(self.opener(Menu::TableLook, cx)),
+                    self.dropdown(Menu::TableLook, 240., cx, |v, mut m, cx| {
+                        for (i, (name, _)) in table_ui::ITEMS.iter().enumerate().skip(11) {
+                            let name = name.trim_start_matches("表: ");
+                            m = m.child(v.command_row(
+                                ("tk", i),
+                                name,
+                                false,
+                                Command::Table(i),
+                                cx,
+                            ));
+                        }
+                        m
+                    }),
+                ));
+        }
+        if let Some((b, r)) = image {
+            if table.is_some() {
+                bar = bar.child(shell::sep());
+            }
+            bar = bar.child(label("画像"));
+            let info = image_ui::info(doc, b, r);
+            let wrap = info.as_ref().map(|i| i.2.clone());
+            if let Some((w, h, _)) = info {
+                let cm = |e: u64| e as f64 / 360_000.0;
+                bar = bar.child(
+                    text(
+                        format!("{:.1} × {:.1} cm", cm(w), cm(h)),
+                        12.,
+                        theme::TEXT_MUTED,
+                    )
+                    .mr(px(6.)),
+                );
+            }
+            for (i, glyph, name) in [(0usize, icon::PLUS, "拡大"), (1, icon::MINUS, "縮小")] {
+                bar = bar.child(
+                    shell::tool(("im-size", i), glyph, name, false, APP).on_click(
+                        cx.listener(move |v, _, w, cx| v.run_command(Command::Image(i), w, cx)),
+                    ),
+                );
+            }
+            let wrap_name = image_ui::WRAPS
+                .iter()
+                .find(|w| Some(&w.1) == wrap.as_ref())
+                .map_or("", |w| w.0);
+            bar = bar.child(menu_anchor(
+                field(
+                    "im-wrap",
+                    format!("回り込み：{wrap_name}"),
+                    140.,
+                    "文字の回り込み",
+                )
+                .on_click(self.opener(Menu::Wrap, cx)),
+                self.dropdown(Menu::Wrap, 220., cx, |v, mut m, cx| {
+                    for (i, (name, _)) in image_ui::ITEMS.iter().enumerate().skip(2) {
+                        let on = image_ui::WRAPS
+                            .get(i - 2)
+                            .is_some_and(|w| Some(&w.1) == wrap.as_ref());
+                        let name = name.trim_start_matches("画像: ");
+                        m = m.child(v.command_row(("wr", i), name, on, Command::Image(i), cx));
+                    }
+                    m
+                }),
+            ));
+            let runs = image_ui::images_in(doc, b);
+            if runs.len() > 1 {
+                for (i, glyph, name, forward) in [
+                    (0usize, icon::LEFT, "前の画像", false),
+                    (1, icon::RIGHT, "次の画像", true),
+                ] {
+                    let to = image_ui::cycle(&runs, Some(r), forward);
+                    bar = bar.child(shell::tool(("im-go", i), glyph, name, false, APP).on_click(
+                        cx.listener(move |v, _, _, cx| {
+                            v.image_run = to;
+                            cx.notify();
+                        }),
+                    ));
+                }
+            }
+        }
+        Some(bar)
+    }
+}

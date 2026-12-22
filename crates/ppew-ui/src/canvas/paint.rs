@@ -1,44 +1,64 @@
 //! `walk` の結果を GPUI のウィンドウに描く。
 //!
-//! グリフは GPUI の `paint_glyph` で描く。GPUI はフォントをバイト列や番号では引けないので、
+//! ふつうのグリフは GPUI の `paint_glyph` で描く。GPUI はフォントをバイト列や番号では引けないので、
 //! `DisplayList` のフォントデータを `TextSystem::add_fonts` で登録し、ファミリー名と太さで引き直す。
-//! shortcut: `paint_glyph` は軸に沿ったビットマップなので、回転・斜体（skew）・可変フォントの軸・
-//! 合成の太字は反映しない。輪郭をパスで描く方式（フォント解析の crate が要る）に替えれば直る。
+//! `paint_glyph` は可変フォントの軸・合成の太字・斜体（skew）・回転を受け取らないので、それらがある
+//! ときは輪郭を読んで描く（`outline`、D-158）。
+//! shortcut: 輪郭の無い文字（絵文字などのビットマップ）は `paint_glyph` に戻すので、回転・斜体は
+//! 反映しない。回した絵文字が要る見本が出たら、画像として描く。
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Weak};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use gpui::{
-    App, Background, Bounds, ContentMask, Font, FontStyle, FontWeight, GlyphId, Hsla, Image,
-    ImageFormat, PathBuilder, Pixels, Rgba, TextSystem, Window, linear_color_stop, linear_gradient,
-    point, px, size,
+    App, Background, Bounds, ContentMask, FillOptions, FillRule, Font, FontStyle, FontWeight,
+    GlyphId, Hsla, Image, ImageFormat, PathBuilder, PathStyle, Pixels, Rgba, TextSystem,
+    TransformationMatrix, Window, linear_color_stop, linear_gradient, point, px, size,
 };
 use ppew_core::display_list::{
-    Affine, DisplayItem, DisplayList, ImageId, Paint, Path, PathEl, Point, Size,
+    Affine, DisplayItem, DisplayList, Glyph, ImageId, Paint, Path, PathEl, Point, Size,
 };
 use ppew_core::model::Color;
 
 use super::face::face_info;
-use super::{Rect, Sink, State, apply, css_angle, fit, scale_of, walk};
+use super::outline::{BOLD_WIDTH, Run, Style, TileCache, outline};
+use super::{Rect, Sink, State, apply, css_angle, fit, mul, scale_of, walk};
 
 /// スライドの周りの余白（論理ピクセル）。
 pub const MARGIN: f32 = 24.0;
+
+/// 輪郭の文字をアトラスに載せる大きさの上限（1文字の高さ、画面のピクセル）。
+/// これより大きい文字は数が少ないので、毎回パスで塗る。
+const MAX_TILE_EM: f32 = 256.0;
 
 /// 画面に出す準備ができた1枚。フォントの登録と画像の読み込み口を済ませてある。
 pub struct PreparedSlide {
     pub list: DisplayList,
     images: Vec<Option<Arc<Image>>>,
-    fonts: Vec<Option<gpui::FontId>>,
+    fonts: Vec<ResolvedFont>,
+    tiles: Arc<Mutex<TileCache>>,
+}
+
+#[derive(Clone, Copy)]
+struct ResolvedFont {
+    /// `paint_glyph` で使う番号。GPUI に登録できなければ `None`。
+    gpui: Option<gpui::FontId>,
+    /// フォントの中身から作った番号（輪郭の文字のアトラスの名前に使う）。
+    content: u64,
 }
 
 /// GPUI で描けない形式は `None`。
 type CachedImage = Option<Arc<Image>>;
+type CachedFont = (Weak<[u8]>, ResolvedFont);
 
 /// `DisplayList` のフォント（データの場所と番号）→ GPUI のフォント。ウィンドウで1つ持つ。
 #[derive(Default)]
 pub struct FontRegistry {
-    resolved: HashMap<(usize, u32), Option<gpui::FontId>>,
+    /// `Weak` は `images` と同じく、場所の使い回しで別のフォントを引かないため。
+    resolved: HashMap<(usize, u32), CachedFont>,
+    tiles: Arc<Mutex<TileCache>>,
     families: Option<HashSet<String>>,
     /// 資料モデルの画像（`Arc<[u8]>` の場所）→ GPUI の画像。編集のたびに同じ画像を写し・ハッシュし直さない。
     /// `Weak` が場所の使い回しを防ぐ。資料から消えた画像（強い参照 0）は次に足すときに捨てる。
@@ -47,12 +67,13 @@ pub struct FontRegistry {
 
 impl FontRegistry {
     // mutants: untested — GPUI の Window／TextSystem が要る（ウィンドウなしでは描けない）。手動確認待ち
-    fn resolve(&mut self, data: &Arc<[u8]>, index: u32, ts: &TextSystem) -> Option<gpui::FontId> {
+    fn resolve(&mut self, data: &Arc<[u8]>, index: u32, ts: &TextSystem) -> ResolvedFont {
         let key = (Arc::as_ptr(data) as *const u8 as usize, index);
-        if let Some(id) = self.resolved.get(&key) {
-            return *id;
+        if let Some((_, font)) = self.resolved.get(&key) {
+            return *font;
         }
-        let id = face_info(data, index).and_then(|info| {
+        self.resolved.retain(|_, (w, _)| w.strong_count() > 0);
+        let gpui = face_info(data, index).and_then(|info| {
             let families = self
                 .families
                 .get_or_insert_with(|| ts.all_font_names().into_iter().collect());
@@ -73,8 +94,14 @@ impl FontRegistry {
                 ..Font::default()
             }))
         });
-        self.resolved.insert(key, id);
-        id
+        let mut content = DefaultHasher::new();
+        data.hash(&mut content);
+        let font = ResolvedFont {
+            gpui,
+            content: content.finish(),
+        };
+        self.resolved.insert(key, (Arc::downgrade(data), font));
+        font
     }
 
     /// 描画命令の画像を GPUI の画像にする（`PreparedSlide::new` と計測の bench-input が使う）。
@@ -108,6 +135,7 @@ impl PreparedSlide {
             list,
             images,
             fonts,
+            tiles: registry.tiles.clone(),
         }
     }
 }
@@ -214,6 +242,10 @@ pub fn paint_layer(
     let Some((base, rect)) = slide_rect(&slide.list, area, margin) else {
         return;
     };
+    // 画面の外のページは描かない（長い資料で、見えない文字まで絵にしない）。
+    if !bounds(rect).intersects(&window.content_mask().bounds) {
+        return;
+    }
     if opaque {
         window.paint_quad(gpui::fill(bounds(rect), color(Color::WHITE)));
     }
@@ -341,12 +373,19 @@ impl Sink for GpuiSink<'_> {
             color: c,
             origin,
             glyphs,
+            variations,
+            synthetic_bold,
+            skew,
             ..
         } = item
         else {
             return;
         };
-        let Some(Some(font_id)) = self.slide.fonts.get(font.0 as usize).copied() else {
+        let slide = self.slide;
+        let (Some(resolved), Some(data)) = (
+            slide.fonts.get(font.0 as usize),
+            slide.list.fonts.get(font.0 as usize),
+        ) else {
             return;
         };
         let fs = px(font_size * scale_of(&st.transform));
@@ -354,19 +393,90 @@ impl Sink for GpuiSink<'_> {
             return;
         }
         let c = color(*c);
-        self.masked(st, |w, _| {
+        // 文字の原点を (0, 0) とする座標 → 画面。斜体は PDF と同じく、原点からの位置にも掛ける。
+        let mut to_screen = mul(st.transform, Affine::translate(origin.x, origin.y));
+        if let Some(deg) = skew {
+            let k = -deg.to_radians().tan();
+            to_screen = mul(to_screen, Affine([1.0, 0.0, k, 1.0, 0.0, 0.0]));
+        }
+        let at = |g: &Glyph| apply(&to_screen, Point { x: g.x, y: g.y });
+        let native = |w: &mut Window, g: &Glyph| {
+            if let Some(id) = resolved.gpui {
+                let p = at(g);
+                let _ = w.paint_glyph(point(px(p.x), px(p.y)), id, GlyphId(g.id), fs, c);
+            }
+        };
+        if variations.is_empty() && !synthetic_bold && is_upright(&to_screen) {
+            self.masked(st, |w, _| glyphs.iter().for_each(|g| native(w, g)));
+            return;
+        }
+
+        let [a0, a1, a2, a3, ..] = to_screen.0;
+        let em = [a0, a1, a2, a3].map(|v| v * font_size);
+        let sf = self.window.scale_factor();
+        if f32::from(fs) * sf > MAX_TILE_EM {
+            self.masked(st, |w, _| {
+                for g in glyphs {
+                    let Some(path) = outline(&data.data, data.index, variations, g.id) else {
+                        native(w, g);
+                        continue;
+                    };
+                    let p = at(g);
+                    let st = State {
+                        transform: Affine([em[0], em[1], em[2], em[3], p.x, p.y]),
+                        ..*st
+                    };
+                    // 可変フォントの輪郭は重なるので、既定の偶奇則では穴があく。
+                    let nonzero = FillOptions::default().with_fill_rule(FillRule::NonZero);
+                    let fill = PathBuilder::fill().with_style(PathStyle::Fill(nonzero));
+                    let bold = synthetic_bold.then(|| PathBuilder::stroke(fs * BOLD_WIDTH));
+                    for b in [Some(fill), bold].into_iter().flatten() {
+                        if let Some(p) = build(&path, &st, b) {
+                            w.paint_path(p, c);
+                        }
+                    }
+                }
+            });
+            return;
+        }
+
+        let run = Run::new(Style {
+            data: &data.data,
+            index: data.index,
+            font: resolved.content,
+            variations,
+            bold: *synthetic_bold,
+            matrix: em.map(|v| v * sf),
+        });
+        let mut tiles = slide.tiles.lock().unwrap_or_else(PoisonError::into_inner);
+        self.masked(st, |w, cx| {
+            let visible = w.content_mask().bounds;
             for g in glyphs {
-                let p = apply(
-                    &st.transform,
-                    Point {
-                        x: origin.x + g.x,
-                        y: origin.y + g.y,
-                    },
-                );
-                let _ = w.paint_glyph(point(px(p.x), px(p.y)), font_id, GlyphId(g.id), fs, c);
+                let p = at(g);
+                let Some((tile, x, y)) = tiles.get(&run, g.id, p.x * sf, p.y * sf) else {
+                    native(w, g);
+                    continue;
+                };
+                let dp = |v: i32| px(v as f32 / sf);
+                let b = Bounds {
+                    origin: point(dp(x), dp(y)),
+                    size: size(dp(tile.w), dp(tile.h)),
+                };
+                // 見えない文字まで絵にしない。
+                if b.intersects(&visible) {
+                    let unit = TransformationMatrix::unit();
+                    let _ = w.paint_svg(b, tile.name.clone(), Some(&tile.svg), unit, c, cx);
+                }
             }
         });
     }
+}
+
+/// `paint_glyph` で正しく出る変換か（回転・傾き・反転・縦横で違う拡大が無い）。
+fn is_upright(a: &Affine) -> bool {
+    let [a0, a1, a2, a3, ..] = a.0;
+    let eps = a0 * 1e-4;
+    a0 > 0.0 && a1.abs() <= eps && a2.abs() <= eps && (a0 - a3).abs() <= eps
 }
 
 #[cfg(test)]
@@ -390,6 +500,18 @@ mod tests {
         // EMF（先頭は 1）や空は描けない。
         assert_eq!(image_format(&[1, 0, 0, 0]), None);
         assert_eq!(image_format(&[]), None);
+    }
+
+    #[test]
+    fn upright_is_only_uniform_scale() {
+        let up = |m: [f32; 4]| is_upright(&Affine([m[0], m[1], m[2], m[3], 5.0, 7.0]));
+        assert!(up([1.5, 0.0, 0.0, 1.5]));
+        assert!(up([1.5, 1e-7, -1e-7, 1.5]));
+        assert!(!up([0.0, 1.0, -1.0, 0.0]), "回転");
+        assert!(!up([1.0, 0.0, -0.2, 1.0]), "斜体");
+        assert!(!up([-1.0, 0.0, 0.0, 1.0]), "左右反転");
+        assert!(!up([-1.0, 0.0, 0.0, -1.0]), "180度");
+        assert!(!up([1.0, 0.0, 0.0, 2.0]), "縦だけ拡大");
     }
 
     #[test]

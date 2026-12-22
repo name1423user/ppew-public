@@ -125,7 +125,7 @@ impl WriterApp {
                 ]
             })
             .collect();
-        let scale = PX_PER_PT * self.reader.scale();
+        let scale = PX_PER_PT * self.page_scale;
         page_point(&pages, f32::from(p.x), f32::from(p.y), scale, nearest)
     }
 
@@ -137,7 +137,7 @@ impl WriterApp {
         if b.size.width <= px(0.) {
             return None;
         }
-        let scale = PX_PER_PT * self.reader.scale();
+        let scale = PX_PER_PT * self.page_scale;
         Some(Bounds::new(
             b.origin + point(px(r.x * scale), px(r.y * scale)),
             size(px(1.), px(r.height * scale)),
@@ -151,6 +151,11 @@ impl WriterApp {
         if !self.follow {
             return;
         }
+        // 倍率か列の数が変わった直後は、紙の位置が前の大きさのまま。次の描画で追う。
+        if self.relayout {
+            window.request_animation_frame();
+            return;
+        }
         let Some((page, r)) = self.open.as_ref().and_then(Open::head_caret) else {
             self.follow = false;
             return;
@@ -162,7 +167,7 @@ impl WriterApp {
             return;
         };
         self.follow = false;
-        let scale = PX_PER_PT * self.reader.scale();
+        let scale = PX_PER_PT * self.page_scale;
         let view = self.scroll.bounds();
         let dx = follow(
             f32::from(view.origin.x),
@@ -202,6 +207,7 @@ impl WriterApp {
             b.active = false;
         }
         if let Some(o) = self.open.as_mut() {
+            o.input.clear_notice();
             self.dragging = o.click_at(page, x, y, e.modifiers.shift);
         }
         cx.notify();

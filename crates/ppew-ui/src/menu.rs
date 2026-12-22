@@ -91,6 +91,18 @@ pub fn menu(
     overlay_keys(panel, focus, true, close)
 }
 
+/// 行が多いとき（書体・スタイルの一覧）の、縦にスクロールする箱。`menu` の中に入れて行を足す。
+/// `max_h` は呼ぶ側が窓の高さから決める。
+// shortcut: ↑↓ で隠れた行へ移っても追いかけてスクロールしない。要るなら行の番号と ScrollHandle を持つ。
+pub fn menu_scroll(id: impl Into<ElementId>, max_h: f32) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .max_h(px(max_h))
+        .overflow_y_scroll()
+}
+
 /// 1行。右の補足 `note` は空でよい。
 pub fn menu_row(
     id: impl Into<ElementId>,

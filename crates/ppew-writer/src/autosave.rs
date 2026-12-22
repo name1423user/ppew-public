@@ -463,6 +463,37 @@ impl Autosave {
         }
     }
 
+    /// 書き出し: いまの文書の写しを `target` の拡張子の形式で書く。本体（保存先・形式・未保存の印）は変えない。
+    pub fn export_copy(&self, target: &Path, ed: &Editor) -> Result<(), String> {
+        if let Some(why) = self.export_refusal(target) {
+            return Err(why.into());
+        }
+        let ext = target.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if docm_save_as_target(ed.document().has_macros, ext) == DocmSaveAs::ConfirmMacroLoss {
+            return Err(MSG_MACRO_KEEP.into());
+        }
+        let bytes = match text_kind(target) {
+            Some(true) => {
+                save_md(ed.document(), false).map_err(|e| format!("{MSG_EXPORT}（{e}）"))?
+            }
+            Some(false) => {
+                let fmt = self.text.map_or_else(|| detect_format(b"\n"), |t| t.fmt);
+                save_txt(ed.document(), &fmt, false).map_err(|e| format!("{MSG_EXPORT}（{e}）"))?
+            }
+            None => match &self.pkg {
+                Some(pkg) => save_edited(pkg, ed),
+                None => save_new(ed.document()),
+            }
+            .map_err(|e| format!("{MSG_EXPORT}（{e}）"))?,
+        };
+        let known = Stamp::read(target);
+        match ppew_ui::files::write_unless_changed(target, known, |f| f.write_all(&bytes)) {
+            Ok(Saved::Done(_)) => Ok(()),
+            Ok(Saved::External(_)) => Err(MSG_NO_OVERWRITE_RACE.into()),
+            Err(e) => Err(format!("{MSG_EXPORT}（{e}）")),
+        }
+    }
+
     fn write(&mut self, path: &Path, ed: &Editor, rev: u64) -> Result<(), String> {
         let bytes = match self.bytes(ed) {
             Ok(b) => b,
@@ -493,6 +524,7 @@ impl Autosave {
     }
 }
 
+const MSG_EXPORT: &str = "書き出せませんでした";
 pub const MSG_FAILED: &str = "保存できませんでした。もう一度試すか、別名で保存してください";
 const MSG_NO_OVERWRITE_RACE: &str =
     "保存先が書き換わったため、保存しませんでした。もう一度試してください";
@@ -601,6 +633,27 @@ mod autosave_atomic {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
             .count();
         assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn export_copy_leaves_the_document_alone() {
+        let d = dir("export");
+        let p = d.join("a.docx");
+        blank_docx(&p);
+        let (doc, mut a) = Autosave::open(p.clone()).expect("open");
+        let ed = Editor::new(doc);
+        let before = std::fs::read(&p).expect("read");
+        for name in ["b.docx", "b.md", "b.txt"] {
+            a.export_copy(&d.join(name), &ed).expect(name);
+            assert!(d.join(name).exists(), "{name}");
+        }
+        // 保存先・未保存の印・元のファイルは変わらず、次の保存も元へ書く。
+        assert_eq!(a.path(), Some(p.as_path()));
+        assert!(!a.dirty(0) && a.dirty(1));
+        assert_eq!(std::fs::read(&p).expect("read"), before);
+        assert!(a.save(&ed, 1).is_ok());
+        assert_eq!(a.export_copy(&p, &ed), Err(MSG_KEEP_ORIGINAL.to_string()));
+        assert!(a.export_copy(&d.join("x.doc"), &ed).is_err());
     }
 
     #[test]

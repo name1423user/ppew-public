@@ -1,7 +1,7 @@
-//! 右パネル「文字」欄のフォント・大きさ・文字色の入力の決まり（WR-M3-9b、SPEC:101）。GPUI なし。
-//! 操作そのものは `Edit::SetRunStyle`。ここは選択肢の表・現在値の読み取り・大きさの刻み。
+//! 道具バーの書体・大きさ・文字の色の入力の決まり（WR-M3-9b、SPEC:101）。GPUI なし。
+//! 操作そのものは `Edit::SetRunStyle`。ここは選択肢の表と大きさの刻み（いまの値は `toolbar_state`）。
 
-use ppew_wml::edit::{Edit, Editor, Pos};
+use ppew_wml::edit::{Edit, Pos};
 
 /// フォントの選択肢（表示名 = 書き込む名前）。
 pub const FONTS: [&str; 5] = [
@@ -11,10 +11,6 @@ pub const FONTS: [&str; 5] = [
     "Times New Roman",
     "Courier New",
 ];
-/// 大きさの選択肢（ポイント。半ポイントの単位は `half`）。
-pub const SIZES_PT: [u32; 7] = [9, 10, 12, 14, 18, 24, 36];
-/// `SIZES_PT` の表示名。
-pub const SIZE_LABELS: [&str; 7] = ["9", "10", "12", "14", "18", "24", "36"];
 /// 文字色の選択肢（表示名、`RRGGBB`）。
 pub const COLORS: [(&str, &str); 5] = [
     ("黒", "000000"),
@@ -34,10 +30,6 @@ pub enum Choice {
     Font(Option<String>),
     Size(Option<u32>),
     Color(Option<String>),
-}
-
-pub fn half(pt: u32) -> u32 {
-    pt * 2
 }
 
 /// 選択 `from`〜`to` に当てる編集。
@@ -67,22 +59,10 @@ pub fn step(cur: Option<u32>, up: bool) -> u32 {
     }
 }
 
-/// 選択の先頭の文字のフォント・大きさ・色（ボタンの選択表示用）。文字が無ければ全部 `None`。
-pub fn current(ed: &Editor, from: Pos, to: Pos) -> (Option<String>, Option<u32>, Option<String>) {
-    ed.copy(from, to)
-        .ok()
-        .and_then(|c| {
-            c.paras
-                .into_iter()
-                .flat_map(|p| p.runs)
-                .find(|r| !r.text.is_empty())
-        })
-        .map_or((None, None, None), |r| (r.font, r.size, r.color))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ppew_wml::edit::Editor;
     use ppew_wml::model::{Block, Document, Paragraph, Run};
 
     fn pos(offset: usize) -> Pos {
@@ -132,14 +112,20 @@ mod tests {
             ..Default::default()
         }));
         let mut ed = Editor::new(doc);
-        assert_eq!(current(&ed, pos(0), pos(4)), (None, None, None));
         ed.apply(edit(&Choice::Font(Some("Arial".into())), pos(0), pos(4)))
             .unwrap();
-        ed.apply(edit(&Choice::Size(Some(half(12))), pos(0), pos(4)))
+        ed.apply(edit(&Choice::Size(Some(24)), pos(0), pos(4)))
             .unwrap();
+        let run = ed
+            .copy(pos(0), pos(4))
+            .unwrap()
+            .paras
+            .remove(0)
+            .runs
+            .remove(0);
         assert_eq!(
-            current(&ed, pos(0), pos(4)),
-            (Some("Arial".into()), Some(24), None)
+            (run.font.as_deref(), run.size, run.color),
+            (Some("Arial"), Some(24), None)
         );
     }
 }

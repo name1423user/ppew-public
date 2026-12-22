@@ -939,11 +939,8 @@ fn push_vertical(
         origin,
         text,
         glyphs,
-        variations: if r.bold {
-            vec![(*b"wght", 700.0)]
-        } else {
-            vec![]
-        },
+        // 同梱フォントの既定は 100（極細）なので、ふつうの文字にも太さを渡す。
+        variations: vec![(*b"wght", if r.bold { 700.0 } else { 400.0 })],
         synthetic_bold: false,
         skew: r.italic.then_some(14.0),
     });
@@ -1146,11 +1143,8 @@ fn push_line(out: &mut Vec<DisplayItem>, line: &LineGlyphs, x: f32, top: f32) {
             },
             text: r.text.clone(),
             glyphs: r.glyphs.clone(),
-            variations: if r.bold {
-                vec![(*b"wght", 700.0)]
-            } else {
-                vec![]
-            },
+            // 同梱フォントの既定は 100（極細）なので、ふつうの文字にも太さを渡す。
+            variations: vec![(*b"wght", if r.bold { 700.0 } else { 400.0 })],
             synthetic_bold: false,
             skew: r.italic.then_some(14.0),
         });

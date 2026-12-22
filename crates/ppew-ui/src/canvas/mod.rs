@@ -5,6 +5,7 @@
 //! - 文字の配置・図形の形は計算し直さない。`DisplayList` の座標に変換を掛けるだけ。
 
 mod face;
+mod outline;
 pub mod paint;
 
 use ppew_core::display_list::{

@@ -1,6 +1,6 @@
 //! コマンド検索（⌘K / Ctrl+K、WR-M3-9b、SPEC:131）の決まり: 機能の一覧・使えるかどうか・開いている間のキー。
 //! あいまい検索・候補の並べ方・一覧の描画は `ppew_ui::command_palette`（D-041）。GPUI なしでテストできる。
-//! 道具バーと右パネルのボタンはここに同じ名前で登録する。実行は main.rs の `run_command`。
+//! 道具バーと右の欄の操作はここに同じ名前で登録する。実行は main.rs の `run_command`。
 
 use ppew_ui::line_input::LineInput;
 
@@ -15,6 +15,10 @@ pub enum Command {
     Save,
     SaveAs,
     ExportPdf,
+    /// 写しの書き出し（`EXPORT_ITEMS` の番号）。
+    Export(usize),
+    /// 箇条書き・番号（`LIST_ITEMS` の番号）。
+    List(usize),
     Undo,
     Redo,
     Bold,
@@ -77,6 +81,22 @@ pub enum Command {
     StyleDef(usize),
 }
 
+/// PDF 以外の書き出し（名前・拡張子）。
+pub const EXPORT_ITEMS: [(&str, &str); 3] = [
+    ("Word（.docx）に書き出す", "docx"),
+    ("Markdown（.md）に書き出す", "md"),
+    ("文字だけ（.txt）に書き出す", "txt"),
+];
+
+/// 箇条書きと番号の操作。
+pub const LIST_ITEMS: [&str; 5] = [
+    "箇条書き",
+    "番号付き",
+    "箇条書き・番号を解除",
+    "一覧の段を下げる",
+    "一覧の段を上げる",
+];
+
 pub type Entry = ppew_ui::command_palette::Entry<Command>;
 
 /// Mac と Windows でショートカットの表示を変える。
@@ -98,7 +118,7 @@ pub fn entries() -> Vec<Entry> {
     use Command as C;
     let mut v = vec![
         e(C::New, "新しい文書", "new 新規", sc("⌘N", "Ctrl+N")),
-        e(C::Open, "開く", "open ファイル", ""),
+        e(C::Open, "開く", "open ファイル", sc("⌘O", "Ctrl+O")),
         e(C::Save, "保存", "save", sc("⌘S", "Ctrl+S")),
         e(
             C::SaveAs,
@@ -127,8 +147,25 @@ pub fn entries() -> Vec<Entry> {
             "outline 目次 ナビゲーション",
             "",
         ),
-        e(C::ToggleRight, "書式パネルを開閉", "inspector 右パネル", ""),
+        e(
+            C::ToggleRight,
+            "右の欄を開閉",
+            "書式パネル inspector 右パネル",
+            "",
+        ),
     ];
+    v.extend(
+        EXPORT_ITEMS
+            .iter()
+            .enumerate()
+            .map(|(i, (n, _))| e(C::Export(i), n, "export 書き出し 写し", "")),
+    );
+    v.extend(
+        LIST_ITEMS
+            .iter()
+            .enumerate()
+            .map(|(i, n)| e(C::List(i), n, "list bullet number 一覧 段下げ 段上げ", "")),
+    );
     v.extend(EFFECT_ITEMS.iter().enumerate().map(|(i, (name, _))| {
         let key = if i == 0 { sc("⌘U", "Ctrl+U") } else { "" };
         e(
@@ -294,6 +331,7 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         | C::Effect(_)
         | C::Bold
         | C::Italic
+        | C::List(_)
             if ctx.reader =>
         {
             Err("閲覧モードでは編集できません")
