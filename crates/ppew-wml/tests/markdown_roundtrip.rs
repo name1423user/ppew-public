@@ -144,3 +144,38 @@ fn markdown_links_and_images_keep_their_paths_without_loading_them() {
         .collect();
     assert_eq!(urls, ["https://example.com/a_b", "img/a b.png"]);
 }
+
+/// 書き戻すと失われる要素がある .md は `replaced`（上書き禁止）になる。
+#[test]
+fn markdown_lossy_source_is_not_overwritten() {
+    for src in [
+        "a <span>x</span> b\n",
+        "<div>\nx\n</div>\n",
+        "a\n\n<!-- memo -->\n",
+        "> quote\n",
+        "a\n\n---\n\nb\n",
+        "---\ntitle: x\n---\n\na\n",
+        "~~gone~~\n",
+        "a `code` b\n",
+        "```rust\nlet a;\n```\n",
+        "```\na\nb\n```\n",
+        "3. c\n",
+        "[a](u \"t\")\n",
+        "a\n\n[unused]: http://example.com\n",
+    ] {
+        let l = load_markdown_bytes(src.as_bytes()).unwrap();
+        assert!(l.replaced, "{src:?}");
+        assert!(save_md(&l.doc, l.replaced).is_err(), "{src:?}");
+    }
+    for src in [
+        "# h\n\ntext **b** *i* [a](u) ![x](y.png)\n",
+        "Setext\n===\n\n* a\n* b\n\n1. c\n2. d\n",
+        "a\r\nb\r\n\r\n| a |\r\n| - |\r\n| 1 |\r\n",
+        "<http://example.com>\n",
+    ] {
+        assert!(
+            !load_markdown_bytes(src.as_bytes()).unwrap().replaced,
+            "{src:?}"
+        );
+    }
+}

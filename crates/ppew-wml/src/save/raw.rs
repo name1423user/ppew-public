@@ -104,9 +104,13 @@ pub(super) fn parse_raw(xml: &[u8]) -> Result<Raw, SaveError> {
     }
 }
 
-/// 属性・文字の XML 用の逃がし。
+/// 属性・文字の XML 用の逃がし。XML 1.0 で書けない文字（制御文字など）は除く。
 pub(super) fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
+    s.replace(
+        |c: char| matches!(c, '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}'),
+        "",
+    )
+    .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")

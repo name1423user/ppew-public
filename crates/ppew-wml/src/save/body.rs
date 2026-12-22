@@ -1,7 +1,8 @@
 //! 本文（`document.xml`）の書き直し（WR-M5-1a）。変えた段落だけ書き、他の子要素は元のバイト列のまま。
 //!
 //! shortcut: 文字を変えた段落は、書式（`pPr`）と各ランの `rPr` は元を引き継ぐが、ラン以外の子
-//! （ハイパーリンク・ブックマーク・フィールドの枠）は書かない。段落の分割・貼り付けで増えた段落は
+//! はブックマークだけ写し（段落全体に広がる）、
+//! ほかに書けないものがあれば保存を断る。段落の分割・貼り付けで増えた段落は
 //! 元のランの `rPr` を引けない。表の編集の保存は WR-M5-1c。
 
 use super::raw::{Raw, build_kids, esc, parse_raw, splice};
@@ -274,7 +275,12 @@ pub(super) fn raw_runs<'a>(n: &'a Raw, out: &mut Vec<&'a Raw>) {
 }
 
 /// ラン 1 つ。`orig` は元のラン（モデル・XML）。文字が同じなら元の `w:r` の `rPr` だけ差し替える。
-fn run_xml(xml: &[u8], pfx: &str, r: &Run, orig: Option<(&Run, &Raw)>) -> Vec<u8> {
+fn run_xml(
+    xml: &[u8],
+    pfx: &str,
+    r: &Run,
+    orig: Option<(&Run, &Raw)>,
+) -> Result<Vec<u8>, SaveError> {
     let old_rpr = orig.and_then(|(_, raw)| raw.kid("rPr"));
     let flag_of = |name: &str, orig_v: bool| {
         old_rpr
@@ -316,10 +322,13 @@ fn run_xml(xml: &[u8], pfx: &str, r: &Run, orig: Option<(&Run, &Raw)>) -> Vec<u8
         // 文字が同じ: 元のランの rPr（無ければ開始タグの直後）だけ差し替える
         let range = old_rpr.map_or(raw.open_end..raw.open_end, |p| p.start..p.end);
         let at = raw.start;
-        return splice(
+        return Ok(splice(
             &xml[raw.start..raw.end],
             vec![(range.start - at..range.end - at, rpr)],
-        );
+        ));
+    }
+    if orig.is_some_and(|(_, raw)| !rewritable(raw)) {
+        return Err(LOSES_CONTENT);
     }
     let mut v = format!("<{pfx}r>").into_bytes();
     // 新しい脚注の参照は上付きにする（元の書式があればそれを使う）
@@ -365,7 +374,7 @@ fn run_xml(xml: &[u8], pfx: &str, r: &Run, orig: Option<(&Run, &Raw)>) -> Vec<u8
     }
     flush(&mut seg, &mut v);
     v.extend(format!("</{pfx}r>").into_bytes());
-    v
+    Ok(v)
 }
 
 /// 新しい行内画像の `w:drawing`。名前空間はこの要素の中で宣言する（どの部品に置いても自己完結）。
@@ -383,32 +392,43 @@ pub(super) fn image_rel_id(img: &NewImage) -> String {
     format!("rIdPpewImg{}", img.id)
 }
 
-/// 段落の中で、書き直すと消えてしまう子（変更履歴・コメントの範囲・フィールド・リンク・図など）。
-const HIDDEN: &[&str] = &[
-    "ins",
-    "del",
-    "moveFrom",
-    "moveTo",
-    "commentRangeStart",
-    "commentRangeEnd",
-    "commentReference",
-    "fldSimple",
-    "fldChar",
-    "instrText",
-    "hyperlink",
-    "sdt",
-    "smartTag",
-    "drawing",
-    "pict",
-    "object",
-    "delText",
-];
+const LOSES_CONTENT: SaveError = SaveError::Unsupported(
+    "記号・図形・変更履歴・コメント・フィールド・リンクなどのある所の編集の保存は、まだできません",
+);
 
-fn has_hidden(n: &Raw) -> bool {
-    n.kids
-        .iter()
-        .filter(|k| k.name != "pPr")
-        .any(|k| HIDDEN.contains(&k.name.as_str()) || has_hidden(k))
+/// ランを文字から作り直しても何も消えないか（`run_xml` が書ける子だけを持つ）。
+fn rewritable(run: &Raw) -> bool {
+    run.kids.iter().all(|k| match k.name.as_str() {
+        // lastRenderedPageBreak は Word が作り直すページ位置の控え
+        "rPr"
+        | "t"
+        | "tab"
+        | "cr"
+        | "footnoteReference"
+        | "endnoteReference"
+        | "lastRenderedPageBreak" => true,
+        "br" => {
+            matches!(k.attr("type"), None | Some("textWrapping" | "page"))
+                && k.attr("clear").is_none()
+        }
+        _ => false,
+    })
+}
+
+/// 段落を作り直すときに残すブックマーク（前に置く始まり、後ろに置く終わり）。位置は段落全体に広がる。
+/// 書けない子・ランがあれば断る。
+fn kept_marks(xml: &[u8], raw: &Raw) -> Result<(Vec<u8>, Vec<u8>), SaveError> {
+    let (mut head, mut tail) = (Vec::new(), Vec::new());
+    for k in &raw.kids {
+        match k.name.as_str() {
+            "pPr" | "proofErr" => {}
+            "r" if rewritable(k) => {}
+            "bookmarkStart" => head.extend_from_slice(&xml[k.start..k.end]),
+            "bookmarkEnd" => tail.extend_from_slice(&xml[k.start..k.end]),
+            _ => return Err(LOSES_CONTENT),
+        }
+    }
+    Ok((head, tail))
 }
 
 fn rpr_raw_of<'a>(runs: &[&'a Raw], r: &Run, orig: Option<&Paragraph>) -> Option<(&'a Raw, Run)> {
@@ -496,26 +516,28 @@ fn revision_runs_xml<'a>(
     let mut out = Vec::new();
     let mut open: Option<i32> = None;
     let mut done_del = vec![false; p.revisions.len()];
-    let mut emit_deletes = |at: usize, out: &mut Vec<u8>, like: Option<&Run>| {
-        for (k, m) in p.revisions.iter().enumerate() {
-            if m.kind == RevisionKind::Delete && m.start == at && !done_del[k] {
-                done_del[k] = true;
-                let r = Run {
-                    text: m.text.clone(),
-                    bold: like.is_some_and(|r| r.bold),
-                    italic: like.is_some_and(|r| r.italic),
-                    ..Default::default()
-                };
-                let run = String::from_utf8_lossy(&run_xml(xml, pfx, &r, None)).into_owned();
-                let run = run
-                    .replace(&format!("<{pfx}t "), &format!("<{pfx}delText "))
-                    .replace(&format!("</{pfx}t>"), &format!("</{pfx}delText>"));
-                out.extend(
-                    format!("<{pfx}del {}>{run}</{pfx}del>", rev_attrs(pfx, m)).into_bytes(),
-                );
+    let mut emit_deletes =
+        |at: usize, out: &mut Vec<u8>, like: Option<&Run>| -> Result<(), SaveError> {
+            for (k, m) in p.revisions.iter().enumerate() {
+                if m.kind == RevisionKind::Delete && m.start == at && !done_del[k] {
+                    done_del[k] = true;
+                    let r = Run {
+                        text: m.text.clone(),
+                        bold: like.is_some_and(|r| r.bold),
+                        italic: like.is_some_and(|r| r.italic),
+                        ..Default::default()
+                    };
+                    let run = String::from_utf8_lossy(&run_xml(xml, pfx, &r, None)?).into_owned();
+                    let run = run
+                        .replace(&format!("<{pfx}t "), &format!("<{pfx}delText "))
+                        .replace(&format!("</{pfx}t>"), &format!("</{pfx}delText>"));
+                    out.extend(
+                        format!("<{pfx}del {}>{run}</{pfx}del>", rev_attrs(pfx, m)).into_bytes(),
+                    );
+                }
             }
-        }
-    };
+            Ok(())
+        };
     let mut at = 0usize;
     for r in &p.runs {
         let l = r.text.chars().count();
@@ -537,7 +559,7 @@ fn revision_runs_xml<'a>(
                 out.extend(format!("</{pfx}ins>").into_bytes());
                 open = None;
             }
-            emit_deletes(a, &mut out, Some(r));
+            emit_deletes(a, &mut out, Some(r))?;
             if let Some(m) = ins
                 && open.is_none()
             {
@@ -548,7 +570,7 @@ fn revision_runs_xml<'a>(
                 text: r.text.chars().skip(a - at).take(b - a).collect(),
                 ..r.clone()
             };
-            let mut x = run_xml(xml, pfx, &piece, orig(r).as_ref().map(|(o, raw)| (o, *raw)));
+            let mut x = run_xml(xml, pfx, &piece, orig(r).as_ref().map(|(o, raw)| (o, *raw)))?;
             if let Some(m) = p
                 .revisions
                 .iter()
@@ -581,10 +603,10 @@ fn revision_runs_xml<'a>(
     if open.is_some() {
         out.extend(format!("</{pfx}ins>").into_bytes());
     }
-    emit_deletes(at, &mut out, p.runs.last());
+    emit_deletes(at, &mut out, p.runs.last())?;
     // 末尾以外で出し損ねた削除（ランの無い位置）も書く
     for pos in cuts {
-        emit_deletes(pos, &mut out, None);
+        emit_deletes(pos, &mut out, None)?;
     }
     Ok(out)
 }
@@ -625,7 +647,7 @@ pub(super) fn paragraph_xml(
         v.extend(ppr);
         if p.revisions.is_empty() {
             for r in &p.runs {
-                v.extend(run_xml(xml, pfx, r, None));
+                v.extend(run_xml(xml, pfx, r, None)?);
             }
         } else {
             v.extend(revision_runs_xml(xml, pfx, p, &|_| None)?);
@@ -640,15 +662,18 @@ pub(super) fn paragraph_xml(
     }
     // 変更履歴の印が変わった: 元に印が無い段落だけ、印つきで書き直す（読み込んだ印の承諾・却下は断る）
     if !same_marks(&p.revisions, &o.revisions) {
-        if !o.revisions.is_empty() || has_hidden(raw) {
+        if !o.revisions.is_empty() {
             return Err(SaveError::Unsupported(
                 "読み込んだ変更履歴の承諾・却下や、変更履歴のある段落の編集の保存は、まだできません",
             ));
         }
+        let (head, tail) = kept_marks(xml, raw)?;
         let mut v = open_tag_bytes(xml, raw);
         v.extend(ppr);
+        v.extend(head);
         let lookup = |r: &Run| rpr_raw_of(&runs_raw, r, Some(o)).map(|(raw, run)| (run, raw));
         v.extend(revision_runs_xml(xml, pfx, p, &lookup)?);
+        v.extend(tail);
         v.extend(format!("</{}>", raw.qname).into_bytes());
         return Ok(v);
     }
@@ -676,7 +701,7 @@ pub(super) fn paragraph_xml(
                 let rr = runs_raw[i];
                 reps.push((
                     rr.start..rr.end,
-                    run_xml(xml, pfx, r, Some((&o.runs[i], rr))),
+                    run_xml(xml, pfx, r, Some((&o.runs[i], rr)))?,
                 ));
             }
         }
@@ -686,13 +711,10 @@ pub(super) fn paragraph_xml(
             .collect();
         return Ok(splice(&xml[raw.start..raw.end], reps));
     }
-    if has_hidden(raw) {
-        return Err(SaveError::Unsupported(
-            "変更履歴・コメント・フィールド・リンクのある段落の文字の増減は、まだ保存できません",
-        ));
-    }
+    let (head, tail) = kept_marks(xml, raw)?;
     let mut v = open_tag_bytes(xml, raw);
     v.extend(ppr);
+    v.extend(head);
     for r in &p.runs {
         let orig_run = rpr_raw_of(&runs_raw, r, Some(o));
         v.extend(run_xml(
@@ -700,8 +722,9 @@ pub(super) fn paragraph_xml(
             pfx,
             r,
             orig_run.as_ref().map(|(raw, run)| (run, *raw)),
-        ));
+        )?);
     }
+    v.extend(tail);
     v.extend(format!("</{}>", raw.qname).into_bytes());
     Ok(v)
 }

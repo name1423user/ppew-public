@@ -29,7 +29,7 @@ pub struct TextFormat {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveTextError {
-    /// 読めない文字を置き換えて開いた（上書きすると元の文字が消える）。
+    /// 読めない文字を置き換えた・表せない要素があった（上書きすると元の内容が消える）。
     Replaced,
     /// 元の文字コードで書けない文字がある。
     Unencodable,
@@ -39,7 +39,7 @@ impl std::fmt::Display for SaveTextError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             SaveTextError::Replaced => {
-                "読めない文字を置き換えて開いたため、上書きできません。.docx で別名保存してください"
+                "読めない文字や書き戻せない要素があるため、上書きできません。.docx で別名保存してください"
             }
             SaveTextError::Unencodable => {
                 "元の文字コードで書けない文字があります。.docx で別名保存してください"
