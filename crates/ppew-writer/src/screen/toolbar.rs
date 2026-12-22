@@ -225,6 +225,21 @@ impl WriterApp {
                 .child(menu_sep())
                 .child(v.command_row(("in", 7), "ページ番号", false, Command::Field(0), cx))
                 .child(v.command_row(("in", 8), "総ページ数", false, Command::Field(1), cx))
+                .child(menu_sep())
+                .child(v.command_row(
+                    ("in", 9),
+                    "表の数字をつないで貼り付ける",
+                    false,
+                    Command::PasteLinked,
+                    cx,
+                ))
+                .child(v.command_row(
+                    ("in", 10),
+                    "つながった数字を確かめる",
+                    false,
+                    Command::CheckLinks,
+                    cx,
+                ))
         })
     }
 

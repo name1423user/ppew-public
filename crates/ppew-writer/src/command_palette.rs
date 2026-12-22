@@ -23,6 +23,10 @@ pub enum Command {
     ExportPng,
     /// 前の版をのぞく（UX-01）。
     Versions,
+    /// Sheets でコピーしたセルの数字を、つないで貼り付ける（UX-03）。
+    PasteLinked,
+    /// つながった数字を元の表と比べる（UX-03）。
+    CheckLinks,
     /// 写しの書き出し（`EXPORT_ITEMS` の番号）。
     Export(usize),
     /// 箇条書き・番号（`LIST_ITEMS` の番号）。
@@ -191,6 +195,18 @@ pub fn entries() -> Vec<Entry> {
             C::Versions,
             "前の版をのぞく",
             "versions history 控え 履歴 比較 戻す",
+            "",
+        ),
+        e(
+            C::PasteLinked,
+            "表の数字をつないで貼り付ける",
+            "つないで はりつけ 貼り付け 数字 表 sheets セル リンク paste link",
+            "",
+        ),
+        e(
+            C::CheckLinks,
+            "つながった数字を確かめる",
+            "つながった 数字 古い 更新 比べる 表 sheets link update",
             "",
         ),
         e(C::Undo, "元に戻す", "undo", sc("⌘Z", "Ctrl+Z")),
@@ -462,6 +478,8 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         | C::Cut
         | C::Paste
         | C::PasteText
+        | C::PasteLinked
+        | C::CheckLinks
         | C::Para(_)
         | C::Align(_)
         | C::Effect(_)

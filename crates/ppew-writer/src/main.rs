@@ -15,6 +15,7 @@ mod find_replace;
 mod flow_tests;
 mod footnotes_ui;
 mod image_ui;
+mod linked_ui;
 mod load_guard;
 mod markdown_save;
 mod marks;
@@ -125,6 +126,9 @@ struct Open {
     sel_key: Option<SelKey>,
     /// 検索の一致の場所。
     hits: caret_ui::HitRects,
+    /// 本文にあるつながった数字と、直前に比べて古かったもの（UX-03）。
+    links: Vec<linked_ui::Row>,
+    stale: Option<Vec<ppew_wml::linked::Stale>>,
 }
 
 /// `sel` を作ったときの文書・キャレットと、次に打つ文字の書式。
@@ -147,7 +151,8 @@ impl DocInfo {
 }
 
 impl Open {
-    fn new(save: Autosave, notices: Notices, mut input: TextInput) -> Self {
+    fn new(mut save: Autosave, notices: Notices, mut input: TextInput) -> Self {
+        let links = save.linked.items(input.editor().document());
         input.check = save.save_check(input.editor());
         let doc = input.editor().document();
         let view = PageView::new(doc, ppew_wml::revisions::RevisionView::AllMarkup);
@@ -166,6 +171,8 @@ impl Open {
             sel: SelState::default(),
             sel_key: None,
             hits: caret_ui::HitRects::default(),
+            links,
+            stale: None,
             input,
         }
     }
@@ -178,6 +185,7 @@ impl Open {
         let doc = self.input.editor().document();
         self.view = PageView::new(doc, rev_view);
         self.headings = headings(doc);
+        self.links = self.save.linked.items(doc);
         self.info = DocInfo::new(doc);
         self.anchors = anchors(doc, &self.view, rev_view);
         self.prepared = vec![None; self.view.page_count()];
@@ -825,6 +833,15 @@ impl WriterApp {
 
     /// 文書を変える操作を1つ行い、組み直しを頼む（行き先が本文かセルかは `TextInput` が決める）。
     fn act(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TextInput)) {
+        self.act_linked(cx, |t, _| f(t));
+    }
+
+    /// `act` に、つながった数字も渡す（貼る・直す）。
+    fn act_linked(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut TextInput, &mut ppew_wml::linked::LinkedNumbers),
+    ) {
         // 閲覧モードでは文書を変えない（自動保存の印も付かない）。
         if self.reader.on {
             return;
@@ -834,7 +851,7 @@ impl WriterApp {
             let (before, rev) = (at(&o.input), o.input.rev);
             // 前の操作の知らせは残さない。
             o.input.clear_notice();
-            f(&mut o.input);
+            f(&mut o.input, &mut o.save.linked);
             // 選択への書式の適用（rev だけ変わる）ではスクロールしない。
             self.follow |=
                 at(&o.input) != before || (o.input.rev != rev && !o.input.has_selection());
@@ -1263,6 +1280,8 @@ impl WriterApp {
             Command::ExportPdf => self.export_pdf(window, cx),
             Command::ExportPng => self.export_png(window, cx),
             Command::Versions => self.open_versions(window, cx),
+            Command::PasteLinked => self.paste_linked(cx),
+            Command::CheckLinks => self.check_links(cx),
             Command::Undo => self.act(cx, TextInput::undo),
             Command::Redo => self.act(cx, TextInput::redo),
             Command::Bold => self.act(cx, |t| t.toggle(true)),

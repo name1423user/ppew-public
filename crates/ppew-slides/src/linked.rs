@@ -1,9 +1,7 @@
 //! UX-03「つながった数字」（D-167）の画面に依らない部分。元の表を読むのは、利用者が
 //! 「元の表と比べる」を押した時だけ。勝手には書き換えない。
 
-use std::collections::HashMap;
-use std::io::Read as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ppew_core::edit::{Op, ShapeAddr};
 use ppew_core::links::Link;
@@ -67,67 +65,20 @@ pub fn present(presentation: &Presentation, links: &[Link]) -> Vec<Link> {
         .collect()
 }
 
-/// 元の表の場所。覚えた相対パス、無ければ文書と同じフォルダの同じ名前。
-pub fn source_path(document: &Path, link: &Link) -> Option<PathBuf> {
-    let dir = document.parent()?;
-    let exact = dir.join(&link.file);
-    if exact.is_file() {
-        return Some(exact);
-    }
-    let same_name = dir.join(Path::new(&link.file).file_name()?);
-    same_name.is_file().then_some(same_name)
-}
-
-/// Sheets と同じ上限・同じスタック（D-083）で表を開く。CSV は Sheets と同じ読み方。
-fn open_table(path: &Path) -> Option<ppew_sml::Workbook> {
-    let max = ppew_core::package::Limits::default().max_total_size;
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|f| f.take(max.saturating_add(1)).read_to_end(&mut bytes))
-        .ok()?;
-    if bytes.len() as u64 > max {
-        return None;
-    }
-    let csv = path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("csv"));
-    ppew_sml::on_calc_stack(|| {
-        if csv {
-            ppew_sml::open_csv_bytes(&bytes, &Default::default())
-                .map(|(book, _)| book)
-                .ok()
-        } else {
-            ppew_sml::open_bytes(&bytes).ok()
-        }
-    })
-    .ok()
-    .flatten()
-}
-
 /// 文書にある数字のうち、元の表と違う（か読めない）もの。表を読むので裏の仕事で呼ぶ。
 pub fn check(document: &Path, presentation: &Presentation, links: &[Link]) -> Vec<Stale> {
-    let mut books: HashMap<PathBuf, Option<ppew_sml::Workbook>> = HashMap::new();
-    let mut read = |link: &Link| -> Option<String> {
-        let path = source_path(document, link)?;
-        let book = books
-            .entry(path.clone())
-            .or_insert_with(|| open_table(&path));
-        let book = book.as_ref()?;
-        let sheet = book.sheet_names().iter().position(|n| *n == link.sheet)?;
-        let (row, col) = ppew_core::links::parse_cell(&link.cell)?;
-        Some(
-            book.cell_text(u32::try_from(sheet).ok()?, row, col)
-                .trim()
-                .to_owned(),
-        )
-    };
-    links
+    let (at, here): (Vec<usize>, Vec<Link>) = links
         .iter()
+        .cloned()
         .enumerate()
         .filter(|(_, l)| find_in(presentation, l).is_some())
-        .filter_map(|(i, l)| {
-            let now = read(l);
-            (now.as_ref() != Some(&l.value)).then_some(Stale { link: i, now })
+        .unzip();
+    let now = ppew_sml::current_values(document, &here);
+    at.into_iter()
+        .zip(here)
+        .zip(now)
+        .filter_map(|((link, l), now)| {
+            (now.as_ref() != Some(&l.value)).then_some(Stale { link, now })
         })
         .collect()
 }

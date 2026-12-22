@@ -1076,3 +1076,77 @@ fn quick_search_previews_the_page_and_applies_size_and_color() {
     let run = a.para(0).runs[0].clone();
     assert_eq!((run.size, run.color.as_deref()), (Some(96), Some("EB6101")));
 }
+
+/// UX-03（D-167）: コピーした表の数字をつないで貼り、表が変わったら比べて、押した時だけ直す。
+#[test]
+fn a_linked_number_is_pasted_saved_checked_and_updated() {
+    let mut a = App::new("linked", "予算は円です");
+    let table = a.desk.path.with_extension("csv");
+    std::fs::write(&table, "1234\n").unwrap();
+    let (book, _) = ppew_sml::open_csv_bytes(b"1234\n", &Default::default()).unwrap();
+    let copied = ppew_core::links::Copied {
+        path: std::fs::canonicalize(&table).unwrap().display().to_string(),
+        sheet: book.sheet_names()[0].clone(),
+        cell: "A1".into(),
+        value: "1234".into(),
+    };
+    let p = a.at(0, 3);
+    a.press_at(p);
+    a.update(|v, w, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string_with_metadata(
+            copied.value.clone(),
+            copied.encode(),
+        ));
+        v.run_command(Command::PasteLinked, w, cx);
+    });
+    assert_eq!(a.text(), "予算は1234円です");
+    let path = a.desk.path.clone();
+    let saved = |a: &mut App, dest: &std::path::Path| {
+        a.update(|v, _, _| {
+            let o = v.open.as_mut().unwrap();
+            o.save.save(o.input.editor(), o.input.rev).unwrap();
+            o.save.export_copy(dest, o.input.editor()).unwrap();
+        });
+        for p in [path.as_path(), dest] {
+            let pkg = ppew_core::package::open_package(p, &Default::default()).unwrap();
+            assert_eq!(ppew_wml::linked::load_links(&pkg).len(), 1, "{p:?}");
+        }
+    };
+    let copy = path.with_file_name(format!("linked-copy-{}.docx", std::process::id()));
+    saved(&mut a, &copy);
+    // 開き直しても残る。
+    a.update(|v, _, cx| v.load(path.clone(), cx));
+    a.settle();
+    assert_eq!(a.read(|v| v.open.as_ref().unwrap().links.len()), 1);
+
+    std::fs::write(&table, "5678\n").unwrap();
+    a.update(|v, w, cx| v.run_command(Command::CheckLinks, w, cx));
+    a.settle();
+    assert_eq!(a.text(), "予算は1234円です", "比べただけでは書き換えない");
+    assert_eq!(
+        a.input(|t| t.selection()),
+        (
+            Pos {
+                block: 0,
+                offset: 3
+            },
+            Pos {
+                block: 0,
+                offset: 7
+            }
+        ),
+        "直す前に場所を見せる"
+    );
+    a.press("links-update-0");
+    assert_eq!(a.text(), "予算は5678円です");
+    assert!(a.read(|v| v.open.as_ref().unwrap().stale == Some(vec![])));
+    a.update(|v, _, cx| v.act(cx, TextInput::undo));
+    assert_eq!(a.text(), "予算は1234円です");
+    assert_eq!(
+        a.read(|v| v.open.as_ref().unwrap().links[0].1.value.clone()),
+        "1234"
+    );
+    for p in [table, copy] {
+        let _ = std::fs::remove_file(p);
+    }
+}

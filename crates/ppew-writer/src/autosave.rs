@@ -20,6 +20,7 @@ use ppew_wml::formats::{
     DocmSaveAs, Format, MAX_TEXT_BYTES, docm_save_as_target, load_markdown_limited,
     load_text_limited,
 };
+use ppew_wml::linked::{LinkedNumbers, load_links, write_links};
 use ppew_wml::model::Document;
 use ppew_wml::save::{SaveCheck, save_edited, save_new};
 use ppew_wml::save_text::{SaveTextError, TextFormat, detect_format, save_md, save_txt};
@@ -133,6 +134,10 @@ pub struct Autosave {
     path: Option<PathBuf>,
     /// 開いた時の .docx（新しい文書は無い）。
     pkg: Option<Package>,
+    /// つながった数字（UX-03）。.docx に書くときは必ず [`Self::docx`] を通す。
+    pub linked: LinkedNumbers,
+    /// 開いた .docx に一覧があった（全部消えても書き直す）。
+    had_links: bool,
     text: Option<TextState>,
     /// 上書きしないと決めて開いた元。別名で保存した後も守る。
     protected: Option<PathBuf>,
@@ -151,6 +156,8 @@ impl Autosave {
         Self {
             path: None,
             pkg: None,
+            linked: LinkedNumbers::new(&Document::new_blank(), vec![]),
+            had_links: false,
             text: None,
             protected: None,
             watcher: Watcher::new(None),
@@ -194,9 +201,12 @@ impl Autosave {
         } else {
             MSG_NO_BACKUP
         });
+        let linked = LinkedNumbers::new(&loaded.doc, vec![]);
         Ok((
             loaded.doc,
             Self {
+                linked,
+                had_links: false,
                 protected: Some(path.clone()),
                 path: Some(path),
                 pkg: None,
@@ -224,9 +234,14 @@ impl Autosave {
         } else {
             None
         };
+        let links = load_links(&pkg);
+        let had_links = !links.is_empty();
+        let linked = LinkedNumbers::new(&doc, links);
         Ok((
             doc,
             Self {
+                linked,
+                had_links,
                 protected: held.map(|_| path.clone()),
                 path: Some(path),
                 pkg: Some(pkg),
@@ -266,9 +281,12 @@ impl Autosave {
             fmt: detect_format(&bytes),
             replaced: loaded.replaced,
         };
+        let linked = LinkedNumbers::new(&loaded.doc, vec![]);
         Ok((
             loaded.doc,
             Self {
+                linked,
+                had_links: false,
                 protected: held.map(|_| path.clone()),
                 path: Some(path),
                 pkg: None,
@@ -405,11 +423,20 @@ impl Autosave {
                 e.to_string()
             });
         }
-        match &self.pkg {
+        self.docx(ed).map_err(|e| e.to_string())
+    }
+
+    /// .docx のバイト列。つながった数字の一覧も書く（通さないと一覧が消える）。
+    fn docx(&mut self, ed: &Editor) -> Result<Vec<u8>, ppew_ooxml::SaveError> {
+        let bytes = match &self.pkg {
             Some(pkg) => save_edited(pkg, ed),
             None => save_new(ed.document()),
+        }?;
+        let links = self.linked.to_save(ed.document());
+        if links.is_empty() && !self.had_links {
+            return Ok(bytes);
         }
-        .map_err(|e| e.to_string())
+        write_links(bytes, &links)
     }
 
     /// 本体へ書く（⌘S・自動保存）。書けない・外で変わっていたら `Err` に利用者向けの文。
@@ -473,7 +500,7 @@ impl Autosave {
     }
 
     /// 書き出し: いまの文書の写しを `target` の拡張子の形式で書く。本体（保存先・形式・未保存の印）は変えない。
-    pub fn export_copy(&self, target: &Path, ed: &Editor) -> Result<(), String> {
+    pub fn export_copy(&mut self, target: &Path, ed: &Editor) -> Result<(), String> {
         if let Some(why) = self.export_refusal(target) {
             return Err(why.into());
         }
@@ -497,11 +524,7 @@ impl Autosave {
                 save_txt(ed.document(), &fmt, false).map_err(|e| format!("{MSG_EXPORT}（{e}）"))?
             }
             None if ext.eq_ignore_ascii_case("docx") || ext.eq_ignore_ascii_case("docm") => {
-                match &self.pkg {
-                    Some(pkg) => save_edited(pkg, ed),
-                    None => save_new(ed.document()),
-                }
-                .map_err(|e| format!("{MSG_EXPORT}（{e}）"))?
+                self.docx(ed).map_err(|e| format!("{MSG_EXPORT}（{e}）"))?
             }
             None => return Err(MSG_EXPORT_KIND.into()),
         };

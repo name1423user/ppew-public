@@ -60,6 +60,7 @@ impl WriterApp {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .children(self.linked_section(cx))
             .children(match tab {
                 SideTab::Para => self.para_sections(cx),
                 SideTab::Page => self.page_sections(cx),
