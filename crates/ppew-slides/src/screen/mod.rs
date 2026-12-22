@@ -246,6 +246,7 @@ impl Viewer {
         let found: Option<Arc<PreparedSlide>> =
             self.find_layer_for(doc.current).filter(|_| !reading);
         let view = div()
+            .debug_selector(|| "slide-view".into())
             .relative()
             .w(relative(zoom))
             .h(relative(zoom))
@@ -354,16 +355,18 @@ impl Render for Viewer {
         if reading {
             root = root.child(self.reader_bar(cx));
         } else {
+            // 検索は選んだ物の帯と同じ場所に出す（紙の位置も、紙の上の物も隠さない）。
             root = root
                 .child(self.tool_bar(doc, width, height, side.is_some(), cx))
-                .child(self.object_bar(doc, cx));
+                .child(
+                    self.find_bar(cx)
+                        .unwrap_or_else(|| self.object_bar(doc, cx)),
+                );
         }
-        // 検索の帯と知らせは中央の上に重ねる（出入りで紙の位置と大きさを変えない）。
-        let find = (!reading).then(|| self.find_bar(cx)).flatten();
-        let bars = find
-            .map(IntoElement::into_any_element)
+        // 知らせは中央の上に重ねる（出入りで紙の位置と大きさを変えない）。
+        let bars = self
+            .notice_bars(doc, cx)
             .into_iter()
-            .chain(self.notice_bars(doc, cx))
             .map(|b| div().occlude().child(b));
         let mut row = div().flex_1().min_h_0().flex();
         if list {

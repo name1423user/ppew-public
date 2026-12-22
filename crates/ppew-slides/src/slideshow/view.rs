@@ -150,6 +150,11 @@ impl Slideshow {
     }
 
     /// 進む。「終わり」の画面で進んだら発表を終える。
+    /// いまの（何枚目, 全部で何枚）。
+    pub fn position(&self) -> (usize, usize) {
+        self.show.position()
+    }
+
     pub fn advance(&mut self, cx: &mut Context<Self>) {
         // mutants: untested — 進み方は `Show::advance` でテスト済み。GPUI の Context が要る転送だけ。手動確認待ち
         if self.show.advance(Instant::now()) {

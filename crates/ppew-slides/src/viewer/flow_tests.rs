@@ -14,6 +14,7 @@ use ppew_slides::slide_ops::MenuItem;
 
 use super::screen::Menu;
 use super::{Phase, Viewer};
+use ppew_slides::canvas::paint::{MARGIN, slide_rect};
 
 type Cx<'a> = &'a mut VisualTestContext;
 
@@ -84,17 +85,22 @@ fn click(cx: Cx, selector: &'static str) {
     cx.simulate_click(b.center(), Default::default());
 }
 
-/// スライドの上の EMU の点を、今の画面の点にする。
+/// スライドの上の EMU の点を、今の画面の点にする。紙の場所は描いた要素の枠から出し、
+/// 当たり判定が使う記録（`slide_area`）と同じことも確かめる。
 fn at(view: &Entity<Viewer>, cx: Cx, x: i64, y: i64) -> Point<Pixels> {
+    cx.run_until_parked();
+    let bounds = cx.debug_bounds("slide-view").expect("紙が描かれていない");
     view.read_with(cx, |v, _| {
         let Phase::Ready(d) = &v.phase else {
             panic!("資料が開いていない")
         };
-        let (x0, y0, x1, y1) = v.slide_area(d).expect("紙が描かれていない");
+        let list = &d.prepared(d.current).expect("配置がまだ").list;
+        let (_, a) = slide_rect(list, bounds, MARGIN).expect("紙が無い");
+        assert_eq!(v.slide_area(d), Some((a.x0, a.y0, a.x1, a.y1)));
         let (w, h) = d.size();
         point(
-            px(x0 + (x1 - x0) * x as f32 / w as f32),
-            px(y0 + (y1 - y0) * y as f32 / h as f32),
+            px(a.x0 + (a.x1 - a.x0) * x as f32 / w as f32),
+            px(a.y0 + (a.y1 - a.y0) * y as f32 / h as f32),
         )
     })
 }
@@ -222,8 +228,10 @@ fn a_notice_does_not_move_the_paper_and_the_first_drag_moves_the_shape(cx: &mut 
     cx.run_until_parked();
     assert_eq!(at(&view, cx, 0, 0), paper);
     click(cx, "missing-fonts-close");
-    cx.run_until_parked();
     assert_eq!(at(&view, cx, 0, 0), paper);
+    // 窓の大きさを変えた直後も、記録と描いた場所が合う。
+    cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+    at(&view, cx, 0, 0);
 }
 
 #[gpui::test]
@@ -283,6 +291,23 @@ fn double_click_edits_text_and_typing_goes_in(cx: &mut TestAppContext) {
     assert_eq!(last.text, "z");
     assert!(last.props.bold);
     assert_eq!(last.props.size, 1900);
+    // 日本語入力でも同じ（斜体を押してから変換して確定）。
+    click(cx, "tb-italic");
+    view.update_in(cx, |v, w, cx| {
+        v.replace_and_mark_text_in_range(None, "かんじ", None, w, cx)
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |v, w, cx| v.replace_text_in_range(None, "漢字", w, cx));
+    cx.run_until_parked();
+    let last = ready(&view, cx, |d| {
+        let target = TextTarget {
+            shape: ShapeAddr::top(0, 1),
+            cell: None,
+        };
+        let b = text_body(&d.presentation, &target).unwrap();
+        b.paragraphs.last().unwrap().runs.last().unwrap().clone()
+    });
+    assert_eq!((last.text.as_str(), last.props.italic), ("漢字", true));
 }
 
 /// 1x1 の PNG。
@@ -407,7 +432,16 @@ fn every_insert_item_adds_something_and_survives_reopening(cx: &mut TestAppConte
     assert_eq!(shapes(&view, cx), expected + 1);
     // 表はキーボードでも選べる。
     click(cx, "tb-insert");
-    view.update_in(cx, |v, w, cx| w.focus(&v.grid.clone(), cx));
+    // Tab だけでマス目まで行ける。
+    let on_grid =
+        |view: &Entity<Viewer>, cx: Cx| view.update_in(cx, |v, w, _| v.grid.is_focused(w));
+    for _ in 0..80 {
+        if on_grid(&view, cx) {
+            break;
+        }
+        cx.simulate_keystrokes("tab");
+    }
+    assert!(on_grid(&view, cx));
     cx.simulate_keystrokes("right down right right enter");
     assert_eq!(menu(&view, cx), None);
     let (rows, columns) = ready(&view, cx, |d| {
@@ -444,6 +478,10 @@ fn menus_close_and_switch_in_one_click(cx: &mut TestAppContext) {
     let p = inside(&view, cx, 1, 0.5, 0.5);
     cx.simulate_click(p, Default::default());
     assert_eq!(menu(&view, cx), None);
+    assert_eq!(
+        ready(&view, cx, |d| d.selection.clone()),
+        Default::default()
+    );
     // 別のボタンへは1回で移る（道具バー・題名の帯）。
     click(cx, "tb-export");
     click(cx, "tb-show");
@@ -467,7 +505,20 @@ fn slideshow_starts_advances_and_ends(cx: &mut TestAppContext) {
         click(cx, item);
         cx.run_until_parked();
         assert!(showing(&view, cx), "{item}");
-        cx.simulate_keystrokes("right right left escape");
+        let position = |view: &Entity<Viewer>, cx: Cx| {
+            view.read_with(cx, |v, cx| {
+                v.show.as_ref().unwrap().show.read(cx).position()
+            })
+        };
+        let first = position(&view, cx);
+        for _ in 0..30 {
+            if position(&view, cx) != first {
+                break;
+            }
+            cx.simulate_keystrokes("right");
+        }
+        assert_ne!(position(&view, cx), first, "{item}: 次のスライドへ進む");
+        cx.simulate_keystrokes("left escape");
         cx.run_until_parked();
         assert!(!showing(&view, cx), "{item}");
     }
