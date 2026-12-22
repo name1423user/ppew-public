@@ -412,7 +412,7 @@ impl SheetsApp {
             bar = bar
                 .child(shell::sep())
                 .child(menu_anchor(
-                    shell::tool("tb-chart", icon::CHART, "種類", false, APP)
+                    shell::icon_button("tb-chart", icon::CHART, "グラフの種類", false, APP)
                         .on_click(self.opener(Menu::ChartKind, cx)),
                     self.dropdown(Menu::ChartKind, 180., cx, |_, mut m, cx| {
                         for (i, k) in NewKind::ALL.into_iter().enumerate() {
@@ -468,7 +468,7 @@ impl SheetsApp {
                 );
         }
         let search = shell::search_box("tb-search", APP)
-            .when(width < NARROW || chart || pivot, |d| d.w(px(96.)))
+            .when(width < NARROW || chart || pivot, |d| d.w(px(150.)))
             .on_click(cx.listener(|v, _, w, cx| v.toggle_palette(w, cx)));
         bar.child(spacer())
             .child(search)

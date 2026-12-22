@@ -2,6 +2,7 @@
 //! 高さは `ui_layout` の定数と同じにする（クリックと IME の位置の元）。
 // mutants: untested — GPUI の要素の組み立て（決まりは各モジュールでテスト済み）
 
+mod side;
 mod title;
 mod toolbar;
 
