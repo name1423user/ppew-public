@@ -231,6 +231,10 @@
 - [ ] **WR-M2-11b** 11a の指摘を持ち場の担当へ振って直す（大きければ a/b/c に分けてここに書き足す）｜担当 指摘の場所の持ち場
 - [x] **WR-M2-11c** M2 の検証（check.sh・`docs/CHECKS.md` の Writer の行・pdfinfo と pdftotext での確認）｜担当 grader｜検証 `bash scripts/check.sh` — 照合済み（2026-12-22、CHECKS の Writer 節。AC の合格は意味しない。一部合格が残る）
 - [ ] **WR-M2-11d** M2 の版（G-11=A）｜担当 lead｜検証 `python3 scripts/project_check.py`
+- [x] **WR-M2-12a**（AC-008・018）本文の箇条書き・番号の記号を画面と PDF に描く（`numbering::labels`。字下げの指定が無ければ段ごとに 36pt・ぶら下げ 18pt。番号の定義の字下げはモデルに無い）｜担当 render｜検証 `cargo test -p ppew-wml --test page_display`
+- [ ] **WR-M2-12b**（AC-009）表の罫線と文字を描き、行の高さを中身から決める｜担当 render
+- [ ] **WR-M2-12c**（AC-010・018）画像を描く｜担当 render
+- [ ] **WR-M2-12d**（AC-017）脚注を配置に渡す｜担当 render
 
 #### M3 編集
 （済み 16 手順は `docs/archive/ROADMAP-done-2026-12-12.md` へ移した。）
