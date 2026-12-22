@@ -26,6 +26,8 @@ ppew-sml = { path = "crates/ppew-sml" }
 ppew-wml = { path = "crates/ppew-wml" }
 # 文字の配置（SPEC 8章）。日本語の改行に complex-scripts が要る
 parley = { version = "0.13.0", features = ["complex-scripts"] }
+# parley と同じ版にそろえる（書体の輪郭を読む。D-158）
+skrifa = "0.49.0"
 # GPUI は Zed v1.29.2 に固定（docs/DECISIONS.md D-003）。変更は先にるりあに確認
 gpui = { git = "https://github.com/zed-industries/zed", rev = "2de9e435a5d98657f35c260b5f4dd0979df659e6" }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "2de9e435a5d98657f35c260b5f4dd0979df659e6", default-features = false, features = ["font-kit", "wayland", "x11"] }

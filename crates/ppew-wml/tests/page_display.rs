@@ -525,3 +525,15 @@ fn footnotes_sit_at_the_page_bottom_and_endnotes_follow_the_body() {
         .1;
     assert!(near(caret.x, 72.0 + xs[1]), "{}", caret.x);
 }
+
+/// 同梱フォントの既定は 100（極細）。ふつうの文字にも太さを渡さないと、画面と PDF が細くなる。
+#[test]
+fn plain_text_asks_for_regular_weight() {
+    let items = glyph_items(&doc(&["ふつうの文字"]), false);
+    assert!(!items.is_empty());
+    for i in &items {
+        if let DisplayItem::Glyphs { variations, .. } = i {
+            assert_eq!(variations, &vec![(*b"wght", 400.0)]);
+        }
+    }
+}
