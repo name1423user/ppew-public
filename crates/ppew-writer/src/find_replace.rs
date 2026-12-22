@@ -3,8 +3,9 @@
 //! 閲覧モードの検索（`reader_mode`）とは別。置換は閲覧モードでは開かない（main.rs が止める）。
 
 use ppew_ui::line_input::LineInput;
+use ppew_wml::cell_edit::CellAt;
 use ppew_wml::edit::{EditError, Editor, Pos};
-pub use ppew_wml::find_replace::{FindOptions, Match};
+pub use ppew_wml::find_replace::{FindOptions, Match, doc_order};
 use ppew_wml::model::{Block, Document};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,14 +62,19 @@ impl FindBar {
     }
 
     /// 検索語・設定が変わったあとの引き直し。`near` 以降の最初の該当を選ぶ（無ければ先頭）。
-    pub fn refresh(&mut self, ed: &Editor, near: Pos) {
+    pub fn refresh(&mut self, ed: &Editor, (cell, near): (Option<CellAt>, Pos)) {
         let q = self.find.committed();
         self.hits = if q.is_empty() {
             vec![]
         } else {
             ed.find_all(&q, &self.opts).unwrap_or_default()
         };
-        self.cur = self.hits.iter().position(|m| m.from >= near).unwrap_or(0);
+        let near = doc_order(cell, near);
+        self.cur = self
+            .hits
+            .iter()
+            .position(|m| doc_order(m.cell, m.from) >= near)
+            .unwrap_or(0);
     }
 
     pub fn current(&self) -> Option<Match> {
@@ -112,9 +118,11 @@ impl FindBar {
 
     /// 段落スタイルの条件を、指定なし → 本文で使っているスタイル（定義の順）→ 指定なし と切り替える。
     pub fn cycle_style(&mut self, doc: &Document) {
-        let used: Vec<String> = doc
-            .body
-            .iter()
+        let in_cells = doc.body.iter().flat_map(|b| match b {
+            Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).flatten().collect(),
+            other => vec![other],
+        });
+        let used: Vec<String> = in_cells
             .filter_map(|b| match b {
                 Block::Paragraph(p) => Some(doc.resolve_style(p.style_id.as_deref())?.id),
                 _ => None,
@@ -173,7 +181,7 @@ impl FindBar {
             block: m.from.block,
             offset: m.from.offset + with.chars().count(),
         };
-        self.refresh(ed, after);
+        self.refresh(ed, (m.cell, after));
         Ok(1)
     }
 
@@ -184,13 +192,11 @@ impl FindBar {
             return Ok(0);
         }
         let n = ed.replace_all(&q, &self.replace.committed(), &self.opts)?;
-        self.refresh(
-            ed,
-            Pos {
-                block: 0,
-                offset: 0,
-            },
-        );
+        let top = Pos {
+            block: 0,
+            offset: 0,
+        };
+        self.refresh(ed, (None, top));
         Ok(n)
     }
 
@@ -249,10 +255,13 @@ mod find_replace {
         let mut f = bar("ab", "");
         f.refresh(
             &e,
-            Pos {
-                block: 0,
-                offset: 1,
-            },
+            (
+                None,
+                Pos {
+                    block: 0,
+                    offset: 1,
+                },
+            ),
         );
         assert_eq!((f.hits.len(), f.cur), (3, 1));
         assert_eq!(f.status(), "3件中 2");
@@ -263,10 +272,13 @@ mod find_replace {
         f.find = LineInput::new("zz");
         f.refresh(
             &e,
-            Pos {
-                block: 0,
-                offset: 0,
-            },
+            (
+                None,
+                Pos {
+                    block: 0,
+                    offset: 0,
+                },
+            ),
         );
         assert_eq!(
             (f.status().as_str(), f.step(true)),
@@ -275,10 +287,13 @@ mod find_replace {
         f.find = LineInput::new("");
         f.refresh(
             &e,
-            Pos {
-                block: 0,
-                offset: 0,
-            },
+            (
+                None,
+                Pos {
+                    block: 0,
+                    offset: 0,
+                },
+            ),
         );
         assert_eq!(f.status(), "");
     }
@@ -289,10 +304,13 @@ mod find_replace {
         let mut f = bar("a", "aa");
         f.refresh(
             &e,
-            Pos {
-                block: 0,
-                offset: 0,
-            },
+            (
+                None,
+                Pos {
+                    block: 0,
+                    offset: 0,
+                },
+            ),
         );
         assert_eq!(f.replace_current(&mut e).unwrap(), 1);
         assert_eq!(text(&e, 0), "aa a");
@@ -309,10 +327,13 @@ mod find_replace {
         f.toggle_word();
         f.refresh(
             &e,
-            Pos {
-                block: 0,
-                offset: 0,
-            },
+            (
+                None,
+                Pos {
+                    block: 0,
+                    offset: 0,
+                },
+            ),
         );
         assert_eq!(f.hits.len(), 2);
         assert_eq!(f.replace_all(&mut e).unwrap(), 2);
@@ -325,10 +346,13 @@ mod find_replace {
         f.toggle_case();
         f.refresh(
             &e,
-            Pos {
-                block: 0,
-                offset: 0,
-            },
+            (
+                None,
+                Pos {
+                    block: 0,
+                    offset: 0,
+                },
+            ),
         );
         assert_eq!(f.hits.len(), 1);
         assert_eq!(bar("", "x").replace_all(&mut e).unwrap(), 0);
@@ -347,17 +371,17 @@ mod find_replace {
         .unwrap();
         let mut f = bar("ab", "");
         f.toggle_bold();
-        f.refresh(&e, at(0));
+        f.refresh(&e, (None, at(0)));
         assert_eq!(
             (f.hits.len(), f.current().map(|m| m.from)),
             (1, Some(at(3)))
         );
         f.toggle_italic();
-        f.refresh(&e, at(0));
+        f.refresh(&e, (None, at(0)));
         assert_eq!(f.hits.len(), 0);
         f.toggle_bold();
         f.toggle_italic();
-        f.refresh(&e, at(0));
+        f.refresh(&e, (None, at(0)));
         assert_eq!(f.hits.len(), 2);
     }
 
@@ -384,7 +408,7 @@ mod find_replace {
         f.cycle_style(e.document());
         assert_eq!(f.opts.style.as_deref(), Some("H1"));
         assert!(f.toggles(e.document())[5].0.contains('1'));
-        f.refresh(&e, start);
+        f.refresh(&e, (None, start));
         assert_eq!(f.hits.len(), 1);
         assert_eq!(f.replace_all(&mut e).unwrap(), 1);
         assert_eq!((text(&e, 0), text(&e, 1)), ("ab".into(), "x".into()));
@@ -393,10 +417,10 @@ mod find_replace {
         // 段落スタイルの太字も「太字のみ」に当たる。下線は無いので 0 件。
         f.find = LineInput::new("x");
         f.toggle_bold();
-        f.refresh(&e, start);
+        f.refresh(&e, (None, start));
         assert_eq!(f.hits.len(), 1);
         f.toggle_underline();
-        f.refresh(&e, start);
+        f.refresh(&e, (None, start));
         assert_eq!(f.hits.len(), 0);
     }
 

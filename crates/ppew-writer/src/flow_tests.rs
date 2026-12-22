@@ -671,10 +671,13 @@ fn every_search_hit_gets_a_colour() {
     bar.find.replace(None, "あ");
     bar.refresh(
         d.o.input.editor(),
-        Pos {
-            block: 1,
-            offset: 0,
-        },
+        (
+            None,
+            Pos {
+                block: 1,
+                offset: 0,
+            },
+        ),
     );
     let long = std::time::Duration::from_secs(60);
     // 時間切れなら続きがあると返し、次の描画で足す。途中で「次へ」を押しても、抜けも重なりもない。
@@ -773,4 +776,30 @@ fn an_edit_that_cannot_be_saved_is_undone_at_once() {
     assert!(notice.contains("取り消しました"), "{notice}");
     assert_eq!(d.doc().body, body);
     d.save_and_reopen();
+}
+
+#[test]
+fn search_hits_inside_cells_are_coloured() {
+    let mut d = Desk::new("cellhits", "あ");
+    d.act(|t| {
+        t.edit_body(|e, _, _| e.insert_table(1, 1, 2));
+    });
+    d.act(|t| {
+        t.enter_cell(1, crate::table_ui::TableSel { row: 0, col: 1 }, false);
+        t.commit("あ");
+    });
+    let mut bar = FindBar::new(false);
+    bar.find.replace(None, "あ");
+    let top = Pos {
+        block: 0,
+        offset: 0,
+    };
+    bar.refresh(d.o.input.editor(), (None, top));
+    assert_eq!(bar.hits.len(), 2);
+    assert!(bar.hits[1].cell.is_some());
+    let long = std::time::Duration::from_secs(60);
+    assert!(!d.o.sync_hits(&bar.hits, 0, long));
+    let marks = d.o.marks();
+    assert_eq!(marks[0].hits.len(), 2);
+    assert_ne!(marks[0].hits[0], marks[0].hits[1]);
 }

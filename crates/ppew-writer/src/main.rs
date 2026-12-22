@@ -24,6 +24,7 @@ mod outline;
 mod outline_drag;
 mod page_view;
 mod pdf_export;
+mod png_export;
 mod reader_mode;
 mod recent;
 mod review_ui;
@@ -80,6 +81,22 @@ use toolbar_state::SelState;
 use ui_layout::SideTab;
 
 const DEFAULT_SIZE: (f32, f32) = (1280., 800.);
+
+/// ファイルの選択画面の結果。画面を出せなかったときは理由を `error`（上の帯）に入れる
+/// （黙ると、保存・書き出しを押しても何も起きないように見える）。
+fn picked<T, E: std::fmt::Display, C>(
+    got: Result<Result<Option<T>, E>, C>,
+    error: &mut Option<String>,
+) -> Option<T> {
+    match got {
+        Ok(Ok(chosen)) => chosen,
+        Ok(Err(e)) => {
+            *error = Some(format!("ファイルの選択画面を出せませんでした: {e}"));
+            None
+        }
+        Err(_) => None,
+    }
+}
 
 /// 開いている文書。ページの描画準備は1ページ目から、1フレームに1ページずつ（入力を止めない）。
 struct Open {
@@ -527,11 +544,13 @@ impl WriterApp {
             prompt: None,
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let _ = this.update(cx, |v, cx| v.open_path(path, cx));
-            }
+            let got = rx.await;
+            let _ = this.update(cx, |v, cx| {
+                if let Some(path) = picked(got, &mut v.error).and_then(|p| p.into_iter().next()) {
+                    v.open_path(path, cx);
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -568,17 +587,20 @@ impl WriterApp {
         let name = o.save.suggested_name();
         let rx = cx.prompt_for_new_path(&home_dir(), Some(&name));
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(mut path))) = rx.await {
+            let got = rx.await;
+            let _ = this.update_in(cx, |v, window, cx| {
+                cx.notify();
+                let Some(mut path) = picked(got, &mut v.error) else {
+                    return;
+                };
                 if path.extension().is_none() {
                     path.set_extension("docx");
                 }
-                let _ = this.update_in(cx, |v, window, cx| {
-                    v.save_to(path, cx);
-                    if close && v.open.as_ref().is_some_and(|o| !o.save.dirty(o.input.rev)) {
-                        window.remove_window();
-                    }
-                });
-            }
+                v.save_to(path, cx);
+                if close && v.open.as_ref().is_some_and(|o| !o.save.dirty(o.input.rev)) {
+                    window.remove_window();
+                }
+            });
         })
         .detach();
     }
@@ -630,21 +652,75 @@ impl WriterApp {
         let name = pdf_export::default_name(o.save.path());
         let rx = cx.prompt_for_new_path(&home_dir(), Some(&name));
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(mut path))) = rx.await {
+            let got = rx.await;
+            let _ = this.update(cx, |v, cx| {
+                cx.notify();
+                let Some(mut path) = picked(got, &mut v.error) else {
+                    return;
+                };
                 if path.extension().is_none() {
                     path.set_extension("pdf");
                 }
-                let _ = this.update(cx, |v, cx| {
-                    if let Some(o) = v.open.as_mut() {
-                        o.message = match o.save.export_refusal(&path) {
-                            Some(why) => Some(why.into()),
-                            None => pdf_export::export(o.input.editor().document(), &o.view, &path)
-                                .err(),
-                        };
+                if let Some(o) = v.open.as_mut() {
+                    o.message = match o.save.export_refusal(&path) {
+                        Some(why) => Some(why.into()),
+                        None => {
+                            pdf_export::export(o.input.editor().document(), &o.view, &path).err()
+                        }
+                    };
+                    if o.message.is_none() {
+                        o.input.notice = Some(screen_text::exported(&path));
                     }
-                    cx.notify();
-                });
-            }
+                }
+            });
+        })
+        .detach();
+    }
+
+    // mutants: untested — 保存先の選択画面の結果を png_export::export に渡すだけ（書き出しは png_export でテスト済み）
+    fn export_png(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(o) = self.open.as_ref() else {
+            return;
+        };
+        let name = export_name(o.save.path(), "png");
+        let rx = cx.prompt_for_new_path(&home_dir(), Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(typed))) = rx.await else {
+                return;
+            };
+            let path = with_export_ext(typed.clone(), "png");
+            let Ok(Some(lists)) = this.update(cx, |v, cx| {
+                let o = v.open.as_mut()?;
+                o.input.notice = Some("PNG に書き出しています…".into());
+                cx.notify();
+                Some(
+                    (0..o.view.page_count())
+                        .filter_map(|i| o.view.page(i))
+                        .collect::<Vec<_>>(),
+                )
+            }) else {
+                return;
+            };
+            // ページ数だけ時間がかかるので、画面を止めない。
+            let done = cx
+                .background_spawn(async move { png_export::export(&lists, &path, &typed) })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                if let Some(o) = v.open.as_mut() {
+                    o.input.clear_notice();
+                    match done {
+                        Ok(files) => {
+                            o.message = None;
+                            o.input.notice = files.first().map(|f| match files.len() {
+                                1 => screen_text::exported(f),
+                                n => format!("{} ほか {} 枚", screen_text::exported(f), n - 1),
+                            });
+                        }
+                        Err(e) => o.message = Some(e),
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -662,6 +738,9 @@ impl WriterApp {
             self.md_ask = Some((l, MdTarget::Export(path)));
         } else {
             o.message = o.save.export_copy(&path, o.input.editor()).err();
+            if o.message.is_none() {
+                o.input.notice = Some(screen_text::exported(&path));
+            }
         }
         cx.notify();
     }
@@ -675,10 +754,14 @@ impl WriterApp {
         let name = export_name(o.save.path(), ext);
         let rx = cx.prompt_for_new_path(&home_dir(), Some(&name));
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(mut path))) = rx.await {
-                let typed = path.clone();
-                path = with_export_ext(path, ext);
-                let _ = this.update(cx, |v, cx| {
+            let got = rx.await;
+            let _ = this.update(cx, |v, cx| {
+                    cx.notify();
+                    let Some(mut path) = picked(got, &mut v.error) else {
+                        return;
+                    };
+                    let typed = path.clone();
+                    path = with_export_ext(path, ext);
                     // 名前を足した先は、選択画面の上書き確認を通っていない。
                     if path != typed && path.exists() {
                         if let Some(o) = v.open.as_mut() {
@@ -690,8 +773,7 @@ impl WriterApp {
                     } else {
                         v.export_to(path, cx);
                     }
-                });
-            }
+            });
         })
         .detach();
     }
@@ -739,7 +821,7 @@ impl WriterApp {
             o.refresh(self.rev_view);
             // 文書が変わったら、検索の一致の位置も引き直す（古い位置を置き換えない）。
             if let Some(b) = self.find.as_mut().filter(|_| o.input.rev != rev) {
-                b.refresh(o.input.editor(), o.input.body_pos());
+                b.refresh(o.input.editor(), (o.input.cell(), o.input.selection().0));
             }
             if at(&o.input) != before {
                 self.follow_section();
@@ -808,6 +890,14 @@ impl WriterApp {
         // 1行の欄に打っている間、編集のキーを本文に効かせない（⌘V は欄に入れる）。
         if m.secondary(cx) && self.focus.is_focused(window) && self.line_input().is_some() {
             let combo = screen_text::line_combo(key);
+            if combo == LineCombo::SelectAll {
+                if let Some(l) = self.line_input() {
+                    l.select_all();
+                    cx.notify();
+                }
+                cx.stop_propagation();
+                return;
+            }
             if combo != LineCombo::Pass {
                 let text = cx.read_from_clipboard().and_then(|i| i.text());
                 if let (LineCombo::Paste, Some(t), Some(l)) = (combo, text, self.line_input()) {
@@ -821,6 +911,11 @@ impl WriterApp {
         // ボタンの上の Tab は、開いている欄より先に焦点を移す。
         let on_button = !self.focus.is_focused(window);
         if plain && on_button && self.palette.is_none() && self.move_focus(key, shift, window, cx) {
+            return;
+        }
+        // ボタンの上の Enter・Space は、開いている欄に効かせない（押す動作はキーを離した時）。
+        if on_button && self.palette.is_none() && matches!(key, "enter" | "space") {
+            cx.stop_propagation();
             return;
         }
         if self.line_key(key, !m.secondary(cx), shift, window, cx) {
@@ -1051,7 +1146,10 @@ impl WriterApp {
             return;
         }
         // 欄を開く操作は、ボタンに焦点があっても打った文字が欄に届くようにする。
-        if matches!(c, Command::Find | Command::Replace | Command::ReaderFind) {
+        if matches!(
+            c,
+            Command::Find | Command::Replace | Command::ReaderFind | Command::FindOpt(_)
+        ) {
             window.focus(&self.focus, cx);
         }
         match c {
@@ -1060,6 +1158,7 @@ impl WriterApp {
             Command::Save => self.save(window, cx),
             Command::SaveAs => self.save_as(window, cx),
             Command::ExportPdf => self.export_pdf(window, cx),
+            Command::ExportPng => self.export_png(window, cx),
             Command::Undo => self.act(cx, TextInput::undo),
             Command::Redo => self.act(cx, TextInput::redo),
             Command::Bold => self.act(cx, |t| t.toggle(true)),
@@ -1118,6 +1217,10 @@ impl WriterApp {
             Command::Find if self.reader.on => self.reader.find_active = true,
             Command::Find => self.open_find(false, cx),
             Command::Replace => self.open_find(true, cx),
+            Command::FindOpt(i) => {
+                self.open_find(false, cx);
+                self.toggle_find_opt(i, cx);
+            }
             Command::InsertTable => self.insert_table(cx),
             Command::InsertImage => self.insert_image(window, cx),
             Command::PageSetup => {
@@ -1282,6 +1385,8 @@ fn open_window(cx: &mut App, blank: bool, path: Option<PathBuf>) {
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             // Windows は帯の右上のボタンを自分で描く必要があるので、まだ OS の題名の帯のまま。
+            // これより狭いと道具バーが切れる。
+            window_min_size: Some(size(px(1200.), px(560.))),
             titlebar: Some(if cfg!(windows) {
                 gpui::TitlebarOptions {
                     title: Some("PPEW Writer".into()),
@@ -1520,8 +1625,20 @@ impl EntityInputHandler for WriterApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{export_name, with_export_ext};
+    use super::{export_name, picked, with_export_ext};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_dialog_that_cannot_open_is_reported() {
+        let mut error = None;
+        assert_eq!(picked::<u8, &str, ()>(Ok(Ok(None)), &mut error), None);
+        assert_eq!(error, None);
+        assert_eq!(
+            picked::<u8, &str, ()>(Ok(Err("no portal")), &mut error),
+            None
+        );
+        assert!(error.is_some_and(|e| e.ends_with("no portal")));
+    }
 
     #[test]
     fn export_keeps_the_chosen_format() {

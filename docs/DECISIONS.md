@@ -666,3 +666,8 @@ AC-028（全ページ表示で 500MB 以下）から逆に決める（空の画�
 - **決めたこと:** るりあの指示（未実装を大量に進める）で、「UI-6 と Writer の MVP の後」を待たずに UX-07〜09 の中身と画面を作った。目盛り線の切り替えに合わせ、PDF 書き出しがグラフを描いていなかったのを直した（印刷範囲の指定が無ければグラフの終わりまで）。データバーも描く。
 - **捨てた案:** 中身だけ作って画面を UI-6 に残す。
 - **限界:** 目盛り線を消すのは、描画命令から色と太さの合う線を抜いている（`chart_render.rs`。ppew-core の `Chart` に欄が無い）。`rowGrandTotals`／`colGrandTotals` の向きが Excel と同じかは未確認。
+
+## D-166 Writer の PNG 書き出しは、作った PDF を ppew-pdfcore の描画で画像にする（仮決め（自走）、2026-12-22、WR-M5-7）
+- **決めたこと:** PDF 書き出しと同じ描画命令から PDF をメモリに作り、`ppew_pdfcore::render::render_page` で1ページずつ描く。150 dpi、1辺 4096px まで、500 ページまで。ppew-writer に `ppew-pdfcore` を足し、画素を PNG にするために `hayro`（workspace の同じ版の `vello_cpu::Pixmap`）も使う。新しい外部 crate は増えない。2ページ以上は `名前-1.png`…で、今あるファイルは上書きしない。
+- **捨てた案:** 描画命令を直接ラスタ化する処理を書く（今ある描画と二重になる）。PNG の符号化を自作する。
+- **覆すとき:** `crates/ppew-writer/src/png_export.rs`。符号化を ppew-pdfcore に移せば hayro の依存は外せる。

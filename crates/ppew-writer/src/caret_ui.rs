@@ -91,15 +91,20 @@ impl Open {
             return false;
         }
         let mut now = std::mem::take(&mut self.hits);
-        if let Some(map) = self.map_in(None) {
-            // 1回に必ず1件は進める。
-            while now.done < n {
-                let m = hits[(now.from + now.done) % n];
+        // 組み直し前は進めない。同じセル（本文）の一致が続く間は、位置の計算を使い回す。
+        let mut map = None;
+        // 1回に必ず1件は進める。
+        while self.shown_rev == self.input.rev && now.done < n {
+            let m = hits[(now.from + now.done) % n];
+            if map.as_ref().is_none_or(|(c, _)| *c != m.cell) {
+                map = Some((m.cell, self.map_in(m.cell)));
+            }
+            if let Some((_, Some(map))) = &map {
                 now.rects.extend(map.selection_rects(m.from, m.to));
-                now.done += 1;
-                if began.elapsed() >= budget {
-                    break;
-                }
+            }
+            now.done += 1;
+            if began.elapsed() >= budget {
+                break;
             }
         }
         let more = now.done < n;
