@@ -102,3 +102,19 @@ fn window_file_menu_palette_and_search_by_keys() {
     win.keys("secondary-f");
     assert!(win.shown("search-field") && win.shown("search-next"));
 }
+
+#[test]
+fn window_buttons_say_why_nothing_happened() {
+    let (mut win, _dir) = opened("why");
+    win.press("tab-form");
+    win.press("form-prev");
+    assert_eq!(
+        win.read(|v| v.annot.status),
+        Some("この PDF には記入できる欄がありません")
+    );
+    win.press("tab-page");
+    win.press("page-op-2");
+    assert_eq!(win.read(|v| v.annot.status), Some("先頭のページです"));
+    win.press("page-op-3");
+    assert_eq!(win.read(|v| v.annot.status), Some("最後のページです"));
+}

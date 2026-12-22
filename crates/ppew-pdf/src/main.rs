@@ -1428,12 +1428,12 @@ impl PdfApp {
     }
 
     /// 道具バーの「フォーム」: 次の欄へ入る。
-    fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_form(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.tool_tab = screen::ToolTab::Form;
         if self.form.fillable() && !self.form.info.fields.is_empty() {
-            // 最後の欄の次は先頭へ。
-            if !self.form_tab(false, cx) {
-                self.form_tab(false, cx);
+            // 端の欄の先は反対の端へ。
+            if !self.form_tab(back, cx) {
+                self.form_tab(back, cx);
             }
         } else {
             self.annot.status = Some("この PDF には記入できる欄がありません");
