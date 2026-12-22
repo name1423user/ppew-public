@@ -229,7 +229,7 @@
 - [ ] **WR-M2-10** T05 Windows 対応（この Mac では `cargo check --target x86_64-pc-windows-gnu` まで。Windows の bench-open は手動確認待ち）（PLAN:81-83、SPEC:110、RM 6章）｜担当 writer-ui
 - [ ] **WR-M2-11a** 危ないファイルの監査（AC-026〜028。全形式の読み込みが揃ったので）｜担当 security（読むだけ）
 - [ ] **WR-M2-11b** 11a の指摘を持ち場の担当へ振って直す（大きければ a/b/c に分けてここに書き足す）｜担当 指摘の場所の持ち場
-- [ ] **WR-M2-11c** M2 の検証（check.sh・`docs/CHECKS.md` の Writer の行・pdfinfo と pdftotext での確認）｜担当 grader｜検証 `bash scripts/check.sh`
+- [x] **WR-M2-11c** M2 の検証（check.sh・`docs/CHECKS.md` の Writer の行・pdfinfo と pdftotext での確認）｜担当 grader｜検証 `bash scripts/check.sh` — 照合済み（2026-12-22、CHECKS の Writer 節。AC の合格は意味しない。一部合格が残る）
 - [ ] **WR-M2-11d** M2 の版（G-11=A）｜担当 lead｜検証 `python3 scripts/project_check.py`
 
 #### M3 編集
@@ -292,7 +292,7 @@
 - [x] **WR-M4-6a** T05 Markdown の書き出し（AC-018 の要素を Markdown に、書けない書式の一覧を返す、.md → 保存 → 開き直しで内容が同じ）（PLAN:141-143、SPEC:127）｜担当 writer-engine｜検証 `cargo test -p ppew-wml markdown_roundtrip` — 済み（`save_text.rs` の `markdown_losses` と記号の逃がし）。**残り: リンク・画像は読み込みで URL を持たない（WR-M2-3 の読み込み側）ので .md の上書きで消える。モデルにリンクを足す手順が要る**
 - [x] **WR-M4-6b** T05 .md で保存する前の「Markdown にできない書式は消えます（〇〇）」の確認（SPEC:127・150）｜担当 writer-ui｜検証 `cargo test -p ppew-writer markdown_save` — 済み（`markdown_save.rs`。保存・別名保存で確認、自動保存は未了承の間止める）
 - [ ] **WR-M4-6m**（D-052）Markdown の書き出しの mutants（ファイルを書く所）｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <6a で変えたファイル>`
-- [ ] **WR-M4-7a** M4 の検証（check.sh・CHECKS）。Word での見え方は手動確認待ち｜担当 grader｜検証 `bash scripts/check.sh`
+- [x] **WR-M4-7a** M4 の検証（check.sh・CHECKS）。Word での見え方は手動確認待ち｜担当 grader｜検証 `bash scripts/check.sh` — 照合済み（2026-12-22、CHECKS の Writer 節。AC の合格は意味しない。一部合格が残る）
 - [ ] **WR-M4-7b** M4 の版（G-11=A）｜担当 lead｜検証 `python3 scripts/project_check.py`
 
 #### M5 保存と仕上げ（MVP）
