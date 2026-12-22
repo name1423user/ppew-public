@@ -85,6 +85,28 @@ impl PdfApp {
         self.form.sync_from(&self.annot.model.fields);
     }
 
+    /// 「記入を消す」。元に戻す1回で全部戻る。
+    pub(crate) fn form_clear(&mut self, cx: &mut Context<Self>) {
+        // 打ちかけの文字は先に確定する（消した後に書き戻さない）。
+        if self.form_commit() {
+            self.form.open_choice = None;
+            let mode = self.form_mode();
+            let r = self.form.clear(mode);
+            self.form_report(r);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn form_nudge_size(&mut self, delta: f32, cx: &mut Context<Self>) {
+        if self.form_commit()
+            && let Some(i) = self.form.active
+        {
+            let mode = self.form_mode();
+            self.annot.status = self.form.nudge_size(i, mode, delta).err().map(Reject::text);
+        }
+        cx.notify();
+    }
+
     fn form_report(&mut self, r: Result<(), Reject>) {
         self.form_flush();
         self.annot.status = r.err().map(Reject::text);
@@ -262,6 +284,21 @@ impl PdfApp {
                 let editable = self.form.can_edit(i, mode).is_ok();
                 let active = self.form.active == Some(i);
                 let value = self.form.value(i);
+                // 記入した欄・変えた欄は下の見た目を隠す（保存前の古い見た目が重ならないように）。
+                let solid = super::is_filled(value) || self.form.values.contains_key(&f.name);
+                let tint = !self.form.plain;
+                let bg = gpui::rgba(match (tint, editable, solid) {
+                    (true, false, _) => 0xbbbbbb55,
+                    (true, true, true) => 0xece4f7ff,
+                    (true, true, false) => 0xcba0ee40,
+                    (false, _, true) => 0xffffffff,
+                    (false, _, false) => 0x00000000,
+                });
+                // 指定や /DA の大きさがあれば、ページの倍率に合わせて見せる。
+                let font = self
+                    .form
+                    .text_size(i)
+                    .map_or((bh * 0.7).clamp(8.0, 16.0), |pt| pt * scale);
                 let mut cell = div()
                     .id(("form", i * 1024 + wi))
                     .absolute()
@@ -273,16 +310,14 @@ impl PdfApp {
                     .border_1()
                     .border_color(if active {
                         APP.accent
-                    } else {
+                    } else if tint {
                         gpui::rgba(0x00000033)
-                    })
-                    .bg(if editable {
-                        gpui::rgba(0xdde8ff66)
                     } else {
-                        gpui::rgba(0xbbbbbb55)
+                        gpui::rgba(0x00000000)
                     })
+                    .bg(bg)
                     .text_color(gpui::black())
-                    .text_size(px((bh * 0.7).clamp(8.0, 16.0)))
+                    .text_size(px(font))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |app, _, window, cx| {

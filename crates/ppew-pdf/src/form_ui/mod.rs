@@ -4,10 +4,12 @@
 
 use std::collections::BTreeMap;
 
+use ppew_pdfcore::edit::MAX_HISTORY;
 use ppew_pdfcore::form::{FieldInfo, FormInfo};
 use ppew_pdfcore::model::{Entry, FieldKind, FormField};
 use ppew_ui::line_input::LineInput;
 
+use crate::annotate_ui::AnnotState;
 use crate::reader_mode::Mode;
 
 pub const BANNER_JS: &str = "この PDF の計算や検証は動きません";
@@ -27,6 +29,10 @@ pub enum Reject {
     WrongKind,
     /// 保存している間は記入できない。
     Saving,
+    /// 消す記入がない。
+    NothingToClear,
+    /// 一度に元に戻せる数より多い記入は消さない。
+    TooManyToClear,
 }
 
 impl Reject {
@@ -39,6 +45,8 @@ impl Reject {
             Self::NotInOptions => "選択肢にない値です",
             Self::WrongKind => "この欄ではその操作はできません",
             Self::Saving => "保存しています…",
+            Self::NothingToClear => "消す記入はありません",
+            Self::TooManyToClear => "記入した欄が多すぎて、一度には消せません",
         }
     }
 }
@@ -66,6 +74,22 @@ pub struct FormState {
     pub edit: LineInput,
     /// 画面に反映した記入のうち、編集の履歴（`History`）にまだ入れていないもの（欄の番号, 値）。
     pub queued: Vec<(usize, String)>,
+    /// 欄の色を消しているか（画面の表示だけ。PDF には書かない）。
+    pub plain: bool,
+    /// 「記入を消す」の1回分（欄の番号, 消す前, 消した後）。1回の元に戻すでまとめて戻すため。
+    pub clears: Vec<Vec<(usize, String, String)>>,
+    /// 指定した文字の大きさ（欄の完全修飾名 → pt）。元と同じになったものは入れない。
+    pub sizes: BTreeMap<String, f32>,
+    /// ファイルに書いた時点の `sizes`。
+    pub saved_sizes: BTreeMap<String, f32>,
+}
+
+pub const MIN_SIZE: f32 = 4.0;
+pub const MAX_SIZE: f32 = 72.0;
+
+/// 記入してあるとみなす値（空と、チェックの外れは未記入）。
+pub fn is_filled(value: &str) -> bool {
+    !matches!(value.trim(), "" | "Off")
 }
 
 /// 記入できる欄の番号を読み順（ページ順→上から下→左から右）に並べる。位置の無い欄・ボタン欄は除く。
@@ -225,6 +249,134 @@ impl FormState {
             .collect()
     }
 
+    /// 記入の進み（記入した欄の数, 記入できる欄の数）。
+    pub fn progress(&self) -> (usize, usize) {
+        let all: Vec<usize> = self
+            .order()
+            .into_iter()
+            .filter(|&i| !self.info.fields[i].read_only)
+            .collect();
+        let done = all.iter().filter(|&&i| is_filled(self.value(i))).count();
+        (done, all.len())
+    }
+
+    /// 記入できる欄の記入を全部消す（読み取り専用は残す）。履歴には `queued` から入る。
+    pub fn clear(&mut self, mode: Mode) -> Result<(), Reject> {
+        if mode == Mode::Saving {
+            return Err(Reject::Saving);
+        }
+        if !mode.allows_edit() {
+            return Err(Reject::Reader);
+        }
+        if !self.fillable() {
+            return Err(Reject::Unsupported);
+        }
+        let group: Vec<(usize, String, String)> = (0..self.info.fields.len())
+            .filter(|&i| self.can_edit(i, mode).is_ok() && is_filled(self.value(i)))
+            .map(|i| {
+                let empty = match self.info.fields[i].kind {
+                    FieldKind::Check | FieldKind::Radio => "Off",
+                    _ => "",
+                };
+                (i, self.value(i).to_string(), empty.to_string())
+            })
+            .collect();
+        if group.is_empty() {
+            return Err(Reject::NothingToClear);
+        }
+        // shortcut: 1欄が履歴の1手。200 欄を超える消去は、操作をまとめる Op ができるまで断る。
+        if group.len() > MAX_HISTORY {
+            return Err(Reject::TooManyToClear);
+        }
+        for (i, _, empty) in &group {
+            self.put(*i, empty.clone());
+        }
+        self.clears.push(group);
+        Ok(())
+    }
+
+    /// 元に戻す・やり直すが「記入を消す」の1手を動かしたら、残りも同じ向きに進める。
+    /// `prior` は動かす前の欄の値。
+    pub fn finish_clear(&self, a: &mut AnnotState, mode: Mode, prior: &[Entry<FormField>]) {
+        let at = |f: &[Entry<FormField>], i: usize| f.get(i).map(|e| e.value.value.clone());
+        for g in self.clears.iter().rev() {
+            for undo in [true, false] {
+                let ends = |e: &(usize, String, String)| {
+                    let (i, before, after) = e;
+                    let (from, to) = if undo {
+                        (after, before)
+                    } else {
+                        (before, after)
+                    };
+                    (*i, from.clone(), to.clone())
+                };
+                let started = g
+                    .iter()
+                    .map(ends)
+                    .all(|(i, from, _)| at(prior, i).as_ref() == Some(&from));
+                let moved: Vec<_> = g
+                    .iter()
+                    .map(ends)
+                    .filter(|(i, ..)| at(prior, *i) != at(&a.model.fields, *i))
+                    .collect();
+                let one_step = matches!(&moved[..], [(i, _, to)] if at(&a.model.fields, *i).as_ref() == Some(to));
+                if !(started && one_step) {
+                    continue;
+                }
+                for _ in 1..g.len() {
+                    if undo {
+                        a.undo(mode);
+                    } else {
+                        a.redo(mode);
+                    }
+                }
+                return;
+            }
+        }
+    }
+
+    /// 欄の文字の大きさ（pt）。指定も /DA も無ければ、見た目を作るときの自動の大きさ。
+    /// 文字を描かない欄（チェック・ラジオ・ボタン）は `None`。
+    pub fn text_size(&self, idx: usize) -> Option<f32> {
+        let f = self.info.fields.get(idx)?;
+        if !matches!(f.kind, FieldKind::Text | FieldKind::Choice) {
+            return None;
+        }
+        let set = self.sizes.get(&f.name).copied().unwrap_or(f.font_size);
+        if set > 0.0 {
+            return Some(set);
+        }
+        let listbox = f.kind == FieldKind::Choice && !f.combo;
+        if f.multiline || listbox {
+            return Some(12.0);
+        }
+        let h = f.widgets.first().and_then(|w| w.rect).map(|r| r[3] - r[1]);
+        Some(h.map_or(12.0, |h| (h - 4.0).clamp(MIN_SIZE, 12.0)))
+    }
+
+    /// 文字の大きさを `delta` pt 変える（`MIN_SIZE`〜`MAX_SIZE`）。
+    pub fn nudge_size(&mut self, idx: usize, mode: Mode, delta: f32) -> Result<(), Reject> {
+        let cur = self.text_size(idx).ok_or(Reject::WrongKind)?;
+        let value = self.value(idx).to_string();
+        let f = self.can_edit(idx, mode)?;
+        // 保存では見た目を作り直すので、いまの値が保存できない欄は大きさも変えない。
+        if f.kind == FieldKind::Text {
+            check_text(&value, f.max_len)?;
+        } else if !f.combo {
+            for v in value.split('\n') {
+                check_choice(f, v)?;
+            }
+        }
+        let next = (cur.round() + delta).clamp(MIN_SIZE, MAX_SIZE);
+        let (name, orig) = (f.name.clone(), f.font_size);
+        if next == orig {
+            self.sizes.remove(&name);
+        } else {
+            self.sizes.insert(name, next);
+        }
+        Ok(())
+    }
+
     /// 元に戻す・やり直すの後: 履歴側の値に表示と保存の値を合わせる。
     /// 元の値（`info`）との差で決めるので、保存した後の値に戻した記入も保存される。
     pub fn sync_from(&mut self, fields: &[Entry<FormField>]) {
@@ -244,7 +396,28 @@ impl FormState {
     }
 
     /// 保存できたら、書いた値を新しい元の値にする（以後の差は書いた後からの差）。
-    pub fn rebase_saved(&mut self, written: &BTreeMap<String, String>) {
+    pub fn rebase_saved(
+        &mut self,
+        written: &BTreeMap<String, String>,
+        sizes: &BTreeMap<String, f32>,
+    ) {
+        for f in &mut self.info.fields {
+            let Some(&s) = sizes.get(&f.name) else {
+                continue;
+            };
+            let old = std::mem::replace(&mut f.font_size, s);
+            match self.sizes.get(&f.name) {
+                Some(&now) if now == s => {
+                    self.sizes.remove(&f.name);
+                }
+                Some(_) => {}
+                // 書いている間に元の大きさへ戻した。
+                None => {
+                    self.sizes.insert(f.name.clone(), old);
+                }
+            }
+        }
+        self.saved_sizes.clear();
         for f in &mut self.info.fields {
             if let Some(v) = written.get(&f.name) {
                 f.value = v.clone();
@@ -338,14 +511,18 @@ impl FormState {
 
     /// 保存に渡す (名前, 値)。変えたものだけ。
     pub fn pending(&self) -> Vec<(String, String)> {
-        self.values
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect()
+        let mut all = self.values.clone();
+        // 大きさだけ変えた欄も、見た目を作り直すために値を渡す。
+        for f in &self.info.fields {
+            if self.sizes.contains_key(&f.name) {
+                all.entry(f.name.clone()).or_insert_with(|| f.value.clone());
+            }
+        }
+        all.into_iter().collect()
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.values != self.saved
+        self.values != self.saved || self.sizes != self.saved_sizes
     }
 
     /// 次（前）の欄を選ぶ。選びなおしたら開いた一覧は閉じる。端を出るときは選びを外して None。
@@ -365,13 +542,14 @@ pub(crate) static FONT: &[u8] = include_bytes!("../../../../assets/fonts/NotoSan
 /// 入力した値を追記保存する。失敗は画面に出す文言にする（資料の文字は入れない）。
 #[cfg(test)] // 製品は `save_values_with` を使う
 pub fn save_values(data: &[u8], values: &[(String, String)]) -> Result<Vec<u8>, &'static str> {
-    save_values_with(data, values, None)
+    save_values_with(data, values, &[], None)
 }
 
 /// [`save_values`]。`password` があれば暗号を保ったまま追記する。
 pub fn save_values_with(
     data: &[u8],
     values: &[(String, String)],
+    sizes: &[(String, f32)],
     password: Option<&str>,
 ) -> Result<Vec<u8>, &'static str> {
     let v: Vec<(&str, &str)> = values
@@ -379,17 +557,16 @@ pub fn save_values_with(
         .map(|(a, b)| (a.as_str(), b.as_str()))
         .collect();
     let limits = ppew_pdfcore::load::Limits::default();
-    match password {
-        Some(p) => ppew_pdfcore::save::save_form_values_with_password(data, &v, FONT, p, &limits),
-        None => ppew_pdfcore::save::save_form_values(data, &v, FONT, &limits),
-    }
-    .map_err(|e| match e {
-        ppew_pdfcore::save::SaveError::ReadOnly => "読み取り専用の欄には保存できません",
-        ppew_pdfcore::save::SaveError::NoGlyph(_) => "フォントにない文字があります",
-        ppew_pdfcore::save::SaveError::Open(ppew_pdfcore::load::OpenError::Password) => {
-            crate::sign_cert_ui::ENCRYPTED_TEXT
+    let s: Vec<(&str, f32)> = sizes.iter().map(|(a, b)| (a.as_str(), *b)).collect();
+    ppew_pdfcore::save::save_form_values_sized(data, &v, &s, FONT, password, &limits).map_err(|e| {
+        match e {
+            ppew_pdfcore::save::SaveError::ReadOnly => "読み取り専用の欄には保存できません",
+            ppew_pdfcore::save::SaveError::NoGlyph(_) => "フォントにない文字があります",
+            ppew_pdfcore::save::SaveError::Open(ppew_pdfcore::load::OpenError::Password) => {
+                crate::sign_cert_ui::ENCRYPTED_TEXT
+            }
+            _ => "この PDF にはフォームを保存できません",
         }
-        _ => "この PDF にはフォームを保存できません",
     })
 }
 

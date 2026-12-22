@@ -1,12 +1,35 @@
 //! 右パネルの画面。選んだ物の設定だけを出す（決まりは親の純関数）。
 
-use gpui::{Context, Div, FontWeight, div, prelude::*};
+use gpui::{Context, Div, FontWeight, div, prelude::*, px, relative};
 use ppew_ui::shell::{stepper, zoom_button};
 use ppew_ui::{button, icon, side, theme};
 
 use super::{Action, EMPTY_HINT, Kind, READER_HINT, Row};
 use crate::screen::{self, APP, note};
 use crate::{PdfApp, State, annotate_ui};
+
+fn progress_section(done: usize, all: usize) -> Div {
+    let rest = if done < all {
+        format!("あと{}欄", all - done)
+    } else {
+        "すべて記入しました".into()
+    };
+    side::section("記入の進み")
+        .child(note(format!("{done} / {all}欄　{rest}")))
+        .child(
+            div()
+                .h(px(5.0))
+                .rounded(px(3.0))
+                .bg(theme::BACKGROUND)
+                .child(
+                    div()
+                        .h(px(5.0))
+                        .rounded(px(3.0))
+                        .w(relative(done as f32 / all.max(1) as f32))
+                        .bg(APP.accent),
+                ),
+        )
+}
 
 fn rows<E: ParentElement>(mut p: E, rows: Vec<Row>) -> E {
     for r in rows {
@@ -72,6 +95,9 @@ impl PdfApp {
                 }) {
                     body = rows(body, super::field_rows(f.0, f.1));
                 }
+                if let Some(size) = self.form.active.and_then(|i| self.form.text_size(i)) {
+                    body = body.child(side::row("大きさ", self.size_stepper(size, cx)));
+                }
             }
             Kind::Page => {
                 if let State::Ready(v) = &self.state
@@ -84,7 +110,11 @@ impl PdfApp {
             }
             Kind::Signature | Kind::TextBlock => {}
         }
-        let panel = panel.child(body);
+        let mut panel = panel.child(body);
+        let (done, all) = self.form.progress();
+        if all > 0 && (kind == Kind::Field || self.tool_tab == screen::ToolTab::Form) {
+            panel = panel.child(progress_section(done, all));
+        }
         if self.signatures.is_empty() {
             return panel;
         }
@@ -95,6 +125,18 @@ impl PdfApp {
                 .min_h_0()
                 .overflow_y_scroll()
                 .child(rows(side::section("署名"), self.signatures.clone())),
+        )
+    }
+
+    fn size_stepper(&self, size: f32, cx: &mut Context<Self>) -> Div {
+        let step = |id: &'static str, glyph, name, delta: f32| {
+            zoom_button(id, glyph, name, APP)
+                .on_click(cx.listener(move |app, _, _, cx| app.form_nudge_size(delta, cx)))
+        };
+        stepper(
+            format!("{size:.0} pt"),
+            step("form-size-", icon::MINUS, "文字を小さく", -1.0),
+            step("form-size+", icon::PLUS, "文字を大きく", 1.0),
         )
     }
 

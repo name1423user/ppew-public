@@ -159,3 +159,66 @@ fn window_merge_shows_the_page_total_and_saves_to_the_field() {
     assert!(win.read(|v| v.merge.is_none()), "保存して閉じる");
     assert!(dir.join("結合.pdf").exists());
 }
+
+/// 記入欄が2つ（うち1つは記入済み）の1ページの PDF。
+fn form_pdf() -> Vec<u8> {
+    let field = |name: &str, value: &str, y: u32| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /V ({value}) /Rect [20 {y} 200 {}] /DA (/Helv 10 Tf 0 g) >>",
+            y + 20
+        )
+    };
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [4 0 R 5 0 R] >>".to_string(),
+        field("a", "old", 200),
+        field("b", "", 100),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+    }
+    let xref = out.len();
+    let n = objs.len() + 1;
+    out.extend(format!("xref\n0 {n}\n0000000000 65535 f \n").bytes());
+    for o in offs {
+        out.extend(format!("{o:010} 00000 n \n").bytes());
+    }
+    out.extend(format!("trailer\n<< /Size {n} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes());
+    out
+}
+
+#[test]
+fn window_form_tint_clear_and_size_survive_save() {
+    let dir = desk("form");
+    let path = dir.join("f.pdf");
+    std::fs::write(&path, form_pdf()).unwrap();
+    let (settings_dir, p) = (dir.clone(), path.clone());
+    let mut win = Win::open(1280., 800., move |_, cx| {
+        let mut app = PdfApp::new(Some(p.clone()), cx);
+        app.use_settings(settings_dir, Some(&p));
+        app
+    });
+    win.press("toggle-right");
+    win.press("tab-form");
+    win.press("form-tint");
+    assert!(win.read(|v| v.form.plain));
+    win.press("form-clear");
+    assert_eq!(win.read(|v| v.form.progress()), (0, 2));
+    win.keys("secondary-z");
+    assert_eq!(win.read(|v| v.form.progress()), (1, 2));
+    win.press("tool-form");
+    win.press("form-size+");
+    assert_eq!(win.read(|v| v.form.text_size(0)), Some(11.0));
+    win.keys("secondary-s");
+    let data = std::fs::read(&path).unwrap();
+    assert!(data.starts_with(&form_pdf()));
+    let f = ppew_pdfcore::form::read_form(&data, &Default::default()).unwrap();
+    assert_eq!(
+        (f.fields[0].font_size, f.fields[0].value.as_str()),
+        (11.0, "old")
+    );
+}
