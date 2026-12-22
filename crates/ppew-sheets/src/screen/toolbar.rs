@@ -428,15 +428,11 @@ impl SheetsApp {
                     self.dropdown(Menu::ChartKind, 180., cx, |_, mut m, cx| {
                         for (i, k) in NewKind::ALL.into_iter().enumerate() {
                             let mark = if now == Some(k) { "✓" } else { "" };
+                            let c = Command::ChartKind(k);
                             m = m.child(menu_row(("kind", i), k.label(), mark).on_click(
                                 cx.listener(move |v, _, w, cx| {
                                     v.close_menu(w, cx);
-                                    v.book_op(
-                                        |b| {
-                                            b.set_chart_kind(k);
-                                        },
-                                        cx,
-                                    );
+                                    v.run_command(c, w, cx);
                                 }),
                             ));
                         }
@@ -451,14 +447,7 @@ impl SheetsApp {
                 )
                 .child(
                     shell::icon_button("tb-chart-delete", icon::TRASH, "グラフを削除", false, APP)
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.book_op(
-                                |b| {
-                                    b.delete_chart();
-                                },
-                                cx,
-                            )
-                        })),
+                        .on_click(self.runner(Command::ChartDelete, cx)),
                 );
         } else if pivot {
             bar = bar

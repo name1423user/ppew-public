@@ -34,7 +34,7 @@ pub const MSG_XLS: &str = ".xls には上書きしません。「別名で保存
 pub const RELOAD: &str = "読み直す";
 pub const OVERWRITE: &str = "このまま上書き";
 pub const SAVE_AS: &str = "別名で保存";
-/// 閉じる前に聞くときの文言（SPEC に文言が無いので仮。選択肢の順は `close_choice`）。
+/// 閉じる前に聞くときの文言（SPEC に文言が無いので仮。選択肢の順は `Leave::prompt`）。
 pub const CLOSE_ASK: &str = "保存していない変更があります";
 pub const DISCARD: &str = "保存せずに閉じる";
 pub const CANCEL: &str = "やめる";
@@ -52,7 +52,7 @@ pub enum CloseAction {
     Ask(String),
 }
 
-/// 閉じる前の問いの答え（ボタンの番号）。
+/// 閉じる前の問いの答え。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseChoice {
     SaveAs,
@@ -62,15 +62,6 @@ pub enum CloseChoice {
 
 /// 問いのボタン（この順で出す）。
 pub const CLOSE_BUTTONS: [&str; 3] = [SAVE_AS, DISCARD, CANCEL];
-
-/// ボタンの番号を答えにする。答えずに閉じた（`None`）・知らない番号は「やめる」（黙って捨てない）。
-pub fn close_choice(answer: Option<usize>) -> CloseChoice {
-    match answer {
-        Some(0) => CloseChoice::SaveAs,
-        Some(1) => CloseChoice::Discard,
-        _ => CloseChoice::Cancel,
-    }
-}
 
 /// 別のファイルを開く・読み直す前に聞くときの文言（SPEC に文言が無いので仮）。
 pub const DISCARD_OPEN: &str = "保存せずに開く";
@@ -116,7 +107,7 @@ impl Leave {
         }
     }
 
-    /// 問いの見出しとボタン（番号の並びは `close_choice` と同じ: 別名で保存 / 捨てて続ける / やめる）。
+    /// 問いの見出しとボタン（並びは 別名で保存 / 捨てて続ける / やめる）。
     pub fn prompt(self) -> (&'static str, [&'static str; 3]) {
         match self {
             Leave::Window | Leave::Quit => (CLOSE_ASK, CLOSE_BUTTONS),
@@ -1384,19 +1375,5 @@ mod tests {
         assert_eq!(saving_notice(&CloseAction::Save), Some(MSG_SAVING_FIRST));
         assert_eq!(saving_notice(&CloseAction::Close), None);
         assert_eq!(saving_notice(&CloseAction::Ask("x".into())), None);
-    }
-
-    #[test]
-    fn autosave_close_choice() {
-        assert_eq!(CLOSE_BUTTONS, [SAVE_AS, DISCARD, CANCEL]);
-        assert_eq!(close_choice(Some(0)), CloseChoice::SaveAs);
-        assert_eq!(close_choice(Some(1)), CloseChoice::Discard);
-        assert_eq!(close_choice(Some(2)), CloseChoice::Cancel);
-        assert_eq!(close_choice(Some(3)), CloseChoice::Cancel);
-        assert_eq!(
-            close_choice(None),
-            CloseChoice::Cancel,
-            "答えずに閉じたら捨てない"
-        );
     }
 }

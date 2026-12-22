@@ -80,7 +80,7 @@ fn a_click_selects_the_cell_under_it() {
     with_book(&mut w, |b| b.state.sel = (0, 0));
     w.press("mode-read");
     assert!(book(&w, |b| b.reader));
-    w.press_at(at(TITLE_H + FORMULA_H));
+    w.press_at(at(TITLE_H + crate::ui_layout::READER_BAR_H + FORMULA_H));
     assert_eq!(book(&w, |b| b.state.sel), (2, 1));
 }
 
@@ -100,4 +100,138 @@ fn find_opens_the_panel_and_fields_keep_paste_and_undo() {
     let before = book(&w, |b| b.edits);
     w.keys("secondary-v secondary-z");
     assert_eq!(book(&w, |b| b.edits), before);
+}
+
+/// 知らせは表の下の端に重ねるので、表の位置は変わらず、A1 と列の見出しを押せる。
+#[test]
+fn a_notice_does_not_move_the_grid_or_cover_the_headers() {
+    let mut w = open();
+    let top = TITLE_H + TOOLBAR_H + FORMULA_H;
+    with_book(&mut w, |b| {
+        b.state.sel = (3, 3);
+        b.notice = Some("知らせ".into());
+    });
+    assert!(w.find("notices").unwrap().top() > px(top + HDR_H + ROW_H));
+    w.press_at(point(px(HDR_W + 5.0), px(top + HDR_H + 3.0)));
+    assert_eq!(book(&w, |b| b.state.sel), (0, 0));
+    w.press_at(point(px(HDR_W + 64.0 + 5.0), px(top + 3.0)));
+    assert_eq!(
+        book(&w, |b| b.sel.whole),
+        Some(crate::ui_layout::Whole::Cols)
+    );
+    w.press("notice-close");
+    assert!(book(&w, |b| b.notice.is_none()));
+}
+
+/// 起動画面は題名の帯の下に出て、そこから新しい表を作れる。
+#[test]
+fn start_screen_creates_a_new_book() {
+    let mut w = Win::open(1280.0, 800.0, |window, cx| SheetsApp::new(None, window, cx));
+    assert!(w.find("new").unwrap().top() > px(TITLE_H));
+    w.press("new");
+    assert!(w.read(|v| matches!(v.phase, Phase::Ready(_))));
+}
+
+/// ⌘K の窓から機能を実行できる。
+#[test]
+fn a_command_runs_from_the_palette() {
+    let mut w = open();
+    w.keys("secondary-k");
+    assert!(book(&w, |b| b.palette.is_some()));
+    with_book(&mut w, |b| {
+        if let Some(p) = &mut b.palette {
+            p.input = ppew_ui::line_input::LineInput::new("太字");
+            p.refresh();
+        }
+    });
+    w.keys("enter");
+    assert!(book(&w, |b| b.palette.is_none()));
+    assert!(book(&w, |b| b.inspect().is_some_and(|i| {
+        i.pressed(&crate::format_panel::FormatCmd::Toggle(
+            crate::format_panel::Flag::Bold,
+        ))
+    })));
+}
+
+/// 書いていない新しい表は、閉じる前に聞く。「やめる」で閉じずに戻る。
+#[test]
+fn closing_an_unsaved_book_asks_first() {
+    let mut w = open();
+    with_book(&mut w, |b| {
+        b.begin_edit(Some("1"));
+    });
+    let closed =
+        w.update(|v, window, cx| v.request_close(crate::save_view::Intent::Window, window, cx));
+    assert!(!closed);
+    w.settle();
+    w.press("close-cancel");
+    assert!(w.read(|v| v.closing.is_none() && v.close_ask.is_none()));
+    w.update(|v, window, cx| v.request_close(crate::save_view::Intent::Window, window, cx));
+    w.settle();
+    // Return は主なボタン（別名で保存）。問いは消え、閉じる途中のまま保存先を待つ。
+    w.keys("enter");
+    // キーでのクリックは離したときに効く。
+    let up = gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    };
+    w.cx.simulate_event(up);
+    w.settle();
+    assert!(w.read(|v| v.closing.is_some() && v.close_ask.is_none()));
+}
+
+/// 拡大・縮小しても、描いた位置を押すとそのセルが選ばれる。列の境目のドラッグは倍率に合う幅になる。
+#[test]
+fn zoom_keeps_clicks_and_column_drags_on_the_drawn_cells() {
+    let mut w = open();
+    let top = TITLE_H + TOOLBAR_H + FORMULA_H;
+    // セル B3 の中心（100% の座標）。
+    let (x, y) = (HDR_W + 64.0 * 1.5, HDR_H + ROW_H * 2.5);
+    for (keys, z) in [
+        ("secondary-0", 1.0),
+        ("secondary-= secondary-= secondary-=", 1.5),
+        ("secondary-0 secondary-- secondary-- secondary--", 0.5),
+    ] {
+        w.keys(keys);
+        assert_eq!(w.read(|v| v.zoom), z);
+        with_book(&mut w, |b| b.state.sel = (0, 0));
+        w.press_at(point(px(x * z), px(top + y * z)));
+        assert_eq!(book(&w, |b| b.state.sel), (2, 1), "{z}");
+    }
+    // 50% で A 列の右の境目を画面で 16px 引くと、表では 32px 広がる。
+    let border = point(px((HDR_W + 64.0) * 0.5), px(top + HDR_H * 0.25));
+    w.drag(border, border + point(px(16.0), px(0.0)));
+    assert_eq!(book(&w, |b| b.src().col_axis().size(0)), 96.0);
+    w.press("zoom-reset");
+    assert_eq!(w.read(|v| v.zoom), 1.0);
+}
+
+/// グラフを画面で引いた距離は、倍率で割った距離だけ表の上を動く。
+#[test]
+fn zoom_scales_chart_moves() {
+    let mut w = open();
+    let top = TITLE_H + TOOLBAR_H + FORMULA_H;
+    with_book(&mut w, |b| {
+        for (i, v) in ["a", "b", "1", "2"].into_iter().enumerate() {
+            b.state.sel = (i / 2, i % 2);
+            b.begin_edit(Some(v));
+            b.commit_edit();
+        }
+        b.sel.start_drag((0, 0));
+        b.state.sel = (1, 1);
+        assert!(
+            b.add_chart(crate::chart_edit::NewKind::Bar),
+            "{:?}",
+            b.notice
+        );
+    });
+    w.keys("secondary-0 secondary-- secondary-- secondary--");
+    let rect = |w: &Win<SheetsApp>| book(w, |b| b.chart_outline((2000.0, 1500.0)).unwrap().0);
+    let before = rect(&w);
+    let from = point(
+        px((before.x + before.w / 2.0) * 0.5),
+        px(top + (before.y + before.h / 2.0) * 0.5),
+    );
+    w.drag(from, from + point(px(64.0), px(20.0)));
+    let after = rect(&w);
+    assert_eq!((after.x - before.x, after.y - before.y), (128.0, 40.0));
 }

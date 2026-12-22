@@ -9,11 +9,12 @@ mod toolbar;
 use gpui::{Context, ElementInputHandler, MouseButton, Window, canvas, div, prelude::*, px};
 use ppew_ui::button::button;
 use ppew_ui::menu::menu_bar;
-use ppew_ui::{notice, panel, shell};
+use ppew_ui::{icon, notice, panel, shell};
 
+use crate::command_palette::Command;
 use crate::grid::HDR_W;
 use crate::sheet_view::{self, Book, Pane};
-use crate::ui_layout::{self, FORMULA_H, Layout, NAME_BOX_W};
+use crate::ui_layout::{self, FORMULA_H, Layout, NAME_BOX_W, READER_BAR_H};
 use crate::{
     DraggedTab, Phase, SheetsApp, chart_outline, disabled, edit_line, grid_cells, input_children,
     list_menu, popup, sheet_tabs, theme,
@@ -39,6 +40,61 @@ pub(crate) enum Menu {
 }
 
 impl SheetsApp {
+    /// 下の帯の − ・ 100% ・ ＋（Writer・Slides と同じ並び）。
+    fn zoom_controls(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let run = |c: Command| {
+            cx.listener(move |v: &mut Self, _: &gpui::ClickEvent, w, cx| v.run_command(c, w, cx))
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .child(
+                shell::zoom_button("zoom-out", icon::MINUS, "縮小", APP)
+                    .on_click(run(Command::Zoom(false))),
+            )
+            .child(
+                button("zoom-reset")
+                    .rounded(px(5.))
+                    .hover(|s| s.bg(theme::HOVER))
+                    .w(px(46.))
+                    .flex()
+                    .justify_center()
+                    .tooltip(shell::tip("100% に戻す"))
+                    .child(shell::text(
+                        format!("{}%", (self.zoom * 100.0).round()),
+                        12.,
+                        theme::TEXT_MUTED,
+                    ))
+                    .on_click(run(Command::ZoomReset)),
+            )
+            .child(
+                shell::zoom_button("zoom-in", icon::PLUS, "拡大", APP)
+                    .on_click(run(Command::Zoom(true))),
+            )
+    }
+
+    /// 閲覧の帯: 読むだけであることと、検索。
+    fn reader_bar(&self, cx: &mut Context<Self>) -> gpui::Div {
+        menu_bar(div())
+            .h(px(READER_BAR_H))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .bg(theme::PANEL)
+            .border_b_1()
+            .border_color(theme::BORDER)
+            .child(icon::icon(icon::EYE, 16., APP.accent))
+            .child(shell::text("閲覧モード（読み取り専用）", 12., theme::TEXT).mr(px(6.)))
+            .child(
+                shell::tool("reader-find", icon::SEARCH, "検索", false, APP)
+                    .on_click(cx.listener(|v, _, w, cx| v.run_command(Command::Find, w, cx))),
+            )
+    }
+
     pub(crate) fn toggle_menu(&mut self, m: Menu, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.menu != Some(m);
         self.close_menu(window, cx);
@@ -72,7 +128,7 @@ impl SheetsApp {
         pane: Pane,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let chart_el = self.chart_layer(l.grid_size, cx);
+        let chart_el = self.chart_layer(l, cx);
         let panel_open = self.panel_open(width);
         let Phase::Ready(b) = &self.phase else {
             return div();
@@ -83,8 +139,11 @@ impl SheetsApp {
         let formula = b.formula_text();
         let formula_note = b.formula_note();
         let formula_runs = b.edit_runs();
-        let popup_el = b.popup().map(|p| popup(p, b.popup_at()));
-        let list_el = list_menu(b, l.grid_size, &self.list_scroll, cx);
+        let popup_el = b.popup().map(|p| {
+            let at = b.popup_at();
+            popup(p, (at.0 * l.zoom, at.1 * l.zoom))
+        });
+        let list_el = list_menu(b, l, &self.list_scroll, cx);
         let summary = ui_layout::summary_text(&rect, &ui_layout::summarize(b.src(), &rect));
         // グラフだけのシート（別のシートを参照する集計など）には「空です」を出さない。
         let blank = b.is_blank() && b.charts.views.is_empty();
@@ -134,7 +193,7 @@ impl SheetsApp {
                         }),
                     )
                     .map(|d| match formula_runs {
-                        Some(runs) => d.children(edit_line(runs, theme::CARET)),
+                        Some(runs) => d.children(edit_line(runs, theme::CARET, 14.0)),
                         None => d.child(formula.clone()),
                     }),
             )
@@ -160,9 +219,9 @@ impl SheetsApp {
             .when(pane == Pane::Grid, |d| {
                 d.focus_visible(|s| s.border_1().border_color(theme::FOCUS))
             })
-            .child(grid_cells(b, l.grid_size.0, l.grid_size.1))
+            .child(grid_cells(b, l))
             .children(chart_el)
-            .children(chart_outline(b, l.grid_size))
+            .children(chart_outline(b, l))
             .children(popup_el)
             .children(list_el)
             .child({
@@ -181,8 +240,8 @@ impl SheetsApp {
             grid = grid.child(
                 div()
                     .absolute()
-                    .top(px(sheet_view::BLANK_NOTE_TOP))
-                    .left(px(HDR_W))
+                    .top(px(sheet_view::BLANK_NOTE_TOP * l.zoom))
+                    .left(px(HDR_W * l.zoom))
                     .right_0()
                     .flex()
                     .justify_center()
@@ -190,11 +249,11 @@ impl SheetsApp {
                     .child("このシートは空です"),
             );
         }
-        // 外での変更（選ぶまで自動保存しない）と入力規則（注意）の問いは、表の上に縦に積む
-        // （両方出ても重ならない。下の通知の帯とも重ならない）。
+        // 外での変更（選ぶまで自動保存しない）・入力規則（注意）の問い・通知は、表の下の端に重ねて積む
+        // （表の位置は動かさない。上の端は列の見出しと1行目を押せなくするので置かない）。
         let external = self
             .external_bar(cx)
-            .map(|bar| bar.track_focus(&self.external_focus).occlude());
+            .map(|bar| bar.track_focus(&self.external_focus));
         let ask = b.ask.as_ref().map(|a| {
             let answer = |yes: bool| {
                 cx.listener(move |v: &mut Self, _: &gpui::ClickEvent, _, cx| {
@@ -204,69 +263,53 @@ impl SheetsApp {
                     cx.notify();
                 })
             };
-            notice::bar()
-                .occlude()
-                .text_color(theme::TEXT)
-                .child(notice::body(a.message.clone()))
+            notice::message(notice::Kind::Warn, a.message.clone())
                 // キーボードは Y・Enter・N・Esc で答える（Tab で止めると Enter の意味が食い違う）。
                 .child(
-                    panel::button("ask-yes", "はい")
+                    notice::action("ask-yes", "はい", APP)
                         .tab_stop(false)
                         .on_click(answer(true)),
                 )
                 .child(
-                    panel::button("ask-no", "いいえ")
+                    notice::action("ask-no", "いいえ", APP)
                         .tab_stop(false)
                         .on_click(answer(false)),
                 )
         });
-        if external.is_some() || ask.is_some() {
+        let note = b.notice.clone().map(|n| {
+            // 使い方の案内は赤くしない（赤は「エラー: 」で入れた失敗だけ）。
+            let kind = if ui_layout::notice_is_error(&n) {
+                notice::Kind::Error
+            } else {
+                notice::Kind::Info
+            };
+            notice::message(kind, n)
+                .track_focus(&self.notice_focus)
+                .child(notice::close_button("notice-close", "閉じる").on_click(
+                    // 帯ごとボタンが消えるので、焦点は表へ戻す。
+                    cx.listener(|v, _, window, cx| {
+                        if let Phase::Ready(b) = &mut v.phase {
+                            b.notice = None;
+                        }
+                        window.focus(&v.focus, cx);
+                        cx.notify();
+                    }),
+                ))
+        });
+        if external.is_some() || ask.is_some() || note.is_some() {
             grid = grid.child(
                 menu_bar(div())
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .flex_col()
-                    .children(external)
-                    .children(ask),
-            );
-        }
-        if let Some(n) = b.notice.clone() {
-            grid = grid.child(
-                menu_bar(div())
+                    .debug_selector(|| "notices".into())
                     .absolute()
                     .bottom_0()
                     .left_0()
                     .right_0()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .bg(theme::PANEL)
-                    .border_t_1()
-                    .border_color(theme::BORDER)
-                    .track_focus(&self.notice_focus)
-                    .text_sm()
-                    .text_color(if ui_layout::notice_is_error(&n) {
-                        theme::ERROR
-                    } else {
-                        theme::TEXT
-                    })
-                    .child(notice::body(n))
-                    .child(notice::close_button("notice-close", "閉じる").on_click(
-                        // 帯ごとボタンが消えるので、焦点は表へ戻す。
-                        cx.listener(|v, _, window, cx| {
-                            if let Phase::Ready(b) = &mut v.phase {
-                                b.notice = None;
-                            }
-                            window.focus(&v.focus, cx);
-                            cx.notify();
-                        }),
-                    )),
+                    .flex_col()
+                    .occlude()
+                    .children(external)
+                    .children(ask)
+                    .children(note),
             );
         }
         let mut middle = div().flex().flex_none().h(px(l.grid_size.1)).child(grid);
@@ -373,7 +416,15 @@ impl SheetsApp {
                 d.border_1().border_color(theme::FOCUS)
             })
             .child(tabs)
-            .child(div().flex_none().child(summary));
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(summary)
+                    .child(self.zoom_controls(cx)),
+            );
 
         shell::root()
             .on_key_down(cx.listener(Self::pane_key))
@@ -396,6 +447,7 @@ impl SheetsApp {
                         )
                     }),
             )
+            .when(reader, |d| d.child(self.reader_bar(cx)))
             .child(formula_bar)
             .child(middle)
             .child(bottom)
