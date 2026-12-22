@@ -418,3 +418,28 @@ fn revisions_save_records_align_beside_loaded_marks() {
     assert_eq!(ids, [2, 1]);
     assert_eq!(got.props.align, Some(Align::Right));
 }
+
+/// 他の作成者の挿入の直後への入力は、その印の内側ではないので自分の印を作る。
+#[test]
+fn insert_right_after_another_authors_insert_gets_its_own_mark() {
+    use ppew_wml::edit::{Edit, Editor, Pos};
+    use ppew_wml::model::*;
+    let mut e = Editor::new(Document::new_blank());
+    for (author, offset) in [("A", 0), ("B", 2)] {
+        e.set_tracking(author, "d");
+        e.apply(Edit::InsertText {
+            pos: Pos { block: 0, offset },
+            text: "xx".into(),
+        })
+        .unwrap();
+    }
+    let Block::Paragraph(p) = &e.document().body[0] else {
+        panic!()
+    };
+    let marks: Vec<_> = p
+        .revisions
+        .iter()
+        .map(|m| (m.author.as_str(), m.start, m.end))
+        .collect();
+    assert_eq!(marks, [("A", 0, 2), ("B", 2, 4)]);
+}

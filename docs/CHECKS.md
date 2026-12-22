@@ -257,7 +257,7 @@
 | AC-023 | 合格（自動） | `command_palette_names_unique_and_found_in_top3`・`command_palette_registers_toolbar_and_panel`・`paragraph_shows_paragraph_settings_only`。手動: ⌘K |
 | AC-024 | 合格（自動） | `picks_heading_styles_with_block_numbers`・`outline_move_*`・`section_travels_with_its_sub_headings`。手動: クリックとドラッグ |
 | AC-025 | 一部合格 | `edit_undo_limit_200_and_redo_cleared`・`detects_then_overwrite_resumes`（1秒ごとに確認）・`keeps_only_documents`・`lists_risks_and_missing_fonts`（無いフォントは知らせる）。不足: 「似たフォントで表示」が無く、全部 Noto Sans JP で描く（WR-M2-16）。手動: Finder のダブルクリック |
-| AC-026 | 一部合格 | `tests/security.rs` の `broken_files`・`broken_files_are_refused_or_partial`・`every_truncation_and_corruption_is_safe`・`panic_becomes_an_error`（CI で合格）。`open_docx_bytes` はビルドのみ。不足: .rtf・.doc・.txt/.md の fuzz 入口と実行の記録は #307 未マージ。長時間の fuzz は未実行（WR-M2-1c） |
+| AC-026 | 一部合格 | `tests/security.rs` の `broken_files`・`broken_files_are_refused_or_partial`・`every_truncation_and_corruption_is_safe`・`panic_becomes_an_error`（CI で合格）。fuzz は .docx・.doc・.rtf・.txt/.md の4入口を GitHub で各30分回してクラッシュ 0（run 51019152713、PROGRESS 2026-12-22）。状態は次の grader で見直す |
 | AC-027 | 合格（自動） | 再確認済み: `docm_keeps_macro_part_unexecuted`・`docm_save_as_decision`・`macro_document_is_not_saved_as_other_format`（CI で合格）。監査の指摘の直しは WR-M5-4d。監査の通し（WR-M5-4a）は未実施扱い |
 | AC-028 | 合格（自動） | 再確認済み: `external_refs_recorded_not_read`・`markdown_links_and_images_keep_their_paths_without_loading_them`（CI で合格）。#302 の画像はパッケージ内の部品だけ読む（`docx/mod.rs` の `read_part_shared`）。監査の通し（WR-M5-4a）は未実施扱い |
 | AC-029 | 後の段階 | 未計測。`paginate_incremental` のテストはあるが画面は使っていない |
