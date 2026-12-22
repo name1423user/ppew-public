@@ -203,6 +203,8 @@ pub struct HfLayout {
 /// ヘッダーフッターの段落。フィールドがあればページごとに配置し直す。
 pub struct HfPara {
     pub glyphs: GlyphLayout,
+    /// 箇条書き・番号の記号と段の左端からの x。
+    label: Option<(f32, GlyphLayout)>,
     live: Option<LiveRuns>,
 }
 
@@ -521,10 +523,14 @@ fn layout_sections(
                 kind: kind.clone(),
                 scope: scope.clone(),
                 paras: hf_paragraphs(&doc.headers_footers[*i])
-                    .map(|p| {
+                    .zip(hf_numbers(doc, &doc.headers_footers[*i]))
+                    .map(|(p, number)| {
                         let st = doc.resolve_style(p.style_id.as_deref());
-                        let (size, fmt) = (para_size(doc, st.as_ref()), p.para_format(st.as_ref()));
+                        let (size, mut fmt) =
+                            (para_size(doc, st.as_ref()), p.para_format(st.as_ref()));
                         let runs = faced(doc, st.as_ref(), Cow::Borrowed(p.runs.as_slice()));
+                        let label =
+                            para_label(fonts, p, st.as_ref(), &runs, size, number, &mut fmt);
                         let live = p
                             .runs
                             .iter()
@@ -537,6 +543,7 @@ fn layout_sections(
                             });
                         HfPara {
                             glyphs: layout_glyphs(fonts, &runs, size, width, &fmt),
+                            label,
                             live,
                         }
                     })
@@ -575,6 +582,17 @@ fn hf_paragraphs(h: &HeaderFooter) -> impl Iterator<Item = &Paragraph> {
         };
         let inner = h.wrapped.iter().filter(move |w| Some(w.0) == at);
         own.into_iter().chain(inner.map(|w| &w.1))
+    })
+}
+
+/// `hf_paragraphs` と同じ並びの番号。部品ごとに 1 から数える。
+fn hf_numbers(doc: &Document, h: &HeaderFooter) -> Vec<Option<String>> {
+    crate::numbering::labels(&Document {
+        numbering: doc.numbering.clone(),
+        body: hf_paragraphs(h)
+            .map(|p| DocBlock::Paragraph(p.clone()))
+            .collect(),
+        ..Default::default()
     })
 }
 
@@ -1367,7 +1385,7 @@ pub fn page_display(body: &BodyLayout, laid: &LaidPage) -> DisplayList {
 
 /// このページの画像のうち、本文の後ろ（`behind`）か前のもの。
 /// 表の中の画像は `table_items` が描く。
-/// shortcut: 縦書き・ヘッダーフッターの画像は描かない。
+/// shortcut: 縦書き・ヘッダーフッターの画像は描かない（読み込みがヘッダーの画像を残さない。WR-M2-18b）。
 fn picture_items(
     body: &BodyLayout,
     laid: &LaidPage,
@@ -1464,7 +1482,13 @@ fn header_footer_items(body: &BodyLayout, laid: &LaidPage, out: &mut Vec<Display
         } else {
             g.height - section.footer_distance - total
         };
-        for gl in &paras {
+        for (gl, p) in paras.iter().zip(&hf.paras) {
+            if let (Some((lx, label)), Some(first)) = (&p.label, gl.lines.first())
+                && let Some(lg) = label.lines.first()
+            {
+                let at = y + first.baseline - lg.baseline;
+                push_line(out, lg, g.margins[3] + lx, at);
+            }
             for (j, lg) in gl.lines.iter().enumerate() {
                 push_line(out, lg, g.margins[3] + gl.para.fmt.indent_left, y);
                 y += gl.para.heights[j];

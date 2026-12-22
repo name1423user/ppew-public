@@ -714,3 +714,64 @@ fn texts(dl: &DisplayList) -> String {
         })
         .collect()
 }
+
+#[test]
+fn numbers_and_images_show_in_table_cells_and_headers() {
+    use ppew_wml::model::{
+        AbstractNum, HeaderFooter, HeaderFooterKind, HeaderFooterScope, NewImage, Num, NumLevel,
+        NumRef,
+    };
+    let numbered = |text: &str| Paragraph {
+        runs: vec![Run {
+            text: text.into(),
+            ..Default::default()
+        }],
+        numbering: Some(NumRef {
+            num_id: 1,
+            level: 0,
+        }),
+        ..Default::default()
+    };
+    let mut d = Document::new_blank();
+    d.numbering.abstracts = vec![AbstractNum {
+        id: 0,
+        levels: vec![NumLevel {
+            level: 0,
+            start: 1,
+            fmt: "decimal".into(),
+            text: "%1.".into(),
+        }],
+    }];
+    d.numbering.nums = vec![Num {
+        id: 1,
+        abstract_id: 0,
+    }];
+    let mut cell = numbered("中");
+    cell.runs[0].new_image = Some(NewImage {
+        bytes: vec![1],
+        cx: 127_000,
+        cy: 127_000,
+        ..Default::default()
+    });
+    let mut t = table(&[1], false);
+    let Block::Table(tb) = &mut t else {
+        panic!("table")
+    };
+    tb.rows[0].cells[0] = vec![Block::Paragraph(cell)];
+    d.body = vec![t];
+    d.headers_footers = vec![HeaderFooter {
+        kind: HeaderFooterKind::Header,
+        scope: HeaderFooterScope::Default,
+        blocks: vec![
+            Block::Paragraph(numbered("頭")),
+            Block::Paragraph(numbered("次")),
+        ],
+        wrapped: vec![],
+        source: Default::default(),
+    }];
+    let b = layout_body(&d);
+    let dl = page_display(&b, &paginate_body(&b)[0]);
+    // 本文（表）、ヘッダーの順。
+    assert_eq!(texts(&dl), "1.中1.頭2.次");
+    assert_eq!(pictures(&dl).len(), 1);
+}
