@@ -6,17 +6,23 @@
 
 ## いまの位置
 - **PPEW PDF は自動で確かめられる部分が完了（D-138）。** 残りは後の段階（性能、画面の目視、Windows、Acrobat）と一部合格3件（AC-016・017・023）。
-- **Writer は M0〜M5 の大部分を実装済み。** 2026-12-22 に #268〜#307 をマージ（画面の配線・描画・往復保存・fuzz・再採点）。進行中の手順と途中のブランチは無い。
-- **次は画面を先に作る（D-156、るりあ決定）。** 共通の土台と部品（UI-1a〜1c、`crates/ppew-ui/src/{theme,icon,shell,side,menu,dialog,start}.rs`）はできた。UI-2a・b（本物の Writer の外枠・道具バー・右の欄）は #313、UI-2f（文字の太さ）は `claude/UI-2f`。次は UI-2g（表のセルの当たり判定）→ 2c（余白の印）。並べ方は D-157（紙を主役に、欄は始めは閉じる）。古い画面は壊してよい（中身は残す）。色と寸法は `docs/UI-DESIGN.md`、試作は `crates/ppew-writer/examples/mock_shell.rs`（この Mac で組めて、モックアップとほぼ同じ見た目）。中身は後から埋める。
+- **Writer は M0〜M5 の大部分を実装済み。** 2026-12-22 に #268〜#307 をマージ（画面の配線・描画・往復保存・fuzz・再採点）。
+- **いまの仕事: 画面を先に作る（D-156・D-157・D-158）。** 手順は ROADMAP 1章「★ 画面を先に作る」、色・寸法・並べ方は `docs/UI-DESIGN.md`、押して試せる見本は `crates/ppew-writer/examples/mock_shell.rs`。古い画面は壊してよい（読み書き・編集の中身は残す）。
+  - 済み: 共通の部品 UI-1a〜1c（`crates/ppew-ui/src/{theme,icon,shell,side,menu,dialog,notice,start}.rs`）、本物の Writer の外枠・道具バー・右の欄 UI-2a・b（`crates/ppew-writer/src/screen/`）、紙の文字の太さ UI-2f（`canvas/outline.rs`）。
+  - PR: #311・#312 はマージ済み。UI-2a・b・f は #313（ブランチ `claude/UI-2a`。`claude/UI-2f` も同じ中身）。**最初に #313 がマージされたかを見る。**
+  - **次の順: UI-2g（表のセルを押したら表の帯）→ 2c（コメント・変更履歴・脚注を余白の印に）→ 2d → 2h → 2e（リードが本物の窓を操作して確かめる）→ UI-3 Slides・UI-4 Sheets・UI-5 PDF。** 詳しくは ROADMAP の UI-2 の下。
+  - **操作はまだ誰も確かめていない**（Writer のクリック・IME・保存して開き直す・帯のドラッグ）。ここまでは撮影とテストだけ。Slides の画面で文字の太さがどう出るかも未確認。
+  - CI の `macos` が 15分ちょうどで落ちたら、GitHub の Mac の空き待ちの打ち切りのことがある。注記（`gh api repos/<owner>/<repo>/check-runs/<job>/annotations`）が「not acquired by Runner」なら `gh run rerun <run> --failed`。
 - Writer の再採点は c75ccc4 時点: 合格15・一部13・見本待ち1・後の段階4。**#303・#306・#307 は数えていない**（AC-008〜011・017・022・026 の行を次の grader で照合）。
 - 画面に触らず並べてよい候補（ROADMAP の `[ ]`）: WR-M2-15（番号を各ページで計算）・M2-14a/b（用紙と段組み）・M2-16a/b（フォントの反映）・M3-13（#303 の残り）・M2-17〜20・WR-M3-11c。
 - 実機で見たのは開く・入力・下線と揃え・閲覧モード・見出しジャンプだけ。不具合2件は直した（#304・#305）。IME・表と画像の目視・ドラッグ選択は未確認。
 - mutants は2時間ごとの定期実行（D-129）。pdfcore の未処理の漏れは run 50549490003。台帳の ppew は旧形式（移行はるりあが後で、D-136）。
 - 未確認の懸念: quick-xml の名前空間の接頭辞の解決が二次時間になるかもしれない。
-- 使い勝手の14案を全部採ることに決定（D-155、`docs/UX-IDEAS.md`）。画面は UI-6 で先に、中身は Writer の MVP の後。仮決めは `docs/HANDOFF-LISTS.md` と D-142〜D-156。
+- 使い勝手の14案を全部採ることに決定（D-155、`docs/UX-IDEAS.md`）。画面は UI-6 で先に、中身は Writer の MVP の後。仮決めは `docs/HANDOFF-LISTS.md` と D-142〜D-158。
 
 ## 進め方
+- **るりあは「完成だと胸を張れるところまで任せる。そのあと見る」（2026-12-22）。** 途中の確認を求めずに進める。「完成」の条件は ROADMAP の UI 節の最初。画面づくりの間だけ、Mac で check.sh や `-j 6` を回してよい（特別な許可）。
 - 正は CLAUDE.md 8章（D-150）。依頼文のひな形は `docs/ROADMAP.md` 0章。
 
 ## るりあにしてほしいこと
-- 急ぎは無い。画面の区切りごとに画像を見せるので、気になる所を言ってもらう。
+- 急ぎは無い。前に Writer で書き出した PDF は文字が細いので、要る物は書き出し直す。
