@@ -85,12 +85,12 @@ impl WriterApp {
                                     size(px((r.width * scale).max(min_w)), px(r.height * scale)),
                                 )
                             };
-                            // 選択は文字の下、キャレットは上に描く。
-                            for r in &mark.selection {
-                                window.paint_quad(fill(quad(*r, 0.0), rgba(SELECTION_RGBA)));
-                            }
                             if let Some(p) = &slot {
                                 paint_layer(p, b, 0.0, false, window, cx);
+                            }
+                            // ページの描画命令は白い下地から始まるので、選択は後に半透明で重ねる。
+                            for r in &mark.selection {
+                                window.paint_quad(fill(quad(*r, 0.0), rgba(SELECTION_RGBA)));
                             }
                             for r in &mark.cell {
                                 let q = quad(*r, 0.0);
