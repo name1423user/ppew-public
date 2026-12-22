@@ -255,7 +255,7 @@ impl WriterApp {
                 ),
             );
         }
-        // `sections_ui::ITEMS` の番号: 用紙 0〜3、余白 4〜6、向き 7、段組み 8〜10、区切り 11〜15、先頭だけ別 16。
+        // `sections_ui::ITEMS` の番号: 用紙 0〜3、余白 4〜6、向き 7、段組み 8〜10、区切り 11〜15、先頭だけ別 16、見開き 17。
         let mut papers = wrap_row();
         for (i, (name, _)) in sections_ui::PAPERS.into_iter().enumerate() {
             let on = info.paper == Some(i);
@@ -375,7 +375,16 @@ impl WriterApp {
                 .child(side::row(
                     "左右",
                     self.value_drop(6, format!("{} / {} mm", mm(left), mm(right)), cx),
-                )),
+                ))
+                .child(
+                    side::toggle(
+                        "mirror",
+                        "見開きで左右対称（左がとじる側）",
+                        info.mirror,
+                        APP,
+                    )
+                    .on_click(cx.listener(|v, _, w, cx| v.run_command(Command::Page(17), w, cx))),
+                ),
         );
 
         let edit = |i: usize, label: &'static str, kind: PromptKind, cx: &mut Context<Self>| {

@@ -183,6 +183,7 @@
 
 ### UI-2x: 書き出しの形式（AC-034）
 - 検証コマンド: `cargo test -p ppew-wml export` / `cargo test -p ppew-writer export_`
+- 見開きの余白（AC-035）: `cargo test -p ppew-wml --test mirror_margins`
 
 ## 対応表
 
@@ -225,4 +226,5 @@
 | AC-032 | M3-T02 |
 | AC-033 | M3-T08 |
 | AC-034 | UI-2x |
+| AC-035 | UI-2x |
 | 基盤 | M0-T01, M0-T02 |

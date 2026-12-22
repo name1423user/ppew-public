@@ -132,6 +132,8 @@ pub(crate) enum Step {
     Cell(CellAt, Vec<Block>),
     /// 節とヘッダーフッターをまとめて置き換える（新しいヘッダーは節の参照も増えるので一緒に戻す）。
     Layout(Vec<Section>, Vec<HeaderFooter>),
+    /// 見開きの余白（`mirrorMargins`）。
+    Mirror(bool),
     /// コメントの一覧を置き換える。
     Comments(Vec<Comment>),
     /// 本文の差し替えと脚注の一覧の置き換えをまとめて1歩にする（脚注の追加・削除）。
@@ -147,6 +149,7 @@ pub struct Editor {
     original_styles: Vec<Style>,
     original_numbering: Numbering,
     original_sections: Vec<Section>,
+    original_mirror_margins: bool,
     original_headers_footers: Vec<HeaderFooter>,
     original_footnotes: Vec<Footnote>,
     original_comments: Vec<Comment>,
@@ -346,6 +349,7 @@ impl Editor {
             original_styles: doc.styles.clone(),
             original_numbering: doc.numbering.clone(),
             original_sections: doc.sections.clone(),
+            original_mirror_margins: doc.mirror_margins,
             original_headers_footers: doc.headers_footers.clone(),
             original_footnotes: doc.footnotes.clone(),
             original_comments: doc.comments.clone(),
@@ -402,6 +406,10 @@ impl Editor {
 
     pub fn original_sections(&self) -> &[Section] {
         &self.original_sections
+    }
+
+    pub fn original_mirror_margins(&self) -> bool {
+        self.original_mirror_margins
     }
 
     pub fn original_headers_footers(&self) -> &[HeaderFooter] {
@@ -792,6 +800,12 @@ impl Editor {
             }
             Step::Comments(c) => {
                 return Ok(Step::Comments(std::mem::replace(&mut self.doc.comments, c)));
+            }
+            Step::Mirror(on) => {
+                return Ok(Step::Mirror(std::mem::replace(
+                    &mut self.doc.mirror_margins,
+                    on,
+                )));
             }
             Step::Layout(sec, hf) => {
                 return Ok(Step::Layout(

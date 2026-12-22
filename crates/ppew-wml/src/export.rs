@@ -696,6 +696,9 @@ pub fn save_rtf(doc: &Document) -> Vec<u8> {
         }
         head.push('\n');
     }
+    if doc.mirror_margins {
+        head.push_str("\\margmirror\n");
+    }
     head.push_str(&r.out);
     head.push('}');
     head.into_bytes()

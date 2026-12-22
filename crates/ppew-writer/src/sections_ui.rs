@@ -50,10 +50,12 @@ pub enum PageCmd {
     /// `BREAKS` の番号。
     Break(usize),
     ToggleTitlePage,
+    /// 見開きの余白（文書全体）。
+    ToggleMirror,
 }
 
 /// 右パネルとコマンド検索に並べる操作（名前・操作）。
-pub const ITEMS: [(&str, PageCmd); 17] = [
+pub const ITEMS: [(&str, PageCmd); 18] = [
     ("用紙 A4", PageCmd::Paper(0)),
     ("用紙 A3", PageCmd::Paper(1)),
     ("用紙 B5", PageCmd::Paper(2)),
@@ -74,6 +76,7 @@ pub const ITEMS: [(&str, PageCmd); 17] = [
         "先頭ページだけ別のヘッダーフッター",
         PageCmd::ToggleTitlePage,
     ),
+    ("余白を見開きで左右対称にする", PageCmd::ToggleMirror),
 ];
 
 /// ページ番号・総ページ数を入れる先。
@@ -173,6 +176,7 @@ pub struct PageInfo {
     pub columns: u32,
     pub break_kind: Option<usize>,
     pub title_pg: bool,
+    pub mirror: bool,
 }
 
 /// `section` の設定（番号が範囲外なら `None`）。
@@ -189,6 +193,7 @@ pub fn info(doc: &Document, section: usize) -> Option<PageInfo> {
         columns: s.columns.max(1),
         break_kind: BREAKS.iter().position(|b| b.1 == s.break_kind),
         title_pg: s.title_pg,
+        mirror: doc.mirror_margins,
     })
 }
 
@@ -201,6 +206,7 @@ pub fn is_on(i: &PageInfo, c: PageCmd) -> bool {
         PageCmd::Columns(n) => i.columns == n,
         PageCmd::Break(n) => i.break_kind == Some(n),
         PageCmd::ToggleTitlePage => i.title_pg,
+        PageCmd::ToggleMirror => i.mirror,
     }
 }
 
@@ -216,6 +222,9 @@ pub fn section_at(doc: &Document, block: usize) -> usize {
 }
 
 pub fn apply(ed: &mut Editor, section: usize, cmd: PageCmd) -> Result<(), EditError> {
+    if cmd == PageCmd::ToggleMirror {
+        return ed.set_mirror_margins(!ed.document().mirror_margins);
+    }
     let s = ed
         .document()
         .sections
@@ -247,6 +256,7 @@ pub fn apply(ed: &mut Editor, section: usize, cmd: PageCmd) -> Result<(), EditEr
             ed.set_section_break(section, k)
         }
         PageCmd::ToggleTitlePage => ed.set_title_page(section, !s.title_pg),
+        PageCmd::ToggleMirror => Ok(()), // 上で済み
     }
 }
 
@@ -509,6 +519,8 @@ mod sections_ui {
         apply(&mut e, 0, PageCmd::ToggleTitlePage).unwrap();
         assert!(info(e.document(), 0).unwrap().title_pg);
         assert!(apply(&mut e, 5, PageCmd::ToggleTitlePage).is_err());
+        apply(&mut e, 0, PageCmd::ToggleMirror).unwrap();
+        assert!(info(e.document(), 0).unwrap().mirror);
         assert!(apply(&mut e, 0, PageCmd::Paper(9)).is_err());
         let i = info(e.document(), 0).unwrap();
         assert!(is_on(&i, PageCmd::Columns(2)) && !is_on(&i, PageCmd::Columns(1)));
