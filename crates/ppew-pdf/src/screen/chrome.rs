@@ -364,9 +364,12 @@ impl PdfApp {
                     plain("form-clear", "記入を消す")
                         .on_click(cx.listener(|app, _, _, cx| app.form_clear(cx))),
                 ),
-            ToolTab::Sign if !self.edit_mode().allows_edit() => {
-                bar.child(text("この PDF は編集できません", 12., theme::TEXT_MUTED))
-            }
+            ToolTab::Sign if !self.edit_mode().allows_edit() => bar
+                .child(text("この PDF は編集できません", 12., theme::TEXT_MUTED))
+                .child(
+                    plain("sig-recheck", "署名を確かめ直す")
+                        .on_click(cx.listener(|app, _, _, cx| app.sig_recheck(cx))),
+                ),
             ToolTab::Sign => bar
                 .child(
                     plain("sign-cert-start", "電子署名…")
@@ -379,6 +382,10 @@ impl PdfApp {
                 .child(
                     plain("sign-register", "署名を登録…")
                         .on_click(cx.listener(|app, _, w, cx| app.sig_open_register(w, cx))),
+                )
+                .child(
+                    plain("sig-recheck", "署名を確かめ直す")
+                        .on_click(cx.listener(|app, _, _, cx| app.sig_recheck(cx))),
                 ),
             ToolTab::Page => self.page_bar(bar, cx),
             ToolTab::Text => bar.child(

@@ -22,7 +22,7 @@ use super::{
     Applied, BUSY_TEXT, DONE_TEXT, NO_PATH_TEXT, NO_TEXT_HINT, OVERFLOW_TEXT, PICK_HINT,
     SAVE_FIRST_TEXT, UNAPPLIED_HINT, apply, done_text, hit, load, step_size,
 };
-use crate::page_list::{SIGNED_DETAIL, SIGNED_TITLE, commit};
+use crate::page_list::{SIGNED_DETAIL, commit};
 use crate::{Field, PdfApp, State, annotate_ui, page_view, view_mode};
 
 #[derive(Default)]
@@ -271,32 +271,28 @@ impl PdfApp {
                     return;
                 }
             };
-            if signed {
-                let answer = this.update_in(cx, |_, window, cx| {
-                    window.prompt(
-                        gpui::PromptLevel::Warning,
-                        SIGNED_TITLE,
-                        Some(SIGNED_DETAIL),
-                        &[
-                            gpui::PromptButton::ok("続ける"),
-                            gpui::PromptButton::cancel("キャンセル"),
-                        ],
-                        cx,
-                    )
-                });
-                let go = match answer {
-                    Ok(a) => a.await == Ok(0),
-                    Err(_) => false,
-                };
-                if !go {
+            let (path, backup) = if signed {
+                let go = crate::sign_ui::ask_signed(
+                    &this,
+                    cx,
+                    SIGNED_DETAIL,
+                    path.clone(),
+                    Arc::clone(&data),
+                    backup,
+                )
+                .await;
+                let Some(go) = go else {
                     let _ = this.update(cx, |app, cx| {
                         app.saving = false;
                         app.annot.status = None;
                         cx.notify();
                     });
                     return;
-                }
-            }
+                };
+                go
+            } else {
+                (path, backup)
+            };
             let r = cx
                 .background_executor()
                 .spawn(async move { commit(&path, &data, &bytes, backup) })

@@ -288,6 +288,7 @@ fn request(p12: &[u8]) -> SignRequest<'_> {
         location: None,
         contact: None,
         appearance_font: None,
+        ink: None,
     }
 }
 

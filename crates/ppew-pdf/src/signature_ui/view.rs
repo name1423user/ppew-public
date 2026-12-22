@@ -6,18 +6,24 @@ use gpui::{
     Context, ElementInputHandler, KeyDownEvent, MouseButton, PathPromptOptions, SharedString,
     Window, canvas, div, point, prelude::*, px,
 };
+use ppew_pdfcore::sign::SignatureStatus;
 use ppew_ui::line_input::LineInput;
 use ppew_ui::theme;
-use ppew_ui::{button, notice, side};
+use ppew_ui::{button, icon, notice, side};
 
+use super::verify::{cert_rows, status_text};
 use super::{
-    Kind, PLACED_TEXT, Placing, Register, Registered, default_dir, delete, list, place_and_write,
+    Kind, PLACED_TEXT, Pad, Placing, Register, Registered, default_dir, delete, list,
+    place_and_write,
 };
+use crate::inspector::rows;
 use crate::password_dialog::split_at_cursor;
 use crate::screen::caret;
 use crate::{Field, PdfApp, State, annotate_ui, page_geom, page_view};
 
 const REOPEN_FAILED: &str = "署名を置きましたが、開き直せませんでした。開き直してください";
+const NO_SIGNATURE: &str = "この PDF に電子署名はありません";
+const RECHECKED: &str = "署名を確かめ直しました";
 const PAD_W: f32 = 360.0;
 const PAD_H: f32 = 140.0;
 
@@ -28,7 +34,10 @@ impl PdfApp {
 
     /// 署名の画面が出ている（キーを受ける）。
     pub(crate) fn sig_open(&self) -> bool {
-        self.sigui.register.is_some() || self.sigui.menu.is_some() || self.sigui.placing.is_some()
+        self.sigui.register.is_some()
+            || self.sigui.menu.is_some()
+            || self.sigui.placing.is_some()
+            || self.sigui.cert_view.is_some()
     }
 
     /// 「登録した署名を置く」（一覧）。閲覧モード・文書なしでは開かない。
@@ -64,6 +73,7 @@ impl PdfApp {
     pub(crate) fn sig_close(&mut self, cx: &mut Context<Self>) {
         self.sigui.menu = None;
         self.sigui.register = None;
+        self.sigui.cert_view = None;
         if self.field == Field::SigName {
             self.field = Field::None;
         }
@@ -92,7 +102,7 @@ impl PdfApp {
             return true;
         }
         let Some(reg) = &mut self.sigui.register else {
-            return self.sigui.menu.is_some() || self.sigui.placing.is_some();
+            return self.sig_open();
         };
         if reg.name.is_composing() {
             return false;
@@ -359,9 +369,14 @@ impl PdfApp {
             )
     }
 
-    fn sig_pad(&self, reg: &Register, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    /// 手書きの欄。`pad` は書いた線の置き場（登録の画面か署名の設定）。
+    pub(crate) fn ink_pad(
+        &self,
+        strokes: Vec<Vec<[f32; 2]>>,
+        pad: fn(&mut PdfApp) -> Option<&mut Pad>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let cell = self.sigui.pad_bounds.clone();
-        let strokes = reg.pad.strokes().to_vec();
         let local = |app: &PdfApp, p: gpui::Point<gpui::Pixels>| -> Option<[f32; 2]> {
             let b = app.sigui.pad_bounds.get()?;
             Some([
@@ -401,9 +416,9 @@ impl PdfApp {
                 MouseButton::Left,
                 cx.listener(move |app, e: &gpui::MouseDownEvent, _, cx| {
                     if let Some(p) = local(app, e.position)
-                        && let Some(r) = &mut app.sigui.register
+                        && let Some(q) = pad(app)
                     {
-                        r.pad.begin(p);
+                        q.begin(p);
                         cx.notify();
                     }
                 }),
@@ -411,9 +426,9 @@ impl PdfApp {
             .on_mouse_move(cx.listener(move |app, e: &gpui::MouseMoveEvent, _, cx| {
                 if e.pressed_button == Some(MouseButton::Left)
                     && let Some(p) = local(app, e.position)
-                    && let Some(r) = &mut app.sigui.register
+                    && let Some(q) = pad(app)
                 {
-                    r.pad.add(p);
+                    q.add(p);
                     cx.notify();
                 }
             }))
@@ -421,18 +436,18 @@ impl PdfApp {
                 MouseButton::Left,
                 cx.listener(move |app, e: &gpui::MouseUpEvent, _, cx| {
                     if let Some(p) = local(app, e.position)
-                        && let Some(r) = &mut app.sigui.register
+                        && let Some(q) = pad(app)
                     {
-                        r.pad.end(p);
+                        q.end(p);
                         cx.notify();
                     }
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|app, _, _, cx| {
-                    if let Some(r) = &mut app.sigui.register {
-                        r.pad.end_here();
+                cx.listener(move |app, _, _, cx| {
+                    if let Some(q) = pad(app) {
+                        q.end_here();
                         cx.notify();
                     }
                 }),
@@ -454,8 +469,113 @@ impl PdfApp {
         )
     }
 
-    /// 署名の画面（登録・一覧）。
+    /// 「署名を確かめ直す」: ファイルを読み直して検証し、右の欄に出す。
+    pub(crate) fn sig_recheck(&mut self, cx: &mut Context<Self>) {
+        if self.path.is_none() {
+            return;
+        }
+        self.panels.right = true;
+        self.sigui.recheck = true;
+        self.load_signatures(cx);
+        cx.notify();
+    }
+
+    /// 検証が終わった。確かめ直したのなら、結果を知らせる。
+    pub(crate) fn sig_checked(&mut self, cx: &mut Context<Self>) {
+        self.sigui.selected = self
+            .sigui
+            .selected
+            .min(self.signatures.signed.len().saturating_sub(1));
+        if std::mem::take(&mut self.sigui.recheck) {
+            self.annot.status = Some(if self.signatures.signed.is_empty() {
+                NO_SIGNATURE
+            } else {
+                RECHECKED
+            });
+        }
+        cx.notify();
+    }
+
+    /// 右の欄の署名の一覧と、選んだ署名の説明。
+    pub(crate) fn signature_section(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let report = &self.signatures;
+        let mut list = side::section("署名");
+        for (i, e) in report.signed.iter().enumerate() {
+            let (glyph, color) = match e.status {
+                SignatureStatus::Valid => (icon::CHECK, theme::OK),
+                SignatureStatus::ValidUntrusted => (icon::WARNING, theme::WARN),
+                SignatureStatus::Modified => (icon::WARNING, theme::ERROR),
+                SignatureStatus::Unverifiable => (icon::INFO, theme::ERROR),
+            };
+            let on = i == self.sigui.selected;
+            list = list.child(
+                button::button(("sig-row", i))
+                    .flex()
+                    .items_start()
+                    .gap(px(8.0))
+                    .p(px(8.0))
+                    .rounded(px(6.0))
+                    .text_size(px(12.0))
+                    .when(on, |d| d.bg(APP.tint))
+                    .hover(|s| s.bg(theme::HOVER))
+                    .child(icon::icon(glyph, 16.0, color))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(SharedString::from(e.signer.clone()))
+                            .child(div().text_color(color).child(status_text(e.status))),
+                    )
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.sigui.selected = i;
+                        cx.notify();
+                    })),
+            );
+        }
+        list = rows(list, report.notes.clone());
+        let mut out = div()
+            .id("sig-check")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(list);
+        if let Some(e) = report.signed.get(self.sigui.selected) {
+            let mut one = side::section("選んだ署名").child(
+                div()
+                    .text_size(px(12.0))
+                    .child(SharedString::from(e.explanation())),
+            );
+            one = rows(one, e.rows());
+            if let Some(c) = &e.cert {
+                let c = c.clone();
+                one = one.child(
+                    div().flex().child(
+                        button::normal("sig-cert-view", "証明書を見る", APP)
+                            .flex_1()
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                app.sigui.cert_view = Some(c.clone());
+                                window.focus(&app.focus, cx);
+                                cx.notify();
+                            })),
+                    ),
+                );
+            }
+            out = out.child(one);
+        }
+        out
+    }
+
+    /// 署名の画面（証明書・登録・一覧）。
     pub(crate) fn sig_view(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if let Some(c) = &self.sigui.cert_view {
+            let card = rows(screen::card("証明書"), cert_rows(c)).child(
+                screen::button_row().child(
+                    button::normal("sig-cert-close", "閉じる", APP)
+                        .on_click(cx.listener(|app, _, _, cx| app.sig_close(cx))),
+                ),
+            );
+            return Some(screen::backdrop(self.modal_card(card, cx)));
+        }
         if let Some(reg) = &self.sigui.register {
             let notice = SharedString::from(reg.notice.unwrap_or_default());
             let mode_btn =
@@ -510,7 +630,11 @@ impl PdfApp {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(self.sig_pad(reg, cx))
+                    .child(self.ink_pad(
+                        reg.pad.strokes().to_vec(),
+                        |app| app.sigui.register.as_mut().map(|r| &mut r.pad),
+                        cx,
+                    ))
                     .child(
                         screen::row()
                             .child(button::normal("sig-undo", "1本戻す", APP).on_click(

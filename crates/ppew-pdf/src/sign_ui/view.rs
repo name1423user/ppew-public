@@ -7,14 +7,15 @@ use std::path::PathBuf;
 
 use gpui::{
     Context, ElementInputHandler, KeyDownEvent, MouseButton, PathPromptOptions, SharedString,
-    Window, canvas, div, prelude::*,
+    Window, canvas, div, prelude::*, px,
 };
 use ppew_ui::theme;
 use zeroize::Zeroizing;
 
-use super::{Focus, SignFlow, Stage, Target, can_start, keychain_url, sign_and_write};
+use super::{Focus, Look, SignFlow, Stage, Target, can_start, keychain_url, sign_and_write};
 use crate::password_dialog::{masked_split, split_at_cursor};
 use crate::screen::caret;
+use crate::signature_ui::{default_dir, list};
 use crate::{Field, PdfApp, State, annotate_ui, page_geom, page_view};
 
 const KEYCHAIN_USER: &str = "ppew-pdf";
@@ -40,7 +41,9 @@ impl PdfApp {
         }
         self.error = None;
         self.annot.tool = None;
-        self.sign = Some(SignFlow::new());
+        let mut flow = SignFlow::new();
+        flow.offer_ink(default_dir().map(|d| list(&d)).unwrap_or_default());
+        self.sign = Some(flow);
         self.field = Field::Sign;
         window.focus(&self.focus, cx);
         cx.notify();
@@ -359,6 +362,10 @@ impl PdfApp {
                 let (a, b) = split_at_cursor(&f.name);
                 (a.to_string(), b.to_string())
             }
+            Focus::Reason => {
+                let (a, b) = split_at_cursor(&f.reason);
+                (a.to_string(), b.to_string())
+            }
             Focus::Password => masked_split(f.cert.input()),
         });
         screen::input_frame(active)
@@ -394,6 +401,94 @@ impl PdfApp {
                 window.focus(&app.focus, cx);
                 cx.notify();
             }))
+    }
+
+    /// 見た目の選びと、選んだものの中身（手書きの欄・画像・見本）。
+    fn sign_look(&self, f: &SignFlow, cx: &mut Context<Self>) -> gpui::Div {
+        let mut chips = screen::row().child(screen::note("見た目"));
+        for (id, label, look) in [
+            ("sign-look-hand", "手書きと名前", Look::Hand),
+            ("sign-look-name", "名前だけ", Look::Name),
+            ("sign-look-image", "画像", Look::Image),
+        ] {
+            chips = chips.child(
+                screen::chip(id, label, f.look == look).on_click(cx.listener(
+                    move |app, _, _, cx| {
+                        if let Some(f) = &mut app.sign {
+                            f.set_look(look);
+                        }
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        let body = match f.look {
+            Look::Name => None,
+            Look::Image => {
+                let label = f
+                    .image
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map_or("画像なし".to_string(), |n| {
+                        n.to_string_lossy().into_owned()
+                    });
+                Some(
+                    screen::row()
+                        .child(
+                            button::normal("sign-image", "画像を選ぶ…", APP)
+                                .on_click(cx.listener(|app, _, _, cx| app.sign_pick(false, cx))),
+                        )
+                        .child(div().child(SharedString::from(label))),
+                )
+            }
+            Look::Hand => {
+                let mut saved = screen::row();
+                for (i, r) in f.saved_ink.iter().enumerate() {
+                    saved = saved.child(
+                        button::normal(("sign-ink", i), SharedString::from(r.name.clone()), APP)
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if let Some(f) = &mut app.sign {
+                                    f.use_ink(i);
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+                Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(self.ink_pad(
+                            f.pad.strokes().to_vec(),
+                            |app| app.sign.as_mut().map(|f| &mut f.pad),
+                            cx,
+                        ))
+                        .child(saved.child(
+                            button::normal("sign-ink-clear", "書き直す", APP).on_click(
+                                cx.listener(|app, _, _, cx| {
+                                    if let Some(f) = &mut app.sign {
+                                        f.pad.clear();
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        )),
+                )
+            }
+        };
+        let reason = f.reason.text().trim();
+        let preview = format!(
+            "署名の文字: 名前・日時{}",
+            if reason.is_empty() { "" } else { "・理由" }
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(chips)
+            .children(body)
+            .child(screen::note(preview))
     }
 
     /// 署名の場所を決める間の帯（ページはそのまま操作できる）。
@@ -455,13 +550,6 @@ impl PdfApp {
             )
             .into_any_element()
         };
-        let image_label = f
-            .image
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map_or("画像なし".to_string(), |n| {
-                n.to_string_lossy().into_owned()
-            });
         let keychain = f.cert.keychain();
         let mut recent = div().flex().flex_wrap().gap_1();
         for (i, p) in self.recent_certs.paths().iter().enumerate() {
@@ -499,24 +587,18 @@ impl PdfApp {
                 Focus::Name,
                 cx,
             ))
-            .child(
-                screen::row()
-                    .child(
-                        button::normal("sign-image", "画像を選ぶ…", APP)
-                            .on_click(cx.listener(|app, _, _, cx| app.sign_pick(false, cx))),
-                    )
-                    .child(div().child(SharedString::from(image_label)))
-                    .when(f.image.is_some(), |d| {
-                        d.child(button::normal("sign-image-off", "外す", APP).on_click(
-                            cx.listener(|app, _, _, cx| {
-                                if let Some(f) = &mut app.sign {
-                                    f.select_image(None);
-                                }
-                                cx.notify();
-                            }),
-                        ))
-                    }),
-            )
+            .child(screen::note(
+                "署名する理由（署名に書き込みます。空でもよい）",
+            ))
+            .child(self.sign_box(
+                "sign-reason",
+                f.reason.text().to_string(),
+                "例: 申請のため",
+                f.focus == Focus::Reason,
+                Focus::Reason,
+                cx,
+            ))
+            .child(self.sign_look(f, cx))
             .child(
                 side::toggle(
                     "sign-keychain",

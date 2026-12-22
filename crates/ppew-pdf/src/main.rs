@@ -170,7 +170,7 @@ struct PdfApp {
     /// 未署名の署名欄（クリックで置き場所にできる）。
     sign_fields: Vec<sign_ui::SigField>,
     /// 開いているファイルの署名の検証結果と署名欄の状態（署名が無ければ空。PD-M4-2c）。
-    signatures: Vec<inspector::Row>,
+    signatures: signature_ui::verify::Report,
     /// 古い検証の結果を捨てるための番号。
     signatures_gen: u64,
     /// 最近使った証明書の場所だけ（鍵・パスワードは持たない）。
@@ -255,7 +255,7 @@ impl PdfApp {
             sign: None,
             sigui: signature_ui::Ui::default(),
             sign_fields: Vec::new(),
-            signatures: Vec::new(),
+            signatures: Default::default(),
             signatures_gen: 0,
             recent_certs: sign_cert_ui::RecentCerts::default(),
             saving: false,
@@ -624,7 +624,7 @@ impl PdfApp {
         let Some(path) = self.path.clone() else {
             return;
         };
-        self.signatures = vec![inspector::Row::Note(signature_ui::verify::CHECKING.into())];
+        self.signatures = signature_ui::verify::Report::note(signature_ui::verify::CHECKING);
         self.signatures_gen += 1;
         self.sign_fields.clear();
         let generation = self.signatures_gen;
@@ -658,7 +658,7 @@ impl PdfApp {
                             )
                         }
                         Err(_) => (
-                            vec![inspector::Row::Note(signature_ui::verify::FAILED.into())],
+                            signature_ui::verify::Report::note(signature_ui::verify::FAILED),
                             None,
                             Vec::new(),
                         ),
@@ -670,7 +670,7 @@ impl PdfApp {
                     app.signatures = r;
                     app.lock = lock;
                     app.sign_fields = fields;
-                    cx.notify();
+                    app.sig_checked(cx);
                 }
             });
         })
@@ -1402,6 +1402,7 @@ impl PdfApp {
             || self.annot.pending.is_some()
             || self.sigui.register.is_some()
             || self.sigui.menu.is_some()
+            || self.sigui.cert_view.is_some()
             || self
                 .sign
                 .as_ref()
@@ -1417,18 +1418,10 @@ impl PdfApp {
         if at_root
             && let Some(f) = &mut self.sign
             && f.stage == sign_ui::Stage::Setup
+            && let Some(next) = f.focus.step(back)
         {
-            match (f.focus, back) {
-                (sign_ui::Focus::Password, false) => {
-                    f.focus = sign_ui::Focus::Name;
-                    return;
-                }
-                (sign_ui::Focus::Name, true) => {
-                    f.focus = sign_ui::Focus::Password;
-                    return;
-                }
-                _ => {}
-            }
+            f.focus = next;
+            return;
         }
         let modal = self.modal_open();
         // 欄の列の端を出る Tab は、下の焦点移動へ。
@@ -1467,7 +1460,7 @@ impl PdfApp {
             && let Some(f) = &mut self.sign
         {
             f.focus = if back {
-                sign_ui::Focus::Name
+                sign_ui::Focus::Reason
             } else {
                 sign_ui::Focus::Password
             };
@@ -2472,6 +2465,7 @@ impl EntityInputHandler for PdfApp {
                 .and_then(|r| r.name.marked_utf16()),
             Field::Sign => self.sign.as_ref().and_then(|f| match f.focus {
                 sign_ui::Focus::Name => f.name.marked_utf16(),
+                sign_ui::Focus::Reason => f.reason.marked_utf16(),
                 sign_ui::Focus::Password => f.cert.input().marked_utf16(),
             }),
             Field::Password => match &self.state {

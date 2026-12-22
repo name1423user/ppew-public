@@ -16,7 +16,7 @@ use super::{
     BROKEN_TEXT, BUSY_TEXT, LIST_MAX, NO_PATH_TEXT, PRIVACY_TEXT, Page, Progress, Range,
     SAVE_FIRST_TEXT, SIGNED_DETAIL, is_warm, layered_pages, process, summary,
 };
-use crate::page_list::{SIGNED_TITLE, commit, read_pdf};
+use crate::page_list::{commit, read_pdf};
 use crate::screen::note;
 use crate::{PdfApp, State, page_view, ui_layout, view_mode};
 
@@ -131,28 +131,24 @@ impl PdfApp {
                         return;
                     }
                 };
-                if signed {
-                    let answer = this.update_in(cx, |_, window, cx| {
-                        window.prompt(
-                            gpui::PromptLevel::Warning,
-                            SIGNED_TITLE,
-                            Some(SIGNED_DETAIL),
-                            &[
-                                gpui::PromptButton::ok("続ける"),
-                                gpui::PromptButton::cancel("キャンセル"),
-                            ],
-                            cx,
-                        )
-                    });
-                    let go = match answer {
-                        Ok(a) => a.await == Ok(0),
-                        Err(_) => false,
-                    };
-                    if !go {
+                let (path, backup) = if signed {
+                    let go = crate::sign_ui::ask_signed(
+                        &this,
+                        cx,
+                        SIGNED_DETAIL,
+                        path.clone(),
+                        Arc::clone(&original),
+                        backup,
+                    )
+                    .await;
+                    let Some(go) = go else {
                         let _ = this.update(cx, |app, cx| app.ocr_cancel(cx));
                         return;
-                    }
-                }
+                    };
+                    go
+                } else {
+                    (path, backup)
+                };
                 let targets = range.pages(current, doc.sizes.len());
                 let total = targets.len();
                 let mut found = Vec::new();

@@ -17,8 +17,8 @@ use ppew_ui::theme;
 
 use super::{
     BUSY_TEXT, DONE_TEXT, EXTRACTED_TEXT, ITEMS, Item, NO_PATH_TEXT, Op, SAVE_FIRST_TEXT,
-    SIGNED_DETAIL, SIGNED_TITLE, build_with, columns, commit, confirm_text, extract_name, read_pdf,
-    select, targets, thumbs, write_new,
+    SIGNED_DETAIL, build_with, columns, commit, confirm_text, extract_name, read_pdf, select,
+    targets, thumbs, write_new,
 };
 use crate::screen::ToolTab;
 use crate::{Field, PdfApp, State, annotate_ui, form_ui, page_view, ui_layout, viewer};
@@ -631,32 +631,28 @@ impl PdfApp {
                     return;
                 }
             };
-            if built.breaks_signature {
-                let answer = this.update_in(cx, |_, window, cx| {
-                    window.prompt(
-                        gpui::PromptLevel::Warning,
-                        SIGNED_TITLE,
-                        Some(SIGNED_DETAIL),
-                        &[
-                            gpui::PromptButton::ok("続ける"),
-                            gpui::PromptButton::cancel("キャンセル"),
-                        ],
-                        cx,
-                    )
-                });
-                let go = match answer {
-                    Ok(a) => a.await == Ok(0),
-                    Err(_) => false,
-                };
-                if !go {
+            let (path, backup) = if built.breaks_signature {
+                let go = crate::sign_ui::ask_signed(
+                    &this,
+                    cx,
+                    SIGNED_DETAIL,
+                    path.clone(),
+                    std::sync::Arc::new(data.clone()),
+                    backup,
+                )
+                .await;
+                let Some(go) = go else {
                     let _ = this.update(cx, |app, cx| {
                         app.saving = false;
                         app.annot.status = None;
                         cx.notify();
                     });
                     return;
-                }
-            }
+                };
+                go
+            } else {
+                (path, backup)
+            };
             let r = cx
                 .background_executor()
                 .spawn(async move {

@@ -5,6 +5,7 @@ use ppew_pdfcore::form::FieldInfo;
 use ppew_pdfcore::model::FieldKind;
 
 mod view;
+pub(crate) use view::rows;
 
 /// いま選んでいる物の種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

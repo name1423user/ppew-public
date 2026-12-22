@@ -36,7 +36,7 @@ fn progress_section(done: usize, all: usize) -> Div {
         )
 }
 
-fn rows<E: ParentElement>(mut p: E, rows: Vec<Row>) -> E {
+pub(crate) fn rows<E: ParentElement>(mut p: E, rows: Vec<Row>) -> E {
     for r in rows {
         p = match r {
             Row::Item(k, v) => p.child(note(format!("{k}: {v}"))),
@@ -351,14 +351,7 @@ impl PdfApp {
         if self.signatures.is_empty() {
             return panel;
         }
-        panel.child(
-            div()
-                .id("sig-check")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .child(rows(side::section("署名"), self.signatures.clone())),
-        )
+        panel.child(self.signature_section(cx))
     }
 
     fn size_stepper(&self, size: f32, cx: &mut Context<Self>) -> Div {
