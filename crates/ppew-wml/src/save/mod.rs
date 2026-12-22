@@ -3,12 +3,14 @@ use ppew_core::package::{Limits, Package, open_package_bytes};
 mod body;
 mod comments;
 mod defs;
+mod links;
 mod new;
 mod parts;
 mod raw;
 mod source;
 mod table;
 
+pub(crate) use links::{links, links_part};
 pub use new::save_new;
 pub(crate) use parts::NOTE_WITHOUT_REF;
 use ppew_ooxml::{

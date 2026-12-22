@@ -2,7 +2,10 @@
 //! あいまい検索・候補の並べ方・一覧の描画は `ppew_ui::command_palette`（D-041）。GPUI なしでテストできる。
 //! 道具バーと右の欄の操作はここに同じ名前で登録する。実行は main.rs の `run_command`。
 
+use std::path::PathBuf;
+
 use ppew_ui::line_input::LineInput;
+use ppew_ui::quick::{self, Quick};
 
 use crate::run_style_ui::{COLORS, FONTS};
 use crate::styles_ui;
@@ -20,6 +23,10 @@ pub enum Command {
     ExportPng,
     /// 前の版をのぞく（UX-01）。
     Versions,
+    /// Sheets でコピーしたセルの数字を、つないで貼り付ける（UX-03）。
+    PasteLinked,
+    /// つながった数字を元の表と比べる（UX-03）。
+    CheckLinks,
     /// 写しの書き出し（`EXPORT_ITEMS` の番号）。
     Export(usize),
     /// 箇条書き・番号（`LIST_ITEMS` の番号）。
@@ -103,6 +110,8 @@ pub enum Command {
     Style(usize),
     /// 編集中の1ページ／見開き。
     Spread,
+    /// 打った文字から作った候補（UX-04）。
+    Quick(Quick),
 }
 
 /// 数値で入れる欄（名前・言い換え）。番号は `edit_ui` の `value_field` と同じ並び。
@@ -186,6 +195,18 @@ pub fn entries() -> Vec<Entry> {
             C::Versions,
             "前の版をのぞく",
             "versions history 控え 履歴 比較 戻す",
+            "",
+        ),
+        e(
+            C::PasteLinked,
+            "表の数字をつないで貼り付ける",
+            "つないで はりつけ 貼り付け 数字 表 sheets セル リンク paste link",
+            "",
+        ),
+        e(
+            C::CheckLinks,
+            "つながった数字を確かめる",
+            "つながった 数字 古い 更新 比べる 表 sheets link update",
             "",
         ),
         e(C::Undo, "元に戻す", "undo", sc("⌘Z", "Ctrl+Z")),
@@ -457,6 +478,8 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         | C::Cut
         | C::Paste
         | C::PasteText
+        | C::PasteLinked
+        | C::CheckLinks
         | C::Para(_)
         | C::Align(_)
         | C::Effect(_)
@@ -495,6 +518,7 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         | C::Color(_)
         | C::Style(_)
         | C::Spread
+        | C::Quick(Quick::Size(_) | Quick::Color(_))
             if ctx.reader =>
         {
             Err("閲覧モードでは編集できません")
@@ -531,6 +555,46 @@ pub fn para_of(i: usize) -> Option<Para> {
     PARA_ITEMS.get(i).map(|(_, p)| *p)
 }
 
+/// 打った文字から作る候補（UX-04）。`top` は機能より先、`bottom` は後ろに並べる。
+/// `hits` は言葉が当たったページ（0 始まり）。
+pub fn quick_entries(
+    query: &str,
+    ctx: &Ctx,
+    pages: usize,
+    hits: &[usize],
+    recent: &[PathBuf],
+) -> (Vec<Entry>, Vec<Entry>) {
+    let wrap = Command::Quick;
+    let mut top: Vec<Entry> = quick::calc_entry(query, wrap).into_iter().collect();
+    if let Some(i) = quick::nth(query, &["ページ目", "ページ", "頁"], pages) {
+        let name = format!("{} ページへ移動", i + 1);
+        top.push(quick::entry(wrap(Quick::Nth(i)), name));
+    }
+    if let Some(s) = quick::size(query) {
+        // 文書の大きさは 0.5pt 刻みなので、当てる値に丸めて見せる。
+        let s = (s + 25) / 50 * 50;
+        let name = format!("文字の大きさを {} にする", f64::from(s) / 100.0);
+        top.push(quick::entry(wrap(Quick::Size(s)), name));
+    }
+    if let Some((color, rgb)) = quick::color(query) {
+        let name = format!("文字の色を{color}にする");
+        top.push(quick::entry(wrap(Quick::Color(rgb)), name));
+    }
+    // 動かない候補は出さない。
+    top.retain(|e| available(e.command, ctx).is_ok());
+    let word = quick::excerpt(query.trim());
+    let mut bottom: Vec<Entry> = hits
+        .iter()
+        .take(5)
+        .map(|&i| {
+            let name = format!("本文の「{word}」: {} ページへ", i + 1);
+            quick::entry(wrap(Quick::Nth(i)), name)
+        })
+        .collect();
+    bottom.extend(quick::recent_entries(query, recent, wrap));
+    (top, bottom)
+}
+
 /// コマンド検索を開いている間の状態。
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpenPalette {
@@ -558,6 +622,13 @@ impl OpenPalette {
 
     pub fn refresh(&mut self) {
         self.palette.update(&self.entries, self.input.text());
+    }
+
+    /// 打った文字から作った候補を足して引き直す（文書を読むのは呼ぶ側）。
+    pub fn refresh_quick(&mut self, top: Vec<Entry>, bottom: Vec<Entry>) {
+        let query = self.input.text();
+        self.palette
+            .update_quick(&mut self.entries, top, bottom, query);
     }
 
     pub fn chosen(&self) -> Option<Command> {
@@ -687,6 +758,48 @@ mod tests {
         assert!(available(Command::ReaderZoomIn, &edit).is_err());
         assert!(available(Command::ReaderZoomIn, &read).is_ok());
         assert!(available(Command::Save, &read).is_ok());
+    }
+
+    #[test]
+    fn quick_entries_offer_only_what_works() {
+        let recent = [PathBuf::from("/x/予算.docx")];
+        let edit = Ctx::default();
+        let names = |q: &str, ctx: &Ctx| -> Vec<Command> {
+            let (top, bottom) = quick_entries(q, ctx, 3, &[1], &recent);
+            top.iter().chain(&bottom).map(|e| e.command).collect()
+        };
+        let hit = Command::Quick(Quick::Nth(1));
+        // 計算（コピーするだけ）は閲覧モードでも出す。
+        let reader = Ctx {
+            reader: true,
+            ..Ctx::default()
+        };
+        assert!(matches!(
+            names("420-372.9", &reader)[0],
+            Command::Quick(Quick::Calc(_))
+        ));
+        assert_eq!(
+            names("3ページ", &edit),
+            [Command::Quick(Quick::Nth(2)), hit]
+        );
+        assert_eq!(names("4ページ", &edit), [hit]);
+        assert_eq!(
+            names("10.3pt", &edit),
+            [Command::Quick(Quick::Size(1050)), hit]
+        );
+        assert_eq!(
+            names("朱", &edit),
+            [Command::Quick(Quick::Color(0xeb6101)), hit]
+        );
+        let read = Ctx {
+            reader: true,
+            ..Ctx::default()
+        };
+        assert_eq!(names("朱", &read), [hit]);
+        assert_eq!(
+            names("予算", &read),
+            [hit, Command::Quick(Quick::Recent(0))]
+        );
     }
 
     #[test]

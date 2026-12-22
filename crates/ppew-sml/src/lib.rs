@@ -17,6 +17,7 @@ mod format;
 mod functions;
 mod guard;
 mod layout_save;
+mod linked;
 mod pivot;
 mod print;
 mod round;
@@ -58,6 +59,7 @@ pub use format::{
 };
 pub use functions::{ArgInfo, FunctionInfo, function, functions};
 pub use guard::{SmlLimits, check_formula};
+pub use linked::{current_values, open_table, source_path};
 pub use pivot::{
     AxisField, CacheField, CacheSource, CacheValue, DataField, PageField, PivotCache, PivotGrid,
     PivotLayout, PivotTable, Subtotal, pivot_grid,

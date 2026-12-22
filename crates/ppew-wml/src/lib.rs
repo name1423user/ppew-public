@@ -13,6 +13,7 @@ pub mod find_replace;
 pub mod formats;
 pub mod image_edit;
 pub mod legacy;
+pub mod linked;
 pub mod model;
 pub mod new_document;
 pub mod notes;

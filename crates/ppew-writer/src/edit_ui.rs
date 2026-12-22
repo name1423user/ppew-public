@@ -380,7 +380,7 @@ impl WriterApp {
         cx.notify();
     }
 
-    fn goto_match(&mut self, m: Match, cx: &mut Context<Self>) {
+    pub(crate) fn goto_match(&mut self, m: Match, cx: &mut Context<Self>) {
         let Some(o) = self.open.as_mut() else { return };
         o.input.click_in(m.cell, m.from);
         o.input.select(m.from, m.to);
