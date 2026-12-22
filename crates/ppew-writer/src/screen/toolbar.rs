@@ -82,7 +82,7 @@ impl WriterApp {
                 Val::One(s) => s.clone(),
                 _ => None,
             };
-            let mut list = menu_scroll("style-list", max_h);
+            let mut list = menu_scroll("style-list", max_h).track_scroll(&v.menu_list);
             for (i, (id, _)) in choices.iter().enumerate() {
                 let on = cur.as_deref() == Some(id.as_str());
                 let id = id.clone();
@@ -92,6 +92,7 @@ impl WriterApp {
                         styles_ui::label(&choices, i),
                         if on { "✓" } else { "" },
                     )
+                    .when_some(v.menu_rows.get(i), |d, h| d.track_focus(h))
                     .on_click(cx.listener(move |v, _, w, cx| {
                         let id = id.clone();
                         v.close_menu(w, cx);

@@ -247,6 +247,10 @@ struct WriterApp {
     /// 開いているプルダウンと、その焦点。
     menu: Option<Menu>,
     over: FocusHandle,
+    /// 長いプルダウン（スタイル）の行の焦点・スクロール・前の描画で焦点のあった行。
+    menu_rows: Vec<FocusHandle>,
+    menu_list: ScrollHandle,
+    menu_row_at: Option<usize>,
     /// 利用者が決めた拡大率（%）。`None` は幅に合わせる。
     zoom: Option<u32>,
     /// いま紙を描く倍率（`update_layout` が決める）。
@@ -385,6 +389,9 @@ impl WriterApp {
             side: panels.side,
             menu: None,
             over: cx.focus_handle(),
+            menu_rows: vec![],
+            menu_list: ScrollHandle::new(),
+            menu_row_at: None,
             zoom: None,
             page_scale: 1.0,
             relayout: false,
@@ -1230,6 +1237,7 @@ impl Render for WriterApp {
         self.sync_hits(window);
         self.sync_marks(window, cx);
         self.sync_dialog(window, cx);
+        self.follow_menu_focus(window);
         if std::mem::take(&mut self.focus_over) {
             window.focus(&self.over, cx);
         }

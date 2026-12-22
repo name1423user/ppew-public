@@ -748,3 +748,39 @@ fn command_search_applies_font_color_style_and_spread() {
     run(&mut a, "1ページ／見開き");
     assert!(a.read(|v| v.spread));
 }
+
+#[test]
+fn arrows_in_a_long_style_menu_scroll_to_the_focused_row() {
+    let mut a = App::new("longmenu", "あいう");
+    a.update(|v, _, cx| {
+        v.act(cx, |t| {
+            t.edit_document(|e| {
+                let base = ppew_wml::model::Style {
+                    is_paragraph: true,
+                    ..Default::default()
+                };
+                e.set_styles(
+                    (0..60)
+                        .map(|i| ppew_wml::model::Style {
+                            id: format!("S{i}"),
+                            name: format!("style {i}"),
+                            ..base.clone()
+                        })
+                        .collect(),
+                );
+                Ok(())
+            });
+        });
+    });
+    a.press("tb-style");
+    for _ in 0..50 {
+        a.keys("down");
+    }
+    let at = a.read(|v| v.menu_row_at).unwrap();
+    assert!(at >= 40, "{at}");
+    let row = a.find(&format!("st-{at}")).unwrap();
+    let list = a.read(|v| v.menu_list.bounds());
+    assert!(list.contains(&row.center()), "{row:?} {list:?}");
+    a.press(&format!("st-{at}"));
+    assert_eq!(a.para(0).style_id, Some(format!("S{at}")));
+}
