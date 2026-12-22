@@ -967,6 +967,7 @@ fn para_height(gl: &GlyphLayout) -> f32 {
 }
 
 /// 記号か番号を配置し、`fmt` の字下げを合わせる。
+#[allow(clippy::too_many_arguments)]
 fn para_label(
     fonts: &mut Fonts,
     doc: &Document,
