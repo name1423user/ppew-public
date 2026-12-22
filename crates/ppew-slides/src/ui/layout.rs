@@ -18,13 +18,25 @@ pub enum SideTab {
     Comments,
 }
 
-/// 左の一覧と右の欄の開け閉め。どちらも始めは閉じ、次に開いたときも覚えている（D-157）。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// 欄の開け閉め。スライド一覧は始めから開き、ノートと右の欄は閉じて始める（D-157）。次に開いたときも覚えている。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Panels {
     pub list: bool,
     pub side: Option<SideTab>,
+    pub notes: bool,
     /// 狭い幅で開いた（記録しない）。
     opened_narrow: bool,
+}
+
+impl Default for Panels {
+    fn default() -> Self {
+        Self {
+            list: true,
+            side: None,
+            notes: false,
+            opened_narrow: false,
+        }
+    }
 }
 
 impl Panels {
@@ -64,7 +76,8 @@ pub fn parse(text: &str) -> Panels {
     let mut p = Panels::default();
     for line in text.lines() {
         match line.trim() {
-            "list" => p.list = true,
+            "no-list" => p.list = false,
+            "notes" => p.notes = true,
             "format" => p.side = Some(SideTab::Format),
             "motion" => p.side = Some(SideTab::Motion),
             "comments" => p.side = Some(SideTab::Comments),
@@ -81,7 +94,9 @@ pub fn serialize(p: Panels) -> String {
         Some(SideTab::Comments) => "comments\n",
         None => "",
     };
-    format!("{}{side}", if p.list { "list\n" } else { "" })
+    let list = if p.list { "" } else { "no-list\n" };
+    let notes = if p.notes { "notes\n" } else { "" };
+    format!("{list}{notes}{side}")
 }
 
 pub fn load_from(dir: &Path) -> Panels {
@@ -112,17 +127,19 @@ mod tests {
     #[test]
     fn ui_layout_side_starts_closed_and_is_remembered() {
         assert_eq!(parse(""), Panels::default());
-        assert!(!Panels::default().list && Panels::default().side.is_none());
+        let d = Panels::default();
+        assert!(d.list && !d.notes && d.side.is_none());
         for side in [
             None,
             Some(SideTab::Format),
             Some(SideTab::Motion),
             Some(SideTab::Comments),
         ] {
-            for list in [true, false] {
+            for (list, notes) in [(true, false), (false, true), (true, true), (false, false)] {
                 let p = Panels {
                     list,
                     side,
+                    notes,
                     ..Panels::default()
                 };
                 assert_eq!(parse(&serialize(p)), p);

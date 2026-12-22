@@ -17,7 +17,7 @@ use ppew_core::layout::FontSystem;
 use super::clock::{clock_text, local_hm};
 use super::elapsed_text;
 use super::view::Slideshow;
-use crate::canvas::paint::{FontRegistry, PreparedSlide, paint_slide};
+use crate::canvas::paint::{FontRegistry, PreparedSlide, paint_layer};
 use crate::notes_pane::layout_page;
 
 /// ノートの紙の幅（ポイント）。欄の幅に合わせて拡大して描く（窓が広いほど大きな文字になる）。
@@ -169,7 +169,7 @@ impl Render for Presenter {
                 div().child(
                     canvas(
                         |_, _, _| (),
-                        move |b, (), window, cx| paint_slide(&page, b, 0.0, window, cx),
+                        move |b, (), window, cx| paint_layer(&page, b, 0.0, false, window, cx),
                     )
                     .w(px(side_w))
                     .h(px(h)),

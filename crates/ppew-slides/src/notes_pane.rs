@@ -9,7 +9,7 @@ use ppew_core::display_list::{DisplayList, Size};
 use ppew_core::edit::{TextPos, TextTarget};
 use ppew_core::layout::{FontSystem, TextBoxLayout, layout_slide, layout_text_box};
 use ppew_core::model::{
-    Emu, Geometry, LoadWarningKind, Presentation, Rect, Shape, ShapeKind, Slide, TextBody,
+    Color, Emu, Geometry, LoadWarningKind, Presentation, Rect, Shape, ShapeKind, Slide, TextBody,
     Transform, default_notes_body,
 };
 
@@ -26,22 +26,24 @@ pub const HINT: &str = "クリックしてノートを入力";
 /// 開いた時にノートが読めなかったスライドの欄の案内（書けない。保存側が断るため。D-098 の追記）。
 pub const UNREADABLE: &str = "このスライドのノートは開いた時に読めなかったため、編集できません（元のノートはそのまま残ります）";
 
-/// 欄の開け閉め。開いた直後は出す。
-#[derive(Debug)]
+/// 欄の開け閉め。始めは閉じている（開閉は `ui::layout::Panels` に覚える）。
+#[derive(Debug, Default)]
 pub struct NotesPane {
     open: bool,
-}
-
-impl Default for NotesPane {
-    fn default() -> Self {
-        Self { open: true }
-    }
 }
 
 impl NotesPane {
     /// 欄を出すか（閲覧モードでは出さない。AC-042）。
     pub fn shown(&self, mode: Mode) -> bool {
         self.open && mode.allows_edit()
+    }
+
+    pub fn new(open: bool) -> Self {
+        Self { open }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
     }
 
     pub fn toggle(&mut self) {
@@ -101,6 +103,9 @@ fn emu(v: f32) -> Emu {
     Emu((v * Emu::PER_POINT as f32).round() as i64)
 }
 
+/// 暗い欄に出す文字の色（`ppew_ui::theme::TEXT`）。資料の色は変えず、表示だけ置き換える。
+pub const INK: Color = Color::rgb(0xef, 0xeb, 0xe6);
+
 /// ノートを幅 `width_pt`・高さ `min_height_pt` 以上の紙に配置する。文字が収まらなければ紙を縦に伸ばす。
 pub fn layout_page(
     notes: Option<&TextBody>,
@@ -108,7 +113,13 @@ pub fn layout_page(
     min_height_pt: f32,
     fonts: &mut FontSystem,
 ) -> NotesPage {
-    let body = notes.cloned().unwrap_or_default();
+    let mut body = notes.cloned().unwrap_or_default();
+    for p in &mut body.paragraphs {
+        p.end_props.color = INK;
+        for r in &mut p.runs {
+            r.props.color = INK;
+        }
+    }
     let w = (width_pt - 2.0 * PAD_PT).max(1.0);
     let min_h = (min_height_pt - 2.0 * PAD_PT).max(1.0);
     let mut text_size = Size {
@@ -194,7 +205,8 @@ mod tests {
 
     #[test]
     fn notes_pane_hidden_in_reader_mode() {
-        let mut p = NotesPane::default();
+        assert!(!NotesPane::default().shown(Mode::Edit), "始めは閉じる");
+        let mut p = NotesPane::new(true);
         assert!(p.shown(Mode::Edit));
         assert!(!p.shown(Mode::Read));
         p.toggle();
@@ -206,7 +218,7 @@ mod tests {
     /// 閲覧モードのテスト名でも走らせる（`cargo test reader_mode`）。
     #[test]
     fn reader_mode_hides_notes_pane() {
-        assert!(!NotesPane::default().shown(Mode::Read));
+        assert!(!NotesPane::new(true).shown(Mode::Read));
     }
 
     #[test]
@@ -215,6 +227,22 @@ mod tests {
         assert!(is_empty(Some(&new_notes(&Presentation::default()))));
         assert!(is_empty(Some(&notes(&["", ""]))));
         assert!(!is_empty(Some(&notes(&["", "話す"]))));
+    }
+
+    #[test]
+    fn notes_pane_text_is_light_on_dark() {
+        let mut fonts = FontSystem::bundled_only();
+        let page = layout_page(Some(&notes(&["話す"])), 400.0, 90.0, &mut fonts);
+        let colors: Vec<Color> = page
+            .list
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::Glyphs { color, .. } => Some(*color),
+                _ => None,
+            })
+            .collect();
+        assert!(!colors.is_empty() && colors.iter().all(|c| *c == INK));
     }
 
     #[test]
@@ -321,7 +349,6 @@ mod tests {
     fn notes_pane_px_per_pt_and_show() {
         assert!((PX_PER_PT * 3.0 - 4.0).abs() < 1e-6);
         let mut p = NotesPane::default();
-        p.toggle();
         assert!(!p.shown(Mode::Edit));
         p.show();
         assert!(p.shown(Mode::Edit));

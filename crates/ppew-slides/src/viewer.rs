@@ -392,6 +392,7 @@ impl Viewer {
             autosave_task: None,
             watch_task: None,
         };
+        v.notes = ppew_slides::notes_pane::NotesPane::new(v.panels.notes);
         if let Some(path) = path {
             v.open(path, window, cx);
         }
