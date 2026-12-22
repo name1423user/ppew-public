@@ -968,7 +968,7 @@ impl WriterApp {
     }
 
     // mutants: untested — GPUI の TextSystem が要る
-    fn prepare_next_page(&mut self, cx: &mut Context<Self>) {
+    fn prepare_next_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(o) = self.open.as_mut() else { return };
         let Some(i) = o.prepared.iter().position(Option::is_none) else {
             return;
@@ -980,7 +980,8 @@ impl WriterApp {
                 cx.text_system(),
             )));
         }
-        cx.notify();
+        // render 中の cx.notify() は次の描画を予約しないので、フレームを頼む。
+        window.request_animation_frame();
     }
 
     fn start_screen(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -1768,7 +1769,7 @@ impl Render for WriterApp {
             window.focus(&self.focus, cx);
             self.need_focus = false;
         }
-        self.prepare_next_page(cx);
+        self.prepare_next_page(window, cx);
         let root = div()
             .size_full()
             .bg(rgb(BACKGROUND_HEX))
