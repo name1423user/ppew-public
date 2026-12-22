@@ -1139,6 +1139,7 @@ mod tests {
                 to: cell(8, 12),
             },
             spec: ChartSpec {
+                gridlines: true,
                 kind: ppew_core::model::ChartKind::Pie,
                 title: None,
                 legend: true,
