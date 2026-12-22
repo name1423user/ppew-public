@@ -1927,15 +1927,19 @@ impl EntityInputHandler for WriterApp {
         self.act(cx, |t| t.set_marked(text));
     }
 
-    // shortcut: 文字の位置を描画側から引けるまでは候補の窓の位置を OS 任せにする（None）。
+    // 候補の窓は本文の文字の位置に出す。shortcut: 1行の欄（検索・機能検索など）は OS 任せ。
+    // mutants: untested — GPUI の窓口（位置は caret_ui でテスト済み）
     fn bounds_for_range(
         &mut self,
-        _: Range<usize>,
+        range: Range<usize>,
         _: Bounds<Pixels>,
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        None
+        if self.line_input().is_some() {
+            return None;
+        }
+        self.ime_bounds(range.start)
     }
 
     fn character_index_for_point(

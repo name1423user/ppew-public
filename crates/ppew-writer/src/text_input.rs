@@ -543,6 +543,24 @@ impl TextInput {
             .sum()
     }
 
+    /// `utf16_at` の逆: キャレットのある段落の UTF-16 の位置 → 本文の位置。
+    pub fn pos_at_utf16(&self, n: usize) -> Pos {
+        let mut left = n;
+        let offset = self
+            .head_para_text()
+            .chars()
+            .take_while(|c| {
+                let fits = left >= c.len_utf16();
+                left = left.saturating_sub(c.len_utf16());
+                fits
+            })
+            .count();
+        Pos {
+            block: self.head.block,
+            offset,
+        }
+    }
+
     pub fn caret_utf16(&self) -> usize {
         self.utf16_at(self.head.offset)
     }

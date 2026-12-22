@@ -1,7 +1,10 @@
 //! 本文のキャレット・選択の表示とクリックでの位置決め（WR-M3-11b-2b）。位置の計算は `ppew_wml::pagination::CaretMap`。
 //! shortcut: ドラッグ中の自動スクロール・ダブルクリックの単語選択・キャレットの点滅は無い。
 
-use gpui::{Context, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window};
+use gpui::{
+    Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window, point, px,
+    size,
+};
 use ppew_core::layout::TextRect;
 
 use crate::page_view::PX_PER_PT;
@@ -55,6 +58,16 @@ impl Open {
         out
     }
 
+    /// IME の候補窓を出す位置: 段落の UTF-16 の `n` 文字目のキャレット（ページ番号と pt）。
+    pub(crate) fn ime_caret(&self, n: usize) -> Option<(usize, TextRect)> {
+        if self.shown_rev != self.input.rev {
+            return None;
+        }
+        self.view
+            .caret_map(self.input.editor().document())
+            .caret(self.input.pos_at_utf16(n))
+    }
+
     /// ページの点の位置へキャレットを置く（`extend` は選択を広げる）。置けたら true。
     pub(crate) fn click_at(&mut self, page: usize, x: f32, y: f32, extend: bool) -> bool {
         if self.shown_rev != self.input.rev {
@@ -86,6 +99,21 @@ impl WriterApp {
             .collect();
         let scale = PX_PER_PT * self.reader.scale();
         page_point(&pages, f32::from(p.x), f32::from(p.y), scale, nearest)
+    }
+
+    /// `ime_caret` を画面の座標にする。描いていないページは `None`（OS 任せ）。
+    // mutants: untested — 描いた位置（page_bounds）が要る。位置は ime_caret でテスト済み
+    pub(crate) fn ime_bounds(&self, n: usize) -> Option<Bounds<Pixels>> {
+        let (page, r) = self.open.as_ref()?.ime_caret(n)?;
+        let b = *self.page_bounds.borrow().get(page)?;
+        if b.size.width <= px(0.) {
+            return None;
+        }
+        let scale = PX_PER_PT * self.reader.scale();
+        Some(Bounds::new(
+            b.origin + point(px(r.x * scale), px(r.y * scale)),
+            size(px(1.), px(r.height * scale)),
+        ))
     }
 
     // mutants: untested — GPUI のマウスの配線（座標は page_point、位置決めは click_at でテスト済み）
@@ -159,6 +187,33 @@ mod tests {
             Some(0)
         );
         assert_eq!(page_point(&[], 0.0, 0.0, 1.0, true), None);
+    }
+
+    #[test]
+    fn ime_caret_follows_utf16_position() {
+        let mut input = TextInput::new_blank();
+        input.insert("a😀bc");
+        let mut o = Open::new(Autosave::new_document(), Notices::default(), input);
+        let x = |o: &Open, n| o.ime_caret(n).expect("キャレット").1.x;
+        // 😀 は UTF-16 で2つ。3 は絵文字の後ろ、途中の 2 は手前に寄せる。
+        assert_eq!(
+            o.input.pos_at_utf16(3),
+            Pos {
+                block: 0,
+                offset: 2
+            }
+        );
+        assert_eq!(
+            o.input.pos_at_utf16(2),
+            Pos {
+                block: 0,
+                offset: 1
+            }
+        );
+        assert_eq!(o.input.pos_at_utf16(99), o.input.head());
+        assert!(x(&o, 0) < x(&o, 1) && x(&o, 1) < x(&o, 3));
+        o.input.insert("q");
+        assert!(o.ime_caret(0).is_none());
     }
 
     #[test]
