@@ -161,12 +161,16 @@ impl Viewer {
             PanelKind::Chart(_) => out.push(self.chart_section(doc, index, cx)),
             _ => {}
         }
-        if let Some(ShapeKind::Geometry(g)) = doc
+        match doc
             .slide()
             .and_then(|s| s.shapes.get(index))
             .map(|s| &s.kind)
         {
-            out.push(self.line_section(g.line.as_ref(), cx));
+            Some(ShapeKind::Geometry(g)) => out.push(self.line_section(g.line.as_ref(), cx)),
+            Some(ShapeKind::Table(t)) => {
+                out.push(self.table_style_section(t.first_row, t.band_row, cx));
+            }
+            _ => {}
         }
         out
     }
@@ -184,6 +188,39 @@ impl Viewer {
             );
         }
         section.child(div().flex().child(pick))
+    }
+
+    fn table_style_section(
+        &self,
+        first_row: bool,
+        band_row: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let toggle = |id: &'static str, label: &str, on: bool, first: bool, band: bool| {
+            let mark = if on { "✓ " } else { "" };
+            div().flex().child(
+                button::normal(id, format!("{mark}{label}"), APP)
+                    .on_click(cx.listener(move |v, _, _, cx| v.set_table_style(first, band, cx))),
+            )
+        };
+        side::section("表の見出しと縞")
+            .child(toggle(
+                "tbl-first-row",
+                "1行目を見出しにする",
+                first_row,
+                !first_row,
+                band_row,
+            ))
+            .child(toggle(
+                "tbl-band-row",
+                "1行おきに塗る",
+                band_row,
+                first_row,
+                !band_row,
+            ))
+            .child(note(
+                "この画面と PDF の見た目は変わりません。PowerPoint では表にスタイルがあるときに反映されます",
+            ))
     }
 
     fn table_size_section(

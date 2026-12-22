@@ -192,6 +192,8 @@ fn sample_slide() -> Slide {
     rotated.rotation = 45 * 60_000;
     rotated.flip_h = true;
     let table = Table {
+        band_row: false,
+        first_row: false,
         column_widths: vec![pt(100.0), pt(100.0)],
         column_sources: vec![],
         rows: vec![

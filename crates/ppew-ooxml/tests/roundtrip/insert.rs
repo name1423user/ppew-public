@@ -128,6 +128,8 @@ fn table(rows: usize, cols: usize) -> ShapeKind {
         source: None,
     };
     ShapeKind::Table(Table {
+        band_row: false,
+        first_row: false,
         column_widths: vec![Emu(914_400); cols],
         column_sources: vec![None; cols],
         rows: (0..rows)
@@ -555,25 +557,29 @@ fn new_charts_in_exported_presentation() {
     assert_eq!(got, want);
 }
 
-/// 線種は、保存して開き直すと残り、直せて、元に戻せる。
+/// 線種・表の見出しと縞は、保存して開き直すと残り、直せて、元に戻せる。
 #[test]
-fn dash_roundtrip() {
+fn dash_and_table_style_roundtrip() {
     let (pkg, base) = open("basic.pptx");
     let mut pres = base.clone();
-    let shapes = vec![shape(201, "四角形 1", 0, geometry("rect", None, None))];
+    let shapes = vec![
+        shape(201, "四角形 1", 0, geometry("rect", None, None)),
+        shape(203, "表 3", 800_000, table(2, 2)),
+    ];
     insert_all(&mut pres, 0, shapes);
     let first = save_presentation_to_vec(&pkg, &base, &pres).unwrap();
 
     let pkg = ppew_core::package::open_package_bytes(first, &Default::default()).unwrap();
     let base = ppew_ooxml::load_presentation(&pkg).unwrap();
-    let start = base.slides[0].shapes.len() - 1;
-    let edit = |p: &Presentation, dash: Dash| {
-        let ops: Vec<Op> = (start..start + 1)
+    let start = base.slides[0].shapes.len() - 2;
+    let edit = |p: &Presentation, dash: Dash, on: bool| {
+        let ops: Vec<Op> = (start..start + 2)
             .map(|i| {
                 let mut s = p.slides[0].shapes[i].clone();
                 let at = ShapeAddr::top(0, i);
                 match &mut s.kind {
                     ShapeKind::Geometry(g) => g.line.as_mut().unwrap().dash = dash,
+                    ShapeKind::Table(t) => (t.first_row, t.band_row) = (on, on),
                     _ => unreachable!(),
                 }
                 Op::ReplaceShape {
@@ -586,7 +592,7 @@ fn dash_roundtrip() {
     };
     let mut pres = base.clone();
     let mut h = History::new();
-    h.apply_group(&mut pres, edit(&base, Dash::DashDot))
+    h.apply_group(&mut pres, edit(&base, Dash::DashDot, true))
         .unwrap();
     let edited = pres.clone();
     h.undo(&mut pres).unwrap();
@@ -597,23 +603,24 @@ fn dash_roundtrip() {
     let (_, reloaded) = save_reload(&pkg, &base, &pres);
     assert_same_model(&pres, &reloaded);
     check_with_python(
-        "dash",
+        "dash_and_table_style",
         &bytes,
         r#"
 import sys
 from pptx import Presentation
 s = {sh.shape_id: sh for sh in Presentation(sys.argv[1]).slides[0].shapes}
 assert str(s[201].line.dash_style).startswith("DASH_DOT"), s[201].line.dash_style
+assert s[203].table.first_row and s[203].table.horz_banding
 "#,
         &[],
     );
 
-    // 戻す（実線）も保存に出る
+    // 戻す（実線・なし）も保存に出る
     let pkg = ppew_core::package::open_package_bytes(bytes, &Default::default()).unwrap();
     let base = ppew_ooxml::load_presentation(&pkg).unwrap();
     let mut pres = base.clone();
     History::new()
-        .apply_group(&mut pres, edit(&base, Dash::Solid))
+        .apply_group(&mut pres, edit(&base, Dash::Solid, false))
         .unwrap();
     let (_, reloaded) = save_reload(&pkg, &base, &pres);
     assert_same_model(&pres, &reloaded);

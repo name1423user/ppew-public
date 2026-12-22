@@ -750,11 +750,7 @@ impl Writer<'_> {
                                 )
                                 .child_el(
                                     El::new("a:tbl")
-                                        .child_el(
-                                            El::new("a:tblPr")
-                                                .with("firstRow", 1)
-                                                .with("bandRow", 1),
-                                        )
+                                        .child_el(El::new("a:tblPr"))
                                         .child_el(El::new("a:tblGrid")),
                                 ),
                         ),
@@ -1063,6 +1059,18 @@ impl Writer<'_> {
         kids.extend(rows);
         if let Some(tbl) = el.path_mut(&["a:graphic", "a:graphicData", "a:tbl"]) {
             tbl.kids = kids;
+            let new = [("firstRow", n.first_row), ("bandRow", n.band_row)];
+            let old = [bt.first_row, bt.band_row];
+            for ((name, now), was) in new.into_iter().zip(old) {
+                if now != was {
+                    if tbl.child("a:tblPr").is_none() {
+                        tbl.kids.insert(0, Kid::El(El::new("a:tblPr")));
+                    }
+                    if let Some(pr) = tbl.child_mut("a:tblPr") {
+                        pr.set(name, flag(now));
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -2070,6 +2078,8 @@ mod tests {
     /// 幅 `widths` の列と `rows` 行の表。行・列・セルは元の同じ番号を指す。
     fn table(widths: &[i64], rows: usize) -> Table {
         Table {
+            band_row: false,
+            first_row: false,
             column_widths: widths.iter().map(|&w| Emu(w)).collect(),
             column_sources: (0..widths.len()).map(|i| u32::try_from(i).ok()).collect(),
             rows: (0..rows)

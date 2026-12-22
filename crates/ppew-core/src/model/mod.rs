@@ -558,6 +558,10 @@ pub struct Table {
     /// 各列の元の `a:gridCol` の番号。足した列は `None`。
     pub column_sources: Vec<Option<u32>>,
     pub rows: Vec<TableRow>,
+    /// `a:tblPr/@firstRow`（1行目を見出しにする）。
+    pub first_row: bool,
+    /// `a:tblPr/@bandRow`（1行おきに塗る）。
+    pub band_row: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

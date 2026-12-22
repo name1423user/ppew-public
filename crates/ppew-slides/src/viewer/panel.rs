@@ -149,6 +149,25 @@ impl Viewer {
         self.edit(ops, cx);
     }
 
+    /// 右の欄の表の見出し・縞。
+    pub(super) fn set_table_style(
+        &mut self,
+        first_row: bool,
+        band_row: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let PanelKind::Table(index) = ins::panel_kind(doc.slide(), &doc.selection) else {
+            return;
+        };
+        let ops = ins::table_style_op(&doc.presentation, doc.current, index, first_row, band_row)
+            .into_iter()
+            .collect();
+        self.edit(ops, cx);
+    }
+
     fn geometry_edit(
         &mut self,
         color: Option<usize>,

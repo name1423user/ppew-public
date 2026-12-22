@@ -1578,7 +1578,10 @@ impl<'a> Loader<'a> {
                     .collect(),
             })
             .collect();
+        let pr = |n: &str| tbl.child("a:tblPr").and_then(|p| p.attr_bool(n)) == Some(true);
         Table {
+            first_row: pr("firstRow"),
+            band_row: pr("bandRow"),
             column_widths,
             column_sources,
             rows,

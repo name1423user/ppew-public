@@ -6,7 +6,7 @@
 use ppew_core::edit::{self as te, CellRange, EditError, Op, ShapeAddr};
 use ppew_core::model::{
     Chart, ChartKind, Color, Dash, Direction, Emu, Fill, Line, Presentation, Shape, ShapeKind,
-    Slide, Transition, TransitionKind,
+    Slide, Table, Transition, TransitionKind,
 };
 use ppew_ooxml::ChartEditError;
 
@@ -248,6 +248,27 @@ pub fn dash_op(pres: &Presentation, slide: usize, shape: usize, dash: Dash) -> O
         if let Some(l) = &mut g.line {
             l.dash = dash;
         }
+    })
+}
+
+/// 表の「1行目を見出しにする」「1行おきに塗る」。表でない・変わらないなら `None`。
+pub fn table_style_op(
+    pres: &Presentation,
+    slide: usize,
+    shape: usize,
+    first_row: bool,
+    band_row: bool,
+) -> Option<Op> {
+    let ShapeKind::Table(t) = &pres.slides.get(slide)?.shapes.get(shape)?.kind else {
+        return None;
+    };
+    ((t.first_row, t.band_row) != (first_row, band_row)).then(|| Op::ReplaceTable {
+        shape: ShapeAddr::top(slide, shape),
+        new: Box::new(Table {
+            first_row,
+            band_row,
+            ..t.clone()
+        }),
     })
 }
 
@@ -723,8 +744,8 @@ mod tests {
     use super::*;
     use ppew_core::edit::History;
     use ppew_core::model::{
-        ChartRef, ChartSeries, Geometry, Paragraph, Rect, Run, SourceRef, Table, TableCell,
-        TableRow, TextBody, Transform,
+        ChartRef, ChartSeries, Geometry, Paragraph, Rect, Run, SourceRef, TableCell, TableRow,
+        TextBody, Transform,
     };
 
     fn shape(kind: ShapeKind) -> Shape {
@@ -763,6 +784,8 @@ mod tests {
 
     fn table(rows: usize, cols: usize) -> Table {
         Table {
+            band_row: false,
+            first_row: false,
             column_widths: vec![Emu(360_000); cols],
             column_sources: vec![None; cols],
             rows: (0..rows)
@@ -1192,10 +1215,13 @@ mod tests {
     }
 
     #[test]
-    fn dash_ops_undo() -> Result<(), EditError> {
+    fn dash_and_table_style_ops_undo() -> Result<(), EditError> {
         let mut p = Presentation {
             slides: vec![Slide {
-                shapes: vec![shape(ShapeKind::Geometry(Geometry::default()))],
+                shapes: vec![
+                    shape(ShapeKind::Geometry(Geometry::default())),
+                    shape(ShapeKind::Table(table(2, 2))),
+                ],
                 ..Slide::default()
             }],
             ..Presentation::default()
@@ -1213,6 +1239,10 @@ mod tests {
         h.apply(&mut p, op)?;
         assert!(matches!(&p.slides[0].shapes[0].kind,
             ShapeKind::Geometry(g) if g.line.as_ref().is_some_and(|l| l.dash == Dash::Dot)));
+
+        assert_eq!(table_style_op(&p, 0, 1, false, false), None);
+        let op = table_style_op(&p, 0, 1, true, false).ok_or(EditError::WrongTarget)?;
+        h.apply(&mut p, op)?;
         while h.undo(&mut p)? {}
         assert_eq!(p, base);
         Ok(())
