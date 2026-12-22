@@ -141,6 +141,7 @@ pub fn load_markdown_with_blocks(
 ) -> Result<Loaded, LoadError> {
     check_size(bytes, max)?;
     let (text, replaced) = decode_text(bytes);
+    // mutants: equivalent — 別々のビットなので `|` と `^` は同じ値
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
     let mut b = MdBuilder::default();
     for ev in Parser::new_ext(&text, opts) {

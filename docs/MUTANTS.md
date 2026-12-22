@@ -185,3 +185,4 @@
 | crates/ppew-pdfcore/src/text_edit/mod.rs | `draw_glyph_run`（`big = size > 0.1`） | untested | 大きさがちょうど 0.1 pt になる行列は作れない（0.1 Tf は丸めで 0.1 を超える） |
 | crates/ppew-pdfcore/src/text_edit/mod.rs | `draw_glyph_run`（`forward = a > 0.0`） | equivalent | a = 0 なら `b.abs() < 0.02 * a` が偽なので `>=` でも同じ |
 | crates/ppew-pdfcore/src/text_edit/edit.rs | `advance_of`（`unit.abs() < 1e-6` の `<=`） | equivalent | `\|a\| >= 1e-4` なので unit が 1e-6 近くなら 2^-66 の倍数。1e-6 の f64 はそうでないのでちょうどにならない（PD-M4-3e） |
+| crates/ppew-wml/src/formats.rs | `load_markdown_with_blocks`（`Options` の `\|`） | equivalent | 別々のビットなので `^` でも同じ値 |
