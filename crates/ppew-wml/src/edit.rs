@@ -6,7 +6,7 @@
 
 use crate::model::{
     Block, Comment, Document, Footnote, HeaderFooter, Numbering, ParaProps, Paragraph, Run,
-    Section, Style,
+    Section, Source, Style,
 };
 use crate::revisions::{
     marks_after_delete, marks_after_insert, next_revision_id, refresh_marks, split_marks,
@@ -176,6 +176,18 @@ pub(crate) fn insert_text(runs: &mut Vec<Run>, offset: usize, text: &str) {
         text: text.to_string(),
         ..Default::default()
     });
+}
+
+/// 別の段落へ移すランに、元の段落を書き添える（`Source::part` に `#段落の位置`）。保存は元のランの XML を
+/// ここから引き、なくなる段落の中身を確かめる。元の段落が分からないランは、他人の XML を引かないよう外す。
+fn mark_moved(runs: &mut [Run], from: &Source) {
+    for r in runs.iter_mut().filter(|r| !r.source.part.contains('#')) {
+        if from.part.is_empty() {
+            r.source = Source::default();
+        } else if r.source.part == from.part {
+            r.source.part = format!("{}#{}", from.part, from.index);
+        }
+    }
 }
 
 /// `SetRunStyle` の指定をランに当てる。
@@ -375,8 +387,21 @@ impl Editor {
                 let last = self.para(to.block)?;
                 let first_len = char_len(&p.runs);
                 p.runs = slice_runs(&p.runs, 0, from.offset);
-                p.runs
-                    .extend(slice_runs(&last.runs, to.offset, char_len(&last.runs)));
+                let mut tail = slice_runs(&last.runs, to.offset, char_len(&last.runs));
+                if to.block > from.block {
+                    mark_moved(&mut tail, &last.source);
+                    // 移すランが無くても、保存がなくなる段落を確かめられるように空のランを置く
+                    if tail.is_empty() && !last.source.part.is_empty() {
+                        let mut r = Run {
+                            source: last.source.clone(),
+                            ..Default::default()
+                        };
+                        r.source.index = usize::MAX;
+                        mark_moved(std::slice::from_mut(&mut r), &last.source);
+                        tail.push(r);
+                    }
+                }
+                p.runs.extend(tail);
                 if to.block > from.block {
                     p.fields.extend(last.fields.iter().cloned());
                     marks_after_delete(&mut p, from.offset, first_len);
@@ -444,6 +469,7 @@ impl Editor {
                     split_marks(&p.revisions, pos.offset, &mut next);
                 refresh_marks(&mut left);
                 refresh_marks(&mut right);
+                mark_moved(&mut right.runs, &p.source);
                 right.fields.clear();
                 right.source = Default::default();
                 Step::Body(

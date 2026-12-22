@@ -88,3 +88,74 @@ fn control_characters_do_not_reach_the_xml() {
     assert!(part_text(&out, "word/document.xml").contains(">abcd<"));
     assert!(load_docx_bytes(out).is_ok());
 }
+
+/// 段落をまたぐ削除で段落をつなぐ（WR-M5-4d-8）。
+fn join(from: usize, to: usize) -> Edit {
+    Edit::DeleteRange {
+        from: p(from),
+        to: Pos {
+            block: 1,
+            offset: to,
+        },
+    }
+}
+
+#[test]
+fn joining_paragraphs_checks_the_second_paragraph() {
+    for second in [
+        "<w:r><w:sym w:font=\"Wingdings\" w:char=\"F04A\"/><w:t>cd</w:t></w:r>",
+        "<w:r><w:t>cd</w:t></w:r><w:r><w:drawing/></w:r>",
+        "<w:permStart w:id=\"1\"/><w:r><w:t>cd</w:t></w:r>",
+    ] {
+        let body = format!("<w:p><w:r><w:t>ab</w:t></w:r></w:p><w:p>{second}</w:p>");
+        assert!(edit(&body, join(2, 0)).is_err(), "{second}");
+    }
+    // テキストの無い段落をつないでも、ブックマークは消さない
+    let body = "<w:p><w:r><w:t>ab</w:t></w:r></w:p><w:p><w:bookmarkStart w:id=\"1\" w:name=\"here\"/><w:bookmarkEnd w:id=\"1\"/></w:p>";
+    let x = edit(body, join(2, 0)).unwrap();
+    assert!(
+        x.contains("w:name=\"here\"") && x.contains("w:bookmarkEnd"),
+        "{x}"
+    );
+    let body = "<w:p><w:r><w:t>ab</w:t></w:r></w:p><w:p><w:bookmarkStart w:id=\"1\" w:name=\"here\"/><w:r><w:t>cd</w:t></w:r><w:bookmarkEnd w:id=\"1\"/></w:p>";
+    let x = edit(body, join(2, 0)).unwrap();
+    assert_eq!(x.matches("w:bookmarkStart").count(), 1, "{x}");
+    assert_eq!(x.matches("<w:p>").count(), 1, "{x}");
+}
+
+#[test]
+fn joined_runs_keep_their_own_formatting() {
+    let body = "<w:p><w:r><w:rPr><w:u w:val=\"single\"/></w:rPr><w:t>ab</w:t></w:r><w:r><w:t>x</w:t></w:r></w:p><w:p><w:r><w:t>q</w:t></w:r><w:r><w:rPr><w:strike/></w:rPr><w:t>cd</w:t></w:r></w:p>";
+    // 1つ目の2番目のランを消して、2つ目の2番目のランをつなぐ（ランの数は元と同じ）
+    let x = edit(body, join(2, 1)).unwrap();
+    assert!(
+        x.contains("<w:r><w:rPr><w:strike/></w:rPr><w:t>cd</w:t></w:r>"),
+        "{x}"
+    );
+    assert_eq!(x.matches("<w:u ").count(), 1, "{x}");
+}
+
+#[test]
+fn split_then_join_keeps_formatting_and_bookmarks_once() {
+    let body = "<w:p><w:bookmarkStart w:id=\"1\" w:name=\"here\"/><w:r><w:rPr><w:u w:val=\"single\"/></w:rPr><w:t>ab</w:t></w:r><w:bookmarkEnd w:id=\"1\"/></w:p>";
+    let pkg = open_package_bytes(mini_docx(body, &[], "", ""), &Limits::default()).unwrap();
+    for steps in [
+        vec![Edit::SplitParagraph { pos: p(1) }],
+        vec![Edit::SplitParagraph { pos: p(1) }, join(1, 0)],
+    ] {
+        let mut e = Editor::new(load_package(&pkg).unwrap());
+        for s in steps {
+            e.apply(s).unwrap();
+        }
+        let x = part_text(&save_edited(&pkg, &e).unwrap(), "word/document.xml");
+        assert_eq!(x.matches("<w:u ").count(), 2, "{x}");
+        assert_eq!(x.matches("w:bookmarkStart").count(), 1, "{x}");
+    }
+}
+
+#[test]
+fn removing_an_empty_line_after_a_link_still_saves() {
+    let body =
+        "<w:p><w:hyperlink w:anchor=\"a\"><w:r><w:t>ab</w:t></w:r></w:hyperlink></w:p><w:p/>";
+    assert!(edit(body, join(2, 0)).unwrap().contains("<w:hyperlink"));
+}
