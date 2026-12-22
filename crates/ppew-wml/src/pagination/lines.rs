@@ -9,13 +9,42 @@ use parley::{
     LineBreak, StyleProperty,
 };
 
-use crate::model::Run;
+use crate::model::{Align, Run, VertAlign};
 use ppew_core::display_list::Glyph;
 use ppew_core::model::Color;
 
+/// 上付き・下付きの字の縮小率と、ベースラインからのずれ（元の大きさに対する比、下が正）。
+/// shortcut: フォントの OS/2 の値は読まず固定。上付き・下付きだけの行は行の高さも縮む。
+const VERT_SCALE: f32 = 0.65;
+const SUPER_RISE: f32 = -0.35;
+const SUB_RISE: f32 = 0.14;
+
 /// ランの大きさ（半ポイント）。無ければ段落の大きさ。
-fn run_size(r: &Run, default_pt: f32) -> f32 {
+fn base_size(r: &Run, default_pt: f32) -> f32 {
     r.size.map_or(default_pt, |h| h as f32 / 2.0)
+}
+
+/// 描く大きさ（上付き・下付きは縮める）。
+fn run_size(r: &Run, default_pt: f32) -> f32 {
+    base_size(r, default_pt) * r.vert_align.map_or(1.0, |_| VERT_SCALE)
+}
+
+fn rise(r: &Run, default_pt: f32) -> f32 {
+    base_size(r, default_pt)
+        * match r.vert_align {
+            Some(VertAlign::Superscript) => SUPER_RISE,
+            Some(VertAlign::Subscript) => SUB_RISE,
+            None => 0.0,
+        }
+}
+
+/// バイト位置の文字を持つラン。
+fn run_at(runs: &[Run], byte: usize) -> Option<&Run> {
+    let mut at = 0;
+    runs.iter().find(|r| {
+        at += r.text.len();
+        byte < at
+    })
 }
 
 /// `RRGGBB`（`auto` や不正は `None`）。
@@ -95,6 +124,8 @@ pub struct ParaFormat {
     pub keep_lines: bool,
     /// ウィドウとオーファンの制御（Word の既定は有効）。
     pub widow_control: bool,
+    /// 揃え（グリフの位置だけを変える。行の分け方は同じ）。
+    pub align: Align,
 }
 
 impl Default for ParaFormat {
@@ -110,6 +141,7 @@ impl Default for ParaFormat {
             keep_next: false,
             keep_lines: false,
             widow_control: true,
+            align: Align::Left,
         }
     }
 }
@@ -210,7 +242,7 @@ fn layout(
         if let Some(f) = &r.font {
             fonts.subst.resolve_family(f);
         }
-        if r.size.is_some() {
+        if r.size.is_some() || r.vert_align.is_some() {
             b.push(StyleProperty::FontSize(run_size(r, size_pt)), at..end);
         }
         if r.bold {
@@ -223,9 +255,8 @@ fn layout(
     }
     let mut layout = b.build(&text);
     layout.set_text_indent(fmt.first_line, IndentOptions::default());
-    layout.break_all_lines(Some(
-        (width_pt - fmt.indent_left - fmt.indent_right).max(1.0),
-    ));
+    let avail = (width_pt - fmt.indent_left - fmt.indent_right).max(1.0);
+    layout.break_all_lines(Some(avail));
     let mut out = ParaLines {
         fmt: fmt.clone(),
         heights: vec![],
@@ -246,10 +277,79 @@ fn layout(
         }
         out.ranges.push(r);
         if want_glyphs {
-            glyph_lines.push(line_glyphs(&line, &text, runs, size_pt));
+            let mut lg = line_glyphs(&line, &text, runs, size_pt);
+            let line_text = &text[out.ranges[i].clone()];
+            let last = i + 1 == layout.len() || line_text.ends_with(['\n', '\u{c}']);
+            let indent = if i == 0 { fmt.first_line } else { 0.0 };
+            align_line(&mut lg, fmt.align, avail, indent, last);
+            glyph_lines.push(lg);
         }
     }
     (out, glyph_lines)
+}
+
+/// 中身の無い行で、文字（キャレット）の始まる位置。
+pub(crate) fn empty_line_x(align: Align, avail: f32, indent: f32) -> f32 {
+    indent + shift(align, (avail - indent).max(0.0))
+}
+
+/// 余り `free` のうち、行全体を右へ送る量。
+fn shift(align: Align, free: f32) -> f32 {
+    match align {
+        Align::Center | Align::Distribute => free / 2.0,
+        Align::Right => free,
+        Align::Left | Align::Justify => 0.0,
+    }
+}
+
+/// 揃え。parley の両端揃えは空白しか広げないので自前で配置する（行末の半角空白・改行は数えない）。
+/// 両端揃えは段落の最後の行を除き、空白の後ろと和文の字間を広げる。均等は全部の行の全部の字間を広げる。
+/// shortcut: 左から右だけ。タブより前も広げる。
+fn align_line(line: &mut LineGlyphs, align: Align, avail: f32, indent: f32, last: bool) {
+    if align == Align::Left || (align == Align::Justify && last) {
+        return;
+    }
+    // （文字, 右端）をグリフの順に。
+    let chars: Vec<(char, f32)> = line
+        .runs
+        .iter()
+        .flat_map(|r| {
+            r.glyphs.iter().map(|g| {
+                let c = r.text.get(g.text_range.start..);
+                let c = c.and_then(|t| t.chars().next()).unwrap_or(' ');
+                (c, g.x + g.advance)
+            })
+        })
+        .collect();
+    let used = chars.iter().rposition(|c| !c.0.is_ascii_whitespace());
+    let free = (avail - used.map_or(indent, |i| chars[i].1)).max(0.0);
+    // 後ろを広げるグリフ。
+    let gaps: Vec<bool> = (0..chars.len())
+        .map(|i| {
+            used.is_some_and(|u| i < u)
+                && match align {
+                    Align::Distribute => true,
+                    Align::Justify => {
+                        chars[i].0 == ' ' || !chars[i].0.is_ascii() || !chars[i + 1].0.is_ascii()
+                    }
+                    _ => false,
+                }
+        })
+        .collect();
+    let n = gaps.iter().filter(|g| **g).count();
+    let (mut dx, each) = if n == 0 {
+        (shift(align, free), 0.0)
+    } else {
+        (0.0, free / n as f32)
+    };
+    let glyphs = line.runs.iter_mut().flat_map(|r| &mut r.glyphs);
+    for (g, gap) in glyphs.zip(gaps) {
+        g.x += dx;
+        if gap {
+            g.advance += each;
+            dx += each;
+        }
+    }
 }
 
 fn line_glyphs(line: &parley::Line<'_, ()>, text: &str, runs: &[Run], size_pt: f32) -> LineGlyphs {
@@ -276,20 +376,13 @@ fn line_glyphs(line: &parley::Line<'_, ()>, text: &str, runs: &[Run], size_pt: f
             out_g.push(Glyph {
                 id: g.id,
                 x: g.x,
-                y: g.y - m.baseline,
+                y: g.y - m.baseline + run_at(runs, r.start).map_or(0.0, |s| rise(s, size_pt)),
                 advance: g.advance,
                 text_range: r.start - range.start..r.end - range.start,
             });
         }
         // 太字・斜体は元のラン（バイト位置）から調べる。
-        let mut at = 0;
-        let mut src = None;
-        for r in runs {
-            if (at..at + r.text.len()).contains(&range.start) {
-                src = Some(r);
-            }
-            at += r.text.len();
-        }
+        let src = run_at(runs, range.start);
         out.runs.push(GlyphRun {
             text: text.get(range).unwrap_or_default().to_string(),
             size: src.map_or(size_pt, |r| run_size(r, size_pt)),

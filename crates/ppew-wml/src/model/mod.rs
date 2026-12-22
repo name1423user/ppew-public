@@ -243,6 +243,7 @@ impl Paragraph {
             keep_next: p.keep_next.unwrap_or(false),
             keep_lines: p.keep_lines.unwrap_or(false),
             widow_control: p.widow_control.unwrap_or(d.widow_control),
+            align: p.align.unwrap_or_default(),
         }
     }
 }

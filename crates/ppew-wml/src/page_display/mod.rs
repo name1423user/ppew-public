@@ -561,6 +561,7 @@ fn push_marks(
 }
 
 /// `key` が同じ値を返す字の連続を1本の線にする。`style` は（ベースラインからの高さ, 色）。
+/// 上付き・下付きのずれ（グリフの y）も線に足し、ずれが変わる所で線を分ける。
 /// shortcut: ラン先頭の位置は「行の先頭から、前のランの長さの合計」で決める（結合・合字で字数がずれると線がずれる）。縦書き・脚注・ヘッダーは線なし。
 fn push_spans<K: PartialEq + Copy>(
     out: &mut Vec<DisplayItem>,
@@ -572,11 +573,11 @@ fn push_spans<K: PartialEq + Copy>(
 ) {
     let mut at = line_start;
     for r in &line.runs {
-        let mut cur: Option<(K, f32, f32)> = None;
-        let mut flush = |c: &mut Option<(K, f32, f32)>| {
-            if let Some((k, x0, x1)) = c.take() {
+        let mut cur: Option<(K, f32, f32, f32)> = None;
+        let mut flush = |c: &mut Option<(K, f32, f32, f32)>| {
+            if let Some((k, x0, x1, rise)) = c.take() {
                 let (dy, color) = style(k, r);
-                let y = top + line.baseline + dy;
+                let y = top + line.baseline + rise + dy;
                 out.push(DisplayItem::Stroke {
                     path: Path(vec![
                         PathEl::MoveTo(Point { x: x + x0, y }),
@@ -591,10 +592,10 @@ fn push_spans<K: PartialEq + Copy>(
             let k = key(at + g.text_range.start);
             let (g0, g1) = (g.x, g.x + g.advance);
             match (&mut cur, k) {
-                (Some((ck, _, e)), Some(k)) if *ck == k => *e = g1,
+                (Some((ck, _, e, rise)), Some(k)) if *ck == k && *rise == g.y => *e = g1,
                 _ => {
                     flush(&mut cur);
-                    cur = k.map(|k| (k, g0, g1));
+                    cur = k.map(|k| (k, g0, g1, g.y));
                 }
             }
         }

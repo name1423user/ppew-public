@@ -1,4 +1,5 @@
 //! ページ割りの数値固定テスト（行の高さを直接与える。仮の期待値で Word との一致ではない）。
+mod align;
 mod caret;
 
 use ppew_core::display_list::DisplayItem;
