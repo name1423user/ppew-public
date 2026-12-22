@@ -1,4 +1,5 @@
 //! 本文のキャレット・選択の表示とクリックでの位置決め（WR-M3-11b-2b）。位置の計算は `ppew_wml::pagination::CaretMap`。
+//! キャレットが画面の外へ出たら `follow` でスクロールする。
 //! shortcut: ドラッグ中の自動スクロール・ダブルクリックの単語選択・キャレットの点滅は無い。
 
 use gpui::{
@@ -26,6 +27,23 @@ pub fn page_point(
         .map(|(i, r)| (i, away(x, r[0], r[2]) + away(y, r[1], r[3]), r))
         .min_by(|a, b| a.1.total_cmp(&b.1))?;
     (nearest || d == 0.0).then(|| (i, (x - r[0]) / scale, (y - r[1]) / scale))
+}
+
+/// 追従するときに端との間に残す幅（px）。
+const FOLLOW_MARGIN: f32 = 24.0;
+
+/// 1軸の追従: キャレット `[at, at+len]` を表示域 `[from, from+size]` に入れるためにスクロール位置へ足す量
+/// （下・右へ送るときは負。GPUI の offset と同じ向き）。
+pub fn follow(from: f32, size: f32, at: f32, len: f32) -> f32 {
+    let (lo, hi) = (from + FOLLOW_MARGIN, from + size - FOLLOW_MARGIN);
+    if at < lo {
+        lo - at
+    } else if at + len > hi {
+        // 表示域より大きいときは始まりを合わせる。
+        (hi - at - len).max(lo - at)
+    } else {
+        0.0
+    }
 }
 
 /// 1ページに重ねる印（単位 pt）。
@@ -56,6 +74,16 @@ impl Open {
             m.caret = Some(r);
         }
         out
+    }
+
+    /// キャレット（選択中は動いている端）のページ番号と pt。組み直し前・表の中などは `None`。
+    pub(crate) fn head_caret(&self) -> Option<(usize, TextRect)> {
+        if self.shown_rev != self.input.rev {
+            return None;
+        }
+        self.view
+            .caret_map(self.input.editor().document())
+            .caret(self.input.head())
     }
 
     /// IME の候補窓を出す位置: 段落の UTF-16 の `n` 文字目のキャレット（ページ番号と pt）。
@@ -114,6 +142,44 @@ impl WriterApp {
             b.origin + point(px(r.x * scale), px(r.y * scale)),
             size(px(1.), px(r.height * scale)),
         ))
+    }
+
+    /// キャレットが画面の外ならスクロールする。位置は前の描画の `page_bounds` を使うので、
+    /// まだ描いていないページは次の描画でやり直す。
+    // mutants: untested — 描いた位置が要る。量は follow でテスト済み
+    pub(crate) fn follow_caret(&mut self, cx: &mut Context<Self>) {
+        if !self.follow {
+            return;
+        }
+        let Some((page, r)) = self.open.as_ref().and_then(Open::head_caret) else {
+            self.follow = false;
+            return;
+        };
+        let painted = self.page_bounds.borrow().get(page).copied();
+        let Some(b) = painted.filter(|b| b.size.width > px(0.)) else {
+            cx.notify();
+            return;
+        };
+        self.follow = false;
+        let scale = PX_PER_PT * self.reader.scale();
+        let view = self.scroll.bounds();
+        let dx = follow(
+            f32::from(view.origin.x),
+            f32::from(view.size.width),
+            f32::from(b.origin.x) + r.x * scale,
+            1.0,
+        );
+        let dy = follow(
+            f32::from(view.origin.y),
+            f32::from(view.size.height),
+            f32::from(b.origin.y) + r.y * scale,
+            r.height * scale,
+        );
+        if dx != 0.0 || dy != 0.0 {
+            self.scroll
+                .set_offset(self.scroll.offset() + point(px(dx), px(dy)));
+            cx.notify();
+        }
     }
 
     // mutants: untested — GPUI のマウスの配線（座標は page_point、位置決めは click_at でテスト済み）
@@ -187,6 +253,36 @@ mod tests {
             Some(0)
         );
         assert_eq!(page_point(&[], 0.0, 0.0, 1.0, true), None);
+    }
+
+    #[test]
+    fn follow_scrolls_only_when_outside() {
+        assert_eq!(follow(100.0, 500.0, 300.0, 20.0), 0.0);
+        // 上に出たら下げ、下に出たら上げる。
+        assert_eq!(follow(100.0, 500.0, 50.0, 20.0), 74.0);
+        assert_eq!(follow(100.0, 500.0, 700.0, 20.0), -144.0);
+        // 表示域より大きいときは始まりを合わせる。
+        assert_eq!(follow(0.0, 100.0, 200.0, 300.0), -176.0);
+    }
+
+    #[test]
+    fn head_caret_is_given_even_with_selection() {
+        let mut input = TextInput::new_blank();
+        input.insert("abc");
+        let mut o = Open::new(Autosave::new_document(), Notices::default(), input);
+        o.input.select(
+            Pos {
+                block: 0,
+                offset: 0,
+            },
+            Pos {
+                block: 0,
+                offset: 2,
+            },
+        );
+        assert!(o.head_caret().is_some());
+        o.input.insert("q");
+        assert!(o.head_caret().is_none());
     }
 
     #[test]

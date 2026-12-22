@@ -160,6 +160,8 @@ struct WriterApp {
     /// 描いたページの画面上の位置（クリックの位置決め）と、ドラッグで選択中か。
     page_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     dragging: bool,
+    /// 次の描画でキャレットまでスクロールする。
+    follow: bool,
     /// 閲覧モード（WR-M3-10）。
     reader: ReaderMode,
     /// コマンド検索（⌘K）。開いている間だけ。
@@ -222,6 +224,7 @@ impl WriterApp {
             pending_open: None,
             page_bounds: Rc::default(),
             dragging: false,
+            follow: false,
             reader: ReaderMode::default(),
             palette: None,
             find: None,
@@ -625,7 +628,11 @@ impl WriterApp {
             return;
         }
         if let Some(o) = self.open.as_mut() {
+            let before = (o.input.head(), o.input.rev);
             f(&mut o.input);
+            // 選択への書式の適用（rev だけ変わる）ではスクロールしない。
+            self.follow |=
+                o.input.head() != before.0 || (o.input.rev != before.1 && !o.input.has_selection());
             o.save.edited(o.input.rev, Instant::now());
             o.refresh(self.rev_view);
             cx.notify();
@@ -945,6 +952,8 @@ impl WriterApp {
             Command::Table(i) => self.run_table(i, cx),
             Command::Image(i) => self.run_image(i, cx),
             Command::Page(i) => self.run_page(i, cx),
+            Command::Field(i) => self.run_field(i, cx),
+            Command::StyleDef(i) => self.redefine_style(i, cx),
             _ => {
                 self.run_review_command(c, cx);
             }
@@ -1376,6 +1385,16 @@ impl WriterApp {
                     let choices = styles_ui::choices(doc);
                     let cur = styles_ui::current(doc, a.block);
                     col = col.child(panel::heading("スタイル"));
+                    let mut defs = panel::row();
+                    for (i, label) in ["太字", "斜体", "大", "小", "段落を反映"]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        defs = defs.child(
+                            panel::button(("style-def", i), label)
+                                .on_click(cx.listener(move |v, _, _, cx| v.redefine_style(i, cx))),
+                        );
+                    }
                     for (i, (id, _)) in choices.iter().enumerate() {
                         let id = id.clone();
                         let on = cur.as_deref() == Some(id.as_str());
@@ -1392,6 +1411,11 @@ impl WriterApp {
                             }));
                         col = col.child(if on { item.bg(theme::ACCENT) } else { item });
                     }
+                    col = col
+                        .child(panel::hint(
+                            "いまのスタイルの定義を変える（同じスタイルの段落すべてに反映。元に戻せません）",
+                        ))
+                        .child(defs);
                 }
                 inspector::Section::List => {
                     col = col
@@ -1767,6 +1791,7 @@ impl Render for WriterApp {
             self.need_focus = false;
         }
         self.prepare_next_page(cx);
+        self.follow_caret(cx);
         let root = div()
             .size_full()
             .bg(rgb(BACKGROUND_HEX))

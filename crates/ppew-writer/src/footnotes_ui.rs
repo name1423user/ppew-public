@@ -57,6 +57,15 @@ pub fn insert(ed: &mut Editor, pos: Pos, endnote: bool, text: &str) -> Result<i3
     ed.add_note(pos, endnote, &t)
 }
 
+/// 参照を `to`（キャレット）へ移して順番を入れ替える。
+/// shortcut: `move_note_ref` は同じ段落の中だけ。段落をまたぐ移動は ppew-wml の対応を待つ。
+pub fn move_to(ed: &mut Editor, id: i32, endnote: bool, to: Pos) -> Result<(), String> {
+    ed.move_note_ref(id, endnote, to).map_err(|e| match e {
+        EditError::OutOfRange => "脚注は、参照と同じ段落の中でだけ移動できます".to_string(),
+        e => e.to_string(),
+    })
+}
+
 #[cfg(test)]
 #[allow(clippy::module_inception)]
 mod footnotes_ui {
@@ -74,6 +83,22 @@ mod footnotes_ui {
             })],
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn move_swaps_the_numbers_within_a_paragraph() {
+        let mut e = ed();
+        let at = |offset| Pos { block: 0, offset };
+        insert(&mut e, at(1), false, "a").unwrap();
+        let b = insert(&mut e, at(4), false, "b").unwrap();
+        move_to(&mut e, b, false, at(0)).unwrap();
+        let t: Vec<_> = items(e.document()).into_iter().map(|i| i.text).collect();
+        assert_eq!(t, ["b", "a"]);
+        let other = Pos {
+            block: 9,
+            offset: 0,
+        };
+        assert!(move_to(&mut e, b, false, other).is_err());
     }
 
     #[test]
