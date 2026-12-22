@@ -373,7 +373,7 @@ impl PdfApp {
                     .flex_none()
                     .on_click(cx.listener(move |app, _, w, cx| {
                         if let State::Ready(v) = &app.state {
-                            let current = v.current;
+                            let current = app.pages.selected.first().copied().unwrap_or(v.current);
                             app.page_pick(item, current, w, cx);
                         }
                     })),
@@ -410,6 +410,7 @@ impl PdfApp {
                 // ページの操作は一覧を見ながら行う。
                 self.tab = LeftTab::Pages;
                 self.panels.left = true;
+                self.panels.right = true;
             }
             _ => {}
         }

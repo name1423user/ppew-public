@@ -12,8 +12,8 @@ use gpui::{
 use ppew_ui::theme;
 
 use super::{
-    Built, Dialog, Job, Kind, MERGED_TEXT, SIGNED_DETAIL, SPLIT_TEXT, SplitBy, move_file, run,
-    write_all, write_merged,
+    Built, Dialog, Job, Kind, MERGED_TEXT, SIGNED_DETAIL, SPLIT_TEXT, SplitBy, move_file,
+    page_count, run, write_all, write_merged,
 };
 use crate::page_list::{BUSY_TEXT, SAVE_FIRST_TEXT, SIGNED_TITLE};
 use crate::password_dialog::split_at_cursor;
@@ -49,7 +49,7 @@ impl PdfApp {
         } else {
             self.error = None;
             self.annot.tool = None;
-            self.pages = Default::default();
+            self.pages.clear_selection();
             self.field = if dialog.has_input() {
                 Field::Merge
             } else {
@@ -57,6 +57,7 @@ impl PdfApp {
             };
             self.merge = Some(dialog);
             window.focus(&self.focus, cx);
+            self.merge_count(cx);
         }
         cx.notify();
     }
@@ -115,6 +116,61 @@ impl PdfApp {
         cx.notify();
     }
 
+    /// まだ数えていないファイルのページ数を裏で数える。
+    fn merge_count(&mut self, cx: &mut Context<Self>) {
+        let Some(paths) = self.merge.as_ref().map(Dialog::uncounted) else {
+            return;
+        };
+        if paths.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            for path in paths {
+                let p = path.clone();
+                let n = cx
+                    .background_executor()
+                    .spawn(async move { page_count(&p) })
+                    .await;
+                let alive = this.update(cx, |app, cx| {
+                    let d = app.merge.as_mut()?;
+                    d.counts.insert(path, n);
+                    cx.notify();
+                    Some(())
+                });
+                if !matches!(alive, Ok(Some(()))) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// 保存先のフォルダを OS の画面で選ぶ（ファイル名も欄に入る）。
+    fn merge_browse(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = self.merge.as_ref().filter(|d| !d.busy) else {
+            return;
+        };
+        let dir = d.folder().unwrap_or_default();
+        let rx = cx.prompt_for_new_path(&dir, Some(d.input.text()));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(dest))) = rx.await {
+                let _ = this.update(cx, |app, cx| {
+                    let Some(d) = app.merge.as_mut().filter(|d| !d.busy) else {
+                        return;
+                    };
+                    d.dir = dest.parent().map(PathBuf::from);
+                    if let Some(n) = dest.file_name() {
+                        d.input = Default::default();
+                        d.input.replace(None, &n.to_string_lossy());
+                    }
+                    d.error = None;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn merge_add(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -129,20 +185,28 @@ impl PdfApp {
                         if let Kind::Merge { files, .. } = k {
                             files.extend(more);
                         }
-                    })
+                    });
+                    app.merge_count(cx);
                 });
             }
         })
         .detach();
     }
 
-    /// 裏で組み直し → 署名があれば確認 → 保存先を選ぶ → 書き込み。
+    /// 裏で組み直し → 署名があれば確認 → 保存先（分割はフォルダを選ぶ）→ 書き込み。
     fn merge_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = self.merge.as_mut().filter(|d| !d.busy) else {
             return;
         };
-        let job = match d.job() {
-            Ok(j) => j,
+        // 結合の保存先は欄から。組み直す前に確かめる。
+        let checked = d.job().and_then(|j| {
+            let dest = matches!(j, Job::Merge { .. })
+                .then(|| d.destination())
+                .transpose()?;
+            Ok((j, dest))
+        });
+        let (job, dest) = match checked {
+            Ok(x) => x,
             Err(t) => {
                 d.error = Some(t);
                 cx.notify();
@@ -151,13 +215,7 @@ impl PdfApp {
         };
         d.busy = true;
         d.error = None;
-        let merging = matches!(job, Job::Merge { .. });
-        let dir = match &job {
-            Job::Merge { files, .. } => files.first().and_then(|p| p.parent()),
-            Job::Ranges(p, _) | Job::Every(p, _) | Job::Bookmarks(p, _) => p.parent(),
-        }
-        .map(PathBuf::from)
-        .unwrap_or_default();
+        let merging = dest.is_some();
         cx.spawn_in(window, async move |this, cx| {
             let r = cx
                 .background_executor()
@@ -195,28 +253,32 @@ impl PdfApp {
                     return;
                 }
             }
-            // 結合は保存するファイル、分割は保存するフォルダを選ぶ。
-            let Ok(dest) = this.update(cx, |_, cx| {
-                if merging {
-                    let rx = cx.prompt_for_new_path(&dir, Some("結合.pdf"));
-                    cx.background_executor()
-                        .spawn(async move { rx.await.ok()?.ok()? })
-                } else {
-                    let rx = cx.prompt_for_paths(PathPromptOptions {
-                        files: false,
-                        directories: true,
-                        multiple: false,
-                        prompt: Some("このフォルダに保存".into()),
-                    });
-                    cx.background_executor()
-                        .spawn(async move { rx.await.ok()?.ok()??.pop() })
+            // 分割は保存するフォルダを選ぶ。
+            let dest = match dest {
+                Some(d) => d,
+                None => {
+                    let Ok(rx) = this.update(cx, |_, cx| {
+                        cx.prompt_for_paths(PathPromptOptions {
+                            files: false,
+                            directories: true,
+                            multiple: false,
+                            prompt: Some("このフォルダに保存".into()),
+                        })
+                    }) else {
+                        return;
+                    };
+                    let Some(d) = rx
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .flatten()
+                        .and_then(|mut v| v.pop())
+                    else {
+                        let _ = this.update(cx, |app, cx| app.merge_stop(None, cx));
+                        return;
+                    };
+                    d
                 }
-            }) else {
-                return;
-            };
-            let Some(dest) = dest.await else {
-                let _ = this.update(cx, |app, cx| app.merge_stop(None, cx));
-                return;
             };
             let target = dest.clone();
             let r = cx
@@ -320,13 +382,20 @@ impl PdfApp {
                     let name = p
                         .file_name()
                         .map_or(String::new(), |n| n.to_string_lossy().into_owned());
-                    let mut row = screen::row().child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .child(SharedString::from(format!("{}. {name}", i + 1))),
-                    );
+                    let pages = match d.counts.get(p) {
+                        None => "数えています…".to_string(),
+                        Some(None) => "読めません".to_string(),
+                        Some(Some(n)) => format!("{n}ページ"),
+                    };
+                    let mut row = screen::row()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(SharedString::from(format!("{}. {name}", i + 1))),
+                        )
+                        .child(screen::note(pages));
                     for (key, label, down) in [("merge-up", "↑", false), ("merge-down", "↓", true)]
                     {
                         row = row.child(button::normal((key, i), label, APP).on_click(
@@ -389,6 +458,20 @@ impl PdfApp {
                                     },
                                 )),
                             ),
+                    )
+                    .child(screen::note("保存先"))
+                    .child(self.merge_input("ファイル名", cx))
+                    .child(
+                        screen::row()
+                            .child(div().flex_1().min_w_0().child(
+                                screen::note(d.folder().map_or_else(String::new, |p| {
+                                    p.to_string_lossy().into_owned()
+                                })),
+                            ))
+                            .child(
+                                button::normal("merge-browse", "フォルダを選ぶ…", APP)
+                                    .on_click(cx.listener(|app, _, _, cx| app.merge_browse(cx))),
+                            ),
                     );
             }
             Kind::Split { by, deep, .. } => {
@@ -432,7 +515,14 @@ impl PdfApp {
                 };
             }
         }
-        let run_label = if d.busy { "実行中…" } else { "実行" };
+        let run_label = match (&d.kind, d.busy) {
+            (_, true) => "実行中…".to_string(),
+            (Kind::Merge { .. }, false) => d.total_pages().map_or_else(
+                || "結合する".to_string(),
+                |n| format!("結合する（{n}ページ）"),
+            ),
+            (Kind::Split { .. }, false) => "実行".to_string(),
+        };
         card = card
             .child(screen::error_line(d.error.unwrap_or_default()))
             .child(

@@ -118,3 +118,44 @@ fn window_buttons_say_why_nothing_happened() {
     win.press("page-op-3");
     assert_eq!(win.read(|v| v.annot.status), Some("最後のページです"));
 }
+
+#[test]
+fn window_page_grid_selects_and_rotates() {
+    let (mut win, dir) = opened("grid");
+    win.press("tab-page");
+    assert!(win.shown("page-card-0") && win.shown("page-row-0"));
+    win.press("page-card-0");
+    assert!(win.shown("sel-right") && win.shown("sel-delete"));
+    assert!(win.read(|v| v.pages.selected.contains(&0)));
+    win.press("sel-right");
+    assert_eq!(win.read(|v| v.error), None);
+    assert!(win.read(|v| v.pages.selected.contains(&0) && !v.saving));
+    assert_ne!(
+        std::fs::read(dir.join("a.pdf")).unwrap(),
+        crate::page_view::tests::tiny_pdf()
+    );
+    win.press("tab-annot");
+    assert!(!win.shown("page-card-0"));
+}
+
+#[test]
+fn window_merge_shows_the_page_total_and_saves_to_the_field() {
+    let (mut win, dir) = opened("merge");
+    let path = dir.join("a.pdf");
+    win.update(|v, w, cx| v.merge_open(w, cx));
+    win.update(|v, _, cx| {
+        if let Some(d) = &mut v.merge
+            && let crate::merge_dialog::Kind::Merge { files, .. } = &mut d.kind
+        {
+            files.push(path.clone());
+        }
+        cx.notify();
+    });
+    assert_eq!(
+        win.read(|v| v.merge.as_ref().and_then(|d| d.total_pages())),
+        Some(2)
+    );
+    win.press("merge-run");
+    assert!(win.read(|v| v.merge.is_none()), "保存して閉じる");
+    assert!(dir.join("結合.pdf").exists());
+}
