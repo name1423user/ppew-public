@@ -38,6 +38,7 @@ impl Viewer {
         if self.closing {
             return false;
         }
+        self.reload_ask = false;
         self.settle_input(cx);
         let auto_ok = !self.reading();
         let Phase::Ready(doc) = &self.phase else {

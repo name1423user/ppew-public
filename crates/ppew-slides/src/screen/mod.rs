@@ -145,6 +145,7 @@ impl Viewer {
             .children(error.map(|e| {
                 notice::message(notice::Kind::Error, e.to_string()).text_color(theme::ERROR)
             }))
+            .children(self.result_bar(cx))
             .child(start_screen(
                 &icon::SLIDES_MARK,
                 "PPEW Slides",
@@ -152,6 +153,29 @@ impl Viewer {
                 open,
                 recent,
             ))
+    }
+
+    /// 結果の知らせ（起動画面でも出す）。
+    fn result_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (text, error) = self.notice.as_ref()?;
+        let kind = if *error {
+            notice::Kind::Error
+        } else {
+            notice::Kind::Info
+        };
+        Some(
+            notice::message(kind, notice::text(text, *error))
+                .when(*error, |b| b.text_color(theme::ERROR))
+                .child(
+                    notice::close_button("notice-close", "閉じる（Esc）").on_click(cx.listener(
+                        |v, _, _, cx| {
+                            v.notice = None;
+                            cx.notify();
+                        },
+                    )),
+                )
+                .into_any_element(),
+        )
     }
 
     /// 上の知らせの帯（無いフォント・外での変更・結果の知らせ）。
@@ -177,26 +201,7 @@ impl Viewer {
         if let Some(bar) = self.external_bar(cx) {
             bars.push(bar.into_any_element());
         }
-        if let Some((text, error)) = &self.notice {
-            let kind = if *error {
-                notice::Kind::Error
-            } else {
-                notice::Kind::Info
-            };
-            bars.push(
-                notice::message(kind, notice::text(text, *error))
-                    .when(*error, |b| b.text_color(theme::ERROR))
-                    .child(
-                        notice::close_button("notice-close", "閉じる（Esc）").on_click(
-                            cx.listener(|v, _, _, cx| {
-                                v.notice = None;
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .into_any_element(),
-            );
-        }
+        bars.extend(self.result_bar(cx));
         bars
     }
 

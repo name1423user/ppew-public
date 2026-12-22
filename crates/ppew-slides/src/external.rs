@@ -4,7 +4,7 @@
 //! - 自分の保存の後は、差し替える直前の一時ファイルの更新時刻と大きさを「知っている形」として覚え直す（誤認しない。D-018）。
 //! - 違っていたら知らせ、選ぶ（読み直す / このまま上書き / 別名で保存。Sheets と同じ。D-059 (2)・D-067）まで
 //!   自動保存も手での保存も止める。「このまま上書き」は外の版の控えを取ってから書く（`backup_for_overwrite`）。
-//! - 読み直す前に書いていない編集があれば聞く（D-073。`RELOAD_ASK`・`reload_choice`）。
+//! - 読み直す前に書いていない編集があれば聞く（D-073。`RELOAD_ASK`・`ReloadChoice`）。
 //! - ファイルが消えた・名前が変わった（読めない）ときも止めて、別名での保存だけを出す。
 //!   同じ形で戻ってきたら（いったん名前を変えて戻すアプリ）知らせを消して再開する。
 //!
@@ -39,7 +39,7 @@ pub const CANCEL: &str = "やめる";
 /// 外の版の控えを作れなかった（SPEC に文言が無いので仮）。
 pub const MSG_OVERWRITE_NO_BACKUP: &str =
     "外で変わった版の控えを作れないため、上書きしませんでした。別名で保存してください";
-/// 問いのボタン（番号の並びは `reload_choice` と同じ）。
+/// 問いのボタン（別名で保存・捨てて読み直す・やめる）。
 pub const RELOAD_BUTTONS: [&str; 3] = [SAVE_AS, DISCARD_RELOAD, CANCEL];
 
 /// 読み直す前の問いの答え。
@@ -50,15 +50,6 @@ pub enum ReloadChoice {
     /// 編集を捨てて読み直す。
     Discard,
     Cancel,
-}
-
-/// ボタンの番号を答えにする。答えずに閉じた（`None`）・知らない番号は「やめる」（黙って捨てない）。
-pub fn reload_choice(answer: Option<usize>) -> ReloadChoice {
-    match answer {
-        Some(0) => ReloadChoice::SaveAs,
-        Some(1) => ReloadChoice::Discard,
-        _ => ReloadChoice::Cancel,
-    }
 }
 
 /// 「このまま上書き」を出すか: 外で変わった（消えたのではない）・元の形式に上書きしてよい
@@ -417,20 +408,7 @@ mod tests {
     }
 
     #[test]
-    fn external_change_reload_choice() {
-        assert_eq!(reload_choice(Some(0)), ReloadChoice::SaveAs);
-        assert_eq!(reload_choice(Some(1)), ReloadChoice::Discard);
-        assert_eq!(reload_choice(Some(2)), ReloadChoice::Cancel);
-        assert_eq!(
-            reload_choice(Some(9)),
-            ReloadChoice::Cancel,
-            "知らない番号は捨てない"
-        );
-        assert_eq!(
-            reload_choice(None),
-            ReloadChoice::Cancel,
-            "答えずに閉じたら捨てない"
-        );
+    fn external_change_reload_buttons() {
         assert_eq!(
             RELOAD_BUTTONS,
             ["別名で保存", "保存せずに読み直す", "やめる"]

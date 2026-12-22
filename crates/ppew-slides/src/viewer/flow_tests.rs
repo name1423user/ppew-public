@@ -607,3 +607,31 @@ fn zoomed_paper_stays_centered_while_it_fits(cx: &mut TestAppContext) {
     let moved = rect(&view, cx, 0, 1).x.0 - before.x.0;
     assert!((moved - w / 10).abs() < w / 100, "{moved}");
 }
+
+#[gpui::test]
+fn find_and_replace_bar_does_not_move_the_paper(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Some(copy("animation.pptx", "find")));
+    cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+    let paper = at(&view, cx, 0, 0);
+    cx.simulate_keystrokes("cmd-f");
+    assert!(cx.debug_bounds("find-close").is_some());
+    assert_eq!(at(&view, cx, 0, 0), paper);
+    click(cx, "find-show-replace");
+    assert_eq!(at(&view, cx, 0, 0), paper);
+    for id in ["find-with", "replace-all", "find-close"] {
+        let b = cx.debug_bounds(id).expect(id);
+        assert!(b.right() <= px(1280.), "{id} {b:?}");
+    }
+    click(cx, "find-close");
+    assert_eq!(at(&view, cx, 0, 0), paper);
+}
+
+#[gpui::test]
+fn start_screen_shows_why_a_new_file_could_not_be_made(cx: &mut TestAppContext) {
+    let (_view, cx) = window(cx, None);
+    click(cx, "new");
+    let bad = root().join("no-such-dir").join("a.pptx");
+    cx.simulate_new_path_selection(move |_| Some(bad));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("notice-close").is_some());
+}
