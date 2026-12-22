@@ -180,7 +180,16 @@ fn md_lossy(src: &str, doc: &Document, opts: Options) -> bool {
 /// 書き方の違いだけのもの（自動リンク・空の言語のコード枠・分かれた文字）をそろえた出来事の並び。
 fn md_events(s: &str, opts: Options) -> Vec<Event<'_>> {
     let mut out: Vec<Event> = Vec::new();
+    // 分かれた文字はためてから1つにする（出来事ごとに作り直すと二乗になる）。
+    let mut text = String::new();
     for mut ev in Parser::new_ext(s, opts) {
+        if let Event::Text(t) = &ev {
+            text.push_str(t);
+            continue;
+        }
+        if !text.is_empty() {
+            out.push(Event::Text(std::mem::take(&mut text).into()));
+        }
         match &mut ev {
             Event::Start(Tag::Link { link_type, .. }) => *link_type = LinkType::Inline,
             Event::Start(Tag::CodeBlock(k @ CodeBlockKind::Fenced(_))) => {
@@ -188,15 +197,12 @@ fn md_events(s: &str, opts: Options) -> Vec<Event<'_>> {
                     *k = CodeBlockKind::Indented;
                 }
             }
-            Event::Text(t) => {
-                if let Some(Event::Text(last)) = out.last_mut() {
-                    *last = format!("{last}{t}").into();
-                    continue;
-                }
-            }
             _ => {}
         }
         out.push(ev);
+    }
+    if !text.is_empty() {
+        out.push(Event::Text(text.into()));
     }
     out
 }
@@ -402,5 +408,19 @@ pub fn docm_save_as_target(has_macros: bool, target_ext: &str) -> DocmSaveAs {
         DocmSaveAs::ConfirmMacroLoss
     } else {
         DocmSaveAs::Plain
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `&amp;` は1文字ずつの出来事になる。まとめるのが二乗だと、ここが終わらない。
+    #[test]
+    fn many_split_texts_join_in_linear_time() {
+        let src = "&amp;".repeat(1_000_000);
+        let ev = md_events(&src, Options::empty());
+        assert_eq!(ev.len(), 3);
+        assert!(matches!(&ev[1], Event::Text(t) if t.len() == 1_000_000));
     }
 }
