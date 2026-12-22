@@ -154,13 +154,13 @@
 
 ### M5-T04: MVP の判定と 1.0.0
 - 対応: 全 AC / 依存: M5-T01〜T03
-- やること: AC-001〜030 を確認し `docs/CHECKS.md` を更新。`/preflight`。`docs/ACROBAT_PARITY.md` を作る。1.0.0 にして台帳を更新。
+- やること: AC-001・AC-002・AC-003・AC-004・AC-005・AC-006・AC-007・AC-008・AC-009・AC-010・AC-011・AC-012・AC-013・AC-014・AC-015・AC-016・AC-017・AC-018・AC-019・AC-020・AC-021・AC-022・AC-023・AC-024・AC-025・AC-026・AC-027・AC-028・AC-029・AC-030 を確認し `docs/CHECKS.md` を更新。`/preflight`。`docs/ACROBAT_PARITY.md` を作る。1.0.0 にして台帳を更新。
 - 検証コマンド: `bash scripts/check.sh` ＋ end-to-end 手順
 
 ---
 
 ### UX-01: 前の版をのぞく
-- 対応: AC-031〜034。`crates/ppew-pdf/src/versions_ui.rs`（違いと画面）。目盛りと「この時／いま」は `ppew_ui::versions`。
+- 対応: AC-031・AC-032・AC-033・AC-034。`crates/ppew-pdf/src/versions_ui.rs`（違いと画面）。目盛りと「この時／いま」は `ppew_ui::versions`。
 - 検証コマンド: `cargo test -p ppew-pdf versions`
 - 手動確認: 確認の問い・署名の知らせ・「写しとして開く」の保存先の選択画面（Mac）、大きい PDF で比べる待ち時間（500ページより後ろは比べない）。
 
@@ -219,5 +219,5 @@
 | AC-028 | M2-T02, M5-T03 |
 | AC-029 | M2-T01 |
 | AC-030 | M3-T02, M4-T03, M5-T03 |
-| AC-031〜034 | UX-01 |
+| AC-031・AC-032・AC-033・AC-034 | UX-01 |
 | 基盤 | M0-T01, M0-T02 |
