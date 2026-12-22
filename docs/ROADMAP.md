@@ -556,8 +556,8 @@
 
 コードをわざと1か所ずつ壊してテストを回し、**壊したのにテストが通った所（missed）＝テストが見ていない所**を見つける。いつ回すか（保存・読み込みを変えたときだけ、そのファイルに絞る）は CLAUDE.md 4章（D-052・D-104）。
 
-- **2時間に1回の定期実行（D-129）**: 直近3時間に変えた crate のファイルだけを自動で回す（PR では回さず、必須チェックでもない）。
-- **回す場所は GitHub だけ**（Mac では回さない）。手動なら: `gh workflow run mutants.yml -f package=<ppew-sml|ppew-ooxml|ppew-core|ppew-pdfcore> -f files="<対象のファイル（空白区切り）>" -f shards=8`。終わったら `python3 scripts/mutants_missed.py <run-id>` で印なしの missed だけを全件出す（注釈は1ジョブ10件で切れるのでログから集める）。
+- **2時間に1回の定期実行（D-129・D-151）**: 前回の定期実行の後に変えた crate のファイルだけを自動で回す（PR では回さず、必須チェックでもない）。
+- **回す場所は GitHub だけ**（Mac では回さない）。手動なら: `gh workflow run mutants.yml -f package=<ppew-sml|ppew-ooxml|ppew-core|ppew-pdfcore|ppew-wml> -f files="<対象のファイル（空白区切り）>" -f shards=8`。終わったら `python3 scripts/mutants_missed.py <run-id>` で印なしの missed だけを全件出す（注釈は1ジョブ10件で切れるのでログから集める）。
 - missed の処理・印（`// mutants: equivalent|untested`）・担当への振り分けは **docs/MUTANTS.md** が正。持ち場: `crates/ppew-ooxml/`→io、`crates/ppew-core/src/{layout,chart,pdf}/`→render、`crates/ppew-slides/`→ui、`crates/ppew-sml/`→sheets-engine、`crates/ppew-pdfcore/`→pdf-engine、共有の型→lead。
 - 担当は**その変異で落ちるテスト**を足す（座標・寸法は描画命令のスナップショット、上限は「ちょうど」と「1つ超え」）。足したら同じファイルで GitHub の mutants を回し直し、印なしが0件になるまで続ける。
 - 自走の中でも、印は missed を消す近道ではない。リードは担当が付けた equivalent の理由を読み、納得できなければテストを足させる。
