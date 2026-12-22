@@ -90,6 +90,51 @@ pub fn backup_in(
     app: &str,
     ext: &str,
 ) -> io::Result<PathBuf> {
+    keep_backup(dir, original, now, app, ext, |partial| {
+        fs::copy(original, partial).map(|_| ())
+    })
+}
+
+/// `backup_in` と同じ決まりで、ファイルの代わりに手元の中身 `bytes` を控えにする
+/// （版に戻す前の、まだ書いていない編集も含むいまの内容。UX-01）。
+pub fn backup_bytes_in(
+    dir: &Path,
+    original: &Path,
+    now: SystemTime,
+    app: &str,
+    ext: &str,
+    bytes: &[u8],
+) -> io::Result<PathBuf> {
+    keep_backup(dir, original, now, app, ext, |partial| {
+        fs::write(partial, bytes)
+    })
+}
+
+/// `original` の控え（場所, 時刻のミリ秒）を古い順に。控えのフォルダが無ければ空。
+pub fn versions_of(dir: &Path, original: &Path) -> io::Result<Vec<(PathBuf, u128)>> {
+    let key = file_key(original);
+    let all = match list(dir) {
+        Ok(l) => l,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    let mut same: Vec<_> = all
+        .into_iter()
+        .filter(|(_, k, _)| *k == key)
+        .map(|(p, _, t)| (p, t))
+        .collect();
+    same.sort_by_key(|(_, t)| *t);
+    Ok(same)
+}
+
+fn keep_backup(
+    dir: &Path,
+    original: &Path,
+    now: SystemTime,
+    app: &str,
+    ext: &str,
+    fill: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {
@@ -100,7 +145,7 @@ pub fn backup_in(
     let name = backup_name(original, &key, now, app, ext);
     let dest = dir.join(&name);
     let partial = dir.join(format!(".{name}.partial"));
-    let copied = fs::copy(original, &partial).and_then(|_| fs::rename(&partial, &dest));
+    let copied = fill(&partial).and_then(|_| fs::rename(&partial, &dest));
     if let Err(e) = copied {
         let _ = fs::remove_file(&partial);
         return Err(e);

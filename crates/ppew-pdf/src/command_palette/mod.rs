@@ -49,6 +49,8 @@ pub enum Command {
     OpenOutline,
     OpenAttachments,
     ToggleReader,
+    /// 前の版をのぞく（UX-01）。
+    Versions,
     /// 左（一覧）・右（設定）のパネルの開閉（狭い幅のときだけ効く）。
     ToggleLeft,
     ToggleRight,
@@ -324,6 +326,12 @@ pub fn entries() -> Vec<Entry> {
         "",
     );
     add(
+        Command::Versions,
+        "前の版をのぞく",
+        "まえのはん 版 履歴 りれき 控え ひかえ 戻す もどす バックアップ version history backup",
+        "",
+    );
+    add(
         Command::ToggleReader,
         crate::reader_mode::COMMAND_NAME,
         "reader read-only 読むだけ えつらん",
@@ -405,7 +413,7 @@ pub fn category(cmd: Command) -> &'static str {
         Tool(_) | ClearSelection | SelectNext | SelectPrev | Delete | Color(_) | WidthUp
         | WidthDown | OpacityUp | OpacityDown => "注釈",
         Undo | Redo | Find | FindNext | FindPrev => "編集",
-        Save | ForgetPassword => "ファイル",
+        Save | ForgetPassword | Versions => "ファイル",
         Sign | SignatureRegister | SignaturePlace => "署名",
         Merge | Split | Page(_) => "ページ",
         TextEdit => "文字",

@@ -95,6 +95,7 @@ impl Viewer {
         }
         match cmd {
             Command::New => self.new_deck(window, cx),
+            Command::Versions => self.open_versions(window, cx),
             Command::Save => self.save_manual(window, cx),
             Command::ExportCopy => self.export_copy(window, cx),
             Command::SaveAs => self.save_as(window, cx),

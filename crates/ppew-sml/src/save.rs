@@ -523,7 +523,8 @@ fn refresh_formula_values(xml: &mut String, wb: &Workbook, sheet: u32) -> bool {
             .parse::<i32>()
             .unwrap_or(0);
         let col = col_index(r);
-        if wb.dirty.contains(&(sheet, row, col)) || wb.is_frozen(sheet, row, col) {
+        // frozen は保存値の無い未対応の関数（Typed）も含む。計算できない式に `#NAME?` を書かない
+        if wb.dirty.contains(&(sheet, row, col)) || wb.frozen.contains_key(&(sheet, row, col)) {
             continue;
         }
         let Some(Cell::CellFormula { v, .. }) = ws.cell(row, col).as_deref().cloned() else {
@@ -558,7 +559,8 @@ fn refresh_formula_values(xml: &mut String, wb: &Workbook, sheet: u32) -> bool {
         }
         let mut new_body = match v_span {
             Some((a, b)) => format!("{}{}", &body[..a], &body[b + 4..]),
-            None => body,
+            // openpyxl の空の `<v/>`。残すと `<v>` が2つになる
+            None => body.replace("<v/>", "").replace("<v />", ""),
         };
         new_body.push_str(&format!("<v>{}</v>", esc(&text)));
         let rep = format!("{new_tag}{new_body}");

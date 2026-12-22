@@ -165,6 +165,9 @@ impl Render for PdfApp {
                 .child(body)
                 .children(self.merge_view(cx));
         }
+        if let Some(v) = &self.versions {
+            return root.child(self.versions_view(v, cx));
+        }
         self.sync_field(window);
         self.palette_sync();
         self.watch_edits(window, cx);
