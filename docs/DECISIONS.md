@@ -690,3 +690,15 @@ AC-028（全ページ表示で 500MB 以下）から逆に決める（空の画�
 
 - **決定:** 依存を足した: ppew-writer → ppew-sml（元の表の値を読む）・ppew-ooxml（保存の失敗の型）。表を開く所は ppew-slides から ppew-sml（`linked.rs`）へ移し、2つのアプリが共用する。形は Slides と同じ（D-167 の追記）。Writer は右の欄のどちらの見出しでも一番上に出し、比べた後は最初の古い数字を本文で選ぶ。「全部更新」の元に戻すは1件ずつ。
 
+
+## D-169 游明朝が無いときのために Noto Serif JP を同梱する（仮決め（自走）、2026-12-22、WR-M3-3e1・3e2）
+- **決めたこと:** 可変フォント `assets/fonts/NotoSerifJP-wght.ttf`（SIL OFL 1.1、`OFL-NotoSerifJP.txt`。google/fonts の `ofl/notoserifjp/`）を同梱する。明朝の代わりの候補の最後に置き、端末の明朝が1つも無いときに使う（游明朝のほか MS 明朝なども同じ）。`privacy.json` の大きいファイルの許可にこの1つを足した。
+- **理由:** AC-032 の「本文 游明朝相当、無ければ Noto Serif JP」。同梱しないと端末によってゴシックになり、改行もそろわない。
+- **捨てた案:** 同梱せず端末の明朝だけに任せる（無い端末でゴシックになる）。静的な Regular だけを入れる（太字が擬似になる）。使う文字だけに削る（入力する文字が決まらない）。
+- **代償:** 実行ファイルとリポジトリが約 13.6 MB 大きくなる。
+
+## D-170 PDF の BMP・TIFF は `image` で復号して入れる（仮決め（自走）、2026-12-22、AC-022）
+- **決めたこと:** ppew-core に `image = 0.25.10`（`default-features = false`、`bmp`・`tiff` だけ。Cargo.lock に既にある版）を足す。画素数の上限は今の `drawable`（1億画素）、復号の確保は `image::Limits` で抑える。EMF は対象外。
+- **理由:** krilla は BMP・TIFF を読めず、画面には出るのに PDF から抜ける。
+- **捨てた案:** BMP だけ自前で復号（TIFF が残り、外から来る画像の解釈を自分で持つことになる）。
+- **直す場所:** `crates/ppew-core/src/pdf/mod.rs` の `decode_bitmap`。

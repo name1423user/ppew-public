@@ -102,7 +102,7 @@ fn picked<T, E: std::fmt::Display, C>(
     }
 }
 
-/// 開いている文書。ページの描画準備は1ページ目から、1フレームに1ページずつ（入力を止めない）。
+/// 開いている文書。ページの描画準備は見えているページが先、残りは1フレームに1ページずつ（入力を止めない）。
 struct Open {
     save: Autosave,
     notices: Notices,
@@ -177,13 +177,14 @@ impl Open {
         }
     }
 
-    /// 文書が変わっていたらページと見出しを組み直す。shortcut: 全ページをやり直す（WR-M3-2 の差分の組み直しの後で置き換える）。
+    /// 文書が変わっていたらページと見出しを組み直す。shortcut: 行に分けるのは変わった段落だけだが、
+    /// ページ割りは同じ場で全部やり直す。長い文書で 16ms を超えたら、後ろのページを裏に回す（AC-029）。
     fn refresh(&mut self, rev_view: ppew_wml::revisions::RevisionView) {
         if self.shown_rev == self.input.rev && self.shown_view == rev_view {
             return;
         }
         let doc = self.input.editor().document();
-        self.view = PageView::new(doc, rev_view);
+        self.view.rebuild(doc, rev_view);
         self.headings = headings(doc);
         self.links = self.save.linked.items(doc);
         self.info = DocInfo::new(doc);
@@ -1414,18 +1415,31 @@ impl WriterApp {
         }
     }
 
-    // mutants: untested — GPUI の TextSystem が要る
-    fn prepare_next_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// 見えているページ（前の描画の位置）とキャレットを追う先のページは、このフレームで全部描けるようにする。
+    /// それが済んでいれば、残りを前から1ページだけ。
+    fn prepare_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(o) = self.open.as_mut() else { return };
-        let Some(i) = o.prepared.iter().position(Option::is_none) else {
+        let Some(first) = o.prepared.iter().position(Option::is_none) else {
             return;
         };
-        if let Some(list) = o.view.page(i) {
-            o.prepared[i] = Some(Arc::new(PreparedSlide::new(
-                list,
-                &mut self.registry,
-                cx.text_system(),
-            )));
+        let caret = self.follow.then(|| o.head_caret()).flatten().map(|c| c.0);
+        let view = self.scroll.bounds();
+        let bounds = self.page_bounds.borrow();
+        let mut now: Vec<usize> = (first..o.prepared.len())
+            .filter(|&i| o.prepared[i].is_none())
+            .filter(|&i| caret == Some(i) || bounds.get(i).is_some_and(|b| b.intersects(&view)))
+            .collect();
+        if now.is_empty() {
+            now.push(first);
+        }
+        for i in now {
+            if let Some(list) = o.view.page(i) {
+                o.prepared[i] = Some(Arc::new(PreparedSlide::new(
+                    list,
+                    &mut self.registry,
+                    cx.text_system(),
+                )));
+            }
         }
         // render 中の cx.notify() は次の描画を予約しないので、フレームを頼む。
         window.request_animation_frame();
@@ -1453,7 +1467,7 @@ impl Render for WriterApp {
             window.focus(&self.focus, cx);
             self.need_focus = false;
         }
-        self.prepare_next_page(window, cx);
+        self.prepare_pages(window, cx);
         if let Some(o) = self.open.as_mut() {
             o.sync_sel();
         }

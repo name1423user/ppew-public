@@ -46,7 +46,7 @@ fn look(doc: &Document, p: &Paragraph) -> Look {
     let st = st.as_ref();
     let mut props = st.map_or_else(|| p.props.clone(), |s| p.props.or(&s.para));
     // 番号の定義の字下げはモデルに無いので、画面と同じ既定（段ごとに 36pt、ぶら下げ 18pt）。
-    if let Some(n) = &p.numbering
+    if let Some(n) = doc.numbering_of(p)
         && props.left.is_none()
         && props.first_line.is_none()
     {

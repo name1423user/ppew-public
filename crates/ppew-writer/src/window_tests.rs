@@ -1150,3 +1150,35 @@ fn a_linked_number_is_pasted_saved_checked_and_updated() {
         let _ = std::fs::remove_file(p);
     }
 }
+
+/// 後ろのページで打っても、打ったコマでそのページが描ける（AC-029。前のページの準備を待たない）。
+#[test]
+fn typing_on_a_late_page_draws_that_page_first() {
+    let mut a = App::new("late", &vec!["あ"; 300].join("\n"));
+    let pages = a.read(|v| v.open.as_ref().unwrap().view.page_count());
+    assert!(pages > 4, "{pages}");
+    let late = Pos {
+        block: 299,
+        offset: 1,
+    };
+    a.update(|v, _, cx| v.act(cx, |t| t.click(late, false)));
+    let k = gpui::Keystroke {
+        key: "x".into(),
+        key_char: Some("x".into()),
+        ..Default::default()
+    };
+    // `typ` は描き終わるまで進めるので、1コマだけ進める。
+    a.cx.update(|w, cx| w.dispatch_keystroke(k, cx));
+    a.cx.run_until_parked();
+    let ready = |a: &App| -> Vec<bool> {
+        a.read(|v| {
+            let o = v.open.as_ref().unwrap();
+            o.prepared.iter().map(Option::is_some).collect()
+        })
+    };
+    let now = ready(&a);
+    assert!(now[pages - 1] && !now[0], "{now:?}");
+    a.settle();
+    assert!(a.text().ends_with("あx"));
+    assert!(ready(&a).iter().all(|r| *r));
+}

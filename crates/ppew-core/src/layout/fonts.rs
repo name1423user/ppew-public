@@ -14,6 +14,9 @@ static BUNDLED_FONT: &[u8] = include_bytes!("../../../../assets/fonts/NotoSansJP
 /// 同梱フォントのファミリー名。
 pub const BUNDLED_FAMILY: &str = "Noto Sans JP";
 
+/// 游明朝などの明朝が端末に無いときの行き先（AC-032）。
+static BUNDLED_SERIF: &[u8] = include_bytes!("../../../../assets/fonts/NotoSerifJP-wght.ttf");
+
 /// 端末に無いフォントの「似たもの」の候補。左の名前に対して右を順に探す。
 /// shortcut: よく使う和文・欧文の数種だけ。見本で足りない名前が出たら足す。
 const SIMILAR: &[(&[&str], &[&str])] = &[
@@ -53,6 +56,8 @@ const SIMILAR: &[(&[&str], &[&str])] = &[
             "Yu Mincho",
             "MS Mincho",
             "Noto Serif CJK JP",
+            // 同梱（必ずある）。
+            "Noto Serif JP",
         ],
     ),
     (
@@ -118,6 +123,7 @@ impl FontSystem {
 
     fn with_collection(mut collection: Collection) -> Self {
         collection.register_fonts(Blob::new(Arc::new(BUNDLED_FONT)), None);
+        collection.register_fonts(Blob::new(Arc::new(BUNDLED_SERIF)), None);
         Self {
             font_cx: FontContext {
                 collection,
@@ -131,7 +137,7 @@ impl FontSystem {
     }
 
     /// 資料のフォント名から、実際に使うファミリー名を決める。
-    /// 端末にあればそのまま、無ければ似たもの、最後は同梱の Noto Sans JP。
+    /// 端末にあればそのまま、無ければ似たもの（明朝は同梱の Noto Serif JP まで）、最後は同梱の Noto Sans JP。
     /// 代わりを使ったときは `substitutions` に記録する。空の名前は記録せず同梱フォントにする。
     pub fn resolve_family(&mut self, name: &str) -> String {
         if let Some(found) = self.resolved.get(name) {
@@ -178,5 +184,19 @@ impl FontSystem {
 impl Default for FontSystem {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_mincho_falls_back_to_bundled_serif() {
+        let mut fonts = FontSystem::bundled_only();
+        assert_eq!(fonts.resolve_family("游明朝"), "Noto Serif JP");
+        assert_eq!(fonts.resolve_family("MS Mincho"), "Noto Serif JP");
+        assert_eq!(fonts.resolve_family("游ゴシック"), BUNDLED_FAMILY);
+        assert_eq!(fonts.substitutions()["游明朝"], "Noto Serif JP");
     }
 }

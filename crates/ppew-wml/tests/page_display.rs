@@ -3,7 +3,8 @@ use ppew_core::display_list::{DisplayItem, DisplayList, PathEl};
 use ppew_core::model::Color;
 use ppew_wml::docx::{load_docx, load_docx_bytes};
 use ppew_wml::model::{
-    Block, CellMerge, Document, Paragraph, Run, Section, SectionBreak, Source, Table, TableRow,
+    Block, CellMerge, Document, HeaderFooter, HeaderFooterKind, HeaderFooterScope, Paragraph, Run,
+    Section, SectionBreak, Source, Table, TableRow,
 };
 use ppew_wml::page_display::{
     CellRect, layout_body, page_cells, page_display, page_displays, paginate_body,
@@ -880,4 +881,92 @@ fn loaded_header_images_are_drawn_from_the_header_rels() {
     let dl = page_display(&b, &paginate_body(&b)[0]);
     let drawn: Vec<Vec<u8>> = pictures(&dl).into_iter().map(|p| p.5).collect();
     assert_eq!(drawn, [b"body".to_vec(), b"head".to_vec()]);
+}
+
+#[test]
+fn vertical_document_keeps_horizontal_glyphs_in_header() {
+    use ppew_wml::page_display::layout_body_with;
+    let mut d = doc(&["本文"]);
+    d.headers_footers = vec![HeaderFooter {
+        kind: HeaderFooterKind::Header,
+        scope: HeaderFooterScope::Default,
+        blocks: doc(&["ヘッダー。"]).body,
+        wrapped: vec![],
+        source: Source {
+            part: "/word/header1.xml".into(),
+            index: 0,
+        },
+    }];
+    let ids = |vertical| -> Vec<u32> {
+        let body = layout_body_with(&d, vertical);
+        let gl = &body.sections[0].header_footers[0].paras[0].glyphs;
+        gl.lines
+            .iter()
+            .flat_map(|l| &l.runs)
+            .flat_map(|r| &r.glyphs)
+            .map(|g| g.id)
+            .collect()
+    };
+    assert_eq!(ids(true), ids(false));
+}
+
+#[test]
+fn notes_in_table_cells_are_numbered_and_sit_on_the_rows_page() {
+    use ppew_wml::model::{Footnote, NoteRef};
+    let refer = |text: &str, id, endnote| {
+        let mut b = doc(&[text]).body;
+        let Block::Paragraph(p) = &mut b[0] else {
+            panic!("paragraph")
+        };
+        p.runs.push(Run {
+            note_ref: Some(NoteRef { id, endnote }),
+            ..Default::default()
+        });
+        b
+    };
+    // 60 行の表の最後の行に脚注と文末脚注。その前の本文の段落に脚注。
+    let mut d = doc(&[]);
+    let mut t = table(&[1; 60], false);
+    let Block::Table(tb) = &mut t else {
+        panic!("table")
+    };
+    tb.rows[59].cells = vec![refer("表", 1, false), refer("末参照", 3, true)];
+    d.body = refer("前", 2, false);
+    d.body.push(t);
+    d.footnotes = [
+        (1, false, "表の注"),
+        (2, false, "前の注"),
+        (3, true, "表の末"),
+    ]
+    .map(|(id, endnote, text)| Footnote {
+        id,
+        endnote,
+        blocks: doc(&[text]).body,
+        source: Default::default(),
+    })
+    .to_vec();
+    let body = layout_body(&d);
+    let pages: Vec<String> = paginate_body(&body)
+        .iter()
+        .map(|p| {
+            page_display(&body, p)
+                .items
+                .into_iter()
+                .filter_map(|i| match i {
+                    DisplayItem::Glyphs { text, .. } if text != "あ" => Some(text),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[0], "1前1前の注");
+    // 本文の番号（2・i）はセルの中、脚注はその行のページの下。
+    assert_eq!(pages[1], "2表i末参照i表の末2表の注");
+    // 消すのもセルの中の参照に届く。
+    let mut e = ppew_wml::edit::Editor::new(d);
+    e.set_note_text(1, false, "直し").unwrap();
+    e.remove_note(1, false).unwrap();
+    assert_eq!(e.document().footnotes.len(), 2);
+    assert_eq!(ppew_wml::notes::display_numbers(e.document()).len(), 2);
 }

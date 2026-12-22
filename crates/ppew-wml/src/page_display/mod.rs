@@ -23,7 +23,7 @@ use crate::model::{
 use crate::notes::display_numbers;
 use crate::pagination::{
     Block, Float, Fonts, GlyphLayout, LaidPage, LineGlyphs, Note, Page, ParaFormat, Placement,
-    SectionFlow, face_data, figure_block, layout_glyphs, layout_glyphs_around, paginate_sections,
+    SectionFlow, face_data, figure_block, layout_glyphs, layout_kept, paginate_sections,
     parse_color,
 };
 use crate::revisions::{RevisionView, SegKind, view_chars, view_runs};
@@ -173,6 +173,8 @@ struct CellPara {
     figures: Vec<CellFigure>,
     /// 段落の後ろに積む図の高さの合計。
     figures_height: f32,
+    /// 脚注の番号: (行, 行の原点からの x, 配置)。`BodyLayout::note_marks` と同じ。
+    note_marks: Vec<(usize, f32, GlyphLayout)>,
 }
 
 impl CellPara {
@@ -251,7 +253,28 @@ pub fn layout_body_with(doc: &Document, vertical: bool) -> BodyLayout {
 /// `vertical` なら縦書き: 行の長さは用紙の高さ（上下の余白の内側）、行を積む幅は用紙の幅（左右の余白の内側）。
 /// shortcut: 縦書きは 1 段だけ。
 pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> BodyLayout {
-    let body = layout_pass(doc, vertical, view, &HashMap::new());
+    layout_body_again(&mut Fonts::default(), doc, vertical, view)
+}
+
+/// `layout_body_view` と同じ結果を、前に同じ `fonts` で配置したときと変わらない段落を使い回して作る（編集のたびの組み直し用）。
+pub fn layout_body_again(
+    fonts: &mut Fonts,
+    doc: &Document,
+    vertical: bool,
+    view: RevisionView,
+) -> BodyLayout {
+    let body = layout_passes(fonts, doc, vertical, view);
+    fonts.drop_unused();
+    body
+}
+
+fn layout_passes(
+    fonts: &mut Fonts,
+    doc: &Document,
+    vertical: bool,
+    view: RevisionView,
+) -> BodyLayout {
+    let body = layout_pass(fonts, doc, vertical, view, &HashMap::new());
     let needs_page = doc.body.iter().any(|b| match b {
         DocBlock::Paragraph(p) => p.runs.iter().any(|r| {
             r.new_field.is_some()
@@ -276,7 +299,7 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
                 .or_insert((laid.page_no, laid.total, fmt.clone()));
         }
     }
-    layout_pass(doc, vertical, view, &pages)
+    layout_pass(fonts, doc, vertical, view, &pages)
 }
 
 fn value_at_without_page(f: &FieldMark) -> Option<String> {
@@ -289,6 +312,7 @@ fn value_at_without_page(f: &FieldMark) -> Option<String> {
 
 /// `pages` はブロックごとの（ページ番号, 総ページ数, 番号の形式）。
 fn layout_pass(
+    fonts: &mut Fonts,
     doc: &Document,
     vertical: bool,
     view: RevisionView,
@@ -318,15 +342,22 @@ fn layout_pass(
     let of_body = doc.block_sections();
     let mut block_sections = vec![];
     let mut field_chars = HashMap::new();
-    let mut fonts = Fonts::with_vertical(vertical);
+    fonts.vertical = vertical;
     let (mut blocks, mut glyphs, mut marks) = (vec![], vec![], vec![]);
     let mut decorations = vec![];
     let mut labels = vec![];
     let mut tables = vec![];
     let mut pictures = vec![];
     let (mut notes, mut note_glyphs, mut note_marks) = (vec![], vec![], vec![]);
-    let mut endnotes = vec![];
-    let mut numbers = display_numbers(doc).into_iter();
+    let numbers: HashMap<(i32, bool), usize> = display_numbers(doc)
+        .into_iter()
+        .map(|(r, n)| ((r.id, r.endnote), n))
+        .collect();
+    let mut note_cx = NoteCx {
+        numbers,
+        width: 0.0,
+        endnotes: vec![],
+    };
     // 回り込む図。上下は次に置く段落の始まりから、と（その節）。
     // shortcut: 図は同時に1つ。改ページで図と別のページになった続きの段落も狭くなる。縦書き・表・脚注は避けない。
     let mut float: Option<(Float, usize)> = None;
@@ -367,7 +398,7 @@ fn layout_pass(
                     }
                 }
                 let runs = faced(doc, st.as_ref(), runs);
-                let label = para_label(&mut fonts, p, st.as_ref(), &runs, size, number, &mut fmt);
+                let label = para_label(fonts, doc, p, st.as_ref(), &runs, size, number, &mut fmt);
                 if fmt.page_break_before {
                     float = None;
                 }
@@ -391,46 +422,19 @@ fn layout_pass(
                     bottom: f.bottom - fmt.space_before,
                     ..f
                 });
-                let mut l =
-                    layout_glyphs_around(&mut fonts, &runs, size, line_len, &fmt, around.as_ref());
+                let mut l = layout_kept(fonts, &runs, size, line_len, &fmt, around.as_ref());
                 let mut used = para_height(&l);
-                let mut offset = 0;
-                for r in &p.runs {
-                    offset += r.text.chars().count();
-                    let Some(nr) = r.note_ref else { continue };
-                    let Some((_, n)) = numbers.next() else { break };
-                    let number = if nr.endnote {
-                        crate::numbering::format("lowerRoman", n as u32)
-                    } else {
-                        n.to_string()
-                    };
-                    let byte = chars
-                        .iter()
-                        .take_while(|c| c.1.is_none_or(|i| i < offset))
-                        .map(|c| c.0.len_utf8())
-                        .sum();
-                    let (line, x, mark) = note_mark(&mut fonts, &mut l, byte, &number, size);
+                note_cx.width = line_len;
+                for (line, x, mark, paras) in note_cx.place(fonts, doc, p, &mut l, &chars, size) {
                     note_marks.push((blocks.len(), line, x, mark));
-                    let Some(note) = doc
-                        .footnotes
-                        .iter()
-                        .find(|f| f.id == nr.id && f.endnote == nr.endnote)
-                    else {
-                        continue;
-                    };
-                    let paras = note_paras(&mut fonts, doc, &note.blocks, &number, line_len);
-                    if nr.endnote {
-                        endnotes.extend(paras);
-                    } else if !vertical {
-                        // shortcut: 縦書きは脚注を描かない。
-                        for gl in paras {
-                            notes.push(Note {
-                                block: blocks.len(),
-                                line,
-                                height: gl.para.heights.iter().sum(),
-                            });
-                            note_glyphs.push(gl);
-                        }
+                    // shortcut: 縦書きは脚注を描かない。
+                    for gl in paras.into_iter().filter(|_| !vertical) {
+                        notes.push(Note {
+                            block: blocks.len(),
+                            line,
+                            height: gl.para.heights.iter().sum(),
+                        });
+                        note_glyphs.push(gl);
                     }
                 }
                 labels.resize(glyphs.len(), None);
@@ -473,8 +477,18 @@ fn layout_pass(
             }
             DocBlock::Table(t) => {
                 float = None;
-                let mut tg = layout_table(&mut fonts, doc, t, &cell_numbers, line_len, view);
+                note_cx.width = line_len;
+                let (mut tg, cell_notes) =
+                    layout_table(fonts, doc, t, &cell_numbers, line_len, view, &mut note_cx);
                 tg.body_index = body_index;
+                for (row, gl) in cell_notes.into_iter().filter(|_| !vertical) {
+                    notes.push(Note {
+                        block: blocks.len(),
+                        line: row,
+                        height: gl.para.heights.iter().sum(),
+                    });
+                    note_glyphs.push(gl);
+                }
                 blocks.push(Block::Table(
                     tg.rows
                         .iter()
@@ -495,13 +509,15 @@ fn layout_pass(
         block_sections.resize(blocks.len(), section);
     }
     // 文末脚注は本文の後ろに段落として続ける。
-    for gl in endnotes {
+    for gl in note_cx.endnotes {
         blocks.push(Block::Para(gl.para.clone()));
         glyphs.push(Some(gl));
         marks.push(None);
     }
     block_sections.resize(blocks.len(), geos.len() - 1);
-    let sections = layout_sections(&mut fonts, doc, geos);
+    // 縦書きの文書でも、ヘッダーフッターは横組みで描く（縦書き用の字形を使わない）。
+    fonts.vertical = false;
+    let sections = layout_sections(fonts, doc, geos);
     BodyLayout {
         geo: sections[0].geo.clone(),
         sections,
@@ -571,7 +587,7 @@ fn layout_sections(
                             (para_size(doc, st.as_ref()), p.para_format(st.as_ref()));
                         let runs = faced(doc, st.as_ref(), Cow::Borrowed(p.runs.as_slice()));
                         let label =
-                            para_label(fonts, p, st.as_ref(), &runs, size, number, &mut fmt);
+                            para_label(fonts, doc, p, st.as_ref(), &runs, size, number, &mut fmt);
                         let live = p
                             .runs
                             .iter()
@@ -586,7 +602,7 @@ fn layout_sections(
                         HfPara {
                             figures,
                             figures_height,
-                            glyphs: layout_glyphs(fonts, &runs, size, width, &fmt),
+                            glyphs: layout_kept(fonts, &runs, size, width, &fmt, None),
                             label,
                             live,
                         }
@@ -633,6 +649,7 @@ fn hf_paragraphs(h: &HeaderFooter) -> impl Iterator<Item = &Paragraph> {
 fn hf_numbers(doc: &Document, h: &HeaderFooter) -> Vec<Option<String>> {
     crate::numbering::labels(&Document {
         numbering: doc.numbering.clone(),
+        styles: doc.styles.clone(),
         body: hf_paragraphs(h)
             .map(|p| DocBlock::Paragraph(p.clone()))
             .collect(),
@@ -654,7 +671,7 @@ fn note_mark(
         vert_align: Some(VertAlign::Superscript),
         ..Default::default()
     };
-    let mark = layout_glyphs(fonts, &[run], size, f32::MAX, &ParaFormat::default());
+    let mark = layout_kept(fonts, &[run], size, f32::MAX, &ParaFormat::default(), None);
     let width: f32 = mark
         .lines
         .iter()
@@ -686,6 +703,63 @@ fn note_mark(
         at += r.text.len();
     }
     (line, next.unwrap_or(end), mark)
+}
+
+/// 脚注の番号と本文を、参照のある段落（本文とセル）ごとに用意する。
+struct NoteCx {
+    /// (id, 文末脚注) ごとの表示の番号。
+    numbers: HashMap<(i32, bool), usize>,
+    /// 脚注の本文の折り返し幅（段の幅）。
+    width: f32,
+    /// 本文の後ろに続ける文末脚注の段落（参照の順）。
+    endnotes: Vec<GlyphLayout>,
+}
+
+impl NoteCx {
+    /// `p` の参照ごとに、番号の隙間を `l` に空けて (行, x, 番号, 脚注の段落) を返す。
+    /// 文末脚注の段落は `endnotes` にためる。
+    fn place(
+        &mut self,
+        fonts: &mut Fonts,
+        doc: &Document,
+        p: &Paragraph,
+        l: &mut GlyphLayout,
+        chars: &[(char, Option<usize>)],
+        size: f32,
+    ) -> Vec<(usize, f32, GlyphLayout, Vec<GlyphLayout>)> {
+        let mut out = vec![];
+        let mut offset = 0;
+        for r in &p.runs {
+            offset += r.text.chars().count();
+            let Some(nr) = r.note_ref else { continue };
+            let Some(&n) = self.numbers.get(&(nr.id, nr.endnote)) else {
+                continue;
+            };
+            let number = if nr.endnote {
+                crate::numbering::format("lowerRoman", n as u32)
+            } else {
+                n.to_string()
+            };
+            let byte = chars
+                .iter()
+                .take_while(|c| c.1.is_none_or(|i| i < offset))
+                .map(|c| c.0.len_utf8())
+                .sum();
+            let (line, x, mark) = note_mark(fonts, l, byte, &number, size);
+            let note = doc
+                .footnotes
+                .iter()
+                .find(|f| f.id == nr.id && f.endnote == nr.endnote);
+            let mut paras = note.map_or_else(Vec::new, |note| {
+                note_paras(fonts, doc, &note.blocks, &number, self.width)
+            });
+            if nr.endnote {
+                self.endnotes.append(&mut paras);
+            }
+            out.push((line, x, mark, paras));
+        }
+        out
+    }
 }
 
 /// 脚注の段落。最初の段落の頭に番号を付ける。
@@ -873,7 +947,7 @@ fn layout_para(
     let st = doc.resolve_style(p.style_id.as_deref());
     let size = para_size(doc, st.as_ref());
     let runs = faced(doc, st.as_ref(), Cow::Borrowed(runs));
-    layout_glyphs(fonts, &runs, size, width, &p.para_format(st.as_ref()))
+    layout_kept(fonts, &runs, size, width, &p.para_format(st.as_ref()), None)
 }
 
 fn para_size(doc: &Document, st: Option<&Style>) -> f32 {
@@ -896,8 +970,10 @@ fn para_height(gl: &GlyphLayout) -> f32 {
 }
 
 /// 記号か番号を配置し、`fmt` の字下げを合わせる。
+#[allow(clippy::too_many_arguments)]
 fn para_label(
     fonts: &mut Fonts,
+    doc: &Document,
     p: &Paragraph,
     st: Option<&Style>,
     runs: &[Run],
@@ -913,7 +989,7 @@ fn para_label(
     let props = st.map_or_else(|| p.props.clone(), |s| p.props.or(&s.para));
     // 番号の定義の字下げはモデルに無いので、指定が無ければ Word の既定（段ごとに 36pt、ぶら下げ 18pt）。
     if props.left.is_none() && props.first_line.is_none() {
-        let level = p.numbering.as_ref().map_or(0, |n| n.level.min(8));
+        let level = doc.numbering_of(p).map_or(0, |n| n.level.min(8));
         fmt.indent_left = LIST_INDENT_PT * (level + 1) as f32;
         fmt.first_line = -LIST_HANGING_PT;
     }
@@ -921,6 +997,7 @@ fn para_label(
 }
 
 /// セルの段落。図は本文と同じく、流れるものは段落の後ろに積み、ほかは段落の上端からの位置に置く。
+#[allow(clippy::too_many_arguments)]
 fn cell_para(
     fonts: &mut Fonts,
     doc: &Document,
@@ -929,16 +1006,26 @@ fn cell_para(
     number: Option<String>,
     width: f32,
     view: RevisionView,
-) -> CellPara {
+    notes: &mut NoteCx,
+) -> (CellPara, Vec<GlyphLayout>) {
     let (runs, marks) = shown_runs(p, view);
     let st = doc.resolve_style(p.style_id.as_deref());
     let mut fmt = p.para_format(st.as_ref());
     let size = para_size(doc, st.as_ref());
     let runs = faced(doc, st.as_ref(), runs);
-    let label = para_label(fonts, p, st.as_ref(), &runs, size, number, &mut fmt);
-    let gl = layout_glyphs(fonts, &runs, size, width, &fmt);
+    let label = para_label(fonts, doc, p, st.as_ref(), &runs, size, number, &mut fmt);
+    let mut gl = layout_kept(fonts, &runs, size, width, &fmt, None);
+    let chars: Vec<_> = view_chars(p, view)
+        .into_iter()
+        .map(|(c, _, i)| (c, i))
+        .collect();
+    let (mut note_marks, mut note_paras) = (vec![], vec![]);
+    for (line, x, mark, paras) in notes.place(fonts, doc, p, &mut gl, &chars, size) {
+        note_marks.push((line, x, mark));
+        note_paras.extend(paras);
+    }
     let (figures, figures_height) = stacked_figures(doc, p, &fmt, width);
-    CellPara {
+    let para = CellPara {
         block,
         gl,
         marks,
@@ -946,7 +1033,9 @@ fn cell_para(
         label,
         figures,
         figures_height,
-    }
+        note_marks,
+    };
+    (para, note_paras)
 }
 
 /// 列の幅は編集で決めた値、無ければ等分。行の高さはセルの中身から決める。
@@ -959,7 +1048,8 @@ fn layout_table(
     numbers: &crate::numbering::CellLabels,
     width: f32,
     view: RevisionView,
-) -> TableGlyphs {
+    notes: &mut NoteCx,
+) -> (TableGlyphs, Vec<(usize, GlyphLayout)>) {
     let l = &t.layout;
     let ncols = t.cols();
     let w: Vec<f32> = (0..ncols)
@@ -974,6 +1064,8 @@ fn layout_table(
     let merges = t.merge_map();
     let fills: HashMap<_, _> = l.fills.iter().map(|f| ((f.0, f.1), &f.2)).collect();
     let mut rows = vec![];
+    // shortcut: 縦に結合したセルの脚注は、結合の先頭の行のページに置く。
+    let mut row_notes = vec![];
     for (ri, row) in t.rows.iter().enumerate() {
         let mut cells = vec![];
         let mut x = 0.0;
@@ -995,7 +1087,9 @@ fn layout_table(
                         return None;
                     };
                     let number = numbers.get(&(ri, ci, block)).cloned();
-                    Some(cell_para(fonts, doc, block, p, number, inner, view))
+                    let (para, found) = cell_para(fonts, doc, block, p, number, inner, view, notes);
+                    row_notes.extend(found.into_iter().map(|gl| (ri, gl)));
+                    Some(para)
                 })
                 .collect();
             let fill = fills.get(&(ri, ci)).and_then(|f| parse_color(f));
@@ -1037,11 +1131,12 @@ fn layout_table(
         }),
         None => Some((0.5, Color::BLACK)),
     };
-    TableGlyphs {
+    let table = TableGlyphs {
         body_index: 0,
         rows,
         border,
-    }
+    };
+    (table, row_notes)
 }
 
 /// ページに描くセル1つ。縦に結合してページをまたぐセルは、ページごとに分かれる。
@@ -1219,6 +1314,11 @@ fn table_items(
             {
                 push_line(out, m, l.col.0 + lx, l.top + lg.baseline - m.baseline);
             }
+            for (_, x, mark) in p.note_marks.iter().filter(|m| m.0 == l.line) {
+                if let Some(m) = mark.lines.first() {
+                    push_line(out, m, l.x + x, l.top + lg.baseline - m.baseline);
+                }
+            }
             push_line(out, lg, l.x, l.top);
             let Some(r) = p.gl.para.ranges.get(l.line) else {
                 continue;
@@ -1331,7 +1431,7 @@ fn list_label(
         text,
         ..Default::default()
     };
-    let gl = layout_glyphs(fonts, &[run], size, f32::MAX, &ParaFormat::default());
+    let gl = layout_kept(fonts, &[run], size, f32::MAX, &ParaFormat::default(), None);
     let width = gl
         .lines
         .iter()

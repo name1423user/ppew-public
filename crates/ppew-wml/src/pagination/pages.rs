@@ -35,7 +35,7 @@ pub enum Placement {
     },
 }
 
-/// 脚注。段落 `block` の行 `line` に参照があり、本文は高さ `height`（pt）でそのページの下に置く。
+/// 脚注。段落 `block` の行 `line`（表なら行 `line` のセル）に参照があり、本文は高さ `height`（pt）でそのページの下に置く。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Note {
     pub block: usize,
@@ -294,7 +294,8 @@ fn place_table(s: &mut St, i: usize, rows: &[RowItem], page_h: f32) {
     let (mut seg_start, mut seg_y, mut repeated) = (0, s.y, 0..0);
     for (r, row) in rows.iter().enumerate() {
         let h = row.height;
-        if s.y + h + s.notes_h > page_h + 1e-3 && !(s.cur.is_empty() && r == seg_start) {
+        let extra: f32 = notes_at(s.notes, i, r).map(|n| s.notes[n].height).sum();
+        if s.y + h + extra + s.notes_h > page_h + 1e-3 && !(s.cur.is_empty() && r == seg_start) {
             if r > seg_start {
                 s.cur.push(Placement::Rows {
                     block: i,
@@ -310,6 +311,10 @@ fn place_table(s: &mut St, i: usize, rows: &[RowItem], page_h: f32) {
             s.y = if r >= hn { hdr_h } else { 0.0 };
         }
         s.y += h;
+        for n in notes_at(s.notes, i, r) {
+            s.cur_notes.push(n);
+            s.notes_h += s.notes[n].height;
+        }
     }
     if !rows.is_empty() {
         s.cur.push(Placement::Rows {

@@ -92,7 +92,7 @@ fn kind_of(doc: &Document, blocks: &[Block], block: usize) -> Option<ListKind> {
     let Some(Block::Paragraph(p)) = blocks.get(block) else {
         return None;
     };
-    let r = p.numbering.as_ref()?;
+    let r = doc.numbering_of(p)?;
     let l = doc.numbering.level(r.num_id, r.level)?;
     Some(if l.fmt == "bullet" {
         ListKind::Bullet
