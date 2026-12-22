@@ -1,9 +1,11 @@
-//! 検索と置換（WR-M3-8a）。本文の段落だけが対象（表のセル・ヘッダー・脚注の中は WR-M3-8b 以降）。
+//! 検索と置換（WR-M3-8a）。本文と表のセルの段落が対象（ヘッダー・脚注の中は未対応）。
+//! shortcut: セルの中の表は探さない（`cell_edit.rs` が編集できないのと同じ）。
 //! 置換は全部まとめて本文の差し替え1歩なので、1回で元に戻せる。変更履歴の記録中の置換は削除と挿入の印になる（WR-M4-2a、`revisions.rs`）。
 
+use crate::cell_edit::CellAt;
 use crate::edit::{EditError, Editor, PASTE_MAX_CHARS, Pos, Step, char_len, split_runs};
 use crate::model::*;
-use crate::revisions::tracked_replace;
+use crate::revisions::{Rec, tracked_replace};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FindOptions {
@@ -21,8 +23,17 @@ pub struct FindOptions {
 /// 該当の範囲（`to` は含めない。段落をまたがない）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Match {
+    /// 表のセルの中なら、その場所。`from`・`to` の `block` はセルの中の番号になる。
+    pub cell: Option<CellAt>,
     pub from: Pos,
     pub to: Pos,
+}
+
+/// 文書の順に比べるための鍵。
+pub fn doc_order(cell: Option<CellAt>, pos: Pos) -> (usize, usize, usize, Pos) {
+    cell.map_or((pos.block, 0, 0, pos), |c| {
+        (c.block, c.row + 1, c.cell, pos)
+    })
 }
 
 fn same(a: char, b: char, case: bool) -> bool {
@@ -85,20 +96,40 @@ impl Editor {
         }
         let q: Vec<char> = query.chars().collect();
         let mut out = vec![];
-        for (b, blk) in self.document().body.iter().enumerate() {
-            if let Block::Paragraph(p) = blk {
-                for (s, e) in para_matches(self.document(), p, &q, opts) {
-                    out.push(Match {
-                        from: Pos {
-                            block: b,
-                            offset: s,
-                        },
-                        to: Pos {
-                            block: b,
-                            offset: e,
-                        },
-                    });
+        let doc = self.document();
+        let mut add = |cell, block, p: &Paragraph| {
+            for (s, e) in para_matches(doc, p, &q, opts) {
+                out.push(Match {
+                    cell,
+                    from: Pos { block, offset: s },
+                    to: Pos { block, offset: e },
+                });
+            }
+        };
+        for (b, blk) in doc.body.iter().enumerate() {
+            match blk {
+                Block::Paragraph(p) => add(None, b, p),
+                Block::Table(t) => {
+                    for (row, r) in t.rows.iter().enumerate() {
+                        for (cell, blocks) in r.cells.iter().enumerate() {
+                            // 結合で隠れたセルは見えないので探さない。
+                            if t.merge_head(row, cell) != (row, cell) {
+                                continue;
+                            }
+                            let at = CellAt {
+                                block: b,
+                                row,
+                                cell,
+                            };
+                            for (i, blk) in blocks.iter().enumerate() {
+                                if let Block::Paragraph(p) = blk {
+                                    add(Some(at), i, p);
+                                }
+                            }
+                        }
+                    }
                 }
+                _ => {}
             }
         }
         Ok(out)
@@ -114,7 +145,7 @@ impl Editor {
         let all = self.find_all(query, opts)?;
         Ok(all
             .iter()
-            .find(|m| m.from >= after)
+            .find(|m| doc_order(m.cell, m.from) >= doc_order(None, after))
             .or_else(|| all.first())
             .copied())
     }
@@ -146,63 +177,80 @@ impl Editor {
         if grow > PASTE_MAX_CHARS {
             return Err(EditError::TooLarge);
         }
-        let (a, z) = (first.from.block, last.from.block);
+        let top = |m: &Match| m.cell.map_or(m.from.block, |c| c.block);
+        let (a, z) = (top(first), top(last));
         let mut blocks = vec![];
         let mut rec = self.recorder();
         for b in a..=z {
-            let para = match self.document().body.get(b) {
-                Some(Block::Paragraph(p)) => p.clone(),
-                // 表など段落でない所は手を付けずそのまま残す。
-                Some(other) => {
-                    blocks.push(other.clone());
-                    continue;
-                }
-                None => return Err(EditError::NoSuchBlock),
-            };
-            let mine: Vec<&Match> = ms.iter().filter(|m| m.from.block == b).collect();
-            if mine.is_empty() {
-                blocks.push(Block::Paragraph(para));
-                continue;
-            }
-            let len = char_len(&para.runs);
-            if let Some(rec) = rec.as_mut() {
-                let mut spans = vec![];
-                let mut at = 0;
-                for m in &mine {
-                    if m.from.offset < at || m.to.offset > len || m.from.offset > m.to.offset {
-                        return Err(EditError::OutOfRange);
+            let mut block = self
+                .document()
+                .body
+                .get(b)
+                .cloned()
+                .ok_or(EditError::NoSuchBlock)?;
+            let mine: Vec<Match> = ms.iter().filter(|m| top(m) == b).copied().collect();
+            // 段落（本文かセルの中）ごとにまとめて差し替える。
+            for same in mine.chunk_by(|x, y| (x.cell, x.from.block) == (y.cell, y.from.block)) {
+                let (cell, inner) = (same[0].cell, same[0].from.block);
+                let para = match (&mut block, cell) {
+                    (Block::Paragraph(p), None) => p,
+                    (Block::Table(t), Some(c))
+                        if t.merge_head(c.row, c.cell) == (c.row, c.cell) =>
+                    {
+                        match t
+                            .rows
+                            .get_mut(c.row)
+                            .and_then(|r| r.cells.get_mut(c.cell))
+                            .and_then(|c| c.get_mut(inner))
+                        {
+                            Some(Block::Paragraph(p)) => p,
+                            _ => return Err(EditError::NotParagraph),
+                        }
                     }
-                    spans.push((m.from.offset, m.to.offset));
-                    at = m.to.offset;
-                }
-                blocks.push(Block::Paragraph(tracked_replace(&para, &spans, with, rec)));
-                continue;
+                    _ => return Err(EditError::NotParagraph),
+                };
+                replace_in(para, same, with, rec.as_mut())?;
             }
-            let mut at = 0;
-            for m in &mine {
-                if m.from.offset < at || m.to.offset > len || m.from.offset > m.to.offset {
-                    return Err(EditError::OutOfRange);
-                }
-                at = m.to.offset;
-            }
-            // 後ろから差し替える。該当の中の文字の無いラン（挿入画像・脚注の参照）は置き換えた文字の前に残す
-            let mut runs = para.runs.clone();
-            for m in mine.iter().rev() {
-                let i = split_runs(&mut runs, m.from.offset);
-                let j = split_runs(&mut runs, m.to.offset);
-                let (mut kept, text): (Vec<_>, Vec<_>) =
-                    runs.drain(i..j).partition(|r| r.text.is_empty());
-                if !with.is_empty()
-                    && let Some(mut r) = text.into_iter().next()
-                {
-                    r.text = with.to_string();
-                    kept.push(r);
-                }
-                runs.splice(i..i, kept);
-            }
-            blocks.push(Block::Paragraph(Paragraph { runs, ..para }));
+            blocks.push(block);
         }
         self.run(Step::Body(a, z - a + 1, blocks))?;
         Ok(ms.len())
     }
+}
+
+/// 1つの段落の該当（前から順）を `with` に置き換える。
+fn replace_in(
+    para: &mut Paragraph,
+    ms: &[Match],
+    with: &str,
+    rec: Option<&mut Rec>,
+) -> Result<(), EditError> {
+    let len = char_len(&para.runs);
+    let mut at = 0;
+    for m in ms {
+        if m.from.offset < at || m.to.offset > len || m.from.offset > m.to.offset {
+            return Err(EditError::OutOfRange);
+        }
+        at = m.to.offset;
+    }
+    if let Some(rec) = rec {
+        let spans: Vec<_> = ms.iter().map(|m| (m.from.offset, m.to.offset)).collect();
+        *para = tracked_replace(para, &spans, with, rec);
+        return Ok(());
+    }
+    // 後ろから差し替える。該当の中の文字の無いラン（挿入画像・脚注の参照）は置き換えた文字の前に残す
+    let runs = &mut para.runs;
+    for m in ms.iter().rev() {
+        let i = split_runs(runs, m.from.offset);
+        let j = split_runs(runs, m.to.offset);
+        let (mut kept, text): (Vec<_>, Vec<_>) = runs.drain(i..j).partition(|r| r.text.is_empty());
+        if !with.is_empty()
+            && let Some(mut r) = text.into_iter().next()
+        {
+            r.text = with.to_string();
+            kept.push(r);
+        }
+        runs.splice(i..i, kept);
+    }
+    Ok(())
 }

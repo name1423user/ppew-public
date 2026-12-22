@@ -606,3 +606,50 @@ fn underline_and_revision_marks_are_drawn_in_cells() {
     e.apply_in_cell(AT, ins(pos(1, 0), "x")).unwrap();
     assert_eq!(strokes(&e), before + 2);
 }
+
+#[test]
+fn find_and_replace_reach_cells_in_document_order() {
+    use ppew_wml::find_replace::FindOptions;
+    let (pkg, mut e) = open(&format!(
+        "<w:p><w:r><w:t>あ前</w:t></w:r></w:p>{TABLE}<w:p><w:r><w:t>後あ</w:t></w:r></w:p>"
+    ));
+    let o = FindOptions::default();
+    let hits = e.find_all("あ", &o).unwrap();
+    let at: Vec<_> = hits.iter().map(|m| (m.cell, m.from)).collect();
+    assert_eq!(
+        at,
+        [
+            (None, pos(0, 0)),
+            (Some(AT), pos(at[1].1.block, 0)),
+            (None, pos(2, 1))
+        ]
+    );
+    // 段落の切れ目やラン違いをまたぐ該当は、段落の中だけ。
+    assert_eq!(e.find_all("いう", &o).unwrap()[0].cell, Some(AT));
+    assert!(e.find_all("え二", &o).unwrap().is_empty());
+    let before = e.document().clone();
+    assert_eq!(e.replace_all("あ", "ア", &o), Ok(3));
+    let (xml, doc) = save(&pkg, &e);
+    assert_eq!(
+        look(&doc, AT),
+        [
+            vec![run("アい", false, false), run("うえ", true, false)],
+            vec![run("二段落", false, true)]
+        ]
+    );
+    for keep in [
+        "<w:shd w:fill=\"FFFF00\"/>",
+        "<w:smartTag/>",
+        "w:name=\"k\"",
+    ] {
+        assert!(xml.contains(keep), "{keep}: {xml}");
+    }
+    assert!(e.undo());
+    assert_eq!(e.document(), &before);
+    // 記録中のセルの置換は削除と挿入の印になる。
+    e.set_tracking("A", "2026-01-01T00:00:00Z");
+    let m = e.find_all("いう", &o).unwrap()[0];
+    e.replace_match(m, "X").unwrap();
+    assert_eq!(list(e.document()).len(), 2);
+    save(&pkg, &e);
+}

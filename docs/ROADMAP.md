@@ -104,7 +104,7 @@
   - [x] **UI-2c** コメント・変更履歴・脚注を余白の印と吹き出しに、検索と置換の帯
   - [x] **UI-2d** ⌘K・確認のダイアログ・通知・閲覧・起動・入力の帯の見た目、文書名のメニュー（新規・開く・最近・別名で保存）。残り: 開いた時からある脚注の文字を直す（`set_note_text` を UI-2j で直した後）
   - [x] **UI-2i-1** セルの中の編集の土台（`ppew-wml/src/cell_edit.rs`、D-159）: セルを小さな本文とみなして本文と同じ編集を当てる。貼り付け・元に戻す・保存の往復・読み込んだ縦結合・ページまたぎの枠も
-  - [x] **UI-2i-2** 画面からつなぐ: セルの中のキャレット・選択・入力・IME・書式・貼り付け（`CaretMap::for_cell`・`Editor::*_in_cell`）。`table_ui::origin` は `Table::merge_head` に、`table_ui::set_text` は `apply_in_cell` に替える（今は隠れたセルにも書ける）｜担当 writer-ui（2c の後） — 済み。残り（UI-2h へ）: セルの中の検索、見出しの後の段落を `w:next` に従わせる、改行を元に戻した後のキャレット、下の帯の文字数に表の中を数える、塗りの色を選べるようにする
+  - [x] **UI-2i-2** 画面からつなぐ: セルの中のキャレット・選択・入力・IME・書式・貼り付け（`CaretMap::for_cell`・`Editor::*_in_cell`）。`table_ui::origin` は `Table::merge_head` に、`table_ui::set_text` は `apply_in_cell` に替える（今は隠れたセルにも書ける）｜担当 writer-ui（2c の後） — 済み。残り（UI-2h へ）: （セルの中の検索は WR-M5-6 で済み）見出しの後の段落を `w:next` に従わせる、改行を元に戻した後のキャレット、下の帯の文字数に表の中を数える、塗りの色を選べるようにする
   - [x] **UI-T1** 本物のクリックとキーを窓に流すテスト（D-160）。土台は `crates/ppew-ui/testkit/window.rs`、Writer は12本。残り（UI-2h へ）: 選んだ文字を打って置き換えると元に戻すのが2回になる・Delete で段落をつないで元に戻した後のキャレット（ppew-wml に編集を1歩にまとめる入口を作る）
   - [x] **UI-2j** 画面にある操作が保存で断られるのを無くす: (1) 新しい文書（.doc・.rtf・.md から開いた物も）に画像・ヘッダー・フッター・脚注・スタイル・番号を入れると保存できない（`save/new.rs`） (2) 表の結合・幅・罫線・塗りが、どの文書でも保存できない（`save/body.rs` の `table_xml`、AC-009） (3) セルの中の画像と箇条書きの記号が描かれない｜担当 writer-engine（Opus）
   - [x] **UI-2k** 画面の操作を1つずつ当てて保存→開き直す総当たりのテスト（新しい文書と読み込んだ文書の両方）。断る操作が残るなら、保存の時ではなく操作の時に知らせる｜担当 writer-engine → writer-ui ／ まず残っている断り: リンク・フィールド・変更履歴のある段落での Enter・段落の結合・全文の削除、承諾や却下と編集をまとめた保存。新しい箇条書きの字下げを .docx に書く。Word が保存した .docx の見本での往復（見本はるりあ待ち） → 済み（D-161）: 改行・結合・削除・承諾や却下と編集・字下げ。残る断り（節の区切りどうしをつなぐ、記号や図形だけのランを失う編集など）は操作の時に取り消して知らせる。Word の見本での往復は見本待ち、本物の窓は UI-2e
@@ -406,6 +406,7 @@ UI-3・4・5 は別の crate なので、UI-1 の後は並べてよい。
   - [x] **WR-M5-4d-11** 4d-10 の残り: 挿入画像の直後の1文字の削除で画像も消える（置換・切り取りも同じ原因）／先頭の画像・脚注参照のランに文字が入り分けると複製される／`w:lvlText` が無制限（`edit.rs`・`revisions.rs`・`clipboard.rs`・`find_replace.rs`・`numbering.rs`）｜担当 writer-engine
   - [x] **WR-M5-4d-12** ins・del・fldSimple の深い入れ子で中の文字を段ごとに写す（8段を超えたら断る。`docx/xml.rs`）、保存の `save/raw.rs` の属性の重複検査（二乗）を外す｜担当 writer-engine
 - [ ] **WR-M5-5** T04-b AC-001〜033 の判定（grader が check.sh を回して PROGRESS・CHECKS に記録）、`docs/WORD_PARITY.md`（SPEC:48）、`/preflight`、MVP の版（G-11=A で真ん中の番号。判定の前に advisor）（PLAN:160-163、SPEC:61）｜担当 grader → lead｜検証 `bash scripts/check.sh`
+- [x] **WR-M5-6** 表のセルの中の検索と置換（画面の移動と強調まで）｜担当 writer-engine・writer-ui｜検証 `cargo test -p ppew-wml find_and_replace_reach_cells`
 
 （細かくした元: docs/writer/STEPS.md。旧 ID との対応・WD-01〜16 の決め所もそこ。D-096）
 

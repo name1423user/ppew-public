@@ -745,7 +745,7 @@ impl WriterApp {
             o.refresh(self.rev_view);
             // 文書が変わったら、検索の一致の位置も引き直す（古い位置を置き換えない）。
             if let Some(b) = self.find.as_mut().filter(|_| o.input.rev != rev) {
-                b.refresh(o.input.editor(), o.input.body_pos());
+                b.refresh(o.input.editor(), (o.input.cell(), o.input.selection().0));
             }
             if at(&o.input) != before {
                 self.follow_section();

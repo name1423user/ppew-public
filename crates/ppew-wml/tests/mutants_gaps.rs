@@ -220,6 +220,7 @@ fn replace_checks_the_match_range() {
                 e.set_tracking("A", "d");
             }
             let m = Match {
+                cell: None,
                 from: p(0, a),
                 to: p(0, b),
             };
@@ -232,6 +233,7 @@ fn replace_checks_the_match_range() {
     }
     let mut e = editor(vec![para(vec![run("a")])]);
     let m = Match {
+        cell: None,
         from: p(0, 0),
         to: p(0, 1),
     };

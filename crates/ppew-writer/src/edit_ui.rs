@@ -362,20 +362,21 @@ impl WriterApp {
         bar.show_replace = replace || bar.show_replace;
         bar.on_replace = false;
         bar.active = true;
-        bar.refresh(o.input.editor(), o.input.body_pos());
+        bar.refresh(o.input.editor(), (o.input.cell(), o.input.selection().0));
         self.find = Some(bar);
         cx.notify();
     }
 
     fn goto_match(&mut self, m: Match, cx: &mut Context<Self>) {
         let Some(o) = self.open.as_mut() else { return };
-        o.input.leave_cell();
+        o.input.click_in(m.cell, m.from);
         o.input.select(m.from, m.to);
-        // キャレットの位置が分かればそこまで、分からなければ（表の中など）ページの頭へ。
+        // キャレットの位置が分かればそこまで、分からなければ（縦書きの表の中など）ページの頭へ。
         if o.head_caret().is_some() {
             self.follow = true;
         } else {
-            let page = outline::page_block(o.input.editor().document(), m.from.block);
+            let block = o.input.body_block();
+            let page = outline::page_block(o.input.editor().document(), block);
             self.jump_to_heading(page, cx);
         }
     }
@@ -393,7 +394,7 @@ impl WriterApp {
         let (Some(o), Some(bar)) = (self.open.as_ref(), self.find.as_mut()) else {
             return;
         };
-        bar.refresh(o.input.editor(), o.input.body_pos());
+        bar.refresh(o.input.editor(), (o.input.cell(), o.input.selection().0));
         if let Some(m) = bar.current() {
             self.goto_match(m, cx);
         }
