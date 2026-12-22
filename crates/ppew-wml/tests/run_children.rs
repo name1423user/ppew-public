@@ -250,3 +250,143 @@ fn insert_at(offset: usize) -> Edit {
         text: "Z".into(),
     }
 }
+
+/// 段落ごとの挿入画像の数。
+fn new_images(e: &Editor) -> Vec<usize> {
+    let count = |b: &Block| match b {
+        Block::Paragraph(q) => q.runs.iter().filter(|r| r.new_image.is_some()).count(),
+        _ => 0,
+    };
+    e.document().body.iter().map(count).collect()
+}
+
+fn image_at_end() -> Editor {
+    let mut d = Document::new_blank();
+    let para = |t: &str| {
+        Block::Paragraph(Paragraph {
+            runs: vec![Run {
+                text: t.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+    };
+    d.body = vec![para("ab"), para("cd")];
+    let mut e = Editor::new(d);
+    e.insert_image(p(2), "png", vec![1], 1, 1).unwrap();
+    e
+}
+
+fn at(block: usize, offset: usize) -> Pos {
+    Pos { block, offset }
+}
+
+#[test]
+fn trailing_inserted_image_survives_split_delete_and_paste() {
+    for (offset, want) in [(1, [0, 1, 0]), (2, [1, 0, 0])] {
+        let mut e = image_at_end();
+        e.apply(Edit::SplitParagraph { pos: p(offset) }).unwrap();
+        assert_eq!(new_images(&e), want, "split {offset}");
+    }
+    for (from, to, len) in [
+        (at(0, 0), at(0, 1), 2),
+        (at(0, 1), at(0, 2), 2),
+        (at(0, 2), at(1, 0), 1),
+        (at(0, 2), at(0, 2), 2),
+    ] {
+        for track in [false, true] {
+            let mut e = image_at_end();
+            if track {
+                e.set_tracking("a", "2026-01-01T00:00:00Z");
+            }
+            e.apply(Edit::DeleteRange { from, to }).unwrap();
+            assert_eq!(new_images(&e).iter().sum::<usize>(), 1, "{from:?} {to:?}");
+            if !track {
+                assert_eq!(new_images(&e).len(), len);
+            }
+        }
+    }
+    for (offset, text, want) in [
+        (2, "X", vec![1, 0]),
+        (2, "X\nY", vec![1, 0, 0]),
+        (1, "X\nY", vec![0, 1, 0]),
+    ] {
+        for track in [false, true] {
+            let mut e = image_at_end();
+            if track {
+                e.set_tracking("a", "2026-01-01T00:00:00Z");
+            }
+            e.paste_text(p(offset), text).unwrap();
+            assert_eq!(new_images(&e), want, "{offset} {text:?} {track}");
+        }
+    }
+    // 段落をまたぐ切り取りは、消える画像を断片に持つ
+    let mut e = image_at_end();
+    let clip = e.cut(at(0, 1), at(1, 1)).unwrap();
+    assert_eq!(new_images(&e), [0]);
+    e.paste(p(1), &clip).unwrap();
+    assert_eq!(new_images(&e), [1, 0]);
+}
+
+#[test]
+fn split_and_paste_give_the_section_break_to_the_last_paragraph() {
+    let body = format!(
+        "<w:p><w:pPr>{SECT}</w:pPr><w:r><w:t>abcd</w:t></w:r></w:p><w:p><w:r><w:t>e</w:t></w:r></w:p>"
+    );
+    let pkg = open_package_bytes(mini_docx(&body, &[], "", ""), &Limits::default()).unwrap();
+    let check = |e: &Editor, what: &str| {
+        let out = save_edited(&pkg, e).unwrap();
+        assert_wellformed_docx(&out);
+        let x = part_text(&out, "word/document.xml");
+        let paras: Vec<&str> = x.split("</w:p>").collect();
+        assert!(!paras[0].contains(SECT), "{what}: {x}");
+        assert!(paras[1].contains(SECT), "{what}: {x}");
+        assert_eq!(x.matches(SECT).count(), 1, "{what}: {x}");
+        for t in ["ab", "cd", "e"] {
+            assert!(
+                t == "e" || what.starts_with("split ") || x.contains(t),
+                "{what}: {x}"
+            );
+        }
+    };
+    for offset in [0, 2, 4] {
+        let mut e = Editor::new(load_package(&pkg).unwrap());
+        e.apply(Edit::SplitParagraph { pos: p(offset) }).unwrap();
+        check(&e, &format!("split {offset}"));
+    }
+    for track in [false, true] {
+        let mut e = Editor::new(load_package(&pkg).unwrap());
+        if track {
+            e.set_tracking("a", "2026-01-01T00:00:00Z");
+        }
+        e.paste_text(p(2), "X\nY").unwrap();
+        check(&e, "paste");
+    }
+}
+
+#[test]
+fn split_and_paste_do_not_duplicate_loaded_images() {
+    let img = "<w:r><w:drawing><wp:inline xmlns:wp=\"wp\"><wp:extent cx=\"1\" cy=\"1\"/></wp:inline></w:drawing></w:r>";
+    let body = format!("<w:p><w:r><w:t>ab</w:t></w:r>{img}<w:r><w:t>cd</w:t></w:r></w:p>");
+    let pkg = open_package_bytes(mini_docx(&body, &[], "", ""), &Limits::default()).unwrap();
+    let images = |e: &Editor| -> Vec<usize> {
+        let count = |b: &Block| match b {
+            Block::Paragraph(q) => Some(q.images.len()),
+            _ => None,
+        };
+        e.document().body.iter().filter_map(count).collect()
+    };
+    for (offset, want) in [(1, [0, 1]), (2, [0, 1]), (3, [1, 0]), (4, [1, 0])] {
+        let mut e = Editor::new(load_package(&pkg).unwrap());
+        e.apply(Edit::SplitParagraph { pos: p(offset) }).unwrap();
+        assert_eq!(images(&e), want, "split {offset}");
+        let mut e = Editor::new(load_package(&pkg).unwrap());
+        e.paste_text(p(offset), "X\nY").unwrap();
+        assert_eq!(images(&e), want, "paste {offset}");
+    }
+    let mut e = Editor::new(load_package(&pkg).unwrap());
+    let clip = e.copy(p(0), p(4)).unwrap();
+    e.paste(p(4), &clip).unwrap();
+    assert_eq!(images(&e), [1]);
+    assert!(clip.paras[0].images.is_empty());
+}

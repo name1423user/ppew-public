@@ -4,7 +4,8 @@
 //! 改行は段落に分け、タブ以外の制御文字（改ページ U+000C を含む）は落とす。
 
 use crate::edit::{
-    Edit, EditError, Editor, PASTE_MAX_CHARS, Pos, char_len, keep_joined, mark_moved, slice_runs,
+    Edit, EditError, Editor, PASTE_MAX_CHARS, Pos, char_len, divide_runs, keep_joined, runs_from,
+    slice_runs,
 };
 use crate::model::{Block, Paragraph, Run};
 
@@ -34,7 +35,14 @@ impl Editor {
         let mut paras = Vec::new();
         for (b, s, e) in self.spans(from, to)? {
             let mut p = self.para(b)?.clone();
-            p.runs = slice_runs(&p.runs, s, e);
+            // 段落の末尾が範囲の中なら、末尾の文字の無いランも写す（削除で消えるものと合わせる）
+            p.runs = if b != to.block && (b != from.block || s < e) {
+                runs_from(&p.runs, s)
+            } else {
+                slice_runs(&p.runs, s, e)
+            };
+            // 読み込んだ画像は元のランが無いと保存できないので写さない
+            p.images.clear();
             p.source = Default::default();
             for r in &mut p.runs {
                 r.source = Default::default();
@@ -67,12 +75,7 @@ impl Editor {
         if let Some(step) = self.tracked_paste(pos, clip)? {
             return self.run(step);
         }
-        let head = slice_runs(&p.runs, 0, pos.offset);
-        let mut tail = slice_runs(&p.runs, pos.offset, char_len(&p.runs));
-        // 後ろの段落へ回る文字は、元の書式と書けない中身をこの段落から引く
-        if n > 1 {
-            mark_moved(&mut tail, &p.source);
-        }
+        let (head, mut tail) = divide_runs(&p.runs, pos.offset);
         keep_joined(&mut tail, &p.runs);
         let mut first = p.clone();
         first.runs = head;
@@ -86,6 +89,10 @@ impl Editor {
             with.extend(clip.paras[1..].iter().cloned().map(Block::Paragraph));
             if let Some(Block::Paragraph(l)) = with.last_mut() {
                 l.runs.extend(tail);
+            }
+            // 後ろの段落へ回る文字は、元の書式と書けない中身をこの段落から引く
+            if let [Block::Paragraph(f), .., Block::Paragraph(l)] = &mut with[..] {
+                self.divide_source(f, l);
             }
         }
         self.run(crate::edit::Step::Body(pos.block, 1, with))

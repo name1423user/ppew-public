@@ -10,7 +10,8 @@ pub use document::{XmlLimits, parse_document_xml};
 use crate::model::*;
 use document::{Collect, parse_blocks, parse_document_marks};
 use ppew_core::package::{Limits, OpenError, Package, open_package, open_package_bytes};
-use xml::parse_tree;
+use std::collections::{HashMap, HashSet};
+use xml::{Budget, parse_tree};
 
 #[derive(Debug)]
 pub enum LoadError {
@@ -69,54 +70,30 @@ struct Rel {
     part: String,
 }
 
-fn read_rels(pkg: &Package, part: &str, lim: &XmlLimits) -> Result<Vec<Rel>, LoadError> {
-    let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
-    let rels_part = format!("{dir}/_rels/{file}.rels");
-    if !pkg.contains(&rels_part) {
-        return Ok(vec![]);
-    }
-    let root = parse_tree(&pkg.read_xml_part(&rels_part)?, lim)?;
-    Ok(root
-        .iter()
-        .flat_map(|r| &r.children)
-        .filter(|n| n.name == "Relationship")
-        .filter(|n| {
-            !n.attr("TargetMode")
-                .is_some_and(|m| m.eq_ignore_ascii_case("External"))
-        })
-        .filter_map(|n| {
-            let part = ppew_core::package::resolve_target(part, n.attr("Target")?).ok()?;
-            pkg.contains(&part).then_some(Rel {
-                id: n.attr("Id")?.into(),
-                ty: n.attr("Type")?.into(),
-                part,
-            })
-        })
-        .collect())
-}
-
-/// rels の外部の Target を記録する（読まない）。部品の rels が無ければ空。
-fn read_external(
+/// (内部の関係, 外部の Target の記録（読まない）)。部品の rels が無ければ空。
+fn read_rels(
     pkg: &Package,
     part: &str,
-    lim: &XmlLimits,
-) -> Result<Vec<ExternalRef>, LoadError> {
+    budget: &mut Budget,
+) -> Result<(Vec<Rel>, Vec<ExternalRef>), LoadError> {
     let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
     let rels_part = format!("{dir}/_rels/{file}.rels");
+    let (mut rels, mut external) = (vec![], vec![]);
     if !pkg.contains(&rels_part) {
-        return Ok(vec![]);
+        return Ok((rels, external));
     }
-    let root = parse_tree(&pkg.read_xml_part(&rels_part)?, lim)?;
-    Ok(root
+    let root = parse_tree(&pkg.read_xml_part(&rels_part)?, budget)?;
+    for n in root
         .iter()
         .flat_map(|r| &r.children)
         .filter(|n| n.name == "Relationship")
-        .filter(|n| {
-            n.attr("TargetMode")
-                .is_some_and(|m| m.eq_ignore_ascii_case("External"))
-        })
-        .filter_map(|n| {
-            let ty = n.attr("Type")?;
+    {
+        let (Some(ty), Some(target)) = (n.attr("Type"), n.attr("Target")) else {
+            continue;
+        };
+        if n.attr("TargetMode")
+            .is_some_and(|m| m.eq_ignore_ascii_case("External"))
+        {
             let kind = if ty.ends_with("/image") {
                 ExternalKind::Image
             } else if ty.ends_with("/hyperlink") {
@@ -126,75 +103,97 @@ fn read_external(
             } else {
                 ExternalKind::LinkedFile
             };
-            Some(ExternalRef {
+            external.push(ExternalRef {
                 kind,
-                target: n.attr("Target")?.into(),
-            })
-        })
-        .collect())
+                target: target.into(),
+            });
+        } else if let (Some(id), Ok(part)) = (
+            n.attr("Id"),
+            ppew_core::package::resolve_target(part, target),
+        ) && pkg.contains(&part)
+        {
+            rels.push(Rel {
+                id: id.into(),
+                ty: ty.into(),
+                part,
+            });
+        }
+    }
+    Ok((rels, external))
+}
+
+/// 種類が `suffix` の関係を ID で引く表（同じ ID は最初のもの）。
+fn by_id<'a>(rels: &'a [Rel], suffix: &str) -> HashMap<&'a str, &'a str> {
+    let mut map = HashMap::new();
+    for r in rels.iter().filter(|r| r.ty.ends_with(suffix)) {
+        map.entry(r.id.as_str()).or_insert(r.part.as_str());
+    }
+    map
 }
 
 pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
-    let lim = XmlLimits::default();
+    let budget = &mut Budget::new(&XmlLimits::default());
     let main = main_part_name(pkg)?;
-    let (mut doc, marks) = parse_document_marks(&pkg.read_xml_part(&main)?, &main, &lim)?;
+    let (mut doc, marks) = parse_document_marks(&pkg.read_xml_part(&main)?, &main, budget)?;
     doc.main_part = main.clone();
-    let rels = read_rels(pkg, &main, &lim)?;
+    let (rels, external) = read_rels(pkg, &main, budget)?;
     let by_type = |suffix: &str| rels.iter().find(|r| r.ty.ends_with(suffix));
 
     doc.has_macros = pkg
         .part_names()
-        .any(|n| n.eq_ignore_ascii_case("/word/vbaProject.bin"));
-    doc.external_rels = read_external(pkg, &main, &lim)?;
+        .any(|n| n.eq_ignore_ascii_case("/word/vbaProject.bin"))
+        // 部品名を変えてあっても、本文からの関係の種類で分かる
+        || by_type("/vbaProject").is_some();
+    doc.external_rels = external;
     if let Some(r) = by_type("/styles") {
         let xml = pkg.read_xml_part(&r.part)?;
-        (doc.default_size, doc.styles) = styles::parse_styles_xml(&xml, &r.part, &lim)?;
-        styles::parse_fonts(&xml, &lim, &mut doc.fonts)?;
+        (doc.default_size, doc.styles) =
+            styles::parse_styles_xml(&xml, &r.part, budget, &mut doc.fonts)?;
     }
     if let Some(r) = by_type("/numbering") {
-        doc.numbering = styles::parse_numbering_xml(&pkg.read_xml_part(&r.part)?, &lim)?;
+        doc.numbering = styles::parse_numbering_xml(&pkg.read_xml_part(&r.part)?, budget)?;
         doc.numbering.part = Some(r.part.clone());
     }
     if let Some(r) = by_type("/settings") {
-        doc.even_odd_headers = styles::parse_even_odd(&pkg.read_xml_part(&r.part)?, &lim)?;
-        doc.external_rels.extend(read_external(pkg, &r.part, &lim)?);
+        doc.even_odd_headers = styles::parse_even_odd(&pkg.read_xml_part(&r.part)?, budget)?;
+        doc.external_rels.extend(read_rels(pkg, &r.part, budget)?.1);
     }
+    let images = by_id(&rels, "/image");
     for img in &mut doc.images {
-        img.part = img.rel_id.as_deref().and_then(|id| {
-            rels.iter()
-                .find(|r| r.id == id && r.ty.ends_with("/image"))
-                .map(|r| r.part.clone())
-        });
+        img.part = img
+            .rel_id
+            .as_deref()
+            .and_then(|id| images.get(id))
+            .map(|p| p.to_string());
     }
 
     // ヘッダー・フッター: 同じ部品は1回だけ読む（節ごとの参照は Section 側）。
+    let (headers, footers) = (by_id(&rels, "/header"), by_id(&rels, "/footer"));
+    let mut read = HashSet::new();
     for sec in &mut doc.sections {
         for hf in &mut sec.header_footer_refs {
-            let want = match hf.kind {
-                HeaderFooterKind::Header => "/header",
-                HeaderFooterKind::Footer => "/footer",
+            let map = match hf.kind {
+                HeaderFooterKind::Header => &headers,
+                HeaderFooterKind::Footer => &footers,
             };
-            let Some(r) = rels
-                .iter()
-                .find(|r| r.id == hf.rel_id && r.ty.ends_with(want))
-            else {
+            let Some(&part) = map.get(hf.rel_id.as_str()) else {
                 continue;
             };
-            hf.part = Some(r.part.clone());
-            if doc.headers_footers.iter().any(|h| h.source.part == r.part) {
+            hf.part = Some(part.into());
+            if !read.insert(part) {
                 continue;
             }
-            let root = parse_tree(&pkg.read_xml_part(&r.part)?, &lim)?;
+            let root = parse_tree(&pkg.read_xml_part(part)?, budget)?;
             doc.headers_footers.push(HeaderFooter {
                 kind: hf.kind.clone(),
                 scope: hf.scope.clone(),
                 blocks: parse_blocks(
                     root.as_ref().map_or(&[][..], |n| &n.children),
-                    &r.part,
+                    part,
                     &mut Collect::default(),
                 ),
                 source: Source {
-                    part: r.part.clone(),
+                    part: part.into(),
                     index: 0,
                 },
             });
@@ -206,7 +205,7 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
         ("/endnotes", true, "endnote"),
     ] {
         let Some(r) = by_type(suffix) else { continue };
-        let Some(root) = parse_tree(&pkg.read_xml_part(&r.part)?, &lim)? else {
+        let Some(root) = parse_tree(&pkg.read_xml_part(&r.part)?, budget)? else {
             continue;
         };
         for (i, n) in root
@@ -244,7 +243,7 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
             ext.as_deref(),
             &r.part,
             &marks,
-            &lim,
+            budget,
         )?;
     }
     Ok(doc)
@@ -262,7 +261,7 @@ fn main_part_name(pkg: &Package) -> Result<String, LoadError> {
         match r.read_event_into(&mut buf).map_err(|_| LoadError::Xml)? {
             Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == b"Relationship" => {
                 let (mut ty, mut target) = (String::new(), String::new());
-                for a in e.attributes().flatten() {
+                for a in e.attributes().with_checks(false).flatten() {
                     let v = String::from_utf8_lossy(&a.value).into_owned();
                     match a.key.as_ref() {
                         b"Type" => ty = v,

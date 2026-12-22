@@ -1,8 +1,27 @@
-//! XML を木にする（ppew-wml 自前の上限つき。要素数と深さ。AC-026）。
+//! XML を木にする（ppew-wml 自前の上限つき。要素と属性の数と深さ。AC-026）。
 
 use super::{LoadError, XmlLimits};
 use quick_xml::Reader;
 use quick_xml::events::Event;
+
+/// 1回の読み込みで共有する上限の残り（部品ごとではなく合計）。
+pub(super) struct Budget {
+    left: usize,
+    max_depth: usize,
+}
+
+impl Budget {
+    pub fn new(lim: &XmlLimits) -> Self {
+        Budget {
+            left: lim.max_elements,
+            max_depth: lim.max_depth,
+        }
+    }
+    fn take(&mut self) -> Result<(), LoadError> {
+        self.left = self.left.checked_sub(1).ok_or(LoadError::TooComplex)?;
+        Ok(())
+    }
+}
 
 #[derive(Debug, Default)]
 pub(super) struct Node {
@@ -47,35 +66,34 @@ impl Node {
     }
 }
 
-fn new_node(e: &quick_xml::events::BytesStart) -> Node {
-    let attrs = e
-        .attributes()
-        .flatten()
-        .map(|a| {
-            let v = a
-                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                .map(|c| c.into_owned())
-                .unwrap_or_else(|_| String::from_utf8_lossy(&a.value).into_owned());
-            (
-                String::from_utf8_lossy(a.key.local_name().as_ref()).into_owned(),
-                v,
-            )
-        })
-        .collect();
-    Node {
+fn new_node(e: &quick_xml::events::BytesStart, budget: &mut Budget) -> Result<Node, LoadError> {
+    budget.take()?;
+    let mut attrs = Vec::new();
+    // 重複の検査は属性の数の二乗になるので外す（`attr` は最初の値を引く）
+    for a in e.attributes().with_checks(false).flatten() {
+        budget.take()?;
+        let v = a
+            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+            .map(|c| c.into_owned())
+            .unwrap_or_else(|_| String::from_utf8_lossy(&a.value).into_owned());
+        attrs.push((
+            String::from_utf8_lossy(a.key.local_name().as_ref()).into_owned(),
+            v,
+        ));
+    }
+    Ok(Node {
         name: String::from_utf8_lossy(e.local_name().as_ref()).into_owned(),
         attrs,
         ..Default::default()
-    }
+    })
 }
 
 /// 最初の要素（根）を返す。要素が無ければ `None`。
-pub(super) fn parse_tree(xml: &[u8], lim: &XmlLimits) -> Result<Option<Node>, LoadError> {
+pub(super) fn parse_tree(xml: &[u8], budget: &mut Budget) -> Result<Option<Node>, LoadError> {
     let mut r = Reader::from_reader(xml);
     let mut buf = Vec::new();
     let mut stack: Vec<Node> = Vec::new();
     let mut root: Option<Node> = None;
-    let mut count = 0usize;
     // 閉じた要素を親（無ければ根）につなぐ。
     fn attach(stack: &mut [Node], root: &mut Option<Node>, n: Node) {
         match stack.last_mut() {
@@ -87,23 +105,14 @@ pub(super) fn parse_tree(xml: &[u8], lim: &XmlLimits) -> Result<Option<Node>, Lo
     }
     loop {
         let ev = r.read_event_into(&mut buf).map_err(|_| LoadError::Xml)?;
-        match &ev {
-            Event::Start(_) | Event::Empty(_) => {
-                count += 1;
-                if count > lim.max_elements {
-                    return Err(LoadError::TooComplex);
-                }
-            }
-            _ => {}
-        }
         match ev {
             Event::Start(e) => {
-                if stack.len() + 1 > lim.max_depth {
+                if stack.len() + 1 > budget.max_depth {
                     return Err(LoadError::TooComplex);
                 }
-                stack.push(new_node(&e));
+                stack.push(new_node(&e, budget)?);
             }
-            Event::Empty(e) => attach(&mut stack, &mut root, new_node(&e)),
+            Event::Empty(e) => attach(&mut stack, &mut root, new_node(&e, budget)?),
             Event::End(_) => {
                 if let Some(n) = stack.pop() {
                     attach(&mut stack, &mut root, n);
@@ -137,4 +146,25 @@ pub(super) fn parse_tree(xml: &[u8], lim: &XmlLimits) -> Result<Option<Node>, Lo
         buf.clear();
     }
     Ok(root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 要素＋属性を部品をまたいで数える。ちょうどは通り、1つ超えは断る。
+    #[test]
+    fn budget_is_shared_across_parts_and_counts_attributes() {
+        let part = b"<a x=\"1\" y=\"2\"><b/></a>"; // 4
+        let two = |max| {
+            let mut budget = Budget::new(&XmlLimits {
+                max_elements: max,
+                max_depth: 10,
+            });
+            parse_tree(part, &mut budget)?;
+            parse_tree(part, &mut budget)
+        };
+        assert!(two(8).is_ok());
+        assert!(matches!(two(7), Err(LoadError::TooComplex)));
+    }
 }

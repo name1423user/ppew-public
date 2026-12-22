@@ -2,31 +2,42 @@
 //! 資料に無い所は「不明」: 返信は `commentsExtended` が無い文書では親子が分からないので親なしで読む。
 
 use super::LoadError;
-use super::document::{Collect, XmlLimits, parse_blocks};
-use super::xml::parse_tree;
+use super::document::{Collect, parse_blocks};
+use super::xml::{Budget, parse_tree};
 use crate::edit::Pos;
 use crate::model::{Block, Comment, Source};
+use std::collections::{HashMap, HashSet};
 
 pub(super) fn parse_comments(
     xml: &[u8],
     ext: Option<&[u8]>,
     part: &str,
     marks: &[(i32, bool, usize, usize)],
-    lim: &XmlLimits,
+    budget: &mut Budget,
 ) -> Result<Vec<Comment>, LoadError> {
-    let Some(root) = parse_tree(xml, lim)? else {
+    let Some(root) = parse_tree(xml, budget)? else {
         return Ok(vec![]);
     };
-    // paraId -> (親の paraId, 解決済み)
-    let mut meta: Vec<(String, Option<String>, bool)> = vec![];
-    if let Some(e) = ext.map(|e| parse_tree(e, lim)).transpose()?.flatten() {
+    // paraId -> 親の paraId（同じ paraId は最初のもの）と、解決済みの paraId
+    let mut parent_of: HashMap<String, Option<String>> = HashMap::new();
+    let mut done: HashSet<String> = HashSet::new();
+    if let Some(e) = ext.map(|e| parse_tree(e, budget)).transpose()?.flatten() {
         for c in e.children.iter().filter(|c| c.name == "commentEx") {
-            meta.push((
-                c.attr("paraId").unwrap_or_default().into(),
-                c.attr("paraIdParent").map(Into::into),
-                matches!(c.attr("done"), Some("1" | "true")),
-            ));
+            let id: String = c.attr("paraId").unwrap_or_default().into();
+            if matches!(c.attr("done"), Some("1" | "true")) {
+                done.insert(id.clone());
+            }
+            parent_of
+                .entry(id)
+                .or_insert_with(|| c.attr("paraIdParent").map(Into::into));
         }
+    }
+    // (コメント id, 始まりか) -> 最初の印
+    let mut mark_at: HashMap<(i32, bool), Pos> = HashMap::new();
+    for &(id, is_start, block, offset) in marks {
+        mark_at
+            .entry((id, is_start))
+            .or_insert(Pos { block, offset });
     }
     let mut out: Vec<Comment> = vec![];
     for (i, n) in root
@@ -47,8 +58,8 @@ pub(super) fn parse_comments(
             .and_then(|(_, x)| x.attr("paraId"))
             .unwrap_or_default()
             .to_string();
-        let start = marks.iter().find(|m| m.0 == id && m.1);
-        let end = marks.iter().find(|m| m.0 == id && !m.1);
+        let start = mark_at.get(&(id, true));
+        let end = mark_at.get(&(id, false));
         out.push(Comment {
             id,
             author: n.attr("author").unwrap_or_default().into(),
@@ -56,21 +67,8 @@ pub(super) fn parse_comments(
             date: n.attr("date").unwrap_or_default().into(),
             blocks,
             parent: None,
-            resolved: meta
-                .iter()
-                .any(|m| m.0 == para_id && !para_id.is_empty() && m.2),
-            range: start.zip(end).map(|(s, e)| {
-                (
-                    Pos {
-                        block: s.2,
-                        offset: s.3,
-                    },
-                    Pos {
-                        block: e.2,
-                        offset: e.3,
-                    },
-                )
-            }),
+            resolved: !para_id.is_empty() && done.contains(&para_id),
+            range: start.zip(end).map(|(s, e)| (*s, *e)),
             para_id,
             source: Source {
                 part: part.into(),
@@ -79,15 +77,17 @@ pub(super) fn parse_comments(
         });
     }
     // 返信: 親の paraId から親のコメントを引く
+    let mut id_of: HashMap<&str, i32> = HashMap::new();
+    for c in &out {
+        id_of.entry(&c.para_id).or_insert(c.id);
+    }
     let parents: Vec<Option<i32>> = out
         .iter()
         .map(|c| {
-            let p = meta
-                .iter()
-                .find(|m| m.0 == c.para_id && !c.para_id.is_empty())?
-                .1
-                .as_deref()?;
-            out.iter().find(|o| o.para_id == p).map(|o| o.id)
+            let p = parent_of
+                .get(&c.para_id)
+                .filter(|_| !c.para_id.is_empty())?;
+            id_of.get(p.as_deref()?).copied()
         })
         .collect();
     for (c, p) in out.iter_mut().zip(parents) {
@@ -99,6 +99,7 @@ pub(super) fn parse_comments(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::docx::XmlLimits;
 
     #[test]
     fn replies_resolved_and_range() {
@@ -110,7 +111,7 @@ mod tests {
             Some(e),
             "/word/comments.xml",
             &marks,
-            &XmlLimits::default(),
+            &mut Budget::new(&XmlLimits::default()),
         )
         .unwrap();
         assert_eq!(v.len(), 2);
