@@ -1365,7 +1365,11 @@ fn chart_outline(b: &Book, view: (f32, f32)) -> Option<gpui::Div> {
         div()
             .absolute()
             .size_full()
-            .child(at(r).border_2().border_color(theme::SELECT_BORDER))
+            .child(
+                at(r)
+                    .border_2()
+                    .border_color(theme::rgb(theme::CELL_SELECT)),
+            )
             .children(grips.into_iter().map(|g| {
                 at(g)
                     .bg(theme::rgb(theme::FILL_HANDLE))
@@ -1724,19 +1728,13 @@ fn grid_cells(b: &Book, vw: f32, vh: f32) -> gpui::Div {
             .children(p.edges.iter().map(edge))
             .children(p.bar.as_ref().map(|bar| edge(bar).opacity(0.6)));
         if p.active {
-            el = el.border_1().border_color(theme::SELECT_BORDER).child(
-                div()
-                    .absolute()
-                    .size_full()
-                    .border_1()
-                    .border_color(theme::INK),
-            );
+            el = el.border_1().border_color(theme::rgb(theme::CELL_SELECT));
         }
         if p.caret.is_some() {
             return el
                 .flex()
                 .items_center()
-                .border_color(theme::SELECT_BORDER)
+                .border_color(theme::rgb(theme::CELL_SELECT))
                 .children(edit_line(
                     b.edit_runs().unwrap_or_default(),
                     theme::rgb(p.fg),
@@ -1761,6 +1759,7 @@ fn grid_cells(b: &Book, vw: f32, vh: f32) -> gpui::Div {
             theme::PANEL
         };
         cell(h.left, h.top, h.w, h.h, bg)
+            .border_color(theme::BORDER)
             .text_center()
             // 選択中の見出しは TEXT（SELECT_FILL の地に TEXT_MUTED は 4.17:1 で足りない）。
             .text_color(if h.hot {
@@ -1832,7 +1831,7 @@ fn grid_cells(b: &Book, vw: f32, vh: f32) -> gpui::Div {
         .children(plan.fill_handle.map(|p| {
             edge(&p)
                 .border_1()
-                .border_color(theme::BACKGROUND)
+                .border_color(theme::rgb(theme::CELL_BG))
                 .cursor_crosshair()
         }))
         // 固定の境目の線（セルと枠の上、見出しの下）。
@@ -1856,7 +1855,7 @@ fn grid_cells(b: &Book, vw: f32, vh: f32) -> gpui::Div {
         }))
         .children(plan.col_heads.into_iter().map(head))
         .children(plan.row_heads.into_iter().map(head))
-        .child(cell(0.0, 0.0, HDR_W, HDR_H, theme::PANEL))
+        .child(cell(0.0, 0.0, HDR_W, HDR_H, theme::PANEL).border_color(theme::BORDER))
         .children(b.resize_guide((vw, vh)).map(|p| edge(&p)))
 }
 

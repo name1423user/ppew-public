@@ -410,7 +410,7 @@ pub fn hint_parts(f: &Func, index: usize) -> Vec<(String, bool)> {
 
 /// 参照の色（Excel と同じく、出てきた順に色を回す。同じ文字の参照は同じ色）。
 pub const REF_COLORS: [u32; 7] = [
-    0x4d8fe8, 0xe0525e, 0xa77de8, 0x3fb950, 0xd9822b, 0xd16bc4, 0x2fb8b0,
+    0x3f7fd8, 0xd94452, 0x9566e0, 0x2e9140, 0xb86a12, 0xc04fb2, 0x1b8a83,
 ];
 
 /// 参照ごとの色（`refs` と同じ順）。

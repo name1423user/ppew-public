@@ -3,24 +3,32 @@
 use gpui::Rgba;
 pub use ppew_ui::theme::*;
 
-/// 地と文字の色の数値（セルの既定の色。ppew_ui::theme の BACKGROUND・TEXT と同じ値。テストで確かめる）。
+/// 画面の地と文字の色の数値（シートタブの文字の色を選ぶ。ppew_ui::theme と同じ値。テストで確かめる）。
 pub const BACKGROUND_HEX: u32 = 0x151413;
 pub const TEXT_HEX: u32 = 0xefebe6;
 
+// ここから表の面の色。セルは文書の色なのでダークにしない（AC-034）。
+/// 塗りの無いセルの地と、色の指定の無い文字。
+pub const CELL_BG: u32 = 0xffffff;
+pub const CELL_TEXT: u32 = 0x000000;
+/// 空のシートの案内。
+pub const CELL_NOTE: Rgba = rgb(0x5f6368);
 /// セルの格子線。
-pub const GRID_LINE: Rgba = rgb(0x3a3d41);
-/// 選択中のセルの枠。
+pub const GRID_LINE: Rgba = rgb(0xd0d3d6);
+/// 選択中のセル・グラフの枠（白地で見える濃さの緑。SHEETS の色は白地では薄い）。
+pub const CELL_SELECT: u32 = 0x1e7a46;
+/// 暗い面の上の、選んだ物の枠。
 pub const SELECT_BORDER: Rgba = SHEETS.accent;
 /// コピー・切り取りの範囲の点線（選択の枠と同じ色）。
-pub const COPY_MARK: u32 = 0x74c493;
+pub const COPY_MARK: u32 = CELL_SELECT;
 /// オートフィルのつまみ（選択の枠と同じ色）。
-pub const FILL_HANDLE: u32 = 0x74c493;
+pub const FILL_HANDLE: u32 = CELL_SELECT;
 /// オートフィルのドラッグ中の埋める範囲の枠（灰色。Excel と同じく選択の枠と分ける）。
-pub const FILL_MARK: u32 = 0x9aa0a6;
-/// 枠の固定の境目の線（格子線より明るい灰色。Excel と同じく目立たせる）。
+pub const FILL_MARK: u32 = 0x6b7075;
+/// 枠の固定の境目の線（格子線より濃い灰色。Excel と同じく目立たせる）。
 pub const FREEZE_LINE: u32 = 0x80868b;
-/// 未対応の関数のセルの角の印（橙。地の上で目立ち、選択の色・つまみと分ける）。
-pub const UNSUPPORTED_MARK: u32 = 0xe8a33d;
+/// 未対応の関数のセルの角の印（橙。選択の色・つまみと分ける）。
+pub const UNSUPPORTED_MARK: u32 = 0xb35c00;
 /// 範囲選択の塗り・選んだ見出し。
 pub const SELECT_FILL: Rgba = SHEETS.tint;
 /// 数式バー・入力欄のカーソルの線（ACCENT は地の上で 2.6:1 と薄い。セルの中は文字の色で描く）。
@@ -30,7 +38,7 @@ pub const CHART_FRAME_BG: u32 = 0xffffff;
 pub const CHART_FRAME_TEXT: u32 = 0x5f6368;
 pub const CHART_FRAME_LINE: u32 = 0xa0a0a0;
 
-/// 選んだ範囲のセルの地: 元の色にアプリの色を 2 割重ねる（塗りのあるセルでも元の色が分かる）。
+/// 選んだ範囲のセルの地: 元の色に選択の色を 2 割重ねる（塗りのあるセルでも元の色が分かる）。
 pub fn selected_bg(base: u32) -> u32 {
     let channel = |shift: u32| {
         let (b, a) = ((base >> shift) & 0xff, (COPY_MARK >> shift) & 0xff);
@@ -107,15 +115,28 @@ mod tests {
 
     #[test]
     fn selection_keeps_the_cell_fill_visible() {
-        assert_eq!(selected_bg(0x000000), 0x17271d);
+        assert_eq!(selected_bg(0x000000), 0x06180e);
         assert_ne!(selected_bg(0xff0000), selected_bg(0x0000ff));
         assert_ne!(selected_bg(0xffffff), 0xffffff);
     }
 
+    /// 白いセルの上の印は 3:1 以上、文字は 4.5:1 以上。数式の参照の色は白いセルと暗い数式バーの両方で 3:1 以上。
+    #[test]
+    fn cell_surface_colors_are_visible_on_white() {
+        let white = rgb(CELL_BG);
+        for c in [CELL_SELECT, FILL_MARK, FREEZE_LINE, UNSUPPORTED_MARK] {
+            assert!(contrast(rgb(c), white) >= 3.0, "{c:06x}");
+        }
+        assert!(contrast(CELL_NOTE, white) >= 4.5);
+        assert!(contrast(rgb(CELL_TEXT), rgb(selected_bg(CELL_BG))) >= 4.5);
+        for c in crate::formula_input::REF_COLORS {
+            assert!(contrast(rgb(c), white) >= 3.0, "{c:06x} 白");
+            assert!(contrast(rgb(c), BACKGROUND) >= 3.0, "{c:06x} 暗");
+        }
+    }
+
     #[test]
     fn hex_matches_shared_theme() {
-        assert_eq!(rgb(COPY_MARK), SELECT_BORDER);
-        assert_eq!(rgb(FILL_HANDLE), SELECT_BORDER);
         assert_eq!(rgb(BACKGROUND_HEX), BACKGROUND);
         assert_eq!(rgb(TEXT_HEX), TEXT);
     }
