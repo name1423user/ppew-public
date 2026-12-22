@@ -80,7 +80,7 @@ fn a_click_selects_the_cell_under_it() {
     with_book(&mut w, |b| b.state.sel = (0, 0));
     w.press("mode-read");
     assert!(book(&w, |b| b.reader));
-    w.press_at(at(TITLE_H + FORMULA_H));
+    w.press_at(at(TITLE_H + crate::ui_layout::READER_BAR_H + FORMULA_H));
     assert_eq!(book(&w, |b| b.state.sel), (2, 1));
 }
 

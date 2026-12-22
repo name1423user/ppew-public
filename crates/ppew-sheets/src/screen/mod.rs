@@ -9,11 +9,11 @@ mod toolbar;
 use gpui::{Context, ElementInputHandler, MouseButton, Window, canvas, div, prelude::*, px};
 use ppew_ui::button::button;
 use ppew_ui::menu::menu_bar;
-use ppew_ui::{notice, panel, shell};
+use ppew_ui::{icon, notice, panel, shell};
 
 use crate::grid::HDR_W;
 use crate::sheet_view::{self, Book, Pane};
-use crate::ui_layout::{self, FORMULA_H, Layout, NAME_BOX_W};
+use crate::ui_layout::{self, FORMULA_H, Layout, NAME_BOX_W, READER_BAR_H};
 use crate::{
     DraggedTab, Phase, SheetsApp, chart_outline, disabled, edit_line, grid_cells, input_children,
     list_menu, popup, sheet_tabs, theme,
@@ -39,6 +39,27 @@ pub(crate) enum Menu {
 }
 
 impl SheetsApp {
+    /// 閲覧の帯: 読むだけであることと、検索。
+    fn reader_bar(&self, cx: &mut Context<Self>) -> gpui::Div {
+        menu_bar(div())
+            .h(px(READER_BAR_H))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .bg(theme::PANEL)
+            .border_b_1()
+            .border_color(theme::BORDER)
+            .child(icon::icon(icon::EYE, 16., APP.accent))
+            .child(shell::text("閲覧モード（読み取り専用）", 12., theme::TEXT).mr(px(6.)))
+            .child(
+                shell::tool("reader-find", icon::SEARCH, "検索", false, APP).on_click(cx.listener(
+                    |v, _, w, cx| v.run_command(crate::command_palette::Command::Find, w, cx),
+                )),
+            )
+    }
+
     pub(crate) fn toggle_menu(&mut self, m: Menu, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.menu != Some(m);
         self.close_menu(window, cx);
@@ -380,6 +401,7 @@ impl SheetsApp {
                         )
                     }),
             )
+            .when(reader, |d| d.child(self.reader_bar(cx)))
             .child(formula_bar)
             .child(middle)
             .child(bottom)

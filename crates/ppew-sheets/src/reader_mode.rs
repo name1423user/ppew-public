@@ -106,7 +106,7 @@ mod tests {
     use crate::command_palette::{Ctx, available, entries};
     use crate::grid::{CellSource, HDR_H, HDR_W};
     use crate::sheet_view::{Pane, load};
-    use crate::ui_layout::{FORMULA_H, TABS_H, TITLE_H, TOOLBAR_H};
+    use crate::ui_layout::{FORMULA_H, READER_BAR_H, TABS_H, TITLE_H, TOOLBAR_H};
     use ppew_sml::PasteKind;
     use std::path::Path;
 
@@ -416,12 +416,15 @@ mod tests {
         assert!(!panel_shown(None, false));
         // 道具バーと右パネルを隠し、表を画面いっぱいに。
         let l = frame(1280.0, 800.0, Some(false), true);
-        assert_eq!(l.grid_origin, (0.0, TITLE_H + FORMULA_H));
-        assert_eq!(l.grid_size, (1280.0, 800.0 - TITLE_H - FORMULA_H - TABS_H));
+        assert_eq!(l.grid_origin, (0.0, TITLE_H + READER_BAR_H + FORMULA_H));
+        assert_eq!(
+            l.grid_size,
+            (1280.0, 800.0 - TITLE_H - READER_BAR_H - FORMULA_H - TABS_H)
+        );
         // 検索の欄を開くと右パネルの分だけ狭い。
         let f = frame(1280.0, 800.0, Some(true), true);
         assert_eq!(f.grid_size.0, 1280.0 - crate::ui_layout::RIGHT_W);
-        assert_eq!(f.grid_origin, (0.0, TITLE_H + FORMULA_H));
+        assert_eq!(f.grid_origin, (0.0, TITLE_H + READER_BAR_H + FORMULA_H));
         let e = frame(1280.0, 800.0, None, true);
         assert_eq!(e.grid_origin, (0.0, TITLE_H + TOOLBAR_H + FORMULA_H));
         assert_eq!(e.grid_size.0, 1280.0 - crate::ui_layout::RIGHT_W);

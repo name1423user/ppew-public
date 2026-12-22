@@ -7,6 +7,8 @@ pub const WIDE_MIN: f32 = 1280.0;
 // 高さは docs/UI-DESIGN.md（線を含む）。
 pub const TITLE_H: f32 = 38.0;
 pub const TOOLBAR_H: f32 = 47.0;
+/// 閲覧の帯（道具バーの代わり）。
+pub const READER_BAR_H: f32 = 40.0;
 pub const FORMULA_H: f32 = 28.0;
 /// 下の帯（シートタブと状態）。
 pub const TABS_H: f32 = 29.0;
@@ -96,7 +98,7 @@ pub struct Layout {
 /// `toolbar` が false（閲覧モード）なら道具バーの分も表に回す。
 pub fn layout(width: f32, height: f32, panel_visible: bool, toolbar: bool) -> Layout {
     let right = if panel_visible { RIGHT_W } else { 0.0 };
-    let top = TITLE_H + if toolbar { TOOLBAR_H } else { 0.0 } + FORMULA_H;
+    let top = TITLE_H + if toolbar { TOOLBAR_H } else { READER_BAR_H } + FORMULA_H;
     Layout {
         grid_origin: (0.0, top),
         grid_size: ((width - right).max(0.0), (height - top - TABS_H).max(0.0)),
@@ -379,7 +381,10 @@ mod tests {
         let l = layout(1280.0, 800.0, true, true);
         assert_eq!(l.grid_origin, (0.0, 113.0));
         assert_eq!(l.grid_size, (1007.0, 800.0 - 113.0 - 29.0));
-        assert_eq!(layout(1280.0, 800.0, false, false).grid_origin, (0.0, 66.0));
+        assert_eq!(
+            layout(1280.0, 800.0, false, false).grid_origin,
+            (0.0, 106.0)
+        );
         assert_eq!(layout(1000.0, 800.0, false, true).grid_size.0, 1000.0);
         assert_eq!(layout(100.0, 10.0, true, true).grid_size, (0.0, 0.0));
     }
