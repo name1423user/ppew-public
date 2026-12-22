@@ -2,7 +2,7 @@
 //! 開いた文書の画像は `Document::images` に読み取り専用で入っているだけで、位置と結びつけていない。
 //! shortcut: 行内以外の折り返しは保存できない（`Unsupported`）。位置指定つきの保存は WR-M5 で。
 
-use crate::edit::{EditError, Editor, Pos, Step, char_len, slice_runs};
+use crate::edit::{EditError, Editor, Pos, Step, char_len, divide_runs};
 use crate::model::*;
 
 /// 画像のバイト列の上限（保存の上限と同じ桁）。
@@ -67,7 +67,7 @@ impl Editor {
         if pos.offset > len {
             return Err(EditError::OutOfRange);
         }
-        let mut runs = slice_runs(&p.runs, 0, pos.offset);
+        let (mut runs, tail) = divide_runs(&p.runs, pos.offset);
         runs.push(Run {
             new_image: Some(NewImage {
                 id,
@@ -79,7 +79,7 @@ impl Editor {
             }),
             ..Default::default()
         });
-        runs.extend(slice_runs(&p.runs, pos.offset, len));
+        runs.extend(tail);
         p.runs = runs;
         self.run(Step::Body(pos.block, 1, vec![Block::Paragraph(p)]))
     }

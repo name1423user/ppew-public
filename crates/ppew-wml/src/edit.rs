@@ -161,6 +161,24 @@ pub(crate) fn slice_runs(runs: &[Run], a: usize, b: usize) -> Vec<Run> {
     v
 }
 
+/// `a` から後ろのラン。`a` の位置と段落の末尾の、文字の無いランも含む。
+pub(crate) fn runs_from(runs: &[Run], a: usize) -> Vec<Run> {
+    let mut v = runs.to_vec();
+    let i = split_runs(&mut v, a);
+    v.split_off(i)
+}
+
+/// 段落を `pos` で前後に分ける。文字の無いラン（挿入画像など）はどちらか一方にだけ入る。
+/// 末尾で分けるときは前に残す（移し印の空のランは、なくなる段落の節の区切りを引くので後ろ）。
+pub(crate) fn divide_runs(runs: &[Run], pos: usize) -> (Vec<Run>, Vec<Run>) {
+    if pos < char_len(runs) {
+        return (slice_runs(runs, 0, pos), runs_from(runs, pos));
+    }
+    runs.iter()
+        .cloned()
+        .partition(|r| r.source.index != usize::MAX)
+}
+
 pub(crate) fn insert_text(runs: &mut Vec<Run>, offset: usize, text: &str) {
     let mut acc = 0;
     for r in runs.iter_mut() {
@@ -336,6 +354,49 @@ impl Editor {
         )
     }
 
+    /// 段落の画像を、そのランのある側へ振り分ける（ランを引けない画像は前）。
+    pub(crate) fn divide_images(&self, first: &mut Paragraph, last: &mut Paragraph) {
+        let mut all = std::mem::take(&mut first.images);
+        all.extend(std::mem::take(&mut last.images));
+        all.sort_unstable();
+        all.dedup();
+        for i in all {
+            let origin = self.original.iter().find_map(|b| match b {
+                Block::Paragraph(p) if p.images.contains(&i) => Some(&p.source),
+                _ => None,
+            });
+            let has = |p: &Paragraph| {
+                let (Some(o), Some(img)) = (origin, self.doc.images.get(i)) else {
+                    return false;
+                };
+                let moved = format!("{}#{}", o.part, o.index);
+                p.runs.iter().any(|r| {
+                    r.source.index == img.source.index
+                        && (r.source.part == moved || (p.source == *o && r.source.part == o.part))
+                })
+            };
+            if has(last) {
+                last.images.push(i);
+            } else {
+                first.images.push(i);
+            }
+        }
+    }
+
+    /// `first` と `last` に分けた段落の元と画像を割り振る。`first` は元の段落の写し。
+    /// 節の区切りは元の段落の XML にあるので、区切りのある段落は元の位置を後ろへ渡す。
+    pub(crate) fn divide_source(&self, first: &mut Paragraph, last: &mut Paragraph) {
+        let from = first.source.clone();
+        if !from.part.is_empty() && self.doc.sections.iter().any(|s| s.source == from) {
+            mark_moved(&mut first.runs, &from);
+            last.source = std::mem::take(&mut first.source);
+        } else {
+            mark_moved(&mut last.runs, &from);
+            last.source = Default::default();
+        }
+        self.divide_images(first, last);
+    }
+
     pub(crate) fn para(&self, block: usize) -> Result<&Paragraph, EditError> {
         match self.doc.body.get(block) {
             Some(Block::Paragraph(p)) => Ok(p),
@@ -395,8 +456,13 @@ impl Editor {
                 let mut p = self.para(from.block)?.clone();
                 let last = self.para(to.block)?;
                 let first_len = char_len(&p.runs);
-                p.runs = slice_runs(&p.runs, 0, from.offset);
-                let mut tail = slice_runs(&last.runs, to.offset, char_len(&last.runs));
+                // 段落の末尾から後ろの段落へ消すときは、末尾の文字の無いランを残す
+                p.runs = if to.block > from.block && from.offset == first_len {
+                    divide_runs(&p.runs, from.offset).0
+                } else {
+                    slice_runs(&p.runs, 0, from.offset)
+                };
+                let mut tail = runs_from(&last.runs, to.offset);
                 if to.block > from.block {
                     mark_moved(&mut tail, &last.source);
                     // 移した文字を後で消しても保存がなくなる段落を確かめられるように、空のランを置く
@@ -486,17 +552,15 @@ impl Editor {
                 let p = self.checked(pos)?;
                 let mut left = p.clone();
                 let mut right = p.clone();
-                left.runs = slice_runs(&p.runs, 0, pos.offset);
-                right.runs = slice_runs(&p.runs, pos.offset, char_len(&p.runs));
+                (left.runs, right.runs) = divide_runs(&p.runs, pos.offset);
                 let mut next = next_revision_id(&self.doc);
                 (left.revisions, right.revisions) =
                     split_marks(&p.revisions, pos.offset, &mut next);
                 refresh_marks(&mut left);
                 refresh_marks(&mut right);
-                mark_moved(&mut right.runs, &p.source);
                 keep_joined(&mut right.runs, &p.runs);
                 right.fields.clear();
-                right.source = Default::default();
+                self.divide_source(&mut left, &mut right);
                 Step::Body(
                     pos.block,
                     1,

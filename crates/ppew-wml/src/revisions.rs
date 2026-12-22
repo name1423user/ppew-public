@@ -3,7 +3,8 @@
 
 use crate::clipboard::Clip;
 use crate::edit::{
-    Edit, EditError, Editor, Pos, Step, char_len, insert_text, slice_runs, split_runs,
+    Edit, EditError, Editor, Pos, Step, char_len, divide_runs, insert_text, runs_from, slice_runs,
+    split_runs,
 };
 use crate::model::{Block, Document, Paragraph, RevisionKind, RevisionMark, Run};
 
@@ -331,9 +332,8 @@ fn t_insert(p: &mut Paragraph, at: usize, text: &str, rec: &mut Rec) {
 }
 
 fn remove_chars(p: &mut Paragraph, a: usize, b: usize) {
-    let len = char_len(&p.runs);
     let mut runs = slice_runs(&p.runs, 0, a);
-    runs.extend(slice_runs(&p.runs, b, len));
+    runs.extend(runs_from(&p.runs, b));
     p.runs = runs;
     marks_after_delete(p, a, b);
 }
@@ -543,12 +543,7 @@ impl Editor {
         let Some(&last_len) = lens.last() else {
             return Ok(None);
         };
-        let total = char_len(&p.runs);
-        let head = slice_runs(&p.runs, 0, pos.offset);
-        let mut tail = slice_runs(&p.runs, pos.offset, total);
-        if clip.paras.len() > 1 {
-            crate::edit::mark_moved(&mut tail, &p.source);
-        }
+        let (head, mut tail) = divide_runs(&p.runs, pos.offset);
         crate::edit::keep_joined(&mut tail, &p.runs);
         let ins =
             |rec: &mut Rec, a: usize, b: usize| rec.mark(RevisionKind::Insert, a, b, String::new());
@@ -603,6 +598,9 @@ impl Editor {
                 }
                 refresh_marks(&mut q);
                 with.push(Block::Paragraph(q));
+            }
+            if let [Block::Paragraph(f), .., Block::Paragraph(l)] = &mut with[..] {
+                self.divide_source(f, l);
             }
         }
         Ok(Some(Step::Body(pos.block, 1, with)))
