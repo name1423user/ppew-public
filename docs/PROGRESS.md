@@ -2,6 +2,7 @@
 
 | 日時 | 版 | 合格/総数 | スコア | メモ |
 |---|---|---|---|---|
+| 2026-12-22 JST | 1.6.8 | `cargo test -p ppew-writer`・clippy -p ppew-writer（クラウドの Linux）、Xvfb で画面を目視 | - | **UX-04 なんでも打てる検索の Writer 分（AC-037）。手動確認待ち: Mac の日本語入力で打つ操作、試しの見た目。** |
 | 2026-12-23 JST | 1.6.8 | `cargo test`（ppew-core・ooxml・sheets・slides）と clippy（クラウドの Linux） | - | **UX-03 つながった数字（Sheets・Slides の画面。仮の決定 D-167）。手動確認待ち: Mac で Sheets から Slides へのコピー（クリップボードの控えが2つのアプリの間で残るか）・右の欄の見た目・PowerPoint で開いて保存してもつながりが残るか。** |
 | 2026-12-22 JST | 1.6.8 | `cargo test`（ppew-ui の quick・各アプリの palette）と触った crate の clippy（Linux） | - | **UX-04 なんでも打てる検索（Sheets・Slides・PDF。Writer は未接続）。手動確認待ち: Mac の日本語入力で打つ操作、Slides・PDF の試しの見た目。** |
 | 2026-12-22 JST | 1.6.8 | `cargo clippy -p ppew-pdf -p ppew-pdfcore -p ppew-ocr --all-targets`・同3クレートの `cargo test`（Linux） | - | **UI-5b〜5h。** docs/UI-MISSING.md の PDF の32件を実装。**手動確認待ち: Mac の実機で全画面の見た目、サムネイルと整理の格子のドラッグ、注釈のメモと日本語入力、署名（手書き・画像）と証明書、OCR の認識と進み具合（Vision）、キーチェーンの保存と読み出し、検索の箱、太字・揃えの見た目、Acrobat で開いて署名と注釈を確かめる。** |

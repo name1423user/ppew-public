@@ -57,8 +57,8 @@ use std::time::Instant;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, EntityInputHandler, ExternalPaths, FocusHandle,
-    KeyDownEvent, PathPromptOptions, Pixels, ScrollHandle, UTF16Selection, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, size,
+    KeyDownEvent, PathPromptOptions, Pixels, Point, ScrollHandle, UTF16Selection, Window,
+    WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use ppew_core::layout::FontSystem;
 use ppew_ui::canvas::paint::{FontRegistry, PreparedSlide};
@@ -71,6 +71,7 @@ use autosave::Autosave;
 use command_palette::{Command, Ctx, OpenPalette, PaletteKey};
 use external_change::Choice;
 use notices::Notices;
+use ppew_ui::quick::Quick;
 use reader_mode::ReaderMode;
 use screen_text::{FocusKey, LineCombo};
 
@@ -301,6 +302,8 @@ struct WriterApp {
     reader: ReaderMode,
     /// コマンド検索（⌘K）。開いている間だけ。
     palette: Option<OpenPalette>,
+    /// ⌘K の行き先を試している間の、元の表示の位置と見せているページ（UX-04）。
+    preview: Option<(Point<Pixels>, usize)>,
     /// 文書内の検索・置換の欄（⌘F・⌘H）。
     find: Option<find_replace::FindBar>,
     /// ヘッダー・フッター・表のセルの文字を入れる欄。
@@ -386,6 +389,7 @@ impl WriterApp {
             follow: false,
             reader: ReaderMode::default(),
             palette: None,
+            preview: None,
             find: None,
             prompt: None,
             margin_open: true,
@@ -534,6 +538,7 @@ impl WriterApp {
                     self.find = None;
                     self.prompt = None;
                     self.section = 0;
+                    self.preview = None;
                     self.open = Some(open);
                     self.need_focus = true;
                     // 前の文書の版の画面は持ち越さない。
@@ -898,7 +903,10 @@ impl WriterApp {
         if command_palette::is_palette_key(key, m.secondary(cx), shift) {
             self.palette = match self.palette {
                 Some(_) => None,
-                None => Some(self.new_palette()),
+                None => {
+                    self.recent = recent::load();
+                    Some(self.new_palette())
+                }
             };
             // 打った文字は本文と同じ経路（IME）で欄に届く。
             window.focus(&self.focus, cx);
@@ -1049,9 +1057,14 @@ impl WriterApp {
     ) -> bool {
         let ctx = self.ctx();
         if let Some(p) = self.palette.as_mut() {
+            let typed = p.input.text().to_string();
             match p.key(key, &ctx) {
                 None => return !plain,
-                Some(PaletteKey::Handled) => {}
+                Some(PaletteKey::Handled) => {
+                    if p.input.text() != typed {
+                        self.palette_refresh();
+                    }
+                }
                 Some(PaletteKey::Closed) => self.palette = None,
                 Some(PaletteKey::Run(c)) => {
                     self.palette = None;
@@ -1127,8 +1140,8 @@ impl WriterApp {
 
     /// 1行の欄が変わった後の引き直し。
     fn line_changed(&mut self, cx: &mut Context<Self>) {
-        if let Some(p) = self.palette.as_mut() {
-            p.refresh();
+        if self.palette.is_some() {
+            self.palette_refresh();
         } else if self.prompt.is_some() {
         } else if self.find.as_ref().is_some_and(|b| b.active) {
             if self
@@ -1144,6 +1157,74 @@ impl WriterApp {
         cx.notify();
     }
 
+    /// ⌘K の欄が変わった: 打った文字から作る候補を足して引き直す（UX-04）。
+    fn palette_refresh(&mut self) {
+        let ctx = self.ctx();
+        let (Some(o), Some(p)) = (self.open.as_ref(), self.palette.as_mut()) else {
+            // 起動画面は機能の名前だけで引く。
+            if let Some(p) = self.palette.as_mut() {
+                p.refresh();
+            }
+            return;
+        };
+        let q = p.input.text();
+        // shortcut: ページをまたぐ段落は始まりのページを指す。行ごとの位置が要るようになったら caret_map で引く。
+        let mut hits: Vec<usize> = reader_mode::find_blocks(o.input.editor().document(), q)
+            .into_iter()
+            .filter_map(|b| o.view.page_of_block(b))
+            .collect();
+        hits.dedup();
+        let (top, bottom) =
+            command_palette::quick_entries(q, &ctx, o.view.page_count(), &hits, &self.recent);
+        p.refresh_quick(top, bottom);
+    }
+
+    /// 選んでいる候補が行き先なら、そのページを見せる。そうでなければ（閉じた後も）元の位置に戻す。
+    /// 表示の位置だけで、文書もキャレットも変えない。
+    fn palette_preview(&mut self) {
+        let target = match self.palette.as_ref().and_then(OpenPalette::chosen) {
+            Some(Command::Quick(Quick::Nth(i))) => Some(i),
+            _ => None,
+        };
+        match target {
+            Some(page) => {
+                let from = self.preview.map_or_else(|| self.scroll.offset(), |p| p.0);
+                // 同じページのままなら、ホイールで動かした位置を保つ。
+                if self.preview.is_none_or(|p| p.1 != page) {
+                    self.scroll.scroll_to_top_of_item(page / self.columns());
+                    self.preview = Some((from, page));
+                }
+            }
+            None => {
+                if let Some((from, _)) = self.preview.take() {
+                    self.scroll.set_offset(from);
+                }
+            }
+        }
+    }
+
+    /// 打った文字から作った候補を実行する。
+    fn run_quick(&mut self, q: Quick, cx: &mut Context<Self>) {
+        match q {
+            Quick::Nth(i) => self.scroll.scroll_to_top_of_item(i / self.columns()),
+            Quick::Size(s) => {
+                // 文書の大きさは半ポイント。
+                let choice = run_style_ui::Choice::Size(Some(s / 50));
+                self.act(cx, |t| t.set_run_style(&choice));
+            }
+            Quick::Color(c) => {
+                let choice = run_style_ui::Choice::Color(Some(format!("{c:06X}")));
+                self.act(cx, |t| t.set_run_style(&choice));
+            }
+            Quick::Recent(i) => {
+                if let Some(path) = self.recent.get(i).cloned() {
+                    self.open_path(path, cx);
+                }
+            }
+            Quick::Cell(..) | Quick::Find => {}
+        }
+    }
+
     fn ctx(&self) -> Ctx {
         Ctx {
             has_selection: self.open.as_ref().is_some_and(|o| o.input.has_selection()),
@@ -1157,6 +1238,8 @@ impl WriterApp {
     /// コマンド検索・道具バーから呼ぶ実行。使えないものは何もしない。
     // mutants: untested — 既存の操作を呼ぶ配線（使えるかは command_palette::available でテスト済み）
     fn run_command(&mut self, c: Command, window: &mut Window, cx: &mut Context<Self>) {
+        // 試していた行き先から戻ってから実行する。
+        self.palette_preview();
         if let Err(why) = command_palette::available(c, &self.ctx()) {
             if let Some(o) = self.open.as_mut() {
                 o.input.notice = Some(why.to_string());
@@ -1172,6 +1255,7 @@ impl WriterApp {
             window.focus(&self.focus, cx);
         }
         match c {
+            Command::Quick(q) => self.run_quick(q, cx),
             Command::New => open_window(cx, true, None),
             Command::Open => self.prompt_open(window, cx),
             Command::Save => self.save(window, cx),
@@ -1358,6 +1442,8 @@ impl Render for WriterApp {
         self.update_layout(f32::from(window.viewport_size().width));
         self.hold_pages();
         self.follow_caret(window);
+        // ⌘K はどこからでも閉じるので、描く前にまとめて合わせる。
+        self.palette_preview();
         self.sync_hits(window);
         self.sync_marks(window, cx);
         self.sync_dialog(window, cx);

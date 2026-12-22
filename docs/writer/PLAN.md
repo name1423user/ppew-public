@@ -189,6 +189,11 @@
 - `ppew_wml::check::check(doc, package, installed_fonts)`。本文（表の中を含む）が対象。
 - 検証コマンド: `cargo test -p ppew-wml --test check` / `cargo test -p ppew-wml --lib check::`
 
+### UX-04: なんでも打てる検索
+- 対応: AC-037。`crates/ppew-ui/src/quick.rs`（打った文字の解析）と `command_palette.rs` の `update_quick`、`crates/ppew-writer` の候補・試し・実行。
+- 検証コマンド: `cargo test -p ppew-ui quick`、`cargo test -p ppew-writer quick`
+- 手動確認: 日本語入力で「文字 48」「朱」を打つ操作（Mac）。
+
 ## 対応表
 
 | AC / POC | タスク |
@@ -232,4 +237,5 @@
 | AC-034 | UI-2x |
 | AC-035 | UI-2x |
 | AC-036 | UX-02 |
+| AC-037 | UX-04 |
 | 基盤 | M0-T01, M0-T02 |

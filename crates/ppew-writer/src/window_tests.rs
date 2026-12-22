@@ -1044,3 +1044,35 @@ fn versions_read_only_broken_and_copy_guard() {
         assert!(m.starts_with(crate::versions_ui::BROKEN), "{m}");
     });
 }
+
+#[test]
+fn quick_search_previews_the_page_and_applies_size_and_color() {
+    let lines = vec!["行"; 150].join("\n");
+    let mut a = App::new("quick", &lines);
+    let top = |a: &App| a.read(|v| f32::from(v.scroll.offset().y));
+    let before = top(&a);
+    a.keys("secondary-k");
+    a.typ("2ページ");
+    assert!(top(&a) < before, "2ページ目を試しに見せる");
+    a.keys("escape");
+    assert_eq!(top(&a), before);
+    a.keys("secondary-k");
+    a.typ("2ページ");
+    a.keys("enter");
+    assert!(top(&a) < before && a.read(|v| v.palette.is_none() && v.preview.is_none()));
+    // 文字を消すと試しも戻る。
+    a.scroll_to(before);
+    a.keys("secondary-k");
+    a.typ("2ページ");
+    a.keys("backspace");
+    assert_eq!(top(&a), before);
+    a.keys("escape");
+    a.keys("secondary-a");
+    for q in ["文字 48", "朱"] {
+        a.keys("secondary-k");
+        a.typ(q);
+        a.keys("enter");
+    }
+    let run = a.para(0).runs[0].clone();
+    assert_eq!((run.size, run.color.as_deref()), (Some(96), Some("EB6101")));
+}
