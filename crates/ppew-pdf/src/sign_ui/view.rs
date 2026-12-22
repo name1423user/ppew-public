@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use gpui::{
     Context, ElementInputHandler, KeyDownEvent, MouseButton, PathPromptOptions, SharedString,
-    Window, canvas, div, prelude::*, px,
+    Window, canvas, div, prelude::*,
 };
 use ppew_ui::theme;
 use zeroize::Zeroizing;
