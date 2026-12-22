@@ -188,6 +188,11 @@ fn md_runs(p: &Paragraph) -> String {
                     u
                 };
                 let bang = if l.image { "!" } else { "" };
+                let text = if l.image && r.text == crate::formats::BARE_IMAGE {
+                    String::new()
+                } else {
+                    text
+                };
                 s.push_str(&format!("{bang}[{text}]({u})"));
             }
             None => s.push_str(&text),

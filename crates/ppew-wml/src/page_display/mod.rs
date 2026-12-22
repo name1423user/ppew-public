@@ -181,7 +181,7 @@ impl CellPara {
     }
 }
 
-/// セルの中の図（pt）。
+/// セル・ヘッダーフッターの中の図（pt）。
 #[derive(Clone)]
 struct CellFigure {
     /// セルの内側の左端からの位置。
@@ -207,6 +207,8 @@ pub struct HfPara {
     /// 箇条書き・番号の記号と段の左端からの x。
     label: Option<(f32, GlyphLayout)>,
     live: Option<LiveRuns>,
+    figures: Vec<CellFigure>,
+    figures_height: f32,
 }
 
 struct LiveRuns {
@@ -580,7 +582,10 @@ fn layout_sections(
                                 width,
                                 fmt: fmt.clone(),
                             });
+                        let (figures, figures_height) = stacked_figures(doc, p, &fmt, width);
                         HfPara {
+                            figures,
+                            figures_height,
                             glyphs: layout_glyphs(fonts, &runs, size, width, &fmt),
                             label,
                             live,
@@ -748,6 +753,36 @@ fn figure_at(fig: &Figure, flow: bool, fmt: &ParaFormat, width: f32) -> (f32, f3
     (fmt.indent_left + dx, 0.0)
 }
 
+/// セルやヘッダーフッターの段落の図。流れる図は段落の下に積み、その高さの合計も返す。
+fn stacked_figures(
+    doc: &Document,
+    p: &Paragraph,
+    fmt: &ParaFormat,
+    width: f32,
+) -> (Vec<CellFigure>, f32) {
+    let mut figures_height = 0.0;
+    let figures = figures(doc, p)
+        .map(|fig| {
+            let size = fig.pt();
+            let flow = figure_block(&fig.wrap, size.height).is_some();
+            let (x, y) = figure_at(&fig, flow, fmt, width);
+            let y = if flow { figures_height } else { y };
+            if flow {
+                figures_height += size.height;
+            }
+            CellFigure {
+                x,
+                y,
+                size,
+                flow,
+                behind: !matches!(fig.wrap, Wrap::InFront) && !flow,
+                data: fig.data,
+            }
+        })
+        .collect();
+    (figures, figures_height)
+}
+
 /// 段落の図: 読み込んだ画像と、まだ保存していない挿入した画像。
 fn figures<'a>(doc: &'a Document, p: &'a Paragraph) -> impl Iterator<Item = Figure> + 'a {
     let loaded = p
@@ -902,26 +937,7 @@ fn cell_para(
     let runs = faced(doc, st.as_ref(), runs);
     let label = para_label(fonts, p, st.as_ref(), &runs, size, number, &mut fmt);
     let gl = layout_glyphs(fonts, &runs, size, width, &fmt);
-    let mut figures_height = 0.0;
-    let figures = figures(doc, p)
-        .map(|fig| {
-            let size = fig.pt();
-            let flow = figure_block(&fig.wrap, size.height).is_some();
-            let (x, y) = figure_at(&fig, flow, &fmt, width);
-            let y = if flow { figures_height } else { y };
-            if flow {
-                figures_height += size.height;
-            }
-            CellFigure {
-                x,
-                y,
-                size,
-                flow,
-                behind: !matches!(fig.wrap, Wrap::InFront) && !flow,
-                data: fig.data,
-            }
-        })
-        .collect();
+    let (figures, figures_height) = stacked_figures(doc, p, &fmt, width);
     CellPara {
         block,
         gl,
@@ -1407,7 +1423,10 @@ pub fn page_display(body: &BodyLayout, laid: &LaidPage) -> DisplayList {
         }
     }
     picture_items(body, laid, false, &mut images, &mut items);
-    header_footer_items(body, laid, &mut items);
+    let mut behind = vec![];
+    header_footer_items(body, laid, &mut images, &mut behind, &mut items);
+    // ヘッダーフッターの背面の図（透かしなど）は白い地のすぐ上。
+    items.splice(1..1, behind);
     // 全体の番号を、このページのフォントの並びの番号に直す。先頭は同梱フォント。
     let mut faces = vec![0u32];
     for item in &mut items {
@@ -1433,7 +1452,7 @@ pub fn page_display(body: &BodyLayout, laid: &LaidPage) -> DisplayList {
 
 /// このページの画像のうち、本文の後ろ（`behind`）か前のもの。
 /// 表の中の画像は `table_items` が描く。
-/// shortcut: 縦書き・ヘッダーフッターの画像は描かない（読み込みがヘッダーの画像を残さない。WR-M2-18b）。
+/// shortcut: 縦書きの画像は描かない。
 fn picture_items(
     body: &BodyLayout,
     laid: &LaidPage,
@@ -1490,7 +1509,13 @@ pub fn page_displays<'a>(
 
 /// このページに使うヘッダー・フッターの種類（先頭ページ別 > 奇数偶数別 > 既定）を選んで描く。
 /// 該当する種類が文書に無ければ何も描かない（Word と同じく空）。
-fn header_footer_items(body: &BodyLayout, laid: &LaidPage, out: &mut Vec<DisplayItem>) {
+fn header_footer_items(
+    body: &BodyLayout,
+    laid: &LaidPage,
+    images: &mut Vec<Arc<[u8]>>,
+    behind: &mut Vec<DisplayItem>,
+    out: &mut Vec<DisplayItem>,
+) {
     let Some(section) = body.sections.get(laid.section) else {
         return;
     };
@@ -1524,13 +1549,15 @@ fn header_footer_items(body: &BodyLayout, laid: &LaidPage, out: &mut Vec<Display
                 live.map_or(Cow::Borrowed(&p.glyphs), Cow::Owned)
             })
             .collect();
-        let total: f32 = paras.iter().flat_map(|p| &p.para.heights).sum();
+        let total: f32 = paras.iter().flat_map(|p| &p.para.heights).sum::<f32>()
+            + hf.paras.iter().map(|p| p.figures_height).sum::<f32>();
         let mut y = if kind == HeaderFooterKind::Header {
             section.header_distance
         } else {
             g.height - section.footer_distance - total
         };
         for (gl, p) in paras.iter().zip(&hf.paras) {
+            let top = y;
             if let (Some((lx, label)), Some(first)) = (&p.label, gl.lines.first())
                 && let Some(lg) = label.lines.first()
             {
@@ -1541,6 +1568,24 @@ fn header_footer_items(body: &BodyLayout, laid: &LaidPage, out: &mut Vec<Display
                 push_line(out, lg, g.margins[3] + gl.para.fmt.indent_left, y);
                 y += gl.para.heights[j];
             }
+            for f in &p.figures {
+                let Some(data) = &f.data else { continue };
+                let item = DisplayItem::Image {
+                    image: ImageId(images.len() as u32),
+                    origin: Point {
+                        x: g.margins[3] + f.x,
+                        y: f.y + if f.flow { y } else { top },
+                    },
+                    size: f.size,
+                };
+                images.push(data.clone());
+                if f.behind {
+                    behind.push(item);
+                } else {
+                    out.push(item);
+                }
+            }
+            y += p.figures_height;
         }
     }
 }

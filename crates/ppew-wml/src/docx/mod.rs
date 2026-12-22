@@ -10,7 +10,8 @@ pub use document::{XmlLimits, parse_document_xml};
 use crate::model::*;
 use document::{Collect, parse_blocks, parse_document_marks, sdt_paragraphs};
 use ppew_core::package::{Limits, OpenError, Package, open_package, open_package_bytes};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 use xml::{Budget, parse_tree};
 
 #[derive(Debug)]
@@ -131,6 +132,47 @@ fn by_id<'a>(rels: &'a [Rel], suffix: &str) -> HashMap<&'a str, &'a str> {
     map
 }
 
+/// 画像の部品を引いて中身を `media` に入れる。`rels` は画像を持つ部品のもの。
+fn load_images(
+    pkg: &Package,
+    rels: &[Rel],
+    images: &mut [Image],
+    media: &mut BTreeMap<String, Arc<[u8]>>,
+) {
+    let targets = by_id(rels, "/image");
+    for img in images {
+        img.part = img
+            .rel_id
+            .as_deref()
+            .and_then(|id| targets.get(id))
+            .map(|p| p.to_string());
+        if let Some(p) = &img.part
+            && !media.contains_key(p)
+        {
+            // 読めない画像は描かないだけで、文書は開く。
+            if let Ok(bytes) = pkg.read_part_shared(p) {
+                media.insert(p.clone(), bytes);
+            }
+        }
+    }
+}
+
+/// 本文以外の部品の中身を読む。画像の番号は `Document::images` の続きにし、その部品の rels で引く。
+fn parse_part<T>(
+    pkg: &Package,
+    doc: &mut Document,
+    rels: &[Rel],
+    parse: impl FnOnce(&mut Collect) -> T,
+) -> T {
+    let mut cx = Collect::default();
+    cx.images = std::mem::take(&mut doc.images);
+    let first = cx.images.len();
+    let out = parse(&mut cx);
+    doc.images = cx.images;
+    load_images(pkg, rels, &mut doc.images[first..], &mut doc.media);
+    out
+}
+
 pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
     let budget = &mut Budget::new(&XmlLimits::default());
     let main = main_part_name(pkg)?;
@@ -167,27 +209,13 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
             styles::parse_settings(&pkg.read_xml_part(&r.part)?, budget)?;
         doc.external_rels.extend(read_rels(pkg, &r.part, budget)?.1);
     }
-    let images = by_id(&rels, "/image");
-    for img in &mut doc.images {
-        img.part = img
-            .rel_id
-            .as_deref()
-            .and_then(|id| images.get(id))
-            .map(|p| p.to_string());
-        if let Some(p) = &img.part
-            && !doc.media.contains_key(p)
-        {
-            // 読めない画像は描かないだけで、文書は開く。
-            if let Ok(bytes) = pkg.read_part_shared(p) {
-                doc.media.insert(p.clone(), bytes);
-            }
-        }
-    }
+    load_images(pkg, &rels, &mut doc.images, &mut doc.media);
 
     // ヘッダー・フッター: 同じ部品は1回だけ読む（節ごとの参照は Section 側）。
     let (headers, footers) = (by_id(&rels, "/header"), by_id(&rels, "/footer"));
     let mut read = HashSet::new();
-    for sec in &mut doc.sections {
+    let mut sections = std::mem::take(&mut doc.sections);
+    for sec in &mut sections {
         for hf in &mut sec.header_footer_refs {
             let map = match hf.kind {
                 HeaderFooterKind::Header => &headers,
@@ -202,11 +230,20 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
             }
             let root = parse_tree(&pkg.read_xml_part(part)?, budget)?;
             let children = root.as_ref().map_or(&[][..], |n| &n.children);
+            // 部品の rels が読めなくても文書は開く（画像が出ないだけ）。
+            let (part_rels, external) = read_rels(pkg, part, budget).unwrap_or_default();
+            doc.external_rels.extend(external);
+            let (blocks, wrapped) = parse_part(pkg, &mut doc, &part_rels, |cx| {
+                (
+                    parse_blocks(children, part, cx),
+                    sdt_paragraphs(children, part, cx),
+                )
+            });
             doc.headers_footers.push(HeaderFooter {
                 kind: hf.kind.clone(),
                 scope: hf.scope.clone(),
-                blocks: parse_blocks(children, part, &mut Collect::default()),
-                wrapped: sdt_paragraphs(children, part, &mut Collect::default()),
+                blocks,
+                wrapped,
                 source: Source {
                     part: part.into(),
                     index: 0,
@@ -214,6 +251,8 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
             });
         }
     }
+
+    doc.sections = sections;
 
     for (suffix, endnote, item) in [
         ("/footnotes", false, "footnote"),
@@ -223,6 +262,8 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
         let Some(root) = parse_tree(&pkg.read_xml_part(&r.part)?, budget)? else {
             continue;
         };
+        let (part_rels, external) = read_rels(pkg, &r.part, budget).unwrap_or_default();
+        doc.external_rels.extend(external);
         for (i, n) in root
             .children
             .iter()
@@ -236,10 +277,13 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
             let Some(id) = n.attr("id").and_then(|v| v.trim().parse().ok()) else {
                 continue;
             };
+            let blocks = parse_part(pkg, &mut doc, &part_rels, |cx| {
+                parse_blocks(&n.children, &r.part, cx)
+            });
             doc.footnotes.push(Footnote {
                 id,
                 endnote,
-                blocks: parse_blocks(&n.children, &r.part, &mut Collect::default()),
+                blocks,
                 source: Source {
                     part: r.part.clone(),
                     index: i,

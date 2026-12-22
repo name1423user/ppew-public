@@ -207,6 +207,9 @@ fn md_events(s: &str, opts: Options) -> Vec<Event<'_>> {
     out
 }
 
+/// 代わりの文字が空の画像の場所を示す全角空白。
+pub(crate) const BARE_IMAGE: &str = "\u{3000}";
+
 #[derive(Default)]
 struct MdBuilder {
     out: Vec<Block>,
@@ -224,6 +227,8 @@ struct MdBuilder {
     /// 開いているリンク・画像の行き先。
     link: Option<String>,
     image: Option<String>,
+    /// 開いている画像に代わりの文字がまだ無い。
+    image_bare: bool,
 }
 
 impl MdBuilder {
@@ -259,6 +264,7 @@ impl MdBuilder {
     }
 
     fn text(&mut self, t: &str) {
+        self.image_bare = false;
         if self.para.is_none() {
             self.start_para(self.style.clone());
         }
@@ -297,9 +303,18 @@ impl MdBuilder {
             }
             Event::Start(Tag::Item) => self.start_para(None),
             Event::Start(Tag::Link { dest_url, .. }) => self.link = Some(dest_url.to_string()),
-            Event::Start(Tag::Image { dest_url, .. }) => self.image = Some(dest_url.to_string()),
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                self.image = Some(dest_url.to_string());
+                self.image_bare = true;
+            }
             Event::End(TagEnd::Link) => self.link = None,
-            Event::End(TagEnd::Image) => self.image = None,
+            Event::End(TagEnd::Image) => {
+                // 枠を出すための字（保存では空の代わりの文字に戻す）。
+                if self.image_bare {
+                    self.text(BARE_IMAGE);
+                }
+                self.image = None;
+            }
             Event::Start(Tag::Strong) => self.bold += 1,
             Event::Start(Tag::Emphasis) => self.italic += 1,
             // リンクの文字だけ残す。リンク先は読まない。画像の代わりは alt 文字（取得しない＝AC-028）

@@ -293,7 +293,7 @@ UI-3・4・5 は別の crate なので、UI-1 の後は並べてよい。
 - [x] **WR-M2-16b**（AC-007・018・025）16a の方針で実装（`Code` は等幅）。触る: `pagination/lines.rs`、`page_display/mod.rs`（`fonts`・`FontId`）、`crates/ppew-core/src/layout/fonts.rs`、`tests/pagination/`｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test pagination`、`cargo test -p ppew-core fonts`
 - [x] **WR-M2-17**（AC-009）読み込んだ表の列幅（`gridCol`）・結合（`gridSpan`・`vMerge`）・塗り・罫線を `TableLayout` に入れる（描画は対応済み。触っていない表は元の XML のまま保存）。触る: `src/docx/document.rs`、`src/table_edit.rs`、`src/save/body.rs`（書き直しが二重にならないか）、`tests/table_edit.rs`｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test table_edit`・`--test roundtrip`
 - [x] **WR-M2-18**（AC-008・010）表の中・ヘッダーフッターの番号の記号と画像を描く（ヘッダーの画像は 18b）。触る: `page_display/mod.rs`、`tests/page_display.rs`｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test page_display`
-- [ ] **WR-M2-18b**（AC-010）ヘッダー・フッターの読み込んだ画像を描く。今は読み込みがヘッダー部品の画像と rels を捨て、`Paragraph::images` の番号も本文の一覧を指さない。`src/docx/mod.rs` で部品ごとの画像を `Document::images`・`media` に入れてから `page_display` で描く｜担当 writer-engine → render-engineer｜検証 `cargo test -p ppew-wml --test page_display`
+- [x] **WR-M2-18b**（AC-010）ヘッダー・フッターの読み込んだ画像を描く。今は読み込みがヘッダー部品の画像と rels を捨て、`Paragraph::images` の番号も本文の一覧を指さない。`src/docx/mod.rs` で部品ごとの画像を `Document::images`・`media` に入れてから `page_display` で描く｜担当 writer-engine → render-engineer｜検証 `cargo test -p ppew-wml --test page_display`
 - [x] **WR-M2-19**（AC-003・010）四角・外周の回り込み（行幅を狭める）。触る: `pagination/pages.rs`・`lines.rs`、`page_display/mod.rs`｜担当 render-engineer（大きければ分ける）｜検証 `cargo test -p ppew-wml --test pagination`
 - [x] **WR-M2-20**（AC-018）Markdown のリンクの見た目（下線・色）と、画像の場所に枠と代わりの文字を出す（画像ファイルは確認なしに読まない＝AC-028）。触る: `page_display/mod.rs`、`tests/page_display.rs`｜担当 render-engineer｜検証 同上
 
