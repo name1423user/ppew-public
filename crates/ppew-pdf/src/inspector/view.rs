@@ -156,6 +156,7 @@ impl PdfApp {
         div()
             .relative()
             .when(e.input.is_composing(), |d| d.underline())
+            .when(e.input.all_selected(), |d| d.bg(APP.tint))
             .child(SharedString::from(format!("{before}\u{2502}{after}")))
             .child(
                 gpui::canvas(

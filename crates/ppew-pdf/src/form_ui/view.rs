@@ -418,11 +418,17 @@ impl PdfApp {
             .is_some_and(|f| f.multiline);
         // 複数行は横並びにすると行が崩れるので、カーソルの印を文に差し込む。
         let field = if multi {
-            div().child(SharedString::from(format!("{before}\u{2502}{after}")))
+            div()
+                .when(input.all_selected(), |d| d.bg(APP.tint))
+                .child(SharedString::from(format!("{before}\u{2502}{after}")))
         } else {
             div()
                 .flex()
-                .child(SharedString::from(before.to_string()))
+                .child(
+                    div()
+                        .when(input.all_selected(), |d| d.bg(APP.tint))
+                        .child(SharedString::from(before.to_string())),
+                )
                 .child(div().flex_none().w(px(1.0)).h_full().bg(APP.accent))
                 .child(SharedString::from(after.to_string()))
         };

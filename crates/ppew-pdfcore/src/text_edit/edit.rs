@@ -16,7 +16,7 @@ use hayro_interpret::font::GlyphRun;
 use hayro_interpret::hayro_cmap::WritingMode;
 use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
-    InterpreterCache, InterpreterSettings, SoftMask, TransformExt, interpret_page,
+    InterpreterCache, SoftMask, TransformExt, interpret_page,
 };
 use lopdf::content::{Content, Operation};
 use lopdf::{Document, Object};
@@ -26,6 +26,7 @@ use crate::font_embed::{
     EmbeddedFont, append_replacing, embed_subset, embed_subset_at, embed_weight,
 };
 use crate::load::{Limit, Limits, OpenError, guard, open_hayro, open_lopdf};
+use crate::render::interpreter_settings;
 use crate::save::SaveError;
 use crate::system_fonts::{self, Family, family_of};
 
@@ -215,7 +216,7 @@ fn measure(
             Rect::new(0.0, 0.0, f64::from(u16::MAX), f64::from(u16::MAX)),
             &cache,
             page.xref(),
-            InterpreterSettings::default(),
+            interpreter_settings(),
         );
         let mut p = Positions {
             left: limits.max_text_chars.saturating_mul(3),

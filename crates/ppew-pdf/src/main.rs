@@ -329,6 +329,14 @@ impl PdfApp {
         false
     }
 
+    /// ⌘W・⌘Q: 閉じてよければ閉じる。
+    fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.should_close(window, cx) {
+            self.close_ok = true;
+            window.remove_window();
+        }
+    }
+
     fn ask_close(&mut self, why: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         if self.asking_close {
             return;
@@ -1193,10 +1201,18 @@ impl PdfApp {
         match ui_layout::window_key(key, cmd, shift, alt) {
             Some(WindowKey::Close) => {
                 cx.stop_propagation();
-                if self.should_close(window, cx) {
-                    self.close_ok = true;
-                    window.remove_window();
+                // ⌘Q はほかの窓も閉じる（未保存の窓はそれぞれが聞く）。
+                if key == "q" {
+                    let this = window.window_handle();
+                    for other in cx.windows().into_iter().filter(|w| *w != this) {
+                        if let Some(other) = other.downcast::<PdfApp>() {
+                            // 閉じている途中の窓は飛ばす。
+                            let _ =
+                                other.update(cx, |app, window, cx| app.close_window(window, cx));
+                        }
+                    }
                 }
+                self.close_window(window, cx);
                 return;
             }
             // 結合の画面が出ている間は開かない（起動画面の窓が閉じ、書き込み中の結合が切れる）。
@@ -1206,7 +1222,15 @@ impl PdfApp {
             }
             Some(WindowKey::Open) | None => {}
         }
-        // 入力欄への貼り付け（ダイアログの ⌘ 止めより先）。
+        // 入力欄の全選択と貼り付け（ダイアログの ⌘ 止めより先）。
+        if cmd && key == "a" && !shift && !alt && self.field_focused(window) {
+            cx.stop_propagation();
+            if let Some(input) = self.active_input() {
+                input.select_all();
+                cx.notify();
+            }
+            return;
+        }
         if cmd && key == "v" && !shift && !alt && self.field_focused(window) {
             cx.stop_propagation();
             return self.paste(cx);
@@ -1736,6 +1760,7 @@ impl PdfApp {
             .child(
                 div()
                     .when(p.input.is_composing(), |d| d.underline())
+                    .when(p.input.all_selected(), |d| d.bg(screen::APP.tint))
                     .child(SharedString::from(shown)),
             )
             .child(
@@ -2563,6 +2588,8 @@ fn open_window(path: Option<PathBuf>, cx: &mut App) -> bool {
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(shell::titlebar_options(title)),
+            // これより小さいと帯とダイアログが切れる。
+            window_min_size: Some(size(px(900.), px(560.))),
             ..Default::default()
         },
         move |window, cx| {

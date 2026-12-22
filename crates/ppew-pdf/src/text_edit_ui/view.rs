@@ -63,7 +63,10 @@ impl PdfApp {
         if self.saving || self.text_keep(cx) {
             return;
         }
-        let on = !self.text.on && !self.panels.reader && matches!(self.state, State::Ready(_));
+        let on = !self.text.on
+            && !self.panels.reader
+            && self.lock.is_none()
+            && matches!(self.state, State::Ready(_));
         self.text_off();
         self.text.on = on;
         if on {
@@ -403,6 +406,7 @@ impl PdfApp {
             .child(
                 div()
                     .when(e.input.is_composing(), |d| d.underline())
+                    .when(e.input.all_selected(), |d| d.bg(APP.tint))
                     .child(SharedString::from(shown)),
             )
             .child(

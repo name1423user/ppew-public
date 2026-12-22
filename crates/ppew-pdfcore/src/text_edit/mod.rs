@@ -18,10 +18,11 @@ use hayro_interpret::font::{Glyph, GlyphRun};
 use hayro_interpret::hayro_cmap::{BfString, WritingMode};
 use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
-    InterpreterCache, InterpreterSettings, SoftMask, TransformExt, interpret_page,
+    InterpreterCache, SoftMask, TransformExt, interpret_page,
 };
 
 use crate::load::{Limit, Limits, OpenError, guard};
+use crate::render::interpreter_settings;
 
 /// 1行単位の編集になるときに見せる文言（SPEC:149）。
 pub const SINGLE_LINE_NOTICE: &str = "この部分は1行ずつの編集になります";
@@ -210,7 +211,7 @@ fn blocks_of(
             target,
             &cache,
             page.xref(),
-            InterpreterSettings::default(),
+            interpreter_settings(),
         );
         let mut c = Collector {
             max_chars: limits.max_text_chars,
