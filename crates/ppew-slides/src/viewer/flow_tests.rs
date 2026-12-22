@@ -492,6 +492,8 @@ fn menus_close_and_switch_in_one_click() {
     assert_eq!(app.menu(), Some(Menu::Show));
     app.press("tb-file");
     assert_eq!(app.menu(), Some(Menu::File));
+    // ファイルのメニューは下の道具バーを覆うので、右端のボタンを経由する。
+    app.press("tb-export");
     app.press("tb-add");
     assert_eq!(app.menu(), Some(Menu::AddSlide));
     // メニューでないボタンも、開いたまま1回で効く（道具バー・下の帯・右の欄）。
