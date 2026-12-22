@@ -101,3 +101,24 @@ fn find_opens_the_panel_and_fields_keep_paste_and_undo() {
     w.keys("secondary-v secondary-z");
     assert_eq!(book(&w, |b| b.edits), before);
 }
+
+/// 知らせは表の下の端に重ねるので、表の位置は変わらず、A1 と列の見出しを押せる。
+#[test]
+fn a_notice_does_not_move_the_grid_or_cover_the_headers() {
+    let mut w = open();
+    let top = TITLE_H + TOOLBAR_H + FORMULA_H;
+    with_book(&mut w, |b| {
+        b.state.sel = (3, 3);
+        b.notice = Some("知らせ".into());
+    });
+    assert!(w.find("notices").unwrap().top() > px(top + HDR_H + ROW_H));
+    w.press_at(point(px(HDR_W + 5.0), px(top + HDR_H + 3.0)));
+    assert_eq!(book(&w, |b| b.state.sel), (0, 0));
+    w.press_at(point(px(HDR_W + 64.0 + 5.0), px(top + 3.0)));
+    assert_eq!(
+        book(&w, |b| b.sel.whole),
+        Some(crate::ui_layout::Whole::Cols)
+    );
+    w.press("notice-close");
+    assert!(book(&w, |b| b.notice.is_none()));
+}

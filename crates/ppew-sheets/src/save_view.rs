@@ -15,7 +15,7 @@ use gpui::{App, Context, PromptButton, PromptLevel, SharedString, Window, prelud
 use crate::autosave::{self as au, CloseAction, CloseChoice, OpenFile, Saved, Stamp};
 use crate::csv_open;
 use crate::{Phase, SheetsApp, theme};
-use ppew_ui::{notice, panel};
+use ppew_ui::notice;
 
 /// 何のために今の本から離れるか（⌘Q は閉じ終えたら次のウィンドウへ進む）。
 #[derive(Debug, Clone)]
@@ -870,30 +870,27 @@ impl SheetsApp {
         let text = state.message()?;
         let overwrite = b.file.as_ref().is_some_and(|f| f.can_overwrite());
         Some(
-            notice::bar()
-                .text_color(theme::ERROR)
-                .child(notice::body(SharedString::from(text)))
+            notice::message(notice::Kind::Warn, SharedString::from(text))
                 .children(state.can_reload().then(|| {
-                    panel::button("external-reload", au::RELOAD)
-                        .text_color(theme::TEXT)
+                    notice::action("external-reload", au::RELOAD, theme::SHEETS)
                         .on_click(cx.listener(|v, _, window, cx| v.reload(window, cx)))
                 }))
                 .children(overwrite.then(|| {
-                    panel::button("external-overwrite", au::OVERWRITE)
-                        .text_color(theme::TEXT)
-                        .on_click(cx.listener(|v, _, window, cx| {
+                    notice::action("external-overwrite", au::OVERWRITE, theme::SHEETS).on_click(
+                        cx.listener(|v, _, window, cx| {
                             // 帯ごとボタンが消えるので、焦点は表へ戻す。
                             window.focus(&v.focus, cx);
                             v.overwrite(cx)
-                        }))
+                        }),
+                    )
                 }))
                 .child(
-                    panel::button("external-save-as", au::SAVE_AS)
-                        .text_color(theme::TEXT)
-                        .on_click(cx.listener(|v, _, window, cx| {
+                    notice::action("external-save-as", au::SAVE_AS, theme::SHEETS).on_click(
+                        cx.listener(|v, _, window, cx| {
                             window.focus(&v.focus, cx);
                             v.save_as(window, cx)
-                        })),
+                        }),
+                    ),
                 ),
         )
     }

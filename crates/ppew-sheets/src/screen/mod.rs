@@ -190,11 +190,11 @@ impl SheetsApp {
                     .child("このシートは空です"),
             );
         }
-        // 外での変更（選ぶまで自動保存しない）と入力規則（注意）の問いは、表の上に縦に積む
-        // （両方出ても重ならない。下の通知の帯とも重ならない）。
+        // 外での変更（選ぶまで自動保存しない）・入力規則（注意）の問い・通知は、表の下の端に重ねて積む
+        // （表の位置は動かさない。上の端は列の見出しと1行目を押せなくするので置かない）。
         let external = self
             .external_bar(cx)
-            .map(|bar| bar.track_focus(&self.external_focus).occlude());
+            .map(|bar| bar.track_focus(&self.external_focus));
         let ask = b.ask.as_ref().map(|a| {
             let answer = |yes: bool| {
                 cx.listener(move |v: &mut Self, _: &gpui::ClickEvent, _, cx| {
@@ -204,69 +204,53 @@ impl SheetsApp {
                     cx.notify();
                 })
             };
-            notice::bar()
-                .occlude()
-                .text_color(theme::TEXT)
-                .child(notice::body(a.message.clone()))
+            notice::message(notice::Kind::Warn, a.message.clone())
                 // キーボードは Y・Enter・N・Esc で答える（Tab で止めると Enter の意味が食い違う）。
                 .child(
-                    panel::button("ask-yes", "はい")
+                    notice::action("ask-yes", "はい", APP)
                         .tab_stop(false)
                         .on_click(answer(true)),
                 )
                 .child(
-                    panel::button("ask-no", "いいえ")
+                    notice::action("ask-no", "いいえ", APP)
                         .tab_stop(false)
                         .on_click(answer(false)),
                 )
         });
-        if external.is_some() || ask.is_some() {
+        let note = b.notice.clone().map(|n| {
+            // 使い方の案内は赤くしない（赤は「エラー: 」で入れた失敗だけ）。
+            let kind = if ui_layout::notice_is_error(&n) {
+                notice::Kind::Error
+            } else {
+                notice::Kind::Info
+            };
+            notice::message(kind, n)
+                .track_focus(&self.notice_focus)
+                .child(notice::close_button("notice-close", "閉じる").on_click(
+                    // 帯ごとボタンが消えるので、焦点は表へ戻す。
+                    cx.listener(|v, _, window, cx| {
+                        if let Phase::Ready(b) = &mut v.phase {
+                            b.notice = None;
+                        }
+                        window.focus(&v.focus, cx);
+                        cx.notify();
+                    }),
+                ))
+        });
+        if external.is_some() || ask.is_some() || note.is_some() {
             grid = grid.child(
                 menu_bar(div())
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .flex_col()
-                    .children(external)
-                    .children(ask),
-            );
-        }
-        if let Some(n) = b.notice.clone() {
-            grid = grid.child(
-                menu_bar(div())
+                    .debug_selector(|| "notices".into())
                     .absolute()
                     .bottom_0()
                     .left_0()
                     .right_0()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .bg(theme::PANEL)
-                    .border_t_1()
-                    .border_color(theme::BORDER)
-                    .track_focus(&self.notice_focus)
-                    .text_sm()
-                    .text_color(if ui_layout::notice_is_error(&n) {
-                        theme::ERROR
-                    } else {
-                        theme::TEXT
-                    })
-                    .child(notice::body(n))
-                    .child(notice::close_button("notice-close", "閉じる").on_click(
-                        // 帯ごとボタンが消えるので、焦点は表へ戻す。
-                        cx.listener(|v, _, window, cx| {
-                            if let Phase::Ready(b) = &mut v.phase {
-                                b.notice = None;
-                            }
-                            window.focus(&v.focus, cx);
-                            cx.notify();
-                        }),
-                    )),
+                    .flex_col()
+                    .occlude()
+                    .children(external)
+                    .children(ask)
+                    .children(note),
             );
         }
         let mut middle = div().flex().flex_none().h(px(l.grid_size.1)).child(grid);
