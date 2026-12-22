@@ -137,7 +137,7 @@ impl Doc {
     }
 
     /// 数式の木をたどって本を変える操作（入力・計算）を大きなスタックで（D-083）。落ちたら以後を断る。
-    fn calc<R: Send>(
+    pub(crate) fn calc<R: Send>(
         &mut self,
         f: impl FnOnce(&mut Workbook, &mut FontSystem) -> Result<R, String> + Send,
     ) -> Result<R, String> {
@@ -345,6 +345,8 @@ pub struct Book {
     pub filter: Option<sort_filter::FilterPanel>,
     /// 右パネルの検索と置換の欄（⌘F・⌘H）。
     pub find: find_replace::FindPanel,
+    /// 右パネルのデータの掃除の欄。
+    pub clean: Option<crate::clean_ui::CleanPanel>,
     /// 開いているコマンド検索（⌘K。打った文字は何より先にここへ）。
     pub palette: Option<command_palette::OpenPalette>,
     /// 右パネルの条件付き書式の欄。
@@ -391,6 +393,7 @@ impl Book {
             sort: sort_filter::SortPanel::default(),
             filter: None,
             find: find_replace::FindPanel::default(),
+            clean: None,
             palette: None,
             cond: conditional_format::CondPanel::default(),
             valid: validation::ValidPanel::default(),
@@ -1404,6 +1407,7 @@ impl Book {
                 p.ref_boxes.push(b);
             }
         }
+        self.clean_marks(&mut p, view);
         p.copy_box = self
             .clip
             .mark

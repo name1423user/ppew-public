@@ -174,6 +174,9 @@ impl SheetsApp {
         if plan.valid {
             col = col.child(self.valid_section(b, ins, cx));
         }
+        if let (false, Some(p)) = (b.reader, &b.clean) {
+            return col.child(self.clean_section(b, p, cx));
+        }
         match plan.kind {
             None => return col,
             Some(format_panel::PanelKind::Chart) => {

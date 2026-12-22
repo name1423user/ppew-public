@@ -259,3 +259,78 @@ fn a_chosen_csv_delimiter_splits_and_is_kept_on_save() {
     assert_eq!(saved, body);
     let _ = std::fs::remove_file(path);
 }
+
+/// UX-08・AC-036: 開く→調べる→選ぶ→直す→元に戻す→直す→保存して開き直す。
+#[test]
+fn clean_data_scans_picks_applies_undoes_and_saves() {
+    use ppew_sml::Value;
+    let dir = std::env::temp_dir().join(format!("ppew-clean-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("clean.xlsx");
+    let mut wb = ppew_sml::new_workbook().unwrap();
+    for (row, text) in ["1冊", "12/1/2027", " a  b ", "x", "x"]
+        .into_iter()
+        .enumerate()
+    {
+        wb.set_input(0, row as i32 + 1, 1, &format!("'{text}"))
+            .unwrap();
+    }
+    std::fs::write(&path, ppew_sml::save_xlsx_new(&wb).unwrap()).unwrap();
+
+    let p = path.clone();
+    let mut w = Win::open(1280.0, 800.0, |window, cx| {
+        SheetsApp::new(Some(p.into()), window, cx)
+    });
+    let value = |w: &Win<SheetsApp>, row| book(w, |b| b.doc.as_ref().unwrap().wb.value(0, row, 1));
+    let text = |s: &str| Value::Text(s.into());
+
+    w.press("tb-data");
+    w.press("data-5");
+    // 調べるだけでは変えない。日付は聞き、同じ行は初め未選択。
+    let selected = |w: &Win<SheetsApp>| book(w, |b| b.clean.as_ref().unwrap().selected());
+    assert_eq!(selected(&w), 2);
+    assert_eq!(value(&w, 1), text("1冊"));
+    assert_eq!(book(&w, |b| b.plan((900.0, 600.0)).ref_boxes.len()), 4);
+
+    w.press("clean-date-3");
+    w.press("clean-kind-3");
+    assert_eq!(selected(&w), 4);
+    w.press("clean-apply");
+    assert_eq!(value(&w, 1), Value::Number(1.0));
+    // 2027-01-12
+    assert_eq!(value(&w, 2), Value::Number(46399.0));
+    assert_eq!(value(&w, 3), text("a b"));
+    assert_eq!(value(&w, 5), Value::Empty);
+    assert_eq!(book(&w, |b| b.clean.as_ref().unwrap().fixed), Some(4));
+
+    w.keys("secondary-z");
+    assert_eq!(value(&w, 1), text("1冊"));
+    assert_eq!(value(&w, 5), text("x"));
+    assert!(book(&w, |b| b.clean_stale()));
+    w.press("clean-rescan");
+    assert_eq!(selected(&w), 2);
+
+    w.press("clean-apply");
+    // テストには控えの置き場が無く上書きできないので、別名で保存して開き直す。
+    let copy = dir.join("copy.xlsx");
+    w.update(|v, window, cx| v.run_command(crate::command_palette::Command::SaveAs, window, cx));
+    let to = copy.clone();
+    w.cx.simulate_new_path_selection(|_| Some(to));
+    w.settle();
+    let saved = ppew_sml::open_bytes(&std::fs::read(&copy).unwrap()).unwrap();
+    assert_eq!(saved.value(0, 1, 1), Value::Number(1.0));
+    assert_eq!(saved.value(0, 2, 1), text("12/1/2027"));
+    assert_eq!(saved.value(0, 3, 1), text("a b"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// 候補が無ければそう言う。
+#[test]
+fn clean_data_says_when_there_is_nothing_to_fix() {
+    let mut w = open();
+    with_book(&mut w, Book::open_clean);
+    w.press("tb-side");
+    assert!(w.shown("clean-empty"));
+    w.press("clean-close");
+    assert!(book(&w, |b| b.clean.is_none()));
+}

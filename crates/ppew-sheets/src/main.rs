@@ -10,6 +10,7 @@ mod book;
 mod chart_edit;
 mod chart_paint;
 mod chart_render;
+mod clean_ui;
 mod clipboard;
 mod command_palette;
 mod conditional_format;
@@ -1172,6 +1173,7 @@ impl SheetsApp {
                 },
                 cx,
             ),
+            C::CleanData => self.book_op(Book::open_clean, cx),
             C::AddPivot => {
                 self.panel.reveal(width);
                 self.book_op(

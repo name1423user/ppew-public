@@ -92,6 +92,7 @@ pub enum Command {
     RefreshPivot,
     /// 選んだ範囲（1セルなら周りの表）からピボットテーブルを新しいシートに作る。
     AddPivot,
+    CleanData,
     /// 選んだ範囲からグラフを作る（種類つき）。
     AddChart(crate::chart_edit::NewKind),
     Undo,
@@ -142,6 +143,7 @@ impl Command {
                 | Command::FindOpt(_)
                 | Command::OpenRules(_)
                 | Command::AddPivot
+                | Command::CleanData
         )
     }
 }
@@ -599,6 +601,12 @@ pub fn entries() -> Vec<Entry> {
         AddPivot,
         "ピボットテーブルを作る".into(),
         "ぴぼっと ピボットテーブル 作成 さくせい 挿入 そうにゅう 集計 しゅうけい insert pivot table",
+        "",
+    );
+    add(
+        CleanData,
+        "データの掃除".into(),
+        "そうじ 掃除 クリーン 日付 全角 数字 空白 重複 同じ行 clean data",
         "",
     );
     // グラフ
