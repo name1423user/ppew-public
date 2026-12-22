@@ -345,7 +345,11 @@ impl PdfApp {
             .items_center()
             .border_1()
             .border_color(APP.accent)
-            .child(caret(before, after))
+            .child(caret(
+                before,
+                after,
+                self.merge.as_ref().is_some_and(|d| d.input.all_selected()),
+            ))
             .when(empty, |d| {
                 d.child(div().text_color(theme::TEXT_MUTED).child(placeholder))
             })

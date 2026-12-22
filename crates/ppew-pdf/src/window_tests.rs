@@ -395,3 +395,30 @@ fn window_text_panel_makes_a_paragraph_bold_and_centered() {
     assert_eq!(block.lines.len(), 2);
     assert_eq!(found, (true, ppew_pdfcore::text_edit::Align::Center));
 }
+
+#[test]
+fn window_locked_pdf_hides_edit_tools() {
+    let (mut win, _dir) = opened("locked");
+    win.update(|v, _, cx| {
+        v.lock = Some("編集できません");
+        cx.notify();
+    });
+    assert!(!win.shown("tool-select"));
+    win.press("tab-text");
+    assert!(win.read(|v| !v.text.on));
+    win.press("tab-ocr");
+    assert!(win.read(|v| !v.ocr.open));
+    win.press("tab-form");
+    assert!(win.shown("tool-form") && !win.shown("form-clear"));
+}
+
+#[test]
+fn window_select_all_replaces_the_search_text() {
+    let (mut win, _dir) = opened("selall");
+    win.keys("secondary-f");
+    win.typ("abc");
+    win.keys("secondary-a");
+    assert!(win.read(|v| v.search.input.all_selected()));
+    win.typ("x");
+    assert_eq!(win.read(|v| v.search.input.text().to_string()), "x");
+}
