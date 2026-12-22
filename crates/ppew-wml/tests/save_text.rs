@@ -93,10 +93,9 @@ fn table(cells: Vec<Vec<Block>>) -> Block {
             is_header: false,
             cant_split: false,
             cells,
-            source: Source::default(),
+            ..Default::default()
         }],
         layout: TableLayout::default(),
-        loaded_merges: Default::default(),
         source: Source::default(),
     })
 }

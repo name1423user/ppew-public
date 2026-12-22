@@ -8,7 +8,7 @@ use crate::edit::Editor;
 use crate::model::*;
 use ppew_core::package::Package;
 use ppew_ooxml::{PartChanges, SaveError};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const DECL: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
 pub(super) const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -139,11 +139,6 @@ impl<'a> Ctx<'a> {
                 continue;
             }
             seen.push(img.id);
-            if !matches!(img.wrap, None | Some(Wrap::Inline)) {
-                return Err(SaveError::Unsupported(
-                    "行内でない画像の折り返しは、まだ保存できません",
-                ));
-            }
             let ct = content_type_of(&img.ext)
                 .ok_or(SaveError::Unsupported("この形式の画像は保存できません"))?;
             let name = format!(
@@ -158,6 +153,34 @@ impl<'a> Ctx<'a> {
             self.add_rel(&main, &image_rel_id(img), "image", &target);
             self.defaults
                 .push((img.ext.to_ascii_lowercase(), ct.into()));
+        }
+        Ok(())
+    }
+
+    /// 本文から引く定義の部品（`ty` は `styles`・`numbering`。根の要素も同じ名前）を `write` で書き直す。
+    /// 部品の無い文書には新しく作る。
+    pub fn defs_part(
+        &mut self,
+        ty: &str,
+        write: impl Fn(&[u8]) -> Result<Option<Vec<u8>>, SaveError>,
+    ) -> Result<(), SaveError> {
+        let main = self.main;
+        if let Some(pkg) = self.pkg
+            && let Some(part) = super::comments::find_rel(pkg, main, &format!("/{ty}"))
+        {
+            let xml = pkg.read_xml_part(&part).map_err(|_| SaveError::Broken)?;
+            if let Some(x) = write(&xml)? {
+                self.parts_replace(&part, x);
+            }
+            return Ok(());
+        }
+        let empty = format!("{DECL}<w:{ty} xmlns:w=\"{W}\"></w:{ty}>");
+        if let Some(x) = write(empty.as_bytes())? {
+            let part = format!("{}/{ty}.xml", self.dir());
+            let target = self.target(&part)?;
+            self.add_part(&part, x)?;
+            self.add_rel(main, &format!("rIdPpew{ty}"), ty, &target);
+            self.add_override(&part, &format!("{CT_WML}.{ty}+xml"));
         }
         Ok(())
     }
@@ -369,20 +392,57 @@ impl Ctx<'_> {
 
 // ---- 脚注・文末脚注（WR-M5-1e） ----
 
-pub(super) fn footnotes(cx: &mut Ctx, ed: &Editor, pkg: &Package) -> Result<(), SaveError> {
+/// 参照の位置が分からない注の `Source::index`（.doc は注の本文しか読めない）。参照が無くても保存する。
+pub(crate) const NOTE_WITHOUT_REF: usize = usize::MAX;
+
+fn note_refs(n: &Raw, tag: &str, out: &mut BTreeSet<i32>) {
+    if n.name == tag
+        && let Some(id) = n.attr("id").and_then(|v| v.trim().parse().ok())
+    {
+        out.insert(id);
+    }
+    n.kids.iter().for_each(|k| note_refs(k, tag, out));
+}
+
+/// `main_now` は書き直した本文（変えていなければ `None`）。参照の無くなった注は中身ごと消す。
+/// 元から参照の無い注は触らない。
+pub(super) fn footnotes(
+    cx: &mut Ctx,
+    ed: &Editor,
+    pkg: &Package,
+    main_now: Option<&[u8]>,
+) -> Result<(), SaveError> {
     let doc = ed.document();
+    if doc.footnotes.is_empty() && ed.original_footnotes().is_empty() {
+        return Ok(());
+    }
+    let main_was = pkg.read_xml_part(cx.main).map_err(|_| SaveError::Broken)?;
+    let was = parse_raw(&main_was)?;
+    let now = main_now.map(parse_raw).transpose()?;
     for endnote in [false, true] {
         let (ty, file, item, root_tag) = if endnote {
             ("endnotes", "endnotes.xml", "endnote", "endnotes")
         } else {
             ("footnotes", "footnotes.xml", "footnote", "footnotes")
         };
+        let tag = format!("{item}Reference");
+        let (mut before, mut here) = (BTreeSet::new(), BTreeSet::new());
+        note_refs(&was, &tag, &mut before);
+        note_refs(now.as_ref().unwrap_or(&was), &tag, &mut here);
+        let gone: BTreeSet<i32> = before.difference(&here).copied().collect();
         let kind_notes: Vec<&Footnote> = doc
             .footnotes
             .iter()
             .filter(|n| n.endnote == endnote)
+            .filter(|n| {
+                if n.source.part.is_empty() {
+                    here.contains(&n.id) || n.source.index == NOTE_WITHOUT_REF
+                } else {
+                    !gone.contains(&n.id)
+                }
+            })
             .collect();
-        if kind_notes.is_empty() {
+        if kind_notes.is_empty() && gone.is_empty() {
             continue;
         }
         if kind_notes.iter().any(|n| has_image(&n.blocks)) {
@@ -407,6 +467,12 @@ pub(super) fn footnotes(cx: &mut Ctx, ed: &Editor, pkg: &Package) -> Result<(), 
             .map(|p| pkg.read_xml_part(p).map_err(|_| SaveError::Broken))
             .transpose()?;
         let root = xml.as_deref().map(parse_raw).transpose()?;
+        for k in root.iter().flat_map(|r| &r.kids).filter(|k| k.name == item) {
+            let id = k.attr("id").and_then(|v| v.trim().parse().ok());
+            if id.is_some_and(|id| gone.contains(&id)) {
+                edits.push((k.start..k.end, vec![]));
+            }
+        }
         for n in kind_notes {
             if n.source.part.is_empty() {
                 let pfx = root.as_ref().map_or("w:", |r| r.prefix());
@@ -420,6 +486,11 @@ pub(super) fn footnotes(cx: &mut Ctx, ed: &Editor, pkg: &Package) -> Result<(), 
                     &Default::default(),
                 )?)
                 .into_owned();
+                // 注は段落で終わらないと Word が開けない
+                let inner = match n.blocks.last() {
+                    Some(Block::Paragraph(_)) => inner,
+                    _ => format!("{inner}<{pfx}p></{pfx}p>"),
+                };
                 // 新しい脚注の最初の段落の頭に、番号の印（`w:footnoteRef`）を足す
                 let mark = if endnote { "endnoteRef" } else { "footnoteRef" };
                 let open = format!("<{pfx}p>");
@@ -492,6 +563,7 @@ pub(super) fn footnotes(cx: &mut Ctx, ed: &Editor, pkg: &Package) -> Result<(), 
                 }
                 cx.parts_replace(&part, out);
             }
+            _ if appended.is_empty() => {}
             _ => {
                 // 部品が無かった文書への追加: 区切り線の脚注と一緒に新しく作る
                 let part = format!("{}/{file}", cx.dir());

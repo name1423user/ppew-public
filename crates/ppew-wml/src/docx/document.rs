@@ -34,6 +34,8 @@ pub(super) struct Collect {
     last_image: Option<usize>,
     /// 表の中なら 1 以上（コメントの範囲は本文の直下の段落だけ記録する）。
     in_table: usize,
+    /// 横の結合を広げて足したセルの数。
+    grid_cells: usize,
     /// (コメント id, 始まりか, 本文のブロック位置, 段落内の文字位置)。
     pub marks: Vec<(i32, bool, usize, usize)>,
 }
@@ -91,65 +93,179 @@ pub(super) fn parse_blocks(children: &[Node], part: &str, cx: &mut Collect) -> V
         .collect()
 }
 
+/// 表。`w:gridSpan` は隠れるセルに広げ、`TableRow::cells` の添字を表の格子の列にそろえる。
+/// shortcut: 63 列を超える表と、広げたセルが部品の合計で上限を超えた後の表は、横の結合を読まない
+/// （1つずつのセルとして見せる）。古い `w:hMerge` も同じ。
 fn parse_table(t: &Node, source: Source, cx: &mut Collect) -> Table {
     cx.in_table += 1;
-    let loaded_merges = parse_vmerges(t);
-    let rows = t
+    let trs: Vec<(usize, &Node)> = t
         .children
         .iter()
         .enumerate()
         .filter(|(_, r)| r.name == "tr")
-        .map(|(i, r)| TableRow {
-            is_header: r.child("trPr").is_some_and(|p| p.flag("tblHeader")),
-            cant_split: r.child("trPr").is_some_and(|p| p.flag("cantSplit")),
-            cells: r
-                .children
-                .iter()
-                .filter(|c| c.name == "tc")
-                .map(|c| parse_blocks(&c.children, &source.part, cx))
-                .collect(),
+        .collect();
+    let val = |p: Option<&Node>, k: &str| p.and_then(|p| num(p.child(k)?, "val"));
+    let tcs = |r: &Node| -> usize { r.children.iter().filter(|c| c.name == "tc").count() };
+    let span = |c: &Node| val(c.child("tcPr"), "gridSpan").unwrap_or(1).max(1) as usize;
+    let before = |r: &Node| val(r.child("trPr"), "gridBefore").unwrap_or(0) as usize;
+    let mut grid = 0usize;
+    let mut widest = 0usize;
+    for (_, r) in &trs {
+        let cells = r.children.iter().filter(|c| c.name == "tc");
+        let n = cells.fold(before(r), |n, c| n.saturating_add(span(c)));
+        widest = widest.max(n);
+        grid = grid.saturating_add(n.saturating_sub(tcs(r)));
+    }
+    let expand = widest <= MAX_COLS && cx.grid_cells.saturating_add(grid) <= MAX_GRID_CELLS;
+    if expand {
+        cx.grid_cells += grid;
+    }
+
+    let mut layout = TableLayout::default();
+    let mut merges: Vec<CellMerge> = vec![];
+    let mut tc_widths: Vec<Option<u32>> = vec![];
+    let mut cell_borders = false;
+    // 縦の結合が続いている列 → `merges` の番号
+    let mut above = std::collections::BTreeMap::new();
+    let mut rows = vec![];
+    for (row, (index, r)) in trs.into_iter().enumerate() {
+        let grid_before = if expand { before(r) } else { 0 };
+        let mut cells: Vec<Vec<Block>> = vec![vec![]; grid_before];
+        let mut cell_from = vec![vec![]; grid_before];
+        let mut here = std::collections::BTreeMap::new();
+        for c in r.children.iter().filter(|c| c.name == "tc") {
+            let (col, pr) = (cells.len(), c.child("tcPr"));
+            let col_span = if expand { span(c) } else { 1 };
+            let mut head = true;
+            if let Some(m) = pr.and_then(|p| p.child("vMerge")) {
+                let up = above.get(&col).copied();
+                let up = up.filter(|&i: &usize| {
+                    m.attr("val") != Some("restart") && merges[i].col_span == col_span
+                });
+                let i = up.unwrap_or(merges.len());
+                here.insert(col, i);
+                match up {
+                    Some(i) => {
+                        merges[i].row_span += 1;
+                        head = false;
+                    }
+                    None => merges.push(CellMerge {
+                        row,
+                        col,
+                        row_span: 1,
+                        col_span,
+                    }),
+                }
+            } else if col_span > 1 {
+                merges.push(CellMerge {
+                    row,
+                    col,
+                    row_span: 1,
+                    col_span,
+                });
+            }
+            if head && let Some(f) = pr.and_then(cell_fill) {
+                layout.fills.push((row, col, f));
+            }
+            let w = pr.and_then(|p| p.child("tcW"));
+            if col_span == 1
+                && let Some(w) = w.filter(|w| w.attr("type").is_none_or(|t| t == "dxa"))
+                && let Some(w) = num(w, "w").filter(|w| *w > 0)
+            {
+                if tc_widths.len() <= col {
+                    tc_widths.resize(col + 1, None);
+                }
+                tc_widths[col].get_or_insert(w);
+            }
+            cell_borders |= pr
+                .and_then(|p| p.child("tcBorders"))
+                .is_some_and(|b| !b.children.is_empty());
+            cells.push(parse_blocks(&c.children, &source.part, cx));
+            cell_from.push(vec![(row, col)]);
+            cells.resize(col + col_span, vec![]);
+            cell_from.resize(col + col_span, vec![]);
+        }
+        above = here;
+        let flag = |k| r.child("trPr").is_some_and(|p| p.flag(k));
+        rows.push(TableRow {
+            is_header: flag("tblHeader"),
+            cant_split: flag("cantSplit"),
+            cells,
+            grid_before,
+            cell_from,
             source: Source {
                 part: source.part.clone(),
-                index: i,
+                index,
             },
+        });
+    }
+    merges.retain(|m| m.row_span * m.col_span > 1);
+    layout.merges = merges;
+    if !cell_borders {
+        layout.border = t
+            .child("tblPr")
+            .and_then(|p| p.child("tblBorders"))
+            .and_then(even_border);
+    }
+    let grid = t.child("tblGrid");
+    let grid = grid.iter().flat_map(|g| &g.children);
+    let grid: Vec<_> = grid.filter(|c| c.name == "gridCol").collect();
+    let widths: Vec<Option<u32>> = (0..rows.iter().map(|r| r.cells.len()).max().unwrap_or(0))
+        .map(|c| {
+            let of_grid = || num(grid.get(c)?, "w").filter(|w| *w > 0);
+            tc_widths.get(c).copied().flatten().or_else(of_grid)
         })
+        // 用紙の幅の上限（Word は 22 インチ）
+        .map(|w| w.map(|w| w.min(31_680)))
         .collect();
+    // 分からない列があるか、文字の入る幅の無い見せかけの値（どの列も余白だけ）なら、等分のまま
+    if widths.iter().all(Option::is_some) && widths.iter().flatten().any(|w| *w > 216) {
+        layout.col_widths = widths;
+    }
     cx.in_table -= 1;
     Table {
         rows,
-        layout: Default::default(),
-        loaded_merges,
+        layout,
         source,
     }
 }
 
-/// `w:vMerge` の続きのセル → 先頭のセル。同じ列（`gridBefore`・`gridSpan` で数える）の真上から続くものだけ。
-fn parse_vmerges(t: &Node) -> std::collections::BTreeMap<(usize, usize), (usize, usize)> {
-    let mut out = std::collections::BTreeMap::new();
-    let mut above = std::collections::BTreeMap::new();
-    let val = |p: Option<&Node>, k: &str| p.and_then(|p| num(p.child(k)?, "val"));
-    let rows = t.children.iter().filter(|r| r.name == "tr");
-    for (ri, r) in rows.enumerate() {
-        let mut col = val(r.child("trPr"), "gridBefore").unwrap_or(0);
-        let mut here = std::collections::BTreeMap::new();
-        let cells = r.children.iter().filter(|c| c.name == "tc");
-        for (ci, c) in cells.enumerate() {
-            let pr = c.child("tcPr");
-            if let Some(m) = pr.and_then(|p| p.child("vMerge")) {
-                let head = match m.attr("val") {
-                    Some("restart") => None,
-                    _ => above.get(&col).copied(),
-                };
-                if let Some(head) = head {
-                    out.insert((ri, ci), head);
-                }
-                here.insert(col, head.unwrap_or((ri, ci)));
-            }
-            col = col.saturating_add(val(pr, "gridSpan").unwrap_or(1).max(1));
-        }
-        above = here;
+fn hex_color(v: Option<&str>) -> Option<String> {
+    v.filter(|v| v.len() == 6 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_ascii_uppercase)
+}
+
+/// `w:shd` の塗りの色。網かけの模様は地の色だけ。
+fn cell_fill(pr: &Node) -> Option<String> {
+    let shd = pr.child("shd")?;
+    match shd.attr("val") {
+        Some("solid") => hex_color(shd.attr("color")),
+        Some("nil") => None,
+        _ => hex_color(shd.attr("fill")),
     }
-    out
+}
+
+/// 外枠と内側の6辺がすべて同じ罫線。
+fn even_border(b: &Node) -> Option<Border> {
+    let side = |names: &[&str]| {
+        let n = names.iter().find_map(|n| b.child(n))?;
+        let none = matches!(n.attr("val"), None | Some("none" | "nil"));
+        Some(Border {
+            width: if none { 0 } else { num(n, "sz")? },
+            color: hex_color(n.attr("color").filter(|_| !none)).unwrap_or("000000".into()),
+        })
+    };
+    let top = side(&["top"])?;
+    let rest: [&[&str]; 5] = [
+        &["left", "start"],
+        &["bottom"],
+        &["right", "end"],
+        &["insideH"],
+        &["insideV"],
+    ];
+    rest.iter()
+        .all(|n| side(n).as_ref() == Some(&top))
+        .then_some(top)
 }
 
 pub(super) fn collect_fonts(root: &Node, out: &mut std::collections::BTreeSet<String>) {

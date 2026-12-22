@@ -5,7 +5,9 @@
 //! 新しく始めれば 1 から）、あるレベルが進むとそれより深いレベルは最初に戻る。
 
 use crate::edit::{Edit, EditError, Editor};
-use crate::model::{AbstractNum, Block, Document, Num, NumLevel, NumRef, Numbering};
+use crate::model::{
+    AbstractNum, Block, Document, Num, NumLevel, NumRef, Numbering, Paragraph, Table,
+};
 use std::collections::HashMap;
 
 const MAX_LEVEL: u32 = 8;
@@ -67,40 +69,81 @@ pub(crate) fn format(fmt: &str, n: u32) -> String {
     }
 }
 
+/// abstractNum の id → レベルごとの現在の値。
+type Counters = HashMap<u32, [Option<u32>; 9]>;
+
+/// 次の段落 `p` の番号の文字列。
+fn next_label(num: &Numbering, counters: &mut Counters, p: &Paragraph) -> Option<String> {
+    let r = p.numbering.as_ref()?;
+    let lvl = num.level(r.num_id, r.level)?;
+    let abs = num.nums.iter().find(|n| n.id == r.num_id)?.abstract_id;
+    let cur = counters.entry(abs).or_default();
+    let l = r.level.min(MAX_LEVEL) as usize;
+    cur[l] = Some(cur[l].map_or(lvl.start, |v| v.saturating_add(1)));
+    cur[l + 1..].fill(None);
+    if lvl.fmt == "bullet" {
+        return Some(capped(&lvl.text, MAX_LVL_TEXT));
+    }
+    // 置き換える前に切る（`%1` を大量に並べて巨大な文字列を作らせない）
+    let mut out = capped(&lvl.text, MAX_LVL_TEXT);
+    for k in (0..=MAX_LEVEL as usize).rev() {
+        let pat = format!("%{}", k + 1);
+        if !out.contains(&pat) {
+            continue;
+        }
+        let kl = num.level(r.num_id, k as u32);
+        let v = cur[k].unwrap_or_else(|| kl.map_or(1, |x| x.start));
+        out = out.replace(&pat, &format(kl.map_or("decimal", |x| x.fmt.as_str()), v));
+    }
+    Some(capped(&out, MAX_LABEL))
+}
+
+/// 表のセルの段落の番号（行, セル, セルの中のブロック）。
+pub(crate) type CellLabels = HashMap<(usize, usize, usize), String>;
+
+/// 表の中を文書の順に数える。結合で隠れるセルは数えない。入れ子の表は数えるだけ。
+fn cell_labels(num: &Numbering, counters: &mut Counters, t: &Table) -> CellLabels {
+    let mut out = CellLabels::new();
+    let merges = t.merge_map();
+    for (ri, r) in t.rows.iter().enumerate() {
+        for (ci, cell) in r.cells.iter().enumerate() {
+            let head = merges.get(&(ri, ci));
+            if head.is_some_and(|m| (m.row, m.col) != (ri, ci)) {
+                continue;
+            }
+            for (i, b) in cell.iter().enumerate() {
+                match b {
+                    Block::Paragraph(p) => {
+                        if let Some(l) = next_label(num, counters, p) {
+                            out.insert((ri, ci, i), l);
+                        }
+                    }
+                    Block::Table(t) => {
+                        cell_labels(num, counters, t);
+                    }
+                    Block::Other(_) => {}
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 本文のブロックごとの、段落の番号と、表のセルの番号。
+pub(crate) fn all_labels(doc: &Document) -> Vec<(Option<String>, CellLabels)> {
+    let (num, mut counters) = (&doc.numbering, Counters::new());
+    let one = |b: &Block| match b {
+        Block::Paragraph(p) => (next_label(num, &mut counters, p), CellLabels::new()),
+        Block::Table(t) => (None, cell_labels(num, &mut counters, t)),
+        Block::Other(_) => (None, CellLabels::new()),
+    };
+    doc.body.iter().map(one).collect()
+}
+
 /// 本文のブロックごとの番号の文字列（番号の無い段落・段落でないブロックは `None`）。
 /// 箇条書き（`bullet`）は記号そのもの。定義が無い `numId` は `None`。
 pub fn labels(doc: &Document) -> Vec<Option<String>> {
-    let num = &doc.numbering;
-    // abstractNum の id → レベルごとの現在の値
-    let mut counters: HashMap<u32, [Option<u32>; 9]> = HashMap::new();
-    doc.body
-        .iter()
-        .map(|b| {
-            let Block::Paragraph(p) = b else { return None };
-            let r = p.numbering.as_ref()?;
-            let lvl = num.level(r.num_id, r.level)?;
-            let abs = num.nums.iter().find(|n| n.id == r.num_id)?.abstract_id;
-            let cur = counters.entry(abs).or_default();
-            let l = r.level.min(MAX_LEVEL) as usize;
-            cur[l] = Some(cur[l].map_or(lvl.start, |v| v.saturating_add(1)));
-            cur[l + 1..].fill(None);
-            if lvl.fmt == "bullet" {
-                return Some(capped(&lvl.text, MAX_LVL_TEXT));
-            }
-            // 置き換える前に切る（`%1` を大量に並べて巨大な文字列を作らせない）
-            let mut out = capped(&lvl.text, MAX_LVL_TEXT);
-            for k in (0..=MAX_LEVEL as usize).rev() {
-                let pat = format!("%{}", k + 1);
-                if !out.contains(&pat) {
-                    continue;
-                }
-                let kl = num.level(r.num_id, k as u32);
-                let v = cur[k].unwrap_or_else(|| kl.map_or(1, |x| x.start));
-                out = out.replace(&pat, &format(kl.map_or("decimal", |x| x.fmt.as_str()), v));
-            }
-            Some(capped(&out, MAX_LABEL))
-        })
-        .collect()
+    all_labels(doc).into_iter().map(|l| l.0).collect()
 }
 
 fn new_list_def(num: &mut Numbering, ordered: bool) -> u32 {

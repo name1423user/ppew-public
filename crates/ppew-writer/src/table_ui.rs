@@ -240,11 +240,12 @@ pub fn apply(
         }
         TableCmd::Border(i) => {
             let (_, w) = *BORDERS.get(i).ok_or(EditError::OutOfRange)?;
-            let b = (w > 0).then(|| Border {
+            // 0 も渡す。`None` は「指定なし」で、既定の線が残る。
+            let b = Border {
                 width: w,
                 color: "000000".to_string(),
-            });
-            ed.set_table_border(block, b)?;
+            };
+            ed.set_table_border(block, Some(b))?;
         }
         TableCmd::Widen(dir) => {
             let now = match ed.document().body.get(block) {

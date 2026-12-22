@@ -4,7 +4,7 @@ use ppew_ooxml::SaveError;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(super) struct Raw {
     /// 接頭辞を除いた名前。
     pub name: String,

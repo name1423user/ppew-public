@@ -202,10 +202,8 @@ impl<'a> Parser<'a> {
 
     fn close_table(&mut self) {
         if !self.rows.is_empty() {
-            self.body.push(Block::Table(Table {
-                rows: std::mem::take(&mut self.rows),
-                ..Default::default()
-            }));
+            let rows = std::mem::take(&mut self.rows);
+            self.body.push(Block::Table(Table::from_uneven(rows)));
         }
     }
 

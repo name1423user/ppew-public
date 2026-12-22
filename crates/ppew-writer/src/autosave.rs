@@ -442,9 +442,6 @@ impl Autosave {
         let r = ppew_ui::files::write_unless_changed(&path, known, |f| f.write_all(&bytes));
         match r {
             Ok(Saved::Done(stamp)) => {
-                if target.is_some() {
-                    self.pkg = None;
-                }
                 self.watcher.saved(stamp);
                 self.path = Some(path);
                 self.held = None;
@@ -668,6 +665,28 @@ mod autosave_atomic {
         assert_eq!(a.path(), Some(p.as_path()));
         assert!(!a.dirty(3) && a.dirty(4));
         assert!(a.save(&ed, 4).is_ok());
+    }
+
+    /// .md へ別名保存した後に .docx へ戻しても、元の部品（スタイルなど）を失わずに保存できる。
+    #[test]
+    fn save_as_text_then_docx_keeps_the_original_parts() {
+        let d = dir("text_then_docx");
+        let src = d.join("a.docx");
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/writer_basic.docx"
+        );
+        std::fs::copy(fixture, &src).expect("copy");
+        let (doc, mut a) = Autosave::open(src).expect("open");
+        let ed = Editor::new(doc);
+        a.save_as(d.join("b.md"), &ed, 1).expect("md");
+        let out = d.join("c.docx");
+        a.save_as(out.clone(), &ed, 2).expect("docx");
+        let styles = |p: &Path| {
+            let pkg = open_package(p, &Limits::default()).expect("package");
+            pkg.read_part("/word/styles.xml").expect("styles")
+        };
+        assert_eq!(styles(&out), styles(Path::new(fixture)));
     }
 
     #[test]

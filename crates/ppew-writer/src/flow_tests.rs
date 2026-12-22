@@ -567,7 +567,8 @@ fn table_commands_merges_and_body_only_commands_in_a_cell() {
     assert_eq!(d.o.input.cell(), Some(at(0, 0)));
     assert_eq!(table_ui::step(d.doc(), 2, head, Dir::Right), head);
     d.act(|t| t.commit("結"));
-    assert_eq!(cell_text(&d, 0, 0), "結");
+    // 隠れたセルの文字は先頭のセルに移っている。
+    assert_eq!(cell_text(&d, 0, 0), "右結");
     // 本文のブロックの数が変わる操作では表の外へ出る。
     d.act(|t| {
         t.edit_document(|e| e.insert_table(0, 1, 1));

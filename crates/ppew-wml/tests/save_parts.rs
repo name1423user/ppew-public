@@ -248,7 +248,7 @@ fn comment_marks_inside_and_at_the_end_of_runs() {
     let back = load_docx_bytes(save(&pkg, &e)).unwrap();
     assert_eq!(anchor_text(&back, 0).unwrap(), "fg");
 
-    // 文字以外を含むランは、端ならよいが途中は切れない
+    // 文字以外を含むランは、端なら分けない
     let body = "<w:p><w:r><w:t>ab</w:t><w:tab/></w:r><w:r><w:t>cd</w:t></w:r></w:p>";
     let (pkg, mut e) = open(mini_docx(body, &[], "", ""));
     e.add_comment(p(0, 0), p(0, 3), "A", "d", "c").unwrap();
@@ -256,16 +256,22 @@ fn comment_marks_inside_and_at_the_end_of_runs() {
     assert!(x.contains("<w:r><w:t>ab</w:t><w:tab/></w:r>"), "{x}");
     let (pkg, mut e) = open(mini_docx(body, &[], "", ""));
     e.add_comment(p(0, 0), p(0, 1), "A", "d", "c").unwrap();
-    refused(&pkg, &e, "文字以外を含むラン");
+    let back = load_docx_bytes(save(&pkg, &e)).unwrap();
+    assert_eq!(anchor_text(&back, 0).unwrap(), "a");
 }
 
 #[test]
-fn comment_on_deleted_or_empty_paragraph_is_refused() {
+fn comment_on_deleted_or_empty_paragraph_stays_outside_the_deletion() {
     let del = "<w:p><w:del w:id=\"1\" w:author=\"A\"><w:r><w:delText>x</w:delText></w:r></w:del><w:r><w:t>ab</w:t></w:r></w:p>";
     for body in [del, "<w:p/>"] {
         let (pkg, mut e) = open(mini_docx(body, &[], "", ""));
         e.add_comment(p(0, 0), p(0, 0), "A", "d", "c").unwrap();
-        refused(&pkg, &e, "削除のある段落・空の段落");
+        let out = save(&pkg, &e);
+        let x = part_text(&out, "word/document.xml");
+        let mark = x.find("<w:commentRangeStart").unwrap();
+        assert!(x.find("</w:del>").is_none_or(|d| d < mark), "{x}");
+        let back = load_docx_bytes(out).unwrap();
+        assert_eq!(back.comments[0].range, Some((p(0, 0), p(0, 0))));
     }
 }
 
@@ -466,6 +472,26 @@ fn notes_are_added_to_their_own_parts() {
     assert_eq!(part_text(&out, "word/footnotes.xml"), "");
 }
 
+/// 先頭の段落に脚注 1 の参照を足す（参照の無い新しい注は保存しない）。
+fn refer(e: &mut Editor) {
+    let Block::Paragraph(mut p) = e.document().body[0].clone() else {
+        panic!()
+    };
+    p.runs.push(Run {
+        note_ref: Some(NoteRef {
+            id: 1,
+            endnote: false,
+        }),
+        ..Default::default()
+    });
+    e.apply(Edit::Replace {
+        at: 0,
+        remove: 1,
+        with: vec![Block::Paragraph(p)],
+    })
+    .unwrap();
+}
+
 #[test]
 fn new_images_in_header_or_note_are_refused() {
     let body = format!("<w:p>{}</w:p>", run_xml("a"));
@@ -502,7 +528,9 @@ fn new_images_in_header_or_note_are_refused() {
         blocks,
         source: Source::default(),
     }];
-    refused(&pkg, &Editor::new(d), "脚注の新しい画像");
+    let mut e = Editor::new(d);
+    refer(&mut e);
+    refused(&pkg, &e, "脚注の新しい画像");
 }
 
 // ---- 画像 ----
@@ -549,16 +577,9 @@ fn new_document_refuses_what_it_cannot_write() {
         blocks: vec![],
         source: Source::default(),
     }];
-    let mut f = base.clone();
-    f.footnotes = vec![Footnote {
-        id: 1,
-        endnote: false,
-        blocks: vec![],
-        source: Source::default(),
-    }];
     let mut s = base.clone();
     s.sections = vec![Section::default(), Section::default()];
-    for d in [h, f, s] {
+    for d in [h, s] {
         assert!(matches!(save_new(&d), Err(SaveError::Unsupported(_))));
     }
 }
@@ -586,6 +607,7 @@ fn new_note_mark_follows_paragraph_properties() {
         blocks: vec![para(Some(Align::Center)), para(Some(Align::Center))],
         source: Source::default(),
     }]);
+    refer(&mut e);
     let x = part_text(&save(&pkg, &e), "word/footnotes.xml");
     assert!(x.contains("</w:pPr><w:r><w:rPr><w:vertAlign"), "{x}");
     assert_eq!(x.matches("<w:footnoteRef/>").count(), 1);
