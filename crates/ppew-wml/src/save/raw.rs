@@ -46,8 +46,10 @@ fn node(e: &BytesStart, start: usize) -> Raw {
     Raw {
         name: String::from_utf8_lossy(e.local_name().as_ref()).into_owned(),
         qname: String::from_utf8_lossy(e.name().as_ref()).into_owned(),
+        // 重複の検査は属性の数の二乗になるので外す（読み込みと同じ。`attr` は最初の値を引く）
         attrs: e
             .attributes()
+            .with_checks(false)
             .flatten()
             .map(|a| {
                 (
@@ -156,4 +158,16 @@ pub(super) fn splice(xml: &[u8], mut reps: Vec<(std::ops::Range<usize>, Vec<u8>)
     }
     out.extend_from_slice(&xml[at..]);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 重複の検査（属性の数の二乗）をしない。`attr` は読み込みと同じく最初の値を引く。
+    #[test]
+    fn duplicate_attributes_are_not_checked() {
+        let n = parse_raw(b"<a x=\"1\" x=\"2\"/>").unwrap();
+        assert_eq!((n.attrs.len(), n.attr("x")), (2, Some("1")));
+    }
 }
