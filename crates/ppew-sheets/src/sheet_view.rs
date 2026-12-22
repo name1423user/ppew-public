@@ -1262,6 +1262,33 @@ impl Book {
     }
 
     /// 数式バーを押した: そこで編集する（編集中なら文字の中のカーソルの扱いに変える）。
+    /// 合計: 選んだセル（範囲なら、左の列の下のセル）に式を入れ始める。
+    pub fn auto_sum(&mut self, vp: (f32, f32)) {
+        let r = self.sel.rect(self.state.sel);
+        let (at, formula) = if r.is_single() {
+            let (row, col) = self.state.sel;
+            (
+                (row, col),
+                crate::format_panel::sum_formula(self.src(), row, col),
+            )
+        } else {
+            // shortcut: 複数の列を選んでも左の列だけ。要るなら列ごとに式を書く。
+            let col = crate::grid::col_name(r.c0);
+            (
+                (r.r1 + 1, r.c0),
+                format!("=SUM({col}{}:{col}{})", r.r0 + 1, r.r1 + 1),
+            )
+        };
+        if at.0 >= self.src().rows() {
+            return;
+        }
+        let fz = self.panes();
+        self.sel.collapse();
+        let src = &*self.sheets[self.active].1;
+        self.state.select(at.0, at.1, src, vp, fz);
+        self.begin_edit(Some(&formula));
+    }
+
     pub fn click_formula_bar(&mut self) {
         self.leave_field();
         self.begin_edit(None);

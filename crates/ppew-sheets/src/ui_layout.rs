@@ -4,94 +4,17 @@ use crate::grid::{CellSource, col_name, is_numeric};
 
 /// この幅以上なら右パネルを常に出す。未満なら畳む（Slides の `RightPanel` と同じ決まり。共通化候補）。
 pub const WIDE_MIN: f32 = 1280.0;
-pub const TOOLBAR_H: f32 = 40.0;
+// 高さは docs/UI-DESIGN.md（線を含む）。
+pub const TITLE_H: f32 = 38.0;
+pub const TOOLBAR_H: f32 = 47.0;
 pub const FORMULA_H: f32 = 28.0;
-pub const TABS_H: f32 = 28.0;
-pub const RIGHT_W: f32 = 280.0;
+/// 下の帯（シートタブと状態）。
+pub const TABS_H: f32 = 29.0;
+/// `ppew_ui::side::panel` と同じ幅。
+pub const RIGHT_W: f32 = 273.0;
 /// 名前ボックスの幅。
 pub const NAME_BOX_W: f32 = 96.0;
 
-/// 道具バーのボタン（左から並ぶ順。SPEC 9章: 書式・並べ替え・フィルター・グラフ・ピボット・PDF、右端に検索）。
-/// 表示形式・値や書式だけの貼り付けは幅 1280 に収まらないので右パネルとコマンド検索に任せる（ui-review 指摘13）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tool {
-    Bold,
-    Italic,
-    Underline,
-    TextColor,
-    Fill,
-    AlignLeft,
-    AlignCenter,
-    AlignRight,
-    Wrap,
-    Merge,
-    SortAsc,
-    SortDesc,
-    Filter,
-    Chart,
-    Pivot,
-    Pdf,
-}
-
-impl Tool {
-    pub const ALL: [Tool; 16] = [
-        Tool::Bold,
-        Tool::Italic,
-        Tool::Underline,
-        Tool::TextColor,
-        Tool::Fill,
-        Tool::AlignLeft,
-        Tool::AlignCenter,
-        Tool::AlignRight,
-        Tool::Wrap,
-        Tool::Merge,
-        Tool::SortAsc,
-        Tool::SortDesc,
-        Tool::Filter,
-        Tool::Chart,
-        Tool::Pivot,
-        Tool::Pdf,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Tool::Bold => "B",
-            Tool::Italic => "I",
-            Tool::Underline => "U",
-            Tool::TextColor => "文字色",
-            Tool::Fill => "塗り",
-            Tool::AlignLeft => "左",
-            Tool::AlignCenter => "中央",
-            Tool::AlignRight => "右",
-            Tool::Wrap => "折り返し",
-            Tool::Merge => "結合",
-            Tool::SortAsc => "昇順",
-            Tool::SortDesc => "降順",
-            Tool::Filter => "フィルター",
-            Tool::Chart => "グラフ",
-            Tool::Pivot => "ピボット",
-            Tool::Pdf => "PDF",
-        }
-    }
-
-    /// 区切り線で分ける組（組が変わる所の前に線を引く）。
-    pub fn group(self) -> u8 {
-        match self {
-            Tool::Bold | Tool::Italic | Tool::Underline => 0,
-            Tool::TextColor | Tool::Fill => 1,
-            Tool::AlignLeft | Tool::AlignCenter | Tool::AlignRight | Tool::Wrap | Tool::Merge => 2,
-            _ => 3,
-        }
-    }
-
-    /// 前に区切り線を引くか。
-    pub fn sep_before(i: usize) -> bool {
-        let prev = i.checked_sub(1).and_then(|j| Tool::ALL.get(j));
-        matches!((prev, Tool::ALL.get(i)), (Some(a), Some(b)) if a.group() != b.group())
-    }
-}
-
-/// アプリのメニューの名前と項目（Mac のメニューバー）。
 pub const MENU_APP: &str = "PPEW Sheets";
 pub const MENU_QUIT: &str = "PPEW Sheets を終了";
 pub const MENU_FILE: &str = "ファイル";
@@ -113,63 +36,48 @@ pub fn app_keys(mac: bool) -> (Option<&'static str>, &'static str) {
     }
 }
 
-/// コマンド検索を開くボタン（道具バーの右端）。
-pub const PALETTE_LABEL: &str = if cfg!(target_os = "macos") {
-    "⌘K 機能を検索"
-} else {
-    "Ctrl+K 機能を検索"
-};
-
-/// 文字列の幅の見積もり（全角は字の大きさ、半角はその 0.6 倍。少し広めに見る）。
-#[cfg(test)]
-fn text_w(s: &str, px: f32) -> f32 {
-    s.chars()
-        .map(|c| if c.is_ascii() { px * 0.6 } else { px })
-        .sum()
-}
-
-/// 道具バーの幅の見積もり（main.rs の editor と同じ寸法: ボタンは text_xs＝12px・左右 8px、間 4px、
-/// 区切り線 1px。右側は text_sm＝14px・左右 8px・間 8px、バーの左右 8px）。
-#[cfg(test)]
-pub fn toolbar_width(right: &[&str]) -> f32 {
-    let tools: f32 = Tool::ALL
-        .iter()
-        .enumerate()
-        .map(|(i, t)| {
-            text_w(t.label(), 12.0) + 16.0 + 4.0 + if Tool::sep_before(i) { 5.0 } else { 0.0 }
-        })
-        .sum();
-    let rest: f32 = right.iter().map(|s| text_w(s, 14.0) + 16.0 + 8.0).sum();
-    tools + rest + 16.0
-}
-
-#[derive(Debug, Default)]
+/// 右の欄の開け閉め。始めは閉じ、開閉は次に開いたときも覚える（D-157）。
+/// 幅 1280 未満では、覚えていても閉じて始め、開いたときだけ出す（AC-034）。
+#[derive(Debug, Default, Clone, Copy)]
 pub struct RightPanel {
+    open: bool,
     opened_narrow: bool,
 }
 
 impl RightPanel {
+    pub fn new(open: bool) -> Self {
+        Self {
+            open,
+            opened_narrow: false,
+        }
+    }
+
+    /// 次に開いたときのために覚える形。
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
     /// 広い幅に戻ったら、狭いときに開いた状態は忘れる。
     pub fn visible(&mut self, width: f32) -> bool {
         if width >= WIDE_MIN {
             self.opened_narrow = false;
-            true
+            self.open
         } else {
-            self.opened_narrow
+            self.open && self.opened_narrow
         }
     }
 
-    /// 開閉ボタンを出すか（狭い幅のときだけ）。
-    pub fn has_toggle(width: f32) -> bool {
-        width < WIDE_MIN
+    pub fn toggle(&mut self, width: f32) {
+        if self.visible(width) {
+            self.open = false;
+        } else {
+            self.reveal(width);
+        }
     }
 
-    pub fn toggle(&mut self) {
-        self.opened_narrow = !self.opened_narrow;
-    }
-
-    /// 右パネルを見せる（狭い幅で畳んでいれば開く。広い幅・開いているなら何もしない）。
+    /// 右の欄を見せる（開いていれば何もしない）。
     pub fn reveal(&mut self, width: f32) {
+        self.open = true;
         if width < WIDE_MIN {
             self.opened_narrow = true;
         }
@@ -188,7 +96,7 @@ pub struct Layout {
 /// `toolbar` が false（閲覧モード）なら道具バーの分も表に回す。
 pub fn layout(width: f32, height: f32, panel_visible: bool, toolbar: bool) -> Layout {
     let right = if panel_visible { RIGHT_W } else { 0.0 };
-    let top = if toolbar { TOOLBAR_H } else { 0.0 } + FORMULA_H;
+    let top = TITLE_H + if toolbar { TOOLBAR_H } else { 0.0 } + FORMULA_H;
     Layout {
         grid_origin: (0.0, top),
         grid_size: ((width - right).max(0.0), (height - top - TABS_H).max(0.0)),
@@ -440,39 +348,6 @@ mod tests {
     }
 
     #[test]
-    fn ui_layout_toolbar_order_and_width() {
-        // SPEC 9章の並び: 書式 → 並べ替え → フィルター → グラフ → ピボット → PDF。
-        let at = |t: Tool| Tool::ALL.iter().position(|&x| x == t).unwrap_or(usize::MAX);
-        let order = [
-            Tool::Bold,
-            Tool::SortAsc,
-            Tool::Filter,
-            Tool::Chart,
-            Tool::Pivot,
-            Tool::Pdf,
-        ];
-        assert!(order.windows(2).all(|w| at(w[0]) < at(w[1])), "{order:?}");
-        assert_eq!(Tool::ALL.last(), Some(&Tool::Pdf));
-        // 表示形式のボタンは道具バーに無い。
-        for l in ["標準", "数値", "通貨", "%", "日付", "時刻"] {
-            assert!(Tool::ALL.iter().all(|t| t.label() != l), "{l}");
-        }
-        // 区切り線は組の変わり目だけ（先頭には引かない）。
-        let seps: Vec<usize> = (0..Tool::ALL.len())
-            .filter(|&i| Tool::sep_before(i))
-            .collect();
-        assert_eq!(seps, [3, 5, 10]);
-        assert!(!Tool::sep_before(Tool::ALL.len()), "範囲の外は引かない");
-        // 一番長い保存の表示（Windows の保存失敗）・閲覧・検索でも 1280 に収まる。
-        let right = ["保存失敗（再試行は Ctrl+S）", "閲覧", "Ctrl+K 機能を検索"];
-        let w = toolbar_width(&right);
-        assert!(w <= WIDE_MIN, "{w}");
-        assert!(w > 1000.0, "見積もりが小さすぎる: {w}");
-        assert!(PALETTE_LABEL.ends_with("K 機能を検索"));
-        assert_eq!(text_w("aあ", 10.0), 16.0);
-    }
-
-    #[test]
     fn ui_layout_app_keys() {
         assert_eq!(app_keys(true), (Some("cmd-q"), "cmd-w"));
         assert_eq!(app_keys(false), (None, "ctrl-w"));
@@ -481,30 +356,30 @@ mod tests {
     }
 
     #[test]
-    fn ui_layout_panel_collapses_below_1280() {
-        assert!(!RightPanel::has_toggle(1280.0));
-        assert!(RightPanel::has_toggle(1279.0));
-        let mut r = RightPanel::default();
-        r.reveal(1280.0);
-        assert!(!r.visible(1279.0), "広い幅では開いた状態を覚えない");
-        r.reveal(1279.0);
-        assert!(r.visible(1279.0));
-        r.reveal(1279.0);
-        assert!(r.visible(1279.0), "開いていればそのまま");
+    fn ui_layout_panel_closed_first_and_collapses_below_1280() {
         let mut p = RightPanel::default();
-        assert!(p.visible(1280.0));
-        assert!(!p.visible(1279.0));
-        p.toggle();
-        assert!(p.visible(1000.0));
-        assert!(p.visible(1280.0));
-        assert!(!p.visible(1000.0)); // 広い幅を挟むと忘れる
+        assert!(!p.visible(1280.0), "始めは閉じる");
+        p.toggle(1280.0);
+        assert!(p.visible(1280.0) && p.is_open());
+        assert!(!p.visible(1279.0), "狭い幅では畳む");
+        p.toggle(1279.0);
+        assert!(p.visible(1279.0));
+        p.toggle(1279.0);
+        assert!(!p.visible(1279.0) && !p.is_open());
+        let mut q = RightPanel::new(true);
+        assert!(!q.visible(1000.0));
+        q.reveal(1000.0);
+        assert!(q.visible(1000.0));
+        assert!(q.visible(1280.0));
+        assert!(!q.visible(1000.0), "広い幅を挟むと忘れる");
     }
 
     #[test]
     fn ui_layout_grid_area() {
         let l = layout(1280.0, 800.0, true, true);
-        assert_eq!(l.grid_origin, (0.0, 68.0));
-        assert_eq!(l.grid_size, (1000.0, 800.0 - 68.0 - 28.0));
+        assert_eq!(l.grid_origin, (0.0, 113.0));
+        assert_eq!(l.grid_size, (1007.0, 800.0 - 113.0 - 29.0));
+        assert_eq!(layout(1280.0, 800.0, false, false).grid_origin, (0.0, 66.0));
         assert_eq!(layout(1000.0, 800.0, false, true).grid_size.0, 1000.0);
         assert_eq!(layout(100.0, 10.0, true, true).grid_size, (0.0, 0.0));
     }

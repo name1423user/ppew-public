@@ -1145,7 +1145,7 @@ mod tests {
         b.key(CellKey::ClearCopy, VP);
         assert_eq!(b.chart_index(), None);
         // コマンド検索も断る
-        let ctx = Ctx::of(&b, false);
+        let ctx = Ctx::of(&b);
         assert_eq!(
             available(Command::AddChart(NewKind::Bar), &ctx),
             Err(crate::reader_mode::BLOCKED)

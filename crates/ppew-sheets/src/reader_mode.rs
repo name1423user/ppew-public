@@ -106,7 +106,7 @@ mod tests {
     use crate::command_palette::{Ctx, available, entries};
     use crate::grid::{CellSource, HDR_H, HDR_W};
     use crate::sheet_view::{Pane, load};
-    use crate::ui_layout::{FORMULA_H, TABS_H, TOOLBAR_H};
+    use crate::ui_layout::{FORMULA_H, TABS_H, TITLE_H, TOOLBAR_H};
     use ppew_sml::PasteKind;
     use std::path::Path;
 
@@ -354,11 +354,11 @@ mod tests {
     #[test]
     fn reader_mode_palette_allows_only_reading() {
         let mut b = book();
-        let edit_ctx = Ctx::of(&b, false);
+        let edit_ctx = Ctx::of(&b);
         assert!(available(Command::Paste(PasteKind::All), &edit_ctx).is_ok());
         assert!(available(Command::ToggleReader, &edit_ctx).is_ok());
         assert!(b.toggle_reader());
-        let ctx = Ctx::of(&b, true);
+        let ctx = Ctx::of(&b);
         for e in entries() {
             let r = available(e.command, &ctx);
             if allows_command(e.command) {
@@ -416,14 +416,14 @@ mod tests {
         assert!(!panel_shown(None, false));
         // 道具バーと右パネルを隠し、表を画面いっぱいに。
         let l = frame(1280.0, 800.0, Some(false), true);
-        assert_eq!(l.grid_origin, (0.0, FORMULA_H));
-        assert_eq!(l.grid_size, (1280.0, 800.0 - FORMULA_H - TABS_H));
+        assert_eq!(l.grid_origin, (0.0, TITLE_H + FORMULA_H));
+        assert_eq!(l.grid_size, (1280.0, 800.0 - TITLE_H - FORMULA_H - TABS_H));
         // 検索の欄を開くと右パネルの分だけ狭い。
         let f = frame(1280.0, 800.0, Some(true), true);
         assert_eq!(f.grid_size.0, 1280.0 - crate::ui_layout::RIGHT_W);
-        assert_eq!(f.grid_origin, (0.0, FORMULA_H));
+        assert_eq!(f.grid_origin, (0.0, TITLE_H + FORMULA_H));
         let e = frame(1280.0, 800.0, None, true);
-        assert_eq!(e.grid_origin, (0.0, TOOLBAR_H + FORMULA_H));
+        assert_eq!(e.grid_origin, (0.0, TITLE_H + TOOLBAR_H + FORMULA_H));
         assert_eq!(e.grid_size.0, 1280.0 - crate::ui_layout::RIGHT_W);
     }
 }

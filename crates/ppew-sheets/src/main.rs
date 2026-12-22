@@ -27,6 +27,7 @@ mod reader_mode;
 mod recent;
 mod render_format;
 mod save_view;
+mod screen;
 mod sheet_tabs;
 mod sheet_view;
 mod sort_filter;
@@ -40,21 +41,19 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use ppew_ui::button::button;
-use ppew_ui::{notice, panel};
+use ppew_ui::{notice, panel, shell};
 use std::ops::Range;
 
 use format_panel::{FormatCmd, Inspect};
 use gpui::{
-    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions,
-    Pixels, Rgba, ScrollEvent, TitlebarOptions, UTF16Selection, Window, WindowBounds,
-    WindowOptions, canvas, div, point, prelude::*, px, size,
+    App, Bounds, ClipboardItem, Context, EntityInputHandler, FocusHandle, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Rgba,
+    ScrollEvent, UTF16Selection, Window, WindowBounds, WindowOptions, canvas, div, point,
+    prelude::*, px, size,
 };
 use grid::{CellSource, DemoSource, HDR_H, HDR_W, ROW_H};
 use sheet_view::{Book, Pane, PaneKey};
-use ui_layout::{
-    FORMULA_H, Layout, NAME_BOX_W, OPEN_ERROR_TEXT, RIGHT_W, RightPanel, TABS_H, TOOLBAR_H,
-};
+use ui_layout::{Layout, OPEN_ERROR_TEXT, RIGHT_W, RightPanel};
 
 const DEFAULT_SIZE: (f32, f32) = (1280., 800.);
 /// 新しい表で開くウィンドウの引数（`--demo` と同じく、OS から渡るパスは絶対パスなのでぶつからない）。
@@ -112,6 +111,11 @@ struct SheetsApp {
     closing: Option<(save_view::Intent, gpui::AnyWindowHandle)>,
     /// 入力規則のプルダウンの送り（↑↓ で選んだ行を見せる）。
     list_scroll: gpui::ScrollHandle,
+    /// 開いているメニューと、その焦点。
+    menu: Option<screen::Menu>,
+    over: FocusHandle,
+    /// 題名の帯をつかんでいる（動かしたら窓を動かす）。
+    moving: bool,
 }
 
 impl SheetsApp {
@@ -120,7 +124,7 @@ impl SheetsApp {
         let mut v = Self {
             phase: Phase::Start { error: None },
             recent: recent::load(),
-            panel: RightPanel::default(),
+            panel: RightPanel::new(recent::panel_open()),
             focus,
             toolbar_focus: cx.focus_handle(),
             tabs_focus: cx.focus_handle(),
@@ -135,6 +139,9 @@ impl SheetsApp {
             watch_task: None,
             closing: None,
             list_scroll: gpui::ScrollHandle::new(),
+            menu: None,
+            over: cx.focus_handle(),
+            moving: false,
         };
         Self::watch_close(window, cx);
         match arg {
@@ -644,6 +651,8 @@ impl SheetsApp {
         let (left, size, font) = b.edit_text_origin(l)?;
         let text = b.edit.as_ref()?.input.text().to_string();
         let mut style = window.text_style();
+        // 画面の既定の書体（shell::root）とそろえる。
+        style.font_family = theme::UI_FONT.into();
         if let Some(f) = font {
             style.font_family = f.to_string().into();
         }
@@ -990,7 +999,7 @@ impl SheetsApp {
         let Phase::Ready(b) = &mut self.phase else {
             return;
         };
-        let ctx = command_palette::Ctx::of(b, RightPanel::has_toggle(width));
+        let ctx = command_palette::Ctx::of(b);
         if let Err(why) = command_palette::available(cmd, &ctx) {
             b.notice = Some(why.into());
             cx.notify();
@@ -1004,6 +1013,25 @@ impl SheetsApp {
             return;
         }
         match cmd {
+            C::FontStep(up) => {
+                if let Some(format_panel::Mixed::Same(s)) = ctx.ins.map(|i| i.size)
+                    && let Some(next) = format_panel::step_size(s, up)
+                {
+                    self.run_format(&FormatCmd::FontSize(next), cx);
+                }
+            }
+            C::Decimals(up) => {
+                if let Some(format_panel::Mixed::Same(c)) = ctx.ins.map(|i| i.num_fmt)
+                    && let Some(code) = format_panel::step_decimals(&c, up)
+                {
+                    self.run_format(&FormatCmd::NumCode(code), cx);
+                }
+            }
+            C::AutoSum => {
+                self.pane = Pane::Grid;
+                window.focus(&self.focus, cx);
+                self.grid_op(Book::auto_sum, window, cx);
+            }
             C::LineStyle(s) => self.book_op(|b| b.border_pick.style = s, cx),
             C::LineColor(c) => self.book_op(|b| b.border_pick.color = c, cx),
             C::Field(f) => self.open_field(f, window, cx),
@@ -1080,15 +1108,12 @@ impl SheetsApp {
             ),
             C::FilterClose => self.book_op(|b| b.filter = None, cx),
             C::OpenRules(valid) => self.book_op(|b| b.open_rules(valid), cx),
-            C::AddChart(k) => {
-                self.panel.reveal(width);
-                self.book_op(
-                    |b| {
-                        b.add_chart(k);
-                    },
-                    cx,
-                )
-            }
+            C::AddChart(k) => self.book_op(
+                |b| {
+                    b.add_chart(k);
+                },
+                cx,
+            ),
             C::AddPivot => {
                 self.panel.reveal(width);
                 self.book_op(
@@ -1131,10 +1156,7 @@ impl SheetsApp {
             C::SaveAs => self.save_as_command(window, cx),
             C::ExportPdf => self.export_pdf(window, cx),
             C::Open => self.prompt_open(window, cx),
-            C::TogglePanel => {
-                self.panel.toggle();
-                cx.notify();
-            }
+            C::TogglePanel => self.toggle_panel(window, cx),
             C::ToggleReader => self.toggle_reader(window, cx),
             C::Reload => self.reload(window, cx),
             C::Overwrite => self.overwrite(cx),
@@ -1144,14 +1166,37 @@ impl SheetsApp {
         }
     }
 
+    /// 右の欄を出す（グラフ・ピボットの道具から）。
+    // mutants: untested — RightPanel::reveal と cx.notify の配線
+    fn show_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel.reveal(Self::viewport(window).0);
+        cx.notify();
+    }
+
+    /// 右の欄の開け閉め（次に開いたときも覚える）。
+    // mutants: untested — 焦点と記録の配線。開閉の決まりは RightPanel（ui_layout_panel_*）でテスト済み
+    fn toggle_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 右の欄に焦点があるまま閉じると焦点が消えるので、表へ戻す。
+        if self.panel_focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+        // 見えない欄がキーを受けないよう、打ちかけは当てて閉じる。
+        if let Phase::Ready(b) = &mut self.phase {
+            b.leave_field();
+        }
+        self.panel.toggle(Self::viewport(window).0);
+        recent::set_panel_open(self.panel.is_open());
+        cx.notify();
+    }
+
     /// 画面の上に重ねるコマンド検索（外を押すと閉じる。下の表には押し下げを渡さない）。
     // mutants: untested — GPUI の要素の組み立てとクリックの配線。候補・使えない理由は command_palette、並べ方と描画は ppew_ui::command_palette でテスト済み
-    fn palette_view(&self, width: f32, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    fn palette_view(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let Phase::Ready(b) = &self.phase else {
             return None;
         };
         let open = b.palette.as_ref()?;
-        let ctx = command_palette::Ctx::of(b, RightPanel::has_toggle(width));
+        let ctx = command_palette::Ctx::of(b);
         let empty = open.input.text().is_empty();
         let input = input_children(
             div()
@@ -1442,27 +1487,6 @@ fn disabled(el: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
     el.opacity(0.5).cursor_default().tab_stop(false)
 }
 
-/// 書式の操作のボタン。`ctx` が None（編集できない本）なら使えない。
-// mutants: untested — GPUI の要素を作るだけ（押された状態・使えるかは Inspect::pressed・FormatCmd::enabled でテスト済み）
-fn cmd_button(
-    id: impl Into<gpui::ElementId>,
-    label: &'static str,
-    cmd: FormatCmd,
-    ctx: Option<(&Inspect, &ui_layout::Rect)>,
-    cx: &mut Context<SheetsApp>,
-) -> gpui::Stateful<gpui::Div> {
-    let pressed = ctx.is_some_and(|(i, _)| i.pressed(&cmd));
-    let enabled = ctx.is_some_and(|(i, r)| cmd.enabled(r, i));
-    let el = panel::button(id, label).when(pressed, |d| {
-        d.bg(theme::SELECT_FILL).border_color(theme::SELECT_BORDER)
-    });
-    if enabled {
-        el.on_click(cx.listener(move |v, _, _, cx| v.run_format(&cmd, cx)))
-    } else {
-        disabled(el)
-    }
-}
-
 /// 行・列の操作のボタン。`editable` が false（編集できない本）か選択に合わなければ使えない。
 // mutants: untested — GPUI の要素を作るだけ（使えるかは StructCmd::enabled でテスト済み）
 fn struct_button(
@@ -1495,19 +1519,6 @@ fn op_button(
     });
     if enabled {
         el.on_click(cx.listener(move |v, _, _, cx| v.book_op(&op, cx)))
-    } else {
-        disabled(el)
-    }
-}
-
-/// 道具バーの「ピボット」: コマンド検索と同じ経路で作る（狭い幅では右パネルを開く）。
-// mutants: untested — GPUI の要素とクリックの配線（範囲・操作・作った後の選択は pivot_ui の Book::add_pivot でテスト済み）
-fn pivot_button(enabled: bool, cx: &mut Context<SheetsApp>) -> gpui::Stateful<gpui::Div> {
-    let el = panel::button("t-pivot", "ピボット");
-    if enabled {
-        el.on_click(cx.listener(|v, _, window, cx| {
-            v.run_command(command_palette::Command::AddPivot, window, cx)
-        }))
     } else {
         disabled(el)
     }
@@ -1671,29 +1682,6 @@ fn swatch_row(
                     .on_click(cx.listener(move |v, _, _, cx| v.book_op(|b| op(b, Some(c)), cx)))
             }),
     )
-}
-
-/// 書式の操作の色の見本（文字色・塗り）。
-// mutants: untested — GPUI の要素を作るだけ（押された状態は Inspect::pressed でテスト済み）
-fn cmd_swatch(
-    id: impl Into<gpui::ElementId>,
-    color: u32,
-    cmd: FormatCmd,
-    ctx: Option<(&Inspect, &ui_layout::Rect)>,
-    cx: &mut Context<SheetsApp>,
-) -> gpui::Stateful<gpui::Div> {
-    let el = swatch(id, color, ctx.is_some_and(|(i, _)| i.pressed(&cmd)));
-    if ctx.is_some() {
-        el.on_click(cx.listener(move |v, _, _, cx| v.run_format(&cmd, cx)))
-    } else {
-        disabled(el)
-    }
-}
-
-/// 範囲の中で値が混ざっていれば「混在」。
-// mutants: untested — GPUI の要素を作るだけ（混在の判定は Inspect でテスト済み）
-fn mixed_hint(mixed: bool) -> Option<gpui::Div> {
-    mixed.then(|| panel::hint("混在"))
 }
 
 /// 見えているセルだけを描く（5000 行以上でも軽い）。
@@ -2132,7 +2120,7 @@ impl SheetsApp {
         ins: Option<&Inspect>,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Div> {
-        use chart_edit::{ChartField, NewKind};
+        use chart_edit::ChartField;
         use format_panel::Field;
         b.chart_index()?;
         let mut sec = div()
@@ -2141,39 +2129,10 @@ impl SheetsApp {
             .gap_1()
             .pb_2()
             .child(panel::heading("グラフ"));
-        let delete = op_button(
-            "chart-delete",
-            "グラフを削除",
-            true,
-            false,
-            |b| {
-                b.delete_chart();
-            },
-            cx,
-        );
         let Some(spec) = b.selected_spec() else {
-            return Some(
-                sec.child(panel::hint(chart_edit::UNSUPPORTED))
-                    .child(delete),
-            );
+            return Some(sec.child(panel::hint(chart_edit::UNSUPPORTED)));
         };
-        let now = NewKind::of(&spec.kind);
         sec = sec
-            .child(panel::hint("種類"))
-            .child(
-                panel::row().children(NewKind::ALL.into_iter().enumerate().map(|(i, k)| {
-                    op_button(
-                        ("chart-kind", i),
-                        k.label(),
-                        true,
-                        now == Some(k),
-                        move |b| {
-                            b.set_chart_kind(k);
-                        },
-                        cx,
-                    )
-                })),
-            )
             .child(panel::hint("タイトル"))
             .child(self.field_box(Field::Chart(ChartField::Title), b, ins, cx))
             .child(check_button(
@@ -2204,7 +2163,7 @@ impl SheetsApp {
                     },
                 ));
         }
-        Some(sec.child(delete))
+        Some(sec)
     }
 
     /// 右パネル（選んだ物の設定だけ。グラフ・ピボット・セル）。
@@ -2216,12 +2175,8 @@ impl SheetsApp {
         focused: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        use format_panel::{BORDER_TARGETS, Field, Flag, LINE_STYLES, Mixed, NumKind, SWATCHES};
-        use ppew_sml::{HAlign, VAlign};
+        use format_panel::Field;
         let rect = b.sel.rect(b.state.sel);
-        let ctx = ins.map(|i| (i, &rect));
-        let mixed = |f: fn(&Inspect) -> bool| ins.is_some_and(f);
-        let pick = b.border_pick;
         let mut col = div()
             .id("format-panel")
             .w(px(RIGHT_W))
@@ -2272,19 +2227,9 @@ impl SheetsApp {
         }
 
         col = col
-            .child(panel::heading("数値の形式"))
-            .child(
-                panel::row()
-                    .children(NumKind::ALL.into_iter().enumerate().map(|(i, k)| {
-                        cmd_button(("p-num", i), k.label(), FormatCmd::NumFmt(k), ctx, cx)
-                    }))
-                    .children(mixed_hint(mixed(|i| i.num_fmt == Mixed::Mixed))),
-            )
-            .child(panel::hint("ユーザー定義の書式コード"))
-            .child(self.field_box(Field::NumFmt, b, ins, cx));
-
-        col = col
-            .child(panel::heading("フォント"))
+            .child(panel::heading("ユーザー定義の書式コード"))
+            .child(self.field_box(Field::NumFmt, b, ins, cx))
+            .child(panel::heading("書体と大きさを入力"))
             .child(
                 div()
                     .flex()
@@ -2300,161 +2245,21 @@ impl SheetsApp {
                             .w(px(56.))
                             .child(self.field_box(Field::FontSize, b, ins, cx)),
                     ),
-            )
-            .child(
-                panel::row().children(
-                    [
-                        (Flag::Bold, "太字"),
-                        (Flag::Italic, "斜体"),
-                        (Flag::Underline, "下線"),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, (f, label))| {
-                        cmd_button(("p-flag", i), label, FormatCmd::Toggle(f), ctx, cx)
-                    }),
-                ),
             );
-
-        col = col
-            .child(panel::heading("文字色"))
-            .child(
-                panel::row()
-                    .child(cmd_button(
-                        "p-color-auto",
-                        "自動",
-                        FormatCmd::TextColor(None),
-                        ctx,
-                        cx,
-                    ))
-                    .children(SWATCHES.into_iter().enumerate().map(|(i, c)| {
-                        cmd_swatch(("p-color", i), c, FormatCmd::TextColor(Some(c)), ctx, cx)
-                    }))
-                    .children(mixed_hint(mixed(|i| i.text_color == Mixed::Mixed))),
-            )
-            .child(panel::heading("塗りつぶし"))
-            .child(
-                panel::row()
-                    .child(cmd_button(
-                        "p-fill-none",
-                        "なし",
-                        FormatCmd::Fill(None),
-                        ctx,
-                        cx,
-                    ))
-                    .children(SWATCHES.into_iter().enumerate().map(|(i, c)| {
-                        cmd_swatch(("p-fill", i), c, FormatCmd::Fill(Some(c)), ctx, cx)
-                    }))
-                    .children(mixed_hint(mixed(|i| i.fill == Mixed::Mixed))),
-            );
-
-        // 罫線: 線の種類と色を選んでから、付ける場所を押す。
-        let usable = ins.is_some();
-        col = col
-            .child(panel::heading("罫線"))
-            .child(
-                panel::row().children(LINE_STYLES.into_iter().enumerate().map(
-                    |(i, (st, label))| {
-                        panel::button(("p-line", i), label)
-                            .when(pick.style == st, |d| {
-                                d.bg(theme::SELECT_FILL).border_color(theme::SELECT_BORDER)
-                            })
-                            .when(!usable, disabled)
-                            .when(usable, |d| {
-                                d.on_click(cx.listener(move |v, _, _, cx| {
-                                    if let Phase::Ready(b) = &mut v.phase {
-                                        b.border_pick.style = st;
-                                        cx.notify();
-                                    }
-                                }))
-                            })
-                    },
-                )),
-            )
-            .child(
-                panel::row().children(SWATCHES.into_iter().enumerate().map(|(i, c)| {
-                    swatch(("p-line-color", i), c, pick.color == c)
-                        .when(!usable, disabled)
-                        .when(usable, |d| {
-                            d.on_click(cx.listener(move |v, _, _, cx| {
-                                if let Phase::Ready(b) = &mut v.phase {
-                                    b.border_pick.color = c;
-                                    cx.notify();
-                                }
-                            }))
-                        })
-                })),
-            )
-            .child(
-                panel::row().children(BORDER_TARGETS.into_iter().enumerate().map(
-                    |(i, (t, label))| {
-                        cmd_button(("p-border", i), label, FormatCmd::Border(t), ctx, cx)
-                    },
-                )),
-            );
-
-        col = col
-            .child(panel::heading("配置"))
-            .child(
-                panel::row()
-                    .children(
-                        [
-                            (HAlign::General, "標準"),
-                            (HAlign::Left, "左"),
-                            (HAlign::Center, "中央"),
-                            (HAlign::Right, "右"),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, (h, label))| {
-                            cmd_button(("p-h", i), label, FormatCmd::HAlign(h), ctx, cx)
-                        }),
-                    )
-                    .children(mixed_hint(mixed(|i| i.h_align == Mixed::Mixed))),
-            )
-            .child(
-                panel::row()
-                    .children(
-                        [
-                            (VAlign::Top, "上"),
-                            (VAlign::Center, "上下中央"),
-                            (VAlign::Bottom, "下"),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, (v, label))| {
-                            cmd_button(("p-v", i), label, FormatCmd::VAlign(v), ctx, cx)
-                        }),
-                    )
-                    .children(mixed_hint(mixed(|i| i.v_align == Mixed::Mixed))),
-            )
-            .child(panel::row().child(cmd_button(
-                "p-wrap",
-                "折り返して全体を表示",
-                FormatCmd::Toggle(Flag::Wrap),
-                ctx,
-                cx,
-            )));
-
-        let col = col.child(panel::heading("結合")).child(
-            panel::row()
-                .child(cmd_button("p-merge", "結合", FormatCmd::Merge, ctx, cx))
-                .child(cmd_button("p-unmerge", "解除", FormatCmd::Unmerge, ctx, cx)),
-        );
 
         // 行と列（列全体・行全体を見出しで選んで使う）。
         let whole = b.sel.whole;
         let editable = ins.is_some();
-        let [ic, dc, hc, uc, ir, dr, hr, ur] = structure::StructCmd::BUTTONS;
-        let mut row = |id, cmds: [structure::StructCmd; 4]| {
+        let [_, dc, hc, uc, _, dr, hr, ur] = structure::StructCmd::BUTTONS;
+        let mut row = |id, cmds: [structure::StructCmd; 3]| {
             panel::row().flex_wrap().children(
                 cmds.into_iter()
                     .enumerate()
                     .map(|(i, c)| struct_button((id, i), c, whole, editable, cx)),
             )
         };
-        let cols_row = row("p-col", [ic, dc, hc, uc]);
-        let rows_row = row("p-row", [ir, dr, hr, ur]);
+        let cols_row = row("p-col", [dc, hc, uc]);
+        let rows_row = row("p-row", [dr, hr, ur]);
         col.child(panel::heading("行と列"))
             .child(panel::hint("列・行の見出しを押して選ぶと使えます"))
             .child(cols_row)
@@ -2469,52 +2274,7 @@ impl SheetsApp {
                     .child(div().child("行の高さ"))
                     .child(self.field_box(Field::RowHeight, b, ins, cx)),
             )
-            .child(panel::heading("枠の固定"))
-            .child(panel::hint(
-                "選んだセルの上の行と左の列を、スクロールしても残します",
-            ))
-            .child(
-                panel::row()
-                    .child(grid_button(
-                        "p-freeze",
-                        "枠を固定",
-                        b.can_freeze(),
-                        |b, vp| {
-                            b.freeze_here(vp);
-                        },
-                        cx,
-                    ))
-                    .child(grid_button(
-                        "p-unfreeze",
-                        "固定を解除",
-                        b.can_unfreeze(),
-                        |b, vp| {
-                            b.unfreeze(vp);
-                        },
-                        cx,
-                    )),
-            )
             .child(Self::sort_section(b, editable, cx))
-            .child(panel::heading("規則"))
-            .child(
-                panel::row()
-                    .child(op_button(
-                        "open-cf",
-                        "条件付き書式",
-                        editable,
-                        b.cond.open,
-                        |b| b.open_rules(false),
-                        cx,
-                    ))
-                    .child(op_button(
-                        "open-dv",
-                        "入力規則",
-                        editable,
-                        b.valid.open,
-                        |b| b.open_rules(true),
-                        cx,
-                    )),
-            )
     }
 
     /// 右パネルのピボットの欄（選んだセルがピボットの中のとき）: 更新・フィールドの一覧・4つの箱。
@@ -2532,17 +2292,7 @@ impl SheetsApp {
             .flex_col()
             .gap_1()
             .child(panel::heading("ピボット"))
-            .child(panel::hint(t.name.clone()))
-            .child(panel::row().child(op_button(
-                "pv-refresh",
-                "更新",
-                on,
-                false,
-                |b| {
-                    b.refresh_pivot();
-                },
-                cx,
-            )));
+            .child(panel::hint(t.name.clone()));
         if b.reader {
             sec = sec.child(panel::hint("閲覧モードでは変更・更新できません"));
         }
@@ -3715,498 +3465,6 @@ impl SheetsApp {
     }
 
     // mutants: untested — GPUI の要素の組み立てとクリックの配線（寸法・畳みは ui_layout.rs、空の判定・タブの表示中・数式の入力中のシートの切り替えは Book 、グラフの枠は Book::chart_outline でテスト済み）
-    fn editor(&mut self, l: Layout, width: f32, pane: Pane, cx: &mut Context<Self>) -> gpui::Div {
-        let chart_el = self.chart_layer(l.grid_size, cx);
-        let panel_open = self.panel_open(width);
-        let has_toggle = RightPanel::has_toggle(width);
-        let Phase::Ready(b) = &self.phase else {
-            return div();
-        };
-        let rect = b.sel.rect(b.state.sel);
-        let formula = b.formula_text();
-        let formula_note = b.formula_note();
-        let formula_runs = b.edit_runs();
-        let popup_el = b.popup().map(|p| popup(p, b.popup_at()));
-        let list_el = list_menu(b, l.grid_size, &self.list_scroll, cx);
-        let summary = ui_layout::summary_text(&rect, &ui_layout::summarize(b.src(), &rect));
-        // グラフだけのシート（別のシートを参照する集計など）には「空です」を出さない。
-        let blank = b.is_blank() && b.charts.views.is_empty();
-
-        // 道具バー（書式の主なもの。名前つきの操作は format_panel::FormatCmd）。
-        let ins = b.inspect();
-        let ctx = ins.as_ref().map(|i| (i, &rect));
-        let editable = ins.is_some();
-        let has_filter = b.has_filter();
-        let reader = b.reader;
-        let tools = {
-            use format_panel::{Flag, TOOLBAR_FILL, TOOLBAR_TEXT_COLOR};
-            use ppew_sml::HAlign;
-            use ui_layout::Tool;
-            let sep = || div().w(px(1.)).h(px(16.)).bg(theme::BORDER);
-            let mut tools = div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .min_w_0()
-                .overflow_hidden();
-            for (i, t) in Tool::ALL.into_iter().enumerate() {
-                if Tool::sep_before(i) {
-                    tools = tools.child(sep());
-                }
-                let (id, l) = (("t", i), t.label());
-                let fmt = |c: FormatCmd, cx: &mut Context<Self>| cmd_button(id, l, c, ctx, cx);
-                let el = match t {
-                    Tool::Bold => fmt(FormatCmd::Toggle(Flag::Bold), cx),
-                    Tool::Italic => fmt(FormatCmd::Toggle(Flag::Italic), cx),
-                    Tool::Underline => fmt(FormatCmd::Toggle(Flag::Underline), cx),
-                    Tool::TextColor => fmt(FormatCmd::TextColor(Some(TOOLBAR_TEXT_COLOR)), cx),
-                    Tool::Fill => fmt(FormatCmd::Fill(Some(TOOLBAR_FILL)), cx),
-                    Tool::AlignLeft => fmt(FormatCmd::HAlign(HAlign::Left), cx),
-                    Tool::AlignCenter => fmt(FormatCmd::HAlign(HAlign::Center), cx),
-                    Tool::AlignRight => fmt(FormatCmd::HAlign(HAlign::Right), cx),
-                    Tool::Wrap => fmt(FormatCmd::Toggle(Flag::Wrap), cx),
-                    Tool::Merge => fmt(FormatCmd::MergeToggle, cx),
-                    Tool::SortAsc => op_button(
-                        id,
-                        l,
-                        editable,
-                        false,
-                        |b| {
-                            b.sort_quick(false);
-                        },
-                        cx,
-                    ),
-                    Tool::SortDesc => op_button(
-                        id,
-                        l,
-                        editable,
-                        false,
-                        |b| {
-                            b.sort_quick(true);
-                        },
-                        cx,
-                    ),
-                    Tool::Filter => op_button(
-                        id,
-                        l,
-                        editable,
-                        has_filter,
-                        |b| {
-                            b.toggle_filter();
-                        },
-                        cx,
-                    ),
-                    Tool::Chart => op_button(
-                        id,
-                        l,
-                        editable,
-                        false,
-                        |b| {
-                            b.add_chart(chart_edit::NewKind::Bar);
-                        },
-                        cx,
-                    ),
-                    Tool::Pivot => pivot_button(editable, cx),
-                    Tool::Pdf if b.exporting_pdf => disabled(panel::button(id, l)),
-                    Tool::Pdf => panel::button(id, l)
-                        .on_click(cx.listener(|v, _, window, cx| v.export_pdf(window, cx))),
-                };
-                tools = tools.child(el);
-            }
-            tools
-        };
-        let mut toolbar = div()
-            .h(px(TOOLBAR_H))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap_2()
-            .px_2()
-            .bg(theme::PANEL)
-            .border_b_1()
-            .border_color(theme::BORDER)
-            .track_focus(&self.toolbar_focus)
-            // 地を押しても表から焦点を奪わない（文字の入力は表の焦点で受ける）。
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .when(pane == Pane::Toolbar, |d| {
-                d.border_1().border_color(theme::FOCUS)
-            })
-            .child(tools)
-            .child(div().flex_1())
-            .children(self.save_label())
-            .child(
-                button("reader-on")
-                    .hover(|s| s.bg(theme::HOVER))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .text_sm()
-                    .on_click(cx.listener(|v, _, window, cx| v.toggle_reader(window, cx)))
-                    .child("閲覧"),
-            );
-        if has_toggle {
-            toolbar = toolbar.child(
-                button("panel-toggle")
-                    .hover(|s| s.bg(theme::HOVER))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .text_sm()
-                    .on_click(cx.listener(|v, _, window, cx| {
-                        // 右パネルに焦点があるまま閉じると焦点が消えるので、表へ戻す。
-                        if v.panel_focus.contains_focused(window, cx) {
-                            window.focus(&v.focus, cx);
-                        }
-                        v.panel.toggle();
-                        cx.notify();
-                    }))
-                    .child(if panel_open {
-                        "パネルを閉じる"
-                    } else {
-                        "パネル"
-                    }),
-            );
-        }
-        // コマンド検索は右端（SPEC 9章）。
-        toolbar = toolbar.child(
-            button("palette-open")
-                .flex_none()
-                .hover(|s| s.bg(theme::HOVER))
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .text_sm()
-                .text_color(theme::TEXT_MUTED)
-                .on_click(cx.listener(|v, _, window, cx| v.toggle_palette(window, cx)))
-                .child(ui_layout::PALETTE_LABEL),
-        );
-
-        // 数式バー（表示のみ）。
-        let formula_bar = div()
-            .h(px(FORMULA_H))
-            .flex_none()
-            .flex()
-            .items_center()
-            .border_b_1()
-            .border_color(theme::BORDER)
-            .text_size(px(12.))
-            .child(
-                div()
-                    .w(px(NAME_BOX_W))
-                    .px_2()
-                    .border_r_1()
-                    .border_color(theme::BORDER)
-                    .child(ui_layout::name_box(&rect)),
-            )
-            .child(div().px_2().text_color(theme::TEXT_MUTED).child("fx"))
-            .child(
-                div()
-                    .id("formula-input")
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .border_1()
-                    .border_color(if pane == Pane::Formula {
-                        theme::FOCUS
-                    } else {
-                        gpui::transparent_black().into()
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|v, _, window, cx| {
-                            window.focus(&v.focus, cx);
-                            v.pane = Pane::Formula;
-                            if let Phase::Ready(b) = &mut v.phase {
-                                b.click_formula_bar();
-                            }
-                            cx.notify();
-                        }),
-                    )
-                    .map(|d| match formula_runs {
-                        Some(runs) => d.children(edit_line(runs, theme::CARET)),
-                        None => d.child(formula.clone()),
-                    }),
-            )
-            .children(formula_note.map(|n| {
-                div()
-                    .flex_none()
-                    .px_2()
-                    .text_color(theme::TEXT_MUTED)
-                    .child(n)
-            }))
-            // 閲覧モードの印と、編集モードへ戻るボタン（道具バーは隠れている）。
-            .when(reader, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .px_2()
-                        .text_color(theme::SELECT_BORDER)
-                        .child("閲覧モード（編集できません）"),
-                )
-                .child(
-                    button("reader-off")
-                        .flex_none()
-                        .hover(|s| s.bg(theme::HOVER))
-                        .px_2()
-                        .rounded_md()
-                        .on_click(cx.listener(|v, _, window, cx| v.toggle_reader(window, cx)))
-                        .child(if cfg!(target_os = "macos") {
-                            "編集に戻る ⇧⌘R"
-                        } else {
-                            "編集に戻る Ctrl+Shift+R"
-                        }),
-                )
-            });
-
-        let mut grid = div()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key_down))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-            .on_mouse_move(cx.listener(Self::mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-            .on_scroll(cx.listener(Self::scroll))
-            .relative()
-            .flex_none()
-            .w(px(l.grid_size.0))
-            .h(px(l.grid_size.1))
-            .when(pane == Pane::Grid, |d| {
-                d.focus_visible(|s| s.border_1().border_color(theme::FOCUS))
-            })
-            .child(grid_cells(b, l.grid_size.0, l.grid_size.1))
-            .children(chart_el)
-            .children(chart_outline(b, l.grid_size))
-            .children(popup_el)
-            .children(list_el)
-            .child({
-                // 打った文字と IME をこのビューへ回す（表に焦点があるときだけ）。
-                let (entity, focus) = (cx.entity(), self.focus.clone());
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, (), window, cx| {
-                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
-                    },
-                )
-                .absolute()
-                .size_full()
-            });
-        if blank {
-            grid = grid.child(
-                div()
-                    .absolute()
-                    .top(px(sheet_view::BLANK_NOTE_TOP))
-                    .left(px(HDR_W))
-                    .right_0()
-                    .flex()
-                    .justify_center()
-                    .text_color(theme::TEXT_MUTED)
-                    .child("このシートは空です"),
-            );
-        }
-        // 外での変更（選ぶまで自動保存しない）と入力規則（注意）の問いは、表の上に縦に積む
-        // （両方出ても重ならない。下の通知の帯とも重ならない）。
-        let external = self
-            .external_bar(cx)
-            .map(|bar| bar.track_focus(&self.external_focus).occlude());
-        let ask = b.ask.as_ref().map(|a| {
-            let answer = |yes: bool| {
-                cx.listener(move |v: &mut Self, _: &gpui::ClickEvent, _, cx| {
-                    if let Phase::Ready(b) = &mut v.phase {
-                        b.answer_ask(yes);
-                    }
-                    cx.notify();
-                })
-            };
-            notice::bar()
-                .occlude()
-                .text_color(theme::TEXT)
-                .child(notice::body(a.message.clone()))
-                // キーボードは Y・Enter・N・Esc で答える（Tab で止めると Enter の意味が食い違う）。
-                .child(
-                    panel::button("ask-yes", "はい")
-                        .tab_stop(false)
-                        .on_click(answer(true)),
-                )
-                .child(
-                    panel::button("ask-no", "いいえ")
-                        .tab_stop(false)
-                        .on_click(answer(false)),
-                )
-        });
-        if external.is_some() || ask.is_some() {
-            grid = grid.child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .flex_col()
-                    .children(external)
-                    .children(ask),
-            );
-        }
-        if let Some(n) = b.notice.clone() {
-            grid = grid.child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .bg(theme::PANEL)
-                    .border_t_1()
-                    .border_color(theme::BORDER)
-                    .track_focus(&self.notice_focus)
-                    .text_sm()
-                    .text_color(if ui_layout::notice_is_error(&n) {
-                        theme::ERROR
-                    } else {
-                        theme::TEXT
-                    })
-                    .child(notice::body(n))
-                    .child(notice::close_button("notice-close", "閉じる").on_click(
-                        // 帯ごとボタンが消えるので、焦点は表へ戻す。
-                        cx.listener(|v, _, window, cx| {
-                            if let Phase::Ready(b) = &mut v.phase {
-                                b.notice = None;
-                            }
-                            window.focus(&v.focus, cx);
-                            cx.notify();
-                        }),
-                    )),
-            );
-        }
-        let mut middle = div().flex().flex_none().h(px(l.grid_size.1)).child(grid);
-        if panel_open {
-            middle = middle.child(self.format_panel(b, ins.as_ref(), pane == Pane::Panel, cx));
-        }
-
-        // シートタブ（名前の変更・ドラッグで並べ替え）・シートの追加と削除・合計。
-        let mut tabs = div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .px_1()
-            .min_w_0()
-            .overflow_hidden();
-        let renaming = b.renaming_tab();
-        let editable = b.can_edit_sheets();
-        for (i, name, active, color) in b.tabs() {
-            let tab = button(("sheet", i)).px_3().py_0p5().rounded_md().text_sm();
-            // 長い名前（ファイルからは 255 バイトまで）は幅で切って「…」。全文は名前の欄に出す。
-            let label = sheet_tabs::tab_label(name, sheet_tabs::TAB_NAME_MAX_W).into_owned();
-            if let (Some(_), Some(open)) = (renaming.filter(|&r| r == i), b.field.as_ref()) {
-                tabs = tabs.child(input_children(
-                    tab.flex()
-                        .items_center()
-                        .whitespace_nowrap()
-                        .bg(theme::BACKGROUND)
-                        .border_color(theme::SELECT_BORDER)
-                        .cursor_text(),
-                    &open.input,
-                    self.field_bounds.clone(),
-                ));
-                continue;
-            }
-            // タブの色: 表示中は選択の地に色の枠、他は色の地に読める文字色（sheet_tabs::tab_text_on）。
-            let tab = match (active, color) {
-                (true, c) => tab
-                    .bg(theme::SELECT_FILL)
-                    .text_color(theme::TEXT)
-                    .when_some(c, |s, c| s.border_color(theme::rgb(c))),
-                (false, Some(c)) => tab
-                    .bg(theme::rgb(c))
-                    .text_color(theme::rgb(sheet_tabs::tab_text_on(c))),
-                (false, None) => tab
-                    .text_color(theme::TEXT_MUTED)
-                    .hover(|s| s.bg(theme::HOVER)),
-            };
-            let tab = tab
-                .on_click(cx.listener(move |v, e: &gpui::ClickEvent, window, cx| {
-                    v.click_tab(i, e.click_count(), window, cx)
-                }))
-                .whitespace_nowrap()
-                .child(label.clone());
-            let tab = if editable && renaming.is_none() {
-                let dragged = DraggedTab(i, label);
-                tab.on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
-                    .drag_over::<DraggedTab>(|s, _, _, _| s.bg(theme::HOVER))
-                    .on_drop(cx.listener(move |v, d: &DraggedTab, _, cx| v.drop_tab(d.0, i, cx)))
-            } else {
-                tab
-            };
-            tabs = tabs.child(tab);
-        }
-        let sheet_button =
-            |id: &'static str, label: &'static str, enabled: bool, op: fn(&mut Book) -> bool| {
-                let el = panel::button(id, label);
-                if enabled {
-                    el.on_click(cx.listener(move |v, _, _, cx| v.sheet_op(op, cx)))
-                } else {
-                    disabled(el)
-                }
-            };
-        // 追加・削除はタブが多くて隠れても押せるよう、タブの外に置く（閲覧モードは出さない）。
-        let tabs = div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .min_w_0()
-            .child(tabs)
-            .when(!reader, |d| {
-                d.child(sheet_button("sheet-add", "＋", editable, Book::add_sheet).flex_none())
-                    .child(
-                        sheet_button(
-                            "sheet-delete",
-                            "シートを削除",
-                            b.can_delete_sheet(),
-                            Book::delete_sheet,
-                        )
-                        .flex_none(),
-                    )
-            });
-        let bottom = div()
-            .h(px(TABS_H))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_between()
-            .bg(theme::PANEL)
-            .border_t_1()
-            .border_color(theme::BORDER)
-            .track_focus(&self.tabs_focus)
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .when(pane == Pane::Tabs, |d| {
-                d.border_1().border_color(theme::FOCUS)
-            })
-            .child(tabs)
-            .child(
-                div()
-                    .px_3()
-                    .text_sm()
-                    .text_color(theme::TEXT_MUTED)
-                    .child(summary),
-            );
-
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .on_key_down(cx.listener(Self::pane_key))
-            .when(!reader, |d| d.child(toolbar))
-            .child(formula_bar)
-            .child(middle)
-            .child(bottom)
-    }
 }
 
 /// 表の入力の経路（打った文字・IME）。中身の決まりは Book::type_text・mark_text と ppew-ui の LineInput。
@@ -4347,30 +3605,36 @@ impl Render for SheetsApp {
         let l = self.layout(window);
         let width = Self::viewport(window).0;
         let pane = self.current_pane(window, cx);
-        let root = div()
-            .size_full()
-            .bg(theme::BACKGROUND)
-            .text_color(theme::TEXT);
+        // 題名の帯は自分で描くので、どの画面にも出す。
+        let framed = |v: &Self, body: gpui::Div, cx: &mut Context<Self>| {
+            shell::root()
+                .child(v.title_bar(cx))
+                .child(div().flex_1().min_h_0().child(body))
+        };
         match &self.phase {
             Phase::Start { error } => {
                 let error = error.clone();
                 let home = self.focus.is_focused(window);
-                root.track_focus(&self.focus)
+                let body = self.start_screen(error.as_deref(), false, home, cx);
+                framed(self, body, cx)
+                    .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::start_key))
-                    .child(self.start_screen(error.as_deref(), false, home, cx))
             }
             Phase::Encoding(p) => {
                 let p = p.clone();
                 let home = self.focus.is_focused(window);
-                root.track_focus(&self.focus)
+                let body = Self::centered(self.encoding_picker(&p, home, cx));
+                framed(self, body, cx)
+                    .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::start_key))
-                    .child(Self::centered(self.encoding_picker(&p, home, cx)))
             }
-            Phase::Loading => root.child(self.start_screen(None, true, false, cx)),
-            Phase::Ready(_) => root
-                .relative()
-                .child(self.editor(l, width, pane, cx))
-                .children(self.palette_view(width, cx)),
+            Phase::Loading => {
+                let body = self.start_screen(None, true, false, cx);
+                framed(self, body, cx)
+            }
+            Phase::Ready(_) => self
+                .editor(l, width, pane, cx)
+                .children(self.palette_view(cx)),
         }
     }
 }
@@ -4393,10 +3657,7 @@ fn open_window(arg: Option<std::ffi::OsString>, cx: &mut App) {
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("PPEW Sheets".into()),
-                ..Default::default()
-            }),
+            titlebar: Some(shell::titlebar_options("PPEW Sheets")),
             ..Default::default()
         },
         |window, cx| cx.new(|cx| SheetsApp::new(arg, window, cx)),

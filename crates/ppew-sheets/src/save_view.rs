@@ -124,6 +124,13 @@ impl SheetsApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // 打ちかけのセル・欄は先に当てる。当てられない（直しや答えが要る）ならそのまま残る。
+        if let Phase::Ready(b) = &mut self.phase
+            && !b.settle()
+        {
+            cx.notify();
+            return false;
+        }
         if let Some((pending, _)) = &mut self.closing {
             if intent.leave().wins_over(pending.leave()) {
                 *pending = intent;
@@ -286,6 +293,10 @@ impl SheetsApp {
     /// 今ここで書く（GPUI は返した future を 200ms しか待たないので、書き込みはこの中で済ませる）。
     // mutants: untested — 終了の直前にだけ呼ばれる。作る・書くは autosave_atomic_saves_edit_to_file でテスト済み
     fn flush_on_quit(&mut self) {
+        // 聞けない終了: 当てられる打ちかけだけ当てる。
+        if let Phase::Ready(b) = &mut self.phase {
+            b.settle();
+        }
         let action = self.close_action();
         let Phase::Ready(b) = &mut self.phase else {
             return;
@@ -844,33 +855,6 @@ impl SheetsApp {
         .detach();
     }
 
-    /// 保存の表示（道具バーの右）。失敗中は赤。
-    // mutants: untested — GPUI の要素の組み立て。表示の決まりは Autosave::status・Status::label でテスト済み
-    pub(crate) fn save_label(&self) -> Option<gpui::Div> {
-        let Phase::Ready(b) = &self.phase else {
-            return None;
-        };
-        let s = match &b.file {
-            Some(f) => f.autosave.status(),
-            None if b.saving_new => au::Status::Saving,
-            None => return None,
-        };
-        // 「上書きしません」は失敗ではないので赤くしない。
-        let failed = s == au::Status::Failed;
-        Some(
-            gpui::div()
-                .flex_none()
-                .px_2()
-                .text_sm()
-                .text_color(if failed {
-                    theme::ERROR
-                } else {
-                    theme::TEXT_MUTED
-                })
-                .child(s.label()),
-        )
-    }
-
     /// 外での変更の通知バー（SPEC 5章・9章「通知バー」）。変更が無ければ `None`。
     // mutants: untested — GPUI の要素の組み立て。出す条件と文言は External::message・can_reload・OpenFile::can_overwrite でテスト済み
     pub(crate) fn external_bar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
@@ -918,5 +902,31 @@ impl SheetsApp {
         if b.doc.is_some() {
             self.save_as(window, cx);
         }
+    }
+}
+
+impl crate::sheet_view::Book {
+    /// 閉じる・開く前に、打ちかけの欄とセルを当てる。直すか答える必要があって当てられなければ偽。
+    pub(crate) fn settle(&mut self) -> bool {
+        if self.ask.is_some() {
+            self.notice = Some(crate::reader_mode::ANSWER_FIRST.into());
+            return false;
+        }
+        self.leave_field();
+        self.commit_edit() && self.ask.is_none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn closing_commits_the_cell_being_typed() {
+        let mut b = crate::sheet_view::new_book().unwrap();
+        b.begin_edit(Some("42"));
+        let before = b.edits;
+        assert!(b.settle());
+        assert!(b.edit.is_none() && b.edits > before);
+        assert_eq!(b.src().value(0, 0), "42");
+        assert!(b.unsaved_new(), "書いていない新しい表は閉じる前に聞く");
     }
 }

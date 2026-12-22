@@ -10,19 +10,19 @@ pub const TEXT_HEX: u32 = 0xefebe6;
 /// セルの格子線。
 pub const GRID_LINE: Rgba = rgb(0x3a3d41);
 /// 選択中のセルの枠。
-pub const SELECT_BORDER: Rgba = rgb(0x4d8fe8);
-/// コピー・切り取りの範囲の点線（選択の枠と同じ青）。
-pub const COPY_MARK: u32 = 0x4d8fe8;
-/// オートフィルのつまみ（選択の枠と同じ青）。
-pub const FILL_HANDLE: u32 = 0x4d8fe8;
+pub const SELECT_BORDER: Rgba = SHEETS.accent;
+/// コピー・切り取りの範囲の点線（選択の枠と同じ色）。
+pub const COPY_MARK: u32 = 0x74c493;
+/// オートフィルのつまみ（選択の枠と同じ色）。
+pub const FILL_HANDLE: u32 = 0x74c493;
 /// オートフィルのドラッグ中の埋める範囲の枠（灰色。Excel と同じく選択の枠と分ける）。
 pub const FILL_MARK: u32 = 0x9aa0a6;
 /// 枠の固定の境目の線（格子線より明るい灰色。Excel と同じく目立たせる）。
 pub const FREEZE_LINE: u32 = 0x80868b;
-/// 未対応の関数のセルの角の印（橙。地の上で目立ち、選択の青・つまみと分ける）。
+/// 未対応の関数のセルの角の印（橙。地の上で目立ち、選択の色・つまみと分ける）。
 pub const UNSUPPORTED_MARK: u32 = 0xe8a33d;
-/// 範囲選択の塗り（SELECT_BORDER を地に 25% 重ねた色）。
-pub const SELECT_FILL: Rgba = rgb(0x233348);
+/// 範囲選択の塗り・選んだ見出し。
+pub const SELECT_FILL: Rgba = SHEETS.tint;
 /// 数式バー・入力欄のカーソルの線（ACCENT は地の上で 2.6:1 と薄い。セルの中は文字の色で描く）。
 pub const CARET: Rgba = TEXT;
 /// 描けないグラフの枠（白地に灰色の文字。4.5:1 以上をテストで確かめる）。
@@ -98,6 +98,8 @@ mod tests {
 
     #[test]
     fn hex_matches_shared_theme() {
+        assert_eq!(rgb(COPY_MARK), SELECT_BORDER);
+        assert_eq!(rgb(FILL_HANDLE), SELECT_BORDER);
         assert_eq!(rgb(BACKGROUND_HEX), BACKGROUND);
         assert_eq!(rgb(TEXT_HEX), TEXT);
     }
