@@ -185,7 +185,6 @@ impl Render for PdfApp {
             .child(body)
             .child(self.status_bar(cx))
             .children(self.page_menu(window, cx))
-            .children(self.text_view(cx))
             .children(self.annot_text_view(cx))
             .children(self.palette_view(cx))
             .children(self.sign_view(cx))

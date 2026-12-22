@@ -381,6 +381,7 @@ mod ops {
         let st = TextStyle {
             font_size: Some(20.0),
             color: Some([1.0, 0.0, 0.0]),
+            ..Default::default()
         };
         let o = applied(edit_block_checked(&src, 0, b, "赤い文字", st, &l));
         let after = blocks(&o.bytes);
@@ -390,18 +391,22 @@ mod ops {
             TextStyle {
                 font_size: Some(0.0),
                 color: None,
+                ..Default::default()
             },
             TextStyle {
                 font_size: Some(1000.1),
                 color: None,
+                ..Default::default()
             },
             TextStyle {
                 font_size: Some(f64::NAN),
                 color: None,
+                ..Default::default()
             },
             TextStyle {
                 font_size: None,
                 color: Some([1.1, 0.0, 0.0]),
+                ..Default::default()
             },
         ] {
             assert!(matches!(
@@ -412,6 +417,7 @@ mod ops {
         let ok = TextStyle {
             font_size: Some(1000.0),
             color: Some([1.0, 1.0, 1.0]),
+            ..Default::default()
         };
         assert!(matches!(
             edit_block_checked(&src, 0, b, "x", ok, &l),
@@ -440,6 +446,7 @@ mod ops {
         let big = TextStyle {
             font_size: Some(36.0),
             color: None,
+            ..Default::default()
         };
         match edit_block_checked(&src, 0, b, &same, big, &l).unwrap() {
             EditResult::Overflow {
@@ -565,6 +572,7 @@ fn text_edit_line_spacing_scales_with_the_new_size() {
     let st = TextStyle {
         font_size: Some(24.0),
         color: None,
+        ..Default::default()
     };
     let r = edit_block_checked(&src, 0, &b[0], "x\ny", st, &Limits::default()).unwrap();
     let EditResult::Applied(o) = r else {

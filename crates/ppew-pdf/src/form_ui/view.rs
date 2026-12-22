@@ -79,8 +79,9 @@ impl PdfApp {
     /// 画面に反映した記入を履歴に入れる。入らなかった分は履歴の側の値に戻す。
     pub(crate) fn form_flush(&mut self) {
         let mode = self.form_mode();
-        for (i, v) in std::mem::take(&mut self.form.queued) {
-            self.annot.set_field(mode, i, v);
+        let queued = std::mem::take(&mut self.form.queued);
+        if !queued.is_empty() {
+            self.annot.set_fields(mode, queued);
         }
         self.form.sync_from(&self.annot.model.fields);
     }

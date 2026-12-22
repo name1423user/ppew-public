@@ -735,8 +735,9 @@ impl AnnotState {
     }
 
     /// フォームの記入を編集の操作として履歴に入れる（注釈と同じ履歴・同じ ⌘Z）。
-    pub fn set_field(&mut self, mode: Mode, index: usize, value: String) -> bool {
-        self.apply(mode, Op::SetFieldValue { index, value })
+    /// 欄の値をまとめて1手で変える。
+    pub fn set_fields(&mut self, mode: Mode, values: Vec<(usize, String)>) -> bool {
+        self.apply(mode, Op::SetFieldValues(values))
     }
 
     pub fn undo(&mut self, mode: Mode) -> bool {

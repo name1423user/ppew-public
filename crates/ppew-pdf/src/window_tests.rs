@@ -222,3 +222,49 @@ fn window_form_tint_clear_and_size_survive_save() {
         (11.0, "old")
     );
 }
+
+#[test]
+fn window_text_panel_makes_a_paragraph_bold_and_centered() {
+    let dir = desk("textedit");
+    let path = dir.join("a.pdf");
+    let pdf = crate::text_edit_ui::tests::text_pdf(
+        "BT /F1 12 Tf 50 780 Td (the quick brown fox jumps) Tj 0 -16 Td (over the dog) Tj ET",
+    );
+    std::fs::write(&path, pdf).unwrap();
+    let (settings_dir, p) = (dir.clone(), path.clone());
+    let mut win = Win::open(1280., 800., move |_, cx| {
+        let mut app = PdfApp::new(Some(p.clone()), cx);
+        app.use_settings(settings_dir, Some(&p));
+        app
+    });
+    win.press("tab-text");
+    assert!(win.read(|v| v.panels.right && v.text.on));
+    // 1行目（上から 62pt）を押す。
+    let at = win.read(|v| {
+        let State::Ready(view) = &v.state else {
+            panic!("開けていない");
+        };
+        let cb = v.canvas_bounds.get().unwrap();
+        let layout = view.layout();
+        let b = &layout.boxes[0];
+        let off = ((v.view_px.0 - layout.width) / 2.0).max(0.0) - view.scroll.0;
+        let scale = b.w / view.doc.sizes[0].0;
+        cb.origin
+            + gpui::point(
+                gpui::px(off + b.x + 60.0 * scale),
+                gpui::px(b.y - view.scroll.1 + 58.0 * scale),
+            )
+    });
+    win.press_at(at);
+    assert!(win.shown("text-field") && win.shown("text-bold"));
+    win.press("text-bold");
+    win.press("text-center");
+    win.press("text-apply");
+    assert_eq!(win.read(|v| v.error), None);
+    assert!(win.read(|v| v.text.edit.is_none()), "適用できた");
+    let (_, block, found) = crate::text_edit_ui::open_block(&path, 0, [100.0, 58.0])
+        .unwrap()
+        .expect("段落が残っている");
+    assert_eq!(block.lines.len(), 2);
+    assert_eq!(found, (true, ppew_pdfcore::text_edit::Align::Center));
+}

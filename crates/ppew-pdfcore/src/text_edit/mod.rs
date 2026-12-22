@@ -7,9 +7,9 @@
 
 mod edit;
 pub use edit::{
-    EditOutcome, EditResult, FONT_CHOICES, FontChoice, TextStyle, block_text, delete_range,
-    edit_block, edit_block_checked, edit_block_reporting, edit_block_with_font, font_choices,
-    replace_range, replace_text,
+    Align, EditOutcome, EditResult, FONT_CHOICES, FontChoice, TextStyle, block_style, block_text,
+    delete_range, edit_block, edit_block_checked, edit_block_reporting, edit_block_with_font,
+    font_choices, replace_range, replace_text,
 };
 
 use hayro::hayro_syntax::Pdf;
@@ -365,7 +365,31 @@ fn continues(g: &[TextLine], l: &TextLine) -> bool {
         None => (l.x0 - prev.x0).abs() <= 3.0 * size,
     };
     let edge = g.iter().map(|x| x.x1).fold(f64::NEG_INFINITY, f64::max);
-    left_ok && prev.x1 >= edge - 3.0 * size
+    (left_ok && prev.x1 >= edge - 3.0 * size) || aligned(g, l)
+}
+
+/// 中央・右揃えで折り返した段落の続きか。短い行の積み重ね（日付・氏名など）はまとめないよう、
+/// 前の行が長く（大きさの 10 倍以上）いちばん長い行に近いときだけ。
+fn aligned(g: &[TextLine], l: &TextLine) -> bool {
+    let Some(prev) = g.last() else { return false };
+    let size = prev.font_size;
+    let width = |x: &TextLine| x.x1 - x.x0;
+    let widest = g.iter().map(width).fold(0.0, f64::max);
+    if width(prev) < 10.0 * size
+        || width(prev) < widest - 3.0 * size
+        || (l.x0 - prev.x0).abs() <= 0.5 * size
+    {
+        return false;
+    }
+    if let [first, second, ..] = g {
+        let gap0 = second.baseline - first.baseline;
+        if (l.baseline - prev.baseline - gap0).abs() > 0.15 * gap0 {
+            return false;
+        }
+    }
+    let all =
+        |tol: f64, f: fn(&TextLine) -> f64| g.iter().all(|x| (f(x) - f(l)).abs() <= tol * size);
+    all(0.35, |x| (x.x0 + x.x1) / 2.0) || (l.x0 - prev.x0).abs() > 4.0 * size && all(0.4, |x| x.x1)
 }
 
 #[cfg(test)]

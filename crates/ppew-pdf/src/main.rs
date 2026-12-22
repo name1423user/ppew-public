@@ -1734,11 +1734,7 @@ impl PdfApp {
             return;
         }
         let mode = self.edit_mode();
-        let prior = (!self.form.clears.is_empty()).then(|| self.annot.model.fields.clone());
         f(&mut self.annot, mode);
-        if let Some(prior) = prior {
-            self.form.finish_clear(&mut self.annot, mode, &prior);
-        }
         // 元に戻す・やり直すで変わった記入を、欄の表示と保存の値に合わせる。
         self.form.sync_from(&self.annot.model.fields);
         self.error = None;
@@ -1981,7 +1977,6 @@ impl PdfApp {
         self.form.saved.clear();
         self.form.sizes.clear();
         self.form.saved_sizes.clear();
-        self.form.clears.clear();
         self.annot.model.fields = self.form.model_fields();
         self.base = base;
         self.shown = self.annot.edits;

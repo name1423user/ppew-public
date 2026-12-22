@@ -313,9 +313,7 @@ fn form_ui_clear_undoes_and_redoes_in_one_step() {
     let mut a = AnnotState::default();
     a.model.fields = s.model_fields();
     let flush = |s: &mut FormState, a: &mut AnnotState| {
-        for (i, v) in std::mem::take(&mut s.queued) {
-            a.set_field(EDIT, i, v);
-        }
+        a.set_fields(EDIT, std::mem::take(&mut s.queued));
         s.sync_from(&a.model.fields);
     };
     s.toggle_check(2, EDIT).unwrap();
@@ -328,13 +326,11 @@ fn form_ui_clear_undoes_and_redoes_in_one_step() {
     assert_eq!(s.value(0), "固定");
     assert_eq!(s.clear(EDIT), Err(Reject::NothingToClear));
     let step = |s: &mut FormState, a: &mut AnnotState, redo: bool| {
-        let prior = a.model.fields.clone();
         if redo {
             a.redo(EDIT);
         } else {
             a.undo(EDIT);
         }
-        s.finish_clear(a, EDIT, &prior);
         s.sync_from(&a.model.fields);
     };
     step(&mut s, &mut a, false);
@@ -342,7 +338,7 @@ fn form_ui_clear_undoes_and_redoes_in_one_step() {
     step(&mut s, &mut a, true);
     assert_eq!((s.value(1), s.value(2)), ("", "Off"));
     step(&mut s, &mut a, false);
-    // まとめる対象でない手は、1回に1手だけ戻る。
+    // 消去の前の手（チェック）は別の1手。
     step(&mut s, &mut a, false);
     assert_eq!((s.value(1), s.value(2)), ("元", ""));
 }
@@ -365,4 +361,26 @@ fn form_ui_font_size_is_pending_until_saved() {
     assert_eq!(s.text_size(0), Some(14.0));
     s.nudge_size(0, EDIT, 1000.0).unwrap();
     assert_eq!(s.text_size(0), Some(MAX_SIZE));
+}
+
+#[test]
+fn form_ui_clear_takes_more_fields_than_the_history_holds() {
+    use crate::annotate_ui::AnnotState;
+    let fields = (0..ppew_pdfcore::edit::MAX_HISTORY + 1)
+        .map(|i| {
+            let mut f = field(&format!("f{i}"), FieldKind::Text, 0, [0.0; 4]);
+            f.value = "x".into();
+            f
+        })
+        .collect();
+    let mut s = state(fields);
+    let mut a = AnnotState::default();
+    a.model.fields = s.model_fields();
+    s.clear(EDIT).unwrap();
+    a.set_fields(EDIT, std::mem::take(&mut s.queued));
+    s.sync_from(&a.model.fields);
+    assert_eq!(s.progress().0, 0);
+    a.undo(EDIT);
+    s.sync_from(&a.model.fields);
+    assert_eq!(s.progress().0, ppew_pdfcore::edit::MAX_HISTORY + 1);
 }
