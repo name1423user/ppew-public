@@ -4,7 +4,7 @@
 //! - 手が止まって `DELAY`（2秒）後に、開いた時の .docx と今の編集から `save_edited` で作ったバイト列を書く。
 //!   書くのは一時ファイルで、書き切ってから差し替える（強制終了しても本体は壊れない）。
 //! - 開いた時点の元ファイルを控えへ写す（最新10個・30日）。控えを作れなければ上書きしない。
-//! - 外で変わったら選ぶまで保存しない（`external_change`）。.doc・.rtf・.txt・.md は上書きしない。
+//! - 外で変わったら選ぶまで保存しない（`external_change`）。.doc・.rtf と、置換して開いた .txt・.md は上書きしない（別名保存でも）。
 //!
 //! shortcut: 保存は画面のスレッドで同期に書く（文書が小さい間）。重くなったら裏のスレッドへ。
 
@@ -29,6 +29,7 @@ pub use ppew_ui::files::{
 
 pub const MSG_NO_OVERWRITE: &str =
     "この形式には上書きしません。「別名で保存」で .docx として保存してください";
+pub const MSG_KEEP_ORIGINAL: &str = "元のファイルは上書きしません。別の名前で保存してください";
 pub const MSG_NO_BACKUP: &str =
     "控えを作れないため、自動保存を止めています（元のファイルは上書きしません）";
 pub const MSG_READONLY: &str = "この場所には保存できません。別名で保存してください";
@@ -40,6 +41,21 @@ pub const MSG_NO_PATH: &str = "保存先がまだありません。別名で保�
 pub fn overwrite_refusal(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     matches!(ext.as_str(), "doc" | "rtf").then_some(MSG_NO_OVERWRITE)
+}
+
+/// パスの文字列でなく実体が同じか（大文字小文字・シンボリックリンク・ハードリンク）。
+fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |p| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        id(a).is_some_and(|i| id(b) == Some(i))
+    }
+    #[cfg(not(unix))]
+    {
+        let id = |p| std::fs::canonicalize(p).ok();
+        id(a).is_some_and(|i| id(b) == Some(i))
+    }
 }
 
 /// 読む前に大きさを見る（上限超えはメモリへ読まずに断る）。
@@ -125,6 +141,8 @@ pub struct Autosave {
     /// 開いた時の .docx（新しい文書は無い）。
     pkg: Option<Package>,
     text: Option<TextState>,
+    /// 上書きしないと決めて開いた元。別名で保存した後も守る。
+    protected: Option<PathBuf>,
     pub(crate) watcher: Watcher,
     saved_rev: u64,
     last_edit: Option<Instant>,
@@ -141,6 +159,7 @@ impl Autosave {
             path: None,
             pkg: None,
             text: None,
+            protected: None,
             watcher: Watcher::new(None),
             saved_rev: 0,
             last_edit: None,
@@ -177,11 +196,15 @@ impl Autosave {
         }
         .map_err(|e| e.to_string())?;
         // .doc・.rtf は上書きしない。控えは拡張子のまま取る。
-        let held = Some(MSG_NO_OVERWRITE);
-        backup_text(&path);
+        let held = Some(if backup_text(&path) {
+            MSG_NO_OVERWRITE
+        } else {
+            MSG_NO_BACKUP
+        });
         Ok((
             loaded.doc,
             Self {
+                protected: Some(path.clone()),
                 path: Some(path),
                 pkg: None,
                 text: None,
@@ -211,6 +234,7 @@ impl Autosave {
         Ok((
             doc,
             Self {
+                protected: held.map(|_| path.clone()),
                 path: Some(path),
                 pkg: Some(pkg),
                 text: None,
@@ -237,14 +261,12 @@ impl Autosave {
             load_text_limited(&bytes, MAX_TEXT_BYTES)
         }
         .map_err(|e| e.to_string())?;
-        let held = if loaded.replaced {
-            Some(MSG_NO_OVERWRITE)
-        } else if !writable(&path) {
+        let held = if !loaded.replaced && !writable(&path) {
             Some(MSG_READONLY)
         } else if !backup_text(&path) {
             Some(MSG_NO_BACKUP)
         } else {
-            None
+            loaded.replaced.then_some(MSG_NO_OVERWRITE)
         };
         let state = TextState {
             md,
@@ -254,6 +276,7 @@ impl Autosave {
         Ok((
             loaded.doc,
             Self {
+                protected: held.map(|_| path.clone()),
                 path: Some(path),
                 pkg: None,
                 text: Some(state),
@@ -268,6 +291,37 @@ impl Autosave {
 
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
+    }
+
+    /// 別名で保存の先にできない理由。
+    fn refusal(&self, target: &Path) -> Option<&'static str> {
+        // リンクの指す先の拡張子も見る。
+        let real = std::fs::canonicalize(target).ok();
+        overwrite_refusal(target)
+            .or_else(|| real.as_deref().and_then(overwrite_refusal))
+            .or_else(|| {
+                self.protected
+                    .as_deref()
+                    .is_some_and(|p| p == target || same_file(p, target))
+                    .then_some(MSG_KEEP_ORIGINAL)
+            })
+    }
+
+    /// 別名で保存の選択画面に出す名前（断る名前は出さない）。
+    pub fn suggested_name(&self) -> String {
+        let Some(path) = self.path.as_deref() else {
+            return "無題.docx".into();
+        };
+        let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+        if self.refusal(path).is_none() {
+            return name(path).unwrap_or_else(|| "無題.docx".into());
+        }
+        let docx = path.with_extension("docx");
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        match name(&docx) {
+            Some(n) if self.refusal(&docx).is_none() => n,
+            _ => format!("{stem} のコピー.docx"),
+        }
     }
 
     /// 文書が変わった（`rev` は `TextInput::rev`）。
@@ -361,6 +415,9 @@ impl Autosave {
 
     /// 別名で保存（選んだ先へ。先が既にあれば、OS の選択画面で上書きを確かめた後）。以後はその先が本体。
     pub fn save_as(&mut self, path: PathBuf, ed: &Editor, rev: u64) -> Result<(), String> {
+        if let Some(why) = self.refusal(&path) {
+            return Err(why.into());
+        }
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         if docm_save_as_target(ed.document().has_macros, ext) == DocmSaveAs::ConfirmMacroLoss {
             return Err(MSG_MACRO_KEEP.into());
@@ -578,6 +635,62 @@ mod autosave_atomic {
         assert_eq!(&std::fs::read(&q).expect("read")[..2], b"PK");
         assert!(a.save(&ed, 1).is_ok());
         assert_eq!(&std::fs::read(&q).expect("read")[..2], b"PK");
+    }
+
+    #[test]
+    fn save_as_never_replaces_a_protected_original() {
+        let d = dir("protect");
+        let ed = Editor::new(Document::new_blank());
+        let cases: [(&str, &[u8]); 4] = [
+            ("a.rtf", b"{\\rtf1 hi}"),
+            ("noext", b"{\\rtf1 hi}"),
+            ("r.txt", &[0x61, 0xFF, 0xFE, 0xFD, 0x0A]),
+            ("l.md", b"a <span>b</span>\n"),
+        ];
+        for (name, src) in cases {
+            let p = d.join(name);
+            std::fs::write(&p, src).expect("write");
+            let (_, mut a) = Autosave::open(p.clone()).expect("open");
+            assert!(a.stopped().is_some(), "{name}");
+            let mut targets = vec![p.clone()];
+            // 大文字小文字を区別しないファイルシステムでは同じファイル。
+            let upper = d.join(name.to_uppercase());
+            if upper.exists() {
+                targets.push(upper);
+            }
+            #[cfg(unix)]
+            {
+                let link = d.join(format!("{name}.link.docx"));
+                std::os::unix::fs::symlink(&p, &link).expect("link");
+                targets.push(link);
+            }
+            for t in &targets {
+                assert!(a.save_as(t.clone(), &ed, 1).is_err(), "{t:?}");
+                assert_eq!(std::fs::read(&p).expect("read"), src, "{t:?}");
+            }
+            // 別の名前には保存でき、その後も元へは戻せない。
+            let suggested = d.join(a.suggested_name());
+            assert!(a.refusal(&suggested).is_none(), "{suggested:?}");
+            a.save_as(d.join(format!("{name}.out.docx")), &ed, 1)
+                .expect("other");
+            assert!(a.save_as(p.clone(), &ed, 2).is_err(), "{name}");
+            assert_eq!(std::fs::read(&p).expect("read"), src, "{name}");
+        }
+    }
+
+    #[test]
+    fn save_as_refuses_doc_and_rtf_names() {
+        let d = dir("docname");
+        let ed = Editor::new(Document::new_blank());
+        for name in ["n.doc", "n.RTF"] {
+            let mut a = Autosave::new_document();
+            let p = d.join(name);
+            assert_eq!(
+                a.save_as(p.clone(), &ed, 1),
+                Err(MSG_NO_OVERWRITE.to_string())
+            );
+            assert!(!p.exists(), "{name}");
+        }
     }
 
     #[test]
