@@ -376,7 +376,16 @@ fn layout_pass(
                     }
                 }
                 let runs = faced(doc, st.as_ref(), runs);
-                let label = para_label(&mut fonts, p, st.as_ref(), &runs, size, number, &mut fmt);
+                let label = para_label(
+                    &mut fonts,
+                    doc,
+                    p,
+                    st.as_ref(),
+                    &runs,
+                    size,
+                    number,
+                    &mut fmt,
+                );
                 if fmt.page_break_before {
                     float = None;
                 }
@@ -575,7 +584,7 @@ fn layout_sections(
                             (para_size(doc, st.as_ref()), p.para_format(st.as_ref()));
                         let runs = faced(doc, st.as_ref(), Cow::Borrowed(p.runs.as_slice()));
                         let label =
-                            para_label(fonts, p, st.as_ref(), &runs, size, number, &mut fmt);
+                            para_label(fonts, doc, p, st.as_ref(), &runs, size, number, &mut fmt);
                         let live = p
                             .runs
                             .iter()
@@ -960,6 +969,7 @@ fn para_height(gl: &GlyphLayout) -> f32 {
 /// 記号か番号を配置し、`fmt` の字下げを合わせる。
 fn para_label(
     fonts: &mut Fonts,
+    doc: &Document,
     p: &Paragraph,
     st: Option<&Style>,
     runs: &[Run],
@@ -975,7 +985,7 @@ fn para_label(
     let props = st.map_or_else(|| p.props.clone(), |s| p.props.or(&s.para));
     // 番号の定義の字下げはモデルに無いので、指定が無ければ Word の既定（段ごとに 36pt、ぶら下げ 18pt）。
     if props.left.is_none() && props.first_line.is_none() {
-        let level = p.numbering.as_ref().map_or(0, |n| n.level.min(8));
+        let level = doc.numbering_of(p).map_or(0, |n| n.level.min(8));
         fmt.indent_left = LIST_INDENT_PT * (level + 1) as f32;
         fmt.first_line = -LIST_HANGING_PT;
     }
@@ -999,7 +1009,7 @@ fn cell_para(
     let mut fmt = p.para_format(st.as_ref());
     let size = para_size(doc, st.as_ref());
     let runs = faced(doc, st.as_ref(), runs);
-    let label = para_label(fonts, p, st.as_ref(), &runs, size, number, &mut fmt);
+    let label = para_label(fonts, doc, p, st.as_ref(), &runs, size, number, &mut fmt);
     let mut gl = layout_glyphs(fonts, &runs, size, width, &fmt);
     let chars: Vec<_> = view_chars(p, view)
         .into_iter()
