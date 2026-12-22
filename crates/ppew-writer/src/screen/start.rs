@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use gpui::{Context, Deferred, FontWeight, div, prelude::*, px};
-use ppew_ui::menu::{menu, menu_anchor, menu_row, menu_scroll, menu_sep};
+use ppew_ui::menu::{menu, menu_anchor, menu_scroll, menu_sep};
 use ppew_ui::shell::text;
 use ppew_ui::start::{recent_row, start_screen};
 use ppew_ui::{button, command_palette as palette_ui, icon, theme};
@@ -96,12 +96,24 @@ impl WriterApp {
             let mut recent = menu_scroll("file-recent", 300.);
             for (i, p) in self.recent.iter().enumerate() {
                 let path = p.clone();
-                recent = recent.child(menu_row(("fr", i), file_name(p), "").on_click(cx.listener(
-                    move |v, _, w, cx| {
-                        v.close_menu(w, cx);
-                        v.open_path(path.clone(), cx);
-                    },
-                )));
+                // 長い名前は「…」で切る（`menu_row` は切らない）。
+                let row = button::button(("fr", i))
+                    .flex_none()
+                    .h(px(30.))
+                    .px(px(9.))
+                    .rounded(px(5.))
+                    .hover(|s| s.bg(theme::HOVER))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .line_height(px(28.))
+                            .child(file_name(p)),
+                    );
+                recent = recent.child(row.on_click(cx.listener(move |v, _, w, cx| {
+                    v.close_menu(w, cx);
+                    v.open_path(path.clone(), cx);
+                })));
             }
             if self.recent.is_empty() {
                 recent = recent.child(

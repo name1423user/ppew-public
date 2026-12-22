@@ -77,7 +77,6 @@ impl WriterApp {
     pub(crate) fn ask_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.asking() {
             Some(Ask::Close) => self.close_save_as(window, cx),
-            Some(Ask::Md) => self.confirm_md(window, cx),
             Some(Ask::Notices) => self.dismiss_ask(cx),
             _ => {}
         }
