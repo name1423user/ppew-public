@@ -103,3 +103,42 @@ fn page_field_tracked_insert_with_format_change_stays_wellformed() {
     assert_wellformed_docx(&out);
     assert_eq!(instrs(&load_docx_bytes(out).unwrap().body[0]), ["PAGE"]);
 }
+
+/// WR-M3-13: 脚注の参照を別の段落へ動かして保存すると、元のランの書式ごと移る。
+#[test]
+fn footnote_moves_to_another_paragraph_and_saves() {
+    const NOTE: &str = "<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/><w:i/></w:rPr><w:footnoteReference w:id=\"1\"/></w:r>";
+    let body =
+        format!("<w:p><w:r><w:t>ab</w:t></w:r>{NOTE}</w:p><w:p><w:r><w:t>cd</w:t></w:r></w:p>");
+    let pkg = open_package_bytes(mini_docx(&body, &[], "", ""), &Limits::default()).unwrap();
+    let mut e = Editor::new(load_package(&pkg).unwrap());
+    let before = e.document().body.clone();
+    e.move_note_ref(
+        1,
+        false,
+        Pos {
+            block: 1,
+            offset: 1,
+        },
+    )
+    .unwrap();
+    let out = save_edited(&pkg, &e).unwrap();
+    assert_wellformed_docx(&out);
+    let back = load_docx_bytes(out).unwrap();
+    assert_eq!(
+        (text(&back.body[0]).as_str(), text(&back.body[1]).as_str()),
+        ("ab", "cd")
+    );
+    let at = |b: &Block| {
+        let Block::Paragraph(p) = b else { panic!() };
+        let i = p.runs.iter().position(|r| r.note_ref.is_some());
+        i.map(|i| (i, p.runs[i].italic, p.runs[i].vert_align))
+    };
+    assert_eq!(at(&back.body[0]), None);
+    assert_eq!(
+        at(&back.body[1]),
+        Some((1, true, Some(VertAlign::Superscript)))
+    );
+    assert!(e.undo());
+    assert_eq!(e.document().body, before);
+}

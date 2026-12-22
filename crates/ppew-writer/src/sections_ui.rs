@@ -1,7 +1,7 @@
 //! 右パネルのページ設定・セクション・ヘッダーフッターの画面の決まり（WR-M3-7b、SPEC:101・119）。GPUI なし。
 //! 操作そのものは `ppew_wml` の `sections_edit`（`Editor`）を呼ぶだけ。
 //! shortcut: 本文の位置とセクションを結ぶ欄が文書モデルに無い（WR-M3-7a）ので、編集するセクションは
-//! 右パネルの番号で選ぶ。ヘッダーフッターへの挿入は既定の種類の末尾だけ（先頭別・奇偶別は未対応）。
+//! 右パネルの番号で選ぶ。ヘッダーフッターの文字の入力欄は既定の種類だけ（先頭別・奇偶別はページ番号の挿入だけ）。
 
 use ppew_ui::line_input::LineInput;
 use ppew_wml::edit::{EditError, Editor, Pos};
@@ -82,10 +82,16 @@ pub enum FieldTarget {
     Body,
     Header,
     Footer,
+    /// 先頭ページ用。
+    FirstHeader,
+    FirstFooter,
+    /// 偶数ページ用（文書が奇偶別の設定のときだけ）。
+    EvenHeader,
+    EvenFooter,
 }
 
 /// コマンド検索と右パネルに並べる挿入（名前・先・種類）。
-pub const FIELD_ITEMS: [(&str, FieldTarget, PageField); 6] = [
+pub const FIELD_ITEMS: [(&str, FieldTarget, PageField); 10] = [
     ("ページ番号を挿入", FieldTarget::Body, PageField::Page),
     ("総ページ数を挿入", FieldTarget::Body, PageField::NumPages),
     (
@@ -108,6 +114,26 @@ pub const FIELD_ITEMS: [(&str, FieldTarget, PageField); 6] = [
         FieldTarget::Footer,
         PageField::NumPages,
     ),
+    (
+        "先頭ページのヘッダーにページ番号を挿入",
+        FieldTarget::FirstHeader,
+        PageField::Page,
+    ),
+    (
+        "先頭ページのフッターにページ番号を挿入",
+        FieldTarget::FirstFooter,
+        PageField::Page,
+    ),
+    (
+        "偶数ページのヘッダーにページ番号を挿入",
+        FieldTarget::EvenHeader,
+        PageField::Page,
+    ),
+    (
+        "偶数ページのフッターにページ番号を挿入",
+        FieldTarget::EvenFooter,
+        PageField::Page,
+    ),
 ];
 
 /// 本文なら `caret` の位置へ、ヘッダー・フッターなら `section` の最初の段落の末尾へ入れる。
@@ -118,25 +144,24 @@ pub fn insert_field(
     target: FieldTarget,
     field: PageField,
 ) -> Result<(), EditError> {
-    let header = match target {
+    use HeaderFooterScope::{Default, Even, First};
+    let (header, scope) = match target {
         FieldTarget::Body => return ed.insert_field(caret, field),
-        FieldTarget::Header => true,
-        FieldTarget::Footer => false,
+        FieldTarget::Header => (true, Default),
+        FieldTarget::Footer => (false, Default),
+        FieldTarget::FirstHeader => (true, First),
+        FieldTarget::FirstFooter => (false, First),
+        FieldTarget::EvenHeader => (true, Even),
+        FieldTarget::EvenFooter => (false, Even),
     };
-    let end = hf_blocks(ed.document(), section, header)
+    let end = hf_blocks(ed.document(), section, header, &scope)
         .iter()
         .find_map(|b| match b {
             Block::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.chars().count()).sum()),
             _ => None,
         })
         .unwrap_or(0);
-    ed.insert_header_footer_field(
-        section,
-        hf_kind(header),
-        HeaderFooterScope::Default,
-        end,
-        field,
-    )
+    ed.insert_header_footer_field(section, hf_kind(header), scope, end, field)
 }
 
 /// 画面に出すいまの設定。
@@ -263,13 +288,18 @@ fn hf_kind(h: bool) -> HeaderFooterKind {
     }
 }
 
-/// 既定のヘッダー（フッター）の中身（無ければ空）。
-fn hf_blocks(doc: &Document, section: usize, header: bool) -> &[Block] {
+/// ヘッダー（フッター）の中身（無ければ空）。
+fn hf_blocks<'a>(
+    doc: &'a Document,
+    section: usize,
+    header: bool,
+    scope: &HeaderFooterScope,
+) -> &'a [Block] {
     let kind = hf_kind(header);
     let part = doc.sections.get(section).and_then(|s| {
         s.header_footer_refs
             .iter()
-            .find(|r| r.kind == kind && r.scope == HeaderFooterScope::Default)?
+            .find(|r| r.kind == kind && r.scope == *scope)?
             .part
             .as_ref()
     });
@@ -281,7 +311,7 @@ fn hf_blocks(doc: &Document, section: usize, header: bool) -> &[Block] {
 
 /// いまのヘッダー（フッター）の文字（無ければ空）。
 pub fn hf_text(doc: &Document, section: usize, header: bool) -> String {
-    hf_blocks(doc, section, header)
+    hf_blocks(doc, section, header, &HeaderFooterScope::Default)
         .iter()
         .filter_map(|b| match b {
             Block::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.as_str()).collect()),
@@ -516,7 +546,8 @@ mod sections_ui {
             block: 0,
             offset: 0,
         };
-        for (_, target, field) in FIELD_ITEMS {
+        // 偶数ページ用は奇偶別の文書だけ（下で確かめる）。
+        for (_, target, field) in FIELD_ITEMS.into_iter().take(6) {
             insert_field(&mut e, 0, start, target, field).unwrap();
         }
         let d = e.document();
@@ -531,7 +562,7 @@ mod sections_ui {
         Prompt::open(e.document(), PromptKind::Footer(0))
             .commit(&mut e, "A")
             .unwrap();
-        let fields = hf_blocks(e.document(), 0, false)
+        let fields = hf_blocks(e.document(), 0, false, &HeaderFooterScope::Default)
             .iter()
             .filter_map(|b| match b {
                 Block::Paragraph(p) => Some(p),
@@ -542,5 +573,25 @@ mod sections_ui {
             .count();
         assert_eq!(fields, 2);
         assert!(insert_field(&mut e, 9, start, FieldTarget::Header, PageField::Page).is_err());
+
+        // 先頭ページ用は「先頭ページだけ別」も同じ1歩で入る。
+        insert_field(&mut e, 0, start, FieldTarget::FirstFooter, PageField::Page).unwrap();
+        assert!(e.document().sections[0].title_pg);
+        let first = hf_blocks(e.document(), 0, false, &HeaderFooterScope::First);
+        assert_eq!(first.len(), 1);
+        assert!(e.undo());
+        assert!(!e.document().sections[0].title_pg);
+
+        let even =
+            |e: &mut Editor| insert_field(e, 0, start, FieldTarget::EvenHeader, PageField::Page);
+        assert_eq!(even(&mut e), Err(EditError::NoEvenOdd));
+        let mut doc = e.document().clone();
+        doc.even_odd_headers = true;
+        let mut e = Editor::new(doc);
+        even(&mut e).unwrap();
+        assert_eq!(
+            hf_blocks(e.document(), 0, true, &HeaderFooterScope::Even).len(),
+            1
+        );
     }
 }

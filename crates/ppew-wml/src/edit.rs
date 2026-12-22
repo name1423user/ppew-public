@@ -37,6 +37,7 @@ pub enum EditError {
     NoSuchStyle,
     NoSuchNumbering,
     StyleName,
+    NoEvenOdd,
 }
 
 impl std::fmt::Display for EditError {
@@ -50,6 +51,7 @@ impl std::fmt::Display for EditError {
             EditError::NoSuchStyle => "そのスタイルがありません",
             EditError::NoSuchNumbering => "その番号の定義がありません",
             EditError::StyleName => "スタイルの名前が空か長すぎるか、同じ名前があります",
+            EditError::NoEvenOdd => "この文書は奇数ページと偶数ページを分ける設定ではありません",
         })
     }
 }
