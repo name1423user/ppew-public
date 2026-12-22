@@ -11,6 +11,8 @@ mod comments_ui;
 mod edit_ui;
 mod external_change;
 mod find_replace;
+#[cfg(test)]
+mod flow_tests;
 mod footnotes_ui;
 mod image_ui;
 mod load_guard;
@@ -59,7 +61,7 @@ use command_palette::{Command, Ctx, OpenPalette, PaletteKey};
 use external_change::Choice;
 use notices::Notices;
 use reader_mode::ReaderMode;
-use screen_text::FocusKey;
+use screen_text::{FocusKey, LineCombo};
 
 use outline::{Heading, headings};
 use page_view::PageView;
@@ -773,6 +775,19 @@ impl WriterApp {
             cx.notify();
             return;
         }
+        // 1行の欄に打っている間、編集のキーを本文に効かせない（⌘V は欄に入れる）。
+        if m.secondary(cx) && self.focus.is_focused(window) && self.line_input().is_some() {
+            let combo = screen_text::line_combo(key);
+            if combo != LineCombo::Pass {
+                let text = cx.read_from_clipboard().and_then(|i| i.text());
+                if let (LineCombo::Paste, Some(t), Some(l)) = (combo, text, self.line_input()) {
+                    l.replace(None, &t);
+                    self.line_changed(cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
+        }
         // ボタンの上の Tab は、開いている欄より先に焦点を移す。
         let on_button = !self.focus.is_focused(window);
         if plain && on_button && self.palette.is_none() && self.move_focus(key, shift, window, cx) {
@@ -1003,6 +1018,10 @@ impl WriterApp {
                 cx.notify();
             }
             return;
+        }
+        // 欄を開く操作は、ボタンに焦点があっても打った文字が欄に届くようにする。
+        if matches!(c, Command::Find | Command::Replace | Command::ReaderFind) {
+            window.focus(&self.focus, cx);
         }
         match c {
             Command::New => open_window(cx, true, None),

@@ -103,6 +103,25 @@ pub fn off_body_key(key: &str) -> OffBody {
     }
 }
 
+/// 1行の欄（検索・入力の帯・機能の検索）に打っている間の、⌘ 付きの編集キー。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineCombo {
+    /// クリップボードの文字を欄に入れる。
+    Paste,
+    /// 本文に効かせない（欄には選択が無いので何もしない）。
+    Swallow,
+    /// 保存・検索などはそのまま効く。
+    Pass,
+}
+
+pub fn line_combo(key: &str) -> LineCombo {
+    match key {
+        "v" => LineCombo::Paste,
+        "a" | "b" | "c" | "i" | "u" | "x" | "z" => LineCombo::Swallow,
+        _ => LineCombo::Pass,
+    }
+}
+
 /// Tab・F6 の行き先。本文では Tab は文字（Word と同じ）で、F6 がボタンとの行き来（Sheets と同じ）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FocusKey {
@@ -181,6 +200,17 @@ mod tests {
         assert!(!autosave_allowed(true, true));
         assert!(!autosave_allowed(false, false));
         assert!(autosave_allowed(false, true));
+    }
+
+    #[test]
+    fn editing_keys_in_a_line_box_never_reach_the_body() {
+        assert_eq!(line_combo("v"), LineCombo::Paste);
+        for k in ["a", "b", "c", "i", "u", "x", "z"] {
+            assert_eq!(line_combo(k), LineCombo::Swallow);
+        }
+        for k in ["s", "f", "h", "k", "o", "n", "r"] {
+            assert_eq!(line_combo(k), LineCombo::Pass);
+        }
     }
 
     #[test]
