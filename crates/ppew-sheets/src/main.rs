@@ -15,6 +15,7 @@ mod clipboard;
 mod command_palette;
 mod conditional_format;
 mod csv_open;
+mod explain_ui;
 mod find_replace;
 mod format_panel;
 mod formula_input;
@@ -39,6 +40,7 @@ mod testkit;
 mod theme;
 mod ui_layout;
 mod validation;
+mod whatif_ui;
 #[cfg(test)]
 mod window_tests;
 
@@ -584,6 +586,19 @@ impl SheetsApp {
             if let Some(menu) = &b.list_menu {
                 self.list_scroll.scroll_to_item(menu.sel);
             }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        // 「この数字はどこから」は Esc で閉じる（入力中の Esc は入力の取り消し）。
+        if key == "escape" && b.edit.is_none() && b.whatif_visible() {
+            b.whatif = None;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if key == "escape" && b.edit.is_none() && b.explain_visible() {
+            b.explain = None;
             cx.stop_propagation();
             cx.notify();
             return;
@@ -1174,6 +1189,8 @@ impl SheetsApp {
                 cx,
             ),
             C::CleanData => self.book_op(Book::open_clean, cx),
+            C::Explain => self.book_op(Book::open_explain, cx),
+            C::WhatIf => self.book_op(Book::open_whatif, cx),
             C::AddPivot => {
                 self.panel.reveal(width);
                 self.book_op(
@@ -1279,6 +1296,11 @@ impl SheetsApp {
         // 見えない欄がキーを受けないよう、打ちかけは当てて閉じる。
         if let Phase::Ready(b) = &mut self.phase {
             b.leave_field();
+            // 欄を閉じるのに表だけ暗いままにしない。
+            if self.panel.is_open() {
+                b.explain = None;
+                b.whatif = None;
+            }
         }
         self.panel.toggle(Self::viewport(window).0);
         recent::set_panel_open(self.panel.is_open());
@@ -1453,6 +1475,8 @@ fn chart_outline(b: &Book, l: Layout) -> Option<gpui::Div> {
     Some(
         div()
             .absolute()
+            .top_0()
+            .left_0()
             .size_full()
             .child(
                 at(r)
@@ -2146,7 +2170,11 @@ impl SheetsApp {
         }
         Some(
             div()
+                .debug_selector(|| "chart-layer".into())
+                // 左上を指定しないと、表の後ろ（画面の外）から始まる位置に置かれる。
                 .absolute()
+                .top_0()
+                .left_0()
                 .size_full()
                 .child(
                     canvas(

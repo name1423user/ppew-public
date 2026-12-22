@@ -136,7 +136,8 @@ impl Inspect {
             | Field::FindText
             | Field::FindWith
             | Field::Rule(_)
-            | Field::Chart(_) => None,
+            | Field::Chart(_)
+            | Field::WhatIf(_) => None,
         }
     }
 }
@@ -218,6 +219,8 @@ pub enum Field {
     Rule(RuleField),
     /// 選んだグラフのタイトル・軸のタイトル・データ範囲（当てるのは `Book::set_chart_text`）。
     Chart(crate::chart_edit::ChartField),
+    /// 試し書きの何番目の数か（当てても本は変えない）。
+    WhatIf(u8),
 }
 
 /// 条件付き書式・入力規則の欄の入力欄。
@@ -649,7 +652,8 @@ pub fn field_cmd(field: Field, text: &str) -> Result<Option<FormatCmd>, String> 
         | Field::FindText
         | Field::FindWith
         | Field::Rule(_)
-        | Field::Chart(_) => return Ok(None),
+        | Field::Chart(_)
+        | Field::WhatIf(_) => return Ok(None),
     }))
 }
 
@@ -811,6 +815,7 @@ impl Book {
             }
             Field::Rule(r) => self.set_rule_text(r, text),
             Field::Chart(c) => self.set_chart_text(c, text),
+            Field::WhatIf(i) => self.set_whatif_text(i.into(), &text),
             _ => match field_cmd(f.field, &text) {
                 Ok(None) => true,
                 Ok(Some(cmd)) => self.run_format(&cmd),
@@ -833,6 +838,7 @@ impl Book {
             Field::FindText | Field::FindWith => Some(self.find_text(field)),
             Field::Rule(r) => self.rule_text(r),
             Field::Chart(c) => self.chart_text(c),
+            Field::WhatIf(i) => self.whatif_text(i.into()),
             _ => ins.field_text(field),
         }
     }
@@ -848,6 +854,7 @@ impl Book {
             }
             Field::Rule(r) => self.rule_text(r).is_some(),
             Field::Chart(c) => self.chart_text(c).is_some(),
+            Field::WhatIf(i) => self.whatif_text(i.into()).is_some(),
             _ => true,
         }
     }

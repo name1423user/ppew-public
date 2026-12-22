@@ -65,7 +65,7 @@ impl SheetsApp {
     }
 
     /// 開いていればメニューの箱を返す。中身は `fill` で足す。
-    fn dropdown(
+    pub(super) fn dropdown(
         &self,
         m: Menu,
         width: f32,
@@ -408,6 +408,8 @@ impl SheetsApp {
                         ("条件付き書式…", Command::OpenRules(false)),
                         ("入力規則…", Command::OpenRules(true)),
                         ("データの掃除…", Command::CleanData),
+                        ("この数字はどこから", Command::Explain),
+                        ("試し書き…", Command::WhatIf),
                         ("枠を固定", Command::Freeze),
                         ("固定を解除", Command::Unfreeze),
                     ]

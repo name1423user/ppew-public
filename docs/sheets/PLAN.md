@@ -197,6 +197,11 @@
 - 検証コマンド: `cargo test -p ppew-sml explain`
 - 残り: 画面（UX-07b。明るく残す表示・もとの数へ進む・使っている所の一覧）。
 
+### UX-09: 試し書き
+- 対応: AC-041〜045。`crates/ppew-sml/src/whatif.rs`（本の写しで計算）と `crates/ppew-sheets/src/whatif_ui.rs`（右の欄）。
+- 検証コマンド: `cargo test -p ppew-sml whatif`、`cargo test -p ppew-sheets whatif`
+- 手動確認: つまみを引いた時の追従（大きい表）、欄の見た目、表の色の枠。
+
 ---
 
 ## 対応表
@@ -242,4 +247,5 @@
 | AC-034 | M2-T02 |
 | AC-035 | M3-T09 |
 | AC-036 | UX-08-T01 |
+| AC-041〜045 | UX-09 |
 | 基盤 | M0-T01, M0-T02 |

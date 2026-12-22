@@ -874,6 +874,58 @@ impl Workbook {
         out
     }
 
+    /// `from` に（間接も含めて）依存する数式セル。近い順で `max` 個まで。
+    pub(crate) fn dependents(&self, from: &[(u32, i32, i32)], max: usize) -> Vec<(u32, i32, i32)> {
+        let mut names = Names::new(&self.model);
+        // 数式セルと、その参照。あふれたセルは元の式のセルを参照する。
+        let mut list: Vec<((u32, i32, i32), Vec<Area>)> = Vec::new();
+        for (i, ws) in self.model.workbook.worksheets.iter().enumerate() {
+            let s = i as u32;
+            let mut cache: HashMap<i32, Vec<Ref>> = HashMap::new();
+            for (r, c, cell) in ws.sheet_data.cells() {
+                let areas = if let Some(f) = cell.get_formula() {
+                    let refs = cache.entry(f).or_insert_with(|| {
+                        let mut found = (Vec::new(), false);
+                        if let Some(n) = self.cell_node(s, r, c) {
+                            names.collect(n, 0, &mut found);
+                        }
+                        found.0
+                    });
+                    refs.iter().filter_map(|x| x.at(r, c)).collect()
+                } else if let Cell::SpillCell { a, .. } = &*cell {
+                    vec![Area {
+                        sheet: s,
+                        row1: a.0,
+                        col1: a.1,
+                        row2: a.0,
+                        col2: a.1,
+                    }]
+                } else {
+                    continue;
+                };
+                list.push(((s, r, c), areas));
+            }
+        }
+        let mut seen: HashSet<(u32, i32, i32)> = from.iter().copied().collect();
+        let mut out: Vec<(u32, i32, i32)> = Vec::new();
+        let mut queue: Vec<(u32, i32, i32)> = from.to_vec();
+        let mut next = 0;
+        while let Some(&(s, r, c)) = queue.get(next) {
+            next += 1;
+            for (at, areas) in &list {
+                if out.len() >= max {
+                    return out;
+                }
+                if !seen.contains(at) && areas.iter().any(|a| a.contains(s, r, c)) {
+                    seen.insert(*at);
+                    out.push(*at);
+                    queue.push(*at);
+                }
+            }
+        }
+        out
+    }
+
     // shortcut: 呼ぶたびに全部の数式セルをなめる（数式の参照の一覧は番号ごとに1回作る）。
     // 選ぶたびに重いと分かったら、逆引きの表を持つ
     fn used_by(

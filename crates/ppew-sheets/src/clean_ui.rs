@@ -174,6 +174,7 @@ impl Book {
         self.cond.open = false;
         self.valid.open = false;
         self.chart_sel = None;
+        self.whatif = None;
         let range = scan_range(&self.sel.rect(self.state.sel));
         self.scan_clean(range, None);
     }
@@ -391,10 +392,14 @@ impl SheetsApp {
                     .flex()
                     .gap(px(6.))
                     .child(icon::icon(icon::CHECK, 16., theme::OK))
-                    .child(line(
-                        format!("{n} 件を直しました。元に戻す1回で全部戻ります。"),
-                        theme::OK,
-                    )),
+                    .child(
+                        line(
+                            format!("{n} 件を直しました。元に戻す1回で全部戻ります。"),
+                            theme::OK,
+                        )
+                        .flex_1()
+                        .min_w_0(),
+                    ),
             );
         }
         if let Some(e) = &p.error {
@@ -404,7 +409,7 @@ impl SheetsApp {
                         .flex()
                         .gap(px(6.))
                         .child(icon::icon(icon::ERROR, 16., theme::ERROR))
-                        .child(line(notice::text(e, true), theme::ERROR).flex_1()),
+                        .child(line(notice::text(e, true), theme::ERROR).flex_1().min_w_0()),
                 )
                 .child(self.clean_button(
                     "clean-rescan",

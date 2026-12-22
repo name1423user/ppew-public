@@ -206,6 +206,9 @@ impl Book {
     /// 編集を当てたら必ず通る（`changed` を呼ばない枠の固定・シートの操作もここは通る）。
     pub(crate) fn note_applied(&mut self, a: &Applied) {
         self.edits += 1;
+        if a.sheets || a.structure.is_some() {
+            self.forget_whatif();
+        }
         let Some(m) = &self.clip.mark else {
             return;
         };
