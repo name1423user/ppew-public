@@ -588,6 +588,41 @@ pub fn chart_value_op(
     }))
 }
 
+/// グラフの凡例・目盛線を切り替える操作（グラフが読めないときは `None`）。
+pub fn chart_options_op(
+    pres: &Presentation,
+    addr: &ShapeAddr,
+    legend: bool,
+    gridlines: bool,
+) -> Option<Op> {
+    let c = chart_of(pres, addr).ok()?;
+    ((c.show_legend, !c.hide_gridlines) != (legend, gridlines)).then(|| Op::SetChartOptions {
+        shape: addr.clone(),
+        show_legend: legend,
+        hide_gridlines: !gridlines,
+    })
+}
+
+/// 今のスライドの画面切り替えを全スライドに使う操作（1回の元に戻すになるようまとめて適用する）。
+/// 読めない種類は保存で書けないので断る。
+pub fn transition_all_ops(pres: &Presentation, slide: usize) -> Result<Vec<Op>, &'static str> {
+    let now = pres
+        .slides
+        .get(slide)
+        .ok_or("スライドが見つかりません")?
+        .transition
+        .clone();
+    if matches!(
+        now.as_ref().map(|t| &t.kind),
+        Some(TransitionKind::Other(_))
+    ) {
+        return Err("この画面切り替えはほかのスライドに使えません");
+    }
+    Ok((0..pres.slides.len())
+        .filter_map(|i| set_transition(pres, i, now.clone()))
+        .collect())
+}
+
 /// スライドの背景を単色 `c`（`None` は背景なし）にする操作。今と同じなら `None`。
 pub fn background_op(pres: &Presentation, slide: usize, c: Option<Color>) -> Option<Op> {
     let fill = c.map(Fill::Solid);

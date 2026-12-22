@@ -203,6 +203,7 @@ impl Effect {
             | Op::ReplaceShape { shape, .. }
             | Op::DeleteShape { shape }
             | Op::ReplaceTable { shape, .. }
+            | Op::SetChartOptions { shape, .. }
             | Op::SetChartValue { shape, .. }
             | Op::SetChartXValue { shape, .. } => Effect::Dirty(shape.slide),
             Op::InsertShape { at, .. } => Effect::Dirty(at.slide),

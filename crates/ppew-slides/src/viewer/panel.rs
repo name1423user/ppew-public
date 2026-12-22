@@ -140,6 +140,38 @@ impl Viewer {
         self.edit(ops, cx);
     }
 
+    /// 凡例・目盛線の切り替え（右パネル）。
+    pub(super) fn set_chart_options(
+        &mut self,
+        index: usize,
+        legend: bool,
+        gridlines: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let addr = ShapeAddr::top(doc.current, index);
+        let ops = ins::chart_options_op(&doc.presentation, &addr, legend, gridlines)
+            .into_iter()
+            .collect();
+        self.edit(ops, cx);
+    }
+
+    /// 今のスライドの画面切り替えをすべてのスライドに使う。
+    pub(super) fn transition_to_all(&mut self, cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        match ins::transition_all_ops(&doc.presentation, doc.current) {
+            Ok(ops) => {
+                self.edit(ops, cx);
+                self.notify("画面切り替えをすべてのスライドに使いました", false, cx);
+            }
+            Err(why) => self.notify(why, true, cx),
+        }
+    }
+
     /// 塗り（右パネル・コマンド検索）。
     pub(super) fn set_fill(&mut self, color: Option<usize>, cx: &mut Context<Self>) {
         self.geometry_edit(color, ins::fill_op, cx);
