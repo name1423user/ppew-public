@@ -235,3 +235,27 @@ fn zoom_scales_chart_moves() {
     let after = rect(&w);
     assert_eq!((after.x - before.x, after.y - before.y), (128.0, 40.0));
 }
+
+/// CSV の読み込みの画面で区切りを選んで開くと、その区切りで分かれ、保存もその区切りのまま。
+#[test]
+fn a_chosen_csv_delimiter_splits_and_is_kept_on_save() {
+    // EUC-JP の「東京;1,5」（UTF-8 でも Shift_JIS でも読めないので、読み込みの画面が出る）。
+    let body = b"\xc5\xec\xb5\xfe;1,5\r\n";
+    let path = std::env::temp_dir().join(format!("ppew-delim-{}.csv", std::process::id()));
+    std::fs::write(&path, body).unwrap();
+    let file = path.clone();
+    let mut w = Win::open(1280.0, 800.0, move |window, cx| {
+        SheetsApp::new(Some(file.clone().into()), window, cx)
+    });
+    w.settle();
+    w.press("csv-delim-semicolon");
+    w.press("csv-open");
+    w.settle();
+    let cells = book(&w, |b| (b.src().value(0, 0), b.src().value(0, 1)));
+    assert_eq!(cells, ("東京".to_string(), "1,5".to_string()));
+    let saved = book(&w, |b| {
+        crate::csv_open::save_bytes(b.doc.as_ref().unwrap()).unwrap()
+    });
+    assert_eq!(saved, body);
+    let _ = std::fs::remove_file(path);
+}

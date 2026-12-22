@@ -1992,7 +1992,7 @@ impl SheetsApp {
             ))
     }
 
-    /// CSV の文字コードを選ぶ欄（文字コードの一覧・「読めない文字を置き換える」・開く・やめる）。
+    /// CSV の読み込みの画面（文字コード・区切り・「読めない文字を置き換える」・開く・やめる）。
     // mutants: untested — GPUI の要素とクリックの配線（選んだ設定・文言・開き直しの決まりは csv_open の csv_open_pick_encoding_and_reopen でテスト済み）
     /// `home` は画面の入れ物に焦点がある（↑↓ で選び Enter で開くので、一覧に枠を出す）。
     fn encoding_picker(
@@ -2031,6 +2031,17 @@ impl SheetsApp {
                     })),
             );
         }
+        let delimiters = csv_open::DELIMITERS.map(|(d, id, label)| {
+            let mark = if p.delimiter == d { "●" } else { "○" };
+            ppew_ui::button::normal(id, format!("{mark} {label}"), theme::SHEETS).on_click(
+                cx.listener(move |v, _, _, cx| {
+                    if let Phase::Encoding(p) = &mut v.phase {
+                        p.delimiter = d;
+                        cx.notify();
+                    }
+                }),
+            )
+        });
         let (path, opts) = (p.path.clone(), p.options());
         let again = p.clone();
         let replace = ppew_ui::button::normal(
@@ -2061,6 +2072,8 @@ impl SheetsApp {
             .child(shell::text(name, 16., theme::TEXT).font_weight(gpui::FontWeight::BOLD))
             .child(div().text_size(px(12.)).child(p.message()))
             .child(list)
+            .child(div().text_size(px(12.)).child("区切り文字"))
+            .child(div().flex().gap_2().children(delimiters))
             .child(div().flex().child(replace))
             .child(div().flex().gap_2().child(open).child(cancel))
     }
