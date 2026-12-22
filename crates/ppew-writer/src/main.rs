@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod autosave;
+mod caret_ui;
 mod close_ui;
 mod command_palette;
 mod comments_ui;
@@ -34,18 +35,21 @@ mod text_input;
 mod toc_ui;
 mod ui_layout;
 
+use std::cell::RefCell;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, ExternalPaths,
-    FocusHandle, KeyDownEvent, PathPromptOptions, Pixels, ScrollHandle, TitlebarOptions,
-    UTF16Selection, Window, WindowBounds, WindowOptions, canvas, div, prelude::*, px, rgb, size,
+    FocusHandle, KeyDownEvent, MouseButton, PathPromptOptions, Pixels, ScrollHandle,
+    TitlebarOptions, UTF16Selection, Window, WindowBounds, WindowOptions, canvas, div, fill, point,
+    prelude::*, px, rgb, rgba, size,
 };
-use ppew_core::layout::FontSystem;
-use ppew_ui::canvas::paint::{FontRegistry, PreparedSlide, paint_slide};
+use ppew_core::layout::{FontSystem, TextRect};
+use ppew_ui::canvas::paint::{FontRegistry, PreparedSlide, paint_layer};
 use ppew_ui::{button, notice, panel, theme};
 
 use autosave::Autosave;
@@ -55,7 +59,7 @@ use notices::Notices;
 use reader_mode::ReaderMode;
 
 use outline::{Heading, headings};
-use page_view::{PAGE_GAP, PageView};
+use page_view::{PAGE_GAP, PX_PER_PT, PageView};
 use styles_ui::ListKind;
 use text_input::{Key, TextInput};
 
@@ -63,6 +67,9 @@ use text_input::{Key, TextInput};
 const BACKGROUND_HEX: u32 = 0x1e1f22;
 const TEXT_HEX: u32 = 0xdfe1e5;
 const DEFAULT_SIZE: (f32, f32) = (1280., 800.);
+/// 本文の選択の色（白い紙の上で文字が読める濃さ）とキャレットの幅（px）。
+const SELECTION_RGBA: u32 = 0x285bbd55;
+const CARET_W: f32 = 1.5;
 
 /// 開いている文書。ページの描画準備は1ページ目から、1フレームに1ページずつ（入力を止めない）。
 struct Open {
@@ -149,6 +156,9 @@ struct WriterApp {
     need_focus: bool,
     /// 保存していない変更を捨てて開くかを聞いている先。
     pending_open: Option<PathBuf>,
+    /// 描いたページの画面上の位置（クリックの位置決め）と、ドラッグで選択中か。
+    page_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    dragging: bool,
     /// 閲覧モード（WR-M3-10）。
     reader: ReaderMode,
     /// コマンド検索（⌘K）。開いている間だけ。
@@ -209,6 +219,8 @@ impl WriterApp {
             loading: false,
             load_seq: 0,
             pending_open: None,
+            page_bounds: Rc::default(),
+            dragging: false,
             reader: ReaderMode::default(),
             palette: None,
             find: None,
@@ -727,7 +739,7 @@ impl WriterApp {
         if plain && self.find_key(key, shift, cx) {
             return true;
         }
-        if self.prompt.is_some() || self.find.is_some() {
+        if self.prompt.is_some() || self.find.as_ref().is_some_and(|b| b.active) {
             return false;
         }
         if self.reader.on && self.reader.find_active && plain {
@@ -779,7 +791,7 @@ impl WriterApp {
         if let Some(p) = self.prompt.as_mut() {
             return Some(&mut p.input);
         }
-        if let Some(b) = self.find.as_mut() {
+        if let Some(b) = self.find.as_mut().filter(|b| b.active) {
             return Some(b.input_mut());
         }
         (self.reader.on && self.reader.find_active).then_some(&mut self.reader.find)
@@ -790,7 +802,7 @@ impl WriterApp {
         if let Some(p) = self.palette.as_mut() {
             p.refresh();
         } else if self.prompt.is_some() {
-        } else if self.find.is_some() {
+        } else if self.find.as_ref().is_some_and(|b| b.active) {
             if self
                 .find
                 .as_ref()
@@ -972,7 +984,7 @@ impl WriterApp {
         col
     }
 
-    fn pages(&self) -> impl IntoElement {
+    fn pages(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(o) = self.open.as_ref() else {
             return div().id("pages");
         };
@@ -989,22 +1001,57 @@ impl WriterApp {
             .items_center()
             .gap(px(PAGE_GAP))
             .py(px(PAGE_GAP))
-            .bg(theme::PANEL);
+            .bg(theme::PANEL)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::body_mouse_down))
+            .on_mouse_move(cx.listener(Self::body_mouse_move))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|v, _, _, _| v.dragging = false),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|v, _, _, _| v.dragging = false),
+            );
+        let marks = if self.reader.on { vec![] } else { o.marks() };
+        let scale = PX_PER_PT * self.reader.scale();
+        self.page_bounds
+            .borrow_mut()
+            .resize(o.prepared.len(), Bounds::default());
         let mut pages: Vec<gpui::Div> = vec![];
-        for slot in &o.prepared {
+        for (i, slot) in o.prepared.iter().enumerate() {
+            let slot = slot.clone();
+            let mark = marks.get(i).cloned().unwrap_or_default();
+            let bounds = self.page_bounds.clone();
             let page = div().w(px(w)).h(px(h)).flex_none().bg(rgb(0xffffff));
-            pages.push(match slot.clone() {
-                Some(p) => page.child(
+            pages.push(
+                page.child(
                     canvas(
                         |_, _, _| (),
                         move |b: Bounds<gpui::Pixels>, (), window, cx| {
-                            paint_slide(&p, b, 0.0, window, cx)
+                            if let Some(slot) = bounds.borrow_mut().get_mut(i) {
+                                *slot = b;
+                            }
+                            let quad = |r: TextRect, min_w: f32| {
+                                Bounds::new(
+                                    b.origin + point(px(r.x * scale), px(r.y * scale)),
+                                    size(px((r.width * scale).max(min_w)), px(r.height * scale)),
+                                )
+                            };
+                            // 選択は文字の下、キャレットは上に描く。
+                            for r in &mark.selection {
+                                window.paint_quad(fill(quad(*r, 0.0), rgba(SELECTION_RGBA)));
+                            }
+                            if let Some(p) = &slot {
+                                paint_layer(p, b, 0.0, false, window, cx);
+                            }
+                            if let Some(r) = mark.caret {
+                                window.paint_quad(fill(quad(r, CARET_W), rgb(0x000000)));
+                            }
                         },
                     )
                     .size_full(),
                 ),
-                None => page,
-            });
+            );
         }
         // 見開きは2ページずつ横に並べる（行ごとに1つの子）。
         let n = self.reader.columns();
@@ -1557,7 +1604,7 @@ impl WriterApp {
             body = body.child(self.outline_pane(cx));
         }
         body = body
-            .child(self.pages())
+            .child(self.pages(cx))
             .child(div().w(px(ui_layout::BALLOON_W)).flex_none())
             .children(self.has_margin().then(|| self.margin_pane(cx)));
         if panes.right {
@@ -1788,7 +1835,7 @@ impl EntityInputHandler for WriterApp {
         if let Some(p) = &self.prompt {
             return p.input.marked_utf16();
         }
-        if let Some(b) = &self.find {
+        if let Some(b) = self.find.as_ref().filter(|b| b.active) {
             return b.input().marked_utf16();
         }
         if self.reader.on && self.reader.find_active {
