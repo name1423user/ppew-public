@@ -105,6 +105,10 @@ pub(crate) fn add_default_defs(doc: &mut Document) {
         .chain([("Code".into(), "Code".into())])
         .map(|(id, name): (String, String)| Style {
             bold: id.starts_with('H').then_some(true),
+            face: Face {
+                latin: (id == "Code").then(|| "Menlo".into()),
+                ..Default::default()
+            },
             is_paragraph: true,
             id,
             name,

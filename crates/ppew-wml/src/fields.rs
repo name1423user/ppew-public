@@ -1,5 +1,7 @@
 //! フィールドの計算（WR-M2-8a）。ページ番号・総ページ数・日付だけ計算し、
 //! それ以外は保存されている値（`cached`）をそのまま返す。
+use std::ops::Range;
+
 use crate::edit::{EditError, Editor, Pos, Step, char_len, split_runs};
 use crate::model::*;
 use crate::revisions::marks_after_insert;
@@ -13,6 +15,7 @@ fn put_field(p: &mut Paragraph, offset: usize, field: PageField) {
     let run = Run {
         text: "1".into(),
         new_field: Some(field),
+        field: None,
         note_ref: None,
         new_image: None,
         md_link: None,
@@ -54,6 +57,7 @@ impl Editor {
                 kind,
                 scope,
                 blocks: vec![],
+                wrapped: vec![],
                 source: Source { part, index: 0 },
             });
             hfs.len() - 1
@@ -101,6 +105,75 @@ pub fn eval(f: &Field, cx: &FieldCtx) -> String {
         }
         _ => f.cached.clone(),
     }
+}
+
+/// 差し替えた（元の文字の範囲, 新しい値）。
+pub(crate) type Subs = Vec<(Range<usize>, String)>;
+
+/// 画面と PDF に出す値に差し替えたランと、差し替えの一覧。
+/// `value` は（命令, 保存されている値）から新しい値を返す。差し替えが無ければ `None`。
+pub(crate) fn substitute(
+    runs: &[Run],
+    value: impl Fn(&Field) -> Option<String>,
+) -> Option<(Vec<Run>, Subs)> {
+    let (mut out, mut subs) = (runs.to_vec(), vec![]);
+    let (mut i, mut at) = (0, 0);
+    while let Some(r) = runs.get(i) {
+        let id = r.field.as_ref().map(|f| f.id);
+        let end = match id {
+            Some(id) => runs
+                .iter()
+                .skip(i)
+                .position(|r| r.field.as_ref().map(|f| f.id) != Some(id))
+                .map_or(runs.len(), |n| i + n),
+            None => i + 1,
+        };
+        let group = runs.get(i..end).unwrap_or_default();
+        let text: String = group.iter().map(|r| r.text.as_str()).collect();
+        let len = text.chars().count();
+        let field = match (&r.field, r.new_field) {
+            (Some(f), _) if f.cached == text => Some(Field {
+                instr: f.instr.clone(),
+                cached: text,
+            }),
+            (None, Some(f)) => Some(Field {
+                instr: f.instr().into(),
+                cached: text,
+            }),
+            _ => None,
+        };
+        if let Some(v) = field.as_ref().and_then(&value).filter(|_| len > 0) {
+            for (k, r) in out.iter_mut().enumerate().take(end).skip(i) {
+                r.text = if k == i { v.clone() } else { String::new() };
+            }
+            subs.push((at..at + len, v));
+        }
+        at += len;
+        i = end;
+    }
+    (!subs.is_empty()).then_some((out, subs))
+}
+
+/// このページで `f` が出す値。`page` が無ければ日付だけ。`page` は（番号, 総ページ数, 番号の形式）。
+pub(crate) fn value_at(f: &Field, page: Option<(u32, u32, Option<&str>)>) -> Option<String> {
+    let name = f.instr.split_whitespace().next()?.to_ascii_uppercase();
+    let (number, num_pages, fmt) = match name.as_str() {
+        "DATE" => (0, 0, None),
+        "PAGE" | "NUMPAGES" => page?,
+        _ => return None,
+    };
+    if let (true, Some(fmt)) = (name == "PAGE", fmt) {
+        return Some(crate::numbering::format(fmt, number));
+    }
+    use chrono::Datelike;
+    let now = chrono::Local::now();
+    let today = (now.year(), now.month(), now.day());
+    let cx = FieldCtx {
+        page: number,
+        num_pages,
+        today,
+    };
+    Some(eval(f, &cx))
 }
 
 /// `yyyy` `yy` `MM` `M` `dd` `d` だけ置き換える。ほかの文字はそのまま。

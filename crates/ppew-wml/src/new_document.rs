@@ -50,6 +50,10 @@ impl Document {
                 ..Default::default()
             }],
             default_size: Some(21),
+            default_face: Face {
+                latin: Some("游明朝".into()),
+                east_asia: Some("游明朝".into()),
+            },
             main_part: "/word/document.xml".into(),
             fonts: [BODY_FONT.to_string()].into(),
             ..Default::default()

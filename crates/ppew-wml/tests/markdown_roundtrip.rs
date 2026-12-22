@@ -75,6 +75,7 @@ fn markdown_roundtrip_losses_list() {
         kind: HeaderFooterKind::Header,
         scope: HeaderFooterScope::Default,
         blocks: vec![],
+        wrapped: vec![],
         source: Source::default(),
     });
     if let Block::Paragraph(p) = &mut d.body[1] {

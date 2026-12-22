@@ -8,7 +8,7 @@ mod xml;
 pub use document::{XmlLimits, parse_document_xml};
 
 use crate::model::*;
-use document::{Collect, parse_blocks, parse_document_marks};
+use document::{Collect, parse_blocks, parse_document_marks, sdt_paragraphs};
 use ppew_core::package::{Limits, OpenError, Package, open_package, open_package_bytes};
 use std::collections::{HashMap, HashSet};
 use xml::{Budget, parse_tree};
@@ -147,8 +147,16 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
     doc.external_rels = external;
     if let Some(r) = by_type("/styles") {
         let xml = pkg.read_xml_part(&r.part)?;
-        (doc.default_size, doc.styles) =
+        (doc.default_size, doc.default_face, doc.styles) =
             styles::parse_styles_xml(&xml, &r.part, budget, &mut doc.fonts)?;
+    }
+    if let Some(r) = by_type("/theme") {
+        // テーマが読めなくても文書は開く（代わりのフォントで出る）。
+        if let Ok(xml) = pkg.read_xml_part(&r.part)
+            && let Ok(fonts) = styles::parse_theme_fonts(&xml, budget)
+        {
+            doc.theme_fonts = fonts;
+        }
     }
     if let Some(r) = by_type("/numbering") {
         doc.numbering = styles::parse_numbering_xml(&pkg.read_xml_part(&r.part)?, budget)?;
@@ -192,14 +200,12 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
                 continue;
             }
             let root = parse_tree(&pkg.read_xml_part(part)?, budget)?;
+            let children = root.as_ref().map_or(&[][..], |n| &n.children);
             doc.headers_footers.push(HeaderFooter {
                 kind: hf.kind.clone(),
                 scope: hf.scope.clone(),
-                blocks: parse_blocks(
-                    root.as_ref().map_or(&[][..], |n| &n.children),
-                    part,
-                    &mut Collect::default(),
-                ),
+                blocks: parse_blocks(children, part, &mut Collect::default()),
+                wrapped: sdt_paragraphs(children, part, &mut Collect::default()),
                 source: Source {
                     part: part.into(),
                     index: 0,

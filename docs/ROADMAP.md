@@ -285,11 +285,11 @@ UI-3・4・5 は別の crate なので、UI-1 の後は並べてよい。
 
 ##### 再採点（2026-12-22）で足した穴埋め
 ⇉ 並列の注意: 14b・15・16b・18・19・20 はどれも `crates/ppew-wml/src/page_display/mod.rs` を触るので同時に1人だけ。14a・17 は `docx/document.rs`（混むファイル）を触るので順に。並行できるのは engine の 14a→17 と render の 15。#303・#306 のマージ後に始める。
-- [ ] **WR-M2-15**（AC-011・016）ヘッダー・フッターと本文の `PAGE`・`NUMPAGES`・日付を `fields::eval` でページごとに計算して描く（いまは保存値。挿入直後は常に 1）。触る: `crates/ppew-wml/src/page_display/mod.rs`（`header_footer_items`・`layout_body_view`）、`src/fields.rs`、`tests/page_display.rs`｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test page_display`
-- [ ] **WR-M2-14a**（AC-003・011）段落がどのセクションかを資料モデルに持つ（共有の型なので先に小さな PR）。触る: `crates/ppew-wml/src/model/mod.rs`、`src/docx/document.rs`（`sectPr`）、`src/docx/mod.rs`、節を足す操作の `src/sections_edit.rs`｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test sections`
-- [ ] **WR-M2-14b**（AC-003・011）セクションごとの用紙・余白・向き・段組み・ヘッダーフッターで配置して描く（`paginate_body` はいま1区画）。触る: `page_display/mod.rs`、`pagination/sections.rs`・`caret.rs`、ページの大きさが混ざる分の `crates/ppew-writer/src/page_view.rs`（今回に限り許可）｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test page_display`・`--test pagination`
-- [ ] **WR-M2-16a**（AC-007・025・032）フォント名を字形に反映する方針を決めて D-xxx に（端末のフォントを parley/fontique で引く・無ければ明朝/ゴシック/等幅の代わり・CI の snapshot を決定的に保つ方法）｜担当 lead（判定の前に advisor）
-- [ ] **WR-M2-16b**（AC-007・018・025）16a の方針で実装（`Code` は等幅）。触る: `pagination/lines.rs`、`page_display/mod.rs`（`fonts`・`FontId`）、`crates/ppew-core/src/layout/fonts.rs`、`tests/pagination/`｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test pagination`、`cargo test -p ppew-core fonts`
+- [x] **WR-M2-15**（AC-011・016）ヘッダー・フッターと本文の `PAGE`・`NUMPAGES`・日付を `fields::eval` でページごとに計算して描く（いまは保存値。挿入直後は常に 1）。触る: `crates/ppew-wml/src/page_display/mod.rs`（`header_footer_items`・`layout_body_view`）、`src/fields.rs`、`tests/page_display.rs`｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test page_display`
+- [x] **WR-M2-14a**（AC-003・011）段落がどのセクションかを資料モデルに持つ（共有の型なので先に小さな PR）。触る: `crates/ppew-wml/src/model/mod.rs`、`src/docx/document.rs`（`sectPr`）、`src/docx/mod.rs`、節を足す操作の `src/sections_edit.rs`｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test sections`
+- [x] **WR-M2-14b**（AC-003・011）セクションごとの用紙・余白・向き・段組み・ヘッダーフッターで配置して描く（`paginate_body` はいま1区画）。触る: `page_display/mod.rs`、`pagination/sections.rs`・`caret.rs`、ページの大きさが混ざる分の `crates/ppew-writer/src/page_view.rs`（今回に限り許可）｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test page_display`・`--test pagination`
+- [x] **WR-M2-16a**（AC-007・025・032）フォント名を字形に反映する方針を決めて D-xxx に（端末のフォントを parley/fontique で引く・無ければ明朝/ゴシック/等幅の代わり・CI の snapshot を決定的に保つ方法）｜担当 lead（判定の前に advisor）
+- [x] **WR-M2-16b**（AC-007・018・025）16a の方針で実装（`Code` は等幅）。触る: `pagination/lines.rs`、`page_display/mod.rs`（`fonts`・`FontId`）、`crates/ppew-core/src/layout/fonts.rs`、`tests/pagination/`｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test pagination`、`cargo test -p ppew-core fonts`
 - [ ] **WR-M2-17**（AC-009）読み込んだ表の列幅（`gridCol`）・結合（`gridSpan`・`vMerge`）・塗り・罫線を `TableLayout` に入れる（描画は対応済み。触っていない表は元の XML のまま保存）。触る: `src/docx/document.rs`、`src/table_edit.rs`、`src/save/body.rs`（書き直しが二重にならないか）、`tests/table_edit.rs`｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test table_edit`・`--test roundtrip`
 - [ ] **WR-M2-18**（AC-008・010）表の中・ヘッダーフッターの番号の記号と画像を描く。触る: `page_display/mod.rs`、`tests/page_display.rs`｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test page_display`
 - [ ] **WR-M2-19**（AC-003・010）四角・外周の回り込み（行幅を狭める）。触る: `pagination/pages.rs`・`lines.rs`、`page_display/mod.rs`｜担当 render-engineer（大きければ分ける）｜検証 `cargo test -p ppew-wml --test pagination`
@@ -589,7 +589,7 @@ UI-3・4・5 は別の crate なので、UI-1 の後は並べてよい。
 ### 使い勝手の追加（docs/UX-IDEAS.md、D-155）
 **画面は上の UI-6 で先に作る。ここは中身。着手の条件: UI-6 と Writer の MVP の後（WR-M5 の判定まで。⏸ は除く）。** 1案ずつ、着手時に a/b/c に分け、そのアプリの SPEC に AC を、PLAN にタスクを足してから作る。中身ができた案から普段の画面に出す。順番は仮決め: おすすめ3つ → 小 → 中 → 大。
 
-- [ ] **UX-07** この数字はどこから（Sheets）｜担当 sheets-engine → sheets-ui
+- [x] **UX-07** この数字はどこから（Sheets）｜担当 sheets-engine → sheets-ui
 - [ ] **UX-02** 出す前の点検（4アプリ。Writer から）｜担当 各 engine → 各 ui
 - [ ] **UX-01** 前の版をのぞく（4アプリ）｜担当 ui（ppew-ui の共通部品）→ 各 ui
 - [ ] **UX-06** 練習の記録（Slides）｜担当 ui
@@ -597,8 +597,8 @@ UI-3・4・5 は別の crate なので、UI-1 の後は並べてよい。
 - [ ] **UX-14** 注釈のまとめ（PDF）｜担当 pdf-engine → pdf-ui（.docx を作る方法を先にリードが決める）
 - [ ] **UX-04** なんでも打てる検索（4アプリ）｜担当 ui（ppew-ui）→ 各 ui
 - [ ] **UX-05** ばらつきをそろえる（Slides）｜担当 render → ui
-- [ ] **UX-08** データの掃除（Sheets）｜担当 sheets-engine → sheets-ui
-- [ ] **UX-09** 試し書き（Sheets）｜担当 sheets-engine → sheets-ui
+- [x] **UX-08** データの掃除（Sheets）｜担当 sheets-engine → sheets-ui
+- [x] **UX-09** 試し書き（Sheets）｜担当 sheets-engine → sheets-ui
 - [ ] **UX-10** 空欄を順に埋める（Writer・PDF）｜担当 writer-engine・pdf-engine → 各 ui（覚える内容の守り方を security に確認）
 - [ ] **UX-13** その場でのぞく（PDF）｜担当 pdf-engine → pdf-ui
 - [ ] **UX-12** 資料を横に置いて書く（Writer）｜担当 リード（crate の依存を決める）→ writer-ui
