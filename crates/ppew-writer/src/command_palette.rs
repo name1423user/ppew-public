@@ -86,6 +86,8 @@ pub enum Command {
     StyleDef(usize),
     /// 数値の欄を開く（`VALUE_ITEMS` の番号）。
     Value(usize),
+    /// 画像の大きさを数値で入れるとき、縦横の比を保つかの切り替え。
+    KeepRatio,
 }
 
 /// 数値で入れる欄（名前・言い換え）。番号は `edit_ui` の `value_field` と同じ並び。
@@ -353,6 +355,12 @@ pub fn entries() -> Vec<Entry> {
             .enumerate()
             .map(|(i, (n, _))| e(C::StyleDef(i), n, "style スタイル 更新 見出し", "")),
     );
+    v.push(e(
+        C::KeepRatio,
+        "画像の縦横の比を保つを切り替え",
+        "image 画像 比率 アスペクト",
+        "",
+    ));
     v.extend(
         VALUE_ITEMS
             .iter()

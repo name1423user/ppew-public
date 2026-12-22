@@ -683,3 +683,30 @@ fn numbers_typed_in_the_side_panel_reach_the_document() {
     let size = a.input(|t| t.editor().document().sections[0].page_size);
     assert_eq!(size, Some((5669, 11339)));
 }
+
+#[test]
+fn image_size_typed_in_the_object_bar_keeps_or_breaks_the_ratio() {
+    let mut a = App::new("ratio", "あいう");
+    a.update(|v, _, cx| {
+        v.act(cx, |t| {
+            let at = t.head();
+            t.edit_body(|e, _, _| e.insert_image(at, "png", vec![0], 720_000, 360_000));
+        });
+    });
+    let size = |a: &App| {
+        let runs = a.para(0).runs;
+        let i = runs.iter().find_map(|r| r.new_image.clone()).unwrap();
+        (i.cx, i.cy)
+    };
+    let width = |a: &mut App, cm: &str| {
+        a.press("num-7");
+        a.keys("backspace backspace backspace backspace");
+        a.typ(cm);
+        a.keys("enter");
+    };
+    width(&mut a, "4");
+    assert_eq!(size(&a), (1_440_000, 720_000));
+    a.press("im-ratio");
+    width(&mut a, "1");
+    assert_eq!(size(&a), (360_000, 720_000));
+}

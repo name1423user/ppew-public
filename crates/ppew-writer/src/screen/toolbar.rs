@@ -548,13 +548,19 @@ impl WriterApp {
             let wrap = info.as_ref().map(|i| i.2.clone());
             if let Some((w, h, _)) = info {
                 let cm = |e: u64| e as f64 / 360_000.0;
+                for (i, shown) in [(7, ("幅", w)), (8, ("高さ", h))] {
+                    let label = format!("{} {:.1} cm", shown.0, cm(shown.1));
+                    bar = bar.child(self.value_drop(i, label, cx).flex_none().w(px(104.)));
+                }
                 bar = bar.child(
-                    text(
-                        format!("{:.1} × {:.1} cm", cm(w), cm(h)),
-                        12.,
-                        theme::TEXT_MUTED,
+                    shell::tool(
+                        "im-ratio",
+                        icon::LOCK,
+                        "縦横の比を保つ",
+                        self.keep_ratio,
+                        APP,
                     )
-                    .mr(px(6.)),
+                    .on_click(self.runner(Command::KeepRatio, cx)),
                 );
             }
             for (i, glyph, name) in [(0usize, icon::PLUS, "拡大"), (1, icon::MINUS, "縮小")] {

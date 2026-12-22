@@ -1127,6 +1127,7 @@ impl WriterApp {
             Command::Page(i) => self.run_page(i, cx),
             Command::Field(i) => self.run_field(i, cx),
             Command::StyleDef(i) => self.redefine_style(i, cx),
+            Command::KeepRatio => self.keep_ratio = !self.keep_ratio,
             Command::Value(i) => {
                 if let Some(f) = self.value_field(i) {
                     self.open_value(f, cx);
