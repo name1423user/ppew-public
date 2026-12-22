@@ -541,6 +541,24 @@
 
 （細かくした元: docs/pdf/STEPS.md。旧 ID との対応・食い違い 16 件の既定もそこ。D-096）
 
+### 使い勝手の追加（docs/UX-IDEAS.md、D-155）
+**着手の条件: Writer の MVP の後（WR-M5 の判定まで。⏸ は除く）。それまでは取らない。** 1案ずつ、着手時に a/b/c に分け、そのアプリの SPEC に AC を、PLAN にタスクを足してから作る。Writer の画面が要るもの（★）は WR-M3-14 の後（まだ ⏸ なら、Writer の分だけ後に回してほかのアプリから作る）。順番は仮決め: おすすめ3つ → 小 → 中 → 大。
+
+- [ ] **UX-07** この数字はどこから（Sheets）｜担当 sheets-engine → sheets-ui
+- [ ] **UX-02** 出す前の点検（4アプリ ★。Writer から）｜担当 各 engine → 各 ui
+- [ ] **UX-01** 前の版をのぞく（4アプリ ★）｜担当 ui（ppew-ui の共通部品）→ 各 ui
+- [ ] **UX-06** 練習の記録（Slides）｜担当 ui
+- [ ] **UX-11** 見出しを整える（Writer ★）｜担当 writer-engine → writer-ui
+- [ ] **UX-14** 注釈のまとめ（PDF）｜担当 pdf-engine → pdf-ui（.docx を作る方法を先にリードが決める）
+- [ ] **UX-04** なんでも打てる検索（4アプリ ★）｜担当 ui（ppew-ui）→ 各 ui
+- [ ] **UX-05** ばらつきをそろえる（Slides）｜担当 render → ui
+- [ ] **UX-08** データの掃除（Sheets）｜担当 sheets-engine → sheets-ui
+- [ ] **UX-09** 試し書き（Sheets）｜担当 sheets-engine → sheets-ui
+- [ ] **UX-10** 空欄を順に埋める（Writer ★・PDF）｜担当 writer-engine・pdf-engine → 各 ui（覚える内容の守り方を security に確認）
+- [ ] **UX-13** その場でのぞく（PDF）｜担当 pdf-engine → pdf-ui
+- [ ] **UX-12** 資料を横に置いて書く（Writer ★）｜担当 リード（crate の依存を決める）→ writer-ui
+- [ ] **UX-03** つながった数字（Slides・Writer ★・Sheets）｜担当 リード（保存先を決める）→ 各 engine → 各 ui
+
 ## 2. 関門と既定の答え（🛑 は仮決めして進む・⏸ は飛ばして先へ）
 
 各関門の **→ 既定の答え** で仮決めし、D-xxx「仮決め（自走）」と HANDOFF「仮決めしたこと」に残して進む（0章「自走の決まり」）。るりあが後で覆したら、その D-xxx に書いた「直す場所」を直す。
