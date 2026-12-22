@@ -17,6 +17,7 @@ fn drag(tool: Tool, a: [f32; 2], b: [f32; 2]) -> Draft {
 
 fn line(x0: f64, x1: f64, base: f64) -> TextLine {
     TextLine {
+        cells: Vec::new(),
         text: "t".into(),
         x0,
         x1,

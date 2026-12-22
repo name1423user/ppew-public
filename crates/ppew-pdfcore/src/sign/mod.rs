@@ -269,6 +269,21 @@ fn ink_ops(strokes: &[Vec<[f32; 2]>], w: f32, h: f32) -> String {
     out
 }
 
+/// Helvetica の文字列の幅（em）の多めの見積もり。
+// shortcut: 字を幅の近い組に分けた上限。詰めるなら AFM の幅の表を持つ。
+fn helvetica_em(s: &str) -> f32 {
+    pdf_ascii(s)
+        .chars()
+        .map(|c| match c {
+            'W' | 'M' | 'm' | '@' | '%' => 1.02,
+            ' ' | '.' | ',' | ':' | ';' | '/' | '\\' | 'i' | 'j' | 'l' | 'I' | 'f' | 't' => 0.28,
+            'r' | '(' | ')' | '-' => 0.34,
+            'w' | 'A'..='Z' => 0.8,
+            _ => 0.6,
+        })
+        .sum()
+}
+
 /// 外観の作成。`font` があれば（部分化したフォント、追記する Type0 の番号）それで描く。
 fn appearance(
     rect: [f32; 4],
@@ -277,7 +292,6 @@ fn appearance(
     font: Option<(&EmbeddedFont, lopdf::ObjectId)>,
 ) -> Result<Stream, SignError> {
     let (w, h) = ((rect[2] - rect[0]).abs(), (rect[3] - rect[1]).abs());
-    let size = (h / (lines.len() as f32 + 2.0)).clamp(4.0, 10.0);
     let (res, name, shown) = match font {
         Some((ef, id)) => (
             dictionary! { ef.resource_name() => id },
@@ -302,6 +316,16 @@ fn appearance(
         Some(s) => (ink_ops(s, w * GRAPHIC_SHARE, h), w * GRAPHIC_SHARE + 2.0),
         None => (String::new(), 4.0),
     };
+    let widest = lines
+        .iter()
+        .map(|l| match font {
+            Some((ef, _)) => l.chars().filter_map(|c| ef.advance(c)).sum::<i64>() as f32 / 1000.0,
+            None => helvetica_em(l),
+        })
+        .fold(0.0, f32::max);
+    // 高さから決めた大きさを、いちばん長い行が枠に入るまで縮める（下限は置かない。切れるより小さい方がよい）。
+    let size = (h / (lines.len() as f32 + 2.0)).clamp(4.0, 10.0);
+    let size = size.min((w - text_x - 2.0).max(1.0) / widest.max(1.0));
     let text = shown.join(&format!(" 0 -{} Td ", size + 2.0));
     let content = format!(
         "0.5 w 0.25 0.25 {} {} re S {graphic}BT /{name} {size} Tf {text_x} {} Td {text} ET",
@@ -663,4 +687,35 @@ fn check_written(
 enum Target {
     Existing(lopdf::ObjectId, Dictionary),
     New(lopdf::ObjectId, Dictionary, String),
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+
+    #[test]
+    fn long_line_shrinks_to_fit_beside_ink() {
+        let lines = appearance_lines(
+            &"W".repeat(20),
+            &SignTime {
+                year: 2026,
+                month: 1,
+                day: 2,
+                hour: 3,
+                minute: 4,
+                second: 5,
+            },
+            None,
+        );
+        let s = appearance([0.0, 0.0, 200.0, 60.0], &lines, Some(&[]), None).unwrap();
+        let c = String::from_utf8(s.content).unwrap();
+        let size: f32 = c
+            .split(" Tf ")
+            .next()
+            .and_then(|a| a.rsplit(' ').next())
+            .and_then(|a| a.parse().ok())
+            .unwrap();
+        let right = 200.0 * GRAPHIC_SHARE + 2.0 + size * helvetica_em(&lines[0]);
+        assert!(right <= 200.0 && size > 1.0, "{size} {right}");
+    }
 }

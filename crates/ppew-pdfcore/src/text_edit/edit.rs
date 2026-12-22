@@ -1064,6 +1064,7 @@ mod tests {
             unit: EditUnit::Paragraph,
             lines: vec![TextLine {
                 text: "x".into(),
+                cells: Vec::new(),
                 x0: 50.0,
                 x1: 150.0,
                 baseline: 100.0,

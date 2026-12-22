@@ -45,6 +45,8 @@ pub struct TextLine {
     pub x1: f64,
     pub baseline: f64,
     pub font_size: f64,
+    /// `text` の1文字ごとの左端と右端。分からない行（回転・縦書きなど）は空。
+    pub cells: Vec<(f64, f64)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -165,6 +167,7 @@ impl<'a> Device<'a> for Collector {
                 x1,
                 baseline: gs[0].y,
                 font_size: gs[0].size,
+                cells: Vec::new(),
             });
         }
     }
@@ -307,6 +310,7 @@ fn sort_blocks(blocks: &mut [TextBlock]) {
 
 fn line_of(f: &[G]) -> TextLine {
     let mut text = String::new();
+    let mut cells = Vec::new();
     let mut prev: Option<&G> = None;
     for g in f {
         if let Some(p) = prev
@@ -315,12 +319,18 @@ fn line_of(f: &[G]) -> TextLine {
             && !g.text.starts_with(' ')
         {
             text.push(' ');
+            cells.push((p.end, g.x));
         }
         text.push_str(&g.text);
+        // 合字などは字の幅を文字数で分ける。
+        let n = g.text.chars().count();
+        let w = (g.end - g.x) / n as f64;
+        cells.extend((0..n).map(|i| (g.x + w * i as f64, g.x + w * (i + 1) as f64)));
         prev = Some(g);
     }
     TextLine {
         text,
+        cells,
         x0: f.iter().map(|g| g.x).fold(f64::INFINITY, f64::min),
         x1: f.iter().map(|g| g.end).fold(f64::NEG_INFINITY, f64::max),
         baseline: f.iter().map(|g| g.y).sum::<f64>() / f.len() as f64,
@@ -454,6 +464,7 @@ mod tests {
 
     fn line(x0: f64, x1: f64, baseline: f64, font_size: f64) -> TextLine {
         TextLine {
+            cells: Vec::new(),
             text: String::new(),
             x0,
             x1,

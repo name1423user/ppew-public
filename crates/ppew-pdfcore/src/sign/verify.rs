@@ -14,10 +14,12 @@ use p256::pkcs8::DecodePublicKey as _;
 use sha2::{Digest, Sha256};
 use x509_cert::Certificate;
 use x509_cert::der::asn1::OctetString;
-use x509_cert::der::{Decode, Encode, oid::ObjectIdentifier};
+use x509_cert::der::{DateTime, Decode, Encode, oid::ObjectIdentifier};
 use x509_cert::ext::pkix::name::DirectoryString;
 use x509_cert::spki::SubjectPublicKeyInfoOwned;
 use x509_cert::time::Time;
+
+use std::time::Duration;
 
 use super::{CertDay, SignError, SignTime};
 use crate::load::{Limit, Limits, guard, open_lopdf};
@@ -283,7 +285,7 @@ fn raw(
     })
 }
 
-/// `D:YYYYMMDDHHmmSS` の先頭を読む（時差は見ない）。
+/// `D:YYYYMMDDHHmmSS` に時差（`+09'00'` など）があれば引いて UTC にする。時差が無いか `Z` はそのまま。
 fn pdf_date(s: &[u8]) -> Option<SignTime> {
     let s = s.strip_prefix(b"D:")?;
     let n = |a: usize, l: usize| -> Option<u32> {
@@ -292,13 +294,30 @@ fn pdf_date(s: &[u8]) -> Option<SignTime> {
             .all(u8::is_ascii_digit)
             .then(|| d.iter().fold(0, |x, &c| x * 10 + u32::from(c - b'0')))
     };
-    Some(SignTime {
+    let t = SignTime {
         year: u16::try_from(n(0, 4)?).ok()?,
         month: u8::try_from(n(4, 2)?).ok()?,
         day: u8::try_from(n(6, 2)?).ok()?,
         hour: u8::try_from(n(8, 2)?).ok()?,
         minute: u8::try_from(n(10, 2)?).ok()?,
         second: u8::try_from(n(12, 2)?).ok()?,
+    };
+    let sign: i64 = match s.get(14) {
+        Some(b'+') => 1,
+        Some(b'-') => -1,
+        _ => return Some(t),
+    };
+    let offset = i64::from(n(15, 2)?) * 3600 + i64::from(n(18, 2).unwrap_or(0)) * 60;
+    let local = DateTime::new(t.year, t.month, t.day, t.hour, t.minute, t.second).ok()?;
+    let secs = i64::try_from(local.unix_duration().as_secs()).ok()? - sign * offset;
+    let d = DateTime::from_unix_duration(Duration::from_secs(u64::try_from(secs).ok()?)).ok()?;
+    Some(SignTime {
+        year: d.year(),
+        month: d.month(),
+        day: d.day(),
+        hour: d.hour(),
+        minute: d.minutes(),
+        second: d.seconds(),
     })
 }
 
@@ -624,5 +643,18 @@ mod tests {
         assert!(!hole_matches(b"30ab0", &c), "奇数桁");
         assert!(!hole_matches(b"30abzz", &c), "16進でない");
         assert!(hole_matches(b"", &[]));
+    }
+}
+
+#[cfg(test)]
+mod date_tests {
+    use super::*;
+
+    #[test]
+    fn pdf_date_offset_becomes_utc() {
+        let h = |s: &str| pdf_date(s.as_bytes()).map(|t| (t.day, t.hour));
+        assert_eq!(h("D:20260102030405+09'00'"), Some((1, 18)));
+        assert_eq!(h("D:20260102030405-02'30'"), Some((2, 5)));
+        assert_eq!(h("D:20260102030405Z"), Some((2, 3)));
     }
 }
