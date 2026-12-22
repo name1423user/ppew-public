@@ -1241,42 +1241,28 @@ pub(super) fn table_xml(
     if let Some((o, raw)) = orig {
         let trs: Vec<&Raw> = raw.kids.iter().filter(|k| k.name == "tr").collect();
         let same = !raw.is_empty_el()
-            && t.rows.len() == o.rows.len()
+            && t.same_shape(o)
             && trs.len() == o.rows.len()
-            && t.rows.iter().zip(&o.rows).zip(&trs).all(|((a, b), tr)| {
-                a.cells.len() == b.cells.len()
-                    && a.source == b.source
-                    && tr.kids.iter().filter(|k| k.name == "tc").count() == a.cells.len()
-            });
+            && o.rows
+                .iter()
+                .zip(&trs)
+                .all(|(r, tr)| tr.kids.iter().filter(|k| k.name == "tc").count() == r.cells.len());
         if same {
-            let mut v = xml[raw.start..raw.open_end].to_vec();
-            let mut rows = t.rows.iter().zip(&o.rows);
-            for k in &raw.kids {
-                if k.name != "tr" {
-                    v.extend_from_slice(&xml[k.start..k.end]);
-                    continue;
-                }
-                let (Some((nr, or)), false) = (rows.next(), k.is_empty_el()) else {
-                    return Err(SaveError::Broken);
-                };
-                v.extend_from_slice(&xml[k.start..k.open_end]);
-                let mut cells = nr.cells.iter().zip(&or.cells);
-                for c in &k.kids {
-                    if c.name != "tc" {
-                        v.extend_from_slice(&xml[c.start..c.end]);
+            let mut reps = vec![];
+            for ((nr, or), tr) in t.rows.iter().zip(&o.rows).zip(&trs) {
+                let tcs = tr.kids.iter().filter(|k| k.name == "tc");
+                for ((now, was), c) in nr.cells.iter().zip(&or.cells).zip(tcs) {
+                    if now == was {
                         continue;
                     }
-                    let Some((now, was)) = cells.next() else {
+                    if c.is_empty_el() {
                         return Err(SaveError::Broken);
-                    };
-                    v.extend_from_slice(&xml[c.start..c.open_end]);
-                    v.extend(blocks_xml(xml, pfx, part, &c.kids, was, now, decisions)?);
-                    v.extend_from_slice(&xml[c.close_start..c.end]);
+                    }
+                    let cell = blocks_xml(xml, pfx, part, &c.kids, was, now, decisions)?;
+                    reps.push((c.open_end - raw.start..c.close_start - raw.start, cell));
                 }
-                v.extend_from_slice(&xml[k.close_start..k.end]);
             }
-            v.extend_from_slice(&xml[raw.close_start..raw.end]);
-            return Ok(v);
+            return Ok(splice(&xml[raw.start..raw.end], reps));
         }
     }
     let cols = t

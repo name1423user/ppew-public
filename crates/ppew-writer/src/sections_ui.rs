@@ -184,6 +184,16 @@ pub fn clamp_section(doc: &Document, section: usize) -> usize {
     section.min(doc.sections.len().saturating_sub(1))
 }
 
+/// 本文の `block` があるセクション。区切りの段落（`sectPr` を持つ段落）までが1つ。
+pub fn section_at(doc: &Document, block: usize) -> usize {
+    let ends = |s: &ppew_wml::model::Section| {
+        let same = |b: &Block| matches!(b, Block::Paragraph(p) if p.source == s.source);
+        !s.source.part.is_empty() && doc.body.iter().take(block).any(same)
+    };
+    let last = doc.sections.len().saturating_sub(1);
+    doc.sections.iter().take(last).filter(|s| ends(s)).count()
+}
+
 pub fn apply(ed: &mut Editor, section: usize, cmd: PageCmd) -> Result<(), EditError> {
     let s = ed
         .document()
@@ -224,8 +234,6 @@ pub fn apply(ed: &mut Editor, section: usize, cmd: PageCmd) -> Result<(), EditEr
 pub enum PromptKind {
     Header(usize),
     Footer(usize),
-    /// 表のセルの文字（表のブロック・行・列）。
-    CellText(usize, usize, usize),
     /// 選んだ範囲へのコメント（範囲の始まりと終わり）。
     NewComment(ppew_wml::edit::Pos, ppew_wml::edit::Pos),
     /// コメント（id）への返信。
@@ -238,7 +246,7 @@ pub enum PromptKind {
     Author,
 }
 
-/// 1行の欄で文字を入れて決める編集（ヘッダー・フッター・表のセル）。
+/// 1行の欄で文字を入れて決める編集（ヘッダー・フッター・脚注・コメント）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prompt {
     pub kind: PromptKind,
@@ -299,9 +307,6 @@ impl Prompt {
                 .map_or_else(String::new, |i| i.text),
             PromptKind::Header(s) => hf_text(doc, s, true),
             PromptKind::Footer(s) => hf_text(doc, s, false),
-            PromptKind::CellText(b, r, c) => {
-                crate::table_ui::cell_text(doc, b, crate::table_ui::TableSel { row: r, col: c })
-            }
         };
         let mut input = LineInput::new(text);
         input.end();
@@ -312,7 +317,6 @@ impl Prompt {
         match self.kind {
             PromptKind::Header(_) => "ヘッダーの文字",
             PromptKind::Footer(_) => "フッターの文字",
-            PromptKind::CellText(..) => "セルの文字",
             PromptKind::NewComment(..) => "コメント",
             PromptKind::Reply(_) => "返信",
             PromptKind::Note(_, false) => "脚注の文字",
@@ -323,16 +327,9 @@ impl Prompt {
         }
     }
 
-    /// 決定: 欄の文字を文書に入れる。セルの文字が変わっていなければ何もしない
+    /// 決定: 欄の文字を文書に入れる。脚注の文字が変わっていなければ何もしない
     /// （保存の印と元に戻すの段を増やさない）。
     pub fn commit_into(&self, t: &mut TextInput, author: &str) {
-        if let PromptKind::CellText(b, r, c) = self.kind {
-            let cell = crate::table_ui::TableSel { row: r, col: c };
-            let now = crate::table_ui::cell_text(t.editor().document(), b, cell);
-            if one_line(&self.input.committed()) == one_line(&now) {
-                return;
-            }
-        }
         if let PromptKind::NoteText(id, endnote) = self.kind {
             let same = crate::footnotes_ui::items(t.editor().document())
                 .iter()
@@ -343,7 +340,7 @@ impl Prompt {
                 return;
             }
         }
-        t.edit_selection(|e, _, _| self.commit(e, author));
+        t.edit_document(|e| self.commit(e, author));
     }
 
     /// 欄の文字で文書を直す。改行は取り除く（1段落の文字にする）。
@@ -368,10 +365,6 @@ impl Prompt {
             }
             PromptKind::Footer(s) => {
                 ed.set_header_footer_text(s, HeaderFooterKind::Footer, scope, &text)
-            }
-            PromptKind::CellText(b, row, col) => {
-                let cell = crate::table_ui::TableSel { row, col };
-                crate::table_ui::set_text(ed, b, cell, &text)
             }
             PromptKind::NewComment(a, b) => {
                 let now = crate::comments_ui::now();
@@ -399,6 +392,40 @@ mod sections_ui {
 
     fn ed() -> Editor {
         Editor::new(Document::new_blank())
+    }
+
+    #[test]
+    fn section_follows_the_body_position() {
+        use ppew_wml::model::{Paragraph, Section, Source};
+        let from = |index| Source {
+            part: "word/document.xml".into(),
+            index,
+        };
+        let para = |source| {
+            Block::Paragraph(Paragraph {
+                source,
+                ..Default::default()
+            })
+        };
+        let doc = Document {
+            // 打って増えた段落（元の位置なし）があってもよい。
+            body: vec![
+                para(from(0)),
+                para(Source::default()),
+                para(from(1)),
+                para(from(2)),
+            ],
+            sections: [1, 3]
+                .map(|i| Section {
+                    source: from(i),
+                    ..Default::default()
+                })
+                .into(),
+            ..Default::default()
+        };
+        let at: Vec<_> = (0..4).map(|b| section_at(&doc, b)).collect();
+        assert_eq!(at, [0, 0, 0, 1]);
+        assert_eq!(section_at(&Document::default(), 0), 0);
     }
 
     #[test]
@@ -494,16 +521,5 @@ mod sections_ui {
             .count();
         assert_eq!(fields, 2);
         assert!(insert_field(&mut e, 9, start, FieldTarget::Header, PageField::Page).is_err());
-    }
-
-    #[test]
-    fn cell_prompt_sets_text() {
-        let mut e = ed();
-        e.insert_table(1, 1, 2).unwrap();
-        let mut p = Prompt::open(e.document(), PromptKind::CellText(1, 0, 1));
-        p.input.replace(None, "あ");
-        p.commit(&mut e, "A").unwrap();
-        let t = crate::table_ui::TableSel { row: 0, col: 1 };
-        assert_eq!(crate::table_ui::cell_text(e.document(), 1, t), "あ");
     }
 }

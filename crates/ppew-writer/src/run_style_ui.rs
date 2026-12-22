@@ -2,6 +2,7 @@
 //! 操作そのものは `Edit::SetRunStyle`。ここは選択肢の表と大きさの刻み（いまの値は `toolbar_state`）。
 
 use ppew_wml::edit::{Edit, Pos};
+use ppew_wml::model::Run;
 
 /// フォントの選択肢（表示名 = 書き込む名前）。
 pub const FONTS: [&str; 5] = [
@@ -49,6 +50,15 @@ pub fn edit(c: &Choice, from: Pos, to: Pos) -> Edit {
     }
 }
 
+/// 次に打つ文字の書式 `r` に当てる。
+pub fn apply(c: &Choice, r: &mut Run) {
+    match c.clone() {
+        Choice::Font(f) => r.font = f,
+        Choice::Size(s) => r.size = s,
+        Choice::Color(x) => r.color = x,
+    }
+}
+
 /// 「＋」「－」の1段（1pt）。指定が無ければ既定の大きさから。
 pub fn step(cur: Option<u32>, up: bool) -> u32 {
     let c = cur.unwrap_or(DEFAULT_HALF);
@@ -63,7 +73,7 @@ pub fn step(cur: Option<u32>, up: bool) -> u32 {
 mod tests {
     use super::*;
     use ppew_wml::edit::Editor;
-    use ppew_wml::model::{Block, Document, Paragraph, Run};
+    use ppew_wml::model::{Block, Document, Paragraph};
 
     fn pos(offset: usize) -> Pos {
         Pos { block: 0, offset }

@@ -4,6 +4,7 @@
 //! 差し替えられた元のブロックを控えて逆操作にする。履歴は 200 回（超えたら古いものを捨てる）。
 //! 保存へ伝える変更箇所は開いた時の本文と比べて決める（全部戻せば保存はバイト単位で同じ）。
 
+use crate::cell_edit::CellAt;
 use crate::model::{
     Align, Block, Comment, Document, Footnote, HeaderFooter, Numbering, ParaProps, Paragraph, Run,
     Section, Source, Style, VertAlign,
@@ -123,6 +124,8 @@ pub struct RunEffects {
 #[derive(Debug, Clone)]
 pub(crate) enum Step {
     Body(usize, usize, Vec<Block>),
+    /// 表のセルの中身の差し替え（表全体は写さない）。
+    Cell(CellAt, Vec<Block>),
     /// 節とヘッダーフッターをまとめて置き換える（新しいヘッダーは節の参照も増えるので一緒に戻す）。
     Layout(Vec<Section>, Vec<HeaderFooter>),
     /// コメントの一覧を置き換える。
@@ -134,7 +137,7 @@ pub(crate) enum Step {
 #[derive(Debug, Clone)]
 pub struct Editor {
     doc: Document,
-    original: Vec<Block>,
+    pub(crate) original: Vec<Block>,
     original_styles: Vec<Style>,
     original_numbering: Numbering,
     original_sections: Vec<Section>,
@@ -145,6 +148,8 @@ pub struct Editor {
     pub(crate) tracking: Option<(String, String)>,
     /// 承諾・却下した印（保存が使う）。
     pub(crate) resolved: crate::revisions::Decisions,
+    /// 新しい変更履歴の id の下限（セルの編集で、文書全体と重ならないようにする）。
+    pub(crate) revision_floor: i32,
     undo: VecDeque<Step>,
     redo: Vec<Step>,
 }
@@ -308,6 +313,7 @@ impl Editor {
             original_comments: doc.comments.clone(),
             tracking: None,
             resolved: Default::default(),
+            revision_floor: 0,
             doc,
             undo: VecDeque::new(),
             redo: Vec::new(),
@@ -687,7 +693,7 @@ impl Editor {
                 let mut left = p.clone();
                 let mut right = p.clone();
                 (left.runs, right.runs) = divide_runs(&p.runs, pos.offset);
-                let mut next = next_revision_id(&self.doc);
+                let mut next = next_revision_id(&self.doc).max(self.revision_floor);
                 (left.revisions, right.revisions) =
                     split_marks(&p.revisions, pos.offset, &mut next);
                 refresh_marks(&mut left);
@@ -720,6 +726,15 @@ impl Editor {
         let (at, remove, with, notes) = match step {
             Step::Body(a, r, w) => (a, r, w, None),
             Step::Note(a, r, w, n) => (a, r, w, Some(n)),
+            Step::Cell(at, now) => {
+                let cell = match self.doc.body.get_mut(at.block) {
+                    Some(Block::Table(t)) => t.rows.get_mut(at.row),
+                    _ => return Err(EditError::NotTable),
+                }
+                .and_then(|r| r.cells.get_mut(at.cell))
+                .ok_or(EditError::OutOfRange)?;
+                return Ok(Step::Cell(at, std::mem::replace(cell, now)));
+            }
             Step::Comments(c) => {
                 return Ok(Step::Comments(std::mem::replace(&mut self.doc.comments, c)));
             }

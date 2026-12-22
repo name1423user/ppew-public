@@ -9,6 +9,8 @@ pub const FIT_MIN: f32 = 0.5;
 pub const FIT_MAX: f32 = 1.04;
 /// 左の見出しの一覧と右の欄の幅（px）。
 pub const OUTLINE_W: f32 = 217.0;
+/// 表・画像の帯の高さ（px）。
+pub const OBJECT_BAR_H: f32 = 40.0;
 pub const RIGHT_W: f32 = 273.0;
 
 /// 空いた幅 `room` に `pages` 枚（幅 `page_w` px、間 `gap`）が入る倍率。
@@ -89,7 +91,7 @@ pub fn save(p: Panels) {
 }
 
 fn dir() -> Option<std::path::PathBuf> {
-    crate::recent::app_dir_with(|k| std::env::var_os(k))
+    crate::recent::app_dir_with(crate::recent::env)
 }
 
 #[cfg(test)]

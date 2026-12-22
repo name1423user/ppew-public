@@ -1,11 +1,11 @@
 //! 表の画面の決まり（WR-M3-5b、SPEC:101・117）。GPUI なし。
 //! 操作そのものは `ppew_wml` の `table_edit`（`Editor`）を呼ぶだけ。
-//! セルは紙の上のクリックか、矢印・Tab で選ぶ。文字は `set_text` で段落の中だけを変え、セルの設定
-//! （`tcPr`）と段落・文字の書式は残す。中身が失われるセルは開かない（`editable`）。
-//! shortcut: セルの中にキャレットは無い（セル内の編集は UI-2i）。
+//! セルの中の編集は本文と同じ `TextInput`（行き先がセルになるだけ）。ここはセルの移り方と行・列・見た目の操作。
 
 use ppew_wml::edit::{Edit, EditError, Editor};
-use ppew_wml::model::{Block, Border, Document, Paragraph, Run, Table};
+use ppew_wml::model::{Block, Border, Document, Paragraph, Table};
+
+use crate::text_input::TextInput;
 
 /// 選んでいるセル（行・列。0 始まり）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -23,11 +23,13 @@ pub const WIDTH_DEFAULT: u32 = 2000;
 const WIDTH_MIN: u32 = 400;
 
 /// 塗りの候補（名前・`RRGGBB`。`None` は塗りなし）。
-pub const FILLS: [(&str, Option<&str>); 4] = [
+pub const FILLS: [(&str, Option<&str>); 6] = [
     ("塗りなし", None),
     ("薄い灰", Some("D9D9D9")),
     ("薄い黄", Some("FFF2CC")),
     ("薄い青", Some("DDEBF7")),
+    ("薄い緑", Some("E2EFDA")),
+    ("薄い赤", Some("F8D7DA")),
 ];
 
 /// 罫線の候補（名前・太さ 1/8 pt）。0 は罫線なし。
@@ -63,7 +65,7 @@ pub enum TableCmd {
 }
 
 /// 右パネルとコマンド検索に並べる操作（名前・操作）。
-pub const ITEMS: [(&str, TableCmd); 15] = [
+pub const ITEMS: [(&str, TableCmd); 19] = [
     ("表: 上に行を追加", TableCmd::RowAbove),
     ("表: 下に行を追加", TableCmd::RowBelow),
     ("表: 行を削除", TableCmd::DeleteRow),
@@ -76,7 +78,11 @@ pub const ITEMS: [(&str, TableCmd); 15] = [
     ("表: 列幅を広げる", TableCmd::Widen(1)),
     ("表: 列幅を狭める", TableCmd::Widen(-1)),
     ("表: 塗りなし", TableCmd::Fill(0)),
-    ("表: セルを灰色にする", TableCmd::Fill(1)),
+    ("表: 塗り 薄い灰", TableCmd::Fill(1)),
+    ("表: 塗り 薄い黄", TableCmd::Fill(2)),
+    ("表: 塗り 薄い青", TableCmd::Fill(3)),
+    ("表: 塗り 薄い緑", TableCmd::Fill(4)),
+    ("表: 塗り 薄い赤", TableCmd::Fill(5)),
     ("表: 罫線なし", TableCmd::Border(0)),
     ("表: 罫線を引く", TableCmd::Border(1)),
 ];
@@ -84,6 +90,13 @@ pub const ITEMS: [(&str, TableCmd); 15] = [
 /// `from`〜`to` の本文のブロックにかかる最初の表。
 pub fn table_block(doc: &Document, from: usize, to: usize) -> Option<usize> {
     (from..=to).find(|&b| matches!(doc.body.get(b), Some(Block::Table(_))))
+}
+
+/// セルの塗りの色（`RRGGBB`）。
+pub fn fill_at(doc: &Document, block: usize, sel: TableSel) -> Option<&str> {
+    let fills = &table(doc, block)?.layout.fills;
+    let f = fills.iter().find(|f| (f.0, f.1) == (sel.row, sel.col))?;
+    Some(&f.2)
 }
 
 /// 表の (行数, 列数)。
@@ -102,21 +115,6 @@ fn table(doc: &Document, block: usize) -> Option<&Table> {
     }
 }
 
-/// 結合で隠れるセルは、結合の左上にする。
-fn origin(t: &Table, sel: TableSel) -> TableSel {
-    t.layout
-        .merges
-        .iter()
-        .find(|m| {
-            (m.row..m.row + m.row_span).contains(&sel.row)
-                && (m.col..m.col + m.col_span).contains(&sel.col)
-        })
-        .map_or(sel, |m| TableSel {
-            row: m.row,
-            col: m.col,
-        })
-}
-
 /// 実在して見えているセルに寄せる（行ごとにセル数が違ってもよい）。
 pub fn clamp(doc: &Document, block: usize, sel: TableSel) -> TableSel {
     let Some(t) = table(doc, block) else {
@@ -125,7 +123,8 @@ pub fn clamp(doc: &Document, block: usize, sel: TableSel) -> TableSel {
     let row = sel.row.min(t.rows.len().saturating_sub(1));
     let cells = t.rows.get(row).map_or(0, |r| r.cells.len());
     let col = sel.col.min(cells.saturating_sub(1));
-    origin(t, TableSel { row, col })
+    let (row, col) = t.merge_head(row, col);
+    TableSel { row, col }
 }
 
 pub fn step(doc: &Document, block: usize, sel: TableSel, d: Dir) -> TableSel {
@@ -133,25 +132,32 @@ pub fn step(doc: &Document, block: usize, sel: TableSel, d: Dir) -> TableSel {
         return sel;
     };
     let from = clamp(doc, block, sel);
-    // 右と下は、結合したセルの幅・高さを越える。
-    let (rs, cs) = t
-        .layout
-        .merges
-        .iter()
-        .find(|m| (m.row, m.col) == (from.row, from.col))
-        .map_or((1, 1), |m| (m.row_span, m.col_span));
-    let TableSel { row, col } = from;
-    let to = match d {
-        Dir::Up => row.checked_sub(1).map(|row| TableSel { row, col }),
-        Dir::Down => (row + rs < t.rows.len()).then_some(TableSel { row: row + rs, col }),
-        Dir::Left => col.checked_sub(1).map(|col| TableSel { row, col }),
-        Dir::Right => t
-            .rows
-            .get(row)
-            .is_some_and(|r| col + cs < r.cells.len())
-            .then_some(TableSel { row, col: col + cs }),
-    };
-    to.map_or(from, |s| clamp(doc, block, s))
+    let mut at = from;
+    // 結合したセルの続き（同じセル）は越える。
+    loop {
+        let to = match d {
+            Dir::Up => at.row.checked_sub(1).map(|row| TableSel { row, ..at }),
+            Dir::Down => (at.row + 1 < t.rows.len()).then_some(TableSel {
+                row: at.row + 1,
+                ..at
+            }),
+            Dir::Left => at.col.checked_sub(1).map(|col| TableSel { col, ..at }),
+            Dir::Right => t
+                .rows
+                .get(at.row)
+                .is_some_and(|r| at.col + 1 < r.cells.len())
+                .then_some(TableSel {
+                    col: at.col + 1,
+                    ..at
+                }),
+        };
+        let Some(to) = to else { return from };
+        let shown = clamp(doc, block, to);
+        if shown != from {
+            return shown;
+        }
+        at = to;
+    }
 }
 
 /// Tab（`back` は Shift+Tab）。読む順で次の見えているセル。端では動かない。
@@ -165,101 +171,43 @@ pub fn tab(doc: &Document, block: usize, sel: TableSel, back: bool) -> TableSel 
         .iter()
         .enumerate()
         .flat_map(|(row, r)| (0..r.cells.len()).map(move |col| TableSel { row, col }))
-        .filter(|&s| origin(t, s) == s)
+        .filter(|s| t.merge_head(s.row, s.col) == (s.row, s.col))
         .collect();
     let at = cells.iter().position(|&s| s == from);
     let to = at.and_then(|i| if back { i.checked_sub(1) } else { Some(i + 1) });
     to.and_then(|i| cells.get(i).copied()).unwrap_or(from)
 }
 
-/// 1行の欄で変えても中身が失われないセルか。段落が1つまでで、文字の書式がそろい、画像・フィールド・
-/// 注・変更履歴が無いもの。`Block::Other`（`tcPr` など）は `set_text` が残すので数えない。
-pub fn editable(doc: &Document, block: usize, sel: TableSel) -> bool {
-    let cell = table(doc, block)
-        .and_then(|t| t.rows.get(sel.row))
-        .and_then(|r| r.cells.get(sel.col));
-    let Some(cell) = cell else {
-        return false;
-    };
-    let mut blocks = cell.iter().filter(|b| !matches!(b, Block::Other(_)));
-    let p = match (blocks.next(), blocks.next()) {
-        (None, _) => return true,
-        (Some(Block::Paragraph(p)), None) => p,
-        _ => return false,
-    };
-    let format = |r: &Run| Run {
-        text: String::new(),
-        source: Default::default(),
-        ..r.clone()
-    };
-    let first = p.runs.first().map(format).unwrap_or_default();
-    first.note_ref.is_none()
-        && first.new_image.is_none()
-        && first.new_field.is_none()
-        && first.md_link.is_none()
-        && p.fields.is_empty()
-        && p.images.is_empty()
-        && p.revisions.is_empty()
-        && p.runs
-            .iter()
-            .all(|r| format(r) == first && !r.text.chars().any(char::is_control))
-}
-
-/// セルの文字を `text` にする。`Editor::set_cell_text` はセルを丸ごと作り直して `tcPr` と書式を落とすので、
-/// 段落の中の文字だけを差し替えた表を1回の操作で入れる。
-pub fn set_text(ed: &mut Editor, block: usize, sel: TableSel, text: &str) -> Result<(), EditError> {
-    if !editable(ed.document(), block, sel) {
-        return Err(EditError::OutOfRange);
-    }
-    let mut t = table(ed.document(), block)
-        .ok_or(EditError::NotTable)?
-        .clone();
-    let cell = t
-        .rows
-        .get_mut(sel.row)
-        .and_then(|r| r.cells.get_mut(sel.col))
-        .ok_or(EditError::OutOfRange)?;
-    if !cell.iter().any(|b| matches!(b, Block::Paragraph(_))) {
-        cell.push(Block::Paragraph(Paragraph::default()));
-    }
-    for b in cell {
-        if let Block::Paragraph(p) = b {
-            let mut run = p.runs.first().cloned().unwrap_or_default();
-            run.text = text.to_string();
-            p.runs = if text.is_empty() { vec![] } else { vec![run] };
-        }
+/// 本文の `at` に空の表を入れる（新しい表のブロック番号を返す）。文書の最後なら、後ろに文字を打てるように
+/// 空の段落も足す。1歩で元に戻る。
+pub fn insert_at(ed: &mut Editor, at: usize, rows: usize, cols: usize) -> Result<usize, EditError> {
+    let mut made = Editor::new(Document::default());
+    made.insert_table(0, rows, cols)?;
+    let mut with = made.into_document().body;
+    // 読み込んだ文書では、最後の段落の後ろに節の設定（`Block::Other`）がある。
+    let rest = ed.document().body.get(at..).unwrap_or_default();
+    if rest.iter().all(|b| matches!(b, Block::Other(_))) {
+        with.push(Block::Paragraph(Paragraph::default()));
     }
     ed.apply(Edit::Replace {
-        at: block,
-        remove: 1,
-        with: vec![Block::Table(t)],
-    })
-}
-
-/// セルの文字（先頭の段落の文字を連ねたもの）。
-pub fn cell_text(doc: &Document, block: usize, sel: TableSel) -> String {
-    let Some(Block::Table(t)) = doc.body.get(block) else {
-        return String::new();
-    };
-    t.rows
-        .get(sel.row)
-        .and_then(|r| r.cells.get(sel.col))
-        .map(|c| {
-            c.iter()
-                .filter_map(|b| match b {
-                    Block::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.as_str()).collect()),
-                    _ => None,
-                })
-                .collect::<Vec<String>>()
-                .join("\n")
-        })
-        .unwrap_or_default()
-}
-
-/// 本文の `at` に空の表を入れる（新しい表のブロック番号を返す）。
-pub fn insert_at(ed: &mut Editor, at: usize, rows: usize, cols: usize) -> Result<usize, EditError> {
-    ed.insert_table(at, rows, cols)?;
+        at,
+        remove: 0,
+        with,
+    })?;
     Ok(at)
+}
+
+/// 表の操作を1つ行う。セルの中から行ったら、キャレットは操作後のセルへ移す。
+pub fn run(t: &mut TextInput, block: usize, sel: TableSel, cmd: TableCmd) {
+    let mut next = None;
+    let inside = t.cell().is_some();
+    let ok = t.edit_document(|e| {
+        next = Some(apply(e, block, sel, cmd)?);
+        Ok(())
+    });
+    if let Some(to) = next.filter(|&to| ok && inside && to != sel) {
+        t.enter_cell(block, to, false);
+    }
 }
 
 /// 表の操作を1つ行い、操作後に選ぶセルを返す。
@@ -364,6 +312,8 @@ mod table_ui {
             panic!()
         };
         assert_eq!(t.layout.fills, [(0, 0, "D9D9D9".to_string())]);
+        assert_eq!(fill_at(e.document(), 1, z), Some("D9D9D9"));
+        assert_eq!(fill_at(e.document(), 1, TableSel { row: 1, col: 0 }), None);
         assert_eq!(t.layout.border.as_ref().map(|b| b.width), Some(12));
         assert_eq!(t.layout.col_widths[0], Some(WIDTH_MIN));
         assert!(e.undo());
@@ -395,47 +345,6 @@ mod table_ui {
     }
 
     #[test]
-    fn set_text_keeps_cell_settings_and_formatting() {
-        let z = TableSel::default();
-        let run = |text: &str, bold| Run {
-            text: text.into(),
-            bold,
-            ..Default::default()
-        };
-        let doc_with = |cell: Vec<Block>| {
-            let mut d = ed().document().clone();
-            if let Some(Block::Table(t)) = d.body.get_mut(1) {
-                t.rows[0].cells[0] = cell;
-            }
-            d
-        };
-        let para = |runs| {
-            Block::Paragraph(Paragraph {
-                runs,
-                ..Default::default()
-            })
-        };
-        let other = Block::Other(Default::default());
-        let cell = vec![other.clone(), para(vec![run("a", true), run("b", true)])];
-        let mut e = Editor::new(doc_with(cell.clone()));
-        set_text(&mut e, 1, z, "c").unwrap();
-        let now = |e: &Editor| table(e.document(), 1).unwrap().rows[0].cells[0].clone();
-        assert_eq!(now(&e), [other.clone(), para(vec![run("c", true)])]);
-        assert!(e.undo());
-        assert_eq!(now(&e), cell);
-        for lossy in [
-            vec![para(vec![run("a", true), run("b", false)])],
-            vec![para(vec![]), para(vec![])],
-            vec![para(vec![run("a\tb", false)])],
-        ] {
-            let d = doc_with(lossy);
-            assert!(!editable(&d, 1, z));
-            assert!(set_text(&mut Editor::new(d), 1, z, "c").is_err());
-        }
-        assert!(editable(&doc_with(vec![other]), 1, z));
-    }
-
-    #[test]
     fn selection_moves_inside_the_table() {
         let e = ed();
         let d = e.document();
@@ -445,6 +354,5 @@ mod table_ui {
         assert_eq!(s, TableSel { row: 1, col: 1 });
         assert_eq!(table_block(d, 0, 1), Some(1));
         assert_eq!(table_block(d, 0, 0), None);
-        assert_eq!(cell_text(d, 1, TableSel::default()), "");
     }
 }

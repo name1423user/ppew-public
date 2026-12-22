@@ -22,3 +22,7 @@ objc2-core-foundation = { version = "=0.3.2", default-features = false, features
 objc2-core-video = { version = "=0.3.2", default-features = false, features = ["std", "CVPixelBuffer", "CVBuffer", "CVImageBuffer"] }
 objc2-core-media = { version = "=0.3.2", default-features = false, features = ["std", "CMTime"] }
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "AVAsset", "AVAsynchronousKeyValueLoading", "AVMediaFormat", "AVVideoSettings", "objc2-core-media", "objc2-core-video"] }
+
+[dev-dependencies]
+# 本物のクリックとキーを窓に流すテスト用（D-160）。
+gpui = { workspace = true, features = ["test-support"] }

@@ -4,7 +4,7 @@
 
 use ppew_ui::line_input::LineInput;
 
-use crate::text_input::{ALIGN_ITEMS, EFFECT_ITEMS, PARA_ITEMS, Para};
+use crate::text_input::{ALIGN_ITEMS, EFFECT_ITEMS, IN_CELL, PARA_ITEMS, Para};
 
 pub use ppew_ui::command_palette::{Palette, is_palette_key};
 
@@ -327,6 +327,8 @@ pub struct Ctx {
     pub reader: bool,
     /// 選んだ所に表がある。
     pub in_table: bool,
+    /// キャレットが表のセルの中にある。
+    pub in_cell: bool,
     /// 選んだ所に画像がある。
     pub in_image: bool,
 }
@@ -372,12 +374,25 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         {
             Err("閲覧モードでは編集できません")
         }
+        // 本文の位置に付ける物（`Field` の 0・1 は本文への番号、`Para` の改ページも本文だけ）。
+        C::InsertTable
+        | C::InsertImage
+        | C::InsertToc
+        | C::InsertFootnote
+        | C::InsertEndnote
+        | C::AddComment
+        | C::Field(0 | 1)
+            if ctx.in_cell =>
+        {
+            Err(IN_CELL)
+        }
+        C::Para(i) if ctx.in_cell && matches!(para_of(i), Some(Para::PageBreakBefore(_))) => {
+            Err(IN_CELL)
+        }
         C::Table(_) if !ctx.in_table => Err("表の中を選んでください"),
         C::Image(_) if !ctx.in_image => Err("画像のある段落を選んでください"),
         C::AddComment if !ctx.has_selection => Err("コメントを付ける文字を選んでください"),
-        C::Bold | C::Italic | C::Effect(_) | C::Copy | C::Cut if !ctx.has_selection => {
-            Err("文字を選んでください")
-        }
+        C::Copy | C::Cut if !ctx.has_selection => Err("文字を選んでください"),
         C::ReaderSpread | C::ReaderZoomIn | C::ReaderZoomOut | C::ReaderFind if !ctx.reader => {
             Err("閲覧モードで使えます")
         }
@@ -512,8 +527,12 @@ mod tests {
             ..Ctx::default()
         };
         assert_eq!(p.key("enter", &ctx), Some(PaletteKey::Run(Command::Bold)));
-        // 選択が無ければ実行せず閉じるだけ
-        assert_eq!(p.key("enter", &Ctx::default()), Some(PaletteKey::Closed));
+        // 使えなければ実行せず閉じるだけ
+        let read = Ctx {
+            reader: true,
+            ..Ctx::default()
+        };
+        assert_eq!(p.key("enter", &read), Some(PaletteKey::Closed));
         assert_eq!(p.key("a", &ctx), None);
     }
 
@@ -530,7 +549,9 @@ mod tests {
         };
         assert!(available(Command::Bold, &edit).is_ok());
         assert!(available(Command::Bold, &read).is_err());
-        assert!(available(Command::Bold, &Ctx::default()).is_err());
+        // 何も選んでいなければ、太字は次に打つ文字に効く。
+        assert!(available(Command::Bold, &Ctx::default()).is_ok());
+        assert!(available(Command::Copy, &Ctx::default()).is_err());
         assert!(available(Command::Copy, &read).is_ok());
         assert!(available(Command::ReaderZoomIn, &edit).is_err());
         assert!(available(Command::ReaderZoomIn, &read).is_ok());

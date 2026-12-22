@@ -5,37 +5,37 @@
 use std::path::PathBuf;
 
 use gpui::{Context, PathPromptOptions, Window};
-use ppew_wml::edit::Pos;
+use ppew_wml::edit::{Editor, Pos};
 
 use crate::find_replace::{FindBar, Match};
 use crate::image_ui;
 use crate::sections_ui::{self, Prompt, PromptKind};
 use crate::table_ui::{self, Dir, TableSel};
-use crate::{CELL_LOCKED, WriterApp, outline, styles_ui};
+use crate::text_input::TextInput;
+use crate::{WriterApp, outline, styles_ui};
 
 impl WriterApp {
-    /// 選んでいる本文のブロック範囲。
-    pub(crate) fn sel_blocks(&self) -> Option<(usize, usize)> {
-        let (a, b) = self.open.as_ref()?.input.selection();
-        Some((a.block, b.block))
-    }
-
-    /// 選んだ所の最初の表の本文の番号。
-    pub(crate) fn table_target(&self) -> Option<usize> {
-        if let Some(block) = self.open.as_ref().and_then(|o| o.cell) {
-            return Some(block);
+    /// 選んだ所の最初の表の本文の番号と、操作の相手のセル（本文から選んでいるときは先頭のセル）。
+    pub(crate) fn table_target(&self) -> Option<(usize, TableSel)> {
+        let input = &self.open.as_ref()?.input;
+        if let Some(at) = input.cell() {
+            let (row, col) = (at.row, at.cell);
+            return Some((at.block, TableSel { row, col }));
         }
-        let (a, b) = self.sel_blocks()?;
-        table_ui::table_block(self.open.as_ref()?.input.editor().document(), a, b)
+        let (a, b) = input.selection();
+        let block = table_ui::table_block(input.editor().document(), a.block, b.block)?;
+        Some((block, TableSel::default()))
     }
 
     /// 選んだ所の最初の画像（段落の番号・ランの番号）。
     pub(crate) fn image_target(&self) -> Option<(usize, usize)> {
-        if self.open.as_ref()?.cell.is_some() {
+        let input = &self.open.as_ref()?.input;
+        if input.cell().is_some() {
             return None;
         }
-        let (a, b) = self.sel_blocks()?;
-        let doc = self.open.as_ref()?.input.editor().document();
+        let (a, b) = input.selection();
+        let (a, b) = (a.block, b.block);
+        let doc = input.editor().document();
         (a..=b.min(doc.body.len().saturating_sub(1))).find_map(|blk| {
             let runs = image_ui::images_in(doc, blk);
             let run = self
@@ -49,79 +49,50 @@ impl WriterApp {
     // ---- 表 ----
 
     pub(crate) fn insert_table(&mut self, cx: &mut Context<Self>) {
-        let mut added = false;
         self.act(cx, |t| {
-            added = t.edit_selection(|e, _, to| {
-                table_ui::insert_at(e, to + 1, table_ui::DEFAULT_ROWS, table_ui::DEFAULT_COLS)
-                    .map(|_| ())
+            let mut at = None;
+            t.edit_body(|e, _, to| {
+                let (rows, cols) = (table_ui::DEFAULT_ROWS, table_ui::DEFAULT_COLS);
+                at = Some(table_ui::insert_at(e, to.block + 1, rows, cols)?);
+                Ok(())
             });
+            // そのまま打てるように、最初のセルへ。
+            if let Some(block) = at {
+                t.enter_cell(block, TableSel::default(), false);
+            }
         });
-        if let Some(o) = self.open.as_mut().filter(|_| added) {
-            o.table_sel = TableSel::default();
-        }
     }
 
     pub(crate) fn run_table(&mut self, i: usize, cx: &mut Context<Self>) {
-        let (Some(block), Some((_, cmd))) = (self.table_target(), table_ui::ITEMS.get(i).copied())
+        let (Some((block, sel)), Some((_, cmd))) =
+            (self.table_target(), table_ui::ITEMS.get(i).copied())
         else {
             return;
         };
-        let Some(sel) = self.open.as_ref().map(|o| o.table_sel) else {
-            return;
-        };
-        let mut next = None;
-        self.act_in_cell(cx, |t| {
-            t.edit_selection(|e, _, _| {
-                next = Some(table_ui::apply(e, block, sel, cmd)?);
-                Ok(())
-            });
-        });
-        if let (Some(n), Some(o)) = (next, self.open.as_mut()) {
-            o.table_sel = n;
-        }
+        self.act(cx, |t| table_ui::run(t, block, sel, cmd));
     }
 
     pub(crate) fn move_cell(&mut self, d: Dir, cx: &mut Context<Self>) {
-        if let (Some(b), Some(o)) = (self.table_target(), self.open.as_mut()) {
-            o.table_sel = table_ui::step(o.input.editor().document(), b, o.table_sel, d);
-            self.follow = true;
-            cx.notify();
+        if let Some((b, sel)) = self.table_target() {
+            self.act(cx, |t| {
+                let to = table_ui::step(t.editor().document(), b, sel, d);
+                t.enter_cell(b, to, true);
+            });
         }
     }
 
-    /// Tab・Shift+Tab でセルを移る。
-    pub(crate) fn tab_cell(&mut self, back: bool, cx: &mut Context<Self>) {
-        if let (Some(b), Some(o)) = (self.table_target(), self.open.as_mut()) {
-            o.table_sel = table_ui::tab(o.input.editor().document(), b, o.table_sel, back);
-            self.follow = true;
-            cx.notify();
-        }
-    }
-
-    /// セルを選んでいる間の、欄を開いていないときのキー。受け取ったら true。
+    /// セルの中だけのキー（Tab で次のセル、Esc で表の外へ）。受け取ったら true。
     pub(crate) fn cell_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) -> bool {
-        if self.reader.on || self.open.as_ref().is_none_or(|o| o.cell.is_none()) {
+        let inside = self
+            .open
+            .as_ref()
+            .is_some_and(|o| o.input.cell().is_some() && !o.input.is_composing());
+        if self.reader.on || !inside {
             return false;
         }
         match key {
-            "up" => self.move_cell(Dir::Up, cx),
-            "down" => self.move_cell(Dir::Down, cx),
-            "left" => self.move_cell(Dir::Left, cx),
-            "right" => self.move_cell(Dir::Right, cx),
-            "tab" => self.tab_cell(shift, cx),
-            "enter" => self.open_cell_prompt(cx),
-            "escape" | "backspace" | "delete" | "home" | "end" => {
-                if let Some(o) = self.open.as_mut() {
-                    if key == "escape" {
-                        o.cell = None;
-                        // 本文のキャレットを表の外の段落へ戻す。
-                        o.leave_table();
-                    } else {
-                        o.input.notice = Some(CELL_LOCKED.to_string());
-                    }
-                    cx.notify();
-                }
-            }
+            "tab" => self.act(cx, |t| t.tab_cell(shift)),
+            "escape" => self.act(cx, TextInput::leave_cell),
             _ => return false,
         }
         true
@@ -160,9 +131,9 @@ impl WriterApp {
         let Some(o) = self.open.as_mut() else { return };
         match loaded {
             Ok((ext, bytes, w, h)) => {
-                let at = o.input.head();
                 self.act(cx, |t| {
-                    t.edit_selection(|e, _, _| e.insert_image(at, ext, bytes, w, h));
+                    let at = t.head();
+                    t.edit_body(|e, _, _| e.insert_image(at, ext, bytes, w, h));
                 });
             }
             Err(m) => {
@@ -179,11 +150,11 @@ impl WriterApp {
             return;
         };
         self.act(cx, |t| {
-            t.edit_selection(|e, _, _| image_ui::apply(e, block, run, cmd));
+            t.edit_document(|e| image_ui::apply(e, block, run, cmd));
         });
     }
 
-    // ---- ページ設定・ヘッダーフッター・セルの文字 ----
+    // ---- ページ設定・ヘッダーフッター ----
 
     pub(crate) fn run_page(&mut self, i: usize, cx: &mut Context<Self>) {
         let Some((_, cmd)) = sections_ui::ITEMS.get(i).copied() else {
@@ -191,7 +162,7 @@ impl WriterApp {
         };
         let s = self.section;
         self.act(cx, |t| {
-            t.edit_selection(|e, _, _| sections_ui::apply(e, s, cmd));
+            t.edit_document(|e| sections_ui::apply(e, s, cmd));
         });
     }
 
@@ -202,9 +173,15 @@ impl WriterApp {
         let s = self.section;
         self.act(cx, |t| {
             let at = t.head();
-            let ok = t.edit_selection(|e, _, _| sections_ui::insert_field(e, s, at, target, field));
+            let body = target == sections_ui::FieldTarget::Body;
+            let put = |e: &mut Editor| sections_ui::insert_field(e, s, at, target, field);
+            let ok = if body {
+                t.edit_body(|e, _, _| put(e))
+            } else {
+                t.edit_document(put)
+            };
             // 本文ではキャレットを入れた番号の後ろへ。
-            if ok && target == sections_ui::FieldTarget::Body {
+            if ok && body {
                 t.click(
                     Pos {
                         offset: at.offset + 1,
@@ -231,11 +208,6 @@ impl WriterApp {
             return;
         }
         if let Some(o) = self.open.as_mut() {
-            // 脚注・コメントは本文の位置に付けるので、セルを選んでいる間は開かない。
-            if matches!(kind, PromptKind::NewComment(..) | PromptKind::Note(..)) && o.locked() {
-                cx.notify();
-                return;
-            }
             self.palette = None;
             self.find = None;
             self.prompt = Some(Prompt::open(o.input.editor().document(), kind));
@@ -243,28 +215,8 @@ impl WriterApp {
         }
     }
 
-    pub(crate) fn open_cell_prompt(&mut self, cx: &mut Context<Self>) {
-        let target = self.table_target();
-        if let (Some(b), Some(o)) = (target, self.open.as_mut())
-            && !self.reader.on
-        {
-            let doc = o.input.editor().document();
-            let sel = table_ui::clamp(doc, b, o.table_sel);
-            let editable = table_ui::editable(doc, b, sel);
-            o.table_sel = sel;
-            o.input.notice = (!editable)
-                .then(|| "このセルの文字は、まだ変えられません（中身が失われます）".into());
-            if !editable {
-                cx.notify();
-                return;
-            }
-            let TableSel { row, col } = sel;
-            self.open_prompt(PromptKind::CellText(b, row, col), cx);
-        }
-    }
-
     /// 入力欄つきの編集のキー。受け取ったら true。
-    pub(crate) fn prompt_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn prompt_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let Some(p) = self.prompt.as_mut() else {
             return false;
         };
@@ -279,13 +231,9 @@ impl WriterApp {
                         self.set_author(p.input.committed().to_string(), cx);
                     } else {
                         let author = self.author_name();
-                        self.act_in_cell(cx, |t| p.commit_into(t, &author));
+                        self.act(cx, |t| p.commit_into(t, &author));
                     }
                 }
-            }
-            "tab" if matches!(p.kind, PromptKind::CellText(..)) => {
-                self.prompt_key("enter", false, cx);
-                self.tab_cell(shift, cx);
             }
             "backspace" => p.input.backspace(),
             "delete" => p.input.delete(),
@@ -309,14 +257,14 @@ impl WriterApp {
         bar.show_replace = replace || bar.show_replace;
         bar.on_replace = false;
         bar.active = true;
-        bar.refresh(o.input.editor(), o.input.head());
+        bar.refresh(o.input.editor(), o.input.body_pos());
         self.find = Some(bar);
         cx.notify();
     }
 
     fn goto_match(&mut self, m: Match, cx: &mut Context<Self>) {
         let Some(o) = self.open.as_mut() else { return };
-        o.cell = None;
+        o.input.leave_cell();
         o.input.select(m.from, m.to);
         // キャレットの位置が分かればそこまで、分からなければ（表の中など）ページの頭へ。
         if o.head_caret().is_some() {
@@ -332,11 +280,7 @@ impl WriterApp {
         let (Some(o), Some(bar)) = (self.open.as_ref(), self.find.as_mut()) else {
             return;
         };
-        let near = Pos {
-            block: o.input.selection().0.block,
-            offset: o.input.selection().0.offset,
-        };
-        bar.refresh(o.input.editor(), near);
+        bar.refresh(o.input.editor(), o.input.body_pos());
         if let Some(m) = bar.current() {
             self.goto_match(m, cx);
         }
@@ -355,7 +299,7 @@ impl WriterApp {
             return;
         };
         self.act(cx, |t| {
-            t.edit_selection(|e, _, _| {
+            t.edit_document(|e| {
                 if all {
                     bar.replace_all(e)
                 } else {
@@ -417,9 +361,9 @@ impl WriterApp {
             return;
         }
         self.act(cx, |t| {
-            t.edit_selection(|e, _, _| {
-                crate::outline_drag::drop_on(e, &heads, from, onto).map(|_| ())
-            });
+            // 節を動かすと表の番号が変わる。
+            t.leave_cell();
+            t.edit_document(|e| crate::outline_drag::drop_on(e, &heads, from, onto).map(|_| ()));
         });
     }
 }

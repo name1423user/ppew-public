@@ -91,7 +91,7 @@ fn text_kind(path: &Path) -> Option<bool> {
 /// 控えのフォルダ。macOS `~/Library/Application Support/PPEWWriter/backups`、Windows `%APPDATA%\PPEWWriter\backups`。
 // mutants: untested — 本物の環境変数を読む入口だけ（中身は backup_dir_with でテスト済み）
 pub fn backup_dir() -> Option<PathBuf> {
-    backup_dir_with(|k| std::env::var_os(k))
+    backup_dir_with(crate::recent::env)
 }
 
 fn backup_dir_with(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {

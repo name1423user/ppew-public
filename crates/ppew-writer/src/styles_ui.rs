@@ -26,7 +26,7 @@ pub const DEF_ITEMS: [(&str, StyleDef); 5] = [
 /// `block` の段落のスタイルの定義を変える。そのスタイルの段落すべてに効く。
 pub fn redefine(ed: &mut Editor, block: usize, what: StyleDef) -> Result<(), EditError> {
     let doc = ed.document();
-    let id = current(doc, block).ok_or(EditError::NoSuchStyle)?;
+    let id = current(doc, &doc.body, block).ok_or(EditError::NoSuchStyle)?;
     let mut style = doc
         .styles
         .iter()
@@ -60,8 +60,9 @@ pub fn choices(doc: &Document) -> Vec<(String, String)> {
 }
 
 /// `block` の段落に実際に効いているスタイルの ID（指定が無ければ既定の段落スタイル）。
-pub fn current(doc: &Document, block: usize) -> Option<String> {
-    let Some(Block::Paragraph(p)) = doc.body.get(block) else {
+/// `blocks` は本文かセルの中身。
+pub fn current(doc: &Document, blocks: &[Block], block: usize) -> Option<String> {
+    let Some(Block::Paragraph(p)) = blocks.get(block) else {
         return None;
     };
     p.style_id.clone().or_else(|| {
@@ -88,8 +89,8 @@ pub enum ListKind {
     Number,
 }
 
-fn kind_of(doc: &Document, block: usize) -> Option<ListKind> {
-    let Some(Block::Paragraph(p)) = doc.body.get(block) else {
+fn kind_of(doc: &Document, blocks: &[Block], block: usize) -> Option<ListKind> {
+    let Some(Block::Paragraph(p)) = blocks.get(block) else {
         return None;
     };
     let r = p.numbering.as_ref()?;
@@ -102,11 +103,12 @@ fn kind_of(doc: &Document, block: usize) -> Option<ListKind> {
 }
 
 /// `from`〜`to` の段落がすべて同じ種類の一覧ならその種類（ボタンの押された表示に使う）。
-pub fn list_state(doc: &Document, from: usize, to: usize) -> Option<ListKind> {
-    let first = kind_of(doc, from)?;
+/// `blocks` は本文かセルの中身。
+pub fn list_state(doc: &Document, blocks: &[Block], from: usize, to: usize) -> Option<ListKind> {
+    let first = kind_of(doc, blocks, from)?;
     (from..=to)
-        .all(|b| match doc.body.get(b) {
-            Some(Block::Paragraph(_)) => kind_of(doc, b) == Some(first),
+        .all(|b| match blocks.get(b) {
+            Some(Block::Paragraph(_)) => kind_of(doc, blocks, b) == Some(first),
             _ => true, // 表などは飛ばされる
         })
         .then_some(first)
@@ -120,7 +122,7 @@ pub fn toggle_list(
     to: usize,
     want: ListKind,
 ) -> Result<(), EditError> {
-    if list_state(ed.document(), from, to) == Some(want) {
+    if list_state(ed.document(), &ed.document().body, from, to) == Some(want) {
         ed.remove_list(from, to)
     } else {
         ed.start_list(from, to, want == ListKind::Number)
@@ -166,8 +168,8 @@ mod styles_ui {
         let d = doc();
         let c = choices(&d);
         assert_eq!(c.len(), 2);
-        assert_eq!(current(&d, 0).as_deref(), Some("Normal"));
-        assert_eq!(current(&d, 9), None);
+        assert_eq!(current(&d, &d.body, 0).as_deref(), Some("Normal"));
+        assert_eq!(current(&d, &d.body, 9), None);
         assert_eq!(label(&c, 1), "heading 1");
     }
 
@@ -181,22 +183,37 @@ mod styles_ui {
     fn apply_style_to_range_undoes_in_one_step() {
         let mut ed = Editor::new(doc());
         ed.apply_style(0, 1, Some("Heading1")).expect("apply");
-        assert_eq!(current(ed.document(), 1).as_deref(), Some("Heading1"));
-        assert_eq!(current(ed.document(), 2).as_deref(), Some("Normal"));
+        assert_eq!(
+            current(ed.document(), &ed.document().body, 1).as_deref(),
+            Some("Heading1")
+        );
+        assert_eq!(
+            current(ed.document(), &ed.document().body, 2).as_deref(),
+            Some("Normal")
+        );
         assert!(ed.undo());
-        assert_eq!(current(ed.document(), 1).as_deref(), Some("Normal"));
+        assert_eq!(
+            current(ed.document(), &ed.document().body, 1).as_deref(),
+            Some("Normal")
+        );
     }
 
     #[test]
     fn toggle_list_starts_switches_and_removes() {
         let mut ed = Editor::new(doc());
         toggle_list(&mut ed, 0, 1, ListKind::Bullet).expect("bullet");
-        assert_eq!(list_state(ed.document(), 0, 1), Some(ListKind::Bullet));
-        assert_eq!(list_state(ed.document(), 0, 2), None); // 3つ目は一覧でない
+        assert_eq!(
+            list_state(ed.document(), &ed.document().body, 0, 1),
+            Some(ListKind::Bullet)
+        );
+        assert_eq!(list_state(ed.document(), &ed.document().body, 0, 2), None); // 3つ目は一覧でない
         toggle_list(&mut ed, 0, 1, ListKind::Number).expect("number");
-        assert_eq!(list_state(ed.document(), 0, 1), Some(ListKind::Number));
+        assert_eq!(
+            list_state(ed.document(), &ed.document().body, 0, 1),
+            Some(ListKind::Number)
+        );
         toggle_list(&mut ed, 0, 1, ListKind::Number).expect("off");
-        assert_eq!(list_state(ed.document(), 0, 1), None);
+        assert_eq!(list_state(ed.document(), &ed.document().body, 0, 1), None);
     }
 
     #[test]

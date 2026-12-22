@@ -16,6 +16,8 @@ use crate::{DraggedHeading, WriterApp, outline, ui_layout};
 
 /// 本文の選択の色（白い紙の上で文字が読める濃さ）とキャレットの幅（px）。
 const SELECTION_RGBA: u32 = 0x285bbd55;
+/// 検索の一致の色（いまの1件は選択の色が重なる）。
+const HIT_RGBA: u32 = 0x285bbd26;
 const CARET_W: f32 = 1.5;
 /// 選んでいる表のセルの枠の太さ（px）。
 const CELL_FRAME_W: f32 = 2.0;
@@ -89,6 +91,9 @@ impl WriterApp {
                                 paint_layer(p, b, 0.0, false, window, cx);
                             }
                             // ページの描画命令は白い下地から始まるので、選択は後に半透明で重ねる。
+                            for r in &mark.hits {
+                                window.paint_quad(fill(quad(*r, 0.0), rgba(HIT_RGBA)));
+                            }
                             for r in &mark.selection {
                                 window.paint_quad(fill(quad(*r, 0.0), rgba(SELECTION_RGBA)));
                             }
@@ -156,7 +161,7 @@ impl WriterApp {
             .filter(|_| !self.reader.on)
             .and_then(|o| {
                 let doc = o.input.editor().document();
-                outline::current(list, outline::page_block(doc, o.input.head().block))
+                outline::current(list, outline::page_block(doc, o.input.body_block()))
             });
         for (i, h) in list.iter().enumerate() {
             let block = h.block;

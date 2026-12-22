@@ -463,7 +463,36 @@ pub struct Table {
     pub rows: Vec<TableRow>,
     /// 編集で決める幅・結合・罫線・塗り（読み込みでは入らない。保存は WR-M5 で）。
     pub layout: TableLayout,
+    /// 読み込んだ縦結合（`w:vMerge`）の、続きのセル → 先頭のセル（行, `TableRow::cells` の添字）。
+    /// 行・列の並びが元と違う間は空（その保存は `tcPr` を書かないので結合も無くなる）。
+    pub loaded_merges: std::collections::BTreeMap<(usize, usize), (usize, usize)>,
     pub source: Source,
+}
+
+impl Table {
+    /// 開いた時の表 `o` と行・セルの並びが同じか（同じなら保存は表・行・セルの設定を元のまま残す）。
+    pub(crate) fn same_shape(&self, o: &Table) -> bool {
+        let row =
+            |(a, b): (&TableRow, &TableRow)| a.source == b.source && a.cells.len() == b.cells.len();
+        self.source == o.source
+            && self.rows.len() == o.rows.len()
+            && self.rows.iter().zip(&o.rows).all(row)
+    }
+
+    /// 結合で隠れるセルなら、その結合の先頭のセル。ほかは自分。
+    pub fn merge_head(&self, row: usize, cell: usize) -> (usize, usize) {
+        if let Some(&head) = self.loaded_merges.get(&(row, cell)) {
+            return head;
+        }
+        self.layout
+            .merges
+            .iter()
+            .find(|m| {
+                (m.row..m.row + m.row_span).contains(&row)
+                    && (m.col..m.col + m.col_span).contains(&cell)
+            })
+            .map_or((row, cell), |m| (m.row, m.col))
+    }
 }
 
 /// 表の見た目の指定。空なら元の XML のまま。

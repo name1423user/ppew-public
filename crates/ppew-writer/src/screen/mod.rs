@@ -13,7 +13,7 @@ use gpui::{
     AnyElement, ClickEvent, Context, ElementInputHandler, MouseButton, Window, canvas, div,
     prelude::*, px,
 };
-use ppew_ui::menu::{menu_row, menu_row_off};
+use ppew_ui::menu::{menu_bar, menu_row, menu_row_off};
 use ppew_ui::shell::{self, spacer, text};
 use ppew_ui::{icon, theme};
 
@@ -23,7 +23,7 @@ use crate::marks::Item;
 use crate::page_view::PAGE_GAP;
 use crate::reader_mode::{ZOOM_MAX, ZOOM_MIN};
 use crate::ui_layout::{self, Panels, SideTab};
-use crate::{WriterApp, screen_text};
+use crate::{WriterApp, outline, screen_text};
 
 const APP: theme::AppColor = theme::WRITER;
 const EDIT_ZOOM_STEP: u32 = 10;
@@ -237,7 +237,8 @@ impl WriterApp {
                 ),
             );
         }
-        bar.id("titlebar")
+        menu_bar(bar)
+            .id("titlebar")
             .on_mouse_down(MouseButton::Left, cx.listener(|v, _, _, _| v.moving = true))
             .on_mouse_up(
                 MouseButton::Left,
@@ -257,11 +258,12 @@ impl WriterApp {
     }
 
     fn status_bar(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut bar = shell::status_bar();
+        let mut bar = menu_bar(shell::status_bar());
         let Some(o) = self.open.as_ref() else {
             return bar;
         };
-        let page = o.view.page_of_block(o.input.head().block).unwrap_or(0);
+        let at = outline::page_block(o.input.editor().document(), o.input.body_block());
+        let page = o.view.page_of_block(at).unwrap_or(0);
         let mut notes = vec![];
         if let Some(why) = o.save.stopped().filter(|w| *w != autosave::MSG_NO_PATH) {
             notes.push(why.to_string());
