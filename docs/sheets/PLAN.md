@@ -192,6 +192,13 @@
 - やること: `ppew-sml` の `clean.rs`（`Workbook::clean_scan`・`apply_clean`）。画面は別の手順。
 - 検証コマンド: `cargo test -p ppew-sml clean`
 
+### UX-07a: この数字はどこから（中身）
+- 対応: AC-037〜040。`crates/ppew-sml/src/explain.rs` の `Workbook::explain`。
+- 検証コマンド: `cargo test -p ppew-sml explain`
+- 残り: 画面（UX-07b。明るく残す表示・もとの数へ進む・使っている所の一覧）。
+
+---
+
 ## 対応表
 
 | AC / POC | タスク |
