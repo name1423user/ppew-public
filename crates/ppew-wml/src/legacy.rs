@@ -1,6 +1,11 @@
 //! .doc（Word 97-2003）の読み込み（WR-M2-2b）。office_oxide の `DocumentIR` を文書モデルにする。
 //! 先頭バイトで形式を判定する（D-063）。壊れた .doc でも落ちない（読み込みは別スレッド＋ panic を捕まえる）。
 //!
+//! 上限: 段落・表の行・セルの合計は `MAX_BLOCKS`。
+//!
+//! shortcut: office_oxide は開く時点で全段落を作る（`Limits` に段落数の設定は無い）ので、その分の
+//! メモリは入力の大きさ（`MAX_TEXT_BYTES`）でしか抑えられない。抑える必要が出たら office_oxide に上限を足す。
+//!
 //! shortcut: 画像・ヘッダーフッター・コメント・結合セル・2つ目以降の節のページ設定は読まない
 //! （office_oxide が位置や部品を渡さない。WR-M0-4c の資料）。節は1つ目の用紙・余白だけ取る。
 
@@ -51,15 +56,18 @@ pub fn load_doc_with_blocks(
                 DocumentFormat::Doc,
                 &opts,
             )
-            .ok()?;
-            Some(doc.to_ir())
+            .map_err(|_| LoadError::BadFormat)?;
+            // to_ir は段落をもう一度写すので、多すぎる文書はその前に断る
+            if let Some(d) = doc.as_doc() {
+                check_marks(d.plain_text_ref(), max_blocks)?;
+            }
+            Ok::<_, LoadError>(doc.to_ir())
         })
         .map_err(|_| LoadError::BadFormat)?
         .join()
-        .map_err(|_| LoadError::BadFormat)?
-        .ok_or(LoadError::BadFormat)?;
+        .map_err(|_| LoadError::BadFormat)??;
 
-    let mut cx = Cx::default();
+    let mut cx = Cx::new(max_blocks);
     let mut doc = Document::default();
     for (i, sec) in ir.sections.iter().enumerate() {
         if i == 0
@@ -80,7 +88,7 @@ pub fn load_doc_with_blocks(
         }
         cx.elements(&sec.elements, &mut doc.body, 0);
     }
-    check_blocks(doc.body.len(), max_blocks)?;
+    check_blocks(cx.count, max_blocks)?;
     doc.footnotes = cx.notes;
     add_default_defs(&mut doc);
     Ok(Loaded {
@@ -89,9 +97,18 @@ pub fn load_doc_with_blocks(
     })
 }
 
-#[derive(Default)]
+/// 段落・セル・行の区切り（office_oxide の本文では `\n` と `\t`）を数える。
+/// 改行・タブの文字も混ざるので、上限の2倍までは通し、正確な数は `Cx` で数える。
+fn check_marks(text: &str, max_blocks: usize) -> Result<(), LoadError> {
+    let n = text.bytes().filter(|&b| b == b'\n' || b == b'\t').count();
+    check_blocks(n, max_blocks.saturating_mul(2))
+}
+
 struct Cx {
     notes: Vec<Footnote>,
+    /// 作った段落・表・行・セルの数。`max` を超えたら残りは変換しない。
+    count: usize,
+    max: usize,
 }
 
 fn para(runs: Vec<Run>) -> Paragraph {
@@ -109,6 +126,20 @@ fn text_run(text: &str) -> Run {
 }
 
 impl Cx {
+    fn new(max: usize) -> Self {
+        Cx {
+            notes: vec![],
+            count: 0,
+            max,
+        }
+    }
+
+    /// 1つ数える。上限を超えたら `false`。
+    fn take(&mut self) -> bool {
+        self.count = self.count.saturating_add(1);
+        self.count <= self.max
+    }
+
     fn runs(&self, content: &[InlineContent]) -> Vec<Run> {
         let mut out = vec![];
         for c in content {
@@ -141,41 +172,57 @@ impl Cx {
             return;
         }
         for e in els {
+            if self.count > self.max {
+                return;
+            }
             match e {
                 Element::Heading(h) => {
                     let mut p = para(self.runs(&h.content));
                     p.style_id = Some(format!("Heading{}", h.level.clamp(1, 6)));
+                    self.take();
                     out.push(Block::Paragraph(p));
                 }
-                Element::Paragraph(p) => out.push(Block::Paragraph(para(self.runs(&p.content)))),
+                Element::Paragraph(p) => {
+                    self.take();
+                    out.push(Block::Paragraph(para(self.runs(&p.content))));
+                }
                 Element::Table(t) => {
-                    let rows = t
-                        .rows
-                        .iter()
-                        .map(|r| TableRow {
+                    let mut rows = vec![];
+                    for r in &t.rows {
+                        if !self.take() {
+                            return;
+                        }
+                        let mut cells = vec![];
+                        for c in &r.cells {
+                            if !self.take() {
+                                return;
+                            }
+                            let mut v = vec![];
+                            self.elements(&c.content, &mut v, depth + 1);
+                            cells.push(v);
+                        }
+                        rows.push(TableRow {
                             is_header: r.is_header,
-                            cells: r
-                                .cells
-                                .iter()
-                                .map(|c| {
-                                    let mut v = vec![];
-                                    self.elements(&c.content, &mut v, depth + 1);
-                                    v
-                                })
-                                .collect(),
+                            cells,
                             ..Default::default()
-                        })
-                        .collect();
+                        });
+                    }
                     out.push(Block::Table(Table {
                         rows,
                         ..Default::default()
                     }));
                 }
                 Element::List(l) => self.list(l, out, depth),
-                Element::PageBreak => out.push(Block::Paragraph(para(vec![text_run("\u{c}")]))),
+                Element::PageBreak => {
+                    self.take();
+                    out.push(Block::Paragraph(para(vec![text_run("\u{c}")])));
+                }
                 Element::TextBox(t) => self.elements(&t.content, out, depth + 1),
                 Element::CodeBlock(c) => {
                     for line in c.content.lines() {
+                        if !self.take() {
+                            return;
+                        }
                         let mut p = para(vec![text_run(line)]);
                         p.style_id = Some("Code".into());
                         out.push(Block::Paragraph(p));
@@ -230,5 +277,45 @@ impl Cx {
                 self.list(n, out, depth + 1);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use office_oxide::ir::{CodeBlock, Table as IrTable, TableCell, TableRow as IrRow};
+
+    #[test]
+    fn marks_limit_exact_and_over() {
+        assert!(check_marks("a\nb\tc\nd\n", 2).is_ok()); // 区切り 4 = 2 * 2
+        assert!(check_marks("\n\n\t\t\n", 2).is_err());
+    }
+
+    #[test]
+    fn counts_rows_cells_and_stops_over_the_limit() {
+        // 行 1 + セル 3 = 4、続く 2 行は 5・6
+        let els = [
+            Element::Table(IrTable {
+                rows: vec![IrRow {
+                    cells: vec![TableCell::default(); 3],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            Element::CodeBlock(CodeBlock {
+                content: "x\ny".into(),
+                ..Default::default()
+            }),
+        ];
+        let run = |max| {
+            let mut cx = Cx::new(max);
+            let mut out = vec![];
+            cx.elements(&els, &mut out, 0);
+            (check_blocks(cx.count, max).is_ok(), out.len())
+        };
+        assert_eq!(run(6), (true, 3));
+        assert!(!run(5).0);
+        // 超えた所で打ち切る（表は作りかけのまま捨てる）
+        assert_eq!(run(3), (false, 0));
     }
 }

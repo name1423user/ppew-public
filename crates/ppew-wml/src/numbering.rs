@@ -9,6 +9,8 @@ use crate::model::{AbstractNum, Block, Document, Num, NumLevel, NumRef, Numberin
 use std::collections::HashMap;
 
 const MAX_LEVEL: u32 = 8;
+/// 英字・ローマ数字で表す番号の上限（Word の開始番号の上限）。超えたら数字。文字列が巨大になるのを防ぐ。
+const MAX_LETTER_NUMBER: u32 = 32767;
 
 fn roman(mut n: u32, upper: bool) -> String {
     const T: [(u32, &str); 13] = [
@@ -46,6 +48,7 @@ fn letters(n: u32, upper: bool) -> String {
 
 fn format(fmt: &str, n: u32) -> String {
     match fmt {
+        _ if n > MAX_LETTER_NUMBER => n.to_string(),
         "lowerLetter" => letters(n, false),
         "upperLetter" => letters(n, true),
         "lowerRoman" => roman(n, false),
@@ -70,7 +73,7 @@ pub fn labels(doc: &Document) -> Vec<Option<String>> {
             let abs = num.nums.iter().find(|n| n.id == r.num_id)?.abstract_id;
             let cur = counters.entry(abs).or_default();
             let l = r.level.min(MAX_LEVEL) as usize;
-            cur[l] = Some(cur[l].map_or(lvl.start, |v| v + 1));
+            cur[l] = Some(cur[l].map_or(lvl.start, |v| v.saturating_add(1)));
             cur[l + 1..].fill(None);
             if lvl.fmt == "bullet" {
                 return Some(lvl.text.clone());

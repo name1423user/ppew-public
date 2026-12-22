@@ -120,3 +120,44 @@ fn numbering_formats_and_bullets() {
     e.set_numbering(n);
     assert_eq!(l(&e)[..2], [Some("(IV)".into()), Some("(V)".into())]);
 }
+
+/// ファイルの w:start が巨大でも、桁あふれせず、巨大な文字列を作らない。
+#[test]
+fn huge_start_is_bounded() {
+    let one = |fmt: &str, start: u32| {
+        let mut d = doc(2);
+        d.numbering = Numbering {
+            abstracts: vec![AbstractNum {
+                id: 0,
+                levels: vec![NumLevel {
+                    level: 0,
+                    start,
+                    fmt: fmt.into(),
+                    text: "%1".into(),
+                }],
+            }],
+            nums: vec![Num {
+                id: 1,
+                abstract_id: 0,
+            }],
+            ..Default::default()
+        };
+        for b in &mut d.body {
+            if let Block::Paragraph(p) = b {
+                p.numbering = Some(NumRef {
+                    num_id: 1,
+                    level: 0,
+                });
+            }
+        }
+        labels(&d).into_iter().flatten().collect::<Vec<_>>()
+    };
+    // ちょうど 32767 は英字・ローマ数字、1つ超えると数字
+    for fmt in ["lowerLetter", "upperLetter", "lowerRoman", "upperRoman"] {
+        let v = one(fmt, 32767);
+        assert!(v[0].chars().all(char::is_alphabetic), "{fmt}");
+        assert_eq!(v[1], "32768", "{fmt}");
+    }
+    assert_eq!(one("lowerLetter", 32767)[0].len(), 1261);
+    assert_eq!(one("decimal", u32::MAX), vec![u32::MAX.to_string(); 2]);
+}

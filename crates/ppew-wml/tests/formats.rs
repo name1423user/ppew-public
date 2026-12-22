@@ -301,3 +301,29 @@ fn docm_save_as_decision() {
     assert_eq!(docm_save_as_target(true, "DOCM"), DocmSaveAs::Plain);
     assert_eq!(docm_save_as_target(false, "docx"), DocmSaveAs::Plain);
 }
+
+/// 上限は読みながら数える（超えた所で打ち切り、後ろは読まない）。表の行・セル、文字の区切りも数える。
+#[test]
+fn rtf_limit_counts_while_reading_exact_and_over() {
+    use ppew_wml::docx::LoadError;
+    use ppew_wml::rtf::load_rtf_with_blocks as load;
+    let too_complex = |src: &str, max| {
+        matches!(
+            load(src.as_bytes(), 1 << 10, max),
+            Err(LoadError::TooComplex)
+        )
+    };
+    // 後ろの壊れた \bin まで読むと BadFormat になる
+    assert!(too_complex(r"{\rtf1 \par\par\par\par\bin999999999 }", 3));
+    // 空の段落だけでなく、セル（3）+ 行（1）
+    let row = r"{\rtf1\trowd\cell\cell\cell\row}";
+    assert!(load(row.as_bytes(), 1 << 10, 4).is_ok());
+    assert!(too_complex(row, 3));
+    let rows = r"{\rtf1\row\row\row}";
+    assert!(load(rows.as_bytes(), 1 << 10, 3).is_ok());
+    assert!(too_complex(rows, 2));
+    // 1つの段落の中の文字の区切り
+    let runs = r"{\rtf1 a{}b{}c}";
+    assert!(load(runs.as_bytes(), 1 << 10, 3).is_ok());
+    assert!(too_complex(runs, 2));
+}
