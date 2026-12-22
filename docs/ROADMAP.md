@@ -232,7 +232,7 @@
 - [x] **WR-M2-11c** M2 の検証（check.sh・`docs/CHECKS.md` の Writer の行・pdfinfo と pdftotext での確認）｜担当 grader｜検証 `bash scripts/check.sh` — 照合済み（2026-12-22、CHECKS の Writer 節。AC の合格は意味しない。一部合格が残る）
 - [ ] **WR-M2-11d** M2 の版（G-11=A）｜担当 lead｜検証 `python3 scripts/project_check.py`
 - [x] **WR-M2-12a**（AC-008・018）本文の箇条書き・番号の記号を画面と PDF に描く（`numbering::labels`。字下げの指定が無ければ段ごとに 36pt・ぶら下げ 18pt。番号の定義の字下げはモデルに無い）｜担当 render｜検証 `cargo test -p ppew-wml --test page_display`
-- [ ] **WR-M2-12b**（AC-009）表の罫線と文字を描き、行の高さを中身から決める｜担当 render
+- [x] **WR-M2-12b**（AC-009）表の罫線と文字を描き、行の高さを中身から決める（読み込んだ表の列幅・結合はモデルに無いので行ごとに等分。表の中のキャレットは対象外）｜担当 render｜検証 `cargo test -p ppew-wml --test page_display`
 - [ ] **WR-M2-12c**（AC-010・018）画像を描く｜担当 render
 - [ ] **WR-M2-12d**（AC-017）脚注を配置に渡す｜担当 render
 - [x] **WR-M2-13**（AC-011）ページ番号・総ページ数（`PAGE`・`NUMPAGES`）を本文とヘッダー・フッターに挿入する操作（`Editor::insert_field`・`insert_header_footer_field`。元に戻せて `w:fldSimple` で保存）。画面の配線と、ページごとの番号を描くのは別の手順｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test page_fields`
