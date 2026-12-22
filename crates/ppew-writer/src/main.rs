@@ -1069,6 +1069,7 @@ impl WriterApp {
             .track_scroll(&self.scroll)
             .flex()
             .flex_col()
+            .items_start()
             .gap(px(PAGE_GAP))
             .py(px(PAGE_GAP))
             .bg(theme::PANEL)
@@ -1130,8 +1131,9 @@ impl WriterApp {
             col = col.child(
                 div()
                     .flex()
-                    // 中央寄せは auto の余白で（items_center は左にはみ出た分へ届かない）。
-                    .mx_auto()
+                    // 行は欄の幅以上にして中で中央寄せ。紙より狭い欄では左端から始まり、横に送れる。
+                    .min_w_full()
+                    .justify_center()
                     .flex_none()
                     .px(px(PAGE_GAP))
                     .gap(px(PAGE_GAP))

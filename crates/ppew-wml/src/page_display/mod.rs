@@ -3,15 +3,16 @@
 //! 単位は pt、原点はページの左上。
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use ppew_core::display_list::{
-    Affine, DisplayItem, DisplayList, FontData, FontId, Paint, Path, PathEl, Point, Size,
+    Affine, DisplayItem, DisplayList, FontData, FontId, ImageId, Paint, Path, PathEl, Point, Size,
 };
 use ppew_core::model::Color;
 
 use crate::model::{
-    Block as DocBlock, Document, HeaderFooterKind, HeaderFooterScope, Paragraph, Run, Section,
-    Table,
+    Align, Block as DocBlock, Document, HeaderFooterKind, HeaderFooterScope, Paragraph, Run,
+    Section, Table, Wrap,
 };
 use crate::pagination::{
     Block, Fonts, GlyphLayout, LaidPage, LineGlyphs, Note, Page, ParaFormat, Placement,
@@ -67,6 +68,7 @@ pub struct BodyLayout {
     pub labels: Vec<Option<(f32, GlyphLayout)>>,
     /// `blocks` と同じ並び（足りない分は `None`）。表だけ、セルの配置。
     tables: Vec<Option<TableGlyphs>>,
+    pictures: Vec<Picture>,
     /// `glyphs` と同じ並び。下線か取り消し線のある段落だけ、本文のバイトごとの（下線, 取り消し線）。
     pub decorations: Vec<Option<Vec<(bool, bool)>>>,
     pub notes: Vec<Note>,
@@ -82,6 +84,18 @@ pub struct BodyLayout {
     /// ヘッダー・フッターの用紙の端からの距離（pt）。
     pub header_distance: f32,
     pub footer_distance: f32,
+}
+
+/// ブロック `block` の置かれた所を基準に描く画像（pt）。
+struct Picture {
+    block: usize,
+    data: Arc<[u8]>,
+    /// 段の左端とブロックの上端からの位置。
+    x: f32,
+    y: f32,
+    size: Size,
+    /// 本文より後ろに描く（背面・回り込み）。
+    behind: bool,
 }
 
 /// 配置済みの表。行の高さは `blocks` の `Block::Table` と同じ。
@@ -119,6 +133,7 @@ const LIST_HANGING_PT: f32 = 18.0;
 const LABEL_GAP_PT: f32 = 4.0;
 /// セルの左右の余白（Word の既定 108 twip）。
 const CELL_PAD_PT: f32 = 5.4;
+const EMU_PER_PT: f32 = 12700.0;
 
 /// 本文を配置する。shortcut: 最初のセクションの用紙設定を全体に使う（段落とセクションの対応づけがモデルに無い）。
 /// 脚注の参照位置もモデルに無いので脚注は空。
@@ -152,6 +167,7 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
     let mut decorations = vec![];
     let mut labels = vec![];
     let mut tables = vec![];
+    let mut pictures = vec![];
     for (b, number) in doc.body.iter().zip(crate::numbering::labels(doc)) {
         match b {
             DocBlock::Paragraph(p) => {
@@ -189,13 +205,44 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
                 labels.push(label);
                 decorations.resize(glyphs.len(), None);
                 decorations.push(decoration_bytes(&runs));
+                let para = blocks.len();
+                let (align, indent) = (fmt.align, fmt.indent_left);
                 blocks.push(Block::Para(l.para.clone()));
                 glyphs.push(Some(l));
                 marks.push(m);
                 // 図は段落の後ろに、高さを持つブロックとして差し込む（折り返しに応じて流れに影響する）
-                for img in p.images.iter().filter_map(|&i| doc.images.get(i)) {
-                    let h = img.size.map_or(0.0, |(_, cy)| cy as f32 / 12700.0);
-                    if let Some(fb) = figure_block(&img.wrap, h) {
+                for fig in figures(doc, p) {
+                    let size = Size {
+                        width: fig.size.0 as f32 / EMU_PER_PT,
+                        height: fig.size.1 as f32 / EMU_PER_PT,
+                    };
+                    let flow = figure_block(&fig.wrap, size.height);
+                    let (block, x, y) = if flow.is_some() {
+                        // 行内の図は段落の揃えに合わせる。
+                        let free = (line_len - indent - size.width).max(0.0);
+                        let dx = match align {
+                            Align::Center => free / 2.0,
+                            Align::Right => free,
+                            _ => 0.0,
+                        };
+                        (blocks.len(), indent + dx, 0.0)
+                    } else {
+                        // shortcut: 浮動の図の位置は段と段落が基準とみなす（`relativeFrom` はモデルに無い）。
+                        let (x, y) = fig.offset.unwrap_or_default();
+                        (para, x as f32 / EMU_PER_PT, y as f32 / EMU_PER_PT)
+                    };
+                    if let Some(data) = fig.data {
+                        pictures.push(Picture {
+                            block,
+                            data,
+                            x,
+                            y,
+                            size,
+                            // 回り込みは未対応なので、文字が読めるよう後ろに描く。
+                            behind: !matches!(fig.wrap, Wrap::InFront) && flow.is_none(),
+                        });
+                    }
+                    if let Some(fb) = flow {
                         blocks.push(fb);
                         glyphs.push(None);
                         marks.push(None);
@@ -259,6 +306,7 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
         marks,
         labels,
         tables,
+        pictures,
         decorations,
         notes: vec![],
         note_glyphs: vec![],
@@ -273,6 +321,40 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
             .and_then(|s| s.footer_distance)
             .map_or(HF_DISTANCE_PT, |v| v as f32 / 20.0),
     }
+}
+
+struct Figure {
+    wrap: Wrap,
+    /// 大きさ・位置（EMU）。
+    size: (u64, u64),
+    offset: Option<(i64, i64)>,
+    /// 中身が無い（外部・読めない）図は場所だけ取る。
+    data: Option<Arc<[u8]>>,
+}
+
+/// 段落の図: 読み込んだ画像と、まだ保存していない挿入した画像。
+fn figures<'a>(doc: &'a Document, p: &'a Paragraph) -> impl Iterator<Item = Figure> + 'a {
+    let loaded = p
+        .images
+        .iter()
+        .filter_map(|&i| doc.images.get(i))
+        .map(|img| Figure {
+            wrap: img.wrap.clone(),
+            size: img.size.unwrap_or_default(),
+            offset: img.offset,
+            data: img.part.as_ref().and_then(|p| doc.media.get(p)).cloned(),
+        });
+    let new = p
+        .runs
+        .iter()
+        .filter_map(|r| r.new_image.as_ref())
+        .map(|img| Figure {
+            wrap: img.wrap.clone().unwrap_or(Wrap::Inline),
+            size: (img.cx, img.cy),
+            offset: None,
+            data: Some(Arc::from(img.bytes.as_slice())),
+        });
+    loaded.chain(new)
 }
 
 /// 段落をスタイルの書式と大きさで `width` に配置する（ヘッダーフッター・表のセル）。
@@ -494,6 +576,8 @@ pub fn page_display(body: &BodyLayout, laid: &LaidPage) -> DisplayList {
         path: rect(0.0, 0.0, g.width, g.height),
         paint: Paint::Solid(Color::WHITE),
     }];
+    let mut images = vec![];
+    picture_items(body, laid, true, &mut images, &mut items);
     for (c, col) in laid.columns.iter().enumerate() {
         let x0 = g.margins[3] + c as f32 * (g.column_width() + g.column_gap);
         if body.vertical {
@@ -502,6 +586,7 @@ pub fn page_display(body: &BodyLayout, laid: &LaidPage) -> DisplayList {
             column_items(body, col, x0, &mut items);
         }
     }
+    picture_items(body, laid, false, &mut images, &mut items);
     header_footer_items(body, laid, &mut items);
     DisplayList {
         size: Size {
@@ -513,7 +598,55 @@ pub fn page_display(body: &BodyLayout, laid: &LaidPage) -> DisplayList {
             data: bundled_font_data(),
             index: 0,
         }],
-        images: vec![],
+        images,
+    }
+}
+
+/// このページの画像のうち、本文の後ろ（`behind`）か前のもの。
+/// shortcut: 縦書き・表の中・ヘッダーフッターの画像は描かない。
+fn picture_items(
+    body: &BodyLayout,
+    laid: &LaidPage,
+    behind: bool,
+    images: &mut Vec<Arc<[u8]>>,
+    out: &mut Vec<DisplayItem>,
+) {
+    if body.vertical {
+        return;
+    }
+    let g = &body.geo;
+    for (c, col) in laid.columns.iter().enumerate() {
+        let x0 = g.margins[3] + c as f32 * (g.column_width() + g.column_gap);
+        for pl in &col.placements {
+            // ブロックの先頭が置かれた所。
+            let (block, top) = match pl {
+                Placement::Para { block, lines, y } if lines.start == 0 => {
+                    let before = match body.glyphs.get(*block) {
+                        Some(Some(gl)) if *y > 0.0 => gl.para.fmt.space_before,
+                        _ => 0.0,
+                    };
+                    (*block, g.margins[0] + y + before)
+                }
+                Placement::Rows { block, rows, y, .. } if rows.start == 0 => {
+                    (*block, g.margins[0] + y)
+                }
+                _ => continue,
+            };
+            for p in &body.pictures {
+                if p.block != block || p.behind != behind {
+                    continue;
+                }
+                out.push(DisplayItem::Image {
+                    image: ImageId(images.len() as u32),
+                    origin: Point {
+                        x: x0 + p.x,
+                        y: top + p.y,
+                    },
+                    size: p.size,
+                });
+                images.push(p.data.clone());
+            }
+        }
     }
 }
 

@@ -233,7 +233,7 @@
 - [ ] **WR-M2-11d** M2 の版（G-11=A）｜担当 lead｜検証 `python3 scripts/project_check.py`
 - [x] **WR-M2-12a**（AC-008・018）本文の箇条書き・番号の記号を画面と PDF に描く（`numbering::labels`。字下げの指定が無ければ段ごとに 36pt・ぶら下げ 18pt。番号の定義の字下げはモデルに無い）｜担当 render｜検証 `cargo test -p ppew-wml --test page_display`
 - [x] **WR-M2-12b**（AC-009）表の罫線と文字を描き、行の高さを中身から決める（読み込んだ表の列幅・結合はモデルに無いので行ごとに等分。表の中のキャレットは対象外）｜担当 render｜検証 `cargo test -p ppew-wml --test page_display`
-- [ ] **WR-M2-12c**（AC-010・018）画像を描く｜担当 render
+- [x] **WR-M2-12c**（AC-010・018）画像を画面と PDF に描く（`Document::media` に中身を持つ。行内・上下は流れの中、ほかは段落基準の位置に重ねる。表の中・ヘッダーフッター・縦書きは対象外）｜担当 render｜検証 `cargo test -p ppew-wml --test page_display`
 - [ ] **WR-M2-12d**（AC-017）脚注を配置に渡す｜担当 render
 - [x] **WR-M2-13**（AC-011）ページ番号・総ページ数（`PAGE`・`NUMPAGES`）を本文とヘッダー・フッターに挿入する操作（`Editor::insert_field`・`insert_header_footer_field`。元に戻せて `w:fldSimple` で保存）。画面の配線と、ページごとの番号を描くのは別の手順｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test page_fields`
 
@@ -314,7 +314,7 @@
 - [x] **WR-M5-1e** T01 変更履歴・コメント・脚注・目次の保存（脚注は部品の追加まで。変更履歴・コメント・目次は元のXMLを保つ・消すなら断る。モデルを作る編集は WR-M4-2a・3a・4a の時に保存も足す）（SPEC:121-125）｜担当 writer-engine｜検証 同上
 - [x] **WR-M5-1f**（AC-005）元の zip が無い文書（.doc・.rtf・.txt・.md・新しい文書）から新しい .docx を書く（D-061 の形）（SPEC:113・156、WD-09）｜担当 writer-engine｜検証 `cargo test -p ppew-wml save_new`
 - [x] **WR-M5-1g**（AC-005・019）.txt と .md のそのままの保存（.txt は元の文字コードのまま、置き換えて読んだものは断る＝D-065）（SPEC:113・156）｜担当 writer-engine｜検証 `cargo test -p ppew-wml save_text`
-- [ ] **WR-M5-1m**（D-052）保存の mutants: 1a〜1g で変えたファイル → missed を writer-engine へ（印の無い missed 0 で済み）｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <1a〜1g で変えたファイル>`
+- [ ] **WR-M5-1m**（D-052）保存の mutants: 1a〜1g で変えたファイル → missed を writer-engine へ（印の無い missed 0 で済み）｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <1a〜1g で変えたファイル>`／進み: run 50958887989 の ppew-wml 分は page_display・pagination を除きテストと印を追加。残り: その2つと、マージ後の mutants 実行で確認
 - [x] **WR-M5-1n** 変更履歴の見せ方つきの配置 `page_display::layout_body_view(doc, vertical, RevisionView)`（挿入の下線・削除の取り消し線。縦書き・脚注は線なし）。writer-ui は `PageView::new` から呼ぶ（`layout_body` は「変更後」のまま）｜担当 writer-engine
 - [x] **WR-M5-1o** `Editor::set_note_text`（脚注本文の書き換え・1歩で戻る・既存脚注も保存）／.md のリンク・画像の行き先を `Run::md_link` に持ち書き戻す（画像は読まない）／変更履歴の記録: 段落をまたぐ削除（段落ごとの取り消し線）・貼り付け（貼った文字を挿入の印）。Enter・段落の結合は印のモデルが無く記録しない｜担当 writer-engine
 - [x] **WR-M5-1x** 外部ツールでの確認: 書いた .docx を unzip と XML の整形式の検査で読み返す（python-docx を入れるかは A-4）。Word で修復ダイアログが出ないかは手動確認待ち（SPEC:128、CLAUDE.md 8章「外部ツールでも確かめる」）｜担当 grader
