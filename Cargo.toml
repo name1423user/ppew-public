@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/ppew-core", "crates/ppew-ooxml", "crates/ppew-ui", "crates/ppew-slides", "crates/ppew-sml", "crates/ppew-sheets", "crates/ppew-pdfcore", "crates/ppew-ocr", "crates/ppew-pdf", "crates/ppew-wml", "crates/ppew-writer"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "1.6.8"
@@ -55,3 +56,7 @@ debug = "line-tables-only"
 [profile.mutants]
 inherits = "dev"
 debug = "none"
+
+# 日本語などで始まる定義された名前を計算できるように1行だけ直した ironcalc_base 0.9.1（D-172）
+[patch.crates-io]
+ironcalc_base = { path = "vendor/ironcalc_base" }

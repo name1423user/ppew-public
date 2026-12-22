@@ -94,6 +94,8 @@ pub enum Command {
     OpenRules(bool),
     /// 選んだセルのピボットテーブルを元の範囲から集計し直す。
     RefreshPivot,
+    /// 確認してから外部参照の相手を読んで値を取り直す（AC-010）。
+    RefreshExternal,
     /// 選んだ範囲（1セルなら周りの表）からピボットテーブルを新しいシートに作る。
     AddPivot,
     CleanData,
@@ -605,6 +607,12 @@ pub fn entries() -> Vec<Entry> {
         OpenRules(true),
         "入力規則".into(),
         "にゅうりょくきそく データの入力規則 プルダウン リスト data validation",
+        "",
+    );
+    add(
+        RefreshExternal,
+        "外部参照を更新".into(),
+        "がいぶさんしょう 更新 こうしん 外部ブック リンク external link refresh",
         "",
     );
     add(
