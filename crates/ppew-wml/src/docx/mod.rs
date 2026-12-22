@@ -309,7 +309,7 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
 }
 
 /// `_rels/.rels` の officeDocument の Target を部品名にする。
-fn main_part_name(pkg: &Package) -> Result<String, LoadError> {
+pub(crate) fn main_part_name(pkg: &Package) -> Result<String, LoadError> {
     use quick_xml::events::Event;
     let rels = pkg
         .read_xml_part("/_rels/.rels")
