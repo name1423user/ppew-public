@@ -1,5 +1,6 @@
 //! ページ割りの結果から作る描画命令の数値固定テスト（WR-M1-8a）。
-use ppew_core::display_list::{DisplayItem, DisplayList};
+use ppew_core::display_list::{DisplayItem, DisplayList, PathEl};
+use ppew_core::model::Color;
 use ppew_wml::docx::{load_docx, load_docx_bytes};
 use ppew_wml::model::{
     Block, CellMerge, Document, Paragraph, Run, Section, SectionBreak, Source, Table, TableRow,
@@ -713,4 +714,170 @@ fn texts(dl: &DisplayList) -> String {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn markdown_links_are_underlined_and_images_get_a_framed_alt_text() {
+    use ppew_wml::model::MdLink;
+    let run = |text: &str, image: Option<bool>| Run {
+        text: text.into(),
+        md_link: image.map(|image| MdLink {
+            url: "https://example.com/a.png".into(),
+            image,
+        }),
+        ..Default::default()
+    };
+    let mut d = doc(&[""]);
+    let Block::Paragraph(p) = &mut d.body[0] else {
+        panic!("paragraph")
+    };
+    p.runs = vec![
+        run("前", None),
+        run("先", Some(false)),
+        run("絵", Some(true)),
+    ];
+    let b = layout_body(&d);
+    let dl = page_display(&b, &paginate_body(&b)[0]);
+    let colors: Vec<(&str, Color)> = dl
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::Glyphs { text, color, .. } => Some((text.as_str(), *color)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        colors,
+        [
+            ("前", Color::BLACK),
+            ("先", Color::rgb(0x05, 0x63, 0xc1)),
+            ("絵", Color::rgb(0x76, 0x76, 0x76)),
+        ]
+    );
+    // 下線（開いた線）と枠（閉じた線）が1つずつ。画像は読まない。
+    let closed: Vec<bool> = dl
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::Stroke { path, .. } => Some(path.0.contains(&PathEl::Close)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closed, [false, true]);
+    assert!(dl.images.is_empty());
+}
+
+#[test]
+fn numbers_and_images_show_in_table_cells_and_headers() {
+    use ppew_wml::model::{
+        AbstractNum, HeaderFooter, HeaderFooterKind, HeaderFooterScope, NewImage, Num, NumLevel,
+        NumRef,
+    };
+    let numbered = |text: &str| Paragraph {
+        runs: vec![Run {
+            text: text.into(),
+            ..Default::default()
+        }],
+        numbering: Some(NumRef {
+            num_id: 1,
+            level: 0,
+        }),
+        ..Default::default()
+    };
+    let mut d = Document::new_blank();
+    d.numbering.abstracts = vec![AbstractNum {
+        id: 0,
+        levels: vec![NumLevel {
+            level: 0,
+            start: 1,
+            fmt: "decimal".into(),
+            text: "%1.".into(),
+        }],
+    }];
+    d.numbering.nums = vec![Num {
+        id: 1,
+        abstract_id: 0,
+    }];
+    let mut cell = numbered("中");
+    cell.runs[0].new_image = Some(NewImage {
+        bytes: vec![1],
+        cx: 127_000,
+        cy: 127_000,
+        ..Default::default()
+    });
+    let mut t = table(&[1], false);
+    let Block::Table(tb) = &mut t else {
+        panic!("table")
+    };
+    tb.rows[0].cells[0] = vec![Block::Paragraph(cell)];
+    d.body = vec![t];
+    d.headers_footers = vec![HeaderFooter {
+        kind: HeaderFooterKind::Header,
+        scope: HeaderFooterScope::Default,
+        blocks: vec![
+            Block::Paragraph(numbered("頭")),
+            Block::Paragraph(numbered("次")),
+        ],
+        wrapped: vec![],
+        source: Default::default(),
+    }];
+    let b = layout_body(&d);
+    let dl = page_display(&b, &paginate_body(&b)[0]);
+    // 本文（表）、ヘッダーの順。
+    assert_eq!(texts(&dl), "1.中1.頭2.次");
+    assert_eq!(pictures(&dl).len(), 1);
+}
+
+#[test]
+fn loaded_header_images_are_drawn_from_the_header_rels() {
+    let w = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+    let rel = |id: &str, kind: &str, target: &str| {
+        format!(
+            r#"<Relationship Id="{id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}" Target="{target}"/>"#
+        )
+    };
+    let rels = |body: String| {
+        format!(
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{body}</Relationships>"#
+        )
+    };
+    let drawing = |id: &str| {
+        format!(
+            r#"<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="127000" cy="127000"/><a:blip xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" r:embed="{id}"/></wp:inline></w:drawing></w:r>"#
+        )
+    };
+    // 本文とヘッダーが同じ ID で別の画像を指す。
+    let parts = [
+        (
+            "[Content_Types].xml",
+            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/></Types>"#.to_string(),
+        ),
+        ("_rels/.rels", rels(rel("r1", "officeDocument", "word/document.xml"))),
+        (
+            "word/_rels/document.xml.rels",
+            rels(rel("rId1", "image", "media/body.png") + &rel("rId2", "header", "header1.xml")),
+        ),
+        ("word/_rels/header1.xml.rels", rels(rel("rId1", "image", "media/head.png"))),
+        (
+            "word/document.xml",
+            format!(
+                r#"<w:document {w}><w:body><w:p>{}</w:p><w:sectPr><w:headerReference w:type="default" r:id="rId2"/></w:sectPr></w:body></w:document>"#,
+                drawing("rId1")
+            ),
+        ),
+        ("word/header1.xml", format!(r#"<w:hdr {w}><w:p>{}</w:p></w:hdr>"#, drawing("rId1"))),
+        ("word/media/body.png", "body".to_string()),
+        ("word/media/head.png", "head".to_string()),
+    ];
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, data) in &parts {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut zip, data.as_bytes()).unwrap();
+    }
+    let d = ppew_wml::docx::load_docx_bytes(zip.finish().unwrap().into_inner()).unwrap();
+    let b = layout_body(&d);
+    let dl = page_display(&b, &paginate_body(&b)[0]);
+    let drawn: Vec<Vec<u8>> = pictures(&dl).into_iter().map(|p| p.5).collect();
+    assert_eq!(drawn, [b"body".to_vec(), b"head".to_vec()]);
 }

@@ -12,8 +12,8 @@ pub use caret::CaretMap;
 pub use faces::{face_data, use_system_fonts};
 pub(crate) use lines::parse_color;
 pub use lines::{
-    Fonts, GlyphLayout, GlyphRun, LineGlyphs, LineSpacing, ParaFormat, ParaLines,
-    bundled_font_data, layout_glyphs, layout_runs,
+    Float, Fonts, GlyphLayout, GlyphRun, LineGlyphs, LineSpacing, ParaFormat, ParaLines,
+    bundled_font_data, layout_glyphs, layout_glyphs_around, layout_runs,
 };
 pub use pages::{
     Block, Note, Page, Placement, RowItem, figure_block, paginate, paginate_from,

@@ -30,6 +30,7 @@ mod signature_ui;
 mod testkit;
 mod text_edit_ui;
 mod ui_layout;
+mod versions_ui;
 mod view_mode;
 mod viewer;
 #[cfg(test)]
@@ -205,6 +206,8 @@ struct PdfApp {
     shown: u64,
     /// 保存などの失敗（目立つ帯に出し、次の操作まで残す）。
     error: Option<&'static str>,
+    /// 開いている「前の版をのぞく」。
+    versions: Option<versions_ui::Versions>,
 }
 
 impl PdfApp {
@@ -272,6 +275,7 @@ impl PdfApp {
             seen: Default::default(),
             shown: 0,
             error: None,
+            versions: None,
         }
     }
 
@@ -1221,6 +1225,9 @@ impl PdfApp {
                 return self.pick_and_open(window, cx);
             }
             Some(WindowKey::Open) | None => {}
+        }
+        if self.versions.is_some() {
+            return self.versions_key(event, window, cx);
         }
         // 入力欄の全選択と貼り付け（ダイアログの ⌘ 止めより先）。
         if cmd && key == "a" && !shift && !alt && self.field_focused(window) {

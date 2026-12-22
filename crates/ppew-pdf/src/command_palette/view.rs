@@ -164,6 +164,7 @@ impl PdfApp {
             Command::OpenOutline => self.open_left(LeftTab::Outline, cx),
             Command::OpenAttachments => self.open_left(LeftTab::Attachments, cx),
             Command::ToggleReader => self.toggle_reader(cx),
+            Command::Versions => self.open_versions(window, cx),
             Command::ToggleLeft => self.toggle_side(true, cx),
             Command::ToggleRight => self.toggle_side(false, cx),
             Command::FirstPage => self.go_to(0, cx),

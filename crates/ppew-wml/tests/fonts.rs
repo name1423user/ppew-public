@@ -86,3 +86,37 @@ fn theme_and_run_fonts_reach_the_glyphs() {
     assert!(a[1] > a[0] * 2.0, "{a:?}");
     assert_eq!(page.fonts.len(), 1);
 }
+
+/// 読み込んだランの指定（`face`）と、画面で選んだフォント（`font`）のどちらも字形に出る。
+#[test]
+fn either_face_or_font_picks_the_font() {
+    use ppew_wml::model::{Block, Document, Paragraph, Run};
+    use_system_fonts();
+    let courier = Some("Courier New".to_string());
+    let mono = |run: Run| {
+        let d = Document {
+            body: vec![Block::Paragraph(Paragraph {
+                runs: vec![Run {
+                    text: "iM".into(),
+                    ..run
+                }],
+                ..Default::default()
+            })],
+            ..Default::default()
+        };
+        let b = layout_body(&d);
+        let a = advances(&page_display(&b, &paginate_body(&b)[0]));
+        assert!((a[0] - a[1]).abs() < 0.01, "{a:?}");
+    };
+    mono(Run {
+        font: courier.clone(),
+        ..Default::default()
+    });
+    mono(Run {
+        face: Face {
+            latin: courier,
+            east_asia: None,
+        },
+        ..Default::default()
+    });
+}

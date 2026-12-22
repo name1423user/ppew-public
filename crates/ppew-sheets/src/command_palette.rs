@@ -95,6 +95,8 @@ pub enum Command {
     CleanData,
     /// 選んだセルの「この数字はどこから」の欄を開く（UX-07）。
     Explain,
+    /// 前の版をのぞく（UX-01）。
+    Versions,
     /// 数を仮に動かして結果を見る欄を開く（UX-09）。
     WhatIf,
     /// 選んだ範囲からグラフを作る（種類つき）。
@@ -622,6 +624,12 @@ pub fn entries() -> Vec<Entry> {
         "",
     );
     add(
+        Versions,
+        "前の版をのぞく".into(),
+        "まえのはん 版 履歴 りれき 控え ひかえ 戻す もどす バックアップ version history backup",
+        "",
+    );
+    add(
         WhatIf,
         "試し書き".into(),
         "ためしがき 試す 仮 もしも シミュレーション つまみ 案 what if whatif simulation",
@@ -712,6 +720,8 @@ pub fn entries() -> Vec<Entry> {
 pub struct Ctx {
     /// 計算のモデルがある（デモの本は無い）。
     pub editable: bool,
+    /// 保存先のある本（控えがある）。
+    pub has_file: bool,
     /// セルの編集中・右パネルの欄の入力中。
     pub editing: bool,
     pub rect: Rect,
@@ -756,6 +766,7 @@ impl Ctx {
         let wb = b.doc.as_ref().map(|d| &d.wb);
         Self {
             editable: b.doc.is_some(),
+            has_file: b.file.is_some(),
             editing: b.edit.is_some() || b.field.is_some(),
             rect: b.sel.rect(b.state.sel),
             whole: b.sel.whole,
@@ -805,6 +816,9 @@ pub fn zoom_key(key: &str, secondary: bool) -> Option<Command> {
 }
 
 /// 使えるか。使えなければ理由（候補に薄く出し、選ばれたら通知に出す）。
+/// 保存先の無い本には控えが無い。
+pub const NO_FILE: &str = "保存したファイルを開いているときに使えます";
+
 pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
     if ctx.reader && !crate::reader_mode::allows_command(cmd) {
         return Err(crate::reader_mode::BLOCKED);
@@ -826,6 +840,9 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
         )
     {
         return Err(NOT_EDITABLE);
+    }
+    if cmd == Command::Versions && !ctx.has_file {
+        return Err(NO_FILE);
     }
     if let Some(f) = cmd.format_cmd() {
         let Some(ins) = &ctx.ins else {

@@ -277,7 +277,7 @@
 ### M4-T06: MVP の判定と 1.0.0
 - 対応: 全 AC
 - 依存: M4-T01〜T05
-- やること: AC-001〜032 を全部確かめ、`docs/CHECKS.md` を更新。`/preflight`。`docs/POWERPOINT_PARITY.md` を作り、現状を記録。版を 1.0.0 に上げて台帳を更新。
+- やること: AC-001・AC-002・AC-003・AC-004・AC-005・AC-006・AC-007・AC-008・AC-009・AC-010・AC-011・AC-012・AC-013・AC-014・AC-015・AC-016・AC-017・AC-018・AC-019・AC-020・AC-021・AC-022・AC-023・AC-024・AC-025・AC-026・AC-027・AC-028・AC-029・AC-030・AC-031・AC-032 を全部確かめ、`docs/CHECKS.md` を更新。`/preflight`。`docs/POWERPOINT_PARITY.md` を作り、現状を記録。版を 1.0.0 に上げて台帳を更新。
 - 完了の判定: SPEC 4章の MVP の完成条件を満たす
 - 検証コマンド: `bash scripts/check.sh` ＋ 10章の end-to-end 手順
 
@@ -304,7 +304,7 @@
 ---
 
 ## 第2段階（D-019）: M6〜M10 → 1.2.0〜2.0.0
-対象: SPEC.md 3章の第2段階の7項目と、5章「第2段階の受け入れ条件」（AC-033〜046）。決定は `docs/DECISIONS.md` の D-019。
+対象: SPEC.md 3章の第2段階の7項目と、5章「第2段階の受け入れ条件」（AC-033・AC-034・AC-035・AC-036・AC-037・AC-038・AC-039・AC-040・AC-041・AC-042・AC-043・AC-044・AC-045・AC-046）。決定は `docs/DECISIONS.md` の D-019。
 進め方（各マイルストーン共通）:
 1. 先頭の「リードが先に作る」タスク（担当: リード（先））で、共有の型（ppew-core の model・edit・display_list）を足す。公開 API の追加は着手前にるりあに確認する（CLAUDE.md 0章）。
 2. 持ち場の担当（ui / io / render）を並列で動かす。同じ保存の関数（`save_pml`）を触るものは io の中で順番にする。
@@ -374,7 +374,7 @@ TBD の扱い: TBD-004（動画の方式）・TBD-005（全種類の一覧）・
 - 検証コマンド: `cargo test -p ppew-slides inspector` / `cargo test -p ppew-slides transition_panel`（新規・仮）
 
 #### M6-T07: M6 の検証と 1.2.0
-- 対応: AC-033〜037, AC-042〜044
+- 対応: AC-033・AC-034・AC-035・AC-036・AC-037, AC-042・AC-043・AC-044
 - 担当: grader（版はリード）
 - 依存: M6-T03〜T06
 - やること: 検証を回し、結果を `docs/CHECKS.md` と `docs/PROGRESS.md` に記録。mutants は変えた範囲（ppew-core の search と edit、ppew-ooxml の save_pml の切り替え）。合格で `VERSION` と台帳を 1.2.0 に（リード）。
@@ -425,7 +425,7 @@ TBD の扱い: TBD-004（動画の方式）・TBD-005（全種類の一覧）・
 - 手動: 2つのディスプレイ（Mac・Windows）
 
 #### M7-T05: M7 の検証と 1.3.0
-- 対応: AC-039〜042
+- 対応: AC-039・AC-040・AC-041・AC-042
 - 担当: grader（版はリード）
 - 依存: M7-T02〜T04
 - やること: 検証と記録。mutants は ppew-core の edit（ノート）と ppew-ooxml の notes の範囲。合格で `VERSION` と台帳を 1.3.0 に。
@@ -466,7 +466,7 @@ TBD の扱い: TBD-004（動画の方式）・TBD-005（全種類の一覧）・
 - 検証コマンド: `cargo test -p ppew-slides comments_panel`（新規・仮）
 
 #### M8-T04: M8 の検証と 1.4.0
-- 対応: AC-041〜044
+- 対応: AC-041・AC-042・AC-043・AC-044
 - 担当: grader（版はリード）
 - 依存: M8-T02、M8-T03
 - やること: 検証と記録。合格で `VERSION` と台帳を 1.4.0 に。
@@ -534,7 +534,7 @@ TBD の扱い: TBD-004（動画の方式）・TBD-005（全種類の一覧）・
 - 検証コマンド: `cargo test -p ppew-slides animation_panel`（新規・仮）、`cargo test -p ppew-slides command_palette`
 
 #### M9-T07: M9 の検証と 1.5.0
-- 対応: AC-035〜037, AC-043〜044
+- 対応: AC-035・AC-036・AC-037, AC-043・AC-044
 - 担当: grader（版はリード）
 - 依存: M9-T03〜T06
 - やること: 検証と記録。mutants は ppew-core の animation と ppew-ooxml の pml/timing。合格で `VERSION` と台帳を 1.5.0 に。
@@ -543,7 +543,7 @@ TBD の扱い: TBD-004（動画の方式）・TBD-005（全種類の一覧）・
 ---
 
 ### M10: 動画・音声の再生と第2段階の判定 → 2.0.0
-終わったときの状態: 動画・音声を発表で再生でき（方式は TBD-004 の決まり）、保存しても消えない。第2段階の AC-033〜046 がすべて自動で合格し、手動の分が記録されている。
+終わったときの状態: 動画・音声を発表で再生でき（方式は TBD-004 の決まり）、保存しても消えない。第2段階の AC-033・AC-034・AC-035・AC-036・AC-037・AC-038・AC-039・AC-040・AC-041・AC-042・AC-043・AC-044・AC-045・AC-046 がすべて自動で合格し、手動の分が記録されている。
 確認手順: `bash scripts/check.sh`、`PPEW_FIXTURES` の往復、`cargo +nightly fuzz run load_pptx`（既存の入口）、`cargo run --release --bin bench-open -- <50枚の見本>`、手動（Mac・Windows の再生と PowerPoint との比較）。
 
 #### M10-T00: 判断（るりあ）
@@ -584,14 +584,19 @@ TBD の扱い: TBD-004（動画の方式）・TBD-005（全種類の一覧）・
 - 手動: Mac・Windows で再生と音量、PowerPoint と並べて比較
 
 #### M10-T05: 第2段階の判定と 2.0.0
-- 対応: AC-033〜046 のすべて
+- 対応: AC-033・AC-034・AC-035・AC-036・AC-037・AC-038・AC-039・AC-040・AC-041・AC-042・AC-043・AC-044・AC-045・AC-046 のすべて
 - 担当: grader（判定）、release-auditor・security-auditor（読むだけ）、perf-engineer（AC-046）、版はリード
 - 依存: M10-T02〜T04、M6〜M9 のすべて
-- やること: AC-033〜046 を全部確かめて `docs/CHECKS.md` を更新。security-auditor が新しく読む部品（ノート・コメント・動画・アニメーション）の上限と外部参照を確かめる（AC-045）。perf-engineer が AC-046 を計測する。`docs/POWERPOINT_PARITY.md` の 2〜12 節と 14.1 を更新。手動の分は `docs/PROGRESS.md` に残す。`/preflight` を通す。合格で `VERSION` と台帳を 2.0.0 に。
+- やること: AC-033・AC-034・AC-035・AC-036・AC-037・AC-038・AC-039・AC-040・AC-041・AC-042・AC-043・AC-044・AC-045・AC-046 を全部確かめて `docs/CHECKS.md` を更新。security-auditor が新しく読む部品（ノート・コメント・動画・アニメーション）の上限と外部参照を確かめる（AC-045）。perf-engineer が AC-046 を計測する。`docs/POWERPOINT_PARITY.md` の 2〜12 節と 14.1 を更新。手動の分は `docs/PROGRESS.md` に残す。`/preflight` を通す。合格で `VERSION` と台帳を 2.0.0 に。
 - 完了の判定: 自動で確かめられる項目がすべて合格。手動の項目は記録済み。
 - 検証コマンド: `bash scripts/check.sh` / `cargo +nightly fuzz run load_pptx -- -max_total_time=300` / `cargo run --release --bin bench-open -- <50枚の見本>`
 
 ---
+
+### UX-01: 前の版をのぞく
+- 対応: AC-047・AC-048・AC-049・AC-050。`crates/ppew-slides/src/viewer/versions.rs`（違いと画面）。目盛りと「この時／いま」は `ppew_ui::versions`。
+- 検証コマンド: `cargo test -p ppew-slides versions`
+- 手動確認: 「写しとして開く」の保存先の選択画面（Mac）、大きい資料での版の読み込みと「全部戻す」の待ち時間。
 
 ## MVP のあと（PowerPoint と同等までの続き）
 
@@ -649,6 +654,7 @@ TBD の扱い: TBD-004（動画の方式）・TBD-005（全種類の一覧）・
 | AC-030 | M4-T05 |
 | AC-031 | M2-T03 |
 | AC-032 | M3-T09 |
+| AC-047・AC-048・AC-049・AC-050 | UX-01 |
 | 基盤 | M0-T01, M0-T02, M0-T03 |
 | AC-033 | M6-T01, M6-T02, M6-T03 |
 | AC-034 | M6-T01, M6-T03, M6-T04 |
