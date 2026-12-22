@@ -55,12 +55,20 @@ impl PageView {
         self.laid.get(i).map(|p| page_display(&self.body, p))
     }
 
-    /// 1ページの画面上の大きさ（px）。
-    pub fn page_size_px(&self) -> (f32, f32) {
-        (
-            self.body.geo.width * PX_PER_PT,
-            self.body.geo.height * PX_PER_PT,
-        )
+    /// `i` ページ目の画面上の大きさ（px）。節ごとに用紙が違ってよい。
+    pub fn page_size_px(&self, i: usize) -> (f32, f32) {
+        let g = self
+            .laid
+            .get(i)
+            .map_or(&self.body.geo, |p| self.body.page_geo(p));
+        (g.width * PX_PER_PT, g.height * PX_PER_PT)
+    }
+
+    /// いちばん広いページの幅（px）。画面に合わせる倍率に使う。
+    pub fn max_width_px(&self) -> f32 {
+        (0..self.laid.len())
+            .map(|i| self.page_size_px(i).0)
+            .fold(0.0, f32::max)
     }
 
     /// 配置済みのブロック番号（`Document::body` から `Other` を除いた通し番号）がある最初のページ。
@@ -94,7 +102,7 @@ mod tests {
         assert!(v.page_count() >= 1);
         let d = v.page(0).expect("1ページ目");
         assert!((d.size.width - 595.3).abs() < 1.0);
-        let (w, h) = v.page_size_px();
+        let (w, h) = v.page_size_px(0);
         assert!((w - d.size.width * PX_PER_PT).abs() < 0.01 && h > w);
         assert!(v.page(v.page_count()).is_none());
         assert_eq!(v.page_of_block(usize::MAX), None);

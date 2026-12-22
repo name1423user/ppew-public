@@ -105,7 +105,7 @@ impl Desk {
 
     /// 画面の紙の四角（左上の余りと紙の間は適当な値）。
     fn papers(&self) -> Vec<[f32; 4]> {
-        let (w, h) = self.o.view.page_size_px();
+        let (w, h) = self.o.view.page_size_px(0);
         let (w, h) = (w * self.zoom, h * self.zoom);
         (0..self.o.view.page_count())
             .map(|i| {

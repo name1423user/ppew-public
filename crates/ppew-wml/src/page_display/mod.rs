@@ -16,7 +16,7 @@ use ppew_core::model::Color;
 use crate::cell_edit::CellAt;
 use crate::model::{
     Align, Block as DocBlock, Document, HeaderFooterKind, HeaderFooterScope, Paragraph, Run,
-    Section, Style, Table, VertAlign, Wrap,
+    Section, SectionBreak, Style, Table, VertAlign, Wrap,
 };
 use crate::notes::display_numbers;
 use crate::pagination::{
@@ -63,7 +63,12 @@ impl PageGeometry {
 
 /// 本文を行に分け、グリフまで配置した結果。
 pub struct BodyLayout {
+    /// 最初のセクションの用紙。ページごとの用紙は `page_geo`。
     pub geo: PageGeometry,
+    /// `Document::sections` と同じ並び（節が無い文書は1つ）。
+    pub sections: Vec<SectionLayout>,
+    /// `blocks` と同じ並びのセクション番号。
+    block_sections: Vec<usize>,
     pub blocks: Vec<Block>,
     /// `blocks` と同じ並び。段落だけ `Some`。
     pub glyphs: Vec<Option<GlyphLayout>>,
@@ -83,14 +88,31 @@ pub struct BodyLayout {
     pub note_glyphs: Vec<GlyphLayout>,
     /// 縦書き（WR-M2-5）。行は上から下、行の並びは右から左。
     pub vertical: bool,
-    /// 先頭ページだけ別（`titlePg`）・奇数偶数で別（`evenAndOddHeaders`）。
-    pub title_pg: bool,
+    /// 奇数偶数で別（`evenAndOddHeaders`）。
     pub even_odd: bool,
+}
+
+/// 1つのセクションの用紙とヘッダーフッター。
+pub struct SectionLayout {
+    pub geo: PageGeometry,
+    /// 先頭ページだけ別（`titlePg`）。
+    pub title_pg: bool,
     /// ヘッダーフッターの段落を配置したもの（WR-M2-7a）。
     pub header_footers: Vec<HfLayout>,
     /// ヘッダー・フッターの用紙の端からの距離（pt）。
     pub header_distance: f32,
     pub footer_distance: f32,
+    /// 前の節と同じページに続ける（連続の区切りで、用紙と段組みが同じ）。
+    continues: bool,
+}
+
+impl BodyLayout {
+    /// このページの用紙・余白・段組み。
+    pub fn page_geo(&self, laid: &LaidPage) -> &PageGeometry {
+        self.sections
+            .get(laid.section)
+            .map_or(&self.geo, |s| &s.geo)
+    }
 }
 
 /// ブロック `block` の置かれた所を基準に描く画像（pt）。
@@ -193,19 +215,29 @@ pub fn layout_body_with(doc: &Document, vertical: bool) -> BodyLayout {
 /// `vertical` なら縦書き: 行の長さは用紙の高さ（上下の余白の内側）、行を積む幅は用紙の幅（左右の余白の内側）。
 /// shortcut: 縦書きは 1 段だけ。
 pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> BodyLayout {
-    let mut geo = doc
-        .sections
-        .first()
-        .map(PageGeometry::from_section)
-        .unwrap_or_else(|| PageGeometry::from_section(&Section::default()));
-    if vertical {
-        geo.columns = 1;
-    }
-    let line_len = if vertical {
-        geo.column_height()
-    } else {
-        geo.column_width()
+    let geo_of = |s: &Section| {
+        let mut geo = PageGeometry::from_section(s);
+        if vertical {
+            geo.columns = 1;
+        }
+        geo
     };
+    let geos: Vec<PageGeometry> = match doc.sections.is_empty() {
+        true => vec![geo_of(&Section::default())],
+        false => doc.sections.iter().map(geo_of).collect(),
+    };
+    let line_lens: Vec<f32> = geos
+        .iter()
+        .map(|g| {
+            if vertical {
+                g.column_height()
+            } else {
+                g.column_width()
+            }
+        })
+        .collect();
+    let of_body = doc.block_sections();
+    let mut block_sections = vec![];
     let mut fonts = Fonts::with_vertical(vertical);
     let (mut blocks, mut glyphs, mut marks) = (vec![], vec![], vec![]);
     let mut decorations = vec![];
@@ -221,6 +253,8 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
         .zip(crate::numbering::all_labels(doc))
         .enumerate()
     {
+        let section = of_body.get(body_index).copied().unwrap_or(0);
+        let line_len = line_lens.get(section).copied().unwrap_or(1.0);
         match b {
             DocBlock::Paragraph(p) => {
                 let st = doc.resolve_style(p.style_id.as_deref());
@@ -320,6 +354,7 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
             }
             DocBlock::Other(_) => {}
         }
+        block_sections.resize(blocks.len(), section);
     }
     // 文末脚注は本文の後ろに段落として続ける。
     for gl in endnotes {
@@ -327,38 +362,12 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
         glyphs.push(Some(gl));
         marks.push(None);
     }
-    let hf_width = geo.width - geo.margins[1] - geo.margins[3];
-    let first = doc.sections.first();
-    let mut header_footers = vec![];
-    for h in &doc.headers_footers {
-        let paras: Vec<GlyphLayout> = h
-            .blocks
-            .iter()
-            .filter_map(|b| match b {
-                DocBlock::Paragraph(p) => Some(layout_para(&mut fonts, doc, p, &p.runs, hf_width)),
-                _ => None,
-            })
-            .collect();
-        // 同じ部品が別の適用先（既定と先頭ページなど）で使われることがある。適用先は節の参照を正とし、参照が無ければ部品自身の値。
-        let mut uses: Vec<(HeaderFooterKind, HeaderFooterScope)> = first
-            .into_iter()
-            .flat_map(|s| &s.header_footer_refs)
-            .filter(|r| r.part.as_deref() == Some(h.source.part.as_str()))
-            .map(|r| (r.kind.clone(), r.scope.clone()))
-            .collect();
-        if uses.is_empty() {
-            uses.push((h.kind.clone(), h.scope.clone()));
-        }
-        for (kind, scope) in uses {
-            header_footers.push(HfLayout {
-                kind,
-                scope,
-                paras: paras.clone(),
-            });
-        }
-    }
+    block_sections.resize(blocks.len(), geos.len() - 1);
+    let sections = layout_sections(&mut fonts, doc, geos);
     BodyLayout {
-        geo,
+        geo: sections[0].geo.clone(),
+        sections,
+        block_sections,
         blocks,
         glyphs,
         marks,
@@ -370,16 +379,74 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
         note_glyphs,
         note_marks,
         vertical,
-        title_pg: doc.sections.first().is_some_and(|s| s.title_pg),
         even_odd: doc.even_odd_headers,
-        header_footers,
-        header_distance: first
-            .and_then(|s| s.header_distance)
-            .map_or(HF_DISTANCE_PT, |v| v as f32 / 20.0),
-        footer_distance: first
-            .and_then(|s| s.footer_distance)
-            .map_or(HF_DISTANCE_PT, |v| v as f32 / 20.0),
     }
+}
+
+/// 節ごとのヘッダーフッター。指定の無い（種類, 適用先）は前の節のものを引き継ぐ（Word と同じ）。
+/// どの節からも参照されない部品は、部品自身の種類で最初の節に使う。
+fn layout_sections(
+    fonts: &mut Fonts,
+    doc: &Document,
+    geos: Vec<PageGeometry>,
+) -> Vec<SectionLayout> {
+    type Use = (HeaderFooterKind, HeaderFooterScope, usize);
+    let referenced = |part: &str| {
+        doc.sections
+            .iter()
+            .flat_map(|s| &s.header_footer_refs)
+            .any(|r| r.part.as_deref() == Some(part))
+    };
+    let mut current: Vec<Use> = doc
+        .headers_footers
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| !referenced(&h.source.part))
+        .map(|(i, h)| (h.kind.clone(), h.scope.clone(), i))
+        .collect();
+    let mut out: Vec<SectionLayout> = vec![];
+    for (si, geo) in geos.into_iter().enumerate() {
+        let section = doc.sections.get(si);
+        for r in section.into_iter().flat_map(|s| &s.header_footer_refs) {
+            let Some(i) = doc
+                .headers_footers
+                .iter()
+                .position(|h| r.part.as_deref() == Some(h.source.part.as_str()))
+            else {
+                continue;
+            };
+            current.retain(|u| (&u.0, &u.1) != (&r.kind, &r.scope));
+            current.push((r.kind.clone(), r.scope.clone(), i));
+        }
+        let width = geo.width - geo.margins[1] - geo.margins[3];
+        let header_footers = current
+            .iter()
+            .map(|(kind, scope, i)| HfLayout {
+                kind: kind.clone(),
+                scope: scope.clone(),
+                paras: doc.headers_footers[*i]
+                    .blocks
+                    .iter()
+                    .filter_map(|b| match b {
+                        DocBlock::Paragraph(p) => Some(layout_para(fonts, doc, p, &p.runs, width)),
+                        _ => None,
+                    })
+                    .collect(),
+            })
+            .collect();
+        let distance = |v: Option<u32>| v.map_or(HF_DISTANCE_PT, |v| v as f32 / 20.0);
+        let continues = section.is_some_and(|s| s.break_kind == SectionBreak::Continuous)
+            && out.last().is_some_and(|p| p.geo == geo);
+        out.push(SectionLayout {
+            title_pg: section.is_some_and(|s| s.title_pg),
+            header_distance: distance(section.and_then(|s| s.header_distance)),
+            footer_distance: distance(section.and_then(|s| s.footer_distance)),
+            header_footers,
+            continues,
+            geo,
+        });
+    }
+    out
 }
 
 /// 行 `byte` の位置に番号の幅だけ隙間を空け、（行, 行の原点からの x, 番号の配置）を返す。
@@ -927,7 +994,8 @@ fn page_tables<'a>(
                 return None;
             };
             let t = body.tables.get(*block)?.as_ref()?;
-            let (x0, top) = (column_x(&body.geo, c), body.geo.margins[0] + y);
+            let g = body.page_geo(laid);
+            let (x0, top) = (column_x(g, c), g.margins[0] + y);
             Some((t, cell_parts(t, repeated.clone(), rows.clone(), x0, top)))
         })
     })
@@ -1017,23 +1085,67 @@ fn list_label(
     (x, gl)
 }
 
-/// ページに割る（段組み込み）。
+/// ページに割る（段組み込み）。セクションは新しいページから始める（`continues` の節は前の節に続ける）。
+/// shortcut: 偶数・奇数ページの区切りで白紙は挟まない。用紙か段組みが変わる連続の区切りも改ページする。
 pub fn paginate_body(body: &BodyLayout) -> Vec<LaidPage> {
-    paginate_sections(&[SectionFlow {
-        blocks: body.blocks.clone(),
-        notes: body.notes.clone(),
-        col_h: if body.vertical {
-            body.geo.width - body.geo.margins[1] - body.geo.margins[3]
-        } else {
-            body.geo.column_height()
-        },
-        columns: body.geo.columns,
-    }])
+    // 同じ流れに入るブロックの範囲と、その流れの最初の節。
+    let mut flows: Vec<(usize, Range<usize>)> = vec![];
+    for (i, &s) in body.block_sections.iter().enumerate() {
+        match flows.last_mut() {
+            Some((f, r)) if *f == s || body.sections[*f + 1..=s].iter().all(|x| x.continues) => {
+                r.end = i + 1
+            }
+            _ => flows.push((s, i..i + 1)),
+        }
+    }
+    if flows.is_empty() {
+        flows.push((0, 0..0));
+    }
+    let notes_before = |block| body.notes.partition_point(|n| n.block < block);
+    let secs: Vec<SectionFlow> = flows
+        .iter()
+        .map(|(f, r)| {
+            let geo = &body.sections[*f].geo;
+            SectionFlow {
+                blocks: body.blocks[r.clone()].to_vec(),
+                notes: body.notes[notes_before(r.start)..notes_before(r.end)]
+                    .iter()
+                    .map(|n| Note {
+                        block: n.block - r.start,
+                        ..n.clone()
+                    })
+                    .collect(),
+                col_h: if body.vertical {
+                    geo.width - geo.margins[1] - geo.margins[3]
+                } else {
+                    geo.column_height()
+                },
+                columns: geo.columns,
+            }
+        })
+        .collect();
+    let mut pages = paginate_sections(&secs);
+    // 流れの中の番号を文書全体の番号に戻す。
+    for p in &mut pages {
+        let (section, range) = &flows[p.section];
+        let (first_block, first_note) = (range.start, notes_before(range.start));
+        p.section = *section;
+        for col in &mut p.columns {
+            for pl in &mut col.placements {
+                let (Placement::Para { block, .. } | Placement::Rows { block, .. }) = pl;
+                *block += first_block;
+            }
+            for n in &mut col.notes {
+                *n += first_note;
+            }
+        }
+    }
+    pages
 }
 
 /// 1ページぶんの描画命令。
 pub fn page_display(body: &BodyLayout, laid: &LaidPage) -> DisplayList {
-    let g = &body.geo;
+    let g = body.page_geo(laid);
     let mut items = vec![DisplayItem::Fill {
         path: rect(0.0, 0.0, g.width, g.height),
         paint: Paint::Solid(Color::WHITE),
@@ -1043,9 +1155,9 @@ pub fn page_display(body: &BodyLayout, laid: &LaidPage) -> DisplayList {
     for (c, col) in laid.columns.iter().enumerate() {
         let x0 = column_x(g, c);
         if body.vertical {
-            vertical_items(body, col, &mut items);
+            vertical_items(body, g, col, &mut items);
         } else {
-            column_items(body, col, x0, &mut images, &mut items);
+            column_items(body, g, col, x0, &mut images, &mut items);
         }
     }
     picture_items(body, laid, false, &mut images, &mut items);
@@ -1077,7 +1189,7 @@ fn picture_items(
     if body.vertical {
         return;
     }
-    let g = &body.geo;
+    let g = body.page_geo(laid);
     for (c, col) in laid.columns.iter().enumerate() {
         let x0 = column_x(g, c);
         for pl in &col.placements {
@@ -1124,16 +1236,19 @@ pub fn page_displays<'a>(
 /// このページに使うヘッダー・フッターの種類（先頭ページ別 > 奇数偶数別 > 既定）を選んで描く。
 /// 該当する種類が文書に無ければ何も描かない（Word と同じく空）。
 fn header_footer_items(body: &BodyLayout, laid: &LaidPage, out: &mut Vec<DisplayItem>) {
-    let scope = if body.title_pg && laid.first_in_section {
+    let Some(section) = body.sections.get(laid.section) else {
+        return;
+    };
+    let scope = if section.title_pg && laid.first_in_section {
         HeaderFooterScope::First
     } else if body.even_odd && laid.number % 2 == 1 {
         HeaderFooterScope::Even
     } else {
         HeaderFooterScope::Default
     };
-    let g = &body.geo;
+    let g = &section.geo;
     for kind in [HeaderFooterKind::Header, HeaderFooterKind::Footer] {
-        let Some(hf) = body
+        let Some(hf) = section
             .header_footers
             .iter()
             .find(|h| h.kind == kind && h.scope == scope)
@@ -1142,9 +1257,9 @@ fn header_footer_items(body: &BodyLayout, laid: &LaidPage, out: &mut Vec<Display
         };
         let total: f32 = hf.paras.iter().flat_map(|p| &p.para.heights).sum();
         let mut y = if kind == HeaderFooterKind::Header {
-            body.header_distance
+            section.header_distance
         } else {
-            g.height - body.footer_distance - total
+            g.height - section.footer_distance - total
         };
         for gl in &hf.paras {
             for (j, lg) in gl.lines.iter().enumerate() {
@@ -1159,8 +1274,7 @@ fn header_footer_items(body: &BodyLayout, laid: &LaidPage, out: &mut Vec<Display
 /// 文字は列の中央に正立のまま上から並べる。句読点・括弧・長音は配置時の `vert` 字形、
 /// 英数字（ASCII）は時計回りに 90 度回して寝かせる。
 /// shortcut: 回すのは ASCII の英数字だけ（半角カナ・全角英数は正立）。回した字の中心は字の高さの 0.35 で決め打ち。
-fn vertical_items(body: &BodyLayout, col: &Page, out: &mut Vec<DisplayItem>) {
-    let g = &body.geo;
+fn vertical_items(body: &BodyLayout, g: &PageGeometry, col: &Page, out: &mut Vec<DisplayItem>) {
     let right = g.width - g.margins[1];
     for pl in &col.placements {
         let Placement::Para { block, lines, y } = pl else {
@@ -1284,12 +1398,13 @@ fn push_vertical(
 
 fn column_items(
     body: &BodyLayout,
+    g: &PageGeometry,
     col: &Page,
     x0: f32,
     images: &mut Vec<Arc<[u8]>>,
     out: &mut Vec<DisplayItem>,
 ) {
-    let top = body.geo.margins[0];
+    let top = g.margins[0];
     for pl in &col.placements {
         let (block, lines, y) = match pl {
             Placement::Para { block, lines, y } => (block, lines, y),
@@ -1349,7 +1464,7 @@ fn column_items(
         }
     }
     // 脚注はその段の下端にそろえて、参照の順に積む。
-    let mut ny = top + body.geo.column_height() - col.notes_h;
+    let mut ny = top + g.column_height() - col.notes_h;
     for &n in &col.notes {
         let Some(gl) = body.note_glyphs.get(n) else {
             continue;

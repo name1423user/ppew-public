@@ -352,6 +352,36 @@ pub struct Style {
 }
 
 impl Document {
+    /// `body` の各ブロックがどのセクションか。最後以外の節は、その節の区切りの段落（`sectPr` を持つ段落）で終わる。
+    /// 区切りの段落が消えた節は数えない。
+    pub fn block_sections(&self) -> Vec<usize> {
+        let last = self.sections.len().saturating_sub(1);
+        let mut ends: Vec<(usize, usize)> = self
+            .sections
+            .iter()
+            .take(last)
+            .enumerate()
+            .filter(|(_, s)| !s.source.part.is_empty())
+            .filter_map(|(i, s)| {
+                let at = self
+                    .body
+                    .iter()
+                    .position(|b| matches!(b, Block::Paragraph(p) if p.source == s.source))?;
+                Some((at, i))
+            })
+            .collect();
+        ends.sort_unstable();
+        let mut next = ends.into_iter().peekable();
+        let mut out = Vec::with_capacity(self.body.len());
+        for b in 0..self.body.len() {
+            while next.peek().is_some_and(|e| e.0 < b) {
+                next.next();
+            }
+            out.push(next.peek().map_or(last, |e| e.1));
+        }
+        out
+    }
+
     /// スタイルを `basedOn` の連鎖で畳み込む。`None` は既定の段落スタイル。
     /// 子の指定が親に勝つ。循環は連鎖の長さで打ち切る。
     pub fn resolve_style(&self, id: Option<&str>) -> Option<Style> {
