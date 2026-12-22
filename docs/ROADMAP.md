@@ -266,7 +266,8 @@
 - [ ] **WR-M3-11a** 画面の監査（配置・ダークテーマ・状態の抜け。SPEC 9章:199-219、AC-031）｜担当 ui-review（読むだけ）
 - [ ] **WR-M3-11b** 11a の指摘を担当へ振って直す（大きければ a/b/c に分けて書き足す）｜担当 writer-ui（共通部品なら ui）
 - [x] **WR-M3-11b-1** 監査の指摘の1本目: 閉じる前の確認、閲覧モードの右パネルと欄、縦書き、⌘O・起動画面のキー、ドラッグで開く、右パネルと見出し一覧のスクロール、コメントの作成者名｜担当 writer-ui｜検証 `cargo test -p ppew-writer close_never`
-- [ ] **WR-M3-11b-2** 本文のキャレット・選択の表示とクリックでの位置決め｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
+- [x] **WR-M3-11b-2a** 本文のキャレット・クリック位置・選択範囲の公開関数（`ppew_wml::pagination::CaretMap`。表の中・脚注・ヘッダーフッター・縦書きは対象外）｜担当 render｜検証 `cargo test -p ppew-wml --test pagination caret`
+- [ ] **WR-M3-11b-2b** 画面の配線: `CaretMap` で本文のキャレット・選択の表示とクリックでの位置決め｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
 - [ ] **WR-M3-11b-3** 幅1280で A4 のページが切れる・Tab でのフォーカス移動・TEXT_MUTED のコントラスト（色が ppew-ui なら担当 ui）｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
 - [ ] **WR-M3-11b-4** 下線・揃えなどの書式の操作（資料モデル・`Edit` に無い分は writer-engine が先）・置換の ⌘H（macOS の「隠す」との兼ね合いを確かめる）｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
 - [ ] **WR-M3-11b-5** 見出し一覧の現在位置・「確認して読み込む」が空振り（読み込むか、ボタンを出さない）・最近のファイルの保存｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
