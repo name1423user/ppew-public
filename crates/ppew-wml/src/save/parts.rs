@@ -323,7 +323,12 @@ pub(super) fn headers_footers(cx: &mut Ctx, ed: &Editor, pkg: &Package) -> Resul
                 &hf.blocks,
                 &Default::default(),
             )?;
-            cx.parts_replace(part, replace_children(&xml, &root, new));
+            let out = if root.is_empty_el() {
+                append_to_root(&xml, &String::from_utf8_lossy(&new))?
+            } else {
+                replace_children(&xml, &root, new)
+            };
+            cx.parts_replace(part, out);
             continue;
         }
         // 新しい部品: 参照する節から関係の id を引く
@@ -419,11 +424,20 @@ pub(super) fn footnotes(cx: &mut Ctx, ed: &Editor, pkg: &Package) -> Result<(), 
                 let mark = if endnote { "endnoteRef" } else { "footnoteRef" };
                 let open = format!("<{pfx}p>");
                 let inner = match inner.strip_prefix(&open) {
-                    // mutants: untested — 新しい脚注の段落に `pPr` を付ける操作が無いので、条件を常に真にした違いは出ない
-                    Some(rest) if !rest.starts_with(&format!("<{pfx}pPr")) => format!(
-                        "{open}<{pfx}r><{pfx}rPr><{pfx}vertAlign {pfx}val=\"superscript\"/></{pfx}rPr><{pfx}{mark}/></{pfx}r>{rest}"
-                    ),
-                    _ => inner,
+                    Some(rest) => {
+                        // 印は段落の書式（`pPr`）の後ろ
+                        let close = format!("</{pfx}pPr>");
+                        let at = if rest.starts_with(&format!("<{pfx}pPr")) {
+                            rest.find(&close).map_or(0, |i| i + close.len())
+                        } else {
+                            0
+                        };
+                        let (head, tail) = rest.split_at(at);
+                        format!(
+                            "{open}{head}<{pfx}r><{pfx}rPr><{pfx}vertAlign {pfx}val=\"superscript\"/></{pfx}rPr><{pfx}{mark}/></{pfx}r>{tail}"
+                        )
+                    }
+                    None => inner,
                 };
                 appended.push_str(&format!(
                     "<{pfx}{item} {pfx}id=\"{}\">{inner}</{pfx}{item}>",
@@ -454,7 +468,13 @@ pub(super) fn footnotes(cx: &mut Ctx, ed: &Editor, pkg: &Package) -> Result<(), 
                 &n.blocks,
                 &Default::default(),
             )?;
-            edits.push((el.open_end..el.close_start, new));
+            edits.push(if el.is_empty_el() {
+                let whole = &x[el.start..el.end];
+                let opened = append_to_root(whole, &String::from_utf8_lossy(&new))?;
+                (el.start..el.end, opened)
+            } else {
+                (el.open_end..el.close_start, new)
+            });
         }
         match (existing, xml, root) {
             (Some(part), Some(x), Some(r)) => {

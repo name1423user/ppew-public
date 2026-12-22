@@ -126,6 +126,7 @@ pub(super) fn save_comments(
             .ok_or(no("元に無いコメントです"))?;
         if (Comment {
             resolved: o.resolved,
+            // mutants: equivalent — 読み込んだコメントの範囲を動かす操作が無く、元と同じ値
             range: o.range,
             ..(*c).clone()
         }) != *o

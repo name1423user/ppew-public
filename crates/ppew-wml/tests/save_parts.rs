@@ -142,7 +142,7 @@ fn comment_resolve_and_add_touch_only_their_ex_entries() {
 }
 
 #[test]
-fn comment_ranges_moved_by_typing_still_save() {
+fn comment_save_after_typing_before_it() {
     let (pkg, mut e) = open(two_comments(["0000000A", "0000000B"], true));
     e.apply(Edit::InsertText {
         pos: p(0, 0),
@@ -561,4 +561,74 @@ fn new_document_refuses_what_it_cannot_write() {
     for d in [h, f, s] {
         assert!(matches!(save_new(&d), Err(SaveError::Unsupported(_))));
     }
+}
+
+#[test]
+fn new_note_mark_follows_paragraph_properties() {
+    let body = format!("<w:p>{}</w:p>", run_xml("a"));
+    let (pkg, mut e) = open(mini_docx(&body, &[], "", ""));
+    let para = |align| {
+        Block::Paragraph(Paragraph {
+            runs: vec![Run {
+                text: "n".into(),
+                ..Default::default()
+            }],
+            props: ParaProps {
+                align,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    };
+    e.set_footnotes(vec![Footnote {
+        id: 1,
+        endnote: false,
+        blocks: vec![para(Some(Align::Center)), para(Some(Align::Center))],
+        source: Source::default(),
+    }]);
+    let x = part_text(&save(&pkg, &e), "word/footnotes.xml");
+    assert!(x.contains("</w:pPr><w:r><w:rPr><w:vertAlign"), "{x}");
+    assert_eq!(x.matches("<w:footnoteRef/>").count(), 1);
+}
+
+/// 中身の無い要素（`<w:hdr/>`・`<w:footnote/>`）は開いて中に書く。
+#[test]
+fn empty_header_and_note_elements_are_opened() {
+    let hdr = format!("<w:hdr {NS}/>");
+    let notes = format!("<w:footnotes {NS}><w:footnote w:id=\"1\"/></w:footnotes>");
+    let body = "<w:p><w:pPr><w:sectPr><w:headerReference w:type=\"default\" r:id=\"rId7\"/></w:sectPr></w:pPr></w:p><w:p><w:r><w:t>a</w:t></w:r><w:r><w:footnoteReference w:id=\"1\"/></w:r></w:p>";
+    let (pkg, mut e) = open(mini_docx(
+        body,
+        &[("word/header1.xml", &hdr), ("word/footnotes.xml", &notes)],
+        &format!(
+            "{}{}",
+            rel("rId7", "header", "header1.xml"),
+            rel("rId8", "footnotes", "footnotes.xml")
+        ),
+        &format!(
+            "{}{}",
+            over("header1.xml", "header"),
+            over("footnotes.xml", "footnotes")
+        ),
+    ));
+    e.set_header_footer_text(
+        0,
+        HeaderFooterKind::Header,
+        HeaderFooterScope::Default,
+        "head",
+    )
+    .unwrap();
+    e.set_note_text(1, false, "foot").unwrap();
+    let out = save(&pkg, &e);
+    let h = part_text(&out, "word/header1.xml");
+    assert!(
+        h.starts_with(&format!("<w:hdr {NS}><w:p>")) && h.ends_with("</w:p></w:hdr>"),
+        "{h}"
+    );
+    let f = part_text(&out, "word/footnotes.xml");
+    assert!(
+        f.contains("<w:footnote w:id=\"1\"><w:p>")
+            && f.ends_with("</w:p></w:footnote></w:footnotes>"),
+        "{f}"
+    );
 }
