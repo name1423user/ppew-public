@@ -1,8 +1,9 @@
 # ミュータント検査（cargo mutants）を GitHub で回す（D-104。Mac では回さない＝D-102）。
-# 2時間に1回の定期実行（D-129）: 直近3時間に変えた src の .rs（テスト専用を除く）だけを、crate ごとに4分割で回す。変更が無ければ何も回さない。
+# 2時間に1回の定期実行（D-129・D-151）: 前回成功した定期実行の後に変えた src の .rs（テスト専用を除く）だけを、crate ごとに4分割で回す。変更が無ければ何も回さない。
+# GitHub の定期実行は遅れたり飛んだりするので、時間の幅ではなく前回のコミットを起点にする。
 # PR ごとには回さず、PR の必須チェックにも入れない（必須は privacy・docs・macos）。
 # 手動で起動する: gh workflow run mutants.yml -f package=ppew-sml -f files="crates/ppew-sml/src/save.rs" -f shards=8
-# GPUI に依存しない crate（ppew-core・ppew-ooxml・ppew-sml・ppew-pdfcore）は ubuntu で回す。
+# GPUI に依存しない crate（ppew-core・ppew-ooxml・ppew-sml・ppew-pdfcore・ppew-wml）は ubuntu で回す。
 # GPUI に依存する ppew-pdf は手動実行だけ、macos-15 で回す（定期実行の対象には入れない）。
 # 公開リポジトリなので成果物は上げず、missed の一覧（コードの場所だけ）をログと Summary に出す。
 name: mutants
@@ -13,10 +14,10 @@ on:
   workflow_dispatch:
     inputs:
       package:
-        description: "crate（ppew-core / ppew-ooxml / ppew-sml / ppew-pdfcore / ppew-pdf）"
+        description: "crate（ppew-core / ppew-ooxml / ppew-sml / ppew-pdfcore / ppew-wml / ppew-pdf）"
         required: true
         type: choice
-        options: [ppew-sml, ppew-ooxml, ppew-core, ppew-pdfcore, ppew-pdf]
+        options: [ppew-sml, ppew-ooxml, ppew-core, ppew-pdfcore, ppew-wml, ppew-pdf]
       files:
         description: "対象のファイル（空白区切り、-f に渡す。空なら crate 全体）"
         required: false
@@ -31,7 +32,7 @@ permissions:
 
 concurrency:
   group: ${{ github.event_name == 'schedule' && 'mutants-schedule' || format('mutants-{0}', inputs.package) }}
-  cancel-in-progress: ${{ github.event_name == 'schedule' }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -41,6 +42,9 @@ jobs:
   plan:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # 前回の定期実行のコミットを調べる
     outputs:
       matrix: ${{ steps.p.outputs.matrix }}
       has: ${{ steps.p.outputs.has }}
@@ -55,16 +59,23 @@ jobs:
           PKG: ${{ inputs.package }}
           FILES: ${{ inputs.files }}
           N: ${{ inputs.shards }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          LAST=""
+          if [ "$EVENT" = "schedule" ]; then
+            LAST=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/mutants.yml/runs?event=schedule&status=success&branch=main&per_page=1" --jq '.workflow_runs[0].head_sha // ""')
+          fi
+          export LAST
           python3 - <<'PY'
           import json, os, subprocess
           def git(*a):
               return subprocess.run(["git", *a], capture_output=True, text=True, check=True).stdout.split()
           inc = []
           if os.environ["EVENT"] == "schedule":
-              # 3時間前以前の最後のコミットから HEAD までの変更（無ければ空の木から＝全部）
-              base = (git("rev-list", "-1", "--before=3 hours ago", "HEAD") or [git("hash-object", "-t", "tree", "/dev/null")[0]])[0]
-              for pkg in ["ppew-core", "ppew-ooxml", "ppew-sml", "ppew-pdfcore"]:
+              # 前回成功した定期実行のコミットから HEAD までの変更（前回が無ければ24時間前から）
+              base = os.environ["LAST"] or git("rev-list", "-1", "--before=24 hours ago", "HEAD")[0]
+              print("base", base)
+              for pkg in ["ppew-core", "ppew-ooxml", "ppew-sml", "ppew-pdfcore", "ppew-wml"]:
                   fs = [f for f in git("diff", "--name-only", "--diff-filter=d", base, "HEAD", "--", f"crates/{pkg}/src/")
                         if f.endswith(".rs") and "/tests/" not in f and not f.endswith(("tests.rs", "_test.rs"))]
                   if fs:
