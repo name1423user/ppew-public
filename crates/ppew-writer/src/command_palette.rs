@@ -4,6 +4,8 @@
 
 use ppew_ui::line_input::LineInput;
 
+use crate::run_style_ui::{COLORS, FONTS};
+use crate::styles_ui;
 use crate::text_input::{ALIGN_ITEMS, EFFECT_ITEMS, IN_CELL, PARA_ITEMS, Para};
 
 pub use ppew_ui::command_palette::{Palette, is_palette_key};
@@ -88,6 +90,14 @@ pub enum Command {
     Value(usize),
     /// 画像の大きさを数値で入れるとき、縦横の比を保つかの切り替え。
     KeepRatio,
+    /// 書体（0 は既定に戻す、1 から `run_style_ui::FONTS`）。
+    Font(usize),
+    /// 文字の色（0 は既定に戻す、1 から `run_style_ui::COLORS`）。
+    Color(usize),
+    /// 段落のスタイル（`styles_ui::choices` の番号）。
+    Style(usize),
+    /// 編集中の1ページ／見開き。
+    Spread,
 }
 
 /// 数値で入れる欄（名前・言い換え）。番号は `edit_ui` の `value_field` と同じ並び。
@@ -356,6 +366,26 @@ pub fn entries() -> Vec<Entry> {
             .map(|(i, (n, _))| e(C::StyleDef(i), n, "style スタイル 更新 見出し", "")),
     );
     v.push(e(
+        C::Spread,
+        "編集: 1ページ／見開きを切り替え",
+        "spread 見開き 並べ方",
+        "",
+    ));
+    let fonts = std::iter::once("書体を既定に戻す".to_string())
+        .chain(FONTS.iter().map(|f| format!("書体 {f}")));
+    let colors = std::iter::once("文字の色を既定に戻す".to_string())
+        .chain(COLORS.iter().map(|c| format!("文字の色 {}", c.0)));
+    v.extend(
+        fonts
+            .enumerate()
+            .map(|(i, n)| e(C::Font(i), &n, "font フォント 文字", "")),
+    );
+    v.extend(
+        colors
+            .enumerate()
+            .map(|(i, n)| e(C::Color(i), &n, "color カラー 色", "")),
+    );
+    v.push(e(
         C::KeepRatio,
         "画像の縦横の比を保つを切り替え",
         "image 画像 比率 アスペクト",
@@ -424,6 +454,10 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         | C::Field(_)
         | C::StyleDef(_)
         | C::Value(_)
+        | C::Font(_)
+        | C::Color(_)
+        | C::Style(_)
+        | C::Spread
             if ctx.reader =>
         {
             Err("閲覧モードでは編集できません")
@@ -469,8 +503,13 @@ pub struct OpenPalette {
 }
 
 impl OpenPalette {
-    pub fn new() -> Self {
-        let entries = entries();
+    /// `styles` は開いている文書の段落スタイル（`styles_ui::choices`）。
+    pub fn new(styles: &[(String, String)]) -> Self {
+        let mut entries = entries();
+        entries.extend((0..styles.len()).map(|i| {
+            let name = format!("スタイル: {}", styles_ui::label(styles, i));
+            e(Command::Style(i), &name, "style 見出し 本文", "")
+        }));
         let mut palette = Palette::default();
         palette.update(&entries, "");
         Self {
@@ -573,7 +612,7 @@ mod tests {
 
     #[test]
     fn command_palette_finds_by_english_and_enter_runs() {
-        let mut p = OpenPalette::new();
+        let mut p = OpenPalette::new(&[]);
         p.input.replace(None, "bold");
         p.refresh();
         assert_eq!(p.chosen(), Some(Command::Bold));
@@ -615,7 +654,7 @@ mod tests {
 
     #[test]
     fn command_palette_keys_edit_query_and_move() {
-        let mut p = OpenPalette::new();
+        let mut p = OpenPalette::new(&[]);
         let ctx = Ctx::default();
         p.input.replace(None, "太");
         p.refresh();

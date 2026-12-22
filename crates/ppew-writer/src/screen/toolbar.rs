@@ -9,7 +9,6 @@ use ppew_wml::model::Align;
 
 use super::{APP, Menu};
 use crate::command_palette::Command;
-use crate::command_palette::OpenPalette;
 use crate::run_style_ui::{self, Choice};
 use crate::styles_ui::{self, ListKind};
 use crate::table_ui::{Dir, TableCmd};
@@ -426,7 +425,7 @@ impl WriterApp {
                     .when(narrow, |b| b.w(px(148.)))
                     .on_click(cx.listener(|v, _, w, cx| {
                         v.close_menu(w, cx);
-                        v.palette = Some(OpenPalette::new());
+                        v.palette = Some(v.new_palette());
                     })),
             )
             .child(menu_anchor(

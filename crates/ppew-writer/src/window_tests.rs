@@ -721,3 +721,30 @@ fn the_default_font_of_a_new_document_survives_saving() {
     let _ = std::fs::remove_file(path);
     assert_eq!(crate::toolbar_state::unset_font(&doc), "游明朝");
 }
+
+#[test]
+fn command_search_applies_font_color_style_and_spread() {
+    let mut a = App::new("look", "あいう");
+    a.keys("secondary-a");
+    let run = |a: &mut App, q: &str| {
+        a.keys("secondary-k");
+        let q = q.to_string();
+        a.update(move |v, _, _| {
+            let p = v.palette.as_mut().unwrap();
+            p.input.replace(None, &q);
+            p.refresh();
+        });
+        a.keys("enter");
+    };
+    run(&mut a, "書体 Arial");
+    run(&mut a, "文字の色 赤");
+    let first = a.para(0).runs[0].clone();
+    assert_eq!(first.font.as_deref(), Some("Arial"));
+    assert_eq!(first.color.as_deref(), Some("C00000"));
+    let styles = a.input(|t| crate::styles_ui::choices(t.editor().document()));
+    let (id, name) = styles.last().unwrap().clone();
+    run(&mut a, &format!("スタイル: {name}"));
+    assert_eq!(a.para(0).style_id, Some(id));
+    run(&mut a, "1ページ／見開き");
+    assert!(a.read(|v| v.spread));
+}

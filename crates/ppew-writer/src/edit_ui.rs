@@ -7,8 +7,10 @@ use std::path::PathBuf;
 use gpui::{Context, PathPromptOptions, Window};
 use ppew_wml::edit::{Editor, Pos};
 
+use crate::command_palette::{Command, OpenPalette};
 use crate::find_replace::{FindBar, Match};
 use crate::image_ui;
+use crate::run_style_ui::{self, Choice};
 use crate::sections_ui::{self, Prompt, PromptKind};
 use crate::table_ui::{self, Dir, TableSel};
 use crate::text_input::TextInput;
@@ -216,6 +218,36 @@ impl WriterApp {
             self.prompt = Some(Prompt::open(o.input.editor().document(), kind));
             cx.notify();
         }
+    }
+
+    /// ⌘K を開いたときの中身（いまの文書のスタイルも並ぶ）。
+    pub(crate) fn new_palette(&self) -> OpenPalette {
+        let doc = self.open.as_ref().map(|o| o.input.editor().document());
+        OpenPalette::new(&doc.map(styles_ui::choices).unwrap_or_default())
+    }
+
+    /// 書体・文字の色・スタイル（道具バーのプルダウンと ⌘K）。
+    pub(crate) fn run_look(&mut self, c: Command, cx: &mut Context<Self>) {
+        let pick = |i: usize, all: &[&str]| {
+            let at = i.checked_sub(1);
+            at.and_then(|i| all.get(i)).map(|s| s.to_string())
+        };
+        let choice = match c {
+            Command::Font(i) => Choice::Font(pick(i, &run_style_ui::FONTS)),
+            Command::Color(i) => Choice::Color(pick(i, &run_style_ui::COLORS.map(|c| c.1))),
+            Command::Style(i) => {
+                let doc = self.open.as_ref().map(|o| o.input.editor().document());
+                let choices = doc.map(styles_ui::choices).unwrap_or_default();
+                let Some((id, _)) = choices.get(i).cloned() else {
+                    return;
+                };
+                return self.act(cx, |t| {
+                    t.edit_selection(|e, a, b| e.apply_style(a, b, Some(&id)));
+                });
+            }
+            _ => return,
+        };
+        self.act(cx, |t| t.set_run_style(&choice));
     }
 
     /// `command_palette::VALUE_ITEMS` の番号の欄。

@@ -789,7 +789,7 @@ impl WriterApp {
         if command_palette::is_palette_key(key, m.secondary(cx), shift) {
             self.palette = match self.palette {
                 Some(_) => None,
-                None => Some(OpenPalette::new()),
+                None => Some(self.new_palette()),
             };
             // 打った文字は本文と同じ経路（IME）で欄に届く。
             window.focus(&self.focus, cx);
@@ -1127,6 +1127,11 @@ impl WriterApp {
             Command::Page(i) => self.run_page(i, cx),
             Command::Field(i) => self.run_field(i, cx),
             Command::StyleDef(i) => self.redefine_style(i, cx),
+            Command::Font(_) | Command::Color(_) | Command::Style(_) => self.run_look(c, cx),
+            Command::Spread => {
+                self.spread = !self.spread;
+                self.follow = true;
+            }
             Command::KeepRatio => self.keep_ratio = !self.keep_ratio,
             Command::Value(i) => {
                 if let Some(f) = self.value_field(i) {
