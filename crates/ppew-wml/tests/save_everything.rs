@@ -157,6 +157,21 @@ fn toc(e: &mut Editor) {
     e.insert_toc(TEXTS.len(), 1, &|b| b as u32 + 1).unwrap();
 }
 
+fn split_and_join(e: &mut Editor) {
+    e.apply(Edit::SplitParagraph { pos: p(1, 1) }).unwrap();
+    e.apply(Edit::DeleteRange {
+        from: p(3, 1),
+        to: p(4, 1),
+    })
+    .unwrap();
+}
+
+/// 本文をまとめて消す（保存の確認が本文の文字を要るので、最後の1字は残す）。
+fn delete_all(e: &mut Editor) {
+    let to = p(TEXTS.len() - 1, TEXTS[TEXTS.len() - 1].chars().count() - 1);
+    e.apply(Edit::DeleteRange { from: p(0, 0), to }).unwrap();
+}
+
 const TEXTS: [&str; 8] = [
     "見出しの文",
     "二段落目",
@@ -367,10 +382,12 @@ const FILES: [Option<&str>; 4] = [
 #[test]
 fn each_operation_survives_save_and_reopen() {
     for file in FILES {
-        for (name, op) in OPS
-            .iter()
-            .chain(&[("表", add_table as fn(&mut Editor)), ("目次", toc)])
-        {
+        for (name, op) in OPS.iter().chain(&[
+            ("表", add_table as fn(&mut Editor)),
+            ("目次", toc),
+            ("改行と結合", split_and_join),
+            ("全文の削除", delete_all),
+        ]) {
             let (pkg, mut e) = open(file);
             if *name == "目次" {
                 OPS.iter().find(|o| o.0 == "スタイル").unwrap().1(&mut e);
@@ -394,6 +411,18 @@ fn all_operations_together_survive_two_rounds() {
         add_table(&mut e);
         toc(&mut e);
         let out = save(&pkg, &e);
+        // 足した箇条書き・番号は、Word でも段ごとに下がる。
+        if file.is_none() {
+            let x = part_text(&out, "word/numbering.xml");
+            assert!(
+                x.contains("<w:ind w:left=\"720\" w:hanging=\"360\"/>"),
+                "{x}"
+            );
+            assert!(
+                x.contains("<w:ind w:left=\"1440\" w:hanging=\"360\"/>"),
+                "{x}"
+            );
+        }
         same(&what, e.document(), &load_docx_bytes(out.clone()).unwrap());
 
         // 開き直した文書をさらに直す
@@ -411,6 +440,7 @@ fn all_operations_together_survive_two_rounds() {
         e.add_comment(p(2, 1), p(2, 3), "C", "d", "3つ目").unwrap();
         image(&mut e, p(7, 0), Wrap::Behind);
         e.start_list(7, 7, false).unwrap();
+        split_and_join(&mut e);
         let out = save(&pkg, &e);
         let x = part_text(&out, "word/endnotes.xml");
         assert!(!x.contains("文末の文"), "{x}");

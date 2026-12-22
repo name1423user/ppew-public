@@ -261,7 +261,7 @@ fn revisions_save_roundtrip_insert_delete_format() {
 }
 
 #[test]
-fn revisions_save_refuses_loaded_marks_mixed_with_edits() {
+fn revisions_save_loaded_marks_mixed_with_edits() {
     let bytes = mini_docx(
         "<w:p><w:r><w:t>a</w:t></w:r><w:ins w:id=\"1\" w:author=\"A\" w:date=\"d\"><w:r><w:t>b</w:t></w:r></w:ins></w:p>",
         &[],
@@ -272,7 +272,10 @@ fn revisions_save_refuses_loaded_marks_mixed_with_edits() {
     let mut e = Editor::new(load_package(&pkg).unwrap());
     e.accept_all_revisions().unwrap();
     ins(&mut e, 0, "z");
-    assert!(save_edited(&pkg, &e).is_err());
+    let out = save_edited(&pkg, &e).unwrap();
+    let x = document_xml(out.clone());
+    assert!(!x.contains("<w:ins "), "{x}");
+    assert_eq!(view_text(&first_para(out), RevisionView::Final), "zab");
 }
 
 /// 読み込んだ印（挿入・削除・文字の書式・段落の揃え）と、隣の触っていない要素。

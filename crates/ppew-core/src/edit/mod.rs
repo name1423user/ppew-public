@@ -165,7 +165,7 @@ pub enum Op {
         from: usize,
         to: usize,
     },
-    /// 資料のスライドの大きさ。中身は [`resize_slides`] で新しい大きさに合わせる（D-161）。
+    /// 資料のスライドの大きさ。中身は [`resize_slides`] で新しい大きさに合わせる（D-162）。
     SetSlideSize {
         size: (Emu, Emu),
     },

@@ -1,4 +1,4 @@
-//! UI-3c: スライドの大きさの変更の保存（D-161）。
+//! UI-3c: スライドの大きさの変更の保存（D-162）。
 
 use ppew_core::edit::{EditError, History, Op, ShapeAddr, new_slide_from_layout_op};
 use ppew_core::model::{Emu, Presentation, Shape, ShapeKind, Slide, SourceRef};
