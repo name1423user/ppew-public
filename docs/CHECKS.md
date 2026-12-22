@@ -223,3 +223,44 @@
 | POC-002 | PoC | 署名済み PDF に注釈を足して追記保存。自分の証明書で新しく署名 | Acrobat で元の署名が「有効」のまま。新しい署名は「署名は有効（証明書は信頼されていない）」 | 最優先 | 自動合格・手動待ち（追記保存で元のバイト列が残る `save_modes`、新しい署名は pdfsig で有効。Acrobat は未確認。PPEW の画面は署名後の注釈追記を「署名後に変更あり」と出す＝`tests/signature.rs` verify_detects_a_changed_byte_and_a_later_append） | 不明 | SPEC:72 / PLAN:182（M1-T02, M1-T03, M1-T06） |
 | POC-003 | PoC | 見本5個（日本語・英語、埋め込みフォントの部分化あり）で段落の途中に10文字足す | 段落内で次の行へ送られ、Acrobat で開いても同じ見た目。部分化フォントに無い文字は代わりのフォントで入る | 最優先 | 見本待ち（部分化フォントの見本5個と Acrobat）。自作の見本では段落内の行送りと代わりのフォントが合格（pdfcore text_edit） | 不明 | SPEC:73 / PLAN:183（M1-T04, M1-T06） |
 | POC-004 | PoC | スキャン PDF 3個（日本語）で、Mac と Windows の両方で文字の層を足す | 検索で目的の語が見つかる。1ページ3秒以内（M1） | 最優先 | 仮（自作の見本・Mac の Vision のみ、PROGRESS PD-M1-10a）・見本待ち（スキャン3個）。Windows は全体の完成時、3秒の判定は後の段階（最適化。るりあ 2026-12-20） | 不明 | SPEC:74 / PLAN:184（M1-T05, M1-T06） |
+
+## PPEW Writer（docs/writer/SPEC.md 5章の AC-001〜033）
+
+- 判定: WR-M2-11c・WR-M4-7a の照合（2026-12-22、main 31e4624）。根拠は main の CI run 50966032433 の macos（check.sh、失敗 0。poppler 入りなので pdfinfo・pdftotext の確認も実行）。見本テストは CI では飛ぶ。Mac では回していない。テスト名は `crates/ppew-wml`・`crates/ppew-writer` のもの。
+- 状態: `合格（自動）`・`一部合格`（不足を書く）・`見本待ち`・`後の段階`（性能・Windows の計測）。Word・実機・目視で見る部分は合格に含めず「手動」と書く。
+
+| ID | 状態 | 根拠 / 残り |
+|---|---|---|
+| AC-001 | 後の段階 | `writer-bench-open` はある（WR-M1-8c）。M1 の5回の中央値は未計測 |
+| AC-002 | 後の段階 | Windows 実機。未計測 |
+| AC-003 | 見本待ち | `pagination_match_real_fixtures_if_present`（見本の改ページ記録が必要）。仮の一致は `pagination_match_provisional_fixtures`。表・脚注・複数セクションが画面の配置に入っていない（AC-009・011・017） |
+| AC-004 | 合格（自動） | `vertical_document_is_laid_out_vertically`・`vertical_is_not_editable`・`vertical_rotates_ascii_and_keeps_kana_upright`。手動: 目視 |
+| AC-005 | 合格（自動・自作） | `txt_encodings`・`markdown_structure`・`docm_keeps_macro_part_unexecuted`・`save_modes`・`japanese_via_codepage_and_unicode`・`save_as_refuses_doc_and_rtf_names`・`text_files_save_in_place_with_their_own_form`。`external_doc_fixtures_open` は見本待ち |
+| AC-006 | 合格（自動） | `type_move_delete`・`ime_marked_then_commit`・`clipboard_copy_cut_paste`・`clipboard_copy_paste_keeps_format`・`click_places_caret_and_shift_click_selects`。手動: 実機の IME、Word で開く |
+| AC-007 | 一部合格 | `run_effects_*`・`run_style_*`・`align_positions_glyphs`・`bold_italic_and_para_format`。不足: 選んだフォント名が画面と PDF の字形に出ない（同梱 Noto Sans JP だけで描く。`page_display` の `fonts`）。手動: Word |
+| AC-008 | 一部合格 | `styles_apply_undo_and_definition_change`・`numbering_nested_and_renumber`・`toggle_list_starts_switches_and_removes`。不足: 箇条書き・番号の記号が画面と PDF に描かれない（`numbering::labels` を配置が使わない）。スタイル定義を変える画面が無い |
+| AC-009 | 一部合格 | `table_edit_*`・`rows_and_cols_follow_the_selected_cell`・`pagination_table_splits_and_repeats_header`。不足: 表の罫線と文字が画面と PDF に出ない（`page_display/mod.rs` の `column_items` の shortcut。行の高さは固定 20pt） |
+| AC-010 | 一部合格 | `image_wrap_*`・`insert_resize_wrap_and_cycle`。不足: 画像が画面と PDF に描かれない（`page_display` の `images: vec![]`）。四角・外周の回り込みは未対応 |
+| AC-011 | 一部合格 | `sections_*`（wml）・`paper_margins_and_landscape_keep_each_other`・`columns_break_title_page_and_range_errors`・`pagination_match_header_footer_first_and_even_odd`。不足: 画面の配置は最初のセクションの用紙・段組みだけ。ページ番号のフィールドを足せず、描画で計算しない。手動: Word |
+| AC-012 | 一部合格 | `find_replace_options`・`find_replace_all_is_one_undo_and_keeps_format`・`revisions_replace_is_recorded_as_delete_plus_insert`。不足: 書式つき検索の指定が画面に無い（engine の `FindOptions.bold/italic` だけ） |
+| AC-013 | 一部合格 | `revisions_accept_and_reject`・`view_cycles_through_all_three`・`balloons_follow_view`。不足: 読み込んだ文書の変更の承諾・却下は保存できない（`revisions_save_refuses_loaded_marks_instead_of_dropping`）。手動: Word と同じ結果 |
+| AC-014 | 一部合格 | `revisions_record_insert_delete_and_views`・`tracking_records_typing_with_author_and_stops`・`revisions_save_roundtrip_insert_delete_format`。不足: 保存される書式の変更は太字・斜体だけ（下線・大きさ・色などは rPrChange にならない）。手動: Word |
+| AC-015 | 合格（自動） | `comments_add_reply_resolve_saved_and_reopened`・`comments_delete_loaded_comment_removes_marks`・`add_reply_resolve_delete_cards`。手動: Word で同じスレッド |
+| AC-016 | 一部合格 | `insert_and_update_toc`・`insert_then_update_uses_page_numbers`・`page_numpages_date_and_cached`。不足: 画面と PDF はフィールドを計算せず保存済みの値（`fields::eval` を使うのは目次だけ） |
+| AC-017 | 一部合格 | `numbers_follow_reference_order`・`insert_numbers_by_reference_order`・`pagination_footnote_*`。不足: 画面と PDF の配置に脚注が渡らない（`page_display/mod.rs` の `notes: vec![]`）。順番の入れ替えの画面が無い（`move_note_ref` は未配線） |
+| AC-018 | 一部合格 | `markdown_structure`・`markdown_links_and_images_keep_their_paths_without_loading_them`。不足: 番号・表・画像が画面に描かれない（AC-008〜010） |
+| AC-019 | 合格（自動） | `markdown_roundtrip_*`・`save_text_md_roundtrips_structure`・`asks_only_for_md_with_losses`・`markdown_lossy_source_is_not_overwritten` |
+| AC-020 | 合格（自動・自作）・見本待ち | `roundtrip_own_fixtures`・`unmodified_editor_saves_identical`・`edit_save_reload_keeps_content_and_untouched_parts`。`roundtrip_external_fixtures` は見本10個が必要。手動: Word が修復なしで開く |
+| AC-021 | 合格（自動） | autosave の `timing_waits_for_idle_and_edits`・`saves_atomically_and_detects_outside_change`、控え10個は `ppew-ui/src/files.rs` のテスト。手動: 強制終了 |
+| AC-022 | 一部合格 | `writes_pdf_with_every_page`（pdfinfo のページ数・pdftotext の文字）・`headings_become_bookmarks`。不足: 表・画像・脚注・番号が PDF に出ない（AC-008〜010・017）。見本10個は見本待ち |
+| AC-023 | 合格（自動） | `command_palette_names_unique_and_found_in_top3`・`command_palette_registers_toolbar_and_panel`・`paragraph_shows_paragraph_settings_only`。手動: ⌘K |
+| AC-024 | 合格（自動） | `picks_heading_styles_with_block_numbers`・`outline_move_*`・`section_travels_with_its_sub_headings`。手動: クリックとドラッグ |
+| AC-025 | 合格（自動） | `edit_undo_limit_200_and_redo_cleared`・`detects_then_overwrite_resumes`（1秒ごとに確認）・`keeps_only_documents`・`lists_risks_and_missing_fonts`。手動: Finder のダブルクリック |
+| AC-026 | 一部合格 | `tests/security.rs`・`broken_files_are_refused_or_partial`・`every_truncation_and_corruption_is_safe`・`panic_becomes_an_error`。不足: fuzz は入口のビルドだけで長時間は未実行（WR-M2-1c）。.rtf・.doc の fuzz 入口が無い |
+| AC-027 | 合格（自動） | `docm_keeps_macro_part_unexecuted`・`docm_save_as_decision`・`macro_document_is_not_saved_as_other_format`。監査は WR-M2-11a |
+| AC-028 | 合格（自動） | `external_refs_recorded_not_read`・`markdown_links_and_images_keep_their_paths_without_loading_them`。監査は WR-M2-11a |
+| AC-029 | 後の段階 | 未計測。`paginate_incremental` のテストはあるが画面は使っていない |
+| AC-030 | 後の段階 | 未計測 |
+| AC-031 | 合格（自動） | `folds_below_1280`・`reader_mode_hides_right_pane_at_any_width`。手動: ダーク・白いページの目視 |
+| AC-032 | 合格（自動） | `new_document_is_a4_portrait_with_word_like_styles`・`new_document_is_blank_a4_and_unmodified`。手動: 実機の Word の既定値と照合（D-144） |
+| AC-033 | 合格（自動） | `reader_mode_layout_and_toggle`・`reader_mode_search_finds_and_cycles`・`reader_mode_never_autosaves`。100ms は未計測。手動: 実機 |
