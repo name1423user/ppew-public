@@ -27,11 +27,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # PDF も 30分回すと累積で 500 を超える（pdf_m2_search、run 51019152713。入力1件は 45MB 以下）。1回の確保は 500 で止める
           # 2048 は ASan の保留領域と長い実行の累積の分（load_pptx は 500 で落ちたが、その入力1件は 43MB）
-          - { target: open_pdf_hayro, rss: 500 }
-          - { target: open_pdf_lopdf, rss: 500 }
-          - { target: pdf_m2_read, rss: 500 }
-          - { target: pdf_m2_search, rss: 500 }
+          - { target: open_pdf_hayro, rss: 2048, extra: "-malloc_limit_mb=500" }
+          - { target: open_pdf_lopdf, rss: 2048, extra: "-malloc_limit_mb=500" }
+          - { target: pdf_m2_read, rss: 2048, extra: "-malloc_limit_mb=500" }
+          - { target: pdf_m2_search, rss: 2048, extra: "-malloc_limit_mb=500" }
           - { target: open_xlsx_bytes, rss: 2048 }
           - { target: load_pptx, rss: 2048 }
           - { target: open_package, rss: 2048 }
