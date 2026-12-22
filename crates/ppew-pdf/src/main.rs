@@ -723,6 +723,10 @@ impl PdfApp {
         self.search.open = true;
         self.field = Field::Search;
         window.focus(&self.search_focus, cx);
+        // 閉じる前の語が残っていれば、件数と強調を出し直す。
+        if self.search.needs_search() {
+            self.run_search(cx);
+        }
         cx.notify();
     }
 
@@ -1079,12 +1083,19 @@ impl PdfApp {
 
     /// ⌘V: 開いている入力欄のカーソル位置へ。中身はログに出さない。
     fn paste(&mut self, cx: &mut Context<Self>) {
-        let multi = self.field == Field::Form
-            && self
+        let multi = match self.field {
+            Field::Form => self
                 .form
                 .active
                 .and_then(|i| self.form.info.fields.get(i))
-                .is_some_and(|f| f.multiline);
+                .is_some_and(|f| f.multiline),
+            Field::AnnotProp => self
+                .annot
+                .edit
+                .as_ref()
+                .is_some_and(|e| e.prop == annotate_ui::Prop::Memo),
+            _ => false,
+        };
         let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) else {
             return;
         };
@@ -1092,7 +1103,8 @@ impl PdfApp {
         if let Some(input) = self.active_input()
             && !input.is_composing()
         {
-            input.replace(None, &text);
+            // 改行が残るのは、複数行の欄のときだけ（`paste_text`）。
+            input.replace_multiline(None, &text);
             cx.notify();
         }
     }
@@ -2089,8 +2101,10 @@ impl PdfApp {
                         } else {
                             (c, 1.0)
                         };
+                        let b = Bounds::from_corners(pt(r[0], r[1]), pt(r[2], r[3]));
                         window.paint_quad(gpui::quad(
-                            Bounds::from_corners(pt(r[0], r[1]), pt(r[2], r[3])),
+                            // 選びの枠は外側に出す（中の文字に重ねない）。
+                            if *sel { b.dilate(px(3.0)) } else { b },
                             px(0.0),
                             gpui::Rgba { a: 0.15, ..c },
                             px(w),

@@ -79,7 +79,7 @@ impl PdfApp {
                                     .text_color(APP.accent)
                                     .child(SharedString::from(word)),
                             )
-                            .child(SharedString::from(after)),
+                            .child(div().min_w_0().truncate().child(SharedString::from(after))),
                     )
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.search.current = Some(i);

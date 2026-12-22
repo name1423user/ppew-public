@@ -349,6 +349,7 @@ impl PdfApp {
         let (before, after) = (before.to_string(), after.to_string());
         screen::input_frame(true)
             .w(px(PAD_W))
+            .child(caret(before, after))
             .when(empty, |d| {
                 d.child(
                     div()
@@ -356,7 +357,6 @@ impl PdfApp {
                         .child("署名の名前（例: 自分用）"),
                 )
             })
-            .child(caret(before, after))
             .child(
                 canvas(
                     move |b, _, _| cell.set(Some(b)),

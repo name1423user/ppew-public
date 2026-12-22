@@ -223,7 +223,7 @@ pub fn summary(added: usize, skipped: usize, failed: usize) -> String {
         "文字の層を足すページはありませんでした".to_string()
     };
     if skipped > 0 {
-        text += &format!("。文字があるか見つからない {skipped} ページは飛ばしました");
+        text += &format!("。文字がすでにある、または見つからない {skipped} ページは飛ばしました");
     }
     if failed > 0 {
         text += &format!("。{failed} ページは足せませんでした");

@@ -4,7 +4,6 @@ use gpui::{
     Context, Div, ElementInputHandler, FontWeight, SharedString, Stateful, div, prelude::*, px,
     relative,
 };
-use ppew_ui::line_input::LineInput;
 use ppew_ui::shell::{spacer, stepper, text, zoom_button};
 use ppew_ui::{button, icon, side, theme};
 
@@ -78,13 +77,7 @@ impl PdfApp {
             return false;
         }
         match (key, e.prop) {
-            // `replace` は改行を捨てるので、作り直して入れる（貼り付けの改行は入らない）。
-            ("enter", Prop::Memo) => {
-                let (t, at) = (e.input.text(), e.input.cursor());
-                let mut next = LineInput::new(format!("{}\n{}", &t[..at], &t[at..]));
-                next.set_cursor_byte(at + 1);
-                e.input = next;
-            }
+            ("enter", Prop::Memo) => e.input.replace_multiline(None, "\n"),
             ("escape", Prop::Width | Prop::Opacity) => {
                 self.annot.edit = None;
                 self.field = Field::None;

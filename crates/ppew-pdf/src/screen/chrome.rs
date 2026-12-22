@@ -365,7 +365,7 @@ impl PdfApp {
                         .on_click(cx.listener(|app, _, _, cx| app.form_clear(cx))),
                 ),
             ToolTab::Sign if !self.edit_mode().allows_edit() => bar
-                .child(text("この PDF は編集できません", 12., theme::TEXT_MUTED))
+                .child(text(self.cannot_edit_text(), 12., theme::TEXT_MUTED))
                 .child(
                     plain("sig-recheck", "署名を確かめ直す")
                         .on_click(cx.listener(|app, _, _, cx| app.sig_recheck(cx))),
@@ -419,7 +419,8 @@ impl PdfApp {
             );
         }
         if chosen == Some(Tool::Stamp) {
-            bar = bar.child(shell::sep());
+            // スタンプの名前は14個あり1行に収まらないので、折り返す。
+            bar = bar.flex_wrap().h_auto().py(px(6.)).child(shell::sep());
             for (i, (_, label)) in ppew_pdfcore::save::STAMP_NAMES.into_iter().enumerate() {
                 bar = bar.child(
                     super::chip(("annot-stamp", i), label, self.annot.stamp == i)
@@ -434,9 +435,18 @@ impl PdfApp {
         bar
     }
 
+    /// 道具の代わりに出す理由。保存中（署名の確認を出している間を含む）は一時的なもの。
+    fn cannot_edit_text(&self) -> &'static str {
+        if self.saving {
+            "保存が終わるまで、編集はできません"
+        } else {
+            "この PDF は編集できません"
+        }
+    }
+
     fn page_bar(&self, mut bar: Div, cx: &mut Context<Self>) -> Div {
         if !self.edit_mode().allows_edit() {
-            return bar.child(text("この PDF は編集できません", 12., theme::TEXT_MUTED));
+            return bar.child(text(self.cannot_edit_text(), 12., theme::TEXT_MUTED));
         }
         for (i, (item, label)) in ITEMS.into_iter().enumerate() {
             bar = bar.child(
@@ -666,6 +676,10 @@ impl PdfApp {
         self.text_off();
         self.tool_tab = ToolTab::Annot;
         self.annot.tool = t.and_then(|t| annotate_ui::toggle(self.annot.tool, t));
+        // 描く道具に切り替えたら、前の注釈の設定を右に残さない。
+        if self.annot.tool.is_some() && self.prop_commit() {
+            self.annot.selected = None;
+        }
         cx.notify();
     }
 }
