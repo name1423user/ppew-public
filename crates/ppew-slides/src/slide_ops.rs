@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 
 use ppew_core::edit::{EditError, Op, UNDO_LIMIT, new_slide_from_layout_op};
-use ppew_core::model::{Presentation, Slide, SourceRef};
+use ppew_core::model::{Emu, Presentation, Slide, SourceRef};
 
 /// 「追加」の操作と、足したスライドの番号。`current` の次（0枚なら先頭）に入れる。
 /// `layout` を選べばそのレイアウト、無ければ今のスライドのレイアウト（.ppt などレイアウトの一覧が
@@ -72,6 +72,15 @@ pub fn move_op(from: usize, to: usize, count: usize) -> Option<Op> {
 }
 
 /// 削除した後に見るスライド（同じ位置、最後を消したら1つ前）。
+/// 「新しい資料を作る」の中身: 16:9 の白紙1枚。
+pub fn blank_deck() -> Presentation {
+    Presentation {
+        slide_size: (Emu(12_192_000), Emu(6_858_000)),
+        slides: vec![Slide::default()],
+        ..Presentation::default()
+    }
+}
+
 pub fn after_delete(index: usize, remaining: usize) -> usize {
     index.min(remaining.saturating_sub(1))
 }

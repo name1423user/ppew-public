@@ -10,20 +10,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    BorderStyle, Bounds, Context, ElementInputHandler, Entity, FocusHandle, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels,
-    ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle, Window, canvas, div,
-    point, prelude::*, px, relative, size, uniform_list,
+    BorderStyle, Bounds, Context, Entity, FocusHandle, KeyDownEvent, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, ScrollStrategy, SharedString,
+    Subscription, Task, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, size,
 };
 use ppew_core::edit::{CellRange, History, Op};
 use ppew_core::layout::{FontSystem, layout_slide};
 use ppew_core::model::{Presentation, Rect as EmuRect, Slide};
 use ppew_core::package::Package;
 use ppew_slides::autosave::{self, Autosave};
-use ppew_slides::canvas::paint::{
-    FontRegistry, MARGIN, PreparedSlide, paint_layer, paint_slide, slide_rect,
-};
-use ppew_slides::command_palette::InsertCmd;
+use ppew_slides::canvas::paint::{FontRegistry, MARGIN, PreparedSlide, paint_slide, slide_rect};
 use ppew_slides::command_palette::{Entry, is_palette_key};
 use ppew_slides::comments_panel;
 use ppew_slides::external::{Stamp, Watcher};
@@ -35,13 +31,15 @@ use ppew_slides::slide_ops::{self, Effect, Effects, SlideMenu};
 use ppew_slides::slideshow::presenter::Presenter;
 use ppew_slides::slideshow::view::{Exit, Slideshow};
 use ppew_slides::slideshow::{NO_SECOND_SCREEN, Show, audience_display};
-use ppew_slides::ui::layout::{self as ly, RightPanel};
+use ppew_slides::ui::layout::{self as ly, Panels};
 use ppew_slides::ui::missing_fonts::MissingFonts;
 use ppew_slides::ui::recent;
 
 use crate::theme;
 use ppew_ui::button::button;
-use ppew_ui::notice;
+
+#[path = "screen/mod.rs"]
+mod screen;
 
 mod animation;
 mod comments;
@@ -229,7 +227,7 @@ impl Render for DraggedSlide {
             .px_2()
             .py_1()
             .rounded_sm()
-            .bg(theme::ACCENT)
+            .bg(theme::SLIDES.tint)
             .text_xs()
             .text_color(theme::TEXT)
             .child(format!("スライド {}", self.0 + 1))
@@ -257,7 +255,7 @@ pub struct Viewer {
     focus: FocusHandle,
     registry: FontRegistry,
     recent: Vec<PathBuf>,
-    panel: RightPanel,
+    panels: Panels,
     list_scroll: UniformListScrollHandle,
     /// 発表中のスライドショー（発表者ツールを含む）。
     show: Option<Showing>,
@@ -285,8 +283,6 @@ pub struct Viewer {
     line: Option<line::Line>,
     /// コマンド検索の一覧（開いたときに作る）。
     commands: Vec<Entry>,
-    /// 狭い幅（右パネルの開閉ボタンが出ている）。描くたびに更新する。
-    narrow: bool,
     /// 編集モード・閲覧モード（AC-032）と、閲覧モードのズーム・スクロール・検索。
     mode: Mode,
     zoom: f32,
@@ -295,13 +291,15 @@ pub struct Viewer {
     /// 編集モードの検索と置換の欄（出している間だけ `Some`）と、今のスライドの当たりの強調の層。
     find: Option<ppew_slides::find_replace::FindReplace>,
     find_layer: Option<(find::LayerKey, Option<Arc<PreparedSlide>>)>,
-    /// スライド一覧の「追加」で開くレイアウトの一覧。
-    layout_menu: bool,
-    /// スライド一覧の右クリックメニュー（M5-T01）と、道具バーの挿入の選び方（M5-T02）。
+    /// スライド一覧の右クリックメニュー（M5-T01）。
     slide_menu: Option<SlideMenu>,
-    insert_menu: Option<menus::InsertMenu>,
-    /// 今のマウスの押し下げで外として閉じた挿入メニュー（同じボタンの2度押しで開き直さないため）。
-    menu_dismissed: Option<menus::InsertMenu>,
+    /// 開いているプルダウンと、その間の焦点。
+    menu: Option<screen::Menu>,
+    over: FocusHandle,
+    /// 題名の帯をつかんでいる（動かしたら窓を動かす）。
+    moving: bool,
+    /// 「動き」の欄で中身を開いている効果の番号。
+    anim_open: Option<usize>,
     /// 予約した自動保存（予約し直すと前のものは捨てる）。
     autosave_task: Option<Task<()>>,
     /// 開いているファイルの見張り（1秒ごと。開き直すと前のものは捨てる）。
@@ -351,7 +349,7 @@ impl Viewer {
             focus,
             registry: FontRegistry::default(),
             recent: recent::load(),
-            panel: RightPanel::default(),
+            panels: ly::load(),
             list_scroll: UniformListScrollHandle::new(),
             show: None,
             present_on_open: present,
@@ -368,17 +366,17 @@ impl Viewer {
             blink: None,
             line: None,
             commands: Vec::new(),
-            narrow: false,
             mode: Mode::Edit,
             zoom: 1.0,
             wheel: WheelPager::default(),
             search: Search::default(),
             find: None,
             find_layer: None,
-            layout_menu: false,
             slide_menu: None,
-            insert_menu: None,
-            menu_dismissed: None,
+            menu: None,
+            over: cx.focus_handle(),
+            moving: false,
+            anim_open: None,
             autosave_task: None,
             watch_task: None,
         };
@@ -425,6 +423,20 @@ impl Viewer {
         .detach();
     }
 
+    /// 画面から開く（⌘O・文書名のメニュー）。資料を開いている窓はそのままにして、新しい窓で開く
+    /// （予約中の自動保存と元に戻すの履歴を捨てないため）。
+    fn open_from_menu(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &self.phase else {
+            self.open(path, window, cx);
+            return;
+        };
+        if ppew_slides::external::same_file(&doc.path, &path) {
+            self.notify("このファイルはこの窓で開いています", false, cx);
+            return;
+        }
+        cx.defer(move |cx| crate::open_window(Some(path), false, cx));
+    }
+
     /// 「開く」: OS のファイル選択を出す。
     fn prompt_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
@@ -443,7 +455,7 @@ impl Viewer {
                 _ => None,
             };
             if let Some(path) = path {
-                let _ = this.update_in(cx, |v, window, cx| v.open(path, window, cx));
+                let _ = this.update_in(cx, |v, window, cx| v.open_from_menu(path, window, cx));
             }
         })
         .detach();
@@ -720,6 +732,7 @@ impl Viewer {
             doc.text = None;
             doc.text_cache = None;
             doc.cells = None;
+            self.anim_open = None;
             // 右パネルの欄は前のスライドの図形を指しているので閉じる（閲覧モードの検索は残す）。
             if matches!(
                 &self.line,
@@ -740,6 +753,13 @@ impl Viewer {
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
         let m = ks.modifiers;
+        if self.menu.is_some() {
+            // プルダウンが Esc・↑↓・Tab を受ける。ほかのキーは資料に渡さない（⌘K はメニューを閉じて開く）。
+            if !is_palette_key(&ks.key, m.secondary(cx), m.shift) {
+                return;
+            }
+            self.close_menu(window, cx);
+        }
         if self.menu_key(&ks.key, m.secondary(cx), cx) {
             cx.stop_propagation();
             return;
@@ -842,7 +862,6 @@ impl Viewer {
             doc.selection = Selection::default();
             doc.gesture = None;
             doc.cells = None;
-            self.layout_menu = false;
             cx.notify();
             return;
         }
@@ -881,7 +900,6 @@ impl Viewer {
 
     /// 「追加」: レイアウト（`None` なら今のスライドと同じ）の空のスライドを次に足す。
     fn add_slide(&mut self, layout: Option<usize>, cx: &mut Context<Self>) {
-        self.layout_menu = false;
         let Phase::Ready(doc) = &self.phase else {
             return;
         };
@@ -1072,7 +1090,6 @@ impl Viewer {
     /// Shift で選択に足す・外す。⌘ / Ctrl を押しながらリンクの上なら、確認してから開く（AC-027）。
     fn center_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        self.layout_menu = false;
         self.close_menus();
         // 開いている入力欄: 数値は当ててから閉じる（読めなければ捨てる）、検索は閉じる。
         if self.line.is_some() {
@@ -1150,15 +1167,15 @@ impl Viewer {
         cx.notify();
     }
 
-    /// 「発表」: 1枚目からスライドショーを全画面で始める。Esc で編集画面に戻る。
-    fn start_show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// 「発表」: `from` 枚目からスライドショーを全画面で始める。Esc で編集画面に戻る。
+    fn start_show(&mut self, from: usize, window: &mut Window, cx: &mut Context<Self>) {
         // mutants: untested — GPUI の Window・Context の配線（Show::new と begin_show は別にテスト済み）
         let Phase::Ready(doc) = &self.phase else {
             return;
         };
         let (pres, fonts) = (doc.presentation.clone(), doc.fonts.clone());
         let package = doc.package.clone();
-        let Some(show) = Show::new(pres, Instant::now()) else {
+        let Some(show) = Show::new_at(pres, Instant::now(), from) else {
             return; // 発表するスライドが無い（すべて非表示）
         };
         let show = cx.new(|cx| Slideshow::new(show, fonts, package, window, cx));
@@ -1273,177 +1290,6 @@ impl Viewer {
         window.focus(&self.focus, cx);
         cx.notify();
     }
-
-    fn start_screen(&self, error: Option<&str>, cx: &mut Context<Self>) -> gpui::Div {
-        let mut col = div().w(px(560.)).flex().flex_col().gap_3().child(
-            div()
-                .text_2xl()
-                .text_color(theme::TEXT)
-                .child("PPEW Slides"),
-        );
-        if let Some(e) = error {
-            col = col.child(div().text_color(theme::ERROR).child(e.to_string()));
-        }
-        col = col.child(
-            button("open")
-                .w(px(120.))
-                .py_1()
-                .rounded_md()
-                .bg(theme::ACCENT)
-                .text_color(theme::TEXT)
-                .flex()
-                .justify_center()
-                .on_click(cx.listener(|v, _, window, cx| v.prompt_open(window, cx)))
-                .child(OPEN_LABEL),
-        );
-        col = col.child(
-            div()
-                .pt_4()
-                .text_sm()
-                .text_color(theme::TEXT_MUTED)
-                .child("最近開いたファイル"),
-        );
-        if self.recent.is_empty() {
-            col = col.child(
-                div()
-                    .text_sm()
-                    .text_color(theme::TEXT_MUTED)
-                    .child("まだありません"),
-            );
-        }
-        for (i, path) in self.recent.iter().enumerate() {
-            let p = path.clone();
-            col = col.child(
-                button(("recent", i))
-                    .hover(|s| s.bg(theme::HOVER))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .on_click(cx.listener(move |v, _, window, cx| v.open(p.clone(), window, cx)))
-                    .child(div().text_color(theme::TEXT).child(file_name(path)))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::TEXT_MUTED)
-                            .child(parent_dir(path)),
-                    ),
-            );
-        }
-        div()
-            .size_full()
-            .flex()
-            .justify_center()
-            .pt(px(120.))
-            .child(col)
-    }
-
-    fn toolbar(&self, narrow: bool, panel_open: bool, cx: &mut Context<Self>) -> gpui::Div {
-        let tool = |label: &'static str| {
-            button(label)
-                .hover(|s| s.bg(theme::HOVER))
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .text_sm()
-                .text_color(theme::TEXT)
-                .child(label)
-        };
-        let mut bar = div()
-            .h(px(ly::TOOLBAR_H))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .bg(theme::PANEL)
-            .border_b_1()
-            .border_color(theme::BORDER)
-            .children(ly::TOOLS_CREATE.map(|label| {
-                match label {
-                    ly::TOOL_TEXT => {
-                        tool(label)
-                            .on_click(cx.listener(|v, _, window, cx| {
-                                v.run_insert(InsertCmd::Text, window, cx)
-                            }))
-                            .into_any_element()
-                    }
-                    ly::TOOL_SHAPE => tool(label)
-                        .on_click(cx.listener(|v, e: &gpui::ClickEvent, _, cx| {
-                            v.open_insert_menu(menus::InsertMenu::Shape(e.position()), cx)
-                        }))
-                        .into_any_element(),
-                    ly::TOOL_IMAGE => tool(label)
-                        .on_click(cx.listener(|v, _, window, cx| {
-                            v.run_insert(InsertCmd::Image, window, cx)
-                        }))
-                        .into_any_element(),
-                    ly::TOOL_TABLE => tool(label)
-                        .on_click(cx.listener(|v, e: &gpui::ClickEvent, _, cx| {
-                            v.open_insert_menu(menus::InsertMenu::Table(e.position()), cx)
-                        }))
-                        .into_any_element(),
-                    // 残りは TOOL_CHART（TOOLS_CREATE の5つ目）。
-                    _ => tool(label)
-                        .on_click(cx.listener(|v, e: &gpui::ClickEvent, _, cx| {
-                            v.open_insert_menu(menus::InsertMenu::Chart(e.position()), cx)
-                        }))
-                        .into_any_element(),
-                }
-            }))
-            .child(div().w(px(16.)))
-            .children(ly::TOOLS_OUTPUT.map(|label| {
-                let t = tool(label);
-                match label {
-                    ly::TOOL_SHOW => {
-                        t.on_click(cx.listener(|v, _, window, cx| v.start_show(window, cx)))
-                    }
-                    ly::TOOL_PDF => {
-                        t.on_click(cx.listener(|v, _, window, cx| v.export_pdf(window, cx)))
-                    }
-                    ly::TOOL_READER => t.on_click(cx.listener(|v, _, _, cx| v.toggle_reader(cx))),
-                    _ => t,
-                }
-            }))
-            .child(div().flex_1())
-            .children(self.save_label().map(|(label, failed)| {
-                div()
-                    .px_2()
-                    .text_sm()
-                    .text_color(if failed {
-                        theme::ERROR
-                    } else {
-                        theme::TEXT_MUTED
-                    })
-                    .child(label)
-            }))
-            .child(
-                button("search-hint")
-                    .hover(|s| s.bg(theme::HOVER))
-                    .px_3()
-                    .py_1()
-                    .w(px(220.))
-                    .rounded_md()
-                    .border_color(theme::BORDER)
-                    .text_sm()
-                    .text_color(theme::TEXT_MUTED)
-                    .on_click(cx.listener(|v, _, _, cx| v.toggle_palette(cx)))
-                    .child(ly::SEARCH_HINT),
-            );
-        if narrow {
-            bar = bar.child(
-                tool(if panel_open {
-                    "設定を閉じる"
-                } else {
-                    "設定を開く"
-                })
-                .on_click(cx.listener(|v, _, _, cx| {
-                    v.panel.toggle();
-                    cx.notify();
-                })),
-            );
-        }
-        bar
-    }
 }
 
 fn file_name(path: &Path) -> String {
@@ -1542,7 +1388,7 @@ impl Overlay {
         for r in &self.shapes {
             window.paint_quad(gpui::outline(
                 to_bounds(r),
-                theme::ACCENT,
+                theme::SLIDES.accent,
                 BorderStyle::Solid,
             ));
         }
@@ -1565,20 +1411,20 @@ impl Overlay {
                     px(1.),
                     gpui::white(),
                     px(1.),
-                    theme::ACCENT,
+                    theme::SLIDES.accent,
                     BorderStyle::Solid,
                 ));
             }
         }
         if let Some(c) = &self.cells {
-            let mut fill = theme::ACCENT;
+            let mut fill = theme::SLIDES.accent;
             fill.a = 0.25;
             window.paint_quad(gpui::fill(to_bounds(c), fill));
         }
         if let Some(m) = &self.marquee {
             window.paint_quad(gpui::outline(
                 to_bounds(m),
-                theme::ACCENT,
+                theme::SLIDES.accent,
                 BorderStyle::Dashed,
             ));
         }
@@ -1591,368 +1437,6 @@ fn slide_view(slide: Arc<PreparedSlide>, margin: f32) -> impl IntoElement {
         move |bounds, (), window, cx| paint_slide(&slide, bounds, margin, window, cx),
     )
     .size_full()
-}
-
-impl Viewer {
-    fn slide_list(&self, doc: &Doc, cx: &mut Context<Self>) -> impl IntoElement {
-        let count = doc.slides.len();
-        let reading = self.reading();
-        let button = |id: &'static str| {
-            button(id)
-                .hover(|s| s.bg(theme::HOVER))
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .text_xs()
-                .text_color(theme::TEXT)
-                .child(id)
-        };
-        div()
-            .w(px(ly::SLIDE_LIST_W))
-            .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(theme::PANEL)
-            .border_r_1()
-            .border_color(theme::BORDER)
-            .when(!reading, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .gap_1()
-                        .p_1()
-                        .border_b_1()
-                        .border_color(theme::BORDER)
-                        .child(button(ly::SLIDE_ADD).on_click(cx.listener(|v, _, _, cx| {
-                            let has_layouts = matches!(&v.phase, Phase::Ready(d) if !d.presentation.layouts.is_empty());
-                            if has_layouts {
-                                v.layout_menu = !v.layout_menu;
-                                cx.notify();
-                            } else {
-                                v.add_slide(None, cx);
-                            }
-                        })))
-                        .child(
-                            button(ly::SLIDE_DUPLICATE)
-                                .on_click(cx.listener(|v, _, _, cx| v.duplicate_slide(cx))),
-                        )
-                        .child(
-                            button(ly::SLIDE_DELETE)
-                                .on_click(cx.listener(|v, _, _, cx| v.delete_slide(cx))),
-                        ),
-                )
-            })
-            .when(!reading && self.layout_menu, |d| {
-                d.child(
-                    div()
-                        .id("layout-menu")
-                        .flex_none()
-                        .max_h(px(240.))
-                        .overflow_y_scroll()
-                        .p_1()
-                        .flex()
-                        .flex_col()
-                        .border_b_1()
-                        .border_color(theme::BORDER)
-                        .child(
-                            div()
-                                .px_2()
-                                .text_xs()
-                                .text_color(theme::TEXT_MUTED)
-                                .child("レイアウトを選んで追加"),
-                        )
-                        .children(self.layout_buttons(doc, "menu-layout", cx, |v, i, cx| {
-                            v.add_slide(Some(i), cx)
-                        })),
-                )
-            })
-            .child(
-                uniform_list(
-                    "slides",
-                    count,
-                    cx.processor(|v, range: std::ops::Range<usize>, _window, cx| {
-                        let Phase::Ready(doc) = &v.phase else {
-                            return Vec::new();
-                        };
-                        range
-                            .map(|i| {
-                                let selected = i == doc.current;
-                                let thumb = match doc.prepared(i) {
-                                    Some(s) => div().size_full().child(slide_view(s, 2.0)),
-                                    None => message("…"),
-                                };
-                                let row = div()
-                                    .id(("slide", i))
-                                    .h(px(ly::THUMB_ROW_H))
-                                    .flex()
-                                    .gap_1()
-                                    .p_1()
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |v, _, _, cx| v.go(i, cx)))
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(move |v, e: &MouseDownEvent, _, cx| {
-                                            v.open_slide_menu(i, e, cx)
-                                        }),
-                                    );
-                                // 閲覧モードでは並べ替えない。
-                                let row = if v.reading() {
-                                    row
-                                } else {
-                                    row.on_drag(DraggedSlide(i), |d, _, _, cx| cx.new(|_| *d))
-                                        .drag_over::<DraggedSlide>(|s, _, _, _| s.bg(theme::HOVER))
-                                        .on_drop(cx.listener(move |v, d: &DraggedSlide, _, cx| {
-                                            v.drop_slide(d.0, i, cx)
-                                        }))
-                                };
-                                row
-                                    .child(
-                                        div()
-                                            .w(px(20.))
-                                            .text_xs()
-                                            .text_color(if selected {
-                                                theme::TEXT
-                                            } else {
-                                                theme::TEXT_MUTED
-                                            })
-                                            .child(format!("{}", i + 1)),
-                                    )
-                                    .child(
-                                        div()
-                                            // uniform_list の行は中身の幅で測られるので、幅を決めて渡す。
-                                            .w(px(ly::SLIDE_LIST_W - 40.))
-                                            .h_full()
-                                            .rounded_sm()
-                                            .border_2()
-                                            .border_color(if selected {
-                                                theme::ACCENT
-                                            } else {
-                                                theme::PANEL
-                                            })
-                                            .child(thumb),
-                                    )
-                            })
-                            .collect()
-                    }),
-                )
-                .track_scroll(&self.list_scroll)
-                .flex_1()
-                .min_h_0(),
-            )
-    }
-}
-
-impl Render for Viewer {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.present_on_open && matches!(self.phase, Phase::Ready(_)) {
-            self.present_on_open = false;
-            self.start_show(window, cx);
-        }
-        if let Some(s) = &self.show {
-            return match &s.presenter {
-                Some(p) => div().size_full().child(p.clone()),
-                None => div().size_full().child(s.show.clone()),
-            };
-        }
-        self.sync_find_layer(cx);
-        let (text_overlay, notes_overlay) = match self.text_overlay() {
-            Some(t) if t.notes => (None, Some(t)),
-            t => (t, None),
-        };
-        let marked = self.marked_element(false);
-        let entity = cx.entity();
-        let focus = self.focus.clone();
-        let width = f32::from(window.viewport_size().width);
-        let reading = self.reading();
-        let panel_fits = self.panel.visible(width);
-        let show_panel = panel_fits && !reading;
-        let narrow = RightPanel::has_toggle(width);
-        self.narrow = narrow;
-        let zoom = self.zoom;
-        let notes_pane = self.notes_pane(width, show_panel, notes_overlay, cx);
-        let body = match &self.phase {
-            Phase::Start { error } => self.start_screen(error.as_deref(), cx),
-            Phase::Loading => message("読み込み中…"),
-            Phase::Ready(doc) => {
-                let center = if doc.slides.is_empty() {
-                    // 空の資料（SPEC 5章のエッジケース）: 追加を促す。
-                    message("")
-                        .flex_col()
-                        .gap_3()
-                        .child(EMPTY_HINT)
-                        .child(
-                            button("add-first-slide")
-                                .px_3()
-                                .py_1()
-                                .rounded_md()
-                                .bg(theme::ACCENT)
-                                .text_color(theme::TEXT)
-                                .on_click(cx.listener(|v, _, _, cx| v.add_slide(None, cx)))
-                                .child("スライドを追加"),
-                        )
-                        .into_any_element()
-                } else {
-                    match doc.prepared(doc.current) {
-                        None => message("読み込み中…").into_any_element(),
-                        Some(slide) if reading => {
-                            // 閲覧モード: 選択の印も文字の入力も無い。ズームは中をスクロールする。
-                            let center = self.center.clone();
-                            let view = div()
-                                .relative()
-                                .w(relative(zoom))
-                                .h(relative(zoom))
-                                .flex_none()
-                                .child(
-                                    canvas(
-                                        move |bounds, _, _| center.set(Some(bounds)),
-                                        move |bounds, (), window, cx| {
-                                            paint_slide(&slide, bounds, MARGIN, window, cx)
-                                        },
-                                    )
-                                    .size_full(),
-                                )
-                                .children(self.comment_markers(doc, cx));
-                            div()
-                                .id("reader-center")
-                                .size_full()
-                                .flex()
-                                .when(zoom <= 1.0, |d| d.justify_center().items_center())
-                                .overflow_scroll()
-                                .on_mouse_down(MouseButton::Left, cx.listener(Self::center_down))
-                                .on_scroll(cx.listener(Self::reader_scroll))
-                                .child(view)
-                                .into_any_element()
-                        }
-                        Some(slide) => {
-                            let center = self.center.clone();
-                            let overlay = Overlay::new(doc);
-                            let found = self.find_layer_for(doc.current);
-                            div()
-                                .size_full()
-                                .relative()
-                                .on_mouse_down(MouseButton::Left, cx.listener(Self::center_down))
-                                .child(
-                                    canvas(
-                                        move |bounds, _, _| center.set(Some(bounds)),
-                                        move |bounds, (), window, cx| {
-                                            paint_slide(&slide, bounds, MARGIN, window, cx);
-                                            if let Some(f) = &found {
-                                                paint_layer(f, bounds, MARGIN, false, window, cx);
-                                            }
-                                            overlay.paint(&slide, bounds, window);
-                                            if let Some(t) = &text_overlay {
-                                                if let Some((a, _)) =
-                                                    slide_rect(&slide.list, bounds, MARGIN)
-                                                {
-                                                    t.paint(a, window);
-                                                }
-                                                // 文字の編集中だけ、打った文字と IME を受け取る。
-                                                window.handle_input(
-                                                    &focus,
-                                                    ElementInputHandler::new(
-                                                        bounds,
-                                                        entity.clone(),
-                                                    ),
-                                                    cx,
-                                                );
-                                            }
-                                        },
-                                    )
-                                    .size_full(),
-                                )
-                                .children(marked)
-                                .children(self.comment_markers(doc, cx))
-                                .into_any_element()
-                        }
-                    }
-                };
-                let mut row = div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(self.slide_list(doc, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .child(div().flex_1().min_h_0().child(center))
-                            .children(notes_pane),
-                    );
-                if show_panel {
-                    row = row.child(self.right_panel(doc, cx));
-                } else if panel_fits
-                    && comments_panel::shown_in_reader(&doc.presentation, self.mode)
-                {
-                    row = row.child(self.reader_comments_panel(doc, cx));
-                }
-                let mut col = div().size_full().flex().flex_col().child(if reading {
-                    self.reader_bar(cx)
-                } else {
-                    self.toolbar(narrow, show_panel, cx)
-                });
-                if !reading {
-                    col = col.children(self.find_bar(cx));
-                }
-                if let Some(text) = doc.missing.text() {
-                    col = col.child(
-                        notice::bar()
-                            .id("missing-fonts")
-                            .child(notice::body(text))
-                            .child(
-                                notice::close_button("missing-fonts-close", "閉じる").on_click(
-                                    cx.listener(|v, _, _, cx| {
-                                        if let Phase::Ready(doc) = &mut v.phase {
-                                            doc.missing.dismiss();
-                                            cx.notify();
-                                        }
-                                    }),
-                                ),
-                            ),
-                    );
-                }
-                if let Some(bar) = self.external_bar(cx) {
-                    col = col.child(bar);
-                }
-                if let Some((text, error)) = &self.notice {
-                    col = col.child(
-                        notice::bar()
-                            .text_color(if *error { theme::ERROR } else { theme::TEXT })
-                            .child(notice::body(notice::text(text, *error)))
-                            .child(
-                                notice::close_button("notice-close", "閉じる（Esc）").on_click(
-                                    cx.listener(|v, _, _, cx| {
-                                        v.notice = None;
-                                        cx.notify();
-                                    }),
-                                ),
-                            ),
-                    );
-                }
-                col.child(row)
-            }
-        };
-        div()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key_down))
-            // ドラッグは中央の外に出ても続ける（ウィンドウ全体で受ける）。
-            .on_mouse_move(cx.listener(Self::mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
-            // 押し下げのたびに最初に消す（この後でメニューの外の押し下げが入れ直す）。
-            .capture_any_mouse_down(cx.listener(|v, _, _, _| v.menu_dismissed = None))
-            .size_full()
-            .relative()
-            .bg(theme::BACKGROUND)
-            .text_color(theme::TEXT)
-            .child(body)
-            .children(self.slide_menu_view(cx))
-            .children(self.insert_menu_view(cx))
-            .children(self.palette_view(cx))
-    }
 }
 
 #[cfg(test)]

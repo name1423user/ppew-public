@@ -283,7 +283,13 @@ impl Viewer {
                     .when(composing, |d| d.underline())
                     .child(shown),
             )
-            .child(div().flex_none().w(px(1.)).h(px(14.)).bg(theme::ACCENT))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(1.))
+                    .h(px(14.))
+                    .bg(theme::SLIDES.accent),
+            )
             .when(!after.is_empty(), |d| {
                 d.child(
                     div()

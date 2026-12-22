@@ -77,22 +77,32 @@ pub struct Show {
 impl Show {
     /// 発表するスライドが無ければ `None`。
     pub fn new(pres: Arc<Presentation>, now: Instant) -> Option<Self> {
+        Self::new_at(pres, now, 0)
+    }
+
+    /// 資料の `slide` 番目から始める（「今のスライドから」）。非表示ならその次の表示するスライド、
+    /// 後ろに無ければ最後の表示するスライドから。
+    pub fn new_at(pres: Arc<Presentation>, now: Instant, slide: usize) -> Option<Self> {
         let order: Vec<usize> = (0..pres.slides.len())
             .filter(|&i| !pres.slides[i].hidden)
             .collect();
         if order.is_empty() {
             return None;
         }
+        let pos = order
+            .iter()
+            .position(|&i| i >= slide)
+            .unwrap_or(order.len() - 1);
         let mut show = Self {
             pres,
             order,
-            pos: 0,
+            pos,
             step: 0,
             step_start: None,
             transition: None,
             ended: false,
         };
-        show.enter(0, None, now);
+        show.enter(pos, None, now);
         Some(show)
     }
 
@@ -418,6 +428,24 @@ mod tests {
             hyperlink: None,
             placeholder: None,
         }
+    }
+
+    /// 「今のスライドから」: 非表示は飛ばし、後ろに無ければ最後の表示するスライド。
+    #[test]
+    fn slideshow_starts_at_the_given_slide() {
+        let slide = |hidden| Slide {
+            hidden,
+            ..Slide::default()
+        };
+        let pres = Arc::new(Presentation {
+            slides: vec![slide(false), slide(true), slide(false), slide(true)],
+            ..Presentation::default()
+        });
+        let at = |i| Show::new_at(pres.clone(), Instant::now(), i).map(|s| s.slide());
+        assert_eq!(at(0), Some(0));
+        assert_eq!(at(1), Some(2));
+        assert_eq!(at(2), Some(2));
+        assert_eq!(at(3), Some(2));
     }
 
     fn effect(id: u32, class: EffectClass, kind: EffectKind, delay_ms: u32) -> Effect {

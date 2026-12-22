@@ -15,7 +15,7 @@ impl Viewer {
         !self.mode.allows_edit()
     }
 
-    /// ⌘⇧R / Ctrl+Shift+R・道具バーの「閲覧」・コマンド検索: 編集モードと閲覧モードを切り替える。
+    /// ⌘⇧R / Ctrl+Shift+R・題名の帯の「閲覧」・コマンド検索: 編集モードと閲覧モードを切り替える。
     pub(super) fn toggle_reader(&mut self, cx: &mut Context<Self>) {
         if self.editing() {
             self.exit_text(cx);
@@ -105,7 +105,7 @@ impl Viewer {
         }
     }
 
-    /// 閲覧モードの上の細い帯: 文字の検索・ズーム・「編集に戻る」。
+    /// 閲覧モードの上の細い帯: 文字の検索・ズーム。
     pub(super) fn reader_bar(&self, cx: &mut Context<Self>) -> gpui::Div {
         let searching = matches!(
             &self.line,
@@ -132,7 +132,7 @@ impl Viewer {
             .rounded_md()
             .border_1()
             .border_color(if searching {
-                theme::ACCENT
+                theme::SLIDES.accent
             } else {
                 theme::BORDER
             })
@@ -152,7 +152,7 @@ impl Viewer {
                 .on_click(cx.listener(move |v, _, _, cx| v.open_line(LineTarget::Search, &q, cx)))
         };
         div()
-            .h(px(super::ly::TOOLBAR_H))
+            .h(px(40.))
             .flex_none()
             .flex()
             .items_center()
@@ -191,10 +191,5 @@ impl Viewer {
                 v.zoom = reader::zoom_step(v.zoom, true);
                 cx.notify();
             })))
-            .child(
-                small("reader-exit", "編集に戻る")
-                    .bg(theme::ACCENT)
-                    .on_click(cx.listener(|v, _, _, cx| v.toggle_reader(cx))),
-            )
     }
 }
