@@ -21,6 +21,11 @@ const CHIP: f32 = 28.0;
 const CHIP_GAP: f32 = 8.0;
 const POPOVER_W: f32 = 300.0;
 
+/// 日時（`2026-12-22T10:00:00Z`）の日付の所。
+fn day(date: &str) -> &str {
+    date.get(..10).unwrap_or(date)
+}
+
 impl WriterApp {
     /// いま印を出す物（紙の順）。
     fn shown_anchors(&self) -> Vec<Anchor> {
@@ -227,7 +232,7 @@ impl WriterApp {
                 };
                 let resolved = c.resolved;
                 let done = if resolved { "（解決済み）" } else { "" };
-                body = body.child(muted(format!("{} {}{done}", c.author, c.date)));
+                body = body.child(muted(format!("{} {}{done}", c.author, day(&c.date))));
                 if !c.anchor.is_empty() {
                     body = body.child(muted(format!("対象: {}", c.anchor)));
                 }
@@ -265,7 +270,7 @@ impl WriterApp {
                     .filter(|b| b.id == id)
                 {
                     body = body
-                        .child(muted(format!("{} {}", b.author, b.date)))
+                        .child(muted(format!("{} {}", b.author, day(&b.date))))
                         .child(div().child(format!("{}　{}", b.label, b.text)));
                 }
                 actions = actions
