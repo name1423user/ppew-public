@@ -160,12 +160,21 @@ impl Render for PdfApp {
         let width: f32 = window.viewport_size().width.into();
         let height: f32 = window.viewport_size().height.into();
         self.view_px = self.panels.view(width, height);
-        let layout = self.pump(window.scale_factor(), cx);
+        self.pages_frame();
+        // 格子を出している間は、下の紙を描かない。
+        let grid = self.page_grid_shown();
+        let layout = (!grid)
+            .then(|| self.pump(window.scale_factor(), cx))
+            .flatten();
         let mut body = div().flex_1().min_h_0().flex();
         if self.panels.left_visible() {
             body = body.child(self.left_panel(cx));
         }
-        body = body.child(self.page_area(layout, cx));
+        body = body.child(if grid {
+            self.page_grid(cx)
+        } else {
+            self.page_area(layout, cx)
+        });
         if self.panels.right_visible() {
             body = body.child(self.right_panel(cx));
         }

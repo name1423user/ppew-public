@@ -44,6 +44,9 @@ impl PdfApp {
         if self.panels.reader {
             return panel.child(side::section("設定").child(note(READER_HINT)));
         }
+        if self.page_grid_shown() {
+            return panel.child(self.page_selection_panel(cx));
+        }
         let kind = self.inspector_kind();
         let a = &self.annot;
         let title = match kind {

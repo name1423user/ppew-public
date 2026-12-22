@@ -1172,6 +1172,16 @@ impl PdfApp {
             self.merge_key(event, window, cx);
             return;
         }
+        if !cmd
+            && self.field == Field::None
+            && self.page_grid_shown()
+            && self.palette.is_none()
+            && !self.modal_open()
+            && self.page_grid_key(event, window, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         if key == "escape" && self.page_menu_close(cx) {
             cx.stop_propagation();
             return;
