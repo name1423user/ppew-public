@@ -4,8 +4,7 @@
 //! 改行は段落に分け、タブ以外の制御文字（改ページ U+000C を含む）は落とす。
 
 use crate::edit::{
-    Edit, EditError, Editor, PASTE_MAX_CHARS, Pos, char_len, divide_runs, keep_joined, runs_from,
-    slice_runs,
+    Edit, EditError, Editor, PASTE_MAX_CHARS, Pos, char_len, divide_runs, keep_joined, split_runs,
 };
 use crate::model::{Block, Paragraph, Run};
 
@@ -35,12 +34,18 @@ impl Editor {
         let mut paras = Vec::new();
         for (b, s, e) in self.spans(from, to)? {
             let mut p = self.para(b)?.clone();
-            // 段落の末尾が範囲の中なら、末尾の文字の無いランも写す（削除で消えるものと合わせる）
-            p.runs = if b != to.block && (b != from.block || s < e) {
-                runs_from(&p.runs, s)
-            } else {
-                slice_runs(&p.runs, s, e)
-            };
+            // 文字の無いランは、削除で消える分（`from`〜`to` の内側）だけ写す。端のものは文書に残るので写さない
+            let j = split_runs(&mut p.runs, e);
+            if b == to.block {
+                p.runs.truncate(j);
+            }
+            let mut i = split_runs(&mut p.runs, s);
+            if b == from.block {
+                while p.runs.get(i).is_some_and(|r| r.text.is_empty()) {
+                    i += 1;
+                }
+            }
+            p.runs.drain(..i);
             // 読み込んだ画像は元のランが無いと保存できないので写さない
             p.images.clear();
             p.source = Default::default();

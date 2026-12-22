@@ -3,8 +3,8 @@
 
 use crate::clipboard::Clip;
 use crate::edit::{
-    Edit, EditError, Editor, Pos, Step, char_len, divide_runs, insert_text, runs_from, slice_runs,
-    split_runs,
+    Edit, EditError, Editor, Pos, Step, char_len, divide_runs, insert_text, remove_range,
+    slice_runs, split_runs,
 };
 use crate::model::{Block, Document, Paragraph, RevisionKind, RevisionMark, Run};
 
@@ -332,9 +332,7 @@ fn t_insert(p: &mut Paragraph, at: usize, text: &str, rec: &mut Rec) {
 }
 
 fn remove_chars(p: &mut Paragraph, a: usize, b: usize) {
-    let mut runs = slice_runs(&p.runs, 0, a);
-    runs.extend(runs_from(&p.runs, b));
-    p.runs = runs;
+    p.runs = remove_range(&p.runs, a, b);
     marks_after_delete(p, a, b);
 }
 

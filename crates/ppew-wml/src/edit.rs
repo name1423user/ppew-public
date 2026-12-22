@@ -168,6 +168,24 @@ pub(crate) fn runs_from(runs: &[Run], a: usize) -> Vec<Run> {
     v.split_off(i)
 }
 
+/// `a`〜`b` を消した残りのラン。文字の無いラン（挿入画像・脚注の参照）は、範囲の内側にある分だけ消える。
+pub(crate) fn remove_range(runs: &[Run], a: usize, b: usize) -> Vec<Run> {
+    if a >= b {
+        return runs.to_vec();
+    }
+    let mut v = runs.to_vec();
+    let mut i = split_runs(&mut v, a);
+    while v
+        .get(i)
+        .is_some_and(|r| r.text.is_empty() && r.source.index != usize::MAX)
+    {
+        i += 1;
+    }
+    v.truncate(i);
+    v.extend(runs_from(runs, b));
+    v
+}
+
 /// 段落を `pos` で前後に分ける。文字の無いラン（挿入画像など）はどちらか一方にだけ入る。
 /// 末尾で分けるときは前に残す（移し印の空のランは、なくなる段落の節の区切りを引くので後ろ）。
 pub(crate) fn divide_runs(runs: &[Run], pos: usize) -> (Vec<Run>, Vec<Run>) {
@@ -183,7 +201,8 @@ pub(crate) fn insert_text(runs: &mut Vec<Run>, offset: usize, text: &str) {
     let mut acc = 0;
     for r in runs.iter_mut() {
         let l = r.text.chars().count();
-        if offset <= acc + l {
+        // 文字の無いラン（挿入画像・脚注の参照）には打たない（分けると中身が複製される）
+        if l > 0 && offset <= acc + l {
             let at = byte_idx(&r.text, offset - acc);
             r.text.insert_str(at, text);
             return;
@@ -456,14 +475,11 @@ impl Editor {
                 let mut p = self.para(from.block)?.clone();
                 let last = self.para(to.block)?;
                 let first_len = char_len(&p.runs);
-                // 段落の末尾から後ろの段落へ消すときは、末尾の文字の無いランを残す
-                p.runs = if to.block > from.block && from.offset == first_len {
-                    divide_runs(&p.runs, from.offset).0
+                if to.block == from.block {
+                    p.runs = remove_range(&p.runs, from.offset, to.offset);
                 } else {
-                    slice_runs(&p.runs, 0, from.offset)
-                };
-                let mut tail = runs_from(&last.runs, to.offset);
-                if to.block > from.block {
+                    p.runs = remove_range(&p.runs, from.offset, usize::MAX);
+                    let mut tail = runs_from(&last.runs, to.offset);
                     mark_moved(&mut tail, &last.source);
                     // 移した文字を後で消しても保存がなくなる段落を確かめられるように、空のランを置く
                     if !last.source.part.is_empty() {
@@ -475,8 +491,8 @@ impl Editor {
                         mark_moved(std::slice::from_mut(&mut r), &last.source);
                         tail.push(r);
                     }
+                    p.runs.extend(tail);
                 }
-                p.runs.extend(tail);
                 keep_joined(&mut p.runs, &self.para(from.block)?.runs);
                 keep_joined(&mut p.runs, &last.runs);
                 if to.block > from.block {
