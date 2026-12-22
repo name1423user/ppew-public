@@ -36,6 +36,7 @@
 | crates/ppew-ooxml/src/chart.rs | `find_chart_value`（`f_text.clear()` の分岐） | equivalent | f_text は End の `mem::take` で毎回空になる |
 | crates/ppew-ooxml/src/chart.rs | `replace_cell`（`Event::Start(e) if found.is_some()`） | equivalent | 通しても、セルを見つけた時点で depth を 1 に戻す |
 | crates/ppew-ooxml/src/chart.rs | `replace_cell`（`Event::Empty(e) if found.is_some()`） | equivalent | セルの外に f は無い |
+| crates/ppew-wml/src/revisions.rs | `t_insert`・`tracked_paste`（挿入の中かの `m.start < at` の `<=`） | equivalent | 範囲のある印は入れた分だけ後ろへずれ、空の印はもう一方の条件で外れる |
 | crates/ppew-ooxml/src/ppt/mod.rs | `load_ppt`（`PptError::Encrypted`） | untested | 暗号化 .ppt の見本が無い |
 | crates/ppew-ooxml/src/ppt/mod.rs | スライドの組み立て（`source: SourceRef::default()`） | equivalent | `..Slide::default()` があるので欄を消しても同じ |
 | crates/ppew-ooxml/src/ppt/mod.rs | 図形の変換（旗の `FSP_DELETED \| ...`） | equivalent | ビットが重ならないので `\|` と `^` は同じ |

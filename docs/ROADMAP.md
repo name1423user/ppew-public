@@ -313,7 +313,7 @@
 - [x] **WR-M5-1e** T01 変更履歴・コメント・脚注・目次の保存（脚注は部品の追加まで。変更履歴・コメント・目次は元のXMLを保つ・消すなら断る。モデルを作る編集は WR-M4-2a・3a・4a の時に保存も足す）（SPEC:121-125）｜担当 writer-engine｜検証 同上
 - [x] **WR-M5-1f**（AC-005）元の zip が無い文書（.doc・.rtf・.txt・.md・新しい文書）から新しい .docx を書く（D-061 の形）（SPEC:113・156、WD-09）｜担当 writer-engine｜検証 `cargo test -p ppew-wml save_new`
 - [x] **WR-M5-1g**（AC-005・019）.txt と .md のそのままの保存（.txt は元の文字コードのまま、置き換えて読んだものは断る＝D-065）（SPEC:113・156）｜担当 writer-engine｜検証 `cargo test -p ppew-wml save_text`
-- [ ] **WR-M5-1m**（D-052）保存の mutants: 1a〜1g で変えたファイル → missed を writer-engine へ（印の無い missed 0 で済み）｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <1a〜1g で変えたファイル>`
+- [ ] **WR-M5-1m**（D-052）保存の mutants: 1a〜1g で変えたファイル → missed を writer-engine へ（印の無い missed 0 で済み）｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <1a〜1g で変えたファイル>`／進み: run 50958887989 の ppew-wml 分は page_display・pagination を除きテストと印を追加。残り: その2つと、マージ後の mutants 実行で確認
 - [x] **WR-M5-1n** 変更履歴の見せ方つきの配置 `page_display::layout_body_view(doc, vertical, RevisionView)`（挿入の下線・削除の取り消し線。縦書き・脚注は線なし）。writer-ui は `PageView::new` から呼ぶ（`layout_body` は「変更後」のまま）｜担当 writer-engine
 - [x] **WR-M5-1o** `Editor::set_note_text`（脚注本文の書き換え・1歩で戻る・既存脚注も保存）／.md のリンク・画像の行き先を `Run::md_link` に持ち書き戻す（画像は読まない）／変更履歴の記録: 段落をまたぐ削除（段落ごとの取り消し線）・貼り付け（貼った文字を挿入の印）。Enter・段落の結合は印のモデルが無く記録しない｜担当 writer-engine
 - [x] **WR-M5-1x** 外部ツールでの確認: 書いた .docx を unzip と XML の整形式の検査で読み返す（python-docx を入れるかは A-4）。Word で修復ダイアログが出ないかは手動確認待ち（SPEC:128、CLAUDE.md 8章「外部ツールでも確かめる」）｜担当 grader
