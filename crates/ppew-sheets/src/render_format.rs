@@ -270,12 +270,6 @@ pub fn cell_extent(m: Option<Merge>, r: usize, c: usize, cols: &Axis, rows: &Axi
     )
 }
 
-/// 文字色が地に対して読めない（コントラスト 3:1 未満）ときは None（既定色を使う）。
-pub fn readable_color(color: Option<u32>, bg: u32) -> Option<u32> {
-    let c = color?;
-    (contrast(c, bg) >= 3.0).then_some(c)
-}
-
 fn luminance(c: u32) -> f32 {
     let ch = |s: u32| {
         let v = ((c >> s) & 0xff) as f32 / 255.0;
@@ -451,15 +445,6 @@ mod tests {
         };
         assert_eq!(ov(&|c| if c == 0 { 40.0 } else { 100.0 }), 2); // 40 + 100
         assert_eq!(ov(&|c| if c == 1 { 0.0 } else { 40.0 }), 4); // 非表示の列は幅 0 で進む
-    }
-
-    #[test]
-    fn readable_color_needs_contrast() {
-        let bg = 0x1e1f22;
-        assert_eq!(readable_color(Some(0x000000), bg), None);
-        assert_eq!(readable_color(Some(0xffffff), bg), Some(0xffffff));
-        assert_eq!(readable_color(None, bg), None);
-        assert_eq!(readable_color(Some(0x000000), 0xffffff), Some(0));
     }
 
     #[test]

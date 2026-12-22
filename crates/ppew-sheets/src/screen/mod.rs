@@ -186,7 +186,7 @@ impl SheetsApp {
                     .right_0()
                     .flex()
                     .justify_center()
-                    .text_color(theme::TEXT_MUTED)
+                    .text_color(theme::CELL_NOTE)
                     .child("このシートは空です"),
             );
         }

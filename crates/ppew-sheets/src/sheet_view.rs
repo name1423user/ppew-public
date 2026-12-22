@@ -1921,16 +1921,14 @@ fn plan_block(
             if w <= 0.0 || h <= 0.0 {
                 continue; // 非表示の列・行
             }
-            let base = st.bg.unwrap_or(theme::BACKGROUND_HEX);
+            let base = st.bg.unwrap_or(theme::CELL_BG);
             let bg = if in_range {
                 theme::selected_bg(base)
             } else {
                 base
             };
-            let fg = [st.color, Some(theme::TEXT_HEX)]
-                .into_iter()
-                .find_map(|c| render_format::readable_color(c, bg))
-                .unwrap_or(0);
+            // ファイルの指定はそのまま。指定が無ければ黒（Excel と同じ）。
+            let fg = st.color.unwrap_or(theme::CELL_TEXT);
             // 罫線: 共有辺は太い方を 1 回だけ（右・下は自分が描き、左・上は見えている先頭だけ）。
             // shortcut: 結合セルの罫線は左上のセルの書式だけで決める。
             let (re, be) = merge_end(m, r, c);
@@ -2120,10 +2118,38 @@ mod tests {
         // 選択が 1 セルなら塗らず、枠だけ。
         let cur = at(&p, 106.0, 30.0);
         assert!(cur.active);
-        assert_eq!((cur.bg, cur.fg), (theme::BACKGROUND_HEX, theme::TEXT_HEX));
+        assert_eq!((cur.bg, cur.fg), (theme::CELL_BG, theme::CELL_TEXT));
         assert!(!first.active);
         // 既定は下揃え: 1 行（12px * 1.3）をセルの下に付ける。
         assert_eq!((cur.line_h, cur.text_top), (12.0 * 1.3, 20.0 - 12.0 * 1.3));
+    }
+
+    #[test]
+    fn cell_colors_default_to_black_on_white_and_keep_the_file_colors() {
+        let src = T::new(3, 3, &[], &[])
+            .style(1, 1, |s| {
+                s.bg = Some(0x000000);
+                s.color = Some(0xffffff);
+            })
+            .style(1, 2, |s| s.color = Some(0xffffff));
+        let state = GridState {
+            sel: (0, 0),
+            scroll: (0.0, 0.0),
+        };
+        let p = plan_grid(
+            &src,
+            &state,
+            (0, 0),
+            rect(0, 0, 0, 0),
+            (HDR_W + 192.0, HDR_H + 60.0),
+        );
+        let colors = |c: f32, r: f32| {
+            let x = at(&p, HDR_W + 64.0 * c, HDR_H + 20.0 * r);
+            (x.bg, x.fg)
+        };
+        assert_eq!(colors(0.0, 1.0), (0xffffff, 0x000000));
+        assert_eq!(colors(1.0, 1.0), (0x000000, 0xffffff));
+        assert_eq!(colors(2.0, 1.0), (0xffffff, 0xffffff));
     }
 
     #[test]
@@ -2146,14 +2172,14 @@ mod tests {
         let fill = |l, t| at(&p, l, t).bg;
         assert_eq!(
             fill(HDR_W + 64.0, HDR_H + 20.0),
-            theme::selected_bg(theme::BACKGROUND_HEX)
+            theme::selected_bg(theme::CELL_BG)
         );
         assert_eq!(
             fill(HDR_W + 128.0, HDR_H + 40.0),
-            theme::selected_bg(theme::BACKGROUND_HEX)
+            theme::selected_bg(theme::CELL_BG)
         );
-        assert_eq!(fill(HDR_W + 192.0, HDR_H + 60.0), theme::BACKGROUND_HEX);
-        assert_eq!(fill(HDR_W, HDR_H), theme::BACKGROUND_HEX);
+        assert_eq!(fill(HDR_W + 192.0, HDR_H + 60.0), theme::CELL_BG);
+        assert_eq!(fill(HDR_W, HDR_H), theme::CELL_BG);
     }
 
     #[test]
