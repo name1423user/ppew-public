@@ -513,6 +513,43 @@ impl Autosave {
         }
     }
 
+    /// 「全部この版に戻す」（UX-01）: いまの内容（未保存の編集を含む）の控えを取ってから、本体を `version` の
+    /// バイト列にする。控えが取れない・外で変わった・上書きしない形式なら何も変えない。成功したら開き直すこと。
+    pub fn replace_with_version(&mut self, ed: &Editor, version: &[u8]) -> Result<(), String> {
+        let Some(path) = self.path.clone() else {
+            return Err(MSG_NO_PATH.into());
+        };
+        if let Some(why) = self.held {
+            return Err(why.into());
+        }
+        self.poll();
+        if let Some(m) = self.watcher.state().message() {
+            return Err(m.into());
+        }
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("docx");
+        let kept = backup_dir().and_then(|dir| {
+            let now = self.bytes(ed).ok()?;
+            ppew_ui::files::backup_bytes_in(&dir, &path, SystemTime::now(), "writer", ext, &now)
+                .inspect_err(|e| eprintln!("控えを作れませんでした: {e}"))
+                .ok()
+        });
+        if kept.is_none() {
+            return Err(MSG_NO_CURRENT.into());
+        }
+        let known = self.watcher.known();
+        match ppew_ui::files::write_unless_changed(&path, known, |f| f.write_all(version)) {
+            Ok(Saved::Done(stamp)) => {
+                self.watcher.saved(stamp);
+                Ok(())
+            }
+            Ok(Saved::External(now)) => {
+                self.watcher.check(now);
+                Err(self.watcher.state().message().unwrap_or(MSG_FAILED).into())
+            }
+            Err(e) => Err(self.fail(e.to_string())),
+        }
+    }
+
     fn write(&mut self, path: &Path, ed: &Editor, rev: u64) -> Result<(), String> {
         let bytes = match self.bytes(ed) {
             Ok(b) => b,
@@ -543,6 +580,52 @@ impl Autosave {
     }
 }
 
+/// 控えを読むだけで開く（UX-01）。控えの控えは作らず、控えのファイルには書かない。
+pub fn read_version(path: &Path) -> Result<Document, String> {
+    if let Some(md) = text_kind(path) {
+        check_len(path)?;
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let loaded = if md {
+            load_markdown_limited(&bytes, MAX_TEXT_BYTES)
+        } else {
+            load_text_limited(&bytes, MAX_TEXT_BYTES)
+        };
+        return loaded.map(|l| l.doc).map_err(|e| e.to_string());
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let docx_name = ext.eq_ignore_ascii_case("docx") || ext.eq_ignore_ascii_case("docm");
+    if !docx_name {
+        check_len(path)?;
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let ole = ppew_wml::legacy::is_ole(&bytes);
+        if ole || bytes.starts_with(b"{\\rtf") {
+            let loaded = if ole {
+                ppew_wml::legacy::load_doc_limited(&bytes, MAX_TEXT_BYTES)
+            } else {
+                ppew_wml::rtf::load_rtf_limited(&bytes, MAX_TEXT_BYTES)
+            };
+            return loaded.map(|l| l.doc).map_err(|e| e.to_string());
+        }
+    }
+    let pkg = open_package(path, &Limits::default()).map_err(|e| e.to_string())?;
+    load_package(&pkg).map_err(|e| e.to_string())
+}
+
+/// 「写しとして開く」: 控えを選んだ場所へ写す（開いているファイル・控えのフォルダへは書かない）。
+pub fn copy_version(from: &Path, current: &Path, to: PathBuf) -> Result<PathBuf, String> {
+    let in_backups = backup_dir().is_some_and(|d| to.parent() == Some(d.as_path()));
+    if current == to || same_file(current, &to) || in_backups {
+        return Err(MSG_SAME_PATH.into());
+    }
+    let bytes = std::fs::read(from).map_err(|e| e.to_string())?;
+    match ppew_ui::files::write_unless_changed(&to, Stamp::read(&to), |f| f.write_all(&bytes)) {
+        Ok(Saved::Done(_)) => Ok(to),
+        _ => Err(MSG_FAILED.into()),
+    }
+}
+
+pub const MSG_NO_CURRENT: &str = "いまの内容の控えを取れないため、戻せません";
+pub const MSG_SAME_PATH: &str = "写しには、開いているファイルや控えとは別の場所を選んでください";
 const MSG_EXPORT: &str = "書き出せませんでした";
 const MSG_EXPORT_KIND: &str =
     "この拡張子には書き出せません（.docx・.rtf・.html・.md・.txt にしてください）";

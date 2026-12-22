@@ -18,6 +18,8 @@ pub enum Command {
     SaveAs,
     ExportPdf,
     ExportPng,
+    /// 前の版をのぞく（UX-01）。
+    Versions,
     /// 写しの書き出し（`EXPORT_ITEMS` の番号）。
     Export(usize),
     /// 箇条書き・番号（`LIST_ITEMS` の番号）。
@@ -178,6 +180,12 @@ pub fn entries() -> Vec<Entry> {
             C::ExportPng,
             "PNG 画像に書き出す（ページごと）",
             "png image export 書き出し 画像",
+            "",
+        ),
+        e(
+            C::Versions,
+            "前の版をのぞく",
+            "versions history 控え 履歴 比較 戻す",
             "",
         ),
         e(C::Undo, "元に戻す", "undo", sc("⌘Z", "Ctrl+Z")),
