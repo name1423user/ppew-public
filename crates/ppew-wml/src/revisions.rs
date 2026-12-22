@@ -96,6 +96,7 @@ pub fn view_runs(p: &Paragraph, view: RevisionView) -> (Vec<Run>, Vec<SegKind>) 
             (r.bold, r.italic, &r.font, r.size, &r.color)
                 == (s.bold, s.italic, &s.font, s.size, &s.color)
                 && (r.underline, r.strike, r.vert_align) == (s.underline, s.strike, s.vert_align)
+                && r.field == s.field
         };
         match runs.last_mut() {
             Some(r) if same(r, src) => r.text.push(c),
@@ -109,6 +110,7 @@ pub fn view_runs(p: &Paragraph, view: RevisionView) -> (Vec<Run>, Vec<SegKind>) 
                 underline: src.is_some_and(|s| s.underline),
                 strike: src.is_some_and(|s| s.strike),
                 vert_align: src.and_then(|s| s.vert_align),
+                field: src.and_then(|s| s.field.clone()),
                 ..Default::default()
             }),
         }

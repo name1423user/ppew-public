@@ -8,7 +8,7 @@ mod xml;
 pub use document::{XmlLimits, parse_document_xml};
 
 use crate::model::*;
-use document::{Collect, parse_blocks, parse_document_marks};
+use document::{Collect, parse_blocks, parse_document_marks, sdt_paragraphs};
 use ppew_core::package::{Limits, OpenError, Package, open_package, open_package_bytes};
 use std::collections::{HashMap, HashSet};
 use xml::{Budget, parse_tree};
@@ -192,14 +192,12 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
                 continue;
             }
             let root = parse_tree(&pkg.read_xml_part(part)?, budget)?;
+            let children = root.as_ref().map_or(&[][..], |n| &n.children);
             doc.headers_footers.push(HeaderFooter {
                 kind: hf.kind.clone(),
                 scope: hf.scope.clone(),
-                blocks: parse_blocks(
-                    root.as_ref().map_or(&[][..], |n| &n.children),
-                    part,
-                    &mut Collect::default(),
-                ),
+                blocks: parse_blocks(children, part, &mut Collect::default()),
+                wrapped: sdt_paragraphs(children, part, &mut Collect::default()),
                 source: Source {
                     part: part.into(),
                     index: 0,

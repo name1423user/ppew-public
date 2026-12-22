@@ -141,6 +141,7 @@ fn editor_history_and_accessors() {
         kind: HeaderFooterKind::Header,
         scope: HeaderFooterScope::Default,
         blocks: vec![],
+        wrapped: vec![],
         source: Source::default(),
     }];
     e.edit_headers_footers(hf.clone()).unwrap();

@@ -127,6 +127,7 @@ fn layout_body_uses_section_vertical_distance_and_figures() {
         kind: HeaderFooterKind::Header,
         scope: HeaderFooterScope::First,
         blocks: vec![],
+        wrapped: vec![],
         source: Source {
             part: "/word/header1.xml".into(),
             index: 0,

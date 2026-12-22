@@ -3,6 +3,7 @@
 //! 単位は pt、原点はページの左上。
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -14,9 +15,10 @@ use ppew_core::layout::TextRect;
 use ppew_core::model::Color;
 
 use crate::cell_edit::CellAt;
+use crate::fields::{substitute, value_at};
 use crate::model::{
-    Align, Block as DocBlock, Document, HeaderFooterKind, HeaderFooterScope, Paragraph, Run,
-    Section, SectionBreak, Style, Table, VertAlign, Wrap,
+    Align, Block as DocBlock, Document, Field, FieldMark, HeaderFooter, HeaderFooterKind,
+    HeaderFooterScope, Paragraph, Run, Section, SectionBreak, Style, Table, VertAlign, Wrap,
 };
 use crate::notes::display_numbers;
 use crate::pagination::{
@@ -67,6 +69,8 @@ pub struct BodyLayout {
     pub geo: PageGeometry,
     /// `Document::sections` と同じ並び（節が無い文書は1つ）。
     pub sections: Vec<SectionLayout>,
+    /// フィールドを計算した段落だけ、表示の文字と本文の中の文字番号（キャレットの位置合わせ用）。
+    pub(crate) field_chars: HashMap<usize, Vec<(char, Option<usize>)>>,
     /// `blocks` と同じ並びのセクション番号。
     block_sections: Vec<usize>,
     pub blocks: Vec<Block>,
@@ -104,6 +108,8 @@ pub struct SectionLayout {
     pub footer_distance: f32,
     /// 前の節と同じページに続ける（連続の区切りで、用紙と段組みが同じ）。
     continues: bool,
+    page_start: Option<u32>,
+    page_fmt: Option<String>,
 }
 
 impl BodyLayout {
@@ -187,7 +193,25 @@ struct CellFigure {
 pub struct HfLayout {
     pub kind: HeaderFooterKind,
     pub scope: HeaderFooterScope,
-    pub paras: Vec<GlyphLayout>,
+    pub paras: Vec<HfPara>,
+}
+
+/// ヘッダーフッターの段落。フィールドがあればページごとに配置し直す。
+pub struct HfPara {
+    pub glyphs: GlyphLayout,
+    live: Option<LiveRuns>,
+}
+
+struct LiveRuns {
+    runs: Vec<Run>,
+    size: f32,
+    width: f32,
+    fmt: ParaFormat,
+}
+
+thread_local! {
+    /// ページごとにヘッダーフッターを配置し直すときのフォント。
+    static HF_FONTS: RefCell<Fonts> = RefCell::new(Fonts::default());
 }
 
 /// ヘッダーフッターの用紙の端からの距離の既定（pt。Word の既定 720 twip）。
@@ -215,6 +239,49 @@ pub fn layout_body_with(doc: &Document, vertical: bool) -> BodyLayout {
 /// `vertical` なら縦書き: 行の長さは用紙の高さ（上下の余白の内側）、行を積む幅は用紙の幅（左右の余白の内側）。
 /// shortcut: 縦書きは 1 段だけ。
 pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> BodyLayout {
+    let body = layout_pass(doc, vertical, view, &HashMap::new());
+    let needs_page = doc.body.iter().any(|b| match b {
+        DocBlock::Paragraph(p) => p.runs.iter().any(|r| {
+            r.new_field.is_some()
+                || r.field
+                    .as_ref()
+                    .is_some_and(|f| value_at_without_page(f).is_none())
+        }),
+        _ => false,
+    });
+    if !needs_page {
+        return body;
+    }
+    // ページ番号は一度割ってから分かるので、段落のあるページを調べてもう一度配置する。
+    // shortcut: 値の長さが変わって段落のページがずれても、もう一度は直さない。
+    let mut pages = HashMap::new();
+    for laid in paginate_body(&body) {
+        let fmt = body.sections[laid.section].page_fmt.clone();
+        for pl in laid.columns.iter().flat_map(|c| &c.placements) {
+            let (Placement::Para { block, .. } | Placement::Rows { block, .. }) = pl;
+            pages
+                .entry(*block)
+                .or_insert((laid.page_no, laid.total, fmt.clone()));
+        }
+    }
+    layout_pass(doc, vertical, view, &pages)
+}
+
+fn value_at_without_page(f: &FieldMark) -> Option<String> {
+    let f = Field {
+        instr: f.instr.clone(),
+        cached: f.cached.clone(),
+    };
+    value_at(&f, None)
+}
+
+/// `pages` はブロックごとの（ページ番号, 総ページ数, 番号の形式）。
+fn layout_pass(
+    doc: &Document,
+    vertical: bool,
+    view: RevisionView,
+    pages: &HashMap<usize, (u32, u32, Option<String>)>,
+) -> BodyLayout {
     let geo_of = |s: &Section| {
         let mut geo = PageGeometry::from_section(s);
         if vertical {
@@ -238,6 +305,7 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
         .collect();
     let of_body = doc.block_sections();
     let mut block_sections = vec![];
+    let mut field_chars = HashMap::new();
     let mut fonts = Fonts::with_vertical(vertical);
     let (mut blocks, mut glyphs, mut marks) = (vec![], vec![], vec![]);
     let mut decorations = vec![];
@@ -260,7 +328,29 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
                 let st = doc.resolve_style(p.style_id.as_deref());
                 let mut fmt: ParaFormat = p.para_format(st.as_ref());
                 let size = para_size(doc, st.as_ref());
-                let (runs, m) = shown_runs(p, view);
+                let (mut runs, m) = shown_runs(p, view);
+                let mut chars = view_chars(p, view)
+                    .into_iter()
+                    .map(|(c, _, i)| (c, i))
+                    .collect::<Vec<_>>();
+                // shortcut: 変更履歴のある段落と表の中は、保存されている値のまま出す。
+                if p.revisions.is_empty() {
+                    let page = pages
+                        .get(&blocks.len())
+                        .map(|(n, t, f)| (*n, *t, f.as_deref()));
+                    if let Some((new, subs)) = substitute(&runs, |f| value_at(f, page)) {
+                        for (range, value) in subs.into_iter().rev() {
+                            let at = range.clone();
+                            let new = value
+                                .chars()
+                                .enumerate()
+                                .map(|(k, c)| (c, Some((at.start + k).min(at.end - 1))));
+                            chars.splice(range, new);
+                        }
+                        runs = Cow::Owned(new);
+                        field_chars.insert(blocks.len(), chars.clone());
+                    }
+                }
                 let label = para_label(&mut fonts, p, st.as_ref(), &runs, size, number, &mut fmt);
                 let mut l = layout_glyphs(&mut fonts, &runs, size, line_len, &fmt);
                 let mut offset = 0;
@@ -273,9 +363,9 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
                     } else {
                         n.to_string()
                     };
-                    let byte = view_chars(p, view)
-                        .into_iter()
-                        .take_while(|c| c.2.is_none_or(|i| i < offset))
+                    let byte = chars
+                        .iter()
+                        .take_while(|c| c.1.is_none_or(|i| i < offset))
                         .map(|c| c.0.len_utf8())
                         .sum();
                     let (line, x, mark) = note_mark(&mut fonts, &mut l, byte, &number, size);
@@ -367,6 +457,7 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
     BodyLayout {
         geo: sections[0].geo.clone(),
         sections,
+        field_chars,
         block_sections,
         blocks,
         glyphs,
@@ -424,12 +515,24 @@ fn layout_sections(
             .map(|(kind, scope, i)| HfLayout {
                 kind: kind.clone(),
                 scope: scope.clone(),
-                paras: doc.headers_footers[*i]
-                    .blocks
-                    .iter()
-                    .filter_map(|b| match b {
-                        DocBlock::Paragraph(p) => Some(layout_para(fonts, doc, p, &p.runs, width)),
-                        _ => None,
+                paras: hf_paragraphs(&doc.headers_footers[*i])
+                    .map(|p| {
+                        let st = doc.resolve_style(p.style_id.as_deref());
+                        let (size, fmt) = (para_size(doc, st.as_ref()), p.para_format(st.as_ref()));
+                        let live = p
+                            .runs
+                            .iter()
+                            .any(|r| r.field.is_some() || r.new_field.is_some())
+                            .then(|| LiveRuns {
+                                runs: p.runs.clone(),
+                                size,
+                                width,
+                                fmt: fmt.clone(),
+                            });
+                        HfPara {
+                            glyphs: layout_glyphs(fonts, &p.runs, size, width, &fmt),
+                            live,
+                        }
                     })
                     .collect(),
             })
@@ -443,10 +546,25 @@ fn layout_sections(
             footer_distance: distance(section.and_then(|s| s.footer_distance)),
             header_footers,
             continues,
+            page_start: section.and_then(|s| s.page_start),
+            page_fmt: section.and_then(|s| s.page_fmt.clone()),
             geo,
         });
     }
     out
+}
+
+/// ヘッダーフッターの表示する段落（`sdt` の中は、その `sdt` が残っている所に出す）。
+fn hf_paragraphs(h: &HeaderFooter) -> impl Iterator<Item = &Paragraph> {
+    h.blocks.iter().flat_map(|b| {
+        let (own, at) = match b {
+            DocBlock::Paragraph(p) => (Some(p), None),
+            DocBlock::Other(s) => (None, Some(s.index)),
+            DocBlock::Table(_) => (None, None),
+        };
+        let inner = h.wrapped.iter().filter(move |w| Some(w.0) == at);
+        own.into_iter().chain(inner.map(|w| &w.1))
+    })
 }
 
 /// 行 `byte` の位置に番号の幅だけ隙間を空け、（行, 行の原点からの x, 番号の配置）を返す。
@@ -1125,11 +1243,15 @@ pub fn paginate_body(body: &BodyLayout) -> Vec<LaidPage> {
         })
         .collect();
     let mut pages = paginate_sections(&secs);
+    let mut number = 0;
     // 流れの中の番号を文書全体の番号に戻す。
     for p in &mut pages {
         let (section, range) = &flows[p.section];
         let (first_block, first_note) = (range.start, notes_before(range.start));
         p.section = *section;
+        let start = body.sections[*section].page_start;
+        number = start.filter(|_| p.first_in_section).unwrap_or(number + 1);
+        p.page_no = number;
         for col in &mut p.columns {
             for pl in &mut col.placements {
                 let (Placement::Para { block, .. } | Placement::Rows { block, .. }) = pl;
@@ -1241,7 +1363,7 @@ fn header_footer_items(body: &BodyLayout, laid: &LaidPage, out: &mut Vec<Display
     };
     let scope = if section.title_pg && laid.first_in_section {
         HeaderFooterScope::First
-    } else if body.even_odd && laid.number % 2 == 1 {
+    } else if body.even_odd && laid.page_no.is_multiple_of(2) {
         HeaderFooterScope::Even
     } else {
         HeaderFooterScope::Default
@@ -1255,13 +1377,27 @@ fn header_footer_items(body: &BodyLayout, laid: &LaidPage, out: &mut Vec<Display
         else {
             continue;
         };
-        let total: f32 = hf.paras.iter().flat_map(|p| &p.para.heights).sum();
+        let page = (laid.page_no, laid.total, section.page_fmt.as_deref());
+        let paras: Vec<Cow<'_, GlyphLayout>> = hf
+            .paras
+            .iter()
+            .map(|p| {
+                let live = p.live.as_ref().and_then(|l| {
+                    let (runs, _) = substitute(&l.runs, |f| value_at(f, Some(page)))?;
+                    Some(HF_FONTS.with(|fonts| {
+                        layout_glyphs(&mut fonts.borrow_mut(), &runs, l.size, l.width, &l.fmt)
+                    }))
+                });
+                live.map_or(Cow::Borrowed(&p.glyphs), Cow::Owned)
+            })
+            .collect();
+        let total: f32 = paras.iter().flat_map(|p| &p.para.heights).sum();
         let mut y = if kind == HeaderFooterKind::Header {
             section.header_distance
         } else {
             g.height - section.footer_distance - total
         };
-        for gl in &hf.paras {
+        for gl in &paras {
             for (j, lg) in gl.lines.iter().enumerate() {
                 push_line(out, lg, g.margins[3] + gl.para.fmt.indent_left, y);
                 y += gl.para.heights[j];

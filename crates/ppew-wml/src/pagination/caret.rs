@@ -321,9 +321,18 @@ impl<'a> CaretMap<'a> {
 
     /// 表示の文字（変更履歴の見せ方を反映）と、本文の中の文字番号。
     fn chars(&self, para: usize) -> impl Iterator<Item = (char, Option<usize>)> {
-        view_chars(self.paras[para].p, self.view)
-            .into_iter()
-            .map(|(c, _, i)| (c, i))
+        let computed = match self.cell {
+            Some(_) => None,
+            None => self.body.field_chars.get(&self.paras[para].layout),
+        };
+        match computed {
+            Some(chars) => chars.clone(),
+            None => view_chars(self.paras[para].p, self.view)
+                .into_iter()
+                .map(|(c, _, i)| (c, i))
+                .collect(),
+        }
+        .into_iter()
     }
 
     fn text(&self, para: usize) -> String {

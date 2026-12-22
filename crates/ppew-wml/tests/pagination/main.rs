@@ -457,6 +457,7 @@ fn hf(kind: HeaderFooterKind, scope: HeaderFooterScope, t: &str) -> HeaderFooter
         kind,
         scope,
         blocks: vec![text_para(t, false)],
+        wrapped: vec![],
         source: Default::default(),
     }
 }

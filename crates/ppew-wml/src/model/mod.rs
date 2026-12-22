@@ -284,7 +284,18 @@ pub struct Run {
     /// 新しく挿入したページ番号・総ページ数のフィールド（WR-M2-13）。`text` は表示値で、保存で `w:fldSimple` にする。
     /// 読み込んだフィールドはここに入らない（`Paragraph::fields`）。
     pub new_field: Option<PageField>,
+    /// 読み込んだ `PAGE`・`NUMPAGES`・`DATE` の表示値のラン（画面と PDF で計算し直す。保存には使わない）。
+    pub field: Option<FieldMark>,
     pub source: Source,
+}
+
+/// `id` はそのラン群のフィールド（`Paragraph::fields` の番号）。同じ `id` の続くランの文字が
+/// `cached` のままのときだけ計算した値に差し替える（編集した所は編集どおり出す）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FieldMark {
+    pub id: usize,
+    pub instr: String,
+    pub cached: String,
 }
 
 /// 挿入できるフィールド。
@@ -465,6 +476,10 @@ pub struct Section {
     pub header_distance: Option<u32>,
     pub footer_distance: Option<u32>,
     pub header_footer_refs: Vec<HeaderFooterRef>,
+    /// この節の最初のページの番号（`w:pgNumType` の `start`）。
+    pub page_start: Option<u32>,
+    /// ページ番号の形式（`w:pgNumType` の `fmt`。`lowerRoman` など）。
+    pub page_fmt: Option<String>,
     pub source: Source,
 }
 
@@ -670,6 +685,8 @@ pub struct HeaderFooter {
     pub kind: HeaderFooterKind,
     pub scope: HeaderFooterScope,
     pub blocks: Vec<Block>,
+    /// `w:sdt`（Word の「ページ番号」の部品など）の中の段落と、その `sdt` の部品内の番号。表示にだけ使う。
+    pub wrapped: Vec<(usize, Paragraph)>,
     pub source: Source,
 }
 
