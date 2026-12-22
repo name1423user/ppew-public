@@ -1,5 +1,6 @@
 //! 段落を行に分ける（WR-M1-4a・4b）。
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -64,9 +65,32 @@ pub struct Fonts {
     layout_cx: LayoutContext<()>,
     /// 縦書きの字形（OpenType の `vert`: 句読点・括弧・長音）を使う。行分けは変わらない（全角の送りは同じ）。
     pub vertical: bool,
+    /// 前の配置の控え（段落の文字ごと）。`layout_kept` だけが使う。
+    kept: HashMap<String, Vec<Kept>>,
+}
+
+/// 控えの1つ。`out` を決める入力の全部と、その結果。
+struct Kept {
+    vertical: bool,
+    runs: Vec<Run>,
+    size_pt: f32,
+    width_pt: f32,
+    fmt: ParaFormat,
+    float: Option<Float>,
+    out: GlyphLayout,
+    /// 前の `drop_unused` の後で使った。
+    used: bool,
 }
 
 impl Fonts {
+    /// 前の `drop_unused` の後で使わなかった控えを捨てる（文書1つ分の配置が終わるたびに呼ぶ）。
+    pub(crate) fn drop_unused(&mut self) {
+        self.kept.retain(|_, v| {
+            v.retain_mut(|k| std::mem::take(&mut k.used));
+            !v.is_empty()
+        });
+    }
+
     pub fn with_vertical(vertical: bool) -> Self {
         Self {
             vertical,
@@ -85,6 +109,7 @@ impl Default for Fonts {
             },
             layout_cx: LayoutContext::new(),
             vertical: false,
+            kept: HashMap::new(),
         }
     }
 }
@@ -252,6 +277,68 @@ pub fn layout_glyphs_around(
 ) -> GlyphLayout {
     let (para, lines) = layout(fonts, runs, size_pt, width_pt, fmt, float, true);
     GlyphLayout { para, lines }
+}
+
+/// `layout_glyphs_around` と同じ結果を、同じ入力の控えがあれば使い回して返す（1文字ごとに全部の段落を組み直さない）。
+pub(crate) fn layout_kept(
+    fonts: &mut Fonts,
+    runs: &[Run],
+    size_pt: f32,
+    width_pt: f32,
+    fmt: &ParaFormat,
+    float: Option<&Float>,
+) -> GlyphLayout {
+    let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+    let vertical = fonts.vertical;
+    let hit = fonts.kept.get_mut(&text).and_then(|v| {
+        v.iter_mut().find(|k| {
+            k.vertical == vertical
+                && k.size_pt == size_pt
+                && k.width_pt == width_pt
+                && k.float.as_ref() == float
+                && k.fmt == *fmt
+                && k.runs.iter().map(look).eq(runs.iter().map(look))
+        })
+    });
+    if let Some(k) = hit {
+        k.used = true;
+        return k.out.clone();
+    }
+    // 見比べる項目だけを写したランで配置する。見比べない項目が結果に効くことは無い。
+    let runs: Vec<Run> = runs
+        .iter()
+        .map(|r| Run {
+            text: r.text.clone(),
+            bold: r.bold,
+            italic: r.italic,
+            vert_align: r.vert_align,
+            font: r.font.clone(),
+            face: r.face.clone(),
+            size: r.size,
+            color: r.color.clone(),
+            ..Default::default()
+        })
+        .collect();
+    let out = layout_glyphs_around(fonts, &runs, size_pt, width_pt, fmt, float);
+    fonts.kept.entry(text).or_default().push(Kept {
+        vertical,
+        runs,
+        size_pt,
+        width_pt,
+        fmt: fmt.clone(),
+        float: float.copied(),
+        out: out.clone(),
+        used: true,
+    });
+    out
+}
+
+/// ランのうち配置に効く項目。`layout_kept` が写す項目と同じにする。
+fn look(r: &Run) -> impl PartialEq + '_ {
+    (
+        (&r.text, r.bold, r.italic, r.vert_align),
+        (&r.font, &r.face, r.size, &r.color),
+    )
 }
 
 /// 同梱フォント（全ページで共有する 1 つのデータ）。
@@ -644,5 +731,64 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn kept_layout_follows_every_input_and_forgets_the_unused() {
+        let f = &mut Fonts::default();
+        let mut check = |vertical, r: Run, size, width, fmt: &ParaFormat, float| {
+            f.vertical = vertical;
+            let kept = layout_kept(f, std::slice::from_ref(&r), size, width, fmt, float);
+            let fresh = &mut Fonts::with_vertical(vertical);
+            assert!(kept == layout_glyphs_around(fresh, &[r], size, width, fmt, float));
+        };
+        let base = run("「あー」abc、かきくけこ");
+        let with = |set: fn(&mut Run)| {
+            let mut r = base.clone();
+            set(&mut r);
+            r
+        };
+        let runs = [
+            base.clone(),
+            with(|r| r.bold = true),
+            with(|r| r.italic = true),
+            with(|r| r.size = Some(30)),
+            with(|r| r.vert_align = Some(VertAlign::Superscript)),
+            with(|r| r.color = Some("FF0000".into())),
+            with(|r| r.font = Some("X".into())),
+            with(|r| r.face.latin = Some("X".into())),
+            with(|r| r.underline = true),
+        ];
+        let fmt = ParaFormat::default();
+        let indented = ParaFormat {
+            indent_left: 20.0,
+            ..fmt.clone()
+        };
+        let float = Float {
+            top: 0.0,
+            bottom: 20.0,
+            left: 0.0,
+            right: 30.0,
+        };
+        // 2周目は控えから。
+        for _ in 0..2 {
+            for r in &runs {
+                check(false, r.clone(), 10.0, 100.0, &fmt, None);
+            }
+            check(true, base.clone(), 10.0, 100.0, &fmt, None);
+            check(false, base.clone(), 12.0, 100.0, &fmt, None);
+            check(false, base.clone(), 10.0, 60.0, &fmt, None);
+            check(false, base.clone(), 10.0, 100.0, &indented, None);
+            check(false, base.clone(), 10.0, 100.0, &fmt, Some(&float));
+        }
+        // 下線は配置に効かないので、控えは増えない。
+        assert_eq!(f.kept.values().map(Vec::len).sum::<usize>(), 13);
+        f.drop_unused();
+        f.vertical = false;
+        layout_kept(f, &[base], 10.0, 100.0, &fmt, None);
+        f.drop_unused();
+        assert_eq!(f.kept.values().map(Vec::len).sum::<usize>(), 1);
+        f.drop_unused();
+        assert!(f.kept.is_empty());
     }
 }

@@ -169,13 +169,14 @@ impl Open {
         }
     }
 
-    /// 文書が変わっていたらページと見出しを組み直す。shortcut: 全ページをやり直す（WR-M3-2 の差分の組み直しの後で置き換える）。
+    /// 文書が変わっていたらページと見出しを組み直す。shortcut: 行に分けるのは変わった段落だけだが、
+    /// ページ割りは同じ場で全部やり直す。長い文書で 16ms を超えたら、後ろのページを裏に回す（AC-029）。
     fn refresh(&mut self, rev_view: ppew_wml::revisions::RevisionView) {
         if self.shown_rev == self.input.rev && self.shown_view == rev_view {
             return;
         }
         let doc = self.input.editor().document();
-        self.view = PageView::new(doc, rev_view);
+        self.view.rebuild(doc, rev_view);
         self.headings = headings(doc);
         self.info = DocInfo::new(doc);
         self.anchors = anchors(doc, &self.view, rev_view);
