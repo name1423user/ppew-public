@@ -82,6 +82,22 @@ use ui_layout::SideTab;
 
 const DEFAULT_SIZE: (f32, f32) = (1280., 800.);
 
+/// ファイルの選択画面の結果。画面を出せなかったときは理由を `error`（上の帯）に入れる
+/// （黙ると、保存・書き出しを押しても何も起きないように見える）。
+fn picked<T, E: std::fmt::Display, C>(
+    got: Result<Result<Option<T>, E>, C>,
+    error: &mut Option<String>,
+) -> Option<T> {
+    match got {
+        Ok(Ok(chosen)) => chosen,
+        Ok(Err(e)) => {
+            *error = Some(format!("ファイルの選択画面を出せませんでした: {e}"));
+            None
+        }
+        Err(_) => None,
+    }
+}
+
 /// 開いている文書。ページの描画準備は1ページ目から、1フレームに1ページずつ（入力を止めない）。
 struct Open {
     save: Autosave,
@@ -528,11 +544,13 @@ impl WriterApp {
             prompt: None,
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let _ = this.update(cx, |v, cx| v.open_path(path, cx));
-            }
+            let got = rx.await;
+            let _ = this.update(cx, |v, cx| {
+                if let Some(path) = picked(got, &mut v.error).and_then(|p| p.into_iter().next()) {
+                    v.open_path(path, cx);
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -569,17 +587,20 @@ impl WriterApp {
         let name = o.save.suggested_name();
         let rx = cx.prompt_for_new_path(&home_dir(), Some(&name));
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(mut path))) = rx.await {
+            let got = rx.await;
+            let _ = this.update_in(cx, |v, window, cx| {
+                cx.notify();
+                let Some(mut path) = picked(got, &mut v.error) else {
+                    return;
+                };
                 if path.extension().is_none() {
                     path.set_extension("docx");
                 }
-                let _ = this.update_in(cx, |v, window, cx| {
-                    v.save_to(path, cx);
-                    if close && v.open.as_ref().is_some_and(|o| !o.save.dirty(o.input.rev)) {
-                        window.remove_window();
-                    }
-                });
-            }
+                v.save_to(path, cx);
+                if close && v.open.as_ref().is_some_and(|o| !o.save.dirty(o.input.rev)) {
+                    window.remove_window();
+                }
+            });
         })
         .detach();
     }
@@ -631,24 +652,27 @@ impl WriterApp {
         let name = pdf_export::default_name(o.save.path());
         let rx = cx.prompt_for_new_path(&home_dir(), Some(&name));
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(mut path))) = rx.await {
+            let got = rx.await;
+            let _ = this.update(cx, |v, cx| {
+                cx.notify();
+                let Some(mut path) = picked(got, &mut v.error) else {
+                    return;
+                };
                 if path.extension().is_none() {
                     path.set_extension("pdf");
                 }
-                let _ = this.update(cx, |v, cx| {
-                    if let Some(o) = v.open.as_mut() {
-                        o.message = match o.save.export_refusal(&path) {
-                            Some(why) => Some(why.into()),
-                            None => pdf_export::export(o.input.editor().document(), &o.view, &path)
-                                .err(),
-                        };
-                        if o.message.is_none() {
-                            o.input.notice = Some(screen_text::exported(&path));
+                if let Some(o) = v.open.as_mut() {
+                    o.message = match o.save.export_refusal(&path) {
+                        Some(why) => Some(why.into()),
+                        None => {
+                            pdf_export::export(o.input.editor().document(), &o.view, &path).err()
                         }
+                    };
+                    if o.message.is_none() {
+                        o.input.notice = Some(screen_text::exported(&path));
                     }
-                    cx.notify();
-                });
-            }
+                }
+            });
         })
         .detach();
     }
@@ -730,10 +754,14 @@ impl WriterApp {
         let name = export_name(o.save.path(), ext);
         let rx = cx.prompt_for_new_path(&home_dir(), Some(&name));
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(mut path))) = rx.await {
-                let typed = path.clone();
-                path = with_export_ext(path, ext);
-                let _ = this.update(cx, |v, cx| {
+            let got = rx.await;
+            let _ = this.update(cx, |v, cx| {
+                    cx.notify();
+                    let Some(mut path) = picked(got, &mut v.error) else {
+                        return;
+                    };
+                    let typed = path.clone();
+                    path = with_export_ext(path, ext);
                     // 名前を足した先は、選択画面の上書き確認を通っていない。
                     if path != typed && path.exists() {
                         if let Some(o) = v.open.as_mut() {
@@ -745,8 +773,7 @@ impl WriterApp {
                     } else {
                         v.export_to(path, cx);
                     }
-                });
-            }
+            });
         })
         .detach();
     }
@@ -1598,8 +1625,20 @@ impl EntityInputHandler for WriterApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{export_name, with_export_ext};
+    use super::{export_name, picked, with_export_ext};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_dialog_that_cannot_open_is_reported() {
+        let mut error = None;
+        assert_eq!(picked::<u8, &str, ()>(Ok(Ok(None)), &mut error), None);
+        assert_eq!(error, None);
+        assert_eq!(
+            picked::<u8, &str, ()>(Ok(Err("no portal")), &mut error),
+            None
+        );
+        assert!(error.is_some_and(|e| e.ends_with("no portal")));
+    }
 
     #[test]
     fn export_keeps_the_chosen_format() {

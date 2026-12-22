@@ -116,7 +116,7 @@ impl WriterApp {
                 )
                 .on_click(self.focus_field(false, cx)),
             )
-            .child(text(bar.status(), 11., theme::TEXT_MUTED).min_w(px(72.)));
+            .child(text(bar.status(), 11., theme::TEXT_MUTED).min_w(px(80.)));
         for (i, glyph, name, forward) in [
             (0usize, icon::UP, "前へ（⇧Enter）", false),
             (1, icon::DOWN, "次へ（Enter）", true),
@@ -174,7 +174,7 @@ impl WriterApp {
                 .child(self.bar_button(
                     button::normal("pr-cancel", "やめる", APP),
                     cx,
-                    |v, _, _| v.prompt = None,
+                    |v, _, _| v.cancel_prompt(),
                 ))
                 .children(p.why.clone().map(|w| text(w, 11., theme::ERROR))),
         )
@@ -241,7 +241,7 @@ impl WriterApp {
                     }),
                 ),
             )
-            .child(text(count, 11., theme::TEXT_MUTED).min_w(px(72.)));
+            .child(text(count, 11., theme::TEXT_MUTED).min_w(px(80.)));
         for (i, glyph, name, forward) in [
             (0usize, icon::UP, "前へ（⇧Enter）", false),
             (1, icon::DOWN, "次へ（Enter）", true),

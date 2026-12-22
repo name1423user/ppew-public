@@ -102,6 +102,10 @@ impl WriterApp {
                     })),
                 );
             }
+            // 行が無いと空の箱だけになる。
+            if choices.is_empty() {
+                list = list.child(menu_row_off("スタイルがありません", ""));
+            }
             m.child(list)
         })
     }

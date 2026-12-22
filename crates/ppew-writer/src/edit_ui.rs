@@ -110,11 +110,15 @@ impl WriterApp {
             prompt: None,
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let _ = this.update(cx, |v, cx| v.insert_image_from(path, cx));
-            }
+            let got = rx.await;
+            let _ = this.update(cx, |v, cx| {
+                if let Some(path) =
+                    crate::picked(got, &mut v.error).and_then(|p| p.into_iter().next())
+                {
+                    v.insert_image_from(path, cx);
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -311,6 +315,15 @@ impl WriterApp {
         self.prompt = Some(p);
     }
 
+    /// 入力欄をやめる。断られた理由は下の欄に残さない。
+    pub(crate) fn cancel_prompt(&mut self) {
+        if self.prompt.take().is_some_and(|p| p.why.is_some())
+            && let Some(o) = self.open.as_mut()
+        {
+            o.input.clear_notice();
+        }
+    }
+
     /// 入力欄つきの編集のキー。受け取ったら true。
     pub(crate) fn prompt_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let Some(p) = self.prompt.as_mut() else {
@@ -320,7 +333,7 @@ impl WriterApp {
             return false;
         }
         match key {
-            "escape" => self.prompt = None,
+            "escape" => self.cancel_prompt(),
             "enter" => {
                 if let Some(p) = self.prompt.take() {
                     if p.kind == PromptKind::Author {
