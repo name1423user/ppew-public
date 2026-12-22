@@ -1,6 +1,7 @@
 //! ページを描く側の決まり（GPUI なし、WR-M1-8b）。ページ割りと描画命令は ppew-wml が作り、ここは「何枚目をいつ作るか」と寸法だけ。
 
 use ppew_core::display_list::DisplayList;
+use ppew_wml::cell_edit::CellAt;
 use ppew_wml::model::Document;
 use ppew_wml::page_display::{
     BodyLayout, CellRect, layout_body_view, page_cells, page_display, paginate_body,
@@ -31,6 +32,11 @@ impl PageView {
     /// キャレット・クリック位置の計算。`doc` はこの `PageView` を作った文書。
     pub fn caret_map<'a>(&'a self, doc: &'a Document) -> CaretMap<'a> {
         CaretMap::new(doc, &self.body, &self.laid, self.view)
+    }
+
+    /// セルの中のキャレット・クリック位置の計算（結合で隠れたセルと縦書きは `None`）。
+    pub fn cell_map<'a>(&'a self, doc: &'a Document, at: CellAt) -> Option<CaretMap<'a>> {
+        CaretMap::for_cell(doc, &self.body, &self.laid, self.view, at)
     }
 
     /// `i` ページ目の表のセルの位置。

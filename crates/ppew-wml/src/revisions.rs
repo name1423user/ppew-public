@@ -512,7 +512,7 @@ impl Editor {
         Some(Rec {
             author,
             date,
-            next: next_revision_id(self.document()),
+            next: next_revision_id(self.document()).max(self.revision_floor),
         })
     }
 

@@ -23,7 +23,7 @@ use crate::marks::Item;
 use crate::page_view::PAGE_GAP;
 use crate::reader_mode::{ZOOM_MAX, ZOOM_MIN};
 use crate::ui_layout::{self, Panels, SideTab};
-use crate::{WriterApp, screen_text};
+use crate::{WriterApp, outline, screen_text};
 
 const APP: theme::AppColor = theme::WRITER;
 const EDIT_ZOOM_STEP: u32 = 10;
@@ -261,7 +261,8 @@ impl WriterApp {
         let Some(o) = self.open.as_ref() else {
             return bar;
         };
-        let page = o.view.page_of_block(o.input.head().block).unwrap_or(0);
+        let at = outline::page_block(o.input.editor().document(), o.input.body_block());
+        let page = o.view.page_of_block(at).unwrap_or(0);
         let mut notes = vec![];
         if let Some(why) = o.save.stopped().filter(|w| *w != autosave::MSG_NO_PATH) {
             notes.push(why.to_string());

@@ -253,14 +253,14 @@ impl WriterApp {
                         },
                         cx,
                         move |v, _, cx| {
-                            v.act_in_cell(cx, |t| {
-                                t.edit_selection(|e, _, _| e.set_comment_resolved(id, !resolved));
+                            v.act(cx, |t| {
+                                t.edit_document(|e| e.set_comment_resolved(id, !resolved));
                             })
                         },
                     ))
                     .child(self.mark_button("cm-del", "削除", cx, move |v, _, cx| {
-                        v.act_in_cell(cx, |t| {
-                            t.edit_selection(|e, _, _| e.delete_comment(id));
+                        v.act(cx, |t| {
+                            t.edit_document(|e| e.delete_comment(id));
                         })
                     }));
             }
@@ -275,13 +275,13 @@ impl WriterApp {
                 }
                 actions = actions
                     .child(self.mark_button("rev-acc", "承諾", cx, move |v, _, cx| {
-                        v.act_in_cell(cx, |t| {
-                            t.edit_selection(|e, _, _| e.accept_revision(id));
+                        v.act(cx, |t| {
+                            t.edit_document(|e| e.accept_revision(id));
                         })
                     }))
                     .child(self.mark_button("rev-rej", "却下", cx, move |v, _, cx| {
-                        v.act_in_cell(cx, |t| {
-                            t.edit_selection(|e, _, _| e.reject_revision(id));
+                        v.act(cx, |t| {
+                            t.edit_document(|e| e.reject_revision(id));
                         })
                     }));
             }
@@ -314,7 +314,7 @@ impl WriterApp {
                             v.act(cx, |t| {
                                 let at = t.head();
                                 let mut why = None;
-                                t.edit_selection(|e, _, _| {
+                                t.edit_body(|e, _, _| {
                                     why = footnotes_ui::move_to(e, id, endnote, at).err();
                                     Ok(())
                                 });
@@ -325,8 +325,8 @@ impl WriterApp {
                         },
                     ))
                     .child(self.mark_button("fn-del", "削除", cx, move |v, _, cx| {
-                        v.act_in_cell(cx, |t| {
-                            t.edit_selection(|e, _, _| e.remove_note(id, endnote));
+                        v.act(cx, |t| {
+                            t.edit_document(|e| e.remove_note(id, endnote));
                         })
                     }));
             }

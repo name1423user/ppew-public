@@ -1,6 +1,6 @@
 //! 本文のキャレット・クリック位置・選択範囲（WR-M3-11b-2a）。
 //! 座標は `page_display` と同じ（単位 pt、原点はページの左上）。配置済みのグリフから求めるので描いた文字とそろう。
-//! 対象外: 表の中・脚注・ヘッダーフッター・縦書き。
+//! 表のセルの中は `CaretMap::for_cell`（`Pos::block` はセルの中の位置）。対象外: 入れ子の表・脚注・ヘッダーフッター・縦書き。
 //! shortcut: 1グリフ=1文字・左から右だけ。折り返しの境目の位置は次の行の頭に出る。
 
 use std::ops::Range;
@@ -8,10 +8,11 @@ use std::ops::Range;
 use ppew_core::layout::TextRect;
 
 use super::lines::empty_line_x;
-use super::{LaidPage, Placement};
+use super::{GlyphLayout, LaidPage, Placement};
+use crate::cell_edit::{CellAt, cell_range};
 use crate::edit::Pos;
 use crate::model::{Block, Document, Paragraph};
-use crate::page_display::{BodyLayout, PageGeometry};
+use crate::page_display::{BodyLayout, PageGeometry, cell_lines, cell_paras, page_cells};
 use crate::revisions::{RevisionView, view_chars};
 
 /// `body`・`laid`・`view` は、描画に使った `layout_body_view`・`paginate_body` のもの。文書を変えたら作り直す。
@@ -19,8 +20,18 @@ pub struct CaretMap<'a> {
     body: &'a BodyLayout,
     laid: &'a [LaidPage],
     view: RevisionView,
-    /// （`BodyLayout::blocks` の番号, `Document::body` の番号, 段落）。
-    paras: Vec<(usize, usize, &'a Paragraph)>,
+    paras: Vec<Para<'a>>,
+    /// セルの中を見るとき、そのセルと末尾の位置。
+    cell: Option<(CellAt, Pos)>,
+}
+
+struct Para<'a> {
+    /// `BodyLayout::blocks` の番号（セルの中では使わない）。
+    layout: usize,
+    /// `Pos::block`（本文かセルの中のブロックの位置）。
+    block: usize,
+    p: &'a Paragraph,
+    glyphs: &'a GlyphLayout,
 }
 
 /// ページに置かれた段落の1行。
@@ -34,6 +45,8 @@ struct Line {
     x: f32,
     top: f32,
     height: f32,
+    /// 繰り返した見出し行（押せるが、キャレットと選択は元の行にだけ出す）。
+    repeated: bool,
 }
 
 impl<'a> CaretMap<'a> {
@@ -47,17 +60,65 @@ impl<'a> CaretMap<'a> {
             Block::Paragraph(p) => Some((i, p)),
             _ => None,
         });
-        let in_layout = (0..body.glyphs.len()).filter(|&k| body.glyphs[k].is_some());
-        let paras = in_layout.zip(in_doc).map(|(k, (i, p))| (k, i, p)).collect();
+        let in_layout = body.glyphs.iter().enumerate();
+        let paras = in_layout
+            .filter_map(|(k, g)| Some((k, g.as_ref()?)))
+            .zip(in_doc)
+            .map(|((layout, glyphs), (block, p))| Para {
+                layout,
+                block,
+                p,
+                glyphs,
+            })
+            .collect();
         Self {
             body,
             laid,
             view,
             paras,
+            cell: None,
         }
     }
 
-    /// ページ `page`（0 始まり）の点に一番近い本文の位置。段落の行が無いページは `None`。
+    /// 表のセルの中。位置の `block` はセルの中のブロックの位置。結合で隠れたセルと縦書きは `None`。
+    pub fn for_cell(
+        doc: &'a Document,
+        body: &'a BodyLayout,
+        laid: &'a [LaidPage],
+        view: RevisionView,
+        at: CellAt,
+    ) -> Option<Self> {
+        let blocks = at.blocks(doc)?;
+        let Some(Block::Table(t)) = doc.body.get(at.block) else {
+            return None;
+        };
+        if body.vertical || t.merge_head(at.row, at.cell) != (at.row, at.cell) {
+            return None;
+        }
+        let paras = cell_paras(body, at)?
+            .into_iter()
+            .enumerate()
+            .filter_map(|(layout, (block, glyphs))| match blocks.get(block) {
+                Some(Block::Paragraph(p)) => Some(Para {
+                    layout,
+                    block,
+                    p,
+                    glyphs,
+                }),
+                _ => None,
+            })
+            .collect();
+        Some(Self {
+            body,
+            laid,
+            view,
+            paras,
+            cell: Some((at, cell_range(blocks).1)),
+        })
+    }
+
+    /// ページ `page`（0 始まり）の点に一番近い本文の位置。段落の行が無いページは `None`
+    /// （結合したセルの、文字の無い続きを押したときはセルの末尾）。
     pub fn hit(&self, page: usize, x: f32, y: f32) -> Option<Pos> {
         let away = |v: f32, from: f32, len: f32| (from - v).max(v - from - len).max(0.0);
         let l = self
@@ -67,8 +128,15 @@ impl<'a> CaretMap<'a> {
                 let d = (away(x, l.col.0, l.col.1), away(y, l.top, l.height));
                 (d, l)
             })
-            .min_by(|a, b| a.0.0.total_cmp(&b.0.0).then(a.0.1.total_cmp(&b.0.1)))?
-            .1;
+            .min_by(|a, b| a.0.0.total_cmp(&b.0.0).then(a.0.1.total_cmp(&b.0.1)));
+        let Some((_, l)) = l else {
+            let (at, end) = self.cell?;
+            let shown = page_cells(self.body, self.laid.get(page)?);
+            let here = |c: &crate::page_display::CellRect| {
+                (c.block, c.row, c.cell) == (at.block, at.row, at.cell)
+            };
+            return shown.iter().any(here).then_some(end);
+        };
         let range = self.line_range(&l);
         let text = self.text(l.para);
         // 改行・改ページの後ろは次の行なので、この行の末尾はその手前。
@@ -86,9 +154,8 @@ impl<'a> CaretMap<'a> {
                 let d = |byte| (l.x + self.x_of(&l, byte) - x).abs();
                 d(a).total_cmp(&d(b))
             })?;
-        let (_, block, _) = self.paras[l.para];
         Some(Pos {
-            block,
+            block: self.paras[l.para].block,
             offset: self.offset_of(l.para, byte),
         })
     }
@@ -101,7 +168,7 @@ impl<'a> CaretMap<'a> {
         for page in 0..self.laid.len() {
             for l in self.lines(page) {
                 // 始まりが `byte` 以下の最後の行。
-                if l.para == para && self.line_range(&l).start <= byte {
+                if !l.repeated && l.para == para && self.line_range(&l).start <= byte {
                     found = Some(l);
                 }
             }
@@ -120,8 +187,8 @@ impl<'a> CaretMap<'a> {
         }
         for page in 0..self.laid.len() {
             for l in self.lines(page) {
-                let (_, block, _) = self.paras[l.para];
-                if block < s.block || block > e.block {
+                let block = self.paras[l.para].block;
+                if l.repeated || block < s.block || block > e.block {
                     continue;
                 }
                 let len = self.text(l.para).len();
@@ -141,9 +208,7 @@ impl<'a> CaretMap<'a> {
                     let x = self.x_of(&l, a);
                     out.push((page, rect(&l, x, self.x_of(&l, b) - x)));
                 }
-                let last_line = self.body.glyphs[self.paras[l.para].0]
-                    .as_ref()
-                    .is_some_and(|g| l.line + 1 == g.para.ranges.len());
+                let last_line = l.line + 1 == self.paras[l.para].glyphs.para.ranges.len();
                 if block < e.block && last_line {
                     out.push((page, rect(&l, self.x_of(&l, len), l.height * 0.25)));
                 }
@@ -153,7 +218,7 @@ impl<'a> CaretMap<'a> {
     }
 
     fn para_at(&self, block: usize) -> Option<usize> {
-        self.paras.iter().position(|p| p.1 == block)
+        self.paras.iter().position(|p| p.block == block)
     }
 
     /// ページの段落の行を描く順に返す（位置の決め方は `page_display` の `column_items` と同じ）。
@@ -163,18 +228,31 @@ impl<'a> CaretMap<'a> {
         let Some(laid) = self.laid.get(page).filter(|_| !self.body.vertical) else {
             return out;
         };
+        if let Some((at, _)) = self.cell {
+            let lines = cell_lines(self.body, laid, at).into_iter();
+            return lines
+                .map(|l| Line {
+                    page,
+                    para: l.para,
+                    line: l.line,
+                    col: l.col,
+                    x: l.x,
+                    top: l.top,
+                    height: l.height,
+                    repeated: l.repeated,
+                })
+                .collect();
+        }
         for (c, col) in laid.columns.iter().enumerate() {
             let x0 = g.margins[3] + c as f32 * (g.column_width() + g.column_gap);
             for pl in &col.placements {
                 let Placement::Para { block, lines, y } = pl else {
                     continue;
                 };
-                let Some(para) = self.paras.iter().position(|p| p.0 == *block) else {
+                let Some(para) = self.paras.iter().position(|p| p.layout == *block) else {
                     continue;
                 };
-                let Some(Some(gl)) = self.body.glyphs.get(*block) else {
-                    continue;
-                };
+                let gl = self.paras[para].glyphs;
                 let before = if lines.start == 0 && *y > 0.0 {
                     gl.para.fmt.space_before
                 } else {
@@ -191,6 +269,7 @@ impl<'a> CaretMap<'a> {
                         x: x0 + gl.para.fmt.indent_left,
                         top,
                         height,
+                        repeated: false,
                     });
                     top += height;
                 }
@@ -200,18 +279,16 @@ impl<'a> CaretMap<'a> {
     }
 
     fn line_range(&self, l: &Line) -> Range<usize> {
-        self.body.glyphs[self.paras[l.para].0]
-            .as_ref()
-            .and_then(|g| g.para.ranges.get(l.line).cloned())
-            .unwrap_or(0..0)
+        let ranges = &self.paras[l.para].glyphs.para.ranges;
+        ranges.get(l.line).cloned().unwrap_or(0..0)
     }
 
     /// 行のグリフ（段落の中のバイト位置, 左端, 右端）。
     fn glyphs(&self, l: &Line) -> impl Iterator<Item = (usize, f32, f32)> + '_ {
         let mut at = self.line_range(l).start;
-        self.body.glyphs[self.paras[l.para].0]
-            .as_ref()
-            .and_then(|g| g.lines.get(l.line))
+        let lines = &self.paras[l.para].glyphs.lines;
+        lines
+            .get(l.line)
             .into_iter()
             .flat_map(|lg| &lg.runs)
             .flat_map(move |r| {
@@ -235,20 +312,16 @@ impl<'a> CaretMap<'a> {
             }
         }
         before.unwrap_or_else(|| {
-            self.body.glyphs[self.paras[l.para].0]
-                .as_ref()
-                .map_or(0.0, |g| {
-                    let f = &g.para.fmt;
-                    let indent = if l.line == 0 { f.first_line } else { 0.0 };
-                    let avail = l.col.1 - f.indent_left - f.indent_right;
-                    empty_line_x(f.align, avail, indent)
-                })
+            let f = &self.paras[l.para].glyphs.para.fmt;
+            let indent = if l.line == 0 { f.first_line } else { 0.0 };
+            let avail = l.col.1 - f.indent_left - f.indent_right;
+            empty_line_x(f.align, avail, indent)
         })
     }
 
     /// 表示の文字（変更履歴の見せ方を反映）と、本文の中の文字番号。
     fn chars(&self, para: usize) -> impl Iterator<Item = (char, Option<usize>)> {
-        view_chars(self.paras[para].2, self.view)
+        view_chars(self.paras[para].p, self.view)
             .into_iter()
             .map(|(c, _, i)| (c, i))
     }
@@ -277,7 +350,7 @@ impl<'a> CaretMap<'a> {
             at += c.len_utf8();
         }
         self.paras[para]
-            .2
+            .p
             .runs
             .iter()
             .map(|r| r.text.chars().count())

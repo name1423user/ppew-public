@@ -2,7 +2,7 @@
 // mutants: untested — GPUI の要素の組み立て（決まりは toolbar_state・command_palette でテスト済み）
 
 use gpui::{ClickEvent, Context, Rgba, Window, div, prelude::*, px, rgb};
-use ppew_ui::menu::{menu, menu_anchor, menu_row, menu_scroll, menu_sep};
+use ppew_ui::menu::{menu, menu_anchor, menu_bar, menu_row, menu_row_off, menu_scroll, menu_sep};
 use ppew_ui::shell::{self, spacer, text};
 use ppew_ui::{button, icon, side, theme};
 use ppew_wml::model::Align;
@@ -13,10 +13,10 @@ use crate::command_palette::OpenPalette;
 use crate::run_style_ui::{self, Choice};
 use crate::styles_ui::{self, ListKind};
 use crate::table_ui::Dir;
-use crate::text_input::ALIGN_ITEMS;
+use crate::text_input::{ALIGN_ITEMS, IN_CELL};
 use crate::toolbar_state::{Val, points};
 use crate::ui_layout::SideTab;
-use crate::{WriterApp, image_ui, table_ui};
+use crate::{WriterApp, image_ui, table_ui, ui_layout};
 
 /// 大きさの一覧（pt）。
 const SIZES_PT: [u32; 7] = [9, 10, 12, 14, 18, 24, 36];
@@ -71,11 +71,7 @@ impl WriterApp {
 
     fn run_style_choice(&mut self, c: Choice, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(window, cx);
-        if let Some(o) = self.open.as_mut().filter(|o| !o.input.has_selection()) {
-            o.input.notice = Some("文字を選んでください".to_string());
-            return;
-        }
-        self.act(cx, |t| t.set_run_style(|a, b| run_style_ui::edit(&c, a, b)));
+        self.act(cx, |t| t.set_run_style(&c));
     }
 
     fn style_menu(&self, width: f32, max_h: f32, cx: &mut Context<Self>) -> Option<gpui::Div> {
@@ -193,16 +189,21 @@ impl WriterApp {
             } else {
                 "改ページ（この段落の前）"
             };
-            m.child(menu_sep())
-                .child(v.command_row(("in", 6), "コメント…", false, Command::AddComment, cx))
-                .child(menu_row("in-break", break_label, "").on_click(cx.listener(
-                    move |v, _, w, cx| {
+            let page_break = if v.ctx().in_cell {
+                menu_row_off(break_label, IN_CELL).into_any_element()
+            } else {
+                menu_row("in-break", break_label, "")
+                    .on_click(cx.listener(move |v, _, w, cx| {
                         v.close_menu(w, cx);
                         v.act(cx, |t| {
                             t.set_para(crate::text_input::Para::PageBreakBefore(!broken));
                         });
-                    },
-                )))
+                    }))
+                    .into_any_element()
+            };
+            m.child(menu_sep())
+                .child(v.command_row(("in", 6), "コメント…", false, Command::AddComment, cx))
+                .child(page_break)
                 .child(menu_sep())
                 .child(v.command_row(("in", 7), "ページ番号", false, Command::Field(0), cx))
                 .child(v.command_row(("in", 8), "総ページ数", false, Command::Field(1), cx))
@@ -283,7 +284,7 @@ impl WriterApp {
         let max_h = (height - 160.).max(120.);
         let narrow = width < NARROW;
 
-        shell::tool_bar()
+        menu_bar(shell::tool_bar())
             .child(
                 shell::icon_button("tb-nav", icon::TOC, "見出しの一覧", self.outline_open, APP)
                     .on_click(self.runner(Command::ToggleOutline, cx)),
@@ -434,11 +435,11 @@ impl WriterApp {
             return None;
         }
         let doc = self.open.as_ref()?.input.editor().document();
-        let mut bar = div()
+        let mut bar = menu_bar(div())
             .flex_none()
             .flex()
             .items_center()
-            .h(px(40.))
+            .h(px(ui_layout::OBJECT_BAR_H))
             .px(px(10.))
             .gap(px(4.))
             .bg(theme::PANEL)
@@ -447,8 +448,7 @@ impl WriterApp {
         let label = |s: &'static str| text(s, 12., APP.accent).mr(px(6.));
         let menu_button =
             |id: &'static str, glyph, name: &'static str, on| shell::tool(id, glyph, name, on, APP);
-        if let Some(b) = table {
-            let sel = table_ui::clamp(doc, b, self.open.as_ref()?.table_sel);
+        if let Some((b, sel)) = table {
             let (rows, cols) = table_ui::dims(doc, b).unwrap_or((0, 0));
             bar = bar.child(label("表"));
             let arrows = [
@@ -481,15 +481,6 @@ impl WriterApp {
                     12.,
                     theme::TEXT_MUTED,
                 ))
-                .child(
-                    menu_button("tc-edit", icon::PEN, "セルの文字…", false).on_click(cx.listener(
-                        |v, _, w, cx| {
-                            // 入力の帯に文字が届くように焦点を戻す。
-                            v.close_menu(w, cx);
-                            v.open_cell_prompt(cx);
-                        },
-                    )),
-                )
                 .child(menu_anchor(
                     menu_button("tc-rows", icon::TABLE, "行と列", false)
                         .on_click(self.opener(Menu::TableRows, cx)),

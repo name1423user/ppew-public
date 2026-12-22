@@ -11,6 +11,8 @@ mod comments_ui;
 mod edit_ui;
 mod external_change;
 mod find_replace;
+#[cfg(test)]
+mod flow_tests;
 mod footnotes_ui;
 mod image_ui;
 mod load_guard;
@@ -52,14 +54,16 @@ use gpui::{
 use ppew_core::layout::FontSystem;
 use ppew_ui::canvas::paint::{FontRegistry, PreparedSlide};
 use ppew_ui::{shell, theme};
+use ppew_wml::cell_edit::CellAt;
 use ppew_wml::edit::Pos;
+use ppew_wml::model::Run;
 
 use autosave::Autosave;
 use command_palette::{Command, Ctx, OpenPalette, PaletteKey};
 use external_change::Choice;
 use notices::Notices;
 use reader_mode::ReaderMode;
-use screen_text::FocusKey;
+use screen_text::{FocusKey, LineCombo};
 
 use outline::{Heading, headings};
 use page_view::PageView;
@@ -70,9 +74,6 @@ use toolbar_state::SelState;
 use ui_layout::SideTab;
 
 const DEFAULT_SIZE: (f32, f32) = (1280., 800.);
-
-/// 表のセルを選んでいて、本文を変える操作を断ったときの一言。
-const CELL_LOCKED: &str = "表のセルを選んでいます（本文に戻るには Esc）";
 
 /// 開いている文書。ページの描画準備は1ページ目から、1フレームに1ページずつ（入力を止めない）。
 struct Open {
@@ -95,12 +96,13 @@ struct Open {
     info: DocInfo,
     /// 道具バーと右の欄の状態。文書か選択が変わったときだけ作り直す。
     sel: SelState,
-    sel_key: Option<(u64, Pos, Pos)>,
-    /// 紙の上で表のセルを選んでいる（表の本文の番号）。本文のキャレットもその表に置く。
-    cell: Option<usize>,
-    /// 選んでいる表のセル。
-    table_sel: table_ui::TableSel,
+    sel_key: Option<SelKey>,
+    /// 検索の一致の場所。
+    hits: caret_ui::HitRects,
 }
+
+/// `sel` を作ったときの文書・キャレットと、次に打つ文字の書式。
+type SelKey = ((u64, Option<CellAt>, Pos, Pos), Option<Run>);
 
 /// 文書全体から数えるもの。
 #[derive(Default)]
@@ -136,8 +138,7 @@ impl Open {
             info: DocInfo::new(doc),
             sel: SelState::default(),
             sel_key: None,
-            cell: None,
-            table_sel: table_ui::TableSel::default(),
+            hits: caret_ui::HitRects::default(),
             input,
         }
     }
@@ -159,8 +160,9 @@ impl Open {
 
     fn sync_sel(&mut self) {
         let (from, to) = self.input.selection();
-        let key = (self.input.rev, from, to);
-        if self.sel_key != Some(key) {
+        let key = (self.input.rev, self.input.cell(), from, to);
+        let key = (key, self.input.pending().cloned());
+        if self.sel_key.as_ref() != Some(&key) {
             self.sel = toolbar_state::compute(&self.input);
             self.sel_key = Some(key);
         }
@@ -261,6 +263,8 @@ struct WriterApp {
     /// 描いたページの画面上の位置（クリックの位置決め）と、ドラッグで選択中か。
     page_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     dragging: bool,
+    /// 前の描画で表・画像の帯が出ていた。
+    object_bar_shown: bool,
     /// 次の描画でキャレットまでスクロールする。
     follow: bool,
     /// 閲覧モード（WR-M3-10）。
@@ -342,6 +346,7 @@ impl WriterApp {
             pending_open: None,
             page_bounds: Rc::default(),
             dragging: false,
+            object_bar_shown: false,
             follow: false,
             reader: ReaderMode::default(),
             palette: None,
@@ -483,6 +488,10 @@ impl WriterApp {
                     self.menu = None;
                     self.show_external = false;
                     self.show_notices = false;
+                    // 前の文書の位置を持つ欄も閉じる。
+                    self.find = None;
+                    self.prompt = None;
+                    self.section = 0;
                     self.open = Some(open);
                     self.need_focus = true;
                 }
@@ -694,33 +703,39 @@ impl WriterApp {
         cx.notify();
     }
 
-    /// 文書を変える操作を1つ行い、組み直しを頼む。表のセルを選んでいる間は断る。
+    /// 文書を変える操作を1つ行い、組み直しを頼む（行き先が本文かセルかは `TextInput` が決める）。
     fn act(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TextInput)) {
-        self.act_on(false, cx, f);
-    }
-
-    /// セルを選んでいても行う操作（表の操作・元に戻す・欄の決定）。
-    fn act_in_cell(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TextInput)) {
-        self.act_on(true, cx, f);
-    }
-
-    fn act_on(&mut self, in_cell: bool, cx: &mut Context<Self>, f: impl FnOnce(&mut TextInput)) {
         // 閲覧モードでは文書を変えない（自動保存の印も付かない）。
         if self.reader.on {
             return;
         }
         if let Some(o) = self.open.as_mut() {
-            let before = (o.input.head(), o.input.rev);
-            if !o.apply(in_cell, f) {
-                cx.notify();
-                return;
-            }
+            let at = |t: &TextInput| (t.cell(), t.head());
+            let (before, rev) = (at(&o.input), o.input.rev);
+            // 前の操作の知らせは残さない。
+            o.input.clear_notice();
+            f(&mut o.input);
             // 選択への書式の適用（rev だけ変わる）ではスクロールしない。
             self.follow |=
-                o.input.head() != before.0 || (o.input.rev != before.1 && !o.input.has_selection());
+                at(&o.input) != before || (o.input.rev != rev && !o.input.has_selection());
             o.save.edited(o.input.rev, Instant::now());
             o.refresh(self.rev_view);
+            // 文書が変わったら、検索の一致の位置も引き直す（古い位置を置き換えない）。
+            if let Some(b) = self.find.as_mut().filter(|_| o.input.rev != rev) {
+                b.refresh(o.input.editor(), o.input.body_pos());
+            }
+            if at(&o.input) != before {
+                self.follow_section();
+            }
             cx.notify();
+        }
+    }
+
+    /// 右の欄の「ページ」の相手を、キャレットのあるセクションにする。
+    fn follow_section(&mut self) {
+        if let Some(o) = self.open.as_ref() {
+            let doc = o.input.editor().document();
+            self.section = sections_ui::section_at(doc, o.input.body_block());
         }
     }
 
@@ -773,6 +788,19 @@ impl WriterApp {
             cx.notify();
             return;
         }
+        // 1行の欄に打っている間、編集のキーを本文に効かせない（⌘V は欄に入れる）。
+        if m.secondary(cx) && self.focus.is_focused(window) && self.line_input().is_some() {
+            let combo = screen_text::line_combo(key);
+            if combo != LineCombo::Pass {
+                let text = cx.read_from_clipboard().and_then(|i| i.text());
+                if let (LineCombo::Paste, Some(t), Some(l)) = (combo, text, self.line_input()) {
+                    l.replace(None, &t);
+                    self.line_changed(cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
+        }
         // ボタンの上の Tab は、開いている欄より先に焦点を移す。
         let on_button = !self.focus.is_focused(window);
         if plain && on_button && self.palette.is_none() && self.move_focus(key, shift, window, cx) {
@@ -800,8 +828,8 @@ impl WriterApp {
                 "s" if shift => self.save_as(window, cx),
                 "s" => self.save(window, cx),
                 "a" => self.act(cx, |t| t.key(Key::SelectAll, false)),
-                "z" if shift => self.act_in_cell(cx, TextInput::redo),
-                "z" => self.act_in_cell(cx, TextInput::undo),
+                "z" if shift => self.act(cx, TextInput::redo),
+                "z" => self.act(cx, TextInput::undo),
                 "b" => self.act(cx, |t| t.toggle(true)),
                 "i" => self.act(cx, |t| t.toggle(false)),
                 "u" => self.act(cx, |t| t.toggle_effect(Effect::Underline)),
@@ -902,7 +930,7 @@ impl WriterApp {
             cx.notify();
             return true;
         }
-        if plain && self.prompt_key(key, shift, cx) {
+        if plain && self.prompt_key(key, cx) {
             return true;
         }
         if plain && self.find_key(key, shift, cx) {
@@ -990,6 +1018,7 @@ impl WriterApp {
             has_selection: self.open.as_ref().is_some_and(|o| o.input.has_selection()),
             reader: self.reader.on,
             in_table: self.table_target().is_some(),
+            in_cell: self.open.as_ref().is_some_and(|o| o.input.cell().is_some()),
             in_image: self.image_target().is_some(),
         }
     }
@@ -1004,14 +1033,18 @@ impl WriterApp {
             }
             return;
         }
+        // 欄を開く操作は、ボタンに焦点があっても打った文字が欄に届くようにする。
+        if matches!(c, Command::Find | Command::Replace | Command::ReaderFind) {
+            window.focus(&self.focus, cx);
+        }
         match c {
             Command::New => open_window(cx, true, None),
             Command::Open => self.prompt_open(window, cx),
             Command::Save => self.save(window, cx),
             Command::SaveAs => self.save_as(window, cx),
             Command::ExportPdf => self.export_pdf(window, cx),
-            Command::Undo => self.act_in_cell(cx, TextInput::undo),
-            Command::Redo => self.act_in_cell(cx, TextInput::redo),
+            Command::Undo => self.act(cx, TextInput::undo),
+            Command::Redo => self.act(cx, TextInput::redo),
             Command::Bold => self.act(cx, |t| t.toggle(true)),
             Command::Italic => self.act(cx, |t| t.toggle(false)),
             Command::Effect(i) => {
@@ -1052,10 +1085,9 @@ impl WriterApp {
             }
             Command::ReaderMode => {
                 self.reader.toggle();
-                if let Some(o) = self.open.as_mut()
-                    && o.cell.take().is_some()
-                {
-                    o.leave_table();
+                if let Some(o) = self.open.as_mut() {
+                    o.input.leave_cell();
+                    o.input.clear_notice();
                 }
                 // 開いていた欄がキーを奪わないように閉じる。
                 self.find = None;
@@ -1173,7 +1205,9 @@ impl Render for WriterApp {
         }
         // 倍率は追従（`follow_caret`）より先に決める。
         self.update_layout(f32::from(window.viewport_size().width));
+        self.hold_pages();
         self.follow_caret(window);
+        self.sync_hits(window);
         self.sync_marks(window, cx);
         self.sync_dialog(window, cx);
         if std::mem::take(&mut self.focus_over) {
@@ -1396,9 +1430,6 @@ impl EntityInputHandler for WriterApp {
             l.unmark();
             return;
         }
-        if self.open.as_ref().is_some_and(|o| o.cell.is_some()) {
-            return;
-        }
         self.act(cx, TextInput::unmark);
     }
 
@@ -1412,17 +1443,6 @@ impl EntityInputHandler for WriterApp {
         if let Some(l) = self.line_input() {
             l.replace(range, text);
             return self.line_changed(cx);
-        }
-        // セルを選んでいれば、セルの文字の欄を開いてそこへ入れる（`range` は本文の位置なので使わない）。
-        if self.open.as_ref().is_some_and(|o| o.cell.is_some()) {
-            if !text.is_empty() {
-                self.open_cell_prompt(cx);
-                if let Some(l) = self.line_input() {
-                    l.replace(None, text);
-                    self.line_changed(cx);
-                }
-            }
-            return;
         }
         // shortcut: 範囲は見ず、変換中の文字（無ければ選択・キャレット）を置き換える。
         self.act(cx, |t| t.commit(text));
@@ -1439,16 +1459,6 @@ impl EntityInputHandler for WriterApp {
         if let Some(l) = self.line_input() {
             l.set_marked(range, text);
             return self.line_changed(cx);
-        }
-        if self.open.as_ref().is_some_and(|o| o.cell.is_some()) {
-            if !text.is_empty() {
-                self.open_cell_prompt(cx);
-                if let Some(l) = self.line_input() {
-                    l.set_marked(None, text);
-                    self.line_changed(cx);
-                }
-            }
-            return;
         }
         self.act(cx, |t| t.set_marked(text));
     }

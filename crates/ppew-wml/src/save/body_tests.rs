@@ -260,6 +260,7 @@ fn table(rows: &[&[usize]]) -> Table {
             })
             .collect(),
         layout: TableLayout::default(),
+        loaded_merges: Default::default(),
         source: src(0),
     }
 }

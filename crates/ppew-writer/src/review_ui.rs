@@ -46,25 +46,25 @@ impl WriterApp {
             }
             Command::AcceptAllRevisions => {
                 self.act(cx, |t| {
-                    t.edit_selection(|e, _, _| e.accept_all_revisions());
+                    t.edit_document(|e| e.accept_all_revisions());
                 });
             }
             Command::RejectAllRevisions => {
                 self.act(cx, |t| {
-                    t.edit_selection(|e, _, _| e.reject_all_revisions());
+                    t.edit_document(|e| e.reject_all_revisions());
                 });
             }
             Command::InsertToc => {
                 let pages = self.page_table();
                 self.act(cx, |t| {
                     let at = t.head().block;
-                    t.edit_selection(|e, _, _| toc_ui::insert(e, at, &pages).map(|_| ()));
+                    t.edit_body(|e, _, _| toc_ui::insert(e, at, &pages).map(|_| ()));
                 });
             }
             Command::UpdateToc => {
                 let pages = self.page_table();
                 self.act(cx, |t| {
-                    t.edit_selection(|e, _, _| toc_ui::update(e, &pages).map(|_| ()));
+                    t.edit_document(|e| toc_ui::update(e, &pages).map(|_| ()));
                 });
             }
             Command::InsertFootnote | Command::InsertEndnote => {
