@@ -1,5 +1,5 @@
 //! 変更履歴の吹き出しと表示の切り替え（WR-M4-1b、SPEC:100・121・217）。GPUI なし。
-//! 吹き出しは余白の一覧（`margin` 欄）に出す。ページ本文の見え方（取り消し線・下線）は WR-M4-1c（ppew-wml の配置が表示の種類を受けるのを待つ）。
+//! 吹き出しは余白の印（`marks`）を押すと出る。ページ本文の見え方（取り消し線・下線）は WR-M4-1c（ppew-wml の配置が表示の種類を受けるのを待つ）。
 
 use ppew_wml::model::{Block, Document, RevisionKind};
 use ppew_wml::revisions::{self, RevisionView};
@@ -11,6 +11,8 @@ pub struct Balloon {
     pub id: i32,
     /// 本文のブロックの位置。
     pub block: usize,
+    /// ブロックの中の始まり（文字の位置）。
+    pub offset: usize,
     pub label: &'static str,
     pub author: String,
     pub date: String,
@@ -64,6 +66,7 @@ pub fn balloons(doc: &Document, view: RevisionView) -> Vec<Balloon> {
             Some(Balloon {
                 id: m.id,
                 block: e.block,
+                offset: m.start,
                 label,
                 author: m.author,
                 date: m.date,

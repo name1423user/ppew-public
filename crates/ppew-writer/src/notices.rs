@@ -23,7 +23,25 @@ impl Notices {
         }
     }
 
-    /// バーに出す文（出さないものは入れない）。
+    /// 通知の帯の短い1文（全文は `lines`）。
+    pub fn summary(&self) -> Option<String> {
+        let mut v = vec![];
+        if !self.fonts.is_empty() {
+            v.push("無いフォントを代わりの字で表示".to_string());
+        }
+        if !self.risks.is_empty() {
+            v.push("Word とページ割りがずれることがあります".to_string());
+        }
+        if !self.external.is_empty() {
+            v.push(format!(
+                "外部の参照 {} 件は読み込みません",
+                self.external.len()
+            ));
+        }
+        (!v.is_empty()).then(|| v.join("・"))
+    }
+
+    /// 「詳しく」に出す全文（出さないものは入れない）。
     pub fn lines(&self) -> Vec<String> {
         let mut v = vec![];
         if !self.fonts.is_empty() {
@@ -81,6 +99,7 @@ mod tests {
         });
         let n = Notices::for_document(&d, &mut FontSystem::new());
         assert!(n.lines().iter().any(|l| l.contains("1 件")));
+        assert!(n.summary().is_some_and(|s| s.contains("1 件")));
     }
 
     #[test]

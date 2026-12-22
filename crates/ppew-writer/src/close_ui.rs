@@ -1,18 +1,17 @@
 //! ウィンドウを閉じる・終了の前の配線。何をするかは `Autosave::on_close` でテスト済み。
 
-use gpui::{Context, PromptButton, PromptLevel, Window};
+use gpui::{Context, Window};
 
 use crate::autosave::OnClose;
-use crate::{WriterApp, external_change, markdown_save, screen_text};
+use crate::{WriterApp, markdown_save, screen_text};
 
 impl WriterApp {
     /// 閉じるボタン（OS が閉じる前に聞く）と、終了の直前（取り消せない）の配線。
     // mutants: untested — GPUI の on_window_should_close・on_app_quit の配線
     pub(crate) fn watch_close(window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
-        window.on_window_should_close(cx, move |window, cx| {
-            this.update(cx, |v, cx| v.request_close(window, cx))
-                .unwrap_or(true)
+        window.on_window_should_close(cx, move |_, cx| {
+            this.update(cx, |v, cx| v.request_close(cx)).unwrap_or(true)
         });
         cx.on_app_quit(|v, _| {
             v.flush_on_quit();
@@ -34,7 +33,7 @@ impl WriterApp {
 
     /// いま閉じてよいなら真。書ける編集は書いてから閉じ、書けなければ聞く。
     // mutants: untested — on_close の答えを保存と問いに渡すだけ
-    fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn request_close(&mut self, cx: &mut Context<Self>) -> bool {
         if self.closing {
             return false;
         }
@@ -56,48 +55,18 @@ impl WriterApp {
                 .map(String::from),
         };
         self.closing = true;
-        let handle = window.window_handle();
-        let this = cx.weak_entity();
-        cx.defer(move |cx| {
-            let _ = handle.update(cx, |_, window, cx| {
-                let _ = this.update(cx, |v, cx| v.ask_close(why.as_deref(), window, cx));
-            });
-        });
+        self.close_ask = Some(why);
+        cx.notify();
         false
     }
 
-    // mutants: untested — GPUI の問いの画面の配線
-    fn ask_close(&mut self, why: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        // Return は「別名で保存」、Esc は「やめる」（捨てる側をキーに割り当てない）。
-        let buttons = [
-            PromptButton::ok(external_change::SAVE_AS),
-            PromptButton::new("保存せずに閉じる"),
-            PromptButton::cancel(external_change::CANCEL),
-        ];
-        let rx = window.prompt(
-            PromptLevel::Warning,
-            external_change::CLOSE_ASK,
-            why,
-            &buttons,
-            cx,
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = rx.await.ok();
-            let _ = this.update_in(cx, |v, window, cx| {
-                v.closing = false;
-                match answer {
-                    Some(0) => v.save_as_then(true, window, cx),
-                    Some(1) => {
-                        v.discarded = true;
-                        window.remove_window();
-                    }
-                    _ => {}
-                }
-            });
-        })
-        .detach();
+    /// 閉じる前の問いで「別名で保存」。書けたら閉じる。
+    // mutants: untested — 保存先の選択画面の配線
+    pub(crate) fn close_save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_ask = None;
+        self.closing = false;
+        self.save_as_then(true, window, cx);
     }
-
     /// 終了の直前（Dock の「終了」・ログアウトなど）: 書ける編集だけ今ここで書く。
     /// 閲覧中でも、聞けないので書く（編集を失わない）。
     // mutants: untested — 終了の直前にだけ呼ばれる

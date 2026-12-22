@@ -1,12 +1,10 @@
-//! 表・画像・ページ設定・検索と置換の画面（WR-M3-5b・6b・7b・8b）。GPUI の要素の組み立てと配線だけ。
+//! 表・画像・ページ設定・検索と置換の操作の配線（WR-M3-5b・6b・7b・8b）。帯の見た目は `screen/bars.rs`。
 //! 決まりは `table_ui`・`image_ui`・`sections_ui`・`find_replace` に書いてテスト済み。
-// mutants: untested — GPUI の要素の組み立て（決まりは各モジュールでテスト済み）
+// mutants: untested — 配線（決まりは各モジュールでテスト済み）
 
 use std::path::PathBuf;
 
-use gpui::{Context, PathPromptOptions, Window, div, prelude::*, px};
-use ppew_ui::line_input::LineInput;
-use ppew_ui::{panel, theme};
+use gpui::{Context, PathPromptOptions, Window};
 use ppew_wml::edit::Pos;
 
 use crate::find_replace::{FindBar, Match};
@@ -14,40 +12,6 @@ use crate::image_ui;
 use crate::sections_ui::{self, Prompt, PromptKind};
 use crate::table_ui::{self, Dir, TableSel};
 use crate::{CELL_LOCKED, WriterApp, outline, styles_ui};
-
-/// 文字を入れる1行の欄（キャレット付き）。
-fn line_box(
-    id: &'static str,
-    input: &LineInput,
-    active: bool,
-    w: f32,
-    hint: &'static str,
-) -> gpui::Stateful<gpui::Div> {
-    let text = input.text();
-    let (before, after) = text.split_at(input.cursor().min(text.len()));
-    let mut b = div()
-        .id(id)
-        .flex()
-        .items_center()
-        .w(px(w))
-        .px_1()
-        .border_1()
-        .border_color(if active { theme::ACCENT } else { theme::BORDER })
-        .child(before.to_string());
-    if active {
-        b = b.child(div().flex_none().w(px(1.)).h(px(14.)).bg(theme::TEXT));
-    }
-    b = b.child(after.to_string());
-    if text.is_empty() && !active {
-        b = b.child(div().text_color(theme::TEXT_MUTED).child(hint));
-    }
-    b
-}
-
-/// 押している状態の色。
-fn on(b: gpui::Stateful<gpui::Div>, yes: bool) -> gpui::Stateful<gpui::Div> {
-    if yes { b.bg(theme::ACCENT) } else { b }
-}
 
 impl WriterApp {
     /// 選んでいる本文のブロック範囲。
@@ -379,14 +343,14 @@ impl WriterApp {
         cx.notify();
     }
 
-    fn find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+    pub(crate) fn find_step(&mut self, forward: bool, cx: &mut Context<Self>) {
         if let Some(m) = self.find.as_mut().and_then(|b| b.step(forward)) {
             self.goto_match(m, cx);
         }
         cx.notify();
     }
 
-    fn find_replace(&mut self, all: bool, cx: &mut Context<Self>) {
+    pub(crate) fn find_replace(&mut self, all: bool, cx: &mut Context<Self>) {
         let Some(mut bar) = self.find.take() else {
             return;
         };
@@ -439,142 +403,6 @@ impl WriterApp {
         }
         cx.notify();
         true
-    }
-
-    /// 検索・置換の帯。
-    pub(crate) fn find_bar_view(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let bar = self.find.as_ref()?;
-        let focus_field = |replace: bool| {
-            cx.listener(move |v: &mut Self, _: &gpui::ClickEvent, _, cx| {
-                if let Some(b) = v.find.as_mut() {
-                    b.active = true;
-                    b.on_replace = replace;
-                    cx.notify();
-                }
-            })
-        };
-        let mut row = panel::row()
-            .flex_none()
-            .px_2()
-            .py_1()
-            .bg(theme::PANEL)
-            .child(
-                line_box(
-                    "fb-find",
-                    &bar.find,
-                    bar.active && !bar.on_replace,
-                    200.,
-                    "検索",
-                )
-                .on_click(focus_field(false)),
-            );
-        if bar.show_replace {
-            row = row.child(
-                line_box(
-                    "fb-repl",
-                    &bar.replace,
-                    bar.active && bar.on_replace,
-                    200.,
-                    "置換後",
-                )
-                .on_click(focus_field(true)),
-            );
-        }
-        row = row
-            .child(
-                panel::button("fb-prev", "前へ")
-                    .on_click(cx.listener(|v, _, _, cx| v.find_step(false, cx))),
-            )
-            .child(
-                panel::button("fb-next", "次へ")
-                    .on_click(cx.listener(|v, _, _, cx| v.find_step(true, cx))),
-            )
-            .child(on(
-                panel::button("fb-case", "Aa").on_click(cx.listener(|v, _, _, cx| {
-                    if let Some(b) = v.find.as_mut() {
-                        b.toggle_case();
-                    }
-                    v.find_changed(cx);
-                })),
-                bar.opts.case_sensitive,
-            ))
-            .child(on(
-                panel::button("fb-word", "単語").on_click(cx.listener(|v, _, _, cx| {
-                    if let Some(b) = v.find.as_mut() {
-                        b.toggle_word();
-                    }
-                    v.find_changed(cx);
-                })),
-                bar.opts.whole_word,
-            ))
-            .child(on(
-                panel::button("fb-bold", "太字のみ").on_click(cx.listener(|v, _, _, cx| {
-                    if let Some(b) = v.find.as_mut() {
-                        b.toggle_bold();
-                    }
-                    v.find_changed(cx);
-                })),
-                bar.opts.bold.is_some(),
-            ))
-            .child(on(
-                panel::button("fb-italic", "斜体のみ").on_click(cx.listener(|v, _, _, cx| {
-                    if let Some(b) = v.find.as_mut() {
-                        b.toggle_italic();
-                    }
-                    v.find_changed(cx);
-                })),
-                bar.opts.italic.is_some(),
-            ));
-        if bar.show_replace && !self.reader.on {
-            row = row
-                .child(
-                    panel::button("fb-one", "置換")
-                        .on_click(cx.listener(|v, _, _, cx| v.find_replace(false, cx))),
-                )
-                .child(
-                    panel::button("fb-all", "すべて置換")
-                        .on_click(cx.listener(|v, _, _, cx| v.find_replace(true, cx))),
-                );
-        }
-        Some(
-            row.child(
-                div()
-                    .text_sm()
-                    .text_color(theme::TEXT_MUTED)
-                    .child(bar.status()),
-            )
-            .child(
-                panel::button("fb-close", "閉じる").on_click(cx.listener(|v, _, _, cx| {
-                    v.find = None;
-                    cx.notify();
-                })),
-            ),
-        )
-    }
-
-    /// ヘッダー・フッター・セルの文字の入力の帯。
-    pub(crate) fn prompt_view(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let p = self.prompt.as_ref()?;
-        Some(
-            panel::row()
-                .flex_none()
-                .px_2()
-                .py_1()
-                .bg(theme::PANEL)
-                .child(div().text_sm().child(p.label()))
-                .child(line_box("pr-in", &p.input, true, 320., ""))
-                .child(
-                    panel::button("pr-ok", "決定").on_click(cx.listener(|v, _, _, cx| {
-                        v.prompt_key("enter", false, cx);
-                    })),
-                )
-                .child(panel::button("pr-cancel", "やめる").on_click(cx.listener(
-                    |v, _, _, cx| {
-                        v.prompt = None;
-                        cx.notify();
-                    },
-                ))),
-        )
     }
 
     /// 見出し一覧の行をドロップした: 節を動かす（動かせない落とし先は何もしない）。

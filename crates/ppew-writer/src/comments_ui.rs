@@ -9,8 +9,8 @@ use ppew_wml::model::Document;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Card {
     pub id: i32,
-    /// 範囲の先頭のブロック（範囲が無ければ None）。
-    pub block: Option<usize>,
+    /// 範囲の先頭（範囲が無ければ None）。
+    pub at: Option<Pos>,
     pub author: String,
     pub date: String,
     /// 対象の本文（長いときは先頭だけ）。
@@ -36,7 +36,7 @@ pub fn cards(doc: &Document, show_resolved: bool) -> Vec<Card> {
                 .collect();
             Card {
                 id: c.id,
-                block: c.range.map(|(a, _)| a.block),
+                at: c.range.map(|(a, _)| a),
                 author: c.author.clone(),
                 date: c.date.clone(),
                 anchor,

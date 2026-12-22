@@ -61,6 +61,8 @@ pub enum Command {
     AddComment,
     /// 余白の吹き出し（変更履歴・コメント・脚注）を出す／隠す。
     ToggleMargin,
+    NextMark,
+    PrevMark,
     /// 解決済みのコメントを出す／隠す。
     ToggleResolved,
     /// 変更履歴の表示: すべて表示 → 変更後のみ → 変更前。
@@ -228,8 +230,20 @@ pub fn entries() -> Vec<Entry> {
         ),
         e(
             C::ToggleMargin,
-            "吹き出しを表示／隠す",
-            "balloon 吹き出し 変更履歴 コメント 余白",
+            "余白の印を表示／隠す",
+            "balloon 印 吹き出し 変更履歴 コメント 余白",
+            "",
+        ),
+        e(
+            C::NextMark,
+            "次のコメント・変更・脚注へ",
+            "next 次 印 コメント 変更履歴 脚注",
+            "",
+        ),
+        e(
+            C::PrevMark,
+            "前のコメント・変更・脚注へ",
+            "previous 前 印 コメント 変更履歴 脚注",
             "",
         ),
         e(

@@ -52,6 +52,7 @@ impl WriterApp {
                 cx.listener(|v, _, _, _| v.dragging = false),
             );
         let marks = if self.reader.on { vec![] } else { o.marks() };
+        let mut chips = self.mark_chips(w, cx);
         let scale = PX_PER_PT * self.page_scale;
         self.page_bounds
             .borrow_mut()
@@ -62,6 +63,7 @@ impl WriterApp {
             let mark = marks.get(i).cloned().unwrap_or_default();
             let bounds = self.page_bounds.clone();
             let page = div()
+                .relative()
                 .w(px(w))
                 .h(px(h))
                 .flex_none()
@@ -83,12 +85,12 @@ impl WriterApp {
                                     size(px((r.width * scale).max(min_w)), px(r.height * scale)),
                                 )
                             };
-                            // 選択は文字の下、キャレットは上に描く。
-                            for r in &mark.selection {
-                                window.paint_quad(fill(quad(*r, 0.0), rgba(SELECTION_RGBA)));
-                            }
                             if let Some(p) = &slot {
                                 paint_layer(p, b, 0.0, false, window, cx);
+                            }
+                            // ページの描画命令は白い下地から始まるので、選択は後に半透明で重ねる。
+                            for r in &mark.selection {
+                                window.paint_quad(fill(quad(*r, 0.0), rgba(SELECTION_RGBA)));
                             }
                             for r in &mark.cell {
                                 let q = quad(*r, 0.0);
@@ -108,7 +110,8 @@ impl WriterApp {
                         },
                     )
                     .size_full(),
-                ),
+                )
+                .children(chips.get_mut(i).map(std::mem::take).unwrap_or_default()),
             );
         }
         // 見開きは2ページずつ横に並べる（行ごとに1つの子）。
@@ -122,7 +125,8 @@ impl WriterApp {
                     .min_w_full()
                     .justify_center()
                     .flex_none()
-                    .px(px(PAGE_GAP))
+                    // 紙の外側の印の分（`ui_layout::SIDE_GAP` の半分）。
+                    .px(px(ui_layout::SIDE_GAP / 2.0))
                     .gap(px(PAGE_GAP))
                     .children(std::mem::replace(&mut pages, rest)),
             );

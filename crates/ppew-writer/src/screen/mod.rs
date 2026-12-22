@@ -1,8 +1,12 @@
 //! 編集画面の外枠（題名の帯・道具バー・表と画像の帯・左右の欄・状態の帯）。並べ方と寸法は docs/UI-DESIGN.md。
 // mutants: untested — GPUI の要素の組み立て（決まりは各モジュールでテスト済み）
 
+mod bars;
+mod dialogs;
+mod marks;
 mod pages;
 mod side;
+mod start;
 mod toolbar;
 
 use gpui::{
@@ -15,14 +19,13 @@ use ppew_ui::{icon, theme};
 
 use crate::autosave::{self, Status};
 use crate::command_palette::{self, Command};
+use crate::marks::Item;
 use crate::page_view::PAGE_GAP;
 use crate::reader_mode::{ZOOM_MAX, ZOOM_MIN};
 use crate::ui_layout::{self, Panels, SideTab};
-use crate::{WriterApp, revisions_ui, screen_text};
+use crate::{WriterApp, screen_text};
 
 const APP: theme::AppColor = theme::WRITER;
-/// 余白の吹き出しの欄の幅（`margin_ui`。次の手順で余白の印に置き換える）。
-const MARGIN_W: f32 = 240.0;
 const EDIT_ZOOM_STEP: u32 = 10;
 
 /// 開いているプルダウン。
@@ -40,6 +43,12 @@ pub(crate) enum Menu {
     TableLook,
     Wrap,
     Break,
+    /// 余白の印の吹き出し（開いている1件）。
+    Mark(Item),
+    /// 状態の帯の「変更履歴」。
+    Review,
+    /// 題名の帯の文書名。
+    File,
 }
 
 impl WriterApp {
@@ -70,9 +79,6 @@ impl WriterApp {
             }
             if self.side.is_some() {
                 room -= ui_layout::RIGHT_W;
-            }
-            if self.has_margin() {
-                room -= MARGIN_W;
             }
             ui_layout::fit_scale(room, o.view.page_size_px().0, self.columns(), PAGE_GAP)
         };
@@ -167,7 +173,15 @@ impl WriterApp {
                 .gap(px(4.))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
-        let mut bar = shell::title_bar(&icon::WRITER_MARK, name);
+        let mut bar = if self.open.is_some() {
+            // 文書名のメニュー。押す操作は帯（窓の移動）に渡さない。
+            let menu = self
+                .file_menu(name, cx)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            shell::title_bar_with(&icon::WRITER_MARK, menu)
+        } else {
+            shell::title_bar(&icon::WRITER_MARK, name)
+        };
         if let Some(o) = self.open.as_ref() {
             let status = o.save.status(o.input.rev);
             let (glyph, failed) = match status {
@@ -258,17 +272,13 @@ impl WriterApp {
         if o.prepared.iter().any(Option::is_none) {
             notes.push(screen_text::COMPUTING.to_string());
         }
-        let author = self.author_name();
         bar = bar
             .child(screen_text::page_and_chars(
                 page,
                 o.view.page_count(),
                 o.info.chars,
             ))
-            .child(revisions_ui::status_label(
-                o.input.is_tracking().then_some(author.as_str()),
-                o.info.revisions,
-            ))
+            .child(self.review_button(cx))
             .child(
                 div()
                     .flex_1()
@@ -328,9 +338,7 @@ impl WriterApp {
         if outline {
             body = body.child(self.outline_pane(cx));
         }
-        body = body
-            .child(self.pages(cx))
-            .children(self.has_margin().then(|| self.margin_pane(cx)));
+        body = body.child(self.pages(cx));
         if let Some(tab) = side {
             body = body.child(self.side_panel(tab, cx));
         }
@@ -349,6 +357,7 @@ impl WriterApp {
             .children(self.bars(cx))
             .child(body)
             .child(self.status_bar(cx))
+            .children(self.dialog_view(cx))
             .child(
                 // 打った文字と IME をこのビューへ回す。
                 canvas(
