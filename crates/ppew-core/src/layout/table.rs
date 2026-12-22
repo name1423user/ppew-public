@@ -83,6 +83,8 @@ mod tests {
         let mut top = cell("結合");
         top.grid_span = 2;
         Table {
+            band_row: false,
+            first_row: false,
             column_widths: vec![pt_emu(100), pt_emu(200)],
             column_sources: vec![],
             rows: vec![

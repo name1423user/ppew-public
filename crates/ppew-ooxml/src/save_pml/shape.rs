@@ -5,8 +5,8 @@ use std::collections::HashSet;
 
 use ppew_core::edit::cell_owner;
 use ppew_core::model::{
-    Align, AutoFit, Bullet, Color, Emu, Fill, Geometry, Line, Paragraph, Picture, RunProps, Shadow,
-    Shape, ShapeKind, Table, TableCell, TextBody, Transform, VerticalAnchor,
+    Align, AutoFit, Bullet, Color, Dash, Emu, Fill, Geometry, Line, Paragraph, Picture, RunProps,
+    Shadow, Shape, ShapeKind, Table, TableCell, TextBody, Transform, VerticalAnchor,
 };
 use ppew_core::package::part_key;
 
@@ -80,7 +80,7 @@ const BODYPR_ORDER: &[&str] = &[
     "a:extLst",
 ];
 const AUTOFITS: &[&str] = &["a:noAutofit", "a:normAutofit", "a:spAutoFit"];
-const PPR_ORDER: &[&str] = &[
+pub(super) const PPR_ORDER: &[&str] = &[
     "a:lnSpc",
     "a:spcBef",
     "a:spcAft",
@@ -156,6 +156,7 @@ fn default_body() -> TextBody {
 
 fn default_cell() -> TableCell {
     let line = Some(Line {
+        dash: Default::default(),
         color: Color::BLACK,
         width: Emu(9_525),
     });
@@ -237,9 +238,26 @@ fn set_xfrm(el: &mut El, t: &Transform) {
     ext.set("cy", Some(t.rect.height.0.to_string()));
 }
 
+fn dash_el(d: Dash) -> El {
+    let val = match d {
+        Dash::Solid => "solid",
+        Dash::Dot => "dot",
+        Dash::Dash => "dash",
+        Dash::DashDot => "dashDot",
+        Dash::LongDash => "lgDash",
+    };
+    El::new("a:prstDash").with("val", val)
+}
+
 fn line_el(name: &str, line: Option<&Line>) -> El {
     match line {
-        Some(l) => El::new(name).with("w", l.width.0).child_el(solid(l.color)),
+        Some(l) => {
+            let ln = El::new(name).with("w", l.width.0).child_el(solid(l.color));
+            match l.dash {
+                Dash::Solid => ln,
+                d => ln.child_el(dash_el(d)),
+            }
+        }
         None => El::new(name).child_el(El::new("a:noFill")),
     }
 }
@@ -732,11 +750,7 @@ impl Writer<'_> {
                                 )
                                 .child_el(
                                     El::new("a:tbl")
-                                        .child_el(
-                                            El::new("a:tblPr")
-                                                .with("firstRow", 1)
-                                                .with("bandRow", 1),
-                                        )
+                                        .child_el(El::new("a:tblPr"))
                                         .child_el(El::new("a:tblGrid")),
                                 ),
                         ),
@@ -860,8 +874,19 @@ impl Writer<'_> {
             let ln = sp_pr.ensure("a:ln", SPPR_ORDER);
             match &n.line {
                 Some(l) => {
-                    ln.set("w", Some(l.width.0.to_string()));
-                    ln.put(FILLS, Some(solid(l.color)), LN_ORDER);
+                    let old = b.and_then(|b| b.line.as_ref());
+                    // 線種だけを変えたときは、太さと塗り（グラデーションなど）を触らない
+                    if old.is_none_or(|o| o.color != l.color || o.width != l.width) {
+                        ln.set("w", Some(l.width.0.to_string()));
+                        ln.put(FILLS, Some(solid(l.color)), LN_ORDER);
+                    }
+                    if old.map_or(l.dash != Dash::Solid, |o| o.dash != l.dash) {
+                        ln.put(
+                            &["a:prstDash", "a:custDash"],
+                            Some(dash_el(l.dash)),
+                            LN_ORDER,
+                        );
+                    }
                 }
                 None => ln.put(FILLS, Some(El::new("a:noFill")), LN_ORDER),
             }
@@ -917,6 +942,11 @@ impl Writer<'_> {
             });
             el.ensure("p:blipFill", SP_ORDER)
                 .put(&["a:srcRect"], src, BLIPFILL_ORDER);
+        }
+        if b.map_or(!n.descr.is_empty(), |b| b.descr != n.descr)
+            && let Some(c) = c_nv_pr(el)
+        {
+            c.set("descr", (!n.descr.is_empty()).then(|| n.descr.clone()));
         }
         if b.is_none_or(|b| b.shadow != n.shadow) && (b.is_some() || n.shadow.is_some()) {
             el.ensure("p:spPr", SP_ORDER).put(
@@ -1034,6 +1064,18 @@ impl Writer<'_> {
         kids.extend(rows);
         if let Some(tbl) = el.path_mut(&["a:graphic", "a:graphicData", "a:tbl"]) {
             tbl.kids = kids;
+            let new = [("firstRow", n.first_row), ("bandRow", n.band_row)];
+            let old = [bt.first_row, bt.band_row];
+            for ((name, now), was) in new.into_iter().zip(old) {
+                if now != was {
+                    if tbl.child("a:tblPr").is_none() {
+                        tbl.kids.insert(0, Kid::El(El::new("a:tblPr")));
+                    }
+                    if let Some(pr) = tbl.child_mut("a:tblPr") {
+                        pr.set(name, flag(now));
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -1399,6 +1441,7 @@ mod tests {
     /// `default_cell` と同じ値。
     fn cell() -> TableCell {
         let line = Some(Line {
+            dash: Default::default(),
             color: Color::BLACK,
             width: Emu(9_525),
         });
@@ -1431,6 +1474,7 @@ mod tests {
 
     fn pic(part: &str, data: &[u8]) -> Picture {
         Picture {
+            descr: String::new(),
             image: Image {
                 part: part.to_owned(),
                 data: Arc::from(data),
@@ -2040,6 +2084,8 @@ mod tests {
     /// 幅 `widths` の列と `rows` 行の表。行・列・セルは元の同じ番号を指す。
     fn table(widths: &[i64], rows: usize) -> Table {
         Table {
+            band_row: false,
+            first_row: false,
             column_widths: widths.iter().map(|&w| Emu(w)).collect(),
             column_sources: (0..widths.len()).map(|i| u32::try_from(i).ok()).collect(),
             rows: (0..rows)
@@ -2055,6 +2101,31 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    /// 線種だけを変えるときは太さと塗りに触らず、`custDash` は置き換える。
+    #[test]
+    fn patch_geometry_dash_only_keeps_fill_and_width() {
+        let (pkg, pres) = load(fixture_bytes());
+        let mut w = Writer::new(&pkg, &pres).unwrap();
+        let line = |dash| Geometry {
+            line: Some(Line {
+                color: Color::BLACK,
+                width: Emu(100),
+                dash,
+            }),
+            ..Geometry::default()
+        };
+        let got = geometry(
+            &mut w,
+            r#"<p:sp><p:spPr><a:ln><a:gradFill/><a:custDash/><a:round/></a:ln></p:spPr></p:sp>"#,
+            Some(&line(Dash::Dash)),
+            &line(Dash::Dot),
+        );
+        assert_eq!(
+            got,
+            r#"<p:sp><p:spPr><a:ln><a:gradFill/><a:prstDash val="dot"/><a:round/></a:ln></p:spPr></p:sp>"#
+        );
     }
 
     #[test]

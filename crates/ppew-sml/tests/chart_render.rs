@@ -67,6 +67,8 @@ mod chart_render {
             vec![]
         };
         ChartContent::Chart(Chart {
+            // 見本の散布図の軸には目盛線が無い。
+            hide_gridlines: scatter,
             kind,
             title: None,
             categories,

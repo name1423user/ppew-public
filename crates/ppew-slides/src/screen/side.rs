@@ -3,11 +3,13 @@
 
 use gpui::{ClickEvent, Context, div, prelude::*, px};
 use ppew_core::edit::ShapeAddr;
-use ppew_core::model::{Color, Fill, TransitionKind};
+use ppew_core::model::{ChartKind, Color, Fill, Line, ShapeKind, TransitionKind};
 use ppew_slides::animation_panel as ap;
+use ppew_slides::command_palette::Command;
 use ppew_slides::inspector::{
     self as ins, COLORS, Field, PanelKind, TransitionChoice, chart_grid, chart_of,
 };
+use ppew_slides::slide_ops::SLIDE_SIZES;
 use ppew_slides::ui::layout::{self as ly, SideTab};
 use ppew_ui::menu::menu_bar;
 use ppew_ui::menu::{menu_anchor, menu_row};
@@ -104,6 +106,12 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let active = self.field_active(field, shape);
+        // 文字の欄は今の文を直せるように入れておく。数値の欄は空から打ち直す。
+        let initial = if field == Field::AltText {
+            value.clone()
+        } else {
+            String::new()
+        };
         let content = if active {
             self.line_view(&value, cx)
         } else {
@@ -119,7 +127,7 @@ impl Viewer {
                             slide,
                             shape,
                         },
-                        "",
+                        &initial,
                         cx,
                     )
                 }
@@ -161,7 +169,86 @@ impl Viewer {
             PanelKind::Chart(_) => out.push(self.chart_section(doc, index, cx)),
             _ => {}
         }
+        match doc
+            .slide()
+            .and_then(|s| s.shapes.get(index))
+            .map(|s| &s.kind)
+        {
+            Some(ShapeKind::Geometry(g)) => out.push(self.line_section(g.line.as_ref(), cx)),
+            Some(ShapeKind::Table(t)) => {
+                out.push(self.table_style_section(t.first_row, t.band_row, cx));
+            }
+            Some(ShapeKind::Picture(_)) => out.push(self.alt_text_section(doc, index, cx)),
+            _ => {}
+        }
         out
+    }
+
+    fn line_section(&self, line: Option<&Line>, cx: &mut Context<Self>) -> gpui::Div {
+        let section = side::section("線の種類");
+        let Some(line) = line else {
+            return section.child(note("線がありません。上の帯の「線」で色を選んでください"));
+        };
+        let mut pick = side::pick();
+        for (i, (dash, label)) in ins::DASHES.into_iter().enumerate() {
+            pick = pick.child(
+                side::pick_item(("dash", i), label, line.dash == dash, APP)
+                    .on_click(cx.listener(move |v, _, _, cx| v.set_dash(dash, cx))),
+            );
+        }
+        section.child(div().flex().child(pick))
+    }
+
+    fn table_style_section(
+        &self,
+        first_row: bool,
+        band_row: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let toggle = |id: &'static str, label: &str, on: bool, first: bool, band: bool| {
+            let mark = if on { "✓ " } else { "" };
+            div().flex().child(
+                button::normal(id, format!("{mark}{label}"), APP)
+                    .on_click(cx.listener(move |v, _, _, cx| v.set_table_style(first, band, cx))),
+            )
+        };
+        side::section("表の見出しと縞")
+            .child(toggle(
+                "tbl-first-row",
+                "1行目を見出しにする",
+                first_row,
+                !first_row,
+                band_row,
+            ))
+            .child(toggle(
+                "tbl-band-row",
+                "1行おきに塗る",
+                band_row,
+                first_row,
+                !band_row,
+            ))
+            .child(note(
+                "この画面と PDF の見た目は変わりません。PowerPoint では表にスタイルがあるときに反映されます",
+            ))
+    }
+
+    fn alt_text_section(&self, doc: &Doc, index: usize, cx: &mut Context<Self>) -> gpui::Div {
+        let f = Field::AltText;
+        let value = ins::field_value(&doc.presentation, doc.current, index, f);
+        side::section(f.label())
+            .child(div().flex().child(self.field_box(
+                "alt-text".into(),
+                f,
+                "",
+                "",
+                index,
+                doc.current,
+                value,
+                cx,
+            )))
+            .child(note(
+                "画像の内容を文で書きます。Enter で反映します（空にすると消えます）",
+            ))
     }
 
     fn table_size_section(
@@ -231,7 +318,24 @@ impl Viewer {
             }
             table = table.child(line);
         }
+        let (legend, grid_on) = (chart.show_legend, !chart.hide_gridlines);
+        let mut options = side::pick().child(
+            side::pick_item(("chart-legend", 0usize), "凡例を出す", legend, APP).on_click(
+                cx.listener(move |v, _, _, cx| v.set_chart_options(index, !legend, grid_on, cx)),
+            ),
+        );
+        // 円グラフには軸が無い
+        if chart.kind != ChartKind::Pie {
+            options = options.child(
+                side::pick_item(("chart-grid-lines", 0usize), "目盛りの線", grid_on, APP).on_click(
+                    cx.listener(move |v, _, _, cx| {
+                        v.set_chart_options(index, legend, !grid_on, cx)
+                    }),
+                ),
+            );
+        }
         section
+            .child(div().flex().child(options))
             .child(note("値を押して打ち、Enter で反映します"))
             .child(div().id("chart-grid").overflow_x_scroll().child(table))
     }
@@ -297,11 +401,44 @@ impl Viewer {
         out.push(layout);
         let (w, h) = doc.size();
         let cm = |e: i64| ins::format_cm(ppew_core::model::Emu(e));
-        out.push(side::section("大きさ").child(side::row(
-            "幅×高さ",
-            text(format!("{} × {} cm", cm(w), cm(h)), 12., theme::TEXT),
-        )));
+        out.push(
+            side::section("大きさ")
+                .child(self.slide_size_menu(doc, cx))
+                .child(side::row(
+                    "幅×高さ",
+                    text(format!("{} × {} cm", cm(w), cm(h)), 12., theme::TEXT),
+                ))
+                .child(note("全部のスライドの中身を縮尺して中央に置きます")),
+        );
         out
+    }
+
+    fn slide_size_menu(&self, doc: &Doc, cx: &mut Context<Self>) -> gpui::Div {
+        let now = SLIDE_SIZES
+            .iter()
+            .position(|(_, s)| *s == doc.presentation.slide_size);
+        let name = now
+            .and_then(|i| SLIDE_SIZES.get(i))
+            .map_or("ユーザー設定", |(n, _)| n);
+        let list = self.dropdown(Menu::SlideSize, 240., cx, |_, mut m, cx| {
+            for (i, (name, _)) in SLIDE_SIZES.iter().enumerate() {
+                let on = now == Some(i);
+                m = m.child(self.command_row(
+                    ("slide-size", i),
+                    *name,
+                    on,
+                    Command::SlideSize(i),
+                    cx,
+                ));
+            }
+            m
+        });
+        div().flex().child(menu_anchor(
+            side::drop("slide-size", name, APP)
+                .w(px(240.))
+                .on_click(cx.listener(|v, _, w, cx| v.toggle_menu(Menu::SlideSize, w, cx))),
+            list,
+        ))
     }
 
     fn motion_sections(&self, doc: &Doc, cx: &mut Context<Self>) -> Vec<gpui::Div> {
@@ -353,6 +490,14 @@ impl Viewer {
                 ins::transition_duration(now),
                 cx,
             )));
+        }
+        if !matches!(now.map(|t| &t.kind), Some(TransitionKind::Other(_))) {
+            section = section.child(
+                div().flex().child(
+                    button::normal("transition-all", "すべてのスライドに使う", APP)
+                        .on_click(cx.listener(|v, _, _, cx| v.transition_to_all(cx))),
+                ),
+            );
         }
         section
     }

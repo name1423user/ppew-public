@@ -11,6 +11,7 @@ use crate::inspector::{
     COLORS, DIRECTIONS, FONTS, Field, PanelKind, TableAction, TransitionChoice, direction_label,
 };
 use crate::selection_transform::Align;
+use crate::slide_ops::SLIDE_SIZES;
 use crate::text_editing::Toggle;
 use ppew_core::model::{Align as TextAlign, Direction};
 
@@ -91,6 +92,8 @@ pub enum Command {
     Background(Option<usize>),
     /// 今のスライドのレイアウトを変える（`Presentation::layouts` の番号）。
     SetLayout(usize),
+    /// 資料のスライドの大きさ（`slide_ops::SLIDE_SIZES` の番号）。
+    SlideSize(usize),
     Insert(InsertCmd),
     /// 検索の欄を開く（閲覧モードでは閲覧モードの検索）・置換の欄も開く（M6-T03）。
     Find,
@@ -296,6 +299,14 @@ pub fn entries(layouts: &[String]) -> Vec<Entry> {
             SetLayout(i),
             format!("レイアウトを変更: {name}"),
             "スライドのレイアウト 変更 適用",
+            "",
+        );
+    }
+    for (i, (name, _)) in SLIDE_SIZES.iter().enumerate() {
+        add(
+            SlideSize(i),
+            format!("スライドの大きさ: {name}"),
+            "スライドのサイズ 縦横比 ワイド 標準 用紙 slide size",
             "",
         );
     }
@@ -776,6 +787,9 @@ mod tests {
             assert!(has(TransitionDirection(d)));
         }
         assert!(has(Focus(Field::TransitionDuration)));
+        for i in 0..SLIDE_SIZES.len() {
+            assert!(has(SlideSize(i)));
+        }
         // 道具バーの挿入はすべて登録する（AC-017）。
         assert!(has(Insert(InsertCmd::Text)));
         assert!(has(Insert(InsertCmd::Image)));

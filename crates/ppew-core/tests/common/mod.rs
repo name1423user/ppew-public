@@ -74,6 +74,18 @@ pub fn summarize(list: &DisplayList) -> String {
                 paint: pa,
                 width,
             } => format!("stroke {} w={} {}", paint(pa), r(*width), path(p)),
+            DisplayItem::DashedStroke {
+                path: p,
+                paint: pa,
+                width,
+                dash,
+            } => format!(
+                "dashed {} w={} [{}] {}",
+                paint(pa),
+                r(*width),
+                dash.iter().map(|v| r(*v)).collect::<Vec<_>>().join(" "),
+                path(p)
+            ),
             DisplayItem::Image {
                 image,
                 origin,
