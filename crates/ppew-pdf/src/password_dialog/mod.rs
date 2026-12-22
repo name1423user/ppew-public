@@ -9,8 +9,12 @@ use zeroize::Zeroizing;
 
 use crate::sign_cert_ui::ENCRYPTED_TEXT;
 
+mod keychain;
+
 pub const EMPTY_TEXT: &str = "パスワードを入力してください";
 pub const WRONG_TEXT: &str = "パスワードが違います";
+pub const SAVED_WRONG_TEXT: &str = "保存したパスワードでは開けませんでした。入力してください";
+pub const REMEMBER_LABEL: &str = "このパソコンのキーチェーンに保存する";
 pub const FAILED_TEXT: &str = "このファイルは開けません";
 pub const OPEN_PROMPT: &str = "この PDF を開くにはパスワードが必要です";
 pub const RESTRICTED_TEXT: &str =
@@ -42,6 +46,10 @@ pub struct PasswordDialog {
     input: LineInput,
     notice: Option<&'static str>,
     attempts: u32,
+    /// 開けたらキーチェーンに保存する（利用者が選んだときだけ）。
+    remember: bool,
+    /// いま確かめているのはキーチェーンから読んだ物。
+    from_keychain: bool,
 }
 
 // パスワードを Debug に出さない（欄の中身を持つので derive しない）。
@@ -73,6 +81,8 @@ impl PasswordDialog {
             input: LineInput::default(),
             notice: None,
             attempts: 0,
+            remember: false,
+            from_keychain: false,
         }
     }
 
@@ -83,6 +93,30 @@ impl PasswordDialog {
     /// 間違えた回数。
     pub fn attempts(&self) -> u32 {
         self.attempts
+    }
+
+    pub fn remember(&self) -> bool {
+        self.remember
+    }
+
+    pub fn toggle_remember(&mut self) {
+        self.remember = !self.remember;
+    }
+
+    pub fn is_saved_attempt(&self) -> bool {
+        self.from_keychain
+    }
+
+    /// 保存してあるパスワードで確かめ始める。打ち始め・確かめた後なら何もしない。
+    pub fn start_saved(&mut self) -> bool {
+        let fresh =
+            self.phase == Phase::Input && self.input.text().is_empty() && self.attempts == 0;
+        if fresh {
+            self.phase = Phase::Checking;
+            self.from_keychain = true;
+            self.notice = None;
+        }
+        fresh
     }
 
     pub fn prompt(&self) -> &'static str {
@@ -127,6 +161,7 @@ impl PasswordDialog {
         let password = Zeroizing::new(text);
         self.wipe();
         self.phase = Phase::Checking;
+        self.from_keychain = false;
         self.notice = None;
         Submit::Attempt(password)
     }
@@ -138,6 +173,10 @@ impl PasswordDialog {
         }
         match result {
             Ok(()) => self.phase = Phase::Done,
+            Err(PasswordError::Wrong) if self.from_keychain => {
+                self.phase = Phase::Wrong;
+                self.notice = Some(SAVED_WRONG_TEXT);
+            }
             Err(PasswordError::Wrong) => {
                 self.attempts += 1;
                 self.phase = Phase::Wrong;

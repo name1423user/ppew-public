@@ -9,12 +9,12 @@ use objc2_vision::{
 
 use crate::{Error, Line};
 
-pub(crate) fn recognize(image: &[u8]) -> Result<Vec<Line>, Error> {
+pub(crate) fn recognize(image: &[u8], tags: &[&str]) -> Result<Vec<Line>, Error> {
     // 呼ぶ側のスレッドに自動解放の入れ物があるとは限らない
     autoreleasepool(|_| {
         let request = VNRecognizeTextRequest::new();
         request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
-        let languages = [NSString::from_str("ja-JP"), NSString::from_str("en-US")];
+        let languages: Vec<_> = tags.iter().map(|t| NSString::from_str(t)).collect();
         request.setRecognitionLanguages(&NSArray::from_retained_slice(&languages));
         request.setUsesLanguageCorrection(true);
 

@@ -10,8 +10,8 @@ mod start;
 mod toolbar;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, ElementInputHandler, MouseButton, Window, canvas, div,
-    prelude::*, px,
+    AnyElement, ClickEvent, Context, ElementInputHandler, MouseButton, ScrollHandle, Window,
+    canvas, div, prelude::*, px,
 };
 use ppew_ui::menu::{menu_bar, menu_row, menu_row_off};
 use ppew_ui::shell::{self, spacer, text};
@@ -23,7 +23,7 @@ use crate::marks::Item;
 use crate::page_view::PAGE_GAP;
 use crate::reader_mode::{ZOOM_MAX, ZOOM_MIN};
 use crate::ui_layout::{self, Panels, SideTab};
-use crate::{WriterApp, outline, screen_text};
+use crate::{WriterApp, outline, screen_text, styles_ui};
 
 const APP: theme::AppColor = theme::WRITER;
 const EDIT_ZOOM_STEP: u32 = 10;
@@ -121,6 +121,28 @@ impl WriterApp {
                 b.active = false;
             }
             window.focus(&self.over, cx);
+        }
+        if open && m == Menu::Style {
+            let doc = self.open.as_ref().map(|o| o.input.editor().document());
+            let n = doc.map_or(0, |d| styles_ui::choices(d).len());
+            let row = |_| cx.focus_handle().tab_stop(true);
+            self.menu_rows = (0..n).map(row).collect();
+            self.menu_list = ScrollHandle::new();
+            self.menu_row_at = None;
+        }
+    }
+
+    /// ↑↓・Tab で焦点が隠れた行へ移ったら、その行までスクロールする（ホイールでの移動は戻さない）。
+    pub(crate) fn follow_menu_focus(&mut self, window: &Window) {
+        if self.menu != Some(Menu::Style) {
+            return;
+        }
+        let at = self.menu_rows.iter().position(|h| h.is_focused(window));
+        if at != self.menu_row_at {
+            self.menu_row_at = at;
+            if let Some(i) = at {
+                self.menu_list.scroll_to_item(i);
+            }
         }
     }
 

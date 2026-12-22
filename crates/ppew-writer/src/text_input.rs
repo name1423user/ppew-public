@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use ppew_wml::cell_edit::{CellAt, cell_range};
 use ppew_wml::clipboard::Clip;
 use ppew_wml::edit::{Edit, EditError, Editor, Pos, RunEffects};
-use ppew_wml::model::{Align, Block, Document, ParaProps, Paragraph, Run, VertAlign};
+use ppew_wml::model::{Align, Block, Document, LineRule, ParaProps, Paragraph, Run, VertAlign};
 use ppew_wml::save::SaveCheck;
 
 use crate::run_style_ui::{self, Choice};
@@ -44,6 +44,8 @@ pub enum Para {
     After(u32),
     /// 左インデントを twip だけ増減（0 未満にはしない）。
     IndentBy(i32),
+    /// 1行目の字下げ（twip。負はぶら下げ）。
+    FirstLine(i32),
     PageBreakBefore(bool),
 }
 
@@ -72,7 +74,7 @@ pub const ALIGN_ITEMS: [(&str, Align); 5] = [
 ];
 
 /// 段落の書式のボタン（名前, 当てる書式）。行間は 1/240 行、間隔・インデントは twip（12pt = 240、1字 = 210）。
-pub const PARA_ITEMS: [(&str, Para); 10] = [
+pub const PARA_ITEMS: [(&str, Para); 12] = [
     ("行間 1.0", Para::Line(240)),
     ("行間 1.5", Para::Line(360)),
     ("行間 2.0", Para::Line(480)),
@@ -83,6 +85,8 @@ pub const PARA_ITEMS: [(&str, Para); 10] = [
     ("インデント +", Para::IndentBy(420)),
     ("インデント -", Para::IndentBy(-420)),
     ("この段落の前で改ページ", Para::PageBreakBefore(true)),
+    ("1行目を1字下げる", Para::FirstLine(210)),
+    ("1行目の字下げをなくす", Para::FirstLine(0)),
 ];
 
 /// 続けて打った文字を1回で戻すまとまりの、打鍵の間の上限。
@@ -155,8 +159,11 @@ fn edit_cell_blocks(
         .get_mut(at.row)
         .and_then(|r| r.cells.get_mut(at.cell))
         .ok_or(EditError::OutOfRange)?;
-    if *cell != now.body {
-        *cell = now.body;
+    let changed = *cell != now.body;
+    *cell = now.body;
+    if now.styles != doc.styles {
+        ed.replace_styled(at.block, 1, vec![Block::Table(t)], now.styles)?;
+    } else if changed {
         ed.apply(Edit::Replace {
             at: at.block,
             remove: 1,
@@ -164,7 +171,6 @@ fn edit_cell_blocks(
         })?;
     }
     ed.set_numbering(now.numbering);
-    ed.set_styles(now.styles);
     Ok(())
 }
 
@@ -1268,14 +1274,14 @@ impl TextInput {
             };
             let mut props: ParaProps = props.clone();
             match what {
-                Para::Line(v) => {
-                    props.line = Some((v, props.line.map_or(Default::default(), |l| l.1)))
-                }
+                // 「行」の倍数で入れる（固定値の行間だった段落も倍数にする）。
+                Para::Line(v) => props.line = Some((v, LineRule::Auto)),
                 Para::Before(v) => props.before = Some(v),
                 Para::After(v) => props.after = Some(v),
                 Para::IndentBy(d) => {
                     props.left = Some(props.left.unwrap_or(0).saturating_add(d).max(0));
                 }
+                Para::FirstLine(v) => props.first_line = Some(v),
                 Para::PageBreakBefore(on) => props.page_break_before = Some(on),
             }
             if !self.do_edit(Edit::SetParaProps { block: b, props }) {

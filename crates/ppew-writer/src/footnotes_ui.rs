@@ -106,12 +106,8 @@ pub fn insert(ed: &mut Editor, pos: Pos, endnote: bool, text: &str) -> Result<i3
 }
 
 /// 参照を `to`（キャレット）へ移して順番を入れ替える。
-/// shortcut: `move_note_ref` は同じ段落の中だけ。段落をまたぐ移動は ppew-wml の対応を待つ。
 pub fn move_to(ed: &mut Editor, id: i32, endnote: bool, to: Pos) -> Result<(), String> {
-    ed.move_note_ref(id, endnote, to).map_err(|e| match e {
-        EditError::OutOfRange => "脚注は、参照と同じ段落の中でだけ移動できます".to_string(),
-        e => e.to_string(),
-    })
+    ed.move_note_ref(id, endnote, to).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

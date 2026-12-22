@@ -19,15 +19,22 @@ mod page_view;
 mod password_dialog;
 mod reader_mode;
 mod render_cache;
+mod screen;
 mod search_ui;
+mod settings;
 mod sign_cert_ui;
 mod sign_ui;
 mod signature_ui;
+#[cfg(test)]
+#[path = "../../ppew-ui/testkit/window.rs"]
+mod testkit;
 mod text_edit_ui;
 mod ui_layout;
 mod versions_ui;
 mod view_mode;
 mod viewer;
+#[cfg(test)]
+mod window_tests;
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -38,21 +45,22 @@ use std::sync::Arc;
 
 use gpui::{
     App, Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle, KeyDownEvent,
-    MouseButton, ObjectFit, Pixels, ScrollEvent, SharedString, TitlebarOptions, UTF16Selection,
-    Window, WindowBounds, WindowOptions, canvas, div, img, prelude::*, px, size,
+    MouseButton, ObjectFit, Pixels, ScrollEvent, SharedString, UTF16Selection, Window,
+    WindowBounds, WindowOptions, canvas, div, img, prelude::*, px, size,
 };
 use link_confirm::{Pending, Plan};
 use navigation::{OutlineState, parse_page_input};
-use password_dialog::{PasswordDialog, Phase, Submit};
+use password_dialog::{PasswordDialog, Submit};
 use ppew_pdfcore::attachments::Attachment;
 use ppew_pdfcore::load::Limits;
 use ppew_pdfcore::model::Model;
 use ppew_ui::files::{External, Stamp, Watcher};
 use ppew_ui::line_input::LineInput;
-use ppew_ui::{notice, panel, theme};
+use ppew_ui::{button, shell, theme};
+use screen::APP;
 use search_ui::SearchState;
-use ui_layout::{CommonKey, KeyRoute, LeftTab, Panels, SimpleScreen, ToolItem, WindowKey};
-use view_mode::{ViewMode, wheel_zoom, zoom_in, zoom_out};
+use ui_layout::{CommonKey, KeyRoute, LeftTab, Panels, WindowKey};
+use view_mode::{wheel_zoom, zoom_in, zoom_out};
 use viewer::{Job, Viewer};
 
 const ERR_NO_PATH: &str = "パスワード付きの PDF には、まだ注釈を保存できません";
@@ -90,6 +98,8 @@ enum Field {
     Text,
     /// 付箋・文字の注釈の本文の入力欄。
     AnnotText,
+    /// 右パネルのメモ・太さ・濃さの入力欄。
+    AnnotProp,
 }
 
 struct PdfApp {
@@ -110,12 +120,23 @@ struct PdfApp {
     focus: FocusHandle,
     /// ダイアログの箱（Tab をその中に留める）。
     modal_focus: FocusHandle,
-    /// 道具バーの下に開いている道具の名前（ページ・署名）。
-    tool_menu: Option<&'static str>,
+    /// 道具バーで選んでいる種類。
+    tool_tab: screen::ToolTab,
+    /// 文書名のプルダウンを開いているかと、その焦点。
+    file_menu: bool,
+    over: FocusHandle,
+    /// 題名の帯をつかんでいる（次に動かしたら窓を動かす）。
+    moving_window: bool,
+    /// 最近使ったファイル（新しい順）。
+    recent: Vec<PathBuf>,
+    /// 覚えておくことの置き場所。テストでは None（利用者のフォルダに書かない）。
+    settings_dir: Option<PathBuf>,
     /// 暗号化した PDF の帯の文（このときは編集できない）。
     lock: Option<&'static str>,
     /// 暗号化した PDF の権限パスワード。このウィンドウを開いている間だけ持つ（ディスク・ログには出さない。D-137）。
     password: Option<zeroize::Zeroizing<String>>,
+    /// このファイルのパスワードがキーチェーンにある（⌘K から消せる）。
+    saved_password: bool,
     /// 検索欄・ページ番号欄の焦点（Tab で入れる。入力欄のキーはその欄に焦点があるときだけ扱う）。
     search_focus: FocusHandle,
     page_focus: FocusHandle,
@@ -150,7 +171,7 @@ struct PdfApp {
     /// 未署名の署名欄（クリックで置き場所にできる）。
     sign_fields: Vec<sign_ui::SigField>,
     /// 開いているファイルの署名の検証結果と署名欄の状態（署名が無ければ空。PD-M4-2c）。
-    signatures: Vec<inspector::Row>,
+    signatures: signature_ui::verify::Report,
     /// 古い検証の結果を捨てるための番号。
     signatures_gen: u64,
     /// 最近使った証明書の場所だけ（鍵・パスワードは持たない）。
@@ -180,7 +201,7 @@ struct PdfApp {
     writing: bool,
     autosave_task: Option<gpui::Task<()>>,
     /// 自動保存を予約した時点の編集の状態。
-    seen: (u64, BTreeMap<String, String>),
+    seen: (u64, BTreeMap<String, String>, BTreeMap<String, f32>),
     /// 表示中のページの画像に含まれている注釈の編集の回数。
     shown: u64,
     /// 保存などの失敗（目立つ帯に出し、次の操作まで残す）。
@@ -207,9 +228,15 @@ impl PdfApp {
             // 入力欄もこの焦点で打つので、Tab で戻れるようにする。
             focus: cx.focus_handle().tab_stop(true),
             modal_focus: cx.focus_handle(),
-            tool_menu: None,
+            tool_tab: screen::ToolTab::default(),
+            file_menu: false,
+            over: cx.focus_handle(),
+            moving_window: false,
+            recent: Vec::new(),
+            settings_dir: None,
             lock: None,
             password: None,
+            saved_password: false,
             file_hist: Default::default(),
             file_stepping: false,
             search_focus: cx.focus_handle().tab_stop(true),
@@ -231,7 +258,7 @@ impl PdfApp {
             sign: None,
             sigui: signature_ui::Ui::default(),
             sign_fields: Vec::new(),
-            signatures: Vec::new(),
+            signatures: Default::default(),
             signatures_gen: 0,
             recent_certs: sign_cert_ui::RecentCerts::default(),
             saving: false,
@@ -262,7 +289,7 @@ impl PdfApp {
     }
 
     fn unsaved(&self) -> bool {
-        self.writing || self.annot.pending.is_some() || self.changed()
+        self.writing || self.annot.pending.is_some() || self.annot.edit.is_some() || self.changed()
     }
 
     /// まだファイルに書いていない注釈・記入がある。
@@ -304,6 +331,14 @@ impl PdfApp {
             autosave::CloseStep::Ask(why) => self.ask_close(why, window, cx),
         }
         false
+    }
+
+    /// ⌘W・⌘Q: 閉じてよければ閉じる。
+    fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.should_close(window, cx) {
+            self.close_ok = true;
+            window.remove_window();
+        }
     }
 
     fn ask_close(&mut self, why: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -406,32 +441,6 @@ impl PdfApp {
             cx.notify();
         }
         self.watcher.state() != External::None
-    }
-
-    /// 外での変更の通知の帯。
-    fn external_bar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let state = self.watcher.state();
-        let text = state.message()?;
-        Some(
-            notice::bar()
-                .text_color(theme::ERROR)
-                .child(notice::body(text))
-                .children(state.can_reload().then(|| {
-                    panel::button("external-reload", autosave::RELOAD)
-                        .text_color(theme::TEXT)
-                        .on_click(cx.listener(|app, _, window, cx| app.reload(window, cx)))
-                }))
-                .children(autosave::can_overwrite(state, self.panels.reader).then(|| {
-                    panel::button("external-overwrite", autosave::OVERWRITE)
-                        .text_color(theme::TEXT)
-                        .on_click(cx.listener(|app, _, window, cx| app.overwrite(window, cx)))
-                }))
-                .child(
-                    panel::button("external-save-as", autosave::SAVE_AS)
-                        .text_color(theme::TEXT)
-                        .on_click(cx.listener(|app, _, window, cx| app.save_as(false, window, cx))),
-                ),
-        )
     }
 
     /// 「読み直す」: 自分の変更があれば、聞いてから開き直す。
@@ -570,6 +579,7 @@ impl PdfApp {
                     }
                     Ok(page_view::Opened::Locked(data)) => {
                         app.field = Field::Password;
+                        app.load_saved_password(cx);
                         State::Locked {
                             data,
                             dialog: Box::new(PasswordDialog::new()),
@@ -626,7 +636,7 @@ impl PdfApp {
         let Some(path) = self.path.clone() else {
             return;
         };
-        self.signatures = vec![inspector::Row::Note(signature_ui::verify::CHECKING.into())];
+        self.signatures = signature_ui::verify::Report::note(signature_ui::verify::CHECKING);
         self.signatures_gen += 1;
         self.sign_fields.clear();
         let generation = self.signatures_gen;
@@ -660,7 +670,7 @@ impl PdfApp {
                             )
                         }
                         Err(_) => (
-                            vec![inspector::Row::Note(signature_ui::verify::FAILED.into())],
+                            signature_ui::verify::Report::note(signature_ui::verify::FAILED),
                             None,
                             Vec::new(),
                         ),
@@ -672,7 +682,7 @@ impl PdfApp {
                     app.signatures = r;
                     app.lock = lock;
                     app.sign_fields = fields;
-                    cx.notify();
+                    app.sig_checked(cx);
                 }
             });
         })
@@ -711,6 +721,7 @@ impl PdfApp {
 
     /// 次／前の当たりへ。語や設定が変わっていたら先に検索し直す。
     fn search_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.search.open = true;
         if self.search.needs_search() {
             self.run_search(cx);
         } else if self.search.step(forward) {
@@ -719,14 +730,25 @@ impl PdfApp {
         cx.notify();
     }
 
-    fn open_search(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.form_commit();
-        self.tab = LeftTab::Search;
-        if !self.panels.left_visible(width) {
-            self.panels.toggle_left();
-        }
+        self.search.open = true;
         self.field = Field::Search;
         window.focus(&self.search_focus, cx);
+        // 閉じる前の語が残っていれば、件数と強調を出し直す。
+        if self.search.needs_search() {
+            self.run_search(cx);
+        }
+        cx.notify();
+    }
+
+    /// 検索の箱を閉じる。強調も消す（打った語は残す）。
+    fn close_search(&mut self, cx: &mut Context<Self>) {
+        self.search.open = false;
+        self.search.invalidate();
+        if self.field == Field::Search {
+            self.field = Field::None;
+        }
         cx.notify();
     }
 
@@ -751,12 +773,16 @@ impl PdfApp {
             | Field::SigName
             | Field::Merge
             | Field::Text
-            | Field::AnnotText => self.focus.is_focused(window),
+            | Field::AnnotText
+            | Field::AnnotProp => self.focus.is_focused(window),
         }
     }
 
     /// Tab で欄に焦点が入ったら、その欄を開く。欄から焦点が出たら閉じる。
     fn sync_field(&mut self, window: &Window) {
+        if self.field == Field::AnnotProp && !self.focus.is_focused(window) {
+            self.prop_commit();
+        }
         if self.search_focus.is_focused(window) {
             self.form_commit();
             self.field = Field::Search;
@@ -785,6 +811,7 @@ impl PdfApp {
             Field::Merge => self.merge.as_mut().map(|d| &mut d.input),
             Field::Text => self.text.edit.as_mut().map(|e| &mut e.input),
             Field::AnnotText => self.annot.pending.as_mut().map(|p| &mut p.input),
+            Field::AnnotProp => self.annot.edit.as_mut().map(|e| &mut e.input),
             Field::Sign => self.sign.as_mut().and_then(sign_ui::SignFlow::input_mut),
             Field::SigName => self.sigui.register.as_mut().map(|r| &mut r.name),
             Field::Password => match &mut self.state {
@@ -801,19 +828,29 @@ impl PdfApp {
         };
         if let Submit::Attempt(pw) = dialog.submit() {
             let data = Arc::clone(data);
-            cx.spawn(async move |this, cx| {
-                let r = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let r = page_view::document_with_password(data, pw.clone());
-                        (r, pw)
-                    })
-                    .await;
-                let _ = this.update(cx, |app, cx| app.password_done(r.0, r.1, cx));
-            })
-            .detach();
+            self.password_attempt(data, pw, cx);
         }
         cx.notify();
+    }
+
+    /// 裏で開けるか確かめる。
+    fn password_attempt(
+        &mut self,
+        data: Arc<Vec<u8>>,
+        pw: zeroize::Zeroizing<String>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let r = cx
+                .background_executor()
+                .spawn(async move {
+                    let r = page_view::document_with_password(data, pw.clone());
+                    (r, pw)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| app.password_done(r.0, r.1, cx));
+        })
+        .detach();
     }
 
     fn password_done(
@@ -825,9 +862,14 @@ impl PdfApp {
         let State::Locked { dialog, .. } = &mut self.state else {
             return;
         };
+        let (remember, saved) = (dialog.remember(), dialog.is_saved_attempt());
         match result {
             Ok(doc) => {
                 dialog.finish(Ok(()));
+                self.saved_password = saved;
+                if remember && !saved {
+                    self.save_password(&password, cx);
+                }
                 self.password = Some(password);
                 self.base = Some(Arc::clone(&doc.bytes));
                 self.annot = annotate_ui::AnnotState::default();
@@ -837,7 +879,14 @@ impl PdfApp {
                 self.field = Field::None;
                 self.load_outline(cx);
             }
-            Err(e) => dialog.finish(Err(e)),
+            Err(e) => {
+                let stale = saved && matches!(e, ppew_pdfcore::load::PasswordError::Wrong);
+                dialog.finish(Err(e));
+                // 合わなくなった保存は消す（開くたびに失敗させない）。
+                if stale {
+                    self.forget_password(false, cx);
+                }
+            }
         }
         cx.notify();
     }
@@ -1003,6 +1052,9 @@ impl PdfApp {
                 return true;
             }
         }
+        if field == Field::AnnotProp && self.prop_key(event.keystroke.key.as_str(), cx) {
+            return true;
+        }
         if field == Field::Form && self.form_key(event, cx) {
             return true;
         }
@@ -1014,6 +1066,7 @@ impl PdfApp {
             return false;
         }
         match event.keystroke.key.as_str() {
+            "escape" if field == Field::Search => self.close_search(cx),
             "escape" => self.field = Field::None,
             "enter" if field == Field::Search => return self.enter_search(shift, cx),
             "enter" => {
@@ -1042,12 +1095,19 @@ impl PdfApp {
 
     /// ⌘V: 開いている入力欄のカーソル位置へ。中身はログに出さない。
     fn paste(&mut self, cx: &mut Context<Self>) {
-        let multi = self.field == Field::Form
-            && self
+        let multi = match self.field {
+            Field::Form => self
                 .form
                 .active
                 .and_then(|i| self.form.info.fields.get(i))
-                .is_some_and(|f| f.multiline);
+                .is_some_and(|f| f.multiline),
+            Field::AnnotProp => self
+                .annot
+                .edit
+                .as_ref()
+                .is_some_and(|e| e.prop == annotate_ui::Prop::Memo),
+            _ => false,
+        };
         let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) else {
             return;
         };
@@ -1055,7 +1115,8 @@ impl PdfApp {
         if let Some(input) = self.active_input()
             && !input.is_composing()
         {
-            input.replace(None, &text);
+            // 改行が残るのは、複数行の欄のときだけ（`paste_text`）。
+            input.replace_multiline(None, &text);
             cx.notify();
         }
     }
@@ -1144,10 +1205,18 @@ impl PdfApp {
         match ui_layout::window_key(key, cmd, shift, alt) {
             Some(WindowKey::Close) => {
                 cx.stop_propagation();
-                if self.should_close(window, cx) {
-                    self.close_ok = true;
-                    window.remove_window();
+                // ⌘Q はほかの窓も閉じる（未保存の窓はそれぞれが聞く）。
+                if key == "q" {
+                    let this = window.window_handle();
+                    for other in cx.windows().into_iter().filter(|w| *w != this) {
+                        if let Some(other) = other.downcast::<PdfApp>() {
+                            // 閉じている途中の窓は飛ばす。
+                            let _ =
+                                other.update(cx, |app, window, cx| app.close_window(window, cx));
+                        }
+                    }
                 }
+                self.close_window(window, cx);
                 return;
             }
             // 結合の画面が出ている間は開かない（起動画面の窓が閉じ、書き込み中の結合が切れる）。
@@ -1160,7 +1229,15 @@ impl PdfApp {
         if self.versions.is_some() {
             return self.versions_key(event, window, cx);
         }
-        // 入力欄への貼り付け（ダイアログの ⌘ 止めより先）。
+        // 入力欄の全選択と貼り付け（ダイアログの ⌘ 止めより先）。
+        if cmd && key == "a" && !shift && !alt && self.field_focused(window) {
+            cx.stop_propagation();
+            if let Some(input) = self.active_input() {
+                input.select_all();
+                cx.notify();
+            }
+            return;
+        }
         if cmd && key == "v" && !shift && !alt && self.field_focused(window) {
             cx.stop_propagation();
             return self.paste(cx);
@@ -1178,8 +1255,21 @@ impl PdfApp {
                 None => {}
             }
         }
+        if self.file_menu && !cmd {
+            return;
+        }
         if self.merge.is_some() {
             self.merge_key(event, window, cx);
+            return;
+        }
+        if !cmd
+            && self.field == Field::None
+            && self.page_grid_shown()
+            && self.palette.is_none()
+            && !self.modal_open()
+            && self.page_grid_key(event, window, cx)
+        {
+            cx.stop_propagation();
             return;
         }
         if key == "escape" && self.page_menu_close(cx) {
@@ -1255,10 +1345,7 @@ impl PdfApp {
         }
         match (cmd, key) {
             (true, "g") if ks.modifiers.alt => self.open_page_field(window, cx),
-            (true, "f") => {
-                let w: f32 = window.viewport_size().width.into();
-                self.open_search(w, window, cx);
-            }
+            (true, "f") => self.open_search(window, cx),
             (true, "g") => self.search_step(!ks.modifiers.shift, cx),
             (true, "s") => self.save_annotations(window, cx),
             (false, "]" | "[") if self.annot.tool.is_none() => self.select_step(key == "]", cx),
@@ -1283,6 +1370,10 @@ impl PdfApp {
                 }
                 cx.notify();
             }
+            (false, "escape") if self.search.open => {
+                self.close_search(cx);
+                window.focus(&self.focus, cx);
+            }
             (false, "space" | "enter") if self.form.active.is_some() => {
                 self.form_activate_key(cx);
                 cx.stop_propagation();
@@ -1306,6 +1397,46 @@ impl PdfApp {
         cx.stop_propagation();
     }
 
+    fn toggle_file_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_menu {
+            return self.close_file_menu(window, cx);
+        }
+        self.file_menu = true;
+        window.focus(&self.over, cx);
+        cx.notify();
+    }
+
+    fn close_file_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_menu = false;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// 左右の欄を開け閉めし、次に開いたときのために覚える。
+    fn toggle_side(&mut self, left: bool, cx: &mut Context<Self>) {
+        let side = if left {
+            &mut self.panels.left
+        } else {
+            &mut self.panels.right
+        };
+        *side = !*side;
+        if let Some(dir) = &self.settings_dir {
+            settings::save_panels(dir, self.panels.left, self.panels.right);
+        }
+        cx.notify();
+    }
+
+    /// 覚えていた欄の開閉と最近使ったファイルを読み、開くファイルを記録する。
+    fn use_settings(&mut self, dir: PathBuf, path: Option<&std::path::Path>) {
+        (self.panels.left, self.panels.right) = settings::panels(&dir);
+        if let Some(p) = path.filter(|p| p.is_file()) {
+            // 別の場所から開いても同じ物と分かるように絶対パスで持つ。
+            settings::add_recent(&dir, &std::path::absolute(p).unwrap_or_else(|_| p.into()));
+        }
+        self.recent = settings::recent(&dir);
+        self.settings_dir = Some(dir);
+    }
+
     /// ダイアログを開いている（Tab を中に留める）。
     fn modal_open(&self) -> bool {
         matches!(self.state, State::Locked { .. })
@@ -1314,6 +1445,7 @@ impl PdfApp {
             || self.annot.pending.is_some()
             || self.sigui.register.is_some()
             || self.sigui.menu.is_some()
+            || self.sigui.cert_view.is_some()
             || self
                 .sign
                 .as_ref()
@@ -1329,18 +1461,10 @@ impl PdfApp {
         if at_root
             && let Some(f) = &mut self.sign
             && f.stage == sign_ui::Stage::Setup
+            && let Some(next) = f.focus.step(back)
         {
-            match (f.focus, back) {
-                (sign_ui::Focus::Password, false) => {
-                    f.focus = sign_ui::Focus::Name;
-                    return;
-                }
-                (sign_ui::Focus::Name, true) => {
-                    f.focus = sign_ui::Focus::Password;
-                    return;
-                }
-                _ => {}
-            }
+            f.focus = next;
+            return;
         }
         let modal = self.modal_open();
         // 欄の列の端を出る Tab は、下の焦点移動へ。
@@ -1379,7 +1503,7 @@ impl PdfApp {
             && let Some(f) = &mut self.sign
         {
             f.focus = if back {
-                sign_ui::Focus::Name
+                sign_ui::Focus::Reason
             } else {
                 sign_ui::Focus::Password
             };
@@ -1401,81 +1525,18 @@ impl PdfApp {
     }
 
     /// 道具バーの「フォーム」: 次の欄へ入る。
-    fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.tool_menu = None;
+    fn open_form(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.tool_tab = screen::ToolTab::Form;
         if self.form.fillable() && !self.form.info.fields.is_empty() {
-            // 最後の欄の次は先頭へ。
-            if !self.form_tab(false, cx) {
-                self.form_tab(false, cx);
+            // 端の欄の先は反対の端へ。
+            if !self.form_tab(back, cx) {
+                self.form_tab(back, cx);
             }
         } else {
             self.annot.status = Some("この PDF には記入できる欄がありません");
         }
         window.focus(&self.focus, cx);
         cx.notify();
-    }
-
-    fn tool_item(
-        &mut self,
-        item: ToolItem,
-        at: gpui::Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.tool_menu = None;
-        match item {
-            ToolItem::PageOps => self.page_menu_open(at, cx),
-            ToolItem::PageList => {
-                self.tab = LeftTab::Pages;
-                if !self
-                    .panels
-                    .left_visible(window.viewport_size().width.into())
-                {
-                    self.panels.toggle_left();
-                }
-            }
-            ToolItem::Split => self.split_open(window, cx),
-            ToolItem::Merge => self.merge_open(window, cx),
-            ToolItem::Sign => self.sign_start(window, cx),
-            ToolItem::PlaceSignature => self.sig_open_menu(cx),
-            ToolItem::RegisterSignature => self.sig_open_register(window, cx),
-        }
-        cx.notify();
-    }
-
-    fn tool_bar_items(&self, tool: &str, cx: &mut Context<Self>) -> gpui::Div {
-        let mut bar = div()
-            .flex_none()
-            .min_h(px(28.0))
-            .px_2()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_1()
-            .bg(theme::PANEL)
-            .border_b_1()
-            .border_color(theme::BORDER);
-        for (i, &(item, label)) in ui_layout::sub_items(tool).iter().enumerate() {
-            bar = bar.child(panel::button(("tool-item", i), label).on_click(cx.listener(
-                move |app, e: &gpui::ClickEvent, window, cx| {
-                    app.tool_item(item, e.position(), window, cx)
-                },
-            )));
-        }
-        bar
-    }
-
-    /// 右パネルが見えないときの状態の帯（保存中・署名しました など）。
-    fn status_notice(&self, right_visible: bool, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let t = ui_layout::status_bar(self.annot.status, right_visible)?;
-        Some(notice::bar().child(notice::body(t)).child(
-            notice::close_button("status-close", "閉じる").on_click(cx.listener(
-                |app, _, _, cx| {
-                    app.annot.status = None;
-                    cx.notify();
-                },
-            )),
-        ))
     }
 
     /// 道具を選んでいないとき、現在のページの注釈を順に選ぶ（`]` / `[`）。
@@ -1694,7 +1755,7 @@ impl PdfApp {
             .relative()
             .p_1()
             .border_1()
-            .border_color(theme::ACCENT)
+            .border_color(screen::APP.accent)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|app, _, window, cx| {
@@ -1706,6 +1767,7 @@ impl PdfApp {
             .child(
                 div()
                     .when(p.input.is_composing(), |d| d.underline())
+                    .when(p.input.all_selected(), |d| d.bg(screen::APP.tint))
                     .child(SharedString::from(shown)),
             )
             .child(
@@ -1732,16 +1794,16 @@ impl PdfApp {
             .border_color(theme::BORDER)
             .rounded_md()
             .occlude()
-            .child(panel::hint("注釈の本文"))
+            .child(screen::note("注釈の本文"))
             .child(field)
             .child(
-                panel::row()
+                screen::row()
                     .child(
-                        panel::button("annot-text-ok", "追加（Enter）")
+                        button::normal("annot-text-ok", "追加（Enter）", APP)
                             .on_click(cx.listener(|app, _, _, cx| app.annot_text_done(true, cx))),
                     )
                     .child(
-                        panel::button("annot-text-cancel", "やめる（Esc）")
+                        button::normal("annot-text-cancel", "やめる（Esc）", APP)
                             .on_click(cx.listener(|app, _, _, cx| app.annot_text_done(false, cx))),
                     ),
             );
@@ -1756,6 +1818,10 @@ impl PdfApp {
     ) {
         if self.saving {
             self.annot.status = Some("保存しています…");
+            cx.notify();
+            return;
+        }
+        if !self.prop_commit() {
             cx.notify();
             return;
         }
@@ -1828,6 +1894,12 @@ impl PdfApp {
                 ..self.annot.model.clone()
             },
             values: self.form.pending(),
+            sizes: self
+                .form
+                .sizes
+                .iter()
+                .map(|(k, v)| (k.clone(), *v))
+                .collect(),
             backup: !self.backed_up,
             password: self.password.clone(),
         })
@@ -1850,6 +1922,8 @@ impl PdfApp {
         self.annot.dirty = false;
         let written = self.form.values.clone();
         let form_saved = std::mem::replace(&mut self.form.saved, written.clone());
+        let sized = self.form.sizes.clone();
+        let sizes_saved = std::mem::replace(&mut self.form.saved_sizes, sized.clone());
         self.writing = true;
         self.error = None;
         self.annot.status = Some("保存しています…");
@@ -1887,9 +1961,10 @@ impl PdfApp {
                             window.set_window_title(&ui_layout::window_title(Some(&dest)));
                             app.base_dir = dest.parent().map(PathBuf::from);
                             app.path = Some(dest);
+                            app.saved_password = false;
                         }
                         app.annot.status = Some("保存しました");
-                        app.form.rebase_saved(&written);
+                        app.form.rebase_saved(&written, &sized);
                         app.form.sync_from(&app.annot.model.fields);
                         match (doc, &mut app.state) {
                             (Some(doc), State::Ready(v)) => {
@@ -1911,6 +1986,7 @@ impl PdfApp {
                     Err(t) => {
                         app.annot.dirty = true;
                         app.form.saved = form_saved;
+                        app.form.saved_sizes = sizes_saved;
                         app.save_failed = true;
                         app.annot.status = None;
                         app.error = Some(t);
@@ -1926,10 +2002,17 @@ impl PdfApp {
 
     /// 編集があれば、手が止まって2秒後の保存を予約し直す（編集の入口が多いので、描画の時に1か所で見る）。
     fn watch_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.seen.0 == self.annot.edits && self.seen.1 == self.form.values {
+        if self.seen.0 == self.annot.edits
+            && self.seen.1 == self.form.values
+            && self.seen.2 == self.form.sizes
+        {
             return;
         }
-        self.seen = (self.annot.edits, self.form.values.clone());
+        self.seen = (
+            self.annot.edits,
+            self.form.values.clone(),
+            self.form.sizes.clone(),
+        );
         self.autosave_task = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(ppew_ui::files::DELAY).await;
@@ -1985,38 +2068,14 @@ impl PdfApp {
         }
         self.form.values.clear();
         self.form.saved.clear();
+        self.form.sizes.clear();
+        self.form.saved_sizes.clear();
         self.annot.model.fields = self.form.model_fields();
         self.base = base;
         self.shown = self.annot.edits;
         self.save_failed = false;
         self.watcher
             .saved(self.path.as_deref().and_then(Stamp::read));
-    }
-
-    /// 失敗の帯（エラー色＋「×」）。次の操作か「閉じる」まで残す。
-    fn error_bar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let t = self.error?;
-        Some(
-            div()
-                .flex_none()
-                .px_2()
-                .py_1()
-                .flex()
-                .items_center()
-                .gap_2()
-                .bg(theme::PANEL)
-                .border_b_1()
-                .border_color(theme::ERROR)
-                .text_color(theme::ERROR)
-                .child(div().flex_none().child("×"))
-                .child(div().flex_1().child(t))
-                .child(panel::button("error-close", "閉じる").on_click(cx.listener(
-                    |app, _, _, cx| {
-                        app.error = None;
-                        cx.notify();
-                    },
-                ))),
-        )
     }
 
     /// 作った注釈と選びの枠（ページの上のオーバーレイ。移動中は動かした先を出す）。
@@ -2070,9 +2129,15 @@ impl PdfApp {
                             )
                         };
                         let c = annotate_ui::to_rgba(*color);
-                        let (border, w) = if *sel { (theme::ACCENT, 2.0) } else { (c, 1.0) };
+                        let (border, w) = if *sel {
+                            (screen::APP.accent, 2.0)
+                        } else {
+                            (c, 1.0)
+                        };
+                        let b = Bounds::from_corners(pt(r[0], r[1]), pt(r[2], r[3]));
                         window.paint_quad(gpui::quad(
-                            Bounds::from_corners(pt(r[0], r[1]), pt(r[2], r[3])),
+                            // 選びの枠は外側に出す（中の文字に重ねない）。
+                            if *sel { b.dilate(px(3.0)) } else { b },
                             px(0.0),
                             gpui::Rgba { a: 0.15, ..c },
                             px(w),
@@ -2183,266 +2248,6 @@ impl PdfApp {
         }
     }
 
-    fn controls(&self, v: &Viewer, cx: &mut Context<Self>) -> gpui::Div {
-        let mut bar = div()
-            .flex_none()
-            .h(px(32.0))
-            .px_2()
-            .flex()
-            .items_center()
-            .gap_1()
-            .border_b_1()
-            .border_color(theme::BORDER);
-        for (i, mode) in [ViewMode::Single, ViewMode::Continuous, ViewMode::Spread]
-            .into_iter()
-            .enumerate()
-        {
-            let on = v.mode == mode;
-            bar = bar.child(
-                panel::button(("mode", i), if on { mode.label_on() } else { mode.label() })
-                    .when(on, marked)
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.with_viewer(cx, |v, _| v.set_mode(mode));
-                    })),
-            );
-        }
-        bar.child(div().w(px(12.0)))
-            .child(
-                panel::button("zoom-out", "－").on_click(cx.listener(|app, _, _, cx| {
-                    app.with_viewer(cx, |v, _| v.set_zoom(zoom_out(v.zoom)));
-                })),
-            )
-            .child(
-                div()
-                    .w(px(48.0))
-                    .text_sm()
-                    .child(format!("{:.0}%", v.zoom * 100.0)),
-            )
-            .child(
-                panel::button("zoom-in", "＋").on_click(cx.listener(|app, _, _, cx| {
-                    app.with_viewer(cx, |v, _| v.set_zoom(zoom_in(v.zoom)));
-                })),
-            )
-            .child(
-                panel::button("fit-w", "幅に合わせる").on_click(cx.listener(|app, _, _, cx| {
-                    app.with_viewer(cx, |v, p| v.fit_width(p.0));
-                })),
-            )
-            .child(
-                panel::button("fit-p", "ページに合わせる").on_click(cx.listener(
-                    |app, _, _, cx| {
-                        app.with_viewer(cx, |v, p| v.fit_page(p.0, p.1));
-                    },
-                )),
-            )
-            .child(div().flex_1())
-            .child(self.text_box(Field::Page, v.current + 1, cx).w(px(48.0)))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme::TEXT_MUTED)
-                    .child(format!("/ {}", v.page_count())),
-            )
-    }
-
-    /// 入力欄。開いている欄には文字とカーソルを出し、打った文字をここで受ける。
-    /// 閉じている欄は `idle`（ページ番号なら今のページ）を出し、押すと開く。
-    fn text_box(
-        &self,
-        field: Field,
-        idle: usize,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let input = match field {
-            Field::Search => &self.search.input,
-            _ => &self.page_input,
-        };
-        let placeholder = if field == Field::Search {
-            "検索語"
-        } else {
-            ""
-        };
-        let handle = if field == Field::Search {
-            self.search_focus.clone()
-        } else {
-            self.page_focus.clone()
-        };
-        let frame = div()
-            .id(if field == Field::Search {
-                "search-field"
-            } else {
-                "page-field"
-            })
-            .track_focus(&handle)
-            .tab_index(0)
-            .focus_visible(|s| s.border_color(theme::FOCUS))
-            .px_1()
-            .min_w_0()
-            .overflow_hidden()
-            .text_sm()
-            .border_1()
-            .border_color(if self.field == field {
-                theme::ACCENT
-            } else {
-                theme::BORDER
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |app, _, window, cx| {
-                    app.form_commit();
-                    app.field = field;
-                    if field == Field::Page {
-                        app.page_input = LineInput::default();
-                    }
-                    let h = if field == Field::Search {
-                        &app.search_focus
-                    } else {
-                        &app.page_focus
-                    };
-                    window.focus(h, cx);
-                    cx.notify();
-                }),
-            );
-        if self.field != field {
-            let shown = match field {
-                Field::Search if input.text().is_empty() => placeholder.to_string(),
-                Field::Search => input.text().to_string(),
-                _ => idle.to_string(),
-            };
-            return frame
-                .text_color(if input.text().is_empty() && field == Field::Search {
-                    theme::TEXT_MUTED
-                } else {
-                    theme::TEXT
-                })
-                .child(SharedString::from(shown));
-        }
-        let (entity, focus, cell) = (cx.entity(), handle, self.input_bounds.clone());
-        let text = input.text();
-        let (before, after) = text.split_at(input.cursor().min(text.len()));
-        let composing = input.is_composing();
-        frame
-            .relative()
-            .flex()
-            .items_center()
-            .child(
-                div()
-                    .when(composing, |d| d.underline())
-                    .child(SharedString::from(before.to_string())),
-            )
-            .child(div().flex_none().w(px(1.0)).h(px(14.0)).bg(theme::ACCENT))
-            .child(
-                div()
-                    .when(composing, |d| d.underline())
-                    .child(SharedString::from(after.to_string())),
-            )
-            .child(
-                canvas(
-                    move |b, _, _| cell.set(Some(b)),
-                    move |bounds, (), window, cx| {
-                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
-                    },
-                )
-                .absolute()
-                .size_full(),
-            )
-    }
-}
-
-impl PdfApp {
-    /// パスワード入力のダイアログ。入力は伏せ字で、カーソルと IME の受け口だけ本物の欄と同じ。
-    fn password_view(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let State::Locked { dialog, .. } = &self.state else {
-            return div();
-        };
-        let (entity, focus, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
-        let busy = dialog.phase() == Phase::Checking;
-        let (before, after) = password_dialog::masked_split(dialog.input());
-        let field = div()
-            .relative()
-            .w(px(280.0))
-            .h(px(24.0))
-            .px_1()
-            .flex()
-            .items_center()
-            .border_1()
-            .border_color(theme::ACCENT)
-            .child(caret(before, after))
-            .child(
-                canvas(
-                    move |b, _, _| cell.set(Some(b)),
-                    move |bounds, (), window, cx| {
-                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
-                    },
-                )
-                .absolute()
-                .size_full(),
-            );
-        let card = div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .child(div().text_color(theme::TEXT).child(dialog.prompt()))
-            .child(panel::hint("パスワード"))
-            .child(field)
-            .child(
-                div()
-                    .h(px(18.0))
-                    .text_sm()
-                    .text_color(theme::ERROR)
-                    .child(SharedString::from(dialog.notice().unwrap_or_default())),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        panel::button("pw-open", if busy { "確認中…" } else { "開く" })
-                            .on_click(cx.listener(|app, _, _, cx| app.password_submit(cx))),
-                    )
-                    .child(
-                        panel::button("pw-cancel", "キャンセル")
-                            .on_click(cx.listener(|app, _, _, cx| app.password_cancel(cx))),
-                    ),
-            );
-        self.modal_card(card, cx)
-    }
-
-    /// 読み込み中・失敗の単純な画面（エラー文と「閉じる」だけ）。
-    fn simple_view(&self, screen: &SimpleScreen, cx: &mut Context<Self>) -> gpui::Div {
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .child(
-                div()
-                    .text_color(if screen.error {
-                        theme::ERROR
-                    } else {
-                        theme::TEXT_MUTED
-                    })
-                    .child(screen.text),
-            )
-            .when(screen.open_button, |d| {
-                d.child(
-                    panel::button("simple-open", ui_layout::START_OPEN_OTHER)
-                        .on_click(cx.listener(|app, _, window, cx| app.pick_and_open(window, cx))),
-                )
-            })
-            .when(screen.close_button, |d| {
-                d.child(
-                    panel::button("simple-close", "閉じる")
-                        .on_click(cx.listener(|_, _, window, _| window.remove_window())),
-                )
-            })
-    }
-
     /// 「開く」。選んだら別のウィンドウで開き、起動・失敗の画面は閉じる。
     fn pick_and_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // 文書を開いている窓は閉じない（未保存の確認を通らずに消えないように）。
@@ -2467,29 +2272,14 @@ impl PdfApp {
         .detach();
     }
 
-    fn start_screen(&self, cx: &mut Context<Self>) -> gpui::Div {
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .child(div().text_color(theme::TEXT).child("PPEW PDF"))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        panel::button("start-open", ui_layout::START_OPEN).on_click(
-                            cx.listener(|app, _, window, cx| app.pick_and_open(window, cx)),
-                        ),
-                    )
-                    .child(
-                        panel::button("start-merge", ui_layout::START_MERGE)
-                            .on_click(cx.listener(|app, _, window, cx| app.merge_open(window, cx))),
-                    ),
-            )
+    fn open_recent(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let replace = matches!(self.state, State::NoFile | State::Failed(_));
+        // いま描いている窓の中から窓を開くので、次の機会にする。
+        window.defer(cx, move |window, cx| {
+            if open_window(Some(path), cx) && replace {
+                window.remove_window();
+            }
+        });
     }
 
     fn page_area(
@@ -2571,7 +2361,7 @@ impl PdfApp {
                                     .w(px((x1 - x0) * scale))
                                     .h(px((y1 - y0) * scale))
                                     .border_1()
-                                    .border_color(theme::ACCENT),
+                                    .border_color(screen::APP.accent),
                             );
                         }
                     }
@@ -2585,7 +2375,7 @@ impl PdfApp {
                                 .w(px((x1 - x0) * scale))
                                 .h(px((y1 - y0) * scale))
                                 .border_1()
-                                .border_color(theme::ACCENT),
+                                .border_color(screen::APP.accent),
                         );
                     }
                     for lb in link_confirm::link_boxes(&self.actions, b.page, &geom, scale) {
@@ -2610,7 +2400,8 @@ impl PdfApp {
                     }
                     let page = page
                         .children(self.form_overlay(v, b, scale, cx))
-                        .children(self.text_outline(b, scale));
+                        .children(self.text_outline(b, scale))
+                        .children(self.ocr_outline(b, scale));
                     canvas = canvas.child(page);
                     if let Some(o) = self.annot_items_overlay(v, b, off_x) {
                         canvas = canvas.child(o);
@@ -2647,333 +2438,10 @@ impl PdfApp {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(self.controls(v, cx))
                     .child(canvas.on_scroll(cx.listener(Self::on_scroll)))
             }
         }
     }
-
-    fn toolbar(&self, narrow: bool, cx: &mut Context<Self>) -> gpui::Div {
-        let mut bar = div()
-            .h(px(ui_layout::TOOLBAR_H))
-            .flex_none()
-            .px_2()
-            .flex()
-            .items_center()
-            .gap_1()
-            .bg(theme::PANEL)
-            .border_b_1()
-            .border_color(theme::BORDER);
-        if narrow {
-            bar = bar.child(panel::button("toggle-left", "一覧").on_click(cx.listener(
-                |app, _, _, cx| {
-                    app.panels.toggle_left();
-                    cx.notify();
-                },
-            )));
-        }
-        for (i, name) in ui_layout::TOOLS.iter().enumerate() {
-            let b = panel::button(("tool", i), name);
-            bar = bar.child(match *name {
-                "閲覧" => b.on_click(cx.listener(|app, _, _, cx| app.toggle_reader(cx))),
-                "文字" => b
-                    .when(self.text.on, marked)
-                    .on_click(cx.listener(|app, _, _, cx| app.text_toggle(cx))),
-                "OCR" => b
-                    .when(self.ocr.open, marked)
-                    .on_click(cx.listener(|app, _, _, cx| app.ocr_toggle(cx))),
-                "フォーム" => {
-                    b.on_click(cx.listener(|app, _, window, cx| app.open_form(window, cx)))
-                }
-                "署名" | "ページ" => {
-                    let name = *name;
-                    b.when(self.tool_menu == Some(name), marked)
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if app.text_keep(cx) {
-                                return;
-                            }
-                            app.text_off();
-                            app.annot.menu = false;
-                            app.annot.tool = None;
-                            app.tool_menu = (app.tool_menu != Some(name)).then_some(name);
-                            cx.notify();
-                        }))
-                }
-                "注釈" => {
-                    b.when(self.annot.menu, marked)
-                        .on_click(cx.listener(|app, _, _, cx| {
-                            if app.text_keep(cx) {
-                                return;
-                            }
-                            app.text_off();
-                            app.tool_menu = None;
-                            app.annot.menu = !app.annot.menu;
-                            if !app.annot.menu {
-                                app.annot.tool = None;
-                            }
-                            cx.notify();
-                        }))
-                }
-                _ => b,
-            });
-        }
-        bar = bar.child(div().flex_1()).child(
-            panel::button("search-hint", ui_layout::SEARCH_HINT)
-                .on_click(cx.listener(|app, _, window, cx| app.toggle_palette(window, cx))),
-        );
-        if narrow {
-            bar = bar.child(panel::button("toggle-right", "設定").on_click(cx.listener(
-                |app, _, _, cx| {
-                    app.panels.toggle_right();
-                    cx.notify();
-                },
-            )));
-        }
-        bar
-    }
-
-    /// 注釈の道具の列（選んだ道具でページをドラッグ／クリックして作る）。
-    fn annot_tools(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut bar = div()
-            .flex_none()
-            .min_h(px(28.0))
-            .px_2()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_1()
-            .bg(theme::PANEL)
-            .border_b_1()
-            .border_color(theme::BORDER);
-        for (i, t) in annotate_ui::Tool::ALL.into_iter().enumerate() {
-            bar = bar.child(
-                panel::button(("annot-tool", i), t.label())
-                    .when(self.annot.tool == Some(t), marked)
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.annot.tool = annotate_ui::toggle(app.annot.tool, t);
-                        cx.notify();
-                    })),
-            );
-        }
-        if self.annot.tool == Some(annotate_ui::Tool::Stamp) {
-            bar = bar.child(panel::hint("種類"));
-            for (i, (_, label)) in ppew_pdfcore::save::STAMP_NAMES.into_iter().enumerate() {
-                bar = bar.child(
-                    panel::button(("annot-stamp", i), label)
-                        .when(self.annot.stamp == i, marked)
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            app.annot.stamp = i;
-                            cx.notify();
-                        })),
-                );
-            }
-        }
-        bar
-    }
-
-    fn left_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let tab = self.tab;
-        let mut tabs = div().flex().gap_1();
-        for (i, t) in LeftTab::ALL.into_iter().enumerate() {
-            tabs = tabs.child(
-                panel::button(("left-tab", i), t.label())
-                    .when(t == tab, marked)
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.tab = t;
-                        cx.notify();
-                    })),
-            );
-        }
-        let mut body = div().flex().flex_col().min_h_0().overflow_hidden();
-        body = match tab {
-            LeftTab::Pages => self.pages_list(body, cx),
-            LeftTab::Outline => self.outline_list(body, cx),
-            LeftTab::Search => self.search_list(body, cx),
-            LeftTab::Attachments => self.attachments_list(body, cx),
-        };
-        div()
-            .w(px(ui_layout::LEFT_W))
-            .flex_none()
-            .p_2()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .bg(theme::PANEL)
-            .border_r_1()
-            .border_color(theme::BORDER)
-            .child(tabs)
-            .child(panel::heading(tab.label()))
-            // ページ一覧は中の行だけが流れる。他の一覧はここで流す。
-            .child(if tab == LeftTab::Pages {
-                body.into_any_element()
-            } else {
-                div()
-                    .id(("left-scroll", tab as usize))
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(body)
-                    .into_any_element()
-            })
-    }
-
-    /// 一覧の1行（押すと移動する）。
-    fn list_row(
-        id: (&'static str, usize),
-        label: String,
-        indent: f32,
-        selected: bool,
-    ) -> gpui::Stateful<gpui::Div> {
-        ppew_ui::button::button(id)
-            .pl(px(indent + 4.0))
-            .py_0p5()
-            .text_xs()
-            .whitespace_nowrap()
-            .overflow_hidden()
-            .rounded_md()
-            .hover(|s| s.bg(theme::HOVER))
-            .when(selected, marked)
-            .child(SharedString::from(label))
-    }
-
-    fn outline_list(&self, body: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
-        if let Some(text) = self.outline.notice() {
-            return body.child(panel::hint(text));
-        }
-        let OutlineState::Ready(rows) = &self.outline else {
-            return body;
-        };
-        let mut body = body;
-        for (i, r) in rows.iter().enumerate().take(500) {
-            let row = Self::list_row(("outline-row", i), r.title.clone(), r.indent, false);
-            body = body.child(match r.page {
-                Some(p) => row.on_click(cx.listener(move |app, _, _, cx| app.go_to(p, cx))),
-                None => row.text_color(theme::TEXT_MUTED).cursor_default(),
-            });
-        }
-        match ui_layout::more_note(rows.len(), 500) {
-            Some(n) => body.child(panel::hint(n)),
-            None => body,
-        }
-    }
-
-    fn attachments_list(&self, body: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
-        use attachments_ui::SaveState;
-        let Some(r) = &self.attachments else {
-            return body.child(panel::hint(ui_layout::LOADING_TEXT));
-        };
-        if let Some(t) = attachments_ui::list_notice(r) {
-            return body.child(panel::hint(t));
-        }
-        let mut body = body.gap_1();
-        match &self.save {
-            SaveState::Idle => {}
-            SaveState::Message(t) => body = body.child(panel::hint(*t)),
-            SaveState::AskOverwrite { index, path } => {
-                let (i, path) = (*index, path.clone());
-                body =
-                    body.child(panel::hint(attachments_ui::OVERWRITE_TITLE))
-                        .child(
-                            panel::row()
-                                .child(panel::button("att-overwrite", "上書き").on_click(
-                                    cx.listener(move |app, _, _, cx| {
-                                        app.write_attachment(i, path.clone(), true, cx)
-                                    }),
-                                ))
-                                .child(panel::button("att-cancel", "やめる").on_click(
-                                    cx.listener(|app, _, _, cx| {
-                                        app.save = SaveState::Idle;
-                                        cx.notify();
-                                    }),
-                                )),
-                        );
-            }
-        }
-        if let Ok(list) = r {
-            for (i, a) in list.iter().enumerate().take(attachments_ui::MAX_ROWS) {
-                body = body.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .text_xs()
-                                .child(SharedString::from(attachments_ui::row_label(a))),
-                        )
-                        .child(panel::button(("att-save", i), "保存").on_click(
-                            cx.listener(move |app, _, _, cx| app.save_attachment(i, cx)),
-                        )),
-                );
-            }
-            if let Some(n) = ui_layout::more_note(list.len(), attachments_ui::MAX_ROWS) {
-                body = body.child(panel::hint(n));
-            }
-        }
-        body
-    }
-
-    fn search_list(&self, body: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
-        let s = &self.search;
-        let case = if s.case_sensitive {
-            "[区別する]"
-        } else {
-            "区別しない"
-        };
-        let mut body = body
-            .gap_1()
-            .child(self.text_box(Field::Search, 0, cx))
-            .child(
-                panel::row()
-                    .child(
-                        panel::button("search-prev", "前へ")
-                            .on_click(cx.listener(|app, _, _, cx| app.search_step(false, cx))),
-                    )
-                    .child(
-                        panel::button("search-next", "次へ")
-                            .on_click(cx.listener(|app, _, _, cx| app.search_step(true, cx))),
-                    )
-                    .child(panel::button("search-case", case).on_click(cx.listener(
-                        |app, _, _, cx| {
-                            app.search.case_sensitive = !app.search.case_sensitive;
-                            app.run_search(cx);
-                        },
-                    ))),
-            )
-            .child(panel::hint(s.message()));
-        for i in search_ui::list_window(s.hits.len(), s.current, search_ui::LIST_ROWS) {
-            let h = &s.hits[i];
-            let label = format!(
-                "{}  {}",
-                h.page + 1,
-                h.line.chars().take(40).collect::<String>()
-            );
-            body = body.child(
-                Self::list_row(("hit-row", i), label, 0.0, s.current == Some(i)).on_click(
-                    cx.listener(move |app, _, _, cx| {
-                        app.search.current = Some(i);
-                        app.show_current_hit();
-                        cx.notify();
-                    }),
-                ),
-            );
-        }
-        body
-    }
-}
-
-/// 文字とカーソル（`before` と `after` の間に縦線）。
-pub(crate) fn caret(before: impl Into<SharedString>, after: impl Into<SharedString>) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
-        .child(before.into())
-        .child(div().flex_none().w(px(1.0)).h(px(14.0)).bg(theme::ACCENT))
-        .child(after.into())
-}
-
-/// 選ばれている（オンの）見た目。色だけに頼らず下線でも示す。
-pub(crate) fn marked<E: Styled>(e: E) -> E {
-    e.bg(theme::ACCENT).underline()
 }
 
 fn page_geom(v: &Viewer, page: usize) -> annotate_ui::PageGeom {
@@ -3039,6 +2507,7 @@ impl EntityInputHandler for PdfApp {
                 .and_then(|r| r.name.marked_utf16()),
             Field::Sign => self.sign.as_ref().and_then(|f| match f.focus {
                 sign_ui::Focus::Name => f.name.marked_utf16(),
+                sign_ui::Focus::Reason => f.reason.marked_utf16(),
                 sign_ui::Focus::Password => f.cert.input().marked_utf16(),
             }),
             Field::Password => match &self.state {
@@ -3051,6 +2520,11 @@ impl EntityInputHandler for PdfApp {
                 .pending
                 .as_ref()
                 .and_then(|p| p.input.marked_utf16()),
+            Field::AnnotProp => self
+                .annot
+                .edit
+                .as_ref()
+                .and_then(|e| e.input.marked_utf16()),
             Field::None => None,
         }
     }
@@ -3114,124 +2588,25 @@ impl EntityInputHandler for PdfApp {
     }
 }
 
-impl Render for PdfApp {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = div()
-            .size_full()
-            .bg(theme::BACKGROUND)
-            .text_color(theme::TEXT)
-            .flex()
-            .flex_col()
-            .relative()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key_down));
-        // 起動・読み込み中・失敗の画面でもキーが届くように、最初に根へ焦点を当てる。
-        if !self.focused {
-            self.focused = true;
-            window.focus(&self.focus, cx);
-        }
-        if matches!(self.state, State::NoFile) {
-            return root
-                .child(self.start_screen(cx))
-                .children(self.error_bar(cx))
-                .children(self.merge_view(cx));
-        }
-        if let Some(screen) = match &self.state {
-            State::Loading => Some(SimpleScreen::loading()),
-            State::Failed(t) => Some(SimpleScreen::failed(t)),
-            _ => None,
-        } {
-            return root.child(self.simple_view(&screen, cx));
-        }
-        if matches!(self.state, State::Locked { .. }) {
-            return root.child(self.password_view(cx));
-        }
-        if let Some(v) = &self.versions {
-            return root.child(self.versions_view(v, cx));
-        }
-        let width: f32 = window.viewport_size().width.into();
-        self.panels.fit(width);
-        self.sync_field(window);
-        self.palette_sync();
-        self.watch_edits(window, cx);
-        let narrow = Panels::has_toggle(width);
-        let mut body = div().flex_1().min_h_0().flex();
-        if self.panels.left_visible(width) {
-            body = body.child(self.left_panel(cx));
-        }
-        // 中央の表示領域: 窓から左右のパネルと道具バー・操作バーを引く。
-        let side = |on: bool, w: f32| if on { w } else { 0.0 };
-        let (lv, rv) = (
-            self.panels.left_visible(width),
-            self.panels.right_visible(width),
-        );
-        let height: f32 = window.viewport_size().height.into();
-        self.view_px = (
-            (width - side(lv, ui_layout::LEFT_W) - side(rv, ui_layout::RIGHT_W)).max(100.0),
-            (height - ui_layout::TOOLBAR_H - 32.0).max(100.0),
-        );
-        let layout = self.pump(window.scale_factor(), cx);
-        body = body.child(self.page_area(layout, cx));
-        if self.panels.right_visible(width) {
-            body = body.child(self.right_panel(cx));
-        }
-        let root = if self.panels.toolbar_visible() {
-            root.child(self.toolbar(narrow, cx))
-                .when(self.annot.menu, |r| r.child(self.annot_tools(cx)))
-                .children(self.tool_menu.map(|t| self.tool_bar_items(t, cx)))
-                .children(self.text_bar())
-                .children(self.ocr_bar(cx))
-        } else {
-            root.child(
-                div()
-                    .flex_none()
-                    .p_1()
-                    .flex()
-                    .gap_1()
-                    .child(
-                        panel::button("reader-exit", "編集に戻る")
-                            .on_click(cx.listener(|app, _, _, cx| app.toggle_reader(cx))),
-                    )
-                    .when(self.panels.reader_list_button(width), |d| {
-                        d.child(panel::button("reader-list", "一覧").on_click(cx.listener(
-                            |app, _, _, cx| {
-                                app.panels.toggle_left();
-                                cx.notify();
-                            },
-                        )))
-                    }),
-            )
-        };
-        root.children(self.error_bar(cx))
-            .children(self.external_bar(cx))
-            .children(self.lock.map(|t| notice::bar().child(notice::body(t))))
-            .children(self.status_notice(rv, cx))
-            .children(self.form_banner(cx))
-            .child(body)
-            .children(self.page_menu(window, cx))
-            .children(self.text_view(cx))
-            .children(self.annot_text_view(cx))
-            .children(self.palette_view(cx))
-            .children(self.sign_view(cx))
-            .children(self.sig_view(cx))
-            .children(self.merge_view(cx))
-    }
-}
-
 fn open_window(path: Option<PathBuf>, cx: &mut App) -> bool {
     let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
     let title = ui_layout::window_title(path.as_deref());
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some(title.into()),
-                ..Default::default()
-            }),
+            titlebar: Some(shell::titlebar_options(title)),
+            // これより小さいと帯とダイアログが切れる。
+            window_min_size: Some(size(px(900.), px(560.))),
             ..Default::default()
         },
         move |window, cx| {
-            let view = cx.new(|cx| PdfApp::new(path, cx));
+            let view = cx.new(|cx| {
+                let mut app = PdfApp::new(path.clone(), cx);
+                if let Some(dir) = settings::app_dir() {
+                    app.use_settings(dir, path.as_deref());
+                }
+                app
+            });
             // 焦点のあるボタンが消えたら根に戻す（キーが届かなくなる）。
             view.update(cx, |_, cx| {
                 cx.on_focus_lost(window, |app, window, cx| window.focus(&app.focus, cx))

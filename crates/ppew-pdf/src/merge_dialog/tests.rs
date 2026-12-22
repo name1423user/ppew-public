@@ -104,3 +104,24 @@ fn merge_dialog_warns_when_any_input_is_signed() {
     assert!(!run(&Job::Every(plain, 1)).unwrap().breaks_signature);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn merge_dialog_counts_pages_and_checks_the_destination() {
+    let dir = tmp_dir("merge_dialog_dest");
+    let a = dir.join("a.pdf");
+    std::fs::write(&a, tiny_pdf()).unwrap();
+    let mut d = Dialog::merge(vec![a.clone(), a.clone()]);
+    assert_eq!((d.total_pages(), d.uncounted().len()), (None, 2));
+    d.counts.insert(a.clone(), page_count(&a));
+    assert_eq!(d.total_pages(), Some(2));
+    assert_eq!(page_count(&dir.join("no.pdf")), None);
+
+    assert_eq!(d.destination(), Ok(dir.join("結合.pdf")));
+    d.input = Default::default();
+    assert_eq!(d.destination(), Err(NAME_TEXT));
+    d.input.replace(None, "a");
+    assert_eq!(d.destination(), Err(MERGE_EXISTS_TEXT));
+    d.input.replace(None, ".v2");
+    assert_eq!(d.destination(), Ok(dir.join("a.v2.pdf")));
+    let _ = std::fs::remove_dir_all(dir);
+}

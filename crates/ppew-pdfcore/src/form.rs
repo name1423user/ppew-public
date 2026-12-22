@@ -89,6 +89,8 @@ pub struct FieldInfo {
     pub max_len: Option<usize>,
     /// /Ff のビット13（複数行）。
     pub multiline: bool,
+    /// /DA の文字の大きさ（pt。親・/AcroForm から継承し、先頭のウィジェットの /DA が勝つ）。0 は自動。
+    pub font_size: f32,
     /// /AA の /C（計算）・/V（検証）・/F（書式）・/K（入力）の有無。実行しない。
     pub calculated: bool,
     pub validated: bool,
@@ -181,6 +183,25 @@ struct Inherit<'a> {
     dv: Option<&'a Object>,
     opt: Option<&'a Object>,
     max_len: Option<usize>,
+    da: Option<&'a Object>,
+}
+
+/// /DA の `Tf` の大きさ。無い・壊れているものは 0（自動）。長すぎる /DA は読まない。
+pub(crate) fn da_size(doc: &Document, o: &Object) -> f32 {
+    let Ok((_, Object::String(s, _))) = doc.dereference(o) else {
+        return 0.0;
+    };
+    if s.len() > 4096 {
+        return 0.0;
+    }
+    let text = String::from_utf8_lossy(s);
+    let t: Vec<&str> = text.split_whitespace().collect();
+    t.windows(2)
+        .rev()
+        .find(|w| w[1] == "Tf")
+        .and_then(|w| w[0].parse::<f32>().ok())
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(0.0)
 }
 
 pub fn form_info(doc: &Document, opts: &FormOptions) -> Result<FormInfo, FormError> {
@@ -224,10 +245,14 @@ pub fn form_info(doc: &Document, opts: &FormOptions) -> Result<FormInfo, FormErr
         return Err(OpenError::TooLarge(Limit::Annots));
     }
     // (節, 親の名前, 受け継ぐ属性, 深さ)
+    let base = Inherit {
+        da: acro.get(b"DA").ok(),
+        ..Inherit::default()
+    };
     let mut stack: Vec<(&Object, Option<String>, Inherit, usize)> = roots
         .into_iter()
         .rev()
-        .map(|o| (o, None, Inherit::default(), 0))
+        .map(|o| (o, None, base.clone(), 0))
         .collect();
     while let Some((o, parent, inh, depth)) = stack.pop() {
         if depth >= opts.max_depth {
@@ -285,6 +310,7 @@ pub fn form_info(doc: &Document, opts: &FormOptions) -> Result<FormInfo, FormErr
         inh.v = d.get(b"V").ok().or(inh.v);
         inh.dv = d.get(b"DV").ok().or(inh.dv);
         inh.opt = d.get(b"Opt").ok().or(inh.opt);
+        inh.da = d.get(b"DA").ok().or(inh.da);
         if let Some(m) = int(doc, d, b"MaxLen") {
             inh.max_len = usize::try_from(m).ok();
         }
@@ -372,6 +398,11 @@ pub fn form_info(doc: &Document, opts: &FormOptions) -> Result<FormInfo, FormErr
             required: ff & 2 != 0,
             max_len: inh.max_len,
             multiline: ff & (1 << 12) != 0,
+            font_size: wobjs
+                .first()
+                .and_then(|(_, w)| w.get(b"DA").ok())
+                .or(inh.da)
+                .map_or(0.0, |o| da_size(doc, o)),
             calculated: false,
             validated: false,
             formatted: false,

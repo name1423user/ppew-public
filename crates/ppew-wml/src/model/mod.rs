@@ -28,6 +28,8 @@ pub struct Document {
     pub theme_fonts: std::collections::BTreeMap<String, String>,
     /// `settings.xml` の `evenAndOddHeaders`（奇数偶数でヘッダーフッターを分ける）。
     pub even_odd_headers: bool,
+    /// `settings.xml` の `mirrorMargins`（見開きで左右の余白を入れ替える。左の余白がとじる側）。
+    pub mirror_margins: bool,
     /// 本文の部品名（例 `/word/document.xml`）。
     pub main_part: String,
     /// マクロ（`vbaProject.bin`）を持つ。実行はしない。保存では部品をそのまま残す。
@@ -328,6 +330,10 @@ pub enum PageField {
     Page,
     /// 総ページ数（`NUMPAGES`）。
     NumPages,
+    /// 図の図表番号（`SEQ 図`、`caption.rs`）。
+    SeqFigure,
+    /// 表の図表番号（`SEQ 表`）。
+    SeqTable,
 }
 
 impl PageField {
@@ -335,6 +341,8 @@ impl PageField {
         match self {
             PageField::Page => "PAGE",
             PageField::NumPages => "NUMPAGES",
+            PageField::SeqFigure => "SEQ 図 \\* ARABIC",
+            PageField::SeqTable => "SEQ 表 \\* ARABIC",
         }
     }
 }

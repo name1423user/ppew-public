@@ -1,6 +1,6 @@
 //! 1行の入力欄（コマンド検索・右パネルの数値・閲覧モードの検索）の中身。
 //!
-//! カーソルは1つ（範囲選択は持たない）。左右・Home・End で文字の単位（書記素）に動き、
+//! カーソルは1つ（範囲選択は「すべて」だけ）。左右・Home・End で文字の単位（書記素）に動き、
 //! 打った文字はカーソル位置に入る。日本語入力（IME）の変換中の文字は `marked` に持つ。
 //! IME とのやり取りは UTF-16 の位置、GPUI の文字の配置（ShapedLine）はバイト位置なので、ここで変換する。
 
@@ -15,6 +15,8 @@ pub struct LineInput {
     marked: Option<Range<usize>>,
     /// カーソルのバイト位置（いつも文字の境目）。変換中は変換中の文字の後ろ。
     cursor: usize,
+    /// すべて選んでいる（次の入力・消去が全体に掛かる）。
+    all: bool,
 }
 
 /// `i`（境目）の次の書記素の境目。末尾なら `s.len()`。
@@ -56,7 +58,30 @@ impl LineInput {
             cursor: text.len(),
             text,
             marked: None,
+            all: false,
         }
+    }
+
+    /// ⌘A。変換中と空の欄では何もしない。
+    pub fn select_all(&mut self) {
+        if self.marked.is_none() && !self.text.is_empty() {
+            self.all = true;
+            self.cursor = self.text.len();
+        }
+    }
+
+    pub fn all_selected(&self) -> bool {
+        self.all
+    }
+
+    /// すべて選んでいるなら消して、選びを外す。
+    fn take_all(&mut self) -> bool {
+        let all = std::mem::take(&mut self.all);
+        if all {
+            self.text.clear();
+            self.cursor = 0;
+        }
+        all
     }
 
     /// 確定した文字と変換中の文字をつないだもの（画面に出す文字）。
@@ -113,6 +138,7 @@ impl LineInput {
     /// カーソルをバイト位置へ（クリック）。書記素の境目に寄せる。変換中は何もしない。
     pub fn set_cursor_byte(&mut self, byte: usize) {
         if self.marked.is_none() {
+            self.all = false;
             self.cursor = self.snap(byte);
         }
     }
@@ -128,13 +154,19 @@ impl LineInput {
     /// 1文字左へ。変換中は何もしない（IME に任せる）。
     pub fn move_left(&mut self) {
         if self.marked.is_none() {
-            self.cursor = prev_boundary(&self.text, self.cursor);
+            // 全選択の「左」は先頭へ。
+            self.cursor = if std::mem::take(&mut self.all) {
+                0
+            } else {
+                prev_boundary(&self.text, self.cursor)
+            };
         }
     }
 
     /// 1文字右へ。変換中は何もしない。
     pub fn move_right(&mut self) {
         if self.marked.is_none() {
+            self.all = false;
             self.cursor = next_boundary(&self.text, self.cursor);
         }
     }
@@ -142,6 +174,7 @@ impl LineInput {
     /// 先頭へ。変換中は何もしない。
     pub fn home(&mut self) {
         if self.marked.is_none() {
+            self.all = false;
             self.cursor = 0;
         }
     }
@@ -149,28 +182,43 @@ impl LineInput {
     /// 末尾へ。変換中は何もしない。
     pub fn end(&mut self) {
         if self.marked.is_none() {
+            self.all = false;
             self.cursor = self.text.len();
         }
     }
 
-    /// 置き換える範囲。指定が無ければ変換中の文字、それも無ければカーソル位置。
+    /// 置き換える範囲。指定が無ければ全選択、次に変換中の文字、それも無ければカーソル位置。
     fn target(&self, range: Option<Range<usize>>) -> Range<usize> {
         match range {
             Some(r) => {
                 let (a, b) = (byte_of(&self.text, r.start), byte_of(&self.text, r.end));
                 a.min(b)..b.max(a)
             }
+            None if self.all => 0..self.text.len(),
             None => self.marked.clone().unwrap_or(self.cursor..self.cursor),
         }
     }
 
     /// 確定した文字を入れる（IME の確定・ふつうの入力）。改行は入れない。
     pub fn replace(&mut self, range: Option<Range<usize>>, text: &str) {
+        self.insert(range, text, false);
+    }
+
+    /// 複数行の欄用。`replace` と同じだが改行（`\n`）は残す。
+    pub fn replace_multiline(&mut self, range: Option<Range<usize>>, text: &str) {
+        self.insert(range, text, true);
+    }
+
+    fn insert(&mut self, range: Option<Range<usize>>, text: &str, newline: bool) {
         let r = self.target(range);
-        let text: String = text.chars().filter(|c| !c.is_control()).collect();
+        let text: String = text
+            .chars()
+            .filter(|&c| !c.is_control() || (newline && c == '\n'))
+            .collect();
         self.cursor = r.start + text.len();
         self.text.replace_range(r, &text);
         self.marked = None;
+        self.all = false;
     }
 
     /// 変換中の文字を置く。空なら変換の取り消し。
@@ -178,6 +226,7 @@ impl LineInput {
         let r = self.target(range);
         let start = r.start;
         self.text.replace_range(r, text);
+        self.all = false;
         self.marked = (!text.is_empty()).then(|| start..start + text.len());
         self.cursor = start + text.len();
     }
@@ -189,7 +238,7 @@ impl LineInput {
 
     /// カーソルの前の1文字（書記素）を消す。変換中なら何もしない（IME に任せる）。
     pub fn backspace(&mut self) {
-        if self.marked.is_none() {
+        if self.marked.is_none() && !self.take_all() {
             let a = prev_boundary(&self.text, self.cursor);
             self.text.replace_range(a..self.cursor, "");
             self.cursor = a;
@@ -198,7 +247,7 @@ impl LineInput {
 
     /// カーソルの後ろの1文字（書記素）を消す。変換中なら何もしない。
     pub fn delete(&mut self) {
-        if self.marked.is_none() {
+        if self.marked.is_none() && !self.take_all() {
             let b = next_boundary(&self.text, self.cursor);
             self.text.replace_range(self.cursor..b, "");
         }
@@ -248,6 +297,34 @@ mod tests {
         e.set_marked(None, "き");
         e.unmark();
         assert_eq!(e.committed(), "axb!き");
+    }
+
+    #[test]
+    fn line_input_select_all() {
+        let mut l = LineInput::new("abc");
+        l.select_all();
+        l.replace(None, "x");
+        assert_eq!((l.text(), l.all_selected()), ("x", false));
+        l.select_all();
+        l.backspace();
+        assert_eq!((l.text(), l.cursor()), ("", 0));
+        l.select_all(); // 空の欄
+        assert!(!l.all_selected());
+        let mut m = LineInput::new("ab");
+        m.select_all();
+        m.move_left();
+        assert_eq!((m.cursor(), m.all_selected()), (0, false));
+        m.select_all();
+        m.set_marked(None, "か");
+        assert_eq!(m.text(), "か");
+    }
+
+    #[test]
+    fn line_input_multiline_keeps_only_newlines() {
+        let mut l = LineInput::new("ab");
+        l.move_left();
+        l.replace_multiline(None, "\n\t\r1\n");
+        assert_eq!((l.text(), l.cursor()), ("a\n1\nb", 4));
     }
 
     #[test]

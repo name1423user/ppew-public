@@ -44,17 +44,17 @@ fn find_replace_options() {
     assert_eq!(e.find_all("cat", &o).unwrap().len(), 3);
     let cs = FindOptions {
         case_sensitive: true,
-        ..o
+        ..o.clone()
     };
     assert_eq!(e.find_all("cat", &cs).unwrap().len(), 2);
     let w = FindOptions {
         whole_word: true,
-        ..o
+        ..o.clone()
     };
     assert_eq!(e.find_all("cat", &w).unwrap().len(), 2);
     let b = FindOptions {
         bold: Some(true),
-        ..o
+        ..o.clone()
     };
     assert_eq!(e.find_all("ねこ", &b).unwrap().len(), 1);
     assert_eq!(e.find_all("ねこ", &o).unwrap().len(), 2);

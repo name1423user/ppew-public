@@ -4,6 +4,7 @@
 
 use gpui::Context;
 use ppew_ui::line_input::LineInput;
+use ppew_wml::model::PageField;
 
 use crate::command_palette::Command;
 use crate::sections_ui::PromptKind;
@@ -65,6 +66,28 @@ impl WriterApp {
                 let pages = self.page_table();
                 self.act(cx, |t| {
                     t.edit_document(|e| toc_ui::update(e, &pages).map(|_| ()));
+                });
+            }
+            Command::FigureCaption | Command::TableCaption => {
+                let field = if c == Command::TableCaption {
+                    PageField::SeqTable
+                } else {
+                    PageField::SeqFigure
+                };
+                self.act(cx, |t| {
+                    let block = t.body_block();
+                    // 表の中からでも入る（表の上・下の本文に置き、キャレットを題の所へ移す）
+                    t.leave_cell();
+                    let mut at = None;
+                    t.edit_document(|e| e.insert_caption(block, field).map(|p| at = Some(p)));
+                    if let Some(p) = at {
+                        t.select(p, p);
+                    }
+                });
+            }
+            Command::UpdateCaptions => {
+                self.act(cx, |t| {
+                    t.edit_document(|e| e.renumber_captions().map(|_| ()));
                 });
             }
             Command::InsertFootnote | Command::InsertEndnote => {

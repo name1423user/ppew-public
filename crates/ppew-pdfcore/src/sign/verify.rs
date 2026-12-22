@@ -14,12 +14,14 @@ use p256::pkcs8::DecodePublicKey as _;
 use sha2::{Digest, Sha256};
 use x509_cert::Certificate;
 use x509_cert::der::asn1::OctetString;
-use x509_cert::der::{Decode, Encode, oid::ObjectIdentifier};
+use x509_cert::der::{DateTime, Decode, Encode, oid::ObjectIdentifier};
 use x509_cert::ext::pkix::name::DirectoryString;
 use x509_cert::spki::SubjectPublicKeyInfoOwned;
 use x509_cert::time::Time;
 
-use super::{SignError, SignTime};
+use std::time::Duration;
+
+use super::{CertDay, SignError, SignTime};
 use crate::load::{Limit, Limits, guard, open_lopdf};
 
 /// 検証する RSA 公開鍵の法の上限（ビット）。巨大な鍵での時間稼ぎを防ぐ。
@@ -53,6 +55,26 @@ pub struct SignatureInfo {
     pub signer: Option<String>,
     /// 署名属性 signingTime、無ければ /M。
     pub time: Option<SignTime>,
+    /// 署名辞書の /Reason（署名した範囲の中の値）。
+    pub reason: Option<String>,
+    /// 署名者の証明書の表示用の中身。
+    pub cert: Option<SignerCert>,
+}
+
+/// 署名者の証明書の表示用の中身。鍵は持たない。文字は外部入力のまま（画面で整える）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignerCert {
+    pub subject: String,
+    /// 発行元（CN。無ければ名前全体）。
+    pub issuer: String,
+    /// 自分で自分に発行している（発行元と主体が同じ）。
+    pub self_issued: bool,
+    /// 通し番号（16進）。
+    pub serial: String,
+    pub not_before: CertDay,
+    pub not_after: CertDay,
+    /// 証明書（DER）の SHA-256（16進、2桁ずつ `:` 区切り）。
+    pub fingerprint: String,
 }
 
 /// `data` の署名を検証する。信頼する根が無いので、署名が正しくても「有効」にはならない
@@ -124,6 +146,7 @@ struct Raw {
     /// /Contents が上限（`max_signature_bytes`）を超えた。この署名だけ確認できない。
     oversize: bool,
     m: Option<SignTime>,
+    reason: Option<String>,
 }
 
 fn verify(
@@ -154,7 +177,9 @@ fn verify(
                     if b[1] >= end && end_of(o) > end)
             })
         });
-        done[i] = Some(check(data, raw, later, &roots, limits));
+        let (mut s, ok) = check(data, raw, later, &roots, limits);
+        s.cert = leaf_cert(raw).as_ref().map(describe);
+        done[i] = Some((s, ok));
     }
     Ok(done.into_iter().flatten().map(|(i, _)| i).collect())
 }
@@ -246,7 +271,12 @@ fn raw(
         Ok(Object::String(s, _)) => pdf_date(s),
         _ => None,
     };
+    let reason = match v.get(b"Reason") {
+        Ok(Object::String(s, _)) => super::text_string(s),
+        _ => None,
+    };
     Ok(Raw {
+        reason,
         field: super::field_name(field),
         range,
         contents,
@@ -255,7 +285,7 @@ fn raw(
     })
 }
 
-/// `D:YYYYMMDDHHmmSS` の先頭を読む（時差は見ない）。
+/// `D:YYYYMMDDHHmmSS` に時差（`+09'00'` など）があれば引いて UTC にする。時差が無いか `Z` はそのまま。
 fn pdf_date(s: &[u8]) -> Option<SignTime> {
     let s = s.strip_prefix(b"D:")?;
     let n = |a: usize, l: usize| -> Option<u32> {
@@ -264,13 +294,30 @@ fn pdf_date(s: &[u8]) -> Option<SignTime> {
             .all(u8::is_ascii_digit)
             .then(|| d.iter().fold(0, |x, &c| x * 10 + u32::from(c - b'0')))
     };
-    Some(SignTime {
+    let t = SignTime {
         year: u16::try_from(n(0, 4)?).ok()?,
         month: u8::try_from(n(4, 2)?).ok()?,
         day: u8::try_from(n(6, 2)?).ok()?,
         hour: u8::try_from(n(8, 2)?).ok()?,
         minute: u8::try_from(n(10, 2)?).ok()?,
         second: u8::try_from(n(12, 2)?).ok()?,
+    };
+    let sign: i64 = match s.get(14) {
+        Some(b'+') => 1,
+        Some(b'-') => -1,
+        _ => return Some(t),
+    };
+    let offset = i64::from(n(15, 2)?) * 3600 + i64::from(n(18, 2).unwrap_or(0)) * 60;
+    let local = DateTime::new(t.year, t.month, t.day, t.hour, t.minute, t.second).ok()?;
+    let secs = i64::try_from(local.unix_duration().as_secs()).ok()? - sign * offset;
+    let d = DateTime::from_unix_duration(Duration::from_secs(u64::try_from(secs).ok()?)).ok()?;
+    Some(SignTime {
+        year: d.year(),
+        month: d.month(),
+        day: d.day(),
+        hour: d.hour(),
+        minute: d.minutes(),
+        second: d.seconds(),
     })
 }
 
@@ -312,6 +359,79 @@ fn info(
         status,
         signer,
         time: time.or(raw.m),
+        reason: raw.reason.clone(),
+        cert: None,
+    }
+}
+
+/// 署名者の証明書。`check` と同じ決め方（`leaf_of`）。
+fn leaf_cert(raw: &Raw) -> Option<Certificate> {
+    let signed = signed_data(&raw.contents)?;
+    leaf_of(&signed, &certificates(&signed)).cloned()
+}
+
+fn signed_data(contents: &[u8]) -> Option<SignedData> {
+    ContentInfo::from_der(der_prefix(contents)?)
+        .and_then(|ci| ci.content.decode_as::<SignedData>())
+        .ok()
+}
+
+fn certificates(signed: &SignedData) -> Vec<&Certificate> {
+    signed
+        .certificates
+        .as_ref()
+        .map(|s| {
+            s.0.iter()
+                .filter_map(|c| match c {
+                    CertificateChoices::Certificate(c) => Some(c),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn leaf_of<'a>(signed: &SignedData, certs: &[&'a Certificate]) -> Option<&'a Certificate> {
+    let [si] = signed.signer_infos.0.as_slice() else {
+        return None;
+    };
+    match &si.sid {
+        SignerIdentifier::IssuerAndSerialNumber(s) => certs.iter().copied().find(|c| {
+            c.tbs_certificate().issuer() == &s.issuer
+                // mutants: untested — 署名者の証明書は自作の署名では鎖の先頭で、先頭より前に発行者か番号だけ同じ証明書を置いた署名を作れない
+                && c.tbs_certificate().serial_number() == &s.serial_number
+        }),
+        _ => None,
+    }
+}
+
+fn describe(c: &Certificate) -> SignerCert {
+    let t = c.tbs_certificate();
+    let day = |t: Time| {
+        let d = t.to_date_time();
+        CertDay {
+            year: d.year(),
+            month: d.month(),
+            day: d.day(),
+        }
+    };
+    let hex = |b: &[u8], sep: &str| {
+        b.iter()
+            .map(|x| format!("{x:02X}"))
+            .collect::<Vec<_>>()
+            .join(sep)
+    };
+    SignerCert {
+        subject: name_of(t.subject()),
+        issuer: name_of(t.issuer()),
+        self_issued: t.subject() == t.issuer(),
+        serial: hex(t.serial_number().as_bytes(), ""),
+        not_before: day(t.validity().not_before),
+        not_after: day(t.validity().not_after),
+        fingerprint: c
+            .to_der()
+            .map(|d| hex(&Sha256::digest(d), ":"))
+            .unwrap_or_default(),
     }
 }
 
@@ -343,40 +463,18 @@ fn check(
     let (true, Some(end)) = (hole_ok, end) else {
         return unverifiable(None, None);
     };
-    let Some(der) = der_prefix(&raw.contents) else {
+    let Some(signed) = signed_data(&raw.contents) else {
         return unverifiable(None, None);
     };
-    let Ok(signed) = ContentInfo::from_der(der).and_then(|ci| ci.content.decode_as::<SignedData>())
-    else {
-        return unverifiable(None, None);
-    };
-    let certs: Vec<&Certificate> = signed
-        .certificates
-        .as_ref()
-        .map(|s| {
-            s.0.iter()
-                .filter_map(|c| match c {
-                    CertificateChoices::Certificate(c) => Some(c),
-                    _ => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let certs = certificates(&signed);
     if certs.len() > limits.max_signer_certs {
         return unverifiable(None, None);
     }
     let [si] = signed.signer_infos.0.as_slice() else {
         return unverifiable(None, None);
     };
-    let leaf = match &si.sid {
-        SignerIdentifier::IssuerAndSerialNumber(s) => certs.iter().find(|c| {
-            c.tbs_certificate().issuer() == &s.issuer
-                // mutants: untested — 署名者の証明書は自作の署名では鎖の先頭で、先頭より前に発行者か番号だけ同じ証明書を置いた署名を作れない
-                && c.tbs_certificate().serial_number() == &s.serial_number
-        }),
-        _ => None,
-    };
-    let signer = leaf.map(|c| subject_name(c));
+    let leaf = leaf_of(&signed, &certs);
+    let signer = leaf.map(|c| name_of(c.tbs_certificate().subject()));
     let time = si
         .signed_attrs
         .as_ref()
@@ -480,12 +578,11 @@ fn verify_sig(spki: &SubjectPublicKeyInfoOwned, msg: &[u8], sig: &[u8]) -> Optio
     }
 }
 
-fn subject_name(c: &Certificate) -> String {
-    let subject = c.tbs_certificate().subject();
-    match subject.common_name() {
+fn name_of(n: &x509_cert::name::Name) -> String {
+    match n.common_name() {
         Ok(Some(DirectoryString::Utf8String(cn))) => cn,
         Ok(Some(DirectoryString::PrintableString(cn))) => cn.as_str().to_owned(),
-        _ => subject.to_string(),
+        _ => n.to_string(),
     }
 }
 
@@ -546,5 +643,18 @@ mod tests {
         assert!(!hole_matches(b"30ab0", &c), "奇数桁");
         assert!(!hole_matches(b"30abzz", &c), "16進でない");
         assert!(hole_matches(b"", &[]));
+    }
+}
+
+#[cfg(test)]
+mod date_tests {
+    use super::*;
+
+    #[test]
+    fn pdf_date_offset_becomes_utc() {
+        let h = |s: &str| pdf_date(s.as_bytes()).map(|t| (t.day, t.hour));
+        assert_eq!(h("D:20260102030405+09'00'"), Some((1, 18)));
+        assert_eq!(h("D:20260102030405-02'30'"), Some((2, 5)));
+        assert_eq!(h("D:20260102030405Z"), Some((2, 3)));
     }
 }

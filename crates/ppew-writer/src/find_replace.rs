@@ -5,6 +5,7 @@
 use ppew_ui::line_input::LineInput;
 use ppew_wml::edit::{EditError, Editor, Pos};
 pub use ppew_wml::find_replace::{FindOptions, Match};
+use ppew_wml::model::{Block, Document};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct FindBar {
@@ -105,6 +106,62 @@ impl FindBar {
         self.opts.italic = self.opts.italic.is_none().then_some(true);
     }
 
+    pub fn toggle_underline(&mut self) {
+        self.opts.underline = self.opts.underline.is_none().then_some(true);
+    }
+
+    /// 段落スタイルの条件を、指定なし → 本文で使っているスタイル（定義の順）→ 指定なし と切り替える。
+    pub fn cycle_style(&mut self, doc: &Document) {
+        let used: Vec<String> = doc
+            .body
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) => Some(doc.resolve_style(p.style_id.as_deref())?.id),
+                _ => None,
+            })
+            .collect();
+        let mut ids = doc
+            .styles
+            .iter()
+            .filter(|s| s.is_paragraph && used.contains(&s.id))
+            .map(|s| &s.id);
+        if let Some(now) = &self.opts.style {
+            ids.find(|i| *i == now);
+        }
+        self.opts.style = ids.next().cloned();
+    }
+
+    /// 帯に出す条件のボタン（名前, 入っているか）。番号は `toggle` に渡す。
+    pub fn toggles(&self, doc: &Document) -> [(String, bool); 6] {
+        let o = &self.opts;
+        let style = o.style.as_ref().and_then(|id| {
+            let choices = crate::styles_ui::choices(doc);
+            choices.into_iter().find(|c| &c.0 == id).map(|c| c.1)
+        });
+        [
+            ("大/小を区別".into(), o.case_sensitive),
+            ("単語のみ".into(), o.whole_word),
+            ("太字のみ".into(), o.bold.is_some()),
+            ("斜体のみ".into(), o.italic.is_some()),
+            ("下線のみ".into(), o.underline.is_some()),
+            (
+                format!("スタイル: {}", style.as_deref().unwrap_or("指定なし")),
+                o.style.is_some(),
+            ),
+        ]
+    }
+
+    pub fn toggle(&mut self, i: usize, doc: &Document) {
+        match i {
+            0 => self.toggle_case(),
+            1 => self.toggle_word(),
+            2 => self.toggle_bold(),
+            3 => self.toggle_italic(),
+            4 => self.toggle_underline(),
+            _ => self.cycle_style(doc),
+        }
+    }
+
     /// 選んでいる該当を置き換える。置換した文字は探し直さず、その後ろの該当へ移る。置換した数（0 か 1）。
     pub fn replace_current(&mut self, ed: &mut Editor) -> Result<usize, EditError> {
         let Some(m) = self.current() else {
@@ -153,7 +210,7 @@ impl FindBar {
 #[allow(clippy::module_inception)]
 mod find_replace {
     use super::*;
-    use ppew_wml::model::{Block, Document, Paragraph, Run};
+    use ppew_wml::model::{Paragraph, Run, Style};
 
     fn ed(texts: &[&str]) -> Editor {
         let mut d = Document::new_blank();
@@ -302,6 +359,45 @@ mod find_replace {
         f.toggle_italic();
         f.refresh(&e, at(0));
         assert_eq!(f.hits.len(), 2);
+    }
+
+    #[test]
+    fn style_and_underline_conditions_limit_replace() {
+        let mut e = ed(&["ab", "ab"]);
+        let mut d = e.document().clone();
+        d.styles = vec![Style {
+            id: "H1".into(),
+            name: "見出し 1".into(),
+            is_paragraph: true,
+            bold: Some(true),
+            ..Default::default()
+        }];
+        if let Block::Paragraph(p) = &mut d.body[1] {
+            p.style_id = Some("H1".into());
+        }
+        e = Editor::new(d);
+        let start = Pos {
+            block: 0,
+            offset: 0,
+        };
+        let mut f = bar("ab", "x");
+        f.cycle_style(e.document());
+        assert_eq!(f.opts.style.as_deref(), Some("H1"));
+        assert!(f.toggles(e.document())[5].0.contains('1'));
+        f.refresh(&e, start);
+        assert_eq!(f.hits.len(), 1);
+        assert_eq!(f.replace_all(&mut e).unwrap(), 1);
+        assert_eq!((text(&e, 0), text(&e, 1)), ("ab".into(), "x".into()));
+        f.cycle_style(e.document());
+        assert_eq!(f.opts.style, None);
+        // 段落スタイルの太字も「太字のみ」に当たる。下線は無いので 0 件。
+        f.find = LineInput::new("x");
+        f.toggle_bold();
+        f.refresh(&e, start);
+        assert_eq!(f.hits.len(), 1);
+        f.toggle_underline();
+        f.refresh(&e, start);
+        assert_eq!(f.hits.len(), 0);
     }
 
     #[test]

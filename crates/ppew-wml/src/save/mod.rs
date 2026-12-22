@@ -112,6 +112,9 @@ pub fn save_edited(pkg: &Package, ed: &crate::edit::Editor) -> Result<Vec<u8>, S
             defs::styles_xml(x, ed.original_styles(), &doc.styles)
         })?;
     }
+    if doc.mirror_margins != ed.original_mirror_margins() {
+        cx.defs_part("settings", |x| defs::mirror_xml(x, doc.mirror_margins))?;
+    }
     if &doc.numbering != ed.original_numbering() {
         cx.defs_part("numbering", |x| {
             defs::numbering_xml(x, ed.original_numbering(), &doc.numbering)

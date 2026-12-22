@@ -1,7 +1,7 @@
 //! 右パネルのページ設定・セクション・ヘッダーフッターの画面の決まり（WR-M3-7b、SPEC:101・119）。GPUI なし。
 //! 操作そのものは `ppew_wml` の `sections_edit`（`Editor`）を呼ぶだけ。
 //! shortcut: 本文の位置とセクションを結ぶ欄が文書モデルに無い（WR-M3-7a）ので、編集するセクションは
-//! 右パネルの番号で選ぶ。ヘッダーフッターへの挿入は既定の種類の末尾だけ（先頭別・奇偶別は未対応）。
+//! 右パネルの番号で選ぶ。ヘッダーフッターの文字の入力欄は既定の種類だけ（先頭別・奇偶別はページ番号の挿入だけ）。
 
 use ppew_ui::line_input::LineInput;
 use ppew_wml::edit::{EditError, Editor, Pos};
@@ -50,10 +50,12 @@ pub enum PageCmd {
     /// `BREAKS` の番号。
     Break(usize),
     ToggleTitlePage,
+    /// 見開きの余白（文書全体）。
+    ToggleMirror,
 }
 
 /// 右パネルとコマンド検索に並べる操作（名前・操作）。
-pub const ITEMS: [(&str, PageCmd); 17] = [
+pub const ITEMS: [(&str, PageCmd); 18] = [
     ("用紙 A4", PageCmd::Paper(0)),
     ("用紙 A3", PageCmd::Paper(1)),
     ("用紙 B5", PageCmd::Paper(2)),
@@ -74,6 +76,7 @@ pub const ITEMS: [(&str, PageCmd); 17] = [
         "先頭ページだけ別のヘッダーフッター",
         PageCmd::ToggleTitlePage,
     ),
+    ("余白を見開きで左右対称にする", PageCmd::ToggleMirror),
 ];
 
 /// ページ番号・総ページ数を入れる先。
@@ -82,10 +85,16 @@ pub enum FieldTarget {
     Body,
     Header,
     Footer,
+    /// 先頭ページ用。
+    FirstHeader,
+    FirstFooter,
+    /// 偶数ページ用（文書が奇偶別の設定のときだけ）。
+    EvenHeader,
+    EvenFooter,
 }
 
 /// コマンド検索と右パネルに並べる挿入（名前・先・種類）。
-pub const FIELD_ITEMS: [(&str, FieldTarget, PageField); 6] = [
+pub const FIELD_ITEMS: [(&str, FieldTarget, PageField); 10] = [
     ("ページ番号を挿入", FieldTarget::Body, PageField::Page),
     ("総ページ数を挿入", FieldTarget::Body, PageField::NumPages),
     (
@@ -108,6 +117,26 @@ pub const FIELD_ITEMS: [(&str, FieldTarget, PageField); 6] = [
         FieldTarget::Footer,
         PageField::NumPages,
     ),
+    (
+        "先頭ページのヘッダーにページ番号を挿入",
+        FieldTarget::FirstHeader,
+        PageField::Page,
+    ),
+    (
+        "先頭ページのフッターにページ番号を挿入",
+        FieldTarget::FirstFooter,
+        PageField::Page,
+    ),
+    (
+        "偶数ページのヘッダーにページ番号を挿入",
+        FieldTarget::EvenHeader,
+        PageField::Page,
+    ),
+    (
+        "偶数ページのフッターにページ番号を挿入",
+        FieldTarget::EvenFooter,
+        PageField::Page,
+    ),
 ];
 
 /// 本文なら `caret` の位置へ、ヘッダー・フッターなら `section` の最初の段落の末尾へ入れる。
@@ -118,25 +147,28 @@ pub fn insert_field(
     target: FieldTarget,
     field: PageField,
 ) -> Result<(), EditError> {
-    let header = match target {
+    use HeaderFooterScope::{Default, Even, First};
+    let (header, scope) = match target {
         FieldTarget::Body => return ed.insert_field(caret, field),
-        FieldTarget::Header => true,
-        FieldTarget::Footer => false,
+        FieldTarget::Header => (true, Default),
+        FieldTarget::Footer => (false, Default),
+        FieldTarget::FirstHeader => (true, First),
+        FieldTarget::FirstFooter => (false, First),
+        FieldTarget::EvenHeader => (true, Even),
+        FieldTarget::EvenFooter => (false, Even),
     };
-    let end = hf_blocks(ed.document(), section, header)
+    // 奇偶別でない文書の偶数ページ用は、入れても出ないので断る（切り替えは未対応）。
+    if scope == Even && !ed.document().even_odd_headers {
+        return Err(EditError::NoEvenOdd);
+    }
+    let end = hf_blocks(ed.document(), section, header, &scope)
         .iter()
         .find_map(|b| match b {
             Block::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.chars().count()).sum()),
             _ => None,
         })
         .unwrap_or(0);
-    ed.insert_header_footer_field(
-        section,
-        hf_kind(header),
-        HeaderFooterScope::Default,
-        end,
-        field,
-    )
+    ed.insert_header_footer_field(section, hf_kind(header), scope, end, field)
 }
 
 /// 画面に出すいまの設定。
@@ -148,6 +180,7 @@ pub struct PageInfo {
     pub columns: u32,
     pub break_kind: Option<usize>,
     pub title_pg: bool,
+    pub mirror: bool,
 }
 
 /// `section` の設定（番号が範囲外なら `None`）。
@@ -164,6 +197,7 @@ pub fn info(doc: &Document, section: usize) -> Option<PageInfo> {
         columns: s.columns.max(1),
         break_kind: BREAKS.iter().position(|b| b.1 == s.break_kind),
         title_pg: s.title_pg,
+        mirror: doc.mirror_margins,
     })
 }
 
@@ -176,6 +210,7 @@ pub fn is_on(i: &PageInfo, c: PageCmd) -> bool {
         PageCmd::Columns(n) => i.columns == n,
         PageCmd::Break(n) => i.break_kind == Some(n),
         PageCmd::ToggleTitlePage => i.title_pg,
+        PageCmd::ToggleMirror => i.mirror,
     }
 }
 
@@ -191,6 +226,9 @@ pub fn section_at(doc: &Document, block: usize) -> usize {
 }
 
 pub fn apply(ed: &mut Editor, section: usize, cmd: PageCmd) -> Result<(), EditError> {
+    if cmd == PageCmd::ToggleMirror {
+        return ed.set_mirror_margins(!ed.document().mirror_margins);
+    }
     let s = ed
         .document()
         .sections
@@ -222,6 +260,7 @@ pub fn apply(ed: &mut Editor, section: usize, cmd: PageCmd) -> Result<(), EditEr
             ed.set_section_break(section, k)
         }
         PageCmd::ToggleTitlePage => ed.set_title_page(section, !s.title_pg),
+        PageCmd::ToggleMirror => Ok(()), // 上で済み
     }
 }
 
@@ -240,12 +279,18 @@ pub enum PromptKind {
     NoteText(i32, bool),
     /// 変更履歴の作成者名（文書は変えない。決定は画面側で受ける）。
     Author,
+    /// いまの段落から作る新しいスタイルの名前。
+    NewStyle,
+    /// 数値の欄（決定は画面側で受ける、`value_ui`）。
+    Value(crate::value_ui::Field),
 }
 
 /// 1行の欄で文字を入れて決める編集（ヘッダー・フッター・脚注・コメント）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prompt {
     pub kind: PromptKind,
+    /// 開いたときの文字（数値の欄は、変えていなければ何もしない）。
+    pub initial: String,
     pub input: LineInput,
 }
 
@@ -257,13 +302,18 @@ fn hf_kind(h: bool) -> HeaderFooterKind {
     }
 }
 
-/// 既定のヘッダー（フッター）の中身（無ければ空）。
-fn hf_blocks(doc: &Document, section: usize, header: bool) -> &[Block] {
+/// ヘッダー（フッター）の中身（無ければ空）。
+fn hf_blocks<'a>(
+    doc: &'a Document,
+    section: usize,
+    header: bool,
+    scope: &HeaderFooterScope,
+) -> &'a [Block] {
     let kind = hf_kind(header);
     let part = doc.sections.get(section).and_then(|s| {
         s.header_footer_refs
             .iter()
-            .find(|r| r.kind == kind && r.scope == HeaderFooterScope::Default)?
+            .find(|r| r.kind == kind && r.scope == *scope)?
             .part
             .as_ref()
     });
@@ -275,7 +325,7 @@ fn hf_blocks(doc: &Document, section: usize, header: bool) -> &[Block] {
 
 /// いまのヘッダー（フッター）の文字（無ければ空）。
 pub fn hf_text(doc: &Document, section: usize, header: bool) -> String {
-    hf_blocks(doc, section, header)
+    hf_blocks(doc, section, header, &HeaderFooterScope::Default)
         .iter()
         .filter_map(|b| match b {
             Block::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.as_str()).collect()),
@@ -296,7 +346,9 @@ impl Prompt {
             PromptKind::NewComment(..)
             | PromptKind::Reply(_)
             | PromptKind::Note(..)
-            | PromptKind::Author => String::new(),
+            | PromptKind::Author
+            | PromptKind::NewStyle
+            | PromptKind::Value(_) => String::new(),
             PromptKind::NoteText(id, endnote) => crate::footnotes_ui::items(doc)
                 .into_iter()
                 .find(|i| i.id == id && i.endnote == endnote)
@@ -304,9 +356,18 @@ impl Prompt {
             PromptKind::Header(s) => hf_text(doc, s, true),
             PromptKind::Footer(s) => hf_text(doc, s, false),
         };
-        let mut input = LineInput::new(text);
+        Self::with(kind, text)
+    }
+
+    /// `text` を入れた欄。
+    pub fn with(kind: PromptKind, text: String) -> Self {
+        let mut input = LineInput::new(text.clone());
         input.end();
-        Self { kind, input }
+        Self {
+            kind,
+            initial: text,
+            input,
+        }
     }
 
     pub fn label(&self) -> &'static str {
@@ -320,6 +381,8 @@ impl Prompt {
             PromptKind::NoteText(_, false) => "脚注の文字",
             PromptKind::NoteText(_, true) => "文末脚注の文字",
             PromptKind::Author => "変更履歴の作成者名",
+            PromptKind::NewStyle => "新しいスタイルの名前",
+            PromptKind::Value(f) => crate::value_ui::label(f),
         }
     }
 
@@ -335,6 +398,12 @@ impl Prompt {
             if same {
                 return;
             }
+        }
+        // スタイルは選んでいる段落（セルの中も）が相手なので、選択への操作にする。
+        if self.kind == PromptKind::NewStyle {
+            let name = one_line(&self.input.committed());
+            t.edit_selection(|e, at, _| e.create_style(at, &name).map(|_| ()));
+            return;
         }
         t.edit_document(|e| self.commit(e, author));
     }
@@ -370,7 +439,7 @@ impl Prompt {
                 let now = crate::comments_ui::now();
                 crate::comments_ui::reply(ed, id, author, &text, &now).map(|_| ())
             }
-            PromptKind::Author => Ok(()),
+            PromptKind::Author | PromptKind::NewStyle | PromptKind::Value(_) => Ok(()),
             PromptKind::NoteText(id, endnote) => {
                 crate::footnotes_ui::set_text(ed, id, endnote, &text)
             }
@@ -454,6 +523,8 @@ mod sections_ui {
         apply(&mut e, 0, PageCmd::ToggleTitlePage).unwrap();
         assert!(info(e.document(), 0).unwrap().title_pg);
         assert!(apply(&mut e, 5, PageCmd::ToggleTitlePage).is_err());
+        apply(&mut e, 0, PageCmd::ToggleMirror).unwrap();
+        assert!(info(e.document(), 0).unwrap().mirror);
         assert!(apply(&mut e, 0, PageCmd::Paper(9)).is_err());
         let i = info(e.document(), 0).unwrap();
         assert!(is_on(&i, PageCmd::Columns(2)) && !is_on(&i, PageCmd::Columns(1)));
@@ -491,7 +562,8 @@ mod sections_ui {
             block: 0,
             offset: 0,
         };
-        for (_, target, field) in FIELD_ITEMS {
+        // 偶数ページ用は奇偶別の文書だけ（下で確かめる）。
+        for (_, target, field) in FIELD_ITEMS.into_iter().take(6) {
             insert_field(&mut e, 0, start, target, field).unwrap();
         }
         let d = e.document();
@@ -506,7 +578,7 @@ mod sections_ui {
         Prompt::open(e.document(), PromptKind::Footer(0))
             .commit(&mut e, "A")
             .unwrap();
-        let fields = hf_blocks(e.document(), 0, false)
+        let fields = hf_blocks(e.document(), 0, false, &HeaderFooterScope::Default)
             .iter()
             .filter_map(|b| match b {
                 Block::Paragraph(p) => Some(p),
@@ -517,5 +589,25 @@ mod sections_ui {
             .count();
         assert_eq!(fields, 2);
         assert!(insert_field(&mut e, 9, start, FieldTarget::Header, PageField::Page).is_err());
+
+        // 先頭ページ用は「先頭ページだけ別」も同じ1歩で入る。
+        insert_field(&mut e, 0, start, FieldTarget::FirstFooter, PageField::Page).unwrap();
+        assert!(e.document().sections[0].title_pg);
+        let first = hf_blocks(e.document(), 0, false, &HeaderFooterScope::First);
+        assert_eq!(first.len(), 1);
+        assert!(e.undo());
+        assert!(!e.document().sections[0].title_pg);
+
+        let even =
+            |e: &mut Editor| insert_field(e, 0, start, FieldTarget::EvenHeader, PageField::Page);
+        assert_eq!(even(&mut e), Err(EditError::NoEvenOdd));
+        let mut doc = e.document().clone();
+        doc.even_odd_headers = true;
+        let mut e = Editor::new(doc);
+        even(&mut e).unwrap();
+        assert_eq!(
+            hf_blocks(e.document(), 0, true, &HeaderFooterScope::Even).len(),
+            1
+        );
     }
 }

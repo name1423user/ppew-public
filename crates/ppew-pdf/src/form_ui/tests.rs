@@ -14,6 +14,7 @@ fn field(name: &str, kind: FieldKind, page: usize, rect: [f32; 4]) -> FieldInfo 
         required: false,
         max_len: None,
         multiline: false,
+        font_size: 0.0,
         calculated: false,
         validated: false,
         formatted: false,
@@ -291,11 +292,95 @@ fn form_ui_undo_after_save_writes_the_old_value() {
     s.set_text(0, EDIT, "x").unwrap();
     flush(&mut s, &mut m, &mut h);
     let written = s.values.clone();
-    s.rebase_saved(&written);
+    s.rebase_saved(&written, &Default::default());
     s.sync_from(&m.fields);
     assert!(s.pending().is_empty());
     h.undo(&mut m).unwrap();
     s.sync_from(&m.fields);
     // 保存した "x" から元の空に戻る記入は、書き直さないと消えない。
     assert_eq!(s.pending(), vec![("t".into(), String::new())]);
+}
+
+#[test]
+fn form_ui_clear_undoes_and_redoes_in_one_step() {
+    use crate::annotate_ui::AnnotState;
+    let mut ro = field("ro", FieldKind::Text, 0, [0.0; 4]);
+    ro.read_only = true;
+    ro.value = "固定".into();
+    let mut text = field("t", FieldKind::Text, 0, [0.0; 4]);
+    text.value = "元".into();
+    let mut s = state(vec![ro, text, field("c", FieldKind::Check, 0, [0.0; 4])]);
+    let mut a = AnnotState::default();
+    a.model.fields = s.model_fields();
+    let flush = |s: &mut FormState, a: &mut AnnotState| {
+        a.set_fields(EDIT, std::mem::take(&mut s.queued));
+        s.sync_from(&a.model.fields);
+    };
+    s.toggle_check(2, EDIT).unwrap();
+    flush(&mut s, &mut a);
+    assert_eq!(s.progress(), (2, 2));
+    assert_eq!(s.clear(Mode::Reader), Err(Reject::Reader));
+    s.clear(EDIT).unwrap();
+    flush(&mut s, &mut a);
+    assert_eq!(s.progress(), (0, 2));
+    assert_eq!(s.value(0), "固定");
+    assert_eq!(s.clear(EDIT), Err(Reject::NothingToClear));
+    let step = |s: &mut FormState, a: &mut AnnotState, redo: bool| {
+        if redo {
+            a.redo(EDIT);
+        } else {
+            a.undo(EDIT);
+        }
+        s.sync_from(&a.model.fields);
+    };
+    step(&mut s, &mut a, false);
+    assert_eq!((s.value(1), s.value(2)), ("元", "Yes"));
+    step(&mut s, &mut a, true);
+    assert_eq!((s.value(1), s.value(2)), ("", "Off"));
+    step(&mut s, &mut a, false);
+    // 消去の前の手（チェック）は別の1手。
+    step(&mut s, &mut a, false);
+    assert_eq!((s.value(1), s.value(2)), ("元", ""));
+}
+
+#[test]
+fn form_ui_font_size_is_pending_until_saved() {
+    let mut f = field("t", FieldKind::Text, 0, [0.0, 0.0, 100.0, 20.0]);
+    f.value = "a".into();
+    let mut s = state(vec![f, field("c", FieldKind::Check, 0, [0.0; 4])]);
+    assert_eq!(s.text_size(0), Some(12.0));
+    assert_eq!(s.text_size(1), None);
+    assert_eq!(s.nudge_size(1, EDIT, 1.0), Err(Reject::WrongKind));
+    assert_eq!(s.nudge_size(0, Mode::Reader, 1.0), Err(Reject::Reader));
+    s.nudge_size(0, EDIT, 2.0).unwrap();
+    assert!(s.is_dirty());
+    assert_eq!(s.pending(), vec![("t".into(), "a".into())]);
+    let written = s.sizes.clone();
+    s.rebase_saved(&Default::default(), &written);
+    assert!(!s.is_dirty());
+    assert_eq!(s.text_size(0), Some(14.0));
+    s.nudge_size(0, EDIT, 1000.0).unwrap();
+    assert_eq!(s.text_size(0), Some(MAX_SIZE));
+}
+
+#[test]
+fn form_ui_clear_takes_more_fields_than_the_history_holds() {
+    use crate::annotate_ui::AnnotState;
+    let fields = (0..ppew_pdfcore::edit::MAX_HISTORY + 1)
+        .map(|i| {
+            let mut f = field(&format!("f{i}"), FieldKind::Text, 0, [0.0; 4]);
+            f.value = "x".into();
+            f
+        })
+        .collect();
+    let mut s = state(fields);
+    let mut a = AnnotState::default();
+    a.model.fields = s.model_fields();
+    s.clear(EDIT).unwrap();
+    a.set_fields(EDIT, std::mem::take(&mut s.queued));
+    s.sync_from(&a.model.fields);
+    assert_eq!(s.progress().0, 0);
+    a.undo(EDIT);
+    s.sync_from(&a.model.fields);
+    assert_eq!(s.progress().0, ppew_pdfcore::edit::MAX_HISTORY + 1);
 }

@@ -106,6 +106,8 @@ pub struct SectionLayout {
     /// ヘッダー・フッターの用紙の端からの距離（pt）。
     pub header_distance: f32,
     pub footer_distance: f32,
+    /// 見開きの余白の偶数ページの用紙（左右を入れ替えたもの）。
+    even_geo: Option<PageGeometry>,
     /// 前の節と同じページに続ける（連続の区切りで、用紙と段組みが同じ）。
     continues: bool,
     page_start: Option<u32>,
@@ -115,9 +117,11 @@ pub struct SectionLayout {
 impl BodyLayout {
     /// このページの用紙・余白・段組み。
     pub fn page_geo(&self, laid: &LaidPage) -> &PageGeometry {
-        self.sections
-            .get(laid.section)
-            .map_or(&self.geo, |s| &s.geo)
+        self.sections.get(laid.section).map_or(&self.geo, |s| {
+            let even = s.even_geo.as_ref();
+            even.filter(|_| laid.page_no.is_multiple_of(2))
+                .unwrap_or(&s.geo)
+        })
     }
 }
 
@@ -550,6 +554,11 @@ fn layout_sections(
             continues,
             page_start: section.and_then(|s| s.page_start),
             page_fmt: section.and_then(|s| s.page_fmt.clone()),
+            even_geo: doc.mirror_margins.then(|| {
+                let mut g = geo.clone();
+                g.margins.swap(1, 3);
+                g
+            }),
             geo,
         });
     }
@@ -707,7 +716,8 @@ fn figures<'a>(doc: &'a Document, p: &'a Paragraph) -> impl Iterator<Item = Figu
     loaded.chain(new)
 }
 
-/// ランに使うフォントを決めた写し: ランの指定 → 段落スタイル → 文書の既定。指定が無ければ写さない。
+/// ランに使うフォントと太字・斜体を決めた写し: ランの指定 → 段落スタイル → 文書の既定。変わらなければ写さない。
+/// shortcut: ランの太字・斜体は「無し」と「指定なし」を区別できないので、スタイルの太字はランで打ち消せない。
 fn faced<'a>(doc: &Document, st: Option<&Style>, runs: Cow<'a, [Run]>) -> Cow<'a, [Run]> {
     let base = st.map_or_else(
         || doc.default_face.clone(),
@@ -734,12 +744,19 @@ fn faced<'a>(doc: &Document, st: Option<&Style>, runs: Cow<'a, [Run]>) -> Cow<'a
             east_asia: theme(f.east_asia),
         }
     };
-    if runs.iter().all(|r| of(r) == r.face) {
+    let bold = st.and_then(|s| s.bold) == Some(true);
+    let italic = st.and_then(|s| s.italic) == Some(true);
+    if runs
+        .iter()
+        .all(|r| of(r) == r.face && (r.bold || !bold) && (r.italic || !italic))
+    {
         return runs;
     }
     let mut runs = runs.into_owned();
     for r in &mut runs {
         r.face = of(r);
+        r.bold |= bold;
+        r.italic |= italic;
     }
     Cow::Owned(runs)
 }
@@ -1418,7 +1435,7 @@ fn header_footer_items(body: &BodyLayout, laid: &LaidPage, out: &mut Vec<Display
     } else {
         HeaderFooterScope::Default
     };
-    let g = &section.geo;
+    let g = body.page_geo(laid);
     for kind in [HeaderFooterKind::Header, HeaderFooterKind::Footer] {
         let Some(hf) = section
             .header_footers

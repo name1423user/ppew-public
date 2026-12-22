@@ -43,6 +43,7 @@ mod screen;
 
 mod animation;
 mod close;
+pub(crate) use close::set_app_menus;
 mod comments;
 mod find;
 #[cfg(test)]

@@ -25,6 +25,23 @@ fn ocr_ui_converts_bottom_left_to_top_left() {
 }
 
 #[test]
+fn ocr_ui_range_and_progress() {
+    assert_eq!(Range::Current.pages(2, 5), 2..3);
+    assert_eq!(Range::All.pages(2, 5), 0..5);
+    assert!(Range::Current.pages(0, 0).is_empty());
+    let p = Progress {
+        done: 1,
+        total: 4,
+        page: 1,
+    };
+    assert_eq!(p.percent(), 25);
+    assert_eq!(p.label(true), "2ページを読み取っています（2 / 4）");
+    assert_eq!(Progress::default().percent(), 0);
+    assert_eq!(Progress::default().label(false), PREPARING_TEXT);
+    assert_eq!(Progress::default().label(true), "読み込み中…");
+}
+
+#[test]
 fn ocr_ui_messages() {
     assert_eq!(
         fatal(&Error::NoJapanese).as_deref(),
@@ -45,9 +62,10 @@ fn ocr_ui_adds_a_layer_once() {
     let size = (595.0, 842.0);
     assert_eq!(add_page(&blank, 0, vec![line("  ")], size), Page::Skipped);
     assert_eq!(add_page(&blank, 9, vec![line("word")], size), Page::Failed);
-    let Page::Added(bytes) = add_page(&blank, 0, vec![line("invoice")], size) else {
+    let Page::Added(bytes, added) = add_page(&blank, 0, vec![line("invoice")], size) else {
         panic!("足せない");
     };
+    assert_eq!(added.len(), 1);
     assert!(bytes.starts_with(&blank));
     // 層がもうあるページには重ねない（認識を呼ぶ前に飛ばす）。
     assert!(layered_pages(&blank).unwrap().is_empty());
@@ -55,7 +73,10 @@ fn ocr_ui_adds_a_layer_once() {
     assert!(layered.contains(&0));
     let bytes = Arc::new(bytes);
     let doc = page_view::document(Arc::clone(&bytes)).unwrap();
-    assert_eq!(process(&doc, &bytes, 0, &layered), Ok(Page::Skipped));
+    assert_eq!(
+        process(&doc, &bytes, 0, &layered, Languages::default()),
+        Ok(Page::Skipped)
+    );
     // 文字の選択にも見えない層の文字が使える。
     let lines = (doc.text_lines)(0).unwrap();
     assert!(lines.iter().any(|l| l.text.contains("invoice")));
@@ -68,6 +89,6 @@ fn ocr_ui_recognizes_the_rendered_bmp() {
     let data = Arc::new(text_pdf("BT /F1 48 Tf 50 700 Td (Hello World) Tj ET"));
     let doc = page_view::document(data).unwrap();
     let image = (doc.render)(0, ocr_scale(doc.sizes[0])).unwrap();
-    let lines = ppew_ocr::recognize(&page_view::to_bmp(&image)).unwrap();
+    let lines = ppew_ocr::recognize(&page_view::to_bmp(&image), Languages::English).unwrap();
     assert!(lines.iter().any(|l| l.text.contains("Hello")));
 }

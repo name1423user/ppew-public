@@ -7,9 +7,9 @@
 
 mod edit;
 pub use edit::{
-    EditOutcome, EditResult, FONT_CHOICES, FontChoice, TextStyle, block_text, delete_range,
-    edit_block, edit_block_checked, edit_block_reporting, edit_block_with_font, font_choices,
-    replace_range, replace_text,
+    Align, EditOutcome, EditResult, FONT_CHOICES, FontChoice, TextStyle, block_style, block_text,
+    delete_range, edit_block, edit_block_checked, edit_block_reporting, edit_block_with_font,
+    font_choices, replace_range, replace_text,
 };
 
 use hayro::hayro_syntax::Pdf;
@@ -18,10 +18,11 @@ use hayro_interpret::font::{Glyph, GlyphRun};
 use hayro_interpret::hayro_cmap::{BfString, WritingMode};
 use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
-    InterpreterCache, InterpreterSettings, SoftMask, TransformExt, interpret_page,
+    InterpreterCache, SoftMask, TransformExt, interpret_page,
 };
 
 use crate::load::{Limit, Limits, OpenError, guard};
+use crate::render::interpreter_settings;
 
 /// 1行単位の編集になるときに見せる文言（SPEC:149）。
 pub const SINGLE_LINE_NOTICE: &str = "この部分は1行ずつの編集になります";
@@ -45,6 +46,8 @@ pub struct TextLine {
     pub x1: f64,
     pub baseline: f64,
     pub font_size: f64,
+    /// `text` の1文字ごとの左端と右端。分からない行（回転・縦書きなど）は空。
+    pub cells: Vec<(f64, f64)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -165,6 +168,7 @@ impl<'a> Device<'a> for Collector {
                 x1,
                 baseline: gs[0].y,
                 font_size: gs[0].size,
+                cells: Vec::new(),
             });
         }
     }
@@ -207,7 +211,7 @@ fn blocks_of(
             target,
             &cache,
             page.xref(),
-            InterpreterSettings::default(),
+            interpreter_settings(),
         );
         let mut c = Collector {
             max_chars: limits.max_text_chars,
@@ -307,6 +311,7 @@ fn sort_blocks(blocks: &mut [TextBlock]) {
 
 fn line_of(f: &[G]) -> TextLine {
     let mut text = String::new();
+    let mut cells = Vec::new();
     let mut prev: Option<&G> = None;
     for g in f {
         if let Some(p) = prev
@@ -315,12 +320,18 @@ fn line_of(f: &[G]) -> TextLine {
             && !g.text.starts_with(' ')
         {
             text.push(' ');
+            cells.push((p.end, g.x));
         }
         text.push_str(&g.text);
+        // 合字などは字の幅を文字数で分ける。
+        let n = g.text.chars().count();
+        let w = (g.end - g.x) / n as f64;
+        cells.extend((0..n).map(|i| (g.x + w * i as f64, g.x + w * (i + 1) as f64)));
         prev = Some(g);
     }
     TextLine {
         text,
+        cells,
         x0: f.iter().map(|g| g.x).fold(f64::INFINITY, f64::min),
         x1: f.iter().map(|g| g.end).fold(f64::NEG_INFINITY, f64::max),
         baseline: f.iter().map(|g| g.y).sum::<f64>() / f.len() as f64,
@@ -365,7 +376,31 @@ fn continues(g: &[TextLine], l: &TextLine) -> bool {
         None => (l.x0 - prev.x0).abs() <= 3.0 * size,
     };
     let edge = g.iter().map(|x| x.x1).fold(f64::NEG_INFINITY, f64::max);
-    left_ok && prev.x1 >= edge - 3.0 * size
+    (left_ok && prev.x1 >= edge - 3.0 * size) || aligned(g, l)
+}
+
+/// 中央・右揃えで折り返した段落の続きか。短い行の積み重ね（日付・氏名など）はまとめないよう、
+/// 前の行が長く（大きさの 10 倍以上）いちばん長い行に近いときだけ。
+fn aligned(g: &[TextLine], l: &TextLine) -> bool {
+    let Some(prev) = g.last() else { return false };
+    let size = prev.font_size;
+    let width = |x: &TextLine| x.x1 - x.x0;
+    let widest = g.iter().map(width).fold(0.0, f64::max);
+    if width(prev) < 10.0 * size
+        || width(prev) < widest - 3.0 * size
+        || (l.x0 - prev.x0).abs() <= 0.5 * size
+    {
+        return false;
+    }
+    if let [first, second, ..] = g {
+        let gap0 = second.baseline - first.baseline;
+        if (l.baseline - prev.baseline - gap0).abs() > 0.15 * gap0 {
+            return false;
+        }
+    }
+    let all =
+        |tol: f64, f: fn(&TextLine) -> f64| g.iter().all(|x| (f(x) - f(l)).abs() <= tol * size);
+    all(0.35, |x| (x.x0 + x.x1) / 2.0) || (l.x0 - prev.x0).abs() > 4.0 * size && all(0.4, |x| x.x1)
 }
 
 #[cfg(test)]
@@ -430,6 +465,7 @@ mod tests {
 
     fn line(x0: f64, x1: f64, baseline: f64, font_size: f64) -> TextLine {
         TextLine {
+            cells: Vec::new(),
             text: String::new(),
             x0,
             x1,

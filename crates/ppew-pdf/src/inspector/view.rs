@@ -1,22 +1,265 @@
 //! 右パネルの画面。選んだ物の設定だけを出す（決まりは親の純関数）。
 
-use gpui::{Context, div, prelude::*, px};
-use ppew_ui::{panel, theme};
+use gpui::{
+    Context, Div, ElementInputHandler, FontWeight, SharedString, Stateful, div, prelude::*, px,
+    relative,
+};
+use ppew_ui::shell::{spacer, stepper, text, zoom_button};
+use ppew_ui::{button, icon, side, theme};
 
 use super::{Action, EMPTY_HINT, Kind, READER_HINT, Row};
-use crate::{PdfApp, State, annotate_ui, ui_layout};
+use crate::annotate_ui::{self, Prop};
+use crate::screen::{self, APP, ToolTab, note, tool_icon};
+use crate::{Field, PdfApp, State, ui_layout, view_mode};
 
-fn rows<E: ParentElement>(mut p: E, rows: Vec<Row>) -> E {
+/// 一覧に出す件数の上限。
+const LIST_MAX: usize = 500;
+
+fn progress_section(done: usize, all: usize) -> Div {
+    let rest = if done < all {
+        format!("あと{}欄", all - done)
+    } else {
+        "すべて記入しました".into()
+    };
+    side::section("記入の進み")
+        .child(note(format!("{done} / {all}欄　{rest}")))
+        .child(
+            div()
+                .h(px(5.0))
+                .rounded(px(3.0))
+                .bg(theme::BACKGROUND)
+                .child(
+                    div()
+                        .h(px(5.0))
+                        .rounded(px(3.0))
+                        .w(relative(done as f32 / all.max(1) as f32))
+                        .bg(APP.accent),
+                ),
+        )
+}
+
+pub(crate) fn rows<E: ParentElement>(mut p: E, rows: Vec<Row>) -> E {
     for r in rows {
         p = match r {
-            Row::Item(k, v) => p.child(panel::hint(format!("{k}: {v}"))),
-            Row::Note(t) => p.child(panel::hint(t)),
+            Row::Item(k, v) => p.child(note(format!("{k}: {v}"))),
+            Row::Note(t) => p.child(note(t)),
         };
     }
     p
 }
 
 impl PdfApp {
+    /// 打ち込み中のメモ・数値を確定する。長すぎて入らなければ `false`。
+    pub(crate) fn prop_commit(&mut self) -> bool {
+        if self.annot.edit.is_none() {
+            return true;
+        }
+        if self.saving {
+            return false;
+        }
+        let mode = self.edit_mode();
+        let edits = self.annot.edits;
+        let r = self.annot.commit_prop(mode);
+        if self.annot.edit.is_none() && self.field == Field::AnnotProp {
+            self.field = Field::None;
+        }
+        match r {
+            Err(t) => self.annot.status = Some(t),
+            Ok(()) if self.annot.edits != edits => self.annot.status = None,
+            Ok(()) => {}
+        }
+        self.annot.edit.is_none()
+    }
+
+    /// 右パネルの入力欄の Enter・Esc。メモの Enter は改行、Esc は確定。数値の Esc は取りやめ。
+    pub(crate) fn prop_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let Some(e) = &mut self.annot.edit else {
+            return false;
+        };
+        if e.input.is_composing() {
+            return false;
+        }
+        match (key, e.prop) {
+            ("enter", Prop::Memo) => e.input.replace_multiline(None, "\n"),
+            ("escape", Prop::Width | Prop::Opacity) => {
+                self.annot.edit = None;
+                self.field = Field::None;
+            }
+            ("enter" | "escape", _) => {
+                self.prop_commit();
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    fn prop_start(&mut self, prop: Prop, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self
+            .annot
+            .edit
+            .as_ref()
+            .is_none_or(|e| e.prop != prop || self.field != Field::AnnotProp)
+        {
+            if !self.form_commit() {
+                return;
+            }
+            self.form.active = None;
+            let mode = self.edit_mode();
+            if !self.annot.edit_prop(mode, prop) {
+                return;
+            }
+            self.field = Field::AnnotProp;
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// 一覧の行を押した: その注釈を選んで、見える所まで動かす。
+    fn annot_go(&mut self, i: usize, cx: &mut Context<Self>) {
+        if !self.form_commit() {
+            return;
+        }
+        let Some(a) = self.annot.model.annotations.get(i).map(|e| &e.value) else {
+            return;
+        };
+        let (page, rect) = (a.page, a.rect);
+        self.form.active = None;
+        self.annot.tool = None;
+        self.annot.moving = None;
+        self.annot.selected = Some(i);
+        if let State::Ready(v) = &mut self.state {
+            v.goto_page(page);
+            let top = crate::page_geom(v, page).rect_to_display(rect)[1];
+            let layout: view_mode::Layout = v.layout();
+            if let Some(b) = layout.boxes.iter().find(|b| b.page == page) {
+                let scale = b.w / v.doc.sizes[page].0.max(1.0);
+                v.scroll_by(0.0, (top * scale - 200.0).max(0.0));
+            }
+        }
+        cx.notify();
+    }
+
+    /// 打ち込める欄の中身（カーソルと IME の受け口つき）。
+    fn prop_input(&self, prop: Prop, shown: &str, cx: &mut Context<Self>) -> Div {
+        let editing = self
+            .annot
+            .edit
+            .as_ref()
+            .filter(|e| e.prop == prop && self.field == Field::AnnotProp);
+        let Some(e) = editing else {
+            return div().child(SharedString::from(shown.to_string()));
+        };
+        let t = e.input.text();
+        let (before, after) = t.split_at(e.input.cursor().min(t.len()));
+        let (entity, focus, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
+        div()
+            .relative()
+            .when(e.input.is_composing(), |d| d.underline())
+            .when(e.input.all_selected(), |d| d.bg(APP.tint))
+            .child(SharedString::from(format!("{before}\u{2502}{after}")))
+            .child(
+                gpui::canvas(
+                    move |b, _, _| cell.set(Some(b)),
+                    move |bounds, (), window, cx| {
+                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+    }
+
+    fn memo_box(&self, a: &ppew_pdfcore::save::Annotation, cx: &mut Context<Self>) -> Div {
+        let label = if a.kind == ppew_pdfcore::save::AnnotationKind::FreeText {
+            "本文（Esc で確定）"
+        } else {
+            "メモ（Esc で確定）"
+        };
+        let editing = self
+            .annot
+            .edit
+            .as_ref()
+            .is_some_and(|e| e.prop == Prop::Memo);
+        let empty = a.contents.is_empty() && !editing;
+        let shown = if empty {
+            "メモを書く"
+        } else {
+            &a.contents
+        };
+        let field = button::button("ann-memo")
+            .w_full()
+            .min_h(px(64.))
+            .px(px(8.))
+            .py(px(6.))
+            .rounded(px(5.))
+            .border_color(theme::BORDER)
+            .bg(theme::BACKGROUND)
+            .cursor_text()
+            .text_size(px(12.))
+            .when(empty, |d| d.text_color(theme::TEXT_MUTED))
+            .on_click(cx.listener(|app, _, w, cx| app.prop_start(Prop::Memo, w, cx)))
+            .child(self.prop_input(Prop::Memo, shown, cx));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(text(label, 12., theme::TEXT_MUTED))
+            .child(field)
+    }
+
+    /// 「注釈 N件」の一覧。
+    fn annot_list(&self, cx: &mut Context<Self>) -> Div {
+        let ids = self.annot.listed();
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .pt(px(14.))
+            .pb(px(16.))
+            .px(px(8.))
+            .gap(px(2.))
+            .child(
+                text(format!("注釈 {}件", ids.len()), 12., theme::TEXT)
+                    .px(px(8.))
+                    .font_weight(FontWeight::BOLD),
+            );
+        let total = ids.len();
+        for i in ids.into_iter().take(LIST_MAX) {
+            let a = &self.annot.model.annotations[i].value;
+            let on = self.annot.selected == Some(i);
+            let row: Stateful<Div> = button::button(("ann-row", i))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(7.))
+                .py(px(6.))
+                .rounded(px(5.))
+                .when(on, |d| d.bg(theme::HOVER))
+                .hover(|d| d.bg(theme::HOVER))
+                .child(icon::icon(
+                    tool_icon(annotate_ui::kind_tool(a)),
+                    16.,
+                    annotate_ui::to_rgba(a.color),
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.))
+                        .child(SharedString::from(annotate_ui::title_of(a))),
+                )
+                .child(text(
+                    format!("{}ページ", a.page + 1),
+                    11.,
+                    theme::TEXT_MUTED,
+                ))
+                .on_click(cx.listener(move |app, _, _, cx| app.annot_go(i, cx)));
+            list = list.child(row);
+        }
+        list.children(ui_layout::more_note(total, LIST_MAX).map(note))
+    }
+
     /// いま選んでいる物の種類（注釈 > フォームの欄 > ページ）。
     fn inspector_kind(&self) -> Kind {
         let a = &self.annot;
@@ -37,28 +280,33 @@ impl PdfApp {
         }
     }
 
-    pub(crate) fn right_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut p = div()
-            .w(px(ui_layout::RIGHT_W))
-            .flex_none()
-            .p_2()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .bg(theme::PANEL)
-            .border_l_1()
-            .border_color(theme::BORDER)
-            .child(panel::heading("設定"));
+    pub(crate) fn right_panel(&self, cx: &mut Context<Self>) -> Div {
+        let panel = side::panel().min_h_0();
         if self.panels.reader {
-            return p.child(panel::hint(READER_HINT));
+            return panel.child(side::section("設定").child(note(READER_HINT)));
+        }
+        if self.ocr.open {
+            return panel.child(self.ocr_panel(cx));
+        }
+        if self.page_grid_shown() {
+            return panel.child(self.page_selection_panel(cx));
+        }
+        if self.text.on {
+            return panel.child(self.text_panel(cx));
         }
         let kind = self.inspector_kind();
         let a = &self.annot;
+        let title = match kind {
+            Kind::Annotation => "注釈",
+            Kind::Field => "フォームの欄",
+            _ => "ページ",
+        };
+        let mut body = side::section(title);
         match kind {
             Kind::Annotation => {
                 if let Some(e) = a.selected.and_then(|i| a.model.annotations.get(i)) {
                     let (w, o) = annotate_ui::style_of(&e.value);
-                    p = self.annotation_controls(p, w, o, cx);
+                    body = self.annotation_controls(body, w, o, cx);
                 }
             }
             Kind::Field => {
@@ -69,132 +317,165 @@ impl PdfApp {
                         .get(i)
                         .map(|f| (f, self.form.value(i)))
                 }) {
-                    p = rows(p, super::field_rows(f.0, f.1));
+                    body = rows(body, super::field_rows(f.0, f.1));
+                }
+                if let Some(size) = self.form.active.and_then(|i| self.form.text_size(i)) {
+                    body = body.child(side::row("大きさ", self.size_stepper(size, cx)));
                 }
             }
             Kind::Page => {
                 if let State::Ready(v) = &self.state
                     && let Some(&size) = v.doc.sizes.get(v.current)
                 {
-                    p = rows(p, super::page_rows(v.current, size, 0));
+                    body = rows(body, super::page_rows(v.current, size, 0));
                 } else {
-                    p = p.child(panel::hint(EMPTY_HINT));
+                    body = body.child(note(EMPTY_HINT));
                 }
             }
             Kind::Signature | Kind::TextBlock => {}
         }
-        let p = self.footer(p, kind, cx);
-        if self.signatures.is_empty() {
-            return p;
+        let mut top = div()
+            .id("panel-body")
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(body.flex_none());
+        if kind == Kind::Annotation || self.tool_tab == ToolTab::Annot {
+            top = top.child(self.annot_list(cx).flex_none());
         }
-        p.child(panel::heading("署名")).child(rows(
-            div()
-                .id("sig-check")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap_1(),
-            self.signatures.clone(),
-        ))
+        let (done, all) = self.form.progress();
+        if all > 0 && (kind == Kind::Field || self.tool_tab == screen::ToolTab::Form) {
+            top = top.child(progress_section(done, all).flex_none());
+        }
+        let panel = panel.child(top);
+        if self.signatures.is_empty() {
+            return panel;
+        }
+        panel.child(self.signature_section(cx))
     }
 
-    fn annotation_controls(
-        &self,
-        p: gpui::Div,
-        w: f32,
-        o: f32,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let mut colors = panel::row();
+    fn size_stepper(&self, size: f32, cx: &mut Context<Self>) -> Div {
+        let step = |id: &'static str, glyph, name, delta: f32| {
+            zoom_button(id, glyph, name, APP)
+                .on_click(cx.listener(move |app, _, _, cx| app.form_nudge_size(delta, cx)))
+        };
+        stepper(
+            format!("{size:.0} pt"),
+            step("form-size-", icon::MINUS, "文字を小さく", -1.0),
+            step("form-size+", icon::PLUS, "文字を大きく", 1.0),
+        )
+    }
+
+    fn annotation_controls(&self, p: Div, w: f32, o: f32, cx: &mut Context<Self>) -> Div {
+        let acts = super::actions(Kind::Annotation);
+        let chosen = self
+            .annot
+            .selected
+            .and_then(|i| self.annot.model.annotations.get(i));
+        let mut colors = screen::row();
         for (i, (name, c)) in annotate_ui::PALETTE.into_iter().enumerate() {
-            colors = colors.child(panel::button(("ann-color", i), name).on_click(cx.listener(
-                move |app, _, _, cx| {
+            let rgb = gpui::Rgba {
+                r: c[0],
+                g: c[1],
+                b: c[2],
+                a: 1.0,
+            };
+            let on = chosen.is_some_and(|e| e.value.color == c);
+            colors = colors.child(side::swatch(("ann-color", i), rgb, name, on, APP).on_click(
+                cx.listener(move |app, _, _, cx| {
                     app.annot_edit(cx, |a, m| {
                         a.set_color(m, c);
                     })
-                },
-            )));
+                }),
+            ));
         }
-        p.child(panel::hint("色"))
-            .child(colors)
-            .child(panel::hint(format!("太さ {w:.1}")))
-            .child(
-                panel::row()
-                    .child(panel::button("ann-w-", "細く").on_click(cx.listener(
-                        |app, _, _, cx| {
-                            app.annot_edit(cx, |a, m| {
-                                a.nudge_width(m, -annotate_ui::WIDTH_STEP);
-                            })
-                        },
-                    )))
-                    .child(panel::button("ann-w+", "太く").on_click(cx.listener(
-                        |app, _, _, cx| {
-                            app.annot_edit(cx, |a, m| {
-                                a.nudge_width(m, annotate_ui::WIDTH_STEP);
-                            })
-                        },
-                    ))),
-            )
-            .child(panel::hint(format!("透明度 {:.0}%", o * 100.0)))
-            .child(
-                panel::row()
-                    .child(panel::button("ann-o-", "薄く").on_click(cx.listener(
-                        |app, _, _, cx| {
-                            app.annot_edit(cx, |a, m| {
-                                a.nudge_opacity(m, -annotate_ui::OPACITY_STEP);
-                            })
-                        },
-                    )))
-                    .child(panel::button("ann-o+", "濃く").on_click(cx.listener(
-                        |app, _, _, cx| {
-                            app.annot_edit(cx, |a, m| {
-                                a.nudge_opacity(m, annotate_ui::OPACITY_STEP);
-                            })
-                        },
-                    ))),
-            )
-            .child(
-                panel::button("ann-del", "削除").on_click(cx.listener(|app, _, _, cx| {
-                    app.annot_edit(cx, |a, m| {
-                        a.delete_selected(m);
-                    })
-                })),
-            )
-    }
-
-    /// 戻す・やり直す・保存と、その結果（`super::actions` が出す種類だけ）。
-    fn footer(&self, p: gpui::Div, kind: Kind, cx: &mut Context<Self>) -> gpui::Div {
-        let acts = super::actions(kind);
-        let p = if !acts.contains(&Action::Undo) {
-            p
-        } else {
-            p.child(
-                panel::row()
-                    .child(panel::button("ann-undo", "戻す").on_click(cx.listener(
-                        |app, _, _, cx| {
-                            app.annot_edit(cx, |a, m| {
-                                a.undo(m);
-                            })
-                        },
-                    )))
-                    .child(panel::button("ann-redo", "やり直す").on_click(cx.listener(
-                        |app, _, _, cx| {
-                            app.annot_edit(cx, |a, m| {
-                                a.redo(m);
-                            })
-                        },
-                    )))
-                    .child(panel::button("ann-save", "保存").on_click(
-                        cx.listener(|app, _, window, cx| app.save_annotations(window, cx)),
-                    )),
-            )
+        let number = |id: &'static str, prop: Prop, value: String, unit, cx: &mut Context<Self>| {
+            let value = self.prop_input(prop, &value, cx);
+            side::number(id, "", value, unit, APP)
+                .on_click(cx.listener(move |app, _, w, cx| app.prop_start(prop, w, cx)))
         };
-        match (self.annot.status, self.changed()) {
-            (Some(t), _) => p.child(panel::hint(t)),
-            (None, true) => p.child(panel::hint("未保存の変更があります（⌘S で保存）")),
-            _ => p,
-        }
+        let width_num = number("ann-w-num", Prop::Width, format!("{w:.1}"), "pt", cx);
+        let opacity_num = number(
+            "ann-o-num",
+            Prop::Opacity,
+            format!("{:.0}", o * 100.0),
+            "%",
+            cx,
+        );
+        let width_step = |id: &'static str, glyph, name, delta: f32| {
+            zoom_button(id, glyph, name, APP).on_click(cx.listener(move |app, _, _, cx| {
+                app.annot_edit(cx, |a, m| {
+                    a.nudge_width(m, delta);
+                })
+            }))
+        };
+        let width = screen::row()
+            .flex_nowrap()
+            .w_full()
+            .child(width_step(
+                "ann-w-",
+                icon::MINUS,
+                "細く",
+                -annotate_ui::WIDTH_STEP,
+            ))
+            .child(width_num)
+            .child(width_step(
+                "ann-w+",
+                icon::PLUS,
+                "太く",
+                annotate_ui::WIDTH_STEP,
+            ));
+        let opacity_step = |id: &'static str, glyph, name, delta: f32| {
+            zoom_button(id, glyph, name, APP).on_click(cx.listener(move |app, _, _, cx| {
+                app.annot_edit(cx, |a, m| {
+                    a.nudge_opacity(m, delta);
+                })
+            }))
+        };
+        let opacity = screen::row()
+            .flex_nowrap()
+            .w_full()
+            .child(opacity_step(
+                "ann-o-",
+                icon::MINUS,
+                "薄く",
+                -annotate_ui::OPACITY_STEP,
+            ))
+            .child(opacity_num)
+            .child(opacity_step(
+                "ann-o+",
+                icon::PLUS,
+                "濃く",
+                annotate_ui::OPACITY_STEP,
+            ));
+        let Some(a) = chosen.map(|e| &e.value) else {
+            return p;
+        };
+        let by = [Some(a.author.clone()), annotate_ui::date_label(&a.modified)];
+        let by: Vec<String> = by.into_iter().flatten().filter(|s| !s.is_empty()).collect();
+        let head = screen::row()
+            .child(text(annotate_ui::kind_label(a), 14., theme::TEXT).font_weight(FontWeight::BOLD))
+            .child(spacer())
+            .child(text(by.join("　"), 12., theme::TEXT_MUTED));
+        let p = p.child(head);
+        p.when(acts.contains(&Action::Color), |p| {
+            p.child(side::row("色", colors))
+        })
+        .child(side::row("太さ", width))
+        .child(side::row("濃さ", opacity))
+        .child(self.memo_box(a, cx))
+        .child(
+            div().flex().child(
+                button::normal("ann-del", "削除", APP)
+                    .text_color(theme::ERROR)
+                    .font_weight(FontWeight::MEDIUM)
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.annot_edit(cx, |a, m| {
+                            a.delete_selected(m);
+                        })
+                    })),
+            ),
+        )
     }
 }

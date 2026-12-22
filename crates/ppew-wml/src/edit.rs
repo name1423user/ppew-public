@@ -36,6 +36,8 @@ pub enum EditError {
     TooLarge,
     NoSuchStyle,
     NoSuchNumbering,
+    StyleName,
+    NoEvenOdd,
 }
 
 impl std::fmt::Display for EditError {
@@ -48,6 +50,8 @@ impl std::fmt::Display for EditError {
             EditError::TooLarge => "大きすぎて貼り付けられません",
             EditError::NoSuchStyle => "そのスタイルがありません",
             EditError::NoSuchNumbering => "その番号の定義がありません",
+            EditError::StyleName => "スタイルの名前が空か長すぎるか、同じ名前があります",
+            EditError::NoEvenOdd => "この文書は奇数ページと偶数ページを分ける設定ではありません",
         })
     }
 }
@@ -128,10 +132,14 @@ pub(crate) enum Step {
     Cell(CellAt, Vec<Block>),
     /// 節とヘッダーフッターをまとめて置き換える（新しいヘッダーは節の参照も増えるので一緒に戻す）。
     Layout(Vec<Section>, Vec<HeaderFooter>),
+    /// 見開きの余白（`mirrorMargins`）。
+    Mirror(bool),
     /// コメントの一覧を置き換える。
     Comments(Vec<Comment>),
     /// 本文の差し替えと脚注の一覧の置き換えをまとめて1歩にする（脚注の追加・削除）。
     Note(usize, usize, Vec<Block>, Vec<Footnote>),
+    /// 本文の差し替えとスタイルの定義の置き換えをまとめて1歩にする。
+    Styled(usize, usize, Vec<Block>, Vec<Style>),
 }
 
 #[derive(Debug, Clone)]
@@ -141,6 +149,7 @@ pub struct Editor {
     original_styles: Vec<Style>,
     original_numbering: Numbering,
     original_sections: Vec<Section>,
+    original_mirror_margins: bool,
     original_headers_footers: Vec<HeaderFooter>,
     original_footnotes: Vec<Footnote>,
     original_comments: Vec<Comment>,
@@ -340,6 +349,7 @@ impl Editor {
             original_styles: doc.styles.clone(),
             original_numbering: doc.numbering.clone(),
             original_sections: doc.sections.clone(),
+            original_mirror_margins: doc.mirror_margins,
             original_headers_footers: doc.headers_footers.clone(),
             original_footnotes: doc.footnotes.clone(),
             original_comments: doc.comments.clone(),
@@ -389,13 +399,17 @@ impl Editor {
         &self.original_numbering
     }
 
-    /// スタイルの定義を置き換える（元に戻す履歴の対象外。保存で `styles.xml` に反映）。
+    /// スタイルの定義を丸ごと置き換える（元に戻す履歴の対象外。保存で `styles.xml` に反映）。
     pub fn set_styles(&mut self, styles: Vec<Style>) {
         self.doc.styles = styles;
     }
 
     pub fn original_sections(&self) -> &[Section] {
         &self.original_sections
+    }
+
+    pub fn original_mirror_margins(&self) -> bool {
+        self.original_mirror_margins
     }
 
     pub fn original_headers_footers(&self) -> &[HeaderFooter] {
@@ -766,6 +780,15 @@ impl Editor {
         let (at, remove, with, notes) = match step {
             Step::Body(a, r, w) => (a, r, w, None),
             Step::Note(a, r, w, n) => (a, r, w, Some(n)),
+            Step::Styled(at, remove, with, styles) => {
+                return Ok(match self.splice(Step::Body(at, remove, with))? {
+                    Step::Body(a, r, w) => {
+                        let old = std::mem::replace(&mut self.doc.styles, styles);
+                        Step::Styled(a, r, w, old)
+                    }
+                    other => other,
+                });
+            }
             Step::Cell(at, now) => {
                 let cell = match self.doc.body.get_mut(at.block) {
                     Some(Block::Table(t)) => t.rows.get_mut(at.row),
@@ -777,6 +800,12 @@ impl Editor {
             }
             Step::Comments(c) => {
                 return Ok(Step::Comments(std::mem::replace(&mut self.doc.comments, c)));
+            }
+            Step::Mirror(on) => {
+                return Ok(Step::Mirror(std::mem::replace(
+                    &mut self.doc.mirror_margins,
+                    on,
+                )));
             }
             Step::Layout(sec, hf) => {
                 return Ok(Step::Layout(
