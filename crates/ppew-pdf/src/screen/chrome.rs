@@ -292,14 +292,17 @@ impl PdfApp {
             ToolTab::Annot => self.annot_bar(bar, labelled, cx),
             ToolTab::Form => bar
                 .child(
-                    plain("form-prev", "前の欄").on_click(cx.listener(|app, _, _, cx| {
-                        let _ = app.form_tab(true, cx);
-                    })),
+                    plain("form-prev", "前の欄")
+                        .on_click(cx.listener(|app, _, w, cx| app.open_form(true, w, cx))),
                 )
                 .child(
-                    plain("tool-form", "次の欄")
-                        .on_click(cx.listener(|app, _, window, cx| app.open_form(window, cx))),
+                    plain("tool-form", "次の欄").on_click(
+                        cx.listener(|app, _, window, cx| app.open_form(false, window, cx)),
+                    ),
                 ),
+            ToolTab::Sign if !self.edit_mode().allows_edit() => {
+                bar.child(text("この PDF は編集できません", 12., theme::TEXT_MUTED))
+            }
             ToolTab::Sign => bar
                 .child(
                     plain("sign-cert-start", "電子署名…")

@@ -22,6 +22,8 @@ use crate::{Field, PdfApp, State, annotate_ui, form_ui, page_view, search_ui, ui
 const REOPEN_TEXT: &str = "ページを操作した結果を開けなかったので、保存しませんでした";
 const MENU_W: f32 = 220.0;
 const MENU_H: f32 = 260.0;
+const FIRST_TEXT: &str = "先頭のページです";
+const LAST_TEXT: &str = "最後のページです";
 
 #[derive(Default)]
 pub struct Ui {
@@ -156,6 +158,12 @@ impl PdfApp {
         Some(menu)
     }
 
+    /// 何も変えなかった理由を状態の帯に出す。
+    fn page_note(&mut self, text: &'static str, cx: &mut Context<Self>) {
+        self.annot.status = Some(text);
+        cx.notify();
+    }
+
     pub(crate) fn page_pick(
         &mut self,
         item: Item,
@@ -178,12 +186,12 @@ impl PdfApp {
                 degrees: -90,
             },
             Item::Delete => return self.page_confirm_run(Op::Delete(pages), window, cx),
-            Item::Earlier if page == 0 => return,
+            Item::Earlier if page == 0 => return self.page_note(FIRST_TEXT, cx),
             Item::Earlier => Op::Move {
                 from: page,
                 to: page - 1,
             },
-            Item::Later if page + 1 >= v.page_count() => return,
+            Item::Later if page + 1 >= v.page_count() => return self.page_note(LAST_TEXT, cx),
             Item::Later => Op::Move {
                 from: page,
                 to: page + 1,
