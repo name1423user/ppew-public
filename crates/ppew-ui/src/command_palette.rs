@@ -5,9 +5,11 @@
 
 use std::rc::Rc;
 
-use gpui::{Context, MouseButton, Window, div, prelude::*, px};
+use gpui::{Context, Deferred, MouseButton, Window, deferred, div, prelude::*, px};
 
-use crate::theme;
+use crate::icon::{self, icon};
+use crate::menu::float_shadow;
+use crate::theme::{self, AppColor};
 
 /// 一覧の1件。`command` はアプリ側のコマンド。`keywords` は名前に無い言い換え（空白区切り）。
 #[derive(Clone, Debug, PartialEq)]
@@ -110,15 +112,14 @@ pub fn is_palette_key(key: &str, secondary: bool, shift: bool) -> bool {
 }
 
 /// 候補を何件まで並べるか。
-const MAX_ROWS: usize = 12;
+const MAX_ROWS: usize = 10;
 
 /// 選んだ行が見えるように、並べ始める行。
 fn first_row(selected: usize) -> usize {
     selected.saturating_sub(MAX_ROWS - 1)
 }
 
-/// 画面の上に重ねるコマンド検索。外を押すと `on_close`、行を押すと `on_pick`。
-/// `why` は使えない理由（候補に薄く出す）。`input` は検索語の入力欄（アプリの1行の入力）。
+/// 古い呼び方。新しい画面は `window_view`。UI-2〜5 で消す。
 pub fn view<V: 'static, C: Copy + 'static>(
     palette: &Palette,
     entries: &[Entry<C>],
@@ -128,16 +129,66 @@ pub fn view<V: 'static, C: Copy + 'static>(
     on_close: impl Fn(&mut V, &mut Context<V>) + 'static,
     cx: &mut Context<V>,
 ) -> gpui::Div {
+    let neutral = AppColor {
+        accent: theme::TEXT,
+        tint: theme::HOVER,
+    };
+    overlay(
+        palette,
+        entries,
+        neutral,
+        |_| None,
+        why,
+        input,
+        on_pick,
+        move |v, _, cx| on_close(v, cx),
+        cx,
+    )
+}
+
+/// 画面の上に重ねるコマンド検索（`shell::root()` の子として足す）。外を押すと `on_close`、行を押すと `on_pick`。
+/// `glyph` は行のアイコン、`why` は使えない理由（ショートカットの代わりに出す）。
+/// `input` は検索語の入力欄（アプリの1行の入力）。↑↓・Enter・Esc は入力欄を持つアプリが受ける。
+#[allow(clippy::too_many_arguments)]
+pub fn window_view<V: 'static, C: Copy + 'static>(
+    palette: &Palette,
+    entries: &[Entry<C>],
+    app: AppColor,
+    glyph: impl Fn(C) -> Option<&'static str>,
+    why: impl Fn(C) -> Option<&'static str>,
+    input: impl IntoElement,
+    on_pick: impl Fn(&mut V, C, &mut Window, &mut Context<V>) + 'static,
+    on_close: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+    cx: &mut Context<V>,
+) -> Deferred {
+    deferred(overlay(
+        palette, entries, app, glyph, why, input, on_pick, on_close, cx,
+    ))
+    .with_priority(2)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn overlay<V: 'static, C: Copy + 'static>(
+    palette: &Palette,
+    entries: &[Entry<C>],
+    app: AppColor,
+    glyph: impl Fn(C) -> Option<&'static str>,
+    why: impl Fn(C) -> Option<&'static str>,
+    input: impl IntoElement,
+    on_pick: impl Fn(&mut V, C, &mut Window, &mut Context<V>) + 'static,
+    on_close: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+    cx: &mut Context<V>,
+) -> gpui::Div {
     let on_pick = Rc::new(on_pick);
-    let mut list = div().flex().flex_col().py_1();
+    let mut list = div().flex().flex_col().p(px(6.));
     if palette.results.is_empty() {
         list = list.child(
             div()
-                .px_3()
-                .py_2()
-                .text_sm()
+                .px(px(10.))
+                .py(px(11.))
+                .text_size(px(12.))
                 .text_color(theme::TEXT_MUTED)
-                .child("該当する機能がありません"),
+                .child("該当する機能がありません。別の言葉で探してください。"),
         );
     }
     let start = first_row(palette.selected);
@@ -155,24 +206,42 @@ pub fn view<V: 'static, C: Copy + 'static>(
         let cmd = e.command;
         let pick = on_pick.clone();
         let selected = row == palette.selected;
+        let mark = div()
+            .flex_none()
+            .size(px(16.))
+            .when_some(glyph(cmd), |d, g| {
+                d.child(icon(
+                    g,
+                    16.,
+                    if selected {
+                        app.accent
+                    } else {
+                        theme::TEXT_MUTED
+                    },
+                ))
+            });
         list = list.child(
             div()
                 .id(("palette-row", row))
                 .group("palette-row")
-                .px_3()
-                .py_1()
+                .h(px(40.))
+                .px(px(10.))
                 .flex()
+                .flex_none()
                 .items_center()
-                .gap_2()
-                .text_sm()
+                .gap(px(10.))
+                .rounded(px(6.))
                 .cursor_pointer()
-                .when(selected, |d| d.bg(theme::HOVER))
+                .when(selected, |d| d.bg(app.tint))
                 .hover(|s| s.bg(theme::HOVER))
                 .on_click(cx.listener(move |v, _, window, cx| pick(v, cmd, window, cx)))
+                .child(mark)
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
+                        .truncate()
+                        .text_size(px(13.))
                         .text_color(if why.is_some() {
                             theme::muted_on(selected)
                         } else {
@@ -184,43 +253,58 @@ pub fn view<V: 'static, C: Copy + 'static>(
                 .child(
                     div()
                         .flex_none()
-                        .text_xs()
+                        .text_size(px(11.))
                         .text_color(theme::muted_on(selected))
                         .group_hover("palette-row", |s| s.text_color(theme::TEXT))
                         .child(why.unwrap_or(e.shortcut)),
                 ),
         );
     }
-    let backdrop = div().absolute().top_0().left_0().size_full().on_mouse_down(
-        MouseButton::Left,
-        cx.listener(move |v, _, _, cx| on_close(v, cx)),
-    );
+    let backdrop = div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .occlude()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |v, _, window, cx| {
+                window.prevent_default();
+                on_close(v, window, cx);
+            }),
+        );
     backdrop.flex().justify_center().items_start().child(
         div()
             .id("palette")
-            .mt(px(56.))
-            .w(px(520.))
-            .max_h(px(440.))
+            .mt(px(96.))
+            .w(px(600.))
             .flex()
             .flex_col()
-            .rounded_md()
+            .rounded(px(12.))
             .border_1()
             .border_color(theme::BORDER)
             .bg(theme::PANEL)
-            .shadow_lg()
+            .shadow(float_shadow())
+            .font_family(theme::UI_FONT)
+            .text_color(theme::TEXT)
             .overflow_hidden()
             // 中を押しても閉じない
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
             .child(
                 div()
-                    .px_3()
-                    .h(px(36.))
+                    .px(px(16.))
+                    .h(px(48.))
                     .flex()
                     .items_center()
+                    .gap(px(10.))
                     .border_b_1()
                     .border_color(theme::BORDER)
-                    .text_sm()
-                    .child(input),
+                    .text_size(px(13.))
+                    .child(icon(icon::SEARCH, 16., theme::TEXT_MUTED))
+                    .child(div().flex_1().min_w_0().child(input)),
             )
             .child(list),
     )

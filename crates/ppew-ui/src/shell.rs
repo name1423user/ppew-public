@@ -24,6 +24,8 @@ pub fn titlebar_options(title: impl Into<SharedString>) -> TitlebarOptions {
 /// 画面全体の土台（縦に帯と中身を積む）。
 pub fn root() -> Div {
     div()
+        // 重ねる物（ダイアログ・⌘K の窓）の位置の基準。
+        .relative()
         .size_full()
         .flex()
         .flex_col()
@@ -184,6 +186,29 @@ pub fn icon_button(
         .px(px(6.))
         .child(icon(glyph, 16., color))
         .tooltip(tip(name))
+}
+
+/// 数を −／＋ で変える欄。`minus`・`plus` は `zoom_button` に `.on_click` を付けた物。
+/// `value` は単位まで含めた表示（例: 「11 pt」）。範囲の丸めは呼ぶ側。
+pub fn stepper(value: impl Into<SharedString>, minus: Stateful<Div>, plus: Stateful<Div>) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .mx(px(4.))
+        .h(px(30.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(theme::BORDER)
+        .bg(theme::BACKGROUND)
+        .child(minus)
+        .child(
+            text(value, 12., theme::TEXT)
+                .min_w(px(44.))
+                .flex()
+                .justify_center(),
+        )
+        .child(plus)
 }
 
 /// 検索の窓（⌘K）。狭い画面では呼ぶ側で `.w(..)` を縮める。

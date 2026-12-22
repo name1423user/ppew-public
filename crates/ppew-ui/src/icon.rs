@@ -95,6 +95,7 @@ pub const COPY: &str = line!("M5.5 5.5h8v8h-8zM3.5 10.5h-1v-8h8v1");
 pub const LOCK: &str = line!("M3.5 7h9v6.5h-9zM5.5 7V5a2.5 2.5 0 0 1 5 0v2");
 pub const SHIELD: &str = line!("M8 2l5 2v4c0 3-2.2 5-5 6c-2.8-1-5-3-5-6V4zM5.8 8l1.7 1.7L10.5 6.5");
 pub const WARNING: &str = line!("M8 2.5L14.5 13.5h-13zM8 6.5v3.5M8 11.8v.01");
+pub const ERROR: &str = line!("M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0zM6 6l4 4M10 6l-4 4");
 pub const INFO: &str = line!("M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0zM8 7.3V11M8 5v.01");
 pub const CLIP: &str =
     line!("M12.5 7.5L7.5 12.5a2.8 2.8 0 0 1-4-4l5.5-5.5a1.9 1.9 0 0 1 2.7 2.7L6.5 11");
