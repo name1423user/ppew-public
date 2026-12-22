@@ -8,6 +8,7 @@
 use ppew_sml::{BorderTarget, HAlign, LineStyle, PasteKind, VAlign};
 use ppew_ui::line_input::LineInput;
 
+use crate::chart_edit::{ChartField, NewKind};
 use crate::find_replace::FindOpt;
 use crate::format_panel::{
     BORDER_TARGETS, Field, Flag, FormatCmd, Inspect, LINE_STYLES, Mixed, NumKind, SWATCHES,
@@ -41,6 +42,10 @@ pub enum Command {
     Decimals(bool),
     /// 上（無ければ左）の数値の合計の式を入れ始める。
     AutoSum,
+    /// 選んだグラフの種類を変える・削除・凡例の出し入れ。
+    ChartKind(NewKind),
+    ChartDelete,
+    ChartLegend,
     /// 右パネルの入力欄に移る（書式コード・フォント・大きさ・幅・高さ）。
     Field(Field),
     /// 行・列の挿入・削除・非表示・再表示。
@@ -313,6 +318,44 @@ pub fn entries() -> Vec<Entry> {
             "しょうすう けた decimal",
         ),
         (AutoSum, "合計", "ごうけい オートサム sum"),
+    ] {
+        add(c, name.into(), kw, "");
+    }
+    for k in NewKind::ALL {
+        add(
+            ChartKind(k),
+            format!("グラフの種類を変更: {}", k.label()),
+            "ぐらふ chart type",
+            "",
+        );
+    }
+    for (c, name, kw) in [
+        (ChartDelete, "グラフを削除", "ぐらふ さくじょ delete chart"),
+        (
+            ChartLegend,
+            "グラフの凡例の表示を切り替え",
+            "ぐらふ はんれい legend",
+        ),
+        (
+            Command::Field(crate::format_panel::Field::Chart(ChartField::Title)),
+            "グラフのタイトル",
+            "ぐらふ 題名 chart title",
+        ),
+        (
+            Command::Field(crate::format_panel::Field::Chart(ChartField::XTitle)),
+            "グラフの横軸のタイトル",
+            "ぐらふ よこじく axis",
+        ),
+        (
+            Command::Field(crate::format_panel::Field::Chart(ChartField::YTitle)),
+            "グラフの縦軸のタイトル",
+            "ぐらふ たてじく axis",
+        ),
+        (
+            Command::Field(crate::format_panel::Field::Chart(ChartField::Data)),
+            "グラフのデータ範囲",
+            "ぐらふ はんい data range",
+        ),
     ] {
         add(c, name.into(), kw, "");
     }
@@ -642,6 +685,9 @@ pub struct Ctx {
     pub can_move_right: bool,
     /// 選んだセルがピボットテーブルの中。
     pub on_pivot: bool,
+    /// グラフを選んでいる。種類などを変えられるのは対応している種類だけ。
+    pub chart: bool,
+    pub chart_editable: bool,
     /// 閲覧モード（編集の操作は `reader_mode::allows_command` のものだけ）。
     pub reader: bool,
     /// 外での変更の帯で「読み直す」「このまま上書き」を出している。
@@ -677,6 +723,8 @@ impl Ctx {
             can_move_left: b.can_move_sheet(false),
             can_move_right: b.can_move_sheet(true),
             on_pivot: b.pivot_here().is_some(),
+            chart: b.chart_index().is_some(),
+            chart_editable: b.selected_spec().is_some(),
             reader: b.reader,
             can_reload: b
                 .file
@@ -689,6 +737,7 @@ impl Ctx {
 }
 
 pub const NOT_EDITABLE: &str = "この表は編集できません";
+pub const NO_CHART: &str = "グラフを選んでから使ってください";
 pub const WHILE_EDITING: &str = "セルの編集中は使えません";
 
 /// 使えるか。使えなければ理由（候補に薄く出し、選ばれたら通知に出す）。
@@ -793,6 +842,12 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
         Command::DeleteSheet if !ctx.can_delete_sheet => Err("最後のシートは削除できません"),
         Command::MoveSheet(false) if !ctx.can_move_left => Err("いちばん左のシートです"),
         Command::MoveSheet(true) if !ctx.can_move_right => Err("いちばん右のシートです"),
+        Command::ChartDelete if !ctx.chart => Err(NO_CHART),
+        Command::ChartKind(_) | Command::ChartLegend | Command::Field(Field::Chart(_))
+            if !ctx.chart_editable =>
+        {
+            Err(NO_CHART)
+        }
         Command::RefreshPivot if !ctx.on_pivot => Err(crate::pivot_ui::NOT_ON_PIVOT),
         Command::Undo if !ctx.can_undo => Err("元に戻す操作がありません"),
         Command::Redo if !ctx.can_redo => Err("やり直す操作がありません"),

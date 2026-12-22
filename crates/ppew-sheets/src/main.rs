@@ -1130,6 +1130,24 @@ impl SheetsApp {
                     cx,
                 )
             }
+            C::ChartKind(k) => self.book_op(
+                |b| {
+                    b.set_chart_kind(k);
+                },
+                cx,
+            ),
+            C::ChartLegend => self.book_op(
+                |b| {
+                    b.toggle_chart_legend();
+                },
+                cx,
+            ),
+            C::ChartDelete => self.book_op(
+                |b| {
+                    b.delete_chart();
+                },
+                cx,
+            ),
             C::RefreshPivot => self.book_op(
                 |b| {
                     b.refresh_pivot();
@@ -1198,7 +1216,7 @@ impl SheetsApp {
 
     /// 画面の上に重ねるコマンド検索（外を押すと閉じる。下の表には押し下げを渡さない）。
     // mutants: untested — GPUI の要素の組み立てとクリックの配線。候補・使えない理由は command_palette、並べ方と描画は ppew_ui::command_palette でテスト済み
-    fn palette_view(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    fn palette_view(&self, cx: &mut Context<Self>) -> Option<gpui::Deferred> {
         let Phase::Ready(b) = &self.phase else {
             return None;
         };
@@ -1227,25 +1245,24 @@ impl SheetsApp {
                 b.palette = None;
             }
         };
-        Some(
-            ppew_ui::command_palette::view(
-                &open.palette,
-                &open.entries,
-                |c| command_palette::available(c, &ctx).err(),
-                input,
-                move |v: &mut Self, c, window, cx| {
-                    close(v);
-                    v.run_command(c, window, cx);
-                    cx.notify();
-                },
-                move |v: &mut Self, cx| {
-                    close(v);
-                    cx.notify();
-                },
-                cx,
-            )
-            .occlude(),
-        )
+        Some(ppew_ui::command_palette::window_view(
+            &open.palette,
+            &open.entries,
+            theme::SHEETS,
+            |_| None,
+            |c| command_palette::available(c, &ctx).err(),
+            input,
+            move |v: &mut Self, c, window, cx| {
+                close(v);
+                v.run_command(c, window, cx);
+                cx.notify();
+            },
+            move |v: &mut Self, _, cx| {
+                close(v);
+                cx.notify();
+            },
+            cx,
+        ))
     }
 }
 

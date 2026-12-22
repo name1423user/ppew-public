@@ -131,3 +131,24 @@ fn start_screen_creates_a_new_book() {
     w.press("new");
     assert!(w.read(|v| matches!(v.phase, Phase::Ready(_))));
 }
+
+/// ⌘K の窓から機能を実行できる。
+#[test]
+fn a_command_runs_from_the_palette() {
+    let mut w = open();
+    w.keys("secondary-k");
+    assert!(book(&w, |b| b.palette.is_some()));
+    with_book(&mut w, |b| {
+        if let Some(p) = &mut b.palette {
+            p.input = ppew_ui::line_input::LineInput::new("太字");
+            p.refresh();
+        }
+    });
+    w.keys("enter");
+    assert!(book(&w, |b| b.palette.is_none()));
+    assert!(book(&w, |b| b.inspect().is_some_and(|i| {
+        i.pressed(&crate::format_panel::FormatCmd::Toggle(
+            crate::format_panel::Flag::Bold,
+        ))
+    })));
+}
