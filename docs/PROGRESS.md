@@ -2,6 +2,8 @@
 
 | 日時 | 版 | 合格/総数 | スコア | メモ |
 |---|---|---|---|---|
+| 2026-12-22 JST | 1.6.8 | `cargo clippy -p ppew-pdf -p ppew-pdfcore -p ppew-ocr --all-targets`・同3クレートの `cargo test`（Linux） | - | **UI-5b〜5h。** docs/UI-MISSING.md の PDF の32件を実装。**手動確認待ち: Mac の実機で全画面の見た目、サムネイルと整理の格子のドラッグ、注釈のメモと日本語入力、署名（手書き・画像）と証明書、OCR の認識と進み具合（Vision）、キーチェーンの保存と読み出し、検索の箱、太字・揃えの見た目、Acrobat で開いて署名と注釈を確かめる。** |
+| 2026-12-22 JST | 1.6.8 | `cargo clippy -p ppew-pdf --all-targets`・`cargo test -p ppew-pdf`（200本）（Linux） | - | **UI-5。** PDF の画面をモックアップの見た目に作り替えた（道具バー2段・左右の欄は始め閉じる・最近使ったファイル）。Linux の Xvfb で画面を撮って確認。**手動確認待ち: Mac の実機で全画面の見た目と文字、日本語入力（検索・付箋・文字を直す・パスワード）、題名の帯のドラッグとダブルクリック、フォームのある PDF、パスワードの画面、電子署名の場所選び、ページのドラッグと右クリック、結合、OCR の読み取り中。** |
 | 2026-12-22 JST | 1.6.8 | `cargo clippy --workspace --all-targets -- -D warnings`・`cargo test -p ppew-wml -p ppew-core -p ppew-writer`（Linux コンテナ） | - | **WR-M2-14〜16。** 節ごとの用紙と段組み、ページ番号・総ページ数・日付の計算、文書のフォント指定の反映（D-162・D-163）。**手動確認待ち: Mac の実機で游明朝・游ゴシック・等幅が出るか、書き出した PDF、節ごとに用紙の違う文書とページ番号を Word と見比べる、大きい文書の打鍵の重さ。** |
 | 2026-12-22 JST | 1.6.8 | `cargo test -p ppew-core -p ppew-ooxml`・`cargo test -p ppew-slides slide_size`・3つの crate の clippy（クラウドの Linux） | - | **UI-3c（スライドの大きさ、D-164）。** 右の欄「大きさ」と ⌘K から 16:9・4:3・16:10・A4 に変える。自作の見本13個で、変えて保存 → 開き直しが画面の資料と一致。python-pptx で読め、LibreOffice で中央に縮んで出る。**手動確認待ち: 実機で右の欄のメニューの見た目、保存した物を PowerPoint で開いて「サイズに合わせて調整」の結果と見比べる。** |
 | 2026-12-22 JST | 1.6.8 | `cargo test -p ppew-wml`・`cargo test -p ppew-writer`・両 crate の clippy（クラウドの Linux） | - | **UI-2k。** リンク・フィールド・変更履歴のある段落の改行・結合・削除と、承諾・却下をまとめた保存ができる。保存できない形になる操作はその場で取り消す。新しい箇条書き・番号の字下げを .docx に書く。**手動確認待ち: 本物の窓で日本語入力（IME の変換）をして保存し開き直す、保存した .docx を Word で開く（改行・結合したリンクやフィールド、箇条書きの字下げ）。Word が保存した見本での往復は見本待ち。** |

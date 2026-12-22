@@ -103,6 +103,7 @@ fn request<'a>(m: &'a Made, field: Option<&'a str>) -> SignRequest<'a> {
         location: None,
         contact: None,
         appearance_font: None,
+        ink: None,
     }
 }
 
@@ -401,6 +402,7 @@ fn signature_with_an_rsa_key() {
         location: None,
         contact: None,
         appearance_font: None,
+        ink: None,
     };
     let saved = sign_pdf(&original, req, &Limits::default()).unwrap();
     assert_eq!(&saved[..original.len()], original.as_slice());
@@ -637,6 +639,7 @@ fn verify_rsa_signature_and_limits() {
         location: None,
         contact: None,
         appearance_font: None,
+        ink: None,
     };
     let saved = sign_pdf(&fx::text_en(), req, &Limits::default()).unwrap();
     let l = Limits::default();
@@ -1672,4 +1675,31 @@ fn read_cert_summary_gives_subject_and_validity_and_rejects_bad_input() {
         read_cert_summary(&made.p12, &made.password, &small),
         Err(SignError::TooLarge(_))
     ));
+}
+
+#[test]
+fn signature_reason_ink_and_certificate_are_read_back() {
+    static FONT: &[u8] = include_bytes!("../../../assets/fonts/NotoSansJP-wght.ttf");
+    let made = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
+    let strokes = [vec![[0.0, 0.0], [100.0, 40.0]]];
+    let mut req = request(&made, None);
+    req.reason = Some("申請のため".into());
+    req.appearance_font = Some(FONT.to_vec());
+    req.ink = Some(&strokes);
+    let original = fx::text_en();
+    let saved = sign_pdf(&original, req, &Limits::default()).unwrap();
+    assert!(saved.starts_with(&original));
+    // 線は左 40%（幅200の80pt）の中。上の点が左上、下の点が右下に向かう。
+    assert!(
+        saved.windows(9).any(|w| w == b"q 1 w 1 J"),
+        "手書きの線を描く"
+    );
+    let v = verify_trusting(&saved, &made);
+    assert_eq!(statuses(&v), [SignatureStatus::Valid]);
+    assert_eq!(v[0].reason.as_deref(), Some("申請のため"));
+    let c = v[0].cert.as_ref().unwrap();
+    assert_eq!(c.subject, v[0].signer.clone().unwrap());
+    assert!(c.self_issued && c.issuer == c.subject);
+    assert_eq!(c.fingerprint.len(), 32 * 3 - 1);
+    assert!(!c.serial.is_empty() && c.not_before <= c.not_after);
 }

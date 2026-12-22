@@ -1,0 +1,397 @@
+//! 本物の窓の道（クリック・キー・焦点・メニュー）を流すテスト。土台は ppew-ui の testkit（D-160）。
+
+use std::path::PathBuf;
+
+use crate::annotate_ui::Tool;
+use crate::screen::ToolTab;
+use crate::testkit::Win;
+use crate::{PdfApp, State, settings};
+
+/// テストごとの空のフォルダ。
+fn desk(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ppew-pdf-win-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// 1ページの文書を開いた窓。覚えておくことは `dir` に置く。
+fn opened(name: &str) -> (Win<PdfApp>, PathBuf) {
+    let dir = desk(name);
+    let path = dir.join("a.pdf");
+    std::fs::write(&path, crate::page_view::tests::tiny_pdf()).unwrap();
+    let settings_dir = dir.clone();
+    let win = Win::open(1280., 800., move |_, cx| {
+        let mut app = PdfApp::new(Some(path.clone()), cx);
+        app.use_settings(settings_dir, Some(&path));
+        app
+    });
+    assert!(win.read(|v| matches!(v.state, State::Ready(_))));
+    (win, dir)
+}
+
+#[test]
+fn window_start_screen_lists_recent_files() {
+    let dir = desk("start");
+    let path = dir.join("old.pdf");
+    std::fs::write(&path, b"%PDF-1.4").unwrap();
+    settings::add_recent(&dir, &path);
+    let settings_dir = dir.clone();
+    let mut win = Win::open(1280., 800., move |_, cx| {
+        let mut app = PdfApp::new(None, cx);
+        app.use_settings(settings_dir, None);
+        app
+    });
+    for id in ["start-open", "start-merge", "recent-0"] {
+        assert!(win.shown(id), "{id}");
+    }
+    win.press("start-merge");
+    assert!(win.shown("merge-add"));
+    win.keys("escape");
+    assert!(!win.shown("merge-add"));
+}
+
+#[test]
+fn window_sides_start_closed_and_are_remembered() {
+    let (mut win, dir) = opened("sides");
+    assert!(!win.shown("left-tab-0") && win.read(|v| !v.panels.right));
+    win.press("toggle-left");
+    win.press("toggle-right");
+    assert!(win.shown("left-tab-0") && win.shown("page-row-0"));
+    assert_eq!(settings::panels(&dir), (true, true));
+    assert_eq!(settings::recent(&dir), vec![dir.join("a.pdf")]);
+}
+
+#[test]
+fn window_tool_tabs_and_reader_mode() {
+    let (mut win, _dir) = opened("tabs");
+    win.press(&format!("annot-tool-{}", Tool::Square as usize));
+    assert_eq!(win.read(|v| v.annot.tool), Some(Tool::Square));
+    win.press("tool-select");
+    assert_eq!(win.read(|v| v.annot.tool), None);
+    win.press(&format!("annot-tool-{}", Tool::Stamp as usize));
+    win.press("annot-stamp-1");
+    assert_eq!(win.read(|v| v.annot.stamp), 1);
+    win.press("tab-page");
+    assert_eq!(win.read(|v| v.tool_tab), ToolTab::Page);
+    assert!(win.shown("page-op-0") && win.shown("page-split") && win.shown("page-row-0"));
+    assert_eq!(win.read(|v| v.annot.tool), None);
+    win.press("tab-sign");
+    assert!(win.shown("sign-cert-start") && win.shown("sign-register"));
+    win.press("tab-text");
+    assert!(win.read(|v| v.text.on));
+    win.press("tab-ocr");
+    assert!(win.read(|v| !v.text.on && v.ocr.open));
+    win.press("mode-read");
+    assert!(!win.shown("tab-annot") && win.shown("toggle-left") && win.shown("mode-0"));
+    win.press("mode-edit");
+    assert!(win.shown("tab-annot"));
+}
+
+#[test]
+fn window_file_menu_palette_and_search_by_keys() {
+    let (mut win, _dir) = opened("menu");
+    win.press("tb-file");
+    assert!(win.shown("fl-0") && win.shown("fr-0") && win.shown("fl-1"));
+    win.keys("escape");
+    assert!(!win.shown("fl-0"));
+    win.press("search-hint");
+    assert!(win.read(|v| v.palette.is_some()));
+    win.keys("escape");
+    assert!(win.read(|v| v.palette.is_none()));
+    win.keys("secondary-f");
+    assert!(win.shown("search-field") && win.shown("search-next"));
+}
+
+#[test]
+fn window_buttons_say_why_nothing_happened() {
+    let (mut win, _dir) = opened("why");
+    win.press("tab-form");
+    win.press("form-prev");
+    assert_eq!(
+        win.read(|v| v.annot.status),
+        Some("この PDF には記入できる欄がありません")
+    );
+    win.press("tab-page");
+    win.press("page-op-2");
+    assert_eq!(win.read(|v| v.annot.status), Some("先頭のページです"));
+    win.press("page-op-3");
+    assert_eq!(win.read(|v| v.annot.status), Some("最後のページです"));
+}
+
+#[test]
+fn window_page_grid_selects_and_rotates() {
+    let (mut win, dir) = opened("grid");
+    win.press("tab-page");
+    assert!(win.shown("page-card-0") && win.shown("page-row-0"));
+    win.press("page-card-0");
+    assert!(win.shown("sel-right") && win.shown("sel-delete"));
+    assert!(win.read(|v| v.pages.selected.contains(&0)));
+    win.press("sel-right");
+    assert_eq!(win.read(|v| v.error), None);
+    assert!(win.read(|v| v.pages.selected.contains(&0) && !v.saving));
+    assert_ne!(
+        std::fs::read(dir.join("a.pdf")).unwrap(),
+        crate::page_view::tests::tiny_pdf()
+    );
+    win.press("tab-annot");
+    assert!(!win.shown("page-card-0"));
+}
+
+#[test]
+fn window_merge_shows_the_page_total_and_saves_to_the_field() {
+    let (mut win, dir) = opened("merge");
+    let path = dir.join("a.pdf");
+    win.update(|v, w, cx| v.merge_open(w, cx));
+    win.update(|v, _, cx| {
+        if let Some(d) = &mut v.merge
+            && let crate::merge_dialog::Kind::Merge { files, .. } = &mut d.kind
+        {
+            files.push(path.clone());
+        }
+        cx.notify();
+    });
+    assert_eq!(
+        win.read(|v| v.merge.as_ref().and_then(|d| d.total_pages())),
+        Some(2)
+    );
+    win.press("merge-run");
+    assert!(win.read(|v| v.merge.is_none()), "保存して閉じる");
+    assert!(dir.join("結合.pdf").exists());
+}
+
+/// 記入欄が2つ（うち1つは記入済み）の1ページの PDF。
+fn form_pdf() -> Vec<u8> {
+    let field = |name: &str, value: &str, y: u32| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /V ({value}) /Rect [20 {y} 200 {}] /DA (/Helv 10 Tf 0 g) >>",
+            y + 20
+        )
+    };
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [4 0 R 5 0 R] >>".to_string(),
+        field("a", "old", 200),
+        field("b", "", 100),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+    }
+    let xref = out.len();
+    let n = objs.len() + 1;
+    out.extend(format!("xref\n0 {n}\n0000000000 65535 f \n").bytes());
+    for o in offs {
+        out.extend(format!("{o:010} 00000 n \n").bytes());
+    }
+    out.extend(format!("trailer\n<< /Size {n} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes());
+    out
+}
+
+#[test]
+fn window_form_tint_clear_and_size_survive_save() {
+    let dir = desk("form");
+    let path = dir.join("f.pdf");
+    std::fs::write(&path, form_pdf()).unwrap();
+    let (settings_dir, p) = (dir.clone(), path.clone());
+    let mut win = Win::open(1280., 800., move |_, cx| {
+        let mut app = PdfApp::new(Some(p.clone()), cx);
+        app.use_settings(settings_dir, Some(&p));
+        app
+    });
+    win.press("toggle-right");
+    win.press("tab-form");
+    win.press("form-tint");
+    assert!(win.read(|v| v.form.plain));
+    win.press("form-clear");
+    assert_eq!(win.read(|v| v.form.progress()), (0, 2));
+    win.keys("secondary-z");
+    assert_eq!(win.read(|v| v.form.progress()), (1, 2));
+    win.press("tool-form");
+    win.press("form-size+");
+    assert_eq!(win.read(|v| v.form.text_size(0)), Some(11.0));
+    win.keys("secondary-s");
+    let data = std::fs::read(&path).unwrap();
+    assert!(data.starts_with(&form_pdf()));
+    let f = ppew_pdfcore::form::read_form(&data, &Default::default()).unwrap();
+    assert_eq!(
+        (f.fields[0].font_size, f.fields[0].value.as_str()),
+        (11.0, "old")
+    );
+}
+
+#[test]
+fn window_floating_search_and_reader_bar() {
+    let (mut win, _dir) = opened("find");
+    win.keys("secondary-f");
+    assert!(win.shown("search-field") && win.shown("search-close"));
+    assert!(win.read(|v| !v.panels.left), "左の欄は開かない");
+    win.keys("escape");
+    assert!(!win.shown("search-field") && win.read(|v| !v.search.open));
+    win.press("mode-read");
+    assert!(win.shown("read-find") && win.shown("mode-2"));
+    win.press("read-find");
+    assert!(win.shown("search-field"));
+    win.press("search-close");
+    assert!(!win.shown("search-field"));
+    assert!(!win.shown("signed-badge"));
+}
+
+#[test]
+fn window_password_remember_is_off_until_chosen() {
+    let (mut win, _dir) = opened("remember");
+    win.update(|v, _, cx| {
+        cx.notify();
+        v.state = State::Locked {
+            data: std::sync::Arc::new(Vec::new()),
+            dialog: Box::default(),
+        };
+    });
+    let remember = |v: &PdfApp| match &v.state {
+        State::Locked { dialog, .. } => dialog.remember(),
+        _ => false,
+    };
+    assert!(!win.read(remember));
+    win.press("pw-remember");
+    assert!(win.read(remember));
+}
+
+#[test]
+fn window_annotation_memo_numbers_colors_and_list_survive_save() {
+    let (mut win, dir) = opened("annot-panel");
+    win.press("toggle-right");
+    win.press(&format!("annot-tool-{}", Tool::Square as usize));
+    let area = win.read(|v| v.canvas_bounds.get()).unwrap();
+    // ページは 40×20 pt で、表示の上端近くの中央にある。
+    let at =
+        |dx: f32, y: f32| gpui::point(area.center().x + gpui::px(dx), area.origin.y + gpui::px(y));
+    win.drag(at(-15., 17.), at(15., 27.));
+    win.press("tool-select");
+    assert!(win.shown("ann-row-0"));
+    win.press("ann-row-0");
+    assert_eq!(win.read(|v| v.annot.selected), Some(0));
+    // 紺（PALETTE の 5 番目から数えて 6 個目）。
+    win.press("ann-color-5");
+    win.press("ann-memo");
+    win.typ("ab");
+    win.keys("enter");
+    win.typ("c");
+    win.keys("escape");
+    win.press("ann-w-num");
+    win.keys("backspace backspace backspace");
+    win.typ("7");
+    win.keys("enter");
+    win.press("ann-o-num");
+    win.keys("backspace backspace backspace");
+    win.typ("40");
+    // 確定せずに保存しても入る。
+    win.keys("secondary-s");
+    win.settle();
+    let data = std::fs::read(dir.join("a.pdf")).unwrap();
+    let limits = ppew_pdfcore::load::Limits::default();
+    let saved = ppew_pdfcore::save::load_annotations(&data, &limits).unwrap();
+    let a = &saved[0].value;
+    assert_eq!(a.contents, "ab\nc");
+    assert_eq!(a.color, [0.122, 0.247, 0.561]);
+    let st = a.style.unwrap();
+    assert_eq!((st.width, st.opacity), (7.0, 0.4));
+    // 名前は PPEW_PDF_AUTHOR を指定したときだけ書く。
+    assert_eq!(
+        a.author,
+        std::env::var("PPEW_PDF_AUTHOR").unwrap_or_default()
+    );
+    assert!(crate::annotate_ui::date_label(&a.modified).is_some());
+}
+
+#[test]
+fn window_ocr_range_language_run_and_list() {
+    use crate::ocr_ui::Range;
+    use ppew_ocr::Languages;
+    use ppew_pdfcore::text_layer::OcrLine;
+
+    let dir = desk("ocr");
+    let path = dir.join("scan.pdf");
+    std::fs::write(&path, crate::text_edit_ui::tests::text_pdf("")).unwrap();
+    let (settings_dir, p) = (dir.clone(), path.clone());
+    let mut win = Win::open(1280., 800., move |_, cx| {
+        let mut app = PdfApp::new(Some(p.clone()), cx);
+        app.use_settings(settings_dir, Some(&p));
+        app
+    });
+    win.press("tab-ocr");
+    assert!(win.read(|v| v.panels.right));
+    win.press("ocr-range-1");
+    win.press("ocr-lang-1");
+    assert!(win.read(|v| v.ocr.range == Range::All && v.ocr.languages == Languages::English));
+    // Linux は認識できないので案内、Mac は白紙なので飛ばした案内。どちらも書き換えない。
+    let before = std::fs::read(&path).unwrap();
+    win.press("ocr-start");
+    assert!(win.read(|v| v.ocr.job.is_none() && !v.saving && v.ocr.notice.is_some()));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    win.update(|v, _, cx| {
+        let State::Ready(view) = &v.state else {
+            return;
+        };
+        v.ocr.found_for = std::sync::Arc::downgrade(&view.doc.bytes);
+        let line = OcrLine {
+            text: "word".into(),
+            x0: 10.0,
+            y0: 10.0,
+            x1: 50.0,
+            y1: 20.0,
+        };
+        v.ocr.found = vec![(0, line)];
+        cx.notify();
+    });
+    win.press("ocr-line-0");
+    assert_eq!(win.read(|v| v.ocr.selected), Some(0));
+}
+
+#[test]
+fn window_text_panel_makes_a_paragraph_bold_and_centered() {
+    let dir = desk("textedit");
+    let path = dir.join("a.pdf");
+    let pdf = crate::text_edit_ui::tests::text_pdf(
+        "BT /F1 12 Tf 50 780 Td (the quick brown fox jumps) Tj 0 -16 Td (over the dog) Tj ET",
+    );
+    std::fs::write(&path, pdf).unwrap();
+    let (settings_dir, p) = (dir.clone(), path.clone());
+    let mut win = Win::open(1280., 800., move |_, cx| {
+        let mut app = PdfApp::new(Some(p.clone()), cx);
+        app.use_settings(settings_dir, Some(&p));
+        app
+    });
+    win.press("tab-text");
+    assert!(win.read(|v| v.panels.right && v.text.on));
+    // 1行目（上から 62pt）を押す。
+    let at = win.read(|v| {
+        let State::Ready(view) = &v.state else {
+            panic!("開けていない");
+        };
+        let cb = v.canvas_bounds.get().unwrap();
+        let layout = view.layout();
+        let b = &layout.boxes[0];
+        let off = ((v.view_px.0 - layout.width) / 2.0).max(0.0) - view.scroll.0;
+        let scale = b.w / view.doc.sizes[0].0;
+        cb.origin
+            + gpui::point(
+                gpui::px(off + b.x + 60.0 * scale),
+                gpui::px(b.y - view.scroll.1 + 58.0 * scale),
+            )
+    });
+    win.press_at(at);
+    assert!(win.shown("text-field") && win.shown("text-bold"));
+    win.press("text-bold");
+    win.press("text-center");
+    win.press("text-apply");
+    assert_eq!(win.read(|v| v.error), None);
+    assert!(win.read(|v| v.text.edit.is_none()), "適用できた");
+    let (_, block, found) = crate::text_edit_ui::open_block(&path, 0, [100.0, 58.0])
+        .unwrap()
+        .expect("段落が残っている");
+    assert_eq!(block.lines.len(), 2);
+    assert_eq!(found, (true, ppew_pdfcore::text_edit::Align::Center));
+}

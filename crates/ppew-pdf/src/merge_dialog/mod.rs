@@ -1,6 +1,7 @@
 //! 結合・分割の設定のダイアログ（PD-M4-3d、AC-015）の決まりとファイルの読み書き（GPUI の結線は `view`）。
 //! 組み直しは ppew-pdfcore の `merge_split`。元のファイルは変えず、新しいファイルだけを作る。
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -22,6 +23,9 @@ pub const MERGED_TEXT: &str = "結合した PDF を保存しました";
 pub const SPLIT_TEXT: &str = "分割した PDF を保存しました";
 const FEW_TEXT: &str = "結合する PDF を2つ以上追加してください";
 const RANGE_TEXT: &str = "ページの範囲は「1-3,5」のように入力してください";
+const NAME_TEXT: &str = "保存先のファイル名を入力してください";
+/// 保存先の欄の初めの名前。
+const DEFAULT_NAME: &str = "結合.pdf";
 const COUNT_TEXT: &str = "ページ数は1以上の数字で入力してください";
 const OUTSIDE_TEXT: &str = "ページの範囲が、文書のページ数を超えています";
 const PASSWORD_TEXT: &str = "パスワード付きの PDF は、結合・分割できません";
@@ -62,8 +66,12 @@ pub enum Kind {
 
 pub struct Dialog {
     pub kind: Kind,
-    /// 範囲かページ数。
+    /// 分割は範囲かページ数、結合は保存先のファイル名。
     pub input: LineInput,
+    /// 結合の保存先のフォルダ（選んでいなければ1つ目のファイルと同じ）。
+    pub dir: Option<PathBuf>,
+    /// 結合するファイルのページ数（`None` は読めなかった）。
+    pub counts: HashMap<PathBuf, Option<usize>>,
     /// 実行中（操作を受け付けない）。
     pub busy: bool,
     pub error: Option<&'static str>,
@@ -93,16 +101,20 @@ impl Dialog {
         Self {
             kind,
             input: LineInput::default(),
+            dir: None,
+            counts: HashMap::new(),
             busy: false,
             error: None,
         }
     }
 
     pub fn merge(files: Vec<PathBuf>) -> Self {
-        Self::new(Kind::Merge {
+        let mut d = Self::new(Kind::Merge {
             files,
             options: MergeOptions::default(),
-        })
+        });
+        d.input.replace(None, DEFAULT_NAME);
+        d
     }
 
     pub fn split(source: PathBuf) -> Self {
@@ -115,7 +127,69 @@ impl Dialog {
 
     /// 文字の入力欄を使うか。
     pub fn has_input(&self) -> bool {
-        matches!(&self.kind, Kind::Split { by, .. } if *by != SplitBy::Bookmarks)
+        !matches!(
+            &self.kind,
+            Kind::Split {
+                by: SplitBy::Bookmarks,
+                ..
+            }
+        )
+    }
+
+    /// まだページ数を数えていないファイル。
+    pub fn uncounted(&self) -> Vec<PathBuf> {
+        match &self.kind {
+            Kind::Merge { files, .. } => files
+                .iter()
+                .filter(|f| !self.counts.contains_key(*f))
+                .cloned()
+                .collect(),
+            Kind::Split { .. } => Vec::new(),
+        }
+    }
+
+    /// 結合後のページ数。数え終わっていて、全部読めたときだけ。
+    pub fn total_pages(&self) -> Option<usize> {
+        let Kind::Merge { files, .. } = &self.kind else {
+            return None;
+        };
+        if files.is_empty() {
+            return None;
+        }
+        files
+            .iter()
+            .map(|f| self.counts.get(f).copied().flatten())
+            .sum()
+    }
+
+    /// 結合の保存先のフォルダ。
+    pub fn folder(&self) -> Option<PathBuf> {
+        let first = match &self.kind {
+            Kind::Merge { files, .. } => files.first(),
+            Kind::Split { .. } => None,
+        };
+        self.dir
+            .clone()
+            .or_else(|| first.and_then(|p| p.parent()).map(PathBuf::from))
+    }
+
+    /// 結合の保存先。拡張子が無ければ .pdf を付ける。
+    pub fn destination(&self) -> Result<PathBuf, &'static str> {
+        let name = self.input.text().trim();
+        if name.is_empty() {
+            return Err(NAME_TEXT);
+        }
+        let mut path = self.folder().ok_or(FEW_TEXT)?.join(name);
+        if !path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+        {
+            path.as_mut_os_string().push(".pdf");
+        }
+        if path.exists() {
+            return Err(MERGE_EXISTS_TEXT);
+        }
+        Ok(path)
     }
 
     pub fn job(&self) -> Result<Job, &'static str> {
@@ -202,6 +276,11 @@ fn text(e: PageError) -> &'static str {
         PageError::OutOfRange => OUTSIDE_TEXT,
         _ => BROKEN_TEXT,
     }
+}
+
+/// ページ数。開けないファイル（パスワード付きを含む）は `None`。
+pub fn page_count(path: &Path) -> Option<usize> {
+    open(path).ok().map(|d| d.page_count())
 }
 
 fn open(path: &Path) -> Result<PageDoc, &'static str> {

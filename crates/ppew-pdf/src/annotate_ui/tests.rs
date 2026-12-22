@@ -17,6 +17,7 @@ fn drag(tool: Tool, a: [f32; 2], b: [f32; 2]) -> Draft {
 
 fn line(x0: f64, x1: f64, base: f64) -> TextLine {
     TextLine {
+        cells: Vec::new(),
         text: "t".into(),
         x0,
         x1,
@@ -470,5 +471,22 @@ fn annotate_ui_stamp_uses_selected_kind() {
     st.stamp = 6;
     st.draft = drag_draft(&st, [10.0, 10.0], [60.0, 40.0]);
     assert!(st.commit(&geom()));
-    assert_eq!(st.model.annotations[0].value.contents, "Confidential");
+    let a = &st.model.annotations[0].value;
+    assert_eq!(
+        (a.stamp.as_str(), a.contents.as_str()),
+        ("Confidential", "")
+    );
+    assert_eq!(title_of(a), "CONFIDENTIAL");
+}
+
+#[test]
+fn annot_dates_are_japan_time() {
+    // 2023-11-14 22:13:20 UTC は日本の 15 日。
+    let d = pdf_date(1_700_000_000);
+    assert_eq!(d, "D:20231115071320+09'00'");
+    assert_eq!(date_label(&d).as_deref(), Some("11月15日"));
+    assert_eq!(date_label("D:2023"), None);
+    assert_eq!(parse_number("１２．５ pt"), Some(12.5));
+    assert_eq!(parse_number("40％"), Some(40.0));
+    assert_eq!(parse_number("あ"), None);
 }

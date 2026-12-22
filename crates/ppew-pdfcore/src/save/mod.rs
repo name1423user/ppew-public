@@ -11,7 +11,7 @@ mod fill;
 mod image;
 mod modes;
 pub use existing::{MAX_LOADED_ANNOTATIONS, load_annotations, load_annotations_with_password};
-pub use fill::{save_form_values, save_form_values_with_password};
+pub use fill::{save_form_values, save_form_values_sized, save_form_values_with_password};
 pub use image::{append_image_stamp, append_image_stamp_with_password};
 pub use modes::{
     SaveMode, SaveRequest, Saved, has_signatures, has_signatures_with_password, save_document,
@@ -166,6 +166,12 @@ pub struct Annotation {
     /// 太さ・透明度・塗り・点線。`None` は太さ 1・不透明・塗りなし・実線（四角は外観なしの素の四角）。
     pub style: Option<ShapeStyle>,
     pub geometry: Geometry,
+    /// 作者（`/T`）。空なら書かない。
+    pub author: String,
+    /// 更新日時（`/M`。`D:YYYYMMDDHHmmSS+09'00'` の形）。空なら書かない。
+    pub modified: String,
+    /// スタンプの種類（`/Name`）。空なら `contents` から決める（`contents` はメモに使える）。
+    pub stamp: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,6 +268,12 @@ fn annot_dict(
         "F" => 4, // 印刷する
         "P" => page,
     };
+    if !a.author.is_empty() {
+        d.set("T", text(&a.author));
+    }
+    if !a.modified.is_empty() {
+        d.set("M", text(&a.modified));
+    }
     let mut ap = None;
     match a.kind {
         AnnotationKind::Note => {
@@ -1269,7 +1281,14 @@ fn save_model_annotation(
         AnnotationKind::Stamp => {
             let name = STAMP_NAMES
                 .iter()
-                .find(|(n, label)| a.contents == *n || a.contents == *label)
+                .find(|(n, label)| {
+                    let want = if a.stamp.is_empty() {
+                        &a.contents
+                    } else {
+                        &a.stamp
+                    };
+                    want == n || want == label
+                })
                 .map_or("Draft", |(n, _)| n);
             return stamp(data, a, name, FONT, FONT_NAME, password, limits);
         }

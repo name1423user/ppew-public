@@ -1,12 +1,14 @@
 //! フォームの画面（ページの上の入力部品・上部の帯・キー）。決まりは親の純関数。
 
+use crate::screen::APP;
 use gpui::{
     AnyElement, Context, ElementInputHandler, FontWeight, MouseButton, SharedString, Window,
     canvas, div, prelude::*, px,
 };
 use ppew_pdfcore::model::FieldKind;
 use ppew_ui::line_input::LineInput;
-use ppew_ui::{panel, theme};
+use ppew_ui::notice;
+use ppew_ui::theme;
 
 use super::Reject;
 use crate::{Field, PdfApp, State, page_geom, reader_mode, view_mode};
@@ -46,6 +48,9 @@ impl PdfApp {
     /// 編集中の文字欄を確定する（欄の外を押した・Tab・Enter・Esc）。
     /// 受け付けられない値は捨てて、理由を状態行に出して false（呼んだ側は続きの操作をやめる）。
     pub(crate) fn form_commit(&mut self) -> bool {
+        if !self.prop_commit() {
+            return false;
+        }
         if self.field != Field::Form {
             return true;
         }
@@ -77,10 +82,33 @@ impl PdfApp {
     /// 画面に反映した記入を履歴に入れる。入らなかった分は履歴の側の値に戻す。
     pub(crate) fn form_flush(&mut self) {
         let mode = self.form_mode();
-        for (i, v) in std::mem::take(&mut self.form.queued) {
-            self.annot.set_field(mode, i, v);
+        let queued = std::mem::take(&mut self.form.queued);
+        if !queued.is_empty() {
+            self.annot.set_fields(mode, queued);
         }
         self.form.sync_from(&self.annot.model.fields);
+    }
+
+    /// 「記入を消す」。元に戻す1回で全部戻る。
+    pub(crate) fn form_clear(&mut self, cx: &mut Context<Self>) {
+        // 打ちかけの文字は先に確定する（消した後に書き戻さない）。
+        if self.form_commit() {
+            self.form.open_choice = None;
+            let mode = self.form_mode();
+            let r = self.form.clear(mode);
+            self.form_report(r);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn form_nudge_size(&mut self, delta: f32, cx: &mut Context<Self>) {
+        if self.form_commit()
+            && let Some(i) = self.form.active
+        {
+            let mode = self.form_mode();
+            self.annot.status = self.form.nudge_size(i, mode, delta).err().map(Reject::text);
+        }
+        cx.notify();
     }
 
     fn form_report(&mut self, r: Result<(), Reject>) {
@@ -218,7 +246,7 @@ impl PdfApp {
                     .and_then(|i| self.form.info.fields.get(i))
                     .is_some_and(|f| f.multiline);
                 if multi {
-                    self.form.edit.replace(None, "\n");
+                    self.form.edit.replace_multiline(None, "\n");
                 } else {
                     self.form_commit();
                 }
@@ -260,6 +288,21 @@ impl PdfApp {
                 let editable = self.form.can_edit(i, mode).is_ok();
                 let active = self.form.active == Some(i);
                 let value = self.form.value(i);
+                // 記入した欄・変えた欄は下の見た目を隠す（保存前の古い見た目が重ならないように）。
+                let solid = super::is_filled(value) || self.form.values.contains_key(&f.name);
+                let tint = !self.form.plain;
+                let bg = gpui::rgba(match (tint, editable, solid) {
+                    (true, false, _) => 0xbbbbbb55,
+                    (true, true, true) => 0xece4f7ff,
+                    (true, true, false) => 0xcba0ee40,
+                    (false, _, true) => 0xffffffff,
+                    (false, _, false) => 0x00000000,
+                });
+                // 指定や /DA の大きさがあれば、ページの倍率に合わせて見せる。
+                let font = self
+                    .form
+                    .text_size(i)
+                    .map_or((bh * 0.7).clamp(8.0, 16.0), |pt| pt * scale);
                 let mut cell = div()
                     .id(("form", i * 1024 + wi))
                     .absolute()
@@ -270,17 +313,15 @@ impl PdfApp {
                     .overflow_hidden()
                     .border_1()
                     .border_color(if active {
-                        theme::ACCENT
-                    } else {
+                        APP.accent
+                    } else if tint {
                         gpui::rgba(0x00000033)
-                    })
-                    .bg(if editable {
-                        gpui::rgba(0xdde8ff66)
                     } else {
-                        gpui::rgba(0xbbbbbb55)
+                        gpui::rgba(0x00000000)
                     })
+                    .bg(bg)
                     .text_color(gpui::black())
-                    .text_size(px((bh * 0.7).clamp(8.0, 16.0)))
+                    .text_size(px(font))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |app, _, window, cx| {
@@ -313,6 +354,9 @@ impl PdfApp {
                     FieldKind::Radio => cell.flex().items_center().justify_center().child(
                         if w.on.as_deref() == Some(value) {
                             "●"
+                        } else if solid {
+                            // 下の丸を隠すので、選んでいないボタンにも丸を描く。
+                            "○"
                         } else {
                             ""
                         },
@@ -367,52 +411,47 @@ impl PdfApp {
         let input = &self.form.edit;
         let text = input.text();
         let (before, after) = text.split_at(input.cursor().min(text.len()));
-        div()
-            .relative()
-            .size_full()
-            .px_1()
-            .flex()
-            .child(SharedString::from(before.to_string()))
-            .child(div().flex_none().w(px(1.0)).h_full().bg(theme::ACCENT))
-            .child(SharedString::from(after.to_string()))
-            .child(
-                canvas(
-                    move |b, _, _| cell.set(Some(b)),
-                    move |bounds, (), window, cx| {
-                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
-                    },
-                )
-                .absolute()
-                .size_full(),
+        let multi = self
+            .form
+            .active
+            .and_then(|i| self.form.info.fields.get(i))
+            .is_some_and(|f| f.multiline);
+        // 複数行は横並びにすると行が崩れるので、カーソルの印を文に差し込む。
+        let field = if multi {
+            div().child(SharedString::from(format!("{before}\u{2502}{after}")))
+        } else {
+            div()
+                .flex()
+                .child(SharedString::from(before.to_string()))
+                .child(div().flex_none().w(px(1.0)).h_full().bg(APP.accent))
+                .child(SharedString::from(after.to_string()))
+        };
+        field.relative().size_full().px_1().child(
+            canvas(
+                move |b, _, _| cell.set(Some(b)),
+                move |bounds, (), window, cx| {
+                    window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
+                },
             )
+            .absolute()
+            .size_full(),
+        )
     }
 
     /// 上部の帯（計算・検証は動かない／XFA は記入できない）。
     pub(crate) fn form_banner(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let b = self.form.banner()?;
         Some(
-            div()
-                .flex_none()
-                .px_2()
-                .py_1()
-                .flex()
-                .items_center()
-                .gap_2()
-                .bg(theme::PANEL)
-                .border_b_1()
-                .border_color(theme::BORDER)
-                .text_color(theme::TEXT)
-                .child(div().flex_1().child(b.text))
-                .when(b.closable, |d| {
-                    d.child(
-                        panel::button("form-banner-close", "閉じる").on_click(cx.listener(
-                            |app, _, _, cx| {
-                                app.form.close_banner();
-                                cx.notify();
-                            },
-                        )),
-                    )
-                }),
+            notice::message(notice::Kind::Info, b.text).when(b.closable, |d| {
+                d.child(
+                    notice::close_button("form-banner-close", "閉じる").on_click(cx.listener(
+                        |app, _, _, cx| {
+                            app.form.close_banner();
+                            cx.notify();
+                        },
+                    )),
+                )
+            }),
         )
     }
 }

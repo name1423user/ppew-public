@@ -40,14 +40,47 @@ fn page_list_order_moves_one_page() {
 }
 
 #[test]
-fn page_list_targets_follow_the_selected_range() {
-    assert_eq!(targets(None, 2), [2]);
-    assert_eq!(targets(Some((3, 1)), 2), [1, 2, 3]);
-    assert_eq!(targets(Some((1, 3)), 3), [1, 2, 3]);
-    assert_eq!(targets(Some((1, 3)), 4), [4]);
-    assert_eq!(extract_name(Path::new("/x/a.b.pdf")), "a.b-抽出.pdf");
+fn page_list_targets_follow_the_selection() {
+    let (mut sel, mut anchor) = (std::collections::BTreeSet::new(), 0);
+    assert_eq!(targets(&sel, 2), [2]);
+    select(&mut sel, &mut anchor, 3, false, false);
+    select(&mut sel, &mut anchor, 1, true, false);
+    assert_eq!(targets(&sel, 2), [1, 2, 3]);
+    assert_eq!(targets(&sel, 4), [4]);
+    select(&mut sel, &mut anchor, 2, false, true);
+    select(&mut sel, &mut anchor, 5, false, true);
+    assert_eq!(targets(&sel, 5), [1, 3, 5]);
+    select(&mut sel, &mut anchor, 0, false, false);
+    assert_eq!(targets(&sel, 0), [0]);
+    assert_eq!(columns(100.0, 196.0, 28.0, 32.0), 1);
+    assert_eq!(
+        columns(196.0 * 3.0 + 28.0 * 2.0 + 64.0, 196.0, 28.0, 32.0),
+        3
+    );
 }
 
+#[test]
+fn page_list_thumbs_render_only_what_is_asked_and_cache_it() {
+    use super::thumbs::{MAX_INFLIGHT, Thumbs, scale};
+    let doc = crate::page_view::document(std::sync::Arc::new(crate::page_view::tests::tiny_pdf()))
+        .unwrap();
+    let mut t = Thumbs::default();
+    t.frame(&doc.render);
+    let s = scale(doc.sizes[0], 2.0);
+    let (image, job) = t.request(0, s);
+    let key = job.unwrap();
+    assert!(
+        image.is_none() && t.request(0, s).1.is_none(),
+        "二重に描かない"
+    );
+    for p in 1..MAX_INFLIGHT {
+        assert!(t.request(p, s).1.is_some());
+    }
+    assert!(t.request(MAX_INFLIGHT, s).1.is_none(), "同時に描く数の上限");
+    assert!(t.done(&doc.render, key, (doc.render)(0, s)));
+    let (image, job) = t.request(0, s);
+    assert!(image.is_some() && job.is_none());
+}
 #[test]
 fn page_list_ops_change_the_pages() {
     let data = three_pages();

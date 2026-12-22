@@ -2,6 +2,7 @@
 //! 決まりとファイルの読み書きだけ（GPUI の結線は `view`）。組み直しは ppew-pdfcore の `PageDoc`。
 
 use ppew_ui::files::Stamp;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use ppew_pdfcore::load::{Limits, OpenError};
@@ -10,6 +11,7 @@ use ppew_pdfcore::pages::{PageDoc, PageError};
 use crate::attachments_ui::write_file;
 use crate::autosave::{CHANGED_TEXT, Fail, make_backup, replace};
 
+pub mod thumbs;
 mod view;
 pub use view::Ui;
 
@@ -99,6 +101,16 @@ impl Op {
         !matches!(self, Op::Extract(_))
     }
 
+    /// 終わったあとも選んでおくページ（番号は操作の後のもの）。
+    pub fn selected_after(&self) -> Vec<usize> {
+        match self {
+            Op::Move { to, .. } => vec![*to],
+            Op::Rotate { pages, .. } | Op::Extract(pages) => pages.clone(),
+            Op::Delete(_) => Vec::new(),
+            Op::Blank { at, .. } | Op::Insert { at, .. } => vec![*at],
+        }
+    }
+
     /// 終わったあとに見せるページ。
     pub fn focus(&self) -> usize {
         match self {
@@ -121,12 +133,39 @@ pub fn order(n: usize, from: usize, to: usize) -> Vec<usize> {
     v
 }
 
-/// 右クリックした `page` の操作の対象。選んだ範囲の中なら範囲全体、外ならその1枚。
-pub fn targets(selection: Option<(usize, usize)>, page: usize) -> Vec<usize> {
-    match selection {
-        Some((a, b)) if (a.min(b)..=a.max(b)).contains(&page) => (a.min(b)..=a.max(b)).collect(),
-        _ => vec![page],
+/// 右クリックした `page` の操作の対象。選んだ中なら選んだ全部、外ならその1枚。
+pub fn targets(selected: &BTreeSet<usize>, page: usize) -> Vec<usize> {
+    if selected.contains(&page) {
+        selected.iter().copied().collect()
+    } else {
+        vec![page]
     }
+}
+
+/// クリック後の選び。`toggle`（⌘/Ctrl）は1枚の付け外し、`range`（Shift）は起点からの範囲。
+pub fn select(
+    selected: &mut BTreeSet<usize>,
+    anchor: &mut usize,
+    page: usize,
+    range: bool,
+    toggle: bool,
+) {
+    if range {
+        *selected = ((*anchor).min(page)..=(*anchor).max(page)).collect();
+        return;
+    }
+    *anchor = page;
+    if !toggle {
+        selected.clear();
+    } else if selected.remove(&page) {
+        return;
+    }
+    selected.insert(page);
+}
+
+/// 整理画面の列の数。
+pub fn columns(width: f32, card: f32, gap: f32, pad: f32) -> usize {
+    (((width - pad * 2.0 + gap) / (card + gap)).floor() as usize).max(1)
 }
 
 /// 抽出の保存先の初めの名前。

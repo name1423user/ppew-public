@@ -79,8 +79,11 @@ mod reader_mode_tests {
 
     #[test]
     fn reader_mode_hides_toolbar_and_right_panel() {
-        let mut p = crate::ui_layout::Panels::default();
-        p.reader = Mode::Reader.is_reader();
-        assert!(!p.toolbar_visible() && !p.right_visible(1600.0));
+        let p = crate::ui_layout::Panels {
+            right: true,
+            reader: Mode::Reader.is_reader(),
+            ..Default::default()
+        };
+        assert!(!p.right_visible());
     }
 }

@@ -1,12 +1,15 @@
 //! コマンド検索の画面と実行。実行は道具バー・右パネルのボタンと同じ関数を呼ぶ。
 
 use gpui::{
-    Context, ElementInputHandler, KeyDownEvent, SharedString, Window, canvas, div, prelude::*, px,
+    Context, Div, ElementInputHandler, KeyDownEvent, MouseButton, SharedString, Stateful, Window,
+    canvas, deferred, div, prelude::*, px,
 };
+use ppew_ui::icon::icon;
 use ppew_ui::line_input::LineInput;
 use ppew_ui::theme;
 
-use super::{Command, Ctx, Palette, available, entries};
+use super::{Command, Ctx, Entry, Palette, available, category, entries};
+use crate::screen::float_shadow;
 use crate::view_mode::{zoom_in, zoom_out};
 use crate::{Field, PdfApp, State, annotate_ui, ui_layout::LeftTab};
 
@@ -24,6 +27,7 @@ impl PdfApp {
             can_undo: a.history.can_undo() || self.file_hist.can_undo(),
             can_redo: a.history.can_redo() || self.file_hist.can_redo(),
             form_fields: self.form.fillable() && !self.form.info.fields.is_empty(),
+            saved_password: self.saved_password,
             pages: v.page_count(),
             current: v.current,
         }
@@ -120,26 +124,10 @@ impl PdfApp {
             cx.notify();
             return;
         }
-        let width: f32 = window.viewport_size().width.into();
         match cmd {
-            Command::Tool(t) => {
-                self.annot.menu = true;
-                self.annot.tool = annotate_ui::toggle(self.annot.tool, t);
-                cx.notify();
-            }
+            Command::Tool(t) => self.pick_tool(Some(t), cx),
             Command::TextEdit => self.text_toggle(cx),
             Command::Ocr => self.ocr_toggle(cx),
-            Command::AnnotMenu => {
-                if self.text_keep(cx) {
-                    return;
-                }
-                self.text_off();
-                self.annot.menu = !self.annot.menu;
-                if !self.annot.menu {
-                    self.annot.tool = None;
-                }
-                cx.notify();
-            }
             Command::ClearSelection => {
                 self.annot.tool = None;
                 self.annot.selected = None;
@@ -151,6 +139,7 @@ impl PdfApp {
             Command::Undo => self.history_step(false, window, cx),
             Command::Redo => self.history_step(true, window, cx),
             Command::Save => self.save_annotations(window, cx),
+            Command::ForgetPassword => self.forget_password(true, cx),
             Command::Sign => self.sign_start(window, cx),
             Command::SignatureRegister => self.sig_open_register(window, cx),
             Command::SignaturePlace => self.sig_open_menu(cx),
@@ -168,21 +157,15 @@ impl PdfApp {
             Command::FitWidth => self.with_viewer(cx, |v, p| v.fit_width(p.0)),
             Command::FitPage => self.with_viewer(cx, |v, p| v.fit_page(p.0, p.1)),
             Command::View(m) => self.with_viewer(cx, |v, _| v.set_mode(m)),
-            Command::Find => self.open_search(width, window, cx),
+            Command::Find => self.open_search(window, cx),
             Command::FindNext => self.search_step(true, cx),
             Command::FindPrev => self.search_step(false, cx),
-            Command::OpenPages => self.open_left(LeftTab::Pages, width, cx),
-            Command::OpenOutline => self.open_left(LeftTab::Outline, width, cx),
-            Command::OpenAttachments => self.open_left(LeftTab::Attachments, width, cx),
+            Command::OpenPages => self.open_left(LeftTab::Pages, cx),
+            Command::OpenOutline => self.open_left(LeftTab::Outline, cx),
+            Command::OpenAttachments => self.open_left(LeftTab::Attachments, cx),
             Command::ToggleReader => self.toggle_reader(cx),
-            Command::ToggleLeft => {
-                self.panels.toggle_left();
-                cx.notify();
-            }
-            Command::ToggleRight => {
-                self.panels.toggle_right();
-                cx.notify();
-            }
+            Command::ToggleLeft => self.toggle_side(true, cx),
+            Command::ToggleRight => self.toggle_side(false, cx),
             Command::FirstPage => self.go_to(0, cx),
             Command::LastPage => self.go_to(usize::MAX, cx),
             Command::NextPage => self.with_viewer(cx, |v, _| v.step_page(true)),
@@ -217,16 +200,14 @@ impl PdfApp {
         }
     }
 
-    fn open_left(&mut self, tab: LeftTab, width: f32, cx: &mut Context<Self>) {
+    fn open_left(&mut self, tab: LeftTab, cx: &mut Context<Self>) {
         self.tab = tab;
-        if !self.panels.left_visible(width) {
-            self.panels.toggle_left();
-        }
+        self.panels.left = true;
         cx.notify();
     }
 
     /// 画面の上に重ねるコマンド検索。外を押すと閉じる。
-    pub(crate) fn palette_view(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(crate) fn palette_view(&self, cx: &mut Context<Self>) -> Option<gpui::Deferred> {
         let p = self.palette.as_ref()?;
         let ctx = self.palette_ctx();
         let (entity, focus, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
@@ -238,6 +219,15 @@ impl PdfApp {
             .size_full()
             .flex()
             .items_center()
+            .child(SharedString::from(before.to_string()))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(1.0))
+                    .h(px(14.0))
+                    .bg(theme::PDF.accent),
+            )
+            .child(SharedString::from(after.to_string()))
             .when(text.is_empty(), |d| {
                 d.child(
                     div()
@@ -245,9 +235,6 @@ impl PdfApp {
                         .child("機能を検索（例: マーカー、保存）"),
                 )
             })
-            .child(SharedString::from(before.to_string()))
-            .child(div().flex_none().w(px(1.0)).h(px(14.0)).bg(theme::ACCENT))
-            .child(SharedString::from(after.to_string()))
             .child(
                 canvas(
                     move |b, _, _| cell.set(Some(b)),
@@ -258,17 +245,144 @@ impl PdfApp {
                 .absolute()
                 .size_full(),
             );
-        Some(ppew_ui::command_palette::view(
-            p,
-            &self.commands,
-            |c| available(c, &ctx).err(),
-            shown,
-            |app: &mut Self, cmd, window, cx| {
-                app.close_palette(cx);
-                app.run_command(cmd, window, cx);
-            },
-            |app: &mut Self, cx| app.close_palette(cx),
-            cx,
-        ))
+        let mut list = div().flex().flex_col().p(px(6.));
+        if p.results.is_empty() {
+            list = list.child(
+                div()
+                    .px(px(10.))
+                    .py(px(11.))
+                    .text_size(px(12.))
+                    .text_color(theme::TEXT_MUTED)
+                    .child("該当する機能がありません。別の言葉で探してください。"),
+            );
+        }
+        let start = p.selected.saturating_sub(MAX_ROWS - 1);
+        for (row, &i) in p.results.iter().enumerate().skip(start).take(MAX_ROWS) {
+            let Some(e) = self.commands.get(i) else {
+                continue;
+            };
+            let cmd = e.command;
+            list = list.child(
+                palette_row(row, e, available(cmd, &ctx).err(), row == p.selected).on_click(
+                    cx.listener(move |app, _, window, cx| {
+                        app.close_palette(cx);
+                        app.run_command(cmd, window, cx);
+                    }),
+                ),
+            );
+        }
+        let panel = div()
+            .id("palette")
+            .mt(px(96.))
+            .w(px(600.))
+            .flex()
+            .flex_col()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(theme::BORDER)
+            .bg(theme::PANEL)
+            .shadow(float_shadow())
+            .font_family(theme::UI_FONT)
+            .text_color(theme::TEXT)
+            .overflow_hidden()
+            // 中を押しても閉じない
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .child(
+                div()
+                    .px(px(16.))
+                    .h(px(48.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .border_b_1()
+                    .border_color(theme::BORDER)
+                    .text_size(px(13.))
+                    .child(icon(ppew_ui::icon::SEARCH, 16., theme::TEXT_MUTED))
+                    .child(div().flex_1().min_w_0().child(shown)),
+            )
+            .child(list);
+        let backdrop = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .flex()
+            .justify_center()
+            .items_start()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, _, window, cx| {
+                    window.prevent_default();
+                    app.close_palette(cx);
+                }),
+            )
+            .child(panel);
+        Some(deferred(backdrop).with_priority(2))
     }
+}
+
+/// 候補を何件まで並べるか（`ppew_ui::command_palette` と同じ）。
+const MAX_ROWS: usize = 10;
+
+/// 候補の1行。右に分類と、キー（使えないときは理由）。
+// shortcut: `ppew_ui::command_palette::window_view` に分類の列が無いので、この画面だけ自前で描く。
+// 共有の部品が列を持ったら、こちらは消して呼ぶだけに戻す。
+fn palette_row(row: usize, e: &Entry, why: Option<&'static str>, selected: bool) -> Stateful<Div> {
+    let glyph = match e.command {
+        Command::Tool(t) => Some(crate::screen::tool_icon(t)),
+        _ => None,
+    };
+    let muted = theme::muted_on(selected);
+    let side = |text: &'static str| {
+        div()
+            .flex_none()
+            .text_size(px(12.))
+            .text_color(muted)
+            .group_hover("palette-row", |s| s.text_color(theme::TEXT))
+            .child(text)
+    };
+    let id = format!("palette-row-{row}");
+    div()
+        .id(("palette-row", row))
+        .debug_selector(move || id)
+        .group("palette-row")
+        .h(px(40.))
+        .px(px(10.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(12.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .when(selected, |d| d.bg(theme::PDF.tint))
+        .hover(|s| s.bg(theme::HOVER))
+        .child(div().flex_none().size(px(16.)).when_some(glyph, |d, g| {
+            let color = if selected {
+                theme::PDF.accent
+            } else {
+                theme::TEXT_MUTED
+            };
+            d.child(icon(g, 16., color))
+        }))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.))
+                .text_color(if why.is_some() { muted } else { theme::TEXT })
+                .group_hover("palette-row", |s| s.text_color(theme::TEXT))
+                .child(e.name.clone()),
+        )
+        .child(side(category(e.command)))
+        .child(
+            side(why.unwrap_or(e.shortcut))
+                .min_w(px(52.))
+                .flex()
+                .justify_end(),
+        )
 }

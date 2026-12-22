@@ -18,7 +18,6 @@ pub type Entry = UiEntry<Command>;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
     Tool(Tool),
-    AnnotMenu,
     TextEdit,
     Ocr,
     ClearSelection,
@@ -28,6 +27,8 @@ pub enum Command {
     Undo,
     Redo,
     Save,
+    /// キーチェーンに保存した、このファイルのパスワードを消す。
+    ForgetPassword,
     Sign,
     SignatureRegister,
     SignaturePlace,
@@ -80,6 +81,8 @@ pub struct Ctx {
     pub can_redo: bool,
     /// 記入できるフォームの欄がある。
     pub form_fields: bool,
+    /// このファイルのパスワードをキーチェーンに保存している。
+    pub saved_password: bool,
     pub pages: usize,
     /// 見ているページ（0 始まり）。
     pub current: usize,
@@ -103,11 +106,13 @@ const TOOL_KEYWORDS: [&str; 11] = [
     "stamp すたんぷ 印 はんこ",
 ];
 
-const COLOR_KEYWORDS: [&str; 6] = [
+const COLOR_KEYWORDS: [&str; 8] = [
     "color colour いろ red あか",
+    "color colour いろ vermilion しゅ",
     "color colour いろ yellow きいろ",
     "color colour いろ green みどり",
     "color colour いろ blue あお",
+    "color colour いろ navy こん",
     "color colour いろ black くろ",
     "color colour いろ white しろ",
 ];
@@ -126,12 +131,6 @@ pub fn entries() -> Vec<Entry> {
     for (t, kw) in Tool::ALL.into_iter().zip(TOOL_KEYWORDS) {
         add(Command::Tool(t), t.label(), kw, "");
     }
-    add(
-        Command::AnnotMenu,
-        "注釈の道具を開く・閉じる",
-        "annotation tools ちゅうしゃく",
-        "",
-    );
     add(
         Command::TextEdit,
         "文字を編集",
@@ -185,6 +184,12 @@ pub fn entries() -> Vec<Entry> {
         "保存",
         "save 上書き ほぞん",
         sc("⌘S", "Ctrl+S"),
+    );
+    add(
+        Command::ForgetPassword,
+        "保存したパスワードを消す",
+        "password keychain キーチェーン あんしょう",
+        "",
     );
     add(
         Command::Sign,
@@ -393,13 +398,31 @@ const NO_DOC: &str = "文書が開いていません";
 const READING: &str = "閲覧モードでは使えません";
 const NEED_SELECT: &str = "注釈を選んでください";
 
+/// 行の右に出す分類。
+pub fn category(cmd: Command) -> &'static str {
+    use Command::*;
+    match cmd {
+        Tool(_) | ClearSelection | SelectNext | SelectPrev | Delete | Color(_) | WidthUp
+        | WidthDown | OpacityUp | OpacityDown => "注釈",
+        Undo | Redo | Find | FindNext | FindPrev => "編集",
+        Save | ForgetPassword => "ファイル",
+        Sign | SignatureRegister | SignaturePlace => "署名",
+        Merge | Split | Page(_) => "ページ",
+        TextEdit => "文字",
+        Ocr => "OCR",
+        FormNext | FormPrev => "フォーム",
+        FirstPage | LastPage | NextPage | PrevPage | GotoPage => "移動",
+        ZoomIn | ZoomOut | ZoomReset | FitWidth | FitPage | View(_) | OpenPages | OpenOutline
+        | OpenAttachments | ToggleReader | ToggleLeft | ToggleRight => "表示",
+    }
+}
+
 /// 文書を変える操作か。
 pub fn is_edit(cmd: Command) -> bool {
     use Command::*;
     matches!(
         cmd,
         Tool(_)
-            | AnnotMenu
             | TextEdit
             | Ocr
             | SelectNext
@@ -441,6 +464,7 @@ pub fn available(cmd: Command, c: &Ctx) -> Result<(), &'static str> {
         }
         Undo if !c.can_undo => Err("元に戻す操作がありません"),
         Redo if !c.can_redo => Err("やり直す操作がありません"),
+        ForgetPassword if !c.saved_password => Err("保存したパスワードはありません"),
         FormNext | FormPrev if !c.form_fields => Err("記入できる欄がありません"),
         FirstPage | PrevPage | Page(Item::Earlier) if c.current == 0 => Err("最初のページです"),
         LastPage | NextPage | Page(Item::Later) if last => Err("最後のページです"),

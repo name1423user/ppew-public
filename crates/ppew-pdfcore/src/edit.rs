@@ -42,6 +42,8 @@ pub enum Op {
         index: usize,
         value: String,
     },
+    /// 複数の欄を1手で変える（(番号, 値)）。どれか1つでも通らなければ全部変えない。
+    SetFieldValues(Vec<(usize, String)>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +80,8 @@ enum Inv {
     SetAnnotation(usize, Entry<Annotation>),
     InsertAnnotation(usize, Entry<Annotation>),
     SetField(usize, Entry<FormField>),
+    /// 逆順に戻す（同じ欄が2回あっても最初の値になる）。
+    SetFields(Vec<(usize, Entry<FormField>)>),
 }
 
 fn live<T>(v: &mut [Entry<T>], i: usize) -> Result<&mut Entry<T>, EditError> {
@@ -146,6 +150,21 @@ fn apply_op(m: &mut Model, op: &Op) -> Result<Inv, EditError> {
             e.mark_modified();
             Ok(Inv::SetField(*index, old))
         }
+        Op::SetFieldValues(values) => {
+            // 先に全部を確かめてから変える。
+            for (i, v) in values {
+                check_len(v)?;
+                live(&mut m.fields, *i)?;
+            }
+            let mut old = Vec::with_capacity(values.len());
+            for (i, v) in values {
+                let e = live(&mut m.fields, *i)?;
+                old.push((*i, e.clone()));
+                e.value.value = v.clone();
+                e.mark_modified();
+            }
+            Ok(Inv::SetFields(old))
+        }
     }
 }
 
@@ -202,6 +221,10 @@ fn apply_inv(m: &mut Model, inv: Inv) -> Result<(), EditError> {
         }
         Inv::InsertAnnotation(..) => None,
         Inv::SetField(i, e) => m.fields.get_mut(i).map(|s| *s = e),
+        Inv::SetFields(old) => old
+            .into_iter()
+            .rev()
+            .try_for_each(|(i, e)| m.fields.get_mut(i).map(|s| *s = e)),
     }
     .ok_or(EditError::NoSuchItem)
 }
@@ -360,6 +383,7 @@ mod edit_undo {
                 index: 0,
                 value: "y".into(),
             },
+            Op::SetFieldValues(vec![(0, "y".into()), (0, "z".into())]),
         ];
         for op in ops {
             let mut m = base();
@@ -593,6 +617,7 @@ mod edit_undo {
                 index: 3,
                 value: "a".into(),
             },
+            Op::SetFieldValues(vec![(0, "ok".into()), (3, "a".into())]),
         ] {
             assert!(h.apply(&mut m, op).is_err());
             assert_eq!(m, orig);

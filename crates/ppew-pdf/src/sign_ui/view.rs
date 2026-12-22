@@ -1,18 +1,22 @@
 //! 署名の画面と配線（PD-M4-1b）。決まりは親モジュール。ここは GPUI の窓・非同期の結線だけ。
 // mutants: untested — GPUI の Window・Context が要る配線（決まりと保存は親モジュールでテスト済み）。手動確認待ち
 
+use crate::screen::{self, APP};
+use ppew_ui::{button, notice, side};
 use std::path::PathBuf;
 
 use gpui::{
     Context, ElementInputHandler, KeyDownEvent, MouseButton, PathPromptOptions, SharedString,
     Window, canvas, div, prelude::*, px,
 };
-use ppew_ui::{panel, theme};
+use ppew_ui::theme;
 use zeroize::Zeroizing;
 
-use super::{Focus, SignFlow, Stage, Target, can_start, keychain_url, sign_and_write};
+use super::{Focus, Look, SignFlow, Stage, Target, can_start, keychain_url, sign_and_write};
 use crate::password_dialog::{masked_split, split_at_cursor};
-use crate::{Field, PdfApp, State, annotate_ui, caret, page_geom, page_view};
+use crate::screen::caret;
+use crate::signature_ui::{default_dir, list};
+use crate::{Field, PdfApp, State, annotate_ui, page_geom, page_view};
 
 const KEYCHAIN_USER: &str = "ppew-pdf";
 const KEYCHAIN_FAILED: &str = "署名しました（パスワードはキーチェーンに保存できませんでした）";
@@ -37,7 +41,9 @@ impl PdfApp {
         }
         self.error = None;
         self.annot.tool = None;
-        self.sign = Some(SignFlow::new());
+        let mut flow = SignFlow::new();
+        flow.offer_ink(default_dir().map(|d| list(&d)).unwrap_or_default());
+        self.sign = Some(flow);
         self.field = Field::Sign;
         window.focus(&self.focus, cx);
         cx.notify();
@@ -356,18 +362,15 @@ impl PdfApp {
                 let (a, b) = split_at_cursor(&f.name);
                 (a.to_string(), b.to_string())
             }
+            Focus::Reason => {
+                let (a, b) = split_at_cursor(&f.reason);
+                (a.to_string(), b.to_string())
+            }
             Focus::Password => masked_split(f.cert.input()),
         });
-        div()
+        screen::input_frame(active)
             .id(id)
-            .relative()
-            .w(px(300.0))
-            .h(px(24.0))
-            .px_1()
-            .flex()
-            .items_center()
-            .border_1()
-            .border_color(if active { theme::ACCENT } else { theme::BORDER })
+            .w_full()
             .when(empty && !active, |d| {
                 d.child(div().text_color(theme::TEXT_MUTED).child(placeholder))
             })
@@ -400,58 +403,139 @@ impl PdfApp {
             }))
     }
 
-    /// 署名の画面。設定は中央のカード、場所を決める間は上の帯（ページはそのまま操作できる）。
+    /// 見た目の選びと、選んだものの中身（手書きの欄・画像・見本）。
+    fn sign_look(&self, f: &SignFlow, cx: &mut Context<Self>) -> gpui::Div {
+        let mut chips = screen::row().child(screen::note("見た目"));
+        for (id, label, look) in [
+            ("sign-look-hand", "手書きと名前", Look::Hand),
+            ("sign-look-name", "名前だけ", Look::Name),
+            ("sign-look-image", "画像", Look::Image),
+        ] {
+            chips = chips.child(
+                screen::chip(id, label, f.look == look).on_click(cx.listener(
+                    move |app, _, _, cx| {
+                        if let Some(f) = &mut app.sign {
+                            f.set_look(look);
+                        }
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        let body = match f.look {
+            Look::Name => None,
+            Look::Image => {
+                let label = f
+                    .image
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map_or("画像なし".to_string(), |n| {
+                        n.to_string_lossy().into_owned()
+                    });
+                Some(
+                    screen::row()
+                        .child(
+                            button::normal("sign-image", "画像を選ぶ…", APP)
+                                .on_click(cx.listener(|app, _, _, cx| app.sign_pick(false, cx))),
+                        )
+                        .child(div().child(SharedString::from(label))),
+                )
+            }
+            Look::Hand => {
+                let mut saved = screen::row();
+                for (i, r) in f.saved_ink.iter().enumerate() {
+                    saved = saved.child(
+                        button::normal(("sign-ink", i), SharedString::from(r.name.clone()), APP)
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                if let Some(f) = &mut app.sign {
+                                    f.use_ink(i);
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
+                Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(self.ink_pad(
+                            f.pad.strokes().to_vec(),
+                            |app| app.sign.as_mut().map(|f| &mut f.pad),
+                            cx,
+                        ))
+                        .child(saved.child(
+                            button::normal("sign-ink-clear", "書き直す", APP).on_click(
+                                cx.listener(|app, _, _, cx| {
+                                    if let Some(f) = &mut app.sign {
+                                        f.pad.clear();
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        )),
+                )
+            }
+        };
+        let reason = f.reason.text().trim();
+        let preview = format!(
+            "署名の文字: 名前・日時{}",
+            if reason.is_empty() { "" } else { "・理由" }
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(chips)
+            .children(body)
+            .child(screen::note(preview))
+    }
+
+    /// 署名の場所を決める間の帯（ページはそのまま操作できる）。
+    pub(crate) fn sign_place_bar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let f = self.sign.as_ref()?;
+        (f.stage == Stage::Place).then(|| {
+            notice::message(notice::Kind::Info, super::PLACE_HINT)
+                .child(screen::error_line(SharedString::from(
+                    f.notice().unwrap_or_default(),
+                )))
+                .child(
+                    notice::action("sign-back", "戻る", APP).on_click(cx.listener(
+                        |app, _, window, cx| {
+                            if let Some(f) = &mut app.sign {
+                                f.back_to_setup();
+                            }
+                            window.focus(&app.focus, cx);
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
+                    notice::action("sign-stop", "中止", APP)
+                        .on_click(cx.listener(|app, _, _, cx| app.sign_cancel(cx))),
+                )
+        })
+    }
+
+    /// 署名の設定のダイアログ。
     pub(crate) fn sign_view(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let f = self.sign.as_ref()?;
-        let notice = SharedString::from(f.notice().unwrap_or_default());
-        let error_line = div()
-            .min_h(px(18.0))
-            .text_sm()
-            .text_color(theme::ERROR)
-            .child(notice);
+        let error_line = screen::error_line(SharedString::from(f.notice().unwrap_or_default()));
         if f.stage == Stage::Place {
-            return Some(
-                div().absolute().top_0().left_0().right_0().child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .bg(theme::PANEL)
-                        .border_b_1()
-                        .border_color(theme::ACCENT)
-                        .occlude()
-                        .child(div().flex_1().child(super::PLACE_HINT))
-                        .child(error_line)
-                        .child(panel::button("sign-back", "戻る").on_click(cx.listener(
-                            |app, _, window, cx| {
-                                if let Some(f) = &mut app.sign {
-                                    f.back_to_setup();
-                                }
-                                window.focus(&app.focus, cx);
-                                cx.notify();
-                            },
-                        )))
-                        .child(
-                            panel::button("sign-stop", "中止")
-                                .on_click(cx.listener(|app, _, _, cx| app.sign_cancel(cx))),
-                        ),
-                ),
-            );
+            return None;
         }
         let busy = f.stage == Stage::Running;
         let cert_label = f.cert.shown().unwrap_or_else(|| "未選択".to_string());
         let pw_active = f.focus == Focus::Password;
         let password: gpui::AnyElement = if f.has_saved_password() {
-            panel::row()
+            screen::row()
                 .child(
                     div()
                         .text_color(theme::TEXT_MUTED)
                         .child("キーチェーンに保存したパスワードを使います"),
                 )
                 .child(
-                    panel::button("sign-keychain-delete", "キーチェーンの登録を消す")
+                    button::normal("sign-keychain-delete", "キーチェーンの登録を消す", APP)
                         .on_click(cx.listener(|app, _, _, cx| app.sign_forget_password(cx))),
                 )
                 .into_any_element()
@@ -466,13 +550,6 @@ impl PdfApp {
             )
             .into_any_element()
         };
-        let image_label = f
-            .image
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map_or("画像なし".to_string(), |n| {
-                n.to_string_lossy().into_owned()
-            });
         let keychain = f.cert.keychain();
         let mut recent = div().flex().flex_wrap().gap_1();
         for (i, p) in self.recent_certs.paths().iter().enumerate() {
@@ -481,43 +558,27 @@ impl PdfApp {
                 .map_or(String::new(), |n| n.to_string_lossy().into_owned());
             let p = p.clone();
             recent = recent.child(
-                div()
-                    .id(("sign-recent", i))
-                    .px_1()
-                    .border_1()
-                    .border_color(theme::BORDER)
-                    .text_xs()
-                    .hover(|s| s.bg(theme::HOVER))
-                    .child(SharedString::from(label))
-                    .on_click(cx.listener(move |app, _, _, cx| {
+                button::normal(("sign-recent", i), SharedString::from(label), APP).on_click(
+                    cx.listener(move |app, _, _, cx| {
                         app.sign_cert_picked(p.clone(), cx);
                         cx.notify();
-                    })),
+                    }),
+                ),
             );
         }
-        let card = div()
-            .w(px(460.0))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .bg(theme::PANEL)
-            .border_1()
-            .border_color(theme::BORDER)
-            .text_color(theme::TEXT)
-            .child(panel::heading("署名する"))
+        let card = screen::card("署名する")
             .child(
-                panel::row()
+                screen::row()
                     .child(
-                        panel::button("sign-cert", "証明書を選ぶ…")
+                        button::normal("sign-cert", "証明書を選ぶ…", APP)
                             .on_click(cx.listener(|app, _, _, cx| app.sign_pick(true, cx))),
                     )
                     .child(div().child(SharedString::from(cert_label))),
             )
             .child(recent)
-            .child(panel::hint("証明書のパスワード"))
+            .child(screen::note("証明書のパスワード"))
             .child(password)
-            .child(panel::hint("署名に出す名前"))
+            .child(screen::note("署名に出す名前"))
             .child(self.sign_box(
                 "sign-name",
                 f.name.text().to_string(),
@@ -526,69 +587,53 @@ impl PdfApp {
                 Focus::Name,
                 cx,
             ))
+            .child(screen::note(
+                "署名する理由（署名に書き込みます。空でもよい）",
+            ))
+            .child(self.sign_box(
+                "sign-reason",
+                f.reason.text().to_string(),
+                "例: 申請のため",
+                f.focus == Focus::Reason,
+                Focus::Reason,
+                cx,
+            ))
+            .child(self.sign_look(f, cx))
             .child(
-                panel::row()
-                    .child(
-                        panel::button("sign-image", "画像を選ぶ…")
-                            .on_click(cx.listener(|app, _, _, cx| app.sign_pick(false, cx))),
-                    )
-                    .child(div().child(SharedString::from(image_label)))
-                    .when(f.image.is_some(), |d| {
-                        d.child(
-                            panel::button("sign-image-off", "外す").on_click(cx.listener(
-                                |app, _, _, cx| {
-                                    if let Some(f) = &mut app.sign {
-                                        f.select_image(None);
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                    }),
-            )
-            .child(
-                panel::row()
-                    .child(
-                        panel::button("sign-keychain", if keychain { "[x]" } else { "[ ]" })
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                if let Some(f) = &mut app.sign {
-                                    let on = !f.cert.keychain();
-                                    f.cert.set_keychain(on);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(div().child("パスワードを OS のキーチェーンに保存する")),
+                side::toggle(
+                    "sign-keychain",
+                    "パスワードを OS のキーチェーンに保存する",
+                    keychain,
+                    APP,
+                )
+                .on_click(cx.listener(|app, _, _, cx| {
+                    if let Some(f) = &mut app.sign {
+                        let on = !f.cert.keychain();
+                        f.cert.set_keychain(on);
+                    }
+                    cx.notify();
+                })),
             )
             .child(error_line)
             .child(
-                panel::row()
+                screen::button_row()
                     .child(
-                        panel::button(
+                        button::normal("sign-cancel", "キャンセル", APP)
+                            .on_click(cx.listener(|app, _, _, cx| app.sign_cancel(cx))),
+                    )
+                    .child(
+                        button::primary(
                             "sign-next",
                             if busy {
                                 "署名しています…"
                             } else {
                                 "署名の場所を選ぶ"
                             },
+                            APP,
                         )
                         .on_click(cx.listener(|app, _, window, cx| app.sign_next(window, cx))),
-                    )
-                    .child(
-                        panel::button("sign-cancel", "キャンセル")
-                            .on_click(cx.listener(|app, _, _, cx| app.sign_cancel(cx))),
                     ),
             );
-        Some(
-            div()
-                .absolute()
-                .size_full()
-                .occlude()
-                .bg(gpui::hsla(0.0, 0.0, 0.0, 0.5))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(self.modal_card(card, cx)),
-        )
+        Some(screen::backdrop(self.modal_card(card, cx)))
     }
 }
