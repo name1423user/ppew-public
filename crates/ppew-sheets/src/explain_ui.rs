@@ -258,6 +258,7 @@ impl Book {
         self.cond.open = false;
         self.valid.open = false;
         self.clean = None;
+        self.whatif = None;
         self.chart_sel = None;
         let at = (self.active, self.state.sel.0, self.state.sel.1);
         // 開いたままもう一度呼んだら、今の所へは「戻る」で帰れる。

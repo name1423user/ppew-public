@@ -95,6 +95,8 @@ pub enum Command {
     CleanData,
     /// 選んだセルの「この数字はどこから」の欄を開く（UX-07）。
     Explain,
+    /// 数を仮に動かして結果を見る欄を開く（UX-09）。
+    WhatIf,
     /// 選んだ範囲からグラフを作る（種類つき）。
     AddChart(crate::chart_edit::NewKind),
     Undo,
@@ -147,6 +149,7 @@ impl Command {
                 | Command::AddPivot
                 | Command::CleanData
                 | Command::Explain
+                | Command::WhatIf
         )
     }
 }
@@ -616,6 +619,12 @@ pub fn entries() -> Vec<Entry> {
         Explain,
         "この数字はどこから".into(),
         "どこから 数式 しき 説明 せつめい 元 もと 参照元 参照先 トレース explain trace",
+        "",
+    );
+    add(
+        WhatIf,
+        "試し書き".into(),
+        "ためしがき 試す 仮 もしも シミュレーション つまみ 案 what if whatif simulation",
         "",
     );
     // グラフ

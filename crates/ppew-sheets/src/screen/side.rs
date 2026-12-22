@@ -29,10 +29,12 @@ impl SheetsApp {
             format_panel::Field::FilterText => "field-filter-text",
             format_panel::Field::FindText => "field-find-text",
             format_panel::Field::FindWith => "field-find-with",
+            format_panel::Field::WhatIf(_) => "field-whatif",
         };
         let id: gpui::ElementId = match f {
             format_panel::Field::Rule(r) => (name, r as usize).into(),
             format_panel::Field::Chart(c) => (name, c as usize).into(),
+            format_panel::Field::WhatIf(i) => (name, i as usize).into(),
             _ => name.into(),
         };
         let el = button(id)
@@ -173,6 +175,9 @@ impl SheetsApp {
         }
         if plan.valid {
             col = col.child(self.valid_section(b, ins, cx));
+        }
+        if let Some(p) = b.whatif.as_ref().filter(|_| b.whatif_visible()) {
+            return col.child(self.whatif_section(b, p, ins, cx));
         }
         if let (false, Some(p)) = (b.reader, &b.clean) {
             return col.child(self.clean_section(b, p, cx));

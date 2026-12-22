@@ -174,6 +174,7 @@ impl Book {
         self.cond.open = false;
         self.valid.open = false;
         self.chart_sel = None;
+        self.whatif = None;
         let range = scan_range(&self.sel.rect(self.state.sel));
         self.scan_clean(range, None);
     }

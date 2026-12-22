@@ -40,6 +40,7 @@ mod testkit;
 mod theme;
 mod ui_layout;
 mod validation;
+mod whatif_ui;
 #[cfg(test)]
 mod window_tests;
 
@@ -590,6 +591,12 @@ impl SheetsApp {
             return;
         }
         // 「この数字はどこから」は Esc で閉じる（入力中の Esc は入力の取り消し）。
+        if key == "escape" && b.edit.is_none() && b.whatif_visible() {
+            b.whatif = None;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if key == "escape" && b.edit.is_none() && b.explain_visible() {
             b.explain = None;
             cx.stop_propagation();
@@ -1183,6 +1190,7 @@ impl SheetsApp {
             ),
             C::CleanData => self.book_op(Book::open_clean, cx),
             C::Explain => self.book_op(Book::open_explain, cx),
+            C::WhatIf => self.book_op(Book::open_whatif, cx),
             C::AddPivot => {
                 self.panel.reveal(width);
                 self.book_op(
@@ -1291,6 +1299,7 @@ impl SheetsApp {
             // 欄を閉じるのに表だけ暗いままにしない。
             if self.panel.is_open() {
                 b.explain = None;
+                b.whatif = None;
             }
         }
         self.panel.toggle(Self::viewport(window).0);

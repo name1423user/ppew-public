@@ -349,6 +349,10 @@ pub struct Book {
     pub clean: Option<crate::clean_ui::CleanPanel>,
     /// 右パネルの「この数字はどこから」の欄。
     pub explain: Option<crate::explain_ui::ExplainPanel>,
+    /// 右パネルの「試し書き」の欄。
+    pub whatif: Option<crate::whatif_ui::WhatIfPanel>,
+    /// 試し書きで残した案（アプリの実行中だけ。ファイルに書かない）。
+    pub plans: Vec<crate::whatif_ui::Plan>,
     /// 開いているコマンド検索（⌘K。打った文字は何より先にここへ）。
     pub palette: Option<command_palette::OpenPalette>,
     /// 右パネルの条件付き書式の欄。
@@ -397,6 +401,8 @@ impl Book {
             find: find_replace::FindPanel::default(),
             clean: None,
             explain: None,
+            whatif: None,
+            plans: Vec::new(),
             palette: None,
             cond: conditional_format::CondPanel::default(),
             valid: validation::ValidPanel::default(),
@@ -554,6 +560,8 @@ impl Book {
         self.chart_sel = None;
         // シートの番号がずれるので、調べた場所は持ち越さない。
         self.explain = None;
+        self.whatif = None;
+        self.plans.clear();
         let to = show.map_or(self.active, |s| s as usize).min(n - 1);
         self.hidden = sheet_tabs::hidden_of(&doc.wb, n);
         // 削除・元に戻すで非表示のシートに当たったら、近くの見えるシートを出す。
@@ -630,6 +638,7 @@ impl Book {
         self.refresh_active();
         self.check_filter_panel();
         self.refresh_explain();
+        self.refresh_whatif();
         if let Some(n) = warning_text(warnings, |i| {
             self.sheets
                 .get(i as usize)
@@ -1415,6 +1424,7 @@ impl Book {
         }
         self.clean_marks(&mut p, view);
         self.explain_marks(&mut p, view);
+        self.whatif_marks(&mut p, view);
         p.copy_box = self
             .clip
             .mark

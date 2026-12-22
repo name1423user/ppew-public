@@ -447,3 +447,94 @@ fn explain_opens_from_a_right_click_and_crosses_sheets() {
     w.press("explain-chart-0");
     assert!(book(&w, |b| b.chart_sel.is_some() && b.explain.is_some()));
 }
+
+/// 試し書き: つまみ・ボタン・入力欄で試し、案を残し、表に入れて1回で戻す。試している間は本が変わらない。
+#[test]
+fn whatif_tries_keeps_plans_and_applies_in_one_undo() {
+    let mut w = open();
+    with_book(&mut w, |b| {
+        // A1「冊数」B1=10、C1=B1*500
+        for (c, v) in ["冊数", "10", "=B1*500"].into_iter().enumerate() {
+            b.state.sel = (0, c);
+            b.begin_edit(Some(v));
+            b.commit_edit();
+        }
+        b.sel.collapse();
+        b.state.sel = (0, 1);
+    });
+    let edits = book(&w, |b| b.edits);
+    w.press("tb-data");
+    w.press("data-7");
+    assert!(w.shown("field-whatif-0"), "欄が開く");
+    let cell = |w: &Win<SheetsApp>, c: usize| book(w, |b| b.src().input(0, c));
+    let knob = |w: &Win<SheetsApp>| book(w, |b| b.whatif.as_ref().unwrap().knobs[0].value);
+    let row = |w: &Win<SheetsApp>| book(w, |b| b.whatif.as_ref().unwrap().rows[0].clone());
+    assert_eq!(row(&w).name, "冊数（C1）");
+    assert!(!w.shown("whatif-apply"), "変えるまで押せる物を出さない");
+
+    w.press("whatif-plus-0");
+    assert_eq!(knob(&w), 11.0);
+    assert_eq!((row(&w).now, row(&w).tried), ("5000".into(), "5500".into()));
+    assert_eq!(row(&w).diff.as_deref(), Some("+500"));
+    w.press("whatif-keep");
+
+    // つまみの右端まで引くと 20。
+    let track = w.find("whatif-slider-0").unwrap();
+    w.drag(
+        track.center(),
+        point(track.right() + px(40.0), track.center().y),
+    );
+    assert_eq!(knob(&w), 20.0);
+    w.keys("secondary-a");
+    w.press("field-whatif-0");
+    with_book(&mut w, |b| {
+        let f = b.field.as_mut().unwrap();
+        f.input = ppew_ui::line_input::LineInput::new("３０");
+    });
+    w.keys("enter");
+    assert_eq!(knob(&w), 30.0);
+    assert_eq!(row(&w).plans, [(1, "5500".into())]);
+    // ここまで表は変わらない。
+    assert_eq!((cell(&w, 1), book(&w, |b| b.edits)), ("10".into(), edits));
+
+    w.press("whatif-apply");
+    assert_eq!(cell(&w, 1), "30");
+    assert_eq!(book(&w, |b| b.src().value(0, 2)), "15000");
+    assert_eq!(knob(&w), 30.0);
+    assert!(!w.shown("whatif-apply"));
+    with_book(&mut w, |b| b.undo_redo(false, (800.0, 600.0)));
+    assert_eq!(cell(&w, 1), "10");
+    assert_eq!(knob(&w), 10.0);
+
+    w.press("whatif-use-1");
+    assert_eq!(knob(&w), 11.0);
+    w.press("whatif-drop-1");
+    assert!(book(&w, |b| b.plans.is_empty()));
+    w.keys("escape");
+    assert!(book(&w, |b| b.whatif.is_none()));
+}
+
+/// 試し書き: 数の無い選択は空の状態、閲覧モードでは開かない・出さない、✕ で閉じる。
+#[test]
+fn whatif_empty_reader_and_close() {
+    let mut w = open();
+    with_book(&mut w, Book::open_whatif);
+    w.press("tb-side");
+    assert!(w.shown("whatif-empty"));
+    w.press("whatif-close");
+    assert!(book(&w, |b| b.whatif.is_none()));
+    with_book(&mut w, |b| {
+        b.begin_edit(Some("5"));
+        b.commit_edit();
+        b.state.sel = (0, 0);
+        b.open_whatif();
+        b.reader = true;
+    });
+    assert!(!book(&w, |b| b.whatif_visible()));
+    assert!(!w.shown("field-whatif-0"));
+    with_book(&mut w, |b| {
+        b.whatif = None;
+        b.open_whatif();
+    });
+    assert!(book(&w, |b| b.whatif.is_none()));
+}
