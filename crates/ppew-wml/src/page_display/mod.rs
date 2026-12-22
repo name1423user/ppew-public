@@ -3,6 +3,7 @@
 //! 単位は pt、原点はページの左上。
 
 use std::borrow::Cow;
+use std::ops::Range;
 use std::sync::Arc;
 
 use ppew_core::display_list::{
@@ -11,6 +12,7 @@ use ppew_core::display_list::{
 use ppew_core::layout::TextRect;
 use ppew_core::model::Color;
 
+use crate::cell_edit::CellAt;
 use crate::model::{
     Align, Block as DocBlock, Document, HeaderFooterKind, HeaderFooterScope, Paragraph, Run,
     Section, Table, VertAlign, Wrap,
@@ -116,12 +118,24 @@ struct TableGlyphs {
 struct CellGlyphs {
     /// `TableRow::cells` の添字（結合で隠れるセルは並びに無い）。
     index: usize,
+    /// 結合の先頭のセル（行, 添字）。結合していなければ自分。
+    head: (usize, usize),
     /// 段の左端からの位置と幅。
     x: f32,
     width: f32,
     row_span: usize,
     fill: Option<Color>,
-    paras: Vec<GlyphLayout>,
+    paras: Vec<CellPara>,
+}
+
+#[derive(Clone)]
+struct CellPara {
+    /// セルの中のブロックの位置。
+    block: usize,
+    gl: GlyphLayout,
+    /// `BodyLayout::marks`・`decorations` と同じ。
+    marks: Option<Vec<SegKind>>,
+    decorations: Option<Vec<(bool, bool)>>,
 }
 
 /// 配置済みのヘッダーまたはフッター（本文の幅で折り返す）。
@@ -193,12 +207,7 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
                     .and_then(|s| s.size)
                     .or(doc.default_size)
                     .map_or(DEFAULT_SIZE_PT, |h| h as f32 / 2.0);
-                let (runs, m) = if p.revisions.is_empty() {
-                    (Cow::Borrowed(&p.runs), None)
-                } else {
-                    let (runs, kinds) = view_runs(p, view);
-                    (Cow::Owned(runs), Some(kinds))
-                };
+                let (runs, m) = shown_runs(p, view);
                 let label = number.filter(|t| !t.is_empty()).map(|t| {
                     let size = runs
                         .first()
@@ -515,13 +524,22 @@ fn layout_para(
     layout_glyphs(fonts, runs, size, width, &p.para_format(st.as_ref()))
 }
 
+/// 見せ方に応じたランと、変更履歴があればバイトごとの種類。
+fn shown_runs(p: &Paragraph, view: RevisionView) -> (Cow<'_, [Run]>, Option<Vec<SegKind>>) {
+    if p.revisions.is_empty() {
+        return (Cow::Borrowed(&p.runs), None);
+    }
+    let (runs, kinds) = view_runs(p, view);
+    (Cow::Owned(runs), Some(kinds))
+}
+
 fn para_height(gl: &GlyphLayout) -> f32 {
     gl.para.fmt.space_before + gl.para.heights.iter().sum::<f32>() + gl.para.fmt.space_after
 }
 
 /// 列の幅は編集で決めた値、無ければ等分。行の高さはセルの中身から決める。
 /// 罫線は指定が無ければ 0.5pt の黒（表スタイルは読み込んでいない）。
-/// shortcut: 読み込んだ表の列幅・結合はモデルに無いので、行ごとにセル数で等分する。
+/// shortcut: 読み込んだ表の列幅・横の結合はモデルに無いので、行ごとにセル数で等分する。
 /// 入れ子の表・セルの中の番号と画像は描かない。
 fn layout_table(
     fonts: &mut Fonts,
@@ -565,14 +583,18 @@ fn layout_table(
             let inner = (width - CELL_PAD_PT * 2.0).max(1.0);
             let paras = cell
                 .iter()
-                .filter_map(|b| match b {
-                    DocBlock::Paragraph(p) if p.revisions.is_empty() => {
-                        Some(layout_para(fonts, doc, p, &p.runs, inner))
-                    }
-                    DocBlock::Paragraph(p) => {
-                        Some(layout_para(fonts, doc, p, &view_runs(p, view).0, inner))
-                    }
-                    _ => None,
+                .enumerate()
+                .filter_map(|(block, b)| {
+                    let DocBlock::Paragraph(p) = b else {
+                        return None;
+                    };
+                    let (runs, marks) = shown_runs(p, view);
+                    Some(CellPara {
+                        block,
+                        gl: layout_para(fonts, doc, p, &runs, inner),
+                        marks,
+                        decorations: decoration_bytes(&runs),
+                    })
                 })
                 .collect();
             let fill = l
@@ -582,6 +604,7 @@ fn layout_table(
                 .and_then(|f| parse_color(&f.2));
             cells.push(CellGlyphs {
                 index: ci,
+                head: t.merge_head(ri, ci),
                 x: cx,
                 width,
                 row_span,
@@ -592,7 +615,7 @@ fn layout_table(
         let height = cells
             .iter()
             .filter(|c| c.row_span == 1)
-            .map(|c| c.paras.iter().map(para_height).sum())
+            .map(|c| c.paras.iter().map(|p| para_height(&p.gl)).sum())
             .fold(0.0, f32::max);
         rows.push((height, cells));
     }
@@ -603,7 +626,7 @@ fn layout_table(
             if c.row_span < 2 {
                 continue;
             }
-            let need: f32 = c.paras.iter().map(para_height).sum();
+            let need: f32 = c.paras.iter().map(|p| para_height(&p.gl)).sum();
             let end = (ri + c.row_span).min(rows.len());
             let have: f32 = rows[ri..end].iter().map(|r| r.0).sum();
             if need > have {
@@ -625,43 +648,113 @@ fn layout_table(
     }
 }
 
-/// 表の行（繰り返す見出し行が先）を段の左端 `x0`・高さ `top` から並べたときの、描くセルと矩形。
-fn for_cells<'a>(
-    t: &'a TableGlyphs,
-    rows: impl Iterator<Item = usize>,
-    x0: f32,
-    mut top: f32,
-    mut f: impl FnMut(usize, &'a CellGlyphs, TextRect),
-) {
-    for r in rows {
-        let Some((height, cells)) = t.rows.get(r) else {
-            continue;
-        };
-        for c in cells {
-            let h: f32 = t.rows.iter().skip(r).take(c.row_span).map(|r| r.0).sum();
-            let rect = TextRect {
-                x: x0 + c.x,
-                y: top,
-                width: c.width,
-                height: h,
-            };
-            f(r, c, rect);
-        }
-        top += height;
-    }
+/// ページに描くセル1つ。縦に結合してページをまたぐセルは、ページごとに分かれる。
+struct CellPart<'a> {
+    row: usize,
+    cell: &'a CellGlyphs,
+    rect: TextRect,
+    /// セルの中身のうち、ここに描く高さの範囲（セルの上端から。終わりが無限大なら残り全部）。
+    from: f32,
+    to: f32,
+    /// 次のページで繰り返した見出し行。
+    repeated: bool,
 }
 
-/// shortcut: 縦に結合したセルは、ページをまたいでも先頭の行の所に全体を描く。
-fn table_items(
+/// 表の行（繰り返す見出し行が先）を段の左端 `x0`・高さ `top` から並べたときのセル。
+/// 描画・当たり判定・キャレットはすべてこれを使う。
+fn cell_parts(
     t: &TableGlyphs,
-    rows: impl Iterator<Item = usize>,
+    repeated: Range<usize>,
+    rows: Range<usize>,
     x0: f32,
     top: f32,
-    out: &mut Vec<DisplayItem>,
-) {
-    for_cells(t, rows, x0, top, |_, c, at| {
+) -> Vec<CellPart<'_>> {
+    let height =
+        |r: Range<usize>| -> f32 { t.rows.get(r).into_iter().flatten().map(|r| r.0).sum() };
+    let mut out = vec![];
+    let mut group_top = top;
+    for (group, repeated) in [(repeated, true), (rows, false)] {
+        for (r, (_, cells)) in t.rows.iter().enumerate().take(group.end) {
+            for c in cells {
+                let end = (r + c.row_span).min(t.rows.len());
+                if end <= group.start {
+                    continue;
+                }
+                let (a, b) = (r.max(group.start), end.min(group.end));
+                out.push(CellPart {
+                    row: r,
+                    cell: c,
+                    rect: TextRect {
+                        x: x0 + c.x,
+                        y: group_top + height(group.start..a),
+                        width: c.width,
+                        height: height(a..b),
+                    },
+                    from: height(r..a),
+                    to: if b == end {
+                        f32::INFINITY
+                    } else {
+                        height(r..b)
+                    },
+                    repeated,
+                });
+            }
+        }
+        group_top += height(group);
+    }
+    out
+}
+
+/// セルの中の1行の置き場所。
+pub(crate) struct CellLine {
+    /// `CellGlyphs::paras` の番号と、その段落の中の行。
+    pub para: usize,
+    pub line: usize,
+    /// 行の文字の原点と上端。
+    pub x: f32,
+    pub top: f32,
+    pub height: f32,
+    /// セルの内側（余白を除く）の左端と幅。
+    pub col: (f32, f32),
+    pub repeated: bool,
+}
+
+/// `part` に描く行。ページの境目にかかる行は次のページへ送る。
+/// shortcut: 送った分だけ続きの行も下がるので、最後の行がセルの下に1行ぶんまではみ出すことがある。
+/// 直すときは、ページ割りの後で縦に結合した行の高さを決め直す。
+fn part_lines(part: &CellPart) -> Vec<CellLine> {
+    const EPS: f32 = 1e-3;
+    let mut out = vec![];
+    let (mut v, mut shift) = (0.0, None);
+    for (k, p) in part.cell.paras.iter().enumerate() {
+        v += p.gl.para.fmt.space_before;
+        for (line, &height) in p.gl.para.heights.iter().enumerate() {
+            let bottom = v + height;
+            if (part.from == 0.0 || bottom > part.from + EPS) && bottom <= part.to + EPS {
+                let shift = *shift.get_or_insert((part.from - v).max(0.0));
+                let x = part.rect.x + CELL_PAD_PT;
+                out.push(CellLine {
+                    para: k,
+                    line,
+                    x: x + p.gl.para.fmt.indent_left,
+                    top: part.rect.y + v - part.from + shift,
+                    height,
+                    col: (x, (part.rect.width - CELL_PAD_PT * 2.0).max(1.0)),
+                    repeated: part.repeated,
+                });
+            }
+            v = bottom;
+        }
+        v += p.gl.para.fmt.space_after;
+    }
+    out
+}
+
+fn table_items(t: &TableGlyphs, parts: &[CellPart], out: &mut Vec<DisplayItem>) {
+    for part in parts {
+        let at = part.rect;
         let path = rect(at.x, at.y, at.width, at.height);
-        if let Some(color) = c.fill {
+        if let Some(color) = part.cell.fill {
             out.push(DisplayItem::Fill {
                 path: path.clone(),
                 paint: Paint::Solid(color),
@@ -674,17 +767,68 @@ fn table_items(
                 width,
             });
         }
-        let mut y = at.y;
-        for gl in &c.paras {
-            let x = at.x + CELL_PAD_PT + gl.para.fmt.indent_left;
-            let mut line_top = y + gl.para.fmt.space_before;
-            for (lg, h) in gl.lines.iter().zip(&gl.para.heights) {
-                push_line(out, lg, x, line_top);
-                line_top += h;
+        for l in part_lines(part) {
+            let p = &part.cell.paras[l.para];
+            let Some(lg) = p.gl.lines.get(l.line) else {
+                continue;
+            };
+            push_line(out, lg, l.x, l.top);
+            let Some(r) = p.gl.para.ranges.get(l.line) else {
+                continue;
+            };
+            if let Some(deco) = &p.decorations {
+                push_decorations(out, lg, r.start, deco, l.x, l.top);
             }
-            y += para_height(gl);
+            if let Some(kinds) = &p.marks {
+                push_marks(out, lg, r.start, kinds, l.x, l.top);
+            }
         }
-    });
+    }
+}
+
+/// このページの表と、そのセル。縦書きは表を描かないので空。
+fn page_tables<'a>(
+    body: &'a BodyLayout,
+    laid: &'a LaidPage,
+) -> impl Iterator<Item = (&'a TableGlyphs, Vec<CellPart<'a>>)> {
+    let columns = laid.columns.iter().enumerate().filter(|_| !body.vertical);
+    columns.flat_map(move |(c, col)| {
+        col.placements.iter().filter_map(move |pl| {
+            let Placement::Rows {
+                block,
+                rows,
+                repeated,
+                y,
+            } = pl
+            else {
+                return None;
+            };
+            let t = body.tables.get(*block)?.as_ref()?;
+            let (x0, top) = (column_x(&body.geo, c), body.geo.margins[0] + y);
+            Some((t, cell_parts(t, repeated.clone(), rows.clone(), x0, top)))
+        })
+    })
+}
+
+/// 配置済みのセルの段落（セルの中のブロックの位置, 配置）。描かないセルは `None`。
+pub(crate) fn cell_paras(body: &BodyLayout, at: CellAt) -> Option<Vec<(usize, &GlyphLayout)>> {
+    let t = body
+        .tables
+        .iter()
+        .flatten()
+        .find(|t| t.body_index == at.block)?;
+    let c = t.rows.get(at.row)?.1.iter().find(|c| c.index == at.cell)?;
+    Some(c.paras.iter().map(|p| (p.block, &p.gl)).collect())
+}
+
+/// このページに描いた、セル `at` の行。
+pub(crate) fn cell_lines(body: &BodyLayout, laid: &LaidPage, at: CellAt) -> Vec<CellLine> {
+    page_tables(body, laid)
+        .filter(|(t, _)| t.body_index == at.block)
+        .flat_map(|(_, parts)| parts)
+        .filter(|p| (p.row, p.cell.index) == (at.row, at.cell))
+        .flat_map(|p| part_lines(&p))
+        .collect()
 }
 
 /// ページに描いた表のセル1つの位置。
@@ -700,40 +844,19 @@ pub struct CellRect {
 }
 
 /// このページの表のセル（クリックの当たりと選択の枠に使う）。位置は `page_display` が描くのと同じ。
-/// 縦書きは表を描かないので空。
+/// 結合したセルは、続きの部分もすべて先頭のセルの番号で返す（同じ番号の四角形が複数になる）。
+/// shortcut: 読み込んだ縦結合は1つの枠にせず、行ごとの四角形のまま描く。列の幅を読み込むときに1つにする。
 pub fn page_cells(body: &BodyLayout, laid: &LaidPage) -> Vec<CellRect> {
-    let mut out = vec![];
-    if body.vertical {
-        return out;
-    }
-    let g = &body.geo;
-    for (c, col) in laid.columns.iter().enumerate() {
-        let x0 = column_x(g, c);
-        for pl in &col.placements {
-            let Placement::Rows {
-                block,
-                rows,
-                repeated,
-                y,
-            } = pl
-            else {
-                continue;
-            };
-            let Some(Some(t)) = body.tables.get(*block) else {
-                continue;
-            };
-            let all = repeated.clone().chain(rows.clone());
-            for_cells(t, all, x0, g.margins[0] + y, |row, cell, rect| {
-                out.push(CellRect {
-                    block: t.body_index,
-                    row,
-                    cell: cell.index,
-                    rect,
-                });
-            });
-        }
-    }
-    out
+    page_tables(body, laid)
+        .flat_map(|(t, parts)| {
+            parts.into_iter().map(|p| CellRect {
+                block: t.body_index,
+                row: p.cell.head.0,
+                cell: p.cell.head.1,
+                rect: p.rect,
+            })
+        })
+        .collect()
 }
 
 fn column_x(g: &PageGeometry, column: usize) -> f32 {
@@ -1048,8 +1171,8 @@ fn column_items(body: &BodyLayout, col: &Page, x0: f32, out: &mut Vec<DisplayIte
                 y,
             } => {
                 if let Some(Some(t)) = body.tables.get(*block) {
-                    let all = repeated.clone().chain(rows.clone());
-                    table_items(t, all, x0, top + y, out);
+                    let parts = cell_parts(t, repeated.clone(), rows.clone(), x0, top + y);
+                    table_items(t, &parts, out);
                 }
                 continue;
             }

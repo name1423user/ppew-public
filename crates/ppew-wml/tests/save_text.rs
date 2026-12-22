@@ -96,6 +96,7 @@ fn table(cells: Vec<Vec<Block>>) -> Block {
             source: Source::default(),
         }],
         layout: TableLayout::default(),
+        loaded_merges: Default::default(),
         source: Source::default(),
     })
 }

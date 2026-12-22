@@ -3,22 +3,12 @@
 //! shortcut: 結合は範囲の記録だけ（隠れるセルの中身は残す）、罫線は表全体だけ。セルごとの罫線は
 //! 保存（WR-M5）と一緒に足す。
 
+use crate::cell_edit::table;
 use crate::edit::{EditError, Editor, Step};
 use crate::model::*;
 
-fn cell(text: &str) -> Vec<Block> {
-    let runs = if text.is_empty() {
-        vec![]
-    } else {
-        vec![Run {
-            text: text.to_string(),
-            ..Default::default()
-        }]
-    };
-    vec![Block::Paragraph(Paragraph {
-        runs,
-        ..Default::default()
-    })]
+fn empty_cell() -> Vec<Block> {
+    vec![Block::Paragraph(Paragraph::default())]
 }
 
 fn width(t: &Table) -> usize {
@@ -26,20 +16,12 @@ fn width(t: &Table) -> usize {
 }
 
 impl Editor {
-    fn table(&self, block: usize) -> Result<&Table, EditError> {
-        match self.document().body.get(block) {
-            Some(Block::Table(t)) => Ok(t),
-            Some(_) => Err(EditError::NotTable),
-            None => Err(EditError::NoSuchBlock),
-        }
-    }
-
     fn edit_table(
         &mut self,
         block: usize,
         f: impl FnOnce(&mut Table) -> Result<(), EditError>,
     ) -> Result<(), EditError> {
-        let mut t = self.table(block)?.clone();
+        let mut t = table(self.document(), block)?.clone();
         f(&mut t)?;
         self.run(Step::Body(block, 1, vec![Block::Table(t)]))
     }
@@ -53,7 +35,7 @@ impl Editor {
             return Err(EditError::NoSuchBlock);
         }
         let row = TableRow {
-            cells: (0..cols).map(|_| cell("")).collect(),
+            cells: (0..cols).map(|_| empty_cell()).collect(),
             ..Default::default()
         };
         let t = Table {
@@ -63,25 +45,6 @@ impl Editor {
         self.run(Step::Body(at, 0, vec![Block::Table(t)]))
     }
 
-    /// セルの中身を `text`（1段落）に置き換える。
-    pub fn set_cell_text(
-        &mut self,
-        block: usize,
-        row: usize,
-        col: usize,
-        text: &str,
-    ) -> Result<(), EditError> {
-        self.edit_table(block, |t| {
-            let c = t
-                .rows
-                .get_mut(row)
-                .and_then(|r| r.cells.get_mut(col))
-                .ok_or(EditError::OutOfRange)?;
-            *c = cell(text);
-            Ok(())
-        })
-    }
-
     /// `at` 行目の前に空の行を入れる（`at == 行数` で末尾）。
     pub fn insert_row(&mut self, block: usize, at: usize) -> Result<(), EditError> {
         self.edit_table(block, |t| {
@@ -89,10 +52,11 @@ impl Editor {
                 return Err(EditError::OutOfRange);
             }
             let row = TableRow {
-                cells: (0..width(t).max(1)).map(|_| cell("")).collect(),
+                cells: (0..width(t).max(1)).map(|_| empty_cell()).collect(),
                 ..Default::default()
             };
             t.rows.insert(at, row);
+            t.loaded_merges.clear();
             let l = &mut t.layout;
             for m in &mut l.merges {
                 if m.row >= at {
@@ -117,6 +81,7 @@ impl Editor {
                 return Err(EditError::OutOfRange);
             }
             t.rows.remove(row);
+            t.loaded_merges.clear();
             let l = &mut t.layout;
             l.fills.retain(|f| f.0 != row);
             for f in &mut l.fills {
@@ -135,8 +100,9 @@ impl Editor {
             if at > width(t) || width(t) >= 63 {
                 return Err(EditError::OutOfRange);
             }
+            t.loaded_merges.clear();
             for r in &mut t.rows {
-                r.cells.insert(at.min(r.cells.len()), cell(""));
+                r.cells.insert(at.min(r.cells.len()), empty_cell());
             }
             let l = &mut t.layout;
             if at <= l.col_widths.len() {
@@ -164,6 +130,7 @@ impl Editor {
             if col >= width(t) || width(t) == 1 {
                 return Err(EditError::OutOfRange);
             }
+            t.loaded_merges.clear();
             for r in &mut t.rows {
                 if col < r.cells.len() {
                     r.cells.remove(col);
@@ -204,7 +171,10 @@ impl Editor {
             let hit = |m: &CellMerge| {
                 row < m.row + m.row_span && m.row < re && col < m.col + m.col_span && m.col < ce
             };
-            if t.layout.merges.iter().any(hit) {
+            let inside = |c: &(usize, usize)| (row..re).contains(&c.0) && (col..ce).contains(&c.1);
+            let loaded = &t.loaded_merges;
+            if t.layout.merges.iter().any(hit) || loaded.iter().any(|(a, b)| inside(a) || inside(b))
+            {
                 return Err(EditError::OutOfRange);
             }
             t.layout.merges.push(CellMerge {

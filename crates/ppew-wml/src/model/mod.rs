@@ -463,7 +463,27 @@ pub struct Table {
     pub rows: Vec<TableRow>,
     /// 編集で決める幅・結合・罫線・塗り（読み込みでは入らない。保存は WR-M5 で）。
     pub layout: TableLayout,
+    /// 読み込んだ縦結合（`w:vMerge`）の、続きのセル → 先頭のセル（行, `TableRow::cells` の添字）。
+    /// 行・列を足し引きすると外す（その保存は `tcPr` を書かないので結合も無くなる）。
+    pub loaded_merges: std::collections::BTreeMap<(usize, usize), (usize, usize)>,
     pub source: Source,
+}
+
+impl Table {
+    /// 結合で隠れるセルなら、その結合の先頭のセル。ほかは自分。
+    pub fn merge_head(&self, row: usize, cell: usize) -> (usize, usize) {
+        if let Some(&head) = self.loaded_merges.get(&(row, cell)) {
+            return head;
+        }
+        self.layout
+            .merges
+            .iter()
+            .find(|m| {
+                (m.row..m.row + m.row_span).contains(&row)
+                    && (m.col..m.col + m.col_span).contains(&cell)
+            })
+            .map_or((row, cell), |m| (m.row, m.col))
+    }
 }
 
 /// 表の見た目の指定。空なら元の XML のまま。
