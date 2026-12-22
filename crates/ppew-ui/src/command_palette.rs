@@ -154,9 +154,11 @@ pub fn view<V: 'static, C: Copy + 'static>(
         let why = why(e.command);
         let cmd = e.command;
         let pick = on_pick.clone();
+        let selected = row == palette.selected;
         list = list.child(
             div()
                 .id(("palette-row", row))
+                .group("palette-row")
                 .px_3()
                 .py_1()
                 .flex()
@@ -164,7 +166,7 @@ pub fn view<V: 'static, C: Copy + 'static>(
                 .gap_2()
                 .text_sm()
                 .cursor_pointer()
-                .when(row == palette.selected, |d| d.bg(theme::HOVER))
+                .when(selected, |d| d.bg(theme::HOVER))
                 .hover(|s| s.bg(theme::HOVER))
                 .on_click(cx.listener(move |v, _, window, cx| pick(v, cmd, window, cx)))
                 .child(
@@ -172,17 +174,19 @@ pub fn view<V: 'static, C: Copy + 'static>(
                         .flex_1()
                         .min_w_0()
                         .text_color(if why.is_some() {
-                            theme::TEXT_MUTED
+                            theme::muted_on(selected)
                         } else {
                             theme::TEXT
                         })
+                        .group_hover("palette-row", |s| s.text_color(theme::TEXT))
                         .child(e.name.clone()),
                 )
                 .child(
                     div()
                         .flex_none()
                         .text_xs()
-                        .text_color(theme::TEXT_MUTED)
+                        .text_color(theme::muted_on(selected))
+                        .group_hover("palette-row", |s| s.text_color(theme::TEXT))
                         .child(why.unwrap_or(e.shortcut)),
                 ),
         );
