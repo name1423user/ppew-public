@@ -567,7 +567,7 @@ mod parts {
             }
             assert!(x.contains("追加"));
         }
-        // ランを分ける編集は、黙って注記を消さずに断る
+        // ランを分ける編集でも、注記は元の数のまま残る
         let mut ed = Editor::new(load_package(&pkg).unwrap());
         ed.apply(Edit::SetRunFormat {
             from: pos(2, 1),
@@ -576,6 +576,16 @@ mod parts {
             italic: None,
         })
         .unwrap();
-        assert!(save_edited(&pkg, &ed).is_err());
+        let (_, back) = reopen(save_edited(&pkg, &ed).unwrap());
+        let marks = |d: &Document| {
+            let Block::Paragraph(p) = &d.body[2] else {
+                panic!()
+            };
+            let m = p.revisions.iter();
+            m.map(|m| (m.id, m.kind, m.start, m.end, m.text.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert!(!marks(&back).is_empty());
+        assert_eq!(marks(&back), marks(ed.document()));
     }
 }

@@ -46,7 +46,9 @@ fn text(v: Vec<u8>) -> String {
 fn marked(runs: Vec<Run>, marks: Vec<RevisionMark>) -> Result<String, SaveError> {
     let mut p = para(0, runs);
     p.revisions = marks;
-    revision_runs_xml(b"", "w:", &p, &|_| None).map(text)
+    let mut w = RunWriter::new(b"", "w:", &p, None, &|_| None)?;
+    p.runs.iter().try_for_each(|r| w.run(r))?;
+    w.finish(p.runs.last()).map(text)
 }
 
 fn save(xml: &str, o: &Paragraph, p: &Paragraph) -> String {

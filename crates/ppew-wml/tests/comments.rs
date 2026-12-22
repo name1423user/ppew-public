@@ -100,14 +100,26 @@ fn comments_reply_to_loaded_comment_with_para_id() {
 }
 
 #[test]
-fn comments_unsupported_cases_are_refused_not_dropped() {
-    // 文字以外を含むランの途中には足せない（黙って落とさず断る）
+fn comment_inside_a_run_with_a_tab_splits_around_it() {
     let (pkg, mut e) = open(mini_docx(
         "<w:p><w:r><w:t>ab</w:t><w:tab/><w:t>cd</w:t></w:r></w:p>",
         &[],
         "",
         "",
     ));
-    e.add_comment(p(0, 1), p(0, 2), "A", "d", "x").unwrap();
-    assert!(save_edited(&pkg, &e).is_err());
+    e.add_comment(p(0, 1), p(0, 3), "A", "d", "x").unwrap();
+    let out = save_edited(&pkg, &e).unwrap();
+    let x = part_text(&out, "word/document.xml");
+    let t = |s: &str| format!("<w:t xml:space=\"preserve\">{s}</w:t>");
+    let want = format!(
+        "<w:r>{}</w:r><w:commentRangeStart w:id=\"0\"/><w:r>{}<w:tab/></w:r><w:commentRangeEnd",
+        t("a"),
+        t("b")
+    );
+    assert!(x.contains(&want), "{x}");
+    assert!(x.contains("<w:r><w:t>cd</w:t></w:r></w:p>"), "{x}");
+    assert_eq!(
+        load_docx_bytes(out).unwrap().comments[0].range,
+        Some((p(0, 1), p(0, 3)))
+    );
 }

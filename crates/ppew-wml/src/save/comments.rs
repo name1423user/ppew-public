@@ -4,10 +4,9 @@
 //! 資料に無い所（仮決め）: 拡張の部品の型は MS-DOCX の記述（関係 `…/office/2011/relationships/commentsExtended`、
 //! 内容の種類 `…wordprocessingml.commentsExtended+xml`、`w15:commentEx @paraId @paraIdParent @done`）。Word での確認は手動確認待ち。
 //!
-//! shortcut: 元からあるコメントの本文・作成者の変更は保存できない（`Unsupported`）。範囲の印は、段落の `w:r` が
-//! モデルのランと1対1に並ぶ段落（変更履歴の削除を持たない）にだけ足せる。1つのランの中で切るのは `rPr` と `t` だけのランに限る。
+//! shortcut: 元からあるコメントの本文・作成者の変更は保存できない（`Unsupported`）。
 
-use super::body::raw_runs;
+use super::body::open_tag_bytes;
 use super::parts::{CT_WML, Ctx, DECL, R, W, append_to_root, rels_name};
 use super::raw::{Raw, esc, parse_raw, splice};
 use crate::edit::Editor;
@@ -275,7 +274,7 @@ pub(super) fn save_comments(
         None => pkg.read_xml_part(&main).map_err(|_| SaveError::Broken)?,
     };
     let ids: Vec<i32> = deleted.iter().map(|c| c.id).collect();
-    *main_xml = Some(body_marks(&base, &main_pfx, &doc.body, &new, &ids)?);
+    *main_xml = Some(body_marks(&base, &main_pfx, &new, &ids)?);
     Ok(())
 }
 
@@ -301,11 +300,19 @@ fn removals(n: &Raw, ids: &[i32], out: &mut Reps) {
     }
 }
 
-fn has_named(n: &Raw, name: &str) -> bool {
-    n.kids.iter().any(|k| k.name == name || has_named(k, name))
+/// `w:r` と、変更履歴の削除（`w:del`）の中か（`raw_runs` と同じ順）。
+fn runs_in<'a>(n: &'a Raw, del: bool, out: &mut Vec<(&'a Raw, bool)>) {
+    for c in n.kids.iter().filter(|c| c.name != "pPr") {
+        if c.name == "r" {
+            out.push((c, del))
+        } else {
+            runs_in(c, del || c.name == "del", out)
+        }
+    }
 }
 
-/// 段落 `para`（本文の `p` 要素 `praw`）の文字の位置 `offset` に印を足す置き換えを作る。
+/// 段落 `para`（本文の `p` 要素 `praw` を読んだもの）の文字の位置に印を足す置き換えを作る。
+/// 印は消した文字（`w:del`）の外に置く。
 fn para_marks(
     xml: &[u8],
     praw: &Raw,
@@ -313,17 +320,10 @@ fn para_marks(
     mut marks: Vec<(usize, String)>,
     out: &mut Reps,
 ) -> Result<(), SaveError> {
-    if has_named(praw, "del") || praw.is_empty_el() {
-        return Err(no(
-            "変更履歴の削除のある段落・空の段落へのコメントの保存はまだできません",
-        ));
-    }
     let mut runs_raw = vec![];
-    raw_runs(praw, &mut runs_raw);
+    runs_in(praw, false, &mut runs_raw);
     if runs_raw.len() != para.runs.len() {
-        return Err(no(
-            "ランの並びが元の XML と合わない段落へのコメントの保存はまだできません",
-        ));
+        return Err(SaveError::Broken);
     }
     marks.sort_by_key(|m| m.0);
     let total: usize = para.runs.iter().map(|r| r.text.chars().count()).sum();
@@ -331,7 +331,8 @@ fn para_marks(
         return Err(no("コメントの範囲が段落の外です"));
     }
     let mut acc = 0usize;
-    for (run, raw) in para.runs.iter().zip(&runs_raw) {
+    let live = || runs_raw.iter().zip(&para.runs).filter(|((_, del), _)| !del);
+    for ((raw, _), run) in live() {
         let l = run.text.chars().count();
         let (before, rest): (Vec<_>, Vec<_>) = marks.into_iter().partition(|m| m.0 <= acc);
         marks = rest;
@@ -342,72 +343,92 @@ fn para_marks(
         let (inside, rest): (Vec<_>, Vec<_>) = marks.into_iter().partition(|m| m.0 < acc + l);
         marks = rest;
         if !inside.is_empty() {
-            out.push((
-                raw.start..raw.end,
-                split_run(xml, raw, &run.text, acc, inside)?,
-            ));
+            out.push((raw.start..raw.end, split_run(xml, raw, l, acc, inside)?));
         }
         acc += l;
     }
     if !marks.is_empty() {
         let s: String = marks.into_iter().map(|m| m.1).collect();
-        let at = runs_raw.last().map_or(praw.close_start, |r| r.end);
-        out.push((at..at, s.into_bytes()));
+        if praw.is_empty_el() {
+            let open = open_tag_bytes(xml, praw);
+            let p = [&open, s.as_bytes(), format!("</{}>", praw.qname).as_bytes()].concat();
+            out.push((praw.start..praw.end, p));
+        } else {
+            let at = live()
+                .next_back()
+                .map_or(praw.close_start, |((r, _), _)| r.end);
+            out.push((at..at, s.into_bytes()));
+        }
     }
     Ok(())
 }
 
-/// `rPr` と `t` だけのランを、印の所で切って印を挟む。
+/// ランを印の所で切って印を挟む。`len` はランの文字数（読み込みと同じ数え方）。
 fn split_run(
     xml: &[u8],
     raw: &Raw,
-    text: &str,
+    len: usize,
     acc: usize,
     marks: Vec<(usize, String)>,
 ) -> Result<Vec<u8>, SaveError> {
-    let ts: Vec<&Raw> = raw.kids.iter().filter(|k| k.name == "t").collect();
-    let plain = !raw.is_empty_el()
-        && ts.len() == 1
-        && raw
-            .kids
-            .iter()
-            .all(|k| matches!(k.name.as_str(), "rPr" | "t"));
-    if !plain {
-        return Err(no(
-            "文字以外を含むランの途中へのコメントの保存はまだできません",
-        ));
-    }
     let pfx = raw.prefix();
-    let open = &xml[raw.start..raw.open_end];
-    let rpr = raw
-        .kid("rPr")
-        .map(|k| &xml[k.start..k.end])
-        .unwrap_or_default();
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = Vec::new();
-    let mut from = 0usize;
-    let piece = |a: usize, b: usize, out: &mut Vec<u8>| {
-        if a < b {
-            out.extend_from_slice(open);
-            out.extend_from_slice(rpr);
-            let s: String = chars[a..b].iter().collect();
-            out.extend(
-                format!(
-                    "<{pfx}t xml:space=\"preserve\">{}</{pfx}t></{}>",
-                    esc(&s),
-                    raw.qname
-                )
-                .into_bytes(),
-            );
+    let rpr = raw.kid("rPr").map(|k| &xml[k.start..k.end]);
+    let open = [&xml[raw.start..raw.open_end], rpr.unwrap_or_default()].concat();
+    let close = format!("</{}>", raw.qname);
+    let mut out = open.clone();
+    let mut started = false; // 開いたランに中身があるか
+    let mut marks = marks.into_iter().map(|(o, m)| (o - acc, m)).peekable();
+    let mut at = 0;
+    let mut cut = |at: usize, out: &mut Vec<u8>, started: &mut bool| {
+        while let Some((_, m)) = marks.next_if(|m| m.0 <= at) {
+            if *started {
+                out.extend_from_slice(close.as_bytes());
+            } else {
+                out.truncate(out.len() - open.len());
+            }
+            out.extend(m.into_bytes());
+            out.extend_from_slice(&open);
+            *started = false;
         }
+        marks.peek().map(|m| m.0)
     };
-    for (off, bytes) in marks {
-        let k = off - acc;
-        piece(from, k, &mut out);
-        out.extend(bytes.into_bytes());
-        from = k;
+    for k in raw.kids.iter().filter(|k| k.name != "rPr") {
+        let mut next = cut(at, &mut out, &mut started);
+        if k.name != "t" {
+            out.extend_from_slice(&xml[k.start..k.end]);
+            started = true;
+            at += usize::from(matches!(k.name.as_str(), "tab" | "br" | "cr"));
+            continue;
+        }
+        let text = std::str::from_utf8(&xml[k.open_end..k.close_start])
+            .ok()
+            .and_then(|t| quick_xml::escape::unescape(t).ok())
+            .ok_or(SaveError::Broken)?;
+        let chars: Vec<char> = text.chars().collect();
+        let end = at + chars.len();
+        if next.is_none_or(|n| n >= end) {
+            out.extend_from_slice(&xml[k.start..k.end]);
+            started = true;
+            at = end;
+            continue;
+        }
+        let first = at;
+        while at < end {
+            let to = next.map_or(end, |n| n.min(end));
+            let s: String = chars[at - first..to - first].iter().collect();
+            out.extend(format!("<{pfx}t xml:space=\"preserve\">{}</{pfx}t>", esc(&s)).into_bytes());
+            started = true;
+            at = to;
+            if at < end {
+                next = cut(at, &mut out, &mut started);
+            }
+        }
     }
-    piece(from, chars.len(), &mut out);
+    // 数え方が読み込みと合わなければ、印を違う所に置かないように断る
+    if at != len || cut(at, &mut out, &mut started).is_some() {
+        return Err(SaveError::Broken);
+    }
+    out.extend_from_slice(close.as_bytes());
     Ok(out)
 }
 
@@ -415,12 +436,15 @@ fn split_run(
 fn body_marks(
     xml: &[u8],
     pfx: &str,
-    body_now: &[Block],
     new: &[&Comment],
     deleted: &[i32],
 ) -> Result<Vec<u8>, SaveError> {
     let root = parse_raw(xml)?;
     let body = root.kid("body").ok_or(SaveError::Broken)?;
+    // 変更履歴の印や新しいランで分けた後の並びは、書いた XML を読み直して合わせる
+    let body_now = crate::docx::parse_document_xml(xml, "", &Default::default())
+        .map_err(|_| SaveError::Broken)?
+        .body;
     if body.kids.len() != body_now.len() {
         return Err(SaveError::Broken);
     }

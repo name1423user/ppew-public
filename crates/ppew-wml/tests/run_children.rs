@@ -54,7 +54,7 @@ fn run_children_that_cannot_be_rewritten_refuse_the_save() {
 }
 
 #[test]
-fn run_count_change_keeps_bookmarks_and_refuses_unknown_paragraph_children() {
+fn run_count_change_keeps_bookmarks_and_unknown_paragraph_children() {
     let bold = || Edit::SetRunStyle {
         from: p(0),
         to: p(1),
@@ -71,7 +71,8 @@ fn run_count_change_keeps_bookmarks_and_refuses_unknown_paragraph_children() {
     );
     assert!(s < r && r < e, "{x}");
     let body = "<w:p><w:permStart w:id=\"1\"/><w:r><w:t>ab</w:t></w:r></w:p>";
-    assert!(edit(body, bold()).is_err());
+    let x = edit(body, bold()).unwrap();
+    assert!(x.contains("<w:p><w:permStart w:id=\"1\"/><w:r>"), "{x}");
 }
 
 #[test]
@@ -102,14 +103,18 @@ fn join(from: usize, to: usize) -> Edit {
 
 #[test]
 fn joining_paragraphs_checks_the_second_paragraph() {
-    for second in [
-        "<w:r><w:sym w:font=\"Wingdings\" w:char=\"F04A\"/><w:t>cd</w:t></w:r>",
-        "<w:r><w:t>cd</w:t></w:r><w:r><w:drawing/></w:r>",
-        "<w:permStart w:id=\"1\"/><w:r><w:t>cd</w:t></w:r>",
-    ] {
-        let body = format!("<w:p><w:r><w:t>ab</w:t></w:r></w:p><w:p>{second}</w:p>");
-        assert!(edit(&body, join(2, 0)).is_err(), "{second}");
+    let two = |second: &str| format!("<w:p><w:r><w:t>ab</w:t></w:r></w:p><w:p>{second}</w:p>");
+    let sym = "<w:r><w:sym w:font=\"Wingdings\" w:char=\"F04A\"/><w:t>cd</w:t></w:r>";
+    let drawing = "<w:r><w:t>cd</w:t></w:r><w:r><w:drawing/></w:r>";
+    // ランが丸ごと移るなら、中の記号・図も元の XML のまま残る
+    for second in [sym, drawing] {
+        let x = edit(&two(second), join(2, 0)).unwrap();
+        assert!(x.contains(&format!("{second}</w:p>")), "{x}");
     }
+    // ランの途中からなら、記号の行き先が無いので断る
+    assert!(edit(&two(sym), join(2, 1)).is_err());
+    let perm = "<w:permStart w:id=\"1\"/><w:r><w:t>cd</w:t></w:r>";
+    assert!(edit(&two(perm), join(2, 0)).is_err());
     // テキストの無い段落をつないでも、ブックマークは消さない
     let body = "<w:p><w:r><w:t>ab</w:t></w:r></w:p><w:p><w:bookmarkStart w:id=\"1\" w:name=\"here\"/><w:bookmarkEnd w:id=\"1\"/></w:p>";
     let x = edit(body, join(2, 0)).unwrap();

@@ -248,7 +248,7 @@ fn comment_marks_inside_and_at_the_end_of_runs() {
     let back = load_docx_bytes(save(&pkg, &e)).unwrap();
     assert_eq!(anchor_text(&back, 0).unwrap(), "fg");
 
-    // 文字以外を含むランは、端ならよいが途中は切れない
+    // 文字以外を含むランは、端なら分けない
     let body = "<w:p><w:r><w:t>ab</w:t><w:tab/></w:r><w:r><w:t>cd</w:t></w:r></w:p>";
     let (pkg, mut e) = open(mini_docx(body, &[], "", ""));
     e.add_comment(p(0, 0), p(0, 3), "A", "d", "c").unwrap();
@@ -256,16 +256,22 @@ fn comment_marks_inside_and_at_the_end_of_runs() {
     assert!(x.contains("<w:r><w:t>ab</w:t><w:tab/></w:r>"), "{x}");
     let (pkg, mut e) = open(mini_docx(body, &[], "", ""));
     e.add_comment(p(0, 0), p(0, 1), "A", "d", "c").unwrap();
-    refused(&pkg, &e, "文字以外を含むラン");
+    let back = load_docx_bytes(save(&pkg, &e)).unwrap();
+    assert_eq!(anchor_text(&back, 0).unwrap(), "a");
 }
 
 #[test]
-fn comment_on_deleted_or_empty_paragraph_is_refused() {
+fn comment_on_deleted_or_empty_paragraph_stays_outside_the_deletion() {
     let del = "<w:p><w:del w:id=\"1\" w:author=\"A\"><w:r><w:delText>x</w:delText></w:r></w:del><w:r><w:t>ab</w:t></w:r></w:p>";
     for body in [del, "<w:p/>"] {
         let (pkg, mut e) = open(mini_docx(body, &[], "", ""));
         e.add_comment(p(0, 0), p(0, 0), "A", "d", "c").unwrap();
-        refused(&pkg, &e, "削除のある段落・空の段落");
+        let out = save(&pkg, &e);
+        let x = part_text(&out, "word/document.xml");
+        let mark = x.find("<w:commentRangeStart").unwrap();
+        assert!(x.find("</w:del>").is_none_or(|d| d < mark), "{x}");
+        let back = load_docx_bytes(out).unwrap();
+        assert_eq!(back.comments[0].range, Some((p(0, 0), p(0, 0))));
     }
 }
 
