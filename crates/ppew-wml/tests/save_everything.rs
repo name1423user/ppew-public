@@ -137,6 +137,20 @@ const OPS: &[Op] = &[
     }),
 ];
 
+/// `TEXTS` の後ろに表（幅・結合・罫線・塗り）を入れる。
+fn add_table(e: &mut Editor) {
+    let b = TEXTS.len();
+    e.insert_table(b, 3, 3).unwrap();
+    e.set_cell_text(b, 0, 1, "隠れる文").unwrap();
+    e.set_cell_text(b, 2, 2, "角").unwrap();
+    e.merge_cells(b, 0, 0, 2, 2).unwrap();
+    e.set_col_width(b, 2, 2000).unwrap();
+    e.set_cell_fill(b, 0, 0, Some("FFEE00")).unwrap();
+    let (width, color) = (12, "00AA00".into());
+    e.set_table_border(b, Some(Border { width, color }))
+        .unwrap();
+}
+
 /// `TEXTS` の後ろに見出しを写した目次を入れる。
 fn toc(e: &mut Editor) {
     e.apply_style(0, 0, Some("Heading1")).unwrap();
@@ -219,6 +233,22 @@ fn check(bytes: &[u8]) {
 
 fn look_blocks(d: &Document, blocks: &[Block], out: &mut Vec<String>) {
     for b in blocks {
+        if let Block::Table(t) = b {
+            let l = &t.layout;
+            // 指定の無い罫線は 0.5pt の黒
+            let border = l
+                .border
+                .as_ref()
+                .map_or((4, "000000"), |b| (b.width, &b.color));
+            out.push(format!("表 {:?} {:?} {border:?}", l.merges, l.fills));
+            for (r, row) in t.rows.iter().enumerate() {
+                for (c, cell) in row.cells.iter().enumerate() {
+                    if t.merge_head(r, c) == (r, c) {
+                        look_blocks(d, cell, out);
+                    }
+                }
+            }
+        }
         let Block::Paragraph(q) = b else { continue };
         let mut runs: Vec<(String, String)> = vec![];
         for r in &q.runs {
@@ -336,7 +366,10 @@ const FILES: [Option<&str>; 4] = [
 #[test]
 fn each_operation_survives_save_and_reopen() {
     for file in FILES {
-        for (name, op) in OPS.iter().chain(&[("目次", toc as fn(&mut Editor))]) {
+        for (name, op) in OPS
+            .iter()
+            .chain(&[("表", add_table as fn(&mut Editor)), ("目次", toc)])
+        {
             let (pkg, mut e) = open(file);
             if *name == "目次" {
                 OPS.iter().find(|o| o.0 == "スタイル").unwrap().1(&mut e);
@@ -357,6 +390,7 @@ fn all_operations_together_survive_two_rounds() {
         for (_, op) in OPS {
             op(&mut e);
         }
+        add_table(&mut e);
         toc(&mut e);
         let out = save(&pkg, &e);
         same(&what, e.document(), &load_docx_bytes(out.clone()).unwrap());

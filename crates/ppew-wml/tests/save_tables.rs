@@ -1,12 +1,14 @@
 //! UI-2j: 表の列の幅・結合・罫線・塗りを保存し、開き直して同じ見た目になること（AC-009）。
 mod common;
 use common::*;
+use ppew_core::display_list::DisplayItem;
 use ppew_core::package::{Limits, Package, open_package_bytes};
 use ppew_wml::cell_edit::CellAt;
 use ppew_wml::docx::load_package;
 use ppew_wml::edit::{Edit, Editor, Pos};
 use ppew_wml::model::*;
-use ppew_wml::page_display::{layout_body, page_cells, paginate_body};
+use ppew_wml::numbering::labels;
+use ppew_wml::page_display::{layout_body, page_cells, page_display, paginate_body};
 use ppew_wml::save::{save_edited, save_new};
 
 fn open(bytes: Vec<u8>) -> (Package, Editor) {
@@ -436,4 +438,92 @@ fn uneven_rtf_rows_look_the_same_after_saving() {
     let (_, back) = open(save(None, &e));
     same("rtf", e.document(), back.document());
     assert_eq!(table(back.document(), 0).layout.merges[0].col_span, 3);
+}
+
+/// セルの中の番号・記号と画像も描く。番号は本文と続けて、文書の順に数える。
+#[test]
+fn labels_and_images_in_cells_are_drawn() {
+    let mut e = Editor::new(Document::new_blank());
+    e.insert_table(0, 1, 2).unwrap();
+    e.set_cell_text(0, 0, 0, "項目").unwrap();
+    let texts = |d: &Document| {
+        let body = layout_body(d);
+        let page = &paginate_body(&body)[0];
+        let items = page_display(&body, page).items;
+        let runs = |i: &&DisplayItem| matches!(i, DisplayItem::Glyphs { .. });
+        let images: Vec<_> = items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::Image { origin, size, .. } => Some((*origin, *size)),
+                _ => None,
+            })
+            .collect();
+        let cells = page_cells(&body, page);
+        (items.iter().filter(runs).count(), images, cells[0].rect)
+    };
+    let (plain, images, cell) = texts(e.document());
+    assert!(images.is_empty());
+
+    e.start_list(1, 1, true).unwrap();
+    let mut d = e.document().clone();
+    let number = match &d.body[1] {
+        Block::Paragraph(p) => p.numbering.clone(),
+        _ => None,
+    };
+    assert!(number.is_some());
+    let before = texts(&d).0;
+    let Block::Table(t) = &mut d.body[0] else {
+        panic!()
+    };
+    let Block::Paragraph(p) = &mut t.rows[0].cells[0][0] else {
+        panic!()
+    };
+    p.numbering = number;
+    assert_eq!(texts(&d).0, before + 1);
+    assert!(before >= plain);
+    assert_eq!(labels(&d)[1].as_deref(), Some("2."));
+
+    // 40pt × 30pt の行内の画像: セルの中に置き、行がその分だけ高くなる
+    let image = |wrap| Run {
+        new_image: Some(NewImage {
+            id: 0,
+            ext: "png".into(),
+            bytes: vec![1],
+            cx: 40 * 12700,
+            cy: 30 * 12700,
+            wrap,
+        }),
+        ..Default::default()
+    };
+    let with = |wrap| {
+        let mut d = d.clone();
+        let Block::Table(t) = &mut d.body[0] else {
+            panic!()
+        };
+        let Block::Paragraph(p) = &mut t.rows[0].cells[0][0] else {
+            panic!()
+        };
+        p.runs.push(image(wrap));
+        d
+    };
+    let (_, images, tall) = texts(&with(None));
+    assert_eq!(images.len(), 1);
+    let (at, size) = images[0];
+    assert!((tall.height - cell.height - 30.0).abs() < 0.1);
+    assert!(at.x >= tall.x && at.x + size.width <= tall.x + tall.width);
+    assert!((at.y + size.height - tall.y - tall.height).abs() < 0.1);
+    let (_, images, floating) = texts(&with(Some(Wrap::InFront)));
+    assert_eq!((images.len(), images[0].0.y), (1, floating.y));
+    assert_eq!(floating.height, cell.height);
+
+    // 保存して開き直しても、画像はセルの中に残る
+    let e = Editor::new(with(None));
+    let (_, back) = open(save(None, &e));
+    let blocks = &table(back.document(), 0).rows[0].cells[0];
+    let n = |b: &Block| match b {
+        Block::Paragraph(p) => p.images.len(),
+        _ => 0,
+    };
+    assert_eq!(blocks.iter().map(n).sum::<usize>(), 1);
+    same("画像", e.document(), back.document());
 }
