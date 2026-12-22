@@ -307,6 +307,15 @@ impl Autosave {
             })
     }
 
+    /// PDF の書き出し先にできない理由（開いている本体・上書きしない元・.doc・.rtf）。
+    pub fn export_refusal(&self, target: &Path) -> Option<&'static str> {
+        let current = self
+            .path
+            .as_deref()
+            .is_some_and(|p| p == target || same_file(p, target));
+        (current || self.refusal(target).is_some()).then_some(MSG_KEEP_ORIGINAL)
+    }
+
     /// 別名で保存の選択画面に出す名前（断る名前は出さない）。
     pub fn suggested_name(&self) -> String {
         let Some(path) = self.path.as_deref() else {
@@ -690,6 +699,20 @@ mod autosave_atomic {
                 Err(MSG_NO_OVERWRITE.to_string())
             );
             assert!(!p.exists(), "{name}");
+        }
+    }
+
+    #[test]
+    fn pdf_export_never_targets_the_document() {
+        let d = dir("pdfguard");
+        let docx = d.join("a.docx");
+        blank_docx(&docx);
+        let rtf = d.join("b.rtf");
+        std::fs::write(&rtf, b"{\\rtf1 hi}").expect("write");
+        for p in [docx, rtf] {
+            let (_, a) = Autosave::open(p.clone()).expect("open");
+            assert!(a.export_refusal(&p).is_some(), "{p:?}");
+            assert!(a.export_refusal(&d.join("out.pdf")).is_none(), "{p:?}");
         }
     }
 

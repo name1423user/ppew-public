@@ -161,3 +161,33 @@ fn huge_start_is_bounded() {
     assert_eq!(one("lowerLetter", 32767)[0].len(), 1261);
     assert_eq!(one("decimal", u32::MAX), vec![u32::MAX.to_string(); 2]);
 }
+
+#[test]
+fn level_text_is_capped() {
+    let mut e = Editor::new(doc(1));
+    e.start_list(0, 0, true).unwrap();
+    let mut label = |fmt: &str, start: u32, text: String| {
+        let mut n = e.document().numbering.clone();
+        n.abstracts[0].levels[0] = NumLevel {
+            level: 0,
+            start,
+            fmt: fmt.into(),
+            text,
+        };
+        e.set_numbering(n);
+        l(&e)[0].as_ref().map(|s| s.chars().count())
+    };
+    for fmt in ["bullet", "decimal"] {
+        assert_eq!(label(fmt, 1, "あ".repeat(255)), Some(255), "{fmt}");
+        assert_eq!(label(fmt, 1, "あ".repeat(256)), Some(255), "{fmt}");
+    }
+    // 置き換えた後の上限: 1024 文字の番号2つはちょうど 2048、1025 文字2つは切る
+    let two = || "%1%1".to_string();
+    assert_eq!(label("lowerLetter", 1023 * 26 + 1, two()), Some(2048));
+    assert_eq!(label("lowerLetter", 1024 * 26 + 1, two()), Some(2048));
+    assert_eq!(label("lowerLetter", 1022 * 26 + 1, two()), Some(2046));
+    assert_eq!(
+        label("lowerLetter", 32767, "%1".repeat(100_000)),
+        Some(2048)
+    );
+}

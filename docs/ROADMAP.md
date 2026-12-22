@@ -322,13 +322,14 @@
   - [x] **WR-M5-4d-3** .rtf・.doc のブロック数の上限を読みながら数える（`rtf.rs`・`legacy.rs`。.doc の office_oxide が開く時点の確保は入力の大きさでしか抑えられない）｜担当 writer-engine
   - [x] **WR-M5-4d-4** 二乗の処理（`docx/document.rs`・`docx/mod.rs`・`docx/comments.rs`）｜担当 writer-engine
   - [x] **WR-M5-4d-5** 要素数の上限が部品ごと（`docx/document.rs` の `XmlLimits`）。文書全体で要素＋属性 400万に｜担当 writer-engine
-  - [ ] **WR-M5-4d-6** 読み込みが画面スレッドで、panic を捕まえるのは .doc だけ（`ppew-writer/src/main.rs`）｜担当 writer-ui
+  - [x] **WR-M5-4d-6** 読み込みが画面スレッドで、panic を捕まえるのは .doc だけ（`ppew-writer/src/main.rs`）｜担当 writer-ui
   - [x] **WR-M5-4d-7a** `numbering.rs` の start の桁あふれと、英字・ローマ数字の巨大な文字列（32767 まで）｜担当 writer-engine
-  - [ ] **WR-M5-4d-7b** `.markdown` の保存の確認漏れ（`ppew-writer/src/markdown_save.rs` の `is_md`。`Format::from_extension` を使う）｜担当 writer-ui
+  - [x] **WR-M5-4d-7b** `.markdown` の保存の確認漏れ（`ppew-writer/src/markdown_save.rs` の `is_md`。`Format::from_extension` を使う）｜担当 writer-ui
   - [x] **WR-M5-4d-7c** `docx` の hanging の桁あふれ、vbaProject の判定が名前だけ（`docx/mod.rs`）｜担当 writer-engine
   - [x] **WR-M5-4d-8** 段落をつなぐと2つ目の記号・図・ブックマークが黙って消える／書式を1つ目のランから取り違える: 移したランは元の段落を引き、なくなる段落に書けない中身があれば保存を断る（`edit.rs`・`save/body.rs`）｜担当 writer-engine
   - [x] **WR-M5-4d-9** 4d-8 の残り: つなぐと2つ目の段落の節の区切り（sectPr）と画面の画像が消える／複数段落の貼り付けで後ろへ回った文字が元の書式を引かない／空段落をつないで打った文字が保存されない（`edit.rs`・`clipboard.rs`・`revisions.rs`・`save/body.rs`）｜担当 writer-engine
   - [x] **WR-M5-4d-10** 段落の末尾の挿入画像が分割・削除・貼り付けで消える／分けた・貼った段落の節の区切りが前半に残る／画像が両方の段落に複製される（`edit.rs`・`clipboard.rs`・`revisions.rs`・`image_edit.rs`）｜担当 writer-engine
+  - [x] **WR-M5-4d-11** 4d-10 の残り: 挿入画像の直後の1文字の削除で画像も消える（置換・切り取りも同じ原因）／先頭の画像・脚注参照のランに文字が入り分けると複製される／`w:lvlText` が無制限（`edit.rs`・`revisions.rs`・`clipboard.rs`・`find_replace.rs`・`numbering.rs`）｜担当 writer-engine
   - [x] **WR-M5-4d-12** ins・del・fldSimple の深い入れ子で中の文字を段ごとに写す（8段を超えたら断る。`docx/xml.rs`）、保存の `save/raw.rs` の属性の重複検査（二乗）を外す｜担当 writer-engine
 - [ ] **WR-M5-5** T04-b AC-001〜033 の判定（grader が check.sh を回して PROGRESS・CHECKS に記録）、`docs/WORD_PARITY.md`（SPEC:48）、`/preflight`、MVP の版（G-11=A で真ん中の番号。判定の前に advisor）（PLAN:160-163、SPEC:61）｜担当 grader → lead｜検証 `bash scripts/check.sh`
 

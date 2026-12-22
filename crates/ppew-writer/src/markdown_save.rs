@@ -4,13 +4,14 @@
 
 use std::path::Path;
 
+use ppew_wml::formats::Format;
 use ppew_wml::model::Document;
 use ppew_wml::save_text::markdown_losses;
 
 pub fn is_md(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+        .is_some_and(|e| Format::from_extension(e) == Some(Format::Md))
 }
 
 /// 保存先が .md で、まだ了承されていない失う書式があれば、その一覧。
@@ -53,6 +54,12 @@ mod markdown_save {
         assert_eq!(needs_confirm(Some(Path::new("a.docx")), &d, &[]), None);
         assert_eq!(needs_confirm(None, &d, &[]), None);
         assert_eq!(needs_confirm(Some(md), &Document::new_blank(), &[]), None);
+    }
+
+    #[test]
+    fn markdown_extension_is_asked_too() {
+        let p = Path::new("a.Markdown");
+        assert!(needs_confirm(Some(p), &with_comment(), &[]).is_some());
     }
 
     #[test]

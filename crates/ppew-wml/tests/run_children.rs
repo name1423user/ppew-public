@@ -390,3 +390,18 @@ fn split_and_paste_do_not_duplicate_loaded_images() {
     assert_eq!(images(&e), [1]);
     assert!(clip.paras[0].images.is_empty());
 }
+
+#[test]
+fn typing_before_a_loaded_footnote_reference_does_not_copy_it() {
+    let body = "<w:p><w:r><w:footnoteReference w:id=\"1\"/></w:r><w:r><w:t>ab</w:t></w:r></w:p>";
+    let pkg = open_package_bytes(mini_docx(body, &[], "", ""), &Limits::default()).unwrap();
+    let mut e = Editor::new(load_package(&pkg).unwrap());
+    e.apply(Edit::InsertText {
+        pos: p(0),
+        text: "XY".into(),
+    })
+    .unwrap();
+    e.apply(Edit::SplitParagraph { pos: p(1) }).unwrap();
+    let x = part_text(&save_edited(&pkg, &e).unwrap(), "word/document.xml");
+    assert_eq!(x.matches("w:footnoteReference").count(), 1, "{x}");
+}
