@@ -6,8 +6,8 @@
 
 use crate::cell_edit::CellAt;
 use crate::model::{
-    Align, Block, Comment, Document, Footnote, HeaderFooter, Numbering, ParaProps, Paragraph, Run,
-    Section, Source, Style, VertAlign,
+    Align, Block, Comment, Document, Footnote, HeaderFooter, Numbering, ParaProps, Paragraph,
+    RevisionKind, Run, Section, Source, Style, VertAlign,
 };
 use crate::revisions::{
     marks_after_delete, marks_after_insert, next_revision_id, refresh_marks, split_marks,
@@ -253,6 +253,37 @@ pub(crate) fn insert_text(runs: &mut Vec<Run>, offset: usize, text: &str) {
         acc += l;
     }
     runs.push(plain_run(text));
+}
+
+/// 記録していない入力が、変更履歴の印の端に来るとき: 隣のランに混ぜると印の中の文字として保存されるので、
+/// 同じ書式の別のランにする。
+pub(crate) fn insert_beside_marks(p: &mut Paragraph, at: usize, text: &str) {
+    let edge = p.revisions.iter().any(|m| match m.kind {
+        RevisionKind::Delete => m.start == at,
+        _ => m.start < m.end && (m.start == at || m.end == at),
+    });
+    if !edge || text.is_empty() {
+        return insert_text(&mut p.runs, at, text);
+    }
+    let i = split_runs(&mut p.runs, at);
+    let like = p.runs[..i]
+        .iter()
+        .rev()
+        .find(|r| !r.text.is_empty())
+        .or_else(|| p.runs[i..].iter().find(|r| !r.text.is_empty()));
+    let run = like.map_or_else(
+        || plain_run(text),
+        |r| Run {
+            text: text.to_string(),
+            source: Default::default(),
+            note_ref: None,
+            new_image: None,
+            md_link: None,
+            new_field: None,
+            ..r.clone()
+        },
+    );
+    p.runs.insert(i, run);
 }
 
 fn plain_run(text: &str) -> Run {
@@ -567,7 +598,7 @@ impl Editor {
         Ok(match edit {
             Edit::InsertText { pos, text } => {
                 let mut p = self.checked(pos)?.clone();
-                insert_text(&mut p.runs, pos.offset, &text);
+                insert_beside_marks(&mut p, pos.offset, &text);
                 marks_after_insert(&mut p, pos.offset, text.chars().count());
                 one(pos.block, p)
             }
@@ -776,6 +807,13 @@ impl Editor {
                 true
             }
             Err(_) => false,
+        }
+    }
+
+    /// 直前の1歩を無かったことにする（保存できない操作の取り消し。やり直しに残さない）。
+    pub fn cancel_last(&mut self) {
+        if self.undo() {
+            self.redo.pop();
         }
     }
 

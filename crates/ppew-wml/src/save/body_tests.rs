@@ -46,8 +46,8 @@ fn text(v: Vec<u8>) -> String {
 fn marked(runs: Vec<Run>, marks: Vec<RevisionMark>) -> Result<String, SaveError> {
     let mut p = para(0, runs);
     p.revisions = marks;
-    let mut w = RunWriter::new(b"", "w:", &p, None, &|_| None)?;
-    p.runs.iter().try_for_each(|r| w.run(r))?;
+    let mut w = RunWriter::new(b"", "w:", &p, &|_| false)?;
+    p.runs.iter().try_for_each(|r| w.run(r, None))?;
     w.finish(p.runs.last()).map(text)
 }
 
@@ -59,6 +59,7 @@ fn save(xml: &str, o: &Paragraph, p: &Paragraph) -> String {
         orig: &[],
         raw: &[],
         now: &[],
+        index: None,
     };
     text(paragraph_xml(xml.as_bytes(), "w:", p, Some((o, &raw)), sib).unwrap())
 }
@@ -105,11 +106,11 @@ fn image_rel_id_and_moved_from() {
 
 #[test]
 fn joined_marks_go_to_the_paragraph_that_took_the_runs() {
-    let xml = b"<w:body><w:p/><w:p><w:bookmarkStart w:id=\"1\" w:name=\"k\"/></w:p></w:body>";
+    let xml = b"<w:body><w:p/><w:p><w:bookmarkStart w:id=\"1\" w:name=\"k\"/><w:r><w:t>x</w:t></w:r></w:p></w:body>";
     let body = parse_raw(xml).unwrap();
     let orig = [
         Block::Paragraph(para(0, vec![])),
-        Block::Paragraph(para(1, vec![])),
+        Block::Paragraph(para(1, vec![run("x", 0)])),
     ];
     let mut moved = run("x", 0);
     moved.source.part = "doc#1".into();
@@ -117,18 +118,11 @@ fn joined_marks_go_to_the_paragraph_that_took_the_runs() {
         Block::Paragraph(para(7, vec![])),
         Block::Paragraph(para(8, vec![moved])),
     ];
-    let Block::Paragraph(p) = &now[1] else {
-        panic!()
-    };
     let dec = Decisions::default();
-    let sib = Siblings {
-        decisions: &dec,
-        orig: &orig,
-        raw: &body.kids,
-        now: &now,
-    };
-    let joined = joined_marks(xml, p, None, sib).unwrap();
-    assert!(text(joined.head).contains("bookmarkStart"));
+    let out = text(blocks_xml(xml, "w:", "doc", &body.kids, &orig, &now, &dec).unwrap());
+    let (head, tail) = out.split_once("</w:p>").unwrap();
+    assert!(!head.contains("bookmarkStart"), "{out}");
+    assert!(tail.contains("w:name=\"k\"/><w:r><w:t"), "{out}");
 }
 
 #[test]

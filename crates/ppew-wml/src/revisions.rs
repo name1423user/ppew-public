@@ -783,7 +783,7 @@ pub(crate) fn resolve_para(
         match m.kind {
             RevisionKind::Insert => remove_chars(p, m.start, m.end),
             RevisionKind::Delete => {
-                insert_text(&mut p.runs, m.start, &m.text);
+                crate::edit::insert_beside_marks(p, m.start, &m.text);
                 marks_after_insert(p, m.start, m.text.chars().count());
             }
             RevisionKind::Format => {

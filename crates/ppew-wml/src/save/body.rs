@@ -1,15 +1,17 @@
 //! 本文（`document.xml`）の書き直し（WR-M5-1a）。変えた段落だけ書き、他の子要素は元のバイト列のまま。
 //!
-//! shortcut: 文字を変えた段落は、書式（`pPr`）と各ランの `rPr` は元を引き継ぐが、ラン以外の子
-//! （リンク・コメントの範囲など）は元の所に残す。図や記号のランを消す・割る編集、リンクのある段落を
-//! つないだり割ったりする編集は断る。貼り付けで増えた段落は元のランの `rPr` を引けない。
+//! ランの並びが変わった段落は、ランを元の入れ物（リンク・変更履歴など）ごと書き直す（`source`）。
+//! shortcut: 記号・図形など画面に出ない中身のあるランを割る・消す編集は断る。貼り付けで増えた段落は
+//! 元のランの `rPr` を引けない。
 
 use super::raw::{Raw, build_kids, esc, parse_raw, splice};
+use super::source::{Index, source_of};
 use super::table::table_xml;
 use crate::edit::char_len;
 use crate::model::*;
 use crate::revisions::{Decisions, mark_key, para_mark_align, resolve_para, restore_format};
 use ppew_ooxml::SaveError;
+use std::cell::OnceCell;
 
 const PPR_ORDER: &[&str] = &[
     "pStyle",
@@ -509,7 +511,7 @@ const TWO_SECTIONS: SaveError =
     SaveError::Unsupported("節の区切りのある段落どうしをつないだ編集の保存は、まだできません");
 
 /// ランを文字から作り直しても何も消えないか（`run_xml` が書ける子だけを持つ）。
-fn rewritable(run: &Raw) -> bool {
+pub(super) fn rewritable(run: &Raw) -> bool {
     run.kids.iter().all(|k| match k.name.as_str() {
         // lastRenderedPageBreak は Word が作り直すページ位置の控え
         "rPr"
@@ -527,27 +529,6 @@ fn rewritable(run: &Raw) -> bool {
     })
 }
 
-/// 段落を作り直すときに残すブックマーク（前に置く始まり、後ろに置く終わり）。位置は段落全体に広がる。
-/// 書けない子・ランがあれば断る。`keeps(i)` は、`i` 番目のランが文字を変えずに残ること（元の XML のまま書ける）。
-fn kept_marks(
-    xml: &[u8],
-    raw: &Raw,
-    keeps: impl Fn(usize) -> bool,
-) -> Result<(Vec<u8>, Vec<u8>), SaveError> {
-    let (mut head, mut tail) = (Vec::new(), Vec::new());
-    let mut run = 0;
-    for k in &raw.kids {
-        match k.name.as_str() {
-            "pPr" | "proofErr" => {}
-            "r" if rewritable(k) || keeps(run) => run += 1,
-            "bookmarkStart" => head.extend_from_slice(&xml[k.start..k.end]),
-            "bookmarkEnd" => tail.extend_from_slice(&xml[k.start..k.end]),
-            _ => return Err(LOSES_CONTENT),
-        }
-    }
-    Ok((head, tail))
-}
-
 /// 段落のまわり。別の段落から移ったランの元を引く（`orig`・`raw` は元の並び、`now` はいまの並び）。
 #[derive(Clone, Copy)]
 pub(super) struct Siblings<'a> {
@@ -555,6 +536,7 @@ pub(super) struct Siblings<'a> {
     orig: &'a [Block],
     raw: &'a [Raw],
     now: &'a [Block],
+    index: Option<&'a OnceCell<Index<'a>>>,
 }
 
 /// 承諾・却下なし（本文以外と新しい表）。
@@ -567,12 +549,13 @@ impl Default for Siblings<'_> {
             orig: &[],
             raw: &[],
             now: &[],
+            index: None,
         }
     }
 }
 
 /// 別の段落から移ったランの `(部品, 元の段落の位置)`（`edit::mark_moved` の印）。
-fn moved_from(r: &Run) -> Option<(&str, usize)> {
+pub(super) fn moved_from(r: &Run) -> Option<(&str, usize)> {
     let (part, i) = r.source.part.rsplit_once('#')?;
     Some((part, i.parse().ok()?))
 }
@@ -581,36 +564,6 @@ fn moved_from(r: &Run) -> Option<(&str, usize)> {
 fn is_own(r: &Run, o: &Paragraph) -> bool {
     r.source.part == o.source.part
         || moved_from(r) == Some((o.source.part.as_str(), o.source.index))
-}
-
-/// ランの元（XML とモデル）。自分の段落のものでも移ってきたものでもなければ `None`。
-fn rpr_raw_of<'a>(
-    own_raw: &[&'a Raw],
-    r: &Run,
-    own: Option<&Paragraph>,
-    sib: Siblings<'a>,
-) -> Option<(&'a Raw, Run)> {
-    let i = r.source.index;
-    if let Some(o) = own
-        && is_own(r, o)
-    {
-        return Some((*own_raw.get(i)?, o.runs.get(i)?.clone()));
-    }
-    let (_, j) = moved_from(r)?;
-    let Block::Paragraph(o) = sib.orig.get(j)? else {
-        return None;
-    };
-    let mut runs = Vec::new();
-    raw_runs(sib.raw.get(j)?, &mut runs);
-    Some((*runs.get(i)?, o.runs.get(i)?.clone()))
-}
-
-/// つないでなくなった段落から引き継ぐもの（ブックマークと節の区切り）。
-#[derive(Default)]
-struct Joined {
-    head: Vec<u8>,
-    tail: Vec<u8>,
-    sect: Option<Vec<u8>>,
 }
 
 /// `pPr` に節の区切りを足す（`pPrChange` の前）。
@@ -625,14 +578,14 @@ fn with_sect(ppr: Vec<u8>, pfx: &str, sect: &[u8]) -> Vec<u8> {
     }
 }
 
-/// つないでなくなった段落のブックマークと節の区切り。書けない中身があれば断る。同じ段落を引くものが複数あれば先頭だけが引き受ける。
-fn joined_marks(
+/// つないでなくなった段落の節の区切り。同じ段落を引くものが複数あれば先頭だけが引き受ける。
+fn joined_sect(
     xml: &[u8],
     p: &Paragraph,
     own: Option<&Paragraph>,
     sib: Siblings,
-) -> Result<Joined, SaveError> {
-    let mut joined = Joined::default();
+) -> Result<Option<Vec<u8>>, SaveError> {
+    let mut sect = None;
     let mut from: Vec<usize> = p
         .runs
         .iter()
@@ -658,23 +611,13 @@ fn joined_marks(
         if sib.now.iter().any(kept) || !first.is_some_and(|q| std::ptr::eq(q, p)) {
             continue;
         }
-        let same = |r: &Run, i: usize| {
-            r.source.index == i && o.runs.get(i).is_some_and(|x| x.text == r.text)
-        };
-        let (h, t) = kept_marks(xml, raw, |i| {
-            p.runs
-                .iter()
-                .any(|r| moved_from(r).is_some_and(|m| m.1 == j) && same(r, i))
-        })?;
-        joined.head.extend(h);
-        joined.tail.extend(t);
         if let Some(s) = raw.kid("pPr").and_then(|p| p.kid("sectPr"))
-            && joined.sect.replace(xml[s.start..s.end].to_vec()).is_some()
+            && sect.replace(xml[s.start..s.end].to_vec()).is_some()
         {
             return Err(TWO_SECTIONS);
         }
     }
-    Ok(joined)
+    Ok(sect)
 }
 
 /// 読み込んだ印を承諾・却下した XML。`done` はこの段落で解いた印（キーと承諾か）。
@@ -887,41 +830,42 @@ fn rev_attrs(pfx: &str, m: &RevisionMark) -> String {
 const BAD_MARKS: SaveError =
     SaveError::Unsupported("変更履歴の範囲が本文とずれているので保存できません");
 
-type Lookup<'a> = dyn Fn(&Run) -> Option<(Run, &'a Raw)> + 'a;
+/// 元のラン。`xml` は `raw` の指すバイト列（承諾・却下した分は作り直している）。
+struct Found<'a> {
+    run: Run,
+    xml: std::borrow::Cow<'a, [u8]>,
+    raw: Raw,
+}
 
 /// ランを順に書く。新しい変更履歴の印（`w:ins`・`w:del`・`w:rPrChange`）の境目でランを分ける。
-/// `orig` が引けるランは元の `rPr` を引き継ぐ。
 struct RunWriter<'a> {
     xml: &'a [u8],
     pfx: &'a str,
     /// 新しく書く印と、書き終えたか（削除だけ）。
     marks: Vec<(&'a RevisionMark, bool)>,
     cuts: Vec<usize>,
-    orig: &'a Lookup<'a>,
     /// 書いた文字数。
     at: usize,
     /// 開いている `w:ins`。
     open: Option<i32>,
+    /// 開いている元の入れ物（外側から。要素と開きタグ）。
+    wraps: Vec<(&'a Raw, Vec<u8>)>,
     out: Vec<u8>,
 }
 
 impl<'a> RunWriter<'a> {
+    /// `loaded(m)` は、元の XML が持っている印（書き足さない）。
     fn new(
         xml: &'a [u8],
         pfx: &'a str,
         p: &'a Paragraph,
-        own: Option<&Paragraph>,
-        orig: &'a Lookup<'a>,
+        loaded: &dyn Fn(&RevisionMark) -> bool,
     ) -> Result<Self, SaveError> {
         let len = char_len(&p.runs);
-        let loaded: Vec<_> = own
-            .iter()
-            .flat_map(|o| o.revisions.iter().map(mark_key))
-            .collect();
         let marks: Vec<_> = p
             .revisions
             .iter()
-            .filter(|m| para_mark_align(m).is_none() && !loaded.contains(&mark_key(m)))
+            .filter(|m| para_mark_align(m).is_none() && !loaded(m))
             .map(|m| (m, false))
             .collect();
         for (m, _) in &marks {
@@ -942,9 +886,9 @@ impl<'a> RunWriter<'a> {
             pfx,
             marks,
             cuts,
-            orig,
             at: 0,
             open: None,
+            wraps: vec![],
             out: vec![],
         })
     }
@@ -955,20 +899,31 @@ impl<'a> RunWriter<'a> {
         }
     }
 
-    /// 元の XML をそのまま書く（`chars` はその中の文字数）。
-    fn raw(&mut self, range: std::ops::Range<usize>, chars: usize) {
-        self.close();
-        self.out.extend_from_slice(&self.xml[range]);
-        self.at += chars;
-    }
-
-    /// いまの位置から `chars` 文字の中に印があるか。
-    fn marked(&self, chars: usize) -> bool {
-        let (a, b) = (self.at, self.at + chars);
-        self.marks.iter().any(|(m, _)| match m.kind {
-            RevisionKind::Delete => a < m.start && m.start < b,
-            _ => m.start < b && a < m.end,
-        })
+    /// 開いている入れ物を `chain` に合わせる（`(要素, 開きタグ)`）。
+    fn enter(&mut self, chain: Vec<(&'a Raw, Vec<u8>)>) {
+        let same = self
+            .wraps
+            .iter()
+            .zip(&chain)
+            .take_while(|(a, b)| a.0.start == b.0.start && a.1 == b.1)
+            .count();
+        if same < self.wraps.len() || same < chain.len() {
+            self.close();
+        }
+        while self.wraps.len() > same {
+            let Some((n, _)) = self.wraps.pop() else {
+                break;
+            };
+            if n.name == "sdt" {
+                let p = n.prefix();
+                self.out.extend(format!("</{p}sdtContent>").into_bytes());
+            }
+            self.out.extend(format!("</{}>", n.qname).into_bytes());
+        }
+        for (n, open) in chain.into_iter().skip(same) {
+            self.out.extend_from_slice(&open);
+            self.wraps.push((n, open));
+        }
     }
 
     fn deletes(&mut self, at: usize, like: Option<&Run>) -> Result<(), SaveError> {
@@ -995,10 +950,10 @@ impl<'a> RunWriter<'a> {
         Ok(())
     }
 
-    fn run(&mut self, r: &Run) -> Result<(), SaveError> {
+    fn run(&mut self, r: &Run, found: Option<&Found>) -> Result<(), SaveError> {
         let (xml, pfx, at) = (self.xml, self.pfx, self.at);
-        let found = (self.orig)(r);
-        let found = found.as_ref().map(|(o, raw)| (o, *raw));
+        let orig = found.map(|f| (&f.run, &f.raw));
+        let src = found.map_or(xml, |f| &f.xml);
         let end = at + r.text.chars().count();
         let mut s = at;
         let inside = self.cuts.iter().copied().filter(|&c| c > at && c < end);
@@ -1028,17 +983,17 @@ impl<'a> RunWriter<'a> {
                 text: r.text.chars().skip(a - at).take(b - a).collect(),
                 ..r.clone()
             };
-            let mut x = run_xml(xml, pfx, &piece, found)?;
+            let mut x = run_xml(src, pfx, &piece, orig)?;
             if let Some(m) = format {
                 // 元に `rPrChange` のあるランを分けて書くと二重になる
-                if found.is_some_and(|(_, raw)| {
+                if orig.is_some_and(|(_, raw)| {
                     raw.kid("rPr").and_then(|r| r.kid("rPrChange")).is_some()
                 }) {
                     return Err(BAD_MARKS);
                 }
                 let mut old = piece.clone();
                 restore_format(&mut old, m).map_err(|_| BAD_MARKS)?;
-                let mut rpr = run_rpr(xml, pfx, &old, found);
+                let mut rpr = run_rpr(src, pfx, &old, orig);
                 if rpr.is_empty() {
                     rpr = format!("<{pfx}rPr/>").into_bytes();
                 }
@@ -1057,6 +1012,7 @@ impl<'a> RunWriter<'a> {
 
     /// 残った削除を書いて終わる。
     fn finish(mut self, last: Option<&Run>) -> Result<Vec<u8>, SaveError> {
+        self.enter(vec![]);
         self.close();
         self.deletes(self.at, last)?;
         for pos in self.cuts.clone() {
@@ -1066,153 +1022,313 @@ impl<'a> RunWriter<'a> {
     }
 }
 
-/// 消したランだけを包む、消してよい要素。
-fn deletable(k: &Raw) -> bool {
-    let mut runs = vec![];
-    raw_runs(k, &mut runs);
-    matches!(
-        k.name.as_str(),
-        "hyperlink" | "smartTag" | "fldSimple" | "ins"
-    ) && runs.iter().all(|r| rewritable(r))
+/// 要素の開きタグの `id` を `id` に替える。
+fn with_id(tag: Vec<u8>, node: &Raw, pfx: &str, id: i32) -> Vec<u8> {
+    let Some(old) = node.attr("id") else {
+        return tag;
+    };
+    String::from_utf8_lossy(&tag)
+        .replacen(
+            &format!("{pfx}id=\"{old}\""),
+            &format!("{pfx}id=\"{id}\""),
+            1,
+        )
+        .into_bytes()
 }
 
-/// `runs` を元の並び `kids`（最初のランの番号は `first`）の中に置く。リンク・コメントの範囲・
-/// フィールドなど、ラン以外の子は元の所に残る。`moved(i)` は `i` 番目のランが別の段落へ移ったか。
-fn place_runs(
-    w: &mut RunWriter,
-    kids: &[Raw],
-    first: usize,
-    runs: &[Run],
-    own: &Paragraph,
-    moved: &dyn Fn(usize) -> bool,
-) -> Result<(), SaveError> {
-    let mut i = first;
-    let mut rest = runs;
-    // 元の並びより前に来たランは、注の参照だけ書ける（移しても失う物が無い）
-    let ahead = |w: &mut RunWriter, r: &Run| match is_own(r, own) && r.note_ref.is_none() {
-        true => Err(LOSES_CONTENT),
-        false => w.run(r),
-    };
-    for k in kids.iter().filter(|k| k.name != "pPr") {
-        let mut inner = vec![];
-        match k.name.as_str() {
-            "r" => inner.push(k),
-            _ => raw_runs(k, &mut inner),
-        }
-        let range = i..i + inner.len();
-        i = range.end;
-        if inner.is_empty() {
-            if k.name != "proofErr" {
-                w.raw(k.start..k.end, 0);
-            }
-            continue;
-        }
-        let mine = |r: &Run| is_own(r, own) && range.contains(&r.source.index);
-        let (Some(a), Some(b)) = (rest.iter().position(mine), rest.iter().rposition(mine)) else {
-            // 消えたか、別の段落へ移った。代わりに入れた文字はここに置く
-            let new = rest.iter().take_while(|r| !is_own(r, own)).count();
-            for r in &rest[..new] {
-                w.run(r)?;
-            }
-            rest = &rest[new..];
-            let mark = |r: &Raw| {
-                r.kid("commentReference").is_some()
-                    && r.kids
-                        .iter()
-                        .all(|c| matches!(c.name.as_str(), "rPr" | "commentReference"))
-            };
-            let gone = range.clone().any(moved);
-            match k.name == "r" {
-                true if gone || rewritable(k) => {}
-                true if mark(k) => w.raw(k.start..k.end, 0),
-                false if !gone && deletable(k) => {
-                    w.close();
-                    w.out.extend(markers(w.xml, k));
+fn mark_id(n: &Raw) -> i32 {
+    n.attr("id")
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// 元の入れ物の開きタグ。承諾・却下した `ins` は外し、分けた挿入の後ろ側は印の id に替える。
+fn open_wraps<'a>(
+    xml: &[u8],
+    pfx: &str,
+    chain: &[&'a Raw],
+    ins: Option<i32>,
+    done: &Decisions,
+) -> Vec<(&'a Raw, Vec<u8>)> {
+    chain
+        .iter()
+        .filter(|n| !(n.name == "ins" && done.contains_key(&(0, mark_id(n)))))
+        .map(|&n| {
+            let mut tag = open_tag_bytes(xml, n);
+            if n.name == "sdt" {
+                let kids = n.kids.iter().take_while(|k| k.name != "sdtContent");
+                tag.extend(kids.flat_map(|k| xml[k.start..k.end].to_vec()));
+                if let Some(c) = n.kid("sdtContent") {
+                    tag.extend(open_tag_bytes(xml, c));
                 }
-                _ => return Err(LOSES_CONTENT),
             }
-            continue;
+            if n.name == "ins"
+                && let Some(id) = ins
+            {
+                tag = with_id(tag, n, pfx, id);
+            }
+            (n, tag)
+        })
+        .collect()
+}
+
+/// ランの並びが変わった段落・新しい段落の中身。ランは元の入れ物ごと、ランでない子は `Index` の決めた場所に書く。
+fn contents_xml<'a>(
+    xml: &'a [u8],
+    pfx: &'a str,
+    p: &'a Paragraph,
+    sib: Siblings<'a>,
+    ix: Option<&'a Index<'a>>,
+) -> Result<Vec<u8>, SaveError> {
+    let Some(ix) = ix else {
+        let mut w = RunWriter::new(xml, pfx, p, &|_| false)?;
+        p.runs.iter().try_for_each(|r| w.run(r, None))?;
+        return w.finish(p.runs.last());
+    };
+    let n = sib
+        .now
+        .iter()
+        .position(|b| matches!(b, Block::Paragraph(q) if std::ptr::eq(q, p)));
+    let source = |r: &Run| {
+        let (j, i) = source_of(p, r)?;
+        let (node, chain) = ix.flat.get(&j)?.runs.get(i)?;
+        let Some(Block::Paragraph(o)) = sib.orig.get(j) else {
+            return None;
         };
-        for r in &rest[..a] {
-            ahead(w, r)?;
+        Some((*node, chain, o.runs.get(i)?))
+    };
+    // 元の XML にもう印がある挿入・書式の変更（分けた後ろ側は id が新しい）は、元の要素の id を替えて残す
+    let raw_id = |kind: RevisionKind, at: usize| {
+        p.revisions
+            .iter()
+            .find(|m| m.kind == kind && para_mark_align(m).is_none() && m.start <= at && at < m.end)
+            .map(|m| m.id)
+    };
+    let loaded = |m: &RevisionMark| {
+        let mut acc = 0;
+        let at_start = p.runs.iter().find(|r| {
+            acc += r.text.chars().count();
+            m.start < acc
+        });
+        ix.loaded.contains(&mark_key(m))
+            || at_start
+                .and_then(source)
+                .is_some_and(|(node, chain, _)| match m.kind {
+                    RevisionKind::Insert => chain.iter().any(|c| c.name == "ins"),
+                    RevisionKind::Format => {
+                        node.kid("rPr").and_then(|r| r.kid("rPrChange")).is_some()
+                    }
+                    RevisionKind::Delete => false,
+                })
+    };
+    let mut w = RunWriter::new(xml, pfx, p, &loaded)?;
+    let marker = |w: &mut RunWriter<'a>, &(j, m): &(usize, usize)| {
+        let Some(mk) = ix.flat.get(&j).and_then(|f| f.markers.get(m)) else {
+            return;
+        };
+        let gone = |c: &&Raw| c.name == "del" && ix.done.contains_key(&(1, mark_id(c)));
+        if mk.chain.iter().any(gone) {
+            return;
         }
-        let here = &rest[a..=b];
-        rest = &rest[b + 1..];
-        if k.name == "r" {
-            here.iter().try_for_each(|r| w.run(r))?;
-            continue;
+        let ins = raw_id(RevisionKind::Insert, w.at);
+        w.enter(open_wraps(xml, pfx, &mk.chain, ins, &ix.done));
+        w.close();
+        w.out.extend_from_slice(&xml[mk.node.start..mk.node.end]);
+    };
+    for (k, r) in p.runs.iter().enumerate() {
+        let around = |after| n.and_then(|n| ix.around.get(&((n, k), after)));
+        around(false)
+            .into_iter()
+            .flatten()
+            .for_each(|m| marker(&mut w, m));
+        // 移し印の空のランと、`markers` が書くランは書かない
+        let marked =
+            source_of(p, r).is_some_and(|(j, i)| ix.flat.get(&j).is_some_and(|f| f.is_marker(i)));
+        if !marked && (r.source.index != usize::MAX || !r.text.is_empty()) {
+            match source(r) {
+                Some((node, chain, o)) => {
+                    let ins = raw_id(RevisionKind::Insert, w.at);
+                    w.enter(open_wraps(xml, pfx, chain, ins, &ix.done));
+                    let mut run = o.clone();
+                    let mut bytes = std::borrow::Cow::Borrowed(xml);
+                    let mut node = node.clone();
+                    let change = node.kid("rPr").and_then(|r| r.kid("rPrChange"));
+                    if let Some(ch) = change {
+                        let id = mark_id(ch);
+                        if let Some(accept) = ix.done.get(&(2, id)) {
+                            if !accept
+                                && let Some(Block::Paragraph(op)) =
+                                    source_of(p, r).and_then(|(j, _)| sib.orig.get(j))
+                                && let Some(m) =
+                                    op.revisions.iter().find(|m| mark_key(m) == (2, id))
+                            {
+                                restore_format(&mut run, m).map_err(|_| BAD_MARKS)?;
+                            }
+                            let new = resolved_xml(xml, pfx, &node, &ix.done, false);
+                            node = parse_raw(&new)?;
+                            bytes = new.into();
+                        } else if let Some(new_id) = raw_id(RevisionKind::Format, w.at)
+                            && new_id != id
+                        {
+                            let one = xml[node.start..node.end].to_vec();
+                            let raw = parse_raw(&one)?;
+                            if let Some(ch) = raw.kid("rPr").and_then(|r| r.kid("rPrChange")) {
+                                let tag = with_id(open_tag_bytes(&one, ch), ch, pfx, new_id);
+                                let new = splice(&one, vec![(ch.start..ch.open_end, tag)]);
+                                node = parse_raw(&new)?;
+                                bytes = new.into();
+                            }
+                        }
+                    }
+                    let found = Found {
+                        run,
+                        xml: bytes,
+                        raw: node,
+                    };
+                    w.run(r, Some(&found))?;
+                }
+                None => {
+                    w.enter(vec![]);
+                    w.run(r, None)?;
+                }
+            }
         }
-        let chars = char_len(here);
-        if own.runs.get(range.clone()) == Some(here) && !w.marked(chars) {
-            w.deletes(w.at, here.first())?;
-            w.raw(k.start..k.end, chars);
-        } else {
-            w.raw(k.start..k.open_end, 0);
-            place_runs(w, &k.kids, range.start, here, own, moved)?;
-            w.raw(k.close_start..k.end, 0);
-        }
+        around(true)
+            .into_iter()
+            .flatten()
+            .for_each(|m| marker(&mut w, m));
     }
-    rest.iter().try_for_each(|r| ahead(w, r))
+    n.and_then(|n| ix.tail.get(&n))
+        .into_iter()
+        .flatten()
+        .for_each(|m| marker(&mut w, m));
+    w.finish(p.runs.last())
 }
 
 /// 段落 1 つ。`orig` は元の段落（モデルと XML）、無ければ新しい段落。
-pub(super) fn paragraph_xml(
-    xml: &[u8],
-    pfx: &str,
-    p: &Paragraph,
+pub(super) fn paragraph_xml<'a>(
+    xml: &'a [u8],
+    pfx: &'a str,
+    p: &'a Paragraph,
     orig: Option<(&Paragraph, &Raw)>,
-    sib: Siblings,
+    sib: Siblings<'a>,
 ) -> Result<Vec<u8>, SaveError> {
+    let index = || {
+        sib.index
+            .map(|c| c.get_or_init(|| Index::new(sib.orig, sib.raw, sib.now, sib.decisions)))
+    };
     let keys = |q: &Paragraph| q.revisions.iter().map(mark_key).collect::<Vec<_>>();
     // ランの印を足したか、読み込んだ印を承諾・却下したか（段落の書式の印を足しただけならふつうの道）
     let (mut new_run_mark, mut removed) = (false, false);
     if let Some((o, _)) = orig {
         let (was, now) = (keys(o), keys(p));
         new_run_mark = now.iter().any(|k| k.0 != 3 && !was.contains(k));
-        removed = was.iter().any(|k| !now.contains(k));
+        removed = was
+            .iter()
+            .any(|k| !now.contains(k) && sib.decisions.contains_key(k));
     }
     if let Some((o, raw)) = orig
         && removed
+        && p.fields == o.fields
     {
-        if p.fields != o.fields {
-            return Err(SaveError::Unsupported(
-                "フィールドの更新結果の保存はまだできません",
-            ));
+        // 承諾・却下だけなら元の XML を解くだけ。ほかの編集もあれば下で作り直す
+        if let Ok(x) = resolved_paragraph(xml, pfx, p, (o, raw), sib.decisions) {
+            return Ok(x);
         }
-        return resolved_paragraph(xml, pfx, p, (o, raw), sib.decisions);
     }
     let own = orig.map(|(o, _)| o);
-    let Joined {
-        head: joined_head,
-        tail: joined_tail,
-        sect,
-    } = joined_marks(xml, p, own, sib)?;
-    // 引き継ぐものが無ければ、空の移し印は落として元のバイト列を使う道に乗せる
-    let mut p = std::borrow::Cow::Borrowed(p);
+    // 割った・つないだ後の段落は、元の段落のどれかのフィールドを持つ。表示値の書き換えは保存できない
+    let own_fields = own.is_some_and(|o| o.fields == p.fields);
+    if !own_fields
+        && !p.fields.is_empty()
+        && !index().is_some_and(|ix| p.fields.iter().all(|f| ix.fields.contains(&f)))
+    {
+        return Err(SaveError::Unsupported(
+            "フィールドの更新結果の保存はまだできません",
+        ));
+    }
+    let sect = joined_sect(xml, p, own, sib)?;
+    // 移し印の指す段落にランでない子（ブックマークなど）があれば、作り直して引き継ぐ
+    let carries = p.runs.iter().any(|r| {
+        r.source.index == usize::MAX
+            && moved_from(r)
+                .and_then(|(_, j)| sib.raw.get(j))
+                .is_some_and(|raw| {
+                    raw.kids
+                        .iter()
+                        .any(|k| !matches!(k.name.as_str(), "pPr" | "proofErr" | "r"))
+                })
+    });
+    // 移し印が指す物が無ければ、空の移し印は落として元のバイト列を使う道に乗せる
     let unused = |r: &Run| r.source.index == usize::MAX && r.text.is_empty();
-    if joined_head.is_empty() && p.runs.iter().any(unused) {
-        p.to_mut().runs.retain(|r| !unused(r));
-    }
-    let p = p.as_ref();
-    let mut runs_raw = Vec::new();
-    if let Some((_, raw)) = orig {
-        raw_runs(raw, &mut runs_raw);
-    }
-    let old_ppr = orig.and_then(|(_, r)| r.kid("pPr"));
+    let plain: Vec<&Run> = p.runs.iter().filter(|r| !unused(r)).collect();
     let dflt = ParaProps::default();
-    let (op, on) = orig.map_or((&dflt, None), |(o, _)| (&o.props, o.numbering.as_ref()));
-    let os = orig.and_then(|(o, _)| o.style_id.as_deref());
-    let ppr_changed = (op, on, os) != (&p.props, p.numbering.as_ref(), p.style_id.as_deref());
+    // 割ってできた段落は、元の段落の `pPr` を引き継ぐ（モデルに無い設定も残る）
+    let from = match orig {
+        Some((o, raw)) => Some((o, raw)),
+        None => p.runs.iter().find_map(|r| {
+            let j = moved_from(r)?.1;
+            match (sib.orig.get(j)?, sib.raw.get(j)?) {
+                (Block::Paragraph(o), raw) => Some((o, raw)),
+                _ => None,
+            }
+        }),
+    };
+    let mut old_ppr = from.and_then(|(_, r)| r.kid("pPr"));
+    let mut op = from.map_or(&dflt, |(o, _)| &o.props).clone();
+    let on = from.and_then(|(o, _)| o.numbering.as_ref());
+    let os = from.and_then(|(o, _)| o.style_id.as_deref());
+    // 承諾・却下した段落の書式の印を解き、新しい段落には節の区切りと書式の変更の記録を持ち込まない
+    let mut ppr_buf = std::borrow::Cow::Borrowed(xml);
+    let resolved_raw;
+    if let Some(r) = old_ppr {
+        let change = r.kid("pPrChange").map(mark_id);
+        let done = change.and_then(|id| Some((id, *sib.decisions.get(&(3, id))?)));
+        let done = done.filter(|(id, _)| !keys(p).contains(&(3, *id)));
+        let split = orig.is_none() && (change.is_some() || r.kid("sectPr").is_some());
+        if done.is_some() || split {
+            let mut new = xml[r.start..r.end].to_vec();
+            if let Some((id, accept)) = done {
+                new = resolved_xml(xml, pfx, r, sib.decisions, false);
+                if !accept
+                    && let Some((o, _)) = from
+                    && let Some(m) = o.revisions.iter().find(|m| mark_key(m) == (3, id))
+                    && let Some(align) = para_mark_align(m)
+                {
+                    op.align = align;
+                }
+            }
+            if split && !new.is_empty() {
+                let root = parse_raw(&new)?;
+                let kids = root
+                    .kids
+                    .iter()
+                    .filter(|k| !matches!(k.name.as_str(), "sectPr" | "pPrChange"));
+                let inner = kids.flat_map(|k| new[k.start..k.end].to_vec()).collect();
+                new = wrap(pfx, "pPr", inner);
+            }
+            if new.is_empty() {
+                old_ppr = None;
+            } else {
+                resolved_raw = parse_raw(&new)?;
+                ppr_buf = new.into();
+                old_ppr = Some(&resolved_raw);
+            }
+        }
+    }
+    let ppr_xml: &[u8] = &ppr_buf;
+    let rewritten = matches!(ppr_buf, std::borrow::Cow::Owned(_));
+    let ppr_changed = (&op, on, os) != (&p.props, p.numbering.as_ref(), p.style_id.as_deref());
     let ppr = match old_ppr {
-        Some(r) if !ppr_changed => xml[r.start..r.end].to_vec(),
+        Some(r) if !ppr_changed => ppr_xml[r.start..r.end].to_vec(),
         _ => wrap(
             pfx,
             "pPr",
             ppr_inner(
-                xml,
+                ppr_xml,
                 pfx,
                 old_ppr,
-                (op, &p.props),
+                (&op, &p.props),
                 (os, p.style_id.as_deref()),
                 (on, p.numbering.as_ref()),
             ),
@@ -1235,10 +1351,10 @@ pub(super) fn paragraph_xml(
                 ..p.props.clone()
             };
             let inner = ppr_inner(
-                xml,
+                ppr_xml,
                 pfx,
                 old_ppr,
-                (op, &before),
+                (&op, &before),
                 (os, p.style_id.as_deref()),
                 (on, p.numbering.as_ref()),
             );
@@ -1256,102 +1372,90 @@ pub(super) fn paragraph_xml(
         }
         None => ppr,
     };
-    let Some((o, raw)) = orig else {
-        let mut v = format!("<{pfx}p>").into_bytes();
-        v.extend(ppr);
-        v.extend(joined_head);
-        let lookup = |r: &Run| rpr_raw_of(&[], r, None, sib).map(|(raw, run)| (run, raw));
-        let mut w = RunWriter::new(xml, pfx, p, None, &lookup)?;
-        p.runs.iter().try_for_each(|r| w.run(r))?;
-        v.extend(w.finish(p.runs.last())?);
-        v.extend(joined_tail);
-        v.extend(format!("</{pfx}p>").into_bytes());
-        return Ok(v);
-    };
-    if p.fields != o.fields {
-        return Err(SaveError::Unsupported(
-            "フィールドの更新結果の保存はまだできません",
-        ));
-    }
-    // 書式だけ変えた: pPr の所だけ差し替え、中身は元のまま
-    if p.runs == o.runs && !new_run_mark && !raw.is_empty_el() {
-        let range = old_ppr.map_or(raw.open_end..raw.open_end, |k| k.start..k.end);
-        return Ok(splice(
-            &xml[raw.start..raw.end],
-            vec![(range.start - raw.start..range.end - raw.start, ppr)],
-        ));
-    }
-    // ランの数と並びが同じ: 変えたランの `w:r` だけ差し替える（ins・hyperlink・コメントの範囲などはそのまま残る）
-    let same_shape = !raw.is_empty_el()
+    if let Some((o, raw)) = orig
+        && !removed
+        && !rewritten
+        && !raw.is_empty_el()
         && !new_run_mark
-        && p.runs.len() == o.runs.len()
-        && runs_raw.len() == o.runs.len()
-        && p.runs
-            .iter()
-            .enumerate()
-            .all(|(i, r)| r.source.index == i && is_own(r, o));
-    if same_shape {
+        && !carries
+        // ランが別の段落へ移っていれば、ランでない子の置き場所を全体で決め直す
+        && !sib.now.iter().any(|b| matches!(b, Block::Paragraph(q)
+            if q.runs.iter().any(|r| moved_from(r)
+                == Some((o.source.part.as_str(), o.source.index)))))
+    {
         let at = raw.start;
-        let mut reps = vec![(
-            old_ppr.map_or(raw.open_end..raw.open_end, |k| k.start..k.end),
-            ppr,
-        )];
-        for (i, r) in p.runs.iter().enumerate() {
-            if *r != o.runs[i] {
-                let rr = runs_raw[i];
-                reps.push((
-                    rr.start..rr.end,
-                    run_xml(xml, pfx, r, Some((&o.runs[i], rr)))?,
-                ));
-            }
+        // 書式だけ変えた: pPr の所だけ差し替え、中身は元のまま
+        if plain.len() == o.runs.len() && plain.iter().zip(&o.runs).all(|(a, b)| *a == b) {
+            let range = old_ppr.map_or(raw.open_end..raw.open_end, |k| k.start..k.end);
+            return Ok(splice(
+                &xml[raw.start..raw.end],
+                vec![(range.start - at..range.end - at, ppr)],
+            ));
         }
-        let reps = reps
-            .into_iter()
-            .map(|(r, b)| (r.start - at..r.end - at, b))
-            .collect();
-        return Ok(splice(&xml[raw.start..raw.end], reps));
+        // ランの数と並びが同じ: 変えたランの `w:r` だけ差し替える（ins・hyperlink・コメントの範囲などはそのまま残る）
+        let mut runs_raw = Vec::new();
+        raw_runs(raw, &mut runs_raw);
+        let same_shape = p.runs.len() == o.runs.len()
+            && runs_raw.len() == o.runs.len()
+            && p.runs
+                .iter()
+                .enumerate()
+                .all(|(i, r)| r.source.index == i && is_own(r, o));
+        if same_shape {
+            let mut reps = vec![(
+                old_ppr.map_or(raw.open_end..raw.open_end, |k| k.start..k.end),
+                ppr,
+            )];
+            for (i, r) in p.runs.iter().enumerate() {
+                if *r != o.runs[i] {
+                    let rr = runs_raw[i];
+                    reps.push((
+                        rr.start..rr.end,
+                        run_xml(xml, pfx, r, Some((&o.runs[i], rr)))?,
+                    ));
+                }
+            }
+            let reps = reps
+                .into_iter()
+                .map(|(r, b)| (r.start - at..r.end - at, b))
+                .collect();
+            return Ok(splice(&xml[raw.start..raw.end], reps));
+        }
     }
-    // 別の段落へ移ったラン（文字が同じなら、元の XML のまま移っている）
-    let moved = |i: usize| {
-        let to = |r: &Run| {
-            moved_from(r) == Some((o.source.part.as_str(), o.source.index))
-                && r.source.index == i
-                && o.runs.get(i).is_some_and(|x| x.text == r.text)
-        };
-        sib.now.iter().any(|b| match b {
-            Block::Paragraph(q) => q.source != o.source && q.runs.iter().any(to),
-            _ => false,
-        })
+    let ix = index();
+    if ix.is_some_and(|ix| ix.loses) {
+        return Err(LOSES_CONTENT);
+    }
+    let mut v = match orig {
+        Some((_, raw)) => open_tag_bytes(xml, raw),
+        None => format!("<{pfx}p>").into_bytes(),
     };
-    let mut v = open_tag_bytes(xml, raw);
     v.extend(ppr);
-    v.extend(joined_head);
-    let lookup = |r: &Run| rpr_raw_of(&runs_raw, r, own, sib).map(|(raw, run)| (run, raw));
-    let mut w = RunWriter::new(xml, pfx, p, own, &lookup)?;
-    place_runs(&mut w, &raw.kids, 0, &p.runs, o, &moved)?;
-    v.extend(w.finish(p.runs.last())?);
-    v.extend(joined_tail);
-    v.extend(format!("</{}>", raw.qname).into_bytes());
+    v.extend(contents_xml(xml, pfx, p, sib, ix)?);
+    let close = orig.map_or_else(|| format!("{pfx}p"), |(_, raw)| raw.qname.clone());
+    v.extend(format!("</{close}>").into_bytes());
     Ok(v)
 }
 
 /// ブロックの並び（本文・表のセル・ヘッダー・脚注で共通）を書く。`raw_kids` は元の親の子（`Source.index` の引き先）。
 /// 変えていないブロックは元のバイト列。
-pub(super) fn blocks_xml(
-    xml: &[u8],
-    pfx: &str,
+pub(super) fn blocks_xml<'a>(
+    xml: &'a [u8],
+    pfx: &'a str,
     part: &str,
-    raw_kids: &[Raw],
-    orig: &[Block],
-    now: &[Block],
-    decisions: &Decisions,
+    raw_kids: &'a [Raw],
+    orig: &'a [Block],
+    now: &'a [Block],
+    decisions: &'a Decisions,
 ) -> Result<Vec<u8>, SaveError> {
     let mut out = Vec::new();
+    let index = OnceCell::new();
     let sib = Siblings {
         decisions,
         orig,
         raw: raw_kids,
         now,
+        index: Some(&index),
     };
     for b in now {
         let src = match b {
@@ -1405,7 +1509,18 @@ pub(super) fn body_xml(
     now: &[Block],
     decisions: &Decisions,
 ) -> Result<Vec<u8>, SaveError> {
-    let root = parse_raw(xml)?;
+    body_xml_at(xml, &parse_raw(xml)?, main, orig, now, decisions)
+}
+
+/// `body_xml` の、読み終えた木（`root`）を使い回す形。
+pub(super) fn body_xml_at(
+    xml: &[u8],
+    root: &Raw,
+    main: &str,
+    orig: &[Block],
+    now: &[Block],
+    decisions: &Decisions,
+) -> Result<Vec<u8>, SaveError> {
     let body = root.kid("body").ok_or(SaveError::Broken)?;
     if body.kids.len() != orig.len() || body.kids.is_empty() {
         return Err(SaveError::Broken);

@@ -126,7 +126,8 @@ impl DocInfo {
 }
 
 impl Open {
-    fn new(save: Autosave, notices: Notices, input: TextInput) -> Self {
+    fn new(save: Autosave, notices: Notices, mut input: TextInput) -> Self {
+        input.check = save.save_check(input.editor());
         let doc = input.editor().document();
         let view = PageView::new(doc, ppew_wml::revisions::RevisionView::AllMarkup);
         Self {
