@@ -318,7 +318,7 @@
 - [ ] **WR-M5-4c** T04-a `/preflight` 前の最終確認｜担当 release（読むだけ）
 - [ ] **WR-M5-4d** T04-a 4a〜4c の指摘を持ち場の担当へ振って直す（指摘ごとに a/b/c で書き足す。保存・読み込みを直したら mutants）｜担当 指摘の場所の持ち場
   - [x] **WR-M5-4d-1** 内容が黙って消える・開けないファイルになる3件: 書き戻せない要素のある .md は上書きしない／書けない子のあるランの書き直しは断る（段落のブックマークは写す）／XML に書けない制御文字を除く｜担当 writer-engine
-  - [ ] **WR-M5-4d-2** 別名保存が .doc・.rtf の元や、置換・読み捨てのある .txt・.md を上書きする（`ppew-writer/src/autosave.rs`。控えの失敗を無視・置換ありは控えなし）｜担当 writer-ui
+  - [x] **WR-M5-4d-2** 別名保存が .doc・.rtf の元や、置換・読み捨てのある .txt・.md を上書きする（`ppew-writer/src/autosave.rs`。控えの失敗を無視・置換ありは控えなし）｜担当 writer-ui
   - [ ] **WR-M5-4d-3** .rtf・.doc のブロック数の上限が読み終わった後（`rtf.rs`・`legacy.rs`）｜担当 writer-engine
   - [ ] **WR-M5-4d-4** 二乗の処理（`docx/document.rs`・`docx/mod.rs`・`docx/comments.rs`）｜担当 writer-engine
   - [ ] **WR-M5-4d-5** 要素数の上限が部品ごと（`docx/document.rs` の `XmlLimits`）｜担当 writer-engine

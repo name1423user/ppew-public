@@ -335,10 +335,7 @@ impl WriterApp {
         let Some(o) = self.open.as_ref() else {
             return;
         };
-        let name = o.save.path().and_then(|p| p.file_name()).map_or_else(
-            || "無題.docx".to_string(),
-            |n| n.to_string_lossy().into_owned(),
-        );
+        let name = o.save.suggested_name();
         let rx = cx.prompt_for_new_path(&home_dir(), Some(&name));
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(mut path))) = rx.await {
