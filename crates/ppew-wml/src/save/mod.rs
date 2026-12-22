@@ -32,16 +32,21 @@ pub fn save_edited(pkg: &Package, ed: &crate::edit::Editor) -> Result<Vec<u8>, S
     let mut changes = PartChanges::new();
     let mut cx = parts::Ctx::new(Some(pkg), &doc.main_part);
     let main = &doc.main_part;
+    if !pkg.contains(main) {
+        return Err(SaveError::Broken);
+    }
     let mut main_xml = None;
     if ed.is_modified() {
+        let mut blocks = doc.body.clone();
+        parts::shift_image_ids(&mut blocks, parts::last_image_id(pkg));
         main_xml = Some(body::body_xml(
             &read(main)?,
             main,
             ed.original_body(),
-            &doc.body,
+            &blocks,
             &ed.resolved,
         )?);
-        cx.add_images(&doc.body)?;
+        cx.add_images(&blocks)?;
     }
     if doc.sections != ed.original_sections() {
         let base = match main_xml.take() {
@@ -58,8 +63,7 @@ pub fn save_edited(pkg: &Package, ed: &crate::edit::Editor) -> Result<Vec<u8>, S
     if let Some(x) = main_xml {
         changes.insert(main.clone(), x);
     }
-    let pfx = parse_pfx(&read(main)?)?;
-    parts::headers_footers(&mut cx, ed, pkg, &pfx)?;
+    parts::headers_footers(&mut cx, ed, pkg)?;
     parts::footnotes(&mut cx, ed, pkg)?;
     if doc.styles != ed.original_styles() {
         let part = ed
@@ -88,10 +92,4 @@ pub fn save_edited(pkg: &Package, ed: &crate::edit::Editor) -> Result<Vec<u8>, S
     } else {
         save_with_changes_to_vec(pkg, &changes)
     }
-}
-
-/// 本文の `w:` の接頭辞（新しく書く段落に使う）。
-fn parse_pfx(xml: &[u8]) -> Result<String, SaveError> {
-    let root = raw::parse_raw(xml)?;
-    Ok(root.kid("body").map_or("w:", |b| b.prefix()).to_string())
 }
