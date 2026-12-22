@@ -106,6 +106,8 @@ pub struct SectionLayout {
     /// ヘッダー・フッターの用紙の端からの距離（pt）。
     pub header_distance: f32,
     pub footer_distance: f32,
+    /// 見開きの余白の偶数ページの用紙（左右を入れ替えたもの）。
+    even_geo: Option<PageGeometry>,
     /// 前の節と同じページに続ける（連続の区切りで、用紙と段組みが同じ）。
     continues: bool,
     page_start: Option<u32>,
@@ -115,9 +117,11 @@ pub struct SectionLayout {
 impl BodyLayout {
     /// このページの用紙・余白・段組み。
     pub fn page_geo(&self, laid: &LaidPage) -> &PageGeometry {
-        self.sections
-            .get(laid.section)
-            .map_or(&self.geo, |s| &s.geo)
+        self.sections.get(laid.section).map_or(&self.geo, |s| {
+            let even = s.even_geo.as_ref();
+            even.filter(|_| laid.page_no.is_multiple_of(2))
+                .unwrap_or(&s.geo)
+        })
     }
 }
 
@@ -550,6 +554,11 @@ fn layout_sections(
             continues,
             page_start: section.and_then(|s| s.page_start),
             page_fmt: section.and_then(|s| s.page_fmt.clone()),
+            even_geo: doc.mirror_margins.then(|| {
+                let mut g = geo.clone();
+                g.margins.swap(1, 3);
+                g
+            }),
             geo,
         });
     }
@@ -1426,7 +1435,7 @@ fn header_footer_items(body: &BodyLayout, laid: &LaidPage, out: &mut Vec<Display
     } else {
         HeaderFooterScope::Default
     };
-    let g = &section.geo;
+    let g = body.page_geo(laid);
     for kind in [HeaderFooterKind::Header, HeaderFooterKind::Footer] {
         let Some(hf) = section
             .header_footers
