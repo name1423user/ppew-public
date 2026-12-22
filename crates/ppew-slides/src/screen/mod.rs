@@ -355,9 +355,15 @@ impl Render for Viewer {
         } else {
             root = root
                 .child(self.tool_bar(doc, width, height, side.is_some(), cx))
-                .child(self.object_bar(doc, cx))
-                .children(self.find_bar(cx));
+                .child(self.object_bar(doc, cx));
         }
+        // 検索の帯と知らせは中央の上に重ねる（出入りで紙の位置と大きさを変えない）。
+        let find = (!reading).then(|| self.find_bar(cx)).flatten();
+        let bars = find
+            .map(IntoElement::into_any_element)
+            .into_iter()
+            .chain(self.notice_bars(doc, cx))
+            .map(|b| div().occlude().child(b));
         let mut row = div().flex_1().min_h_0().flex();
         if list {
             row = row.child(self.slide_list(doc, cx));
@@ -369,7 +375,18 @@ impl Render for Viewer {
                 .h_full()
                 .flex()
                 .flex_col()
-                .child(div().flex_1().min_h_0().child(center))
+                .child(
+                    div().flex_1().min_h_0().relative().child(center).child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .flex()
+                            .flex_col()
+                            .children(bars),
+                    ),
+                )
                 .children(notes),
         );
         if let Some(tab) = side.filter(|_| !reading) {
@@ -378,7 +395,6 @@ impl Render for Viewer {
             row = row.child(self.reader_side(doc, cx));
         }
         root = root
-            .children(self.notice_bars(doc, cx))
             .child(row)
             .child(self.status_bar(doc, cx))
             .children(self.slide_menu_view(cx))

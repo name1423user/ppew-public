@@ -8,9 +8,19 @@ use std::path::{Path, PathBuf};
 pub const MAX: usize = 10;
 const FILE: &str = "recent.txt";
 
+static OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// 画面の操作テスト用: 本物の設定・控えのフォルダに書かないようにする（最初の1回だけ効く）。
+pub fn set_app_dir(dir: PathBuf) {
+    let _ = OVERRIDE.set(dir);
+}
+
 /// アプリのデータを置くフォルダ。macOS `~/Library/Application Support/PPEWSlides`、
 /// Windows `%APPDATA%\PPEWSlides`、その他 `$XDG_CONFIG_HOME/PPEWSlides`（無ければ `~/.config/PPEWSlides`）。
 pub fn app_dir() -> Option<PathBuf> {
+    if let Some(d) = OVERRIDE.get() {
+        return Some(d.clone());
+    }
     let env = |k| {
         std::env::var_os(k)
             .filter(|v| !v.is_empty())

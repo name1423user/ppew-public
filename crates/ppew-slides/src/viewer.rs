@@ -45,6 +45,8 @@ mod animation;
 mod close;
 mod comments;
 mod find;
+#[cfg(test)]
+mod flow_tests;
 mod line;
 mod menus;
 mod notes;

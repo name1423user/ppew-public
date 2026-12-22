@@ -88,7 +88,8 @@ impl Viewer {
             return;
         };
         if let Err(why) = cp::available(cmd, &ctx) {
-            self.notify(why, true, cx);
+            // 使い方の案内で、失敗ではない。
+            self.notify(why, false, cx);
             return;
         }
         match cmd {
