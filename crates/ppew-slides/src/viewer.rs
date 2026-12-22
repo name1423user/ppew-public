@@ -270,6 +270,8 @@ pub struct Viewer {
     exporting: bool,
     /// 中央のスライドを描いた場所（クリックした所のリンクを探す）。
     center: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// 中央の欄の大きさ（拡大したときの紙の置き方に使う）。
+    viewport: Rc<Cell<(f32, f32)>>,
     /// ノート欄（M7-T03）の開け閉めと、ノートの紙を描いた場所。
     notes: ppew_slides::notes_pane::NotesPane,
     notes_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -371,6 +373,7 @@ impl Viewer {
             notice: None,
             exporting: false,
             center: Rc::default(),
+            viewport: Rc::default(),
             notes: Default::default(),
             notes_bounds: Rc::default(),
             notes_scroll: gpui::ScrollHandle::new(),

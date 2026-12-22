@@ -10,7 +10,7 @@ mod toolbar;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, ElementInputHandler, MouseButton, Window, canvas, div, prelude::*,
+    AnyElement, Context, ElementInputHandler, MouseButton, Window, canvas, div, prelude::*, px,
     relative,
 };
 use ppew_slides::canvas::paint::{MARGIN, PreparedSlide, paint_layer, paint_slide, slide_rect};
@@ -234,11 +234,22 @@ impl Viewer {
         let overlay = (!reading).then(|| Overlay::new(doc));
         let found: Option<Arc<PreparedSlide>> =
             self.find_layer_for(doc.current).filter(|_| !reading);
+        let viewport = self.viewport.clone();
+        let (w, h) = zoomed_view(
+            viewport.get(),
+            (slide.list.size.width, slide.list.size.height),
+            zoom,
+        );
         let view = div()
             .debug_selector(|| "slide-view".into())
             .relative()
-            .w(relative(zoom))
-            .h(relative(zoom))
+            .map(|d| {
+                if zoom > 1.0 {
+                    d.w(px(w)).h(px(h))
+                } else {
+                    d.w(relative(zoom)).h(relative(zoom))
+                }
+            })
             .flex_none()
             .child(
                 canvas(
@@ -273,7 +284,7 @@ impl Viewer {
             )
             .children(marked.filter(|_| !reading))
             .children(self.comment_markers(doc, cx));
-        div()
+        let scroll = div()
             .id("center")
             .size_full()
             .flex()
@@ -281,9 +292,40 @@ impl Viewer {
             .overflow_scroll()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::center_down))
             .when(reading, |d| d.on_scroll(cx.listener(Self::reader_scroll)))
-            .child(view)
+            .child(view);
+        div()
+            .relative()
+            .size_full()
+            .child(
+                canvas(
+                    move |b, window, _| {
+                        let size = (b.size.width.into(), b.size.height.into());
+                        if viewport.replace(size) != size {
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(scroll)
             .into_any_element()
     }
+}
+
+/// 拡大したときの、紙を中央に置く枠の大きさ。縦横それぞれ、紙（中央の欄に合わせた大きさ×倍率）が
+/// 欄より小さければ欄の大きさ、大きければ紙と余白の大きさ（スクロールする）。
+fn zoomed_view(pane: (f32, f32), slide: (f32, f32), zoom: f32) -> (f32, f32) {
+    let m = 2. * MARGIN;
+    let fit = ((pane.0 - m) / slide.0).min((pane.1 - m) / slide.1);
+    if !fit.is_finite() || fit <= 0.0 {
+        return pane;
+    }
+    (
+        pane.0.max(slide.0 * fit * zoom + m),
+        pane.1.max(slide.1 * fit * zoom + m),
+    )
 }
 
 impl Render for Viewer {

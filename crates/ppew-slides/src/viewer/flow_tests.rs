@@ -570,3 +570,40 @@ fn reload_asks_before_throwing_edits_away(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(rect(&view, cx, 0, 1), before);
 }
+
+#[gpui::test]
+fn zoomed_paper_stays_centered_while_it_fits(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Some(copy("animation.pptx", "zoom")));
+    // 横に長い窓: 高さで決まるので、110% でも紙は欄の幅より狭い。
+    cx.simulate_resize(gpui::size(px(1800.), px(700.)));
+    let middle = |view: &Entity<Viewer>, cx: Cx| {
+        let (w, _) = ready(view, cx, |d| d.size());
+        let left = at(view, cx, 0, 0);
+        let right = at(view, cx, w, 0);
+        (
+            f32::from(left.x + right.x) / 2.,
+            f32::from(right.x - left.x),
+        )
+    };
+    let (center, width) = middle(&view, cx);
+    view.update(cx, |v, cx| {
+        v.zoom = 1.1;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let (zoomed_center, zoomed_width) = middle(&view, cx);
+    assert!(
+        (zoomed_width - width * 1.1).abs() < 1.0,
+        "{width} {zoomed_width}"
+    );
+    assert!(
+        (zoomed_center - center).abs() < 1.0,
+        "{center} {zoomed_center}"
+    );
+    let before = rect(&view, cx, 0, 1);
+    let from = inside(&view, cx, 1, 0.5, 0.5);
+    drag(cx, from, from + point(px(zoomed_width / 10.), px(0.)));
+    let (w, _) = ready(&view, cx, |d| d.size());
+    let moved = rect(&view, cx, 0, 1).x.0 - before.x.0;
+    assert!((moved - w / 10).abs() < w / 100, "{moved}");
+}
