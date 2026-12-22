@@ -9,7 +9,7 @@ default-run = "ppew-writer"
 
 [dependencies]
 ppew-core.workspace = true
-# 「つながった数字」の元の表を読む（UX-03、D-169）。
+# 「つながった数字」の元の表を読む（UX-03、D-173）。
 ppew-sml.workspace = true
 ppew-wml.workspace = true
 ppew-ooxml.workspace = true

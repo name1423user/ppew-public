@@ -565,7 +565,7 @@ pub fn quick_entries(
     recent: &[PathBuf],
 ) -> (Vec<Entry>, Vec<Entry>) {
     let wrap = Command::Quick;
-    let mut top: Vec<Entry> = Vec::new();
+    let mut top: Vec<Entry> = quick::calc_entry(query, wrap).into_iter().collect();
     if let Some(i) = quick::nth(query, &["ページ目", "ページ", "頁"], pages) {
         let name = format!("{} ページへ移動", i + 1);
         top.push(quick::entry(wrap(Quick::Nth(i)), name));
@@ -769,6 +769,15 @@ mod tests {
             top.iter().chain(&bottom).map(|e| e.command).collect()
         };
         let hit = Command::Quick(Quick::Nth(1));
+        // 計算（コピーするだけ）は閲覧モードでも出す。
+        let reader = Ctx {
+            reader: true,
+            ..Ctx::default()
+        };
+        assert!(matches!(
+            names("420-372.9", &reader)[0],
+            Command::Quick(Quick::Calc(_))
+        ));
         assert_eq!(
             names("3ページ", &edit),
             [Command::Quick(Quick::Nth(2)), hit]

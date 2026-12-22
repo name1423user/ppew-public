@@ -2037,9 +2037,12 @@ impl Workbook {
             return Err(CALC_FAILED.to_string());
         };
         let old = std::mem::replace(&mut self.model, model);
+        // 再計算は保存値を見せるセルを固定して走るので、そのセルも戻す先のものにしてから
+        let old_frozen = std::mem::replace(&mut self.frozen, snap.frozen.clone());
         if self.recalculate().is_err() {
             // 戻す前のモデルは無傷なのでそのまま戻す
             self.model = old;
+            self.frozen = old_frozen;
             return Err(CALC_FAILED.to_string());
         }
         self.restore_ppew(snap);

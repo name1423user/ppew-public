@@ -72,7 +72,7 @@ use autosave::Autosave;
 use command_palette::{Command, Ctx, OpenPalette, PaletteKey};
 use external_change::Choice;
 use notices::Notices;
-use ppew_ui::quick::Quick;
+use ppew_ui::quick::{self, Quick};
 use reader_mode::ReaderMode;
 use screen_text::{FocusKey, LineCombo};
 
@@ -1238,6 +1238,14 @@ impl WriterApp {
                 if let Some(path) = self.recent.get(i).cloned() {
                     self.open_path(path, cx);
                 }
+            }
+            Quick::Calc(v) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(quick::number(v)));
+                if let Some(o) = self.open.as_mut() {
+                    let text = quick::grouped(v);
+                    o.input.notice = Some(format!("{text} をコピーしました"));
+                }
+                cx.notify();
             }
             Quick::Cell(..) | Quick::Find => {}
         }

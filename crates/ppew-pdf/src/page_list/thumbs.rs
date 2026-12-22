@@ -38,8 +38,6 @@ pub struct Thumbs {
     /// この描画で使ったページ（使わなかった画像は次の描画で捨てる）。
     seen: HashSet<usize>,
     doc: Option<Arc<RenderFn>>,
-    /// 使わなくなった画像。GPUI の側にも残るので、画面で手放す。
-    gone: Vec<Arc<Image>>,
 }
 
 impl Default for Thumbs {
@@ -51,24 +49,18 @@ impl Default for Thumbs {
             failed: HashSet::new(),
             seen: HashSet::new(),
             doc: None,
-            gone: Vec::new(),
         }
     }
 }
 
 impl Thumbs {
     fn put(&mut self, page: usize, image: Arc<Image>) {
-        if let Some((_, old)) = self.images.insert(page, (true, image)) {
-            self.gone.push(old);
-        }
+        self.images.insert(page, (true, image));
     }
 
-    /// 手放す画像（`all` なら持っている物すべて）。
-    pub fn take_gone(&mut self, all: bool) -> Vec<Arc<Image>> {
-        if all {
-            self.gone.extend(self.images.drain().map(|(_, i)| i.1));
-        }
-        std::mem::take(&mut self.gone)
+    /// いま持っている画像（GPUI から手放すのは `PdfApp::release_images`）。
+    pub fn held(&self) -> impl Iterator<Item = &Arc<Image>> {
+        self.images.values().map(|i| &i.1)
     }
 
     /// 描画の始めに呼ぶ。文書が替わったら（注釈の保存など）、古い画像は新しい画像が来るまで出しておく。
@@ -82,14 +74,7 @@ impl Thumbs {
         }
         let seen = std::mem::take(&mut self.seen);
         if !seen.is_empty() {
-            let gone = &mut self.gone;
-            self.images.retain(|p, i| {
-                let keep = seen.contains(p);
-                if !keep {
-                    gone.push(Arc::clone(&i.1));
-                }
-                keep
-            });
+            self.images.retain(|p, _| seen.contains(p));
         }
     }
 

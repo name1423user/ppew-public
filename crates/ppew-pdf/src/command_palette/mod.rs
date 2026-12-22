@@ -417,6 +417,7 @@ pub fn category(cmd: Command) -> &'static str {
         | WidthDown | OpacityUp | OpacityDown => "注釈",
         Undo | Redo | Find | FindNext | FindPrev => "編集",
         Save | ForgetPassword | Versions | Quick(self::Quick::Recent(_)) => "ファイル",
+        Quick(self::Quick::Calc(_)) => "計算",
         Quick(self::Quick::Find) => "検索",
         Quick(_) => "移動",
         Sign | SignatureRegister | SignaturePlace => "署名",
@@ -468,7 +469,7 @@ pub fn quick_entries(
     recent: &[std::path::PathBuf],
 ) -> (Vec<Entry>, Vec<Entry>) {
     let wrap = Command::Quick;
-    let mut top: Vec<Entry> = Vec::new();
+    let mut top: Vec<Entry> = quick::calc_entry(query, wrap).into_iter().collect();
     if let Some(i) = quick::nth(query, &["ページ目", "ページ", "頁"], c.pages) {
         let name = format!("{} ページへ移動", i + 1);
         top.push(quick::entry(wrap(Quick::Nth(i)), name));

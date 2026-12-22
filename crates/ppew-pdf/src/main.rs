@@ -210,6 +210,8 @@ struct PdfApp {
     error: Option<&'static str>,
     /// 開いている「前の版をのぞく」。
     versions: Option<versions_ui::Versions>,
+    /// GPUI に描かせた画像（画像の id → 画像）。使わなくなったら `release_images` が手放す。
+    drawn: std::collections::HashMap<u64, Arc<gpui::Image>>,
 }
 
 impl PdfApp {
@@ -279,6 +281,7 @@ impl PdfApp {
             shown: 0,
             error: None,
             versions: None,
+            drawn: Default::default(),
         }
     }
 
@@ -797,6 +800,28 @@ impl PdfApp {
             self.field = Field::Page;
         } else if matches!(self.field, Field::Search | Field::Page) {
             self.field = Field::None;
+        }
+    }
+
+    /// 持たなくなった画像を GPUI から手放す。GPUI は一度描いた画像の展開後の画素とテクスチャを
+    /// 自分では捨てないので、放っておくと通ったページの分だけメモリが増える（AC-028）。
+    fn release_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut now: Vec<&Arc<gpui::Image>> = self.pages.thumbs.held().collect();
+        if let State::Ready(v) = &self.state {
+            now.extend(v.images.values().map(|(_, i)| i));
+        }
+        if let Some(v) = &self.versions {
+            now.extend(v.held());
+        }
+        let now: std::collections::HashMap<u64, Arc<gpui::Image>> =
+            now.into_iter().map(|i| (i.id(), Arc::clone(i))).collect();
+        for (id, old) in std::mem::replace(&mut self.drawn, now) {
+            if !self.drawn.contains_key(&id) {
+                if let Some(r) = Arc::clone(&old).get_render_image(window, cx) {
+                    cx.drop_image(r, Some(window));
+                }
+                old.remove_asset(cx);
+            }
         }
     }
 

@@ -2,7 +2,9 @@
 
 | 日時 | 版 | 合格/総数 | スコア | メモ |
 |---|---|---|---|---|
-| 2026-12-22 JST | 1.6.8 | `cargo test -p ppew-writer -p ppew-sml -p ppew-slides`・同3クレートの clippy（クラウドの Linux）、Xvfb で画面を目視 | - | **UX-03 つながった数字の Writer の画面（仮の決定 D-167・D-169）。手動確認待ち: Mac で Sheets から Writer へのコピー、Word で保存し直して一覧が残るか。** Slides の `menus_close_and_switch_in_one_click` は変更前の HEAD でも Linux で落ちる |
+| 2026-12-23 JST | 1.6.8 | `cargo clippy` と `cargo test -p ppew-ui -p ppew-sheets -p ppew-slides -p ppew-pdf`（クラウドの Linux。Slides の menus_close_and_switch_in_one_click は変更前から Linux で落ちる） | - | **⌘K の計算（UX-04、D-169）。手動確認待ち: Mac で ⌘K に式を打って Enter でコピーできるか、日本語入力のままでも打てるか（Sheets・Slides・PDF）。Writer もつないだ。** |
+| 2026-12-23 JST | 1.6.8 | `cargo test -p ppew-sml -p ppew-sheets` と clippy（クラウドの Linux） | - | **Sheets の合格の残り（D-172）: 日本語の定義名、外部参照を使う式のエラー、「外部参照を更新」。手動確認待ち: (1) Sheets で ⌘K →「外部参照を更新」→ 確認に相手のファイル名が出る → 更新でセルが新しい値になる（Excel で別のブックを参照する式を入れて保存した .xlsx を使う） (2) グラフが未対応の枠の文が切れない (3) 起動画面のボタンが「開く」。** |
+| 2026-12-22 JST | 1.6.8 | `cargo test -p ppew-writer -p ppew-sml -p ppew-slides`・同3クレートの clippy（クラウドの Linux）、Xvfb で画面を目視 | - | **UX-03 つながった数字の Writer の画面（仮の決定 D-167・D-173）。手動確認待ち: Mac で Sheets から Writer へのコピー、Word で保存し直して一覧が残るか。** Slides の `menus_close_and_switch_in_one_click` は変更前の HEAD でも Linux で落ちる |
 | 2026-12-22 JST | 1.6.8 | `cargo test -p ppew-writer`・clippy -p ppew-writer（クラウドの Linux）、Xvfb で画面を目視 | - | **UX-04 なんでも打てる検索の Writer 分（AC-037）。手動確認待ち: Mac の日本語入力で打つ操作、試しの見た目。** |
 | 2026-12-23 JST | 1.6.8 | `cargo test`（ppew-core・ooxml・sheets・slides）と clippy（クラウドの Linux） | - | **UX-03 つながった数字（Sheets・Slides の画面。仮の決定 D-167）。手動確認待ち: Mac で Sheets から Slides へのコピー（クリップボードの控えが2つのアプリの間で残るか）・右の欄の見た目・PowerPoint で開いて保存してもつながりが残るか。** |
 | 2026-12-22 JST | 1.6.8 | `cargo test`（ppew-ui の quick・各アプリの palette）と触った crate の clippy（Linux） | - | **UX-04 なんでも打てる検索（Sheets・Slides・PDF。Writer は未接続）。手動確認待ち: Mac の日本語入力で打つ操作、Slides・PDF の試しの見た目。** |

@@ -6,7 +6,8 @@
 //! 元の版は追記保存の先頭のバイト列のまま残る。
 //! 新しい文字は同梱の Noto Sans JP の部分化フォントで、段落の幅で折り返して足す。
 //! 限界（shortcut）: 回転したページ・MediaBox の原点が (0,0) でないページは `Unsupported`。
-//! フォーム XObject の中の文字は隠せない（一致する文字表示が無ければ `Unsupported`）。元のフォント・色は引き継がない（黒）。
+//! フォーム XObject の中の文字は隠せない（一致する文字表示が無ければ `Unsupported`）。元のフォントは引き継がない。
+//! 色は指定が無ければ、消した最初の文字の塗りの色を引き継ぐ（shortcut: 段落の中の色分けと、線だけの文字の線の色は持たない）。
 //! 禁則処理は無い。タグ付き PDF の構造ツリーや `/Properties` の名前で指す `ActualText` は消さない。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -231,7 +232,7 @@ fn measure(
 }
 
 /// `q` で積む描画状態（CTM・Tr・TL・文字の大きさ・横の倍率・フォント）。
-type Saved = (M, i64, f64, f64, f64, Option<Vec<u8>>);
+type Saved = (M, i64, f64, f64, f64, Option<Vec<u8>>, Vec<Operation>);
 
 /// [`hide`] の結果。
 struct Hidden {
@@ -239,6 +240,8 @@ struct Hidden {
     count: usize,
     /// 消した最初の文字表示のフォント（`/Resources /Font` の名前）。
     font: Option<Vec<u8>>,
+    /// 消した最初の文字表示の塗りの色を決める演算子（既定の黒なら空）。
+    fill: Vec<Operation>,
     /// 送り幅が測れず、不可視で残した文字がある。
     residue: bool,
 }
@@ -285,6 +288,8 @@ fn hide(
     let (mut size, mut scale) = (0.0, 1.0);
     let mut face: Option<Vec<u8>> = None;
     let mut first_face: Option<Vec<u8>> = None;
+    let mut fill: Vec<Operation> = Vec::new();
+    let mut first_fill: Vec<Operation> = Vec::new();
     let mut stack: Vec<Saved> = Vec::new();
     // 開いているマーク付き内容と、消した文字を含むもの（`ops` の番号）。
     let mut marked: Vec<usize> = Vec::new();
@@ -294,10 +299,10 @@ fn hide(
         let n = nums(&o.operands);
         match (o.operator.as_str(), n.as_slice()) {
             // TL も描画状態の一部なので q/Q で戻る。
-            ("q", _) => stack.push((ctm, tr, lead, size, scale, face.clone())),
+            ("q", _) => stack.push((ctm, tr, lead, size, scale, face.clone(), fill.clone())),
             ("Q", _) => {
                 if let Some(saved) = stack.pop() {
-                    (ctm, tr, lead, size, scale, face) = saved;
+                    (ctm, tr, lead, size, scale, face, fill) = saved;
                 }
             }
             ("cm", &[a, b, c, d, e, f]) => ctm = mul([a, b, c, d, e, f], ctm),
@@ -321,6 +326,11 @@ fn hide(
                     .map(<[u8]>::to_vec);
             }
             ("Tz", &[z]) => scale = z / 100.0,
+            ("g" | "rg" | "k" | "cs", _) => fill = vec![o.clone()],
+            ("sc" | "scn", _) => {
+                fill.retain(|p| p.operator == "cs");
+                fill.push(o.clone());
+            }
             ("T*", _) => {
                 tlm = mul([1.0, 0.0, 0.0, 1.0, 0.0, -lead], tlm);
                 tm = tlm;
@@ -337,6 +347,9 @@ fn hide(
         }
         if has_text(o) {
             if hit(tm, ctm) {
+                if hits.is_empty() {
+                    first_fill.clone_from(&fill);
+                }
                 hits.insert(i, tr);
                 if first_face.is_none() {
                     first_face.clone_from(&face);
@@ -396,6 +409,7 @@ fn hide(
         content: encode(result)?,
         count: hits.len(),
         font: first_face,
+        fill: first_fill,
         residue,
     })
 }
@@ -548,7 +562,7 @@ fn face_of(doc: &Document, page: lopdf::ObjectId, name: &[u8]) -> (bool, bool, F
     (bold, italic, family_of(&base, flags))
 }
 
-/// 新しい文字の見た目の指定（`None` は既定: 元の大きさ・黒）。フォントは [`FontChoice`] で選ぶ。
+/// 新しい文字の見た目の指定（`None` は既定: 元の大きさ・元の色）。フォントは [`FontChoice`] で選ぶ。
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct TextStyle {
     /// pt。0 より大きく 1000 以下。
@@ -858,9 +872,12 @@ fn edit_inner(
     let first = block.lines.first().ok_or(SaveError::Invalid)?;
     let orig_size = first.font_size;
     let size = style.font_size.unwrap_or(orig_size);
-    let color = style.color.unwrap_or([0.0; 3]);
     if !(size.is_finite() && size > 0.0 && size <= 1000.0)
-        || !color.iter().all(|c| (0.0..=1.0).contains(c))
+        || !style
+            .color
+            .iter()
+            .flatten()
+            .all(|c| (0.0..=1.0).contains(c))
     {
         return Err(SaveError::Invalid);
     }
@@ -999,33 +1016,34 @@ fn edit_inner(
     let leading = block.lines.get(1).map_or(1.2 * size, |l| {
         (l.baseline - first.baseline) * size / orig_size
     });
-    let mut content = format!(
-        "q {} {} {} rg BT /{} {size} Tf\n",
-        color[0],
-        color[1],
-        color[2],
-        font.resource_name()
-    );
+    let fill = match style.color {
+        Some([r, g, b]) => format!("{r} {g} {b} rg").into_bytes(),
+        None if hidden.fill.is_empty() => b"0 0 0 rg".to_vec(),
+        None => Content {
+            operations: hidden.fill,
+        }
+        .encode()
+        .map_err(|_| SaveError::Unsupported)?,
+    };
+    let mut content = b"q ".to_vec();
+    content.extend(fill);
+    content.extend(format!("\nBT /{} {size} Tf\n", font.resource_name()).bytes());
     for (i, line) in lines.iter().enumerate() {
         if line.is_empty() {
             continue;
         }
         let y = height - (first.baseline + leading * i as f64);
-        content += &format!(
-            "1 0 {skew} 1 {} {y} Tm {}\n",
-            x_of(i, line),
-            font.show(line)?
+        content.extend(
+            format!(
+                "1 0 {skew} 1 {} {y} Tm {}\n",
+                x_of(i, line),
+                font.show(line)?
+            )
+            .bytes(),
         );
     }
-    content += "ET Q\n";
-    let bytes = append_replacing(
-        data,
-        page,
-        &font,
-        content.as_bytes(),
-        Some(&hidden.content),
-        limits,
-    )?;
+    content.extend(b"ET Q\n");
+    let bytes = append_replacing(data, page, &font, &content, Some(&hidden.content), limits)?;
     let mut substituted: Vec<char> = Vec::new();
     for c in visible.chars() {
         let known = block.lines.iter().any(|l| l.text.contains(c));

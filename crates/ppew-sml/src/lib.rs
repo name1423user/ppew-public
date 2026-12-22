@@ -11,6 +11,7 @@ mod csv;
 mod diff;
 mod edit;
 mod explain;
+mod external;
 mod fn_case;
 mod format;
 mod functions;
@@ -50,6 +51,7 @@ pub use edit::{
     SortKey, TextFilter, UNDO_LIMIT, Validation, ValidationKind, ValidationOp, parse_tsv,
 };
 pub use explain::{Area, ChartUse, ExplainLimits, Explanation, Source};
+pub use external::external_links;
 pub use format::{
     BorderChange, BorderTarget, FONT_NAME_MAX_CHARS, FONT_SIZE_RANGE, FormatChange,
     NUM_FMT_CURRENCY, NUM_FMT_DATE, NUM_FMT_GENERAL, NUM_FMT_MAX_CHARS, NUM_FMT_NUMBER,
@@ -616,7 +618,7 @@ impl Workbook {
         let has = |k| self.frozen.values().any(|(_, f)| *f == k);
         if has(FrozenKind::External) {
             self.warnings
-                .push("外部参照は更新しません（保存された値を表示します）".into());
+                .push("外部参照は保存された値を表示しています（読み直すにはコマンド検索の「外部参照を更新」）".into());
         }
         if has(FrozenKind::Web) {
             self.warnings
@@ -653,7 +655,28 @@ impl Workbook {
 
     /// 全数式を再計算する。
     pub fn recalculate(&mut self) -> Result<(), CalcPanicked> {
+        self.pin_frozen();
         catch_unwind(AssertUnwindSafe(|| self.model.evaluate())).map_err(|_| CalcPanicked)
+    }
+
+    /// 保存値を見せるセルを計算の側にも固定する。固定しないと、再計算のたびにそれを参照する式がエラーになる。
+    fn pin_frozen(&mut self) {
+        use ironcalc::base::Pinned;
+        self.model.pinned = self
+            .frozen
+            .iter()
+            .filter(|(_, (_, k))| *k != FrozenKind::Typed)
+            .map(|(p, (v, _))| {
+                let v = match v {
+                    Value::Empty => Pinned::Empty,
+                    Value::Number(n) => Pinned::Number(*n),
+                    Value::Text(s) => Pinned::String(s.clone()),
+                    Value::Bool(b) => Pinned::Boolean(*b),
+                    Value::Error(e) => Pinned::Error(e.clone()),
+                };
+                (*p, v)
+            })
+            .collect();
     }
 
     /// セルの現在の値（範囲外・空は `Empty`）。
@@ -903,5 +926,27 @@ pub(crate) mod tests {
         assert_eq!(wb.cell_text(0, 1, 1), "1.5");
         assert_eq!(wb.cell_text(0, 1, 2), "FALSE");
         assert_eq!(wb.cell_text(0, 1, 3), "#N/A");
+    }
+}
+
+#[cfg(test)]
+mod japanese_name_tests {
+    use super::*;
+
+    // D-172: 日本語で始まる定義された名前（見本 02_budget の形）を、入力でも開き直しでも計算する。
+    #[test]
+    fn japanese_defined_names_are_calculated() {
+        let mut wb = new_workbook().unwrap();
+        wb.set_input(0, 1, 1, "0.1").unwrap();
+        wb.model
+            .new_defined_name("税率", None, "Sheet1!$A$1")
+            .unwrap();
+        wb.set_input(0, 2, 1, "=税率*100").unwrap();
+        assert_eq!(wb.value(0, 2, 1), Value::Number(10.0));
+        let out = save_xlsx_new(&wb).unwrap();
+        let mut again = open_xlsx_bytes(&out).unwrap();
+        assert_eq!(again.cell_input(0, 2, 1), "=税率*100");
+        again.set_input(0, 1, 1, "0.2").unwrap();
+        assert_eq!(again.value(0, 2, 1), Value::Number(20.0));
     }
 }

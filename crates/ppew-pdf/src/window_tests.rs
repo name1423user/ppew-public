@@ -1,10 +1,13 @@
 //! 本物の窓の道（クリック・キー・焦点・メニュー）を流すテスト。土台は ppew-ui の testkit（D-160）。
 
 use std::path::PathBuf;
+use std::time::Instant;
 
 use crate::annotate_ui::Tool;
 use crate::screen::ToolTab;
 use crate::testkit::Win;
+#[path = "../../ppew-pdfcore/tests/perf_fixture/mod.rs"]
+mod perf_fixture;
 use crate::{PdfApp, State, settings};
 
 /// テストごとの空のフォルダ。
@@ -421,4 +424,93 @@ fn window_select_all_replaces_the_search_text() {
     assert!(win.read(|v| v.search.input.all_selected()));
     win.typ("x");
     assert_eq!(win.read(|v| v.search.input.text().to_string()), "x");
+}
+
+/// 使わなくなったページ画像は GPUI からも手放す（手放さないと通ったページだけメモリが増える。AC-028）。
+#[test]
+fn window_replaced_page_images_are_released() {
+    let (mut win, _dir) = opened("release");
+    let page = |v: &PdfApp| match &v.state {
+        State::Ready(v) => v.images.get(&0).map(|(_, i)| std::sync::Arc::clone(i)),
+        _ => None,
+    };
+    let old = win.read(page).unwrap();
+    assert!(win.cx.update(|_, cx| old.is_asset_cached(cx)));
+    win.update(|v, _, cx| v.with_viewer(cx, |v, _| v.set_zoom(2.0)));
+    let new = win.read(page).unwrap();
+    assert_ne!(old.id(), new.id());
+    assert!(win.cx.update(|_, cx| new.is_asset_cached(cx)));
+    assert!(!win.cx.update(|_, cx| old.is_asset_cached(cx)));
+}
+
+/// いまの常駐メモリ（MiB）。
+fn rss_mib() -> usize {
+    std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .map_or(0, |k| k / 1024)
+}
+
+/// AC-001・024・028 の参考値（100ページ・36MB の自作 PDF）。窓は画面に出ないので、GPU の描画と OS の起動は含まない。
+/// `cargo test --release -p ppew-pdf perf_window -- --ignored --nocapture`
+#[test]
+#[ignore = "計測。release で回す"]
+fn perf_window_open_reader_all_pages() {
+    let dir = desk("perf");
+    let path = dir.join("big.pdf");
+    std::fs::write(&path, perf_fixture::big_pdf()).unwrap();
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+    let t = Instant::now();
+    assert!(crate::page_view::open_document(&path).is_ok());
+    eprintln!("PERF window AC-001 open_document_ms={:.0}", ms(t));
+    let t = Instant::now();
+    let mut win = Win::open(1280., 800., {
+        let dir = dir.clone();
+        move |_, cx| {
+            let mut app = PdfApp::new(Some(path.clone()), cx);
+            app.use_settings(dir, Some(&path));
+            app
+        }
+    });
+    let cached = |v: &PdfApp| match &v.state {
+        State::Ready(v) => v.cached_bytes(),
+        _ => 0,
+    };
+    assert!(win.read(cached) > 0, "1ページ目が描けていない");
+    eprintln!(
+        "PERF window AC-001 open_ms={:.0} rss_mib={}",
+        ms(t),
+        rss_mib()
+    );
+
+    let mut times = Vec::new();
+    for i in 0..10 {
+        let t = Instant::now();
+        win.keys("secondary-shift-r");
+        times.push(ms(t));
+        assert_eq!(win.read(|v| v.panels.reader), i % 2 == 0);
+    }
+    times.sort_by(f64::total_cmp);
+    eprintln!(
+        "PERF window AC-024 toggle_ms median={:.1} max={:.1} limit=100",
+        times[5], times[9]
+    );
+
+    let (mut peak, mut peak_cache) = (rss_mib(), 0);
+    let t = Instant::now();
+    for page in 0..perf_fixture::PAGES {
+        win.update(|v, _, cx| v.go_to(page, cx));
+        peak = peak.max(rss_mib());
+        peak_cache = peak_cache.max(win.read(cached));
+    }
+    eprintln!(
+        "PERF window AC-028 all_pages_ms={:.0} peak_rss_mib={peak} peak_cache_mib={} limit=500",
+        ms(t),
+        peak_cache >> 20
+    );
+    assert!(peak <= 500, "AC-028 peak {peak}");
+    let _ = std::fs::remove_dir_all(dir);
 }
