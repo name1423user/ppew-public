@@ -4,7 +4,7 @@
 use crate::docx::LoadError;
 use crate::model::*;
 use ppew_core::package::OpenError;
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd};
 
 /// .txt・.md・.rtf・.doc の大きさの上限（バイト）。改行だけの巨大ファイルで段落が億になるのを防ぐ。
 pub const MAX_TEXT_BYTES: usize = 64 << 20;
@@ -18,7 +18,8 @@ pub(crate) fn check_blocks(n: usize, max: usize) -> Result<(), LoadError> {
     Ok(())
 }
 
-/// 読み込んだ文書と、読めない文字を置き換えたか（置き換えたら上書き保存は断る＝D-065）。
+/// 読み込んだ文書と、元の内容を失って読んだか（読めない文字の置き換え・.md の表せない要素。
+/// 真なら上書き保存は断る＝D-065）。
 pub struct Loaded {
     pub doc: Document,
     pub replaced: bool,
@@ -153,7 +154,46 @@ pub fn load_markdown_with_blocks(
         ..Default::default()
     };
     add_default_defs(&mut doc);
+    let replaced = replaced || md_lossy(&text, &doc, opts);
     Ok(Loaded { doc, replaced })
+}
+
+/// 書き戻すと意味が変わるか。元と書き出し結果を Markdown として読み比べる（読み捨てる要素を数え漏らさない）。
+fn md_lossy(src: &str, doc: &Document, opts: Options) -> bool {
+    let Ok(out) = crate::save_text::save_md(doc, false) else {
+        return true;
+    };
+    // 使われていない参照の定義は、出来事に現れないので別に見る
+    Parser::new_ext(src, opts)
+        .reference_definitions()
+        .iter()
+        .next()
+        .is_some()
+        || md_events(src, opts) != md_events(&String::from_utf8_lossy(&out), opts)
+}
+
+/// 書き方の違いだけのもの（自動リンク・空の言語のコード枠・分かれた文字）をそろえた出来事の並び。
+fn md_events(s: &str, opts: Options) -> Vec<Event<'_>> {
+    let mut out: Vec<Event> = Vec::new();
+    for mut ev in Parser::new_ext(s, opts) {
+        match &mut ev {
+            Event::Start(Tag::Link { link_type, .. }) => *link_type = LinkType::Inline,
+            Event::Start(Tag::CodeBlock(k @ CodeBlockKind::Fenced(_))) => {
+                if matches!(k, CodeBlockKind::Fenced(l) if l.is_empty()) {
+                    *k = CodeBlockKind::Indented;
+                }
+            }
+            Event::Text(t) => {
+                if let Some(Event::Text(last)) = out.last_mut() {
+                    *last = format!("{last}{t}").into();
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        out.push(ev);
+    }
+    out
 }
 
 #[derive(Default)]

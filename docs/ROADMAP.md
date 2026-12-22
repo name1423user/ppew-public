@@ -312,6 +312,13 @@
 - [ ] **WR-M5-4b** T04-a 画面の監査（AC-031・033・SPEC 9章）｜担当 ui-review（読むだけ）
 - [ ] **WR-M5-4c** T04-a `/preflight` 前の最終確認｜担当 release（読むだけ）
 - [ ] **WR-M5-4d** T04-a 4a〜4c の指摘を持ち場の担当へ振って直す（指摘ごとに a/b/c で書き足す。保存・読み込みを直したら mutants）｜担当 指摘の場所の持ち場
+  - [x] **WR-M5-4d-1** 内容が黙って消える・開けないファイルになる3件: 書き戻せない要素のある .md は上書きしない／書けない子のあるランの書き直しは断る（段落のブックマークは写す）／XML に書けない制御文字を除く｜担当 writer-engine
+  - [ ] **WR-M5-4d-2** 別名保存が .doc・.rtf の元や、置換・読み捨てのある .txt・.md を上書きする（`ppew-writer/src/autosave.rs`。控えの失敗を無視・置換ありは控えなし）｜担当 writer-ui
+  - [ ] **WR-M5-4d-3** .rtf・.doc のブロック数の上限が読み終わった後（`rtf.rs`・`legacy.rs`）｜担当 writer-engine
+  - [ ] **WR-M5-4d-4** 二乗の処理（`docx/document.rs`・`docx/mod.rs`・`docx/comments.rs`）｜担当 writer-engine
+  - [ ] **WR-M5-4d-5** 要素数の上限が部品ごと（`docx/document.rs` の `XmlLimits`）｜担当 writer-engine
+  - [ ] **WR-M5-4d-6** 読み込みが画面スレッドで、panic を捕まえるのは .doc だけ（`ppew-writer/src/main.rs`）｜担当 writer-ui
+  - [ ] **WR-M5-4d-7** `numbering.rs` の start・hanging の桁あふれ、`.markdown` の保存の確認漏れ（`markdown_save::is_md`）、vbaProject の判定が名前だけ（`docx/mod.rs`）｜担当 writer-engine・writer-ui
 - [ ] **WR-M5-5** T04-b AC-001〜033 の判定（grader が check.sh を回して PROGRESS・CHECKS に記録）、`docs/WORD_PARITY.md`（SPEC:48）、`/preflight`、MVP の版（G-11=A で真ん中の番号。判定の前に advisor）（PLAN:160-163、SPEC:61）｜担当 grader → lead｜検証 `bash scripts/check.sh`
 
 （細かくした元: docs/writer/STEPS.md。旧 ID との対応・WD-01〜16 の決め所もそこ。D-096）
