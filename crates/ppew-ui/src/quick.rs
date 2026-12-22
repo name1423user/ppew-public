@@ -1,4 +1,5 @@
-//! 「なんでも打てる検索」（UX-04）: ⌘K の欄に打った行き先・大きさ・色・最近のファイル名を候補にする。
+//! 「なんでも打てる検索」（UX-04）: ⌘K の欄に打った計算・行き先・大きさ・色・最近のファイル名を候補にする。
+//! 打った物をプログラムとして動かすことはしない（計算は四則と括弧だけの自前の解析）。
 
 use std::path::PathBuf;
 
@@ -7,6 +8,8 @@ use crate::command_palette::{Entry, norm};
 /// 打った文字から作る候補の中身。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quick {
+    /// 計算の結果（`number` で文字にする）。Enter でコピーする。
+    Calc(Ratio),
     /// N 枚目・N ページへ（0 始まり）。
     Nth(usize),
     /// セルへ（シート, 行, 列。0 始まり）。
@@ -118,6 +121,209 @@ pub fn cell(query: &str) -> Option<(usize, usize)> {
     Some((row.checked_sub(1)?, col - 1))
 }
 
+/// 誤差の出ない分数（分子, 分母）。分母は正で、約分済み。
+/// shortcut: i128 に収まらない計算は候補を出さない。約 1.7×10³⁸ を超える数が要るなら多倍長にする。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ratio(i128, i128);
+
+impl Ratio {
+    fn new(n: i128, d: i128) -> Option<Self> {
+        let (mut a, mut b) = (n.unsigned_abs(), d.unsigned_abs());
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        // d == 0（0 で割る）はここで落ちる。
+        let g = i128::try_from(a).ok()?;
+        let sign = if d < 0 { -1 } else { 1 };
+        (d != 0).then_some(())?;
+        Some(Self((n / g).checked_mul(sign)?, (d / g).checked_mul(sign)?))
+    }
+
+    fn add(self, o: Self) -> Option<Self> {
+        let n = self
+            .0
+            .checked_mul(o.1)?
+            .checked_add(o.0.checked_mul(self.1)?)?;
+        Self::new(n, self.1.checked_mul(o.1)?)
+    }
+
+    fn neg(self) -> Option<Self> {
+        Some(Self(self.0.checked_neg()?, self.1))
+    }
+
+    fn mul(self, o: Self) -> Option<Self> {
+        Self::new(self.0.checked_mul(o.0)?, self.1.checked_mul(o.1)?)
+    }
+
+    fn div(self, o: Self) -> Option<Self> {
+        Self::new(self.0.checked_mul(o.1)?, self.1.checked_mul(o.0)?)
+    }
+}
+
+/// 四則と括弧の式の値。演算子の無いただの数・読めない式・0 で割る式・大きすぎる値は `None`。
+pub fn calc(query: &str) -> Option<Ratio> {
+    let q = norm(query);
+    // shortcut: 長さで再帰の深さを抑える。長い式が要るなら繰り返しの解析にする。
+    if q.len() > 200 {
+        return None;
+    }
+    let s: Vec<char> = q
+        .trim()
+        .trim_end_matches('=')
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != ',' && *c != '、')
+        .map(|c| match c {
+            '×' => '*',
+            '÷' | '・' => '/',
+            '−' | 'ー' => '-',
+            '。' => '.',
+            c => c,
+        })
+        .collect();
+    // 先頭の符号を除いて演算子が要る。
+    if !s.iter().skip(1).any(|c| "+-*/".contains(*c)) {
+        return None;
+    }
+    let mut p = Parser { s: &s, i: 0 };
+    let v = p.sum()?;
+    (p.i == s.len()).then_some(v)
+}
+
+struct Parser<'a> {
+    s: &'a [char],
+    i: usize,
+}
+
+impl Parser<'_> {
+    fn eat(&mut self, c: char) -> bool {
+        let hit = self.s.get(self.i) == Some(&c);
+        self.i += usize::from(hit);
+        hit
+    }
+
+    fn sum(&mut self) -> Option<Ratio> {
+        let mut v = self.product()?;
+        loop {
+            if self.eat('+') {
+                v = v.add(self.product()?)?;
+            } else if self.eat('-') {
+                v = v.add(self.product()?.neg()?)?;
+            } else {
+                return Some(v);
+            }
+        }
+    }
+
+    fn product(&mut self) -> Option<Ratio> {
+        let mut v = self.atom()?;
+        loop {
+            if self.eat('*') {
+                v = v.mul(self.atom()?)?;
+            } else if self.eat('/') {
+                v = v.div(self.atom()?)?;
+            } else {
+                return Some(v);
+            }
+        }
+    }
+
+    fn atom(&mut self) -> Option<Ratio> {
+        if self.eat('-') {
+            return self.atom()?.neg();
+        }
+        if self.eat('(') {
+            let v = self.sum()?;
+            return self.eat(')').then_some(v);
+        }
+        let (mut n, mut d, mut digits, mut dot) = (0i128, 1i128, false, false);
+        while let Some(&c) = self.s.get(self.i) {
+            if let Some(x) = c.to_digit(10) {
+                n = n.checked_mul(10)?.checked_add(x.into())?;
+                if dot {
+                    d = d.checked_mul(10)?;
+                }
+                digits = true;
+            } else if c == '.' && !dot {
+                dot = true;
+            } else {
+                break;
+            }
+            self.i += 1;
+        }
+        digits.then(|| Ratio::new(n, d))?
+    }
+}
+
+/// コピーする形（区切りなし。貼った先で数として読める）。割り切れない値は小数 10 桁ほどで四捨五入する。
+pub fn number(v: Ratio) -> String {
+    let (n, d) = (v.0.unsigned_abs(), v.1.unsigned_abs());
+    let (mut int, mut rem) = (n / d, n % d);
+    let mut frac: Vec<u8> = Vec::new();
+    // 0.000…の小さい値は、数字が出るまで 30 桁まで伸ばす。
+    while rem != 0
+        && frac.len() < 30
+        && (frac.len() < 10 || (int == 0 && frac.iter().all(|&x| x == 0)))
+    {
+        // shortcut: 分母が u128::MAX / 10 を超えると打ち切る。
+        let Some(r) = rem.checked_mul(10) else { break };
+        frac.push((r / d) as u8);
+        rem = r % d;
+    }
+    if rem >= d - rem {
+        let mut up = true;
+        for x in frac.iter_mut().rev() {
+            up = *x == 9;
+            *x = if up { 0 } else { *x + 1 };
+            if !up {
+                break;
+            }
+        }
+        int += u128::from(up);
+    }
+    while frac.last() == Some(&0) {
+        frac.pop();
+    }
+    let sign = if v.0 < 0 && (int != 0 || !frac.is_empty()) {
+        "-"
+    } else {
+        ""
+    };
+    let mut s = format!("{sign}{int}");
+    if !frac.is_empty() {
+        s.push('.');
+        s.extend(frac.iter().map(|&x| char::from(b'0' + x)));
+    }
+    s
+}
+
+/// 画面に出す形（整数部を3桁ごとに区切る）。
+pub fn grouped(v: Ratio) -> String {
+    let s = number(v);
+    let (sign, rest) = s.split_at(usize::from(s.starts_with('-')));
+    let (int, frac) = rest.split_at(rest.find('.').unwrap_or(rest.len()));
+    let mut out = String::from(sign);
+    for (i, c) in int.chars().enumerate() {
+        if i > 0 && (int.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out + frac
+}
+
+/// 計算の候補（どのアプリでも同じ）。
+pub fn calc_entry<C>(query: &str, wrap: impl Fn(Quick) -> C) -> Option<Entry<C>> {
+    let v = calc(query)?;
+    Some(entry(
+        wrap(Quick::Calc(v)),
+        format!(
+            "{} = {}（Enter でコピー）",
+            query.trim().trim_end_matches(['=', '＝']),
+            grouped(v)
+        ),
+    ))
+}
+
 /// 最近開いたファイルのうち、名前に打った語を含むもの（5件まで）。フォルダは調べない。
 pub fn recent_entries<C>(
     query: &str,
@@ -161,6 +367,57 @@ pub fn excerpt(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_calc_is_four_operations_only() {
+        let n = |q| calc(q).map(number);
+        for (q, want) in [
+            ("420-372.9", "47.1"),
+            ("１＋２×３", "7"),
+            ("(1,000+1)÷7=", "143"),
+            ("-(2-5)*2", "6"),
+            ("0.1+0.2", "0.3"),
+            ("１２。５・５、０００＋０", "0.0025"),
+            ("1234567890123+1", "1234567890124"),
+            ("99999999999999999999-1", "99999999999999999998"),
+            ("123456789012.3-123456789012", "0.3"),
+            ("1/3*3", "1"),
+            ("2/3", "0.6666666667"),
+            ("-1/3", "-0.3333333333"),
+            ("0.99999999999+0", "1"),
+            ("1/1000000000000", "0.000000000001"),
+            (".5+5.", "5.5"),
+        ] {
+            assert_eq!(n(q).as_deref(), Some(want), "{q}");
+        }
+        let huge = format!("{0}*{0}", "9".repeat(30));
+        for bad in [
+            "5",
+            "-5",
+            "1/0",
+            "1+",
+            "(1+2",
+            "1+2)",
+            "a+1",
+            "=sum(1)",
+            "1..2+1",
+            ".+1",
+            "",
+            huge.as_str(),
+        ] {
+            assert_eq!(calc(bad), None, "{bad}");
+        }
+        assert_eq!(calc(&"(".repeat(10_000)), None);
+        assert_eq!(
+            calc("0-1234567.5").map(grouped).as_deref(),
+            Some("-1,234,567.5")
+        );
+        assert_eq!(calc("100+23").map(grouped).as_deref(), Some("123"));
+        assert_eq!(
+            calc_entry("1000*1000=", |q| q).map(|e| e.name).as_deref(),
+            Some("1000*1000 = 1,000,000（Enter でコピー）")
+        );
+    }
 
     #[test]
     fn quick_reads_places_sizes_and_colors() {

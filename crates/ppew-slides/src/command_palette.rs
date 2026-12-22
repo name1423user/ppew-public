@@ -650,7 +650,7 @@ pub fn quick_entries(
     recent: &[std::path::PathBuf],
 ) -> (Vec<Entry>, Vec<Entry>) {
     let wrap = Command::Quick;
-    let mut top: Vec<Entry> = Vec::new();
+    let mut top: Vec<Entry> = quick::calc_entry(query, wrap).into_iter().collect();
     if let Some(i) = quick::nth(query, &["枚目", "枚"], ctx.slides) {
         let name = format!("{} 枚目へ移動", i + 1);
         top.push(quick::entry(wrap(Quick::Nth(i)), name));

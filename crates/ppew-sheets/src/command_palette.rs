@@ -1068,7 +1068,7 @@ impl Book {
         };
         let q = p.input.text().to_string();
         let recent = quick::recent_entries(&q, &p.recent, Command::Quick);
-        let mut top: Vec<Entry> = Vec::new();
+        let mut top: Vec<Entry> = quick::calc_entry(&q, Command::Quick).into_iter().collect();
         let src = self.src();
         if let Some((r, c)) = quick::cell(&q)
             && r < src.rows()
