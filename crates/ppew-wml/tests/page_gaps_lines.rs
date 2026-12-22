@@ -306,7 +306,6 @@ fn with_vertical_sets_the_flag() {
 }
 
 #[test]
-#[ignore = "本体の不具合: `\"vert\"` は引用符が要り、今は縦書きの字形に変わらない（lines.rs の FontFeatures）"]
 fn vertical_fonts_pick_vertical_glyph_forms() {
     let id = |mut f: Fonts| {
         let l = layout_glyphs(&mut f, &[run("ー")], 10.0, 100.0, &ParaFormat::default());
