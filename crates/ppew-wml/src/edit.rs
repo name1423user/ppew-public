@@ -5,8 +5,8 @@
 //! 保存へ伝える変更箇所は開いた時の本文と比べて決める（全部戻せば保存はバイト単位で同じ）。
 
 use crate::model::{
-    Block, Comment, Document, Footnote, HeaderFooter, Numbering, ParaProps, Paragraph, Run,
-    Section, Source, Style,
+    Align, Block, Comment, Document, Footnote, HeaderFooter, Numbering, ParaProps, Paragraph, Run,
+    Section, Source, Style, VertAlign,
 };
 use crate::revisions::{
     marks_after_delete, marks_after_insert, next_revision_id, refresh_marks, split_marks,
@@ -81,6 +81,21 @@ pub enum Edit {
         size: Option<Option<u32>>,
         color: Option<Option<String>>,
     },
+    /// ランの下線・取り消し線・上付き/下付き。外側の `None` は変えない。
+    /// `vert_align` の `Some(None)` は直接指定を外す。変更履歴の記録中でも記録しない。
+    SetRunEffects {
+        from: Pos,
+        to: Pos,
+        underline: Option<bool>,
+        strike: Option<bool>,
+        vert_align: Option<Option<VertAlign>>,
+    },
+    /// `from`〜`to` にかかる段落すべての揃え（1歩で戻る。`None` はスタイルに戻す）。
+    SetAlign {
+        from: Pos,
+        to: Pos,
+        align: Option<Align>,
+    },
     SetParaProps {
         block: usize,
         props: ParaProps,
@@ -94,6 +109,14 @@ pub enum Edit {
         remove: usize,
         with: Vec<Block>,
     },
+}
+
+/// 選択の文字すべてに掛かっている飾り（`Editor::run_effects`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RunEffects {
+    pub underline: bool,
+    pub strike: bool,
+    pub vert_align: Option<VertAlign>,
 }
 
 /// 履歴の1歩。本文の差し替えのほか、節・ヘッダーフッターの置き換えも1歩で戻せる。
@@ -453,6 +476,49 @@ impl Editor {
             .collect()
     }
 
+    /// ボタンの押下表示用。選択の全部の文字に掛かっている分だけ立てる（文字の無い選択は全部なし）。
+    /// ランに直接指定した値を見る（スタイルの下線などは含まない）。
+    pub fn run_effects(&self, from: Pos, to: Pos) -> Result<RunEffects, EditError> {
+        let mut out: Option<RunEffects> = None;
+        for (b, s, e) in self.spans(from, to)? {
+            for r in slice_runs(&self.para(b)?.runs, s, e) {
+                if r.text.is_empty() {
+                    continue;
+                }
+                let o = out.get_or_insert(RunEffects {
+                    underline: r.underline,
+                    strike: r.strike,
+                    vert_align: r.vert_align,
+                });
+                o.underline &= r.underline;
+                o.strike &= r.strike;
+                if o.vert_align != r.vert_align {
+                    o.vert_align = None;
+                }
+            }
+        }
+        Ok(out.unwrap_or_default())
+    }
+
+    /// 選択にかかる段落の揃え（スタイルを含めた値。指定が無ければ左）。段落ごとに違えば `None`。
+    pub fn align(&self, from: Pos, to: Pos) -> Result<Option<Align>, EditError> {
+        let mut out = None;
+        for (b, _, _) in self.spans(from, to)? {
+            let p = self.para(b)?;
+            let style = self.doc.resolve_style(p.style_id.as_deref());
+            let a = p
+                .props
+                .align
+                .or(style.and_then(|s| s.para.align))
+                .unwrap_or_default();
+            if out.is_some_and(|o| o != a) {
+                return Ok(None);
+            }
+            out = Some(a);
+        }
+        Ok(out)
+    }
+
     pub fn apply(&mut self, edit: Edit) -> Result<(), EditError> {
         let step = match self.tracked_plan(&edit)? {
             Some(s) => s,
@@ -555,6 +621,38 @@ impl Editor {
                     for r in p.runs.iter_mut().take(j).skip(i) {
                         apply_style(r, &font, size, &color);
                     }
+                    with.push(Block::Paragraph(p));
+                }
+                Step::Body(from.block, spans.len(), with)
+            }
+            Edit::SetRunEffects {
+                from,
+                to,
+                underline,
+                strike,
+                vert_align,
+            } => {
+                let spans = self.spans(from, to)?;
+                let mut with = Vec::new();
+                for (b, s, e) in &spans {
+                    let mut p = self.para(*b)?.clone();
+                    let i = split_runs(&mut p.runs, *s);
+                    let j = split_runs(&mut p.runs, *e);
+                    for r in p.runs.iter_mut().take(j).skip(i) {
+                        r.underline = underline.unwrap_or(r.underline);
+                        r.strike = strike.unwrap_or(r.strike);
+                        r.vert_align = vert_align.unwrap_or(r.vert_align);
+                    }
+                    with.push(Block::Paragraph(p));
+                }
+                Step::Body(from.block, spans.len(), with)
+            }
+            Edit::SetAlign { from, to, align } => {
+                let spans = self.spans(from, to)?;
+                let mut with = Vec::new();
+                for (b, _, _) in &spans {
+                    let mut p = self.para(*b)?.clone();
+                    p.props.align = align;
                     with.push(Block::Paragraph(p));
                 }
                 Step::Body(from.block, spans.len(), with)

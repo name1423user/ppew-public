@@ -90,14 +90,12 @@ pub fn view_runs(p: &Paragraph, view: RevisionView) -> (Vec<Run>, Vec<SegKind>) 
     let (mut runs, mut kinds): (Vec<Run>, Vec<SegKind>) = (vec![], vec![]);
     for (c, kind, orig) in view_chars(p, view) {
         let src = orig.and_then(|i| fmt.get(i).copied());
-        let same = |r: &Run, s: Option<&Run>| match s {
-            Some(s) => {
-                (r.bold, r.italic, &r.font, r.size, &r.color)
-                    == (s.bold, s.italic, &s.font, s.size, &s.color)
-            }
-            None => {
-                (r.bold, r.italic, &r.font, r.size, &r.color) == (false, false, &None, None, &None)
-            }
+        let same = |r: &Run, s: Option<&Run>| {
+            let d = Run::default();
+            let s = s.unwrap_or(&d);
+            (r.bold, r.italic, &r.font, r.size, &r.color)
+                == (s.bold, s.italic, &s.font, s.size, &s.color)
+                && (r.underline, r.strike, r.vert_align) == (s.underline, s.strike, s.vert_align)
         };
         match runs.last_mut() {
             Some(r) if same(r, src) => r.text.push(c),
@@ -108,6 +106,9 @@ pub fn view_runs(p: &Paragraph, view: RevisionView) -> (Vec<Run>, Vec<SegKind>) 
                 font: src.and_then(|s| s.font.clone()),
                 size: src.and_then(|s| s.size),
                 color: src.and_then(|s| s.color.clone()),
+                underline: src.is_some_and(|s| s.underline),
+                strike: src.is_some_and(|s| s.strike),
+                vert_align: src.and_then(|s| s.vert_align),
                 ..Default::default()
             }),
         }

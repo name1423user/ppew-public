@@ -4,6 +4,14 @@ use super::{LoadError, XmlLimits};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
+/// 中の文字をモデルに写す要素（`ins`・`del`・`fldSimple`）の入れ子の上限。
+/// 段ごとに写すので、深いとメモリと時間が段数倍になる。
+const MAX_COPY_DEPTH: usize = 8;
+
+fn copies_text(name: &str) -> bool {
+    matches!(name, "ins" | "del" | "fldSimple")
+}
+
 /// 1回の読み込みで共有する上限の残り（部品ごとではなく合計）。
 pub(super) struct Budget {
     left: usize,
@@ -110,7 +118,13 @@ pub(super) fn parse_tree(xml: &[u8], budget: &mut Budget) -> Result<Option<Node>
                 if stack.len() + 1 > budget.max_depth {
                     return Err(LoadError::TooComplex);
                 }
-                stack.push(new_node(&e, budget)?);
+                let n = new_node(&e, budget)?;
+                if copies_text(&n.name)
+                    && stack.iter().filter(|p| copies_text(&p.name)).count() >= MAX_COPY_DEPTH
+                {
+                    return Err(LoadError::TooComplex);
+                }
+                stack.push(n);
             }
             Event::Empty(e) => attach(&mut stack, &mut root, new_node(&e, budget)?),
             Event::End(_) => {

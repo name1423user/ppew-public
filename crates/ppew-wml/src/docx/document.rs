@@ -189,6 +189,14 @@ pub(super) fn parse_para_props(ppr: &Node) -> ParaProps {
         widow_control: b("widowControl"),
         ..Default::default()
     };
+    p.align = ppr.child("jc").and_then(|j| match j.attr("val")? {
+        "left" | "start" => Some(Align::Left),
+        "center" => Some(Align::Center),
+        "right" | "end" => Some(Align::Right),
+        "both" => Some(Align::Justify),
+        "distribute" => Some(Align::Distribute),
+        _ => None,
+    });
     if let Some(s) = ppr.child("spacing") {
         p.before = num(s, "before");
         p.after = num(s, "after");
@@ -314,6 +322,16 @@ fn parse_run(r: &Node, source: Source, cx: &mut Collect) -> Run {
     if let Some(rpr) = r.child("rPr") {
         run.bold = rpr.flag("b");
         run.italic = rpr.flag("i");
+        run.underline = rpr
+            .child("u")
+            .and_then(|u| u.attr("val"))
+            .is_some_and(|v| v != "none");
+        run.strike = rpr.flag("strike") || rpr.flag("dstrike");
+        run.vert_align = rpr.child("vertAlign").and_then(|v| match v.attr("val")? {
+            "superscript" => Some(VertAlign::Superscript),
+            "subscript" => Some(VertAlign::Subscript),
+            _ => None,
+        });
         run.font = rpr.child("rFonts").and_then(|f| {
             ["ascii", "eastAsia", "hAnsi"]
                 .iter()
@@ -577,6 +595,35 @@ mod tests {
             panic!()
         };
         assert_eq!(p.props.first_line, None);
+    }
+
+    /// 中の文字を写す要素（ins・del・fldSimple）の入れ子は8段まで（写しは最大8倍）。
+    #[test]
+    fn copying_wrappers_nest_limit_exact_and_over() {
+        for (tag, t) in [("ins", "t"), ("del", "delText"), ("fldSimple", "t")] {
+            let doc = |n: usize| {
+                format!(
+                    "<w:document xmlns:w=\"w\"><w:body><w:p>{}<w:r><w:{t}>あ</w:{t}></w:r>{}</w:p></w:body></w:document>",
+                    format!("<w:{tag}>").repeat(n),
+                    format!("</w:{tag}>").repeat(n),
+                )
+            };
+            let lim = XmlLimits::default();
+            let d = parse_document_xml(doc(8).as_bytes(), "d", &lim).unwrap();
+            let Block::Paragraph(p) = &d.body[0] else {
+                panic!()
+            };
+            let copies: Vec<&str> = if tag == "fldSimple" {
+                p.fields.iter().map(|f| f.cached.as_str()).collect()
+            } else {
+                p.revisions.iter().map(|r| r.text.as_str()).collect()
+            };
+            assert_eq!(copies, ["あ"; 8], "{tag}");
+            assert!(matches!(
+                parse_document_xml(doc(9).as_bytes(), "d", &lim),
+                Err(LoadError::TooComplex)
+            ));
+        }
     }
 
     #[test]
