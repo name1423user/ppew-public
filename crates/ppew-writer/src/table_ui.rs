@@ -1,9 +1,11 @@
 //! 表の画面の決まり（WR-M3-5b、SPEC:101・117）。GPUI なし。
 //! 操作そのものは `ppew_wml` の `table_edit`（`Editor`）を呼ぶだけ。
-//! shortcut: 表のセルは描画側から当たりを引けないので、セルは右パネルの矢印で選ぶ（クリック選択は WR-M5 以降）。
+//! セルは紙の上のクリックか、矢印・Tab で選ぶ。文字は `set_text` で段落の中だけを変え、セルの設定
+//! （`tcPr`）と段落・文字の書式は残す。中身が失われるセルは開かない（`editable`）。
+//! shortcut: セルの中にキャレットは無い（セル内の編集は UI-2i）。
 
-use ppew_wml::edit::{EditError, Editor};
-use ppew_wml::model::{Block, Border, Document};
+use ppew_wml::edit::{Edit, EditError, Editor};
+use ppew_wml::model::{Block, Border, Document, Paragraph, Run, Table};
 
 /// 選んでいるセル（行・列。0 始まり）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -93,35 +95,145 @@ pub fn dims(doc: &Document, block: usize) -> Option<(usize, usize)> {
     Some((t.rows.len(), cols))
 }
 
-/// 表の外にはみ出さないように寄せる。
-pub fn clamp(doc: &Document, block: usize, sel: TableSel) -> TableSel {
-    let (r, c) = dims(doc, block).unwrap_or((1, 1));
-    TableSel {
-        row: sel.row.min(r.saturating_sub(1)),
-        col: sel.col.min(c.saturating_sub(1)),
+fn table(doc: &Document, block: usize) -> Option<&Table> {
+    match doc.body.get(block) {
+        Some(Block::Table(t)) => Some(t),
+        _ => None,
     }
 }
 
-pub fn step(doc: &Document, block: usize, sel: TableSel, d: Dir) -> TableSel {
-    let s = match d {
-        Dir::Up => TableSel {
-            row: sel.row.saturating_sub(1),
-            ..sel
-        },
-        Dir::Down => TableSel {
-            row: sel.row + 1,
-            ..sel
-        },
-        Dir::Left => TableSel {
-            col: sel.col.saturating_sub(1),
-            ..sel
-        },
-        Dir::Right => TableSel {
-            col: sel.col + 1,
-            ..sel
-        },
+/// 結合で隠れるセルは、結合の左上にする。
+fn origin(t: &Table, sel: TableSel) -> TableSel {
+    t.layout
+        .merges
+        .iter()
+        .find(|m| {
+            (m.row..m.row + m.row_span).contains(&sel.row)
+                && (m.col..m.col + m.col_span).contains(&sel.col)
+        })
+        .map_or(sel, |m| TableSel {
+            row: m.row,
+            col: m.col,
+        })
+}
+
+/// 実在して見えているセルに寄せる（行ごとにセル数が違ってもよい）。
+pub fn clamp(doc: &Document, block: usize, sel: TableSel) -> TableSel {
+    let Some(t) = table(doc, block) else {
+        return TableSel::default();
     };
-    clamp(doc, block, s)
+    let row = sel.row.min(t.rows.len().saturating_sub(1));
+    let cells = t.rows.get(row).map_or(0, |r| r.cells.len());
+    let col = sel.col.min(cells.saturating_sub(1));
+    origin(t, TableSel { row, col })
+}
+
+pub fn step(doc: &Document, block: usize, sel: TableSel, d: Dir) -> TableSel {
+    let Some(t) = table(doc, block) else {
+        return sel;
+    };
+    let from = clamp(doc, block, sel);
+    // 右と下は、結合したセルの幅・高さを越える。
+    let (rs, cs) = t
+        .layout
+        .merges
+        .iter()
+        .find(|m| (m.row, m.col) == (from.row, from.col))
+        .map_or((1, 1), |m| (m.row_span, m.col_span));
+    let TableSel { row, col } = from;
+    let to = match d {
+        Dir::Up => row.checked_sub(1).map(|row| TableSel { row, col }),
+        Dir::Down => (row + rs < t.rows.len()).then_some(TableSel { row: row + rs, col }),
+        Dir::Left => col.checked_sub(1).map(|col| TableSel { row, col }),
+        Dir::Right => t
+            .rows
+            .get(row)
+            .is_some_and(|r| col + cs < r.cells.len())
+            .then_some(TableSel { row, col: col + cs }),
+    };
+    to.map_or(from, |s| clamp(doc, block, s))
+}
+
+/// Tab（`back` は Shift+Tab）。読む順で次の見えているセル。端では動かない。
+pub fn tab(doc: &Document, block: usize, sel: TableSel, back: bool) -> TableSel {
+    let Some(t) = table(doc, block) else {
+        return sel;
+    };
+    let from = clamp(doc, block, sel);
+    let cells: Vec<TableSel> = t
+        .rows
+        .iter()
+        .enumerate()
+        .flat_map(|(row, r)| (0..r.cells.len()).map(move |col| TableSel { row, col }))
+        .filter(|&s| origin(t, s) == s)
+        .collect();
+    let at = cells.iter().position(|&s| s == from);
+    let to = at.and_then(|i| if back { i.checked_sub(1) } else { Some(i + 1) });
+    to.and_then(|i| cells.get(i).copied()).unwrap_or(from)
+}
+
+/// 1行の欄で変えても中身が失われないセルか。段落が1つまでで、文字の書式がそろい、画像・フィールド・
+/// 注・変更履歴が無いもの。`Block::Other`（`tcPr` など）は `set_text` が残すので数えない。
+pub fn editable(doc: &Document, block: usize, sel: TableSel) -> bool {
+    let cell = table(doc, block)
+        .and_then(|t| t.rows.get(sel.row))
+        .and_then(|r| r.cells.get(sel.col));
+    let Some(cell) = cell else {
+        return false;
+    };
+    let mut blocks = cell.iter().filter(|b| !matches!(b, Block::Other(_)));
+    let p = match (blocks.next(), blocks.next()) {
+        (None, _) => return true,
+        (Some(Block::Paragraph(p)), None) => p,
+        _ => return false,
+    };
+    let format = |r: &Run| Run {
+        text: String::new(),
+        source: Default::default(),
+        ..r.clone()
+    };
+    let first = p.runs.first().map(format).unwrap_or_default();
+    first.note_ref.is_none()
+        && first.new_image.is_none()
+        && first.new_field.is_none()
+        && first.md_link.is_none()
+        && p.fields.is_empty()
+        && p.images.is_empty()
+        && p.revisions.is_empty()
+        && p.runs
+            .iter()
+            .all(|r| format(r) == first && !r.text.chars().any(char::is_control))
+}
+
+/// セルの文字を `text` にする。`Editor::set_cell_text` はセルを丸ごと作り直して `tcPr` と書式を落とすので、
+/// 段落の中の文字だけを差し替えた表を1回の操作で入れる。
+pub fn set_text(ed: &mut Editor, block: usize, sel: TableSel, text: &str) -> Result<(), EditError> {
+    if !editable(ed.document(), block, sel) {
+        return Err(EditError::OutOfRange);
+    }
+    let mut t = table(ed.document(), block)
+        .ok_or(EditError::NotTable)?
+        .clone();
+    let cell = t
+        .rows
+        .get_mut(sel.row)
+        .and_then(|r| r.cells.get_mut(sel.col))
+        .ok_or(EditError::OutOfRange)?;
+    if !cell.iter().any(|b| matches!(b, Block::Paragraph(_))) {
+        cell.push(Block::Paragraph(Paragraph::default()));
+    }
+    for b in cell {
+        if let Block::Paragraph(p) = b {
+            let mut run = p.runs.first().cloned().unwrap_or_default();
+            run.text = text.to_string();
+            p.runs = if text.is_empty() { vec![] } else { vec![run] };
+        }
+    }
+    ed.apply(Edit::Replace {
+        at: block,
+        remove: 1,
+        with: vec![Block::Table(t)],
+    })
 }
 
 /// セルの文字（先頭の段落の文字を連ねたもの）。
@@ -256,6 +368,71 @@ mod table_ui {
         assert_eq!(t.layout.col_widths[0], Some(WIDTH_MIN));
         assert!(e.undo());
         assert!(apply(&mut e, 1, z, TableCmd::Fill(9)).is_err());
+    }
+
+    #[test]
+    fn arrows_and_tab_skip_hidden_and_missing_cells() {
+        let mut e = Editor::new(Document::new_blank());
+        insert_at(&mut e, 1, 3, 3).unwrap();
+        e.merge_cells(1, 0, 0, 2, 2).unwrap();
+        let at = |row, col| TableSel { row, col };
+        let d = e.document();
+        assert_eq!(step(d, 1, at(0, 0), Dir::Right), at(0, 2));
+        assert_eq!(step(d, 1, at(0, 0), Dir::Down), at(2, 0));
+        assert_eq!(clamp(d, 1, at(1, 1)), at(0, 0));
+        assert_eq!(tab(d, 1, at(0, 2), false), at(1, 2));
+        assert_eq!(tab(d, 1, at(1, 2), false), at(2, 0));
+        assert_eq!(tab(d, 1, at(0, 2), true), at(0, 0));
+        assert_eq!(tab(d, 1, at(2, 2), false), at(2, 2));
+        // 行ごとにセル数が違う表（読み込んだ結合）。
+        let mut d = d.clone();
+        if let Some(Block::Table(t)) = d.body.get_mut(1) {
+            t.layout.merges.clear();
+            t.rows[1].cells.truncate(1);
+        }
+        assert_eq!(step(&d, 1, at(0, 2), Dir::Down), at(1, 0));
+        assert_eq!(tab(&d, 1, at(1, 0), false), at(2, 0));
+    }
+
+    #[test]
+    fn set_text_keeps_cell_settings_and_formatting() {
+        let z = TableSel::default();
+        let run = |text: &str, bold| Run {
+            text: text.into(),
+            bold,
+            ..Default::default()
+        };
+        let doc_with = |cell: Vec<Block>| {
+            let mut d = ed().document().clone();
+            if let Some(Block::Table(t)) = d.body.get_mut(1) {
+                t.rows[0].cells[0] = cell;
+            }
+            d
+        };
+        let para = |runs| {
+            Block::Paragraph(Paragraph {
+                runs,
+                ..Default::default()
+            })
+        };
+        let other = Block::Other(Default::default());
+        let cell = vec![other.clone(), para(vec![run("a", true), run("b", true)])];
+        let mut e = Editor::new(doc_with(cell.clone()));
+        set_text(&mut e, 1, z, "c").unwrap();
+        let now = |e: &Editor| table(e.document(), 1).unwrap().rows[0].cells[0].clone();
+        assert_eq!(now(&e), [other.clone(), para(vec![run("c", true)])]);
+        assert!(e.undo());
+        assert_eq!(now(&e), cell);
+        for lossy in [
+            vec![para(vec![run("a", true), run("b", false)])],
+            vec![para(vec![]), para(vec![])],
+            vec![para(vec![run("a\tb", false)])],
+        ] {
+            let d = doc_with(lossy);
+            assert!(!editable(&d, 1, z));
+            assert!(set_text(&mut Editor::new(d), 1, z, "c").is_err());
+        }
+        assert!(editable(&doc_with(vec![other]), 1, z));
     }
 
     #[test]

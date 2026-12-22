@@ -7,9 +7,14 @@ use gpui::{
     size,
 };
 use ppew_core::layout::TextRect;
+use ppew_wml::edit::Pos;
+use ppew_wml::model::Block;
 
 use crate::page_view::PX_PER_PT;
-use crate::{Open, WriterApp};
+use crate::sections_ui::PromptKind;
+use crate::table_ui::{self, TableSel};
+use crate::text_input::TextInput;
+use crate::{CELL_LOCKED, Open, WriterApp};
 
 /// 画面の点（px）→（ページ番号, そのページの左上からの pt）。`pages` は描いたページの [左, 上, 幅, 高さ]。
 /// `nearest` はドラッグ中（どのページの上でもなければ一番近いページ）。`scale` は 1pt が何 px か。
@@ -51,6 +56,8 @@ pub fn follow(from: f32, size: f32, at: f32, len: f32) -> f32 {
 pub struct PageMarks {
     pub selection: Vec<TextRect>,
     pub caret: Option<TextRect>,
+    /// 選んでいる表のセル（枠を描く）。
+    pub cell: Vec<TextRect>,
 }
 
 impl Open {
@@ -58,6 +65,12 @@ impl Open {
     pub(crate) fn marks(&self) -> Vec<PageMarks> {
         let mut out = vec![PageMarks::default(); self.view.page_count()];
         if self.shown_rev != self.input.rev {
+            return out;
+        }
+        if self.cell.is_some() {
+            for (page, m) in out.iter_mut().enumerate() {
+                m.cell = self.selected_cell_rects(page);
+            }
             return out;
         }
         let map = self.view.caret_map(self.input.editor().document());
@@ -81,9 +94,24 @@ impl Open {
         if self.shown_rev != self.input.rev {
             return None;
         }
+        // セルを選んでいる間の追従先はそのセル。
+        if self.cell.is_some() {
+            return (0..self.view.page_count())
+                .find_map(|p| Some((p, *self.selected_cell_rects(p).first()?)));
+        }
         self.view
             .caret_map(self.input.editor().document())
             .caret(self.input.head())
+    }
+
+    fn selected_cell_rects(&self, page: usize) -> Vec<TextRect> {
+        let TableSel { row, col } = self.table_sel;
+        self.view
+            .cells(page)
+            .into_iter()
+            .filter(|c| Some(c.block) == self.cell && (c.row, c.cell) == (row, col))
+            .map(|c| c.rect)
+            .collect()
     }
 
     /// IME の候補窓を出す位置: 段落の UTF-16 の `n` 文字目のキャレット（ページ番号と pt）。
@@ -96,10 +124,94 @@ impl Open {
             .caret(self.input.pos_at_utf16(n))
     }
 
-    /// ページの点の位置へキャレットを置く（`extend` は選択を広げる）。置けたら true。
+    /// セルを選ぶ。本文のキャレットは表のブロックに置くので、本文の段落は指さない。
+    pub(crate) fn select_cell(&mut self, block: usize, sel: TableSel) {
+        self.input.click(Pos { block, offset: 0 }, false);
+        self.cell = Some(block);
+        self.table_sel = sel;
+    }
+
+    /// 本文のキャレットが表の上にあれば、前（無ければ後ろ）の段落の端へ戻す。
+    pub(crate) fn leave_table(&mut self) {
+        let body = &self.input.editor().document().body;
+        let at = self.input.head().block;
+        if matches!(body.get(at), Some(Block::Paragraph(_))) {
+            return;
+        }
+        let is_para = |&b: &usize| matches!(body.get(b), Some(Block::Paragraph(_)));
+        let len = |b: usize| match body.get(b) {
+            Some(Block::Paragraph(p)) => p.runs.iter().map(|r| r.text.chars().count()).sum(),
+            _ => 0,
+        };
+        let to = (0..at)
+            .rev()
+            .find(is_para)
+            .map(|b| Pos {
+                block: b,
+                offset: len(b),
+            })
+            .or_else(|| {
+                (at..body.len())
+                    .find(is_para)
+                    .map(|block| Pos { block, offset: 0 })
+            });
+        if let Some(p) = to {
+            self.input.click(p, false);
+        }
+    }
+
+    /// セルを選んでいて本文を変えられないときは、知らせを出して true。
+    pub(crate) fn locked(&mut self) -> bool {
+        let locked = self.cell.is_some();
+        if locked {
+            self.input.notice = Some(CELL_LOCKED.to_string());
+        }
+        locked
+    }
+
+    /// 文書を変える操作を1つ行う。セルを選んでいる間は `in_cell`（表の操作・元に戻す・欄の決定など、
+    /// 本文のキャレットを使わないもの）だけ通す。行ったら true。
+    pub(crate) fn apply(&mut self, in_cell: bool, f: impl FnOnce(&mut TextInput)) -> bool {
+        if !in_cell && self.locked() {
+            return false;
+        }
+        let blocks = self.input.editor().document().body.len();
+        f(&mut self.input);
+        // 元に戻すなどでブロックがずれたら、セルの選択は外す。残るなら実在するセルに寄せる。
+        if let Some(b) = self.cell {
+            let doc = self.input.editor().document();
+            if doc.body.len() != blocks || !matches!(doc.body.get(b), Some(Block::Table(_))) {
+                self.cell = None;
+                self.leave_table();
+            } else {
+                self.table_sel = table_ui::clamp(doc, b, self.table_sel);
+            }
+        }
+        true
+    }
+
+    /// ページの点を押した・ドラッグした。表のセルを押したら（`extend` でなければ）セルを選び、
+    /// ほかは本文のキャレットを置く（`extend` は選択を広げる）。本文に置けたら true（ドラッグを始める）。
     pub(crate) fn click_at(&mut self, page: usize, x: f32, y: f32, extend: bool) -> bool {
         if self.shown_rev != self.input.rev {
             return false;
+        }
+        if !extend {
+            let hit = self.view.cells(page).into_iter().find(|c| {
+                let r = c.rect;
+                (r.x..r.x + r.width).contains(&x) && (r.y..r.y + r.height).contains(&y)
+            });
+            if let Some(c) = hit {
+                let sel = TableSel {
+                    row: c.row,
+                    col: c.cell,
+                };
+                self.select_cell(c.block, sel);
+                return false;
+            }
+        }
+        if self.cell.take().is_some() {
+            self.leave_table();
         }
         let map = self.view.caret_map(self.input.editor().document());
         let Some(pos) = map.hit(page, x, y) else {
@@ -194,7 +306,16 @@ impl WriterApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // 閲覧モードは選べない。入力の帯が開いている間はそちらが優先（Esc・決定で閉じる）。
+        // セルの文字の欄は、紙を押したら決定する（変換中は決定できないので残る）。
+        if !self.reader.on
+            && self
+                .prompt
+                .as_ref()
+                .is_some_and(|p| matches!(p.kind, PromptKind::CellText(..)))
+        {
+            self.prompt_key("enter", false, cx);
+        }
+        // 閲覧モードは選べない。ほかの入力の帯が開いている間はそちらが優先（Esc・決定で閉じる）。
         if self.reader.on || self.prompt.is_some() {
             return;
         }
@@ -242,8 +363,6 @@ mod tests {
     use super::*;
     use crate::autosave::Autosave;
     use crate::notices::Notices;
-    use crate::text_input::TextInput;
-    use ppew_wml::edit::Pos;
 
     #[test]
     fn page_point_picks_the_page_under_the_pointer() {
@@ -343,5 +462,111 @@ mod tests {
         o.input.insert("q");
         assert!(o.marks()[0].caret.is_none());
         assert!(!o.click_at(0, x2, y2, false));
+    }
+}
+
+#[cfg(test)]
+mod cell_tests {
+    use super::*;
+    use crate::autosave::Autosave;
+    use crate::notices::Notices;
+    use crate::sections_ui::Prompt;
+    use crate::table_ui::cell_text;
+
+    /// 本文「前」の後ろに 2×2 の表。
+    fn open() -> Open {
+        let mut input = TextInput::new_blank();
+        input.insert("前");
+        assert!(input.edit_selection(|e, _, _| e.insert_table(1, 2, 2)));
+        Open::new(Autosave::new_document(), Notices::default(), input)
+    }
+
+    fn click(o: &mut Open, row: usize, cell: usize) -> bool {
+        let c = o
+            .view
+            .cells(0)
+            .into_iter()
+            .find(|c| (c.row, c.cell) == (row, cell))
+            .expect("セル");
+        let r = c.rect;
+        o.click_at(0, r.x + r.width / 2.0, r.y + r.height / 2.0, false)
+    }
+
+    #[test]
+    fn clicking_a_cell_selects_it_and_body_stays_unchanged() {
+        let mut o = open();
+        for (row, col) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            // セルを押したときはドラッグを始めない。
+            assert!(!click(&mut o, row, col));
+            assert_eq!((o.cell, o.table_sel), (Some(1), TableSel { row, col }));
+            assert_eq!(o.marks()[0].cell.len(), 1);
+            assert!(o.marks()[0].caret.is_none());
+        }
+        let rev = o.input.rev;
+        assert!(!o.apply(false, |t| t.commit("x")));
+        assert!(!o.apply(false, |t| t.paste(Some("x"), true)));
+        assert!(!o.apply(false, |t| t.key(crate::text_input::Key::Backspace, false)));
+        assert_eq!(o.input.rev, rev);
+        assert_eq!(o.input.text(), "前");
+        assert!(o.input.notice.is_some());
+        // 表の外を押すと選択が外れて本文のキャレットになる。
+        assert!(o.click_at(0, 80.0, 75.0, false));
+        assert!(o.cell.is_none() && o.input.head().block == 0);
+    }
+
+    #[test]
+    fn a_cell_of_a_reopened_docx_can_still_be_typed_into() {
+        // 保存した表は読み直すとセルに `tcPr`（`Block::Other`）が付く。
+        let dir = std::env::temp_dir().join(format!("ppew-writer-cell-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cell.docx");
+        let mut o = open();
+        o.save
+            .save_as(path.clone(), o.input.editor(), o.input.rev)
+            .unwrap();
+        let cell = TableSel { row: 0, col: 1 };
+        for text in ["い", "う"] {
+            let (doc, save) = Autosave::open(path.clone()).unwrap();
+            let mut o = Open::new(save, Notices::default(), TextInput::new(doc, false));
+            click(&mut o, cell.row, cell.col);
+            let Some(Block::Table(t)) = o.input.editor().document().body.get(1) else {
+                panic!("表")
+            };
+            assert!(matches!(t.rows[0].cells[1][0], Block::Other(_)));
+            let mut p = Prompt::open(o.input.editor().document(), PromptKind::CellText(1, 0, 1));
+            p.input = ppew_ui::line_input::LineInput::new(text.to_string());
+            assert!(o.apply(true, |t| p.commit_into(t, "A")));
+            assert_eq!(o.input.notice, None);
+            o.save.save(o.input.editor(), o.input.rev).unwrap();
+            let (doc, _) = Autosave::open(path.clone()).unwrap();
+            assert_eq!(cell_text(&doc, 1, cell), text);
+            let Some(Block::Table(t)) = doc.body.get(1) else {
+                panic!("表")
+            };
+            assert!(matches!(t.rows[0].cells[1][0], Block::Other(_)));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cell_prompt_writes_the_cell_only_when_changed() {
+        let mut o = open();
+        click(&mut o, 1, 1);
+        let kind = PromptKind::CellText(1, 1, 1);
+        let p = Prompt::open(o.input.editor().document(), kind);
+        let rev = o.input.rev;
+        assert!(o.apply(true, |t| p.commit_into(t, "A")));
+        assert_eq!(o.input.rev, rev);
+        let mut p = Prompt::open(o.input.editor().document(), kind);
+        p.input.replace(None, "い");
+        assert!(o.apply(true, |t| p.commit_into(t, "A")));
+        let doc = o.input.editor().document();
+        assert_eq!(cell_text(doc, 1, TableSel { row: 1, col: 1 }), "い");
+        assert_eq!(o.input.text(), "前");
+        assert_eq!(o.cell, Some(1));
+        // 表を入れる前まで戻すと、セルの選択は外れる。
+        assert!(o.apply(true, TextInput::undo));
+        assert!(o.apply(true, TextInput::undo));
+        assert!(o.cell.is_none() && o.input.head().block == 0);
     }
 }

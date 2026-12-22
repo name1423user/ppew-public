@@ -454,7 +454,7 @@ impl WriterApp {
         let menu_button =
             |id: &'static str, glyph, name: &'static str, on| shell::tool(id, glyph, name, on, APP);
         if let Some(b) = table {
-            let sel = table_ui::clamp(doc, b, self.table_sel);
+            let sel = table_ui::clamp(doc, b, self.open.as_ref()?.table_sel);
             let (rows, cols) = table_ui::dims(doc, b).unwrap_or((0, 0));
             bar = bar.child(label("表"));
             let arrows = [

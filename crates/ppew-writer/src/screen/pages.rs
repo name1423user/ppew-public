@@ -17,6 +17,8 @@ use crate::{DraggedHeading, WriterApp, outline, ui_layout};
 /// 本文の選択の色（白い紙の上で文字が読める濃さ）とキャレットの幅（px）。
 const SELECTION_RGBA: u32 = 0x285bbd55;
 const CARET_W: f32 = 1.5;
+/// 選んでいる表のセルの枠の太さ（px）。
+const CELL_FRAME_W: f32 = 2.0;
 
 impl WriterApp {
     pub(super) fn pages(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -87,6 +89,18 @@ impl WriterApp {
                             }
                             if let Some(p) = &slot {
                                 paint_layer(p, b, 0.0, false, window, cx);
+                            }
+                            for r in &mark.cell {
+                                let q = quad(*r, 0.0);
+                                let (o, s, t) = (q.origin, q.size, px(CELL_FRAME_W));
+                                for edge in [
+                                    Bounds::new(o, size(s.width, t)),
+                                    Bounds::new(o + point(px(0.), s.height - t), size(s.width, t)),
+                                    Bounds::new(o, size(t, s.height)),
+                                    Bounds::new(o + point(s.width - t, px(0.)), size(t, s.height)),
+                                ] {
+                                    window.paint_quad(fill(edge, APP.accent));
+                                }
                             }
                             if let Some(r) = mark.caret {
                                 window.paint_quad(fill(quad(r, CARET_W), rgb(0x000000)));

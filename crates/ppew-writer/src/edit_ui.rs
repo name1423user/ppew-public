@@ -13,7 +13,7 @@ use crate::find_replace::{FindBar, Match};
 use crate::image_ui;
 use crate::sections_ui::{self, Prompt, PromptKind};
 use crate::table_ui::{self, Dir, TableSel};
-use crate::{WriterApp, outline, styles_ui};
+use crate::{CELL_LOCKED, WriterApp, outline, styles_ui};
 
 /// 文字を入れる1行の欄（キャレット付き）。
 fn line_box(
@@ -58,12 +58,18 @@ impl WriterApp {
 
     /// 選んだ所の最初の表の本文の番号。
     pub(crate) fn table_target(&self) -> Option<usize> {
+        if let Some(block) = self.open.as_ref().and_then(|o| o.cell) {
+            return Some(block);
+        }
         let (a, b) = self.sel_blocks()?;
         table_ui::table_block(self.open.as_ref()?.input.editor().document(), a, b)
     }
 
     /// 選んだ所の最初の画像（段落の番号・ランの番号）。
     pub(crate) fn image_target(&self) -> Option<(usize, usize)> {
+        if self.open.as_ref()?.cell.is_some() {
+            return None;
+        }
         let (a, b) = self.sel_blocks()?;
         let doc = self.open.as_ref()?.input.editor().document();
         (a..=b.min(doc.body.len().saturating_sub(1))).find_map(|blk| {
@@ -79,13 +85,16 @@ impl WriterApp {
     // ---- 表 ----
 
     pub(crate) fn insert_table(&mut self, cx: &mut Context<Self>) {
+        let mut added = false;
         self.act(cx, |t| {
-            t.edit_selection(|e, _, to| {
+            added = t.edit_selection(|e, _, to| {
                 table_ui::insert_at(e, to + 1, table_ui::DEFAULT_ROWS, table_ui::DEFAULT_COLS)
                     .map(|_| ())
             });
         });
-        self.table_sel = TableSel::default();
+        if let Some(o) = self.open.as_mut().filter(|_| added) {
+            o.table_sel = TableSel::default();
+        }
     }
 
     pub(crate) fn run_table(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -93,24 +102,65 @@ impl WriterApp {
         else {
             return;
         };
-        let sel = self.table_sel;
+        let Some(sel) = self.open.as_ref().map(|o| o.table_sel) else {
+            return;
+        };
         let mut next = None;
-        self.act(cx, |t| {
+        self.act_in_cell(cx, |t| {
             t.edit_selection(|e, _, _| {
                 next = Some(table_ui::apply(e, block, sel, cmd)?);
                 Ok(())
             });
         });
-        if let Some(n) = next {
-            self.table_sel = n;
+        if let (Some(n), Some(o)) = (next, self.open.as_mut()) {
+            o.table_sel = n;
         }
     }
 
     pub(crate) fn move_cell(&mut self, d: Dir, cx: &mut Context<Self>) {
-        if let (Some(b), Some(o)) = (self.table_target(), self.open.as_ref()) {
-            self.table_sel = table_ui::step(o.input.editor().document(), b, self.table_sel, d);
+        if let (Some(b), Some(o)) = (self.table_target(), self.open.as_mut()) {
+            o.table_sel = table_ui::step(o.input.editor().document(), b, o.table_sel, d);
+            self.follow = true;
             cx.notify();
         }
+    }
+
+    /// Tab・Shift+Tab でセルを移る。
+    pub(crate) fn tab_cell(&mut self, back: bool, cx: &mut Context<Self>) {
+        if let (Some(b), Some(o)) = (self.table_target(), self.open.as_mut()) {
+            o.table_sel = table_ui::tab(o.input.editor().document(), b, o.table_sel, back);
+            self.follow = true;
+            cx.notify();
+        }
+    }
+
+    /// セルを選んでいる間の、欄を開いていないときのキー。受け取ったら true。
+    pub(crate) fn cell_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) -> bool {
+        if self.reader.on || self.open.as_ref().is_none_or(|o| o.cell.is_none()) {
+            return false;
+        }
+        match key {
+            "up" => self.move_cell(Dir::Up, cx),
+            "down" => self.move_cell(Dir::Down, cx),
+            "left" => self.move_cell(Dir::Left, cx),
+            "right" => self.move_cell(Dir::Right, cx),
+            "tab" => self.tab_cell(shift, cx),
+            "enter" => self.open_cell_prompt(cx),
+            "escape" | "backspace" | "delete" | "home" | "end" => {
+                if let Some(o) = self.open.as_mut() {
+                    if key == "escape" {
+                        o.cell = None;
+                        // 本文のキャレットを表の外の段落へ戻す。
+                        o.leave_table();
+                    } else {
+                        o.input.notice = Some(CELL_LOCKED.to_string());
+                    }
+                    cx.notify();
+                }
+            }
+            _ => return false,
+        }
+        true
     }
 
     // ---- 画像 ----
@@ -216,7 +266,12 @@ impl WriterApp {
         if self.reader.on {
             return;
         }
-        if let Some(o) = self.open.as_ref() {
+        if let Some(o) = self.open.as_mut() {
+            // 脚注・コメントは本文の位置に付けるので、セルを選んでいる間は開かない。
+            if matches!(kind, PromptKind::NewComment(..) | PromptKind::Note(..)) && o.locked() {
+                cx.notify();
+                return;
+            }
             self.palette = None;
             self.find = None;
             self.prompt = Some(Prompt::open(o.input.editor().document(), kind));
@@ -225,14 +280,27 @@ impl WriterApp {
     }
 
     pub(crate) fn open_cell_prompt(&mut self, cx: &mut Context<Self>) {
-        if let Some(b) = self.table_target() {
-            let TableSel { row, col } = self.table_sel;
+        let target = self.table_target();
+        if let (Some(b), Some(o)) = (target, self.open.as_mut())
+            && !self.reader.on
+        {
+            let doc = o.input.editor().document();
+            let sel = table_ui::clamp(doc, b, o.table_sel);
+            let editable = table_ui::editable(doc, b, sel);
+            o.table_sel = sel;
+            o.input.notice = (!editable)
+                .then(|| "このセルの文字は、まだ変えられません（中身が失われます）".into());
+            if !editable {
+                cx.notify();
+                return;
+            }
+            let TableSel { row, col } = sel;
             self.open_prompt(PromptKind::CellText(b, row, col), cx);
         }
     }
 
     /// 入力欄つきの編集のキー。受け取ったら true。
-    pub(crate) fn prompt_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn prompt_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) -> bool {
         let Some(p) = self.prompt.as_mut() else {
             return false;
         };
@@ -247,11 +315,13 @@ impl WriterApp {
                         self.set_author(p.input.committed().to_string(), cx);
                     } else {
                         let author = self.author_name();
-                        self.act(cx, |t| {
-                            t.edit_selection(|e, _, _| p.commit(e, &author));
-                        });
+                        self.act_in_cell(cx, |t| p.commit_into(t, &author));
                     }
                 }
+            }
+            "tab" if matches!(p.kind, PromptKind::CellText(..)) => {
+                self.prompt_key("enter", false, cx);
+                self.tab_cell(shift, cx);
             }
             "backspace" => p.input.backspace(),
             "delete" => p.input.delete(),
@@ -282,6 +352,7 @@ impl WriterApp {
 
     fn goto_match(&mut self, m: Match, cx: &mut Context<Self>) {
         let Some(o) = self.open.as_mut() else { return };
+        o.cell = None;
         o.input.select(m.from, m.to);
         // キャレットの位置が分かればそこまで、分からなければ（表の中など）ページの頭へ。
         if o.head_caret().is_some() {
@@ -494,7 +565,7 @@ impl WriterApp {
                 .child(line_box("pr-in", &p.input, true, 320., ""))
                 .child(
                     panel::button("pr-ok", "決定").on_click(cx.listener(|v, _, _, cx| {
-                        v.prompt_key("enter", cx);
+                        v.prompt_key("enter", false, cx);
                     })),
                 )
                 .child(panel::button("pr-cancel", "やめる").on_click(cx.listener(

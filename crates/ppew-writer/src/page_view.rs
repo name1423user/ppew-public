@@ -2,7 +2,9 @@
 
 use ppew_core::display_list::DisplayList;
 use ppew_wml::model::Document;
-use ppew_wml::page_display::{BodyLayout, layout_body_view, page_display, paginate_body};
+use ppew_wml::page_display::{
+    BodyLayout, CellRect, layout_body_view, page_cells, page_display, paginate_body,
+};
 use ppew_wml::pagination::{CaretMap, LaidPage, Placement};
 use ppew_wml::revisions::RevisionView;
 
@@ -29,6 +31,13 @@ impl PageView {
     /// キャレット・クリック位置の計算。`doc` はこの `PageView` を作った文書。
     pub fn caret_map<'a>(&'a self, doc: &'a Document) -> CaretMap<'a> {
         CaretMap::new(doc, &self.body, &self.laid, self.view)
+    }
+
+    /// `i` ページ目の表のセルの位置。
+    pub fn cells(&self, i: usize) -> Vec<CellRect> {
+        self.laid
+            .get(i)
+            .map_or_else(Vec::new, |p| page_cells(&self.body, p))
     }
 
     pub fn page_count(&self) -> usize {
