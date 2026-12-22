@@ -57,6 +57,7 @@ use command_palette::{Command, Ctx, OpenPalette, PaletteKey};
 use external_change::Choice;
 use notices::Notices;
 use reader_mode::ReaderMode;
+use screen_text::FocusKey;
 
 use outline::{Heading, headings};
 use page_view::{PAGE_GAP, PX_PER_PT, PageView};
@@ -636,8 +637,12 @@ impl WriterApp {
         let m = e.keystroke.modifiers;
         let shift = m.shift;
         let key = e.keystroke.key.as_str();
+        let plain = !m.secondary(cx) && !m.control && !m.alt;
         // 起動画面は新規と開くだけ。
         if self.open.is_none() {
+            if plain && self.move_focus(key, shift, window, cx) {
+                return;
+            }
             if m.secondary(cx) {
                 match key {
                     "n" => open_window(cx, true, None),
@@ -655,6 +660,11 @@ impl WriterApp {
             };
             cx.stop_propagation();
             cx.notify();
+            return;
+        }
+        // ボタンの上の Tab は、開いている欄より先に焦点を移す。
+        let on_button = !self.focus.is_focused(window);
+        if plain && on_button && self.palette.is_none() && self.move_focus(key, shift, window, cx) {
             return;
         }
         if self.line_key(key, !m.secondary(cx), shift, window, cx) {
@@ -687,6 +697,9 @@ impl WriterApp {
             cx.stop_propagation();
             return;
         }
+        if plain && self.move_focus(key, shift, window, cx) {
+            return;
+        }
         // 道具バーのボタンなどに焦点がある間は、Enter・Space などを本文へ渡さない（Esc で本文へ戻す）。
         if !self.focus.is_focused(window) {
             if screen_text::off_body_key(key) == screen_text::OffBody::ReturnFocus {
@@ -709,6 +722,42 @@ impl WriterApp {
         };
         self.act(cx, |t| t.key(k, shift));
         cx.stop_propagation();
+    }
+
+    /// Tab・F6（行き先は `screen_text::focus_key`）。受け取ったら true。
+    // mutants: untested — focus_next・focus_prev の配線（キーの意味は screen_text::focus_key でテスト済み）
+    fn move_focus(
+        &mut self,
+        key: &str,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let on_body = self.focus.is_focused(window);
+        // 帯の欄に打っている間・本文の変換中の Tab は本文に入れない。
+        if on_body
+            && key == "tab"
+            && (self.line_input().is_some()
+                || self
+                    .open
+                    .as_ref()
+                    .is_some_and(|o| o.input.marked_utf16().is_some()))
+        {
+            return false;
+        }
+        let typing = self.open.is_some() && !self.reader.on;
+        let Some(to) = screen_text::focus_key(key, shift, on_body, typing) else {
+            return false;
+        };
+        match to {
+            FocusKey::Next => window.focus_next(cx),
+            FocusKey::Prev => window.focus_prev(cx),
+            FocusKey::Body => window.focus(&self.focus, cx),
+            FocusKey::InsertTab => self.act(cx, |t| t.commit("\t")),
+            FocusKey::Ignore => {}
+        }
+        cx.stop_propagation();
+        true
     }
 
     /// コマンド検索・閲覧の検索欄が開いているときのキー。受け取ったら true（文字は IME の経路へ回す）。
@@ -1004,12 +1053,13 @@ impl WriterApp {
         let mut col = div()
             .id("pages")
             .flex_1()
+            .min_w_0()
             .h_full()
-            .overflow_y_scroll()
+            // 欄を出して紙より狭くなったら横にもスクロールする。
+            .overflow_scroll()
             .track_scroll(&self.scroll)
             .flex()
             .flex_col()
-            .items_center()
             .gap(px(PAGE_GAP))
             .py(px(PAGE_GAP))
             .bg(theme::PANEL)
@@ -1071,6 +1121,10 @@ impl WriterApp {
             col = col.child(
                 div()
                     .flex()
+                    // 中央寄せは auto の余白で（items_center は左にはみ出た分へ届かない）。
+                    .mx_auto()
+                    .flex_none()
+                    .px(px(PAGE_GAP))
                     .gap(px(PAGE_GAP))
                     .children(std::mem::replace(&mut pages, rest)),
             );
@@ -1927,15 +1981,19 @@ impl EntityInputHandler for WriterApp {
         self.act(cx, |t| t.set_marked(text));
     }
 
-    // shortcut: 文字の位置を描画側から引けるまでは候補の窓の位置を OS 任せにする（None）。
+    // 候補の窓は本文の文字の位置に出す。shortcut: 1行の欄（検索・機能検索など）は OS 任せ。
+    // mutants: untested — GPUI の窓口（位置は caret_ui でテスト済み）
     fn bounds_for_range(
         &mut self,
-        _: Range<usize>,
+        range: Range<usize>,
         _: Bounds<Pixels>,
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        None
+        if self.line_input().is_some() {
+            return None;
+        }
+        self.ime_bounds(range.start)
     }
 
     fn character_index_for_point(

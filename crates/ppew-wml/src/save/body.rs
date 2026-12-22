@@ -329,6 +329,7 @@ fn run_rpr(xml: &[u8], pfx: &str, r: &Run, orig: Option<(&Run, &Raw)>) -> Vec<u8
     let flag_of = |name: &str, orig_v: bool| {
         old_rpr
             .and_then(|p| p.kid(name))
+            // mutants: equivalent — 読み込みの太字・斜体は同じ val の判定なので、要素があれば orig_v と一致し `&&` と `||` は同じ
             .map(|k| orig_v && !matches!(k.attr("val"), Some("0" | "false" | "off")))
     };
     let (ob, oi) = orig.map_or((None, None), |(o, _)| {
@@ -392,7 +393,11 @@ fn run_xml(
     if orig.is_some_and(|(_, raw)| !rewritable(raw)) {
         return Err(LOSES_CONTENT);
     }
-    let mut v = format!("<{pfx}r>").into_bytes();
+    let mut v = match r.new_field {
+        Some(f) => format!("<{pfx}fldSimple {pfx}instr=\" {} \"><{pfx}r>", f.instr()),
+        None => format!("<{pfx}r>"),
+    }
+    .into_bytes();
     // 新しい脚注の参照は上付きにする（元の書式があればそれを使う）
     if r.note_ref.is_some() && rpr.is_empty() {
         v.extend(
@@ -436,6 +441,9 @@ fn run_xml(
     }
     flush(&mut seg, &mut v);
     v.extend(format!("</{pfx}r>").into_bytes());
+    if r.new_field.is_some() {
+        v.extend(format!("</{pfx}fldSimple>").into_bytes());
+    }
     Ok(v)
 }
 
@@ -803,7 +811,11 @@ fn inject_rpr_change(run: Vec<u8>, pfx: &str, change: &str) -> Vec<u8> {
             &s[..i],
             &s[i + empty.len()..]
         )
-    } else if let Some(i) = s.find('>') {
+    } else if let Some(i) = s
+        .find(&format!("<{pfx}r>"))
+        .map(|r| r + pfx.len() + 2)
+        .or_else(|| s.find('>'))
+    {
         format!("{}<{pfx}rPr>{change}</{pfx}rPr>{}", &s[..=i], &s[i + 1..])
     } else {
         s
@@ -885,6 +897,7 @@ fn revision_runs_xml<'a>(
             let ins = p
                 .revisions
                 .iter()
+                // mutants: equivalent — `a < m.end` を `<=` にしても、a == m.end の空でない断片は `b <= m.end` で外れる
                 .find(|m| m.kind == RevisionKind::Insert && m.start <= a && b <= m.end && a < m.end)
                 .filter(|_| b > a);
             if open.is_some() && open != ins.map(|m| m.id) {
@@ -1355,3 +1368,7 @@ pub(super) fn body_xml(
     out.extend_from_slice(&xml[body.kids[body.kids.len() - 1].end..]);
     Ok(out)
 }
+
+#[cfg(test)]
+#[path = "body_tests.rs"]
+mod tests;

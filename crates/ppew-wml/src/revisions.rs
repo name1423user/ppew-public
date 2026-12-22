@@ -173,7 +173,13 @@ impl Rec {
         self.next = self.next.saturating_add(1);
         i
     }
-    fn mark(&mut self, kind: RevisionKind, start: usize, end: usize, text: String) -> RevisionMark {
+    pub(crate) fn mark(
+        &mut self,
+        kind: RevisionKind,
+        start: usize,
+        end: usize,
+        text: String,
+    ) -> RevisionMark {
         RevisionMark {
             id: self.id(),
             kind,
@@ -321,6 +327,7 @@ fn t_insert(p: &mut Paragraph, at: usize, text: &str, rec: &mut Rec) {
     let inside = p
         .revisions
         .iter()
+        // mutants: equivalent — 範囲のある印は at から後ろへずれ、空の印は `at + n <= m.end` で外れるので `<` と `<=` は同じ
         .any(|m| m.kind == RevisionKind::Insert && m.start < at && at + n <= m.end);
     match own {
         Some(i) => p.revisions[i].end += n,
@@ -619,6 +626,7 @@ impl Editor {
             marks_after_insert(&mut first, pos.offset, last_len);
             let inside = first.revisions.iter().any(|m| {
                 m.kind == RevisionKind::Insert
+                    // mutants: equivalent — 範囲のある印は貼った分だけ後ろへずれるので、`<` と `<=` は同じ
                     && m.start < pos.offset
                     && pos.offset + last_len <= m.end
             });
@@ -839,3 +847,7 @@ mod tests {
         assert_eq!(l[0].mark.text, "XY");
     }
 }
+
+#[cfg(test)]
+#[path = "revisions_tests.rs"]
+mod gap_tests;

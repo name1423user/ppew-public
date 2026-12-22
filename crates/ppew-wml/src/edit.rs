@@ -166,6 +166,10 @@ pub(crate) fn split_runs(runs: &mut Vec<Run>, offset: usize) -> usize {
             return i;
         }
         if offset < acc + l {
+            // フィールドは割らない（割ると番号が2つになる）
+            if runs[i].new_field.is_some() {
+                return i + 1;
+            }
             let at = byte_idx(&runs[i].text, offset - acc);
             let mut tail = runs[i].clone();
             tail.text = runs[i].text.split_off(at);
@@ -224,20 +228,33 @@ pub(crate) fn divide_runs(runs: &[Run], pos: usize) -> (Vec<Run>, Vec<Run>) {
 
 pub(crate) fn insert_text(runs: &mut Vec<Run>, offset: usize, text: &str) {
     let mut acc = 0;
-    for r in runs.iter_mut() {
+    for (i, r) in runs.iter_mut().enumerate() {
         let l = r.text.chars().count();
         // 文字の無いラン（挿入画像・脚注の参照）には打たない（分けると中身が複製される）
         if l > 0 && offset <= acc + l {
+            // フィールドの表示値には打たない（前か後ろに入れる）
+            if r.new_field.is_some() {
+                if offset == acc {
+                    runs.insert(i, plain_run(text));
+                    return;
+                }
+                acc += l;
+                continue;
+            }
             let at = byte_idx(&r.text, offset - acc);
             r.text.insert_str(at, text);
             return;
         }
         acc += l;
     }
-    runs.push(Run {
+    runs.push(plain_run(text));
+}
+
+fn plain_run(text: &str) -> Run {
+    Run {
         text: text.to_string(),
         ..Default::default()
-    });
+    }
 }
 
 /// 別の段落へ移すランに、元の段落を書き添える（`Source::part` に `#段落の位置`）。保存は元のランの XML を
@@ -751,3 +768,7 @@ impl Editor {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "edit_tests.rs"]
+mod tests;

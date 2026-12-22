@@ -285,7 +285,7 @@ fn lose_in(blocks: &[Block], out: &mut std::collections::BTreeSet<&'static str>)
                 if !p.images.is_empty() || p.runs.iter().any(|r| r.new_image.is_some()) {
                     out.insert("画像");
                 }
-                if !p.fields.is_empty() {
+                if !p.fields.is_empty() || p.runs.iter().any(|r| r.new_field.is_some()) {
                     out.insert("フィールド（ページ番号・目次など）");
                 }
                 if !p.revisions.is_empty() {

@@ -47,9 +47,11 @@ pub fn layout_risks(doc: &Document) -> Vec<LayoutRisk> {
         LayoutRisk::HeaderFooterVariants,
     );
     let mut has_field = false;
-    for_each_para(&doc.body, &mut |p| has_field |= !p.fields.is_empty());
+    let with_field =
+        |p: &Paragraph| !p.fields.is_empty() || p.runs.iter().any(|r| r.new_field.is_some());
+    for_each_para(&doc.body, &mut |p| has_field |= with_field(p));
     for h in &doc.headers_footers {
-        for_each_para(&h.blocks, &mut |p| has_field |= !p.fields.is_empty());
+        for_each_para(&h.blocks, &mut |p| has_field |= with_field(p));
     }
     add(has_field, LayoutRisk::Fields);
     v

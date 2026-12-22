@@ -170,4 +170,19 @@ mod tests {
         let n = parse_raw(b"<a x=\"1\" x=\"2\"/>").unwrap();
         assert_eq!((n.attrs.len(), n.attr("x")), (2, Some("1")));
     }
+
+    #[test]
+    fn unclosed_xml_is_broken() {
+        assert!(parse_raw(b"<a>").is_err());
+    }
+
+    /// 子は `order` の順に並び、`changed` でない組の `new` は書かない。
+    #[test]
+    fn build_kids_orders_and_keeps_unchanged() {
+        let xml = b"<p><c/><b/><a/></p>";
+        let old = parse_raw(xml).unwrap();
+        let groups: &[(&[&str], bool, String)] = &[(&["b"], false, "<x/>".into())];
+        let out = build_kids(xml, Some(&old), &["a", "b", "c"], groups);
+        assert_eq!(out, b"<a/><b/><c/>");
+    }
 }

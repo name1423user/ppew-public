@@ -91,6 +91,34 @@ pub fn off_body_key(key: &str) -> OffBody {
     }
 }
 
+/// Tab・F6 の行き先。本文では Tab は文字（Word と同じ）で、F6 がボタンとの行き来（Sheets と同じ）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusKey {
+    Next,
+    Prev,
+    Body,
+    InsertTab,
+    /// 本文の Shift+Tab は何もしない。
+    Ignore,
+}
+
+/// `on_body` は本文に焦点がある、`typing` は本文に文字を打てる（起動画面・閲覧モードは false）。
+pub fn focus_key(key: &str, shift: bool, on_body: bool, typing: bool) -> Option<FocusKey> {
+    let step = if shift {
+        FocusKey::Prev
+    } else {
+        FocusKey::Next
+    };
+    match key {
+        "f6" if on_body => Some(step),
+        "f6" => Some(FocusKey::Body),
+        "tab" if !(on_body && typing) => Some(step),
+        "tab" if shift => Some(FocusKey::Ignore),
+        "tab" => Some(FocusKey::InsertTab),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,6 +160,22 @@ mod tests {
         assert!(!autosave_allowed(true, true));
         assert!(!autosave_allowed(false, false));
         assert!(autosave_allowed(false, true));
+    }
+
+    #[test]
+    fn tab_and_f6_move_focus() {
+        use FocusKey::*;
+        let k = |key, shift, body, typing| focus_key(key, shift, body, typing);
+        assert_eq!(k("tab", false, true, true), Some(InsertTab));
+        assert_eq!(k("tab", true, true, true), Some(Ignore));
+        // ボタンの上・閲覧モード・起動画面では順に移る。
+        assert_eq!(k("tab", false, false, true), Some(Next));
+        assert_eq!(k("tab", true, false, true), Some(Prev));
+        assert_eq!(k("tab", true, true, false), Some(Prev));
+        assert_eq!(k("f6", false, true, true), Some(Next));
+        assert_eq!(k("f6", true, true, true), Some(Prev));
+        assert_eq!(k("f6", false, false, true), Some(Body));
+        assert_eq!(k("enter", false, false, true), None);
     }
 
     #[test]
