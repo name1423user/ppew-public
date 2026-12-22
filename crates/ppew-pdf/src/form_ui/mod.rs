@@ -4,12 +4,10 @@
 
 use std::collections::BTreeMap;
 
-use ppew_pdfcore::edit::MAX_HISTORY;
 use ppew_pdfcore::form::{FieldInfo, FormInfo};
 use ppew_pdfcore::model::{Entry, FieldKind, FormField};
 use ppew_ui::line_input::LineInput;
 
-use crate::annotate_ui::AnnotState;
 use crate::reader_mode::Mode;
 
 pub const BANNER_JS: &str = "この PDF の計算や検証は動きません";
@@ -31,8 +29,6 @@ pub enum Reject {
     Saving,
     /// 消す記入がない。
     NothingToClear,
-    /// 一度に元に戻せる数より多い記入は消さない。
-    TooManyToClear,
 }
 
 impl Reject {
@@ -46,7 +42,6 @@ impl Reject {
             Self::WrongKind => "この欄ではその操作はできません",
             Self::Saving => "保存しています…",
             Self::NothingToClear => "消す記入はありません",
-            Self::TooManyToClear => "記入した欄が多すぎて、一度には消せません",
         }
     }
 }
@@ -76,8 +71,6 @@ pub struct FormState {
     pub queued: Vec<(usize, String)>,
     /// 欄の色を消しているか（画面の表示だけ。PDF には書かない）。
     pub plain: bool,
-    /// 「記入を消す」の1回分（欄の番号, 消す前, 消した後）。1回の元に戻すでまとめて戻すため。
-    pub clears: Vec<Vec<(usize, String, String)>>,
     /// 指定した文字の大きさ（欄の完全修飾名 → pt）。元と同じになったものは入れない。
     pub sizes: BTreeMap<String, f32>,
     /// ファイルに書いた時点の `sizes`。
@@ -271,68 +264,20 @@ impl FormState {
         if !self.fillable() {
             return Err(Reject::Unsupported);
         }
-        let group: Vec<(usize, String, String)> = (0..self.info.fields.len())
+        let group: Vec<(usize, &str)> = (0..self.info.fields.len())
             .filter(|&i| self.can_edit(i, mode).is_ok() && is_filled(self.value(i)))
-            .map(|i| {
-                let empty = match self.info.fields[i].kind {
-                    FieldKind::Check | FieldKind::Radio => "Off",
-                    _ => "",
-                };
-                (i, self.value(i).to_string(), empty.to_string())
+            .map(|i| match self.info.fields[i].kind {
+                FieldKind::Check | FieldKind::Radio => (i, "Off"),
+                _ => (i, ""),
             })
             .collect();
         if group.is_empty() {
             return Err(Reject::NothingToClear);
         }
-        // shortcut: 1欄が履歴の1手。200 欄を超える消去は、操作をまとめる Op ができるまで断る。
-        if group.len() > MAX_HISTORY {
-            return Err(Reject::TooManyToClear);
+        for (i, empty) in group {
+            self.put(i, empty.to_string());
         }
-        for (i, _, empty) in &group {
-            self.put(*i, empty.clone());
-        }
-        self.clears.push(group);
         Ok(())
-    }
-
-    /// 元に戻す・やり直すが「記入を消す」の1手を動かしたら、残りも同じ向きに進める。
-    /// `prior` は動かす前の欄の値。
-    pub fn finish_clear(&self, a: &mut AnnotState, mode: Mode, prior: &[Entry<FormField>]) {
-        let at = |f: &[Entry<FormField>], i: usize| f.get(i).map(|e| e.value.value.clone());
-        for g in self.clears.iter().rev() {
-            for undo in [true, false] {
-                let ends = |e: &(usize, String, String)| {
-                    let (i, before, after) = e;
-                    let (from, to) = if undo {
-                        (after, before)
-                    } else {
-                        (before, after)
-                    };
-                    (*i, from.clone(), to.clone())
-                };
-                let started = g
-                    .iter()
-                    .map(ends)
-                    .all(|(i, from, _)| at(prior, i).as_ref() == Some(&from));
-                let moved: Vec<_> = g
-                    .iter()
-                    .map(ends)
-                    .filter(|(i, ..)| at(prior, *i) != at(&a.model.fields, *i))
-                    .collect();
-                let one_step = matches!(&moved[..], [(i, _, to)] if at(&a.model.fields, *i).as_ref() == Some(to));
-                if !(started && one_step) {
-                    continue;
-                }
-                for _ in 1..g.len() {
-                    if undo {
-                        a.undo(mode);
-                    } else {
-                        a.redo(mode);
-                    }
-                }
-                return;
-            }
-        }
     }
 
     /// 欄の文字の大きさ（pt）。指定も /DA も無ければ、見た目を作るときの自動の大きさ。

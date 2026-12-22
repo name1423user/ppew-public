@@ -293,6 +293,9 @@ impl PdfApp {
         if self.page_grid_shown() {
             return panel.child(self.page_selection_panel(cx));
         }
+        if self.text.on {
+            return panel.child(self.text_panel(cx));
+        }
         let kind = self.inspector_kind();
         let a = &self.annot;
         let title = match kind {
