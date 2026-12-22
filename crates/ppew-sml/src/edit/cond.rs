@@ -64,8 +64,9 @@ pub enum CfRuleSpec {
         percent: bool,
         style: CfStyle,
     },
-    /// データバー（最小〜最大は自動）。
-    DataBar { color: u32 },
+    /// データバー（足すときの最小〜最大は自動）。`show_value` が偽ならセルの値を出さない。
+    /// 変えるときは、ここに無い指定（負の色・グラデーションなど）は元の規則から引き継ぐ。
+    DataBar { color: u32, show_value: bool },
     /// カラースケール。2色（最小・最大）か3色（最小・50 百分位・最大）。
     ColorScale { colors: Vec<u32> },
     /// 数式（真か 0 でない数なら当たる）。
@@ -265,13 +266,16 @@ impl CfRuleSpec {
                     }
                 }
             }
-            CfRuleSpec::DataBar { color: c } => CfRuleInput::DataBar {
+            CfRuleSpec::DataBar {
+                color: c,
+                show_value,
+            } => CfRuleInput::DataBar {
                 min: None,
                 max: None,
                 positive_color: color(*c),
                 negative_color: color(0xFF0000),
                 is_gradient: true,
-                show_value: true,
+                show_value: *show_value,
             },
             CfRuleSpec::ColorScale { colors } => {
                 let cfvos = match colors.len() {
@@ -407,10 +411,12 @@ impl Workbook {
                 min,
                 max,
                 positive_color,
+                show_value,
                 ..
             } if matches!(min, None | Some(Cfvo::Min)) && matches!(max, None | Some(Cfvo::Max)) => {
                 CfRuleSpec::DataBar {
                     color: self.rgb(positive_color)?,
+                    show_value: *show_value,
                 }
             }
             CfRule::ColorScale { thresholds } => {
@@ -483,7 +489,8 @@ impl Workbook {
             } => {
                 let sqref = check_ranges(ranges)?;
                 let old = self.cf_at(sheet, *index)?;
-                let input = rule.to_input(stop_of(&old.cf_rule))?;
+                let mut input = rule.to_input(stop_of(&old.cf_rule))?;
+                self.keep_bar(&old.cf_rule, &mut input);
                 self.model
                     .update_conditional_formatting(sheet, *index, &sqref, input)
                     .map_err(|_| "条件付き書式の数式が正しくありません".to_string())?;
@@ -511,6 +518,38 @@ impl Workbook {
             _ => return Err("この操作はここでは扱えません".to_string()),
         }
         Ok(true)
+    }
+
+    /// データバーを変えるとき、右パネルに無い指定は元の規則のまま（色は同じ見た目ならテーマ色の指定も残す）。
+    fn keep_bar(&self, old: &CfRule, new: &mut CfRuleInput) {
+        let CfRule::DataBar {
+            min: old_min,
+            max: old_max,
+            positive_color: old_color,
+            negative_color: old_negative,
+            is_gradient: old_gradient,
+            ..
+        } = old
+        else {
+            return;
+        };
+        if let CfRuleInput::DataBar {
+            min,
+            max,
+            positive_color,
+            negative_color,
+            is_gradient,
+            ..
+        } = new
+        {
+            min.clone_from(old_min);
+            max.clone_from(old_max);
+            negative_color.clone_from(old_negative);
+            *is_gradient = *old_gradient;
+            if self.rgb(old_color) == self.rgb(positive_color) {
+                positive_color.clone_from(old_color);
+            }
+        }
     }
 
     fn cf_at(&self, sheet: u32, index: usize) -> Result<ConditionalFormatting, String> {
@@ -662,6 +701,35 @@ mod tests {
     }
 
     #[test]
+    fn data_bar_update_keeps_what_the_panel_does_not_change() {
+        let mut wb = blank();
+        wb.model
+            .add_conditional_formatting(
+                0,
+                "A1:A3",
+                CfRuleInput::DataBar {
+                    min: Some(Cfvo::Min),
+                    max: Some(Cfvo::Max),
+                    positive_color: color(0x638EC6),
+                    negative_color: color(0x00B050),
+                    is_gradient: false,
+                    show_value: false,
+                },
+            )
+            .unwrap();
+        let before = wb.cf_at(0, 0).unwrap().cf_rule;
+        let rule = wb.cond_formats(0)[0].rule.clone().unwrap();
+        wb.apply(Edit::UpdateCondFormat {
+            sheet: 0,
+            index: 0,
+            ranges: vec![(1, 1, 5, 1)],
+            rule,
+        })
+        .unwrap();
+        assert_eq!(wb.cf_at(0, 0).unwrap().cf_rule, before);
+    }
+
+    #[test]
     fn mut_1m_g_update_keeps_stop_if_true() {
         let mut wb = blank();
         for stop in [true, false] {
@@ -723,7 +791,14 @@ mod tests {
         let rules: Vec<_> = wb.cond_formats(0).into_iter().map(|i| i.rule).collect();
         assert_eq!(
             rules,
-            vec![Some(CfRuleSpec::DataBar { color: 0x638EC6 }), None, None]
+            vec![
+                Some(CfRuleSpec::DataBar {
+                    color: 0x638EC6,
+                    show_value: true
+                }),
+                None,
+                None
+            ]
         );
     }
 }

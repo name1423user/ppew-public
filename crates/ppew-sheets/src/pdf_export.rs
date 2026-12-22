@@ -16,7 +16,8 @@ use ppew_core::pdf::{PdfError, render_pdf};
 use crate::chart_render::{Body, ChartView, build_view, charts_extent, content_rect};
 use crate::grid::{Axis, CellSource, CellStyle};
 use crate::render_format::{
-    Align as RAlign, Merge, cell_extent, is_merge_hidden, overflow_cols, resolve_align,
+    Align as RAlign, Merge, cell_extent, data_bar_span, is_merge_hidden, overflow_cols,
+    resolve_align,
 };
 
 /// 画面の 1px = 印刷の 0.75pt（96dpi → 72dpi）。
@@ -443,7 +444,7 @@ fn page_shapes(
         if !rows.contains(&r) || !cols.contains(&c) || is_merge_hidden(src.merge_at(r, c), r, c) {
             continue;
         }
-        let (st, text) = (src.style(r, c), src.value(r, c));
+        let (st, mut text) = (src.style(r, c), src.value(r, c));
         if text.is_empty() && st == CellStyle::default() {
             continue;
         }
@@ -451,6 +452,10 @@ fn page_shapes(
         // 高さ 0 の行・幅 0 の列（非表示）のセルは Excel と同じく印刷しない（結合は全体の大きさで見る）。
         if cw <= 0.0 || ch <= 0.0 {
             continue;
+        }
+        // データバーの「値を出さない」
+        if st.data_bar.is_some_and(|b| !b.show_value) {
+            text.clear();
         }
         let mut w = cw;
         if !text.is_empty() {
@@ -468,7 +473,22 @@ fn page_shapes(
         }
         let (x, y) = (x_of(c), y_of(r));
         let body = (!text.is_empty()).then(|| text_body(&text, &st, k));
-        shapes.push(rect_shape((x, y, w * kp, ch * kp), st.bg.map(color), body));
+        let cell = (x, y, w * kp, ch * kp);
+        match &st.data_bar {
+            // 塗り → バー → 文字の順に重ねる
+            Some(bar) => {
+                shapes.push(rect_shape(cell, st.bg.map(color), None));
+                let (bx, bw, ink) = data_bar_span(bar, cw);
+                if bw > 0.0 {
+                    let area = (x + bx * kp, y + kp, bw * kp, (ch - 2.0) * kp);
+                    shapes.push(rect_shape(area, Some(color(ink)), None));
+                }
+                if body.is_some() {
+                    shapes.push(rect_shape(cell, None, body));
+                }
+            }
+            None => shapes.push(rect_shape(cell, st.bg.map(color), body)),
+        }
         let (cw, ch) = (cw * kp, ch * kp);
         let b = st.borders;
         for (side, horizontal, bx, by, len) in [
@@ -1057,6 +1077,30 @@ mod tests {
     }
 
     /// 濃い塗りの上の白い文字も、ファイルの指定どおりに書き出す。
+    #[test]
+    fn data_bar_is_drawn_and_value_can_be_hidden() {
+        let st = |show_value| CellStyle {
+            data_bar: Some(ppew_sml::DataBarFmt {
+                len: 0.5,
+                color: 0x638ec6,
+                negative_color: 0xff0000,
+                axis: 0.0,
+                show_value,
+            }),
+            ..CellStyle::default()
+        };
+        let src = Fix::new(vec![((0, 0), "7", st(true)), ((1, 0), "7", st(false))]);
+        let setup = PrintSetup::default();
+        let shapes = page_shapes(&src, (&(0..2), &(0..1)), &[(0, 0), (1, 0)], &setup, 1.0);
+        let has_text = |s: &Shape| matches!(&s.kind, ShapeKind::Geometry(g) if g.text.is_some());
+        // 値を出すセルは 塗り・バー・文字、出さないセルは 塗り・バー
+        assert_eq!(
+            shapes.iter().map(has_text).collect::<Vec<_>>(),
+            [false, false, true, false, false]
+        );
+        assert_eq!(rect_of(&shapes[1]).2.0, rect_of(&shapes[0]).2.0 / 2);
+    }
+
     #[test]
     fn text_color_is_kept_as_specified() {
         let ink = |c| {

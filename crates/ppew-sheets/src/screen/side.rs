@@ -685,14 +685,20 @@ impl SheetsApp {
                     .child(self.field_box(Field::Rule(RuleField::CfRank), b, ins, cx))
                     .child(panel::hint(format!("1〜{}", rank_max(percent))));
             }
-            CfRuleSpec::DataBar { color } => {
-                sec = sec.child(panel::hint("バーの色")).child(swatch_row(
-                    "cf-bar",
-                    Some(*color),
-                    false,
-                    cx,
-                    |b, c| b.with_cf(|f| f.set_color(0, c.unwrap_or(0))),
-                ));
+            CfRuleSpec::DataBar { color, show_value } => {
+                sec = sec
+                    .child(panel::hint("バーの色"))
+                    .child(swatch_row("cf-bar", Some(*color), false, cx, |b, c| {
+                        b.with_cf(|f| f.set_color(0, c.unwrap_or(0)))
+                    }))
+                    .child(panel::row().child(op_button(
+                        "cf-bar-value",
+                        "値も出す",
+                        true,
+                        *show_value,
+                        |b| b.with_cf(|f| f.toggle_show_value()),
+                        cx,
+                    )));
             }
             CfRuleSpec::ColorScale { colors } => {
                 let three = colors.len() == 3;

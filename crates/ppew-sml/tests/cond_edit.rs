@@ -69,7 +69,13 @@ mod conditional_format {
                 colors: vec![0xFFFFFF, 0xFF0000]
             })
         );
-        assert_eq!(l[2].rule, Some(CfRuleSpec::DataBar { color: 0x638EC6 }));
+        assert_eq!(
+            l[2].rule,
+            Some(CfRuleSpec::DataBar {
+                color: 0x638EC6,
+                show_value: true
+            })
+        );
         assert_eq!(
             l[3].rule,
             Some(CfRuleSpec::Formula {
@@ -255,7 +261,10 @@ mod conditional_format {
         // D = 1,2,3 にデータバー
         wb.apply(add(
             vec![(1, 4, 3, 4)],
-            CfRuleSpec::DataBar { color: 0x00AA00 },
+            CfRuleSpec::DataBar {
+                color: 0x00AA00,
+                show_value: true,
+            },
         ))
         .unwrap();
         let bars: Vec<_> = (0..3)
@@ -321,16 +330,34 @@ mod conditional_format {
             .is_err()
         );
         assert!(
-            wb.apply(add(vec![], CfRuleSpec::DataBar { color: 0 }))
-                .is_err()
+            wb.apply(add(
+                vec![],
+                CfRuleSpec::DataBar {
+                    color: 0,
+                    show_value: true
+                }
+            ))
+            .is_err()
         );
         assert!(
-            wb.apply(add(vec![(0, 1, 1, 1)], CfRuleSpec::DataBar { color: 0 }))
-                .is_err()
+            wb.apply(add(
+                vec![(0, 1, 1, 1)],
+                CfRuleSpec::DataBar {
+                    color: 0,
+                    show_value: true
+                }
+            ))
+            .is_err()
         );
         assert!(
-            wb.apply(add(vec![(2, 1, 1, 1)], CfRuleSpec::DataBar { color: 0 }))
-                .is_err()
+            wb.apply(add(
+                vec![(2, 1, 1, 1)],
+                CfRuleSpec::DataBar {
+                    color: 0,
+                    show_value: true
+                }
+            ))
+            .is_err()
         );
         assert_eq!(wb.cond_formats(0).len(), n);
     }
@@ -389,8 +416,14 @@ mod conditional_format {
     fn conditional_format_save_back_to_original_after_undo() {
         let (orig, mut wb) = open();
         let saved = save_xlsx_preserving(&orig, &wb).unwrap();
-        wb.apply(add(vec![(1, 1, 1, 1)], CfRuleSpec::DataBar { color: 1 }))
-            .unwrap();
+        wb.apply(add(
+            vec![(1, 1, 1, 1)],
+            CfRuleSpec::DataBar {
+                color: 1,
+                show_value: true,
+            },
+        ))
+        .unwrap();
         // 保存できる（SH-M5-1e3。中身は tests/cond_save.rs）
         assert_ne!(save_xlsx_preserving(&orig, &wb).unwrap(), saved);
         wb.undo().unwrap();
