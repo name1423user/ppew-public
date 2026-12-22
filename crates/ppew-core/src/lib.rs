@@ -5,6 +5,7 @@ pub mod chart;
 pub mod display_list;
 pub mod edit;
 pub mod layout;
+pub mod links;
 pub mod model;
 pub mod pdf;
 pub mod search;
