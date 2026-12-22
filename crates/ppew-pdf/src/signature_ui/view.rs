@@ -349,7 +349,7 @@ impl PdfApp {
         let (before, after) = (before.to_string(), after.to_string());
         screen::input_frame(true)
             .w(px(PAD_W))
-            .child(caret(before, after))
+            .child(caret(before, after, name.all_selected()))
             .when(empty, |d| {
                 d.child(
                     div()

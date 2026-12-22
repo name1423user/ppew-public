@@ -234,6 +234,7 @@ impl PdfApp {
             .child(
                 div()
                     .when(composing, |d| d.underline())
+                    .when(input.all_selected(), |d| d.bg(APP.tint))
                     .child(SharedString::from(before.to_string())),
             )
             .child(div().flex_none().w(px(1.0)).h(px(14.0)).bg(APP.accent))

@@ -35,12 +35,16 @@ pub(crate) fn float_shadow() -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), px(12.), rgba(0x00000080).into()).blur_radius(px(32.))]
 }
 
-/// 文字とカーソル（`before` と `after` の間に縦線）。
-pub(crate) fn caret(before: impl Into<SharedString>, after: impl Into<SharedString>) -> Div {
+/// 文字とカーソル（`before` と `after` の間に縦線）。`all` は全選択の塗り。
+pub(crate) fn caret(
+    before: impl Into<SharedString>,
+    after: impl Into<SharedString>,
+    all: bool,
+) -> Div {
     div()
         .flex()
         .items_center()
-        .child(before.into())
+        .child(div().when(all, |d| d.bg(APP.tint)).child(before.into()))
         .child(div().flex_none().w(px(1.0)).h(px(14.0)).bg(APP.accent))
         .child(after.into())
 }

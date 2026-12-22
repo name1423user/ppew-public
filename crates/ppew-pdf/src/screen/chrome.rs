@@ -336,6 +336,10 @@ impl PdfApp {
         let plain =
             |id: &'static str, label: &'static str| button::normal(id, label, APP).flex_none();
         menu_bar(match self.tool_tab {
+            // 編集できないときは、押せない道具を並べずに理由を出す（署名は確かめ直し、フォームは欄の移動が残る）。
+            ToolTab::Annot | ToolTab::Text | ToolTab::Ocr if !self.edit_mode().allows_edit() => {
+                bar.child(text(self.cannot_edit_text(), 12., theme::TEXT_MUTED))
+            }
             ToolTab::Annot => self.annot_bar(bar, labelled, cx),
             ToolTab::Form => bar
                 .child(
@@ -360,10 +364,10 @@ impl PdfApp {
                         cx.notify();
                     })),
                 )
-                .child(
+                .children(self.edit_mode().allows_edit().then(|| {
                     plain("form-clear", "記入を消す")
-                        .on_click(cx.listener(|app, _, _, cx| app.form_clear(cx))),
-                ),
+                        .on_click(cx.listener(|app, _, _, cx| app.form_clear(cx)))
+                })),
             ToolTab::Sign if !self.edit_mode().allows_edit() => bar
                 .child(text(self.cannot_edit_text(), 12., theme::TEXT_MUTED))
                 .child(

@@ -219,7 +219,11 @@ impl PdfApp {
             .size_full()
             .flex()
             .items_center()
-            .child(SharedString::from(before.to_string()))
+            .child(
+                div()
+                    .when(input.all_selected(), |d| d.bg(theme::PDF.tint))
+                    .child(SharedString::from(before.to_string())),
+            )
             .child(
                 div()
                     .flex_none()

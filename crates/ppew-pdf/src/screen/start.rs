@@ -89,16 +89,18 @@ impl PdfApp {
         let (entity, focus, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
         let busy = dialog.phase() == Phase::Checking;
         let (before, after) = password_dialog::masked_split(dialog.input());
-        let field = input_frame(true).child(caret(before, after)).child(
-            canvas(
-                move |b, _, _| cell.set(Some(b)),
-                move |bounds, (), window, cx| {
-                    window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
-                },
-            )
-            .absolute()
-            .size_full(),
-        );
+        let field = input_frame(true)
+            .child(caret(before, after, dialog.input().all_selected()))
+            .child(
+                canvas(
+                    move |b, _, _| cell.set(Some(b)),
+                    move |bounds, (), window, cx| {
+                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
+                    },
+                )
+                .absolute()
+                .size_full(),
+            );
         let card = card("パスワードが必要です")
             .child(dialog.prompt())
             .child(note("パスワード"))

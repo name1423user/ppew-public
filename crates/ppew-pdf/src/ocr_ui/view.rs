@@ -45,7 +45,10 @@ impl PdfApp {
         if self.ocr.job.is_some() || self.text_keep(cx) {
             return;
         }
-        let open = !self.ocr.open && !self.panels.reader && matches!(self.state, State::Ready(_));
+        let open = !self.ocr.open
+            && !self.panels.reader
+            && self.lock.is_none()
+            && matches!(self.state, State::Ready(_));
         self.text_off();
         self.ocr.open = open;
         self.ocr.notice = None;

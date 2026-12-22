@@ -368,6 +368,15 @@ impl PdfApp {
             }
             Focus::Password => masked_split(f.cert.input()),
         });
+        let all = self
+            .sign
+            .as_ref()
+            .filter(|_| active)
+            .is_some_and(|f| match focus {
+                Focus::Name => f.name.all_selected(),
+                Focus::Reason => f.reason.all_selected(),
+                Focus::Password => f.cert.input().all_selected(),
+            });
         screen::input_frame(active)
             .id(id)
             .w_full()
@@ -375,7 +384,7 @@ impl PdfApp {
                 d.child(div().text_color(theme::TEXT_MUTED).child(placeholder))
             })
             .child(match split {
-                Some((before, after)) => caret(before, after),
+                Some((before, after)) => caret(before, after, all),
                 None => div().child(SharedString::from(text)),
             })
             .when(active, |d| {
