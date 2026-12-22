@@ -55,6 +55,8 @@ pub enum Command {
     /// 外の版の控えを取ってから、自分の編集で上書きする（通知バーと同じ）。
     Overwrite,
     ExportPdf,
+    /// 前の版をのぞく（UX-01）。
+    Versions,
     /// 開いている資料はそのままで、.pptx の写しを書き出す。
     ExportCopy,
     StartShow,
@@ -183,6 +185,12 @@ pub fn entries(layouts: &[String]) -> Vec<Entry> {
         Overwrite,
         ex::OVERWRITE.into(),
         "上書き 外での変更 別のアプリ 自分の編集 overwrite",
+        "",
+    );
+    add(
+        Versions,
+        "前の版をのぞく".into(),
+        "まえのはん 版 履歴 りれき 控え ひかえ 戻す もどす バックアップ version history backup",
         "",
     );
     add(
@@ -546,6 +554,7 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
             | PrevSlide
             | Find
             | ShowComments
+            | Versions
             | SaveAs
             | Reload
     );

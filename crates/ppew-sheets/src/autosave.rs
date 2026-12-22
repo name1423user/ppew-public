@@ -558,11 +558,11 @@ impl Autosave {
 
 /// 開いた時点の控えを作る（裏で呼ぶ）。作れたら真。
 // mutants: untested — 本物の控えフォルダに書く入口だけ（中身は backup_in・autosave_atomic_backups_keep_ten でテスト済み）
-pub fn make_backup(path: &Path) -> bool {
-    let Some(dir) = backup_dir() else {
+pub fn make_backup(dir: Option<&Path>, path: &Path) -> bool {
+    let Some(dir) = dir else {
         return false;
     };
-    backup_in(&dir, path, SystemTime::now(), "sheets", "xlsx")
+    backup_in(dir, path, SystemTime::now(), "sheets", "xlsx")
         .inspect_err(|e| eprintln!("控えを作れませんでした: {e}"))
         .is_ok()
 }

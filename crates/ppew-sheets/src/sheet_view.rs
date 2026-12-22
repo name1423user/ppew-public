@@ -377,6 +377,8 @@ pub struct Book {
     pub charts: crate::chart_render::ChartCache,
     /// 選んでいるグラフ（表示中のシートの番号）とドラッグの途中。
     pub chart_sel: Option<crate::chart_edit::ChartSel>,
+    /// 前の版をのぞく画面の「いまと違うセル」の印（シート, 行, 列。0 始まり）。
+    pub version_marks: Vec<(usize, usize, usize)>,
 }
 
 impl Book {
@@ -415,6 +417,7 @@ impl Book {
             exporting_pdf: false,
             charts: Default::default(),
             chart_sel: None,
+            version_marks: Vec::new(),
         }
     }
 
@@ -1425,6 +1428,13 @@ impl Book {
         self.clean_marks(&mut p, view);
         self.explain_marks(&mut p, view);
         self.whatif_marks(&mut p, view);
+        for &(s, r, c) in &self.version_marks {
+            if s == self.active
+                && let Some(b) = self.range_box((r, c, r, c), theme::VERSION_MARK, view)
+            {
+                p.ref_boxes.push(b);
+            }
+        }
         p.copy_box = self
             .clip
             .mark

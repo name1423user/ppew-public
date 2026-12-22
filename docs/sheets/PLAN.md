@@ -165,7 +165,7 @@
 
 ### M5-T04: MVP の判定と 1.0.0
 - 対応: 全 AC / 依存: M5-T01〜T03
-- やること: AC-001〜035 を確認し `docs/CHECKS.md` を更新。`/preflight`。`docs/EXCEL_PARITY.md` を作る。1.0.0 にして台帳を更新。
+- やること: AC-001・AC-002・AC-003・AC-004・AC-005・AC-006・AC-007・AC-008・AC-009・AC-010・AC-011・AC-012・AC-013・AC-014・AC-015・AC-016・AC-017・AC-018・AC-019・AC-020・AC-021・AC-022・AC-023・AC-024・AC-025・AC-026・AC-027・AC-028・AC-029・AC-030・AC-031・AC-032・AC-033・AC-034・AC-035 を確認し `docs/CHECKS.md` を更新。`/preflight`。`docs/EXCEL_PARITY.md` を作る。1.0.0 にして台帳を更新。
 - 検証コマンド: `bash scripts/check.sh` ＋ end-to-end 手順
 
 ---
@@ -201,6 +201,11 @@
 - 対応: AC-041・AC-042・AC-043・AC-044・AC-045。`crates/ppew-sml/src/whatif.rs`（本の写しで計算）と `crates/ppew-sheets/src/whatif_ui.rs`（右の欄）。
 - 検証コマンド: `cargo test -p ppew-sml whatif`、`cargo test -p ppew-sheets whatif`
 - 手動確認: つまみを引いた時の追従（大きい表）、欄の見た目、表の色の枠。
+
+### UX-01: 前の版をのぞく
+- 対応: AC-046・AC-047・AC-048・AC-049・AC-050。`crates/ppew-sml/src/diff.rs`（違い）、`crates/ppew-ui/src/versions.rs`（目盛りと「この時／いま」。Slides・PDF・Writer でも使う）、`crates/ppew-sheets/src/versions_ui.rs`（画面）。
+- 検証コマンド: `cargo test -p ppew-sml version`、`cargo test -p ppew-sheets versions`
+- 手動確認: 「写しとして開く」の保存先の選択画面（Mac）、大きい本での版の読み込みと「全部戻す」の待ち時間。
 
 ---
 
@@ -248,4 +253,5 @@
 | AC-035 | M3-T09 |
 | AC-036 | UX-08-T01 |
 | AC-041・AC-042・AC-043・AC-044・AC-045 | UX-09 |
+| AC-046・AC-047・AC-048・AC-049・AC-050 | UX-01 |
 | 基盤 | M0-T01, M0-T02 |

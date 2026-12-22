@@ -22,6 +22,7 @@ pub mod shell;
 pub mod side;
 pub mod start;
 pub mod theme;
+pub mod versions;
 
 /// 作りかけの新しい画面を出すか（環境変数 `PPEW_UI_PREVIEW=1`）。
 pub fn ui_preview() -> bool {
