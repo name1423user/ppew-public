@@ -309,6 +309,8 @@ pub struct Viewer {
     /// 閉じる前の問い（中は保存できない理由）。`closing` は問いと「別名で保存」の間。
     close_ask: Option<Option<String>>,
     closing: bool,
+    /// 「読み直す」で未保存の編集を捨ててよいか聞いている。
+    reload_ask: bool,
     /// 「捨てて閉じる」を選んだ（終了の直前にも書かない）。
     discarded: bool,
     /// 自分が最後に書いた形。裏の保存と閉じる前の保存が同時に書かないための鍵も兼ねる。
@@ -394,6 +396,7 @@ impl Viewer {
             anim_open: None,
             close_ask: None,
             closing: false,
+            reload_ask: false,
             discarded: false,
             written: Arc::default(),
             autosave_task: None,
@@ -773,10 +776,14 @@ impl Viewer {
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
         let m = ks.modifiers;
-        if self.close_ask.is_some() {
+        if self.close_ask.is_some() || self.reload_ask {
             // 問いの間は資料に渡さない。ボタンに焦点が無い Enter は、失う物の無い「別名で保存」。
             if ks.key == "enter" && self.over.is_focused(window) {
-                self.close_save_as(window, cx);
+                if self.close_ask.is_some() {
+                    self.close_save_as(window, cx);
+                } else {
+                    self.reload_answer(ppew_slides::external::ReloadChoice::SaveAs, window, cx);
+                }
             }
             cx.stop_propagation();
             return;

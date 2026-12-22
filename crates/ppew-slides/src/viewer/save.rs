@@ -9,11 +9,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use gpui::{Context, PromptButton, PromptLevel, SharedString, Window, prelude::*};
+use gpui::{Context, Deferred, Window, div, prelude::*};
 use ppew_core::model::Presentation;
 use ppew_core::package::Package;
 use ppew_slides::autosave::{self as au, classify};
 use ppew_slides::external::{self as ex, Saved, Stamp};
+use ppew_ui::button::{normal, primary};
+use ppew_ui::dialog::dialog;
+use ppew_ui::notice;
 
 use super::{Phase, Viewer};
 use crate::theme;
@@ -508,29 +511,67 @@ impl Viewer {
             self.open(path, window, cx);
             return;
         }
-        // Return は「別名で保存」、Esc は「やめる」（捨てる側をどちらのキーにも割り当てない）。
+        self.reload_ask = true;
+        window.focus(&self.over, cx);
+        cx.notify();
+    }
+
+    pub(super) fn reload_answer(
+        &mut self,
+        answer: ex::ReloadChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reload_ask = false;
+        window.focus(&self.focus, cx);
+        cx.notify();
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let path = doc.path.clone();
+        match answer {
+            ex::ReloadChoice::SaveAs => self.save_as_then(Some(path), window, cx),
+            ex::ReloadChoice::Discard => self.open(path, window, cx),
+            ex::ReloadChoice::Cancel => {}
+        }
+    }
+
+    pub(crate) fn reload_dialog(&self, cx: &mut Context<Self>) -> Option<Deferred> {
+        if !self.reload_ask {
+            return None;
+        }
+        let app = theme::SLIDES;
         let [save_as, discard, cancel] = ex::RELOAD_BUTTONS;
+        let answer = |b: gpui::Stateful<gpui::Div>, a: ex::ReloadChoice, cx: &mut Context<Self>| {
+            b.on_click(cx.listener(move |v, _, w, cx| v.reload_answer(a, w, cx)))
+        };
         let buttons = [
-            PromptButton::ok(save_as),
-            PromptButton::new(discard),
-            PromptButton::cancel(cancel),
+            answer(
+                normal("dlg-discard", discard, app),
+                ex::ReloadChoice::Discard,
+                cx,
+            ),
+            answer(
+                normal("dlg-cancel", cancel, app),
+                ex::ReloadChoice::Cancel,
+                cx,
+            ),
+            answer(
+                primary("dlg-ok", save_as, app),
+                ex::ReloadChoice::SaveAs,
+                cx,
+            ),
         ];
-        let rx = window.prompt(
-            PromptLevel::Warning,
+        let close = cx.listener(|v: &mut Self, _: &(), w, cx| {
+            v.reload_answer(ex::ReloadChoice::Cancel, w, cx)
+        });
+        Some(dialog(
+            &self.over,
             ex::RELOAD_ASK,
-            Some(ex::RELOAD_DETAIL),
-            &buttons,
-            cx,
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = rx.await.ok();
-            let _ = this.update_in(cx, |v, window, cx| match ex::reload_choice(answer) {
-                ex::ReloadChoice::SaveAs => v.save_as_then(Some(path), window, cx),
-                ex::ReloadChoice::Discard => v.open(path, window, cx),
-                ex::ReloadChoice::Cancel => {}
-            });
-        })
-        .detach();
+            div().child(ex::RELOAD_DETAIL),
+            buttons,
+            close,
+        ))
     }
 
     /// 「このまま上書き」を出してよいか（閲覧モードでは書かない。AC-032）。
@@ -585,44 +626,36 @@ impl Viewer {
         };
         let state = doc.watcher.state();
         let text = state.message()?;
-        let button = |id: &'static str, label: &'static str| {
-            super::button(id)
-                .flex_none()
-                .px_2()
-                .rounded_sm()
-                .bg(theme::HOVER)
-                .hover(|s| s.bg(theme::SLIDES.accent))
-                .child(label)
-        };
+        let button =
+            |id: &'static str, label: &'static str| notice::action(id, label, theme::SLIDES);
         Some(
-            ppew_ui::notice::bar()
+            notice::message(notice::Kind::Error, text)
                 .id("external-change")
                 .text_color(theme::ERROR)
-                .child(ppew_ui::notice::body(SharedString::from(text)))
                 .children(state.can_reload().then(|| {
-                    button("external-reload", ex::RELOAD)
-                        .text_color(theme::TEXT)
-                        .on_click(cx.listener(|v, _, window, cx| {
+                    button("external-reload", ex::RELOAD).on_click(cx.listener(
+                        |v, _, window, cx| {
                             // 帯ごとボタンが消えるので、焦点はキャンバスへ戻す。
                             window.focus(&v.focus, cx);
                             v.reload(window, cx)
-                        }))
+                        },
+                    ))
                 }))
                 .children(self.can_overwrite().then(|| {
-                    button("external-overwrite", ex::OVERWRITE)
-                        .text_color(theme::TEXT)
-                        .on_click(cx.listener(|v, _, window, cx| {
+                    button("external-overwrite", ex::OVERWRITE).on_click(cx.listener(
+                        |v, _, window, cx| {
                             window.focus(&v.focus, cx);
                             v.overwrite(cx)
-                        }))
+                        },
+                    ))
                 }))
                 .child(
-                    button("external-save-as", ex::SAVE_AS)
-                        .text_color(theme::TEXT)
-                        .on_click(cx.listener(|v, _, window, cx| {
+                    button("external-save-as", ex::SAVE_AS).on_click(cx.listener(
+                        |v, _, window, cx| {
                             window.focus(&v.focus, cx);
                             v.save_as(window, cx)
-                        })),
+                        },
+                    )),
                 ),
         )
     }

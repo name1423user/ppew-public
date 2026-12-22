@@ -523,3 +523,50 @@ fn slideshow_starts_advances_and_ends(cx: &mut TestAppContext) {
         assert!(!showing(&view, cx), "{item}");
     }
 }
+
+#[gpui::test]
+fn palette_runs_a_command_while_text_is_being_edited(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Some(copy("animation.pptx", "palette")));
+    let p = inside(&view, cx, 1, 0.8, 0.8);
+    double_click(cx, p);
+    cx.simulate_keystrokes("end cmd-k");
+    let before = shapes(&view, cx);
+    cx.simulate_input("四角");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(shapes(&view, cx), before + 1);
+}
+
+#[gpui::test]
+fn start_screen_opens_a_recent_file(cx: &mut TestAppContext) {
+    let path = copy("animation.pptx", "start");
+    let (view, cx) = window(cx, None);
+    view.update(cx, |v, cx| {
+        v.recent = vec![path.clone()];
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("open").is_some() && cx.debug_bounds("new").is_some());
+    click(cx, "recent-0");
+    cx.run_until_parked();
+    assert_eq!(ready(&view, cx, |d| d.path.clone()), path);
+}
+
+#[gpui::test]
+fn reload_asks_before_throwing_edits_away(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Some(copy("animation.pptx", "reload")));
+    let before = rect(&view, cx, 0, 1);
+    let from = inside(&view, cx, 1, 0.5, 0.5);
+    drag(cx, from, from + point(px(40.), px(0.)));
+    let edited = rect(&view, cx, 0, 1);
+    assert_ne!(edited, before);
+    view.update_in(cx, |v, w, cx| v.reload(w, cx));
+    click(cx, "dlg-cancel");
+    assert_eq!(rect(&view, cx, 0, 1), edited);
+    view.update_in(cx, |v, w, cx| v.reload(w, cx));
+    cx.simulate_keystrokes("escape");
+    assert!(!view.read_with(cx, |v, _| v.reload_ask));
+    view.update_in(cx, |v, w, cx| v.reload(w, cx));
+    click(cx, "dlg-discard");
+    cx.run_until_parked();
+    assert_eq!(rect(&view, cx, 0, 1), before);
+}

@@ -2,11 +2,12 @@
 //!
 //! 一覧・使えるかどうかは `ppew_slides::command_palette`、検索と一覧の描画は `ppew_ui::command_palette`。実行は道具バー・右パネルのボタンと同じ関数を呼ぶ。
 
-use gpui::{Context, Window};
+use gpui::{Context, Deferred, Window};
 use ppew_core::edit::{Format, ShapeAddr, TextTarget, text_body};
 use ppew_slides::command_palette::{self as cp, Command, Ctx, Palette, TextCmd};
 use ppew_slides::inspector::{self as ins, COLORS, FONTS};
 use ppew_slides::ui::layout::{self as ly, SideTab};
+use ppew_ui::icon;
 
 use super::line::{Line, LineTarget};
 use super::text::TextAction;
@@ -189,7 +190,7 @@ impl Viewer {
     }
 
     /// 画面の上に重ねるコマンド検索。外を押すと閉じる。
-    pub(super) fn palette_view(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(super) fn palette_view(&self, cx: &mut Context<Self>) -> Option<Deferred> {
         let Some(Line {
             target: LineTarget::Palette(p),
             ..
@@ -199,17 +200,37 @@ impl Viewer {
         };
         let ctx = self.command_ctx()?;
         let input = self.line_view("機能を検索（例: 左揃え、PDF）", cx);
-        Some(ppew_ui::command_palette::view(
+        Some(ppew_ui::command_palette::window_view(
             p,
             &self.commands,
+            ppew_ui::theme::SLIDES,
+            glyph,
             |c| cp::available(c, &ctx).err(),
             input,
             |v: &mut Self, cmd, window, cx| {
                 v.close_line(cx);
                 v.run_command(cmd, window, cx);
             },
-            |v: &mut Self, cx| v.close_line(cx),
+            |v: &mut Self, _, cx| v.close_line(cx),
             cx,
         ))
     }
+}
+
+/// ⌘K の行のアイコン（分かる物だけ）。
+fn glyph(c: Command) -> Option<&'static str> {
+    use Command as C;
+    Some(match c {
+        C::Open => icon::OPEN,
+        C::Save | C::SaveAs => icon::SAVE,
+        C::ExportPdf => icon::PDF,
+        C::StartShow | C::StartShowHere => icon::PLAY,
+        C::ToggleReader => icon::EYE,
+        C::Undo => icon::UNDO,
+        C::Redo => icon::REDO,
+        C::AddSlide(_) => icon::PLUS,
+        C::DeleteSlide => icon::TRASH,
+        C::DuplicateSlide => icon::COPY,
+        _ => return None,
+    })
 }

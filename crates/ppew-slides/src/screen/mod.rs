@@ -10,17 +10,18 @@ mod toolbar;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, ElementInputHandler, MouseButton, Window, canvas, div, prelude::*, px,
+    AnyElement, Context, ElementInputHandler, MouseButton, Window, canvas, div, prelude::*,
     relative,
 };
 use ppew_slides::canvas::paint::{MARGIN, PreparedSlide, paint_layer, paint_slide, slide_rect};
 use ppew_slides::command_palette::{self as cp, Command};
 use ppew_slides::comments_panel;
 use ppew_slides::ui::layout::{self as ly, SideTab};
-use ppew_ui::button::{button, primary};
+use ppew_ui::button::{normal, primary};
 use ppew_ui::menu::{menu_row, menu_row_off};
 use ppew_ui::notice;
-use ppew_ui::{shell, theme};
+use ppew_ui::start::{recent_row, start_screen};
+use ppew_ui::{icon, shell, theme};
 
 use super::{Doc, EMPTY_HINT, OPEN_LABEL, Overlay, Phase, Viewer, file_name, message, parent_dir};
 
@@ -116,56 +117,41 @@ impl Viewer {
         cx.notify();
     }
 
-    fn start_screen(&self, error: Option<&str>, cx: &mut Context<Self>) -> gpui::Div {
-        let mut col = div().w(px(560.)).flex().flex_col().gap_3().child(
-            div()
-                .text_size(px(22.))
-                .line_height(px(30.))
-                .child("PPEW Slides"),
-        );
-        if let Some(e) = error {
-            col = col.child(div().text_color(theme::ERROR).child(e.to_string()));
-        }
-        col = col.child(
-            div().flex().child(
-                primary("open", OPEN_LABEL, APP)
-                    .on_click(cx.listener(|v, _, window, cx| v.prompt_open(window, cx))),
-            ),
-        );
-        col = col.child(
-            div()
-                .pt_4()
-                .text_color(theme::TEXT_MUTED)
-                .child("最近開いたファイル"),
-        );
-        if self.recent.is_empty() {
-            col = col.child(div().text_color(theme::TEXT_MUTED).child("まだありません"));
-        }
-        for (i, path) in self.recent.iter().enumerate() {
-            let p = path.clone();
-            col = col.child(
-                button(("recent", i))
-                    .hover(|s| s.bg(theme::HOVER))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .on_click(cx.listener(move |v, _, window, cx| v.open(p.clone(), window, cx)))
-                    .child(div().child(file_name(path)))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(theme::TEXT_MUTED)
-                            .child(parent_dir(path)),
-                    ),
-            );
-        }
+    fn start_view(&self, error: Option<&str>, cx: &mut Context<Self>) -> gpui::Div {
+        let new = primary("new", "新しく作る", APP)
+            .on_click(cx.listener(|v, _, w, cx| v.new_deck(w, cx)));
+        let open = normal("open", OPEN_LABEL, APP)
+            .on_click(cx.listener(|v, _, w, cx| v.prompt_open(w, cx)));
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let recent = self
+            .recent
+            .iter()
+            .enumerate()
+            .map(|(i, path)| {
+                let place = home
+                    .as_deref()
+                    .and_then(|h| path.parent()?.strip_prefix(h).ok())
+                    .map_or_else(|| parent_dir(path), |d| format!("~/{}", d.display()));
+                let p = path.clone();
+                recent_row(("recent", i), file_name(path), place, APP)
+                    .on_click(cx.listener(move |v, _, w, cx| v.open(p.clone(), w, cx)))
+            })
+            .collect();
         div()
             .flex_1()
             .min_h_0()
             .flex()
-            .justify_center()
-            .pt(px(80.))
-            .child(col)
+            .flex_col()
+            .children(error.map(|e| {
+                notice::message(notice::Kind::Error, e.to_string()).text_color(theme::ERROR)
+            }))
+            .child(start_screen(
+                &icon::SLIDES_MARK,
+                "PPEW Slides",
+                new,
+                open,
+                recent,
+            ))
     }
 
     /// 上の知らせの帯（無いフォント・外での変更・結果の知らせ）。
@@ -173,9 +159,8 @@ impl Viewer {
         let mut bars = Vec::new();
         if let Some(text) = doc.missing.text() {
             bars.push(
-                notice::bar()
+                notice::message(notice::Kind::Warn, text)
                     .id("missing-fonts")
-                    .child(notice::body(text))
                     .child(
                         notice::close_button("missing-fonts-close", "閉じる").on_click(
                             cx.listener(|v, _, _, cx| {
@@ -193,10 +178,14 @@ impl Viewer {
             bars.push(bar.into_any_element());
         }
         if let Some((text, error)) = &self.notice {
+            let kind = if *error {
+                notice::Kind::Error
+            } else {
+                notice::Kind::Info
+            };
             bars.push(
-                notice::bar()
-                    .text_color(if *error { theme::ERROR } else { theme::TEXT })
-                    .child(notice::body(notice::text(text, *error)))
+                notice::message(kind, notice::text(text, *error))
+                    .when(*error, |b| b.text_color(theme::ERROR))
                     .child(
                         notice::close_button("notice-close", "閉じる（Esc）").on_click(
                             cx.listener(|v, _, _, cx| {
@@ -341,7 +330,7 @@ impl Render for Viewer {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .child(self.title_bar(cx));
         let body = match &self.phase {
-            Phase::Start { error } => Some(self.start_screen(error.as_deref(), cx)),
+            Phase::Start { error } => Some(self.start_view(error.as_deref(), cx)),
             Phase::Loading => Some(message("読み込み中…")),
             Phase::Ready(_) => None,
         };
@@ -403,7 +392,8 @@ impl Render for Viewer {
             .child(self.status_bar(doc, cx))
             .children(self.slide_menu_view(height, cx))
             .children(self.palette_view(cx))
-            .children(self.close_dialog(cx));
+            .children(self.close_dialog(cx))
+            .children(self.reload_dialog(cx));
         div().size_full().child(root)
     }
 }
