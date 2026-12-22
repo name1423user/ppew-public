@@ -115,7 +115,17 @@ pub fn number(
         .focus_visible(move |s| s.border_color(app.accent))
         .child(text(label, 11., theme::TEXT_MUTED))
         .child(spacer())
-        .child(div().text_size(px(12.)).child(value))
+        // 欄より長い文は枠で切り、打っている末尾を見せる。
+        .child(
+            div()
+                .min_w_0()
+                .flex()
+                .justify_end()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(px(12.))
+                .child(value),
+        )
         .child(text(unit, 11., theme::TEXT_MUTED))
 }
 
