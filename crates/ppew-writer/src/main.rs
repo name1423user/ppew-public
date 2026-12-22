@@ -13,6 +13,7 @@ mod find_replace;
 mod footnotes_ui;
 mod image_ui;
 mod inspector;
+mod load_guard;
 mod margin_ui;
 mod markdown_save;
 mod notices;
@@ -111,8 +112,29 @@ impl Open {
     }
 }
 
+/// 文書を読んで最初のページ割りまで作る（裏のスレッドで呼ぶ）。失敗は利用者向けの文。
+fn read_document(path: PathBuf) -> Result<Open, String> {
+    let p = path.clone();
+    load_guard::guarded(move || {
+        let (doc, save) = Autosave::open(p)?;
+        let notices = Notices::for_document(&doc, &mut FontSystem::new());
+        let vertical = doc.sections.first().is_some_and(|s| s.vertical);
+        Ok(Open::new(save, notices, TextInput::new(doc, vertical)))
+    })
+    .map_err(|e| {
+        let mut head = [0u8; 8];
+        let n = std::fs::File::open(&path)
+            .and_then(|mut f| std::io::Read::read(&mut f, &mut head))
+            .unwrap_or(0);
+        screen_text::open_error_message(&path, &head[..n], &e)
+    })
+}
+
 struct WriterApp {
     open: Option<Open>,
+    /// 読み込み中。番号は後から頼んだ読み込みを勝たせるため。
+    loading: bool,
+    load_seq: u64,
     /// shortcut: 最近のファイルはこの起動の間だけ覚える（保存先は WR-M2 の後続で）。
     recent: Vec<PathBuf>,
     error: Option<String>,
@@ -184,6 +206,8 @@ impl WriterApp {
                     TextInput::new_blank(),
                 )
             }),
+            loading: false,
+            load_seq: 0,
             pending_open: None,
             reader: ReaderMode::default(),
             palette: None,
@@ -264,26 +288,59 @@ impl WriterApp {
         }
     }
 
+    /// 裏で読み、終わったら差し替える。
+    // mutants: untested — 裏の読み込みと画面の差し替えの配線（読み込みは load_guard と autosave でテスト済み）
     fn load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.pending_open = None;
-        match Autosave::open(path.clone()) {
-            Ok((doc, save)) => {
-                let notices = Notices::for_document(&doc, &mut FontSystem::new());
-                self.recent.retain(|p| p != &path);
-                self.recent.insert(0, path.clone());
-                self.recent.truncate(10);
-                self.error = None;
-                let vertical = doc.sections.first().is_some_and(|s| s.vertical);
-                self.open = Some(Open::new(save, notices, TextInput::new(doc, vertical)));
-                self.need_focus = true;
+        self.error = None;
+        self.loading = true;
+        self.load_seq += 1;
+        let seq = self.load_seq;
+        let rev = self.open.as_ref().map(|o| o.input.rev);
+        cx.spawn(async move |this, cx| {
+            let p = path.clone();
+            let read = cx
+                .background_executor()
+                .spawn(async move { read_document(p) })
+                .await;
+            let _ = this.update(cx, |v, cx| v.loaded(seq, rev, path, read, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    // mutants: untested — GPUI の状態の差し替え
+    fn loaded(
+        &mut self,
+        seq: u64,
+        rev_at_start: Option<u64>,
+        path: PathBuf,
+        read: Result<Open, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if seq != self.load_seq {
+            return;
+        }
+        self.loading = false;
+        match read {
+            Ok(open) => {
+                // 読んでいる間に打った分は捨てない。もう一度聞く。
+                let edited = self.open.as_ref().is_some_and(|o| {
+                    Some(o.input.rev) != rev_at_start && o.save.dirty(o.input.rev)
+                });
+                if edited {
+                    self.pending_open = Some(path);
+                } else {
+                    self.recent.retain(|p| p != &path);
+                    self.recent.insert(0, path);
+                    self.recent.truncate(10);
+                    // 前の文書の保存の確認は持ち越さない。
+                    self.md_ask = None;
+                    self.open = Some(open);
+                    self.need_focus = true;
+                }
             }
-            Err(e) => {
-                let mut head = [0u8; 8];
-                let n = std::fs::File::open(&path)
-                    .and_then(|mut f| std::io::Read::read(&mut f, &mut head))
-                    .unwrap_or(0);
-                self.error = Some(screen_text::open_error_message(&path, &head[..n], &e));
-            }
+            Err(e) => self.error = Some(e),
         }
         cx.notify();
     }
@@ -405,8 +462,11 @@ impl WriterApp {
                 }
                 let _ = this.update(cx, |v, cx| {
                     if let Some(o) = v.open.as_mut() {
-                        o.message =
-                            pdf_export::export(o.input.editor().document(), &o.view, &path).err();
+                        o.message = match o.save.export_refusal(&path) {
+                            Some(why) => Some(why.into()),
+                            None => pdf_export::export(o.input.editor().document(), &o.view, &path)
+                                .err(),
+                        };
                     }
                     cx.notify();
                 });
@@ -442,6 +502,9 @@ impl WriterApp {
     /// 通知バー（外での変更・開く前の確認・保存の結果・無いフォントなど）。
     fn bars(&self, cx: &mut Context<Self>) -> Vec<gpui::Div> {
         let mut bars = vec![];
+        if self.loading && self.open.is_some() {
+            bars.push(notice::bar().child(notice::body(screen_text::LOADING)));
+        }
         // 編集中に別のファイルを開けなかったとき（起動画面では start_screen が出す）。
         if let (Some(e), Some(_)) = (&self.error, &self.open) {
             bars.push(
@@ -889,6 +952,13 @@ impl WriterApp {
                             .on_click(cx.listener(|v, _, w, cx| v.prompt_open(w, cx))),
                     ),
             );
+        if self.loading {
+            col = col.child(
+                div()
+                    .text_color(theme::TEXT_MUTED)
+                    .child(screen_text::LOADING),
+            );
+        }
         if let Some(e) = &self.error {
             col = col.child(div().text_color(theme::ERROR).child(e.clone()));
         }
