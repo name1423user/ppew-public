@@ -138,6 +138,7 @@ pub(super) fn save_comments(
     }
     let deleted: Vec<&Comment> = orig
         .iter()
+        // mutants: equivalent — 残すコメントは元と source・id の両方が一致し、同じ id はまとめて消えるので `&&` と `||` は同じ
         .filter(|o| !kept.iter().any(|c| c.source == o.source && c.id == o.id))
         .collect();
     if new.iter().any(|c| {
@@ -191,6 +192,7 @@ pub(super) fn save_comments(
             };
             cx.parts_replace(&part, out);
         }
+        // mutants: equivalent — 部品が無ければ元のコメントも無く、新しいコメントが無ければ手前の一致で戻るので条件は常に真
         None if !new.is_empty() => {
             let part = format!("{}/comments.xml", cx.dir());
             let target = cx.target(&part)?;

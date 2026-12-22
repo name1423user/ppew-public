@@ -191,3 +191,9 @@
 | crates/ppew-pdfcore/src/text_edit/edit.rs | `advance_of`（`unit.abs() < 1e-6` の `<=`） | equivalent | `\|a\| >= 1e-4` なので unit が 1e-6 近くなら 2^-66 の倍数。1e-6 の f64 はそうでないのでちょうどにならない（PD-M4-3e） |
 | crates/ppew-wml/src/save/body.rs | `run_rpr`（太字・斜体の `orig_v && !matches!` の `\|\|`） | equivalent | 読み込みの太字・斜体は同じ `val` の判定なので、要素があれば両辺が一致する |
 | crates/ppew-wml/src/save/body.rs | `revision_runs_xml`（挿入の印の `a < m.end`） | equivalent | `<=` にしても a == m.end の空でない断片は `b <= m.end` で外れる |
+| crates/ppew-wml/src/save/body.rs | `formatted_chars`（`r.text.is_empty() && r.note_ref.is_some()`） | untested | 比べる2つの段落は空のランの並びが同じになり、`\|\|` の違いが出る段落を作れない |
+| crates/ppew-wml/src/save/defs.rs | `styles_xml`（`Some(s) if s != o`） | equivalent | 同じスタイルを書き直しても何も置き換えない |
+| crates/ppew-wml/src/save/parts.rs | `insert_el`（`rank(&k.name) > rank(name)`） | equivalent | 同じ順位は同じ名前の要素だけで、足すのは無いときだけ |
+| crates/ppew-wml/src/save/parts.rs | `footnotes`（`!rest.starts_with(pPr)`） | untested | 新しい脚注の段落に `pPr` を付ける操作が無く、条件を常に真にした違いが出ない |
+| crates/ppew-wml/src/save/comments.rs | `save_comments`（消したコメントを探す `c.source == o.source && c.id == o.id`） | equivalent | 残すコメントは両方が一致し、同じ id はまとめて消える |
+| crates/ppew-wml/src/save/comments.rs | `save_comments`（`None if !new.is_empty()`） | equivalent | 部品が無ければ元のコメントも無く、新しいコメントが無ければ手前の一致で戻る |
