@@ -186,12 +186,8 @@ pub fn clamp_section(doc: &Document, section: usize) -> usize {
 
 /// 本文の `block` があるセクション。区切りの段落（`sectPr` を持つ段落）までが1つ。
 pub fn section_at(doc: &Document, block: usize) -> usize {
-    let ends = |s: &ppew_wml::model::Section| {
-        let same = |b: &Block| matches!(b, Block::Paragraph(p) if p.source == s.source);
-        !s.source.part.is_empty() && doc.body.iter().take(block).any(same)
-    };
     let last = doc.sections.len().saturating_sub(1);
-    doc.sections.iter().take(last).filter(|s| ends(s)).count()
+    doc.block_sections().get(block).copied().unwrap_or(last)
 }
 
 pub fn apply(ed: &mut Editor, section: usize, cmd: PageCmd) -> Result<(), EditError> {

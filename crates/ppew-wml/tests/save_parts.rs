@@ -515,6 +515,7 @@ fn new_images_in_header_or_note_are_refused() {
         kind: HeaderFooterKind::Header,
         scope: HeaderFooterScope::Default,
         blocks: blocks.clone(),
+        wrapped: vec![],
         source: Source {
             part: "/word/h.xml".into(),
             index: 0,
@@ -575,6 +576,7 @@ fn new_document_refuses_what_it_cannot_write() {
         kind: HeaderFooterKind::Header,
         scope: HeaderFooterScope::Default,
         blocks: vec![],
+        wrapped: vec![],
         source: Source::default(),
     }];
     let mut s = base.clone();

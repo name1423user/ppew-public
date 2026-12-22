@@ -27,8 +27,6 @@ impl WriterApp {
         let Some(o) = self.open.as_ref() else {
             return div().id("pages");
         };
-        let (w, h) = o.view.page_size_px();
-        let (w, h) = (w * self.page_scale, h * self.page_scale);
         let mut col = div()
             .id("pages")
             .flex_1()
@@ -54,7 +52,7 @@ impl WriterApp {
                 cx.listener(|v, _, _, _| v.dragging = false),
             );
         let marks = if self.reader.on { vec![] } else { o.marks() };
-        let mut chips = self.mark_chips(w, cx);
+        let mut chips = self.mark_chips(cx);
         let scale = PX_PER_PT * self.page_scale;
         self.page_bounds
             .borrow_mut()
@@ -64,6 +62,8 @@ impl WriterApp {
             let slot = slot.clone();
             let mark = marks.get(i).cloned().unwrap_or_default();
             let bounds = self.page_bounds.clone();
+            let (w, h) = o.view.page_size_px(i);
+            let (w, h) = (w * self.page_scale, h * self.page_scale);
             let page = div()
                 .relative()
                 .w(px(w))

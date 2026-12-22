@@ -457,6 +457,7 @@ mod parts {
             kind: HeaderFooterKind::Header,
             scope: HeaderFooterScope::Default,
             blocks: vec![para("ヘッダー&本文")],
+            wrapped: vec![],
             source: Source {
                 part: part.clone(),
                 index: 0,
