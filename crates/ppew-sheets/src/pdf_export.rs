@@ -13,8 +13,7 @@ use ppew_core::pdf::{PdfError, render_pdf};
 
 use crate::grid::{Axis, CellSource, CellStyle};
 use crate::render_format::{
-    Align as RAlign, Merge, cell_extent, is_merge_hidden, overflow_cols, readable_color,
-    resolve_align,
+    Align as RAlign, Merge, cell_extent, is_merge_hidden, overflow_cols, resolve_align,
 };
 
 /// 画面の 1px = 印刷の 0.75pt（96dpi → 72dpi）。
@@ -386,7 +385,7 @@ fn rect_shape(
 
 fn text_body(text: &str, st: &CellStyle, k: f32) -> TextBody {
     let size_pt = st.size.map_or(DEFAULT_PT, |s| s * PX_PT) * k;
-    let ink = readable_color(st.color, 0xffffff).map_or(Color::BLACK, color);
+    let ink = st.color.map_or(Color::BLACK, color);
     let align = match resolve_align(st.halign, text) {
         RAlign::Left => Align::Left,
         RAlign::Center => Align::Center,
@@ -953,6 +952,20 @@ mod tests {
             shapes.iter().map(has_text).collect::<Vec<_>>(),
             [true, true, false, false, false, false, false]
         );
+    }
+
+    /// 濃い塗りの上の白い文字も、ファイルの指定どおりに書き出す。
+    #[test]
+    fn text_color_is_kept_as_specified() {
+        let ink = |c| {
+            let st = CellStyle {
+                color: c,
+                ..CellStyle::default()
+            };
+            text_body("x", &st, 1.0).paragraphs[0].runs[0].props.color
+        };
+        assert_eq!(ink(Some(0xffffff)), Color::rgb(0xff, 0xff, 0xff));
+        assert_eq!(ink(None), Color::BLACK);
     }
 
     #[test]
