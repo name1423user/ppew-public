@@ -1,8 +1,12 @@
 //! ページ割りの結果から作る描画命令の数値固定テスト（WR-M1-8a）。
 use ppew_core::display_list::DisplayItem;
-use ppew_wml::docx::load_docx;
-use ppew_wml::model::{Block, Document, Paragraph, Run};
-use ppew_wml::page_display::{layout_body, page_display, page_displays, paginate_body};
+use ppew_wml::docx::{load_docx, load_docx_bytes};
+use ppew_wml::model::{Block, CellMerge, Document, Paragraph, Run, Table, TableRow};
+use ppew_wml::page_display::{
+    CellRect, layout_body, page_cells, page_display, page_displays, paginate_body,
+};
+
+mod common;
 
 fn doc(texts: &[&str]) -> Document {
     Document {
@@ -536,4 +540,115 @@ fn plain_text_asks_for_regular_weight() {
             assert_eq!(variations, &vec![(*b"wght", 400.0)]);
         }
     }
+}
+
+fn cell(text: &str) -> Vec<Block> {
+    doc(&[text]).body
+}
+
+fn table(rows: &[usize], header: bool) -> Block {
+    Block::Table(Table {
+        rows: rows
+            .iter()
+            .enumerate()
+            .map(|(i, &n)| TableRow {
+                is_header: header && i == 0,
+                cells: (0..n).map(|_| cell("あ")).collect(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    })
+}
+
+fn cells_of(d: &Document) -> Vec<Vec<CellRect>> {
+    let body = layout_body(d);
+    paginate_body(&body)
+        .iter()
+        .map(|p| page_cells(&body, p))
+        .collect()
+}
+
+/// 中央の点を含むセル（1つだけのはず）。
+fn at(cells: &[CellRect], x: f32, y: f32) -> Vec<(usize, usize, usize)> {
+    cells
+        .iter()
+        .filter(|c| {
+            (c.rect.x..c.rect.x + c.rect.width).contains(&x)
+                && (c.rect.y..c.rect.y + c.rect.height).contains(&y)
+        })
+        .map(|c| (c.block, c.row, c.cell))
+        .collect()
+}
+
+fn centers(cells: &[CellRect]) {
+    for c in cells {
+        let r = c.rect;
+        assert_eq!(
+            at(cells, r.x + r.width / 2.0, r.y + r.height / 2.0),
+            [(c.block, c.row, c.cell)]
+        );
+    }
+}
+
+#[test]
+fn page_cells_find_each_cell_by_its_body_index() {
+    let mut d = doc(&["前"]);
+    // 理解しないブロックがあっても、番号は `Document::body` のもの。
+    d.body.insert(0, Block::Other(Default::default()));
+    d.body.push(table(&[2, 2], false));
+    let pages = cells_of(&d);
+    let cells = &pages[0];
+    let ids: Vec<_> = cells.iter().map(|c| (c.block, c.row, c.cell)).collect();
+    assert_eq!(ids, [(2, 0, 0), (2, 0, 1), (2, 1, 0), (2, 1, 1)]);
+    centers(cells);
+    assert!(at(cells, 10.0, 10.0).is_empty());
+    assert!(at(cells, 100.0, 500.0).is_empty());
+}
+
+#[test]
+fn page_cells_keep_cell_indices_with_merges() {
+    // 編集で作った結合: 隠れるセルは出ず、後ろのセルの添字は変わらない。
+    let mut d = doc(&[]);
+    d.body = vec![table(&[3, 3], false)];
+    if let Block::Table(t) = &mut d.body[0] {
+        t.layout.merges.push(CellMerge {
+            row: 0,
+            col: 0,
+            row_span: 2,
+            col_span: 2,
+        });
+    }
+    let pages = cells_of(&d);
+    let ids: Vec<_> = pages[0].iter().map(|c| (c.row, c.cell)).collect();
+    assert_eq!(ids, [(0, 0), (0, 2), (1, 2)]);
+    centers(&pages[0]);
+    // 読み込んだ .docx の結合（gridSpan）: `tc` が少ない行になる。
+    let tc = "<w:tc><w:p/></w:tc>";
+    let wide = "<w:tc><w:tcPr><w:gridSpan w:val=\"2\"/></w:tcPr><w:p/></w:tc>";
+    let xml = format!("<w:tbl><w:tr>{wide}</w:tr><w:tr>{tc}{tc}</w:tr></w:tbl>");
+    let loaded = load_docx_bytes(common::mini_docx(&xml, &[], "", "")).unwrap();
+    // `tcPr` はセルの中の `Block::Other` になる（画面はセルの文字を変えるときもこれを残す）。
+    let Some(Block::Table(t)) = loaded.body.first() else {
+        panic!("表")
+    };
+    assert!(matches!(t.rows[0].cells[0][0], Block::Other(_)));
+    let pages = cells_of(&loaded);
+    let ids: Vec<_> = pages[0].iter().map(|c| (c.row, c.cell)).collect();
+    assert_eq!(ids, [(0, 0), (1, 0), (1, 1)]);
+    centers(&pages[0]);
+}
+
+#[test]
+fn page_cells_cover_the_second_page_and_repeated_header() {
+    let mut d = doc(&[]);
+    d.body = vec![table(&[2; 80], true)];
+    let pages = cells_of(&d);
+    assert!(pages.len() >= 2);
+    let second = &pages[1];
+    // 2ページ目の先頭は繰り返しの見出し行（行 0）、その次は続きの行。
+    assert_eq!((second[0].row, second[0].cell), (0, 0));
+    assert!(second[2].row > 1);
+    assert_eq!(second[0].rect.y, pages[0][0].rect.y);
+    centers(second);
 }

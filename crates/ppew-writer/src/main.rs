@@ -70,6 +70,9 @@ use ui_layout::SideTab;
 
 const DEFAULT_SIZE: (f32, f32) = (1280., 800.);
 
+/// 表のセルを選んでいて、本文を変える操作を断ったときの一言。
+const CELL_LOCKED: &str = "表のセルを選んでいます（本文に戻るには Esc）";
+
 /// 開いている文書。ページの描画準備は1ページ目から、1フレームに1ページずつ（入力を止めない）。
 struct Open {
     save: Autosave,
@@ -90,6 +93,10 @@ struct Open {
     /// 道具バーと右の欄の状態。文書か選択が変わったときだけ作り直す。
     sel: SelState,
     sel_key: Option<(u64, Pos, Pos)>,
+    /// 紙の上で表のセルを選んでいる（表の本文の番号）。本文のキャレットもその表に置く。
+    cell: Option<usize>,
+    /// 選んでいる表のセル。
+    table_sel: table_ui::TableSel,
 }
 
 /// 文書全体から数えるもの。
@@ -134,6 +141,8 @@ impl Open {
             info: DocInfo::new(doc, ppew_wml::revisions::RevisionView::AllMarkup),
             sel: SelState::default(),
             sel_key: None,
+            cell: None,
+            table_sel: table_ui::TableSel::default(),
             input,
         }
     }
@@ -225,8 +234,7 @@ struct WriterApp {
     find: Option<find_replace::FindBar>,
     /// ヘッダー・フッター・表のセルの文字を入れる欄。
     prompt: Option<sections_ui::Prompt>,
-    /// 右パネルで選んでいる表のセル・画像のラン・セクション。
-    table_sel: table_ui::TableSel,
+    /// 右パネルで選んでいる画像のラン・セクション。
     image_run: Option<usize>,
     section: usize,
     /// 余白の吹き出し（変更履歴・コメント・脚注）を出すか、変更履歴の表示の種類、解決済みコメントを出すか。
@@ -299,7 +307,6 @@ impl WriterApp {
             author: String::new(),
             closing: false,
             discarded: false,
-            table_sel: table_ui::TableSel::default(),
             image_run: None,
             section: 0,
             need_focus: true,
@@ -738,15 +745,27 @@ impl WriterApp {
         bars
     }
 
-    /// 文書を変える操作を1つ行い、組み直しを頼む。
+    /// 文書を変える操作を1つ行い、組み直しを頼む。表のセルを選んでいる間は断る。
     fn act(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TextInput)) {
+        self.act_on(false, cx, f);
+    }
+
+    /// セルを選んでいても行う操作（表の操作・元に戻す・欄の決定）。
+    fn act_in_cell(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TextInput)) {
+        self.act_on(true, cx, f);
+    }
+
+    fn act_on(&mut self, in_cell: bool, cx: &mut Context<Self>, f: impl FnOnce(&mut TextInput)) {
         // 閲覧モードでは文書を変えない（自動保存の印も付かない）。
         if self.reader.on {
             return;
         }
         if let Some(o) = self.open.as_mut() {
             let before = (o.input.head(), o.input.rev);
-            f(&mut o.input);
+            if !o.apply(in_cell, f) {
+                cx.notify();
+                return;
+            }
             // 選択への書式の適用（rev だけ変わる）ではスクロールしない。
             self.follow |=
                 o.input.head() != before.0 || (o.input.rev != before.1 && !o.input.has_selection());
@@ -802,6 +821,14 @@ impl WriterApp {
             cx.stop_propagation();
             return;
         }
+        if plain
+            && self.focus.is_focused(window)
+            && self.line_input().is_none()
+            && self.cell_key(key, shift, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         if m.secondary(cx) {
             match key {
                 "r" if shift => self.run_command(Command::ReaderMode, window, cx),
@@ -812,8 +839,8 @@ impl WriterApp {
                 "s" if shift => self.save_as(window, cx),
                 "s" => self.save(window, cx),
                 "a" => self.act(cx, |t| t.key(Key::SelectAll, false)),
-                "z" if shift => self.act(cx, TextInput::redo),
-                "z" => self.act(cx, TextInput::undo),
+                "z" if shift => self.act_in_cell(cx, TextInput::redo),
+                "z" => self.act_in_cell(cx, TextInput::undo),
                 "b" => self.act(cx, |t| t.toggle(true)),
                 "i" => self.act(cx, |t| t.toggle(false)),
                 "u" => self.act(cx, |t| t.toggle_effect(Effect::Underline)),
@@ -914,7 +941,7 @@ impl WriterApp {
             cx.notify();
             return true;
         }
-        if plain && self.prompt_key(key, cx) {
+        if plain && self.prompt_key(key, shift, cx) {
             return true;
         }
         if plain && self.find_key(key, shift, cx) {
@@ -1022,8 +1049,8 @@ impl WriterApp {
             Command::Save => self.save(window, cx),
             Command::SaveAs => self.save_as(window, cx),
             Command::ExportPdf => self.export_pdf(window, cx),
-            Command::Undo => self.act(cx, TextInput::undo),
-            Command::Redo => self.act(cx, TextInput::redo),
+            Command::Undo => self.act_in_cell(cx, TextInput::undo),
+            Command::Redo => self.act_in_cell(cx, TextInput::redo),
             Command::Bold => self.act(cx, |t| t.toggle(true)),
             Command::Italic => self.act(cx, |t| t.toggle(false)),
             Command::Effect(i) => {
@@ -1064,6 +1091,11 @@ impl WriterApp {
             }
             Command::ReaderMode => {
                 self.reader.toggle();
+                if let Some(o) = self.open.as_mut()
+                    && o.cell.take().is_some()
+                {
+                    o.leave_table();
+                }
                 // 開いていた欄がキーを奪わないように閉じる。
                 self.find = None;
                 self.prompt = None;
@@ -1551,6 +1583,9 @@ impl EntityInputHandler for WriterApp {
             l.unmark();
             return;
         }
+        if self.open.as_ref().is_some_and(|o| o.cell.is_some()) {
+            return;
+        }
         self.act(cx, TextInput::unmark);
     }
 
@@ -1564,6 +1599,17 @@ impl EntityInputHandler for WriterApp {
         if let Some(l) = self.line_input() {
             l.replace(range, text);
             return self.line_changed(cx);
+        }
+        // セルを選んでいれば、セルの文字の欄を開いてそこへ入れる（`range` は本文の位置なので使わない）。
+        if self.open.as_ref().is_some_and(|o| o.cell.is_some()) {
+            if !text.is_empty() {
+                self.open_cell_prompt(cx);
+                if let Some(l) = self.line_input() {
+                    l.replace(None, text);
+                    self.line_changed(cx);
+                }
+            }
+            return;
         }
         // shortcut: 範囲は見ず、変換中の文字（無ければ選択・キャレット）を置き換える。
         self.act(cx, |t| t.commit(text));
@@ -1580,6 +1626,16 @@ impl EntityInputHandler for WriterApp {
         if let Some(l) = self.line_input() {
             l.set_marked(range, text);
             return self.line_changed(cx);
+        }
+        if self.open.as_ref().is_some_and(|o| o.cell.is_some()) {
+            if !text.is_empty() {
+                self.open_cell_prompt(cx);
+                if let Some(l) = self.line_input() {
+                    l.set_marked(None, text);
+                    self.line_changed(cx);
+                }
+            }
+            return;
         }
         self.act(cx, |t| t.set_marked(text));
     }

@@ -9,8 +9,8 @@
 - **Writer は M0〜M5 の大部分を実装済み。** 2026-12-22 に #268〜#307 をマージ（画面の配線・描画・往復保存・fuzz・再採点）。
 - **いまの仕事: 画面を先に作る（D-156・D-157・D-158）。** 手順は ROADMAP 1章「★ 画面を先に作る」、色・寸法・並べ方は `docs/UI-DESIGN.md`、押して試せる見本は `crates/ppew-writer/examples/mock_shell.rs`。古い画面は壊してよい（読み書き・編集の中身は残す）。
   - 済み: 共通の部品 UI-1a〜1c（`crates/ppew-ui/src/{theme,icon,shell,side,menu,dialog,notice,start}.rs`）、本物の Writer の外枠・道具バー・右の欄 UI-2a・b（`crates/ppew-writer/src/screen/`）、紙の文字の太さ UI-2f（`canvas/outline.rs`）。
-  - PR: #311・#312 はマージ済み。UI-2a・b・f は #313（ブランチ `claude/UI-2a`。`claude/UI-2f` も同じ中身）。**最初に #313 がマージされたかを見る。**
-  - **次の順: UI-2g（表のセルを押したら表の帯）→ 2c（コメント・変更履歴・脚注を余白の印に）→ 2d → 2h → 2e（リードが本物の窓を操作して確かめる）→ UI-3 Slides・UI-4 Sheets・UI-5 PDF。** 詳しくは ROADMAP の UI-2 の下。
+  - PR: #311〜#313 はマージ済み。UI-2g（表のセルを押して選ぶ・打つ）は `claude/UI-2g`。Writer の fuzz を GitHub に足す `claude/fuzz-writer` は、run 51019152713 の結果を見てから PR にする。
+  - **次の順: UI-2e の一部（本物の窓を一度操作する）→ 2i（セルの中を書式を保って編集）→ 2c（コメント・変更履歴・脚注を余白の印に）→ 2d → 2h → 2e（リードが本物の窓を操作して確かめる）→ UI-3 Slides・UI-4 Sheets・UI-5 PDF。** 詳しくは ROADMAP の UI-2 の下。
   - **操作はまだ誰も確かめていない**（Writer のクリック・IME・保存して開き直す・帯のドラッグ）。ここまでは撮影とテストだけ。Slides の画面で文字の太さがどう出るかも未確認。
   - CI の `macos` が 15分ちょうどで落ちたら、GitHub の Mac の空き待ちの打ち切りのことがある。注記（`gh api repos/<owner>/<repo>/check-runs/<job>/annotations`）が「not acquired by Runner」なら `gh run rerun <run> --failed`。
 - Writer の再採点は c75ccc4 時点: 合格15・一部13・見本待ち1・後の段階4。**#303・#306・#307 は数えていない**（AC-008〜011・017・022・026 の行を次の grader で照合）。

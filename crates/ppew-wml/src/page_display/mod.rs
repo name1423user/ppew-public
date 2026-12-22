@@ -8,6 +8,7 @@ use std::sync::Arc;
 use ppew_core::display_list::{
     Affine, DisplayItem, DisplayList, FontData, FontId, ImageId, Paint, Path, PathEl, Point, Size,
 };
+use ppew_core::layout::TextRect;
 use ppew_core::model::Color;
 
 use crate::model::{
@@ -104,6 +105,8 @@ struct Picture {
 /// 配置済みの表。行の高さは `blocks` の `Block::Table` と同じ。
 #[derive(Clone)]
 struct TableGlyphs {
+    /// `Document::body` の番号。
+    body_index: usize,
     rows: Vec<(f32, Vec<CellGlyphs>)>,
     /// 罫線の太さ（pt）と色。`None` は罫線なし。
     border: Option<(f32, Color)>,
@@ -111,6 +114,8 @@ struct TableGlyphs {
 
 #[derive(Clone)]
 struct CellGlyphs {
+    /// `TableRow::cells` の添字（結合で隠れるセルは並びに無い）。
+    index: usize,
     /// 段の左端からの位置と幅。
     x: f32,
     width: f32,
@@ -173,7 +178,12 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
     let (mut notes, mut note_glyphs, mut note_marks) = (vec![], vec![], vec![]);
     let mut endnotes = vec![];
     let mut numbers = display_numbers(doc).into_iter();
-    for (b, number) in doc.body.iter().zip(crate::numbering::labels(doc)) {
+    for (body_index, (b, number)) in doc
+        .body
+        .iter()
+        .zip(crate::numbering::labels(doc))
+        .enumerate()
+    {
         match b {
             DocBlock::Paragraph(p) => {
                 let st = doc.resolve_style(p.style_id.as_deref());
@@ -294,7 +304,8 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
                 }
             }
             DocBlock::Table(t) => {
-                let tg = layout_table(&mut fonts, doc, t, line_len, view);
+                let mut tg = layout_table(&mut fonts, doc, t, line_len, view);
+                tg.body_index = body_index;
                 blocks.push(Block::Table(
                     tg.rows
                         .iter()
@@ -570,6 +581,7 @@ fn layout_table(
                 .find(|f| (f.0, f.1) == (ri, ci))
                 .and_then(|f| parse_color(&f.2));
             cells.push(CellGlyphs {
+                index: ci,
                 x: cx,
                 width,
                 row_span,
@@ -606,17 +618,20 @@ fn layout_table(
         }),
         None => Some((0.5, Color::BLACK)),
     };
-    TableGlyphs { rows, border }
+    TableGlyphs {
+        body_index: 0,
+        rows,
+        border,
+    }
 }
 
-/// 表の行（繰り返す見出し行が先）を段の左端 `x0`・高さ `top` から描く。
-/// shortcut: 縦に結合したセルは、ページをまたいでも先頭の行の所に全体を描く。
-fn table_items(
-    t: &TableGlyphs,
+/// 表の行（繰り返す見出し行が先）を段の左端 `x0`・高さ `top` から並べたときの、描くセルと矩形。
+fn for_cells<'a>(
+    t: &'a TableGlyphs,
     rows: impl Iterator<Item = usize>,
     x0: f32,
     mut top: f32,
-    out: &mut Vec<DisplayItem>,
+    mut f: impl FnMut(usize, &'a CellGlyphs, TextRect),
 ) {
     for r in rows {
         let Some((height, cells)) = t.rows.get(r) else {
@@ -624,33 +639,105 @@ fn table_items(
         };
         for c in cells {
             let h: f32 = t.rows.iter().skip(r).take(c.row_span).map(|r| r.0).sum();
-            let path = rect(x0 + c.x, top, c.width, h);
-            if let Some(color) = c.fill {
-                out.push(DisplayItem::Fill {
-                    path: path.clone(),
-                    paint: Paint::Solid(color),
-                });
-            }
-            if let Some((width, color)) = t.border {
-                out.push(DisplayItem::Stroke {
-                    path,
-                    paint: Paint::Solid(color),
-                    width,
-                });
-            }
-            let mut y = top;
-            for gl in &c.paras {
-                let x = x0 + c.x + CELL_PAD_PT + gl.para.fmt.indent_left;
-                let mut line_top = y + gl.para.fmt.space_before;
-                for (lg, h) in gl.lines.iter().zip(&gl.para.heights) {
-                    push_line(out, lg, x, line_top);
-                    line_top += h;
-                }
-                y += para_height(gl);
-            }
+            let rect = TextRect {
+                x: x0 + c.x,
+                y: top,
+                width: c.width,
+                height: h,
+            };
+            f(r, c, rect);
         }
         top += height;
     }
+}
+
+/// shortcut: 縦に結合したセルは、ページをまたいでも先頭の行の所に全体を描く。
+fn table_items(
+    t: &TableGlyphs,
+    rows: impl Iterator<Item = usize>,
+    x0: f32,
+    top: f32,
+    out: &mut Vec<DisplayItem>,
+) {
+    for_cells(t, rows, x0, top, |_, c, at| {
+        let path = rect(at.x, at.y, at.width, at.height);
+        if let Some(color) = c.fill {
+            out.push(DisplayItem::Fill {
+                path: path.clone(),
+                paint: Paint::Solid(color),
+            });
+        }
+        if let Some((width, color)) = t.border {
+            out.push(DisplayItem::Stroke {
+                path,
+                paint: Paint::Solid(color),
+                width,
+            });
+        }
+        let mut y = at.y;
+        for gl in &c.paras {
+            let x = at.x + CELL_PAD_PT + gl.para.fmt.indent_left;
+            let mut line_top = y + gl.para.fmt.space_before;
+            for (lg, h) in gl.lines.iter().zip(&gl.para.heights) {
+                push_line(out, lg, x, line_top);
+                line_top += h;
+            }
+            y += para_height(gl);
+        }
+    });
+}
+
+/// ページに描いた表のセル1つの位置。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CellRect {
+    /// `Document::body` の番号。
+    pub block: usize,
+    pub row: usize,
+    /// `TableRow::cells` の添字。
+    pub cell: usize,
+    /// pt、原点はページの左上。
+    pub rect: TextRect,
+}
+
+/// このページの表のセル（クリックの当たりと選択の枠に使う）。位置は `page_display` が描くのと同じ。
+/// 縦書きは表を描かないので空。
+pub fn page_cells(body: &BodyLayout, laid: &LaidPage) -> Vec<CellRect> {
+    let mut out = vec![];
+    if body.vertical {
+        return out;
+    }
+    let g = &body.geo;
+    for (c, col) in laid.columns.iter().enumerate() {
+        let x0 = column_x(g, c);
+        for pl in &col.placements {
+            let Placement::Rows {
+                block,
+                rows,
+                repeated,
+                y,
+            } = pl
+            else {
+                continue;
+            };
+            let Some(Some(t)) = body.tables.get(*block) else {
+                continue;
+            };
+            let all = repeated.clone().chain(rows.clone());
+            for_cells(t, all, x0, g.margins[0] + y, |row, cell, rect| {
+                out.push(CellRect {
+                    block: t.body_index,
+                    row,
+                    cell: cell.index,
+                    rect,
+                });
+            });
+        }
+    }
+    out
+}
+
+fn column_x(g: &PageGeometry, column: usize) -> f32 {
+    g.margins[3] + column as f32 * (g.column_width() + g.column_gap)
 }
 
 /// 記号を配置し、本文の1行目が記号に重ならないように `fmt` の1行目の位置を直す。
@@ -709,7 +796,7 @@ pub fn page_display(body: &BodyLayout, laid: &LaidPage) -> DisplayList {
     let mut images = vec![];
     picture_items(body, laid, true, &mut images, &mut items);
     for (c, col) in laid.columns.iter().enumerate() {
-        let x0 = g.margins[3] + c as f32 * (g.column_width() + g.column_gap);
+        let x0 = column_x(g, c);
         if body.vertical {
             vertical_items(body, col, &mut items);
         } else {
@@ -746,7 +833,7 @@ fn picture_items(
     }
     let g = &body.geo;
     for (c, col) in laid.columns.iter().enumerate() {
-        let x0 = g.margins[3] + c as f32 * (g.column_width() + g.column_gap);
+        let x0 = column_x(g, c);
         for pl in &col.placements {
             // ブロックの先頭が置かれた所。
             let (block, top) = match pl {

@@ -10,6 +10,8 @@ use ppew_wml::model::{
 };
 use ppew_wml::new_document::A4_TWIP;
 
+use crate::text_input::TextInput;
+
 /// 用紙（縦のときの幅・高さ、twip）。
 pub const PAPERS: [(&str, (u32, u32)); 4] = [
     ("A4", A4_TWIP),
@@ -277,6 +279,10 @@ pub fn hf_text(doc: &Document, section: usize, header: bool) -> String {
         .join(" ")
 }
 
+fn one_line(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).collect()
+}
+
 impl Prompt {
     /// いまの文字を入れた欄を開く。
     pub fn open(doc: &Document, kind: PromptKind) -> Self {
@@ -309,15 +315,23 @@ impl Prompt {
         }
     }
 
+    /// 決定: 欄の文字を文書に入れる。セルの文字が変わっていなければ何もしない
+    /// （保存の印と元に戻すの段を増やさない）。
+    pub fn commit_into(&self, t: &mut TextInput, author: &str) {
+        if let PromptKind::CellText(b, r, c) = self.kind {
+            let cell = crate::table_ui::TableSel { row: r, col: c };
+            let now = crate::table_ui::cell_text(t.editor().document(), b, cell);
+            if one_line(&self.input.committed()) == one_line(&now) {
+                return;
+            }
+        }
+        t.edit_selection(|e, _, _| self.commit(e, author));
+    }
+
     /// 欄の文字で文書を直す。改行は取り除く（1段落の文字にする）。
     /// `author` はコメント・返信の作成者名。
     pub fn commit(&self, ed: &mut Editor, author: &str) -> Result<(), EditError> {
-        let text: String = self
-            .input
-            .committed()
-            .chars()
-            .filter(|c| !c.is_control())
-            .collect();
+        let text = one_line(&self.input.committed());
         let scope = HeaderFooterScope::Default;
         match self.kind {
             // 変えていなければ書き直さない（書き直すとページ番号が普通の文字になる）。
@@ -337,7 +351,10 @@ impl Prompt {
             PromptKind::Footer(s) => {
                 ed.set_header_footer_text(s, HeaderFooterKind::Footer, scope, &text)
             }
-            PromptKind::CellText(b, r, c) => ed.set_cell_text(b, r, c, &text),
+            PromptKind::CellText(b, row, col) => {
+                let cell = crate::table_ui::TableSel { row, col };
+                crate::table_ui::set_text(ed, b, cell, &text)
+            }
             PromptKind::NewComment(a, b) => {
                 let now = crate::comments_ui::now();
                 crate::comments_ui::add(ed, a, b, author, &text, &now).map(|_| ())
