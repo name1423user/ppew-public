@@ -577,16 +577,9 @@ fn new_document_refuses_what_it_cannot_write() {
         blocks: vec![],
         source: Source::default(),
     }];
-    let mut f = base.clone();
-    f.footnotes = vec![Footnote {
-        id: 1,
-        endnote: false,
-        blocks: vec![],
-        source: Source::default(),
-    }];
     let mut s = base.clone();
     s.sections = vec![Section::default(), Section::default()];
-    for d in [h, f, s] {
+    for d in [h, s] {
         assert!(matches!(save_new(&d), Err(SaveError::Unsupported(_))));
     }
 }

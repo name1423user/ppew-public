@@ -393,8 +393,17 @@ fn run_xml(
     if orig.is_some_and(|(_, raw)| !rewritable(raw)) {
         return Err(LOSES_CONTENT);
     }
-    let mut v = match r.new_field {
-        Some(f) => format!("<{pfx}fldSimple {pfx}instr=\" {} \"><{pfx}r>", f.instr()),
+    // .md のリンクの行き先は、関係の部品が要らないフィールドで残す
+    let instr = match (r.new_field, &r.md_link) {
+        (Some(f), _) => Some(f.instr().to_string()),
+        (None, Some(l)) => {
+            let url = l.url.replace('\\', "\\\\").replace('"', "\\\"");
+            Some(format!("HYPERLINK \"{url}\""))
+        }
+        (None, None) => None,
+    };
+    let mut v = match &instr {
+        Some(i) => format!("<{pfx}fldSimple {pfx}instr=\" {} \"><{pfx}r>", esc(i)),
         None => format!("<{pfx}r>"),
     }
     .into_bytes();
@@ -441,20 +450,49 @@ fn run_xml(
     }
     flush(&mut seg, &mut v);
     v.extend(format!("</{pfx}r>").into_bytes());
-    if r.new_field.is_some() {
+    if instr.is_some() {
         v.extend(format!("</{pfx}fldSimple>").into_bytes());
     }
     Ok(v)
 }
 
-/// 新しい行内画像の `w:drawing`。名前空間はこの要素の中で宣言する（どの部品に置いても自己完結）。
+/// 新しい画像の `w:drawing`。名前空間はこの要素の中で宣言する（どの部品に置いても自己完結）。
+/// 行内でない画像は、画面と同じく段の左端・段落の上端に置く。
 pub(super) fn drawing_xml(pfx: &str, img: &NewImage) -> String {
-    let (id, cx, cy) = (img.id, img.cx, img.cy);
+    let (id, cx, cy, rel) = (img.id, img.cx, img.cy, image_rel_id(img));
+    let n = id.saturating_add(1);
+    let wrap = match &img.wrap {
+        None | Some(Wrap::Inline) => None,
+        Some(Wrap::Square) => Some("<wp:wrapSquare wrapText=\"bothSides\"/>".to_string()),
+        Some(w @ (Wrap::Tight | Wrap::Through)) => {
+            let tag = if *w == Wrap::Tight {
+                "wrapTight"
+            } else {
+                "wrapThrough"
+            };
+            Some(format!(
+                "<wp:{tag} wrapText=\"bothSides\"><wp:wrapPolygon edited=\"0\"><wp:start x=\"0\" y=\"0\"/><wp:lineTo x=\"0\" y=\"21600\"/><wp:lineTo x=\"21600\" y=\"21600\"/><wp:lineTo x=\"21600\" y=\"0\"/><wp:lineTo x=\"0\" y=\"0\"/></wp:wrapPolygon></wp:{tag}>"
+            ))
+        }
+        Some(Wrap::TopAndBottom) => Some("<wp:wrapTopAndBottom/>".into()),
+        Some(Wrap::Behind | Wrap::InFront) => Some("<wp:wrapNone/>".into()),
+    };
+    let ns = "xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"";
+    let extent = format!("<wp:extent cx=\"{cx}\" cy=\"{cy}\"/>");
+    let (open, tag) = match wrap {
+        None => (format!("<wp:inline {ns}>{extent}"), "inline"),
+        Some(w) => {
+            let behind = u8::from(img.wrap == Some(Wrap::Behind));
+            (
+                format!(
+                    "<wp:anchor {ns} simplePos=\"0\" relativeHeight=\"{n}\" behindDoc=\"{behind}\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"column\"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>0</wp:posOffset></wp:positionV>{extent}{w}"
+                ),
+                "anchor",
+            )
+        }
+    };
     format!(
-        "<{pfx}drawing><wp:inline xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{}\" name=\"Picture {id}\"/><a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"{}\" name=\"Picture {id}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:embed=\"{}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></{pfx}drawing>",
-        id + 1,
-        id + 1,
-        image_rel_id(img)
+        "<{pfx}drawing>{open}<wp:docPr id=\"{n}\" name=\"Picture {id}\"/><a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"{n}\" name=\"Picture {id}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:embed=\"{rel}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:{tag}></{pfx}drawing>"
     )
 }
 

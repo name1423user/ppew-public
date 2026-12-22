@@ -67,26 +67,14 @@ pub fn save_edited(pkg: &Package, ed: &crate::edit::Editor) -> Result<Vec<u8>, S
         changes.insert(main.clone(), x);
     }
     if doc.styles != ed.original_styles() {
-        let part = ed
-            .original_styles()
-            .first()
-            .map(|s| s.source.part.clone())
-            .ok_or(SaveError::Unsupported(
-                "スタイルの部品が無い文書へのスタイルの追加にはまだ対応していません",
-            ))?;
-        if let Some(x) = defs::styles_xml(&read(&part)?, ed.original_styles(), &doc.styles)? {
-            changes.insert(part, x);
-        }
+        cx.defs_part("styles", |x| {
+            defs::styles_xml(x, ed.original_styles(), &doc.styles)
+        })?;
     }
     if &doc.numbering != ed.original_numbering() {
-        let part = doc.numbering.part.clone().ok_or(SaveError::Unsupported(
-            "番号の部品が無い文書への番号の追加にはまだ対応していません",
-        ))?;
-        if let Some(x) =
-            defs::numbering_xml(&read(&part)?, ed.original_numbering(), &doc.numbering)?
-        {
-            changes.insert(part, x);
-        }
+        cx.defs_part("numbering", |x| {
+            defs::numbering_xml(x, ed.original_numbering(), &doc.numbering)
+        })?;
     }
     if cx.finish(&mut changes)? {
         save_with_parts_to_vec(pkg, &changes, &[])

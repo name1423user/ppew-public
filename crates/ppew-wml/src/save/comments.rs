@@ -26,7 +26,7 @@ fn no(msg: &'static str) -> SaveError {
 }
 
 /// 本文の rels から、型が `suffix` で終わる部品の名前を引く。
-fn find_rel(pkg: &Package, main: &str, suffix: &str) -> Option<String> {
+pub(super) fn find_rel(pkg: &Package, main: &str, suffix: &str) -> Option<String> {
     let xml = pkg.read_xml_part(&rels_name(main)).ok()?;
     let root = parse_raw(&xml).ok()?;
     let dir = main.rsplit_once('/').map_or("", |(d, _)| d);

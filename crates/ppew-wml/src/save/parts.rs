@@ -139,11 +139,6 @@ impl<'a> Ctx<'a> {
                 continue;
             }
             seen.push(img.id);
-            if !matches!(img.wrap, None | Some(Wrap::Inline)) {
-                return Err(SaveError::Unsupported(
-                    "行内でない画像の折り返しは、まだ保存できません",
-                ));
-            }
             let ct = content_type_of(&img.ext)
                 .ok_or(SaveError::Unsupported("この形式の画像は保存できません"))?;
             let name = format!(
@@ -158,6 +153,34 @@ impl<'a> Ctx<'a> {
             self.add_rel(&main, &image_rel_id(img), "image", &target);
             self.defaults
                 .push((img.ext.to_ascii_lowercase(), ct.into()));
+        }
+        Ok(())
+    }
+
+    /// 本文から引く定義の部品（`ty` は `styles`・`numbering`。根の要素も同じ名前）を `write` で書き直す。
+    /// 部品の無い文書には新しく作る。
+    pub fn defs_part(
+        &mut self,
+        ty: &str,
+        write: impl Fn(&[u8]) -> Result<Option<Vec<u8>>, SaveError>,
+    ) -> Result<(), SaveError> {
+        let main = self.main;
+        if let Some(pkg) = self.pkg
+            && let Some(part) = super::comments::find_rel(pkg, main, &format!("/{ty}"))
+        {
+            let xml = pkg.read_xml_part(&part).map_err(|_| SaveError::Broken)?;
+            if let Some(x) = write(&xml)? {
+                self.parts_replace(&part, x);
+            }
+            return Ok(());
+        }
+        let empty = format!("{DECL}<w:{ty} xmlns:w=\"{W}\"></w:{ty}>");
+        if let Some(x) = write(empty.as_bytes())? {
+            let part = format!("{}/{ty}.xml", self.dir());
+            let target = self.target(&part)?;
+            self.add_part(&part, x)?;
+            self.add_rel(main, &format!("rIdPpew{ty}"), ty, &target);
+            self.add_override(&part, &format!("{CT_WML}.{ty}+xml"));
         }
         Ok(())
     }
