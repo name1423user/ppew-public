@@ -418,3 +418,18 @@ mod rtf_words {
         assert_eq!(cells(br"\trowd a\par\row}"), [["a"]]);
     }
 }
+
+#[test]
+fn markdown_image_without_alt_keeps_a_place_and_saves_back_empty() {
+    let src = "![](http://example.com/i.png)\n";
+    let d = ppew_wml::formats::load_markdown_bytes(src.as_bytes())
+        .unwrap()
+        .doc;
+    let Block::Paragraph(p) = &d.body[0] else {
+        panic!("paragraph")
+    };
+    assert_eq!(p.runs[0].text, "\u{3000}");
+    assert!(p.runs[0].md_link.as_ref().is_some_and(|l| l.image));
+    let saved = ppew_wml::save_text::save_md(&d, false).unwrap();
+    assert_eq!(String::from_utf8(saved).unwrap(), src);
+}

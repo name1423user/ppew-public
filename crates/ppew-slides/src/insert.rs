@@ -19,8 +19,7 @@ use crate::canvas::paint::image_format;
 
 /// 画像ファイルの大きさの上限（バイト）。
 pub const MAX_IMAGE_BYTES: u64 = 50 << 20;
-/// 画像の画素数の上限（描くときに展開するため）。
-pub const MAX_IMAGE_PIXELS: u64 = 100_000_000;
+pub use ppew_core::image::{MAX_IMAGE_PIXELS, image_pixels};
 /// 表で選べる行・列の数の上限（道具バーの表の選び方の大きさ）。
 pub const TABLE_MAX: usize = 6;
 
@@ -170,50 +169,6 @@ pub fn image_ext(data: &[u8]) -> Option<&'static str> {
         ImageFormat::Jpeg => Some("jpeg"),
         ImageFormat::Gif => Some("gif"),
         _ => None,
-    }
-}
-
-fn be16(d: &[u8], i: usize) -> Option<u32> {
-    Some(u32::from(u16::from_be_bytes([*d.get(i)?, *d.get(i + 1)?])))
-}
-
-/// 画素の大きさ（幅, 高さ）をヘッダから読む。
-pub fn image_pixels(d: &[u8]) -> Option<(u32, u32)> {
-    let size = match image_ext(d)? {
-        "png" => {
-            if d.get(12..16)? != b"IHDR" {
-                return None;
-            }
-            let w = u32::from_be_bytes(d.get(16..20)?.try_into().ok()?);
-            let h = u32::from_be_bytes(d.get(20..24)?.try_into().ok()?);
-            (w, h)
-        }
-        "gif" => {
-            let w = u16::from_le_bytes(d.get(6..8)?.try_into().ok()?);
-            let h = u16::from_le_bytes(d.get(8..10)?.try_into().ok()?);
-            (u32::from(w), u32::from(h))
-        }
-        _ => jpeg_pixels(d)?,
-    };
-    (size.0 > 0 && size.1 > 0).then_some(size)
-}
-
-/// JPEG の SOF の印から大きさを読む。
-fn jpeg_pixels(d: &[u8]) -> Option<(u32, u32)> {
-    let mut i = 2;
-    loop {
-        if *d.get(i)? != 0xFF {
-            return None;
-        }
-        let m = *d.get(i + 1)?;
-        match m {
-            0xFF => i += 1, // 詰め物
-            0x01 | 0xD0..=0xD7 => i += 2,
-            0xC0..=0xCF if !matches!(m, 0xC4 | 0xC8 | 0xCC) => {
-                return Some((be16(d, i + 7)?, be16(d, i + 5)?));
-            }
-            _ => i += 2 + usize::try_from(be16(d, i + 2)?).ok()?,
-        }
     }
 }
 

@@ -7,6 +7,7 @@
 //! shortcut: ヘッダー・フッター・コメント・段組みは出さない。用紙の設定は最初のセクションだけ（RTF）。
 //! 変更履歴は「変更後」の姿。入れ子の表は、RTF では外のセルの段落にまとめる。画像は段落の末尾に置く。
 
+use std::collections::HashMap;
 use std::fmt::Write;
 
 use crate::model::*;
@@ -17,6 +18,20 @@ const DEFAULT_HALF_PT: u32 = 21;
 const DEFAULT_FONT: &str = "Yu Mincho";
 /// 表の幅の指定が無いときに分ける幅（twip）。
 const TABLE_TWIP: u32 = 9000;
+/// 書き出しの大きさの上限（同じ画像を何度も埋めると、元のファイルよりずっと大きくなる）。
+const MAX_OUTPUT: usize = 512 << 20;
+
+/// 書き出しが上限を超える。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooLarge;
+
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("書き出すと大きくなりすぎます（画像が多すぎます）")
+    }
+}
+
+impl std::error::Error for TooLarge {}
 
 /// 段落を出すときに効いている書式。
 struct Look {
@@ -106,50 +121,75 @@ fn pictures<'a>(doc: &'a Document, p: &'a Paragraph) -> Vec<Picture<'a>> {
         .collect()
 }
 
-/// 本文に出てくる順の脚注番号（脚注と文末脚注は別々に数える）。
-#[derive(Default)]
-struct Notes {
+/// 本文に出てくる順の脚注番号（脚注と文末脚注は別々に数える）。同じ id は同じ番号。
+struct Notes<'a> {
+    numbers: HashMap<(i32, bool), usize>,
     seen: Vec<(NoteRef, usize)>,
+    count: [usize; 2],
+    blocks: HashMap<(i32, bool), &'a [Block]>,
 }
 
-impl Notes {
-    fn number(&mut self, r: NoteRef) -> usize {
-        let n = self
-            .seen
-            .iter()
-            .filter(|(s, _)| s.endnote == r.endnote)
-            .count()
-            + 1;
-        self.seen.push((r, n));
-        n
-    }
-}
-
-fn note_blocks(doc: &Document, r: NoteRef) -> &[Block] {
-    doc.footnotes
-        .iter()
-        .find(|f| f.id == r.id && f.endnote == r.endnote)
-        .map_or(&[], |f| &f.blocks)
-}
-
-/// 結合の先頭なら（行数, 列数）。結合で隠れるセルは `None`。
-fn span(t: &Table, row: usize, col: usize) -> Option<(usize, usize)> {
-    for m in &t.layout.merges {
-        let inside = (m.row..m.row.saturating_add(m.row_span)).contains(&row)
-            && (m.col..m.col.saturating_add(m.col_span)).contains(&col);
-        if inside {
-            return (m.row == row && m.col == col).then_some((m.row_span, m.col_span));
+impl<'a> Notes<'a> {
+    fn new(doc: &'a Document) -> Self {
+        let mut blocks = HashMap::new();
+        for f in &doc.footnotes {
+            blocks.entry((f.id, f.endnote)).or_insert(&f.blocks[..]);
+        }
+        Notes {
+            numbers: HashMap::new(),
+            seen: vec![],
+            count: [0; 2],
+            blocks,
         }
     }
-    Some((1, 1))
+
+    /// 番号と、この参照が最初かどうか。
+    fn number(&mut self, r: NoteRef) -> (usize, bool) {
+        if let Some(&n) = self.numbers.get(&(r.id, r.endnote)) {
+            return (n, false);
+        }
+        let count = &mut self.count[usize::from(r.endnote)];
+        *count += 1;
+        let n = *count;
+        self.numbers.insert((r.id, r.endnote), n);
+        self.seen.push((r, n));
+        (n, true)
+    }
+
+    fn blocks(&self, r: NoteRef) -> &'a [Block] {
+        self.blocks.get(&(r.id, r.endnote)).copied().unwrap_or(&[])
+    }
 }
 
-fn fill(t: &Table, row: usize, col: usize) -> Option<[u8; 3]> {
-    t.layout
-        .fills
-        .iter()
-        .find(|f| f.0 == row && f.1 == col)
-        .and_then(|f| rgb(&f.2))
+/// 表の結合と塗りを、表ごとに1回だけ引ける形にする。
+struct Cells<'a> {
+    merges: HashMap<(usize, usize), CellMerge>,
+    fills: HashMap<(usize, usize), &'a str>,
+}
+
+impl<'a> Cells<'a> {
+    fn new(t: &'a Table) -> Self {
+        let mut fills = HashMap::new();
+        for f in &t.layout.fills {
+            fills.entry((f.0, f.1)).or_insert(f.2.as_str());
+        }
+        Cells {
+            merges: t.merge_map(),
+            fills,
+        }
+    }
+
+    /// 結合の先頭なら（行数, 列数）。結合で隠れるセルは `None`。
+    fn span(&self, row: usize, col: usize) -> Option<(usize, usize)> {
+        match self.merges.get(&(row, col)) {
+            Some(m) => (m.row == row && m.col == col).then_some((m.row_span, m.col_span)),
+            None => Some((1, 1)),
+        }
+    }
+
+    fn fill(&self, row: usize, col: usize) -> Option<[u8; 3]> {
+        self.fills.get(&(row, col)).and_then(|c| rgb(c))
+    }
 }
 
 fn cell_label(labels: &CellLabels, row: usize, col: usize, i: usize) -> Option<&str> {
@@ -196,8 +236,10 @@ fn base64(b: &[u8]) -> String {
 
 struct Html<'a> {
     doc: &'a Document,
-    notes: Notes,
+    notes: Notes<'a>,
     out: String,
+    limit: usize,
+    too_large: bool,
 }
 
 impl Html<'_> {
@@ -250,10 +292,15 @@ impl Html<'_> {
         }
         if let Some(n) = r.note_ref {
             let (k, mark) = if n.endnote { ("e", "*") } else { ("f", "") };
-            let i = self.notes.number(n);
+            let (i, first) = self.notes.number(n);
+            let id = if first {
+                format!(" id=\"{k}ref{i}\"")
+            } else {
+                String::new()
+            };
             let _ = write!(
                 self.out,
-                "<sup><a id=\"{k}ref{i}\" href=\"#{k}note{i}\">{mark}{i}</a></sup>"
+                "<sup><a{id} href=\"#{k}note{i}\">{mark}{i}</a></sup>"
             );
         }
     }
@@ -319,6 +366,11 @@ impl Html<'_> {
             self.run(r, &look);
         }
         for pic in pictures(self.doc, p) {
+            // base64 にした長さで、足す前に確かめる。
+            if self.out.len().saturating_add(pic.bytes.len() / 3 * 4) > self.limit {
+                self.too_large = true;
+                break;
+            }
             let size = pic.size.map_or_else(String::new, |(w, h)| {
                 format!(" width=\"{}\" height=\"{}\"", w / 9525, h / 9525)
             });
@@ -336,6 +388,7 @@ impl Html<'_> {
     }
 
     fn table(&mut self, t: &Table, labels: &CellLabels) {
+        let cells = Cells::new(t);
         self.out.push_str("<table>\n");
         for (r, row) in t.rows.iter().enumerate() {
             self.out.push_str("<tr>");
@@ -344,7 +397,7 @@ impl Html<'_> {
                     self.out.push_str("<td style=\"border:none\"></td>");
                     continue;
                 }
-                let Some((rs, cs)) = span(t, r, c) else {
+                let Some((rs, cs)) = cells.span(r, c) else {
                     continue;
                 };
                 self.out.push_str("<td");
@@ -355,7 +408,7 @@ impl Html<'_> {
                     let _ = write!(self.out, " colspan=\"{cs}\"");
                 }
                 let mut css = String::new();
-                if let Some([a, b, c]) = fill(t, r, c) {
+                if let Some([a, b, c]) = cells.fill(r, c) {
                     let _ = write!(css, "background:#{a:02x}{b:02x}{c:02x};");
                 }
                 if let Some(Some(w)) = t.layout.col_widths.get(c)
@@ -395,7 +448,7 @@ impl Html<'_> {
                     self.out,
                     "<div id=\"{k}note{i}\"><a href=\"#{k}ref{i}\">{mark}{i}</a>"
                 );
-                for b in note_blocks(self.doc, r) {
+                for b in self.notes.blocks(r) {
                     if let Block::Paragraph(p) = b {
                         self.paragraph(p, None);
                     }
@@ -407,11 +460,17 @@ impl Html<'_> {
 }
 
 /// .html のバイト列（UTF-8）。`title` はタブに出る名前。
-pub fn save_html(doc: &Document, title: &str) -> Vec<u8> {
+pub fn save_html(doc: &Document, title: &str) -> Result<Vec<u8>, TooLarge> {
+    html(doc, title, MAX_OUTPUT)
+}
+
+fn html(doc: &Document, title: &str, limit: usize) -> Result<Vec<u8>, TooLarge> {
     let size = f64::from(doc.default_size.unwrap_or(DEFAULT_HALF_PT)) / 2.0;
     let mut h = Html {
         doc,
-        notes: Notes::default(),
+        notes: Notes::new(doc),
+        limit,
+        too_large: false,
         out: format!(
             "<!DOCTYPE html>\n<html lang=\"ja\">\n<head>\n<meta charset=\"utf-8\">\n\
              <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\">\n\
@@ -429,7 +488,10 @@ pub fn save_html(doc: &Document, title: &str) -> Vec<u8> {
     }
     h.notes();
     h.out.push_str("</body>\n</html>\n");
-    h.out.into_bytes()
+    if h.too_large || h.out.len() > limit {
+        return Err(TooLarge);
+    }
+    Ok(h.out.into_bytes())
 }
 
 // ---- RTF ----
@@ -458,26 +520,33 @@ fn rtf_text(s: &str, out: &mut String) {
 
 struct Rtf<'a> {
     doc: &'a Document,
-    notes: Notes,
-    fonts: Vec<String>,
-    colors: Vec<[u8; 3]>,
+    notes: Notes<'a>,
+    fonts: Index<String>,
+    colors: Index<[u8; 3]>,
     out: String,
+    limit: usize,
+    too_large: bool,
 }
 
-/// 表の中での色・フォントの番号（無ければ足す）。
-fn index_of<T: PartialEq>(list: &mut Vec<T>, v: T) -> usize {
-    list.iter().position(|x| *x == v).unwrap_or_else(|| {
-        list.push(v);
-        list.len() - 1
-    })
+/// 色・フォントの表。番号を返し、無ければ足す。
+#[derive(Default)]
+struct Index<T> {
+    list: Vec<T>,
+    at: HashMap<T, usize>,
+}
+
+impl<T: Clone + Eq + std::hash::Hash> Index<T> {
+    fn of(&mut self, v: T) -> usize {
+        *self.at.entry(v).or_insert_with_key(|v| {
+            self.list.push(v.clone());
+            self.list.len() - 1
+        })
+    }
 }
 
 impl Rtf<'_> {
     fn run(&mut self, r: &Run, look: &Look) {
-        let font = r
-            .font
-            .as_ref()
-            .map_or(0, |f| index_of(&mut self.fonts, f.clone()));
+        let font = r.font.as_ref().map_or(0, |f| self.fonts.of(f.clone()));
         let _ = write!(
             self.out,
             "{{\\plain\\f{font}\\fs{}",
@@ -497,20 +566,27 @@ impl Rtf<'_> {
         }
         if let Some(c) = r.color.as_deref().and_then(rgb) {
             // 色の表の 0 番は「自動」。
-            let _ = write!(self.out, "\\cf{}", index_of(&mut self.colors, c) + 1);
+            let _ = write!(self.out, "\\cf{}", self.colors.of(c) + 1);
         }
         self.out.push(' ');
         rtf_text(&r.text, &mut self.out);
         self.out.push('}');
         if let Some(n) = r.note_ref {
-            let i = self.notes.number(n);
+            let (i, first) = self.notes.number(n);
+            // 本文は最初の参照にだけ付ける。
+            if !first {
+                let _ = write!(self.out, "{{\\super {i}}}");
+                return;
+            }
             let kind = if n.endnote { "\\ftnalt" } else { "" };
             let _ = write!(
                 self.out,
                 "{{\\super {i}}}{{\\footnote{kind}\\pard\\plain\\fs{} {{\\super {i}}} ",
                 look.size
             );
-            let text: Vec<String> = note_blocks(self.doc, n)
+            let text: Vec<String> = self
+                .notes
+                .blocks(n)
                 .iter()
                 .filter_map(|b| match b {
                     Block::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.as_str()).collect()),
@@ -573,6 +649,16 @@ impl Rtf<'_> {
                 "image/jpeg" => "\\jpegblip",
                 _ => continue, // RTF に入れられる形式だけ
             };
+            // 16進にした長さで、足す前に確かめる。
+            if self
+                .out
+                .len()
+                .saturating_add(pic.bytes.len().saturating_mul(2))
+                > self.limit
+            {
+                self.too_large = true;
+                break;
+            }
             let _ = write!(self.out, "{{\\pict{blip}");
             if let Some((w, h)) = pic.size {
                 let _ = write!(self.out, "\\picwgoal{}\\pichgoal{}", w / 635, h / 635);
@@ -603,22 +689,19 @@ impl Rtf<'_> {
     fn table(&mut self, t: &Table, labels: &CellLabels) {
         let cols = t.cols().max(1);
         let even = TABLE_TWIP / cols as u32;
+        let cells = Cells::new(t);
         for (r, row) in t.rows.iter().enumerate() {
             self.out.push_str("\\trowd");
             let mut right = 0u32;
             for c in 0..row.cells.len() {
-                for m in &t.layout.merges {
-                    let cols_in = (m.col..m.col.saturating_add(m.col_span)).contains(&c);
-                    let rows_in = (m.row..m.row.saturating_add(m.row_span)).contains(&r);
-                    if cols_in && rows_in {
-                        if m.col_span > 1 {
-                            self.out
-                                .push_str(if c == m.col { "\\clmgf" } else { "\\clmrg" });
-                        }
-                        if m.row_span > 1 {
-                            self.out
-                                .push_str(if r == m.row { "\\clvmgf" } else { "\\clvmrg" });
-                        }
+                if let Some(m) = cells.merges.get(&(r, c)) {
+                    if m.col_span > 1 {
+                        self.out
+                            .push_str(if c == m.col { "\\clmgf" } else { "\\clmrg" });
+                    }
+                    if m.row_span > 1 {
+                        self.out
+                            .push_str(if r == m.row { "\\clvmgf" } else { "\\clvmrg" });
                     }
                 }
                 if t.layout.border.as_ref().is_none_or(|b| b.width != 0) && c >= row.grid_before {
@@ -626,8 +709,8 @@ impl Rtf<'_> {
                         "\\clbrdrt\\brdrs\\clbrdrl\\brdrs\\clbrdrb\\brdrs\\clbrdrr\\brdrs",
                     );
                 }
-                if let Some(color) = fill(t, r, c) {
-                    let i = index_of(&mut self.colors, color) + 1;
+                if let Some(color) = cells.fill(r, c) {
+                    let i = self.colors.of(color) + 1;
                     let _ = write!(self.out, "\\clcbpat{i}");
                 }
                 let w = t.layout.col_widths.get(c).copied().flatten();
@@ -655,14 +738,21 @@ impl Rtf<'_> {
 }
 
 /// .rtf のバイト列（ASCII。ほかの文字は `\u`）。
-pub fn save_rtf(doc: &Document) -> Vec<u8> {
+pub fn save_rtf(doc: &Document) -> Result<Vec<u8>, TooLarge> {
+    rtf(doc, MAX_OUTPUT)
+}
+
+fn rtf(doc: &Document, limit: usize) -> Result<Vec<u8>, TooLarge> {
     let mut r = Rtf {
         doc,
-        notes: Notes::default(),
-        fonts: vec![DEFAULT_FONT.into()],
-        colors: vec![],
+        notes: Notes::new(doc),
+        fonts: Index::default(),
+        colors: Index::default(),
         out: String::new(),
+        limit,
+        too_large: false,
     };
+    r.fonts.of(DEFAULT_FONT.into());
     for (b, (label, cells)) in doc.body.iter().zip(all_labels(doc)) {
         match b {
             Block::Paragraph(p) => {
@@ -674,13 +764,13 @@ pub fn save_rtf(doc: &Document) -> Vec<u8> {
         }
     }
     let mut head = String::from("{\\rtf1\\ansi\\ansicpg1252\\uc1\\deff0\n{\\fonttbl");
-    for (i, f) in r.fonts.iter().enumerate() {
+    for (i, f) in r.fonts.list.iter().enumerate() {
         let _ = write!(head, "{{\\f{i} ");
         rtf_text(&f.replace(';', ""), &mut head);
         head.push_str(";}");
     }
     head.push_str("}\n{\\colortbl;");
-    for [a, b, c] in &r.colors {
+    for [a, b, c] in &r.colors.list {
         let _ = write!(head, "\\red{a}\\green{b}\\blue{c};");
     }
     head.push_str("}\n");
@@ -701,7 +791,10 @@ pub fn save_rtf(doc: &Document) -> Vec<u8> {
     }
     head.push_str(&r.out);
     head.push('}');
-    head.into_bytes()
+    if r.too_large || head.len() > limit {
+        return Err(TooLarge);
+    }
+    Ok(head.into_bytes())
 }
 
 #[cfg(test)]
@@ -753,7 +846,7 @@ mod tests {
     #[test]
     fn rtf_reads_back_with_the_same_text() {
         let doc = sample();
-        let bytes = save_rtf(&doc);
+        let bytes = save_rtf(&doc).expect("rtf");
         assert!(bytes.is_ascii());
         let back = load_rtf_bytes(&bytes).expect("rtf");
         assert!(!back.replaced);
@@ -776,12 +869,67 @@ mod tests {
             p.runs[0].font = Some("a';x:url(http://y)".into());
             p.runs[0].color = Some("red;}".into());
         }
-        let s = String::from_utf8(save_html(&doc, "<t>")).expect("utf8");
+        let s = String::from_utf8(save_html(&doc, "<t>").expect("html")).expect("utf8");
         assert!(s.contains("&lt;a href=&quot;http://x&quot;&gt;&amp;{\\}\t日本𠮷"));
         assert!(s.contains("<title>&lt;t&gt;</title>"));
         assert!(s.contains("<b><span style=\"color:#ff0000;\">甲</span></b>"));
         assert!(!s.contains("example.com") && !s.contains("url(") && !s.contains("red;"));
         assert!(!s.contains("<a href=\"http") && !s.contains("src=\"http"));
+    }
+
+    #[test]
+    fn a_repeated_note_is_written_once() {
+        let run = Run {
+            note_ref: Some(NoteRef {
+                id: 1,
+                endnote: false,
+            }),
+            ..Default::default()
+        };
+        let doc = Document {
+            body: vec![Block::Paragraph(Paragraph {
+                runs: vec![run.clone(), run],
+                ..Default::default()
+            })],
+            footnotes: vec![Footnote {
+                id: 1,
+                endnote: false,
+                blocks: vec![para("note-body")],
+                source: Default::default(),
+            }],
+            ..Default::default()
+        };
+        let h = String::from_utf8(save_html(&doc, "").expect("html")).expect("utf8");
+        assert_eq!(h.matches("note-body").count(), 1);
+        assert_eq!(h.matches("id=\"fref1\"").count(), 1);
+        assert_eq!(h.matches("href=\"#fnote1\"").count(), 2);
+        let r = String::from_utf8(save_rtf(&doc).expect("rtf")).expect("ascii");
+        assert_eq!(r.matches("note-body").count(), 1);
+    }
+
+    #[test]
+    fn output_over_the_limit_is_an_error() {
+        let pic = Run {
+            new_image: Some(NewImage {
+                id: 1,
+                ext: "png".into(),
+                bytes: [&b"\x89PNG"[..], &[0; 3000]].concat(),
+                cx: 1,
+                cy: 1,
+                wrap: None,
+            }),
+            ..Default::default()
+        };
+        let doc = Document {
+            body: vec![Block::Paragraph(Paragraph {
+                runs: vec![pic.clone(), pic],
+                ..Default::default()
+            })],
+            ..Default::default()
+        };
+        assert!(html(&doc, "", 20_000).is_ok() && rtf(&doc, 20_000).is_ok());
+        assert_eq!(html(&doc, "", 6000), Err(TooLarge));
+        assert_eq!(rtf(&doc, 8000), Err(TooLarge));
     }
 
     #[test]

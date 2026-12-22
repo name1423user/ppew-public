@@ -22,8 +22,9 @@ use crate::model::{
 };
 use crate::notes::display_numbers;
 use crate::pagination::{
-    Block, Fonts, GlyphLayout, LaidPage, LineGlyphs, Note, Page, ParaFormat, Placement,
-    SectionFlow, face_data, figure_block, layout_glyphs, paginate_sections, parse_color,
+    Block, Float, Fonts, GlyphLayout, LaidPage, LineGlyphs, Note, Page, ParaFormat, Placement,
+    SectionFlow, face_data, figure_block, layout_glyphs, layout_glyphs_around, paginate_sections,
+    parse_color,
 };
 use crate::revisions::{RevisionView, SegKind, view_chars, view_runs};
 
@@ -85,8 +86,8 @@ pub struct BodyLayout {
     pictures: Vec<Picture>,
     /// 本文の脚注・文末脚注の番号: （ブロック, 行, 行の原点からの x, 番号）。本文の文字には含めない。
     note_marks: Vec<(usize, usize, f32, GlyphLayout)>,
-    /// `glyphs` と同じ並び。下線か取り消し線のある段落だけ、本文のバイトごとの（下線, 取り消し線）。
-    pub decorations: Vec<Option<Vec<(bool, bool)>>>,
+    /// `glyphs` と同じ並び。下線・取り消し線・画像の代わりの文字のある段落だけ、本文のバイトごとの指定。
+    pub decorations: Vec<Option<Vec<Decoration>>>,
     pub notes: Vec<Note>,
     /// `notes` と同じ並びの脚注の本文。
     pub note_glyphs: Vec<GlyphLayout>,
@@ -166,7 +167,7 @@ struct CellPara {
     gl: GlyphLayout,
     /// `BodyLayout::marks`・`decorations` と同じ。
     marks: Option<Vec<SegKind>>,
-    decorations: Option<Vec<(bool, bool)>>,
+    decorations: Option<Vec<Decoration>>,
     /// `BodyLayout::labels` と同じ。
     label: Option<(f32, GlyphLayout)>,
     figures: Vec<CellFigure>,
@@ -180,7 +181,7 @@ impl CellPara {
     }
 }
 
-/// セルの中の図（pt）。
+/// セル・ヘッダーフッターの中の図（pt）。
 #[derive(Clone)]
 struct CellFigure {
     /// セルの内側の左端からの位置。
@@ -203,7 +204,11 @@ pub struct HfLayout {
 /// ヘッダーフッターの段落。フィールドがあればページごとに配置し直す。
 pub struct HfPara {
     pub glyphs: GlyphLayout,
+    /// 箇条書き・番号の記号と段の左端からの x。
+    label: Option<(f32, GlyphLayout)>,
     live: Option<LiveRuns>,
+    figures: Vec<CellFigure>,
+    figures_height: f32,
 }
 
 struct LiveRuns {
@@ -229,6 +234,9 @@ const LABEL_GAP_PT: f32 = 4.0;
 /// セルの左右の余白（Word の既定 108 twip）。
 const CELL_PAD_PT: f32 = 5.4;
 const EMU_PER_PT: f32 = 12700.0;
+/// Word の「ハイパーリンク」の色。
+const LINK_COLOR: &str = "0563C1";
+const IMAGE_ALT_COLOR: &str = "767676";
 
 /// 本文を配置する。shortcut: 最初のセクションの用紙設定を全体に使う（段落とセクションの対応づけがモデルに無い）。
 pub fn layout_body(doc: &Document) -> BodyLayout {
@@ -319,6 +327,9 @@ fn layout_pass(
     let (mut notes, mut note_glyphs, mut note_marks) = (vec![], vec![], vec![]);
     let mut endnotes = vec![];
     let mut numbers = display_numbers(doc).into_iter();
+    // 回り込む図。上下は次に置く段落の始まりから、と（その節）。
+    // shortcut: 図は同時に1つ。改ページで図と別のページになった続きの段落も狭くなる。縦書き・表・脚注は避けない。
+    let mut float: Option<(Float, usize)> = None;
     for (body_index, (b, (number, cell_numbers))) in doc
         .body
         .iter()
@@ -357,7 +368,32 @@ fn layout_pass(
                 }
                 let runs = faced(doc, st.as_ref(), runs);
                 let label = para_label(&mut fonts, p, st.as_ref(), &runs, size, number, &mut fmt);
-                let mut l = layout_glyphs(&mut fonts, &runs, size, line_len, &fmt);
+                if fmt.page_break_before {
+                    float = None;
+                }
+                float = float.filter(|f| f.1 == section);
+                for fig in figures(doc, p) {
+                    if vertical || !matches!(fig.wrap, Wrap::Square | Wrap::Tight | Wrap::Through) {
+                        continue;
+                    }
+                    let (x, y) = figure_at(&fig, false, &fmt, line_len);
+                    let (s, top) = (fig.pt(), y + fmt.space_before);
+                    let f = Float {
+                        top,
+                        bottom: top + s.height,
+                        left: x,
+                        right: x + s.width,
+                    };
+                    float = Some((f, section));
+                }
+                let around = float.map(|(f, _)| Float {
+                    top: f.top - fmt.space_before,
+                    bottom: f.bottom - fmt.space_before,
+                    ..f
+                });
+                let mut l =
+                    layout_glyphs_around(&mut fonts, &runs, size, line_len, &fmt, around.as_ref());
+                let mut used = para_height(&l);
                 let mut offset = 0;
                 for r in &p.runs {
                     offset += r.text.chars().count();
@@ -418,18 +454,25 @@ fn layout_pass(
                             x,
                             y,
                             size,
-                            // 回り込みは未対応なので、文字が読めるよう後ろに描く。
+                            // 前面のほかは、文字が読めるよう後ろに描く。
                             behind: !matches!(fig.wrap, Wrap::InFront) && flow.is_none(),
                         });
                     }
                     if let Some(fb) = flow {
+                        used += size.height;
                         blocks.push(fb);
                         glyphs.push(None);
                         marks.push(None);
                     }
                 }
+                float = float.and_then(|(mut f, s)| {
+                    f.top -= used;
+                    f.bottom -= used;
+                    (f.bottom > 0.0).then_some((f, s))
+                });
             }
             DocBlock::Table(t) => {
+                float = None;
                 let mut tg = layout_table(&mut fonts, doc, t, &cell_numbers, line_len, view);
                 tg.body_index = body_index;
                 blocks.push(Block::Table(
@@ -521,10 +564,14 @@ fn layout_sections(
                 kind: kind.clone(),
                 scope: scope.clone(),
                 paras: hf_paragraphs(&doc.headers_footers[*i])
-                    .map(|p| {
+                    .zip(hf_numbers(doc, &doc.headers_footers[*i]))
+                    .map(|(p, number)| {
                         let st = doc.resolve_style(p.style_id.as_deref());
-                        let (size, fmt) = (para_size(doc, st.as_ref()), p.para_format(st.as_ref()));
+                        let (size, mut fmt) =
+                            (para_size(doc, st.as_ref()), p.para_format(st.as_ref()));
                         let runs = faced(doc, st.as_ref(), Cow::Borrowed(p.runs.as_slice()));
+                        let label =
+                            para_label(fonts, p, st.as_ref(), &runs, size, number, &mut fmt);
                         let live = p
                             .runs
                             .iter()
@@ -535,8 +582,12 @@ fn layout_sections(
                                 width,
                                 fmt: fmt.clone(),
                             });
+                        let (figures, figures_height) = stacked_figures(doc, p, &fmt, width);
                         HfPara {
+                            figures,
+                            figures_height,
                             glyphs: layout_glyphs(fonts, &runs, size, width, &fmt),
+                            label,
                             live,
                         }
                     })
@@ -575,6 +626,17 @@ fn hf_paragraphs(h: &HeaderFooter) -> impl Iterator<Item = &Paragraph> {
         };
         let inner = h.wrapped.iter().filter(move |w| Some(w.0) == at);
         own.into_iter().chain(inner.map(|w| &w.1))
+    })
+}
+
+/// `hf_paragraphs` と同じ並びの番号。部品ごとに 1 から数える。
+fn hf_numbers(doc: &Document, h: &HeaderFooter) -> Vec<Option<String>> {
+    crate::numbering::labels(&Document {
+        numbering: doc.numbering.clone(),
+        body: hf_paragraphs(h)
+            .map(|p| DocBlock::Paragraph(p.clone()))
+            .collect(),
+        ..Default::default()
     })
 }
 
@@ -691,6 +753,36 @@ fn figure_at(fig: &Figure, flow: bool, fmt: &ParaFormat, width: f32) -> (f32, f3
     (fmt.indent_left + dx, 0.0)
 }
 
+/// セルやヘッダーフッターの段落の図。流れる図は段落の下に積み、その高さの合計も返す。
+fn stacked_figures(
+    doc: &Document,
+    p: &Paragraph,
+    fmt: &ParaFormat,
+    width: f32,
+) -> (Vec<CellFigure>, f32) {
+    let mut figures_height = 0.0;
+    let figures = figures(doc, p)
+        .map(|fig| {
+            let size = fig.pt();
+            let flow = figure_block(&fig.wrap, size.height).is_some();
+            let (x, y) = figure_at(&fig, flow, fmt, width);
+            let y = if flow { figures_height } else { y };
+            if flow {
+                figures_height += size.height;
+            }
+            CellFigure {
+                x,
+                y,
+                size,
+                flow,
+                behind: !matches!(fig.wrap, Wrap::InFront) && !flow,
+                data: fig.data,
+            }
+        })
+        .collect();
+    (figures, figures_height)
+}
+
 /// 段落の図: 読み込んだ画像と、まだ保存していない挿入した画像。
 fn figures<'a>(doc: &'a Document, p: &'a Paragraph) -> impl Iterator<Item = Figure> + 'a {
     let loaded = p
@@ -746,10 +838,9 @@ fn faced<'a>(doc: &Document, st: Option<&Style>, runs: Cow<'a, [Run]>) -> Cow<'a
     };
     let bold = st.and_then(|s| s.bold) == Some(true);
     let italic = st.and_then(|s| s.italic) == Some(true);
-    if runs
-        .iter()
-        .all(|r| of(r) == r.face && (r.bold || !bold) && (r.italic || !italic))
-    {
+    if runs.iter().all(|r| {
+        of(r) == r.face && (r.bold || !bold) && (r.italic || !italic) && r.md_link.is_none()
+    }) {
         return runs;
     }
     let mut runs = runs.into_owned();
@@ -757,6 +848,16 @@ fn faced<'a>(doc: &Document, st: Option<&Style>, runs: Cow<'a, [Run]>) -> Cow<'a
         r.face = of(r);
         r.bold |= bold;
         r.italic |= italic;
+        // Markdown のリンクは色と下線。画像は取りに行かず（AC-028）、代わりの文字を灰色にする（枠は線で描く）。
+        if let Some(link) = &r.md_link {
+            let color = if link.image {
+                IMAGE_ALT_COLOR
+            } else {
+                LINK_COLOR
+            };
+            r.color.get_or_insert_with(|| color.into());
+            r.underline |= !link.image;
+        }
     }
     Cow::Owned(runs)
 }
@@ -836,26 +937,7 @@ fn cell_para(
     let runs = faced(doc, st.as_ref(), runs);
     let label = para_label(fonts, p, st.as_ref(), &runs, size, number, &mut fmt);
     let gl = layout_glyphs(fonts, &runs, size, width, &fmt);
-    let mut figures_height = 0.0;
-    let figures = figures(doc, p)
-        .map(|fig| {
-            let size = fig.pt();
-            let flow = figure_block(&fig.wrap, size.height).is_some();
-            let (x, y) = figure_at(&fig, flow, &fmt, width);
-            let y = if flow { figures_height } else { y };
-            if flow {
-                figures_height += size.height;
-            }
-            CellFigure {
-                x,
-                y,
-                size,
-                flow,
-                behind: !matches!(fig.wrap, Wrap::InFront) && !flow,
-                data: fig.data,
-            }
-        })
-        .collect();
+    let (figures, figures_height) = stacked_figures(doc, p, &fmt, width);
     CellPara {
         block,
         gl,
@@ -1341,7 +1423,10 @@ pub fn page_display(body: &BodyLayout, laid: &LaidPage) -> DisplayList {
         }
     }
     picture_items(body, laid, false, &mut images, &mut items);
-    header_footer_items(body, laid, &mut items);
+    let mut behind = vec![];
+    header_footer_items(body, laid, &mut images, &mut behind, &mut items);
+    // ヘッダーフッターの背面の図（透かしなど）は白い地のすぐ上。
+    items.splice(1..1, behind);
     // 全体の番号を、このページのフォントの並びの番号に直す。先頭は同梱フォント。
     let mut faces = vec![0u32];
     for item in &mut items {
@@ -1367,7 +1452,7 @@ pub fn page_display(body: &BodyLayout, laid: &LaidPage) -> DisplayList {
 
 /// このページの画像のうち、本文の後ろ（`behind`）か前のもの。
 /// 表の中の画像は `table_items` が描く。
-/// shortcut: 縦書き・ヘッダーフッターの画像は描かない。
+/// shortcut: 縦書きの画像は描かない。
 fn picture_items(
     body: &BodyLayout,
     laid: &LaidPage,
@@ -1424,7 +1509,13 @@ pub fn page_displays<'a>(
 
 /// このページに使うヘッダー・フッターの種類（先頭ページ別 > 奇数偶数別 > 既定）を選んで描く。
 /// 該当する種類が文書に無ければ何も描かない（Word と同じく空）。
-fn header_footer_items(body: &BodyLayout, laid: &LaidPage, out: &mut Vec<DisplayItem>) {
+fn header_footer_items(
+    body: &BodyLayout,
+    laid: &LaidPage,
+    images: &mut Vec<Arc<[u8]>>,
+    behind: &mut Vec<DisplayItem>,
+    out: &mut Vec<DisplayItem>,
+) {
     let Some(section) = body.sections.get(laid.section) else {
         return;
     };
@@ -1458,17 +1549,43 @@ fn header_footer_items(body: &BodyLayout, laid: &LaidPage, out: &mut Vec<Display
                 live.map_or(Cow::Borrowed(&p.glyphs), Cow::Owned)
             })
             .collect();
-        let total: f32 = paras.iter().flat_map(|p| &p.para.heights).sum();
+        let total: f32 = paras.iter().flat_map(|p| &p.para.heights).sum::<f32>()
+            + hf.paras.iter().map(|p| p.figures_height).sum::<f32>();
         let mut y = if kind == HeaderFooterKind::Header {
             section.header_distance
         } else {
             g.height - section.footer_distance - total
         };
-        for gl in &paras {
+        for (gl, p) in paras.iter().zip(&hf.paras) {
+            let top = y;
+            if let (Some((lx, label)), Some(first)) = (&p.label, gl.lines.first())
+                && let Some(lg) = label.lines.first()
+            {
+                let at = y + first.baseline - lg.baseline;
+                push_line(out, lg, g.margins[3] + lx, at);
+            }
             for (j, lg) in gl.lines.iter().enumerate() {
                 push_line(out, lg, g.margins[3] + gl.para.fmt.indent_left, y);
                 y += gl.para.heights[j];
             }
+            for f in &p.figures {
+                let Some(data) = &f.data else { continue };
+                let item = DisplayItem::Image {
+                    image: ImageId(images.len() as u32),
+                    origin: Point {
+                        x: g.margins[3] + f.x,
+                        y: f.y + if f.flow { y } else { top },
+                    },
+                    size: f.size,
+                };
+                images.push(data.clone());
+                if f.behind {
+                    behind.push(item);
+                } else {
+                    out.push(item);
+                }
+            }
+            y += p.figures_height;
         }
     }
 }
@@ -1685,20 +1802,36 @@ const DELETE_COLOR: Color = Color::rgb(200, 30, 30);
 const UNDERLINE_DY: f32 = 0.12;
 const STRIKE_DY: f32 = -0.3;
 
-fn decoration_bytes(runs: &[Run]) -> Option<Vec<(bool, bool)>> {
-    runs.iter().any(|r| r.underline || r.strike).then(|| {
-        runs.iter()
-            .flat_map(|r| std::iter::repeat_n((r.underline, r.strike), r.text.len()))
-            .collect()
-    })
+/// 文字1バイトぶんの線の指定。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Decoration {
+    underline: bool,
+    strike: bool,
+    /// Markdown の画像の代わりの文字（枠で囲む）。
+    image: bool,
 }
 
-/// 文字の下線・取り消し線。色は文字色。
+fn decoration_bytes(runs: &[Run]) -> Option<Vec<Decoration>> {
+    let of = |r: &Run| Decoration {
+        underline: r.underline,
+        strike: r.strike,
+        image: r.md_link.as_ref().is_some_and(|l| l.image),
+    };
+    runs.iter()
+        .any(|r| of(r) != Decoration::default())
+        .then(|| {
+            runs.iter()
+                .flat_map(|r| std::iter::repeat_n(of(r), r.text.len()))
+                .collect()
+        })
+}
+
+/// 文字の下線・取り消し線（色は文字色）と、画像の代わりの文字の枠。
 fn push_decorations(
     out: &mut Vec<DisplayItem>,
     line: &LineGlyphs,
     line_start: usize,
-    deco: &[(bool, bool)],
+    deco: &[Decoration],
     x: f32,
     top: f32,
 ) {
@@ -1710,11 +1843,34 @@ fn push_decorations(
             (x, top),
             |at| {
                 deco.get(at)
-                    .filter(|d| if strike { d.1 } else { d.0 })
+                    .filter(|d| if strike { d.strike } else { d.underline })
                     .map(|_| ())
             },
             |(), r| (r.size * dy, r.color.unwrap_or(Color::BLACK)),
         );
+    }
+    let mut at = line_start;
+    for r in &line.runs {
+        let framed = r
+            .glyphs
+            .iter()
+            .filter(|g| deco.get(at + g.text_range.start).is_some_and(|d| d.image));
+        let (x0, x1) = framed.fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), g| {
+            (a.min(g.x), b.max(g.x + g.advance))
+        });
+        if x0 < x1 {
+            out.push(DisplayItem::Stroke {
+                path: rect(
+                    x + x0 - 1.0,
+                    top + line.baseline - r.size,
+                    x1 - x0 + 2.0,
+                    r.size * 1.3,
+                ),
+                paint: Paint::Solid(r.color.unwrap_or(Color::BLACK)),
+                width: 0.7,
+            });
+        }
+        at += r.text.len();
     }
 }
 

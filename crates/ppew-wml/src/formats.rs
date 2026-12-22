@@ -180,7 +180,16 @@ fn md_lossy(src: &str, doc: &Document, opts: Options) -> bool {
 /// 書き方の違いだけのもの（自動リンク・空の言語のコード枠・分かれた文字）をそろえた出来事の並び。
 fn md_events(s: &str, opts: Options) -> Vec<Event<'_>> {
     let mut out: Vec<Event> = Vec::new();
+    // 分かれた文字はためてから1つにする（出来事ごとに作り直すと二乗になる）。
+    let mut text = String::new();
     for mut ev in Parser::new_ext(s, opts) {
+        if let Event::Text(t) = &ev {
+            text.push_str(t);
+            continue;
+        }
+        if !text.is_empty() {
+            out.push(Event::Text(std::mem::take(&mut text).into()));
+        }
         match &mut ev {
             Event::Start(Tag::Link { link_type, .. }) => *link_type = LinkType::Inline,
             Event::Start(Tag::CodeBlock(k @ CodeBlockKind::Fenced(_))) => {
@@ -188,18 +197,18 @@ fn md_events(s: &str, opts: Options) -> Vec<Event<'_>> {
                     *k = CodeBlockKind::Indented;
                 }
             }
-            Event::Text(t) => {
-                if let Some(Event::Text(last)) = out.last_mut() {
-                    *last = format!("{last}{t}").into();
-                    continue;
-                }
-            }
             _ => {}
         }
         out.push(ev);
     }
+    if !text.is_empty() {
+        out.push(Event::Text(text.into()));
+    }
     out
 }
+
+/// 代わりの文字が空の画像の場所を示す全角空白。
+pub(crate) const BARE_IMAGE: &str = "\u{3000}";
 
 #[derive(Default)]
 struct MdBuilder {
@@ -218,6 +227,8 @@ struct MdBuilder {
     /// 開いているリンク・画像の行き先。
     link: Option<String>,
     image: Option<String>,
+    /// 開いている画像に代わりの文字がまだ無い。
+    image_bare: bool,
 }
 
 impl MdBuilder {
@@ -253,6 +264,7 @@ impl MdBuilder {
     }
 
     fn text(&mut self, t: &str) {
+        self.image_bare = false;
         if self.para.is_none() {
             self.start_para(self.style.clone());
         }
@@ -291,9 +303,18 @@ impl MdBuilder {
             }
             Event::Start(Tag::Item) => self.start_para(None),
             Event::Start(Tag::Link { dest_url, .. }) => self.link = Some(dest_url.to_string()),
-            Event::Start(Tag::Image { dest_url, .. }) => self.image = Some(dest_url.to_string()),
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                self.image = Some(dest_url.to_string());
+                self.image_bare = true;
+            }
             Event::End(TagEnd::Link) => self.link = None,
-            Event::End(TagEnd::Image) => self.image = None,
+            Event::End(TagEnd::Image) => {
+                // 枠を出すための字（保存では空の代わりの文字に戻す）。
+                if self.image_bare {
+                    self.text(BARE_IMAGE);
+                }
+                self.image = None;
+            }
             Event::Start(Tag::Strong) => self.bold += 1,
             Event::Start(Tag::Emphasis) => self.italic += 1,
             // リンクの文字だけ残す。リンク先は読まない。画像の代わりは alt 文字（取得しない＝AC-028）
@@ -402,5 +423,19 @@ pub fn docm_save_as_target(has_macros: bool, target_ext: &str) -> DocmSaveAs {
         DocmSaveAs::ConfirmMacroLoss
     } else {
         DocmSaveAs::Plain
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `&amp;` は1文字ずつの出来事になる。まとめるのが二乗だと、ここが終わらない。
+    #[test]
+    fn many_split_texts_join_in_linear_time() {
+        let src = "&amp;".repeat(1_000_000);
+        let ev = md_events(&src, Options::empty());
+        assert_eq!(ev.len(), 3);
+        assert!(matches!(&ev[1], Event::Text(t) if t.len() == 1_000_000));
     }
 }

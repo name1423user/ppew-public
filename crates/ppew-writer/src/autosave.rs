@@ -482,10 +482,12 @@ impl Autosave {
             return Err(MSG_MACRO_KEEP.into());
         }
         let bytes = match text_kind(target) {
-            _ if ext.eq_ignore_ascii_case("rtf") => save_rtf(ed.document()),
-            _ if ext.eq_ignore_ascii_case("html") => {
+            _ if ext.eq_ignore_ascii_case("rtf") => {
+                save_rtf(ed.document()).map_err(|e| format!("{MSG_EXPORT}（{e}）"))?
+            }
+            _ if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") => {
                 let title = target.file_stem().unwrap_or_default().to_string_lossy();
-                save_html(ed.document(), &title)
+                save_html(ed.document(), &title).map_err(|e| format!("{MSG_EXPORT}（{e}）"))?
             }
             Some(true) => {
                 save_md(ed.document(), false).map_err(|e| format!("{MSG_EXPORT}（{e}）"))?
@@ -494,11 +496,14 @@ impl Autosave {
                 let fmt = self.text.map_or_else(|| detect_format(b"\n"), |t| t.fmt);
                 save_txt(ed.document(), &fmt, false).map_err(|e| format!("{MSG_EXPORT}（{e}）"))?
             }
-            None => match &self.pkg {
-                Some(pkg) => save_edited(pkg, ed),
-                None => save_new(ed.document()),
+            None if ext.eq_ignore_ascii_case("docx") || ext.eq_ignore_ascii_case("docm") => {
+                match &self.pkg {
+                    Some(pkg) => save_edited(pkg, ed),
+                    None => save_new(ed.document()),
+                }
+                .map_err(|e| format!("{MSG_EXPORT}（{e}）"))?
             }
-            .map_err(|e| format!("{MSG_EXPORT}（{e}）"))?,
+            None => return Err(MSG_EXPORT_KIND.into()),
         };
         let known = Stamp::read(target);
         match ppew_ui::files::write_unless_changed(target, known, |f| f.write_all(&bytes)) {
@@ -539,6 +544,8 @@ impl Autosave {
 }
 
 const MSG_EXPORT: &str = "書き出せませんでした";
+const MSG_EXPORT_KIND: &str =
+    "この拡張子には書き出せません（.docx・.rtf・.html・.md・.txt にしてください）";
 pub const MSG_FAILED: &str = "保存できませんでした。もう一度試すか、別名で保存してください";
 const MSG_NO_OVERWRITE_RACE: &str =
     "保存先が書き換わったため、保存しませんでした。もう一度試してください";
@@ -668,6 +675,16 @@ mod autosave_atomic {
         assert!(a.save(&ed, 1).is_ok());
         assert_eq!(a.export_copy(&p, &ed), Err(MSG_KEEP_ORIGINAL.to_string()));
         assert!(a.export_copy(&d.join("x.doc"), &ed).is_err());
+        for name in ["x.pdf", "x.odt", "x"] {
+            assert_eq!(
+                a.export_copy(&d.join(name), &ed),
+                Err(MSG_EXPORT_KIND.to_string())
+            );
+            assert!(!d.join(name).exists(), "{name}");
+        }
+        a.export_copy(&d.join("e.htm"), &ed).expect("htm");
+        let htm = std::fs::read(d.join("e.htm")).expect("read");
+        assert!(htm.starts_with(b"<!DOCTYPE html>"));
         // .rtf と .html は新しい写しを書ける。今ある .rtf は上書きしない。
         for (name, head) in [("d.rtf", "{\\rtf1"), ("d.html", "<!DOCTYPE html>")] {
             a.export_copy(&d.join(name), &ed).expect(name);

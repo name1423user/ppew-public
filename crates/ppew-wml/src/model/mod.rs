@@ -88,7 +88,7 @@ pub struct Paragraph {
     /// 段落自身の書式（`w:pPr`）。スタイルの指定は `resolve_style` 側。
     pub props: ParaProps,
     pub fields: Vec<Field>,
-    /// この段落のラン内にある画像（`Document::images` の番号）。本文の段落だけ有効（ヘッダー・脚注の段落では使わない）。
+    /// この段落のラン内にある画像（`Document::images` の番号）。本文・ヘッダーフッター・脚注の段落で共通の番号。
     pub images: Vec<usize>,
     /// 変更履歴（挿入・削除・書式変更）。読み込みで入る。`runs` は「変更後」の文字列。
     pub revisions: Vec<RevisionMark>,
