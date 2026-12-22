@@ -7,6 +7,7 @@ use std::ops::Range;
 
 use ppew_core::layout::TextRect;
 
+use super::lines::empty_line_x;
 use super::{LaidPage, Placement};
 use crate::edit::Pos;
 use crate::model::{Block, Document, Paragraph};
@@ -236,8 +237,12 @@ impl<'a> CaretMap<'a> {
         before.unwrap_or_else(|| {
             self.body.glyphs[self.paras[l.para].0]
                 .as_ref()
-                .filter(|_| l.line == 0)
-                .map_or(0.0, |g| g.para.fmt.first_line)
+                .map_or(0.0, |g| {
+                    let f = &g.para.fmt;
+                    let indent = if l.line == 0 { f.first_line } else { 0.0 };
+                    let avail = l.col.1 - f.indent_left - f.indent_right;
+                    empty_line_x(f.align, avail, indent)
+                })
         })
     }
 
