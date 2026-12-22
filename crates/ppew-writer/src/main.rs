@@ -13,7 +13,6 @@ mod external_change;
 mod find_replace;
 mod footnotes_ui;
 mod image_ui;
-mod inspector;
 mod load_guard;
 mod margin_ui;
 mod markdown_save;
@@ -27,12 +26,14 @@ mod reader_mode;
 mod recent;
 mod revisions_ui;
 mod run_style_ui;
+mod screen;
 mod screen_text;
 mod sections_ui;
 mod styles_ui;
 mod table_ui;
 mod text_input;
 mod toc_ui;
+mod toolbar_state;
 mod ui_layout;
 
 use std::cell::RefCell;
@@ -43,14 +44,14 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, ExternalPaths,
-    FocusHandle, KeyDownEvent, MouseButton, PathPromptOptions, Pixels, ScrollHandle,
-    TitlebarOptions, UTF16Selection, Window, WindowBounds, WindowOptions, canvas, div, fill, point,
-    prelude::*, px, rgb, rgba, size,
+    App, Bounds, ClipboardItem, Context, EntityInputHandler, ExternalPaths, FocusHandle,
+    KeyDownEvent, PathPromptOptions, Pixels, ScrollHandle, UTF16Selection, Window, WindowBounds,
+    WindowOptions, div, prelude::*, px, size,
 };
-use ppew_core::layout::{FontSystem, TextRect};
-use ppew_ui::canvas::paint::{FontRegistry, PreparedSlide, paint_layer};
-use ppew_ui::{button, notice, panel, theme};
+use ppew_core::layout::FontSystem;
+use ppew_ui::canvas::paint::{FontRegistry, PreparedSlide};
+use ppew_ui::{button, notice, panel, shell, theme};
+use ppew_wml::edit::Pos;
 
 use autosave::Autosave;
 use command_palette::{Command, Ctx, OpenPalette, PaletteKey};
@@ -60,17 +61,14 @@ use reader_mode::ReaderMode;
 use screen_text::FocusKey;
 
 use outline::{Heading, headings};
-use page_view::{PAGE_GAP, PX_PER_PT, PageView};
+use page_view::PageView;
+use screen::Menu;
 use styles_ui::ListKind;
 use text_input::{ALIGN_ITEMS, EFFECT_ITEMS, Effect, Key, TextInput};
+use toolbar_state::SelState;
+use ui_layout::SideTab;
 
-/// ダークテーマの背景と文字（ppew-sheets と同じ色）。
-const BACKGROUND_HEX: u32 = 0x151413;
-const TEXT_HEX: u32 = 0xefebe6;
 const DEFAULT_SIZE: (f32, f32) = (1280., 800.);
-/// 本文の選択の色（白い紙の上で文字が読める濃さ）とキャレットの幅（px）。
-const SELECTION_RGBA: u32 = 0x285bbd55;
-const CARET_W: f32 = 1.5;
 
 /// 開いている文書。ページの描画準備は1ページ目から、1フレームに1ページずつ（入力を止めない）。
 struct Open {
@@ -87,6 +85,36 @@ struct Open {
     /// `view` を作ったときの `input.rev`。
     shown_rev: u64,
     shown_view: ppew_wml::revisions::RevisionView,
+    /// 毎フレーム全文を数えないための、文書が変わったときの集計。
+    info: DocInfo,
+    /// 道具バーと右の欄の状態。文書か選択が変わったときだけ作り直す。
+    sel: SelState,
+    sel_key: Option<(u64, Pos, Pos)>,
+}
+
+/// 文書全体から数えるもの。
+#[derive(Default)]
+struct DocInfo {
+    chars: usize,
+    revisions: usize,
+    /// いまの表示の種類で出る変更履歴があるか。
+    balloons: bool,
+    comments: bool,
+    open_comments: bool,
+    notes: bool,
+}
+
+impl DocInfo {
+    fn new(doc: &ppew_wml::model::Document, view: ppew_wml::revisions::RevisionView) -> Self {
+        Self {
+            chars: screen_text::char_count(doc),
+            revisions: ppew_wml::revisions::list(doc).len(),
+            balloons: !revisions_ui::balloons(doc, view).is_empty(),
+            comments: !comments_ui::cards(doc, true).is_empty(),
+            open_comments: !comments_ui::cards(doc, false).is_empty(),
+            notes: !footnotes_ui::items(doc).is_empty(),
+        }
+    }
 }
 
 impl Open {
@@ -103,6 +131,9 @@ impl Open {
             view,
             shown_rev: input.rev,
             shown_view: ppew_wml::revisions::RevisionView::AllMarkup,
+            info: DocInfo::new(doc, ppew_wml::revisions::RevisionView::AllMarkup),
+            sel: SelState::default(),
+            sel_key: None,
             input,
         }
     }
@@ -115,9 +146,19 @@ impl Open {
         let doc = self.input.editor().document();
         self.view = PageView::new(doc, rev_view);
         self.headings = headings(doc);
+        self.info = DocInfo::new(doc, rev_view);
         self.prepared = vec![None; self.view.page_count()];
         self.shown_rev = self.input.rev;
         self.shown_view = rev_view;
+    }
+
+    fn sync_sel(&mut self) {
+        let (from, to) = self.input.selection();
+        let key = (self.input.rev, from, to);
+        if self.sel_key != Some(key) {
+            self.sel = toolbar_state::compute(&self.input);
+            self.sel_key = Some(key);
+        }
     }
 }
 
@@ -147,9 +188,23 @@ struct WriterApp {
     recent: Vec<PathBuf>,
     error: Option<String>,
     outline_open: bool,
-    right_open: bool,
-    /// 道具バーの「スタイル▼」の一覧を開いているか。
-    style_menu: bool,
+    /// 右の欄（閉じていれば `None`）。
+    side: Option<SideTab>,
+    /// 開いているプルダウンと、その焦点。
+    menu: Option<Menu>,
+    over: FocusHandle,
+    /// 利用者が決めた拡大率（%）。`None` は幅に合わせる。
+    zoom: Option<u32>,
+    /// いま紙を描く倍率（`update_layout` が決める）。
+    page_scale: f32,
+    /// この描画で倍率か列の数が変わった（前の描画の紙の位置は使えない）。
+    relayout: bool,
+    /// 編集中の見開き表示。
+    spread: bool,
+    /// 前の描画の列の数。
+    shown_columns: usize,
+    /// 題名の帯を押している（動かしたら窓の移動を始める）。
+    moving: bool,
     registry: FontRegistry,
     scroll: ScrollHandle,
     focus: FocusHandle,
@@ -174,14 +229,12 @@ struct WriterApp {
     table_sel: table_ui::TableSel,
     image_run: Option<usize>,
     section: usize,
-    /// コマンド検索の「ページ設定」で右パネルに出す。
-    page_open: bool,
     /// 余白の吹き出し（変更履歴・コメント・脚注）を出すか、変更履歴の表示の種類、解決済みコメントを出すか。
     margin_open: bool,
     rev_view: ppew_wml::revisions::RevisionView,
     show_resolved: bool,
-    /// .md で保存すると消える書式の確認中（一覧と、別名で保存の行き先）。
-    md_ask: Option<(Vec<String>, Option<PathBuf>)>,
+    /// .md にすると消える書式の確認中（一覧と、確認の後にすること）。
+    md_ask: Option<(Vec<String>, MdTarget)>,
     /// 「保存する」と答えた失う書式の一覧（同じ内容のあいだは聞かない）。
     md_confirmed: Vec<String>,
     /// 変更履歴の作成者名（この起動の間だけ。空なら既定）。
@@ -190,6 +243,14 @@ struct WriterApp {
     closing: bool,
     /// 「保存せずに閉じる」を選んだ（終了の直前にも書かない）。
     discarded: bool,
+}
+
+/// .md の確認の後にすること。
+enum MdTarget {
+    /// 保存（`Some` は別名で保存の行き先）。
+    Save(Option<PathBuf>),
+    /// 写しの書き出し。
+    Export(PathBuf),
 }
 
 /// 見出し一覧のドラッグで運ぶもの（一覧の番号と表示名）。
@@ -202,7 +263,7 @@ impl Render for DraggedHeading {
             .px_2()
             .py_1()
             .rounded_sm()
-            .bg(theme::ACCENT)
+            .bg(theme::WRITER.tint)
             .text_xs()
             .text_color(theme::TEXT)
             .child(self.1.clone())
@@ -211,6 +272,7 @@ impl Render for DraggedHeading {
 
 impl WriterApp {
     fn new(cx: &mut Context<Self>, blank: bool, path: Option<PathBuf>) -> Self {
+        let panels = ui_layout::load();
         let mut app = Self {
             open: blank.then(|| {
                 Open::new(
@@ -240,14 +302,20 @@ impl WriterApp {
             table_sel: table_ui::TableSel::default(),
             image_run: None,
             section: 0,
-            page_open: false,
             need_focus: true,
             focus: cx.focus_handle(),
             recent: recent::load(),
             error: None,
-            outline_open: false,
-            right_open: false,
-            style_menu: false,
+            outline_open: panels.outline,
+            side: panels.side,
+            menu: None,
+            over: cx.focus_handle(),
+            zoom: None,
+            page_scale: 1.0,
+            relayout: false,
+            spread: false,
+            shown_columns: 1,
+            moving: false,
             registry: FontRegistry::default(),
             scroll: ScrollHandle::new(),
         };
@@ -351,6 +419,7 @@ impl WriterApp {
                     self.recent = recent::load();
                     // 前の文書の保存の確認は持ち越さない。
                     self.md_ask = None;
+                    self.menu = None;
                     self.open = Some(open);
                     self.need_focus = true;
                 }
@@ -435,7 +504,7 @@ impl WriterApp {
             markdown_save::needs_confirm(path, o.input.editor().document(), &self.md_confirmed);
         let ask = found.is_some();
         if let Some(l) = found {
-            self.md_ask = Some((l, target));
+            self.md_ask = Some((l, MdTarget::Save(target)));
             cx.notify();
         }
         ask
@@ -457,8 +526,9 @@ impl WriterApp {
         if let Some((losses, target)) = self.md_ask.take() {
             self.md_confirmed = losses;
             match target {
-                Some(p) => self.save_to(p, cx),
-                None => self.save(window, cx),
+                MdTarget::Save(Some(p)) => self.save_to(p, cx),
+                MdTarget::Save(None) => self.save(window, cx),
+                MdTarget::Export(p) => self.export_to(p, cx),
             }
         }
     }
@@ -484,6 +554,53 @@ impl WriterApp {
                         };
                     }
                     cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// 写しを書き出す（いまの文書の保存先は変えない）。.md で消える書式があれば先に聞く。
+    fn export_to(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(o) = self.open.as_mut() else {
+            return;
+        };
+        if let Some(l) = markdown_save::needs_confirm(
+            Some(&path),
+            o.input.editor().document(),
+            &self.md_confirmed,
+        ) {
+            self.md_ask = Some((l, MdTarget::Export(path)));
+        } else {
+            o.message = o.save.export_copy(&path, o.input.editor()).err();
+        }
+        cx.notify();
+    }
+
+    // mutants: untested — 保存先の選択画面の結果を export_to に渡すだけ（書き出しは export_copy でテスト済み）
+    fn export_as(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(o), Some((_, ext))) = (self.open.as_ref(), command_palette::EXPORT_ITEMS.get(i))
+        else {
+            return;
+        };
+        let name = export_name(o.save.path(), ext);
+        let rx = cx.prompt_for_new_path(&home_dir(), Some(&name));
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(mut path))) = rx.await {
+                let typed = path.clone();
+                path = with_export_ext(path, ext);
+                let _ = this.update(cx, |v, cx| {
+                    // 名前を足した先は、選択画面の上書き確認を通っていない。
+                    if path != typed && path.exists() {
+                        if let Some(o) = v.open.as_mut() {
+                            o.message = Some(format!(
+                                "同じ名前のファイルがあるので書き出しませんでした（.{ext} まで入れて選んでください）"
+                            ));
+                        }
+                        cx.notify();
+                    } else {
+                        v.export_to(path, cx);
+                    }
                 });
             }
         })
@@ -656,6 +773,13 @@ impl WriterApp {
                     "o" => self.prompt_open(window, cx),
                     _ => return,
                 }
+                cx.stop_propagation();
+            }
+            return;
+        }
+        // プルダウンが開いている間の ⌘Z などは捨てる（Esc・Tab・↑↓はメニューが受ける）。
+        if self.menu.is_some() {
+            if m.secondary(cx) {
                 cx.stop_propagation();
             }
             return;
@@ -885,7 +1009,11 @@ impl WriterApp {
     /// コマンド検索・道具バーから呼ぶ実行。使えないものは何もしない。
     // mutants: untested — 既存の操作を呼ぶ配線（使えるかは command_palette::available でテスト済み）
     fn run_command(&mut self, c: Command, window: &mut Window, cx: &mut Context<Self>) {
-        if command_palette::available(c, &self.ctx()).is_err() {
+        if let Err(why) = command_palette::available(c, &self.ctx()) {
+            if let Some(o) = self.open.as_mut() {
+                o.input.notice = Some(why.to_string());
+                cx.notify();
+            }
             return;
         }
         match c {
@@ -916,8 +1044,19 @@ impl WriterApp {
                 self.act(cx, |t| t.paste(text.as_deref(), plain));
             }
             Command::SelectAll => self.act(cx, |t| t.key(Key::SelectAll, false)),
-            Command::ToggleOutline => self.outline_open = !self.outline_open,
-            Command::ToggleRight => self.right_open = !self.right_open,
+            Command::ToggleOutline => {
+                self.outline_open = !self.outline_open;
+                self.save_panels();
+            }
+            Command::ToggleRight => {
+                self.side = match self.side {
+                    Some(_) => None,
+                    None => Some(SideTab::Para),
+                };
+                self.save_panels();
+            }
+            Command::Export(i) => self.export_as(i, window, cx),
+            Command::List(i) => self.run_list(i, cx),
             Command::Para(i) => {
                 if let Some(p) = command_palette::para_of(i) {
                     self.act(cx, |t| t.set_para(p));
@@ -928,7 +1067,7 @@ impl WriterApp {
                 // 開いていた欄がキーを奪わないように閉じる。
                 self.find = None;
                 self.prompt = None;
-                self.style_menu = false;
+                self.menu = None;
             }
             Command::ReaderSpread => self.reader.spread = !self.reader.spread,
             Command::ReaderZoomIn => self.reader.zoom(true),
@@ -940,8 +1079,8 @@ impl WriterApp {
             Command::InsertTable => self.insert_table(cx),
             Command::InsertImage => self.insert_image(window, cx),
             Command::PageSetup => {
-                self.page_open = true;
-                self.right_open = true;
+                self.side = Some(SideTab::Page);
+                self.save_panels();
             }
             Command::EditHeader => {
                 self.open_prompt(sections_ui::PromptKind::Header(self.section), cx)
@@ -961,6 +1100,26 @@ impl WriterApp {
         cx.notify();
     }
 
+    /// 箇条書き・番号（`command_palette::LIST_ITEMS` の番号）。
+    fn run_list(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.act(cx, |t| {
+            t.edit_selection(|e, a, b| match i {
+                0 => styles_ui::toggle_list(e, a, b, ListKind::Bullet),
+                1 => styles_ui::toggle_list(e, a, b, ListKind::Number),
+                2 => e.remove_list(a, b),
+                3 => e.shift_list_level(a, b, 1),
+                _ => e.shift_list_level(a, b, -1),
+            });
+        });
+    }
+
+    fn sel_state(&self) -> SelState {
+        self.open
+            .as_ref()
+            .map(|o| o.sel.clone())
+            .unwrap_or_default()
+    }
+
     fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
         let mut out = None;
         self.act(cx, |t| out = if cut { t.cut() } else { t.copy() });
@@ -971,7 +1130,7 @@ impl WriterApp {
 
     fn jump_to_heading(&mut self, block: usize, cx: &mut Context<Self>) {
         if let Some(page) = self.open.as_ref().and_then(|o| o.view.page_of_block(block)) {
-            self.scroll.scroll_to_item(page / self.reader.columns());
+            self.scroll.scroll_to_item(page / self.columns());
             cx.notify();
         }
     }
@@ -995,7 +1154,7 @@ impl WriterApp {
 
     fn start_screen(&self, cx: &mut Context<Self>) -> gpui::Div {
         let mut col = div()
-            .size_full()
+            .flex_1()
             .flex()
             .flex_col()
             .items_center()
@@ -1050,413 +1209,6 @@ impl WriterApp {
                     .child(name)
                     .on_click(cx.listener(move |v, _, _, cx| v.open_path(path.clone(), cx))),
             );
-        }
-        col
-    }
-
-    fn pages(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(o) = self.open.as_ref() else {
-            return div().id("pages");
-        };
-        let (w, h) = o.view.page_size_px();
-        let (w, h) = (w * self.reader.scale(), h * self.reader.scale());
-        let mut col = div()
-            .id("pages")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            // 欄を出して紙より狭くなったら横にもスクロールする。
-            .overflow_scroll()
-            .track_scroll(&self.scroll)
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap(px(PAGE_GAP))
-            .py(px(PAGE_GAP))
-            .bg(theme::PANEL)
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::body_mouse_down))
-            .on_mouse_move(cx.listener(Self::body_mouse_move))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|v, _, _, _| v.dragging = false),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|v, _, _, _| v.dragging = false),
-            );
-        let marks = if self.reader.on { vec![] } else { o.marks() };
-        let scale = PX_PER_PT * self.reader.scale();
-        self.page_bounds
-            .borrow_mut()
-            .resize(o.prepared.len(), Bounds::default());
-        let mut pages: Vec<gpui::Div> = vec![];
-        for (i, slot) in o.prepared.iter().enumerate() {
-            let slot = slot.clone();
-            let mark = marks.get(i).cloned().unwrap_or_default();
-            let bounds = self.page_bounds.clone();
-            let page = div().w(px(w)).h(px(h)).flex_none().bg(rgb(0xffffff));
-            pages.push(
-                page.child(
-                    canvas(
-                        |_, _, _| (),
-                        move |b: Bounds<gpui::Pixels>, (), window, cx| {
-                            if let Some(slot) = bounds.borrow_mut().get_mut(i) {
-                                *slot = b;
-                            }
-                            let quad = |r: TextRect, min_w: f32| {
-                                Bounds::new(
-                                    b.origin + point(px(r.x * scale), px(r.y * scale)),
-                                    size(px((r.width * scale).max(min_w)), px(r.height * scale)),
-                                )
-                            };
-                            // 選択は文字の下、キャレットは上に描く。
-                            for r in &mark.selection {
-                                window.paint_quad(fill(quad(*r, 0.0), rgba(SELECTION_RGBA)));
-                            }
-                            if let Some(p) = &slot {
-                                paint_layer(p, b, 0.0, false, window, cx);
-                            }
-                            if let Some(r) = mark.caret {
-                                window.paint_quad(fill(quad(r, CARET_W), rgb(0x000000)));
-                            }
-                        },
-                    )
-                    .size_full(),
-                ),
-            );
-        }
-        // 見開きは2ページずつ横に並べる（行ごとに1つの子）。
-        let n = self.reader.columns();
-        while !pages.is_empty() {
-            let rest = pages.split_off(n.min(pages.len()));
-            col = col.child(
-                div()
-                    .flex()
-                    // 行は欄の幅以上にして中で中央寄せ。紙より狭い欄では左端から始まり、横に送れる。
-                    .min_w_full()
-                    .justify_center()
-                    .flex_none()
-                    .px(px(PAGE_GAP))
-                    .gap(px(PAGE_GAP))
-                    .children(std::mem::replace(&mut pages, rest)),
-            );
-        }
-        col
-    }
-
-    fn outline_pane(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let mut col = div()
-            .id("outline")
-            .w(px(ui_layout::OUTLINE_W))
-            .h_full()
-            .flex_none()
-            .overflow_y_scroll()
-            .bg(theme::PANEL)
-            .border_r_1()
-            .border_color(theme::BORDER)
-            .p_2()
-            .child(panel::heading("見出し"));
-        let list = self.open.as_ref().map_or(&[][..], |o| &o.headings[..]);
-        if list.is_empty() {
-            col = col.child(panel::hint("見出しはありません"));
-        }
-        // 閲覧モードはキャレットが無いので色を付けない。
-        let current = self
-            .open
-            .as_ref()
-            .filter(|_| !self.reader.on)
-            .and_then(|o| {
-                let doc = o.input.editor().document();
-                outline::current(list, outline::page_block(doc, o.input.head().block))
-            });
-        for (i, h) in list.iter().enumerate() {
-            let block = h.block;
-            col = col.child(
-                button::button(("heading", i))
-                    .hover(|s| s.bg(theme::HOVER))
-                    .pl(px(f32::from(h.level.saturating_sub(1)) * 12.0 + 4.0))
-                    .text_sm()
-                    .child(h.text.clone())
-                    .when(current == Some(i), |d| d.bg(theme::ACCENT))
-                    .on_click(cx.listener(move |v, _, _, cx| v.jump_to_heading(block, cx)))
-                    // 閲覧モードでは並べ替えない。
-                    .when(!self.reader.on, |d| {
-                        d.on_drag(DraggedHeading(i, h.text.clone()), |d, _, _, cx| {
-                            cx.new(|_| d.clone())
-                        })
-                        .drag_over::<DraggedHeading>(|s, _, _, _| s.bg(theme::HOVER))
-                        .on_drop(cx.listener(
-                            move |v, d: &DraggedHeading, _, cx| v.drop_heading(d.0, i, cx),
-                        ))
-                    }),
-            );
-        }
-        col
-    }
-
-    fn para_buttons(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut col = div().flex().flex_col().gap_1();
-        for (i, (label, what)) in text_input::PARA_ITEMS.into_iter().enumerate() {
-            col = col.child(
-                panel::button(("para", i), label)
-                    .on_click(cx.listener(move |v, _, _, cx| v.act(cx, |t| t.set_para(what)))),
-            );
-        }
-        col
-    }
-
-    /// 箇条書き・番号のボタン。いまの選択がその一覧なら色を付ける。
-    fn effect_buttons(&self, cx: &mut Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
-        let input = self.open.as_ref().map(|o| &o.input);
-        EFFECT_ITEMS
-            .iter()
-            .enumerate()
-            .map(|(i, &(label, what))| {
-                panel::button(("tb-effect", i), label)
-                    .when(input.is_some_and(|t| t.has_effect(what)), |b| {
-                        b.bg(theme::ACCENT)
-                    })
-                    .on_click(
-                        cx.listener(move |v, _, w, cx| v.run_command(Command::Effect(i), w, cx)),
-                    )
-            })
-            .collect()
-    }
-
-    fn align_buttons(&self, cx: &mut Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
-        let now = self.open.as_ref().and_then(|o| o.input.align());
-        ALIGN_ITEMS
-            .iter()
-            .enumerate()
-            .map(|(i, &(label, align))| {
-                panel::button(("tb-align", i), label)
-                    .when(now == Some(align), |b| b.bg(theme::ACCENT))
-                    .on_click(
-                        cx.listener(move |v, _, w, cx| v.run_command(Command::Align(i), w, cx)),
-                    )
-            })
-            .collect()
-    }
-
-    fn list_button(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        kind: ListKind,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let on = self.open.as_ref().is_some_and(|o| {
-            let (a, b) = o.input.selection();
-            styles_ui::list_state(o.input.editor().document(), a.block, b.block) == Some(kind)
-        });
-        let b = panel::button(id, label).on_click(cx.listener(move |v, _, _, cx| {
-            v.act(cx, |t| {
-                t.edit_selection(|e, a, b| styles_ui::toggle_list(e, a, b, kind));
-            })
-        }));
-        if on { b.bg(theme::ACCENT) } else { b }
-    }
-
-    /// 道具バーの「スタイル▼」の一覧（段落スタイル。選ぶと当てて閉じる）。
-    fn style_menu_view(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        if !self.style_menu || self.reader.on {
-            return None;
-        }
-        let o = self.open.as_ref()?;
-        let (a, _) = o.input.selection();
-        let doc = o.input.editor().document();
-        let choices = styles_ui::choices(doc);
-        let cur = styles_ui::current(doc, a.block);
-        let mut row = panel::row()
-            .flex_none()
-            .px_2()
-            .bg(theme::PANEL)
-            .border_b_1()
-            .border_color(theme::BORDER);
-        for (i, (id, _)) in choices.iter().enumerate() {
-            let on = cur.as_deref() == Some(id.as_str());
-            let id = id.clone();
-            let item = button::button(("tb-style-item", i))
-                .hover(|s| s.bg(theme::HOVER))
-                .px_2()
-                .text_xs()
-                .child(styles_ui::label(&choices, i))
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    let id = id.clone();
-                    v.style_menu = false;
-                    v.act(cx, move |t| {
-                        t.edit_selection(|e, a, b| e.apply_style(a, b, Some(&id)));
-                    })
-                }));
-            row = row.child(if on { item.bg(theme::ACCENT) } else { item });
-        }
-        Some(row)
-    }
-
-    /// 右パネルの「文字」欄: フォント・大きさ・文字色。選択に当てる（`Edit::SetRunStyle`）。
-    fn text_pane(&self, cx: &mut Context<Self>) -> gpui::Div {
-        use run_style_ui::{COLORS, Choice, FONTS, SIZE_LABELS, SIZES_PT};
-        let Some(o) = self.open.as_ref() else {
-            return div();
-        };
-        let (a, b) = o.input.selection();
-        let (font, size, color) = run_style_ui::current(o.input.editor(), a, b);
-        let pick = |on: bool, btn: gpui::Stateful<gpui::Div>| {
-            if on { btn.bg(theme::ACCENT) } else { btn }
-        };
-        let mut col = div().flex().flex_col().gap_1();
-        col = col.child(panel::hint("フォント"));
-        let mut r = panel::row();
-        for (i, f) in FONTS.iter().enumerate() {
-            let on = font.as_deref() == Some(*f);
-            r = r.child(pick(
-                on,
-                panel::button(("rs-font", i), f).on_click(cx.listener(move |v, _, _, cx| {
-                    v.run_style(Choice::Font(Some((*f).to_string())), cx)
-                })),
-            ));
-        }
-        r = r.child(
-            panel::button("rs-font-none", "既定")
-                .on_click(cx.listener(|v, _, _, cx| v.run_style(Choice::Font(None), cx))),
-        );
-        col = col.child(r).child(panel::hint("大きさ（pt）"));
-        let mut r = panel::row().child(panel::button("rs-size-down", "－").on_click(cx.listener(
-            move |v, _, _, cx| v.run_style(Choice::Size(Some(run_style_ui::step(size, false))), cx),
-        )));
-        for (i, (pt, label)) in SIZES_PT.iter().zip(SIZE_LABELS).enumerate() {
-            let half = run_style_ui::half(*pt);
-            r = r.child(pick(
-                size == Some(half),
-                panel::button(("rs-size", i), label).on_click(
-                    cx.listener(move |v, _, _, cx| v.run_style(Choice::Size(Some(half)), cx)),
-                ),
-            ));
-        }
-        r = r
-            .child(
-                panel::button("rs-size-up", "＋").on_click(cx.listener(move |v, _, _, cx| {
-                    v.run_style(Choice::Size(Some(run_style_ui::step(size, true))), cx)
-                })),
-            )
-            .child(
-                panel::button("rs-size-none", "既定")
-                    .on_click(cx.listener(|v, _, _, cx| v.run_style(Choice::Size(None), cx))),
-            );
-        col = col.child(r).child(panel::hint("文字色"));
-        let mut r = panel::row();
-        for (i, (name, hex)) in COLORS.iter().enumerate() {
-            r = r.child(pick(
-                color.as_deref() == Some(*hex),
-                panel::button(("rs-color", i), name).on_click(cx.listener(move |v, _, _, cx| {
-                    v.run_style(Choice::Color(Some((*hex).to_string())), cx)
-                })),
-            ));
-        }
-        r = r.child(
-            panel::button("rs-color-none", "既定")
-                .on_click(cx.listener(|v, _, _, cx| v.run_style(Choice::Color(None), cx))),
-        );
-        col.child(r)
-    }
-
-    fn run_style(&mut self, c: run_style_ui::Choice, cx: &mut Context<Self>) {
-        self.act(cx, |t| t.set_run_style(|a, b| run_style_ui::edit(&c, a, b)));
-    }
-
-    /// 右パネル。選んだ物に関係する項目だけを出す（`inspector::sections`）。
-    fn inspector_pane(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut col = div().flex().flex_col().gap_1();
-        let Some(o) = self.open.as_ref() else {
-            return col;
-        };
-        let (a, b) = o.input.selection();
-        let doc = o.input.editor().document();
-        let secs = inspector::sections(doc, a.block, b.block, o.input.has_selection());
-        let show_page = self.page_open || secs.contains(&inspector::Section::Page);
-        for sec in secs {
-            match sec {
-                inspector::Section::Text => {
-                    col = col.child(panel::heading("文字")).child(self.text_pane(cx));
-                }
-                inspector::Section::Paragraph => {
-                    col = col
-                        .child(panel::heading("段落の書式"))
-                        .child(self.para_buttons(cx));
-                }
-                inspector::Section::Style => {
-                    let choices = styles_ui::choices(doc);
-                    let cur = styles_ui::current(doc, a.block);
-                    col = col.child(panel::heading("スタイル"));
-                    let mut defs = panel::row();
-                    for (i, label) in ["太字", "斜体", "大", "小", "段落を反映"]
-                        .into_iter()
-                        .enumerate()
-                    {
-                        defs = defs.child(
-                            panel::button(("style-def", i), label)
-                                .on_click(cx.listener(move |v, _, _, cx| v.redefine_style(i, cx))),
-                        );
-                    }
-                    for (i, (id, _)) in choices.iter().enumerate() {
-                        let id = id.clone();
-                        let on = cur.as_deref() == Some(id.as_str());
-                        let item = button::button(("style", i))
-                            .hover(|s| s.bg(theme::HOVER))
-                            .px_2()
-                            .text_xs()
-                            .child(styles_ui::label(&choices, i))
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                let id = id.clone();
-                                v.act(cx, move |t| {
-                                    t.edit_selection(|e, a, b| e.apply_style(a, b, Some(&id)));
-                                })
-                            }));
-                        col = col.child(if on { item.bg(theme::ACCENT) } else { item });
-                    }
-                    col = col
-                        .child(panel::hint(
-                            "いまのスタイルの定義を変える（同じスタイルの段落すべてに反映。元に戻せません）",
-                        ))
-                        .child(defs);
-                }
-                inspector::Section::List => {
-                    col = col
-                        .child(panel::heading("箇条書きと番号"))
-                        .child(panel::hint(
-                            "道具バーの「箇条書き」「番号」と、ここの「段下げ」「段上げ」で操作します",
-                        ))
-                        .child(
-                            panel::row()
-                                .child(panel::button("rp-lvl-down", "段下げ").on_click(
-                                    cx.listener(|v, _, _, cx| {
-                                        v.act(cx, |t| {
-                                            t.edit_selection(|e, a, b| e.shift_list_level(a, b, 1));
-                                        })
-                                    }),
-                                ))
-                                .child(panel::button("rp-lvl-up", "段上げ").on_click(
-                                    cx.listener(|v, _, _, cx| {
-                                        v.act(cx, |t| {
-                                            t.edit_selection(|e, a, b| {
-                                                e.shift_list_level(a, b, -1)
-                                            });
-                                        })
-                                    }),
-                                )),
-                        );
-                }
-                inspector::Section::Table => {
-                    col = col.child(self.table_pane(cx));
-                }
-                inspector::Section::Image => {
-                    col = col.child(self.image_pane(cx));
-                }
-                inspector::Section::Page => {}
-            }
-        }
-        if show_page {
-            col = col.child(self.page_pane(cx));
         }
         col
     }
@@ -1569,222 +1321,6 @@ impl WriterApp {
     fn author_name(&self) -> String {
         revisions_ui::author_or_default(&self.author)
     }
-
-    fn status_text(&self) -> String {
-        let Some(o) = self.open.as_ref() else {
-            return String::new();
-        };
-        let h = o.input.head();
-        let page = o.view.page_of_block(h.block).unwrap_or(0);
-        let mut s = format!(
-            "{} ・ 段落 {} ・ {} 文字目",
-            screen_text::page_and_chars(
-                page,
-                o.view.page_count(),
-                screen_text::char_count(o.input.editor().document())
-            ),
-            h.block + 1,
-            h.offset
-        );
-        if o.prepared.iter().any(Option::is_none) {
-            s.push_str(" ・ ");
-            s.push_str(screen_text::COMPUTING);
-        }
-        s.push_str(" ・ ");
-        s.push_str(o.save.status(o.input.rev).label());
-        s.push_str(" ・ ");
-        s.push_str(&revisions_ui::status_label(
-            o.input
-                .is_tracking()
-                .then_some(self.author_name())
-                .as_deref(),
-            ppew_wml::revisions::list(o.input.editor().document()).len(),
-        ));
-        if let Some(why) = o.save.stopped().filter(|w| *w != autosave::MSG_NO_PATH) {
-            s.push_str(" ・ ");
-            s.push_str(why);
-        }
-        if let Some(n) = &o.input.notice {
-            s.push_str(" ・ ");
-            s.push_str(n);
-        }
-        s
-    }
-
-    fn editor(&self, width: f32, cx: &mut Context<Self>) -> gpui::Div {
-        let panes = ui_layout::panes(width, self.outline_open, self.right_open, self.reader.on);
-        // 欄の開け閉めは、畳む幅の編集中だけ意味がある。
-        let toggles = ui_layout::has_pane_toggles(width, self.reader.on);
-        let status = self.status_text();
-        let title = self
-            .open
-            .as_ref()
-            .and_then(|o| o.save.path())
-            .and_then(|p| p.file_name())
-            .map_or_else(|| "無題".to_string(), |n| n.to_string_lossy().into_owned());
-        let toolbar = panel::row()
-            .min_h(px(ui_layout::TOOLBAR_H))
-            .flex_none()
-            .px_2()
-            .bg(theme::PANEL)
-            .border_b_1()
-            .border_color(theme::BORDER)
-            .when(!self.reader.on, |d| {
-                d.child(
-                    panel::button("tb-open", "開く")
-                        .on_click(cx.listener(|v, _, w, cx| v.prompt_open(w, cx))),
-                )
-            })
-            .when(toggles, |d| {
-                d.child(panel::button("tb-outline", "見出し").on_click(cx.listener(
-                    |v, _, _, cx| {
-                        v.outline_open = !v.outline_open;
-                        cx.notify();
-                    },
-                )))
-                .child(
-                    panel::button("tb-right", "書式").on_click(cx.listener(|v, _, _, cx| {
-                        v.right_open = !v.right_open;
-                        cx.notify();
-                    })),
-                )
-            })
-            .when(!self.reader.on, |d| {
-                d.child(
-                    panel::button("tb-palette", "機能検索").on_click(cx.listener(|v, _, _, cx| {
-                        v.palette = Some(OpenPalette::new());
-                        cx.notify();
-                    })),
-                )
-            })
-            .child(
-                panel::button(
-                    "tb-reader",
-                    if self.reader.on {
-                        "閲覧を終える"
-                    } else {
-                        "閲覧"
-                    },
-                )
-                .on_click(cx.listener(|v, _, w, cx| v.run_command(Command::ReaderMode, w, cx))),
-            )
-            // 閲覧中は「閲覧を終える」と検索（reader_bar）だけにする。
-            .when(!self.reader.on, |d| {
-                d.child(panel::button("tb-style", "スタイル▼").on_click(cx.listener(
-                    |v, _, _, cx| {
-                        v.style_menu = !v.style_menu;
-                        cx.notify();
-                    },
-                )))
-                .child(
-                    panel::button("tb-bold", "太字")
-                        .on_click(cx.listener(|v, _, _, cx| v.act(cx, |t| t.toggle(true)))),
-                )
-                .child(
-                    panel::button("tb-italic", "斜体")
-                        .on_click(cx.listener(|v, _, _, cx| v.act(cx, |t| t.toggle(false)))),
-                )
-                .children(self.effect_buttons(cx))
-                .children(self.align_buttons(cx))
-                .child(self.list_button("tb-bullet", "箇条書き", ListKind::Bullet, cx))
-                .child(self.list_button("tb-number", "番号", ListKind::Number, cx))
-                .child(panel::button("tb-table", "表").on_click(
-                    cx.listener(|v, _, w, cx| v.run_command(Command::InsertTable, w, cx)),
-                ))
-                .child(panel::button("tb-image", "画像").on_click(
-                    cx.listener(|v, _, w, cx| v.run_command(Command::InsertImage, w, cx)),
-                ))
-                .child(
-                    panel::button("tb-undo", "元に戻す")
-                        .on_click(cx.listener(|v, _, _, cx| v.act(cx, TextInput::undo))),
-                )
-                .child(
-                    panel::button("tb-redo", "やり直す")
-                        .on_click(cx.listener(|v, _, _, cx| v.act(cx, TextInput::redo))),
-                )
-                .child(
-                    panel::button(
-                        "tb-track",
-                        if self.open.as_ref().is_some_and(|o| o.input.is_tracking()) {
-                            "履歴を記録中"
-                        } else {
-                            "変更履歴"
-                        },
-                    )
-                    .on_click(
-                        cx.listener(|v, _, w, cx| v.run_command(Command::ToggleTracking, w, cx)),
-                    ),
-                )
-                .child(
-                    panel::button("tb-save", "保存")
-                        .on_click(cx.listener(|v, _, w, cx| v.save(w, cx))),
-                )
-                .child(
-                    panel::button("tb-pdf", "PDF")
-                        .on_click(cx.listener(|v, _, w, cx| v.export_pdf(w, cx))),
-                )
-            })
-            .child(div().text_color(theme::TEXT_MUTED).child(title));
-        let mut body = div().flex().flex_1().min_h_0();
-        if panes.outline {
-            body = body.child(self.outline_pane(cx));
-        }
-        body = body
-            .child(self.pages(cx))
-            .child(div().w(px(ui_layout::BALLOON_W)).flex_none())
-            .children(self.has_margin().then(|| self.margin_pane(cx)));
-        if panes.right {
-            body = body.child(
-                div()
-                    .id("inspector")
-                    .overflow_y_scroll()
-                    .w(px(ui_layout::RIGHT_W))
-                    .h_full()
-                    .flex_none()
-                    .bg(theme::PANEL)
-                    .border_l_1()
-                    .border_color(theme::BORDER)
-                    .p_2()
-                    .child(self.inspector_pane(cx)),
-            );
-        }
-        let (entity, focus) = (cx.entity(), self.focus.clone());
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key_down))
-            .child(toolbar)
-            .children(self.style_menu_view(cx))
-            .children(self.reader_bar(cx))
-            .children(self.find_bar_view(cx))
-            .children(self.prompt_view(cx))
-            .children(self.bars(cx))
-            .child(body)
-            .children(self.palette_view(cx))
-            .child(
-                // 打った文字と IME をこのビューへ回す。
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, (), window, cx| {
-                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
-                    },
-                )
-                .absolute()
-                .size_0(),
-            )
-            .child(
-                div()
-                    .h(px(ui_layout::STATUS_H))
-                    .flex_none()
-                    .px_2()
-                    .text_xs()
-                    .text_color(theme::TEXT_MUTED)
-                    .bg(theme::PANEL)
-                    .child(status),
-            )
-    }
 }
 
 impl Render for WriterApp {
@@ -1794,11 +1330,14 @@ impl Render for WriterApp {
             self.need_focus = false;
         }
         self.prepare_next_page(window, cx);
+        if let Some(o) = self.open.as_mut() {
+            o.sync_sel();
+        }
+        // 倍率は追従（`follow_caret`）より先に決める。
+        self.update_layout(f32::from(window.viewport_size().width));
         self.follow_caret(window);
         let root = div()
             .size_full()
-            .bg(rgb(BACKGROUND_HEX))
-            .text_color(rgb(TEXT_HEX))
             // ファイルを落とすと開く。2つ目以降は別のウィンドウで。
             .on_drop(cx.listener(|v, dropped: &ExternalPaths, _, cx| {
                 let mut paths = dropped.paths().iter().cloned();
@@ -1808,11 +1347,15 @@ impl Render for WriterApp {
                 paths.for_each(|p| open_window(cx, false, Some(p)));
             }));
         if self.open.is_some() {
-            root.child(self.editor(f32::from(window.viewport_size().width), cx))
+            root.child(self.editor(window, cx))
         } else {
-            root.track_focus(&self.focus)
-                .on_key_down(cx.listener(Self::key_down))
-                .child(self.start_screen(cx))
+            root.child(
+                shell::root()
+                    .track_focus(&self.focus)
+                    .on_key_down(cx.listener(Self::key_down))
+                    .child(self.title_bar(cx))
+                    .child(self.start_screen(cx)),
+            )
         }
     }
 }
@@ -1830,10 +1373,17 @@ fn open_window(cx: &mut App, blank: bool, path: Option<PathBuf>) {
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions {
-                title: Some("PPEW Writer".into()),
-                ..Default::default()
+            // Windows は帯の右上のボタンを自分で描く必要があるので、まだ OS の題名の帯のまま。
+            titlebar: Some(if cfg!(windows) {
+                gpui::TitlebarOptions {
+                    title: Some("PPEW Writer".into()),
+                    ..Default::default()
+                }
+            } else {
+                shell::titlebar_options("PPEW Writer")
             }),
+            // 題名の帯の移動は自分で始める（AppKit に任せると帯のボタンの反応が遅れる。macOS 27）。
+            app_owns_titlebar_drag: true,
             ..Default::default()
         },
         |window, cx| {
@@ -1847,6 +1397,31 @@ fn open_window(cx: &mut App, blank: bool, path: Option<PathBuf>) {
         eprintln!("ウィンドウを開けませんでした: {error:#}");
         cx.quit();
     }
+}
+
+/// 書き出しの初めの名前。開いている文書と同じ形式なら、上書きにならないよう「のコピー」を付ける。
+fn export_name(current: Option<&std::path::Path>, ext: &str) -> String {
+    let stem = current
+        .and_then(std::path::Path::file_stem)
+        .map_or_else(|| "無題".into(), |s| s.to_string_lossy().into_owned());
+    let same = current
+        .and_then(std::path::Path::extension)
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext));
+    let copy = if same { " のコピー" } else { "" };
+    format!("{stem}{copy}.{ext}")
+}
+
+/// 選んだ形式の拡張子にそろえる。違う拡張子（「議事録 12.22」など）は消さずに後ろへ足す。
+fn with_export_ext(path: PathBuf, ext: &str) -> PathBuf {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+    {
+        return path;
+    }
+    let mut name = path.into_os_string();
+    name.push(format!(".{ext}"));
+    PathBuf::from(name)
 }
 
 fn home_dir() -> PathBuf {
@@ -2031,5 +1606,27 @@ impl EntityInputHandler for WriterApp {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{export_name, with_export_ext};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn export_keeps_the_chosen_format() {
+        let ext = |p: &str| with_export_ext(PathBuf::from(p), "md");
+        assert_eq!(ext("/a/x.MD"), PathBuf::from("/a/x.MD"));
+        assert_eq!(ext("/a/議事録 12.22"), PathBuf::from("/a/議事録 12.22.md"));
+        assert_eq!(ext("/a/x"), PathBuf::from("/a/x.md"));
+    }
+
+    #[test]
+    fn export_name_never_offers_the_open_file() {
+        let p = Path::new("/a/b.DOCX");
+        assert_eq!(export_name(Some(p), "docx"), "b のコピー.docx");
+        assert_eq!(export_name(Some(p), "md"), "b.md");
+        assert_eq!(export_name(None, "txt"), "無題.txt");
     }
 }

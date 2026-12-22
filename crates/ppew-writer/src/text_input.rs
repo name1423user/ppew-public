@@ -271,8 +271,13 @@ impl TextInput {
         }
     }
 
-    pub fn key(&mut self, key: Key, shift: bool) {
+    /// 前の操作の知らせを消す（縦書きの知らせは残す）。
+    pub fn clear_notice(&mut self) {
         self.notice = self.vertical.then(|| VERTICAL_NOTICE.to_string());
+    }
+
+    pub fn key(&mut self, key: Key, shift: bool) {
+        self.clear_notice();
         if self.is_composing() {
             return;
         }

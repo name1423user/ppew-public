@@ -160,11 +160,6 @@ pub fn images_in(doc: &Document, block: usize) -> Vec<usize> {
     }
 }
 
-/// 選んだ範囲（段落 `from`〜`to`）のどこかに画像があるか。
-pub fn has_image(doc: &Document, from: usize, to: usize) -> bool {
-    (from..=to).any(|b| !images_in(doc, b).is_empty())
-}
-
 /// 画像の (幅, 高さ, 折り返し)。
 pub fn info(doc: &Document, block: usize, run: usize) -> Option<(u64, u64, Wrap)> {
     let Some(Block::Paragraph(p)) = doc.body.get(block) else {
@@ -280,7 +275,6 @@ mod image_ui {
         e.insert_image(at, "png", png(10, 10), 1000, 500).unwrap();
         let runs = images_in(e.document(), 0);
         assert_eq!(runs.len(), 1);
-        assert!(has_image(e.document(), 0, 0));
         resize_step(&mut e, 0, runs[0], true).unwrap();
         assert_eq!(
             info(e.document(), 0, runs[0]),

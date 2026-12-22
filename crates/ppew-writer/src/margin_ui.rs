@@ -110,11 +110,13 @@ impl WriterApp {
         let Some(o) = self.open.as_ref() else {
             return false;
         };
-        let doc = o.input.editor().document();
-        self.margin_open
-            && (!revisions_ui::balloons(doc, self.rev_view).is_empty()
-                || !comments_ui::cards(doc, self.show_resolved).is_empty()
-                || !footnotes_ui::items(doc).is_empty())
+        let i = &o.info;
+        let comments = if self.show_resolved {
+            i.comments
+        } else {
+            i.open_comments
+        };
+        self.margin_open && (i.balloons || comments || i.notes)
     }
 
     fn card_button(

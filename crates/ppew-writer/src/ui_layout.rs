@@ -1,44 +1,95 @@
-//! 編集画面の寸法と、左右の欄を畳む決まり（GPUI なし、WR-M2-6a、SPEC 9章）。
+//! 編集画面の紙の倍率と、左右の欄の開け閉めの記録（GPUI なし、SPEC 9章・docs/UI-DESIGN.md）。
 
-/// この幅以上なら見出し一覧と右パネルを常に出す。未満なら畳む。
-pub const WIDE_MIN: f32 = 1280.0;
-pub const TOOLBAR_H: f32 = 40.0;
-pub const STATUS_H: f32 = 24.0;
-pub const OUTLINE_W: f32 = 220.0;
-pub const RIGHT_W: f32 = 280.0;
-/// ページの右の吹き出し（コメント）の余白。
-pub const BALLOON_W: f32 = 48.0;
+use std::path::Path;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Panes {
-    pub outline: bool,
-    pub right: bool,
+/// 紙の左右に空ける幅の合計（px）。
+pub const SIDE_GAP: f32 = 96.0;
+/// 幅に合わせるときの倍率の下限と上限（1.0 は 96dpi）。
+pub const FIT_MIN: f32 = 0.5;
+pub const FIT_MAX: f32 = 1.04;
+/// 左の見出しの一覧と右の欄の幅（px）。
+pub const OUTLINE_W: f32 = 217.0;
+pub const RIGHT_W: f32 = 273.0;
+
+/// 空いた幅 `room` に `pages` 枚（幅 `page_w` px、間 `gap`）が入る倍率。
+pub fn fit_scale(room: f32, page_w: f32, pages: usize, gap: f32) -> f32 {
+    let n = pages.max(1) as f32;
+    ((room - SIDE_GAP - gap * (n - 1.0)) / (page_w * n)).clamp(FIT_MIN, FIT_MAX)
 }
 
-/// 幅 `width` での左右の欄。広ければ両方出し、狭ければ利用者が開いた欄（`*_open`）だけ出す。
-/// 閲覧モード（`reader`）は幅によらず見出し一覧だけ（AC-033）。
-pub fn panes(width: f32, outline_open: bool, right_open: bool, reader: bool) -> Panes {
+/// 右の欄の見出し。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SideTab {
+    Para,
+    Page,
+}
+
+/// 左右の欄の開け閉め。始めは両方閉じ、次に開いたときも覚えている。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Panels {
+    pub outline: bool,
+    pub side: Option<SideTab>,
+}
+
+/// 実際に出す欄。閲覧モードは見出しの一覧だけ（AC-033）。
+pub fn visible(p: Panels, reader: bool) -> Panels {
     if reader {
-        Panes {
+        Panels {
             outline: true,
-            right: false,
-        }
-    } else if width >= WIDE_MIN {
-        Panes {
-            outline: true,
-            right: true,
+            side: None,
         }
     } else {
-        Panes {
-            outline: outline_open,
-            right: right_open,
-        }
+        p
     }
 }
 
-/// 「見出し」「書式」のボタンを出すか（広い幅と閲覧モードでは押しても変わらない）。
-pub fn has_pane_toggles(width: f32, reader: bool) -> bool {
-    !reader && width < WIDE_MIN
+const FILE: &str = "panels.txt";
+
+pub fn parse(text: &str) -> Panels {
+    let mut p = Panels::default();
+    for line in text.lines() {
+        match line.trim() {
+            "outline" => p.outline = true,
+            "para" => p.side = Some(SideTab::Para),
+            "page" => p.side = Some(SideTab::Page),
+            _ => {}
+        }
+    }
+    p
+}
+
+pub fn serialize(p: Panels) -> String {
+    let side = match p.side {
+        Some(SideTab::Para) => "para\n",
+        Some(SideTab::Page) => "page\n",
+        None => "",
+    };
+    format!("{}{side}", if p.outline { "outline\n" } else { "" })
+}
+
+// mutants: untested — 本物の設定フォルダを読む入口（parse でテスト済み）
+pub fn load() -> Panels {
+    dir().map_or_else(Panels::default, |d| load_from(&d))
+}
+
+fn load_from(dir: &Path) -> Panels {
+    std::fs::read_to_string(dir.join(FILE))
+        .map(|t| parse(&t))
+        .unwrap_or_default()
+}
+
+// mutants: untested — 本物の設定フォルダに書く入口
+pub fn save(p: Panels) {
+    if let Some(d) = dir()
+        && let Err(e) =
+            std::fs::create_dir_all(&d).and_then(|()| std::fs::write(d.join(FILE), serialize(p)))
+    {
+        eprintln!("欄の開け閉めを記録できませんでした: {e}");
+    }
+}
+
+fn dir() -> Option<std::path::PathBuf> {
+    crate::recent::app_dir_with(|k| std::env::var_os(k))
 }
 
 #[cfg(test)]
@@ -46,36 +97,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn folds_below_1280() {
-        let all = Panes {
-            outline: true,
-            right: true,
-        };
-        assert_eq!(panes(1280.0, false, false, false), all);
-        assert_eq!(
-            panes(1279.0, false, false, false),
-            Panes {
-                outline: false,
-                right: false
-            }
-        );
-        assert_eq!(
-            panes(800.0, true, false, false),
-            Panes {
-                outline: true,
-                right: false
-            }
-        );
+    fn fit_scale_fills_the_room_within_limits() {
+        assert_eq!(fit_scale(1440.0, 800.0, 1, 16.0), FIT_MAX);
+        assert_eq!(fit_scale(896.0, 1000.0, 1, 16.0), 0.8);
+        assert_eq!(fit_scale(1112.0, 1000.0, 2, 16.0), 0.5);
+        assert_eq!(fit_scale(100.0, 800.0, 1, 16.0), FIT_MIN);
     }
 
     #[test]
-    fn reader_mode_hides_right_pane_at_any_width() {
-        for width in [800.0, 1920.0] {
-            let p = panes(width, false, true, true);
-            assert!(p.outline && !p.right, "{width}");
-            assert!(!has_pane_toggles(width, true));
+    fn reader_mode_shows_only_the_outline() {
+        let open = Panels {
+            outline: false,
+            side: Some(SideTab::Para),
+        };
+        let shown = visible(open, true);
+        assert!(shown.outline && shown.side.is_none());
+        assert_eq!(visible(open, false), open);
+    }
+
+    #[test]
+    fn panels_start_closed_and_round_trip() {
+        assert_eq!(parse(""), Panels::default());
+        for p in [
+            Panels::default(),
+            Panels {
+                outline: true,
+                side: Some(SideTab::Page),
+            },
+            Panels {
+                outline: false,
+                side: Some(SideTab::Para),
+            },
+        ] {
+            assert_eq!(parse(&serialize(p)), p);
         }
-        assert!(has_pane_toggles(1279.0, false));
-        assert!(!has_pane_toggles(1280.0, false));
     }
 }
