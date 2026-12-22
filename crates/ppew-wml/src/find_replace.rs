@@ -1,7 +1,7 @@
 //! 検索と置換（WR-M3-8a）。本文の段落だけが対象（表のセル・ヘッダー・脚注の中は WR-M3-8b 以降）。
 //! 置換は全部まとめて本文の差し替え1歩なので、1回で元に戻せる。変更履歴の記録中の置換は削除と挿入の印になる（WR-M4-2a、`revisions.rs`）。
 
-use crate::edit::{EditError, Editor, PASTE_MAX_CHARS, Pos, Step, char_len, slice_runs};
+use crate::edit::{EditError, Editor, PASTE_MAX_CHARS, Pos, Step, char_len, split_runs};
 use crate::model::*;
 use crate::revisions::tracked_replace;
 
@@ -159,24 +159,28 @@ impl Editor {
                 blocks.push(Block::Paragraph(tracked_replace(&para, &spans, with, rec)));
                 continue;
             }
-            let mut runs = vec![];
             let mut at = 0;
-            for m in mine {
+            for m in &mine {
                 if m.from.offset < at || m.to.offset > len || m.from.offset > m.to.offset {
                     return Err(EditError::OutOfRange);
                 }
-                runs.extend(slice_runs(&para.runs, at, m.from.offset));
-                if !with.is_empty() {
-                    let mut r = slice_runs(&para.runs, m.from.offset, m.to.offset)
-                        .into_iter()
-                        .next()
-                        .unwrap_or_default();
-                    r.text = with.to_string();
-                    runs.push(r);
-                }
                 at = m.to.offset;
             }
-            runs.extend(slice_runs(&para.runs, at, len));
+            // 後ろから差し替える。該当の中の文字の無いラン（挿入画像・脚注の参照）は置き換えた文字の前に残す
+            let mut runs = para.runs.clone();
+            for m in mine.iter().rev() {
+                let i = split_runs(&mut runs, m.from.offset);
+                let j = split_runs(&mut runs, m.to.offset);
+                let (mut kept, text): (Vec<_>, Vec<_>) =
+                    runs.drain(i..j).partition(|r| r.text.is_empty());
+                if !with.is_empty()
+                    && let Some(mut r) = text.into_iter().next()
+                {
+                    r.text = with.to_string();
+                    kept.push(r);
+                }
+                runs.splice(i..i, kept);
+            }
             blocks.push(Block::Paragraph(Paragraph { runs, ..para }));
         }
         self.run(Step::Body(a, z - a + 1, blocks))?;

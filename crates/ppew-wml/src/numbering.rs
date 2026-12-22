@@ -12,6 +12,15 @@ const MAX_LEVEL: u32 = 8;
 /// 英字・ローマ数字で表す番号の上限（Word の開始番号の上限）。超えたら数字。文字列が巨大になるのを防ぐ。
 const MAX_LETTER_NUMBER: u32 = 32767;
 
+/// 番号の書式（`w:lvlText`）の上限（文字数）。超えた分は表示しない（資料の定義は変えない）。
+const MAX_LVL_TEXT: usize = 255;
+/// 置き換えた後の番号の上限（文字数）。英字の番号1つ（最長 1261 文字）は切れない大きさ。
+const MAX_LABEL: usize = 2048;
+
+fn capped(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
 fn roman(mut n: u32, upper: bool) -> String {
     const T: [(u32, &str); 13] = [
         (1000, "m"),
@@ -76,9 +85,10 @@ pub fn labels(doc: &Document) -> Vec<Option<String>> {
             cur[l] = Some(cur[l].map_or(lvl.start, |v| v.saturating_add(1)));
             cur[l + 1..].fill(None);
             if lvl.fmt == "bullet" {
-                return Some(lvl.text.clone());
+                return Some(capped(&lvl.text, MAX_LVL_TEXT));
             }
-            let mut out = lvl.text.clone();
+            // 置き換える前に切る（`%1` を大量に並べて巨大な文字列を作らせない）
+            let mut out = capped(&lvl.text, MAX_LVL_TEXT);
             for k in (0..=MAX_LEVEL as usize).rev() {
                 let pat = format!("%{}", k + 1);
                 if !out.contains(&pat) {
@@ -88,7 +98,7 @@ pub fn labels(doc: &Document) -> Vec<Option<String>> {
                 let v = cur[k].unwrap_or_else(|| kl.map_or(1, |x| x.start));
                 out = out.replace(&pat, &format(kl.map_or("decimal", |x| x.fmt.as_str()), v));
             }
-            Some(out)
+            Some(capped(&out, MAX_LABEL))
         })
         .collect()
 }
