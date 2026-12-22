@@ -14,6 +14,7 @@ use crate::selection_transform::Align;
 use crate::slide_ops::SLIDE_SIZES;
 use crate::text_editing::Toggle;
 use ppew_core::model::{Align as TextAlign, Direction};
+use ppew_ui::quick::{self, Quick};
 
 /// 文字の書式（右パネルの「文字」と同じ）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +45,8 @@ pub enum InsertCmd {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    /// 打った文字から作る候補（UX-04）。
+    Quick(Quick),
     /// 新しい資料を作る（保存先を選ぶ）。
     New,
     /// 保存（.ppt から開いた資料は .pptx の別名保存）。
@@ -57,6 +60,10 @@ pub enum Command {
     ExportPdf,
     /// 前の版をのぞく（UX-01）。
     Versions,
+    /// Sheets でコピーしたセルの数字を、つないで貼り付ける（UX-03）。
+    PasteLinked,
+    /// つながった数字を元の表と比べる（UX-03）。
+    CheckLinks,
     /// 開いている資料はそのままで、.pptx の写しを書き出す。
     ExportCopy,
     StartShow,
@@ -191,6 +198,18 @@ pub fn entries(layouts: &[String]) -> Vec<Entry> {
         Versions,
         "前の版をのぞく".into(),
         "まえのはん 版 履歴 りれき 控え ひかえ 戻す もどす バックアップ version history backup",
+        "",
+    );
+    add(
+        PasteLinked,
+        "表の数字をつないで貼り付ける".into(),
+        "つないで はりつけ 貼り付け 数字 表 sheets セル リンク paste link",
+        "",
+    );
+    add(
+        CheckLinks,
+        "つながった数字を確かめる".into(),
+        "つながった 数字 古い 更新 比べる 表 sheets link update",
         "",
     );
     add(
@@ -537,6 +556,12 @@ pub fn entries(layouts: &[String]) -> Vec<Entry> {
 
 /// 使えるなら `Ok`。使えないなら理由（候補に薄く出し、Enter で知らせる）。
 pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
+    // 移動・計算・最近のファイルは何も書き換えない。大きさと色は文字の書式の決まりに従う。
+    if let Command::Quick(q) = cmd
+        && !matches!(q, quick::Quick::Size(_) | quick::Quick::Color(_))
+    {
+        return Ok(());
+    }
     use Command::*;
     let read_ok = matches!(
         cmd,
@@ -555,6 +580,7 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
             | Find
             | ShowComments
             | Versions
+            | CheckLinks
             | SaveAs
             | Reload
     );
@@ -596,7 +622,7 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
             Err("図形を1つ選んでから使ってください")
         }
         Align(_) if ctx.kind == PanelKind::Slide => Err("図形を選んでから使ってください"),
-        Text(_) if !ctx.has_text => Err("文字のある図形を選んでから使ってください"),
+        Text(_) | Quick(_) if !ctx.has_text => Err("文字のある図形を選んでから使ってください"),
         Fill(_) | Line(_) if !matches!(ctx.kind, PanelKind::Shape(_) | PanelKind::Text(_)) => {
             Err("図形を1つ選んでから使ってください")
         }
@@ -615,6 +641,43 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
     }
 }
 
+/// 打った文字から作る候補（UX-04）。`top` は機能より先、`bottom` は後ろに並べる。
+/// `hits` は言葉が当たったスライドの番号。
+pub fn quick_entries(
+    query: &str,
+    ctx: &Ctx,
+    hits: &[usize],
+    recent: &[std::path::PathBuf],
+) -> (Vec<Entry>, Vec<Entry>) {
+    let wrap = Command::Quick;
+    let mut top: Vec<Entry> = Vec::new();
+    if let Some(i) = quick::nth(query, &["枚目", "枚"], ctx.slides) {
+        let name = format!("{} 枚目へ移動", i + 1);
+        top.push(quick::entry(wrap(Quick::Nth(i)), name));
+    }
+    if let Some(s) = quick::size(query) {
+        let name = format!("文字の大きさを {} にする", f64::from(s) / 100.0);
+        top.push(quick::entry(wrap(Quick::Size(s)), name));
+    }
+    if let Some((color, rgb)) = quick::color(query) {
+        let name = format!("文字の色を{color}にする");
+        top.push(quick::entry(wrap(Quick::Color(rgb)), name));
+    }
+    // 動かない候補は出さない。
+    top.retain(|e| available(e.command, ctx).is_ok());
+    let word = quick::excerpt(query.trim());
+    let mut bottom: Vec<Entry> = hits
+        .iter()
+        .take(5)
+        .map(|&i| {
+            let name = format!("本文の「{word}」: {} 枚目へ", i + 1);
+            quick::entry(wrap(Quick::Nth(i)), name)
+        })
+        .collect();
+    bottom.extend(quick::recent_entries(query, recent, wrap));
+    (top, bottom)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -630,6 +693,33 @@ mod tests {
             external: External::None,
             can_overwrite: false,
         }
+    }
+
+    #[test]
+    fn quick_entries_offer_only_what_works() {
+        let c = ctx(PanelKind::Slide);
+        let names = |q: &str, c: &Ctx| -> Vec<Command> {
+            let (top, bottom) = quick_entries(q, c, &[1], &[]);
+            top.iter().chain(&bottom).map(|e| e.command).collect()
+        };
+        let hit = Command::Quick(Quick::Nth(1));
+        assert_eq!(names("3枚目", &c), [Command::Quick(Quick::Nth(2)), hit]);
+        assert_eq!(names("4枚目", &c), [hit]);
+        // 文字を選んでいなければ、大きさ・色は出さない。
+        assert_eq!(names("文字 48", &c), [hit]);
+        let text = Ctx {
+            has_text: true,
+            ..c
+        };
+        assert_eq!(
+            names("朱", &text),
+            [Command::Quick(Quick::Color(0xeb6101)), hit]
+        );
+        let reading = Ctx {
+            reading: true,
+            ..text
+        };
+        assert_eq!(names("朱", &reading), [hit]);
     }
 
     #[test]

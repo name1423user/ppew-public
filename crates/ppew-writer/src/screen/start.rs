@@ -26,6 +26,7 @@ fn glyph(c: Command) -> Option<&'static str> {
         C::Open => icon::OPEN,
         C::Save | C::SaveAs => icon::SAVE,
         C::ExportPdf => icon::PDF,
+        C::ExportPng => icon::IMAGE,
         C::Undo => icon::UNDO,
         C::Redo => icon::REDO,
         C::Bold => icon::BOLD,

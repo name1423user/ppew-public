@@ -55,7 +55,37 @@ pub(crate) fn cell_range(r: &Rect) -> CellRange {
     )
 }
 
+/// 「つなげる形でコピー」が使えないときの文言。
+pub const LINK_NEEDS_SAVED: &str = "つなげてコピーするには、先に表を保存してください";
+pub const LINK_NEEDS_VALUE: &str =
+    "値の入ったセルを 1 つ選んでください（改行のある文字は使えません）";
+
 impl Book {
+    /// UX-03（D-167）: 選んだセル（範囲なら左上）の、表示どおりの文字と場所。
+    pub fn copy_link(&self) -> Result<ppew_core::links::Copied, &'static str> {
+        let file = self
+            .file
+            .as_ref()
+            .filter(|f| !f.autosave.dirty() && self.edit.is_none())
+            .ok_or(LINK_NEEDS_SAVED)?;
+        let path = std::fs::canonicalize(&file.path).map_err(|_| LINK_NEEDS_SAVED)?;
+        let doc = self.doc.as_ref().ok_or(LINK_NEEDS_SAVED)?;
+        let rect = self.sel.rect(self.state.sel);
+        let (row, col, ..) = cell_range(&rect);
+        let value = doc.wb.cell_text(self.active as u32, row, col);
+        let value = value.trim();
+        if value.is_empty() || value.contains('\n') {
+            return Err(LINK_NEEDS_VALUE);
+        }
+        let sheet = doc.wb.sheet_names().get(self.active).cloned();
+        Ok(ppew_core::links::Copied {
+            path: path.to_str().ok_or(LINK_NEEDS_SAVED)?.to_owned(),
+            sheet: sheet.ok_or(LINK_NEEDS_SAVED)?,
+            cell: format!("{}{row}", crate::grid::col_name(rect.c0)),
+            value: value.to_owned(),
+        })
+    }
+
     /// ⌘C・⌘X・⌘V を当てる（他のキーは `key` へ）。`read` は OS のクリップボードの文字（⌘V のときだけ読む）。
     /// クリップボードに書く文字があれば返す。
     pub fn clip_key(

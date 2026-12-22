@@ -2,6 +2,7 @@
 pub mod bench;
 pub mod caption;
 pub mod cell_edit;
+pub mod check;
 pub mod clipboard;
 pub mod comments;
 pub mod docx;

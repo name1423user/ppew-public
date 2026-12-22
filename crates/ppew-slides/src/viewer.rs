@@ -49,6 +49,7 @@ mod find;
 #[cfg(test)]
 mod flow_tests;
 mod line;
+mod linked;
 mod menus;
 mod notes;
 mod palette;
@@ -97,6 +98,10 @@ struct Doc {
     /// 開いた時のパッケージと、読み込み直後の資料モデル（保存で比べる元。D-015）。保存後も差し替えない。
     /// `base` は開いた時は `presentation` と同じ `Arc` で、最初の編集で写しが分かれる。
     package: Option<Arc<Package>>,
+    /// つながった数字（D-167）と、読み込んだ時の一覧、直前に確かめた古い数字。
+    links: Vec<ppew_core::links::Link>,
+    loaded_links: Vec<ppew_core::links::Link>,
+    stale: Option<Vec<ppew_slides::linked::Stale>>,
     base: Arc<Presentation>,
     /// .ppt として開いた（上書きせず .pptx の別名保存。D-012）。
     legacy: bool,
@@ -317,6 +322,8 @@ pub struct Viewer {
     reload_ask: bool,
     /// 「捨てて閉じる」を選んだ（終了の直前にも書かない）。
     discarded: bool,
+    /// コマンド検索で行き先を試している間の、元のスライドと選択。
+    preview: Option<(usize, Selection)>,
     /// 開いている「前の版をのぞく」。
     versions: Option<versions::Versions>,
     /// 自分が最後に書いた形。裏の保存と閉じる前の保存が同時に書かないための鍵も兼ねる。
@@ -406,6 +413,7 @@ impl Viewer {
             reload_ask: false,
             discarded: false,
             versions: None,
+            preview: None,
             written: Arc::default(),
             autosave_task: None,
             watch_task: None,
@@ -534,7 +542,15 @@ impl Viewer {
         let mut missing = MissingFonts::default();
         missing.update(opened.fonts.substitutions());
         let legacy = opened.legacy;
+        let links = opened
+            .package
+            .as_ref()
+            .map(ppew_ooxml::load_links)
+            .unwrap_or_default();
         let mut doc = Doc {
+            loaded_links: links.clone(),
+            links,
+            stale: None,
             path,
             base: presentation.clone(),
             presentation,
@@ -1583,6 +1599,9 @@ mod tests {
             path: PathBuf::from("/a/編集中.pptx"),
             presentation: Arc::new(Presentation::default()),
             package: None,
+            links: Vec::new(),
+            loaded_links: Vec::new(),
+            stale: None,
             base: Arc::new(Presentation::default()),
             legacy: false,
             autosave: Autosave::new(false),

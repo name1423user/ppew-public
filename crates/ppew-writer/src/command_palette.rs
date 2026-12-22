@@ -17,6 +17,7 @@ pub enum Command {
     Save,
     SaveAs,
     ExportPdf,
+    ExportPng,
     /// 写しの書き出し（`EXPORT_ITEMS` の番号）。
     Export(usize),
     /// 箇条書き・番号（`LIST_ITEMS` の番号）。
@@ -46,6 +47,8 @@ pub enum Command {
     /// 文書内の検索（⌘F）・置換（⌘H）。
     Find,
     Replace,
+    /// 検索の条件の切り替え（`FIND_OPT_ITEMS` の番号）。
+    FindOpt(usize),
     InsertTable,
     InsertImage,
     /// 右パネルのページ設定を開く。
@@ -113,6 +116,16 @@ pub const VALUE_ITEMS: [&str; 9] = [
     "画像の高さを数値で指定",
 ];
 
+/// 検索の条件（`FindBar::toggles` の順）。
+pub const FIND_OPT_ITEMS: [&str; 6] = [
+    "検索: 大/小を区別を切り替え",
+    "検索: 単語のみを切り替え",
+    "検索: 太字のみを切り替え",
+    "検索: 斜体のみを切り替え",
+    "検索: 下線のみを切り替え",
+    "検索: スタイルの条件を切り替え",
+];
+
 /// PDF 以外の書き出し（名前・拡張子）。
 pub const EXPORT_ITEMS: [(&str, &str); 5] = [
     ("Word（.docx）に書き出す", "docx"),
@@ -161,6 +174,12 @@ pub fn entries() -> Vec<Entry> {
             sc("⌘⇧S", "Ctrl+Shift+S"),
         ),
         e(C::ExportPdf, "PDF に書き出す", "pdf export 書き出し", ""),
+        e(
+            C::ExportPng,
+            "PNG 画像に書き出す（ページごと）",
+            "png image export 書き出し 画像",
+            "",
+        ),
         e(C::Undo, "元に戻す", "undo", sc("⌘Z", "Ctrl+Z")),
         e(C::Redo, "やり直す", "redo", sc("⌘⇧Z", "Ctrl+Shift+Z")),
         e(C::Bold, "太字", "bold ボールド", sc("⌘B", "Ctrl+B")),
@@ -338,6 +357,12 @@ pub fn entries() -> Vec<Entry> {
         ),
     ]);
     v.extend(
+        FIND_OPT_ITEMS
+            .iter()
+            .enumerate()
+            .map(|(i, n)| e(C::FindOpt(i), n, "find search 条件 書式", "")),
+    );
+    v.extend(
         crate::table_ui::ITEMS
             .iter()
             .enumerate()
@@ -434,6 +459,8 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         {
             Err("閲覧モードでは編集できません")
         }
+        // 閲覧の検索には条件が無い。
+        C::FindOpt(_) if ctx.reader => Err("閲覧モードでは使えません"),
         C::Replace
         | C::InsertTable
         | C::InsertImage

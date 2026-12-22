@@ -155,6 +155,8 @@ struct PdfApp {
     palette: Option<command_palette::Palette>,
     palette_input: LineInput,
     palette_query: String,
+    /// コマンド検索で行き先を試している間の、元のページと位置。
+    preview: Option<(usize, (f32, f32))>,
     commands: Vec<command_palette::Entry>,
     /// ページ一覧の選びと右クリックのメニュー（PD-M4-3c）。
     pages: page_list::Ui,
@@ -250,6 +252,7 @@ impl PdfApp {
             palette: None,
             palette_input: LineInput::default(),
             palette_query: String::new(),
+            preview: None,
             commands: Vec::new(),
             pages: page_list::Ui::default(),
             merge: None,

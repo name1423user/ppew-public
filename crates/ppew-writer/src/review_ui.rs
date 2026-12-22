@@ -4,6 +4,7 @@
 
 use gpui::Context;
 use ppew_ui::line_input::LineInput;
+use ppew_wml::edit::Editor;
 use ppew_wml::model::PageField;
 
 use crate::command_palette::Command;
@@ -86,6 +87,15 @@ impl WriterApp {
                 });
             }
             Command::UpdateCaptions => {
+                // 0件でも操作にすると未保存になるので、写しで先に数える。
+                let none = self.open.as_ref().is_some_and(|o| {
+                    let doc = o.input.editor().document().clone();
+                    matches!(Editor::new(doc).renumber_captions(), Ok(0))
+                });
+                if let Some(o) = self.open.as_mut().filter(|_| none) {
+                    o.input.notice = Some("振り直す図表番号はありません".into());
+                    return true;
+                }
                 self.act(cx, |t| {
                     t.edit_document(|e| e.renumber_captions().map(|_| ()));
                 });

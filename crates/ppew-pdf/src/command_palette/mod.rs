@@ -2,6 +2,7 @@
 //! あいまい検索と一覧の描画は `ppew_ui::command_palette`。実装のない機能（回転など）は一覧に出さない。
 
 use ppew_ui::command_palette::Entry as UiEntry;
+use ppew_ui::quick::{self, Quick};
 
 use crate::annotate_ui::{PALETTE, Tool};
 use crate::page_list::Item;
@@ -17,6 +18,8 @@ pub type Entry = UiEntry<Command>;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
+    /// 打った文字から作る候補（UX-04）。
+    Quick(Quick),
     Tool(Tool),
     TextEdit,
     Ocr,
@@ -413,7 +416,9 @@ pub fn category(cmd: Command) -> &'static str {
         Tool(_) | ClearSelection | SelectNext | SelectPrev | Delete | Color(_) | WidthUp
         | WidthDown | OpacityUp | OpacityDown => "注釈",
         Undo | Redo | Find | FindNext | FindPrev => "編集",
-        Save | ForgetPassword | Versions => "ファイル",
+        Save | ForgetPassword | Versions | Quick(self::Quick::Recent(_)) => "ファイル",
+        Quick(self::Quick::Find) => "検索",
+        Quick(_) => "移動",
         Sign | SignatureRegister | SignaturePlace => "署名",
         Merge | Split | Page(_) => "ページ",
         TextEdit => "文字",
@@ -453,6 +458,28 @@ pub fn is_edit(cmd: Command) -> bool {
             | OpacityUp
             | OpacityDown
     )
+}
+
+/// 打った文字から作る候補（UX-04）。`top` は機能より先、`bottom` は後ろに並べる。
+/// 本文の当たりは裏で探すので、件数を出さずに検索の欄へ回す。
+pub fn quick_entries(
+    query: &str,
+    c: &Ctx,
+    recent: &[std::path::PathBuf],
+) -> (Vec<Entry>, Vec<Entry>) {
+    let wrap = Command::Quick;
+    let mut top: Vec<Entry> = Vec::new();
+    if let Some(i) = quick::nth(query, &["ページ目", "ページ", "頁"], c.pages) {
+        let name = format!("{} ページへ移動", i + 1);
+        top.push(quick::entry(wrap(Quick::Nth(i)), name));
+    }
+    let mut bottom = Vec::new();
+    if !query.trim().is_empty() {
+        let name = format!("本文で「{}」を検索", quick::excerpt(query.trim()));
+        bottom.push(quick::entry(wrap(Quick::Find), name));
+    }
+    bottom.extend(quick::recent_entries(query, recent, wrap));
+    (top, bottom)
 }
 
 /// 実行できるか。できないときは候補に薄く出す理由。

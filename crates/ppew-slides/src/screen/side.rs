@@ -65,7 +65,13 @@ impl Viewer {
             .min_h_0()
             .overflow_y_scroll()
             .children(match tab {
-                SideTab::Format => self.format_sections(doc, cx),
+                SideTab::Format => {
+                    let mut sections = self.format_sections(doc, cx);
+                    if let Some(s) = self.linked_section(doc, cx) {
+                        sections.insert(0, s);
+                    }
+                    sections
+                }
                 SideTab::Motion => self.motion_sections(doc, cx),
                 SideTab::Comments => vec![self.comments_body(doc, cx)],
             });

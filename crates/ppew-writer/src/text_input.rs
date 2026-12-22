@@ -271,14 +271,6 @@ impl TextInput {
         }
     }
 
-    /// 選択の始めの、本文での位置（セルの中ならその表の頭）。
-    pub fn body_pos(&self) -> Pos {
-        self.cell.map_or(self.selection().0, |c| Pos {
-            block: c.block,
-            offset: 0,
-        })
-    }
-
     /// キャレットのある、本文のブロックの番号（セルの中ならその表）。
     pub fn body_block(&self) -> usize {
         self.cell.map_or(self.head.block, |c| c.block)

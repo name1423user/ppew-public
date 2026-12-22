@@ -10,6 +10,7 @@ default-run = "ppew-slides"
 [dependencies]
 ppew-core.workspace = true
 ppew-ooxml.workspace = true
+ppew-sml.workspace = true
 ppew-ui.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true

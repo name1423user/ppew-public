@@ -5352,6 +5352,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "ppew-core",
  "ppew-ooxml",
+ "ppew-sml",
  "ppew-ui",
 ]
 
@@ -5400,7 +5401,9 @@ version = "1.6.8"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "hayro",
  "ppew-core",
+ "ppew-pdfcore",
  "ppew-ui",
  "ppew-wml",
 ]

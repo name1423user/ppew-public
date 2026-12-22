@@ -19,6 +19,13 @@ use ppew_ui::dialog::dialog;
 use ppew_ui::notice;
 
 use super::{Phase, Viewer};
+
+/// 写しを書く元（パッケージ・書くつながり・読み込み直後の資料）。
+type Exported = (
+    Arc<Package>,
+    Option<Vec<ppew_core::links::Link>>,
+    Arc<Presentation>,
+);
 use crate::theme;
 
 impl Viewer {
@@ -93,8 +100,10 @@ impl Viewer {
             return;
         };
         let token = doc.autosave.begin();
+        let links = super::linked::to_write(doc);
         let job = (
             pkg,
+            links,
             doc.base.clone(),
             doc.presentation.clone(),
             doc.path.clone(),
@@ -107,10 +116,13 @@ impl Viewer {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let (pkg, base, pres, path, known) = job;
+                    let (pkg, links, base, pres, path, known) = job;
                     let mut written = written.lock().unwrap_or_else(|e| e.into_inner());
                     let result = ex::save_unless_changed(known, &path, |check| {
-                        ppew_ooxml::save_presentation_with(&pkg, &base, &pres, &path, check)
+                        let links = links.as_deref();
+                        ppew_ooxml::save_presentation_linked(
+                            &pkg, &base, &pres, links, &path, check,
+                        )
                     });
                     if let Ok(Saved::Done(stamp)) = &result {
                         *written = *stamp;
@@ -162,12 +174,14 @@ impl Viewer {
         };
         let written = self.written.lock().unwrap_or_else(|e| e.into_inner());
         let token = doc.autosave.begin();
+        let links = super::linked::to_write(doc);
         let write = |known| {
             ex::save_unless_changed(known, &doc.path, |check| {
-                ppew_ooxml::save_presentation_with(
+                ppew_ooxml::save_presentation_linked(
                     &pkg,
                     &doc.base,
                     &doc.presentation,
+                    links.as_deref(),
                     &doc.path,
                     check,
                 )
@@ -291,26 +305,38 @@ impl Viewer {
             let Ok(Some((token, job))) = this.update(cx, |v, _| match &mut v.phase {
                 Phase::Ready(d) if !d.autosave.saving() => Some((
                     d.autosave.begin(),
-                    (d.package.clone(), d.base.clone(), d.presentation.clone()),
+                    (
+                        d.package.clone(),
+                        super::linked::to_write(d),
+                        d.base.clone(),
+                        d.presentation.clone(),
+                    ),
                 )),
                 _ => None,
             }) else {
                 return;
             };
             let target = path.clone();
-            let result =
-                cx.background_executor()
-                    .spawn(async move {
-                        let (pkg, base, pres) = job;
-                        match pkg {
-                            // 名前だけ .ppt の .pptx: 元のパッケージから書く。
-                            Some(pkg) => ppew_ooxml::save_presentation(&pkg, &base, &pres, &target)
-                                .map(|()| 0),
-                            None => ppew_ooxml::save_presentation_new(&pres, &target),
-                        }
-                        .map(|omitted| (omitted, Stamp::read(&target)))
-                    })
-                    .await;
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let (pkg, links, base, pres) = job;
+                    match pkg {
+                        // 名前だけ .ppt の .pptx: 元のパッケージから書く。
+                        Some(pkg) => ppew_ooxml::save_presentation_linked(
+                            &pkg,
+                            &base,
+                            &pres,
+                            links.as_deref(),
+                            &target,
+                            |_| Ok(()),
+                        )
+                        .map(|()| 0),
+                        None => ppew_ooxml::save_presentation_new(&pres, &target),
+                    }
+                    .map(|omitted| (omitted, Stamp::read(&target)))
+                })
+                .await;
             let _ = this.update_in(cx, |v, window, cx| {
                 let Phase::Ready(doc) = &mut v.phase else {
                     return;
@@ -378,7 +404,10 @@ impl Viewer {
         let dir = doc.path.parent().map(Path::to_path_buf).unwrap_or_default();
         let name = copy_name(&au::pptx_path(doc.path.with_extension("")))
             .unwrap_or_else(|| "無題.pptx".into());
-        let from = doc.package.clone().map(|p| (p, doc.base.clone()));
+        let from = doc
+            .package
+            .clone()
+            .map(|p| (p, super::linked::to_write(doc), doc.base.clone()));
         let pres = doc.presentation.clone();
         self.write_pptx(dir, name, from, pres, false, window, cx);
     }
@@ -391,7 +420,7 @@ impl Viewer {
         &mut self,
         dir: PathBuf,
         name: String,
-        from: Option<(Arc<Package>, Arc<Presentation>)>,
+        from: Option<Exported>,
         pres: Arc<Presentation>,
         then_open: bool,
         window: &mut Window,
@@ -425,9 +454,15 @@ impl Viewer {
                         return Err(au::MSG_NO_BACKUP.to_string());
                     }
                     match from {
-                        Some((pkg, base)) => {
-                            ppew_ooxml::save_presentation(&pkg, &base, &pres, &target).map(|()| 0)
-                        }
+                        Some((pkg, links, base)) => ppew_ooxml::save_presentation_linked(
+                            &pkg,
+                            &base,
+                            &pres,
+                            links.as_deref(),
+                            &target,
+                            |_| Ok(()),
+                        )
+                        .map(|()| 0),
                         None => ppew_ooxml::save_presentation_new(&pres, &target),
                     }
                     .map_err(|e| classify(&e).message)

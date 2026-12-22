@@ -22,7 +22,7 @@ pub struct Entry<C> {
 }
 
 /// 比べるための形（英字は小文字、全角の英数字は半角）。
-fn norm(s: &str) -> String {
+pub(crate) fn norm(s: &str) -> String {
     s.chars()
         .map(|c| match c {
             '！'..='～' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
@@ -80,11 +80,37 @@ pub struct Palette {
     /// 候補（`entries` の番号）と、選んでいる行。
     pub results: Vec<usize>,
     pub selected: usize,
+    /// `update_quick` が一覧の前と後ろに足した件数。
+    quick: (usize, usize),
 }
 
 impl Palette {
     pub fn update<C>(&mut self, entries: &[Entry<C>], query: &str) {
         self.results = search(entries, query);
+        self.selected = 0;
+    }
+
+    /// `update` に、打った文字から作った候補（`quick`）を足す。`top` は機能より先、`bottom` は後ろに並ぶ。
+    /// 前に足した分は `entries` から取り除く。
+    pub fn update_quick<C: Clone>(
+        &mut self,
+        entries: &mut Vec<Entry<C>>,
+        top: Vec<Entry<C>>,
+        bottom: Vec<Entry<C>>,
+        query: &str,
+    ) {
+        entries.truncate(entries.len() - self.quick.1);
+        entries.drain(..self.quick.0);
+        self.quick = (top.len(), bottom.len());
+        let found = search(entries, query);
+        let base = entries.len();
+        entries.splice(0..0, top);
+        entries.extend(bottom);
+        let top = self.quick.0;
+        self.results = (0..top)
+            .chain(found.into_iter().map(|i| i + top))
+            .chain(top + base..entries.len())
+            .collect();
         self.selected = 0;
     }
 
@@ -395,6 +421,21 @@ mod tests {
         assert!(!is_palette_key("k", false, false));
         assert!(!is_palette_key("k", true, true));
         assert!(!is_palette_key("j", true, false));
+    }
+
+    #[test]
+    fn update_quick_replaces_extras_around_the_commands() {
+        let mut e = entries(&[("左揃え", ""), ("右揃え", "")]);
+        let extra = |n: &str| entries(&[(n, "")]);
+        let mut p = Palette::default();
+        p.update_quick(&mut e, extra("上"), extra("下"), "右");
+        let names = |e: &[Entry<usize>], p: &Palette| -> Vec<String> {
+            p.results.iter().map(|&i| e[i].name.clone()).collect()
+        };
+        assert_eq!(names(&e, &p), ["上", "右揃え", "下"]);
+        p.update_quick(&mut e, Vec::new(), Vec::new(), "");
+        assert_eq!(names(&e, &p), ["左揃え", "右揃え"]);
+        assert_eq!(e.len(), 2);
     }
 
     #[test]

@@ -185,6 +185,10 @@
 - 検証コマンド: `cargo test -p ppew-wml export` / `cargo test -p ppew-writer export_`
 - 見開きの余白（AC-035）: `cargo test -p ppew-wml --test mirror_margins`
 
+### UX-02: 出す前の点検の中身（AC-036、画面なし）
+- `ppew_wml::check::check(doc, package, installed_fonts)`。本文（表の中を含む）が対象。
+- 検証コマンド: `cargo test -p ppew-wml --test check` / `cargo test -p ppew-wml --lib check::`
+
 ## 対応表
 
 | AC / POC | タスク |
@@ -227,4 +231,5 @@
 | AC-033 | M3-T08 |
 | AC-034 | UI-2x |
 | AC-035 | UI-2x |
+| AC-036 | UX-02 |
 | 基盤 | M0-T01, M0-T02 |

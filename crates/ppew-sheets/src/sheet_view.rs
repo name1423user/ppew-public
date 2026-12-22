@@ -355,6 +355,8 @@ pub struct Book {
     pub plans: Vec<crate::whatif_ui::Plan>,
     /// 開いているコマンド検索（⌘K。打った文字は何より先にここへ）。
     pub palette: Option<command_palette::OpenPalette>,
+    /// コマンド検索で行き先を試している間の、元の表示（シート・位置・範囲）。
+    pub preview: Option<(usize, GridState, Selection)>,
     /// 右パネルの条件付き書式の欄。
     pub cond: conditional_format::CondPanel,
     /// 右パネルの入力規則の欄。
@@ -406,6 +408,7 @@ impl Book {
             whatif: None,
             plans: Vec::new(),
             palette: None,
+            preview: None,
             cond: conditional_format::CondPanel::default(),
             valid: validation::ValidPanel::default(),
             list_menu: None,
@@ -685,7 +688,7 @@ impl Book {
     pub fn type_text(&mut self, range: Option<std::ops::Range<usize>>, text: &str) {
         if let Some(p) = &mut self.palette {
             p.input.replace(range, text);
-            p.refresh();
+            self.palette_refresh();
             return;
         }
         if let Some(f) = &mut self.field {
@@ -708,7 +711,7 @@ impl Book {
     pub fn mark_text(&mut self, range: Option<std::ops::Range<usize>>, text: &str) {
         if let Some(p) = &mut self.palette {
             p.input.set_marked(range, text);
-            p.refresh();
+            self.palette_refresh();
             return;
         }
         if let Some(f) = &mut self.field {
