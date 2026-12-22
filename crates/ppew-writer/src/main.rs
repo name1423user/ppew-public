@@ -23,6 +23,7 @@ mod outline_drag;
 mod page_view;
 mod pdf_export;
 mod reader_mode;
+mod recent;
 mod revisions_ui;
 mod run_style_ui;
 mod screen_text;
@@ -135,7 +136,6 @@ struct WriterApp {
     /// 読み込み中。番号は後から頼んだ読み込みを勝たせるため。
     loading: bool,
     load_seq: u64,
-    /// shortcut: 最近のファイルはこの起動の間だけ覚える（保存先は WR-M2 の後続で）。
     recent: Vec<PathBuf>,
     error: Option<String>,
     outline_open: bool,
@@ -227,7 +227,7 @@ impl WriterApp {
             page_open: false,
             need_focus: true,
             focus: cx.focus_handle(),
-            recent: vec![],
+            recent: recent::load(),
             error: None,
             outline_open: false,
             right_open: false,
@@ -331,9 +331,8 @@ impl WriterApp {
                 if edited {
                     self.pending_open = Some(path);
                 } else {
-                    self.recent.retain(|p| p != &path);
-                    self.recent.insert(0, path);
-                    self.recent.truncate(10);
+                    recent::record(&path);
+                    self.recent = recent::load();
                     // 前の文書の保存の確認は持ち越さない。
                     self.md_ask = None;
                     self.open = Some(open);
@@ -590,20 +589,7 @@ impl WriterApp {
         if !o.notices_hidden {
             let lines = o.notices.lines();
             if !lines.is_empty() {
-                let mut bar = notice::bar().child(notice::body(lines.join(" ／ ")));
-                if !o.notices.external.is_empty() && o.notices.readable_targets().is_empty() {
-                    // 確認した後に読み込む処理は未実装。確認の印だけ付ける（読み取りは0件のまま）。
-                    bar = bar.child(
-                        notice::close_button("ext-confirm", notices::READ_EXTERNAL).on_click(
-                            cx.listener(|v, _, _, cx| {
-                                if let Some(o) = v.open.as_mut() {
-                                    o.notices.confirm_external();
-                                }
-                                cx.notify();
-                            }),
-                        ),
-                    );
-                }
+                let bar = notice::bar().child(notice::body(lines.join(" ／ ")));
                 bars.push(
                     bar.child(notice::close_button("notices-close", "閉じる").on_click(
                         cx.listener(|v, _, _, cx| {
@@ -1050,6 +1036,15 @@ impl WriterApp {
         if list.is_empty() {
             col = col.child(panel::hint("見出しはありません"));
         }
+        // 閲覧モードはキャレットが無いので色を付けない。
+        let current = self
+            .open
+            .as_ref()
+            .filter(|_| !self.reader.on)
+            .and_then(|o| {
+                let doc = o.input.editor().document();
+                outline::current(list, outline::page_block(doc, o.input.head().block))
+            });
         for (i, h) in list.iter().enumerate() {
             let block = h.block;
             col = col.child(
@@ -1058,6 +1053,7 @@ impl WriterApp {
                     .pl(px(f32::from(h.level.saturating_sub(1)) * 12.0 + 4.0))
                     .text_sm()
                     .child(h.text.clone())
+                    .when(current == Some(i), |d| d.bg(theme::ACCENT))
                     .on_click(cx.listener(move |v, _, _, cx| v.jump_to_heading(block, cx)))
                     // 閲覧モードでは並べ替えない。
                     .when(!self.reader.on, |d| {
