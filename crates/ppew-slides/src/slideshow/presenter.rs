@@ -262,7 +262,7 @@ impl Render for Presenter {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x1e1f22))
+            .bg(rgb(0x151413))
             .text_color(rgb(0xe8eaed))
             .child(header)
             .child(div().flex_1().min_h_0().flex().child(main).child(side))

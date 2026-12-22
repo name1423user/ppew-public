@@ -65,8 +65,8 @@ use styles_ui::ListKind;
 use text_input::{ALIGN_ITEMS, EFFECT_ITEMS, Effect, Key, TextInput};
 
 /// ダークテーマの背景と文字（ppew-sheets と同じ色）。
-const BACKGROUND_HEX: u32 = 0x1e1f22;
-const TEXT_HEX: u32 = 0xdfe1e5;
+const BACKGROUND_HEX: u32 = 0x151413;
+const TEXT_HEX: u32 = 0xefebe6;
 const DEFAULT_SIZE: (f32, f32) = (1280., 800.);
 /// 本文の選択の色（白い紙の上で文字が読める濃さ）とキャレットの幅（px）。
 const SELECTION_RGBA: u32 = 0x285bbd55;
