@@ -166,8 +166,20 @@ impl LineInput {
 
     /// 確定した文字を入れる（IME の確定・ふつうの入力）。改行は入れない。
     pub fn replace(&mut self, range: Option<Range<usize>>, text: &str) {
+        self.insert(range, text, false);
+    }
+
+    /// 複数行の欄用。`replace` と同じだが改行（`\n`）は残す。
+    pub fn replace_multiline(&mut self, range: Option<Range<usize>>, text: &str) {
+        self.insert(range, text, true);
+    }
+
+    fn insert(&mut self, range: Option<Range<usize>>, text: &str, newline: bool) {
         let r = self.target(range);
-        let text: String = text.chars().filter(|c| !c.is_control()).collect();
+        let text: String = text
+            .chars()
+            .filter(|&c| !c.is_control() || (newline && c == '\n'))
+            .collect();
         self.cursor = r.start + text.len();
         self.text.replace_range(r, &text);
         self.marked = None;
@@ -248,6 +260,14 @@ mod tests {
         e.set_marked(None, "き");
         e.unmark();
         assert_eq!(e.committed(), "axb!き");
+    }
+
+    #[test]
+    fn line_input_multiline_keeps_only_newlines() {
+        let mut l = LineInput::new("ab");
+        l.move_left();
+        l.replace_multiline(None, "\n\t\r1\n");
+        assert_eq!((l.text(), l.cursor()), ("a\n1\nb", 4));
     }
 
     #[test]

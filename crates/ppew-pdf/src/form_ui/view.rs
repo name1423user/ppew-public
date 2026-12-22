@@ -246,7 +246,7 @@ impl PdfApp {
                     .and_then(|i| self.form.info.fields.get(i))
                     .is_some_and(|f| f.multiline);
                 if multi {
-                    self.form.edit.replace(None, "\n");
+                    self.form.edit.replace_multiline(None, "\n");
                 } else {
                     self.form_commit();
                 }
@@ -354,6 +354,9 @@ impl PdfApp {
                     FieldKind::Radio => cell.flex().items_center().justify_center().child(
                         if w.on.as_deref() == Some(value) {
                             "●"
+                        } else if solid {
+                            // 下の丸を隠すので、選んでいないボタンにも丸を描く。
+                            "○"
                         } else {
                             ""
                         },
@@ -408,24 +411,31 @@ impl PdfApp {
         let input = &self.form.edit;
         let text = input.text();
         let (before, after) = text.split_at(input.cursor().min(text.len()));
-        div()
-            .relative()
-            .size_full()
-            .px_1()
-            .flex()
-            .child(SharedString::from(before.to_string()))
-            .child(div().flex_none().w(px(1.0)).h_full().bg(APP.accent))
-            .child(SharedString::from(after.to_string()))
-            .child(
-                canvas(
-                    move |b, _, _| cell.set(Some(b)),
-                    move |bounds, (), window, cx| {
-                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
-                    },
-                )
-                .absolute()
-                .size_full(),
+        let multi = self
+            .form
+            .active
+            .and_then(|i| self.form.info.fields.get(i))
+            .is_some_and(|f| f.multiline);
+        // 複数行は横並びにすると行が崩れるので、カーソルの印を文に差し込む。
+        let field = if multi {
+            div().child(SharedString::from(format!("{before}\u{2502}{after}")))
+        } else {
+            div()
+                .flex()
+                .child(SharedString::from(before.to_string()))
+                .child(div().flex_none().w(px(1.0)).h_full().bg(APP.accent))
+                .child(SharedString::from(after.to_string()))
+        };
+        field.relative().size_full().px_1().child(
+            canvas(
+                move |b, _, _| cell.set(Some(b)),
+                move |bounds, (), window, cx| {
+                    window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
+                },
             )
+            .absolute()
+            .size_full(),
+        )
     }
 
     /// 上部の帯（計算・検証は動かない／XFA は記入できない）。
