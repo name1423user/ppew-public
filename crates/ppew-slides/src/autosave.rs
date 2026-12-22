@@ -29,9 +29,6 @@ pub use ppew_ui::files::{
 pub const MSG_PPT: &str = ".ppt には上書きできません。.pptx として保存してください";
 pub const MSG_READONLY: &str = "この場所には保存できません。別名で保存してください";
 pub const MSG_FAILED: &str = "保存できませんでした。もう一度試すか、別名で保存してください";
-/// コメントが元と違う間は保存側が資料全体の保存を断る（ppew-ooxml の `Unsupported` と同じ文言）。
-const OOXML_COMMENTS: &str = "コメントの追加・変更・削除はまだ保存できません";
-pub const MSG_COMMENTS: &str = "コメントの追加・変更・削除はまだ保存できません。ほかの編集も保存されません（コメントを元に戻すと保存できます）";
 pub const MSG_NO_BACKUP: &str =
     "控えを作れないため、自動保存を止めています（元のファイルは上書きしません）";
 
@@ -71,8 +68,6 @@ pub fn pptx_path(mut path: PathBuf) -> PathBuf {
 pub struct Failure {
     pub message: String,
     pub stop: bool,
-    /// 同じ編集の状態では何度やっても失敗する。編集が変わるまで再試行しない（止めはしない）。
-    pub until_edit: bool,
 }
 
 /// 保存の失敗を画面の文言にする（SPEC 5章の表）。容量不足などの一時的な失敗は次の編集で再試行する。
@@ -88,23 +83,15 @@ pub fn classify(e: &SaveError) -> Failure {
             Failure {
                 message: MSG_READONLY.into(),
                 stop: true,
-                until_edit: false,
             }
         }
-        SaveError::Unsupported(OOXML_COMMENTS) => Failure {
-            message: MSG_COMMENTS.into(),
-            stop: false,
-            until_edit: true,
-        },
         SaveError::Io(_) | SaveError::Zip(_) => Failure {
             message: MSG_FAILED.into(),
             stop: false,
-            until_edit: false,
         },
         _ => Failure {
             message: format!("{e}。自動保存を止めました"),
             stop: true,
-            until_edit: false,
         },
     }
 }
@@ -133,8 +120,6 @@ pub struct Autosave {
     stopped: Option<String>,
     /// 外での変更（AC-020）。選ぶまで自動保存も手での保存もしない。保存の成否では消えない。
     held: Option<&'static str>,
-    /// この編集の回数で保存が「何度やっても失敗する」と分かった（`Failure::until_edit`）。
-    blocked_at: Option<u64>,
 }
 
 impl Autosave {
@@ -149,7 +134,6 @@ impl Autosave {
             backed_up: legacy,
             stopped: legacy.then(|| MSG_PPT.to_string()),
             held: None,
-            blocked_at: None,
         }
     }
 
@@ -175,11 +159,7 @@ impl Autosave {
     pub fn on_close(&self, auto_ok: bool) -> OnClose {
         if !self.dirty() {
             OnClose::Close
-        } else if auto_ok
-            && self.stopped().is_none()
-            && self.backed_up
-            && self.blocked_at != Some(self.edits)
-        {
+        } else if auto_ok && self.stopped().is_none() && self.backed_up {
             OnClose::Save
         } else {
             OnClose::Ask
@@ -205,12 +185,7 @@ impl Autosave {
 
     /// 次の自動保存まで待つ時間（今すぐなら 0）。保存しない状態なら `None`。
     pub fn wait(&self, now: Instant) -> Option<Duration> {
-        if !self.dirty()
-            || self.saving.is_some()
-            || self.stopped().is_some()
-            || !self.backed_up
-            || self.blocked_at == Some(self.edits)
-        {
+        if !self.dirty() || self.saving.is_some() || self.stopped().is_some() || !self.backed_up {
             return None;
         }
         let since = now.saturating_duration_since(self.last_edit?);
@@ -232,9 +207,6 @@ impl Autosave {
         }
         if !self.backed_up {
             return Err(self.stopped.as_deref().unwrap_or("控えを作っています"));
-        }
-        if self.blocked_at == Some(self.edits) {
-            return Err(MSG_COMMENTS);
         }
         Ok(())
     }
@@ -258,12 +230,10 @@ impl Autosave {
                 self.saved = token;
                 self.failed = false;
                 self.stopped = None;
-                self.blocked_at = None;
                 None
             }
             Err(f) => {
                 self.failed = true;
-                self.blocked_at = f.until_edit.then_some(token);
                 if f.stop {
                     self.stopped = Some(f.message.clone());
                 }
@@ -380,31 +350,13 @@ mod tests {
         assert_eq!(a.wait(t0 + Duration::from_secs(60)), None);
     }
 
-    #[test]
-    fn autosave_comments_unsupported_retries_only_after_edit() {
-        let t0 = Instant::now();
-        let mut a = Autosave::new(false);
-        a.backup_done(true);
-        a.edited(t0);
-        let token = a.begin();
-        let f = classify(&SaveError::Unsupported(OOXML_COMMENTS));
-        assert_eq!(a.finished(token, Err(f)).as_deref(), Some(MSG_COMMENTS));
-        // 同じ編集の状態では、2秒後も1分後も再試行せず、手での保存も理由を返す。
-        assert!(!a.due(t0 + Duration::from_secs(60)));
-        assert_eq!(a.manual_allowed(), Err(MSG_COMMENTS));
-        // 編集（コメントを元に戻すなど）が変わると、止めずに再試行する。
-        a.edited(t0 + Duration::from_secs(5));
-        assert!(a.due(t0 + Duration::from_secs(8)));
-        assert!(a.manual_allowed().is_ok());
-    }
-
     /// 読めなかったノートを変えた保存の断り（ppew-ooxml の Unsupported）は、自動保存を止めて理由を出す。
     #[test]
     fn autosave_stops_on_unreadable_notes() {
         let f = classify(&SaveError::Unsupported(
             "このスライドのノートは開いた時に読めなかったため、ノートを変えて保存できません",
         ));
-        assert!(f.stop && !f.until_edit);
+        assert!(f.stop);
         assert_eq!(
             f.message,
             "保存できませんでした（このスライドのノートは開いた時に読めなかったため、ノートを変えて保存できません）。自動保存を止めました"
@@ -445,7 +397,6 @@ mod tests {
             Failure {
                 message: MSG_READONLY.into(),
                 stop: true,
-                until_edit: false
             }
         );
         // 控えを作れなければ上書きしない（手でも）。

@@ -683,3 +683,33 @@ fn transition_to_all_slides_undoes_at_once() {
     app.keys("secondary-z");
     assert_eq!(kinds(&app), before);
 }
+
+/// 画面の操作で足したコメントが、保存して開き直しても残る。
+#[test]
+fn comment_added_on_screen_survives_reopening() {
+    let mut app = App::new("comment");
+    let before = load(&app.path).slides[0].comments.len();
+    app.update(|v, window, cx| {
+        v.run_command(
+            ppew_slides::command_palette::Command::AddComment,
+            window,
+            cx,
+        )
+    });
+    app.settle();
+    app.typ("check");
+    app.keys("enter");
+    // 作者名が未設定なら聞かれる。
+    if app.read(|v| v.line.is_some()) {
+        app.typ("tester");
+        app.keys("enter");
+    }
+    assert_eq!(
+        app.doc(|d| d.presentation.slides[0].comments.len()),
+        before + 1
+    );
+    app.keys("secondary-s");
+    assert_eq!(app.read(|v| v.notice.clone().filter(|n| n.1)), None);
+    let saved = load(&app.path);
+    assert_eq!(saved.slides[0].comments.len(), before + 1);
+}
