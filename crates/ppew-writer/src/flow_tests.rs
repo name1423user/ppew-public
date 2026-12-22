@@ -1,6 +1,6 @@
 //! 開く → 紙を押す → 打つ → 書式 → 挿入 → 保存 → 開き直す、の通し（窓なし）。
 //! 画面の点から始め、`WriterApp` が呼ぶのと同じ関数（`page_point`・`Open::click_at`・`TextInput`）だけを通す。
-//! 窓のイベント・焦点・メニューの開閉は通らない（gpui の `test-support` が要る）。
+//! 窓のイベント・焦点・メニューの開閉は `window_tests` が通す。
 
 use std::path::PathBuf;
 
@@ -24,11 +24,11 @@ use crate::text_input::{Effect, IN_CELL, Key, Para, TextInput};
 const VIEW: RevisionView = RevisionView::AllMarkup;
 
 /// 開いた文書と、紙の並べ方（列の数・倍率）。
-struct Desk {
+pub(crate) struct Desk {
     o: Open,
     columns: usize,
     zoom: f32,
-    path: PathBuf,
+    pub(crate) path: PathBuf,
 }
 
 impl Drop for Desk {
@@ -39,7 +39,7 @@ impl Drop for Desk {
 
 impl Desk {
     /// 見本（スタイルと番号の部品がある .docx）の本文を `text` にして保存し、開き直したものを机に置く。
-    fn new(name: &str, text: &str) -> Self {
+    pub(crate) fn new(name: &str, text: &str) -> Self {
         let path = std::env::temp_dir().join(format!(
             "ppew-writer-flow-{}-{name}.docx",
             std::process::id()
@@ -62,7 +62,9 @@ impl Desk {
         });
         let with = with.collect();
         assert!(input.edit_selection(|e, _, _| {
-            let remove = e.document().body.len();
+            // 最後のブロックは節の設定（`sectPr`）なので残す。
+            let remove = e.document().body.len() - 1;
+            assert!(matches!(e.document().body[remove], Block::Other(_)));
             e.apply(Edit::Replace {
                 at: 0,
                 remove,

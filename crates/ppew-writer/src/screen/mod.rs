@@ -13,7 +13,7 @@ use gpui::{
     AnyElement, ClickEvent, Context, ElementInputHandler, MouseButton, Window, canvas, div,
     prelude::*, px,
 };
-use ppew_ui::menu::{menu_row, menu_row_off};
+use ppew_ui::menu::{menu_bar, menu_row, menu_row_off};
 use ppew_ui::shell::{self, spacer, text};
 use ppew_ui::{icon, theme};
 
@@ -237,7 +237,8 @@ impl WriterApp {
                 ),
             );
         }
-        bar.id("titlebar")
+        menu_bar(bar)
+            .id("titlebar")
             .on_mouse_down(MouseButton::Left, cx.listener(|v, _, _, _| v.moving = true))
             .on_mouse_up(
                 MouseButton::Left,
@@ -257,7 +258,7 @@ impl WriterApp {
     }
 
     fn status_bar(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut bar = shell::status_bar();
+        let mut bar = menu_bar(shell::status_bar());
         let Some(o) = self.open.as_ref() else {
             return bar;
         };

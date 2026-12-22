@@ -36,15 +36,19 @@ pub fn open_error_message(path: &Path, head: &[u8], raw: &str) -> String {
     }
 }
 
-/// 本文の段落の文字数（shortcut: 表の中は数えない）。
+/// 本文の文字数（表の中も数える）。
 pub fn char_count(doc: &Document) -> usize {
-    doc.body
-        .iter()
-        .map(|b| match b {
+    fn count(b: &Block) -> usize {
+        match b {
             Block::Paragraph(p) => p.runs.iter().map(|r| r.text.chars().count()).sum(),
-            _ => 0,
-        })
-        .sum()
+            Block::Table(t) => {
+                let cells = t.rows.iter().flat_map(|r| r.cells.iter().flatten());
+                cells.map(count).sum()
+            }
+            Block::Other(_) => 0,
+        }
+    }
+    doc.body.iter().map(count).sum()
 }
 
 /// 題名の帯に出すファイル名。長すぎると右のボタンを押し出すので、拡張子の側を残して中を省く。
@@ -193,6 +197,12 @@ mod tests {
         assert_eq!(page_and_chars(2, 12, 4321), "3 / 12 ページ　4,321 文字");
         assert_eq!(page_and_chars(99, 3, 0), "3 / 3 ページ　0 文字");
         assert_eq!(char_count(&Document::new_blank()), 0);
+        let mut t = crate::text_input::TextInput::new_blank();
+        t.insert("本文");
+        t.edit_body(|e, _, _| crate::table_ui::insert_at(e, 1, 2, 2).map(|_| ()));
+        t.enter_cell(1, crate::table_ui::TableSel { row: 1, col: 1 }, false);
+        t.commit("セル");
+        assert_eq!(char_count(t.editor().document()), 4);
     }
 
     #[test]

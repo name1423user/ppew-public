@@ -931,19 +931,36 @@ impl TextInput {
     fn history(&mut self, f: impl FnOnce(&mut Editor) -> bool) {
         self.forget_typing();
         let before = self.editor.document().body.len();
-        let (head, paras, was) = (self.head, self.blocks().len(), self.head_para_text());
+        let (cell, head) = (self.cell, self.head);
+        let tail: String = self.head_para_text().chars().skip(head.offset).collect();
+        let rest = self
+            .blocks()
+            .get(head.block + 1..)
+            .unwrap_or_default()
+            .to_vec();
         if f(&mut self.editor) {
             self.rev += 1;
             self.settle(before);
-            // 同じ段落で文字が増減したら、キャレットを後ろの文字に付いて動かす。
-            let now = self.head_para_text();
-            let tail: String = was.chars().skip(head.offset).collect();
-            let same = self.head.block == head.block && self.blocks().len() == paras;
-            if same && now.chars().count() != was.chars().count() && now.ends_with(&tail) {
-                let offset = now.chars().count() - tail.chars().count();
-                self.put(Pos { offset, ..head });
+            // キャレットより後ろが変わっていなければ、後ろの文字に付いて動かす（改行・打った文字が戻った所へ）。
+            if let Some(to) = self.before_tail(&tail, &rest).filter(|&to| to != head)
+                && self.cell == cell
+            {
+                self.put(to);
             }
         }
+    }
+
+    /// 後ろが、段落の残り `tail` とその後のブロック `rest` になる位置。無ければ `None`。
+    fn before_tail(&self, tail: &str, rest: &[Block]) -> Option<Pos> {
+        let blocks = self.blocks();
+        let block = blocks.len().checked_sub(rest.len() + 1)?;
+        let Some(Block::Paragraph(p)) = blocks.get(block) else {
+            return None;
+        };
+        let text: String = p.runs.iter().map(|r| r.text.as_str()).collect();
+        let same = blocks.get(block + 1..) == Some(rest);
+        let offset = text.strip_suffix(tail).filter(|_| same)?.chars().count();
+        Some(Pos { block, offset })
     }
 
     /// 元に戻したあとなどに、キャレットが行き先の外に出ないように寄せる。
@@ -1491,6 +1508,49 @@ mod tests {
         t.commit("本文");
         assert_eq!((t.text().as_str(), style(&t, 2)), ("見\n出し\n本文", None));
         assert!(t.notice.is_none());
+    }
+
+    #[test]
+    fn undo_puts_the_caret_back_where_the_break_was() {
+        let mut t = blank();
+        t.insert("あいうえ\n次");
+        t.click(
+            Pos {
+                block: 0,
+                offset: 2,
+            },
+            false,
+        );
+        let at = |t: &TextInput| (t.head().block, t.head().offset);
+        t.key(Key::Enter, false);
+        assert_eq!((t.text().as_str(), at(&t)), ("あい\nうえ\n次", (1, 0)));
+        t.undo();
+        assert_eq!((t.text().as_str(), at(&t)), ("あいうえ\n次", (0, 2)));
+        t.redo();
+        assert_eq!(at(&t), (1, 0));
+        // 段落をつないだのを戻す。
+        t.key(Key::Backspace, false);
+        assert_eq!(at(&t), (0, 2));
+        t.undo();
+        assert_eq!(at(&t), (1, 0));
+        // 離れた所の変更を戻しても、キャレットは動かさない。
+        t.click(
+            Pos {
+                block: 2,
+                offset: 1,
+            },
+            false,
+        );
+        t.key(Key::Enter, false);
+        t.click(
+            Pos {
+                block: 0,
+                offset: 2,
+            },
+            false,
+        );
+        t.undo();
+        assert_eq!((t.text().as_str(), at(&t)), ("あい\nうえ\n次", (0, 2)));
     }
 
     #[test]

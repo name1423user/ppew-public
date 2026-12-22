@@ -23,11 +23,13 @@ pub const WIDTH_DEFAULT: u32 = 2000;
 const WIDTH_MIN: u32 = 400;
 
 /// 塗りの候補（名前・`RRGGBB`。`None` は塗りなし）。
-pub const FILLS: [(&str, Option<&str>); 4] = [
+pub const FILLS: [(&str, Option<&str>); 6] = [
     ("塗りなし", None),
     ("薄い灰", Some("D9D9D9")),
     ("薄い黄", Some("FFF2CC")),
     ("薄い青", Some("DDEBF7")),
+    ("薄い緑", Some("E2EFDA")),
+    ("薄い赤", Some("F8D7DA")),
 ];
 
 /// 罫線の候補（名前・太さ 1/8 pt）。0 は罫線なし。
@@ -63,7 +65,7 @@ pub enum TableCmd {
 }
 
 /// 右パネルとコマンド検索に並べる操作（名前・操作）。
-pub const ITEMS: [(&str, TableCmd); 15] = [
+pub const ITEMS: [(&str, TableCmd); 19] = [
     ("表: 上に行を追加", TableCmd::RowAbove),
     ("表: 下に行を追加", TableCmd::RowBelow),
     ("表: 行を削除", TableCmd::DeleteRow),
@@ -76,7 +78,11 @@ pub const ITEMS: [(&str, TableCmd); 15] = [
     ("表: 列幅を広げる", TableCmd::Widen(1)),
     ("表: 列幅を狭める", TableCmd::Widen(-1)),
     ("表: 塗りなし", TableCmd::Fill(0)),
-    ("表: セルを灰色にする", TableCmd::Fill(1)),
+    ("表: 塗り 薄い灰", TableCmd::Fill(1)),
+    ("表: 塗り 薄い黄", TableCmd::Fill(2)),
+    ("表: 塗り 薄い青", TableCmd::Fill(3)),
+    ("表: 塗り 薄い緑", TableCmd::Fill(4)),
+    ("表: 塗り 薄い赤", TableCmd::Fill(5)),
     ("表: 罫線なし", TableCmd::Border(0)),
     ("表: 罫線を引く", TableCmd::Border(1)),
 ];
@@ -84,6 +90,13 @@ pub const ITEMS: [(&str, TableCmd); 15] = [
 /// `from`〜`to` の本文のブロックにかかる最初の表。
 pub fn table_block(doc: &Document, from: usize, to: usize) -> Option<usize> {
     (from..=to).find(|&b| matches!(doc.body.get(b), Some(Block::Table(_))))
+}
+
+/// セルの塗りの色（`RRGGBB`）。
+pub fn fill_at(doc: &Document, block: usize, sel: TableSel) -> Option<&str> {
+    let fills = &table(doc, block)?.layout.fills;
+    let f = fills.iter().find(|f| (f.0, f.1) == (sel.row, sel.col))?;
+    Some(&f.2)
 }
 
 /// 表の (行数, 列数)。
@@ -171,7 +184,9 @@ pub fn insert_at(ed: &mut Editor, at: usize, rows: usize, cols: usize) -> Result
     let mut made = Editor::new(Document::default());
     made.insert_table(0, rows, cols)?;
     let mut with = made.into_document().body;
-    if at == ed.document().body.len() {
+    // 読み込んだ文書では、最後の段落の後ろに節の設定（`Block::Other`）がある。
+    let rest = ed.document().body.get(at..).unwrap_or_default();
+    if rest.iter().all(|b| matches!(b, Block::Other(_))) {
         with.push(Block::Paragraph(Paragraph::default()));
     }
     ed.apply(Edit::Replace {
@@ -297,6 +312,8 @@ mod table_ui {
             panic!()
         };
         assert_eq!(t.layout.fills, [(0, 0, "D9D9D9".to_string())]);
+        assert_eq!(fill_at(e.document(), 1, z), Some("D9D9D9"));
+        assert_eq!(fill_at(e.document(), 1, TableSel { row: 1, col: 0 }), None);
         assert_eq!(t.layout.border.as_ref().map(|b| b.width), Some(12));
         assert_eq!(t.layout.col_widths[0], Some(WIDTH_MIN));
         assert!(e.undo());
