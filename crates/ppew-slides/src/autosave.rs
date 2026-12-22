@@ -109,6 +109,15 @@ pub fn classify(e: &SaveError) -> Failure {
     }
 }
 
+/// 窓を閉じる・終了の前にすること（Writer の close_ui と同じ決まり）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnClose {
+    Close,
+    /// 書いてから閉じる（書けなければ聞く）。
+    Save,
+    Ask,
+}
+
 /// 自動保存の状態。編集・保存の始まりと終わり・控えの完了を受け取り、保存してよいかと表示を決める。
 #[derive(Debug)]
 pub struct Autosave {
@@ -160,6 +169,21 @@ impl Autosave {
     /// 外での変更の知らせ（`external::External::message`）。`None` で再開。
     pub fn hold(&mut self, why: Option<&'static str>) {
         self.held = why;
+    }
+
+    /// 閉じる前に何をするか。`auto_ok` は確認なしに書いてよい画面の状態か（閲覧モードでは書かない）。
+    pub fn on_close(&self, auto_ok: bool) -> OnClose {
+        if !self.dirty() {
+            OnClose::Close
+        } else if auto_ok
+            && self.stopped().is_none()
+            && self.backed_up
+            && self.blocked_at != Some(self.edits)
+        {
+            OnClose::Save
+        } else {
+            OnClose::Ask
+        }
     }
 
     pub fn saving(&self) -> bool {
@@ -297,6 +321,29 @@ mod tests {
             .unwrap();
         s.transform.rect.x.0 += 12700;
         p
+    }
+
+    #[test]
+    fn autosave_on_close_follows_writer_rules() {
+        let t = Instant::now();
+        let mut a = Autosave::new(false);
+        assert_eq!(a.on_close(false), OnClose::Close, "変えていなければ閉じる");
+        a.edited(t);
+        assert_eq!(a.on_close(true), OnClose::Ask, "控えが無いうちは書かない");
+        a.backup_done(true);
+        assert_eq!(a.on_close(true), OnClose::Save);
+        assert_eq!(a.on_close(false), OnClose::Ask, "閲覧中");
+        a.begin();
+        assert_eq!(a.on_close(true), OnClose::Save, "保存中でも書き切る");
+        a.cancelled();
+        a.hold(Some("外で変わりました"));
+        assert_eq!(a.on_close(true), OnClose::Ask);
+        a.hold(None);
+        a.read_only();
+        assert_eq!(a.on_close(true), OnClose::Ask);
+        let mut ppt = Autosave::new(true);
+        ppt.edited(t);
+        assert_eq!(ppt.on_close(true), OnClose::Ask, ".ppt は別名で保存");
     }
 
     #[test]

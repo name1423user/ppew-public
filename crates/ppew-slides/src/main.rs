@@ -39,7 +39,12 @@ fn open_window(path: Option<PathBuf>, present: bool, cx: &mut App) {
             titlebar: Some(ppew_ui::shell::titlebar_options(title)),
             ..Default::default()
         },
-        |window, cx| cx.new(|cx| viewer::Viewer::new(path, present, window, cx)),
+        |window, cx| {
+            cx.new(|cx| {
+                viewer::Viewer::watch_close(window, cx);
+                viewer::Viewer::new(path, present, window, cx)
+            })
+        },
     );
     if let Err(error) = opened {
         eprintln!("ウィンドウを開けませんでした: {error:#}");

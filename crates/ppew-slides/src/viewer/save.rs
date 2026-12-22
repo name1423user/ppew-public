@@ -98,15 +98,21 @@ impl Viewer {
             doc.watcher.known(),
         );
         let path = doc.path.clone();
+        let written = self.written.clone();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     let (pkg, base, pres, path, known) = job;
-                    ex::save_unless_changed(known, &path, |check| {
+                    let mut written = written.lock().unwrap_or_else(|e| e.into_inner());
+                    let result = ex::save_unless_changed(known, &path, |check| {
                         ppew_ooxml::save_presentation_with(&pkg, &base, &pres, &path, check)
-                    })
+                    });
+                    if let Ok(Saved::Done(stamp)) = &result {
+                        *written = *stamp;
+                    }
+                    result
                 })
                 .await;
             let _ = this.update(cx, |v, cx| {
@@ -141,6 +147,57 @@ impl Viewer {
             });
         })
         .detach();
+    }
+
+    /// 閉じる前の保存（今ここで書き切る）。裏で保存中なら終わるのを待ってから書く。書けなければ理由。
+    pub(super) fn save_blocking(&mut self) -> Result<(), String> {
+        let Phase::Ready(doc) = &mut self.phase else {
+            return Ok(());
+        };
+        let Some(pkg) = doc.package.clone() else {
+            return Err(au::MSG_PPT.into());
+        };
+        let written = self.written.lock().unwrap_or_else(|e| e.into_inner());
+        let token = doc.autosave.begin();
+        let write = |known| {
+            ex::save_unless_changed(known, &doc.path, |check| {
+                ppew_ooxml::save_presentation_with(
+                    &pkg,
+                    &doc.base,
+                    &doc.presentation,
+                    &doc.path,
+                    check,
+                )
+            })
+        };
+        let mut result = write(doc.watcher.known());
+        // 裏の保存が書き終わっていて、まだ知らせが届いていない: それは外での変更ではない。
+        if let Ok(Saved::External(now)) = &result
+            && now.is_some()
+            && *now == *written
+        {
+            result = write(*now);
+        }
+        match result {
+            Ok(Saved::Done(stamp)) => {
+                doc.watcher.saved(stamp);
+                doc.autosave.finished(token, Ok(()));
+                Ok(())
+            }
+            Ok(Saved::External(now)) => {
+                doc.autosave.cancelled();
+                doc.watcher.check(now);
+                let why = doc.watcher.state().message();
+                doc.autosave.hold(why);
+                Err(why.unwrap_or(au::MSG_FAILED).into())
+            }
+            Err(e) => {
+                let f = classify(&e);
+                let why = f.message.clone();
+                doc.autosave.finished(token, Err(f));
+                Err(why)
+            }
+        }
     }
 
     /// ⌘S / Ctrl+S・コマンド検索の「保存」。.ppt から開いた資料は .pptx の別名保存へ（D-012）。
@@ -200,7 +257,11 @@ impl Viewer {
                     });
                     return;
                 }
-                _ => return, // 取り消した
+                _ => {
+                    // 取り消した
+                    let _ = this.update(cx, |v, _| v.closing = false);
+                    return;
+                }
             };
             // 元のファイルと同じ場所を選んだ: 「このまま上書き」と同じ流れ（外の版を控えに取ってから書く）。
             // 外で変わっていなければふつうの保存。上書きしてよくない（閲覧モードなど）なら保存の側が断る。
@@ -215,6 +276,7 @@ impl Viewer {
                     if !matches!(&v.phase, Phase::Ready(d) if d.path == orig) {
                         return;
                     }
+                    v.closing = false;
                     if v.can_overwrite() {
                         v.overwrite(cx);
                     } else {
@@ -250,7 +312,12 @@ impl Viewer {
                 let Phase::Ready(doc) = &mut v.phase else {
                     return;
                 };
+                let close = std::mem::take(&mut v.closing);
                 match result {
+                    Ok(_) if close => {
+                        v.discarded = true;
+                        window.remove_window();
+                    }
                     Ok((omitted, _)) if reopen => {
                         v.open(reload.unwrap_or(path), window, cx);
                         if let Some(msg) = au::omitted_message(omitted) {

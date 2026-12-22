@@ -382,7 +382,8 @@ impl Render for Viewer {
             .child(row)
             .child(self.status_bar(doc, cx))
             .children(self.slide_menu_view(cx))
-            .children(self.palette_view(cx));
+            .children(self.palette_view(cx))
+            .children(self.close_dialog(cx));
         div().size_full().child(root)
     }
 }

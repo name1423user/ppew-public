@@ -42,6 +42,7 @@ use ppew_ui::button::button;
 mod screen;
 
 mod animation;
+mod close;
 mod comments;
 mod find;
 mod line;
@@ -300,6 +301,13 @@ pub struct Viewer {
     moving: bool,
     /// 「動き」の欄で中身を開いている効果の番号。
     anim_open: Option<usize>,
+    /// 閉じる前の問い（中は保存できない理由）。`closing` は問いと「別名で保存」の間。
+    close_ask: Option<Option<String>>,
+    closing: bool,
+    /// 「捨てて閉じる」を選んだ（終了の直前にも書かない）。
+    discarded: bool,
+    /// 自分が最後に書いた形。裏の保存と閉じる前の保存が同時に書かないための鍵も兼ねる。
+    written: Arc<Mutex<Option<Stamp>>>,
     /// 予約した自動保存（予約し直すと前のものは捨てる）。
     autosave_task: Option<Task<()>>,
     /// 開いているファイルの見張り（1秒ごと。開き直すと前のものは捨てる）。
@@ -377,6 +385,10 @@ impl Viewer {
             over: cx.focus_handle(),
             moving: false,
             anim_open: None,
+            close_ask: None,
+            closing: false,
+            discarded: false,
+            written: Arc::default(),
             autosave_task: None,
             watch_task: None,
         };
@@ -753,6 +765,14 @@ impl Viewer {
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
         let m = ks.modifiers;
+        if self.close_ask.is_some() {
+            // 問いの間は資料に渡さない。ボタンに焦点が無い Enter は、失う物の無い「別名で保存」。
+            if ks.key == "enter" && self.over.is_focused(window) {
+                self.close_save_as(window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if self.menu.is_some() {
             // プルダウンが Esc・↑↓・Tab を受ける。ほかのキーは資料に渡さない（⌘K はメニューを閉じて開く）。
             if !is_palette_key(&ks.key, m.secondary(cx), m.shift) {
