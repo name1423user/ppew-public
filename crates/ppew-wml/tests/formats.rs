@@ -327,3 +327,94 @@ fn rtf_limit_counts_while_reading_exact_and_over() {
     assert!(load(runs.as_bytes(), 1 << 10, 3).is_ok());
     assert!(too_complex(runs, 2));
 }
+
+/// WR-M5-1m: rtf の制御語と境目（mutants の漏れ直し）。
+mod rtf_words {
+    use ppew_wml::docx::LoadError;
+    use ppew_wml::formats::Loaded;
+    use ppew_wml::model::*;
+    use ppew_wml::rtf::load_rtf_bytes;
+
+    fn load(body: &[u8]) -> Result<Loaded, LoadError> {
+        load_rtf_bytes(&[b"{\\rtf1 ", body].concat())
+    }
+
+    fn line(p: &Paragraph) -> String {
+        p.runs.iter().map(|r| r.text.as_str()).collect()
+    }
+
+    fn lines(blocks: &[Block]) -> Vec<String> {
+        blocks
+            .iter()
+            .map(|b| match b {
+                Block::Paragraph(p) => line(p),
+                _ => "table".into(),
+            })
+            .collect()
+    }
+
+    fn text(body: &[u8]) -> Vec<String> {
+        lines(&load(body).unwrap().doc.body)
+    }
+
+    #[test]
+    fn code_pages() {
+        for (cp, hex, want) in [
+            (936, r"\'d6\'d0", "中"),
+            (949, r"\'b0\'a1", "가"),
+            (950, r"\'a4\'a4", "中"),
+            (65001, r"\'c3\'a9", "é"),
+            (1251, r"\'e0", "а"),
+        ] {
+            let body = format!("\\ansicpg{cp} {hex}}}");
+            assert_eq!(text(body.as_bytes()), [want], "{cp}");
+        }
+    }
+
+    #[test]
+    fn symbols_and_words() {
+        assert_eq!(text(br"a\{b\}c\\}"), [r"a{b}c\"]);
+        assert_eq!(text(br"\uc1\u12354\{x}"), ["あx"]);
+        assert_eq!(text(br"a\~b\_c}"), ["a\u{a0}b\u{2011}c"]);
+        assert_eq!(text(b"a\\\nb{\\*\\x \\\n}c}"), ["a", "bc"]);
+        assert_eq!(text(br"a\;12 b}"), ["a12 b"]);
+        assert_eq!(text(br"a\zz12345678901 b}"), ["a1 b"]);
+        let words = br"\line \page \emdash \endash \bullet \lquote \rquote \ldblquote \rdblquote }";
+        assert_eq!(
+            text(words),
+            ["\n\u{c}\u{2014}\u{2013}\u{2022}\u{2018}\u{2019}\u{201c}\u{201d}"]
+        );
+        let l = load(br"\u-8704?}").unwrap();
+        assert!(l.replaced);
+        let l = load(br"\b a\plain b}").unwrap();
+        let Block::Paragraph(p) = &l.doc.body[0] else {
+            panic!()
+        };
+        assert_eq!(
+            p.runs.iter().map(|r| r.bold).collect::<Vec<_>>(),
+            [true, false]
+        );
+    }
+
+    #[test]
+    fn bin_skips_exactly_its_bytes() {
+        assert_eq!(text(br"a\bin2 xxb}"), ["ab"]);
+        assert!(load(br"a\bin3 xxx").is_ok());
+        assert!(load(br"a\bin4 xxx").is_err());
+    }
+
+    #[test]
+    fn table_boundaries() {
+        assert_eq!(text(br"before\trowd a\cell\row}"), ["before", "table"]);
+        assert_eq!(text(b"abc"), ["abc"]);
+        let cells = |body: &[u8]| {
+            let l = load(body).unwrap();
+            let Block::Table(t) = &l.doc.body[0] else {
+                panic!()
+            };
+            t.rows[0].cells.iter().map(|c| lines(c)).collect::<Vec<_>>()
+        };
+        assert_eq!(cells(br"\trowd {a}\cell b\cell\row}"), [["a"], ["b"]]);
+        assert_eq!(cells(br"\trowd a\par\row}"), [["a"]]);
+    }
+}

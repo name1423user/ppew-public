@@ -264,7 +264,8 @@ impl<'a> Parser<'a> {
     }
 
     fn unicode(&mut self, n: i64) {
-        let u = (if n < 0 { n + 65536 } else { n }) as u16;
+        // 負の値は 65536 を足したのと同じ（下位 16 ビットだけ使う）
+        let u = n as u16;
         self.skip_left = self.cur.uc;
         if self.cur.skip {
             return;
@@ -348,7 +349,6 @@ impl<'a> Parser<'a> {
             }
             b'~' => self.push_str("\u{a0}"),
             b'_' => self.push_str("\u{2011}"),
-            b'-' | b'|' | b':' => {}
             b'*' => self.cur.skip = true,
             b'\r' | b'\n' => {
                 if !self.cur.skip {
@@ -370,14 +370,10 @@ impl<'a> Parser<'a> {
                 while self.i - ds < 10 && b.get(self.i).is_some_and(u8::is_ascii_digit) {
                     self.i += 1;
                 }
-                let param = (self.i > ds)
-                    .then(|| {
-                        String::from_utf8_lossy(&b[ds..self.i])
-                            .parse::<i64>()
-                            .ok()
-                            .map(|v| if neg { -v } else { v })
-                    })
-                    .flatten();
+                let param = String::from_utf8_lossy(&b[ds..self.i])
+                    .parse::<i64>()
+                    .ok()
+                    .map(|v| if neg { -v } else { v });
                 if b.get(self.i) == Some(&b' ') {
                     self.i += 1;
                 }
