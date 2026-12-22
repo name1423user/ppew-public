@@ -36,6 +36,7 @@ pub enum EditError {
     TooLarge,
     NoSuchStyle,
     NoSuchNumbering,
+    StyleName,
 }
 
 impl std::fmt::Display for EditError {
@@ -48,6 +49,7 @@ impl std::fmt::Display for EditError {
             EditError::TooLarge => "大きすぎて貼り付けられません",
             EditError::NoSuchStyle => "そのスタイルがありません",
             EditError::NoSuchNumbering => "その番号の定義がありません",
+            EditError::StyleName => "スタイルの名前が空か長すぎるか、同じ名前があります",
         })
     }
 }
@@ -132,6 +134,8 @@ pub(crate) enum Step {
     Comments(Vec<Comment>),
     /// 本文の差し替えと脚注の一覧の置き換えをまとめて1歩にする（脚注の追加・削除）。
     Note(usize, usize, Vec<Block>, Vec<Footnote>),
+    /// 本文の差し替えとスタイルの定義の置き換えをまとめて1歩にする。
+    Styled(usize, usize, Vec<Block>, Vec<Style>),
 }
 
 #[derive(Debug, Clone)]
@@ -357,7 +361,7 @@ impl Editor {
         &self.original_numbering
     }
 
-    /// スタイルの定義を置き換える（元に戻す履歴の対象外。保存で `styles.xml` に反映）。
+    /// スタイルの定義を丸ごと置き換える（元に戻す履歴の対象外。保存で `styles.xml` に反映）。
     pub fn set_styles(&mut self, styles: Vec<Style>) {
         self.doc.styles = styles;
     }
@@ -734,6 +738,15 @@ impl Editor {
         let (at, remove, with, notes) = match step {
             Step::Body(a, r, w) => (a, r, w, None),
             Step::Note(a, r, w, n) => (a, r, w, Some(n)),
+            Step::Styled(at, remove, with, styles) => {
+                return Ok(match self.splice(Step::Body(at, remove, with))? {
+                    Step::Body(a, r, w) => {
+                        let old = std::mem::replace(&mut self.doc.styles, styles);
+                        Step::Styled(a, r, w, old)
+                    }
+                    other => other,
+                });
+            }
             Step::Cell(at, now) => {
                 let cell = match self.doc.body.get_mut(at.block) {
                     Some(Block::Table(t)) => t.rows.get_mut(at.row),

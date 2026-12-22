@@ -137,7 +137,7 @@ impl WriterApp {
         });
         if let Some(name) = name {
             let mut defs = wrap_row();
-            for (i, label) in ["太字", "斜体", "大きく", "小さく", "この段落の書式を反映"]
+            for (i, label) in ["太字", "斜体", "大きく", "小さく", "スタイルに反映"]
                 .into_iter()
                 .enumerate()
             {
@@ -153,10 +153,16 @@ impl WriterApp {
                         div()
                             .text_size(px(11.))
                             .text_color(theme::TEXT_MUTED)
-                            .child("同じスタイルの段落すべてに効きます。元に戻せません。"),
+                            .child("同じスタイルの段落すべてに効きます。"),
                     ),
             );
         }
+        let new = styles_ui::DEF_ITEMS.len() - 1;
+        out.push(side::section("新しいスタイル").child(
+            small(("style-def", new), "この段落から作る…").on_click(
+                cx.listener(move |v, _, w, cx| v.run_command(Command::StyleDef(new), w, cx)),
+            ),
+        ));
         out
     }
 

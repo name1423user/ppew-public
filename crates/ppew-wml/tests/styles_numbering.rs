@@ -60,7 +60,9 @@ fn styles_apply_undo_and_definition_change() {
         }),
         Err(EditError::NoSuchStyle)
     );
-    assert!(e.undo());
+    assert!(e.undo()); // 定義の変更
+    assert_eq!(size(&e, 0), Some(30));
+    assert!(e.undo()); // 当てた操作
     assert!(matches!(&e.document().body[0], Block::Paragraph(p) if p.style_id.is_none()));
 }
 

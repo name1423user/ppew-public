@@ -197,6 +197,9 @@ impl WriterApp {
         let Some((_, what)) = styles_ui::DEF_ITEMS.get(i).copied() else {
             return;
         };
+        if what == styles_ui::StyleDef::New {
+            return self.open_prompt(PromptKind::NewStyle, cx);
+        }
         self.act(cx, |t| {
             let at = t.head().block;
             t.edit_selection(|e, _, _| styles_ui::redefine(e, at, what));

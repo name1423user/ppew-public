@@ -152,8 +152,11 @@ fn edit_cell_blocks(
         .get_mut(at.row)
         .and_then(|r| r.cells.get_mut(at.cell))
         .ok_or(EditError::OutOfRange)?;
-    if *cell != now.body {
-        *cell = now.body;
+    let changed = *cell != now.body;
+    *cell = now.body;
+    if now.styles != doc.styles {
+        ed.replace_styled(at.block, 1, vec![Block::Table(t)], now.styles)?;
+    } else if changed {
         ed.apply(Edit::Replace {
             at: at.block,
             remove: 1,
@@ -161,7 +164,6 @@ fn edit_cell_blocks(
         })?;
     }
     ed.set_numbering(now.numbering);
-    ed.set_styles(now.styles);
     Ok(())
 }
 

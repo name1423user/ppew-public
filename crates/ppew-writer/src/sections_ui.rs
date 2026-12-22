@@ -244,6 +244,8 @@ pub enum PromptKind {
     NoteText(i32, bool),
     /// 変更履歴の作成者名（文書は変えない。決定は画面側で受ける）。
     Author,
+    /// いまの段落から作る新しいスタイルの名前。
+    NewStyle,
 }
 
 /// 1行の欄で文字を入れて決める編集（ヘッダー・フッター・脚注・コメント）。
@@ -300,7 +302,8 @@ impl Prompt {
             PromptKind::NewComment(..)
             | PromptKind::Reply(_)
             | PromptKind::Note(..)
-            | PromptKind::Author => String::new(),
+            | PromptKind::Author
+            | PromptKind::NewStyle => String::new(),
             PromptKind::NoteText(id, endnote) => crate::footnotes_ui::items(doc)
                 .into_iter()
                 .find(|i| i.id == id && i.endnote == endnote)
@@ -324,6 +327,7 @@ impl Prompt {
             PromptKind::NoteText(_, false) => "脚注の文字",
             PromptKind::NoteText(_, true) => "文末脚注の文字",
             PromptKind::Author => "変更履歴の作成者名",
+            PromptKind::NewStyle => "新しいスタイルの名前",
         }
     }
 
@@ -339,6 +343,12 @@ impl Prompt {
             if same {
                 return;
             }
+        }
+        // スタイルは選んでいる段落（セルの中も）が相手なので、選択への操作にする。
+        if self.kind == PromptKind::NewStyle {
+            let name = one_line(&self.input.committed());
+            t.edit_selection(|e, at, _| e.create_style(at, &name).map(|_| ()));
+            return;
         }
         t.edit_document(|e| self.commit(e, author));
     }
@@ -374,7 +384,7 @@ impl Prompt {
                 let now = crate::comments_ui::now();
                 crate::comments_ui::reply(ed, id, author, &text, &now).map(|_| ())
             }
-            PromptKind::Author => Ok(()),
+            PromptKind::Author | PromptKind::NewStyle => Ok(()),
             PromptKind::NoteText(id, endnote) => {
                 crate::footnotes_ui::set_text(ed, id, endnote, &text)
             }
