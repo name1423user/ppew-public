@@ -320,6 +320,14 @@ impl Editor {
         }
     }
 
+    /// `base` を開いた文書とみなし、いまの中身が `doc` の編集器（元の無い文書を、空の .docx との差として保存する）。
+    pub(crate) fn against(base: Document, doc: Document) -> Self {
+        Editor {
+            doc,
+            ..Editor::new(base)
+        }
+    }
+
     pub fn document(&self) -> &Document {
         &self.doc
     }

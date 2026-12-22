@@ -211,10 +211,7 @@ impl Cx {
                             ..Default::default()
                         });
                     }
-                    out.push(Block::Table(Table {
-                        rows,
-                        ..Default::default()
-                    }));
+                    out.push(Block::Table(Table::from_uneven(rows)));
                 }
                 Element::List(l) => self.list(l, out, depth),
                 Element::PageBreak => {
@@ -247,7 +244,10 @@ impl Cx {
                         id,
                         endnote: matches!(e, Element::Endnote(_)),
                         blocks,
-                        source: Source::default(),
+                        source: Source {
+                            index: crate::save::NOTE_WITHOUT_REF,
+                            ..Default::default()
+                        },
                     });
                 }
                 // 画像・区切り線・段区切り・図形は読まない

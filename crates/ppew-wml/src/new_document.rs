@@ -45,6 +45,8 @@ impl Document {
                 page_size: Some(A4_TWIP),
                 margins: Some(MARGINS_TWIP),
                 columns: 1,
+                header_distance: Some(851),
+                footer_distance: Some(992),
                 ..Default::default()
             }],
             default_size: Some(21),

@@ -70,8 +70,7 @@ impl Editor {
         Ok(id)
     }
 
-    /// 参照と本文を消す。
-    /// shortcut: 開いた時からある脚注を消す保存は未対応（保存で断る）。
+    /// 参照と本文を消す。保存では、参照の無くなった注を部品からも消す。
     pub fn remove_note(&mut self, id: i32, endnote: bool) -> Result<(), EditError> {
         let hit = |r: &Run| r.note_ref == Some(NoteRef { id, endnote });
         let b = self
@@ -111,10 +110,20 @@ impl Editor {
             Some(Block::Paragraph(p)) => p.clone(),
             _ => Paragraph::default(),
         };
-        p.runs = vec![Run {
-            text: text.to_string(),
-            ..Default::default()
-        }];
+        // 最初の文字のランに入れて書式を残す。文字の無いラン（番号の印）はそのまま
+        let mut text = Some(text.to_string());
+        p.runs.retain_mut(|r| {
+            if r.text.is_empty() {
+                return true;
+            }
+            text.take().map(|t| r.text = t).is_some()
+        });
+        if let Some(text) = text {
+            p.runs.push(Run {
+                text,
+                ..Default::default()
+            });
+        }
         n.blocks = vec![Block::Paragraph(p)];
         let para = self.para(b)?.clone();
         self.run(Step::Note(b, 1, vec![Block::Paragraph(para)], notes))

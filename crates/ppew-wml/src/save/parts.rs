@@ -8,7 +8,7 @@ use crate::edit::Editor;
 use crate::model::*;
 use ppew_core::package::Package;
 use ppew_ooxml::{PartChanges, SaveError};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const DECL: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
 pub(super) const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -139,11 +139,6 @@ impl<'a> Ctx<'a> {
                 continue;
             }
             seen.push(img.id);
-            if !matches!(img.wrap, None | Some(Wrap::Inline)) {
-                return Err(SaveError::Unsupported(
-                    "行内でない画像の折り返しは、まだ保存できません",
-                ));
-            }
             let ct = content_type_of(&img.ext)
                 .ok_or(SaveError::Unsupported("この形式の画像は保存できません"))?;
             let name = format!(
@@ -158,6 +153,34 @@ impl<'a> Ctx<'a> {
             self.add_rel(&main, &image_rel_id(img), "image", &target);
             self.defaults
                 .push((img.ext.to_ascii_lowercase(), ct.into()));
+        }
+        Ok(())
+    }
+
+    /// 本文から引く定義の部品（`ty` は `styles`・`numbering`。根の要素も同じ名前）を `write` で書き直す。
+    /// 部品の無い文書には新しく作る。
+    pub fn defs_part(
+        &mut self,
+        ty: &str,
+        write: impl Fn(&[u8]) -> Result<Option<Vec<u8>>, SaveError>,
+    ) -> Result<(), SaveError> {
+        let main = self.main;
+        if let Some(pkg) = self.pkg
+            && let Some(part) = super::comments::find_rel(pkg, main, &format!("/{ty}"))
+        {
+            let xml = pkg.read_xml_part(&part).map_err(|_| SaveError::Broken)?;
+            if let Some(x) = write(&xml)? {
+                self.parts_replace(&part, x);
+            }
+            return Ok(());
+        }
+        let empty = format!("{DECL}<w:{ty} xmlns:w=\"{W}\"></w:{ty}>");
+        if let Some(x) = write(empty.as_bytes())? {
+            let part = format!("{}/{ty}.xml", self.dir());
+            let target = self.target(&part)?;
+            self.add_part(&part, x)?;
+            self.add_rel(main, &format!("rIdPpew{ty}"), ty, &target);
+            self.add_override(&part, &format!("{CT_WML}.{ty}+xml"));
         }
         Ok(())
     }
@@ -240,6 +263,40 @@ fn collect_images<'a>(blocks: &'a [Block], out: &mut Vec<&'a NewImage>) {
     }
 }
 
+/// 前の保存で足した画像の部品（`media/ppew_image<番号>`）の最大の番号。
+pub(super) fn last_image_id(pkg: &Package) -> u32 {
+    pkg.part_names()
+        .filter_map(|n| {
+            n.rsplit_once("/media/ppew_image")?
+                .1
+                .split('.')
+                .next()?
+                .parse()
+                .ok()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// 新しい画像の番号（部品名と関係の id になる）を `by` だけ後ろへずらす。
+pub(super) fn shift_image_ids(blocks: &mut [Block], by: u32) {
+    for b in blocks {
+        match b {
+            Block::Paragraph(p) => p
+                .runs
+                .iter_mut()
+                .filter_map(|r| r.new_image.as_mut())
+                .for_each(|i| i.id = i.id.saturating_add(by)),
+            Block::Table(t) => t
+                .rows
+                .iter_mut()
+                .flat_map(|r| &mut r.cells)
+                .for_each(|c| shift_image_ids(c, by)),
+            Block::Other(_) => {}
+        }
+    }
+}
+
 fn has_image(blocks: &[Block]) -> bool {
     let mut v = vec![];
     collect_images(blocks, &mut v);
@@ -256,12 +313,7 @@ fn replace_children(xml: &[u8], parent: &Raw, new: Vec<u8>) -> Vec<u8> {
 
 // ---- ヘッダー・フッター（WR-M5-1d） ----
 
-pub(super) fn headers_footers(
-    cx: &mut Ctx,
-    ed: &Editor,
-    pkg: &Package,
-    main_pfx: &str,
-) -> Result<(), SaveError> {
+pub(super) fn headers_footers(cx: &mut Ctx, ed: &Editor, pkg: &Package) -> Result<(), SaveError> {
     let doc = ed.document();
     for hf in &doc.headers_footers {
         if has_image(&hf.blocks) {
@@ -294,7 +346,12 @@ pub(super) fn headers_footers(
                 &hf.blocks,
                 &Default::default(),
             )?;
-            cx.parts_replace(part, replace_children(&xml, &root, new));
+            let out = if root.is_empty_el() {
+                append_to_root(&xml, &String::from_utf8_lossy(&new))?
+            } else {
+                replace_children(&xml, &root, new)
+            };
+            cx.parts_replace(part, out);
             continue;
         }
         // 新しい部品: 参照する節から関係の id を引く
@@ -311,15 +368,8 @@ pub(super) fn headers_footers(
                 "新しいヘッダー・フッターを参照する節がありません",
             ))?;
         let target = cx.target(part)?;
-        let body = blocks_xml(
-            b"",
-            main_pfx,
-            part,
-            &[],
-            &[],
-            &hf.blocks,
-            &Default::default(),
-        )?;
+        // 新しい部品の根は `w:` で宣言するので、本文の接頭辞は使わない
+        let body = blocks_xml(b"", "w:", part, &[], &[], &hf.blocks, &Default::default())?;
         let xml = format!(
             "{DECL}<w:{tag} xmlns:w=\"{W}\" xmlns:r=\"{R}\">{}</w:{tag}>",
             String::from_utf8_lossy(&body)
@@ -342,20 +392,57 @@ impl Ctx<'_> {
 
 // ---- 脚注・文末脚注（WR-M5-1e） ----
 
-pub(super) fn footnotes(cx: &mut Ctx, ed: &Editor, pkg: &Package) -> Result<(), SaveError> {
+/// 参照の位置が分からない注の `Source::index`（.doc は注の本文しか読めない）。参照が無くても保存する。
+pub(crate) const NOTE_WITHOUT_REF: usize = usize::MAX;
+
+fn note_refs(n: &Raw, tag: &str, out: &mut BTreeSet<i32>) {
+    if n.name == tag
+        && let Some(id) = n.attr("id").and_then(|v| v.trim().parse().ok())
+    {
+        out.insert(id);
+    }
+    n.kids.iter().for_each(|k| note_refs(k, tag, out));
+}
+
+/// `main_now` は書き直した本文（変えていなければ `None`）。参照の無くなった注は中身ごと消す。
+/// 元から参照の無い注は触らない。
+pub(super) fn footnotes(
+    cx: &mut Ctx,
+    ed: &Editor,
+    pkg: &Package,
+    main_now: Option<&[u8]>,
+) -> Result<(), SaveError> {
     let doc = ed.document();
+    if doc.footnotes.is_empty() && ed.original_footnotes().is_empty() {
+        return Ok(());
+    }
+    let main_was = pkg.read_xml_part(cx.main).map_err(|_| SaveError::Broken)?;
+    let was = parse_raw(&main_was)?;
+    let now = main_now.map(parse_raw).transpose()?;
     for endnote in [false, true] {
         let (ty, file, item, root_tag) = if endnote {
             ("endnotes", "endnotes.xml", "endnote", "endnotes")
         } else {
             ("footnotes", "footnotes.xml", "footnote", "footnotes")
         };
+        let tag = format!("{item}Reference");
+        let (mut before, mut here) = (BTreeSet::new(), BTreeSet::new());
+        note_refs(&was, &tag, &mut before);
+        note_refs(now.as_ref().unwrap_or(&was), &tag, &mut here);
+        let gone: BTreeSet<i32> = before.difference(&here).copied().collect();
         let kind_notes: Vec<&Footnote> = doc
             .footnotes
             .iter()
             .filter(|n| n.endnote == endnote)
+            .filter(|n| {
+                if n.source.part.is_empty() {
+                    here.contains(&n.id) || n.source.index == NOTE_WITHOUT_REF
+                } else {
+                    !gone.contains(&n.id)
+                }
+            })
             .collect();
-        if kind_notes.is_empty() {
+        if kind_notes.is_empty() && gone.is_empty() {
             continue;
         }
         if kind_notes.iter().any(|n| has_image(&n.blocks)) {
@@ -380,6 +467,12 @@ pub(super) fn footnotes(cx: &mut Ctx, ed: &Editor, pkg: &Package) -> Result<(), 
             .map(|p| pkg.read_xml_part(p).map_err(|_| SaveError::Broken))
             .transpose()?;
         let root = xml.as_deref().map(parse_raw).transpose()?;
+        for k in root.iter().flat_map(|r| &r.kids).filter(|k| k.name == item) {
+            let id = k.attr("id").and_then(|v| v.trim().parse().ok());
+            if id.is_some_and(|id| gone.contains(&id)) {
+                edits.push((k.start..k.end, vec![]));
+            }
+        }
         for n in kind_notes {
             if n.source.part.is_empty() {
                 let pfx = root.as_ref().map_or("w:", |r| r.prefix());
@@ -393,14 +486,29 @@ pub(super) fn footnotes(cx: &mut Ctx, ed: &Editor, pkg: &Package) -> Result<(), 
                     &Default::default(),
                 )?)
                 .into_owned();
+                // 注は段落で終わらないと Word が開けない
+                let inner = match n.blocks.last() {
+                    Some(Block::Paragraph(_)) => inner,
+                    _ => format!("{inner}<{pfx}p></{pfx}p>"),
+                };
                 // 新しい脚注の最初の段落の頭に、番号の印（`w:footnoteRef`）を足す
                 let mark = if endnote { "endnoteRef" } else { "footnoteRef" };
                 let open = format!("<{pfx}p>");
                 let inner = match inner.strip_prefix(&open) {
-                    Some(rest) if !rest.starts_with(&format!("<{pfx}pPr")) => format!(
-                        "{open}<{pfx}r><{pfx}rPr><{pfx}vertAlign {pfx}val=\"superscript\"/></{pfx}rPr><{pfx}{mark}/></{pfx}r>{rest}"
-                    ),
-                    _ => inner,
+                    Some(rest) => {
+                        // 印は段落の書式（`pPr`）の後ろ
+                        let close = format!("</{pfx}pPr>");
+                        let at = if rest.starts_with(&format!("<{pfx}pPr")) {
+                            rest.find(&close).map_or(0, |i| i + close.len())
+                        } else {
+                            0
+                        };
+                        let (head, tail) = rest.split_at(at);
+                        format!(
+                            "{open}{head}<{pfx}r><{pfx}rPr><{pfx}vertAlign {pfx}val=\"superscript\"/></{pfx}rPr><{pfx}{mark}/></{pfx}r>{tail}"
+                        )
+                    }
+                    None => inner,
                 };
                 appended.push_str(&format!(
                     "<{pfx}{item} {pfx}id=\"{}\">{inner}</{pfx}{item}>",
@@ -431,7 +539,13 @@ pub(super) fn footnotes(cx: &mut Ctx, ed: &Editor, pkg: &Package) -> Result<(), 
                 &n.blocks,
                 &Default::default(),
             )?;
-            edits.push((el.open_end..el.close_start, new));
+            edits.push(if el.is_empty_el() {
+                let whole = &x[el.start..el.end];
+                let opened = append_to_root(whole, &String::from_utf8_lossy(&new))?;
+                (el.start..el.end, opened)
+            } else {
+                (el.open_end..el.close_start, new)
+            });
         }
         match (existing, xml, root) {
             (Some(part), Some(x), Some(r)) => {
@@ -449,6 +563,7 @@ pub(super) fn footnotes(cx: &mut Ctx, ed: &Editor, pkg: &Package) -> Result<(), 
                 }
                 cx.parts_replace(&part, out);
             }
+            _ if appended.is_empty() => {}
             _ => {
                 // 部品が無かった文書への追加: 区切り線の脚注と一緒に新しく作る
                 let part = format!("{}/{file}", cx.dir());
@@ -564,6 +679,7 @@ fn insert_el(
     let at = sp
         .kids
         .iter()
+        // mutants: equivalent — 同じ順位は同じ名前の要素だけで、足すのは無いときだけなので `>` と `>=` は同じ
         .find(|k| rank(&k.name) > rank(name))
         .map_or(sp.close_start, |k| k.start);
     let a: String = attrs
@@ -689,4 +805,91 @@ pub(super) fn sections_xml(
         }
     }
     Ok(splice(xml, reps))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn href(kind: HeaderFooterKind, id: &str) -> HeaderFooterRef {
+        HeaderFooterRef {
+            kind,
+            scope: HeaderFooterScope::Default,
+            rel_id: id.into(),
+            part: None,
+        }
+    }
+
+    const HEAD: &str = "<w:headerReference w:type=\"default\" r:id=\"h\"/>";
+    const FOOT: &str = "<w:footerReference w:type=\"default\" r:id=\"f\"/>";
+    const SIZE: &str = "<w:pgSz w:w=\"100\" w:h=\"200\"/>";
+    const GRID: &str = "<w:docGrid w:linePitch=\"360\"/>";
+
+    fn doc(inner: &str) -> Vec<u8> {
+        format!("<w:document><w:body><w:sectPr>{inner}</w:sectPr></w:body></w:document>")
+            .into_bytes()
+    }
+
+    fn apply(xml: &[u8], orig: &Section, now: &Section) -> Result<String, SaveError> {
+        sections_xml(xml, std::slice::from_ref(orig), std::slice::from_ref(now))
+            .map(|v| String::from_utf8_lossy(&v).into_owned())
+    }
+
+    /// 足す要素はスキーマの順の位置に入り、ほかは元のまま。
+    #[test]
+    fn section_elements_are_added_in_schema_order() {
+        let xml = doc(&format!("{HEAD}{SIZE}{GRID}"));
+        let orig = Section {
+            header_footer_refs: vec![href(HeaderFooterKind::Header, "h")],
+            ..Default::default()
+        };
+        let mut now = orig.clone();
+        now.columns = 2;
+        now.column_space = 720;
+        now.title_pg = true;
+        now.header_footer_refs
+            .push(href(HeaderFooterKind::Footer, "f"));
+        let added = format!("<w:footerReference w:type=\"default\" xmlns:r=\"{R}\" r:id=\"f\"/>");
+        let out = apply(&xml, &orig, &now).unwrap_or_default();
+        let want = doc(&format!(
+            "{HEAD}{added}{SIZE}<w:cols w:num=\"2\" w:space=\"720\"/><w:titlePg/>{GRID}"
+        ));
+        assert_eq!(out.as_bytes(), want);
+    }
+
+    /// 参照が2つある節に足すと、参照の並びの後ろに入る。元の参照は外せない。
+    #[test]
+    fn section_references_are_appended_and_never_dropped() {
+        let xml = doc(&format!("{HEAD}{FOOT}{SIZE}"));
+        let orig = Section {
+            header_footer_refs: vec![
+                href(HeaderFooterKind::Header, "h"),
+                href(HeaderFooterKind::Footer, "f"),
+            ],
+            ..Default::default()
+        };
+        let mut now = orig.clone();
+        now.header_footer_refs
+            .push(href(HeaderFooterKind::Header, "g"));
+        let added = format!("<w:headerReference w:type=\"default\" xmlns:r=\"{R}\" r:id=\"g\"/>");
+        let out = apply(&xml, &orig, &now).unwrap_or_default();
+        assert_eq!(out.as_bytes(), doc(&format!("{HEAD}{FOOT}{added}{SIZE}")));
+        now.header_footer_refs.remove(0);
+        assert!(matches!(
+            apply(&xml, &orig, &now),
+            Err(SaveError::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn image_and_part_names_are_checked() {
+        let mut cx = Ctx::new(None, "/word/document.xml");
+        assert!(cx.target("/word/").is_err());
+        assert!(cx.target("/word/../x.xml").is_err());
+        assert!(cx.target("/other/x.xml").is_err());
+        assert_eq!(cx.target("/word/x.xml").ok().as_deref(), Some("x.xml"));
+        assert!(cx.add_part("/word/x.xml", vec![]).is_ok());
+        assert!(cx.has("/word/x.xml"));
+        assert!(cx.add_part("/word/x.xml", vec![]).is_err());
+    }
 }

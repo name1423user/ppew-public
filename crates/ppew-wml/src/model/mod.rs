@@ -458,31 +458,29 @@ pub struct HeaderFooterRef {
     pub part: Option<String>,
 }
 
+/// 1つの表の列の上限（Word と同じ）。
+pub(crate) const MAX_COLS: usize = 63;
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Table {
     pub rows: Vec<TableRow>,
-    /// 編集で決める幅・結合・罫線・塗り（読み込みでは入らない。保存は WR-M5 で）。
+    /// 幅・結合・罫線・塗り。
     pub layout: TableLayout,
-    /// 読み込んだ縦結合（`w:vMerge`）の、続きのセル → 先頭のセル（行, `TableRow::cells` の添字）。
-    /// 行・列の並びが元と違う間は空（その保存は `tcPr` を書かないので結合も無くなる）。
-    pub loaded_merges: std::collections::BTreeMap<(usize, usize), (usize, usize)>,
     pub source: Source,
 }
 
 impl Table {
-    /// 開いた時の表 `o` と行・セルの並びが同じか（同じなら保存は表・行・セルの設定を元のまま残す）。
-    pub(crate) fn same_shape(&self, o: &Table) -> bool {
-        let row =
-            |(a, b): (&TableRow, &TableRow)| a.source == b.source && a.cells.len() == b.cells.len();
-        self.source == o.source
-            && self.rows.len() == o.rows.len()
-            && self.rows.iter().zip(&o.rows).all(row)
+    /// 列の数（いちばん長い行）。
+    pub fn cols(&self) -> usize {
+        self.rows.iter().map(|r| r.cells.len()).max().unwrap_or(0)
     }
 
-    /// 結合で隠れるセルなら、その結合の先頭のセル。ほかは自分。
+    /// 結合で隠れるセルなら、その結合の先頭のセル。行の前の空きなら行の最初のセル。ほかは自分。
     pub fn merge_head(&self, row: usize, cell: usize) -> (usize, usize) {
-        if let Some(&head) = self.loaded_merges.get(&(row, cell)) {
-            return head;
+        if let Some(r) = self.rows.get(row)
+            && cell < r.grid_before
+        {
+            return (row, r.grid_before);
         }
         self.layout
             .merges
@@ -493,9 +491,52 @@ impl Table {
             })
             .map_or((row, cell), |m| (m.row, m.col))
     }
+
+    /// セル → そのセルを含む結合。
+    pub(crate) fn merge_map(&self) -> std::collections::HashMap<(usize, usize), CellMerge> {
+        let mut out = std::collections::HashMap::new();
+        let cols = self.cols();
+        for m in &self.layout.merges {
+            for r in m.row..m.row.saturating_add(m.row_span).min(self.rows.len()) {
+                for c in m.col..m.col.saturating_add(m.col_span).min(cols) {
+                    out.insert((r, c), *m);
+                }
+            }
+        }
+        out
+    }
+
+    /// 行ごとにセルの数が違う形式（.doc・.rtf）の表。短い行は最後のセルを残りの列に広げる。
+    pub(crate) fn from_uneven(mut rows: Vec<TableRow>) -> Table {
+        let mut layout = TableLayout::default();
+        let cols = rows.iter().map(|r| r.cells.len()).max().unwrap_or(0);
+        // 小さなファイルで大量のセルを作らせない
+        if cols <= MAX_COLS && rows.len().saturating_mul(cols) <= MAX_GRID_CELLS {
+            for (row, r) in rows.iter_mut().enumerate() {
+                let len = r.cells.len().max(1);
+                if len < cols {
+                    layout.merges.push(CellMerge {
+                        row,
+                        col: len - 1,
+                        row_span: 1,
+                        col_span: cols - len + 1,
+                    });
+                }
+                r.cells.resize(cols, vec![]);
+            }
+        }
+        Table {
+            rows,
+            layout,
+            ..Default::default()
+        }
+    }
 }
 
-/// 表の見た目の指定。空なら元の XML のまま。
+/// 結合を格子に広げるときのセルの数の上限（1つの部品の合計）。
+pub(crate) const MAX_GRID_CELLS: usize = 200_000;
+
+/// 表の見た目の指定。読み込んだ表では、元の指定が分かるものが入る。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TableLayout {
     /// 列の幅（twip）。`None` は指定なし。
@@ -503,7 +544,8 @@ pub struct TableLayout {
     pub merges: Vec<CellMerge>,
     /// セルごとの塗り（`RRGGBB`）。
     pub fills: Vec<(usize, usize, String)>,
-    /// 表全体の罫線。
+    /// 表全体の罫線。`None` は指定なし（0.5pt の黒で描く）。読み込みでは、外枠と内側が同じでセルごとの
+    /// 指定が無い表だけ入る。
     pub border: Option<Border>,
 }
 
@@ -529,8 +571,21 @@ pub struct TableRow {
     pub is_header: bool,
     /// `w:cantSplit`（行の途中でページを分けない）。
     pub cant_split: bool,
+    /// 表の格子の列ごとのセル。横の結合で隠れるセルも並びに入る（中身は空）。
     pub cells: Vec<Vec<Block>>,
+    /// 行の前の空き（`w:gridBefore`）。`cells` の先頭のこの数は、セルではない。
+    pub grid_before: usize,
+    /// セルごとの、中身の元のセル（読み込んだ表の行, 列）。先頭がセルの設定（`tcPr`）の元。結合で中身を
+    /// 移すと増え、`Block` の `Source::index` は並べた元のセルの子を通しで数えた位置になる。
+    /// 足りない分は新しいセル。
+    pub cell_from: Vec<Vec<(usize, usize)>>,
     pub source: Source,
+}
+
+impl TableRow {
+    pub(crate) fn from(&self, col: usize) -> &[(usize, usize)] {
+        self.cell_from.get(col).map_or(&[], |v| v)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
