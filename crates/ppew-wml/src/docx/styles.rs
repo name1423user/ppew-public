@@ -8,21 +8,32 @@ fn u32_attr(n: &Node, key: &str) -> Option<u32> {
     n.attr(key).and_then(|v| v.trim().parse().ok())
 }
 
-/// (`docDefaults` の文字の大きさ, スタイルの一覧)。使われるフォント名は `fonts` に足す。
+/// (`docDefaults` の文字の大きさ, 同じくフォント名, スタイルの一覧)。
+type StylesPart = (Option<u32>, Option<String>, Vec<Style>);
+
+/// 使われるフォント名は `fonts` に足す。
 pub(super) fn parse_styles_xml(
     xml: &[u8],
     part: &str,
     budget: &mut Budget,
     fonts: &mut std::collections::BTreeSet<String>,
-) -> Result<(Option<u32>, Vec<Style>), LoadError> {
+) -> Result<StylesPart, LoadError> {
     let Some(root) = parse_tree(xml, budget)? else {
-        return Ok((None, vec![]));
+        return Ok((None, None, vec![]));
     };
     super::document::collect_fonts(&root, fonts);
-    let default_size = root
+    let defaults = root
         .child("docDefaults")
-        .and_then(|d| d.child("rPrDefault")?.child("rPr")?.child("sz"))
+        .and_then(|d| d.child("rPrDefault")?.child("rPr"));
+    let default_size = defaults
+        .and_then(|r| r.child("sz"))
         .and_then(|sz| u32_attr(sz, "val"));
+    let default_font = defaults.and_then(|r| r.child("rFonts")).and_then(|f| {
+        ["eastAsia", "ascii", "hAnsi"]
+            .iter()
+            .find_map(|a| f.attr(a).filter(|v| !v.is_empty()))
+            .map(str::to_string)
+    });
     let styles = root
         .children
         .iter()
@@ -62,7 +73,7 @@ pub(super) fn parse_styles_xml(
             })
         })
         .collect();
-    Ok((default_size, styles))
+    Ok((default_size, default_font, styles))
 }
 
 pub(super) fn parse_numbering_xml(xml: &[u8], budget: &mut Budget) -> Result<Numbering, LoadError> {

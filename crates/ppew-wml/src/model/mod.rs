@@ -22,6 +22,8 @@ pub struct Document {
     pub numbering: Numbering,
     /// `docDefaults` の文字の大きさ（half-point）。
     pub default_size: Option<u32>,
+    /// `docDefaults` のフォント名（画面の表示用。テーマの指定だけなら `None`）。
+    pub default_font: Option<String>,
     /// `settings.xml` の `evenAndOddHeaders`（奇数偶数でヘッダーフッターを分ける）。
     pub even_odd_headers: bool,
     /// 本文の部品名（例 `/word/document.xml`）。

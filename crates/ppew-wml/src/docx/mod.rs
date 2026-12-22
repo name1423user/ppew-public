@@ -147,7 +147,7 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
     doc.external_rels = external;
     if let Some(r) = by_type("/styles") {
         let xml = pkg.read_xml_part(&r.part)?;
-        (doc.default_size, doc.styles) =
+        (doc.default_size, doc.default_font, doc.styles) =
             styles::parse_styles_xml(&xml, &r.part, budget, &mut doc.fonts)?;
     }
     if let Some(r) = by_type("/numbering") {

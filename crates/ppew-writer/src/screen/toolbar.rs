@@ -14,7 +14,7 @@ use crate::run_style_ui::{self, Choice};
 use crate::styles_ui::{self, ListKind};
 use crate::table_ui::{Dir, TableCmd};
 use crate::text_input::{ALIGN_ITEMS, IN_CELL};
-use crate::toolbar_state::{Val, points};
+use crate::toolbar_state::{self, Val, points};
 use crate::ui_layout::SideTab;
 use crate::{WriterApp, image_ui, table_ui, ui_layout};
 
@@ -106,6 +106,11 @@ impl WriterApp {
         })
     }
 
+    fn unset_font(&self) -> String {
+        let doc = self.open.as_ref().map(|o| o.input.editor().document());
+        doc.map(toolbar_state::unset_font).unwrap_or_default()
+    }
+
     fn font_menu(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         self.dropdown(Menu::Font, 200., cx, |v, mut m, cx| {
             let cur = v.sel_state().font.clone();
@@ -116,7 +121,8 @@ impl WriterApp {
                 m = m.child(
                     menu_row(
                         ("fo", i),
-                        f.clone().unwrap_or_else(|| "既定".to_string()),
+                        f.clone()
+                            .unwrap_or_else(|| format!("既定（{}）", v.unset_font())),
                         if on { "✓" } else { "" },
                     )
                     .on_click(cx.listener(move |v, _, w, cx| {
@@ -258,15 +264,20 @@ impl WriterApp {
         let style = self.open.as_ref().map_or_else(Default::default, |o| {
             let choices = styles_ui::choices(o.input.editor().document());
             match &s.style {
-                Val::One(Some(id)) => choices
-                    .iter()
-                    .position(|c| &c.0 == id)
-                    .map(|i| styles_ui::label(&choices, i)),
+                Val::One(Some(id)) => Some(
+                    choices
+                        .iter()
+                        .position(|c| &c.0 == id)
+                        .map_or_else(|| id.clone(), |i| styles_ui::label(&choices, i)),
+                ),
                 Val::Mixed => Some("混在".to_string()),
-                _ => None,
+                // 既定のスタイルが無い文書の段落は、Word と同じく「標準」。
+                Val::One(None) => Some("標準".to_string()),
+                Val::None => None,
             }
         });
-        let style = format!("スタイル：{}", style.as_deref().unwrap_or("指定なし"));
+        let style = format!("スタイル：{}", style.as_deref().unwrap_or("—"));
+        let unset = self.unset_font();
         let size = match s.size {
             Val::One(h) => format!("{} pt", points(h)),
             Val::Mixed => "混在".to_string(),
@@ -309,7 +320,7 @@ impl WriterApp {
                 self.style_menu(230., max_h, cx),
             ))
             .child(menu_anchor(
-                field("tb-font", named("書体", &s.font, "既定"), 140., "書体")
+                field("tb-font", named("書体", &s.font, &unset), 140., "書体")
                     .on_click(self.opener(Menu::Font, cx)),
                 self.font_menu(cx),
             ))

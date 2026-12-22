@@ -710,3 +710,14 @@ fn image_size_typed_in_the_object_bar_keeps_or_breaks_the_ratio() {
     width(&mut a, "1");
     assert_eq!(size(&a), (360_000, 720_000));
 }
+
+#[test]
+fn the_default_font_of_a_new_document_survives_saving() {
+    let path = std::env::temp_dir().join(format!("ppew-writer-font-{}.docx", std::process::id()));
+    let mut save = crate::autosave::Autosave::new_document();
+    let input = TextInput::new_blank();
+    save.save_as(path.clone(), input.editor(), 1).unwrap();
+    let (doc, _) = crate::autosave::Autosave::open(path.clone()).unwrap();
+    let _ = std::fs::remove_file(path);
+    assert_eq!(crate::toolbar_state::unset_font(&doc), "游明朝");
+}
