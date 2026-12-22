@@ -1,5 +1,6 @@
 //! ページ割りの結果から作る描画命令の数値固定テスト（WR-M1-8a）。
-use ppew_core::display_list::{DisplayItem, DisplayList};
+use ppew_core::display_list::{DisplayItem, DisplayList, PathEl};
+use ppew_core::model::Color;
 use ppew_wml::docx::{load_docx, load_docx_bytes};
 use ppew_wml::model::{
     Block, CellMerge, Document, Paragraph, Run, Section, SectionBreak, Source, Table, TableRow,
@@ -713,6 +714,57 @@ fn texts(dl: &DisplayList) -> String {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn markdown_links_are_underlined_and_images_get_a_framed_alt_text() {
+    use ppew_wml::model::MdLink;
+    let run = |text: &str, image: Option<bool>| Run {
+        text: text.into(),
+        md_link: image.map(|image| MdLink {
+            url: "https://example.com/a.png".into(),
+            image,
+        }),
+        ..Default::default()
+    };
+    let mut d = doc(&[""]);
+    let Block::Paragraph(p) = &mut d.body[0] else {
+        panic!("paragraph")
+    };
+    p.runs = vec![
+        run("前", None),
+        run("先", Some(false)),
+        run("絵", Some(true)),
+    ];
+    let b = layout_body(&d);
+    let dl = page_display(&b, &paginate_body(&b)[0]);
+    let colors: Vec<(&str, Color)> = dl
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::Glyphs { text, color, .. } => Some((text.as_str(), *color)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        colors,
+        [
+            ("前", Color::BLACK),
+            ("先", Color::rgb(0x05, 0x63, 0xc1)),
+            ("絵", Color::rgb(0x76, 0x76, 0x76)),
+        ]
+    );
+    // 下線（開いた線）と枠（閉じた線）が1つずつ。画像は読まない。
+    let closed: Vec<bool> = dl
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::Stroke { path, .. } => Some(path.0.contains(&PathEl::Close)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closed, [false, true]);
+    assert!(dl.images.is_empty());
 }
 
 #[test]

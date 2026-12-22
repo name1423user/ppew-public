@@ -85,8 +85,8 @@ pub struct BodyLayout {
     pictures: Vec<Picture>,
     /// 本文の脚注・文末脚注の番号: （ブロック, 行, 行の原点からの x, 番号）。本文の文字には含めない。
     note_marks: Vec<(usize, usize, f32, GlyphLayout)>,
-    /// `glyphs` と同じ並び。下線か取り消し線のある段落だけ、本文のバイトごとの（下線, 取り消し線）。
-    pub decorations: Vec<Option<Vec<(bool, bool)>>>,
+    /// `glyphs` と同じ並び。下線・取り消し線・画像の代わりの文字のある段落だけ、本文のバイトごとの指定。
+    pub decorations: Vec<Option<Vec<Decoration>>>,
     pub notes: Vec<Note>,
     /// `notes` と同じ並びの脚注の本文。
     pub note_glyphs: Vec<GlyphLayout>,
@@ -166,7 +166,7 @@ struct CellPara {
     gl: GlyphLayout,
     /// `BodyLayout::marks`・`decorations` と同じ。
     marks: Option<Vec<SegKind>>,
-    decorations: Option<Vec<(bool, bool)>>,
+    decorations: Option<Vec<Decoration>>,
     /// `BodyLayout::labels` と同じ。
     label: Option<(f32, GlyphLayout)>,
     figures: Vec<CellFigure>,
@@ -231,6 +231,9 @@ const LABEL_GAP_PT: f32 = 4.0;
 /// セルの左右の余白（Word の既定 108 twip）。
 const CELL_PAD_PT: f32 = 5.4;
 const EMU_PER_PT: f32 = 12700.0;
+/// Word の「ハイパーリンク」の色。
+const LINK_COLOR: &str = "0563C1";
+const IMAGE_ALT_COLOR: &str = "767676";
 
 /// 本文を配置する。shortcut: 最初のセクションの用紙設定を全体に使う（段落とセクションの対応づけがモデルに無い）。
 pub fn layout_body(doc: &Document) -> BodyLayout {
@@ -766,7 +769,9 @@ fn faced<'a>(doc: &Document, st: Option<&Style>, runs: Cow<'a, [Run]>) -> Cow<'a
     let italic = st.and_then(|s| s.italic) == Some(true);
     if runs
         .iter()
-        .all(|r| of(r) == r.face && (r.bold || !bold) && (r.italic || !italic))
+        .all(|r| {
+            of(r) == r.face && (r.bold || !bold) && (r.italic || !italic) && r.md_link.is_none()
+        })
     {
         return runs;
     }
@@ -775,6 +780,12 @@ fn faced<'a>(doc: &Document, st: Option<&Style>, runs: Cow<'a, [Run]>) -> Cow<'a
         r.face = of(r);
         r.bold |= bold;
         r.italic |= italic;
+        // Markdown のリンクは色と下線。画像は取りに行かず（AC-028）、代わりの文字を灰色にする（枠は線で描く）。
+        if let Some(link) = &r.md_link {
+            let color = if link.image { IMAGE_ALT_COLOR } else { LINK_COLOR };
+            r.color.get_or_insert_with(|| color.into());
+            r.underline |= !link.image;
+        }
     }
     Cow::Owned(runs)
 }
@@ -1709,20 +1720,36 @@ const DELETE_COLOR: Color = Color::rgb(200, 30, 30);
 const UNDERLINE_DY: f32 = 0.12;
 const STRIKE_DY: f32 = -0.3;
 
-fn decoration_bytes(runs: &[Run]) -> Option<Vec<(bool, bool)>> {
-    runs.iter().any(|r| r.underline || r.strike).then(|| {
-        runs.iter()
-            .flat_map(|r| std::iter::repeat_n((r.underline, r.strike), r.text.len()))
-            .collect()
-    })
+/// 文字1バイトぶんの線の指定。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Decoration {
+    underline: bool,
+    strike: bool,
+    /// Markdown の画像の代わりの文字（枠で囲む）。
+    image: bool,
 }
 
-/// 文字の下線・取り消し線。色は文字色。
+fn decoration_bytes(runs: &[Run]) -> Option<Vec<Decoration>> {
+    let of = |r: &Run| Decoration {
+        underline: r.underline,
+        strike: r.strike,
+        image: r.md_link.as_ref().is_some_and(|l| l.image),
+    };
+    runs.iter()
+        .any(|r| of(r) != Decoration::default())
+        .then(|| {
+            runs.iter()
+                .flat_map(|r| std::iter::repeat_n(of(r), r.text.len()))
+                .collect()
+        })
+}
+
+/// 文字の下線・取り消し線（色は文字色）と、画像の代わりの文字の枠。
 fn push_decorations(
     out: &mut Vec<DisplayItem>,
     line: &LineGlyphs,
     line_start: usize,
-    deco: &[(bool, bool)],
+    deco: &[Decoration],
     x: f32,
     top: f32,
 ) {
@@ -1734,11 +1761,34 @@ fn push_decorations(
             (x, top),
             |at| {
                 deco.get(at)
-                    .filter(|d| if strike { d.1 } else { d.0 })
+                    .filter(|d| if strike { d.strike } else { d.underline })
                     .map(|_| ())
             },
             |(), r| (r.size * dy, r.color.unwrap_or(Color::BLACK)),
         );
+    }
+    let mut at = line_start;
+    for r in &line.runs {
+        let framed = r
+            .glyphs
+            .iter()
+            .filter(|g| deco.get(at + g.text_range.start).is_some_and(|d| d.image));
+        let (x0, x1) = framed.fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), g| {
+            (a.min(g.x), b.max(g.x + g.advance))
+        });
+        if x0 < x1 {
+            out.push(DisplayItem::Stroke {
+                path: rect(
+                    x + x0 - 1.0,
+                    top + line.baseline - r.size,
+                    x1 - x0 + 2.0,
+                    r.size * 1.3,
+                ),
+                paint: Paint::Solid(r.color.unwrap_or(Color::BLACK)),
+                width: 0.7,
+            });
+        }
+        at += r.text.len();
     }
 }
 

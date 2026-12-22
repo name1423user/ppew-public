@@ -294,7 +294,7 @@ UI-3・4・5 は別の crate なので、UI-1 の後は並べてよい。
 - [x] **WR-M2-18**（AC-008・010）表の中・ヘッダーフッターの番号の記号と画像を描く（ヘッダーの画像は 18b）。触る: `page_display/mod.rs`、`tests/page_display.rs`｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test page_display`
 - [ ] **WR-M2-18b**（AC-010）ヘッダー・フッターの読み込んだ画像を描く。今は読み込みがヘッダー部品の画像と rels を捨て、`Paragraph::images` の番号も本文の一覧を指さない。`src/docx/mod.rs` で部品ごとの画像を `Document::images`・`media` に入れてから `page_display` で描く｜担当 writer-engine → render-engineer｜検証 `cargo test -p ppew-wml --test page_display`
 - [ ] **WR-M2-19**（AC-003・010）四角・外周の回り込み（行幅を狭める）。触る: `pagination/pages.rs`・`lines.rs`、`page_display/mod.rs`｜担当 render-engineer（大きければ分ける）｜検証 `cargo test -p ppew-wml --test pagination`
-- [ ] **WR-M2-20**（AC-018）Markdown のリンクの見た目（下線・色）と、画像の場所に枠と代わりの文字を出す（画像ファイルは確認なしに読まない＝AC-028）。触る: `page_display/mod.rs`、`tests/page_display.rs`｜担当 render-engineer｜検証 同上
+- [x] **WR-M2-20**（AC-018）Markdown のリンクの見た目（下線・色）と、画像の場所に枠と代わりの文字を出す（画像ファイルは確認なしに読まない＝AC-028）。触る: `page_display/mod.rs`、`tests/page_display.rs`｜担当 render-engineer｜検証 同上
 
 #### M3 編集
 （済み 16 手順は `docs/archive/ROADMAP-done-2026-12-12.md` へ移した。）
