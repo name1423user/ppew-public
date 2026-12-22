@@ -156,7 +156,7 @@ impl WriterApp {
             .filter(|_| !self.reader.on)
             .and_then(|o| {
                 let doc = o.input.editor().document();
-                outline::current(list, outline::page_block(doc, o.input.head().block))
+                outline::current(list, outline::page_block(doc, o.input.body_block()))
             });
         for (i, h) in list.iter().enumerate() {
             let block = h.block;

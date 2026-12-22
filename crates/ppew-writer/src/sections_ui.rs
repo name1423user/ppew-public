@@ -224,8 +224,6 @@ pub fn apply(ed: &mut Editor, section: usize, cmd: PageCmd) -> Result<(), EditEr
 pub enum PromptKind {
     Header(usize),
     Footer(usize),
-    /// 表のセルの文字（表のブロック・行・列）。
-    CellText(usize, usize, usize),
     /// 選んだ範囲へのコメント（範囲の始まりと終わり）。
     NewComment(ppew_wml::edit::Pos, ppew_wml::edit::Pos),
     /// コメント（id）への返信。
@@ -238,7 +236,7 @@ pub enum PromptKind {
     Author,
 }
 
-/// 1行の欄で文字を入れて決める編集（ヘッダー・フッター・表のセル）。
+/// 1行の欄で文字を入れて決める編集（ヘッダー・フッター・脚注・コメント）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prompt {
     pub kind: PromptKind,
@@ -299,9 +297,6 @@ impl Prompt {
                 .map_or_else(String::new, |i| i.text),
             PromptKind::Header(s) => hf_text(doc, s, true),
             PromptKind::Footer(s) => hf_text(doc, s, false),
-            PromptKind::CellText(b, r, c) => {
-                crate::table_ui::cell_text(doc, b, crate::table_ui::TableSel { row: r, col: c })
-            }
         };
         let mut input = LineInput::new(text);
         input.end();
@@ -312,7 +307,6 @@ impl Prompt {
         match self.kind {
             PromptKind::Header(_) => "ヘッダーの文字",
             PromptKind::Footer(_) => "フッターの文字",
-            PromptKind::CellText(..) => "セルの文字",
             PromptKind::NewComment(..) => "コメント",
             PromptKind::Reply(_) => "返信",
             PromptKind::Note(_, false) => "脚注の文字",
@@ -323,16 +317,9 @@ impl Prompt {
         }
     }
 
-    /// 決定: 欄の文字を文書に入れる。セルの文字が変わっていなければ何もしない
+    /// 決定: 欄の文字を文書に入れる。脚注の文字が変わっていなければ何もしない
     /// （保存の印と元に戻すの段を増やさない）。
     pub fn commit_into(&self, t: &mut TextInput, author: &str) {
-        if let PromptKind::CellText(b, r, c) = self.kind {
-            let cell = crate::table_ui::TableSel { row: r, col: c };
-            let now = crate::table_ui::cell_text(t.editor().document(), b, cell);
-            if one_line(&self.input.committed()) == one_line(&now) {
-                return;
-            }
-        }
         if let PromptKind::NoteText(id, endnote) = self.kind {
             let same = crate::footnotes_ui::items(t.editor().document())
                 .iter()
@@ -343,7 +330,7 @@ impl Prompt {
                 return;
             }
         }
-        t.edit_selection(|e, _, _| self.commit(e, author));
+        t.edit_document(|e| self.commit(e, author));
     }
 
     /// 欄の文字で文書を直す。改行は取り除く（1段落の文字にする）。
@@ -368,10 +355,6 @@ impl Prompt {
             }
             PromptKind::Footer(s) => {
                 ed.set_header_footer_text(s, HeaderFooterKind::Footer, scope, &text)
-            }
-            PromptKind::CellText(b, row, col) => {
-                let cell = crate::table_ui::TableSel { row, col };
-                crate::table_ui::set_text(ed, b, cell, &text)
             }
             PromptKind::NewComment(a, b) => {
                 let now = crate::comments_ui::now();
@@ -494,16 +477,5 @@ mod sections_ui {
             .count();
         assert_eq!(fields, 2);
         assert!(insert_field(&mut e, 9, start, FieldTarget::Header, PageField::Page).is_err());
-    }
-
-    #[test]
-    fn cell_prompt_sets_text() {
-        let mut e = ed();
-        e.insert_table(1, 1, 2).unwrap();
-        let mut p = Prompt::open(e.document(), PromptKind::CellText(1, 0, 1));
-        p.input.replace(None, "あ");
-        p.commit(&mut e, "A").unwrap();
-        let t = crate::table_ui::TableSel { row: 0, col: 1 };
-        assert_eq!(crate::table_ui::cell_text(e.document(), 1, t), "あ");
     }
 }

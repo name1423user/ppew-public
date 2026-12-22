@@ -4,7 +4,7 @@
 
 use ppew_ui::line_input::LineInput;
 
-use crate::text_input::{ALIGN_ITEMS, EFFECT_ITEMS, PARA_ITEMS, Para};
+use crate::text_input::{ALIGN_ITEMS, EFFECT_ITEMS, IN_CELL, PARA_ITEMS, Para};
 
 pub use ppew_ui::command_palette::{Palette, is_palette_key};
 
@@ -327,6 +327,8 @@ pub struct Ctx {
     pub reader: bool,
     /// 選んだ所に表がある。
     pub in_table: bool,
+    /// キャレットが表のセルの中にある。
+    pub in_cell: bool,
     /// 選んだ所に画像がある。
     pub in_image: bool,
 }
@@ -371,6 +373,21 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
             if ctx.reader =>
         {
             Err("閲覧モードでは編集できません")
+        }
+        // 本文の位置に付ける物（`Field` の 0・1 は本文への番号、`Para` の改ページも本文だけ）。
+        C::InsertTable
+        | C::InsertImage
+        | C::InsertToc
+        | C::InsertFootnote
+        | C::InsertEndnote
+        | C::AddComment
+        | C::Field(0 | 1)
+            if ctx.in_cell =>
+        {
+            Err(IN_CELL)
+        }
+        C::Para(i) if ctx.in_cell && matches!(para_of(i), Some(Para::PageBreakBefore(_))) => {
+            Err(IN_CELL)
         }
         C::Table(_) if !ctx.in_table => Err("表の中を選んでください"),
         C::Image(_) if !ctx.in_image => Err("画像のある段落を選んでください"),

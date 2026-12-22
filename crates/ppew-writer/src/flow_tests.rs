@@ -4,8 +4,9 @@
 
 use std::path::PathBuf;
 
+use ppew_wml::cell_edit::CellAt;
 use ppew_wml::edit::{Edit, Pos};
-use ppew_wml::model::{Block, Document, Paragraph, Run};
+use ppew_wml::model::{Align, Block, Document, Paragraph, Run};
 use ppew_wml::revisions::RevisionView;
 
 use crate::Open;
@@ -13,9 +14,11 @@ use crate::autosave::Autosave;
 use crate::caret_ui::page_point;
 use crate::notices::Notices;
 use crate::page_view::PX_PER_PT;
+use crate::run_style_ui::{self, Choice};
 use crate::sections_ui::{Prompt, PromptKind};
 use crate::styles_ui::{self, ListKind};
-use crate::text_input::{Key, Para, TextInput};
+use crate::table_ui::{self, Dir, TableCmd, TableSel};
+use crate::text_input::{Effect, IN_CELL, Key, Para, TextInput};
 
 const VIEW: RevisionView = RevisionView::AllMarkup;
 
@@ -222,7 +225,7 @@ fn typing_formatting_inserting_and_reopening_keeps_everything() {
     d.act(|t| t.set_para(Para::PageBreakBefore(true)));
     assert_eq!(d.o.view.page_count(), 2);
     d.act(|t| {
-        t.edit_selection(|e, _, to| crate::table_ui::insert_at(e, to + 1, 2, 2).map(|_| ()));
+        t.edit_body(|e, _, to| table_ui::insert_at(e, to.block + 1, 2, 2).map(|_| ()));
     });
     assert_eq!(d.o.view.cells(1).len(), 4);
     d.act(|t| t.key(Key::End, false));
@@ -245,4 +248,358 @@ fn typing_formatting_inserting_and_reopening_keeps_everything() {
     d.press_at(0, 4, false);
     d.o.sync_sel();
     assert_eq!(d.o.sel.list, Some(ListKind::Bullet));
+}
+
+// ---- 表のセルの中 ----
+
+/// 本文「一」「二」・2×2 の表・「三」。保存して開き直した物なので、セルの先頭は `tcPr`。
+fn table_desk(name: &str) -> Desk {
+    let mut d = Desk::new(name, "一\n二\n三");
+    d.act(|t| {
+        t.edit_body(|e, _, _| table_ui::insert_at(e, 2, 2, 2).map(|_| ()));
+    });
+    d.save_and_reopen();
+    let first = &cell_blocks(&d, 0, 0)[0];
+    assert!(matches!(first, Block::Other(_)), "{first:?}");
+    d
+}
+
+fn at(row: usize, cell: usize) -> CellAt {
+    CellAt {
+        block: 2,
+        row,
+        cell,
+    }
+}
+
+fn cell_blocks(d: &Desk, row: usize, cell: usize) -> &[Block] {
+    at(row, cell).blocks(d.doc()).expect("セル")
+}
+
+/// セルの段落の文字を「/」でつないだもの。
+fn cell_text(d: &Desk, row: usize, cell: usize) -> String {
+    let paras = cell_blocks(d, row, cell).iter().filter_map(|b| match b {
+        Block::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.as_str()).collect::<String>()),
+        _ => None,
+    });
+    paras.collect::<Vec<_>>().join("/")
+}
+
+fn cell_paras(d: &Desk, row: usize, cell: usize) -> Vec<&Paragraph> {
+    let blocks = cell_blocks(d, row, cell).iter();
+    let paras = blocks.filter_map(|b| match b {
+        Block::Paragraph(p) => Some(p),
+        _ => None,
+    });
+    paras.collect()
+}
+
+/// セルの真ん中を押す。
+fn press_cell(d: &mut Desk, row: usize, cell: usize) {
+    let cells = d.o.view.cells(0);
+    let c = cells.iter().find(|c| (c.row, c.cell) == (row, cell));
+    let r = c.expect("セル").rect;
+    assert!(d.press(0, r.x + r.width / 2.0, r.y + r.height / 2.0, false));
+    assert_eq!(d.o.input.cell(), Some(at(row, cell)));
+}
+
+fn body_text(d: &Desk) -> String {
+    d.o.input.text()
+}
+
+#[test]
+fn a_cell_takes_typing_ime_formatting_paste_and_undo_without_touching_the_body() {
+    let mut d = table_desk("cell");
+    let body = body_text(&d);
+    press_cell(&mut d, 0, 1);
+    // 押したらキャレットが立ち、そのまま打てる。
+    assert!(d.o.marks()[0].caret.is_some() && !d.o.marks()[0].cell.is_empty());
+    d.act(|t| t.set_marked("か"));
+    let (_, r) = d.o.ime_caret(0).expect("候補の窓の位置");
+    assert!(
+        d.o.view
+            .cells(0)
+            .iter()
+            .any(|c| c.cell == 1 && r.x >= c.rect.x)
+    );
+    assert_eq!(d.o.input.marked_utf16(), Some(0..1));
+    d.act(|t| t.set_marked("漢字"));
+    d.act(|t| t.commit("漢字"));
+    d.act(|t| t.key(Key::Enter, false));
+    d.act(|t| t.commit("次の行"));
+    assert_eq!(cell_text(&d, 0, 1), "漢字/次の行");
+    // 段落の頭の Backspace はセルの中でつなぎ、セルの頭では何もしない。
+    d.act(|t| t.key(Key::Home, false));
+    d.act(|t| t.key(Key::Backspace, false));
+    assert_eq!(cell_text(&d, 0, 1), "漢字次の行");
+    d.act(TextInput::undo);
+    assert_eq!(cell_text(&d, 0, 1), "漢字/次の行");
+    // 全部選ぶのはセルの中だけ。書式・色・揃え・一覧・スタイル。
+    d.act(|t| t.key(Key::SelectAll, false));
+    d.act(|t| t.toggle(true));
+    d.act(|t| t.toggle_effect(Effect::Underline));
+    let red = Choice::Color(Some("C00000".into()));
+    d.act(|t| t.set_run_style(|a, b| run_style_ui::edit(&red, a, b)));
+    d.act(|t| t.set_align(Align::Center));
+    d.act(|t| t.set_para(Para::After(240)));
+    let plain = cell_blocks(&d, 0, 1).to_vec();
+    d.act(|t| {
+        t.edit_selection(|e, a, b| styles_ui::toggle_list(e, a, b, ListKind::Number));
+    });
+    assert_eq!(d.o.input.notice, None);
+    d.o.sync_sel();
+    let s = d.o.sel.clone();
+    assert!(s.bold && s.underline && s.list == Some(ListKind::Number));
+    assert_eq!((s.align, s.para.after), (Some(Align::Center), Some(240)));
+    // 一覧は1歩で戻る。
+    d.act(TextInput::undo);
+    assert_eq!(cell_blocks(&d, 0, 1), plain);
+    d.act(TextInput::redo);
+    let style = d
+        .doc()
+        .styles
+        .iter()
+        .find(|s| s.is_paragraph && !s.is_default);
+    let style = style.expect("スタイル").id.clone();
+    d.act(|t| {
+        t.edit_selection(|e, a, b| e.apply_style(a, b, Some(&style)));
+    });
+    // 書式つきで別のセルへ貼る。ほかのアプリの文字は改行で段落になる。
+    let mut copied = None;
+    d.act(|t| copied = t.copy());
+    assert_eq!(copied.as_deref(), Some("漢字\n次の行"));
+    press_cell(&mut d, 1, 0);
+    d.act(|t| t.paste(copied.as_deref(), false));
+    assert_eq!(cell_text(&d, 1, 0), "漢字/次の行");
+    assert!(cell_paras(&d, 1, 0)[1].runs.iter().all(|r| r.bold));
+    press_cell(&mut d, 1, 1);
+    d.act(|t| t.paste(Some("x\r\ny"), false));
+    d.act(|t| t.commit("z"));
+    d.act(|t| t.key(Key::Left, true));
+    let mut cut = None;
+    d.act(|t| cut = t.cut());
+    assert_eq!(
+        (cut.as_deref(), cell_text(&d, 1, 1).as_str()),
+        (Some("z"), "x/y")
+    );
+    assert_eq!(body_text(&d), body);
+
+    let look = |d: &Desk| {
+        let mut out = vec![];
+        for (row, cell) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            for p in cell_paras(d, row, cell) {
+                let bold: String = p
+                    .runs
+                    .iter()
+                    .filter(|r| r.bold)
+                    .map(|r| r.text.as_str())
+                    .collect();
+                let red = p.runs.iter().any(|r| r.color.as_deref() == Some("C00000"));
+                out.push((
+                    row,
+                    cell,
+                    bold,
+                    red,
+                    p.props.align,
+                    p.style_id.clone(),
+                    p.numbering.is_some(),
+                ));
+            }
+        }
+        (
+            out,
+            cell_text(d, 0, 1),
+            cell_text(d, 1, 0),
+            cell_text(d, 1, 1),
+            d.o.input.text(),
+        )
+    };
+    let before = look(&d);
+    assert!(before.0.contains(&(
+        0,
+        1,
+        "漢字".into(),
+        true,
+        Some(Align::Center),
+        Some(style),
+        true
+    )));
+    d.save_and_reopen();
+    assert_eq!(look(&d), before);
+}
+
+#[test]
+fn dragging_and_shift_click_stay_in_the_cell_where_they_started() {
+    let mut d = table_desk("drag");
+    press_cell(&mut d, 0, 0);
+    d.act(|t| t.commit("あいう"));
+    press_cell(&mut d, 0, 0);
+    d.act(|t| t.key(Key::Home, false));
+    // 本文の上まで引いても、選ぶのは始めたセルの中だけ。
+    let (_, r) =
+        d.o.view
+            .caret_map(d.doc())
+            .caret(Pos {
+                block: 3,
+                offset: 1,
+            })
+            .unwrap();
+    assert!(d.press(0, r.x + 300.0, r.y, true));
+    assert_eq!(d.o.input.cell(), Some(at(0, 0)));
+    let marks = d.o.marks();
+    assert!(!marks[0].selection.is_empty() && d.o.input.has_selection());
+    d.act(|t| t.commit("え"));
+    assert_eq!(
+        (cell_text(&d, 0, 0).as_str(), body_text(&d).as_str()),
+        ("え", "一\n二\n三")
+    );
+    // 本文から始めたら本文のまま。表の外を押すとセルから出る。
+    d.press_at(0, 0, false);
+    assert_eq!(d.o.input.cell(), None);
+    let c = d.o.view.cells(0)[3].rect;
+    d.press(0, c.x + 5.0, c.y + 5.0, true);
+    assert_eq!(d.o.input.cell(), None);
+}
+
+#[test]
+fn tab_arrows_and_escape_move_between_cells_and_the_body() {
+    let mut d = table_desk("keys");
+    let cell = |d: &Desk| d.o.input.cell().map(|c| (c.row, c.cell));
+    let key = |d: &mut Desk, k| d.act(|t| t.key(k, false));
+    d.press_at(1, 1, false);
+    // 本文 → 表 → 読む順に → 本文。
+    for want in [Some((0, 0)), Some((0, 1)), Some((1, 0)), Some((1, 1)), None] {
+        key(&mut d, Key::Right);
+        assert_eq!(cell(&d), want);
+    }
+    assert_eq!(
+        d.o.input.head(),
+        Pos {
+            block: 3,
+            offset: 0
+        }
+    );
+    for want in [Some((1, 1)), Some((1, 0)), Some((0, 1)), Some((0, 0)), None] {
+        key(&mut d, Key::Left);
+        assert_eq!(cell(&d), want);
+    }
+    assert_eq!(
+        d.o.input.head(),
+        Pos {
+            block: 1,
+            offset: 1
+        }
+    );
+    for want in [Some((0, 0)), Some((1, 0)), None] {
+        key(&mut d, Key::Down);
+        assert_eq!(cell(&d), want);
+    }
+    for want in [Some((1, 0)), Some((0, 0)), None] {
+        key(&mut d, Key::Up);
+        assert_eq!(cell(&d), want);
+    }
+    // Tab は続きを打てる所へ。最後のセルでは行を足す（1歩で戻り、キャレットは表に残る）。
+    press_cell(&mut d, 0, 0);
+    d.act(|t| t.tab_cell(true));
+    assert_eq!(cell(&d), Some((0, 0)));
+    for text in ["a", "b", "c", "d", "e"] {
+        d.act(|t| t.commit(text));
+        d.act(|t| t.tab_cell(false));
+    }
+    assert_eq!(cell(&d), Some((2, 1)));
+    assert_eq!(
+        (cell_text(&d, 1, 1), cell_text(&d, 2, 0)),
+        ("d".into(), "e".into())
+    );
+    d.act(TextInput::undo);
+    d.act(TextInput::undo);
+    assert_eq!(table_ui::dims(d.doc(), 2), Some((2, 2)));
+    assert_eq!(cell(&d), Some((1, 1)));
+    d.act(TextInput::leave_cell);
+    assert_eq!(
+        (cell(&d), d.o.input.head()),
+        (
+            None,
+            Pos {
+                block: 1,
+                offset: 1
+            }
+        )
+    );
+    // 表を入れる前まで戻しても、打てる所に残る。
+    d.act(TextInput::redo);
+    assert_eq!(body_text(&d), "一\n二\n三");
+}
+
+#[test]
+fn table_commands_merges_and_body_only_commands_in_a_cell() {
+    let mut d = table_desk("cmd");
+    press_cell(&mut d, 0, 1);
+    d.act(|t| t.commit("右"));
+    let here = TableSel { row: 0, col: 1 };
+    // 本文にだけ入る物は断り、文書を変えない。
+    let rev = d.o.input.rev;
+    d.act(|t| {
+        t.edit_body(|e, _, to| table_ui::insert_at(e, to.block + 1, 1, 1).map(|_| ()));
+    });
+    d.act(|t| t.set_para(Para::PageBreakBefore(true)));
+    assert_eq!(
+        (d.o.input.rev, d.o.input.notice.as_deref()),
+        (rev, Some(IN_CELL))
+    );
+    // 行を足すと、その行のセルへ。塗りではキャレットを動かさない。
+    d.act(|t| table_ui::run(t, 2, here, TableCmd::Fill(1)));
+    assert_eq!(
+        (d.o.input.cell(), d.o.input.head().offset),
+        (Some(at(0, 1)), 1)
+    );
+    d.act(|t| table_ui::run(t, 2, here, TableCmd::RowBelow));
+    assert_eq!(d.o.input.cell(), Some(at(1, 1)));
+    // 結合で隠れたセルには入らない。
+    let head = TableSel::default();
+    d.act(|t| table_ui::run(t, 2, head, TableCmd::MergeRight));
+    d.act(|t| {
+        t.enter_cell(2, here, true);
+    });
+    assert_eq!(d.o.input.cell(), Some(at(0, 0)));
+    assert_eq!(table_ui::step(d.doc(), 2, head, Dir::Right), head);
+    d.act(|t| t.commit("結"));
+    assert_eq!(cell_text(&d, 0, 0), "結");
+    // 本文のブロックの数が変わる操作では表の外へ出る。
+    d.act(|t| {
+        t.edit_document(|e| e.insert_table(0, 1, 1));
+    });
+    assert_eq!(d.o.input.cell(), None);
+    assert!(d.o.head_caret().is_some());
+}
+
+#[test]
+fn tracked_typing_in_a_cell_is_recorded_and_kept() {
+    let mut d = table_desk("track");
+    press_cell(&mut d, 0, 0);
+    d.act(|t| t.set_tracking(Some("B")));
+    d.act(|t| t.commit("記録"));
+    let n = |d: &Desk| ppew_wml::revisions::list(d.doc()).len();
+    assert_eq!(n(&d), 1);
+    d.save_and_reopen();
+    assert_eq!((n(&d), cell_text(&d, 0, 0).as_str()), (1, "記録"));
+    // セルにいるまま、文書全体の承諾ができる。
+    press_cell(&mut d, 0, 0);
+    d.act(|t| {
+        t.edit_document(|e| e.accept_all_revisions());
+    });
+    assert_eq!((n(&d), d.o.input.cell()), (0, Some(at(0, 0))));
+}
+
+#[test]
+fn a_table_at_the_end_leaves_room_to_type_after_it() {
+    let mut d = Desk::new("end", "一");
+    d.act(|t| {
+        t.edit_body(|e, _, to| table_ui::insert_at(e, to.block + 1, 1, 1).map(|_| ()));
+        t.enter_cell(1, TableSel::default(), false);
+    });
+    d.act(|t| t.key(Key::Down, false));
+    d.act(|t| t.commit("後"));
+    d.save_and_reopen();
+    assert_eq!(body_text(&d), "一\n後");
 }

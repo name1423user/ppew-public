@@ -167,7 +167,7 @@ impl WriterApp {
         )))
     }
 
-    /// ヘッダー・フッター・セルの文字・コメントなどの入力の帯。
+    /// ヘッダー・フッター・コメント・脚注などの入力の帯。
     pub(super) fn prompt_view(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let p = self.prompt.as_ref()?;
         Some(
@@ -176,7 +176,7 @@ impl WriterApp {
                 .child(line_box("pr-in", &p.input, true, 420., ""))
                 .child(
                     self.bar_button(button::primary("pr-ok", "決定", APP), cx, |v, _, cx| {
-                        v.prompt_key("enter", false, cx);
+                        v.prompt_key("enter", cx);
                     }),
                 )
                 .child(self.bar_button(

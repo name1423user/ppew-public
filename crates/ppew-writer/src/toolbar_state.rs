@@ -55,8 +55,9 @@ pub fn compute(input: &TextInput) -> SelState {
     let doc = input.editor().document();
     let (from, to) = input.selection();
     let selected = input.has_selection();
+    let blocks = input.blocks();
     let effects = if selected {
-        input.editor().run_effects(from, to).unwrap_or_default()
+        input.effects()
     } else {
         RunEffects::default()
     };
@@ -66,20 +67,20 @@ pub fn compute(input: &TextInput) -> SelState {
         sup: effects.vert_align == Some(VertAlign::Superscript),
         sub: effects.vert_align == Some(VertAlign::Subscript),
         align: input.align(),
-        list: styles_ui::list_state(doc, from.block, to.block),
+        list: styles_ui::list_state(doc, blocks, from.block, to.block),
         first_size: DEFAULT_HALF,
         ..SelState::default()
     };
     let (mut any, mut bold, mut italic) = (false, true, true);
     let mut first_para = true;
     for b in from.block..=to.block {
-        let Some(Block::Paragraph(p)) = doc.body.get(b) else {
+        let Some(Block::Paragraph(p)) = blocks.get(b) else {
             continue;
         };
         if std::mem::take(&mut first_para) {
             s.para = p.props.clone();
         }
-        s.style.add(styles_ui::current(doc, b));
+        s.style.add(styles_ui::current(doc, blocks, b));
         let base = doc
             .resolve_style(p.style_id.as_deref())
             .and_then(|st| st.size)

@@ -261,7 +261,7 @@ impl WriterApp {
         let Some(o) = self.open.as_ref() else {
             return bar;
         };
-        let at = outline::page_block(o.input.editor().document(), o.input.head().block);
+        let at = outline::page_block(o.input.editor().document(), o.input.body_block());
         let page = o.view.page_of_block(at).unwrap_or(0);
         let mut notes = vec![];
         if let Some(why) = o.save.stopped().filter(|w| *w != autosave::MSG_NO_PATH) {
