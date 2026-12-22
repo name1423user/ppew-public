@@ -258,3 +258,47 @@ fn window_password_remember_is_off_until_chosen() {
     win.press("pw-remember");
     assert!(win.read(remember));
 }
+
+#[test]
+fn window_ocr_range_language_run_and_list() {
+    use crate::ocr_ui::Range;
+    use ppew_ocr::Languages;
+    use ppew_pdfcore::text_layer::OcrLine;
+
+    let dir = desk("ocr");
+    let path = dir.join("scan.pdf");
+    std::fs::write(&path, crate::text_edit_ui::tests::text_pdf("")).unwrap();
+    let (settings_dir, p) = (dir.clone(), path.clone());
+    let mut win = Win::open(1280., 800., move |_, cx| {
+        let mut app = PdfApp::new(Some(p.clone()), cx);
+        app.use_settings(settings_dir, Some(&p));
+        app
+    });
+    win.press("tab-ocr");
+    assert!(win.read(|v| v.panels.right));
+    win.press("ocr-range-1");
+    win.press("ocr-lang-1");
+    assert!(win.read(|v| v.ocr.range == Range::All && v.ocr.languages == Languages::English));
+    // Linux は認識できないので案内、Mac は白紙なので飛ばした案内。どちらも書き換えない。
+    let before = std::fs::read(&path).unwrap();
+    win.press("ocr-start");
+    assert!(win.read(|v| v.ocr.job.is_none() && !v.saving && v.ocr.notice.is_some()));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    win.update(|v, _, cx| {
+        let State::Ready(view) = &v.state else {
+            return;
+        };
+        v.ocr.found_for = std::sync::Arc::downgrade(&view.doc.bytes);
+        let line = OcrLine {
+            text: "word".into(),
+            x0: 10.0,
+            y0: 10.0,
+            x1: 50.0,
+            y1: 20.0,
+        };
+        v.ocr.found = vec![(0, line)];
+        cx.notify();
+    });
+    win.press("ocr-line-0");
+    assert_eq!(win.read(|v| v.ocr.selected), Some(0));
+}

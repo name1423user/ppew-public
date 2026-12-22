@@ -456,7 +456,7 @@ impl PdfApp {
             )
     }
 
-    /// 道具バーの1段目を選ぶ。文字の編集と OCR の帯は、その種類を選んでいる間だけ。
+    /// 道具バーの1段目を選ぶ。文字の編集の帯と OCR の欄は、その種類を選んでいる間だけ。
     pub(crate) fn pick_tab(&mut self, t: ToolTab, cx: &mut Context<Self>) {
         if self.tool_tab == t || self.text_keep(cx) {
             return;
@@ -481,7 +481,7 @@ impl PdfApp {
         cx.notify();
     }
 
-    /// 道具バーの下の帯（失敗・外での変更・制限・フォーム・文字の編集・OCR・署名の場所）。
+    /// 道具バーの下の帯（失敗・外での変更・制限・フォーム・文字の編集・署名の場所）。
     pub(super) fn notice_bars(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         out.extend(self.error_bar(cx).map(IntoElement::into_any_element));
@@ -492,7 +492,6 @@ impl PdfApp {
         );
         out.extend(self.form_banner(cx).map(IntoElement::into_any_element));
         out.extend(self.text_bar().map(IntoElement::into_any_element));
-        out.extend(self.ocr_bar(cx).map(IntoElement::into_any_element));
         out.extend(self.sign_place_bar(cx).map(IntoElement::into_any_element));
         out.extend(self.sig_place_bar(cx).map(IntoElement::into_any_element));
         out

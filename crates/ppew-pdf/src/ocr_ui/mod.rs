@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use ppew_ocr::{Error, Line};
+use ppew_ocr::{Error, Languages, Line};
 use ppew_pdfcore::load::{Limits, open_lopdf};
 use ppew_pdfcore::render::RenderedPage;
 use ppew_pdfcore::text_layer::{OcrLine, add_text_layer};
@@ -16,7 +16,9 @@ use crate::page_view::{self, Doc};
 mod view;
 pub use view::Ui;
 
-pub const LANGUAGE_TEXT: &str = "言語: 日本語・英語";
+pub const PRIVACY_TEXT: &str = "このパソコンの中だけで読み取ります。見た目は変わりません。";
+/// 一覧に出す行の上限。
+pub const LIST_MAX: usize = 500;
 pub const PREPARING_TEXT: &str = "OCR の準備中…（初回は時間がかかります）";
 pub const TIMEOUT_TEXT: &str =
     "文字認識に時間がかかりすぎたので、やめました。ファイルは変えていません";
@@ -46,7 +48,7 @@ pub fn warm_up() {
         height: 64,
         rgba: vec![255; 64 * 64 * 4],
     };
-    let _ = ppew_ocr::recognize(&page_view::to_bmp(&white));
+    let _ = ppew_ocr::recognize(&page_view::to_bmp(&white), Languages::default());
     WARM.store(true, Ordering::Relaxed);
 }
 
@@ -69,10 +71,60 @@ pub fn to_ocr_lines(lines: Vec<Line>, (w, h): (f64, f64)) -> Vec<OcrLine> {
         .collect()
 }
 
-#[derive(Debug, PartialEq, Eq)]
+/// 読み取る範囲。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Range {
+    #[default]
+    Current,
+    All,
+}
+
+impl Range {
+    /// 読み取るページ（0 始まり）。
+    pub fn pages(self, current: usize, total: usize) -> std::ops::Range<usize> {
+        match self {
+            Range::Current => current.min(total)..(current + 1).min(total),
+            Range::All => 0..total,
+        }
+    }
+}
+
+/// 進み具合。`total` が 0 の間は、ファイルを読み込んでいる。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub done: usize,
+    pub total: usize,
+    /// いま読み取っているページ（0 始まり）。
+    pub page: usize,
+}
+
+impl Progress {
+    pub fn percent(self) -> usize {
+        self.done * 100 / self.total.max(1)
+    }
+
+    pub fn label(self, warm: bool) -> String {
+        if self.done == 0 && !warm {
+            PREPARING_TEXT.into()
+        } else if self.total == 0 {
+            "読み込み中…".into()
+        } else if self.total == 1 {
+            format!("{}ページを読み取っています", self.page + 1)
+        } else {
+            format!(
+                "{}ページを読み取っています（{} / {}）",
+                self.page + 1,
+                self.done + 1,
+                self.total
+            )
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
 pub enum Page {
-    /// 文字の層を足した新しいバイト列。
-    Added(Vec<u8>),
+    /// 文字の層を足した新しいバイト列と、足した行。
+    Added(Vec<u8>, Vec<OcrLine>),
     /// 文字がもうある、または認識する文字が無い。
     Skipped,
     /// 認識できないか、このページには足せない（回転など）。
@@ -81,13 +133,14 @@ pub enum Page {
 
 /// 1ページに認識の結果を足す。`size` はページの pt。
 pub fn add_page(data: &[u8], page: usize, lines: Vec<Line>, size: (f64, f64)) -> Page {
-    let lines = to_ocr_lines(lines, size);
-    if lines.iter().all(|l| l.text.trim().is_empty()) {
+    let mut lines = to_ocr_lines(lines, size);
+    lines.retain(|l| !l.text.trim().is_empty());
+    if lines.is_empty() {
         return Page::Skipped;
     }
     // 失敗の中身（`NoGlyph` の字は資料の文字）は出さない。
     match add_text_layer(data, page, &lines, &Limits::default()) {
-        Ok(bytes) => Page::Added(bytes),
+        Ok(bytes) => Page::Added(bytes, lines),
         Err(_) => Page::Failed,
     }
 }
@@ -112,17 +165,17 @@ pub fn layered_pages(data: &[u8]) -> Option<HashSet<usize>> {
 /// 認識のエラーで全体を止めるときの案内。`None` はそのページだけ失敗。
 pub fn fatal(e: &Error) -> Option<String> {
     match e {
-        Error::NoJapanese | Error::Unsupported => Some(e.to_string()),
+        Error::NoJapanese | Error::NoEnglish | Error::Unsupported => Some(e.to_string()),
         Error::Failed => None,
     }
 }
 
 /// 別のスレッドで認識し、`TIMEOUT` まで待つ。
 // shortcut: OS の認識は途中で止められないので、超えた分のスレッドは最後まで動く。
-fn recognize(image: Vec<u8>) -> Result<Result<Vec<Line>, Error>, String> {
+fn recognize(image: Vec<u8>, languages: Languages) -> Result<Result<Vec<Line>, Error>, String> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(ppew_ocr::recognize(&image));
+        let _ = tx.send(ppew_ocr::recognize(&image, languages));
     });
     rx.recv_timeout(TIMEOUT).map_err(|_| TIMEOUT_TEXT.into())
 }
@@ -133,6 +186,7 @@ pub fn process(
     data: &[u8],
     page: usize,
     layered: &HashSet<usize>,
+    languages: Languages,
 ) -> Result<Page, String> {
     // 文字があるページに重ねると、検索が二重に当たる。
     // shortcut: ページ番号などの文字が少しあるスキャンも飛ばす。要るときは画像の面積で判定する。
@@ -155,7 +209,7 @@ pub fn process(
         f64::from(image.width) / f64::from(scale),
         f64::from(image.height) / f64::from(scale),
     );
-    match recognize(page_view::to_bmp(&image))? {
+    match recognize(page_view::to_bmp(&image), languages)? {
         Ok(lines) => Ok(add_page(data, page, lines, size)),
         Err(e) => fatal(&e).map_or(Ok(Page::Failed), Err),
     }

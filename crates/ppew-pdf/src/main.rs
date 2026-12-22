@@ -2351,7 +2351,8 @@ impl PdfApp {
                     }
                     let page = page
                         .children(self.form_overlay(v, b, scale, cx))
-                        .children(self.text_outline(b, scale));
+                        .children(self.text_outline(b, scale))
+                        .children(self.ocr_outline(b, scale));
                     canvas = canvas.child(page);
                     if let Some(o) = self.annot_items_overlay(v, b, off_x) {
                         canvas = canvas.child(o);
