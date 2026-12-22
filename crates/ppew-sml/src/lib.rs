@@ -67,7 +67,7 @@ pub use style::{
 pub use whatif::{Outcome, TRIAL_INPUT_MAX, Trial, TrialCell, WhatIf};
 pub use xls::open_xls_bytes;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// 開くのに失敗した理由。
@@ -316,7 +316,13 @@ pub fn open_xlsx_vec_with(bytes: Vec<u8>, limits: &SmlLimits) -> Result<Workbook
                 pivots: Vec::new(),
             })
             .map(|mut wb| {
-                wb.freeze_unevaluable();
+                let unsaved = unsaved_formulas(&pkg);
+                wb.freeze_unevaluable(&unsaved);
+                // openpyxl などは数式の計算値を保存しない。そのままだと 0 に見えるので、開くときに
+                // 1回だけ計算する（保存値がそろっている本は計算しない。dirty にも入れない）
+                if !unsaved.is_empty() {
+                    wb.model.evaluate();
+                }
                 wb.warn_unread_conditional_formats(&pkg);
                 wb.read_print_setups(&pkg);
                 wb.read_auto_filters(&pkg);
@@ -330,6 +336,64 @@ pub fn open_xlsx_vec_with(bytes: Vec<u8>, limits: &SmlLimits) -> Result<Workbook
             .map_err(OpenError::Xlsx)
     }));
     r.unwrap_or(Err(OpenError::Panicked))
+}
+
+/// 計算値が保存されていない数式セル（`<v>` が無い・空。文字列の式の空 `<v>` は空文字という値）。
+/// 読めない部品は飛ばす（中身の検査は `guard::check_package` が済ませている）。
+fn unsaved_formulas(pkg: &ppew_core::package::Package) -> HashSet<(u32, i32, i32)> {
+    use quick_xml::events::Event;
+    let mut out = HashSet::new();
+    let Ok(paths) = save::sheet_paths(pkg) else {
+        return out;
+    };
+    for (sheet, path) in (0u32..).zip(&paths) {
+        let Ok(xml) = pkg.read_xml_part(path) else {
+            continue;
+        };
+        let mut r = quick_xml::Reader::from_reader(xml.as_slice());
+        // (セル, t="str", <f> がある, 値がある)
+        let (mut cell, mut in_v) = (None, false);
+        loop {
+            let ev = r.read_event();
+            // `<v/>` は中身が無い（後ろの改行を値と数えない）
+            let open = matches!(ev, Ok(Event::Start(_)));
+            match ev {
+                Ok(Event::Start(e) | Event::Empty(e)) => match e.local_name().as_ref() {
+                    b"c" => {
+                        let get = |k: &str| e.try_get_attribute(k).ok().flatten();
+                        let pos = get("r").and_then(|a| {
+                            let r = std::str::from_utf8(&a.value).ok()?;
+                            let row = r.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+                            Some((row.parse::<i32>().ok()?, save::col_index(r)))
+                        });
+                        let text = get("t").is_some_and(|a| a.value.as_ref() == b"str");
+                        cell = pos.map(|p| (p, text, false, false));
+                    }
+                    b"f" => cell.iter_mut().for_each(|c| c.2 = true),
+                    b"v" => {
+                        in_v = open;
+                        cell.iter_mut().for_each(|c| c.3 |= c.1);
+                    }
+                    _ => {}
+                },
+                Ok(Event::Text(_) | Event::GeneralRef(_) | Event::CData(_)) if in_v => {
+                    cell.iter_mut().for_each(|c| c.3 = true);
+                }
+                Ok(Event::End(e)) => match e.local_name().as_ref() {
+                    b"v" => in_v = false,
+                    b"c" => {
+                        if let Some(((row, col), _, true, false)) = cell.take() {
+                            out.insert((sheet, row, col));
+                        }
+                    }
+                    _ => {}
+                },
+                Ok(Event::Eof) | Err(_) => break,
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 impl Workbook {
@@ -511,7 +575,7 @@ impl Workbook {
     /// 読み込み直後（未評価）に、外部参照・Web 関数・未対応の関数のセルを控える。
     /// 分類は関数名と `[数字]` だけを見て位置で変わらないので、数式の番号ごとに最初のセルで1回だけ
     /// 文字にする（共有数式を何万セルに置いても文字にするのは番号の数だけ）。
-    fn freeze_unevaluable(&mut self) {
+    fn freeze_unevaluable(&mut self, unsaved: &HashSet<(u32, i32, i32)>) {
         let mut hit = Vec::new();
         for (i, ws) in self.model.workbook.worksheets.iter().enumerate() {
             let sheet = i as u32;
@@ -537,6 +601,12 @@ impl Workbook {
             }
         }
         for (sheet, row, col, v, k) in hit {
+            // 保存値の無いセルは読み込んだ 0 を控えない。未対応の関数は入力したのと同じ扱い
+            let (v, k) = match (unsaved.contains(&(sheet, row, col)), k) {
+                (false, k) => (v, k),
+                (true, FrozenKind::Unsupported) => (Value::Empty, FrozenKind::Typed),
+                (true, k) => (Value::Empty, k),
+            };
             self.frozen.insert((sheet, row, col), (v, k));
         }
         let has = |k| self.frozen.values().any(|(_, f)| *f == k);
@@ -776,7 +846,7 @@ pub(crate) mod tests {
     fn unsupported_function_alone_gives_no_external_or_web_warning() {
         let mut wb = blank();
         wb.set_input(0, 1, 1, "=AGGREGATE(9,0,B1)").unwrap();
-        wb.freeze_unevaluable();
+        wb.freeze_unevaluable(&HashSet::new());
         assert_eq!(wb.unsupported_function_cells(), vec![(0, 1, 1)]);
         assert!(wb.warnings().is_empty(), "{:?}", wb.warnings());
     }
