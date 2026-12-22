@@ -46,6 +46,8 @@ pub enum Command {
     ChartKind(NewKind),
     ChartDelete,
     ChartLegend,
+    ChartGridlines,
+    PivotGrandTotals,
     /// 表の拡大（true）・縮小と、100% に戻す。
     Zoom(bool),
     ZoomReset,
@@ -338,6 +340,16 @@ pub fn entries() -> Vec<Entry> {
             ChartLegend,
             "グラフの凡例の表示を切り替え",
             "ぐらふ はんれい legend",
+        ),
+        (
+            ChartGridlines,
+            "グラフの目盛り線の表示を切り替え",
+            "ぐらふ めもりせん gridlines",
+        ),
+        (
+            PivotGrandTotals,
+            "ピボットの合計の行と列の表示を切り替え",
+            "ぴぼっと そうけい ごうけい grand total",
         ),
         (
             Command::Field(crate::format_panel::Field::Chart(ChartField::Title)),
@@ -871,12 +883,17 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
         Command::MoveSheet(false) if !ctx.can_move_left => Err("いちばん左のシートです"),
         Command::MoveSheet(true) if !ctx.can_move_right => Err("いちばん右のシートです"),
         Command::ChartDelete if !ctx.chart => Err(NO_CHART),
-        Command::ChartKind(_) | Command::ChartLegend | Command::Field(Field::Chart(_))
+        Command::ChartKind(_)
+        | Command::ChartLegend
+        | Command::ChartGridlines
+        | Command::Field(Field::Chart(_))
             if !ctx.chart_editable =>
         {
             Err(NO_CHART)
         }
-        Command::RefreshPivot if !ctx.on_pivot => Err(crate::pivot_ui::NOT_ON_PIVOT),
+        Command::RefreshPivot | Command::PivotGrandTotals if !ctx.on_pivot => {
+            Err(crate::pivot_ui::NOT_ON_PIVOT)
+        }
         Command::Undo if !ctx.can_undo => Err("元に戻す操作がありません"),
         Command::Redo if !ctx.can_redo => Err("やり直す操作がありません"),
         Command::Reload | Command::Overwrite if !ctx.can_reload => {

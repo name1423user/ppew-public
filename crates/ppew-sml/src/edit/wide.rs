@@ -502,7 +502,10 @@ impl Workbook {
             }
             Edit::Sort { sheet, range, .. } => self.materialize(*sheet, *range, out)?,
             // ピボットの出力は先に分からず、同じキャッシュの表が別のシートにもある
-            Edit::RefreshPivot { .. } | Edit::SetPivotFields { .. } | Edit::AddPivot { .. } => {
+            Edit::RefreshPivot { .. }
+            | Edit::SetPivotFields { .. }
+            | Edit::SetPivotGrandTotals { .. }
+            | Edit::AddPivot { .. } => {
                 for s in self.wide_sheets() {
                     self.materialize(s, ALL, out)?;
                 }

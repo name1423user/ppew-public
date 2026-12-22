@@ -48,6 +48,7 @@ impl Workbook {
                         anchor: *anchor,
                         part: String::new(),
                         content: ChartContent::Chart(Chart::default()),
+                        gridlines: false,
                     },
                     refs: Vec::new(),
                     spec: None,
@@ -135,6 +136,7 @@ impl Workbook {
         chart.show_legend = spec.legend;
         self.overlay(&mut chart, &refs);
         c.chart.content = ChartContent::Chart(chart);
+        c.chart.gridlines = spec.gridlines;
         c.refs = refs;
         c.spec = Some(spec);
         Ok(())
@@ -187,6 +189,7 @@ fn normalize(spec: &ChartSpec) -> Result<ChartSpec, String> {
         kind: spec.kind.clone(),
         title: title(&spec.title)?,
         legend: spec.legend,
+        gridlines: spec.gridlines && spec.kind != ChartKind::Pie,
         x_title: axis(&spec.x_title)?,
         y_title: axis(&spec.y_title)?,
         colors: spec
@@ -260,6 +263,7 @@ mod tests {
             kind: ChartKind::Bar,
             title: Some("あ".repeat(CHART_TITLE_MAX_CHARS)),
             legend: true,
+            gridlines: true,
             x_title: Some(String::new()),
             y_title: None,
             colors: vec![Some(Color {
@@ -338,6 +342,7 @@ mod tests {
                 kind: ChartKind::Bar,
                 title: None,
                 legend: true,
+                gridlines: true,
                 x_title: None,
                 y_title: None,
                 colors: vec![],

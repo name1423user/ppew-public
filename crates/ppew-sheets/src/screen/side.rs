@@ -98,6 +98,17 @@ impl SheetsApp {
                 },
                 cx,
             ))
+            .when(spec.kind != ppew_core::model::ChartKind::Pie, |d| {
+                d.child(check_button(
+                    "chart-gridlines",
+                    "目盛り線を出す".into(),
+                    spec.gridlines,
+                    |b| {
+                        b.toggle_chart_gridlines();
+                    },
+                    cx,
+                ))
+            })
             .child(panel::hint("横軸のタイトル"))
             .child(self.field_box(Field::Chart(ChartField::XTitle), b, ins, cx))
             .child(panel::hint("縦軸のタイトル"))
@@ -249,6 +260,17 @@ impl SheetsApp {
             .child(panel::hint(t.name.clone()));
         if b.reader {
             sec = sec.child(panel::hint("閲覧モードでは変更・更新できません"));
+        }
+        if on {
+            sec = sec.child(check_button(
+                "pv-grand",
+                "合計の行と列を出す".into(),
+                Book::pivot_grand_totals(t),
+                |b| {
+                    b.toggle_pivot_grand_totals();
+                },
+                cx,
+            ));
         }
         // フィールドの一覧（箱からここへ落とすと外す）
         sec = sec.child(panel::hint(

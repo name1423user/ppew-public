@@ -368,9 +368,9 @@ impl Workbook {
     /// `RefreshPivot`・`SetPivotFields`・`AddPivot`（置き場所がセルのもの）を当てる。
     pub(super) fn run_pivot(&mut self, edit: &Edit) -> Result<Done, String> {
         let (sheet, index) = match edit {
-            Edit::RefreshPivot { sheet, index } | Edit::SetPivotFields { sheet, index, .. } => {
-                (*sheet, *index)
-            }
+            Edit::RefreshPivot { sheet, index }
+            | Edit::SetPivotFields { sheet, index, .. }
+            | Edit::SetPivotGrandTotals { sheet, index, .. } => (*sheet, *index),
             Edit::AddPivot {
                 dest: PivotDest::Cell { sheet, .. },
                 ..
@@ -411,6 +411,15 @@ impl Workbook {
                     .and_then(|l| l.get_mut(index))
                     .ok_or(NO_PIVOT)?;
                 set_fields(p, rows.clone(), cols.clone(), pages.clone(), data.clone())?;
+                targets.push((sheet, index));
+            }
+            Edit::SetPivotGrandTotals { show, .. } => {
+                let p = book
+                    .get_mut(sheet as usize)
+                    .and_then(|l| l.get_mut(index))
+                    .ok_or(NO_PIVOT)?;
+                p.layout.row_grand_totals = *show;
+                p.layout.col_grand_totals = *show;
                 targets.push((sheet, index));
             }
             Edit::AddPivot {

@@ -2,7 +2,7 @@
 //! どのピボットに当たるか・行・列・値・フィルターの4つの箱の中身・ドラッグの落とし先・操作の作り方。
 //! ウィンドウなしでテストできる（描画とドラッグの配線は main.rs）。
 //!
-//! 変更はすべて `Edit::SetPivotFields`（1歩で元に戻る）、更新は `Edit::RefreshPivot`。断られた文言は
+//! 変更はすべて `Edit::SetPivotFields`・`Edit::SetPivotGrandTotals`（1歩で元に戻る）、更新は `Edit::RefreshPivot`。断られた文言は
 //! そのまま通知に出す（`Book::apply_structure`）。
 //! 仮決め（自走）:
 //! - 「Σ 値」は箱に出さず動かせない。値が2つ以上なら ppew-sml が列の最後に置く（行や途中に置く形は
@@ -409,6 +409,30 @@ impl Book {
             return false;
         }
         self.apply_pivot(b.edit(sheet, index), sheet, index)
+    }
+
+    /// 総計の行と列を出しているか（両方出しているときだけ）。
+    pub fn pivot_grand_totals(t: &PivotTable) -> bool {
+        t.layout.row_grand_totals && t.layout.col_grand_totals
+    }
+
+    /// 総計の行と列をまとめて切り替える。当てたら true。
+    pub fn toggle_pivot_grand_totals(&mut self) -> bool {
+        if !self.can_edit_pivot() {
+            return false;
+        }
+        self.leave_field();
+        if !self.commit_edit() {
+            return false;
+        }
+        let Some((sheet, index)) = self.pivot_here() else {
+            return false;
+        };
+        let Some(show) = self.current_pivot().map(|t| !Self::pivot_grand_totals(t)) else {
+            return false;
+        };
+        let edit = Edit::SetPivotGrandTotals { sheet, index, show };
+        self.apply_pivot(edit, sheet, index)
     }
 
     /// 当てる。表が縮んで選んだセルが外れたら、表の左上を選び直す（欄を開いたままにする）。

@@ -259,6 +259,12 @@ pub enum Edit {
         pages: Vec<PageField>,
         data: Vec<DataField>,
     },
+    /// ピボットの総計の行と列（`rowGrandTotals`・`colGrandTotals`）をまとめて出す・消す。
+    SetPivotGrandTotals {
+        sheet: u32,
+        index: usize,
+        show: bool,
+    },
     /// シート `source_sheet` の範囲 `source`（1行目が見出し）からピボットテーブルを新しく作り、
     /// `dest` に置く。行・列・フィルター・値の決まりは `SetPivotFields` と同じ。新しいシートに置くときは
     /// シートの追加も同じ1歩（元に戻すで両方戻る）。作った表は `pivots` に出て、`SetPivotFields`・
@@ -1045,7 +1051,10 @@ impl Workbook {
             Edit::AddValidation { .. }
             | Edit::UpdateValidation { .. }
             | Edit::DeleteValidation { .. } => return self.run_validation(edit),
-            Edit::RefreshPivot { .. } | Edit::SetPivotFields { .. } | Edit::AddPivot { .. } => {
+            Edit::RefreshPivot { .. }
+            | Edit::SetPivotFields { .. }
+            | Edit::SetPivotGrandTotals { .. }
+            | Edit::AddPivot { .. } => {
                 return self.run_pivot(edit);
             }
             Edit::AddChart { .. }

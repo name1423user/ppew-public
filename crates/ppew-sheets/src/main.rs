@@ -1193,6 +1193,18 @@ impl SheetsApp {
                 },
                 cx,
             ),
+            C::ChartGridlines => self.book_op(
+                |b| {
+                    b.toggle_chart_gridlines();
+                },
+                cx,
+            ),
+            C::PivotGrandTotals => self.book_op(
+                |b| {
+                    b.toggle_pivot_grand_totals();
+                },
+                cx,
+            ),
             C::ChartDelete => self.book_op(
                 |b| {
                     b.delete_chart();

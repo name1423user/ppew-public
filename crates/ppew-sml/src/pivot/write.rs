@@ -945,13 +945,33 @@ fn write_table(
             edits.push((e.span.clone(), String::new()));
         }
     }
+    // 根の属性は変えたものだけ書き換える
+    let before = text(&xml, open_tag(root));
+    let mut tag = before.to_string();
     // 「Σ 値」の位置（あれば今の列の並びの位置に。値が1つ以下なら外す）
     if root.attr("dataPosition").is_some() {
-        let tag = text(&xml, open_tag(root));
-        let tag = match t.cols.iter().position(|a| *a == AxisField::Values) {
-            Some(i) => set_attr(tag, "dataPosition", &i.to_string()),
-            None => drop_attr(tag, "dataPosition"),
+        tag = match t.cols.iter().position(|a| *a == AxisField::Values) {
+            Some(i) => set_attr(&tag, "dataPosition", &i.to_string()),
+            None => drop_attr(&tag, "dataPosition"),
         };
+    }
+    for (k, v, was) in [
+        (
+            "rowGrandTotals",
+            t.layout.row_grand_totals,
+            o.layout.row_grand_totals,
+        ),
+        (
+            "colGrandTotals",
+            t.layout.col_grand_totals,
+            o.layout.col_grand_totals,
+        ),
+    ] {
+        if v != was {
+            tag = set_attr(&tag, k, if v { "1" } else { "0" });
+        }
+    }
+    if tag != before {
         edits.push((open_tag(root), tag));
     }
     changes.insert(t.part.clone(), splice(&xml, edits).into_bytes());
@@ -1279,6 +1299,36 @@ mod tests {
             assert_eq!(part(&out, CACHE), part(&orig, CACHE), "{edits:?}");
             assert_ne!(part(&out, T2), part(&orig, T2), "{edits:?}");
         }
+    }
+
+    /// 総計の切り替えは根の属性に書かれ、開き直しても残る。消して出し直せる。
+    #[test]
+    fn pivot_grand_totals_toggle_saves_and_reopens() {
+        let first = fixture();
+        let mut wb = crate::open_xlsx_bytes(&first).unwrap();
+        wb.apply(add_pivot(1)).unwrap();
+        let orig = crate::save_xlsx_preserving(&first, &wb).unwrap();
+        let toggle = |bytes: &[u8], show| {
+            let mut wb = crate::open_xlsx_bytes(bytes).unwrap();
+            wb.apply(Edit::SetPivotGrandTotals {
+                sheet: 1,
+                index: 1,
+                show,
+            })
+            .unwrap();
+            crate::save_xlsx_preserving(bytes, &wb).unwrap()
+        };
+        let flags = |bytes: &[u8]| {
+            let wb = crate::open_xlsx_bytes(bytes).unwrap();
+            let l = &wb.pivots(1)[1].layout;
+            (l.row_grand_totals, l.col_grand_totals)
+        };
+        let off = toggle(&orig, false);
+        assert_eq!(flags(&off), (false, false));
+        assert!(part(&off, T2).contains(r#"rowGrandTotals="0""#));
+        assert!(part(&off, T2).contains(r#"colGrandTotals="0""#));
+        assert_eq!(part(&off, CACHE), part(&orig, CACHE));
+        assert_eq!(flags(&toggle(&off, true)), (true, true));
     }
 
     /// 元データのシートの名前を変えると、そのシートを指すキャッシュは全部書き換える。
