@@ -8,6 +8,8 @@
 # hayro・lopdf 内の panic は本番では guard が受けるが、下の理由でここでは crash として出る。
 # open_xlsx_bytes の種は `python3 fuzz/make_xlsx_corpus.py` で fuzz/corpus/open_xlsx_bytes/ に書き出す
 # （ppew-sml/tests/security.rs の h1〜m2 の再現ファイルと同じ形）。
+# .docx は open_docx_bytes（本文の XML の解析も直接）。種は `python3 fuzz/make_docx_corpus.py`
+# （ppew-wml/tests/security.rs の再現ファイルと同じ形）。
 # libfuzzer-sys の panic フックは catch_unwind より先に止めるので、IronCalc 内の panic も crash として出る。
 # open_ppt は見本が大きく、libFuzzer が持つ見本集と ASan の保留領域で rss 500MB を超える。
 # 対象の測定には `cargo fuzz run -s none open_ppt -- -fork=3 -rss_limit_mb=500` を使う。
@@ -26,6 +28,7 @@ ppew-core = { path = ".." }
 ppew-ooxml = { path = "../../ppew-ooxml" }
 ppew-pdfcore = { path = "../../ppew-pdfcore" }
 ppew-sml = { path = "../../ppew-sml" }
+ppew-wml = { path = "../../ppew-wml" }
 zeroize = "=1.9.2"
 
 [workspace]
@@ -82,6 +85,13 @@ bench = false
 [[bin]]
 name = "pdf_m2_search"
 path = "fuzz_targets/pdf_m2_search.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "open_docx_bytes"
+path = "fuzz_targets/open_docx_bytes.rs"
 test = false
 doc = false
 bench = false
