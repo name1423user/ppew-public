@@ -43,6 +43,8 @@ mod toc_ui;
 mod toolbar_state;
 mod ui_layout;
 mod value_ui;
+mod version_diff;
+mod versions_ui;
 #[cfg(test)]
 mod window_tests;
 
@@ -333,6 +335,10 @@ struct WriterApp {
     dialog_shown: bool,
     /// 「保存せずに閉じる」を選んだ（終了の直前にも書かない）。
     discarded: bool,
+    /// 「前の版をのぞく」の画面。
+    versions: Option<versions_ui::Versions>,
+    /// 次に開き終わった文書の下の帯に出す一言。
+    after_load: Option<&'static str>,
 }
 
 /// .md の確認の後にすること。
@@ -396,6 +402,8 @@ impl WriterApp {
             show_notices: false,
             dialog_shown: false,
             discarded: false,
+            versions: None,
+            after_load: None,
             image_run: None,
             section: 0,
             keep_ratio: true,
@@ -528,9 +536,17 @@ impl WriterApp {
                     self.section = 0;
                     self.open = Some(open);
                     self.need_focus = true;
+                    // 前の文書の版の画面は持ち越さない。
+                    self.versions = None;
+                    if let (Some(note), Some(o)) = (self.after_load.take(), self.open.as_mut()) {
+                        o.input.notice = Some(note.into());
+                    }
                 }
             }
-            Err(e) => self.error = Some(e),
+            Err(e) => {
+                self.after_load = None;
+                self.error = Some(e);
+            }
         }
         cx.notify();
     }
@@ -876,6 +892,9 @@ impl WriterApp {
             }
             return;
         }
+        if self.versions.is_some() {
+            return self.versions_key(e, window, cx);
+        }
         if command_palette::is_palette_key(key, m.secondary(cx), shift) {
             self.palette = match self.palette {
                 Some(_) => None,
@@ -1159,6 +1178,7 @@ impl WriterApp {
             Command::SaveAs => self.save_as(window, cx),
             Command::ExportPdf => self.export_pdf(window, cx),
             Command::ExportPng => self.export_png(window, cx),
+            Command::Versions => self.open_versions(window, cx),
             Command::Undo => self.act(cx, TextInput::undo),
             Command::Redo => self.act(cx, TextInput::redo),
             Command::Bold => self.act(cx, |t| t.toggle(true)),
@@ -1355,7 +1375,11 @@ impl Render for WriterApp {
                 }
                 paths.for_each(|p| open_window(cx, false, Some(p)));
             }));
-        if self.open.is_some() {
+        if let Some(v) = &self.versions {
+            let view = self.versions_view(v, window, cx);
+            self.prepare_version_page(window, cx);
+            root.child(view)
+        } else if self.open.is_some() {
             root.child(self.editor(window, cx))
         } else {
             root.child(
