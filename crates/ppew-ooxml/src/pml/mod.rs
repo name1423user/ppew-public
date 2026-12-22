@@ -177,6 +177,7 @@ fn load_presentation_with(
     });
     Ok(Presentation {
         slide_size,
+        prev_sizes: Vec::new(),
         slides,
         fonts_used: loader.fonts.into_inner(),
         layouts,

@@ -818,3 +818,6 @@ mod notes;
 
 #[path = "comments.rs"]
 mod comments;
+
+#[path = "slide_size.rs"]
+mod slide_size;

@@ -99,6 +99,20 @@ impl Viewer {
         self.edit(ops, cx);
     }
 
+    /// 資料全体のスライドの大きさを変える（右の欄・コマンド検索）。
+    pub(super) fn set_slide_size(&mut self, choice: usize, cx: &mut Context<Self>) {
+        if self.editing() {
+            self.exit_text(cx);
+        }
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let ops = ppew_slides::slide_ops::slide_size_op(&doc.presentation, choice)
+            .into_iter()
+            .collect();
+        self.edit(ops, cx);
+    }
+
     /// 今のスライドの画面切り替えの種類（右パネル・コマンド検索）。
     pub(super) fn set_transition(&mut self, choice: TransitionChoice, cx: &mut Context<Self>) {
         let Phase::Ready(doc) = &self.phase else {

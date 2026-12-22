@@ -326,6 +326,41 @@ fn double_click_edits_text_and_typing_goes_in() {
     assert_eq!((last.text.as_str(), last.props.italic), ("漢字", true));
 }
 
+#[test]
+fn slide_size_from_the_side_panel_and_the_palette() {
+    use ppew_slides::slide_ops::SLIDE_SIZES;
+    let mut app = App::new("slide-size");
+    let size = |app: &App| app.doc(|d| d.presentation.slide_size);
+    let (before, old) = (app.rect(1), size(&app));
+    assert_eq!(old, SLIDE_SIZES[1].1);
+    // 何も選んでいないときの右の欄。
+    app.update(|v, _, cx| {
+        v.panels.open(ppew_slides::ui::layout::SideTab::Format);
+        cx.notify();
+    });
+    app.settle();
+    app.press("slide-size");
+    app.press("slide-size-0");
+    assert_eq!(size(&app), SLIDE_SIZES[0].1);
+    assert_eq!(app.rect(1).x.0, before.x.0 + 1_524_000, "中央に寄る");
+    app.at(0, 0); // 紙も新しい形で描き直っている
+    app.doc(|d| {
+        let slides = 0..d.slides.len();
+        let widths = slides.map(|i| d.prepared(i).expect("配置がまだ").list.size.width);
+        assert!(widths.into_iter().all(|w| w == 960.));
+    });
+    app.keys("secondary-z");
+    assert_eq!((size(&app), app.rect(1)), (old, before));
+    // ⌘K から変えて、保存して開き直す。
+    app.update(|v, w, cx| {
+        v.run_command(ppew_slides::command_palette::Command::SlideSize(2), w, cx)
+    });
+    app.settle();
+    assert!(app.doc(|d| d.autosave.dirty()));
+    assert!(app.cx.simulate_close());
+    assert_eq!(load(&app.path).slide_size, SLIDE_SIZES[2].1);
+}
+
 /// 1x1 の PNG。
 const PNG: &[u8] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,

@@ -81,6 +81,20 @@ pub fn blank_deck() -> Presentation {
     }
 }
 
+/// 選べるスライドの大きさ（PowerPoint の同じ名前の大きさ。A4 は紙そのものより一回り小さい）。
+pub const SLIDE_SIZES: [(&str, (Emu, Emu)); 4] = [
+    ("16:9", (Emu(12_192_000), Emu(6_858_000))),
+    ("4:3", (Emu(9_144_000), Emu(6_858_000))),
+    ("16:10", (Emu(9_144_000), Emu(5_715_000))),
+    ("A4", (Emu(9_906_000), Emu(6_858_000))),
+];
+
+/// スライドの大きさを `SLIDE_SIZES` の `choice` 番目にする操作。今と同じ・無い番号なら `None`。
+pub fn slide_size_op(pres: &Presentation, choice: usize) -> Option<Op> {
+    let (_, size) = *SLIDE_SIZES.get(choice)?;
+    (pres.slide_size != size).then_some(Op::SetSlideSize { size })
+}
+
 pub fn after_delete(index: usize, remaining: usize) -> usize {
     index.min(remaining.saturating_sub(1))
 }
@@ -162,6 +176,8 @@ pub enum Effect {
     Dirty(usize),
     /// ノートだけが変わった（スライドの絵は描き直さない。M7-T03）。
     Notes(usize),
+    /// 全部の中身が変わった（スライドの大きさ。D-161）。
+    All,
 }
 
 impl Effect {
@@ -170,6 +186,7 @@ impl Effect {
             Op::InsertSlide { index, .. } => Effect::Insert(*index),
             Op::DeleteSlide { index } => Effect::Remove(*index),
             Op::MoveSlide { from, to } => Effect::Move(*from, *to),
+            Op::SetSlideSize { .. } | Op::ReplacePresentation { .. } => Effect::All,
             Op::SetSlideBackground { index, .. }
             | Op::SetSlideLayout { index, .. }
             | Op::ReplaceSlide { index, .. }
@@ -209,11 +226,17 @@ impl Effect {
             Effect::Move(a, b) => Effect::Move(b, a),
             Effect::Dirty(i) => Effect::Dirty(i),
             Effect::Notes(i) => Effect::Notes(i),
+            Effect::All => Effect::All,
         }
     }
 
     /// 一覧 `v` に同じ変化を起こす。足した枠は `new()`、変わった枠には `dirty` を呼ぶ。範囲外は無視する。
-    pub fn apply_to<T>(self, v: &mut Vec<T>, new: impl FnOnce() -> T, dirty: impl FnOnce(&mut T)) {
+    pub fn apply_to<T>(
+        self,
+        v: &mut Vec<T>,
+        new: impl FnOnce() -> T,
+        mut dirty: impl FnMut(&mut T),
+    ) {
         match self {
             Effect::Insert(i) if i <= v.len() => v.insert(i, new()),
             Effect::Remove(i) if i < v.len() => {
@@ -228,6 +251,7 @@ impl Effect {
                     dirty(x);
                 }
             }
+            Effect::All => v.iter_mut().for_each(dirty),
             _ => {}
         }
     }
@@ -574,6 +598,29 @@ mod tests {
         Effect::Remove(7).apply_to(&mut v, || 0, |_| {});
         Effect::Move(0, 2).apply_to(&mut v, || 0, |_| {});
         assert_eq!(v, vec![9, 3, 1]);
+    }
+
+    #[test]
+    fn slide_size_choice_redraws_every_slide() -> Result<(), EditError> {
+        let mut p = pres(3);
+        p.slide_size = SLIDE_SIZES[0].1;
+        assert_eq!(slide_size_op(&p, 0), None);
+        assert_eq!(slide_size_op(&p, SLIDE_SIZES.len()), None);
+        let op = slide_size_op(&p, 1).unwrap();
+        let (mut h, mut fx) = (History::new(), Effects::default());
+        h.apply(&mut p, op.clone())?;
+        assert_eq!(p.slide_size, SLIDE_SIZES[1].1);
+        let mut dirty = vec![0; 3];
+        for e in fx.applied(&[op]) {
+            e.apply_to(&mut dirty, || 0, |x| *x += 1);
+        }
+        h.undo(&mut p)?;
+        assert_eq!(p.slide_size, SLIDE_SIZES[0].1);
+        for e in fx.undone() {
+            e.apply_to(&mut dirty, || 0, |x| *x += 1);
+        }
+        assert_eq!(dirty, [2, 2, 2]);
+        Ok(())
     }
 
     #[test]

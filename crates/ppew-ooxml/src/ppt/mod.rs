@@ -203,6 +203,7 @@ fn build(
     }
     Ok(Presentation {
         slide_size: (master_to_emu(w), master_to_emu(h)),
+        prev_sizes: Vec::new(),
         slides,
         fonts_used: loader.fonts.into_inner(),
         // .ppt はレイアウトを読まない（スライドの `layout` も `None`）

@@ -5,9 +5,11 @@ use gpui::{ClickEvent, Context, div, prelude::*, px};
 use ppew_core::edit::ShapeAddr;
 use ppew_core::model::{Color, Fill, TransitionKind};
 use ppew_slides::animation_panel as ap;
+use ppew_slides::command_palette::Command;
 use ppew_slides::inspector::{
     self as ins, COLORS, Field, PanelKind, TransitionChoice, chart_grid, chart_of,
 };
+use ppew_slides::slide_ops::SLIDE_SIZES;
 use ppew_slides::ui::layout::{self as ly, SideTab};
 use ppew_ui::menu::menu_bar;
 use ppew_ui::menu::{menu_anchor, menu_row};
@@ -297,11 +299,44 @@ impl Viewer {
         out.push(layout);
         let (w, h) = doc.size();
         let cm = |e: i64| ins::format_cm(ppew_core::model::Emu(e));
-        out.push(side::section("大きさ").child(side::row(
-            "幅×高さ",
-            text(format!("{} × {} cm", cm(w), cm(h)), 12., theme::TEXT),
-        )));
+        out.push(
+            side::section("大きさ")
+                .child(self.slide_size_menu(doc, cx))
+                .child(side::row(
+                    "幅×高さ",
+                    text(format!("{} × {} cm", cm(w), cm(h)), 12., theme::TEXT),
+                ))
+                .child(note("全部のスライドの中身を縮尺して中央に置きます")),
+        );
         out
+    }
+
+    fn slide_size_menu(&self, doc: &Doc, cx: &mut Context<Self>) -> gpui::Div {
+        let now = SLIDE_SIZES
+            .iter()
+            .position(|(_, s)| *s == doc.presentation.slide_size);
+        let name = now
+            .and_then(|i| SLIDE_SIZES.get(i))
+            .map_or("ユーザー設定", |(n, _)| n);
+        let list = self.dropdown(Menu::SlideSize, 240., cx, |_, mut m, cx| {
+            for (i, (name, _)) in SLIDE_SIZES.iter().enumerate() {
+                let on = now == Some(i);
+                m = m.child(self.command_row(
+                    ("slide-size", i),
+                    *name,
+                    on,
+                    Command::SlideSize(i),
+                    cx,
+                ));
+            }
+            m
+        });
+        div().flex().child(menu_anchor(
+            side::drop("slide-size", name, APP)
+                .w(px(240.))
+                .on_click(cx.listener(|v, _, w, cx| v.toggle_menu(Menu::SlideSize, w, cx))),
+            list,
+        ))
     }
 
     fn motion_sections(&self, doc: &Doc, cx: &mut Context<Self>) -> Vec<gpui::Div> {

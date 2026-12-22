@@ -80,7 +80,7 @@ const BODYPR_ORDER: &[&str] = &[
     "a:extLst",
 ];
 const AUTOFITS: &[&str] = &["a:noAutofit", "a:normAutofit", "a:spAutoFit"];
-const PPR_ORDER: &[&str] = &[
+pub(super) const PPR_ORDER: &[&str] = &[
     "a:lnSpc",
     "a:spcBef",
     "a:spcAft",

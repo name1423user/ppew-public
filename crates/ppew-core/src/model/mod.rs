@@ -67,6 +67,9 @@ pub struct SourceRef {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Presentation {
     pub slide_size: (Emu, Emu),
+    /// 開いてから変える前のスライドの大きさ（変えた順。読み込んだ直後は空）。保存で同じ縮尺を
+    /// 元の XML に掛けるのに使う（D-161）。
+    pub prev_sizes: Vec<(Emu, Emu)>,
     pub slides: Vec<Slide>,
     /// 資料が使っているフォント名（無いフォントの通知に使う。AC-019）。
     pub fonts_used: Vec<String>,
@@ -84,6 +87,7 @@ impl Default for Presentation {
     fn default() -> Self {
         Self {
             slide_size: (Emu::default(), Emu::default()),
+            prev_sizes: Vec::new(),
             slides: Vec::new(),
             fonts_used: Vec::new(),
             layouts: Vec::new(),
