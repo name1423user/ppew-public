@@ -5,8 +5,8 @@ use std::collections::HashSet;
 
 use ppew_core::edit::cell_owner;
 use ppew_core::model::{
-    Align, AutoFit, Bullet, Color, Emu, Fill, Geometry, Line, Paragraph, Picture, RunProps, Shadow,
-    Shape, ShapeKind, Table, TableCell, TextBody, Transform, VerticalAnchor,
+    Align, AutoFit, Bullet, Color, Dash, Emu, Fill, Geometry, Line, Paragraph, Picture, RunProps,
+    Shadow, Shape, ShapeKind, Table, TableCell, TextBody, Transform, VerticalAnchor,
 };
 use ppew_core::package::part_key;
 
@@ -156,6 +156,7 @@ fn default_body() -> TextBody {
 
 fn default_cell() -> TableCell {
     let line = Some(Line {
+        dash: Default::default(),
         color: Color::BLACK,
         width: Emu(9_525),
     });
@@ -237,9 +238,26 @@ fn set_xfrm(el: &mut El, t: &Transform) {
     ext.set("cy", Some(t.rect.height.0.to_string()));
 }
 
+fn dash_el(d: Dash) -> El {
+    let val = match d {
+        Dash::Solid => "solid",
+        Dash::Dot => "dot",
+        Dash::Dash => "dash",
+        Dash::DashDot => "dashDot",
+        Dash::LongDash => "lgDash",
+    };
+    El::new("a:prstDash").with("val", val)
+}
+
 fn line_el(name: &str, line: Option<&Line>) -> El {
     match line {
-        Some(l) => El::new(name).with("w", l.width.0).child_el(solid(l.color)),
+        Some(l) => {
+            let ln = El::new(name).with("w", l.width.0).child_el(solid(l.color));
+            match l.dash {
+                Dash::Solid => ln,
+                d => ln.child_el(dash_el(d)),
+            }
+        }
         None => El::new(name).child_el(El::new("a:noFill")),
     }
 }
@@ -860,8 +878,19 @@ impl Writer<'_> {
             let ln = sp_pr.ensure("a:ln", SPPR_ORDER);
             match &n.line {
                 Some(l) => {
-                    ln.set("w", Some(l.width.0.to_string()));
-                    ln.put(FILLS, Some(solid(l.color)), LN_ORDER);
+                    let old = b.and_then(|b| b.line.as_ref());
+                    // 線種だけを変えたときは、太さと塗り（グラデーションなど）を触らない
+                    if old.is_none_or(|o| o.color != l.color || o.width != l.width) {
+                        ln.set("w", Some(l.width.0.to_string()));
+                        ln.put(FILLS, Some(solid(l.color)), LN_ORDER);
+                    }
+                    if old.map_or(l.dash != Dash::Solid, |o| o.dash != l.dash) {
+                        ln.put(
+                            &["a:prstDash", "a:custDash"],
+                            Some(dash_el(l.dash)),
+                            LN_ORDER,
+                        );
+                    }
                 }
                 None => ln.put(FILLS, Some(El::new("a:noFill")), LN_ORDER),
             }
@@ -1399,6 +1428,7 @@ mod tests {
     /// `default_cell` と同じ値。
     fn cell() -> TableCell {
         let line = Some(Line {
+            dash: Default::default(),
             color: Color::BLACK,
             width: Emu(9_525),
         });
@@ -2055,6 +2085,31 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    /// 線種だけを変えるときは太さと塗りに触らず、`custDash` は置き換える。
+    #[test]
+    fn patch_geometry_dash_only_keeps_fill_and_width() {
+        let (pkg, pres) = load(fixture_bytes());
+        let mut w = Writer::new(&pkg, &pres).unwrap();
+        let line = |dash| Geometry {
+            line: Some(Line {
+                color: Color::BLACK,
+                width: Emu(100),
+                dash,
+            }),
+            ..Geometry::default()
+        };
+        let got = geometry(
+            &mut w,
+            r#"<p:sp><p:spPr><a:ln><a:gradFill/><a:custDash/><a:round/></a:ln></p:spPr></p:sp>"#,
+            Some(&line(Dash::Dash)),
+            &line(Dash::Dot),
+        );
+        assert_eq!(
+            got,
+            r#"<p:sp><p:spPr><a:ln><a:gradFill/><a:prstDash val="dot"/><a:round/></a:ln></p:spPr></p:sp>"#
+        );
     }
 
     #[test]

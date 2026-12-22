@@ -411,6 +411,7 @@ pub fn insert_op(
                 p.prst(),
                 Some(Fill::Solid(ACCENT)),
                 Some(Line {
+                    dash: Default::default(),
                     color: ACCENT_DARK,
                     width: Emu(12_700),
                 }),
@@ -439,6 +440,7 @@ pub fn insert_op(
             let width = size.0 * 2 / 3;
             let col_w = width / cols as i64;
             let line = Some(Line {
+                dash: Default::default(),
                 color: Color {
                     r: 0x80,
                     g: 0x80,

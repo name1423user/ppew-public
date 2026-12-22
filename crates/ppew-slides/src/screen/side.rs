@@ -3,7 +3,7 @@
 
 use gpui::{ClickEvent, Context, div, prelude::*, px};
 use ppew_core::edit::ShapeAddr;
-use ppew_core::model::{Color, Fill, TransitionKind};
+use ppew_core::model::{Color, Fill, Line, ShapeKind, TransitionKind};
 use ppew_slides::animation_panel as ap;
 use ppew_slides::inspector::{
     self as ins, COLORS, Field, PanelKind, TransitionChoice, chart_grid, chart_of,
@@ -161,7 +161,29 @@ impl Viewer {
             PanelKind::Chart(_) => out.push(self.chart_section(doc, index, cx)),
             _ => {}
         }
+        if let Some(ShapeKind::Geometry(g)) = doc
+            .slide()
+            .and_then(|s| s.shapes.get(index))
+            .map(|s| &s.kind)
+        {
+            out.push(self.line_section(g.line.as_ref(), cx));
+        }
         out
+    }
+
+    fn line_section(&self, line: Option<&Line>, cx: &mut Context<Self>) -> gpui::Div {
+        let section = side::section("線の種類");
+        let Some(line) = line else {
+            return section.child(note("線がありません。上の帯の「線」で色を選んでください"));
+        };
+        let mut pick = side::pick();
+        for (i, (dash, label)) in ins::DASHES.into_iter().enumerate() {
+            pick = pick.child(
+                side::pick_item(("dash", i), label, line.dash == dash, APP)
+                    .on_click(cx.listener(move |v, _, _, cx| v.set_dash(dash, cx))),
+            );
+        }
+        section.child(div().flex().child(pick))
     }
 
     fn table_size_section(

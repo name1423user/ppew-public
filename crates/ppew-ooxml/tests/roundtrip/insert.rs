@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use ppew_core::edit::{History, Op, ShapeAddr};
 use ppew_core::model::{
-    Chart, ChartKind, ChartRef, ChartSeries, Color, Emu, Fill, Geometry, Image, Line, Paragraph,
-    Picture, Presentation, Rect, Run, RunProps, Shape, ShapeKind, SourceRef, Table, TableCell,
-    TableRow, TextBody, Transform,
+    Chart, ChartKind, ChartRef, ChartSeries, Color, Dash, Emu, Fill, Geometry, Image, Line,
+    Paragraph, Picture, Presentation, Rect, Run, RunProps, Shape, ShapeKind, SourceRef, Table,
+    TableCell, TableRow, TextBody, Transform,
 };
 use ppew_core::package::Package;
 use ppew_ooxml::{save_presentation_new_to_vec, save_presentation_to_vec, set_chart_value};
@@ -95,6 +95,7 @@ fn geometry(preset: &str, fill: Option<Fill>, body: Option<TextBody>) -> ShapeKi
         preset: Some(preset.into()),
         fill,
         line: Some(Line {
+            dash: Default::default(),
             color: Color::rgb(0x2F, 0x52, 0x8F),
             width: Emu(12_700),
         }),
@@ -552,4 +553,68 @@ fn new_charts_in_exported_presentation() {
     let want: Vec<&Chart> = charts_of(&pres, 0).into_iter().map(|(_, c)| c).collect();
     let got: Vec<&Chart> = charts_of(&back, 0).into_iter().map(|(_, c)| c).collect();
     assert_eq!(got, want);
+}
+
+/// 線種は、保存して開き直すと残り、直せて、元に戻せる。
+#[test]
+fn dash_roundtrip() {
+    let (pkg, base) = open("basic.pptx");
+    let mut pres = base.clone();
+    let shapes = vec![shape(201, "四角形 1", 0, geometry("rect", None, None))];
+    insert_all(&mut pres, 0, shapes);
+    let first = save_presentation_to_vec(&pkg, &base, &pres).unwrap();
+
+    let pkg = ppew_core::package::open_package_bytes(first, &Default::default()).unwrap();
+    let base = ppew_ooxml::load_presentation(&pkg).unwrap();
+    let start = base.slides[0].shapes.len() - 1;
+    let edit = |p: &Presentation, dash: Dash| {
+        let ops: Vec<Op> = (start..start + 1)
+            .map(|i| {
+                let mut s = p.slides[0].shapes[i].clone();
+                let at = ShapeAddr::top(0, i);
+                match &mut s.kind {
+                    ShapeKind::Geometry(g) => g.line.as_mut().unwrap().dash = dash,
+                    _ => unreachable!(),
+                }
+                Op::ReplaceShape {
+                    shape: at,
+                    new: Box::new(s),
+                }
+            })
+            .collect();
+        ops
+    };
+    let mut pres = base.clone();
+    let mut h = History::new();
+    h.apply_group(&mut pres, edit(&base, Dash::DashDot))
+        .unwrap();
+    let edited = pres.clone();
+    h.undo(&mut pres).unwrap();
+    assert_eq!(pres, base);
+    h.redo(&mut pres).unwrap();
+    assert_eq!(pres, edited);
+    let bytes = save_presentation_to_vec(&pkg, &base, &pres).unwrap();
+    let (_, reloaded) = save_reload(&pkg, &base, &pres);
+    assert_same_model(&pres, &reloaded);
+    check_with_python(
+        "dash",
+        &bytes,
+        r#"
+import sys
+from pptx import Presentation
+s = {sh.shape_id: sh for sh in Presentation(sys.argv[1]).slides[0].shapes}
+assert str(s[201].line.dash_style).startswith("DASH_DOT"), s[201].line.dash_style
+"#,
+        &[],
+    );
+
+    // 戻す（実線）も保存に出る
+    let pkg = ppew_core::package::open_package_bytes(bytes, &Default::default()).unwrap();
+    let base = ppew_ooxml::load_presentation(&pkg).unwrap();
+    let mut pres = base.clone();
+    History::new()
+        .apply_group(&mut pres, edit(&base, Dash::Solid))
+        .unwrap();
+    let (_, reloaded) = save_reload(&pkg, &base, &pres);
+    assert_same_model(&pres, &reloaded);
 }

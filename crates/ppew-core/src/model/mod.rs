@@ -502,6 +502,18 @@ pub enum Fill {
 pub struct Line {
     pub color: Color,
     pub width: Emu,
+    pub dash: Dash,
+}
+
+/// 線種（`a:prstDash`）。`sys*` などは近いものに読み、線種を変えない限り元の値を保存する。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dash {
+    #[default]
+    Solid,
+    Dot,
+    Dash,
+    DashDot,
+    LongDash,
 }
 
 /// 画像のデータ。同じ部品は `Arc` で共有する。

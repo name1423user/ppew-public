@@ -750,6 +750,7 @@ fn line(raw: &RawShape, scheme: &[Color; 8], default_on: bool) -> Option<Line> {
         .map_or(Some(Color::BLACK), |&v| color(v, scheme))?;
     let width = raw.props.get(&0x01CB).map_or(9525, |&v| i64::from(v));
     Some(Line {
+        dash: Default::default(),
         color: c,
         width: Emu(width),
     })

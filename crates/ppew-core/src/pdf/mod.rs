@@ -19,7 +19,7 @@ use krilla::image::Image;
 use krilla::num::NormalizedF32;
 use krilla::outline::{Outline, OutlineNode};
 use krilla::page::PageSettings;
-use krilla::paint::{Fill, FillRule, LinearGradient, Stop, Stroke};
+use krilla::paint::{Fill, FillRule, LinearGradient, Stop, Stroke, StrokeDash};
 use krilla::surface::{Location, Surface};
 use krilla::text::{Font, GlyphId, Tag};
 
@@ -246,19 +246,13 @@ fn draw_list(s: &mut Surface<'_>, list: &DisplayList, fonts: &[Font]) -> Result<
                     s.draw_path(&path);
                 }
             }
-            DisplayItem::Stroke { path, paint, width } => {
-                if let Some(path) = to_path(path) {
-                    let f = fill(paint);
-                    s.set_fill(None);
-                    s.set_stroke(Some(Stroke {
-                        paint: f.paint,
-                        opacity: f.opacity,
-                        width: *width,
-                        ..Stroke::default()
-                    }));
-                    s.draw_path(&path);
-                }
-            }
+            DisplayItem::Stroke { path, paint, width } => stroke(s, path, paint, *width, None),
+            DisplayItem::DashedStroke {
+                path,
+                paint,
+                width,
+                dash,
+            } => stroke(s, path, paint, *width, Some(dash)),
             DisplayItem::Image {
                 image,
                 origin,
@@ -396,6 +390,30 @@ impl krilla::text::Glyph for Placed {
     }
     fn location(&self) -> Option<Location> {
         None
+    }
+}
+
+fn stroke(
+    s: &mut Surface<'_>,
+    path: &dl::Path,
+    paint: &dl::Paint,
+    width: f32,
+    dash: Option<&Vec<f32>>,
+) {
+    if let Some(path) = to_path(path) {
+        let f = fill(paint);
+        s.set_fill(None);
+        s.set_stroke(Some(Stroke {
+            paint: f.paint,
+            opacity: f.opacity,
+            width,
+            dash: dash.map(|d| StrokeDash {
+                array: d.clone(),
+                offset: 0.0,
+            }),
+            ..Stroke::default()
+        }));
+        s.draw_path(&path);
     }
 }
 

@@ -5,8 +5,8 @@
 
 use ppew_core::edit::{self as te, CellRange, EditError, Op, ShapeAddr};
 use ppew_core::model::{
-    Chart, ChartKind, Color, Direction, Emu, Fill, Line, Presentation, Shape, ShapeKind, Slide,
-    Transition, TransitionKind,
+    Chart, ChartKind, Color, Dash, Direction, Emu, Fill, Line, Presentation, Shape, ShapeKind,
+    Slide, Transition, TransitionKind,
 };
 use ppew_ooxml::ChartEditError;
 
@@ -228,7 +228,26 @@ pub fn line_op(pres: &Presentation, slide: usize, shape: usize, c: Option<Color>
         g.line = c.map(|color| Line {
             color,
             width: g.line.as_ref().map_or(DEFAULT_LINE, |l| l.width),
+            dash: g.line.as_ref().map_or(Dash::Solid, |l| l.dash),
         })
+    })
+}
+
+/// 線種の選び（右の欄の並び順）。
+pub const DASHES: [(Dash, &str); 5] = [
+    (Dash::Solid, "実線"),
+    (Dash::Dot, "点線"),
+    (Dash::Dash, "破線"),
+    (Dash::DashDot, "一点鎖線"),
+    (Dash::LongDash, "長い破線"),
+];
+
+/// 線種を変える。線の無い図形・図形でない物は `None`。
+pub fn dash_op(pres: &Presentation, slide: usize, shape: usize, dash: Dash) -> Option<Op> {
+    geometry_op(pres, slide, shape, |g| {
+        if let Some(l) = &mut g.line {
+            l.dash = dash;
+        }
     })
 }
 
@@ -882,6 +901,7 @@ mod tests {
         assert_eq!(
             g.line,
             Some(Line {
+                dash: Default::default(),
                 color: red,
                 width: DEFAULT_LINE
             })
@@ -1168,6 +1188,33 @@ mod tests {
         assert_eq!(t(&p).map(|t| t.duration_ms), Some(1000));
         // 無いスライド
         assert_eq!(transition_op(&p, 9, TransitionChoice::Fade), None);
+        Ok(())
+    }
+
+    #[test]
+    fn dash_ops_undo() -> Result<(), EditError> {
+        let mut p = Presentation {
+            slides: vec![Slide {
+                shapes: vec![shape(ShapeKind::Geometry(Geometry::default()))],
+                ..Slide::default()
+            }],
+            ..Presentation::default()
+        };
+        let base = p.clone();
+        let mut h = History::new();
+        // 線の無い図形の線種は変えない
+        assert_eq!(dash_op(&p, 0, 0, Dash::Dot), None);
+        let op = line_op(&p, 0, 0, Some(Color::BLACK)).ok_or(EditError::WrongTarget)?;
+        h.apply(&mut p, op)?;
+        let op = dash_op(&p, 0, 0, Dash::Dot).ok_or(EditError::WrongTarget)?;
+        h.apply(&mut p, op)?;
+        // 色を変えても線種は残る
+        let op = line_op(&p, 0, 0, Some(Color::WHITE)).ok_or(EditError::WrongTarget)?;
+        h.apply(&mut p, op)?;
+        assert!(matches!(&p.slides[0].shapes[0].kind,
+            ShapeKind::Geometry(g) if g.line.as_ref().is_some_and(|l| l.dash == Dash::Dot)));
+        while h.undo(&mut p)? {}
+        assert_eq!(p, base);
         Ok(())
     }
 }

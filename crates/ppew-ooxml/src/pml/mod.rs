@@ -1293,6 +1293,14 @@ impl<'a> Loader<'a> {
                 cc.line(s, cc.color_in(r, None))
             })
             .flatten();
+        // 線種は色と別に継承する（`a:ln` に線種だけがある場合もある）
+        let dash = sp_prs
+            .iter()
+            .filter_map(|p| p.child("a:ln"))
+            .find_map(color::dash_of);
+        if let (Some(line), Some(dash)) = (&mut geometry.line, dash) {
+            line.dash = dash;
+        }
         geometry.shadow = self.shadow(&cc, &sp_prs, style);
 
         if let Some(tx) = el.child("p:txBody") {
@@ -1546,6 +1554,7 @@ impl<'a> Loader<'a> {
                             // shortcut: 表の様式（tableStyleId）を読まないので、指定の無い辺は細い黒線。
                             // 様式を反映するときに様式の罫線へ差し替える
                             None => Some(Line {
+                                dash: Default::default(),
                                 color: Color::BLACK,
                                 width: Emu(9_525),
                             }),
