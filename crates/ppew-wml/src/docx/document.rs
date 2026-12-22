@@ -93,6 +93,7 @@ pub(super) fn parse_blocks(children: &[Node], part: &str, cx: &mut Collect) -> V
 
 fn parse_table(t: &Node, source: Source, cx: &mut Collect) -> Table {
     cx.in_table += 1;
+    let loaded_merges = parse_vmerges(t);
     let rows = t
         .children
         .iter()
@@ -117,8 +118,38 @@ fn parse_table(t: &Node, source: Source, cx: &mut Collect) -> Table {
     Table {
         rows,
         layout: Default::default(),
+        loaded_merges,
         source,
     }
+}
+
+/// `w:vMerge` の続きのセル → 先頭のセル。同じ列（`gridBefore`・`gridSpan` で数える）の真上から続くものだけ。
+fn parse_vmerges(t: &Node) -> std::collections::BTreeMap<(usize, usize), (usize, usize)> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut above = std::collections::BTreeMap::new();
+    let val = |p: Option<&Node>, k: &str| p.and_then(|p| num(p.child(k)?, "val"));
+    let rows = t.children.iter().filter(|r| r.name == "tr");
+    for (ri, r) in rows.enumerate() {
+        let mut col = val(r.child("trPr"), "gridBefore").unwrap_or(0);
+        let mut here = std::collections::BTreeMap::new();
+        let cells = r.children.iter().filter(|c| c.name == "tc");
+        for (ci, c) in cells.enumerate() {
+            let pr = c.child("tcPr");
+            if let Some(m) = pr.and_then(|p| p.child("vMerge")) {
+                let head = match m.attr("val") {
+                    Some("restart") => None,
+                    _ => above.get(&col).copied(),
+                };
+                if let Some(head) = head {
+                    out.insert((ri, ci), head);
+                }
+                here.insert(col, head.unwrap_or((ri, ci)));
+            }
+            col = col.saturating_add(val(pr, "gridSpan").unwrap_or(1).max(1));
+        }
+        above = here;
+    }
+    out
 }
 
 pub(super) fn collect_fonts(root: &Node, out: &mut std::collections::BTreeSet<String>) {
