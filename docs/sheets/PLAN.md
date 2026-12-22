@@ -170,6 +170,11 @@
 
 ---
 
+### UX-04: なんでも打てる検索
+- 対応: AC-051。`crates/ppew-ui/src/quick.rs`（打った文字の解析）と `command_palette.rs` の `update_quick`、`crates/ppew-sheets` の候補・試し・実行。
+- 検証コマンド: `cargo test -p ppew-ui quick`、`cargo test -p ppew-sheets palette`
+- 手動確認: 日本語入力で「文字 48」「朱」を打つ操作（Mac）。
+
 ## MVP のあと（Excel と同等までの続き）
 
 この計画は MVP までの順番。MVP の完成後も、SPEC.md 3章の段階表（第2〜第5段階）の順に Excel の編集機能をすべて追加していく。「後回し」は「やらない」ではない。
@@ -253,5 +258,6 @@
 | AC-035 | M3-T09 |
 | AC-036 | UX-08-T01 |
 | AC-041・AC-042・AC-043・AC-044・AC-045 | UX-09 |
-| AC-046〜050 | UX-01 |
+| AC-046・AC-047・AC-048・AC-049・AC-050 | UX-01 |
+| AC-051 | UX-04 |
 | 基盤 | M0-T01, M0-T02 |

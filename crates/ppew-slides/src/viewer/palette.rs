@@ -2,12 +2,15 @@
 //!
 //! 一覧・使えるかどうかは `ppew_slides::command_palette`、検索と一覧の描画は `ppew_ui::command_palette`。実行は道具バー・右パネルのボタンと同じ関数を呼ぶ。
 
-use gpui::{Context, Deferred, Window};
+use gpui::{ClipboardItem, Context, Deferred, Window};
 use ppew_core::edit::{Format, ShapeAddr, TextTarget, text_body};
+use ppew_core::model::Color;
+use ppew_core::search;
 use ppew_slides::command_palette::{self as cp, Command, Ctx, Palette, TextCmd};
 use ppew_slides::inspector::{self as ins, COLORS, FONTS};
 use ppew_slides::ui::layout::{self as ly, SideTab};
 use ppew_ui::icon;
+use ppew_ui::quick::{self, Quick};
 
 use super::line::{Line, LineTarget};
 use super::text::TextAction;
@@ -44,6 +47,7 @@ impl Viewer {
         let Phase::Ready(doc) = &self.phase else {
             return;
         };
+        self.recent = ppew_slides::ui::recent::load();
         let layouts: Vec<String> = doc
             .presentation
             .layouts
@@ -77,6 +81,95 @@ impl Viewer {
         })
     }
 
+    /// 検索語が変わった: 打った文字から作る候補を足して、候補を引き直す（UX-04）。
+    pub(super) fn palette_refresh(&mut self) {
+        let Some(ctx) = self.command_ctx() else {
+            return;
+        };
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let Some(Line {
+            target: LineTarget::Palette(p),
+            input,
+            ..
+        }) = &mut self.line
+        else {
+            return;
+        };
+        let q = input.text();
+        let hits = if q.trim().is_empty() {
+            Vec::new()
+        } else {
+            search::hit_slides(&search::find(&doc.presentation, q.trim()))
+        };
+        let (top, bottom) = cp::quick_entries(q, &ctx, &hits, &self.recent);
+        p.update_quick(&mut self.commands, top, bottom, q);
+    }
+
+    /// 選んでいる候補が行き先なら、そのスライドを見せる。そうでなければ（閉じた後も）元に戻す。
+    /// 資料は変えない。
+    pub(super) fn palette_preview(&mut self, cx: &mut Context<Self>) {
+        let target = match &self.line {
+            Some(Line {
+                target: LineTarget::Palette(p),
+                ..
+            }) => p
+                .chosen()
+                .and_then(|i| self.commands.get(i))
+                .and_then(|e| match e.command {
+                    Command::Quick(Quick::Nth(i)) => Some(i),
+                    _ => None,
+                }),
+            _ => None,
+        };
+        let Phase::Ready(doc) = &self.phase else {
+            self.preview = None;
+            return;
+        };
+        match target {
+            Some(to) => {
+                if self.preview.is_none() {
+                    self.preview = Some((doc.current, doc.selection.clone()));
+                }
+                self.go(to, cx);
+            }
+            None => {
+                if let Some((from, selection)) = self.preview.take() {
+                    self.go(from, cx);
+                    if let Phase::Ready(doc) = &mut self.phase {
+                        doc.selection = selection;
+                    }
+                }
+            }
+        }
+    }
+
+    /// 打った文字から作った候補を実行する。
+    fn run_quick(&mut self, q: Quick, window: &mut Window, cx: &mut Context<Self>) {
+        // mutants: untested — クリップボード・window の配線。候補は quick_entries_* でテスト済み
+        match q {
+            Quick::Calc(bits) => {
+                let text = quick::number(bits);
+                self.notify(format!("{text} をコピーしました"), false, cx);
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            Quick::Nth(i) => self.go(i, cx),
+            Quick::Size(s) => self.text_action(TextAction::Set(Format::Size(s)), cx),
+            Quick::Color(c) => {
+                let [_, r, g, b] = c.to_be_bytes();
+                let color = Color::rgb(r, g, b);
+                self.text_action(TextAction::Set(Format::Color(color)), cx);
+            }
+            Quick::Recent(i) => {
+                if let Some(path) = self.recent.get(i).cloned() {
+                    self.open_from_menu(path, window, cx);
+                }
+            }
+            Quick::Cell(..) | Quick::Find => {}
+        }
+    }
+
     /// コマンドを実行する。使えないときは理由を知らせる。
     pub(super) fn run_command(
         &mut self,
@@ -85,6 +178,8 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         // mutants: untested — GPUI の Window・Context が要る配線（可否は `cp::available`、各操作は個別にテスト済み）。手動確認待ち
+        // 試していた行き先から戻ってから実行する。
+        self.palette_preview(cx);
         let Some(ctx) = self.command_ctx() else {
             return;
         };
@@ -94,6 +189,7 @@ impl Viewer {
             return;
         }
         match cmd {
+            Command::Quick(q) => self.run_quick(q, window, cx),
             Command::New => self.new_deck(window, cx),
             Command::Versions => self.open_versions(window, cx),
             Command::Save => self.save_manual(window, cx),
@@ -201,7 +297,7 @@ impl Viewer {
             return None;
         };
         let ctx = self.command_ctx()?;
-        let input = self.line_view("機能を検索（例: 左揃え、PDF）", cx);
+        let input = self.line_view("機能を検索（例: 左揃え、6枚目、420-372.9）", cx);
         Some(ppew_ui::command_palette::window_view(
             p,
             &self.commands,

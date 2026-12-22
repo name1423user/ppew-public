@@ -144,7 +144,7 @@ fn a_command_runs_from_the_palette() {
     with_book(&mut w, |b| {
         if let Some(p) = &mut b.palette {
             p.input = ppew_ui::line_input::LineInput::new("太字");
-            p.refresh();
+            b.palette_refresh();
         }
     });
     w.keys("enter");

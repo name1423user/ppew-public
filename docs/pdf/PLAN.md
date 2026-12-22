@@ -164,6 +164,11 @@
 - 検証コマンド: `cargo test -p ppew-pdf versions`
 - 手動確認: 確認の問い・署名の知らせ・「写しとして開く」の保存先の選択画面（Mac）、大きい PDF で比べる待ち時間（500ページより後ろは比べない）。
 
+### UX-04: なんでも打てる検索
+- 対応: AC-035。`crates/ppew-ui/src/quick.rs`（打った文字の解析）と `command_palette.rs` の `update_quick`、`crates/ppew-pdf` の候補・試し・実行。
+- 検証コマンド: `cargo test -p ppew-ui quick`、`cargo test -p ppew-pdf palette`
+- 手動確認: 日本語入力で「文字 48」「朱」を打つ操作（Mac）。
+
 ## MVP のあと（Acrobat と同等までの続き）
 
 この計画は MVP までの順番。MVP の完成後も、SPEC.md 3章の段階表（第2〜第5段階）の順に Acrobat の編集機能をすべて追加していく。「後回し」は「やらない」ではない。
@@ -219,5 +224,6 @@
 | AC-028 | M2-T02, M5-T03 |
 | AC-029 | M2-T01 |
 | AC-030 | M3-T02, M4-T03, M5-T03 |
-| AC-031〜034 | UX-01 |
+| AC-031・AC-032・AC-033・AC-034 | UX-01 |
+| AC-035 | UX-04 |
 | 基盤 | M0-T01, M0-T02 |

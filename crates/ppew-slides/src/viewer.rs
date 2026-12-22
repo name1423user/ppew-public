@@ -317,6 +317,8 @@ pub struct Viewer {
     reload_ask: bool,
     /// 「捨てて閉じる」を選んだ（終了の直前にも書かない）。
     discarded: bool,
+    /// コマンド検索で行き先を試している間の、元のスライドと選択。
+    preview: Option<(usize, Selection)>,
     /// 開いている「前の版をのぞく」。
     versions: Option<versions::Versions>,
     /// 自分が最後に書いた形。裏の保存と閉じる前の保存が同時に書かないための鍵も兼ねる。
@@ -406,6 +408,7 @@ impl Viewer {
             reload_ask: false,
             discarded: false,
             versions: None,
+            preview: None,
             written: Arc::default(),
             autosave_task: None,
             watch_task: None,

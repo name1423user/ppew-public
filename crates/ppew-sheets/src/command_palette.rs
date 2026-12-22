@@ -7,6 +7,7 @@
 
 use ppew_sml::{BorderTarget, HAlign, LineStyle, PasteKind, VAlign};
 use ppew_ui::line_input::LineInput;
+use ppew_ui::quick::{self, Quick};
 
 use crate::chart_edit::{ChartField, NewKind};
 use crate::find_replace::FindOpt;
@@ -14,6 +15,7 @@ use crate::format_panel::{
     BORDER_TARGETS, Field, Flag, FormatCmd, Inspect, LINE_STYLES, Mixed, NumKind, SWATCHES,
     TOOLBAR_FILL, TOOLBAR_TEXT_COLOR,
 };
+use crate::grid::{GridState, col_name};
 use crate::sheet_view::Book;
 use crate::structure::StructCmd;
 use crate::ui_layout::{Rect, Whole};
@@ -22,6 +24,8 @@ pub use ppew_ui::command_palette::{Palette, is_palette_key};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
+    /// 打った文字から作る候補（UX-04）。
+    Quick(Quick),
     // 書式（`format_cmd` で FormatCmd に写す）
     Flag(Flag),
     NumFmt(NumKind),
@@ -134,6 +138,8 @@ impl Command {
             Command::Merge => FormatCmd::Merge,
             Command::Unmerge => FormatCmd::Unmerge,
             Command::MergeToggle => FormatCmd::MergeToggle,
+            Command::Quick(Quick::Size(s)) => FormatCmd::FontSize((s / 100) as i32),
+            Command::Quick(Quick::Color(c)) => FormatCmd::TextColor(Some(c)),
             _ => return None,
         })
     }
@@ -820,6 +826,12 @@ pub fn zoom_key(key: &str, secondary: bool) -> Option<Command> {
 pub const NO_FILE: &str = "保存したファイルを開いているときに使えます";
 
 pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
+    // 移動・計算・最近のファイルは何も書き換えない。大きさと色は下の書式の決まりに従う。
+    if let Command::Quick(q) = cmd
+        && !matches!(q, Quick::Size(_) | Quick::Color(_))
+    {
+        return Ok(());
+    }
     if ctx.reader && !crate::reader_mode::allows_command(cmd) {
         return Err(crate::reader_mode::BLOCKED);
     }
@@ -956,6 +968,8 @@ pub struct OpenPalette {
     pub input: LineInput,
     pub palette: Palette,
     pub entries: Vec<Entry>,
+    /// 開いたときの最近のファイル（ファイル名を打つと候補になる）。
+    pub recent: Vec<std::path::PathBuf>,
 }
 
 impl OpenPalette {
@@ -967,12 +981,8 @@ impl OpenPalette {
             input: LineInput::new(""),
             palette,
             entries,
+            recent: Vec::new(),
         }
-    }
-
-    /// 検索語が変わった: 候補を引き直す。
-    pub fn refresh(&mut self) {
-        self.palette.update(&self.entries, self.input.text());
     }
 
     pub fn chosen(&self) -> Option<Command> {
@@ -1025,7 +1035,7 @@ impl Book {
                 } else {
                     p.input.delete();
                 }
-                p.refresh();
+                self.palette_refresh();
             }
             "left" => p.input.move_left(),
             "right" => p.input.move_right(),
@@ -1039,9 +1049,137 @@ impl Book {
     }
 }
 
+/// 本文の当たりを候補に出す件数。
+const MAX_HITS: usize = 5;
+
+impl Book {
+    /// 検索語が変わった: 打った文字から作る候補を足して、候補を引き直す（UX-04）。
+    pub fn palette_refresh(&mut self) {
+        let Some(p) = &self.palette else {
+            return;
+        };
+        let q = p.input.text().to_string();
+        let recent = quick::recent_entries(&q, &p.recent, Command::Quick);
+        let mut top: Vec<Entry> = quick::calc_entry(&q, Command::Quick).into_iter().collect();
+        let src = self.src();
+        if let Some((r, c)) = quick::cell(&q)
+            && r < src.rows()
+            && c < src.cols()
+        {
+            let at = Quick::Cell(self.active, r, c);
+            let name = format!("{}{} へ移動", col_name(c), r + 1);
+            top.push(quick::entry(Command::Quick(at), name));
+        }
+        if let Some(s) = quick::size(&q).filter(|s| s % 100 == 0) {
+            let name = format!("文字の大きさを {} にする", s / 100);
+            top.push(quick::entry(Command::Quick(Quick::Size(s)), name));
+        }
+        if let Some((color, rgb)) = quick::color(&q) {
+            let name = format!("文字の色を{color}にする");
+            top.push(quick::entry(Command::Quick(Quick::Color(rgb)), name));
+        }
+        // 動かない候補は出さない。
+        let ctx = Ctx::of(self);
+        top.retain(|e| available(e.command, &ctx).is_ok());
+        let mut bottom = self.quick_hits(&q);
+        bottom.extend(recent);
+        if let Some(p) = &mut self.palette {
+            p.palette.update_quick(&mut p.entries, top, bottom, &q);
+        }
+    }
+
+    /// 打った言葉を含むセル（表示の文字。非表示のシートは除く）。
+    fn quick_hits(&mut self, q: &str) -> Vec<Entry> {
+        let q = q.trim();
+        let active = self.active;
+        let Some(doc) = self.doc.as_mut().filter(|_| !q.is_empty()) else {
+            return Vec::new();
+        };
+        let opts = ppew_sml::FindOptions {
+            look_in: ppew_sml::LookIn::Values,
+            whole_book: true,
+            ..Default::default()
+        };
+        // 長すぎる語などの断りは、候補を出さないだけでよい。
+        let Ok(Ok(found)) = doc.read(|wb, _| wb.find_all(q, &opts, active as u32)) else {
+            return Vec::new();
+        };
+        found
+            .cells
+            .into_iter()
+            .filter_map(|(s, r, c)| {
+                let s = s as usize;
+                let (r, c) = (usize::try_from(r - 1).ok()?, usize::try_from(c - 1).ok()?);
+                let (sheet, src) = self.sheets.get(s)?;
+                if self.hidden.get(s) == Some(&true) || r >= src.rows() || c >= src.cols() {
+                    return None;
+                }
+                let place = format!("{}{}", col_name(c), r + 1);
+                let place = if s == self.active {
+                    place
+                } else {
+                    format!("{sheet}!{place}")
+                };
+                let name = format!("本文 {place}: {}", quick::excerpt(&src.value(r, c)));
+                Some(quick::entry(Command::Quick(Quick::Cell(s, r, c)), name))
+            })
+            .take(MAX_HITS)
+            .collect()
+    }
+
+    /// 選んでいる候補が行き先なら、そこを見せる。そうでなければ（閉じた後も）元の表示に戻す。
+    /// 変えるのは表示の位置だけで、セルの編集中は何もしない。
+    pub fn palette_preview(&mut self, view: (f32, f32)) {
+        let target = self
+            .palette
+            .as_ref()
+            .filter(|_| self.edit.is_none())
+            .and_then(OpenPalette::chosen);
+        let Some(Command::Quick(Quick::Cell(s, r, c))) = target else {
+            if let Some((active, state, sel)) = self.preview.take() {
+                self.active = active;
+                self.state = state;
+                self.sel = sel;
+                self.refresh_active();
+            }
+            return;
+        };
+        let (active, state, _) = *self
+            .preview
+            .get_or_insert((self.active, self.state, self.sel));
+        if s >= self.sheets.len() {
+            return;
+        }
+        self.active = s;
+        self.state = if s == active { state } else { GridState::new() };
+        self.sel = Default::default();
+        self.refresh_active();
+        let fz = self.panes();
+        let src = &*self.sheets[self.active].1;
+        self.state.select(r, c, src, view, fz);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_palette_quick_preview_leaves_no_trace() {
+        let mut b = demo();
+        b.toggle_palette();
+        let (state, edits) = (b.state, b.edits);
+        b.type_text(None, "C5");
+        b.palette_preview((800.0, 600.0));
+        assert_eq!(b.state.sel, (4, 2));
+        assert_eq!(b.palette_key("escape"), Some(PaletteKey::Closed));
+        b.palette_preview((800.0, 600.0));
+        assert_eq!((b.state, b.edits), (state, edits));
+        // 閲覧できるだけの本では、大きさ・色の候補を出さない。
+        b.toggle_palette();
+        b.type_text(None, "文字 48");
+        assert!(b.palette.as_ref().is_some_and(|p| p.chosen().is_none()));
+    }
     use crate::grid::{CellSource, DemoSource};
     use crate::sheet_view::{CellKey, cell_key, load};
     use ppew_ui::command_palette::search;

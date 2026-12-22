@@ -50,6 +50,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use ppew_ui::button::button;
+use ppew_ui::quick::{self, Quick};
 use ppew_ui::{notice, shell};
 use std::ops::Range;
 
@@ -1045,6 +1046,10 @@ impl SheetsApp {
         self.menu = None;
         if let Phase::Ready(b) = &mut self.phase {
             b.toggle_palette();
+            if let Some(p) = &mut b.palette {
+                self.recent = recent::load();
+                p.recent.clone_from(&self.recent);
+            }
             self.pane = Pane::Grid;
             window.focus(&self.focus, cx);
             cx.notify();
@@ -1066,6 +1071,39 @@ impl SheetsApp {
         cx.notify();
     }
 
+    /// 打った文字から作った候補のうち、書式でないもの。
+    // mutants: untested — クリップボード・window の配線。候補は command_palette_quick_* でテスト済み
+    fn run_quick(&mut self, q: Quick, window: &mut Window, cx: &mut Context<Self>) {
+        let view = self.layout(window).view();
+        let recent = match q {
+            Quick::Recent(i) => self.recent.get(i).cloned(),
+            _ => None,
+        };
+        if let Some(path) = recent {
+            if !self.refuse_open_unsaved(cx) {
+                self.open(path, window, cx);
+            }
+            return;
+        }
+        let Phase::Ready(b) = &mut self.phase else {
+            return;
+        };
+        match q {
+            Quick::Calc(bits) => {
+                let text = quick::number(bits);
+                b.notice = Some(format!("{text} をコピーしました"));
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            }
+            Quick::Cell(s, r, c) => {
+                self.pane = Pane::Grid;
+                window.focus(&self.focus, cx);
+                b.show_cell((s, r, c), view);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
     /// コマンド検索で選んだ機能を、道具バー・右パネルのボタンと同じ関数で実行する。使えなければ理由を通知に出す。
     // mutants: untested — GPUI の Window・Context・クリップボードが要る配線。使えるかは command_palette::available、右パネルを見せるかは Command::shows_panel、書式の写し方は Command::format_cmd、各操作は個別にテスト済み
     fn run_command(
@@ -1076,9 +1114,12 @@ impl SheetsApp {
     ) {
         use command_palette::Command as C;
         let width = Self::viewport(window).0;
+        let view = self.layout(window).view();
         let Phase::Ready(b) = &mut self.phase else {
             return;
         };
+        // 試していた行き先から戻ってから実行する。
+        b.palette_preview(view);
         let ctx = command_palette::Ctx::of(b);
         if let Err(why) = command_palette::available(cmd, &ctx) {
             b.notice = Some(why.into());
@@ -1093,6 +1134,7 @@ impl SheetsApp {
             return;
         }
         match cmd {
+            C::Quick(q) => self.run_quick(q, window, cx),
             C::Zoom(bigger) => self.set_zoom(ui_layout::step_zoom(self.zoom, bigger), cx),
             C::ZoomReset => self.set_zoom(1.0, cx),
             C::FontStep(up) => {
@@ -1339,7 +1381,7 @@ impl SheetsApp {
             d.child(
                 div()
                     .text_color(theme::TEXT_MUTED)
-                    .child("機能を検索（例: 太字、枠の固定、PDF）"),
+                    .child("機能を検索（例: 太字、B12、420-372.9、朱）"),
             )
         });
         let close = |v: &mut Self| {
@@ -2343,6 +2385,9 @@ impl Render for SheetsApp {
         let l = self.layout(window);
         let width = Self::viewport(window).0;
         let pane = self.current_pane(window, cx);
+        if let Phase::Ready(b) = &mut self.phase {
+            b.palette_preview(l.view());
+        }
         // 題名の帯は自分で描くので、どの画面にも出す。
         let framed = |v: &Self, body: gpui::Div, cx: &mut Context<Self>| {
             shell::root()

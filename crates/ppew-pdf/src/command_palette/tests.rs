@@ -179,3 +179,15 @@ fn command_palette_category_and_forget_password() {
     c.reading = true;
     assert!(available(Command::ForgetPassword, &c).is_ok());
 }
+
+#[test]
+fn quick_entries_pages_and_body() {
+    let got = |q: &str| -> Vec<Command> {
+        let (top, bottom) = quick_entries(q, &ctx(), &[]);
+        top.iter().chain(&bottom).map(|e| e.command).collect()
+    };
+    let find = Command::Quick(Quick::Find);
+    assert_eq!(got("5ページ"), [Command::Quick(Quick::Nth(4)), find]);
+    assert_eq!(got("6ページ"), [find]);
+    assert!(got(" ").is_empty());
+}

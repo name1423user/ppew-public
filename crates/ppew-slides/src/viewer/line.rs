@@ -91,7 +91,7 @@ impl Viewer {
             return;
         };
         match &mut line.target {
-            LineTarget::Palette(p) => p.update(&self.commands, line.input.text()),
+            LineTarget::Palette(_) => self.palette_refresh(),
             LineTarget::Search => {
                 let q = line.input.text().to_string();
                 self.reader_search(&q, cx);

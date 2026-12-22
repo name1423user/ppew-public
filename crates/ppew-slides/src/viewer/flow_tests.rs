@@ -543,6 +543,24 @@ fn palette_runs_a_command_while_text_is_being_edited() {
     assert_eq!(app.shapes(), before + 1);
 }
 
+/// ⌘K の行き先は、選んでいる間だけそのスライドを見せ、Esc で戻る。Enter で決まる（UX-04）。
+#[test]
+fn palette_previews_a_slide_and_escape_returns() {
+    let mut app = App::new("quick");
+    assert!(app.doc(|d| d.slides.len() > 1), "見本は2枚以上");
+    let current = |app: &App| app.doc(|d| d.current);
+    app.keys("secondary-k");
+    app.typ("2枚目");
+    assert_eq!(current(&app), 1);
+    app.keys("escape");
+    assert_eq!(current(&app), 0);
+    app.keys("secondary-k");
+    app.typ("2枚目");
+    app.keys("enter");
+    assert_eq!(current(&app), 1);
+    assert!(!app.doc(|d| d.history.can_undo()));
+}
+
 #[test]
 fn start_screen_opens_a_recent_file() {
     let path = copy("start");

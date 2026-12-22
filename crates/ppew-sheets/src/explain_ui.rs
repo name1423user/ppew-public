@@ -303,7 +303,7 @@ impl Book {
     }
 
     /// 表の選択を `at` にして見える位置まで送る。
-    fn show_cell(&mut self, (s, r, c): At, view: (f32, f32)) -> bool {
+    pub(crate) fn show_cell(&mut self, (s, r, c): At, view: (f32, f32)) -> bool {
         if !self.switch(s) {
             return false;
         }
