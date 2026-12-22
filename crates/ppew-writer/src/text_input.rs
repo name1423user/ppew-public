@@ -931,9 +931,18 @@ impl TextInput {
     fn history(&mut self, f: impl FnOnce(&mut Editor) -> bool) {
         self.forget_typing();
         let before = self.editor.document().body.len();
+        let (head, paras, was) = (self.head, self.blocks().len(), self.head_para_text());
         if f(&mut self.editor) {
             self.rev += 1;
             self.settle(before);
+            // 同じ段落で文字が増減したら、キャレットを後ろの文字に付いて動かす。
+            let now = self.head_para_text();
+            let tail: String = was.chars().skip(head.offset).collect();
+            let same = self.head.block == head.block && self.blocks().len() == paras;
+            if same && now.chars().count() != was.chars().count() && now.ends_with(&tail) {
+                let offset = now.chars().count() - tail.chars().count();
+                self.put(Pos { offset, ..head });
+            }
         }
     }
 
@@ -1382,6 +1391,15 @@ mod tests {
         assert!(!t.editor().can_undo());
         t.redo();
         assert_eq!(t.text(), "abc");
+        // 段落の途中なら、キャレットは打つ前・打った後の所へ戻る。
+        t.key(Key::Left, false);
+        typed(&mut t, "bb");
+        t.undo();
+        assert_eq!((t.text().as_str(), t.head().offset), ("abc", 2));
+        t.redo();
+        assert_eq!((t.text().as_str(), t.head().offset), ("abbbc", 4));
+        t.undo();
+        t.key(Key::End, false);
         // 戻した後に打った文字は、戻した分につながない。
         typed(&mut t, "x");
         t.undo();
@@ -1466,6 +1484,13 @@ mod tests {
         t.undo();
         t.undo();
         assert_eq!(t.text(), "見\n出し");
+        // 変更の記録中も同じ。
+        t.key(Key::End, false);
+        t.set_tracking(Some("B"));
+        t.key(Key::Enter, false);
+        t.commit("本文");
+        assert_eq!((t.text().as_str(), style(&t, 2)), ("見\n出し\n本文", None));
+        assert!(t.notice.is_none());
     }
 
     #[test]

@@ -654,10 +654,14 @@ fn every_search_hit_gets_a_colour() {
         },
     );
     let long = std::time::Duration::from_secs(60);
-    // 時間切れなら続きがあると返し、次の描画で足す。
-    assert!(d.o.sync_hits(&bar.hits, bar.cur, std::time::Duration::ZERO));
-    assert!(!d.o.sync_hits(&bar.hits, bar.cur, long));
-    assert_eq!(d.o.marks()[0].hits.len(), 2);
+    // 時間切れなら続きがあると返し、次の描画で足す。途中で「次へ」を押しても、抜けも重なりもない。
+    assert!(d.o.sync_hits(&bar.hits, 0, std::time::Duration::ZERO));
+    assert_eq!(d.o.marks()[0].hits.len(), 1);
+    assert!(!d.o.sync_hits(&bar.hits, 1, long));
+    let marks = d.o.marks();
+    let hits = &marks[0].hits;
+    assert_eq!(hits.len(), 2);
+    assert_ne!(hits[0].y, hits[1].y);
     // 文書が変わったら古い位置は出さない。帯を閉じたら消える。
     d.act(|t| t.commit("x"));
     assert!(d.o.marks()[0].hits.is_empty());
@@ -677,4 +681,36 @@ fn page_setup_works_while_the_caret_is_in_a_cell() {
     assert!(landscape(&t) != was && t.cell().is_some() && t.notice.is_none());
     t.undo();
     assert!(landscape(&t) == was && t.cell().is_some());
+}
+
+#[test]
+fn moving_to_another_cell_ends_the_typing_group_and_the_chosen_format() {
+    let mut d = table_desk("move");
+    press_cell(&mut d, 0, 0);
+    d.act(|t| t.commit("a"));
+    // Tab でもクリックでも、移った先の同じ位置に前のセルの文字を持ち込まない。
+    d.act(|t| t.tab_cell(false));
+    d.act(|t| t.commit("b"));
+    press_cell(&mut d, 0, 0);
+    d.act(|t| t.key(Key::End, false));
+    d.act(|t| t.commit("c"));
+    d.act(|t| t.toggle(true));
+    d.act(|t| t.tab_cell(false));
+    d.act(|t| t.commit("d"));
+    assert_eq!(
+        (cell_text(&d, 0, 0), cell_text(&d, 0, 1)),
+        ("ac".into(), "bd".into())
+    );
+    d.act(|t| t.toggle(true));
+    press_cell(&mut d, 1, 0);
+    d.act(|t| t.commit("e"));
+    d.act(|t| t.toggle(true));
+    d.press_at(0, 1, false);
+    d.act(|t| t.commit("f"));
+    assert!(body_text(&d).starts_with("一f"));
+    let plain = |p: &Paragraph| p.runs.iter().all(|r| !r.bold);
+    assert!(plain(d.para(0)));
+    for (r, c) in [(0, 0), (0, 1), (1, 0)] {
+        assert!(cell_paras(&d, r, c).iter().all(|p| plain(p)));
+    }
 }

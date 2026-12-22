@@ -68,6 +68,8 @@ pub struct HitRects {
     /// 作ったときの文書と一致。
     rev: u64,
     hits: Vec<Match>,
+    /// 作り始めたときの「いまの一致」。途中で「次へ」を押しても、数える起点は変えない。
+    from: usize,
     done: usize,
     rects: Vec<(usize, TextRect)>,
 }
@@ -80,6 +82,7 @@ impl Open {
             self.hits = HitRects {
                 rev: self.shown_rev,
                 hits: hits.to_vec(),
+                from,
                 ..Default::default()
             };
         }
@@ -89,10 +92,14 @@ impl Open {
         }
         let mut now = std::mem::take(&mut self.hits);
         if let Some(map) = self.map_in(None) {
-            while now.done < n && began.elapsed() < budget {
-                let m = hits[(from + now.done) % n];
+            // 1回に必ず1件は進める。
+            while now.done < n {
+                let m = hits[(now.from + now.done) % n];
                 now.rects.extend(map.selection_rects(m.from, m.to));
                 now.done += 1;
+                if began.elapsed() >= budget {
+                    break;
+                }
             }
         }
         let more = now.done < n;
