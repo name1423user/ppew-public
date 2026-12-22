@@ -1,6 +1,6 @@
 //! 窓を閉じる・終了の前の配線。何をするかは `Autosave::on_close`、通しは flow_tests でテスト済み。
 
-use gpui::{Context, Deferred, Window, div, prelude::*, px};
+use gpui::{App, Context, Deferred, KeyBinding, Menu, MenuItem, Window, div, prelude::*, px};
 use ppew_slides::autosave::OnClose;
 use ppew_ui::button::{normal, primary};
 use ppew_ui::dialog::dialog;
@@ -9,6 +9,49 @@ use ppew_ui::theme;
 use super::{Phase, Viewer};
 
 const TITLE: &str = "保存していない変更があります";
+
+gpui::actions!(ppew_slides, [Quit, CloseWindow]);
+
+/// メニューバーの「終了」「ウィンドウを閉じる」とそのキー（⌘Q・⌘W。Windows は Ctrl+W だけ）。
+pub(crate) fn set_app_menus(cx: &mut App) {
+    // キーの配り中はその窓を借りられないので、配り終わってから閉じる。
+    cx.on_action(|_: &Quit, cx: &mut App| cx.defer(quit_all));
+    cx.on_action(|_: &CloseWindow, cx: &mut App| {
+        cx.defer(|cx| {
+            if let Some(h) = cx.active_window().and_then(|w| w.downcast::<Viewer>()) {
+                let _ = h.update(cx, |v, window, cx| v.close_if_saved(window, cx));
+            }
+        })
+    });
+    if cfg!(target_os = "macos") {
+        cx.bind_keys([
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-w", CloseWindow, None),
+        ]);
+    } else {
+        cx.bind_keys([KeyBinding::new("ctrl-w", CloseWindow, None)]);
+    }
+    cx.set_menus([
+        Menu::new("PPEW Slides").items([MenuItem::action("PPEW Slides を終了", Quit)]),
+        Menu::new("ファイル").items([MenuItem::action("ウィンドウを閉じる", CloseWindow)]),
+    ]);
+}
+
+/// 窓を順に閉じ、全部閉じたら終了する。聞く必要がある窓が出たらそこで止まる。
+// shortcut: 「別名で保存」の後は終了を続けない（もう一度 ⌘Q を押す）。
+fn quit_all(cx: &mut App) {
+    for w in cx.windows() {
+        if let Some(h) = w.downcast::<Viewer>()
+            && matches!(
+                h.update(cx, |v, window, cx| v.close_if_saved(window, cx)),
+                Ok(false)
+            )
+        {
+            return;
+        }
+    }
+    cx.quit();
+}
 
 impl Viewer {
     /// 閉じるボタン（OS が閉じる前に聞く）と、終了の直前（取り消せない）の配線。
@@ -23,6 +66,15 @@ impl Viewer {
             async {}
         })
         .detach();
+    }
+
+    /// `remove_window` は閉じるボタンの確認を通らないので、同じ確認をしてから閉じる。
+    fn close_if_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let close = self.request_close(window, cx);
+        if close {
+            window.remove_window();
+        }
+        close
     }
 
     /// 打ちかけの文字（変換中を含む）と数値を資料に当てる。

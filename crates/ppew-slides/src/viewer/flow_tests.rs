@@ -748,3 +748,19 @@ fn comment_added_on_screen_survives_reopening() {
     let saved = load(&app.path);
     assert_eq!(saved.slides[0].comments.len(), before + 1);
 }
+
+#[test]
+fn menu_keys_close_the_window_after_saving() {
+    let mut app = App::edited("menu-keys");
+    app.cx.update(|w, cx| {
+        super::set_app_menus(cx);
+        w.activate_window();
+    });
+    let key = if cfg!(target_os = "macos") {
+        "cmd-w"
+    } else {
+        "ctrl-w"
+    };
+    app.cx.simulate_keystrokes(key);
+    assert!(app.win.cx.cx.windows().is_empty());
+}
