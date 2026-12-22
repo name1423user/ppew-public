@@ -8,18 +8,15 @@ fn u32_attr(n: &Node, key: &str) -> Option<u32> {
     n.attr(key).and_then(|v| v.trim().parse().ok())
 }
 
-/// (`docDefaults` の文字の大きさ, 同じくフォント名, スタイルの一覧)。
-type StylesPart = (Option<u32>, Option<String>, Vec<Style>);
-
-/// 使われるフォント名は `fonts` に足す。
+/// (`docDefaults` の文字の大きさとフォント, スタイルの一覧)。使われるフォント名は `fonts` に足す。
 pub(super) fn parse_styles_xml(
     xml: &[u8],
     part: &str,
     budget: &mut Budget,
     fonts: &mut std::collections::BTreeSet<String>,
-) -> Result<StylesPart, LoadError> {
+) -> Result<(Option<u32>, Face, Vec<Style>), LoadError> {
     let Some(root) = parse_tree(xml, budget)? else {
-        return Ok((None, None, vec![]));
+        return Ok((None, Face::default(), vec![]));
     };
     super::document::collect_fonts(&root, fonts);
     let defaults = root
@@ -28,12 +25,10 @@ pub(super) fn parse_styles_xml(
     let default_size = defaults
         .and_then(|r| r.child("sz"))
         .and_then(|sz| u32_attr(sz, "val"));
-    let default_font = defaults.and_then(|r| r.child("rFonts")).and_then(|f| {
-        ["eastAsia", "ascii", "hAnsi"]
-            .iter()
-            .find_map(|a| f.attr(a).filter(|v| !v.is_empty()))
-            .map(str::to_string)
-    });
+    let default_face = defaults
+        .and_then(|r| r.child("rFonts"))
+        .map(super::document::face)
+        .unwrap_or_default();
     let styles = root
         .children
         .iter()
@@ -62,6 +57,10 @@ pub(super) fn parse_styles_xml(
                     .and_then(|r| r.child("i"))
                     .map(|_| rpr.is_some_and(|r| r.flag("i"))),
                 size: rpr.and_then(|r| u32_attr(r.child("sz")?, "val")),
+                face: rpr
+                    .and_then(|r| r.child("rFonts"))
+                    .map(super::document::face)
+                    .unwrap_or_default(),
                 para: s
                     .child("pPr")
                     .map(super::document::parse_para_props)
@@ -73,7 +72,44 @@ pub(super) fn parse_styles_xml(
             })
         })
         .collect();
-    Ok((default_size, default_font, styles))
+    Ok((default_size, default_face, styles))
+}
+
+/// テーマの `a:fontScheme` を、`w:rFonts` のテーマ指定の名前で引ける表にする。和文は `Jpan` を優先する。
+pub(super) fn parse_theme_fonts(
+    xml: &[u8],
+    budget: &mut Budget,
+) -> Result<std::collections::BTreeMap<String, String>, LoadError> {
+    let mut out = std::collections::BTreeMap::new();
+    let Some(root) = parse_tree(xml, budget)? else {
+        return Ok(out);
+    };
+    let Some(scheme) = root
+        .child("themeElements")
+        .and_then(|t| t.child("fontScheme"))
+    else {
+        return Ok(out);
+    };
+    for (prefix, tag) in [("minor", "minorFont"), ("major", "majorFont")] {
+        let Some(f) = scheme.child(tag) else {
+            continue;
+        };
+        let face = |n: Option<&Node>| {
+            n.and_then(|n| n.attr("typeface"))
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        };
+        if let Some(name) = face(f.child("latin")) {
+            for k in ["HAnsi", "Ascii"] {
+                out.insert(format!("{prefix}{k}"), name.clone());
+            }
+        }
+        let jpan = f.children.iter().find(|c| c.attr("script") == Some("Jpan"));
+        if let Some(name) = face(jpan).or_else(|| face(f.child("ea"))) {
+            out.insert(format!("{prefix}EastAsia"), name);
+        }
+    }
+    Ok(out)
 }
 
 pub(super) fn parse_numbering_xml(xml: &[u8], budget: &mut Budget) -> Result<Numbering, LoadError> {

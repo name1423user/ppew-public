@@ -148,8 +148,10 @@ pub fn points(half: u32) -> String {
 /// 書体を指定していない文字の書体の名前。文書の既定が分からなければ、描画に使う同梱の書体。
 // shortcut: スタイルの書体（`w:style` の `rFonts`）は読んでいない。スタイルで書体を変えた文書では既定の名前が出る。
 pub fn unset_font(doc: &ppew_wml::model::Document) -> String {
-    doc.default_font
+    let f = &doc.default_face;
+    f.east_asia
         .clone()
+        .or_else(|| f.latin.clone())
         .unwrap_or_else(|| ppew_core::layout::BUNDLED_FAMILY.to_string())
 }
 

@@ -224,10 +224,10 @@ impl<'a> CaretMap<'a> {
     /// ページの段落の行を描く順に返す（位置の決め方は `page_display` の `column_items` と同じ）。
     fn lines(&self, page: usize) -> Vec<Line> {
         let mut out = vec![];
-        let g: &PageGeometry = &self.body.geo;
         let Some(laid) = self.laid.get(page).filter(|_| !self.body.vertical) else {
             return out;
         };
+        let g: &PageGeometry = self.body.page_geo(laid);
         if let Some((at, _)) = self.cell {
             let lines = cell_lines(self.body, laid, at).into_iter();
             return lines
@@ -321,9 +321,18 @@ impl<'a> CaretMap<'a> {
 
     /// 表示の文字（変更履歴の見せ方を反映）と、本文の中の文字番号。
     fn chars(&self, para: usize) -> impl Iterator<Item = (char, Option<usize>)> {
-        view_chars(self.paras[para].p, self.view)
-            .into_iter()
-            .map(|(c, _, i)| (c, i))
+        let computed = match self.cell {
+            Some(_) => None,
+            None => self.body.field_chars.get(&self.paras[para].layout),
+        };
+        match computed {
+            Some(chars) => chars.clone(),
+            None => view_chars(self.paras[para].p, self.view)
+                .into_iter()
+                .map(|(c, _, i)| (c, i))
+                .collect(),
+        }
+        .into_iter()
     }
 
     fn text(&self, para: usize) -> String {

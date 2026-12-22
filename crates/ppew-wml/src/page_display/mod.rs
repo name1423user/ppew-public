@@ -3,25 +3,27 @@
 //! 単位は pt、原点はページの左上。
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
 use ppew_core::display_list::{
-    Affine, DisplayItem, DisplayList, FontData, FontId, ImageId, Paint, Path, PathEl, Point, Size,
+    Affine, DisplayItem, DisplayList, FontId, ImageId, Paint, Path, PathEl, Point, Size,
 };
 use ppew_core::layout::TextRect;
 use ppew_core::model::Color;
 
 use crate::cell_edit::CellAt;
+use crate::fields::{substitute, value_at};
 use crate::model::{
-    Align, Block as DocBlock, Document, HeaderFooterKind, HeaderFooterScope, Paragraph, Run,
-    Section, Style, Table, VertAlign, Wrap,
+    Align, Block as DocBlock, Document, Face, Field, FieldMark, HeaderFooter, HeaderFooterKind,
+    HeaderFooterScope, Paragraph, Run, Section, SectionBreak, Style, Table, VertAlign, Wrap,
 };
 use crate::notes::display_numbers;
 use crate::pagination::{
     Block, Fonts, GlyphLayout, LaidPage, LineGlyphs, Note, Page, ParaFormat, Placement,
-    SectionFlow, bundled_font_data, figure_block, layout_glyphs, paginate_sections, parse_color,
+    SectionFlow, face_data, figure_block, layout_glyphs, paginate_sections, parse_color,
 };
 use crate::revisions::{RevisionView, SegKind, view_chars, view_runs};
 
@@ -63,7 +65,14 @@ impl PageGeometry {
 
 /// 本文を行に分け、グリフまで配置した結果。
 pub struct BodyLayout {
+    /// 最初のセクションの用紙。ページごとの用紙は `page_geo`。
     pub geo: PageGeometry,
+    /// `Document::sections` と同じ並び（節が無い文書は1つ）。
+    pub sections: Vec<SectionLayout>,
+    /// フィールドを計算した段落だけ、表示の文字と本文の中の文字番号（キャレットの位置合わせ用）。
+    pub(crate) field_chars: HashMap<usize, Vec<(char, Option<usize>)>>,
+    /// `blocks` と同じ並びのセクション番号。
+    block_sections: Vec<usize>,
     pub blocks: Vec<Block>,
     /// `blocks` と同じ並び。段落だけ `Some`。
     pub glyphs: Vec<Option<GlyphLayout>>,
@@ -83,14 +92,33 @@ pub struct BodyLayout {
     pub note_glyphs: Vec<GlyphLayout>,
     /// 縦書き（WR-M2-5）。行は上から下、行の並びは右から左。
     pub vertical: bool,
-    /// 先頭ページだけ別（`titlePg`）・奇数偶数で別（`evenAndOddHeaders`）。
-    pub title_pg: bool,
+    /// 奇数偶数で別（`evenAndOddHeaders`）。
     pub even_odd: bool,
+}
+
+/// 1つのセクションの用紙とヘッダーフッター。
+pub struct SectionLayout {
+    pub geo: PageGeometry,
+    /// 先頭ページだけ別（`titlePg`）。
+    pub title_pg: bool,
     /// ヘッダーフッターの段落を配置したもの（WR-M2-7a）。
     pub header_footers: Vec<HfLayout>,
     /// ヘッダー・フッターの用紙の端からの距離（pt）。
     pub header_distance: f32,
     pub footer_distance: f32,
+    /// 前の節と同じページに続ける（連続の区切りで、用紙と段組みが同じ）。
+    continues: bool,
+    page_start: Option<u32>,
+    page_fmt: Option<String>,
+}
+
+impl BodyLayout {
+    /// このページの用紙・余白・段組み。
+    pub fn page_geo(&self, laid: &LaidPage) -> &PageGeometry {
+        self.sections
+            .get(laid.section)
+            .map_or(&self.geo, |s| &s.geo)
+    }
 }
 
 /// ブロック `block` の置かれた所を基準に描く画像（pt）。
@@ -165,7 +193,25 @@ struct CellFigure {
 pub struct HfLayout {
     pub kind: HeaderFooterKind,
     pub scope: HeaderFooterScope,
-    pub paras: Vec<GlyphLayout>,
+    pub paras: Vec<HfPara>,
+}
+
+/// ヘッダーフッターの段落。フィールドがあればページごとに配置し直す。
+pub struct HfPara {
+    pub glyphs: GlyphLayout,
+    live: Option<LiveRuns>,
+}
+
+struct LiveRuns {
+    runs: Vec<Run>,
+    size: f32,
+    width: f32,
+    fmt: ParaFormat,
+}
+
+thread_local! {
+    /// ページごとにヘッダーフッターを配置し直すときのフォント。
+    static HF_FONTS: RefCell<Fonts> = RefCell::new(Fonts::default());
 }
 
 /// ヘッダーフッターの用紙の端からの距離の既定（pt。Word の既定 720 twip）。
@@ -193,19 +239,73 @@ pub fn layout_body_with(doc: &Document, vertical: bool) -> BodyLayout {
 /// `vertical` なら縦書き: 行の長さは用紙の高さ（上下の余白の内側）、行を積む幅は用紙の幅（左右の余白の内側）。
 /// shortcut: 縦書きは 1 段だけ。
 pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> BodyLayout {
-    let mut geo = doc
-        .sections
-        .first()
-        .map(PageGeometry::from_section)
-        .unwrap_or_else(|| PageGeometry::from_section(&Section::default()));
-    if vertical {
-        geo.columns = 1;
+    let body = layout_pass(doc, vertical, view, &HashMap::new());
+    let needs_page = doc.body.iter().any(|b| match b {
+        DocBlock::Paragraph(p) => p.runs.iter().any(|r| {
+            r.new_field.is_some()
+                || r.field
+                    .as_ref()
+                    .is_some_and(|f| value_at_without_page(f).is_none())
+        }),
+        _ => false,
+    });
+    if !needs_page {
+        return body;
     }
-    let line_len = if vertical {
-        geo.column_height()
-    } else {
-        geo.column_width()
+    // ページ番号は一度割ってから分かるので、段落のあるページを調べてもう一度配置する。
+    // shortcut: 値の長さが変わって段落のページがずれても、もう一度は直さない。
+    let mut pages = HashMap::new();
+    for laid in paginate_body(&body) {
+        let fmt = body.sections[laid.section].page_fmt.clone();
+        for pl in laid.columns.iter().flat_map(|c| &c.placements) {
+            let (Placement::Para { block, .. } | Placement::Rows { block, .. }) = pl;
+            pages
+                .entry(*block)
+                .or_insert((laid.page_no, laid.total, fmt.clone()));
+        }
+    }
+    layout_pass(doc, vertical, view, &pages)
+}
+
+fn value_at_without_page(f: &FieldMark) -> Option<String> {
+    let f = Field {
+        instr: f.instr.clone(),
+        cached: f.cached.clone(),
     };
+    value_at(&f, None)
+}
+
+/// `pages` はブロックごとの（ページ番号, 総ページ数, 番号の形式）。
+fn layout_pass(
+    doc: &Document,
+    vertical: bool,
+    view: RevisionView,
+    pages: &HashMap<usize, (u32, u32, Option<String>)>,
+) -> BodyLayout {
+    let geo_of = |s: &Section| {
+        let mut geo = PageGeometry::from_section(s);
+        if vertical {
+            geo.columns = 1;
+        }
+        geo
+    };
+    let geos: Vec<PageGeometry> = match doc.sections.is_empty() {
+        true => vec![geo_of(&Section::default())],
+        false => doc.sections.iter().map(geo_of).collect(),
+    };
+    let line_lens: Vec<f32> = geos
+        .iter()
+        .map(|g| {
+            if vertical {
+                g.column_height()
+            } else {
+                g.column_width()
+            }
+        })
+        .collect();
+    let of_body = doc.block_sections();
+    let mut block_sections = vec![];
+    let mut field_chars = HashMap::new();
     let mut fonts = Fonts::with_vertical(vertical);
     let (mut blocks, mut glyphs, mut marks) = (vec![], vec![], vec![]);
     let mut decorations = vec![];
@@ -221,12 +321,37 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
         .zip(crate::numbering::all_labels(doc))
         .enumerate()
     {
+        let section = of_body.get(body_index).copied().unwrap_or(0);
+        let line_len = line_lens.get(section).copied().unwrap_or(1.0);
         match b {
             DocBlock::Paragraph(p) => {
                 let st = doc.resolve_style(p.style_id.as_deref());
                 let mut fmt: ParaFormat = p.para_format(st.as_ref());
                 let size = para_size(doc, st.as_ref());
-                let (runs, m) = shown_runs(p, view);
+                let (mut runs, m) = shown_runs(p, view);
+                let mut chars = view_chars(p, view)
+                    .into_iter()
+                    .map(|(c, _, i)| (c, i))
+                    .collect::<Vec<_>>();
+                // shortcut: 変更履歴のある段落と表の中は、保存されている値のまま出す。
+                if p.revisions.is_empty() {
+                    let page = pages
+                        .get(&blocks.len())
+                        .map(|(n, t, f)| (*n, *t, f.as_deref()));
+                    if let Some((new, subs)) = substitute(&runs, |f| value_at(f, page)) {
+                        for (range, value) in subs.into_iter().rev() {
+                            let at = range.clone();
+                            let new = value
+                                .chars()
+                                .enumerate()
+                                .map(|(k, c)| (c, Some((at.start + k).min(at.end - 1))));
+                            chars.splice(range, new);
+                        }
+                        runs = Cow::Owned(new);
+                        field_chars.insert(blocks.len(), chars.clone());
+                    }
+                }
+                let runs = faced(doc, st.as_ref(), runs);
                 let label = para_label(&mut fonts, p, st.as_ref(), &runs, size, number, &mut fmt);
                 let mut l = layout_glyphs(&mut fonts, &runs, size, line_len, &fmt);
                 let mut offset = 0;
@@ -239,9 +364,9 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
                     } else {
                         n.to_string()
                     };
-                    let byte = view_chars(p, view)
-                        .into_iter()
-                        .take_while(|c| c.2.is_none_or(|i| i < offset))
+                    let byte = chars
+                        .iter()
+                        .take_while(|c| c.1.is_none_or(|i| i < offset))
                         .map(|c| c.0.len_utf8())
                         .sum();
                     let (line, x, mark) = note_mark(&mut fonts, &mut l, byte, &number, size);
@@ -320,6 +445,7 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
             }
             DocBlock::Other(_) => {}
         }
+        block_sections.resize(blocks.len(), section);
     }
     // 文末脚注は本文の後ろに段落として続ける。
     for gl in endnotes {
@@ -327,38 +453,13 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
         glyphs.push(Some(gl));
         marks.push(None);
     }
-    let hf_width = geo.width - geo.margins[1] - geo.margins[3];
-    let first = doc.sections.first();
-    let mut header_footers = vec![];
-    for h in &doc.headers_footers {
-        let paras: Vec<GlyphLayout> = h
-            .blocks
-            .iter()
-            .filter_map(|b| match b {
-                DocBlock::Paragraph(p) => Some(layout_para(&mut fonts, doc, p, &p.runs, hf_width)),
-                _ => None,
-            })
-            .collect();
-        // 同じ部品が別の適用先（既定と先頭ページなど）で使われることがある。適用先は節の参照を正とし、参照が無ければ部品自身の値。
-        let mut uses: Vec<(HeaderFooterKind, HeaderFooterScope)> = first
-            .into_iter()
-            .flat_map(|s| &s.header_footer_refs)
-            .filter(|r| r.part.as_deref() == Some(h.source.part.as_str()))
-            .map(|r| (r.kind.clone(), r.scope.clone()))
-            .collect();
-        if uses.is_empty() {
-            uses.push((h.kind.clone(), h.scope.clone()));
-        }
-        for (kind, scope) in uses {
-            header_footers.push(HfLayout {
-                kind,
-                scope,
-                paras: paras.clone(),
-            });
-        }
-    }
+    block_sections.resize(blocks.len(), geos.len() - 1);
+    let sections = layout_sections(&mut fonts, doc, geos);
     BodyLayout {
-        geo,
+        geo: sections[0].geo.clone(),
+        sections,
+        field_chars,
+        block_sections,
         blocks,
         glyphs,
         marks,
@@ -370,16 +471,102 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
         note_glyphs,
         note_marks,
         vertical,
-        title_pg: doc.sections.first().is_some_and(|s| s.title_pg),
         even_odd: doc.even_odd_headers,
-        header_footers,
-        header_distance: first
-            .and_then(|s| s.header_distance)
-            .map_or(HF_DISTANCE_PT, |v| v as f32 / 20.0),
-        footer_distance: first
-            .and_then(|s| s.footer_distance)
-            .map_or(HF_DISTANCE_PT, |v| v as f32 / 20.0),
     }
+}
+
+/// 節ごとのヘッダーフッター。指定の無い（種類, 適用先）は前の節のものを引き継ぐ（Word と同じ）。
+/// どの節からも参照されない部品は、部品自身の種類で最初の節に使う。
+fn layout_sections(
+    fonts: &mut Fonts,
+    doc: &Document,
+    geos: Vec<PageGeometry>,
+) -> Vec<SectionLayout> {
+    type Use = (HeaderFooterKind, HeaderFooterScope, usize);
+    let referenced = |part: &str| {
+        doc.sections
+            .iter()
+            .flat_map(|s| &s.header_footer_refs)
+            .any(|r| r.part.as_deref() == Some(part))
+    };
+    let mut current: Vec<Use> = doc
+        .headers_footers
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| !referenced(&h.source.part))
+        .map(|(i, h)| (h.kind.clone(), h.scope.clone(), i))
+        .collect();
+    let mut out: Vec<SectionLayout> = vec![];
+    for (si, geo) in geos.into_iter().enumerate() {
+        let section = doc.sections.get(si);
+        for r in section.into_iter().flat_map(|s| &s.header_footer_refs) {
+            let Some(i) = doc
+                .headers_footers
+                .iter()
+                .position(|h| r.part.as_deref() == Some(h.source.part.as_str()))
+            else {
+                continue;
+            };
+            current.retain(|u| (&u.0, &u.1) != (&r.kind, &r.scope));
+            current.push((r.kind.clone(), r.scope.clone(), i));
+        }
+        let width = geo.width - geo.margins[1] - geo.margins[3];
+        let header_footers = current
+            .iter()
+            .map(|(kind, scope, i)| HfLayout {
+                kind: kind.clone(),
+                scope: scope.clone(),
+                paras: hf_paragraphs(&doc.headers_footers[*i])
+                    .map(|p| {
+                        let st = doc.resolve_style(p.style_id.as_deref());
+                        let (size, fmt) = (para_size(doc, st.as_ref()), p.para_format(st.as_ref()));
+                        let runs = faced(doc, st.as_ref(), Cow::Borrowed(p.runs.as_slice()));
+                        let live = p
+                            .runs
+                            .iter()
+                            .any(|r| r.field.is_some() || r.new_field.is_some())
+                            .then(|| LiveRuns {
+                                runs: runs.to_vec(),
+                                size,
+                                width,
+                                fmt: fmt.clone(),
+                            });
+                        HfPara {
+                            glyphs: layout_glyphs(fonts, &runs, size, width, &fmt),
+                            live,
+                        }
+                    })
+                    .collect(),
+            })
+            .collect();
+        let distance = |v: Option<u32>| v.map_or(HF_DISTANCE_PT, |v| v as f32 / 20.0);
+        let continues = section.is_some_and(|s| s.break_kind == SectionBreak::Continuous)
+            && out.last().is_some_and(|p| p.geo == geo);
+        out.push(SectionLayout {
+            title_pg: section.is_some_and(|s| s.title_pg),
+            header_distance: distance(section.and_then(|s| s.header_distance)),
+            footer_distance: distance(section.and_then(|s| s.footer_distance)),
+            header_footers,
+            continues,
+            page_start: section.and_then(|s| s.page_start),
+            page_fmt: section.and_then(|s| s.page_fmt.clone()),
+            geo,
+        });
+    }
+    out
+}
+
+/// ヘッダーフッターの表示する段落（`sdt` の中は、その `sdt` が残っている所に出す）。
+fn hf_paragraphs(h: &HeaderFooter) -> impl Iterator<Item = &Paragraph> {
+    h.blocks.iter().flat_map(|b| {
+        let (own, at) = match b {
+            DocBlock::Paragraph(p) => (Some(p), None),
+            DocBlock::Other(s) => (None, Some(s.index)),
+            DocBlock::Table(_) => (None, None),
+        };
+        let inner = h.wrapped.iter().filter(move |w| Some(w.0) == at);
+        own.into_iter().chain(inner.map(|w| &w.1))
+    })
 }
 
 /// 行 `byte` の位置に番号の幅だけ隙間を空け、（行, 行の原点からの x, 番号の配置）を返す。
@@ -520,6 +707,43 @@ fn figures<'a>(doc: &'a Document, p: &'a Paragraph) -> impl Iterator<Item = Figu
     loaded.chain(new)
 }
 
+/// ランに使うフォントを決めた写し: ランの指定 → 段落スタイル → 文書の既定。指定が無ければ写さない。
+fn faced<'a>(doc: &Document, st: Option<&Style>, runs: Cow<'a, [Run]>) -> Cow<'a, [Run]> {
+    let base = st.map_or_else(
+        || doc.default_face.clone(),
+        |s| s.face.or(&doc.default_face),
+    );
+    let theme = |name: Option<String>| match name {
+        Some(n) => match n.strip_prefix('+') {
+            Some(key) => doc.theme_fonts.get(key).cloned(),
+            None => Some(n),
+        },
+        None => None,
+    };
+    let of = |r: &Run| {
+        let own = match &r.face {
+            f if *f == Face::default() => Face {
+                latin: r.font.clone(),
+                east_asia: r.font.clone(),
+            },
+            f => f.clone(),
+        };
+        let f = own.or(&base);
+        Face {
+            latin: theme(f.latin),
+            east_asia: theme(f.east_asia),
+        }
+    };
+    if runs.iter().all(|r| of(r) == r.face) {
+        return runs;
+    }
+    let mut runs = runs.into_owned();
+    for r in &mut runs {
+        r.face = of(r);
+    }
+    Cow::Owned(runs)
+}
+
 /// 段落をスタイルの書式と大きさで `width` に配置する（ヘッダーフッター・表のセル）。
 fn layout_para(
     fonts: &mut Fonts,
@@ -530,7 +754,8 @@ fn layout_para(
 ) -> GlyphLayout {
     let st = doc.resolve_style(p.style_id.as_deref());
     let size = para_size(doc, st.as_ref());
-    layout_glyphs(fonts, runs, size, width, &p.para_format(st.as_ref()))
+    let runs = faced(doc, st.as_ref(), Cow::Borrowed(runs));
+    layout_glyphs(fonts, &runs, size, width, &p.para_format(st.as_ref()))
 }
 
 fn para_size(doc: &Document, st: Option<&Style>) -> f32 {
@@ -591,6 +816,7 @@ fn cell_para(
     let st = doc.resolve_style(p.style_id.as_deref());
     let mut fmt = p.para_format(st.as_ref());
     let size = para_size(doc, st.as_ref());
+    let runs = faced(doc, st.as_ref(), runs);
     let label = para_label(fonts, p, st.as_ref(), &runs, size, number, &mut fmt);
     let gl = layout_glyphs(fonts, &runs, size, width, &fmt);
     let mut figures_height = 0.0;
@@ -927,7 +1153,8 @@ fn page_tables<'a>(
                 return None;
             };
             let t = body.tables.get(*block)?.as_ref()?;
-            let (x0, top) = (column_x(&body.geo, c), body.geo.margins[0] + y);
+            let g = body.page_geo(laid);
+            let (x0, top) = (column_x(g, c), g.margins[0] + y);
             Some((t, cell_parts(t, repeated.clone(), rows.clone(), x0, top)))
         })
     })
@@ -1017,23 +1244,71 @@ fn list_label(
     (x, gl)
 }
 
-/// ページに割る（段組み込み）。
+/// ページに割る（段組み込み）。セクションは新しいページから始める（`continues` の節は前の節に続ける）。
+/// shortcut: 偶数・奇数ページの区切りで白紙は挟まない。用紙か段組みが変わる連続の区切りも改ページする。
 pub fn paginate_body(body: &BodyLayout) -> Vec<LaidPage> {
-    paginate_sections(&[SectionFlow {
-        blocks: body.blocks.clone(),
-        notes: body.notes.clone(),
-        col_h: if body.vertical {
-            body.geo.width - body.geo.margins[1] - body.geo.margins[3]
-        } else {
-            body.geo.column_height()
-        },
-        columns: body.geo.columns,
-    }])
+    // 同じ流れに入るブロックの範囲と、その流れの最初の節。
+    let mut flows: Vec<(usize, Range<usize>)> = vec![];
+    for (i, &s) in body.block_sections.iter().enumerate() {
+        match flows.last_mut() {
+            Some((f, r)) if *f == s || body.sections[*f + 1..=s].iter().all(|x| x.continues) => {
+                r.end = i + 1
+            }
+            _ => flows.push((s, i..i + 1)),
+        }
+    }
+    if flows.is_empty() {
+        flows.push((0, 0..0));
+    }
+    let notes_before = |block| body.notes.partition_point(|n| n.block < block);
+    let secs: Vec<SectionFlow> = flows
+        .iter()
+        .map(|(f, r)| {
+            let geo = &body.sections[*f].geo;
+            SectionFlow {
+                blocks: body.blocks[r.clone()].to_vec(),
+                notes: body.notes[notes_before(r.start)..notes_before(r.end)]
+                    .iter()
+                    .map(|n| Note {
+                        block: n.block - r.start,
+                        ..n.clone()
+                    })
+                    .collect(),
+                col_h: if body.vertical {
+                    geo.width - geo.margins[1] - geo.margins[3]
+                } else {
+                    geo.column_height()
+                },
+                columns: geo.columns,
+            }
+        })
+        .collect();
+    let mut pages = paginate_sections(&secs);
+    let mut number = 0;
+    // 流れの中の番号を文書全体の番号に戻す。
+    for p in &mut pages {
+        let (section, range) = &flows[p.section];
+        let (first_block, first_note) = (range.start, notes_before(range.start));
+        p.section = *section;
+        let start = body.sections[*section].page_start;
+        number = start.filter(|_| p.first_in_section).unwrap_or(number + 1);
+        p.page_no = number;
+        for col in &mut p.columns {
+            for pl in &mut col.placements {
+                let (Placement::Para { block, .. } | Placement::Rows { block, .. }) = pl;
+                *block += first_block;
+            }
+            for n in &mut col.notes {
+                *n += first_note;
+            }
+        }
+    }
+    pages
 }
 
 /// 1ページぶんの描画命令。
 pub fn page_display(body: &BodyLayout, laid: &LaidPage) -> DisplayList {
-    let g = &body.geo;
+    let g = body.page_geo(laid);
     let mut items = vec![DisplayItem::Fill {
         path: rect(0.0, 0.0, g.width, g.height),
         paint: Paint::Solid(Color::WHITE),
@@ -1043,23 +1318,32 @@ pub fn page_display(body: &BodyLayout, laid: &LaidPage) -> DisplayList {
     for (c, col) in laid.columns.iter().enumerate() {
         let x0 = column_x(g, c);
         if body.vertical {
-            vertical_items(body, col, &mut items);
+            vertical_items(body, g, col, &mut items);
         } else {
-            column_items(body, col, x0, &mut images, &mut items);
+            column_items(body, g, col, x0, &mut images, &mut items);
         }
     }
     picture_items(body, laid, false, &mut images, &mut items);
     header_footer_items(body, laid, &mut items);
+    // 全体の番号を、このページのフォントの並びの番号に直す。先頭は同梱フォント。
+    let mut faces = vec![0u32];
+    for item in &mut items {
+        if let DisplayItem::Glyphs { font, .. } = item {
+            let at = faces.iter().position(|f| *f == font.0);
+            let at = at.unwrap_or_else(|| {
+                faces.push(font.0);
+                faces.len() - 1
+            });
+            *font = FontId(at as u32);
+        }
+    }
     DisplayList {
         size: Size {
             width: g.width,
             height: g.height,
         },
         items,
-        fonts: vec![FontData {
-            data: bundled_font_data(),
-            index: 0,
-        }],
+        fonts: faces.into_iter().map(face_data).collect(),
         images,
     }
 }
@@ -1077,7 +1361,7 @@ fn picture_items(
     if body.vertical {
         return;
     }
-    let g = &body.geo;
+    let g = body.page_geo(laid);
     for (c, col) in laid.columns.iter().enumerate() {
         let x0 = column_x(g, c);
         for pl in &col.placements {
@@ -1124,29 +1408,46 @@ pub fn page_displays<'a>(
 /// このページに使うヘッダー・フッターの種類（先頭ページ別 > 奇数偶数別 > 既定）を選んで描く。
 /// 該当する種類が文書に無ければ何も描かない（Word と同じく空）。
 fn header_footer_items(body: &BodyLayout, laid: &LaidPage, out: &mut Vec<DisplayItem>) {
-    let scope = if body.title_pg && laid.first_in_section {
+    let Some(section) = body.sections.get(laid.section) else {
+        return;
+    };
+    let scope = if section.title_pg && laid.first_in_section {
         HeaderFooterScope::First
-    } else if body.even_odd && laid.number % 2 == 1 {
+    } else if body.even_odd && laid.page_no.is_multiple_of(2) {
         HeaderFooterScope::Even
     } else {
         HeaderFooterScope::Default
     };
-    let g = &body.geo;
+    let g = &section.geo;
     for kind in [HeaderFooterKind::Header, HeaderFooterKind::Footer] {
-        let Some(hf) = body
+        let Some(hf) = section
             .header_footers
             .iter()
             .find(|h| h.kind == kind && h.scope == scope)
         else {
             continue;
         };
-        let total: f32 = hf.paras.iter().flat_map(|p| &p.para.heights).sum();
+        let page = (laid.page_no, laid.total, section.page_fmt.as_deref());
+        let paras: Vec<Cow<'_, GlyphLayout>> = hf
+            .paras
+            .iter()
+            .map(|p| {
+                let live = p.live.as_ref().and_then(|l| {
+                    let (runs, _) = substitute(&l.runs, |f| value_at(f, Some(page)))?;
+                    Some(HF_FONTS.with(|fonts| {
+                        layout_glyphs(&mut fonts.borrow_mut(), &runs, l.size, l.width, &l.fmt)
+                    }))
+                });
+                live.map_or(Cow::Borrowed(&p.glyphs), Cow::Owned)
+            })
+            .collect();
+        let total: f32 = paras.iter().flat_map(|p| &p.para.heights).sum();
         let mut y = if kind == HeaderFooterKind::Header {
-            body.header_distance
+            section.header_distance
         } else {
-            g.height - body.footer_distance - total
+            g.height - section.footer_distance - total
         };
-        for gl in &hf.paras {
+        for gl in &paras {
             for (j, lg) in gl.lines.iter().enumerate() {
                 push_line(out, lg, g.margins[3] + gl.para.fmt.indent_left, y);
                 y += gl.para.heights[j];
@@ -1159,8 +1460,7 @@ fn header_footer_items(body: &BodyLayout, laid: &LaidPage, out: &mut Vec<Display
 /// 文字は列の中央に正立のまま上から並べる。句読点・括弧・長音は配置時の `vert` 字形、
 /// 英数字（ASCII）は時計回りに 90 度回して寝かせる。
 /// shortcut: 回すのは ASCII の英数字だけ（半角カナ・全角英数は正立）。回した字の中心は字の高さの 0.35 で決め打ち。
-fn vertical_items(body: &BodyLayout, col: &Page, out: &mut Vec<DisplayItem>) {
-    let g = &body.geo;
+fn vertical_items(body: &BodyLayout, g: &PageGeometry, col: &Page, out: &mut Vec<DisplayItem>) {
     let right = g.width - g.margins[1];
     for pl in &col.placements {
         let Placement::Para { block, lines, y } = pl else {
@@ -1266,16 +1566,15 @@ fn push_vertical(
         ])));
     }
     out.push(DisplayItem::Glyphs {
-        font: FontId(0),
+        font: FontId(r.face),
         size: r.size,
         color: r.color.unwrap_or(Color::BLACK),
         origin,
         text,
         glyphs,
-        // 同梱フォントの既定は 100（極細）なので、ふつうの文字にも太さを渡す。
-        variations: vec![(*b"wght", if r.bold { 700.0 } else { 400.0 })],
-        synthetic_bold: false,
-        skew: r.italic.then_some(14.0),
+        variations: r.variations.clone(),
+        synthetic_bold: r.embolden,
+        skew: r.skew,
     });
     if rot {
         out.push(DisplayItem::Pop);
@@ -1284,12 +1583,13 @@ fn push_vertical(
 
 fn column_items(
     body: &BodyLayout,
+    g: &PageGeometry,
     col: &Page,
     x0: f32,
     images: &mut Vec<Arc<[u8]>>,
     out: &mut Vec<DisplayItem>,
 ) {
-    let top = body.geo.margins[0];
+    let top = g.margins[0];
     for pl in &col.placements {
         let (block, lines, y) = match pl {
             Placement::Para { block, lines, y } => (block, lines, y),
@@ -1349,7 +1649,7 @@ fn column_items(
         }
     }
     // 脚注はその段の下端にそろえて、参照の順に積む。
-    let mut ny = top + body.geo.column_height() - col.notes_h;
+    let mut ny = top + g.column_height() - col.notes_h;
     for &n in &col.notes {
         let Some(gl) = body.note_glyphs.get(n) else {
             continue;
@@ -1473,7 +1773,7 @@ fn push_spans<K: PartialEq + Copy>(
 fn push_line(out: &mut Vec<DisplayItem>, line: &LineGlyphs, x: f32, top: f32) {
     for r in &line.runs {
         out.push(DisplayItem::Glyphs {
-            font: FontId(0),
+            font: FontId(r.face),
             size: r.size,
             color: r.color.unwrap_or(Color::BLACK),
             origin: Point {
@@ -1482,10 +1782,9 @@ fn push_line(out: &mut Vec<DisplayItem>, line: &LineGlyphs, x: f32, top: f32) {
             },
             text: r.text.clone(),
             glyphs: r.glyphs.clone(),
-            // 同梱フォントの既定は 100（極細）なので、ふつうの文字にも太さを渡す。
-            variations: vec![(*b"wght", if r.bold { 700.0 } else { 400.0 })],
-            synthetic_bold: false,
-            skew: r.italic.then_some(14.0),
+            variations: r.variations.clone(),
+            synthetic_bold: r.embolden,
+            skew: r.skew,
         });
     }
 }

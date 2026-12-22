@@ -114,7 +114,8 @@ fn joining_paragraphs_checks_the_second_paragraph() {
     // ランの途中からなら、記号の行き先が無いので断る
     assert!(edit(&two(sym), join(2, 1)).is_err());
     let perm = "<w:permStart w:id=\"1\"/><w:r><w:t>cd</w:t></w:r>";
-    assert!(edit(&two(perm), join(2, 0)).is_err());
+    let x = edit(&two(perm), join(2, 0)).unwrap();
+    assert!(x.contains("<w:permStart w:id=\"1\"/><w:r><w:t>cd"), "{x}");
     // テキストの無い段落をつないでも、ブックマークは消さない
     let body = "<w:p><w:r><w:t>ab</w:t></w:r></w:p><w:p><w:bookmarkStart w:id=\"1\" w:name=\"here\"/><w:bookmarkEnd w:id=\"1\"/></w:p>";
     let x = edit(body, join(2, 0)).unwrap();

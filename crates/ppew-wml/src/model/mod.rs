@@ -22,8 +22,10 @@ pub struct Document {
     pub numbering: Numbering,
     /// `docDefaults` の文字の大きさ（half-point）。
     pub default_size: Option<u32>,
-    /// `docDefaults` のフォント名（画面の表示用。テーマの指定だけなら `None`）。
-    pub default_font: Option<String>,
+    /// `docDefaults` のフォント。
+    pub default_face: Face,
+    /// テーマのフォント（`minorHAnsi`・`minorEastAsia` などの名前 → フォント名）。
+    pub theme_fonts: std::collections::BTreeMap<String, String>,
     /// `settings.xml` の `evenAndOddHeaders`（奇数偶数でヘッダーフッターを分ける）。
     pub even_odd_headers: bool,
     /// 本文の部品名（例 `/word/document.xml`）。
@@ -272,6 +274,8 @@ pub struct Run {
     pub vert_align: Option<VertAlign>,
     /// ランに直接指定したフォント名（`w:rFonts`）。`None` はスタイルのまま。
     pub font: Option<String>,
+    /// 読み込んだ `w:rFonts` の欧文と和文の指定（表示だけに使う。`font` を変えたら空にする）。
+    pub face: Face,
     /// ランに直接指定した大きさ（`w:sz`、半ポイント）。
     pub size: Option<u32>,
     /// ランに直接指定した文字色（`w:color`、`RRGGBB`）。
@@ -286,7 +290,35 @@ pub struct Run {
     /// 新しく挿入したページ番号・総ページ数のフィールド（WR-M2-13）。`text` は表示値で、保存で `w:fldSimple` にする。
     /// 読み込んだフィールドはここに入らない（`Paragraph::fields`）。
     pub new_field: Option<PageField>,
+    /// 読み込んだ `PAGE`・`NUMPAGES`・`DATE` の表示値のラン（画面と PDF で計算し直す。保存には使わない）。
+    pub field: Option<FieldMark>,
     pub source: Source,
+}
+
+/// `id` はそのラン群のフィールド（`Paragraph::fields` の番号）。同じ `id` の続くランの文字が
+/// `cached` のままのときだけ計算した値に差し替える（編集した所は編集どおり出す）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FieldMark {
+    pub id: usize,
+    pub instr: String,
+    pub cached: String,
+}
+
+/// 欧文と和文のフォント名。`+` で始まる名前はテーマの指定（`Document::theme_fonts` の鍵）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Face {
+    pub latin: Option<String>,
+    pub east_asia: Option<String>,
+}
+
+impl Face {
+    /// 指定の無い方を `base` で埋める。
+    pub fn or(&self, base: &Face) -> Face {
+        Face {
+            latin: self.latin.clone().or_else(|| base.latin.clone()),
+            east_asia: self.east_asia.clone().or_else(|| base.east_asia.clone()),
+        }
+    }
 }
 
 /// 挿入できるフィールド。
@@ -354,12 +386,44 @@ pub struct Style {
     pub italic: Option<bool>,
     /// 文字の大きさ（half-point）。
     pub size: Option<u32>,
+    /// `w:rFonts`（表示だけに使う）。
+    pub face: Face,
     /// `w:pPr`（段落スタイルの書式）。
     pub para: ParaProps,
     pub source: Source,
 }
 
 impl Document {
+    /// `body` の各ブロックがどのセクションか。最後以外の節は、その節の区切りの段落（`sectPr` を持つ段落）で終わる。
+    /// 区切りの段落が消えた節は数えない。
+    pub fn block_sections(&self) -> Vec<usize> {
+        let last = self.sections.len().saturating_sub(1);
+        let mut ends: Vec<(usize, usize)> = self
+            .sections
+            .iter()
+            .take(last)
+            .enumerate()
+            .filter(|(_, s)| !s.source.part.is_empty())
+            .filter_map(|(i, s)| {
+                let at = self
+                    .body
+                    .iter()
+                    .position(|b| matches!(b, Block::Paragraph(p) if p.source == s.source))?;
+                Some((at, i))
+            })
+            .collect();
+        ends.sort_unstable();
+        let mut next = ends.into_iter().peekable();
+        let mut out = Vec::with_capacity(self.body.len());
+        for b in 0..self.body.len() {
+            while next.peek().is_some_and(|e| e.0 < b) {
+                next.next();
+            }
+            out.push(next.peek().map_or(last, |e| e.1));
+        }
+        out
+    }
+
     /// スタイルを `basedOn` の連鎖で畳み込む。`None` は既定の段落スタイル。
     /// 子の指定が親に勝つ。循環は連鎖の長さで打ち切る。
     pub fn resolve_style(&self, id: Option<&str>) -> Option<Style> {
@@ -379,6 +443,7 @@ impl Document {
             out.bold = out.bold.or(base.bold);
             out.italic = out.italic.or(base.italic);
             out.size = out.size.or(base.size);
+            out.face = out.face.or(&base.face);
             out.para = out.para.or(&base.para);
             cur = base;
         }
@@ -443,6 +508,10 @@ pub struct Section {
     pub header_distance: Option<u32>,
     pub footer_distance: Option<u32>,
     pub header_footer_refs: Vec<HeaderFooterRef>,
+    /// この節の最初のページの番号（`w:pgNumType` の `start`）。
+    pub page_start: Option<u32>,
+    /// ページ番号の形式（`w:pgNumType` の `fmt`。`lowerRoman` など）。
+    pub page_fmt: Option<String>,
     pub source: Source,
 }
 
@@ -648,6 +717,8 @@ pub struct HeaderFooter {
     pub kind: HeaderFooterKind,
     pub scope: HeaderFooterScope,
     pub blocks: Vec<Block>,
+    /// `w:sdt`（Word の「ページ番号」の部品など）の中の段落と、その `sdt` の部品内の番号。表示にだけ使う。
+    pub wrapped: Vec<(usize, Paragraph)>,
     pub source: Source,
 }
 

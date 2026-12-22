@@ -105,7 +105,7 @@ impl Desk {
 
     /// 画面の紙の四角（左上の余りと紙の間は適当な値）。
     fn papers(&self) -> Vec<[f32; 4]> {
-        let (w, h) = self.o.view.page_size_px();
+        let (w, h) = self.o.view.page_size_px(0);
         let (w, h) = (w * self.zoom, h * self.zoom);
         (0..self.o.view.page_count())
             .map(|i| {
@@ -736,4 +736,41 @@ fn moving_to_another_cell_ends_the_typing_group_and_the_chosen_format() {
     for (r, c) in [(0, 0), (0, 1), (1, 0)] {
         assert!(cell_paras(&d, r, c).iter().all(|p| plain(p)));
     }
+}
+
+/// 保存できない形になる操作は、その場で取り消して理由を出し、やり直しにも残さない（UI-2k）。
+#[test]
+fn an_edit_that_cannot_be_saved_is_undone_at_once() {
+    let mut d = Desk::new("refused", "x");
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/writer_layout.docx"
+    );
+    std::fs::copy(fixture, &d.path).unwrap();
+    d.reopen();
+    let body = d.doc().body.clone();
+    let paras: Vec<usize> = (0..body.len())
+        .filter(|&i| matches!(body[i], Block::Paragraph(_)))
+        .collect();
+    // 節の区切りのある段落2つが残りの1段落につながる範囲。
+    let (first, last) = (paras[1], paras[7]);
+    let from = Pos {
+        block: first,
+        offset: 0,
+    };
+    let to = Pos {
+        block: last,
+        offset: 0,
+    };
+    d.act(|t| {
+        assert!(
+            !t.edit_selection(|e, _, _| e.apply(Edit::DeleteRange { from, to })),
+            "節の区切り2つをつなぐ削除は断る"
+        );
+        t.redo();
+    });
+    let notice = d.o.input.notice.clone().unwrap_or_default();
+    assert!(notice.contains("取り消しました"), "{notice}");
+    assert_eq!(d.doc().body, body);
+    d.save_and_reopen();
 }

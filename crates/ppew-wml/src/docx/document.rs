@@ -302,6 +302,12 @@ fn track_field(r: &Node, para: &mut Paragraph, cx: &mut Collect) {
             }
             ("fldChar", Some("end")) => {
                 if let Some((instr, cached, _)) = cx.fld.take() {
+                    let id = para.fields.len();
+                    for f in para.runs.iter_mut().filter_map(|r| r.field.as_mut()) {
+                        if f.id == id {
+                            f.cached = cached.clone();
+                        }
+                    }
                     para.fields.push(Field {
                         instr: instr.trim().into(),
                         cached,
@@ -449,7 +455,10 @@ fn collect_runs(n: &Node, para: &mut Paragraph, len: &mut usize, cx: &mut Collec
                 index: para.runs.len(),
             };
             let start = *len;
-            let run = parse_run(c, source, cx);
+            let mut run = parse_run(c, source, cx);
+            if let Some(f) = cx.fld.as_ref().filter(|f| f.2 && !run.text.is_empty()) {
+                run.field = field_mark(para.fields.len(), &f.0, "");
+            }
             *len += run.text.chars().count();
             para.runs.push(run);
             para.images.extend(cx.last_image.take());
@@ -474,9 +483,54 @@ fn collect_runs(n: &Node, para: &mut Paragraph, len: &mut usize, cx: &mut Collec
             };
             para.revisions.push(m);
         } else {
+            let first = para.runs.len();
+            // `fldSimple` は上で `fields` に足してある。
+            let id = para.fields.len().saturating_sub(1);
             collect_runs(c, para, len, cx);
+            if c.name == "fldSimple" {
+                let mark = field_mark(id, c.attr("instr").unwrap_or_default(), &text_of(c));
+                for r in para.runs.iter_mut().skip(first) {
+                    r.field = mark.clone();
+                }
+            }
         }
     }
+}
+
+/// 画面で計算し直すフィールドだけに印を付ける。
+fn field_mark(id: usize, instr: &str, cached: &str) -> Option<FieldMark> {
+    let name = instr.split_whitespace().next()?.to_ascii_uppercase();
+    matches!(name.as_str(), "PAGE" | "NUMPAGES" | "DATE").then(|| FieldMark {
+        id,
+        instr: instr.trim().into(),
+        cached: cached.into(),
+    })
+}
+
+/// `w:sdt` の中の段落（入れ子の `sdt` も辿る）と、外側の `sdt` の番号。
+pub(super) fn sdt_paragraphs(
+    children: &[Node],
+    part: &str,
+    cx: &mut Collect,
+) -> Vec<(usize, Paragraph)> {
+    fn walk(n: &Node, source: &Source, cx: &mut Collect, out: &mut Vec<(usize, Paragraph)>) {
+        for c in n.child("sdtContent").iter().flat_map(|c| &c.children) {
+            match c.name.as_str() {
+                "p" => out.push((source.index, parse_paragraph(c, source.clone(), cx))),
+                "sdt" => walk(c, source, cx, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = vec![];
+    for (index, n) in children.iter().enumerate().filter(|c| c.1.name == "sdt") {
+        let source = Source {
+            part: part.into(),
+            index,
+        };
+        walk(n, &source, cx, &mut out);
+    }
+    out
 }
 
 fn mark(n: &Node, kind: RevisionKind, start: usize, end: usize, text: String) -> RevisionMark {
@@ -490,6 +544,20 @@ fn mark(n: &Node, kind: RevisionKind, start: usize, end: usize, text: String) ->
         text,
         old_format: None,
         old_style: None,
+    }
+}
+
+/// `w:rFonts` の欧文と和文の指定。テーマの指定は名前より優先し、`+` を付けて持つ。
+pub(super) fn face(f: &Node) -> Face {
+    let pick = |theme: &str, names: &[&str]| {
+        let attr = |a: &str| f.attr(a).filter(|v| !v.is_empty());
+        attr(theme)
+            .map(|t| format!("+{t}"))
+            .or_else(|| names.iter().find_map(|a| attr(a)).map(str::to_string))
+    };
+    Face {
+        latin: pick("asciiTheme", &["ascii", "hAnsi"]),
+        east_asia: pick("eastAsiaTheme", &["eastAsia"]),
     }
 }
 
@@ -512,6 +580,7 @@ fn run_props(rpr: &Node, run: &mut Run) {
             .find_map(|a| f.attr(a).filter(|v| !v.is_empty()))
             .map(str::to_string)
     });
+    run.face = rpr.child("rFonts").map(face).unwrap_or_default();
     run.size = rpr
         .child("sz")
         .and_then(|k| k.attr("val")?.trim().parse().ok());
@@ -617,6 +686,10 @@ fn parse_section(sp: &Node, source: Source) -> Section {
         s.margins = Some(["top", "right", "bottom", "left"].map(|k| num(m, k).unwrap_or(0)));
         s.header_distance = num(m, "header");
         s.footer_distance = num(m, "footer");
+    }
+    if let Some(n) = sp.child("pgNumType") {
+        s.page_start = num(n, "start");
+        s.page_fmt = n.attr("fmt").map(str::to_string);
     }
     if let Some(c) = sp.child("cols") {
         s.columns = num(c, "num").unwrap_or(1).max(1);

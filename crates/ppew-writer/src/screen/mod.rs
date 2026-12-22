@@ -80,7 +80,7 @@ impl WriterApp {
             if self.side.is_some() {
                 room -= ui_layout::RIGHT_W;
             }
-            ui_layout::fit_scale(room, o.view.page_size_px().0, self.columns(), PAGE_GAP)
+            ui_layout::fit_scale(room, o.view.max_width_px(), self.columns(), PAGE_GAP)
         };
         self.relayout = before != (self.page_scale, self.shown_columns);
     }

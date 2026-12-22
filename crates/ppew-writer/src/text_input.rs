@@ -11,6 +11,7 @@ use ppew_wml::cell_edit::{CellAt, cell_range};
 use ppew_wml::clipboard::Clip;
 use ppew_wml::edit::{Edit, EditError, Editor, Pos, RunEffects};
 use ppew_wml::model::{Align, Block, Document, LineRule, ParaProps, Paragraph, Run, VertAlign};
+use ppew_wml::save::SaveCheck;
 
 use crate::run_style_ui::{self, Choice};
 use crate::table_ui::{self, Dir, TableSel};
@@ -108,6 +109,8 @@ pub struct TextInput {
     head: Pos,
     vertical: bool,
     /// 画面に出す一言（縦書きで編集を断ったときなど）。
+    /// 保存できるかを操作の時に調べる（開いた .docx だけ）。
+    pub check: Option<SaveCheck>,
     pub notice: Option<String>,
     /// 変換中の文字（IME）の範囲 `(始め, 終わり)`。同じ段落の中だけ。
     marked: Option<(Pos, Pos)>,
@@ -196,6 +199,7 @@ impl TextInput {
             anchor: p,
             head: p,
             vertical,
+            check: None,
             notice: vertical.then(|| VERTICAL_NOTICE.to_string()),
             marked: None,
             pending: None,
@@ -359,6 +363,12 @@ impl TextInput {
         self.stamp();
         match f(&mut self.editor, self.cell) {
             Ok(()) => {
+                // 保存できない形になる操作は、その場で取り消して理由を出す
+                if let Some(Err(e)) = self.check.as_ref().map(|c| c.check(&self.editor)) {
+                    self.editor.cancel_last();
+                    self.notice = Some(format!("この操作は取り消しました（{e}）"));
+                    return false;
+                }
                 self.rev += 1;
                 true
             }
@@ -911,12 +921,21 @@ impl TextInput {
                 && end(g) == self.head
                 && g.at.elapsed() < TYPING_GAP
         });
+        // 前の1歩を戻して、つないだ文字で入れ直す。
+        let mut prev = None;
         let (start, all, like) = match joined {
-            // 前の1歩を戻して、つないだ文字で入れ直す。
-            Some(g) if self.editor.undo() => (g.start, g.text + &text, g.like),
+            Some(g) if self.editor.undo() => {
+                prev = Some(g.text.clone());
+                (g.start, g.text + &text, g.like)
+            }
             _ => (self.head, text, like),
         };
-        if self.type_at(start, &all, like.as_ref()) {
+        let typed = self.type_at(start, &all, like.as_ref());
+        // 断られたときは、戻した前の文字を入れ直す。
+        if let (false, Some(prev)) = (typed, prev) {
+            self.type_at(start, &prev, like.as_ref());
+        }
+        if typed {
             self.typing = (!composed).then(|| Typing {
                 start,
                 text: all,

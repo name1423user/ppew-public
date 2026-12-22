@@ -127,7 +127,8 @@ impl DocInfo {
 }
 
 impl Open {
-    fn new(save: Autosave, notices: Notices, input: TextInput) -> Self {
+    fn new(save: Autosave, notices: Notices, mut input: TextInput) -> Self {
+        input.check = save.save_check(input.editor());
         let doc = input.editor().document();
         let view = PageView::new(doc, ppew_wml::revisions::RevisionView::AllMarkup);
         Self {
@@ -1347,6 +1348,7 @@ struct OpenQueue {
 // mutants: untested — GPUI のアプリの配線（ウィンドウなしでは試せない）。URL の選別は open_files、控えの片付けは prune_expired でテスト済み
 fn main() {
     ppew_ui::crash::install_panic_hook();
+    ppew_wml::pagination::use_system_fonts();
     let queue = std::rc::Rc::new(std::cell::RefCell::new(OpenQueue::default()));
     let app = gpui_platform::application();
     let q = queue.clone();
