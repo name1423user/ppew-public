@@ -579,6 +579,35 @@ mod tests {
         assert_eq!(p.props.first_line, None);
     }
 
+    /// 中の文字を写す要素（ins・del・fldSimple）の入れ子は8段まで（写しは最大8倍）。
+    #[test]
+    fn copying_wrappers_nest_limit_exact_and_over() {
+        for (tag, t) in [("ins", "t"), ("del", "delText"), ("fldSimple", "t")] {
+            let doc = |n: usize| {
+                format!(
+                    "<w:document xmlns:w=\"w\"><w:body><w:p>{}<w:r><w:{t}>あ</w:{t}></w:r>{}</w:p></w:body></w:document>",
+                    format!("<w:{tag}>").repeat(n),
+                    format!("</w:{tag}>").repeat(n),
+                )
+            };
+            let lim = XmlLimits::default();
+            let d = parse_document_xml(doc(8).as_bytes(), "d", &lim).unwrap();
+            let Block::Paragraph(p) = &d.body[0] else {
+                panic!()
+            };
+            let copies: Vec<&str> = if tag == "fldSimple" {
+                p.fields.iter().map(|f| f.cached.as_str()).collect()
+            } else {
+                p.revisions.iter().map(|r| r.text.as_str()).collect()
+            };
+            assert_eq!(copies, ["あ"; 8], "{tag}");
+            assert!(matches!(
+                parse_document_xml(doc(9).as_bytes(), "d", &lim),
+                Err(LoadError::TooComplex)
+            ));
+        }
+    }
+
     #[test]
     fn runs_and_text() {
         let x = b"<w:document xmlns:w=\"w\"><w:body><w:p><w:pPr><w:pStyle w:val=\"H1\"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>a&amp;b</w:t><w:tab/></w:r></w:p><w:tbl/></w:body></w:document>";
