@@ -262,6 +262,7 @@ fn shape_edit_roundtrip() {
             angle: 5_400_000,
         });
         g.line = Some(ppew_core::model::Line {
+            dash: Default::default(),
             color: Color::rgb(1, 2, 3),
             width: Emu(25_400),
         });
@@ -818,3 +819,6 @@ mod notes;
 
 #[path = "comments.rs"]
 mod comments;
+
+#[path = "slide_size.rs"]
+mod slide_size;

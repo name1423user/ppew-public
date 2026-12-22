@@ -115,7 +115,7 @@ struct State {
 /// `walk` から呼ばれる描き手。
 trait Sink {
     fn fill(&mut self, path: &Path, paint: &Paint, st: &State);
-    fn stroke(&mut self, path: &Path, paint: &Paint, width: f32, st: &State);
+    fn stroke(&mut self, path: &Path, paint: &Paint, width: f32, dash: &[f32], st: &State);
     fn image(&mut self, image: ImageId, origin: Point, size: Size, st: &State);
     /// `item` は必ず `DisplayItem::Glyphs`。
     fn glyphs(&mut self, item: &DisplayItem, st: &State);
@@ -155,7 +155,15 @@ fn walk(list: &DisplayList, base: Affine, clip: Rect, sink: &mut impl Sink) {
             }
             _ if st.clip.is_empty() => {}
             DisplayItem::Fill { path, paint } => sink.fill(path, paint, &st),
-            DisplayItem::Stroke { path, paint, width } => sink.stroke(path, paint, *width, &st),
+            DisplayItem::Stroke { path, paint, width } => {
+                sink.stroke(path, paint, *width, &[], &st)
+            }
+            DisplayItem::DashedStroke {
+                path,
+                paint,
+                width,
+                dash,
+            } => sink.stroke(path, paint, *width, dash, &st),
             DisplayItem::Image {
                 image,
                 origin,
@@ -242,7 +250,7 @@ mod tests {
         fn fill(&mut self, _: &Path, _: &Paint, st: &State) {
             self.0.push(("fill", *st));
         }
-        fn stroke(&mut self, _: &Path, _: &Paint, _: f32, st: &State) {
+        fn stroke(&mut self, _: &Path, _: &Paint, _: f32, _: &[f32], st: &State) {
             self.0.push(("stroke", *st));
         }
         fn image(&mut self, _: ImageId, _: Point, _: Size, st: &State) {

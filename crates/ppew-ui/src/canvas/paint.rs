@@ -318,10 +318,16 @@ impl Sink for GpuiSink<'_> {
     }
 
     // mutants: untested — GPUI の Window／TextSystem が要る（ウィンドウなしでは描けない）。手動確認待ち
-    fn stroke(&mut self, path: &Path, paint: &Paint, width: f32, st: &State) {
+    fn stroke(&mut self, path: &Path, paint: &Paint, width: f32, dash: &[f32], st: &State) {
         // 細い線も消えないよう、画面で最低1ピクセルにする。
         let w = (width * scale_of(&st.transform)).max(1.0);
-        if let Some(p) = build(path, st, PathBuilder::stroke(px(w))) {
+        let mut b = PathBuilder::stroke(px(w));
+        if !dash.is_empty() {
+            let scale = scale_of(&st.transform);
+            let dash: Vec<Pixels> = dash.iter().map(|d| px(d * scale)).collect();
+            b = b.dash_array(&dash);
+        }
+        if let Some(p) = build(path, st, b) {
             let bg = background(paint, st);
             self.masked(st, |win, _| win.paint_path(p, bg));
         }

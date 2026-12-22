@@ -111,6 +111,8 @@ fn slide() -> Slide {
             shape(
                 tf(500.0, 300.0, 300.0, 120.0),
                 ShapeKind::Table(Table {
+                    band_row: false,
+                    first_row: false,
                     column_widths: vec![pt(300.0)],
                     column_sources: vec![],
                     rows: vec![

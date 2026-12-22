@@ -67,6 +67,9 @@ pub struct SourceRef {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Presentation {
     pub slide_size: (Emu, Emu),
+    /// 開いてから変える前のスライドの大きさ（変えた順。読み込んだ直後は空）。保存で同じ縮尺を
+    /// 元の XML に掛けるのに使う（D-164）。
+    pub prev_sizes: Vec<(Emu, Emu)>,
     pub slides: Vec<Slide>,
     /// 資料が使っているフォント名（無いフォントの通知に使う。AC-019）。
     pub fonts_used: Vec<String>,
@@ -84,6 +87,7 @@ impl Default for Presentation {
     fn default() -> Self {
         Self {
             slide_size: (Emu::default(), Emu::default()),
+            prev_sizes: Vec::new(),
             slides: Vec::new(),
             fonts_used: Vec::new(),
             layouts: Vec::new(),
@@ -502,6 +506,18 @@ pub enum Fill {
 pub struct Line {
     pub color: Color,
     pub width: Emu,
+    pub dash: Dash,
+}
+
+/// 線種（`a:prstDash`）。`sys*` などは近いものに読み、線種を変えない限り元の値を保存する。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dash {
+    #[default]
+    Solid,
+    Dot,
+    Dash,
+    DashDot,
+    LongDash,
 }
 
 /// 画像のデータ。同じ部品は `Arc` で共有する。
@@ -520,6 +536,8 @@ pub struct Picture {
     pub shadow: Option<Shadow>,
     /// 動画・音声の印（`a:videoFile`・`a:audioFile`・`p14:media`）。画像は動画のポスター。
     pub media: Option<Media>,
+    /// 代わりの文（`p:cNvPr/@descr`）。
+    pub descr: String,
 }
 
 /// 動画・音声の種類。
@@ -546,6 +564,10 @@ pub struct Table {
     /// 各列の元の `a:gridCol` の番号。足した列は `None`。
     pub column_sources: Vec<Option<u32>>,
     pub rows: Vec<TableRow>,
+    /// `a:tblPr/@firstRow`（1行目を見出しにする）。
+    pub first_row: bool,
+    /// `a:tblPr/@bandRow`（1行おきに塗る）。
+    pub band_row: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -587,6 +609,8 @@ pub struct Chart {
     pub categories: Vec<String>,
     pub series: Vec<ChartSeries>,
     pub show_legend: bool,
+    /// 値の軸の目盛線（`c:majorGridlines`）が無い。`false`（既定）は線を引く。
+    pub hide_gridlines: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

@@ -720,6 +720,7 @@ impl Viewer {
                 Effect::Insert(i) | Effect::Dirty(i) | Effect::Notes(i) => Some(i),
                 Effect::Move(_, b) => Some(b),
                 Effect::Remove(i) => Some(slide_ops::after_delete(i, doc.slides.len())),
+                Effect::All => None,
             };
         }
         let count = doc.slides.len();

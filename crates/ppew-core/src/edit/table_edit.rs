@@ -113,6 +113,8 @@ struct Grid {
     row_src: Vec<Option<u32>>,
     cells: Vec<Vec<TableCell>>,
     blocks: Vec<Block>,
+    first_row: bool,
+    band_row: bool,
 }
 
 impl Grid {
@@ -128,6 +130,8 @@ impl Grid {
             row_src: t.rows.iter().map(|r| r.source).collect(),
             cells: t.rows.iter().map(|r| r.cells.clone()).collect(),
             blocks,
+            first_row: t.first_row,
+            band_row: t.band_row,
         })
     }
 
@@ -145,6 +149,8 @@ impl Grid {
             }
         }
         Table {
+            first_row: self.first_row,
+            band_row: self.band_row,
             column_widths: self.widths,
             column_sources: self.col_src,
             rows: self
@@ -173,6 +179,8 @@ impl Grid {
             heights: self.widths,
             col_src: self.row_src,
             row_src: self.col_src,
+            first_row: self.first_row,
+            band_row: self.band_row,
             cells: cols,
             blocks: self
                 .blocks
@@ -300,6 +308,8 @@ impl Grid {
                 row_src: Vec::new(),
                 cells: Vec::new(),
                 blocks: Vec::new(),
+                first_row: false,
+                band_row: false,
             },
         );
         let mut t = taken.transpose();
@@ -598,6 +608,8 @@ mod tests {
         a.grid_span = 2;
         a.row_span = 2;
         Table {
+            band_row: false,
+            first_row: false,
             column_widths: vec![Emu(100), Emu(200), Emu(300)],
             column_sources: vec![Some(0), Some(1), Some(2)],
             rows: vec![
@@ -958,6 +970,8 @@ mod tests {
     /// 幅 100・高さ 10 の格子。
     fn grid(rows: Vec<Vec<TableCell>>) -> Table {
         Table {
+            band_row: false,
+            first_row: false,
             column_widths: vec![Emu(100); rows.first().map_or(0, Vec::len)],
             column_sources: vec![],
             rows: rows

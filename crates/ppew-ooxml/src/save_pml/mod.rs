@@ -21,6 +21,7 @@ mod new;
 mod new_chart;
 mod notes;
 pub(crate) use notes::minimal_notes_master;
+mod resize;
 mod shape;
 mod transition;
 
@@ -30,6 +31,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use ppew_core::edit::{SlideFit, slide_fits};
 use ppew_core::model::{Chart, Image, Presentation, Shape, ShapeKind, Slide, SourceRef};
 use ppew_core::package::{Package, normalize_part_name, part_key, resolve_target};
 
@@ -100,7 +102,8 @@ pub fn save_presentation_with(
     path: impl AsRef<Path>,
     before_replace: impl FnOnce(&Path) -> Result<(), SaveError>,
 ) -> Result<(), SaveError> {
-    let mut w = Writer::new(pkg, base)?;
+    let base = resize::resized_base(base, pres);
+    let mut w = Writer::new(pkg, &base)?;
     w.run(pres)?;
     write_atomically(path.as_ref(), |f| w.finish(f).map(drop), before_replace)
 }
@@ -111,7 +114,8 @@ pub fn save_presentation_to_vec(
     base: &Presentation,
     pres: &Presentation,
 ) -> Result<Vec<u8>, SaveError> {
-    let mut w = Writer::new(pkg, base)?;
+    let base = resize::resized_base(base, pres);
+    let mut w = Writer::new(pkg, &base)?;
     w.run(pres)?;
     Ok(w.finish(Cursor::new(Vec::new()))?.into_inner())
 }
@@ -180,12 +184,17 @@ impl RelsDoc {
 
     /// 内部の関係先（解決した部品名）。パッケージの外を指すものは除く（AC-025）。
     fn internal_targets(&self) -> Vec<(String, String)> {
+        self.internal_by("Id")
+    }
+
+    /// 内部の関係の（属性 `key` の値, 関係先）。
+    fn internal_by(&self, key: &str) -> Vec<(String, String)> {
         self.rels()
             .filter(|e| e.attr("TargetMode") != Some("External"))
             .filter_map(|e| {
-                let id = e.attr("Id")?.to_owned();
+                let k = e.attr(key)?.to_owned();
                 let t = resolve_target(&self.part, &unescape(e.attr("Target")?)).ok()?;
-                Some((id, t))
+                Some((k, t))
             })
             .collect()
     }
@@ -332,6 +341,8 @@ pub(crate) struct Ctx {
 pub(crate) struct Writer<'a> {
     pkg: &'a Package,
     base: &'a Presentation,
+    /// 開いてからのスライドの大きさの変更。`base` には掛け済みで、元の木には [`Writer::doc`] が掛ける。
+    fits: Vec<SlideFit>,
     base_shapes: HashMap<&'a SourceRef, &'a Shape>,
     base_slides: HashMap<String, &'a Slide>,
     base_charts: HashMap<String, &'a Chart>,
@@ -389,6 +400,7 @@ impl<'a> Writer<'a> {
         let mut w = Writer {
             pkg,
             base,
+            fits: slide_fits(base),
             base_shapes,
             base_slides: base
                 .slides
@@ -416,7 +428,7 @@ impl<'a> Writer<'a> {
 
     // ===== 部品・関係・内容の種類 =====
 
-    /// 元のパッケージの部品の木（読み取り用、使い回す）。
+    /// 元のパッケージの部品の木（読み取り用、使い回す）。スライドの大きさを変えていれば、中身を合わせた後の木。
     pub(crate) fn doc(&mut self, part: &str) -> Result<Rc<Doc>, SaveError> {
         let key = part_key(part);
         if let Some(d) = self.docs.get(&key) {
@@ -426,7 +438,17 @@ impl<'a> Writer<'a> {
             .pkg
             .read_xml_part(part)
             .map_err(|_| SaveError::Broken)?;
-        let d = Rc::new(Doc::parse_in(&bytes, &self.budget)?);
+        let mut d = Doc::parse_in(&bytes, &self.budget)?;
+        if !self.fits.is_empty() {
+            let before = d.cost();
+            resize::resize_part(&mut d.root, &self.fits)?;
+            // `release` は今の額を戻すので、属性の長さの差を合わせておく
+            self.budget.give(before);
+            self.budget
+                .take(d.cost())
+                .map_err(|_| SaveError::Unsupported(crate::raw::TOO_LARGE))?;
+        }
+        let d = Rc::new(d);
         self.docs.insert(key, d.clone());
         Ok(d)
     }
@@ -797,6 +819,8 @@ impl<'a> Writer<'a> {
                     if slide != b {
                         let part = slide.source.part.clone();
                         self.write_slide(slide, &part, Some(b))?;
+                    } else if !self.fits.is_empty() {
+                        self.write_resized(&slide.source.part)?;
                     }
                     order.push(slide.source.part.clone());
                 }
@@ -815,6 +839,9 @@ impl<'a> Writer<'a> {
             .collect();
         if order.iter().map(String::as_str).ne(base_order) {
             self.write_slide_list(&order)?;
+        }
+        if !self.fits.is_empty() {
+            self.write_resized_shared(&order)?;
         }
         // コメントは並びの後（部品名と付け先に、並びで決まる `p:sldId` を使う）
         for ((slide, part), base) in pres.slides.iter().zip(&order).zip(comment_base) {
@@ -851,12 +878,12 @@ impl<'a> Writer<'a> {
             .ok_or(SaveError::Broken)
     }
 
-    /// 部品 `part` の関係の内部の関係先。キャッシュに無い関係は読んで関係先だけ取り出し、木はすぐ捨てる
+    /// 部品 `part` の関係の内部の（種類, 関係先）。キャッシュに無い関係は読んで関係先だけ取り出し、木はすぐ捨てる
     /// （全部の `.rels` を保存の終わりまで持たない）。読めない関係は辿らない（その先の部品はそのまま残る）。
     /// 木が大きすぎるときは `Err`（届く部品を決められないまま消さないため）。
-    fn rel_targets(&mut self, part: &str) -> Result<Vec<String>, SaveError> {
+    fn rel_targets(&mut self, part: &str) -> Result<Vec<(String, String)>, SaveError> {
         if let Some(r) = self.rels.get(&part_key(part)) {
-            return Ok(r.internal_targets().into_iter().map(|(_, t)| t).collect());
+            return Ok(r.internal_by("Type"));
         }
         let name = rels_name(part);
         if !self.pkg.contains(&name) {
@@ -869,7 +896,7 @@ impl<'a> Writer<'a> {
         match Doc::parse_in(&bytes, &Budget::new(self.budget.left())) {
             Ok(doc) => {
                 let r = RelsDoc::new(part.to_owned(), doc, false);
-                Ok(r.internal_targets().into_iter().map(|(_, t)| t).collect())
+                Ok(r.internal_by("Type"))
             }
             Err(e @ SaveError::Unsupported(_)) => Err(e),
             Err(_) => Ok(Vec::new()),
@@ -887,7 +914,7 @@ impl<'a> Writer<'a> {
             if !exists || self.removed.contains(&part_key(&part)) {
                 continue;
             }
-            for t in self.rel_targets(&part)? {
+            for (_, t) in self.rel_targets(&part)? {
                 if seen.insert(part_key(&t)) {
                     queue.push_back(t);
                 }
@@ -1089,6 +1116,7 @@ impl<'a> Writer<'a> {
         self.write_notes(part, slide.notes.as_ref(), base, tpl)?;
         // 元と同じ木なら書き直さない（部品のバイト列を保つ）
         if let (Some(d), false) = (&orig_doc, cross)
+            && self.fits.is_empty()
             && same_els(&d.root, &root)
         {
             return Ok(());

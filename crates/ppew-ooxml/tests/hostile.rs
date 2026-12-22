@@ -72,6 +72,7 @@ fn table_cell_props_are_read() {
     assert_eq!(
         cell.borders[0],
         Some(Line {
+            dash: Default::default(),
             color: Color::rgb(255, 0, 0),
             width: Emu(25_400)
         })
