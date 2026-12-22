@@ -474,6 +474,25 @@ mod parts {
         );
     }
 
+    /// 最初の段落の末尾に脚注 `id` の参照を足す。
+    fn refer(ed: &mut Editor, id: i32) {
+        let is_para = |b: &Block| matches!(b, Block::Paragraph(_));
+        let block = ed.document().body.iter().position(is_para).unwrap();
+        let Block::Paragraph(mut p) = ed.document().body[block].clone() else {
+            panic!()
+        };
+        p.runs.push(Run {
+            note_ref: Some(NoteRef { id, endnote: false }),
+            ..Default::default()
+        });
+        ed.apply(Edit::Replace {
+            at: block,
+            remove: 1,
+            with: vec![Block::Paragraph(p)],
+        })
+        .unwrap();
+    }
+
     #[test]
     fn footnotes_edited_and_added_without_part() {
         let pkg = open("writer_poc.docx");
@@ -492,6 +511,7 @@ mod parts {
             source: Source::default(),
         });
         ed.set_footnotes(notes);
+        refer(&mut ed, 9);
         let (_, back) = reopen(save_edited(&pkg, &ed).unwrap());
         let texts: Vec<_> = back
             .footnotes
@@ -515,6 +535,7 @@ mod parts {
             blocks: vec![para("脚注")],
             source: Source::default(),
         }]);
+        refer(&mut ed, 1);
         let (b, back) = reopen(save_edited(&pkg, &ed).unwrap());
         assert_eq!(back.footnotes.len(), 1);
         assert!(b.contains("/word/footnotes.xml"));

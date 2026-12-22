@@ -8,6 +8,7 @@ mod parts;
 mod raw;
 
 pub use new::save_new;
+pub(crate) use parts::NOTE_WITHOUT_REF;
 use ppew_ooxml::{
     PartChanges, SaveError, save_unchanged_to_vec, save_with_changes_to_vec, save_with_parts_to_vec,
 };
@@ -60,11 +61,11 @@ pub fn save_edited(pkg: &Package, ed: &crate::edit::Editor) -> Result<Vec<u8>, S
         )?);
     }
     comments::save_comments(&mut cx, ed, pkg, &mut main_xml)?;
+    parts::headers_footers(&mut cx, ed, pkg)?;
+    parts::footnotes(&mut cx, ed, pkg, main_xml.as_deref())?;
     if let Some(x) = main_xml {
         changes.insert(main.clone(), x);
     }
-    parts::headers_footers(&mut cx, ed, pkg)?;
-    parts::footnotes(&mut cx, ed, pkg)?;
     if doc.styles != ed.original_styles() {
         let part = ed
             .original_styles()

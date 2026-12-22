@@ -70,8 +70,7 @@ impl Editor {
         Ok(id)
     }
 
-    /// 参照と本文を消す。
-    /// shortcut: 開いた時からある脚注を消す保存は未対応（保存で断る）。
+    /// 参照と本文を消す。保存では、参照の無くなった注を部品からも消す。
     pub fn remove_note(&mut self, id: i32, endnote: bool) -> Result<(), EditError> {
         let hit = |r: &Run| r.note_ref == Some(NoteRef { id, endnote });
         let b = self

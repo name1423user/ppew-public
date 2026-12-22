@@ -247,7 +247,10 @@ impl Cx {
                         id,
                         endnote: matches!(e, Element::Endnote(_)),
                         blocks,
-                        source: Source::default(),
+                        source: Source {
+                            index: crate::save::NOTE_WITHOUT_REF,
+                            ..Default::default()
+                        },
                     });
                 }
                 // 画像・区切り線・段区切り・図形は読まない

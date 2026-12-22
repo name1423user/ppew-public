@@ -472,6 +472,26 @@ fn notes_are_added_to_their_own_parts() {
     assert_eq!(part_text(&out, "word/footnotes.xml"), "");
 }
 
+/// 先頭の段落に脚注 1 の参照を足す（参照の無い新しい注は保存しない）。
+fn refer(e: &mut Editor) {
+    let Block::Paragraph(mut p) = e.document().body[0].clone() else {
+        panic!()
+    };
+    p.runs.push(Run {
+        note_ref: Some(NoteRef {
+            id: 1,
+            endnote: false,
+        }),
+        ..Default::default()
+    });
+    e.apply(Edit::Replace {
+        at: 0,
+        remove: 1,
+        with: vec![Block::Paragraph(p)],
+    })
+    .unwrap();
+}
+
 #[test]
 fn new_images_in_header_or_note_are_refused() {
     let body = format!("<w:p>{}</w:p>", run_xml("a"));
@@ -508,7 +528,9 @@ fn new_images_in_header_or_note_are_refused() {
         blocks,
         source: Source::default(),
     }];
-    refused(&pkg, &Editor::new(d), "脚注の新しい画像");
+    let mut e = Editor::new(d);
+    refer(&mut e);
+    refused(&pkg, &e, "脚注の新しい画像");
 }
 
 // ---- 画像 ----
@@ -592,6 +614,7 @@ fn new_note_mark_follows_paragraph_properties() {
         blocks: vec![para(Some(Align::Center)), para(Some(Align::Center))],
         source: Source::default(),
     }]);
+    refer(&mut e);
     let x = part_text(&save(&pkg, &e), "word/footnotes.xml");
     assert!(x.contains("</w:pPr><w:r><w:rPr><w:vertAlign"), "{x}");
     assert_eq!(x.matches("<w:footnoteRef/>").count(), 1);
