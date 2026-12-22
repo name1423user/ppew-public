@@ -522,6 +522,21 @@ pub fn chart_value_op(
     }))
 }
 
+/// グラフの凡例・目盛線を切り替える操作（グラフが読めないときは `None`）。
+pub fn chart_options_op(
+    pres: &Presentation,
+    addr: &ShapeAddr,
+    legend: bool,
+    gridlines: bool,
+) -> Option<Op> {
+    let c = chart_of(pres, addr).ok()?;
+    ((c.show_legend, !c.hide_gridlines) != (legend, gridlines)).then(|| Op::SetChartOptions {
+        shape: addr.clone(),
+        show_legend: legend,
+        hide_gridlines: !gridlines,
+    })
+}
+
 /// スライドの背景を単色 `c`（`None` は背景なし）にする操作。今と同じなら `None`。
 pub fn background_op(pres: &Presentation, slide: usize, c: Option<Color>) -> Option<Op> {
     let fill = c.map(Fill::Solid);

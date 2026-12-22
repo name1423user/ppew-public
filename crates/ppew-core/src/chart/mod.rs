@@ -176,7 +176,9 @@ fn category_chart(
     for k in 0..=ticks {
         let v = amin + k as f64 * step;
         let p = val_pos(v);
-        line(b, at(0.0, p), at(cat_len, p), GRID);
+        if !chart.hide_gridlines {
+            line(b, at(0.0, p), at(cat_len, p), GRID);
+        }
         let s = fmt_tick(v, step);
         let r = if horizontal {
             let tw = val_len / ticks.max(1) as f32;
@@ -334,7 +336,9 @@ fn scatter(b: &mut Builder, fonts: &mut FontSystem, chart: &Chart, w: f32, top: 
     for k in 0..=yt {
         let v = ya + k as f64 * ys;
         let p = py(v);
-        line(b, Point { x: x0, y: p }, Point { x: x1, y: p }, GRID);
+        if !chart.hide_gridlines {
+            line(b, Point { x: x0, y: p }, Point { x: x1, y: p }, GRID);
+        }
         let r = (PAD, p - label_h / 2.0, side_w - 4.0, label_h);
         label(b, fonts, &fmt_tick(v, ys), r, Align::Right, LABEL_PT);
     }

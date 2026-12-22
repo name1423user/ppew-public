@@ -370,6 +370,7 @@ fn new_charts() -> Vec<Shape> {
         series("費用 & 税", &[Some(2.4), None, Some(1.8), Some(-2.8)], None),
     ];
     let chart = |kind: ChartKind, title: Option<&str>, series: Vec<ChartSeries>, legend| Chart {
+        hide_gridlines: false,
         categories: match kind {
             ChartKind::Scatter => Vec::new(),
             _ => cats.clone(),

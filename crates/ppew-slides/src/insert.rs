@@ -141,6 +141,7 @@ pub fn sample_chart(preset: ChartPreset) -> Chart {
         categories,
         series,
         show_legend: true,
+        hide_gridlines: false,
     }
 }
 

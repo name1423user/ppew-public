@@ -587,6 +587,8 @@ pub struct Chart {
     pub categories: Vec<String>,
     pub series: Vec<ChartSeries>,
     pub show_legend: bool,
+    /// 値の軸の目盛線（`c:majorGridlines`）が無い。`false`（既定）は線を引く。
+    pub hide_gridlines: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

@@ -609,3 +609,53 @@ fn start_screen_shows_why_a_new_file_could_not_be_made() {
     win.settle();
     assert!(win.shown("notice-close"));
 }
+
+fn chart_flags(path: &Path) -> (bool, bool) {
+    let pres = load(path);
+    let chart = pres.slides[0]
+        .shapes
+        .iter()
+        .find_map(|s| match &s.kind {
+            ShapeKind::Chart(c) => c.chart.as_ref(),
+            _ => None,
+        })
+        .unwrap();
+    (chart.show_legend, !chart.hide_gridlines)
+}
+
+/// 凡例・目盛線の切り替え: 新しいグラフも、開き直した元からあるグラフも保存に残り、元に戻せる。
+#[test]
+fn chart_legend_and_gridlines_toggle_and_survive_reopening() {
+    let mut app = App::new("chart-options");
+    app.press("tb-insert");
+    app.press("in-chart-0");
+    app.keys("secondary-s");
+    assert_eq!(chart_flags(&app.path), (true, true));
+    let path = app.path.clone();
+    drop(app);
+    let mut win = window(Some(path.clone()));
+    win.update(|_, w, _| w.refresh());
+    let mut app = App { win, path };
+    let index = app.shapes() - 1;
+    app.update(|v, _, cx| {
+        v.set_chart_options(index, false, false, cx);
+    });
+    app.keys("secondary-s");
+    assert_eq!(chart_flags(&app.path), (false, false));
+    app.keys("secondary-z");
+    app.keys("secondary-s");
+    assert_eq!(chart_flags(&app.path), (true, true));
+    // 右パネルのボタンから。
+    app.update(|v, _, cx| v.show_tab(ppew_slides::ui::layout::SideTab::Format, cx));
+    app.update(|v, _, cx| match &mut v.phase {
+        Phase::Ready(d) => {
+            d.selection.shapes = vec![index];
+            cx.notify();
+        }
+        _ => panic!("資料が開いていない"),
+    });
+    app.press("chart-legend-0");
+    app.press("chart-grid-lines-0");
+    app.keys("secondary-s");
+    assert_eq!(chart_flags(&app.path), (false, false));
+}

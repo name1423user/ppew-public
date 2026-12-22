@@ -137,6 +137,12 @@ pub enum Op {
         index: usize,
         value: Option<f64>,
     },
+    /// グラフの凡例の有無と目盛線の有無（逆操作は元の2つ）。
+    SetChartOptions {
+        shape: ShapeAddr,
+        show_legend: bool,
+        hide_gridlines: bool,
+    },
     /// 散布図の x の値を1つ変える（M3-T07）。保存は `SetChartValue` と同じく部品の比べ直しで書き換える。
     SetChartXValue {
         shape: ShapeAddr,
@@ -395,6 +401,26 @@ pub fn apply(pres: &mut Presentation, op: Op, changes: &mut Vec<Change>) -> Resu
                 shape,
                 new: Box::new(old),
             })
+        }
+        Op::SetChartOptions {
+            shape,
+            show_legend,
+            hide_gridlines,
+        } => {
+            let (_, s) = shape_mut(pres, &shape)?;
+            let ShapeKind::Chart(c) = &mut s.kind else {
+                return Err(EditError::WrongTarget);
+            };
+            let chart = c.chart.as_mut().ok_or(EditError::WrongTarget)?;
+            let inverse = Op::SetChartOptions {
+                shape,
+                show_legend: std::mem::replace(&mut chart.show_legend, show_legend),
+                hide_gridlines: std::mem::replace(&mut chart.hide_gridlines, hide_gridlines),
+            };
+            changes.push(Change::Chart {
+                part: c.part.clone(),
+            });
+            Ok(inverse)
         }
         Op::SetChartValue {
             shape,

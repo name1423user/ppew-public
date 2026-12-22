@@ -66,6 +66,7 @@ fn glyphs(list: &DisplayList) -> usize {
 
 fn sample(kind: ChartKind, legend: bool) -> Chart {
     Chart {
+        hide_gridlines: false,
         kind,
         title: Some("売上".into()),
         categories: vec!["A".into(), "B".into(), "C".into()],

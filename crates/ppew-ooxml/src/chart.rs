@@ -149,8 +149,25 @@ fn read_chart_part_in(
         categories,
         series,
         show_legend: chart.child("c:legend").is_some(),
+        hide_gridlines: !has_gridlines(plot),
     };
     Ok((chart, refs, kinds))
+}
+
+/// 目盛線を持つか。値の軸（散布図は縦の `axPos` の最後の `valAx`＝y の軸。openpyxl は両軸とも `l` と書く。
+/// 無ければ最初の `valAx`）を見る。
+/// 値の軸の無いグラフ（円）は `true`（描く線が無いので、切り替えの対象にしない）。
+fn has_gridlines(plot: &Element) -> bool {
+    let upright = |a: &&Element| {
+        let pos = a.child("c:axPos").and_then(|p| p.attr("val"));
+        matches!(pos, Some("l" | "r"))
+    };
+    let scatter = plot.child("c:scatterChart").is_some();
+    plot.children_named("c:valAx")
+        .filter(|a| scatter && upright(a))
+        .last()
+        .or_else(|| plot.child("c:valAx"))
+        .is_none_or(|a| a.child("c:majorGridlines").is_some())
 }
 
 fn series_refs(ser: &Element) -> SeriesRefs {
@@ -406,7 +423,153 @@ pub(crate) fn chart_diff(
         }
     }
     // グラフ1つ分をまとめて書く（中の Excel を値ごとに写して開き直さない。L-4）
-    set_values(pkg, out, part, &edits)
+    set_values(pkg, out, part, &edits)?;
+    let legend = (orig.show_legend != now.show_legend).then_some(now.show_legend);
+    let grid = (orig.hide_gridlines != now.hide_gridlines).then_some(!now.hide_gridlines);
+    if legend.is_some() || grid.is_some() {
+        let xml = set_options(&current(pkg, out, part)?, legend, grid)?;
+        out.insert(part.to_owned(), xml);
+    }
+    Ok(())
+}
+
+/// 凡例（`c:chart/c:legend`）と値の軸の目盛線（`c:majorGridlines`）を足す・外す。`None` は触らない。
+/// ほかの要素のバイト列は変えない。
+fn set_options(
+    bytes: &[u8],
+    legend: Option<bool>,
+    grid: Option<bool>,
+) -> Result<Vec<u8>, ChartEditError> {
+    xml_guard(bytes)?;
+    #[derive(Default)]
+    struct Axis {
+        upright: bool,
+        pos_end: Option<usize>,
+        grid: Option<Range<usize>>,
+    }
+    let mut reader = NsReader::from_reader(bytes);
+    let mut stack: Vec<(Vec<u8>, usize)> = Vec::new();
+    let mut legend_at: Option<Range<usize>> = None;
+    let mut plot: Option<(usize, String)> = None;
+    let mut axes: Vec<Axis> = Vec::new();
+    let mut scatter = false;
+    loop {
+        let start = reader.buffer_position() as usize;
+        let (ns, ev) = reader
+            .read_resolved_event()
+            .map_err(|_| ChartEditError::Xml)?;
+        let chart_ns = matches!(ns, ResolveResult::Bound(n) if n.0 == NS_C || n.0 == NS_C_STRICT);
+        let end = reader.buffer_position() as usize;
+        let (e, empty) = match ev {
+            Event::Start(e) => (e, false),
+            Event::Empty(e) => (e, true),
+            Event::End(_) => {
+                let Some((name, from)) = stack.pop() else {
+                    return Err(ChartEditError::Xml);
+                };
+                close(
+                    &name,
+                    from..end,
+                    &stack,
+                    &mut legend_at,
+                    &mut plot,
+                    &mut axes,
+                );
+                continue;
+            }
+            Event::Eof => break,
+            _ => continue,
+        };
+        let name = if chart_ns {
+            e.local_name().as_ref().to_vec()
+        } else {
+            Vec::new()
+        };
+        match name.as_slice() {
+            b"scatterChart" => scatter = true,
+            b"valAx" => axes.push(Axis::default()),
+            b"axPos" if stack.last().is_some_and(|(n, _)| n == b"valAx") => {
+                if let Some(a) = axes.last_mut() {
+                    a.upright = matches!(attr(&e, b"val").as_deref(), Some("l" | "r"));
+                }
+            }
+            b"plotArea" => {
+                let q = String::from_utf8_lossy(e.name().as_ref()).into_owned();
+                let prefix = q.strip_suffix("plotArea").unwrap_or_default().to_owned();
+                plot = Some((0, prefix));
+            }
+            _ => {}
+        }
+        if empty {
+            close(
+                &name,
+                start..end,
+                &stack,
+                &mut legend_at,
+                &mut plot,
+                &mut axes,
+            );
+        } else {
+            stack.push((name, start));
+        }
+    }
+    fn close(
+        name: &[u8],
+        at: Range<usize>,
+        parents: &[(Vec<u8>, usize)],
+        legend: &mut Option<Range<usize>>,
+        plot: &mut Option<(usize, String)>,
+        axes: &mut [Axis],
+    ) {
+        let parent = parents.last().map(|(n, _)| n.as_slice());
+        match (name, parent) {
+            (b"legend", Some(b"chart")) => *legend = Some(at),
+            (b"plotArea", Some(b"chart")) => {
+                if let Some(p) = plot {
+                    p.0 = at.end;
+                }
+            }
+            (b"axPos", Some(b"valAx")) => {
+                if let Some(a) = axes.last_mut() {
+                    a.pos_end = Some(at.end);
+                }
+            }
+            (b"majorGridlines", Some(b"valAx")) => {
+                if let Some(a) = axes.last_mut() {
+                    a.grid = Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    let (plot_end, p) = plot.filter(|p| p.0 > 0).ok_or(ChartEditError::Xml)?;
+    let mut splices: Vec<(Range<usize>, String)> = Vec::new();
+    match (legend, legend_at) {
+        (Some(false), Some(at)) => splices.push((at, String::new())),
+        (Some(true), None) => splices.push((
+            plot_end..plot_end,
+            format!("<{p}legend><{p}legendPos val=\"r\"/><{p}overlay val=\"0\"/></{p}legend>"),
+        )),
+        _ => {}
+    }
+    let axis = axes.iter().rposition(|a| scatter && a.upright).unwrap_or(0);
+    if let (Some(on), Some(a)) = (grid, axes.get(axis)) {
+        match (on, a.grid.clone(), a.pos_end) {
+            (false, Some(at), _) => splices.push((at, String::new())),
+            (true, None, Some(pos)) => {
+                splices.push((pos..pos, format!("<{p}majorGridlines/>")));
+            }
+            (true, None, None) => return Err(ChartEditError::Xml),
+            _ => {}
+        }
+    }
+    // 後ろから差し替えると、前の位置がずれない
+    splices.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+    let mut out = bytes.to_vec();
+    for (at, with) in splices {
+        out = splice(&out, at, &with);
+    }
+    Ok(out)
 }
 
 fn find_model_chart<'a>(pres: &'a Presentation, part: &str) -> Option<&'a Chart> {
@@ -910,6 +1073,27 @@ mod tests {
     use ppew_core::package::open_package_bytes;
 
     #[test]
+    fn chart_options_splice_only_legend_and_gridlines() {
+        let src = format!(
+            r#"<c:chartSpace xmlns:c="{}"><c:chart><c:plotArea><c:barChart/><c:catAx><c:axPos val="b"/></c:catAx><c:valAx><c:axPos val="l"/><c:majorGridlines/><c:numFmt/></c:valAx></c:plotArea><c:legend><c:legendPos val="b"/></c:legend><c:plotVisOnly val="1"/></c:chart></c:chartSpace>"#,
+            std::str::from_utf8(NS_C).unwrap()
+        );
+        let off = set_options(src.as_bytes(), Some(false), Some(false)).unwrap();
+        let off = String::from_utf8(off).unwrap();
+        let want = src
+            .replace("<c:majorGridlines/>", "")
+            .replace(r#"<c:legend><c:legendPos val="b"/></c:legend>"#, "");
+        assert_eq!(off, want);
+        let on = set_options(off.as_bytes(), Some(true), Some(true)).unwrap();
+        let on = String::from_utf8(on).unwrap();
+        let want = src.replace(
+            r#"<c:legendPos val="b"/></c:legend>"#,
+            r#"<c:legendPos val="r"/><c:overlay val="0"/></c:legend>"#,
+        );
+        assert_eq!(on, want);
+    }
+
+    #[test]
     fn cell_reference() {
         let c = |f, p| cell_for_point(f, p).ok();
         assert_eq!(
@@ -943,6 +1127,7 @@ mod tests {
             color: None,
         };
         let c = Chart {
+            hide_gridlines: false,
             kind: ChartKind::Bar,
             title: Some("Title".into()),
             categories: vec!["a".into(), "bc".into(), "def".into()],

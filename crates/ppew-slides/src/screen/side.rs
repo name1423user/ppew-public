@@ -3,7 +3,7 @@
 
 use gpui::{ClickEvent, Context, div, prelude::*, px};
 use ppew_core::edit::ShapeAddr;
-use ppew_core::model::{Color, Fill, TransitionKind};
+use ppew_core::model::{ChartKind, Color, Fill, TransitionKind};
 use ppew_slides::animation_panel as ap;
 use ppew_slides::inspector::{
     self as ins, COLORS, Field, PanelKind, TransitionChoice, chart_grid, chart_of,
@@ -231,7 +231,24 @@ impl Viewer {
             }
             table = table.child(line);
         }
+        let (legend, grid_on) = (chart.show_legend, !chart.hide_gridlines);
+        let mut options = side::pick().child(
+            side::pick_item(("chart-legend", 0usize), "凡例を出す", legend, APP).on_click(
+                cx.listener(move |v, _, _, cx| v.set_chart_options(index, !legend, grid_on, cx)),
+            ),
+        );
+        // 円グラフには軸が無い
+        if chart.kind != ChartKind::Pie {
+            options = options.child(
+                side::pick_item(("chart-grid-lines", 0usize), "目盛りの線", grid_on, APP).on_click(
+                    cx.listener(move |v, _, _, cx| {
+                        v.set_chart_options(index, legend, !grid_on, cx)
+                    }),
+                ),
+            );
+        }
         section
+            .child(div().flex().child(options))
             .child(note("値を押して打ち、Enter で反映します"))
             .child(div().id("chart-grid").overflow_x_scroll().child(table))
     }

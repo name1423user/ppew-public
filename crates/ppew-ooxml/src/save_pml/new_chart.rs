@@ -166,13 +166,19 @@ fn series_xml(chart: &Chart, i: usize, s: &ChartSeries) -> String {
     x + "</c:ser>"
 }
 
-fn axes(kind: &ChartKind) -> String {
+fn axes(kind: &ChartKind, grid: bool) -> String {
     let ax = |name: &str, id: u32, cross: u32, pos: &str, extra: &str| {
         format!(
             "<c:{name}><c:axId val=\"{id}\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling>\
-<c:delete val=\"0\"/><c:axPos val=\"{pos}\"/><c:numFmt formatCode=\"General\" sourceLinked=\"1\"/>\
+<c:delete val=\"0\"/><c:axPos val=\"{pos}\"/>{}<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/>\
 <c:majorTickMark val=\"out\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"nextTo\"/>\
-<c:crossAx val=\"{cross}\"/><c:crosses val=\"autoZero\"/>{extra}</c:{name}>"
+<c:crossAx val=\"{cross}\"/><c:crosses val=\"autoZero\"/>{extra}</c:{name}>",
+            // 値の軸（2本目）だけに目盛線を引く
+            if grid && id == AX2 {
+                "<c:majorGridlines/>"
+            } else {
+                ""
+            }
         )
     };
     let cat_extra = "<c:auto val=\"1\"/><c:lblAlgn val=\"ctr\"/><c:lblOffset val=\"100\"/><c:noMultiLvlLbl val=\"0\"/>";
@@ -252,7 +258,7 @@ fn chart_xml(chart: &Chart, rid: &str) -> String {
 <c:date1904 val=\"0\"/><c:roundedCorners val=\"0\"/><c:chart>{title}<c:plotArea><c:layout/>{group}{}</c:plotArea>\
 {legend}<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart>\
 <c:externalData r:id=\"{}\"><c:autoUpdate val=\"0\"/></c:externalData></c:chartSpace>",
-        axes(&chart.kind),
+        axes(&chart.kind, !chart.hide_gridlines),
         escape(rid)
     );
     String::from_utf8_lossy(PROLOG).into_owned() + &xml
@@ -425,7 +431,7 @@ mod tests {
 
     /// 軸の要素名と位置（`axPos`）の並び。
     fn axes_shape(k: &ChartKind) -> (Vec<String>, Vec<String>) {
-        let a = axes(k);
+        let a = axes(k, false);
         let names = a
             .match_indices("<c:")
             .filter_map(|(i, _)| a.get(i..i + 9))
@@ -442,8 +448,8 @@ mod tests {
 
     #[test]
     fn axes_per_kind() {
-        assert_eq!(axes(&ChartKind::Pie), "");
-        assert_eq!(axes(&ChartKind::Unsupported("x".into())), "");
+        assert_eq!(axes(&ChartKind::Pie, false), "");
+        assert_eq!(axes(&ChartKind::Unsupported("x".into()), false), "");
         let v = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         let (cat, val) = ("<c:catAx>", "<c:valAx>");
         assert_eq!(
@@ -457,8 +463,8 @@ mod tests {
         for k in [ChartKind::Bar, ChartKind::BarStacked, ChartKind::Line] {
             assert_eq!(axes_shape(&k), (v(&[cat, val]), v(&["b", "l"])));
         }
-        assert!(axes(&ChartKind::Scatter).contains("<c:crossBetween val=\"midCat\"/>"));
-        assert!(axes(&ChartKind::Bar).contains("<c:crossAx val=\"500000002\"/>"));
+        assert!(axes(&ChartKind::Scatter, false).contains("<c:crossBetween val=\"midCat\"/>"));
+        assert!(axes(&ChartKind::Bar, false).contains("<c:crossAx val=\"500000002\"/>"));
     }
 
     #[test]
