@@ -288,3 +288,63 @@ fn list_labels_hang_left_of_text_and_leave_offsets_alone() {
     assert_eq!(map.caret(start).unwrap().1.x, 108.0);
     assert_eq!(map.hit(0, 90.0, t[0].2 - 3.0), Some(start));
 }
+
+#[test]
+fn table_draws_borders_text_and_grows_rows_without_moving_the_caret() {
+    use ppew_core::display_list::PathEl;
+    use ppew_wml::edit::Pos;
+    use ppew_wml::model::{Table, TableRow};
+    use ppew_wml::pagination::CaretMap;
+    use ppew_wml::revisions::RevisionView;
+    let para = |t: &str| doc(&[t]).body.remove(0);
+    let mut d = doc(&["あと"]);
+    // 版面の幅 451.3pt を2列に等分。
+    let row = |a: &str, b: &str| TableRow {
+        cells: vec![vec![para(a)], vec![para(b)]],
+        ..Default::default()
+    };
+    let long = "あ".repeat(30);
+    d.body.insert(
+        0,
+        Block::Table(Table {
+            rows: vec![row("い", "う"), row(&long, "え")],
+            ..Default::default()
+        }),
+    );
+    let body = layout_body(&d);
+    let laid = paginate_body(&body);
+    let dl = page_display(&body, &laid[0]);
+    // 罫線の左上と右下。
+    let boxes: Vec<(f32, f32, f32, f32)> = dl
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::Stroke { path, .. } => match (path.0[0], path.0[2]) {
+                (PathEl::MoveTo(a), PathEl::LineTo(b)) => Some((a.x, a.y, b.x, b.y)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(boxes.len(), 4);
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    let (first, second) = (boxes[0], boxes[2]);
+    assert_eq!((first.0, first.1), (72.0, 72.0));
+    assert!(near(first.2, 72.0 + 225.65) && near(boxes[1].2, 72.0 + 451.3));
+    let one = first.3 - first.1;
+    // 2行目は 30 字が 214.85pt で 2 行になり、高さが倍。
+    assert!(near(second.1, first.3) && near(second.3 - second.1, one * 2.0));
+    let t = texts_at(&d);
+    assert_eq!((t[0].0.as_str(), t[1].0.as_str()), ("い", "う"));
+    assert!(near(t[0].1, 77.4) && near(t[1].1, 72.0 + 225.65 + 5.4));
+    // 表の後ろの段落は罫線の下から始まり、キャレットも同じ所。
+    let map = CaretMap::new(&d, &body, &laid, RevisionView::Final);
+    let caret = map
+        .caret(Pos {
+            block: 1,
+            offset: 0,
+        })
+        .unwrap()
+        .1;
+    assert!(near(caret.y, second.3), "{} {}", caret.y, second.3);
+}
