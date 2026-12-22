@@ -27,15 +27,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # PDF も 30分回すと累積で 500 を超える（pdf_m2_search、run 51019152713。入力1件は 45MB 以下）。1回の確保は 500 で止める
           # 2048 は ASan の保留領域と長い実行の累積の分（load_pptx は 500 で落ちたが、その入力1件は 43MB）
-          - { target: open_pdf_hayro, rss: 500 }
-          - { target: open_pdf_lopdf, rss: 500 }
-          - { target: pdf_m2_read, rss: 500 }
-          - { target: pdf_m2_search, rss: 500 }
+          - { target: open_pdf_hayro, rss: 2048, extra: "-malloc_limit_mb=500" }
+          - { target: open_pdf_lopdf, rss: 2048, extra: "-malloc_limit_mb=500" }
+          - { target: pdf_m2_read, rss: 2048, extra: "-malloc_limit_mb=500" }
+          - { target: pdf_m2_search, rss: 2048, extra: "-malloc_limit_mb=500" }
           - { target: open_xlsx_bytes, rss: 2048 }
           - { target: load_pptx, rss: 2048 }
           - { target: open_package, rss: 2048 }
           - { target: open_ppt, rss: 2048 }
+          - { target: open_docx_bytes, rss: 2048 }
+          - { target: open_rtf_bytes, rss: 2048 }
+          - { target: open_text_bytes, rss: 2048 }
+          # ASan の累積で 2048 を超える（入力1件は約 96MB）ので、子プロセスに分ける（fuzz/Cargo.toml）
+          - { target: open_doc_bytes, rss: 2048, extra: "-fork=1 -ignore_ooms=0" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,17 +57,20 @@ jobs:
         run: |
           python3 crates/ppew-core/fuzz/make_pdf_corpus.py
           python3 crates/ppew-core/fuzz/make_xlsx_corpus.py
+          python3 crates/ppew-core/fuzz/make_docx_corpus.py
+          python3 crates/ppew-core/fuzz/make_writer_text_corpus.py
       - name: cargo fuzz
         working-directory: crates/ppew-core
         env:
           TARGET: ${{ matrix.target }}
           RSS: ${{ matrix.rss }}
+          EXTRA: ${{ matrix.extra }}
           SECONDS_PER_TARGET: ${{ inputs.max_total_time }}
         run: |
           [[ "$SECONDS_PER_TARGET" =~ ^[1-9][0-9]*$ ]] || { echo "max_total_time は正の整数"; exit 1; }
           # install-action の cargo-fuzz は musl 版で、既定だと musl 向けに組んで失敗する
           cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$TARGET" -- \
-            -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb="$RSS" -max_len=1048576
+            -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb="$RSS" -max_len=1048576 $EXTRA
       - name: 落ちた入力
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
