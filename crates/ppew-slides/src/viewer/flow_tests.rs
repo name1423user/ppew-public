@@ -283,7 +283,10 @@ fn a_notice_does_not_move_the_paper_and_the_first_drag_moves_the_shape() {
     );
     app.update(|v, _, cx| v.notify("知らせ", false, cx));
     assert_eq!(app.at(0, 0), paper);
+    // 無いフォントの知らせは紙より下（状態の帯）にあり、紙に重ならない。
+    assert!(app.find("missing-fonts").expect("知らせ").top() > paper.y);
     app.press("missing-fonts-close");
+    assert!(app.doc(|d| d.missing.text().is_none()));
     assert_eq!(app.at(0, 0), paper);
     // 窓の大きさを変えた直後も、記録と描いた場所が合う。
     app.cx.simulate_resize(size(px(1280.), px(800.)));
