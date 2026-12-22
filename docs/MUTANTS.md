@@ -33,6 +33,7 @@
 | crates/ppew-core/src/layout/caret.rs | `move_lines`（`c.height / 2.0`） | equivalent | c.y は行の上端で行の高さは 2pt 超なので、`%` にしても同じ行の中に収まる |
 | crates/ppew-core/src/layout/caret.rs | `move_lines`（`mid < bottom`） | equivalent | mid は行の中央なので下端ちょうどにならない |
 | crates/ppew-core/src/layout/caret.rs | `move_lines`（`delta < 0`） | equivalent | delta == 0 で範囲外になるのは行が無いときだけで、先頭も末尾も同じ位置 |
+| crates/ppew-wml/src/formats.rs | `load_markdown_with_blocks`（`Options` の `\|`） | equivalent | 別々のビットなので `^` でも同じ値 |
 | crates/ppew-ooxml/src/chart.rs | `find_chart_value`（`f_text.clear()` の分岐） | equivalent | f_text は End の `mem::take` で毎回空になる |
 | crates/ppew-ooxml/src/chart.rs | `replace_cell`（`Event::Start(e) if found.is_some()`） | equivalent | 通しても、セルを見つけた時点で depth を 1 に戻す |
 | crates/ppew-ooxml/src/chart.rs | `replace_cell`（`Event::Empty(e) if found.is_some()`） | equivalent | セルの外に f は無い |
@@ -185,4 +186,3 @@
 | crates/ppew-pdfcore/src/text_edit/mod.rs | `draw_glyph_run`（`big = size > 0.1`） | untested | 大きさがちょうど 0.1 pt になる行列は作れない（0.1 Tf は丸めで 0.1 を超える） |
 | crates/ppew-pdfcore/src/text_edit/mod.rs | `draw_glyph_run`（`forward = a > 0.0`） | equivalent | a = 0 なら `b.abs() < 0.02 * a` が偽なので `>=` でも同じ |
 | crates/ppew-pdfcore/src/text_edit/edit.rs | `advance_of`（`unit.abs() < 1e-6` の `<=`） | equivalent | `\|a\| >= 1e-4` なので unit が 1e-6 近くなら 2^-66 の倍数。1e-6 の f64 はそうでないのでちょうどにならない（PD-M4-3e） |
-| crates/ppew-wml/src/formats.rs | `load_markdown_with_blocks`（`Options` の `\|`） | equivalent | 別々のビットなので `^` でも同じ値 |
