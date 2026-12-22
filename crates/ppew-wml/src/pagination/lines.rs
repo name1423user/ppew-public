@@ -378,20 +378,44 @@ fn line_glyphs(line: &parley::Line<'_, ()>, text: &str, runs: &[Run], size_pt: f
                 x: g.x,
                 y: g.y - m.baseline + run_at(runs, r.start).map_or(0.0, |s| rise(s, size_pt)),
                 advance: g.advance,
-                text_range: r.start - range.start..r.end - range.start,
+                text_range: r,
             });
         }
-        // 太字・斜体は元のラン（バイト位置）から調べる。
-        let src = run_at(runs, range.start);
-        out.runs.push(GlyphRun {
-            text: text.get(range).unwrap_or_default().to_string(),
-            size: src.map_or(size_pt, |r| run_size(r, size_pt)),
-            bold: src.is_some_and(|r| r.bold),
-            italic: src.is_some_and(|r| r.italic),
-            color: src.and_then(|r| r.color.as_deref()).and_then(parse_color),
-            font: src.and_then(|r| r.font.clone()),
-            glyphs: out_g,
-        });
+        // parley は色やフォント名の違いでは塊を分けないので、元のランの書式が変わる所で分ける。
+        // shortcut: 左から右だけ分ける（グリフが文字の順に並ぶ前提）。右から左の塊は先頭の書式のまま。
+        let rtl = run.is_rtl();
+        let format = |byte: usize| {
+            let src = run_at(runs, if rtl { range.start } else { byte });
+            (
+                src.map_or(size_pt, |r| run_size(r, size_pt)),
+                src.is_some_and(|r| r.bold),
+                src.is_some_and(|r| r.italic),
+                src.and_then(|r| r.color.as_deref()).and_then(parse_color),
+                src.and_then(|r| r.font.as_deref()),
+            )
+        };
+        let mut start = range.start;
+        let mut rest = out_g.into_iter().peekable();
+        while rest.peek().is_some() {
+            let key = format(start);
+            let mut part = vec![];
+            while let Some(mut g) = rest.next_if(|g| format(g.text_range.start) == key) {
+                g.text_range = g.text_range.start - start..g.text_range.end - start;
+                part.push(g);
+            }
+            let end = rest.peek().map_or(range.end, |g| g.text_range.start);
+            let (size, bold, italic, color, font) = key;
+            out.runs.push(GlyphRun {
+                text: text.get(start..end).unwrap_or_default().to_string(),
+                size,
+                bold,
+                italic,
+                color,
+                font: font.map(str::to_string),
+                glyphs: part,
+            });
+            start = end;
+        }
     }
     out
 }

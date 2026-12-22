@@ -225,6 +225,7 @@
 - [ ] **WR-M2-8m**（D-052）8c の外部参照の判定の mutants｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <8c で変えたファイル>`
 - [x] **WR-M2-9a** T04 PDF 書き出し（ppew-core の `export_pdf`。画面と同じページ割り・文字が検索とコピーできる。pdftotext・pdfinfo で確かめる）（PLAN:77-79、SPEC:130）｜担当 writer-ui｜検証 `cargo test -p ppew-writer pdf_export`
 - [x] **WR-M2-9b**（見出しスタイルの段落をしおりに。ppew-core::pdf に OutlineEntry・export_pdf_with_outline・render_pdf_with_outline を足しただけ。行き先はページ上端） T04 目次と見出しを PDF のしおりに（WD-08）。ppew-core の pdf に足す公開 API は「足すだけ」の形で仮決めし（RM:580）、Slides・Sheets の PDF が変わらないことを確かめる。krilla で作れなければ（WR-M0-4d）「PoC の不合格」の既定の答えで範囲を狭めて D-xxx（SPEC:130、A-5）｜担当 render（API の判断は lead）｜検証 `cargo test -p ppew-core pdf`、`cargo test -p ppew-writer pdf_export`
+- [x] **WR-M2-color** 大きさ・太さが同じで色（やフォント名）だけ違う隣り合うランが先頭の書式で描かれるのを直す。蛍光ペンはモデルに無いので対象外｜担当 render｜検証 `cargo test -p ppew-wml --test pagination glyph_runs`
 - [ ] **WR-M2-10** T05 Windows 対応（この Mac では `cargo check --target x86_64-pc-windows-gnu` まで。Windows の bench-open は手動確認待ち）（PLAN:81-83、SPEC:110、RM 6章）｜担当 writer-ui
 - [ ] **WR-M2-11a** 危ないファイルの監査（AC-026〜028。全形式の読み込みが揃ったので）｜担当 security（読むだけ）
 - [ ] **WR-M2-11b** 11a の指摘を持ち場の担当へ振って直す（大きければ a/b/c に分けてここに書き足す）｜担当 指摘の場所の持ち場

@@ -147,3 +147,51 @@ fn caret_and_decorations_follow_alignment() {
     let base = b.geo.margins[0] + b.glyphs[0].as_ref().expect("段落").lines[0].baseline;
     near(line.0.y, base - 3.5 + 6.5 * 0.12);
 }
+
+/// 書式だけが違う隣のランは、それぞれの書式・文字・範囲を持つ（色だけ違うと先頭の色になっていた）。
+#[test]
+fn glyph_runs_split_where_run_format_differs() {
+    type Got = (String, String, bool, bool, bool, bool);
+    type Case = (&'static str, fn(&mut Run));
+    let cases: [Case; 4] = [
+        ("color", |r| r.color = Some("0000FF".into())),
+        ("font", |r| r.font = Some("MS Mincho".into())),
+        ("bold", |r| r.bold = true),
+        ("italic", |r| r.italic = true),
+    ];
+    for (name, set) in cases {
+        let mut runs = [run("ab", None), run("cd", None), run("ef", None)];
+        set(&mut runs[1]);
+        let mut f = Fonts::default();
+        let l = layout_glyphs(&mut f, &runs, 10.0, 500.0, &ParaFormat::default());
+        let got: Vec<Got> = l.lines[0]
+            .runs
+            .iter()
+            .map(|r| {
+                let ranges: Vec<_> = r
+                    .glyphs
+                    .iter()
+                    .map(|g| &r.text[g.text_range.clone()])
+                    .collect();
+                (
+                    ranges.concat(),
+                    r.text.clone(),
+                    r.color.is_some(),
+                    r.font.is_some(),
+                    r.bold,
+                    r.italic,
+                )
+            })
+            .collect();
+        let plain = |t: &str| (t.to_string(), t.to_string(), false, false, false, false);
+        let mid = (
+            "cd".to_string(),
+            "cd".to_string(),
+            name == "color",
+            name == "font",
+            name == "bold",
+            name == "italic",
+        );
+        assert_eq!(got, [plain("ab"), mid, plain("ef")], "{name}");
+    }
+}
