@@ -76,3 +76,11 @@ fn outline_move_rejects_noop_and_inside() {
     assert_eq!(e.move_section(0, 8), Err(EditError::OutOfRange));
     assert!(!e.can_undo());
 }
+
+// 先頭でない位置へ上に動かす。後ろの節（C,c1）が残ること。
+#[test]
+fn outline_move_up_to_middle() {
+    let mut e = ed();
+    e.move_section(3, 1).unwrap();
+    assert_eq!(order(&e), "A,B1,b1,a1,B,C,c1");
+}

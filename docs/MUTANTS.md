@@ -59,6 +59,7 @@
 | crates/ppew-sml/src/save.rs | `patch_cells`（行を探す `s < sd_end`） | equivalent | sd_end は `</sheetData>` の位置で、そこから `<row ` は始まらない |
 | crates/ppew-sml/src/edit/clipboard.rs | `run_paste`（切り取りの数式の直しの `\|\|` 2つ） | equivalent | 元の範囲と貼り付け先の数式セルは全部計画にあり、計画はその外に無い |
 | crates/ppew-sml/src/edit/clipboard.rs | `paste_text_edit`（`h == 0 \|\| w == 0`） | equivalent | parse_tsv は空の入力で0行、各行は値が1つ以上 |
+| crates/ppew-wml/src/outline_move.rs | `move_section`（`to > e`） | equivalent | `to == e` は手前で断るので `>=` と同じ |
 
 ## M10 の検査（SL-M10-11、2026-11-23、範囲 `git diff 27f4769..HEAD -- crates`、`--jobs 1`、結果 /private/tmp/claude-501/mut4/）
 

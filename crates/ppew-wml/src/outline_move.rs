@@ -43,6 +43,7 @@ impl Editor {
         if to > body.len() || (s..=e).contains(&to) {
             return Err(EditError::OutOfRange);
         }
+        // mutants: equivalent — to == e は上で断るので >= と同じ
         let (at, remove, with) = if to > e {
             (s, to - s, [&body[e..to], &body[s..e]].concat())
         } else {
