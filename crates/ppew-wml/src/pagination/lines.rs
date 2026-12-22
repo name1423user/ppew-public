@@ -220,9 +220,11 @@ fn layout(
     want_glyphs: bool,
 ) -> (ParaLines, Vec<LineGlyphs>) {
     let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+    // parley は改ページ文字で行を分けないので、同じ長さの改行にして渡す。
+    let broken = text.replace('\u{c}', "\n");
     let mut b = fonts
         .layout_cx
-        .ranged_builder(&mut fonts.font_cx, &text, 1.0, true);
+        .ranged_builder(&mut fonts.font_cx, &broken, 1.0, true);
     b.push_default(StyleProperty::FontSize(size_pt));
     b.push_default(StyleProperty::FontFamily(FontFamily::Single(
         FontFamilyName::Named(FAMILY.into()),
@@ -255,7 +257,7 @@ fn layout(
         }
         at = end;
     }
-    let mut layout = b.build(&text);
+    let mut layout = b.build(&broken);
     layout.set_text_indent(fmt.first_line, IndentOptions::default());
     let avail = (width_pt - fmt.indent_left - fmt.indent_right).max(1.0);
     layout.break_all_lines(Some(avail));
