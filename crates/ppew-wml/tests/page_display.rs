@@ -348,3 +348,110 @@ fn table_draws_borders_text_and_grows_rows_without_moving_the_caret() {
         .1;
     assert!(near(caret.y, second.3), "{} {}", caret.y, second.3);
 }
+
+/// 画像の（左, 上, 幅, 高さ, 中身）と、描画命令の中の順番。
+type Pictures = Vec<(usize, f32, f32, f32, f32, Vec<u8>)>;
+
+fn pictures(dl: &ppew_core::display_list::DisplayList) -> Pictures {
+    dl.items
+        .iter()
+        .enumerate()
+        .filter_map(|(n, i)| match i {
+            DisplayItem::Image {
+                image,
+                origin,
+                size,
+            } => Some((
+                n,
+                origin.x,
+                origin.y,
+                size.width,
+                size.height,
+                dl.images[image.0 as usize].to_vec(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn images_are_drawn_inline_and_floating() {
+    use ppew_wml::model::{Align, Image, ImagePlacement, NewImage, Source, Wrap};
+    let mut d = doc(&["あ", "い"]);
+    let image = |wrap, offset| Image {
+        rel_id: None,
+        wrap,
+        size: Some((127_0000, 63_5000)), // 100 x 50pt
+        offset,
+        part: Some("/word/media/a.png".into()),
+        placement: ImagePlacement::Inline,
+        source: Source::default(),
+    };
+    d.media.insert("/word/media/a.png".into(), vec![1u8].into());
+    // 1つ目の段落に背面の図（段落から右 10pt・下 20pt）、2つ目に中央揃えの新しい行内画像。
+    d.images = vec![image(Wrap::Behind, Some((127_000, 254_000)))];
+    let Block::Paragraph(p) = &mut d.body[0] else {
+        panic!("paragraph")
+    };
+    p.images = vec![0];
+    let Block::Paragraph(p) = &mut d.body[1] else {
+        panic!("paragraph")
+    };
+    p.props.align = Some(Align::Center);
+    p.runs[0].new_image = Some(NewImage {
+        bytes: vec![2],
+        cx: 127_0000,
+        cy: 63_5000,
+        ..Default::default()
+    });
+    let body = layout_body(&d);
+    let dl = page_display(&body, &paginate_body(&body)[0]);
+    let got = pictures(&dl);
+    let h = ppew_wml_line_height(&body);
+    assert_eq!(got.len(), 2);
+    // 背面の図は文字より前の命令。
+    assert_eq!(got[0], (1, 82.0, 92.0, 100.0, 50.0, vec![1]), "背面の図");
+    let (_, x, y, ..) = got[1];
+    assert!((x - (72.0 + (451.3 - 100.0) / 2.0)).abs() < 0.01, "{x}");
+    assert!((y - (72.0 + h * 2.0)).abs() < 0.01, "{y}");
+}
+
+#[test]
+fn loaded_docx_keeps_image_bytes() {
+    use ppew_wml::docx::load_docx_bytes;
+    use std::io::Write;
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+    let parts: [(&str, &[u8]); 5] = [
+        (
+            "[Content_Types].xml",
+            br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/></Types>"#,
+        ),
+        (
+            "_rels/.rels",
+            br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/a.png"/></Relationships>"#,
+        ),
+        (
+            "word/document.xml",
+            br#"<w:document xmlns:w="w" xmlns:wp="wp" xmlns:a="a" xmlns:r="r"><w:body><w:p><w:r><w:drawing><wp:inline><wp:extent cx="127000" cy="127000"/><a:blip r:embed="rId5"/></wp:inline></w:drawing></w:r></w:p></w:body></w:document>"#,
+        ),
+        ("word/media/a.png", &[7, 8, 9]),
+    ];
+    for (name, data) in parts {
+        z.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        z.write_all(data).unwrap();
+    }
+    let d = load_docx_bytes(z.finish().unwrap().into_inner()).unwrap();
+    let body = layout_body(&d);
+    let dl = page_display(&body, &paginate_body(&body)[0]);
+    let got = pictures(&dl);
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        (got[0].3, got[0].4, &got[0].5[..]),
+        (10.0, 10.0, &[7u8, 8, 9][..])
+    );
+}

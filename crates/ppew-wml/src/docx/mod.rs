@@ -165,6 +165,14 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
             .as_deref()
             .and_then(|id| images.get(id))
             .map(|p| p.to_string());
+        if let Some(p) = &img.part
+            && !doc.media.contains_key(p)
+        {
+            // 読めない画像は描かないだけで、文書は開く。
+            if let Ok(bytes) = pkg.read_part_shared(p) {
+                doc.media.insert(p.clone(), bytes);
+            }
+        }
     }
 
     // ヘッダー・フッター: 同じ部品は1回だけ読む（節ごとの参照は Section 側）。

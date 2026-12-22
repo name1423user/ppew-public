@@ -17,6 +17,8 @@ pub struct Document {
     pub footnotes: Vec<Footnote>,
     pub comments: Vec<Comment>,
     pub images: Vec<Image>,
+    /// 描画に使う画像の中身（`Image::part` の部品名 → バイト列）。保存には使わない（元の部品を残す）。
+    pub media: std::collections::BTreeMap<String, std::sync::Arc<[u8]>>,
     pub numbering: Numbering,
     /// `docDefaults` の文字の大きさ（half-point）。
     pub default_size: Option<u32>,
