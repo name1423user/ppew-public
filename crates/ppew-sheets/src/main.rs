@@ -46,7 +46,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use ppew_ui::button::button;
-use ppew_ui::{notice, panel, shell};
+use ppew_ui::{notice, shell};
 use std::ops::Range;
 
 use format_panel::{FormatCmd, Inspect};
@@ -59,6 +59,33 @@ use gpui::{
 use grid::{CellSource, DemoSource, HDR_H, HDR_W, ROW_H};
 use sheet_view::{Book, Pane, PaneKey};
 use ui_layout::{Layout, OPEN_ERROR_TEXT, RIGHT_W, RightPanel};
+
+/// 右の欄の部品。見出しの区切りとボタンは Writer・Slides の右の欄（`ppew_ui::side`・`button`）にそろえる。
+mod panel {
+    use gpui::{FontWeight, div, prelude::*, px};
+    pub use ppew_ui::panel::{hint, row};
+
+    use crate::theme;
+
+    pub fn heading(text: &'static str) -> gpui::Div {
+        div()
+            .mt(px(6.))
+            .pt(px(12.))
+            .border_t_1()
+            .border_color(theme::BORDER)
+            .text_size(px(12.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(theme::TEXT)
+            .child(text)
+    }
+
+    pub fn button(
+        id: impl Into<gpui::ElementId>,
+        label: &'static str,
+    ) -> gpui::Stateful<gpui::Div> {
+        ppew_ui::button::normal(id, label, theme::SHEETS)
+    }
+}
 
 const DEFAULT_SIZE: (f32, f32) = (1280., 800.);
 /// 新しい表で開くウィンドウの引数（`--demo` と同じく、OS から渡るパスは絶対パスなのでぶつからない）。
@@ -1955,7 +1982,7 @@ impl SheetsApp {
                     .px_2()
                     .py_1()
                     .rounded_md()
-                    .when(on, |s| s.bg(theme::ACCENT))
+                    .when(on, |s| s.bg(theme::SELECT_FILL))
                     .when(!on, |s| s.hover(|s| s.bg(theme::HOVER)))
                     .child(format!("{} {}", if on { "●" } else { "○" }, enc.label()))
                     .on_click(cx.listener(move |v, _, _, cx| {
@@ -1968,62 +1995,36 @@ impl SheetsApp {
         }
         let (path, opts) = (p.path.clone(), p.options());
         let again = p.clone();
+        let replace = ppew_ui::button::normal(
+            "csv-replace",
+            format!(
+                "{} 読めない文字を置き換える（置き換えたら上書きせず、別名で保存します）",
+                if p.replace { "☑" } else { "☐" }
+            ),
+            theme::SHEETS,
+        )
+        .on_click(cx.listener(|v, _, _, cx| {
+            if let Phase::Encoding(p) = &mut v.phase {
+                p.replace = !p.replace;
+                cx.notify();
+            }
+        }));
+        let open = ppew_ui::button::primary("csv-open", "この文字コードで開く", theme::SHEETS)
+            .on_click(cx.listener(move |v, _, window, cx| {
+                v.open_with(path.clone(), opts, Some(again.clone()), window, cx)
+            }));
+        let cancel = ppew_ui::button::normal("csv-cancel", "やめる", theme::SHEETS)
+            .on_click(cx.listener(|v, _, window, cx| v.cancel_pick(window, cx)));
         div()
             .w(px(560.))
             .flex()
             .flex_col()
             .gap_3()
-            .child(div().text_2xl().child("PPEW Sheets"))
-            .child(div().child(name))
-            .child(div().child(p.message()))
+            .child(shell::text(name, 16., theme::TEXT).font_weight(gpui::FontWeight::BOLD))
+            .child(div().text_size(px(12.)).child(p.message()))
             .child(list)
-            .child(
-                button("csv-replace")
-                    .hover(|s| s.bg(theme::HOVER))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .child(format!(
-                        "{} 読めない文字を置き換える（置き換えたら上書きせず、別名で保存します）",
-                        if p.replace { "☑" } else { "☐" }
-                    ))
-                    .on_click(cx.listener(|v, _, _, cx| {
-                        if let Phase::Encoding(p) = &mut v.phase {
-                            p.replace = !p.replace;
-                            cx.notify();
-                        }
-                    })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        button("csv-open")
-                            .w(px(160.))
-                            .py_1()
-                            .rounded_md()
-                            .bg(theme::ACCENT)
-                            .text_color(theme::TEXT)
-                            .flex()
-                            .justify_center()
-                            .child("この文字コードで開く")
-                            .on_click(cx.listener(move |v, _, window, cx| {
-                                v.open_with(path.clone(), opts, Some(again.clone()), window, cx)
-                            })),
-                    )
-                    .child(
-                        button("csv-cancel")
-                            .w(px(120.))
-                            .py_1()
-                            .rounded_md()
-                            .hover(|s| s.bg(theme::HOVER))
-                            .flex()
-                            .justify_center()
-                            .child("やめる")
-                            .on_click(cx.listener(|v, _, window, cx| v.cancel_pick(window, cx))),
-                    ),
-            )
+            .child(div().flex().child(replace))
+            .child(div().flex().gap_2().child(open).child(cancel))
     }
 
     fn centered(col: gpui::Div) -> gpui::Div {
