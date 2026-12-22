@@ -2,6 +2,8 @@
 //! 文字はここで配置済みのグリフにして焼き込む。画面も PDF もこの一覧を描くだけ（AS-004）。
 //! 単位は pt、原点はページの左上。
 
+use std::borrow::Cow;
+
 use ppew_core::display_list::{
     Affine, DisplayItem, DisplayList, FontData, FontId, Paint, Path, PathEl, Point, Size,
 };
@@ -60,6 +62,8 @@ pub struct BodyLayout {
     pub glyphs: Vec<Option<GlyphLayout>>,
     /// `glyphs` と同じ並び。変更履歴のある段落だけ、本文のバイトごとの種類（挿入・削除の線を引く）。
     pub marks: Vec<Option<Vec<SegKind>>>,
+    /// `glyphs` と同じ並び。箇条書き・番号の段落だけ、記号と段の左端からの x（本文の文字には含めない）。
+    pub labels: Vec<Option<(f32, GlyphLayout)>>,
     /// `glyphs` と同じ並び。下線か取り消し線のある段落だけ、本文のバイトごとの（下線, 取り消し線）。
     pub decorations: Vec<Option<Vec<(bool, bool)>>>,
     pub notes: Vec<Note>,
@@ -88,6 +92,10 @@ pub struct HfLayout {
 const HF_DISTANCE_PT: f32 = 36.0;
 
 const DEFAULT_SIZE_PT: f32 = 10.5;
+const LIST_INDENT_PT: f32 = 36.0;
+const LIST_HANGING_PT: f32 = 18.0;
+/// 記号と本文の間の最小の隙間。
+const LABEL_GAP_PT: f32 = 4.0;
 /// shortcut: 表の行の高さは固定（中身の配置は未対応）。
 const TABLE_ROW_PT: f32 = 20.0;
 
@@ -121,34 +129,44 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
     let mut fonts = Fonts::with_vertical(vertical);
     let (mut blocks, mut glyphs, mut marks) = (vec![], vec![], vec![]);
     let mut decorations = vec![];
-    for b in &doc.body {
+    let mut labels = vec![];
+    for (b, number) in doc.body.iter().zip(crate::numbering::labels(doc)) {
         match b {
             DocBlock::Paragraph(p) => {
                 let st = doc.resolve_style(p.style_id.as_deref());
-                let fmt: ParaFormat = p.para_format(st.as_ref());
+                let mut fmt: ParaFormat = p.para_format(st.as_ref());
                 let size = st
                     .as_ref()
                     .and_then(|s| s.size)
                     .or(doc.default_size)
                     .map_or(DEFAULT_SIZE_PT, |h| h as f32 / 2.0);
-                let (l, m) = if p.revisions.is_empty() {
-                    (
-                        layout_glyphs(&mut fonts, &p.runs, size, line_len, &fmt),
-                        None,
-                    )
+                let (runs, m) = if p.revisions.is_empty() {
+                    (Cow::Borrowed(&p.runs), None)
                 } else {
                     let (runs, kinds) = view_runs(p, view);
-                    (
-                        layout_glyphs(&mut fonts, &runs, size, line_len, &fmt),
-                        Some(kinds),
-                    )
+                    (Cow::Owned(runs), Some(kinds))
                 };
-                decorations.resize(glyphs.len(), None);
-                decorations.push(if p.revisions.is_empty() {
-                    decoration_bytes(&p.runs)
-                } else {
-                    decoration_bytes(&view_runs(p, view).0)
+                let label = number.filter(|t| !t.is_empty()).map(|t| {
+                    let size = runs
+                        .first()
+                        .and_then(|r| r.size)
+                        .map_or(size, |h| h as f32 / 2.0);
+                    let props = st
+                        .as_ref()
+                        .map_or_else(|| p.props.clone(), |s| p.props.or(&s.para));
+                    // 番号の定義の字下げはモデルに無いので、指定が無ければ Word の既定（段ごとに 36pt、ぶら下げ 18pt）。
+                    if props.left.is_none() && props.first_line.is_none() {
+                        let level = p.numbering.as_ref().map_or(0, |n| n.level.min(8));
+                        fmt.indent_left = LIST_INDENT_PT * (level + 1) as f32;
+                        fmt.first_line = -LIST_HANGING_PT;
+                    }
+                    list_label(&mut fonts, t, size, &mut fmt)
                 });
+                let l = layout_glyphs(&mut fonts, &runs, size, line_len, &fmt);
+                labels.resize(glyphs.len(), None);
+                labels.push(label);
+                decorations.resize(glyphs.len(), None);
+                decorations.push(decoration_bytes(&runs));
                 blocks.push(Block::Para(l.para.clone()));
                 glyphs.push(Some(l));
                 marks.push(m);
@@ -227,6 +245,7 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
         blocks,
         glyphs,
         marks,
+        labels,
         decorations,
         notes: vec![],
         note_glyphs: vec![],
@@ -241,6 +260,38 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
             .and_then(|s| s.footer_distance)
             .map_or(HF_DISTANCE_PT, |v| v as f32 / 20.0),
     }
+}
+
+/// 記号を配置し、本文の1行目が記号に重ならないように `fmt` の1行目の位置を直す。
+/// 記号は1行目の始まる位置（`indent_left + first_line`）に置く。
+fn list_label(
+    fonts: &mut Fonts,
+    text: String,
+    size: f32,
+    fmt: &mut ParaFormat,
+) -> (f32, GlyphLayout) {
+    // Word の箇条書きは Symbol・Wingdings の私用領域の文字で、同梱フォントに無いので「•」にする。
+    let text = text
+        .chars()
+        .map(|c| match c {
+            '\u{e000}'..='\u{f8ff}' => '•',
+            c => c,
+        })
+        .collect();
+    let run = Run {
+        text,
+        ..Default::default()
+    };
+    let gl = layout_glyphs(fonts, &[run], size, f32::MAX, &ParaFormat::default());
+    let width = gl
+        .lines
+        .iter()
+        .flat_map(|l| &l.runs)
+        .flat_map(|r| &r.glyphs)
+        .fold(0.0, |w: f32, g| w.max(g.x + g.advance));
+    let x = fmt.indent_left + fmt.first_line;
+    fmt.first_line = (x + width + LABEL_GAP_PT - fmt.indent_left).max(0.0);
+    (x, gl)
 }
 
 /// ページに割る（段組み込み）。
@@ -344,6 +395,17 @@ fn vertical_items(body: &BodyLayout, col: &Page, out: &mut Vec<DisplayItem>) {
             continue;
         };
         let mut off = *y;
+        if lines.start == 0
+            && let Some(Some((lx, label))) = body.labels.get(*block)
+            && let Some(&thick) = gl.para.heights.first()
+        {
+            let center = right - off - thick / 2.0;
+            for r in label.lines.iter().flat_map(|l| &l.runs) {
+                for (rot, part) in vertical_parts(r) {
+                    push_vertical(out, r, &part, rot, center, g.margins[0] + lx);
+                }
+            }
+        }
         for j in lines.clone() {
             let thick = gl.para.heights[j];
             let center = right - off - thick / 2.0;
@@ -464,6 +526,14 @@ fn column_items(body: &BodyLayout, col: &Page, x0: f32, out: &mut Vec<DisplayIte
             0.0
         };
         let mut line_top = top + y + before;
+        if lines.start == 0
+            && let (Some(Some((lx, label))), Some(first)) =
+                (body.labels.get(*block), gl.lines.first())
+            && let Some(lg) = label.lines.first()
+        {
+            // 本文の1行目とベースラインをそろえる。
+            push_line(out, lg, x0 + lx, line_top + first.baseline - lg.baseline);
+        }
         for j in lines.clone() {
             if let Some(lg) = gl.lines.get(j) {
                 let x = x0 + gl.para.fmt.indent_left;

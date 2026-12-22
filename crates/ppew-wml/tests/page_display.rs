@@ -221,3 +221,70 @@ fn vertical_rotates_ascii_and_keeps_kana_upright() {
     assert_eq!(rot[0][..4], [0.0, 1.0, -1.0, 0.0]);
     assert_eq!(rot[0][5], 72.0 + 10.0);
 }
+
+/// 描いた文字と左端（原点の x + 最初の字の x）・ベースライン。
+fn texts_at(d: &Document) -> Vec<(String, f32, f32)> {
+    let body = layout_body(d);
+    page_display(&body, &paginate_body(&body)[0])
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::Glyphs {
+                origin,
+                text,
+                glyphs,
+                ..
+            } => Some((text.clone(), origin.x + glyphs[0].x, origin.y)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn list_labels_hang_left_of_text_and_leave_offsets_alone() {
+    use ppew_wml::edit::Pos;
+    use ppew_wml::pagination::CaretMap;
+    use ppew_wml::revisions::RevisionView;
+    let mut d = doc(&["あ", "い"]);
+    d.numbering = ppew_wml::model::Numbering {
+        abstracts: vec![ppew_wml::model::AbstractNum {
+            id: 0,
+            levels: vec![ppew_wml::model::NumLevel {
+                level: 0,
+                start: 1,
+                fmt: "decimal".into(),
+                text: "%1.".into(),
+            }],
+        }],
+        nums: vec![ppew_wml::model::Num {
+            id: 1,
+            abstract_id: 0,
+        }],
+        ..Default::default()
+    };
+    for b in &mut d.body {
+        let Block::Paragraph(p) = b else { continue };
+        p.numbering = Some(ppew_wml::model::NumRef {
+            num_id: 1,
+            level: 0,
+        });
+    }
+    // 左余白 72pt。既定の字下げ 36pt、ぶら下げ 18pt。
+    let t = texts_at(&d);
+    let x: Vec<(&str, f32)> = t.iter().map(|t| (t.0.as_str(), t.1)).collect();
+    assert_eq!(
+        x,
+        [("1.", 90.0), ("あ", 108.0), ("2.", 90.0), ("い", 108.0)]
+    );
+    assert_eq!(t[0].2, t[1].2);
+
+    let body = layout_body(&d);
+    let laid = paginate_body(&body);
+    let map = CaretMap::new(&d, &body, &laid, RevisionView::Final);
+    let start = Pos {
+        block: 0,
+        offset: 0,
+    };
+    assert_eq!(map.caret(start).unwrap().1.x, 108.0);
+    assert_eq!(map.hit(0, 90.0, t[0].2 - 3.0), Some(start));
+}
