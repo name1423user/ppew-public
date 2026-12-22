@@ -111,10 +111,20 @@ impl Editor {
             Some(Block::Paragraph(p)) => p.clone(),
             _ => Paragraph::default(),
         };
-        p.runs = vec![Run {
-            text: text.to_string(),
-            ..Default::default()
-        }];
+        // 最初の文字のランに入れて書式を残す。文字の無いラン（番号の印）はそのまま
+        let mut text = Some(text.to_string());
+        p.runs.retain_mut(|r| {
+            if r.text.is_empty() {
+                return true;
+            }
+            text.take().map(|t| r.text = t).is_some()
+        });
+        if let Some(text) = text {
+            p.runs.push(Run {
+                text,
+                ..Default::default()
+            });
+        }
         n.blocks = vec![Block::Paragraph(p)];
         let para = self.para(b)?.clone();
         self.run(Step::Note(b, 1, vec![Block::Paragraph(para)], notes))
