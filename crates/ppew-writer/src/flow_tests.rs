@@ -1,6 +1,6 @@
 //! 開く → 紙を押す → 打つ → 書式 → 挿入 → 保存 → 開き直す、の通し（窓なし）。
 //! 画面の点から始め、`WriterApp` が呼ぶのと同じ関数（`page_point`・`Open::click_at`・`TextInput`）だけを通す。
-//! 窓のイベント・焦点・メニューの開閉は通らない（gpui の `test-support` が要る）。
+//! 窓のイベント・焦点・メニューの開閉は `window_tests` が通す。
 
 use std::path::PathBuf;
 
@@ -66,7 +66,9 @@ impl Desk {
         });
         let with = with.collect();
         assert!(input.edit_selection(|e, _, _| {
-            let remove = e.document().body.len();
+            // 最後のブロックは節の設定（`sectPr`）なので残す。
+            let remove = e.document().body.len() - 1;
+            assert!(matches!(e.document().body[remove], Block::Other(_)));
             e.apply(Edit::Replace {
                 at: 0,
                 remove,

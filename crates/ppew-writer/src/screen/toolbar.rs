@@ -12,7 +12,7 @@ use crate::command_palette::Command;
 use crate::command_palette::OpenPalette;
 use crate::run_style_ui::{self, Choice};
 use crate::styles_ui::{self, ListKind};
-use crate::table_ui::Dir;
+use crate::table_ui::{Dir, TableCmd};
 use crate::text_input::{ALIGN_ITEMS, IN_CELL};
 use crate::toolbar_state::{Val, points};
 use crate::ui_layout::SideTab;
@@ -502,16 +502,31 @@ impl WriterApp {
                     menu_button("tc-look", icon::FILL, "塗りと罫線", false)
                         .on_click(self.opener(Menu::TableLook, cx)),
                     self.dropdown(Menu::TableLook, 240., cx, |v, mut m, cx| {
-                        for (i, (name, _)) in table_ui::ITEMS.iter().enumerate().skip(11) {
+                        let doc = v.open.as_ref().map(|o| o.input.editor().document());
+                        let now = doc.and_then(|d| table_ui::fill_at(d, b, sel));
+                        let mut row = div().flex().p(px(4.)).gap(px(8.));
+                        let mut rest = vec![];
+                        for (i, (name, cmd)) in table_ui::ITEMS.iter().enumerate().skip(11) {
                             let name = name.trim_start_matches("表: ");
-                            m = m.child(v.command_row(
-                                ("tk", i),
-                                name,
-                                false,
-                                Command::Table(i),
-                                cx,
-                            ));
+                            let fill = match cmd {
+                                TableCmd::Fill(f) => table_ui::FILLS.get(*f).and_then(|f| f.1),
+                                _ => None,
+                            };
+                            if let Some(code) = fill {
+                                let on = now == Some(code);
+                                row = row.child(
+                                    side::swatch(("tk", i), hex(code), name, on, APP).on_click(
+                                        cx.listener(move |v, _, w, cx| {
+                                            v.pick(Command::Table(i), w, cx);
+                                        }),
+                                    ),
+                                );
+                            } else {
+                                let c = Command::Table(i);
+                                rest.push(v.command_row(("tk", i), name, false, c, cx));
+                            }
                         }
+                        m = m.child(row).children(rest);
                         m
                     }),
                 ));
