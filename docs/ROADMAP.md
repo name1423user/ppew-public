@@ -324,7 +324,7 @@
   - [ ] **WR-M5-4d-5** 要素数の上限が部品ごと（`docx/document.rs` の `XmlLimits`）｜担当 writer-engine
   - [x] **WR-M5-4d-6** 読み込みが画面スレッドで、panic を捕まえるのは .doc だけ（`ppew-writer/src/main.rs`）｜担当 writer-ui
   - [x] **WR-M5-4d-7a** `numbering.rs` の start の桁あふれと、英字・ローマ数字の巨大な文字列（32767 まで）｜担当 writer-engine
-  - [ ] **WR-M5-4d-7b** `.markdown` の保存の確認漏れ（`ppew-writer/src/markdown_save.rs` の `is_md`。`Format::from_extension` を使う）｜担当 writer-ui
+  - [x] **WR-M5-4d-7b** `.markdown` の保存の確認漏れ（`ppew-writer/src/markdown_save.rs` の `is_md`。`Format::from_extension` を使う）｜担当 writer-ui
   - [ ] **WR-M5-4d-7c** `docx` の hanging の桁あふれ、vbaProject の判定が名前だけ（`docx/mod.rs`）｜担当 writer-engine
   - [x] **WR-M5-4d-8** 段落をつなぐと2つ目の記号・図・ブックマークが黙って消える／書式を1つ目のランから取り違える: 移したランは元の段落を引き、なくなる段落に書けない中身があれば保存を断る（`edit.rs`・`save/body.rs`）｜担当 writer-engine
   - [x] **WR-M5-4d-9** 4d-8 の残り: つなぐと2つ目の段落の節の区切り（sectPr）と画面の画像が消える／複数段落の貼り付けで後ろへ回った文字が元の書式を引かない／空段落をつないで打った文字が保存されない（`edit.rs`・`clipboard.rs`・`revisions.rs`・`save/body.rs`）｜担当 writer-engine
