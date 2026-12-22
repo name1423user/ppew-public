@@ -246,7 +246,8 @@ impl Prompt {
     }
 
     /// 欄の文字で文書を直す。改行は取り除く（1段落の文字にする）。
-    pub fn commit(&self, ed: &mut Editor) -> Result<(), EditError> {
+    /// `author` はコメント・返信の作成者名。
+    pub fn commit(&self, ed: &mut Editor, author: &str) -> Result<(), EditError> {
         let text: String = self
             .input
             .committed()
@@ -263,10 +264,12 @@ impl Prompt {
             }
             PromptKind::CellText(b, r, c) => ed.set_cell_text(b, r, c, &text),
             PromptKind::NewComment(a, b) => {
-                crate::comments_ui::add(ed, a, b, &text, &crate::comments_ui::now()).map(|_| ())
+                let now = crate::comments_ui::now();
+                crate::comments_ui::add(ed, a, b, author, &text, &now).map(|_| ())
             }
             PromptKind::Reply(id) => {
-                crate::comments_ui::reply(ed, id, &text, &crate::comments_ui::now()).map(|_| ())
+                let now = crate::comments_ui::now();
+                crate::comments_ui::reply(ed, id, author, &text, &now).map(|_| ())
             }
             PromptKind::Author => Ok(()),
             PromptKind::Note(pos, endnote) => {
@@ -329,7 +332,7 @@ mod sections_ui {
         assert_eq!(hf_text(e.document(), 0, true), "");
         let mut p = Prompt::open(e.document(), PromptKind::Header(0));
         p.input.replace(None, "社外秘\n");
-        p.commit(&mut e).unwrap();
+        p.commit(&mut e, "A").unwrap();
         assert_eq!(hf_text(e.document(), 0, true), "社外秘");
         assert_eq!(hf_text(e.document(), 0, false), "");
         // 開き直すと今の文字が入っている。
@@ -340,7 +343,7 @@ mod sections_ui {
             "社外秘"
         );
         let f = Prompt::open(e.document(), PromptKind::Footer(7));
-        assert!(f.commit(&mut e).is_err());
+        assert!(f.commit(&mut e, "A").is_err());
         assert!(e.undo());
         assert_eq!(hf_text(e.document(), 0, true), "");
     }
@@ -351,7 +354,7 @@ mod sections_ui {
         e.insert_table(1, 1, 2).unwrap();
         let mut p = Prompt::open(e.document(), PromptKind::CellText(1, 0, 1));
         p.input.replace(None, "あ");
-        p.commit(&mut e).unwrap();
+        p.commit(&mut e, "A").unwrap();
         let t = crate::table_ui::TableSel { row: 0, col: 1 };
         assert_eq!(crate::table_ui::cell_text(e.document(), 1, t), "あ");
     }

@@ -5,9 +5,6 @@ use ppew_wml::comments;
 use ppew_wml::edit::{EditError, Editor, Pos};
 use ppew_wml::model::Document;
 
-/// 作成者名の初期値（設定は WR-M4-2b）。
-pub const AUTHOR: &str = "るりあ";
-
 /// スレッド1つ分の吹き出し。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Card {
@@ -87,12 +84,25 @@ fn clean(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).collect()
 }
 
-pub fn add(ed: &mut Editor, from: Pos, to: Pos, text: &str, date: &str) -> Result<i32, EditError> {
-    ed.add_comment(from, to, AUTHOR, date, &clean(text))
+pub fn add(
+    ed: &mut Editor,
+    from: Pos,
+    to: Pos,
+    author: &str,
+    text: &str,
+    date: &str,
+) -> Result<i32, EditError> {
+    ed.add_comment(from, to, author, date, &clean(text))
 }
 
-pub fn reply(ed: &mut Editor, parent: i32, text: &str, date: &str) -> Result<i32, EditError> {
-    ed.reply_comment(parent, AUTHOR, date, &clean(text))
+pub fn reply(
+    ed: &mut Editor,
+    parent: i32,
+    author: &str,
+    text: &str,
+    date: &str,
+) -> Result<i32, EditError> {
+    ed.reply_comment(parent, author, date, &clean(text))
 }
 
 #[cfg(test)]
@@ -131,18 +141,19 @@ mod comments_ui {
                 block: 0,
                 offset: 5,
             },
+            "A",
             "確認",
             "d",
         )
         .unwrap();
-        reply(&mut e, id, "了解", "d").unwrap();
+        reply(&mut e, id, "B", "了解", "d").unwrap();
         let c = cards(e.document(), false);
         assert_eq!(c.len(), 1);
         assert_eq!(
             (c[0].anchor.as_str(), c[0].text.as_str()),
             ("hello", "確認")
         );
-        assert_eq!(c[0].replies, [(AUTHOR.to_string(), "了解".to_string())]);
+        assert_eq!(c[0].replies, [("B".to_string(), "了解".to_string())]);
         e.set_comment_resolved(id, true).unwrap();
         assert!(cards(e.document(), false).is_empty());
         assert_eq!(cards(e.document(), true).len(), 1);
@@ -159,6 +170,7 @@ mod comments_ui {
                     block: 0,
                     offset: 1
                 },
+                "A",
                 "\n",
                 "d"
             )

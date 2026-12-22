@@ -19,7 +19,8 @@ pub struct PageView {
 impl PageView {
     /// `view` は変更履歴の表示の種類（本文の取り消し線・下線・非表示に効く）。
     pub fn new(doc: &Document, view: RevisionView) -> Self {
-        let body = layout_body_view(doc, false, view);
+        let vertical = doc.sections.first().is_some_and(|s| s.vertical);
+        let body = layout_body_view(doc, vertical, view);
         let laid = paginate_body(&body);
         Self { body, laid }
     }
@@ -58,6 +59,13 @@ impl PageView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vertical_document_is_laid_out_vertically() {
+        let mut d = Document::new_blank();
+        d.sections[0].vertical = true;
+        assert!(PageView::new(&d, RevisionView::AllMarkup).body.vertical);
+    }
 
     #[test]
     fn first_page_is_a4_in_px() {

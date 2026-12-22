@@ -16,8 +16,14 @@ pub struct Panes {
 }
 
 /// 幅 `width` での左右の欄。広ければ両方出し、狭ければ利用者が開いた欄（`*_open`）だけ出す。
-pub fn panes(width: f32, outline_open: bool, right_open: bool) -> Panes {
-    if width >= WIDE_MIN {
+/// 閲覧モード（`reader`）は幅によらず見出し一覧だけ（AC-033）。
+pub fn panes(width: f32, outline_open: bool, right_open: bool, reader: bool) -> Panes {
+    if reader {
+        Panes {
+            outline: true,
+            right: false,
+        }
+    } else if width >= WIDE_MIN {
         Panes {
             outline: true,
             right: true,
@@ -30,6 +36,11 @@ pub fn panes(width: f32, outline_open: bool, right_open: bool) -> Panes {
     }
 }
 
+/// 「見出し」「書式」のボタンを出すか（広い幅と閲覧モードでは押しても変わらない）。
+pub fn has_pane_toggles(width: f32, reader: bool) -> bool {
+    !reader && width < WIDE_MIN
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -40,20 +51,31 @@ mod tests {
             outline: true,
             right: true,
         };
-        assert_eq!(panes(1280.0, false, false), all);
+        assert_eq!(panes(1280.0, false, false, false), all);
         assert_eq!(
-            panes(1279.0, false, false),
+            panes(1279.0, false, false, false),
             Panes {
                 outline: false,
                 right: false
             }
         );
         assert_eq!(
-            panes(800.0, true, false),
+            panes(800.0, true, false, false),
             Panes {
                 outline: true,
                 right: false
             }
         );
+    }
+
+    #[test]
+    fn reader_mode_hides_right_pane_at_any_width() {
+        for width in [800.0, 1920.0] {
+            let p = panes(width, false, true, true);
+            assert!(p.outline && !p.right, "{width}");
+            assert!(!has_pane_toggles(width, true));
+        }
+        assert!(has_pane_toggles(1279.0, false));
+        assert!(!has_pane_toggles(1280.0, false));
     }
 }
