@@ -29,10 +29,12 @@ impl SheetsApp {
             format_panel::Field::FilterText => "field-filter-text",
             format_panel::Field::FindText => "field-find-text",
             format_panel::Field::FindWith => "field-find-with",
+            format_panel::Field::WhatIf(_) => "field-whatif",
         };
         let id: gpui::ElementId = match f {
             format_panel::Field::Rule(r) => (name, r as usize).into(),
             format_panel::Field::Chart(c) => (name, c as usize).into(),
+            format_panel::Field::WhatIf(i) => (name, i as usize).into(),
             _ => name.into(),
         };
         let el = button(id)
@@ -98,6 +100,17 @@ impl SheetsApp {
                 },
                 cx,
             ))
+            .when(spec.kind != ppew_core::model::ChartKind::Pie, |d| {
+                d.child(check_button(
+                    "chart-gridlines",
+                    "目盛り線を出す".into(),
+                    spec.gridlines,
+                    |b| {
+                        b.toggle_chart_gridlines();
+                    },
+                    cx,
+                ))
+            })
             .child(panel::hint("横軸のタイトル"))
             .child(self.field_box(Field::Chart(ChartField::XTitle), b, ins, cx))
             .child(panel::hint("縦軸のタイトル"))
@@ -162,6 +175,15 @@ impl SheetsApp {
         }
         if plan.valid {
             col = col.child(self.valid_section(b, ins, cx));
+        }
+        if let Some(p) = b.whatif.as_ref().filter(|_| b.whatif_visible()) {
+            return col.child(self.whatif_section(b, p, ins, cx));
+        }
+        if let (false, Some(p)) = (b.reader, &b.clean) {
+            return col.child(self.clean_section(b, p, cx));
+        }
+        if let Some(p) = b.explain.as_ref().filter(|_| b.explain_visible()) {
+            return col.child(self.explain_section(b, p, cx));
         }
         match plan.kind {
             None => return col,
@@ -249,6 +271,17 @@ impl SheetsApp {
             .child(panel::hint(t.name.clone()));
         if b.reader {
             sec = sec.child(panel::hint("閲覧モードでは変更・更新できません"));
+        }
+        if on {
+            sec = sec.child(check_button(
+                "pv-grand",
+                "合計の行と列を出す".into(),
+                Book::pivot_grand_totals(t),
+                |b| {
+                    b.toggle_pivot_grand_totals();
+                },
+                cx,
+            ));
         }
         // フィールドの一覧（箱からここへ落とすと外す）
         sec = sec.child(panel::hint(
@@ -660,14 +693,20 @@ impl SheetsApp {
                     .child(self.field_box(Field::Rule(RuleField::CfRank), b, ins, cx))
                     .child(panel::hint(format!("1〜{}", rank_max(percent))));
             }
-            CfRuleSpec::DataBar { color } => {
-                sec = sec.child(panel::hint("バーの色")).child(swatch_row(
-                    "cf-bar",
-                    Some(*color),
-                    false,
-                    cx,
-                    |b, c| b.with_cf(|f| f.set_color(0, c.unwrap_or(0))),
-                ));
+            CfRuleSpec::DataBar { color, show_value } => {
+                sec = sec
+                    .child(panel::hint("バーの色"))
+                    .child(swatch_row("cf-bar", Some(*color), false, cx, |b, c| {
+                        b.with_cf(|f| f.set_color(0, c.unwrap_or(0)))
+                    }))
+                    .child(panel::row().child(op_button(
+                        "cf-bar-value",
+                        "値も出す",
+                        true,
+                        *show_value,
+                        |b| b.with_cf(|f| f.toggle_show_value()),
+                        cx,
+                    )));
             }
             CfRuleSpec::ColorScale { colors } => {
                 let three = colors.len() == 3;

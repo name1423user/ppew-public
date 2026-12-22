@@ -10,10 +10,12 @@ mod book;
 mod chart_edit;
 mod chart_paint;
 mod chart_render;
+mod clean_ui;
 mod clipboard;
 mod command_palette;
 mod conditional_format;
 mod csv_open;
+mod explain_ui;
 mod find_replace;
 mod format_panel;
 mod formula_input;
@@ -38,6 +40,7 @@ mod testkit;
 mod theme;
 mod ui_layout;
 mod validation;
+mod whatif_ui;
 #[cfg(test)]
 mod window_tests;
 
@@ -583,6 +586,19 @@ impl SheetsApp {
             if let Some(menu) = &b.list_menu {
                 self.list_scroll.scroll_to_item(menu.sel);
             }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        // 「この数字はどこから」は Esc で閉じる（入力中の Esc は入力の取り消し）。
+        if key == "escape" && b.edit.is_none() && b.whatif_visible() {
+            b.whatif = None;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if key == "escape" && b.edit.is_none() && b.explain_visible() {
+            b.explain = None;
             cx.stop_propagation();
             cx.notify();
             return;
@@ -1172,6 +1188,9 @@ impl SheetsApp {
                 },
                 cx,
             ),
+            C::CleanData => self.book_op(Book::open_clean, cx),
+            C::Explain => self.book_op(Book::open_explain, cx),
+            C::WhatIf => self.book_op(Book::open_whatif, cx),
             C::AddPivot => {
                 self.panel.reveal(width);
                 self.book_op(
@@ -1190,6 +1209,18 @@ impl SheetsApp {
             C::ChartLegend => self.book_op(
                 |b| {
                     b.toggle_chart_legend();
+                },
+                cx,
+            ),
+            C::ChartGridlines => self.book_op(
+                |b| {
+                    b.toggle_chart_gridlines();
+                },
+                cx,
+            ),
+            C::PivotGrandTotals => self.book_op(
+                |b| {
+                    b.toggle_pivot_grand_totals();
                 },
                 cx,
             ),
@@ -1265,6 +1296,11 @@ impl SheetsApp {
         // 見えない欄がキーを受けないよう、打ちかけは当てて閉じる。
         if let Phase::Ready(b) = &mut self.phase {
             b.leave_field();
+            // 欄を閉じるのに表だけ暗いままにしない。
+            if self.panel.is_open() {
+                b.explain = None;
+                b.whatif = None;
+            }
         }
         self.panel.toggle(Self::viewport(window).0);
         recent::set_panel_open(self.panel.is_open());
@@ -1439,6 +1475,8 @@ fn chart_outline(b: &Book, l: Layout) -> Option<gpui::Div> {
     Some(
         div()
             .absolute()
+            .top_0()
+            .left_0()
             .size_full()
             .child(
                 at(r)
@@ -1992,7 +2030,7 @@ impl SheetsApp {
             ))
     }
 
-    /// CSV の文字コードを選ぶ欄（文字コードの一覧・「読めない文字を置き換える」・開く・やめる）。
+    /// CSV の読み込みの画面（文字コード・区切り・「読めない文字を置き換える」・開く・やめる）。
     // mutants: untested — GPUI の要素とクリックの配線（選んだ設定・文言・開き直しの決まりは csv_open の csv_open_pick_encoding_and_reopen でテスト済み）
     /// `home` は画面の入れ物に焦点がある（↑↓ で選び Enter で開くので、一覧に枠を出す）。
     fn encoding_picker(
@@ -2031,6 +2069,17 @@ impl SheetsApp {
                     })),
             );
         }
+        let delimiters = csv_open::DELIMITERS.map(|(d, id, label)| {
+            let mark = if p.delimiter == d { "●" } else { "○" };
+            ppew_ui::button::normal(id, format!("{mark} {label}"), theme::SHEETS).on_click(
+                cx.listener(move |v, _, _, cx| {
+                    if let Phase::Encoding(p) = &mut v.phase {
+                        p.delimiter = d;
+                        cx.notify();
+                    }
+                }),
+            )
+        });
         let (path, opts) = (p.path.clone(), p.options());
         let again = p.clone();
         let replace = ppew_ui::button::normal(
@@ -2061,6 +2110,8 @@ impl SheetsApp {
             .child(shell::text(name, 16., theme::TEXT).font_weight(gpui::FontWeight::BOLD))
             .child(div().text_size(px(12.)).child(p.message()))
             .child(list)
+            .child(div().text_size(px(12.)).child("区切り文字"))
+            .child(div().flex().gap_2().children(delimiters))
             .child(div().flex().child(replace))
             .child(div().flex().gap_2().child(open).child(cancel))
     }
@@ -2119,7 +2170,11 @@ impl SheetsApp {
         }
         Some(
             div()
+                .debug_selector(|| "chart-layer".into())
+                // 左上を指定しないと、表の後ろ（画面の外）から始まる位置に置かれる。
                 .absolute()
+                .top_0()
+                .left_0()
                 .size_full()
                 .child(
                     canvas(

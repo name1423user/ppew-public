@@ -389,6 +389,7 @@ fn colors_flags_fill_and_line() {
     assert_eq!(
         line(&raw_with(&[]), &scheme, true),
         Some(Line {
+            dash: Default::default(),
             color: Color::BLACK,
             width: Emu(9525)
         })

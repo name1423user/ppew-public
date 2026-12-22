@@ -281,7 +281,7 @@ fn layout(
     )));
     b.push_default(StyleProperty::LineBreak(LineBreak::Strict));
     if fonts.vertical {
-        b.push_default(StyleProperty::FontFeatures("vert".into()));
+        b.push_default(StyleProperty::FontFeatures("\"vert\"".into()));
     }
     let mut at = 0;
     for r in runs {

@@ -6,7 +6,7 @@
 //! - 選択: 表の上のグラフを押すとグラフを選ぶ（後に描いた物が上）。選んだグラフは枠と四隅のつまみ。
 //!   本体のドラッグで移動、つまみで大きさ（ドラッグ中は枠だけ描き直し、離したときに `MoveChart` で1歩）。
 //!   置き方（セルに合わせる・合わせない）は変えない。Delete・Backspace で消す、Esc で選択を外す。
-//! - 右パネル: 種類・タイトル・凡例・軸のタイトル・系列の色・データ範囲。変えるたびに `SetChart` で1歩。
+//! - 右パネル: 種類・タイトル・凡例・目盛り線・軸のタイトル・系列の色・データ範囲。変えるたびに `SetChart` で1歩。
 //! - 閲覧モード: 選ぶことだけ（つまみを出さず、ドラッグ・消す・作る・変えるは断る）。
 //! - グラフの操作の `Applied` にはセルも構造も入らないので、当てたら全シートを古い印にして作り直す
 //!   （表の大きさがグラフに合わせて延び、グラフの控えも取り直す）。
@@ -406,6 +406,7 @@ impl Book {
             kind: kind.kind(),
             title: None,
             legend: true,
+            gridlines: true,
             x_title: None,
             y_title: None,
             colors: Vec::new(),
@@ -478,6 +479,8 @@ impl Book {
     pub fn set_chart_kind(&mut self, k: NewKind) -> bool {
         self.set_chart(|s| {
             if NewKind::of(&s.kind) != Some(k) {
+                // 円は目盛り線を持たないので、円から戻すときは既定（出す）にする
+                s.gridlines |= s.kind == ChartKind::Pie;
                 s.kind = k.kind();
             }
         })
@@ -486,6 +489,11 @@ impl Book {
     /// 凡例の有無を切り替える。
     pub fn toggle_chart_legend(&mut self) -> bool {
         self.set_chart(|s| s.legend = !s.legend)
+    }
+
+    /// 値の軸の目盛り線の有無を切り替える（円には無いので何もしない）。
+    pub fn toggle_chart_gridlines(&mut self) -> bool {
+        self.set_chart(|s| s.gridlines = !s.gridlines && s.kind != ChartKind::Pie)
     }
 
     /// `i` 番目の系列の色（None はテーマの順番の色）。
@@ -860,6 +868,20 @@ mod tests {
         assert_eq!(grip_at(p, false, 101.0, 101.0), Some(Grip::Move));
         assert_eq!(grip_at(p, false, 99.0, 99.0), None);
         assert_eq!(handles(p.rect)[3], r(296.0, 196.0, HANDLE, HANDLE));
+    }
+
+    #[test]
+    fn chart_edit_gridlines_toggle_and_pie() {
+        let mut b = with_chart();
+        let grid = |b: &Book| b.selected_spec().map(|s| s.gridlines);
+        assert_eq!(grid(&b), Some(true));
+        assert!(b.toggle_chart_gridlines());
+        assert_eq!(grid(&b), Some(false));
+        assert!(b.set_chart_kind(NewKind::Pie));
+        assert!(b.toggle_chart_gridlines());
+        assert_eq!(grid(&b), Some(false));
+        assert!(b.set_chart_kind(NewKind::Line));
+        assert_eq!(grid(&b), Some(true));
     }
 
     #[test]

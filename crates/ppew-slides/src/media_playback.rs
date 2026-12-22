@@ -540,6 +540,7 @@ mod tests {
                 ..Transform::default()
             },
             kind: ShapeKind::Picture(Picture {
+                descr: String::new(),
                 image: Image {
                     part: String::new(),
                     data: Arc::from(&b""[..]),

@@ -4,7 +4,7 @@
 use gpui::{Context, Rgba};
 use ppew_core::edit::{CellRange, ShapeAddr};
 use ppew_core::layout::table_cell_rect;
-use ppew_core::model::{Color, Direction, Emu, Rect as EmuRect, ShapeKind};
+use ppew_core::model::{Color, Dash, Direction, Emu, Rect as EmuRect, ShapeKind};
 use ppew_slides::inspector::{
     self as ins, COLORS, Field, PanelKind, TableAction, TransitionChoice, chart_grid, chart_of,
 };
@@ -99,6 +99,20 @@ impl Viewer {
         self.edit(ops, cx);
     }
 
+    /// 資料全体のスライドの大きさを変える（右の欄・コマンド検索）。
+    pub(super) fn set_slide_size(&mut self, choice: usize, cx: &mut Context<Self>) {
+        if self.editing() {
+            self.exit_text(cx);
+        }
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let ops = ppew_slides::slide_ops::slide_size_op(&doc.presentation, choice)
+            .into_iter()
+            .collect();
+        self.edit(ops, cx);
+    }
+
     /// 今のスライドの画面切り替えの種類（右パネル・コマンド検索）。
     pub(super) fn set_transition(&mut self, choice: TransitionChoice, cx: &mut Context<Self>) {
         let Phase::Ready(doc) = &self.phase else {
@@ -126,6 +140,38 @@ impl Viewer {
         self.edit(ops, cx);
     }
 
+    /// 凡例・目盛線の切り替え（右パネル）。
+    pub(super) fn set_chart_options(
+        &mut self,
+        index: usize,
+        legend: bool,
+        gridlines: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let addr = ShapeAddr::top(doc.current, index);
+        let ops = ins::chart_options_op(&doc.presentation, &addr, legend, gridlines)
+            .into_iter()
+            .collect();
+        self.edit(ops, cx);
+    }
+
+    /// 今のスライドの画面切り替えをすべてのスライドに使う。
+    pub(super) fn transition_to_all(&mut self, cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        match ins::transition_all_ops(&doc.presentation, doc.current) {
+            Ok(ops) => {
+                self.edit(ops, cx);
+                self.notify("画面切り替えをすべてのスライドに使いました", false, cx);
+            }
+            Err(why) => self.notify(why, true, cx),
+        }
+    }
+
     /// 塗り（右パネル・コマンド検索）。
     pub(super) fn set_fill(&mut self, color: Option<usize>, cx: &mut Context<Self>) {
         self.geometry_edit(color, ins::fill_op, cx);
@@ -133,6 +179,39 @@ impl Viewer {
 
     pub(super) fn set_line(&mut self, color: Option<usize>, cx: &mut Context<Self>) {
         self.geometry_edit(color, ins::line_op, cx);
+    }
+
+    /// 右の欄の線種。
+    pub(super) fn set_dash(&mut self, dash: Dash, cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let Some(index) = single(ins::panel_kind(doc.slide(), &doc.selection)) else {
+            return;
+        };
+        let ops = ins::dash_op(&doc.presentation, doc.current, index, dash)
+            .into_iter()
+            .collect();
+        self.edit(ops, cx);
+    }
+
+    /// 右の欄の表の見出し・縞。
+    pub(super) fn set_table_style(
+        &mut self,
+        first_row: bool,
+        band_row: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let PanelKind::Table(index) = ins::panel_kind(doc.slide(), &doc.selection) else {
+            return;
+        };
+        let ops = ins::table_style_op(&doc.presentation, doc.current, index, first_row, band_row)
+            .into_iter()
+            .collect();
+        self.edit(ops, cx);
     }
 
     fn geometry_edit(

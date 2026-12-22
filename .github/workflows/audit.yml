@@ -1,0 +1,28 @@
+# 依存ライブラリに知られた弱点（RustSec）が無いかを週1で調べる。必須チェックには入れない。
+# 落ちるのは弱点が見つかったときだけ（保守されていない等の警告では落ちない＝cargo audit の既定）。
+name: audit
+
+on:
+  schedule:
+    - cron: "17 21 * * 0" # 月曜 6:17 JST
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - Cargo.lock
+      - .github/workflows/audit.yml
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: cargo-audit
+      - run: cargo audit

@@ -140,6 +140,7 @@ pub fn sample_chart(preset: ChartPreset) -> Chart {
         categories,
         series,
         show_legend: true,
+        hide_gridlines: false,
     }
 }
 
@@ -366,6 +367,7 @@ pub fn insert_op(
                 p.prst(),
                 Some(Fill::Solid(ACCENT)),
                 Some(Line {
+                    dash: Default::default(),
                     color: ACCENT_DARK,
                     width: Emu(12_700),
                 }),
@@ -379,6 +381,7 @@ pub fn insert_op(
                 "図",
                 centered(size, w, h),
                 ShapeKind::Picture(Picture {
+                    descr: String::new(),
                     image: Image {
                         part,
                         data: img.data,
@@ -394,6 +397,7 @@ pub fn insert_op(
             let width = size.0 * 2 / 3;
             let col_w = width / cols as i64;
             let line = Some(Line {
+                dash: Default::default(),
                 color: Color {
                     r: 0x80,
                     g: 0x80,
@@ -412,6 +416,8 @@ pub fn insert_op(
                 source: None,
             };
             let table = Table {
+                first_row: true,
+                band_row: true,
                 column_widths: vec![Emu(col_w); cols],
                 column_sources: vec![None; cols],
                 rows: (0..rows)
@@ -885,6 +891,7 @@ mod tests {
         let mut child = p.slides[0].shapes[0].clone();
         child.id = 40;
         child.kind = ShapeKind::Picture(Picture {
+            descr: String::new(),
             image: image("/ppt/media/ppew-image2.png"),
             crop: [0; 4],
             shadow: None,

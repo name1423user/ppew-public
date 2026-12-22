@@ -1,7 +1,7 @@
 use super::*;
 
 /// 空白1ページの最小の PDF（相互参照表つき）。
-fn tiny_pdf() -> Vec<u8> {
+pub(crate) fn tiny_pdf() -> Vec<u8> {
     let objs = [
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",

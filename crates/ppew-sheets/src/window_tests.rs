@@ -53,6 +53,9 @@ fn toolbar_fits_1280_also_with_chart_tools() {
         );
     });
     assert!(w.shown("tb-chart-delete"), "グラフを作ると道具が出る");
+    // グラフの層は表の左上から始まる（ずれると画面の外に描いて何も見えない）。
+    let top = w.find("chart-layer").unwrap().top();
+    assert_eq!(top, px(TITLE_H + TOOLBAR_H + FORMULA_H));
     assert!(right(&mut w) <= px(1280.0), "{:?}", right(&mut w));
 }
 
@@ -234,4 +237,307 @@ fn zoom_scales_chart_moves() {
     w.drag(from, from + point(px(64.0), px(20.0)));
     let after = rect(&w);
     assert_eq!((after.x - before.x, after.y - before.y), (128.0, 40.0));
+}
+
+/// CSV の読み込みの画面で区切りを選んで開くと、その区切りで分かれ、保存もその区切りのまま。
+#[test]
+fn a_chosen_csv_delimiter_splits_and_is_kept_on_save() {
+    // EUC-JP の「東京;1,5」（UTF-8 でも Shift_JIS でも読めないので、読み込みの画面が出る）。
+    let body = b"\xc5\xec\xb5\xfe;1,5\r\n";
+    let path = std::env::temp_dir().join(format!("ppew-delim-{}.csv", std::process::id()));
+    std::fs::write(&path, body).unwrap();
+    let file = path.clone();
+    let mut w = Win::open(1280.0, 800.0, move |window, cx| {
+        SheetsApp::new(Some(file.clone().into()), window, cx)
+    });
+    w.settle();
+    w.press("csv-delim-semicolon");
+    w.press("csv-open");
+    w.settle();
+    let cells = book(&w, |b| (b.src().value(0, 0), b.src().value(0, 1)));
+    assert_eq!(cells, ("東京".to_string(), "1,5".to_string()));
+    let saved = book(&w, |b| {
+        crate::csv_open::save_bytes(b.doc.as_ref().unwrap()).unwrap()
+    });
+    assert_eq!(saved, body);
+    let _ = std::fs::remove_file(path);
+}
+
+/// UX-08・AC-036: 開く→調べる→選ぶ→直す→元に戻す→直す→保存して開き直す。
+#[test]
+fn clean_data_scans_picks_applies_undoes_and_saves() {
+    use ppew_sml::Value;
+    let dir = std::env::temp_dir().join(format!("ppew-clean-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("clean.xlsx");
+    let mut wb = ppew_sml::new_workbook().unwrap();
+    for (row, text) in ["1冊", "12/1/2027", " a  b ", "x", "x"]
+        .into_iter()
+        .enumerate()
+    {
+        wb.set_input(0, row as i32 + 1, 1, &format!("'{text}"))
+            .unwrap();
+    }
+    std::fs::write(&path, ppew_sml::save_xlsx_new(&wb).unwrap()).unwrap();
+
+    let p = path.clone();
+    let mut w = Win::open(1280.0, 800.0, |window, cx| {
+        SheetsApp::new(Some(p.into()), window, cx)
+    });
+    let value = |w: &Win<SheetsApp>, row| book(w, |b| b.doc.as_ref().unwrap().wb.value(0, row, 1));
+    let text = |s: &str| Value::Text(s.into());
+
+    w.press("tb-data");
+    w.press("data-5");
+    // 調べるだけでは変えない。日付は聞き、同じ行は初め未選択。
+    let selected = |w: &Win<SheetsApp>| book(w, |b| b.clean.as_ref().unwrap().selected());
+    assert_eq!(selected(&w), 2);
+    assert_eq!(value(&w, 1), text("1冊"));
+    assert_eq!(book(&w, |b| b.plan((900.0, 600.0)).ref_boxes.len()), 4);
+
+    w.press("clean-date-3");
+    w.press("clean-kind-3");
+    assert_eq!(selected(&w), 4);
+    w.press("clean-apply");
+    assert_eq!(value(&w, 1), Value::Number(1.0));
+    // 2027-01-12
+    assert_eq!(value(&w, 2), Value::Number(46399.0));
+    assert_eq!(value(&w, 3), text("a b"));
+    assert_eq!(value(&w, 5), Value::Empty);
+    assert_eq!(book(&w, |b| b.clean.as_ref().unwrap().fixed), Some(4));
+
+    w.keys("secondary-z");
+    assert_eq!(value(&w, 1), text("1冊"));
+    assert_eq!(value(&w, 5), text("x"));
+    assert!(book(&w, |b| b.clean_stale()));
+    w.press("clean-rescan");
+    assert_eq!(selected(&w), 2);
+
+    w.press("clean-apply");
+    // テストには控えの置き場が無く上書きできないので、別名で保存して開き直す。
+    let copy = dir.join("copy.xlsx");
+    w.update(|v, window, cx| v.run_command(crate::command_palette::Command::SaveAs, window, cx));
+    let to = copy.clone();
+    w.cx.simulate_new_path_selection(|_| Some(to));
+    w.settle();
+    let saved = ppew_sml::open_bytes(&std::fs::read(&copy).unwrap()).unwrap();
+    assert_eq!(saved.value(0, 1, 1), Value::Number(1.0));
+    assert_eq!(saved.value(0, 2, 1), text("12/1/2027"));
+    assert_eq!(saved.value(0, 3, 1), text("a b"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// 候補が無ければそう言う。
+#[test]
+fn clean_data_says_when_there_is_nothing_to_fix() {
+    let mut w = open();
+    with_book(&mut w, Book::open_clean);
+    w.press("tb-side");
+    assert!(w.shown("clean-empty"));
+    w.press("clean-close");
+    assert!(book(&w, |b| b.clean.is_none()));
+}
+
+/// UX-07・AC-037〜039: 開く→もとへ進む→さらに進む→戻る→Esc と ✕ で閉じる。表はもとだけ明るい。
+#[test]
+fn explain_walks_to_the_sources_back_and_closes() {
+    let mut w = open();
+    with_book(&mut w, |b| {
+        for (at, v) in [
+            ((0, 0), "10"),
+            ((1, 0), "20"),
+            ((2, 0), "=SUM(A1:A2)"),
+            ((0, 1), "=A3*2"),
+        ] {
+            b.state.sel = at;
+            b.begin_edit(Some(v));
+            b.commit_edit();
+        }
+        b.state.sel = (0, 1);
+        b.sel.collapse();
+    });
+    let at = |w: &Win<SheetsApp>| book(w, |b| b.explain.as_ref().map(|p| p.at));
+    let edits = book(&w, |b| b.edits);
+
+    w.press("tb-data");
+    w.press("data-6");
+    assert_eq!(at(&w), Some((0, 0, 1)));
+    assert!(w.shown("explain-sentence"));
+    // B1 のもとは A3 だけ: A3 と B1 は明るいまま、A1 は暗くなる。
+    let bg = |w: &Win<SheetsApp>, cell| {
+        book(w, |b| {
+            let p = b.plan((900.0, 600.0));
+            p.cells.iter().find(|c| c.at == cell).map(|c| c.bg)
+        })
+    };
+    assert_eq!(bg(&w, (2, 0)), Some(crate::theme::CELL_BG));
+    assert_ne!(bg(&w, (0, 0)), Some(crate::theme::CELL_BG));
+
+    w.press("explain-src-0");
+    assert_eq!(at(&w), Some((0, 2, 0)));
+    assert_eq!(book(&w, |b| b.state.sel), (2, 0));
+    assert_eq!(bg(&w, (0, 0)), Some(crate::theme::CELL_BG));
+    // SUM の範囲の2つ目のセル（打ち込んだ数）へ。
+    w.press("explain-src-1");
+    assert_eq!(at(&w), Some((0, 1, 0)));
+    let view = book(&w, |b| b.explain.as_ref().unwrap().view.clone());
+    assert_eq!((view.formula, view.value.as_str()), (None, "20"));
+    assert_eq!(view.used_by.len(), 1, "A3 が使っている");
+
+    w.press("explain-back");
+    assert_eq!(at(&w), Some((0, 2, 0)));
+    w.press("explain-back");
+    assert_eq!(at(&w), Some((0, 0, 1)));
+    assert_eq!(book(&w, |b| b.state.sel), (0, 1));
+    assert!(!w.shown("explain-back"));
+    assert_eq!(book(&w, |b| b.edits), edits, "調べるだけで本は変えない");
+
+    w.keys("escape");
+    assert_eq!(at(&w), None);
+    assert_eq!(bg(&w, (0, 0)), Some(crate::theme::CELL_BG));
+    with_book(&mut w, Book::open_explain);
+    w.press("explain-close");
+    assert_eq!(at(&w), None);
+}
+
+/// 右クリックのメニューから開き、別のシートで使っている所へ進んで戻る。
+#[test]
+fn explain_opens_from_a_right_click_and_crosses_sheets() {
+    let mut w = open();
+    with_book(&mut w, |b| {
+        b.begin_edit(Some("5"));
+        b.commit_edit();
+    });
+    w.press("sheet-add");
+    with_book(&mut w, |b| {
+        b.state.sel = (0, 0);
+        b.begin_edit(Some("=Sheet1!A1+1"));
+        b.commit_edit();
+        b.switch(0);
+        b.state.sel = (3, 3);
+    });
+    let top = TITLE_H + TOOLBAR_H + FORMULA_H;
+    let a1 = point(px(HDR_W + 5.0), px(top + HDR_H + 3.0));
+    let (button, modifiers) = (gpui::MouseButton::Right, gpui::Modifiers::default());
+    w.cx.simulate_mouse_down(a1, button, modifiers);
+    w.cx.simulate_mouse_up(a1, button, modifiers);
+    w.settle();
+    assert_eq!(book(&w, |b| b.state.sel), (0, 0));
+    w.press("cell-0");
+    let at = |w: &Win<SheetsApp>| book(w, |b| b.explain.as_ref().map(|p| p.at));
+    assert_eq!(at(&w), Some((0, 0, 0)));
+    w.press("explain-use-0");
+    assert_eq!((at(&w), book(&w, |b| b.active)), (Some((1, 0, 0)), 1));
+    w.press("explain-back");
+    assert_eq!((at(&w), book(&w, |b| b.active)), (Some((0, 0, 0)), 0));
+
+    // グラフが使っていれば、押すとそのグラフが選ばれる（欄はそのまま）。
+    with_book(&mut w, |b| {
+        b.explain = None;
+        for (i, v) in ["a", "b", "1", "2"].into_iter().enumerate() {
+            b.state.sel = (i / 2, i % 2);
+            b.begin_edit(Some(v));
+            b.commit_edit();
+        }
+        b.sel.start_drag((0, 0));
+        b.state.sel = (1, 1);
+        assert!(b.add_chart(crate::chart_edit::NewKind::Bar));
+        b.chart_sel = None;
+        b.sel.collapse();
+        b.state.sel = (1, 1);
+        b.open_explain();
+    });
+    w.press("explain-chart-0");
+    assert!(book(&w, |b| b.chart_sel.is_some() && b.explain.is_some()));
+}
+
+/// 試し書き: つまみ・ボタン・入力欄で試し、案を残し、表に入れて1回で戻す。試している間は本が変わらない。
+#[test]
+fn whatif_tries_keeps_plans_and_applies_in_one_undo() {
+    let mut w = open();
+    with_book(&mut w, |b| {
+        // A1「冊数」B1=10、C1=B1*500
+        for (c, v) in ["冊数", "10", "=B1*500"].into_iter().enumerate() {
+            b.state.sel = (0, c);
+            b.begin_edit(Some(v));
+            b.commit_edit();
+        }
+        b.sel.collapse();
+        b.state.sel = (0, 1);
+    });
+    let edits = book(&w, |b| b.edits);
+    w.press("tb-data");
+    w.press("data-7");
+    assert!(w.shown("field-whatif-0"), "欄が開く");
+    let cell = |w: &Win<SheetsApp>, c: usize| book(w, |b| b.src().input(0, c));
+    let knob = |w: &Win<SheetsApp>| book(w, |b| b.whatif.as_ref().unwrap().knobs[0].value);
+    let row = |w: &Win<SheetsApp>| book(w, |b| b.whatif.as_ref().unwrap().rows[0].clone());
+    assert_eq!(row(&w).name, "冊数（C1）");
+    assert!(!w.shown("whatif-apply"), "変えるまで押せる物を出さない");
+
+    w.press("whatif-plus-0");
+    assert_eq!(knob(&w), 11.0);
+    assert_eq!((row(&w).now, row(&w).tried), ("5000".into(), "5500".into()));
+    assert_eq!(row(&w).diff.as_deref(), Some("+500"));
+    w.press("whatif-keep");
+
+    // つまみの右端まで引くと 20。
+    let track = w.find("whatif-slider-0").unwrap();
+    w.drag(
+        track.center(),
+        point(track.right() + px(40.0), track.center().y),
+    );
+    assert_eq!(knob(&w), 20.0);
+    w.keys("secondary-a");
+    w.press("field-whatif-0");
+    with_book(&mut w, |b| {
+        let f = b.field.as_mut().unwrap();
+        f.input = ppew_ui::line_input::LineInput::new("３０");
+    });
+    w.keys("enter");
+    assert_eq!(knob(&w), 30.0);
+    assert_eq!(row(&w).plans, [(1, "5500".into())]);
+    // ここまで表は変わらない。
+    assert_eq!((cell(&w, 1), book(&w, |b| b.edits)), ("10".into(), edits));
+
+    w.press("whatif-apply");
+    assert_eq!(cell(&w, 1), "30");
+    assert_eq!(book(&w, |b| b.src().value(0, 2)), "15000");
+    assert_eq!(knob(&w), 30.0);
+    assert!(!w.shown("whatif-apply"));
+    with_book(&mut w, |b| b.undo_redo(false, (800.0, 600.0)));
+    assert_eq!(cell(&w, 1), "10");
+    assert_eq!(knob(&w), 10.0);
+
+    w.press("whatif-use-1");
+    assert_eq!(knob(&w), 11.0);
+    w.press("whatif-drop-1");
+    assert!(book(&w, |b| b.plans.is_empty()));
+    w.keys("escape");
+    assert!(book(&w, |b| b.whatif.is_none()));
+}
+
+/// 試し書き: 数の無い選択は空の状態、閲覧モードでは開かない・出さない、✕ で閉じる。
+#[test]
+fn whatif_empty_reader_and_close() {
+    let mut w = open();
+    with_book(&mut w, Book::open_whatif);
+    w.press("tb-side");
+    assert!(w.shown("whatif-empty"));
+    w.press("whatif-close");
+    assert!(book(&w, |b| b.whatif.is_none()));
+    with_book(&mut w, |b| {
+        b.begin_edit(Some("5"));
+        b.commit_edit();
+        b.state.sel = (0, 0);
+        b.open_whatif();
+        b.reader = true;
+    });
+    assert!(!book(&w, |b| b.whatif_visible()));
+    assert!(!w.shown("field-whatif-0"));
+    with_book(&mut w, |b| {
+        b.whatif = None;
+        b.open_whatif();
+    });
+    assert!(book(&w, |b| b.whatif.is_none()));
 }

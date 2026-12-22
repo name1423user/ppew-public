@@ -19,6 +19,26 @@ pub struct Line {
     pub height: f64,
 }
 
+/// 認識する言語。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Languages {
+    Japanese,
+    English,
+    #[default]
+    Both,
+}
+
+impl Languages {
+    /// OS の認識に渡す言語の印（優先順）。Windows は1つの言語しか使えないので、先頭を使う。
+    pub fn tags(self) -> &'static [&'static str] {
+        match self {
+            Languages::Japanese => &["ja-JP"],
+            Languages::English => &["en-US"],
+            Languages::Both => &["ja-JP", "en-US"],
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     /// この OS の文字認識はまだ無い。
@@ -27,6 +47,8 @@ pub enum Error {
     Failed,
     /// Windows に日本語の文字認識（言語パック）が無い。
     NoJapanese,
+    /// Windows に英語の文字認識（言語パック）が無い。
+    NoEnglish,
 }
 
 impl std::fmt::Display for Error {
@@ -35,27 +57,28 @@ impl std::fmt::Display for Error {
             Error::Unsupported => "この OS の文字認識にはまだ対応していません",
             Error::Failed => "文字を認識できませんでした",
             Error::NoJapanese => "日本語の文字認識には Windows の日本語言語パックが必要です",
+            Error::NoEnglish => "英語の文字認識には Windows の英語言語パックが必要です",
         })
     }
 }
 
 impl std::error::Error for Error {}
 
-/// 画像（PNG・JPEG などの中身。背景は不透明にする）から日本語と英語を行ごとに認識する。
+/// 画像（PNG・JPEG などの中身。背景は不透明にする）から `languages` の文字を行ごとに認識する。
 /// 終わるまで戻らないので、画面のスレッドの外で呼ぶ。
 #[cfg(target_os = "macos")]
-pub fn recognize(image: &[u8]) -> Result<Vec<Line>, Error> {
-    mac::recognize(image)
+pub fn recognize(image: &[u8], languages: Languages) -> Result<Vec<Line>, Error> {
+    mac::recognize(image, languages.tags())
 }
 
-/// 画像（PNG・JPEG などの中身。背景は不透明にする）から日本語と英語を行ごとに認識する。
+/// 画像（PNG・JPEG などの中身。背景は不透明にする）から `languages` の文字を行ごとに認識する。
 /// 終わるまで戻らないので、画面のスレッドの外で呼ぶ。
 #[cfg(windows)]
-pub fn recognize(image: &[u8]) -> Result<Vec<Line>, Error> {
-    windows_ocr::recognize(image)
+pub fn recognize(image: &[u8], languages: Languages) -> Result<Vec<Line>, Error> {
+    windows_ocr::recognize(image, languages)
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-pub fn recognize(_image: &[u8]) -> Result<Vec<Line>, Error> {
+pub fn recognize(_image: &[u8], _languages: Languages) -> Result<Vec<Line>, Error> {
     Err(Error::Unsupported)
 }

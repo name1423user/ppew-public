@@ -151,6 +151,26 @@ pub fn text_ja() -> Vec<u8> {
     )
 }
 
+/// 日本語（UniJIS-UCS2-H・ToUnicode なし・フォント非埋め込み。reportlab の CID フォントと同じ形）。
+#[allow(dead_code)]
+pub fn text_ja_unijis(text: &str) -> Vec<u8> {
+    let hex: String = text.encode_utf16().map(|u| format!("{u:04X}")).collect();
+    doc(
+        &[format!("BT /F1 24 Tf 50 780 Td <{hex}> Tj ET\n").into_bytes()],
+        "/Font << /F1 5 0 R >>",
+        |_| String::new(),
+        "",
+        vec![
+            b"<< /Type /Font /Subtype /Type0 /BaseFont /HeiseiMin-W3 /Encoding /UniJIS-UCS2-H \
+              /DescendantFonts [6 0 R] >>"
+                .to_vec(),
+            b"<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HeiseiMin-W3 \
+              /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 2 >> /DW 1000 >>"
+                .to_vec(),
+        ],
+    )
+}
+
 /// 注釈（リンク・付箋・蛍光ペン・テキストボックス）。外部 URI のリンクを含む。
 pub fn annotations() -> Vec<u8> {
     let annots = [

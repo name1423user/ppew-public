@@ -749,3 +749,30 @@ fn check_and_radio_as_and_v() {
         b"Off"
     );
 }
+
+#[test]
+fn font_size_is_written_to_da_and_read_back() {
+    use ppew_pdfcore::form::read_form;
+    use ppew_pdfcore::save::save_form_values_sized;
+    let limits = Limits::default();
+    let src = pdf(
+        "/DA (/Helv 9 Tf 1 0 0 rg)",
+        "4 0 R",
+        &[widget("/FT /Tx /Rect [0 0 100 40]")],
+    );
+    assert_eq!(read_form(&src, &limits).unwrap().fields[0].font_size, 9.0);
+    let out =
+        save_form_values_sized(&src, &[("f", "A")], &[("f", 18.0)], FONT, None, &limits).unwrap();
+    assert!(out.starts_with(&src), "追記保存");
+    let d = open_lopdf(&out, "", &limits).unwrap();
+    assert!(ap(&d).contains("18.000 Tf 1 0 0 rg"));
+    assert_eq!(read_form(&out, &limits).unwrap().fields[0].font_size, 18.0);
+    // 大きさを指定しない次の記入でも残る。
+    let again = save_form_values(&out, &[("f", "B")], FONT, &limits).unwrap();
+    assert_eq!(
+        read_form(&again, &limits).unwrap().fields[0].font_size,
+        18.0
+    );
+    let bad = save_form_values_sized(&src, &[("f", "A")], &[("f", f32::NAN)], FONT, None, &limits);
+    assert!(matches!(bad, Err(SaveError::Invalid)));
+}

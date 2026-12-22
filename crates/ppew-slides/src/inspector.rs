@@ -5,8 +5,8 @@
 
 use ppew_core::edit::{self as te, CellRange, EditError, Op, ShapeAddr};
 use ppew_core::model::{
-    Chart, ChartKind, Color, Direction, Emu, Fill, Line, Presentation, Shape, ShapeKind, Slide,
-    Transition, TransitionKind,
+    Chart, ChartKind, Color, Dash, Direction, Emu, Fill, Line, Picture, Presentation, Shape,
+    ShapeKind, Slide, Table, Transition, TransitionKind,
 };
 use ppew_ooxml::ChartEditError;
 
@@ -89,6 +89,8 @@ pub enum Field {
     RowHeight,
     /// 今のスライドの画面切り替えの長さ（秒）。図形の番号は使わない。
     TransitionDuration,
+    /// 画像の代わりの文（数値でなく文字の欄）。
+    AltText,
     /// グラフのデータ表の1セル（`x` は散布図の x の値）。
     Chart {
         series: usize,
@@ -109,6 +111,7 @@ impl Field {
             Field::ColumnWidth => "列の幅",
             Field::RowHeight => "行の高さ",
             Field::TransitionDuration => "長さ",
+            Field::AltText => "代わりの文",
             Field::Chart { .. } => "値",
         }
     }
@@ -158,6 +161,10 @@ pub fn field_value(pres: &Presentation, slide: usize, shape: usize, field: Field
         Field::Y => format_cm(r.y),
         Field::Width => format_cm(r.width),
         Field::Height => format_cm(r.height),
+        Field::AltText => match &s.kind {
+            ShapeKind::Picture(p) => p.descr.clone(),
+            _ => String::new(),
+        },
         Field::ColumnWidth | Field::RowHeight | Field::TransitionDuration | Field::Chart { .. } => {
             String::new()
         }
@@ -228,7 +235,66 @@ pub fn line_op(pres: &Presentation, slide: usize, shape: usize, c: Option<Color>
         g.line = c.map(|color| Line {
             color,
             width: g.line.as_ref().map_or(DEFAULT_LINE, |l| l.width),
+            dash: g.line.as_ref().map_or(Dash::Solid, |l| l.dash),
         })
+    })
+}
+
+/// 線種の選び（右の欄の並び順）。
+pub const DASHES: [(Dash, &str); 5] = [
+    (Dash::Solid, "実線"),
+    (Dash::Dot, "点線"),
+    (Dash::Dash, "破線"),
+    (Dash::DashDot, "一点鎖線"),
+    (Dash::LongDash, "長い破線"),
+];
+
+/// 線種を変える。線の無い図形・図形でない物は `None`。
+pub fn dash_op(pres: &Presentation, slide: usize, shape: usize, dash: Dash) -> Option<Op> {
+    geometry_op(pres, slide, shape, |g| {
+        if let Some(l) = &mut g.line {
+            l.dash = dash;
+        }
+    })
+}
+
+/// 表の「1行目を見出しにする」「1行おきに塗る」。表でない・変わらないなら `None`。
+pub fn table_style_op(
+    pres: &Presentation,
+    slide: usize,
+    shape: usize,
+    first_row: bool,
+    band_row: bool,
+) -> Option<Op> {
+    let ShapeKind::Table(t) = &pres.slides.get(slide)?.shapes.get(shape)?.kind else {
+        return None;
+    };
+    ((t.first_row, t.band_row) != (first_row, band_row)).then(|| Op::ReplaceTable {
+        shape: ShapeAddr::top(slide, shape),
+        new: Box::new(Table {
+            first_row,
+            band_row,
+            ..t.clone()
+        }),
+    })
+}
+
+/// 画像の代わりの文を `text` にする（空は消す）。画像でない・変わらないなら `None`。
+pub fn alt_text_op(pres: &Presentation, slide: usize, shape: usize, text: &str) -> Option<Op> {
+    let s = pres.slides.get(slide)?.shapes.get(shape)?;
+    let ShapeKind::Picture(p) = &s.kind else {
+        return None;
+    };
+    let descr = text.trim();
+    (p.descr != descr).then(|| Op::ReplaceShape {
+        shape: ShapeAddr::top(slide, shape),
+        new: Box::new(Shape {
+            kind: ShapeKind::Picture(Picture {
+                descr: descr.to_owned(),
+                ..p.clone()
+            }),
+            ..s.clone()
+        }),
     })
 }
 
@@ -522,6 +588,41 @@ pub fn chart_value_op(
     }))
 }
 
+/// グラフの凡例・目盛線を切り替える操作（グラフが読めないときは `None`）。
+pub fn chart_options_op(
+    pres: &Presentation,
+    addr: &ShapeAddr,
+    legend: bool,
+    gridlines: bool,
+) -> Option<Op> {
+    let c = chart_of(pres, addr).ok()?;
+    ((c.show_legend, !c.hide_gridlines) != (legend, gridlines)).then(|| Op::SetChartOptions {
+        shape: addr.clone(),
+        show_legend: legend,
+        hide_gridlines: !gridlines,
+    })
+}
+
+/// 今のスライドの画面切り替えを全スライドに使う操作（1回の元に戻すになるようまとめて適用する）。
+/// 読めない種類は保存で書けないので断る。
+pub fn transition_all_ops(pres: &Presentation, slide: usize) -> Result<Vec<Op>, &'static str> {
+    let now = pres
+        .slides
+        .get(slide)
+        .ok_or("スライドが見つかりません")?
+        .transition
+        .clone();
+    if matches!(
+        now.as_ref().map(|t| &t.kind),
+        Some(TransitionKind::Other(_))
+    ) {
+        return Err("この画面切り替えはほかのスライドに使えません");
+    }
+    Ok((0..pres.slides.len())
+        .filter_map(|i| set_transition(pres, i, now.clone()))
+        .collect())
+}
+
 /// スライドの背景を単色 `c`（`None` は背景なし）にする操作。今と同じなら `None`。
 pub fn background_op(pres: &Presentation, slide: usize, c: Option<Color>) -> Option<Op> {
     let fill = c.map(Fill::Solid);
@@ -704,8 +805,8 @@ mod tests {
     use super::*;
     use ppew_core::edit::History;
     use ppew_core::model::{
-        ChartRef, ChartSeries, Geometry, Paragraph, Rect, Run, SourceRef, Table, TableCell,
-        TableRow, TextBody, Transform,
+        ChartRef, ChartSeries, Geometry, Paragraph, Rect, Run, SourceRef, TableCell, TableRow,
+        TextBody, Transform,
     };
 
     fn shape(kind: ShapeKind) -> Shape {
@@ -744,6 +845,8 @@ mod tests {
 
     fn table(rows: usize, cols: usize) -> Table {
         Table {
+            band_row: false,
+            first_row: false,
             column_widths: vec![Emu(360_000); cols],
             column_sources: vec![None; cols],
             rows: (0..rows)
@@ -882,6 +985,7 @@ mod tests {
         assert_eq!(
             g.line,
             Some(Line {
+                dash: Default::default(),
                 color: red,
                 width: DEFAULT_LINE
             })
@@ -1168,6 +1272,58 @@ mod tests {
         assert_eq!(t(&p).map(|t| t.duration_ms), Some(1000));
         // 無いスライド
         assert_eq!(transition_op(&p, 9, TransitionChoice::Fade), None);
+        Ok(())
+    }
+
+    #[test]
+    fn dash_table_style_and_alt_text_ops_undo() -> Result<(), EditError> {
+        let picture = ShapeKind::Picture(Picture {
+            image: ppew_core::model::Image {
+                part: String::new(),
+                data: std::sync::Arc::from(Vec::new()),
+            },
+            crop: [0; 4],
+            shadow: None,
+            media: None,
+            descr: String::new(),
+        });
+        let mut p = Presentation {
+            slides: vec![Slide {
+                shapes: vec![
+                    shape(ShapeKind::Geometry(Geometry::default())),
+                    shape(ShapeKind::Table(table(2, 2))),
+                    shape(picture),
+                ],
+                ..Slide::default()
+            }],
+            ..Presentation::default()
+        };
+        let base = p.clone();
+        let mut h = History::new();
+        // 線の無い図形の線種は変えない
+        assert_eq!(dash_op(&p, 0, 0, Dash::Dot), None);
+        let op = line_op(&p, 0, 0, Some(Color::BLACK)).ok_or(EditError::WrongTarget)?;
+        h.apply(&mut p, op)?;
+        let op = dash_op(&p, 0, 0, Dash::Dot).ok_or(EditError::WrongTarget)?;
+        h.apply(&mut p, op)?;
+        // 色を変えても線種は残る
+        let op = line_op(&p, 0, 0, Some(Color::WHITE)).ok_or(EditError::WrongTarget)?;
+        h.apply(&mut p, op)?;
+        assert!(matches!(&p.slides[0].shapes[0].kind,
+            ShapeKind::Geometry(g) if g.line.as_ref().is_some_and(|l| l.dash == Dash::Dot)));
+
+        assert_eq!(table_style_op(&p, 0, 1, false, false), None);
+        let op = table_style_op(&p, 0, 1, true, false).ok_or(EditError::WrongTarget)?;
+        h.apply(&mut p, op)?;
+
+        assert_eq!(alt_text_op(&p, 0, 2, "  "), None);
+        assert_eq!(alt_text_op(&p, 0, 0, "図形"), None);
+        let op = alt_text_op(&p, 0, 2, " 猫 ").ok_or(EditError::WrongTarget)?;
+        h.apply(&mut p, op)?;
+        assert_eq!(field_value(&p, 0, 2, Field::AltText), "猫");
+
+        while h.undo(&mut p)? {}
+        assert_eq!(p, base);
         Ok(())
     }
 }

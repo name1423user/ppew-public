@@ -167,3 +167,15 @@ fn command_palette_keys_and_run_order() {
     assert_eq!(p.results.len(), e.len());
     assert_eq!(p.results[0], 0);
 }
+
+#[test]
+fn command_palette_category_and_forget_password() {
+    assert_eq!(category(Command::Tool(Tool::Marker)), "注釈");
+    assert_eq!(category(Command::Find), "編集");
+    assert_eq!(category(Command::ToggleReader), "表示");
+    let mut c = ctx();
+    assert!(available(Command::ForgetPassword, &c).is_err());
+    c.saved_password = true;
+    c.reading = true;
+    assert!(available(Command::ForgetPassword, &c).is_ok());
+}

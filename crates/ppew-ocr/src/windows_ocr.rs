@@ -9,16 +9,19 @@ use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
 use windows::core::{HSTRING, Result};
 
-use crate::{Error, Line, words};
+use crate::{Error, Languages, Line, words};
 
-pub fn recognize(image: &[u8]) -> std::result::Result<Vec<Line>, Error> {
+pub fn recognize(image: &[u8], languages: Languages) -> std::result::Result<Vec<Line>, Error> {
     // DataWriter::WriteBytes は 4GiB 以上で panic するので先に断る
     if u32::try_from(image.len()).is_err() {
         return Err(Error::Failed);
     }
-    run(image, "ja")
-        .map_err(|_| Error::Failed)?
-        .ok_or(Error::NoJapanese)
+    // 日本語の認識は英字も読むので、「両方」は日本語で読む。
+    let (tag, missing) = match languages {
+        Languages::English => ("en", Error::NoEnglish),
+        Languages::Japanese | Languages::Both => ("ja", Error::NoJapanese),
+    };
+    run(image, tag).map_err(|_| Error::Failed)?.ok_or(missing)
 }
 
 /// 言語 `tag` で認識する。その言語のパックが無ければ `None`。
@@ -106,7 +109,7 @@ mod tests {
         let _ = writeln!(log, "PROBE OCR の言語: {tags:?}");
         // 日本語が無い環境（CI の windows は en-US だけ）では、呼び出し側が区別できるエラーになる
         if !tags.iter().any(|t| t.starts_with("ja")) {
-            let result = recognize(include_bytes!("../tests/ocr_japanese.png"));
+            let result = recognize(include_bytes!("../tests/ocr_japanese.png"), Languages::Both);
             assert_eq!(result.err(), Some(Error::NoJapanese));
         }
         let Some(tag) = tags.iter().find(|t| t.starts_with("en")).or(tags.first()) else {

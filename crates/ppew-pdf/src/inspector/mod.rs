@@ -5,6 +5,7 @@ use ppew_pdfcore::form::FieldInfo;
 use ppew_pdfcore::model::FieldKind;
 
 mod view;
+pub(crate) use view::rows;
 
 /// いま選んでいる物の種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,18 +28,15 @@ pub enum Action {
     Width,
     Opacity,
     Delete,
-    Undo,
-    Redo,
-    Save,
 }
 
 /// 種類ごとに出す操作。注釈以外は表示のみ（フォーム・署名・文字は値の変更を別の入口で行う）。
 pub fn actions(kind: Kind) -> &'static [Action] {
     use Action::*;
     match kind {
-        Kind::Annotation => &[Color, Width, Opacity, Delete, Undo, Redo, Save],
-        Kind::Page => &[Undo, Redo, Save],
-        Kind::Field | Kind::Signature | Kind::TextBlock => &[],
+        Kind::Annotation => &[Color, Width, Opacity, Delete],
+        // 元に戻す・やり直す・保存は題名の帯にある（D-157: 同じ操作を2か所に置かない）。
+        Kind::Page | Kind::Field | Kind::Signature | Kind::TextBlock => &[],
     }
 }
 

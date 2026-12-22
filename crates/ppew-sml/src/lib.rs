@@ -5,9 +5,11 @@ use ironcalc::base::types::{Cell, FormulaValue};
 use ppew_core::package::{Limits, open_package_bytes};
 mod chart;
 mod chart_save;
+mod clean;
 mod cond_save;
 mod csv;
 mod edit;
+mod explain;
 mod fn_case;
 mod format;
 mod functions;
@@ -24,11 +26,13 @@ mod struct_save;
 mod style;
 mod style_save;
 mod view_save;
+mod whatif;
 mod xls;
 pub use chart::{
     CHART_RANGE_MAX_CELLS, CellAnchor, ChartAnchor, ChartContent, ChartSpec, MSG_TOO_MANY_CHARTS,
     SheetChart,
 };
+pub use clean::{Candidate, CleanKind};
 pub use csv::{
     CELL_MAX_CHARS, CsvEncoding, CsvOptions, CsvSaveInfo, MSG_CSV_CELL_CUT, MSG_CSV_REPLACED,
     MSG_CSV_UNMAPPABLE, check_csv_overwrite, csv_save_warning, open_csv_bytes,
@@ -42,6 +46,7 @@ pub use edit::{
     PIVOT_MAX_CELLS, PasteKind, PivotDest, ROW_HEIGHT_MAX, SHEET_NAME_MAX_CHARS, SORT_MAX_KEYS,
     SortKey, TextFilter, UNDO_LIMIT, Validation, ValidationKind, ValidationOp, parse_tsv,
 };
+pub use explain::{Area, ChartUse, ExplainLimits, Explanation, Source};
 pub use format::{
     BorderChange, BorderTarget, FONT_NAME_MAX_CHARS, FONT_SIZE_RANGE, FormatChange,
     NUM_FMT_CURRENCY, NUM_FMT_DATE, NUM_FMT_GENERAL, NUM_FMT_MAX_CHARS, NUM_FMT_NUMBER,
@@ -59,6 +64,7 @@ pub use style::{
     BorderSide, CellFmt, CellFmtDiff, DEFAULT_COL_PX, DEFAULT_ROW_PX, DataBarFmt, HAlign, IconFmt,
     LineStyle, VAlign,
 };
+pub use whatif::{Outcome, TRIAL_INPUT_MAX, Trial, TrialCell, WhatIf};
 pub use xls::open_xls_bytes;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

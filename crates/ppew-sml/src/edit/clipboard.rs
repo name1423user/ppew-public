@@ -722,7 +722,7 @@ impl Workbook {
     }
 
     /// セルの値。`value` と違い、計算したエラーも `Value::Error` で返す（`value` は文字で返す）。
-    pub(super) fn typed_value(&self, sheet: u32, r: i32, c: i32) -> Value {
+    pub(crate) fn typed_value(&self, sheet: u32, r: i32, c: i32) -> Value {
         if self.is_frozen(sheet, r, c) {
             return self.value(sheet, r, c);
         }
