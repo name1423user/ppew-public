@@ -30,6 +30,15 @@ pub const CHART_FRAME_BG: u32 = 0xffffff;
 pub const CHART_FRAME_TEXT: u32 = 0x5f6368;
 pub const CHART_FRAME_LINE: u32 = 0xa0a0a0;
 
+/// 選んだ範囲のセルの地: 元の色にアプリの色を 2 割重ねる（塗りのあるセルでも元の色が分かる）。
+pub fn selected_bg(base: u32) -> u32 {
+    let channel = |shift: u32| {
+        let (b, a) = ((base >> shift) & 0xff, (COPY_MARK >> shift) & 0xff);
+        ((b * 4 + a) / 5) << shift
+    };
+    channel(16) | channel(8) | channel(0)
+}
+
 // gpui::rgb は const fn ではないので、定数用に同じ変換を持つ。
 pub const fn rgb(hex: u32) -> Rgba {
     Rgba {
@@ -94,6 +103,13 @@ mod tests {
         assert!(contrast(ACCENT, BACKGROUND) < 4.5);
         assert!(contrast(rgb(0xa0a0a0), rgb(0xffffff)) < 4.5);
         assert!((contrast(rgb(0xffffff), rgb(0)) - 21.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn selection_keeps_the_cell_fill_visible() {
+        assert_eq!(selected_bg(0x000000), 0x17271d);
+        assert_ne!(selected_bg(0xff0000), selected_bg(0x0000ff));
+        assert_ne!(selected_bg(0xffffff), 0xffffff);
     }
 
     #[test]

@@ -1907,10 +1907,11 @@ fn plan_block(
             if w <= 0.0 || h <= 0.0 {
                 continue; // 非表示の列・行
             }
+            let base = st.bg.unwrap_or(theme::BACKGROUND_HEX);
             let bg = if in_range {
-                0x2a3a55
+                theme::selected_bg(base)
             } else {
-                st.bg.unwrap_or(theme::BACKGROUND_HEX)
+                base
             };
             let fg = [st.color, Some(theme::TEXT_HEX)]
                 .into_iter()
@@ -2129,8 +2130,14 @@ mod tests {
         assert_eq!(hot(&p.col_heads), [false, true, true, false]);
         assert_eq!(hot(&p.row_heads), [false, true, true, false]);
         let fill = |l, t| at(&p, l, t).bg;
-        assert_eq!(fill(HDR_W + 64.0, HDR_H + 20.0), 0x2a3a55);
-        assert_eq!(fill(HDR_W + 128.0, HDR_H + 40.0), 0x2a3a55);
+        assert_eq!(
+            fill(HDR_W + 64.0, HDR_H + 20.0),
+            theme::selected_bg(theme::BACKGROUND_HEX)
+        );
+        assert_eq!(
+            fill(HDR_W + 128.0, HDR_H + 40.0),
+            theme::selected_bg(theme::BACKGROUND_HEX)
+        );
         assert_eq!(fill(HDR_W + 192.0, HDR_H + 60.0), theme::BACKGROUND_HEX);
         assert_eq!(fill(HDR_W, HDR_H), theme::BACKGROUND_HEX);
     }
