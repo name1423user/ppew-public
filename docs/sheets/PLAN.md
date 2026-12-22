@@ -202,6 +202,11 @@
 - 検証コマンド: `cargo test -p ppew-sml whatif`、`cargo test -p ppew-sheets whatif`
 - 手動確認: つまみを引いた時の追従（大きい表）、欄の見た目、表の色の枠。
 
+### UX-01: 前の版をのぞく
+- 対応: AC-046〜050。`crates/ppew-sml/src/diff.rs`（違い）、`crates/ppew-ui/src/versions.rs`（目盛りと「この時／いま」。Slides・PDF・Writer でも使う）、`crates/ppew-sheets/src/versions_ui.rs`（画面）。
+- 検証コマンド: `cargo test -p ppew-sml version`、`cargo test -p ppew-sheets versions`
+- 手動確認: 「写しとして開く」の保存先の選択画面（Mac）、大きい本での版の読み込みと「全部戻す」の待ち時間。
+
 ---
 
 ## 対応表
@@ -248,4 +253,5 @@
 | AC-035 | M3-T09 |
 | AC-036 | UX-08-T01 |
 | AC-041〜045 | UX-09 |
+| AC-046〜050 | UX-01 |
 | 基盤 | M0-T01, M0-T02 |

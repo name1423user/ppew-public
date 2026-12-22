@@ -8,6 +8,7 @@ mod chart_save;
 mod clean;
 mod cond_save;
 mod csv;
+mod diff;
 mod edit;
 mod explain;
 mod fn_case;
@@ -38,6 +39,7 @@ pub use csv::{
     MSG_CSV_UNMAPPABLE, check_csv_overwrite, csv_save_warning, open_csv_bytes,
     open_csv_bytes_limited, save_csv, save_csv_checked,
 };
+pub use diff::{CellDiff, CellState, VersionDiff};
 pub use edit::{
     Applied, AutoFilter, BROKEN as CALC_BROKEN_MSG, CF_RANK_MAX, CHART_EMU_MAX, CHART_MAX_SERIES,
     CHART_TITLE_MAX_CHARS, COL_WIDTH_MAX, CellRange, CfOp, CfRuleInfo, CfRuleSpec, CfStyle, Edit,

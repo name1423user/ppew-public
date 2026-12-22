@@ -40,6 +40,7 @@ mod testkit;
 mod theme;
 mod ui_layout;
 mod validation;
+mod versions_ui;
 mod whatif_ui;
 #[cfg(test)]
 mod window_tests;
@@ -157,6 +158,10 @@ struct SheetsApp {
     over: FocusHandle,
     /// 題名の帯をつかんでいる（動かしたら窓を動かす）。
     moving: bool,
+    /// 控えのフォルダ（テストでは None か一時フォルダ。使う人の控えに触らない）。
+    backups: Option<PathBuf>,
+    /// 開いている「前の版をのぞく」。
+    versions: Option<versions_ui::Versions>,
 }
 
 impl SheetsApp {
@@ -186,6 +191,8 @@ impl SheetsApp {
             menu: None,
             over: cx.focus_handle(),
             moving: false,
+            backups: autosave::backup_dir(),
+            versions: None,
         };
         Self::watch_close(window, cx);
         match arg {
@@ -250,6 +257,7 @@ impl SheetsApp {
         cx: &mut Context<Self>,
     ) {
         self.phase = Phase::Loading;
+        self.versions = None;
         self.autosave_task = None;
         self.watch_task = None;
         cx.notify();
@@ -1191,6 +1199,7 @@ impl SheetsApp {
             C::CleanData => self.book_op(Book::open_clean, cx),
             C::Explain => self.book_op(Book::open_explain, cx),
             C::WhatIf => self.book_op(Book::open_whatif, cx),
+            C::Versions => self.open_versions(window, cx),
             C::AddPivot => {
                 self.panel.reveal(width);
                 self.book_op(
@@ -2360,6 +2369,13 @@ impl Render for SheetsApp {
             Phase::Loading => {
                 let body = self.start_screen(None, true, false, cx);
                 framed(self, body, cx)
+            }
+            Phase::Ready(_) if self.versions.is_some() => {
+                let view = self
+                    .versions
+                    .as_ref()
+                    .map(|v| self.versions_view(v, window, cx));
+                shell::root().children(view).children(self.close_dialog(cx))
             }
             Phase::Ready(_) => self
                 .editor(l, width, pane, cx)

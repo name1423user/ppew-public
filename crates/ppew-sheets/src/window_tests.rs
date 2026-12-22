@@ -541,3 +541,144 @@ fn whatif_empty_reader_and_close() {
     });
     assert!(book(&w, |b| b.whatif.is_none()));
 }
+
+fn input(w: &Win<SheetsApp>, row: i32, col: i32) -> String {
+    book(w, |b| {
+        b.doc
+            .as_ref()
+            .map(|d| d.wb.cell_input(0, row, col))
+            .unwrap_or_default()
+    })
+}
+
+/// 控えのフォルダを一時の場所にして、A1=1・B1=2 の本を開く。(窓, フォルダ, 本の場所)。
+fn open_with_backups(name: &str) -> (Win<SheetsApp>, std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("ppew-versions-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("book.xlsx");
+    let mut wb = ppew_sml::new_workbook().unwrap();
+    for (col, text) in [(1, "1"), (2, "2")] {
+        wb.apply(ppew_sml::Edit::SetInput {
+            sheet: 0,
+            row: 1,
+            col,
+            text: text.into(),
+        })
+        .unwrap();
+    }
+    std::fs::write(&path, ppew_sml::save_xlsx_new(&wb).unwrap()).unwrap();
+    let (backups, file) = (dir.join("backups"), path.clone());
+    let mut w = Win::open(1280.0, 800.0, move |window, cx| {
+        let mut v = SheetsApp::new(None, window, cx);
+        v.backups = Some(backups);
+        v.open(file, window, cx);
+        v
+    });
+    w.settle();
+    (w, dir, path)
+}
+
+/// 版を選ぶ → 1セル戻す → 元に戻す → 全部戻す（確認）。控えのファイルは変わらない。
+#[test]
+fn versions_restore_one_cell_undo_then_all() {
+    let (mut w, dir, path) = open_with_backups("restore");
+    let backups = dir.join("backups");
+    let list = || ppew_ui::files::versions_of(&backups, &path).unwrap();
+    assert_eq!(list().len(), 1);
+    let first = list()[0].0.clone();
+    let first_bytes = std::fs::read(&first).unwrap();
+    with_book(&mut w, |b| {
+        for (col, v) in [(0, "10"), (1, "20")] {
+            b.state.sel = (0, col);
+            b.begin_edit(Some(v));
+            b.commit_edit();
+        }
+        b.state.sel = (0, 0);
+    });
+
+    w.update(|v, window, cx| v.run_command(crate::command_palette::Command::Versions, window, cx));
+    w.settle();
+    let diffs = |w: &Win<SheetsApp>| w.read(|v| v.versions.as_ref().map(|v| v.diff.cells.len()));
+    assert_eq!(diffs(&w), Some(2));
+    w.press("restore-cells");
+    assert_eq!(
+        (input(&w, 1, 1), input(&w, 1, 2)),
+        ("1".into(), "20".into())
+    );
+    assert_eq!(diffs(&w), Some(1));
+    w.keys("secondary-z");
+    assert_eq!(input(&w, 1, 1), "10");
+    assert_eq!(diffs(&w), Some(2));
+
+    w.press("restore-all");
+    w.press("restore-cancel");
+    assert_eq!((input(&w, 1, 2), list().len()), ("20".into(), 1));
+    w.press("restore-all");
+    w.press("restore-ok");
+    w.settle();
+    assert!(w.read(|v| v.versions.is_none()));
+    assert_eq!((input(&w, 1, 1), input(&w, 1, 2)), ("1".into(), "2".into()));
+    // 戻す前のいまの内容が控えに残り、前の控えは元のまま。
+    assert_eq!(list().len(), 2);
+    assert_eq!(std::fs::read(&first).unwrap(), first_bytes);
+    let kept = ppew_sml::open_bytes(&std::fs::read(&list()[1].0).unwrap()).unwrap();
+    assert_eq!(kept.cell_input(0, 1, 2), "20");
+    w.keys("secondary-s");
+    w.settle();
+    let saved = ppew_sml::open_bytes(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved.cell_input(0, 1, 2), "2");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 壊れた控えはエラーを出すだけ。控えが無ければ説明を出す。Esc で表に戻る。
+#[test]
+fn versions_broken_and_empty() {
+    let (mut w, dir, path) = open_with_backups("broken");
+    let backups = dir.join("backups");
+    let file = ppew_ui::files::versions_of(&backups, &path).unwrap()[0]
+        .0
+        .clone();
+    std::fs::write(&file, b"PK\x03\x04broken").unwrap();
+    let open = |w: &mut Win<SheetsApp>| {
+        w.update(|v, window, cx| v.open_versions(window, cx));
+        w.settle();
+    };
+    open(&mut w);
+    assert!(w.read(|v| v.versions.as_ref().is_some_and(|v| {
+        v.shown.is_none()
+            && v.message
+                .as_ref()
+                .is_some_and(|m| m.starts_with(crate::versions_ui::BROKEN))
+    })));
+    assert!(!w.shown("restore-all"));
+    w.keys("escape");
+    assert!(w.read(|v| v.versions.is_none()));
+    std::fs::remove_file(&file).unwrap();
+    open(&mut w);
+    assert!(w.read(|v| v.versions.as_ref().is_some_and(|v| v.items.is_empty())));
+    w.press("versions-close");
+    assert!(w.read(|v| v.versions.is_none()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 「写しとして開く」: 選んだ場所へ控えを写して版の画面を閉じる。控えと本は変えない。
+#[test]
+fn versions_open_as_copy() {
+    let (mut w, dir, path) = open_with_backups("copy");
+    let backup = ppew_ui::files::versions_of(&dir.join("backups"), &path).unwrap()[0]
+        .0
+        .clone();
+    let before = std::fs::read(&backup).unwrap();
+    w.update(|v, window, cx| v.open_versions(window, cx));
+    w.settle();
+    let to = dir.join("copy.xlsx");
+    let chosen = to.clone();
+    w.press("open-copy");
+    w.cx.simulate_new_path_selection(move |_| Some(chosen));
+    w.settle();
+    assert!(w.read(|v| v.versions.is_none()));
+    assert_eq!(std::fs::read(&to).unwrap(), before);
+    assert_eq!(std::fs::read(&backup).unwrap(), before);
+    std::fs::remove_dir_all(dir).unwrap();
+}

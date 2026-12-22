@@ -378,11 +378,12 @@ impl SheetsApp {
             return; // .xls・切れた／置き換えた CSV は上書きしないので控えは要らない。
         }
         let path = f.path.clone();
+        let dir = self.backups.clone();
         cx.spawn(async move |this, cx| {
             let src = path.clone();
             let ok = cx
                 .background_executor()
-                .spawn(async move { au::make_backup(&src) })
+                .spawn(async move { au::make_backup(dir.as_deref(), &src) })
                 .await;
             let _ = this.update(cx, |v, cx| {
                 let Some(f) = v.file_mut().filter(|f| f.path == path) else {
@@ -858,12 +859,13 @@ impl SheetsApp {
             return; // 上書きしない本では保存してから失敗させない（帯とコマンド検索でも出さない）。
         };
         let path = f.path.clone();
+        let dir = self.backups.clone();
         cx.spawn(async move |this, cx| {
             let src = path.clone();
             let (ok, now) = cx
                 .background_executor()
                 .spawn(async move {
-                    let ok = au::make_backup(&src);
+                    let ok = au::make_backup(dir.as_deref(), &src);
                     (ok, Stamp::read(&src))
                 })
                 .await;

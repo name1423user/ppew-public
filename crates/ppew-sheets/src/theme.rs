@@ -29,6 +29,8 @@ pub const FILL_MARK: u32 = 0x6b7075;
 pub const FREEZE_LINE: u32 = 0x80868b;
 /// 未対応の関数のセルの角の印（橙。選択の色・つまみと分ける）。
 pub const UNSUPPORTED_MARK: u32 = 0xb35c00;
+/// 前の版をのぞくで、いまと違うセルの枠（白いセルの上で見える橙）。
+pub const VERSION_MARK: u32 = 0xd9480f;
 /// 範囲選択の塗り・選んだ見出し。
 pub const SELECT_FILL: Rgba = SHEETS.tint;
 /// 数式バー・入力欄のカーソルの線（ACCENT は地の上で 2.6:1 と薄い。セルの中は文字の色で描く）。
