@@ -114,7 +114,11 @@ impl FontRegistry {
                     return image.clone();
                 }
                 self.images.retain(|_, (w, _)| w.strong_count() > 0);
-                let image = image_format(d).map(|f| Arc::new(Image::from_bytes(f, d.to_vec())));
+                // 大きすぎる画像は GPUI に復号させない（描かない）。
+                let image = image_format(d).and_then(|f| {
+                    let bytes = ppew_core::image::drawable(d)?.into_owned();
+                    Some(Arc::new(Image::from_bytes(f, bytes)))
+                });
                 self.images.insert(key, (Arc::downgrade(d), image.clone()));
                 image
             })
@@ -516,8 +520,12 @@ mod tests {
 
     #[test]
     fn images_are_reused_until_dropped() {
-        let png: Arc<[u8]> = Arc::from(&[0x89, b'P', b'N', b'G', 1][..]);
-        let other: Arc<[u8]> = Arc::from(&[0x89, b'P', b'N', b'G', 2][..]);
+        let png_bytes = |n: u8| -> Arc<[u8]> {
+            let head = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01";
+            [&head[..], &[n]].concat().into()
+        };
+        let png: Arc<[u8]> = png_bytes(1);
+        let other: Arc<[u8]> = png_bytes(2);
         let list = |imgs: Vec<Arc<[u8]>>| DisplayList {
             images: imgs,
             ..DisplayList::default()
@@ -531,7 +539,7 @@ mod tests {
         assert!(Arc::ptr_eq(a0, b0), "同じ画像は作り直さない");
         assert_eq!(a1.bytes, other.to_vec());
         drop(other);
-        let fresh: Arc<[u8]> = Arc::from(&[0x89, b'P', b'N', b'G', 3][..]);
+        let fresh: Arc<[u8]> = png_bytes(3);
         let c = reg.images(&list(vec![fresh.clone()]));
         assert_eq!(c[0].as_ref().map(|i| i.bytes.clone()), Some(fresh.to_vec()));
         assert_eq!(reg.images.len(), 2, "消えた画像は捨てる");

@@ -454,9 +454,13 @@ fn fill(p: &dl::Paint) -> Fill {
     }
 }
 
-/// 画像の形式は先頭のバイトで見分ける。読めない形式（EMF など）は描かない。
+/// 画像の形式は先頭のバイトで見分ける。読めない形式（EMF など）と大きすぎる画像は描かない。
 fn decode_image(bytes: &Arc<[u8]>) -> Option<Image> {
-    let d = data(bytes);
+    let bytes: Arc<[u8]> = match crate::image::drawable(bytes)? {
+        std::borrow::Cow::Borrowed(_) => bytes.clone(),
+        std::borrow::Cow::Owned(v) => v.into(),
+    };
+    let d = data(&bytes);
     let r = match &bytes[..] {
         [0x89, b'P', b'N', b'G', ..] => Image::from_png(d, true),
         [0xFF, 0xD8, ..] => Image::from_jpeg(d, true),
