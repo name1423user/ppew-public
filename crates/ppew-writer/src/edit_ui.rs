@@ -214,8 +214,9 @@ impl WriterApp {
                     if p.kind == PromptKind::Author {
                         self.set_author(p.input.committed().to_string(), cx);
                     } else {
+                        let author = self.author_name();
                         self.act(cx, |t| {
-                            t.edit_selection(|e, _, _| p.commit(e));
+                            t.edit_selection(|e, _, _| p.commit(e, &author));
                         });
                     }
                 }

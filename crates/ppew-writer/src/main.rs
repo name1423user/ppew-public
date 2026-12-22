@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod autosave;
+mod close_ui;
 mod command_palette;
 mod comments_ui;
 mod edit_ui;
@@ -37,9 +38,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
-    KeyDownEvent, PathPromptOptions, Pixels, ScrollHandle, TitlebarOptions, UTF16Selection, Window,
-    WindowBounds, WindowOptions, canvas, div, prelude::*, px, rgb, size,
+    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, ExternalPaths,
+    FocusHandle, KeyDownEvent, PathPromptOptions, Pixels, ScrollHandle, TitlebarOptions,
+    UTF16Selection, Window, WindowBounds, WindowOptions, canvas, div, prelude::*, px, rgb, size,
 };
 use ppew_core::layout::FontSystem;
 use ppew_ui::canvas::paint::{FontRegistry, PreparedSlide, paint_slide};
@@ -150,6 +151,10 @@ struct WriterApp {
     md_confirmed: Vec<String>,
     /// 変更履歴の作成者名（この起動の間だけ。空なら既定）。
     author: String,
+    /// 閉じる前の問いを出している間（二重に出さない）。
+    closing: bool,
+    /// 「保存せずに閉じる」を選んだ（終了の直前にも書かない）。
+    discarded: bool,
 }
 
 /// 見出し一覧のドラッグで運ぶもの（一覧の番号と表示名）。
@@ -190,11 +195,13 @@ impl WriterApp {
             md_ask: None,
             md_confirmed: vec![],
             author: String::new(),
+            closing: false,
+            discarded: false,
             table_sel: table_ui::TableSel::default(),
             image_run: None,
             section: 0,
             page_open: false,
-            need_focus: blank,
+            need_focus: true,
             focus: cx.focus_handle(),
             recent: vec![],
             error: None,
@@ -266,7 +273,8 @@ impl WriterApp {
                 self.recent.insert(0, path.clone());
                 self.recent.truncate(10);
                 self.error = None;
-                self.open = Some(Open::new(save, notices, TextInput::new(doc, false)));
+                let vertical = doc.sections.first().is_some_and(|s| s.vertical);
+                self.open = Some(Open::new(save, notices, TextInput::new(doc, vertical)));
                 self.need_focus = true;
             }
             Err(e) => {
@@ -318,6 +326,12 @@ impl WriterApp {
 
     // mutants: untested — 保存先の選択画面（prompt_for_new_path）の結果を Autosave::save_as に渡すだけ
     fn save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_as_then(false, window, cx);
+    }
+
+    /// 別名で保存。`close` なら、書けたらウィンドウを閉じる（取り消し・失敗なら閉じない）。
+    // mutants: untested — 保存先の選択画面の結果を Autosave::save_as に渡すだけ
+    fn save_as_then(&mut self, close: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(o) = self.open.as_ref() else {
             return;
         };
@@ -331,7 +345,12 @@ impl WriterApp {
                 if path.extension().is_none() {
                     path.set_extension("docx");
                 }
-                let _ = this.update(cx, |v, cx| v.save_to(path, cx));
+                let _ = this.update_in(cx, |v, window, cx| {
+                    v.save_to(path, cx);
+                    if close && v.open.as_ref().is_some_and(|o| !o.save.dirty(o.input.rev)) {
+                        window.remove_window();
+                    }
+                });
             }
         })
         .detach();
@@ -556,12 +575,21 @@ impl WriterApp {
 
     // mutants: untested — キー名を text_input の操作に渡すだけ（操作の決まりは text_input でテスト済み）
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open.is_none() {
-            return;
-        }
         let m = e.keystroke.modifiers;
         let shift = m.shift;
         let key = e.keystroke.key.as_str();
+        // 起動画面は新規と開くだけ。
+        if self.open.is_none() {
+            if m.secondary(cx) {
+                match key {
+                    "n" => open_window(cx, true, None),
+                    "o" => self.prompt_open(window, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }
+            return;
+        }
         if command_palette::is_palette_key(key, m.secondary(cx), shift) {
             self.palette = match self.palette {
                 Some(_) => None,
@@ -579,6 +607,7 @@ impl WriterApp {
             match key {
                 "r" if shift => self.run_command(Command::ReaderMode, window, cx),
                 "n" => open_window(cx, true, None),
+                "o" => self.run_command(Command::Open, window, cx),
                 "f" => self.run_command(Command::Find, window, cx),
                 "h" if !self.reader.on => self.run_command(Command::Replace, window, cx),
                 "s" if shift => self.save_as(window, cx),
@@ -769,7 +798,13 @@ impl WriterApp {
                     self.act(cx, |t| t.set_para(p));
                 }
             }
-            Command::ReaderMode => self.reader.toggle(),
+            Command::ReaderMode => {
+                self.reader.toggle();
+                // 開いていた欄がキーを奪わないように閉じる。
+                self.find = None;
+                self.prompt = None;
+                self.style_menu = false;
+            }
             Command::ReaderSpread => self.reader.spread = !self.reader.spread,
             Command::ReaderZoomIn => self.reader.zoom(true),
             Command::ReaderZoomOut => self.reader.zoom(false),
@@ -932,12 +967,13 @@ impl WriterApp {
         col
     }
 
-    fn outline_pane(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn outline_pane(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let mut col = div()
+            .id("outline")
             .w(px(ui_layout::OUTLINE_W))
             .h_full()
             .flex_none()
-            .overflow_hidden()
+            .overflow_y_scroll()
             .bg(theme::PANEL)
             .border_r_1()
             .border_color(theme::BORDER)
@@ -1342,12 +1378,9 @@ impl WriterApp {
     }
 
     fn editor(&self, width: f32, cx: &mut Context<Self>) -> gpui::Div {
-        // 閲覧モードは見出し一覧とページだけ（右パネルは出さない）。
-        let panes = ui_layout::panes(
-            width,
-            self.outline_open || self.reader.on,
-            self.right_open && !self.reader.on,
-        );
+        let panes = ui_layout::panes(width, self.outline_open, self.right_open, self.reader.on);
+        // 欄の開け閉めは、畳む幅の編集中だけ意味がある。
+        let toggles = ui_layout::has_pane_toggles(width, self.reader.on);
         let status = self.status_text();
         let title = self
             .open
@@ -1368,20 +1401,22 @@ impl WriterApp {
                         .on_click(cx.listener(|v, _, w, cx| v.prompt_open(w, cx))),
                 )
             })
-            .child(
-                panel::button("tb-outline", "見出し").on_click(cx.listener(|v, _, _, cx| {
-                    v.outline_open = !v.outline_open;
-                    cx.notify();
-                })),
-            )
-            .when(!self.reader.on, |d| {
-                d.child(
+            .when(toggles, |d| {
+                d.child(panel::button("tb-outline", "見出し").on_click(cx.listener(
+                    |v, _, _, cx| {
+                        v.outline_open = !v.outline_open;
+                        cx.notify();
+                    },
+                )))
+                .child(
                     panel::button("tb-right", "書式").on_click(cx.listener(|v, _, _, cx| {
                         v.right_open = !v.right_open;
                         cx.notify();
                     })),
                 )
-                .child(
+            })
+            .when(!self.reader.on, |d| {
+                d.child(
                     panel::button("tb-palette", "機能検索").on_click(cx.listener(|v, _, _, cx| {
                         v.palette = Some(OpenPalette::new());
                         cx.notify();
@@ -1399,7 +1434,7 @@ impl WriterApp {
                 )
                 .on_click(cx.listener(|v, _, w, cx| v.run_command(Command::ReaderMode, w, cx))),
             )
-            // 閲覧中は「見出し」「閲覧を終える」と検索（reader_bar）だけにする。
+            // 閲覧中は「閲覧を終える」と検索（reader_bar）だけにする。
             .when(!self.reader.on, |d| {
                 d.child(panel::button("tb-style", "スタイル▼").on_click(cx.listener(
                     |v, _, _, cx| {
@@ -1465,6 +1500,8 @@ impl WriterApp {
         if panes.right {
             body = body.child(
                 div()
+                    .id("inspector")
+                    .overflow_y_scroll()
                     .w(px(ui_layout::RIGHT_W))
                     .h_full()
                     .flex_none()
@@ -1516,7 +1553,7 @@ impl WriterApp {
 
 impl Render for WriterApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.need_focus && self.open.is_some() {
+        if self.need_focus {
             window.focus(&self.focus, cx);
             self.need_focus = false;
         }
@@ -1524,11 +1561,21 @@ impl Render for WriterApp {
         let root = div()
             .size_full()
             .bg(rgb(BACKGROUND_HEX))
-            .text_color(rgb(TEXT_HEX));
+            .text_color(rgb(TEXT_HEX))
+            // ファイルを落とすと開く。2つ目以降は別のウィンドウで。
+            .on_drop(cx.listener(|v, dropped: &ExternalPaths, _, cx| {
+                let mut paths = dropped.paths().iter().cloned();
+                if let Some(first) = paths.next() {
+                    v.open_path(first, cx);
+                }
+                paths.for_each(|p| open_window(cx, false, Some(p)));
+            }));
         if self.open.is_some() {
             root.child(self.editor(f32::from(window.viewport_size().width), cx))
         } else {
-            root.child(self.start_screen(cx))
+            root.track_focus(&self.focus)
+                .on_key_down(cx.listener(Self::key_down))
+                .child(self.start_screen(cx))
         }
     }
 }
@@ -1552,7 +1599,12 @@ fn open_window(cx: &mut App, blank: bool, path: Option<PathBuf>) {
             }),
             ..Default::default()
         },
-        |_, cx| cx.new(|cx| WriterApp::new(cx, blank, path)),
+        |window, cx| {
+            cx.new(|cx| {
+                WriterApp::watch_close(window, cx);
+                WriterApp::new(cx, blank, path)
+            })
+        },
     );
     if let Err(error) = opened {
         eprintln!("ウィンドウを開けませんでした: {error:#}");
