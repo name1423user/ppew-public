@@ -238,7 +238,7 @@
 - [x] **WR-M2-13**（AC-011）ページ番号・総ページ数（`PAGE`・`NUMPAGES`）を本文とヘッダー・フッターに挿入する操作（`Editor::insert_field`・`insert_header_footer_field`。元に戻せて `w:fldSimple` で保存）。画面の配線と、ページごとの番号を描くのは別の手順｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test page_fields`
 
 ##### 再採点（2026-12-22）で足した穴埋め
-⇉ 並列の注意: 14b・15・16b・18・19・20 はどれも `crates/ppew-wml/src/page_display/mod.rs` を触るので同時に1人だけ。14a・17 は `docx/document.rs`（混むファイル）を触るので順に。並行できるのは engine の 14a→17 と render の 15。#303・#305・#306 のマージ後に始める。
+⇉ 並列の注意: 14b・15・16b・18・19・20 はどれも `crates/ppew-wml/src/page_display/mod.rs` を触るので同時に1人だけ。14a・17 は `docx/document.rs`（混むファイル）を触るので順に。並行できるのは engine の 14a→17 と render の 15。#303・#306 のマージ後に始める。
 - [ ] **WR-M2-15**（AC-011・016）ヘッダー・フッターと本文の `PAGE`・`NUMPAGES`・日付を `fields::eval` でページごとに計算して描く（いまは保存値。挿入直後は常に 1）。触る: `crates/ppew-wml/src/page_display/mod.rs`（`header_footer_items`・`layout_body_view`）、`src/fields.rs`、`tests/page_display.rs`｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test page_display`
 - [ ] **WR-M2-14a**（AC-003・011）段落がどのセクションかを資料モデルに持つ（共有の型なので先に小さな PR）。触る: `crates/ppew-wml/src/model/mod.rs`、`src/docx/document.rs`（`sectPr`）、`src/docx/mod.rs`、節を足す操作の `src/sections_edit.rs`｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test sections`
 - [ ] **WR-M2-14b**（AC-003・011）セクションごとの用紙・余白・向き・段組み・ヘッダーフッターで配置して描く（`paginate_body` はいま1区画）。触る: `page_display/mod.rs`、`pagination/sections.rs`・`caret.rs`、ページの大きさが混ざる分の `crates/ppew-writer/src/page_view.rs`（今回に限り許可）｜担当 render-engineer｜検証 `cargo test -p ppew-wml --test page_display`・`--test pagination`
