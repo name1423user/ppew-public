@@ -1,22 +1,24 @@
 //! `styles.xml`・`numbering.xml`・`settings.xml` を読む（WR-M1-2b）。
 
-use super::xml::{Node, parse_tree};
-use super::{LoadError, XmlLimits};
+use super::LoadError;
+use super::xml::{Budget, Node, parse_tree};
 use crate::model::*;
 
 fn u32_attr(n: &Node, key: &str) -> Option<u32> {
     n.attr(key).and_then(|v| v.trim().parse().ok())
 }
 
-/// (`docDefaults` の文字の大きさ, スタイルの一覧)
+/// (`docDefaults` の文字の大きさ, スタイルの一覧)。使われるフォント名は `fonts` に足す。
 pub(super) fn parse_styles_xml(
     xml: &[u8],
     part: &str,
-    lim: &XmlLimits,
+    budget: &mut Budget,
+    fonts: &mut std::collections::BTreeSet<String>,
 ) -> Result<(Option<u32>, Vec<Style>), LoadError> {
-    let Some(root) = parse_tree(xml, lim)? else {
+    let Some(root) = parse_tree(xml, budget)? else {
         return Ok((None, vec![]));
     };
+    super::document::collect_fonts(&root, fonts);
     let default_size = root
         .child("docDefaults")
         .and_then(|d| d.child("rPrDefault")?.child("rPr")?.child("sz"))
@@ -63,9 +65,9 @@ pub(super) fn parse_styles_xml(
     Ok((default_size, styles))
 }
 
-pub(super) fn parse_numbering_xml(xml: &[u8], lim: &XmlLimits) -> Result<Numbering, LoadError> {
+pub(super) fn parse_numbering_xml(xml: &[u8], budget: &mut Budget) -> Result<Numbering, LoadError> {
     let mut out = Numbering::default();
-    let Some(root) = parse_tree(xml, lim)? else {
+    let Some(root) = parse_tree(xml, budget)? else {
         return Ok(out);
     };
     for n in &root.children {
@@ -112,17 +114,6 @@ pub(super) fn parse_numbering_xml(xml: &[u8], lim: &XmlLimits) -> Result<Numberi
     Ok(out)
 }
 
-pub(super) fn parse_fonts(
-    xml: &[u8],
-    lim: &XmlLimits,
-    out: &mut std::collections::BTreeSet<String>,
-) -> Result<(), LoadError> {
-    if let Some(r) = parse_tree(xml, lim)? {
-        super::document::collect_fonts(&r, out);
-    }
-    Ok(())
-}
-
-pub(super) fn parse_even_odd(xml: &[u8], lim: &XmlLimits) -> Result<bool, LoadError> {
-    Ok(parse_tree(xml, lim)?.is_some_and(|r| r.flag("evenAndOddHeaders")))
+pub(super) fn parse_even_odd(xml: &[u8], budget: &mut Budget) -> Result<bool, LoadError> {
+    Ok(parse_tree(xml, budget)?.is_some_and(|r| r.flag("evenAndOddHeaders")))
 }

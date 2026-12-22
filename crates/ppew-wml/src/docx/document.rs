@@ -1,12 +1,13 @@
 //! `document.xml`（と、ヘッダー・脚注など同じ形の部品）の本文を読む。
 
 use super::LoadError;
-use super::xml::{Node, parse_tree};
+use super::xml::{Budget, Node, parse_tree};
 use crate::model::*;
 
 /// ppew-wml 自前の XML の上限（D-094 の木は ppew-ooxml の非公開なので使えない）。
 #[derive(Debug, Clone)]
 pub struct XmlLimits {
+    /// 文書全体（読む部品の合計）の要素と属性の数の上限。
     pub max_elements: usize,
     pub max_depth: usize,
 }
@@ -14,7 +15,8 @@ pub struct XmlLimits {
 impl Default for XmlLimits {
     fn default() -> Self {
         XmlLimits {
-            max_elements: 1_000_000,
+            // 1000ページ級（要素と属性で150万〜300万の見積もり）を断らない値
+            max_elements: 4_000_000,
             max_depth: 256,
         }
     }
@@ -40,7 +42,7 @@ fn num(n: &Node, key: &str) -> Option<u32> {
 }
 
 pub fn parse_document_xml(xml: &[u8], part: &str, lim: &XmlLimits) -> Result<Document, LoadError> {
-    parse_document_marks(xml, part, lim).map(|(d, _)| d)
+    parse_document_marks(xml, part, &mut Budget::new(lim)).map(|(d, _)| d)
 }
 
 type Mark = (i32, bool, usize, usize);
@@ -49,18 +51,18 @@ type Mark = (i32, bool, usize, usize);
 pub(super) fn parse_document_marks(
     xml: &[u8],
     part: &str,
-    lim: &XmlLimits,
+    budget: &mut Budget,
 ) -> Result<(Document, Vec<Mark>), LoadError> {
     let mut doc = Document::default();
     let mut cx = Collect::default();
-    if let Some(body) = parse_tree(xml, lim)?.as_ref().and_then(|r| r.child("body")) {
-        doc.body = parse_blocks(&body.children, part, &mut cx);
+    if let Some(r) = parse_tree(xml, budget)? {
+        if let Some(body) = r.child("body") {
+            doc.body = parse_blocks(&body.children, part, &mut cx);
+        }
+        collect_fonts(&r, &mut doc.fonts);
     }
     doc.sections = cx.sections;
     doc.images = cx.images;
-    if let Some(r) = parse_tree(xml, lim)? {
-        collect_fonts(&r, &mut doc.fonts);
-    }
     Ok((doc, cx.marks))
 }
 
@@ -200,7 +202,7 @@ pub(super) fn parse_para_props(ppr: &Node) -> ParaProps {
     if let Some(i) = ppr.child("ind") {
         p.left = int(i, "left").or(int(i, "start"));
         p.right = int(i, "right").or(int(i, "end"));
-        p.first_line = int(i, "firstLine").or(int(i, "hanging").map(|h| -h));
+        p.first_line = int(i, "firstLine").or(int(i, "hanging").and_then(i32::checked_neg));
     }
     p
 }
@@ -230,14 +232,14 @@ fn parse_paragraph(p: &Node, source: Source, cx: &mut Collect) -> Paragraph {
             cx.sections.push(parse_section(sp, para.source.clone()));
         }
     }
-    collect_runs(p, &mut para, cx);
+    collect_runs(p, &mut para, &mut 0, cx);
     para
 }
 
 /// `w:r` を探す。`hyperlink`・`ins` などの中も辿るが、ラン自体の中（テキストボックス）は辿らない。
 /// 変更履歴（`ins`・`del`・`rPrChange`）とコメントの範囲の印もここで拾う。
-fn collect_runs(n: &Node, para: &mut Paragraph, cx: &mut Collect) {
-    let here = |p: &Paragraph| crate::edit::char_len(&p.runs);
+/// `len` は `para.runs` の文字数の累計（毎回数え直すと段落の長さの二乗になる）。
+fn collect_runs(n: &Node, para: &mut Paragraph, len: &mut usize, cx: &mut Collect) {
     for c in n.children.iter().filter(|c| c.name != "pPr") {
         if c.name == "fldSimple" {
             para.fields.push(Field {
@@ -249,12 +251,8 @@ fn collect_runs(n: &Node, para: &mut Paragraph, cx: &mut Collect) {
             && cx.in_table == 0
             && let Some(id) = int(c, "id")
         {
-            cx.marks.push((
-                id,
-                c.name == "commentRangeStart",
-                para.source.index,
-                here(para),
-            ));
+            cx.marks
+                .push((id, c.name == "commentRangeStart", para.source.index, *len));
         }
         if c.name == "r" {
             track_field(c, para, cx);
@@ -262,46 +260,36 @@ fn collect_runs(n: &Node, para: &mut Paragraph, cx: &mut Collect) {
                 part: para.source.part.clone(),
                 index: para.runs.len(),
             };
-            let start = here(para);
-            para.runs.push(parse_run(c, source, cx));
+            let start = *len;
+            let run = parse_run(c, source, cx);
+            *len += run.text.chars().count();
+            para.runs.push(run);
             para.images.extend(cx.last_image.take());
             if let Some(ch) = c.child("rPr").and_then(|r| r.child("rPrChange")) {
-                para.revisions.push(mark(
-                    ch,
-                    RevisionKind::Format,
-                    start,
-                    here(para),
-                    String::new(),
-                ));
+                para.revisions
+                    .push(mark(ch, RevisionKind::Format, start, *len, String::new()));
             }
         } else if matches!(c.name.as_str(), "ins" | "del") {
-            let start = here(para);
-            collect_runs(c, para, cx);
-            let end = here(para);
-            let mut deleted = String::new();
-            c.walk(&mut |d| {
-                if d.name == "delText" {
-                    deleted.push_str(&d.text)
-                }
-            });
+            let (start, first) = (*len, para.runs.len());
+            collect_runs(c, para, len, cx);
+            let end = *len;
             let m = if c.name == "ins" {
-                let text = para_text(para, start, end);
+                let text = para.runs[first..].iter().map(|r| r.text.as_str()).collect();
                 mark(c, RevisionKind::Insert, start, end, text)
             } else {
+                let mut deleted = String::new();
+                c.walk(&mut |d| {
+                    if d.name == "delText" {
+                        deleted.push_str(&d.text)
+                    }
+                });
                 mark(c, RevisionKind::Delete, end, end, deleted)
             };
             para.revisions.push(m);
         } else {
-            collect_runs(c, para, cx);
+            collect_runs(c, para, len, cx);
         }
     }
-}
-
-fn para_text(p: &Paragraph, a: usize, b: usize) -> String {
-    crate::edit::slice_runs(&p.runs, a, b)
-        .iter()
-        .map(|r| r.text.as_str())
-        .collect()
 }
 
 fn mark(n: &Node, kind: RevisionKind, start: usize, end: usize, text: String) -> RevisionMark {
@@ -479,9 +467,9 @@ mod tests {
 
     #[test]
     fn element_limit_exact_and_over() {
-        // document + body + n_p = n_p + 2 要素
+        // document + body + n_p 要素と xmlns:w 属性 = n_p + 3
         let lim = XmlLimits {
-            max_elements: 5,
+            max_elements: 6,
             max_depth: 10,
         };
         assert!(parse_document_xml(&xml(3), "d", &lim).is_ok());
@@ -562,6 +550,33 @@ mod tests {
         };
         assert_eq!(p.images, vec![0]);
         assert_eq!(d.images[0].size, Some((12700, 25400)));
+    }
+
+    #[test]
+    fn positions_count_chars_across_runs_and_revisions() {
+        let x = "<w:document xmlns:w=\"w\"><w:body><w:p><w:r><w:t>あい</w:t></w:r><w:commentRangeStart w:id=\"0\"/><w:ins w:id=\"1\"><w:r><w:t>うえ</w:t></w:r><w:r><w:rPr><w:rPrChange w:id=\"2\"/></w:rPr><w:t>お</w:t></w:r></w:ins><w:del w:id=\"3\"><w:r><w:delText>x</w:delText></w:r></w:del><w:commentRangeEnd w:id=\"0\"/></w:p></w:body></w:document>";
+        let lim = XmlLimits::default();
+        let (d, marks) = parse_document_marks(x.as_bytes(), "d", &mut Budget::new(&lim)).unwrap();
+        let Block::Paragraph(p) = &d.body[0] else {
+            panic!()
+        };
+        let got: Vec<_> = p
+            .revisions
+            .iter()
+            .map(|r| (r.id, r.start, r.end, r.text.as_str()))
+            .collect();
+        assert_eq!(got, [(2, 4, 5, ""), (1, 2, 5, "うえお"), (3, 5, 5, "x")]);
+        assert_eq!(marks, [(0, true, 0, 2), (0, false, 0, 5)]);
+    }
+
+    #[test]
+    fn hanging_min_does_not_overflow() {
+        let x = b"<w:document xmlns:w=\"w\"><w:body><w:p><w:pPr><w:ind w:hanging=\"-2147483648\"/></w:pPr></w:p></w:body></w:document>";
+        let d = parse_document_xml(x, "d", &XmlLimits::default()).unwrap();
+        let Block::Paragraph(p) = &d.body[0] else {
+            panic!()
+        };
+        assert_eq!(p.props.first_line, None);
     }
 
     #[test]
