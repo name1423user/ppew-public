@@ -5,7 +5,7 @@
 
 use ppew_wml::clipboard::Clip;
 use ppew_wml::edit::{Edit, EditError, Editor, Pos};
-use ppew_wml::model::{Block, Document, ParaProps, Paragraph};
+use ppew_wml::model::{Align, Block, Document, ParaProps, Paragraph, VertAlign};
 
 pub const VERTICAL_NOTICE: &str = "縦書きの編集にはまだ対応していません";
 
@@ -34,6 +34,30 @@ pub enum Para {
     IndentBy(i32),
     PageBreakBefore(bool),
 }
+
+/// 文字の飾り（下線・取り消し線・上付き・下付き）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    Underline,
+    Strike,
+    Superscript,
+    Subscript,
+}
+
+/// 飾りと揃えの（ボタンの名前, 値）。道具バーとコマンド検索の並び。
+pub const EFFECT_ITEMS: [(&str, Effect); 4] = [
+    ("下線", Effect::Underline),
+    ("取り消し線", Effect::Strike),
+    ("上付き", Effect::Superscript),
+    ("下付き", Effect::Subscript),
+];
+pub const ALIGN_ITEMS: [(&str, Align); 5] = [
+    ("左揃え", Align::Left),
+    ("中央揃え", Align::Center),
+    ("右揃え", Align::Right),
+    ("両端揃え", Align::Justify),
+    ("均等割り付け", Align::Distribute),
+];
 
 /// 段落の書式のボタン（名前, 当てる書式）。行間は 1/240 行、間隔・インデントは twip（12pt = 240、1字 = 210）。
 pub const PARA_ITEMS: [(&str, Para); 10] = [
@@ -576,6 +600,60 @@ impl TextInput {
         });
     }
 
+    /// 選択の全部の文字に飾りが掛かっているか（ボタンの押下表示）。
+    pub fn has_effect(&self, what: Effect) -> bool {
+        let (from, to) = self.selection();
+        self.has_selection()
+            && self.editor.run_effects(from, to).is_ok_and(|e| match what {
+                Effect::Underline => e.underline,
+                Effect::Strike => e.strike,
+                Effect::Superscript => e.vert_align == Some(VertAlign::Superscript),
+                Effect::Subscript => e.vert_align == Some(VertAlign::Subscript),
+            })
+    }
+
+    /// 選択範囲の飾りを切り替える（全部そうなら外す、そうでなければ付ける）。
+    pub fn toggle_effect(&mut self, what: Effect) {
+        if !self.allowed() || !self.has_selection() {
+            return;
+        }
+        let on = !self.has_effect(what);
+        let (from, to) = self.selection();
+        let vert = |v| Some(on.then_some(v));
+        let (underline, strike, vert_align) = match what {
+            Effect::Underline => (Some(on), None, None),
+            Effect::Strike => (None, Some(on), None),
+            Effect::Superscript => (None, None, vert(VertAlign::Superscript)),
+            Effect::Subscript => (None, None, vert(VertAlign::Subscript)),
+        };
+        self.do_edit(Edit::SetRunEffects {
+            from,
+            to,
+            underline,
+            strike,
+            vert_align,
+        });
+    }
+
+    /// 選択にかかる段落の揃え（そろっていなければ `None`）。
+    pub fn align(&self) -> Option<Align> {
+        let (from, to) = self.selection();
+        self.editor.align(from, to).ok().flatten()
+    }
+
+    /// 選択（無ければキャレット）にかかる段落の揃えを変える。
+    pub fn set_align(&mut self, align: Align) {
+        if !self.allowed() {
+            return;
+        }
+        let (from, to) = self.selection();
+        self.do_edit(Edit::SetAlign {
+            from,
+            to,
+            align: Some(align),
+        });
+    }
+
     /// 選択範囲のフォント・大きさ・文字色を変える（`from`・`to` から `Edit::SetRunStyle` を作って渡す）。
     pub fn set_run_style(&mut self, make: impl FnOnce(Pos, Pos) -> Edit) {
         if !self.allowed() || !self.has_selection() {
@@ -902,6 +980,27 @@ mod tests {
         assert_eq!(p.props.left, Some(420));
         assert_eq!(p.props.line.map(|l| l.0), Some(360));
         assert_eq!(p.props.page_break_before, Some(true));
+    }
+
+    #[test]
+    fn effects_toggle_and_align() {
+        let mut t = blank();
+        t.insert("ab\ncd");
+        t.toggle_effect(Effect::Underline); // 選択なしは何もしない
+        t.key(Key::SelectAll, false);
+        for (_, e) in EFFECT_ITEMS {
+            t.toggle_effect(e);
+            assert!(t.has_effect(e), "{e:?}");
+        }
+        // 上付きと下付きはどちらか片方。
+        assert!(!t.has_effect(Effect::Superscript));
+        t.toggle_effect(Effect::Underline);
+        assert!(!t.has_effect(Effect::Underline) && t.has_effect(Effect::Strike));
+        assert_eq!(t.align(), Some(Align::Left));
+        t.set_align(Align::Center);
+        assert_eq!(t.align(), Some(Align::Center));
+        t.undo();
+        assert_eq!(t.align(), Some(Align::Left));
     }
 
     #[test]

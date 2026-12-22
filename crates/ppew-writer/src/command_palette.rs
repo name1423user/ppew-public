@@ -4,7 +4,7 @@
 
 use ppew_ui::line_input::LineInput;
 
-use crate::text_input::{PARA_ITEMS, Para};
+use crate::text_input::{ALIGN_ITEMS, EFFECT_ITEMS, PARA_ITEMS, Para};
 
 pub use ppew_ui::command_palette::{Palette, is_palette_key};
 
@@ -19,6 +19,10 @@ pub enum Command {
     Redo,
     Bold,
     Italic,
+    /// 文字の飾り（`EFFECT_ITEMS` の番号）。
+    Effect(usize),
+    /// 段落の揃え（`ALIGN_ITEMS` の番号）。
+    Align(usize),
     Copy,
     Cut,
     Paste,
@@ -121,6 +125,21 @@ pub fn entries() -> Vec<Entry> {
         ),
         e(C::ToggleRight, "書式パネルを開閉", "inspector 右パネル", ""),
     ];
+    v.extend(EFFECT_ITEMS.iter().enumerate().map(|(i, (name, _))| {
+        let key = if i == 0 { sc("⌘U", "Ctrl+U") } else { "" };
+        e(
+            C::Effect(i),
+            name,
+            "underline strike superscript subscript 文字 書式",
+            key,
+        )
+    }));
+    v.extend(
+        ALIGN_ITEMS
+            .iter()
+            .enumerate()
+            .map(|(i, (name, _))| e(C::Align(i), name, "align 段落 配置 寄せ", "")),
+    );
     v.extend(
         PARA_ITEMS
             .iter()
@@ -249,7 +268,16 @@ pub struct Ctx {
 pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
     use Command as C;
     match c {
-        C::Undo | C::Redo | C::Cut | C::Paste | C::PasteText | C::Para(_) | C::Bold | C::Italic
+        C::Undo
+        | C::Redo
+        | C::Cut
+        | C::Paste
+        | C::PasteText
+        | C::Para(_)
+        | C::Align(_)
+        | C::Effect(_)
+        | C::Bold
+        | C::Italic
             if ctx.reader =>
         {
             Err("閲覧モードでは編集できません")
@@ -277,7 +305,9 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         C::Table(_) if !ctx.in_table => Err("表の中を選んでください"),
         C::Image(_) if !ctx.in_image => Err("画像のある段落を選んでください"),
         C::AddComment if !ctx.has_selection => Err("コメントを付ける文字を選んでください"),
-        C::Bold | C::Italic | C::Copy | C::Cut if !ctx.has_selection => Err("文字を選んでください"),
+        C::Bold | C::Italic | C::Effect(_) | C::Copy | C::Cut if !ctx.has_selection => {
+            Err("文字を選んでください")
+        }
         C::ReaderSpread | C::ReaderZoomIn | C::ReaderZoomOut | C::ReaderFind if !ctx.reader => {
             Err("閲覧モードで使えます")
         }

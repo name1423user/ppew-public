@@ -61,7 +61,7 @@ use reader_mode::ReaderMode;
 use outline::{Heading, headings};
 use page_view::{PAGE_GAP, PX_PER_PT, PageView};
 use styles_ui::ListKind;
-use text_input::{Key, TextInput};
+use text_input::{ALIGN_ITEMS, EFFECT_ITEMS, Effect, Key, TextInput};
 
 /// ダークテーマの背景と文字（ppew-sheets と同じ色）。
 const BACKGROUND_HEX: u32 = 0x1e1f22;
@@ -675,6 +675,7 @@ impl WriterApp {
                 "z" => self.act(cx, TextInput::undo),
                 "b" => self.act(cx, |t| t.toggle(true)),
                 "i" => self.act(cx, |t| t.toggle(false)),
+                "u" => self.act(cx, |t| t.toggle_effect(Effect::Underline)),
                 "c" => self.copy(false, cx),
                 "x" => self.copy(true, cx),
                 "v" => {
@@ -841,6 +842,16 @@ impl WriterApp {
             Command::Redo => self.act(cx, TextInput::redo),
             Command::Bold => self.act(cx, |t| t.toggle(true)),
             Command::Italic => self.act(cx, |t| t.toggle(false)),
+            Command::Effect(i) => {
+                if let Some(&(_, what)) = EFFECT_ITEMS.get(i) {
+                    self.act(cx, |t| t.toggle_effect(what));
+                }
+            }
+            Command::Align(i) => {
+                if let Some(&(_, align)) = ALIGN_ITEMS.get(i) {
+                    self.act(cx, |t| t.set_align(align));
+                }
+            }
             Command::Copy => self.copy(false, cx),
             Command::Cut => self.copy(true, cx),
             Command::Paste | Command::PasteText => {
@@ -1129,6 +1140,38 @@ impl WriterApp {
     }
 
     /// 箇条書き・番号のボタン。いまの選択がその一覧なら色を付ける。
+    fn effect_buttons(&self, cx: &mut Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
+        let input = self.open.as_ref().map(|o| &o.input);
+        EFFECT_ITEMS
+            .iter()
+            .enumerate()
+            .map(|(i, &(label, what))| {
+                panel::button(("tb-effect", i), label)
+                    .when(input.is_some_and(|t| t.has_effect(what)), |b| {
+                        b.bg(theme::ACCENT)
+                    })
+                    .on_click(
+                        cx.listener(move |v, _, w, cx| v.run_command(Command::Effect(i), w, cx)),
+                    )
+            })
+            .collect()
+    }
+
+    fn align_buttons(&self, cx: &mut Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
+        let now = self.open.as_ref().and_then(|o| o.input.align());
+        ALIGN_ITEMS
+            .iter()
+            .enumerate()
+            .map(|(i, &(label, align))| {
+                panel::button(("tb-align", i), label)
+                    .when(now == Some(align), |b| b.bg(theme::ACCENT))
+                    .on_click(
+                        cx.listener(move |v, _, w, cx| v.run_command(Command::Align(i), w, cx)),
+                    )
+            })
+            .collect()
+    }
+
     fn list_button(
         &self,
         id: &'static str,
@@ -1560,6 +1603,8 @@ impl WriterApp {
                     panel::button("tb-italic", "斜体")
                         .on_click(cx.listener(|v, _, _, cx| v.act(cx, |t| t.toggle(false)))),
                 )
+                .children(self.effect_buttons(cx))
+                .children(self.align_buttons(cx))
                 .child(self.list_button("tb-bullet", "箇条書き", ListKind::Bullet, cx))
                 .child(self.list_button("tb-number", "番号", ListKind::Number, cx))
                 .child(panel::button("tb-table", "表").on_click(
