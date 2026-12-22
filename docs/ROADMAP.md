@@ -269,7 +269,7 @@
 - [ ] **WR-M3-11b-2** 本文のキャレット・選択の表示とクリックでの位置決め｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
 - [ ] **WR-M3-11b-3** 幅1280で A4 のページが切れる・Tab でのフォーカス移動・TEXT_MUTED のコントラスト（色が ppew-ui なら担当 ui）｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
 - [ ] **WR-M3-11b-4** 下線・揃えなどの書式の操作（資料モデル・`Edit` に無い分は writer-engine が先）・置換の ⌘H（macOS の「隠す」との兼ね合いを確かめる）｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
-- [ ] **WR-M3-11b-5** 見出し一覧の現在位置・「確認して読み込む」が空振り（読み込むか、ボタンを出さない）・最近のファイルの保存｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
+- [x] **WR-M3-11b-5** 見出し一覧の現在位置・「確認して読み込む」が空振り（読み込むか、ボタンを出さない）・最近のファイルの保存｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト） — 済み（現在位置は ACCENT の背景。読み込みは未実装なのでボタンを外した。`PPEWWriter/recent.txt`）
 - [ ] **WR-M3-11c** M3 の検証（check.sh・CHECKS）と版（G-11=A）。IME は手動確認待ち（PLAN:95）｜担当 grader → lead｜検証 `bash scripts/check.sh`
 
 #### M4 やり取り

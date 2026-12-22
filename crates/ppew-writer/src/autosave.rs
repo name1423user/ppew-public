@@ -95,15 +95,7 @@ pub fn backup_dir() -> Option<PathBuf> {
 }
 
 fn backup_dir_with(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
-    let env = |k| var(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let base = if cfg!(target_os = "macos") {
-        env("HOME").map(|h| h.join("Library/Application Support"))
-    } else if cfg!(windows) {
-        env("APPDATA")
-    } else {
-        env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|h| h.join(".config")))
-    };
-    base.map(|b| b.join("PPEWWriter").join("backups"))
+    crate::recent::app_dir_with(var).map(|d| d.join("backups"))
 }
 
 /// 開いた時点の控えを作る。作れたら真。

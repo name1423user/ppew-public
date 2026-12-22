@@ -54,6 +54,11 @@ pub fn headings(doc: &Document) -> Vec<Heading> {
     out
 }
 
+/// キャレットのある（ページ割りの番号）段落か、それより前の最後の見出しの番号。
+pub fn current(headings: &[Heading], caret_block: usize) -> Option<usize> {
+    headings.iter().rposition(|h| h.block <= caret_block)
+}
+
 /// 本文の番号 → ページ割りのブロック番号（`Other` を除いた通し番号。`PageView::page_of_block` に渡す）。
 pub fn page_block(doc: &Document, body: usize) -> usize {
     doc.body[..body.min(doc.body.len())]
@@ -96,6 +101,9 @@ mod tests {
         // Other は番号に数えない。
         assert_eq!((h[1].level, h[1].block), (2, 2));
         assert_eq!(page_block(&doc, 3), 2);
+        // キャレットより前の最後の見出し（見出しの段落の中も含む）。
+        let at = |b| current(&h, page_block(&doc, b));
+        assert_eq!((at(0), at(1), at(3)), (None, Some(0), Some(1)));
         assert_eq!(level_of("見出し 3", ""), Some(3));
         assert_eq!(level_of("Normal", "Normal"), None);
     }
