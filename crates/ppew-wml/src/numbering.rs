@@ -8,7 +8,7 @@ use crate::edit::{Edit, EditError, Editor};
 use crate::model::{
     AbstractNum, Block, Document, Num, NumLevel, NumRef, Numbering, Paragraph, Table,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const MAX_LEVEL: u32 = 8;
 /// 英字・ローマ数字で表す番号の上限（Word の開始番号の上限）。超えたら数字。文字列が巨大になるのを防ぐ。
@@ -57,7 +57,80 @@ fn letters(n: u32, upper: bool) -> String {
     std::iter::repeat_n(c, (n / 26 + 1) as usize).collect()
 }
 
+const AIUEO_HALF: &str = "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜｦﾝ";
+const AIUEO_FULL: &str =
+    "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲン";
+const IROHA_HALF: &str = "ｲﾛﾊﾆﾎﾍﾄﾁﾘﾇﾙｦﾜｶﾖﾀﾚｿﾂﾈﾅﾗﾑｳｲﾉｵｸﾔﾏｹﾌｺｴﾃｱｻｷﾕﾒﾐｼｴﾋﾓｾｽ";
+const IROHA_FULL: &str = "イロハニホヘトチリヌルヲワカヨタレソツネナラムウヰノオクヤマケフコエテアサキユメミシヱヒモセス";
+const CIRCLED: &str = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳";
+const PARENTHESIZED: &str = "⑴⑵⑶⑷⑸⑹⑺⑻⑼⑽⑾⑿⒀⒁⒂⒃⒄⒅⒆⒇";
+const FULL_STOP: &str = "⒈⒉⒊⒋⒌⒍⒎⒏⒐⒑⒒⒓⒔⒕⒖⒗⒘⒙⒚⒛";
+const CIRCLED_IDEOGRAPH: &str = "㊀㊁㊂㊃㊄㊅㊆㊇㊈㊉";
+const STEMS: &str = "甲乙丙丁戊己庚辛壬癸";
+const BRANCHES: &str = "子丑寅卯辰巳午未申酉戌亥";
+
+/// `table` の `n` 番目（1 から）。範囲の外は算用数字。
+fn nth(table: &str, n: u32) -> String {
+    let c = n.checked_sub(1).and_then(|i| table.chars().nth(i as usize));
+    c.map_or_else(|| n.to_string(), String::from)
+}
+
+/// `nth` で、終わりまで行ったら最初に戻る（かなの番号）。
+fn cycle(table: &str, n: u32) -> String {
+    match n {
+        0 => "0".into(),
+        _ => nth(table, (n - 1) % table.chars().count() as u32 + 1),
+    }
+}
+
+/// 算用数字の桁ごとの置き換え。
+fn digits(n: u32, table: &str) -> String {
+    n.to_string()
+        .bytes()
+        .filter_map(|b| table.chars().nth(usize::from(b - b'0')))
+        .collect()
+}
+
+/// 位取りつきの漢数字（`n` は 1〜99999）。`one` は「十」などの前の一も書く（大字）。
+fn kanji(n: u32, digit: &str, units: [(u32, char); 4], one: bool) -> String {
+    if n == 0 {
+        return "〇".into();
+    }
+    let mut s = String::new();
+    let mut rest = n;
+    for (v, u) in units {
+        let d = rest / v;
+        rest %= v;
+        if d == 0 {
+            continue;
+        }
+        // 「一万」は一を書く
+        if d > 1 || one || v == 10000 {
+            s.extend(digit.chars().nth(d as usize - 1));
+        }
+        s.push(u);
+    }
+    if rest > 0 {
+        s.extend(digit.chars().nth(rest as usize - 1));
+    }
+    s
+}
+
+fn ordinal(n: u32) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
+/// shortcut: 英語で綴る `cardinalText`・`ordinalText` などは算用数字。
 pub(crate) fn format(fmt: &str, n: u32) -> String {
+    const FULL_DIGITS: &str = "０１２３４５６７８９";
+    const KANJI_DIGITS: &str = "〇一二三四五六七八九";
     match fmt {
         _ if n > MAX_LETTER_NUMBER => n.to_string(),
         "lowerLetter" => letters(n, false),
@@ -65,21 +138,68 @@ pub(crate) fn format(fmt: &str, n: u32) -> String {
         "lowerRoman" => roman(n, false),
         "upperRoman" => roman(n, true),
         "decimalZero" => format!("{n:02}"),
+        "aiueo" => cycle(AIUEO_HALF, n),
+        "aiueoFullWidth" => cycle(AIUEO_FULL, n),
+        "iroha" => cycle(IROHA_HALF, n),
+        "irohaFullWidth" => cycle(IROHA_FULL, n),
+        "decimalFullWidth" | "decimalFullWidth2" => digits(n, FULL_DIGITS),
+        "ideographDigital" | "japaneseDigitalTenThousand" => digits(n, KANJI_DIGITS),
+        "japaneseCounting" => kanji(
+            n,
+            "一二三四五六七八九",
+            [(10000, '万'), (1000, '千'), (100, '百'), (10, '十')],
+            false,
+        ),
+        "japaneseLegal" => kanji(
+            n,
+            "壱弐参四伍六七八九",
+            [(10000, '萬'), (1000, '阡'), (100, '百'), (10, '拾')],
+            true,
+        ),
+        "decimalEnclosedCircle" | "decimalEnclosedCircleChinese" => nth(CIRCLED, n),
+        "decimalEnclosedParen" => nth(PARENTHESIZED, n),
+        "decimalEnclosedFullstop" => nth(FULL_STOP, n),
+        "ideographEnclosedCircle" => nth(CIRCLED_IDEOGRAPH, n),
+        "ideographTraditional" => nth(STEMS, n),
+        "ideographZodiac" => nth(BRANCHES, n),
+        "ideographZodiacTraditional" => match n.checked_sub(1) {
+            Some(i) => nth(STEMS, i % 10 + 1) + &nth(BRANCHES, i % 12 + 1),
+            None => "0".into(),
+        },
+        "ordinal" => ordinal(n),
+        "none" => String::new(),
         _ => n.to_string(),
     }
 }
 
-/// abstractNum の id → レベルごとの現在の値。
-type Counters = HashMap<u32, [Option<u32>; 9]>;
+#[derive(Default)]
+struct Counters {
+    /// abstractNum の id → レベルごとの現在の値。
+    current: HashMap<u32, [Option<u32>; 9]>,
+    /// `startOverride` で振り直し済みの（`numId`, レベル）。
+    restarted: HashSet<(u32, usize)>,
+}
 
 /// 次の段落 `p` の番号の文字列。
-fn next_label(num: &Numbering, counters: &mut Counters, p: &Paragraph) -> Option<String> {
-    let r = p.numbering.as_ref()?;
+fn next_label(doc: &Document, counters: &mut Counters, p: &Paragraph) -> Option<String> {
+    let num = &doc.numbering;
+    let r = doc.numbering_of(p)?;
     let lvl = num.level(r.num_id, r.level)?;
     let abs = num.nums.iter().find(|n| n.id == r.num_id)?.abstract_id;
-    let cur = counters.entry(abs).or_default();
+    let start = |level: usize| {
+        let found = num
+            .start_overrides
+            .iter()
+            .find(|o| o.num_id == r.num_id && o.level as usize == level);
+        found.map(|o| o.start)
+    };
+    let cur = counters.current.entry(abs).or_default();
     let l = r.level.min(MAX_LEVEL) as usize;
-    cur[l] = Some(cur[l].map_or(lvl.start, |v| v.saturating_add(1)));
+    // Word と同じく、上書きのある `num` が最初に出た所で振り直す
+    if start(l).is_some() && counters.restarted.insert((r.num_id, l)) {
+        cur[l] = None;
+    }
+    cur[l] = Some(cur[l].map_or_else(|| start(l).unwrap_or(lvl.start), |v| v.saturating_add(1)));
     cur[l + 1..].fill(None);
     if lvl.fmt == "bullet" {
         return Some(capped(&lvl.text, MAX_LVL_TEXT));
@@ -92,7 +212,7 @@ fn next_label(num: &Numbering, counters: &mut Counters, p: &Paragraph) -> Option
             continue;
         }
         let kl = num.level(r.num_id, k as u32);
-        let v = cur[k].unwrap_or_else(|| kl.map_or(1, |x| x.start));
+        let v = cur[k].unwrap_or_else(|| start(k).unwrap_or_else(|| kl.map_or(1, |x| x.start)));
         out = out.replace(&pat, &format(kl.map_or("decimal", |x| x.fmt.as_str()), v));
     }
     Some(capped(&out, MAX_LABEL))
@@ -102,7 +222,7 @@ fn next_label(num: &Numbering, counters: &mut Counters, p: &Paragraph) -> Option
 pub(crate) type CellLabels = HashMap<(usize, usize, usize), String>;
 
 /// 表の中を文書の順に数える。結合で隠れるセルは数えない。入れ子の表は数えるだけ。
-fn cell_labels(num: &Numbering, counters: &mut Counters, t: &Table) -> CellLabels {
+fn cell_labels(doc: &Document, counters: &mut Counters, t: &Table) -> CellLabels {
     let mut out = CellLabels::new();
     let merges = t.merge_map();
     for (ri, r) in t.rows.iter().enumerate() {
@@ -114,12 +234,12 @@ fn cell_labels(num: &Numbering, counters: &mut Counters, t: &Table) -> CellLabel
             for (i, b) in cell.iter().enumerate() {
                 match b {
                     Block::Paragraph(p) => {
-                        if let Some(l) = next_label(num, counters, p) {
+                        if let Some(l) = next_label(doc, counters, p) {
                             out.insert((ri, ci, i), l);
                         }
                     }
                     Block::Table(t) => {
-                        cell_labels(num, counters, t);
+                        cell_labels(doc, counters, t);
                     }
                     Block::Other(_) => {}
                 }
@@ -131,10 +251,10 @@ fn cell_labels(num: &Numbering, counters: &mut Counters, t: &Table) -> CellLabel
 
 /// 本文のブロックごとの、段落の番号と、表のセルの番号。
 pub(crate) fn all_labels(doc: &Document) -> Vec<(Option<String>, CellLabels)> {
-    let (num, mut counters) = (&doc.numbering, Counters::new());
+    let mut counters = Counters::default();
     let one = |b: &Block| match b {
-        Block::Paragraph(p) => (next_label(num, &mut counters, p), CellLabels::new()),
-        Block::Table(t) => (None, cell_labels(num, &mut counters, t)),
+        Block::Paragraph(p) => (next_label(doc, &mut counters, p), CellLabels::new()),
+        Block::Table(t) => (None, cell_labels(doc, &mut counters, t)),
         Block::Other(_) => (None, CellLabels::new()),
     };
     doc.body.iter().map(one).collect()
@@ -180,9 +300,10 @@ impl Editor {
         &mut self,
         from: usize,
         to: usize,
-        f: impl Fn(&mut crate::model::Paragraph),
+        f: impl Fn(&Document, &mut Paragraph),
     ) -> Result<(), EditError> {
-        let body = &self.document().body;
+        let doc = self.document();
+        let body = &doc.body;
         if from > to || to >= body.len() {
             return Err(EditError::OutOfRange);
         }
@@ -191,7 +312,7 @@ impl Editor {
             .map(|b| match b {
                 Block::Paragraph(p) => {
                     let mut p = p.clone();
-                    f(&mut p);
+                    f(doc, &mut p);
                     Block::Paragraph(p)
                 }
                 other => other.clone(),
@@ -209,7 +330,7 @@ impl Editor {
     pub fn start_list(&mut self, from: usize, to: usize, ordered: bool) -> Result<(), EditError> {
         let mut num = self.document().numbering.clone();
         let id = new_list_def(&mut num, ordered);
-        self.map_paras(from, to, |p| {
+        self.map_paras(from, to, |_, p| {
             p.numbering = Some(NumRef {
                 num_id: id,
                 level: 0,
@@ -230,14 +351,23 @@ impl Editor {
         {
             return Err(EditError::NoSuchNumbering);
         }
-        self.map_paras(from, to, |p| {
+        self.map_paras(from, to, |_, p| {
             p.numbering = Some(NumRef { num_id, level: 0 })
         })
     }
 
     /// 一覧から外す。
     pub fn remove_list(&mut self, from: usize, to: usize) -> Result<(), EditError> {
-        self.map_paras(from, to, |p| p.numbering = None)
+        self.map_paras(from, to, |doc, p| {
+            p.numbering = None;
+            // スタイルに番号がある段落は `numId` 0 で打ち消す
+            if doc.numbering_of(p).is_some() {
+                p.numbering = Some(NumRef {
+                    num_id: 0,
+                    level: 0,
+                });
+            }
+        })
     }
 
     /// 一覧の段落の入れ子の深さを `delta` だけ変える（0〜8 に収める。一覧でない段落は変えない）。
@@ -247,9 +377,10 @@ impl Editor {
         to: usize,
         delta: i32,
     ) -> Result<(), EditError> {
-        self.map_paras(from, to, |p| {
-            if let Some(r) = p.numbering.as_mut() {
+        self.map_paras(from, to, |doc, p| {
+            if let Some(mut r) = doc.numbering_of(p) {
                 r.level = r.level.saturating_add_signed(delta).min(MAX_LEVEL);
+                p.numbering = Some(r);
             }
         })
     }

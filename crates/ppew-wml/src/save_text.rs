@@ -224,7 +224,7 @@ fn md_lines(doc: &Document) -> Vec<String> {
                     .and_then(|s| s.strip_prefix("Heading"))
                     .and_then(|n| n.parse::<usize>().ok())
                     .filter(|n| (1..=6).contains(n));
-                let line = match (head, &p.numbering) {
+                let line = match (head, doc.numbering_of(p)) {
                     (Some(n), _) => format!("{} {text}", "#".repeat(n)),
                     (None, Some(r)) => {
                         let ordered = labels[i].as_deref().is_some_and(|l| {
@@ -255,9 +255,8 @@ fn md_lines(doc: &Document) -> Vec<String> {
             _ => {}
         }
         // 段落と段落の間は空行（箇条書きの続きは詰める）
-        let next_list =
-            matches!(doc.body.get(i + 1), Some(Block::Paragraph(q)) if q.numbering.is_some());
-        let this_list = matches!(b, Block::Paragraph(p) if p.numbering.is_some());
+        let next_list = matches!(doc.body.get(i + 1), Some(Block::Paragraph(q)) if doc.numbering_of(q).is_some());
+        let this_list = matches!(b, Block::Paragraph(p) if doc.numbering_of(p).is_some());
         if i + 1 < doc.body.len() && !(this_list && next_list) {
             out.push(String::new());
         }

@@ -637,6 +637,7 @@ fn hf_paragraphs(h: &HeaderFooter) -> impl Iterator<Item = &Paragraph> {
 fn hf_numbers(doc: &Document, h: &HeaderFooter) -> Vec<Option<String>> {
     crate::numbering::labels(&Document {
         numbering: doc.numbering.clone(),
+        styles: doc.styles.clone(),
         body: hf_paragraphs(h)
             .map(|p| DocBlock::Paragraph(p.clone()))
             .collect(),
