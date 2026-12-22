@@ -334,3 +334,116 @@ fn clean_data_says_when_there_is_nothing_to_fix() {
     w.press("clean-close");
     assert!(book(&w, |b| b.clean.is_none()));
 }
+
+/// UX-07・AC-037〜039: 開く→もとへ進む→さらに進む→戻る→Esc と ✕ で閉じる。表はもとだけ明るい。
+#[test]
+fn explain_walks_to_the_sources_back_and_closes() {
+    let mut w = open();
+    with_book(&mut w, |b| {
+        for (at, v) in [
+            ((0, 0), "10"),
+            ((1, 0), "20"),
+            ((2, 0), "=SUM(A1:A2)"),
+            ((0, 1), "=A3*2"),
+        ] {
+            b.state.sel = at;
+            b.begin_edit(Some(v));
+            b.commit_edit();
+        }
+        b.state.sel = (0, 1);
+        b.sel.collapse();
+    });
+    let at = |w: &Win<SheetsApp>| book(w, |b| b.explain.as_ref().map(|p| p.at));
+    let edits = book(&w, |b| b.edits);
+
+    w.press("tb-data");
+    w.press("data-6");
+    assert_eq!(at(&w), Some((0, 0, 1)));
+    assert!(w.shown("explain-sentence"));
+    // B1 のもとは A3 だけ: A3 と B1 は明るいまま、A1 は暗くなる。
+    let bg = |w: &Win<SheetsApp>, cell| {
+        book(w, |b| {
+            let p = b.plan((900.0, 600.0));
+            p.cells.iter().find(|c| c.at == cell).map(|c| c.bg)
+        })
+    };
+    assert_eq!(bg(&w, (2, 0)), Some(crate::theme::CELL_BG));
+    assert_ne!(bg(&w, (0, 0)), Some(crate::theme::CELL_BG));
+
+    w.press("explain-src-0");
+    assert_eq!(at(&w), Some((0, 2, 0)));
+    assert_eq!(book(&w, |b| b.state.sel), (2, 0));
+    assert_eq!(bg(&w, (0, 0)), Some(crate::theme::CELL_BG));
+    // SUM の範囲の2つ目のセル（打ち込んだ数）へ。
+    w.press("explain-src-1");
+    assert_eq!(at(&w), Some((0, 1, 0)));
+    let view = book(&w, |b| b.explain.as_ref().unwrap().view.clone());
+    assert_eq!((view.formula, view.value.as_str()), (None, "20"));
+    assert_eq!(view.used_by.len(), 1, "A3 が使っている");
+
+    w.press("explain-back");
+    assert_eq!(at(&w), Some((0, 2, 0)));
+    w.press("explain-back");
+    assert_eq!(at(&w), Some((0, 0, 1)));
+    assert_eq!(book(&w, |b| b.state.sel), (0, 1));
+    assert!(!w.shown("explain-back"));
+    assert_eq!(book(&w, |b| b.edits), edits, "調べるだけで本は変えない");
+
+    w.keys("escape");
+    assert_eq!(at(&w), None);
+    assert_eq!(bg(&w, (0, 0)), Some(crate::theme::CELL_BG));
+    with_book(&mut w, Book::open_explain);
+    w.press("explain-close");
+    assert_eq!(at(&w), None);
+}
+
+/// 右クリックのメニューから開き、別のシートで使っている所へ進んで戻る。
+#[test]
+fn explain_opens_from_a_right_click_and_crosses_sheets() {
+    let mut w = open();
+    with_book(&mut w, |b| {
+        b.begin_edit(Some("5"));
+        b.commit_edit();
+    });
+    w.press("sheet-add");
+    with_book(&mut w, |b| {
+        b.state.sel = (0, 0);
+        b.begin_edit(Some("=Sheet1!A1+1"));
+        b.commit_edit();
+        b.switch(0);
+        b.state.sel = (3, 3);
+    });
+    let top = TITLE_H + TOOLBAR_H + FORMULA_H;
+    let a1 = point(px(HDR_W + 5.0), px(top + HDR_H + 3.0));
+    let (button, modifiers) = (gpui::MouseButton::Right, gpui::Modifiers::default());
+    w.cx.simulate_mouse_down(a1, button, modifiers);
+    w.cx.simulate_mouse_up(a1, button, modifiers);
+    w.settle();
+    assert_eq!(book(&w, |b| b.state.sel), (0, 0));
+    w.press("cell-0");
+    let at = |w: &Win<SheetsApp>| book(w, |b| b.explain.as_ref().map(|p| p.at));
+    assert_eq!(at(&w), Some((0, 0, 0)));
+    w.press("explain-use-0");
+    assert_eq!((at(&w), book(&w, |b| b.active)), (Some((1, 0, 0)), 1));
+    w.press("explain-back");
+    assert_eq!((at(&w), book(&w, |b| b.active)), (Some((0, 0, 0)), 0));
+
+    // グラフが使っていれば、押すとそのグラフが選ばれる（欄はそのまま）。
+    with_book(&mut w, |b| {
+        b.explain = None;
+        for (i, v) in ["a", "b", "1", "2"].into_iter().enumerate() {
+            b.state.sel = (i / 2, i % 2);
+            b.begin_edit(Some(v));
+            b.commit_edit();
+        }
+        b.sel.start_drag((0, 0));
+        b.state.sel = (1, 1);
+        assert!(b.add_chart(crate::chart_edit::NewKind::Bar));
+        b.chart_sel = None;
+        b.sel.collapse();
+        b.state.sel = (1, 1);
+        b.open_explain();
+    });
+    w.press("explain-chart-0");
+    assert!(book(&w, |b| b.chart_sel.is_some() && b.explain.is_some()));
+}

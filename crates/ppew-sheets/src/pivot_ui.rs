@@ -455,7 +455,7 @@ impl Book {
 
     /// 閲覧モードで右パネルを出すか（検索の欄を開いているか、ピボットの欄を見せるとき）。
     pub fn reader_panel(&self) -> bool {
-        self.find.open || self.pivot_here().is_some()
+        self.find.open || self.explain.is_some() || self.pivot_here().is_some()
     }
 
     /// 選んだ範囲（1セルなら周りの表）からピボットを作り、足したシートで表の左上を選ぶ（右パネルに

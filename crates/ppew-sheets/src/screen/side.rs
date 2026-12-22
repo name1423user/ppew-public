@@ -177,6 +177,9 @@ impl SheetsApp {
         if let (false, Some(p)) = (b.reader, &b.clean) {
             return col.child(self.clean_section(b, p, cx));
         }
+        if let Some(p) = b.explain.as_ref().filter(|_| b.explain_visible()) {
+            return col.child(self.explain_section(b, p, cx));
+        }
         match plan.kind {
             None => return col,
             Some(format_panel::PanelKind::Chart) => {

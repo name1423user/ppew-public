@@ -347,6 +347,8 @@ pub struct Book {
     pub find: find_replace::FindPanel,
     /// 右パネルのデータの掃除の欄。
     pub clean: Option<crate::clean_ui::CleanPanel>,
+    /// 右パネルの「この数字はどこから」の欄。
+    pub explain: Option<crate::explain_ui::ExplainPanel>,
     /// 開いているコマンド検索（⌘K。打った文字は何より先にここへ）。
     pub palette: Option<command_palette::OpenPalette>,
     /// 右パネルの条件付き書式の欄。
@@ -394,6 +396,7 @@ impl Book {
             filter: None,
             find: find_replace::FindPanel::default(),
             clean: None,
+            explain: None,
             palette: None,
             cond: conditional_format::CondPanel::default(),
             valid: validation::ValidPanel::default(),
@@ -549,6 +552,8 @@ impl Book {
             .collect();
         doc.stale = vec![true; n];
         self.chart_sel = None;
+        // シートの番号がずれるので、調べた場所は持ち越さない。
+        self.explain = None;
         let to = show.map_or(self.active, |s| s as usize).min(n - 1);
         self.hidden = sheet_tabs::hidden_of(&doc.wb, n);
         // 削除・元に戻すで非表示のシートに当たったら、近くの見えるシートを出す。
@@ -624,6 +629,7 @@ impl Book {
         self.edits += 1;
         self.refresh_active();
         self.check_filter_panel();
+        self.refresh_explain();
         if let Some(n) = warning_text(warnings, |i| {
             self.sheets
                 .get(i as usize)
@@ -1408,6 +1414,7 @@ impl Book {
             }
         }
         self.clean_marks(&mut p, view);
+        self.explain_marks(&mut p, view);
         p.copy_box = self
             .clip
             .mark
@@ -1795,6 +1802,8 @@ impl GridPlan {
 /// 1 セルの描き方。座標は表（見出し込み）の左上から。
 #[derive(Clone, Debug, PartialEq)]
 pub struct CellPlan {
+    /// 行・列（0 始まり）。
+    pub at: (usize, usize),
     pub left: f32,
     pub top: f32,
     pub w: f32,
@@ -2019,6 +2028,7 @@ fn plan_block(
             let lines = render_format::text_lines(&text, size, st.wrap, w);
             let text_top = render_format::text_top(st.valign, h, lines as f32 * line_h);
             let plan = CellPlan {
+                at: (r, c),
                 left: state.col_x(src, fz, c),
                 top: state.row_y(src, fz, r),
                 w,
