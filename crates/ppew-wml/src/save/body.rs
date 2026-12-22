@@ -399,6 +399,9 @@ const LOSES_CONTENT: SaveError = SaveError::Unsupported(
     "記号・図形・変更履歴・コメント・フィールド・リンクなどのある所の編集の保存は、まだできません",
 );
 
+const TWO_SECTIONS: SaveError =
+    SaveError::Unsupported("節の区切りのある段落どうしをつないだ編集の保存は、まだできません");
+
 /// ランを文字から作り直しても何も消えないか（`run_xml` が書ける子だけを持つ）。
 fn rewritable(run: &Raw) -> bool {
     run.kids.iter().all(|k| match k.name.as_str() {
@@ -476,14 +479,34 @@ fn rpr_raw_of<'a>(
     Some((*runs.get(i)?, o.runs.get(i)?.clone()))
 }
 
-/// つないでなくなった段落のブックマーク。書けない中身があれば断る。同じ段落を引くものが複数あれば先頭だけが引き受ける。
+/// つないでなくなった段落から引き継ぐもの（ブックマークと節の区切り）。
+#[derive(Default)]
+struct Joined {
+    head: Vec<u8>,
+    tail: Vec<u8>,
+    sect: Option<Vec<u8>>,
+}
+
+/// `pPr` に節の区切りを足す（`pPrChange` の前）。
+fn with_sect(ppr: Vec<u8>, pfx: &str, sect: &[u8]) -> Vec<u8> {
+    let s = String::from_utf8_lossy(&ppr);
+    let at = s
+        .find(&format!("<{pfx}pPrChange"))
+        .or_else(|| s.rfind(&format!("</{pfx}pPr>")));
+    match at {
+        Some(i) => [&ppr[..i], sect, &ppr[i..]].concat(),
+        None => wrap(pfx, "pPr", sect.to_vec()),
+    }
+}
+
+/// つないでなくなった段落のブックマークと節の区切り。書けない中身があれば断る。同じ段落を引くものが複数あれば先頭だけが引き受ける。
 fn joined_marks(
     xml: &[u8],
     p: &Paragraph,
     own: Option<&Paragraph>,
     sib: Siblings,
-) -> Result<(Vec<u8>, Vec<u8>), SaveError> {
-    let (mut head, mut tail) = (Vec::new(), Vec::new());
+) -> Result<Joined, SaveError> {
+    let mut joined = Joined::default();
     let mut from: Vec<usize> = p
         .runs
         .iter()
@@ -510,10 +533,15 @@ fn joined_marks(
             continue;
         }
         let (h, t) = kept_marks(xml, raw)?;
-        head.extend(h);
-        tail.extend(t);
+        joined.head.extend(h);
+        joined.tail.extend(t);
+        if let Some(s) = raw.kid("pPr").and_then(|p| p.kid("sectPr"))
+            && joined.sect.replace(xml[s.start..s.end].to_vec()).is_some()
+        {
+            return Err(TWO_SECTIONS);
+        }
     }
-    Ok((head, tail))
+    Ok(joined)
 }
 
 /// 印の中身が同じ（位置は文字の増減で動くので見ない）。
@@ -700,11 +728,16 @@ pub(super) fn paragraph_xml(
     sib: Siblings,
 ) -> Result<Vec<u8>, SaveError> {
     let own = orig.map(|(o, _)| o);
-    let (joined_head, joined_tail) = joined_marks(xml, p, own, sib)?;
+    let Joined {
+        head: joined_head,
+        tail: joined_tail,
+        sect,
+    } = joined_marks(xml, p, own, sib)?;
     // 引き継ぐものが無ければ、空の移し印は落として元のバイト列を使う道に乗せる
     let mut p = std::borrow::Cow::Borrowed(p);
-    if joined_head.is_empty() && p.runs.iter().any(|r| r.source.index == usize::MAX) {
-        p.to_mut().runs.retain(|r| r.source.index != usize::MAX);
+    let unused = |r: &Run| r.source.index == usize::MAX && r.text.is_empty();
+    if joined_head.is_empty() && p.runs.iter().any(unused) {
+        p.to_mut().runs.retain(|r| !unused(r));
     }
     let p = p.as_ref();
     let mut runs_raw = Vec::new();
@@ -730,6 +763,11 @@ pub(super) fn paragraph_xml(
                 (on, p.numbering.as_ref()),
             ),
         ),
+    };
+    let ppr = match sect {
+        Some(_) if old_ppr.is_some_and(|k| k.kid("sectPr").is_some()) => return Err(TWO_SECTIONS),
+        Some(s) => with_sect(ppr, pfx, &s),
+        None => ppr,
     };
     let Some((o, raw)) = orig else {
         let mut v = format!("<{pfx}p>").into_bytes();

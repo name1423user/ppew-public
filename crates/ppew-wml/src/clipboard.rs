@@ -3,7 +3,9 @@
 //! 他のアプリから貼る文字は D-046 と同じく利用者の入力として扱う（Writer には評価する式が無い）。
 //! 改行は段落に分け、タブ以外の制御文字（改ページ U+000C を含む）は落とす。
 
-use crate::edit::{Edit, EditError, Editor, PASTE_MAX_CHARS, Pos, char_len, slice_runs};
+use crate::edit::{
+    Edit, EditError, Editor, PASTE_MAX_CHARS, Pos, char_len, keep_joined, mark_moved, slice_runs,
+};
 use crate::model::{Block, Paragraph, Run};
 
 /// 書式つきの断片。1段落以上。
@@ -66,7 +68,12 @@ impl Editor {
             return self.run(step);
         }
         let head = slice_runs(&p.runs, 0, pos.offset);
-        let tail = slice_runs(&p.runs, pos.offset, char_len(&p.runs));
+        let mut tail = slice_runs(&p.runs, pos.offset, char_len(&p.runs));
+        // 後ろの段落へ回る文字は、元の書式と書けない中身をこの段落から引く
+        if n > 1 {
+            mark_moved(&mut tail, &p.source);
+        }
+        keep_joined(&mut tail, &p.runs);
         let mut first = p.clone();
         first.runs = head;
         first.runs.extend(clip.paras[0].runs.iter().cloned());

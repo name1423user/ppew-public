@@ -159,3 +159,94 @@ fn removing_an_empty_line_after_a_link_still_saves() {
         "<w:p><w:hyperlink w:anchor=\"a\"><w:r><w:t>ab</w:t></w:r></w:hyperlink></w:p><w:p/>";
     assert!(edit(body, join(2, 0)).unwrap().contains("<w:hyperlink"));
 }
+
+const SECT: &str = "<w:sectPr><w:pgSz w:w=\"100\" w:h=\"200\"/></w:sectPr>";
+
+#[test]
+fn joining_keeps_the_section_break_of_the_second_paragraph() {
+    let last = "<w:sectPr/>";
+    for (a, b, from) in [
+        (
+            "<w:p><w:r><w:t>ab</w:t></w:r></w:p>",
+            "<w:r><w:t>cd</w:t></w:r>",
+            2,
+        ),
+        (
+            "<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:r><w:t>ab</w:t></w:r></w:p>",
+            "",
+            2,
+        ),
+    ] {
+        let body = format!("{a}<w:p><w:pPr>{SECT}</w:pPr>{b}</w:p>{last}");
+        let x = edit(&body, join(from, 0)).unwrap();
+        assert!(x.contains(&format!("{SECT}</w:pPr>")), "{x}");
+        assert_eq!(x.matches("<w:p>").count(), 1, "{x}");
+    }
+    // つないだ後に同じ段落の文字を消しても、節の区切りは残る
+    let body = format!("<w:p><w:r><w:t>ab</w:t></w:r></w:p><w:p><w:pPr>{SECT}</w:pPr></w:p>{last}");
+    let pkg = open_package_bytes(mini_docx(&body, &[], "", ""), &Limits::default()).unwrap();
+    let mut e = Editor::new(load_package(&pkg).unwrap());
+    e.apply(join(2, 0)).unwrap();
+    e.apply(Edit::DeleteRange {
+        from: p(1),
+        to: p(2),
+    })
+    .unwrap();
+    let x = part_text(&save_edited(&pkg, &e).unwrap(), "word/document.xml");
+    assert!(x.contains(SECT), "{x}");
+    // 2つの節の区切りは1段落に入らないので断る
+    let body = format!(
+        "<w:p><w:pPr>{SECT}</w:pPr><w:r><w:t>ab</w:t></w:r></w:p><w:p><w:pPr>{SECT}</w:pPr></w:p>{last}"
+    );
+    assert!(edit(&body, join(2, 0)).is_err());
+}
+
+#[test]
+fn joining_keeps_the_images_of_the_second_paragraph() {
+    let img = "<w:r><w:drawing><wp:inline xmlns:wp=\"wp\"><wp:extent cx=\"1\" cy=\"1\"/></wp:inline></w:drawing></w:r>";
+    let body =
+        format!("<w:p><w:r><w:t>ab</w:t></w:r></w:p><w:p><w:r><w:t>cd</w:t></w:r>{img}</w:p>");
+    let pkg = open_package_bytes(mini_docx(&body, &[], "", ""), &Limits::default()).unwrap();
+    for (to, want) in [(0, 1), (2, 1)] {
+        let mut e = Editor::new(load_package(&pkg).unwrap());
+        e.apply(join(2, to)).unwrap();
+        let Block::Paragraph(q) = &e.document().body[0] else {
+            panic!()
+        };
+        assert_eq!(q.images.len(), want);
+    }
+}
+
+#[test]
+fn multi_paragraph_paste_keeps_the_formatting_of_the_tail() {
+    let body = "<w:p><w:r><w:rPr><w:u w:val=\"single\"/></w:rPr><w:t>abcd</w:t></w:r></w:p>";
+    let pkg = open_package_bytes(mini_docx(body, &[], "", ""), &Limits::default()).unwrap();
+    for track in [false, true] {
+        let mut e = Editor::new(load_package(&pkg).unwrap());
+        if track {
+            e.set_tracking("a", "2026-01-01T00:00:00Z");
+        }
+        e.paste_text(p(2), "X\nY").unwrap();
+        let x = part_text(&save_edited(&pkg, &e).unwrap(), "word/document.xml");
+        let tail = &x[x.rfind("<w:p>").unwrap()..];
+        assert!(tail.contains("<w:u ") && tail.contains(">cd<"), "{x}");
+    }
+}
+
+#[test]
+fn text_typed_after_joining_empty_paragraphs_is_saved() {
+    let pkg =
+        open_package_bytes(mini_docx("<w:p/><w:p/>", &[], "", ""), &Limits::default()).unwrap();
+    let mut e = Editor::new(load_package(&pkg).unwrap());
+    e.apply(join(0, 0)).unwrap();
+    e.apply(insert_at(0)).unwrap();
+    let x = part_text(&save_edited(&pkg, &e).unwrap(), "word/document.xml");
+    assert!(x.contains(">Z<"), "{x}");
+}
+
+fn insert_at(offset: usize) -> Edit {
+    Edit::InsertText {
+        pos: p(offset),
+        text: "Z".into(),
+    }
+}

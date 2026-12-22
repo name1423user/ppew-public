@@ -180,12 +180,21 @@ pub(crate) fn insert_text(runs: &mut Vec<Run>, offset: usize, text: &str) {
 
 /// 別の段落へ移すランに、元の段落を書き添える（`Source::part` に `#段落の位置`）。保存は元のランの XML を
 /// ここから引き、なくなる段落の中身を確かめる。元の段落が分からないランは、他人の XML を引かないよう外す。
-fn mark_moved(runs: &mut [Run], from: &Source) {
+pub(crate) fn mark_moved(runs: &mut [Run], from: &Source) {
     for r in runs.iter_mut().filter(|r| !r.source.part.contains('#')) {
         if from.part.is_empty() {
             r.source = Source::default();
         } else if r.source.part == from.part {
             r.source.part = format!("{}#{}", from.part, from.index);
+        }
+    }
+}
+
+/// つないでなくなった段落を指す空の移し印を引き継ぐ（`slice_runs` は末尾の空のランを落とすため）。
+pub(crate) fn keep_joined(dst: &mut Vec<Run>, src: &[Run]) {
+    for r in src.iter().filter(|r| r.source.index == usize::MAX) {
+        if !dst.contains(r) {
+            dst.push(r.clone());
         }
     }
 }
@@ -390,8 +399,8 @@ impl Editor {
                 let mut tail = slice_runs(&last.runs, to.offset, char_len(&last.runs));
                 if to.block > from.block {
                     mark_moved(&mut tail, &last.source);
-                    // 移すランが無くても、保存がなくなる段落を確かめられるように空のランを置く
-                    if tail.is_empty() && !last.source.part.is_empty() {
+                    // 移した文字を後で消しても保存がなくなる段落を確かめられるように、空のランを置く
+                    if !last.source.part.is_empty() {
                         let mut r = Run {
                             source: last.source.clone(),
                             ..Default::default()
@@ -402,7 +411,22 @@ impl Editor {
                     }
                 }
                 p.runs.extend(tail);
+                keep_joined(&mut p.runs, &self.para(from.block)?.runs);
+                keep_joined(&mut p.runs, &last.runs);
                 if to.block > from.block {
+                    // 消した範囲にあったランの画像は引き継がない
+                    for &i in &last.images {
+                        let ran = self.doc.images.get(i).map(|img| img.source.index);
+                        let at: usize = last
+                            .runs
+                            .iter()
+                            .take_while(|r| Some(r.source.index) != ran)
+                            .map(|r| r.text.chars().count())
+                            .sum();
+                        if at >= to.offset && !p.images.contains(&i) {
+                            p.images.push(i);
+                        }
+                    }
                     p.fields.extend(last.fields.iter().cloned());
                     marks_after_delete(&mut p, from.offset, first_len);
                     p.revisions
@@ -470,6 +494,7 @@ impl Editor {
                 refresh_marks(&mut left);
                 refresh_marks(&mut right);
                 mark_moved(&mut right.runs, &p.source);
+                keep_joined(&mut right.runs, &p.runs);
                 right.fields.clear();
                 right.source = Default::default();
                 Step::Body(

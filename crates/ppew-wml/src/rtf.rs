@@ -1,7 +1,7 @@
 //! .rtf の読み込み（WR-M2-4b）。自作の読み取り（TBD-001、D-xxx 案: docs/writer/RTF-CRATES.md の候補は
 //! unwrap・上限なしで使えない）。依存は encoding_rs（`\ansicpg`・`\'hh` の文字コード）だけ。
 //!
-//! 上限: 入力の大きさ（`MAX_TEXT_BYTES`）、グループの入れ子 [`MAX_DEPTH`]、`\binN` は残りのバイト数まで。
+//! 上限: 入力の大きさ（`MAX_TEXT_BYTES`）、段落・表の行・セルの合計と文字の区切りの数（`MAX_BLOCKS`、読みながら数える）、グループの入れ子 [`MAX_DEPTH`]、`\binN` は残りのバイト数まで。
 //! 外部の画像・オブジェクトは読まない（`pict`・`object` は読み飛ばす）。
 //!
 //! shortcut: 文字の太字・斜体と段落・表（結合なし）・タブ・改ページ・改行だけ読む。フォントの名前・大きさ・
@@ -72,10 +72,10 @@ pub fn load_rtf_with_blocks(
     if !head.starts_with(b"{\\rtf") {
         return Err(LoadError::BadFormat);
     }
-    let mut p = Parser::new(bytes);
+    let mut p = Parser::new(bytes, max_blocks);
     p.run()?;
     let body = p.finish();
-    check_blocks(body.len(), max_blocks)?;
+    p.check_limit()?;
     let mut doc = Document {
         body,
         ..Default::default()
@@ -129,10 +129,14 @@ struct Parser<'a> {
     rows: Vec<TableRow>,
     replaced: bool,
     closed: bool,
+    /// 作った段落・表の行・セルの数と、文字の区切り（`Run`）の数。
+    blocks: usize,
+    run_count: usize,
+    max_blocks: usize,
 }
 
 impl<'a> Parser<'a> {
-    fn new(b: &'a [u8]) -> Self {
+    fn new(b: &'a [u8], max_blocks: usize) -> Self {
         Parser {
             b,
             i: 0,
@@ -156,7 +160,14 @@ impl<'a> Parser<'a> {
             rows: vec![],
             replaced: false,
             closed: false,
+            blocks: 0,
+            run_count: 0,
+            max_blocks,
         }
+    }
+
+    fn check_limit(&self) -> Result<(), LoadError> {
+        check_blocks(self.blocks.max(self.run_count), self.max_blocks)
     }
 
     fn flush_pending(&mut self) {
@@ -172,6 +183,7 @@ impl<'a> Parser<'a> {
     fn flush_text(&mut self) {
         self.flush_pending();
         if !self.text.is_empty() {
+            self.run_count += 1;
             self.runs.push(Run {
                 text: std::mem::take(&mut self.text),
                 bold: self.cur.bold,
@@ -199,6 +211,7 @@ impl<'a> Parser<'a> {
 
     fn end_para(&mut self) {
         self.flush_text();
+        self.blocks += 1;
         let p = Block::Paragraph(Paragraph {
             runs: std::mem::take(&mut self.runs),
             ..Default::default()
@@ -215,6 +228,7 @@ impl<'a> Parser<'a> {
         if !self.runs.is_empty() || !self.text.is_empty() || !self.pending.is_empty() {
             self.end_para();
         }
+        self.blocks += 1;
         self.row.push(std::mem::take(&mut self.cell));
     }
 
@@ -222,6 +236,7 @@ impl<'a> Parser<'a> {
         if !self.cell.is_empty() || !self.runs.is_empty() {
             self.end_cell();
         }
+        self.blocks += 1;
         self.rows.push(TableRow {
             cells: std::mem::take(&mut self.row),
             ..Default::default()
@@ -299,6 +314,7 @@ impl<'a> Parser<'a> {
                 b'\r' | b'\n' => {}
                 _ => self.byte(c),
             }
+            self.check_limit()?;
         }
         // 閉じていない（途中で切れた）RTF は読めた所までを開き、上書きは断る
         self.replaced |= !self.closed;
