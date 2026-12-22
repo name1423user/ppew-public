@@ -96,6 +96,15 @@ impl FindBar {
         self.opts.whole_word = !self.opts.whole_word;
     }
 
+    /// 書式つき検索: 太字（斜体）の文字だけ ↔ 問わない。
+    pub fn toggle_bold(&mut self) {
+        self.opts.bold = self.opts.bold.is_none().then_some(true);
+    }
+
+    pub fn toggle_italic(&mut self) {
+        self.opts.italic = self.opts.italic.is_none().then_some(true);
+    }
+
     /// 選んでいる該当を置き換える。置換した文字は探し直さず、その後ろの該当へ移る。置換した数（0 か 1）。
     pub fn replace_current(&mut self, ed: &mut Editor) -> Result<usize, EditError> {
         let Some(m) = self.current() else {
@@ -266,6 +275,33 @@ mod find_replace {
         );
         assert_eq!(f.hits.len(), 1);
         assert_eq!(bar("", "x").replace_all(&mut e).unwrap(), 0);
+    }
+
+    #[test]
+    fn format_toggles_narrow_the_hits() {
+        let mut e = ed(&["ab ab"]);
+        let at = |offset| Pos { block: 0, offset };
+        e.apply(ppew_wml::edit::Edit::SetRunFormat {
+            from: at(3),
+            to: at(5),
+            bold: Some(true),
+            italic: None,
+        })
+        .unwrap();
+        let mut f = bar("ab", "");
+        f.toggle_bold();
+        f.refresh(&e, at(0));
+        assert_eq!(
+            (f.hits.len(), f.current().map(|m| m.from)),
+            (1, Some(at(3)))
+        );
+        f.toggle_italic();
+        f.refresh(&e, at(0));
+        assert_eq!(f.hits.len(), 0);
+        f.toggle_bold();
+        f.toggle_italic();
+        f.refresh(&e, at(0));
+        assert_eq!(f.hits.len(), 2);
     }
 
     #[test]

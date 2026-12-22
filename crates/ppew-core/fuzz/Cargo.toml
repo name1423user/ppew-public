@@ -10,6 +10,9 @@
 # （ppew-sml/tests/security.rs の h1〜m2 の再現ファイルと同じ形）。
 # .docx は open_docx_bytes（本文の XML の解析も直接）。種は `python3 fuzz/make_docx_corpus.py`
 # （ppew-wml/tests/security.rs の再現ファイルと同じ形）。
+# .rtf は open_rtf_bytes、.doc は open_doc_bytes、.txt と .md は open_text_bytes。
+# 種は `python3 fuzz/make_writer_text_corpus.py`（.doc の正常な種は Mac の textutil があるときだけ）。
+# open_doc_bytes は ASan の累積で rss が 2048MB を超える（入力1件は約 96MB）ので、`-- -fork=1 -ignore_ooms=0` を付ける。
 # libfuzzer-sys の panic フックは catch_unwind より先に止めるので、IronCalc 内の panic も crash として出る。
 # open_ppt は見本が大きく、libFuzzer が持つ見本集と ASan の保留領域で rss 500MB を超える。
 # 対象の測定には `cargo fuzz run -s none open_ppt -- -fork=3 -rss_limit_mb=500` を使う。
@@ -92,6 +95,27 @@ bench = false
 [[bin]]
 name = "open_docx_bytes"
 path = "fuzz_targets/open_docx_bytes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "open_rtf_bytes"
+path = "fuzz_targets/open_rtf_bytes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "open_doc_bytes"
+path = "fuzz_targets/open_doc_bytes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "open_text_bytes"
+path = "fuzz_targets/open_text_bytes.rs"
 test = false
 doc = false
 bench = false

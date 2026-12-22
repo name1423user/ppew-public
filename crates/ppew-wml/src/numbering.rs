@@ -55,7 +55,7 @@ fn letters(n: u32, upper: bool) -> String {
     std::iter::repeat_n(c, (n / 26 + 1) as usize).collect()
 }
 
-fn format(fmt: &str, n: u32) -> String {
+pub(crate) fn format(fmt: &str, n: u32) -> String {
     match fmt {
         _ if n > MAX_LETTER_NUMBER => n.to_string(),
         "lowerLetter" => letters(n, false),

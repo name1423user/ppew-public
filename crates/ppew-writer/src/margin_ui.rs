@@ -283,11 +283,34 @@ impl WriterApp {
                 n.text
             ));
             col = col.child(if editable {
-                row.child(self.card_button(("fn-del", i), "削除", cx, move |v, cx| {
-                    v.act(cx, |t| {
-                        t.edit_selection(|e, _, _| e.remove_note(id, endnote));
-                    })
-                }))
+                row.child(self.card_button(
+                    ("fn-move", i),
+                    "キャレットへ移す",
+                    cx,
+                    move |v, cx| {
+                        v.act(cx, |t| {
+                            let at = t.head();
+                            let mut why = None;
+                            t.edit_selection(|e, _, _| {
+                                why = footnotes_ui::move_to(e, id, endnote, at).err();
+                                Ok(())
+                            });
+                            if why.is_some() {
+                                t.notice = why;
+                            }
+                        })
+                    },
+                ))
+                .child(self.card_button(
+                    ("fn-del", i),
+                    "削除",
+                    cx,
+                    move |v, cx| {
+                        v.act(cx, |t| {
+                            t.edit_selection(|e, _, _| e.remove_note(id, endnote));
+                        })
+                    },
+                ))
             } else {
                 row
             });

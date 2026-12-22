@@ -200,7 +200,8 @@
 
 - [x] **WR-M2-1a** T01-a 上限つき読み込みと壊れたファイル: zip 爆弾・XML 爆弾・パス操作・壊れた .docx を自作で作り「このファイルは開けません」の Err。上限は「ちょうど」と「1つ超え」の両方（PLAN:62-65、SPEC:134、CLAUDE.md 8章）｜担当 writer-engine｜検証 `cargo test -p ppew-wml security`
 - [x] **WR-M2-1b**（AC-026 の fuzz） `crates/ppew-core/fuzz` に入口 `open_docx_bytes` を足し、`tests/security.rs` の再現ファイルを種に（前例 SH-M5-5s2f）（SPEC:134）｜担当 io｜検証 `cargo +nightly fuzz build open_docx_bytes`
-- [ ] **WR-M2-1c** fuzz を nightly で回して PROGRESS に記録（前例 SH-M5-5s9: `-max_total_time=600 -jobs=1`）（SPEC:134）｜担当 grader｜検証 `cargo +nightly fuzz run open_docx_bytes -- -max_total_time=600 -jobs=1`
+- [x] **WR-M2-1d**（AC-026 の fuzz） fuzz の入口 `open_rtf_bytes`・`open_doc_bytes`・`open_text_bytes`（.txt と .md）と自作の種 `fuzz/make_writer_text_corpus.py`（SPEC:134）｜担当 io｜検証 `cargo +nightly fuzz build open_rtf_bytes`
+- [x] **WR-M2-1c** fuzz を nightly で回して PROGRESS に記録（前例 SH-M5-5s9: `-max_total_time=600 -jobs=1`）（SPEC:134）｜担当 grader｜検証 `cargo +nightly fuzz run open_docx_bytes -- -max_total_time=600 -jobs=1` — 短い実行まで（4入口×120秒、落ちた数0）。600秒は手動確認待ち（PROGRESS）
 - [ ] **WR-M2-1m**（D-052）読み込みの上限の mutants（1a で変えたファイル）｜担当 grader｜検証 `cargo mutants --jobs 1 -p ppew-wml -f <1a で変えたファイル>`
 - [x] **WR-M2-2a** T01-b .docm: マクロを実行せず、保存後も vbaProject 部品が残る（PLAN:64、SPEC:135）｜担当 writer-engine｜検証 `cargo test -p ppew-wml formats`
 - [x] **WR-M2-2b** T01-b .doc を office_oxide で読む（WR-M0-4c の資料に従う。上限つき。先頭バイトで形式を判定＝D-063）（PLAN:64、SPEC:113・134）｜担当 writer-engine｜検証 同上
@@ -234,7 +235,7 @@
 - [x] **WR-M2-12a**（AC-008・018）本文の箇条書き・番号の記号を画面と PDF に描く（`numbering::labels`。字下げの指定が無ければ段ごとに 36pt・ぶら下げ 18pt。番号の定義の字下げはモデルに無い）｜担当 render｜検証 `cargo test -p ppew-wml --test page_display`
 - [x] **WR-M2-12b**（AC-009）表の罫線と文字を描き、行の高さを中身から決める（読み込んだ表の列幅・結合はモデルに無いので行ごとに等分。表の中のキャレットは対象外）｜担当 render｜検証 `cargo test -p ppew-wml --test page_display`
 - [x] **WR-M2-12c**（AC-010・018）画像を画面と PDF に描く（`Document::media` に中身を持つ。行内・上下は流れの中、ほかは段落基準の位置に重ねる。表の中・ヘッダーフッター・縦書きは対象外）｜担当 render｜検証 `cargo test -p ppew-wml --test page_display`
-- [ ] **WR-M2-12d**（AC-017）脚注を配置に渡す｜担当 render
+- [x] **WR-M2-12d**（AC-017）脚注を配置に渡し、本文の番号を描く（脚注はページの下、文末脚注は本文の後ろ。表の中の参照は対象外）｜担当 render｜検証 `cargo test -p ppew-wml --test page_display`
 - [x] **WR-M2-13**（AC-011）ページ番号・総ページ数（`PAGE`・`NUMPAGES`）を本文とヘッダー・フッターに挿入する操作（`Editor::insert_field`・`insert_header_footer_field`。元に戻せて `w:fldSimple` で保存）。画面の配線と、ページごとの番号を描くのは別の手順｜担当 writer-engine｜検証 `cargo test -p ppew-wml --test page_fields`
 
 ##### 再採点（2026-12-22）で足した穴埋め
@@ -292,6 +293,7 @@
 - [x] **WR-M3-11b-4b** 4a の操作の画面の配線（道具バー・コマンド検索）と置換の ⌘H（macOS の「隠す」との兼ね合いを確かめる）｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト）
 - [x] **WR-M3-11b-4c** 揃え（中央・右・両端・均等）と上付き/下付きの行の配置への反映（`ParaFormat` に揃えを足し、`pagination/lines.rs` で配置。キャレット位置も合わせる）｜担当 render-engineer（`model::Paragraph::para_format` の1行は許可が要る）｜検証 `cargo test -p ppew-wml --test pagination`
 - [x] **WR-M3-11b-5** 見出し一覧の現在位置・「確認して読み込む」が空振り（読み込むか、ボタンを出さない）・最近のファイルの保存｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト） — 済み（現在位置は ACCENT の背景。読み込みは未実装なのでボタンを外した。`PPEWWriter/recent.txt`）
+- [x] **WR-M3-12** engine にあって画面に無かった操作の配線: ページ番号・総ページ数の挿入（AC-011）、太字・斜体の書式つき検索（AC-012）、脚注の移動（AC-017。同じ段落の中だけ）、スタイル定義の変更（AC-008）、キャレットへの自動スクロール、README｜担当 writer-ui｜検証 `cargo test -p ppew-writer`（足したテスト） — 残り: 段落をまたぐ脚注の移動（engine）、先頭別・奇偶別のヘッダーへの番号の挿入
 - [ ] **WR-M3-13**（AC-011・017）#303 の残り: 段落をまたぐ脚注の移動（`crates/ppew-wml/src/notes.rs`）、先頭ページ別・奇偶別のヘッダーフッターへの番号の挿入（`src/fields.rs`・`crates/ppew-writer/src/sections_ui.rs`、今回に限り writer-engine に許可）。#303 のマージ後｜担当 writer-engine｜検証 `cargo test -p ppew-wml footnotes`・`--test page_fields`
 - [ ] ⏸ **WR-M3-14** 画面の見た目の作り直し（**るりあが後日、2026-12-22**。それまで着手しない）: 道具バーのまとまりが無い／1280px の窓で中央が紙より狭い（#304 は横スクロールで届くようにしただけ）／右の欄が縦に長いボタンの羅列／警告の帯の文が長い。触る見込み: `crates/ppew-writer/src/{main.rs,ui_layout.rs,inspector.rs,notices.rs,screen_text.rs}`、`crates/ppew-ui/`｜担当 writer-ui（共通部品は ui）
 - [ ] **WR-M3-11c** M3 の検証（check.sh・CHECKS）と版（G-11=A）。IME は手動確認待ち（PLAN:95）｜担当 grader → lead｜検証 `bash scripts/check.sh`

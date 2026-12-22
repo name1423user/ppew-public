@@ -20,7 +20,7 @@ cargo run -p ppew-writer -- 文書.docx   # 引数なしなら起動画面
 
 ## 既定アプリに登録する（AC-025）
 
-署名・配置・既定アプリの登録は人間（るりあ）が行う。Claude は実行しない（`CLAUDE.md` 6章）。受け口（Finder・エクスプローラーから渡されたファイルを開く）は実装済み。登録する拡張子は .docx・.docm・.doc・.rtf・.md。いま画面で開けるのは .docx・.docm だけで、ほかの形式は読み込み（WR-M4）の後に開けるようになる。
+署名・配置・既定アプリの登録は人間（るりあ）が行う。Claude は実行しない（`CLAUDE.md` 6章）。受け口（Finder・エクスプローラーから渡されたファイルを開く）は実装済み。登録する拡張子は .docx・.docm・.doc・.rtf・.md。画面で開けるのは .docx・.docm・.doc・.rtf・.txt・.md（.doc・.rtf・.txt・.md は上書きせず、「別名で保存」で .docx にする）。
 
 ### Mac
 
