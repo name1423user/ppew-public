@@ -295,8 +295,6 @@ impl MdBuilder {
             // リンクの文字だけ残す。リンク先は読まない。画像の代わりは alt 文字（取得しない＝AC-028）
             Event::Start(Tag::Table(_)) => self.table = Some(vec![]),
             Event::Start(Tag::TableHead) => self.in_head = true,
-            Event::Start(Tag::TableRow) => self.row.clear(),
-            Event::Start(Tag::TableCell) => self.cell.clear(),
             Event::End(TagEnd::Heading(_) | TagEnd::Paragraph | TagEnd::Item) => self.flush(),
             Event::End(TagEnd::CodeBlock) => {
                 self.flush();

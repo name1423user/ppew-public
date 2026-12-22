@@ -1,14 +1,17 @@
 //! 編集操作と読み込みの境目の確認（WR-M5-1m: mutants の漏れ直し）。
 mod common;
 use common::*;
+use ppew_core::package::{Limits, open_package_bytes};
 use ppew_wml::clipboard::Clip;
-use ppew_wml::docx::{LoadError, load_docx_bytes};
+use ppew_wml::docx::{LoadError, load_docx_bytes, load_package};
 use ppew_wml::edit::{Edit, EditError, Editor, PASTE_MAX_CHARS, Pos};
 use ppew_wml::find_replace::{FindOptions, Match};
 use ppew_wml::formats::load_markdown_bytes;
 use ppew_wml::image_edit::{IMAGE_MAX_BYTES, IMAGE_MAX_EMU};
 use ppew_wml::model::*;
 use ppew_wml::numbering::labels;
+use ppew_wml::save::save_edited;
+use ppew_wml::save_text::markdown_losses;
 
 fn p(block: usize, offset: usize) -> Pos {
     Pos { block, offset }
@@ -413,4 +416,114 @@ fn main_part_is_taken_from_the_office_document_relationship() {
         with_rels("<Relationships/>"),
         Err(LoadError::NoMainPart)
     ));
+}
+
+#[test]
+fn odd_even_headers_are_off_without_the_setting() {
+    let ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let settings = format!("<w:settings xmlns:w=\"{ns}\"/>");
+    let rels = "<Relationship Id=\"rId8\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings\" Target=\"settings.xml\"/>";
+    let d = load_docx_bytes(mini_docx(
+        "<w:p/>",
+        &[("word/settings.xml", &settings)],
+        rels,
+        "",
+    ))
+    .unwrap();
+    assert!(!d.even_odd_headers);
+}
+
+#[test]
+fn paragraph_change_is_rejectable_only_for_alignment() {
+    let old_format = |old_ppr: &str| {
+        let body = format!(
+            "<w:p><w:pPr><w:jc w:val=\"center\"/><w:pPrChange w:id=\"1\" w:author=\"A\"><w:pPr>{old_ppr}</w:pPr></w:pPrChange></w:pPr></w:p>"
+        );
+        let d = load_docx_bytes(mini_docx(&body, &[], "", "")).unwrap();
+        let Block::Paragraph(q) = &d.body[0] else {
+            panic!()
+        };
+        q.revisions[0].old_format
+    };
+    assert!(old_format("<w:jc w:val=\"right\"/>").is_some());
+    assert!(old_format("<w:pStyle w:val=\"A\"/>").is_none());
+    assert!(old_format("<w:keepNext/>").is_none());
+    assert!(old_format("<w:numPr><w:numId w:val=\"1\"/></w:numPr>").is_none());
+}
+
+#[test]
+fn split_and_type_after_the_first_run() {
+    let mut i = run("ab");
+    i.italic = true;
+    let mut e = editor(vec![para(vec![i, run("cd")])]);
+    e.apply(Edit::SetRunFormat {
+        from: p(0, 3),
+        to: p(0, 4),
+        bold: Some(true),
+        italic: None,
+    })
+    .unwrap();
+    let parts = |e: &Editor| {
+        para_at(e, 0)
+            .runs
+            .iter()
+            .map(|r| r.text.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(parts(&e), ["ab", "c", "d"]);
+
+    let mut field = run("12");
+    field.new_field = Some(PageField::Page);
+    let mut e = editor(vec![para(vec![run("a"), field, run("b")])]);
+    e.apply(Edit::InsertText {
+        pos: p(0, 3),
+        text: "X".into(),
+    })
+    .unwrap();
+    assert_eq!(parts(&e), ["a", "12", "Xb"]);
+}
+
+#[test]
+fn field_runs_are_listed_as_lost_in_markdown() {
+    let mut field = run("1");
+    field.new_field = Some(PageField::Page);
+    let e = editor(vec![para(vec![field])]);
+    let lost = markdown_losses(e.document());
+    assert_eq!(lost, ["フィールド（ページ番号・目次など）"]);
+}
+
+#[test]
+fn tracked_alignment_records_the_old_properties() {
+    let save = |f: &dyn Fn(&mut Editor)| {
+        let body = "<w:p><w:pPr><w:pStyle w:val=\"A\"/></w:pPr><w:r><w:t>ab</w:t></w:r></w:p>";
+        let pkg = open_package_bytes(mini_docx(body, &[], "", ""), &Limits::default()).unwrap();
+        let mut e = Editor::new(load_package(&pkg).unwrap());
+        e.set_tracking("A", "d");
+        f(&mut e);
+        part_text(&save_edited(&pkg, &e).unwrap(), "word/document.xml")
+    };
+    let align = |e: &mut Editor, align| {
+        e.apply(Edit::SetAlign {
+            from: p(0, 0),
+            to: p(0, 1),
+            align,
+        })
+        .unwrap();
+    };
+    let x = save(&|e| align(e, Some(Align::Center)));
+    let old = x.split("<w:pPrChange").nth(1).unwrap();
+    assert!(old.contains("<w:pStyle w:val=\"A\"/>"), "{x}");
+    // 揃えが同じ・文字の書式だけなら段落の印は付かない
+    let x = save(&|e| align(e, None));
+    assert!(!x.contains("pPrChange"), "{x}");
+    let x = save(&|e| {
+        e.apply(Edit::SetRunFormat {
+            from: p(0, 0),
+            to: p(0, 1),
+            bold: Some(true),
+            italic: None,
+        })
+        .unwrap();
+    });
+    assert!(!x.contains("pPrChange"), "{x}");
 }

@@ -460,6 +460,7 @@ fn t_format(p: &mut Paragraph, a: usize, b: usize, change: &dyn Fn(&mut Run), re
         let before = r.clone();
         change(r);
         let marked = p.revisions.iter().any(|m| {
+            // mutants: equivalent — 空の印は `off + l <= m.end` と後の `l > 0` で効かないので `<` と `<=` は同じ
             m.kind == RevisionKind::Format && m.start <= off && off + l <= m.end && m.start < m.end
         });
         if before != *r && l > 0 && !marked {
