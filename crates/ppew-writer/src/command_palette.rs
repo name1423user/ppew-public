@@ -392,9 +392,7 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         C::Table(_) if !ctx.in_table => Err("表の中を選んでください"),
         C::Image(_) if !ctx.in_image => Err("画像のある段落を選んでください"),
         C::AddComment if !ctx.has_selection => Err("コメントを付ける文字を選んでください"),
-        C::Bold | C::Italic | C::Effect(_) | C::Copy | C::Cut if !ctx.has_selection => {
-            Err("文字を選んでください")
-        }
+        C::Copy | C::Cut if !ctx.has_selection => Err("文字を選んでください"),
         C::ReaderSpread | C::ReaderZoomIn | C::ReaderZoomOut | C::ReaderFind if !ctx.reader => {
             Err("閲覧モードで使えます")
         }
@@ -529,8 +527,12 @@ mod tests {
             ..Ctx::default()
         };
         assert_eq!(p.key("enter", &ctx), Some(PaletteKey::Run(Command::Bold)));
-        // 選択が無ければ実行せず閉じるだけ
-        assert_eq!(p.key("enter", &Ctx::default()), Some(PaletteKey::Closed));
+        // 使えなければ実行せず閉じるだけ
+        let read = Ctx {
+            reader: true,
+            ..Ctx::default()
+        };
+        assert_eq!(p.key("enter", &read), Some(PaletteKey::Closed));
         assert_eq!(p.key("a", &ctx), None);
     }
 
@@ -547,7 +549,9 @@ mod tests {
         };
         assert!(available(Command::Bold, &edit).is_ok());
         assert!(available(Command::Bold, &read).is_err());
-        assert!(available(Command::Bold, &Ctx::default()).is_err());
+        // 何も選んでいなければ、太字は次に打つ文字に効く。
+        assert!(available(Command::Bold, &Ctx::default()).is_ok());
+        assert!(available(Command::Copy, &Ctx::default()).is_err());
         assert!(available(Command::Copy, &read).is_ok());
         assert!(available(Command::ReaderZoomIn, &edit).is_err());
         assert!(available(Command::ReaderZoomIn, &read).is_ok());

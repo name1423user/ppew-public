@@ -56,6 +56,7 @@ use ppew_ui::canvas::paint::{FontRegistry, PreparedSlide};
 use ppew_ui::{shell, theme};
 use ppew_wml::cell_edit::CellAt;
 use ppew_wml::edit::Pos;
+use ppew_wml::model::Run;
 
 use autosave::Autosave;
 use command_palette::{Command, Ctx, OpenPalette, PaletteKey};
@@ -95,8 +96,13 @@ struct Open {
     info: DocInfo,
     /// 道具バーと右の欄の状態。文書か選択が変わったときだけ作り直す。
     sel: SelState,
-    sel_key: Option<(u64, Option<CellAt>, Pos, Pos)>,
+    sel_key: Option<SelKey>,
+    /// 検索の一致の場所。
+    hits: caret_ui::HitRects,
 }
+
+/// `sel` を作ったときの文書・キャレットと、次に打つ文字の書式。
+type SelKey = ((u64, Option<CellAt>, Pos, Pos), Option<Run>);
 
 /// 文書全体から数えるもの。
 #[derive(Default)]
@@ -132,6 +138,7 @@ impl Open {
             info: DocInfo::new(doc),
             sel: SelState::default(),
             sel_key: None,
+            hits: caret_ui::HitRects::default(),
             input,
         }
     }
@@ -154,7 +161,8 @@ impl Open {
     fn sync_sel(&mut self) {
         let (from, to) = self.input.selection();
         let key = (self.input.rev, self.input.cell(), from, to);
-        if self.sel_key != Some(key) {
+        let key = (key, self.input.pending().cloned());
+        if self.sel_key.as_ref() != Some(&key) {
             self.sel = toolbar_state::compute(&self.input);
             self.sel_key = Some(key);
         }
@@ -255,6 +263,8 @@ struct WriterApp {
     /// 描いたページの画面上の位置（クリックの位置決め）と、ドラッグで選択中か。
     page_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     dragging: bool,
+    /// 前の描画で表・画像の帯が出ていた。
+    object_bar_shown: bool,
     /// 次の描画でキャレットまでスクロールする。
     follow: bool,
     /// 閲覧モード（WR-M3-10）。
@@ -336,6 +346,7 @@ impl WriterApp {
             pending_open: None,
             page_bounds: Rc::default(),
             dragging: false,
+            object_bar_shown: false,
             follow: false,
             reader: ReaderMode::default(),
             palette: None,
@@ -477,6 +488,10 @@ impl WriterApp {
                     self.menu = None;
                     self.show_external = false;
                     self.show_notices = false;
+                    // 前の文書の位置を持つ欄も閉じる。
+                    self.find = None;
+                    self.prompt = None;
+                    self.section = 0;
                     self.open = Some(open);
                     self.need_focus = true;
                 }
@@ -697,13 +712,30 @@ impl WriterApp {
         if let Some(o) = self.open.as_mut() {
             let at = |t: &TextInput| (t.cell(), t.head());
             let (before, rev) = (at(&o.input), o.input.rev);
+            // 前の操作の知らせは残さない。
+            o.input.clear_notice();
             f(&mut o.input);
             // 選択への書式の適用（rev だけ変わる）ではスクロールしない。
             self.follow |=
                 at(&o.input) != before || (o.input.rev != rev && !o.input.has_selection());
             o.save.edited(o.input.rev, Instant::now());
             o.refresh(self.rev_view);
+            // 文書が変わったら、検索の一致の位置も引き直す（古い位置を置き換えない）。
+            if let Some(b) = self.find.as_mut().filter(|_| o.input.rev != rev) {
+                b.refresh(o.input.editor(), o.input.body_pos());
+            }
+            if at(&o.input) != before {
+                self.follow_section();
+            }
             cx.notify();
+        }
+    }
+
+    /// 右の欄の「ページ」の相手を、キャレットのあるセクションにする。
+    fn follow_section(&mut self) {
+        if let Some(o) = self.open.as_ref() {
+            let doc = o.input.editor().document();
+            self.section = sections_ui::section_at(doc, o.input.body_block());
         }
     }
 
@@ -1055,6 +1087,7 @@ impl WriterApp {
                 self.reader.toggle();
                 if let Some(o) = self.open.as_mut() {
                     o.input.leave_cell();
+                    o.input.clear_notice();
                 }
                 // 開いていた欄がキーを奪わないように閉じる。
                 self.find = None;
@@ -1172,7 +1205,9 @@ impl Render for WriterApp {
         }
         // 倍率は追従（`follow_caret`）より先に決める。
         self.update_layout(f32::from(window.viewport_size().width));
+        self.hold_pages();
         self.follow_caret(window);
+        self.sync_hits(window);
         self.sync_marks(window, cx);
         self.sync_dialog(window, cx);
         if std::mem::take(&mut self.focus_over) {

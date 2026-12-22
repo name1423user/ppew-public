@@ -12,10 +12,11 @@ use ppew_wml::revisions::RevisionView;
 use crate::Open;
 use crate::autosave::Autosave;
 use crate::caret_ui::page_point;
+use crate::find_replace::FindBar;
 use crate::notices::Notices;
 use crate::page_view::PX_PER_PT;
-use crate::run_style_ui::{self, Choice};
-use crate::sections_ui::{Prompt, PromptKind};
+use crate::run_style_ui::Choice;
+use crate::sections_ui::{self, PageCmd, Prompt, PromptKind};
 use crate::styles_ui::{self, ListKind};
 use crate::table_ui::{self, Dir, TableCmd, TableSel};
 use crate::text_input::{Effect, IN_CELL, Key, Para, TextInput};
@@ -339,7 +340,7 @@ fn a_cell_takes_typing_ime_formatting_paste_and_undo_without_touching_the_body()
     d.act(|t| t.toggle(true));
     d.act(|t| t.toggle_effect(Effect::Underline));
     let red = Choice::Color(Some("C00000".into()));
-    d.act(|t| t.set_run_style(|a, b| run_style_ui::edit(&red, a, b)));
+    d.act(|t| t.set_run_style(&red));
     d.act(|t| t.set_align(Align::Center));
     d.act(|t| t.set_para(Para::After(240)));
     let plain = cell_blocks(&d, 0, 1).to_vec();
@@ -602,4 +603,78 @@ fn a_table_at_the_end_leaves_room_to_type_after_it() {
     d.act(|t| t.commit("後"));
     d.save_and_reopen();
     assert_eq!(body_text(&d), "一\n後");
+}
+
+#[test]
+fn next_format_and_undo_groups_work_inside_a_cell() {
+    let mut d = table_desk("setup");
+    press_cell(&mut d, 0, 0);
+    // 何も選ばずに太字にして変換で打つ。1回で戻る。
+    d.act(|t| t.toggle(true));
+    d.o.sync_sel();
+    assert!(d.o.sel.bold);
+    d.act(|t| t.set_marked("ふと"));
+    d.act(|t| t.commit("太"));
+    assert!(
+        cell_paras(&d, 0, 0)[0]
+            .runs
+            .iter()
+            .any(|r| r.bold && r.text == "太")
+    );
+    d.act(TextInput::undo);
+    assert_eq!(cell_text(&d, 0, 0), "");
+    // 続けて打った文字も、セルの中で1回で戻る。
+    for c in ["a", "b", "c"] {
+        d.act(|t| t.commit(c));
+    }
+    d.act(TextInput::undo);
+    assert_eq!(cell_text(&d, 0, 0), "");
+    // 記録中も同じで、変更は1件にまとまる。
+    d.act(|t| t.set_tracking(Some("B")));
+    d.act(|t| t.toggle(true));
+    for c in ["x", "y"] {
+        d.act(|t| t.commit(c));
+    }
+    assert_eq!(ppew_wml::revisions::list(d.doc()).len(), 1);
+    d.save_and_reopen();
+    assert_eq!(cell_text(&d, 0, 0), "xy");
+    assert!(cell_paras(&d, 0, 0)[0].runs.iter().all(|r| r.bold));
+}
+
+#[test]
+fn every_search_hit_gets_a_colour() {
+    let mut d = Desk::new("hits", "あか\nあお\nき");
+    let mut bar = FindBar::new(false);
+    bar.find.replace(None, "あ");
+    bar.refresh(
+        d.o.input.editor(),
+        Pos {
+            block: 1,
+            offset: 0,
+        },
+    );
+    let long = std::time::Duration::from_secs(60);
+    // 時間切れなら続きがあると返し、次の描画で足す。
+    assert!(d.o.sync_hits(&bar.hits, bar.cur, std::time::Duration::ZERO));
+    assert!(!d.o.sync_hits(&bar.hits, bar.cur, long));
+    assert_eq!(d.o.marks()[0].hits.len(), 2);
+    // 文書が変わったら古い位置は出さない。帯を閉じたら消える。
+    d.act(|t| t.commit("x"));
+    assert!(d.o.marks()[0].hits.is_empty());
+    assert!(!d.o.sync_hits(&[], 0, long));
+    assert!(d.o.marks()[0].hits.is_empty());
+}
+
+#[test]
+fn page_setup_works_while_the_caret_is_in_a_cell() {
+    let mut t = TextInput::new_blank();
+    assert!(t.edit_body(|e, _, _| table_ui::insert_at(e, 1, 1, 1).map(|_| ())));
+    assert!(t.enter_cell(1, TableSel::default(), true));
+    let section = sections_ui::section_at(t.editor().document(), t.body_block());
+    let landscape = |t: &TextInput| t.editor().document().sections[section].landscape;
+    let was = landscape(&t);
+    assert!(t.edit_document(|e| sections_ui::apply(e, section, PageCmd::ToggleLandscape)));
+    assert!(landscape(&t) != was && t.cell().is_some() && t.notice.is_none());
+    t.undo();
+    assert!(landscape(&t) == was && t.cell().is_some());
 }

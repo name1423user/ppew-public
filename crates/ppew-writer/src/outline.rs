@@ -1,6 +1,6 @@
 //! 見出し一覧（見出しスタイルの段落、WR-M2-6c）。GPUI なし。
 
-use ppew_wml::model::{Block, Document};
+use ppew_wml::model::{Block, Document, Paragraph};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Heading {
@@ -24,6 +24,14 @@ fn level_of(name: &str, id: &str) -> Option<u8> {
     digit(name, &p).or_else(|| digit(id, &p))
 }
 
+/// 見出しの段落ならその段。
+pub fn heading_level(doc: &Document, p: &Paragraph) -> Option<u8> {
+    let id = p.style_id.as_deref()?;
+    doc.resolve_style(Some(id))
+        .and_then(|s| level_of(&s.name, &s.id))
+        .or_else(|| level_of("", id))
+}
+
 pub fn headings(doc: &Document) -> Vec<Heading> {
     let mut out = vec![];
     let mut block = 0;
@@ -31,14 +39,7 @@ pub fn headings(doc: &Document) -> Vec<Heading> {
         match b {
             Block::Other(_) => continue,
             Block::Paragraph(p) => {
-                let st = p
-                    .style_id
-                    .as_deref()
-                    .and_then(|id| doc.resolve_style(Some(id)));
-                let level = st
-                    .as_ref()
-                    .and_then(|s| level_of(&s.name, &s.id))
-                    .or_else(|| level_of("", p.style_id.as_deref().unwrap_or("")));
+                let level = heading_level(doc, p);
                 if let Some(level) = level {
                     out.push(Heading {
                         level,
@@ -70,7 +71,7 @@ pub fn page_block(doc: &Document, body: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ppew_wml::model::{Paragraph, Run};
+    use ppew_wml::model::Run;
 
     fn para(style: Option<&str>, text: &str) -> Block {
         Block::Paragraph(Paragraph {

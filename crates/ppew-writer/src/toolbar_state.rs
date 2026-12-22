@@ -1,6 +1,6 @@
 //! 道具バーと右の欄に出す「いまの選択の状態」（GPUI なし）。毎フレームではなく、文書か選択が変わったときだけ作る。
 
-use ppew_wml::edit::{Pos, RunEffects};
+use ppew_wml::edit::RunEffects;
 use ppew_wml::model::{Align, Block, ParaProps, Run, VertAlign};
 
 use crate::styles_ui::{self, ListKind};
@@ -56,10 +56,16 @@ pub fn compute(input: &TextInput) -> SelState {
     let (from, to) = input.selection();
     let selected = input.has_selection();
     let blocks = input.blocks();
+    // 選んでいなければ、次に打つ文字の書式を見せる。
+    let next = input.next_run();
     let effects = if selected {
         input.effects()
     } else {
-        RunEffects::default()
+        RunEffects {
+            underline: next.underline,
+            strike: next.strike,
+            vert_align: next.vert_align,
+        }
     };
     let mut s = SelState {
         underline: effects.underline,
@@ -109,21 +115,17 @@ pub fn compute(input: &TextInput) -> SelState {
                 }
                 at = end;
             }
-        } else if let Some(r) = run_at(&p.runs, Pos { ..from }.offset) {
-            take(r);
         } else {
-            s.first_size = base;
-            s.size.add(base);
+            take(&next);
         }
     }
-    // 太字・斜体の「効いている」は、文字を選んでいるときだけ（`TextInput::is_bold` と同じ決まり）。
-    s.bold = selected && any && bold;
-    s.italic = selected && any && italic;
+    s.bold = any && bold;
+    s.italic = any && italic;
     s
 }
 
 /// キャレットの直前の文字のラン（段落の頭では最初の文字）。
-fn run_at(runs: &[Run], offset: usize) -> Option<&Run> {
+pub fn run_at(runs: &[Run], offset: usize) -> Option<&Run> {
     let mut at = 0;
     for r in runs.iter().filter(|r| !r.text.is_empty()) {
         at += r.text.chars().count();
@@ -146,6 +148,7 @@ pub fn points(half: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ppew_wml::edit::Pos;
     use ppew_wml::model::{Document, Paragraph, Style};
 
     fn input() -> TextInput {
@@ -184,7 +187,7 @@ mod tests {
         t.select(at(2), at(2));
         let s = compute(&t);
         assert_eq!((s.size, s.first_size), (Val::One(32), 32));
-        assert!(!s.bold);
+        assert!(s.bold);
         t.select(at(0), at(2));
         assert!(compute(&t).bold);
         t.select(at(0), at(4));

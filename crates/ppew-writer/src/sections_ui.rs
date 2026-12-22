@@ -184,6 +184,16 @@ pub fn clamp_section(doc: &Document, section: usize) -> usize {
     section.min(doc.sections.len().saturating_sub(1))
 }
 
+/// 本文の `block` があるセクション。区切りの段落（`sectPr` を持つ段落）までが1つ。
+pub fn section_at(doc: &Document, block: usize) -> usize {
+    let ends = |s: &ppew_wml::model::Section| {
+        let same = |b: &Block| matches!(b, Block::Paragraph(p) if p.source == s.source);
+        !s.source.part.is_empty() && doc.body.iter().take(block).any(same)
+    };
+    let last = doc.sections.len().saturating_sub(1);
+    doc.sections.iter().take(last).filter(|s| ends(s)).count()
+}
+
 pub fn apply(ed: &mut Editor, section: usize, cmd: PageCmd) -> Result<(), EditError> {
     let s = ed
         .document()
@@ -382,6 +392,40 @@ mod sections_ui {
 
     fn ed() -> Editor {
         Editor::new(Document::new_blank())
+    }
+
+    #[test]
+    fn section_follows_the_body_position() {
+        use ppew_wml::model::{Paragraph, Section, Source};
+        let from = |index| Source {
+            part: "word/document.xml".into(),
+            index,
+        };
+        let para = |source| {
+            Block::Paragraph(Paragraph {
+                source,
+                ..Default::default()
+            })
+        };
+        let doc = Document {
+            // 打って増えた段落（元の位置なし）があってもよい。
+            body: vec![
+                para(from(0)),
+                para(Source::default()),
+                para(from(1)),
+                para(from(2)),
+            ],
+            sections: [1, 3]
+                .map(|i| Section {
+                    source: from(i),
+                    ..Default::default()
+                })
+                .into(),
+            ..Default::default()
+        };
+        let at: Vec<_> = (0..4).map(|b| section_at(&doc, b)).collect();
+        assert_eq!(at, [0, 0, 0, 1]);
+        assert_eq!(section_at(&Document::default(), 0), 0);
     }
 
     #[test]

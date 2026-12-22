@@ -4,6 +4,7 @@
 //! Esc と外を押すと `on_close`。外を押した操作はそこで止め、下のボタンや紙には渡さない。
 //! ただし `menu_anchor` のボタンを左で押したときはそのまま渡し、呼ぶ側の `on_click` で決める
 //! （開いているもののボタンなら閉じる、別のなら閉じて開く）。だから開くボタンは必ず `menu_anchor` で包む。
+//! メニューでないボタンも並ぶ帯は `menu_bar` で包む（閉じるのと同時に、押したボタンが効く）。
 //! 候補を選んだときに閉じるのも呼ぶ側の `on_click`。
 
 use std::cell::Cell;
@@ -22,11 +23,23 @@ use crate::theme;
 thread_local! {
     /// 最後にメニューのボタンを左で押した位置（画面は1スレッド）。
     static ON_BUTTON: Cell<Option<Point<Pixels>>> = const { Cell::new(None) };
+    /// 最後に `menu_bar` の上を左で押した位置。
+    static ON_BAR: Cell<Option<Point<Pixels>>> = const { Cell::new(None) };
 }
 
 /// この押し下げは、メニューのボタンに渡すものか。
 fn for_button(e: &MouseDownEvent, on_button: Option<Point<Pixels>>) -> bool {
     e.button == MouseButton::Left && on_button == Some(e.position)
+}
+
+/// 道具バーなど、メニューを開いたままでもボタンが1回で効く帯。外を押したのがこの上なら、メニューを閉じて、
+/// 押した操作はそのままボタンに渡す。
+pub fn menu_bar(bar: Div) -> Div {
+    bar.capture_any_mouse_down(|e, _, _| {
+        if e.button == MouseButton::Left {
+            ON_BAR.set(Some(e.position));
+        }
+    })
 }
 
 /// 浮いた物の影。
@@ -102,7 +115,9 @@ pub fn menu(
         .occlude()
         .on_mouse_down_out(move |e, window, cx| {
             if !for_button(e, ON_BUTTON.get()) {
-                cx.stop_propagation();
+                if !for_button(e, ON_BAR.get()) {
+                    cx.stop_propagation();
+                }
                 outside(&(), window, cx);
             }
         });

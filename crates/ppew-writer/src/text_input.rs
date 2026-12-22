@@ -5,12 +5,16 @@
 //! shortcut: 位置は文字（char）単位（結合文字の途中にも止まる）、↑↓は行ではなく段落単位
 //! （行の位置は描画側の配置が要るため。クリックでの位置決めと合わせて WR-M3 の後続で）。
 
+use std::time::{Duration, Instant};
+
 use ppew_wml::cell_edit::{CellAt, cell_range};
 use ppew_wml::clipboard::Clip;
 use ppew_wml::edit::{Edit, EditError, Editor, Pos, RunEffects};
-use ppew_wml::model::{Align, Block, Document, ParaProps, Paragraph, VertAlign};
+use ppew_wml::model::{Align, Block, Document, ParaProps, Paragraph, Run, VertAlign};
 
+use crate::run_style_ui::{self, Choice};
 use crate::table_ui::{self, Dir, TableSel};
+use crate::{outline, toolbar_state};
 
 pub const VERTICAL_NOTICE: &str = "縦書きの編集にはまだ対応していません";
 /// 本文でだけできる操作を、セルの中で断るときの一言。
@@ -80,6 +84,18 @@ pub const PARA_ITEMS: [(&str, Para); 10] = [
     ("この段落の前で改ページ", Para::PageBreakBefore(true)),
 ];
 
+/// 続けて打った文字を1回で戻すまとまりの、打鍵の間の上限。
+const TYPING_GAP: Duration = Duration::from_secs(1);
+
+/// 続けて打っている文字（元に戻す1歩ぶん）。
+struct Typing {
+    start: Pos,
+    text: String,
+    /// 打つ前に選んだ書式。
+    like: Option<Run>,
+    at: Instant,
+}
+
 pub struct TextInput {
     editor: Editor,
     /// 編集しているセル（`None` は本文）。`anchor`・`head` はこの中の位置。
@@ -91,6 +107,13 @@ pub struct TextInput {
     pub notice: Option<String>,
     /// 変換中の文字（IME）の範囲 `(始め, 終わり)`。同じ段落の中だけ。
     marked: Option<(Pos, Pos)>,
+    /// 何も選ばずに選んだ、次に打つ文字の書式。キャレットを動かすと忘れる。
+    pending: Option<Run>,
+    /// 変換中の文字に付けた書式（`pending` から移す）。
+    marked_like: Option<Run>,
+    typing: Option<Typing>,
+    /// 最後の変更が打った文字の挿入なら、そのときの `rev`（元に戻して入れ直してよい目印）。
+    typed_rev: Option<u64>,
     /// 最後にコピー・切り取りした書式つきの断片（OS には文字だけ渡すため）。
     clip: Option<Clip>,
     /// 文書が変わるたびに増える（画面の組み直しをいつするかの目印）。
@@ -169,6 +192,10 @@ impl TextInput {
             vertical,
             notice: vertical.then(|| VERTICAL_NOTICE.to_string()),
             marked: None,
+            pending: None,
+            marked_like: None,
+            typing: None,
+            typed_rev: None,
             clip: None,
             rev: 0,
             track: None,
@@ -402,6 +429,7 @@ impl TextInput {
 
     /// 検索の該当などを選ぶ（文書の中に収める）。
     pub fn select(&mut self, from: Pos, to: Pos) {
+        self.forget_typing();
         self.marked = None;
         self.anchor = from;
         self.head = to;
@@ -418,6 +446,12 @@ impl TextInput {
     pub fn click(&mut self, pos: Pos, extend: bool) {
         let anchor = if extend { self.anchor } else { pos };
         self.select(anchor, pos);
+    }
+
+    /// 次に打つ文字の書式と、続けて打っている文字のまとまりを終える。
+    fn forget_typing(&mut self) {
+        self.pending = None;
+        self.typing = None;
     }
 
     /// 選択を消してキャレットを始めに置く。選択が無ければ何もしない。
@@ -444,6 +478,7 @@ impl TextInput {
         if self.is_composing() {
             return;
         }
+        self.forget_typing();
         match key {
             Key::Backspace | Key::Delete | Key::Enter => {
                 if self.allowed() {
@@ -681,9 +716,35 @@ impl TextInput {
         }
     }
 
+    /// 見出しの終わりで改行したか（次は標準の段落にする）。節の区切りを持つ段落は、分け方を `ppew_wml` に任せる。
+    /// shortcut: `w:next` は見ない（モデルに無い）。`ppew_wml` の `Style` に入ったら、そのスタイルにする。
+    fn ends_heading(&self) -> bool {
+        let doc = self.editor.document();
+        let Some(Block::Paragraph(p)) = self.blocks().get(self.head.block) else {
+            return false;
+        };
+        let section_end =
+            !p.source.part.is_empty() && doc.sections.iter().any(|s| s.source == p.source);
+        self.head.offset == self.len(self.head.block)
+            && self.head.offset > 0
+            && !section_end
+            && outline::heading_level(doc, p).is_some()
+    }
+
     fn split(&mut self) {
         let h = self.head;
-        if self.do_edit(Edit::SplitParagraph { pos: h }) {
+        let done = if self.ends_heading() {
+            self.edit_selection(|e, _, b| {
+                e.apply(Edit::Replace {
+                    at: b + 1,
+                    remove: 0,
+                    with: vec![Block::Paragraph(Paragraph::default())],
+                })
+            })
+        } else {
+            self.do_edit(Edit::SplitParagraph { pos: h })
+        };
+        if done {
             self.put(Pos {
                 block: h.block + 1,
                 offset: 0,
@@ -735,38 +796,127 @@ impl TextInput {
         }
     }
 
+    /// 打った文字を1歩で入れる（`like` は打つ前に選んだ書式）。
+    fn insert_run(&mut self, pos: Pos, text: &str, like: Option<&Run>) -> bool {
+        let Some(like) = like else {
+            let text = text.to_string();
+            return self.do_edit(Edit::InsertText { pos, text });
+        };
+        let run = Run {
+            text: text.to_string(),
+            ..like.clone()
+        };
+        let clip = Clip {
+            paras: vec![Paragraph {
+                runs: vec![run],
+                ..Default::default()
+            }],
+        };
+        self.run(|ed, cell| match cell {
+            Some(at) => ed.paste_in_cell(at, pos, &clip),
+            None => ed.paste(pos, &clip),
+        })
+    }
+
+    /// `start` に `text` を入れてキャレットをその後ろへ。
+    fn type_at(&mut self, start: Pos, text: &str, like: Option<&Run>) -> bool {
+        let ok = self.insert_run(start, text, like);
+        if ok {
+            self.typed_rev = Some(self.rev);
+            self.put(Pos {
+                offset: start.offset + text.chars().count(),
+                ..start
+            });
+        }
+        ok
+    }
+
+    /// 変換中の文字を消し、付けていた書式を返す。入れた1歩を戻すので、元に戻す段は増えない。
+    fn drop_marked(&mut self) -> Option<Run> {
+        if let Some((from, to)) = self.marked.take() {
+            if self.typed_rev == Some(self.rev) && self.editor.undo() {
+                self.rev += 1;
+                self.put(from);
+            } else if self.do_edit(Edit::DeleteRange { from, to }) {
+                self.put(from);
+            }
+        }
+        self.marked_like.take()
+    }
+
     /// 変換中の文字（IME）。前の変換中の文字は置き換える。空文字で消す。
     pub fn set_marked(&mut self, text: &str) {
         if !self.allowed() {
             return;
         }
-        if let Some((from, to)) = self.marked.take() {
-            if self.do_edit(Edit::DeleteRange { from, to }) {
-                self.put(from);
-            }
-        } else if !self.delete_selection() {
+        let like = if self.is_composing() {
+            self.drop_marked()
+        } else if self.delete_selection() {
+            self.pending.take()
+        } else {
             return;
-        }
+        };
+        self.typing = None;
         let text: String = norm(text).replace('\n', "");
-        if text.is_empty() {
-            return;
-        }
         let from = self.head;
-        self.insert_at_head(&text);
-        self.marked = Some((from, self.head));
+        if text.is_empty() {
+            self.pending = like;
+        } else if self.type_at(from, &text, like.as_ref()) {
+            self.marked = Some((from, self.head));
+            self.marked_like = like;
+        }
     }
 
-    /// 変換の確定（`text` があればそれに置き換える）。
+    /// 打った文字・変換の確定（`text` があればそれに置き換える）。続けて打った文字は1歩で戻り、変換の確定は
+    /// それだけで1歩。
     pub fn commit(&mut self, text: &str) {
-        if let Some((from, to)) = self.marked.take() {
-            if self.do_edit(Edit::DeleteRange { from, to }) {
-                self.put(from);
+        let composed = self.is_composing();
+        let like = if composed {
+            self.drop_marked()
+        } else if self.has_selection() {
+            if !self.delete_selection() {
+                return;
             }
-        } else if !self.delete_selection() {
+            None
+        } else {
+            self.pending.take()
+        };
+        if !self.allowed() {
             return;
         }
-        if self.allowed() {
-            self.insert_at_head(text);
+        let text = norm(text);
+        if text.is_empty() {
+            self.pending = like;
+            return;
+        }
+        let last = self.typing.take();
+        if text.contains('\n') {
+            self.insert_at_head(&text);
+            return;
+        }
+        let end = |g: &Typing| Pos {
+            offset: g.start.offset + g.text.chars().count(),
+            ..g.start
+        };
+        let joined = last.filter(|g| {
+            !composed
+                && like.is_none()
+                && self.typed_rev == Some(self.rev)
+                && end(g) == self.head
+                && g.at.elapsed() < TYPING_GAP
+        });
+        let (start, all, like) = match joined {
+            // 前の1歩を戻して、つないだ文字で入れ直す。
+            Some(g) if self.editor.undo() => (g.start, g.text + &text, g.like),
+            _ => (self.head, text, like),
+        };
+        if self.type_at(start, &all, like.as_ref()) {
+            self.typing = (!composed).then(|| Typing {
+                start,
+                text: all,
+                like,
+                at: Instant::now(),
+            });
         }
     }
 
@@ -779,6 +929,7 @@ impl TextInput {
     }
 
     fn history(&mut self, f: impl FnOnce(&mut Editor) -> bool) {
+        self.forget_typing();
         let before = self.editor.document().body.len();
         if f(&mut self.editor) {
             self.rev += 1;
@@ -902,10 +1053,56 @@ impl TextInput {
         self.has_selection() && self.selected_all(|r| r.italic)
     }
 
-    /// 選択範囲の太字・斜体を切り替える（全部そうなら外す、そうでなければ付ける）。
-    pub fn toggle(&mut self, bold: bool) {
-        if !self.allowed() || !self.has_selection() {
+    /// 何も選ばずに選んだ書式（道具バーの作り直しの目印）。
+    pub fn pending(&self) -> Option<&Run> {
+        self.pending.as_ref()
+    }
+
+    /// 次に打つ文字の書式（選んでいなければ直前の文字と同じ）。文字の書式だけを持つ。
+    pub fn next_run(&self) -> Run {
+        if let Some(r) = &self.pending {
+            return r.clone();
+        }
+        let r = match self.blocks().get(self.head.block) {
+            Some(Block::Paragraph(p)) => toolbar_state::run_at(&p.runs, self.head.offset),
+            _ => None,
+        };
+        r.map_or_else(Run::default, |r| Run {
+            bold: r.bold,
+            italic: r.italic,
+            underline: r.underline,
+            strike: r.strike,
+            vert_align: r.vert_align,
+            font: r.font.clone(),
+            size: r.size,
+            color: r.color.clone(),
+            ..Default::default()
+        })
+    }
+
+    /// 何も選んでいないときの書式: 次に打つ文字の分として覚える（変換中は変えない）。
+    fn set_pending(&mut self, f: impl FnOnce(&mut Run)) {
+        if self.is_composing() {
             return;
+        }
+        let mut r = self.next_run();
+        f(&mut r);
+        self.typing = None;
+        self.pending = None;
+        // 直前の文字と同じに戻したら、覚えることは無い。
+        self.pending = (r != self.next_run()).then_some(r);
+    }
+
+    /// 選択範囲の太字・斜体を切り替える（全部そうなら外す、そうでなければ付ける）。選択が無ければ次に打つ文字に。
+    pub fn toggle(&mut self, bold: bool) {
+        if !self.allowed() {
+            return;
+        }
+        if !self.has_selection() {
+            return self.set_pending(|r| {
+                let on = if bold { &mut r.bold } else { &mut r.italic };
+                *on = !*on;
+            });
         }
         let on = !(if bold {
             self.is_bold()
@@ -945,8 +1142,19 @@ impl TextInput {
 
     /// 選択範囲の飾りを切り替える（全部そうなら外す、そうでなければ付ける）。
     pub fn toggle_effect(&mut self, what: Effect) {
-        if !self.allowed() || !self.has_selection() {
+        if !self.allowed() {
             return;
+        }
+        if !self.has_selection() {
+            return self.set_pending(|r| {
+                let flip = |v| (r.vert_align != Some(v)).then_some(v);
+                match what {
+                    Effect::Underline => r.underline = !r.underline,
+                    Effect::Strike => r.strike = !r.strike,
+                    Effect::Superscript => r.vert_align = flip(VertAlign::Superscript),
+                    Effect::Subscript => r.vert_align = flip(VertAlign::Subscript),
+                }
+            });
         }
         let on = !self.has_effect(what);
         let (from, to) = self.selection();
@@ -990,13 +1198,16 @@ impl TextInput {
         });
     }
 
-    /// 選択範囲のフォント・大きさ・文字色を変える（`from`・`to` から `Edit::SetRunStyle` を作って渡す）。
-    pub fn set_run_style(&mut self, make: impl FnOnce(Pos, Pos) -> Edit) {
-        if !self.allowed() || !self.has_selection() {
+    /// 選択範囲のフォント・大きさ・文字色を変える。選択が無ければ次に打つ文字に。
+    pub fn set_run_style(&mut self, c: &Choice) {
+        if !self.allowed() {
             return;
         }
+        if !self.has_selection() {
+            return self.set_pending(|r| run_style_ui::apply(c, r));
+        }
         let (from, to) = self.selection();
-        self.do_edit(make(from, to));
+        self.do_edit(run_style_ui::edit(c, from, to));
     }
 
     /// 選択（無ければキャレット）にかかる段落すべてに段落の書式を当てる。
@@ -1061,6 +1272,7 @@ impl TextInput {
     /// `plain_only`（⇧⌘V）や他のアプリの文字なら文字だけ。
     pub fn paste(&mut self, os_text: Option<&str>, plain_only: bool) {
         let Some(text) = os_text else { return };
+        self.forget_typing();
         if !self.allowed() || !self.delete_selection() {
             return;
         }
@@ -1132,6 +1344,128 @@ mod tests {
         assert!(t.has_selection());
         t.insert("x");
         assert_eq!(t.text(), "x");
+    }
+
+    #[test]
+    fn typing_is_undone_in_one_step_until_a_pause_a_move_or_another_edit() {
+        let mut t = blank();
+        let typed = |t: &mut TextInput, s: &str| s.chars().for_each(|c| t.commit(&c.to_string()));
+        typed(&mut t, "abc");
+        // 間が空いたら別の1歩。
+        if let Some(g) = t.typing.as_mut() {
+            g.at -= TYPING_GAP;
+        }
+        typed(&mut t, "de");
+        t.key(Key::Left, false);
+        t.key(Key::Right, false);
+        typed(&mut t, "f");
+        // 変換の確定は1つの単位。変換の途中の姿は残らない。
+        for s in ["か", "かん", "かんじ"] {
+            t.set_marked(s);
+        }
+        t.commit("漢字");
+        typed(&mut t, "gh");
+        t.set_align(Align::Center);
+        typed(&mut t, "i");
+        for want in [
+            "abcdef漢字gh",
+            "abcdef漢字gh",
+            "abcdef漢字",
+            "abcdef",
+            "abcde",
+            "abc",
+            "",
+        ] {
+            t.undo();
+            assert_eq!(t.text(), want);
+        }
+        assert!(!t.editor().can_undo());
+        t.redo();
+        assert_eq!(t.text(), "abc");
+        // 戻した後に打った文字は、戻した分につながない。
+        typed(&mut t, "x");
+        t.undo();
+        assert_eq!(t.text(), "abc");
+    }
+
+    #[test]
+    fn format_chosen_without_a_selection_applies_to_the_next_typing() {
+        let mut t = blank();
+        let runs = |t: &TextInput| match &t.editor().document().body[0] {
+            Block::Paragraph(p) => p.runs.clone(),
+            _ => vec![],
+        };
+        t.commit("a");
+        t.toggle(true);
+        t.toggle_effect(Effect::Underline);
+        t.set_run_style(&Choice::Size(Some(40)));
+        assert!(t.next_run().bold && toolbar_state::compute(&t).bold);
+        t.commit("b");
+        t.commit("c");
+        // 切ってから変換で打つ。
+        t.toggle(true);
+        t.set_marked("ど");
+        t.set_marked("どう");
+        t.commit("動");
+        let r = runs(&t);
+        let look: Vec<_> = r
+            .iter()
+            .map(|r| (r.text.as_str(), r.bold, r.underline, r.size))
+            .collect();
+        assert_eq!(
+            look,
+            [
+                ("a", false, false, None),
+                ("bc", true, true, Some(40)),
+                ("動", false, true, Some(40))
+            ]
+        );
+        // キャレットを動かしたら忘れる。2回押せば元のまま。
+        t.toggle(true);
+        t.key(Key::Left, false);
+        t.key(Key::Right, false);
+        assert!(!t.next_run().bold);
+        t.toggle(true);
+        t.toggle(true);
+        assert!(t.pending.is_none());
+        t.undo();
+        t.undo();
+        assert_eq!(t.text(), "a");
+    }
+
+    #[test]
+    fn enter_at_the_end_of_a_heading_starts_a_normal_paragraph() {
+        let mut doc = Document::new_blank();
+        let h = |t: &str| {
+            Block::Paragraph(Paragraph {
+                style_id: Some("Heading1".into()),
+                runs: vec![Run {
+                    text: t.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+        };
+        doc.body = vec![h("見出し")];
+        let mut t = TextInput::new(doc, false);
+        let style = |t: &TextInput, b: usize| match &t.editor().document().body[b] {
+            Block::Paragraph(p) => p.style_id.clone(),
+            _ => None,
+        };
+        // 途中で分けたときは両方とも見出し。
+        t.key(Key::Right, false);
+        t.key(Key::Enter, false);
+        assert_eq!(
+            (t.text().as_str(), style(&t, 1)),
+            ("見\n出し", Some("Heading1".into()))
+        );
+        t.key(Key::End, false);
+        t.key(Key::Enter, false);
+        t.commit("本文");
+        assert_eq!((t.text().as_str(), style(&t, 2)), ("見\n出し\n本文", None));
+        t.undo();
+        t.undo();
+        assert_eq!(t.text(), "見\n出し");
     }
 
     #[test]

@@ -2,6 +2,8 @@
 //! キャレットが画面の外へ出たら `follow` でスクロールする。
 //! shortcut: ドラッグ中の自動スクロール・ダブルクリックの単語選択・キャレットの点滅は無い。
 
+use std::time::{Duration, Instant};
+
 use gpui::{
     Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window, point, px,
     size,
@@ -10,8 +12,9 @@ use ppew_core::layout::TextRect;
 use ppew_wml::cell_edit::CellAt;
 use ppew_wml::pagination::CaretMap;
 
+use crate::find_replace::Match;
 use crate::page_view::PX_PER_PT;
-use crate::{Open, WriterApp};
+use crate::{Open, WriterApp, ui_layout};
 
 /// 画面の点（px）→（ページ番号, そのページの左上からの pt）。`pages` は描いたページの [左, 上, 幅, 高さ]。
 /// `nearest` はドラッグ中（どのページの上でもなければ一番近いページ）。`scale` は 1pt が何 px か。
@@ -52,12 +55,51 @@ pub fn follow(from: f32, size: f32, at: f32, len: f32) -> f32 {
 #[derive(Default, Clone)]
 pub struct PageMarks {
     pub selection: Vec<TextRect>,
+    /// 検索の一致（薄い色）。
+    pub hits: Vec<TextRect>,
     pub caret: Option<TextRect>,
     /// キャレットのある表のセル（枠を描く）。
     pub cell: Vec<TextRect>,
 }
 
+/// 検索の一致の色を付ける所。長い文書では時間がかかるので、数フレームに分けて溜める。
+#[derive(Default)]
+pub struct HitRects {
+    /// 作ったときの文書と一致。
+    rev: u64,
+    hits: Vec<Match>,
+    done: usize,
+    rects: Vec<(usize, TextRect)>,
+}
+
 impl Open {
+    /// 一致の場所を `budget` の間だけ進める。`from` 番目（いまの一致）から順に。残りがあれば true。
+    pub(crate) fn sync_hits(&mut self, hits: &[Match], from: usize, budget: Duration) -> bool {
+        let old = &self.hits;
+        if old.rev != self.shown_rev || old.hits != hits {
+            self.hits = HitRects {
+                rev: self.shown_rev,
+                hits: hits.to_vec(),
+                ..Default::default()
+            };
+        }
+        let (n, began) = (hits.len(), Instant::now());
+        if self.hits.done >= n {
+            return false;
+        }
+        let mut now = std::mem::take(&mut self.hits);
+        if let Some(map) = self.map_in(None) {
+            while now.done < n && began.elapsed() < budget {
+                let m = hits[(from + now.done) % n];
+                now.rects.extend(map.selection_rects(m.from, m.to));
+                now.done += 1;
+            }
+        }
+        let more = now.done < n;
+        self.hits = now;
+        more
+    }
+
     /// 編集の行き先（本文かセルの中）の位置の計算。組み直しが済んでいないときは `None`。
     fn caret_map(&self) -> Option<CaretMap<'_>> {
         self.map_in(self.input.cell())
@@ -80,6 +122,13 @@ impl Open {
         let Some(map) = self.caret_map() else {
             return out;
         };
+        if self.hits.rev == self.shown_rev {
+            for &(page, r) in &self.hits.rects {
+                if let Some(m) = out.get_mut(page) {
+                    m.hits.push(r);
+                }
+            }
+        }
         if let Some(at) = self.input.cell() {
             for (page, m) in out.iter_mut().enumerate() {
                 m.cell = self.cell_rects(page, at);
@@ -148,6 +197,31 @@ impl Open {
 }
 
 impl WriterApp {
+    /// 検索の帯の一致に色を付ける分を少し進める（帯が無ければ消す）。
+    pub(crate) fn sync_hits(&mut self, window: &mut Window) {
+        let Some(o) = self.open.as_mut() else { return };
+        let bar = self.find.as_ref();
+        let (hits, cur) = bar.map_or((&[][..], 0), |b| (&b.hits[..], b.cur));
+        if o.sync_hits(hits, cur, Duration::from_millis(6)) {
+            window.request_animation_frame();
+        }
+    }
+
+    /// 表・画像の帯が出入りしても、紙の見える位置を動かさない（押した所とポインターがずれる）。
+    pub(crate) fn hold_pages(&mut self) {
+        let shown =
+            !self.reader.on && (self.table_target().is_some() || self.image_target().is_some());
+        if std::mem::replace(&mut self.object_bar_shown, shown) == shown || self.reader.on {
+            return;
+        }
+        let h = px(ui_layout::OBJECT_BAR_H);
+        let dy = if shown { -h } else { h };
+        self.scroll
+            .set_offset(self.scroll.offset() + point(px(0.), dy));
+        // 紙の欄の位置が変わるので、キャレットを追うのは次の描画で。
+        self.relayout = true;
+    }
+
     fn point_in_pages(&self, p: Point<Pixels>, nearest: bool) -> Option<(usize, f32, f32)> {
         let pages: Vec<[f32; 4]> = self
             .page_bounds
@@ -247,6 +321,7 @@ impl WriterApp {
             o.input.clear_notice();
             self.dragging = o.click_at(page, x, y, e.modifiers.shift);
         }
+        self.follow_section();
         cx.notify();
     }
 

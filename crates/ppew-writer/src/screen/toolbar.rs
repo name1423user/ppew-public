@@ -2,7 +2,7 @@
 // mutants: untested — GPUI の要素の組み立て（決まりは toolbar_state・command_palette でテスト済み）
 
 use gpui::{ClickEvent, Context, Rgba, Window, div, prelude::*, px, rgb};
-use ppew_ui::menu::{menu, menu_anchor, menu_row, menu_row_off, menu_scroll, menu_sep};
+use ppew_ui::menu::{menu, menu_anchor, menu_bar, menu_row, menu_row_off, menu_scroll, menu_sep};
 use ppew_ui::shell::{self, spacer, text};
 use ppew_ui::{button, icon, side, theme};
 use ppew_wml::model::Align;
@@ -16,7 +16,7 @@ use crate::table_ui::Dir;
 use crate::text_input::{ALIGN_ITEMS, IN_CELL};
 use crate::toolbar_state::{Val, points};
 use crate::ui_layout::SideTab;
-use crate::{WriterApp, image_ui, table_ui};
+use crate::{WriterApp, image_ui, table_ui, ui_layout};
 
 /// 大きさの一覧（pt）。
 const SIZES_PT: [u32; 7] = [9, 10, 12, 14, 18, 24, 36];
@@ -71,11 +71,7 @@ impl WriterApp {
 
     fn run_style_choice(&mut self, c: Choice, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(window, cx);
-        if let Some(o) = self.open.as_mut().filter(|o| !o.input.has_selection()) {
-            o.input.notice = Some("文字を選んでください".to_string());
-            return;
-        }
-        self.act(cx, |t| t.set_run_style(|a, b| run_style_ui::edit(&c, a, b)));
+        self.act(cx, |t| t.set_run_style(&c));
     }
 
     fn style_menu(&self, width: f32, max_h: f32, cx: &mut Context<Self>) -> Option<gpui::Div> {
@@ -288,7 +284,7 @@ impl WriterApp {
         let max_h = (height - 160.).max(120.);
         let narrow = width < NARROW;
 
-        shell::tool_bar()
+        menu_bar(shell::tool_bar())
             .child(
                 shell::icon_button("tb-nav", icon::TOC, "見出しの一覧", self.outline_open, APP)
                     .on_click(self.runner(Command::ToggleOutline, cx)),
@@ -439,11 +435,11 @@ impl WriterApp {
             return None;
         }
         let doc = self.open.as_ref()?.input.editor().document();
-        let mut bar = div()
+        let mut bar = menu_bar(div())
             .flex_none()
             .flex()
             .items_center()
-            .h(px(40.))
+            .h(px(ui_layout::OBJECT_BAR_H))
             .px(px(10.))
             .gap(px(4.))
             .bg(theme::PANEL)
