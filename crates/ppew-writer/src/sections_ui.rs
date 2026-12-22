@@ -157,6 +157,10 @@ pub fn insert_field(
         FieldTarget::EvenHeader => (true, Even),
         FieldTarget::EvenFooter => (false, Even),
     };
+    // 奇偶別でない文書の偶数ページ用は、入れても出ないので断る（切り替えは未対応）。
+    if scope == Even && !ed.document().even_odd_headers {
+        return Err(EditError::NoEvenOdd);
+    }
     let end = hf_blocks(ed.document(), section, header, &scope)
         .iter()
         .find_map(|b| match b {
