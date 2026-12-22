@@ -5,7 +5,7 @@ use gpui::{ClickEvent, Context, FontWeight, MouseButton, div, prelude::*, px};
 use ppew_slides::autosave::Status;
 use ppew_slides::command_palette::Command;
 use ppew_ui::button::button;
-use ppew_ui::menu::{menu, menu_anchor, menu_scroll, menu_sep};
+use ppew_ui::menu::{menu, menu_anchor, menu_bar, menu_scroll, menu_sep};
 use ppew_ui::shell::{self, spacer, text};
 use ppew_ui::{icon, theme};
 
@@ -30,9 +30,9 @@ impl Viewer {
                 let menu = self
                     .file_menu(file_name(&doc.path), cx)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-                shell::title_bar_with(&icon::SLIDES_MARK, menu)
+                menu_bar(shell::title_bar_with(&icon::SLIDES_MARK, menu))
             }
-            _ => shell::title_bar(&icon::SLIDES_MARK, "PPEW Slides"),
+            _ => menu_bar(shell::title_bar(&icon::SLIDES_MARK, "PPEW Slides")),
         };
         if let Phase::Ready(doc) = &self.phase {
             let status = doc.autosave.status();
@@ -183,7 +183,7 @@ impl Viewer {
     pub(super) fn status_bar(&self, doc: &Doc, cx: &mut Context<Self>) -> gpui::Div {
         let count = doc.slides.len();
         let at = if count == 0 { 0 } else { doc.current + 1 };
-        let mut bar = shell::status_bar().child(format!("スライド {at} / {count}"));
+        let mut bar = menu_bar(shell::status_bar()).child(format!("スライド {at} / {count}"));
         // 閲覧モードの拡大率は閲覧の帯にある。
         if self.reading() {
             return bar;

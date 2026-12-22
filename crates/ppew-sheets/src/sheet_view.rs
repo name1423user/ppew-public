@@ -1262,6 +1262,47 @@ impl Book {
     }
 
     /// 数式バーを押した: そこで編集する（編集中なら文字の中のカーソルの扱いに変える）。
+    /// 合計: 1つのセルを選んでいれば、そこに式を入れ始める。範囲なら下のセル（横1行なら右のセル）に。
+    /// 入れる先に値があるとき・表の外のときは、入れずに知らせる。
+    pub fn auto_sum(&mut self, vp: (f32, f32)) {
+        let r = self.sel.rect(self.state.sel);
+        let name = |row: usize, col: usize| format!("{}{}", crate::grid::col_name(col), row + 1);
+        let (at, formula) = if r.is_single() {
+            let (row, col) = self.state.sel;
+            (
+                (row, col),
+                crate::format_panel::sum_formula(self.src(), row, col),
+            )
+        } else {
+            // shortcut: 複数の行と列を選んでも左の列だけ。要るなら列ごとに式を書く。
+            let (at, end) = if r.r0 == r.r1 {
+                ((r.r0, r.c1.saturating_add(1)), (r.r0, r.c1))
+            } else {
+                ((r.r1.saturating_add(1), r.c0), (r.r1, r.c0))
+            };
+            if at.0 >= self.src().rows() || at.1 >= self.src().cols() {
+                self.notice = Some("合計を入れるセルがありません".into());
+                return;
+            }
+            if !self.src().value(at.0, at.1).is_empty() {
+                self.notice = Some(format!(
+                    "{} に値があるので、合計を入れませんでした",
+                    name(at.0, at.1)
+                ));
+                return;
+            }
+            (
+                at,
+                format!("=SUM({}:{})", name(r.r0, r.c0), name(end.0, end.1)),
+            )
+        };
+        let fz = self.panes();
+        self.sel.collapse();
+        let src = &*self.sheets[self.active].1;
+        self.state.select(at.0, at.1, src, vp, fz);
+        self.begin_edit(Some(&formula));
+    }
+
     pub fn click_formula_bar(&mut self) {
         self.leave_field();
         self.begin_edit(None);
@@ -1880,10 +1921,11 @@ fn plan_block(
             if w <= 0.0 || h <= 0.0 {
                 continue; // 非表示の列・行
             }
+            let base = st.bg.unwrap_or(theme::BACKGROUND_HEX);
             let bg = if in_range {
-                0x2a3a55
+                theme::selected_bg(base)
             } else {
-                st.bg.unwrap_or(theme::BACKGROUND_HEX)
+                base
             };
             let fg = [st.color, Some(theme::TEXT_HEX)]
                 .into_iter()
@@ -2102,8 +2144,14 @@ mod tests {
         assert_eq!(hot(&p.col_heads), [false, true, true, false]);
         assert_eq!(hot(&p.row_heads), [false, true, true, false]);
         let fill = |l, t| at(&p, l, t).bg;
-        assert_eq!(fill(HDR_W + 64.0, HDR_H + 20.0), 0x2a3a55);
-        assert_eq!(fill(HDR_W + 128.0, HDR_H + 40.0), 0x2a3a55);
+        assert_eq!(
+            fill(HDR_W + 64.0, HDR_H + 20.0),
+            theme::selected_bg(theme::BACKGROUND_HEX)
+        );
+        assert_eq!(
+            fill(HDR_W + 128.0, HDR_H + 40.0),
+            theme::selected_bg(theme::BACKGROUND_HEX)
+        );
         assert_eq!(fill(HDR_W + 192.0, HDR_H + 60.0), theme::BACKGROUND_HEX);
         assert_eq!(fill(HDR_W, HDR_H), theme::BACKGROUND_HEX);
     }

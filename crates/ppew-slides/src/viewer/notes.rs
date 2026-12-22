@@ -12,9 +12,10 @@ use gpui::{
 use ppew_core::display_list::{Affine, DisplayList, Size as DSize};
 use ppew_core::edit::{TextPos, TextTarget};
 use ppew_core::model::TextBody;
-use ppew_slides::canvas::paint::{PreparedSlide, paint_slide, slide_rect};
+use ppew_slides::canvas::paint::{PreparedSlide, paint_layer, slide_rect};
 use ppew_slides::notes_pane::{self as np, PAD_PT, PANE_H, PX_PER_PT};
 use ppew_slides::text_editing as te;
+use ppew_slides::ui::layout as ly;
 
 use super::text::{TextGeom, TextOverlay};
 use super::{Doc, Phase, Viewer};
@@ -89,6 +90,8 @@ impl Viewer {
             self.exit_text(cx);
         }
         self.notes.toggle();
+        self.panels.notes = self.notes.is_open();
+        ly::save(self.panels);
         cx.notify();
     }
 
@@ -221,7 +224,7 @@ impl Viewer {
         let page = canvas(
             move |b, _, _| bounds.set(Some(b)),
             move |b, (), window, cx| {
-                paint_slide(&prepared, b, 0.0, window, cx);
+                paint_layer(&prepared, b, 0.0, false, window, cx);
                 if let Some(t) = &overlay {
                     if let Some((a, _)) = slide_rect(&prepared.list, b, 0.0) {
                         t.paint(a, window);
@@ -260,6 +263,7 @@ impl Viewer {
                         .min_h_0()
                         .relative()
                         .overflow_y_scroll()
+                        .bg(theme::BACKGROUND)
                         .when(!unreadable, |d| d.cursor_text())
                         .on_mouse_down(MouseButton::Left, cx.listener(Self::notes_down))
                         .child(page)
@@ -270,7 +274,7 @@ impl Viewer {
                                     .top(px(PAD_PT * PX_PER_PT + 4.0))
                                     .left(px(PAD_PT * PX_PER_PT + 8.0))
                                     .text_sm()
-                                    .text_color(gpui::rgb(0x8a8a8a))
+                                    .text_color(theme::TEXT_MUTED)
                                     .child(if unreadable { np::UNREADABLE } else { np::HINT }),
                             )
                         })

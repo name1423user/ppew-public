@@ -42,8 +42,11 @@ use ppew_ui::button::button;
 mod screen;
 
 mod animation;
+mod close;
 mod comments;
 mod find;
+#[cfg(test)]
+mod flow_tests;
 mod line;
 mod menus;
 mod notes;
@@ -267,6 +270,8 @@ pub struct Viewer {
     exporting: bool,
     /// 中央のスライドを描いた場所（クリックした所のリンクを探す）。
     center: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// 中央の欄の大きさ（拡大したときの紙の置き方に使う）。
+    viewport: Rc<Cell<(f32, f32)>>,
     /// ノート欄（M7-T03）の開け閉めと、ノートの紙を描いた場所。
     notes: ppew_slides::notes_pane::NotesPane,
     notes_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -293,6 +298,9 @@ pub struct Viewer {
     find_layer: Option<(find::LayerKey, Option<Arc<PreparedSlide>>)>,
     /// スライド一覧の右クリックメニュー（M5-T01）。
     slide_menu: Option<SlideMenu>,
+    /// 「挿入」の表のマス目で選んでいる大きさ（行, 列。(0, 0) は未選択）と、マス目の焦点。
+    table_pick: (usize, usize),
+    grid: FocusHandle,
     /// 開いているプルダウンと、その間の焦点。
     menu: Option<screen::Menu>,
     over: FocusHandle,
@@ -300,6 +308,15 @@ pub struct Viewer {
     moving: bool,
     /// 「動き」の欄で中身を開いている効果の番号。
     anim_open: Option<usize>,
+    /// 閉じる前の問い（中は保存できない理由）。`closing` は問いと「別名で保存」の間。
+    close_ask: Option<Option<String>>,
+    closing: bool,
+    /// 「読み直す」で未保存の編集を捨ててよいか聞いている。
+    reload_ask: bool,
+    /// 「捨てて閉じる」を選んだ（終了の直前にも書かない）。
+    discarded: bool,
+    /// 自分が最後に書いた形。裏の保存と閉じる前の保存が同時に書かないための鍵も兼ねる。
+    written: Arc<Mutex<Option<Stamp>>>,
     /// 予約した自動保存（予約し直すと前のものは捨てる）。
     autosave_task: Option<Task<()>>,
     /// 開いているファイルの見張り（1秒ごと。開き直すと前のものは捨てる）。
@@ -356,6 +373,7 @@ impl Viewer {
             notice: None,
             exporting: false,
             center: Rc::default(),
+            viewport: Rc::default(),
             notes: Default::default(),
             notes_bounds: Rc::default(),
             notes_scroll: gpui::ScrollHandle::new(),
@@ -373,13 +391,21 @@ impl Viewer {
             find: None,
             find_layer: None,
             slide_menu: None,
+            table_pick: (0, 0),
+            grid: cx.focus_handle().tab_stop(true),
             menu: None,
             over: cx.focus_handle(),
             moving: false,
             anim_open: None,
+            close_ask: None,
+            closing: false,
+            reload_ask: false,
+            discarded: false,
+            written: Arc::default(),
             autosave_task: None,
             watch_task: None,
         };
+        v.notes = ppew_slides::notes_pane::NotesPane::new(v.panels.notes);
         if let Some(path) = path {
             v.open(path, window, cx);
         }
@@ -753,6 +779,18 @@ impl Viewer {
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
         let m = ks.modifiers;
+        if self.close_ask.is_some() || self.reload_ask {
+            // 問いの間は資料に渡さない。ボタンに焦点が無い Enter は、失う物の無い「別名で保存」。
+            if ks.key == "enter" && self.over.is_focused(window) {
+                if self.close_ask.is_some() {
+                    self.close_save_as(window, cx);
+                } else {
+                    self.reload_answer(ppew_slides::external::ReloadChoice::SaveAs, window, cx);
+                }
+            }
+            cx.stop_propagation();
+            return;
+        }
         if self.menu.is_some() {
             // プルダウンが Esc・↑↓・Tab を受ける。ほかのキーは資料に渡さない（⌘K はメニューを閉じて開く）。
             if !is_palette_key(&ks.key, m.secondary(cx), m.shift) {

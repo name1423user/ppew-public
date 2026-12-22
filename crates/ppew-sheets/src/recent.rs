@@ -7,7 +7,34 @@ const FILE: &str = "recent.txt";
 
 // mutants: untested — 本物の環境変数を読む入口だけ（中身は app_dir_with でテスト済み）
 pub(crate) fn app_dir() -> Option<PathBuf> {
+    // テストは使う人の本物のフォルダ（最近の一覧・控え・右の欄）に触らない。
+    if cfg!(test) {
+        return None;
+    }
     app_dir_with(|k| std::env::var_os(k))
+}
+
+const PANEL_FILE: &str = "panel.txt";
+
+/// 右の欄を開いたままにしていたか（記録が無ければ閉じる）。
+// mutants: untested — 本物の設定フォルダを読む入口だけ
+pub fn panel_open() -> bool {
+    app_dir()
+        .and_then(|d| std::fs::read_to_string(d.join(PANEL_FILE)).ok())
+        .is_some_and(|t| t.trim() == "open")
+}
+
+// mutants: untested — 本物の設定フォルダに書く入口だけ
+pub fn set_panel_open(open: bool) {
+    let Some(d) = app_dir() else {
+        return;
+    };
+    let text = if open { "open\n" } else { "" };
+    if let Err(e) =
+        std::fs::create_dir_all(&d).and_then(|()| std::fs::write(d.join(PANEL_FILE), text))
+    {
+        eprintln!("右の欄の開閉を記録できませんでした: {e}");
+    }
 }
 
 /// `var` は環境変数の引き方（テストで差し替える）。

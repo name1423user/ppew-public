@@ -5,6 +5,8 @@
 
 use gpui::{Context, KeyDownEvent, ScrollEvent, Window, div, prelude::*, px};
 use ppew_slides::reader::{self, Mode, ReaderKey};
+use ppew_ui::menu::menu_bar;
+use ppew_ui::{icon, shell};
 
 use super::line::{Line, LineTarget};
 use super::{Phase, Viewer};
@@ -114,15 +116,7 @@ impl Viewer {
                 ..
             })
         );
-        let small = |id: &'static str, label: &'static str| {
-            super::button(id)
-                .hover(|s| s.bg(theme::HOVER))
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .text_sm()
-                .child(label)
-        };
+        let app = theme::SLIDES;
         let search_box = super::button("reader-search")
             .w(px(260.))
             .h(px(26.))
@@ -151,7 +145,7 @@ impl Viewer {
                 })
                 .on_click(cx.listener(move |v, _, _, cx| v.open_line(LineTarget::Search, &q, cx)))
         };
-        div()
+        menu_bar(div())
             .h(px(40.))
             .flex_none()
             .flex()
@@ -161,12 +155,9 @@ impl Viewer {
             .bg(theme::PANEL)
             .border_b_1()
             .border_color(theme::BORDER)
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme::TEXT_MUTED)
-                    .child("閲覧モード"),
-            )
+            .child(icon::icon(icon::EYE, 16., app.accent))
+            .child(shell::text("閲覧モード（読み取り専用）", 12., theme::TEXT).mr(px(6.)))
+            .child(icon::icon(icon::SEARCH, 16., theme::TEXT_MUTED))
             .child(search_box)
             .child(
                 div()
@@ -175,10 +166,14 @@ impl Viewer {
                     .child(self.search.status()),
             )
             .child(div().flex_1())
-            .child(small("zoom-out", "－").on_click(cx.listener(|v, _, _, cx| {
-                v.zoom = reader::zoom_step(v.zoom, false);
-                cx.notify();
-            })))
+            .child(
+                shell::zoom_button("zoom-out", icon::MINUS, "縮小", app).on_click(cx.listener(
+                    |v, _, _, cx| {
+                        v.zoom = reader::zoom_step(v.zoom, false);
+                        cx.notify();
+                    },
+                )),
+            )
             .child(
                 div()
                     .w(px(48.))
@@ -187,9 +182,13 @@ impl Viewer {
                     .text_sm()
                     .child(format!("{}%", (self.zoom * 100.0).round())),
             )
-            .child(small("zoom-in", "＋").on_click(cx.listener(|v, _, _, cx| {
-                v.zoom = reader::zoom_step(v.zoom, true);
-                cx.notify();
-            })))
+            .child(
+                shell::zoom_button("zoom-in", icon::PLUS, "拡大", app).on_click(cx.listener(
+                    |v, _, _, cx| {
+                        v.zoom = reader::zoom_step(v.zoom, true);
+                        cx.notify();
+                    },
+                )),
+            )
     }
 }

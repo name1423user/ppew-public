@@ -595,8 +595,16 @@ impl Viewer {
                 .top(b.origin.y - origin.y)
                 .h(px(h))
                 .px_0p5()
-                .bg(gpui::white())
-                .text_color(gpui::black())
+                .bg(if notes {
+                    theme::BACKGROUND.into()
+                } else {
+                    gpui::white()
+                })
+                .text_color(if notes {
+                    theme::TEXT.into()
+                } else {
+                    gpui::black()
+                })
                 .text_size(px(h * 0.8))
                 .line_height(px(h))
                 .underline()
@@ -633,7 +641,12 @@ impl TextOverlay {
             b.move_to(p(c.x, c.y));
             b.line_to(p(c.x, c.y + c.height));
             if let Ok(path) = b.build() {
-                window.paint_path(path, gpui::black());
+                let ink = if self.notes {
+                    theme::TEXT
+                } else {
+                    gpui::rgb(0x000000)
+                };
+                window.paint_path(path, ink);
             }
         }
     }

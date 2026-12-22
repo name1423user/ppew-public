@@ -301,6 +301,170 @@ pub const SWATCHES: [u32; 10] = [
 pub const TOOLBAR_TEXT_COLOR: u32 = 0xFF0000;
 pub const TOOLBAR_FILL: u32 = 0xFFFF00;
 
+/// 文字の大きさ（pt）を 1 上げ下げする（Excel の 1〜409 の外へは出ない）。
+pub fn step_size(size: f32, up: bool) -> Option<i32> {
+    // 10.5pt のような半端な大きさは、すぐ上・下の整数へ。
+    let next = if up {
+        size.floor() as i32 + 1
+    } else {
+        size.ceil() as i32 - 1
+    };
+    (1..=409).contains(&next).then_some(next)
+}
+
+/// 表示形式の小数の桁を 1 増やす・減らした書式コード。日付・時刻・文字列や、数字の位置が無い形式は `None`。
+pub fn step_decimals(code: &str, up: bool) -> Option<String> {
+    if code.eq_ignore_ascii_case("general") {
+        return Some(if up { "0.0" } else { "0" }.to_string());
+    }
+    // 引用符・[..]・エスケープの中は字面なので触らない。区分（;）ごとに数字の位置を探す。
+    let chars: Vec<char> = code.chars().collect();
+    let (mut quoted, mut bracket, mut skip) = (false, false, false);
+    // 区分ごとの（最後の数字の位置、小数点の位置）。
+    let mut sections = vec![(None::<usize>, None::<usize>)];
+    for (i, &c) in chars.iter().enumerate() {
+        if std::mem::take(&mut skip) {
+            continue;
+        }
+        match c {
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            '[' => bracket = true,
+            ']' => bracket = false,
+            _ if bracket => {}
+            '\\' | '_' | '*' => skip = true,
+            'y' | 'Y' | 'd' | 'D' | 'h' | 'H' | 'm' | 'M' | 's' | 'S' | '@' => return None,
+            ';' => sections.push((None, None)),
+            '0' | '#' | '?' | '.' => {
+                if let Some(s) = sections.last_mut() {
+                    // 指数部（E+00）の数字は小数の桁ではない。
+                    let exponent = chars[..i]
+                        .iter()
+                        .rev()
+                        .find(|c| !matches!(c, '0' | '#' | '?' | '+' | '-'))
+                        .is_some_and(|c| matches!(c, 'E' | 'e'));
+                    if c == '.' {
+                        s.1 = Some(i);
+                    } else if !exponent {
+                        s.0 = Some(i);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = chars.clone();
+    let mut changed = false;
+    // 後ろの区分から直すと、前の区分の位置がずれない。
+    for &(digit, dot) in sections.iter().rev() {
+        let Some(last) = digit else { continue };
+        match (up, dot) {
+            (true, Some(d)) => out.insert(last.max(d) + 1, '0'),
+            (true, None) => {
+                out.splice(last + 1..last + 1, ['.', '0']);
+            }
+            (false, Some(d)) if last > d => {
+                out.remove(last);
+                if last == d + 1 {
+                    out.remove(d);
+                }
+            }
+            (false, _) => continue,
+        }
+        changed = true;
+    }
+    changed.then(|| out.into_iter().collect())
+}
+
+/// 合計の式。上に数値が続いていればその範囲、無ければ左。どちらも無ければ引数が空の式。
+pub fn sum_formula(src: &dyn crate::grid::CellSource, row: usize, col: usize) -> String {
+    let number = |r, c| crate::grid::is_numeric(&src.value(r, c));
+    let name = |r: usize, c| format!("{}{}", crate::grid::col_name(c), r + 1);
+    let up = (0..row).rev().take_while(|&r| number(r, col)).last();
+    if let Some(from) = up {
+        return format!("=SUM({}:{})", name(from, col), name(row - 1, col));
+    }
+    let left = (0..col).rev().take_while(|&c| number(row, c)).last();
+    match left {
+        Some(from) => format!("=SUM({}:{})", name(row, from), name(row, col - 1)),
+        None => "=SUM(".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::*;
+
+    #[test]
+    fn decimals_step_each_section_and_leave_text_alone() {
+        let f = |c, up| step_decimals(c, up);
+        assert_eq!(f("General", true).as_deref(), Some("0.0"));
+        assert_eq!(f("0", true).as_deref(), Some("0.0"));
+        assert_eq!(f("#,##0.00", false).as_deref(), Some("#,##0.0"));
+        assert_eq!(f("0.0%", false).as_deref(), Some("0%"));
+        assert_eq!(f("0", false), None);
+        assert_eq!(
+            f("\"¥\"#,##0;[Red]-\"¥\"#,##0", true).as_deref(),
+            Some("\"¥\"#,##0.0;[Red]-\"¥\"#,##0.0")
+        );
+        assert_eq!(f("0.00E+00", true).as_deref(), Some("0.000E+00"));
+        assert_eq!(f("yyyy/m/d", true), None);
+        assert_eq!(f("@", true), None);
+    }
+
+    #[test]
+    fn size_steps_by_one_point_within_limits() {
+        assert_eq!(step_size(11.0, true), Some(12));
+        assert_eq!(step_size(11.0, false), Some(10));
+        assert_eq!(step_size(10.5, true), Some(11));
+        assert_eq!(step_size(10.5, false), Some(10));
+        assert_eq!(step_size(1.0, false), None);
+        assert_eq!(step_size(409.0, true), None);
+    }
+
+    #[test]
+    fn auto_sum_goes_below_or_right_and_never_overwrites() {
+        let mut b = crate::sheet_view::new_book().unwrap();
+        let vp = (800.0, 600.0);
+        let select = |b: &mut crate::sheet_view::Book, to: (usize, usize)| {
+            b.sel.collapse();
+            b.sel.start_drag((1, 1));
+            b.state.sel = to;
+        };
+        let text =
+            |b: &crate::sheet_view::Book| b.edit.as_ref().map(|e| e.input.text().to_string());
+        select(&mut b, (1, 3));
+        b.auto_sum(vp);
+        assert_eq!(
+            (b.state.sel, text(&b).as_deref()),
+            ((1, 4), Some("=SUM(B2:D2)"))
+        );
+        b.cancel_edit();
+        select(&mut b, (3, 1));
+        b.auto_sum(vp);
+        assert_eq!(
+            (b.state.sel, text(&b).as_deref()),
+            ((4, 1), Some("=SUM(B2:B4)"))
+        );
+        assert!(b.commit_edit());
+        select(&mut b, (3, 1));
+        b.auto_sum(vp);
+        assert!(b.edit.is_none(), "値のあるセルには入れない");
+        assert!(b.notice.is_some());
+    }
+
+    #[test]
+    fn sum_takes_numbers_above_then_left() {
+        let src = crate::grid::DemoSource::new(20, 5);
+        assert_eq!(sum_formula(&src, 0, 0), "=SUM(");
+        let below = sum_formula(&src, 3, 0);
+        assert!(
+            below.starts_with("=SUM(A") && below.ends_with(":A3)"),
+            "{below}"
+        );
+    }
+}
+
 /// 書式の名前つきの操作（道具バー・右パネル。コマンド検索に同じ名前で登録する）。
 #[derive(Clone, Debug, PartialEq)]
 pub enum FormatCmd {

@@ -9,8 +9,7 @@ use ppew_slides::insert::{ChartPreset, ShapePreset, TABLE_MAX};
 use ppew_slides::inspector::{self as ins, COLORS, FONTS, PanelKind, TableAction};
 use ppew_slides::selection_transform::Align as ShapeAlign;
 use ppew_slides::text_editing::{self as te, Toggle};
-use ppew_ui::button::button;
-use ppew_ui::menu::{menu, menu_anchor, menu_row, menu_scroll, menu_sep};
+use ppew_ui::menu::{menu, menu_anchor, menu_bar, menu_row, menu_scroll, menu_sep};
 use ppew_ui::shell::{self, spacer, text};
 use ppew_ui::{icon, side, theme};
 
@@ -172,7 +171,7 @@ impl Viewer {
         let now_color = props.map(|p| p.color);
         let now_align = state.as_ref().map(|s| s.align);
 
-        shell::tool_bar()
+        menu_bar(shell::tool_bar())
             .child(
                 shell::icon_button(
                     "tb-list",
@@ -378,27 +377,7 @@ impl Viewer {
                 .child(v.command_row(("in", 1), "画像…", false, insert(InsertCmd::Image), cx))
                 .child(v.command_row(("in", 2), "コメント", false, Command::AddComment, cx))
                 .child(menu_sep())
-                .child(heading("表（行×列）"));
-            for r in 1..=TABLE_MAX {
-                let mut row = div().flex().flex_none().gap(px(3.)).px(px(9.)).py(px(1.));
-                for c in 1..=TABLE_MAX {
-                    row = row.child(
-                        button(("table-size", r * 100 + c))
-                            .flex_1()
-                            .flex()
-                            .justify_center()
-                            .py(px(2.))
-                            .rounded(px(4.))
-                            .bg(theme::BACKGROUND)
-                            .hover(|s| s.bg(theme::HOVER))
-                            .child(text(format!("{r}×{c}"), 11., theme::TEXT))
-                            .on_click(cx.listener(move |v, _, w, cx| {
-                                v.pick(Command::Insert(InsertCmd::Table(r, c)), w, cx)
-                            })),
-                    );
-                }
-                list = list.child(row);
-            }
+                .child(v.table_grid(cx));
             list = list.child(menu_sep()).child(heading("図形"));
             for (i, p) in ShapePreset::ALL.into_iter().enumerate() {
                 let c = insert(InsertCmd::Shape(p));
@@ -413,11 +392,96 @@ impl Viewer {
         })
     }
 
-    /// 選んだ物に合わせた帯。何も選んでいない・ノートの編集中は出さない。
-    pub(super) fn object_bar(&self, doc: &Doc, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    /// 表の大きさをマス目で選ぶ。なぞって（または矢印で）大きさを決め、押して（Enter で）入れる。
+    fn table_grid(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let (pr, pc) = self.table_pick;
+        let label = if pr == 0 {
+            "表（マス目で大きさを選ぶ）".to_string()
+        } else {
+            format!("表: {pr}行×{pc}列")
+        };
+        let mut grid = div()
+            .id("table-grid")
+            .debug_selector(|| "table-grid".into())
+            .track_focus(&self.grid)
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(3.))
+            .px(px(10.))
+            .py(px(4.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(|s| s.border_color(theme::FOCUS))
+            .on_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, w, cx| {
+                let (r, c) = v.table_pick;
+                let next = match e.keystroke.key.as_str() {
+                    "right" => (r.max(1), (c + 1).min(TABLE_MAX)),
+                    "left" => (r.max(1), c.saturating_sub(1).max(1)),
+                    "down" if r < TABLE_MAX => (r + 1, c.max(1)),
+                    // 一番上の行の ↑ は、メニューの前の項目へ抜ける。
+                    "up" if r > 1 => (r - 1, c),
+                    "enter" | "space" if r > 0 => {
+                        cx.stop_propagation();
+                        v.pick(Command::Insert(InsertCmd::Table(r, c)), w, cx);
+                        return;
+                    }
+                    _ => return,
+                };
+                cx.stop_propagation();
+                v.table_pick = next;
+                cx.notify();
+            }))
+            .child(text(label, 11., theme::TEXT_MUTED).py(px(2.)));
+        for r in 1..=TABLE_MAX {
+            let mut row = div().flex().gap(px(3.));
+            for c in 1..=TABLE_MAX {
+                let on = r <= pr && c <= pc;
+                row = row.child(
+                    div()
+                        .id(("table-size", r * 100 + c))
+                        .debug_selector(move || format!("table-size-{}", r * 100 + c))
+                        .size(px(20.))
+                        .rounded(px(3.))
+                        .border_1()
+                        .border_color(if on { APP.accent } else { theme::EDGE })
+                        .bg(if on { APP.tint } else { theme::BACKGROUND })
+                        .cursor_pointer()
+                        .on_mouse_move(cx.listener(move |v, _, _, cx| {
+                            if v.table_pick != (r, c) {
+                                v.table_pick = (r, c);
+                                cx.notify();
+                            }
+                        }))
+                        .on_click(cx.listener(move |v, _, w, cx| {
+                            v.pick(Command::Insert(InsertCmd::Table(r, c)), w, cx)
+                        })),
+                );
+            }
+            grid = grid.child(row);
+        }
+        grid
+    }
+
+    /// 選んだ物に合わせた帯。何も選んでいないときも空の帯を出す
+    /// （出たり消えたりすると紙がずれて、押した所とポインターが合わなくなる）。
+    pub(super) fn object_bar(&self, doc: &Doc, cx: &mut Context<Self>) -> gpui::Div {
+        let mut bar = menu_bar(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .h(px(40.))
+                .px(px(10.))
+                .gap(px(4.))
+                .bg(theme::PANEL)
+                .border_b_1()
+                .border_color(theme::BORDER),
+        );
         let kind = ins::panel_kind(doc.slide(), &doc.selection);
         if kind == PanelKind::Slide || doc.text.as_ref().is_some_and(|e| e.target.is_notes()) {
-            return None;
+            return bar;
         }
         let shape = single(kind).and_then(|i| doc.slide()?.shapes.get(i));
         let label = match kind {
@@ -428,17 +492,7 @@ impl Viewer {
             PanelKind::Multi => "複数",
             _ => "選んだ物",
         };
-        let mut bar = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .h(px(40.))
-            .px(px(10.))
-            .gap(px(4.))
-            .bg(theme::PANEL)
-            .border_b_1()
-            .border_color(theme::BORDER)
-            .child(text(label, 12., APP.accent).mr(px(6.)));
+        bar = bar.child(text(label, 12., APP.accent).mr(px(6.)));
         if let Some(s) = text_state(doc) {
             bar = bar.child(
                 shell::tool("ob-bullet", icon::BULLETS, "箇条書き", s.bullet, APP)
@@ -542,23 +596,15 @@ impl Viewer {
                     .on_click(self.runner(Command::EditChart, cx)),
             );
         }
-        Some(
-            bar.child(menu_anchor(
-                shell::tool("ob-arrange", icon::ALIGN_LEFT, "配置", false, APP)
-                    .on_click(self.opener(Menu::Arrange, cx)),
-                self.dropdown(Menu::Arrange, 220., cx, |v, mut m, cx| {
-                    for (i, a) in ShapeAlign::ALL.into_iter().enumerate() {
-                        m = m.child(v.command_row(
-                            ("ar", i),
-                            a.label(),
-                            false,
-                            Command::Align(a),
-                            cx,
-                        ));
-                    }
-                    m
-                }),
-            )),
-        )
+        bar.child(menu_anchor(
+            shell::tool("ob-arrange", icon::ALIGN_LEFT, "配置", false, APP)
+                .on_click(self.opener(Menu::Arrange, cx)),
+            self.dropdown(Menu::Arrange, 220., cx, |v, mut m, cx| {
+                for (i, a) in ShapeAlign::ALL.into_iter().enumerate() {
+                    m = m.child(v.command_row(("ar", i), a.label(), false, Command::Align(a), cx));
+                }
+                m
+            }),
+        ))
     }
 }

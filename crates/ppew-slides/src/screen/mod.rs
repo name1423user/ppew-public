@@ -17,10 +17,11 @@ use ppew_slides::canvas::paint::{MARGIN, PreparedSlide, paint_layer, paint_slide
 use ppew_slides::command_palette::{self as cp, Command};
 use ppew_slides::comments_panel;
 use ppew_slides::ui::layout::{self as ly, SideTab};
-use ppew_ui::button::{button, primary};
+use ppew_ui::button::{normal, primary};
 use ppew_ui::menu::{menu_row, menu_row_off};
 use ppew_ui::notice;
-use ppew_ui::{shell, theme};
+use ppew_ui::start::{recent_row, start_screen};
+use ppew_ui::{icon, shell, theme};
 
 use super::{Doc, EMPTY_HINT, OPEN_LABEL, Overlay, Phase, Viewer, file_name, message, parent_dir};
 
@@ -60,6 +61,7 @@ impl Viewer {
                 self.recent = ppew_slides::ui::recent::load();
             }
             self.slide_menu = None;
+            self.table_pick = (0, 0);
             self.menu = Some(m);
             window.focus(&self.over, cx);
         }
@@ -115,56 +117,65 @@ impl Viewer {
         cx.notify();
     }
 
-    fn start_screen(&self, error: Option<&str>, cx: &mut Context<Self>) -> gpui::Div {
-        let mut col = div().w(px(560.)).flex().flex_col().gap_3().child(
-            div()
-                .text_size(px(22.))
-                .line_height(px(30.))
-                .child("PPEW Slides"),
-        );
-        if let Some(e) = error {
-            col = col.child(div().text_color(theme::ERROR).child(e.to_string()));
-        }
-        col = col.child(
-            div().flex().child(
-                primary("open", OPEN_LABEL, APP)
-                    .on_click(cx.listener(|v, _, window, cx| v.prompt_open(window, cx))),
-            ),
-        );
-        col = col.child(
-            div()
-                .pt_4()
-                .text_color(theme::TEXT_MUTED)
-                .child("最近開いたファイル"),
-        );
-        if self.recent.is_empty() {
-            col = col.child(div().text_color(theme::TEXT_MUTED).child("まだありません"));
-        }
-        for (i, path) in self.recent.iter().enumerate() {
-            let p = path.clone();
-            col = col.child(
-                button(("recent", i))
-                    .hover(|s| s.bg(theme::HOVER))
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .on_click(cx.listener(move |v, _, window, cx| v.open(p.clone(), window, cx)))
-                    .child(div().child(file_name(path)))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(theme::TEXT_MUTED)
-                            .child(parent_dir(path)),
-                    ),
-            );
-        }
+    fn start_view(&self, error: Option<&str>, cx: &mut Context<Self>) -> gpui::Div {
+        let new = primary("new", "新しく作る", APP)
+            .on_click(cx.listener(|v, _, w, cx| v.new_deck(w, cx)));
+        let open = normal("open", OPEN_LABEL, APP)
+            .on_click(cx.listener(|v, _, w, cx| v.prompt_open(w, cx)));
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let recent = self
+            .recent
+            .iter()
+            .enumerate()
+            .map(|(i, path)| {
+                let place = home
+                    .as_deref()
+                    .and_then(|h| path.parent()?.strip_prefix(h).ok())
+                    .map_or_else(|| parent_dir(path), |d| format!("~/{}", d.display()));
+                let p = path.clone();
+                recent_row(("recent", i), file_name(path), place, APP)
+                    .on_click(cx.listener(move |v, _, w, cx| v.open(p.clone(), w, cx)))
+            })
+            .collect();
         div()
             .flex_1()
             .min_h_0()
             .flex()
-            .justify_center()
-            .pt(px(80.))
-            .child(col)
+            .flex_col()
+            .children(error.map(|e| {
+                notice::message(notice::Kind::Error, e.to_string()).text_color(theme::ERROR)
+            }))
+            .children(self.result_bar(cx))
+            .child(start_screen(
+                &icon::SLIDES_MARK,
+                "PPEW Slides",
+                new,
+                open,
+                recent,
+            ))
+    }
+
+    /// 結果の知らせ（起動画面でも出す）。
+    fn result_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (text, error) = self.notice.as_ref()?;
+        let kind = if *error {
+            notice::Kind::Error
+        } else {
+            notice::Kind::Info
+        };
+        Some(
+            notice::message(kind, notice::text(text, *error))
+                .when(*error, |b| b.text_color(theme::ERROR))
+                .child(
+                    notice::close_button("notice-close", "閉じる（Esc）").on_click(cx.listener(
+                        |v, _, _, cx| {
+                            v.notice = None;
+                            cx.notify();
+                        },
+                    )),
+                )
+                .into_any_element(),
+        )
     }
 
     /// 上の知らせの帯（無いフォント・外での変更・結果の知らせ）。
@@ -172,9 +183,8 @@ impl Viewer {
         let mut bars = Vec::new();
         if let Some(text) = doc.missing.text() {
             bars.push(
-                notice::bar()
+                notice::message(notice::Kind::Warn, text)
                     .id("missing-fonts")
-                    .child(notice::body(text))
                     .child(
                         notice::close_button("missing-fonts-close", "閉じる").on_click(
                             cx.listener(|v, _, _, cx| {
@@ -191,22 +201,7 @@ impl Viewer {
         if let Some(bar) = self.external_bar(cx) {
             bars.push(bar.into_any_element());
         }
-        if let Some((text, error)) = &self.notice {
-            bars.push(
-                notice::bar()
-                    .text_color(if *error { theme::ERROR } else { theme::TEXT })
-                    .child(notice::body(notice::text(text, *error)))
-                    .child(
-                        notice::close_button("notice-close", "閉じる（Esc）").on_click(
-                            cx.listener(|v, _, _, cx| {
-                                v.notice = None;
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .into_any_element(),
-            );
-        }
+        bars.extend(self.result_bar(cx));
         bars
     }
 
@@ -244,10 +239,22 @@ impl Viewer {
         let overlay = (!reading).then(|| Overlay::new(doc));
         let found: Option<Arc<PreparedSlide>> =
             self.find_layer_for(doc.current).filter(|_| !reading);
+        let viewport = self.viewport.clone();
+        let (w, h) = zoomed_view(
+            viewport.get(),
+            (slide.list.size.width, slide.list.size.height),
+            zoom,
+        );
         let view = div()
+            .debug_selector(|| "slide-view".into())
             .relative()
-            .w(relative(zoom))
-            .h(relative(zoom))
+            .map(|d| {
+                if zoom > 1.0 {
+                    d.w(px(w)).h(px(h))
+                } else {
+                    d.w(relative(zoom)).h(relative(zoom))
+                }
+            })
             .flex_none()
             .child(
                 canvas(
@@ -282,7 +289,7 @@ impl Viewer {
             )
             .children(marked.filter(|_| !reading))
             .children(self.comment_markers(doc, cx));
-        div()
+        let scroll = div()
             .id("center")
             .size_full()
             .flex()
@@ -290,9 +297,40 @@ impl Viewer {
             .overflow_scroll()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::center_down))
             .when(reading, |d| d.on_scroll(cx.listener(Self::reader_scroll)))
-            .child(view)
+            .child(view);
+        div()
+            .relative()
+            .size_full()
+            .child(
+                canvas(
+                    move |b, window, _| {
+                        let size = (b.size.width.into(), b.size.height.into());
+                        if viewport.replace(size) != size {
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(scroll)
             .into_any_element()
     }
+}
+
+/// 拡大したときの、紙を中央に置く枠の大きさ。縦横それぞれ、紙（中央の欄に合わせた大きさ×倍率）が
+/// 欄より小さければ欄の大きさ、大きければ紙と余白の大きさ（スクロールする）。
+fn zoomed_view(pane: (f32, f32), slide: (f32, f32), zoom: f32) -> (f32, f32) {
+    let m = 2. * MARGIN;
+    let fit = ((pane.0 - m) / slide.0).min((pane.1 - m) / slide.1);
+    if !fit.is_finite() || fit <= 0.0 {
+        return pane;
+    }
+    (
+        pane.0.max(slide.0 * fit * zoom + m),
+        pane.1.max(slide.1 * fit * zoom + m),
+    )
 }
 
 impl Render for Viewer {
@@ -339,7 +377,7 @@ impl Render for Viewer {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .child(self.title_bar(cx));
         let body = match &self.phase {
-            Phase::Start { error } => Some(self.start_screen(error.as_deref(), cx)),
+            Phase::Start { error } => Some(self.start_view(error.as_deref(), cx)),
             Phase::Loading => Some(message("読み込み中…")),
             Phase::Ready(_) => None,
         };
@@ -353,11 +391,19 @@ impl Render for Viewer {
         if reading {
             root = root.child(self.reader_bar(cx));
         } else {
+            // 検索は選んだ物の帯と同じ場所に出す（紙の位置も、紙の上の物も隠さない）。
             root = root
                 .child(self.tool_bar(doc, width, height, side.is_some(), cx))
-                .children(self.object_bar(doc, cx))
-                .children(self.find_bar(cx));
+                .child(
+                    self.find_bar(cx)
+                        .unwrap_or_else(|| self.object_bar(doc, cx)),
+                );
         }
+        // 知らせは中央の上に重ねる（出入りで紙の位置と大きさを変えない）。
+        let bars = self
+            .notice_bars(doc, cx)
+            .into_iter()
+            .map(|b| div().occlude().child(b));
         let mut row = div().flex_1().min_h_0().flex();
         if list {
             row = row.child(self.slide_list(doc, cx));
@@ -369,7 +415,18 @@ impl Render for Viewer {
                 .h_full()
                 .flex()
                 .flex_col()
-                .child(div().flex_1().min_h_0().child(center))
+                .child(
+                    div().flex_1().min_h_0().relative().child(center).child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .flex()
+                            .flex_col()
+                            .children(bars),
+                    ),
+                )
                 .children(notes),
         );
         if let Some(tab) = side.filter(|_| !reading) {
@@ -378,11 +435,12 @@ impl Render for Viewer {
             row = row.child(self.reader_side(doc, cx));
         }
         root = root
-            .children(self.notice_bars(doc, cx))
             .child(row)
             .child(self.status_bar(doc, cx))
-            .children(self.slide_menu_view(cx))
-            .children(self.palette_view(cx));
+            .children(self.slide_menu_view(height, cx))
+            .children(self.palette_view(cx))
+            .children(self.close_dialog(cx))
+            .children(self.reload_dialog(cx));
         div().size_full().child(root)
     }
 }

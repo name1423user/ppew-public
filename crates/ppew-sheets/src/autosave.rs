@@ -1077,7 +1077,7 @@ mod tests {
         let mut b = book(&f);
         b.notice = None;
         b.file = Some(OpenFile::new(f.clone(), None, true, Stamp::read(&f)));
-        let can = |b: &Book, c| available(c, &Ctx::of(b, false)).is_ok();
+        let can = |b: &Book, c| available(c, &Ctx::of(b)).is_ok();
         // 帯が無い: F6 で回らず、コマンド検索の3つは使えない。
         assert!(!b.has_bar());
         assert_eq!(b.pane_step(Pane::Tabs, false, false), Pane::Grid);

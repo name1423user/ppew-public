@@ -1,0 +1,403 @@
+//! 編集画面の外枠（題名の帯・道具バー・数式バー・表・右の欄・下の帯）の組み立て。寸法は docs/UI-DESIGN.md。
+//! 高さは `ui_layout` の定数と同じにする（クリックと IME の位置の元）。
+// mutants: untested — GPUI の要素の組み立て（決まりは各モジュールでテスト済み）
+
+mod side;
+mod title;
+mod toolbar;
+
+use gpui::{Context, ElementInputHandler, MouseButton, Window, canvas, div, prelude::*, px};
+use ppew_ui::button::button;
+use ppew_ui::menu::menu_bar;
+use ppew_ui::{notice, panel, shell};
+
+use crate::grid::HDR_W;
+use crate::sheet_view::{self, Book, Pane};
+use crate::ui_layout::{self, FORMULA_H, Layout, NAME_BOX_W};
+use crate::{
+    DraggedTab, Phase, SheetsApp, chart_outline, disabled, edit_line, grid_cells, input_children,
+    list_menu, popup, sheet_tabs, theme,
+};
+
+const APP: theme::AppColor = theme::SHEETS;
+
+/// 開いているメニュー。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Menu {
+    /// 題名の帯の文書名。
+    File,
+    Font,
+    TextColor,
+    Fill,
+    Border,
+    Align,
+    NumFmt,
+    Insert,
+    Data,
+    ChartKind,
+    Export,
+}
+
+impl SheetsApp {
+    pub(crate) fn toggle_menu(&mut self, m: Menu, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.menu != Some(m);
+        self.close_menu(window, cx);
+        if open {
+            // 右の欄の打ちかけは当ててから開く。
+            if let Phase::Ready(b) = &mut self.phase {
+                b.leave_field();
+                b.list_menu = None;
+            }
+            if m == Menu::File {
+                self.reload_recent();
+            }
+            self.menu = Some(m);
+            window.focus(&self.over, cx);
+            cx.notify();
+        }
+    }
+
+    /// メニューを閉じて、文字の入力（IME）を受ける焦点に戻す。
+    pub(crate) fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn editor(
+        &mut self,
+        l: Layout,
+        width: f32,
+        pane: Pane,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let chart_el = self.chart_layer(l.grid_size, cx);
+        let panel_open = self.panel_open(width);
+        let Phase::Ready(b) = &self.phase else {
+            return div();
+        };
+        let rect = b.sel.rect(b.state.sel);
+        let ins = b.inspect();
+        let reader = b.reader;
+        let formula = b.formula_text();
+        let formula_note = b.formula_note();
+        let formula_runs = b.edit_runs();
+        let popup_el = b.popup().map(|p| popup(p, b.popup_at()));
+        let list_el = list_menu(b, l.grid_size, &self.list_scroll, cx);
+        let summary = ui_layout::summary_text(&rect, &ui_layout::summarize(b.src(), &rect));
+        // グラフだけのシート（別のシートを参照する集計など）には「空です」を出さない。
+        let blank = b.is_blank() && b.charts.views.is_empty();
+
+        // 数式バー（表示のみ）。
+        let formula_bar = div()
+            .h(px(FORMULA_H))
+            .flex_none()
+            .flex()
+            .items_center()
+            .border_b_1()
+            .border_color(theme::BORDER)
+            .text_size(px(12.))
+            .child(
+                div()
+                    .w(px(NAME_BOX_W))
+                    .px_2()
+                    .border_r_1()
+                    .border_color(theme::BORDER)
+                    .child(ui_layout::name_box(&rect)),
+            )
+            .child(div().px_2().text_color(theme::TEXT_MUTED).child("fx"))
+            .child(
+                div()
+                    .id("formula-input")
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .border_1()
+                    .border_color(if pane == Pane::Formula {
+                        theme::FOCUS
+                    } else {
+                        gpui::transparent_black().into()
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|v, _, window, cx| {
+                            window.focus(&v.focus, cx);
+                            v.pane = Pane::Formula;
+                            if let Phase::Ready(b) = &mut v.phase {
+                                b.click_formula_bar();
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .map(|d| match formula_runs {
+                        Some(runs) => d.children(edit_line(runs, theme::CARET)),
+                        None => d.child(formula.clone()),
+                    }),
+            )
+            .children(formula_note.map(|n| {
+                div()
+                    .flex_none()
+                    .px_2()
+                    .text_color(theme::TEXT_MUTED)
+                    .child(n)
+            }));
+
+        let mut grid = div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_scroll(cx.listener(Self::scroll))
+            .relative()
+            .flex_none()
+            .w(px(l.grid_size.0))
+            .h(px(l.grid_size.1))
+            .when(pane == Pane::Grid, |d| {
+                d.focus_visible(|s| s.border_1().border_color(theme::FOCUS))
+            })
+            .child(grid_cells(b, l.grid_size.0, l.grid_size.1))
+            .children(chart_el)
+            .children(chart_outline(b, l.grid_size))
+            .children(popup_el)
+            .children(list_el)
+            .child({
+                // 打った文字と IME をこのビューへ回す（表に焦点があるときだけ）。
+                let (entity, focus) = (cx.entity(), self.focus.clone());
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, (), window, cx| {
+                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
+                    },
+                )
+                .absolute()
+                .size_full()
+            });
+        if blank {
+            grid = grid.child(
+                div()
+                    .absolute()
+                    .top(px(sheet_view::BLANK_NOTE_TOP))
+                    .left(px(HDR_W))
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .text_color(theme::TEXT_MUTED)
+                    .child("このシートは空です"),
+            );
+        }
+        // 外での変更（選ぶまで自動保存しない）と入力規則（注意）の問いは、表の上に縦に積む
+        // （両方出ても重ならない。下の通知の帯とも重ならない）。
+        let external = self
+            .external_bar(cx)
+            .map(|bar| bar.track_focus(&self.external_focus).occlude());
+        let ask = b.ask.as_ref().map(|a| {
+            let answer = |yes: bool| {
+                cx.listener(move |v: &mut Self, _: &gpui::ClickEvent, _, cx| {
+                    if let Phase::Ready(b) = &mut v.phase {
+                        b.answer_ask(yes);
+                    }
+                    cx.notify();
+                })
+            };
+            notice::bar()
+                .occlude()
+                .text_color(theme::TEXT)
+                .child(notice::body(a.message.clone()))
+                // キーボードは Y・Enter・N・Esc で答える（Tab で止めると Enter の意味が食い違う）。
+                .child(
+                    panel::button("ask-yes", "はい")
+                        .tab_stop(false)
+                        .on_click(answer(true)),
+                )
+                .child(
+                    panel::button("ask-no", "いいえ")
+                        .tab_stop(false)
+                        .on_click(answer(false)),
+                )
+        });
+        if external.is_some() || ask.is_some() {
+            grid = grid.child(
+                menu_bar(div())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .flex_col()
+                    .children(external)
+                    .children(ask),
+            );
+        }
+        if let Some(n) = b.notice.clone() {
+            grid = grid.child(
+                menu_bar(div())
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .bg(theme::PANEL)
+                    .border_t_1()
+                    .border_color(theme::BORDER)
+                    .track_focus(&self.notice_focus)
+                    .text_sm()
+                    .text_color(if ui_layout::notice_is_error(&n) {
+                        theme::ERROR
+                    } else {
+                        theme::TEXT
+                    })
+                    .child(notice::body(n))
+                    .child(notice::close_button("notice-close", "閉じる").on_click(
+                        // 帯ごとボタンが消えるので、焦点は表へ戻す。
+                        cx.listener(|v, _, window, cx| {
+                            if let Phase::Ready(b) = &mut v.phase {
+                                b.notice = None;
+                            }
+                            window.focus(&v.focus, cx);
+                            cx.notify();
+                        }),
+                    )),
+            );
+        }
+        let mut middle = div().flex().flex_none().h(px(l.grid_size.1)).child(grid);
+        if panel_open {
+            // メニューを開いたまま右の欄を押しても1回で効くように包む。
+            middle = middle.child(menu_bar(div().flex().h_full().child(self.format_panel(
+                b,
+                ins.as_ref(),
+                pane == Pane::Panel,
+                cx,
+            ))));
+        }
+
+        // シートタブ（名前の変更・ドラッグで並べ替え）・シートの追加と削除・合計。
+        let mut tabs = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_1()
+            .min_w_0()
+            .overflow_hidden();
+        let renaming = b.renaming_tab();
+        let editable = b.can_edit_sheets();
+        for (i, name, active, color) in b.tabs() {
+            let tab = button(("sheet", i)).px_3().py_0p5().rounded_md().text_sm();
+            // 長い名前（ファイルからは 255 バイトまで）は幅で切って「…」。全文は名前の欄に出す。
+            let label = sheet_tabs::tab_label(name, sheet_tabs::TAB_NAME_MAX_W).into_owned();
+            if let (Some(_), Some(open)) = (renaming.filter(|&r| r == i), b.field.as_ref()) {
+                tabs = tabs.child(input_children(
+                    tab.flex()
+                        .items_center()
+                        .whitespace_nowrap()
+                        .bg(theme::BACKGROUND)
+                        .border_color(theme::SELECT_BORDER)
+                        .cursor_text(),
+                    &open.input,
+                    self.field_bounds.clone(),
+                ));
+                continue;
+            }
+            // タブの色: 表示中は選択の地に色の枠、他は色の地に読める文字色（sheet_tabs::tab_text_on）。
+            let tab = match (active, color) {
+                (true, c) => tab
+                    .bg(theme::SELECT_FILL)
+                    .text_color(theme::TEXT)
+                    .when_some(c, |s, c| s.border_color(theme::rgb(c))),
+                (false, Some(c)) => tab
+                    .bg(theme::rgb(c))
+                    .text_color(theme::rgb(sheet_tabs::tab_text_on(c))),
+                (false, None) => tab
+                    .text_color(theme::TEXT_MUTED)
+                    .hover(|s| s.bg(theme::HOVER)),
+            };
+            let tab = tab
+                .on_click(cx.listener(move |v, e: &gpui::ClickEvent, window, cx| {
+                    v.click_tab(i, e.click_count(), window, cx)
+                }))
+                .whitespace_nowrap()
+                .child(label.clone());
+            let tab = if editable && renaming.is_none() {
+                let dragged = DraggedTab(i, label);
+                tab.on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
+                    .drag_over::<DraggedTab>(|s, _, _, _| s.bg(theme::HOVER))
+                    .on_drop(cx.listener(move |v, d: &DraggedTab, _, cx| v.drop_tab(d.0, i, cx)))
+            } else {
+                tab
+            };
+            tabs = tabs.child(tab);
+        }
+        let sheet_button =
+            |id: &'static str, label: &'static str, enabled: bool, op: fn(&mut Book) -> bool| {
+                let el = panel::button(id, label);
+                if enabled {
+                    el.on_click(cx.listener(move |v, _, _, cx| v.sheet_op(op, cx)))
+                } else {
+                    disabled(el)
+                }
+            };
+        // 追加・削除はタブが多くて隠れても押せるよう、タブの外に置く（閲覧モードは出さない）。
+        let tabs = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .min_w_0()
+            .child(tabs)
+            .when(!reader, |d| {
+                d.child(sheet_button("sheet-add", "＋", editable, Book::add_sheet).flex_none())
+                    .child(
+                        sheet_button(
+                            "sheet-delete",
+                            "シートを削除",
+                            b.can_delete_sheet(),
+                            Book::delete_sheet,
+                        )
+                        .flex_none(),
+                    )
+            });
+        let bottom = menu_bar(shell::status_bar())
+            .pl(px(4.))
+            .justify_between()
+            .track_focus(&self.tabs_focus)
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .when(pane == Pane::Tabs, |d| {
+                d.border_1().border_color(theme::FOCUS)
+            })
+            .child(tabs)
+            .child(div().flex_none().child(summary));
+
+        shell::root()
+            .on_key_down(cx.listener(Self::pane_key))
+            .child(
+                // 題名の帯と道具バーは、キーボードでは1つの枠（F6・Tab）。
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .track_focus(&self.toolbar_focus)
+                    // 地を押しても表から焦点を奪わない（文字の入力は表の焦点で受ける）。
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .child(self.title_bar(cx))
+                    .when(!reader, |d| {
+                        d.child(
+                            self.tool_bar(b, width, panel_open, cx)
+                                .when(pane == Pane::Toolbar, |d| {
+                                    d.border_1().border_color(theme::FOCUS)
+                                }),
+                        )
+                    }),
+            )
+            .child(formula_bar)
+            .child(middle)
+            .child(bottom)
+    }
+}

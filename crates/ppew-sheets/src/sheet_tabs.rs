@@ -452,7 +452,7 @@ mod structure_edit_sheets {
         // 左端: 左へは断る（何も変えない）。
         assert!(!b.can_move_sheet(false) && b.can_move_sheet(true));
         assert_eq!(
-            available(Command::MoveSheet(false), &Ctx::of(&b, false)),
+            available(Command::MoveSheet(false), &Ctx::of(&b)),
             Err("いちばん左のシートです")
         );
         assert!(!b.move_sheet(false));
@@ -461,7 +461,7 @@ mod structure_edit_sheets {
         assert_eq!(b.sheets[1].0, first);
         assert_eq!(b.active, 1, "動かしたシートを出したまま");
         assert_eq!(
-            available(Command::MoveSheet(true), &Ctx::of(&b, false)),
+            available(Command::MoveSheet(true), &Ctx::of(&b)),
             Err("いちばん右のシートです")
         );
         assert!(!b.move_sheet(true));

@@ -12,6 +12,8 @@ use ppew_core::search::Hit;
 use ppew_slides::canvas::paint::PreparedSlide;
 use ppew_slides::find_replace::{FindKey, FindReplace};
 use ppew_slides::selection_transform::Selection;
+use ppew_ui::menu::menu_bar;
+use ppew_ui::{button, icon, shell};
 
 use super::line::{Line, LineTarget};
 use super::{Phase, Viewer};
@@ -239,30 +241,26 @@ impl Viewer {
     pub(super) fn find_bar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let f = self.find.as_ref()?;
         let active = |t: fn(&LineTarget) -> bool| self.line.as_ref().is_some_and(|l| t(&l.target));
-        let small = |id: &'static str, label: &'static str, enabled: bool| {
-            super::button(id)
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .text_xs()
-                .when(enabled, |b| b.hover(|s| s.bg(theme::HOVER)))
-                .when(!enabled, |b| b.text_color(theme::TEXT_MUTED))
-                .child(label)
+        let app = theme::SLIDES;
+        let word = |id: &'static str, label: &'static str, enabled: bool| {
+            button::normal(id, label, app).when(!enabled, |b| b.text_color(theme::TEXT_MUTED))
         };
+        let step = |id: &'static str, glyph, name| shell::icon_button(id, glyph, name, false, app);
         let find_on = active(|t| matches!(t, LineTarget::Find));
         let (q, w) = (f.query.clone(), f.with.clone());
         let has_hits = f.at.is_some();
-        let mut bar = div()
+        // 選んだ物の帯と同じ高さ（入れ替わっても紙が動かないように、折り返さない）。
+        let mut bar = menu_bar(div())
             .flex_none()
             .flex()
-            .flex_wrap()
             .items_center()
-            .gap_2()
-            .px_2()
-            .py_1()
+            .h(px(40.))
+            .px(px(10.))
+            .gap(px(6.))
             .bg(theme::PANEL)
             .border_b_1()
             .border_color(theme::BORDER)
+            .child(icon::icon(icon::SEARCH, 16., theme::TEXT_MUTED))
             .child(
                 self.find_input("find-query", find_on, &f.query, "検索する文字", cx)
                     .on_click(
@@ -272,16 +270,16 @@ impl Viewer {
             .child(
                 div()
                     .min_w(px(88.))
-                    .text_xs()
+                    .text_size(px(11.))
                     .text_color(theme::TEXT_MUTED)
                     .child(f.status()),
             )
             .child(
-                small("find-prev", "前へ", has_hits)
+                step("find-prev", icon::UP, "前へ（⇧Enter）")
                     .on_click(cx.listener(|v, _, _, cx| v.find_key(FindKey::Next(false), cx))),
             )
             .child(
-                small("find-next", "次へ", has_hits)
+                step("find-next", icon::DOWN, "次へ（Enter）")
                     .on_click(cx.listener(|v, _, _, cx| v.find_key(FindKey::Next(true), cx))),
             );
         // 閲覧モードでは置換を出さない（AC-042。そもそもこの欄は編集モードだけで出す）。
@@ -297,30 +295,32 @@ impl Viewer {
                         ),
                 )
                 .child(
-                    small("replace-one", "1件置換", f.can_replace_one())
+                    word("replace-one", "1件置換", f.can_replace_one())
                         .on_click(cx.listener(|v, _, _, cx| v.replace_one(cx))),
                 )
                 .child(
-                    small("replace-all", "すべて置換", has_hits)
+                    word("replace-all", "すべて置換", has_hits)
                         .on_click(cx.listener(|v, _, _, cx| v.replace_all(cx))),
                 );
             if has_hits && !f.can_replace_one() {
                 bar = bar.child(
                     div()
-                        .text_xs()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(11.))
                         .text_color(theme::TEXT_MUTED)
                         .child("この当たりは置き換えられません"),
                 );
             }
         } else if !self.reading() {
             bar = bar.child(
-                small("find-show-replace", "置換…", true)
+                word("find-show-replace", "置換…", true)
                     .on_click(cx.listener(|v, _, _, cx| v.open_find(true, cx))),
             );
         }
         Some(
             bar.child(div().flex_1()).child(
-                small("find-close", "閉じる", true)
+                step("find-close", icon::CLOSE, "検索を閉じる（Esc）")
                     .on_click(cx.listener(|v, _, _, cx| v.close_find(cx))),
             ),
         )

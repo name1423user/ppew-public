@@ -9,11 +9,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use gpui::{Context, PromptButton, PromptLevel, SharedString, Window, prelude::*};
+use gpui::{Context, Deferred, Window, div, prelude::*};
 use ppew_core::model::Presentation;
 use ppew_core::package::Package;
 use ppew_slides::autosave::{self as au, classify};
 use ppew_slides::external::{self as ex, Saved, Stamp};
+use ppew_ui::button::{normal, primary};
+use ppew_ui::dialog::dialog;
+use ppew_ui::notice;
 
 use super::{Phase, Viewer};
 use crate::theme;
@@ -98,15 +101,21 @@ impl Viewer {
             doc.watcher.known(),
         );
         let path = doc.path.clone();
+        let written = self.written.clone();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     let (pkg, base, pres, path, known) = job;
-                    ex::save_unless_changed(known, &path, |check| {
+                    let mut written = written.lock().unwrap_or_else(|e| e.into_inner());
+                    let result = ex::save_unless_changed(known, &path, |check| {
                         ppew_ooxml::save_presentation_with(&pkg, &base, &pres, &path, check)
-                    })
+                    });
+                    if let Ok(Saved::Done(stamp)) = &result {
+                        *written = *stamp;
+                    }
+                    result
                 })
                 .await;
             let _ = this.update(cx, |v, cx| {
@@ -141,6 +150,57 @@ impl Viewer {
             });
         })
         .detach();
+    }
+
+    /// 閉じる前の保存（今ここで書き切る）。裏で保存中なら終わるのを待ってから書く。書けなければ理由。
+    pub(super) fn save_blocking(&mut self) -> Result<(), String> {
+        let Phase::Ready(doc) = &mut self.phase else {
+            return Ok(());
+        };
+        let Some(pkg) = doc.package.clone() else {
+            return Err(au::MSG_PPT.into());
+        };
+        let written = self.written.lock().unwrap_or_else(|e| e.into_inner());
+        let token = doc.autosave.begin();
+        let write = |known| {
+            ex::save_unless_changed(known, &doc.path, |check| {
+                ppew_ooxml::save_presentation_with(
+                    &pkg,
+                    &doc.base,
+                    &doc.presentation,
+                    &doc.path,
+                    check,
+                )
+            })
+        };
+        let mut result = write(doc.watcher.known());
+        // 裏の保存が書き終わっていて、まだ知らせが届いていない: それは外での変更ではない。
+        if let Ok(Saved::External(now)) = &result
+            && now.is_some()
+            && *now == *written
+        {
+            result = write(*now);
+        }
+        match result {
+            Ok(Saved::Done(stamp)) => {
+                doc.watcher.saved(stamp);
+                doc.autosave.finished(token, Ok(()));
+                Ok(())
+            }
+            Ok(Saved::External(now)) => {
+                doc.autosave.cancelled();
+                doc.watcher.check(now);
+                let why = doc.watcher.state().message();
+                doc.autosave.hold(why);
+                Err(why.unwrap_or(au::MSG_FAILED).into())
+            }
+            Err(e) => {
+                let f = classify(&e);
+                let why = f.message.clone();
+                doc.autosave.finished(token, Err(f));
+                Err(why)
+            }
+        }
     }
 
     /// ⌘S / Ctrl+S・コマンド検索の「保存」。.ppt から開いた資料は .pptx の別名保存へ（D-012）。
@@ -200,7 +260,11 @@ impl Viewer {
                     });
                     return;
                 }
-                _ => return, // 取り消した
+                _ => {
+                    // 取り消した
+                    let _ = this.update(cx, |v, _| v.closing = false);
+                    return;
+                }
             };
             // 元のファイルと同じ場所を選んだ: 「このまま上書き」と同じ流れ（外の版を控えに取ってから書く）。
             // 外で変わっていなければふつうの保存。上書きしてよくない（閲覧モードなど）なら保存の側が断る。
@@ -215,6 +279,7 @@ impl Viewer {
                     if !matches!(&v.phase, Phase::Ready(d) if d.path == orig) {
                         return;
                     }
+                    v.closing = false;
                     if v.can_overwrite() {
                         v.overwrite(cx);
                     } else {
@@ -250,7 +315,12 @@ impl Viewer {
                 let Phase::Ready(doc) = &mut v.phase else {
                     return;
                 };
+                let close = std::mem::take(&mut v.closing);
                 match result {
+                    Ok(_) if close => {
+                        v.discarded = true;
+                        window.remove_window();
+                    }
                     Ok((omitted, _)) if reopen => {
                         v.open(reload.unwrap_or(path), window, cx);
                         if let Some(msg) = au::omitted_message(omitted) {
@@ -441,29 +511,67 @@ impl Viewer {
             self.open(path, window, cx);
             return;
         }
-        // Return は「別名で保存」、Esc は「やめる」（捨てる側をどちらのキーにも割り当てない）。
+        self.reload_ask = true;
+        window.focus(&self.over, cx);
+        cx.notify();
+    }
+
+    pub(super) fn reload_answer(
+        &mut self,
+        answer: ex::ReloadChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reload_ask = false;
+        window.focus(&self.focus, cx);
+        cx.notify();
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let path = doc.path.clone();
+        match answer {
+            ex::ReloadChoice::SaveAs => self.save_as_then(Some(path), window, cx),
+            ex::ReloadChoice::Discard => self.open(path, window, cx),
+            ex::ReloadChoice::Cancel => {}
+        }
+    }
+
+    pub(crate) fn reload_dialog(&self, cx: &mut Context<Self>) -> Option<Deferred> {
+        if !self.reload_ask {
+            return None;
+        }
+        let app = theme::SLIDES;
         let [save_as, discard, cancel] = ex::RELOAD_BUTTONS;
+        let answer = |b: gpui::Stateful<gpui::Div>, a: ex::ReloadChoice, cx: &mut Context<Self>| {
+            b.on_click(cx.listener(move |v, _, w, cx| v.reload_answer(a, w, cx)))
+        };
         let buttons = [
-            PromptButton::ok(save_as),
-            PromptButton::new(discard),
-            PromptButton::cancel(cancel),
+            answer(
+                normal("dlg-discard", discard, app),
+                ex::ReloadChoice::Discard,
+                cx,
+            ),
+            answer(
+                normal("dlg-cancel", cancel, app),
+                ex::ReloadChoice::Cancel,
+                cx,
+            ),
+            answer(
+                primary("dlg-ok", save_as, app),
+                ex::ReloadChoice::SaveAs,
+                cx,
+            ),
         ];
-        let rx = window.prompt(
-            PromptLevel::Warning,
+        let close = cx.listener(|v: &mut Self, _: &(), w, cx| {
+            v.reload_answer(ex::ReloadChoice::Cancel, w, cx)
+        });
+        Some(dialog(
+            &self.over,
             ex::RELOAD_ASK,
-            Some(ex::RELOAD_DETAIL),
-            &buttons,
-            cx,
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = rx.await.ok();
-            let _ = this.update_in(cx, |v, window, cx| match ex::reload_choice(answer) {
-                ex::ReloadChoice::SaveAs => v.save_as_then(Some(path), window, cx),
-                ex::ReloadChoice::Discard => v.open(path, window, cx),
-                ex::ReloadChoice::Cancel => {}
-            });
-        })
-        .detach();
+            div().child(ex::RELOAD_DETAIL),
+            buttons,
+            close,
+        ))
     }
 
     /// 「このまま上書き」を出してよいか（閲覧モードでは書かない。AC-032）。
@@ -518,44 +626,36 @@ impl Viewer {
         };
         let state = doc.watcher.state();
         let text = state.message()?;
-        let button = |id: &'static str, label: &'static str| {
-            super::button(id)
-                .flex_none()
-                .px_2()
-                .rounded_sm()
-                .bg(theme::HOVER)
-                .hover(|s| s.bg(theme::SLIDES.accent))
-                .child(label)
-        };
+        let button =
+            |id: &'static str, label: &'static str| notice::action(id, label, theme::SLIDES);
         Some(
-            ppew_ui::notice::bar()
+            notice::message(notice::Kind::Error, text)
                 .id("external-change")
                 .text_color(theme::ERROR)
-                .child(ppew_ui::notice::body(SharedString::from(text)))
                 .children(state.can_reload().then(|| {
-                    button("external-reload", ex::RELOAD)
-                        .text_color(theme::TEXT)
-                        .on_click(cx.listener(|v, _, window, cx| {
+                    button("external-reload", ex::RELOAD).on_click(cx.listener(
+                        |v, _, window, cx| {
                             // 帯ごとボタンが消えるので、焦点はキャンバスへ戻す。
                             window.focus(&v.focus, cx);
                             v.reload(window, cx)
-                        }))
+                        },
+                    ))
                 }))
                 .children(self.can_overwrite().then(|| {
-                    button("external-overwrite", ex::OVERWRITE)
-                        .text_color(theme::TEXT)
-                        .on_click(cx.listener(|v, _, window, cx| {
+                    button("external-overwrite", ex::OVERWRITE).on_click(cx.listener(
+                        |v, _, window, cx| {
                             window.focus(&v.focus, cx);
                             v.overwrite(cx)
-                        }))
+                        },
+                    ))
                 }))
                 .child(
-                    button("external-save-as", ex::SAVE_AS)
-                        .text_color(theme::TEXT)
-                        .on_click(cx.listener(|v, _, window, cx| {
+                    button("external-save-as", ex::SAVE_AS).on_click(cx.listener(
+                        |v, _, window, cx| {
                             window.focus(&v.focus, cx);
                             v.save_as(window, cx)
-                        })),
+                        },
+                    )),
                 ),
         )
     }

@@ -43,6 +43,7 @@ impl Viewer {
                                 };
                                 let row = div()
                                     .id(("slide", i))
+                                    .debug_selector(move || format!("slide-row-{i}"))
                                     .h(px(ly::THUMB_ROW_H))
                                     .flex()
                                     .gap_1()
@@ -100,7 +101,11 @@ impl Viewer {
             )
     }
 
-    pub(super) fn slide_menu_view(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(super) fn slide_menu_view(
+        &self,
+        height: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
         let menu = self.slide_menu.as_ref().filter(|_| !self.reading())?;
         let Phase::Ready(doc) = &self.phase else {
             return None;
@@ -133,7 +138,7 @@ impl Viewer {
                             .flex()
                             .flex_col()
                             .w(px(260.))
-                            .max_h(px(360.))
+                            .max_h(px((height - 16.).max(120.)))
                             .overflow_y_scroll()
                             .p(px(6.))
                             .rounded(px(8.))

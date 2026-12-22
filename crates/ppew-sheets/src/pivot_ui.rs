@@ -849,17 +849,14 @@ mod tests {
         let mut b = book();
         b.state.sel = (20, 20);
         assert_eq!(
-            available(Command::RefreshPivot, &Ctx::of(&b, false)),
+            available(Command::RefreshPivot, &Ctx::of(&b)),
             Err(NOT_ON_PIVOT)
         );
         b.state.sel = (2, 0);
-        assert_eq!(
-            available(Command::RefreshPivot, &Ctx::of(&b, false)),
-            Ok(())
-        );
+        assert_eq!(available(Command::RefreshPivot, &Ctx::of(&b)), Ok(()));
         assert!(b.toggle_reader());
         assert_eq!(
-            available(Command::RefreshPivot, &Ctx::of(&b, false)),
+            available(Command::RefreshPivot, &Ctx::of(&b)),
             Err(crate::reader_mode::BLOCKED)
         );
     }
@@ -994,12 +991,12 @@ mod tests {
         assert!(!b.add_pivot());
         assert_eq!(names(&b), before);
         use crate::command_palette::{Command, Ctx, available};
-        let ctx = Ctx::of(&b, false);
+        let ctx = Ctx::of(&b);
         assert_eq!(
             available(Command::AddPivot, &ctx),
             Err(crate::reader_mode::BLOCKED)
         );
         b.reader = false;
-        assert_eq!(available(Command::AddPivot, &Ctx::of(&b, false)), Ok(()));
+        assert_eq!(available(Command::AddPivot, &Ctx::of(&b)), Ok(()));
     }
 }

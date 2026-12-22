@@ -224,7 +224,7 @@ impl Viewer {
             _ => String::new(),
         };
         if body.trim().is_empty() {
-            self.notify(cm::EMPTY_BODY, true, cx);
+            self.notify(cm::EMPTY_BODY, false, cx);
             return;
         }
         match settings::author_for_new(&settings::load()) {
@@ -321,7 +321,7 @@ impl Viewer {
             _ => return,
         };
         if body.trim().is_empty() {
-            self.notify(cm::EMPTY_BODY, true, cx);
+            self.notify(cm::EMPTY_BODY, false, cx);
             return;
         }
         match settings::author_for_new(&settings::load()) {

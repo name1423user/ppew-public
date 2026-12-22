@@ -10,8 +10,8 @@ use ppew_ui::line_input::LineInput;
 
 use crate::find_replace::FindOpt;
 use crate::format_panel::{
-    BORDER_TARGETS, Field, Flag, FormatCmd, Inspect, LINE_STYLES, NumKind, SWATCHES, TOOLBAR_FILL,
-    TOOLBAR_TEXT_COLOR,
+    BORDER_TARGETS, Field, Flag, FormatCmd, Inspect, LINE_STYLES, Mixed, NumKind, SWATCHES,
+    TOOLBAR_FILL, TOOLBAR_TEXT_COLOR,
 };
 use crate::sheet_view::Book;
 use crate::structure::StructCmd;
@@ -35,6 +35,12 @@ pub enum Command {
     /// 罫線のボタンで付ける線の種類・色（右パネルで選ぶ）。
     LineStyle(Option<LineStyle>),
     LineColor(u32),
+    /// 文字の大きさを 1pt 上げる（true）・下げる。
+    FontStep(bool),
+    /// 小数の桁を増やす（true）・減らす。
+    Decimals(bool),
+    /// 上（無ければ左）の数値の合計の式を入れ始める。
+    AutoSum,
     /// 右パネルの入力欄に移る（書式コード・フォント・大きさ・幅・高さ）。
     Field(Field),
     /// 行・列の挿入・削除・非表示・再表示。
@@ -125,8 +131,7 @@ impl Command {
                 | Command::SortAddKey
                 | Command::FindOpt(_)
                 | Command::OpenRules(_)
-                | Command::LineStyle(_)
-                | Command::LineColor(_)
+                | Command::AddPivot
         )
     }
 }
@@ -285,6 +290,31 @@ pub fn entries() -> Vec<Entry> {
         ),
     ] {
         add(Command::Field(f), name.into(), kw, "");
+    }
+    for (c, name, kw) in [
+        (
+            FontStep(true),
+            "文字を大きく",
+            "もじのおおきさ サイズ font size",
+        ),
+        (
+            FontStep(false),
+            "文字を小さく",
+            "もじのおおきさ サイズ font size",
+        ),
+        (
+            Decimals(true),
+            "小数の桁を増やす",
+            "しょうすう けた decimal",
+        ),
+        (
+            Decimals(false),
+            "小数の桁を減らす",
+            "しょうすう けた decimal",
+        ),
+        (AutoSum, "合計", "ごうけい オートサム sum"),
+    ] {
+        add(c, name.into(), kw, "");
     }
     // 行と列
     for s in StructCmd::BUTTONS {
@@ -612,8 +642,6 @@ pub struct Ctx {
     pub can_move_right: bool,
     /// 選んだセルがピボットテーブルの中。
     pub on_pivot: bool,
-    /// 狭い幅で右パネルの開閉ボタンが出ている。
-    pub narrow: bool,
     /// 閲覧モード（編集の操作は `reader_mode::allows_command` のものだけ）。
     pub reader: bool,
     /// 外での変更の帯で「読み直す」「このまま上書き」を出している。
@@ -625,7 +653,7 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    pub fn of(b: &Book, narrow: bool) -> Self {
+    pub fn of(b: &Book) -> Self {
         let wb = b.doc.as_ref().map(|d| &d.wb);
         Self {
             editable: b.doc.is_some(),
@@ -649,7 +677,6 @@ impl Ctx {
             can_move_left: b.can_move_sheet(false),
             can_move_right: b.can_move_sheet(true),
             on_pivot: b.pivot_here().is_some(),
-            narrow,
             reader: b.reader,
             can_reload: b
                 .file
@@ -707,6 +734,19 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
         Command::Field(Field::NumFmt | Field::FontName | Field::FontSize) if ctx.ins.is_none() => {
             Err(NOT_EDITABLE)
         }
+        Command::FontStep(up) => match ctx.ins.as_ref().map(|i| &i.size) {
+            Some(Mixed::Same(s)) if crate::format_panel::step_size(*s, up).is_some() => Ok(()),
+            Some(Mixed::Same(_)) => Err("これ以上は変えられません"),
+            Some(Mixed::Mixed) => Err("文字の大きさがそろっていません"),
+            None => Err(NOT_EDITABLE),
+        },
+        Command::Decimals(up) => match ctx.ins.as_ref().map(|i| &i.num_fmt) {
+            Some(Mixed::Same(c)) if crate::format_panel::step_decimals(c, up).is_some() => Ok(()),
+            Some(Mixed::Same(_)) => Err("この表示形式の桁は変えられません"),
+            Some(Mixed::Mixed) => Err("表示形式がそろっていません"),
+            None => Err(NOT_EDITABLE),
+        },
+        Command::AutoSum if ctx.editing => Err(WHILE_EDITING),
         Command::Struct(s) if !s.enabled(ctx.whole) => Err("列・行の見出しを押して選ぶと使えます"),
         Command::Copy
         | Command::Cut
@@ -756,7 +796,6 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
         Command::RefreshPivot if !ctx.on_pivot => Err(crate::pivot_ui::NOT_ON_PIVOT),
         Command::Undo if !ctx.can_undo => Err("元に戻す操作がありません"),
         Command::Redo if !ctx.can_redo => Err("やり直す操作がありません"),
-        Command::TogglePanel if !ctx.narrow => Err("右パネルは表示されています"),
         Command::Reload | Command::Overwrite if !ctx.can_reload => {
             Err("ファイルは外で変わっていません")
         }
@@ -1134,8 +1173,7 @@ mod tests {
             Command::Find,
             Command::Replace,
             Command::SortAddKey,
-            Command::LineStyle(None),
-            Command::LineColor(0),
+            Command::AddPivot,
             Command::OpenRules(false),
             Command::OpenRules(true),
         ] {
@@ -1152,6 +1190,7 @@ mod tests {
             Command::Freeze,
             Command::SortRun,
             Command::TogglePanel,
+            Command::LineStyle(None),
         ] {
             assert!(!c.shows_panel(), "{c:?}");
         }
@@ -1160,15 +1199,18 @@ mod tests {
     #[test]
     fn command_palette_demo_book_allows_only_viewing() {
         let b = demo();
-        let ctx = Ctx::of(&b, false);
+        let ctx = Ctx::of(&b);
         assert!(!ctx.editable);
         for x in entries() {
             let r = available(x.command, &ctx);
             match x.command {
-                Command::ExportPdf | Command::Open | Command::NewBook | Command::ToggleReader => {
+                Command::ExportPdf
+                | Command::Open
+                | Command::NewBook
+                | Command::ToggleReader
+                | Command::TogglePanel => {
                     assert_eq!(r, Ok(()), "{}", x.name)
                 }
-                Command::TogglePanel => assert_eq!(r, Err("右パネルは表示されています")),
                 Command::Freeze => assert_eq!(r.is_ok(), b.can_freeze()),
                 Command::Unfreeze => assert_eq!(r, Err("枠を固定していません")),
                 Command::Reload => assert_eq!(r, Err("ファイルは外で変わっていません")),
@@ -1176,13 +1218,13 @@ mod tests {
                 _ => assert_eq!(r, Err(NOT_EDITABLE), "{}", x.name),
             }
         }
-        assert_eq!(available(Command::TogglePanel, &Ctx::of(&b, true)), Ok(()));
+        assert_eq!(available(Command::TogglePanel, &Ctx::of(&b)), Ok(()));
     }
 
     #[test]
     fn command_palette_available_follows_buttons() {
         let mut b = book("style_basic.xlsx");
-        let ctx = Ctx::of(&b, false);
+        let ctx = Ctx::of(&b);
         assert!(ctx.editable && !ctx.editing);
         let ok = |c, ctx: &Ctx| available(c, ctx);
         // 1セル: 結合はできない、太字はできる
@@ -1226,7 +1268,7 @@ mod tests {
         b.sel.collapse();
         b.state.sel = (0, 0);
         b.sel.extend_from((0, 1));
-        let ctx = Ctx::of(&b, false);
+        let ctx = Ctx::of(&b);
         assert_eq!(ok(Command::Merge, &ctx), Ok(()));
         assert_eq!(ok(Command::MergeToggle, &ctx), Ok(()));
 
@@ -1234,7 +1276,7 @@ mod tests {
         b.sel.collapse();
         b.type_text(None, "1");
         assert!(b.edit.is_some());
-        let ctx = Ctx::of(&b, false);
+        let ctx = Ctx::of(&b);
         assert!(ctx.editing);
         for c in [
             Command::Copy,
@@ -1251,13 +1293,13 @@ mod tests {
         // 確定すると元に戻せる・コピーすると書式だけも貼れる
         assert!(b.commit_edit());
         assert!(b.copy(false).is_some());
-        let ctx = Ctx::of(&b, false);
+        let ctx = Ctx::of(&b);
         assert_eq!(ok(Command::Undo, &ctx), Ok(()));
         assert_eq!(ok(Command::Paste(PasteKind::Formats), &ctx), Ok(()));
         assert_eq!(ok(Command::Paste(PasteKind::Values), &ctx), Ok(()));
         // 切り取りの後は値だけを貼れない
         assert!(b.copy(true).is_some());
-        let ctx = Ctx::of(&b, false);
+        let ctx = Ctx::of(&b);
         assert_eq!(
             ok(Command::Paste(PasteKind::Values), &ctx),
             Err("切り取りの後は使えません")
@@ -1265,7 +1307,7 @@ mod tests {
 
         // 検索の欄を開いて文字があれば次へ・前へ
         assert!(b.open_find(false));
-        let ctx = Ctx::of(&b, false);
+        let ctx = Ctx::of(&b);
         assert_eq!(
             ok(Command::FindNext, &ctx),
             Err("検索する文字を入れてください")
@@ -1273,12 +1315,12 @@ mod tests {
         assert_eq!(ok(Command::CloseFind, &ctx), Ok(()));
         assert_eq!(ok(Command::FindOpt(FindOpt::Values), &ctx), Ok(()));
         b.type_text(None, "a");
-        let ctx = Ctx::of(&b, false);
+        let ctx = Ctx::of(&b);
         assert_eq!(ok(Command::FindPrev, &ctx), Ok(()));
         assert_eq!(ok(Command::ReplaceAll, &ctx), Ok(()));
         // 値を対象にすると置換できない（右パネルのボタンと同じ）
         b.toggle_find_opt(FindOpt::Values);
-        let ctx = Ctx::of(&b, false);
+        let ctx = Ctx::of(&b);
         assert_eq!(ctx.can_replace, b.find.can_replace());
         assert_eq!(ok(Command::ReplaceOne, &ctx).is_ok(), b.find.can_replace());
         assert_eq!(ok(Command::FindNext, &ctx), Ok(()));
@@ -1293,7 +1335,7 @@ mod tests {
     fn command_palette_whole_selection_limits() {
         let mut b = book("style_basic.xlsx");
         b.sel.whole = Some(Whole::Rows);
-        let ctx = Ctx::of(&b, false);
+        let ctx = Ctx::of(&b);
         assert_eq!(ok_s(&ctx, StructCmd::InsertRows), Ok(()));
         assert_eq!(
             ok_s(&ctx, StructCmd::InsertCols),
@@ -1309,7 +1351,7 @@ mod tests {
             Err("列全体・行全体の選択では使えません")
         );
         b.sel.whole = Some(Whole::Cols);
-        let ctx = Ctx::of(&b, false);
+        let ctx = Ctx::of(&b);
         assert_eq!(
             available(Command::Field(Field::RowHeight), &ctx),
             Err("列全体・全体の選択では使えません")

@@ -9,6 +9,7 @@ use ppew_slides::inspector::{
     self as ins, COLORS, Field, PanelKind, TransitionChoice, chart_grid, chart_of,
 };
 use ppew_slides::ui::layout::{self as ly, SideTab};
+use ppew_ui::menu::menu_bar;
 use ppew_ui::menu::{menu_anchor, menu_row};
 use ppew_ui::shell::{self, spacer, text};
 use ppew_ui::{button, icon, side, theme};
@@ -66,12 +67,12 @@ impl Viewer {
                 SideTab::Motion => self.motion_sections(doc, cx),
                 SideTab::Comments => vec![self.comments_body(doc, cx)],
             });
-        side::panel().h_full().child(head).child(body)
+        menu_bar(side::panel()).h_full().child(head).child(body)
     }
 
     /// 閲覧モードの右の欄（コメントの一覧だけ。書き換えの入口は出さない。AC-042）。
     pub(super) fn reader_side(&self, doc: &Doc, cx: &mut Context<Self>) -> gpui::Div {
-        side::panel().h_full().child(
+        menu_bar(side::panel()).h_full().child(
             div()
                 .id("reader-comments")
                 .flex_1()
