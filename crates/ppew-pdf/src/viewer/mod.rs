@@ -4,11 +4,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use gpui::{Image, ImageFormat};
+use gpui::Image;
 use ppew_pdfcore::load::{Limits, OpenError};
-use ppew_pdfcore::render::RenderedPage;
 
-use crate::page_view::{Doc, to_bmp};
+use crate::page_view::Doc;
 use crate::render_cache::{Key, RenderCache, Requests, Ticket, low_res_scale};
 use crate::view_mode::{self as vm, Layout, ViewMode};
 
@@ -33,10 +32,6 @@ pub struct Viewer {
     /// 画面に出している画像（ページごと）。
     pub images: HashMap<usize, (Key, Arc<Image>)>,
     max_pixels: u64,
-}
-
-fn image_of(p: &RenderedPage) -> Arc<Image> {
-    Arc::new(Image::from_bytes(ImageFormat::Bmp, to_bmp(p)))
 }
 
 impl Viewer {
@@ -116,7 +111,7 @@ impl Viewer {
             let full = Key::new(b.page, rs);
             if let Some(p) = self.cache.get(full) {
                 if self.images.get(&b.page).is_none_or(|(k, _)| *k != full) {
-                    self.images.insert(b.page, (full, image_of(&p)));
+                    self.images.insert(b.page, (full, p));
                 }
                 continue;
             }
@@ -128,7 +123,7 @@ impl Viewer {
             if let (Some(p), std::collections::hash_map::Entry::Vacant(e)) =
                 (&held, self.images.entry(b.page))
             {
-                e.insert((full, image_of(p)));
+                e.insert((full, Arc::clone(p)));
             }
             let low = held.is_none().then(|| {
                 let s = low_res_scale(rs);
@@ -146,7 +141,7 @@ impl Viewer {
     }
 
     /// 描けた結果を受け取る。画面を更新するなら true。古い要求の結果は捨てる。
-    pub fn apply(&mut self, job: &Job, key: Key, result: Result<RenderedPage, OpenError>) -> bool {
+    pub fn apply(&mut self, job: &Job, key: Key, result: Result<Arc<Image>, OpenError>) -> bool {
         let full = key == job.full.0;
         let stale = !self
             .reqs
@@ -159,11 +154,10 @@ impl Viewer {
             }
             return false;
         }
-        let Ok(page) = result else {
+        let Ok(image) = result else {
             return false;
         };
-        let image = image_of(&page);
-        self.cache.insert(key, page);
+        self.cache.insert(key, Arc::clone(&image));
         if full {
             self.cache.drop_lower(key);
             self.inflight.remove(&key);

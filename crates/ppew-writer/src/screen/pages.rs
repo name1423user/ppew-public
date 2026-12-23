@@ -42,6 +42,7 @@ impl WriterApp {
             .py(px(24.))
             .bg(theme::BACKGROUND)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::body_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::body_context_menu))
             .on_mouse_move(cx.listener(Self::body_mouse_move))
             .on_mouse_up(
                 MouseButton::Left,

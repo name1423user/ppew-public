@@ -7,6 +7,7 @@ mod annotate_ui;
 mod attachments_ui;
 mod autosave;
 mod command_palette;
+mod context_menu;
 mod file_undo;
 mod form_ui;
 mod inspector;
@@ -148,6 +149,8 @@ struct PdfApp {
     view_px: (f32, f32),
     /// 注釈の道具と作成中の状態（PD-M3-2e）。
     annot: annotate_ui::AnnotState,
+    /// 本文ページの右クリックのメニュー。
+    context: Option<context_menu::Menu>,
     /// ドラッグで選んでいる文字（文字の行は `annot.lines`）。
     select: Option<text_select::Selection>,
     /// このファイルは文字のコピーを許していない（権限パスワードなしで開いた）。
@@ -257,6 +260,7 @@ impl PdfApp {
             focused: false,
             view_px: (800.0, 600.0),
             annot: annotate_ui::AnnotState::default(),
+            context: None,
             select: None,
             copy_blocked: false,
             canvas_bounds: Rc::default(),
@@ -1186,7 +1190,7 @@ impl PdfApp {
                     let page = job.page;
                     let result = cx
                         .background_executor()
-                        .spawn(async move { r(page, scale) })
+                        .spawn(async move { r(page, scale).map(|p| render_cache::image_of(&p)) })
                         .await;
                     let r = Arc::clone(&render);
                     let _ = this.update(cx, |app, cx| {
@@ -1206,13 +1210,17 @@ impl PdfApp {
         &mut self,
         job: &Job,
         key: render_cache::Key,
-        result: Result<ppew_pdfcore::render::RenderedPage, ppew_pdfcore::load::OpenError>,
+        result: Result<Arc<gpui::Image>, ppew_pdfcore::load::OpenError>,
         cx: &mut Context<Self>,
     ) {
         if let State::Ready(v) = &mut self.state
             && v.apply(job, key, result)
         {
             cx.notify();
+        }
+        // 認識の読み込みは、1ページ目が本解像度で出てから（開くのを遅くしない）。
+        if key == job.full.0 {
+            ocr_ui::start_warm_up(cx);
         }
     }
 
@@ -1684,6 +1692,16 @@ impl PdfApp {
         let p = annotate_ui::to_display(b, disp, off_x, v.scroll.1, pos);
         // 道具が無いときは、作った注釈を選んで動かし始める。
         let page = b.page;
+        if e.click_count == 2
+            && self.annot.tool.is_none()
+            && mode.allows_edit()
+            && self.page_double_click(page, p, window, cx)
+        {
+            return;
+        }
+        let State::Ready(v) = &self.state else {
+            return;
+        };
         // 閲覧中は道具が残っていても、文字を選ぶだけ。
         if self.annot.tool.is_none() || self.panels.reader {
             // 注釈の上ならつかむ。それ以外は文字を選び始める。
@@ -1845,6 +1863,10 @@ impl PdfApp {
         }
         if ok {
             let mode = self.edit_mode();
+            if let (Some(q), State::Ready(v)) = (&self.annot.pending, &self.state) {
+                let geom = page_geom(v, q.created.annotation.page);
+                self.annot.fit_pending(mode, &geom);
+            }
             self.annot.confirm_text(mode);
         } else {
             self.annot.pending = None;
@@ -1864,8 +1886,16 @@ impl PdfApp {
         let text = p.input.text();
         let (before, after) = text.split_at(p.input.cursor().min(text.len()));
         let shown = format!("{before}\u{2502}{after}");
+        let ok_label = if p.edit.is_some() {
+            "決定（Enter）"
+        } else {
+            "追加（Enter）"
+        };
+        // 注釈を置く場所のすぐそばに出す（窓からはみ出すときは内側へ寄せる）。
+        let at = self.annot_window_point(&p.created.annotation);
         let field = div()
             .id("annot-text-field")
+            .debug_selector(|| "annot-text-field".into())
             .relative()
             .p_1()
             .border_1()
@@ -1895,10 +1925,7 @@ impl PdfApp {
                 .size_full(),
             );
         let card = div()
-            .absolute()
-            .bottom(px(8.0))
-            .left(px(8.0))
-            .right(px(8.0))
+            .w(px(320.0))
             .p_2()
             .flex()
             .flex_col()
@@ -1913,7 +1940,7 @@ impl PdfApp {
             .child(
                 screen::row()
                     .child(
-                        button::normal("annot-text-ok", "追加（Enter）", APP)
+                        button::normal("annot-text-ok", ok_label, APP)
                             .on_click(cx.listener(|app, _, _, cx| app.annot_text_done(true, cx))),
                     )
                     .child(
@@ -1921,7 +1948,12 @@ impl PdfApp {
                             .on_click(cx.listener(|app, _, _, cx| app.annot_text_done(false, cx))),
                     ),
             );
-        Some(self.modal_card(card, cx))
+        Some(gpui::deferred(
+            gpui::anchored()
+                .position(at)
+                .snap_to_window_with_margin(px(8.0))
+                .child(self.modal_card(card, cx)),
+        ))
     }
 
     /// 編集の操作を画面の状態に適用したあとの共通の後始末。
@@ -2216,6 +2248,7 @@ impl PdfApp {
             _ => {}
         }
         self.annot.saved();
+        self.context = None;
         // 中身が変わったら、読んだ文字の行と選びは古い。
         if !matches!((&self.base, &base), (Some(b), Some(a)) if Arc::ptr_eq(b, a)) {
             self.annot.lines = None;
@@ -2595,6 +2628,10 @@ impl PdfApp {
                         MouseButton::Left,
                         cx.listener(|app, e, window, cx| app.annot_down(e, window, cx)),
                     )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|app, e, window, cx| app.context_open(e, window, cx)),
+                    )
                     .on_mouse_move(cx.listener(|app, e, _, cx| app.annot_move(e, cx)))
                     .on_mouse_up(
                         MouseButton::Left,
@@ -2759,6 +2796,41 @@ impl EntityInputHandler for PdfApp {
     }
 }
 
+gpui::actions!(ppew_pdf, [Quit, CloseWindow]);
+
+/// メニューバーの「終了」「ウィンドウを閉じる」。閉じる前の確認は各窓の `close_window` が行う。
+// mutants: untested — GPUI のメニューの配線
+fn set_app_menus(cx: &mut App) {
+    // キーの配り中はその窓を借りられないので、配り終わってから閉じる。
+    cx.on_action(|_: &Quit, cx: &mut App| {
+        cx.defer(|cx| {
+            for w in cx.windows() {
+                if let Some(h) = w.downcast::<PdfApp>() {
+                    let _ = h.update(cx, |app, window, cx| app.close_window(window, cx));
+                }
+            }
+        })
+    });
+    cx.on_action(|_: &CloseWindow, cx: &mut App| {
+        cx.defer(|cx| {
+            if let Some(h) = cx.active_window().and_then(|w| w.downcast::<PdfApp>()) {
+                let _ = h.update(cx, |app, window, cx| app.close_window(window, cx));
+            }
+        })
+    });
+    if cfg!(target_os = "macos") {
+        cx.bind_keys([
+            gpui::KeyBinding::new("cmd-q", Quit, None),
+            gpui::KeyBinding::new("cmd-w", CloseWindow, None),
+        ]);
+    }
+    cx.set_menus([
+        gpui::Menu::new("PPEW PDF").items([gpui::MenuItem::action("PPEW PDF を終了", Quit)]),
+        gpui::Menu::new("ファイル")
+            .items([gpui::MenuItem::action("ウィンドウを閉じる", CloseWindow)]),
+    ]);
+}
+
 fn open_window(path: Option<PathBuf>, cx: &mut App) -> bool {
     let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
     let title = ui_layout::window_title(path.as_deref());
@@ -2876,10 +2948,8 @@ fn main() {
             }
         })
         .detach();
+        set_app_menus(cx);
         cx.activate(true);
-        // 初回の認識の読み込み（約30秒）を先に裏で済ませる。
-        cx.background_executor()
-            .spawn(async { ocr_ui::warm_up() })
-            .detach();
+        ocr_ui::arm_warm_up();
     });
 }

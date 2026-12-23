@@ -402,6 +402,16 @@ fn unsaved_formulas(pkg: &ppew_core::package::Package) -> HashSet<(u32, i32, i32
     out
 }
 
+fn plain(v: ironcalc::base::cell::CellValue) -> Value {
+    use ironcalc::base::cell::CellValue;
+    match v {
+        CellValue::Number(n) => Value::Number(n),
+        CellValue::String(s) => Value::Text(s),
+        CellValue::Boolean(b) => Value::Bool(b),
+        _ => Value::Empty,
+    }
+}
+
 impl Workbook {
     /// 循環参照になっている数式セルの警告（シート・行・列の順）。
     /// 値だけを見る（`formula_cells` のように数式を文字列に戻さない。入力のたびに呼ぶので重い。AC-032）。
@@ -681,16 +691,34 @@ impl Workbook {
 
     /// セルの現在の値（範囲外・空は `Empty`）。
     pub fn value(&self, sheet: u32, row: i32, col: i32) -> Value {
-        use ironcalc::base::cell::CellValue;
         if let Some(v) = self.saved((sheet, row, col)) {
             return v.clone();
         }
         match self.model.get_cell_value_by_index(sheet, row, col) {
-            Ok(CellValue::Number(n)) => Value::Number(n),
-            Ok(CellValue::String(s)) => Value::Text(s),
-            Ok(CellValue::Boolean(b)) => Value::Bool(b),
-            _ => Value::Empty,
+            Ok(v) => plain(v),
+            Err(_) => Value::Empty,
         }
+    }
+
+    /// 中身のあるセルの `((行, 列), 値)`（0 始まり・行と列の順）。全部のセルの値を読むときは、
+    /// `non_empty_cells` と `value` を組み合わせるより速い（1件ごとにセルを引き直さない。AC-032）。
+    pub fn cell_values(&self, sheet: u32) -> impl Iterator<Item = ((u32, u32), Value)> + '_ {
+        // 言語はエラーの文字にだけ効く。このクレートは本をいつも "en"（既定）で作る。
+        let language = ironcalc::base::language::get_default_language();
+        let strings = &self.model.workbook.shared_strings;
+        self.model
+            .workbook
+            .worksheet(sheet)
+            .ok()
+            .into_iter()
+            .flat_map(|ws| ws.sheet_data.cells())
+            .map(move |(r, c, cell)| {
+                let v = match self.saved((sheet, r, c)) {
+                    Some(v) => v.clone(),
+                    None => plain(cell.value(strings, language)),
+                };
+                (((r - 1).max(0) as u32, (c - 1).max(0) as u32), v)
+            })
     }
 
     /// 使用範囲 `(最終行, 最終列)`（1 始まり）。空のシート・範囲外のシートは `(0, 0)`。

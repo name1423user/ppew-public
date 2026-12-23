@@ -41,8 +41,22 @@ pub fn is_warm() -> bool {
     WARM.load(Ordering::Relaxed)
 }
 
+/// 起動時に立てる。試験は立てないので、本物の認識を読み込まない。
+static WARM_PENDING: AtomicBool = AtomicBool::new(false);
+
+pub fn arm_warm_up() {
+    WARM_PENDING.store(true, Ordering::Relaxed);
+}
+
+/// 初回の認識の読み込み（約30秒）を裏で始める。起動ごとに一度だけ。
+pub fn start_warm_up<T>(cx: &gpui::Context<T>) {
+    if WARM_PENDING.swap(false, Ordering::Relaxed) {
+        cx.background_executor().spawn(async { warm_up() }).detach();
+    }
+}
+
 /// 小さな白い画像を一度認識して、OS の文字認識を読み込ませる。結果は使わない。
-pub fn warm_up() {
+fn warm_up() {
     let white = RenderedPage {
         width: 64,
         height: 64,

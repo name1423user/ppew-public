@@ -63,7 +63,7 @@ use gpui::{
     WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use ppew_core::layout::FontSystem;
-use ppew_ui::canvas::paint::{FontRegistry, PreparedSlide};
+use ppew_ui::canvas::paint::{FontRegistry, PreparedSlide, prepare_fonts};
 use ppew_ui::print;
 use ppew_ui::{shell, theme};
 use ppew_wml::cell_edit::CellAt;
@@ -282,6 +282,8 @@ struct WriterApp {
     /// 開いているプルダウンと、その焦点。
     menu: Option<Menu>,
     over: FocusHandle,
+    /// 右クリックした所のリンク（開くときに確認する）。
+    context_link: Option<String>,
     /// 長いプルダウン（スタイル）の行の焦点・スクロール・前の描画で焦点のあった行。
     menu_rows: Vec<FocusHandle>,
     menu_list: ScrollHandle,
@@ -432,6 +434,7 @@ impl WriterApp {
             outline_open: panels.outline,
             side: panels.side,
             menu: None,
+            context_link: None,
             over: cx.focus_handle(),
             menu_rows: vec![],
             menu_list: ScrollHandle::new(),
@@ -507,11 +510,17 @@ impl WriterApp {
         self.load_seq += 1;
         let seq = self.load_seq;
         let rev = self.open.as_ref().map(|o| o.input.rev);
+        let ts = cx.text_system().clone();
         cx.spawn(async move |this, cx| {
             let p = path.clone();
             let read = cx
                 .background_executor()
-                .spawn(async move { read_document(p) })
+                .spawn(async move {
+                    let read = read_document(p);
+                    // フォント名の一覧がまだなら、UI スレッドではなくここで待つ。
+                    prepare_fonts(&ts);
+                    read
+                })
                 .await;
             let _ = this.update(cx, |v, cx| v.loaded(seq, rev, path, read, cx));
         })
@@ -1694,6 +1703,8 @@ fn main() {
         }
     });
     app.run(move |cx: &mut App| {
+        let ts = cx.text_system().clone();
+        std::thread::spawn(move || prepare_fonts(&ts));
         let pending = {
             let mut q = queue.borrow_mut();
             q.cx = Some(cx.to_async());

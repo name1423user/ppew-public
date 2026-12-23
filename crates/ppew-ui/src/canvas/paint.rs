@@ -10,7 +10,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use gpui::{
     App, Background, Bounds, ContentMask, FillOptions, FillRule, Font, FontStyle, FontWeight,
@@ -32,6 +32,24 @@ pub const MARGIN: f32 = 24.0;
 /// 輪郭の文字をアトラスに載せる大きさの上限（1文字の高さ、画面のピクセル）。
 /// これより大きい文字は数が少ないので、毎回パスで塗る。
 const MAX_TILE_EM: f32 = 256.0;
+
+/// GPUI で引けるフォント名（端末のものと、こちらで登録したもの）。
+type Families = OnceLock<Mutex<HashSet<String>>>;
+
+/// `TextSystem` はアプリに1つなので、窓をまたいで1つ持つ（端末に足したフォントが見えるのは次の起動から）。
+static FAMILIES: Families = OnceLock::new();
+
+/// 一覧を作るのは1回だけ。作っている途中で呼んだスレッドは終わるまで待つ。
+fn families(cell: &Families, list: impl FnOnce() -> Vec<String>) -> &Mutex<HashSet<String>> {
+    cell.get_or_init(|| Mutex::new(list().into_iter().collect()))
+}
+
+/// 端末のフォント名の一覧（M1 で約150ms）を作る。起動のときと読み込みの裏で呼び、
+/// 最初の `PreparedSlide::new` が UI スレッドで作らずに済むようにする。済んでいればすぐ戻る。
+// mutants: untested — GPUI の TextSystem が要る（待ち方は `families` でテスト済み）
+pub fn prepare_fonts(ts: &TextSystem) {
+    families(&FAMILIES, || ts.all_font_names());
+}
 
 /// 画面に出す準備ができた1枚。フォントの登録と画像の読み込み口を済ませてある。
 pub struct PreparedSlide {
@@ -59,7 +77,6 @@ pub struct FontRegistry {
     /// `Weak` は `images` と同じく、場所の使い回しで別のフォントを引かないため。
     resolved: HashMap<(usize, u32), CachedFont>,
     tiles: Arc<Mutex<TileCache>>,
-    families: Option<HashSet<String>>,
     /// 資料モデルの画像（`Arc<[u8]>` の場所）→ GPUI の画像。編集のたびに同じ画像を写し・ハッシュし直さない。
     /// `Weak` が場所の使い回しを防ぐ。資料から消えた画像（強い参照 0）は次に足すときに捨てる。
     images: HashMap<usize, (Weak<[u8]>, CachedImage)>,
@@ -74,9 +91,9 @@ impl FontRegistry {
         }
         self.resolved.retain(|_, (w, _)| w.strong_count() > 0);
         let gpui = face_info(data, index).and_then(|info| {
-            let families = self
-                .families
-                .get_or_insert_with(|| ts.all_font_names().into_iter().collect());
+            let mut families = families(&FAMILIES, || ts.all_font_names())
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             // 端末に同じ名前のフォントがあれば、それは parley が使ったのと同じファイル（同じ端末のフォント）。
             // 無いもの（同梱フォントなど）だけ登録する。登録できなければその文字は描かない。
             if !families.contains(&info.family) {
@@ -549,5 +566,25 @@ mod tests {
         let c = reg.images(&list(vec![fresh.clone()]));
         assert_eq!(c[0].as_ref().map(|i| i.bytes.clone()), Some(fresh.to_vec()));
         assert_eq!(reg.images.len(), 2, "消えた画像は捨てる");
+    }
+
+    #[test]
+    fn early_caller_waits_for_the_font_list() {
+        let cell = Families::new();
+        let (started, wait) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                families(&cell, || {
+                    started.send(()).ok();
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    vec!["A".into()]
+                });
+            });
+            assert!(wait.recv().is_ok());
+            // 作っている途中で呼んでも、空の一覧ではなく出来上がりを受け取る。作り直さない。
+            let got = families(&cell, || vec!["B".into()]);
+            let got = got.lock().unwrap_or_else(PoisonError::into_inner);
+            assert_eq!(*got, HashSet::from(["A".to_string()]));
+        });
     }
 }

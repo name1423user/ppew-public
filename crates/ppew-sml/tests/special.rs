@@ -183,3 +183,17 @@ fn refresh_reads_external_values_only_when_asked_and_saves_them() {
     assert_eq!(again.cell_input(0, 4, 1), "=[1]Sheet1!$A$1");
     assert_eq!(again.value(0, 4, 1), Value::Number(7.0));
 }
+
+/// まとめ読みは1件ずつの読みと同じ（保存値を出すセル・エラー・文字を含む）。
+#[test]
+fn cell_values_matches_value() {
+    let (_, mut wb) = open_special();
+    wb.set_input(0, 10, 1, "=A10").unwrap();
+    wb.set_input(0, 11, 1, "文字").unwrap();
+    wb.set_input(0, 12, 1, "=1/0").unwrap();
+    let one: Vec<_> = wb
+        .non_empty_cells(0)
+        .map(|(r, c)| ((r, c), wb.value(0, r as i32 + 1, c as i32 + 1)))
+        .collect();
+    assert_eq!(wb.cell_values(0).collect::<Vec<_>>(), one);
+}

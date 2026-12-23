@@ -19,7 +19,9 @@ use ppew_core::layout::{FontSystem, layout_slide};
 use ppew_core::model::{Presentation, Rect as EmuRect, Slide};
 use ppew_core::package::Package;
 use ppew_slides::autosave::{self, Autosave};
-use ppew_slides::canvas::paint::{FontRegistry, MARGIN, PreparedSlide, paint_slide, slide_rect};
+use ppew_slides::canvas::paint::{
+    FontRegistry, MARGIN, PreparedSlide, paint_slide, prepare_fonts, slide_rect,
+};
 use ppew_slides::command_palette::{Entry, is_palette_key};
 use ppew_slides::comments_panel;
 use ppew_slides::external::{Stamp, Watcher};
@@ -308,6 +310,8 @@ pub struct Viewer {
     find_layer: Option<(find::LayerKey, Option<Arc<PreparedSlide>>)>,
     /// スライド一覧の右クリックメニュー（M5-T01）。
     slide_menu: Option<SlideMenu>,
+    /// 中央の右クリックメニューの場所（開いている間は `menu` が `Context`）。
+    context: menus::CanvasMenu,
     /// 「挿入」の表のマス目で選んでいる大きさ（行, 列。(0, 0) は未選択）と、マス目の焦点。
     table_pick: (usize, usize),
     grid: FocusHandle,
@@ -417,6 +421,7 @@ impl Viewer {
             find: None,
             find_layer: None,
             slide_menu: None,
+            context: Default::default(),
             table_pick: (0, 0),
             grid: cx.focus_handle().tab_stop(true),
             menu: None,
@@ -451,6 +456,7 @@ impl Viewer {
             self.notice = None;
         }
         cx.notify();
+        let ts = cx.text_system().clone();
         cx.spawn_in(window, async move |this, cx| {
             let (opened, path) = cx
                 .background_executor()
@@ -470,6 +476,8 @@ impl Viewer {
                     {
                         eprintln!("最近開いたファイルを記録できませんでした: {e}");
                     }
+                    // フォント名の一覧がまだなら、UI スレッドではなくここで待つ。
+                    prepare_fonts(&ts);
                     (opened, path)
                 })
                 .await;
@@ -793,6 +801,11 @@ impl Viewer {
             return;
         };
         if next != doc.current && next < doc.slides.len() {
+            // 打っていない新しい枠は、移る前に消す。
+            self.drop_fresh_box(cx);
+            let Phase::Ready(doc) = &mut self.phase else {
+                return;
+            };
             doc.current = next;
             doc.selection = Selection::default();
             doc.gesture = None;
@@ -1275,6 +1288,12 @@ impl Viewer {
         let hit = st::hit(slide, p.0, p.1);
         if handle.is_none() && self.text_mouse_down(hit, p, (x, y), m.shift, event.click_count, cx)
         {
+            return;
+        }
+        // 何も無い所のダブルクリック: その場にテキストボックスを作る。
+        let on_paper = (area.0..=area.2).contains(&x) && (area.1..=area.3).contains(&y);
+        if event.click_count == 2 && hit.is_none() && handle.is_none() && !m.shift && on_paper {
+            self.text_box_at(p, cx);
             return;
         }
         let Phase::Ready(doc) = &mut self.phase else {

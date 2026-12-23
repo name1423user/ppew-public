@@ -7,14 +7,16 @@ mod title;
 mod toolbar;
 
 use gpui::{
-    Context, ElementInputHandler, MouseButton, MouseDownEvent, Window, anchored, canvas, deferred,
-    div, point, prelude::*, px,
+    Context, ElementInputHandler, MouseButton, MouseDownEvent, Pixels, Point, Window, anchored,
+    canvas, deferred, div, point, prelude::*, px,
 };
+use ppew_sml::PasteKind;
 use ppew_ui::button::button;
-use ppew_ui::menu::menu_bar;
+use ppew_ui::menu::{menu_bar, menu_row, menu_row_off, menu_sep};
 use ppew_ui::{icon, notice, panel, shell};
 
-use crate::command_palette::Command;
+use crate::chart_edit::{ChartField, NewKind};
+use crate::command_palette::{self, Command};
 use crate::grid::HDR_W;
 use crate::sheet_view::{self, Book, Pane};
 use crate::structure::StructCmd;
@@ -25,6 +27,17 @@ use crate::{
 };
 
 const APP: theme::AppColor = theme::SHEETS;
+
+/// グラフのメニューの、種類を変える行の名前。
+fn kind_row(k: NewKind) -> &'static str {
+    match k {
+        NewKind::Bar => "棒グラフにする",
+        NewKind::Line => "折れ線グラフにする",
+        NewKind::Pie => "円グラフにする",
+        NewKind::Scatter => "散布図にする",
+        NewKind::Area => "面グラフにする",
+    }
+}
 
 /// 開いているメニュー。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,6 +56,16 @@ pub(crate) enum Menu {
     Export,
     /// 表を右クリックした所（ウィンドウの座標）。
     Cell {
+        x: f32,
+        y: f32,
+    },
+    /// シートタブを右クリックした所（そのシートを表示中にしてから出す）。
+    Tab {
+        x: f32,
+        y: f32,
+    },
+    /// グラフを右クリックした所（そのグラフを選んでから出す）。
+    Chart {
         x: f32,
         y: f32,
     },
@@ -122,7 +145,8 @@ impl SheetsApp {
         }
     }
 
-    /// 表を右クリック: 選んだ範囲の外ならそのセルを選んで、セルのメニューを出す。
+    /// 表を右クリック: グラフの上ならそのグラフのメニュー。ほかは、選んだ範囲の外ならそのセルを選んで
+    /// セルのメニューを出す。
     // mutants: untested — MouseDownEvent と焦点の配線（window_tests の explain_opens_from_a_right_click で通す）
     fn right_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let l = self.layout(window);
@@ -142,6 +166,18 @@ impl SheetsApp {
             cx.notify();
             return;
         }
+        let (px_x, px_y) = (f32::from(e.position.x), f32::from(e.position.y));
+        if head.is_none() && b.chart_mouse_down(x, y, l.view()) {
+            // 右ボタンではドラッグしない。閲覧モードのグラフには変える操作が無いのでメニューを出さない。
+            b.chart_cancel_drag();
+            let reader = b.reader;
+            self.menu = None;
+            if !reader {
+                self.toggle_menu(Menu::Chart { x: px_x, y: px_y }, window, cx);
+            }
+            cx.notify();
+            return;
+        }
         if let Some(head) = head {
             b.right_click_head(head);
         } else if let Some(at) = at
@@ -152,8 +188,129 @@ impl SheetsApp {
             b.sel.collapse();
         }
         self.menu = None;
-        let (x, y) = (f32::from(e.position.x), f32::from(e.position.y));
-        self.toggle_menu(Menu::Cell { x, y }, window, cx);
+        self.toggle_menu(Menu::Cell { x: px_x, y: px_y }, window, cx);
+    }
+
+    /// シートタブを右クリック: そのシートに切り替えて、シートのメニューを出す（閲覧モードは出さない）。
+    // mutants: untested — MouseDownEvent と焦点の配線（window_tests の right_click_on_a_sheet_tab で通す）
+    fn right_tab(&mut self, i: usize, at: Point<Pixels>, w: &mut Window, cx: &mut Context<Self>) {
+        let Phase::Ready(b) = &mut self.phase else {
+            return;
+        };
+        if !b.can_edit_sheets() {
+            return;
+        }
+        b.leave_field();
+        if b.commit_edit() && b.switch(i) {
+            self.menu = None;
+            let (x, y) = (f32::from(at.x), f32::from(at.y));
+            self.toggle_menu(Menu::Tab { x, y }, w, cx);
+        }
+        cx.notify();
+    }
+
+    /// 機能を呼ぶ行を順に足す（id は `ctx-番号`）。
+    fn command_rows(
+        &self,
+        mut menu: gpui::Div,
+        list: &[(&'static str, Command)],
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        for (i, (label, c)) in list.iter().enumerate() {
+            menu = menu.child(self.command_row(("ctx", i), *label, *c, cx));
+        }
+        menu
+    }
+
+    /// 右クリックのメニュー（セル・シートタブ・グラフ）。
+    fn context_menu(&self, b: &Book, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let m @ (Menu::Cell { x, y } | Menu::Tab { x, y } | Menu::Chart { x, y }) = self.menu?
+        else {
+            return None;
+        };
+        let menu = self.dropdown(m, 240., cx, |v, mut menu, cx| match m {
+            Menu::Tab { .. } => v.command_rows(
+                menu,
+                &[
+                    ("名前の変更", Command::RenameSheet),
+                    ("シートを追加", Command::AddSheet),
+                    ("シートを削除", Command::DeleteSheet),
+                    ("左へ移動", Command::MoveSheet(false)),
+                    ("右へ移動", Command::MoveSheet(true)),
+                ],
+                cx,
+            ),
+            Menu::Chart { .. } => {
+                let mut list = Vec::new();
+                // 未対応の種類のグラフは削除だけ。
+                if b.selected_spec().is_some() {
+                    let field = |f| Command::Field(crate::format_panel::Field::Chart(f));
+                    list.extend([
+                        ("タイトルを編集", field(ChartField::Title)),
+                        ("横軸のタイトルを編集", field(ChartField::XTitle)),
+                        ("縦軸のタイトルを編集", field(ChartField::YTitle)),
+                        ("データ範囲を編集", field(ChartField::Data)),
+                        ("凡例の表示を切り替え", Command::ChartLegend),
+                        ("目盛り線の表示を切り替え", Command::ChartGridlines),
+                    ]);
+                    list.extend(NewKind::ALL.map(|k| (kind_row(k), Command::ChartKind(k))));
+                }
+                list.push(("グラフを削除", Command::ChartDelete));
+                v.command_rows(menu, &list, cx)
+            }
+            _ => {
+                menu = v.command_rows(
+                    menu,
+                    &[
+                        ("切り取り", Command::Cut),
+                        ("コピー", Command::Copy),
+                        ("貼り付け", Command::Paste(PasteKind::All)),
+                        ("値の貼り付け", Command::Paste(PasteKind::Values)),
+                    ],
+                    cx,
+                );
+                let clear = "内容を消去";
+                menu = menu.child(if b.can_edit_sheets() {
+                    menu_row("cell-clear", clear, "")
+                        .on_click(cx.listener(|v, _, w, cx| {
+                            v.close_menu(w, cx);
+                            v.book_op(Book::clear_selection, cx);
+                        }))
+                        .into_any_element()
+                } else {
+                    menu_row_off(clear, command_palette::NOT_EDITABLE).into_any_element()
+                });
+                menu = menu.child(menu_sep());
+                // 行・列の見出し（全体の選択）では、挿入・削除・非表示も出す。
+                let whole = b.sel.whole;
+                for (i, s) in StructCmd::BUTTONS.into_iter().enumerate() {
+                    if s.enabled(whole) {
+                        let row =
+                            v.command_row(("cell-struct", i), s.name(), Command::Struct(s), cx);
+                        menu = menu.child(row);
+                    }
+                }
+                if whole.is_none() {
+                    menu = menu.child(v.command_row(
+                        ("cell", 0),
+                        "この数字はどこから",
+                        Command::Explain,
+                        cx,
+                    ));
+                }
+                menu
+            }
+        })?;
+        Some(
+            deferred(
+                anchored()
+                    .position(point(px(x), px(y)))
+                    .snap_to_window_with_margin(px(8.))
+                    .child(menu),
+            )
+            .with_priority(3)
+            .into_any_element(),
+        )
     }
 
     /// メニューを閉じて、文字の入力（IME）を受ける焦点に戻す。
@@ -356,37 +513,7 @@ impl SheetsApp {
                     .children(note),
             );
         }
-        if let Some(m @ Menu::Cell { x, y }) = self.menu {
-            // 行・列の見出し（全体の選択）では、挿入・削除・非表示も出す。
-            let whole = b.sel.whole;
-            let menu = self.dropdown(m, 240., cx, |v, mut menu, cx| {
-                for (i, s) in StructCmd::BUTTONS.into_iter().enumerate() {
-                    if s.enabled(whole) {
-                        let row =
-                            v.command_row(("cell-struct", i), s.name(), Command::Struct(s), cx);
-                        menu = menu.child(row);
-                    }
-                }
-                if whole.is_none() {
-                    menu = menu.child(v.command_row(
-                        ("cell", 0),
-                        "この数字はどこから",
-                        Command::Explain,
-                        cx,
-                    ));
-                }
-                menu
-            });
-            grid = grid.children(menu.map(|menu| {
-                deferred(
-                    anchored()
-                        .position(point(px(x), px(y)))
-                        .snap_to_window_with_margin(px(8.))
-                        .child(menu),
-                )
-                .with_priority(3)
-            }));
-        }
+        grid = grid.children(self.context_menu(b, cx));
         let mut middle = div().flex().flex_none().h(px(l.grid_size.1)).child(grid);
         if panel_open {
             // メニューを開いたまま右の欄を押しても1回で効くように包む。
@@ -444,6 +571,10 @@ impl SheetsApp {
                 }))
                 .whitespace_nowrap()
                 .child(label.clone());
+            let tab = tab.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |v, e: &MouseDownEvent, w, cx| v.right_tab(i, e.position, w, cx)),
+            );
             let tab = if editable && renaming.is_none() {
                 let dragged = DraggedTab(i, label);
                 tab.on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
