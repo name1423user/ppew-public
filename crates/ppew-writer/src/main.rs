@@ -1649,6 +1649,7 @@ fn main() {
         for p in pending {
             open_window(cx, false, Some(p));
         }
+        close_ui::set_app_menus(cx);
         // 最後のウィンドウを閉じたら終了する。
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

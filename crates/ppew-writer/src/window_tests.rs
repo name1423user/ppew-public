@@ -1182,3 +1182,25 @@ fn typing_on_a_late_page_draws_that_page_first() {
     assert!(a.text().ends_with("あx"));
     assert!(ready(&a).iter().all(|r| *r));
 }
+
+#[test]
+fn menu_keys_close_the_window_after_saving() {
+    let mut app = App::new("menu-keys", "あ");
+    let p = app.at(0, 1);
+    app.press_at(p);
+    app.typ("い");
+    app.cx.update(|w, cx| {
+        crate::close_ui::set_app_menus(cx);
+        w.activate_window();
+    });
+    let key = if cfg!(target_os = "macos") {
+        "cmd-w"
+    } else {
+        "ctrl-w"
+    };
+    app.cx.simulate_keystrokes(key);
+    assert!(app.win.cx.cx.windows().is_empty());
+    let App { win, desk } = app;
+    drop(win);
+    assert_eq!(App::on(desk).text(), "あい");
+}
