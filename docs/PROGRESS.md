@@ -2,6 +2,7 @@
 
 | 日時 | 版 | 合格/総数 | スコア | メモ |
 |---|---|---|---|---|
+| 2026-12-23 JST | 1.6.9 | 4アプリの `cargo clippy` と各 `cargo test`（クラウドの Linux） | - | **右クリックのメニュー（4アプリ）と、ダブルクリックでの文字入力（Slides・PDF）。手動確認待ち: Mac で (1) 2本指クリック・Control クリックでメニューが出る位置 (2) Slides・PDF の余白をダブルクリックして日本語を打つ (3) PDF に足した文字が Preview や Acrobat で切れない。** |
 | 2026-12-23 JST | 1.6.8 | Mac（M1 Air・16GB・60Hz・電源接続）の release（`gpui/profiler` 付き、自作の見本、HOME は別の場所、load 2〜10）。対象 e4ef0c1 | - | **最適化の前の基準値（4アプリ）。** 窓に中身が出るまで（中央値、ms）: Writer 576・Slides 522・Sheets 906・PDF 713。全ページ表示のメモリ最大（MB）: Writer 178・Slides 436〜447・Sheets 183・PDF 465。打鍵の送信→present（中央値/95%、ms、約100ms 間隔）: Writer 40ページ 12.7/20.0・空の文書 11.7/20.0、Slides 13.4/21.3、Sheets 29.6/37.3（確定の Enter は再計算込みで 89.1/98.3）、PDF 13.7/21.8。present は GPU への提出の時刻。Writer は空の文書でも 40ページと同じ 95% なので、後ろのページを後から割っても AC-029 は縮まない（60Hz の更新待ちが約16ms）。`[profile.release]` の lto=thin・codegen-units=1 は速さの差が誤差、サイズ −9〜−26%、ui を触った後の組み直し 3分16秒→7分35秒。**未計測:** 閲覧モード・発表・ダブルクリック・IME・トラックパッド・Windows |
 | 2026-12-23 JST | 1.6.8 | `cargo clippy --workspace` と `cargo test --workspace`（クラウドの Linux、Xvfb で操作） | - | **普段の作業の流れの直し（D-175）。手動確認待ち: Mac で (1) 4アプリの ⌘P が Preview を開き印刷できる (2) 図形を選んだまま日本語で打ち始める (3) Slides の新規の資料が PowerPoint で開く (4) PDF の本文を選んで ⌘C し他アプリへ貼る。** |
 | 2026-12-23 JST | 1.6.8 | `cargo clippy` と `cargo test -p ppew-ui -p ppew-sheets -p ppew-slides -p ppew-pdf`（クラウドの Linux。Slides の menus_close_and_switch_in_one_click は変更前から Linux で落ちる） | - | **⌘K の計算（UX-04、D-169）。手動確認待ち: Mac で ⌘K に式を打って Enter でコピーできるか、日本語入力のままでも打てるか（Sheets・Slides・PDF）。Writer もつないだ。** |
