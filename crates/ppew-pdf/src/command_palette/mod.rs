@@ -30,6 +30,8 @@ pub enum Command {
     Undo,
     Redo,
     Save,
+    /// いまの状態の写しを閲覧ソフトで開く（⌘P）。
+    Print,
     /// キーチェーンに保存した、このファイルのパスワードを消す。
     ForgetPassword,
     Sign,
@@ -190,6 +192,7 @@ pub fn entries() -> Vec<Entry> {
         "save 上書き ほぞん",
         sc("⌘S", "Ctrl+S"),
     );
+    add(Command::Print, "印刷", "print いんさつ", sc("⌘P", "Ctrl+P"));
     add(
         Command::ForgetPassword,
         "保存したパスワードを消す",
@@ -416,7 +419,7 @@ pub fn category(cmd: Command) -> &'static str {
         Tool(_) | ClearSelection | SelectNext | SelectPrev | Delete | Color(_) | WidthUp
         | WidthDown | OpacityUp | OpacityDown => "注釈",
         Undo | Redo | Find | FindNext | FindPrev => "編集",
-        Save | ForgetPassword | Versions | Quick(self::Quick::Recent(_)) => "ファイル",
+        Save | Print | ForgetPassword | Versions | Quick(self::Quick::Recent(_)) => "ファイル",
         Quick(self::Quick::Calc(_)) => "計算",
         Quick(self::Quick::Find) => "検索",
         Quick(_) => "移動",

@@ -49,7 +49,12 @@ impl Viewer {
                                     .gap_1()
                                     .p_1()
                                     .cursor_pointer()
-                                    .on_click(cx.listener(move |v, _, _, cx| v.go(i, cx)))
+                                    .on_click(cx.listener(move |v, _, window, cx| {
+                                        // ボタンに残った焦点を外し、キーを資料に向ける。
+                                        window.focus(&v.focus, cx);
+                                        v.go(i, cx);
+                                        v.list_active = true;
+                                    }))
                                     .on_mouse_down(
                                         MouseButton::Right,
                                         cx.listener(move |v, e: &MouseDownEvent, _, cx| {

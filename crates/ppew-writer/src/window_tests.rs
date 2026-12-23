@@ -1182,3 +1182,68 @@ fn typing_on_a_late_page_draws_that_page_first() {
     assert!(a.text().ends_with("あx"));
     assert!(ready(&a).iter().all(|r| *r));
 }
+
+#[test]
+fn menu_keys_close_the_window_after_saving() {
+    let mut app = App::new("menu-keys", "あ");
+    let p = app.at(0, 1);
+    app.press_at(p);
+    app.typ("い");
+    app.cx.update(|w, cx| {
+        crate::close_ui::set_app_menus(cx);
+        w.activate_window();
+    });
+    let key = if cfg!(target_os = "macos") {
+        "cmd-w"
+    } else {
+        "ctrl-w"
+    };
+    app.cx.simulate_keystrokes(key);
+    assert!(app.win.cx.cx.windows().is_empty());
+    let App { win, desk } = app;
+    drop(win);
+    assert_eq!(App::on(desk).text(), "あい");
+}
+
+#[test]
+fn arrows_move_by_the_lines_on_screen_and_by_words() {
+    let long = "word ".repeat(60);
+    let mut a = App::new("nav", &format!("{long}\nnext"));
+    let p = a.at(0, 2);
+    a.press_at(p);
+    // 折り返した段落の中を1行ずつ。
+    a.keys("down");
+    let down = a.head();
+    assert!(down.block == 0 && down.offset > 50, "{down:?}");
+    a.keys("up");
+    assert_eq!(
+        a.head(),
+        Pos {
+            block: 0,
+            offset: 2
+        }
+    );
+    a.keys("end");
+    let end = a.head().offset;
+    assert!(end > 50 && end < 150, "{end}");
+    a.keys("home");
+    assert_eq!(a.head().offset, 0);
+    let (word, doc_end) = if cfg!(target_os = "macos") {
+        ("alt-", "cmd-down")
+    } else {
+        ("ctrl-", "ctrl-end")
+    };
+    a.keys(&format!("{word}right"));
+    assert_eq!(a.head().offset, 5);
+    a.keys(&format!("{word}backspace"));
+    assert!(a.text().starts_with("word word"));
+    assert_eq!(a.head().offset, 0);
+    a.keys(doc_end);
+    assert_eq!(
+        a.head(),
+        Pos {
+            block: 1,
+            offset: 4
+        }
+    );
+}

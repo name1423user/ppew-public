@@ -176,6 +176,7 @@ impl Viewer {
             }
             m = m.child(recent).child(menu_sep());
             m.child(self.command_row(("fl", 2), "別の名前で保存…", false, Command::SaveAs, cx))
+                .child(self.command_row(("fl", 4), "印刷", false, Command::Print, cx))
         });
         div().flex().min_w_0().child(menu_anchor(trigger, list))
     }

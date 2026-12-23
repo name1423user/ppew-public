@@ -19,6 +19,7 @@ mod linked_ui;
 mod load_guard;
 mod markdown_save;
 mod marks;
+mod nav;
 mod notices;
 mod open_files;
 mod outline;
@@ -63,6 +64,7 @@ use gpui::{
 };
 use ppew_core::layout::FontSystem;
 use ppew_ui::canvas::paint::{FontRegistry, PreparedSlide};
+use ppew_ui::print;
 use ppew_ui::{shell, theme};
 use ppew_wml::cell_edit::CellAt;
 use ppew_wml::edit::Pos;
@@ -126,6 +128,8 @@ struct Open {
     sel_key: Option<SelKey>,
     /// 検索の一致の場所。
     hits: caret_ui::HitRects,
+    /// 上下の移動で保つ x（その移動で着いた位置のときだけ使う）。
+    goal: Option<(Pos, f32)>,
     /// 本文にあるつながった数字と、直前に比べて古かったもの（UX-03）。
     links: Vec<linked_ui::Row>,
     stale: Option<Vec<ppew_wml::linked::Stale>>,
@@ -171,6 +175,7 @@ impl Open {
             sel: SelState::default(),
             sel_key: None,
             hits: caret_ui::HitRects::default(),
+            goal: None,
             links,
             stale: None,
             input,
@@ -707,6 +712,41 @@ impl WriterApp {
         .detach();
     }
 
+    // mutants: untested — 閲覧ソフトを起こす配線（書き出しは pdf_export、開き方は ppew_ui::print でテスト済み）
+    fn print(&mut self, cx: &mut Context<Self>) {
+        let Some(o) = self.open.as_mut() else {
+            return;
+        };
+        cx.notify();
+        let name = pdf_export::default_name(o.save.path());
+        let written = print::temp_pdf(name.trim_end_matches(".pdf")).and_then(|path| {
+            pdf_export::export(o.input.editor().document(), &o.view, &path).map(|()| path)
+        });
+        let path = match written {
+            Ok(p) => p,
+            Err(e) => {
+                o.message = Some(e);
+                return;
+            }
+        };
+        cx.spawn(async move |this, cx| {
+            let done = cx.background_spawn(async move { print::open(&path) }).await;
+            let _ = this.update(cx, |v, cx| {
+                if let Some(o) = v.open.as_mut() {
+                    match done {
+                        Ok(()) => {
+                            o.message = None;
+                            o.input.notice = Some(print::MSG_OPENED.into());
+                        }
+                        Err(e) => o.message = Some(e),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     // mutants: untested — 保存先の選択画面の結果を png_export::export に渡すだけ（書き出しは png_export でテスト済み）
     fn export_png(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(o) = self.open.as_ref() else {
@@ -975,11 +1015,17 @@ impl WriterApp {
             cx.stop_propagation();
             return;
         }
+        if self.focus.is_focused(window) && self.line_input().is_none() && self.nav_key(key, m, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         if m.secondary(cx) {
             match key {
                 "r" if shift => self.run_command(Command::ReaderMode, window, cx),
                 "n" => open_window(cx, true, None),
                 "o" => self.run_command(Command::Open, window, cx),
+                "p" if !shift => self.run_command(Command::Print, window, cx),
                 "f" => self.run_command(Command::Find, window, cx),
                 "h" if !self.reader.on => self.run_command(Command::Replace, window, cx),
                 "s" if shift => self.save_as(window, cx),
@@ -987,6 +1033,7 @@ impl WriterApp {
                 "a" => self.act(cx, |t| t.key(Key::SelectAll, false)),
                 "z" if shift => self.act(cx, TextInput::redo),
                 "z" => self.act(cx, TextInput::undo),
+                "y" if !cfg!(target_os = "macos") => self.act(cx, TextInput::redo),
                 "b" => self.act(cx, |t| t.toggle(true)),
                 "i" => self.act(cx, |t| t.toggle(false)),
                 "u" => self.act(cx, |t| t.toggle_effect(Effect::Underline)),
@@ -1050,6 +1097,15 @@ impl WriterApp {
             return false;
         }
         let typing = self.open.is_some() && !self.reader.on;
+        // 一覧の段落の頭の Tab は、文字を入れずに段を変える。
+        if on_body && typing && key == "tab" {
+            let mut moved = false;
+            self.act(cx, |t| moved = t.tab_list(shift));
+            if moved {
+                cx.stop_propagation();
+                return true;
+            }
+        }
         let Some(to) = screen_text::focus_key(key, shift, on_body, typing) else {
             return false;
         };
@@ -1287,6 +1343,7 @@ impl WriterApp {
             Command::Save => self.save(window, cx),
             Command::SaveAs => self.save_as(window, cx),
             Command::ExportPdf => self.export_pdf(window, cx),
+            Command::Print => self.print(cx),
             Command::ExportPng => self.export_png(window, cx),
             Command::Versions => self.open_versions(window, cx),
             Command::PasteLinked => self.paste_linked(cx),
@@ -1649,6 +1706,7 @@ fn main() {
         for p in pending {
             open_window(cx, false, Some(p));
         }
+        close_ui::set_app_menus(cx);
         // 最後のウィンドウを閉じたら終了する。
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

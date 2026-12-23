@@ -195,7 +195,13 @@ impl Viewer {
                 self.dropdown(Menu::AddSlide, 260., cx, |v, m, cx| {
                     let mut list = menu_scroll("add-list", max_h).child(v.command_row(
                         ("add", 0),
-                        "今のスライドと同じ",
+                        if ppew_slides::slide_ops::default_layout(&doc.presentation, doc.current)
+                            == doc.slide().and_then(|s| s.layout)
+                        {
+                            "今のスライドと同じ"
+                        } else {
+                            "既定（タイトルと本文）"
+                        },
                         false,
                         Command::AddSlide(None),
                         cx,

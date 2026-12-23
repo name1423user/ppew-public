@@ -571,6 +571,33 @@ fn layout_bullet_hangs_left_of_text() {
     assert!((items[0].1.y + items[0].3[0].y - items[1].1.y - items[1].3[0].y).abs() < 0.01);
 }
 
+/// 文字の無い段落は記号を描かず番号も進めないが、高さと後ろの段落の位置は変わらない。
+#[test]
+fn layout_empty_paragraph_draws_no_bullet() {
+    let mk = |t: &str| {
+        let mut p = para(t, 18);
+        p.bullet = Some(Bullet::AutoNumber {
+            scheme: "arabicPeriod".into(),
+            start_at: 1,
+        });
+        p
+    };
+    let draw = |paras| {
+        let list = run(&text_box(300.0, 200.0, body(paras)));
+        let items = glyph_items(&list);
+        items
+            .into_iter()
+            .map(|i| (i.2.clone(), i.1.y))
+            .collect::<Vec<_>>()
+    };
+    let gap = draw(vec![mk("a"), mk(""), mk("c")]);
+    let texts: Vec<_> = gap.iter().map(|i| i.0.clone()).collect();
+    assert_eq!(texts, ["1.", "a", "2.", "c"]);
+    let full = draw(vec![mk("a"), mk("b"), mk("c")]);
+    assert_eq!(gap[3].1, full[5].1);
+    assert!(draw(vec![mk("")]).is_empty());
+}
+
 #[test]
 fn layout_auto_number_bullets() {
     let mk = |t| {

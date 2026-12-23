@@ -30,6 +30,8 @@ pub struct Document {
     pub even_odd_headers: bool,
     /// `settings.xml` の `mirrorMargins`（見開きで左右の余白を入れ替える。左の余白がとじる側）。
     pub mirror_margins: bool,
+    /// `settings.xml` の `defaultTabStop`（twip）。無ければ 720。
+    pub default_tab_stop: Option<u32>,
     /// 本文の部品名（例 `/word/document.xml`）。
     pub main_part: String,
     /// マクロ（`vbaProject.bin`）を持つ。実行はしない。保存では部品をそのまま残す。
@@ -175,6 +177,25 @@ pub struct ParaProps {
     pub widow_control: Option<bool>,
     /// 段落の揃え（`w:jc`）。知らない値は `None`（揃えを変えなければ元のまま残る）。
     pub align: Option<Align>,
+    /// タブ位置（`w:tabs`）。`Clear` は同じ位置の継承した指定を消す印。
+    pub tabs: Vec<TabStop>,
+}
+
+/// タブ位置1つ。`pos` は段の左端からの twip。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TabStop {
+    pub pos: i32,
+    pub align: TabAlign,
+}
+
+/// タブの揃え（`w:tab w:val`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabAlign {
+    Left,
+    Center,
+    Right,
+    Decimal,
+    Clear,
 }
 
 /// 段落の揃え。
@@ -221,6 +242,12 @@ impl ParaProps {
             keep_lines: self.keep_lines.or(base.keep_lines),
             widow_control: self.widow_control.or(base.widow_control),
             align: self.align.or(base.align),
+            tabs: {
+                let mut tabs = base.tabs.clone();
+                tabs.retain(|b| self.tabs.iter().all(|t| t.pos != b.pos));
+                tabs.extend_from_slice(&self.tabs);
+                tabs
+            },
         }
     }
 }
@@ -253,6 +280,17 @@ impl Paragraph {
             keep_lines: p.keep_lines.unwrap_or(false),
             widow_control: p.widow_control.unwrap_or(d.widow_control),
             align: p.align.unwrap_or_default(),
+            tabs: {
+                let mut tabs: Vec<_> = p
+                    .tabs
+                    .iter()
+                    .filter(|t| t.align != TabAlign::Clear)
+                    .map(|t| (pt(t.pos), t.align))
+                    .collect();
+                tabs.sort_by(|a, b| a.0.total_cmp(&b.0));
+                tabs
+            },
+            default_tab: d.default_tab,
         }
     }
 }

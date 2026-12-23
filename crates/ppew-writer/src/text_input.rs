@@ -20,6 +20,7 @@ use crate::table_ui::{self, Dir, TableSel};
 use crate::{outline, toolbar_state};
 
 pub const VERTICAL_NOTICE: &str = "縦書きの編集にはまだ対応していません";
+pub const CUT_TABLE: &str = "表を含む選択は切り取れません（コピーか削除はできます）";
 /// 本文でだけできる操作を、セルの中で断るときの一言。
 pub const IN_CELL: &str = "表のセルの中では使えません";
 
@@ -35,6 +36,28 @@ pub enum Key {
     Delete,
     Enter,
     SelectAll,
+}
+
+/// 単語の切れ目を決める文字の種類（和文は字種の変わり目で切る）。
+#[derive(PartialEq, Eq)]
+enum Class {
+    Space,
+    Word,
+    Hiragana,
+    Katakana,
+    Han,
+    Other,
+}
+
+fn class(c: char) -> Class {
+    match c {
+        _ if c.is_whitespace() => Class::Space,
+        '\u{3041}'..='\u{309f}' => Class::Hiragana,
+        '\u{30a0}'..='\u{30ff}' | '\u{ff66}'..='\u{ff9f}' => Class::Katakana,
+        '\u{3400}'..='\u{9fff}' | '々' => Class::Han,
+        _ if c.is_alphanumeric() || c == '_' || c == '\'' => Class::Word,
+        _ => Class::Other,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -601,6 +624,114 @@ impl TextInput {
         }
     }
 
+    fn para_chars(&self, block: usize) -> Vec<char> {
+        match self.blocks().get(block) {
+            Some(Block::Paragraph(p)) => p.runs.iter().flat_map(|r| r.text.chars()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// 単語ひとつ分の移動先。段落の端では隣の段落へ。
+    fn word_pos(&self, from: Pos, forward: bool) -> Pos {
+        let c = self.para_chars(from.block);
+        let mut i = from.offset.min(c.len());
+        let space = |i: usize| class(c[i]) == Class::Space;
+        if forward {
+            if i == c.len() {
+                return self
+                    .next_para(from.block)
+                    .map_or(from, |block| Pos { block, offset: 0 });
+            }
+            let first = class(c[i]);
+            while i < c.len() && class(c[i]) == first {
+                i += 1;
+            }
+            while i < c.len() && space(i) {
+                i += 1;
+            }
+        } else {
+            if i == 0 {
+                return self.prev_para(from.block).map_or(from, |block| Pos {
+                    block,
+                    offset: self.len(block),
+                });
+            }
+            while i > 0 && space(i - 1) {
+                i -= 1;
+            }
+            if i > 0 {
+                let first = class(c[i - 1]);
+                while i > 0 && class(c[i - 1]) == first {
+                    i -= 1;
+                }
+            }
+        }
+        Pos { offset: i, ..from }
+    }
+
+    /// Ctrl（Mac は Option）＋左右。
+    pub fn move_word(&mut self, forward: bool, shift: bool) {
+        let to = self.word_pos(self.head, forward);
+        self.click(to, shift);
+    }
+
+    /// Ctrl（Mac は Option）＋ Backspace・Delete。選択があれば選択を消す。
+    pub fn delete_word(&mut self, forward: bool) {
+        let key = if forward { Key::Delete } else { Key::Backspace };
+        if !self.has_selection() && !self.is_composing() {
+            let to = self.word_pos(self.head, forward);
+            // 段落の端では、1文字の削除と同じ（段落をつなぐ）。
+            if to.block == self.head.block {
+                self.anchor = to;
+            }
+        }
+        self.key(key, false);
+    }
+
+    /// 文書（セルの中からも）の頭か末尾へ。
+    pub fn move_doc(&mut self, end: bool, shift: bool) {
+        // セルの中からの選択の拡張は、セルの中にとどめる。
+        if !shift {
+            self.cell = None;
+        }
+        let n = self.blocks().len();
+        let block = if end {
+            (0..n).rev().find(|&b| self.is_para(b))
+        } else {
+            (0..n).find(|&b| self.is_para(b))
+        };
+        if let Some(block) = block {
+            let offset = if end { self.len(block) } else { 0 };
+            self.click(Pos { block, offset }, shift);
+        }
+    }
+
+    /// ダブルクリック: キャレットの所の、同じ種類の文字の並びを選ぶ。
+    pub fn select_word(&mut self) {
+        let h = self.head;
+        let c = self.para_chars(h.block);
+        if c.is_empty() {
+            return;
+        }
+        let at = h.offset.min(c.len() - 1);
+        let same = |i: &usize| class(c[*i]) == class(c[at]);
+        let from = (0..at).rev().take_while(same).last().unwrap_or(at);
+        let to = (at..c.len()).take_while(same).last().unwrap_or(at) + 1;
+        self.select(Pos { offset: from, ..h }, Pos { offset: to, ..h });
+    }
+
+    /// トリプルクリック: 段落を選ぶ。
+    pub fn select_paragraph(&mut self) {
+        let h = self.head;
+        let offset = self.len(h.block);
+        self.select(Pos { offset: 0, ..h }, Pos { offset, ..h });
+    }
+
+    /// `a` と `b` の間（本文かセルの中）に、表などの段落でない物があるか。
+    pub fn crosses_object(&self, a: usize, b: usize) -> bool {
+        (a.min(b)..a.max(b)).any(|i| !self.is_para(i))
+    }
+
     fn move_key(&mut self, key: Key, shift: bool) {
         let h = self.head;
         let to = match key {
@@ -679,6 +810,15 @@ impl TextInput {
             return;
         }
         let h = self.head;
+        // 空の一覧の段落の Enter と、一覧の段落の頭の Backspace は、段を上げるか一覧から外す。
+        let leaves_list = match key {
+            Key::Enter => self.len(h.block) == 0,
+            Key::Backspace => h.offset == 0,
+            _ => false,
+        };
+        if leaves_list && self.shift_list(-1) {
+            return;
+        }
         match key {
             Key::Enter => self.split(),
             Key::Backspace if h.offset > 0 => {
@@ -724,6 +864,36 @@ impl TextInput {
             }
             _ => {}
         }
+    }
+
+    /// キャレットの段落が一覧なら、段を `delta` だけ変える（一番上の段で上げると一覧から外す）。
+    /// 一覧でなければ何もせず false。
+    fn shift_list(&mut self, delta: i32) -> bool {
+        let doc = self.editor.document();
+        let Some(Block::Paragraph(p)) = self.blocks().get(self.head.block) else {
+            return false;
+        };
+        let Some(r) = doc.numbering_of(p).filter(|r| r.num_id != 0) else {
+            return false;
+        };
+        let out = delta < 0 && r.level == 0;
+        self.edit_selection(|e, from, to| {
+            if out {
+                e.remove_list(from, to)
+            } else {
+                e.shift_list_level(from, to, delta)
+            }
+        });
+        true
+    }
+
+    /// 一覧の段落の頭の Tab・Shift+Tab。受け取ったら true。
+    pub fn tab_list(&mut self, back: bool) -> bool {
+        !self.has_selection()
+            && !self.is_composing()
+            && self.head.offset == 0
+            && self.allowed()
+            && self.shift_list(if back { -1 } else { 1 })
     }
 
     /// 見出しの終わりで改行したか（次は標準の段落にする）。節の区切りを持つ段落は、分け方を `ppew_wml` に任せる。
@@ -1308,6 +1478,12 @@ impl TextInput {
         if !self.allowed() {
             return None;
         }
+        let (from, to) = self.selection();
+        // コピーは表を文字にするので、切り取ると貼り戻せない。
+        if self.crosses_object(from.block, to.block) {
+            self.notice = Some(CUT_TABLE.to_string());
+            return None;
+        }
         let t = self.copy()?;
         self.delete_selection();
         Some(t)
@@ -1839,5 +2015,101 @@ mod tests {
             Some((11906, 16838))
         );
         assert!(t.notice.is_none());
+    }
+
+    #[test]
+    fn words_split_at_spaces_and_at_japanese_script_changes() {
+        let mut t = TextInput::new_blank();
+        t.insert("ab cd日本のテスト");
+        let at = |offset| Pos { block: 0, offset };
+        for (from, want) in [
+            (1, (0, 2)),
+            (4, (3, 5)),
+            (6, (5, 7)),
+            (7, (7, 8)),
+            (9, (8, 11)),
+        ] {
+            t.click(at(from), false);
+            t.select_word();
+            assert_eq!(t.selection(), (at(want.0), at(want.1)), "{from}");
+        }
+        t.click(at(11), false);
+        t.move_word(false, false);
+        assert_eq!(t.head(), at(8));
+        t.select_paragraph();
+        assert_eq!(t.selection(), (at(0), at(11)));
+    }
+
+    #[test]
+    fn a_selection_over_a_table_copies_as_text_deletes_and_undoes_but_does_not_cut() {
+        let mut t = TextInput::new_blank();
+        t.insert("ab\ncd");
+        t.click(
+            Pos {
+                block: 0,
+                offset: 2,
+            },
+            false,
+        );
+        assert!(t.edit_body(|e, from, _| e.insert_table(from.block + 1, 1, 2)));
+        let n = t.editor().document().body.len();
+        t.key(Key::SelectAll, false);
+        assert_eq!(t.cut(), None);
+        assert_eq!(t.editor().document().body.len(), n);
+        assert_eq!(t.copy().as_deref(), Some("ab\n\t\ncd"));
+        t.key(Key::Delete, false);
+        assert_eq!(t.text(), "");
+        assert_eq!(t.editor().document().body.len(), 1);
+        t.undo();
+        assert_eq!(t.editor().document().body.len(), n);
+    }
+
+    #[test]
+    fn enter_backspace_and_tab_move_list_items_between_levels() {
+        let mut t = TextInput::new_blank();
+        t.insert("one");
+        assert!(t.edit_selection(|e, a, b| e.start_list(a, b, false)));
+        let level = |t: &TextInput| {
+            let doc = t.editor().document();
+            match &doc.body[t.head().block] {
+                Block::Paragraph(p) => doc.numbering_of(p).filter(|r| r.num_id != 0),
+                _ => None,
+            }
+            .map(|r| r.level)
+        };
+        t.key(Key::Enter, false);
+        assert_eq!(level(&t), Some(0));
+        assert!(t.tab_list(false));
+        assert_eq!(level(&t), Some(1));
+        t.key(Key::Enter, false);
+        assert_eq!((level(&t), t.blocks().len()), (Some(0), 2));
+        t.key(Key::Enter, false);
+        assert_eq!((level(&t), t.blocks().len()), (None, 2));
+        assert!(!t.tab_list(false));
+        t.undo();
+        t.key(Key::Backspace, false);
+        assert_eq!((level(&t), t.blocks().len()), (None, 2));
+    }
+
+    #[test]
+    fn pasting_paragraphs_into_an_empty_one_keeps_the_first_style() {
+        let mut t = TextInput::new_blank();
+        t.insert("head\nbody");
+        t.click(
+            Pos {
+                block: 0,
+                offset: 0,
+            },
+            false,
+        );
+        assert!(t.edit_selection(|e, a, b| e.start_list(a, b, false)));
+        t.key(Key::SelectAll, false);
+        let text = t.copy().expect("copy");
+        t.move_doc(true, false);
+        t.key(Key::Enter, false);
+        t.paste(Some(&text), false);
+        let listed =
+            |b: usize| matches!(&t.blocks()[b], Block::Paragraph(p) if p.numbering.is_some());
+        assert!(listed(2) && !listed(3));
     }
 }

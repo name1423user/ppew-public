@@ -42,6 +42,7 @@ use ppew_ui::button::button;
 mod screen;
 
 mod animation;
+mod clipboard;
 mod close;
 pub(crate) use close::set_app_menus;
 mod comments;
@@ -127,6 +128,8 @@ struct Doc {
     cells: Option<(usize, CellRange)>,
     /// 今のスライドのノートの紙（M7-T03）。
     notes_view: Option<notes::NotesView>,
+    /// この資料でコピーした図形と、その時のクリップボードの印。
+    clip: Option<(String, Vec<ppew_core::model::Shape>)>,
 }
 
 impl Doc {
@@ -313,6 +316,8 @@ pub struct Viewer {
     over: FocusHandle,
     /// 題名の帯をつかんでいる（動かしたら窓を動かす）。
     moving: bool,
+    /// 最後に触ったのがスライド一覧（Delete・⌘D がスライドに効く）。
+    list_active: bool,
     /// 「動き」の欄で中身を開いている効果の番号。
     anim_open: Option<usize>,
     /// 閉じる前の問い（中は保存できない理由）。`closing` は問いと「別名で保存」の間。
@@ -349,6 +354,16 @@ fn pdf_path(mut path: PathBuf) -> PathBuf {
         path.set_extension("pdf");
     }
     path
+}
+
+/// 発表を始めるキー（F5 / ⌘Enter、Ctrl+Enter）。Shift を足すと今のスライドから（値は真）。
+fn show_key(key: &str, secondary: bool, shift: bool, alt: bool) -> Option<bool> {
+    let hit = match key {
+        "f5" => !secondary,
+        "enter" => secondary,
+        _ => false,
+    };
+    (hit && !alt).then_some(shift)
 }
 
 /// ←→ などのキーで動いた後のページ。範囲の外には出ない。
@@ -407,6 +422,7 @@ impl Viewer {
             menu: None,
             over: cx.focus_handle(),
             moving: false,
+            list_active: false,
             anim_open: None,
             close_ask: None,
             closing: false,
@@ -572,6 +588,7 @@ impl Viewer {
             text_cache: None,
             cells: None,
             notes_view: None,
+            clip: None,
         };
         if let (Some(list), Some(slot)) = (opened.first, doc.slides.first_mut()) {
             slot.prepared = Some(Arc::new(PreparedSlide::new(
@@ -670,6 +687,7 @@ impl Viewer {
         if ops.is_empty() {
             return;
         }
+        self.list_active = false;
         let result = doc
             .history
             .apply_group(Arc::make_mut(&mut doc.presentation), ops.clone());
@@ -870,6 +888,11 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
+        if ks.key == "p" && m.secondary(cx) && !m.shift {
+            self.run_command(ppew_slides::command_palette::Command::Print, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if rd::is_toggle_key(&ks.key, m.secondary(cx), m.shift) {
             self.toggle_reader(cx);
             cx.stop_propagation();
@@ -879,6 +902,30 @@ impl Viewer {
             && let Some(k) = ppew_slides::find_replace::find_key(&ks.key, m.secondary(cx), m.shift)
         {
             self.find_key(k, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if let Some(from_current) = show_key(&ks.key, m.secondary(cx), m.shift, m.alt) {
+            let from = match &self.phase {
+                Phase::Ready(doc) if from_current => doc.current,
+                _ => 0,
+            };
+            self.start_show(from, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        // 図形を選んで打った文字は、入力の経路へ流す（空白でページを送らない）。
+        if !m.secondary(cx)
+            && !m.control
+            && ks
+                .key_char
+                .as_ref()
+                .is_some_and(|c| !c.chars().any(char::is_control))
+            && self.type_target().is_some()
+        {
+            return;
+        }
+        if self.clipboard_key(&ks.key, m.secondary(cx), m.shift || m.alt, cx) {
             cx.stop_propagation();
             return;
         }
@@ -1075,6 +1122,56 @@ impl Viewer {
         self.edit(ops, cx);
     }
 
+    /// 印刷（⌘P）: 一時フォルダに書き出して閲覧ソフトで開く。
+    fn print(&mut self, cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let name = pdf_name(&doc.path);
+        match ppew_ui::print::temp_pdf(name.trim_end_matches(".pdf")) {
+            Ok(path) => self.write_pdf(path, true, cx),
+            Err(e) => self.notify(e, true, cx),
+        }
+    }
+
+    /// 全スライドを裏で `path` に書き出す。`open` なら続けて閲覧ソフトで開く。
+    fn write_pdf(&mut self, path: PathBuf, open: bool, cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        if self.exporting {
+            return;
+        }
+        let (pres, fonts) = (doc.presentation.clone(), doc.fonts.clone());
+        self.exporting = true;
+        self.notify("PDF に書き出しています…", false, cx);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    {
+                        let mut fonts = fonts.lock().unwrap_or_else(|e| e.into_inner());
+                        ppew_core::pdf::export_presentation(&pres, &mut fonts, &path)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    if open {
+                        ppew_ui::print::open(&path)?;
+                    }
+                    Ok::<(), String>(())
+                })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                v.exporting = false;
+                match result {
+                    Ok(()) if open => v.notify(ppew_ui::print::MSG_OPENED, false, cx),
+                    Ok(()) => v.notify("PDF に書き出しました", false, cx),
+                    Err(e) => v.notify(e, true, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
     /// 「PDF」: 保存先を選んで、全スライドを裏で PDF に書き出す（AC-014）。
     fn export_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Phase::Ready(doc) = &self.phase else {
@@ -1097,31 +1194,7 @@ impl Viewer {
                 }
                 _ => return, // 取り消した
             };
-            let Ok(Some((pres, fonts))) = this.update(cx, |v, cx| {
-                let Phase::Ready(doc) = &v.phase else {
-                    return None;
-                };
-                v.exporting = true;
-                let job = (doc.presentation.clone(), doc.fonts.clone());
-                v.notify("PDF に書き出しています…", false, cx);
-                Some(job)
-            }) else {
-                return;
-            };
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let mut fonts = fonts.lock().unwrap_or_else(|e| e.into_inner());
-                    ppew_core::pdf::export_presentation(&pres, &mut fonts, &path)
-                })
-                .await;
-            let _ = this.update(cx, |v, cx| {
-                v.exporting = false;
-                match result {
-                    Ok(()) => v.notify("PDF に書き出しました", false, cx),
-                    Err(e) => v.notify(e.to_string(), true, cx),
-                }
-            });
+            let _ = this.update(cx, |v, cx| v.write_pdf(path, false, cx));
         })
         .detach();
     }
@@ -1156,6 +1229,7 @@ impl Viewer {
     fn center_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.close_menus();
+        self.list_active = false;
         // 開いている入力欄: 数値は当ててから閉じる（読めなければ捨てる）、検索は閉じる。
         if self.line.is_some() {
             self.commit_field(cx);
@@ -1394,6 +1468,8 @@ fn message(text: impl Into<SharedString>) -> gpui::Div {
 struct Overlay {
     size: (i64, i64),
     shapes: Vec<EmuRect>,
+    /// 何も打っていないタイトル・本文の枠。
+    empty: Vec<EmuRect>,
     marquee: Option<EmuRect>,
     /// 表の選んだセルの範囲。
     cells: Option<EmuRect>,
@@ -1406,6 +1482,7 @@ impl Overlay {
             return Self {
                 size,
                 shapes: Vec::new(),
+                empty: Vec::new(),
                 marquee: None,
                 cells: None,
             };
@@ -1436,6 +1513,7 @@ impl Overlay {
         Self {
             size,
             shapes,
+            empty: st::empty_placeholders(slide),
             marquee,
             cells: panel::table_range_rect(doc),
         }
@@ -1450,6 +1528,13 @@ impl Overlay {
             let (x, y, w, h) = st::to_px(area, self.size, r);
             Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
         };
+        for r in &self.empty {
+            window.paint_quad(gpui::outline(
+                to_bounds(r),
+                theme::TEXT_MUTED,
+                BorderStyle::Dashed,
+            ));
+        }
         for r in &self.shapes {
             window.paint_quad(gpui::outline(
                 to_bounds(r),
@@ -1620,6 +1705,7 @@ mod tests {
             text_cache: None,
             cells: None,
             notes_view: None,
+            clip: None,
         };
         let mut phase = Phase::Ready(Box::new(doc));
         assert_eq!(

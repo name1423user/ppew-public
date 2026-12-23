@@ -291,14 +291,12 @@ fn form_ui_undo_after_save_writes_the_old_value() {
     let mut h = ppew_pdfcore::edit::History::new();
     s.set_text(0, EDIT, "x").unwrap();
     flush(&mut s, &mut m, &mut h);
-    let written = s.values.clone();
-    s.rebase_saved(&written, &Default::default());
-    s.sync_from(&m.fields);
-    assert!(s.pending().is_empty());
+    s.saved = s.values.clone();
+    assert!(!s.is_dirty());
     h.undo(&mut m).unwrap();
     s.sync_from(&m.fields);
-    // 保存した "x" から元の空に戻る記入は、書き直さないと消えない。
-    assert_eq!(s.pending(), vec![("t".into(), String::new())]);
+    // 保存は開いた時点の内容に書き足すので、値を渡さずに書き直せば元の空に戻る。
+    assert!(s.pending().is_empty() && s.is_dirty());
 }
 
 #[test]
@@ -355,9 +353,9 @@ fn form_ui_font_size_is_pending_until_saved() {
     s.nudge_size(0, EDIT, 2.0).unwrap();
     assert!(s.is_dirty());
     assert_eq!(s.pending(), vec![("t".into(), "a".into())]);
-    let written = s.sizes.clone();
-    s.rebase_saved(&Default::default(), &written);
+    s.saved_sizes = s.sizes.clone();
     assert!(!s.is_dirty());
+    assert_eq!(s.pending(), vec![("t".into(), "a".into())]);
     assert_eq!(s.text_size(0), Some(14.0));
     s.nudge_size(0, EDIT, 1000.0).unwrap();
     assert_eq!(s.text_size(0), Some(MAX_SIZE));

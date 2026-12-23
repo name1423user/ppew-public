@@ -114,6 +114,13 @@ impl Editor {
         if matches!(edit, Edit::Replace { .. }) {
             return Err(EditError::OutOfRange);
         }
+        // 入れ子の表は、間にあっても消さない（本文の `DeleteRange` と違う）。
+        if let (Edit::DeleteRange { from, to }, Some(b)) = (&edit, at.blocks(self.document()))
+            && b.get(from.block..=to.block)
+                .is_some_and(|r| r.iter().any(|b| !matches!(b, Block::Paragraph(_))))
+        {
+            return Err(EditError::NotParagraph);
+        }
         self.edit_cell(at, |e| e.apply(edit))
     }
 

@@ -17,6 +17,7 @@ use ppew_ui::{icon, notice, panel, shell};
 use crate::command_palette::Command;
 use crate::grid::HDR_W;
 use crate::sheet_view::{self, Book, Pane};
+use crate::structure::StructCmd;
 use crate::ui_layout::{self, FORMULA_H, Layout, NAME_BOX_W, READER_BAR_H};
 use crate::{
     DraggedTab, Phase, SheetsApp, chart_outline, disabled, edit_line, grid_cells, input_children,
@@ -131,15 +132,21 @@ impl SheetsApp {
         let (x, y) = sheet_view::to_grid(&l, f32::from(e.position.x), f32::from(e.position.y));
         let fz = b.panes();
         let src = &*b.sheets[b.active].1;
-        let Some(at) = b.state.hit_test(x, y, src, fz) else {
+        let head = b.state.hit_head(x, y, src, fz);
+        let at = b.state.hit_test(x, y, src, fz);
+        if head.is_none() && at.is_none() {
             return;
-        };
+        }
         b.leave_field();
         if !b.commit_edit() {
             cx.notify();
             return;
         }
-        if !b.sel.rect(b.state.sel).contains(at.0, at.1) {
+        if let Some(head) = head {
+            b.right_click_head(head);
+        } else if let Some(at) = at
+            && !b.sel.rect(b.state.sel).contains(at.0, at.1)
+        {
             let src = &*b.sheets[b.active].1;
             b.state.select(at.0, at.1, src, l.view(), fz);
             b.sel.collapse();
@@ -350,8 +357,25 @@ impl SheetsApp {
             );
         }
         if let Some(m @ Menu::Cell { x, y }) = self.menu {
-            let menu = self.dropdown(m, 240., cx, |v, menu, cx| {
-                menu.child(v.command_row(("cell", 0), "この数字はどこから", Command::Explain, cx))
+            // 行・列の見出し（全体の選択）では、挿入・削除・非表示も出す。
+            let whole = b.sel.whole;
+            let menu = self.dropdown(m, 240., cx, |v, mut menu, cx| {
+                for (i, s) in StructCmd::BUTTONS.into_iter().enumerate() {
+                    if s.enabled(whole) {
+                        let row =
+                            v.command_row(("cell-struct", i), s.name(), Command::Struct(s), cx);
+                        menu = menu.child(row);
+                    }
+                }
+                if whole.is_none() {
+                    menu = menu.child(v.command_row(
+                        ("cell", 0),
+                        "この数字はどこから",
+                        Command::Explain,
+                        cx,
+                    ));
+                }
+                menu
             });
             grid = grid.children(menu.map(|menu| {
                 deferred(

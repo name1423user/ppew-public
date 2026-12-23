@@ -25,6 +25,10 @@ pub fn allows_key(k: CellKey) -> bool {
     matches!(
         k,
         CellKey::Move { .. }
+            | CellKey::Jump { .. }
+            | CellKey::Page { .. }
+            | CellKey::Goto { .. }
+            | CellKey::SelectAll
             | CellKey::Commit { .. }
             | CellKey::Cancel
             | CellKey::ClearCopy
@@ -51,6 +55,7 @@ pub fn allows_command(cmd: Command) -> bool {
             | Command::Freeze
             | Command::Unfreeze
             | Command::ExportPdf
+            | Command::Print
             | Command::Open
             | Command::NewBook
             | Command::ToggleReader
