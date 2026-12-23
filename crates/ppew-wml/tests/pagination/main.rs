@@ -618,7 +618,7 @@ fn pagination_match_square_wrap_narrows_lines_beside_the_figure() {
             let gl = body.glyphs[i].as_ref().unwrap();
             let chars = gl.para.ranges.iter().map(|r| r.len() / 3);
             chars
-                .zip(&gl.lines)
+                .zip(gl.lines.iter())
                 .map(|(n, l)| (n, l.runs[0].glyphs[0].x))
                 .collect()
         };

@@ -258,7 +258,8 @@ pub struct LineGlyphs {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GlyphLayout {
     pub para: ParaLines,
-    pub lines: Vec<LineGlyphs>,
+    /// 打つたびの組み直しで段落ごとに写すので、写しを軽くする（AC-029）。
+    pub lines: Arc<Vec<LineGlyphs>>,
 }
 
 /// `layout_runs` と同じ行分けに、各行のグリフを付ける（画面・PDF 用。AS-004）。
@@ -282,7 +283,10 @@ pub fn layout_glyphs_around(
     float: Option<&Float>,
 ) -> GlyphLayout {
     let (para, lines) = layout(fonts, runs, size_pt, width_pt, fmt, float, true);
-    GlyphLayout { para, lines }
+    GlyphLayout {
+        para,
+        lines: Arc::new(lines),
+    }
 }
 
 /// `layout_glyphs_around` と同じ結果を、同じ入力の控えがあれば使い回して返す（1文字ごとに全部の段落を組み直さない）。
