@@ -20,6 +20,7 @@ use crate::table_ui::{self, Dir, TableSel};
 use crate::{outline, toolbar_state};
 
 pub const VERTICAL_NOTICE: &str = "縦書きの編集にはまだ対応していません";
+pub const CUT_TABLE: &str = "表を含む選択は切り取れません（コピーか削除はできます）";
 /// 本文でだけできる操作を、セルの中で断るときの一言。
 pub const IN_CELL: &str = "表のセルの中では使えません";
 
@@ -1438,6 +1439,12 @@ impl TextInput {
         if !self.allowed() {
             return None;
         }
+        let (from, to) = self.selection();
+        // コピーは表を文字にするので、切り取ると貼り戻せない。
+        if self.crosses_object(from.block, to.block) {
+            self.notice = Some(CUT_TABLE.to_string());
+            return None;
+        }
         let t = self.copy()?;
         self.delete_selection();
         Some(t)
@@ -1992,5 +1999,29 @@ mod tests {
         assert_eq!(t.head(), at(8));
         t.select_paragraph();
         assert_eq!(t.selection(), (at(0), at(11)));
+    }
+
+    #[test]
+    fn a_selection_over_a_table_copies_as_text_deletes_and_undoes_but_does_not_cut() {
+        let mut t = TextInput::new_blank();
+        t.insert("ab\ncd");
+        t.click(
+            Pos {
+                block: 0,
+                offset: 2,
+            },
+            false,
+        );
+        assert!(t.edit_body(|e, from, _| e.insert_table(from.block + 1, 1, 2)));
+        let n = t.editor().document().body.len();
+        t.key(Key::SelectAll, false);
+        assert_eq!(t.cut(), None);
+        assert_eq!(t.editor().document().body.len(), n);
+        assert_eq!(t.copy().as_deref(), Some("ab\n\t\ncd"));
+        t.key(Key::Delete, false);
+        assert_eq!(t.text(), "");
+        assert_eq!(t.editor().document().body.len(), 1);
+        t.undo();
+        assert_eq!(t.editor().document().body.len(), n);
     }
 }
