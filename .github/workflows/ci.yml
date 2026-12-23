@@ -149,7 +149,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: bash scripts/check.sh
+      # 落ちたテストを1回でまとめて出す
+      - run: bash scripts/check.sh --no-fail-fast
       # シェーダーのコンパイル（fxc.exe）は release だけで走るので、入れる時と同じビルドも確かめる
       - name: release ビルド（scripts/windows/install.ps1 と同じ）
         run: cargo build --release --locked -p ppew-writer -p ppew-sheets -p ppew-slides -p ppew-pdf

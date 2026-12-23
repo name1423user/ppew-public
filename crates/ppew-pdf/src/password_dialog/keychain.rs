@@ -96,7 +96,14 @@ mod keychain_tests {
 
     #[test]
     fn password_dialog_keychain_url_is_per_file() {
-        assert_eq!(keychain_url(Path::new("/a/b.pdf")), "ppew-pdf:/a/b.pdf");
+        // Windows では `/a/b.pdf` にドライブ名が付き、区切りも `\\` になる。
+        let want = if cfg!(windows) {
+            "a\\b.pdf"
+        } else {
+            "/a/b.pdf"
+        };
+        let url = keychain_url(Path::new("/a/b.pdf"));
+        assert!(url.starts_with("ppew-pdf:") && url.ends_with(want), "{url}");
         assert_ne!(
             keychain_url(Path::new("/a/b.pdf")),
             keychain_url(Path::new("/c/b.pdf"))
