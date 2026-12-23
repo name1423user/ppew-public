@@ -56,12 +56,122 @@ fn write_new<W: Write + Seek>(pres: &Presentation, out: W) -> Result<(W, usize),
         }
         slide.shapes = prepare(std::mem::take(&mut slide.shapes), &mut images, &mut omitted);
     }
-    let skeleton = skeleton(pres.slide_size, &images)?;
+    // プレースホルダの無い資料（新しい資料）には、タイトル用・本文用のレイアウトも足す。
+    // ある資料（.ppt の変換）はマスターの書式を継いで見た目が変わらないように、白紙だけ。
+    let layouts = !pres.slides.iter().any(|s| has_placeholder(&s.shapes));
+    let skeleton = skeleton(pres.slide_size, &images, layouts)?;
     let pkg = open_package_bytes(skeleton, &Limits::default()).map_err(|_| SaveError::Broken)?;
     let base = load_presentation(&pkg).map_err(|_| SaveError::Broken)?;
     let mut w = Writer::new(&pkg, &base)?;
     w.run(&pres)?;
     Ok((w.finish(out)?, omitted))
+}
+
+fn has_placeholder(shapes: &[Shape]) -> bool {
+    shapes.iter().any(|s| {
+        s.placeholder.is_some()
+            || matches!(&s.kind, ShapeKind::Group { children, .. } if has_placeholder(children))
+    })
+}
+
+/// レイアウトとマスターのプレースホルダ1つ。位置は 16:9（12192000×6858000）の値を大きさに合わせる。
+/// `ph` は `p:ph` の属性、`body` は `a:bodyPr` の属性、`list` は `a:lstStyle` の中身。
+fn placeholder(
+    (cx, cy): (i64, i64),
+    id: u32,
+    name: &str,
+    ph: &str,
+    [x, y, w, h]: [i64; 4],
+    body: &str,
+    list: &str,
+) -> String {
+    let across = |v: i64| v.saturating_mul(cx) / 12_192_000;
+    let down = |v: i64| v.saturating_mul(cy) / 6_858_000;
+    format!(
+        "<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"{name}\"/><p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr>\
+<p:nvPr><p:ph {ph}/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"{}\" cy=\"{}\"/></a:xfrm></p:spPr>\
+<p:txBody><a:bodyPr {body}/><a:lstStyle>{list}</a:lstStyle><a:p><a:endParaRPr lang=\"ja-JP\"/></a:p></p:txBody></p:sp>",
+        across(x),
+        down(y),
+        across(w),
+        down(h)
+    )
+}
+
+/// タイトルと本文の書式（`p:txStyles`）。
+fn text_styles() -> String {
+    let run = |sz: u32, font: &str| {
+        format!(
+            "<a:defRPr sz=\"{sz}\"><a:solidFill><a:schemeClr val=\"tx1\"/></a:solidFill>\
+<a:latin typeface=\"+{font}-lt\"/><a:ea typeface=\"+{font}-ea\"/></a:defRPr>"
+        )
+    };
+    let body: String = [(228_600, 2800), (685_800, 2400), (1_143_000, 2000)]
+        .iter()
+        .enumerate()
+        .map(|(i, &(left, sz))| {
+            let n = i + 1;
+            format!(
+                "<a:lvl{n}pPr marL=\"{left}\" indent=\"-228600\"><a:buFont typeface=\"Arial\"/><a:buChar char=\"•\"/>{}</a:lvl{n}pPr>",
+                run(sz, "mn")
+            )
+        })
+        .collect();
+    format!(
+        "<p:txStyles><p:titleStyle><a:lvl1pPr>{}</a:lvl1pPr></p:titleStyle><p:bodyStyle>{body}</p:bodyStyle></p:txStyles>",
+        run(4400, "mj")
+    )
+}
+
+/// 白紙のほかに足すレイアウト（`p:sldLayout/@type`・名前・中のプレースホルダ）。
+fn extra_layouts(size: (i64, i64)) -> [(&'static str, &'static str, String); 2] {
+    let center = "<a:lvl1pPr algn=\"ctr\"/>";
+    let sub = "<a:lvl1pPr marL=\"0\" indent=\"0\" algn=\"ctr\"><a:buNone/><a:defRPr sz=\"2400\"/></a:lvl1pPr>";
+    [
+        (
+            "title",
+            "タイトル スライド",
+            placeholder(
+                size,
+                2,
+                "タイトル 1",
+                "type=\"ctrTitle\"",
+                [1_524_000, 1_122_363, 9_144_000, 2_387_600],
+                "anchor=\"b\"",
+                center,
+            ) + &placeholder(
+                size,
+                3,
+                "サブタイトル 2",
+                "type=\"subTitle\" idx=\"1\"",
+                [1_524_000, 3_602_038, 9_144_000, 1_655_762],
+                "",
+                sub,
+            ),
+        ),
+        ("obj", "タイトルと本文", title_and_body(size, "")),
+    ]
+}
+
+/// タイトルと本文のプレースホルダ（マスターと「タイトルと本文」で同じ位置）。`body_type` は本文の `p:ph` の type。
+fn title_and_body(size: (i64, i64), body_type: &str) -> String {
+    placeholder(
+        size,
+        2,
+        "タイトル 1",
+        "type=\"title\"",
+        [838_200, 365_125, 10_515_600, 1_325_563],
+        "anchor=\"ctr\"",
+        "",
+    ) + &placeholder(
+        size,
+        3,
+        "本文 2",
+        &format!("{body_type} idx=\"1\""),
+        [838_200, 1_825_625, 10_515_600, 4_351_338],
+        "",
+        "",
+    )
 }
 
 /// 写し元を外し、マスター由来の図形を普通の図形にし、書けない図形を省く。画像の部品名を付け替える。
@@ -148,7 +258,11 @@ const REL_BASE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/re
 fn skeleton(
     (cx, cy): (ppew_core::model::Emu, ppew_core::model::Emu),
     images: &HashMap<String, (String, std::sync::Arc<[u8]>)>,
+    layouts: bool,
 ) -> Result<Vec<u8>, SaveError> {
+    let size = (cx.0, cy.0);
+    let extra = layouts.then(|| extra_layouts(size));
+    let extra: &[(&str, &str, String)] = extra.as_ref().map_or(&[], |e| &e[..]);
     let rels = |items: &[(&str, &str)]| {
         let mut s = format!("<Relationships xmlns=\"{NS_RELS}\">");
         for (i, (ty, target)) in items.iter().enumerate() {
@@ -184,6 +298,11 @@ fn skeleton(
     ] {
         ct += &format!("<Override PartName=\"{part}\" ContentType=\"{ty}\"/>");
     }
+    for n in 2..2 + extra.len() {
+        ct += &format!(
+            "<Override PartName=\"/ppt/slideLayouts/slideLayout{n}.xml\" ContentType=\"{CT_LAYOUT}\"/>"
+        );
+    }
     ct += "</Types>";
     let ns = format!("xmlns:a=\"{NS_A}\" xmlns:r=\"{NS_R}\" xmlns:p=\"{NS_P}\"");
     let tree = "<p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>\
@@ -193,17 +312,42 @@ fn skeleton(
 <p:sldSz cx=\"{}\" cy=\"{}\"/><p:notesSz cx=\"6858000\" cy=\"9144000\"/></p:presentation>",
         cx.0, cy.0
     );
+    // レイアウトの関係は rId1 から、テーマは最後。
+    let targets: Vec<String> = (1..=1 + extra.len())
+        .map(|n| format!("../slideLayouts/slideLayout{n}.xml"))
+        .collect();
+    let mut master_rels: Vec<(&str, &str)> = targets
+        .iter()
+        .map(|t| ("slideLayout", t.as_str()))
+        .collect();
+    master_rels.push(("theme", "../theme/theme1.xml"));
+    let ids: String = (1..=targets.len())
+        .map(|n| {
+            format!(
+                "<p:sldLayoutId id=\"{}\" r:id=\"rId{n}\"/>",
+                2_147_483_648usize + n
+            )
+        })
+        .collect();
+    let (master_tree, styles) = if extra.is_empty() {
+        (tree.to_owned(), String::new())
+    } else {
+        (
+            with_shapes(tree, &title_and_body(size, "type=\"body\"")),
+            text_styles(),
+        )
+    };
     let master = format!(
-        "<p:sldMaster {ns}><p:cSld><p:bg><p:bgRef idx=\"1001\"><a:schemeClr val=\"bg1\"/></p:bgRef></p:bg>{tree}</p:cSld>\
+        "<p:sldMaster {ns}><p:cSld><p:bg><p:bgRef idx=\"1001\"><a:schemeClr val=\"bg1\"/></p:bgRef></p:bg>{master_tree}</p:cSld>\
 <p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" accent3=\"accent3\" \
 accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/>\
-<p:sldLayoutIdLst><p:sldLayoutId id=\"2147483649\" r:id=\"rId1\"/></p:sldLayoutIdLst></p:sldMaster>"
+<p:sldLayoutIdLst>{ids}</p:sldLayoutIdLst>{styles}</p:sldMaster>"
     );
     let layout = format!(
         "<p:sldLayout {ns} type=\"blank\" preserve=\"1\"><p:cSld name=\"Blank\">{tree}</p:cSld>\
 <p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>"
     );
-    let parts: Vec<(String, Vec<u8>)> = [
+    let mut parts: Vec<(String, String)> = [
         ("[Content_Types].xml", ct),
         (
             "_rels/.rels",
@@ -220,10 +364,7 @@ accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folH
         ("ppt/slideMasters/slideMaster1.xml", master),
         (
             "ppt/slideMasters/_rels/slideMaster1.xml.rels",
-            rels(&[
-                ("slideLayout", "../slideLayouts/slideLayout1.xml"),
-                ("theme", "../theme/theme1.xml"),
-            ]),
+            rels(&master_rels),
         ),
         ("ppt/slideLayouts/slideLayout1.xml", layout),
         (
@@ -233,8 +374,27 @@ accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folH
         ("ppt/theme/theme1.xml", theme()),
     ]
     .into_iter()
-    .map(|(n, s)| (n.to_owned(), [PROLOG, s.as_bytes()].concat()))
+    .map(|(n, s)| (n.to_owned(), s))
     .collect();
+    for (i, (kind, name, shapes)) in extra.iter().enumerate() {
+        let n = i + 2;
+        parts.push((
+            format!("ppt/slideLayouts/slideLayout{n}.xml"),
+            format!(
+                "<p:sldLayout {ns} type=\"{kind}\" preserve=\"1\"><p:cSld name=\"{name}\">{}</p:cSld>\
+<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>",
+                with_shapes(tree, shapes)
+            ),
+        ));
+        parts.push((
+            format!("ppt/slideLayouts/_rels/slideLayout{n}.xml.rels"),
+            rels(&[("slideMaster", "../slideMasters/slideMaster1.xml")]),
+        ));
+    }
+    let parts: Vec<(String, Vec<u8>)> = parts
+        .into_iter()
+        .map(|(n, s)| (n, [PROLOG, s.as_bytes()].concat()))
+        .collect();
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     // 画像は資料モデルの中身を写さずに書く（L-3）
     let pictures = images
@@ -249,6 +409,11 @@ accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folH
         zip.write_all(data)?;
     }
     Ok(zip.finish()?.into_inner())
+}
+
+/// 空の `p:spTree` に図形を入れる。
+fn with_shapes(tree: &str, shapes: &str) -> String {
+    tree.replace("</p:spTree>", &format!("{shapes}</p:spTree>"))
 }
 
 /// Office の既定に近い最小のテーマ。
@@ -373,7 +538,7 @@ mod tests {
             ),
             ("b".to_owned(), ("/ppt/media/image2.xml".to_owned(), data)),
         ]);
-        let zip = skeleton((Emu(100), Emu(200)), &images).unwrap(); // allow-compliance
+        let zip = skeleton((Emu(100), Emu(200)), &images, false).unwrap(); // allow-compliance
         let mut archive = zip::ZipArchive::new(Cursor::new(zip)).unwrap(); // allow-compliance
         let mut ct = String::new();
         archive

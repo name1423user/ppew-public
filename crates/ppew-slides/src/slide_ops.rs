@@ -9,6 +9,20 @@ use std::collections::VecDeque;
 use ppew_core::edit::{EditError, Op, UNDO_LIMIT, new_slide_from_layout_op};
 use ppew_core::model::{Emu, Presentation, Slide, SourceRef};
 
+/// 新しい資料の「タイトルと本文」のレイアウトの名前（ppew-ooxml の新規保存のひな形と同じ）。
+const TITLE_AND_BODY: &str = "タイトルと本文";
+
+/// 選ばずに足すときのレイアウト。今のスライドと同じ。今が何も打つ所の無い白紙で、資料に
+/// 「タイトルと本文」があれば（新しい資料の1枚目）そちら。
+pub fn default_layout(pres: &Presentation, current: usize) -> Option<usize> {
+    let base = pres.slides.get(current)?.layout?;
+    if !pres.layouts.get(base)?.placeholders.is_empty() {
+        return Some(base);
+    }
+    let body = pres.layouts.iter().position(|l| l.name == TITLE_AND_BODY);
+    Some(body.unwrap_or(base))
+}
+
 /// 「追加」の操作と、足したスライドの番号。`current` の次（0枚なら先頭）に入れる。
 /// `layout` を選べばそのレイアウト、無ければ今のスライドのレイアウト（.ppt などレイアウトの一覧が
 /// 無い資料では、今のスライドの飾りだけを写した空のスライド）。
@@ -26,7 +40,7 @@ pub fn add_slide_op(
     let valid = |l: &usize| *l < pres.layouts.len();
     let layout = layout
         .filter(valid)
-        .or_else(|| base.and_then(|s| s.layout).filter(valid))
+        .or_else(|| default_layout(pres, current))
         .or_else(|| (base.is_none() && !pres.layouts.is_empty()).then_some(0));
     let op = match layout {
         Some(l) => new_slide_from_layout_op(pres, l, index)?,

@@ -925,3 +925,32 @@ fn delete_on_the_slide_list_removes_the_slide() {
     app.keys("escape delete");
     assert_eq!(count(&app), before - 1);
 }
+
+/// 新しい資料: 最初の1枚は白紙のまま、足したスライドはタイトルと本文の枠を持ち、保存して開き直せる。
+#[test]
+fn a_new_deck_adds_title_and_body_slides() {
+    let path = root().join("new-layouts.pptx");
+    ppew_ooxml::save_presentation_new(&ppew_slides::slide_ops::blank_deck(), &path).unwrap();
+    let mut win = window(Some(path.clone()));
+    win.update(|v, _, cx| v.add_slide(None, cx));
+    win.update(|v, _, cx| v.add_slide(None, cx));
+    win.update(|v, _, _| v.save_blocking().unwrap());
+    let saved = load(&path);
+    let names: Vec<&str> = saved.layouts.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["Blank", "タイトル スライド", "タイトルと本文"]);
+    let kinds: Vec<Vec<&str>> = saved
+        .slides
+        .iter()
+        .map(|s| {
+            let ph = s.shapes.iter().filter_map(|s| s.placeholder.as_ref());
+            ph.map(|p| p.kind.as_str()).collect()
+        })
+        .collect();
+    assert_eq!(kinds, [vec![], vec!["title", "obj"], vec!["title", "obj"]]);
+    let title = &saved.slides[1].shapes[0];
+    assert_eq!(title.transform.rect.x.0, 838_200);
+    let ShapeKind::Geometry(g) = &title.kind else {
+        panic!("図形ではない");
+    };
+    assert!(g.text.is_some());
+}
