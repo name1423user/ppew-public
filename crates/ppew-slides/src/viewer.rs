@@ -888,6 +888,11 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
+        if ks.key == "p" && m.secondary(cx) && !m.shift {
+            self.run_command(ppew_slides::command_palette::Command::Print, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if rd::is_toggle_key(&ks.key, m.secondary(cx), m.shift) {
             self.toggle_reader(cx);
             cx.stop_propagation();
@@ -1117,6 +1122,56 @@ impl Viewer {
         self.edit(ops, cx);
     }
 
+    /// 印刷（⌘P）: 一時フォルダに書き出して閲覧ソフトで開く。
+    fn print(&mut self, cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let name = pdf_name(&doc.path);
+        match ppew_ui::print::temp_pdf(name.trim_end_matches(".pdf")) {
+            Ok(path) => self.write_pdf(path, true, cx),
+            Err(e) => self.notify(e, true, cx),
+        }
+    }
+
+    /// 全スライドを裏で `path` に書き出す。`open` なら続けて閲覧ソフトで開く。
+    fn write_pdf(&mut self, path: PathBuf, open: bool, cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        if self.exporting {
+            return;
+        }
+        let (pres, fonts) = (doc.presentation.clone(), doc.fonts.clone());
+        self.exporting = true;
+        self.notify("PDF に書き出しています…", false, cx);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    {
+                        let mut fonts = fonts.lock().unwrap_or_else(|e| e.into_inner());
+                        ppew_core::pdf::export_presentation(&pres, &mut fonts, &path)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    if open {
+                        ppew_ui::print::open(&path)?;
+                    }
+                    Ok::<(), String>(())
+                })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                v.exporting = false;
+                match result {
+                    Ok(()) if open => v.notify(ppew_ui::print::MSG_OPENED, false, cx),
+                    Ok(()) => v.notify("PDF に書き出しました", false, cx),
+                    Err(e) => v.notify(e, true, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
     /// 「PDF」: 保存先を選んで、全スライドを裏で PDF に書き出す（AC-014）。
     fn export_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Phase::Ready(doc) = &self.phase else {
@@ -1139,31 +1194,7 @@ impl Viewer {
                 }
                 _ => return, // 取り消した
             };
-            let Ok(Some((pres, fonts))) = this.update(cx, |v, cx| {
-                let Phase::Ready(doc) = &v.phase else {
-                    return None;
-                };
-                v.exporting = true;
-                let job = (doc.presentation.clone(), doc.fonts.clone());
-                v.notify("PDF に書き出しています…", false, cx);
-                Some(job)
-            }) else {
-                return;
-            };
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let mut fonts = fonts.lock().unwrap_or_else(|e| e.into_inner());
-                    ppew_core::pdf::export_presentation(&pres, &mut fonts, &path)
-                })
-                .await;
-            let _ = this.update(cx, |v, cx| {
-                v.exporting = false;
-                match result {
-                    Ok(()) => v.notify("PDF に書き出しました", false, cx),
-                    Err(e) => v.notify(e.to_string(), true, cx),
-                }
-            });
+            let _ = this.update(cx, |v, cx| v.write_pdf(path, false, cx));
         })
         .detach();
     }

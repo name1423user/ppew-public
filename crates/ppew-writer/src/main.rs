@@ -64,6 +64,7 @@ use gpui::{
 };
 use ppew_core::layout::FontSystem;
 use ppew_ui::canvas::paint::{FontRegistry, PreparedSlide};
+use ppew_ui::print;
 use ppew_ui::{shell, theme};
 use ppew_wml::cell_edit::CellAt;
 use ppew_wml::edit::Pos;
@@ -711,6 +712,41 @@ impl WriterApp {
         .detach();
     }
 
+    // mutants: untested — 閲覧ソフトを起こす配線（書き出しは pdf_export、開き方は ppew_ui::print でテスト済み）
+    fn print(&mut self, cx: &mut Context<Self>) {
+        let Some(o) = self.open.as_mut() else {
+            return;
+        };
+        cx.notify();
+        let name = pdf_export::default_name(o.save.path());
+        let written = print::temp_pdf(name.trim_end_matches(".pdf")).and_then(|path| {
+            pdf_export::export(o.input.editor().document(), &o.view, &path).map(|()| path)
+        });
+        let path = match written {
+            Ok(p) => p,
+            Err(e) => {
+                o.message = Some(e);
+                return;
+            }
+        };
+        cx.spawn(async move |this, cx| {
+            let done = cx.background_spawn(async move { print::open(&path) }).await;
+            let _ = this.update(cx, |v, cx| {
+                if let Some(o) = v.open.as_mut() {
+                    match done {
+                        Ok(()) => {
+                            o.message = None;
+                            o.input.notice = Some(print::MSG_OPENED.into());
+                        }
+                        Err(e) => o.message = Some(e),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     // mutants: untested — 保存先の選択画面の結果を png_export::export に渡すだけ（書き出しは png_export でテスト済み）
     fn export_png(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(o) = self.open.as_ref() else {
@@ -989,6 +1025,7 @@ impl WriterApp {
                 "r" if shift => self.run_command(Command::ReaderMode, window, cx),
                 "n" => open_window(cx, true, None),
                 "o" => self.run_command(Command::Open, window, cx),
+                "p" if !shift => self.run_command(Command::Print, window, cx),
                 "f" => self.run_command(Command::Find, window, cx),
                 "h" if !self.reader.on => self.run_command(Command::Replace, window, cx),
                 "s" if shift => self.save_as(window, cx),
@@ -1306,6 +1343,7 @@ impl WriterApp {
             Command::Save => self.save(window, cx),
             Command::SaveAs => self.save_as(window, cx),
             Command::ExportPdf => self.export_pdf(window, cx),
+            Command::Print => self.print(cx),
             Command::ExportPng => self.export_png(window, cx),
             Command::Versions => self.open_versions(window, cx),
             Command::PasteLinked => self.paste_linked(cx),

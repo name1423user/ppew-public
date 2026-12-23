@@ -200,6 +200,7 @@ impl Viewer {
             Command::Reload => self.reload(window, cx),
             Command::Overwrite => self.overwrite(cx),
             Command::ExportPdf => self.export_pdf(window, cx),
+            Command::Print => self.print(cx),
             Command::StartShow => self.start_show(0, window, cx),
             Command::StartShowHere => {
                 if let Phase::Ready(doc) = &self.phase {
@@ -341,7 +342,7 @@ fn glyph(c: Command) -> Option<&'static str> {
     Some(match c {
         C::Open => icon::OPEN,
         C::Save | C::SaveAs => icon::SAVE,
-        C::ExportPdf => icon::PDF,
+        C::ExportPdf | C::Print => icon::PDF,
         C::StartShow | C::StartShowHere => icon::PLAY,
         C::ToggleReader => icon::EYE,
         C::Undo => icon::UNDO,

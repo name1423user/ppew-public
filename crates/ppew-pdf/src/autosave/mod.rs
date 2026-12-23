@@ -178,6 +178,12 @@ pub fn save_to(job: Job, dest: &Path) -> Result<Done, &'static str> {
     }
 }
 
+/// いまの状態（未保存の注釈・記入を含む）を `dest` に書く。開いているファイルは読むだけ。
+pub fn print_copy(job: &Job, dest: &Path) -> Result<(), &'static str> {
+    let (_, out) = build(job)?;
+    std::fs::write(dest, out).map_err(|_| "印刷用の PDF を書けません")
+}
+
 /// (書き足す元, 書く内容)。
 fn build(job: &Job) -> Result<(Arc<Vec<u8>>, Vec<u8>), &'static str> {
     let base = match &job.base {

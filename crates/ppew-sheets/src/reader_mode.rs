@@ -55,6 +55,7 @@ pub fn allows_command(cmd: Command) -> bool {
             | Command::Freeze
             | Command::Unfreeze
             | Command::ExportPdf
+            | Command::Print
             | Command::Open
             | Command::NewBook
             | Command::ToggleReader

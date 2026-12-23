@@ -116,6 +116,8 @@ pub enum Command {
     /// 別名で保存（.xlsx）。
     SaveAs,
     ExportPdf,
+    /// PDF にして閲覧ソフトで開く（⌘P）。
+    Print,
     Open,
     /// 新しい表（⌘N。編集画面からは新しいウィンドウで）。
     NewBook,
@@ -694,9 +696,10 @@ pub fn entries() -> Vec<Entry> {
     add(
         ExportPdf,
         "PDF に書き出す".into(),
-        "ぴーでぃーえふ 書き出し エクスポート 出力 印刷 pdf export",
+        "ぴーでぃーえふ 書き出し エクスポート 出力 pdf export",
         "",
     );
+    add(Print, "印刷".into(), "いんさつ print", sc("⌘P", "Ctrl+P"));
     add(Open, "ファイルを開く".into(), "ひらく 開く open", "");
     add(
         NewBook,
@@ -855,6 +858,7 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
         && !matches!(
             cmd,
             Command::ExportPdf
+                | Command::Print
                 | Command::Open
                 | Command::Zoom(_)
                 | Command::ZoomReset
@@ -1300,6 +1304,7 @@ mod tests {
             Command::Save,
             Command::SaveAs,
             Command::ExportPdf,
+            Command::Print,
             Command::Open,
             Command::NewBook,
             Command::TogglePanel,
@@ -1341,6 +1346,7 @@ mod tests {
             ("bold", Command::Flag(Flag::Bold)),
             ("太字", Command::Flag(Flag::Bold)),
             ("pdf", Command::ExportPdf),
+            ("印刷", Command::Print),
             ("ＰＤＦ", Command::ExportPdf),
             ("こてい", Command::Freeze),
             ("枠", Command::Freeze),
@@ -1454,7 +1460,8 @@ mod tests {
             assert_eq!(zoom_key(key, false), None);
             assert_ne!(sc_of(c), Some(""));
         }
-        assert_eq!(e.iter().filter(|x| !x.shortcut.is_empty()).count(), 15);
+        assert_eq!(sc_of(Command::Print), Some(sc("⌘P", "Ctrl+P")));
+        assert_eq!(e.iter().filter(|x| !x.shortcut.is_empty()).count(), 16);
     }
 
     #[test]
@@ -1511,6 +1518,7 @@ mod tests {
             let r = available(x.command, &ctx);
             match x.command {
                 Command::ExportPdf
+                | Command::Print
                 | Command::Open
                 | Command::NewBook
                 | Command::ToggleReader

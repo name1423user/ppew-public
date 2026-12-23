@@ -57,6 +57,7 @@ use ppew_pdfcore::load::Limits;
 use ppew_pdfcore::model::Model;
 use ppew_ui::files::{External, Stamp, Watcher};
 use ppew_ui::line_input::LineInput;
+use ppew_ui::print;
 use ppew_ui::{button, shell, theme};
 use screen::APP;
 use search_ui::SearchState;
@@ -214,6 +215,8 @@ struct PdfApp {
     shown: u64,
     /// 保存などの失敗（目立つ帯に出し、次の操作まで残す）。
     error: Option<&'static str>,
+    /// 印刷の失敗（理由つき）。失敗の帯に出す。
+    print_error: Option<String>,
     /// 開いている「前の版をのぞく」。
     versions: Option<versions_ui::Versions>,
     /// GPUI に描かせた画像（画像の id → 画像）。使わなくなったら `release_images` が手放す。
@@ -288,6 +291,7 @@ impl PdfApp {
             seen: Default::default(),
             shown: 0,
             error: None,
+            print_error: None,
             versions: None,
             drawn: Default::default(),
         }
@@ -1269,6 +1273,13 @@ impl PdfApp {
         if self.versions.is_some() {
             return self.versions_key(event, window, cx);
         }
+        if cmd && key == "p" && !shift && !alt {
+            cx.stop_propagation();
+            if self.merge.is_none() && !self.modal_open() && self.field != Field::Password {
+                self.run_command(command_palette::Command::Print, window, cx);
+            }
+            return;
+        }
         // 入力欄の全選択と貼り付け（ダイアログの ⌘ 止めより先）。
         if cmd && key == "a" && !shift && !alt && self.field_focused(window) {
             cx.stop_propagation();
@@ -1984,6 +1995,50 @@ impl PdfApp {
         }
         self.close_after_save = close;
         self.write_changes(None, window, cx);
+    }
+
+    /// 印刷（⌘P）: 未保存の変更を含む写しを一時フォルダに書き、閲覧ソフトで開く。元のファイルは書かない。
+    fn print(&mut self, cx: &mut Context<Self>) {
+        self.print_error = None;
+        cx.notify();
+        // 書いている最中は、記入の差分が取れない。
+        if self.saving || self.writing {
+            self.annot.status = Some("保存しています…");
+            return;
+        }
+        if self.text_keep(cx) || !self.form_commit() {
+            return;
+        }
+        self.annot_text_done(true, cx);
+        if self.annot.pending.is_some() || !matches!(self.state, State::Ready(_)) {
+            return;
+        }
+        let Some(job) = self.job() else {
+            return;
+        };
+        let name = job
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move {
+                    let path = print::temp_pdf(&name)?;
+                    autosave::print_copy(&job, &path)?;
+                    print::open(&path)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match done {
+                    Ok(()) => app.annot.status = Some(print::MSG_OPENED),
+                    Err(e) => app.print_error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn job(&self) -> Option<autosave::Job> {

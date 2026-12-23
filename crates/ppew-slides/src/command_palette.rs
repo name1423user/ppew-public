@@ -58,6 +58,8 @@ pub enum Command {
     /// 外の版の控えを取ってから、自分の編集で上書きする（通知バーと同じ）。
     Overwrite,
     ExportPdf,
+    /// PDF にして閲覧ソフトで開く（⌘P）。
+    Print,
     /// 前の版をのぞく（UX-01）。
     Versions,
     /// Sheets でコピーしたセルの数字を、つないで貼り付ける（UX-03）。
@@ -225,6 +227,7 @@ pub fn entries(layouts: &[String]) -> Vec<Entry> {
         "pdf 書き出し エクスポート 出力 保存",
         "",
     );
+    add(Print, "印刷".into(), "いんさつ print", sc("⌘P", "Ctrl+P"));
     add(
         ExportCopy,
         ".pptx の写しを書き出す".into(),
@@ -598,6 +601,7 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
     let read_ok = matches!(
         cmd,
         New | ExportPdf
+            | Print
             | ExportCopy
             | StartShow
             | StartShowHere
@@ -622,6 +626,7 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
     let single = !matches!(ctx.kind, PanelKind::Slide | PanelKind::Multi);
     match cmd {
         ExportPdf
+        | Print
         | StartShow
         | StartShowHere
         | StartPresenter
@@ -979,6 +984,13 @@ mod tests {
         use Command::*;
         let c = ctx(PanelKind::Slide);
         assert!(available(ExportPdf, &c).is_ok());
+        assert!(available(Print, &c).is_ok());
+        assert!(available(Print, &Ctx { reading: true, ..c }).is_ok());
+        assert!(
+            entries(&[])
+                .iter()
+                .any(|x| x.command == Print && x.name == "印刷")
+        );
         assert!(available(Save, &c).is_ok());
         let reading = Ctx { reading: true, ..c };
         assert_eq!(available(Save, &reading), Err("閲覧モードでは使えません"));
