@@ -56,6 +56,19 @@ impl Viewer {
                 self.paste(cx);
                 true
             }
+            // 一覧を選んでいて図形を選んでいなければ、スライドに効く。
+            "d" if command && !editing && self.list_active && doc.selection.is_empty() => {
+                self.duplicate_slide(cx);
+                self.list_active = true;
+                true
+            }
+            "delete" | "backspace"
+                if !secondary && !editing && self.list_active && doc.selection.is_empty() =>
+            {
+                self.delete_slide(cx);
+                self.list_active = true;
+                true
+            }
             "d" if command && !editing => {
                 let shapes = self.selected_shapes();
                 self.paste_shapes(&shapes, cx);

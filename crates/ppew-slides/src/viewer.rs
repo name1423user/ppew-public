@@ -316,6 +316,8 @@ pub struct Viewer {
     over: FocusHandle,
     /// 題名の帯をつかんでいる（動かしたら窓を動かす）。
     moving: bool,
+    /// 最後に触ったのがスライド一覧（Delete・⌘D がスライドに効く）。
+    list_active: bool,
     /// 「動き」の欄で中身を開いている効果の番号。
     anim_open: Option<usize>,
     /// 閉じる前の問い（中は保存できない理由）。`closing` は問いと「別名で保存」の間。
@@ -410,6 +412,7 @@ impl Viewer {
             menu: None,
             over: cx.focus_handle(),
             moving: false,
+            list_active: false,
             anim_open: None,
             close_ask: None,
             closing: false,
@@ -674,6 +677,7 @@ impl Viewer {
         if ops.is_empty() {
             return;
         }
+        self.list_active = false;
         let result = doc
             .history
             .apply_group(Arc::make_mut(&mut doc.presentation), ops.clone());
@@ -1164,6 +1168,7 @@ impl Viewer {
     fn center_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.close_menus();
+        self.list_active = false;
         // 開いている入力欄: 数値は当ててから閉じる（読めなければ捨てる）、検索は閉じる。
         if self.line.is_some() {
             self.commit_field(cx);

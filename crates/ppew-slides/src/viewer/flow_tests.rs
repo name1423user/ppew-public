@@ -907,3 +907,21 @@ fn tab_moves_between_table_cells() {
     });
     assert_eq!(cells, ["a", "B", "c", ""]);
 }
+
+/// スライド一覧で選んだ後の Delete はそのスライドを消す。中央を押した後は消さない。
+#[test]
+fn delete_on_the_slide_list_removes_the_slide() {
+    let mut app = App::new("list-delete");
+    let count = |app: &App| app.doc(|d| d.presentation.slides.len());
+    let before = count(&app);
+    let center = app.inside(0, 0.5, 0.5);
+    app.update(|v, _, cx| v.add_slide(None, cx));
+    app.press("slide-row-0");
+    app.keys("delete");
+    assert_eq!(count(&app), before);
+    app.keys("backspace");
+    assert_eq!(count(&app), before - 1, "続けて消せる");
+    app.press_at(center);
+    app.keys("escape delete");
+    assert_eq!(count(&app), before - 1);
+}

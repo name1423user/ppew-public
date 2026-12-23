@@ -102,6 +102,7 @@ impl Viewer {
     /// 欄の中でボタンを押した: ノートの編集に入る（入っていればカーソルを置く。Shift で選択を広げる）。
     fn notes_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        self.list_active = false;
         let Phase::Ready(doc) = &self.phase else {
             return;
         };
