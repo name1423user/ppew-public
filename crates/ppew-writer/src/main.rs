@@ -996,6 +996,7 @@ impl WriterApp {
                 "a" => self.act(cx, |t| t.key(Key::SelectAll, false)),
                 "z" if shift => self.act(cx, TextInput::redo),
                 "z" => self.act(cx, TextInput::undo),
+                "y" if !cfg!(target_os = "macos") => self.act(cx, TextInput::redo),
                 "b" => self.act(cx, |t| t.toggle(true)),
                 "i" => self.act(cx, |t| t.toggle(false)),
                 "u" => self.act(cx, |t| t.toggle_effect(Effect::Underline)),
