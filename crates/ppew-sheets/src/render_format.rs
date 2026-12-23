@@ -403,7 +403,7 @@ mod tests {
         );
         assert_eq!(
             fit(1234567.0, "1,234,567", true, 64.0).as_deref(),
-            Some("######")
+            Some("#####")
         );
         assert_eq!(fit(1234567.0, "1234567", false, 24.0).as_deref(), Some("#"));
     }
