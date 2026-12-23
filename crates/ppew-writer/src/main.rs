@@ -282,6 +282,8 @@ struct WriterApp {
     /// 開いているプルダウンと、その焦点。
     menu: Option<Menu>,
     over: FocusHandle,
+    /// 右クリックした所のリンク（開くときに確認する）。
+    context_link: Option<String>,
     /// 長いプルダウン（スタイル）の行の焦点・スクロール・前の描画で焦点のあった行。
     menu_rows: Vec<FocusHandle>,
     menu_list: ScrollHandle,
@@ -432,6 +434,7 @@ impl WriterApp {
             outline_open: panels.outline,
             side: panels.side,
             menu: None,
+            context_link: None,
             over: cx.focus_handle(),
             menu_rows: vec![],
             menu_list: ScrollHandle::new(),

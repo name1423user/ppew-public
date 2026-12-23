@@ -67,6 +67,8 @@ pub struct TextEditor {
     /// 上下の移動で保つ横位置（文字の枠の座標）。
     goal_x: Option<f32>,
     pub marked: Option<Marked>,
+    /// その場に作ったばかりの枠で、まだ何も打っていない。最初の入力は枠の追加と同じ「元に戻す」に入れる。
+    pub fresh: bool,
     typing: TypingGroup,
     /// 何も選ばずに指定した書式。次に打つ文字に当てる（カーソルを動かすと消える）。
     pending: Vec<Format>,
@@ -339,6 +341,7 @@ impl TextEditor {
             cursor: pos,
             goal_x: None,
             marked: None,
+            fresh: false,
             typing: TypingGroup::default(),
             pending: Vec::new(),
         }
@@ -486,7 +489,8 @@ impl TextEditor {
         let merge = self
             .typing
             .continues(&self.target, kind, self.cursor, after, now_ms);
-        steps(ctx, merge && !had_selection)
+        let fresh = std::mem::take(&mut self.fresh);
+        steps(ctx, fresh || (merge && !had_selection))
     }
 
     /// 選択を消して、カーソルをその頭にする。

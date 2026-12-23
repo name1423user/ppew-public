@@ -506,11 +506,31 @@ pub struct Moving {
     pub rect: [f32; 4],
 }
 
-/// 本文の入力を待っている注釈（付箋・文字）。
+/// 本文の入力を待っている注釈（付箋・文字、または直している注釈）。
 pub struct Pending {
     pub created: Created,
     // shortcut: 1行だけ（`LineInput` は改行を入れない）。複数行が要るなら段落の入力欄を作る。
     pub input: LineInput,
+    /// 直している注釈の番号。`None` は新しく足す。
+    pub edit: Option<usize>,
+    /// 文字の枠を打った文に合わせる（左上を表示の pt で持つ）。ドラッグで決めた枠は `None`。
+    pub fit: Option<[f32; 2]>,
+}
+
+/// 1行の文字が入る枠の大きさ（pt）。折り返さず枠の外は切れるので、広めに見積もる。
+// shortcut: 大きさは新しく足すときの 12pt に決め打ち（`Annotation` が大きさを持たない）。
+pub fn text_box(text: &str) -> (f32, f32) {
+    let size = ppew_pdfcore::save::FREETEXT_SIZE;
+    let widest = text
+        .split('\n')
+        .map(|l| {
+            l.chars()
+                .map(|c| if c.is_ascii() { 0.7 } else { 1.0 })
+                .sum::<f32>()
+        })
+        .fold(1.0, f32::max);
+    let lines = text.split('\n').count() as f32;
+    (widest * size + 4.0, size * (0.4 + 1.2 * lines))
 }
 
 /// 右パネルで打ち込む注釈の値。
@@ -662,6 +682,8 @@ impl AnnotState {
                 self.pending = Some(Pending {
                     created: c,
                     input: LineInput::default(),
+                    edit: None,
+                    fit: None,
                 });
                 return true;
             }
@@ -677,6 +699,105 @@ impl AnnotState {
         ok
     }
 
+    /// ページの点 `p`（表示の pt）に、文字か付箋の本文の入力待ちを作る。
+    pub fn type_at(&mut self, tool: Tool, geom: &PageGeom, page: usize, p: [f32; 2]) {
+        self.draft = Some(Draft {
+            tool,
+            page,
+            start: p,
+            cur: [p[0] + 100.0, p[1] + 20.0],
+            points: Vec::new(),
+        });
+        self.commit(geom);
+        if let Some(q) = self.pending.as_mut().filter(|_| tool == Tool::Text) {
+            q.fit = Some(p);
+        }
+    }
+
+    /// 注釈 `index` の本文を直し始める。
+    pub fn edit_text(&mut self, mode: Mode, index: usize) -> bool {
+        let Some(e) = self
+            .model
+            .annotations
+            .get(index)
+            .filter(|e| mode.allows_edit() && e.change != Change::Deleted)
+        else {
+            return false;
+        };
+        self.pending = Some(Pending {
+            input: LineInput::new(e.value.contents.clone()),
+            created: Created {
+                annotation: e.value.clone(),
+                quads: Vec::new(),
+                strokes: Vec::new(),
+                line: None,
+                arrow: false,
+            },
+            edit: Some(index),
+            fit: None,
+        });
+        true
+    }
+
+    /// 打った文が入るように文字の枠を決める（確定の直前に呼ぶ）。直すときは広げるだけ。
+    pub fn fit_pending(&mut self, mode: Mode, geom: &PageGeom) {
+        let Some(q) = &mut self.pending else {
+            return;
+        };
+        let text = q.input.committed();
+        if q.created.annotation.kind != AnnotationKind::FreeText || text.trim().is_empty() {
+            return;
+        }
+        let (w, h) = text_box(&text);
+        let (pw, ph) = geom.display_size();
+        let place = |x: f32, y: f32, w: f32, h: f32| {
+            let (x, y) = (x.min(pw - w).max(0.0), y.min(ph - h).max(0.0));
+            geom.rect_to_user([x, y, (x + w).min(pw), (y + h).min(ph)])
+        };
+        match (q.edit, q.fit) {
+            (None, Some([x, y])) => q.created.annotation.rect = place(x, y, w, h),
+            (Some(index), _) if text != q.created.annotation.contents => {
+                let [x0, y0, x1, y1] = geom.rect_to_display(q.created.annotation.rect);
+                let (ow, oh) = (x1 - x0, y1 - y0);
+                if w > ow || h > oh {
+                    // 枠は透明なので、元に戻す1回目（本文）で見た目は戻る。
+                    let rect = place(x0, y0, w.max(ow), h.max(oh));
+                    q.created.annotation.rect = rect;
+                    self.apply(mode, Op::MoveAnnotation { index, rect });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// 選んだ文字の行（表示の pt の矩形）にマーカー・下線・取り消し線を引く。
+    pub fn mark(
+        &mut self,
+        mode: Mode,
+        geom: &PageGeom,
+        tool: Tool,
+        page: usize,
+        rows: &[[f32; 4]],
+    ) -> bool {
+        if !tool.is_markup() || rows.is_empty() {
+            return false;
+        }
+        let quads: Vec<[f32; 4]> = rows.iter().map(|r| geom.rect_to_user(*r)).collect();
+        let a = Annotation {
+            rect: bounds(&quads),
+            geometry: Geometry::Lines(quads),
+            style: None,
+            author: user_name(),
+            modified: pdf_now(),
+            stamp: String::new(),
+            kind: tool.kind(),
+            page,
+            contents: String::new(),
+            color: tool.color(),
+        };
+        self.apply(mode, Op::AddAnnotation(a))
+    }
+
     /// 入力待ちの注釈を本文つきで確定する。空の「文字」は作らない（付箋は空でもよい）。
     /// 適用できなければ `false` で、入力は残る。
     pub fn confirm_text(&mut self, mode: Mode) -> bool {
@@ -684,7 +805,27 @@ impl AnnotState {
             return false;
         };
         let mut a = p.created.annotation.clone();
-        a.contents = p.input.committed();
+        let text = p.input.committed();
+        if let Some(index) = p.edit {
+            let empty = a.kind == AnnotationKind::FreeText && text.trim().is_empty();
+            if empty {
+                self.status = Some(MSG_EMPTY_TEXT);
+            }
+            let ok = empty
+                || text == a.contents
+                || self.apply(
+                    mode,
+                    Op::SetAnnotationContents {
+                        index,
+                        contents: text,
+                    },
+                );
+            if ok {
+                self.pending = None;
+            }
+            return ok;
+        }
+        a.contents = text;
         if a.kind == AnnotationKind::FreeText && a.contents.trim().is_empty() {
             self.pending = None;
             return false;

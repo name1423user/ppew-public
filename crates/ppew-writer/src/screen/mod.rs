@@ -2,6 +2,7 @@
 // mutants: untested — GPUI の要素の組み立て（決まりは各モジュールでテスト済み）
 
 mod bars;
+mod context;
 mod dialogs;
 mod marks;
 mod pages;
@@ -10,8 +11,8 @@ mod start;
 mod toolbar;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, ElementInputHandler, MouseButton, ScrollHandle, Window,
-    canvas, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, ElementInputHandler, MouseButton, Pixels, Point, ScrollHandle,
+    Window, canvas, div, prelude::*, px,
 };
 use ppew_ui::menu::{menu_bar, menu_row, menu_row_off};
 use ppew_ui::shell::{self, spacer, text};
@@ -49,6 +50,8 @@ pub(crate) enum Menu {
     Review,
     /// 題名の帯の文書名。
     File,
+    /// 本文の右クリックのメニュー（押した位置）。
+    Context(Point<Pixels>),
 }
 
 impl WriterApp {
@@ -112,7 +115,7 @@ impl WriterApp {
         cx.notify();
     }
 
-    fn toggle_menu(&mut self, m: Menu, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_menu(&mut self, m: Menu, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.menu != Some(m);
         self.close_menu(window, cx);
         if open {
@@ -381,6 +384,7 @@ impl WriterApp {
             .children(self.bars(cx))
             .child(body)
             .child(self.status_bar(cx))
+            .children(self.context_menu_view(window, cx))
             .children(self.dialog_view(cx))
             .child(
                 // 打った文字と IME をこのビューへ回す。
