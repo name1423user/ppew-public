@@ -1317,6 +1317,8 @@ impl WriterApp {
             in_table: self.table_target().is_some(),
             in_cell: self.open.as_ref().is_some_and(|o| o.input.cell().is_some()),
             in_image: self.image_target().is_some(),
+            picture: self.picture_target().is_some(),
+            linked: self.has_link(),
         }
     }
 
@@ -1427,6 +1429,8 @@ impl WriterApp {
             }
             Command::Table(i) => self.run_table(i, cx),
             Command::Image(i) => self.run_image(i, cx),
+            Command::DeleteImage => self.delete_picture(cx),
+            Command::Unlink => self.unlink(cx),
             Command::Page(i) => self.run_page(i, cx),
             Command::Field(i) => self.run_field(i, cx),
             Command::StyleDef(i) => self.redefine_style(i, cx),

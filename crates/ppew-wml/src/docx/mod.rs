@@ -104,6 +104,16 @@ fn read_rels(
             } else {
                 ExternalKind::LinkedFile
             };
+            // 本文のリンクの行き先を `r:id` で引く
+            if kind == ExternalKind::Hyperlink
+                && let Some(id) = n.attr("Id")
+            {
+                rels.push(Rel {
+                    id: id.into(),
+                    ty: ty.into(),
+                    part: target.into(),
+                });
+            }
             external.push(ExternalRef {
                 kind,
                 target: target.into(),
@@ -130,6 +140,34 @@ fn by_id<'a>(rels: &'a [Rel], suffix: &str) -> HashMap<&'a str, &'a str> {
         map.entry(r.id.as_str()).or_insert(r.part.as_str());
     }
     map
+}
+
+/// 本文のリンクの行き先を入れ、解除で外す文字スタイルを「ハイパーリンク」だけに絞る。
+fn resolve_links(blocks: &mut [Block], urls: &HashMap<&str, &str>, styles: &[Style]) {
+    let is_link_style = |id: &str| {
+        let name = styles.iter().find(|s| s.id == id).map(|s| s.name.as_str());
+        [Some(id), name].into_iter().flatten().any(|n| {
+            n.eq_ignore_ascii_case("hyperlink") || n.eq_ignore_ascii_case("followedhyperlink")
+        })
+    };
+    for b in blocks {
+        match b {
+            Block::Paragraph(p) => {
+                for link in p.runs.iter_mut().filter_map(|r| r.link.as_mut()) {
+                    if let Some(id) = &link.rel_id {
+                        link.url = urls.get(id.as_str()).map(|u| u.to_string());
+                    }
+                    link.style = link.style.take().filter(|s| is_link_style(s));
+                }
+            }
+            Block::Table(t) => {
+                for cell in t.rows.iter_mut().flat_map(|r| &mut r.cells) {
+                    resolve_links(cell, urls, styles);
+                }
+            }
+            Block::Other(_) => {}
+        }
+    }
 }
 
 /// 画像の部品を引いて中身を `media` に入れる。`rels` は画像を持つ部品のもの。
@@ -213,6 +251,7 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
         doc.external_rels.extend(read_rels(pkg, &r.part, budget)?.1);
     }
     load_images(pkg, &rels, &mut doc.images, &mut doc.media);
+    resolve_links(&mut doc.body, &by_id(&rels, "/hyperlink"), &doc.styles);
 
     // ヘッダー・フッター: 同じ部品は1回だけ読む（節ごとの参照は Section 側）。
     let (headers, footers) = (by_id(&rels, "/header"), by_id(&rels, "/footer"));

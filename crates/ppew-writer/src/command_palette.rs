@@ -71,6 +71,10 @@ pub enum Command {
     Table(usize),
     /// 画像の操作（`image_ui::ITEMS` の番号）。
     Image(usize),
+    /// キャレットの段落の画像を消す。
+    DeleteImage,
+    /// キャレットか選んだ所のリンクを解除する。
+    Unlink,
     /// ページ設定の操作（`sections_ui::ITEMS` の番号）。
     Page(usize),
     /// 選んだ範囲にコメントを付ける。
@@ -406,6 +410,13 @@ pub fn entries() -> Vec<Entry> {
             .enumerate()
             .map(|(i, (n, _))| e(C::Image(i), n, "image 画像 折り返し サイズ", "")),
     );
+    v.push(e(
+        C::DeleteImage,
+        "画像を削除",
+        "image delete 画像 消す",
+        "",
+    ));
+    v.push(e(C::Unlink, "リンクを解除", "link unlink リンク 外す", ""));
     v.extend(
         crate::sections_ui::ITEMS
             .iter()
@@ -470,6 +481,10 @@ pub struct Ctx {
     pub in_cell: bool,
     /// 選んだ所に画像がある。
     pub in_image: bool,
+    /// 選んだ所に消せる画像がある（読み込んだ画像・表のセルの中も）。
+    pub picture: bool,
+    /// キャレットか選んだ所にリンクがある。
+    pub linked: bool,
 }
 
 /// 使えない理由（使えるなら `Ok`）。
@@ -502,6 +517,8 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         | C::EditFooter
         | C::Table(_)
         | C::Image(_)
+        | C::DeleteImage
+        | C::Unlink
         | C::Page(_)
         | C::AddComment
         | C::InsertToc
@@ -544,6 +561,8 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         C::Table(_) if !ctx.in_table => Err("表の中を選んでください"),
         C::Value(7..) if !ctx.in_image => Err("画像のある段落を選んでください"),
         C::Image(_) if !ctx.in_image => Err("画像のある段落を選んでください"),
+        C::DeleteImage if !ctx.picture => Err("画像のある段落を選んでください"),
+        C::Unlink if !ctx.linked => Err("リンクの上かリンクを含む範囲を選んでください"),
         C::AddComment if !ctx.has_selection => Err("コメントを付ける文字を選んでください"),
         C::Copy | C::Cut if !ctx.has_selection => Err("文字を選んでください"),
         C::ReaderSpread | C::ReaderZoomIn | C::ReaderZoomOut | C::ReaderFind if !ctx.reader => {
