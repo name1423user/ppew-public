@@ -109,7 +109,14 @@ fn save_preserving(
             let is_new = map.orig.get(sheet).is_some_and(Option::is_none);
             let sheet = sheet as u32;
             let has_layout = layout.contains(&sheet);
-            let has_freeze = freeze_sheets.contains(&sheet);
+            // 複製したシートは元の XML の固定を写しているので、固定が無くても書き直す
+            let dup = is_new
+                && wb
+                    .model
+                    .workbook
+                    .worksheet(sheet)
+                    .is_ok_and(|w| wb.duplicated_from(w.sheet_id).is_some());
+            let has_freeze = freeze_sheets.contains(&sheet) || dup;
             let has_dv = dv_sheets.contains(&sheet);
             let has_cf = cf_sheets.contains(&sheet);
             let has_wide = wide_sheets.contains(&sheet);

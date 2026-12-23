@@ -31,6 +31,7 @@ mod autofill;
 mod chart;
 mod clipboard;
 mod cond;
+mod duplicate;
 mod find;
 mod merge;
 mod pivot;
@@ -170,6 +171,10 @@ pub enum Edit {
     /// 同じ（`SHEET_NAME_MAX_CHARS` 文字まで、`: \ / ? * [ ]` 不可、先頭末尾の `'` 不可、大文字小文字を
     /// 区別せず重複不可、`History` 不可）。
     RenameSheet { sheet: u32, name: String },
+    /// シートを複製して右隣に置く。名前は「元の名前 (2)」から順に空いているもの。写すのは値・数式・
+    /// 書式・列幅・行高・非表示・結合・枠の固定。ほか（`Workbook::duplicate_losses`）は写さない。
+    /// 外部参照・Web 関数・配列数式・そのシートだけの名前の定義があれば断る。
+    DuplicateSheet { sheet: u32 },
     /// シートを `to` 番目（0 始まり）へ動かす。
     MoveSheet { sheet: u32, to: u32 },
     /// シート `from_sheet` の範囲 `from` を、シート `sheet` の `to` へ貼り付ける（Excel と同じ）。
@@ -388,6 +393,7 @@ impl Edit {
                 | Edit::DeleteSheet { .. }
                 | Edit::RenameSheet { .. }
                 | Edit::MoveSheet { .. }
+                | Edit::DuplicateSheet { .. }
         )
     }
 
@@ -586,6 +592,10 @@ pub(crate) struct History {
     structures: Vec<Structure>,
     /// 当てたままのシートの追加・削除・名前変更・並べ替えの数（同じく）。
     sheet_changes: usize,
+    /// 複製で足したシートの sheetId → 元の sheetId（保存で元のシートの設定を引き継ぐ）。
+    dup_from: BTreeMap<u32, u32>,
+    /// 開いた時のシート（sheetId）にある、複製で写さないもの。
+    extras: BTreeMap<u32, BTreeSet<&'static str>>,
     /// これまでに見たいちばん大きい sheetId。新しいシートはこれより大きい番号にする（IronCalc の
     /// 既定は今あるシートの最大＋1 で、消したシートの番号を使い回し、保存で元の部品と取り違える）。
     max_sheet_id: u32,
@@ -627,6 +637,8 @@ impl History {
             layout_sheets,
             structures,
             sheet_changes,
+            dup_from,
+            extras,
             max_sheet_id,
             filters,
             filters_open,
@@ -650,6 +662,8 @@ impl History {
             layout_sheets: layout_sheets.clone(),
             structures: structures.clone(),
             sheet_changes: *sheet_changes,
+            dup_from: dup_from.clone(),
+            extras: extras.clone(),
             max_sheet_id: *max_sheet_id,
             filters: filters.clone(),
             filters_open: filters_open.clone(),
@@ -849,6 +863,8 @@ impl Workbook {
             Edit::DeleteSheet { sheet } | Edit::RenameSheet { sheet, .. } => sheet,
             Edit::MoveSheet { sheet, .. } if undone => sheet,
             Edit::MoveSheet { to, .. } => to,
+            Edit::DuplicateSheet { sheet } if undone => sheet,
+            Edit::DuplicateSheet { sheet } => sheet + 1,
             Edit::Clean { sheet, .. } => sheet,
             _ => edit.structure().map_or(0, |st| st.sheet),
         };
@@ -1116,6 +1132,7 @@ impl Workbook {
             | Edit::DeleteSheet { .. }
             | Edit::RenameSheet { .. }
             | Edit::MoveSheet { .. }
+            | Edit::DuplicateSheet { .. }
             | Edit::Clean { .. } => {
                 return Err("行・列・シートの操作はここでは扱えません".to_string());
             }
@@ -1944,6 +1961,10 @@ impl Workbook {
                 name.clone()
             }
             Edit::MoveSheet { sheet, to } if *sheet < n && *to < n => String::new(),
+            Edit::DuplicateSheet { sheet } if *sheet < n => {
+                self.check_duplicate(*sheet)?;
+                self.copy_name(*sheet)
+            }
             _ => return no_sheet(),
         };
         let snap = self.whole_snap();
@@ -1964,6 +1985,19 @@ impl Workbook {
             }
             Edit::RenameSheet { sheet, .. } => model.rename_sheet_by_index(sheet, &name),
             Edit::MoveSheet { sheet, to } => model.move_sheet(sheet, to),
+            Edit::DuplicateSheet { sheet } => {
+                // IronCalc の複製は自分のシートを指す式を付け替える。名前・sheetId はこちらの決まりにし、
+                // 写さないもの（コメント・リンク・条件付き書式・足された名前の定義）は落とす
+                let names = model.workbook.defined_names.len();
+                let (_, at) = model.duplicate_sheet(sheet)?;
+                model.workbook.defined_names.truncate(names);
+                let ws = model.workbook.worksheet_mut(at)?;
+                ws.sheet_id = new_id;
+                ws.comments.clear();
+                ws.links.clear();
+                ws.conditional_formatting.clear();
+                model.rename_sheet_by_index(at, &name)
+            }
             _ => Ok(()),
         }));
         let failed = match r {
@@ -1981,6 +2015,13 @@ impl Workbook {
             .map(|id| now.iter().position(|x| x == id).map(|i| i as u32))
             .collect();
         self.renumber_sheets(&new_of_old, now.len());
+        if let Edit::DuplicateSheet { sheet } = *edit {
+            let source = ids.get(sheet as usize).copied().unwrap_or(0);
+            // 元に戻した後に同じ番号を使い回すと `dup_from` が別のシートに当たる
+            self.history.max_sheet_id = new_id;
+            self.history.dup_from.insert(new_id, source);
+            self.copy_sheet_state(sheet);
+        }
         if let Some(old) = old_name {
             // グラフの参照（c:f）は IronCalc の外なので、ここでシート名を追わせる
             for c in self.charts.iter_mut().flatten() {
