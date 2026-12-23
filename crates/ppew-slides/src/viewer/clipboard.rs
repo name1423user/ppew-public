@@ -182,7 +182,8 @@ impl Viewer {
             return false;
         };
         let mut picked = doc.selection.shapes.clone();
-        if picked.is_empty() || doc.gesture.is_some() {
+        // セルの範囲を選んでいる間は、表ごと消さない。
+        if picked.is_empty() || doc.gesture.is_some() || doc.cells.is_some() {
             return false;
         }
         // 後ろから消せば、残りの番号がずれない。
