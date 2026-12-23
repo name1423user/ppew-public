@@ -10,11 +10,25 @@ use gpui::{
 };
 use ppew_core::layout::TextRect;
 use ppew_wml::cell_edit::CellAt;
+use ppew_wml::model::{Block, Run};
 use ppew_wml::pagination::CaretMap;
 
 use crate::find_replace::Match;
 use crate::page_view::PX_PER_PT;
+use crate::screen::Menu;
 use crate::{Open, WriterApp, ui_layout};
+
+/// 段落の `offset` 文字目にある Markdown のリンクの行き先（端も含む。画像は除く）。
+fn link_at(runs: &[Run], offset: usize) -> Option<String> {
+    let mut start = 0;
+    runs.iter().find_map(|r| {
+        let end = start + r.text.chars().count();
+        let hit = (start..=end).contains(&offset);
+        start = end;
+        let link = r.md_link.as_ref().filter(|l| hit && !l.image)?;
+        Some(link.url.clone())
+    })
+}
 
 /// 画面の点（px）→（ページ番号, そのページの左上からの pt）。`pages` は描いたページの [左, 上, 幅, 高さ]。
 /// `nearest` はドラッグ中（どのページの上でもなければ一番近いページ）。`scale` は 1pt が何 px か。
@@ -180,21 +194,47 @@ impl Open {
         self.caret_map()?.caret(self.input.pos_at_utf16(n))
     }
 
+    fn cell_under(&self, page: usize, x: f32, y: f32) -> Option<CellAt> {
+        let hit = self.view.cells(page).into_iter().find(|c| {
+            let r = c.rect;
+            (r.x..r.x + r.width).contains(&x) && (r.y..r.y + r.height).contains(&y)
+        });
+        hit.map(|c| CellAt {
+            block: c.block,
+            row: c.row,
+            cell: c.cell,
+        })
+    }
+
+    /// 右クリックした所。選択の外ならキャレットを移す（中なら選択を保つ。`keep` は動かさない）。
+    /// そこがリンクなら行き先を返す。
+    fn right_click_at(&mut self, page: usize, x: f32, y: f32, keep: bool) -> Option<String> {
+        let cell = self.cell_under(page, x, y);
+        let pos = self.map_in(cell)?.hit(page, x, y)?;
+        let (from, to) = self.input.selection();
+        let inside =
+            self.input.has_selection() && cell == self.input.cell() && (from..=to).contains(&pos);
+        if !keep && !inside {
+            self.input.click_in(cell, pos);
+        }
+        let doc = self.input.editor().document();
+        let blocks = match cell {
+            Some(at) => at.blocks(doc)?,
+            None => &doc.body,
+        };
+        let Some(Block::Paragraph(p)) = blocks.get(pos.block) else {
+            return None;
+        };
+        link_at(&p.runs, pos.offset)
+    }
+
     /// ページの点を押した・ドラッグした。押した所がセルの中ならセルの中に、ほかは本文にキャレットを置く。
     /// `extend` はいまの行き先の中で選択を広げる。置けたら true（ドラッグを始める）。
     pub(crate) fn click_at(&mut self, page: usize, x: f32, y: f32, extend: bool) -> bool {
         let cell = if extend {
             self.input.cell()
         } else {
-            let hit = self.view.cells(page).into_iter().find(|c| {
-                let r = c.rect;
-                (r.x..r.x + r.width).contains(&x) && (r.y..r.y + r.height).contains(&y)
-            });
-            hit.map(|c| CellAt {
-                block: c.block,
-                row: c.row,
-                cell: c.cell,
-            })
+            self.cell_under(page, x, y)
         };
         let Some(pos) = self.map_in(cell).and_then(|m| m.hit(page, x, y)) else {
             return false;
@@ -344,6 +384,33 @@ impl WriterApp {
         }
         self.follow_section();
         cx.notify();
+    }
+
+    // mutants: untested — GPUI の配線（窓のテストで確かめる）
+    pub(crate) fn body_context_menu(
+        &mut self,
+        e: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.prompt.is_some() {
+            return;
+        }
+        let Some((page, x, y)) = self.point_in_pages(e.position, false) else {
+            return;
+        };
+        self.palette = None;
+        self.dragging = false;
+        let reader = self.reader.on;
+        let Some(o) = self.open.as_mut() else { return };
+        o.input.clear_notice();
+        self.context_link = o.right_click_at(page, x, y, reader);
+        self.follow_section();
+        // 開いている別のプルダウンは閉じてから開く。
+        self.menu = None;
+        self.toggle_menu(Menu::Context(e.position), window, cx);
+        // 紙の枠が押した所へ焦点を取り返さないように（Esc・↑↓をメニューで受ける）。
+        window.prevent_default();
     }
 
     // mutants: untested — 同上
