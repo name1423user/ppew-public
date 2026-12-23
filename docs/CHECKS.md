@@ -228,7 +228,7 @@
 ## PPEW Writer（docs/writer/SPEC.md 5章の AC-001〜036）
 
 - 判定: 再採点（2026-12-22、main 5751efc）。テストの合否は直近で緑の main CI（33c96b1、run 51118517827 の macos＝全アプリで 3673 件合格・失敗 0・ignored 25）。5751efc の CI（run 51176982863）は macos が取り消しで未確認。今回テストは手元で回さず、テストの存在とコードで照合。見本テストは CI では飛ぶ。テスト名は `crates/ppew-wml`・`crates/ppew-writer` のもの。
-- 集計（36件）: 合格 30（自動。自作の見本だけのものを含む）・一部合格 1（022）・見本待ち 1（003）・後の段階 4（001・002・029・030）。
+- 集計（36件）: 合格 31（自動と実測。自作の見本だけのものを含む）・一部合格 2（001・022）・不合格 1（029、2026-12-23 実測）・見本待ち 1（003）・後の段階 1（002）。
 - 状態: `合格（自動）`・`一部合格`（不足を書く）・`見本待ち`・`後の段階`（性能・Windows の計測）。Word・実機・目視で見る部分は合格に含めず「手動」と書く。
 
 | ID | 状態 | 根拠 / 残り |
@@ -261,7 +261,7 @@
 | AC-026 | 合格（自動） | `tests/security.rs` の `broken_files`・`broken_files_are_refused_or_partial`・`every_truncation_and_corruption_is_safe`・`panic_becomes_an_error`・`rtf_limit_counts_while_reading_exact_and_over`。fuzz は .docx・.doc・.rtf・.txt/.md を各30分でクラッシュ 0（run 51019152713、PROGRESS 2026-12-22）。監査の指摘は WR-M5-4d で直し済み |
 | AC-027 | 合格（自動） | 再確認済み: `docm_keeps_macro_part_unexecuted`・`docm_save_as_decision`・`macro_document_is_not_saved_as_other_format`（CI で合格）。監査の指摘の直しは WR-M5-4d。監査の通し（WR-M5-4a）は未実施扱い |
 | AC-028 | 合格（自動） | 再確認済み: `external_refs_recorded_not_read`・`markdown_links_and_images_keep_their_paths_without_loading_them`（CI で合格）。#302 の画像はパッケージ内の部品だけ読む（`docx/mod.rs` の `read_part_shared`）。監査の通し（WR-M5-4a）は未実施扱い |
-| AC-029 | 後の段階 | 未計測。`paginate_incremental` はあるが画面は使わず、打つたびに `layout_body_view` で全体を配置し直す（後ろのページを後から計算する部分は未実装） |
+| AC-029 | 不合格 | 【M1 実測 2026-12-23】実際の窓、30pages.docx（40ページ）の1・15ページ目で各200打（直した版は2回）。実際に送った時刻→present の95% は 16.6〜17.0ms（中央値 12.7〜13.5ms）。送る予定だった時刻→present の95% は 25.9〜26.3ms（直した版の1回目）。差の原因（タイマーの遅れか、主のスレッドがふさがっていたか）は未確認。処理だけ（画面の更新待ちを除く）の95% は 7.3〜8.2ms。直す前（main bed6e14）は処理 12.7〜13.7ms、送信→present 16.4〜16.9ms、予定→present 26.3〜27.8ms。組み直し（中央値 7ms 前後）は段落の行の写しを `Arc` にして 1.4〜2ms にしたが、入力→反映の全体の時間は縮んでいない。後ろのページを後から割る部分は未実装（打つたびに同じ場で全ページを割る。ページ割り自体は40ページで約0.06ms）。計測はキーをアプリの中から送る一時コード（コミットしない）で、実際のキーボード・IME は含まない |
 | AC-030 | 【M1 実測 2026-12-23】合格（実際の窓で全ページを順に表示、footprint の最大 176MB、3回。画像の無い小さい見本） ／以前: 後の段階 | 未計測 |
 | AC-031 | 合格（自動） | `folds_below_1280`・`reader_mode_hides_right_pane_at_any_width`。手動: ダーク・白いページの目視 |
 | AC-032 | 合格（自動） | `new_document_is_a4_portrait_with_word_like_styles`・`new_document_is_blank_a4_and_unmodified`、游明朝が無ければ同梱の Noto Serif JP（D-169）。手動: Word の既定値と照合（D-144） |
