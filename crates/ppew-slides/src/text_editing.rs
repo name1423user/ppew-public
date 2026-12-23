@@ -13,7 +13,8 @@ use ppew_core::edit::{
 };
 use ppew_core::layout::TextBoxLayout;
 use ppew_core::model::{
-    Align, Bullet, Emu, Paragraph, Presentation, RunProps, ShapeKind, TextBody, VerticalAnchor,
+    Align, Bullet, Emu, Paragraph, Presentation, RunProps, ShapeKind, Table, TextBody,
+    VerticalAnchor,
 };
 
 use crate::slide_ops::{Effect, Effects};
@@ -265,6 +266,24 @@ fn ensure_paragraph_op(pres: &Presentation, target: &TextTarget) -> Result<Optio
                 new: Box::new(shape),
             }))
         }
+    }
+}
+
+/// Tab（`back` なら Shift+Tab）で移る先のセル。結合で隠れたセルは飛ばす。端なら `None`。
+pub fn next_cell(table: &Table, at: (usize, usize), back: bool) -> Option<(usize, usize)> {
+    let cells: Vec<(usize, usize)> = table
+        .rows
+        .iter()
+        .enumerate()
+        .flat_map(|(r, row)| {
+            let shown = row.cells.iter().enumerate().filter(|(_, c)| !c.merged);
+            shown.map(move |(c, _)| (r, c))
+        })
+        .collect();
+    if back {
+        cells.into_iter().rev().find(|&c| c < at)
+    } else {
+        cells.into_iter().find(|&c| c > at)
     }
 }
 

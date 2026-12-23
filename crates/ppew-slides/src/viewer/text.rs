@@ -298,6 +298,15 @@ impl Viewer {
         }
         let ks = &event.keystroke;
         let m = ks.modifiers;
+        // 表のセルでは Tab で隣のセルへ。
+        if ks.key == "tab"
+            && !m.secondary(cx)
+            && !m.alt
+            && let Some(at) = ed.target.cell
+        {
+            self.tab_to_cell(at, m.shift, cx);
+            return true;
+        }
         let mac = cx.platform_info().is_mac();
         let Some(cmd) = key_command(&ks.key, m.shift, m.secondary(cx), mac) else {
             return false;
@@ -320,6 +329,32 @@ impl Viewer {
             KeyCommand::Toggle(t) => self.text_action(TextAction::Toggle(t), cx),
         }
         true
+    }
+
+    fn tab_to_cell(&mut self, at: (usize, usize), back: bool, cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let Some(index) = doc.text.as_ref().map(|e| e.target.shape.clone()) else {
+            return;
+        };
+        let &[i] = index.path.as_slice() else {
+            return;
+        };
+        let Some(ShapeKind::Table(table)) =
+            doc.slide().and_then(|s| s.shapes.get(i)).map(|s| &s.kind)
+        else {
+            return;
+        };
+        let Some(cell) = te::next_cell(table, at, back) else {
+            return;
+        };
+        self.exit_text(cx);
+        let target = TextTarget {
+            shape: index,
+            cell: Some(cell),
+        };
+        self.enter_text(i, target, None, cx);
     }
 
     /// 図形を選んでいる（文字の編集の外）ときのキー: Enter で編集に入る、⌘B・⌘I・⌘U は文字全体へ。

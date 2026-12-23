@@ -99,7 +99,9 @@ impl Viewer {
         let Phase::Ready(doc) = &self.phase else {
             return;
         };
+        // 文字の枠と表は、足したらすぐ打てる（表は左上のセルから）。
         let text = what == Insert::Text;
+        let table = matches!(what, Insert::Table { .. });
         let pkg = doc.package.clone();
         let taken = |name: &str| pkg.as_ref().is_some_and(|p| p.contains(name));
         let (op, index) = match ins::insert_op(&doc.presentation, doc.current, what, taken) {
@@ -118,10 +120,10 @@ impl Viewer {
             return; // 足せなかった（知らせは edit が出す）
         }
         doc.selection.shapes = vec![index];
-        if text {
+        if text || table {
             let target = TextTarget {
                 shape: ShapeAddr::top(slide, index),
-                cell: None,
+                cell: table.then_some((0, 0)),
             };
             self.enter_text(index, target, None, cx);
         }

@@ -878,3 +878,32 @@ fn shapes_and_text_can_be_copied_pasted_and_deleted() {
     let saved = ppew_ooxml::load_presentation(&pkg).unwrap();
     assert_eq!(saved.slides[0].shapes.len(), before + 3);
 }
+
+/// 表は足したら左上のセルからすぐ打て、Tab / Shift+Tab で隣のセルへ移る。
+#[test]
+fn tab_moves_between_table_cells() {
+    let mut app = App::new("tab-cells");
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Table { rows: 2, cols: 2 }, cx));
+    app.typ("a");
+    app.keys("tab");
+    app.typ("b");
+    app.keys("tab");
+    app.typ("c");
+    app.keys("shift-tab");
+    app.typ("B");
+    let cells = app.doc(|d| {
+        let shape = d.slide().unwrap().shapes.last().unwrap();
+        let ShapeKind::Table(t) = &shape.kind else {
+            panic!("表ではない");
+        };
+        let text = |c: &ppew_core::model::TableCell| {
+            let runs = c.text.paragraphs.iter().flat_map(|p| &p.runs);
+            runs.map(|r| r.text.clone()).collect::<String>()
+        };
+        t.rows
+            .iter()
+            .flat_map(|r| r.cells.iter().map(text))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(cells, ["a", "B", "c", ""]);
+}
