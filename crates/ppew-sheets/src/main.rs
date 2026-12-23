@@ -7,6 +7,7 @@
 mod autofill;
 mod autosave;
 mod book;
+mod cell_paint;
 mod chart_edit;
 mod chart_paint;
 mod chart_render;
@@ -35,6 +36,7 @@ mod sheet_tabs;
 mod sheet_view;
 mod sort_filter;
 mod structure;
+#[cfg(test)]
 #[cfg(test)]
 #[path = "../../ppew-ui/testkit/window.rs"]
 mod testkit;
@@ -1931,12 +1933,31 @@ fn swatch_row(
 }
 
 /// 見えているセルだけを描く（5000 行以上でも軽い）。
-// mutants: untested — Book::plan の計画を GPUI の要素に写すだけ（座標・範囲・罫線・はみ出し・順・編集中の文字・オートフィルのつまみと枠・未対応の関数の角の印は plan_grid と Book::plan、フィルターの▼は Book::filter_buttons でテスト済み）
+// mutants: untested — Book::plan の計画を GPUI の要素と canvas に写すだけ（座標・範囲・罫線・はみ出し・順・編集中の文字・オートフィルのつまみと枠・未対応の関数の角の印は plan_grid と Book::plan、フィルターの▼は Book::filter_buttons でテスト済み）
 fn grid_cells(b: &Book, l: Layout) -> gpui::Div {
     let (view, z) = (l.view(), l.zoom);
     let (vw, vh) = l.grid_size;
-    let plan = b.plan(view).scaled(z);
-    let cells = plan.cells.into_iter().map(|p| {
+    let mut plan = b.plan(view).scaled(z);
+    // セルは canvas に塗る。編集中のセルだけは div（文字とカーソルを並べる）で、描く順はその位置のまま。
+    let mut before = std::mem::take(&mut plan.cells);
+    let editing = before.iter().position(|p| p.caret.is_some());
+    let (edit, after) = match editing {
+        Some(i) => {
+            let after = before.split_off(i + 1);
+            (before.pop(), after)
+        }
+        None => (None, Vec::new()),
+    };
+    let frozen = b.panes();
+    let cells = move |cells: Vec<sheet_view::CellPlan>| {
+        canvas(
+            |_, _, _| {},
+            move |area, (), window, cx| cell_paint::paint(&cells, area, z, frozen, window, cx),
+        )
+        .absolute()
+        .size_full()
+    };
+    let edit = edit.map(|p| {
         let st = &p.style;
         let mut el = cell(p.left, p.top, p.w, p.h, theme::rgb(p.bg))
             .px(px(4.0 * z))
@@ -1962,34 +1983,22 @@ fn grid_cells(b: &Book, l: Layout) -> gpui::Div {
         if st.underline {
             el = el.underline();
         }
-        el = el
-            .children(p.edges.iter().map(edge))
-            .children(p.bar.as_ref().map(|bar| edge(bar).opacity(0.6)));
+        el = el.children(p.edges.iter().map(edge)).children(
+            p.bar
+                .as_ref()
+                .map(|bar| edge(bar).opacity(cell_paint::BAR_OPACITY)),
+        );
         if p.active {
             el = el.border_1().border_color(theme::rgb(theme::CELL_SELECT));
         }
-        if p.caret.is_some() {
-            return el
-                .flex()
-                .items_center()
-                .border_color(theme::rgb(theme::CELL_SELECT))
-                .children(edit_line(
-                    b.edit_runs().unwrap_or_default(),
-                    theme::rgb(p.fg),
-                    14.0 * z,
-                ));
-        }
-        // 縦の配置: 文字の塊を plan の上端に置く（セルの枠で切る）。
-        el.child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .px(px(4.0 * z))
-                .top(px(p.text_top))
-                .line_height(px(p.line_h))
-                .child(p.text),
-        )
+        el.flex()
+            .items_center()
+            .border_color(theme::rgb(theme::CELL_SELECT))
+            .children(edit_line(
+                b.edit_runs().unwrap_or_default(),
+                theme::rgb(p.fg),
+                14.0 * z,
+            ))
     });
     let head = |h: sheet_view::HeadPlan| {
         let bg = if h.hot {
@@ -2013,7 +2022,9 @@ fn grid_cells(b: &Book, l: Layout) -> gpui::Div {
         .size_full()
         .relative()
         .overflow_hidden()
-        .children(cells)
+        .child(cells(before))
+        .children(edit)
+        .children((!after.is_empty()).then(|| cells(after)))
         .children(plan.unsupported.iter().map(edge))
         .children(plan.ref_boxes.iter().map(|r| {
             div()
