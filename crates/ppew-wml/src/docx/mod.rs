@@ -205,8 +205,11 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
         doc.numbering.part = Some(r.part.clone());
     }
     if let Some(r) = by_type("/settings") {
-        (doc.even_odd_headers, doc.mirror_margins) =
-            styles::parse_settings(&pkg.read_xml_part(&r.part)?, budget)?;
+        (
+            doc.even_odd_headers,
+            doc.mirror_margins,
+            doc.default_tab_stop,
+        ) = styles::parse_settings(&pkg.read_xml_part(&r.part)?, budget)?;
         doc.external_rels.extend(read_rels(pkg, &r.part, budget)?.1);
     }
     load_images(pkg, &rels, &mut doc.images, &mut doc.media);

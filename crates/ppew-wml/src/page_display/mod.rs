@@ -372,7 +372,7 @@ fn layout_pass(
         match b {
             DocBlock::Paragraph(p) => {
                 let st = doc.resolve_style(p.style_id.as_deref());
-                let mut fmt: ParaFormat = p.para_format(st.as_ref());
+                let mut fmt = para_fmt(doc, p, st.as_ref());
                 let size = para_size(doc, st.as_ref());
                 let (mut runs, m) = shown_runs(p, view);
                 let mut chars = view_chars(p, view)
@@ -584,7 +584,7 @@ fn layout_sections(
                     .map(|(p, number)| {
                         let st = doc.resolve_style(p.style_id.as_deref());
                         let (size, mut fmt) =
-                            (para_size(doc, st.as_ref()), p.para_format(st.as_ref()));
+                            (para_size(doc, st.as_ref()), para_fmt(doc, p, st.as_ref()));
                         let runs = faced(doc, st.as_ref(), Cow::Borrowed(p.runs.as_slice()));
                         let label =
                             para_label(fonts, doc, p, st.as_ref(), &runs, size, number, &mut fmt);
@@ -885,17 +885,6 @@ fn figures<'a>(doc: &'a Document, p: &'a Paragraph) -> impl Iterator<Item = Figu
 /// ランに使うフォントと太字・斜体を決めた写し: ランの指定 → 段落スタイル → 文書の既定。変わらなければ写さない。
 /// shortcut: ランの太字・斜体は「無し」と「指定なし」を区別できないので、スタイルの太字はランで打ち消せない。
 fn faced<'a>(doc: &Document, st: Option<&Style>, runs: Cow<'a, [Run]>) -> Cow<'a, [Run]> {
-    // shortcut: タブ位置は未対応で、タブは空白1つにする（そのままだと字形が無く四角が出る）。
-    // 1バイトのままなのでキャレットの位置はずれない。`ppew-core` がタブ位置を持ったら外す。
-    let runs = if runs.iter().any(|r| r.text.contains('\t')) {
-        let spaced = |r: &Run| Run {
-            text: r.text.replace('\t', " "),
-            ..r.clone()
-        };
-        Cow::Owned(runs.iter().map(spaced).collect())
-    } else {
-        runs
-    };
     let base = st.map_or_else(
         || doc.default_face.clone(),
         |s| s.face.or(&doc.default_face),
@@ -958,7 +947,17 @@ fn layout_para(
     let st = doc.resolve_style(p.style_id.as_deref());
     let size = para_size(doc, st.as_ref());
     let runs = faced(doc, st.as_ref(), Cow::Borrowed(runs));
-    layout_kept(fonts, &runs, size, width, &p.para_format(st.as_ref()), None)
+    let fmt = para_fmt(doc, p, st.as_ref());
+    layout_kept(fonts, &runs, size, width, &fmt, None)
+}
+
+/// 段落の書式に、文書の既定のタブ間隔を足す。
+fn para_fmt(doc: &Document, p: &Paragraph, st: Option<&Style>) -> ParaFormat {
+    let mut fmt = p.para_format(st);
+    if let Some(t) = doc.default_tab_stop.filter(|&t| t > 0) {
+        fmt.default_tab = t as f32 / 20.0;
+    }
+    fmt
 }
 
 fn para_size(doc: &Document, st: Option<&Style>) -> f32 {
@@ -1021,7 +1020,7 @@ fn cell_para(
 ) -> (CellPara, Vec<GlyphLayout>) {
     let (runs, marks) = shown_runs(p, view);
     let st = doc.resolve_style(p.style_id.as_deref());
-    let mut fmt = p.para_format(st.as_ref());
+    let mut fmt = para_fmt(doc, p, st.as_ref());
     let size = para_size(doc, st.as_ref());
     let runs = faced(doc, st.as_ref(), runs);
     let label = para_label(fonts, doc, p, st.as_ref(), &runs, size, number, &mut fmt);
@@ -2159,20 +2158,5 @@ mod tests {
         assert_eq!((n, t.as_str()), (2, "あxyいう"));
         assert_eq!(strokes(&d, RevisionView::Final), (0, "あいう".into()));
         assert_eq!(strokes(&d, RevisionView::Original), (0, "あxy".into()));
-    }
-}
-
-#[cfg(test)]
-mod tab_tests {
-    use super::*;
-
-    #[test]
-    fn a_tab_is_drawn_as_a_space() {
-        let run = [Run {
-            text: "a\tb".into(),
-            ..Default::default()
-        }];
-        let shown = faced(&Document::default(), None, Cow::Borrowed(&run));
-        assert_eq!(shown[0].text, "a b");
     }
 }
