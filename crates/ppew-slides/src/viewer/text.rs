@@ -14,7 +14,9 @@ use gpui::{
     UTF16Selection, Window, div, point, prelude::*, px, size,
 };
 use ppew_core::display_list::{Affine, Point as DPoint, Size as DSize};
-use ppew_core::edit::{EditError, Format, Op, ShapeAddr, TextPos, TextTarget, text_body};
+use ppew_core::edit::{
+    EditError, Format, Op, ShapeAddr, TextPos, TextTarget, UNDO_LIMIT, text_body,
+};
 use ppew_core::layout::{
     TextBoxLayout, TextRect, invert, layout_text_box, mul, shape_affine, table_cell_at,
     table_cell_rect, transform_point,
@@ -113,7 +115,7 @@ fn text_geom(doc: &mut Doc) -> Option<Rc<TextGeom>> {
 }
 
 /// スライドの点（EMU）にある図形 `index` の文字の場所。表ならその点のセル。
-fn target_at(doc: &Doc, index: usize, p: (i64, i64)) -> Option<TextTarget> {
+pub(super) fn target_at(doc: &Doc, index: usize, p: (i64, i64)) -> Option<TextTarget> {
     let shape = doc.slide()?.shapes.get(index)?;
     let addr = ShapeAddr::top(doc.current, index);
     let target = match &shape.kind {
@@ -209,6 +211,7 @@ impl Viewer {
     /// 文字の編集を抜ける（変換中の文字は確定する）。図形は選んだまま。
     pub(super) fn exit_text(&mut self, cx: &mut Context<Self>) {
         self.text_do(|e, c, now| e.commit(c, None, now), cx);
+        self.drop_fresh_box(cx);
         if let Phase::Ready(doc) = &mut self.phase {
             doc.text = None;
             doc.text_cache = None;
@@ -216,6 +219,28 @@ impl Viewer {
         }
         self.blink = None;
         cx.notify();
+    }
+
+    /// その場に作って何も打っていない枠を、枠の追加を戻して消す。
+    pub(super) fn drop_fresh_box(&mut self, cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &mut self.phase else {
+            return;
+        };
+        let Some(ed) = doc.text.take_if(|e| e.fresh) else {
+            return;
+        };
+        doc.text_cache = None;
+        let addr = ed.target.shape;
+        // 打つ前に書式を変えていると2回分以上になる。
+        for _ in 0..UNDO_LIMIT {
+            let there = matches!(&self.phase, Phase::Ready(d)
+                if d.presentation.slides.get(addr.slide)
+                    .is_some_and(|s| addr.path.first().is_some_and(|&i| i < s.shapes.len())));
+            if !there {
+                break;
+            }
+            self.undo_redo(false, cx);
+        }
     }
 
     fn start_blink(&mut self, cx: &mut Context<Self>) {
@@ -390,6 +415,22 @@ impl Viewer {
         self.enter_text(i, target, None, cx);
     }
 
+    /// 1つだけ選んでいる、文字の編集に入れる図形（表は左上のセル）。
+    pub(super) fn selected_text_target(&self) -> Option<(usize, TextTarget)> {
+        let Phase::Ready(doc) = &self.phase else {
+            return None;
+        };
+        let [index] = doc.selection.shapes[..] else {
+            return None;
+        };
+        let shape = doc.slide()?.shapes.get(index)?;
+        let target = TextTarget {
+            shape: ShapeAddr::top(doc.current, index),
+            cell: matches!(shape.kind, ShapeKind::Table(_)).then_some((0, 0)),
+        };
+        te::editable(&doc.presentation, &target).then_some((index, target))
+    }
+
     /// 図形を選んでいる（文字の編集の外）ときのキー: Enter で編集に入る、⌘B・⌘I・⌘U は文字全体へ。
     pub(super) fn shape_text_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let Phase::Ready(doc) = &self.phase else {
@@ -400,20 +441,9 @@ impl Viewer {
         let mac = cx.platform_info().is_mac();
         match key_command(&ks.key, m.shift, m.secondary(cx), mac) {
             Some(KeyCommand::Enter) => {
-                let [index] = doc.selection.shapes[..] else {
+                let Some((index, target)) = self.selected_text_target() else {
                     return false;
                 };
-                let Some(shape) = doc.slide().and_then(|s| s.shapes.get(index)) else {
-                    return false;
-                };
-                let target = TextTarget {
-                    shape: ShapeAddr::top(doc.current, index),
-                    // 表は左上のセルから。
-                    cell: matches!(shape.kind, ShapeKind::Table(_)).then_some((0, 0)),
-                };
-                if !te::editable(&doc.presentation, &target) {
-                    return false;
-                }
                 self.enter_text(index, target, None, cx);
                 true
             }

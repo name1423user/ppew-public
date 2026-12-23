@@ -1027,3 +1027,92 @@ fn f5_and_secondary_enter_start_the_show() {
         assert!(app.read(|v| v.show.is_some()), "{key}");
     }
 }
+
+impl App {
+    fn right_click_at(&mut self, at: Point<Pixels>) {
+        let none = Modifiers::default();
+        self.cx.simulate_mouse_down(at, MouseButton::Right, none);
+        self.cx.simulate_mouse_up(at, MouseButton::Right, none);
+        self.settle();
+    }
+
+    /// 紙の左下の隅（何も無い所）。
+    fn blank(&mut self) -> Point<Pixels> {
+        let (w, h) = self.doc(|d| d.size());
+        self.at(w / 100, h - h / 100)
+    }
+}
+
+#[test]
+fn right_click_on_a_shape_and_on_blank_paper() {
+    let mut app = App::new("context");
+    let count = app.shapes();
+    let p = app.inside(1, 0.5, 0.5);
+    app.right_click_at(p);
+    assert_eq!(app.menu(), Some(Menu::Context));
+    assert_eq!(app.doc(|d| d.selection.shapes.clone()), [1]);
+    app.press("コピー");
+    assert_eq!(app.menu(), None);
+    app.right_click_at(p);
+    app.press("削除");
+    assert_eq!(app.shapes(), count - 1);
+    let blank = app.blank();
+    app.right_click_at(blank);
+    assert!(app.doc(|d| d.selection.is_empty()));
+    app.press("貼り付け");
+    assert_eq!(app.shapes(), count);
+    let slides = app.parts().len();
+    app.right_click_at(blank);
+    app.press("スライドを追加");
+    assert_eq!(app.parts().len(), slides + 1);
+}
+
+#[test]
+fn right_click_while_editing_text() {
+    let mut app = App::new("context-text");
+    let p = app.inside(1, 0.8, 0.8);
+    app.double_click(p);
+    let old = app.text();
+    app.right_click_at(p);
+    assert_eq!(app.menu(), Some(Menu::Context));
+    app.press("すべて選択");
+    app.right_click_at(p);
+    app.press("切り取り");
+    assert_eq!(app.text(), "");
+    app.right_click_at(p);
+    app.press("貼り付け");
+    assert_eq!(app.text(), old);
+    assert!(app.doc(|d| d.text.is_some()), "編集は続く");
+}
+
+#[test]
+fn double_click_on_blank_paper_makes_a_text_box() {
+    let mut app = App::new("dbl-blank");
+    let count = app.shapes();
+    let blank = app.blank();
+    // 何も打たずに抜けると残らない。
+    app.double_click(blank);
+    assert_eq!(app.shapes(), count + 1);
+    assert!(app.doc(|d| d.text.is_some()));
+    app.keys("escape");
+    assert_eq!(app.shapes(), count);
+    // 打たずにスライドを移っても残らない。
+    app.double_click(blank);
+    app.update(|v, _, cx| v.go(1, cx));
+    app.update(|v, _, cx| v.go(0, cx));
+    assert_eq!(app.shapes(), count);
+    // 打てば、枠ごと1回で戻る。
+    app.double_click(blank);
+    app.typ("abc");
+    app.keys("escape");
+    assert_eq!(app.shapes(), count + 1);
+    app.keys("secondary-z");
+    assert_eq!(app.shapes(), count);
+    // 閲覧モードでは何もしない。
+    app.update(|v, _, cx| v.toggle_reader(cx));
+    app.settle();
+    let blank = app.blank();
+    app.double_click(blank);
+    app.right_click_at(blank);
+    assert_eq!((app.shapes(), app.menu()), (count, None));
+}

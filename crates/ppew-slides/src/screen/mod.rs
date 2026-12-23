@@ -2,6 +2,7 @@
 //! 押した後の動きは `viewer/` の各モジュール。
 // mutants: untested — GPUI の要素の組み立て（決まりは lib の各モジュールでテスト済み）
 
+mod context;
 mod side;
 mod slides;
 mod title;
@@ -48,6 +49,8 @@ pub(super) enum Menu {
     SlideSize,
     /// 「動き」の欄の「効果を足す」。
     Effect,
+    /// 中央の右クリック。
+    Context,
 }
 
 impl Viewer {
@@ -283,6 +286,7 @@ impl Viewer {
             .when(zoom <= 1.0, |d| d.justify_center().items_center())
             .overflow_scroll()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::center_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::open_canvas_menu))
             .when(reading, |d| d.on_scroll(cx.listener(Self::reader_scroll)))
             .child(view);
         div()
@@ -429,6 +433,7 @@ impl Render for Viewer {
             .child(row)
             .child(self.status_bar(doc, cx))
             .children(self.slide_menu_view(height, cx))
+            .children(self.context_menu_view(cx))
             .children(self.palette_view(cx))
             .children(self.close_dialog(cx))
             .children(self.reload_dialog(cx));
