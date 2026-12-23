@@ -42,6 +42,37 @@ pub struct SheetGrid {
     vals: HashMap<(usize, usize), Value>,
     /// 行の高さ（手で決めた高さと、文字に合わせて広げた高さ。`ra` の元）。
     heights: Vec<(u32, f64)>,
+    /// 既定の列の幅に収まらない数値のセルと、要る幅（列を広げる元。確定ごとに全部の数値を測り直さない）。
+    wide: HashMap<(usize, usize), f32>,
+}
+
+/// 数値のセルが既定の列の幅に収まらなければ、要る幅（収まる・数値でないは None。`grow_rows` は
+/// 既定以下の幅では広げない）。
+fn wide_width(
+    k: (usize, usize),
+    v: &Value,
+    cells: &HashMap<(usize, usize), (String, String)>,
+    styles: &HashMap<(usize, usize), CellStyle>,
+) -> Option<f32> {
+    if !matches!(v, Value::Number(_)) {
+        return None;
+    }
+    let text = &cells.get(&k)?.0;
+    let st = styles.get(&k);
+    let size = st.and_then(|s| s.size).unwrap_or(12.0);
+    // 「標準」の小数は丸めて収めるので、整数の部分の分だけ広げる（指数の表示は全部）。
+    let text = match text.split_once('.') {
+        Some((int, frac)) if !st.is_some_and(|s| s.fixed_fmt) => {
+            if frac.contains('E') {
+                text
+            } else {
+                int
+            }
+        }
+        _ => text,
+    };
+    let need = render_format::number_width(text, size) + render_format::CELL_PAD;
+    (f64::from(need.ceil()) > DEFAULT_COL_PX).then_some(need.min(render_format::MAX_GROWN_PX))
 }
 
 /// 幅 0 の列のうち、文字があるか結合の掛かる列（昇順）。列の数＋セル＋結合の数に比例（結合の幅に比例しない）。
@@ -399,6 +430,7 @@ impl SheetGrid {
             ra: Axis::new(MIN_ROWS, DEFAULT_ROW_PX as f32, &[]),
             vals: HashMap::new(),
             heights: Vec::new(),
+            wide: HashMap::new(),
         }
     }
 
@@ -426,14 +458,18 @@ impl SheetGrid {
         for k in keys {
             read_cell(wb, sheet, fonts, k, &mut cells, &mut styles);
         }
-        let vals = wb
+        let vals: HashMap<_, _> = wb
             .non_empty_cells(sheet)
             .map(|(r, c)| {
                 let k = (r as usize, c as usize);
                 (k, wb.value(sheet, r as i32 + 1, c as i32 + 1))
             })
             .collect();
-        Self::finish(wb, sheet, fonts, merges, cells, styles, vals, None)
+        let wide = vals
+            .iter()
+            .filter_map(|(&k, v)| Some((k, wide_width(k, v, &cells, &styles)?)))
+            .collect();
+        Self::finish(wb, sheet, fonts, merges, cells, styles, vals, wide, None)
     }
 
     /// 値の入力（`SetInput`・`SetInputs`）の後に、写しを変わったところだけ直す。`edited` は入力したセル
@@ -451,12 +487,16 @@ impl SheetGrid {
             return false;
         }
         let others = self.vals.len() - edited.iter().filter(|k| self.vals.contains_key(k)).count();
+        // 貼り付けなどで入力が多くても、セルの数との掛け算にしない。
+        let typed: HashSet<(usize, usize)> = edited.iter().copied().collect();
+        // 幅を測り直すセル（入力したセルと、値の変わったセル）。
+        let mut moved = edited.to_vec();
         let (mut seen, mut present) = (0, HashSet::new());
         // 文字が変わった行（高さを計り直す）。
         let mut touched: Vec<usize> = edited.iter().map(|k| k.0).collect();
         for (r, c) in wb.non_empty_cells(sheet) {
             let k = (r as usize, c as usize);
-            if edited.contains(&k) {
+            if typed.contains(&k) {
                 present.insert(k);
                 continue;
             }
@@ -469,6 +509,7 @@ impl SheetGrid {
             if *old != v {
                 *old = v;
                 touched.push(k.0);
+                moved.push(k);
                 let (text, input) = (wb.cell_text(sheet, r1, c1), wb.cell_input(sheet, r1, c1));
                 if text.is_empty() && input.is_empty() {
                     self.cells.remove(&k);
@@ -497,6 +538,16 @@ impl SheetGrid {
                 self.styles.remove(&k);
             }
         }
+        for k in moved {
+            let need = self
+                .vals
+                .get(&k)
+                .and_then(|v| wide_width(k, v, &self.cells, &self.styles));
+            match need {
+                Some(w) => self.wide.insert(k, w),
+                None => self.wide.remove(&k),
+            };
+        }
         let merge_ix = std::mem::take(&mut self.merge_ix);
         *self = Self::finish(
             wb,
@@ -506,6 +557,7 @@ impl SheetGrid {
             std::mem::take(&mut self.cells),
             std::mem::take(&mut self.styles),
             std::mem::take(&mut self.vals),
+            std::mem::take(&mut self.wide),
             Some((&std::mem::take(&mut self.heights), &touched)),
         );
         self.merge_ix = merge_ix;
@@ -523,6 +575,7 @@ impl SheetGrid {
         cells: HashMap<(usize, usize), (String, String)>,
         styles: HashMap<(usize, usize), CellStyle>,
         vals: HashMap<(usize, usize), Value>,
+        wide: HashMap<(usize, usize), f32>,
         reuse: Option<Reuse>,
     ) -> Self {
         let (mr, mc) = wb.sheet_dims(sheet);
@@ -545,22 +598,7 @@ impl SheetGrid {
             &explicit,
             &fixed,
             DEFAULT_COL_PX,
-            vals.iter().filter_map(|(k, v)| {
-                let text = &cells.get(k)?.0;
-                matches!(v, Value::Number(_)).then(|| {
-                    let st = styles.get(k);
-                    let size = st.and_then(|s| s.size).unwrap_or(12.0);
-                    // 「標準」の小数は丸めて収めるので、整数の部分の分だけ広げる（指数の表示は全部）。
-                    let text = match text.split_once('.') {
-                        Some((int, frac)) if !st.is_some_and(|s| s.fixed_fmt) => {
-                            if frac.contains('E') { text } else { int }
-                        }
-                        _ => text,
-                    };
-                    let need = render_format::number_width(text, size) + render_format::CELL_PAD;
-                    (k.1 as u32, need.min(render_format::MAX_GROWN_PX))
-                })
-            }),
+            wide.iter().map(|(k, &w)| (k.1 as u32, w)),
         );
         let ca = Axis::new(cols, DEFAULT_COL_PX as f32, &widths);
         // 文字の大きさ・折り返しに合わせて行を広げる。
@@ -622,6 +660,7 @@ impl SheetGrid {
             merges,
             vals,
             heights,
+            wide,
         }
     }
 }
@@ -986,6 +1025,51 @@ mod tests {
             );
         }
         assert_eq!(g.value(1, 3), "#VALUE!");
+    }
+
+    /// 再計算で値の変わるセル（連鎖・別シート経由・スピル・揮発・INDIRECT）と、列幅が広がる・縮む入力でも、
+    /// 直した写しは作り直した写しと同じ。
+    #[test]
+    fn refresh_values_follows_recalculation() {
+        let mut wb = ppew_sml::new_workbook().unwrap();
+        let mut fonts = FontSystem::bundled_only();
+        wb.apply(ppew_sml::Edit::AddSheet {
+            at: 1,
+            name: Some("other".into()),
+        })
+        .unwrap();
+        wb.apply(ppew_sml::Edit::SetInputs {
+            sheet: 1,
+            cells: vec![(1, 1, "=Sheet1!A1*1000000000".into())],
+        })
+        .unwrap();
+        for (c, f) in [
+            (1, "1"),
+            (2, "=other!A1"),
+            (3, "=B1*1000"),
+            (4, "=INDIRECT(\"A1\")*123456789012"),
+            (5, "=RAND()"),
+            (6, "=SEQUENCE(3,1,A1)"),
+        ] {
+            put(&mut wb, 1, c, f);
+        }
+        let mut g = SheetGrid::from_sheet(&wb, 0, &mut fonts);
+        assert!(g.col_axis().size(1) > DEFAULT_COL_PX as f32);
+        for (r, c, text) in [
+            (1, 1, "123456789"), // 連鎖の列が広がる
+            (1, 1, "2"),         // 縮む
+            (1, 1, "abc"),       // 数値が無くなる
+            (1, 1, ""),
+            (1, 1, "7"),
+            (2, 8, "'=A1"),           // = で始まる文字
+            (2, 8, "99999999999999"), // 入力したセルが広い
+            (2, 8, "1"),
+            (1, 3, "5"), // 数式を定数に
+        ] {
+            let edited = put(&mut wb, r, c, text);
+            assert!(g.refresh_values(&wb, 0, &mut fonts, &edited), "{text}");
+            assert_eq!(g, SheetGrid::from_sheet(&wb, 0, &mut fonts), "{text}");
+        }
     }
 
     /// スピルで入力したセルの外に中身が増えた・条件付き書式のあるシートは直さない（作り直す）。
