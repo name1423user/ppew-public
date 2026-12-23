@@ -335,6 +335,7 @@ pub fn open_xlsx_vec_with(bytes: Vec<u8>, limits: &SmlLimits) -> Result<Workbook
                 wb.keep_open_cond();
                 wb.read_validations(&pkg);
                 wb.read_charts(&pkg, limits);
+                wb.read_sheet_extras(&pkg);
                 wb.keep_open_charts();
                 wb.read_pivots(&pkg, limits);
                 wb

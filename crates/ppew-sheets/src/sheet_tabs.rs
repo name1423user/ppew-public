@@ -135,6 +135,28 @@ impl Book {
         })
     }
 
+    /// 表示中のシートを右隣に複製して出す。写らないものがあれば通知に出す。
+    pub fn duplicate_sheet(&mut self) -> bool {
+        if !self.settle_for_sheet_op() {
+            return false;
+        }
+        let sheet = self.active as u32;
+        let lost = self
+            .doc
+            .as_ref()
+            .map_or_else(Vec::new, |d| d.wb.duplicate_losses(sheet));
+        if !self.apply_sheet_op(Edit::DuplicateSheet { sheet }) {
+            return false;
+        }
+        if !lost.is_empty() {
+            self.notice = Some(format!(
+                "シートを複製しました。次のものは写していません: {}",
+                lost.join("、")
+            ));
+        }
+        true
+    }
+
     /// 表示中のシートを削除する（1歩で元に戻せる）。最後の1枚は ppew-sml が断り、文言を通知に出す。
     pub fn delete_sheet(&mut self) -> bool {
         if !self.settle_for_sheet_op() {

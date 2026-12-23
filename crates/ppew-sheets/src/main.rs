@@ -1213,6 +1213,7 @@ impl SheetsApp {
             C::Field(f) => self.open_field(f, window, cx),
             C::Struct(s) => self.run_structure(&s, cx),
             C::AddSheet => self.sheet_op(Book::add_sheet, cx),
+            C::DuplicateSheet => self.sheet_op(Book::duplicate_sheet, cx),
             C::DeleteSheet => self.sheet_op(Book::delete_sheet, cx),
             C::MoveSheet(right) => self.book_op(
                 |b| {
