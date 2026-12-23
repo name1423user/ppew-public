@@ -4,7 +4,7 @@
 use ppew_sml::{COL_WIDTH_MAX, Edit, ROW_HEIGHT_MAX};
 
 use crate::format_panel::{Field, INSPECT_MAX_CELLS, Mixed};
-use crate::grid::{Axis, CellSource, Frozen, GridState, HDR_H, HDR_W};
+use crate::grid::{Axis, CellSource, Frozen, GridState, HDR_H, HDR_W, Head};
 use crate::render_format::{CELL_PAD, number_width, text_width};
 use crate::sheet_view::{Book, Piece};
 use crate::ui_layout::{Rect, Whole};
@@ -286,6 +286,19 @@ impl Resize {
 }
 
 impl Book {
+    /// 見出しの右クリック: 選んである行・列の中ならそのまま、外ならその行・列だけを選ぶ。
+    pub(crate) fn right_click_head(&mut self, head: Head) {
+        let r = self.sel.rect(self.state.sel);
+        let kept = match head {
+            Head::Row(i) => self.sel.whole == Some(Whole::Rows) && (r.r0..=r.r1).contains(&i),
+            Head::Col(i) => self.sel.whole == Some(Whole::Cols) && (r.c0..=r.c1).contains(&i),
+            Head::Corner => self.sel.whole == Some(Whole::All),
+        };
+        if !kept {
+            self.click_head(head, false);
+        }
+    }
+
     /// 操作を当てる。断られたら文言をそのまま通知に出して false。当てたら全シートを描き直す
     /// （表示中を作り直し、選択は新しい大きさに収める）。
     pub(crate) fn apply_structure(&mut self, edit: Edit) -> bool {
@@ -437,7 +450,6 @@ impl Book {
 #[cfg(test)]
 mod structure_edit {
     use super::*;
-    use crate::grid::Head;
     use crate::sheet_view::load;
     use crate::ui_layout::{LAST_COLS, LAST_ROWS, Selection};
     use ppew_ui::line_input::LineInput;
@@ -689,6 +701,18 @@ mod structure_edit {
         assert!(b.src().col_axis().size(0) > 200.0);
         undo(&mut b);
         assert_eq!(b.src().col_axis().size(0), 64.0);
+    }
+
+    #[test]
+    fn right_click_on_a_header_selects_it_but_keeps_a_wider_selection() {
+        let mut b = book();
+        b.right_click_head(Head::Row(1));
+        assert_eq!(b.sel.whole, Some(Whole::Rows));
+        b.click_head(Head::Row(3), true);
+        b.right_click_head(Head::Row(2));
+        assert_eq!(b.sel.rect(b.state.sel).r1, 3);
+        b.right_click_head(Head::Col(1));
+        assert_eq!(b.sel.whole, Some(Whole::Cols));
     }
 
     #[test]
