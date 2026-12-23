@@ -278,6 +278,11 @@ impl TextInput {
         (self.anchor.min(self.head), self.anchor.max(self.head))
     }
 
+    /// 縦書きの文書（読むだけ）。
+    pub fn is_vertical(&self) -> bool {
+        self.vertical
+    }
+
     pub fn is_composing(&self) -> bool {
         self.marked.is_some()
     }

@@ -119,6 +119,13 @@ impl App {
     }
 }
 
+fn right_press(a: &mut App, at: Point<Pixels>) {
+    let (button, modifiers) = (gpui::MouseButton::Right, gpui::Modifiers::default());
+    a.win.cx.simulate_mouse_down(at, button, modifiers);
+    a.win.cx.simulate_mouse_up(at, button, modifiers);
+    a.settle();
+}
+
 fn on_paper(v: &WriterApp, page: usize, x: f32, y: f32) -> Point<Pixels> {
     let (b, scale) = (v.page_bounds.borrow()[page], PX_PER_PT * v.page_scale);
     b.origin + point(px(x * scale), px(y * scale))
@@ -1246,4 +1253,80 @@ fn arrows_move_by_the_lines_on_screen_and_by_words() {
             offset: 4
         }
     );
+}
+
+#[test]
+fn right_click_moves_the_caret_outside_the_selection_and_keeps_it_inside() {
+    let mut a = App::new("context", "あいうえお\nかきく");
+    let opened = |a: &App| a.read(|v| matches!(v.menu, Some(Menu::Context(_))));
+    let p = a.at(1, 1);
+    right_press(&mut a, p);
+    assert!(
+        opened(&a)
+            && a.head()
+                == Pos {
+                    block: 1,
+                    offset: 1
+                }
+    );
+    // 選んでいないので、飾りの行は無い。
+    assert!(a.shown("cx-4") && !a.shown("cx-6"));
+    a.keys("escape");
+    assert!(!opened(&a));
+    // 選択の中は保ったまま、太字が効く。
+    let (from, to, mid) = (a.at(0, 0), a.at(0, 4), a.at(0, 2));
+    a.drag(from, to);
+    right_press(&mut a, mid);
+    assert_eq!(a.input(|t| t.selection().1.offset), 4);
+    a.press("cx-6");
+    assert!(!opened(&a) && a.para(0).runs[0].bold);
+    // 選択の外を押すと、そこへ移る。
+    right_press(&mut a, p);
+    assert!(a.input(|t| !t.has_selection()) && a.head().block == 1);
+    a.keys("escape");
+    a.typ("x");
+    assert_eq!(a.text(), "あいうえお\nかxきく");
+}
+
+#[test]
+fn right_click_in_a_table_inserts_a_row_and_in_reader_mode_offers_no_edits() {
+    let mut a = App::new("context-table", "あいう");
+    a.press("tb-insert");
+    a.press("in-0");
+    let rows = |a: &App| {
+        a.read(|v| {
+            let o = v.open.as_ref().unwrap();
+            let doc = o.input.editor().document();
+            let block = table_ui::table_block(doc, 0, doc.body.len()).unwrap();
+            table_ui::dims(doc, block).unwrap().0
+        })
+    };
+    let p = a.cell_at(1, 1);
+    right_press(&mut a, p);
+    assert_eq!(a.cell(), Some((1, 1)));
+    // 0〜4 は切り貼り、5 は区切り、6 は「上に行を追加」、7 は「下に行を追加」。
+    let before = rows(&a);
+    a.press("cx-7");
+    assert_eq!(rows(&a), before + 1);
+    a.update(|v, w, cx| v.run_command(Command::ReaderMode, w, cx));
+    let p = a.at(0, 1);
+    right_press(&mut a, p);
+    assert!(a.shown("cx-0") && a.shown("cx-1") && !a.shown("cx-2"));
+}
+
+#[test]
+fn right_click_on_a_markdown_link_asks_before_opening_it() {
+    let desk = Desk::new("win-context-link", "");
+    let path = desk.path.with_extension("md");
+    std::fs::write(&path, "[あいうえお](https://example.com/)\n").unwrap();
+    let win = Win::open(1440., 900., |w, cx| {
+        WriterApp::watch_close(w, cx);
+        WriterApp::new(cx, false, Some(path.clone()))
+    });
+    let mut a = App { win, desk };
+    let p = a.at(0, 2);
+    right_press(&mut a, p);
+    a.press("cx-link");
+    assert!(a.win.cx.has_pending_prompt());
+    let _ = std::fs::remove_file(path);
 }
