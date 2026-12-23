@@ -708,3 +708,13 @@ fn a_saved_cell_can_be_copied_as_a_link() {
     );
     std::fs::remove_file(&path).unwrap();
 }
+
+/// 保存先の選択画面が出せないとき、黙って保存したように見せない。
+#[test]
+fn a_failed_file_dialog_is_shown_on_screen() {
+    let mut w = open();
+    w.update(|v, _, cx| v.dialog_failed("理由", cx));
+    assert!(book(&w, |b| {
+        b.notice.as_ref().is_some_and(|n| n.contains("理由"))
+    }));
+}

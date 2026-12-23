@@ -394,7 +394,7 @@ impl SheetsApp {
             let mut path = match rx.await {
                 Ok(Ok(Some(p))) => p,
                 Ok(Err(e)) => {
-                    eprintln!("保存先の選択画面を出せませんでした: {e:#}");
+                    let _ = this.update(cx, |v, cx| v.dialog_failed(&format!("{e:#}"), cx));
                     return;
                 }
                 _ => return, // 取り消した
@@ -448,6 +448,18 @@ impl SheetsApp {
         .detach();
     }
 
+    /// 保存先・ファイルの選択画面が出せなかった。黙っていると保存できたように見えるので帯に出す。
+    fn dialog_failed(&mut self, e: &str, cx: &mut Context<Self>) {
+        let msg = format!("ファイルの選択画面を出せませんでした: {e}");
+        eprintln!("{msg}");
+        match &mut self.phase {
+            Phase::Ready(b) => b.notice = Some(notice::text(&msg, true)),
+            Phase::Start { error } => *error = Some(msg),
+            _ => {}
+        }
+        cx.notify();
+    }
+
     /// 新しい表（SH-M5-5u2b）: 起動画面ならこのウィンドウで、ほかは新しいウィンドウで作る。
     // mutants: untested — Phase を見て start_new か新しいウィンドウ（open_window）に渡すだけ
     fn new_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -490,7 +502,7 @@ impl SheetsApp {
             let path = match rx.await {
                 Ok(Ok(Some(paths))) => paths.into_iter().next(),
                 Ok(Err(e)) => {
-                    eprintln!("ファイルの選択画面を出せませんでした: {e:#}");
+                    let _ = this.update(cx, |v, cx| v.dialog_failed(&format!("{e:#}"), cx));
                     None
                 }
                 _ => None,
