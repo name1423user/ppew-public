@@ -2090,4 +2090,26 @@ mod tests {
         t.key(Key::Backspace, false);
         assert_eq!((level(&t), t.blocks().len()), (None, 2));
     }
+
+    #[test]
+    fn pasting_paragraphs_into_an_empty_one_keeps_the_first_style() {
+        let mut t = TextInput::new_blank();
+        t.insert("head\nbody");
+        t.click(
+            Pos {
+                block: 0,
+                offset: 0,
+            },
+            false,
+        );
+        assert!(t.edit_selection(|e, a, b| e.start_list(a, b, false)));
+        t.key(Key::SelectAll, false);
+        let text = t.copy().expect("copy");
+        t.move_doc(true, false);
+        t.key(Key::Enter, false);
+        t.paste(Some(&text), false);
+        let listed =
+            |b: usize| matches!(&t.blocks()[b], Block::Paragraph(p) if p.numbering.is_some());
+        assert!(listed(2) && !listed(3));
+    }
 }

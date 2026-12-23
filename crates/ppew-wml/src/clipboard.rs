@@ -119,6 +119,13 @@ impl Editor {
         let mut first = p.clone();
         first.runs = head;
         first.runs.extend(clip.paras[0].runs.iter().cloned());
+        // 空の段落へ何段落か貼るときは、1段落目もコピー元のスタイルと一覧にする。
+        if n > 1 && char_len(&p.runs) == 0 {
+            let from = &clip.paras[0];
+            first.style_id.clone_from(&from.style_id);
+            first.numbering.clone_from(&from.numbering);
+            first.props.clone_from(&from.props);
+        }
         let added = char_len(&clip.paras[0].runs);
         let mut with = vec![Block::Paragraph(first)];
         if n == 1 {
