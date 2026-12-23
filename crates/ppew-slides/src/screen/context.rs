@@ -7,6 +7,7 @@ use ppew_ui::menu::{menu, menu_row, menu_row_off, menu_sep};
 use super::Menu;
 use crate::viewer::menus::CanvasCmd;
 use crate::viewer::{Phase, Viewer};
+use ppew_slides::selection_transform::{ZOrder, z_order_ops};
 
 impl Viewer {
     pub(super) fn context_menu_view(&self, cx: &mut Context<Self>) -> Option<Deferred> {
@@ -42,7 +43,25 @@ impl Viewer {
                 Some(paste),
                 Some((CanvasCmd::Duplicate, "複製", key("D"), None)),
                 Some((CanvasCmd::Delete, "削除", "Delete".into(), None)),
+                None,
             ];
+            for (to, label) in [
+                (ZOrder::Front, "最前面へ移動"),
+                (ZOrder::Forward, "前面へ移動"),
+                (ZOrder::Backward, "背面へ移動"),
+                (ZOrder::Back, "最背面へ移動"),
+            ] {
+                let stuck = doc.slide().is_none_or(|s| {
+                    z_order_ops(doc.current, &s.shapes, &doc.selection.shapes, to)
+                        .0
+                        .is_empty()
+                });
+                let off = stuck.then_some(match to {
+                    ZOrder::Front | ZOrder::Forward => "これより前面へは動かせません",
+                    ZOrder::Backward | ZOrder::Back => "これより背面へは動かせません",
+                });
+                rows.push(Some((CanvasCmd::Order(to), label, String::new(), off)));
+            }
             if self.selected_text_target().is_some() {
                 rows.push(None);
                 rows.push(Some((

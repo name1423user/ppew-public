@@ -711,6 +711,14 @@ impl Viewer {
         let Phase::Ready(doc) = &mut self.phase else {
             return;
         };
+        // 重ね順を戻すと番号が入れ替わるので、選んでいる図形は ID で追いかける。
+        let ids: Vec<Option<u32>> = doc
+            .selection
+            .shapes
+            .iter()
+            .map(|&i| doc.slide().and_then(|s| s.shapes.get(i)).map(|s| s.id))
+            .collect();
+        let at = doc.current;
         let pres = Arc::make_mut(&mut doc.presentation);
         let result = if redo {
             doc.history.redo(pres)
@@ -724,6 +732,15 @@ impl Viewer {
                 } else {
                     doc.effects.undone()
                 };
+                if let Some(slide) = doc.presentation.slides.get(at) {
+                    for (i, id) in doc.selection.shapes.iter_mut().zip(ids) {
+                        if slide.shapes.get(*i).map(|s| s.id) != id
+                            && let Some(j) = slide.shapes.iter().position(|s| Some(s.id) == id)
+                        {
+                            *i = j;
+                        }
+                    }
+                }
                 self.text_after_undo();
                 self.after_edit(effects, true, cx);
             }

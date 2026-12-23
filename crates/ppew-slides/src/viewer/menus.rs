@@ -34,6 +34,7 @@ pub(super) enum CanvasCmd {
     EditText,
     TextBox,
     NewSlide,
+    Order(st::ZOrder),
 }
 
 impl Viewer {
@@ -270,8 +271,28 @@ impl Viewer {
             }
             CanvasCmd::TextBox => self.text_box_at(self.context.point, cx),
             CanvasCmd::NewSlide => self.add_slide(None, cx),
+            CanvasCmd::Order(to) => self.reorder_shapes(to, cx),
         }
         cx.notify();
+    }
+
+    /// 選んでいる図形の重ね順を変える。
+    fn reorder_shapes(&mut self, to: st::ZOrder, cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let Some(slide) = doc.slide() else {
+            return;
+        };
+        let (ops, now) = st::z_order_ops(doc.current, &slide.shapes, &doc.selection.shapes, to);
+        if ops.is_empty() {
+            return;
+        }
+        self.edit(ops, cx);
+        if let Phase::Ready(doc) = &mut self.phase {
+            doc.selection.shapes = now;
+            doc.cells = None;
+        }
     }
 
     /// 「画像」: ファイルを選んで、裏で読んで確かめてから足す（外部からは取らない）。
