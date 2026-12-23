@@ -29,6 +29,7 @@ mod signature_ui;
 #[path = "../../ppew-ui/testkit/window.rs"]
 mod testkit;
 mod text_edit_ui;
+mod text_select;
 mod ui_layout;
 mod versions_ui;
 mod view_mode;
@@ -63,6 +64,7 @@ use ui_layout::{CommonKey, KeyRoute, LeftTab, Panels, WindowKey};
 use view_mode::{wheel_zoom, zoom_in, zoom_out};
 use viewer::{Job, Viewer};
 
+const COPY_BLOCKED: &str = "この PDF は文字のコピーが許可されていません";
 const ERR_NO_PATH: &str = "パスワード付きの PDF には、まだ注釈を保存できません";
 
 enum State {
@@ -145,6 +147,10 @@ struct PdfApp {
     view_px: (f32, f32),
     /// 注釈の道具と作成中の状態（PD-M3-2e）。
     annot: annotate_ui::AnnotState,
+    /// ドラッグで選んでいる文字（文字の行は `annot.lines`）。
+    select: Option<text_select::Selection>,
+    /// このファイルは文字のコピーを許していない（権限パスワードなしで開いた）。
+    copy_blocked: bool,
     /// ページを並べた領域の窓での位置（押した点をページの座標にするのに使う）。
     canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// 開いているファイル（注釈の保存先。パスワード付き・開いていないときは None）。
@@ -248,6 +254,8 @@ impl PdfApp {
             focused: false,
             view_px: (800.0, 600.0),
             annot: annotate_ui::AnnotState::default(),
+            select: None,
+            copy_blocked: false,
             canvas_bounds: Rc::default(),
             path: None,
             form: form_ui::FormState::default(),
@@ -648,7 +656,7 @@ impl PdfApp {
         let generation = self.signatures_gen;
         let pw = self.password.clone();
         cx.spawn(async move |this, cx| {
-            let (r, lock, fields) = cx
+            let (r, lock, fields, copy_blocked) = cx
                 .background_executor()
                 .spawn(async move {
                     match std::fs::read(&path) {
@@ -673,12 +681,14 @@ impl PdfApp {
                                     None => password_dialog::lock_notice(&data),
                                 },
                                 fields.map(sign_ui::unsigned_fields).unwrap_or_default(),
+                                password_dialog::copy_blocked(&data, p),
                             )
                         }
                         Err(_) => (
                             signature_ui::verify::Report::note(signature_ui::verify::FAILED),
                             None,
                             Vec::new(),
+                            false,
                         ),
                     }
                 })
@@ -687,6 +697,7 @@ impl PdfApp {
                 if app.signatures_gen == generation {
                     app.signatures = r;
                     app.lock = lock;
+                    app.copy_blocked = copy_blocked;
                     app.sign_fields = fields;
                     app.sig_checked(cx);
                 }
@@ -901,6 +912,7 @@ impl PdfApp {
                 self.password = Some(password);
                 self.base = Some(Arc::clone(&doc.bytes));
                 self.annot = annotate_ui::AnnotState::default();
+                self.select = None;
                 self.annot.init_pages(&doc.sizes);
                 self.annot.model.annotations = doc.annotations.clone();
                 self.state = State::Ready(Box::new(Viewer::new(doc)));
@@ -1376,6 +1388,14 @@ impl PdfApp {
             (true, "f") => self.open_search(window, cx),
             (true, "g") => self.search_step(!ks.modifiers.shift, cx),
             (true, "s") => self.save_annotations(window, cx),
+            (true, "c") => self.copy_selection(cx),
+            (true, "a") => self.select_page(cx),
+            (false, "escape") if self.select.is_some() => {
+                self.select = None;
+                cx.notify();
+            }
+            (false, "home") => self.with_viewer(cx, |v, _| v.goto_page(0)),
+            (false, "end") => self.with_viewer(cx, |v, _| v.goto_page(usize::MAX)),
             (false, "]" | "[") if self.annot.tool.is_none() => self.select_step(key == "]", cx),
             (false, "left" | "right" | "up" | "down")
                 if self.annot.selected.is_some() && self.annot.tool.is_none() =>
@@ -1631,7 +1651,8 @@ impl PdfApp {
         if self.annot.pending.is_some() {
             return;
         }
-        if self.text.on && self.annot.tool.is_none() {
+        self.select = None;
+        if self.text.on && self.annot.tool.is_none() && !self.panels.reader {
             return self.text_down(e, window, cx);
         }
         let State::Ready(v) = &self.state else {
@@ -1651,29 +1672,76 @@ impl PdfApp {
         let disp = v.doc.sizes[b.page];
         let p = annotate_ui::to_display(b, disp, off_x, v.scroll.1, pos);
         // 道具が無いときは、作った注釈を選んで動かし始める。
-        if self.annot.tool.is_none() {
-            self.annot.select_at(mode, &page_geom(v, b.page), b.page, p);
+        let page = b.page;
+        // 閲覧中は道具が残っていても、文字を選ぶだけ。
+        if self.annot.tool.is_none() || self.panels.reader {
+            // 注釈の上ならつかむ。それ以外は文字を選び始める。
+            if !self.annot.select_at(mode, &page_geom(v, page), page, p) {
+                self.select = Some(text_select::Selection::start(page, p));
+                self.load_lines(page, cx);
+            }
             cx.notify();
             return;
         }
-        let Some(d) = annotate_ui::Draft::begin(self.annot.tool, mode, b.page, p) else {
+        let Some(d) = annotate_ui::Draft::begin(self.annot.tool, mode, page, p) else {
             return;
         };
-        let page = b.page;
-        if self.annot.lines.as_ref().is_none_or(|(q, _)| *q != page) {
-            self.annot.lines = None;
-            let f = Arc::clone(&v.doc.text_lines);
-            cx.spawn(async move |this, cx| {
-                let r = cx.background_executor().spawn(async move { f(page) }).await;
-                let _ = this.update(cx, |app, _| {
-                    if let Ok(l) = r {
-                        app.annot.lines = Some((page, l));
-                    }
-                });
-            })
-            .detach();
-        }
+        self.load_lines(page, cx);
         self.annot.draft = Some(d);
+        cx.notify();
+    }
+
+    /// そのページの文字の行を裏で読む（マーカーと文字の選択が使う）。
+    fn load_lines(&mut self, page: usize, cx: &mut Context<Self>) {
+        let State::Ready(v) = &self.state else {
+            return;
+        };
+        if self.annot.lines.as_ref().is_some_and(|(q, _)| *q == page) {
+            return;
+        }
+        self.annot.lines = None;
+        let f = Arc::clone(&v.doc.text_lines);
+        cx.spawn(async move |this, cx| {
+            let r = cx.background_executor().spawn(async move { f(page) }).await;
+            let _ = this.update(cx, |app, cx| {
+                if let Ok(l) = r {
+                    app.annot.lines = Some((page, l));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 選んでいる部分の矩形と文字。
+    fn selection(&self) -> Option<(usize, Vec<[f32; 4]>, String)> {
+        let sel = self.select.as_ref()?;
+        let (_, lines) = self.annot.lines.as_ref().filter(|(p, _)| *p == sel.page)?;
+        let (rects, text) = text_select::selected(lines, sel);
+        Some((sel.page, rects, text))
+    }
+
+    fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        let Some((_, _, text)) = self.selection().filter(|s| !s.2.is_empty()) else {
+            return;
+        };
+        if self.copy_blocked {
+            self.error = Some(COPY_BLOCKED);
+        } else {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        }
+        cx.notify();
+    }
+
+    /// ⌘A: 今のページの文字を全部選ぶ。
+    fn select_page(&mut self, cx: &mut Context<Self>) {
+        let State::Ready(v) = &self.state else {
+            return;
+        };
+        let page = v.current;
+        self.annot.selected = None;
+        self.select = Some(text_select::Selection::all(page));
+        self.load_lines(page, cx);
         cx.notify();
     }
 
@@ -1690,12 +1758,14 @@ impl PdfApp {
         if e.pressed_button != Some(MouseButton::Left) {
             return;
         }
+        let selecting = self.select.filter(|s| s.dragging).map(|s| s.page);
         let Some(page) = self
             .annot
             .draft
             .as_ref()
             .map(|d| d.page)
             .or(self.annot.moving.map(|m| m.page))
+            .or(selecting)
         else {
             return;
         };
@@ -1705,7 +1775,9 @@ impl PdfApp {
         let off_x = ((self.view_px.0 - layout.width) / 2.0).max(0.0) - v.scroll.0;
         if let Some(b) = layout.boxes.iter().find(|b| b.page == page) {
             let p = annotate_ui::to_display(b, v.doc.sizes[page], off_x, v.scroll.1, pos);
-            if let Some(d) = &mut self.annot.draft {
+            if let Some(s) = self.select.as_mut().filter(|s| s.dragging) {
+                s.to = p;
+            } else if let Some(d) = &mut self.annot.draft {
                 d.update(p);
             } else {
                 self.annot.drag(p);
@@ -1720,6 +1792,9 @@ impl PdfApp {
         }
         if self.sign_placing() {
             return self.sign_up(cx);
+        }
+        if let Some(s) = &mut self.select {
+            s.dragging = false;
         }
         let State::Ready(v) = &self.state else {
             return;
@@ -2090,6 +2165,11 @@ impl PdfApp {
             _ => {}
         }
         self.annot.saved();
+        // 中身が変わったら、読んだ文字の行と選びは古い。
+        if !matches!((&self.base, &base), (Some(b), Some(a)) if Arc::ptr_eq(b, a)) {
+            self.annot.lines = None;
+            self.select = None;
+        }
         // 書き換えた後の中身（`base`）にある注釈を読み直す。自動保存の後は `base` が変わらないので読み直さない。
         if let (Some(_), State::Ready(v)) = (&base, &self.state) {
             self.annot.model.annotations = v.doc.annotations.clone();
@@ -2330,6 +2410,7 @@ impl PdfApp {
                 let layout = layout.unwrap_or_default();
                 let off_x = ((vw - layout.width) / 2.0).max(0.0) - v.scroll.0;
                 let mut canvas = div().flex_1().min_h_0().relative().overflow_hidden();
+                let selection = self.selection();
                 // 署名の場所をドラッグしている間の範囲。
                 let drag = self
                     .sign
@@ -2374,6 +2455,19 @@ impl PdfApp {
                                     gpui::rgba(0xffe03366)
                                 }),
                         );
+                    }
+                    if let Some((_, rects, _)) = selection.as_ref().filter(|s| s.0 == b.page) {
+                        for [x0, y0, x1, y1] in rects {
+                            page = page.child(
+                                div()
+                                    .absolute()
+                                    .left(px(x0 * scale))
+                                    .top(px(y0 * scale))
+                                    .w(px((x1 - x0) * scale))
+                                    .h(px((y1 - y0) * scale))
+                                    .bg(gpui::rgba(0x3b82f655)),
+                            );
+                        }
                     }
                     // リンクの範囲（後のものが上）。押すと確認してから開く。
                     let geom = page_geom(v, b.page);
@@ -2444,23 +2538,21 @@ impl PdfApp {
                         .absolute()
                         .size_full(),
                 );
-                // 編集中は、ページ上のドラッグを注釈の作成（道具あり）か選択・移動（道具なし）として受ける。
-                if !self.panels.reader {
-                    canvas = canvas
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|app, e, window, cx| app.annot_down(e, window, cx)),
-                        )
-                        .on_mouse_move(cx.listener(|app, e, _, cx| app.annot_move(e, cx)))
-                        .on_mouse_up(
-                            MouseButton::Left,
-                            cx.listener(|app, _, window, cx| app.annot_up(window, cx)),
-                        )
-                        .on_mouse_up_out(
-                            MouseButton::Left,
-                            cx.listener(|app, _, window, cx| app.annot_up(window, cx)),
-                        );
-                }
+                // ページ上のドラッグは、注釈の作成（道具あり）か、注釈の移動・文字の選択（道具なし・閲覧中）。
+                canvas = canvas
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|app, e, window, cx| app.annot_down(e, window, cx)),
+                    )
+                    .on_mouse_move(cx.listener(|app, e, _, cx| app.annot_move(e, cx)))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|app, _, window, cx| app.annot_up(window, cx)),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|app, _, window, cx| app.annot_up(window, cx)),
+                    );
                 div()
                     .flex_1()
                     .min_w_0()

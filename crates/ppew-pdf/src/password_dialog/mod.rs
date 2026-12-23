@@ -251,5 +251,13 @@ pub fn lock_notice_with(data: &[u8], password: &str) -> Option<&'static str> {
     }
 }
 
+/// 文字のコピーを断る PDF か（`password` で所有者として開いていれば断らない）。裏のスレッドから呼ぶ。
+pub fn copy_blocked(data: &[u8], password: Option<&str>) -> bool {
+    let limits = Limits::default();
+    let pw = Zeroizing::new(password.unwrap_or_default().to_owned());
+    permissions(data, &limits).is_ok_and(|p| !p.copy)
+        && !access(data, pw, &limits).is_ok_and(|a| a.owner)
+}
+
 #[cfg(test)]
 mod tests;
