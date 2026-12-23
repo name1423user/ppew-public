@@ -1072,6 +1072,14 @@ fn open_wraps<'a>(
         .collect()
 }
 
+/// リンクの包みの要素か。
+fn is_link(n: &Raw) -> bool {
+    n.name == "hyperlink"
+        || n.name == "fldSimple"
+            && n.attr("instr")
+                .is_some_and(|i| i.trim_start().starts_with("HYPERLINK"))
+}
+
 /// ランの並びが変わった段落・新しい段落の中身。ランは元の入れ物ごと、ランでない子は `Index` の決めた場所に書く。
 fn contents_xml<'a>(
     xml: &'a [u8],
@@ -1122,6 +1130,19 @@ fn contents_xml<'a>(
                 })
     };
     let mut w = RunWriter::new(xml, pfx, p, &loaded)?;
+    // 解除したリンクの包み（元の要素の始まりの位置）。中の印もこの外へ出す
+    let unlinked: Vec<usize> = p
+        .runs
+        .iter()
+        .filter(|r| r.link.is_none())
+        .filter_map(source)
+        .filter(|(_, _, o)| o.link.is_some())
+        .flat_map(|(_, chain, _)| chain.iter().filter(|n| is_link(n)).map(|n| n.start))
+        .collect();
+    let kept = |chain: &[&'a Raw]| -> Vec<&'a Raw> {
+        let linked = chain.iter().copied();
+        linked.filter(|n| !unlinked.contains(&n.start)).collect()
+    };
     let marker = |w: &mut RunWriter<'a>, &(j, m): &(usize, usize)| {
         let Some(mk) = ix.flat.get(&j).and_then(|f| f.markers.get(m)) else {
             return;
@@ -1131,7 +1152,7 @@ fn contents_xml<'a>(
             return;
         }
         let ins = raw_id(RevisionKind::Insert, w.at);
-        w.enter(open_wraps(xml, pfx, &mk.chain, ins, &ix.done));
+        w.enter(open_wraps(xml, pfx, &kept(&mk.chain), ins, &ix.done));
         w.close();
         w.out.extend_from_slice(&xml[mk.node.start..mk.node.end]);
     };
@@ -1148,7 +1169,7 @@ fn contents_xml<'a>(
             match source(r) {
                 Some((node, chain, o)) => {
                     let ins = raw_id(RevisionKind::Insert, w.at);
-                    w.enter(open_wraps(xml, pfx, chain, ins, &ix.done));
+                    w.enter(open_wraps(xml, pfx, &kept(chain), ins, &ix.done));
                     let mut run = o.clone();
                     let mut bytes = std::borrow::Cow::Borrowed(xml);
                     let mut node = node.clone();
@@ -1180,6 +1201,19 @@ fn contents_xml<'a>(
                             }
                         }
                     }
+                    if r.link.is_none()
+                        && let Some(style) = o.link.as_ref().and_then(|l| l.style.as_deref())
+                    {
+                        let one = bytes[node.start..node.end].to_vec();
+                        let raw = parse_raw(&one)?;
+                        let found = raw.kid("rPr").and_then(|p| p.kid("rStyle"));
+                        if let Some(s) = found.filter(|s| s.attr("val") == Some(style)) {
+                            let new = splice(&one, vec![(s.start..s.end, Vec::new())]);
+                            node = parse_raw(&new)?;
+                            bytes = new.into();
+                        }
+                    }
+                    run.link.clone_from(&r.link);
                     let found = Found {
                         run,
                         xml: bytes,
@@ -1378,6 +1412,12 @@ pub(super) fn paragraph_xml<'a>(
         && !raw.is_empty_el()
         && !new_run_mark
         && !carries
+        // リンクの解除は包みの要素を外すので、全体を書き直す
+        && !p.runs.iter().any(|r| {
+            r.link.is_none()
+                && is_own(r, o)
+                && o.runs.get(r.source.index).is_some_and(|x| x.link.is_some())
+        })
         // ランが別の段落へ移っていれば、ランでない子の置き場所を全体で決め直す
         && !sib.now.iter().any(|b| matches!(b, Block::Paragraph(q)
             if q.runs.iter().any(|r| moved_from(r)

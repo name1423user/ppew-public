@@ -288,6 +288,8 @@ pub(crate) fn insert_beside_marks(p: &mut Paragraph, at: usize, text: &str) {
             note_ref: None,
             new_image: None,
             md_link: None,
+            link: None,
+            image: None,
             new_field: None,
             ..r.clone()
         },
@@ -300,6 +302,35 @@ fn plain_run(text: &str) -> Run {
         text: text.to_string(),
         ..Default::default()
     }
+}
+
+/// `from`〜`to`（文字の位置）に掛かるリンクのランの番号。同じリンクの続きのランも入れる。
+/// `from == to` はその位置に触れているリンク。Markdown の画像はリンクに数えない。
+pub fn linked_runs(runs: &[Run], from: usize, to: usize) -> Vec<usize> {
+    let of = |r: &Run| {
+        let md = r.md_link.as_ref().filter(|l| !l.image);
+        (md.is_some() || r.link.is_some()).then(|| (md.cloned(), r.link.clone()))
+    };
+    let mut end = 0;
+    let mut hit = vec![false; runs.len()];
+    for (i, r) in runs.iter().enumerate() {
+        let start = end;
+        end += r.text.chars().count();
+        let touches = if from == to {
+            start <= from && from <= end
+        } else {
+            start < to && from < end
+        };
+        hit[i] = touches && of(r).is_some();
+    }
+    let same = |a: usize, b: usize| of(&runs[a]).is_some() && of(&runs[a]) == of(&runs[b]);
+    for i in 1..runs.len() {
+        hit[i] |= hit[i - 1] && same(i - 1, i);
+    }
+    for i in (1..runs.len()).rev() {
+        hit[i - 1] |= hit[i] && same(i - 1, i);
+    }
+    (0..runs.len()).filter(|&i| hit[i]).collect()
 }
 
 /// 別の段落へ移すランに、元の段落を書き添える（`Source::part` に `#段落の位置`）。保存は元のランの XML を
@@ -599,6 +630,35 @@ impl Editor {
         Ok(out)
     }
 
+    /// `from`〜`to` に掛かるリンクを解除する（文字は残る。1歩で戻る）。
+    pub fn unlink(&mut self, from: Pos, to: Pos) -> Result<(), EditError> {
+        self.checked(from)?;
+        self.checked(to)?;
+        if from > to {
+            return Err(EditError::OutOfRange);
+        }
+        let mut with = self.doc.body[from.block..=to.block].to_vec();
+        let mut found = false;
+        for (b, block) in (from.block..).zip(&mut with) {
+            let Block::Paragraph(p) = block else { continue };
+            let s = if b == from.block { from.offset } else { 0 };
+            let e = if b == to.block {
+                to.offset
+            } else {
+                char_len(&p.runs)
+            };
+            for i in linked_runs(&p.runs, s, e) {
+                found = true;
+                p.runs[i].link = None;
+                p.runs[i].md_link = None;
+            }
+        }
+        if !found {
+            return Err(EditError::OutOfRange);
+        }
+        self.run(Step::Body(from.block, with.len(), with))
+    }
+
     pub fn apply(&mut self, edit: Edit) -> Result<(), EditError> {
         let step = match self.tracked_plan(&edit)? {
             Some(s) => s,
@@ -668,6 +728,14 @@ impl Editor {
                 } else {
                     marks_after_delete(&mut p, from.offset, to.offset);
                 }
+                // 消した範囲の画像は画面からも消す（保存では元のランが無くなる）
+                let kept: Vec<usize> = p.runs.iter().filter_map(|r| r.image).collect();
+                let ends = [self.para(from.block)?, last];
+                let gone: Vec<usize> = (ends.iter().flat_map(|q| &q.runs))
+                    .filter_map(|r| r.image)
+                    .filter(|i| !kept.contains(i))
+                    .collect();
+                p.images.retain(|i| !gone.contains(i));
                 Step::Body(
                     from.block,
                     to.block - from.block + 1,

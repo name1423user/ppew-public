@@ -2,7 +2,7 @@
 //! 開いた文書の画像は `Document::images` に読み取り専用で入っているだけで、位置と結びつけていない。
 //! shortcut: 行内以外の折り返しは保存できない（`Unsupported`）。位置指定つきの保存は WR-M5 で。
 
-use crate::edit::{EditError, Editor, Pos, Step, char_len, divide_runs};
+use crate::edit::{Edit, EditError, Editor, Pos, Step, char_len, divide_runs};
 use crate::model::*;
 
 /// 画像のバイト列の上限（保存の上限と同じ桁）。
@@ -33,6 +33,11 @@ fn next_id(doc: &Document) -> u32 {
     let mut m = 0;
     walk(&doc.body, &mut m);
     m.saturating_add(1)
+}
+
+/// 消せる画像のランか（`Editor::delete_image`）。
+pub fn is_image(r: &Run) -> bool {
+    r.new_image.is_some() || r.image.is_some() || r.md_link.as_ref().is_some_and(|l| l.image)
 }
 
 fn check_size(cx: u64, cy: u64) -> Result<(), EditError> {
@@ -114,6 +119,31 @@ impl Editor {
             i.cy = cy;
             Ok(())
         })
+    }
+
+    /// `block` の `run` 番目の画像（挿入した物・読み込んだ物・Markdown の画像）を消す。
+    /// 読み込んだ画像の部品と関係は残す（ほかから参照されていても壊れない）。
+    pub fn delete_image(&mut self, block: usize, run: usize) -> Result<(), EditError> {
+        let mut p = self.para(block)?.clone();
+        let r = p.runs.get(run).ok_or(EditError::OutOfRange)?;
+        if !is_image(r) {
+            return Err(EditError::OutOfRange);
+        }
+        if !r.text.is_empty() {
+            // Markdown の画像の代わりの文字
+            let offset = char_len(&p.runs[..run]);
+            let len = r.text.chars().count();
+            return self.apply(Edit::DeleteRange {
+                from: Pos { block, offset },
+                to: Pos {
+                    block,
+                    offset: offset + len,
+                },
+            });
+        }
+        let gone = p.runs.remove(run).image;
+        p.images.retain(|&i| Some(i) != gone);
+        self.run(Step::Body(block, 1, vec![Block::Paragraph(p)]))
     }
 
     /// 折り返し（行内・四角・前面・背面など）。
