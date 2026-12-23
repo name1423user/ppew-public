@@ -1407,6 +1407,8 @@ fn message(text: impl Into<SharedString>) -> gpui::Div {
 struct Overlay {
     size: (i64, i64),
     shapes: Vec<EmuRect>,
+    /// 何も打っていないタイトル・本文の枠。
+    empty: Vec<EmuRect>,
     marquee: Option<EmuRect>,
     /// 表の選んだセルの範囲。
     cells: Option<EmuRect>,
@@ -1419,6 +1421,7 @@ impl Overlay {
             return Self {
                 size,
                 shapes: Vec::new(),
+                empty: Vec::new(),
                 marquee: None,
                 cells: None,
             };
@@ -1449,6 +1452,7 @@ impl Overlay {
         Self {
             size,
             shapes,
+            empty: st::empty_placeholders(slide),
             marquee,
             cells: panel::table_range_rect(doc),
         }
@@ -1463,6 +1467,13 @@ impl Overlay {
             let (x, y, w, h) = st::to_px(area, self.size, r);
             Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
         };
+        for r in &self.empty {
+            window.paint_quad(gpui::outline(
+                to_bounds(r),
+                theme::TEXT_MUTED,
+                BorderStyle::Dashed,
+            ));
+        }
         for r in &self.shapes {
             window.paint_quad(gpui::outline(
                 to_bounds(r),
