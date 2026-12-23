@@ -150,3 +150,6 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: bash scripts/check.sh
+      # シェーダーのコンパイル（fxc.exe）は release だけで走るので、入れる時と同じビルドも確かめる
+      - name: release ビルド（scripts/windows/install.ps1 と同じ）
+        run: cargo build --release --locked -p ppew-writer -p ppew-sheets -p ppew-slides -p ppew-pdf
