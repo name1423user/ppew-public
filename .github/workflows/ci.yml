@@ -111,10 +111,10 @@ jobs:
       - name: PDF の性能（AC-001・004・028 の pdfcore 層。数字はログの PERF 行）
         run: cargo test --release -p ppew-pdfcore --test perf -- --ignored --nocapture --test-threads=1
 
-  # Windows は今は止めてある（手動実行だけ。D-122）。Windows 対応に入るとき if を macos と同じに戻す。
+  # Windows は PR では回さない（check.sh だけで約18分。必須にもしない）。main に入った後と手動実行で回す（D-178）。
   windows:
     needs: changes
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'pull_request' && needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 120
     defaults:
@@ -151,6 +151,19 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # 落ちたテストを1回でまとめて出す
       - run: bash scripts/check.sh --no-fail-fast
-      # シェーダーのコンパイル（fxc.exe）は release だけで走るので、入れる時と同じビルドも確かめる
-      - name: release ビルド（scripts/windows/install.ps1 と同じ）
-        run: cargo build --release --locked -p ppew-writer -p ppew-sheets -p ppew-slides -p ppew-pdf
+      # ここから下は手動実行だけ（約18分増える）。シェーダーのコンパイル（fxc.exe）は release だけで走る
+      - name: 入れる道具を実際に動かす（release ビルド・登録・ショートカット）
+        if: github.event_name == 'workflow_dispatch'
+        shell: powershell
+        run: .\scripts\windows\install.ps1
+      - name: 入れた4アプリが起動してすぐ落ちないこと
+        if: github.event_name == 'workflow_dispatch'
+        shell: powershell
+        run: |
+          foreach ($bin in 'ppew-writer', 'ppew-sheets', 'ppew-slides', 'ppew-pdf') {
+            $p = Start-Process "$env:LOCALAPPDATA\Programs\PPEW\$bin.exe" -PassThru
+            Start-Sleep -Seconds 15
+            if ($p.HasExited) { throw "$bin がすぐ終了しました（終了コード $($p.ExitCode)）" }
+            Stop-Process -Id $p.Id
+            Write-Host "$bin は起動しました"
+          }
