@@ -53,6 +53,9 @@ impl WriterApp {
                     Some(("コメントを追加", Command::AddComment)),
                 ]);
             }
+            if self.has_link() {
+                items.extend([None, Some(("リンクを解除", Command::Unlink))]);
+            }
             if self.table_target().is_some() {
                 items.push(None);
                 // 先頭の6つが行と列の追加・削除。
@@ -72,6 +75,12 @@ impl WriterApp {
                         .enumerate()
                         .map(|(i, (name, _))| Some((*name, Command::Image(i)))),
                 );
+            }
+            if self.picture_target().is_some() {
+                if self.image_target().is_none() {
+                    items.push(None);
+                }
+                items.push(Some(("画像を削除", Command::DeleteImage)));
             }
         }
         for (i, item) in items.into_iter().enumerate() {

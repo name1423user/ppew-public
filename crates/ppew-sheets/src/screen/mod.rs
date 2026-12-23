@@ -234,6 +234,7 @@ impl SheetsApp {
                 &[
                     ("名前の変更", Command::RenameSheet),
                     ("シートを追加", Command::AddSheet),
+                    ("シートを複製", Command::DuplicateSheet),
                     ("シートを削除", Command::DeleteSheet),
                     ("左へ移動", Command::MoveSheet(false)),
                     ("右へ移動", Command::MoveSheet(true)),

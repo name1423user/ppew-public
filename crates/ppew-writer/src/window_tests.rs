@@ -13,6 +13,7 @@ use crate::table_ui::{self, TableSel};
 use crate::testkit::Win;
 use crate::text_input::TextInput;
 use crate::ui_layout::SideTab;
+use ppew_wml::image_edit::is_image;
 
 /// 文書を開いた窓。`desk` は一時ファイルの持ち主。
 struct App {
@@ -1328,5 +1329,39 @@ fn right_click_on_a_markdown_link_asks_before_opening_it() {
     right_press(&mut a, p);
     a.press("cx-link");
     assert!(a.win.cx.has_pending_prompt());
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn right_click_unlinks_a_link_and_deletes_an_image() {
+    let desk = Desk::new("win-context-unlink", "");
+    let path = desk.path.with_extension("md");
+    let md = "[あいう](https://example.com/)\n\n![えお](a.png)\n";
+    std::fs::write(&path, md).unwrap();
+    let win = Win::open(1440., 900., |w, cx| {
+        WriterApp::watch_close(w, cx);
+        WriterApp::new(cx, false, Some(path.clone()))
+    });
+    let mut a = App { win, desk };
+    // 0〜4 は切り貼り、5 は区切り、6 がリンクの解除（画像の段落では画像の削除）。
+    let p = a.at(0, 2);
+    right_press(&mut a, p);
+    a.press("cx-6");
+    assert!(a.para(0).runs.iter().all(|r| r.md_link.is_none()));
+    assert!(a.text().starts_with("あいう"));
+    let block = a.input(|t| {
+        let body = &t.editor().document().body;
+        let image = |b: &Block| matches!(b, Block::Paragraph(p) if p.runs.iter().any(is_image));
+        body.iter().position(image).unwrap()
+    });
+    let p = a.at(block, 1);
+    right_press(&mut a, p);
+    a.press("cx-6");
+    assert!(!a.text().contains("えお"));
+    // 元に戻すと両方戻る。
+    a.update(|v, w, cx| v.run_command(Command::Undo, w, cx));
+    a.update(|v, w, cx| v.run_command(Command::Undo, w, cx));
+    assert!(a.text().contains("えお"));
+    assert!(a.para(0).runs.iter().any(|r| r.md_link.is_some()));
     let _ = std::fs::remove_file(path);
 }
