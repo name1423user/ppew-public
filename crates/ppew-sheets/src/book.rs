@@ -1,6 +1,6 @@
 //! 開いたブックの表示用の写し（ppew-sml の `sheet_dims`・`cell_text`・`cell_input` から作る）。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ppew_core::layout::FontSystem;
 use ppew_sml::{
@@ -39,7 +39,7 @@ pub struct SheetGrid {
     ra: Axis,
     /// 中身のあるセル（IronCalc の sheet_data にあるセル）の値。値の入力の後に、値が変わったセルだけ
     /// 文字を読み直すため（`refresh_values`）。
-    vals: HashMap<(usize, usize), Value>,
+    vals: BTreeMap<(usize, usize), Value>,
     /// 行の高さ（手で決めた高さと、文字に合わせて広げた高さ。`ra` の元）。
     heights: Vec<(u32, f64)>,
     /// 既定の列の幅に収まらない数値のセルと、要る幅（列を広げる元。確定ごとに全部の数値を測り直さない）。
@@ -428,7 +428,7 @@ impl SheetGrid {
             row_fmts: HashMap::new(),
             ca: Axis::new(MIN_COLS, DEFAULT_COL_PX as f32, &[]),
             ra: Axis::new(MIN_ROWS, DEFAULT_ROW_PX as f32, &[]),
-            vals: HashMap::new(),
+            vals: BTreeMap::new(),
             heights: Vec::new(),
             wide: HashMap::new(),
         }
@@ -458,7 +458,7 @@ impl SheetGrid {
         for k in keys {
             read_cell(wb, sheet, fonts, k, &mut cells, &mut styles);
         }
-        let vals: HashMap<_, _> = wb
+        let vals: BTreeMap<_, _> = wb
             .non_empty_cells(sheet)
             .map(|(r, c)| {
                 let k = (r as usize, c as usize);
@@ -483,6 +483,7 @@ impl SheetGrid {
         fonts: &mut FontSystem,
         edited: &[(usize, usize)],
     ) -> bool {
+        let _t0 = std::time::Instant::now();
         if !wb.cond_formats(sheet).is_empty() {
             return false;
         }
@@ -495,19 +496,21 @@ impl SheetGrid {
         let (mut seen, mut present) = (0, HashSet::new());
         // 文字が変わった行（高さを計り直す）。
         let mut touched: Vec<usize> = edited.iter().map(|k| k.0).collect();
-        for (r, c) in wb.non_empty_cells(sheet) {
+        // 本のセルも写しの値も行・列の順なので、並べて進める（1件ごとに引くと 10 万セルで数 ms。AC-032）。
+        let mut olds = self.vals.iter_mut().peekable();
+        for ((r, c), v) in wb.cell_values(sheet) {
             let k = (r as usize, c as usize);
             if typed.binary_search(&k).is_ok() {
                 present.insert(k);
                 continue;
             }
-            let Some(old) = self.vals.get_mut(&k) else {
+            while olds.next_if(|(o, _)| **o < k).is_some() {}
+            let Some((_, old)) = olds.next_if(|(o, _)| **o == k) else {
                 return false;
             };
             seen += 1;
-            let (r1, c1) = (r as i32 + 1, c as i32 + 1);
-            let v = wb.value(sheet, r1, c1);
             if *old != v {
+                let (r1, c1) = (r as i32 + 1, c as i32 + 1);
                 *old = v;
                 touched.push(k.0);
                 moved.push(k);
@@ -522,6 +525,8 @@ impl SheetGrid {
         if seen != others {
             return false;
         }
+        eprintln!("T loop {:?} touched {}", _t0.elapsed(), touched.len());
+        let _t1 = std::time::Instant::now();
         touched.sort_unstable();
         touched.dedup();
         for &k in edited {
@@ -549,6 +554,8 @@ impl SheetGrid {
                 None => self.wide.remove(&k),
             };
         }
+        eprintln!("T edited+wide {:?} wide {}", _t1.elapsed(), self.wide.len());
+        let _t2 = std::time::Instant::now();
         let merge_ix = std::mem::take(&mut self.merge_ix);
         *self = Self::finish(
             wb,
@@ -562,6 +569,7 @@ impl SheetGrid {
             Some((&std::mem::take(&mut self.heights), &touched)),
         );
         self.merge_ix = merge_ix;
+        eprintln!("T finish {:?}", _t2.elapsed());
         true
     }
 
@@ -575,10 +583,17 @@ impl SheetGrid {
         merges: Vec<Merge>,
         cells: HashMap<(usize, usize), (String, String)>,
         styles: HashMap<(usize, usize), CellStyle>,
-        vals: HashMap<(usize, usize), Value>,
+        vals: BTreeMap<(usize, usize), Value>,
         wide: HashMap<(usize, usize), f32>,
         reuse: Option<Reuse>,
     ) -> Self {
+        let mut _t = std::time::Instant::now();
+        macro_rules! lap {
+            ($n:literal) => {
+                eprintln!("F {} {:?}", $n, _t.elapsed());
+                _t = std::time::Instant::now();
+            };
+        }
         let (mr, mc) = wb.sheet_dims(sheet);
         let (mr, mc) = (
             usize::try_from(mr).unwrap_or(0),
@@ -591,6 +606,7 @@ impl SheetGrid {
             });
         let rows = mr.max(ur).max(MIN_ROWS);
         let cols = mc.max(uc).max(MIN_COLS);
+        lap!("dims+fold");
         // 幅を決めていない列は、数値が全部見える幅に広げる（Excel は入力で広げる。ファイルには書かない）。
         // shortcut: 結合セルは見ない。上限 MAX_GROWN_PX を超える数値は指数か `###`。
         let explicit = wb.col_widths(sheet);
@@ -602,6 +618,7 @@ impl SheetGrid {
             wide.iter().map(|(k, &w)| (k.1 as u32, w)),
         );
         let ca = Axis::new(cols, DEFAULT_COL_PX as f32, &widths);
+        lap!("widths");
         // 文字の大きさ・折り返しに合わせて行を広げる。
         let keep: Option<Vec<u32>> =
             reuse.map(|(_, rows)| rows.iter().map(|&r| r as u32).collect());
@@ -625,6 +642,7 @@ impl SheetGrid {
             heights.extend(old.iter().filter(kept));
             heights.sort_by_key(|h| h.0);
         }
+        lap!("heights");
         // 使用範囲の外にあるグラフも見えるよう、アンカーの終わりまで延ばす（範囲は読まない）。
         let ra = Axis::new(rows, DEFAULT_ROW_PX as f32, &heights);
         let (er, ec) = crate::chart_render::charts_extent(&wb.chart_anchors(sheet), &ca, &ra);
@@ -640,7 +658,10 @@ impl SheetGrid {
             .iter()
             .map(|(r, f)| (*r as usize, to_style(f, fonts)))
             .collect();
+        lap!("axes");
         let hidden_marked = hidden_marked(&ca, &cells, &merges);
+        lap!("hidden_marked");
+        let _ = _t;
         Self {
             rows,
             cols,
