@@ -57,8 +57,13 @@ fn load_bytes(
     let original: Option<std::sync::Arc<[u8]>> =
         matches!(ppew_sml::detect_format(&bytes), Ok(ppew_sml::Format::Zip))
             .then(|| bytes.as_slice().into());
-    let (wb, mut csv) = csv_open::open(path, bytes, max, opts)?;
-    let mut fonts = FontSystem::new();
+    // フォントの準備（約40ms）は本の解釈と並べて行う（AC-001）。
+    let (opened, fonts) = std::thread::scope(|s| {
+        let fonts = s.spawn(FontSystem::new);
+        (csv_open::open(path, bytes, max, opts), fonts.join())
+    });
+    let (wb, mut csv) = opened?;
+    let mut fonts = fonts.unwrap_or_else(|_| FontSystem::new());
     let grids = book::SheetGrid::from_workbook(&wb, &mut fonts);
     // CSV で落ちるものは開いたとき（保存の前）に一度だけ知らせる（AC-005）。
     let csv_note = csv.as_mut().and_then(|c| c.warning(&wb));

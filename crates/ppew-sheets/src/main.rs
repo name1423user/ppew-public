@@ -263,20 +263,19 @@ impl SheetsApp {
         self.autosave_task = None;
         self.watch_task = None;
         cx.notify();
+        // 読み込みはここで始める。下の spawn_in の中で始めると、最初の描画が終わるまで待たされる。
+        let loading = cx.background_executor().spawn(async move {
+            // 読む前の形を覚える（読む間に変わっても、外での変更として拾う）。
+            let stamp = autosave::Stamp::read(&path);
+            let res = sheet_view::load_with(&path, &opts);
+            if res.is_ok() {
+                recent::record(&path);
+            }
+            let can_write = autosave::writable(&path);
+            (res, path, stamp, can_write)
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let (res, path, stamp, can_write) = cx
-                .background_executor()
-                .spawn(async move {
-                    // 読む前の形を覚える（読む間に変わっても、外での変更として拾う）。
-                    let stamp = autosave::Stamp::read(&path);
-                    let res = sheet_view::load_with(&path, &opts);
-                    if res.is_ok() {
-                        recent::record(&path);
-                    }
-                    let can_write = autosave::writable(&path);
-                    (res, path, stamp, can_write)
-                })
-                .await;
+            let (res, path, stamp, can_write) = loading.await;
             let _ = this.update_in(cx, |v, window, cx| {
                 v.phase = match res {
                     Ok((sheets, warnings, fonts_note, prints, doc)) => {

@@ -90,7 +90,7 @@ fn perf_open_search_memory() {
     drop(kept);
     // 2.0 は全部持つと 800MB を超える。上限つき（古い順に捨てる LRU）で、上限ごとのピークを見る。
     // 上限は小さい順（常駐は戻らないので、大きい上限のあとに小さいのを測ると偏る）。
-    for cap_mib in [100, 128, 200, 300, 500] {
+    for cap_mib in [64, 100, 128, 200, 300, 500] {
         let cap = cap_mib * MIB;
         let mut kept: std::collections::VecDeque<_> = Default::default();
         let mut bytes = 0;
@@ -104,7 +104,7 @@ fn perf_open_search_memory() {
             }
             peak = peak.max(rss());
         }
-        if cap_mib == 128 {
+        if cap_mib == 64 {
             // アプリの上限（ppew-pdf の MAX_CACHE_BYTES）。
             assert!(peak <= 500 * MIB, "AC-028 scale2.0 peak {}", peak / MIB);
         }
