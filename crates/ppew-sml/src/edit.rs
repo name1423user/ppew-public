@@ -553,6 +553,7 @@ struct StructSnap {
     layout_sheets: BTreeMap<u32, LayoutKey>,
     prints: Vec<crate::print::PrintSetupInfo>,
     charts: Vec<Vec<crate::chart::StoredChart>>,
+    charts_open: Vec<Vec<crate::chart::StoredChart>>,
     pivots: Vec<Vec<crate::pivot::PivotTable>>,
     structures: Vec<Structure>,
     sheet_changes: usize,
@@ -1714,6 +1715,7 @@ impl Workbook {
             self.map_rule_formulas(Some(st.sheet), |sh, f| {
                 d.displace(f, (sh, 1, 1), st).ok().flatten()
             });
+            self.shift_charts(&st, |f| d.displace(f, (0, 1, 1), st).ok().flatten());
         }
         if let Some(list) = self.history.validations.remove(&st.sheet) {
             let list = validation::shift_validations(list, &st);
@@ -1801,6 +1803,7 @@ impl Workbook {
             layout_sheets: self.history.layout_sheets.clone(),
             prints: self.prints.clone(),
             charts: self.charts.clone(),
+            charts_open: self.history.charts_open.clone(),
             pivots: self.pivots.clone(),
             structures: self.history.structures.clone(),
             cf_open: self.history.cf_open.clone(),
@@ -1839,6 +1842,7 @@ impl Workbook {
         self.history.layout_sheets = snap.layout_sheets.clone();
         self.prints = snap.prints.clone();
         self.charts = snap.charts.clone();
+        self.history.charts_open = snap.charts_open.clone();
         self.pivots = snap.pivots.clone();
         self.history.structures = snap.structures.clone();
         self.history.cf_open = snap.cf_open.clone();
@@ -2209,6 +2213,12 @@ impl Workbook {
             }
         }
         self.charts = charts;
+        let open = self.history.charts_open.iter_mut();
+        for c in self.charts.iter_mut().chain(open).flatten() {
+            if let Some(spec) = &mut c.spec {
+                spec.data = spec.data.and_then(|(s, r)| m(s).map(|t| (t, r)));
+            }
+        }
         let mut pivots = vec![Vec::new(); count];
         for (old, p) in std::mem::take(&mut self.pivots).into_iter().enumerate() {
             if let Some(slot) = m(old as u32).and_then(|t| pivots.get_mut(t as usize)) {
@@ -2286,7 +2296,26 @@ impl Workbook {
         &self.history.structures
     }
 
-    /// オートフィルターがあるか（PPEW だけが持ち IronCalc は書かない。元の zip なしの保存で断る）。
+    /// IronCalc の書き出しに入らない中身（グラフ・ピボット・入力規則・フィルター）があるか。
+    pub(crate) fn has_extras(&self) -> bool {
+        self.has_filters()
+            || self.has_validations()
+            || self.charts.iter().any(|c| !c.is_empty())
+            || self.pivots.iter().any(|p| !p.is_empty())
+    }
+
+    /// `from`（シートの並びは同じ）の `has_extras` の中身を、開いた後に足したものとして写す。
+    pub(crate) fn take_extras(&mut self, from: &Workbook) {
+        self.history.filters = from.history.filters.clone();
+        self.history.validations = from.history.validations.clone();
+        self.pivots = from.pivots.clone();
+        self.charts = from.charts.clone();
+        for c in self.charts.iter_mut().flatten() {
+            c.origin = None;
+        }
+    }
+
+    /// オートフィルターがあるか（PPEW だけが持ち IronCalc は書かない）。
     pub(crate) fn has_filters(&self) -> bool {
         !self.history.filters.is_empty()
     }

@@ -10,30 +10,50 @@ fn insert(at: i32) -> Edit {
     }
 }
 
-/// 元の無い新しい表: 書き出せない中身（フィルター・グラフなど）は足せない。やり直しの列は残る。
+/// 元の無い新しい表: 保存できない組み合わせ（ピボットと行の挿入）は始めない。やり直しの列は残る。
 #[test]
 fn a_new_book_refuses_what_it_cannot_write() {
     let mut wb = new_workbook().unwrap();
     wb.set_save_target(SaveTarget::New);
-    for r in 1..=3 {
-        wb.set_input(0, r, 1, &r.to_string()).unwrap();
+    for (r, (a, b)) in [("店", "数"), ("東", "1"), ("西", "2")]
+        .into_iter()
+        .enumerate()
+    {
+        wb.set_input(0, r as i32 + 1, 1, a).unwrap();
+        wb.set_input(0, r as i32 + 1, 2, b).unwrap();
     }
-    wb.undo().unwrap();
-    let e = wb
-        .apply(Edit::SetAutoFilter {
+    wb.apply(Edit::AddPivot {
+        source_sheet: 0,
+        source: (1, 1, 3, 2),
+        dest: PivotDest::Cell {
             sheet: 0,
-            range: (1, 1, 2, 1),
-        })
-        .unwrap_err();
-    assert!(
-        e.contains("フィルターのあるブック") && e.contains("開き直す"),
-        "{e}"
-    );
+            row: 1,
+            col: 5,
+        },
+        rows: vec![AxisField::Field(0)],
+        cols: vec![],
+        pages: vec![],
+        data: vec![DataField {
+            field: 1,
+            name: "合計 / 数".into(),
+            subtotal: Subtotal::Sum,
+        }],
+    })
+    .unwrap();
+    wb.set_input(0, 9, 1, "3").unwrap();
+    wb.undo().unwrap();
+    let e = wb.apply(insert(1)).unwrap_err();
+    assert!(e.contains("ピボット") && e.contains("開き直す"), "{e}");
     assert!(save_xlsx_new(&wb).is_ok());
     assert!(wb.redo().unwrap().is_some());
-    assert_eq!(wb.cell_input(0, 3, 1), "3");
+    assert_eq!(wb.cell_input(0, 9, 1), "3");
     // 保存できる操作はそのまま。
-    wb.apply(insert(1)).unwrap();
+    wb.apply(Edit::SetAutoFilter {
+        sheet: 0,
+        range: (1, 1, 3, 2),
+    })
+    .unwrap();
+    assert!(save_xlsx_new(&wb).is_ok());
 }
 
 /// 開いた本: 行の挿入のあとで保存できなくなる操作（条件付き書式・掃除の行の削除）は始めない。

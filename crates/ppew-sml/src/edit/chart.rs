@@ -89,6 +89,65 @@ impl Workbook {
         Ok((Vec::new(), Some((sheet, snap))))
     }
 
+    /// 行・列の挿入削除に、グラフの参照・データ範囲・置き場所を付いていかせる（参照の式は `f` が動かす）。
+    /// 開いた時の控えにも同じに当てるので、利用者が変えていないグラフは「変更なし」のまま。
+    pub(super) fn shift_charts(
+        &mut self,
+        st: &super::Structure,
+        mut f: impl FnMut(&str) -> Option<String>,
+    ) {
+        let here = self.charts.get(st.sheet as usize);
+        let here: Vec<_> = here
+            .into_iter()
+            .flatten()
+            .map(|c| c.origin.clone())
+            .collect();
+        let end = |a: &mut CellAnchor| {
+            // 消える行・列に掛かる端は、消えた所のすぐ後へ寄せる（保存の struct_save と同じ）
+            let x = if st.cols { &mut a.col } else { &mut a.row };
+            *x = st.map(*x).unwrap_or(st.at);
+        };
+        let mut fix = |c: &mut StoredChart, here: bool| {
+            for r in &mut c.refs {
+                for t in [&mut r.name, &mut r.cat, &mut r.val, &mut r.x] {
+                    if let Some(t) = t
+                        && let Some(n) = f(t)
+                    {
+                        *t = n;
+                    }
+                }
+            }
+            if let Some(spec) = &mut c.spec
+                && let Some((s, (r0, c0, r1, c1))) = spec.data
+                && s == st.sheet
+            {
+                let span = |a, b| super::map_span(st, a, b);
+                spec.data = if st.cols {
+                    span(c0, c1).map(|(a, b)| (s, (r0, a, r1, b)))
+                } else {
+                    span(r0, r1).map(|(a, b)| (s, (a, c0, b, c1)))
+                };
+            }
+            if here {
+                match &mut c.chart.anchor {
+                    ChartAnchor::TwoCell { from, to } => {
+                        end(from);
+                        end(to);
+                    }
+                    ChartAnchor::OneCell { from, .. } => end(from),
+                    ChartAnchor::Absolute { .. } => {}
+                }
+            }
+        };
+        for (s, list) in (0u32..).zip(&mut self.charts) {
+            list.iter_mut().for_each(|c| fix(c, s == st.sheet));
+        }
+        for c in self.history.charts_open.iter_mut().flatten() {
+            let on = here.contains(&c.origin);
+            fix(c, on);
+        }
+    }
+
     /// 開いた時のグラフを控える（読み込みの最後に1回）。
     pub(crate) fn keep_open_charts(&mut self) {
         self.history.charts_open = self.charts.clone();

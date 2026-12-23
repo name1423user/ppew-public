@@ -220,23 +220,11 @@ fn save_preserving(
 
 /// 新しい .xlsx に書けない中身があれば、その理由。
 pub(crate) fn new_refusal(wb: &Workbook) -> Option<&'static str> {
-    // shortcut: PPEW だけが持つ中身を新しい部品に書けない（SH-M5-1 の書き出しができたら足す）
+    // shortcut: 印刷設定と保存値のセルを新しい部品に書けない（新しい表で作れるようにするときに足す）
     let refuse = [
         (
-            wb.charts.iter().any(|c| !c.is_empty()),
-            "グラフのあるブックは、まだ新しい .xlsx に保存できません",
-        ),
-        (
-            wb.pivots.iter().any(|p| !p.is_empty()),
-            "ピボットテーブルのあるブックは、まだ新しい .xlsx に保存できません",
-        ),
-        (
-            wb.has_validations(),
-            "入力規則のあるブックは、まだ新しい .xlsx に保存できません",
-        ),
-        (
-            wb.has_filters(),
-            "フィルターのあるブックは、まだ新しい .xlsx に保存できません",
+            wb.structure_changed() && wb.pivots.iter().any(|p| !p.is_empty()),
+            "ピボットテーブルのあるブックの行・列の挿入・削除は、まだ新しい .xlsx に保存できません",
         ),
         (
             wb.prints.iter().any(|p| *p != Default::default()),
@@ -255,8 +243,9 @@ pub(crate) fn new_refusal(wb: &Workbook) -> Option<&'static str> {
 /// 元の zip が無いブック（.xls・.csv を開いたもの）を新しい .xlsx にする（.xlsx で別名保存）。
 ///
 /// 落とす部品が無いので IronCalc の書き出しを使う（D-038 の理由は元の zip がある時だけ）。
-/// IronCalc が書かない PPEW 側の中身（グラフ・ピボット・入力規則・オートフィルター・印刷設定・
-/// 評価しないセルの保存値）がある間は、黙って落とさず `Unsupported` で断る。
+/// IronCalc が書かない PPEW 側の中身のうち、グラフ・ピボット・入力規則・オートフィルターは、書き出した
+/// ものを元のファイルに見立てて往復保存で足す（D-180）。印刷設定・評価しないセルの保存値がある間は、
+/// 黙って落とさず `Unsupported` で断る。
 pub fn save_xlsx_new(wb: &Workbook) -> Result<Vec<u8>, SaveError> {
     refuse_broken(wb)?;
     if let Some(why) = new_refusal(wb) {
@@ -272,9 +261,23 @@ pub fn save_xlsx_new(wb: &Workbook) -> Result<Vec<u8>, SaveError> {
         ironcalc::export::save_xlsx_to_writer(model, std::io::Cursor::new(Vec::new()))
     }));
     match r {
-        Ok(Ok(c)) => fix_new_formulas(wb, c.into_inner()),
+        Ok(Ok(c)) => add_extras(wb, fix_new_formulas(wb, c.into_inner())?),
         Ok(Err(_)) | Err(_) => Err(SaveError::Broken("新しい .xlsx を書けない")),
     }
+}
+
+/// 書き出した .xlsx（`base`）を開き直し、IronCalc が書かない中身を移して往復保存する。
+fn add_extras(wb: &Workbook, base: Vec<u8>) -> Result<Vec<u8>, SaveError> {
+    if !wb.has_extras() {
+        return Ok(base);
+    }
+    let mut b = crate::open_xlsx_bytes(&base)
+        .map_err(|_| SaveError::Broken("書き出した .xlsx を開き直せない"))?;
+    if b.sheet_names() != wb.sheet_names() {
+        return Err(SaveError::Broken("書き出した .xlsx のシートが合わない"));
+    }
+    b.take_extras(wb);
+    save_xlsx_preserving(&base, &b)
 }
 
 /// IronCalc の書き出しは知らない関数名を小文字で `<f>` に書き、CEILING に `_xlfn.` を付ける（fn_case.rs）。直す。

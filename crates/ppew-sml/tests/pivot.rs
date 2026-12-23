@@ -1229,7 +1229,7 @@ mod pivot {
     }
 
     #[test]
-    fn pivot_add_from_csv_is_refused_on_save_new_until_undone() {
+    fn pivot_add_from_csv_is_kept_by_save_new() {
         let csv = b"Region,Sales\nEast,10\nWest,20\nEast,5\n";
         let (mut wb, _) = open_csv_bytes(csv, &CsvOptions::default()).expect("開けない");
         let edit = Edit::AddPivot {
@@ -1261,7 +1261,9 @@ mod pivot {
             ]
         );
         assert_eq!(wb.pivots(0)[0].part, "/xl/pivotTables/pivotTable1.xml");
-        assert!(matches!(save_xlsx_new(&wb), Err(SaveError::Unsupported(_))));
+        let back = open_xlsx_bytes(&save_xlsx_new(&wb).expect("保存")).expect("開き直せない");
+        same_pivot(&back.pivots(0)[0], &wb.pivots(0)[0]);
+        assert_eq!(area(&back, 0, (1, 4, 4, 5)), area(&wb, 0, (1, 4, 4, 5)));
         wb.undo().expect("戻せない");
         assert!(wb.pivots(0).is_empty());
         assert!(save_xlsx_new(&wb).is_ok());

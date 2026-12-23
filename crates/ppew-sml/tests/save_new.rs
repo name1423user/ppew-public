@@ -94,19 +94,19 @@ fn save_new_keeps_added_sheet_and_number_format() {
 }
 
 #[test]
-fn save_new_refuses_filter_then_allows_after_undo() {
+fn save_new_keeps_filter_until_undone() {
     let (mut wb, _) = open_csv_bytes(b"a\n1\n2\n", &CsvOptions::default()).expect("開けない");
     wb.apply(Edit::SetAutoFilter {
         sheet: 0,
         range: (1, 1, 3, 1),
     })
     .expect("フィルター");
-    assert!(matches!(
-        save_xlsx_new(&wb),
-        Err(SaveError::Unsupported(w)) if w.contains("フィルター")
-    ));
+    let back = reopen(&wb, "save_new_filter.xlsx");
+    assert_eq!(back.auto_filter(0), wb.auto_filter(0));
+    assert!(back.auto_filter(0).is_some());
     wb.undo().expect("元に戻す");
-    assert!(save_xlsx_new(&wb).is_ok());
+    let back = reopen(&wb, "save_new_no_filter.xlsx");
+    assert!(back.auto_filter(0).is_none());
 }
 
 /// SH-M5-5u2a: 新しい表（シート1つ・空）を書いて開き直せる。
