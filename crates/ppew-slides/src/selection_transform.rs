@@ -8,7 +8,7 @@
 //! shortcut: 回転・反転は無視して枠の四角で当たり判定とサイズ変更をする。回転したつまみは右パネル（M3-T04）の後で足す。
 
 use ppew_core::edit::{Op, ShapeAddr};
-use ppew_core::model::{Emu, Rect, ShapeKind, Slide};
+use ppew_core::model::{Emu, Rect, Shape, ShapeKind, Slide};
 
 /// まだ何も打っていない枠（タイトル・本文の場所）。描く物が無いので、編集画面で点線を出して場所を示す。
 pub fn empty_placeholders(slide: &Slide) -> Vec<Rect> {
@@ -123,6 +123,65 @@ impl Align {
             Align::DistributeV => "上下に等間隔",
         }
     }
+}
+
+/// 重ね順の操作。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZOrder {
+    Front,
+    Forward,
+    Backward,
+    Back,
+}
+
+/// 選んだ図形の重ね順を変える操作（順に適用する）と、適用後の選んでいる番号。
+/// 選んだもの同士の上下は保ち、レイアウト由来の図形（並びの先頭）より後ろへは行かない。
+/// 動かせなければ操作は空。
+pub fn z_order_ops(
+    slide: usize,
+    shapes: &[Shape],
+    selected: &[usize],
+    to: ZOrder,
+) -> (Vec<Op>, Vec<usize>) {
+    let base = shapes.iter().take_while(|s| s.inherited).count();
+    // 並びを番号の列で持ち、動かしながら操作にする。
+    let mut order: Vec<usize> = (0..shapes.len()).collect();
+    let mut picked: Vec<usize> = selected
+        .iter()
+        .copied()
+        .filter(|&i| i >= base && i < shapes.len())
+        .collect();
+    picked.sort_unstable();
+    if matches!(to, ZOrder::Forward) {
+        picked.reverse();
+    }
+    let mut ops = Vec::new();
+    for (k, &id) in picked.iter().enumerate() {
+        let Some(i) = order.iter().position(|&x| x == id) else {
+            continue;
+        };
+        let free = |j: usize| order.get(j).is_some_and(|x| !picked.contains(x));
+        let j = match to {
+            ZOrder::Front => shapes.len() - 1,
+            ZOrder::Back => base + k,
+            ZOrder::Forward if free(i + 1) => i + 1,
+            ZOrder::Backward if i > base && free(i - 1) => i - 1,
+            _ => i,
+        };
+        if i != j {
+            order.remove(i);
+            order.insert(j, id);
+            ops.push(Op::MoveShape {
+                shape: ShapeAddr::top(slide, i),
+                to: j,
+            });
+        }
+    }
+    let now = selected
+        .iter()
+        .filter_map(|id| order.iter().position(|x| x == id))
+        .collect();
+    (ops, now)
 }
 
 /// 1枚の中で選んでいる図形（スライド直下の番号、選んだ順）。
@@ -530,6 +589,53 @@ mod tests {
             inherited: false,
             hyperlink: None,
             placeholder: None,
+        }
+    }
+
+    #[test]
+    fn z_order_moves_and_undoes() {
+        let mut slide = slide();
+        for (i, s) in slide.shapes.iter_mut().enumerate() {
+            s.id = i as u32;
+        }
+        let mut pres = Presentation {
+            slides: vec![slide],
+            ..Default::default()
+        };
+        let ids = |p: &Presentation| p.slides[0].shapes.iter().map(|s| s.id).collect::<Vec<_>>();
+        // 0 はレイアウト由来。(選択, 操作, 後の並び, 後の選択)
+        for (selected, to, want, now) in [
+            (&[1][..], ZOrder::Front, [0, 2, 3, 1], &[3][..]),
+            (&[1], ZOrder::Forward, [0, 2, 1, 3], &[2]),
+            (&[3], ZOrder::Backward, [0, 1, 3, 2], &[2]),
+            (&[3], ZOrder::Back, [0, 3, 1, 2], &[1]),
+            (&[2, 1], ZOrder::Front, [0, 3, 1, 2], &[3, 2]),
+            (&[3, 2], ZOrder::Back, [0, 2, 3, 1], &[2, 1]),
+            (&[1, 2], ZOrder::Forward, [0, 3, 1, 2], &[2, 3]),
+            (&[2, 3], ZOrder::Backward, [0, 2, 3, 1], &[1, 2]),
+        ] {
+            let (ops, after) = z_order_ops(0, &pres.slides[0].shapes, selected, to);
+            let mut h = History::new();
+            h.apply_group(&mut pres, ops).unwrap();
+            assert_eq!(ids(&pres), want, "{selected:?} {to:?}");
+            assert_eq!(after, now, "{selected:?} {to:?}");
+            h.undo(&mut pres).unwrap();
+            assert_eq!(ids(&pres), [0, 1, 2, 3], "{selected:?} {to:?}");
+            h.redo(&mut pres).unwrap();
+            assert_eq!(ids(&pres), want, "{selected:?} {to:?}");
+            h.undo(&mut pres).unwrap();
+        }
+        // これ以上動かせないもの・レイアウト由来の図形は何もしない
+        for (selected, to) in [
+            (&[3][..], ZOrder::Front),
+            (&[3], ZOrder::Forward),
+            (&[1], ZOrder::Back),
+            (&[1], ZOrder::Backward),
+            (&[2, 3], ZOrder::Forward),
+            (&[0], ZOrder::Front),
+        ] {
+            let (ops, _) = z_order_ops(0, &pres.slides[0].shapes, selected, to);
+            assert!(ops.is_empty(), "{selected:?} {to:?}");
         }
     }
 

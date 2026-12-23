@@ -5,7 +5,9 @@
 use std::path::PathBuf;
 
 use gpui::{Context, PathPromptOptions, Window};
-use ppew_wml::edit::{Editor, Pos};
+use ppew_wml::edit::{Editor, Pos, linked_runs};
+use ppew_wml::image_edit::is_image;
+use ppew_wml::model::Block;
 
 use crate::command_palette::{Command, OpenPalette};
 use crate::find_replace::{FindBar, Match};
@@ -46,6 +48,65 @@ impl WriterApp {
                 .or(runs.first().copied())?;
             Some((blk, run))
         })
+    }
+
+    /// 消せる画像（段落の番号・ランの番号）。選んだ最初の段落から、キャレットに一番近い物。
+    pub(crate) fn picture_target(&self) -> Option<(usize, usize)> {
+        let (blocks, from, to) = self.caret_blocks()?;
+        (from.block..=to.block).find_map(|b| {
+            let Some(Block::Paragraph(p)) = blocks.get(b) else {
+                return None;
+            };
+            let caret = if b == from.block { from.offset } else { 0 };
+            let mut at = 0;
+            let images = p.runs.iter().enumerate().filter_map(|(i, r)| {
+                let start = at;
+                at += r.text.chars().count();
+                is_image(r).then_some((start.abs_diff(caret), i))
+            });
+            images.min().map(|(_, i)| (b, i))
+        })
+    }
+
+    /// いまの行き先（本文かセル）のブロックと選択。
+    fn caret_blocks(&self) -> Option<(&[Block], Pos, Pos)> {
+        let input = &self.open.as_ref()?.input;
+        let doc = input.editor().document();
+        let blocks = match input.cell() {
+            Some(at) => at.blocks(doc)?,
+            None => &doc.body,
+        };
+        let (from, to) = input.selection();
+        Some((blocks, from, to))
+    }
+
+    pub(crate) fn has_link(&self) -> bool {
+        self.caret_blocks().is_some_and(|(blocks, from, to)| {
+            (from.block..=to.block).any(|b| {
+                let Some(Block::Paragraph(p)) = blocks.get(b) else {
+                    return false;
+                };
+                let s = if b == from.block { from.offset } else { 0 };
+                let e = if b == to.block { to.offset } else { usize::MAX };
+                !linked_runs(&p.runs, s, e).is_empty()
+            })
+        })
+    }
+
+    pub(crate) fn delete_picture(&mut self, cx: &mut Context<Self>) {
+        let Some((block, run)) = self.picture_target() else {
+            return;
+        };
+        self.act(cx, |t| {
+            t.edit_selection(|e, _, _| e.delete_image(block, run));
+        });
+    }
+
+    pub(crate) fn unlink(&mut self, cx: &mut Context<Self>) {
+        self.act(cx, |t| {
+            let (from, to) = t.selection();
+            t.edit_selection(|e, _, _| e.unlink(from, to));
+        });
     }
 
     // ---- 表 ----

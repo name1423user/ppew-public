@@ -216,6 +216,7 @@ impl Effect {
             Op::SetTransform { shape, .. }
             | Op::ReplaceShape { shape, .. }
             | Op::DeleteShape { shape }
+            | Op::MoveShape { shape, .. }
             | Op::ReplaceTable { shape, .. }
             | Op::SetChartOptions { shape, .. }
             | Op::SetChartValue { shape, .. }

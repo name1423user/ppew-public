@@ -1052,6 +1052,43 @@ impl App {
 }
 
 #[test]
+fn right_click_changes_z_order_and_undo_keeps_selection() {
+    let mut app = App::new("context-order");
+    let ids = |app: &mut App| {
+        app.doc(|d| {
+            let shapes = &d.slide().unwrap().shapes;
+            shapes.iter().map(|s| s.id).collect::<Vec<_>>()
+        })
+    };
+    let selected = |app: &mut App| {
+        app.doc(|d| {
+            let shapes = &d.slide().unwrap().shapes;
+            d.selection
+                .shapes
+                .iter()
+                .map(|&i| shapes[i].id)
+                .collect::<Vec<_>>()
+        })
+    };
+    let before = ids(&mut app);
+    let p = app.inside(1, 0.5, 0.5);
+    app.right_click_at(p);
+    let picked = selected(&mut app);
+    let front = app.doc(|d| d.selection.shapes == [d.slide().unwrap().shapes.len() - 1]);
+    app.press(if front {
+        "最背面へ移動"
+    } else {
+        "最前面へ移動"
+    });
+    assert_ne!(ids(&mut app), before);
+    assert_eq!(selected(&mut app), picked);
+    app.cx.simulate_keystrokes("secondary-z");
+    app.settle();
+    assert_eq!(ids(&mut app), before);
+    assert_eq!(selected(&mut app), picked);
+}
+
+#[test]
 fn right_click_on_a_shape_and_on_blank_paper() {
     let mut app = App::new("context");
     let count = app.shapes();

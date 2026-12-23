@@ -103,6 +103,11 @@ pub enum Op {
     DeleteShape {
         shape: ShapeAddr,
     },
+    /// 重ね順。同じ並びの中で `to` 番目へ移す（後ろほど手前に描く）。
+    MoveShape {
+        shape: ShapeAddr,
+        to: usize,
+    },
     /// 文字を入れる。書式は位置の直前のランを引き継ぐ（M3-T03）。
     InsertText {
         target: TextTarget,
@@ -338,6 +343,21 @@ pub fn apply(pres: &mut Presentation, op: Op, changes: &mut Vec<Change>) -> Resu
                 at: shape,
                 new: Box::new(old),
             })
+        }
+        Op::MoveShape { shape, to } => {
+            shape_mut(pres, &shape)?; // 編集できる図形か確かめる
+            let (part, list, i) = parent_list(pres, &shape)?;
+            if to >= list.len() {
+                return Err(EditError::NoShape(shape));
+            }
+            let s = list.remove(i);
+            list.insert(to, s);
+            changes.push(Change::ShapeList { slide_part: part });
+            let mut shape = shape;
+            if let Some(last) = shape.path.last_mut() {
+                *last = to;
+            }
+            Ok(Op::MoveShape { shape, to: i })
         }
         Op::InsertText {
             target,

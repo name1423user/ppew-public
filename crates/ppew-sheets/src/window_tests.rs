@@ -762,11 +762,18 @@ fn right_click_on_a_sheet_tab() {
     let first = w.find("sheet-0").unwrap().center();
     right_click(&mut w, first);
     assert_eq!(book(&w, |b| b.active), 0);
-    w.press("ctx-4"); // 右へ移動
+    w.press("ctx-5"); // 右へ移動
     assert_eq!(names(&w), [before[1].clone(), before[0].clone()]);
     let first = w.find("sheet-0").unwrap().center();
     right_click(&mut w, first);
-    w.press("ctx-2"); // 削除
+    w.press("ctx-3"); // 削除
+    assert_eq!(names(&w), [before[0].clone()]);
+    let first = w.find("sheet-0").unwrap().center();
+    right_click(&mut w, first);
+    w.press("ctx-2"); // 複製
+    let copy = format!("{} (2)", before[0]);
+    assert_eq!(names(&w), [before[0].clone(), copy]);
+    w.keys("secondary-z");
     assert_eq!(names(&w), [before[0].clone()]);
     let first = w.find("sheet-0").unwrap().center();
     right_click(&mut w, first);
