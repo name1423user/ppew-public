@@ -525,6 +525,9 @@ type LayoutKey = (
     Vec<(i32, Option<u64>, bool)>,
 );
 
+/// 一時的に外したやり直しの列。
+pub(crate) struct Redo(Vec<Step>);
+
 /// 履歴の1歩。`edit` をやり直しに、`before`（と `sheet`）を元に戻すに使う。
 #[derive(Debug, Clone)]
 struct Step {
@@ -581,6 +584,7 @@ enum FmtOp<'a> {
 pub(crate) struct History {
     undo: VecDeque<Step>,
     redo: Vec<Step>,
+    pushed: u64,
     /// 初めて触ったときのセルの中身（開いた時の状態）。
     base: BTreeMap<Pos, Option<Cell>>,
     /// IronCalc が落ちて前の状態に戻せなかった（以後の編集を断る）。
@@ -633,6 +637,7 @@ impl History {
         let History {
             undo: _,
             redo: _,
+            pushed,
             base,
             broken,
             fmt_cells,
@@ -658,6 +663,7 @@ impl History {
         History {
             undo: VecDeque::new(),
             redo: Vec::new(),
+            pushed: *pushed,
             base: base.clone(),
             broken: *broken,
             fmt_cells: fmt_cells.clone(),
@@ -767,9 +773,9 @@ impl Workbook {
         .map(|a| a.warnings)
     }
 
-    /// 操作を適用して履歴に積む（やり直しの列は消える）。失敗したら何も変えない。
+    /// 保存の判定（save_gate.rs の `apply`）を通さずに当てる。
     /// 変えるセルが無い操作（空の `SetInputs`）は履歴に積まない。
-    pub fn apply(&mut self, edit: Edit) -> Result<Applied, String> {
+    pub(crate) fn apply_unchecked(&mut self, edit: Edit) -> Result<Applied, String> {
         self.check_broken()?;
         // mutants: equivalent — 索引を使うのは結合だけ。`!` を消すと結合のたびに索引を作り直すだけで結果は同じ（速さだけ）
         if !matches!(edit, Edit::Merge { .. }) {
@@ -822,7 +828,21 @@ impl Workbook {
         })
     }
 
+    /// 履歴に積んだ回数（操作が何かを変えたかを save_gate.rs が見る）。
+    pub(crate) fn pushed(&self) -> u64 {
+        self.history.pushed
+    }
+
+    pub(crate) fn take_redo(&mut self) -> Redo {
+        Redo(std::mem::take(&mut self.history.redo))
+    }
+
+    pub(crate) fn put_redo(&mut self, redo: Redo) {
+        self.history.redo = redo.0;
+    }
+
     fn push_undo(&mut self, step: Step) {
+        self.history.pushed += 1;
         self.history.undo.push_back(step);
         if self.history.undo.len() > UNDO_LIMIT {
             self.history.undo.pop_front();
@@ -2188,11 +2208,13 @@ impl Workbook {
     /// `edit` を当てると、元の .xlsx への往復保存（`save_xlsx_preserving`）ができなくなるなら理由。
     /// 行・列の挿入削除とシートの操作は一緒に保存できない（`struct_save::guard`）。保存は開いた時の
     /// バイト列から作るので、保存しただけでは解けず、開き直すと解ける。元の無い新しい表には当てはまらない。
-    pub fn mix_refusal(&self, edit: &Edit) -> Option<&'static str> {
+    pub(crate) fn mix_refusal(&self, edit: &Edit) -> Option<&'static str> {
         if (edit.sheet_op() || edit.pivot_sheet().is_some()) && self.structure_changed() {
             return Some(MSG_SHEET_AFTER_STRUCTURE);
         }
-        if edit.structure().is_some() && self.sheets_changed() {
+        // データの掃除は行を消すことがある（`apply_clean`）
+        let clean = matches!(edit, Edit::Clean { delete_rows, .. } if !delete_rows.is_empty());
+        if (edit.structure().is_some() || clean) && self.sheets_changed() {
             return Some(MSG_STRUCTURE_AFTER_SHEET);
         }
         None

@@ -844,7 +844,22 @@ mod tests {
         b.state.sel = (2, 0);
         assert!(b.refresh_pivot());
         assert_eq!(b.notice, None);
-        // 行を挿入した後は ppew-sml が断る。文言はそのまま出す
+        // この本では行を挿入すると保存できなくなるので、始めずに断る
+        let ins = Edit::InsertRows {
+            sheet: 0,
+            at: 10,
+            count: 1,
+        };
+        assert!(!b.apply_structure(ins));
+        let n = b.notice.take().unwrap_or_default();
+        assert!(
+            n.contains("ピボットテーブルのあるブックの行・列の挿入"),
+            "{n}"
+        );
+        // 挿入できた本（保存の判定なし）でも、更新は ppew-sml が断る。文言はそのまま出す
+        if let Some(d) = &mut b.doc {
+            d.wb.set_save_target(ppew_sml::SaveTarget::Any);
+        }
         let ins = Edit::InsertRows {
             sheet: 0,
             at: 10,

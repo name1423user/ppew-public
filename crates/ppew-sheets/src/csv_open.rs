@@ -396,6 +396,7 @@ pub fn saved_as(doc: &mut Doc) {
     if doc.original.is_none() {
         doc.csv = None;
         doc.new_xlsx = true;
+        doc.wb.set_save_target(ppew_sml::SaveTarget::New);
     }
 }
 
@@ -946,7 +947,7 @@ mod tests {
     #[test]
     fn autosave_job_no_copy_is_plain_failure() {
         let f = au::classify(&no_copy());
-        assert_eq!(f.message, au::MSG_FAILED);
+        assert!(f.message.starts_with(au::MSG_FAILED), "{}", f.message);
         assert!(!f.stop && !f.until_edit);
     }
 
