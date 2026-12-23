@@ -1186,7 +1186,7 @@ impl PdfApp {
                     let page = job.page;
                     let result = cx
                         .background_executor()
-                        .spawn(async move { r(page, scale) })
+                        .spawn(async move { r(page, scale).map(|p| render_cache::image_of(&p)) })
                         .await;
                     let r = Arc::clone(&render);
                     let _ = this.update(cx, |app, cx| {
@@ -1206,13 +1206,17 @@ impl PdfApp {
         &mut self,
         job: &Job,
         key: render_cache::Key,
-        result: Result<ppew_pdfcore::render::RenderedPage, ppew_pdfcore::load::OpenError>,
+        result: Result<Arc<gpui::Image>, ppew_pdfcore::load::OpenError>,
         cx: &mut Context<Self>,
     ) {
         if let State::Ready(v) = &mut self.state
             && v.apply(job, key, result)
         {
             cx.notify();
+        }
+        // 認識の読み込みは、1ページ目が本解像度で出てから（開くのを遅くしない）。
+        if key == job.full.0 {
+            ocr_ui::start_warm_up(cx);
         }
     }
 
@@ -2877,9 +2881,6 @@ fn main() {
         })
         .detach();
         cx.activate(true);
-        // 初回の認識の読み込み（約30秒）を先に裏で済ませる。
-        cx.background_executor()
-            .spawn(async { ocr_ui::warm_up() })
-            .detach();
+        ocr_ui::arm_warm_up();
     });
 }

@@ -63,3 +63,20 @@ fn bmp_swaps_to_bgra_top_down() {
     assert_eq!(&b[54..], &[3, 2, 1, 255]);
     assert_eq!(i32::from_le_bytes(b[22..26].try_into().unwrap()), -1);
 }
+
+/// 注釈の読み込みを並べて走らせても、パスワードが要るかは解釈の側で決まる。
+#[test]
+fn encrypted_file_asks_for_password() {
+    let mut enc = tiny_pdf();
+    let marker = b"/Root 1 0 R";
+    let at = enc.windows(marker.len()).position(|w| w == marker).unwrap() + marker.len();
+    let dict = format!(
+        " /Encrypt << /Filter /Standard /V 1 /R 2 /O ({0}) /U ({0}) /P -4 >> /ID [<00> <00>]",
+        "a".repeat(32)
+    );
+    enc.splice(at..at, dict.into_bytes());
+    assert!(matches!(
+        document(std::sync::Arc::new(enc)),
+        Err(OpenError::Password)
+    ));
+}
