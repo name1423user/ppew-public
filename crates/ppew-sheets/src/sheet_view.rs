@@ -1192,6 +1192,35 @@ impl Book {
             CellKey::Undo => self.undo_redo(false, vp),
             CellKey::Redo => self.undo_redo(true, vp),
             CellKey::Move { dr, dc, extend } => self.move_by(dr, dc, extend, vp),
+            CellKey::Page { down, extend } => {
+                let rows = ((vp.1 - HDR_H) / self.src().row_axis().size(self.state.sel.0).max(1.0))
+                    .floor()
+                    .max(1.0) as isize;
+                self.move_by(if down { rows } else { -rows }, 0, extend, vp);
+            }
+            CellKey::Jump { dr, dc, extend } => {
+                let src = self.src();
+                let (r, c) = self.state.sel;
+                // shortcut: 非表示の行・列も端の判定に入る。フィルター中に困れば飛ばす。
+                let to = if dr != 0 {
+                    let filled = |i| !src.value(i, c).is_empty();
+                    (data_edge(filled, r, dr, src.rows()), c)
+                } else {
+                    let filled = |i| !src.value(r, i).is_empty();
+                    (r, data_edge(filled, c, dc, src.cols()))
+                };
+                self.move_to(to, extend, vp);
+            }
+            CellKey::Goto { to, extend } => {
+                let (rows, cols) = self.src().used();
+                let at = match to {
+                    Goto::First => (0, 0),
+                    Goto::RowStart => (self.state.sel.0, 0),
+                    Goto::Last => (rows.saturating_sub(1), cols.saturating_sub(1)),
+                };
+                self.move_to(at, extend, vp);
+            }
+            CellKey::SelectAll => self.click_head(Head::Corner, false),
             CellKey::ClearCopy => self.clip.drop_mark(),
             CellKey::FillDown => {
                 self.fill_copy(true);
@@ -1202,6 +1231,12 @@ impl Book {
             // クリップボードを読み書きするので Book::clip_key で扱う。
             CellKey::Copy { .. } | CellKey::Paste | CellKey::Ignore => {}
         }
+    }
+
+    fn move_to(&mut self, (r, c): (usize, usize), extend: bool, vp: (f32, f32)) {
+        let (sr, sc) = self.state.sel;
+        let d = |to: usize, from: usize| to as isize - from as isize;
+        self.move_by(d(r, sr), d(c, sc), extend, vp);
     }
 
     fn move_by(&mut self, dr: isize, dc: isize, extend: bool, vp: (f32, f32)) {
@@ -1622,6 +1657,33 @@ pub enum Caret {
 
 /// 表のキー操作の意味（Excel と同じ）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goto {
+    First,
+    RowStart,
+    Last,
+}
+
+/// Ctrl+矢印の行き先（Excel と同じ）: 中身が続いていれば続きの端、そうでなければ次の中身、
+/// 無ければシートの端。
+fn data_edge(filled: impl Fn(usize) -> bool, from: usize, step: isize, len: usize) -> usize {
+    let next = |i: usize| i.checked_add_signed(step).filter(|&n| n < len);
+    let Some(mut i) = next(from) else {
+        return from;
+    };
+    if filled(from) && filled(i) {
+        while let Some(n) = next(i).filter(|&n| filled(n)) {
+            i = n;
+        }
+    } else {
+        while !filled(i) {
+            let Some(n) = next(i) else { break };
+            i = n;
+        }
+    }
+    i
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CellKey {
     /// F2: 今の入力に追記で編集を始める（打って始めた編集なら矢印を文字の中に切り替える）。
     Edit,
@@ -1643,6 +1705,24 @@ pub enum CellKey {
     Clear,
     Undo,
     Redo,
+    /// ⌘/Ctrl+矢印: データの端まで飛ぶ（Shift なら広げる）。
+    Jump {
+        dr: isize,
+        dc: isize,
+        extend: bool,
+    },
+    /// PageUp・PageDown: 1画面ぶん動く。
+    Page {
+        down: bool,
+        extend: bool,
+    },
+    /// Home（行の先頭）・Ctrl+Home（A1）・Ctrl+End（使用範囲の右下）。
+    Goto {
+        to: Goto,
+        extend: bool,
+    },
+    /// ⌘/Ctrl+A: 全体を選ぶ。
+    SelectAll,
     /// 選択を動かす（Shift の矢印なら範囲を広げる）。
     Move {
         dr: isize,
@@ -1688,10 +1768,25 @@ pub fn cell_key(
     }
     if secondary {
         // ⌘Z / Ctrl+Z で元に戻す、⌘⇧Z / Ctrl+Y でやり直す。
+        let extend = shift;
+        let jump = |dr, dc| Some(CellKey::Jump { dr, dc, extend });
         return match key {
             "z" | "y" if editing.is_some() => Some(CellKey::Ignore),
             // 編集中の ⌘C・⌘X・⌘V は範囲ではなく入力の文字の話なので、表では扱わない。
             _ if editing.is_some() => None,
+            "up" => jump(-1, 0),
+            "down" => jump(1, 0),
+            "left" => jump(0, -1),
+            "right" => jump(0, 1),
+            "home" => Some(CellKey::Goto {
+                to: Goto::First,
+                extend,
+            }),
+            "end" => Some(CellKey::Goto {
+                to: Goto::Last,
+                extend,
+            }),
+            "a" => Some(CellKey::SelectAll),
             "c" => Some(CellKey::Copy { cut: false }),
             "x" => Some(CellKey::Copy { cut: true }),
             "v" => Some(CellKey::Paste),
@@ -1742,6 +1837,14 @@ pub fn cell_key(
         },
         "escape" if editing => CellKey::Cancel,
         "escape" => CellKey::ClearCopy,
+        "home" if !editing => CellKey::Goto {
+            to: Goto::RowStart,
+            extend: shift,
+        },
+        "pageup" | "pagedown" if !editing => CellKey::Page {
+            down: key == "pagedown",
+            extend: shift,
+        },
         "f2" => CellKey::Edit,
         "f4" if editing => CellKey::Abs,
         "backspace" if editing => CellKey::Backspace,
@@ -2624,9 +2727,10 @@ mod tests {
         assert_eq!(k("end", false, t), Some(Caret(super::Caret::End)));
         assert_eq!(k("delete", false, t), Some(Delete));
         assert_eq!(k("delete", false, f), Some(Delete));
-        // 編集していない: Delete は選んだセルを空に、Home・End は扱わない。
+        // 編集していない: Delete は選んだセルを空に、Home は行の先頭へ、End は扱わない。
         assert_eq!(k("delete", false, None), Some(Clear));
-        assert_eq!(k("home", false, None), None);
+        let to = crate::sheet_view::Goto::RowStart;
+        assert_eq!(k("home", false, None), Some(Goto { to, extend: false }));
         assert_eq!(k("end", false, None), None);
         // ⌘Z・⌘⇧Z・Ctrl+Y。編集中は受けて何もしない。
         assert_eq!(cell_key("z", false, true, None, false), Some(Undo));
@@ -2634,7 +2738,7 @@ mod tests {
         assert_eq!(cell_key("y", false, true, None, false), Some(Redo));
         assert_eq!(cell_key("z", false, true, t, false), Some(Ignore));
         assert_eq!(cell_key("y", false, true, f, false), Some(Ignore));
-        assert_eq!(cell_key("a", false, true, None, false), None);
+        assert_eq!(cell_key("a", false, true, None, false), Some(SelectAll));
         // 変換中は Enter・Esc も IME に任せる。
         assert_eq!(cell_key("enter", false, false, t, true), None);
         assert_eq!(cell_key("escape", false, false, t, true), None);
@@ -3637,5 +3741,28 @@ mod tests {
         b.cancel_edit();
         assert_eq!(b.edit_runs(), None);
         assert!(b.plan(VP).ref_boxes.is_empty());
+    }
+
+    #[test]
+    fn large_tables_can_be_walked_with_the_keyboard() {
+        let mut b = new_book().unwrap_or_else(|| panic!("作れるはず"));
+        for r in [0, 1, 2, 6] {
+            b.state.sel = (r, 0);
+            b.type_text(None, "1");
+            assert!(b.commit_edit());
+        }
+        let vp = (800.0, 600.0);
+        b.state.sel = (0, 0);
+        let mut press = |key: &str, shift, secondary| {
+            let k = cell_key(key, shift, secondary, None, false).unwrap_or_else(|| panic!("{key}"));
+            b.key(k, vp);
+            (b.state.sel, b.sel.rect(b.state.sel).r0)
+        };
+        assert_eq!(press("down", false, true).0, (2, 0));
+        assert_eq!(press("down", false, true).0, (6, 0));
+        assert_eq!(press("up", true, true), ((2, 0), 2));
+        assert_eq!(press("end", false, true).0, (6, 0));
+        assert_eq!(press("home", false, true).0, (0, 0));
+        assert!(press("pagedown", false, false).0.0 > 10);
     }
 }
