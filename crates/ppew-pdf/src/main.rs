@@ -2763,6 +2763,41 @@ impl EntityInputHandler for PdfApp {
     }
 }
 
+gpui::actions!(ppew_pdf, [Quit, CloseWindow]);
+
+/// メニューバーの「終了」「ウィンドウを閉じる」。閉じる前の確認は各窓の `close_window` が行う。
+// mutants: untested — GPUI のメニューの配線
+fn set_app_menus(cx: &mut App) {
+    // キーの配り中はその窓を借りられないので、配り終わってから閉じる。
+    cx.on_action(|_: &Quit, cx: &mut App| {
+        cx.defer(|cx| {
+            for w in cx.windows() {
+                if let Some(h) = w.downcast::<PdfApp>() {
+                    let _ = h.update(cx, |app, window, cx| app.close_window(window, cx));
+                }
+            }
+        })
+    });
+    cx.on_action(|_: &CloseWindow, cx: &mut App| {
+        cx.defer(|cx| {
+            if let Some(h) = cx.active_window().and_then(|w| w.downcast::<PdfApp>()) {
+                let _ = h.update(cx, |app, window, cx| app.close_window(window, cx));
+            }
+        })
+    });
+    if cfg!(target_os = "macos") {
+        cx.bind_keys([
+            gpui::KeyBinding::new("cmd-q", Quit, None),
+            gpui::KeyBinding::new("cmd-w", CloseWindow, None),
+        ]);
+    }
+    cx.set_menus([
+        gpui::Menu::new("PPEW PDF").items([gpui::MenuItem::action("PPEW PDF を終了", Quit)]),
+        gpui::Menu::new("ファイル")
+            .items([gpui::MenuItem::action("ウィンドウを閉じる", CloseWindow)]),
+    ]);
+}
+
 fn open_window(path: Option<PathBuf>, cx: &mut App) -> bool {
     let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
     let title = ui_layout::window_title(path.as_deref());
@@ -2880,6 +2915,7 @@ fn main() {
             }
         })
         .detach();
+        set_app_menus(cx);
         cx.activate(true);
         ocr_ui::arm_warm_up();
     });
