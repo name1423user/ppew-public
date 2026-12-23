@@ -613,3 +613,151 @@ fn window_second_save_keeps_the_fields_filled_before_the_first() {
     let values: Vec<&str> = info.fields.iter().map(|f| f.value.as_str()).collect();
     assert_eq!(values, ["first", "second"]);
 }
+
+/// 表示の pt の点の、窓の中の位置（1ページ目）。
+fn on_page(win: &Win<PdfApp>, x: f32, y: f32) -> gpui::Point<gpui::Pixels> {
+    win.read(|v| {
+        let State::Ready(view) = &v.state else {
+            panic!("開けていない");
+        };
+        let layout = view.layout();
+        let b = &layout.boxes[0];
+        let off = ((v.view_px.0 - layout.width) / 2.0).max(0.0) - view.scroll.0;
+        let scale = b.w / view.doc.sizes[0].0;
+        v.canvas_bounds.get().unwrap().origin
+            + gpui::point(
+                gpui::px(off + b.x + x * scale),
+                gpui::px(b.y - view.scroll.1 + y * scale),
+            )
+    })
+}
+
+fn double_click(win: &mut Win<PdfApp>, at: gpui::Point<gpui::Pixels>) {
+    win.press_at(at);
+    win.cx.simulate_event(gpui::MouseDownEvent {
+        position: at,
+        button: gpui::MouseButton::Left,
+        click_count: 2,
+        ..Default::default()
+    });
+    win.settle();
+    win.cx
+        .simulate_mouse_up(at, gpui::MouseButton::Left, Default::default());
+    win.settle();
+}
+
+fn right_click(win: &mut Win<PdfApp>, at: gpui::Point<gpui::Pixels>) {
+    win.cx
+        .simulate_mouse_down(at, gpui::MouseButton::Right, Default::default());
+    win.cx
+        .simulate_mouse_up(at, gpui::MouseButton::Right, Default::default());
+    win.settle();
+}
+
+fn anns(win: &Win<PdfApp>) -> Vec<(ppew_pdfcore::save::AnnotationKind, String)> {
+    win.read(|v| {
+        v.annot
+            .listed()
+            .into_iter()
+            .map(|i| &v.annot.model.annotations[i].value)
+            .map(|a| (a.kind, a.contents.clone()))
+            .collect()
+    })
+}
+
+/// 200x100pt の "Hello copy" を開いた窓。
+fn opened_text(name: &str) -> (Win<PdfApp>, PathBuf) {
+    let path = desk(name).join("t.pdf");
+    std::fs::write(&path, text_pdf()).unwrap();
+    let p = path.clone();
+    let win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(p), cx));
+    (win, path)
+}
+
+#[test]
+fn window_double_click_adds_and_edits_text() {
+    use ppew_pdfcore::save::AnnotationKind::FreeText;
+    let (mut win, path) = opened_text("dbl");
+    // 文字の行の上では入力欄を出さない。
+    let at = on_page(&win, 30., 37.);
+    double_click(&mut win, at);
+    assert!(!win.shown("annot-text-field"));
+    // 空のまま確定しても何も足さない。
+    let blank = on_page(&win, 20., 70.);
+    double_click(&mut win, blank);
+    assert!(win.shown("annot-text-field"));
+    win.keys("enter");
+    assert!(!win.shown("annot-text-field") && anns(&win).is_empty());
+    double_click(&mut win, blank);
+    win.typ("ab");
+    win.keys("enter");
+    assert_eq!(anns(&win), [(FreeText, "ab".to_string())]);
+    // 同じ所をもう一度: 直す。長くした分は枠が広がる。
+    let width = |v: &PdfApp| {
+        let r = v.annot.model.annotations[0].value.rect;
+        r[2] - r[0]
+    };
+    let narrow = win.read(width);
+    let inside = on_page(&win, 24., 74.);
+    double_click(&mut win, inside);
+    assert!(win.shown("annot-text-field"));
+    win.typ("cdefgh");
+    win.keys("enter");
+    assert_eq!(anns(&win), [(FreeText, "abcdefgh".to_string())]);
+    assert!(win.read(width) > narrow);
+    win.keys("secondary-z");
+    assert_eq!(anns(&win), [(FreeText, "ab".to_string())]);
+    win.keys("secondary-s");
+    let data = std::fs::read(path).unwrap();
+    assert!(data.starts_with(&text_pdf()));
+    let saved = ppew_pdfcore::save::load_annotations(&data, &Default::default()).unwrap();
+    assert_eq!(saved[0].value.contents, "ab");
+}
+
+#[test]
+fn window_right_click_menu_follows_the_spot() {
+    use ppew_pdfcore::save::AnnotationKind::{Highlight, Note};
+    let (mut win, _path) = opened_text("ctx");
+    let blank = on_page(&win, 100., 70.);
+    right_click(&mut win, blank);
+    assert!(win.shown("ctx-text") && win.shown("ctx-in") && !win.shown("ctx-copy"));
+    win.keys("escape");
+    assert!(!win.shown("ctx-text"));
+    right_click(&mut win, blank);
+    win.press("ctx-note");
+    win.typ("m");
+    win.keys("enter");
+    assert_eq!(anns(&win), [(Note, "m".to_string())]);
+    let note = on_page(&win, 105., 75.);
+    right_click(&mut win, note);
+    assert!(win.shown("ctx-edit") && !win.shown("ctx-text"));
+    win.press("ctx-delete");
+    assert!(anns(&win).is_empty());
+    // 文字を選んだ上: コピーと蛍光ペン。
+    win.keys("secondary-a");
+    let word = on_page(&win, 30., 37.);
+    right_click(&mut win, word);
+    assert!(win.shown("ctx-marker"));
+    win.press("ctx-copy");
+    let copied = win.update(|_, _, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert_eq!(copied.as_deref(), Some("Hello copy"));
+    right_click(&mut win, word);
+    win.press("ctx-marker");
+    assert_eq!(anns(&win), [(Highlight, String::new())]);
+    // 閲覧モードでは足す項目を出さない。
+    win.press("mode-read");
+    let blank = on_page(&win, 100., 70.);
+    right_click(&mut win, blank);
+    assert!(win.shown("ctx-in") && !win.shown("ctx-text"));
+}
+
+#[test]
+fn window_double_click_on_a_form_field_types_into_it() {
+    let path = desk("dbl-form").join("f.pdf");
+    std::fs::write(&path, form_pdf()).unwrap();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(path), cx));
+    let at = on_page(&win, 100., 190.);
+    double_click(&mut win, at);
+    assert!(!win.shown("annot-text-field"));
+    assert!(win.read(|v| v.field == crate::Field::Form && v.form.active == Some(1)));
+}
