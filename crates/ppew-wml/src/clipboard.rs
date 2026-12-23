@@ -85,6 +85,8 @@ impl Editor {
             p.source = Default::default();
             for r in &mut p.runs {
                 r.source = Default::default();
+                r.link = None;
+                r.image = None;
             }
             paras.push(p);
         }

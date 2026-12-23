@@ -327,6 +327,11 @@ pub struct Run {
     /// Markdown のリンク・画像の行き先（WR-M5-1o）。.md から開いたときだけ入り、.md に書くときに使う。
     /// 画像の行き先は読みに行かない（AC-028）。
     pub md_link: Option<MdLink>,
+    /// 読み込んだ .docx のハイパーリンク（`w:hyperlink`・`HYPERLINK` の `w:fldSimple`）。
+    /// `None` にすると保存で包みの要素を外す（`Editor::unlink`）。足すことはできない。
+    pub link: Option<Hyperlink>,
+    /// このランが読み込んだ画像だけを持つときの `Document::images` の番号（`Editor::delete_image`）。
+    pub image: Option<usize>,
     /// 新しく挿入したページ番号・総ページ数のフィールド（WR-M2-13）。`text` は表示値で、保存で `w:fldSimple` にする。
     /// 読み込んだフィールドはここに入らない（`Paragraph::fields`）。
     pub new_field: Option<PageField>,
@@ -390,6 +395,16 @@ impl PageField {
 pub struct MdLink {
     pub url: String,
     pub image: bool,
+}
+
+/// .docx のリンク。`url` は外の行き先（文書の中への移動は `None`）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Hyperlink {
+    pub url: Option<String>,
+    /// `w:hyperlink` の `r:id`（読み込みで `url` を引く）。
+    pub rel_id: Option<String>,
+    /// 解除で一緒に外す文字スタイル（Word の「ハイパーリンク」）。
+    pub style: Option<String>,
 }
 
 /// 新しく挿入する画像のバイト列。保存で `/word/media/` の部品・rels・Content_Types にする（D-058）。

@@ -60,6 +60,7 @@ pub enum Command {
     /// 行・列の挿入・削除・非表示・再表示。
     Struct(StructCmd),
     AddSheet,
+    DuplicateSheet,
     DeleteSheet,
     RenameSheet,
     /// 表示中のシートを左（false）・右（true）の隣と入れ替える。
@@ -423,6 +424,12 @@ pub fn entries() -> Vec<Entry> {
         AddSheet,
         "シートを追加".into(),
         "しーと 新しいシート 挿入 add sheet",
+        "",
+    );
+    add(
+        DuplicateSheet,
+        "シートを複製".into(),
+        "しーと ふくせい コピー duplicate sheet copy",
         "",
     );
     add(
@@ -1271,6 +1278,7 @@ mod tests {
             Command::Field(Field::FontSize),
             Command::Field(Field::ColWidth),
             Command::AddSheet,
+            Command::DuplicateSheet,
             Command::DeleteSheet,
             Command::RenameSheet,
             Command::MoveSheet(false),

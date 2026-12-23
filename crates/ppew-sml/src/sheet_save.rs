@@ -172,13 +172,21 @@ pub(crate) fn plan(
                 let target = part.strip_prefix("/xl/").unwrap_or(&part).to_string();
                 let (r, id) = add_rel(&rels, "worksheet", &target)?;
                 rels = r;
-                changes.insert(
-                    part.clone(),
-                    format!(
-                        "{XML_DECL}<worksheet xmlns=\"{NS_MAIN}\" xmlns:r=\"{REL}\"><sheetData/></worksheet>"
-                    )
-                    .into_bytes(),
+                let empty = format!(
+                    "{XML_DECL}<worksheet xmlns=\"{NS_MAIN}\" xmlns:r=\"{REL}\"><sheetData/></worksheet>"
                 );
+                // 複製なら元のシートの設定を引き継ぐ（複製の複製は、開いた時の元までたどる）
+                let mut from = ws.get(parts.len()).map(|w| w.sheet_id);
+                let source = std::iter::from_fn(|| {
+                    from = from.and_then(|id| wb.duplicated_from(id));
+                    from
+                })
+                .find_map(|id| book.iter().find(|b| b.id == id));
+                let xml = source
+                    .and_then(|b| pkg.read_xml_part(&b.part).ok())
+                    .and_then(|x| sheet_template(&x))
+                    .unwrap_or(empty);
+                changes.insert(part.clone(), xml.into_bytes());
                 add_override(pkg, changes, &part, CT_SHEET)?;
                 parts.push(part);
                 new_rids.push(id);
@@ -213,6 +221,40 @@ pub(crate) fn plan(
         stale,
         changed: true,
     })
+}
+
+/// 複製したシートの土台: 元のシートの根のタグと、シート単体で完結する設定だけを残した XML。
+/// セル・幅・結合・枠の固定は呼ぶ側が書き足す。
+fn sheet_template(xml: &[u8]) -> Option<String> {
+    let src = std::str::from_utf8(xml).ok()?;
+    let els = elements(xml)?;
+    let root = els.first()?;
+    let p = root.prefix();
+    let mut out = format!("{XML_DECL}{}", src.get(open_tag(root))?);
+    // 改訂の固有番号は写さない（2枚で重なる）
+    if let Some(a) = out.find(" xr:uid=\"") {
+        let b = out[a + 9..].find('"')? + a + 10;
+        out.replace_range(a..b, "");
+    }
+    let many_views = els.iter().filter(|e| e.name() == "sheetView").count() > 1;
+    for e in children(&els, root) {
+        let text = src.get(e.span.clone())?;
+        // r:id（プリンターの設定）と codeName（VBA の名前）は写せないので、持つ要素は落とす
+        let tied = text.contains("r:id=") || text.contains("codeName=");
+        match e.name() {
+            "sheetData" => out.push_str(&format!("<{p}sheetData/>")),
+            "sheetViews" if !many_views => out.push_str(&text.replace(" tabSelected=\"1\"", "")),
+            "sheetPr" | "sheetFormatPr" | "printOptions" | "pageMargins" | "pageSetup"
+            | "headerFooter"
+                if !tied =>
+            {
+                out.push_str(text)
+            }
+            _ => {}
+        }
+    }
+    out.push_str(&format!("</{}>", root.qname));
+    Some(out)
 }
 
 /// パッケージの根の関係から辿れる部品（`skip` の部品とその先は辿らない。外部の関係は辿らない）。

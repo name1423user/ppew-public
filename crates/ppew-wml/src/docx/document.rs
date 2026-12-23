@@ -476,8 +476,12 @@ fn collect_runs(n: &Node, para: &mut Paragraph, len: &mut usize, cx: &mut Collec
                 run.field = field_mark(para.fields.len(), &f.0, "");
             }
             *len += run.text.chars().count();
+            let picture = cx.last_image.take();
+            if only_picture(c, &run) {
+                run.image = picture;
+            }
             para.runs.push(run);
-            para.images.extend(cx.last_image.take());
+            para.images.extend(picture);
             if let Some(ch) = c.child("rPr").and_then(|r| r.child("rPrChange")) {
                 para.revisions.push(run_change(ch, start, *len));
             }
@@ -509,8 +513,61 @@ fn collect_runs(n: &Node, para: &mut Paragraph, len: &mut usize, cx: &mut Collec
                     r.field = mark.clone();
                 }
             }
+            if let Some(link) = hyperlink(c) {
+                for r in para.runs.iter_mut().skip(first) {
+                    r.link = Some(link.clone());
+                }
+            }
         }
     }
+}
+
+/// 消してもほかの物を失わない画像のランか（文字の無い、テキストボックスでない画像1つ）。
+fn only_picture(r: &Node, run: &Run) -> bool {
+    run.text.is_empty()
+        && run.note_ref.is_none()
+        && r.children.iter().filter(|c| c.name == "drawing").count() == 1
+        && r.find("blip").is_some()
+        && r.find("txbx").is_none()
+}
+
+/// `w:hyperlink` と `HYPERLINK` の `w:fldSimple`。
+/// shortcut: `fldChar` で組んだ HYPERLINK は読まない（区切りのランを消す解除が要る）。
+fn hyperlink(n: &Node) -> Option<Hyperlink> {
+    let (url, rel_id) = match n.name.as_str() {
+        "hyperlink" => (None, n.attr("id").map(str::to_string)),
+        "fldSimple" => {
+            let rest = n.attr("instr")?.trim().strip_prefix("HYPERLINK")?;
+            (hyperlink_url(rest.trim_start()), None)
+        }
+        _ => return None,
+    };
+    Some(Hyperlink {
+        url,
+        rel_id,
+        style: n
+            .find("rStyle")
+            .and_then(|s| s.attr("val"))
+            .map(str::to_string),
+    })
+}
+
+/// フィールドの命令の行き先。`\l`（文書の中）などの切り替えから始まるものは `None`。
+fn hyperlink_url(rest: &str) -> Option<String> {
+    let Some(quoted) = rest.strip_prefix('"') else {
+        let word = rest.split_whitespace().next()?;
+        return (!word.starts_with('\\')).then(|| word.to_string());
+    };
+    let mut out = String::new();
+    let mut chars = quoted.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Some(out),
+            '\\' => out.extend(chars.next()),
+            _ => out.push(c),
+        }
+    }
+    None
 }
 
 /// 画面で計算し直すフィールドだけに印を付ける。

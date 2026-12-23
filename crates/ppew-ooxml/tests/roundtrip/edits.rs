@@ -822,3 +822,33 @@ mod comments;
 
 #[path = "slide_size.rs"]
 mod slide_size;
+
+/// 重ね順: 保存して開き直すと順が残り、アニメーション（図形 ID を指す）も同じ。元に戻すと元の順。
+#[test]
+fn move_shape_roundtrip() {
+    let (pkg, base) = open("animation.pptx");
+    let slide = base
+        .slides
+        .iter()
+        .position(|s| {
+            !s.animation.is_empty() && s.shapes.iter().filter(|x| !x.inherited).count() > 1
+        })
+        .unwrap();
+    let mut pres = base.clone();
+    let back = own(&pres, slide, 0);
+    let front = pres.slides[slide].shapes.len() - 1;
+    let mut h = History::new();
+    h.apply(
+        &mut pres,
+        Op::MoveShape {
+            shape: ShapeAddr::top(slide, back),
+            to: front,
+        },
+    )
+    .unwrap();
+    let (after, reloaded) = save_reload(&pkg, &base, &pres);
+    assert_same_model(&pres, &reloaded);
+    assert_eq!(changed_parts(&pkg, &after).len(), 1);
+    h.undo(&mut pres).unwrap();
+    assert_eq!(pres, base);
+}

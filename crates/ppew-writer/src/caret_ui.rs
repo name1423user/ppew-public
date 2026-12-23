@@ -18,15 +18,18 @@ use crate::page_view::PX_PER_PT;
 use crate::screen::Menu;
 use crate::{Open, WriterApp, ui_layout};
 
-/// 段落の `offset` 文字目にある Markdown のリンクの行き先（端も含む。画像は除く）。
+/// 段落の `offset` 文字目にあるリンクの行き先（端も含む。画像は除く）。
 fn link_at(runs: &[Run], offset: usize) -> Option<String> {
     let mut start = 0;
     runs.iter().find_map(|r| {
         let end = start + r.text.chars().count();
         let hit = (start..=end).contains(&offset);
         start = end;
-        let link = r.md_link.as_ref().filter(|l| hit && !l.image)?;
-        Some(link.url.clone())
+        if !hit {
+            return None;
+        }
+        let md = r.md_link.as_ref().filter(|l| !l.image).map(|l| &l.url);
+        md.or(r.link.as_ref().and_then(|l| l.url.as_ref())).cloned()
     })
 }
 

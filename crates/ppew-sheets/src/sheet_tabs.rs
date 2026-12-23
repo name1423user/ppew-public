@@ -135,6 +135,28 @@ impl Book {
         })
     }
 
+    /// 表示中のシートを右隣に複製して出す。写らないものがあれば通知に出す。
+    pub fn duplicate_sheet(&mut self) -> bool {
+        if !self.settle_for_sheet_op() {
+            return false;
+        }
+        let sheet = self.active as u32;
+        let lost = self
+            .doc
+            .as_ref()
+            .map_or_else(Vec::new, |d| d.wb.duplicate_losses(sheet));
+        if !self.apply_sheet_op(Edit::DuplicateSheet { sheet }) {
+            return false;
+        }
+        if !lost.is_empty() {
+            self.notice = Some(format!(
+                "シートを複製しました。次のものは写していません: {}",
+                lost.join("、")
+            ));
+        }
+        true
+    }
+
     /// 表示中のシートを削除する（1歩で元に戻せる）。最後の1枚は ppew-sml が断り、文言を通知に出す。
     pub fn delete_sheet(&mut self) -> bool {
         if !self.settle_for_sheet_op() {
@@ -596,7 +618,8 @@ mod structure_edit_sheets {
     fn structure_edit_undo_of_width_and_row_insert_redraws() {
         use crate::structure::StructCmd;
         use crate::ui_layout::Whole;
-        let mut b = book();
+        // シートの操作と行の挿入を混ぜるので、混ぜられる新しい表で（.xlsx の本は断る）。
+        let mut b = crate::sheet_view::new_book().unwrap_or_else(|| panic!("新しい表"));
         assert!(b.add_sheet());
         // 足したシートで行を挿入し、Sheet1 に戻ってから元に戻す: そのシートへ切り替わる。
         b.sel.whole = Some(Whole::Rows);
@@ -613,5 +636,51 @@ mod structure_edit_sheets {
         undo(&mut b, false);
         assert_eq!(b.active, 0);
         assert_eq!(b.src().col_axis().size(0), w);
+    }
+
+    #[test]
+    fn structure_edit_sheet_ops_refused_when_they_would_block_saving() {
+        use crate::structure::StructCmd;
+        use crate::ui_layout::Whole;
+        let save = |b: &Book| crate::autosave::xlsx_bytes(b.doc.as_ref().unwrap());
+        let insert = |b: &mut Book| {
+            b.sel.whole = Some(Whole::Rows);
+            b.run_structure(&StructCmd::InsertRows)
+        };
+
+        // 行を挿入したあと: シートの操作は始めずに断り、保存できるまま。
+        let mut b = book();
+        assert!(insert(&mut b));
+        let n = b.sheets.len();
+        assert!(!b.duplicate_sheet() && !b.add_sheet() && !b.move_sheet(true));
+        assert_eq!(
+            b.notice.as_deref(),
+            Some(ppew_sml::MSG_SHEET_AFTER_STRUCTURE)
+        );
+        assert_eq!(b.sheets.len(), n);
+        assert!(save(&b).is_ok());
+        // 元に戻せば複製でき、今度は行の挿入を断る。やり直しは残っていない（混ざる状態に入れない）。
+        undo(&mut b, false);
+        assert!(b.duplicate_sheet());
+        assert!(!insert(&mut b));
+        assert_eq!(
+            b.notice.as_deref(),
+            Some(ppew_sml::MSG_STRUCTURE_AFTER_SHEET)
+        );
+        undo(&mut b, true);
+        assert!(save(&b).is_ok());
+        // 保存しただけでは解けないが、保存したものを開き直せば行を挿入できる。
+        let bytes = save(&b).unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(!insert(&mut b));
+        let path = std::env::temp_dir().join(format!("ppew-mix-{}.xlsx", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        let (grids, w, f, prints, doc) = load(&path).unwrap_or_else(|e| panic!("{e}"));
+        let _ = std::fs::remove_file(&path);
+        let sheets = grids
+            .into_iter()
+            .map(|(n, g)| (n, Box::new(g) as Box<dyn CellSource>))
+            .collect();
+        let mut b = Book::from_parts(sheets, &w, f, prints, Some(doc)).unwrap();
+        assert!(insert(&mut b));
     }
 }
