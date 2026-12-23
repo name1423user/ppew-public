@@ -679,6 +679,53 @@ fn same_input(a: &Option<Cell>, b: &Option<Cell>) -> bool {
     strip(a) == strip(b)
 }
 
+/// 日本語入力の数値を IronCalc が読める形にする（Excel と同じく全角の数字も数値）。`¥` は
+/// IronCalc が通貨として読まないので外して、表示形式を返す。数値でない入力はそのまま。
+pub(crate) fn japanese_number(text: &str) -> (String, Option<&'static str>) {
+    let ascii: String = text
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '０'..='９' => {
+                char::from_u32(u32::from(c) - u32::from('０') + u32::from('0')).unwrap_or(c)
+            }
+            '，' => ',',
+            '．' => '.',
+            '％' => '%',
+            '－' | '−' => '-',
+            '＋' => '+',
+            '／' => '/',
+            '￥' => '¥',
+            _ => c,
+        })
+        .collect();
+    let (sign, rest) = ascii
+        .strip_prefix('-')
+        .map_or(("", ascii.as_str()), |r| ("-", r));
+    let (yen, rest) = rest.strip_prefix('¥').map_or((false, rest), |r| (true, r));
+    let number = rest.bytes().any(|b| b.is_ascii_digit())
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b",.%+-/".contains(&b));
+    if !number {
+        return (text.to_string(), None);
+    }
+    if !yen {
+        return (format!("{sign}{rest}"), None);
+    }
+    match rest.replace(',', "").parse::<f64>() {
+        Ok(n) if n.is_finite() => {
+            let fmt = if rest.contains('.') {
+                "\"¥\"#,##0.00"
+            } else {
+                "\"¥\"#,##0"
+            };
+            (format!("{sign}{}", rest.replace(',', "")), Some(fmt))
+        }
+        _ => (text.to_string(), None),
+    }
+}
+
 impl Workbook {
     /// セルに入力する（`=` 始まりは数式）。再計算もし、元に戻せる。保存では、このセルだけ書き換わる。
     /// 戻り値は再計算後の警告（循環参照のセル。値は IronCalc の `#CIRC!` のまま）。
@@ -1088,7 +1135,14 @@ impl Workbook {
             };
             let model = &mut self.model;
             let set = catch_unwind(AssertUnwindSafe(|| {
-                model.set_user_input(pos.0, pos.1, pos.2, text.to_string())
+                let (text, yen) = japanese_number(text);
+                model.set_user_input(pos.0, pos.1, pos.2, text)?;
+                if let Some(fmt) = yen {
+                    let mut st = model.get_style_for_cell(pos.0, pos.1, pos.2)?;
+                    st.num_fmt = fmt.to_string();
+                    model.set_cell_style(pos.0, pos.1, pos.2, &st)?;
+                }
+                Ok::<(), String>(())
             }));
             match set {
                 Ok(Ok(())) => {
@@ -3495,5 +3549,20 @@ mod tests {
                 "{f}"
             );
         }
+    }
+
+    #[test]
+    fn japanese_input_becomes_numbers() {
+        let mut wb = crate::new_workbook().unwrap();
+        for (row, text) in ["￥2,000", "１２３４", "-¥1.5", "１丁目", "¥"]
+            .into_iter()
+            .enumerate()
+        {
+            wb.set_input(0, row as i32 + 1, 1, text).unwrap();
+        }
+        let shown: Vec<_> = (1..=5).map(|r| wb.cell_text(0, r, 1)).collect();
+        assert_eq!(shown, ["¥2,000", "1234", "-¥1.50", "１丁目", "¥"]);
+        assert_eq!(wb.value(0, 1, 1), crate::Value::Number(2000.0));
+        wb.undo().unwrap();
     }
 }
