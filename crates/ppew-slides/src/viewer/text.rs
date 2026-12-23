@@ -544,7 +544,7 @@ impl Viewer {
         };
         let pres = &doc.presentation;
         // 選んだ図形のうち文字のあるものへ。図形ごとに別の文字なので、同じ資料から作ってまとめて当ててよい。
-        let ops = doc
+        let ops: Vec<Op> = doc
             .selection
             .shapes
             .iter()
