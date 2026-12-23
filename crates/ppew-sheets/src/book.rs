@@ -483,7 +483,6 @@ impl SheetGrid {
         fonts: &mut FontSystem,
         edited: &[(usize, usize)],
     ) -> bool {
-        let _t0 = std::time::Instant::now();
         if !wb.cond_formats(sheet).is_empty() {
             return false;
         }
@@ -525,8 +524,6 @@ impl SheetGrid {
         if seen != others {
             return false;
         }
-        eprintln!("T loop {:?} touched {}", _t0.elapsed(), touched.len());
-        let _t1 = std::time::Instant::now();
         touched.sort_unstable();
         touched.dedup();
         for &k in edited {
@@ -554,8 +551,6 @@ impl SheetGrid {
                 None => self.wide.remove(&k),
             };
         }
-        eprintln!("T edited+wide {:?} wide {}", _t1.elapsed(), self.wide.len());
-        let _t2 = std::time::Instant::now();
         let merge_ix = std::mem::take(&mut self.merge_ix);
         *self = Self::finish(
             wb,
@@ -569,7 +564,6 @@ impl SheetGrid {
             Some((&std::mem::take(&mut self.heights), &touched)),
         );
         self.merge_ix = merge_ix;
-        eprintln!("T finish {:?}", _t2.elapsed());
         true
     }
 
@@ -587,13 +581,6 @@ impl SheetGrid {
         wide: HashMap<(usize, usize), f32>,
         reuse: Option<Reuse>,
     ) -> Self {
-        let mut _t = std::time::Instant::now();
-        macro_rules! lap {
-            ($n:literal) => {
-                eprintln!("F {} {:?}", $n, _t.elapsed());
-                _t = std::time::Instant::now();
-            };
-        }
         let (mr, mc) = wb.sheet_dims(sheet);
         let (mr, mc) = (
             usize::try_from(mr).unwrap_or(0),
@@ -606,7 +593,6 @@ impl SheetGrid {
             });
         let rows = mr.max(ur).max(MIN_ROWS);
         let cols = mc.max(uc).max(MIN_COLS);
-        lap!("dims+fold");
         // 幅を決めていない列は、数値が全部見える幅に広げる（Excel は入力で広げる。ファイルには書かない）。
         // shortcut: 結合セルは見ない。上限 MAX_GROWN_PX を超える数値は指数か `###`。
         let explicit = wb.col_widths(sheet);
@@ -618,7 +604,6 @@ impl SheetGrid {
             wide.iter().map(|(k, &w)| (k.1 as u32, w)),
         );
         let ca = Axis::new(cols, DEFAULT_COL_PX as f32, &widths);
-        lap!("widths");
         // 文字の大きさ・折り返しに合わせて行を広げる。
         let keep: Option<Vec<u32>> =
             reuse.map(|(_, rows)| rows.iter().map(|&r| r as u32).collect());
@@ -642,7 +627,6 @@ impl SheetGrid {
             heights.extend(old.iter().filter(kept));
             heights.sort_by_key(|h| h.0);
         }
-        lap!("heights");
         // 使用範囲の外にあるグラフも見えるよう、アンカーの終わりまで延ばす（範囲は読まない）。
         let ra = Axis::new(rows, DEFAULT_ROW_PX as f32, &heights);
         let (er, ec) = crate::chart_render::charts_extent(&wb.chart_anchors(sheet), &ca, &ra);
@@ -658,10 +642,7 @@ impl SheetGrid {
             .iter()
             .map(|(r, f)| (*r as usize, to_style(f, fonts)))
             .collect();
-        lap!("axes");
         let hidden_marked = hidden_marked(&ca, &cells, &merges);
-        lap!("hidden_marked");
-        let _ = _t;
         Self {
             rows,
             cols,
