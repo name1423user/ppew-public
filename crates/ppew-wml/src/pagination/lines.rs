@@ -11,7 +11,7 @@ use parley::{
 };
 
 use super::faces::{face_id, family_stack, sources};
-use crate::model::{Align, Run, VertAlign};
+use crate::model::{Align, Run, TabAlign, VertAlign};
 use ppew_core::display_list::Glyph;
 use ppew_core::model::Color;
 
@@ -140,6 +140,10 @@ pub struct ParaFormat {
     pub widow_control: bool,
     /// 揃え（グリフの位置だけを変える。行の分け方は同じ）。
     pub align: Align,
+    /// タブ位置（段の左端からの pt、揃え）。小さい順。
+    pub tabs: Vec<(f32, TabAlign)>,
+    /// タブ位置の指定より先の、既定の間隔（pt）。
+    pub default_tab: f32,
 }
 
 impl Default for ParaFormat {
@@ -156,6 +160,8 @@ impl Default for ParaFormat {
             keep_lines: false,
             widow_control: true,
             align: Align::Left,
+            tabs: vec![],
+            default_tab: 36.0,
         }
     }
 }
@@ -362,45 +368,13 @@ fn layout(
 ) -> (ParaLines, Vec<LineGlyphs>) {
     let text: String = runs.iter().map(|r| r.text.as_str()).collect();
     // parley は改ページ文字で行を分けないので、同じ長さの改行にして渡す。
-    let broken = text.replace('\u{c}', "\n");
-    let mut b = fonts
-        .layout_cx
-        .ranged_builder(&mut fonts.font_cx, &broken, 1.0, true);
-    b.push_default(StyleProperty::FontSize(size_pt));
-    b.push_default(StyleProperty::FontFamily(FontFamily::Single(
-        FontFamilyName::Named(FAMILY.into()),
-    )));
-    b.push_default(StyleProperty::LineBreak(LineBreak::Strict));
-    if fonts.vertical {
-        b.push_default(StyleProperty::FontFeatures("\"vert\"".into()));
-    }
-    let mut at = 0;
-    for r in runs {
-        let end = at + r.text.len();
-        if r.face.latin.is_some() || r.face.east_asia.is_some() {
-            let list = family_stack(&r.face)
-                .into_iter()
-                .map(|n| FontFamilyName::Named(n.to_string().into()))
-                .collect::<Vec<_>>();
-            b.push(
-                StyleProperty::FontFamily(FontFamily::List(list.into())),
-                at..end,
-            );
-        }
-        if r.size.is_some() || r.vert_align.is_some() {
-            b.push(StyleProperty::FontSize(run_size(r, size_pt)), at..end);
-        }
-        if r.bold {
-            b.push(StyleProperty::FontWeight(FontWeight::BOLD), at..end);
-        }
-        if r.italic {
-            b.push(StyleProperty::FontStyle(FontStyle::Italic), at..end);
-        }
-        at = end;
-    }
-    let mut layout = b.build(&broken);
-    layout.set_text_indent(fmt.first_line, IndentOptions::default());
+    // タブは字形が無いので空白にして、次のタブ位置までの分を字間で足す（バイト位置はずれない）。
+    let shown = text.replace('\t', " ");
+    let broken = shown.replace('\u{c}', "\n");
     let avail = (width_pt - fmt.indent_left - fmt.indent_right).max(1.0);
+    let spacing = tab_spacing(fonts, &text, &broken, runs, size_pt, avail, fmt);
+    let mut layout = build(fonts, &broken, runs, size_pt, &spacing);
+    layout.set_text_indent(fmt.first_line, IndentOptions::default());
     let spaced = |natural: f32| match fmt.line_spacing {
         LineSpacing::Auto(m) => natural * m,
         LineSpacing::Exact(v) => v,
@@ -442,7 +416,7 @@ fn layout(
         }
         out.ranges.push(r);
         if want_glyphs {
-            let mut lg = line_glyphs(&line, &text, runs, size_pt);
+            let mut lg = line_glyphs(&line, &shown, runs, size_pt);
             let line_text = &text[out.ranges[i].clone()];
             let last = i + 1 == layout.len() || line_text.ends_with(['\n', '\u{c}']);
             let indent = if i == 0 { fmt.first_line } else { 0.0 };
@@ -455,6 +429,125 @@ fn layout(
         }
     }
     (out, glyph_lines)
+}
+
+/// ランの書式を付けて parley の配置を作る（行分けはまだしない）。`spacing` はタブの（バイト位置, 足す幅）。
+fn build(
+    fonts: &mut Fonts,
+    text: &str,
+    runs: &[Run],
+    size_pt: f32,
+    spacing: &[(usize, f32)],
+) -> parley::Layout<()> {
+    let mut b = fonts
+        .layout_cx
+        .ranged_builder(&mut fonts.font_cx, text, 1.0, true);
+    b.push_default(StyleProperty::FontSize(size_pt));
+    b.push_default(StyleProperty::FontFamily(FontFamily::Single(
+        FontFamilyName::Named(FAMILY.into()),
+    )));
+    b.push_default(StyleProperty::LineBreak(LineBreak::Strict));
+    if fonts.vertical {
+        b.push_default(StyleProperty::FontFeatures("\"vert\"".into()));
+    }
+    let mut at = 0;
+    for r in runs {
+        let end = at + r.text.len();
+        if r.face.latin.is_some() || r.face.east_asia.is_some() {
+            let list = family_stack(&r.face)
+                .into_iter()
+                .map(|n| FontFamilyName::Named(n.to_string().into()))
+                .collect::<Vec<_>>();
+            b.push(
+                StyleProperty::FontFamily(FontFamily::List(list.into())),
+                at..end,
+            );
+        }
+        if r.size.is_some() || r.vert_align.is_some() {
+            b.push(StyleProperty::FontSize(run_size(r, size_pt)), at..end);
+        }
+        if r.bold {
+            b.push(StyleProperty::FontWeight(FontWeight::BOLD), at..end);
+        }
+        if r.italic {
+            b.push(StyleProperty::FontStyle(FontStyle::Italic), at..end);
+        }
+        at = end;
+    }
+    for &(at, extra) in spacing {
+        b.push(StyleProperty::LetterSpacing(extra), at..at + 1);
+    }
+    b.build(text)
+}
+
+/// 段の左端から `x` の位置のタブが進む先（位置, 揃え）。
+fn next_stop(x: f32, first: bool, fmt: &ParaFormat) -> (f32, TabAlign) {
+    let custom = fmt.tabs.iter().find(|t| t.0 > x + 0.01).copied();
+    // ぶら下げの1行目は、左インデントもタブ位置になる（Word と同じ）。
+    let hanging = first && fmt.first_line < 0.0 && x + 0.01 < fmt.indent_left;
+    if hanging && custom.is_none_or(|c| fmt.indent_left < c.0) {
+        return (fmt.indent_left, TabAlign::Left);
+    }
+    custom.unwrap_or_else(|| {
+        let step = fmt.default_tab.max(1.0);
+        ((((x + 0.01) / step).floor() + 1.0) * step, TabAlign::Left)
+    })
+}
+
+/// 各タブに足す幅。前のタブの幅で後ろの位置と改行が変わるので、前から順に決める。
+/// 中央・右・小数点は、次のタブか改行までの文字の幅を引く。
+/// shortcut: 段落ごとに 64 個まで（組み直しの回数の上限）。回り込みの図は見ない。リーダー（点線）は描かない。
+fn tab_spacing(
+    fonts: &mut Fonts,
+    text: &str,
+    broken: &str,
+    runs: &[Run],
+    size_pt: f32,
+    avail: f32,
+    fmt: &ParaFormat,
+) -> Vec<(usize, f32)> {
+    let tabs: Vec<usize> = text.match_indices('\t').map(|t| t.0).take(64).collect();
+    if tabs.is_empty() {
+        return vec![];
+    }
+    let x_of = |l: &parley::Layout<()>, at: usize| {
+        let c = parley::Cursor::from_byte_index(l, at, parley::Affinity::Downstream);
+        c.geometry(l, 0.0).x0 as f32
+    };
+    // 折り返さない配置で、各タブの空白の幅と、後ろの文字の幅を測る。
+    let mut one = build(fonts, broken, runs, size_pt, &[]);
+    one.set_text_indent(fmt.first_line, IndentOptions::default());
+    one.break_all_lines(None);
+    let measured: Vec<(f32, f32, f32)> = tabs
+        .iter()
+        .map(|&at| {
+            let rest = &text[at + 1..];
+            let end = at + 1 + rest.find(['\t', '\n', '\u{c}']).unwrap_or(rest.len());
+            let dot = text[at + 1..end].find('.').map_or(end, |d| at + 1 + d);
+            let from = x_of(&one, at + 1);
+            let space = from - x_of(&one, at);
+            (space, x_of(&one, end) - from, x_of(&one, dot) - from)
+        })
+        .collect();
+    let mut out: Vec<(usize, f32)> = vec![];
+    for (&at, (space, segment, before_dot)) in tabs.iter().zip(measured) {
+        let mut l = build(fonts, broken, runs, size_pt, &out);
+        l.set_text_indent(fmt.first_line, IndentOptions::default());
+        l.break_all_lines(Some(avail));
+        let first = l.get(0).is_some_and(|line| at < line.text_range().end);
+        let x = fmt.indent_left + x_of(&l, at);
+        let (stop, align) = next_stop(x, first, fmt);
+        let lead = match align {
+            TabAlign::Center => segment / 2.0,
+            TabAlign::Right => segment,
+            TabAlign::Decimal => before_dot,
+            TabAlign::Left | TabAlign::Clear => 0.0,
+        };
+        // 右端ぴったりだと丸めの誤差で次の行に送られるので、少し手前で止める。
+        let end = (stop - lead).min(fmt.indent_left + avail - segment.min(lead) - 0.01);
+        out.push((at, (end - x).max(0.0) - space));
+    }
+    out
 }
 
 /// 中身の無い行で、文字（キャレット）の始まる位置。
@@ -794,5 +887,74 @@ mod tests {
         assert_eq!(f.kept.values().map(Vec::len).sum::<usize>(), 1);
         f.drop_unused();
         assert!(f.kept.is_empty());
+    }
+
+    /// 1行のグリフの（文字, x）。
+    fn xs(text: &str, fmt: &ParaFormat) -> Vec<(char, f32)> {
+        let mut f = Fonts::default();
+        let l = layout_glyphs(&mut f, &[run(text)], 10.0, 200.0, fmt);
+        assert_eq!(l.lines.len(), 1, "{:?}", l.para.ranges);
+        l.lines[0]
+            .runs
+            .iter()
+            .flat_map(|r| {
+                r.glyphs.iter().map(|g| {
+                    let c = r.text[g.text_range.clone()].chars().next().unwrap_or('?');
+                    (c, g.x)
+                })
+            })
+            .collect()
+    }
+
+    fn x_at(text: &str, fmt: &ParaFormat, c: char) -> f32 {
+        let found = xs(text, fmt).into_iter().find(|g| g.0 == c);
+        (found.expect("glyph").1 * 100.0).round() / 100.0
+    }
+
+    #[test]
+    fn tabs_go_to_the_default_stops() {
+        let fmt = ParaFormat::default();
+        assert_eq!(x_at("あ\tい", &fmt, 'い'), 36.0);
+        assert_eq!(x_at("\t\tい", &fmt, 'い'), 72.0);
+        // ちょうどタブ位置にいるときは次の位置へ。
+        let fmt = ParaFormat {
+            default_tab: 20.0,
+            ..Default::default()
+        };
+        assert_eq!(x_at("ああ\tい", &fmt, 'い'), 40.0);
+    }
+
+    #[test]
+    fn tabs_align_left_center_right_and_decimal() {
+        let at = |align| ParaFormat {
+            tabs: vec![(100.0, align)],
+            ..Default::default()
+        };
+        assert_eq!(x_at("あ\tいう", &at(TabAlign::Left), 'い'), 100.0);
+        assert_eq!(x_at("あ\tいう", &at(TabAlign::Center), 'い'), 90.0);
+        assert_eq!(x_at("あ\tいう", &at(TabAlign::Right), 'い'), 80.0);
+        assert_eq!(x_at("あ\tいう.え", &at(TabAlign::Decimal), '.'), 100.0);
+        // 指定の位置より先は既定の間隔。
+        assert_eq!(x_at("\t\tい", &at(TabAlign::Left), 'い'), 108.0);
+    }
+
+    #[test]
+    fn a_right_tab_at_the_margin_stays_on_one_line() {
+        let fmt = ParaFormat {
+            tabs: vec![(200.0, TabAlign::Right)],
+            ..Default::default()
+        };
+        assert!((x_at("あ\t12", &fmt, '2') - 194.45).abs() < 0.1);
+    }
+
+    #[test]
+    fn a_hanging_indent_is_a_tab_stop_on_the_first_line() {
+        let fmt = ParaFormat {
+            indent_left: 24.0,
+            first_line: -24.0,
+            ..Default::default()
+        };
+        // グリフの x は左インデントが原点。
+        assert_eq!(x_at("あ\tい", &fmt, 'い'), 0.0);
     }
 }

@@ -2,6 +2,7 @@
 
 | 日時 | 版 | 合格/総数 | スコア | メモ |
 |---|---|---|---|---|
+| 2026-12-23 JST | 1.6.8 | `cargo clippy --workspace` と `cargo test --workspace`（クラウドの Linux、Xvfb で操作） | - | **普段の作業の流れの直し（D-175）。手動確認待ち: Mac で (1) 4アプリの ⌘P が Preview を開き印刷できる (2) 図形を選んだまま日本語で打ち始める (3) Slides の新規の資料が PowerPoint で開く (4) PDF の本文を選んで ⌘C し他アプリへ貼る。** |
 | 2026-12-23 JST | 1.6.8 | `cargo clippy` と `cargo test -p ppew-ui -p ppew-sheets -p ppew-slides -p ppew-pdf`（クラウドの Linux。Slides の menus_close_and_switch_in_one_click は変更前から Linux で落ちる） | - | **⌘K の計算（UX-04、D-169）。手動確認待ち: Mac で ⌘K に式を打って Enter でコピーできるか、日本語入力のままでも打てるか（Sheets・Slides・PDF）。Writer もつないだ。** |
 | 2026-12-23 JST | 1.6.8 | Mac（M1・16GB）の release。各 bench、perf テスト、`ppew-pdf` の render_cache・viewer のテスト、clippy -p（sheets・pdf・pdfcore） | - | **4アプリの速さとメモリを実機で計測（92072a3）。** 窓に中身が出るまで（中央値）: Slides 0.65秒・PDF 0.8秒・Writer 0.66秒・Sheets 0.96秒（直しの前は1.11秒）。全ページ表示の最大: Slides 407MB・Writer 176MB・Sheets 142MB・PDF 474MB。直したのは2件: PDF の画像の控えの上限（全ページ表示で 591MB まで出ていた、D-174）と、Sheets の読み込み開始が最初の描画を待っていた分と、フォントの準備を本の解釈と並べた分（合わせて約0.15秒）。条件はどれも自作の見本・バイナリの直接起動・ほかのアプリも動いている状態（load 3〜5）。**未計測:** クリックやキーの要るもの（スクロール・ズームの16ms、入力が画面に出るまで、閲覧モード100ms、発表者ツール）、Finder のダブルクリック、Writer の AC-029、Slides の AC-046（動画・音声・ノート・コメント入りの版）、Windows |
 | 2026-12-23 JST | 1.6.8 | `cargo clippy` と `cargo test -p ppew-ui -p ppew-sheets -p ppew-slides -p ppew-pdf`（クラウドの Linux。Slides の menus_close_and_switch_in_one_click は変更前から Linux で落ちる） | - | **⌘K の計算（UX-04、D-169）。手動確認待ち: Mac で ⌘K に式を打って Enter でコピーできるか、日本語入力のままでも打てるか（Sheets・Slides・PDF）。Writer は別の手順でつなぐ。** |

@@ -203,3 +203,17 @@ fn external_change_save_as_leaves_their_file_and_backs_up_the_destination() {
     assert_eq!(backups(&dest), vec![b"old b".to_vec()]);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn print_copy_has_the_unsaved_annotation_and_leaves_the_file() {
+    let dir = std::env::temp_dir().join(format!("ppew-pdf-print-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (path, out) = (dir.join("a.pdf"), dir.join("print.pdf"));
+    let original = crate::page_view::tests::tiny_pdf();
+    std::fs::write(&path, &original).unwrap();
+    print_copy(&job(&path, None, &square(), true), &out).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    let printed = std::fs::read(&out).unwrap();
+    assert!(printed.len() > original.len() && printed.starts_with(&original[..]));
+    std::fs::remove_dir_all(dir).unwrap();
+}

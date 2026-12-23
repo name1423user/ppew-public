@@ -20,6 +20,8 @@ pub enum Command {
     Save,
     SaveAs,
     ExportPdf,
+    /// PDF にして閲覧ソフトで開く（⌘P）。
+    Print,
     ExportPng,
     /// 前の版をのぞく（UX-01）。
     Versions,
@@ -185,6 +187,7 @@ pub fn entries() -> Vec<Entry> {
             sc("⌘⇧S", "Ctrl+Shift+S"),
         ),
         e(C::ExportPdf, "PDF に書き出す", "pdf export 書き出し", ""),
+        e(C::Print, "印刷", "いんさつ print", sc("⌘P", "Ctrl+P")),
         e(
             C::ExportPng,
             "PNG 画像に書き出す（ページごと）",

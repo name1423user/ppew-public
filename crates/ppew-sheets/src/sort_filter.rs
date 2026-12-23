@@ -87,8 +87,9 @@ pub fn target(
     })
 }
 
-/// 見出し行があるとみなすか: 2行以上で、1行目の空でないセルが全部文字（1つ以上）で、2行目に
-/// 文字でも空でもない（数値・真偽値）セルがある。
+/// 見出し行があるとみなすか: 2行以上で、1行目の空でないセルが全部文字（1つ以上）で、その下のどこかに
+/// 文字でも空でもない（数値・真偽値）セルがある。2行目だけは見ない（CSV の「1,200」のような文字の数が
+/// 先頭に来ると見出しまで並べ替わる）。
 pub fn guess_header(t: Rect, val: impl Fn(usize, usize) -> Value) -> bool {
     if t.r1 <= t.r0 {
         return false;
@@ -100,8 +101,11 @@ pub fn guess_header(t: Rect, val: impl Fn(usize, usize) -> Value) -> bool {
             v if is_blank(&v) => {}
             _ => return false,
         }
-        let below = val(t.r0 + 1, c);
-        differ |= !is_blank(&below) && !matches!(below, Value::Text(_));
+        differ = differ
+            || (t.r0 + 1..=t.r1).any(|r| {
+                let below = val(r, c);
+                !is_blank(&below) && !matches!(below, Value::Text(_))
+            });
     }
     text && differ
 }
@@ -893,6 +897,13 @@ mod tests {
             }
         };
         assert!(guess_header(rect(0, 0, 1, 0), bools));
+        // 2行目が文字でも、下に数値があれば見出し
+        let late = |r: usize, _c: usize| match r {
+            0 => t("金額"),
+            1 => t("1,200"),
+            _ => Value::Number(5.0),
+        };
+        assert!(guess_header(rect(0, 0, 2, 0), late));
     }
 
     #[test]

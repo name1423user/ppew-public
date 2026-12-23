@@ -6,7 +6,7 @@
 use crate::edit::{
     Edit, EditError, Editor, PASTE_MAX_CHARS, Pos, char_len, divide_runs, keep_joined, split_runs,
 };
-use crate::model::{Block, Paragraph, Run};
+use crate::model::{Block, Paragraph, Run, Table};
 use crate::revisions::{marks_after_insert, next_revision_id, refresh_marks, split_marks};
 
 /// 書式つきの断片。1段落以上。
@@ -30,11 +30,44 @@ fn sanitize(text: &str) -> String {
         .collect()
 }
 
+fn table_rows(t: &Table) -> impl Iterator<Item = Paragraph> + '_ {
+    let cell = |blocks: &Vec<Block>| {
+        let paras = blocks.iter().filter_map(|b| match b {
+            Block::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.as_str()).collect()),
+            _ => None,
+        });
+        paras.collect::<Vec<String>>().join(" ")
+    };
+    t.rows.iter().map(move |row| Paragraph {
+        runs: vec![Run {
+            text: row.cells.iter().map(cell).collect::<Vec<_>>().join("\t"),
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+}
+
 impl Editor {
     pub fn copy(&self, from: Pos, to: Pos) -> Result<Clip, EditError> {
         let mut paras = Vec::new();
-        for (b, s, e) in self.spans(from, to)? {
+        self.checked(from)?;
+        self.checked(to)?;
+        if from > to {
+            return Err(EditError::OutOfRange);
+        }
+        for b in from.block..=to.block {
+            // 表は、行ごとにセルをタブで区切った段落にする（書式と表の形は写らない）。
+            if let Some(Block::Table(t)) = self.document().body.get(b) {
+                paras.extend(table_rows(t));
+                continue;
+            }
             let mut p = self.para(b)?.clone();
+            let s = if b == from.block { from.offset } else { 0 };
+            let e = if b == to.block {
+                to.offset
+            } else {
+                char_len(&p.runs)
+            };
             // 文字の無いランは、削除で消える分（`from`〜`to` の内側）だけ写す。端のものは文書に残るので写さない
             let j = split_runs(&mut p.runs, e);
             if b == to.block {
@@ -86,6 +119,13 @@ impl Editor {
         let mut first = p.clone();
         first.runs = head;
         first.runs.extend(clip.paras[0].runs.iter().cloned());
+        // 空の段落へ何段落か貼るときは、1段落目もコピー元のスタイルと一覧にする。
+        if n > 1 && char_len(&p.runs) == 0 {
+            let from = &clip.paras[0];
+            first.style_id.clone_from(&from.style_id);
+            first.numbering.clone_from(&from.numbering);
+            first.props.clone_from(&from.props);
+        }
         let added = char_len(&clip.paras[0].runs);
         let mut with = vec![Block::Paragraph(first)];
         if n == 1 {

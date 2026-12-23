@@ -372,7 +372,7 @@ fn layout_pass(
         match b {
             DocBlock::Paragraph(p) => {
                 let st = doc.resolve_style(p.style_id.as_deref());
-                let mut fmt: ParaFormat = p.para_format(st.as_ref());
+                let mut fmt = para_fmt(doc, p, st.as_ref());
                 let size = para_size(doc, st.as_ref());
                 let (mut runs, m) = shown_runs(p, view);
                 let mut chars = view_chars(p, view)
@@ -584,7 +584,7 @@ fn layout_sections(
                     .map(|(p, number)| {
                         let st = doc.resolve_style(p.style_id.as_deref());
                         let (size, mut fmt) =
-                            (para_size(doc, st.as_ref()), p.para_format(st.as_ref()));
+                            (para_size(doc, st.as_ref()), para_fmt(doc, p, st.as_ref()));
                         let runs = faced(doc, st.as_ref(), Cow::Borrowed(p.runs.as_slice()));
                         let label =
                             para_label(fonts, doc, p, st.as_ref(), &runs, size, number, &mut fmt);
@@ -951,7 +951,17 @@ fn layout_para(
     let st = doc.resolve_style(p.style_id.as_deref());
     let size = para_size(doc, st.as_ref());
     let runs = faced(doc, st.as_ref(), Cow::Borrowed(runs));
-    layout_kept(fonts, &runs, size, width, &p.para_format(st.as_ref()), None)
+    let fmt = para_fmt(doc, p, st.as_ref());
+    layout_kept(fonts, &runs, size, width, &fmt, None)
+}
+
+/// 段落の書式に、文書の既定のタブ間隔を足す。
+fn para_fmt(doc: &Document, p: &Paragraph, st: Option<&Style>) -> ParaFormat {
+    let mut fmt = p.para_format(st);
+    if let Some(t) = doc.default_tab_stop.filter(|&t| t > 0) {
+        fmt.default_tab = t as f32 / 20.0;
+    }
+    fmt
 }
 
 fn para_size(doc: &Document, st: Option<&Style>) -> f32 {
@@ -1014,7 +1024,7 @@ fn cell_para(
 ) -> (CellPara, Vec<GlyphLayout>) {
     let (runs, marks) = shown_runs(p, view);
     let st = doc.resolve_style(p.style_id.as_deref());
-    let mut fmt = p.para_format(st.as_ref());
+    let mut fmt = para_fmt(doc, p, st.as_ref());
     let size = para_size(doc, st.as_ref());
     let runs = faced(doc, st.as_ref(), runs);
     let label = para_label(fonts, doc, p, st.as_ref(), &runs, size, number, &mut fmt);

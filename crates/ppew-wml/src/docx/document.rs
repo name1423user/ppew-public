@@ -351,6 +351,22 @@ pub(super) fn parse_para_props(ppr: &Node) -> ParaProps {
         "distribute" => Some(Align::Distribute),
         _ => None,
     });
+    let tabs = ppr.child("tabs").into_iter().flat_map(|t| &t.children);
+    p.tabs = tabs
+        .filter(|t| t.name == "tab")
+        .filter_map(|t| {
+            let align = match t.attr("val")? {
+                "clear" => TabAlign::Clear,
+                "center" => TabAlign::Center,
+                "right" | "end" => TabAlign::Right,
+                "decimal" => TabAlign::Decimal,
+                "bar" => return None,
+                _ => TabAlign::Left,
+            };
+            let pos = int(t, "pos")?;
+            Some(TabStop { pos, align })
+        })
+        .collect();
     if let Some(s) = ppr.child("spacing") {
         p.before = num(s, "before");
         p.after = num(s, "after");
@@ -737,6 +753,39 @@ mod tests {
     fn xml(n_p: usize) -> Vec<u8> {
         let ps = "<w:p/>".repeat(n_p);
         format!("<w:document xmlns:w=\"w\"><w:body>{ps}</w:body></w:document>").into_bytes()
+    }
+
+    #[test]
+    fn tab_stops_are_read_and_merged_over_the_style() {
+        let lim = XmlLimits {
+            max_elements: 100,
+            max_depth: 10,
+        };
+        let para = |tabs: &str| {
+            let x = format!(
+                "<w:document xmlns:w=\"w\"><w:body><w:p><w:pPr><w:tabs>{tabs}</w:tabs></w:pPr></w:p></w:body></w:document>"
+            );
+            let doc = parse_document_xml(x.as_bytes(), "d", &lim).expect("xml");
+            match doc.body.into_iter().next() {
+                Some(Block::Paragraph(p)) => p,
+                _ => panic!("paragraph"),
+            }
+        };
+        let tab = |v: &str, pos: i32| format!("<w:tab w:val=\"{v}\" w:pos=\"{pos}\"/>");
+        let style = para(&(tab("left", 400) + &tab("decimal", 2000))).props;
+        let own = para(&(tab("clear", 400) + &tab("right", 1000) + &tab("center", 200)));
+        let merged = Paragraph {
+            props: own.props.or(&style),
+            ..Default::default()
+        };
+        assert_eq!(
+            merged.para_format(None).tabs,
+            [
+                (10.0, TabAlign::Center),
+                (50.0, TabAlign::Right),
+                (100.0, TabAlign::Decimal)
+            ]
+        );
     }
 
     #[test]

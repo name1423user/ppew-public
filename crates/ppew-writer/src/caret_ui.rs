@@ -1,6 +1,6 @@
 //! 本文と表のセルの中のキャレット・選択の表示とクリックでの位置決め（WR-M3-11b-2b）。位置の計算は `ppew_wml::pagination::CaretMap`。
 //! キャレットが画面の外へ出たら `follow` でスクロールする。
-//! shortcut: ドラッグ中の自動スクロール・ダブルクリックの単語選択・キャレットの点滅は無い。
+//! shortcut: ドラッグ中の自動スクロール・キャレットの点滅は無い。
 
 use std::time::{Duration, Instant};
 
@@ -113,7 +113,7 @@ impl Open {
     }
 
     /// 編集の行き先（本文かセルの中）の位置の計算。組み直しが済んでいないときは `None`。
-    fn caret_map(&self) -> Option<CaretMap<'_>> {
+    pub(crate) fn caret_map(&self) -> Option<CaretMap<'_>> {
         self.map_in(self.input.cell())
     }
 
@@ -332,6 +332,15 @@ impl WriterApp {
         if let Some(o) = self.open.as_mut() {
             o.input.clear_notice();
             self.dragging = o.click_at(page, x, y, e.modifiers.shift);
+            // ダブルクリックは単語、トリプルクリックは段落。そのあとのドラッグでは広げない。
+            if self.dragging && !e.modifiers.shift && e.click_count > 1 {
+                if e.click_count == 2 {
+                    o.input.select_word();
+                } else {
+                    o.input.select_paragraph();
+                }
+                self.dragging = false;
+            }
         }
         self.follow_section();
         cx.notify();

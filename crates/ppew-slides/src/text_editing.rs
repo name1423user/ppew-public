@@ -7,13 +7,15 @@
 
 use std::ops::Range;
 
+use ppew_core::display_list::Size;
 use ppew_core::edit::{
     EditError, Format, History, Op, TextPos, TextTarget, TypingGroup, TypingKind, bullet_op,
     delete_range_op, format_op, merge_paragraph_op, split_paragraph_op, text_body,
 };
-use ppew_core::layout::TextBoxLayout;
+use ppew_core::layout::{FontSystem, TextBoxLayout, layout_text_box};
 use ppew_core::model::{
-    Align, Bullet, Emu, Paragraph, Presentation, RunProps, ShapeKind, TextBody, VerticalAnchor,
+    Align, AutoFit, Bullet, Emu, Paragraph, Presentation, RunProps, ShapeKind, Table, TextBody,
+    VerticalAnchor,
 };
 
 use crate::slide_ops::{Effect, Effects};
@@ -266,6 +268,62 @@ fn ensure_paragraph_op(pres: &Presentation, target: &TextTarget) -> Result<Optio
             }))
         }
     }
+}
+
+/// Tab（`back` なら Shift+Tab）で移る先のセル。結合で隠れたセルは飛ばす。端なら `None`。
+pub fn next_cell(table: &Table, at: (usize, usize), back: bool) -> Option<(usize, usize)> {
+    let cells: Vec<(usize, usize)> = table
+        .rows
+        .iter()
+        .enumerate()
+        .flat_map(|(r, row)| {
+            let shown = row.cells.iter().enumerate().filter(|(_, c)| !c.merged);
+            shown.map(move |(c, _)| (r, c))
+        })
+        .collect();
+    if back {
+        cells.into_iter().rev().find(|&c| c < at)
+    } else {
+        cells.into_iter().find(|&c| c > at)
+    }
+}
+
+/// 「図形を文字に合わせる」枠（`spAutoFit`）から文字がはみ出していれば、下へ伸ばす操作。
+/// 縮める・合わせない指定の枠、表のセル、ノートは変えない。
+pub fn grow_op(pres: &Presentation, fonts: &mut FontSystem, target: &TextTarget) -> Option<Op> {
+    if target.cell.is_some() || target.is_notes() {
+        return None;
+    }
+    let &[index] = target.shape.path.as_slice() else {
+        return None;
+    };
+    let shape = pres.slides.get(target.shape.slide)?.shapes.get(index)?;
+    let body = text_body(pres, target).filter(|b| b.autofit == AutoFit::ResizeShape)?;
+    // 上寄せで配置して、最後の行の下端を見る。
+    let body = TextBody {
+        anchor: VerticalAnchor::Top,
+        ..body.clone()
+    };
+    let size = Size {
+        width: shape.transform.rect.width.0 as f32 / 12_700.0,
+        height: shape.transform.rect.height.0 as f32 / 12_700.0,
+    };
+    let layout = layout_text_box(fonts, &body, size);
+    let last = layout.paragraph_count().checked_sub(1)?;
+    let end = layout.caret(TextPos {
+        paragraph: last,
+        offset: layout.paragraph_len(last),
+    });
+    let need = ((end.y + end.height) * 12_700.0) as i64 + body.insets[3].0;
+    // 丸めの差（0.5pt まで）では動かさない。
+    (need > shape.transform.rect.height.0 + 6_350).then(|| {
+        let mut transform = shape.transform;
+        transform.rect.height = Emu(need);
+        Op::SetTransform {
+            shape: target.shape.clone(),
+            transform,
+        }
+    })
 }
 
 /// 文字の編集に入れる図形か（図形の文字か表のセル）。文字が無い図形も、打てば文字ができる。

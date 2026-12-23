@@ -22,7 +22,7 @@ fn ctx() -> Ctx {
 
 #[test]
 fn command_palette_finds_in_top3() {
-    let cases: [(&str, Command); 20] = [
+    let cases: [(&str, Command); 21] = [
         ("マーカー", Command::Tool(Tool::Marker)),
         ("ハイライト", Command::Tool(Tool::Marker)),
         ("highlight", Command::Tool(Tool::Marker)),
@@ -40,6 +40,7 @@ fn command_palette_finds_in_top3() {
         ("設定を開閉", Command::ToggleRight),
         ("最後", Command::LastPage),
         ("回転", Command::Page(Item::Right)),
+        ("印刷", Command::Print),
         ("ページを削除", Command::Page(Item::Delete)),
         ("抽出", Command::Page(Item::Extract)),
         ("空白ページ", Command::Page(Item::Blank)),
@@ -47,12 +48,6 @@ fn command_palette_finds_in_top3() {
     for (q, want) in cases {
         assert!(top3(q).contains(&want), "{q}: {:?}", top3(q));
     }
-}
-
-#[test]
-fn command_palette_hides_unimplemented() {
-    // 印刷は一覧に無い。
-    assert!(top3("印刷").is_empty());
 }
 
 #[test]

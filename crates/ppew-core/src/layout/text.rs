@@ -28,7 +28,8 @@ pub(crate) struct Para {
 pub(crate) fn layout_text(b: &mut Builder, fonts: &mut FontSystem, body: &TextBody, size: Size) {
     let placed = place(fonts, body, size);
     for (p, &y) in placed.paras.iter().zip(&placed.tops) {
-        if let Some((layout, text, bx)) = &p.bullet {
+        // 文字の無い段落の記号は描かない（字下げと高さは記号があるときのまま）。
+        if let Some((layout, text, bx)) = p.bullet.as_ref().filter(|_| !p.text.is_empty()) {
             // 箇条書きの記号は1行目の基準線にそろえる。
             let first =
                 |lay: &Layout<Ink>| lay.lines().next().map_or(0.0, |ln| ln.metrics().baseline);
@@ -90,7 +91,13 @@ pub(crate) fn place(fonts: &mut FontSystem, body: &TextBody, size: Size) -> Plac
         .paragraphs
         .iter()
         .map(|p| {
-            let label = numbers.label(p);
+            // 文字の無い段落は番号を進めない（PowerPoint と同じ）。
+            let empty = p.runs.iter().all(|r| r.text.is_empty());
+            let label = if empty && p.bullet.is_some() {
+                numbers.clone().label(p)
+            } else {
+                numbers.label(p)
+            };
             paragraph(fonts, p, label, inner_w, body.wrap, scale, spacing_cut)
         })
         .collect();
@@ -368,7 +375,7 @@ fn translate(el: &mut crate::display_list::PathEl, dx: f32, dy: f32) {
 }
 
 /// 箇条書きの記号と番号を決める。番号は同じ種類・同じ段落レベルが続く間だけ数える。
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Numbering {
     current: Option<(String, u8, u32)>,
 }

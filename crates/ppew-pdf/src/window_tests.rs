@@ -514,3 +514,102 @@ fn perf_window_open_reader_all_pages() {
     assert!(peak <= 500, "AC-028 peak {peak}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn window_drag_selects_text_and_copies_it() {
+    use gpui::{point, px};
+    let (mut win, dir) = opened("copy");
+    let path = dir.join("text.pdf");
+    std::fs::write(&path, text_pdf()).unwrap();
+    let mut win2 = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(path), cx));
+    let cb = win2.read(|v| v.canvas_bounds.get()).unwrap();
+    let copied =
+        |w: &mut Win<PdfApp>| w.update(|_, _, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    // ページ（200x100）は上寄せ・左右中央。その中を左上から右下へ引く。
+    let (mid, top) = (
+        cb.origin.x + cb.size.width / 2.,
+        cb.origin.y + px(crate::view_mode::GAP),
+    );
+    win2.drag(
+        point(mid - px(98.), top + px(2.)),
+        point(mid + px(98.), top + px(98.)),
+    );
+    win2.keys("secondary-c");
+    let dragged = copied(&mut win2).unwrap_or_default();
+    assert_eq!(dragged, "Hello copy");
+    win2.keys("secondary-a secondary-c");
+    assert_eq!(copied(&mut win2).unwrap_or_default(), "Hello copy");
+    // 文字の無い文書では何も起きない。
+    win.keys("secondary-a secondary-c");
+}
+
+/// 200x100pt の1ページに "Hello copy" と書いた PDF。
+fn text_pdf() -> Vec<u8> {
+    let content = "BT /F1 12 Tf 20 60 Td (Hello copy) Tj ET";
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R \
+         /Resources << /Font << /F1 5 0 R >> >> >>"
+            .to_owned(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+    ];
+    pdf_of(&objs)
+}
+
+/// 本体を 1 番から順に並べた PDF（1 番がカタログ）。
+fn pdf_of(objs: &[String]) -> Vec<u8> {
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offs = vec![];
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+    }
+    let xref = out.len();
+    out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).bytes());
+    for o in offs {
+        out.extend(format!("{o:010} 00000 n \n").bytes());
+    }
+    let n = objs.len() + 1;
+    out.extend(format!("trailer\n<< /Size {n} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes());
+    out
+}
+
+#[test]
+fn window_second_save_keeps_the_fields_filled_before_the_first() {
+    let dir = desk("form-twice");
+    let path = dir.join("f.pdf");
+    let field = |name: &str, y: u32| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /Rect [10 {y} 190 {}] /P 3 0 R >>",
+            y + 20
+        )
+    };
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Annots [4 0 R 5 0 R] >>".to_owned(),
+        field("a", 60),
+        field("b", 20),
+    ];
+    std::fs::write(&path, pdf_of(&objs)).unwrap();
+    let file = path.clone();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(path), cx));
+    for (i, text) in ["first", "second"].into_iter().enumerate() {
+        win.update(|app, window, cx| {
+            let mode = app.edit_mode();
+            app.form.set_text(i, mode, text).unwrap();
+            app.form_flush();
+            app.save_annotations(window, cx);
+        });
+        win.settle();
+    }
+    let data = std::fs::read(file).unwrap();
+    let info = ppew_pdfcore::form::read_form(&data, &Default::default()).unwrap();
+    let values: Vec<&str> = info.fields.iter().map(|f| f.value.as_str()).collect();
+    assert_eq!(values, ["first", "second"]);
+}

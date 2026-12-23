@@ -52,7 +52,7 @@ use std::rc::Rc;
 
 use ppew_ui::button::button;
 use ppew_ui::quick::{self, Quick};
-use ppew_ui::{notice, shell};
+use ppew_ui::{notice, print, shell};
 use std::ops::Range;
 
 use format_panel::{FormatCmd, Inspect};
@@ -375,6 +375,78 @@ impl SheetsApp {
         cx.notify();
     }
 
+    /// 印刷（⌘P）: 一時フォルダに書き出して閲覧ソフトで開く。
+    // mutants: untested — 一時の場所を作って write_pdf に渡すだけ
+    fn print(&mut self, cx: &mut Context<Self>) {
+        let Phase::Ready(b) = &mut self.phase else {
+            return;
+        };
+        let made = print::temp_pdf(&b.current().0);
+        match made {
+            Ok(path) => self.write_pdf(path, true, cx),
+            Err(e) => {
+                b.notice = Some(notice::text(&e, true));
+                cx.notify();
+            }
+        }
+    }
+
+    /// いまのシートを裏で `path` に書き出す。`open` なら続けて閲覧ソフトで開く。
+    // mutants: untested — 裏の仕事の受け渡し。書き出しは pdf_export、開き方は ppew_ui::print でテスト済み
+    fn write_pdf(&mut self, path: PathBuf, open: bool, cx: &mut Context<Self>) {
+        let job = {
+            let Phase::Ready(b) = &mut self.phase else {
+                return;
+            };
+            let job = if b.exporting_pdf {
+                Err(pdf_export::MSG_PDF_BUSY.to_string())
+            } else {
+                let setup = b.prints.get(b.active).cloned().unwrap_or_default();
+                b.doc.as_ref().map_or_else(
+                    || Err("PDF に書き出せません。表を読めていません".to_string()),
+                    |d| pdf_export::PdfJob::new(&d.wb, b.active as u32, setup),
+                )
+            };
+            b.notice = Some(match &job {
+                Ok(_) => pdf_export::MSG_PDF_EXPORTING.into(),
+                Err(e) => notice::text(e, true),
+            });
+            b.exporting_pdf |= job.is_ok();
+            cx.notify();
+            job.ok()
+        };
+        let Some(job) = job else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let target = path.clone();
+            let r = cx
+                .background_executor()
+                .spawn(async move {
+                    job.run()
+                        .and_then(|bytes| pdf_export::write_atomic(&target, &bytes))?;
+                    if open {
+                        print::open(&target)?;
+                    }
+                    Ok::<(), String>(())
+                })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                let Phase::Ready(b) = &mut v.phase else {
+                    return;
+                };
+                b.exporting_pdf = false;
+                b.notice = Some(match r {
+                    Ok(()) if open => print::MSG_OPENED.into(),
+                    Ok(()) => pdf_export::done_text(&path),
+                    Err(e) => notice::text(&e, true),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// 「PDF に書き出す」: 保存先を選び、いまのシートを印刷設定（既定）どおりに書き出す。
     /// 表の組み立て・文字の配置・書き込みは本の写しで裏のスレッドで行う（SH-M5-5s8）。書き出し中は断る。
     // mutants: untested — 保存先の選択画面（prompt_for_new_path）と cx.spawn_in・裏の仕事の受け渡し。書き出しは pdf_export（pdf_job_*・writes_searchable_pdf）でテスト済み
@@ -393,7 +465,7 @@ impl SheetsApp {
             let mut path = match rx.await {
                 Ok(Ok(Some(p))) => p,
                 Ok(Err(e)) => {
-                    eprintln!("保存先の選択画面を出せませんでした: {e:#}");
+                    let _ = this.update(cx, |v, cx| v.dialog_failed(&format!("{e:#}"), cx));
                     return;
                 }
                 _ => return, // 取り消した
@@ -401,50 +473,21 @@ impl SheetsApp {
             if path.extension().is_none() {
                 path.set_extension("pdf");
             }
-            let Ok(Some(job)) = this.update(cx, |v, cx| {
-                let Phase::Ready(b) = &mut v.phase else {
-                    return None;
-                };
-                let job = if b.exporting_pdf {
-                    Err(pdf_export::MSG_PDF_BUSY.to_string())
-                } else {
-                    let setup = b.prints.get(b.active).cloned().unwrap_or_default();
-                    b.doc.as_ref().map_or_else(
-                        || Err("PDF に書き出せません。表を読めていません".to_string()),
-                        |d| pdf_export::PdfJob::new(&d.wb, b.active as u32, setup),
-                    )
-                };
-                b.notice = Some(match &job {
-                    Ok(_) => pdf_export::MSG_PDF_EXPORTING.into(),
-                    Err(e) => notice::text(e, true),
-                });
-                b.exporting_pdf |= job.is_ok();
-                cx.notify();
-                job.ok()
-            }) else {
-                return;
-            };
-            let target = path.clone();
-            let r = cx
-                .background_executor()
-                .spawn(async move {
-                    job.run()
-                        .and_then(|bytes| pdf_export::write_atomic(&target, &bytes))
-                })
-                .await;
-            let _ = this.update(cx, |v, cx| {
-                let Phase::Ready(b) = &mut v.phase else {
-                    return;
-                };
-                b.exporting_pdf = false;
-                b.notice = Some(match r {
-                    Ok(()) => pdf_export::done_text(&path),
-                    Err(e) => notice::text(&e, true),
-                });
-                cx.notify();
-            });
+            let _ = this.update(cx, |v, cx| v.write_pdf(path, false, cx));
         })
         .detach();
+    }
+
+    /// 保存先・ファイルの選択画面が出せなかった。黙っていると保存できたように見えるので帯に出す。
+    fn dialog_failed(&mut self, e: &str, cx: &mut Context<Self>) {
+        let msg = format!("ファイルの選択画面を出せませんでした: {e}");
+        eprintln!("{msg}");
+        match &mut self.phase {
+            Phase::Ready(b) => b.notice = Some(notice::text(&msg, true)),
+            Phase::Start { error } => *error = Some(msg),
+            _ => {}
+        }
+        cx.notify();
     }
 
     /// 新しい表（SH-M5-5u2b）: 起動画面ならこのウィンドウで、ほかは新しいウィンドウで作る。
@@ -489,7 +532,7 @@ impl SheetsApp {
             let path = match rx.await {
                 Ok(Ok(Some(paths))) => paths.into_iter().next(),
                 Ok(Err(e)) => {
-                    eprintln!("ファイルの選択画面を出せませんでした: {e:#}");
+                    let _ = this.update(cx, |v, cx| v.dialog_failed(&format!("{e:#}"), cx));
                     None
                 }
                 _ => None,
@@ -522,6 +565,11 @@ impl SheetsApp {
             return;
         }
         // ⌘K で開閉。開いている間のキーは検索の欄へ（文字と変換中は入力の経路へ）。
+        if key == "p" && secondary && !m.shift {
+            self.run_command(command_palette::Command::Print, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if command_palette::is_palette_key(key, secondary, m.shift) {
             self.toggle_palette(window, cx);
             cx.stop_propagation();
@@ -771,6 +819,10 @@ impl SheetsApp {
             return;
         }
         // 見出しの境目は見出しより先（境目のすぐ右を押して隣の列を選ばない）。
+        if e.click_count == 2 && b.autofit_column(x, y) {
+            cx.notify();
+            return;
+        }
         if b.begin_resize(x, y) {
             cx.notify();
             return;
@@ -1328,6 +1380,7 @@ impl SheetsApp {
             C::NewBook => self.new_command(window, cx),
             C::SaveAs => self.save_as_command(window, cx),
             C::ExportPdf => self.export_pdf(window, cx),
+            C::Print => self.print(cx),
             C::Open => self.prompt_open(window, cx),
             C::TogglePanel => self.toggle_panel(window, cx),
             C::ToggleReader => self.toggle_reader(window, cx),

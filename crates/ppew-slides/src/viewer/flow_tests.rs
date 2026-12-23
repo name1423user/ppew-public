@@ -828,3 +828,202 @@ fn a_linked_number_is_pasted_checked_and_updated() {
     assert!(app.text().contains("5678"));
     assert!(app.doc(|d| d.stale.as_ref().unwrap().is_empty()));
 }
+
+/// 図形は ⌘C・⌘V・⌘D・Delete で写して消せて、保存にも出る。文字は編集中に切り取って貼れる。
+#[test]
+fn shapes_and_text_can_be_copied_pasted_and_deleted() {
+    let mut app = App::new("clipboard");
+    let shapes = |app: &App| app.doc(|d| d.slide().unwrap().shapes.len());
+    let before = shapes(&app);
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Text, cx));
+    app.typ("abc");
+    let cmd = |k: &str| {
+        if cfg!(target_os = "macos") {
+            format!("cmd-{k}")
+        } else {
+            format!("ctrl-{k}")
+        }
+    };
+    app.keys(&format!(
+        "{} {} {} {}",
+        cmd("a"),
+        cmd("x"),
+        cmd("v"),
+        cmd("v")
+    ));
+    let typed = |app: &App| {
+        app.doc(|d| {
+            let target = TextTarget {
+                shape: ShapeAddr::top(0, d.slide().unwrap().shapes.len() - 1),
+                cell: None,
+            };
+            let body = text_body(&d.presentation, &target).unwrap();
+            let runs = body.paragraphs.iter().flat_map(|p| &p.runs);
+            runs.map(|r| r.text.as_str()).collect::<String>()
+        })
+    };
+    assert_eq!(typed(&app), "abcabc");
+    app.keys(&format!("escape {} {}", cmd("c"), cmd("v")));
+    assert_eq!(shapes(&app), before + 2);
+    app.keys(&cmd("d"));
+    assert_eq!(shapes(&app), before + 3);
+    let at = |app: &App, i: usize| app.doc(|d| d.slide().unwrap().shapes[i].transform.rect);
+    assert_ne!(at(&app, before), at(&app, before + 1), "重ねて貼らない");
+    app.update(|v, _, _| v.save_blocking().unwrap());
+    app.keys("delete");
+    assert_eq!(shapes(&app), before + 2);
+    app.keys(&cmd("z"));
+    assert_eq!(shapes(&app), before + 3);
+    let pkg = ppew_core::package::open_package(&app.path, &Default::default()).unwrap();
+    let saved = ppew_ooxml::load_presentation(&pkg).unwrap();
+    assert_eq!(saved.slides[0].shapes.len(), before + 3);
+}
+
+/// 表は足したら左上のセルからすぐ打て、Tab / Shift+Tab で隣のセルへ移る。
+#[test]
+fn tab_moves_between_table_cells() {
+    let mut app = App::new("tab-cells");
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Table { rows: 2, cols: 2 }, cx));
+    app.typ("a");
+    app.keys("tab");
+    app.typ("b");
+    app.keys("tab");
+    app.typ("c");
+    app.keys("shift-tab");
+    app.typ("B");
+    let cells = app.doc(|d| {
+        let shape = d.slide().unwrap().shapes.last().unwrap();
+        let ShapeKind::Table(t) = &shape.kind else {
+            panic!("表ではない");
+        };
+        let text = |c: &ppew_core::model::TableCell| {
+            let runs = c.text.paragraphs.iter().flat_map(|p| &p.runs);
+            runs.map(|r| r.text.clone()).collect::<String>()
+        };
+        t.rows
+            .iter()
+            .flat_map(|r| r.cells.iter().map(text))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(cells, ["a", "B", "c", ""]);
+}
+
+/// スライド一覧で選んだ後の Delete はそのスライドを消す。中央を押した後は消さない。
+#[test]
+fn delete_on_the_slide_list_removes_the_slide() {
+    let mut app = App::new("list-delete");
+    let count = |app: &App| app.doc(|d| d.presentation.slides.len());
+    let before = count(&app);
+    let center = app.inside(0, 0.5, 0.5);
+    app.update(|v, _, cx| v.add_slide(None, cx));
+    app.press("slide-row-0");
+    app.keys("delete");
+    assert_eq!(count(&app), before);
+    app.keys("backspace");
+    assert_eq!(count(&app), before - 1, "続けて消せる");
+    app.press_at(center);
+    app.keys("escape delete");
+    assert_eq!(count(&app), before - 1);
+}
+
+/// 新しい資料: 最初の1枚は白紙のまま、足したスライドはタイトルと本文の枠を持ち、保存して開き直せる。
+#[test]
+fn a_new_deck_adds_title_and_body_slides() {
+    let path = root().join("new-layouts.pptx");
+    ppew_ooxml::save_presentation_new(&ppew_slides::slide_ops::blank_deck(), &path).unwrap();
+    let mut win = window(Some(path.clone()));
+    win.update(|v, _, cx| v.add_slide(None, cx));
+    win.update(|v, _, cx| v.add_slide(None, cx));
+    win.update(|v, _, _| v.save_blocking().unwrap());
+    let saved = load(&path);
+    let names: Vec<&str> = saved.layouts.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["Blank", "タイトル スライド", "タイトルと本文"]);
+    let kinds: Vec<Vec<&str>> = saved
+        .slides
+        .iter()
+        .map(|s| {
+            let ph = s.shapes.iter().filter_map(|s| s.placeholder.as_ref());
+            ph.map(|p| p.kind.as_str()).collect()
+        })
+        .collect();
+    assert_eq!(kinds, [vec![], vec!["title", "obj"], vec!["title", "obj"]]);
+    let title = &saved.slides[1].shapes[0];
+    assert_eq!(title.transform.rect.x.0, 838_200);
+    let ShapeKind::Geometry(g) = &title.kind else {
+        panic!("図形ではない");
+    };
+    assert!(g.text.is_some());
+}
+
+/// テキストボックスは行が増えたら下へ伸び、元に戻すと文字と一緒に戻る。
+#[test]
+fn a_text_box_grows_with_its_lines() {
+    let mut app = App::new("grow");
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Text, cx));
+    let height = |app: &App| {
+        app.doc(|d| {
+            d.slide()
+                .unwrap()
+                .shapes
+                .last()
+                .unwrap()
+                .transform
+                .rect
+                .height
+                .0
+        })
+    };
+    let before = height(&app);
+    app.typ("a");
+    assert_eq!(height(&app), before, "収まる間はそのまま");
+    app.keys("enter enter enter enter enter");
+    assert!(height(&app) > before);
+    let cmd = if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    };
+    app.keys(&format!("{cmd} {cmd} {cmd} {cmd} {cmd}"));
+    assert_eq!(height(&app), before);
+}
+
+/// 文字の枠を選んで打ち始めると末尾に入る（空白もページ送りにならない）。
+#[test]
+fn typing_on_a_selected_shape_starts_editing() {
+    let mut app = App::new("type-on-shape");
+    app.update(|v, _, cx| v.add_slide(None, cx));
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Text, cx));
+    app.typ("ab");
+    app.keys("escape");
+    assert!(app.doc(|d| d.text.is_none() && !d.selection.is_empty()));
+    let slide = app.doc(|d| d.current);
+    app.typ(" c");
+    assert_eq!(app.doc(|d| d.current), slide);
+    let text = app.doc(|d| {
+        let index = d.selection.shapes[0];
+        let target = TextTarget {
+            shape: ShapeAddr::top(d.current, index),
+            cell: None,
+        };
+        let body = text_body(&d.presentation, &target).unwrap();
+        let runs = body.paragraphs.iter().flat_map(|p| &p.runs);
+        runs.map(|r| r.text.as_str()).collect::<String>()
+    });
+    assert_eq!(text, "ab c");
+}
+
+/// F5 と ⌘Enter（Ctrl+Enter）で発表が始まる。
+#[test]
+fn f5_and_secondary_enter_start_the_show() {
+    let secondary = if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    };
+    for key in ["f5", secondary] {
+        let mut app = App::new("show-key");
+        // 発表は描き続けるので、描き終わりを待たない。
+        app.cx.simulate_keystrokes(key);
+        assert!(app.read(|v| v.show.is_some()), "{key}");
+    }
+}

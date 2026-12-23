@@ -1,6 +1,6 @@
 //! 編集画面の寸法・右パネルの畳み・範囲選択・合計表示・エラー文言。GPUI に依存しない純関数（SPEC 9章、AC-034）。
 
-use crate::grid::{CellSource, col_name, is_numeric};
+use crate::grid::{CellSource, col_name};
 
 /// この幅以上なら右パネルを常に出す。未満なら畳む（Slides の `RightPanel` と同じ決まり。共通化候補）。
 pub const WIDE_MIN: f32 = 1280.0;
@@ -251,9 +251,7 @@ pub fn summarize(src: &dyn CellSource, r: &Rect) -> Summary {
                 continue;
             }
             s.count += 1;
-            if is_numeric(&v)
-                && let Ok(n) = v.trim().parse::<f64>()
-            {
+            if let Some(n) = src.number(row, col) {
                 s.sum += n;
                 s.numbers += 1;
             }

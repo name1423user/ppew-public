@@ -59,6 +59,8 @@ pub struct FormState {
     /// 入力した値（欄の完全修飾名 → 値）。元の値と同じになったものは入れない。
     pub values: BTreeMap<String, String>,
     /// ファイルに書いた時点の `values`。
+    // 保存は開いた時点の内容（`PdfApp::base`）に毎回書き足すので、`values` と `info` の値は保存しても変えない
+    // （変えると、次の保存から前の記入が抜ける）。
     pub saved: BTreeMap<String, String>,
     /// 選んでいる欄（`info.fields` の番号）。
     pub active: Option<usize>,
@@ -338,37 +340,6 @@ impl FormState {
                 self.values.insert(f.name.clone(), e.value.value.clone());
             }
         }
-    }
-
-    /// 保存できたら、書いた値を新しい元の値にする（以後の差は書いた後からの差）。
-    pub fn rebase_saved(
-        &mut self,
-        written: &BTreeMap<String, String>,
-        sizes: &BTreeMap<String, f32>,
-    ) {
-        for f in &mut self.info.fields {
-            let Some(&s) = sizes.get(&f.name) else {
-                continue;
-            };
-            let old = std::mem::replace(&mut f.font_size, s);
-            match self.sizes.get(&f.name) {
-                Some(&now) if now == s => {
-                    self.sizes.remove(&f.name);
-                }
-                Some(_) => {}
-                // 書いている間に元の大きさへ戻した。
-                None => {
-                    self.sizes.insert(f.name.clone(), old);
-                }
-            }
-        }
-        self.saved_sizes.clear();
-        for f in &mut self.info.fields {
-            if let Some(v) = written.get(&f.name) {
-                f.value = v.clone();
-            }
-        }
-        self.saved.clear();
     }
 
     fn put(&mut self, idx: usize, v: String) {

@@ -14,7 +14,7 @@ use gpui::{
     UTF16Selection, Window, div, point, prelude::*, px, size,
 };
 use ppew_core::display_list::{Affine, Point as DPoint, Size as DSize};
-use ppew_core::edit::{EditError, Format, ShapeAddr, TextPos, TextTarget, text_body};
+use ppew_core::edit::{EditError, Format, Op, ShapeAddr, TextPos, TextTarget, text_body};
 use ppew_core::layout::{
     TextBoxLayout, TextRect, invert, layout_text_box, mul, shape_affine, table_cell_at,
     table_cell_rect, transform_point,
@@ -141,7 +141,7 @@ fn target_at(doc: &Doc, index: usize, p: (i64, i64)) -> Option<TextTarget> {
 }
 
 impl Viewer {
-    fn now_ms(&self) -> u64 {
+    pub(super) fn now_ms(&self) -> u64 {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
@@ -261,11 +261,44 @@ impl Viewer {
             effects: &mut doc.effects,
         };
         let result = f(ed, &mut ctx, now);
+        let target = ed.target.clone();
         doc.text_cache = None;
         self.blink_epoch = Instant::now();
         match result {
             Ok(fx) if fx.is_empty() => cx.notify(),
-            Ok(fx) => self.after_edit(fx, false, cx),
+            Ok(fx) => {
+                self.after_edit(fx, false, cx);
+                self.grow_boxes(&[target], cx);
+            }
+            Err(e) => self.notify(e.to_string(), true, cx),
+        }
+    }
+
+    /// 文字が増えてはみ出した枠を伸ばす。直前の変更と同じ1回の「元に戻す」に入れる。
+    fn grow_boxes(&mut self, targets: &[TextTarget], cx: &mut Context<Self>) {
+        if !self.mode.allows_edit() {
+            return;
+        }
+        let Phase::Ready(doc) = &mut self.phase else {
+            return;
+        };
+        let ops: Vec<Op> = {
+            let mut fonts = doc.fonts.lock().unwrap_or_else(|e| e.into_inner());
+            targets
+                .iter()
+                .filter_map(|t| te::grow_op(&doc.presentation, &mut fonts, t))
+                .collect()
+        };
+        if ops.is_empty() {
+            return;
+        }
+        let pres = Arc::make_mut(&mut doc.presentation);
+        match doc.history.apply_merged(pres, ops.clone()) {
+            Ok(()) => {
+                let effects = doc.effects.merged(&ops);
+                doc.text_cache = None;
+                self.after_edit(effects, false, cx);
+            }
             Err(e) => self.notify(e.to_string(), true, cx),
         }
     }
@@ -298,6 +331,15 @@ impl Viewer {
         }
         let ks = &event.keystroke;
         let m = ks.modifiers;
+        // 表のセルでは Tab で隣のセルへ。
+        if ks.key == "tab"
+            && !m.secondary(cx)
+            && !m.alt
+            && let Some(at) = ed.target.cell
+        {
+            self.tab_to_cell(at, m.shift, cx);
+            return true;
+        }
         let mac = cx.platform_info().is_mac();
         let Some(cmd) = key_command(&ks.key, m.shift, m.secondary(cx), mac) else {
             return false;
@@ -320,6 +362,32 @@ impl Viewer {
             KeyCommand::Toggle(t) => self.text_action(TextAction::Toggle(t), cx),
         }
         true
+    }
+
+    fn tab_to_cell(&mut self, at: (usize, usize), back: bool, cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let Some(index) = doc.text.as_ref().map(|e| e.target.shape.clone()) else {
+            return;
+        };
+        let &[i] = index.path.as_slice() else {
+            return;
+        };
+        let Some(ShapeKind::Table(table)) =
+            doc.slide().and_then(|s| s.shapes.get(i)).map(|s| &s.kind)
+        else {
+            return;
+        };
+        let Some(cell) = te::next_cell(table, at, back) else {
+            return;
+        };
+        self.exit_text(cx);
+        let target = TextTarget {
+            shape: index,
+            cell: Some(cell),
+        };
+        self.enter_text(i, target, None, cx);
     }
 
     /// 図形を選んでいる（文字の編集の外）ときのキー: Enter で編集に入る、⌘B・⌘I・⌘U は文字全体へ。
@@ -476,7 +544,7 @@ impl Viewer {
         };
         let pres = &doc.presentation;
         // 選んだ図形のうち文字のあるものへ。図形ごとに別の文字なので、同じ資料から作ってまとめて当ててよい。
-        let ops = doc
+        let ops: Vec<Op> = doc
             .selection
             .shapes
             .iter()
@@ -507,7 +575,20 @@ impl Viewer {
             })
             .flatten()
             .collect();
+        let targets: Vec<TextTarget> = doc
+            .selection
+            .shapes
+            .iter()
+            .map(|&i| TextTarget {
+                shape: ShapeAddr::top(doc.current, i),
+                cell: None,
+            })
+            .collect();
+        let changed = !ops.is_empty();
         self.edit(ops, cx);
+        if changed {
+            self.grow_boxes(&targets, cx);
+        }
     }
 
     /// 元に戻した後: カーソルを収める。編集中の文字が無くなっていたら抜ける。
@@ -661,6 +742,43 @@ impl Viewer {
         }
     }
 
+    /// 打ち始めたら文字の編集に入れる図形（文字を持てる図形を1つだけ選んでいるとき）。
+    pub(super) fn type_target(&self) -> Option<(usize, TextTarget)> {
+        let Phase::Ready(doc) = &self.phase else {
+            return None;
+        };
+        if !self.mode.allows_edit() || doc.text.is_some() || self.line.is_some() {
+            return None;
+        }
+        let &[index] = doc.selection.shapes.as_slice() else {
+            return None;
+        };
+        let shape = doc.slide()?.shapes.get(index)?;
+        if !matches!(shape.kind, ShapeKind::Geometry(_)) {
+            return None;
+        }
+        let target = TextTarget {
+            shape: ShapeAddr::top(doc.current, index),
+            cell: None,
+        };
+        te::editable(&doc.presentation, &target).then_some((index, target))
+    }
+
+    /// 選んだ図形に打ち始めた: 文字の末尾にカーソルを置いて編集に入る（元の文字は残す）。
+    fn begin_typing(&mut self, cx: &mut Context<Self>) {
+        let Some((index, target)) = self.type_target() else {
+            return;
+        };
+        self.enter_text(index, target.clone(), None, cx);
+        if let Phase::Ready(doc) = &mut self.phase
+            && let Some(ed) = &mut doc.text
+        {
+            let end = text_body(&doc.presentation, &target)
+                .map_or_else(TextPos::default, |b| te::whole_range(b).1);
+            ed.click(end, false);
+        }
+    }
+
     /// IME が置き換える範囲を指したとき、資料の選択にする。
     fn ime_select(&mut self, range: Option<&Range<usize>>) {
         if let (Some(r), Phase::Ready(doc)) = (range, &mut self.phase)
@@ -703,6 +821,13 @@ impl EntityInputHandler for Viewer {
                 reversed: false,
             });
         }
+        if self.type_target().is_some() {
+            // 変換を始められるように、空の選択を返す。
+            return Some(UTF16Selection {
+                range: 0..0,
+                reversed: false,
+            });
+        }
         let (pres, ed) = self.ime_state()?;
         let (range, reversed) = ed.ime_selection(pres);
         Some(UTF16Selection { range, reversed })
@@ -737,7 +862,11 @@ impl EntityInputHandler for Viewer {
             self.line_changed(cx);
             return;
         }
-        self.ime_select(range.as_ref());
+        if self.type_target().is_some() {
+            self.begin_typing(cx);
+        } else {
+            self.ime_select(range.as_ref());
+        }
         self.text_do(|e, c, now| e.commit(c, Some(text), now), cx);
     }
 
@@ -754,7 +883,11 @@ impl EntityInputHandler for Viewer {
             self.line_changed(cx);
             return;
         }
-        self.ime_select(range.as_ref().filter(|r| !r.is_empty()));
+        if self.type_target().is_some() {
+            self.begin_typing(cx);
+        } else {
+            self.ime_select(range.as_ref().filter(|r| !r.is_empty()));
+        }
         self.text_do(|e, c, _| e.set_marked(c, new_text, new_selected_range), cx);
     }
 
@@ -788,6 +921,6 @@ impl EntityInputHandler for Viewer {
     }
 
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        self.line.is_some() || self.editing()
+        self.line.is_some() || self.editing() || self.type_target().is_some()
     }
 }
