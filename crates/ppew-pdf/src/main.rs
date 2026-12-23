@@ -2023,10 +2023,8 @@ impl PdfApp {
         let pw = self.password.clone();
         // 書いている間の編集は、また「未保存」になる。
         self.annot.dirty = false;
-        let written = self.form.values.clone();
-        let form_saved = std::mem::replace(&mut self.form.saved, written.clone());
-        let sized = self.form.sizes.clone();
-        let sizes_saved = std::mem::replace(&mut self.form.saved_sizes, sized.clone());
+        let form_saved = std::mem::replace(&mut self.form.saved, self.form.values.clone());
+        let sizes_saved = std::mem::replace(&mut self.form.saved_sizes, self.form.sizes.clone());
         self.writing = true;
         self.error = None;
         self.annot.status = Some("保存しています…");
@@ -2067,8 +2065,6 @@ impl PdfApp {
                             app.saved_password = false;
                         }
                         app.annot.status = Some("保存しました");
-                        app.form.rebase_saved(&written, &sized);
-                        app.form.sync_from(&app.annot.model.fields);
                         match (doc, &mut app.state) {
                             (Some(doc), State::Ready(v)) => {
                                 v.replace_doc(doc);

@@ -558,6 +558,11 @@ fn text_pdf() -> Vec<u8> {
         ),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
     ];
+    pdf_of(&objs)
+}
+
+/// 本体を 1 番から順に並べた PDF（1 番がカタログ）。
+fn pdf_of(objs: &[String]) -> Vec<u8> {
     let mut out = b"%PDF-1.4\n".to_vec();
     let mut offs = vec![];
     for (i, o) in objs.iter().enumerate() {
@@ -572,4 +577,39 @@ fn text_pdf() -> Vec<u8> {
     let n = objs.len() + 1;
     out.extend(format!("trailer\n<< /Size {n} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").bytes());
     out
+}
+
+#[test]
+fn window_second_save_keeps_the_fields_filled_before_the_first() {
+    let dir = desk("form-twice");
+    let path = dir.join("f.pdf");
+    let field = |name: &str, y: u32| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /Rect [10 {y} 190 {}] /P 3 0 R >>",
+            y + 20
+        )
+    };
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Annots [4 0 R 5 0 R] >>".to_owned(),
+        field("a", 60),
+        field("b", 20),
+    ];
+    std::fs::write(&path, pdf_of(&objs)).unwrap();
+    let file = path.clone();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(path), cx));
+    for (i, text) in ["first", "second"].into_iter().enumerate() {
+        win.update(|app, window, cx| {
+            let mode = app.edit_mode();
+            app.form.set_text(i, mode, text).unwrap();
+            app.form_flush();
+            app.save_annotations(window, cx);
+        });
+        win.settle();
+    }
+    let data = std::fs::read(file).unwrap();
+    let info = ppew_pdfcore::form::read_form(&data, &Default::default()).unwrap();
+    let values: Vec<&str> = info.fields.iter().map(|f| f.value.as_str()).collect();
+    assert_eq!(values, ["first", "second"]);
 }
