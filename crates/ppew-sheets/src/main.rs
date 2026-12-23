@@ -784,6 +784,10 @@ impl SheetsApp {
             return;
         }
         // 見出しの境目は見出しより先（境目のすぐ右を押して隣の列を選ばない）。
+        if e.click_count == 2 && b.autofit_column(x, y) {
+            cx.notify();
+            return;
+        }
         if b.begin_resize(x, y) {
             cx.notify();
             return;
