@@ -1,0 +1,39 @@
+Windows Registry Editor Version 5.00
+
+[HKEY_CURRENT_USER\Software\Classes\PPEWWriter.Document]
+@="PPEW Writer Document"
+
+[HKEY_CURRENT_USER\Software\Classes\PPEWWriter.Document\shell\open\command]
+@="\"C:\\Program Files\\PPEW Writer\\ppew-writer.exe\" \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\.docx\OpenWithProgids]
+"PPEWWriter.Document"=""
+
+[HKEY_CURRENT_USER\Software\Classes\.docm\OpenWithProgids]
+"PPEWWriter.Document"=""
+
+[HKEY_CURRENT_USER\Software\Classes\.doc\OpenWithProgids]
+"PPEWWriter.Document"=""
+
+[HKEY_CURRENT_USER\Software\Classes\.rtf\OpenWithProgids]
+"PPEWWriter.Document"=""
+
+[HKEY_CURRENT_USER\Software\Classes\.md\OpenWithProgids]
+"PPEWWriter.Document"=""
+
+[HKEY_CURRENT_USER\Software\Classes\.txt\OpenWithProgids]
+"PPEWWriter.Document"=""
+
+[HKEY_CURRENT_USER\Software\Classes\Applications\ppew-writer.exe]
+"FriendlyAppName"="PPEW Writer"
+
+[HKEY_CURRENT_USER\Software\Classes\Applications\ppew-writer.exe\shell\open\command]
+@="\"C:\\Program Files\\PPEW Writer\\ppew-writer.exe\" \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\Applications\ppew-writer.exe\SupportedTypes]
+".docx"=""
+".docm"=""
+".doc"=""
+".rtf"=""
+".md"=""
+".txt"=""

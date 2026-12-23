@@ -388,7 +388,8 @@ impl Viewer {
     pub(super) fn new_deck(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dir = match &self.phase {
             Phase::Ready(doc) => doc.path.parent().map(Path::to_path_buf),
-            _ => std::env::var_os("HOME").map(PathBuf::from),
+            _ => std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                .map(PathBuf::from),
         }
         .unwrap_or_default();
         let pres = std::sync::Arc::new(ppew_slides::slide_ops::blank_deck());
