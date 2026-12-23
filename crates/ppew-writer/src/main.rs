@@ -1059,6 +1059,15 @@ impl WriterApp {
             return false;
         }
         let typing = self.open.is_some() && !self.reader.on;
+        // 一覧の段落の頭の Tab は、文字を入れずに段を変える。
+        if on_body && typing && key == "tab" {
+            let mut moved = false;
+            self.act(cx, |t| moved = t.tab_list(shift));
+            if moved {
+                cx.stop_propagation();
+                return true;
+            }
+        }
         let Some(to) = screen_text::focus_key(key, shift, on_body, typing) else {
             return false;
         };

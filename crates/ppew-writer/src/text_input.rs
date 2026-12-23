@@ -810,6 +810,15 @@ impl TextInput {
             return;
         }
         let h = self.head;
+        // 空の一覧の段落の Enter と、一覧の段落の頭の Backspace は、段を上げるか一覧から外す。
+        let leaves_list = match key {
+            Key::Enter => self.len(h.block) == 0,
+            Key::Backspace => h.offset == 0,
+            _ => false,
+        };
+        if leaves_list && self.shift_list(-1) {
+            return;
+        }
         match key {
             Key::Enter => self.split(),
             Key::Backspace if h.offset > 0 => {
@@ -855,6 +864,36 @@ impl TextInput {
             }
             _ => {}
         }
+    }
+
+    /// キャレットの段落が一覧なら、段を `delta` だけ変える（一番上の段で上げると一覧から外す）。
+    /// 一覧でなければ何もせず false。
+    fn shift_list(&mut self, delta: i32) -> bool {
+        let doc = self.editor.document();
+        let Some(Block::Paragraph(p)) = self.blocks().get(self.head.block) else {
+            return false;
+        };
+        let Some(r) = doc.numbering_of(p).filter(|r| r.num_id != 0) else {
+            return false;
+        };
+        let out = delta < 0 && r.level == 0;
+        self.edit_selection(|e, from, to| {
+            if out {
+                e.remove_list(from, to)
+            } else {
+                e.shift_list_level(from, to, delta)
+            }
+        });
+        true
+    }
+
+    /// 一覧の段落の頭の Tab・Shift+Tab。受け取ったら true。
+    pub fn tab_list(&mut self, back: bool) -> bool {
+        !self.has_selection()
+            && !self.is_composing()
+            && self.head.offset == 0
+            && self.allowed()
+            && self.shift_list(if back { -1 } else { 1 })
     }
 
     /// 見出しの終わりで改行したか（次は標準の段落にする）。節の区切りを持つ段落は、分け方を `ppew_wml` に任せる。
@@ -2023,5 +2062,32 @@ mod tests {
         assert_eq!(t.editor().document().body.len(), 1);
         t.undo();
         assert_eq!(t.editor().document().body.len(), n);
+    }
+
+    #[test]
+    fn enter_backspace_and_tab_move_list_items_between_levels() {
+        let mut t = TextInput::new_blank();
+        t.insert("one");
+        assert!(t.edit_selection(|e, a, b| e.start_list(a, b, false)));
+        let level = |t: &TextInput| {
+            let doc = t.editor().document();
+            match &doc.body[t.head().block] {
+                Block::Paragraph(p) => doc.numbering_of(p).filter(|r| r.num_id != 0),
+                _ => None,
+            }
+            .map(|r| r.level)
+        };
+        t.key(Key::Enter, false);
+        assert_eq!(level(&t), Some(0));
+        assert!(t.tab_list(false));
+        assert_eq!(level(&t), Some(1));
+        t.key(Key::Enter, false);
+        assert_eq!((level(&t), t.blocks().len()), (Some(0), 2));
+        t.key(Key::Enter, false);
+        assert_eq!((level(&t), t.blocks().len()), (None, 2));
+        assert!(!t.tab_list(false));
+        t.undo();
+        t.key(Key::Backspace, false);
+        assert_eq!((level(&t), t.blocks().len()), (None, 2));
     }
 }
