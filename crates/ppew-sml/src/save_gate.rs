@@ -69,12 +69,7 @@ impl Workbook {
             SaveTarget::Any => true,
             // もう保存できない本（.xls などから来た中身）は、これ以上悪くならないので止めない
             SaveTarget::New => self.save_refusal().is_some(),
-            SaveTarget::Preserving(_) => {
-                if let Some(why) = self.mix_refusal(&edit) {
-                    return Err(why.to_string());
-                }
-                !edit.may_block_save()
-            }
+            SaveTarget::Preserving(_) => !edit.may_block_save(),
         };
         if skip {
             return self.apply_unchecked(edit);

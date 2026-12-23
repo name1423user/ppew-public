@@ -72,16 +72,15 @@ fn an_opened_book_refuses_edits_that_would_block_saving() {
     wb.undo().unwrap();
     wb.apply(cf).unwrap();
 
-    // 掃除（重複した行の削除）は `apply_clean` から来る。シートの操作のあとは断る。
+    // 掃除（重複した行の削除）は `apply_clean` から来る。シートの操作のあとでも保存できる。
     let mut wb = open();
-    wb.apply(Edit::AddSheet { at: 1, name: None }).unwrap();
+    wb.apply(Edit::AddSheet { at: 0, name: None }).unwrap();
     let all = (1, 1, 1_048_576, 16_384);
-    let mut picks = wb.clean_scan(0, all).unwrap();
+    let mut picks = wb.clean_scan(1, all).unwrap();
     picks.retain(|c| c.kind == CleanKind::DuplicateRow);
     assert!(!picks.is_empty());
-    assert_eq!(
-        wb.apply_clean(0, all, &picks).unwrap_err(),
-        MSG_STRUCTURE_AFTER_SHEET
-    );
-    assert!(save_xlsx_preserving(&original, &wb).is_ok());
+    wb.apply_clean(1, all, &picks).unwrap();
+    let back = open_xlsx_bytes(&save_xlsx_preserving(&original, &wb).unwrap()).unwrap();
+    assert_eq!(back.sheet_names(), wb.sheet_names());
+    assert_eq!(back.cell_input(1, 2, 1), "b");
 }

@@ -918,10 +918,17 @@ fn unsaved_bar_for_content_that_cannot_be_saved_clears_after_undo() {
         let doc = b.doc.as_mut().unwrap();
         doc.wb.set_save_target(ppew_sml::SaveTarget::Any);
     });
-    w.press("sheet-add");
+    // 行の挿入と、同じシートの入力規則はまだ一緒に保存できない。
     with_book(&mut w, |b| {
         b.sel.whole = Some(crate::ui_layout::Whole::Rows);
         assert!(b.run_structure(&crate::structure::StructCmd::InsertRows));
+        let rule = ppew_sml::Validation::new(vec![(1, 1, 1, 1)], ppew_sml::ValidationKind::Custom);
+        let rule = ppew_sml::Validation {
+            value1: "=TRUE".into(),
+            ..rule
+        };
+        let add = ppew_sml::Edit::AddValidation { sheet: 0, rule };
+        b.doc.as_mut().unwrap().apply(add).unwrap();
     });
     w.keys("secondary-s");
     w.settle();

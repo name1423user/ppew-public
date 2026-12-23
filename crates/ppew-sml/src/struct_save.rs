@@ -15,7 +15,7 @@ use crate::Workbook;
 use crate::chart_save::{El, children, drop_rel, elements, load, rels_name};
 use crate::edit::{DisplaceError, Displacer, Structure, map_span};
 use crate::save::{SaveError, col_index, col_name, esc};
-use crate::sheet_save::{mentions, open_tag, set_attr};
+use crate::sheet_save::{SheetMap, map_sheet_rules, mentions, open_tag, set_attr};
 use ppew_core::package::Package;
 use ppew_ooxml::PartChanges;
 use std::collections::{BTreeMap, BTreeSet};
@@ -170,16 +170,25 @@ fn set(edits: &mut Edits, xml: &str, el: &El, name: &str, value: &str) {
     edits.push((r, set_attr(tag, name, value)));
 }
 
+/// 当てたままの行・列の挿入削除を、開いた時のシートの番号に直したもの。足したシートの分は除く（元の XML が
+/// 無く、中身はモデルから書く）。シートの操作は参照の名前だけを、挿入削除は番地だけを変えるので、元の XML には
+/// 挿入削除を全部当ててから名前を直せば、どの順で操作しても同じになる。
+pub(crate) fn original_ops(wb: &Workbook, map: &SheetMap) -> Vec<Structure> {
+    let old = |s: u32| map.orig.get(s as usize).copied().flatten();
+    let ops = wb.structures().iter();
+    ops.filter_map(|st| {
+        old(st.sheet).map(|k| Structure {
+            sheet: k as u32,
+            ..*st
+        })
+    })
+    .collect()
+}
+
 /// 行・列の挿入削除と一緒には保存できない組み合わせを断る。
-pub(crate) fn guard(wb: &Workbook) -> Result<(), SaveError> {
+pub(crate) fn guard(wb: &Workbook, map: &SheetMap) -> Result<(), SaveError> {
     if !wb.structure_changed() {
         return Ok(());
-    }
-    // shortcut: 操作の記録はシートの並びの番号で持つ。シートの操作と混ざると番号がずれるので断る
-    if wb.sheets_changed() {
-        return Err(no(
-            "行・列の挿入・削除とシートの追加・削除・名前変更・並べ替えを一緒にはまだ保存できません。どちらかを元に戻すと保存できます",
-        ));
     }
     // shortcut: ピボットの location・元の範囲・pivotArea をずらせない（変えていない表も断る。ずらすのは
     // 挿入削除とピボットを一緒に使う見本が来たら。SH-M5-1f2）
@@ -188,7 +197,17 @@ pub(crate) fn guard(wb: &Workbook) -> Result<(), SaveError> {
             "ピボットテーブルのあるブックの行・列の挿入・削除はまだ保存できません。元に戻すと保存できます",
         ));
     }
-    if wb.charts.as_slice() != wb.charts_open() {
+    // シートの並びと名前の変更（`refs`）は数えない
+    let empty = Vec::new();
+    let edited = map.orig.iter().enumerate().any(|(s, o)| {
+        let now = wb.charts.get(s).unwrap_or(&empty);
+        let was = o.and_then(|k| wb.charts_open().get(k)).unwrap_or(&empty);
+        now.len() != was.len()
+            || now.iter().zip(was).any(|(a, b)| {
+                a.origin != b.origin || a.chart.anchor != b.chart.anchor || a.spec != b.spec
+            })
+    });
+    if edited {
         return Err(no(
             "グラフの変更と行・列の挿入・削除を一緒にはまだ保存できません。どちらかを元に戻すと保存できます",
         ));
@@ -197,20 +216,39 @@ pub(crate) fn guard(wb: &Workbook) -> Result<(), SaveError> {
 }
 
 /// シートの XML を、行・列の挿入削除に合わせて書き換える（式・位置・範囲）。変えたら true。
-/// `orig` は元のバイト列を開き直したブック（式を比べる）。`d` は保存1回で使い回す式の器。
+/// `orig` は元のバイト列を開き直したブック（式を比べる）。`d` は保存1回で使い回す、`orig` の名前で読む式の器。
+/// `ops` は `original_ops`、`old` は開いた時・`sheet` は今のシートの番号。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn patch_sheet(
     xml: &mut String,
     wb: &Workbook,
     orig: &Workbook,
     d: &mut Displacer,
-    sheet: u32,
+    ops: &[Structure],
+    (old, sheet): (u32, u32),
+    stale: &[String],
 ) -> Result<bool, SaveError> {
-    let ops = wb.structures();
-    let mut out = rewrite_formulas(xml, wb, orig, sheet, ops)?;
-    for st in ops.iter().filter(|st| st.sheet == sheet) {
-        out = shift_sheet(&out, d, sheet, st)?;
+    let mut out = rewrite_formulas(xml, wb, orig, (old, sheet), ops, stale)?;
+    for st in ops {
+        if st.sheet == old {
+            out = shift_sheet(&out, d, old, st)?;
+            continue;
+        }
+        let name = orig.sheet_names().get(st.sheet as usize).cloned();
+        let name: Vec<String> = name.into_iter().collect();
+        map_sheet_rules(&mut out, |f| {
+            if !mentions(f, &name) {
+                return Ok(None);
+            }
+            d.displace(f, (old, 1, 1), *st).map_err(|e| match e {
+                DisplaceError::TooComplex => no(TOO_COMPLEX),
+                DisplaceError::Unreadable => no(
+                    "条件付き書式・入力規則などの読めない式が動いたシートを指しているので、まだ保存できません",
+                ),
+            })
+        })?;
     }
-    if ops.iter().any(|st| st.sheet == sheet) {
+    if ops.iter().any(|st| st.sheet == old) {
         out = fix_merges(&out, wb, sheet)?;
     }
     let changed = out != *xml;
@@ -223,10 +261,11 @@ fn rewrite_formulas(
     xml: &str,
     wb: &Workbook,
     orig: &Workbook,
-    sheet: u32,
+    (old_sheet, sheet): (u32, u32),
     ops: &[Structure],
+    stale: &[String],
 ) -> Result<String, SaveError> {
-    let structured = ops.iter().any(|st| st.sheet == sheet);
+    let structured = ops.iter().any(|st| st.sheet == old_sheet);
     let els = elements(xml.as_bytes()).ok_or_else(broken)?;
     // 関数名の大文字小文字を戻した形で比べて書く（fn_case.rs）
     let formula = |w: &Workbook, (s, r, c): Pos| w.formula_text(s, r, c, true);
@@ -249,8 +288,8 @@ fn rewrite_formulas(
             continue;
         }
         let (row, col) = cell.ok_or(no("番地の無いセルの式を動かせません"))?;
-        let pos = (sheet, row, col);
-        let now = compose(ops, pos);
+        let pos = (old_sheet, row, col);
+        let now = compose(ops, pos).map(|(_, r, c)| (sheet, r, c));
         let t = el.attr("t").unwrap_or("normal");
         if t == "shared" {
             let si = el.attr("si").unwrap_or("").to_string();
@@ -279,7 +318,7 @@ fn rewrite_formulas(
             ));
         }
         let (old, new) = (formula(orig, pos), formula(wb, n));
-        if old == new {
+        if old == new && (new.is_some() || !mentions(&text(xml, el.inner.clone()), stale)) {
             continue;
         }
         let Some(f) = new else {
@@ -695,6 +734,7 @@ pub(crate) fn fix_merges(xml: &str, wb: &Workbook, sheet: u32) -> Result<String,
 
 /// シート以外の部品: workbook.xml の名前の定義、グラフの `c:f`、操作したシートのコメント・VML・
 /// テーブル・drawing、calcChain。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn patch_parts(
     pkg: &Package,
     wb: &Workbook,
@@ -702,23 +742,25 @@ pub(crate) fn patch_parts(
     d: &mut Displacer,
     changes: &mut PartChanges,
     removed: &mut Vec<String>,
-    parts: &[String],
+    map: &SheetMap,
+    ops: &[Structure],
 ) -> Result<(), SaveError> {
-    let ops = wb.structures();
-    let names: Vec<String> = wb
-        .model
-        .workbook
-        .worksheets
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| ops.iter().any(|st| st.sheet as usize == *i))
-        .map(|(_, w)| w.name.clone())
+    let sheets = orig.sheet_names();
+    let mut names: Vec<String> = (0u32..)
+        .zip(&sheets)
+        .filter(|(i, _)| ops.iter().any(|st| st.sheet == *i))
+        .map(|(_, n)| n.clone())
         .collect();
+    patch_charts(pkg, d, changes, removed, &names, ops)?;
+    // workbook.xml はシートの操作で今の名前に直してあることがある
+    let new = map.renames.iter().filter(|r| names.contains(&r.0));
+    let new: Vec<String> = new.map(|r| r.1.clone()).collect();
+    names.extend(new);
     patch_names(pkg, wb, orig, changes, &names)?;
-    patch_charts(pkg, wb, d, changes, &names)?;
     let mut done = BTreeSet::new();
     for st in ops {
-        let Some(part) = parts.get(st.sheet as usize) else {
+        let now = map.orig.iter().position(|o| *o == Some(st.sheet as usize));
+        let Some(part) = now.and_then(|i| map.parts.get(i)) else {
             continue;
         };
         if !done.insert(st.sheet) {
@@ -753,7 +795,8 @@ pub(crate) fn patch_parts(
     }
     // calcChain はセルの位置で計算の順を控える。古い位置のままだと Excel が修復するので外す
     for (id, part, ty) in crate::chart::rels(pkg, WORKBOOK) {
-        if ty.ends_with("/calcChain") {
+        // シートの削除で外してあれば触らない（空いた関係の Id を、足したシートが使っている）
+        if ty.ends_with("/calcChain") && !removed.contains(&part) {
             let rels = load(pkg, changes, WORKBOOK_RELS)?.ok_or_else(broken)?;
             changes.insert(
                 WORKBOOK_RELS.to_string(),
@@ -829,14 +872,16 @@ fn patch_names(
 /// グラフの部品の `c:f` を動かす。
 fn patch_charts(
     pkg: &Package,
-    wb: &Workbook,
     d: &mut Displacer,
     changes: &mut PartChanges,
+    removed: &[String],
     names: &[String],
+    ops: &[Structure],
 ) -> Result<(), SaveError> {
     let charts: Vec<String> = pkg
         .part_names()
         .filter(|p| p.starts_with("/xl/charts/chart") && p.ends_with(".xml"))
+        .filter(|p| !removed.iter().any(|r| r == p))
         .map(str::to_string)
         .collect();
     for part in charts {
@@ -850,7 +895,7 @@ fn patch_charts(
         for el in els.iter().filter(|e| e.name() == "f") {
             let first = text(&xml, el.inner.clone());
             let mut f = first.clone();
-            for st in wb.structures() {
+            for st in ops {
                 match d.displace(&f, (0, 1, 1), *st) {
                     Ok(Some(g)) => f = g,
                     Ok(None) => {}
@@ -1289,12 +1334,15 @@ mod tests {
         let orig = formulas(&[(1, 1, "=B1"), (2, 1, "=B2")]);
         // 式が同じなら組をほどかない
         let same = formulas(&[(1, 1, "=B1"), (2, 1, "=B2")]);
-        assert_eq!(rewrite_formulas(xml, &same, &orig, 0, &[]).unwrap(), xml);
+        assert_eq!(
+            rewrite_formulas(xml, &same, &orig, (0, 0), &[], &[]).unwrap(),
+            xml
+        );
         // 書き換えたセルは従うセルに数えず（式でなくても断らず）、残りをほどく
         let mut wb = formulas(&[(1, 1, "=B1"), (2, 1, "5")]);
         wb.dirty.insert((0, 2, 1));
         assert_eq!(
-            rewrite_formulas(xml, &wb, &orig, 0, &[]).unwrap(),
+            rewrite_formulas(xml, &wb, &orig, (0, 0), &[], &[]).unwrap(),
             concat!(
                 r#"<worksheet><sheetData><row r="1"><c r="A1"><f>B1</f></c></row>"#,
                 r#"<row r="2"><c r="A2"><f t="shared" si="0"/></c></row></sheetData></worksheet>"#
@@ -1304,7 +1352,7 @@ mod tests {
         let xml = r#"<worksheet><sheetData><row r="1"><c r="A1"><is><c r="Z9"/></is><f>C1</f></c></row></sheetData></worksheet>"#;
         let wb = formulas(&[(1, 1, "=B1")]);
         assert_eq!(
-            rewrite_formulas(xml, &wb, &crate::new_workbook().unwrap(), 0, &[]).unwrap(),
+            rewrite_formulas(xml, &wb, &crate::new_workbook().unwrap(), (0, 0), &[], &[]).unwrap(),
             xml.replace("<f>C1</f>", "<f>B1</f>")
         );
     }
@@ -1351,9 +1399,9 @@ mod tests {
         let (b, pkg) = fixture();
         let wb = inserted(&b);
         let orig = crate::open_xlsx_bytes(&b).unwrap();
-        let parts: Vec<String> = ["/xl/worksheets/sheet1.xml", "/xl/worksheets/sheet2.xml"]
-            .map(String::from)
-            .to_vec();
+        let map = crate::sheet_save::plan(&pkg, &wb, &mut PartChanges::new(), &mut Vec::new());
+        let map = map.unwrap();
+        let ops = original_ops(&wb, &map);
         // 読めない参照が動いたシート（Data）を指すなら断る
         let mut d = Displacer::new(&wb.model).unwrap();
         let mut changes = chart_with(&pkg, "SUM(Data!A1");
@@ -1364,7 +1412,8 @@ mod tests {
             &mut d,
             &mut changes,
             &mut Vec::new(),
-            &parts,
+            &map,
+            &ops,
         );
         assert!(
             matches!(r, Err(SaveError::Unsupported(m)) if m.contains("グラフの読めない参照")),
@@ -1373,7 +1422,7 @@ mod tests {
         // 動いたシートを指さない読めない参照はそのまま残す
         let mut changes = chart_with(&pkg, "SUM(A1");
         let names = ["Data".to_string()];
-        patch_charts(&pkg, &wb, &mut d, &mut changes, &names).unwrap();
+        patch_charts(&pkg, &mut d, &mut changes, &[], &names, &ops).unwrap();
         assert!(
             String::from_utf8(changes[CHART].clone())
                 .unwrap()

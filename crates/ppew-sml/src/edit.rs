@@ -440,9 +440,6 @@ impl Structure {
     }
 }
 
-pub const MSG_SHEET_AFTER_STRUCTURE: &str = "行や列を挿入・削除したあとにシートを追加・複製・削除・名前変更・並べ替えすると、保存できなくなります。先に保存してファイルを開き直すか、挿入・削除を元に戻してください";
-pub const MSG_STRUCTURE_AFTER_SHEET: &str = "シートを追加・複製・削除・名前変更・並べ替えしたあとに行や列を挿入・削除すると、保存できなくなります。先に保存してファイルを開き直すか、シートの操作を元に戻してください";
-
 /// `apply`・`undo`・`redo` の結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Applied {
@@ -596,6 +593,7 @@ pub(crate) struct History {
     /// 幅・高さ・非表示の操作で触ったシートの、初めて触る前の要点。
     layout_sheets: BTreeMap<u32, LayoutKey>,
     /// 当てたままの行・列の挿入削除（当てた順。履歴から落ちても消えない）。保存はこの順に元の XML を動かす。
+    /// `sheet` は今のシートの番号（シートの操作のたびに `renumber_sheets` が付け直し、消したシートの分は捨てる）。
     structures: Vec<Structure>,
     /// 当てたままのシートの追加・削除・名前変更・並べ替えの数（同じく）。
     sheet_changes: usize,
@@ -1623,6 +1621,16 @@ impl Workbook {
         let snap = self.whole_snap();
         // 動かす前のシート（定数の置き直しと条件付き書式の縮めに使う。控えは詰めてあるので別に持つ）
         let old_ws = self.model.workbook.worksheet(st.sheet).ok().cloned();
+        let sheets = self.model.workbook.worksheets.iter();
+        let plain: Vec<Pos> = (0u32..)
+            .zip(sheets)
+            .flat_map(|(s, w)| {
+                let cells = w.sheet_data.cells();
+                cells
+                    .filter(|c| matches!(*c.2, Cell::CellFormula { .. }))
+                    .filter_map(move |(r, c, _)| st.map_pos((s, r, c)))
+            })
+            .collect();
         let model = &mut self.model;
         let r = catch_unwind(AssertUnwindSafe(|| {
             let (sh, a, n) = (st.sheet, st.at, st.count);
@@ -1653,6 +1661,9 @@ impl Workbook {
         if let Some(e) = failed {
             self.restore_structure(&snap)?;
             return Err(e);
+        }
+        for pos in plain {
+            keep_plain(&mut self.model, pos);
         }
         // IronCalc はセルを入力の文字列で入れ直して動かすので、文字の "0012"・"TRUE"・"=A1" が数値・
         // 真偽値・数式に化ける。数式でないセルは控えの中身をそのまま行き先へ置き直す（文字列の番号は
@@ -1697,6 +1708,12 @@ impl Workbook {
             && let Some(f) = sort_filter::shift_filter(f, &st)
         {
             self.history.filters.insert(st.sheet, f);
+        }
+        // ほかのシートの条件付き書式と、全シートの入力規則の式（IronCalc は操作したシートの条件付き書式だけ動かす）
+        if let Ok(mut d) = Displacer::new(&self.model) {
+            self.map_rule_formulas(Some(st.sheet), |sh, f| {
+                d.displace(f, (sh, 1, 1), st).ok().flatten()
+            });
         }
         if let Some(list) = self.history.validations.remove(&st.sheet) {
             let list = validation::shift_validations(list, &st);
@@ -1996,7 +2013,9 @@ impl Workbook {
         self.history.max_sheet_id = self.history.max_sheet_id.max(top);
         let new_id = self.history.max_sheet_id + 1;
         let old_name = match edit {
-            Edit::RenameSheet { sheet, .. } => self.sheet_names().get(*sheet as usize).cloned(),
+            Edit::RenameSheet { sheet, .. } | Edit::DeleteSheet { sheet } => {
+                self.sheet_names().get(*sheet as usize).cloned()
+            }
             _ => None,
         };
         let model = &mut self.model;
@@ -2045,7 +2064,12 @@ impl Workbook {
             self.history.dup_from.insert(new_id, source);
             self.copy_sheet_state(sheet);
         }
-        if let Some(old) = old_name {
+        if let Some(old) = &old_name {
+            // 消したシートは `name` が空で、`#REF!` になる
+            let names = [(old.as_str(), name.as_str())];
+            self.map_rule_formulas(None, |_, f| crate::sheet_save::rename_refs(f, &names));
+        }
+        if let Some(old) = old_name.filter(|_| !name.is_empty()) {
             // グラフの参照（c:f）は IronCalc の外なので、ここでシート名を追わせる
             for c in self.charts.iter_mut().flatten() {
                 for r in &mut c.refs {
@@ -2067,6 +2091,49 @@ impl Workbook {
         }
         self.history.sheet_changes += 1;
         Ok(snap)
+    }
+
+    /// 条件付き書式（`cf_except` のシートを除く）と入力規則の式に `f(シート, 式)` を当て、`Some` なら置き換える。
+    /// 開いた時の控えにも同じに当てるので、利用者が変えていない規則は「変更なし」のまま。
+    fn map_rule_formulas(
+        &mut self,
+        cf_except: Option<u32>,
+        mut f: impl FnMut(u32, &str) -> Option<String>,
+    ) {
+        let ids = self.sheet_ids();
+        let mut put = |sheet: u32, s: &mut String| {
+            let (eq, body) = s.strip_prefix('=').map_or(("", s.as_str()), |b| ("=", b));
+            if let Some(n) = f(sheet, body) {
+                *s = format!("{eq}{n}");
+            }
+        };
+        let h = &mut self.history;
+        let now = self.model.workbook.worksheets.iter_mut();
+        let lists = now
+            .map(|w| (w.sheet_id, &mut w.conditional_formatting))
+            .chain(h.cf_open.iter_mut().map(|(id, l)| (*id, l)));
+        for (id, list) in lists {
+            let sheet = ids.iter().position(|i| *i == id).map(|i| i as u32);
+            let Some(sheet) = sheet.filter(|s| Some(*s) != cf_except) else {
+                continue;
+            };
+            for s in list
+                .iter_mut()
+                .flat_map(|c| cond::formulas_mut(&mut c.cf_rule))
+            {
+                put(sheet, s);
+            }
+        }
+        for (sheet, list) in h.validations.iter_mut().chain(&mut h.validations_open) {
+            for v in list {
+                // `=` の無い値は式ではない（直書きのリストなど）
+                for s in [&mut v.value1, &mut v.value2] {
+                    if s.starts_with('=') {
+                        put(*sheet, s);
+                    }
+                }
+            }
+        }
     }
 
     fn sheet_ids(&self) -> Vec<u32> {
@@ -2099,6 +2166,10 @@ impl Workbook {
         h.fmt_sheets = std::mem::take(&mut h.fmt_sheets)
             .into_iter()
             .filter_map(|(s, v)| m(s).map(|t| (t, v)))
+            .collect();
+        h.structures = std::mem::take(&mut h.structures)
+            .into_iter()
+            .filter_map(|st| m(st.sheet).map(|sheet| Structure { sheet, ..st }))
             .collect();
         h.layout_sheets = std::mem::take(&mut h.layout_sheets)
             .into_iter()
@@ -2205,21 +2276,6 @@ impl Workbook {
             .collect()
     }
 
-    /// `edit` を当てると、元の .xlsx への往復保存（`save_xlsx_preserving`）ができなくなるなら理由。
-    /// 行・列の挿入削除とシートの操作は一緒に保存できない（`struct_save::guard`）。保存は開いた時の
-    /// バイト列から作るので、保存しただけでは解けず、開き直すと解ける。元の無い新しい表には当てはまらない。
-    pub(crate) fn mix_refusal(&self, edit: &Edit) -> Option<&'static str> {
-        if (edit.sheet_op() || edit.pivot_sheet().is_some()) && self.structure_changed() {
-            return Some(MSG_SHEET_AFTER_STRUCTURE);
-        }
-        // データの掃除は行を消すことがある（`apply_clean`）
-        let clean = matches!(edit, Edit::Clean { delete_rows, .. } if !delete_rows.is_empty());
-        if (edit.structure().is_some() || clean) && self.sheets_changed() {
-            return Some(MSG_STRUCTURE_AFTER_SHEET);
-        }
-        None
-    }
-
     /// 行・列の挿入削除が当たったままか。
     pub(crate) fn structure_changed(&self) -> bool {
         !self.history.structures.is_empty()
@@ -2252,8 +2308,11 @@ impl Workbook {
             .layout_sheets
             .iter()
             .filter(|(sh, base)| {
-                ws.get(**sh as usize)
-                    .is_none_or(|w| layout_key(&w.cols, &w.rows) != **base)
+                // 控えは挿入削除で動かないので、挿入削除のあるシートは同じに見えても書く
+                self.history.structures.iter().any(|st| st.sheet == **sh)
+                    || ws
+                        .get(**sh as usize)
+                        .is_none_or(|w| layout_key(&w.cols, &w.rows) != **base)
             })
             .map(|(sh, _)| *sh)
             .collect()
@@ -2489,8 +2548,29 @@ fn rewrite_formulas(
     }
     for (sheet, row, column, f) in changed {
         model.update_cell_with_formula(sheet, row, column, format!("={f}"))?;
+        keep_plain(model, (sheet, row, column));
     }
     Ok(())
+}
+
+/// 普通の式だったセルを普通の式のままにする。IronCalc は式を入れ直すとき、名前や INDEX などを含む式を
+/// 動的配列に変える。変わったままだと値がこぼれうるうえ、保存が計算し直した値を書かない。
+fn keep_plain(model: &mut Model, (sheet, row, col): Pos) {
+    let Ok(ws) = model.workbook.worksheet_mut(sheet) else {
+        return;
+    };
+    let cell = ws.cell(row, col).map(std::borrow::Cow::into_owned);
+    if let Some(Cell::ArrayFormula {
+        f,
+        s,
+        v,
+        kind: ArrayKind::Dynamic,
+        r: (1, 1),
+    }) = cell
+    {
+        ws.sheet_data
+            .set_cell(row, col, Cell::CellFormula { f, s, v });
+    }
 }
 
 /// 名前の定義（印刷範囲などを含む）の参照を動かす。IronCalc の行・列の挿入削除は名前の定義を

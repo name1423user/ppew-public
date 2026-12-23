@@ -377,23 +377,6 @@ fn sheet_ops_swap_names_does_not_double_rename() {
 }
 
 #[test]
-fn sheet_ops_other_changes_still_refused() {
-    let o = orig();
-    let mut wb = open_xlsx_bytes(&o).unwrap();
-    wb.apply(Edit::MoveSheet { sheet: 0, to: 2 }).unwrap();
-    wb.apply(Edit::InsertRows {
-        sheet: 0,
-        at: 1,
-        count: 1,
-    })
-    .unwrap();
-    assert!(matches!(
-        save_xlsx_preserving(&o, &wb),
-        Err(SaveError::Unsupported(m)) if m.contains("行・列の挿入")
-    ));
-}
-
-#[test]
 fn sheet_ops_add_before_sheet_with_validations_saves() {
     // 開いた時の入力規則の控えもシートと一緒に番号を付け直す（付け直さないと「入力規則の変更」で断る）
     let p = concat!(
