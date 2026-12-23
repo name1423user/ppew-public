@@ -691,7 +691,11 @@ fn note_mark(
     if line > 0 {
         end = 0.0;
     }
-    for r in gl.lines.get_mut(line).into_iter().flat_map(|l| &mut l.runs) {
+    for r in Arc::make_mut(&mut gl.lines)
+        .get_mut(line)
+        .into_iter()
+        .flat_map(|l| &mut l.runs)
+    {
         for g in &mut r.glyphs {
             if at + g.text_range.start < byte {
                 end = g.x + g.advance;
