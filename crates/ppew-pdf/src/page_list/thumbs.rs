@@ -4,11 +4,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use gpui::{Image, ImageFormat};
+use gpui::Image;
 use ppew_pdfcore::load::OpenError;
-use ppew_pdfcore::render::RenderedPage;
 
-use crate::page_view::{RenderFn, to_bmp};
+use crate::page_view::RenderFn;
 use crate::render_cache::{Key, RenderCache};
 
 /// 整理画面の1枚の枠（pt ではなく画面の px）。左の一覧は同じ画像を縮めて使う。
@@ -85,7 +84,7 @@ impl Thumbs {
         if !self.images.get(&page).is_some_and(|i| i.0)
             && let Some(p) = self.cache.get(key)
         {
-            self.put(page, image_of(&p));
+            self.put(page, p);
         }
         let held = self.images.get(&page);
         let fresh = held.is_some_and(|i| i.0);
@@ -102,16 +101,16 @@ impl Thumbs {
         &mut self,
         doc: &Arc<RenderFn>,
         key: Key,
-        result: Result<RenderedPage, OpenError>,
+        result: Result<Arc<Image>, OpenError>,
     ) -> bool {
         if !self.doc.as_ref().is_some_and(|d| Arc::ptr_eq(d, doc)) {
             return false;
         }
         self.inflight.remove(&key);
         match result {
-            Ok(p) => {
-                self.put(key.page, image_of(&p));
-                self.cache.insert(key, p);
+            Ok(image) => {
+                self.put(key.page, Arc::clone(&image));
+                self.cache.insert(key, image);
             }
             Err(_) => {
                 self.failed.insert(key.page);
@@ -119,8 +118,4 @@ impl Thumbs {
         }
         true
     }
-}
-
-fn image_of(p: &RenderedPage) -> Arc<Image> {
-    Arc::new(Image::from_bytes(ImageFormat::Bmp, to_bmp(p)))
 }

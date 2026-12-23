@@ -1,11 +1,20 @@
 //! ページ画像のキャッシュと描き直しの要求の管理（PD-M2-2、AC-003・AC-028）。
 //! ウィンドウなしでテストできる純粋な形。描画そのものは ppew-pdfcore の render が行う。
+//! 持つのは画面に渡す形（BMP の `Image`）。変換は [`image_of`] を裏のスレッドで呼ぶ。
 
 use std::sync::Arc;
 
+use gpui::{Image, ImageFormat};
 use ppew_pdfcore::render::RenderedPage;
 
-/// キャッシュ全体の画素バイト数の上限（64MB）。AC-028（全体 500MB 以下）のため。128MB だと M1 の
+use crate::page_view::to_bmp;
+
+/// 描けた画素を画面の画像にする。重いので、UI スレッドで呼ばない。
+pub fn image_of(p: &RenderedPage) -> Arc<Image> {
+    Arc::new(Image::from_bytes(ImageFormat::Bmp, to_bmp(p)))
+}
+
+/// キャッシュ全体の画像バイト数の上限（64MB）。AC-028（全体 500MB 以下）のため。128MB だと M1 の
 /// 実際の窓で 100ページを順に表示したとき最大 527〜591MB だった。見えているページが上限を超える
 /// 倍率では、見えている分まで広げる（`fit`。追い出すと描き直しが止まらなくなる）。
 pub const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -35,7 +44,7 @@ pub fn low_res_scale(scale: f32) -> f32 {
 
 struct Entry {
     key: Key,
-    page: Arc<RenderedPage>,
+    page: Arc<Image>,
     bytes: usize,
     tick: u64,
 }
@@ -91,7 +100,7 @@ impl RenderCache {
     }
 
     /// 完全に一致する画像。使ったものは新しい扱いになる。
-    pub fn get(&mut self, key: Key) -> Option<Arc<RenderedPage>> {
+    pub fn get(&mut self, key: Key) -> Option<Arc<Image>> {
         let t = self.touch();
         let e = self.entries.iter_mut().find(|e| e.key == key)?;
         e.tick = t;
@@ -99,7 +108,7 @@ impl RenderCache {
     }
 
     /// 本解像度が無いときの仮の画像: 同じページで倍率が最も近い（小さいほうを優先）もの。
-    pub fn placeholder(&mut self, key: Key) -> Option<Arc<RenderedPage>> {
+    pub fn placeholder(&mut self, key: Key) -> Option<Arc<Image>> {
         if let Some(p) = self.get(key) {
             return Some(p);
         }
@@ -119,8 +128,8 @@ impl RenderCache {
 
     /// 入れる。上限を超えるなら古い順に追い出す。1枚で上限を超えるものは入れない（false）。
     /// 同じキーは置き換える（低解像度→本解像度は別キーなので共存し、古い順で消える）。
-    pub fn insert(&mut self, key: Key, page: RenderedPage) -> bool {
-        let bytes = page.rgba.len();
+    pub fn insert(&mut self, key: Key, page: Arc<Image>) -> bool {
+        let bytes = page.bytes.len();
         if let Some(i) = self.entries.iter().position(|e| e.key == key) {
             self.total -= self.entries.swap_remove(i).bytes;
         }
@@ -143,7 +152,7 @@ impl RenderCache {
         self.total += bytes;
         self.entries.push(Entry {
             key,
-            page: Arc::new(page),
+            page,
             bytes,
             tick,
         });
