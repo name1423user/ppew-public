@@ -1,7 +1,7 @@
 //! 配置で使ったフォントの登録と、文書の指定から候補の並びを作る（WR-M2-16）。
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use parley::fontique::{Blob, Collection, CollectionOptions, SourceCache};
 use ppew_core::display_list::FontData;
@@ -15,6 +15,15 @@ static SYSTEM: AtomicBool = AtomicBool::new(false);
 /// 端末のフォントも使う（アプリが起動時に呼ぶ）。呼ばなければ同梱フォントだけで、どの端末でも同じ結果になる。
 pub fn use_system_fonts() {
     SYSTEM.store(true, Ordering::Relaxed);
+    // 最初の配置（UI スレッドのこともある）を待たせないよう、裏で先に調べる。
+    std::thread::spawn(system_sources);
+}
+
+/// 端末のフォントの一覧。プロセスで1回だけ調べる（足したフォントが見えるのは次の起動から）。
+/// 調べている途中で呼んだスレッドは終わるまで待つ（同梱フォントだけで配置するとページ割りが変わる）。
+fn system_sources() -> &'static Mutex<(Collection, SourceCache)> {
+    static BASE: OnceLock<Mutex<(Collection, SourceCache)>> = OnceLock::new();
+    BASE.get_or_init(|| Mutex::new((collection(true), SourceCache::new_shared())))
 }
 
 fn collection(system_fonts: bool) -> Collection {
@@ -26,13 +35,13 @@ fn collection(system_fonts: bool) -> Collection {
     c
 }
 
-/// 配置の道具に使うフォントの集まり。端末のフォントの一覧はスレッドごとに1回だけ調べて写す。
+/// 配置の道具に使うフォントの集まり（端末のフォントを使うときは `system_sources` の写し）。
 pub(super) fn sources() -> (Collection, SourceCache) {
-    thread_local! {
-        static BASE: (Collection, SourceCache) = (collection(true), SourceCache::new_shared());
-    }
     if SYSTEM.load(Ordering::Relaxed) {
-        BASE.with(Clone::clone)
+        system_sources()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     } else {
         (collection(false), SourceCache::default())
     }

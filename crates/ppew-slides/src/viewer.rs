@@ -19,7 +19,9 @@ use ppew_core::layout::{FontSystem, layout_slide};
 use ppew_core::model::{Presentation, Rect as EmuRect, Slide};
 use ppew_core::package::Package;
 use ppew_slides::autosave::{self, Autosave};
-use ppew_slides::canvas::paint::{FontRegistry, MARGIN, PreparedSlide, paint_slide, slide_rect};
+use ppew_slides::canvas::paint::{
+    FontRegistry, MARGIN, PreparedSlide, paint_slide, prepare_fonts, slide_rect,
+};
 use ppew_slides::command_palette::{Entry, is_palette_key};
 use ppew_slides::comments_panel;
 use ppew_slides::external::{Stamp, Watcher};
@@ -451,6 +453,7 @@ impl Viewer {
             self.notice = None;
         }
         cx.notify();
+        let ts = cx.text_system().clone();
         cx.spawn_in(window, async move |this, cx| {
             let (opened, path) = cx
                 .background_executor()
@@ -470,6 +473,8 @@ impl Viewer {
                     {
                         eprintln!("最近開いたファイルを記録できませんでした: {e}");
                     }
+                    // フォント名の一覧がまだなら、UI スレッドではなくここで待つ。
+                    prepare_fonts(&ts);
                     (opened, path)
                 })
                 .await;
