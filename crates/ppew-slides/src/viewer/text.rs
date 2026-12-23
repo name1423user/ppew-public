@@ -141,7 +141,7 @@ fn target_at(doc: &Doc, index: usize, p: (i64, i64)) -> Option<TextTarget> {
 }
 
 impl Viewer {
-    fn now_ms(&self) -> u64 {
+    pub(super) fn now_ms(&self) -> u64 {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 

@@ -42,6 +42,7 @@ use ppew_ui::button::button;
 mod screen;
 
 mod animation;
+mod clipboard;
 mod close;
 pub(crate) use close::set_app_menus;
 mod comments;
@@ -127,6 +128,8 @@ struct Doc {
     cells: Option<(usize, CellRange)>,
     /// 今のスライドのノートの紙（M7-T03）。
     notes_view: Option<notes::NotesView>,
+    /// この資料でコピーした図形と、その時のクリップボードの印。
+    clip: Option<(String, Vec<ppew_core::model::Shape>)>,
 }
 
 impl Doc {
@@ -572,6 +575,7 @@ impl Viewer {
             text_cache: None,
             cells: None,
             notes_view: None,
+            clip: None,
         };
         if let (Some(list), Some(slot)) = (opened.first, doc.slides.first_mut()) {
             slot.prepared = Some(Arc::new(PreparedSlide::new(
@@ -879,6 +883,10 @@ impl Viewer {
             && let Some(k) = ppew_slides::find_replace::find_key(&ks.key, m.secondary(cx), m.shift)
         {
             self.find_key(k, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.clipboard_key(&ks.key, m.secondary(cx), m.shift || m.alt, cx) {
             cx.stop_propagation();
             return;
         }
@@ -1620,6 +1628,7 @@ mod tests {
             text_cache: None,
             cells: None,
             notes_view: None,
+            clip: None,
         };
         let mut phase = Phase::Ready(Box::new(doc));
         assert_eq!(

@@ -828,3 +828,53 @@ fn a_linked_number_is_pasted_checked_and_updated() {
     assert!(app.text().contains("5678"));
     assert!(app.doc(|d| d.stale.as_ref().unwrap().is_empty()));
 }
+
+/// 図形は ⌘C・⌘V・⌘D・Delete で写して消せて、保存にも出る。文字は編集中に切り取って貼れる。
+#[test]
+fn shapes_and_text_can_be_copied_pasted_and_deleted() {
+    let mut app = App::new("clipboard");
+    let shapes = |app: &App| app.doc(|d| d.slide().unwrap().shapes.len());
+    let before = shapes(&app);
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Text, cx));
+    app.typ("abc");
+    let cmd = |k: &str| {
+        if cfg!(target_os = "macos") {
+            format!("cmd-{k}")
+        } else {
+            format!("ctrl-{k}")
+        }
+    };
+    app.keys(&format!(
+        "{} {} {} {}",
+        cmd("a"),
+        cmd("x"),
+        cmd("v"),
+        cmd("v")
+    ));
+    let typed = |app: &App| {
+        app.doc(|d| {
+            let target = TextTarget {
+                shape: ShapeAddr::top(0, d.slide().unwrap().shapes.len() - 1),
+                cell: None,
+            };
+            let body = text_body(&d.presentation, &target).unwrap();
+            let runs = body.paragraphs.iter().flat_map(|p| &p.runs);
+            runs.map(|r| r.text.as_str()).collect::<String>()
+        })
+    };
+    assert_eq!(typed(&app), "abcabc");
+    app.keys(&format!("escape {} {}", cmd("c"), cmd("v")));
+    assert_eq!(shapes(&app), before + 2);
+    app.keys(&cmd("d"));
+    assert_eq!(shapes(&app), before + 3);
+    let at = |app: &App, i: usize| app.doc(|d| d.slide().unwrap().shapes[i].transform.rect);
+    assert_ne!(at(&app, before), at(&app, before + 1), "重ねて貼らない");
+    app.update(|v, _, _| v.save_blocking().unwrap());
+    app.keys("delete");
+    assert_eq!(shapes(&app), before + 2);
+    app.keys(&cmd("z"));
+    assert_eq!(shapes(&app), before + 3);
+    let pkg = ppew_core::package::open_package(&app.path, &Default::default()).unwrap();
+    let saved = ppew_ooxml::load_presentation(&pkg).unwrap();
+    assert_eq!(saved.slides[0].shapes.len(), before + 3);
+}
