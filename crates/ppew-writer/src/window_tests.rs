@@ -1044,3 +1044,141 @@ fn versions_read_only_broken_and_copy_guard() {
         assert!(m.starts_with(crate::versions_ui::BROKEN), "{m}");
     });
 }
+
+#[test]
+fn quick_search_previews_the_page_and_applies_size_and_color() {
+    let lines = vec!["行"; 150].join("\n");
+    let mut a = App::new("quick", &lines);
+    let top = |a: &App| a.read(|v| f32::from(v.scroll.offset().y));
+    let before = top(&a);
+    a.keys("secondary-k");
+    a.typ("2ページ");
+    assert!(top(&a) < before, "2ページ目を試しに見せる");
+    a.keys("escape");
+    assert_eq!(top(&a), before);
+    a.keys("secondary-k");
+    a.typ("2ページ");
+    a.keys("enter");
+    assert!(top(&a) < before && a.read(|v| v.palette.is_none() && v.preview.is_none()));
+    // 文字を消すと試しも戻る。
+    a.scroll_to(before);
+    a.keys("secondary-k");
+    a.typ("2ページ");
+    a.keys("backspace");
+    assert_eq!(top(&a), before);
+    a.keys("escape");
+    a.keys("secondary-a");
+    for q in ["文字 48", "朱"] {
+        a.keys("secondary-k");
+        a.typ(q);
+        a.keys("enter");
+    }
+    let run = a.para(0).runs[0].clone();
+    assert_eq!((run.size, run.color.as_deref()), (Some(96), Some("EB6101")));
+}
+
+/// UX-03（D-167）: コピーした表の数字をつないで貼り、表が変わったら比べて、押した時だけ直す。
+#[test]
+fn a_linked_number_is_pasted_saved_checked_and_updated() {
+    let mut a = App::new("linked", "予算は円です");
+    let table = a.desk.path.with_extension("csv");
+    std::fs::write(&table, "1234\n").unwrap();
+    let (book, _) = ppew_sml::open_csv_bytes(b"1234\n", &Default::default()).unwrap();
+    let copied = ppew_core::links::Copied {
+        path: std::fs::canonicalize(&table).unwrap().display().to_string(),
+        sheet: book.sheet_names()[0].clone(),
+        cell: "A1".into(),
+        value: "1234".into(),
+    };
+    let p = a.at(0, 3);
+    a.press_at(p);
+    a.update(|v, w, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string_with_metadata(
+            copied.value.clone(),
+            copied.encode(),
+        ));
+        v.run_command(Command::PasteLinked, w, cx);
+    });
+    assert_eq!(a.text(), "予算は1234円です");
+    let path = a.desk.path.clone();
+    let saved = |a: &mut App, dest: &std::path::Path| {
+        a.update(|v, _, _| {
+            let o = v.open.as_mut().unwrap();
+            o.save.save(o.input.editor(), o.input.rev).unwrap();
+            o.save.export_copy(dest, o.input.editor()).unwrap();
+        });
+        for p in [path.as_path(), dest] {
+            let pkg = ppew_core::package::open_package(p, &Default::default()).unwrap();
+            assert_eq!(ppew_wml::linked::load_links(&pkg).len(), 1, "{p:?}");
+        }
+    };
+    let copy = path.with_file_name(format!("linked-copy-{}.docx", std::process::id()));
+    saved(&mut a, &copy);
+    // 開き直しても残る。
+    a.update(|v, _, cx| v.load(path.clone(), cx));
+    a.settle();
+    assert_eq!(a.read(|v| v.open.as_ref().unwrap().links.len()), 1);
+
+    std::fs::write(&table, "5678\n").unwrap();
+    a.update(|v, w, cx| v.run_command(Command::CheckLinks, w, cx));
+    a.settle();
+    assert_eq!(a.text(), "予算は1234円です", "比べただけでは書き換えない");
+    assert_eq!(
+        a.input(|t| t.selection()),
+        (
+            Pos {
+                block: 0,
+                offset: 3
+            },
+            Pos {
+                block: 0,
+                offset: 7
+            }
+        ),
+        "直す前に場所を見せる"
+    );
+    a.press("links-update-0");
+    assert_eq!(a.text(), "予算は5678円です");
+    assert!(a.read(|v| v.open.as_ref().unwrap().stale == Some(vec![])));
+    a.update(|v, _, cx| v.act(cx, TextInput::undo));
+    assert_eq!(a.text(), "予算は1234円です");
+    assert_eq!(
+        a.read(|v| v.open.as_ref().unwrap().links[0].1.value.clone()),
+        "1234"
+    );
+    for p in [table, copy] {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// 後ろのページで打っても、打ったコマでそのページが描ける（AC-029。前のページの準備を待たない）。
+#[test]
+fn typing_on_a_late_page_draws_that_page_first() {
+    let mut a = App::new("late", &vec!["あ"; 300].join("\n"));
+    let pages = a.read(|v| v.open.as_ref().unwrap().view.page_count());
+    assert!(pages > 4, "{pages}");
+    let late = Pos {
+        block: 299,
+        offset: 1,
+    };
+    a.update(|v, _, cx| v.act(cx, |t| t.click(late, false)));
+    let k = gpui::Keystroke {
+        key: "x".into(),
+        key_char: Some("x".into()),
+        ..Default::default()
+    };
+    // `typ` は描き終わるまで進めるので、1コマだけ進める。
+    a.cx.update(|w, cx| w.dispatch_keystroke(k, cx));
+    a.cx.run_until_parked();
+    let ready = |a: &App| -> Vec<bool> {
+        a.read(|v| {
+            let o = v.open.as_ref().unwrap();
+            o.prepared.iter().map(Option::is_some).collect()
+        })
+    };
+    let now = ready(&a);
+    assert!(now[pages - 1] && !now[0], "{now:?}");
+    a.settle();
+    assert!(a.text().ends_with("あx"));
+    assert!(ready(&a).iter().all(|r| *r));
+}

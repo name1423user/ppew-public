@@ -7,9 +7,11 @@
 
 use std::time::{Duration, Instant};
 
+use ppew_core::links::Copied;
 use ppew_wml::cell_edit::{CellAt, cell_range};
 use ppew_wml::clipboard::Clip;
 use ppew_wml::edit::{Edit, EditError, Editor, Pos, RunEffects};
+use ppew_wml::linked::LinkedNumbers;
 use ppew_wml::model::{Align, Block, Document, LineRule, ParaProps, Paragraph, Run, VertAlign};
 use ppew_wml::save::SaveCheck;
 
@@ -1341,6 +1343,23 @@ impl TextInput {
             self.put(Pos {
                 block: h.block + n.saturating_sub(1),
                 offset: if n == 1 { h.offset + last } else { last },
+            });
+        }
+    }
+
+    /// Sheets の数字をキャレット（選択があれば置き換え）に入れてつなぐ（UX-03）。
+    pub fn paste_linked(&mut self, linked: &mut LinkedNumbers, copied: &Copied, file: &str) {
+        self.clear_notice();
+        self.forget_typing();
+        self.marked = None;
+        if !self.allowed() || !self.delete_selection() {
+            return;
+        }
+        let h = self.head;
+        if self.run(|ed, cell| linked.paste(ed, cell, h, copied, file)) {
+            self.put(Pos {
+                offset: h.offset + copied.value.trim().chars().count(),
+                ..h
             });
         }
     }

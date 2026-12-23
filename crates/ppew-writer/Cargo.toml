@@ -9,7 +9,10 @@ default-run = "ppew-writer"
 
 [dependencies]
 ppew-core.workspace = true
+# 「つながった数字」の元の表を読む（UX-03、D-173）。
+ppew-sml.workspace = true
 ppew-wml.workspace = true
+ppew-ooxml.workspace = true
 ppew-ui.workspace = true
 # PNG の書き出し（D-166）。hayro は ppew-pdfcore と同じ版（描いた画素を PNG にする Pixmap だけ使う）。
 ppew-pdfcore = { path = "../ppew-pdfcore" }

@@ -25,7 +25,7 @@ use crate::reader_mode::{ZOOM_MAX, ZOOM_MIN};
 use crate::ui_layout::{self, Panels, SideTab};
 use crate::{WriterApp, outline, screen_text, styles_ui};
 
-const APP: theme::AppColor = theme::WRITER;
+pub(crate) const APP: theme::AppColor = theme::WRITER;
 const EDIT_ZOOM_STEP: u32 = 10;
 
 /// 開いているプルダウン。

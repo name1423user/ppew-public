@@ -145,7 +145,7 @@ impl WriterApp {
             .child(after.to_string());
         if typed.is_empty() {
             input = input.child(text(
-                "機能を検索（例: 太字、行間、PDF）",
+                "機能を検索（例: 太字、行間、3ページ、朱）",
                 13.,
                 theme::TEXT_MUTED,
             ));

@@ -599,14 +599,14 @@ UI-3・4・5 は別の crate なので、UI-1 の後は並べてよい。
 - [ ] **UX-06** 練習の記録（Slides）｜担当 ui
 - [ ] **UX-11** 見出しを整える（Writer）｜担当 writer-engine → writer-ui
 - [ ] **UX-14** 注釈のまとめ（PDF）｜担当 pdf-engine → pdf-ui（.docx を作る方法を先にリードが決める）
-- [ ] **UX-04** なんでも打てる検索（4アプリ。Sheets・Slides・PDF は済み、Writer が残り）｜担当 ui（ppew-ui）→ 各 ui
+- [x] **UX-04** なんでも打てる検索（4アプリ）｜担当 ui（ppew-ui）→ 各 ui
 - [ ] **UX-05** ばらつきをそろえる（Slides）｜担当 render → ui
 - [x] **UX-08** データの掃除（Sheets）｜担当 sheets-engine → sheets-ui
 - [x] **UX-09** 試し書き（Sheets）｜担当 sheets-engine → sheets-ui
 - [ ] **UX-10** 空欄を順に埋める（Writer・PDF）｜担当 writer-engine・pdf-engine → 各 ui（覚える内容の守り方を security に確認）
 - [ ] **UX-13** その場でのぞく（PDF）｜担当 pdf-engine → pdf-ui
 - [ ] **UX-12** 資料を横に置いて書く（Writer）｜担当 リード（crate の依存を決める）→ writer-ui
-- [ ] **UX-03** つながった数字（Slides・Writer・Sheets）｜担当 リード（保存先を決める）→ 各 engine → 各 ui。保存先と記録の読み書き・比べる所まで（D-167、ppew-core::links）。Sheets・Slides の画面まで（仮の決定）。残りは Writer の画面とグラフの数字
+- [ ] **UX-03** つながった数字（Slides・Writer・Sheets）｜担当 リード（保存先を決める）→ 各 engine → 各 ui。保存先と記録の読み書き・比べる所まで（D-167、ppew-core::links）。Sheets・Slides・Writer の画面まで（仮の決定、D-169）。残りはグラフの数字
 
 ## 2. 関門と既定の答え（🛑 は仮決めして進む・⏸ は飛ばして先へ）
 

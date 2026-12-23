@@ -15,6 +15,7 @@ mod find_replace;
 mod flow_tests;
 mod footnotes_ui;
 mod image_ui;
+mod linked_ui;
 mod load_guard;
 mod markdown_save;
 mod marks;
@@ -57,8 +58,8 @@ use std::time::Instant;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, EntityInputHandler, ExternalPaths, FocusHandle,
-    KeyDownEvent, PathPromptOptions, Pixels, ScrollHandle, UTF16Selection, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, size,
+    KeyDownEvent, PathPromptOptions, Pixels, Point, ScrollHandle, UTF16Selection, Window,
+    WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use ppew_core::layout::FontSystem;
 use ppew_ui::canvas::paint::{FontRegistry, PreparedSlide};
@@ -71,6 +72,7 @@ use autosave::Autosave;
 use command_palette::{Command, Ctx, OpenPalette, PaletteKey};
 use external_change::Choice;
 use notices::Notices;
+use ppew_ui::quick::{self, Quick};
 use reader_mode::ReaderMode;
 use screen_text::{FocusKey, LineCombo};
 
@@ -100,7 +102,7 @@ fn picked<T, E: std::fmt::Display, C>(
     }
 }
 
-/// 開いている文書。ページの描画準備は1ページ目から、1フレームに1ページずつ（入力を止めない）。
+/// 開いている文書。ページの描画準備は見えているページが先、残りは1フレームに1ページずつ（入力を止めない）。
 struct Open {
     save: Autosave,
     notices: Notices,
@@ -124,6 +126,9 @@ struct Open {
     sel_key: Option<SelKey>,
     /// 検索の一致の場所。
     hits: caret_ui::HitRects,
+    /// 本文にあるつながった数字と、直前に比べて古かったもの（UX-03）。
+    links: Vec<linked_ui::Row>,
+    stale: Option<Vec<ppew_wml::linked::Stale>>,
 }
 
 /// `sel` を作ったときの文書・キャレットと、次に打つ文字の書式。
@@ -146,7 +151,8 @@ impl DocInfo {
 }
 
 impl Open {
-    fn new(save: Autosave, notices: Notices, mut input: TextInput) -> Self {
+    fn new(mut save: Autosave, notices: Notices, mut input: TextInput) -> Self {
+        let links = save.linked.items(input.editor().document());
         input.check = save.save_check(input.editor());
         let doc = input.editor().document();
         let view = PageView::new(doc, ppew_wml::revisions::RevisionView::AllMarkup);
@@ -165,18 +171,22 @@ impl Open {
             sel: SelState::default(),
             sel_key: None,
             hits: caret_ui::HitRects::default(),
+            links,
+            stale: None,
             input,
         }
     }
 
-    /// 文書が変わっていたらページと見出しを組み直す。shortcut: 全ページをやり直す（WR-M3-2 の差分の組み直しの後で置き換える）。
+    /// 文書が変わっていたらページと見出しを組み直す。shortcut: 行に分けるのは変わった段落だけだが、
+    /// ページ割りは同じ場で全部やり直す。長い文書で 16ms を超えたら、後ろのページを裏に回す（AC-029）。
     fn refresh(&mut self, rev_view: ppew_wml::revisions::RevisionView) {
         if self.shown_rev == self.input.rev && self.shown_view == rev_view {
             return;
         }
         let doc = self.input.editor().document();
-        self.view = PageView::new(doc, rev_view);
+        self.view.rebuild(doc, rev_view);
         self.headings = headings(doc);
+        self.links = self.save.linked.items(doc);
         self.info = DocInfo::new(doc);
         self.anchors = anchors(doc, &self.view, rev_view);
         self.prepared = vec![None; self.view.page_count()];
@@ -301,6 +311,8 @@ struct WriterApp {
     reader: ReaderMode,
     /// コマンド検索（⌘K）。開いている間だけ。
     palette: Option<OpenPalette>,
+    /// ⌘K の行き先を試している間の、元の表示の位置と見せているページ（UX-04）。
+    preview: Option<(Point<Pixels>, usize)>,
     /// 文書内の検索・置換の欄（⌘F・⌘H）。
     find: Option<find_replace::FindBar>,
     /// ヘッダー・フッター・表のセルの文字を入れる欄。
@@ -386,6 +398,7 @@ impl WriterApp {
             follow: false,
             reader: ReaderMode::default(),
             palette: None,
+            preview: None,
             find: None,
             prompt: None,
             margin_open: true,
@@ -534,6 +547,7 @@ impl WriterApp {
                     self.find = None;
                     self.prompt = None;
                     self.section = 0;
+                    self.preview = None;
                     self.open = Some(open);
                     self.need_focus = true;
                     // 前の文書の版の画面は持ち越さない。
@@ -820,6 +834,15 @@ impl WriterApp {
 
     /// 文書を変える操作を1つ行い、組み直しを頼む（行き先が本文かセルかは `TextInput` が決める）。
     fn act(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TextInput)) {
+        self.act_linked(cx, |t, _| f(t));
+    }
+
+    /// `act` に、つながった数字も渡す（貼る・直す）。
+    fn act_linked(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut TextInput, &mut ppew_wml::linked::LinkedNumbers),
+    ) {
         // 閲覧モードでは文書を変えない（自動保存の印も付かない）。
         if self.reader.on {
             return;
@@ -829,7 +852,7 @@ impl WriterApp {
             let (before, rev) = (at(&o.input), o.input.rev);
             // 前の操作の知らせは残さない。
             o.input.clear_notice();
-            f(&mut o.input);
+            f(&mut o.input, &mut o.save.linked);
             // 選択への書式の適用（rev だけ変わる）ではスクロールしない。
             self.follow |=
                 at(&o.input) != before || (o.input.rev != rev && !o.input.has_selection());
@@ -898,7 +921,10 @@ impl WriterApp {
         if command_palette::is_palette_key(key, m.secondary(cx), shift) {
             self.palette = match self.palette {
                 Some(_) => None,
-                None => Some(self.new_palette()),
+                None => {
+                    self.recent = recent::load();
+                    Some(self.new_palette())
+                }
             };
             // 打った文字は本文と同じ経路（IME）で欄に届く。
             window.focus(&self.focus, cx);
@@ -1049,9 +1075,14 @@ impl WriterApp {
     ) -> bool {
         let ctx = self.ctx();
         if let Some(p) = self.palette.as_mut() {
+            let typed = p.input.text().to_string();
             match p.key(key, &ctx) {
                 None => return !plain,
-                Some(PaletteKey::Handled) => {}
+                Some(PaletteKey::Handled) => {
+                    if p.input.text() != typed {
+                        self.palette_refresh();
+                    }
+                }
                 Some(PaletteKey::Closed) => self.palette = None,
                 Some(PaletteKey::Run(c)) => {
                     self.palette = None;
@@ -1127,8 +1158,8 @@ impl WriterApp {
 
     /// 1行の欄が変わった後の引き直し。
     fn line_changed(&mut self, cx: &mut Context<Self>) {
-        if let Some(p) = self.palette.as_mut() {
-            p.refresh();
+        if self.palette.is_some() {
+            self.palette_refresh();
         } else if self.prompt.is_some() {
         } else if self.find.as_ref().is_some_and(|b| b.active) {
             if self
@@ -1144,6 +1175,82 @@ impl WriterApp {
         cx.notify();
     }
 
+    /// ⌘K の欄が変わった: 打った文字から作る候補を足して引き直す（UX-04）。
+    fn palette_refresh(&mut self) {
+        let ctx = self.ctx();
+        let (Some(o), Some(p)) = (self.open.as_ref(), self.palette.as_mut()) else {
+            // 起動画面は機能の名前だけで引く。
+            if let Some(p) = self.palette.as_mut() {
+                p.refresh();
+            }
+            return;
+        };
+        let q = p.input.text();
+        // shortcut: ページをまたぐ段落は始まりのページを指す。行ごとの位置が要るようになったら caret_map で引く。
+        let mut hits: Vec<usize> = reader_mode::find_blocks(o.input.editor().document(), q)
+            .into_iter()
+            .filter_map(|b| o.view.page_of_block(b))
+            .collect();
+        hits.dedup();
+        let (top, bottom) =
+            command_palette::quick_entries(q, &ctx, o.view.page_count(), &hits, &self.recent);
+        p.refresh_quick(top, bottom);
+    }
+
+    /// 選んでいる候補が行き先なら、そのページを見せる。そうでなければ（閉じた後も）元の位置に戻す。
+    /// 表示の位置だけで、文書もキャレットも変えない。
+    fn palette_preview(&mut self) {
+        let target = match self.palette.as_ref().and_then(OpenPalette::chosen) {
+            Some(Command::Quick(Quick::Nth(i))) => Some(i),
+            _ => None,
+        };
+        match target {
+            Some(page) => {
+                let from = self.preview.map_or_else(|| self.scroll.offset(), |p| p.0);
+                // 同じページのままなら、ホイールで動かした位置を保つ。
+                if self.preview.is_none_or(|p| p.1 != page) {
+                    self.scroll.scroll_to_top_of_item(page / self.columns());
+                    self.preview = Some((from, page));
+                }
+            }
+            None => {
+                if let Some((from, _)) = self.preview.take() {
+                    self.scroll.set_offset(from);
+                }
+            }
+        }
+    }
+
+    /// 打った文字から作った候補を実行する。
+    fn run_quick(&mut self, q: Quick, cx: &mut Context<Self>) {
+        match q {
+            Quick::Nth(i) => self.scroll.scroll_to_top_of_item(i / self.columns()),
+            Quick::Size(s) => {
+                // 文書の大きさは半ポイント。
+                let choice = run_style_ui::Choice::Size(Some(s / 50));
+                self.act(cx, |t| t.set_run_style(&choice));
+            }
+            Quick::Color(c) => {
+                let choice = run_style_ui::Choice::Color(Some(format!("{c:06X}")));
+                self.act(cx, |t| t.set_run_style(&choice));
+            }
+            Quick::Recent(i) => {
+                if let Some(path) = self.recent.get(i).cloned() {
+                    self.open_path(path, cx);
+                }
+            }
+            Quick::Calc(v) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(quick::number(v)));
+                if let Some(o) = self.open.as_mut() {
+                    let text = quick::grouped(v);
+                    o.input.notice = Some(format!("{text} をコピーしました"));
+                }
+                cx.notify();
+            }
+            Quick::Cell(..) | Quick::Find => {}
+        }
+    }
+
     fn ctx(&self) -> Ctx {
         Ctx {
             has_selection: self.open.as_ref().is_some_and(|o| o.input.has_selection()),
@@ -1157,6 +1264,8 @@ impl WriterApp {
     /// コマンド検索・道具バーから呼ぶ実行。使えないものは何もしない。
     // mutants: untested — 既存の操作を呼ぶ配線（使えるかは command_palette::available でテスト済み）
     fn run_command(&mut self, c: Command, window: &mut Window, cx: &mut Context<Self>) {
+        // 試していた行き先から戻ってから実行する。
+        self.palette_preview();
         if let Err(why) = command_palette::available(c, &self.ctx()) {
             if let Some(o) = self.open.as_mut() {
                 o.input.notice = Some(why.to_string());
@@ -1172,6 +1281,7 @@ impl WriterApp {
             window.focus(&self.focus, cx);
         }
         match c {
+            Command::Quick(q) => self.run_quick(q, cx),
             Command::New => open_window(cx, true, None),
             Command::Open => self.prompt_open(window, cx),
             Command::Save => self.save(window, cx),
@@ -1179,6 +1289,8 @@ impl WriterApp {
             Command::ExportPdf => self.export_pdf(window, cx),
             Command::ExportPng => self.export_png(window, cx),
             Command::Versions => self.open_versions(window, cx),
+            Command::PasteLinked => self.paste_linked(cx),
+            Command::CheckLinks => self.check_links(cx),
             Command::Undo => self.act(cx, TextInput::undo),
             Command::Redo => self.act(cx, TextInput::redo),
             Command::Bold => self.act(cx, |t| t.toggle(true)),
@@ -1311,18 +1423,31 @@ impl WriterApp {
         }
     }
 
-    // mutants: untested — GPUI の TextSystem が要る
-    fn prepare_next_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// 見えているページ（前の描画の位置）とキャレットを追う先のページは、このフレームで全部描けるようにする。
+    /// それが済んでいれば、残りを前から1ページだけ。
+    fn prepare_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(o) = self.open.as_mut() else { return };
-        let Some(i) = o.prepared.iter().position(Option::is_none) else {
+        let Some(first) = o.prepared.iter().position(Option::is_none) else {
             return;
         };
-        if let Some(list) = o.view.page(i) {
-            o.prepared[i] = Some(Arc::new(PreparedSlide::new(
-                list,
-                &mut self.registry,
-                cx.text_system(),
-            )));
+        let caret = self.follow.then(|| o.head_caret()).flatten().map(|c| c.0);
+        let view = self.scroll.bounds();
+        let bounds = self.page_bounds.borrow();
+        let mut now: Vec<usize> = (first..o.prepared.len())
+            .filter(|&i| o.prepared[i].is_none())
+            .filter(|&i| caret == Some(i) || bounds.get(i).is_some_and(|b| b.intersects(&view)))
+            .collect();
+        if now.is_empty() {
+            now.push(first);
+        }
+        for i in now {
+            if let Some(list) = o.view.page(i) {
+                o.prepared[i] = Some(Arc::new(PreparedSlide::new(
+                    list,
+                    &mut self.registry,
+                    cx.text_system(),
+                )));
+            }
         }
         // render 中の cx.notify() は次の描画を予約しないので、フレームを頼む。
         window.request_animation_frame();
@@ -1350,7 +1475,7 @@ impl Render for WriterApp {
             window.focus(&self.focus, cx);
             self.need_focus = false;
         }
-        self.prepare_next_page(window, cx);
+        self.prepare_pages(window, cx);
         if let Some(o) = self.open.as_mut() {
             o.sync_sel();
         }
@@ -1358,6 +1483,8 @@ impl Render for WriterApp {
         self.update_layout(f32::from(window.viewport_size().width));
         self.hold_pages();
         self.follow_caret(window);
+        // ⌘K はどこからでも閉じるので、描く前にまとめて合わせる。
+        self.palette_preview();
         self.sync_hits(window);
         self.sync_marks(window, cx);
         self.sync_dialog(window, cx);

@@ -4,9 +4,9 @@ use ppew_core::display_list::DisplayList;
 use ppew_wml::cell_edit::CellAt;
 use ppew_wml::model::Document;
 use ppew_wml::page_display::{
-    BodyLayout, CellRect, layout_body_view, page_cells, page_display, paginate_body,
+    BodyLayout, CellRect, layout_body_again, page_cells, page_display, paginate_body,
 };
-use ppew_wml::pagination::{CaretMap, LaidPage, Placement};
+use ppew_wml::pagination::{CaretMap, Fonts, LaidPage, Placement};
 use ppew_wml::revisions::RevisionView;
 
 /// 1 pt を画面の何ピクセルにするか（96dpi）。shortcut: 拡大縮小は未対応、必要になったら倍率を持たせる。
@@ -18,15 +18,31 @@ pub struct PageView {
     body: BodyLayout,
     laid: Vec<LaidPage>,
     view: RevisionView,
+    /// 変わっていない段落の配置を、次の組み直しで使い回す。
+    fonts: Fonts,
 }
 
 impl PageView {
     /// `view` は変更履歴の表示の種類（本文の取り消し線・下線・非表示に効く）。
     pub fn new(doc: &Document, view: RevisionView) -> Self {
+        Self::with_fonts(Fonts::default(), doc, view)
+    }
+
+    /// 編集した後の `doc` で作り直す。結果は `new` と同じ。
+    pub fn rebuild(&mut self, doc: &Document, view: RevisionView) {
+        *self = Self::with_fonts(std::mem::take(&mut self.fonts), doc, view);
+    }
+
+    fn with_fonts(mut fonts: Fonts, doc: &Document, view: RevisionView) -> Self {
         let vertical = doc.sections.first().is_some_and(|s| s.vertical);
-        let body = layout_body_view(doc, vertical, view);
+        let body = layout_body_again(&mut fonts, doc, vertical, view);
         let laid = paginate_body(&body);
-        Self { body, laid, view }
+        Self {
+            body,
+            laid,
+            view,
+            fonts,
+        }
     }
 
     /// キャレット・クリック位置の計算。`doc` はこの `PageView` を作った文書。

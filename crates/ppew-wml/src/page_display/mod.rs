@@ -23,7 +23,7 @@ use crate::model::{
 use crate::notes::display_numbers;
 use crate::pagination::{
     Block, Float, Fonts, GlyphLayout, LaidPage, LineGlyphs, Note, Page, ParaFormat, Placement,
-    SectionFlow, face_data, figure_block, layout_glyphs, layout_glyphs_around, paginate_sections,
+    SectionFlow, face_data, figure_block, layout_glyphs, layout_kept, paginate_sections,
     parse_color,
 };
 use crate::revisions::{RevisionView, SegKind, view_chars, view_runs};
@@ -253,7 +253,28 @@ pub fn layout_body_with(doc: &Document, vertical: bool) -> BodyLayout {
 /// `vertical` なら縦書き: 行の長さは用紙の高さ（上下の余白の内側）、行を積む幅は用紙の幅（左右の余白の内側）。
 /// shortcut: 縦書きは 1 段だけ。
 pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> BodyLayout {
-    let body = layout_pass(doc, vertical, view, &HashMap::new());
+    layout_body_again(&mut Fonts::default(), doc, vertical, view)
+}
+
+/// `layout_body_view` と同じ結果を、前に同じ `fonts` で配置したときと変わらない段落を使い回して作る（編集のたびの組み直し用）。
+pub fn layout_body_again(
+    fonts: &mut Fonts,
+    doc: &Document,
+    vertical: bool,
+    view: RevisionView,
+) -> BodyLayout {
+    let body = layout_passes(fonts, doc, vertical, view);
+    fonts.drop_unused();
+    body
+}
+
+fn layout_passes(
+    fonts: &mut Fonts,
+    doc: &Document,
+    vertical: bool,
+    view: RevisionView,
+) -> BodyLayout {
+    let body = layout_pass(fonts, doc, vertical, view, &HashMap::new());
     let needs_page = doc.body.iter().any(|b| match b {
         DocBlock::Paragraph(p) => p.runs.iter().any(|r| {
             r.new_field.is_some()
@@ -278,7 +299,7 @@ pub fn layout_body_view(doc: &Document, vertical: bool, view: RevisionView) -> B
                 .or_insert((laid.page_no, laid.total, fmt.clone()));
         }
     }
-    layout_pass(doc, vertical, view, &pages)
+    layout_pass(fonts, doc, vertical, view, &pages)
 }
 
 fn value_at_without_page(f: &FieldMark) -> Option<String> {
@@ -291,6 +312,7 @@ fn value_at_without_page(f: &FieldMark) -> Option<String> {
 
 /// `pages` はブロックごとの（ページ番号, 総ページ数, 番号の形式）。
 fn layout_pass(
+    fonts: &mut Fonts,
     doc: &Document,
     vertical: bool,
     view: RevisionView,
@@ -320,7 +342,7 @@ fn layout_pass(
     let of_body = doc.block_sections();
     let mut block_sections = vec![];
     let mut field_chars = HashMap::new();
-    let mut fonts = Fonts::with_vertical(vertical);
+    fonts.vertical = vertical;
     let (mut blocks, mut glyphs, mut marks) = (vec![], vec![], vec![]);
     let mut decorations = vec![];
     let mut labels = vec![];
@@ -376,16 +398,7 @@ fn layout_pass(
                     }
                 }
                 let runs = faced(doc, st.as_ref(), runs);
-                let label = para_label(
-                    &mut fonts,
-                    doc,
-                    p,
-                    st.as_ref(),
-                    &runs,
-                    size,
-                    number,
-                    &mut fmt,
-                );
+                let label = para_label(fonts, doc, p, st.as_ref(), &runs, size, number, &mut fmt);
                 if fmt.page_break_before {
                     float = None;
                 }
@@ -409,13 +422,10 @@ fn layout_pass(
                     bottom: f.bottom - fmt.space_before,
                     ..f
                 });
-                let mut l =
-                    layout_glyphs_around(&mut fonts, &runs, size, line_len, &fmt, around.as_ref());
+                let mut l = layout_kept(fonts, &runs, size, line_len, &fmt, around.as_ref());
                 let mut used = para_height(&l);
                 note_cx.width = line_len;
-                for (line, x, mark, paras) in
-                    note_cx.place(&mut fonts, doc, p, &mut l, &chars, size)
-                {
+                for (line, x, mark, paras) in note_cx.place(fonts, doc, p, &mut l, &chars, size) {
                     note_marks.push((blocks.len(), line, x, mark));
                     // shortcut: 縦書きは脚注を描かない。
                     for gl in paras.into_iter().filter(|_| !vertical) {
@@ -468,15 +478,8 @@ fn layout_pass(
             DocBlock::Table(t) => {
                 float = None;
                 note_cx.width = line_len;
-                let (mut tg, cell_notes) = layout_table(
-                    &mut fonts,
-                    doc,
-                    t,
-                    &cell_numbers,
-                    line_len,
-                    view,
-                    &mut note_cx,
-                );
+                let (mut tg, cell_notes) =
+                    layout_table(fonts, doc, t, &cell_numbers, line_len, view, &mut note_cx);
                 tg.body_index = body_index;
                 for (row, gl) in cell_notes.into_iter().filter(|_| !vertical) {
                     notes.push(Note {
@@ -514,7 +517,7 @@ fn layout_pass(
     block_sections.resize(blocks.len(), geos.len() - 1);
     // 縦書きの文書でも、ヘッダーフッターは横組みで描く（縦書き用の字形を使わない）。
     fonts.vertical = false;
-    let sections = layout_sections(&mut fonts, doc, geos);
+    let sections = layout_sections(fonts, doc, geos);
     BodyLayout {
         geo: sections[0].geo.clone(),
         sections,
@@ -599,7 +602,7 @@ fn layout_sections(
                         HfPara {
                             figures,
                             figures_height,
-                            glyphs: layout_glyphs(fonts, &runs, size, width, &fmt),
+                            glyphs: layout_kept(fonts, &runs, size, width, &fmt, None),
                             label,
                             live,
                         }
@@ -668,7 +671,7 @@ fn note_mark(
         vert_align: Some(VertAlign::Superscript),
         ..Default::default()
     };
-    let mark = layout_glyphs(fonts, &[run], size, f32::MAX, &ParaFormat::default());
+    let mark = layout_kept(fonts, &[run], size, f32::MAX, &ParaFormat::default(), None);
     let width: f32 = mark
         .lines
         .iter()
@@ -944,7 +947,7 @@ fn layout_para(
     let st = doc.resolve_style(p.style_id.as_deref());
     let size = para_size(doc, st.as_ref());
     let runs = faced(doc, st.as_ref(), Cow::Borrowed(runs));
-    layout_glyphs(fonts, &runs, size, width, &p.para_format(st.as_ref()))
+    layout_kept(fonts, &runs, size, width, &p.para_format(st.as_ref()), None)
 }
 
 fn para_size(doc: &Document, st: Option<&Style>) -> f32 {
@@ -1011,7 +1014,7 @@ fn cell_para(
     let size = para_size(doc, st.as_ref());
     let runs = faced(doc, st.as_ref(), runs);
     let label = para_label(fonts, doc, p, st.as_ref(), &runs, size, number, &mut fmt);
-    let mut gl = layout_glyphs(fonts, &runs, size, width, &fmt);
+    let mut gl = layout_kept(fonts, &runs, size, width, &fmt, None);
     let chars: Vec<_> = view_chars(p, view)
         .into_iter()
         .map(|(c, _, i)| (c, i))
@@ -1428,7 +1431,7 @@ fn list_label(
         text,
         ..Default::default()
     };
-    let gl = layout_glyphs(fonts, &[run], size, f32::MAX, &ParaFormat::default());
+    let gl = layout_kept(fonts, &[run], size, f32::MAX, &ParaFormat::default(), None);
     let width = gl
         .lines
         .iter()

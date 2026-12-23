@@ -5402,7 +5402,9 @@ dependencies = [
  "gpui_platform",
  "hayro",
  "ppew-core",
+ "ppew-ooxml",
  "ppew-pdfcore",
+ "ppew-sml",
  "ppew-ui",
  "ppew-wml",
 ]

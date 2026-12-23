@@ -98,6 +98,15 @@ impl Viewer {
         let pages: HashSet<usize> = l.boxes[range].iter().map(|b| b.page).collect();
         self.reqs.retain(|p, _| pages.contains(p));
         self.images.retain(|p, _| pages.contains(p));
+        let visible = pages
+            .iter()
+            .map(|&p| {
+                let (w, h) = self.doc.sizes[p];
+                let rs = vm::render_scale(self.zoom, dpr, (w, h), self.max_pixels);
+                ((w * rs).ceil() as usize + 1) * ((h * rs).ceil() as usize + 1) * 4
+            })
+            .sum();
+        self.cache.fit(visible);
         let mut jobs = Vec::new();
         for b in &l.boxes {
             if !pages.contains(&b.page) {
