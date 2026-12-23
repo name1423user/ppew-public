@@ -19,6 +19,7 @@ mod linked_ui;
 mod load_guard;
 mod markdown_save;
 mod marks;
+mod nav;
 mod notices;
 mod open_files;
 mod outline;
@@ -126,6 +127,8 @@ struct Open {
     sel_key: Option<SelKey>,
     /// 検索の一致の場所。
     hits: caret_ui::HitRects,
+    /// 上下の移動で保つ x（その移動で着いた位置のときだけ使う）。
+    goal: Option<(Pos, f32)>,
     /// 本文にあるつながった数字と、直前に比べて古かったもの（UX-03）。
     links: Vec<linked_ui::Row>,
     stale: Option<Vec<ppew_wml::linked::Stale>>,
@@ -171,6 +174,7 @@ impl Open {
             sel: SelState::default(),
             sel_key: None,
             hits: caret_ui::HitRects::default(),
+            goal: None,
             links,
             stale: None,
             input,
@@ -971,6 +975,11 @@ impl WriterApp {
             && self.focus.is_focused(window)
             && self.line_input().is_none()
             && self.cell_key(key, shift, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
+        if self.focus.is_focused(window) && self.line_input().is_none() && self.nav_key(key, m, cx)
         {
             cx.stop_propagation();
             return;

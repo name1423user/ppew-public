@@ -137,7 +137,12 @@ impl<'a> CaretMap<'a> {
             };
             return shown.iter().any(here).then_some(end);
         };
-        let range = self.line_range(&l);
+        Some(self.nearest(&l, x))
+    }
+
+    /// 行 `l` の上で、x（ページの左からの pt）に一番近い位置。
+    fn nearest(&self, l: &Line, x: f32) -> Pos {
+        let range = self.line_range(l);
         let text = self.text(l.para);
         // 改行・改ページの後ろは次の行なので、この行の末尾はその手前。
         let end = if text[range.clone()].ends_with(['\n', '\u{c}']) {
@@ -145,15 +150,62 @@ impl<'a> CaretMap<'a> {
         } else {
             range.end
         };
+        let d = |byte| (l.x + self.x_of(l, byte) - x).abs();
         let byte = self
-            .glyphs(&l)
+            .glyphs(l)
             .map(|(b, _, _)| b)
             .filter(|&b| b < end)
-            .chain([end])
-            .min_by(|&a, &b| {
-                let d = |byte| (l.x + self.x_of(&l, byte) - x).abs();
-                d(a).total_cmp(&d(b))
-            })?;
+            .fold(end, |best, b| if d(b) <= d(best) { b } else { best });
+        Pos {
+            block: self.paras[l.para].block,
+            offset: self.offset_of(l.para, byte),
+        }
+    }
+
+    /// 全ページの行（繰り返した見出し行は除く）と、`pos` のキャレットが乗る行の番号。
+    fn lines_around(&self, pos: Pos) -> Option<(Vec<Line>, usize, usize)> {
+        let para = self.para_at(pos.block)?;
+        let byte = self.byte_of(para, pos.offset);
+        let lines: Vec<Line> = (0..self.laid.len())
+            .flat_map(|page| self.lines(page))
+            .filter(|l| !l.repeated)
+            .collect();
+        let at = lines
+            .iter()
+            .rposition(|l| l.para == para && self.line_range(l).start <= byte)?;
+        Some((lines, at, byte))
+    }
+
+    /// `pos` から `delta` 行下（負は上）。`goal` は保ちたい x（無ければいまの位置）。
+    /// 返すのは位置と、次に渡す x。もう端の行なら `None`。
+    pub fn line_move(&self, pos: Pos, delta: isize, goal: Option<f32>) -> Option<(Pos, f32)> {
+        let (lines, at, byte) = self.lines_around(pos)?;
+        let to = at.saturating_add_signed(delta).min(lines.len() - 1);
+        if to == at {
+            return None;
+        }
+        let x = goal.unwrap_or_else(|| lines[at].x + self.x_of(&lines[at], byte));
+        Some((self.nearest(&lines[to], x), x))
+    }
+
+    /// `pos` のある表示の行の頭（`end` なら末尾）。
+    pub fn line_edge(&self, pos: Pos, end: bool) -> Option<Pos> {
+        let (lines, at, _) = self.lines_around(pos)?;
+        let l = &lines[at];
+        let range = self.line_range(l);
+        let byte = if !end {
+            range.start
+        } else {
+            // 折り返しの空白・改行の手前。空白の無い折り返し（和文）は行の終わり＝次の行の頭。
+            let last = self.text(l.para)[range.clone()].chars().next_back();
+            let wraps = l.line + 1 < self.paras[l.para].glyphs.para.ranges.len();
+            match last {
+                Some(c) if c == '\n' || c == '\u{c}' || (wraps && c.is_whitespace()) => {
+                    range.end - c.len_utf8()
+                }
+                _ => range.end,
+            }
+        };
         Some(Pos {
             block: self.paras[l.para].block,
             offset: self.offset_of(l.para, byte),
