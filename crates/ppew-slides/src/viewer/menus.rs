@@ -1,16 +1,40 @@
-//! スライド一覧の右クリックメニュー（PLAN M5-T01）の操作と、挿入（M5-T02）。
+//! スライド一覧（PLAN M5-T01）と中央の右クリックメニューの操作、挿入（M5-T02）。
 //!
 //! 決まり（メニューの項目とキー、足す図形の形と置き場所、画像の判定）は
 //! `ppew_slides::slide_ops::SlideMenu` と `ppew_slides::insert`。見た目は `screen/`。
 //! 閲覧モードではどちらもしない（編集の入口 `edit` も閲覧モードでは何もしない。AC-032）。
 
-use gpui::{Context, MouseDownEvent, PathPromptOptions, Window};
+use gpui::{Context, MouseDownEvent, PathPromptOptions, Pixels, Point, Window};
 use ppew_core::edit::{ShapeAddr, TextTarget};
 use ppew_slides::command_palette::InsertCmd;
 use ppew_slides::insert::{self as ins, Insert};
+use ppew_slides::selection_transform as st;
 use ppew_slides::slide_ops::{MenuItem, MenuKey, SlideMenu};
 
+use super::screen::Menu;
+use super::text::target_at;
 use super::{Phase, Viewer};
+
+/// 中央の右クリックメニューを開いた場所（画面の点と EMU）。
+#[derive(Clone, Copy, Default)]
+pub(super) struct CanvasMenu {
+    pub(super) at: Point<Pixels>,
+    point: (i64, i64),
+    pub(super) can_paste: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CanvasCmd {
+    Cut,
+    Copy,
+    Paste,
+    Duplicate,
+    Delete,
+    SelectAll,
+    EditText,
+    TextBox,
+    NewSlide,
+}
 
 impl Viewer {
     /// サムネイルの右クリック: そのスライドを表示して、メニューを開く。
@@ -90,6 +114,15 @@ impl Viewer {
 
     /// 今のスライドの中央に足して選ぶ。文字はそのまま入力を始める。
     pub(super) fn insert(&mut self, what: Insert, cx: &mut Context<Self>) {
+        self.insert_at(what, None, cx);
+    }
+
+    /// 点 `at`（EMU）にテキストボックスを作り、すぐ打てるようにする。何も打たずに抜けたら残さない。
+    pub(super) fn text_box_at(&mut self, at: (i64, i64), cx: &mut Context<Self>) {
+        self.insert_at(Insert::Text, Some(at), cx);
+    }
+
+    fn insert_at(&mut self, what: Insert, at: Option<(i64, i64)>, cx: &mut Context<Self>) {
         if self.reading() {
             return;
         }
@@ -104,7 +137,7 @@ impl Viewer {
         let table = matches!(what, Insert::Table { .. });
         let pkg = doc.package.clone();
         let taken = |name: &str| pkg.as_ref().is_some_and(|p| p.contains(name));
-        let (op, index) = match ins::insert_op(&doc.presentation, doc.current, what, taken) {
+        let (mut op, index) = match ins::insert_op(&doc.presentation, doc.current, what, taken) {
             Ok(x) => x,
             Err(why) => {
                 self.notify(why, true, cx);
@@ -112,6 +145,9 @@ impl Viewer {
             }
         };
         let slide = doc.current;
+        if let Some(at) = at {
+            ins::place_at(&mut op, at, doc.size());
+        }
         self.edit(vec![op], cx);
         let Phase::Ready(doc) = &mut self.phase else {
             return;
@@ -126,6 +162,114 @@ impl Viewer {
                 cell: table.then_some((0, 0)),
             };
             self.enter_text(index, target, None, cx);
+            if let Phase::Ready(doc) = &mut self.phase
+                && let Some(ed) = &mut doc.text
+            {
+                ed.fresh = at.is_some();
+            }
+        }
+        cx.notify();
+    }
+
+    /// 中央の右クリック: 押した物を選んでメニューを開く。文字の編集中の枠の上なら文字のメニュー。
+    pub(super) fn open_canvas_menu(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_menus();
+        self.close_menu(window, cx);
+        self.list_active = false;
+        if self.reading() {
+            return;
+        }
+        let (x, y): (f32, f32) = (event.position.x.into(), event.position.y.into());
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let (Some(area), Some(slide)) = (self.slide_area(doc), doc.slide()) else {
+            return;
+        };
+        let p = st::to_emu(area, doc.size(), x, y);
+        let hit = st::hit(slide, p.0, p.1);
+        let inside = doc
+            .text
+            .as_ref()
+            .is_some_and(|ed| hit.and_then(|i| target_at(doc, i, p)).as_ref() == Some(&ed.target));
+        if inside {
+            self.text_do(|e, c, now| e.commit(c, None, now), cx);
+            let pos = self.text_hit(x, y);
+            if let Phase::Ready(doc) = &mut self.phase
+                && let (Some(ed), Some(pos)) = (&mut doc.text, pos)
+            {
+                // 選んだ範囲の上なら選択を残す。
+                let (a, b) = ed.selection();
+                if a == b || pos < a || pos > b {
+                    ed.click(pos, false);
+                }
+            }
+        } else {
+            if self.editing() {
+                self.exit_text(cx);
+            }
+            let Phase::Ready(doc) = &mut self.phase else {
+                return;
+            };
+            // 抜けたときに空の枠が消えることがあるので、当たりを取り直す。
+            let hit = doc.slide().and_then(|s| st::hit(s, p.0, p.1));
+            doc.gesture = None;
+            doc.cells = None;
+            if hit.is_none_or(|i| !doc.selection.contains(i)) {
+                doc.selection.click(hit, false);
+            }
+        }
+        self.context = CanvasMenu {
+            at: event.position,
+            point: p,
+            can_paste: cx.read_from_clipboard().is_some(),
+        };
+        self.toggle_menu(Menu::Context, window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn run_canvas_cmd(
+        &mut self,
+        cmd: CanvasCmd,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_menu(window, cx);
+        match cmd {
+            CanvasCmd::Cut => {
+                self.clipboard_key("x", true, false, cx);
+            }
+            CanvasCmd::Copy => {
+                self.clipboard_key("c", true, false, cx);
+            }
+            CanvasCmd::Paste => {
+                self.clipboard_key("v", true, false, cx);
+            }
+            CanvasCmd::Duplicate => {
+                self.clipboard_key("d", true, false, cx);
+            }
+            CanvasCmd::Delete => {
+                self.delete_shapes(cx);
+            }
+            CanvasCmd::SelectAll => {
+                if let Phase::Ready(doc) = &mut self.phase
+                    && let Some(ed) = &mut doc.text
+                {
+                    ed.select_all(&doc.presentation);
+                }
+            }
+            CanvasCmd::EditText => {
+                if let Some((index, target)) = self.selected_text_target() {
+                    self.enter_text(index, target, None, cx);
+                }
+            }
+            CanvasCmd::TextBox => self.text_box_at(self.context.point, cx),
+            CanvasCmd::NewSlide => self.add_slide(None, cx),
         }
         cx.notify();
     }
