@@ -166,6 +166,12 @@ impl Doc {
     }
 
     pub fn apply(&mut self, edit: Edit) -> Result<Applied, String> {
+        // 当てると保存できなくなる操作は始めない（元の .xlsx へ書き戻す本だけ）
+        if self.original.is_some()
+            && let Some(why) = self.wb.mix_refusal(&edit)
+        {
+            return Err(why.to_string());
+        }
         self.calc(|wb, _| wb.apply(edit))
     }
 

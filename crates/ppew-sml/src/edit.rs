@@ -440,6 +440,9 @@ impl Structure {
     }
 }
 
+pub const MSG_SHEET_AFTER_STRUCTURE: &str = "行や列を挿入・削除したあとにシートを追加・複製・削除・名前変更・並べ替えすると、保存できなくなります。先に保存してファイルを開き直すか、挿入・削除を元に戻してください";
+pub const MSG_STRUCTURE_AFTER_SHEET: &str = "シートを追加・複製・削除・名前変更・並べ替えしたあとに行や列を挿入・削除すると、保存できなくなります。先に保存してファイルを開き直すか、シートの操作を元に戻してください";
+
 /// `apply`・`undo`・`redo` の結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Applied {
@@ -2180,6 +2183,19 @@ impl Workbook {
             .filter(|(sh, base)| self.freeze_panes(**sh) != **base)
             .map(|(sh, _)| *sh)
             .collect()
+    }
+
+    /// `edit` を当てると、元の .xlsx への往復保存（`save_xlsx_preserving`）ができなくなるなら理由。
+    /// 行・列の挿入削除とシートの操作は一緒に保存できない（`struct_save::guard`）。保存は開いた時の
+    /// バイト列から作るので、保存しただけでは解けず、開き直すと解ける。元の無い新しい表には当てはまらない。
+    pub fn mix_refusal(&self, edit: &Edit) -> Option<&'static str> {
+        if (edit.sheet_op() || edit.pivot_sheet().is_some()) && self.structure_changed() {
+            return Some(MSG_SHEET_AFTER_STRUCTURE);
+        }
+        if edit.structure().is_some() && self.sheets_changed() {
+            return Some(MSG_STRUCTURE_AFTER_SHEET);
+        }
+        None
     }
 
     /// 行・列の挿入削除が当たったままか。

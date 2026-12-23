@@ -46,9 +46,10 @@ pub use edit::{
     Applied, AutoFilter, BROKEN as CALC_BROKEN_MSG, CF_RANK_MAX, CHART_EMU_MAX, CHART_MAX_SERIES,
     CHART_TITLE_MAX_CHARS, COL_WIDTH_MAX, CellRange, CfOp, CfRuleInfo, CfRuleSpec, CfStyle, Edit,
     ErrorStyle, FIND_MAX_CELLS, FIND_MAX_CHARS, FilterCond, FindAll, FindOptions, Invalid,
-    LIST_MAX_CHARS, LIST_NAME_DEPTH, LookIn, MERGE_MAX_CELLS, NumberFilter, PASTE_MAX_CELLS,
-    PIVOT_MAX_CELLS, PasteKind, PivotDest, ROW_HEIGHT_MAX, SHEET_NAME_MAX_CHARS, SORT_MAX_KEYS,
-    SortKey, TextFilter, UNDO_LIMIT, Validation, ValidationKind, ValidationOp, parse_tsv,
+    LIST_MAX_CHARS, LIST_NAME_DEPTH, LookIn, MERGE_MAX_CELLS, MSG_SHEET_AFTER_STRUCTURE,
+    MSG_STRUCTURE_AFTER_SHEET, NumberFilter, PASTE_MAX_CELLS, PIVOT_MAX_CELLS, PasteKind,
+    PivotDest, ROW_HEIGHT_MAX, SHEET_NAME_MAX_CHARS, SORT_MAX_KEYS, SortKey, TextFilter,
+    UNDO_LIMIT, Validation, ValidationKind, ValidationOp, parse_tsv,
 };
 pub use explain::{Area, ChartUse, ExplainLimits, Explanation, Source};
 pub use external::external_links;
