@@ -4,7 +4,7 @@ members = ["crates/ppew-core", "crates/ppew-ooxml", "crates/ppew-ui", "crates/pp
 exclude = ["vendor"]
 
 [workspace.package]
-version = "1.6.8"
+version = "1.6.9"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
