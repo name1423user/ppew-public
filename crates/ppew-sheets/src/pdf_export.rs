@@ -1481,8 +1481,9 @@ mod tests {
         assert_ne!(bytes, export_sheet_pdf(&src, &s, &mut fonts).unwrap());
         let p = std::env::temp_dir().join(format!("ppew-sheets-chart-{}.pdf", std::process::id()));
         std::fs::write(&p, &bytes).unwrap();
+        // -raw（書いた順）: 並び直すと、poppler の版しだいで下のセルの文字が題の中に混ざる。
         let out = std::process::Command::new("pdftotext")
-            .args(["-enc", "UTF-8"])
+            .args(["-raw", "-enc", "UTF-8"])
             .arg(&p)
             .arg("-")
             .output();
