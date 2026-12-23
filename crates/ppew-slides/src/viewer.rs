@@ -356,6 +356,16 @@ fn pdf_path(mut path: PathBuf) -> PathBuf {
     path
 }
 
+/// 発表を始めるキー（F5 / ⌘Enter、Ctrl+Enter）。Shift を足すと今のスライドから（値は真）。
+fn show_key(key: &str, secondary: bool, shift: bool, alt: bool) -> Option<bool> {
+    let hit = match key {
+        "f5" => !secondary,
+        "enter" => secondary,
+        _ => false,
+    };
+    (hit && !alt).then_some(shift)
+}
+
 /// ←→ などのキーで動いた後のページ。範囲の外には出ない。
 fn step(key: &str, current: usize, count: usize) -> usize {
     let last = count.saturating_sub(1);
@@ -888,6 +898,26 @@ impl Viewer {
         {
             self.find_key(k, cx);
             cx.stop_propagation();
+            return;
+        }
+        if let Some(from_current) = show_key(&ks.key, m.secondary(cx), m.shift, m.alt) {
+            let from = match &self.phase {
+                Phase::Ready(doc) if from_current => doc.current,
+                _ => 0,
+            };
+            self.start_show(from, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        // 図形を選んで打った文字は、入力の経路へ流す（空白でページを送らない）。
+        if !m.secondary(cx)
+            && !m.control
+            && ks
+                .key_char
+                .as_ref()
+                .is_some_and(|c| !c.chars().any(char::is_control))
+            && self.type_target().is_some()
+        {
             return;
         }
         if self.clipboard_key(&ks.key, m.secondary(cx), m.shift || m.alt, cx) {

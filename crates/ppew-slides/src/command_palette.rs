@@ -85,6 +85,13 @@ pub enum Command {
     AddSlide(Option<usize>),
     DuplicateSlide,
     DeleteSlide,
+    /// 選んだ文字・図形のコピーと切り取り、貼り付け。
+    Copy,
+    Cut,
+    Paste,
+    /// 選んだ図形の複製・削除。
+    DuplicateShapes,
+    DeleteShapes,
     NextSlide,
     PrevSlide,
     Align(Align),
@@ -228,7 +235,7 @@ pub fn entries(layouts: &[String]) -> Vec<Entry> {
         StartShowHere,
         "今のスライドから発表".into(),
         "スライドショー 途中から 現在のスライド プレゼン",
-        "",
+        sc("⇧⌘↩", "Shift+F5"),
     );
     add(
         ToggleList,
@@ -254,7 +261,7 @@ pub fn entries(layouts: &[String]) -> Vec<Entry> {
         StartShow,
         "発表".into(),
         "スライドショー プレゼン 開始 再生",
-        "",
+        sc("⌘↩", "F5"),
     );
     add(
         StartPresenter,
@@ -428,6 +435,31 @@ pub fn entries(layouts: &[String]) -> Vec<Entry> {
             "",
         );
     }
+    add(
+        Copy,
+        "コピー".into(),
+        "copy 写す 文字 図形",
+        sc("⌘C", "Ctrl+C"),
+    );
+    add(
+        Cut,
+        "切り取り".into(),
+        "cut カット 文字 図形",
+        sc("⌘X", "Ctrl+X"),
+    );
+    add(
+        Paste,
+        "貼り付け".into(),
+        "paste ペースト はりつけ",
+        sc("⌘V", "Ctrl+V"),
+    );
+    add(
+        DuplicateShapes,
+        "図形を複製".into(),
+        "コピー 複写",
+        sc("⌘D", "Ctrl+D"),
+    );
+    add(DeleteShapes, "図形を削除".into(), "消す", "Delete");
     add(DuplicateSlide, "スライドを複製".into(), "コピー 複写", "");
     add(DeleteSlide, "スライドを削除".into(), "消す", "");
     add(NextSlide, "次のスライド".into(), "進む ページ", "→");
@@ -598,6 +630,7 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
         | PrevSlide
         | DuplicateSlide
         | DeleteSlide
+        | Paste
         | ShowComments
         | AddComment
         | Background(_)
@@ -620,6 +653,12 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
         Redo if !ctx.can_redo => Err("やり直す操作がありません"),
         AnimationAdd(_) | AnimationDelete | AnimationTweak(_) if !single => {
             Err("図形を1つ選んでから使ってください")
+        }
+        Copy | Cut if ctx.kind == PanelKind::Slide && !ctx.has_text => {
+            Err("コピーする文字か図形を選んでから使ってください")
+        }
+        DuplicateShapes | DeleteShapes if ctx.kind == PanelKind::Slide => {
+            Err("図形を選んでから使ってください")
         }
         Align(_) if ctx.kind == PanelKind::Slide => Err("図形を選んでから使ってください"),
         Text(_) | Quick(_) if !ctx.has_text => Err("文字のある図形を選んでから使ってください"),
@@ -842,6 +881,11 @@ mod tests {
             AddSlide(None),
             DuplicateSlide,
             DeleteSlide,
+            Copy,
+            Cut,
+            Paste,
+            DuplicateShapes,
+            DeleteShapes,
             EditChart,
         ] {
             assert!(has(c), "{c:?}");

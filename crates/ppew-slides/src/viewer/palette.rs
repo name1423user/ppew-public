@@ -236,6 +236,24 @@ impl Viewer {
             Command::AddSlide(layout) => self.add_slide(layout, cx),
             Command::DuplicateSlide => self.duplicate_slide(cx),
             Command::DeleteSlide => self.delete_slide(cx),
+            Command::Copy => {
+                self.clipboard_key("c", true, false, cx);
+            }
+            Command::Cut => {
+                self.clipboard_key("x", true, false, cx);
+            }
+            Command::Paste => {
+                self.clipboard_key("v", true, false, cx);
+            }
+            Command::DuplicateShapes => {
+                self.exit_text(cx);
+                let shapes = self.selected_shapes();
+                self.paste_shapes(&shapes, cx);
+            }
+            Command::DeleteShapes => {
+                self.exit_text(cx);
+                self.delete_shapes(cx);
+            }
             Command::NextSlide | Command::PrevSlide => {
                 if let Phase::Ready(doc) = &self.phase {
                     let key = if cmd == Command::NextSlide {

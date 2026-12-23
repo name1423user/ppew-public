@@ -986,3 +986,44 @@ fn a_text_box_grows_with_its_lines() {
     app.keys(&format!("{cmd} {cmd} {cmd} {cmd} {cmd}"));
     assert_eq!(height(&app), before);
 }
+
+/// 文字の枠を選んで打ち始めると末尾に入る（空白もページ送りにならない）。
+#[test]
+fn typing_on_a_selected_shape_starts_editing() {
+    let mut app = App::new("type-on-shape");
+    app.update(|v, _, cx| v.add_slide(None, cx));
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Text, cx));
+    app.typ("ab");
+    app.keys("escape");
+    assert!(app.doc(|d| d.text.is_none() && !d.selection.is_empty()));
+    let slide = app.doc(|d| d.current);
+    app.typ(" c");
+    assert_eq!(app.doc(|d| d.current), slide);
+    let text = app.doc(|d| {
+        let index = d.selection.shapes[0];
+        let target = TextTarget {
+            shape: ShapeAddr::top(d.current, index),
+            cell: None,
+        };
+        let body = text_body(&d.presentation, &target).unwrap();
+        let runs = body.paragraphs.iter().flat_map(|p| &p.runs);
+        runs.map(|r| r.text.as_str()).collect::<String>()
+    });
+    assert_eq!(text, "ab c");
+}
+
+/// F5 と ⌘Enter（Ctrl+Enter）で発表が始まる。
+#[test]
+fn f5_and_secondary_enter_start_the_show() {
+    let secondary = if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    };
+    for key in ["f5", secondary] {
+        let mut app = App::new("show-key");
+        // 発表は描き続けるので、描き終わりを待たない。
+        app.cx.simulate_keystrokes(key);
+        assert!(app.read(|v| v.show.is_some()), "{key}");
+    }
+}

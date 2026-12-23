@@ -742,6 +742,43 @@ impl Viewer {
         }
     }
 
+    /// 打ち始めたら文字の編集に入れる図形（文字を持てる図形を1つだけ選んでいるとき）。
+    pub(super) fn type_target(&self) -> Option<(usize, TextTarget)> {
+        let Phase::Ready(doc) = &self.phase else {
+            return None;
+        };
+        if !self.mode.allows_edit() || doc.text.is_some() || self.line.is_some() {
+            return None;
+        }
+        let &[index] = doc.selection.shapes.as_slice() else {
+            return None;
+        };
+        let shape = doc.slide()?.shapes.get(index)?;
+        if !matches!(shape.kind, ShapeKind::Geometry(_)) {
+            return None;
+        }
+        let target = TextTarget {
+            shape: ShapeAddr::top(doc.current, index),
+            cell: None,
+        };
+        te::editable(&doc.presentation, &target).then_some((index, target))
+    }
+
+    /// 選んだ図形に打ち始めた: 文字の末尾にカーソルを置いて編集に入る（元の文字は残す）。
+    fn begin_typing(&mut self, cx: &mut Context<Self>) {
+        let Some((index, target)) = self.type_target() else {
+            return;
+        };
+        self.enter_text(index, target.clone(), None, cx);
+        if let Phase::Ready(doc) = &mut self.phase
+            && let Some(ed) = &mut doc.text
+        {
+            let end = text_body(&doc.presentation, &target)
+                .map_or_else(TextPos::default, |b| te::whole_range(b).1);
+            ed.click(end, false);
+        }
+    }
+
     /// IME が置き換える範囲を指したとき、資料の選択にする。
     fn ime_select(&mut self, range: Option<&Range<usize>>) {
         if let (Some(r), Phase::Ready(doc)) = (range, &mut self.phase)
@@ -784,6 +821,13 @@ impl EntityInputHandler for Viewer {
                 reversed: false,
             });
         }
+        if self.type_target().is_some() {
+            // 変換を始められるように、空の選択を返す。
+            return Some(UTF16Selection {
+                range: 0..0,
+                reversed: false,
+            });
+        }
         let (pres, ed) = self.ime_state()?;
         let (range, reversed) = ed.ime_selection(pres);
         Some(UTF16Selection { range, reversed })
@@ -818,7 +862,11 @@ impl EntityInputHandler for Viewer {
             self.line_changed(cx);
             return;
         }
-        self.ime_select(range.as_ref());
+        if self.type_target().is_some() {
+            self.begin_typing(cx);
+        } else {
+            self.ime_select(range.as_ref());
+        }
         self.text_do(|e, c, now| e.commit(c, Some(text), now), cx);
     }
 
@@ -835,7 +883,11 @@ impl EntityInputHandler for Viewer {
             self.line_changed(cx);
             return;
         }
-        self.ime_select(range.as_ref().filter(|r| !r.is_empty()));
+        if self.type_target().is_some() {
+            self.begin_typing(cx);
+        } else {
+            self.ime_select(range.as_ref().filter(|r| !r.is_empty()));
+        }
         self.text_do(|e, c, _| e.set_marked(c, new_text, new_selected_range), cx);
     }
 
@@ -869,6 +921,6 @@ impl EntityInputHandler for Viewer {
     }
 
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        self.line.is_some() || self.editing()
+        self.line.is_some() || self.editing() || self.type_target().is_some()
     }
 }

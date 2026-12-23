@@ -79,7 +79,7 @@ impl Viewer {
         }
     }
 
-    fn selected_shapes(&self) -> Vec<Shape> {
+    pub(super) fn selected_shapes(&self) -> Vec<Shape> {
         let Phase::Ready(doc) = &self.phase else {
             return Vec::new();
         };
@@ -157,7 +157,7 @@ impl Viewer {
         }
     }
 
-    fn paste_shapes(&mut self, shapes: &[Shape], cx: &mut Context<Self>) {
+    pub(super) fn paste_shapes(&mut self, shapes: &[Shape], cx: &mut Context<Self>) {
         let Phase::Ready(doc) = &self.phase else {
             return;
         };
@@ -177,7 +177,7 @@ impl Viewer {
     }
 
     /// 選んでいる図形を消す。消す物があれば真。
-    fn delete_shapes(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn delete_shapes(&mut self, cx: &mut Context<Self>) -> bool {
         let Phase::Ready(doc) = &self.phase else {
             return false;
         };

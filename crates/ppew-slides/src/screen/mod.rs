@@ -199,6 +199,7 @@ impl Viewer {
         let entity = cx.entity();
         let focus = self.focus.clone();
         let reading = self.reading();
+        let typable = self.type_target().is_some();
         let zoom = self.zoom;
         let Phase::Ready(doc) = &self.phase else {
             return message("").into_any_element();
@@ -256,11 +257,13 @@ impl Viewer {
                         if let Some(o) = &overlay {
                             o.paint(&slide, bounds, window);
                         }
-                        if let Some(t) = &text_overlay {
-                            if let Some((a, _)) = slide_rect(&slide.list, bounds, MARGIN) {
-                                t.paint(a, window);
-                            }
-                            // 文字の編集中だけ、打った文字と IME を受け取る。
+                        if let Some(t) = &text_overlay
+                            && let Some((a, _)) = slide_rect(&slide.list, bounds, MARGIN)
+                        {
+                            t.paint(a, window);
+                        }
+                        // 文字の編集中か、打てば編集に入れる図形を選んでいる間だけ、打った文字と IME を受け取る。
+                        if typable || text_overlay.is_some() {
                             window.handle_input(
                                 &focus,
                                 ElementInputHandler::new(bounds, entity.clone()),
