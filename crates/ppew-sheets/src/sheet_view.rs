@@ -1972,15 +1972,21 @@ fn plan_block(
             if render_format::is_merge_hidden(m, r, c) {
                 continue;
             }
-            let v = src.value(r, c);
+            let mut v = src.value(r, c);
             if v.is_empty() && m.is_none() && ca.size(c) <= 0.0 {
                 continue; // 幅 0 の列の空のセルは何も描かない（書式を引く前に外す。SH-M5-5s10）
             }
             let st = src.style(r, c);
             let in_range = !rect.is_single() && rect.contains(r, c);
             let (mut w, h) = render_format::cell_extent(m, r, c, ca, ra);
-            let align = render_format::resolve_align(st.halign, &v);
+            let number = src.number(r, c);
+            let align = render_format::resolve_align(st.halign, number.is_some());
             let size = st.size.unwrap_or(12.0);
+            if let Some(n) = number.filter(|_| w > 0.0)
+                && let Some(s) = render_format::fit_number(n, &v, st.fixed_fmt, size, w)
+            {
+                v = s;
+            }
             let hidden = st.data_bar.is_some_and(|b| !b.show_value);
             let span = render_format::overflow_cols_skip(
                 align,

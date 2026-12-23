@@ -381,7 +381,7 @@ pub fn step_decimals(code: &str, up: bool) -> Option<String> {
 
 /// 合計の式。上に数値が続いていればその範囲、無ければ左。どちらも無ければ引数が空の式。
 pub fn sum_formula(src: &dyn crate::grid::CellSource, row: usize, col: usize) -> String {
-    let number = |r, c| crate::grid::is_numeric(&src.value(r, c));
+    let number = |r, c| src.number(r, c).is_some();
     let name = |r: usize, c| format!("{}{}", crate::grid::col_name(c), r + 1);
     let up = (0..row).rev().take_while(|&r| number(r, col)).last();
     if let Some(from) = up {
