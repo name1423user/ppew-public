@@ -418,10 +418,7 @@ fn explain_opens_from_a_right_click_and_crosses_sheets() {
     });
     let top = TITLE_H + TOOLBAR_H + FORMULA_H;
     let a1 = point(px(HDR_W + 5.0), px(top + HDR_H + 3.0));
-    let (button, modifiers) = (gpui::MouseButton::Right, gpui::Modifiers::default());
-    w.cx.simulate_mouse_down(a1, button, modifiers);
-    w.cx.simulate_mouse_up(a1, button, modifiers);
-    w.settle();
+    right_click(&mut w, a1);
     assert_eq!(book(&w, |b| b.state.sel), (0, 0));
     w.press("cell-0");
     let at = |w: &Win<SheetsApp>| book(w, |b| b.explain.as_ref().map(|p| p.at));
@@ -717,4 +714,97 @@ fn a_failed_file_dialog_is_shown_on_screen() {
     assert!(book(&w, |b| {
         b.notice.as_ref().is_some_and(|n| n.contains("理由"))
     }));
+}
+
+fn right_click(w: &mut Win<SheetsApp>, at: gpui::Point<gpui::Pixels>) {
+    let (button, modifiers) = (gpui::MouseButton::Right, gpui::Modifiers::default());
+    w.cx.simulate_mouse_down(at, button, modifiers);
+    w.cx.simulate_mouse_up(at, button, modifiers);
+    w.settle();
+}
+
+/// セルの右クリック: コピー・貼り付け・消去が効く。閲覧モードでは消去できない。
+#[test]
+fn right_click_on_a_cell_copies_pastes_and_clears() {
+    let mut w = open();
+    with_book(&mut w, |b| {
+        b.begin_edit(Some("5"));
+        b.commit_edit();
+        b.state.sel = (0, 0);
+    });
+    let top = TITLE_H + TOOLBAR_H + FORMULA_H;
+    let cell = |row: f32| point(px(HDR_W + 5.0), px(top + HDR_H + ROW_H * row + 3.0));
+    right_click(&mut w, cell(0.0));
+    w.press("ctx-1"); // コピー
+    right_click(&mut w, cell(2.0));
+    w.press("ctx-2"); // 貼り付け
+    assert_eq!(input(&w, 3, 1), "5");
+    right_click(&mut w, cell(2.0));
+    w.press("cell-clear");
+    assert_eq!(input(&w, 3, 1), "");
+    assert_eq!(input(&w, 1, 1), "5");
+
+    w.press("mode-read");
+    let reader_top = TITLE_H + crate::ui_layout::READER_BAR_H + FORMULA_H;
+    right_click(&mut w, point(px(HDR_W + 5.0), px(reader_top + HDR_H + 3.0)));
+    assert!(w.read(|v| v.menu.is_some()));
+    assert!(!w.shown("cell-clear") && !w.shown("ctx-0") && w.shown("ctx-1"));
+}
+
+/// シートタブの右クリック: そのシートに切り替えて、移動・削除・名前の変更ができる。
+#[test]
+fn right_click_on_a_sheet_tab() {
+    let mut w = open();
+    w.press("sheet-add");
+    let names =
+        |w: &Win<SheetsApp>| book(w, |b| b.tabs().map(|t| t.1.to_string()).collect::<Vec<_>>());
+    let before = names(&w);
+    let first = w.find("sheet-0").unwrap().center();
+    right_click(&mut w, first);
+    assert_eq!(book(&w, |b| b.active), 0);
+    w.press("ctx-4"); // 右へ移動
+    assert_eq!(names(&w), [before[1].clone(), before[0].clone()]);
+    let first = w.find("sheet-0").unwrap().center();
+    right_click(&mut w, first);
+    w.press("ctx-2"); // 削除
+    assert_eq!(names(&w), [before[0].clone()]);
+    let first = w.find("sheet-0").unwrap().center();
+    right_click(&mut w, first);
+    w.press("ctx-0"); // 名前の変更
+    assert_eq!(book(&w, |b| b.renaming_tab()), Some(0));
+    w.keys("escape");
+    w.press("mode-read");
+    let first = w.find("sheet-0").unwrap().center();
+    right_click(&mut w, first);
+    assert!(w.read(|v| v.menu.is_none()));
+}
+
+/// グラフの右クリック: グラフを選んでメニューを出し、削除できる（ドラッグは始めない）。
+#[test]
+fn right_click_on_a_chart_deletes_it() {
+    let mut w = open();
+    with_book(&mut w, |b| {
+        for (i, v) in ["a", "b", "1", "2"].into_iter().enumerate() {
+            b.state.sel = (i / 2, i % 2);
+            b.begin_edit(Some(v));
+            b.commit_edit();
+        }
+        b.sel.start_drag((0, 0));
+        b.state.sel = (1, 1);
+        assert!(b.add_chart(crate::chart_edit::NewKind::Bar));
+        b.chart_sel = None;
+    });
+    let r = book(&w, |b| {
+        let anchor = &b.charts.views[0].anchor;
+        let p = crate::chart_render::place(anchor, b.src(), &b.state, b.panes(), (800.0, 500.0));
+        p.unwrap().rect
+    });
+    let top = TITLE_H + TOOLBAR_H + FORMULA_H;
+    let at = point(px(r.x + r.w / 2.0), px(top + r.y + r.h / 2.0));
+    right_click(&mut w, at);
+    assert!(book(&w, |b| b.chart_index() == Some(0) && !b.chart_dragging()));
+    // 対応する種類: 6 項目 + 種類 5 + 削除。
+    w.press("ctx-11");
+    assert!(book(&w, |b| b.chart_index().is_none()));
+    assert!(!w.shown("tb-chart-delete"));
 }
