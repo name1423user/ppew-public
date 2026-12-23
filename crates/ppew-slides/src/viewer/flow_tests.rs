@@ -954,3 +954,35 @@ fn a_new_deck_adds_title_and_body_slides() {
     };
     assert!(g.text.is_some());
 }
+
+/// テキストボックスは行が増えたら下へ伸び、元に戻すと文字と一緒に戻る。
+#[test]
+fn a_text_box_grows_with_its_lines() {
+    let mut app = App::new("grow");
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Text, cx));
+    let height = |app: &App| {
+        app.doc(|d| {
+            d.slide()
+                .unwrap()
+                .shapes
+                .last()
+                .unwrap()
+                .transform
+                .rect
+                .height
+                .0
+        })
+    };
+    let before = height(&app);
+    app.typ("a");
+    assert_eq!(height(&app), before, "収まる間はそのまま");
+    app.keys("enter enter enter enter enter");
+    assert!(height(&app) > before);
+    let cmd = if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    };
+    app.keys(&format!("{cmd} {cmd} {cmd} {cmd} {cmd}"));
+    assert_eq!(height(&app), before);
+}

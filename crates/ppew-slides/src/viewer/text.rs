@@ -14,7 +14,7 @@ use gpui::{
     UTF16Selection, Window, div, point, prelude::*, px, size,
 };
 use ppew_core::display_list::{Affine, Point as DPoint, Size as DSize};
-use ppew_core::edit::{EditError, Format, ShapeAddr, TextPos, TextTarget, text_body};
+use ppew_core::edit::{EditError, Format, Op, ShapeAddr, TextPos, TextTarget, text_body};
 use ppew_core::layout::{
     TextBoxLayout, TextRect, invert, layout_text_box, mul, shape_affine, table_cell_at,
     table_cell_rect, transform_point,
@@ -261,11 +261,44 @@ impl Viewer {
             effects: &mut doc.effects,
         };
         let result = f(ed, &mut ctx, now);
+        let target = ed.target.clone();
         doc.text_cache = None;
         self.blink_epoch = Instant::now();
         match result {
             Ok(fx) if fx.is_empty() => cx.notify(),
-            Ok(fx) => self.after_edit(fx, false, cx),
+            Ok(fx) => {
+                self.after_edit(fx, false, cx);
+                self.grow_boxes(&[target], cx);
+            }
+            Err(e) => self.notify(e.to_string(), true, cx),
+        }
+    }
+
+    /// 文字が増えてはみ出した枠を伸ばす。直前の変更と同じ1回の「元に戻す」に入れる。
+    fn grow_boxes(&mut self, targets: &[TextTarget], cx: &mut Context<Self>) {
+        if !self.mode.allows_edit() {
+            return;
+        }
+        let Phase::Ready(doc) = &mut self.phase else {
+            return;
+        };
+        let ops: Vec<Op> = {
+            let mut fonts = doc.fonts.lock().unwrap_or_else(|e| e.into_inner());
+            targets
+                .iter()
+                .filter_map(|t| te::grow_op(&doc.presentation, &mut fonts, t))
+                .collect()
+        };
+        if ops.is_empty() {
+            return;
+        }
+        let pres = Arc::make_mut(&mut doc.presentation);
+        match doc.history.apply_merged(pres, ops.clone()) {
+            Ok(()) => {
+                let effects = doc.effects.merged(&ops);
+                doc.text_cache = None;
+                self.after_edit(effects, false, cx);
+            }
             Err(e) => self.notify(e.to_string(), true, cx),
         }
     }
@@ -542,7 +575,20 @@ impl Viewer {
             })
             .flatten()
             .collect();
+        let targets: Vec<TextTarget> = doc
+            .selection
+            .shapes
+            .iter()
+            .map(|&i| TextTarget {
+                shape: ShapeAddr::top(doc.current, i),
+                cell: None,
+            })
+            .collect();
+        let changed = !ops.is_empty();
         self.edit(ops, cx);
+        if changed {
+            self.grow_boxes(&targets, cx);
+        }
     }
 
     /// 元に戻した後: カーソルを収める。編集中の文字が無くなっていたら抜ける。
