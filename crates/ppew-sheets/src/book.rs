@@ -488,7 +488,8 @@ impl SheetGrid {
         }
         let others = self.vals.len() - edited.iter().filter(|k| self.vals.contains_key(k)).count();
         // 貼り付けなどで入力が多くても、セルの数との掛け算にしない。
-        let typed: HashSet<(usize, usize)> = edited.iter().copied().collect();
+        let mut typed = edited.to_vec();
+        typed.sort_unstable();
         // 幅を測り直すセル（入力したセルと、値の変わったセル）。
         let mut moved = edited.to_vec();
         let (mut seen, mut present) = (0, HashSet::new());
@@ -496,7 +497,7 @@ impl SheetGrid {
         let mut touched: Vec<usize> = edited.iter().map(|k| k.0).collect();
         for (r, c) in wb.non_empty_cells(sheet) {
             let k = (r as usize, c as usize);
-            if typed.contains(&k) {
+            if typed.binary_search(&k).is_ok() {
                 present.insert(k);
                 continue;
             }
