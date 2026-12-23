@@ -167,15 +167,28 @@ fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc
         )?)),
         None => None,
     };
-    let annotations = match &password {
-        Some(p) => load_annotations_with_password(&bytes, p, &limits),
-        None => load_annotations(&bytes, &limits),
-    }
-    .unwrap_or_default();
-    let pdf = match password {
-        None => open_hayro((*bytes).clone(), "", &limits).map_err(PasswordError::Open)?,
-        Some(p) => open_hayro_with_password((*bytes).clone(), p, &limits)?,
-    };
+    // 注釈（lopdf で全体を読む）と hayro の解釈は互いに要らないので、並べて読む。
+    let (annotations, pdf) = std::thread::scope(|s| {
+        let read = || {
+            match &password {
+                Some(p) => load_annotations_with_password(&bytes, p, &limits),
+                None => load_annotations(&bytes, &limits),
+            }
+            .unwrap_or_default()
+        };
+        let handle = std::thread::Builder::new().spawn_scoped(s, read);
+        let pdf = match &password {
+            None => open_hayro((*bytes).clone(), "", &limits).map_err(PasswordError::Open),
+            Some(p) => open_hayro_with_password((*bytes).clone(), p.clone(), &limits),
+        };
+        // スレッドを作れなければ順に読む（空にすると、元からある注釈が直せなくなる）。
+        let annotations = match handle {
+            Ok(h) => h.join().unwrap_or_default(),
+            Err(_) => read(),
+        };
+        (annotations, pdf)
+    });
+    let pdf = pdf?;
     let pdf = Arc::new(pdf);
     let mut sizes = Vec::new();
     let mut geoms = Vec::new();

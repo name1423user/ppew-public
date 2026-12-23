@@ -91,6 +91,8 @@ fn main() {
         }
     });
     app.run(move |cx: &mut App| {
+        let ts = cx.text_system().clone();
+        std::thread::spawn(move || ppew_slides::canvas::paint::prepare_fonts(&ts));
         let (mut paths, present) = ppew_slides::open::parse_args(std::env::args_os().skip(1));
         {
             let mut q = queue.borrow_mut();

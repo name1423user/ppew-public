@@ -1,11 +1,7 @@
 use super::*;
 
-fn img(bytes: usize) -> RenderedPage {
-    RenderedPage {
-        width: 1,
-        height: 1,
-        rgba: vec![0; bytes],
-    }
+fn img(bytes: usize) -> Arc<Image> {
+    Arc::new(Image::from_bytes(ImageFormat::Bmp, vec![0; bytes]))
 }
 
 fn k(page: usize, s: f32) -> Key {
@@ -66,13 +62,13 @@ fn render_cache_low_res_placeholder_then_replaced() {
     assert!(c.placeholder(full).is_none());
     c.insert(low, img(10));
     c.insert(k(1, 2.0), img(10)); // 別ページは仮にならない
-    assert_eq!(c.placeholder(full).map(|p| p.rgba.len()), Some(10));
+    assert_eq!(c.placeholder(full).map(|p| p.bytes.len()), Some(10));
     assert!(c.get(full).is_none());
     c.insert(full, img(160));
     c.drop_lower(full);
     assert!(c.get(low).is_none());
     assert_eq!(c.total_bytes(), 170);
-    assert_eq!(c.placeholder(full).map(|p| p.rgba.len()), Some(160));
+    assert_eq!(c.placeholder(full).map(|p| p.bytes.len()), Some(160));
 }
 
 #[test]

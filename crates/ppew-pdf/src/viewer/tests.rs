@@ -1,4 +1,6 @@
 use super::*;
+use crate::render_cache::image_of;
+use ppew_pdfcore::render::RenderedPage;
 
 fn page(w: u32, h: u32) -> RenderedPage {
     RenderedPage {
@@ -51,10 +53,14 @@ fn viewer_low_then_full_replaces_and_frees_low() {
     let (_, jobs) = v.plan(200.0, 100.0, 1.0);
     let j = jobs[0];
     let (lk, ls) = j.low.unwrap();
-    assert!(v.apply(&j, lk, (v.doc.render)(0, ls)));
+    assert!(v.apply(&j, lk, (v.doc.render)(0, ls).map(|p| image_of(&p))));
     assert_eq!(v.images[&0].0, lk);
     let before = v.cache.total_bytes();
-    assert!(v.apply(&j, j.full.0, (v.doc.render)(0, j.full.1)));
+    assert!(v.apply(
+        &j,
+        j.full.0,
+        (v.doc.render)(0, j.full.1).map(|p| image_of(&p))
+    ));
     assert_eq!(v.images[&0].0, j.full.0);
     assert!(v.cache.get(lk).is_none());
     assert!(v.cache.total_bytes() > before);
@@ -69,11 +75,19 @@ fn viewer_stale_result_is_dropped_after_zoom() {
     v.set_zoom(2.0);
     let (_, jobs) = v.plan(200.0, 100.0, 1.0);
     assert_eq!(jobs.len(), 1);
-    assert!(!v.apply(&j, j.full.0, (v.doc.render)(0, j.full.1)));
+    assert!(!v.apply(
+        &j,
+        j.full.0,
+        (v.doc.render)(0, j.full.1).map(|p| image_of(&p))
+    ));
     assert!(v.images.is_empty());
     // 古い仕事の「描いている」印は消え、新しい仕事は有効。
     let n = jobs[0];
-    assert!(v.apply(&n, n.full.0, (v.doc.render)(0, n.full.1)));
+    assert!(v.apply(
+        &n,
+        n.full.0,
+        (v.doc.render)(0, n.full.1).map(|p| image_of(&p))
+    ));
 }
 
 #[test]

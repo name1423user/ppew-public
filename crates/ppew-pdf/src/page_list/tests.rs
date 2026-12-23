@@ -77,7 +77,11 @@ fn page_list_thumbs_render_only_what_is_asked_and_cache_it() {
         assert!(t.request(p, s).1.is_some());
     }
     assert!(t.request(MAX_INFLIGHT, s).1.is_none(), "同時に描く数の上限");
-    assert!(t.done(&doc.render, key, (doc.render)(0, s)));
+    assert!(t.done(
+        &doc.render,
+        key,
+        (doc.render)(0, s).map(|p| crate::render_cache::image_of(&p))
+    ));
     let (image, job) = t.request(0, s);
     assert!(image.is_some() && job.is_none());
 }

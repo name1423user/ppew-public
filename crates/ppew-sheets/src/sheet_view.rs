@@ -2613,6 +2613,24 @@ mod tests {
         b.clear_selection();
         assert_eq!(b.src().value(1, 0), "3");
         same_as_rebuild(&mut b);
+        // 元に戻す・やり直す・その後の確定でも同じ。
+        for redo in [false, false, true] {
+            b.undo_redo(redo, VP);
+            same_as_rebuild(&mut b);
+        }
+        b.state.sel = (0, 0);
+        b.type_text(None, "5000000000");
+        assert!(b.commit_edit());
+        same_as_rebuild(&mut b);
+        // 保存する計算済みの値は、写しの直し方に依らず本の値。
+        let Some(doc) = &b.doc else { panic!("doc") };
+        let bytes = crate::autosave::xlsx_bytes(doc).unwrap_or_else(|e| panic!("{e:?}"));
+        let again = ppew_sml::open_xlsx_bytes(&bytes).unwrap_or_else(|e| panic!("{e:?}"));
+        for (r, c) in doc.wb.non_empty_cells(0) {
+            let (r, c) = (r as i32 + 1, c as i32 + 1);
+            assert_eq!(again.value(0, r, c), doc.wb.value(0, r, c), "{r},{c}");
+        }
+        assert_eq!(b.src().value(1, 0), "5000000003");
     }
 
     #[test]

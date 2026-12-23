@@ -21,7 +21,9 @@ use super::{
     targets, thumbs, write_new,
 };
 use crate::screen::ToolTab;
-use crate::{Field, PdfApp, State, annotate_ui, form_ui, page_view, ui_layout, viewer};
+use crate::{
+    Field, PdfApp, State, annotate_ui, form_ui, page_view, render_cache, ui_layout, viewer,
+};
 
 const REOPEN_TEXT: &str = "ページを操作した結果を開けなかったので、保存しませんでした";
 const MENU_W: f32 = 220.0;
@@ -120,7 +122,7 @@ impl PdfApp {
                 let r = Arc::clone(&render);
                 let result = cx
                     .background_executor()
-                    .spawn(async move { r(page, scale) })
+                    .spawn(async move { r(page, scale).map(|p| render_cache::image_of(&p)) })
                     .await;
                 let _ = this.update(cx, |app, cx| {
                     if app.pages.thumbs.done(&render, key, result) {
