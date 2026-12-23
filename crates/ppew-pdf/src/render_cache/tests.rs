@@ -89,3 +89,16 @@ fn render_cache_stale_requests_discarded() {
     assert!(!r.accept(zoomed)); // ページが変わった
     assert!(r.accept(next));
 }
+
+#[test]
+fn render_cache_fit_keeps_all_visible_pages_over_the_cap() {
+    let mut c = RenderCache::default();
+    c.fit(MAX_CACHE_BYTES * 2);
+    assert!(c.insert(k(0, 1.0), img(MAX_CACHE_BYTES)));
+    assert!(c.insert(k(1, 1.0), img(MAX_CACHE_BYTES)));
+    assert_eq!(c.len(), 2, "見えている2ページは追い出し合わない");
+    // 見えている分が小さくなれば、次に入れるときに元の上限まで戻る。
+    c.fit(0);
+    assert!(c.insert(k(2, 1.0), img(4)));
+    assert!(c.total_bytes() <= MAX_CACHE_BYTES);
+}

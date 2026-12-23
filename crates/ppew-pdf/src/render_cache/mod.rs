@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use ppew_pdfcore::render::RenderedPage;
 
-/// キャッシュ全体の画素バイト数の上限（128MB）。AC-028（全体 500MB 以下）のため。500MB だと
-/// 100ページ・2倍で常駐が 800MB に達した（pdfcore tests/perf.rs の計測。常駐は上限＋約300MB）。
-pub const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
+/// キャッシュ全体の画素バイト数の上限（64MB）。AC-028（全体 500MB 以下）のため。128MB だと M1 の
+/// 実際の窓で 100ページを順に表示したとき最大 527〜591MB だった。見えているページが上限を超える
+/// 倍率では、見えている分まで広げる（`fit`。追い出すと描き直しが止まらなくなる）。
+pub const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
 /// 先に出す低解像度の倍率の割合（本解像度の 1/4）。
 pub const LOW_RES_DIVISOR: f32 = 4.0;
 
@@ -76,6 +77,12 @@ impl RenderCache {
     #[allow(dead_code)] // len と対
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// 上限を、ふだんの値と `visible`（見えているページの本解像度の合計）の大きいほうにする。
+    pub fn fit(&mut self, visible: usize) {
+        // 仮の低解像度（1/16）も同時に持てる余り。
+        self.limit = MAX_CACHE_BYTES.max(visible + visible / 8);
     }
 
     fn touch(&mut self) -> u64 {
