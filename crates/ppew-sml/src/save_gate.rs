@@ -2,7 +2,7 @@
 //!
 //! 元の .xlsx に書き戻す本は、危ない操作だけ当てたあと試しに保存し、保存できなければ戻す
 //! （条件を写さないので、`save_xlsx_preserving` の断りが増えてもそのまま効く）。
-//! 元の無い .xlsx は `save::new_refusal` を見る。
+//! 元の無い .xlsx は、毎回 `save::new_refusal`（軽い）を見て、IronCalc が書かない中身があれば試しの保存もする。
 
 use crate::edit::{Applied, Edit};
 use crate::{SaveError, Workbook};
@@ -49,15 +49,22 @@ impl Workbook {
         self.save_target = target;
     }
 
-    /// 今の本を保存できない理由（試しに保存する）。
-    fn save_refusal(&self) -> Option<&'static str> {
-        match &self.save_target {
-            SaveTarget::Any => None,
-            SaveTarget::New => crate::save::new_refusal(self),
-            SaveTarget::Preserving(o) => match crate::save_xlsx_preserving(o, self) {
-                Err(SaveError::Unsupported(m) | SaveError::Broken(m)) => Some(m),
-                _ => None,
-            },
+    /// 今の本を保存できない理由（`trial` なら試しに保存する）。
+    fn save_refusal(&self, trial: bool) -> Option<&'static str> {
+        let saved = match &self.save_target {
+            SaveTarget::Any => return None,
+            SaveTarget::New => {
+                let known = crate::save::new_refusal(self);
+                if known.is_some() || !trial || !self.has_extras() {
+                    return known;
+                }
+                crate::save_xlsx_new(self)
+            }
+            SaveTarget::Preserving(o) => crate::save_xlsx_preserving(o, self),
+        };
+        match saved {
+            Err(SaveError::Unsupported(m) | SaveError::Broken(m)) => Some(m),
+            _ => None,
         }
     }
 
@@ -68,17 +75,13 @@ impl Workbook {
         let skip = match self.save_target {
             SaveTarget::Any => true,
             // もう保存できない本（.xls などから来た中身）は、これ以上悪くならないので止めない
-            SaveTarget::New => self.save_refusal().is_some(),
-            SaveTarget::Preserving(_) => {
-                if let Some(why) = self.mix_refusal(&edit) {
-                    return Err(why.to_string());
-                }
-                !edit.may_block_save()
-            }
+            SaveTarget::New => self.save_refusal(false).is_some(),
+            SaveTarget::Preserving(_) => !edit.may_block_save(),
         };
         if skip {
             return self.apply_unchecked(edit);
         }
+        let trial = edit.may_block_save();
         let redo = self.take_redo();
         let pushed = self.pushed();
         let applied = self.apply_unchecked(edit);
@@ -86,12 +89,12 @@ impl Workbook {
             self.put_redo(redo);
             return applied;
         }
-        let Some(why) = self.save_refusal() else {
+        let Some(why) = self.save_refusal(trial) else {
             return applied;
         };
         self.undo()?;
         // 戻しても保存できないなら、この操作のせいではないので当て直す
-        if preserving && self.save_refusal().is_some() {
+        if self.save_refusal(trial).is_some() {
             self.redo()?;
             return applied;
         }

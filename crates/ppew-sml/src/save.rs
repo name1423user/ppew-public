@@ -59,13 +59,15 @@ fn save_preserving(
     auto_heights: &[(u32, u32, f64)],
 ) -> Result<Vec<u8>, SaveError> {
     refuse_broken(wb)?;
-    crate::struct_save::guard(wb)?;
     let pkg =
         open_package_bytes(original.to_vec(), &Limits::default()).map_err(SaveError::Package)?;
     let mut changes = PartChanges::new();
     let mut removed = Vec::new();
     // シートの操作があれば workbook.xml・関係・足した・消した部品をここで決める（SH-M5-1b）
     let map = crate::sheet_save::plan(&pkg, wb, &mut changes, &mut removed)?;
+    crate::struct_save::guard(wb, &map)?;
+    let ops = crate::struct_save::original_ops(wb, &map);
+    let renames = map.pairs();
     let mut layout = wb.layout_changed_sheets();
     // 枠の固定・オートフィルターが開いた時と違うシート（SH-M5-1e）。フィルターで隠した行は
     // `<row>` の hidden なので、行の設定も書く
@@ -84,16 +86,15 @@ fn save_preserving(
     let cf_sheets = wb.cond_changed_sheets();
     let cf_dxfs = crate::cond_save::plan_dxfs(&pkg, wb, &mut changes, &cf_sheets)?;
     // 行・列の挿入削除があれば、元のバイト列を開き直して式を比べる（SH-M5-1c）
-    // 式を動かす構文解析の器は保存1回で1つ（SH-M5-5s26 M-3）
-    let mut orig = if wb.structure_changed() {
-        Some((
-            crate::open_xlsx_bytes(original)
-                .map_err(|_| SaveError::Broken("元のブックを開き直せない"))?,
-            crate::edit::Displacer::new(&wb.model)
-                .map_err(|_| SaveError::Broken("式を読む準備ができない"))?,
-        ))
-    } else {
+    // 式を動かす構文解析の器は保存1回で1つ（SH-M5-5s26 M-3）。元の XML の式を読むので、元のシート名で作る
+    let mut orig = if ops.is_empty() {
         None
+    } else {
+        let o = crate::open_xlsx_bytes(original)
+            .map_err(|_| SaveError::Broken("元のブックを開き直せない"))?;
+        let d = crate::edit::Displacer::new(&o.model)
+            .map_err(|_| SaveError::Broken("式を読む準備ができない"))?;
+        Some((o, d))
     };
     if !wb.dirty.is_empty()
         || !layout.is_empty()
@@ -140,11 +141,20 @@ fn save_preserving(
             let mut xml =
                 String::from_utf8(bytes).map_err(|_| SaveError::Broken("UTF-8 ではない"))?;
             let mut touched = has_layout || has_freeze || has_dv || has_cf || is_new;
-            if !is_new {
-                touched |= crate::sheet_save::rename_formulas(&mut xml, wb, sheet, &map.stale)?;
-            }
-            if let Some((o, d)) = &mut orig {
-                touched |= crate::struct_save::patch_sheet(&mut xml, wb, o, d, sheet)?;
+            if let Some(old) = map.orig.get(sheet as usize).copied().flatten() {
+                let at = (old as u32, sheet);
+                touched |= match &mut orig {
+                    // 名前の変わった式も、元の式と今の式の違いとして直る
+                    Some((o, d)) => {
+                        crate::struct_save::patch_sheet(&mut xml, wb, o, d, &ops, at, &map.stale)?
+                    }
+                    None => crate::sheet_save::rename_formulas(&mut xml, wb, sheet, &map.stale)?,
+                };
+                if !renames.is_empty() {
+                    touched |= crate::sheet_save::map_sheet_rules(&mut xml, |f| {
+                        Ok(crate::sheet_save::rename_refs(f, &renames))
+                    })?;
+                }
             }
             if has_freeze {
                 xml = crate::view_save::fix_freeze(&xml, wb, sheet)?;
@@ -190,34 +200,31 @@ fn save_preserving(
         }
     }
     crate::chart_save::chart_changes(&pkg, wb, &mut changes, &mut removed, &map)?;
-    crate::sheet_save::rename_chart_refs(&pkg, wb, &mut changes, &removed, &map)?;
+    // 番地を動かしてから名前を直す（番地は元の名前で読む）
+    if let Some((o, d)) = &mut orig {
+        crate::struct_save::patch_parts(&pkg, wb, o, d, &mut changes, &mut removed, &map, &ops)?;
+    }
+    crate::sheet_save::rename_chart_refs(&pkg, &mut changes, &removed, &map)?;
     // 定義を変えた・更新したピボットの部品（SH-M5-1f）。セルの出力は上の patch_cells で書いた
     crate::pivot::pivot_changes(&pkg, wb, &mut changes, &removed, &map)?;
-    if let Some((o, d)) = &mut orig {
-        crate::struct_save::patch_parts(&pkg, wb, o, d, &mut changes, &mut removed, &map.parts)?;
+    let out = save_with_parts_to_vec(&pkg, &changes, &removed).map_err(SaveError::Write)?;
+    // 部品の関係やシートの並びまで書き換えたときは、読み直せることを確かめてから渡す
+    if map.changed || !ops.is_empty() {
+        let back = crate::open_xlsx_bytes(&out).ok();
+        if back.is_none_or(|b| b.sheet_names() != wb.sheet_names()) {
+            return Err(SaveError::Broken("書いたファイルを読み直せない"));
+        }
     }
-    save_with_parts_to_vec(&pkg, &changes, &removed).map_err(SaveError::Write)
+    Ok(out)
 }
 
 /// 新しい .xlsx に書けない中身があれば、その理由。
 pub(crate) fn new_refusal(wb: &Workbook) -> Option<&'static str> {
-    // shortcut: PPEW だけが持つ中身を新しい部品に書けない（SH-M5-1 の書き出しができたら足す）
+    // shortcut: 印刷設定と保存値のセルを新しい部品に書けない（新しい表で作れるようにするときに足す）
     let refuse = [
         (
-            wb.charts.iter().any(|c| !c.is_empty()),
-            "グラフのあるブックは、まだ新しい .xlsx に保存できません",
-        ),
-        (
-            wb.pivots.iter().any(|p| !p.is_empty()),
-            "ピボットテーブルのあるブックは、まだ新しい .xlsx に保存できません",
-        ),
-        (
-            wb.has_validations(),
-            "入力規則のあるブックは、まだ新しい .xlsx に保存できません",
-        ),
-        (
-            wb.has_filters(),
-            "フィルターのあるブックは、まだ新しい .xlsx に保存できません",
+            wb.structure_changed() && wb.pivots.iter().any(|p| !p.is_empty()),
+            "ピボットテーブルのあるブックの行・列の挿入・削除は、まだ新しい .xlsx に保存できません",
         ),
         (
             wb.prints.iter().any(|p| *p != Default::default()),
@@ -236,8 +243,9 @@ pub(crate) fn new_refusal(wb: &Workbook) -> Option<&'static str> {
 /// 元の zip が無いブック（.xls・.csv を開いたもの）を新しい .xlsx にする（.xlsx で別名保存）。
 ///
 /// 落とす部品が無いので IronCalc の書き出しを使う（D-038 の理由は元の zip がある時だけ）。
-/// IronCalc が書かない PPEW 側の中身（グラフ・ピボット・入力規則・オートフィルター・印刷設定・
-/// 評価しないセルの保存値）がある間は、黙って落とさず `Unsupported` で断る。
+/// IronCalc が書かない PPEW 側の中身のうち、グラフ・ピボット・入力規則・オートフィルターは、書き出した
+/// ものを元のファイルに見立てて往復保存で足す（D-180）。印刷設定・評価しないセルの保存値がある間は、
+/// 黙って落とさず `Unsupported` で断る。
 pub fn save_xlsx_new(wb: &Workbook) -> Result<Vec<u8>, SaveError> {
     refuse_broken(wb)?;
     if let Some(why) = new_refusal(wb) {
@@ -253,9 +261,23 @@ pub fn save_xlsx_new(wb: &Workbook) -> Result<Vec<u8>, SaveError> {
         ironcalc::export::save_xlsx_to_writer(model, std::io::Cursor::new(Vec::new()))
     }));
     match r {
-        Ok(Ok(c)) => fix_new_formulas(wb, c.into_inner()),
+        Ok(Ok(c)) => add_extras(wb, fix_new_formulas(wb, c.into_inner())?),
         Ok(Err(_)) | Err(_) => Err(SaveError::Broken("新しい .xlsx を書けない")),
     }
+}
+
+/// 書き出した .xlsx（`base`）を開き直し、IronCalc が書かない中身を移して往復保存する。
+fn add_extras(wb: &Workbook, base: Vec<u8>) -> Result<Vec<u8>, SaveError> {
+    if !wb.has_extras() {
+        return Ok(base);
+    }
+    let mut b = crate::open_xlsx_bytes(&base)
+        .map_err(|_| SaveError::Broken("書き出した .xlsx を開き直せない"))?;
+    if b.sheet_names() != wb.sheet_names() {
+        return Err(SaveError::Broken("書き出した .xlsx のシートが合わない"));
+    }
+    b.take_extras(wb);
+    save_xlsx_preserving(&base, &b)
 }
 
 /// IronCalc の書き出しは知らない関数名を小文字で `<f>` に書き、CEILING に `_xlfn.` を付ける（fn_case.rs）。直す。
