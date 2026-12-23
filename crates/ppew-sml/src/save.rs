@@ -199,13 +199,8 @@ fn save_preserving(
     save_with_parts_to_vec(&pkg, &changes, &removed).map_err(SaveError::Write)
 }
 
-/// 元の zip が無いブック（.xls・.csv を開いたもの）を新しい .xlsx にする（.xlsx で別名保存）。
-///
-/// 落とす部品が無いので IronCalc の書き出しを使う（D-038 の理由は元の zip がある時だけ）。
-/// IronCalc が書かない PPEW 側の中身（グラフ・ピボット・入力規則・オートフィルター・印刷設定・
-/// 評価しないセルの保存値）がある間は、黙って落とさず `Unsupported` で断る。
-pub fn save_xlsx_new(wb: &Workbook) -> Result<Vec<u8>, SaveError> {
-    refuse_broken(wb)?;
+/// 新しい .xlsx に書けない中身があれば、その理由。
+pub(crate) fn new_refusal(wb: &Workbook) -> Option<&'static str> {
     // shortcut: PPEW だけが持つ中身を新しい部品に書けない（SH-M5-1 の書き出しができたら足す）
     let refuse = [
         (
@@ -235,7 +230,17 @@ pub fn save_xlsx_new(wb: &Workbook) -> Result<Vec<u8>, SaveError> {
             "外部参照・Web 関数のあるブックは、まだ新しい .xlsx に保存できません",
         ),
     ];
-    if let Some((_, why)) = refuse.iter().find(|(has, _)| *has) {
+    refuse.iter().find(|(has, _)| *has).map(|(_, why)| *why)
+}
+
+/// 元の zip が無いブック（.xls・.csv を開いたもの）を新しい .xlsx にする（.xlsx で別名保存）。
+///
+/// 落とす部品が無いので IronCalc の書き出しを使う（D-038 の理由は元の zip がある時だけ）。
+/// IronCalc が書かない PPEW 側の中身（グラフ・ピボット・入力規則・オートフィルター・印刷設定・
+/// 評価しないセルの保存値）がある間は、黙って落とさず `Unsupported` で断る。
+pub fn save_xlsx_new(wb: &Workbook) -> Result<Vec<u8>, SaveError> {
+    refuse_broken(wb)?;
+    if let Some(why) = new_refusal(wb) {
         return Err(SaveError::Unsupported(why));
     }
     // IronCalc の書き出しには unwrap がある（API-NOTES）ので panic を Err にする。

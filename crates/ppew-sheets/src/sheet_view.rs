@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use ppew_core::layout::FontSystem;
-use ppew_sml::{Applied, Edit, Warning, Workbook};
+use ppew_sml::{Applied, Edit, SaveTarget, Warning, Workbook};
 use ppew_ui::line_input::LineInput;
 
 use crate::formula_input::{self as fi, Run};
@@ -79,6 +79,11 @@ fn load_bytes(
         .collect();
     let warnings = wb.warnings().to_vec();
     let mut doc = Doc::new(wb, fonts);
+    if let Some(o) = &original {
+        doc.wb.set_save_target(SaveTarget::Preserving(o.clone()));
+    } else if csv.is_none() {
+        doc.wb.set_save_target(SaveTarget::New);
+    }
     doc.original = original;
     doc.csv = csv;
     Ok((grids, warnings, fonts_note, prints, doc))
@@ -97,6 +102,7 @@ pub fn new_book() -> Option<Book> {
         .collect();
     let mut doc = Doc::new(wb, fonts);
     doc.new_xlsx = true;
+    doc.wb.set_save_target(SaveTarget::New);
     Book::from_parts(sheets, &[], None, prints, Some(doc))
 }
 
@@ -125,6 +131,8 @@ pub struct Doc {
     pub new_xlsx: bool,
     /// 計算のスレッドが落ちた（`ppew_sml::CALC_BROKEN_MSG`。ppew-sml の History.broken と同じく以後の編集・保存を断る）。
     pub broken: bool,
+    /// CSV から開いた本に、CSV へは残らない変更（数式・書式・結合・シート・グラフなど）をした。
+    csv_dropped: bool,
 }
 
 impl Doc {
@@ -138,7 +146,13 @@ impl Doc {
             csv: None,
             new_xlsx: false,
             broken: false,
+            csv_dropped: false,
         }
+    }
+
+    /// CSV の上書きでは残らない変更があるか。.xlsx で別名保存するか、全部元に戻すと偽になる。
+    pub fn csv_drops(&self) -> bool {
+        self.csv.is_some() && self.csv_dropped && self.wb.can_undo()
     }
 
     /// 数式の木をたどって本を変える操作（入力・計算）を大きなスタックで（D-083）。落ちたら以後を断る。
@@ -166,13 +180,26 @@ impl Doc {
     }
 
     pub fn apply(&mut self, edit: Edit) -> Result<Applied, String> {
-        // 当てると保存できなくなる操作は始めない（元の .xlsx へ書き戻す本だけ）
-        if self.original.is_some()
-            && let Some(why) = self.wb.mix_refusal(&edit)
-        {
-            return Err(why.to_string());
-        }
-        self.calc(|wb, _| wb.apply(edit))
+        // 列幅・非表示・固定・フィルター（見え方）は数えない（CSV を開くたびに聞くと邪魔になる）
+        let drops = matches!(
+            edit,
+            Edit::SetFormat { .. }
+                | Edit::Merge { .. }
+                | Edit::AddSheet { .. }
+                | Edit::DuplicateSheet { .. }
+                | Edit::AddChart { .. }
+                | Edit::AddPivot { .. }
+                | Edit::AddCondFormat { .. }
+                | Edit::AddValidation { .. }
+        ) || match &edit {
+            // 数式は計算結果だけが残る
+            Edit::SetInput { text, .. } => text.starts_with('='),
+            Edit::SetInputs { cells, .. } => cells.iter().any(|c| c.2.starts_with('=')),
+            _ => false,
+        };
+        let applied = self.calc(|wb, _| wb.apply(edit))?;
+        self.csv_dropped |= drops;
+        Ok(applied)
     }
 
     pub fn undo_redo(&mut self, redo: bool) -> Result<Option<Applied>, String> {
@@ -384,6 +411,8 @@ pub struct Book {
     pub file: Option<crate::autosave::OpenFile>,
     /// 新しい表の初めての保存を裏で書いている（保存先が決まるまでの「保存中」。二重に書かない）。
     pub saving_new: bool,
+    /// 新しい表の初めての保存が失敗した理由（保存先が決まるまで帯に出し続ける）。
+    pub save_error: Option<String>,
     /// PDF を裏で書き出している（二重に書き出さない。SH-M5-5s8）。
     pub exporting_pdf: bool,
     /// 表示中のシートのグラフの控え（値・構造が変わったら取り直す）。
@@ -428,6 +457,7 @@ impl Book {
             edits: 0,
             file: None,
             saving_new: false,
+            save_error: None,
             exporting_pdf: false,
             charts: Default::default(),
             chart_sel: None,

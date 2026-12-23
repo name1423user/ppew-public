@@ -24,6 +24,7 @@ mod round;
 mod save;
 #[cfg(test)]
 mod save_copy_tests;
+mod save_gate;
 mod sheet_save;
 mod struct_save;
 mod style;
@@ -67,6 +68,7 @@ pub use pivot::{
 };
 pub use print::PrintSetupInfo;
 pub use save::{SaveError, save_xlsx_new, save_xlsx_preserving, save_xlsx_preserving_with_heights};
+pub use save_gate::SaveTarget;
 pub use style::{
     BorderSide, CellFmt, CellFmtDiff, DEFAULT_COL_PX, DEFAULT_ROW_PX, DataBarFmt, HAlign, IconFmt,
     LineStyle, VAlign,
@@ -171,6 +173,8 @@ pub struct Workbook {
     charts: Vec<Vec<chart::StoredChart>>,
     /// シートごとのピボットテーブル（読み込み時の部品から。.xlsx 以外は空）。
     pivots: Vec<Vec<pivot::PivotTable>>,
+    /// 保存の仕方（保存できなくなる操作を断るため。save_gate.rs）。
+    save_target: save_gate::SaveTarget,
 }
 
 /// 評価しないセルの理由。
@@ -282,6 +286,7 @@ pub fn open_bytes(bytes: &[u8]) -> Result<Workbook, OpenError> {
 /// 新しい表（シート1つ・空）。保存は `save_xlsx_new` で行う。
 pub fn new_workbook() -> Result<Workbook, OpenError> {
     Ok(Workbook {
+        save_target: Default::default(),
         model: Model::new_empty("book", "en", "UTC", "en").map_err(OpenError::Xlsx)?,
         dirty: BTreeSet::new(),
         frozen: BTreeMap::new(),
@@ -313,6 +318,7 @@ pub fn open_xlsx_vec_with(bytes: Vec<u8>, limits: &SmlLimits) -> Result<Workbook
             .map_err(|e| OpenError::Xlsx(e.to_string()))?;
         Model::from_workbook(wb, "en")
             .map(|model| Workbook {
+                save_target: Default::default(),
                 model,
                 dirty: BTreeSet::new(),
                 frozen: BTreeMap::new(),
@@ -643,6 +649,7 @@ impl Workbook {
             .map_err(|_| CalcPanicked)?
             .map_err(|_| CalcPanicked)
             .map(|model| Workbook {
+                save_target: Default::default(),
                 model,
                 dirty: self.dirty.clone(),
                 warnings: self.warnings.clone(),
