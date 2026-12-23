@@ -419,7 +419,8 @@ impl Workbook {
         let wb = self.model.workbook.clone();
         let r = catch_unwind(AssertUnwindSafe(move || -> Option<bool> {
             let mut m = Model::from_workbook(wb, "en").ok()?;
-            m.set_user_input(sheet, row, col, text.to_string()).ok()?;
+            m.set_user_input(sheet, row, col, super::japanese_number(text).0)
+                .ok()?;
             m.evaluate();
             for ws in &mut m.workbook.worksheets {
                 ws.conditional_formatting.clear();

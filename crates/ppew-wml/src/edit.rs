@@ -617,7 +617,12 @@ impl Editor {
                 one(pos.block, p)
             }
             Edit::DeleteRange { from, to } => {
-                let spans = self.spans(from, to)?;
+                // 両端は段落。間にある表などはまとめて消える。
+                self.checked(from)?;
+                self.checked(to)?;
+                if from > to {
+                    return Err(EditError::OutOfRange);
+                }
                 let mut p = self.para(from.block)?.clone();
                 let last = self.para(to.block)?;
                 let first_len = char_len(&p.runs);
@@ -663,7 +668,11 @@ impl Editor {
                 } else {
                     marks_after_delete(&mut p, from.offset, to.offset);
                 }
-                Step::Body(from.block, spans.len(), vec![Block::Paragraph(p)])
+                Step::Body(
+                    from.block,
+                    to.block - from.block + 1,
+                    vec![Block::Paragraph(p)],
+                )
             }
             Edit::SetRunFormat {
                 from,

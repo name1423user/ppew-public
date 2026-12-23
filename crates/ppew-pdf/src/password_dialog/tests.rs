@@ -173,3 +173,40 @@ fn password_dialog_keychain_url_is_absolute() {
     assert!(url.starts_with("ppew-pdf:"));
     assert!(std::path::Path::new(&url["ppew-pdf:".len()..]).is_absolute());
 }
+
+#[test]
+fn password_dialog_copy_blocked_only_when_the_pdf_forbids_it() {
+    let restricted = |p: i32| {
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [] /Count 0 >>".to_owned(),
+            format!(
+                "<< /Filter /Standard /V 1 /R 2 /P {p} /O <{z}> /U <{z}> >>",
+                z = "00".repeat(32)
+            ),
+        ];
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offs = vec![];
+        for (i, o) in objs.iter().enumerate() {
+            offs.push(out.len());
+            out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+        }
+        let xref = out.len();
+        out.extend(b"xref\n0 4\n0000000000 65535 f \n");
+        for o in offs {
+            out.extend(format!("{o:010} 00000 n \n").bytes());
+        }
+        out.extend(
+            format!(
+                "trailer\n<< /Size 4 /Root 1 0 R /Encrypt 3 0 R /ID [<00> <00>] >>\n\
+                 startxref\n{xref}\n%%EOF\n"
+            )
+            .bytes(),
+        );
+        out
+    };
+    // -17 は bit 5（コピー）だけ落ちている。
+    assert!(copy_blocked(&restricted(-17), None));
+    assert!(!copy_blocked(&restricted(-1), None));
+    assert!(!copy_blocked(&crate::sign_ui::tests::tiny_pdf(), None));
+}

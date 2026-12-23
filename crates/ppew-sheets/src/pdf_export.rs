@@ -16,7 +16,7 @@ use ppew_core::pdf::{PdfError, render_pdf};
 use crate::chart_render::{Body, ChartView, build_view, charts_extent, content_rect};
 use crate::grid::{Axis, CellSource, CellStyle};
 use crate::render_format::{
-    Align as RAlign, Merge, cell_extent, data_bar_span, is_merge_hidden, overflow_cols,
+    Align as RAlign, Merge, cell_extent, data_bar_span, fit_number, is_merge_hidden, overflow_cols,
     resolve_align,
 };
 
@@ -387,10 +387,10 @@ fn rect_shape(
     }
 }
 
-fn text_body(text: &str, st: &CellStyle, k: f32) -> TextBody {
+fn text_body(text: &str, numeric: bool, st: &CellStyle, k: f32) -> TextBody {
     let size_pt = st.size.map_or(DEFAULT_PT, |s| s * PX_PT) * k;
     let ink = st.color.map_or(Color::BLACK, color);
-    let align = match resolve_align(st.halign, text) {
+    let align = match resolve_align(st.halign, numeric) {
         RAlign::Left => Align::Left,
         RAlign::Center => Align::Center,
         RAlign::Right => Align::Right,
@@ -457,11 +457,18 @@ fn page_shapes(
         if st.data_bar.is_some_and(|b| !b.show_value) {
             text.clear();
         }
+        let number = src.number(r, c).filter(|_| !text.is_empty());
+        if let Some(n) = number {
+            let size_px = st.size.unwrap_or(DEFAULT_PT / PX_PT);
+            if let Some(s) = fit_number(n, &text, st.fixed_fmt, size_px, cw) {
+                text = s;
+            }
+        }
         let mut w = cw;
         if !text.is_empty() {
             let size_px = st.size.unwrap_or(DEFAULT_PT / PX_PT);
             let span = overflow_cols(
-                resolve_align(st.halign, &text),
+                resolve_align(st.halign, number.is_some()),
                 st.wrap,
                 &text,
                 size_px,
@@ -472,7 +479,7 @@ fn page_shapes(
             w = w.max(ca.start(c + span) - ca.start(c));
         }
         let (x, y) = (x_of(c), y_of(r));
-        let body = (!text.is_empty()).then(|| text_body(&text, &st, k));
+        let body = (!text.is_empty()).then(|| text_body(&text, number.is_some(), &st, k));
         let cell = (x, y, w * kp, ch * kp);
         match &st.data_bar {
             // 塗り → バー → 文字の順に重ねる
@@ -1108,7 +1115,9 @@ mod tests {
                 color: c,
                 ..CellStyle::default()
             };
-            text_body("x", &st, 1.0).paragraphs[0].runs[0].props.color
+            text_body("x", false, &st, 1.0).paragraphs[0].runs[0]
+                .props
+                .color
         };
         assert_eq!(ink(Some(0xffffff)), Color::rgb(0xff, 0xff, 0xff));
         assert_eq!(ink(None), Color::BLACK);
@@ -1137,13 +1146,13 @@ mod tests {
             wrap: true,
             ..CellStyle::default()
         };
-        let b = text_body("x", &st, 0.5);
+        let b = text_body("x", false, &st, 0.5);
         assert_eq!(b.paragraphs[0].runs[0].props.size, 600); // 16px * 0.75 * 0.5 = 6pt
         let inset = emu(1.125); // 3px * 0.75 * 0.5
         assert_eq!(b.insets, [inset, Emu(0), inset, Emu(0)]);
         assert_eq!(b.anchor, VerticalAnchor::Bottom);
         assert!(b.wrap);
-        let d = text_body("x", &CellStyle::default(), 0.5);
+        let d = text_body("x", false, &CellStyle::default(), 0.5);
         assert_eq!(d.paragraphs[0].runs[0].props.size, 550); // 既定 11pt * 0.5
         assert!(!d.wrap);
     }

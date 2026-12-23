@@ -18,6 +18,7 @@ pub mod link;
 pub mod menu;
 pub mod notice;
 pub mod panel;
+pub mod print;
 pub mod quick;
 pub mod shell;
 pub mod side;

@@ -46,12 +46,12 @@ pub enum Align {
     Right,
 }
 
-pub fn resolve_align(a: HAlign, text: &str) -> Align {
+pub fn resolve_align(a: HAlign, numeric: bool) -> Align {
     match a {
         HAlign::Left => Align::Left,
         HAlign::Center => Align::Center,
         HAlign::Right => Align::Right,
-        HAlign::General if is_numeric(text) => Align::Right,
+        HAlign::General if numeric => Align::Right,
         HAlign::General => Align::Left,
     }
 }
@@ -60,6 +60,58 @@ pub fn resolve_align(a: HAlign, text: &str) -> Align {
 pub fn text_width(text: &str, size: f32) -> f32 {
     text.chars()
         .map(|ch| if ch.is_ascii() { size * 0.55 } else { size })
+        .sum()
+}
+
+/// セルの左右の余白の合計（px）。
+pub const CELL_PAD: f32 = 8.0;
+/// 数値に合わせて列を広げる上限（px）。
+pub const MAX_GROWN_PX: f32 = 320.0;
+
+/// 幅に収まらない数値の表示（収まるなら None）。数値は途中で切ると別の数に見えるので、必ず収める。
+/// 「標準」は小数を減らすか指数にし、それも無理な幅とほかの表示形式は `###`（Excel と同じ）。
+pub fn fit_number(n: f64, text: &str, fixed_fmt: bool, size: f32, width: f32) -> Option<String> {
+    let fits = |s: &str| number_width(s, size) <= width - CELL_PAD;
+    if fits(text) {
+        return None;
+    }
+    if !fixed_fmt {
+        // 整数の部分が全部入るときだけ小数を丸める（0 に丸まるときは指数へ）。
+        let plain = (0..10).rev().filter_map(|d| {
+            let s = format!("{n:.d$}");
+            let s = if d > 0 {
+                s.trim_end_matches('0').trim_end_matches('.')
+            } else {
+                s.as_str()
+            };
+            (n == 0.0 || s.bytes().any(|b| (b'1'..=b'9').contains(&b))).then(|| s.to_string())
+        });
+        let exp = (0..6).rev().filter_map(|d| {
+            let s = format!("{n:.d$E}");
+            let (m, e) = s.split_once('E')?;
+            let m = if d > 0 {
+                m.trim_end_matches('0').trim_end_matches('.')
+            } else {
+                m
+            };
+            Some(format!("{m}E{:+03}", e.parse::<i32>().ok()?))
+        });
+        if let Some(s) = plain.chain(exp).find(|s| fits(s)) {
+            return Some(s);
+        }
+    }
+    let count = ((width - CELL_PAD) / number_width("#", size)).max(1.0);
+    Some("#".repeat(count as usize))
+}
+
+/// 数値の表示の幅の見積り（px）。数字は本文の見積り（0.55）より広いので、切れないように別に数える。
+pub fn number_width(text: &str, size: f32) -> f32 {
+    text.chars()
+        .map(|ch| match ch {
+            ',' | '.' | ':' | ' ' | '/' | '-' => size * 0.4,
+            _ if ch.is_ascii() => size * 0.62,
+            _ => size,
+        })
         .sum()
 }
 
@@ -338,13 +390,32 @@ mod tests {
     }
 
     #[test]
+    fn a_number_too_wide_is_never_cut() {
+        let fit = |n: f64, t: &str, fixed, w| fit_number(n, t, fixed, 16.0, w);
+        assert_eq!(fit(123.0, "123", false, 64.0), None);
+        assert_eq!(
+            fit(1234567.0, "1234567", false, 64.0).as_deref(),
+            Some("1E+06")
+        );
+        assert_eq!(
+            fit(1.0 / 3.0, "0.333333333", false, 64.0).as_deref(),
+            Some("0.3333")
+        );
+        assert_eq!(
+            fit(1234567.0, "1,234,567", true, 64.0).as_deref(),
+            Some("#####")
+        );
+        assert_eq!(fit(1234567.0, "1234567", false, 24.0).as_deref(), Some("#"));
+    }
+
+    #[test]
     fn align_general_splits_numbers_and_text() {
-        assert_eq!(resolve_align(HAlign::General, "12.5"), Align::Right);
-        assert_eq!(resolve_align(HAlign::General, "abc"), Align::Left);
-        assert_eq!(resolve_align(HAlign::General, ""), Align::Left);
-        assert_eq!(resolve_align(HAlign::Center, "1"), Align::Center);
-        assert_eq!(resolve_align(HAlign::Left, "1"), Align::Left);
-        assert_eq!(resolve_align(HAlign::Right, "a"), Align::Right);
+        assert_eq!(resolve_align(HAlign::General, true), Align::Right);
+        assert_eq!(resolve_align(HAlign::General, false), Align::Left);
+        assert_eq!(resolve_align(HAlign::General, false), Align::Left);
+        assert_eq!(resolve_align(HAlign::Center, true), Align::Center);
+        assert_eq!(resolve_align(HAlign::Left, true), Align::Left);
+        assert_eq!(resolve_align(HAlign::Right, false), Align::Right);
     }
 
     #[test]

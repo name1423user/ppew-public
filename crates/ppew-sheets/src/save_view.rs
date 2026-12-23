@@ -535,10 +535,12 @@ impl SheetsApp {
             let path = match rx.await {
                 Ok(Ok(Some(p))) => p,
                 other => {
-                    if let Ok(Err(e)) = other {
-                        eprintln!("保存先の選択画面を出せませんでした: {e:#}");
-                    }
-                    let _ = this.update(cx, |v, _| v.closing = None);
+                    let _ = this.update(cx, |v, cx| {
+                        v.closing = None;
+                        if let Ok(Err(e)) = other {
+                            v.dialog_failed(&format!("{e:#}"), cx);
+                        }
+                    });
                     return;
                 }
             };
@@ -670,11 +672,13 @@ impl SheetsApp {
             let path = match rx.await {
                 Ok(Ok(Some(p))) => p,
                 other => {
-                    if let Ok(Err(e)) = other {
-                        eprintln!("保存先の選択画面を出せませんでした: {e:#}");
-                    }
                     // 取り消した: 閉じる途中なら閉じるのもやめる（編集は残っている）。
-                    let _ = this.update(cx, |v, _| v.closing = None);
+                    let _ = this.update(cx, |v, cx| {
+                        v.closing = None;
+                        if let Ok(Err(e)) = other {
+                            v.dialog_failed(&format!("{e:#}"), cx);
+                        }
+                    });
                     return;
                 }
             };

@@ -97,6 +97,7 @@ fn to_style(f: &CellFmt, fonts: &mut FontSystem) -> CellStyle {
         color: f.text_color,
         bg: f.fill,
         size: Some(f.size * 96.0 / 72.0),
+        fixed_fmt: !f.num_fmt.eq_ignore_ascii_case("general"),
         halign: match f.h_align {
             FmtAlign::General => HAlign::General,
             FmtAlign::Left => HAlign::Left,
@@ -536,7 +537,32 @@ impl SheetGrid {
             });
         let rows = mr.max(ur).max(MIN_ROWS);
         let cols = mc.max(uc).max(MIN_COLS);
-        let ca = Axis::new(cols, DEFAULT_COL_PX as f32, &wb.col_widths(sheet));
+        // 幅を決めていない列は、数値が全部見える幅に広げる（Excel は入力で広げる。ファイルには書かない）。
+        // shortcut: 結合セルは見ない。上限 MAX_GROWN_PX を超える数値は指数か `###`。
+        let explicit = wb.col_widths(sheet);
+        let fixed: Vec<u32> = explicit.iter().map(|w| w.0).collect();
+        let widths = render_format::grow_rows(
+            &explicit,
+            &fixed,
+            DEFAULT_COL_PX,
+            vals.iter().filter_map(|(k, v)| {
+                let text = &cells.get(k)?.0;
+                matches!(v, Value::Number(_)).then(|| {
+                    let st = styles.get(k);
+                    let size = st.and_then(|s| s.size).unwrap_or(12.0);
+                    // 「標準」の小数は丸めて収めるので、整数の部分の分だけ広げる（指数の表示は全部）。
+                    let text = match text.split_once('.') {
+                        Some((int, frac)) if !st.is_some_and(|s| s.fixed_fmt) => {
+                            if frac.contains('E') { text } else { int }
+                        }
+                        _ => text,
+                    };
+                    let need = render_format::number_width(text, size) + render_format::CELL_PAD;
+                    (k.1 as u32, need.min(render_format::MAX_GROWN_PX))
+                })
+            }),
+        );
+        let ca = Axis::new(cols, DEFAULT_COL_PX as f32, &widths);
         // 文字の大きさ・折り返しに合わせて行を広げる。
         let keep: Option<Vec<u32>> =
             reuse.map(|(_, rows)| rows.iter().map(|&r| r as u32).collect());
@@ -564,7 +590,7 @@ impl SheetGrid {
         let ra = Axis::new(rows, DEFAULT_ROW_PX as f32, &heights);
         let (er, ec) = crate::chart_render::charts_extent(&wb.chart_anchors(sheet), &ca, &ra);
         let (rows, cols) = (rows.max(er), cols.max(ec));
-        let ca = Axis::new(cols, DEFAULT_COL_PX as f32, &wb.col_widths(sheet));
+        let ca = Axis::new(cols, DEFAULT_COL_PX as f32, &widths);
         let col_fmts = wb
             .col_formats(sheet)
             .iter()
@@ -630,6 +656,12 @@ impl CellSource for SheetGrid {
             .get(&(row, col))
             .map(|c| c.0.clone())
             .unwrap_or_default()
+    }
+    fn number(&self, row: usize, col: usize) -> Option<f64> {
+        match self.vals.get(&(row, col)) {
+            Some(Value::Number(n)) => Some(*n),
+            _ => None,
+        }
     }
     fn used(&self) -> (usize, usize) {
         self.used
@@ -1385,5 +1417,28 @@ mod tests {
         let fresh = SheetGrid::from_sheet(&wb, 0, fonts).heights;
         assert_eq!(g.heights, fresh);
         assert!(fresh.contains(&(4, 35.0)), "{fresh:?}");
+    }
+
+    #[test]
+    fn formatted_numbers_stay_numbers_on_screen() {
+        let mut b = crate::sheet_view::new_book().unwrap();
+        for (i, v) in ["123456789012", "1,234,567"].into_iter().enumerate() {
+            b.state.sel = (i, 0);
+            b.begin_edit(Some(v));
+            b.commit_edit();
+        }
+        let src = b.src();
+        let r = crate::ui_layout::Rect {
+            r0: 0,
+            c0: 0,
+            r1: 1,
+            c1: 0,
+        };
+        // 合計は表示の文字（1.23457E+11・1,234,567）ではなく値で数える。
+        assert_eq!(crate::ui_layout::summarize(src, &r).sum, 123458023579.0);
+        assert!(
+            src.col_axis().size(0) > src.col_axis().size(1),
+            "数値に合わせて広がる"
+        );
     }
 }

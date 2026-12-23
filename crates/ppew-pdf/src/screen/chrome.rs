@@ -286,6 +286,9 @@ impl PdfApp {
             m.child(self.pick_row(("fl", 1), "別の名前で保存…", cx, |a, w, cx| {
                 a.save_as(false, w, cx)
             }))
+            .child(self.pick_row(("fl", 2), "印刷", cx, |a, w, cx| {
+                a.run_command(crate::command_palette::Command::Print, w, cx)
+            }))
         });
         div().flex().min_w_0().child(menu_anchor(trigger, list))
     }
@@ -520,7 +523,7 @@ impl PdfApp {
 
     /// 失敗の帯。次の操作か「閉じる」まで残す。
     pub(super) fn error_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let t = self.error?;
+        let t = self.print_error.as_deref().or(self.error)?;
         Some(
             notice::message(notice::Kind::Error, notice::text(t, true))
                 .text_color(theme::ERROR)
@@ -528,6 +531,7 @@ impl PdfApp {
                     notice::close_button("error-close", "閉じる").on_click(cx.listener(
                         |app, _, _, cx| {
                             app.error = None;
+                            app.print_error = None;
                             cx.notify();
                         },
                     )),

@@ -326,6 +326,59 @@ const ACCENT_DARK: Color = Color {
 /// 表の行の高さ（PowerPoint の既定 0.4 インチ）。
 const ROW_H: i64 = 370_840;
 
+/// 貼り付け・複製でずらす幅（0.2 インチ）。
+const PASTE_STEP: i64 = 182_880;
+
+/// `shapes` を `slide` の手前に足す操作と、足した図形の番号。同じ位置に図形があれば右下へずらす。
+pub fn paste_ops(
+    pres: &Presentation,
+    slide: usize,
+    shapes: &[Shape],
+) -> Option<(Vec<Op>, Vec<usize>)> {
+    let there = &pres.slides.get(slide)?.shapes;
+    if shapes.is_empty() {
+        return None;
+    }
+    let mut shift = 0;
+    // 図形の数より多くは重ならない。
+    for _ in 0..there.len() {
+        let taken = shapes.iter().any(|s| {
+            let mut r = s.transform.rect;
+            r.x.0 += shift;
+            r.y.0 += shift;
+            there.iter().any(|t| t.transform.rect == r)
+        });
+        if !taken {
+            break;
+        }
+        shift += PASTE_STEP;
+    }
+    let mut id = max_id(there);
+    let ops = shapes
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let mut s = s.clone();
+            s.transform.rect.x.0 += shift;
+            s.transform.rect.y.0 += shift;
+            renumber(&mut s, &mut id);
+            Op::InsertShape {
+                at: ShapeAddr::top(slide, there.len() + i),
+                new: Box::new(s),
+            }
+        })
+        .collect();
+    Some((ops, (there.len()..there.len() + shapes.len()).collect()))
+}
+
+fn renumber(shape: &mut Shape, last: &mut u32) {
+    *last = last.saturating_add(1);
+    shape.id = *last;
+    if let ShapeKind::Group { children, .. } | ShapeKind::Diagram { children } = &mut shape.kind {
+        children.iter_mut().for_each(|c| renumber(c, last));
+    }
+}
+
 /// 今のスライド `slide` に `what` を足す操作と、足した図形の番号。
 /// `taken` はパッケージにある部品名か（画像の部品名を重ねないため）。
 pub fn insert_op(

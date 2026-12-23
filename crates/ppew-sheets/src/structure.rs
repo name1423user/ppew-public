@@ -4,7 +4,8 @@
 use ppew_sml::{COL_WIDTH_MAX, Edit, ROW_HEIGHT_MAX};
 
 use crate::format_panel::{Field, INSPECT_MAX_CELLS, Mixed};
-use crate::grid::{Axis, CellSource, Frozen, GridState, HDR_H, HDR_W};
+use crate::grid::{Axis, CellSource, Frozen, GridState, HDR_H, HDR_W, Head};
+use crate::render_format::{CELL_PAD, number_width, text_width};
 use crate::sheet_view::{Book, Piece};
 use crate::ui_layout::{Rect, Whole};
 
@@ -285,6 +286,19 @@ impl Resize {
 }
 
 impl Book {
+    /// 見出しの右クリック: 選んである行・列の中ならそのまま、外ならその行・列だけを選ぶ。
+    pub(crate) fn right_click_head(&mut self, head: Head) {
+        let r = self.sel.rect(self.state.sel);
+        let kept = match head {
+            Head::Row(i) => self.sel.whole == Some(Whole::Rows) && (r.r0..=r.r1).contains(&i),
+            Head::Col(i) => self.sel.whole == Some(Whole::Cols) && (r.c0..=r.c1).contains(&i),
+            Head::Corner => self.sel.whole == Some(Whole::All),
+        };
+        if !kept {
+            self.click_head(head, false);
+        }
+    }
+
     /// 操作を当てる。断られたら文言をそのまま通知に出して false。当てたら全シートを描き直す
     /// （表示中を作り直し、選択は新しい大きさに収める）。
     pub(crate) fn apply_structure(&mut self, edit: Edit) -> bool {
@@ -350,6 +364,39 @@ impl Book {
         true
     }
 
+    /// 列の境目のダブルクリック: 中身が全部見える幅にする（1歩の操作）。境目でなければ false。
+    pub fn autofit_column(&mut self, x: f32, y: f32) -> bool {
+        if !self.begin_resize(x, y) {
+            return false;
+        }
+        let Some(mut r) = self.resize.take() else {
+            return false;
+        };
+        let Border::Col(col) = r.border else {
+            return true;
+        };
+        let src = self.src();
+        let need = (0..src.used().0)
+            .filter(|&row| src.merge_at(row, col).is_none() && !src.style(row, col).wrap)
+            .map(|row| {
+                let text = src.value(row, col);
+                let size = src.style(row, col).size.unwrap_or(12.0);
+                if src.number(row, col).is_some() {
+                    number_width(&text, size)
+                } else {
+                    text_width(&text, size)
+                }
+            })
+            .fold(0.0, f32::max);
+        if need > 0.0 {
+            // px と文字数の換算の端数で切れないように少し足す。
+            r.now = need + CELL_PAD + 2.0;
+            let rect = self.sel.rect(self.state.sel);
+            self.apply_structure(r.edit(self.active, &rect, None));
+        }
+        true
+    }
+
     /// ドラッグ中: 大きさを動かす（当てるのは離したとき）。動いたら true。
     pub fn drag_resize(&mut self, x: f32, y: f32) -> bool {
         let Some(r) = &mut self.resize else {
@@ -403,7 +450,6 @@ impl Book {
 #[cfg(test)]
 mod structure_edit {
     use super::*;
-    use crate::grid::Head;
     use crate::sheet_view::load;
     use crate::ui_layout::{LAST_COLS, LAST_ROWS, Selection};
     use ppew_ui::line_input::LineInput;
@@ -644,6 +690,29 @@ mod structure_edit {
         // 列全体でなければ使えない
         b.sel.collapse();
         assert!(!b.run_structure(&StructCmd::InsertCols));
+    }
+
+    #[test]
+    fn double_click_on_a_border_fits_the_column() {
+        let mut b = crate::sheet_view::new_book().unwrap_or_else(|| panic!("作れるはず"));
+        put(&mut b, (0, 0), "とても長い見出しの文字が入っている列です");
+        let x = HDR_W + b.src().col_axis().size(0);
+        assert!(b.autofit_column(x, HDR_H / 2.0));
+        assert!(b.src().col_axis().size(0) > 200.0);
+        undo(&mut b);
+        assert_eq!(b.src().col_axis().size(0), 64.0);
+    }
+
+    #[test]
+    fn right_click_on_a_header_selects_it_but_keeps_a_wider_selection() {
+        let mut b = book();
+        b.right_click_head(Head::Row(1));
+        assert_eq!(b.sel.whole, Some(Whole::Rows));
+        b.click_head(Head::Row(3), true);
+        b.right_click_head(Head::Row(2));
+        assert_eq!(b.sel.rect(b.state.sel).r1, 3);
+        b.right_click_head(Head::Col(1));
+        assert_eq!(b.sel.whole, Some(Whole::Cols));
     }
 
     #[test]

@@ -8,7 +8,27 @@
 //! shortcut: 回転・反転は無視して枠の四角で当たり判定とサイズ変更をする。回転したつまみは右パネル（M3-T04）の後で足す。
 
 use ppew_core::edit::{Op, ShapeAddr};
-use ppew_core::model::{Emu, Rect, Slide};
+use ppew_core::model::{Emu, Rect, ShapeKind, Slide};
+
+/// まだ何も打っていない枠（タイトル・本文の場所）。描く物が無いので、編集画面で点線を出して場所を示す。
+pub fn empty_placeholders(slide: &Slide) -> Vec<Rect> {
+    slide
+        .shapes
+        .iter()
+        .filter(|s| !s.inherited && s.placeholder.is_some())
+        .filter(|s| {
+            let ShapeKind::Geometry(g) = &s.kind else {
+                return false;
+            };
+            g.text.as_ref().is_none_or(|t| {
+                t.paragraphs
+                    .iter()
+                    .all(|p| p.runs.iter().all(|r| r.text.is_empty()))
+            })
+        })
+        .map(|s| s.transform.rect)
+        .collect()
+}
 
 /// 一番小さい図形の大きさ（1pt）。サイズ変更でこれより小さくしない（裏返しはしない）。
 pub const MIN_SIZE: i64 = 12_700;
@@ -716,5 +736,45 @@ mod tests {
         let same = sel.rects(&pres.slides[0]);
         assert!(transform_ops(&pres.slides[0], 0, &sel, &same).is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn only_empty_placeholders_of_the_slide_are_outlined() {
+        use ppew_core::model::{Geometry, Placeholder, Run, Shape, ShapeKind, Slide, TextBody};
+        let shape = |placeholder: bool, text: &str, inherited: bool| {
+            let mut body = TextBody::default();
+            let mut p = ppew_core::model::Paragraph::default();
+            p.runs.push(Run {
+                text: text.into(),
+                ..Run::default()
+            });
+            body.paragraphs.push(p);
+            Shape {
+                id: 1,
+                name: String::new(),
+                transform: Default::default(),
+                kind: ShapeKind::Geometry(Geometry {
+                    text: Some(body),
+                    ..Geometry::default()
+                }),
+                source: Default::default(),
+                inherited,
+                hyperlink: None,
+                placeholder: placeholder.then(|| Placeholder {
+                    kind: "title".into(),
+                    idx: None,
+                }),
+            }
+        };
+        let slide = Slide {
+            shapes: vec![
+                shape(true, "", false),
+                shape(true, "a", false),
+                shape(false, "", false),
+                shape(true, "", true),
+            ],
+            ..Slide::default()
+        };
+        assert_eq!(super::empty_placeholders(&slide).len(), 1);
     }
 }

@@ -206,6 +206,7 @@ impl PdfApp {
             Command::Undo => self.history_step(false, window, cx),
             Command::Redo => self.history_step(true, window, cx),
             Command::Save => self.save_annotations(window, cx),
+            Command::Print => self.print(cx),
             Command::ForgetPassword => self.forget_password(true, cx),
             Command::Sign => self.sign_start(window, cx),
             Command::SignatureRegister => self.sig_open_register(window, cx),

@@ -26,6 +26,8 @@ pub struct CellStyle {
     /// 文字の大きさ（px）。None は既定。
     pub size: Option<f32>,
     pub halign: HAlign,
+    /// 表示形式が「標準」でない（狭いとき指数にせず `###` にする）。
+    pub fixed_fmt: bool,
     /// 縦の配置（既定は下揃え。Excel と同じ）。
     pub valign: ppew_sml::VAlign,
     pub wrap: bool,
@@ -103,6 +105,11 @@ pub trait CellSource {
     fn col_axis(&self) -> &Axis;
     fn row_axis(&self) -> &Axis;
     fn value(&self, row: usize, col: usize) -> String;
+    /// 数値のセルの値（表示の文字ではなく元の値。合計・右寄せ・幅に収める表示に使う）。
+    fn number(&self, row: usize, col: usize) -> Option<f64> {
+        let v = self.value(row, col);
+        is_numeric(&v).then(|| v.trim().parse().ok()).flatten()
+    }
     fn style(&self, row: usize, col: usize) -> CellStyle;
     /// 使用範囲（行数, 列数）。既定は全体。空のシートは (0, 0)。
     fn used(&self) -> (usize, usize) {
