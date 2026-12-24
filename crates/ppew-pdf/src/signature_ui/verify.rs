@@ -25,6 +25,8 @@ pub const APPENDED_UNKNOWN: &str = "追記の有無を確認できません";
 pub const UNCHANGED: &str = "署名の後、文書は変わっていません。";
 pub const UNTRUSTED_CERT: &str = "証明書の発行元は確かめられません。";
 pub const CHANGED: &str = "署名の後に、文書が変えられています。";
+pub const APPENDED_UNJUDGED: &str =
+    "署名した部分は変わっていませんが、後から追記があります。追記の内容は確かめていません。";
 pub const UNKNOWN: &str = "この署名は確認できませんでした。";
 const TEXT_MAX_CHARS: usize = 80;
 const REASON_MAX_CHARS: usize = 256;
@@ -34,6 +36,7 @@ pub fn status_text(s: SignatureStatus) -> &'static str {
         SignatureStatus::Valid => "有効",
         SignatureStatus::ValidUntrusted => "有効（証明書は信頼されていません）",
         SignatureStatus::Modified => "署名後に変更あり",
+        SignatureStatus::Appended => "追記あり、内容は未判定",
         SignatureStatus::Unverifiable => "確認できない",
     }
 }
@@ -127,6 +130,8 @@ impl Entry {
             SignatureStatus::ValidUntrusted => format!("{UNCHANGED}{UNTRUSTED_CERT}"),
             SignatureStatus::Modified => CHANGED.to_string(),
             SignatureStatus::Unverifiable => UNKNOWN.to_string(),
+            // 追記の文を含むので、下の注記は足さない。
+            SignatureStatus::Appended => return APPENDED_UNJUDGED.to_string(),
         };
         match self.appended {
             Some(true) => {
@@ -248,12 +253,12 @@ pub fn is_signed(report: &Report) -> bool {
     !report.signed.is_empty()
 }
 
-/// 「署名後に変更あり」「確認できない」の署名があるか（印の色を変える）。
+/// 「署名後に変更あり」「追記あり」「確認できない」の署名があるか（印の色を変える）。
 pub fn has_problem(report: &Report) -> bool {
     report.signed.iter().any(|e| {
         matches!(
             e.status,
-            SignatureStatus::Modified | SignatureStatus::Unverifiable
+            SignatureStatus::Modified | SignatureStatus::Appended | SignatureStatus::Unverifiable
         )
     })
 }
@@ -359,6 +364,7 @@ mod tests {
             (Valid, "有効"),
             (ValidUntrusted, "有効（証明書は信頼されていません）"),
             (Modified, "署名後に変更あり"),
+            (Appended, "追記あり、内容は未判定"),
             (Unverifiable, "確認できない"),
         ] {
             let r = report(
@@ -464,5 +470,6 @@ mod badge_tests {
         let ok = entry(SignatureStatus::Valid);
         assert!(is_signed(&ok) && !has_problem(&ok));
         assert!(has_problem(&entry(SignatureStatus::Modified)));
+        assert!(has_problem(&entry(SignatureStatus::Appended)));
     }
 }

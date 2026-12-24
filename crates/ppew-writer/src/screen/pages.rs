@@ -35,6 +35,7 @@ impl WriterApp {
             // 欄を出して紙より狭くなったら横にもスクロールする。
             .overflow_scroll()
             .track_scroll(&self.scroll)
+            .on_pinch(cx.listener(|v, e: &gpui::PinchEvent, _, cx| v.pinch(e.delta, cx)))
             .flex()
             .flex_col()
             .items_start()

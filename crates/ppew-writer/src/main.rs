@@ -41,6 +41,7 @@ mod table_ui;
 #[path = "../../ppew-ui/testkit/window.rs"]
 mod testkit;
 mod text_input;
+mod tidy_ui;
 mod toc_ui;
 mod toolbar_state;
 mod ui_layout;
@@ -133,6 +134,8 @@ struct Open {
     /// 本文にあるつながった数字と、直前に比べて古かったもの（UX-03）。
     links: Vec<linked_ui::Row>,
     stale: Option<Vec<ppew_wml::linked::Stale>>,
+    /// 「見出しを整える」の候補の一覧。
+    tidy: Option<tidy_ui::Tidy>,
 }
 
 /// `sel` を作ったときの文書・キャレットと、次に打つ文字の書式。
@@ -178,6 +181,7 @@ impl Open {
             goal: None,
             links,
             stale: None,
+            tidy: None,
             input,
         }
     }

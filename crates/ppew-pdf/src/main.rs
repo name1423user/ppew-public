@@ -3,6 +3,7 @@
 // 配布版を Windows でダブルクリックしたとき、黒いコンソール窓を出さない。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod annot_summary;
 mod annotate_ui;
 mod attachments_ui;
 mod autosave;
@@ -18,6 +19,7 @@ mod ocr_ui;
 mod page_list;
 mod page_view;
 mod password_dialog;
+mod peek;
 mod reader_mode;
 mod render_cache;
 mod screen;
@@ -222,6 +224,10 @@ struct PdfApp {
     print_error: Option<String>,
     /// 開いている「前の版をのぞく」。
     versions: Option<versions_ui::Versions>,
+    /// 注釈のまとめ（UX-14）。
+    summary: annot_summary::Ui,
+    /// その場でのぞく（UX-13）。
+    peek: peek::Peek,
     /// GPUI に描かせた画像（画像の id → 画像）。使わなくなったら `release_images` が手放す。
     drawn: std::collections::HashMap<u64, Arc<gpui::Image>>,
 }
@@ -297,6 +303,8 @@ impl PdfApp {
             error: None,
             print_error: None,
             versions: None,
+            summary: Default::default(),
+            peek: Default::default(),
             drawn: Default::default(),
         }
     }
@@ -411,9 +419,24 @@ impl PdfApp {
             .job()
             .filter(|_| self.watcher.state() == External::None)
             .is_some_and(|job| autosave::run(job).is_ok());
-        if !written {
-            eprintln!("終了の前に保存できませんでした");
+        // 元の場所に書けなかった編集は、別のファイルに退避する。
+        if !written && let Err(e) = self.recover() {
+            eprintln!("終了の前に保存できませんでした: {e}");
         }
+    }
+
+    /// 編集を足した PDF を退避先に書き、次の起動で開けるように最近使った一覧に足す。
+    fn recover(&self) -> Result<(), String> {
+        let job = self.job().ok_or("開いている PDF がありません")?;
+        let dir = autosave::backup_dir().ok_or("退避先が分かりません")?;
+        let now = std::time::SystemTime::now();
+        let path = ppew_ui::files::recovery_path(&dir, Some(&job.path), "pdf", now)
+            .map_err(|e| e.to_string())?;
+        autosave::save_to(job, &path)?;
+        if let Some(settings) = &self.settings_dir {
+            settings::add_recent(settings, &path);
+        }
+        Ok(())
     }
 
     /// 開いているファイルを1秒ごとに見る（読むのは裏で）。
@@ -832,6 +855,7 @@ impl PdfApp {
         if let Some(v) = &self.versions {
             now.extend(v.held());
         }
+        now.extend(self.peek.image());
         let now: std::collections::HashMap<u64, Arc<gpui::Image>> =
             now.into_iter().map(|i| (i.id(), Arc::clone(i))).collect();
         for (id, old) in std::mem::replace(&mut self.drawn, now) {
@@ -982,6 +1006,7 @@ impl PdfApp {
                 &[gpui::PromptButton::ok("閉じる")],
                 cx,
             )),
+            Plan::Peek => self.peek_open(index, cx),
             Plan::Ignore => {}
         }
     }
@@ -1093,11 +1118,22 @@ impl PdfApp {
                 return true;
             }
         }
-        if field == Field::AnnotText && self.active_input().is_some_and(|i| !i.is_composing()) {
-            let key = event.keystroke.key.as_str();
-            if matches!(key, "enter" | "escape") {
-                self.annot_text_done(key == "enter", cx);
-                return true;
+        // Enter は改行（確定は ⌘Enter。`on_key` が受ける）。
+        if field == Field::AnnotText
+            && let Some(input) = self.active_input()
+            && !input.is_composing()
+        {
+            match event.keystroke.key.as_str() {
+                "enter" => {
+                    input.replace_multiline(None, "\n");
+                    cx.notify();
+                    return true;
+                }
+                "escape" => {
+                    self.annot_text_done(false, cx);
+                    return true;
+                }
+                _ => {}
             }
         }
         if field == Field::AnnotProp && self.prop_key(event.keystroke.key.as_str(), cx) {
@@ -1144,6 +1180,7 @@ impl PdfApp {
     /// ⌘V: 開いている入力欄のカーソル位置へ。中身はログに出さない。
     fn paste(&mut self, cx: &mut Context<Self>) {
         let multi = match self.field {
+            Field::AnnotText => true,
             Field::Form => self
                 .form
                 .active
@@ -1297,6 +1334,15 @@ impl PdfApp {
             }
             return;
         }
+        if cmd
+            && key == "enter"
+            && self.field == Field::AnnotText
+            && self.field_focused(window)
+            && self.active_input().is_some_and(|i| !i.is_composing())
+        {
+            cx.stop_propagation();
+            return self.annot_text_done(true, cx);
+        }
         if cmd && key == "v" && !shift && !alt && self.field_focused(window) {
             cx.stop_propagation();
             return self.paste(cx);
@@ -1328,6 +1374,23 @@ impl PdfApp {
             && !self.modal_open()
             && self.page_grid_key(event, window, cx)
         {
+            cx.stop_propagation();
+            return;
+        }
+        if self.summary.dialog.is_some() {
+            if key == "escape" {
+                self.summary_close(cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if key == "escape"
+            && self.field == Field::None
+            && self.palette.is_none()
+            && !self.modal_open()
+            && self.peek.card.is_some()
+        {
+            self.peek_close(cx);
             cx.stop_propagation();
             return;
         }
@@ -1419,7 +1482,7 @@ impl PdfApp {
             (false, "left" | "right" | "up" | "down")
                 if self.annot.selected.is_some() && self.annot.tool.is_none() =>
             {
-                self.nudge_key(key, ks.modifiers.shift, cx)
+                self.nudge_key(key, ks.modifiers.shift, ks.modifiers.alt, cx)
             }
             (false, "left" | "right" | "up" | "down")
                 if self.annot.tool.is_none() && self.form_arrow(key, cx) => {}
@@ -1510,6 +1573,7 @@ impl PdfApp {
             || self.merge.is_some()
             || self.text.edit.is_some()
             || self.annot.pending.is_some()
+            || self.summary.dialog.is_some()
             || self.sigui.register.is_some()
             || self.sigui.menu.is_some()
             || self.sigui.cert_view.is_some()
@@ -1621,8 +1685,8 @@ impl PdfApp {
         cx.notify();
     }
 
-    /// 選んでいる注釈を矢印キーで 1pt（⇧で 10pt）動かす。
-    fn nudge_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) {
+    /// 選んでいる注釈を矢印キーで 1pt（⇧で 10pt）動かす。⌥（Alt）を足すと署名などの大きさを変える。
+    fn nudge_key(&mut self, key: &str, shift: bool, resize: bool, cx: &mut Context<Self>) {
         let State::Ready(v) = &self.state else {
             return;
         };
@@ -1642,7 +1706,12 @@ impl PdfApp {
             _ => (0.0, d),
         };
         let mode = self.edit_mode();
-        self.annot.nudge_selected(mode, &page_geom(v, page), dx, dy);
+        let geom = page_geom(v, page);
+        if resize {
+            self.annot.resize_selected(mode, &geom, dx, dy);
+        } else {
+            self.annot.nudge_selected(mode, &geom, dx, dy);
+        }
         cx.notify();
     }
 
@@ -1887,9 +1956,9 @@ impl PdfApp {
         let (before, after) = text.split_at(p.input.cursor().min(text.len()));
         let shown = format!("{before}\u{2502}{after}");
         let ok_label = if p.edit.is_some() {
-            "決定（Enter）"
+            "決定（⌘Enter）"
         } else {
-            "追加（Enter）"
+            "追加（⌘Enter）"
         };
         // 注釈を置く場所のすぐそばに出す（窓からはみ出すときは内側へ寄せる）。
         let at = self.annot_window_point(&p.created.annotation);
@@ -1897,6 +1966,9 @@ impl PdfApp {
             .id("annot-text-field")
             .debug_selector(|| "annot-text-field".into())
             .relative()
+            // shortcut: 長い文はカーソルを追って動かない（手で送る）。
+            .max_h(px(240.0))
+            .overflow_y_scroll()
             .p_1()
             .border_1()
             .border_color(screen::APP.accent)
@@ -1935,7 +2007,7 @@ impl PdfApp {
             .border_color(theme::BORDER)
             .rounded_md()
             .occlude()
-            .child(screen::note("注釈の本文"))
+            .child(screen::note("注釈の本文（Enter で改行）"))
             .child(field)
             .child(
                 screen::row()
@@ -2249,6 +2321,8 @@ impl PdfApp {
         }
         self.annot.saved();
         self.context = None;
+        // ページの並びが変わると、行き先と戻る先は古い。
+        self.peek = Default::default();
         // 中身が変わったら、読んだ文字の行と選びは古い。
         if !matches!((&self.base, &base), (Some(b), Some(a)) if Arc::ptr_eq(b, a)) {
             self.annot.lines = None;
@@ -2278,7 +2352,7 @@ impl PdfApp {
         off_x: f32,
     ) -> Option<gpui::Canvas<()>> {
         let geom = page_geom(v, b.page);
-        let items: Vec<([f32; 4], [f32; 3], bool)> = self
+        let items: Vec<([f32; 4], [f32; 3], bool, bool)> = self
             .annot
             .model
             .annotations
@@ -2295,12 +2369,13 @@ impl PdfApp {
             .map(|(i, e)| {
                 let mut r = e.value.rect;
                 if let Some(m) = self.annot.moving.filter(|m| m.index == i) {
-                    r = annotate_ui::moved_rect(&geom, m.rect, m.from, m.cur);
+                    r = m.target(&geom);
                 }
                 (
                     geom.rect_to_display(r),
                     e.value.color,
                     self.annot.selected == Some(i),
+                    self.annot.selected == Some(i) && annotate_ui::resizable(&e.value),
                 )
             })
             .collect();
@@ -2313,7 +2388,7 @@ impl PdfApp {
             canvas(
                 |_, _, _| (),
                 move |bounds, (), window, _| {
-                    for (r, color, sel) in &items {
+                    for (r, color, sel, grip) in &items {
                         let pt = |x: f32, y: f32| {
                             gpui::point(
                                 bounds.origin.x + px(l + x * scale),
@@ -2336,6 +2411,15 @@ impl PdfApp {
                             border,
                             gpui::BorderStyle::Solid,
                         ));
+                        if *grip {
+                            // 右下の拡大縮小のつまみ。
+                            let c = pt(r[2], r[3]);
+                            let h = gpui::point(px(5.0), px(5.0));
+                            window.paint_quad(gpui::fill(
+                                Bounds::from_corners(c - h, c + h),
+                                screen::APP.accent,
+                            ));
+                        }
                     }
                 },
             )
@@ -2427,6 +2511,10 @@ impl PdfApp {
             .absolute()
             .size_full(),
         )
+    }
+
+    fn on_pinch(&mut self, e: &gpui::PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.with_viewer(cx, |v, _| v.set_zoom(v.zoom * (1.0 + e.delta)));
     }
 
     fn on_scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -2641,12 +2729,11 @@ impl PdfApp {
                         MouseButton::Left,
                         cx.listener(|app, _, window, cx| app.annot_up(window, cx)),
                     );
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(canvas.on_scroll(cx.listener(Self::on_scroll)))
+                div().flex_1().min_w_0().flex().flex_col().child(
+                    canvas
+                        .on_scroll(cx.listener(Self::on_scroll))
+                        .on_pinch(cx.listener(Self::on_pinch)),
+                )
             }
         }
     }

@@ -197,6 +197,7 @@ impl Render for PdfApp {
                 .flex()
                 .child(self.page_area(layout, cx))
                 .children(self.search_box_view(cx))
+                .children(self.peek_view(cx))
                 .into_any_element()
         });
         if self.panels.right_visible() {
@@ -216,5 +217,6 @@ impl Render for PdfApp {
             .children(self.sign_view(cx))
             .children(self.sig_view(cx))
             .children(self.merge_view(cx))
+            .children(self.summary_view(cx))
     }
 }

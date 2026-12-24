@@ -88,6 +88,17 @@ impl WriterApp {
         self.relayout = before != (self.page_scale, self.shown_columns);
     }
 
+    pub(crate) fn pinch(&mut self, delta: f32, cx: &mut Context<Self>) {
+        if self.reader.on {
+            self.reader.zoom_pct = pinch_percent(self.reader.zoom_pct, delta);
+        } else {
+            let now = (self.page_scale * 100.0).round() as u32;
+            self.zoom = Some(pinch_percent(now, delta));
+            self.follow = true;
+        }
+        cx.notify();
+    }
+
     fn zoom_step(&mut self, bigger: bool, cx: &mut Context<Self>) {
         let now = (self.page_scale * 100.0).round() as u32;
         // 10% きざみの次の段へ。
@@ -395,5 +406,28 @@ impl WriterApp {
                 .size_0(),
             )
             .children(self.palette_view(cx))
+    }
+}
+
+/// ピンチの後の倍率（%）。小さな動きでも 1% は進む（四捨五入で止まらないように）。
+fn pinch_percent(now: u32, delta: f32) -> u32 {
+    let want = (now as f32 * (1.0 + delta)).round().max(0.0) as u32;
+    let next = match delta {
+        d if d > 0.0 => want.max(now + 1),
+        d if d < 0.0 => want.min(now.saturating_sub(1)),
+        _ => now,
+    };
+    next.clamp(ZOOM_MIN, ZOOM_MAX)
+}
+
+#[cfg(test)]
+mod pinch_tests {
+    #[test]
+    fn small_pinches_move_and_ends_stop() {
+        use super::pinch_percent;
+        assert_eq!(pinch_percent(100, 0.001), 101);
+        assert_eq!(pinch_percent(100, -0.001), 99);
+        assert_eq!(pinch_percent(100, 0.0), 100);
+        assert_eq!(pinch_percent(300, 0.5), 300);
     }
 }

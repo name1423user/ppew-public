@@ -1161,3 +1161,142 @@ fn double_click_on_blank_paper_makes_a_text_box() {
     app.right_click_at(blank);
     assert_eq!((app.shapes(), app.menu()), (count, None));
 }
+
+/// 回転したグループの中の図形はダブルクリックで直せて、選ぶのはグループ。元に戻せる。
+#[test]
+fn double_click_edits_text_inside_a_rotated_group() {
+    let mut app = App::new("group-text");
+    let index = app.shapes();
+    app.update(|v, _, cx| {
+        let Phase::Ready(d) = &mut v.phase else {
+            panic!("資料が開いていない");
+        };
+        let mut child = d.presentation.slides[0].shapes[1].clone();
+        child.id = 901;
+        let r = child.transform.rect;
+        let mut group = child.clone();
+        group.id = 900;
+        group.transform.rotation = 5_400_000;
+        group.kind = ShapeKind::Group {
+            child_rect: r,
+            children: vec![child],
+        };
+        let at = ShapeAddr::top(0, d.presentation.slides[0].shapes.len());
+        v.edit(
+            vec![ppew_core::edit::Op::InsertShape {
+                at,
+                new: Box::new(group),
+            }],
+            cx,
+        );
+    });
+    // 90度回した後の、回す前の枠の外（下側）の点。
+    let r = app.rect(index);
+    let (w, h) = (r.width.0, r.height.0);
+    assert!(w > h);
+    let p = app.at(r.x.0 + w / 2, r.y.0 + h / 2 + (w + h) / 4);
+    app.double_click(p);
+    let path = app.doc(|d| d.text.as_ref().map(|e| e.target.shape.path.clone()));
+    assert_eq!(path, Some(vec![index, 0]));
+    assert_eq!(app.doc(|d| d.selection.shapes.clone()), [index]);
+    let text = |app: &App| {
+        app.doc(|d| {
+            let target = TextTarget {
+                shape: ShapeAddr {
+                    slide: 0,
+                    path: vec![index, 0],
+                },
+                cell: None,
+            };
+            let body = text_body(&d.presentation, &target).unwrap();
+            let runs = body.paragraphs.iter().flat_map(|p| &p.runs);
+            runs.map(|r| r.text.clone()).collect::<String>()
+        })
+    };
+    let old = text(&app);
+    app.typ("abc");
+    assert!(text(&app).contains("abc"));
+    app.keys(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
+    assert_eq!(text(&app), old);
+}
+
+/// 練習は最後まで進んだ時だけ記録し、記録の画面が出る。途中でやめると前の記録が残る（UX-06）。
+#[test]
+fn practice_keeps_the_record_only_when_finished() {
+    use ppew_slides::command_palette::Command;
+    let mut app = App::new("practice");
+    let file = root().join("app/practice.txt");
+    let records = || {
+        std::fs::read_to_string(&file)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("practice.pptx\t"))
+            .count()
+    };
+    // 切り替えとアニメーションは実時間で進むので、テストの描画回数が先に尽きる。外して練習する。
+    app.update(|v, _, _| match &mut v.phase {
+        Phase::Ready(d) => {
+            for s in &mut std::sync::Arc::make_mut(&mut d.presentation).slides {
+                s.transition = None;
+                s.animation.clear();
+            }
+        }
+        _ => panic!("資料が開いていない"),
+    });
+    app.update(|v, w, cx| v.run_command(Command::Practice, w, cx));
+    app.keys("escape");
+    assert_eq!(records(), 0, "途中でやめたら残さない");
+    app.update(|v, w, cx| v.run_command(Command::Practice, w, cx));
+    // 「終わり」の画面まで進んでから閉じる。
+    for _ in 0..100 {
+        app.keys("right");
+        if records() > 0 {
+            break;
+        }
+    }
+    assert!(records() > 0);
+    app.keys("escape");
+    assert!(app.shown("practice-close"));
+    app.press("practice-fit");
+    app.press("practice-close");
+    assert!(!app.shown("practice-close"));
+}
+
+/// ばらつきは選んだ物だけを直し、1回で元に戻せる（UX-05）。
+#[test]
+fn tidy_applies_only_chosen_findings_and_undoes_once() {
+    use ppew_slides::command_palette::Command;
+    let mut app = App::new("tidy");
+    // 2つの箱の上の位置を少しだけずらす。
+    app.update(|v, _, _| match &mut v.phase {
+        Phase::Ready(d) => {
+            let shapes = &mut std::sync::Arc::make_mut(&mut d.presentation).slides[0].shapes;
+            let mut a = shapes[1].clone();
+            a.placeholder = None;
+            let mut b = a.clone();
+            b.transform.rect.y.0 += 30_000;
+            b.transform.rect.x.0 += b.transform.rect.width.0 + 100_000;
+            *shapes = vec![a, b];
+        }
+        _ => panic!("資料が開いていない"),
+    });
+    let before = app.rect(1);
+    app.update(|v, w, cx| v.run_command(Command::Tidy, w, cx));
+    assert!(app.shown("tidy-close"));
+    assert!(!app.shown("tidy-apply"), "はじめは何も選ばない");
+    app.press("tidy-close");
+    assert_eq!(app.rect(1), before);
+    app.update(|v, w, cx| v.run_command(Command::Tidy, w, cx));
+    app.update(|v, _, cx| {
+        v.tidy.as_mut().unwrap().chosen.insert(0);
+        cx.notify();
+    });
+    app.press("tidy-apply");
+    assert_eq!(app.rect(1).y, app.rect(0).y);
+    app.keys("secondary-z");
+    assert_eq!(app.rect(1), before);
+}

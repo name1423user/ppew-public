@@ -445,7 +445,13 @@ fn annot_dict(
             );
             // 文字の色は /DA に持たせ、/C（枠・背景の色）は置かない。
             d.remove(b"C");
-            let (rect, matrix) = upright(&[l, b, r, t], rotate);
+            // 大きい字・行を足した文字が切れないように、枠を広げる。
+            let grown = match font {
+                Some(f) => grow_to_text([l, b, r, t], rotate, &a.contents, f, size),
+                None => [l, b, r, t],
+            };
+            d.set("Rect", reals(&grown));
+            let (rect, matrix) = upright(&grown, rotate);
             let st = match font {
                 Some(f) => freetext_appearance(&a.contents, f, size, &rect, &a.color)?,
                 // shortcut: 中身の無い文字注釈は枠だけ。画面に文字の入力欄が付くまでの形。
@@ -665,6 +671,34 @@ fn ink_appearance(
     form(rect, c, gs_resources(opacity))
 }
 
+/// `text` が切れない大きさまで枠を広げる（縮めない）。見た目の左上は動かさない。
+fn grow_to_text(
+    [l, b, r, t]: [f32; 4],
+    rotate: i64,
+    text: &str,
+    font: &EmbeddedFont,
+    size: f32,
+) -> [f32; 4] {
+    let (mut w, mut lines) = (0_i64, 0_u16);
+    for line in text_lines(text).split('\n') {
+        w = w.max(line.chars().filter_map(|c| font.advance(c)).sum());
+        lines = lines.saturating_add(1);
+    }
+    let w = w as f32 * size / 1000.0;
+    let h = size * (0.4 + 1.2 * f32::from(lines));
+    match rotate.rem_euclid(360) {
+        90 => [l, b, r.max(l + h), t.max(b + w)],
+        180 => [l.min(r - w), b, r, t.max(b + h)],
+        270 => [l.min(r - h), b.min(t - w), r, t],
+        _ => [l, b.min(t - h), r.max(l + w), t],
+    }
+}
+
+/// 改行を `\n` にそろえる（他の閲覧ソフトは `\r` だけのことがある）。
+fn text_lines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 /// 文字の外観。改行で行を分け、左上から並べる（折り返しはしない: 呼び出し側が行を決める）。
 /// 枠の外は切る。フォントは呼び出し側が [`append`] で足す。
 fn freetext_appearance(
@@ -682,8 +716,7 @@ fn freetext_appearance(
         t - b,
         font.resource_name()
     );
-    for (i, line) in text.split('\n').enumerate() {
-        let line = line.trim_end_matches('\r');
+    for (i, line) in text_lines(text).split('\n').enumerate() {
         if line.is_empty() {
             continue;
         }

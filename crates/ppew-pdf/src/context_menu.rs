@@ -9,7 +9,7 @@ use ppew_ui::menu::{menu, menu_row, menu_sep};
 
 use crate::annotate_ui::{self, Tool};
 use crate::command_palette::Command;
-use crate::{Field, PdfApp, State, link_confirm, page_geom};
+use crate::{Field, PdfApp, State, link_confirm, page_geom, ui_layout};
 
 /// 押した場所にあるもの。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -27,6 +27,8 @@ pub struct Menu {
     page: usize,
     p: [f32; 2],
     spot: Spot,
+    /// 開いたときのクリップボードの文字（編集できて、文字があるときだけ）。
+    paste: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -36,6 +38,7 @@ enum Action {
     Edit(usize),
     Delete(usize),
     Add(Tool),
+    Paste,
     SelectAll,
     Run(Command),
 }
@@ -168,7 +171,15 @@ impl PdfApp {
         } else {
             Spot::Page
         };
+        let paste = cx
+            .read_from_clipboard()
+            .filter(|_| self.edit_mode().allows_edit())
+            .and_then(|c| c.text())
+            .map(|t| ui_layout::paste_text(&t, true).replace('\t', " "))
+            .map(|t| t.trim_end().to_string())
+            .filter(|t| !t.is_empty());
         self.context = Some(Menu {
+            paste,
             at: e.position,
             page,
             p,
@@ -220,6 +231,22 @@ impl PdfApp {
                     self.annot.type_at(tool, &geom, m.page, m.p);
                     self.open_text_input(window, cx);
                 }
+            }
+            Action::Paste => {
+                let Some(text) = m.paste.filter(|_| mode.allows_edit()) else {
+                    return;
+                };
+                if text.len() > ppew_pdfcore::model::MAX_VALUE_LEN {
+                    self.error = Some("貼り付ける文字が長すぎます。短くしてください");
+                    return;
+                }
+                // 入力欄と同じ確定を通す（枠合わせ・失敗の表示）。
+                self.annot.type_at(Tool::Text, &geom, m.page, m.p);
+                if let Some(q) = self.annot.pending.as_mut() {
+                    q.input.replace_multiline(None, &text);
+                }
+                self.open_text_input(window, cx);
+                self.annot_text_done(true, cx);
             }
             Action::SelectAll => {
                 self.annot.selected = None;
@@ -274,6 +301,9 @@ impl PdfApp {
                         "ここにメモを追加",
                         Action::Add(Tool::Note),
                     )));
+                    if m.paste.is_some() {
+                        rows.push(Some(("ctx-paste", "貼り付け", Action::Paste)));
+                    }
                     rows.push(None);
                 }
                 rows.push(Some((

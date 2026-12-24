@@ -1136,3 +1136,30 @@ fn annotations_author_date_and_stamp_memo_roundtrip() {
         (a.contents, a.author, a.modified, a.stamp)
     );
 }
+
+#[test]
+fn annotations_freetext_box_grows_to_hold_large_multiline_text() {
+    let l = Limits::default();
+    let mut a = freetext("Big line one\rBig line two\r\nBig line three");
+    a.rect = [72.0, 500.0, 92.0, 520.0];
+    let saved = append_freetext(&fx::text_en(), &a, FONT, "NotoSansJP-Regular", 36.0, &l).unwrap();
+    let d = open_lopdf(&saved, "", &l).unwrap();
+    let an = last_annot(&d);
+    let (st, content) = ap_content(&d, &an);
+    assert_eq!(content.matches(" Tm ").count(), 3);
+    let r = nums(an.get(b"Rect").unwrap());
+    assert_eq!(nums(st.dict.get(b"BBox").unwrap()), r);
+    // 左上はそのまま、下は3行ぶん、右はいちばん長い行ぶん広がる。
+    assert_eq!((r[0], r[3]), (72.0, 520.0));
+    assert!((r[1] - (520.0 - 36.0 * 4.0)).abs() < 0.01, "{r:?}");
+    assert!(r[2] > 72.0 + 36.0 * 5.0, "{r:?}");
+    let dir = std::env::temp_dir().join(format!("ppew-ftg-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pdf = dir.join("a.pdf");
+    std::fs::write(&pdf, &saved).unwrap();
+    let t = fx::pdftotext(&pdf);
+    std::fs::remove_dir_all(&dir).ok();
+    if let Some(t) = t {
+        assert!(t.contains("Big line three"), "{t}");
+    }
+}

@@ -4,8 +4,8 @@
 //! `Approved` を得て実行する。`Approved` はここ以外で作れないので、確認なしの通信・起動は型で起きない。
 //! 送信・起動・JavaScript・データ取り込みは実行しない（`Plan::Refuse`）。通信は OS に渡すだけで自分ではしない。
 //!
-//! shortcut: 注釈の /Next の連鎖は先頭のアクションだけ扱う。GoTo（文書内の移動）は移動先を読んでいないので
-//! 何もしない。必要になったら足す。
+//! shortcut: 注釈の /Next の連鎖は先頭のアクションだけ扱う。GoTo（文書内の移動）は、行き先をのぞく（`peek`、
+//! UX-13）だけで、確認は要らない。
 
 use std::path::{Component, Path, PathBuf};
 
@@ -52,7 +52,9 @@ pub enum Plan {
     Ask(Pending),
     /// 実行できない旨を出すだけ。
     Refuse,
-    /// 何もしない（文書内の移動など）。
+    /// 同じ文書の中の行き先をのぞく（UX-13）。
+    Peek,
+    /// 何もしない（定義済みの操作など）。
     Ignore,
 }
 
@@ -67,7 +69,8 @@ impl Plan {
                     None => Self::Refuse,
                 }
             }
-            (ActionKind::GoTo | ActionKind::Named, _) => Self::Ignore,
+            (ActionKind::GoTo, _) => Self::Peek,
+            (ActionKind::Named, _) => Self::Ignore,
             (ActionKind::Uri | ActionKind::GoToR, None) => Self::Ignore,
             _ => Self::Refuse,
         }

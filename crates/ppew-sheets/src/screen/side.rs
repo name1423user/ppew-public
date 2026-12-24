@@ -176,6 +176,9 @@ impl SheetsApp {
         if plan.valid {
             col = col.child(self.valid_section(b, ins, cx));
         }
+        if self.print_open && b.print_panel_free() {
+            return col.child(self.print_section(b, cx));
+        }
         if let Some(p) = b.whatif.as_ref().filter(|_| b.whatif_visible()) {
             return col.child(self.whatif_section(b, p, ins, cx));
         }

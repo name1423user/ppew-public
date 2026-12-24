@@ -300,6 +300,9 @@ impl Viewer {
             Command::TransitionDirection(d) => self.set_transition_direction(d, cx),
             Command::ToggleNotes => self.toggle_notes(cx),
             Command::StartPresenter => self.start_presenter(window, cx),
+            Command::Practice => self.start_practice(window, cx),
+            Command::PracticeLog => self.open_report(window, cx),
+            Command::Tidy => self.open_tidy(window, cx),
             Command::ShowComments => self.show_comments(cx),
             Command::AddComment => {
                 self.show_comments(cx);

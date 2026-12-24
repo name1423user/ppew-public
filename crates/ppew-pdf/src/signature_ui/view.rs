@@ -505,6 +505,7 @@ impl PdfApp {
                 SignatureStatus::Valid => (icon::CHECK, theme::OK),
                 SignatureStatus::ValidUntrusted => (icon::WARNING, theme::WARN),
                 SignatureStatus::Modified => (icon::WARNING, theme::ERROR),
+                SignatureStatus::Appended => (icon::WARNING, theme::WARN),
                 SignatureStatus::Unverifiable => (icon::INFO, theme::ERROR),
             };
             let on = i == self.sigui.selected;

@@ -1,7 +1,7 @@
 //! 窓を閉じる・終了の前の配線。何をするかは `Autosave::on_close`、通しは flow_tests でテスト済み。
 
 use gpui::{App, Context, Deferred, KeyBinding, Menu, MenuItem, Window, div, prelude::*, px};
-use ppew_slides::autosave::OnClose;
+use ppew_slides::autosave::{self as au, OnClose};
 use ppew_ui::button::{normal, primary};
 use ppew_ui::dialog::dialog;
 use ppew_ui::theme;
@@ -150,9 +150,33 @@ impl Viewer {
             OnClose::Save => self.save_blocking().is_err(),
             OnClose::Ask => true,
         };
-        if lost {
-            eprintln!("終了の前に保存できない変更がありました");
+        // 元の場所に書けなかった編集は、別のファイルに退避する。
+        if lost && let Err(e) = self.recover() {
+            eprintln!("終了の前に保存できない変更がありました: {e}");
         }
+    }
+
+    /// 資料を退避先に書き、次の起動で開けるように最近使った一覧に足す。
+    fn recover(&self) -> Result<(), String> {
+        let Phase::Ready(doc) = &self.phase else {
+            return Ok(());
+        };
+        // .ppt は書き戻す部品が無いので退避できない。
+        let pkg = doc.package.as_ref().ok_or(au::MSG_PPT)?;
+        let dir = au::backup_dir().ok_or("退避先が分かりません")?;
+        let now = std::time::SystemTime::now();
+        let path = ppew_ui::files::recovery_path(&dir, Some(&doc.path), "pptx", now)
+            .map_err(|e| e.to_string())?;
+        ppew_ooxml::save_presentation_linked(
+            pkg,
+            &doc.base,
+            &doc.presentation,
+            super::linked::to_write(doc).as_deref(),
+            &path,
+            |_| Ok(()),
+        )
+        .map_err(|e| e.to_string())?;
+        ppew_slides::ui::recent::record(&path).map_err(|e| e.to_string())
     }
 
     pub(crate) fn close_dialog(&self, cx: &mut Context<Self>) -> Option<Deferred> {
