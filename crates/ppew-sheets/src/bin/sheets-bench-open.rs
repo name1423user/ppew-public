@@ -46,9 +46,13 @@ fn bench_save(bytes: &[u8]) -> Result<(), String> {
         if edit {
             wb.set_input(0, 1, 2, "12345").map_err(|e| format!("{e:?}"))?;
         }
-        let mut times = vec![];
+        let (mut times, mut copies) = (vec![], vec![]);
         let mut len = 0;
         for _ in 0..RUNS {
+            // 画面の保存は、画面のスレッドで本の写しを作ってから裏でバイト列を作る
+            let t = Instant::now();
+            drop(wb.save_copy().map_err(|e| format!("{e:?}"))?);
+            copies.push(t.elapsed());
             let t = Instant::now();
             len = ppew_sml::save_xlsx_preserving(bytes, &wb)
                 .map_err(|e| format!("{e:?}"))?
@@ -56,8 +60,9 @@ fn bench_save(bytes: &[u8]) -> Result<(), String> {
             times.push(t.elapsed());
         }
         println!(
-            "保存（{label}）: 中央値 {:.1} ms（{len} バイト）",
-            ms(median(&mut times))
+            "保存（{label}）: 中央値 {:.1} ms（{len} バイト）、写し {:.1} ms（作って捨てる）",
+            ms(median(&mut times)),
+            ms(median(&mut copies))
         );
     }
     Ok(())

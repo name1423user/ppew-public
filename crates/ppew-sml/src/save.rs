@@ -538,6 +538,10 @@ fn render_cell(
 /// 編集していない数式セルのうち、再計算で値が変わったものの `<v>` と `t` だけ書き換える
 /// （`<f>` など他の要素は元のまま）。変わったものがあれば true。
 fn refresh_formula_values(xml: &mut String, wb: &Workbook, sheet: u32) -> bool {
+    // 式の無いシートはセルをたどらない
+    if !xml.contains("<f") {
+        return false;
+    }
     let Ok(ws) = wb.model.workbook.worksheet(sheet) else {
         return false;
     };
