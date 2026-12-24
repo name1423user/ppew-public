@@ -35,6 +35,7 @@ mod duplicate;
 mod find;
 mod merge;
 mod pivot;
+mod print;
 mod sort_filter;
 mod validation;
 mod wide;
@@ -110,6 +111,11 @@ pub enum Edit {
     /// 枠の固定: シートの上の `rows` 行と左の `cols` 列を固定する（0 なら固定しない。両方 0 で解除）。
     /// `rows` は 0〜1,048,575、`cols` は 0〜16,383（IronCalc の `set_frozen_rows`・`_columns` と同じ）。
     SetFreeze { sheet: u32, rows: i32, cols: i32 },
+    /// シートの印刷設定（用紙・向き・拡大縮小・印刷範囲）を `setup` にする。
+    SetPrint {
+        sheet: u32,
+        setup: crate::PrintSetupInfo,
+    },
     /// 範囲の書式を変える（`Some` の項目だけ）。列全体（1〜1,048,576 行）・行全体（1〜16,384 列）は
     /// 列・行の書式として持ち、セルを1つずつ作らない。それ以外でも広い範囲（65,536 セル以上）は、
     /// セルの無い所を範囲の書式（長方形）で持ち、セルを作らない（edit/wide.rs）。
@@ -498,6 +504,8 @@ struct SheetSnap {
     pivots: Option<Vec<Vec<PivotTable>>>,
     /// グラフの操作のときだけ、ブック全体のグラフ。
     charts: Option<Vec<Vec<crate::chart::StoredChart>>>,
+    /// 印刷設定の操作のときだけ、そのシートの設定。
+    print: Option<crate::print::PrintSetupInfo>,
 }
 
 /// シートの控えの結合。
@@ -554,7 +562,9 @@ struct StructSnap {
     prints: Vec<crate::print::PrintSetupInfo>,
     charts: Vec<Vec<crate::chart::StoredChart>>,
     charts_open: Vec<Vec<crate::chart::StoredChart>>,
+    sheet_open: BTreeMap<u32, Vec<crate::chart::StoredChart>>,
     pivots: Vec<Vec<crate::pivot::PivotTable>>,
+    pivots_open: Vec<PivotTable>,
     structures: Vec<Structure>,
     sheet_changes: usize,
     filters: BTreeMap<u32, AutoFilter>,
@@ -602,6 +612,12 @@ pub(crate) struct History {
     dup_from: BTreeMap<u32, u32>,
     /// 開いた時のシート（sheetId）にある、複製で写さないもの。
     extras: BTreeMap<u32, BTreeSet<&'static str>>,
+    /// グラフ・コメントを写せないシート（sheetId。dup_copy.rs）。
+    pub(crate) no_copy: BTreeSet<u32>,
+    /// グラフ・コメントを写した複製の sheetId。
+    pub(crate) dup_objects: BTreeSet<u32>,
+    /// 開いた時の各シート（sheetId）のグラフ（複製の保存で比べる）。
+    pub(crate) sheet_open: BTreeMap<u32, Vec<crate::chart::StoredChart>>,
     /// これまでに見たいちばん大きい sheetId。新しいシートはこれより大きい番号にする（IronCalc の
     /// 既定は今あるシートの最大＋1 で、消したシートの番号を使い回し、保存で元の部品と取り違える）。
     max_sheet_id: u32,
@@ -618,7 +634,7 @@ pub(crate) struct History {
     /// 開いた時の入力規則（保存で今と比べる）。
     validations_open: BTreeMap<u32, Vec<Validation>>,
     /// 開いた時のピボット（部品名の順。保存で今と比べる）。
-    pivots_open: Vec<PivotTable>,
+    pub(crate) pivots_open: Vec<PivotTable>,
     /// 開いた時のグラフ（シートごと。保存で今と比べる）。
     charts_open: Vec<Vec<crate::chart::StoredChart>>,
     /// 範囲の書式の長方形（SH-M5-4c2、edit/wide.rs）。開いた時は空。
@@ -646,6 +662,9 @@ impl History {
             sheet_changes,
             dup_from,
             extras,
+            no_copy,
+            dup_objects,
+            sheet_open,
             max_sheet_id,
             filters,
             filters_open,
@@ -672,6 +691,9 @@ impl History {
             sheet_changes: *sheet_changes,
             dup_from: dup_from.clone(),
             extras: extras.clone(),
+            no_copy: no_copy.clone(),
+            dup_objects: dup_objects.clone(),
+            sheet_open: sheet_open.clone(),
             max_sheet_id: *max_sheet_id,
             filters: filters.clone(),
             filters_open: filters_open.clone(),
@@ -1107,6 +1129,7 @@ impl Workbook {
                 .map(|(s, r, c, t)| ((*s, *r, *c), t.as_str()))
                 .collect(),
             Edit::SetFreeze { sheet, rows, cols } => return self.run_freeze(*sheet, *rows, *cols),
+            Edit::SetPrint { sheet, setup } => return self.run_print(*sheet, setup),
             Edit::SetColumnWidth { .. }
             | Edit::SetRowHeight { .. }
             | Edit::HideColumns { .. }
@@ -1531,6 +1554,7 @@ impl Workbook {
             }),
             pivots: None,
             charts: None,
+            print: None,
         })
     }
 
@@ -1551,8 +1575,13 @@ impl Workbook {
         });
         let pivots = snap.pivots.map(|p| std::mem::replace(&mut self.pivots, p));
         let charts = snap.charts.map(|c| std::mem::replace(&mut self.charts, c));
+        let print = snap.print.and_then(|p| {
+            let slot = self.prints.get_mut(sheet as usize)?;
+            Some(std::mem::replace(slot, p))
+        });
         let ws = self.model.workbook.worksheet_mut(sheet)?;
         Ok(SheetSnap {
+            print,
             pivots,
             charts,
             dv,
@@ -1717,6 +1746,7 @@ impl Workbook {
             });
             self.shift_charts(&st, |f| d.displace(f, (0, 1, 1), st).ok().flatten());
         }
+        self.shift_pivots(&st);
         if let Some(list) = self.history.validations.remove(&st.sheet) {
             let list = validation::shift_validations(list, &st);
             if !list.is_empty() {
@@ -1764,6 +1794,7 @@ impl Workbook {
             .filter_map(|(p, v)| st.map_pos(p).map(|q| (q, v)))
             .collect();
         self.shift_wide(&st);
+        self.shift_print(&st);
         if self.recalculate().is_err() {
             self.restore_structure(&snap)?;
             return Err(CALC_FAILED.to_string());
@@ -1804,7 +1835,9 @@ impl Workbook {
             prints: self.prints.clone(),
             charts: self.charts.clone(),
             charts_open: self.history.charts_open.clone(),
+            sheet_open: self.history.sheet_open.clone(),
             pivots: self.pivots.clone(),
+            pivots_open: self.history.pivots_open.clone(),
             structures: self.history.structures.clone(),
             cf_open: self.history.cf_open.clone(),
             sheet_changes: self.history.sheet_changes,
@@ -1843,7 +1876,9 @@ impl Workbook {
         self.prints = snap.prints.clone();
         self.charts = snap.charts.clone();
         self.history.charts_open = snap.charts_open.clone();
+        self.history.sheet_open = snap.sheet_open.clone();
         self.pivots = snap.pivots.clone();
+        self.history.pivots_open = snap.pivots_open.clone();
         self.history.structures = snap.structures.clone();
         self.history.cf_open = snap.cf_open.clone();
         self.history.sheet_changes = snap.sheet_changes;
@@ -1924,6 +1959,7 @@ impl Workbook {
                 ws.get(*sheet as usize).is_some_and(|w| w.name == *name)
             }
             Edit::MoveSheet { sheet, to } => sheet == to && (*sheet as usize) < ws.len(),
+            Edit::SetPrint { sheet, setup } => self.print_setup(*sheet) == *setup,
             _ => false,
         }
     }
@@ -2011,6 +2047,7 @@ impl Workbook {
             }
             _ => return no_sheet(),
         };
+        let copies = matches!(*edit, Edit::DuplicateSheet { sheet } if self.copies_objects(sheet));
         let snap = self.whole_snap();
         let ids: Vec<u32> = self.sheet_ids();
         let top = ids.iter().copied().max().unwrap_or(0);
@@ -2067,6 +2104,10 @@ impl Workbook {
             self.history.max_sheet_id = new_id;
             self.history.dup_from.insert(new_id, source);
             self.copy_sheet_state(sheet);
+            if copies {
+                self.history.dup_objects.insert(new_id);
+                self.copy_charts(sheet, sheet + 1);
+            }
         }
         if let Some(old) = &old_name {
             // 消したシートは `name` が空で、`#REF!` になる
@@ -2214,7 +2255,8 @@ impl Workbook {
         }
         self.charts = charts;
         let open = self.history.charts_open.iter_mut();
-        for c in self.charts.iter_mut().chain(open).flatten() {
+        let by_sheet = self.history.sheet_open.values_mut();
+        for c in self.charts.iter_mut().chain(open).chain(by_sheet).flatten() {
             if let Some(spec) = &mut c.spec {
                 spec.data = spec.data.and_then(|(s, r)| m(s).map(|t| (t, r)));
             }
@@ -2302,6 +2344,7 @@ impl Workbook {
             || self.has_validations()
             || self.charts.iter().any(|c| !c.is_empty())
             || self.pivots.iter().any(|p| !p.is_empty())
+            || self.prints.iter().any(|p| *p != Default::default())
     }
 
     /// `from`（シートの並びは同じ）の `has_extras` の中身を、開いた後に足したものとして写す。
@@ -2309,6 +2352,13 @@ impl Workbook {
         self.history.filters = from.history.filters.clone();
         self.history.validations = from.history.validations.clone();
         self.pivots = from.pivots.clone();
+        self.prints = from.prints.clone();
+        for p in &mut self.prints {
+            if *p != Default::default() {
+                p.page_edited = true;
+                p.area_edited |= p.print_area.is_some();
+            }
+        }
         self.charts = from.charts.clone();
         for c in self.charts.iter_mut().flatten() {
             c.origin = None;

@@ -27,6 +27,8 @@ fn sheet1_values() {
             fit_to_width_pages: Some(1),
             row_breaks: vec![],
             col_breaks: vec![],
+            page_edited: false,
+            area_edited: false,
         }
     );
 }

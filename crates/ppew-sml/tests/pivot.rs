@@ -1541,11 +1541,11 @@ mod pivot {
     }
 
     #[test]
-    fn pivot_unchanged_book_with_inserted_rows_is_refused_on_save() {
+    fn pivot_unchanged_book_with_cut_source_is_refused_on_save() {
         let orig = fixture();
         let mut wb = open_xlsx_bytes(&orig).expect("開けない");
-        // ピボットは変えていないが、location・元の範囲をまだずらせない
-        wb.apply(Edit::InsertRows {
+        // ピボットは変えていないが、元の範囲の列を切る
+        wb.apply(Edit::InsertColumns {
             sheet: 0,
             at: 2,
             count: 1,

@@ -484,6 +484,12 @@ impl SheetsApp {
                     .on_click(self.opener(Menu::Export, cx)),
                 self.dropdown(Menu::Export, 260., cx, |v, m, cx| {
                     m.child(v.command_row(("export", 0), "PDF に書き出す…", Command::ExportPdf, cx))
+                        .child(v.command_row(
+                            ("export", 1),
+                            "印刷の設定…",
+                            Command::PrintSettings,
+                            cx,
+                        ))
                 }),
             ))
             .child(
