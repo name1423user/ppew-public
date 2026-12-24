@@ -1093,11 +1093,22 @@ impl PdfApp {
                 return true;
             }
         }
-        if field == Field::AnnotText && self.active_input().is_some_and(|i| !i.is_composing()) {
-            let key = event.keystroke.key.as_str();
-            if matches!(key, "enter" | "escape") {
-                self.annot_text_done(key == "enter", cx);
-                return true;
+        // Enter は改行（確定は ⌘Enter。`on_key` が受ける）。
+        if field == Field::AnnotText
+            && let Some(input) = self.active_input()
+            && !input.is_composing()
+        {
+            match event.keystroke.key.as_str() {
+                "enter" => {
+                    input.replace_multiline(None, "\n");
+                    cx.notify();
+                    return true;
+                }
+                "escape" => {
+                    self.annot_text_done(false, cx);
+                    return true;
+                }
+                _ => {}
             }
         }
         if field == Field::AnnotProp && self.prop_key(event.keystroke.key.as_str(), cx) {
@@ -1144,6 +1155,7 @@ impl PdfApp {
     /// ⌘V: 開いている入力欄のカーソル位置へ。中身はログに出さない。
     fn paste(&mut self, cx: &mut Context<Self>) {
         let multi = match self.field {
+            Field::AnnotText => true,
             Field::Form => self
                 .form
                 .active
@@ -1296,6 +1308,15 @@ impl PdfApp {
                 cx.notify();
             }
             return;
+        }
+        if cmd
+            && key == "enter"
+            && self.field == Field::AnnotText
+            && self.field_focused(window)
+            && self.active_input().is_some_and(|i| !i.is_composing())
+        {
+            cx.stop_propagation();
+            return self.annot_text_done(true, cx);
         }
         if cmd && key == "v" && !shift && !alt && self.field_focused(window) {
             cx.stop_propagation();
@@ -1887,9 +1908,9 @@ impl PdfApp {
         let (before, after) = text.split_at(p.input.cursor().min(text.len()));
         let shown = format!("{before}\u{2502}{after}");
         let ok_label = if p.edit.is_some() {
-            "決定（Enter）"
+            "決定（⌘Enter）"
         } else {
-            "追加（Enter）"
+            "追加（⌘Enter）"
         };
         // 注釈を置く場所のすぐそばに出す（窓からはみ出すときは内側へ寄せる）。
         let at = self.annot_window_point(&p.created.annotation);
@@ -1897,6 +1918,9 @@ impl PdfApp {
             .id("annot-text-field")
             .debug_selector(|| "annot-text-field".into())
             .relative()
+            // shortcut: 長い文はカーソルを追って動かない（手で送る）。
+            .max_h(px(240.0))
+            .overflow_y_scroll()
             .p_1()
             .border_1()
             .border_color(screen::APP.accent)
@@ -1935,7 +1959,7 @@ impl PdfApp {
             .border_color(theme::BORDER)
             .rounded_md()
             .occlude()
-            .child(screen::note("注釈の本文"))
+            .child(screen::note("注釈の本文（Enter で改行）"))
             .child(field)
             .child(
                 screen::row()
