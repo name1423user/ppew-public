@@ -4,7 +4,7 @@
 //! 描画命令の中身には手を入れない。
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -39,6 +39,10 @@ pub struct Slideshow {
     registry: FontRegistry,
     /// 配置済みの層。`None` は配置中。
     layers: HashMap<usize, Option<Arc<Vec<Layer>>>>,
+    /// 編集画面で配置済みの絵（番号はスライドと同じ。古い版は `None`）。動きの無いスライドはそのまま使う。
+    ready: Vec<Option<Arc<PreparedSlide>>>,
+    /// 画像の復号を先に始めたスライド。
+    decoded_ahead: HashSet<usize>,
     focus: FocusHandle,
     /// 動画・音声の再生（観客の画面を描くこのビューだけが持つ。D-033）。
     media: Rc<RefCell<Session>>,
@@ -68,6 +72,7 @@ impl Slideshow {
         show: Show,
         fonts: Arc<Mutex<FontSystem>>,
         package: Option<Arc<Package>>,
+        ready: Vec<Option<Arc<PreparedSlide>>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -78,6 +83,8 @@ impl Slideshow {
             fonts,
             registry: FontRegistry::default(),
             layers: HashMap::new(),
+            ready,
+            decoded_ahead: HashSet::new(),
             focus,
             media: Rc::new(RefCell::new(Session::new(package))),
         };
@@ -99,6 +106,23 @@ impl Slideshow {
     fn ensure(&mut self, i: usize, cx: &mut Context<Self>) {
         // mutants: untested — 裏の配置の起動（GPUI の Context が要る）。手動確認待ち
         if self.layers.contains_key(&i) {
+            return;
+        }
+        // 動きの無いスライドは層が1枚で、編集画面の絵と同じ。配置も画像の写しもせず、すぐ出す。
+        if let Some(Some(slide)) = self.ready.get(i)
+            && self
+                .show
+                .presentation()
+                .slides
+                .get(i)
+                .is_some_and(|s| s.animation.iter().all(|a| a.effects.is_empty()))
+        {
+            let layer = Layer {
+                id: None,
+                rect: EmuRect::default(),
+                slide: slide.clone(),
+            };
+            self.layers.insert(i, Some(Arc::new(vec![layer])));
             return;
         }
         self.layers.insert(i, None);
@@ -142,6 +166,29 @@ impl Slideshow {
             });
         })
         .detach();
+    }
+
+    /// 前後のスライドの画像の復号を先に始める（切り替えた時に画像の欄が空にならないように）。
+    fn decode_ahead(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // mutants: untested — GPUI の Window と画像の読み込みが要る。手動確認待ち
+        for i in self.show.neighbors() {
+            let Some(Some(layers)) = self.layers.get(&i) else {
+                continue;
+            };
+            if !self.decoded_ahead.insert(i) {
+                continue;
+            }
+            for layer in layers.iter() {
+                // 読み込みを始めるだけ。同じ中身の画像は GPUI が同じ結果を使う。
+                for image in FontRegistry::default()
+                    .images(&layer.slide.list)
+                    .into_iter()
+                    .flatten()
+                {
+                    let _ = image.get_render_image(window, cx);
+                }
+            }
+        }
     }
 
     /// 進み方（発表者ツールが読む）。
@@ -734,6 +781,7 @@ impl Render for Slideshow {
         // mutants: untested — GPUI の Window・Context が要る（再描画の条件は `wants_frame` でテスト済み）。手動確認待ち
         let now = Instant::now();
         let playing = self.update_media();
+        self.decode_ahead(window, cx);
         if wants_frame(self.show.busy(now), playing) {
             window.request_animation_frame();
         }

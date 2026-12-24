@@ -32,6 +32,10 @@ pub struct PrintSetupInfo {
     pub row_breaks: Vec<u32>,
     /// 手動の改ページ（`<colBreaks>`）。値は改ページの後の最初の列（0 始まり）。扱いは `row_breaks` と同じ。
     pub col_breaks: Vec<u32>,
+    /// 開いた後に用紙・向き・拡大縮小を変えた（保存でシートの XML を書き換える）。
+    pub page_edited: bool,
+    /// 開いた後に印刷範囲を変えた（保存で `_xlnm.Print_Area` を書き換える）。
+    pub area_edited: bool,
 }
 
 /// 1 シートの行・列それぞれの手動の改ページの上限（Excel の仕様の上限 1,026 と同じ）。
@@ -52,6 +56,8 @@ impl Default for PrintSetupInfo {
             fit_to_width_pages: None,
             row_breaks: Vec::new(),
             col_breaks: Vec::new(),
+            page_edited: false,
+            area_edited: false,
         }
     }
 }

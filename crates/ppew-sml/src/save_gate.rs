@@ -35,6 +35,7 @@ impl Edit {
                 | Edit::SetRowHeight { .. }
                 | Edit::HideColumns { .. }
                 | Edit::HideRows { .. }
+                | Edit::SetPrint { .. }
         )
     }
 }

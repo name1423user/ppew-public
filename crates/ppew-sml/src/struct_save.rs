@@ -190,18 +190,17 @@ pub(crate) fn guard(wb: &Workbook, map: &SheetMap) -> Result<(), SaveError> {
     if !wb.structure_changed() {
         return Ok(());
     }
-    // shortcut: ピボットの location・元の範囲・pivotArea をずらせない（変えていない表も断る。ずらすのは
-    // 挿入削除とピボットを一緒に使う見本が来たら。SH-M5-1f2）
-    if wb.pivots.iter().any(|p| !p.is_empty()) {
-        return Err(no(
-            "ピボットテーブルのあるブックの行・列の挿入・削除はまだ保存できません。元に戻すと保存できます",
-        ));
-    }
     // シートの並びと名前の変更（`refs`）は数えない
     let empty = Vec::new();
     let edited = map.orig.iter().enumerate().any(|(s, o)| {
         let now = wb.charts.get(s).unwrap_or(&empty);
-        let was = o.and_then(|k| wb.charts_open().get(k)).unwrap_or(&empty);
+        // 写した複製は、写した時の控えと比べる
+        let was = match map.copies.iter().find(|c| c.sheet == s) {
+            Some(c) => wb.sheet_charts_open(c.sheet_id),
+            None => o
+                .and_then(|k| wb.charts_open().get(k))
+                .map_or(&[][..], Vec::as_slice),
+        };
         now.len() != was.len()
             || now.iter().zip(was).any(|(a, b)| {
                 a.origin != b.origin || a.chart.anchor != b.chart.anchor || a.spec != b.spec
@@ -751,12 +750,14 @@ pub(crate) fn patch_parts(
         .filter(|(i, _)| ops.iter().any(|st| st.sheet == *i))
         .map(|(_, n)| n.clone())
         .collect();
-    patch_charts(pkg, d, changes, removed, &names, ops)?;
+    let copies: Vec<_> = map.copies.iter().map(|c| (c, c.own_ops(wb))).collect();
+    patch_charts(pkg, d, changes, removed, &names, ops, &copies)?;
     // workbook.xml はシートの操作で今の名前に直してあることがある
     let new = map.renames.iter().filter(|r| names.contains(&r.0));
     let new: Vec<String> = new.map(|r| r.1.clone()).collect();
     names.extend(new);
     patch_names(pkg, wb, orig, changes, &names)?;
+    crate::struct_pivot::patch_sources(pkg, orig, changes, ops)?;
     let mut done = BTreeSet::new();
     for st in ops {
         let now = map.orig.iter().position(|o| *o == Some(st.sheet as usize));
@@ -768,14 +769,10 @@ pub(crate) fn patch_parts(
         }
         for (_, target, ty) in crate::chart::rels(pkg, part) {
             let kind = ty.rsplit('/').next().unwrap_or("");
-            let shift: fn(&str, &Structure) -> Result<String, SaveError> = match kind {
-                "comments" => |x, st| shift_refs(x, st, "comment"),
-                "threadedComment" => |x, st| shift_refs(x, st, "threadedComment"),
-                "vmlDrawing" => shift_vml,
-                "table" => shift_table,
-                "drawing" => shift_drawing,
-                "hyperlink" | "printerSettings" | "image" => continue,
-                _ => {
+            let shift = match shifter(kind) {
+                Some(f) => f,
+                None if matches!(kind, "hyperlink" | "printerSettings" | "image") => continue,
+                None => {
                     return Err(no(
                         "このシートには行・列の挿入・削除で動かせない部品があり、まだ保存できません",
                     ));
@@ -791,6 +788,23 @@ pub(crate) fn patch_parts(
             if x != before {
                 changes.insert(target, x.into_bytes());
             }
+        }
+    }
+    // 複製で写した部品は、写し先のシートに当てた分だけ動かす
+    for c in &map.copies {
+        let own = c.own_ops(wb);
+        for (_, target, ty) in crate::chart::rels(pkg, &c.source) {
+            let shift = shifter(ty.rsplit('/').next().unwrap_or(""));
+            let (Some(new), Some(shift)) = (c.parts.get(&target), shift) else {
+                continue;
+            };
+            let Some(mut x) = load(pkg, changes, new)? else {
+                continue;
+            };
+            for op in &own {
+                x = shift(&x, op)?;
+            }
+            changes.insert(new.clone(), x.into_bytes());
         }
     }
     // calcChain はセルの位置で計算の順を控える。古い位置のままだと Excel が修復するので外す
@@ -810,6 +824,21 @@ pub(crate) fn patch_parts(
         }
     }
     Ok(())
+}
+
+type Shift = fn(&str, &Structure) -> Result<String, SaveError>;
+
+/// シートの関係の種類ごとの、部品の中身の動かし方。
+fn shifter(kind: &str) -> Option<Shift> {
+    Some(match kind {
+        "comments" => |x, st| shift_refs(x, st, "comment"),
+        "threadedComment" => |x, st| shift_refs(x, st, "threadedComment"),
+        "vmlDrawing" => shift_vml,
+        "table" => shift_table,
+        "drawing" => shift_drawing,
+        "pivotTable" => crate::struct_pivot::shift_pivot_table,
+        _ => return None,
+    })
 }
 
 /// workbook.xml の definedName のうち、元のブックと今で式が違うものを今の式にする。
@@ -877,9 +906,12 @@ fn patch_charts(
     removed: &[String],
     names: &[String],
     ops: &[Structure],
+    copies: &[(&crate::dup_copy::Copied, Vec<Structure>)],
 ) -> Result<(), SaveError> {
+    let made = copies.iter().flat_map(|c| c.0.parts.values());
     let charts: Vec<String> = pkg
         .part_names()
+        .chain(made.map(String::as_str))
         .filter(|p| p.starts_with("/xl/charts/chart") && p.ends_with(".xml"))
         .filter(|p| !removed.iter().any(|r| r == p))
         .map(str::to_string)
@@ -891,11 +923,23 @@ fn patch_charts(
         let Some(els) = elements(xml.as_bytes()) else {
             continue;
         };
+        // 写したグラフの元のシートを指す参照は写しのシートになるので、元のシートの操作の代わりに
+        // 写しのシートの操作で動かす
+        let copy = copies
+            .iter()
+            .find(|c| c.0.parts.values().any(|p| *p == part));
+        let ops: Vec<Structure> = match copy {
+            Some((c, own)) => {
+                let others = ops.iter().filter(|st| st.sheet as usize != c.from);
+                others.chain(own).copied().collect()
+            }
+            None => ops.to_vec(),
+        };
         let mut edits = Edits::new();
         for el in els.iter().filter(|e| e.name() == "f") {
             let first = text(&xml, el.inner.clone());
             let mut f = first.clone();
-            for st in ops {
+            for st in &ops {
                 match d.displace(&f, (0, 1, 1), *st) {
                     Ok(Some(g)) => f = g,
                     Ok(None) => {}
@@ -1422,7 +1466,7 @@ mod tests {
         // 動いたシートを指さない読めない参照はそのまま残す
         let mut changes = chart_with(&pkg, "SUM(A1");
         let names = ["Data".to_string()];
-        patch_charts(&pkg, &mut d, &mut changes, &[], &names, &ops).unwrap();
+        patch_charts(&pkg, &mut d, &mut changes, &[], &names, &ops, &[]).unwrap();
         assert!(
             String::from_utf8(changes[CHART].clone())
                 .unwrap()

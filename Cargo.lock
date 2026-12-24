@@ -5302,6 +5302,7 @@ dependencies = [
  "ppew-ocr",
  "ppew-pdfcore",
  "ppew-ui",
+ "ppew-wml",
  "x509-cert",
  "zeroize",
 ]

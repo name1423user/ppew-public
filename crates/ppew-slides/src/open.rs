@@ -103,6 +103,11 @@ pub fn load_presentation(path: &Path) -> Result<(Presentation, Option<Package>, 
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .and_then(|f| {
+            // 大きさを先に取り、読みながら伸ばして写し直さない。取れなければ伸ばしながら読む。
+            let len = f
+                .metadata()
+                .map_or(0, |m| m.len().min(limits.max_total_size));
+            let _ = bytes.try_reserve_exact(usize::try_from(len).map_or(0, |n| n + 1));
             f.take(limits.max_total_size.saturating_add(1))
                 .read_to_end(&mut bytes)
         })

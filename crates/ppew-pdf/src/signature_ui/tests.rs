@@ -369,3 +369,88 @@ fn signature_ui_encrypted_pdf_says_so() {
         Err(crate::sign_cert_ui::ENCRYPTED_TEXT)
     );
 }
+
+#[test]
+fn signature_ui_placed_signature_moves_resizes_and_reopens() {
+    use crate::annotate_ui::{AnnotState, resized_rect};
+    use crate::reader_mode::Mode;
+    use ppew_pdfcore::save::{load_annotations, save_changes};
+
+    let limits = Limits::default();
+    let geom = PageGeom {
+        origin: [0.0, 0.0],
+        width: 100.0,
+        height: 100.0,
+        rotation: 0,
+    };
+    let ink = Registered {
+        id: "a".into(),
+        name: "n".into(),
+        kind: Kind::Ink(vec![vec![[0.0, 0.0], [20.0, 10.0]]]),
+    };
+    let placed = place(&blank_pdf(), &ink, None, 0, &geom, [10.0, 10.0, 50.0, 30.0]).unwrap();
+
+    let mut st = AnnotState::default();
+    st.init_pages(&[(100.0, 100.0)]);
+    st.model.annotations = load_annotations(&placed, &limits).unwrap();
+    let rect = |st: &AnnotState| st.model.annotations[0].value.rect;
+    let first = rect(&st);
+    assert_eq!(first, [9.25, 69.25, 50.75, 90.75]);
+    // 本体をつかんで動かす。
+    assert!(st.select_at(Mode::Edit, &geom, 0, [20.0, 20.0]));
+    st.drag([30.0, 40.0]);
+    assert!(st.drop_move(Mode::Edit, &geom));
+    let moved = [19.25, 49.25, 60.75, 70.75];
+    assert_eq!(rect(&st), moved);
+    // 右下のつまみ（表示で [60.75, 50.75]）を引く。左上は動かず、縦横比は保つ。
+    assert!(st.select_at(Mode::Edit, &geom, 0, [61.0, 51.0]));
+    assert!(st.moving.is_some_and(|m| m.resize));
+    st.drag([102.5, 51.0]);
+    assert!(st.drop_move(Mode::Edit, &geom));
+    let sized = rect(&st);
+    let size = |r: [f32; 4]| (r[2] - r[0], r[3] - r[1]);
+    assert_eq!((sized[0], sized[3]), (moved[0], moved[3]), "左上は動かない");
+    assert!(size(sized).0 > size(moved).0);
+    assert!((size(sized).0 / size(sized).1 - size(moved).0 / size(moved).1).abs() < 1e-3);
+
+    let saved = save_changes(&placed, &st.model, &limits).unwrap();
+    assert!(saved.starts_with(&placed), "追記保存");
+    let back = load_annotations(&saved, &limits).unwrap();
+    // PDF には丸めて書くので、許容差で比べる。
+    let near = |a: &[f32], b: &[f32]| {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01)
+    };
+    assert!(near(&back[0].value.rect, &sized));
+    let points = |g: &Geometry| match g {
+        Geometry::Strokes(s) => s.concat().concat(),
+        _ => Vec::new(),
+    };
+    let made = points(&st.model.annotations[0].value.geometry);
+    assert_eq!(made.len(), 4);
+    assert!(near(&points(&back[0].value.geometry), &made));
+
+    assert!(st.undo(Mode::Edit) && st.undo(Mode::Edit));
+    assert_eq!(rect(&st), first);
+    assert!(st.redo(Mode::Edit));
+    assert_eq!(rect(&st), moved);
+
+    // キーボード・ページの端・小さくしすぎ。
+    assert!(st.resize_selected(Mode::Edit, &geom, 10.0, 0.0));
+    assert_eq!(rect(&st)[3], moved[3]);
+    assert!(rect(&st)[2] > moved[2]);
+    assert!(!st.resize_selected(Mode::Reader, &geom, 10.0, 0.0));
+    let plain = [10.0, 70.0, 50.0, 90.0];
+    let big = resized_rect(&geom, plain, [0.0, 0.0], [500.0, 0.0]);
+    assert_eq!((big[0], big[2], big[3]), (10.0, 100.0, 90.0));
+    let small = resized_rect(&geom, plain, [0.0, 0.0], [-500.0, 0.0]);
+    assert_eq!(small, [10.0, 86.0, 18.0, 90.0]);
+    // 回転したページでも、見た目の左上が動かない。
+    let turned = PageGeom {
+        rotation: 90,
+        ..geom
+    };
+    let shown = turned.rect_to_display(first);
+    let grown = turned.rect_to_display(resized_rect(&turned, first, [0.0, 0.0], [4.0, 0.0]));
+    assert_eq!(grown[..2], shown[..2]);
+    assert!(grown[2] > shown[2] && grown[3] > shown[3]);
+}

@@ -596,15 +596,16 @@ UI-3・4・5 は別の crate なので、UI-1 の後は並べてよい。
 - [x] **UX-07** この数字はどこから（Sheets）｜担当 sheets-engine → sheets-ui
 - [ ] **UX-02** 出す前の点検（4アプリ。Writer から）｜担当 各 engine → 各 ui
 - [ ] **UX-01** 前の版をのぞく（4アプリ）｜担当 ui（ppew-ui の共通部品）→ 各 ui（Writer 済み）
-- [ ] **UX-06** 練習の記録（Slides）｜担当 ui
-- [ ] **UX-11** 見出しを整える（Writer）｜担当 writer-engine → writer-ui
-- [ ] **UX-14** 注釈のまとめ（PDF）｜担当 pdf-engine → pdf-ui（.docx を作る方法を先にリードが決める）
+- [x] **UX-06** 練習の記録（Slides）｜担当 ui
+- [x] **UX-11** 見出しを整える（Writer）｜担当 writer-engine → writer-ui
+- [x] **UX-14** 注釈のまとめ（PDF）｜担当 pdf-engine → pdf-ui（.docx は ppew-wml、D-185）
 - [x] **UX-04** なんでも打てる検索（4アプリ）｜担当 ui（ppew-ui）→ 各 ui
-- [ ] **UX-05** ばらつきをそろえる（Slides）｜担当 render → ui
+- [x] **UX-05** ばらつきをそろえる（Slides）｜担当 render → ui
 - [x] **UX-08** データの掃除（Sheets）｜担当 sheets-engine → sheets-ui
 - [x] **UX-09** 試し書き（Sheets）｜担当 sheets-engine → sheets-ui
 - [ ] **UX-10** 空欄を順に埋める（Writer・PDF）｜担当 writer-engine・pdf-engine → 各 ui（覚える内容の守り方を security に確認）
-- [ ] **UX-13** その場でのぞく（PDF）｜担当 pdf-engine → pdf-ui
+- [x] **UX-13a** その場でのぞく（PDF、リンクのある参照）｜担当 pdf-engine → pdf-ui
+- [ ] **UX-13b** その場でのぞく（PDF、リンクの無い「図1」などを文字から探す）｜担当 pdf-engine → pdf-ui
 - [ ] **UX-12** 資料を横に置いて書く（Writer）｜担当 リード（crate の依存を決める）→ writer-ui
 - [ ] **UX-03** つながった数字（Slides・Writer・Sheets）｜担当 リード（保存先を決める）→ 各 engine → 各 ui。保存先と記録の読み書き・比べる所まで（D-167、ppew-core::links）。Sheets・Slides・Writer の画面まで（仮の決定、D-169）。残りはグラフの数字
 

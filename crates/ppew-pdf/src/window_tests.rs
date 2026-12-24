@@ -686,11 +686,11 @@ fn window_double_click_adds_and_edits_text() {
     let blank = on_page(&win, 20., 70.);
     double_click(&mut win, blank);
     assert!(win.shown("annot-text-field"));
-    win.keys("enter");
+    win.keys("secondary-enter");
     assert!(!win.shown("annot-text-field") && anns(&win).is_empty());
     double_click(&mut win, blank);
     win.typ("ab");
-    win.keys("enter");
+    win.keys("secondary-enter");
     assert_eq!(anns(&win), [(FreeText, "ab".to_string())]);
     // 同じ所をもう一度: 直す。長くした分は枠が広がる。
     let width = |v: &PdfApp| {
@@ -702,7 +702,7 @@ fn window_double_click_adds_and_edits_text() {
     double_click(&mut win, inside);
     assert!(win.shown("annot-text-field"));
     win.typ("cdefgh");
-    win.keys("enter");
+    win.keys("secondary-enter");
     assert_eq!(anns(&win), [(FreeText, "abcdefgh".to_string())]);
     assert!(win.read(width) > narrow);
     win.keys("secondary-z");
@@ -726,7 +726,7 @@ fn window_right_click_menu_follows_the_spot() {
     right_click(&mut win, blank);
     win.press("ctx-note");
     win.typ("m");
-    win.keys("enter");
+    win.keys("secondary-enter");
     assert_eq!(anns(&win), [(Note, "m".to_string())]);
     let note = on_page(&win, 105., 75.);
     right_click(&mut win, note);
@@ -752,6 +752,45 @@ fn window_right_click_menu_follows_the_spot() {
 }
 
 #[test]
+fn window_text_annotation_takes_lines_and_menu_pastes() {
+    use ppew_pdfcore::save::AnnotationKind::FreeText;
+    let (mut win, path) = opened_text("multi");
+    let blank = on_page(&win, 20., 60.);
+    double_click(&mut win, blank);
+    win.typ("ab");
+    win.keys("enter");
+    win.typ("cd");
+    win.keys("shift-enter");
+    win.typ("ef");
+    assert!(win.shown("annot-text-field"));
+    win.keys("secondary-enter");
+    assert_eq!(anns(&win), [(FreeText, "ab\ncd\nef".to_string())]);
+    win.keys("secondary-z");
+    // 文字が無ければ「貼り付け」は出さない。
+    win.update(|_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("\n".into())));
+    let at = on_page(&win, 100., 70.);
+    right_click(&mut win, at);
+    assert!(win.shown("ctx-text") && !win.shown("ctx-paste"));
+    win.keys("escape");
+    win.update(|_, _, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("x\r\ny\tz\n".into()))
+    });
+    right_click(&mut win, at);
+    win.press("ctx-paste");
+    assert!(!win.shown("annot-text-field"));
+    assert_eq!(anns(&win), [(FreeText, "x\ny z".to_string())]);
+    win.keys("secondary-s");
+    let data = std::fs::read(path).unwrap();
+    let saved = ppew_pdfcore::save::load_annotations(&data, &Default::default()).unwrap();
+    assert_eq!(saved[0].value.contents, "x\ny z");
+    // 閲覧モードでは出さない。
+    win.press("mode-read");
+    let at = on_page(&win, 100., 70.);
+    right_click(&mut win, at);
+    assert!(win.shown("ctx-in") && !win.shown("ctx-paste"));
+}
+
+#[test]
 fn window_double_click_on_a_form_field_types_into_it() {
     let path = desk("dbl-form").join("f.pdf");
     std::fs::write(&path, form_pdf()).unwrap();
@@ -760,4 +799,129 @@ fn window_double_click_on_a_form_field_types_into_it() {
     double_click(&mut win, at);
     assert!(!win.shown("annot-text-field"));
     assert!(win.read(|v| v.field == crate::Field::Form && v.form.active == Some(1)));
+}
+
+/// パスワード `user` の暗号化 PDF（欄 `name` 1つ。pdfcore の encrypted_save.rs の作り方で作った R6）を開く。
+fn unlocked(path: &std::path::Path) -> Win<PdfApp> {
+    let p = path.to_path_buf();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(p), cx));
+    win.keys("u s e r enter");
+    win.settle();
+    assert!(win.read(|v| matches!(v.state, State::Ready(_))));
+    win
+}
+
+#[test]
+fn window_encrypted_form_fill_saves_and_reopens() {
+    use ppew_pdfcore::form::read_form_with_password;
+    let dir = desk("enc-form");
+    let path = dir.join("a.pdf");
+    std::fs::write(
+        &path,
+        include_bytes!("../../../tests/fixtures/pdf/encrypted_form.pdf"),
+    )
+    .unwrap();
+    // 署名の検証も暗号化した PDF で動くことを一緒に確かめる。
+    let made = crate::sign_ui::tests::make_p12(3600);
+    let mut job = crate::sign_ui::tests::job(&dir, &made, &made.password);
+    job.pdf_password = Some(zeroize::Zeroizing::new("user".into()));
+    job.backup = false;
+    crate::sign_ui::sign_and_write(job).unwrap();
+    let orig = std::fs::read(&path).unwrap();
+
+    let mut win = unlocked(&path);
+    assert_eq!(win.read(|v| v.signatures.signed.len()), 1);
+    assert_eq!(win.read(|v| v.lock), None);
+    let at = on_page(&win, 150., 90.);
+    double_click(&mut win, at);
+    assert!(win.read(|v| v.field == crate::Field::Form));
+    win.keys("h i enter");
+    win.keys("secondary-s");
+    win.settle();
+
+    let out = std::fs::read(&path).unwrap();
+    assert!(out.len() > orig.len() && out.starts_with(&orig), "追記保存");
+    let pw = || zeroize::Zeroizing::new("user".to_owned());
+    let form = read_form_with_password(&out, pw(), &Default::default()).unwrap();
+    assert_eq!(form.fields[0].value, "hi");
+    assert!(read_form_with_password(&out, Default::default(), &Default::default()).is_err());
+    let again = unlocked(&path);
+    assert_eq!(again.read(|v| v.form.value(0).to_owned()), "hi");
+}
+
+#[test]
+fn window_encrypted_form_without_permission_cannot_be_filled() {
+    let path = desk("enc-locked").join("a.pdf");
+    let orig = include_bytes!("../../../tests/fixtures/pdf/encrypted_form_locked.pdf");
+    std::fs::write(&path, orig).unwrap();
+    let mut win = unlocked(&path);
+    assert!(win.read(|v| v.lock.is_some() && !v.form.info.fields.is_empty()));
+    let at = on_page(&win, 150., 90.);
+    double_click(&mut win, at);
+    assert!(win.read(|v| v.field != crate::Field::Form));
+    assert!(win.update(|v, _, _| {
+        let mode = v.edit_mode();
+        v.form.set_text(0, mode, "hi").is_err()
+    }));
+}
+
+/// 2ページで、1ページ目に2ページ目へのリンクとマーカー。
+fn linked_pdf() -> Vec<u8> {
+    let mut s = String::from("%PDF-1.7\n");
+    for (n, body) in [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [5 0 R 6 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+        "<< /Type /Annot /Subtype /Link /Rect [50 700 250 750] /Dest [4 0 R /XYZ 0 400 0] >>",
+        "<< /Type /Annot /Subtype /Highlight /Rect [50 500 250 520] /C [1 0.9 0] /Contents (memo) >>",
+    ]
+    .iter()
+    .enumerate()
+    {
+        s += &format!("{} 0 obj\n{body}\nendobj\n", n + 1);
+    }
+    s += "trailer\n<< /Root 1 0 R /Size 7 >>\n";
+    s.into_bytes()
+}
+
+#[test]
+fn window_peek_and_annot_summary() {
+    let dir = desk("peek");
+    let path = dir.join("a.pdf");
+    std::fs::write(&path, linked_pdf()).unwrap();
+    let settings_dir = dir.clone();
+    let p = path.clone();
+    let mut win = Win::open(1280., 800., move |_, cx| {
+        let mut app = PdfApp::new(Some(p.clone()), cx);
+        app.use_settings(settings_dir, Some(&p));
+        app
+    });
+    // リンク → のぞく → 移る → 戻る。
+    win.press("link-0");
+    assert!(win.shown("peek-card"));
+    assert!(win.read(|v| v.peek.image().is_some()));
+    win.keys("escape");
+    assert!(!win.shown("peek-card"));
+    win.press("link-0");
+    win.press("peek-jump");
+    assert!(win.read(|v| v.peek.card.is_none()));
+    assert!(win.read(|v| matches!(&v.state, State::Ready(v) if v.scroll.1 > 800.0)));
+    win.press("peek-back");
+    assert!(win.read(|v| matches!(&v.state, State::Ready(v) if v.scroll.1 == 0.0)));
+    assert!(!win.shown("peek-back"));
+
+    // まとめ → 意味を付ける → メモを直す。
+    win.press("toggle-right");
+    win.press("ann-summary");
+    assert!(win.shown("sum-export") && win.shown("sum-check-0"));
+    win.press("sum-meaning-2");
+    assert_eq!(crate::annot_summary::load_meanings(&dir)[2], 1);
+    win.keys("escape");
+    assert!(!win.shown("sum-export"));
+    win.press("ann-summary");
+    win.press("sum-memo-0");
+    assert!(win.shown("annot-text-field") && !win.shown("sum-export"));
+    // まとめを開いて閉じても、元の PDF は変わらない。
+    assert_eq!(std::fs::read(&path).unwrap(), linked_pdf());
 }

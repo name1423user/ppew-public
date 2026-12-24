@@ -222,6 +222,13 @@ impl WriterApp {
             m.child(menu_sep())
                 .child(v.command_row(("in", 6), "コメント…", false, Command::AddComment, cx))
                 .child(page_break)
+                .child(v.command_row(
+                    ("tidy-menu", 0),
+                    "見出しを整える",
+                    false,
+                    Command::TidyHeadings,
+                    cx,
+                ))
                 .child(menu_sep())
                 .child(v.command_row(("in", 7), "ページ番号", false, Command::Field(0), cx))
                 .child(v.command_row(("in", 8), "総ページ数", false, Command::Field(1), cx))

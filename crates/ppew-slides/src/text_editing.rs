@@ -7,15 +7,18 @@
 
 use std::ops::Range;
 
-use ppew_core::display_list::Size;
+use ppew_core::display_list::{Affine, Point, Size};
 use ppew_core::edit::{
-    EditError, Format, History, Op, TextPos, TextTarget, TypingGroup, TypingKind, bullet_op,
-    delete_range_op, format_op, merge_paragraph_op, split_paragraph_op, text_body,
+    EditError, Format, History, Op, ShapeAddr, TextPos, TextTarget, TypingGroup, TypingKind,
+    bullet_op, delete_range_op, format_op, merge_paragraph_op, split_paragraph_op, text_body,
 };
-use ppew_core::layout::{FontSystem, TextBoxLayout, layout_text_box};
+use ppew_core::layout::{
+    FontSystem, TextBoxLayout, invert, layout_text_box, mul, shape_affine, table_cell_at,
+    table_cell_rect, transform_point,
+};
 use ppew_core::model::{
-    Align, AutoFit, Bullet, Emu, Paragraph, Presentation, RunProps, ShapeKind, Table, TextBody,
-    VerticalAnchor,
+    Align, AutoFit, Bullet, Emu, Paragraph, Presentation, Rect, RunProps, Shape, ShapeKind, Table,
+    TextBody, Transform, VerticalAnchor,
 };
 
 use crate::slide_ops::{Effect, Effects};
@@ -240,14 +243,9 @@ fn ensure_paragraph_op(pres: &Presentation, target: &TextTarget) -> Result<Optio
             }))
         }
         None => {
-            let shape = match (target.cell, target.shape.path.as_slice()) {
-                (None, [i]) => pres
-                    .slides
-                    .get(target.shape.slide)
-                    .and_then(|s| s.shapes.get(*i)),
-                _ => None,
-            }
-            .ok_or(EditError::WrongTarget)?;
+            let shape = shape_at(pres, &target.shape)
+                .filter(|_| target.cell.is_none())
+                .ok_or(EditError::WrongTarget)?;
             let mut shape = shape.clone();
             let ShapeKind::Geometry(g) = &mut shape.kind else {
                 return Err(EditError::WrongTarget);
@@ -270,6 +268,165 @@ fn ensure_paragraph_op(pres: &Presentation, target: &TextTarget) -> Result<Optio
             }))
         }
     }
+}
+
+/// `addr` の図形。グループの中へは降りる（編集の操作と同じく、SmartArt の中へは降りない）。
+pub fn shape_at<'a>(pres: &'a Presentation, addr: &ShapeAddr) -> Option<&'a Shape> {
+    let (first, rest) = addr.path.split_first()?;
+    let mut shape = pres.slides.get(addr.slide)?.shapes.get(*first)?;
+    for &i in rest {
+        let ShapeKind::Group { children, .. } = &shape.kind else {
+            return None;
+        };
+        shape = children.get(i)?;
+    }
+    Some(shape)
+}
+
+/// グループの中の座標 → 親の座標（ポイント）。描画（ppew-core の非公開の `group_affine`）と同じで、
+/// テストで描画命令と突き合わせる。
+fn group_affine(t: &Transform, child: &Rect) -> Affine {
+    let scale = |to: Emu, from: Emu| {
+        if from.0 == 0 {
+            1.0
+        } else {
+            to.0 as f32 / from.0 as f32
+        }
+    };
+    let (sx, sy) = (
+        scale(t.rect.width, child.width),
+        scale(t.rect.height, child.height),
+    );
+    let to_child = mul(
+        Affine([sx, 0.0, 0.0, sy, 0.0, 0.0]),
+        Affine::translate(-child.x.to_points(), -child.y.to_points()),
+    );
+    mul(shape_affine(t, true), to_child)
+}
+
+/// 図形の文字・セルの「枠の座標 → スライドの座標（ポイント）」の変換と、枠の大きさ。描画と同じ。
+/// ノートは扱わない。
+pub fn text_frame(pres: &Presentation, target: &TextTarget) -> Option<(Affine, Size)> {
+    let (first, rest) = target.shape.path.split_first()?;
+    let mut shape = pres.slides.get(target.shape.slide)?.shapes.get(*first)?;
+    let mut outer = Affine::IDENTITY;
+    for &i in rest {
+        let ShapeKind::Group {
+            child_rect,
+            children,
+        } = &shape.kind
+        else {
+            return None;
+        };
+        outer = mul(outer, group_affine(&shape.transform, child_rect));
+        shape = children.get(i)?;
+    }
+    let t = &shape.transform;
+    let base = mul(outer, shape_affine(t, false));
+    match (&shape.kind, target.cell) {
+        (ShapeKind::Table(table), Some((r, c))) => {
+            let rc = table_cell_rect(table, r, c)?;
+            let size = Size {
+                width: rc.width,
+                height: rc.height,
+            };
+            Some((mul(base, Affine::translate(rc.x, rc.y)), size))
+        }
+        _ => Some((
+            base,
+            Size {
+                width: t.rect.width.to_points(),
+                height: t.rect.height.to_points(),
+            },
+        )),
+    }
+}
+
+/// スライドの点（EMU）にある文字の場所。直下の図形は枠（選択の当たりと同じ）、グループの中の図形は
+/// 回転・拡大を含めた実際の形で当てる。表ならその点のセル。上の図形が文字を持てなければ `None`。
+pub fn text_target_at(pres: &Presentation, slide: usize, p: (i64, i64)) -> Option<TextTarget> {
+    let q = Point {
+        x: Emu(p.0).to_points(),
+        y: Emu(p.1).to_points(),
+    };
+    let shapes = &pres.slides.get(slide)?.shapes;
+    for (i, shape) in shapes.iter().enumerate().rev() {
+        if shape.inherited {
+            continue;
+        }
+        let group = matches!(shape.kind, ShapeKind::Group { .. });
+        let r = shape.transform.rect;
+        let inside =
+            p.0 >= r.x.0 && p.1 >= r.y.0 && p.0 <= r.x.0 + r.width.0 && p.1 <= r.y.0 + r.height.0;
+        let path = if group {
+            child_at(shape, Affine::IDENTITY, q).map(|mut path| {
+                path.insert(0, i);
+                path
+            })
+        } else {
+            inside.then(|| vec![i])
+        };
+        match path {
+            Some(path) => return target_of(pres, ShapeAddr { slide, path }, q),
+            // グループの枠の中で子の無い所は、下の図形に通さない。
+            None if inside => return None,
+            None => {}
+        }
+    }
+    None
+}
+
+/// グループの中で点 `q` にある一番上の図形（グループの中の番号の列）。
+fn child_at(group: &Shape, outer: Affine, q: Point) -> Option<Vec<usize>> {
+    let ShapeKind::Group {
+        child_rect,
+        children,
+    } = &group.kind
+    else {
+        return None;
+    };
+    let outer = mul(outer, group_affine(&group.transform, child_rect));
+    for (i, child) in children.iter().enumerate().rev() {
+        if child.inherited {
+            continue;
+        }
+        if matches!(child.kind, ShapeKind::Group { .. }) {
+            if let Some(mut path) = child_at(child, outer, q) {
+                path.insert(0, i);
+                return Some(path);
+            }
+            continue;
+        }
+        let t = &child.transform;
+        let Some(inv) = invert(mul(outer, shape_affine(t, false))) else {
+            continue;
+        };
+        let l = transform_point(inv, q);
+        if l.x >= 0.0
+            && l.y >= 0.0
+            && l.x <= t.rect.width.to_points()
+            && l.y <= t.rect.height.to_points()
+        {
+            return Some(vec![i]);
+        }
+    }
+    None
+}
+
+fn target_of(pres: &Presentation, addr: ShapeAddr, q: Point) -> Option<TextTarget> {
+    let cell = match &shape_at(pres, &addr)?.kind {
+        ShapeKind::Table(table) => {
+            let whole = TextTarget {
+                shape: addr.clone(),
+                cell: None,
+            };
+            let (to_slide, _) = text_frame(pres, &whole)?;
+            Some(table_cell_at(table, transform_point(invert(to_slide)?, q))?)
+        }
+        _ => None,
+    };
+    let target = TextTarget { shape: addr, cell };
+    editable(pres, &target).then_some(target)
 }
 
 /// Tab（`back` なら Shift+Tab）で移る先のセル。結合で隠れたセルは飛ばす。端なら `None`。
@@ -296,10 +453,8 @@ pub fn grow_op(pres: &Presentation, fonts: &mut FontSystem, target: &TextTarget)
     if target.cell.is_some() || target.is_notes() {
         return None;
     }
-    let &[index] = target.shape.path.as_slice() else {
-        return None;
-    };
-    let shape = pres.slides.get(target.shape.slide)?.shapes.get(index)?;
+    // shortcut: グループの中の枠を伸ばしても、グループの外枠は広げない。外枠の当たりがずれて困ったら直す。
+    let shape = shape_at(pres, &target.shape)?;
     let body = text_body(pres, target).filter(|b| b.autofit == AutoFit::ResizeShape)?;
     // 上寄せで配置して、最後の行の下端を見る。
     let body = TextBody {
@@ -1487,5 +1642,200 @@ mod tests {
         assert_eq!(utf16_range("a😀b", &(1..5)), 1..3);
         assert_eq!(byte_range("a😀b", &(1..3)), 1..5);
         assert_eq!(byte_range("ab", &(5..9)), 2..2);
+    }
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+    use ppew_core::display_list::DisplayItem;
+    use ppew_core::model::{Geometry, Run, SourceRef};
+
+    fn shape(id: u32, rect: [i64; 4], rotation: i32, kind: ShapeKind) -> Shape {
+        let [x, y, width, height] = rect.map(|v| Emu(v * 12_700));
+        Shape {
+            id,
+            name: format!("s{id}"),
+            transform: Transform {
+                rect: Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                },
+                rotation,
+                ..Transform::default()
+            },
+            kind,
+            source: SourceRef::default(),
+            inherited: false,
+            hyperlink: None,
+            placeholder: None,
+        }
+    }
+
+    fn group(id: u32, rect: [i64; 4], rotation: i32, child: [i64; 4], c: Vec<Shape>) -> Shape {
+        let child_rect = shape(0, child, 0, ShapeKind::Diagram { children: vec![] })
+            .transform
+            .rect;
+        shape(
+            id,
+            rect,
+            rotation,
+            ShapeKind::Group {
+                child_rect,
+                children: c,
+            },
+        )
+    }
+
+    fn boxed(id: u32, rect: [i64; 4], rotation: i32, text: Option<&str>) -> Shape {
+        let text = text.map(|t| TextBody {
+            paragraphs: vec![Paragraph {
+                runs: vec![Run {
+                    text: t.into(),
+                    props: RunProps::default(),
+                }],
+                ..Paragraph::default()
+            }],
+            ..TextBody::default()
+        });
+        let kind = ShapeKind::Geometry(Geometry {
+            text,
+            ..Geometry::default()
+        });
+        shape(id, rect, rotation, kind)
+    }
+
+    /// 回転し2倍に拡大したグループの中に、回転した入れ子のグループ。
+    fn deck() -> Presentation {
+        let inner = group(
+            3,
+            [0, 0, 100, 60],
+            2_700_000,
+            [0, 0, 100, 60],
+            vec![boxed(4, [10, 10, 80, 40], 0, Some("in"))],
+        );
+        let outer = group(
+            2,
+            [100, 100, 400, 200],
+            1_800_000,
+            [0, 0, 200, 100],
+            vec![inner, boxed(5, [120, 20, 60, 30], 600_000, None)],
+        );
+        let mut pres = crate::slide_ops::blank_deck();
+        pres.slides[0].shapes = vec![outer];
+        pres
+    }
+
+    fn center(pres: &Presentation, path: &[usize]) -> (i64, i64) {
+        let target = TextTarget {
+            shape: ShapeAddr {
+                slide: 0,
+                path: path.to_vec(),
+            },
+            cell: None,
+        };
+        let (m, size) = text_frame(pres, &target).unwrap();
+        let p = transform_point(
+            m,
+            Point {
+                x: size.width / 2.0,
+                y: size.height / 2.0,
+            },
+        );
+        ((p.x * 12_700.0) as i64, (p.y * 12_700.0) as i64)
+    }
+
+    #[test]
+    fn text_frame_matches_what_is_drawn() {
+        let pres = deck();
+        let list = ppew_core::layout::layout_slide(
+            &pres.slides[0],
+            pres.slide_size,
+            &mut FontSystem::bundled_only(),
+        );
+        let (mut stack, mut drawn) = (vec![Affine::IDENTITY], Vec::new());
+        for item in &list.items {
+            match item {
+                DisplayItem::PushTransform(a) => {
+                    let next = mul(*stack.last().unwrap(), *a);
+                    stack.push(next);
+                    drawn.push(next);
+                }
+                DisplayItem::PushClip(_) => stack.push(*stack.last().unwrap()),
+                DisplayItem::Pop => {
+                    stack.pop();
+                }
+                _ => {}
+            }
+        }
+        for path in [vec![0, 0, 0], vec![0, 1]] {
+            let target = TextTarget {
+                shape: ShapeAddr { slide: 0, path },
+                cell: None,
+            };
+            let (m, _) = text_frame(&pres, &target).unwrap();
+            assert!(
+                drawn
+                    .iter()
+                    .any(|d| d.0.iter().zip(m.0).all(|(a, b)| (a - b).abs() < 0.01)),
+                "{target:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_in_nested_groups_is_edited_undone_saved_and_reopened() {
+        let dir = std::env::temp_dir().join(format!("ppew-group-text-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("group.pptx");
+        ppew_ooxml::save_presentation_new(&deck(), &path).unwrap();
+        let load = || {
+            let pkg = ppew_core::package::open_package(&path, &Default::default()).unwrap();
+            let pres = ppew_ooxml::load_presentation(&pkg).unwrap();
+            (pkg, pres)
+        };
+        let (pkg, base) = load();
+        let mut pres = base.clone();
+        let (mut history, mut effects) = (History::new(), Effects::default());
+        let mut fonts = FontSystem::bundled_only();
+        let typed = [(vec![0, 0, 0], "inX"), (vec![0, 1], "X")];
+        for (child, _) in &typed {
+            let (x, y) = center(&pres, child);
+            let target = text_target_at(&pres, 0, (x, y)).unwrap();
+            assert_eq!(&target.shape.path, child);
+            let mut ed = TextEditor::new(target.clone(), TextPos::default());
+            let end = text_body(&pres, &target).map_or(TextPos::default(), |b| whole_range(b).1);
+            ed.click(end, false);
+            let mut ctx = EditCtx {
+                pres: &mut pres,
+                history: &mut history,
+                effects: &mut effects,
+            };
+            ed.insert(&mut ctx, "X", 0).unwrap();
+            // 伸びる必要があってもなくても、グループの中の道で失敗しない。
+            let _ = grow_op(&pres, &mut fonts, &target);
+        }
+        // グループの外の点は当たらない。
+        assert_eq!(text_target_at(&pres, 0, (0, 0)), None);
+        let texts = |pres: &Presentation| {
+            typed.clone().map(|(path, _)| {
+                let target = TextTarget {
+                    shape: ShapeAddr { slide: 0, path },
+                    cell: None,
+                };
+                text_body(pres, &target).map_or(String::new(), |b| {
+                    b.paragraphs.iter().map(paragraph_text).collect()
+                })
+            })
+        };
+        assert_eq!(texts(&pres), ["inX", "X"]);
+        let mut undone = pres.clone();
+        while history.undo(&mut undone).unwrap() {}
+        assert_eq!(undone, base);
+        ppew_ooxml::save_presentation(&pkg, &base, &pres, &path).unwrap();
+        assert_eq!(texts(&load().1), ["inX", "X"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

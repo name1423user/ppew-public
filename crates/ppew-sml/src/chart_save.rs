@@ -357,13 +357,15 @@ pub(crate) fn chart_changes(
     let empty = Vec::new();
     for s in 0..wb.charts.len() {
         let now = wb.charts.get(s).unwrap_or(&empty);
-        let was = map
-            .orig
-            .get(s)
-            .copied()
-            .flatten()
-            .and_then(|k| open.get(k))
-            .unwrap_or(&empty);
+        // 写した複製は、写した部品の中身と比べる
+        let copy = map.copies.iter().find(|c| c.sheet == s);
+        let copied = copy.map(|c| c.translate(wb.sheet_charts_open(c.sheet_id)));
+        let was = copied.as_ref().unwrap_or_else(|| {
+            let k = map.orig.get(s).copied().flatten();
+            k.and_then(|k| open.get(k)).unwrap_or(&empty)
+        });
+        let translated = copy.map(|c| c.translate(now));
+        let now = translated.as_ref().unwrap_or(now);
         let live = wb.charts(s as u32);
         // 開いた時の (drawing, 番号) で組む（作成・削除で並びの位置はずれる）
         let mut moves: Vec<(String, usize, ChartAnchor)> = Vec::new();
@@ -380,7 +382,8 @@ pub(crate) fn chart_changes(
                 (&c.spec, &o.spec, &l.content)
                 && now != was
             {
-                let xml = read(pkg, &c.chart.part)?;
+                let xml = load(pkg, changes, &c.chart.part)?
+                    .ok_or(SaveError::Broken("グラフの部品を読めない"))?;
                 let xml = patch_chart(&xml, was, now, chart, c)?;
                 changes.insert(c.chart.part.clone(), xml.into_bytes());
             }
@@ -432,7 +435,8 @@ pub(crate) fn chart_changes(
                 .parts
                 .get(s)
                 .ok_or(SaveError::Broken("グラフのシートが無い"))?;
-            add_charts(pkg, changes, sheet, &added)?;
+            let drawing = copy.and_then(|c| c.drawing()).cloned();
+            add_charts(pkg, changes, sheet, drawing, &added)?;
         }
     }
     Ok(())
@@ -537,13 +541,16 @@ fn add_charts(
     pkg: &Package,
     changes: &mut PartChanges,
     sheet: &str,
+    copied: Option<String>,
     added: &[(&StoredChart, &SheetChart)],
 ) -> Result<(), SaveError> {
     // 1シートに drawing は1つまで。画像だけの drawing もあるので、シートの関係から探す
-    let existing = crate::chart::rels(pkg, sheet)
-        .into_iter()
-        .find(|(_, _, ty)| ty.ends_with("/drawing"))
-        .map(|(_, t, _)| t);
+    let existing = copied.or_else(|| {
+        crate::chart::rels(pkg, sheet)
+            .into_iter()
+            .find(|(_, _, ty)| ty.ends_with("/drawing"))
+            .map(|(_, t, _)| t)
+    });
     let drawing = match existing {
         Some(d) => d,
         None => {
