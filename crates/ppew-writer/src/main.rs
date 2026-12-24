@@ -1571,7 +1571,7 @@ impl Render for WriterApp {
             }));
         if let Some(v) = &self.versions {
             let view = self.versions_view(v, window, cx);
-            self.prepare_version_page(window, cx);
+            self.prepare_version_page(cx);
             root.child(view)
         } else if self.open.is_some() {
             root.child(self.editor(window, cx))
