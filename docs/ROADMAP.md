@@ -594,7 +594,7 @@ UI-3・4・5 は別の crate なので、UI-1 の後は並べてよい。
 **画面は上の UI-6 で先に作る。ここは中身。着手の条件: UI-6 と Writer の MVP の後（WR-M5 の判定まで。⏸ は除く）。** 1案ずつ、着手時に a/b/c に分け、そのアプリの SPEC に AC を、PLAN にタスクを足してから作る。中身ができた案から普段の画面に出す。順番は仮決め: おすすめ3つ → 小 → 中 → 大。
 
 - [x] **UX-07** この数字はどこから（Sheets）｜担当 sheets-engine → sheets-ui
-- [ ] **UX-02** 出す前の点検（4アプリ。Writer から）｜担当 各 engine → 各 ui
+- [ ] **UX-02** 出す前の点検（4アプリ。Writer から）｜担当 各 engine → 各 ui（PDF 済み、D-186。Writer は engine のみ）
 - [ ] **UX-01** 前の版をのぞく（4アプリ）｜担当 ui（ppew-ui の共通部品）→ 各 ui（Writer 済み）
 - [x] **UX-06** 練習の記録（Slides）｜担当 ui
 - [x] **UX-11** 見出しを整える（Writer）｜担当 writer-engine → writer-ui
@@ -605,7 +605,7 @@ UI-3・4・5 は別の crate なので、UI-1 の後は並べてよい。
 - [x] **UX-09** 試し書き（Sheets）｜担当 sheets-engine → sheets-ui
 - [ ] **UX-10** 空欄を順に埋める（Writer・PDF）｜担当 writer-engine・pdf-engine → 各 ui（覚える内容の守り方を security に確認）
 - [x] **UX-13a** その場でのぞく（PDF、リンクのある参照）｜担当 pdf-engine → pdf-ui
-- [ ] **UX-13b** その場でのぞく（PDF、リンクの無い「図1」などを文字から探す）｜担当 pdf-engine → pdf-ui
+- [x] **UX-13b** その場でのぞく（PDF、リンクの無い「図1」などを文字から探す）｜担当 pdf-engine → pdf-ui
 - [x] **UX-12a** 資料を横に置いて書く（Writer、.xlsx。D-185）｜担当 writer-ui
 - [ ] **UX-12b** 横に .pptx・.pdf も置く（スライドは図として入れる）｜担当 writer-ui
 - [ ] **UX-03** つながった数字（Slides・Writer・Sheets）｜担当 リード（保存先を決める）→ 各 engine → 各 ui。保存先と記録の読み書き・比べる所まで（D-167、ppew-core::links）。Sheets・Slides・Writer の画面まで（仮の決定、D-169）。残りはグラフの数字

@@ -58,6 +58,8 @@ pub enum Command {
     Versions,
     /// 注釈のまとめ（UX-14）。
     AnnotSummary,
+    /// 出す前の点検（UX-02）。
+    Preflight,
     /// 左（一覧）・右（設定）のパネルの開閉（狭い幅のときだけ効く）。
     ToggleLeft,
     ToggleRight,
@@ -346,6 +348,12 @@ pub fn entries() -> Vec<Entry> {
         "",
     );
     add(
+        Command::Preflight,
+        "出す前の点検",
+        "だすまえ てんけん 提出 送る メモ 注釈 添付 作成者 名前 確認 check preflight",
+        "",
+    );
+    add(
         Command::ToggleReader,
         crate::reader_mode::COMMAND_NAME,
         "reader read-only 読むだけ えつらん",
@@ -427,7 +435,9 @@ pub fn category(cmd: Command) -> &'static str {
         Tool(_) | ClearSelection | SelectNext | SelectPrev | Delete | Color(_) | WidthUp
         | WidthDown | OpacityUp | OpacityDown | AnnotSummary => "注釈",
         Undo | Redo | Find | FindNext | FindPrev => "編集",
-        Save | Print | ForgetPassword | Versions | Quick(self::Quick::Recent(_)) => "ファイル",
+        Save | Print | ForgetPassword | Versions | Preflight | Quick(self::Quick::Recent(_)) => {
+            "ファイル"
+        }
         Quick(self::Quick::Calc(_)) => "計算",
         Quick(self::Quick::Find) => "検索",
         Quick(_) => "移動",
