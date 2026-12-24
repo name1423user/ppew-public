@@ -39,6 +39,11 @@ pub fn is_toggle_key(key: &str, secondary: bool, shift: bool) -> bool {
 /// ズームの段（倍率）。1 = 中央に収まる大きさ。
 pub const ZOOMS: [f32; 8] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
 
+/// ピンチの分だけ連続で拡大・縮小する。端は `ZOOMS` の両端。
+pub fn pinch_zoom(current: f32, delta: f32) -> f32 {
+    (current * (1.0 + delta)).clamp(ZOOMS[0], ZOOMS[ZOOMS.len() - 1])
+}
+
 /// 1段大きく（`up`）・小さく。端では止まる。段の間の値からは近い次の段へ。
 pub fn zoom_step(current: f32, up: bool) -> f32 {
     let next = if up {

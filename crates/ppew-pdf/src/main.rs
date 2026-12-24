@@ -2444,6 +2444,10 @@ impl PdfApp {
         )
     }
 
+    fn on_pinch(&mut self, e: &gpui::PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.with_viewer(cx, |v, _| v.set_zoom(v.zoom * (1.0 + e.delta)));
+    }
+
     fn on_scroll(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let d = e.delta.pixel_delta(px(20.0));
         let (dx, dy): (f32, f32) = (d.x.into(), d.y.into());
@@ -2656,12 +2660,11 @@ impl PdfApp {
                         MouseButton::Left,
                         cx.listener(|app, _, window, cx| app.annot_up(window, cx)),
                     );
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(canvas.on_scroll(cx.listener(Self::on_scroll)))
+                div().flex_1().min_w_0().flex().flex_col().child(
+                    canvas
+                        .on_scroll(cx.listener(Self::on_scroll))
+                        .on_pinch(cx.listener(Self::on_pinch)),
+                )
             }
         }
     }

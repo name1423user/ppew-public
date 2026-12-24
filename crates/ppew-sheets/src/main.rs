@@ -992,6 +992,11 @@ impl SheetsApp {
         }
     }
 
+    // mutants: untested — PinchEvent の配線。範囲は ui_layout::pinch_zoom のテスト
+    fn pinch(&mut self, e: &gpui::PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_zoom(ui_layout::pinch_zoom(self.zoom, e.delta), cx);
+    }
+
     // mutants: untested — ScrollEvent・cx.notify の配線。向きは sheet_view::wheel_scroll、範囲は grid.rs の scroll_by でテスト済み
     fn scroll(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let vp = self.layout(window).view();

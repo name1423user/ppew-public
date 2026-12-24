@@ -414,6 +414,7 @@ impl SheetsApp {
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_scroll(cx.listener(Self::scroll))
+            .on_pinch(cx.listener(Self::pinch))
             .relative()
             .flex_none()
             .w(px(l.grid_size.0))
