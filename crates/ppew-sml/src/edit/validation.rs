@@ -16,7 +16,7 @@ use crate::save::col_name;
 use crate::{SmlLimits, Value, Workbook, check_formula, in_grid};
 use ironcalc::base::Model;
 use ironcalc::base::cf_types::CfRuleInput;
-use ironcalc::base::types::{Color, Dxf, Fill};
+use ironcalc::base::types::{Cell, Color, Dxf, Fill};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use std::collections::{BTreeMap, BTreeSet};
@@ -314,8 +314,8 @@ impl Workbook {
     /// 入力 `text` をセルに入れてよいか。合わなければ規則の扱い（停止・注意・情報）と文を返す。
     /// 規則が無い・エラーを出さない規則・空の入力（消す）は `None`（Excel と同じく消すのは判定しない）。
     /// ブックは変えない。
-    // shortcut: 数式で決める種類（リスト以外）はブック全体を写して計算する（大きな表で数十 ms〜）。
-    // 重ければ、定数の範囲は Rust で比べる形に分ける。
+    // shortcut: ユーザー設定・上限下限が数式の規則・数式の入力は、ブック全体を写して計算する
+    // （3万の数式で約 170ms）。上限下限が定数なら、そのセルだけの本で判定する。
     pub fn check_input(&self, sheet: u32, row: i32, col: i32, text: &str) -> Option<Invalid> {
         let (_, v) = self.validation_at(sheet, row, col)?;
         // 長すぎる・深すぎる入力は `apply` が断るので、ここでは判定しない
@@ -328,7 +328,7 @@ impl Workbook {
         }
         let ok = match v.kind {
             ValidationKind::List => self.in_list(sheet, row, col, text),
-            _ => self.formula_ok(sheet, row, col, text, v),
+            _ => self.formula_ok(sheet, row, col, text, v, false),
         };
         if ok {
             return None;
@@ -378,7 +378,16 @@ impl Workbook {
     }
 
     /// 数式の規則（数値・日付・時刻・長さ・ユーザー設定）に合うか。評価できなければ通す。
-    fn formula_ok(&self, sheet: u32, row: i32, col: i32, text: &str, v: &Validation) -> bool {
+    /// `whole` はそのセルだけの本を使わない（2つの道が同じ判定になることの確認用）。
+    fn formula_ok(
+        &self,
+        sheet: u32,
+        row: i32,
+        col: i32,
+        text: &str,
+        v: &Validation,
+        whole: bool,
+    ) -> bool {
         let Some((ar, ac)) = v
             .ranges
             .iter()
@@ -416,11 +425,22 @@ impl Workbook {
             return true;
         }
         let target = format!("{}{row}", col_name(col));
-        let wb = self.model.workbook.clone();
+        let text = super::japanese_number(text).0;
+        let style = (!whole && self.input_decides(sheet, row, col, &text, v))
+            .then(|| self.model.get_style_for_cell(sheet, row, col).ok())
+            .flatten();
+        let wb = style.is_none().then(|| self.model.workbook.clone());
+        let settings = &self.model.workbook.settings;
         let r = catch_unwind(AssertUnwindSafe(move || -> Option<bool> {
-            let mut m = Model::from_workbook(wb, "en").ok()?;
-            m.set_user_input(sheet, row, col, super::japanese_number(text).0)
-                .ok()?;
+            let (mut m, sheet) = match wb {
+                Some(wb) => (Model::from_workbook(wb, "en").ok()?, sheet),
+                None => {
+                    let mut m = Model::new_empty("v", &settings.locale, &settings.tz, "en").ok()?;
+                    m.set_cell_style(0, row, col, &style?).ok()?;
+                    (m, 0)
+                }
+            };
+            m.set_user_input(sheet, row, col, text).ok()?;
             m.evaluate();
             for ws in &mut m.workbook.worksheets {
                 ws.conditional_formatting.clear();
@@ -448,6 +468,26 @@ impl Workbook {
             Some(ext.style.fill.color == mark)
         }));
         r.ok().flatten().unwrap_or(true)
+    }
+
+    /// 判定が入力とそのセルの書式だけで決まるか（本のほかのセルを読まない）。
+    fn input_decides(&self, sheet: u32, row: i32, col: i32, text: &str, v: &Validation) -> bool {
+        let constant = |s: &str| !s.trim().starts_with('=');
+        // 数式の入力（`+A1`・`-A1` も）は、ほかのセルを読む
+        let formula =
+            text.starts_with(['=', '+']) || (text.starts_with('-') && text.parse::<f64>().is_err());
+        v.kind != ValidationKind::Custom
+            && constant(&v.value1)
+            && (!v.two() || constant(&v.value2))
+            && !formula
+            // 結合の中・配列数式の上は書けない（本を写す道は「通す」になる）
+            && self.model.workbook.worksheet(sheet).is_ok_and(|ws| {
+                !ws.is_covered_cell(row, col)
+                    && !matches!(
+                        ws.sheet_data.cell(row, col).as_deref(),
+                        Some(Cell::ArrayFormula { .. } | Cell::SpillCell { .. })
+                    )
+            })
     }
 
     /// 入力規則の操作を当てる。元に戻すはシートの控えで入れ替える。
@@ -726,6 +766,88 @@ fn parse_max(xml: &[u8], max: usize) -> (Vec<Validation>, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// そのセルだけの本と、本を丸ごと写す道が同じ判定になる（書式・結合・配列数式も）。
+    #[test]
+    fn validation_one_cell_model_matches_whole_book() {
+        let mut wb = crate::new_workbook().unwrap();
+        // 1行目は素、2行目は文字列の書式、3行目は日付の書式、4行目は ' 付き、5行目は配列数式
+        wb.set_input(0, 3, 1, "2026/1/1").unwrap();
+        wb.set_input(0, 4, 1, "'1").unwrap();
+        wb.set_input(0, 5, 1, "=SEQUENCE(1,2)").unwrap();
+        let mut st = wb.model.get_style_for_cell(0, 2, 1).unwrap();
+        st.num_fmt = "@".into();
+        wb.model.set_cell_style(0, 2, 1, &st).unwrap();
+        wb.apply(crate::Edit::Merge {
+            sheet: 0,
+            range: (6, 1, 7, 1),
+        })
+        .unwrap();
+        use ValidationKind::*;
+        use ValidationOp::*;
+        let inputs = [
+            "5",
+            "0",
+            "10",
+            "11",
+            "-3",
+            "-",
+            "1.5",
+            "５",
+            "¥7",
+            "50%",
+            "1,000",
+            "abc",
+            "TRUE",
+            "#N/A",
+            "'5",
+            "2026/1/2",
+            "2025/12/31",
+            "12:30",
+            "=1+4",
+            "+A3",
+            "-A3",
+            "a@b.test",
+        ];
+        let kinds = [
+            (Whole, "0", "10"),
+            (Decimal, "-3", "1.5"),
+            (Date, "2026/1/1", "2026/12/31"),
+            (Time, "9:00", "17:30:00"),
+            (TextLength, "1", "3"),
+            (Whole, "abc", "10"),
+        ];
+        let ops = [
+            Between,
+            NotBetween,
+            Equal,
+            NotEqual,
+            GreaterThan,
+            LessThan,
+            GreaterOrEqual,
+            LessOrEqual,
+        ];
+        let mut seen = [0, 0];
+        for (kind, a, b) in kinds {
+            for op in ops {
+                let v = Validation {
+                    op,
+                    value1: a.into(),
+                    value2: b.into(),
+                    ..Validation::new(vec![(1, 1, 8, 1)], kind)
+                };
+                for row in [1, 2, 3, 4, 5, 7] {
+                    for text in inputs {
+                        let own = wb.formula_ok(0, row, 1, text, &v, false);
+                        let whole = wb.formula_ok(0, row, 1, text, &v, true);
+                        assert_eq!(own, whole, "{kind:?} {op:?} 行{row} {text}");
+                        seen[usize::from(own)] += 1;
+                    }
+                }
+            }
+        }
+        assert!(seen[0] > 0 && seen[1] > 0);
+    }
 
     fn one(xml: &str) -> (Vec<Validation>, usize) {
         parse(format!("<worksheet><dataValidations>{xml}</dataValidations></worksheet>").as_bytes())
