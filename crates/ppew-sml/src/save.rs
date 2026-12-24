@@ -710,20 +710,24 @@ fn patch_cells(
     Ok(())
 }
 
-/// `from` から `pat` を探す。コメント・CDATA・処理命令の中は飛ばす（中の `<sheetData` などを本物と誤らない）。
+/// `from` から `pat`（`<` で始まる）を探す。コメント・CDATA・処理命令の中は飛ばす（中の `<sheetData` などを
+/// 本物と誤らない）。`<` を1回ずつ見る（呼ぶたびに検索器を作ると、セルの数だけ呼ぶ保存が遅い）。
 pub(crate) fn find_markup(xml: &str, from: usize, pat: &str) -> Option<usize> {
     const SKIP: [(&str, &str); 3] = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")];
     let mut pos = from;
     loop {
-        let i = pos + xml.get(pos..)?.find(pat)?;
-        let skip = SKIP
-            .iter()
-            .filter_map(|&(o, c)| xml[pos..i].find(o).map(|k| (pos + k + o.len(), c)))
-            .min_by_key(|s| s.0);
-        let Some((body, close)) = skip else {
+        let i = pos + xml.get(pos..)?.find('<')?;
+        let rest = &xml.as_bytes()[i..];
+        if rest.starts_with(pat.as_bytes()) {
             return Some(i);
+        }
+        pos = match SKIP.iter().find(|s| rest.starts_with(s.0.as_bytes())) {
+            Some(&(open, close)) => {
+                let body = i + open.len();
+                body + xml[body..].find(close)? + close.len()
+            }
+            None => i + 1,
         };
-        pos = body + xml[body..].find(close)? + close.len();
     }
 }
 
