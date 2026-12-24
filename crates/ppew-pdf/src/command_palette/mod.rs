@@ -56,6 +56,8 @@ pub enum Command {
     ToggleReader,
     /// 前の版をのぞく（UX-01）。
     Versions,
+    /// 注釈のまとめ（UX-14）。
+    AnnotSummary,
     /// 左（一覧）・右（設定）のパネルの開閉（狭い幅のときだけ効く）。
     ToggleLeft,
     ToggleRight,
@@ -338,6 +340,12 @@ pub fn entries() -> Vec<Entry> {
         "",
     );
     add(
+        Command::AnnotSummary,
+        "注釈のまとめ",
+        "ちゅうしゃく まとめ 一覧 いちらん 色 意味 マーカー メモ word docx 書き出し summary highlight",
+        "",
+    );
+    add(
         Command::ToggleReader,
         crate::reader_mode::COMMAND_NAME,
         "reader read-only 読むだけ えつらん",
@@ -417,7 +425,7 @@ pub fn category(cmd: Command) -> &'static str {
     use Command::*;
     match cmd {
         Tool(_) | ClearSelection | SelectNext | SelectPrev | Delete | Color(_) | WidthUp
-        | WidthDown | OpacityUp | OpacityDown => "注釈",
+        | WidthDown | OpacityUp | OpacityDown | AnnotSummary => "注釈",
         Undo | Redo | Find | FindNext | FindPrev => "編集",
         Save | Print | ForgetPassword | Versions | Quick(self::Quick::Recent(_)) => "ファイル",
         Quick(self::Quick::Calc(_)) => "計算",

@@ -55,10 +55,10 @@ fn link_confirm_never_yields_approved_without_ask() {
         let base = Path::new("docs");
         assert!(matches!(
             Plan::of(&item(k, Some("a.pdf")), Some(base)),
-            Plan::Ask(_) | Plan::Ignore | Plan::Refuse
+            Plan::Ask(_) | Plan::Peek | Plan::Ignore | Plan::Refuse
         ));
     }
-    assert_eq!(Plan::of(&item(ActionKind::GoTo, None), None), Plan::Ignore);
+    assert_eq!(Plan::of(&item(ActionKind::GoTo, None), None), Plan::Peek);
     assert_eq!(Plan::of(&item(ActionKind::Uri, None), None), Plan::Ignore);
 }
 
@@ -170,7 +170,7 @@ fn link_confirm_confine_rejects_symlink_escape() {
 #[test]
 fn link_confirm_boxes_active_only_when_actionable() {
     let items = [
-        item(ActionKind::GoTo, Some("p")),
+        item(ActionKind::Named, Some("p")),
         item(ActionKind::Uri, Some("u")),
         item(ActionKind::Launch, None),
     ];

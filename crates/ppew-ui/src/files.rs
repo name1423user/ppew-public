@@ -110,6 +110,28 @@ pub fn backup_bytes_in(
     })
 }
 
+/// 聞けない終了（Dock の「終了」・ログアウト）で書き先の無い編集の退避先: 控えのフォルダの隣の
+/// `recovered/<元の名前>（回復 <時刻>）.<ext>`。時刻が名前に入るので前の退避は上書きしない。
+/// 呼ぶ側は書いた後「最近使ったファイル」に足す（次の起動で見つけられるように）。
+pub fn recovery_path(
+    backup_dir: &Path,
+    original: Option<&Path>,
+    ext: &str,
+    now: SystemTime,
+) -> io::Result<PathBuf> {
+    let dir = backup_dir.with_file_name("recovered");
+    fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    }
+    let stem = original
+        .and_then(Path::file_stem)
+        .map_or("無題".into(), |s| s.to_string_lossy());
+    Ok(dir.join(format!("{stem}（回復 {}）.{ext}", millis(now))))
+}
+
 /// `original` の控え（場所, 時刻のミリ秒）を古い順に。控えのフォルダが無ければ空。
 pub fn versions_of(dir: &Path, original: &Path) -> io::Result<Vec<(PathBuf, u128)>> {
     let key = file_key(original);
@@ -485,6 +507,23 @@ pub fn path_from_url(url: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recovery_path_keeps_name_outside_backups() {
+        let root = std::env::temp_dir().join(format!("ppew-recovery-{}", std::process::id()));
+        let at = |ms| super::UNIX_EPOCH + std::time::Duration::from_millis(ms);
+        let p = super::recovery_path(&root.join("backups"), None, "docx", at(5)).unwrap();
+        assert_eq!(p, root.join("recovered").join("無題（回復 5）.docx"));
+        assert!(p.parent().unwrap().is_dir());
+        let q = super::recovery_path(
+            &root.join("backups"),
+            Some("/a/表.xlsm".as_ref()),
+            "xlsm",
+            at(6),
+        );
+        assert_eq!(q.unwrap(), root.join("recovered").join("表（回復 6）.xlsm"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     use super::*;
     use std::io::Write;
 

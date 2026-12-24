@@ -69,6 +69,7 @@ impl WriterApp {
                     t.edit_document(|e| toc_ui::update(e, &pages).map(|_| ()));
                 });
             }
+            Command::TidyHeadings => self.tidy_scan(cx),
             Command::FigureCaption | Command::TableCaption => {
                 let field = if c == Command::TableCaption {
                     PageField::SeqTable

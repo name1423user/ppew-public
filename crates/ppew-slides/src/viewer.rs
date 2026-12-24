@@ -57,9 +57,11 @@ mod menus;
 mod notes;
 mod palette;
 mod panel;
+mod practice;
 mod reading;
 mod save;
 mod text;
+mod tidy;
 mod versions;
 
 enum Phase {
@@ -335,6 +337,9 @@ pub struct Viewer {
     preview: Option<(usize, Selection)>,
     /// 開いている「前の版をのぞく」。
     versions: Option<versions::Versions>,
+    /// 開いている「練習の記録」と「ばらつきをそろえる」。
+    report: Option<practice::Report>,
+    tidy: Option<tidy::Tidy>,
     /// 自分が最後に書いた形。裏の保存と閉じる前の保存が同時に書かないための鍵も兼ねる。
     written: Arc<Mutex<Option<Stamp>>>,
     /// 予約した自動保存（予約し直すと前のものは捨てる）。
@@ -434,6 +439,8 @@ impl Viewer {
             reload_ask: false,
             discarded: false,
             versions: None,
+            report: None,
+            tidy: None,
             preview: None,
             written: Arc::default(),
             autosave_task: None,
@@ -552,6 +559,8 @@ impl Viewer {
         window.focus(&self.focus, cx);
         self.line = None;
         self.versions = None;
+        self.report = None;
+        self.tidy = None;
         self.mode = Mode::Edit;
         self.zoom = 1.0;
         self.search = Search::default();
@@ -858,6 +867,15 @@ impl Viewer {
                 } else {
                     self.reload_answer(ppew_slides::external::ReloadChoice::SaveAs, window, cx);
                 }
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if self.report.is_some() || self.tidy.is_some() {
+            // 出ている間は資料に渡さない（Esc は発表を閉じた直後でも効く）。
+            if ks.key == "escape" {
+                self.close_report(window, cx);
+                self.close_tidy(window, cx);
             }
             cx.stop_propagation();
             return;
