@@ -52,6 +52,12 @@ subsetter = "=0.2.6"
 [profile.dev]
 debug = "line-tables-only"
 
+# 配る版（D-182）。4アプリの実行ファイルが 2〜3割小さくなる。
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
 # cargo mutants 専用（.cargo/mutants.toml）。デバッグ情報を出さず、ビルドとリンクを軽くする。
 [profile.mutants]
 inherits = "dev"

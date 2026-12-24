@@ -760,3 +760,8 @@ AC-028（全ページ表示で 500MB 以下）から逆に決める（空の画�
 - 速さは未計測（るりあ 2026-12-23「Mac で行けたんやから Windows でも速い」）。
 - 仮決め（自走）: CI の `windows` は PR では回さず必須にもしない（check.sh で約18分、release ビルドでさらに約18分）。main に入った後に check.sh、手動実行で入れる道具と起動まで確かめる。
 - 仮決め（自走）: 入れる道具は PowerShell（Windows に最初からあるもの。Rust や Python で書くと、入れる前の準備が増える）。
+
+## D-182 共通部分の最適化とリリース版のビルド設定（仮決め（自走）、2026-12-25）
+- `[profile.release]` は lto = "thin"・codegen-units = 1・strip = "symbols"。Linux で Slides 90.6→68.7MB、Sheets 92.0→69.8MB、Writer 123.3→97.3MB、PDF 90.9→59.4MB。開く速さは Writer が約2割、Sheets が約6%速く、Slides の bench-open は約3ms（約15%）遅い。release のビルドは約26分。panic は既定（unwind）のまま、落ちた場所の表示（ファイル:行）は残る。
+- 端末フォントの列挙はプロセスで1回だけにする。起動した後に入れたフォントは、再起動するまで使えない。
+- 捨てた案: fat LTO（ビルドがさらに長い。未計測）。フォントを写さず共有の型で渡す（ppew-core の公開 API が変わる）。
