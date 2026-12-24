@@ -26,7 +26,7 @@ mod shape;
 mod transition;
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{Cursor, Seek, Write};
+use std::io::{Seek, Write};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -41,7 +41,7 @@ pub use new::{save_presentation_new, save_presentation_new_to_vec};
 use crate::SaveError;
 use crate::chart::chart_diff;
 use crate::raw::{Doc, El, Kid};
-use crate::save::{PartChanges, SharedParts, write_atomically, write_zip};
+use crate::save::{PartChanges, SharedParts, out_buf, write_atomically, write_zip};
 use crate::xml::Budget;
 
 pub(crate) const NS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
@@ -161,7 +161,7 @@ pub fn save_presentation_to_vec(
     let base = resize::resized_base(base, pres);
     let mut w = Writer::new(pkg, &base)?;
     w.run(pres)?;
-    Ok(w.finish(Cursor::new(Vec::new()))?.into_inner())
+    Ok(w.finish(out_buf(pkg))?.into_inner())
 }
 
 /// 部品の関係（`_rels/*.rels`）の木。
@@ -1643,6 +1643,7 @@ fn fix_sections(root: &mut El, ids: &[u32], new_after: &HashMap<u32, Option<u32>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
 
     #[test]
     fn save_budget_overflow_stops_the_save() {

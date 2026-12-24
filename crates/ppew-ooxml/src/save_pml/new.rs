@@ -13,10 +13,9 @@ use std::path::Path;
 use ppew_core::model::{Fill, Presentation, Shape, ShapeKind, SourceRef};
 use ppew_core::package::{Limits, open_package_bytes};
 use zip::ZipWriter;
-use zip::write::SimpleFileOptions;
 
 use super::{NS_A, NS_P, NS_R, NS_RELS, PROLOG, Writer, image_content_type, image_ext};
-use crate::save::write_atomically;
+use crate::save::{entry_options, write_atomically};
 use crate::{SaveError, load_presentation};
 
 /// 元のパッケージの無い資料 `pres` を .pptx として `path` へ書き出す（一時ファイルに書いて差し替える）。
@@ -395,7 +394,9 @@ accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folH
         .into_iter()
         .map(|(n, s)| (n, [PROLOG, s.as_bytes()].concat()))
         .collect();
-    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let total: usize = parts.iter().map(|(_, d)| d.len()).sum::<usize>()
+        + images.values().map(|(_, d)| d.len()).sum::<usize>();
+    let mut zip = ZipWriter::new(Cursor::new(Vec::with_capacity(total + (64 << 10))));
     // 画像は資料モデルの中身を写さずに書く（L-3）
     let pictures = images
         .values()
@@ -405,7 +406,7 @@ accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folH
         .map(|(n, d)| (n.as_str(), &d[..]))
         .chain(pictures)
     {
-        zip.start_file(name, SimpleFileOptions::default())?;
+        zip.start_file(name, entry_options(name, data.len()))?;
         zip.write_all(data)?;
     }
     Ok(zip.finish()?.into_inner())

@@ -58,14 +58,13 @@ pub fn save_with_changes_to_vec(
     pkg: &Package,
     changes: &PartChanges,
 ) -> Result<Vec<u8>, SaveError> {
-    let out = Cursor::new(Vec::with_capacity(pkg.raw_bytes().len()));
     Ok(write_zip(
         pkg,
         changes,
         &SharedParts::new(),
         &HashSet::new(),
         false,
-        out,
+        out_buf(pkg),
     )?
     .into_inner())
 }
@@ -169,8 +168,31 @@ pub fn save_with_parts_to_vec(
     if ct_changed {
         out.insert("/[Content_Types].xml".to_owned(), ct.to_bytes());
     }
-    let w = Cursor::new(Vec::with_capacity(pkg.raw_bytes().len()));
-    Ok(write_zip(pkg, &out, &SharedParts::new(), &gone, true, w)?.into_inner())
+    Ok(write_zip(pkg, &out, &SharedParts::new(), &gone, true, out_buf(pkg))?.into_inner())
+}
+
+/// 保存結果をためる先。元の大きさに少し余りを足して先に取る（倍々に伸ばすと出力の約2倍を持つため）。
+pub(crate) fn out_buf(pkg: &Package) -> Cursor<Vec<u8>> {
+    let len = pkg.raw_bytes().len();
+    Cursor::new(Vec::with_capacity(len + len / 16 + (64 << 10)))
+}
+
+/// 書く項目の圧縮の指定。圧縮済みの形式（写真・動画・音）は無圧縮で入れる（縮まないのに時間がかかる。
+/// 46MB の PNG で約1.2秒 → 0.04秒）。中身は変わらない。
+pub(crate) fn entry_options(name: &str, len: usize) -> SimpleFileOptions {
+    const PACKED: [&str; 10] = [
+        "png", "jpg", "jpeg", "gif", "webp", "mp4", "m4v", "mov", "m4a", "mp3",
+    ];
+    let packed = name
+        .rsplit_once('.')
+        .is_some_and(|(_, e)| PACKED.iter().any(|p| e.eq_ignore_ascii_case(p)));
+    SimpleFileOptions::default()
+        .compression_method(if packed {
+            CompressionMethod::Stored
+        } else {
+            CompressionMethod::Deflated
+        })
+        .large_file(len as u64 >= u32::MAX as u64)
 }
 
 /// 呼ぶ側の部品名（`/` 始まり）を検査して正規化する。zip にパッケージの外を指す名前を書かないため。
@@ -199,11 +221,6 @@ pub(crate) fn write_zip<W: Write + Seek>(
         .collect();
     let mut src = ZipArchive::new(Cursor::new(pkg.raw_bytes()))?;
     let mut out = ZipWriter::new(out);
-    let opts = |len: usize| {
-        SimpleFileOptions::default()
-            .compression_method(CompressionMethod::Deflated)
-            .large_file(len as u64 >= u32::MAX as u64)
-    };
     for index in 0..src.len() {
         let file = src.by_index_raw(index)?;
         // 名前は Package が検査済み。フォルダの項目などは正規化できなくてもそのまま写す。
@@ -218,7 +235,8 @@ pub(crate) fn write_zip<W: Write + Seek>(
             Some((_, data)) => {
                 let name = String::from_utf8_lossy(file.name_raw()).into_owned();
                 drop(file);
-                out.start_file(name, opts(data.len()))?;
+                let opts = entry_options(&name, data.len());
+                out.start_file(name, opts)?;
                 out.write_all(data)?;
             }
             None => out.raw_copy_file(file)?,
@@ -230,7 +248,10 @@ pub(crate) fn write_zip<W: Write + Seek>(
     let mut rest: Vec<_> = pending.into_values().collect();
     rest.sort();
     for (name, data) in rest {
-        out.start_file(name.trim_start_matches('/'), opts(data.len()))?;
+        out.start_file(
+            name.trim_start_matches('/'),
+            entry_options(name, data.len()),
+        )?;
         out.write_all(data)?;
     }
     Ok(out.finish()?)
@@ -404,6 +425,23 @@ mod tests {
             (Some(io::ErrorKind::AlreadyExists), 16)
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn entry_options_stores_only_packed_media() {
+        let method = |name: &str| {
+            let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+            zip.start_file(name, entry_options(name, 4)).unwrap(); // allow-compliance
+            zip.write_all(b"data").unwrap(); // allow-compliance
+            let mut a = ZipArchive::new(zip.finish().unwrap()).unwrap(); // allow-compliance
+            a.by_index_raw(0).unwrap().compression() // allow-compliance
+        };
+        for name in ["ppt/media/image1.PNG", "ppt/media/image2.jpeg", "a.mp4"] {
+            assert_eq!(method(name), CompressionMethod::Stored, "{name}");
+        }
+        for name in ["ppt/slides/slide1.xml", "ppt/media/image3.emf", "png"] {
+            assert_eq!(method(name), CompressionMethod::Deflated, "{name}");
+        }
     }
 
     /// 指す先の無いリンクは「普通のファイルではない」、他の開けない理由はそのまま返す。
