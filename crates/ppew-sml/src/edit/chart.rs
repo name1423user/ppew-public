@@ -96,7 +96,12 @@ impl Workbook {
         st: &super::Structure,
         mut f: impl FnMut(&str) -> Option<String>,
     ) {
-        let here = self.charts.get(st.sheet as usize);
+        // 複製したシートのグラフは元のシートと同じ置き場所の番号を持つので、開いた時の控え
+        // （`charts_open`）は動かさない（控えは `sheet_open` の側）
+        let moved = self.model.workbook.worksheets.get(st.sheet as usize);
+        let moved = moved.map(|w| w.sheet_id);
+        let dup = moved.is_some_and(|id| self.duplicated_from(id).is_some());
+        let here = self.charts.get(st.sheet as usize).filter(|_| !dup);
         let here: Vec<_> = here
             .into_iter()
             .flatten()
@@ -146,11 +151,17 @@ impl Workbook {
             let on = here.contains(&c.origin);
             fix(c, on);
         }
+        for (id, list) in &mut self.history.sheet_open {
+            let on = Some(*id) == moved;
+            list.iter_mut().for_each(|c| fix(c, on));
+        }
     }
 
     /// 開いた時のグラフを控える（読み込みの最後に1回）。
     pub(crate) fn keep_open_charts(&mut self) {
         self.history.charts_open = self.charts.clone();
+        let ids = self.model.workbook.worksheets.iter().map(|w| w.sheet_id);
+        self.history.sheet_open = ids.zip(self.charts.iter().cloned()).collect();
     }
 
     /// 開いた時のグラフ（シートごと）。

@@ -119,6 +119,8 @@ pub enum Command {
     ExportPdf,
     /// PDF にして閲覧ソフトで開く（⌘P）。
     Print,
+    /// 右の欄で用紙・向き・拡大縮小・印刷範囲を変える。
+    PrintSettings,
     Open,
     /// 新しい表（⌘N。編集画面からは新しいウィンドウで）。
     NewBook,
@@ -165,6 +167,7 @@ impl Command {
                 | Command::CleanData
                 | Command::Explain
                 | Command::WhatIf
+                | Command::PrintSettings
         )
     }
 }
@@ -707,6 +710,12 @@ pub fn entries() -> Vec<Entry> {
         "",
     );
     add(Print, "印刷".into(), "いんさつ print", sc("⌘P", "Ctrl+P"));
+    add(
+        PrintSettings,
+        "印刷の設定".into(),
+        "いんさつせってい ページ設定 用紙 ようし 向き 縦 横 印刷範囲 拡大縮小 1ページに収める print setup page",
+        "",
+    );
     add(Open, "ファイルを開く".into(), "ひらく 開く open", "");
     add(
         NewBook,

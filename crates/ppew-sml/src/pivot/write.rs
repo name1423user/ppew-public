@@ -14,7 +14,7 @@
 //!   `<pivotCaches>` を足す。部品の番号は保存のときパッケージの部品から空いているものを取る
 //!   （メモリの部品名は比べる鍵のまま）。骨組みを書いてから上と同じ書き直しで中身を入れる。
 //! - 元データのシートの名前の変更は、キャッシュの `worksheetSource` の `sheet` だけ書き換える。
-//! - 行・列の挿入削除と一緒の変更、グループ化したフィールドは断る（挿入削除は struct_save::guard でも）。
+//! - 行・列の挿入削除と一緒の変更、グループ化したフィールドは断る（挿入削除だけなら struct_pivot.rs）。
 
 use super::calc::{Key, ascending, key};
 use super::{AxisField, CacheSource, CacheValue, PivotCache, PivotTable, Subtotal};
@@ -42,13 +42,6 @@ pub(crate) fn pivot_changes(
     if !wb.pivot_changed() {
         return Ok(());
     }
-    // shortcut: 挿入削除で location・元の範囲・pivotArea をずらしていない（ずらすのは挿入削除と
-    // ピボットを一緒に使う見本が来たら）
-    if wb.structure_changed() {
-        return Err(SaveError::Unsupported(
-            "行・列の挿入・削除とピボットテーブルの変更は、まだ一緒に保存できません。どちらかを元に戻すと保存できます",
-        ));
-    }
     let open = wb.pivots_open();
     let now: Vec<&PivotTable> = wb.pivots.iter().flatten().collect();
     for o in open {
@@ -66,6 +59,7 @@ pub(crate) fn pivot_changes(
             // 消したシートの表と同じ部品名の新しい表もある（番号はメモリの表から取るため）
             let o = open.iter().find(|o| o.part == t.part);
             let Some(o) = o.filter(|_| !removed.contains(&t.part)) else {
+                refuse_moved(wb)?;
                 added.push((sheet, t));
                 continue;
             };
@@ -75,6 +69,7 @@ pub(crate) fn pivot_changes(
             if same_table(t, o) {
                 continue;
             }
+            refuse_moved(wb)?;
             let items = shared_items(&t.cache, &now);
             if !done.contains(&t.cache.part.as_str()) {
                 done.push(&t.cache.part);
@@ -92,6 +87,17 @@ pub(crate) fn pivot_changes(
         rename_source(pkg, changes, c)?;
     }
     add_pivots(pkg, changes, map, &added, &now)
+}
+
+/// 作った・変えたピボットは、行・列の挿入削除と一緒には書かない。挿入削除だけなら struct_pivot.rs が
+/// 元の XML の置き場所と範囲を動かし、表は「変更なし」のまま。
+fn refuse_moved(wb: &Workbook) -> Result<(), SaveError> {
+    if wb.structure_changed() {
+        return Err(SaveError::Unsupported(
+            "行・列の挿入・削除とピボットテーブルの変更は、まだ一緒に保存できません。どちらかを元に戻すと保存できます",
+        ));
+    }
+    Ok(())
 }
 
 /// 元データの場所を除いて同じキャッシュか（シートの名前の変更だけなら書き直さない）。
