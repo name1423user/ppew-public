@@ -149,6 +149,14 @@ impl Doc {
     fn prepared(&self, i: usize) -> Option<Arc<PreparedSlide>> {
         self.slides.get(i).and_then(|s| s.prepared.clone())
     }
+
+    /// 今の版の配置が済んだ絵（発表がそのまま使う）。
+    fn ready(&self) -> Vec<Option<Arc<PreparedSlide>>> {
+        self.slides
+            .iter()
+            .map(|s| s.prepared.clone().filter(|_| s.laid == Some(s.version)))
+            .collect()
+    }
 }
 
 /// 押したキーが元に戻す・やり直しか（Mac は ⌘Z / ⇧⌘Z、それ以外は Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z）。
@@ -1349,10 +1357,11 @@ impl Viewer {
         };
         let (pres, fonts) = (doc.presentation.clone(), doc.fonts.clone());
         let package = doc.package.clone();
+        let ready = doc.ready();
         let Some(show) = Show::new_at(pres, Instant::now(), from) else {
             return; // 発表するスライドが無い（すべて非表示）
         };
-        let show = cx.new(|cx| Slideshow::new(show, fonts, package, window, cx));
+        let show = cx.new(|cx| Slideshow::new(show, fonts, package, ready, window, cx));
         self.begin_show(show, None, None, window, cx);
     }
 
@@ -1365,6 +1374,7 @@ impl Viewer {
         };
         let (pres, fonts) = (doc.presentation.clone(), doc.fonts.clone());
         let package = doc.package.clone();
+        let ready = doc.ready();
         let Some(show) = Show::new(pres.clone(), Instant::now()) else {
             return;
         };
@@ -1391,7 +1401,7 @@ impl Viewer {
             let mut made = None;
             let f = fonts.clone();
             match cx.open_window(options, |w, cx| {
-                let e = cx.new(|cx| Slideshow::new(show, f, package.clone(), w, cx));
+                let e = cx.new(|cx| Slideshow::new(show, f, package.clone(), ready.clone(), w, cx));
                 made = Some(e.clone());
                 e
             }) {
@@ -1406,7 +1416,7 @@ impl Viewer {
                     return;
                 };
                 let f = fonts.clone();
-                let e = cx.new(|cx| Slideshow::new(show, f, package.clone(), window, cx));
+                let e = cx.new(|cx| Slideshow::new(show, f, package.clone(), ready, window, cx));
                 (e, None, Some(NO_SECOND_SCREEN))
             }
         };
