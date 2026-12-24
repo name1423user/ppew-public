@@ -31,6 +31,8 @@ pub enum Command {
     SourcePane,
     /// つながった数字を元の表と比べる（UX-03）。
     CheckLinks,
+    /// 出す前の点検（UX-02）。
+    Preflight,
     /// 写しの書き出し（`EXPORT_ITEMS` の番号）。
     Export(usize),
     /// 箇条書き・番号（`LIST_ITEMS` の番号）。
@@ -212,6 +214,12 @@ pub fn entries() -> Vec<Entry> {
             C::PasteLinked,
             "表の数字をつないで貼り付ける",
             "つないで はりつけ 貼り付け 数字 表 sheets セル リンク paste link",
+            "",
+        ),
+        e(
+            C::Preflight,
+            "出す前の点検",
+            "だすまえ てんけん 提出 送る 空欄 計算 表記 コメント 変更履歴 作成者 書体 check preflight",
             "",
         ),
         e(
@@ -515,6 +523,7 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         | C::PasteLinked
         | C::SourcePane
         | C::CheckLinks
+        | C::Preflight
         | C::Para(_)
         | C::Align(_)
         | C::Effect(_)
