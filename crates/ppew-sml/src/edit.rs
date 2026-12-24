@@ -554,7 +554,9 @@ struct StructSnap {
     prints: Vec<crate::print::PrintSetupInfo>,
     charts: Vec<Vec<crate::chart::StoredChart>>,
     charts_open: Vec<Vec<crate::chart::StoredChart>>,
+    sheet_open: BTreeMap<u32, Vec<crate::chart::StoredChart>>,
     pivots: Vec<Vec<crate::pivot::PivotTable>>,
+    pivots_open: Vec<PivotTable>,
     structures: Vec<Structure>,
     sheet_changes: usize,
     filters: BTreeMap<u32, AutoFilter>,
@@ -602,6 +604,12 @@ pub(crate) struct History {
     dup_from: BTreeMap<u32, u32>,
     /// 開いた時のシート（sheetId）にある、複製で写さないもの。
     extras: BTreeMap<u32, BTreeSet<&'static str>>,
+    /// グラフ・コメントを写せないシート（sheetId。dup_copy.rs）。
+    pub(crate) no_copy: BTreeSet<u32>,
+    /// グラフ・コメントを写した複製の sheetId。
+    pub(crate) dup_objects: BTreeSet<u32>,
+    /// 開いた時の各シート（sheetId）のグラフ（複製の保存で比べる）。
+    pub(crate) sheet_open: BTreeMap<u32, Vec<crate::chart::StoredChart>>,
     /// これまでに見たいちばん大きい sheetId。新しいシートはこれより大きい番号にする（IronCalc の
     /// 既定は今あるシートの最大＋1 で、消したシートの番号を使い回し、保存で元の部品と取り違える）。
     max_sheet_id: u32,
@@ -618,7 +626,7 @@ pub(crate) struct History {
     /// 開いた時の入力規則（保存で今と比べる）。
     validations_open: BTreeMap<u32, Vec<Validation>>,
     /// 開いた時のピボット（部品名の順。保存で今と比べる）。
-    pivots_open: Vec<PivotTable>,
+    pub(crate) pivots_open: Vec<PivotTable>,
     /// 開いた時のグラフ（シートごと。保存で今と比べる）。
     charts_open: Vec<Vec<crate::chart::StoredChart>>,
     /// 範囲の書式の長方形（SH-M5-4c2、edit/wide.rs）。開いた時は空。
@@ -646,6 +654,9 @@ impl History {
             sheet_changes,
             dup_from,
             extras,
+            no_copy,
+            dup_objects,
+            sheet_open,
             max_sheet_id,
             filters,
             filters_open,
@@ -672,6 +683,9 @@ impl History {
             sheet_changes: *sheet_changes,
             dup_from: dup_from.clone(),
             extras: extras.clone(),
+            no_copy: no_copy.clone(),
+            dup_objects: dup_objects.clone(),
+            sheet_open: sheet_open.clone(),
             max_sheet_id: *max_sheet_id,
             filters: filters.clone(),
             filters_open: filters_open.clone(),
@@ -1717,6 +1731,7 @@ impl Workbook {
             });
             self.shift_charts(&st, |f| d.displace(f, (0, 1, 1), st).ok().flatten());
         }
+        self.shift_pivots(&st);
         if let Some(list) = self.history.validations.remove(&st.sheet) {
             let list = validation::shift_validations(list, &st);
             if !list.is_empty() {
@@ -1804,7 +1819,9 @@ impl Workbook {
             prints: self.prints.clone(),
             charts: self.charts.clone(),
             charts_open: self.history.charts_open.clone(),
+            sheet_open: self.history.sheet_open.clone(),
             pivots: self.pivots.clone(),
+            pivots_open: self.history.pivots_open.clone(),
             structures: self.history.structures.clone(),
             cf_open: self.history.cf_open.clone(),
             sheet_changes: self.history.sheet_changes,
@@ -1843,7 +1860,9 @@ impl Workbook {
         self.prints = snap.prints.clone();
         self.charts = snap.charts.clone();
         self.history.charts_open = snap.charts_open.clone();
+        self.history.sheet_open = snap.sheet_open.clone();
         self.pivots = snap.pivots.clone();
+        self.history.pivots_open = snap.pivots_open.clone();
         self.history.structures = snap.structures.clone();
         self.history.cf_open = snap.cf_open.clone();
         self.history.sheet_changes = snap.sheet_changes;
@@ -2011,6 +2030,7 @@ impl Workbook {
             }
             _ => return no_sheet(),
         };
+        let copies = matches!(*edit, Edit::DuplicateSheet { sheet } if self.copies_objects(sheet));
         let snap = self.whole_snap();
         let ids: Vec<u32> = self.sheet_ids();
         let top = ids.iter().copied().max().unwrap_or(0);
@@ -2067,6 +2087,10 @@ impl Workbook {
             self.history.max_sheet_id = new_id;
             self.history.dup_from.insert(new_id, source);
             self.copy_sheet_state(sheet);
+            if copies {
+                self.history.dup_objects.insert(new_id);
+                self.copy_charts(sheet, sheet + 1);
+            }
         }
         if let Some(old) = &old_name {
             // 消したシートは `name` が空で、`#REF!` になる
@@ -2214,7 +2238,8 @@ impl Workbook {
         }
         self.charts = charts;
         let open = self.history.charts_open.iter_mut();
-        for c in self.charts.iter_mut().chain(open).flatten() {
+        let by_sheet = self.history.sheet_open.values_mut();
+        for c in self.charts.iter_mut().chain(open).chain(by_sheet).flatten() {
             if let Some(spec) = &mut c.spec {
                 spec.data = spec.data.and_then(|(s, r)| m(s).map(|t| (t, r)));
             }
