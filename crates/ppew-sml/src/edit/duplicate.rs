@@ -1,5 +1,6 @@
 //! シートの複製。写すのは値・数式・書式・列幅・行高・非表示・結合・枠の固定（保存では、元のシートの
-//! XML からシートの既定の幅と高さ・表示・印刷の設定も引き継ぐ）。ほかは写さず `duplicate_losses` で知らせる。
+//! XML からシートの既定の幅と高さ・表示・印刷の設定も引き継ぐ）。グラフ・コメントは dup_copy.rs。
+//! ほかは写さず `duplicate_losses` で知らせる。
 
 use super::{Pos, SHEET_NAME_MAX_CHARS};
 use crate::{FrozenKind, Workbook};
@@ -20,6 +21,26 @@ const EXTRAS: &[(&str, &str)] = &[
     ("extLst", "拡張の設定（スパークラインなど）"),
 ];
 
+/// 写すと壊れるもの（埋め込みオブジェクト・コントロール・スライサー・ピボットグラフ）があるか。
+fn has_uncopyable(pkg: &ppew_core::package::Package, sheet: &str) -> bool {
+    let has = |part: &str, words: &[&str]| {
+        pkg.read_xml_part(part).is_ok_and(|x| {
+            let x = String::from_utf8_lossy(&x);
+            words.iter().any(|w| x.contains(w))
+        })
+    };
+    has(sheet, &["<oleObjects", "<controls"])
+        || crate::chart::rels(pkg, sheet)
+            .iter()
+            .filter(|r| r.2.ends_with("/drawing"))
+            .any(|d| {
+                has(&d.1, &["slicer", "timeslicer"])
+                    || crate::chart::rels(pkg, &d.1)
+                        .iter()
+                        .any(|c| c.2.ends_with("/chart") && has(&c.1, &["pivotSource"]))
+            })
+}
+
 /// 印刷範囲などの Excel が予約する名前。
 fn reserved(name: &str) -> bool {
     name.to_lowercase().starts_with("_xlnm")
@@ -32,6 +53,9 @@ impl Workbook {
             return;
         };
         for (path, ws) in paths.iter().zip(&self.model.workbook.worksheets) {
+            if has_uncopyable(pkg, path) {
+                self.history.no_copy.insert(ws.sheet_id);
+            }
             let Ok(xml) = pkg.read_xml_part(path) else {
                 continue;
             };
@@ -96,6 +120,10 @@ impl Workbook {
             if has {
                 out.insert(name);
             }
+        }
+        if self.copies_objects(sheet) {
+            out.remove("図形・画像・グラフ");
+            out.remove("コメント");
         }
         out.into_iter().collect()
     }

@@ -13,6 +13,7 @@ use crate::chart_save::{
     El, REL, XML_DECL, add_override, add_rel, children, drop_rel, elements, free_name, load,
     rels_name, splice,
 };
+use crate::dup_copy::Copied;
 use crate::save::{SaveError, attr, col_index, esc, sheet_paths};
 use ppew_core::package::Package;
 use ppew_ooxml::PartChanges;
@@ -36,6 +37,8 @@ pub(crate) struct SheetMap {
     pub(crate) renames: Vec<(String, String)>,
     /// シートの並び・名前・数が開いた時と違う。
     pub(crate) changed: bool,
+    /// グラフ・コメントを写した複製（dup_copy.rs）。
+    pub(crate) copies: Vec<Copied>,
 }
 
 impl SheetMap {
@@ -101,6 +104,7 @@ pub(crate) fn plan(
         stale: Vec::new(),
         renames: Vec::new(),
         changed: false,
+        copies: Vec::new(),
     };
     if !wb.sheets_changed() {
         return Ok(identity(sheet_paths(pkg)?));
@@ -176,6 +180,7 @@ pub(crate) fn plan(
     }
     let mut parts = Vec::with_capacity(ws.len());
     let mut new_rids = Vec::with_capacity(ws.len());
+    let mut copies = Vec::new();
     for o in &orig {
         match o {
             Some(k) => {
@@ -197,10 +202,39 @@ pub(crate) fn plan(
                     from
                 })
                 .find_map(|id| book.iter().find(|b| b.id == id));
-                let xml = source
+                let mut xml = source
                     .and_then(|b| pkg.read_xml_part(&b.part).ok())
                     .and_then(|x| sheet_template(&x))
                     .unwrap_or(empty);
+                let sheet = parts.len();
+                if let Some(w) = ws.get(sheet)
+                    && wb.copies_made(w.sheet_id)
+                    && let Some(b) = source
+                {
+                    // グラフの参照は、元のシートを新しいシートに、ほかは今の名前に
+                    let mut to: Vec<(String, String)> = renames
+                        .iter()
+                        .filter(|r| !r.1.is_empty() && r.0 != b.name)
+                        .cloned()
+                        .collect();
+                    to.push((b.name.clone(), w.name.clone()));
+                    let new = (part.as_str(), w.sheet_id);
+                    let (made, out) =
+                        crate::dup_copy::copy_objects(pkg, changes, &b.part, new, xml)?;
+                    xml = out;
+                    if !made.is_empty() {
+                        let from = book.iter().position(|x| x.id == b.id).unwrap_or(0);
+                        let c = Copied {
+                            sheet,
+                            sheet_id: w.sheet_id,
+                            from,
+                            source: b.part.clone(),
+                            parts: made,
+                            renames: to,
+                        };
+                        copies.push(c);
+                    }
+                }
                 changes.insert(part.clone(), xml.into_bytes());
                 add_override(pkg, changes, &part, CT_SHEET)?;
                 parts.push(part);
@@ -236,6 +270,7 @@ pub(crate) fn plan(
         stale,
         renames,
         changed: true,
+        copies,
     })
 }
 
@@ -780,7 +815,7 @@ pub(crate) fn rename_chart_refs(
         return Ok(());
     }
     let all = map.pairs();
-    if all.is_empty() {
+    if all.is_empty() && map.copies.is_empty() {
         return Ok(());
     }
     // グラフは消したシートの参照を保存値のまま残す
@@ -803,7 +838,18 @@ pub(crate) fn rename_chart_refs(
             continue;
         };
         let mut edits = Vec::new();
-        let renames = if part.starts_with("/xl/tables/") {
+        // 写したグラフは、元のシートを指す参照を写しのシートへ
+        let copy = map
+            .copies
+            .iter()
+            .find(|c| c.parts.values().any(|p| *p == part));
+        let own: Vec<(&str, &str)> = copy.map_or_else(Vec::new, |c| {
+            let r = c.renames.iter();
+            r.map(|(o, n)| (o.as_str(), n.as_str())).collect()
+        });
+        let renames = if copy.is_some() {
+            &own
+        } else if part.starts_with("/xl/tables/") {
             &all
         } else {
             &live

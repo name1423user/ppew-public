@@ -88,7 +88,9 @@ fn save_preserving(
     let cf_dxfs = crate::cond_save::plan_dxfs(&pkg, wb, &mut changes, &cf_sheets)?;
     // 行・列の挿入削除があれば、元のバイト列を開き直して式を比べる（SH-M5-1c）
     // 式を動かす構文解析の器は保存1回で1つ（SH-M5-5s26 M-3）。元の XML の式を読むので、元のシート名で作る
-    let mut orig = if ops.is_empty() {
+    // 複製で写した部品のシートに挿入削除があるときも、写した部品を動かすために要る
+    let copied = map.copies.iter().any(|c| !c.own_ops(wb).is_empty());
+    let mut orig = if ops.is_empty() && !copied {
         None
     } else {
         let o = crate::open_xlsx_bytes(original)
