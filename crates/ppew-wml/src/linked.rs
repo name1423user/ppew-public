@@ -204,6 +204,10 @@ impl LinkedNumbers {
 
     /// 場所が分かっているつながり（番号, 記録, 本文の場所）。同じ場所は新しい方だけ。
     pub fn items(&mut self, doc: &Document) -> Vec<(usize, Link, Match)> {
+        // つないだ数字が無ければ、打鍵のたびに全文を写さない（paste と update は自分で sync する）。
+        if self.links.is_empty() {
+            return vec![];
+        }
         self.sync(doc);
         (0..self.links.len())
             .filter_map(|i| {
