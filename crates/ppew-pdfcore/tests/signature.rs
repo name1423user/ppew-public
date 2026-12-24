@@ -512,9 +512,12 @@ fn verify_detects_a_changed_byte_and_a_later_append() {
         ..Default::default()
     };
     let appended = append_annotation(&saved, &note, &Limits::default()).unwrap();
-    assert_eq!(untrusted(&appended), [SignatureStatus::Modified]);
+    assert_eq!(untrusted(&appended), [SignatureStatus::Appended]);
+    // 署名した範囲が変わっていれば、追記があっても「変更あり」。
+    let both = replace(&appended, b"quick", b"quack");
+    assert_eq!(untrusted(&both), [SignatureStatus::Modified]);
     let v = verify_trusting(&appended, &made);
-    assert_eq!(statuses(&v), [SignatureStatus::Modified]);
+    assert_eq!(statuses(&v), [SignatureStatus::Appended]);
     assert_eq!(v[0].signer.as_deref(), Some("Test Signer"));
 }
 
@@ -1095,7 +1098,7 @@ fn verify_annotation_after_two_signatures_changes_only_the_last() {
             .status
     };
     assert_eq!(by("Signature1"), SignatureStatus::Valid);
-    assert_eq!(by("Signature2"), SignatureStatus::Modified);
+    assert_eq!(by("Signature2"), SignatureStatus::Appended);
 }
 
 #[test]
@@ -1350,14 +1353,14 @@ fn verify_a_fake_later_signature_does_not_hide_an_append() {
     broken[start..start + 4].copy_from_slice(b"FFFF");
     let v = verify_trusting(&broken, &made);
     assert_eq!(by(&v, "Signature2"), SignatureStatus::Unverifiable);
-    assert_eq!(by(&v, "Signature1"), SignatureStatus::Modified);
+    assert_eq!(by(&v, "Signature1"), SignatureStatus::Appended);
     // 2つ目の署名値を偽造する（ダイジェストは合う）。
     let at = start + 2 * (der_prefix(&contents).len() - 8);
     let mut forged = second.clone();
     forged[at] = if forged[at] == b'0' { b'1' } else { b'0' };
     let v = verify_trusting(&forged, &made);
     assert_eq!(by(&v, "Signature2"), SignatureStatus::Modified);
-    assert_eq!(by(&v, "Signature1"), SignatureStatus::Modified);
+    assert_eq!(by(&v, "Signature1"), SignatureStatus::Appended);
 }
 
 /// 署名ごとの上限超えは、その署名だけ確認できない。ほかの署名の結果は返る。
@@ -1477,11 +1480,11 @@ fn verify_later_signature_must_reach_the_roots_when_given() {
     let other = make_p12(EncryptionAlgorithm::PbeWithHmacSha256AndAes256);
     let by_other = sign_pdf(&appended, request(&other, None), &Limits::default()).unwrap();
     let l = Limits::default();
-    // 根は1つ目の署名者だけ: 2つ目は自分の鍵なので、1つ目は Modified のまま。
+    // 根は1つ目の署名者だけ: 2つ目は自分の鍵なので、1つ目は Appended のまま。
     let v = verify_signatures_with_roots(&by_other, &l, &[&made.cert]).unwrap();
     assert_eq!(
         statuses(&v),
-        [SignatureStatus::Modified, SignatureStatus::ValidUntrusted]
+        [SignatureStatus::Appended, SignatureStatus::ValidUntrusted]
     );
     // 根に2つ目の署名者も入れれば打ち消す。
     let v = verify_signatures_with_roots(&by_other, &l, &[&made.cert, &other.cert]).unwrap();

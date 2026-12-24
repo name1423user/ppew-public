@@ -2,7 +2,7 @@
 //! 上限つきで読む。ダイジェストは SHA-256、鍵は RSA（PKCS#1 v1.5）と P-256 だけ。ほかは「確認できない」。
 //!
 //! 判定の順: 範囲が読めない・形式が対応外 → 確認できない／ダイジェストか署名値が合わない・ByteRange が覆わない末尾がある
-//! → 署名後に変更あり／ここまで通れば、証明書の鎖が渡された信頼する根（`roots`）に届くと有効、届かなければ
+//! → 署名後に変更あり（ダイジェストと署名値が合い、追記があるだけなら「追記あり、内容は未判定」）／ここまで通れば、証明書の鎖が渡された信頼する根（`roots`）に届くと有効、届かなければ
 //! 有効（証明書は信頼されていない）。ただし後ろに追記があるなら、届かないものは確認できない。
 //! shortcut: 証明書の有効期間・失効は見ない、鎖は /Contents 内の証明書と `roots` だけで作る。OS の信頼の一覧を使うときに足す。
 
@@ -38,8 +38,11 @@ const OID_ECDSA_SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840
 pub enum SignatureStatus {
     /// ダイジェストと署名値が合い、末尾の追記もなく、信頼する根まで鎖がつながる。
     Valid,
-    /// 署名した範囲のダイジェストか署名値が合わない、または署名の後に追記されている。
+    /// 署名した範囲のダイジェストか署名値が合わない。
     Modified,
+    /// ダイジェストと署名値は合うが、署名の範囲より後ろに追記がある。追記が何を変えたかは見ていないので、
+    /// 有効とは言わない（信頼の有無も問わない）。
+    Appended,
     /// ダイジェストと署名値が合い、ファイルの末尾まで署名の範囲だが、信頼する根に届かない（自己署名など）。
     ValidUntrusted,
     /// 形式が対応外・読めない。または信頼できる根に届かない署名の後ろに、後の署名などが足されている。
@@ -442,7 +445,7 @@ fn check(
     roots: &[Certificate],
     limits: &Limits,
 ) -> (SignatureInfo, bool) {
-    use SignatureStatus::{Modified, Unverifiable, Valid, ValidUntrusted};
+    use SignatureStatus::{Appended, Modified, Unverifiable, Valid, ValidUntrusted};
     // 2つ目の値は「ダイジェストも署名値も合う」（後ろの署名自体の追記は問わない）（信頼は問わない）。
     let unverifiable = |signer, time| (info(raw, Unverifiable, signer, time), false);
     if raw.oversize {
@@ -521,8 +524,11 @@ fn check(
     let is_trusted = trusted(leaf, &certs, roots, limits);
     // 後ろの署名が前の追記を打ち消せる条件。根が渡されているときは根まで届くことも要る。
     let cancels = signed_ok && sig_ok && (roots.is_empty() || is_trusted);
-    if !signed_ok || !sig_ok || appended {
+    if !signed_ok || !sig_ok {
         return (info(raw, Modified, signer, time), cancels);
+    }
+    if appended {
+        return (info(raw, Appended, signer, time), cancels);
     }
     // 追記が後ろの署名で打ち消されていても、信頼していない署名は「追記なし」のときだけ有効と言う。
     let status = if is_trusted {
