@@ -488,7 +488,10 @@ impl Workbook {
 
 /// シートの XML の、シート直下の `<autoFilter>`（範囲・読めた列の条件・条件の列があるか）。
 pub(crate) fn parse(xml: &[u8]) -> Option<(CellRange, BTreeMap<i32, FilterCond>, bool)> {
-    use crate::print::{attrs, get};
+    use crate::print::{attrs, get, mentions};
+    if !mentions(xml, "autoFilter") {
+        return None;
+    }
     let mut r = Reader::from_reader(xml);
     let mut buf = Vec::new();
     let mut depth = 0usize;
@@ -517,9 +520,13 @@ pub(crate) fn parse(xml: &[u8]) -> Option<(CellRange, BTreeMap<i32, FilterCond>,
             _ => (None, false),
         };
         if let Some(e) = start {
-            let a = attrs(&e);
             let name = e.local_name();
             let name = name.as_ref();
+            // 属性は autoFilter とその中でだけ読む
+            let a = match range.is_some() || name == b"autoFilter" {
+                true => attrs(&e),
+                false => Vec::new(),
+            };
             // シート直下（深さ1）の autoFilter とその中だけ見る（customSheetView の中は見ない）
             if depth == 1 && name == b"autoFilter" {
                 // 外から来た数なので、シートの外・桁あふれは読まない
