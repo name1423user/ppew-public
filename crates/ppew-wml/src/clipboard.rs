@@ -137,8 +137,12 @@ impl Editor {
             }
         } else {
             // 変更履歴の印は、付いている文字と一緒に分ける
-            let mut next = next_revision_id(self.document()).max(self.revision_floor);
-            let (left, right) = split_marks(&p.revisions, pos.offset, &mut next);
+            let (left, right) = if p.revisions.is_empty() {
+                Default::default()
+            } else {
+                let mut next = next_revision_id(self.document()).max(self.revision_floor);
+                split_marks(&p.revisions, pos.offset, &mut next)
+            };
             let last = char_len(&clip.paras[n - 1].runs);
             with.extend(clip.paras[1..].iter().cloned().map(Block::Paragraph));
             if let Some(Block::Paragraph(l)) = with.last_mut() {

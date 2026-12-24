@@ -2,6 +2,7 @@
 use std::time::Instant;
 
 use ppew_core::package::{Limits, open_package_bytes};
+use ppew_wml::cell_edit::{CellAt, cell_range};
 use ppew_wml::docx::load_docx_bytes;
 use ppew_wml::edit::Pos;
 use ppew_wml::edit::{Edit, Editor, UNDO_LIMIT};
@@ -106,6 +107,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ed.undo();
     }
     rss("edited");
+    let cell = ed.document().body.iter().enumerate().find_map(|(i, b)| {
+        let Block::Table(t) = b else { return None };
+        (!t.rows.first()?.cells.first()?.is_empty()).then_some(CellAt {
+            block: i,
+            row: 0,
+            cell: 0,
+        })
+    });
+    if let Some(at) = cell {
+        let pos = cell_range(at.blocks(ed.document()).ok_or("no cell")?).0;
+        let t = Instant::now();
+        for _ in 0..50 {
+            ed.apply_in_cell(
+                at,
+                Edit::InsertText {
+                    pos,
+                    text: "a".into(),
+                },
+            )
+            .map_err(|e| format!("{e:?}"))?;
+        }
+        println!("cell key        {:8.3} ms (mean of 50)", ms(t) / 50.0);
+        for _ in 0..50 {
+            ed.undo();
+        }
+    }
+    ed.set_tracking("perf", "2026-01-01T00:00:00Z");
+    let t = Instant::now();
+    for _ in 0..50 {
+        ed.apply(Edit::InsertText {
+            pos: Pos { block, offset: 0 },
+            text: "a".into(),
+        })
+        .map_err(|e| format!("{e:?}"))?;
+    }
+    println!("tracked key     {:8.3} ms (mean of 50)", ms(t) / 50.0);
+    for _ in 0..50 {
+        ed.undo();
+    }
+    ed.stop_tracking();
     // `--bulk`: 全段落を太字にしてから保存する（変えた段落が多いときの保存の伸び方を見る。表の無い文書）
     if std::env::args().nth(2).as_deref() == Some("--bulk") {
         let last = ed.document().body.len() - 2;
