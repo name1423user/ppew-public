@@ -3,6 +3,7 @@
 // 配布版を Windows でダブルクリックしたとき、黒いコンソール窓を出さない。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod annot_summary;
 mod annotate_ui;
 mod attachments_ui;
 mod autosave;
@@ -18,6 +19,7 @@ mod ocr_ui;
 mod page_list;
 mod page_view;
 mod password_dialog;
+mod peek;
 mod reader_mode;
 mod render_cache;
 mod screen;
@@ -222,6 +224,10 @@ struct PdfApp {
     print_error: Option<String>,
     /// 開いている「前の版をのぞく」。
     versions: Option<versions_ui::Versions>,
+    /// 注釈のまとめ（UX-14）。
+    summary: annot_summary::Ui,
+    /// その場でのぞく（UX-13）。
+    peek: peek::Peek,
     /// GPUI に描かせた画像（画像の id → 画像）。使わなくなったら `release_images` が手放す。
     drawn: std::collections::HashMap<u64, Arc<gpui::Image>>,
 }
@@ -297,6 +303,8 @@ impl PdfApp {
             error: None,
             print_error: None,
             versions: None,
+            summary: Default::default(),
+            peek: Default::default(),
             drawn: Default::default(),
         }
     }
@@ -847,6 +855,7 @@ impl PdfApp {
         if let Some(v) = &self.versions {
             now.extend(v.held());
         }
+        now.extend(self.peek.image());
         let now: std::collections::HashMap<u64, Arc<gpui::Image>> =
             now.into_iter().map(|i| (i.id(), Arc::clone(i))).collect();
         for (id, old) in std::mem::replace(&mut self.drawn, now) {
@@ -997,6 +1006,7 @@ impl PdfApp {
                 &[gpui::PromptButton::ok("閉じる")],
                 cx,
             )),
+            Plan::Peek => self.peek_open(index, cx),
             Plan::Ignore => {}
         }
     }
@@ -1346,6 +1356,23 @@ impl PdfApp {
             cx.stop_propagation();
             return;
         }
+        if self.summary.dialog.is_some() {
+            if key == "escape" {
+                self.summary_close(cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if key == "escape"
+            && self.field == Field::None
+            && self.palette.is_none()
+            && !self.modal_open()
+            && self.peek.card.is_some()
+        {
+            self.peek_close(cx);
+            cx.stop_propagation();
+            return;
+        }
         if key == "escape" && self.page_menu_close(cx) {
             cx.stop_propagation();
             return;
@@ -1525,6 +1552,7 @@ impl PdfApp {
             || self.merge.is_some()
             || self.text.edit.is_some()
             || self.annot.pending.is_some()
+            || self.summary.dialog.is_some()
             || self.sigui.register.is_some()
             || self.sigui.menu.is_some()
             || self.sigui.cert_view.is_some()
@@ -2264,6 +2292,8 @@ impl PdfApp {
         }
         self.annot.saved();
         self.context = None;
+        // ページの並びが変わると、行き先と戻る先は古い。
+        self.peek = Default::default();
         // 中身が変わったら、読んだ文字の行と選びは古い。
         if !matches!((&self.base, &base), (Some(b), Some(a)) if Arc::ptr_eq(b, a)) {
             self.annot.lines = None;

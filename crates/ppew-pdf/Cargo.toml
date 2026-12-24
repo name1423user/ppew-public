@@ -12,6 +12,8 @@ gpui.workspace = true
 gpui_platform.workspace = true
 ppew-pdfcore = { path = "../ppew-pdfcore" }
 ppew-ocr = { path = "../ppew-ocr" }
+# 注釈のまとめを .docx にする（UX-14、D-183）
+ppew-wml.workspace = true
 zeroize.workspace = true
 
 # 署名の保存の結線テストで、証明書（.p12）を毎回自作するため。どれも D-124 で決めた既存の workspace 依存（新しい crate ではない）

@@ -116,7 +116,7 @@ impl PdfApp {
     }
 
     /// 一覧の行を押した: その注釈を選んで、見える所まで動かす。
-    fn annot_go(&mut self, i: usize, cx: &mut Context<Self>) {
+    pub(crate) fn annot_go(&mut self, i: usize, cx: &mut Context<Self>) {
         if !self.form_commit() {
             return;
         }
@@ -257,7 +257,11 @@ impl PdfApp {
                 .on_click(cx.listener(move |app, _, _, cx| app.annot_go(i, cx)));
             list = list.child(row);
         }
-        list.children(ui_layout::more_note(total, LIST_MAX).map(note))
+        list.children((total > 0).then(|| {
+            button::normal("ann-summary", "まとめる", APP)
+                .on_click(cx.listener(|app, _, _, cx| app.summary_open(cx)))
+        }))
+        .children(ui_layout::more_note(total, LIST_MAX).map(note))
     }
 
     /// いま選んでいる物の種類（注釈 > フォームの欄 > ページ）。

@@ -33,7 +33,7 @@ impl Selection {
 }
 
 /// 字の左右。位置が無い行（回転など）は幅を文字数で等分する（検索と同じ）。
-fn cells(l: &TextLine) -> Vec<(f64, f64)> {
+pub(crate) fn cells(l: &TextLine) -> Vec<(f64, f64)> {
     let n = l.text.chars().count();
     if l.cells.len() == n {
         return l.cells.clone();

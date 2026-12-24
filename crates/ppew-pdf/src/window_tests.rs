@@ -761,3 +761,64 @@ fn window_double_click_on_a_form_field_types_into_it() {
     assert!(!win.shown("annot-text-field"));
     assert!(win.read(|v| v.field == crate::Field::Form && v.form.active == Some(1)));
 }
+
+/// 2ページで、1ページ目に2ページ目へのリンクとマーカー。
+fn linked_pdf() -> Vec<u8> {
+    let mut s = String::from("%PDF-1.7\n");
+    for (n, body) in [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [5 0 R 6 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+        "<< /Type /Annot /Subtype /Link /Rect [50 700 250 750] /Dest [4 0 R /XYZ 0 400 0] >>",
+        "<< /Type /Annot /Subtype /Highlight /Rect [50 500 250 520] /C [1 0.9 0] /Contents (memo) >>",
+    ]
+    .iter()
+    .enumerate()
+    {
+        s += &format!("{} 0 obj\n{body}\nendobj\n", n + 1);
+    }
+    s += "trailer\n<< /Root 1 0 R /Size 7 >>\n";
+    s.into_bytes()
+}
+
+#[test]
+fn window_peek_and_annot_summary() {
+    let dir = desk("peek");
+    let path = dir.join("a.pdf");
+    std::fs::write(&path, linked_pdf()).unwrap();
+    let settings_dir = dir.clone();
+    let p = path.clone();
+    let mut win = Win::open(1280., 800., move |_, cx| {
+        let mut app = PdfApp::new(Some(p.clone()), cx);
+        app.use_settings(settings_dir, Some(&p));
+        app
+    });
+    // リンク → のぞく → 移る → 戻る。
+    win.press("link-0");
+    assert!(win.shown("peek-card"));
+    assert!(win.read(|v| v.peek.image().is_some()));
+    win.keys("escape");
+    assert!(!win.shown("peek-card"));
+    win.press("link-0");
+    win.press("peek-jump");
+    assert!(win.read(|v| v.peek.card.is_none()));
+    assert!(win.read(|v| matches!(&v.state, State::Ready(v) if v.scroll.1 > 800.0)));
+    win.press("peek-back");
+    assert!(win.read(|v| matches!(&v.state, State::Ready(v) if v.scroll.1 == 0.0)));
+    assert!(!win.shown("peek-back"));
+
+    // まとめ → 意味を付ける → メモを直す。
+    win.press("toggle-right");
+    win.press("ann-summary");
+    assert!(win.shown("sum-export") && win.shown("sum-check-0"));
+    win.press("sum-meaning-2");
+    assert_eq!(crate::annot_summary::load_meanings(&dir)[2], 1);
+    win.keys("escape");
+    assert!(!win.shown("sum-export"));
+    win.press("ann-summary");
+    win.press("sum-memo-0");
+    assert!(win.shown("annot-text-field") && !win.shown("sum-export"));
+    // まとめを開いて閉じても、元の PDF は変わらない。
+    assert_eq!(std::fs::read(&path).unwrap(), linked_pdf());
+}
