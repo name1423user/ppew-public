@@ -559,9 +559,16 @@ impl Writer<'_> {
 }
 
 /// 新しい表と、幅か列の数を変えた表の、幅の指定の無い列を画面と同じ幅（段の幅の等分）で埋める。
-pub(super) fn fill_widths(blocks: &mut [Block], orig: &[Block], main: &str, column: f32) {
-    for b in blocks {
-        let Block::Table(t) = b else { continue };
+pub(super) fn fill_widths(
+    blocks: &mut std::borrow::Cow<[Block]>,
+    orig: &[Block],
+    main: &str,
+    column: f32,
+) {
+    for i in 0..blocks.len() {
+        let Block::Table(t) = &blocks[i] else {
+            continue;
+        };
         let old = orig.get(t.source.index).filter(|_| t.source.part == main);
         let cols = t.cols();
         if let Some(Block::Table(o)) = old
@@ -571,6 +578,9 @@ pub(super) fn fill_widths(blocks: &mut [Block], orig: &[Block], main: &str, colu
             continue;
         }
         let each = (column * 20.0 / cols.max(1) as f32).round().max(1.0) as u32;
+        let Block::Table(t) = &mut blocks.to_mut()[i] else {
+            continue;
+        };
         let widths = &mut t.layout.col_widths;
         widths.resize(cols, None);
         widths.iter_mut().for_each(|w| {
