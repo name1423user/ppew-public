@@ -411,9 +411,24 @@ impl PdfApp {
             .job()
             .filter(|_| self.watcher.state() == External::None)
             .is_some_and(|job| autosave::run(job).is_ok());
-        if !written {
-            eprintln!("終了の前に保存できませんでした");
+        // 元の場所に書けなかった編集は、別のファイルに退避する。
+        if !written && let Err(e) = self.recover() {
+            eprintln!("終了の前に保存できませんでした: {e}");
         }
+    }
+
+    /// 編集を足した PDF を退避先に書き、次の起動で開けるように最近使った一覧に足す。
+    fn recover(&self) -> Result<(), String> {
+        let job = self.job().ok_or("開いている PDF がありません")?;
+        let dir = autosave::backup_dir().ok_or("退避先が分かりません")?;
+        let now = std::time::SystemTime::now();
+        let path = ppew_ui::files::recovery_path(&dir, Some(&job.path), "pdf", now)
+            .map_err(|e| e.to_string())?;
+        autosave::save_to(job, &path)?;
+        if let Some(settings) = &self.settings_dir {
+            settings::add_recent(settings, &path);
+        }
+        Ok(())
     }
 
     /// 開いているファイルを1秒ごとに見る（読むのは裏で）。

@@ -1365,3 +1365,19 @@ fn right_click_unlinks_a_link_and_deletes_an_image() {
     assert!(a.para(0).runs.iter().any(|r| r.md_link.is_some()));
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn a_forced_quit_keeps_an_unsaved_new_document() {
+    let mut a = Win::open(1440., 900., |w, cx| {
+        WriterApp::watch_close(w, cx);
+        WriterApp::new(cx, true, None)
+    });
+    a.keys("x");
+    a.update(|v, _, _| v.flush_on_quit());
+    let kept = crate::recent::load()
+        .into_iter()
+        .find(|p| p.to_string_lossy().contains("回復"))
+        .expect("最近使った一覧に退避した文書がある");
+    let (doc, _) = crate::autosave::Autosave::open(kept).unwrap();
+    assert!(!doc.body.is_empty());
+}
