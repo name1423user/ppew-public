@@ -1,7 +1,7 @@
 //! 既存の署名の検証（PD-M1-5b、AC-011）。署名の中身（/ByteRange・/Contents・CMS・証明書）はすべて外部入力として
 //! 上限つきで読む。ダイジェストは SHA-1・256・384・512、鍵は RSA（PKCS#1 v1.5 と PSS）と
 //! ECDSA（P-256・P-384）。ほかは「確認できない」。長期検証の文書タイムスタンプ（ETSI.RFC3161）と adbe.pkcs7.sha1 も読む。
-//! SHA-1 は衝突が作れるので「有効」とは言わない（よくても「証明書は信頼されていません」）。
+//! SHA-1 は衝突が作れるので「有効」とは言わない（合っていても `ValidWeak`）。
 //!
 //! 判定の順: 範囲が読めない・形式が対応外 → 確認できない／ダイジェストか署名値が合わない・ByteRange が覆わない末尾がある
 //! → 署名後に変更あり（ダイジェストと署名値が合い、追記があるだけなら「追記あり、内容は未判定」）／ここまで通れば、証明書の鎖が渡された信頼する根（`roots`）に届くと有効、届かなければ
@@ -96,6 +96,8 @@ pub enum SignatureStatus {
     Appended,
     /// ダイジェストと署名値が合い、ファイルの末尾まで署名の範囲だが、信頼する根に届かない（自己署名など）。
     ValidUntrusted,
+    /// 合っているが SHA-1 を使う署名。衝突が作れるので、信頼の有無を問わず「有効」とは言わない。
+    ValidWeak,
     /// 形式が対応外・読めない。または信頼できる根に届かない署名の後ろに、後の署名などが足されている。
     Unverifiable,
 }
@@ -583,7 +585,7 @@ fn check(
     roots: &[Certificate],
     limits: &Limits,
 ) -> (SignatureInfo, bool) {
-    use SignatureStatus::{Appended, Modified, Unverifiable, Valid, ValidUntrusted};
+    use SignatureStatus::{Appended, Modified, Unverifiable, Valid, ValidUntrusted, ValidWeak};
     // 2つ目の値は「ダイジェストも署名値も合う」（後ろの署名自体の追記は問わない）（信頼は問わない）。
     let unverifiable = |signer, time| (info(raw, Unverifiable, signer, time), false);
     if raw.oversize {
@@ -709,7 +711,8 @@ fn check(
     let appended = end < data.len() && !later_signature;
     let is_trusted = trusted(leaf, &certs, roots, limits);
     // 後ろの署名が前の追記を打ち消せる条件。根が渡されているときは根まで届くことも要る。
-    let cancels = signed_ok && sig_ok && (roots.is_empty() || is_trusted);
+    // 根が渡されているときは、SHA-1 の署名にも打ち消させない。
+    let cancels = signed_ok && sig_ok && (roots.is_empty() || (is_trusted && !weak));
     if !signed_ok || !sig_ok {
         return (info(raw, Modified, signer, time), cancels);
     }
@@ -719,6 +722,8 @@ fn check(
     // 追記が後ろの署名で打ち消されていても、信頼していない署名は「追記なし」のときだけ有効と言う。
     let status = if is_trusted && !weak {
         Valid
+    } else if end == data.len() && weak {
+        ValidWeak
     } else if end == data.len() {
         ValidUntrusted
     } else {

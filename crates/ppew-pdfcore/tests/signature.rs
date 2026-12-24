@@ -1740,7 +1740,12 @@ fn tamper(pdf: &[u8]) -> Vec<u8> {
 fn verify_other_software_signatures() {
     for (label, pdf, signer) in OTHERS {
         let v = verify_signatures(pdf, &Limits::default()).unwrap();
-        assert_eq!(statuses(&v), [SignatureStatus::ValidUntrusted], "{label}");
+        let want = if label == "sha1" {
+            SignatureStatus::ValidWeak
+        } else {
+            SignatureStatus::ValidUntrusted
+        };
+        assert_eq!(statuses(&v), [want], "{label}");
         assert_eq!(v[0].signer.as_deref(), Some(signer), "{label}");
         let v = verify_signatures(&tamper(pdf), &Limits::default()).unwrap();
         assert_eq!(statuses(&v), [SignatureStatus::Modified], "{label}");

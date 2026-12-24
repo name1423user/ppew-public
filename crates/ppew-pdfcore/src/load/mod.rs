@@ -9,6 +9,7 @@ mod counted;
 mod limits;
 mod permissions;
 mod scan;
+mod unshare;
 
 pub use permissions::{Access, Permissions, access, permissions};
 
@@ -357,6 +358,9 @@ pub fn open_hayro(
         if scan::before_hayro(&data, limits)? {
             drop(open_lopdf(&data, password, limits)?);
         }
+        // 渡したバイト列は hayro が持つので、同じページを分ける下見の分を先に持っておく。
+        let data: std::sync::Arc<Vec<u8>> = std::sync::Arc::new(data);
+        let data_copy = data.clone();
         let pdf = hayro_syntax::Pdf::new_with_password(data, password).map_err(|e| match e {
             // mutants: untested — 守りの腕。`/Encrypt` を #xx で書いても・xref ストリームや追記の trailer にだけ置いても、手前の `before_hayro` が先に `Password` にするので届かない（`encrypt_cannot_hide_from_the_scan` で固定）
             hayro_syntax::LoadPdfError::Decryption(
@@ -365,6 +369,13 @@ pub fn open_hayro(
             _ => OpenError::Invalid,
         })?;
         scan::hayro(&pdf, limits)?;
+        if let Some(copy) = unshare::pages(&data_copy, &pdf, limits)
+            && let Ok(split) = hayro_syntax::Pdf::new(copy)
+            && split.pages().len() > pdf.pages().len()
+        {
+            scan::hayro(&split, limits)?;
+            return Ok(split);
+        }
         Ok(pdf)
     })
 }
