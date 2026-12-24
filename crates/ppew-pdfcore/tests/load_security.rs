@@ -1773,3 +1773,30 @@ mod load_security {
         );
     }
 }
+
+/// 中身の無い中間の節を何度も指すページの木は開ける（実在の PDF にある）。
+#[test]
+fn repeated_empty_page_node_opens() {
+    use lopdf::{Document, Object, dictionary};
+    let mut doc = Document::with_version("1.7");
+    let pages = doc.new_object_id();
+    let page = doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages });
+    let empty = doc.add_object(
+        dictionary! { "Type" => "Pages", "Parent" => pages, "Count" => 0, "Kids" => Vec::<Object>::new() },
+    );
+    doc.objects.insert(
+        pages,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages", "Count" => 1,
+            "Kids" => vec![page.into(), empty.into(), empty.into()],
+        }),
+    );
+    let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", root);
+    let mut data = Vec::new();
+    doc.save_to(&mut data).unwrap();
+    let limits = ppew_pdfcore::load::Limits::default();
+    ppew_pdfcore::load::open_lopdf(&data, "", &limits).unwrap();
+    let pdf = ppew_pdfcore::load::open_hayro(data, "", &limits).unwrap();
+    assert_eq!(pdf.pages().len(), 1);
+}
