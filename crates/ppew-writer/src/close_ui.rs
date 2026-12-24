@@ -2,7 +2,9 @@
 
 use gpui::{App, Context, KeyBinding, Menu, MenuItem, Window};
 
-use crate::autosave::OnClose;
+use std::time::SystemTime;
+
+use crate::autosave::{self, OnClose};
 use crate::{WriterApp, markdown_save, screen_text};
 
 gpui::actions!(ppew_writer, [Quit, CloseWindow]);
@@ -122,7 +124,7 @@ impl WriterApp {
     /// 終了の直前（Dock の「終了」・ログアウトなど）: 書ける編集だけ今ここで書く。
     /// 閲覧中でも、聞けないので書く（編集を失わない）。
     // mutants: untested — 終了の直前にだけ呼ばれる
-    fn flush_on_quit(&mut self) {
+    pub(crate) fn flush_on_quit(&mut self) {
         if self.discarded {
             return;
         }
@@ -130,14 +132,35 @@ impl WriterApp {
         let Some(o) = self.open.as_mut() else {
             return;
         };
-        // shortcut: 保存先の無い新しい文書は、聞けない終了では残らない。必要なら控えの場所へ書く。
         let lost = match o.save.on_close(o.input.rev, md_ok) {
             OnClose::Close => false,
             OnClose::Save => o.save.save(o.input.editor(), o.input.rev).is_err(),
             OnClose::Ask => true,
         };
-        if lost {
-            eprintln!("終了の前に保存できない変更がありました");
+        // 保存先の無い新しい文書や書けなかった編集は、別のファイルに退避する。
+        if lost && let Err(e) = recover(o) {
+            eprintln!("終了の前に保存できない変更がありました: {e}");
         }
     }
+}
+
+/// 編集を退避先に書き、次の起動で開けるように最近使った一覧に足す。
+fn recover(o: &mut crate::Open) -> Result<(), String> {
+    let ed = o.input.editor();
+    let original = o.save.path();
+    // マクロのある文書は .docm のまま（.docx には残せない）。
+    let ext = match original
+        .and_then(|p| p.extension())
+        .and_then(|e| e.to_str())
+    {
+        _ if ed.document().has_macros => "docm",
+        Some(e @ ("md" | "txt")) => e,
+        _ => "docx",
+    };
+    let dir = autosave::backup_dir().ok_or("退避先が分かりません")?;
+    let path = ppew_ui::files::recovery_path(&dir, original, ext, SystemTime::now())
+        .map_err(|e| e.to_string())?;
+    o.save.save_as(path.clone(), ed, o.input.rev)?;
+    crate::recent::record(&path);
+    Ok(())
 }

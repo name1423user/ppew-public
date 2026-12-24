@@ -339,29 +339,36 @@ impl SheetsApp {
         let Phase::Ready(b) = &mut self.phase else {
             return;
         };
-        // shortcut: 新しい表（保存先が無い）の編集は、聞けない終了では残らない。保存先を決める手段が要るなら控えの場所へ書く。
-        let (Some(doc), Some(f)) = (b.doc.as_ref(), b.file.as_ref()) else {
+        let Some(doc) = b.doc.as_ref() else {
             return;
         };
-        match action {
-            // 裏で上書き保存している最中に後の編集がある: 今のスレッドでもう一度書く。裏の保存が先に差し替えていたら
-            // 外での変更と区別できないので書かない（その編集は残らない）。こちらが先なら裏の保存が書くのをやめる。
-            // shortcut: 裏の保存が形を確かめてから差し替えるまでの間にこちらが書くと、古い版で上書きされうる。裏の仕事を待つ手段が要るなら直す。
-            _ if f.autosave.quit_rewrite() => {}
-            CloseAction::Save => {}
-            // 前の保存が失敗しただけなら、取り消せない終了なのでもう一度だけ書いてみる。
-            CloseAction::Ask(_) if f.autosave.manual_allowed().is_ok() => {}
-            // 控えを作っている最中・別名保存の最中・書けない本は書かない。聞けない終了なので知らせるだけ。
-            CloseAction::Wait | CloseAction::Ask(_) => {
-                eprintln!("終了の前に保存できない変更がありました");
-                return;
+        let written = match (b.file.as_ref(), action) {
+            // 保存先の無い新しい表。
+            (None, CloseAction::Close) => return,
+            (None, _) => false,
+            (Some(f), action) => {
+                match action {
+                    // 裏で上書き保存している最中に後の編集がある: 今のスレッドでもう一度書く。裏の保存が先に差し替えていたら
+                    // 外での変更と区別できないので書かない（退避する）。こちらが先なら裏の保存が書くのをやめる。
+                    // shortcut: 裏の保存が形を確かめてから差し替えるまでの間にこちらが書くと、古い版で上書きされうる。裏の仕事を待つ手段が要るなら直す。
+                    _ if f.autosave.quit_rewrite() => true,
+                    CloseAction::Save => true,
+                    // 前の保存が失敗しただけなら、取り消せない終了なのでもう一度だけ書いてみる。
+                    CloseAction::Ask(_) if f.autosave.manual_allowed().is_ok() => true,
+                    // 控えを作っている最中・別名保存の最中・書けない本は元の場所に書かない（退避する）。
+                    CloseAction::Wait | CloseAction::Ask(_) => false,
+                    CloseAction::Close => return,
+                }
             }
-            CloseAction::Close => return,
-        }
-        let written = csv_open::save_bytes(doc)
-            .and_then(|bytes| au::write(&f.path, f.watcher.known(), &bytes));
-        if !matches!(written, Ok(Saved::Done(_))) {
-            eprintln!("終了の前に保存できませんでした");
+            .then(|| {
+                csv_open::save_bytes(doc)
+                    .and_then(|bytes| au::write(&f.path, f.watcher.known(), &bytes))
+            })
+            .is_some_and(|r| matches!(r, Ok(Saved::Done(_)))),
+        };
+        // 書けなかった編集と新しい表は、別のファイルに退避する。
+        if !written && let Err(e) = recover(doc, b.file.as_ref().map(|f| f.path.as_path())) {
+            eprintln!("終了の前に保存できませんでした: {e}");
         }
     }
 
@@ -1000,6 +1007,22 @@ impl crate::sheet_view::Book {
         self.leave_field();
         self.commit_edit() && self.ask.is_none()
     }
+}
+
+/// 表を退避先に書き、次の起動で開けるように最近使った一覧に足す。
+fn recover(doc: &crate::sheet_view::Doc, original: Option<&Path>) -> Result<(), String> {
+    let dir = au::backup_dir().ok_or("退避先が分かりません")?;
+    // 拡張子は別名保存と同じ決まり（.xlsm は .xlsm のまま、.xls・.csv は .xlsx）。
+    let like = csv_open::save_as_path(doc, original.map_or_else(|| "a.xlsx".into(), PathBuf::from));
+    let ext = like.extension().and_then(|e| e.to_str()).unwrap_or("xlsx");
+    let path = ppew_ui::files::recovery_path(&dir, original, ext, std::time::SystemTime::now())
+        .map_err(|e| e.to_string())?;
+    let bytes = csv_open::save_as_job(doc)
+        .and_then(csv_open::SaveJob::run)
+        .map_err(|e| format!("{e:?}"))?;
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    crate::recent::record(&path);
+    Ok(())
 }
 
 #[cfg(test)]

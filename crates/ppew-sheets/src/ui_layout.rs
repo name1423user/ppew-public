@@ -109,6 +109,11 @@ impl Layout {
 pub const ZOOM_STEPS: [f32; 9] = [0.5, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
 
 /// 次の段。端ではそのまま。
+pub fn pinch_zoom(zoom: f32, delta: f32) -> f32 {
+    let (first, last) = (ZOOM_STEPS[0], ZOOM_STEPS[ZOOM_STEPS.len() - 1]);
+    (zoom * (1.0 + delta)).clamp(first, last)
+}
+
 pub fn step_zoom(zoom: f32, bigger: bool) -> f32 {
     let next = if bigger {
         ZOOM_STEPS.into_iter().find(|&z| z > zoom + 0.001)
@@ -335,6 +340,16 @@ pub fn font_notice(names: &[String], fonts: &mut ppew_core::layout::FontSystem) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pinch_zoom_scales_and_stops_at_ends() {
+        assert_eq!(super::pinch_zoom(1.0, 0.5), 1.5);
+        assert_eq!(
+            super::pinch_zoom(1.0, 100.0),
+            *super::ZOOM_STEPS.last().unwrap()
+        );
+        assert_eq!(super::pinch_zoom(1.0, -1.0), super::ZOOM_STEPS[0]);
+    }
+
     use super::*;
     use crate::grid::DemoSource;
 

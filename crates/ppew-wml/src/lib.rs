@@ -29,4 +29,5 @@ pub mod save_text;
 pub mod sections_edit;
 pub mod styles;
 pub mod table_edit;
+pub mod tidy_headings;
 pub mod toc;

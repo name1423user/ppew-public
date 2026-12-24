@@ -165,7 +165,7 @@ fn destination(
 }
 
 /// 名前つき移動先を探す（/Dests の辞書、/Names /Dests の名前の木）。
-fn named<'a>(doc: &'a Document, name: &[u8]) -> Result<Option<&'a Object>, OpenError> {
+pub(crate) fn named<'a>(doc: &'a Document, name: &[u8]) -> Result<Option<&'a Object>, OpenError> {
     let Ok(cat) = doc.catalog() else {
         return Ok(None);
     };

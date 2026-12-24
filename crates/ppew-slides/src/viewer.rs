@@ -10,9 +10,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    BorderStyle, Bounds, Context, Entity, FocusHandle, KeyDownEvent, MouseDownEvent,
+    AnyView, App, BorderStyle, Bounds, Context, Entity, FocusHandle, KeyDownEvent, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, ScrollStrategy, SharedString,
-    Subscription, Task, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, size,
+    StyleRefinement, Subscription, Task, UniformListScrollHandle, Window, canvas, div, point,
+    prelude::*, px, size,
 };
 use ppew_core::edit::{CellRange, History, Op};
 use ppew_core::layout::{FontSystem, layout_slide};
@@ -57,9 +58,11 @@ mod menus;
 mod notes;
 mod palette;
 mod panel;
+mod practice;
 mod reading;
 mod save;
 mod text;
+mod tidy;
 mod versions;
 
 enum Phase {
@@ -148,6 +151,14 @@ impl Doc {
 
     fn prepared(&self, i: usize) -> Option<Arc<PreparedSlide>> {
         self.slides.get(i).and_then(|s| s.prepared.clone())
+    }
+
+    /// 今の版の配置が済んだ絵（発表がそのまま使う）。
+    fn ready(&self) -> Vec<Option<Arc<PreparedSlide>>> {
+        self.slides
+            .iter()
+            .map(|s| s.prepared.clone().filter(|_| s.laid == Some(s.version)))
+            .collect()
     }
 }
 
@@ -335,6 +346,9 @@ pub struct Viewer {
     preview: Option<(usize, Selection)>,
     /// 開いている「前の版をのぞく」。
     versions: Option<versions::Versions>,
+    /// 開いている「練習の記録」と「ばらつきをそろえる」。
+    report: Option<practice::Report>,
+    tidy: Option<tidy::Tidy>,
     /// 自分が最後に書いた形。裏の保存と閉じる前の保存が同時に書かないための鍵も兼ねる。
     written: Arc<Mutex<Option<Stamp>>>,
     /// 予約した自動保存（予約し直すと前のものは捨てる）。
@@ -434,6 +448,8 @@ impl Viewer {
             reload_ask: false,
             discarded: false,
             versions: None,
+            report: None,
+            tidy: None,
             preview: None,
             written: Arc::default(),
             autosave_task: None,
@@ -552,6 +568,8 @@ impl Viewer {
         window.focus(&self.focus, cx);
         self.line = None;
         self.versions = None;
+        self.report = None;
+        self.tidy = None;
         self.mode = Mode::Edit;
         self.zoom = 1.0;
         self.search = Search::default();
@@ -858,6 +876,15 @@ impl Viewer {
                 } else {
                     self.reload_answer(ppew_slides::external::ReloadChoice::SaveAs, window, cx);
                 }
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if self.report.is_some() || self.tidy.is_some() {
+            // 出ている間は資料に渡さない（Esc は発表を閉じた直後でも効く）。
+            if ks.key == "escape" {
+                self.close_report(window, cx);
+                self.close_tidy(window, cx);
             }
             cx.stop_propagation();
             return;
@@ -1303,8 +1330,7 @@ impl Viewer {
         let handle =
             st::bounds(&doc.selection.rects(slide)).and_then(|b| st::handle_at(&b, p.0, p.1, tol));
         let hit = st::hit(slide, p.0, p.1);
-        if handle.is_none() && self.text_mouse_down(hit, p, (x, y), m.shift, event.click_count, cx)
-        {
+        if handle.is_none() && self.text_mouse_down(p, (x, y), m.shift, event.click_count, cx) {
             return;
         }
         // 何も無い所のダブルクリック: その場にテキストボックスを作る。
@@ -1350,10 +1376,11 @@ impl Viewer {
         };
         let (pres, fonts) = (doc.presentation.clone(), doc.fonts.clone());
         let package = doc.package.clone();
+        let ready = doc.ready();
         let Some(show) = Show::new_at(pres, Instant::now(), from) else {
             return; // 発表するスライドが無い（すべて非表示）
         };
-        let show = cx.new(|cx| Slideshow::new(show, fonts, package, window, cx));
+        let show = cx.new(|cx| Slideshow::new(show, fonts, package, ready, window, cx));
         self.begin_show(show, None, None, window, cx);
     }
 
@@ -1366,6 +1393,7 @@ impl Viewer {
         };
         let (pres, fonts) = (doc.presentation.clone(), doc.fonts.clone());
         let package = doc.package.clone();
+        let ready = doc.ready();
         let Some(show) = Show::new(pres.clone(), Instant::now()) else {
             return;
         };
@@ -1392,7 +1420,7 @@ impl Viewer {
             let mut made = None;
             let f = fonts.clone();
             match cx.open_window(options, |w, cx| {
-                let e = cx.new(|cx| Slideshow::new(show, f, package.clone(), w, cx));
+                let e = cx.new(|cx| Slideshow::new(show, f, package.clone(), ready.clone(), w, cx));
                 made = Some(e.clone());
                 e
             }) {
@@ -1407,7 +1435,7 @@ impl Viewer {
                     return;
                 };
                 let f = fonts.clone();
-                let e = cx.new(|cx| Slideshow::new(show, f, package.clone(), window, cx));
+                let e = cx.new(|cx| Slideshow::new(show, f, package.clone(), ready, window, cx));
                 (e, None, Some(NO_SECOND_SCREEN))
             }
         };
@@ -1617,12 +1645,35 @@ impl Overlay {
     }
 }
 
+/// 一覧の1枚の絵。中身が同じ間は前の回の描画を使い回す（ドラッグや入力のたびに塗り直さない）。
 fn slide_view(slide: Arc<PreparedSlide>, margin: f32) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, (), window, cx| paint_slide(&slide, bounds, margin, window, cx),
-    )
-    .size_full()
+    Thumb { slide, margin }
+}
+
+/// 絵を覚えておくビュー。`slide` を持っている間は同じ場所に別の絵が来ないので、場所を鍵にできる。
+#[derive(IntoElement)]
+struct Thumb {
+    slide: Arc<PreparedSlide>,
+    margin: f32,
+}
+
+impl RenderOnce for Thumb {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let key = Arc::as_ptr(&self.slide) as usize;
+        let view = window.use_keyed_state(("thumb", key), cx, |_, _| self);
+        AnyView::from(view).cached(StyleRefinement::default().size_full())
+    }
+}
+
+impl Render for Thumb {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (slide, margin) = (self.slide.clone(), self.margin);
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, cx| paint_slide(&slide, bounds, margin, window, cx),
+        )
+        .size_full()
+    }
 }
 
 #[cfg(test)]

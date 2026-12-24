@@ -266,7 +266,7 @@ pub fn labels(doc: &Document) -> Vec<Option<String>> {
     all_labels(doc).into_iter().map(|l| l.0).collect()
 }
 
-fn new_list_def(num: &mut Numbering, ordered: bool) -> u32 {
+pub(crate) fn new_list_def(num: &mut Numbering, ordered: bool) -> u32 {
     let abs_id = num.abstracts.iter().map(|a| a.id + 1).max().unwrap_or(0);
     let num_id = num.nums.iter().map(|n| n.id + 1).max().unwrap_or(1).max(1);
     let levels = (0..=MAX_LEVEL)
