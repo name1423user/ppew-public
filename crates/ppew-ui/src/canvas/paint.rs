@@ -57,19 +57,102 @@ pub struct PreparedSlide {
     images: Vec<Option<Arc<Image>>>,
     fonts: Vec<ResolvedFont>,
     tiles: Arc<Mutex<TileCache>>,
+    meshes: Arc<Mutex<MeshCache>>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct ResolvedFont {
     /// `paint_glyph` で使う番号。GPUI に登録できなければ `None`。
     gpui: Option<gpui::FontId>,
-    /// フォントの中身から作った番号（輪郭の文字のアトラスの名前に使う）。
-    content: u64,
+    /// フォントの中身から作った番号（輪郭の文字のアトラスの名前に使う）。大きいフォントは
+    /// ハッシュに数十 ms かかるので、輪郭で描くときに初めて作る。
+    content: Arc<OnceLock<u64>>,
 }
 
 /// GPUI で描けない形式は `None`。
 type CachedImage = Option<Arc<Image>>;
 type CachedFont = (Weak<[u8]>, ResolvedFont);
+
+/// 覚えておく形の頂点の合計の上限（1頂点32バイトで約6MB）。超えたら全部捨てて、使う分から作り直す。
+const MAX_VERTICES: usize = 200_000;
+
+/// 三角形に分けた形を覚えておく所。分割は楕円1つで十数 µs、破線は数十 µs かかるので毎フレームやり直さない。
+/// 鍵は形の中身と描き方なので、編集で `PreparedSlide` を作り直しても、変わらない形はそのまま使う。
+#[derive(Default)]
+struct MeshCache {
+    /// 平行移動を除いて分割したもの（スクロールしても作り直さない）。
+    meshes: HashMap<u64, Option<gpui::Path<Pixels>>>,
+    vertices: usize,
+}
+
+impl MeshCache {
+    /// `stroke` は線の太さ（画面）と破線（スライドの座標）。`None` は塗り。
+    fn get(
+        &mut self,
+        path: &Path,
+        transform: Affine,
+        stroke: Option<(f32, &[f32])>,
+    ) -> Option<gpui::Path<Pixels>> {
+        let [a, b, c, d, e, f] = transform.0;
+        let scale = scale_of(&transform);
+        let mut h = DefaultHasher::new();
+        [a, b, c, d].map(f32::to_bits).hash(&mut h);
+        if let Some((width, dash)) = stroke {
+            (width.to_bits(), dash.len()).hash(&mut h);
+            dash.iter().for_each(|v| v.to_bits().hash(&mut h));
+        }
+        stroke.is_some().hash(&mut h);
+        for el in &path.0 {
+            let (kind, pts) = match *el {
+                PathEl::MoveTo(p) => (0u8, [p; 3]),
+                PathEl::LineTo(p) => (1, [p; 3]),
+                PathEl::QuadTo(c, p) => (2, [c, p, p]),
+                PathEl::CubicTo(c1, c2, p) => (3, [c1, c2, p]),
+                PathEl::Close => (4, [Point::default(); 3]),
+            };
+            kind.hash(&mut h);
+            pts.map(|p| [p.x.to_bits(), p.y.to_bits()]).hash(&mut h);
+        }
+        let key = h.finish();
+        if !self.meshes.contains_key(&key) {
+            let builder = match stroke {
+                None => PathBuilder::fill(),
+                Some((width, dash)) => {
+                    let mut b = PathBuilder::stroke(px(width));
+                    if !dash.is_empty() {
+                        let dash: Vec<Pixels> = dash.iter().map(|d| px(d * scale)).collect();
+                        b = b.dash_array(&dash);
+                    }
+                    b
+                }
+            };
+            let st = State {
+                transform: Affine([a, b, c, d, 0.0, 0.0]),
+                clip: Rect {
+                    x0: 0.0,
+                    y0: 0.0,
+                    x1: 0.0,
+                    y1: 0.0,
+                },
+            };
+            let mesh = build(path, &st, builder);
+            if self.vertices >= MAX_VERTICES {
+                self.meshes.clear();
+                self.vertices = 0;
+            }
+            // 失敗や空の形も1と数え、数が際限なく増えないようにする。
+            self.vertices += mesh.as_ref().map_or(1, |m| m.vertices.len().max(1));
+            self.meshes.insert(key, mesh);
+        }
+        let mut mesh = self.meshes.get(&key)?.clone()?;
+        let offset = point(px(e), px(f));
+        for v in &mut mesh.vertices {
+            v.xy_position += offset;
+        }
+        mesh.bounds.origin += offset;
+        Some(mesh)
+    }
+}
 
 /// `DisplayList` のフォント（データの場所と番号）→ GPUI のフォント。ウィンドウで1つ持つ。
 #[derive(Default)]
@@ -77,6 +160,7 @@ pub struct FontRegistry {
     /// `Weak` は `images` と同じく、場所の使い回しで別のフォントを引かないため。
     resolved: HashMap<(usize, u32), CachedFont>,
     tiles: Arc<Mutex<TileCache>>,
+    meshes: Arc<Mutex<MeshCache>>,
     /// 資料モデルの画像（`Arc<[u8]>` の場所）→ GPUI の画像。編集のたびに同じ画像を写し・ハッシュし直さない。
     /// `Weak` が場所の使い回しを防ぐ。資料から消えた画像（強い参照 0）は次に足すときに捨てる。
     images: HashMap<usize, (Weak<[u8]>, CachedImage)>,
@@ -87,7 +171,7 @@ impl FontRegistry {
     fn resolve(&mut self, data: &Arc<[u8]>, index: u32, ts: &TextSystem) -> ResolvedFont {
         let key = (Arc::as_ptr(data) as *const u8 as usize, index);
         if let Some((_, font)) = self.resolved.get(&key) {
-            return *font;
+            return font.clone();
         }
         self.resolved.retain(|_, (w, _)| w.strong_count() > 0);
         let gpui = face_info(data, index).and_then(|info| {
@@ -111,13 +195,12 @@ impl FontRegistry {
                 ..Font::default()
             }))
         });
-        let mut content = DefaultHasher::new();
-        data.hash(&mut content);
         let font = ResolvedFont {
             gpui,
-            content: content.finish(),
+            content: Arc::default(),
         };
-        self.resolved.insert(key, (Arc::downgrade(data), font));
+        self.resolved
+            .insert(key, (Arc::downgrade(data), font.clone()));
         font
     }
 
@@ -157,6 +240,7 @@ impl PreparedSlide {
             images,
             fonts,
             tiles: registry.tiles.clone(),
+            meshes: registry.meshes.clone(),
         }
     }
 }
@@ -318,6 +402,20 @@ fn background(paint: &Paint, st: &State) -> Background {
 
 impl GpuiSink<'_> {
     // mutants: untested — GPUI の Window／TextSystem が要る（ウィンドウなしでは描けない）。手動確認待ち
+    fn shape(&mut self, path: &Path, paint: &Paint, stroke: Option<(f32, &[f32])>, st: &State) {
+        let mesh = self
+            .slide
+            .meshes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(path, st.transform, stroke);
+        if let Some(p) = mesh {
+            let bg = background(paint, st);
+            self.masked(st, |w, _| w.paint_path(p, bg));
+        }
+    }
+
+    // mutants: untested — GPUI の Window／TextSystem が要る（ウィンドウなしでは描けない）。手動確認待ち
     fn masked(&mut self, st: &State, f: impl FnOnce(&mut Window, &mut App)) {
         let cx = &mut *self.cx;
         self.window.with_content_mask(
@@ -332,26 +430,14 @@ impl GpuiSink<'_> {
 impl Sink for GpuiSink<'_> {
     // mutants: untested — GPUI の Window／TextSystem が要る（ウィンドウなしでは描けない）。手動確認待ち
     fn fill(&mut self, path: &Path, paint: &Paint, st: &State) {
-        if let Some(p) = build(path, st, PathBuilder::fill()) {
-            let bg = background(paint, st);
-            self.masked(st, |w, _| w.paint_path(p, bg));
-        }
+        self.shape(path, paint, None, st);
     }
 
     // mutants: untested — GPUI の Window／TextSystem が要る（ウィンドウなしでは描けない）。手動確認待ち
     fn stroke(&mut self, path: &Path, paint: &Paint, width: f32, dash: &[f32], st: &State) {
         // 細い線も消えないよう、画面で最低1ピクセルにする。
         let w = (width * scale_of(&st.transform)).max(1.0);
-        let mut b = PathBuilder::stroke(px(w));
-        if !dash.is_empty() {
-            let scale = scale_of(&st.transform);
-            let dash: Vec<Pixels> = dash.iter().map(|d| px(d * scale)).collect();
-            b = b.dash_array(&dash);
-        }
-        if let Some(p) = build(path, st, b) {
-            let bg = background(paint, st);
-            self.masked(st, |win, _| win.paint_path(p, bg));
-        }
+        self.shape(path, paint, Some((w, dash)), st);
     }
 
     // mutants: untested — GPUI の Window／TextSystem が要る（ウィンドウなしでは描けない）。手動確認待ち
@@ -467,10 +553,15 @@ impl Sink for GpuiSink<'_> {
             return;
         }
 
+        let content = *resolved.content.get_or_init(|| {
+            let mut h = DefaultHasher::new();
+            data.data.hash(&mut h);
+            h.finish()
+        });
         let run = Run::new(Style {
             data: &data.data,
             index: data.index,
-            font: resolved.content,
+            font: content,
             variations,
             bold: *synthetic_bold,
             matrix: em.map(|v| v * sf),
@@ -527,6 +618,53 @@ mod tests {
         // EMF（先頭は 1）や空は描けない。
         assert_eq!(image_format(&[1, 0, 0, 0]), None);
         assert_eq!(image_format(&[]), None);
+    }
+
+    #[test]
+    fn cached_mesh_matches_direct_build() {
+        let p = |x, y| Point { x, y };
+        let path = Path(vec![
+            PathEl::MoveTo(p(0.0, 0.0)),
+            PathEl::CubicTo(p(40.0, -20.0), p(80.0, 60.0), p(120.0, 30.0)),
+            PathEl::LineTo(p(0.0, 90.0)),
+            PathEl::Close,
+        ]);
+        let mut cache = MeshCache::default();
+        for stroke in [None, Some((2.0, &[][..])), Some((2.0, &[6.0, 3.0][..]))] {
+            // 2回目は覚えた形を、別の位置へ動かして返す。
+            for (x, y) in [(10.0, 20.0), (300.5, -40.25)] {
+                let transform = Affine([1.5, 0.0, 0.0, 1.5, x, y]);
+                let builder = match stroke {
+                    None => PathBuilder::fill(),
+                    Some((w, [])) => PathBuilder::stroke(px(w)),
+                    Some((w, dash)) => PathBuilder::stroke(px(w))
+                        .dash_array(&dash.iter().map(|d| px(d * 1.5)).collect::<Vec<_>>()),
+                };
+                let st = State {
+                    transform,
+                    clip: Rect {
+                        x0: 0.0,
+                        y0: 0.0,
+                        x1: 0.0,
+                        y1: 0.0,
+                    },
+                };
+                let want = build(&path, &st, builder).unwrap();
+                let got = cache.get(&path, transform, stroke).unwrap();
+                let near = |a: gpui::Point<Pixels>, b: gpui::Point<Pixels>| {
+                    f32::from(a.x - b.x).abs() < 0.01 && f32::from(a.y - b.y).abs() < 0.01
+                };
+                assert_eq!(got.vertices.len(), want.vertices.len());
+                assert!(near(got.bounds.origin, want.bounds.origin));
+                for (g, w) in got.vertices.iter().zip(&want.vertices) {
+                    assert!(near(g.xy_position, w.xy_position));
+                }
+            }
+        }
+        assert_eq!(cache.meshes.len(), 3, "位置だけ違えば作り直さない");
+        cache.vertices = MAX_VERTICES;
+        cache.get(&path, Affine::IDENTITY, None);
+        assert_eq!(cache.meshes.len(), 1, "上限で捨てる");
     }
 
     #[test]

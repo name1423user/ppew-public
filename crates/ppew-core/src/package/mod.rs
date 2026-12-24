@@ -96,6 +96,11 @@ impl std::fmt::Debug for Package {
 pub fn open_package(path: impl AsRef<Path>, limits: &Limits) -> Result<Package, OpenError> {
     let file = std::fs::File::open(path)?;
     let mut bytes = Vec::new();
+    // ファイルの大きさだけ先に取り、読みながら伸ばして写し直さない。取れなければ読みながら伸ばす
+    if let Ok(meta) = file.metadata() {
+        let len = meta.len().min(limits.max_total_size.saturating_add(1));
+        let _ = bytes.try_reserve_exact(usize::try_from(len).unwrap_or(0));
+    }
     file.take(limits.max_total_size.saturating_add(1))
         .read_to_end(&mut bytes)?;
     open_package_bytes(bytes, limits)
