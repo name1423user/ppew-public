@@ -11,7 +11,7 @@ mod permissions;
 mod scan;
 mod unshare;
 
-pub use permissions::{Access, Permissions, access, permissions};
+pub use permissions::{Access, Permissions, access, permissions, permissions_and_access};
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
