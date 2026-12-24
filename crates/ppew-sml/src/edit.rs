@@ -35,6 +35,7 @@ mod duplicate;
 mod find;
 mod merge;
 mod pivot;
+mod print;
 mod sort_filter;
 mod validation;
 mod wide;
@@ -110,6 +111,11 @@ pub enum Edit {
     /// 枠の固定: シートの上の `rows` 行と左の `cols` 列を固定する（0 なら固定しない。両方 0 で解除）。
     /// `rows` は 0〜1,048,575、`cols` は 0〜16,383（IronCalc の `set_frozen_rows`・`_columns` と同じ）。
     SetFreeze { sheet: u32, rows: i32, cols: i32 },
+    /// シートの印刷設定（用紙・向き・拡大縮小・印刷範囲）を `setup` にする。
+    SetPrint {
+        sheet: u32,
+        setup: crate::PrintSetupInfo,
+    },
     /// 範囲の書式を変える（`Some` の項目だけ）。列全体（1〜1,048,576 行）・行全体（1〜16,384 列）は
     /// 列・行の書式として持ち、セルを1つずつ作らない。それ以外でも広い範囲（65,536 セル以上）は、
     /// セルの無い所を範囲の書式（長方形）で持ち、セルを作らない（edit/wide.rs）。
@@ -498,6 +504,8 @@ struct SheetSnap {
     pivots: Option<Vec<Vec<PivotTable>>>,
     /// グラフの操作のときだけ、ブック全体のグラフ。
     charts: Option<Vec<Vec<crate::chart::StoredChart>>>,
+    /// 印刷設定の操作のときだけ、そのシートの設定。
+    print: Option<crate::print::PrintSetupInfo>,
 }
 
 /// シートの控えの結合。
@@ -1107,6 +1115,7 @@ impl Workbook {
                 .map(|(s, r, c, t)| ((*s, *r, *c), t.as_str()))
                 .collect(),
             Edit::SetFreeze { sheet, rows, cols } => return self.run_freeze(*sheet, *rows, *cols),
+            Edit::SetPrint { sheet, setup } => return self.run_print(*sheet, setup),
             Edit::SetColumnWidth { .. }
             | Edit::SetRowHeight { .. }
             | Edit::HideColumns { .. }
@@ -1531,6 +1540,7 @@ impl Workbook {
             }),
             pivots: None,
             charts: None,
+            print: None,
         })
     }
 
@@ -1551,8 +1561,13 @@ impl Workbook {
         });
         let pivots = snap.pivots.map(|p| std::mem::replace(&mut self.pivots, p));
         let charts = snap.charts.map(|c| std::mem::replace(&mut self.charts, c));
+        let print = snap.print.and_then(|p| {
+            let slot = self.prints.get_mut(sheet as usize)?;
+            Some(std::mem::replace(slot, p))
+        });
         let ws = self.model.workbook.worksheet_mut(sheet)?;
         Ok(SheetSnap {
+            print,
             pivots,
             charts,
             dv,
@@ -1764,6 +1779,7 @@ impl Workbook {
             .filter_map(|(p, v)| st.map_pos(p).map(|q| (q, v)))
             .collect();
         self.shift_wide(&st);
+        self.shift_print(&st);
         if self.recalculate().is_err() {
             self.restore_structure(&snap)?;
             return Err(CALC_FAILED.to_string());
@@ -1924,6 +1940,7 @@ impl Workbook {
                 ws.get(*sheet as usize).is_some_and(|w| w.name == *name)
             }
             Edit::MoveSheet { sheet, to } => sheet == to && (*sheet as usize) < ws.len(),
+            Edit::SetPrint { sheet, setup } => self.print_setup(*sheet) == *setup,
             _ => false,
         }
     }
@@ -2302,6 +2319,7 @@ impl Workbook {
             || self.has_validations()
             || self.charts.iter().any(|c| !c.is_empty())
             || self.pivots.iter().any(|p| !p.is_empty())
+            || self.prints.iter().any(|p| *p != Default::default())
     }
 
     /// `from`（シートの並びは同じ）の `has_extras` の中身を、開いた後に足したものとして写す。
@@ -2309,6 +2327,13 @@ impl Workbook {
         self.history.filters = from.history.filters.clone();
         self.history.validations = from.history.validations.clone();
         self.pivots = from.pivots.clone();
+        self.prints = from.prints.clone();
+        for p in &mut self.prints {
+            if *p != Default::default() {
+                p.page_edited = true;
+                p.area_edited |= p.print_area.is_some();
+            }
+        }
         self.charts = from.charts.clone();
         for c in self.charts.iter_mut().flatten() {
             c.origin = None;

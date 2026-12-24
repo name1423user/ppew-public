@@ -81,6 +81,7 @@ fn save_preserving(
     layout.extend(fmt_sheets.iter().copied());
     // 範囲の書式の長方形のあるシート（SH-M5-4c2。長方形の所に空のセルを書く）
     let wide_sheets = wb.wide_sheets();
+    let page_edited = wb.prints.iter().any(|p| p.page_edited);
     let styles = crate::style_save::plan(&pkg, wb, &mut changes, &fmt_sheets)?;
     // 条件付き書式が開いた時と違うシートと、足す dxf（SH-M5-1e3）
     let cf_sheets = wb.cond_changed_sheets();
@@ -104,6 +105,7 @@ fn save_preserving(
         || map.changed
         || orig.is_some()
         || !wide_sheets.is_empty()
+        || page_edited
     {
         // 依存先が別シートにもあるので、全シートの数式セルの保存値を見直す。
         for (sheet, path) in map.parts.iter().enumerate() {
@@ -127,6 +129,7 @@ fn save_preserving(
                 && !has_freeze
                 && !has_dv
                 && !has_cf
+                && !page_edited
                 && !map.changed
                 && orig.is_none()
             {
@@ -174,6 +177,11 @@ fn save_preserving(
                 touched |= fixed != xml;
                 xml = fixed;
             }
+            let print = wb.print_setup(sheet);
+            if print.page_edited {
+                xml = crate::print_save::fix_page(&xml, &print)?;
+                touched = true;
+            }
             let mut cells: Vec<(i32, i32)> = wb
                 .dirty
                 .iter()
@@ -207,6 +215,7 @@ fn save_preserving(
     crate::sheet_save::rename_chart_refs(&pkg, &mut changes, &removed, &map)?;
     // 定義を変えた・更新したピボットの部品（SH-M5-1f）。セルの出力は上の patch_cells で書いた
     crate::pivot::pivot_changes(&pkg, wb, &mut changes, &removed, &map)?;
+    crate::print_save::fix_areas(&pkg, wb, &mut changes)?;
     let out = save_with_parts_to_vec(&pkg, &changes, &removed).map_err(SaveError::Write)?;
     // 部品の関係やシートの並びまで書き換えたときは、読み直せることを確かめてから渡す
     if map.changed || !ops.is_empty() {
@@ -220,15 +229,19 @@ fn save_preserving(
 
 /// 新しい .xlsx に書けない中身があれば、その理由。
 pub(crate) fn new_refusal(wb: &Workbook) -> Option<&'static str> {
-    // shortcut: 印刷設定と保存値のセルを新しい部品に書けない（新しい表で作れるようにするときに足す）
+    // shortcut: 余白・手動の改ページと保存値のセルは新しい部品に書けない（新しい表で作れるようにするときに足す）
     let refuse = [
         (
             wb.structure_changed() && wb.pivots.iter().any(|p| !p.is_empty()),
             "ピボットテーブルのあるブックの行・列の挿入・削除は、まだ新しい .xlsx に保存できません",
         ),
         (
-            wb.prints.iter().any(|p| *p != Default::default()),
-            "印刷設定のあるブックは、まだ新しい .xlsx に保存できません",
+            wb.prints.iter().any(|p| {
+                p.margins_in != crate::PrintSetupInfo::default().margins_in
+                    || !p.row_breaks.is_empty()
+                    || !p.col_breaks.is_empty()
+            }),
+            "余白・改ページの設定のあるブックは、まだ新しい .xlsx に保存できません",
         ),
         (
             wb.frozen
