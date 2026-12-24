@@ -27,6 +27,8 @@ pub enum Command {
     Versions,
     /// Sheets でコピーしたセルの数字を、つないで貼り付ける（UX-03）。
     PasteLinked,
+    /// 資料を横に置く・閉じる（UX-12）。
+    SourcePane,
     /// つながった数字を元の表と比べる（UX-03）。
     CheckLinks,
     /// 写しの書き出し（`EXPORT_ITEMS` の番号）。
@@ -342,6 +344,12 @@ pub fn entries() -> Vec<Entry> {
             "",
         ),
         e(
+            C::SourcePane,
+            "資料を横に置く・閉じる",
+            "しりょう 横 表 xlsx excel 参照 並べる source side",
+            "",
+        ),
+        e(
             C::CycleRevisionView,
             "変更履歴の表示を切り替え",
             "track changes revision 変更履歴 すべて表示 変更後のみ",
@@ -505,6 +513,7 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         | C::Paste
         | C::PasteText
         | C::PasteLinked
+        | C::SourcePane
         | C::CheckLinks
         | C::Para(_)
         | C::Align(_)

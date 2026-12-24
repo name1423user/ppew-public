@@ -35,6 +35,7 @@ mod run_style_ui;
 mod screen;
 mod screen_text;
 mod sections_ui;
+mod source_ui;
 mod styles_ui;
 mod table_ui;
 #[cfg(test)]
@@ -362,6 +363,8 @@ struct WriterApp {
     versions: Option<versions_ui::Versions>,
     /// 次に開き終わった文書の下の帯に出す一言。
     after_load: Option<&'static str>,
+    /// 左に置いた資料（UX-12）。
+    source: source_ui::Source,
 }
 
 /// .md の確認の後にすること。
@@ -436,6 +439,7 @@ impl WriterApp {
             recent: recent::load(),
             error: None,
             outline_open: panels.outline,
+            source: Default::default(),
             side: panels.side,
             menu: None,
             context_link: None,
@@ -1362,6 +1366,7 @@ impl WriterApp {
             Command::ExportPng => self.export_png(window, cx),
             Command::Versions => self.open_versions(window, cx),
             Command::PasteLinked => self.paste_linked(cx),
+            Command::SourcePane => self.toggle_source(window, cx),
             Command::CheckLinks => self.check_links(cx),
             Command::Undo => self.act(cx, TextInput::undo),
             Command::Redo => self.act(cx, TextInput::redo),
@@ -1549,6 +1554,7 @@ impl Render for WriterApp {
             window.focus(&self.focus, cx);
             self.need_focus = false;
         }
+        self.flush_sources();
         self.prepare_pages(window, cx);
         if let Some(o) = self.open.as_mut() {
             o.sync_sel();
