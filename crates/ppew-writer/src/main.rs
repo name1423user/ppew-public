@@ -107,7 +107,7 @@ fn picked<T, E: std::fmt::Display, C>(
     }
 }
 
-/// 開いている文書。ページの描画準備は見えているページが先、残りは1フレームに1ページずつ（入力を止めない）。
+/// 開いている文書。ページの描画準備は見えているページの周りだけ（`prepare_pages`）。
 struct Open {
     save: Autosave,
     notices: Notices,
@@ -1511,34 +1511,31 @@ impl WriterApp {
         }
     }
 
-    /// 見えているページ（前の描画の位置）とキャレットを追う先のページは、このフレームで全部描けるようにする。
-    /// それが済んでいれば、残りを前から1ページだけ。
-    fn prepare_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// 見えているページ（前の描画の位置と上下に半画面）とキャレットを追う先だけ描画の準備をし、
+    /// ほかは手放す（ページ数に比例して打鍵・スクロールが重くならないように）。飛んだ先がまだなら、
+    /// 紙の描画が次のコマを頼む。
+    fn prepare_pages(&mut self, cx: &mut Context<Self>) {
         let Some(o) = self.open.as_mut() else { return };
-        let Some(first) = o.prepared.iter().position(Option::is_none) else {
-            return;
-        };
         let caret = self.follow.then(|| o.head_caret()).flatten().map(|c| c.0);
         let view = self.scroll.bounds();
+        let near = view.dilate(view.size.height * 0.5);
         let bounds = self.page_bounds.borrow();
-        let mut now: Vec<usize> = (first..o.prepared.len())
-            .filter(|&i| o.prepared[i].is_none())
-            .filter(|&i| caret == Some(i) || bounds.get(i).is_some_and(|b| b.intersects(&view)))
-            .collect();
-        if now.is_empty() {
-            now.push(first);
-        }
-        for i in now {
-            if let Some(list) = o.view.page(i) {
-                o.prepared[i] = Some(Arc::new(PreparedSlide::new(
+        let seen = |i: usize| bounds.get(i).is_some_and(|b| b.intersects(&near));
+        // 開いた直後など、位置がまだ分からなければ1ページ目。
+        let unknown = !(0..o.prepared.len()).any(seen);
+        for (i, slot) in o.prepared.iter_mut().enumerate() {
+            if !(seen(i) || caret == Some(i) || (unknown && i == 0)) {
+                *slot = None;
+            } else if slot.is_none()
+                && let Some(list) = o.view.page(i)
+            {
+                *slot = Some(Arc::new(PreparedSlide::new(
                     list,
                     &mut self.registry,
                     cx.text_system(),
                 )));
             }
         }
-        // render 中の cx.notify() は次の描画を予約しないので、フレームを頼む。
-        window.request_animation_frame();
     }
 
     /// このウィンドウで新しい文書を始める（起動画面の「新しく作る」）。
@@ -1564,7 +1561,7 @@ impl Render for WriterApp {
             self.need_focus = false;
         }
         self.flush_sources();
-        self.prepare_pages(window, cx);
+        self.prepare_pages(cx);
         if let Some(o) = self.open.as_mut() {
             o.sync_sel();
         }
@@ -1593,7 +1590,7 @@ impl Render for WriterApp {
             }));
         if let Some(v) = &self.versions {
             let view = self.versions_view(v, window, cx);
-            self.prepare_version_page(window, cx);
+            self.prepare_version_page(cx);
             root.child(view)
         } else if self.open.is_some() {
             root.child(self.editor(window, cx))

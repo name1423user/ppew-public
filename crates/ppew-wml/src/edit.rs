@@ -824,9 +824,12 @@ impl Editor {
                 let mut left = p.clone();
                 let mut right = p.clone();
                 (left.runs, right.runs) = divide_runs(&p.runs, pos.offset);
-                let mut next = next_revision_id(&self.doc).max(self.revision_floor);
-                (left.revisions, right.revisions) =
-                    split_marks(&p.revisions, pos.offset, &mut next);
+                // 新しい id が要るのは印を分けるときだけ（文書全体を舐めるので、印が無ければ数えない）
+                if !p.revisions.is_empty() {
+                    let mut next = next_revision_id(&self.doc).max(self.revision_floor);
+                    (left.revisions, right.revisions) =
+                        split_marks(&p.revisions, pos.offset, &mut next);
+                }
                 refresh_marks(&mut left);
                 refresh_marks(&mut right);
                 keep_joined(&mut right.runs, &p.runs);

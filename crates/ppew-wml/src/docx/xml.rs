@@ -98,12 +98,33 @@ fn new_node(e: &quick_xml::events::BytesStart, budget: &mut Budget) -> Result<No
 
 /// 最初の要素（根）を返す。要素が無ければ `None`。
 pub(super) fn parse_tree(xml: &[u8], budget: &mut Budget) -> Result<Option<Node>, LoadError> {
+    parse_tree_taking(xml, budget, None)
+}
+
+/// 根の直下の最初の `body` の子を、閉じるたびに受け取る。
+pub(super) type Take<'a> = &'a mut dyn FnMut(Node);
+
+/// `parse_tree` で、`take` があれば本文の子を木に残さず渡す（大きい本文の木を丸ごと持たない）。
+pub(super) fn parse_tree_taking(
+    xml: &[u8],
+    budget: &mut Budget,
+    mut take: Option<Take>,
+) -> Result<Option<Node>, LoadError> {
     let mut r = Reader::from_reader(xml);
     let mut buf = Vec::new();
     let mut stack: Vec<Node> = Vec::new();
     let mut root: Option<Node> = None;
     // 閉じた要素を親（無ければ根）につなぐ。
-    fn attach(stack: &mut [Node], root: &mut Option<Node>, n: Node) {
+    fn attach(stack: &mut [Node], root: &mut Option<Node>, take: &mut Option<Take>, n: Node) {
+        if let ([_, body], Some(f)) = (&*stack, take.as_mut())
+            && body.name == "body"
+        {
+            return f(n);
+        }
+        // 受け取るのは最初の `body` だけ（兄弟を毎回探すと二次になるので、閉じた時に外す）
+        if stack.len() == 1 && n.name == "body" {
+            *take = None;
+        }
         match stack.last_mut() {
             Some(p) => p.children.push(n),
             None => {
@@ -126,10 +147,10 @@ pub(super) fn parse_tree(xml: &[u8], budget: &mut Budget) -> Result<Option<Node>
                 }
                 stack.push(n);
             }
-            Event::Empty(e) => attach(&mut stack, &mut root, new_node(&e, budget)?),
+            Event::Empty(e) => attach(&mut stack, &mut root, &mut take, new_node(&e, budget)?),
             Event::End(_) => {
                 if let Some(n) = stack.pop() {
-                    attach(&mut stack, &mut root, n);
+                    attach(&mut stack, &mut root, &mut take, n);
                 }
             }
             Event::Text(t) => {

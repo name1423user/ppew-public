@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ppew_core::display_list::{
     Affine, DisplayItem, DisplayList, FontId, ImageId, Paint, Path, PathEl, Point, Size,
@@ -263,9 +264,86 @@ pub fn layout_body_again(
     vertical: bool,
     view: RevisionView,
 ) -> BodyLayout {
+    if fonts.is_empty() {
+        prewarm(fonts, doc, vertical, view);
+    }
     let body = layout_passes(fonts, doc, vertical, view);
     fonts.drop_unused();
     body
+}
+
+/// 並列で先に配置する段落の最少の数。
+const PARALLEL_MIN: usize = 200;
+
+/// 最初の配置を速くする: 本文の段落を複数のスレッドで配置して控えに入れる。
+/// 結果はこのあとの `layout_pass` が控えの入力を見比べて使うので、外れた段落は組み直されるだけ。
+/// shortcut: 表の中・脚注・フィールドの値・回り込みの図を避ける段落は先に配置しない。
+fn prewarm(fonts: &mut Fonts, doc: &Document, vertical: bool, view: RevisionView) {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    if threads < 2 || doc.body.len() < PARALLEL_MIN {
+        return;
+    }
+    let of_body = doc.block_sections();
+    let line_lens: Vec<f32> = match doc.sections.is_empty() {
+        true => vec![PageGeometry::from_section(&Section::default())],
+        false => doc
+            .sections
+            .iter()
+            .map(PageGeometry::from_section)
+            .collect(),
+    }
+    .into_iter()
+    .map(|mut g| {
+        if vertical {
+            g.columns = 1;
+            g.column_height()
+        } else {
+            g.column_width()
+        }
+    })
+    .collect();
+    let jobs: Vec<(&Paragraph, Option<String>, f32)> = doc
+        .body
+        .iter()
+        .zip(crate::numbering::all_labels(doc))
+        .enumerate()
+        .filter_map(|(i, (b, (number, _)))| {
+            let DocBlock::Paragraph(p) = b else {
+                return None;
+            };
+            let section = of_body.get(i).copied().unwrap_or(0);
+            Some((p, number, line_lens.get(section).copied().unwrap_or(1.0)))
+        })
+        .collect();
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut own = Fonts::with_vertical(vertical);
+        // 段落の長さの偏りがあるので、少しずつ取り合う。
+        loop {
+            let start = next.fetch_add(32, Ordering::Relaxed);
+            if start >= jobs.len() {
+                return own;
+            }
+            for (p, number, width) in jobs.iter().skip(start).take(32) {
+                let st = doc.resolve_style(p.style_id.as_deref());
+                let mut fmt = para_fmt(doc, p, st.as_ref());
+                let size = para_size(doc, st.as_ref());
+                let runs = faced(doc, st.as_ref(), shown_runs(p, view).0);
+                let number = number.clone();
+                para_label(&mut own, doc, p, st.as_ref(), &runs, size, number, &mut fmt);
+                layout_kept(&mut own, &runs, size, *width, &fmt, None);
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        for h in handles {
+            // 落ちたスレッドの分は、後で普通に配置する。
+            if let Ok(own) = h.join() {
+                fonts.absorb(own);
+            }
+        }
+    });
 }
 
 fn layout_passes(
@@ -375,12 +453,17 @@ fn layout_pass(
                 let mut fmt = para_fmt(doc, p, st.as_ref());
                 let size = para_size(doc, st.as_ref());
                 let (mut runs, m) = shown_runs(p, view);
-                let mut chars = view_chars(p, view)
-                    .into_iter()
-                    .map(|(c, _, i)| (c, i))
-                    .collect::<Vec<_>>();
+                // `substitute` と `view_chars` は写しを作るので、要る段落だけで呼ぶ。
+                let has_field = runs
+                    .iter()
+                    .any(|r| r.field.is_some() || r.new_field.is_some());
+                let mut chars = if has_field || p.runs.iter().any(|r| r.note_ref.is_some()) {
+                    plain_chars(p, view)
+                } else {
+                    vec![]
+                };
                 // shortcut: 変更履歴のある段落と表の中は、保存されている値のまま出す。
-                if p.revisions.is_empty() {
+                if has_field && p.revisions.is_empty() {
                     let page = pages
                         .get(&blocks.len())
                         .map(|(n, t, f)| (*n, *t, f.as_deref()));
@@ -979,6 +1062,14 @@ fn shown_runs(p: &Paragraph, view: RevisionView) -> (Cow<'_, [Run]>, Option<Vec<
     (Cow::Owned(runs), Some(kinds))
 }
 
+/// 見せ方に応じた（文字, 本文の中の文字番号）。
+fn plain_chars(p: &Paragraph, view: RevisionView) -> Vec<(char, Option<usize>)> {
+    view_chars(p, view)
+        .into_iter()
+        .map(|(c, _, i)| (c, i))
+        .collect()
+}
+
 fn para_height(gl: &GlyphLayout) -> f32 {
     gl.para.fmt.space_before + gl.para.heights.iter().sum::<f32>() + gl.para.fmt.space_after
 }
@@ -1029,10 +1120,11 @@ fn cell_para(
     let runs = faced(doc, st.as_ref(), runs);
     let label = para_label(fonts, doc, p, st.as_ref(), &runs, size, number, &mut fmt);
     let mut gl = layout_kept(fonts, &runs, size, width, &fmt, None);
-    let chars: Vec<_> = view_chars(p, view)
-        .into_iter()
-        .map(|(c, _, i)| (c, i))
-        .collect();
+    let chars = if p.runs.iter().any(|r| r.note_ref.is_some()) {
+        plain_chars(p, view)
+    } else {
+        vec![]
+    };
     let (mut note_marks, mut note_paras) = (vec![], vec![]);
     for (line, x, mark, paras) in notes.place(fonts, doc, p, &mut gl, &chars, size) {
         note_marks.push((line, x, mark));
@@ -2137,6 +2229,32 @@ mod tests {
             })
             .collect();
         (n, t)
+    }
+
+    #[test]
+    fn parallel_first_layout_draws_the_same_pages() {
+        let mut d = doc();
+        let p = d.body[0].clone();
+        d.body = (0..PARALLEL_MIN + 50)
+            .map(|i| {
+                let mut p = p.clone();
+                if let DocBlock::Paragraph(p) = &mut p {
+                    p.runs[0].text = format!("{i} {}", "あいうえお".repeat(i % 20));
+                }
+                p
+            })
+            .collect();
+        let pages = |fonts: &mut Fonts| {
+            let b = layout_body_again(fonts, &d, false, RevisionView::Final);
+            let laid = paginate_body(&b);
+            page_displays(&b, &laid).collect::<Vec<_>>()
+        };
+        // 控えがある道具では先回りの配置をしない（逐次）。
+        let mut used = Fonts::default();
+        layout_kept(&mut used, &[], 10.0, 100.0, &ParaFormat::default(), None);
+        let same =
+            format!("{:?}", pages(&mut Fonts::default())) == format!("{:?}", pages(&mut used));
+        assert!(same);
     }
 
     #[test]

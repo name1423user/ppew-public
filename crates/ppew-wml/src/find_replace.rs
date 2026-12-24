@@ -179,39 +179,39 @@ impl Editor {
         }
         let top = |m: &Match| m.cell.map_or(m.from.block, |c| c.block);
         let (a, z) = (top(first), top(last));
-        let mut blocks = vec![];
+        let mut blocks = self
+            .document()
+            .body
+            .get(a..=z)
+            .ok_or(EditError::NoSuchBlock)?
+            .to_vec();
         let mut rec = self.recorder();
-        for b in a..=z {
-            let mut block = self
-                .document()
-                .body
-                .get(b)
-                .cloned()
+        // 文書の順に並んでいるので、まとまりごとに1回だけ舐める（ブロックごとに全件を絞り直さない）
+        // 段落（本文かセルの中）ごとにまとめて差し替える。
+        for same in
+            ms.chunk_by(|x, y| (top(x), x.cell, x.from.block) == (top(y), y.cell, y.from.block))
+        {
+            let block = top(&same[0])
+                .checked_sub(a)
+                .and_then(|i| blocks.get_mut(i))
                 .ok_or(EditError::NoSuchBlock)?;
-            let mine: Vec<Match> = ms.iter().filter(|m| top(m) == b).copied().collect();
-            // 段落（本文かセルの中）ごとにまとめて差し替える。
-            for same in mine.chunk_by(|x, y| (x.cell, x.from.block) == (y.cell, y.from.block)) {
-                let (cell, inner) = (same[0].cell, same[0].from.block);
-                let para = match (&mut block, cell) {
-                    (Block::Paragraph(p), None) => p,
-                    (Block::Table(t), Some(c))
-                        if t.merge_head(c.row, c.cell) == (c.row, c.cell) =>
+            let (cell, inner) = (same[0].cell, same[0].from.block);
+            let para = match (block, cell) {
+                (Block::Paragraph(p), None) => p,
+                (Block::Table(t), Some(c)) if t.merge_head(c.row, c.cell) == (c.row, c.cell) => {
+                    match t
+                        .rows
+                        .get_mut(c.row)
+                        .and_then(|r| r.cells.get_mut(c.cell))
+                        .and_then(|c| c.get_mut(inner))
                     {
-                        match t
-                            .rows
-                            .get_mut(c.row)
-                            .and_then(|r| r.cells.get_mut(c.cell))
-                            .and_then(|c| c.get_mut(inner))
-                        {
-                            Some(Block::Paragraph(p)) => p,
-                            _ => return Err(EditError::NotParagraph),
-                        }
+                        Some(Block::Paragraph(p)) => p,
+                        _ => return Err(EditError::NotParagraph),
                     }
-                    _ => return Err(EditError::NotParagraph),
-                };
-                replace_in(para, same, with, rec.as_mut())?;
-            }
-            blocks.push(block);
+                }
+                _ => return Err(EditError::NotParagraph),
+            };
+            replace_in(para, same, with, rec.as_mut())?;
         }
         self.run(Step::Body(a, z - a + 1, blocks))?;
         Ok(ms.len())
