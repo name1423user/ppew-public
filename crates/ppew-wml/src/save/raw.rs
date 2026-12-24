@@ -94,6 +94,8 @@ pub(super) fn parse_raw(xml: &[u8]) -> Result<Raw, SaveError> {
             Event::End(_) => {
                 let mut n = stack.pop().ok_or(SaveError::Broken)?;
                 (n.close_start, n.end) = (at, after);
+                // 子 1 つでも 4 つ分を取るので、閉じたら詰める（大きい本文の木はこれが大半）
+                n.kids.shrink_to_fit();
                 match stack.last_mut() {
                     Some(p) => p.kids.push(n),
                     None => return Ok(n),
