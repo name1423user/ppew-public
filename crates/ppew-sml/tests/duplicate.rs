@@ -145,7 +145,8 @@ fn duplicate_sheet_names_and_losses() {
     let all: Vec<_> = (0..charts.sheet_names().len() as u32)
         .flat_map(|s| charts.duplicate_losses(s))
         .collect();
-    assert!(all.contains(&"図形・画像・グラフ"), "{all:?}");
+    // グラフは写る
+    assert!(!all.contains(&"図形・画像・グラフ"), "{all:?}");
 }
 
 /// 全部の見本のシートを複製して、保存して開き直せる（断るシートは理由つきで何も変えない）。
@@ -182,4 +183,218 @@ fn duplicate_every_fixture_sheet() {
             }
         }
     }
+}
+
+fn parts(bytes: &[u8]) -> Vec<String> {
+    let pkg = open_package_bytes(bytes.to_vec(), &Limits::default()).expect("開けない");
+    pkg.part_names().map(str::to_string).collect()
+}
+
+/// sheet_ops.xlsx の Notes はシートだけの名前があって複製できないので、その名前を外したもの。
+fn without_local_name() -> Vec<u8> {
+    let o = fixture("sheet_ops.xlsx");
+    let book = part(&o, "/xl/workbook.xml");
+    let book = book.replace(
+        "<definedName name=\"Memo\" localSheetId=\"2\">Notes!$A$1</definedName>",
+        "",
+    );
+    let pkg = open_package_bytes(o, &Limits::default()).unwrap();
+    let changes = [("/xl/workbook.xml".to_string(), book.into_bytes())].into();
+    ppew_ooxml::save_with_parts_to_vec(&pkg, &changes, &[]).unwrap()
+}
+
+fn index(wb: &Workbook, name: &str) -> u32 {
+    wb.sheet_names().iter().position(|n| n == name).unwrap() as u32
+}
+
+#[test]
+fn duplicate_copies_charts_and_comments() {
+    let o = without_local_name();
+    let base = open_xlsx_bytes(&o).unwrap();
+    let names = base.sheet_names();
+    let with_chart = (0..names.len() as u32)
+        .find(|s| !base.charts(*s).is_empty())
+        .unwrap();
+    let chart_name = names[with_chart as usize].clone();
+    // 見本はコメントが Notes に、グラフが別のシートにある
+    for name in [chart_name.as_str(), "Notes"] {
+        let mut wb = open_xlsx_bytes(&o).unwrap();
+        let sheet = index(&wb, name);
+        let lost = wb.duplicate_losses(sheet);
+        assert!(lost.iter().all(|l| l.starts_with("名前の定義")), "{lost:?}");
+        wb.apply(Edit::DuplicateSheet { sheet }).unwrap();
+        assert_eq!(wb.charts(sheet + 1).len(), wb.charts(sheet).len());
+        let saved = save_xlsx_preserving(&o, &wb).unwrap();
+        if let Some(d) = std::env::var_os("PPEW_DUMP_TMP") {
+            std::fs::write(
+                std::path::Path::new(&d).join(format!("dup-{name}.xlsx")),
+                &saved,
+            )
+            .unwrap();
+        }
+        let back = open_xlsx_bytes(&saved).unwrap();
+        assert_eq!(back.charts(sheet + 1), {
+            let mut c = wb.charts(sheet + 1);
+            for (c, b) in c.iter_mut().zip(back.charts(sheet + 1)) {
+                c.part = b.part;
+            }
+            c
+        });
+        // 元の部品はそのまま、写しは別の部品
+        for p in parts(&o) {
+            if p.contains("chart") || p.contains("comments") || p.contains("vml") {
+                assert_eq!(part(&saved, &p), part(&o, &p), "{p}");
+            }
+        }
+        let added: Vec<String> = parts(&saved)
+            .into_iter()
+            .filter(|p| !parts(&o).contains(p))
+            .collect();
+        if name == "Notes" {
+            assert!(added.iter().any(|p| p == "/xl/comments2.xml"), "{added:?}");
+            assert_eq!(
+                part(&saved, "/xl/comments2.xml"),
+                part(&o, "/xl/comments1.xml")
+            );
+            let vml = part(&saved, "/xl/drawings/vmlDrawing2.vml");
+            assert_eq!(vml, part(&o, "/xl/drawings/vmlDrawing1.vml"));
+        } else {
+            // ほかのシート（Data）を指す参照はそのまま
+            assert_eq!(
+                part(&saved, "/xl/charts/chart2.xml"),
+                part(&o, "/xl/charts/chart1.xml")
+            );
+            // 写しのグラフを消しても元は残る
+            wb.apply(Edit::DeleteChart {
+                sheet: sheet + 1,
+                index: 0,
+            })
+            .unwrap();
+            let saved = save_xlsx_preserving(&o, &wb).unwrap();
+            let back = open_xlsx_bytes(&saved).unwrap();
+            assert_eq!(back.charts(sheet + 1).len(), wb.charts(sheet + 1).len());
+            assert_eq!(back.charts(sheet).len(), wb.charts(sheet).len());
+        }
+    }
+}
+
+#[test]
+fn duplicate_objects_and_row_edits() {
+    let o = without_local_name();
+    let mut wb = open_xlsx_bytes(&o).unwrap();
+    wb.set_save_target(SaveTarget::Preserving(std::sync::Arc::from(o.as_slice())));
+    let notes = index(&wb, "Notes");
+    wb.apply(Edit::DuplicateSheet { sheet: notes }).unwrap();
+    // 写しのシートの挿入はコメントと VML も一緒に動く
+    wb.apply(Edit::InsertRows {
+        sheet: notes + 1,
+        at: 1,
+        count: 1,
+    })
+    .unwrap();
+    let saved = save_xlsx_preserving(&o, &wb).unwrap();
+    let comments = part(&saved, "/xl/comments2.xml");
+    let moved = part(&o, "/xl/comments1.xml").replace("ref=\"A1\"", "ref=\"A2\"");
+    assert_eq!(comments, moved);
+    assert_eq!(
+        part(&saved, "/xl/comments1.xml"),
+        part(&o, "/xl/comments1.xml")
+    );
+    // 元のシートの挿入は写しに関係ないので通る
+    wb.apply(Edit::InsertRows {
+        sheet: notes,
+        at: 50,
+        count: 1,
+    })
+    .unwrap();
+    open_xlsx_bytes(&save_xlsx_preserving(&o, &wb).unwrap()).unwrap();
+    // 挿入の後の複製は写さず知らせる
+    let lost = wb.duplicate_losses(notes);
+    assert!(lost.contains(&"コメント"), "{lost:?}");
+}
+
+#[test]
+fn duplicate_chart_refs_follow_the_copy() {
+    let o = fixture("chart_edit.xlsx");
+    let mut wb = open_xlsx_bytes(&o).unwrap();
+    wb.set_save_target(SaveTarget::Preserving(std::sync::Arc::from(o.as_slice())));
+    let name = wb.sheet_names()[0].clone();
+    wb.apply(Edit::DuplicateSheet { sheet: 0 }).unwrap();
+    let count = wb.charts(1).len();
+    assert!(count > 0 && count == wb.charts(0).len());
+    // 写しに行を足すと写しのグラフだけ下がる
+    wb.apply(Edit::InsertRows {
+        sheet: 1,
+        at: 1,
+        count: 2,
+    })
+    .unwrap();
+    let saved = save_xlsx_preserving(&o, &wb).unwrap();
+    let back = open_xlsx_bytes(&saved).unwrap();
+    for s in 0..2 {
+        let (a, b) = (back.charts(s), wb.charts(s));
+        assert_eq!(a.len(), b.len(), "{s}");
+        for (a, b) in a.iter().zip(&b) {
+            assert_eq!(a.anchor, b.anchor, "{s}");
+            assert_eq!(a.content, b.content, "{s}");
+        }
+    }
+    let copy = part(&saved, "/xl/charts/chart3.xml");
+    assert!(copy.contains(&format!("{name} (2)")), "{copy}");
+    assert_eq!(
+        part(&saved, "/xl/charts/chart1.xml"),
+        part(&o, "/xl/charts/chart1.xml")
+    );
+    assert_eq!(
+        part(&saved, "/xl/drawings/drawing1.xml"),
+        part(&o, "/xl/drawings/drawing1.xml")
+    );
+}
+
+#[test]
+fn duplicate_keeps_changes_made_before_and_after() {
+    let o = fixture("chart_edit.xlsx");
+    let mut wb = open_xlsx_bytes(&o).unwrap();
+    let count = wb.charts(0).len();
+    // 複製の前に足したグラフと、後で写しから消したグラフ
+    let spec = ChartSpec {
+        kind: ppew_core::model::ChartKind::Bar,
+        title: Some("足した".into()),
+        legend: true,
+        gridlines: true,
+        x_title: None,
+        y_title: None,
+        colors: vec![],
+        data: Some((0, (1, 1, 3, 2))),
+    };
+    let anchor = ChartAnchor::OneCell {
+        from: CellAnchor {
+            row: 30,
+            col: 1,
+            row_off: 0,
+            col_off: 0,
+        },
+        cx: 3_000_000,
+        cy: 2_000_000,
+    };
+    wb.apply(Edit::AddChart {
+        sheet: 0,
+        anchor,
+        spec,
+    })
+    .unwrap();
+    wb.apply(Edit::DuplicateSheet { sheet: 0 }).unwrap();
+    wb.apply(Edit::DeleteChart { sheet: 1, index: 0 }).unwrap();
+    let back = open_xlsx_bytes(&save_xlsx_preserving(&o, &wb).unwrap()).unwrap();
+    assert_eq!(back.charts(0).len(), count + 1);
+    assert_eq!(back.charts(1).len(), count);
+    let titles = |w: &Workbook, s| {
+        let title = |c: SheetChart| match c.content {
+            ChartContent::Chart(c) => c.title,
+            _ => None,
+        };
+        w.charts(s).into_iter().map(title).collect::<Vec<_>>()
+    };
+    assert_eq!(titles(&back, 0), titles(&wb, 0));
+    assert_eq!(titles(&back, 1), titles(&wb, 1));
 }

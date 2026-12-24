@@ -981,3 +981,34 @@ fn unsaved_bar_for_changes_that_csv_cannot_keep() {
     assert!(!w.shown("unsaved-bar"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// 印刷の設定: 道具バーの右の欄に出て 1280 幅に収まり、押した設定が本と PDF の設定に入って元に戻せる。
+#[test]
+fn print_panel_sets_and_undoes() {
+    let mut w = open_saved();
+    w.update(|v, window, cx| {
+        v.run_command(crate::command_palette::Command::PrintSettings, window, cx);
+    });
+    w.settle();
+    assert!(w.shown("print-panel"));
+    for id in ["print-paper-4", "print-scale-3", "print-run-1"] {
+        assert!(w.find(id).unwrap().right() <= px(1280.0), "{id}");
+    }
+    w.press("print-paper-1");
+    w.press("print-orient-1");
+    with_book(&mut w, |b| {
+        b.state.sel = (2, 1);
+    });
+    w.press("print-area-0");
+    let info = book(&w, |b| b.print_info());
+    assert_eq!(
+        (info.paper, info.landscape, info.print_area),
+        (Some(8), true, Some((2, 1, 2, 1)))
+    );
+    with_book(&mut w, Book::sync_prints);
+    assert!(book(&w, |b| b.prints[0].landscape));
+    with_book(&mut w, |b| b.undo_redo(false, (800.0, 600.0)));
+    assert_eq!(book(&w, |b| b.print_info().print_area), None);
+    w.keys("escape");
+    assert!(!w.shown("print-panel"));
+}

@@ -27,6 +27,7 @@ mod pdf_export;
 #[cfg(test)]
 mod perf;
 mod pivot_ui;
+mod print_ui;
 mod reader_mode;
 mod recent;
 mod render_format;
@@ -166,6 +167,8 @@ struct SheetsApp {
     backups: Option<PathBuf>,
     /// 開いている「前の版をのぞく」。
     versions: Option<versions_ui::Versions>,
+    /// 右の欄に「印刷の設定」を出している。
+    print_open: bool,
 }
 
 impl SheetsApp {
@@ -197,6 +200,7 @@ impl SheetsApp {
             moving: false,
             backups: autosave::backup_dir(),
             versions: None,
+            print_open: false,
         };
         Self::watch_close(window, cx);
         match arg {
@@ -403,6 +407,7 @@ impl SheetsApp {
             let job = if b.exporting_pdf {
                 Err(pdf_export::MSG_PDF_BUSY.to_string())
             } else {
+                b.sync_prints();
                 let setup = b.prints.get(b.active).cloned().unwrap_or_default();
                 b.doc.as_ref().map_or_else(
                     || Err("PDF に書き出せません。表を読めていません".to_string()),
@@ -647,6 +652,12 @@ impl SheetsApp {
             }
             cx.stop_propagation();
             cx.notify();
+            return;
+        }
+        if key == "escape" && b.edit.is_none() && self.print_open && b.print_panel_free() {
+            self.print_open = false;
+            cx.notify();
+            cx.stop_propagation();
             return;
         }
         // 「この数字はどこから」は Esc で閉じる（入力中の Esc は入力の取り消し）。
@@ -1181,6 +1192,7 @@ impl SheetsApp {
             return;
         }
         if cmd.shows_panel() {
+            self.print_open = false;
             self.panel.reveal(width);
         }
         if let Some(f) = cmd.format_cmd() {
@@ -1384,6 +1396,7 @@ impl SheetsApp {
             C::SaveAs => self.save_as_command(window, cx),
             C::ExportPdf => self.export_pdf(window, cx),
             C::Print => self.print(cx),
+            C::PrintSettings => self.open_print(cx),
             C::Open => self.prompt_open(window, cx),
             C::TogglePanel => self.toggle_panel(window, cx),
             C::ToggleReader => self.toggle_reader(window, cx),
@@ -1422,6 +1435,7 @@ impl SheetsApp {
             if self.panel.is_open() {
                 b.explain = None;
                 b.whatif = None;
+                self.print_open = false;
             }
         }
         self.panel.toggle(Self::viewport(window).0);
