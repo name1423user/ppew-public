@@ -112,10 +112,8 @@ fn apply_op(m: &mut Model, op: &Op) -> Result<Inv, EditError> {
             check_rect(rect)?;
             let e = live(&mut m.annotations, *index)?;
             let old = e.clone();
-            // 左下の動いた分だけ、行・線・点も動かす（外観は形から作り直すので）。
-            let dx = rect[0].min(rect[2]) - old.value.rect[0].min(old.value.rect[2]);
-            let dy = rect[1].min(rect[3]) - old.value.rect[1].min(old.value.rect[3]);
-            shift(&mut e.value.geometry, dx, dy);
+            // 枠の移動・拡大縮小に、行・線・点も合わせる（外観は形から作り直すので）。
+            reshape(&mut e.value.geometry, old.value.rect, *rect);
             e.value.rect = *rect;
             e.mark_modified();
             Ok(Inv::SetAnnotation(*index, old))
@@ -168,24 +166,25 @@ fn apply_op(m: &mut Model, op: &Op) -> Result<Inv, EditError> {
     }
 }
 
-fn shift(g: &mut Geometry, dx: f32, dy: f32) {
+/// 枠 `from` の中の座標を、枠 `to` の中の同じ位置へ移す（大きさが変われば比例）。
+fn reshape(g: &mut Geometry, from: [f32; 4], to: [f32; 4]) {
+    let axis = |a: usize| {
+        let (f0, t0) = (from[a].min(from[a + 2]), to[a].min(to[a + 2]));
+        let (old, new) = ((from[a + 2] - from[a]).abs(), (to[a + 2] - to[a]).abs());
+        let s = if old > 0.0 { new / old } else { 1.0 };
+        move |v: f32| t0 + (v - f0) * s
+    };
+    let (x, y) = (axis(0), axis(1));
+    let point = |p: &mut [f32; 2]| *p = [x(p[0]), y(p[1])];
     match g {
         Geometry::None => {}
-        Geometry::Lines(l) => l.iter_mut().for_each(|q| {
-            q[0] += dx;
-            q[1] += dy;
-            q[2] += dx;
-            q[3] += dy;
-        }),
-        Geometry::Strokes(s) => s.iter_mut().flatten().for_each(|p| {
-            p[0] += dx;
-            p[1] += dy;
-        }),
+        Geometry::Lines(l) => l
+            .iter_mut()
+            .for_each(|q| *q = [x(q[0]), y(q[1]), x(q[2]), y(q[3])]),
+        Geometry::Strokes(s) => s.iter_mut().flatten().for_each(point),
         Geometry::Line { from, to, .. } => {
-            from[0] += dx;
-            from[1] += dy;
-            to[0] += dx;
-            to[1] += dy;
+            point(from);
+            point(to);
         }
     }
 }
@@ -398,6 +397,21 @@ mod edit_undo {
             assert_eq!(m, after);
             assert!(!h.redo(&mut m).unwrap());
         }
+    }
+
+    #[test]
+    fn resize_scales_geometry() {
+        let mut m = base();
+        m.annotations[0].value.geometry = Geometry::Strokes(vec![vec![[1.0, 0.0], [11.0, 5.0]]]);
+        let op = Op::MoveAnnotation {
+            index: 0,
+            rect: [2.0, 2.0, 22.0, 22.0],
+        };
+        History::new().apply(&mut m, op).unwrap();
+        assert_eq!(
+            m.annotations[0].value.geometry,
+            Geometry::Strokes(vec![vec![[2.0, 2.0], [22.0, 12.0]]])
+        );
     }
 
     #[test]
@@ -646,19 +660,19 @@ mod mutant_pins {
     }
 
     #[test]
-    fn shift_moves_every_coordinate() {
+    fn reshape_moves_every_coordinate() {
         let mut g = Geometry::Lines(vec![[1.0, 2.0, 3.0, 4.0]]);
-        shift(&mut g, 10.0, 20.0);
+        reshape(&mut g, [0.0, 0.0, 5.0, 5.0], [10.0, 20.0, 15.0, 25.0]);
         assert_eq!(g, Geometry::Lines(vec![[11.0, 22.0, 13.0, 24.0]]));
         let mut g = Geometry::Strokes(vec![vec![[1.0, 2.0], [3.0, 4.0]]]);
-        shift(&mut g, 10.0, 20.0);
+        reshape(&mut g, [0.0, 0.0, 5.0, 5.0], [10.0, 20.0, 15.0, 25.0]);
         assert_eq!(g, Geometry::Strokes(vec![vec![[11.0, 22.0], [13.0, 24.0]]]));
         let mut g = Geometry::Line {
             from: [1.0, 2.0],
             to: [3.0, 4.0],
             end: LineEnding::OpenArrow,
         };
-        shift(&mut g, 10.0, 20.0);
+        reshape(&mut g, [0.0, 0.0, 5.0, 5.0], [10.0, 20.0, 15.0, 25.0]);
         assert_eq!(
             g,
             Geometry::Line {
