@@ -123,6 +123,11 @@ pub enum Command {
     ToggleNotes,
     /// 発表者ツールで発表を始める（M7-T04）。
     StartPresenter,
+    /// 練習を始める・記録を見る（UX-06）。
+    Practice,
+    PracticeLog,
+    /// ばらつきをそろえる（UX-05）。
+    Tidy,
     /// 今のスライドのコメントの一覧（右パネル）を出す（M8-T03d）。
     ShowComments,
     /// コメントの入力欄に移る（閲覧モードでは使えない）。
@@ -270,6 +275,24 @@ pub fn entries(layouts: &[String]) -> Vec<Entry> {
         StartPresenter,
         "発表者ツール".into(),
         "発表者 プレゼンター ノート タイマー 次のスライド スライドショー 2画面",
+        "",
+    );
+    add(
+        Practice,
+        "練習を始める".into(),
+        "練習 れんしゅう 時間を計る 記録 リハーサル rehearsal",
+        "",
+    );
+    add(
+        PracticeLog,
+        "練習の記録を見る".into(),
+        "練習 れんしゅう 記録 予定 時間 棒 rehearsal",
+        "",
+    );
+    add(
+        Tidy,
+        "ばらつきをそろえる".into(),
+        "ばらつき ずれ そろえる 揃える 位置 大きさ 間隔 題名 見出し tidy",
         "",
     );
     add(
@@ -609,6 +632,8 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
             | Zoom(_)
             | ZoomFit
             | StartPresenter
+            | Practice
+            | PracticeLog
             | ToggleReader
             | Open
             | NextSlide
@@ -630,6 +655,9 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
         | StartShow
         | StartShowHere
         | StartPresenter
+        | Practice
+        | PracticeLog
+        | Tidy
         | ShowMotion
         | NextSlide
         | PrevSlide

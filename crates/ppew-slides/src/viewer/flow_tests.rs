@@ -1161,3 +1161,70 @@ fn double_click_on_blank_paper_makes_a_text_box() {
     app.right_click_at(blank);
     assert_eq!((app.shapes(), app.menu()), (count, None));
 }
+
+/// 練習は最後まで進んだ時だけ記録し、記録の画面が出る。途中でやめると前の記録が残る（UX-06）。
+#[test]
+fn practice_keeps_the_record_only_when_finished() {
+    use ppew_slides::command_palette::Command;
+    let mut app = App::new("practice");
+    let file = root().join("app/practice.txt");
+    let records = || {
+        std::fs::read_to_string(&file)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("practice.pptx\t"))
+            .count()
+    };
+    app.update(|v, w, cx| v.run_command(Command::Practice, w, cx));
+    app.keys("escape");
+    assert_eq!(records(), 0, "途中でやめたら残さない");
+    app.update(|v, w, cx| v.run_command(Command::Practice, w, cx));
+    // 「終わり」の画面まで進んでから閉じる。
+    for _ in 0..100 {
+        app.keys("right");
+        if records() > 0 {
+            break;
+        }
+    }
+    assert!(records() > 0);
+    app.keys("escape");
+    assert!(app.shown("practice-close"));
+    app.press("practice-fit");
+    app.press("practice-close");
+    assert!(!app.shown("practice-close"));
+}
+
+/// ばらつきは選んだ物だけを直し、1回で元に戻せる（UX-05）。
+#[test]
+fn tidy_applies_only_chosen_findings_and_undoes_once() {
+    use ppew_slides::command_palette::Command;
+    let mut app = App::new("tidy");
+    // 2つの箱の上の位置を少しだけずらす。
+    app.update(|v, _, _| match &mut v.phase {
+        Phase::Ready(d) => {
+            let shapes = &mut std::sync::Arc::make_mut(&mut d.presentation).slides[0].shapes;
+            let mut a = shapes[1].clone();
+            a.placeholder = None;
+            let mut b = a.clone();
+            b.transform.rect.y.0 += 30_000;
+            b.transform.rect.x.0 += b.transform.rect.width.0 + 100_000;
+            *shapes = vec![a, b];
+        }
+        _ => panic!("資料が開いていない"),
+    });
+    let before = app.rect(1);
+    app.update(|v, w, cx| v.run_command(Command::Tidy, w, cx));
+    assert!(app.shown("tidy-close"));
+    assert!(!app.shown("tidy-apply"), "はじめは何も選ばない");
+    app.press("tidy-close");
+    assert_eq!(app.rect(1), before);
+    app.update(|v, w, cx| v.run_command(Command::Tidy, w, cx));
+    app.update(|v, _, cx| {
+        v.tidy.as_mut().unwrap().chosen.insert(0);
+        cx.notify();
+    });
+    app.press("tidy-apply");
+    assert_eq!(app.rect(1).y, app.rect(0).y);
+    app.keys("secondary-z");
+    assert_eq!(app.rect(1), before);
+}
