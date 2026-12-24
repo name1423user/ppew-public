@@ -59,6 +59,9 @@ impl Workbook {
             let Ok(xml) = pkg.read_xml_part(path) else {
                 continue;
             };
+            if !EXTRAS.iter().any(|x| crate::print::mentions(&xml, x.0)) {
+                continue;
+            }
             let Some(els) = crate::chart_save::elements(&xml) else {
                 continue;
             };
