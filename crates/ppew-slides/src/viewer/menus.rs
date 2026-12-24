@@ -10,9 +10,9 @@ use ppew_slides::command_palette::InsertCmd;
 use ppew_slides::insert::{self as ins, Insert};
 use ppew_slides::selection_transform as st;
 use ppew_slides::slide_ops::{MenuItem, MenuKey, SlideMenu};
+use ppew_slides::text_editing as te;
 
 use super::screen::Menu;
-use super::text::target_at;
 use super::{Phase, Viewer};
 
 /// 中央の右クリックメニューを開いた場所（画面の点と EMU）。
@@ -189,15 +189,13 @@ impl Viewer {
         let Phase::Ready(doc) = &self.phase else {
             return;
         };
-        let (Some(area), Some(slide)) = (self.slide_area(doc), doc.slide()) else {
+        let (Some(area), Some(_)) = (self.slide_area(doc), doc.slide()) else {
             return;
         };
         let p = st::to_emu(area, doc.size(), x, y);
-        let hit = st::hit(slide, p.0, p.1);
-        let inside = doc
-            .text
-            .as_ref()
-            .is_some_and(|ed| hit.and_then(|i| target_at(doc, i, p)).as_ref() == Some(&ed.target));
+        let inside = doc.text.as_ref().is_some_and(|ed| {
+            te::text_target_at(&doc.presentation, doc.current, p).as_ref() == Some(&ed.target)
+        });
         if inside {
             self.text_do(|e, c, now| e.commit(c, None, now), cx);
             let pos = self.text_hit(x, y);

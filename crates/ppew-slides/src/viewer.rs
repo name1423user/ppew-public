@@ -1303,8 +1303,7 @@ impl Viewer {
         let handle =
             st::bounds(&doc.selection.rects(slide)).and_then(|b| st::handle_at(&b, p.0, p.1, tol));
         let hit = st::hit(slide, p.0, p.1);
-        if handle.is_none() && self.text_mouse_down(hit, p, (x, y), m.shift, event.click_count, cx)
-        {
+        if handle.is_none() && self.text_mouse_down(p, (x, y), m.shift, event.click_count, cx) {
             return;
         }
         // 何も無い所のダブルクリック: その場にテキストボックスを作る。
