@@ -1161,3 +1161,65 @@ fn double_click_on_blank_paper_makes_a_text_box() {
     app.right_click_at(blank);
     assert_eq!((app.shapes(), app.menu()), (count, None));
 }
+
+/// 回転したグループの中の図形はダブルクリックで直せて、選ぶのはグループ。元に戻せる。
+#[test]
+fn double_click_edits_text_inside_a_rotated_group() {
+    let mut app = App::new("group-text");
+    let index = app.shapes();
+    app.update(|v, _, cx| {
+        let Phase::Ready(d) = &mut v.phase else {
+            panic!("資料が開いていない");
+        };
+        let mut child = d.presentation.slides[0].shapes[1].clone();
+        child.id = 901;
+        let r = child.transform.rect;
+        let mut group = child.clone();
+        group.id = 900;
+        group.transform.rotation = 5_400_000;
+        group.kind = ShapeKind::Group {
+            child_rect: r,
+            children: vec![child],
+        };
+        let at = ShapeAddr::top(0, d.presentation.slides[0].shapes.len());
+        v.edit(
+            vec![ppew_core::edit::Op::InsertShape {
+                at,
+                new: Box::new(group),
+            }],
+            cx,
+        );
+    });
+    // 90度回した後の、回す前の枠の外（下側）の点。
+    let r = app.rect(index);
+    let (w, h) = (r.width.0, r.height.0);
+    assert!(w > h);
+    let p = app.at(r.x.0 + w / 2, r.y.0 + h / 2 + (w + h) / 4);
+    app.double_click(p);
+    let path = app.doc(|d| d.text.as_ref().map(|e| e.target.shape.path.clone()));
+    assert_eq!(path, Some(vec![index, 0]));
+    assert_eq!(app.doc(|d| d.selection.shapes.clone()), [index]);
+    let text = |app: &App| {
+        app.doc(|d| {
+            let target = TextTarget {
+                shape: ShapeAddr {
+                    slide: 0,
+                    path: vec![index, 0],
+                },
+                cell: None,
+            };
+            let body = text_body(&d.presentation, &target).unwrap();
+            let runs = body.paragraphs.iter().flat_map(|p| &p.runs);
+            runs.map(|r| r.text.clone()).collect::<String>()
+        })
+    };
+    let old = text(&app);
+    app.typ("abc");
+    assert!(text(&app).contains("abc"));
+    app.keys(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
+    assert_eq!(text(&app), old);
+}

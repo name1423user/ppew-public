@@ -13,15 +13,12 @@ use gpui::{
     Bounds, Context, EntityInputHandler, KeyDownEvent, MouseMoveEvent, PathBuilder, Pixels, Rgba,
     UTF16Selection, Window, div, point, prelude::*, px, size,
 };
-use ppew_core::display_list::{Affine, Point as DPoint, Size as DSize};
+use ppew_core::display_list::{Affine, Point as DPoint};
 use ppew_core::edit::{
     EditError, Format, Op, ShapeAddr, TextPos, TextTarget, UNDO_LIMIT, text_body,
 };
-use ppew_core::layout::{
-    TextBoxLayout, TextRect, invert, layout_text_box, mul, shape_affine, table_cell_at,
-    table_cell_rect, transform_point,
-};
-use ppew_core::model::{Align, Emu, ShapeKind};
+use ppew_core::layout::{TextBoxLayout, TextRect, invert, layout_text_box, mul, transform_point};
+use ppew_core::model::{Align, ShapeKind};
 use ppew_slides::canvas::paint::{MARGIN, slide_rect};
 use ppew_slides::slide_ops::Effect;
 use ppew_slides::text_editing::{
@@ -60,10 +57,6 @@ pub(super) enum TextAction {
     Grow(bool),
 }
 
-fn pt(e: Emu) -> f32 {
-    e.0 as f32 / 12_700.0
-}
-
 /// 図形の文字・セルの枠を配置する（キャッシュがあればそれ）。
 fn text_geom(doc: &mut Doc) -> Option<Rc<TextGeom>> {
     if let Some(g) = &doc.text_cache {
@@ -75,33 +68,7 @@ fn text_geom(doc: &mut Doc) -> Option<Rc<TextGeom>> {
         doc.text_cache = Some(g.clone());
         return Some(g);
     }
-    let shape = doc
-        .presentation
-        .slides
-        .get(target.shape.slide)?
-        .shapes
-        .get(*target.shape.path.first()?)?;
-    let t = &shape.transform;
-    let base = shape_affine(t, false);
-    let (to_slide, size) = match (&shape.kind, target.cell) {
-        (ShapeKind::Table(table), Some((r, c))) => {
-            let rc = table_cell_rect(table, r, c)?;
-            (
-                mul(base, Affine::translate(rc.x, rc.y)),
-                DSize {
-                    width: rc.width,
-                    height: rc.height,
-                },
-            )
-        }
-        _ => (
-            base,
-            DSize {
-                width: pt(t.rect.width),
-                height: pt(t.rect.height),
-            },
-        ),
-    };
+    let (to_slide, size) = te::text_frame(&doc.presentation, &target)?;
     let body = text_body(&doc.presentation, &target)
         .cloned()
         .unwrap_or_default();
@@ -112,34 +79,6 @@ fn text_geom(doc: &mut Doc) -> Option<Rc<TextGeom>> {
     let g = Rc::new(TextGeom { layout, to_slide });
     doc.text_cache = Some(g.clone());
     Some(g)
-}
-
-/// スライドの点（EMU）にある図形 `index` の文字の場所。表ならその点のセル。
-pub(super) fn target_at(doc: &Doc, index: usize, p: (i64, i64)) -> Option<TextTarget> {
-    let shape = doc.slide()?.shapes.get(index)?;
-    let addr = ShapeAddr::top(doc.current, index);
-    let target = match &shape.kind {
-        ShapeKind::Geometry(_) => TextTarget {
-            shape: addr,
-            cell: None,
-        },
-        ShapeKind::Table(table) => {
-            let inv = invert(shape_affine(&shape.transform, false))?;
-            let q = transform_point(
-                inv,
-                DPoint {
-                    x: p.0 as f32 / 12_700.0,
-                    y: p.1 as f32 / 12_700.0,
-                },
-            );
-            TextTarget {
-                shape: addr,
-                cell: Some(table_cell_at(table, q)?),
-            }
-        }
-        _ => return None,
-    };
-    te::editable(&doc.presentation, &target).then_some(target)
 }
 
 impl Viewer {
@@ -396,11 +335,11 @@ impl Viewer {
         let Some(index) = doc.text.as_ref().map(|e| e.target.shape.clone()) else {
             return;
         };
-        let &[i] = index.path.as_slice() else {
+        let Some(&i) = index.path.first() else {
             return;
         };
         let Some(ShapeKind::Table(table)) =
-            doc.slide().and_then(|s| s.shapes.get(i)).map(|s| &s.kind)
+            te::shape_at(&doc.presentation, &index).map(|s| &s.kind)
         else {
             return;
         };
@@ -460,7 +399,6 @@ impl Viewer {
     /// ダブルクリックで図形（表ならセル）の文字の編集に入る。
     pub(super) fn text_mouse_down(
         &mut self,
-        hit: Option<usize>,
         p: (i64, i64),
         at: (f32, f32),
         shift: bool,
@@ -470,7 +408,9 @@ impl Viewer {
         let Phase::Ready(doc) = &self.phase else {
             return false;
         };
-        let target = hit.and_then(|i| target_at(doc, i, p));
+        let target = te::text_target_at(&doc.presentation, doc.current, p);
+        // 選択するのは一番外の図形（グループはまるごと）。
+        let hit = target.as_ref().and_then(|t| t.shape.path.first().copied());
         if let Some(ed) = &doc.text {
             if target.as_ref() == Some(&ed.target) {
                 self.text_do(|e, c, now| e.commit(c, None, now), cx);
@@ -485,11 +425,12 @@ impl Viewer {
                 cx.notify();
                 return true;
             }
-            let same_shape = hit.is_some_and(|i| ed.target.shape == ShapeAddr::top(doc.current, i));
+            let same_shape = target.as_ref().is_some_and(|t| t.shape == ed.target.shape);
             // 同じ表の別のセルを Shift+クリック: セルの範囲を選ぶ（右パネルの結合・塗り・削除の対象）。
             if let (true, true, Some(i), Some(first), Some(last)) = (
                 shift,
-                same_shape,
+                // shortcut: グループの中の表はセルの範囲を選べない（範囲の操作が直下の表だけ）。
+                same_shape && ed.target.shape.path.len() == 1,
                 hit,
                 ed.target.cell,
                 target.as_ref().and_then(|t| t.cell),
