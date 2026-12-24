@@ -1381,3 +1381,35 @@ fn a_forced_quit_keeps_an_unsaved_new_document() {
     let (doc, _) = crate::autosave::Autosave::open(kept).unwrap();
     assert!(!doc.body.is_empty());
 }
+
+#[test]
+fn tidy_headings_applies_only_the_chosen_lines() {
+    let mut a = App::new("tidy", "第1章 目的\n本文の行です\n第2章 持ち物");
+    let styles = |a: &App| {
+        a.input(|t| {
+            t.editor()
+                .document()
+                .body
+                .iter()
+                .map(|b| match b {
+                    ppew_wml::model::Block::Paragraph(p) => p.style_id.clone(),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    a.update(|v, w, cx| v.run_command(Command::TidyHeadings, w, cx));
+    a.settle();
+    let rows = |a: &App| {
+        a.read(|v| {
+            let t = v.open.as_ref().and_then(|o| o.tidy.as_ref());
+            t.map(|t| t.rows.iter().map(|r| r.1).collect::<Vec<_>>())
+        })
+    };
+    assert_eq!(rows(&a), Some(vec![false, false]), "初めはどれも選ばない");
+    a.press("tidy-on-1");
+    a.press("tidy-apply");
+    a.settle();
+    assert_eq!(styles(&a), [None, None, Some("Heading1".to_string()), None]);
+    assert_eq!(rows(&a), Some(vec![false]), "残りを調べ直す");
+}

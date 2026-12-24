@@ -597,7 +597,7 @@ UI-3・4・5 は別の crate なので、UI-1 の後は並べてよい。
 - [ ] **UX-02** 出す前の点検（4アプリ。Writer から）｜担当 各 engine → 各 ui
 - [ ] **UX-01** 前の版をのぞく（4アプリ）｜担当 ui（ppew-ui の共通部品）→ 各 ui（Writer 済み）
 - [x] **UX-06** 練習の記録（Slides）｜担当 ui
-- [ ] **UX-11** 見出しを整える（Writer）｜担当 writer-engine → writer-ui
+- [x] **UX-11** 見出しを整える（Writer）｜担当 writer-engine → writer-ui
 - [ ] **UX-14** 注釈のまとめ（PDF）｜担当 pdf-engine → pdf-ui（.docx を作る方法を先にリードが決める）
 - [x] **UX-04** なんでも打てる検索（4アプリ）｜担当 ui（ppew-ui）→ 各 ui
 - [x] **UX-05** ばらつきをそろえる（Slides）｜担当 render → ui
