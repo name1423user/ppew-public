@@ -10,9 +10,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    BorderStyle, Bounds, Context, Entity, FocusHandle, KeyDownEvent, MouseDownEvent,
+    AnyView, App, BorderStyle, Bounds, Context, Entity, FocusHandle, KeyDownEvent, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, ScrollStrategy, SharedString,
-    Subscription, Task, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, size,
+    StyleRefinement, Subscription, Task, UniformListScrollHandle, Window, canvas, div, point,
+    prelude::*, px, size,
 };
 use ppew_core::edit::{CellRange, History, Op};
 use ppew_core::layout::{FontSystem, layout_slide};
@@ -1626,12 +1627,35 @@ impl Overlay {
     }
 }
 
+/// 一覧の1枚の絵。中身が同じ間は前の回の描画を使い回す（ドラッグや入力のたびに塗り直さない）。
 fn slide_view(slide: Arc<PreparedSlide>, margin: f32) -> impl IntoElement {
-    canvas(
-        |_, _, _| (),
-        move |bounds, (), window, cx| paint_slide(&slide, bounds, margin, window, cx),
-    )
-    .size_full()
+    Thumb { slide, margin }
+}
+
+/// 絵を覚えておくビュー。`slide` を持っている間は同じ場所に別の絵が来ないので、場所を鍵にできる。
+#[derive(IntoElement)]
+struct Thumb {
+    slide: Arc<PreparedSlide>,
+    margin: f32,
+}
+
+impl RenderOnce for Thumb {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let key = Arc::as_ptr(&self.slide) as usize;
+        let view = window.use_keyed_state(("thumb", key), cx, |_, _| self);
+        AnyView::from(view).cached(StyleRefinement::default().size_full())
+    }
+}
+
+impl Render for Thumb {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (slide, margin) = (self.slide.clone(), self.margin);
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, cx| paint_slide(&slide, bounds, margin, window, cx),
+        )
+        .size_full()
+    }
 }
 
 #[cfg(test)]
