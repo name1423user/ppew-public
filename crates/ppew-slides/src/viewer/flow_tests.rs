@@ -1175,6 +1175,16 @@ fn practice_keeps_the_record_only_when_finished() {
             .filter(|l| l.contains("practice.pptx\t"))
             .count()
     };
+    // 切り替えとアニメーションは実時間で進むので、テストの描画回数が先に尽きる。外して練習する。
+    app.update(|v, _, _| match &mut v.phase {
+        Phase::Ready(d) => {
+            for s in &mut std::sync::Arc::make_mut(&mut d.presentation).slides {
+                s.transition = None;
+                s.animation.clear();
+            }
+        }
+        _ => panic!("資料が開いていない"),
+    });
     app.update(|v, w, cx| v.run_command(Command::Practice, w, cx));
     app.keys("escape");
     assert_eq!(records(), 0, "途中でやめたら残さない");
