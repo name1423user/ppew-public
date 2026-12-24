@@ -296,9 +296,6 @@ impl WriterApp {
         if let Some(n) = &o.input.notice {
             notes.push(n.clone());
         }
-        if o.prepared.iter().any(Option::is_none) {
-            notes.push(screen_text::COMPUTING.to_string());
-        }
         bar = bar
             .child(screen_text::page_and_chars(
                 page,

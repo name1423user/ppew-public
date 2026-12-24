@@ -88,8 +88,12 @@ impl WriterApp {
                                     size(px((r.width * scale).max(min_w)), px(r.height * scale)),
                                 )
                             };
-                            if let Some(p) = &slot {
-                                paint_layer(p, b, 0.0, false, window, cx);
+                            // 画面の外の紙は描かない。準備がまだの紙が見えたら、次のコマで作る。
+                            if b.intersects(&window.content_mask().bounds) {
+                                match &slot {
+                                    Some(p) => paint_layer(p, b, 0.0, false, window, cx),
+                                    None => window.request_animation_frame(),
+                                }
                             }
                             // ページの描画命令は白い下地から始まるので、選択は後に半透明で重ねる。
                             for r in &mark.hits {
