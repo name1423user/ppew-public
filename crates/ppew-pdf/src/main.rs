@@ -20,6 +20,7 @@ mod page_list;
 mod page_view;
 mod password_dialog;
 mod peek;
+mod preflight_ui;
 mod reader_mode;
 mod render_cache;
 mod screen;
@@ -228,6 +229,8 @@ struct PdfApp {
     summary: annot_summary::Ui,
     /// その場でのぞく（UX-13）。
     peek: peek::Peek,
+    /// 出す前の点検（UX-02）。
+    preflight: preflight_ui::Ui,
     /// GPUI に描かせた画像（画像の id → 画像）。使わなくなったら `release_images` が手放す。
     drawn: std::collections::HashMap<u64, Arc<gpui::Image>>,
 }
@@ -305,6 +308,7 @@ impl PdfApp {
             versions: None,
             summary: Default::default(),
             peek: Default::default(),
+            preflight: Default::default(),
             drawn: Default::default(),
         }
     }
@@ -1384,6 +1388,13 @@ impl PdfApp {
             }
             return;
         }
+        if self.preflight.open() {
+            if key == "escape" {
+                self.preflight_close(cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         if key == "escape"
             && self.field == Field::None
             && self.palette.is_none()
@@ -1574,6 +1585,7 @@ impl PdfApp {
             || self.text.edit.is_some()
             || self.annot.pending.is_some()
             || self.summary.dialog.is_some()
+            || self.preflight.open()
             || self.sigui.register.is_some()
             || self.sigui.menu.is_some()
             || self.sigui.cert_view.is_some()
@@ -2322,7 +2334,7 @@ impl PdfApp {
         self.annot.saved();
         self.context = None;
         // ページの並びが変わると、行き先と戻る先は古い。
-        self.peek = Default::default();
+        self.peek.reset();
         // 中身が変わったら、読んだ文字の行と選びは古い。
         if !matches!((&self.base, &base), (Some(b), Some(a)) if Arc::ptr_eq(b, a)) {
             self.annot.lines = None;
@@ -2672,6 +2684,8 @@ impl PdfApp {
                                 .border_color(screen::APP.accent),
                         );
                     }
+                    // 文字から見つけた番号。本物のリンクが重なれば、後に置くリンクが上。
+                    page = page.children(self.ref_overlay(b.page, scale, cx));
                     for lb in link_confirm::link_boxes(&self.actions, b.page, &geom, scale) {
                         let i = lb.index;
                         let (l, t, w, h) = (px(lb.x), px(lb.y), px(lb.w), px(lb.h));

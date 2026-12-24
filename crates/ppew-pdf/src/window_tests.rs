@@ -925,3 +925,46 @@ fn window_peek_and_annot_summary() {
     // まとめを開いて閉じても、元の PDF は変わらない。
     assert_eq!(std::fs::read(&path).unwrap(), linked_pdf());
 }
+
+#[test]
+fn window_text_refs_and_preflight() {
+    let dir = desk("refs");
+    let path = dir.join("a.pdf");
+    let page = |text: &str| {
+        let body = format!("BT /F1 12 Tf 50 700 Td ({text}) Tj ET");
+        format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len())
+    };
+    // 「きまり」などは標準の書体で書けないので、ToUnicode で「図」を当てる。
+    let cmap = "1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfrange <20> <7E> <0020> <80> <80> <56F3> endbfrange";
+    let font = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 8 0 R >>";
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 7 0 R >> >> >>".into(),
+        page("see \\2001"),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /Resources << /Font << /F1 7 0 R >> >> /Annots [9 0 R] >>".into(),
+        page("\\2001: sales"),
+        font.into(),
+        format!("<< /Length {} >>\nstream\n{cmap}\nendstream", cmap.len()),
+        "<< /Type /Annot /Subtype /Highlight /Rect [50 500 250 520] /C [1 0.9 0] >>".into(),
+    ]);
+    std::fs::write(&path, &pdf).unwrap();
+    let p = path.clone();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(p), cx));
+    win.press("textref-0");
+    assert!(win.shown("peek-card"));
+    assert!(win.read(|v| {
+        v.peek
+            .card
+            .as_ref()
+            .is_some_and(|c| c.at.is_some_and(|a| a.0 == 1))
+    }));
+    win.keys("escape");
+
+    win.update(|app, _, cx| app.preflight_open(cx));
+    assert!(win.shown("pre-go-0"));
+    win.press("pre-go-0");
+    assert!(!win.shown("pre-close"));
+    assert!(win.read(|v| v.annot.selected == Some(0)));
+    assert_eq!(std::fs::read(&path).unwrap(), pdf);
+}

@@ -1012,3 +1012,29 @@ fn print_panel_sets_and_undoes() {
     w.keys("escape");
     assert!(!w.shown("print-panel"));
 }
+
+/// UX-02: データのメニューから開き、項目を押すとそのセルへ移り、直すと一覧から消える。
+#[test]
+fn preflight_lists_jumps_and_closes() {
+    let mut w = open();
+    with_book(&mut w, |b| {
+        b.state.sel = (4, 2);
+        b.begin_edit(Some("=1/0"));
+        b.commit_edit();
+        b.state.sel = (0, 0);
+        b.sel.collapse();
+    });
+    w.press("tb-data");
+    w.press("data-10");
+    let count = |w: &Win<SheetsApp>| book(w, |b| b.preflight.as_ref().map(Vec::len));
+    assert_eq!(count(&w), Some(1));
+    w.press("preflight-item-0");
+    assert_eq!(book(&w, |b| b.state.sel), (4, 2));
+    with_book(&mut w, |b| {
+        b.begin_edit(Some("1"));
+        b.commit_edit();
+    });
+    assert_eq!(count(&w), Some(0));
+    w.press("preflight-close");
+    assert_eq!(count(&w), None);
+}

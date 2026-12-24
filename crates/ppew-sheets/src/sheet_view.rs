@@ -385,6 +385,8 @@ pub struct Book {
     pub find: find_replace::FindPanel,
     /// 右パネルのデータの掃除の欄。
     pub clean: Option<crate::clean_ui::CleanPanel>,
+    /// 右パネルの「出す前の点検」の一覧（UX-02）。
+    pub preflight: Option<Vec<ppew_sml::PreflightFinding>>,
     /// 右パネルの「この数字はどこから」の欄。
     pub explain: Option<crate::explain_ui::ExplainPanel>,
     /// 右パネルの「試し書き」の欄。
@@ -444,6 +446,7 @@ impl Book {
             filter: None,
             find: find_replace::FindPanel::default(),
             clean: None,
+            preflight: None,
             explain: None,
             whatif: None,
             plans: Vec::new(),
@@ -685,6 +688,7 @@ impl Book {
         self.refresh_active();
         self.check_filter_panel();
         self.refresh_explain();
+        self.refresh_preflight();
         self.refresh_whatif();
         if let Some(n) = warning_text(warnings, |i| {
             self.sheets

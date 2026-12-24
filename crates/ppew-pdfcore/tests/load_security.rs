@@ -1773,3 +1773,83 @@ mod load_security {
         );
     }
 }
+
+/// 中身の無い中間の節を何度も指すページの木は開ける（実在の PDF にある）。
+#[test]
+fn repeated_empty_page_node_opens() {
+    use lopdf::{Document, Object, dictionary};
+    let mut doc = Document::with_version("1.7");
+    let pages = doc.new_object_id();
+    let page = doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages });
+    let empty = doc.add_object(
+        dictionary! { "Type" => "Pages", "Parent" => pages, "Count" => 0, "Kids" => Vec::<Object>::new() },
+    );
+    doc.objects.insert(
+        pages,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages", "Count" => 1,
+            "Kids" => vec![page.into(), empty.into(), empty.into()],
+        }),
+    );
+    let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", root);
+    let mut data = Vec::new();
+    doc.save_to(&mut data).unwrap();
+    let limits = ppew_pdfcore::load::Limits::default();
+    ppew_pdfcore::load::open_lopdf(&data, "", &limits).unwrap();
+    let pdf = ppew_pdfcore::load::open_hayro(data, "", &limits).unwrap();
+    assert_eq!(pdf.pages().len(), 1);
+}
+
+/// 同じページを2回指す文書は2回とも表示し、後ろのページの番号が保存する側とずれない。
+#[test]
+fn shared_page_is_shown_twice_and_edits_hit_the_right_page() {
+    use lopdf::{Document, Object, dictionary};
+    use ppew_pdfcore::load::{Limits, open_hayro, open_lopdf};
+    use ppew_pdfcore::save::{Annotation, AnnotationKind, append_annotation};
+    let mut doc = Document::with_version("1.7");
+    let pages = doc.new_object_id();
+    let mut page = |width: i64| {
+        doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), width.into(), 100.into()],
+        })
+    };
+    let (a, b, c) = (page(101), page(102), page(103));
+    doc.objects.insert(
+        pages,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages", "Count" => 4,
+            "Kids" => vec![a.into(), b.into(), a.into(), c.into()],
+        }),
+    );
+    let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", root);
+    let mut data = Vec::new();
+    doc.save_to(&mut data).unwrap();
+    let limits = Limits::default();
+    let widths = |data: &[u8]| -> Vec<u32> {
+        let pdf = open_hayro(data.to_vec(), "", &limits).unwrap();
+        pdf.pages()
+            .iter()
+            .map(|p| p.render_dimensions().0 as u32)
+            .collect()
+    };
+    assert_eq!(widths(&data), [101, 102, 101, 103]);
+    let note = Annotation {
+        kind: AnnotationKind::Note,
+        page: 3,
+        rect: [10.0, 10.0, 30.0, 30.0],
+        contents: "memo".into(),
+        color: [1.0, 1.0, 0.0],
+        ..Default::default()
+    };
+    let saved = append_annotation(&data, &note, &limits).unwrap();
+    assert_eq!(widths(&saved), [101, 102, 101, 103]);
+    let doc = open_lopdf(&saved, "", &limits).unwrap();
+    let annotated: Vec<bool> = doc
+        .page_iter()
+        .map(|id| doc.get_dictionary(id).unwrap().has(b"Annots"))
+        .collect();
+    assert_eq!(annotated, [false, false, false, true]);
+}

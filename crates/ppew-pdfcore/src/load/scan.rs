@@ -719,7 +719,8 @@ fn pages(
         };
         if let Some(kids) = value(doc, dict, b"Kids").and_then(|k| k.as_array().ok()) {
             // 同じ中間の節が2回出る木は、循環か爆発
-            if id.is_some_and(|id| !seen.insert(id)) {
+            // 中身の無い節（/Kids []）の繰り返しは実在の PDF にあり、循環にも爆発にもならない
+            if !kids.is_empty() && id.is_some_and(|id| !seen.insert(id)) {
                 return Err(OpenError::Invalid);
             }
             if depth > limits.max_nesting_depth {
@@ -892,7 +893,8 @@ fn hayro_tree(pdf: &hayro_syntax::Pdf, limits: &Limits) -> Result<(), OpenError>
             continue;
         };
         if let Some(kids) = dict.get::<HArray<'_>>(b"Kids") {
-            if id.is_some_and(|id| !seen.insert(id)) {
+            if kids.iter::<HObject<'_>>().next().is_some() && id.is_some_and(|id| !seen.insert(id))
+            {
                 return Err(OpenError::Invalid);
             }
             if depth > limits.max_nesting_depth {

@@ -303,6 +303,7 @@ impl Viewer {
             Command::Practice => self.start_practice(window, cx),
             Command::PracticeLog => self.open_report(window, cx),
             Command::Tidy => self.open_tidy(window, cx),
+            Command::Preflight => self.open_preflight(window, cx),
             Command::ShowComments => self.show_comments(cx),
             Command::AddComment => {
                 self.show_comments(cx);

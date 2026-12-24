@@ -1300,3 +1300,26 @@ fn tidy_applies_only_chosen_findings_and_undoes_once() {
     app.keys("secondary-z");
     assert_eq!(app.rect(1), before);
 }
+
+/// 出す前の点検は一覧を出し、押した所へ移るだけで資料を変えない（UX-02）。
+#[test]
+fn preflight_jumps_to_the_finding_without_changing_the_deck() {
+    use ppew_slides::command_palette::Command;
+    let mut app = App::new("preflight");
+    app.update(|v, _, _| match &mut v.phase {
+        Phase::Ready(d) => {
+            let notes = d.presentation.slides[0].shapes[1].clone();
+            if let ppew_core::model::ShapeKind::Geometry(g) = notes.kind {
+                std::sync::Arc::make_mut(&mut d.presentation).slides[0].notes = g.text;
+            }
+        }
+        _ => panic!("資料が開いていない"),
+    });
+    let before = app.rect(1);
+    app.update(|v, w, cx| v.run_command(Command::Preflight, w, cx));
+    assert!(app.shown("preflight-close"));
+    assert!(app.shown("preflight-go-0"));
+    app.press("preflight-go-0");
+    assert!(!app.shown("preflight-close"));
+    assert_eq!(app.rect(1), before);
+}
