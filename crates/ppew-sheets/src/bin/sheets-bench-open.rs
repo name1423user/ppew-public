@@ -44,7 +44,8 @@ fn bench_save(bytes: &[u8]) -> Result<(), String> {
     let mut wb = ppew_sml::open_xlsx_bytes(bytes).map_err(|e| format!("{e:?}"))?;
     for (label, edit) in [("変更なし", false), ("1セル変更", true)] {
         if edit {
-            wb.set_input(0, 1, 2, "12345").map_err(|e| format!("{e:?}"))?;
+            wb.set_input(0, 1, 2, "12345")
+                .map_err(|e| format!("{e:?}"))?;
         }
         let (mut times, mut copies) = (vec![], vec![]);
         let mut len = 0;
