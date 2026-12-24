@@ -10,7 +10,9 @@
 
 use crate::format::{Edges, FormatChange};
 use crate::pivot::{AxisField, DataField, PageField, PivotTable};
-use crate::{FrozenKind, Value, Warning, Workbook, check_formula, guard::SmlLimits, in_grid};
+use crate::{
+    CalcPanicked, FrozenKind, Value, Warning, Workbook, check_formula, guard::SmlLimits, in_grid,
+};
 use ironcalc::base::Model;
 use ironcalc::base::cf_types::ConditionalFormatting;
 use ironcalc::base::expressions::parser::Node;
@@ -972,7 +974,13 @@ impl Workbook {
                 return Err(e);
             }
         }
-        if self.recalculate().is_err() {
+        // セルの中身だけを戻すときは、依存するセルだけでよい
+        let recalc = if step.sheet.is_none() && step.wide.is_none() {
+            self.recalculate_slots(after.iter().chain(&step.before))
+        } else {
+            self.recalculate()
+        };
+        if recalc.is_err() {
             self.history.undo.push_back(step);
             if let Some(w) = wide_now {
                 self.history.wide = w;
@@ -1226,7 +1234,7 @@ impl Workbook {
                 }
             }
         }
-        if self.recalculate().is_err() {
+        if self.recalculate_slots(done.iter()).is_err() {
             self.revert(done, None)?;
             return Err(CALC_FAILED.to_string());
         }
@@ -2487,6 +2495,25 @@ impl Workbook {
             self.restore(pos, slot)?;
         }
         Ok(())
+    }
+
+    /// セルの中身だけを変えた後の再計算。`slots` は変えたセルの前の中身。
+    /// 配列（スピル）が絡むと周りのセルも変わるので、全部を計算する。
+    fn recalculate_slots<'a>(
+        &mut self,
+        slots: impl Iterator<Item = &'a (Pos, Slot)>,
+    ) -> Result<(), CalcPanicked> {
+        let mut changed = Vec::new();
+        for (pos, slot) in slots {
+            if matches!(
+                slot.cell,
+                Some(Cell::ArrayFormula { .. } | Cell::SpillCell { .. })
+            ) {
+                return self.recalculate();
+            }
+            changed.push(*pos);
+        }
+        self.recalculate_changed(&changed)
     }
 
     fn slot(&self, (sheet, row, col): Pos) -> Result<Slot, String> {
