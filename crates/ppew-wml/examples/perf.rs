@@ -6,6 +6,7 @@ use ppew_wml::cell_edit::{CellAt, cell_range};
 use ppew_wml::docx::load_docx_bytes;
 use ppew_wml::edit::Pos;
 use ppew_wml::edit::{Edit, Editor, UNDO_LIMIT};
+use ppew_wml::find_replace::FindOptions;
 use ppew_wml::model::Block;
 use ppew_wml::page_display::{layout_body_again, page_display, paginate_body};
 use ppew_wml::pagination::Fonts;
@@ -166,6 +167,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|e| format!("{e:?}"))?;
         println!("bold all        {:8.2} ms", ms(t));
         rss("bold all");
+        let t = Instant::now();
+        let n = ed
+            .replace_all("本文", "ほんぶん", &FindOptions::default())
+            .map_err(|e| format!("{e:?}"))?;
+        println!("replace all     {:8.2} ms ({n} hits)", ms(t));
+        ed.undo();
     }
     let pkg = open_package_bytes(bytes, &Limits::default())?;
     let t = Instant::now();
