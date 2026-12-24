@@ -1,4 +1,4 @@
-//! 開く速さとスクロール計算の計測（Sheets AC-001, 002, 003）。ウィンドウは開かない。
+//! 開く速さ・保存の速さ・スクロール計算の計測（Sheets AC-001, 002, 003）。ウィンドウは開かない。
 //! 使い方: `cargo run -p ppew-sheets --release --bin sheets-bench-open -- <file.xlsx>`
 //! 開く = 上限つき検証 + IronCalc 読み込み、続けて全体の再計算までを 5 回測り中央値を出す。
 
@@ -37,6 +37,30 @@ fn median(v: &mut [Duration]) -> Duration {
 fn main() -> ExitCode {
     // 開く・再計算・捨てるは数式の木をたどるので大きなスタックで（D-083）。
     ppew_sml::on_calc_stack(run).unwrap_or(ExitCode::FAILURE)
+}
+
+/// 何も変えない保存と、1セル（B1）を変えた保存を 5 回測る（画面の自動保存が呼ぶ往復保存）。
+fn bench_save(bytes: &[u8]) -> Result<(), String> {
+    let mut wb = ppew_sml::open_xlsx_bytes(bytes).map_err(|e| format!("{e:?}"))?;
+    for (label, edit) in [("変更なし", false), ("1セル変更", true)] {
+        if edit {
+            wb.set_input(0, 1, 2, "12345").map_err(|e| format!("{e:?}"))?;
+        }
+        let mut times = vec![];
+        let mut len = 0;
+        for _ in 0..RUNS {
+            let t = Instant::now();
+            len = ppew_sml::save_xlsx_preserving(bytes, &wb)
+                .map_err(|e| format!("{e:?}"))?
+                .len();
+            times.push(t.elapsed());
+        }
+        println!(
+            "保存（{label}）: 中央値 {:.1} ms（{len} バイト）",
+            ms(median(&mut times))
+        );
+    }
+    Ok(())
 }
 
 fn run() -> ExitCode {
@@ -86,6 +110,10 @@ fn run() -> ExitCode {
         ms(median(&mut totals)),
         max_rss as f64 / 1024.0
     );
+    if let Err(e) = bench_save(&bytes) {
+        eprintln!("保存の計測に失敗: {e}");
+        return ExitCode::FAILURE;
+    }
     // スクロール: 可視範囲の計算（行・列）を 1000 回。1 回が 16ms（AC-003）よりどれだけ小さいか。
     let t = Instant::now();
     let mut acc = 0usize;
