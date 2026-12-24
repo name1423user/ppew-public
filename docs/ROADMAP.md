@@ -594,7 +594,7 @@ UI-3・4・5 は別の crate なので、UI-1 の後は並べてよい。
 **画面は上の UI-6 で先に作る。ここは中身。着手の条件: UI-6 と Writer の MVP の後（WR-M5 の判定まで。⏸ は除く）。** 1案ずつ、着手時に a/b/c に分け、そのアプリの SPEC に AC を、PLAN にタスクを足してから作る。中身ができた案から普段の画面に出す。順番は仮決め: おすすめ3つ → 小 → 中 → 大。
 
 - [x] **UX-07** この数字はどこから（Sheets）｜担当 sheets-engine → sheets-ui
-- [ ] **UX-02** 出す前の点検（4アプリ。Writer から）｜担当 各 engine → 各 ui（PDF 済み、D-186。Writer は engine のみ）
+- [ ] **UX-02** 出す前の点検（4アプリ。Writer から）｜担当 各 engine → 各 ui（済み: PDF D-186、Slides・Sheets D-187、Writer は中身のみ。残り: Writer の画面）
 - [ ] **UX-01** 前の版をのぞく（4アプリ）｜担当 ui（ppew-ui の共通部品）→ 各 ui（Writer 済み）
 - [x] **UX-06** 練習の記録（Slides）｜担当 ui
 - [x] **UX-11** 見出しを整える（Writer）｜担当 writer-engine → writer-ui

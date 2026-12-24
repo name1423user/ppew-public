@@ -100,6 +100,8 @@ pub enum Command {
     /// 選んだ範囲（1セルなら周りの表）からピボットテーブルを新しいシートに作る。
     AddPivot,
     CleanData,
+    /// 出す前の点検（UX-02）。
+    Preflight,
     /// 選んだセルの「この数字はどこから」の欄を開く（UX-07）。
     Explain,
     /// 前の版をのぞく（UX-01）。
@@ -163,6 +165,7 @@ impl Command {
                 | Command::OpenRules(_)
                 | Command::AddPivot
                 | Command::CleanData
+                | Command::Preflight
                 | Command::Explain
                 | Command::WhatIf
         )
@@ -640,6 +643,12 @@ pub fn entries() -> Vec<Entry> {
         CleanData,
         "データの掃除".into(),
         "そうじ 掃除 クリーン 日付 全角 数字 空白 重複 同じ行 clean data",
+        "",
+    );
+    add(
+        Preflight,
+        "出す前の点検".into(),
+        "点検 てんけん 出す前 送る前 エラー 非表示 コメント 見直し check preflight",
         "",
     );
     add(

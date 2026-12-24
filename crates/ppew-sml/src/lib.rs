@@ -19,6 +19,7 @@ mod guard;
 mod layout_save;
 mod linked;
 mod pivot;
+mod preflight;
 mod print;
 mod round;
 mod save;
@@ -65,6 +66,7 @@ pub use pivot::{
     AxisField, CacheField, CacheSource, CacheValue, DataField, PageField, PivotCache, PivotGrid,
     PivotLayout, PivotTable, Subtotal, pivot_grid,
 };
+pub use preflight::Finding as PreflightFinding;
 pub use print::PrintSetupInfo;
 pub use save::{SaveError, save_xlsx_new, save_xlsx_preserving, save_xlsx_preserving_with_heights};
 pub use save_gate::SaveTarget;

@@ -16,6 +16,7 @@ pub mod media_playback;
 pub mod notes_pane;
 pub mod open;
 pub mod practice;
+pub mod preflight;
 pub mod reader;
 pub mod selection_transform;
 pub mod slide_ops;

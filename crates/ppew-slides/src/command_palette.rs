@@ -128,6 +128,8 @@ pub enum Command {
     PracticeLog,
     /// ばらつきをそろえる（UX-05）。
     Tidy,
+    /// 出す前の点検（UX-02）。
+    Preflight,
     /// 今のスライドのコメントの一覧（右パネル）を出す（M8-T03d）。
     ShowComments,
     /// コメントの入力欄に移る（閲覧モードでは使えない）。
@@ -293,6 +295,12 @@ pub fn entries(layouts: &[String]) -> Vec<Entry> {
         Tidy,
         "ばらつきをそろえる".into(),
         "ばらつき ずれ そろえる 揃える 位置 大きさ 間隔 題名 見出し tidy",
+        "",
+    );
+    add(
+        Preflight,
+        "出す前の点検".into(),
+        "点検 てんけん 出す前 送る前 空欄 はみ出し コメント ノート 見直し check preflight",
         "",
     );
     add(
@@ -658,6 +666,7 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
         | Practice
         | PracticeLog
         | Tidy
+        | Preflight
         | ShowMotion
         | NextSlide
         | PrevSlide

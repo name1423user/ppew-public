@@ -58,6 +58,7 @@ mod notes;
 mod palette;
 mod panel;
 mod practice;
+mod preflight;
 mod reading;
 mod save;
 mod text;
@@ -340,6 +341,8 @@ pub struct Viewer {
     /// 開いている「練習の記録」と「ばらつきをそろえる」。
     report: Option<practice::Report>,
     tidy: Option<tidy::Tidy>,
+    /// 開いている「出す前の点検」の一覧（UX-02）。
+    preflight: Option<Vec<ppew_slides::preflight::Finding>>,
     /// 自分が最後に書いた形。裏の保存と閉じる前の保存が同時に書かないための鍵も兼ねる。
     written: Arc<Mutex<Option<Stamp>>>,
     /// 予約した自動保存（予約し直すと前のものは捨てる）。
@@ -441,6 +444,7 @@ impl Viewer {
             versions: None,
             report: None,
             tidy: None,
+            preflight: None,
             preview: None,
             written: Arc::default(),
             autosave_task: None,
@@ -561,6 +565,7 @@ impl Viewer {
         self.versions = None;
         self.report = None;
         self.tidy = None;
+        self.preflight = None;
         self.mode = Mode::Edit;
         self.zoom = 1.0;
         self.search = Search::default();
@@ -871,11 +876,12 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
-        if self.report.is_some() || self.tidy.is_some() {
+        if self.report.is_some() || self.tidy.is_some() || self.preflight.is_some() {
             // 出ている間は資料に渡さない（Esc は発表を閉じた直後でも効く）。
             if ks.key == "escape" {
                 self.close_report(window, cx);
                 self.close_tidy(window, cx);
+                self.close_preflight(window, cx);
             }
             cx.stop_propagation();
             return;

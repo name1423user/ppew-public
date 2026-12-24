@@ -258,6 +258,7 @@ impl Book {
         self.cond.open = false;
         self.valid.open = false;
         self.clean = None;
+        self.preflight = None;
         self.whatif = None;
         self.chart_sel = None;
         let at = (self.active, self.state.sel.0, self.state.sel.1);
