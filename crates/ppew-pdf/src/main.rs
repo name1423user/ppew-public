@@ -57,7 +57,6 @@ use link_confirm::{Pending, Plan};
 use navigation::{OutlineState, parse_page_input};
 use password_dialog::{PasswordDialog, Submit};
 use ppew_pdfcore::attachments::Attachment;
-use ppew_pdfcore::load::Limits;
 use ppew_pdfcore::model::Model;
 use ppew_ui::files::{External, Stamp, Watcher};
 use ppew_ui::line_input::LineInput;
@@ -696,27 +695,14 @@ impl PdfApp {
                 .spawn(async move {
                     match std::fs::read(&path) {
                         Ok(data) => {
-                            let limits = Limits::default();
                             let p = pw.as_ref().map(|p| p.as_str());
-                            let fields = match &pw {
-                                Some(p) => ppew_pdfcore::sign::list_signature_fields_with_password(
-                                    &data,
-                                    p.clone(),
-                                    &limits,
-                                )
-                                .ok(),
-                                None => {
-                                    ppew_pdfcore::sign::list_signature_fields(&data, &limits).ok()
-                                }
-                            };
+                            let (report, fields) = signature_ui::verify::check_and_fields(&data, p);
+                            let (lock, copy_blocked) = password_dialog::lock_and_copy(&data, p);
                             (
-                                signature_ui::verify::check_with(&data, p),
-                                match p {
-                                    Some(p) => password_dialog::lock_notice_with(&data, p),
-                                    None => password_dialog::lock_notice(&data),
-                                },
+                                report,
+                                lock,
                                 fields.map(sign_ui::unsigned_fields).unwrap_or_default(),
-                                password_dialog::copy_blocked(&data, p),
+                                copy_blocked,
                             )
                         }
                         Err(_) => (

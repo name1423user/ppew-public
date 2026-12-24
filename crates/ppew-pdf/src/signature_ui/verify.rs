@@ -276,7 +276,16 @@ pub fn check(data: &[u8]) -> Report {
 }
 
 /// [`check`]。`password` があれば暗号化した PDF をそれで開いて検証する。
+#[cfg(test)]
 pub fn check_with(data: &[u8], password: Option<&str>) -> Report {
+    check_and_fields(data, password).0
+}
+
+/// [`check_with`] と、確かめるのに読んだ署名欄の一覧（呼び出し側が読み直さないように返す）。
+pub fn check_and_fields(
+    data: &[u8],
+    password: Option<&str>,
+) -> (Report, Option<Vec<SignatureFieldInfo>>) {
     let limits = Limits::default();
     let (signatures, fields, appended) = match password {
         Some(p) => (
@@ -290,11 +299,12 @@ pub fn check_with(data: &[u8], password: Option<&str>) -> Report {
             appended_after_signatures(data, &limits).ok(),
         ),
     };
-    report(
+    let report = report(
         signatures.as_deref(),
         appended.as_deref(),
         fields.as_deref(),
-    )
+    );
+    (report, fields)
 }
 
 #[cfg(test)]

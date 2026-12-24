@@ -969,7 +969,10 @@ pub(super) fn declared(data: &[u8], limits: &Limits) -> Result<(), OpenError> {
     let (mut open, mut starts, mut copied) = (0usize, 0usize, 0usize);
     // hayro は xref が壊れていると、どこにある見出しも表に入れる。
     let mut headers = 0usize;
-    for at in 0..data.len() {
+    // 下の語はこの4つのバイトのどれかから始まる（改訂ごとの行は、数字の次の空白で見る）。
+    let mut from = 0;
+    while let Some(at) = next(data, from, |b| matches!(b, b'o' | b'e' | b't' | b' ')) {
+        from = at + 1;
         let rest = data.get(at..).unwrap_or_default();
         if object_keyword(data, at) {
             headers += 1;
@@ -986,8 +989,11 @@ pub(super) fn declared(data: &[u8], limits: &Limits) -> Result<(), OpenError> {
             }
         }
         // 行の終わり（`世代 n`・`世代 f` と改行）。改訂ごとの行は全部足す
-        if let [digit, b' ', b'n' | b'f', b' ' | b'\r' | b'\n', ..] = rest
-            && digit.is_ascii_digit()
+        if let [b' ', b'n' | b'f', b' ' | b'\r' | b'\n', ..] = rest
+            && at
+                .checked_sub(1)
+                .and_then(|i| data.get(i))
+                .is_some_and(u8::is_ascii_digit)
         {
             rows += 1;
             if rows > max {
@@ -1069,10 +1075,10 @@ pub(super) fn raw(
     let data = data
         .get(..end.map_or(0, |at| at + END.len()))
         .unwrap_or_default();
-    for (at, pair) in data.windows(2).enumerate() {
-        if pair != b"<<" {
-            continue;
-        }
+    let mut from = 0;
+    while let Some(at) = data.get(from..).and_then(|d| find(d, b"<<")) {
+        let at = from + at;
+        from = at + 1;
         let rest = data.get(at..).unwrap_or_default();
         let Some(stream) = Reader::new(rest).read_indirect::<HStream<'_>>(&ctx) else {
             continue;
@@ -1112,10 +1118,13 @@ impl Hidden {
     /// - 参照だけのオブジェクト: 鎖の長さは lopdf の下見で数える
     fn look(&mut self, data: &[u8], limits: &Limits) {
         let many = limits.max_pages.saturating_mul(10);
-        for (at, &b) in data.iter().enumerate() {
+        let mut from = 0;
+        while let Some(at) = next(data, from, |b| matches!(b, b'o' | b'/')) {
+            from = at + 1;
             if self.found {
                 return;
             }
+            let b = data.get(at).copied().unwrap_or_default();
             let rest = data.get(at..).unwrap_or_default();
             if b == b'o' && object_keyword(data, at) {
                 let mut r = Reader::new(rest.get(3..).unwrap_or_default());
@@ -1197,6 +1206,34 @@ pub(super) fn before_hayro(data: &[u8], limits: &Limits) -> Result<bool, OpenErr
     Ok(hidden.found)
 }
 
+/// `from` 以降で最初に `hit` になる位置。下見は数十 MB を何度も走るので、64 バイトずつまとめて見る
+/// （ベクトル化される）。
+fn next(data: &[u8], from: usize, hit: impl Fn(u8) -> bool) -> Option<usize> {
+    let rest = data.get(from..)?;
+    let skipped = rest
+        .as_chunks::<64>()
+        .0
+        .iter()
+        .take_while(|c| !c.iter().fold(false, |any, &b| any | hit(b)))
+        .count()
+        * 64;
+    let at = rest.get(skipped..)?.iter().position(|&b| hit(b))?;
+    Some(from + skipped + at)
+}
+
+/// `word`（空でない）が最初に現れる位置。`windows().position()` より速い。
+fn find(data: &[u8], word: &[u8]) -> Option<usize> {
+    let first = *word.first()?;
+    let mut from = 0;
+    loop {
+        let at = next(data, from, |b| b == first)?;
+        if data.get(at..)?.starts_with(word) {
+            return Some(at);
+        }
+        from = at + 1;
+    }
+}
+
 fn is_space(b: u8) -> bool {
     matches!(b, 0 | b'\t' | b'\n' | 0x0c | b'\r' | b' ')
 }
@@ -1237,7 +1274,7 @@ pub(super) fn tokens(data: &[u8], skip_bodies: bool) -> usize {
             // mutants: equivalent — `at` は本体の始まりを飛び越えない（飛ぶのは `stop` の 1 回だけで、その直前に `body` を空にする）ので `at == start` は常に成り立つ。後ろは上の `last_end` の変異と同じ：本体の先に endstream が無ければ `end` は 0 で、元と同じく本体を普通に数える
             if at == start && last_end.is_some_and(|last| start <= last) {
                 let rest = data.get(start..).unwrap_or_default();
-                let end = rest.windows(END.len()).position(|w| w == END);
+                let end = find(rest, END);
                 let end = end.unwrap_or(0).min(length.unwrap_or(usize::MAX));
                 let (stop, hidden) = hidden_object(data, start, start + end);
                 count = count.saturating_add(hidden);
@@ -1325,7 +1362,19 @@ fn hidden_object(data: &[u8], start: usize, end: usize) -> (usize, usize) {
     let (mut headers, mut marker, mut comment) = (0usize, None, false);
     let mut at = start;
     while at < end {
-        let Some(&b) = data.get(at) else { break };
+        // 見出しの後でも注釈の中でもなければ、語とコメントの始まりのほかは何も起きない。
+        if marker.is_none() {
+            let body = data.get(..end).unwrap_or(data);
+            at = if comment {
+                next(body, at, |b| matches!(b, b'o' | b't' | b'\r' | b'\n'))
+            } else {
+                next(body, at, |b| matches!(b, b'o' | b't' | b'%'))
+            }
+            .unwrap_or(end);
+        }
+        let Some(&b) = data.get(at).filter(|_| at < end) else {
+            break;
+        };
         let keyword = if object_keyword(data, at) {
             headers += 1;
             3
@@ -1362,7 +1411,11 @@ pub(super) fn object_values(data: &[u8], limits: &Limits) -> Result<(), OpenErro
         .windows(6)
         .rposition(|w| w == b"endobj")
         .map_or(data.len(), |at| at + 6);
-    let starts: Vec<usize> = (0..end).filter(|&at| object_keyword(data, at)).collect();
+    let body = data.get(..end).unwrap_or(data);
+    let o = |from| next(body, from, |b| b == b'o');
+    let starts: Vec<usize> = std::iter::successors(o(0), |&at| o(at + 1))
+        .filter(|&at| object_keyword(data, at))
+        .collect();
     for (i, &at) in starts.iter().enumerate() {
         let stop = starts.get(i + 1).copied().unwrap_or(end);
         if tokens(data.get(at..stop).unwrap_or_default(), true) > limits.max_values {
@@ -1430,6 +1483,23 @@ mod load_security {
             lopdf_chain(&doc, &dict(n + 1)).map(|c| c.filters.len()),
             Err(OpenError::Invalid)
         );
+    }
+
+    /// 塊の境目をまたいでも、素直な走査と同じ位置を返す。
+    #[test]
+    fn next_and_find_match_the_plain_scan() {
+        for at in [0, 1, 63, 64, 65, 127, 128, 200] {
+            let mut data = vec![b'.'; 201];
+            data[at] = b'<';
+            assert_eq!(next(&data, 0, |b| b == b'<'), Some(at));
+            assert_eq!(next(&data, at, |b| b == b'<'), Some(at));
+            assert_eq!(next(&data, at + 1, |b| b == b'<'), None);
+            data.push(b'<');
+            data.insert(at, b'<');
+            assert_eq!(find(&data, b"<<"), Some(at));
+        }
+        assert_eq!(next(b"", 1, |_| true), None);
+        assert_eq!(find(b"<", b"<<"), None);
     }
 
     #[test]

@@ -99,8 +99,27 @@ pub fn access(
     password: Zeroizing<String>,
     limits: &Limits,
 ) -> Result<Access, PasswordError> {
-    let doc = open_locked(data, limits).map_err(PasswordError::Open)?;
-    let p = declared(&doc).map_err(PasswordError::Open)?;
+    permissions_and_access(data, password, limits)
+        .map_err(PasswordError::Open)?
+        .1
+}
+
+/// [`permissions`] と [`access`] を1回の読み込みで返す。開くたびの確認で同じ下見を繰り返さないため。
+pub fn permissions_and_access(
+    data: &[u8],
+    password: Zeroizing<String>,
+    limits: &Limits,
+) -> Result<(Permissions, Result<Access, PasswordError>), OpenError> {
+    let doc = open_locked(data, limits)?;
+    let p = declared(&doc)?;
+    Ok((p, authenticate(&doc, p, &password)))
+}
+
+fn authenticate(
+    doc: &lopdf::Document,
+    p: Permissions,
+    password: &str,
+) -> Result<Access, PasswordError> {
     if !doc.trailer.has(b"Encrypt") {
         return Ok(Access {
             permissions: p,
@@ -108,7 +127,7 @@ pub fn access(
             needs_owner_password: false,
         });
     }
-    if doc.authenticate_owner_password(&password).is_ok() {
+    if doc.authenticate_owner_password(password).is_ok() {
         let permissions = Permissions::ALL;
         return Ok(Access {
             permissions,
@@ -116,7 +135,7 @@ pub fn access(
             needs_owner_password: false,
         });
     }
-    if doc.authenticate_user_password(&password).is_ok() {
+    if doc.authenticate_user_password(password).is_ok() {
         return Ok(Access {
             permissions: p,
             owner: false,

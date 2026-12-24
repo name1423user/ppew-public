@@ -207,6 +207,13 @@ fn password_dialog_copy_blocked_only_when_the_pdf_forbids_it() {
     };
     // -17 は bit 5（コピー）だけ落ちている。
     assert!(copy_blocked(&restricted(-17), None));
+    for data in [restricted(-17), restricted(-1), b"not a pdf".to_vec()] {
+        let (lock, copy) = lock_and_copy(&data, None);
+        assert_eq!(
+            (lock, copy),
+            (lock_notice(&data), copy_blocked(&data, None))
+        );
+    }
     assert!(!copy_blocked(&restricted(-1), None));
     assert!(!copy_blocked(&crate::sign_ui::tests::tiny_pdf(), None));
 }
