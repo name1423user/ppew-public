@@ -115,7 +115,7 @@
 - タスクを終えたら、PLAN のそのタスクの「検証コマンド」の結果を報告する（Mac の範囲を超えるものは PR の CI の結果で）。
 - **ミュータント検査は GitHub で回す（D-104）。2時間に1回の定期実行（前回の定期実行の後に変えた crate のファイルだけ、D-129・D-151）で、PR では回さない・必須チェックに入れない。** 保存・読み込みを変えたときは定期実行を待たず手動でも回してよい: `gh workflow run mutants.yml -f package=<ppew-sml|ppew-ooxml|ppew-core|ppew-pdfcore|ppew-wml> -f files="<対象のファイル>" -f shards=8`。ubuntu で分けて並べ、missed の一覧は実行の Summary（`gh run view <id>`）に出る。公開リポジトリなので時間の上限は気にしない。
 - `cargo mutants`（ミュータント検査）は**保存・読み込み（ファイルを書き換える・解釈する所: ppew-ooxml の save 系、ppew-sml の save.rs・guard.rs・読み込み、ppew-core::package など）を変えたときだけ**、そのファイルに絞って grader に回させ、missed を担当に振り分ける。マイルストーンごとの全体の検査はしない。版上げは `bash scripts/check.sh` の合格で行う（2026-11-29 るりあ、D-052。前は区切りごと）。
-- **CI（`.github/workflows/ci.yml`、D-101）**: **必須チェックは privacy・docs・macos の3つ**（D-122）。`windows` は止めてあり手動実行（workflow_dispatch）だけ（Windows 対応に入るときに戻す）。Linux 向けのビルドはしない（対応 OS は Mac と Windows）。**CI で回らないもの**: 見本を使うテスト（roundtrip・calc_match・ppt_open は見本が無いので飛ぶ。CI の緑はこれらの合格を意味しない）、見本との照合、GPUI の画面の目視、実機での計測。これらはローカル（Mac）で回す。CI のログは `gh run view --log-failed` で読める。
+- **CI（`.github/workflows/ci.yml`、D-101）**: **必須チェックは privacy・docs・macos の3つ**（D-122）。`windows` は必須にせず PR でも回さない。main に入った後と手動実行（workflow_dispatch）で回し、手動実行では入れる道具と起動も確かめる（D-181）。Linux 向けのビルドはしない（対応 OS は Mac と Windows）。**CI で回らないもの**: 見本を使うテスト（roundtrip・calc_match・ppt_open は見本が無いので飛ぶ。CI の緑はこれらの合格を意味しない）、見本との照合、GPUI の画面の目視、実機での計測。これらはローカル（Mac）で回す。CI のログは `gh run view --log-failed` で読める。
 - クラウドの Linux コンテナでは画面を目で確かめられない。GPUI のウィンドウ確認・PowerPoint との目視比較・Mac / Windows での計測は「手動確認待ち」として `docs/PROGRESS.md` に残す。
 
 ## 依存ライブラリの参照

@@ -2823,6 +2823,8 @@ fn set_app_menus(cx: &mut App) {
             gpui::KeyBinding::new("cmd-q", Quit, None),
             gpui::KeyBinding::new("cmd-w", CloseWindow, None),
         ]);
+    } else {
+        cx.bind_keys([gpui::KeyBinding::new("ctrl-w", CloseWindow, None)]);
     }
     cx.set_menus([
         gpui::Menu::new("PPEW PDF").items([gpui::MenuItem::action("PPEW PDF を終了", Quit)]),

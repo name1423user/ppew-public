@@ -16,6 +16,30 @@ fn open() -> Win<SheetsApp> {
     })
 }
 
+/// 保存してある .xlsx の空の本（グラフは新しい表には足せないので、グラフのテストはこちら）。
+fn open_saved() -> Win<SheetsApp> {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("ppew-win-{n}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("book.xlsx");
+    let wb = ppew_sml::new_workbook().unwrap();
+    std::fs::write(&path, ppew_sml::save_xlsx_new(&wb).unwrap()).unwrap();
+    open_file(&dir, path)
+}
+
+fn open_file(dir: &std::path::Path, path: std::path::PathBuf) -> Win<SheetsApp> {
+    let backups = dir.join("backups");
+    let mut w = Win::open(1280.0, 800.0, move |window, cx| {
+        let mut v = SheetsApp::new(None, window, cx);
+        v.backups = Some(backups);
+        v.open(path, window, cx);
+        v
+    });
+    w.settle();
+    w
+}
+
 fn book<R>(w: &Win<SheetsApp>, f: impl FnOnce(&Book) -> R) -> R {
     w.read(|v| match &v.phase {
         Phase::Ready(b) => f(b),
@@ -35,7 +59,7 @@ fn with_book(w: &mut Win<SheetsApp>, f: impl FnOnce(&mut Book)) {
 /// 道具バーの右端（右の欄のボタン）が、グラフの道具を足した状態でも幅 1280 に収まる。
 #[test]
 fn toolbar_fits_1280_also_with_chart_tools() {
-    let mut w = open();
+    let mut w = open_saved();
     let right = |w: &mut Win<SheetsApp>| w.find("tb-side").unwrap().right();
     assert!(right(&mut w) <= px(1280.0), "{:?}", right(&mut w));
     with_book(&mut w, |b| {
@@ -211,7 +235,7 @@ fn zoom_keeps_clicks_and_column_drags_on_the_drawn_cells() {
 /// グラフを画面で引いた距離は、倍率で割った距離だけ表の上を動く。
 #[test]
 fn zoom_scales_chart_moves() {
-    let mut w = open();
+    let mut w = open_saved();
     let top = TITLE_H + TOOLBAR_H + FORMULA_H;
     with_book(&mut w, |b| {
         for (i, v) in ["a", "b", "1", "2"].into_iter().enumerate() {
@@ -403,7 +427,7 @@ fn explain_walks_to_the_sources_back_and_closes() {
 /// 右クリックのメニューから開き、別のシートで使っている所へ進んで戻る。
 #[test]
 fn explain_opens_from_a_right_click_and_crosses_sheets() {
-    let mut w = open();
+    let mut w = open_saved();
     with_book(&mut w, |b| {
         b.begin_edit(Some("5"));
         b.commit_edit();
@@ -565,14 +589,7 @@ fn open_with_backups(name: &str) -> (Win<SheetsApp>, std::path::PathBuf, std::pa
         .unwrap();
     }
     std::fs::write(&path, ppew_sml::save_xlsx_new(&wb).unwrap()).unwrap();
-    let (backups, file) = (dir.join("backups"), path.clone());
-    let mut w = Win::open(1280.0, 800.0, move |window, cx| {
-        let mut v = SheetsApp::new(None, window, cx);
-        v.backups = Some(backups);
-        v.open(file, window, cx);
-        v
-    });
-    w.settle();
+    let w = open_file(&dir, path.clone());
     (w, dir, path)
 }
 
@@ -789,7 +806,7 @@ fn right_click_on_a_sheet_tab() {
 /// グラフの右クリック: グラフを選んでメニューを出し、削除できる（ドラッグは始めない）。
 #[test]
 fn right_click_on_a_chart_deletes_it() {
-    let mut w = open();
+    let mut w = open_saved();
     with_book(&mut w, |b| {
         for (i, v) in ["a", "b", "1", "2"].into_iter().enumerate() {
             b.state.sel = (i / 2, i % 2);
@@ -814,4 +831,153 @@ fn right_click_on_a_chart_deletes_it() {
     w.press("ctx-11");
     assert!(book(&w, |b| b.chart_index().is_none()));
     assert!(!w.shown("tb-chart-delete"));
+}
+
+/// 別のファイル（開き先）を作る。
+fn other_file(dir: &std::path::Path) -> std::path::PathBuf {
+    let other = dir.join("other.xlsx");
+    let wb = ppew_sml::new_workbook().unwrap();
+    std::fs::write(&other, ppew_sml::save_xlsx_new(&wb).unwrap()).unwrap();
+    other
+}
+
+/// 閉じる・終了・開き直しを頼むと問いが出て、「やめる」で本も編集も残る。
+fn assert_leaving_asks(w: &mut Win<SheetsApp>, other: std::path::PathBuf) {
+    use crate::save_view::Intent;
+    let edits = book(w, |b| b.edits);
+    for intent in [
+        Intent::Window,
+        Intent::Quit,
+        Intent::Open {
+            path: other,
+            opts: Default::default(),
+            reload: false,
+        },
+    ] {
+        let closed = w.update(|v, window, cx| v.request_close(intent.clone(), window, cx));
+        assert!(!closed, "{intent:?}");
+        w.settle();
+        assert!(w.read(|v| v.close_ask.is_some()), "{intent:?}");
+        w.press("close-cancel");
+        assert!(w.read(|v| v.closing.is_none()), "{intent:?}");
+        assert_eq!(book(w, |b| b.edits), edits);
+    }
+}
+
+fn type_in_a1(w: &mut Win<SheetsApp>, text: &str) {
+    with_book(w, |b| {
+        b.state.sel = (0, 0);
+        b.begin_edit(Some(text));
+        b.commit_edit();
+    });
+}
+
+/// 書けなくなったら帯が出て残り（閉じるボタンは無い）、閉じる・終了・開き直しで聞く。書けたら消える。
+#[test]
+fn unsaved_bar_stays_while_saving_fails_and_leaving_asks() {
+    let (mut w, dir, path) = open_with_backups("unsaved-io");
+    assert!(!w.shown("unsaved-bar"));
+    let point_at = |w: &mut Win<SheetsApp>, to: std::path::PathBuf| {
+        with_book(w, |b| {
+            let f = b.file.as_mut().unwrap();
+            f.watcher.saved(crate::autosave::Stamp::read(&to));
+            f.path = to;
+        });
+    };
+    point_at(&mut w, dir.join("gone").join("book.xlsx"));
+    type_in_a1(&mut w, "7");
+    w.keys("secondary-s");
+    w.settle();
+    assert!(w.shown("unsaved-bar"));
+    assert!(book(&w, |b| {
+        let why = b.file.as_ref().unwrap().autosave.not_saved().unwrap();
+        why.starts_with(crate::autosave::MSG_FAILED)
+    }));
+    // ほかの知らせが出ても、閉じても、帯は残る。
+    with_book(&mut w, |b| b.notice = Some("別の知らせ".into()));
+    w.press("notice-close");
+    assert!(w.shown("unsaved-bar") && w.shown("unsaved-undo") && w.shown("unsaved-retry"));
+    assert_leaving_asks(&mut w, other_file(&dir));
+    point_at(&mut w, path.clone());
+    w.press("unsaved-retry");
+    w.settle();
+    assert!(!w.shown("unsaved-bar"));
+    let saved = ppew_sml::open_bytes(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved.cell_input(0, 1, 1), "7");
+    let closed =
+        w.update(|v, window, cx| v.request_close(crate::save_view::Intent::Window, window, cx));
+    assert!(closed);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 中身のせいで保存できない（判定をすり抜けた）本も、帯と確認が出て、元に戻すと保存できて消える。
+#[test]
+fn unsaved_bar_for_content_that_cannot_be_saved_clears_after_undo() {
+    let (mut w, dir, _) = open_with_backups("unsaved-content");
+    with_book(&mut w, |b| {
+        let doc = b.doc.as_mut().unwrap();
+        doc.wb.set_save_target(ppew_sml::SaveTarget::Any);
+    });
+    // 行の挿入と、同じシートの入力規則はまだ一緒に保存できない。
+    with_book(&mut w, |b| {
+        b.sel.whole = Some(crate::ui_layout::Whole::Rows);
+        assert!(b.run_structure(&crate::structure::StructCmd::InsertRows));
+        let rule = ppew_sml::Validation::new(vec![(1, 1, 1, 1)], ppew_sml::ValidationKind::Custom);
+        let rule = ppew_sml::Validation {
+            value1: "=TRUE".into(),
+            ..rule
+        };
+        let add = ppew_sml::Edit::AddValidation { sheet: 0, rule };
+        b.doc.as_mut().unwrap().apply(add).unwrap();
+    });
+    w.keys("secondary-s");
+    w.settle();
+    assert!(w.shown("unsaved-bar"));
+    assert!(
+        !w.shown("unsaved-retry"),
+        "同じ内容では何度やっても失敗する"
+    );
+    assert_leaving_asks(&mut w, other_file(&dir));
+    w.press("unsaved-undo");
+    w.keys("secondary-s");
+    w.settle();
+    assert!(!w.shown("unsaved-bar"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 新しい表の初めての保存が失敗したら帯が残り、閉じるときに聞く。
+#[test]
+fn unsaved_bar_for_a_new_book_that_failed_to_save() {
+    let mut w = open();
+    type_in_a1(&mut w, "1");
+    w.update(|v, window, cx| v.run_command(crate::command_palette::Command::SaveAs, window, cx));
+    let to = std::env::temp_dir()
+        .join(format!("ppew-no-such-{}", std::process::id()))
+        .join("a.xlsx");
+    w.cx.simulate_new_path_selection(|_| Some(to));
+    w.settle();
+    assert!(w.shown("unsaved-bar"));
+    let closed =
+        w.update(|v, window, cx| v.request_close(crate::save_view::Intent::Quit, window, cx));
+    assert!(!closed);
+    w.settle();
+    assert!(w.read(|v| v.close_ask.is_some()));
+}
+
+/// CSV に残らない変更（シートの追加）は、値が書けていても帯を出し、離れる前に聞く。
+#[test]
+fn unsaved_bar_for_changes_that_csv_cannot_keep() {
+    let dir = std::env::temp_dir().join(format!("ppew-csv-drop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.csv");
+    std::fs::write(&path, "1,2\r\n").unwrap();
+    let mut w = open_file(&dir, path);
+    w.press("sheet-add");
+    w.keys("secondary-s");
+    w.settle();
+    assert!(w.shown("unsaved-bar"));
+    assert_leaving_asks(&mut w, other_file(&dir));
+    w.keys("secondary-z");
+    assert!(!w.shown("unsaved-bar"));
+    std::fs::remove_dir_all(dir).unwrap();
 }

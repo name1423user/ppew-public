@@ -269,8 +269,16 @@ fn quitting_writes_the_pending_edit() {
 
 #[test]
 fn a_notice_does_not_move_the_paper_and_the_first_drag_moves_the_shape() {
-    // 開いた直後は「無いフォント」の知らせが出ている。
+    // 「無いフォント」の知らせが出ている状態にする（端末にある書体しだいで出ないので、ここで足す）。
     let mut app = App::new("first-drag");
+    app.update(|v, _, cx| match &mut v.phase {
+        Phase::Ready(d) => {
+            let subs = [("無い書体".to_string(), "代わりの書体".to_string())];
+            d.missing.update(&subs.into());
+            cx.notify();
+        }
+        _ => panic!("資料が開いていない"),
+    });
     assert!(app.doc(|d| d.missing.text().is_some()));
     let paper = app.at(0, 0);
     let before = app.rect(1);

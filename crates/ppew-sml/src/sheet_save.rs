@@ -32,8 +32,18 @@ pub(crate) struct SheetMap {
     pub(crate) orig: Vec<Option<usize>>,
     /// 名前の変わった・消えたシートの開いた時の名前（数式を書き直す目印）。
     pub(crate) stale: Vec<String>,
+    /// `stale` の（開いた時の名前, 今の名前）。消えたシートの今の名前は空。
+    pub(crate) renames: Vec<(String, String)>,
     /// シートの並び・名前・数が開いた時と違う。
     pub(crate) changed: bool,
+}
+
+impl SheetMap {
+    /// `rename_refs` に渡す形の `renames`。
+    pub(crate) fn pairs(&self) -> Vec<(&str, &str)> {
+        let r = self.renames.iter();
+        r.map(|(o, n)| (o.as_str(), n.as_str())).collect()
+    }
 }
 
 /// workbook.xml の `<sheet>` 1つ。
@@ -89,6 +99,7 @@ pub(crate) fn plan(
         orig: (0..parts.len()).map(Some).collect(),
         parts,
         stale: Vec::new(),
+        renames: Vec::new(),
         changed: false,
     };
     if !wb.sheets_changed() {
@@ -118,14 +129,18 @@ pub(crate) fn plan(
     let deleted: Vec<usize> = (0..book.len())
         .filter(|k| !orig.contains(&Some(*k)))
         .collect();
-    let mut stale: Vec<String> = deleted.iter().map(|k| book[*k].name.clone()).collect();
+    let mut renames: Vec<(String, String)> = deleted
+        .iter()
+        .map(|k| (book[*k].name.clone(), String::new()))
+        .collect();
     for (w, o) in ws.iter().zip(&orig) {
         if let Some(b) = o.map(|k| &book[k])
             && b.name != w.name
         {
-            stale.push(b.name.clone());
+            renames.push((b.name.clone(), w.name.clone()));
         }
     }
+    let stale: Vec<String> = renames.iter().map(|r| r.0.clone()).collect();
 
     // 消したシートからしか辿れない部品（先に決める。新しい部品の名前と重ならないように）
     if !deleted.is_empty() {
@@ -219,6 +234,7 @@ pub(crate) fn plan(
         parts,
         orig,
         stale,
+        renames,
         changed: true,
     })
 }
@@ -318,12 +334,19 @@ pub(crate) fn rename_in_ref(f: &str, old: &str, new: &str) -> Option<String> {
     rename_refs(f, &[(old, new)])
 }
 
-/// `rename_in_ref` の複数版（1回の走査で当てるので、名前の入れ替えでも二重に当たらない）。
-fn rename_refs(f: &str, renames: &[(&str, &str)]) -> Option<String> {
+/// `rename_in_ref` の複数版（1回の走査で当てるので、名前の入れ替えでも二重に当たらない）。新しい名前が
+/// 空なら消えたシートで、参照ごと `#REF!` にする。`"…"` の文字列の中は見ない。
+pub(crate) fn rename_refs(f: &str, renames: &[(&str, &str)]) -> Option<String> {
     let mut out = String::with_capacity(f.len());
     let mut changed = false;
     let mut rest = f;
     while !rest.is_empty() {
+        if let Some(e) = rest.strip_prefix('"').and_then(|b| b.find('"')) {
+            let (lit, tail) = rest.split_at(e + 2);
+            out.push_str(lit);
+            rest = tail;
+            continue;
+        }
         // シート名の候補: `'…'`（'' は ' ）か、区切りでない文字の並び。直後が `!` のときだけシート名
         let (name, len) = if let Some(body) = rest.strip_prefix('\'') {
             let mut end = None;
@@ -357,6 +380,15 @@ fn rename_refs(f: &str, renames: &[(&str, &str)]) -> Option<String> {
         let hit = renames.iter().find(|(o, _)| {
             tail.starts_with('!') && !name.is_empty() && name.to_lowercase() == o.to_lowercase()
         });
+        if let Some((_, "")) = hit {
+            let ref_len = tail[1..]
+                .find(|c: char| !(c.is_alphanumeric() || "$:_.".contains(c)))
+                .unwrap_or(tail.len() - 1);
+            out.push_str("#REF!");
+            changed = true;
+            rest = &tail[1 + ref_len..];
+            continue;
+        }
         if let Some((_, new)) = hit {
             out.push_str(&quote_sheet(new));
             changed = true;
@@ -697,10 +729,49 @@ pub(crate) fn rename_formulas(
     Ok(changed)
 }
 
-/// グラフの部品の `c:f` のシート名を名前変更に合わせる（消したシートの参照は保存値のまま残す）。
+/// シートの XML のセルの外の式（条件付き書式・入力規則・スパークラインなど）。`<c>` の中の `<f>` は含まない。
+fn is_rule_formula(e: &El, els: &[El]) -> bool {
+    matches!(e.name(), "formula" | "formula1" | "formula2")
+        || (e.name() == "f" && e.up(els).is_some_and(|c| c.name() != "c"))
+}
+
+/// シートの XML のセルの外の式に `f` を当て、`Some` なら置き換える。書き換えたら true。
+pub(crate) fn map_sheet_rules(
+    xml: &mut String,
+    mut f: impl FnMut(&str) -> Result<Option<String>, SaveError>,
+) -> Result<bool, SaveError> {
+    let els = elements(xml.as_bytes()).ok_or(SaveError::Broken("シートの XML を読めない"))?;
+    let mut edits = Vec::new();
+    for el in &els {
+        if is_rule_formula(el, &els) {
+            let raw = xml.get(el.inner.clone()).unwrap_or("");
+            // `<x14:formula1><xm:f>…` の外側は式の文字ではない（中の `xm:f` を直す）
+            if raw.contains('<') {
+                continue;
+            }
+            let t = quick_xml::escape::unescape(raw).map_or(raw.to_string(), |t| t.into_owned());
+            if let Some(n) = f(&t)? {
+                edits.push((el.inner.clone(), esc(&n)));
+            }
+        } else if el.name() == "cfvo"
+            && el.attr("type") == Some("formula")
+            && let Some(v) = el.attr("val")
+            && let Some(n) = f(v)?
+        {
+            let tag = xml.get(open_tag(el)).unwrap_or("");
+            edits.push((open_tag(el), set_attr(tag, "val", &n)));
+        }
+    }
+    let changed = !edits.is_empty();
+    if changed {
+        *xml = splice(xml, edits);
+    }
+    Ok(changed)
+}
+
+/// グラフの部品の `c:f`・テーブルの列の式のシート名を名前変更に合わせる。
 pub(crate) fn rename_chart_refs(
     pkg: &Package,
-    wb: &Workbook,
     changes: &mut PartChanges,
     removed: &[String],
     map: &SheetMap,
@@ -708,24 +779,17 @@ pub(crate) fn rename_chart_refs(
     if !map.changed {
         return Ok(());
     }
-    let book = book_sheets(pkg)?;
-    let ws = &wb.model.workbook.worksheets;
-    let renames: Vec<(&str, &str)> = map
-        .orig
-        .iter()
-        .zip(ws)
-        .filter_map(|(o, w)| {
-            let b = &book[(*o)?];
-            (b.name != w.name).then_some((b.name.as_str(), w.name.as_str()))
-        })
-        .collect();
-    if renames.is_empty() {
+    let all = map.pairs();
+    if all.is_empty() {
         return Ok(());
     }
+    // グラフは消したシートの参照を保存値のまま残す
+    let live: Vec<_> = all.iter().filter(|r| !r.1.is_empty()).copied().collect();
     let charts: Vec<String> = pkg
         .part_names()
         .chain(changes.keys().map(String::as_str))
-        .filter(|p| p.starts_with("/xl/charts/") && p.ends_with(".xml"))
+        .filter(|p| p.starts_with("/xl/charts/") || p.starts_with("/xl/tables/"))
+        .filter(|p| p.ends_with(".xml"))
         .filter(|p| !removed.iter().any(|r| r == p))
         .map(str::to_string)
         .collect::<BTreeSet<_>>()
@@ -739,10 +803,20 @@ pub(crate) fn rename_chart_refs(
             continue;
         };
         let mut edits = Vec::new();
-        for el in els.iter().filter(|e| e.name() == "f") {
+        let renames = if part.starts_with("/xl/tables/") {
+            &all
+        } else {
+            &live
+        };
+        for el in els.iter().filter(|e| {
+            matches!(
+                e.name(),
+                "f" | "calculatedColumnFormula" | "totalsRowFormula"
+            )
+        }) {
             let raw = xml.get(el.inner.clone()).unwrap_or("");
             let f = quick_xml::escape::unescape(raw).map_or(raw.to_string(), |t| t.into_owned());
-            if let Some(g) = rename_refs(&f, &renames) {
+            if let Some(g) = rename_refs(&f, renames) {
                 edits.push((el.inner.clone(), esc(&g)));
             }
         }
@@ -780,6 +854,38 @@ mod tests {
             rename_in_ref("Data!A1", "Data", "売上").as_deref(),
             Some("'売上'!A1")
         );
+    }
+
+    #[test]
+    fn rename_refs_deleted_sheet_and_literals() {
+        let r = [("Data", ""), ("My 'x'", "")];
+        let go = |f: &str| rename_refs(f, &r);
+        assert_eq!(
+            go("SUM(Data!$A$1:$A$5,'My ''x'''!B2)+1").as_deref(),
+            Some("SUM(#REF!,#REF!)+1")
+        );
+        assert_eq!(go("Data!A1").as_deref(), Some("#REF!"));
+        // 文字列の中と、別のブックの同じ名前は触らない
+        assert_eq!(go(r#"INDIRECT("Data!A1")"#), None);
+        assert_eq!(go("[1]Data!A1"), None);
+    }
+
+    #[test]
+    fn map_sheet_rules_keeps_x14_wrappers() {
+        let doc = |name: &str| {
+            [
+                r#"<worksheet><sheetData><row r="1"><c r="A1"><f>Data!A1</f></c></row></sheetData>"#,
+                r#"<conditionalFormatting><cfRule><formula>@!A1&gt;1</formula>"#,
+                r#"<cfvo type="formula" val="@!B1"/></cfRule></conditionalFormatting><extLst><ext>"#,
+                r#"<x14:dataValidations><x14:dataValidation><x14:formula1><xm:f>@!C1</xm:f></x14:formula1>"#,
+                r#"</x14:dataValidation></x14:dataValidations></ext></extLst></worksheet>"#,
+            ]
+            .concat()
+            .replace('@', name)
+        };
+        let mut x = doc("Data");
+        assert!(map_sheet_rules(&mut x, |f| Ok(rename_refs(f, &[("Data", "New")]))).unwrap());
+        assert_eq!(x, doc("New"));
     }
 
     #[test]

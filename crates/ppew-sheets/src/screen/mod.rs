@@ -456,6 +456,7 @@ impl SheetsApp {
         let external = self
             .external_bar(cx)
             .map(|bar| bar.track_focus(&self.external_focus));
+        let unsaved = self.unsaved_bar(cx);
         let ask = b.ask.as_ref().map(|a| {
             let answer = |yes: bool| {
                 cx.listener(move |v: &mut Self, _: &gpui::ClickEvent, _, cx| {
@@ -498,7 +499,7 @@ impl SheetsApp {
                     }),
                 ))
         });
-        if external.is_some() || ask.is_some() || note.is_some() {
+        if unsaved.is_some() || external.is_some() || ask.is_some() || note.is_some() {
             grid = grid.child(
                 menu_bar(div())
                     .debug_selector(|| "notices".into())
@@ -509,6 +510,7 @@ impl SheetsApp {
                     .flex()
                     .flex_col()
                     .occlude()
+                    .children(unsaved)
                     .children(external)
                     .children(ask)
                     .children(note),
