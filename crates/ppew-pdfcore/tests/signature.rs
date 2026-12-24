@@ -1401,7 +1401,7 @@ fn verify_per_signature_limit_leaves_the_others() {
     assert_eq!(v[0].signer, None);
 }
 
-/// RSA の法が 4096 ビットまでは検証し、超えたら確認できない。
+/// RSA の法が 8192 ビットまでは検証し、超えたら確認できない。
 #[test]
 fn verify_rsa_key_size_limit_is_exact() {
     use x509_cert::der::Any;
@@ -1458,9 +1458,9 @@ fn verify_rsa_key_size_limit_is_exact() {
     };
     // 鍵が読める大きさでは署名値が合わず「変更あり」。
     assert_eq!(status(2048), [SignatureStatus::Modified]);
-    assert_eq!(status(4096), [SignatureStatus::Modified]);
-    assert_eq!(status(4097), [SignatureStatus::Unverifiable]);
-    assert_eq!(status(8192), [SignatureStatus::Unverifiable]);
+    assert_eq!(status(8192), [SignatureStatus::Modified]);
+    assert_eq!(status(8193), [SignatureStatus::Unverifiable]);
+    assert_eq!(status(16384), [SignatureStatus::Unverifiable]);
 }
 
 /// 根が渡されたとき、後ろの署名が根まで届かなければ前の追記は打ち消されない。届けば打ち消す。
@@ -1496,10 +1496,7 @@ fn verify_later_signature_must_reach_the_roots_when_given() {
     let v = verify_signatures(&by_other, &l).unwrap();
     assert_eq!(
         statuses(&v),
-        [
-            SignatureStatus::Unverifiable,
-            SignatureStatus::ValidUntrusted
-        ]
+        [SignatureStatus::Appended, SignatureStatus::ValidUntrusted]
     );
 }
 
@@ -1705,4 +1702,83 @@ fn signature_reason_ink_and_certificate_are_read_back() {
     assert!(c.self_issued && c.issuer == c.subject);
     assert_eq!(c.fingerprint.len(), 32 * 3 - 1);
     assert!(!c.serial.is_empty() && c.not_before <= c.not_after);
+}
+
+/// pyHanko で作った見本（tests/fixtures/pdf/sig/make.py）。世の中の署名ソフトが使う方式を確かめる。
+const OTHERS: [(&str, &[u8], &str); 4] = [
+    (
+        "sha1",
+        include_bytes!("../../../tests/fixtures/pdf/sig/rsa-sha1.pdf"),
+        "Test Sha1",
+    ),
+    (
+        "pss-sha512",
+        include_bytes!("../../../tests/fixtures/pdf/sig/rsa-pss-sha512.pdf"),
+        "Test Pss",
+    ),
+    (
+        "p384",
+        include_bytes!("../../../tests/fixtures/pdf/sig/p384-sha384.pdf"),
+        "Test P384",
+    ),
+    (
+        "bmp",
+        include_bytes!("../../../tests/fixtures/pdf/sig/bmp-name.pdf"),
+        "テスト 太郎",
+    ),
+];
+
+/// 署名した範囲の中の `/MediaBox` の値を書き換える。
+fn tamper(pdf: &[u8]) -> Vec<u8> {
+    let mut out = pdf.to_vec();
+    let at = out.windows(3).position(|w| w == b"200").unwrap();
+    out[at + 2] = b'1';
+    out
+}
+
+#[test]
+fn verify_other_software_signatures() {
+    for (label, pdf, signer) in OTHERS {
+        let v = verify_signatures(pdf, &Limits::default()).unwrap();
+        assert_eq!(statuses(&v), [SignatureStatus::ValidUntrusted], "{label}");
+        assert_eq!(v[0].signer.as_deref(), Some(signer), "{label}");
+        let v = verify_signatures(&tamper(pdf), &Limits::default()).unwrap();
+        assert_eq!(statuses(&v), [SignatureStatus::Modified], "{label}");
+    }
+}
+
+/// 長期検証の文書タイムスタンプ（ETSI.RFC3161）は改ざん扱いにしない。改ざんは気づく。
+#[test]
+fn verify_document_timestamp() {
+    let pdf = include_bytes!("../../../tests/fixtures/pdf/sig/doc-timestamp.pdf");
+    let v = verify_signatures(pdf, &Limits::default()).unwrap();
+    assert_eq!(
+        statuses(&v),
+        [SignatureStatus::Appended, SignatureStatus::ValidUntrusted]
+    );
+    let v = verify_signatures(&tamper(pdf), &Limits::default()).unwrap();
+    assert_eq!(
+        statuses(&v),
+        [SignatureStatus::Modified, SignatureStatus::Modified]
+    );
+}
+
+/// 長さを決めない形（BER）の CMS も読む。/Contents は署名の範囲の外なので、書き換えても合ったまま。
+#[test]
+fn verify_indefinite_length_cms() {
+    let (_, pdf, _) = OTHERS[3];
+    let open = pdf.windows(11).position(|w| w == b"/Contents <").unwrap() + 11;
+    let close = open + pdf[open..].iter().position(|&c| c == b'>').unwrap();
+    let hex = std::str::from_utf8(&pdf[open..close])
+        .unwrap()
+        .to_ascii_lowercase();
+    // `30 82 xx xx` を `30 80 … 00 00` にする（2バイト短い長さ指定と、終わりの 2 バイト）。
+    assert!(hex.starts_with("3082"));
+    let len = usize::from_str_radix(&hex[4..8], 16).unwrap();
+    let mut ber = format!("3080{}0000", &hex[8..8 + len * 2]);
+    ber.push_str(&"0".repeat(hex.len() - ber.len()));
+    let mut out = pdf.to_vec();
+    out[open..close].copy_from_slice(ber.as_bytes());
+    let v = verify_signatures(&out, &Limits::default()).unwrap();
+    assert_eq!(statuses(&v), [SignatureStatus::ValidUntrusted]);
 }

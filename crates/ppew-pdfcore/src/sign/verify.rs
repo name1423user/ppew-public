@@ -1,9 +1,12 @@
 //! 既存の署名の検証（PD-M1-5b、AC-011）。署名の中身（/ByteRange・/Contents・CMS・証明書）はすべて外部入力として
-//! 上限つきで読む。ダイジェストは SHA-256、鍵は RSA（PKCS#1 v1.5）と P-256 だけ。ほかは「確認できない」。
+//! 上限つきで読む。ダイジェストは SHA-1・256・384・512、鍵は RSA（PKCS#1 v1.5 と PSS）と
+//! ECDSA（P-256・P-384）。ほかは「確認できない」。長期検証の文書タイムスタンプ（ETSI.RFC3161）と adbe.pkcs7.sha1 も読む。
+//! SHA-1 は衝突が作れるので「有効」とは言わない（よくても「証明書は信頼されていません」）。
 //!
 //! 判定の順: 範囲が読めない・形式が対応外 → 確認できない／ダイジェストか署名値が合わない・ByteRange が覆わない末尾がある
 //! → 署名後に変更あり（ダイジェストと署名値が合い、追記があるだけなら「追記あり、内容は未判定」）／ここまで通れば、証明書の鎖が渡された信頼する根（`roots`）に届くと有効、届かなければ
-//! 有効（証明書は信頼されていない）。ただし後ろに追記があるなら、届かないものは確認できない。
+//! 有効（証明書は信頼されていない）。ただし後ろの署名までの追記があるなら、
+//! 届かないものは「追記あり、内容は未判定」（自分の鍵で署名を足せば追記を隠せるので、有効とは言わない）。
 //! shortcut: 証明書の有効期間・失効は見ない、鎖は /Contents 内の証明書と `roots` だけで作る。OS の信頼の一覧を使うときに足す。
 
 use cms::cert::CertificateChoices;
@@ -11,7 +14,8 @@ use cms::content_info::ContentInfo;
 use cms::signed_data::{SignedData, SignerIdentifier};
 use lopdf::{Dictionary, Document, Object};
 use p256::pkcs8::DecodePublicKey as _;
-use sha2::{Digest, Sha256};
+use sha1::Sha1;
+use sha2::{Digest, Sha256, Sha384, Sha512};
 use x509_cert::Certificate;
 use x509_cert::der::asn1::OctetString;
 use x509_cert::der::{DateTime, Decode, Encode, oid::ObjectIdentifier};
@@ -25,14 +29,61 @@ use super::{CertDay, SignError, SignTime};
 use crate::load::{Limit, Limits, guard, open_lopdf};
 
 /// 検証する RSA 公開鍵の法の上限（ビット）。巨大な鍵での時間稼ぎを防ぐ。
-const MAX_RSA_BITS: usize = 4096;
-const ID_SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.1");
+const MAX_RSA_BITS: usize = 8192;
 const ID_MESSAGE_DIGEST: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.4");
 const ID_SIGNING_TIME: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.5");
 const OID_RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
 const OID_EC: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
-const OID_SHA256_RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.11");
-const OID_ECDSA_SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.2");
+const ID_SUBJECT_KEY_ID: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.14");
+const OID_RSA_PSS: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.10");
+
+/// 対応するダイジェスト。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hash {
+    Sha1,
+    Sha256,
+    Sha384,
+    Sha512,
+}
+
+impl Hash {
+    fn of_digest(oid: ObjectIdentifier) -> Option<Self> {
+        Some(match oid.to_string().as_str() {
+            "1.3.14.3.2.26" => Self::Sha1,
+            "2.16.840.1.101.3.4.2.1" => Self::Sha256,
+            "2.16.840.1.101.3.4.2.2" => Self::Sha384,
+            "2.16.840.1.101.3.4.2.3" => Self::Sha512,
+            _ => return None,
+        })
+    }
+
+    /// 署名の方式の番号がダイジェストを含むとき（shaNWithRSAEncryption・ecdsa-with-SHAn）。
+    fn of_signature(oid: ObjectIdentifier) -> Option<Self> {
+        Some(match oid.to_string().as_str() {
+            "1.2.840.113549.1.1.5" | "1.2.840.10045.4.1" => Self::Sha1,
+            "1.2.840.113549.1.1.11" | "1.2.840.10045.4.3.2" => Self::Sha256,
+            "1.2.840.113549.1.1.12" | "1.2.840.10045.4.3.3" => Self::Sha384,
+            "1.2.840.113549.1.1.13" | "1.2.840.10045.4.3.4" => Self::Sha512,
+            _ => return None,
+        })
+    }
+
+    fn digest(self, parts: &[&[u8]]) -> Vec<u8> {
+        fn run<D: Digest>(parts: &[&[u8]]) -> Vec<u8> {
+            let mut d = D::new();
+            for p in parts {
+                d.update(p);
+            }
+            d.finalize().to_vec()
+        }
+        match self {
+            Self::Sha1 => run::<Sha1>(parts),
+            Self::Sha256 => run::<Sha256>(parts),
+            Self::Sha384 => run::<Sha384>(parts),
+            Self::Sha512 => run::<Sha512>(parts),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignatureStatus {
@@ -144,6 +195,7 @@ pub fn appended_after_signatures_with_password(
 
 struct Raw {
     field: Option<String>,
+    sub_filter: Vec<u8>,
     range: Option<[usize; 4]>,
     contents: Vec<u8>,
     /// /Contents が上限（`max_signature_bytes`）を超えた。この署名だけ確認できない。
@@ -281,6 +333,11 @@ fn raw(
     Ok(Raw {
         reason,
         field: super::field_name(field),
+        sub_filter: v
+            .get(b"SubFilter")
+            .and_then(Object::as_name)
+            .map(<[u8]>::to_vec)
+            .unwrap_or_default(),
         range,
         contents,
         oversize,
@@ -324,31 +381,104 @@ fn pdf_date(s: &[u8]) -> Option<SignTime> {
     })
 }
 
-/// DER の先頭の1要素の長さだけ切り出す（/Contents の後ろは 0 の詰め物）。
-fn der_prefix(b: &[u8]) -> Option<&[u8]> {
+/// BER の入れ子の上限（CMS は 20 段に届かない）。
+const MAX_BER_DEPTH: usize = 32;
+
+/// /Contents の先頭の1要素を DER の形にする（後ろの 0 の詰め物は捨てる）。署名ソフトの多くが使う
+/// 「長さを決めない」形と、分割した OCTET STRING を直す。DER はそのまま返る。
+fn to_der_form(b: &[u8]) -> Option<Vec<u8>> {
     if *b.first()? != 0x30 {
         return None;
     }
-    let l = *b.get(1)?;
-    // mutants: equivalent — `<=`・`==` で変わるのは 128 バイト未満の長さ指定だけで、そんなに短い CMS は SignedData になれず、どちらも「確認できない」
-    let (head, len) = if l < 0x80 {
-        (2, usize::from(l))
-    } else {
-        let n = usize::from(l & 0x7f);
-        // mutants: equivalent — 変異で通る不定長・5バイト以上の長さは、後の DER の読みか長さの検査で必ず落ちて同じ「確認できない」。4バイト長（16 MiB 以上）は上限（max_signature_bytes）より大きく届かない
-        if n == 0 || n > 4 {
+    let mut out = Vec::new();
+    ber_element(b, 0, &mut out)?;
+    Some(out)
+}
+
+/// 1要素を `out` に書き、読んだ後ろを返す。
+fn ber_element<'a>(b: &'a [u8], depth: usize, out: &mut Vec<u8>) -> Option<&'a [u8]> {
+    let tag = *b.first()?;
+    // 2バイト以上のタグは CMS に無い。
+    if depth > MAX_BER_DEPTH || tag & 0x1f == 0x1f {
+        return None;
+    }
+    let constructed = tag & 0x20 != 0;
+    let mut body = Vec::new();
+    let split_octets = tag == 0x24;
+    let child = |b: &'a [u8], body: &mut Vec<u8>| -> Option<&'a [u8]> {
+        if !split_octets {
+            return ber_element(b, depth + 1, body);
+        }
+        let mut piece = Vec::new();
+        let rest = ber_element(b, depth + 1, &mut piece)?;
+        match tlv(&piece)? {
+            (0x04, v, _) => body.extend_from_slice(v),
+            _ => return None,
+        }
+        Some(rest)
+    };
+    let rest = if *b.get(1)? == 0x80 {
+        if !constructed {
             return None;
         }
-        // mutants: untested — `2 * n` は n = 2（長さが 256〜65535）だけ同じ。1 バイト・3 バイト長の CMS は自作では作れない
-        let bytes = b.get(2..2 + n)?;
-        (
-            // mutants: untested — 上と同じ（n = 2 だけ `2 * n` と同じ）
-            2 + n,
-            // mutants: equivalent — `a << 8` の下位 8 ビットは 0 で `x` は 8 ビット。`|` と `^` は同じ
-            bytes.iter().fold(0, |a, &x| (a << 8) | usize::from(x)),
-        )
+        let mut cur = b.get(2..)?;
+        while !cur.starts_with(&[0, 0]) {
+            cur = child(cur, &mut body)?;
+        }
+        cur.get(2..)?
+    } else {
+        let (_, content, rest) = tlv(b)?;
+        if constructed {
+            let mut cur = content;
+            while !cur.is_empty() {
+                cur = child(cur, &mut body)?;
+            }
+        } else {
+            body.extend_from_slice(content);
+        }
+        rest
     };
-    b.get(..head.checked_add(len)?)
+    out.push(if split_octets { 0x04 } else { tag });
+    match u8::try_from(body.len()) {
+        Ok(n) if n < 0x80 => out.push(n),
+        _ => {
+            let len = body.len().to_be_bytes();
+            let skip = len.iter().position(|&x| x != 0)?;
+            out.push(0x80 | u8::try_from(len.len() - skip).ok()?);
+            out.extend_from_slice(&len[skip..]);
+        }
+    }
+    out.append(&mut body);
+    Some(rest)
+}
+
+/// 署名者の署名属性を、ファイルに書かれた並びのまま（先頭のタグだけ SET にして）取り出す。
+/// DER の順に並べ直さずに署名するソフトがあるため。
+fn written_attrs(der: &[u8]) -> Option<Vec<u8>> {
+    let (_, content_info, _) = tlv(der)?;
+    let (_, _oid, rest) = tlv(content_info)?;
+    let (_, explicit, _) = tlv(rest)?;
+    let (_, signed_data, _) = tlv(explicit)?;
+    let (_, _version, rest) = tlv(signed_data)?;
+    let (_, _algorithms, rest) = tlv(rest)?;
+    let (_, _content, mut rest) = tlv(rest)?;
+    // 証明書 [0] と失効リスト [1] は省略できる。
+    while let Some((0xA0 | 0xA1, _, next)) = tlv(rest) {
+        rest = next;
+    }
+    let (0x31, signers, _) = tlv(rest)? else {
+        return None;
+    };
+    let (_, signer, _) = tlv(signers)?;
+    let (_, _version, rest) = tlv(signer)?;
+    let (_, _sid, rest) = tlv(rest)?;
+    let (_, _digest, rest) = tlv(rest)?;
+    let (0xA0, _, after) = tlv(rest)? else {
+        return None;
+    };
+    let mut attrs = rest.get(..rest.len() - after.len())?.to_vec();
+    *attrs.first_mut()? = 0x31;
+    Some(attrs)
 }
 
 fn info(
@@ -374,7 +504,7 @@ fn leaf_cert(raw: &Raw) -> Option<Certificate> {
 }
 
 fn signed_data(contents: &[u8]) -> Option<SignedData> {
-    ContentInfo::from_der(der_prefix(contents)?)
+    ContentInfo::from_der(&to_der_form(contents)?)
         .and_then(|ci| ci.content.decode_as::<SignedData>())
         .ok()
 }
@@ -404,7 +534,15 @@ fn leaf_of<'a>(signed: &SignedData, certs: &[&'a Certificate]) -> Option<&'a Cer
                 // mutants: untested — 署名者の証明書は自作の署名では鎖の先頭で、先頭より前に発行者か番号だけ同じ証明書を置いた署名を作れない
                 && c.tbs_certificate().serial_number() == &s.serial_number
         }),
-        _ => None,
+        SignerIdentifier::SubjectKeyIdentifier(id) => certs.iter().copied().find(|c| {
+            c.tbs_certificate().extensions().is_some_and(|x| {
+                x.iter().any(|e| {
+                    e.extn_id == ID_SUBJECT_KEY_ID
+                        && OctetString::from_der(e.extn_value.as_bytes())
+                            .is_ok_and(|k| k.as_bytes() == id.0.as_bytes())
+                })
+            })
+        }),
     }
 }
 
@@ -493,33 +631,81 @@ fn check(
             minute: d.minutes(),
             second: d.seconds(),
         });
-    let (Some(leaf), Some(attrs)) = (leaf, si.signed_attrs.as_ref()) else {
+    let token = raw.sub_filter == b"ETSI.RFC3161";
+    // 中身を持つ形（文書タイムスタンプの TSTInfo、adbe.pkcs7.sha1 の SHA-1 値）。
+    let econtent = signed
+        .encap_content_info
+        .econtent
+        .as_ref()
+        .map(|c| c.value());
+    let stamp = if token {
+        econtent.and_then(tst_info)
+    } else {
+        None
+    };
+    // 文書タイムスタンプの日時は TSTInfo の中の値。
+    let time = stamp.as_ref().and_then(|s| s.time).or(time);
+    let (Some(leaf), Some(hash)) = (leaf, Hash::of_digest(si.digest_alg.oid)) else {
         return unverifiable(signer, time);
     };
+    let attrs = si.signed_attrs.as_ref();
     let md = attrs
-        .iter()
-        .find(|a| a.oid == ID_MESSAGE_DIGEST)
+        .and_then(|a| a.iter().find(|a| a.oid == ID_MESSAGE_DIGEST))
         .and_then(|a| a.values.get(0))
         .and_then(|v| v.decode_as::<OctetString>().ok());
-    let (Some(md), true) = (md, si.digest_alg.oid == ID_SHA256) else {
+    // 署名属性があるのにダイジェストが無い形は受けない。
+    if attrs.is_some() && md.is_none() {
         return unverifiable(signer, time);
+    }
+    let md_is = |content: &[&[u8]]| {
+        md.as_ref()
+            .is_none_or(|m| m.as_bytes() == hash.digest(content))
     };
-    let digest = Sha256::new()
-        .chain_update(&data[..a])
-        .chain_update(&data[b..end])
-        .finalize();
-    let signed_ok = md.as_bytes() == digest.as_slice();
-    // 署名値は属性全体（SET OF として再符号化）に対する署名。
-    let sig_ok = attrs.to_der().ok().and_then(|msg| {
-        verify_sig(
+    let covered: [&[u8]; 2] = [&data[..a], &data[b..end]];
+    // `content` は署名属性が無いときに署名値が覆う中身。
+    let (signed_ok, weak, content): (bool, bool, Vec<&[u8]>) = if token {
+        let (Some(st), Some(c)) = (stamp, econtent) else {
+            return unverifiable(signer, time);
+        };
+        let ok = st.imprint == st.hash.digest(&covered) && md_is(&[c]);
+        (ok, st.hash == Hash::Sha1, vec![c])
+    } else if raw.sub_filter == b"adbe.pkcs7.sha1" {
+        let Some(c) = econtent else {
+            return unverifiable(signer, time);
+        };
+        let ok = c == Hash::Sha1.digest(&covered) && md_is(&[c]);
+        (ok, true, vec![c])
+    } else {
+        (md_is(&covered), false, covered.to_vec())
+    };
+    // 署名値は属性全体に対する署名（属性が無ければ中身そのもの）。
+    let by = Hash::of_signature(si.signature_algorithm.oid).unwrap_or(hash);
+    let messages: Vec<Vec<u8>> = match attrs {
+        // 書かれた並びのままと、DER の順に並べ直したものの両方を試す。
+        Some(a) => to_der_form(&raw.contents)
+            .and_then(|d| written_attrs(&d))
+            .into_iter()
+            .chain(a.to_der().ok())
+            .collect(),
+        None => vec![content.concat()],
+    };
+    let mut sig_ok = None;
+    for msg in &messages {
+        sig_ok = verify_sig(
             leaf.tbs_certificate().subject_public_key_info(),
-            &msg,
+            si.signature_algorithm.oid,
+            by,
+            msg,
             si.signature.as_bytes(),
-        )
-    });
+        );
+        if sig_ok != Some(false) {
+            break;
+        }
+    }
     let Some(sig_ok) = sig_ok else {
         return unverifiable(signer, time);
     };
+    let weak = weak || hash == Hash::Sha1 || by == Hash::Sha1;
     let appended = end < data.len() && !later_signature;
     let is_trusted = trusted(leaf, &certs, roots, limits);
     // 後ろの署名が前の追記を打ち消せる条件。根が渡されているときは根まで届くことも要る。
@@ -531,12 +717,12 @@ fn check(
         return (info(raw, Appended, signer, time), cancels);
     }
     // 追記が後ろの署名で打ち消されていても、信頼していない署名は「追記なし」のときだけ有効と言う。
-    let status = if is_trusted {
+    let status = if is_trusted && !weak {
         Valid
     } else if end == data.len() {
         ValidUntrusted
     } else {
-        Unverifiable
+        Appended
     };
     (info(raw, status, signer, time), cancels)
 }
@@ -558,38 +744,152 @@ fn hole_matches(hole: &[u8], contents: &[u8]) -> bool {
     }
 }
 
-/// 公開鍵 `spki` で `msg`（SHA-256）の署名 `sig` を確かめる。鍵・形が対応外なら `None`。
-fn verify_sig(spki: &SubjectPublicKeyInfoOwned, msg: &[u8], sig: &[u8]) -> Option<bool> {
+/// 公開鍵 `spki` で `msg` の署名 `sig`（方式 `alg`・ダイジェスト `hash`）を確かめる。鍵・形が対応外なら `None`。
+fn verify_sig(
+    spki: &SubjectPublicKeyInfoOwned,
+    alg: ObjectIdentifier,
+    hash: Hash,
+    msg: &[u8],
+    sig: &[u8],
+) -> Option<bool> {
+    // 知らない方式（SHA-3 など）は、たまたま別の方式で合っても確かめたことにしない。
+    if alg != OID_RSA && alg != OID_EC && alg != OID_RSA_PSS && Hash::of_signature(alg).is_none() {
+        return None;
+    }
     let der = spki.to_der().ok()?;
+    let digest = hash.digest(&[msg]);
     if spki.algorithm.oid == OID_EC {
-        use p256::ecdsa::signature::Verifier;
-        let key = p256::ecdsa::VerifyingKey::from_public_key_der(&der).ok()?;
-        let sig = p256::ecdsa::DerSignature::try_from(sig).ok()?;
-        Some(key.verify(msg, &sig).is_ok())
-    } else if spki.algorithm.oid == OID_RSA {
+        use p256::ecdsa::signature::hazmat::PrehashVerifier;
+        if let Ok(key) = p256::ecdsa::VerifyingKey::from_public_key_der(&der) {
+            return Some(
+                p256::ecdsa::Signature::from_der(sig)
+                    .is_ok_and(|s| key.verify_prehash(&digest, &s).is_ok()),
+            );
+        }
+        let key = p384::ecdsa::VerifyingKey::from_public_key_der(&der).ok()?;
+        Some(
+            p384::ecdsa::Signature::from_der(sig)
+                .is_ok_and(|s| key.verify_prehash(&digest, &s).is_ok()),
+        )
+    } else if spki.algorithm.oid == OID_RSA || spki.algorithm.oid == OID_RSA_PSS {
+        use rsa::Pkcs1v15Sign;
         use rsa::pkcs8::DecodePublicKey;
-        use rsa::signature::Verifier;
         use rsa::traits::PublicKeyParts;
         let key = rsa::PublicKey::from_public_key_der(&der).ok()?;
         if key.n().bit_width() as usize > MAX_RSA_BITS {
             return None;
         }
-        let key = rsa::pkcs1v15::VerifyingKey::<Sha256>::new(key);
-        let Ok(sig) = rsa::pkcs1v15::Signature::try_from(sig) else {
-            return Some(false);
-        };
-        Some(key.verify(msg, &sig).is_ok())
+        if alg == OID_RSA_PSS || spki.algorithm.oid == OID_RSA_PSS {
+            // 塩の長さは署名する側で違うので、署名値から読み取る。
+            fn pss<D: Digest + rsa::signature::digest::FixedOutputReset>(
+                key: rsa::PublicKey,
+                digest: &[u8],
+                sig: &[u8],
+            ) -> bool {
+                use rsa::signature::hazmat::PrehashVerifier;
+                rsa::pss::Signature::try_from(sig).is_ok_and(|s| {
+                    rsa::pss::VerifyingKey::<D>::new_with_auto_salt_len(key)
+                        .verify_prehash(digest, &s)
+                        .is_ok()
+                })
+            }
+            Some(match hash {
+                Hash::Sha1 => pss::<Sha1>(key, &digest, sig),
+                Hash::Sha256 => pss::<Sha256>(key, &digest, sig),
+                Hash::Sha384 => pss::<Sha384>(key, &digest, sig),
+                Hash::Sha512 => pss::<Sha512>(key, &digest, sig),
+            })
+        } else {
+            let scheme = match hash {
+                Hash::Sha1 => Pkcs1v15Sign::new::<Sha1>(),
+                Hash::Sha256 => Pkcs1v15Sign::new::<Sha256>(),
+                Hash::Sha384 => Pkcs1v15Sign::new::<Sha384>(),
+                Hash::Sha512 => Pkcs1v15Sign::new::<Sha512>(),
+            };
+            Some(key.verify(scheme, &digest, sig).is_ok())
+        }
     } else {
         None
     }
 }
 
+/// DER の1要素を（番号、中身、残り）に分ける。
+fn tlv(b: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let tag = *b.first()?;
+    let l = *b.get(1)?;
+    let (head, len) = if l < 0x80 {
+        (2, usize::from(l))
+    } else {
+        let n = usize::from(l & 0x7f);
+        if n == 0 || n > 4 {
+            return None;
+        }
+        let bytes = b.get(2..2 + n)?;
+        (
+            2 + n,
+            bytes.iter().fold(0, |a, &x| (a << 8) | usize::from(x)),
+        )
+    };
+    let end = head.checked_add(len)?;
+    Some((tag, b.get(head..end)?, b.get(end..)?))
+}
+
+struct Stamp<'a> {
+    hash: Hash,
+    imprint: &'a [u8],
+    time: Option<SignTime>,
+}
+
+/// タイムスタンプの中身（RFC 3161 の TSTInfo）から、対象のダイジェストと日時を読む。
+fn tst_info(der: &[u8]) -> Option<Stamp<'_>> {
+    let (0x30, body, _) = tlv(der)? else {
+        return None;
+    };
+    let (_version, _, rest) = tlv(body)?;
+    let (_policy, _, rest) = tlv(rest)?;
+    let (0x30, imprint, rest) = tlv(rest)? else {
+        return None;
+    };
+    let (_serial, _, rest) = tlv(rest)?;
+    let (0x30, alg, hashed) = tlv(imprint)? else {
+        return None;
+    };
+    let (0x06, _, _) = tlv(alg)? else {
+        return None;
+    };
+    let oid =
+        ObjectIdentifier::from_der(alg.get(..tlv(alg).map(|t| alg.len() - t.2.len())?)?).ok()?;
+    let (0x04, imprint, _) = tlv(hashed)? else {
+        return None;
+    };
+    // GeneralizedTime は `YYYYMMDDHHMMSS[.f]Z`。PDF の日付と同じ並び。
+    let time = match tlv(rest) {
+        Some((0x18, t, _)) => pdf_date(&[b"D:", t.get(..14)?].concat()),
+        _ => None,
+    };
+    Some(Stamp {
+        hash: Hash::of_digest(oid)?,
+        imprint,
+        time,
+    })
+}
+
 fn name_of(n: &x509_cert::name::Name) -> String {
-    match n.common_name() {
-        Ok(Some(DirectoryString::Utf8String(cn))) => cn,
-        Ok(Some(DirectoryString::PrintableString(cn))) => cn.as_str().to_owned(),
-        _ => n.to_string(),
-    }
+    let cn = ObjectIdentifier::new_unwrap("2.5.4.3");
+    n.iter()
+        .find_map(|a| {
+            if a.oid != cn {
+                return None;
+            }
+            // 日本の証明書に多い BMPString や TeletexString も読む。
+            Some(match a.value.decode_as::<DirectoryString>().ok()? {
+                DirectoryString::PrintableString(s) => s.as_str().to_owned(),
+                DirectoryString::Utf8String(s) => s,
+                DirectoryString::TeletexString(s) => s.as_str().to_owned(),
+                DirectoryString::BmpString(s) => s.to_string(),
+            })
+        })
+        .unwrap_or_else(|| n.to_string())
 }
 
 /// `cert` から、証明書 `chain`（/Contents 内）をたどって `roots` のどれかに届くか。
@@ -605,13 +905,13 @@ fn trusted(
             return true;
         }
         let issuer = cur.tbs_certificate().issuer();
-        let (Ok(tbs), alg) = (
-            cur.tbs_certificate().to_der(),
-            cur.signature_algorithm().oid,
-        ) else {
+        let alg = cur.signature_algorithm().oid;
+        // SHA-1 の証明書の署名は、信頼の鎖に数えない。
+        let (Ok(tbs), Some(hash)) = (cur.tbs_certificate().to_der(), Hash::of_signature(alg))
+        else {
             return false;
         };
-        if alg != OID_ECDSA_SHA256 && alg != OID_SHA256_RSA {
+        if hash == Hash::Sha1 {
             return false;
         }
         let Some(sig) = cur.signature().as_bytes() else {
@@ -619,8 +919,13 @@ fn trusted(
         };
         let signs = |p: &Certificate| {
             p.tbs_certificate().subject() == issuer
-                && verify_sig(p.tbs_certificate().subject_public_key_info(), &tbs, sig)
-                    == Some(true)
+                && verify_sig(
+                    p.tbs_certificate().subject_public_key_info(),
+                    alg,
+                    hash,
+                    &tbs,
+                    sig,
+                ) == Some(true)
         };
         if roots.iter().any(signs) {
             return true;
