@@ -60,6 +60,7 @@ fn save(xml: &str, o: &Paragraph, p: &Paragraph) -> String {
         raw: &[],
         now: &[],
         index: None,
+        scan: None,
     };
     text(paragraph_xml(xml.as_bytes(), "w:", p, Some((o, &raw)), sib).unwrap())
 }
