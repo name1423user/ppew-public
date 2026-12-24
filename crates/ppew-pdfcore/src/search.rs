@@ -103,7 +103,13 @@ pub fn search(
     Ok(hits)
 }
 
-fn hit(page: usize, l: &TextLine, chars: &[char], start: usize, len: usize) -> SearchHit {
+pub(crate) fn hit(
+    page: usize,
+    l: &TextLine,
+    chars: &[char],
+    start: usize,
+    len: usize,
+) -> SearchHit {
     let (x0, x1) = if l.cells.len() == chars.len() {
         (l.cells[start].0, l.cells[start + len - 1].1)
     } else {

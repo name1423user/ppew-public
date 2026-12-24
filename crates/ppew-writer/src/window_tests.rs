@@ -1413,3 +1413,26 @@ fn tidy_headings_applies_only_the_chosen_lines() {
     assert_eq!(styles(&a), [None, None, Some("Heading1".to_string()), None]);
     assert_eq!(rows(&a), Some(vec![false]), "残りを調べ直す");
 }
+
+#[test]
+fn preflight_lists_findings_and_goes_to_the_place() {
+    let mut a = App::new("preflight", "本文\n提出者: ＿＿");
+    a.update(|v, w, cx| v.run_command(Command::Preflight, w, cx));
+    a.settle();
+    let found = |a: &App| {
+        a.read(|v| {
+            let p = v.open.as_ref().and_then(|o| o.preflight.as_ref());
+            p.map(|p| {
+                p.found
+                    .iter()
+                    .filter(|f| f.kind == ppew_wml::check::Kind::Blank)
+                    .count()
+            })
+        })
+    };
+    assert_eq!(found(&a), Some(1));
+    a.press("preflight-go-0");
+    a.settle();
+    let sel = a.input(|t| t.selection());
+    assert_eq!((sel.0.block, sel.0.offset, sel.1.offset), (1, 5, 7));
+}

@@ -171,6 +171,7 @@ impl Render for PdfApp {
         }
         self.sync_field(window);
         self.palette_sync();
+        self.refs_sync(cx);
         self.watch_edits(window, cx);
         let width: f32 = window.viewport_size().width.into();
         let height: f32 = window.viewport_size().height.into();
@@ -218,5 +219,6 @@ impl Render for PdfApp {
             .children(self.sig_view(cx))
             .children(self.merge_view(cx))
             .children(self.summary_view(cx))
+            .children(self.preflight_view(cx))
     }
 }

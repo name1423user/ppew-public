@@ -27,6 +27,7 @@ mod outline_drag;
 mod page_view;
 mod pdf_export;
 mod png_export;
+mod preflight_ui;
 mod reader_mode;
 mod recent;
 mod review_ui;
@@ -35,6 +36,7 @@ mod run_style_ui;
 mod screen;
 mod screen_text;
 mod sections_ui;
+mod source_ui;
 mod styles_ui;
 mod table_ui;
 #[cfg(test)]
@@ -136,6 +138,8 @@ struct Open {
     stale: Option<Vec<ppew_wml::linked::Stale>>,
     /// 「見出しを整える」の候補の一覧。
     tidy: Option<tidy_ui::Tidy>,
+    /// 「出す前の点検」の結果（UX-02）。
+    preflight: Option<preflight_ui::Preflight>,
 }
 
 /// `sel` を作ったときの文書・キャレットと、次に打つ文字の書式。
@@ -182,6 +186,7 @@ impl Open {
             links,
             stale: None,
             tidy: None,
+            preflight: None,
             input,
         }
     }
@@ -198,6 +203,10 @@ impl Open {
         self.links = self.save.linked.items(doc);
         self.info = DocInfo::new(doc);
         self.anchors = anchors(doc, &self.view, rev_view);
+        // shortcut: 欄を開いている間は編集のたびに全部を調べ直す。長い文書で重ければ「調べ直す」にする。
+        if let Some(p) = &mut self.preflight {
+            p.found = ppew_wml::check::check(doc, self.save.package(), &p.fonts);
+        }
         self.prepared = vec![None; self.view.page_count()];
         self.shown_rev = self.input.rev;
         self.shown_view = rev_view;
@@ -362,6 +371,8 @@ struct WriterApp {
     versions: Option<versions_ui::Versions>,
     /// 次に開き終わった文書の下の帯に出す一言。
     after_load: Option<&'static str>,
+    /// 左に置いた資料（UX-12）。
+    source: source_ui::Source,
 }
 
 /// .md の確認の後にすること。
@@ -436,6 +447,7 @@ impl WriterApp {
             recent: recent::load(),
             error: None,
             outline_open: panels.outline,
+            source: Default::default(),
             side: panels.side,
             menu: None,
             context_link: None,
@@ -1362,7 +1374,9 @@ impl WriterApp {
             Command::ExportPng => self.export_png(window, cx),
             Command::Versions => self.open_versions(window, cx),
             Command::PasteLinked => self.paste_linked(cx),
+            Command::SourcePane => self.toggle_source(window, cx),
             Command::CheckLinks => self.check_links(cx),
+            Command::Preflight => self.open_preflight(cx),
             Command::Undo => self.act(cx, TextInput::undo),
             Command::Redo => self.act(cx, TextInput::redo),
             Command::Bold => self.act(cx, |t| t.toggle(true)),
@@ -1549,6 +1563,7 @@ impl Render for WriterApp {
             window.focus(&self.focus, cx);
             self.need_focus = false;
         }
+        self.flush_sources();
         self.prepare_pages(window, cx);
         if let Some(o) = self.open.as_mut() {
             o.sync_sel();

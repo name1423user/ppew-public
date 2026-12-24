@@ -185,6 +185,9 @@ impl SheetsApp {
         if let (false, Some(p)) = (b.reader, &b.clean) {
             return col.child(self.clean_section(b, p, cx));
         }
+        if let (false, Some(p)) = (b.reader, &b.preflight) {
+            return col.child(self.preflight_section(p, cx));
+        }
         if let Some(p) = b.explain.as_ref().filter(|_| b.explain_visible()) {
             return col.child(self.explain_section(b, p, cx));
         }
