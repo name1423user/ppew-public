@@ -504,6 +504,7 @@ impl PdfApp {
             let (glyph, color) = match e.status {
                 SignatureStatus::Valid => (icon::CHECK, theme::OK),
                 SignatureStatus::ValidUntrusted => (icon::WARNING, theme::WARN),
+                SignatureStatus::ValidWeak => (icon::WARNING, theme::WARN),
                 SignatureStatus::Modified => (icon::WARNING, theme::ERROR),
                 SignatureStatus::Appended => (icon::WARNING, theme::WARN),
                 SignatureStatus::Unverifiable => (icon::INFO, theme::ERROR),

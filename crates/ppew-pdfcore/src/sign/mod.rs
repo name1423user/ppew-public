@@ -358,7 +358,11 @@ fn text_string(s: &[u8]) -> Option<String> {
                 .collect::<Vec<_>>(),
         )
         .ok(),
-        None => Some(s.iter().map(|&b| char::from(b)).collect()),
+        // UTF-8 の BOM は PDF 2.0 の書き方。
+        None => match s.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+            Some(u) => String::from_utf8(u.to_vec()).ok(),
+            None => Some(s.iter().map(|&b| char::from(b)).collect()),
+        },
     }
 }
 

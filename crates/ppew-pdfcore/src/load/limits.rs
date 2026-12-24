@@ -52,7 +52,8 @@ impl Default for Limits {
             max_objstm_bytes: 48 * MIB,
             max_page_contents_bytes: 192 * MIB,
             max_ratio: 1000,
-            ratio_floor_bytes: 8 * MIB,
+            // 白紙のスキャン画像は 1000 倍を超えて縮むので、A4・300dpi（約 26 MiB）までは倍率を問わない
+            ratio_floor_bytes: 32 * MIB,
             max_nesting_depth: 64,
             max_form_depth: 16,
             max_objects: 1_000_000,

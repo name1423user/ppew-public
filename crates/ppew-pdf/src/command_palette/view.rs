@@ -234,6 +234,7 @@ impl PdfApp {
             Command::ToggleReader => self.toggle_reader(cx),
             Command::Versions => self.open_versions(window, cx),
             Command::AnnotSummary => self.summary_open(cx),
+            Command::Preflight => self.preflight_open(cx),
             Command::ToggleLeft => self.toggle_side(true, cx),
             Command::ToggleRight => self.toggle_side(false, cx),
             Command::FirstPage => self.go_to(0, cx),
@@ -270,7 +271,7 @@ impl PdfApp {
         }
     }
 
-    fn open_left(&mut self, tab: LeftTab, cx: &mut Context<Self>) {
+    pub(crate) fn open_left(&mut self, tab: LeftTab, cx: &mut Context<Self>) {
         self.tab = tab;
         self.panels.left = true;
         cx.notify();

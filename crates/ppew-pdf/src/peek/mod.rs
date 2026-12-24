@@ -1,12 +1,13 @@
 //! その場でのぞく（UX-13）: 文書内リンクの行き先を横の枠に出す。「そこへ移る」と「読んでいた所へ戻る」。
-//! 対象は文書の中のリンクだけ。URL・ほかのファイル・アクションは `link_confirm` の確認のまま。
-// shortcut: リンクの無い「図1」などは文字から探さない。探すなら text_lines の見出しとの対応を足す。
+//! 対象は文書の中のリンクと、リンクの無い「図1」などの番号（UX-13b、`text_refs`）。
+//! URL・ほかのファイル・アクションは `link_confirm` の確認のまま。
 // mutants: untested — GPUI の要素の組み立てと裏の読み込み（道は window テストで見る）
 
 use std::sync::Arc;
 
-use gpui::{Context, Div, Image, ImageFormat, ObjectFit, div, img, prelude::*, px};
+use gpui::{Context, Div, Image, ImageFormat, ObjectFit, Stateful, div, img, prelude::*, px};
 use ppew_pdfcore::load::{Limits, open_lopdf, open_lopdf_with_password};
+use ppew_pdfcore::text_refs::{TextRef, text_refs};
 use ppew_ui::{button, theme};
 
 use crate::screen::{self, APP, note};
@@ -18,6 +19,8 @@ const HEIGHT: f32 = 260.0;
 /// 行き先の上に残す余白（px）。
 const MARGIN: f32 = 16.0;
 const FAILED: &str = "行き先を読めませんでした";
+/// 文字から番号を探すときに読む行の文字の上限。超えた先のページは探さない。
+const MAX_CHARS: usize = 2_000_000;
 
 #[derive(Default)]
 pub struct Peek {
@@ -25,6 +28,9 @@ pub struct Peek {
     /// 移る前に読んでいた所（ページ・スクロール）。
     pub(crate) back: Option<(usize, (f32, f32))>,
     generation: u64,
+    /// 文字から見つけた番号と、探した文書の中身。
+    pub(crate) refs: Vec<TextRef>,
+    refs_of: Option<Arc<Vec<u8>>>,
 }
 
 pub(crate) struct Card {
@@ -35,6 +41,13 @@ pub(crate) struct Card {
 }
 
 impl Peek {
+    /// 枠と戻る先を消す。見つけた番号は文書の中身が変わるまで残す。
+    pub(crate) fn reset(&mut self) {
+        self.card = None;
+        self.back = None;
+        self.generation += 1;
+    }
+
     pub(crate) fn image(&self) -> Option<&Arc<Image>> {
         self.card.as_ref()?.image.as_ref()
     }
@@ -45,7 +58,115 @@ fn offset(top: f32, scale: f32, page_height: f32) -> f32 {
     (top * scale - MARGIN).clamp(0.0, (page_height * scale - HEIGHT).max(0.0))
 }
 
+/// 枠に出す上端（pt）。図は見出しが下にあるので、見出しが枠の下の方に来るまで上げる。
+fn ref_top(r: &TextRef, page_width: f32) -> f32 {
+    let scale = WIDTH / page_width.max(1.0);
+    let top = if r.above {
+        r.target_y[1] as f32 - (HEIGHT - 2.0 * MARGIN) / scale
+    } else {
+        r.target_y[0] as f32
+    };
+    top.max(0.0)
+}
+
 impl PdfApp {
+    /// 開いている文書の番号を裏で探す（中身が変わったときだけ）。
+    pub(crate) fn refs_sync(&mut self, cx: &mut Context<Self>) {
+        let State::Ready(v) = &self.state else {
+            return;
+        };
+        let bytes = Arc::clone(&v.doc.bytes);
+        if self
+            .peek
+            .refs_of
+            .as_ref()
+            .is_some_and(|b| Arc::ptr_eq(b, &bytes))
+        {
+            return;
+        }
+        self.peek.refs_of = Some(Arc::clone(&bytes));
+        self.peek.refs.clear();
+        let (lines, count) = (Arc::clone(&v.doc.text_lines), v.page_count());
+        cx.spawn(async move |this, cx| {
+            let refs = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut pages = Vec::new();
+                    let mut chars = 0;
+                    for p in 0..count {
+                        let l = lines(p).unwrap_or_default();
+                        chars += l.iter().map(|l| l.text.chars().count()).sum::<usize>();
+                        if chars > MAX_CHARS {
+                            break;
+                        }
+                        pages.push(l);
+                    }
+                    text_refs(&pages)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app
+                    .peek
+                    .refs_of
+                    .as_ref()
+                    .is_some_and(|b| Arc::ptr_eq(b, &bytes))
+                {
+                    app.peek.refs = refs;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// ページの上の、押すとのぞける番号（下線つき）。
+    pub(crate) fn ref_overlay(
+        &self,
+        page: usize,
+        scale: f32,
+        cx: &mut Context<Self>,
+    ) -> Vec<Stateful<Div>> {
+        let mut out = Vec::new();
+        for (i, r) in self.peek.refs.iter().enumerate() {
+            if r.page != page {
+                continue;
+            }
+            let [x0, y0, x1, y1] = r.rect.map(|v| v as f32 * scale);
+            out.push(
+                ppew_ui::button::button(("textref", i))
+                    .absolute()
+                    .left(px(x0))
+                    .top(px(y0))
+                    .w(px(x1 - x0))
+                    .h(px(y1 - y0))
+                    .border_b_1()
+                    .border_color(APP.accent)
+                    .on_click(cx.listener(move |app, _, _, cx| app.ref_open(i, cx))),
+            );
+        }
+        out
+    }
+
+    fn ref_open(&mut self, index: usize, cx: &mut Context<Self>) {
+        let State::Ready(v) = &self.state else {
+            return;
+        };
+        let Some(r) = self.peek.refs.get(index) else {
+            return;
+        };
+        let Some(&(width, _)) = v.doc.sizes.get(r.target_page) else {
+            return;
+        };
+        let (page, top) = (r.target_page, ref_top(r, width));
+        self.peek.generation += 1;
+        self.peek.card = Some(Card {
+            at: Some((page, top)),
+            image: None,
+            failed: false,
+        });
+        self.peek_render(page, cx);
+    }
+
     /// `actions[index]` のリンクの行き先を読んで、枠に出す。
     pub(crate) fn peek_open(&mut self, index: usize, cx: &mut Context<Self>) {
         let State::Ready(v) = &self.state else {
@@ -106,7 +227,16 @@ impl PdfApp {
             geom.point_to_display([left, top as f32])[1].max(0.0)
         });
         card.at = Some((dest.page, top));
-        let (render, page) = (Arc::clone(&v.doc.render), dest.page);
+        self.peek_render(dest.page, cx);
+    }
+
+    /// 枠の紙を裏で描く。
+    fn peek_render(&mut self, page: usize, cx: &mut Context<Self>) {
+        let State::Ready(v) = &self.state else {
+            return;
+        };
+        let generation = self.peek.generation;
+        let render = Arc::clone(&v.doc.render);
         // 2倍の画素で描く（高精細の画面でもぼけない）。
         let scale = 2.0 * WIDTH / v.doc.sizes[page].0.max(1.0);
         cx.spawn(async move |this, cx| {
@@ -247,6 +377,22 @@ impl PdfApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ref_top_shows_above_a_figure_caption() {
+        let mut r = TextRef {
+            page: 0,
+            rect: [0.0; 4],
+            target_page: 0,
+            target_y: [500.0, 510.0],
+            above: false,
+        };
+        assert_eq!(ref_top(&r, 400.0), 500.0);
+        r.above = true;
+        assert_eq!(ref_top(&r, 400.0), 282.0);
+        r.target_y = [10.0, 20.0];
+        assert_eq!(ref_top(&r, 400.0), 0.0);
+    }
 
     #[test]
     fn peek_offset_stays_inside_the_page() {

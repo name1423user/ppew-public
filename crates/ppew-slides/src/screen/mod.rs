@@ -441,6 +441,7 @@ impl Render for Viewer {
             .children(self.palette_view(cx))
             .children(self.report_view(cx))
             .children(self.tidy_view(cx))
+            .children(self.preflight_view(cx))
             .children(self.close_dialog(cx))
             .children(self.reload_dialog(cx));
         div().size_full().child(root)

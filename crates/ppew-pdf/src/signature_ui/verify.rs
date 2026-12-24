@@ -24,6 +24,7 @@ pub const APPENDED: &str = "この署名の後に追記があります";
 pub const APPENDED_UNKNOWN: &str = "追記の有無を確認できません";
 pub const UNCHANGED: &str = "署名の後、文書は変わっていません。";
 pub const UNTRUSTED_CERT: &str = "証明書の発行元は確かめられません。";
+pub const WEAK: &str = "ただし SHA-1 という古い方式のため、偽造を見分けられない恐れがあります。";
 pub const CHANGED: &str = "署名の後に、文書が変えられています。";
 pub const APPENDED_UNJUDGED: &str =
     "署名した部分は変わっていませんが、後から追記があります。追記の内容は確かめていません。";
@@ -35,6 +36,7 @@ pub fn status_text(s: SignatureStatus) -> &'static str {
     match s {
         SignatureStatus::Valid => "有効",
         SignatureStatus::ValidUntrusted => "有効（証明書は信頼されていません）",
+        SignatureStatus::ValidWeak => "注意: 古い方式の署名（偽造の恐れ）",
         SignatureStatus::Modified => "署名後に変更あり",
         SignatureStatus::Appended => "追記あり、内容は未判定",
         SignatureStatus::Unverifiable => "確認できない",
@@ -128,6 +130,7 @@ impl Entry {
         let mut s = match self.status {
             SignatureStatus::Valid => UNCHANGED.to_string(),
             SignatureStatus::ValidUntrusted => format!("{UNCHANGED}{UNTRUSTED_CERT}"),
+            SignatureStatus::ValidWeak => format!("{UNCHANGED}{WEAK}{UNTRUSTED_CERT}"),
             SignatureStatus::Modified => CHANGED.to_string(),
             SignatureStatus::Unverifiable => UNKNOWN.to_string(),
             // 追記の文を含むので、下の注記は足さない。
@@ -258,7 +261,10 @@ pub fn has_problem(report: &Report) -> bool {
     report.signed.iter().any(|e| {
         matches!(
             e.status,
-            SignatureStatus::Modified | SignatureStatus::Appended | SignatureStatus::Unverifiable
+            SignatureStatus::Modified
+                | SignatureStatus::Appended
+                | SignatureStatus::Unverifiable
+                | SignatureStatus::ValidWeak
         )
     })
 }
@@ -363,6 +369,7 @@ mod tests {
         for (s, text) in [
             (Valid, "有効"),
             (ValidUntrusted, "有効（証明書は信頼されていません）"),
+            (ValidWeak, "注意: 古い方式の署名（偽造の恐れ）"),
             (Modified, "署名後に変更あり"),
             (Appended, "追記あり、内容は未判定"),
             (Unverifiable, "確認できない"),
@@ -381,7 +388,7 @@ mod tests {
             assert!(rows.contains(&item("発行元", "Taro（自分で作った証明書）")));
             assert_eq!(
                 e.explanation().starts_with(UNCHANGED),
-                s == Valid || s == ValidUntrusted
+                matches!(s, Valid | ValidUntrusted | ValidWeak)
             );
             assert!(r.notes.contains(&Row::Note(NOT_GUARANTEED.into())));
             assert_eq!(

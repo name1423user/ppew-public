@@ -27,8 +27,12 @@ pub enum Command {
     Versions,
     /// Sheets でコピーしたセルの数字を、つないで貼り付ける（UX-03）。
     PasteLinked,
+    /// 資料を横に置く・閉じる（UX-12）。
+    SourcePane,
     /// つながった数字を元の表と比べる（UX-03）。
     CheckLinks,
+    /// 出す前の点検（UX-02）。
+    Preflight,
     /// 写しの書き出し（`EXPORT_ITEMS` の番号）。
     Export(usize),
     /// 箇条書き・番号（`LIST_ITEMS` の番号）。
@@ -213,6 +217,12 @@ pub fn entries() -> Vec<Entry> {
             "",
         ),
         e(
+            C::Preflight,
+            "出す前の点検",
+            "だすまえ てんけん 提出 送る 空欄 計算 表記 コメント 変更履歴 作成者 書体 check preflight",
+            "",
+        ),
+        e(
             C::CheckLinks,
             "つながった数字を確かめる",
             "つながった 数字 古い 更新 比べる 表 sheets link update",
@@ -339,6 +349,12 @@ pub fn entries() -> Vec<Entry> {
             C::ToggleResolved,
             "解決済みコメントを表示／隠す",
             "comment resolved 解決",
+            "",
+        ),
+        e(
+            C::SourcePane,
+            "資料を横に置く・閉じる",
+            "しりょう 横 表 xlsx excel 参照 並べる source side",
             "",
         ),
         e(
@@ -505,7 +521,9 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         | C::Paste
         | C::PasteText
         | C::PasteLinked
+        | C::SourcePane
         | C::CheckLinks
+        | C::Preflight
         | C::Para(_)
         | C::Align(_)
         | C::Effect(_)

@@ -300,6 +300,11 @@ impl Autosave {
         ))
     }
 
+    /// 開いた時の .docx（出す前の点検が作成者名を読む）。
+    pub fn package(&self) -> Option<&Package> {
+        self.pkg.as_ref()
+    }
+
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }

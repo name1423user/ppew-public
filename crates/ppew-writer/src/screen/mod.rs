@@ -80,6 +80,9 @@ impl WriterApp {
             if self.outline_open {
                 room -= ui_layout::OUTLINE_W;
             }
+            if self.source.is_open() {
+                room -= crate::source_ui::SOURCE_W;
+            }
             if self.side.is_some() {
                 room -= ui_layout::RIGHT_W;
             }
@@ -370,6 +373,9 @@ impl WriterApp {
         );
         let (outline, side) = (shown.outline, shown.side);
         let mut body = div().flex().flex_1().min_h_0();
+        if !self.reader.on {
+            body = body.children(self.source_pane(cx));
+        }
         if outline {
             body = body.child(self.outline_pane(cx));
         }

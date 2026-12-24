@@ -27,6 +27,7 @@ mod pdf_export;
 #[cfg(test)]
 mod perf;
 mod pivot_ui;
+mod preflight_ui;
 mod print_ui;
 mod reader_mode;
 mod recent;
@@ -1311,6 +1312,7 @@ impl SheetsApp {
                 cx,
             ),
             C::CleanData => self.book_op(Book::open_clean, cx),
+            C::Preflight => self.book_op(Book::open_preflight, cx),
             C::Explain => self.book_op(Book::open_explain, cx),
             C::WhatIf => self.book_op(Book::open_whatif, cx),
             C::Versions => self.open_versions(window, cx),

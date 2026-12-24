@@ -412,6 +412,7 @@ impl SheetsApp {
                         ("試し書き…", Command::WhatIf),
                         ("枠を固定", Command::Freeze),
                         ("固定を解除", Command::Unfreeze),
+                        ("出す前の点検…", Command::Preflight),
                     ]
                     .into_iter()
                     .enumerate()
