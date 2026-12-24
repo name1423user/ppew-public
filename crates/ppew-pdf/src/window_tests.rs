@@ -761,3 +761,67 @@ fn window_double_click_on_a_form_field_types_into_it() {
     assert!(!win.shown("annot-text-field"));
     assert!(win.read(|v| v.field == crate::Field::Form && v.form.active == Some(1)));
 }
+
+/// パスワード `user` の暗号化 PDF（欄 `name` 1つ。pdfcore の encrypted_save.rs の作り方で作った R6）を開く。
+fn unlocked(path: &std::path::Path) -> Win<PdfApp> {
+    let p = path.to_path_buf();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(p), cx));
+    win.keys("u s e r enter");
+    win.settle();
+    assert!(win.read(|v| matches!(v.state, State::Ready(_))));
+    win
+}
+
+#[test]
+fn window_encrypted_form_fill_saves_and_reopens() {
+    use ppew_pdfcore::form::read_form_with_password;
+    let dir = desk("enc-form");
+    let path = dir.join("a.pdf");
+    std::fs::write(
+        &path,
+        include_bytes!("../../../tests/fixtures/pdf/encrypted_form.pdf"),
+    )
+    .unwrap();
+    // 署名の検証も暗号化した PDF で動くことを一緒に確かめる。
+    let made = crate::sign_ui::tests::make_p12(3600);
+    let mut job = crate::sign_ui::tests::job(&dir, &made, &made.password);
+    job.pdf_password = Some(zeroize::Zeroizing::new("user".into()));
+    job.backup = false;
+    crate::sign_ui::sign_and_write(job).unwrap();
+    let orig = std::fs::read(&path).unwrap();
+
+    let mut win = unlocked(&path);
+    assert_eq!(win.read(|v| v.signatures.signed.len()), 1);
+    assert_eq!(win.read(|v| v.lock), None);
+    let at = on_page(&win, 150., 90.);
+    double_click(&mut win, at);
+    assert!(win.read(|v| v.field == crate::Field::Form));
+    win.keys("h i enter");
+    win.keys("secondary-s");
+    win.settle();
+
+    let out = std::fs::read(&path).unwrap();
+    assert!(out.len() > orig.len() && out.starts_with(&orig), "追記保存");
+    let pw = || zeroize::Zeroizing::new("user".to_owned());
+    let form = read_form_with_password(&out, pw(), &Default::default()).unwrap();
+    assert_eq!(form.fields[0].value, "hi");
+    assert!(read_form_with_password(&out, Default::default(), &Default::default()).is_err());
+    let again = unlocked(&path);
+    assert_eq!(again.read(|v| v.form.value(0).to_owned()), "hi");
+}
+
+#[test]
+fn window_encrypted_form_without_permission_cannot_be_filled() {
+    let path = desk("enc-locked").join("a.pdf");
+    let orig = include_bytes!("../../../tests/fixtures/pdf/encrypted_form_locked.pdf");
+    std::fs::write(&path, orig).unwrap();
+    let mut win = unlocked(&path);
+    assert!(win.read(|v| v.lock.is_some() && !v.form.info.fields.is_empty()));
+    let at = on_page(&win, 150., 90.);
+    double_click(&mut win, at);
+    assert!(win.read(|v| v.field != crate::Field::Form));
+    assert!(win.update(|v, _, _| {
+        let mode = v.edit_mode();
+        v.form.set_text(0, mode, "hi").is_err()
+    }));
+}
