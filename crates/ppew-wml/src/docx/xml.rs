@@ -116,11 +116,14 @@ pub(super) fn parse_tree_taking(
     let mut root: Option<Node> = None;
     // 閉じた要素を親（無ければ根）につなぐ。
     fn attach(stack: &mut [Node], root: &mut Option<Node>, take: &mut Option<Take>, n: Node) {
-        if let ([top, body], Some(f)) = (&*stack, take.as_mut())
+        if let ([_, body], Some(f)) = (&*stack, take.as_mut())
             && body.name == "body"
-            && top.children.iter().all(|c| c.name != "body")
         {
             return f(n);
+        }
+        // 受け取るのは最初の `body` だけ（兄弟を毎回探すと二次になるので、閉じた時に外す）
+        if stack.len() == 1 && n.name == "body" {
+            *take = None;
         }
         match stack.last_mut() {
             Some(p) => p.children.push(n),
