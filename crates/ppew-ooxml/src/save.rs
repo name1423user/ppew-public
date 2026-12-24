@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::hash::{BuildHasher, Hasher};
-use std::io::{self, Cursor, Seek, Write};
+use std::io::{self, BufWriter, Cursor, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -266,7 +266,7 @@ pub(crate) fn write_zip<W: Write + Seek>(
 ///   `Err` を返すと差し替えずに一時ファイルを消し、その `Err` を返す。
 pub(crate) fn write_atomically(
     path: &Path,
-    write: impl FnOnce(&mut File) -> Result<(), SaveError>,
+    write: impl FnOnce(&mut BufWriter<&mut File>) -> Result<(), SaveError>,
     before_replace: impl FnOnce(&Path) -> Result<(), SaveError>,
 ) -> Result<(), SaveError> {
     let (target, perms) = match fs::canonicalize(path) {
@@ -286,7 +286,11 @@ pub(crate) fn write_atomically(
     };
     let (tmp, mut file) = create_temp(&target)?;
     let result = (|| {
-        write(&mut file)?;
+        // zip は小さな書き込みが多いのでためて書く。flush の失敗は差し替えの前に必ず返す
+        let mut buf = BufWriter::with_capacity(1 << 20, &mut file);
+        write(&mut buf)?;
+        buf.flush()?;
+        drop(buf);
         if let Some(perms) = perms {
             file.set_permissions(perms)?;
         }
