@@ -486,6 +486,36 @@ pub fn moved_rect(geom: &PageGeom, rect: [f32; 4], from: [f32; 2], to: [f32; 2])
     [r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy]
 }
 
+/// 拡大縮小のつまみ（枠の右下）の当たりの半径（pt）。
+pub const HANDLE_SLOP: f32 = 6.0;
+
+/// 大きさを変えられる注釈。置いた署名（画像・手書き）・スタンプ・手書きは、外観が枠に合わせて伸び縮みする。
+pub fn resizable(a: &Annotation) -> bool {
+    matches!(a.kind, AnnotationKind::Stamp | AnnotationKind::Ink)
+}
+
+/// 右下を `from`→`to`（表示の pt）だけ引いた後の矩形（用紙の座標）。左上は動かず、縦横比は保つ。
+/// ページの外へは広げず、短い辺は `MIN_SIZE` まで。
+pub fn resized_rect(geom: &PageGeom, rect: [f32; 4], from: [f32; 2], to: [f32; 2]) -> [f32; 4] {
+    let [x0, y0, x1, y1] = geom.rect_to_display(rect);
+    let (w, h) = (x1 - x0, y1 - y0);
+    if !(w > 0.0 && h > 0.0) {
+        return rect;
+    }
+    let (sx, sy) = ((w + to[0] - from[0]) / w, (h + to[1] - from[1]) / h);
+    // 大きく引いた方の向きに合わせる。
+    let s = if (sx - 1.0).abs() >= (sy - 1.0).abs() {
+        sx
+    } else {
+        sy
+    };
+    let (pw, ph) = geom.display_size();
+    let lo = (MIN_SIZE / w.min(h)).min(1.0);
+    let hi = ((pw - x0) / w).min((ph - y0) / h).max(1.0);
+    let s = s.clamp(lo, hi);
+    geom.rect_to_user([x0, y0, x0 + w * s, y0 + h * s])
+}
+
 /// 太さ・透明度を `delta` だけ動かして範囲に収める（小数 2 桁に丸める）。
 pub fn stepped(cur: f32, delta: f32, min: f32, max: f32) -> f32 {
     (((cur + delta) * 100.0).round() / 100.0).clamp(min, max)
@@ -504,12 +534,26 @@ pub struct Moving {
     pub from: [f32; 2],
     pub cur: [f32; 2],
     pub rect: [f32; 4],
+    /// 右下のつまみを引いている（大きさを変える）。
+    pub resize: bool,
+}
+
+impl Moving {
+    /// いま離したときの矩形（用紙の座標）。
+    pub fn target(&self, geom: &PageGeom) -> [f32; 4] {
+        let f = if self.resize {
+            resized_rect
+        } else {
+            moved_rect
+        };
+        f(geom, self.rect, self.from, self.cur)
+    }
 }
 
 /// 本文の入力を待っている注釈（付箋・文字、または直している注釈）。
 pub struct Pending {
     pub created: Created,
-    // shortcut: 1行だけ（`LineInput` は改行を入れない）。複数行が要るなら段落の入力欄を作る。
+    // shortcut: 上下の矢印は効かない（`LineInput` に行の移動が無い）。要るなら足す。
     pub input: LineInput,
     /// 直している注釈の番号。`None` は新しく足す。
     pub edit: Option<usize>,
@@ -517,8 +561,13 @@ pub struct Pending {
     pub fit: Option<[f32; 2]>,
 }
 
-/// 1行の文字が入る枠の大きさ（pt）。折り返さず枠の外は切れるので、広めに見積もる。
-// shortcut: 大きさは新しく足すときの 12pt に決め打ち（`Annotation` が大きさを持たない）。
+/// 改行を `\n` にそろえる（他の閲覧ソフトの文字注釈は `\r` のことがある）。
+fn lf(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// 文字が入る枠の大きさ（pt）の見積もり。折り返さない。
+// shortcut: 12pt で見積もる（`Annotation` が大きさを持たない）。大きい字は保存のときに枠が広がる。
 pub fn text_box(text: &str) -> (f32, f32) {
     let size = ppew_pdfcore::save::FREETEXT_SIZE;
     let widest = text
@@ -725,7 +774,7 @@ impl AnnotState {
             return false;
         };
         self.pending = Some(Pending {
-            input: LineInput::new(e.value.contents.clone()),
+            input: LineInput::new(lf(&e.value.contents)),
             created: Created {
                 annotation: e.value.clone(),
                 quads: Vec::new(),
@@ -756,7 +805,7 @@ impl AnnotState {
         };
         match (q.edit, q.fit) {
             (None, Some([x, y])) => q.created.annotation.rect = place(x, y, w, h),
-            (Some(index), _) if text != q.created.annotation.contents => {
+            (Some(index), _) if text != lf(&q.created.annotation.contents) => {
                 let [x0, y0, x1, y1] = geom.rect_to_display(q.created.annotation.rect);
                 let (ow, oh) = (x1 - x0, y1 - y0);
                 if w > ow || h > oh {
@@ -812,7 +861,7 @@ impl AnnotState {
                 self.status = Some(MSG_EMPTY_TEXT);
             }
             let ok = empty
-                || text == a.contents
+                || text == lf(&a.contents)
                 || self.apply(
                     mode,
                     Op::SetAnnotationContents {
@@ -869,7 +918,17 @@ impl AnnotState {
             return false;
         }
         self.moving = None;
-        self.selected = hit_test(&self.model.annotations, geom, page, p);
+        // 選んでいる注釈の右下のつまみは、重なった注釈より先に取る。
+        let grip = self.selected.filter(|&i| {
+            self.model.annotations.get(i).is_some_and(|e| {
+                let [.., x, y] = geom.rect_to_display(e.value.rect);
+                e.change != Change::Deleted
+                    && e.value.page == page
+                    && resizable(&e.value)
+                    && dist(p, [x, y]) <= HANDLE_SLOP
+            })
+        });
+        self.selected = grip.or_else(|| hit_test(&self.model.annotations, geom, page, p));
         if let Some(i) = self.selected {
             self.moving = Some(Moving {
                 index: i,
@@ -877,6 +936,7 @@ impl AnnotState {
                 from: p,
                 cur: p,
                 rect: self.model.annotations[i].value.rect,
+                resize: grip.is_some(),
             });
         }
         self.selected.is_some()
@@ -896,7 +956,7 @@ impl AnnotState {
         if dist(m.from, m.cur) < MIN_MOVE {
             return false;
         }
-        let rect = moved_rect(geom, m.rect, m.from, m.cur);
+        let rect = m.target(geom);
         self.apply(
             mode,
             Op::MoveAnnotation {
@@ -947,6 +1007,20 @@ impl AnnotState {
             rect[1].max(rect[3]),
         ];
         moved != norm && self.apply(mode, Op::MoveAnnotation { index, rect: moved })
+    }
+
+    /// 選んでいる署名などの右下を `dx`・`dy`（表示の pt）だけ引いた大きさにする（キーボードの道）。
+    pub fn resize_selected(&mut self, mode: Mode, geom: &PageGeom, dx: f32, dy: f32) -> bool {
+        let Some((index, a)) = self
+            .selected
+            .and_then(|i| Some((i, &self.model.annotations.get(i)?.value)))
+            .filter(|(_, a)| resizable(a))
+        else {
+            return false;
+        };
+        let rect = resized_rect(geom, a.rect, [0.0, 0.0], [dx, dy]);
+        let same = rect.iter().zip(a.rect).all(|(a, b)| (a - b).abs() < 0.01);
+        !same && self.apply(mode, Op::MoveAnnotation { index, rect })
     }
 
     pub fn delete_selected(&mut self, mode: Mode) -> bool {

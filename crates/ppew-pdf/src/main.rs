@@ -1093,11 +1093,22 @@ impl PdfApp {
                 return true;
             }
         }
-        if field == Field::AnnotText && self.active_input().is_some_and(|i| !i.is_composing()) {
-            let key = event.keystroke.key.as_str();
-            if matches!(key, "enter" | "escape") {
-                self.annot_text_done(key == "enter", cx);
-                return true;
+        // Enter は改行（確定は ⌘Enter。`on_key` が受ける）。
+        if field == Field::AnnotText
+            && let Some(input) = self.active_input()
+            && !input.is_composing()
+        {
+            match event.keystroke.key.as_str() {
+                "enter" => {
+                    input.replace_multiline(None, "\n");
+                    cx.notify();
+                    return true;
+                }
+                "escape" => {
+                    self.annot_text_done(false, cx);
+                    return true;
+                }
+                _ => {}
             }
         }
         if field == Field::AnnotProp && self.prop_key(event.keystroke.key.as_str(), cx) {
@@ -1144,6 +1155,7 @@ impl PdfApp {
     /// ⌘V: 開いている入力欄のカーソル位置へ。中身はログに出さない。
     fn paste(&mut self, cx: &mut Context<Self>) {
         let multi = match self.field {
+            Field::AnnotText => true,
             Field::Form => self
                 .form
                 .active
@@ -1297,6 +1309,15 @@ impl PdfApp {
             }
             return;
         }
+        if cmd
+            && key == "enter"
+            && self.field == Field::AnnotText
+            && self.field_focused(window)
+            && self.active_input().is_some_and(|i| !i.is_composing())
+        {
+            cx.stop_propagation();
+            return self.annot_text_done(true, cx);
+        }
         if cmd && key == "v" && !shift && !alt && self.field_focused(window) {
             cx.stop_propagation();
             return self.paste(cx);
@@ -1419,7 +1440,7 @@ impl PdfApp {
             (false, "left" | "right" | "up" | "down")
                 if self.annot.selected.is_some() && self.annot.tool.is_none() =>
             {
-                self.nudge_key(key, ks.modifiers.shift, cx)
+                self.nudge_key(key, ks.modifiers.shift, ks.modifiers.alt, cx)
             }
             (false, "left" | "right" | "up" | "down")
                 if self.annot.tool.is_none() && self.form_arrow(key, cx) => {}
@@ -1621,8 +1642,8 @@ impl PdfApp {
         cx.notify();
     }
 
-    /// 選んでいる注釈を矢印キーで 1pt（⇧で 10pt）動かす。
-    fn nudge_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) {
+    /// 選んでいる注釈を矢印キーで 1pt（⇧で 10pt）動かす。⌥（Alt）を足すと署名などの大きさを変える。
+    fn nudge_key(&mut self, key: &str, shift: bool, resize: bool, cx: &mut Context<Self>) {
         let State::Ready(v) = &self.state else {
             return;
         };
@@ -1642,7 +1663,12 @@ impl PdfApp {
             _ => (0.0, d),
         };
         let mode = self.edit_mode();
-        self.annot.nudge_selected(mode, &page_geom(v, page), dx, dy);
+        let geom = page_geom(v, page);
+        if resize {
+            self.annot.resize_selected(mode, &geom, dx, dy);
+        } else {
+            self.annot.nudge_selected(mode, &geom, dx, dy);
+        }
         cx.notify();
     }
 
@@ -1887,9 +1913,9 @@ impl PdfApp {
         let (before, after) = text.split_at(p.input.cursor().min(text.len()));
         let shown = format!("{before}\u{2502}{after}");
         let ok_label = if p.edit.is_some() {
-            "決定（Enter）"
+            "決定（⌘Enter）"
         } else {
-            "追加（Enter）"
+            "追加（⌘Enter）"
         };
         // 注釈を置く場所のすぐそばに出す（窓からはみ出すときは内側へ寄せる）。
         let at = self.annot_window_point(&p.created.annotation);
@@ -1897,6 +1923,9 @@ impl PdfApp {
             .id("annot-text-field")
             .debug_selector(|| "annot-text-field".into())
             .relative()
+            // shortcut: 長い文はカーソルを追って動かない（手で送る）。
+            .max_h(px(240.0))
+            .overflow_y_scroll()
             .p_1()
             .border_1()
             .border_color(screen::APP.accent)
@@ -1935,7 +1964,7 @@ impl PdfApp {
             .border_color(theme::BORDER)
             .rounded_md()
             .occlude()
-            .child(screen::note("注釈の本文"))
+            .child(screen::note("注釈の本文（Enter で改行）"))
             .child(field)
             .child(
                 screen::row()
@@ -2278,7 +2307,7 @@ impl PdfApp {
         off_x: f32,
     ) -> Option<gpui::Canvas<()>> {
         let geom = page_geom(v, b.page);
-        let items: Vec<([f32; 4], [f32; 3], bool)> = self
+        let items: Vec<([f32; 4], [f32; 3], bool, bool)> = self
             .annot
             .model
             .annotations
@@ -2295,12 +2324,13 @@ impl PdfApp {
             .map(|(i, e)| {
                 let mut r = e.value.rect;
                 if let Some(m) = self.annot.moving.filter(|m| m.index == i) {
-                    r = annotate_ui::moved_rect(&geom, m.rect, m.from, m.cur);
+                    r = m.target(&geom);
                 }
                 (
                     geom.rect_to_display(r),
                     e.value.color,
                     self.annot.selected == Some(i),
+                    self.annot.selected == Some(i) && annotate_ui::resizable(&e.value),
                 )
             })
             .collect();
@@ -2313,7 +2343,7 @@ impl PdfApp {
             canvas(
                 |_, _, _| (),
                 move |bounds, (), window, _| {
-                    for (r, color, sel) in &items {
+                    for (r, color, sel, grip) in &items {
                         let pt = |x: f32, y: f32| {
                             gpui::point(
                                 bounds.origin.x + px(l + x * scale),
@@ -2336,6 +2366,15 @@ impl PdfApp {
                             border,
                             gpui::BorderStyle::Solid,
                         ));
+                        if *grip {
+                            // 右下の拡大縮小のつまみ。
+                            let c = pt(r[2], r[3]);
+                            let h = gpui::point(px(5.0), px(5.0));
+                            window.paint_quad(gpui::fill(
+                                Bounds::from_corners(c - h, c + h),
+                                screen::APP.accent,
+                            ));
+                        }
                     }
                 },
             )
