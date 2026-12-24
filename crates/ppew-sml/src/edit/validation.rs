@@ -626,6 +626,9 @@ const MAX_VALIDATIONS: usize = 65_536;
 
 /// シートの XML の入力規則（読めたもの, 読めなかった数）。
 pub(crate) fn parse(xml: &[u8]) -> (Vec<Validation>, usize) {
+    if !crate::print::mentions(xml, "dataValidation") {
+        return (Vec::new(), 0);
+    }
     parse_max(xml, MAX_VALIDATIONS)
 }
 

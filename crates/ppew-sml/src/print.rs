@@ -94,6 +94,12 @@ impl Workbook {
     }
 }
 
+/// 部品の中に `word` の字があるか。要素名は文字参照で書けないので、無ければその要素は無い
+/// （XML を全部たどらずに飛ばすため）。UTF-8 でなければ「ある」として読む側に任せる。
+pub(crate) fn mentions(xml: &[u8], word: &str) -> bool {
+    std::str::from_utf8(xml).map_or(true, |s| s.contains(word))
+}
+
 pub(crate) type Attrs = Vec<(String, String)>;
 
 pub(crate) fn attrs(e: &quick_xml::events::BytesStart) -> Attrs {
@@ -133,7 +139,11 @@ fn parse_sheet(xml: &[u8]) -> PrintSetupInfo {
         let is_start = matches!(ev, Event::Start(_));
         match ev {
             Event::Start(e) | Event::Empty(e) => {
-                let a = attrs(&e);
+                // 属性は使う要素だけ読む（全部の `<c>` で読むと大きい表を開くのが遅い）
+                let a = match e.local_name().as_ref() {
+                    b"pageSetUpPr" | b"pageSetup" | b"pageMargins" | b"brk" => attrs(&e),
+                    _ => Vec::new(),
+                };
                 match e.local_name().as_ref() {
                     b"pageSetUpPr" => fit_page = matches!(get(&a, "fitToPage"), Some("1" | "true")),
                     b"pageSetup" => {

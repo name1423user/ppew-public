@@ -481,6 +481,11 @@ impl Workbook {
 
     /// 条件付き書式（IronCalc が読んで IronCalc の計算結果で評価したもの）で変わる分。当たらなければ None。
     pub fn conditional_format(&self, sheet: u32, row: u32, col: u32) -> Option<CellFmtDiff> {
+        // 条件付き書式の無いシートは評価を引かない（開くときに全部のセルで呼ぶ）
+        let ws = self.model.workbook.worksheet(sheet).ok()?;
+        if ws.conditional_formatting.is_empty() {
+            return None;
+        }
         let (r, c) = (
             i32::try_from(row.checked_add(1)?).ok()?,
             i32::try_from(col.checked_add(1)?).ok()?,
