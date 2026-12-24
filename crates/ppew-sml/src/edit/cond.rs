@@ -351,6 +351,35 @@ fn kind_of(rule: &CfRule) -> &'static str {
     }
 }
 
+/// 規則の中の式。
+pub(super) fn formulas_mut(rule: &mut CfRule) -> Vec<&mut String> {
+    fn of(c: &mut Cfvo) -> Option<&mut String> {
+        match c {
+            Cfvo::Formula(f) => Some(f),
+            _ => None,
+        }
+    }
+    match rule {
+        CfRule::CellIs {
+            formula, formula2, ..
+        } => std::iter::once(formula).chain(formula2).collect(),
+        CfRule::Formula { formula, .. } => vec![formula],
+        CfRule::ColorScale { thresholds } => {
+            let c = thresholds.iter_mut().map(|t| &mut t.cfvo);
+            c.filter_map(of).collect()
+        }
+        CfRule::DataBar { min, max, .. } => min.iter_mut().chain(max).filter_map(of).collect(),
+        CfRule::IconSet { thresholds, .. } => {
+            let c = thresholds.iter_mut().map(|t| &mut t.cfvo);
+            c.filter_map(of).collect()
+        }
+        CfRule::IconRating { thresholds, .. } => {
+            thresholds.iter_mut().filter_map(|t| of(&mut t.0)).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 impl Workbook {
     /// シートの条件付き書式（優先順位の順。先のものほど勝つ）。無いシートは空。
     pub fn cond_formats(&self, sheet: u32) -> Vec<CfRuleInfo> {

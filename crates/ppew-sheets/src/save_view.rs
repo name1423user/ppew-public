@@ -227,10 +227,16 @@ impl SheetsApp {
         match &mut self.phase {
             Phase::Ready(b) => {
                 let edits = b.edits;
-                match b.file.as_mut() {
+                let action = match b.file.as_mut() {
                     Some(f) => f.on_close(edits, Instant::now()),
                     // 新しい表は編集があれば聞く（--demo は保存する中身が無いのでそのまま閉じる）。
                     None => au::without_file(b.unsaved_new(), b.saving_new),
+                };
+                // CSV は書けていても、残らない変更があるなら黙って離れない。
+                if action == CloseAction::Close && b.doc.as_ref().is_some_and(|d| d.csv_drops()) {
+                    CloseAction::Ask(au::MSG_CSV_DROPS.into())
+                } else {
+                    action
                 }
             }
             _ => CloseAction::Close,
@@ -460,9 +466,7 @@ impl SheetsApp {
         let job = match csv_open::save_job(doc) {
             Ok(job) => job,
             Err(e) => {
-                if let Some(msg) = f.autosave.finished(token, Err(au::classify(&e))) {
-                    b.notice = Some(notice::text(&msg, true));
-                }
+                f.autosave.finished(token, Err(au::classify(&e)));
                 self.resume_close(cx);
                 cx.notify();
                 return;
@@ -495,10 +499,9 @@ impl SheetsApp {
                         f.autosave.cancelled();
                         f.check(now);
                     }
+                    // 理由は「保存されていません」の帯が出し続ける（unsaved_bar）。
                     Err(e) => {
-                        if let Some(msg) = f.autosave.finished(token, Err(au::classify(&e))) {
-                            b.notice = Some(notice::text(&msg, true));
-                        }
+                        f.autosave.finished(token, Err(au::classify(&e)));
                     }
                 }
                 v.schedule_autosave(cx);
@@ -554,7 +557,7 @@ impl SheetsApp {
                         Ok(Some(_)) => b.saving_new = true,
                         Ok(None) => {}
                         Err(msg) => {
-                            b.notice = Some(notice::text(msg, true));
+                            b.save_error = Some(msg.clone());
                             v.closing = None;
                         }
                     }
@@ -581,6 +584,7 @@ impl SheetsApp {
                 match result {
                     Ok(Saved::Done(stamp)) if b.file.is_none() => {
                         b.file = Some(OpenFile::saved_new(path.clone(), stamp, edits));
+                        b.save_error = None;
                         window.set_window_title(&csv_open::title(&path));
                         v.file_opened(cx);
                         v.resume_close(cx);
@@ -588,11 +592,11 @@ impl SheetsApp {
                     // 書いている間に別の保存で保存先が決まった（その保存が本体）。
                     Ok(Saved::Done(_)) => v.resume_close(cx),
                     Ok(Saved::External(_)) => {
-                        b.notice = Some(notice::text(au::MSG_FAILED, true));
+                        b.save_error = Some(au::MSG_FAILED.into());
                         v.closing = None;
                     }
                     Err(e) => {
-                        b.notice = Some(notice::text(&au::classify(&e).message, true));
+                        b.save_error = Some(au::classify(&e).message);
                         v.closing = None;
                     }
                 }
@@ -738,9 +742,7 @@ impl SheetsApp {
                 match csv_open::save_as_job(doc) {
                     Ok(job) => Some((token, job, path)),
                     Err(e) => {
-                        let fail = au::classify(&e);
-                        b.notice = Some(notice::text(&fail.message, true));
-                        f.autosave.finished(token, Err(fail));
+                        f.autosave.finished(token, Err(au::classify(&e)));
                         v.closing = None;
                         cx.notify();
                         None
@@ -784,9 +786,7 @@ impl SheetsApp {
                         v.closing = None;
                     }
                     Err(e) => {
-                        let fail = au::classify(&e);
-                        b.notice = Some(notice::text(&fail.message, true));
-                        f.autosave.finished(token, Err(fail));
+                        f.autosave.finished(token, Err(au::classify(&e)));
                         v.closing = None;
                     }
                 }
@@ -891,6 +891,56 @@ impl SheetsApp {
             });
         })
         .detach();
+    }
+
+    /// 「保存されていません（理由）」の帯。閉じるボタンは無く、保存できるようになると消える。
+    // mutants: untested — GPUI の要素の組み立て。出る条件は window_tests の unsaved_bar_* でテスト
+    pub(crate) fn unsaved_bar(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let Phase::Ready(b) = &self.phase else {
+            return None;
+        };
+        let failed = match &b.file {
+            Some(f) => f.autosave.not_saved().map(str::to_string),
+            None => b.save_error.clone(),
+        };
+        let drops = b.doc.as_ref().is_some_and(|d| d.csv_drops());
+        let text = match &failed {
+            Some(why) => format!("保存されていません（{why}）"),
+            None if drops => au::MSG_CSV_DROPS.to_string(),
+            None => return None,
+        };
+        let retry = b
+            .file
+            .as_ref()
+            .is_some_and(|f| failed.is_some() && f.autosave.manual_allowed().is_ok());
+        let undo = failed.is_some() && !b.reader && b.doc.as_ref().is_some_and(|d| d.wb.can_undo());
+        let button = |id: &'static str, label: &'static str| {
+            notice::action(id, label, theme::SHEETS).debug_selector(move || id.into())
+        };
+        Some(
+            notice::message(notice::Kind::Error, SharedString::from(text))
+                .debug_selector(|| "unsaved-bar".into())
+                .children(retry.then(|| {
+                    button("unsaved-retry", "もう一度保存").on_click(cx.listener(
+                        |v, _, window, cx| {
+                            window.focus(&v.focus, cx);
+                            v.save_key(window, cx)
+                        },
+                    ))
+                }))
+                .children(undo.then(|| {
+                    button("unsaved-undo", "元に戻す").on_click(cx.listener(|v, _, window, cx| {
+                        window.focus(&v.focus, cx);
+                        v.run_command(crate::command_palette::Command::Undo, window, cx)
+                    }))
+                }))
+                .child(button("unsaved-save-as", au::SAVE_AS).on_click(cx.listener(
+                    |v, _, window, cx| {
+                        window.focus(&v.focus, cx);
+                        v.save_as_command(window, cx)
+                    },
+                ))),
+        )
     }
 
     /// 外での変更の通知バー（SPEC 5章・9章「通知バー」）。変更が無ければ `None`。

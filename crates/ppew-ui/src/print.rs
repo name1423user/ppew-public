@@ -26,6 +26,7 @@ pub fn temp_pdf(name: &str) -> Result<PathBuf, String> {
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     // recursive にしない: 先に置かれたフォルダ・リンクがあれば失敗する。
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut b = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);

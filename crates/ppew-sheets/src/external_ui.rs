@@ -157,10 +157,10 @@ mod tests {
             true,
             None,
         ));
-        assert_eq!(
-            b.external_sources().unwrap(),
-            [Some(PathBuf::from("/other.xlsx"))]
-        );
+        // Windows では本のあるドライブ名が付くので、期待値も本のフォルダから作る。
+        #[allow(clippy::join_absolute_paths)]
+        let want = dir.join("/other.xlsx");
+        assert_eq!(b.external_sources().unwrap(), [Some(want)]);
         let missing = b.refresh_external(&[Some(dir.join("none.xlsx"))]);
         assert!(
             missing.contains("読めなかったファイル: none.xlsx"),

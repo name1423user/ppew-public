@@ -2,3 +2,6 @@
 * text=auto eol=lf
 # .reg は Windows の regedit が読むので、中身をそのまま（CRLF）残す
 *.reg -text
+# install.cmd と install.ps1 は Windows が読むので、CRLF のまま
+*.cmd -text
+*.ps1 -text

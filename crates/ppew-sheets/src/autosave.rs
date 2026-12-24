@@ -8,7 +8,8 @@
 //!   書くのは一時ファイルで、書き切ってから差し替える（強制終了しても本体は壊れない）。
 //! - 開いた時点の元ファイルを控えへ写す（最新10個・30日）。控えができるまで上書きしない。
 //! - 外で変わったら選ぶ（読み直す / このまま上書き / 別名で保存）まで、自動保存も手での保存もしない。
-//! - まだ保存できない変更（`SaveError::Unsupported`）は、その編集の状態では再試行せず、理由は同じ文言なら一度だけ出す。
+//! - まだ保存できない変更（`SaveError::Unsupported`）は、その編集の状態では再試行しない。
+//! - 保存できていない理由は、保存できるまで帯に出し続ける（`Autosave::not_saved`）。
 //! - .xls・途中で切れた CSV・読めない文字を置き換えた CSV は、開いた時点で上書きしない状態にする
 //!   （保存してから失敗させない。理由は `csv_open::overwrite_refusal`）。
 //!
@@ -38,6 +39,9 @@ pub const SAVE_AS: &str = "別名で保存";
 pub const CLOSE_ASK: &str = "保存していない変更があります";
 pub const DISCARD: &str = "保存せずに閉じる";
 pub const CANCEL: &str = "やめる";
+
+/// CSV に残らない変更があるときの帯と、閉じる前の問いの説明。
+pub const MSG_CSV_DROPS: &str = "CSV には値だけを保存します。数式・書式・結合・グラフ・追加したシートなどは残りません。残すには「別名で保存」で .xlsx にしてください";
 
 /// 閉じる（⌘W・閉じるボタン・⌘Q）ときにすること。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,7 +217,8 @@ pub fn classify(e: &Fail) -> Failure {
         {
             fail(MSG_READONLY.into(), true, false)
         }
-        Fail::Io(_) | Fail::Build(SaveError::Write(_)) => fail(MSG_FAILED.into(), false, false),
+        Fail::Io(io) => fail(format!("{MSG_FAILED}（{io}）"), false, false),
+        Fail::Build(SaveError::Write(_)) => fail(MSG_FAILED.into(), false, false),
         // ppew-sml の文言（「元に戻すと保存できます」まで書いてある）に、他の編集も残らないことを足す。
         Fail::Build(SaveError::Unsupported(why)) => {
             fail(format!("{why}（ほかの編集も保存されません）"), false, true)
@@ -332,7 +337,8 @@ pub struct Autosave {
     /// 書いているのが別名保存（開いた場所へは書いていない）。
     saving_as: bool,
     last_edit: Option<Instant>,
-    failed: bool,
+    /// 最後の保存が失敗した理由（次に保存できるまで残る）。
+    failed: Option<String>,
     /// 開いた時点の控えができたか（できるまで上書きしない）。
     backed_up: bool,
     /// 自動保存を止めている理由（書けない場所・控えなし・読めない元ファイル）。
@@ -343,8 +349,6 @@ pub struct Autosave {
     held: Option<&'static str>,
     /// この編集の回数では保存が「何度やっても失敗する」と分かった（`Failure::until_edit`）と、その理由。
     blocked: Option<(u64, String)>,
-    /// 最後に知らせた「まだ保存できない」の理由（同じ理由は二度出さない）。
-    told: Option<String>,
 }
 
 impl Autosave {
@@ -356,13 +360,12 @@ impl Autosave {
             saving: None,
             saving_as: false,
             last_edit: None,
-            failed: false,
+            failed: None,
             backed_up: refused.is_some(),
             stopped: None,
             refused,
             held: None,
             blocked: None,
-            told: None,
         }
     }
 
@@ -482,22 +485,20 @@ impl Autosave {
             && self.blocked_now().is_none()
     }
 
-    /// 保存が終わった。知らせる文言を返す（止めるものは止める。「まだ保存できない」は同じ理由なら一度だけ）。
-    pub fn finished(&mut self, token: u64, result: Result<(), Failure>) -> Option<String> {
+    /// 保存が終わった。失敗の理由は次に保存できるまで残り、`not_saved` で画面に出す。
+    pub fn finished(&mut self, token: u64, result: Result<(), Failure>) {
         self.saving = None;
         self.saving_as = false;
         match result {
             Ok(()) => {
                 self.saved = token;
-                self.failed = false;
+                self.failed = None;
                 self.stopped = None;
                 self.refused = None;
                 self.blocked = None;
-                self.told = None;
-                None
             }
             Err(f) => {
-                self.failed = true;
+                self.failed = Some(f.message.clone());
                 if f.refuse.is_some() {
                     self.refused = f.refuse;
                 }
@@ -505,13 +506,8 @@ impl Autosave {
                     self.stopped = Some(f.message.clone());
                 }
                 if f.until_edit {
-                    self.blocked = Some((token, f.message.clone()));
-                    if self.told.as_deref() == Some(f.message.as_str()) {
-                        return None;
-                    }
-                    self.told = Some(f.message.clone());
+                    self.blocked = Some((token, f.message));
                 }
-                Some(f.message)
             }
         }
     }
@@ -534,10 +530,21 @@ impl Autosave {
         if !self.backed_up {
             return CloseAction::Wait; // 控えを作っている最中（失敗なら stopped に入っている）。
         }
-        if self.failed {
-            return CloseAction::Ask(MSG_FAILED.into());
+        if let Some(why) = &self.failed {
+            return CloseAction::Ask(why.clone());
         }
         CloseAction::Save
+    }
+
+    /// 画面に出し続ける「保存されていません」の理由。保存できるようになると `None`。
+    /// 書いていない編集も失敗した保存も無ければ出さない（止まっているだけの本は騒がない）。
+    pub fn not_saved(&self) -> Option<&str> {
+        if !self.dirty() && self.failed.is_none() {
+            return None;
+        }
+        self.stopped()
+            .or(self.blocked_now())
+            .or(self.failed.as_deref())
     }
 
     pub fn status(&self) -> Status {
@@ -546,7 +553,7 @@ impl Autosave {
         } else if self.refused.is_some() {
             // 失敗より先に（⌘S で再試行できるとは書かない）。
             Status::NoOverwrite
-        } else if self.failed {
+        } else if self.failed.is_some() {
             Status::Failed
         } else if self.dirty() {
             Status::Dirty
@@ -638,10 +645,10 @@ mod tests {
         assert_eq!(a.status(), Status::Saving);
         // 保存中の編集は残る。
         a.edited(t0 + Duration::from_secs(3));
-        assert_eq!(a.finished(token, Ok(())), None);
+        a.finished(token, Ok(()));
         assert!(a.dirty());
         let token = a.begin().unwrap();
-        assert_eq!(a.finished(token, Ok(())), None);
+        a.finished(token, Ok(()));
         assert_eq!(a.status(), Status::Saved);
     }
 
@@ -718,39 +725,27 @@ mod tests {
     }
 
     #[test]
-    fn autosave_atomic_unsupported_told_once_and_retried_after_edit() {
+    fn autosave_atomic_unsupported_keeps_reason_and_retries_after_edit() {
         let t0 = Instant::now();
         let mut a = Autosave::new(None);
         a.backup_done(true);
         let unsupported = || classify(&Fail::Build(SaveError::Unsupported("書式はまだ")));
+        let why = "書式はまだ（ほかの編集も保存されません）";
         a.edited(t0);
+        assert_eq!(a.not_saved(), None, "書く前は出さない");
         let token = a.begin().unwrap();
-        let msg = a.finished(token, Err(unsupported()));
-        assert_eq!(
-            msg.as_deref(),
-            Some("書式はまだ（ほかの編集も保存されません）")
-        );
+        a.finished(token, Err(unsupported()));
+        assert_eq!(a.not_saved(), Some(why));
         assert_eq!(a.status(), Status::Failed);
         assert_eq!(a.wait(t0 + DELAY), None, "同じ状態では再試行しない");
         assert!(a.manual_allowed().is_err());
-        // 次の編集で再試行する。同じ理由なら知らせない。
+        // 次の編集で再試行する。理由は保存できるまで出たまま。
         a.edited(t0);
         assert!(a.due(t0 + DELAY));
+        assert_eq!(a.not_saved(), Some(why));
         let token = a.begin().unwrap();
-        assert_eq!(a.finished(token, Err(unsupported())), None, "一度だけ");
-        // 違う理由は知らせる。
-        a.edited(t0);
-        let token = a.begin().unwrap();
-        let other = classify(&Fail::Build(SaveError::Unsupported("枠はまだ")));
-        assert!(a.finished(token, Err(other)).is_some());
-        // 保存できたら解け、次に同じ理由になればまた知らせる。
-        a.edited(t0);
-        let token = a.begin().unwrap();
-        assert_eq!(a.finished(token, Ok(())), None);
-        assert_eq!(a.status(), Status::Saved);
-        a.edited(t0);
-        let token = a.begin().unwrap();
-        assert!(a.finished(token, Err(unsupported())).is_some());
+        a.finished(token, Ok(()));
+        assert_eq!((a.status(), a.not_saved()), (Status::Saved, None));
     }
 
     #[test]
@@ -760,10 +755,8 @@ mod tests {
         assert_eq!((ro.message.as_str(), ro.stop), (MSG_READONLY, true));
         assert!(io(io::ErrorKind::ReadOnlyFilesystem).stop);
         let full = io(io::ErrorKind::StorageFull);
-        assert_eq!(
-            (full.message.as_str(), full.stop, full.until_edit),
-            (MSG_FAILED, false, false)
-        );
+        assert!(full.message.starts_with(MSG_FAILED) && full.message != MSG_FAILED);
+        assert_eq!((full.stop, full.until_edit), (false, false));
         let broken = classify(&Fail::Build(SaveError::Broken("x")));
         assert!(broken.stop && !broken.until_edit);
         // 止めた理由は手での保存が通るまで残る。
@@ -771,7 +764,7 @@ mod tests {
         a.backup_done(true);
         a.edited(Instant::now());
         let token = a.begin().unwrap();
-        assert!(a.finished(token, Err(broken)).is_some());
+        a.finished(token, Err(broken));
         assert!(a.stopped().is_some());
         assert_eq!(a.manual_allowed(), Ok(()));
         let token = a.begin().unwrap();
@@ -789,10 +782,8 @@ mod tests {
         };
         let mut a = edited_once();
         let token = a.begin().unwrap();
-        assert_eq!(
-            a.finished(token, Err(unmappable())).as_deref(),
-            Some(ppew_sml::MSG_CSV_UNMAPPABLE)
-        );
+        a.finished(token, Err(unmappable()));
+        assert_eq!(a.not_saved(), Some(ppew_sml::MSG_CSV_UNMAPPABLE));
         assert_eq!(a.status(), Status::NoOverwrite);
         assert_eq!(a.refused(), Some(ppew_sml::MSG_CSV_UNMAPPABLE));
         a.edited(Instant::now());

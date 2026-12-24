@@ -116,6 +116,7 @@ fn build(
     warnings.push("文字・数値の書式（日付・色・罫線・幅など）は取り込めませんでした".into());
     warnings.push("保存は .xlsx で別名保存になります".into());
     Ok(Workbook {
+        save_target: Default::default(),
         model,
         dirty: BTreeSet::new(),
         frozen: BTreeMap::new(),
