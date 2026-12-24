@@ -686,11 +686,11 @@ fn window_double_click_adds_and_edits_text() {
     let blank = on_page(&win, 20., 70.);
     double_click(&mut win, blank);
     assert!(win.shown("annot-text-field"));
-    win.keys("enter");
+    win.keys("secondary-enter");
     assert!(!win.shown("annot-text-field") && anns(&win).is_empty());
     double_click(&mut win, blank);
     win.typ("ab");
-    win.keys("enter");
+    win.keys("secondary-enter");
     assert_eq!(anns(&win), [(FreeText, "ab".to_string())]);
     // 同じ所をもう一度: 直す。長くした分は枠が広がる。
     let width = |v: &PdfApp| {
@@ -702,7 +702,7 @@ fn window_double_click_adds_and_edits_text() {
     double_click(&mut win, inside);
     assert!(win.shown("annot-text-field"));
     win.typ("cdefgh");
-    win.keys("enter");
+    win.keys("secondary-enter");
     assert_eq!(anns(&win), [(FreeText, "abcdefgh".to_string())]);
     assert!(win.read(width) > narrow);
     win.keys("secondary-z");
@@ -726,7 +726,7 @@ fn window_right_click_menu_follows_the_spot() {
     right_click(&mut win, blank);
     win.press("ctx-note");
     win.typ("m");
-    win.keys("enter");
+    win.keys("secondary-enter");
     assert_eq!(anns(&win), [(Note, "m".to_string())]);
     let note = on_page(&win, 105., 75.);
     right_click(&mut win, note);
@@ -749,6 +749,45 @@ fn window_right_click_menu_follows_the_spot() {
     let blank = on_page(&win, 100., 70.);
     right_click(&mut win, blank);
     assert!(win.shown("ctx-in") && !win.shown("ctx-text"));
+}
+
+#[test]
+fn window_text_annotation_takes_lines_and_menu_pastes() {
+    use ppew_pdfcore::save::AnnotationKind::FreeText;
+    let (mut win, path) = opened_text("multi");
+    let blank = on_page(&win, 20., 60.);
+    double_click(&mut win, blank);
+    win.typ("ab");
+    win.keys("enter");
+    win.typ("cd");
+    win.keys("shift-enter");
+    win.typ("ef");
+    assert!(win.shown("annot-text-field"));
+    win.keys("secondary-enter");
+    assert_eq!(anns(&win), [(FreeText, "ab\ncd\nef".to_string())]);
+    win.keys("secondary-z");
+    // 文字が無ければ「貼り付け」は出さない。
+    win.update(|_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("\n".into())));
+    let at = on_page(&win, 100., 70.);
+    right_click(&mut win, at);
+    assert!(win.shown("ctx-text") && !win.shown("ctx-paste"));
+    win.keys("escape");
+    win.update(|_, _, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("x\r\ny\tz\n".into()))
+    });
+    right_click(&mut win, at);
+    win.press("ctx-paste");
+    assert!(!win.shown("annot-text-field"));
+    assert_eq!(anns(&win), [(FreeText, "x\ny z".to_string())]);
+    win.keys("secondary-s");
+    let data = std::fs::read(path).unwrap();
+    let saved = ppew_pdfcore::save::load_annotations(&data, &Default::default()).unwrap();
+    assert_eq!(saved[0].value.contents, "x\ny z");
+    // 閲覧モードでは出さない。
+    win.press("mode-read");
+    let at = on_page(&win, 100., 70.);
+    right_click(&mut win, at);
+    assert!(win.shown("ctx-in") && !win.shown("ctx-paste"));
 }
 
 #[test]

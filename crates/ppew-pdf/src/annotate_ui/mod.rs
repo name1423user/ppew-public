@@ -553,7 +553,7 @@ impl Moving {
 /// 本文の入力を待っている注釈（付箋・文字、または直している注釈）。
 pub struct Pending {
     pub created: Created,
-    // shortcut: 1行だけ（`LineInput` は改行を入れない）。複数行が要るなら段落の入力欄を作る。
+    // shortcut: 上下の矢印は効かない（`LineInput` に行の移動が無い）。要るなら足す。
     pub input: LineInput,
     /// 直している注釈の番号。`None` は新しく足す。
     pub edit: Option<usize>,
@@ -561,8 +561,13 @@ pub struct Pending {
     pub fit: Option<[f32; 2]>,
 }
 
-/// 1行の文字が入る枠の大きさ（pt）。折り返さず枠の外は切れるので、広めに見積もる。
-// shortcut: 大きさは新しく足すときの 12pt に決め打ち（`Annotation` が大きさを持たない）。
+/// 改行を `\n` にそろえる（他の閲覧ソフトの文字注釈は `\r` のことがある）。
+fn lf(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// 文字が入る枠の大きさ（pt）の見積もり。折り返さない。
+// shortcut: 12pt で見積もる（`Annotation` が大きさを持たない）。大きい字は保存のときに枠が広がる。
 pub fn text_box(text: &str) -> (f32, f32) {
     let size = ppew_pdfcore::save::FREETEXT_SIZE;
     let widest = text
@@ -769,7 +774,7 @@ impl AnnotState {
             return false;
         };
         self.pending = Some(Pending {
-            input: LineInput::new(e.value.contents.clone()),
+            input: LineInput::new(lf(&e.value.contents)),
             created: Created {
                 annotation: e.value.clone(),
                 quads: Vec::new(),
@@ -800,7 +805,7 @@ impl AnnotState {
         };
         match (q.edit, q.fit) {
             (None, Some([x, y])) => q.created.annotation.rect = place(x, y, w, h),
-            (Some(index), _) if text != q.created.annotation.contents => {
+            (Some(index), _) if text != lf(&q.created.annotation.contents) => {
                 let [x0, y0, x1, y1] = geom.rect_to_display(q.created.annotation.rect);
                 let (ow, oh) = (x1 - x0, y1 - y0);
                 if w > ow || h > oh {
@@ -856,7 +861,7 @@ impl AnnotState {
                 self.status = Some(MSG_EMPTY_TEXT);
             }
             let ok = empty
-                || text == a.contents
+                || text == lf(&a.contents)
                 || self.apply(
                     mode,
                     Op::SetAnnotationContents {
