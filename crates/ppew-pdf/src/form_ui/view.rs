@@ -23,13 +23,19 @@ impl PdfApp {
         let Some(path) = self.path.clone() else {
             return;
         };
+        let password = self.password.clone();
         cx.spawn(async move |this, cx| {
             let r = cx
                 .background_executor()
                 .spawn(async move {
                     let data = std::fs::read(&path).ok()?;
-                    ppew_pdfcore::form::read_form(&data, &ppew_pdfcore::load::Limits::default())
-                        .ok()
+                    let limits = ppew_pdfcore::load::Limits::default();
+                    match password {
+                        Some(p) => {
+                            ppew_pdfcore::form::read_form_with_password(&data, p, &limits).ok()
+                        }
+                        None => ppew_pdfcore::form::read_form(&data, &limits).ok(),
+                    }
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
