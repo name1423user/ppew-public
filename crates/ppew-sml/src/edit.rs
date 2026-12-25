@@ -725,6 +725,16 @@ fn same_input(a: &Option<Cell>, b: &Option<Cell>) -> bool {
     strip(a) == strip(b)
 }
 
+/// 打った日付・時刻と同じ種類の形式がセルにあれば、その形式を残す（`¥` は常に付け直す）。
+fn keeps_format(old: &str, new: &str) -> bool {
+    !new.contains('¥')
+        && if new.contains('d') {
+            old.contains(['y', 'd'])
+        } else {
+            old.contains('h')
+        }
+}
+
 /// IronCalc が読まない日付・時刻（`12/2`・`12月2日`・`2026年12月2日`・`9:30`）を、Excel と同じく
 /// シリアル値と表示形式にする。年が無ければ `year`。
 fn date_or_time(s: &str, year: i32) -> Option<(f64, &'static str)> {
@@ -1264,8 +1274,7 @@ impl Workbook {
                 model.set_user_input(pos.0, pos.1, pos.2, text)?;
                 // 日付・時刻は、すでに日付の形式があるセルなら、その形式を残す
                 if let Some(fmt) = fmt
-                    && (fmt.contains('¥')
-                        || !old.to_ascii_lowercase().contains(['y', 'd', 'h', 'm']))
+                    && !keeps_format(&old.to_ascii_lowercase(), fmt)
                 {
                     let mut st = model.get_style_for_cell(pos.0, pos.1, pos.2)?;
                     st.num_fmt = fmt.to_string();
@@ -3912,6 +3921,26 @@ mod tests {
         wb.set_input(0, 30, 1, "2026/1/1").unwrap();
         wb.set_input(0, 30, 1, "12/2").unwrap();
         assert_eq!(wb.cell_text(0, 30, 1), format!("{y}/12/2"));
+        // 種類が違えば変える
+        wb.set_input(0, 30, 1, "9:30").unwrap();
+        assert_eq!(wb.cell_text(0, 30, 1), "9:30");
+    }
+
+    #[test]
+    fn csv_dates_are_values_and_save_as_written() {
+        let y = chrono::Datelike::year(&chrono::Local::now());
+        let text = "2026/1/5,2026-01-05,2026/13/1,9/9\r\n";
+        let (mut wb, info) =
+            crate::open_csv_bytes(text.as_bytes(), &crate::CsvOptions::default()).unwrap();
+        assert!(matches!(wb.value(0, 1, 1), Value::Number(_)));
+        assert!(matches!(wb.value(0, 1, 2), Value::Number(_)));
+        assert!(matches!(wb.value(0, 1, 3), Value::Text(_)));
+        assert_eq!(crate::save_csv(&wb, &info), text.as_bytes());
+        // 打った日付・時刻もシリアル値で書かない
+        wb.set_input(0, 1, 1, "12/2").unwrap();
+        wb.set_input(0, 1, 2, "9:30").unwrap();
+        let out = String::from_utf8(crate::save_csv(&wb, &info)).unwrap();
+        assert!(out.starts_with(&format!("{y}/12/2,9:30,")), "{out}");
     }
 
     #[test]
