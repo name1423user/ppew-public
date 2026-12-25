@@ -117,14 +117,26 @@ fn page_list_ops_change_the_pages() {
     let dir = tmp_dir("page_list_insert");
     let other = dir.join("other.pdf");
     std::fs::write(&other, &data).unwrap();
-    let inserted = built(&data, Op::Insert { at: 1, other });
+    let others = vec![other.clone()];
+    let inserted = built(&data, Op::Insert { at: 1, others });
     assert_eq!(
         widths(&inserted),
         [first, first, 101.0, 102.0, 101.0, 102.0]
     );
+    // 複数は落とした順に並ぶ。
+    let narrow = dir.join("narrow.pdf");
+    std::fs::write(&narrow, built(&data, Op::Extract(vec![2]))).unwrap();
+    let both = Op::Insert {
+        at: 0,
+        others: vec![narrow.clone(), other],
+    };
+    assert_eq!(
+        widths(&built(&data, both)),
+        [102.0, first, 101.0, 102.0, first, 101.0, 102.0]
+    );
     let missing = Op::Insert {
         at: 0,
-        other: dir.join("none.pdf"),
+        others: vec![narrow, dir.join("none.pdf")],
     };
     assert_eq!(build(&data, &missing).unwrap_err(), OTHER_TEXT);
     assert_eq!(

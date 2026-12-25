@@ -6,8 +6,8 @@ use ppew_ui::button;
 use std::path::PathBuf;
 
 use gpui::{
-    Context, ElementInputHandler, KeyDownEvent, PathPromptOptions, SharedString, Window, canvas,
-    div, prelude::*, px,
+    Context, ElementInputHandler, ExternalPaths, KeyDownEvent, PathPromptOptions, SharedString,
+    Window, canvas, div, prelude::*, px,
 };
 use ppew_ui::theme;
 
@@ -193,6 +193,18 @@ impl PdfApp {
             }
         })
         .detach();
+    }
+
+    /// 一覧に落とした PDF を `at` の前に足す（`None` は末尾）。分割の画面では何もしない。
+    fn merge_drop(&mut self, dropped: &ExternalPaths, at: Option<usize>, cx: &mut Context<Self>) {
+        let more = crate::pdf_files(dropped);
+        self.merge_edit(cx, |k| {
+            if let Kind::Merge { files, .. } = k {
+                let at = at.unwrap_or(files.len()).min(files.len());
+                files.splice(at..at, more);
+            }
+        });
+        self.merge_count(cx);
     }
 
     /// 裏で組み直し → 署名があれば確認 → 保存先（分割はフォルダを選ぶ）→ 書き込み。
@@ -417,6 +429,12 @@ impl PdfApp {
                             }),
                         ));
                     }
+                    let row = row
+                        .debug_selector(|| format!("merge-row-{i}"))
+                        .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(theme::HOVER))
+                        .on_drop(cx.listener(move |app, d: &ExternalPaths, _, cx| {
+                            app.merge_drop(d, Some(i), cx)
+                        }));
                     list = list.child(row.child(
                         button::normal(("merge-remove", i), "外す", APP).on_click(cx.listener(
                             move |app, _, _, cx| {
@@ -545,6 +563,9 @@ impl PdfApp {
                             .on_click(cx.listener(|app, _, window, cx| app.merge_run(window, cx))),
                     ),
             );
-        Some(screen::backdrop(self.modal_card(card, cx)))
+        Some(
+            screen::backdrop(self.modal_card(card, cx))
+                .on_drop(cx.listener(|app, d: &ExternalPaths, _, cx| app.merge_drop(d, None, cx))),
+        )
     }
 }

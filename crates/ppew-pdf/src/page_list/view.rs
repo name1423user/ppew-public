@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit,
-    PathPromptOptions, Pixels, Point, ScrollStrategy, SharedString, Stateful,
+    AnyElement, ClickEvent, Context, ExternalPaths, KeyDownEvent, MouseButton, MouseDownEvent,
+    ObjectFit, PathPromptOptions, Pixels, Point, ScrollStrategy, SharedString, Stateful,
     UniformListScrollHandle, Window, div, img, prelude::*, px, uniform_list,
 };
 use ppew_ui::theme;
@@ -163,6 +163,16 @@ impl PdfApp {
             if d.0 != p {
                 let op = Op::Move { from: d.0, to: p };
                 app.page_run(op, None, window, cx);
+            }
+        }))
+        // 外から落とした PDF は、そのページの前に入れる。
+        .drag_over::<ExternalPaths>(|s, _, _, _| s.bg(theme::HOVER))
+        .on_drop(cx.listener(move |app, d: &ExternalPaths, window, cx| {
+            let others = crate::pdf_files(d);
+            if others.is_empty() {
+                app.open_dropped(d, window, cx);
+            } else {
+                app.page_run(Op::Insert { at: p, others }, None, window, cx);
             }
         }))
         .into_any_element()
@@ -550,16 +560,16 @@ impl PdfApp {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
+            multiple: true,
             prompt: None,
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(mut v))) = rx.await
-                && let Some(other) = v.pop()
+            if let Ok(Ok(Some(others))) = rx.await
+                && !others.is_empty()
             {
                 let _ = this.update_in(cx, |app, window, cx| {
                     if app.page_same(mark.as_ref()) {
-                        app.page_run(Op::Insert { at, other }, None, window, cx);
+                        app.page_run(Op::Insert { at, others }, None, window, cx);
                     }
                 });
             }

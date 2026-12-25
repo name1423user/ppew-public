@@ -1149,3 +1149,51 @@ fn window_form_choice_list_is_above_the_fields_below() {
     win.press("form-opt-2");
     assert!(win.read(|v| v.form.value(1) == "z" && v.field != crate::Field::Form));
 }
+
+/// ファイルを窓の `id` の上に落とす。
+fn drop_on(win: &mut Win<PdfApp>, id: &str, paths: Vec<PathBuf>) {
+    let position = win.find(id).expect("落とす先が出ていない").center();
+    let paths = gpui::ExternalPaths(paths.into());
+    win.cx
+        .simulate_event(gpui::FileDropEvent::Entered { position, paths });
+    win.settle();
+    win.cx
+        .simulate_event(gpui::FileDropEvent::Submit { position });
+    win.settle();
+}
+
+#[test]
+fn window_dropped_pdfs_open_or_go_into_the_pages_at_that_place() {
+    let (mut win, dir) = opened("drop");
+    let path = dir.join("a.pdf");
+    let other = dir.join("b.pdf");
+    std::fs::write(&other, crate::page_view::tests::tiny_pdf()).unwrap();
+    let pages = |w: &Win<PdfApp>| {
+        w.read(|v| match &v.state {
+            State::Ready(d) => d.page_count(),
+            _ => 0,
+        })
+    };
+    let before = pages(&win);
+    // PDF でない物は断る。
+    drop_on(&mut win, "search-hint", vec![dir.join("memo.txt")]);
+    assert_eq!(win.read(|v| v.error), Some(crate::DROP_NOT_PDF_TEXT));
+    // 画面に落とした PDF は別の窓で開き、いまの文書はそのまま。
+    drop_on(&mut win, "search-hint", vec![other.clone()]);
+    assert_eq!(win.cx.update(|_, cx| cx.windows().len()), 2);
+    assert_eq!(win.read(|v| v.path.clone()), Some(path.clone()));
+    assert_eq!(pages(&win), before);
+    // ページの一覧の上に落とすと、その前に入る。
+    win.press("tab-page");
+    drop_on(&mut win, "page-card-0", vec![other.clone(), other.clone()]);
+    assert_eq!(pages(&win), before + 2);
+    // 結合の一覧の行に落とすと、その前に入る。
+    win.update(|v, window, cx| v.merge_open(window, cx));
+    drop_on(&mut win, "merge-row-0", vec![other.clone()]);
+    let files = win.read(|v| match v.merge.as_ref().map(|d| &d.kind) {
+        Some(crate::merge_dialog::Kind::Merge { files, .. }) => files.clone(),
+        _ => Vec::new(),
+    });
+    assert_eq!(files, [other, path]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
