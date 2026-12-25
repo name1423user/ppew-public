@@ -79,6 +79,42 @@ pub struct SignTime {
     pub second: u8,
 }
 
+impl SignTime {
+    /// UTC の日時を日本時間（固定の +9 時間、注釈の日付と同じ）にする。
+    pub fn to_jst(self) -> Self {
+        let Self {
+            mut year,
+            mut month,
+            mut day,
+            mut hour,
+            ..
+        } = self;
+        hour += 9;
+        if hour >= 24 {
+            (hour, day) = (hour - 24, day + 1);
+            let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+            let last = match month {
+                2 => 28 + u8::from(leap),
+                4 | 6 | 9 | 11 => 30,
+                _ => 31,
+            };
+            if day > last {
+                (day, month) = (1, month + 1);
+            }
+            if month > 12 {
+                (month, year) = (1, year.saturating_add(1));
+            }
+        }
+        Self {
+            year,
+            month,
+            day,
+            hour,
+            ..self
+        }
+    }
+}
+
 /// 証明書の有効期間の端の日（UTC）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CertDay {
@@ -220,10 +256,11 @@ fn pdf_ascii(s: &str) -> String {
 
 /// 外観の行（理由があれば3行）。
 fn appearance_lines(name: &str, t: &SignTime, reason: Option<&str>) -> Vec<String> {
+    let t = t.to_jst();
     let mut v = vec![
         format!("Digitally signed by {name}"),
         format!(
-            "Date: {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+            "Date: {:04}-{:02}-{:02} {:02}:{:02}:{:02} +09:00",
             t.year, t.month, t.day, t.hour, t.minute, t.second
         ),
     ];

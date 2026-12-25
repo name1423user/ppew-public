@@ -43,27 +43,12 @@ pub fn status_text(s: SignatureStatus) -> &'static str {
     }
 }
 
-/// UTC の署名の日時を日本時間にして出す（注釈の日付と同じ固定の +9 時間）。
+/// UTC の署名の日時を日本時間にして出す。
 fn time_text(t: &SignTime) -> String {
-    let (mut y, mut mo, mut d, mut h) = (t.year, t.month, t.day, t.hour + 9);
-    if h >= 24 {
-        (h, d) = (h - 24, d + 1);
-        let leap = y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
-        let last = match mo {
-            2 => 28 + u8::from(leap),
-            4 | 6 | 9 | 11 => 30,
-            _ => 31,
-        };
-        if d > last {
-            (d, mo) = (1, mo + 1);
-        }
-        if mo > 12 {
-            (mo, y) = (1, y.saturating_add(1));
-        }
-    }
+    let t = t.to_jst();
     format!(
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-        y, mo, d, h, t.minute, t.second
+        t.year, t.month, t.day, t.hour, t.minute, t.second
     )
 }
 
