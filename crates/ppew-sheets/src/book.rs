@@ -11,8 +11,9 @@ use crate::grid::{Axis, CellSource, CellStyle};
 use crate::render_format::{self, Border, Borders, HAlign, Merge, apply_diff};
 
 /// 空のシートでも出す最小の大きさ（Excel の既定に近い）。
-const MIN_ROWS: usize = 100;
-const MIN_COLS: usize = 26;
+// 50% に縮小した 2560×1400 の表でも右と下が切れない数（足りないと表の外が黒く見える）。
+const MIN_ROWS: usize = 200;
+const MIN_COLS: usize = 100;
 
 /// 前の行の高さと、文字の変わった行（昇順）。`SheetGrid::finish` を参照。
 type Reuse<'a> = (&'a [(u32, f64)], &'a [usize]);
@@ -785,6 +786,13 @@ impl CellSource for SheetGrid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_sheet_covers_a_wide_window_at_half_zoom() {
+        let g = SheetGrid::empty();
+        assert!(g.col_axis().total() * 0.5 >= 2560.0);
+        assert!(g.row_axis().total() * 0.5 >= 1400.0);
+    }
 
     #[test]
     fn marked_row_and_col_formats() {
