@@ -174,6 +174,7 @@ pub fn level_op(
             Some(o) => {
                 p.margin_left = o.margin_left;
                 p.indent = o.indent;
+                p.bullet = o.bullet.clone();
                 if let Some(size) = o.runs.first().map(|r| r.props.size) {
                     for r in &mut p.runs {
                         r.props.size = size;
