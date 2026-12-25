@@ -647,8 +647,9 @@ pub struct Chart {
     pub hide_gridlines: bool,
     /// データラベル（`c:dLbls`）。無ければ出さない。
     pub data_labels: Option<DataLabels>,
-    /// 凡例を右に縦に並べる（`c:legendPos val="r"`）。
-    pub legend_right: bool,
+    /// 凡例を下（か上）に横に並べる（`c:legendPos val="b"`・`t`）。偽は右に縦に並べる（仕様の既定で、
+    /// 保存で書くのもこちら）。
+    pub legend_bottom: bool,
     /// 文字の大きさ（ポイント）。`None` は Excel の既定の 9。
     pub text_pt: Option<f32>,
 }

@@ -67,7 +67,7 @@ fn glyphs(list: &DisplayList) -> usize {
 fn sample(kind: ChartKind, legend: bool) -> Chart {
     Chart {
         data_labels: None,
-        legend_right: false,
+        legend_bottom: true,
         text_pt: None,
         hide_gridlines: false,
         kind,
@@ -129,12 +129,14 @@ fn empty_charts_do_not_panic() {
             kind: ChartKind::BarStacked,
             categories: vec!["A".into()],
             show_legend: true,
+            legend_bottom: true,
             ..Chart::default()
         },
         Chart {
             kind: ChartKind::BarHorizontal,
             series: vec![series("s", &[0.0, 0.0]), ChartSeries::default()],
             show_legend: true,
+            legend_bottom: true,
             ..Chart::default()
         },
         Chart {

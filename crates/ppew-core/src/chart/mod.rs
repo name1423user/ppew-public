@@ -95,7 +95,7 @@ pub(crate) fn layout_chart(
             .collect()
     };
     let shown = chart.show_legend && !entries.is_empty();
-    let side = shown && chart.legend_right;
+    let side = shown && !chart.legend_bottom;
     let legend_h = if shown && !side { pt_size * 2.0 } else { 0.0 };
     let bottom = h - PAD - legend_h;
     let mut w = w;

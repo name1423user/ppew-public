@@ -158,12 +158,12 @@ fn read_chart_part_in(
         series,
         show_legend: chart.child("c:legend").is_some(),
         data_labels,
-        // 位置の指定が無ければ右（仕様の既定）
-        legend_right: chart.child("c:legend").is_some_and(|l| {
-            l.child("c:legendPos")
-                .and_then(|e| e.attr("val"))
-                .is_none_or(|v| v == "r")
-        }),
+        legend_bottom: matches!(
+            chart
+                .path(&["c:legend", "c:legendPos"])
+                .and_then(|e| e.attr("val")),
+            Some("b" | "t")
+        ),
         text_pt: None,
         hide_gridlines: !has_gridlines(plot),
     };
@@ -1168,7 +1168,7 @@ mod tests {
         };
         let c = Chart {
             data_labels: None,
-            legend_right: false,
+            legend_bottom: false,
             text_pt: None,
             hide_gridlines: false,
             kind: ChartKind::Bar,

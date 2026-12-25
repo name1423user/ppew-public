@@ -388,7 +388,7 @@ fn new_charts() -> Vec<Shape> {
     ];
     let chart = |kind: ChartKind, title: Option<&str>, series: Vec<ChartSeries>, legend| Chart {
         data_labels: None,
-        legend_right: legend,
+        legend_bottom: false,
         text_pt: Some(18.0),
         hide_gridlines: false,
         categories: match kind {
