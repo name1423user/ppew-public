@@ -216,7 +216,10 @@ pub fn image_size(pixels: (u32, u32), slide: (i64, i64)) -> (i64, i64) {
         f64::from(pixels.0) * EMU_PER_PX,
         f64::from(pixels.1) * EMU_PER_PX,
     );
-    let scale = (slide.0 as f64 / w).min(slide.1 as f64 / h).min(1.0);
+    // 幅・高さともスライドの半分まで（大きいと下の文字を隠す）。
+    let scale = (slide.0 as f64 / 2.0 / w)
+        .min(slide.1 as f64 / 2.0 / h)
+        .min(1.0);
     (((w * scale) as i64).max(1), ((h * scale) as i64).max(1))
 }
 
@@ -296,7 +299,7 @@ pub fn default_props(pres: &Presentation, slide: usize) -> RunProps {
     }
 }
 
-fn body(anchor: VerticalAnchor, autofit: AutoFit, props: &RunProps) -> TextBody {
+pub(crate) fn body(anchor: VerticalAnchor, autofit: AutoFit, props: &RunProps) -> TextBody {
     TextBody {
         insets: [Emu(91_440), Emu(45_720), Emu(91_440), Emu(45_720)],
         anchor,
@@ -615,13 +618,13 @@ mod tests {
         let slide = (12_192_000, 6_858_000);
         // 小さい画像は 96dpi のまま
         assert_eq!(image_size((100, 50), slide), (952_500, 476_250));
-        // 大きい画像は縦横比を保って収める
+        // 大きい画像は縦横比を保って、スライドの半分に収める
         let (w, h) = image_size((4000, 1000), slide);
-        assert_eq!(w, slide.0);
-        assert_eq!(h, slide.0 / 4);
+        assert_eq!(w, slide.0 / 2);
+        assert_eq!(h, slide.0 / 8);
         let (w, h) = image_size((1000, 4000), slide);
-        assert_eq!(h, slide.1);
-        assert!((w - slide.1 / 4).abs() <= 1);
+        assert_eq!(h, slide.1 / 2);
+        assert!((w - slide.1 / 8).abs() <= 1);
     }
 
     #[test]
@@ -678,8 +681,8 @@ mod tests {
                 }
                 (Insert::Image(_), ShapeKind::Picture(pic)) => {
                     assert_eq!(pic.image.part, "/ppt/media/ppew-image1.png");
-                    assert_eq!(r.width.0, size.0);
-                    assert_eq!(r.height.0, size.0 / 4);
+                    assert_eq!(r.width.0, size.0 / 2);
+                    assert_eq!(r.height.0, size.0 / 8);
                 }
                 other => return Err(format!("{other:?}")),
             }

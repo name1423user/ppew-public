@@ -133,13 +133,14 @@ pub fn shape_error(r: &ui_layout::Rect, whole: Option<Whole>) -> Option<&'static
     }
 }
 
-/// 新しいグラフの置き場所: 範囲（0 始まり）の右に1列あけ、上の行から 8 列×15 行。シートの端を越えるなら寄せる。
-pub fn default_anchor(r: &ui_layout::Rect) -> ChartAnchor {
+/// 新しいグラフの置き場所: 範囲（0 始まり）と入力のある列（`used_cols` 本）の右に1列あけ、上の行から 8 列×15 行。
+/// 隣のデータを覆わない。シートの端を越えるなら寄せる。
+pub fn default_anchor(r: &ui_layout::Rect, used_cols: usize) -> ChartAnchor {
     let max_col = SHEET_MAX_COLS as i32 - NEW_COLS;
     let max_row = SHEET_MAX_ROWS as i32 - NEW_ROWS;
-    let col = i32::try_from(r.c1)
+    let col = i32::try_from(used_cols.max(r.c1.saturating_add(1)))
         .unwrap_or(i32::MAX)
-        .saturating_add(3)
+        .saturating_add(2)
         .min(max_col);
     let row = i32::try_from(r.r0)
         .unwrap_or(i32::MAX)
@@ -414,7 +415,7 @@ impl Book {
         };
         let edit = Edit::AddChart {
             sheet,
-            anchor: default_anchor(&rect),
+            anchor: default_anchor(&rect, self.src().used().1),
             spec,
         };
         if !self.apply_chart(edit) {
@@ -696,14 +697,19 @@ mod tests {
         let rect = |r0, c0, r1, c1| ui_layout::Rect { r0, c0, r1, c1 };
         // A2:C4 → E2 から 8 列×15 行（C の右に D を1列あける）
         assert_eq!(
-            default_anchor(&rect(1, 0, 3, 2)),
+            default_anchor(&rect(1, 0, 3, 2), 0),
             ChartAnchor::TwoCell {
                 from: cell(2, 5),
                 to: cell(17, 13),
             }
         );
         // 右下の端: 最後の列・行で止める
-        let far = default_anchor(&rect(SHEET_MAX_ROWS - 2, 0, SHEET_MAX_ROWS - 1, 16_383));
+        // 右に入力のある列（G まで）があれば、その先（I から）。
+        let ChartAnchor::TwoCell { from, .. } = default_anchor(&rect(1, 0, 3, 2), 7) else {
+            panic!("2点アンカーのはず");
+        };
+        assert_eq!(from, cell(2, 9));
+        let far = default_anchor(&rect(SHEET_MAX_ROWS - 2, 0, SHEET_MAX_ROWS - 1, 16_383), 0);
         let max_c = SHEET_MAX_COLS as i32;
         let max_r = SHEET_MAX_ROWS as i32;
         assert_eq!(
@@ -899,8 +905,8 @@ mod tests {
         assert_eq!(
             a[0],
             ChartAnchor::TwoCell {
-                from: cell(1, 5),
-                to: cell(16, 13),
+                from: cell(1, 7),
+                to: cell(16, 15),
             }
         );
         let spec = b.selected_spec().unwrap_or_else(|| panic!("描けるはず"));
@@ -908,7 +914,7 @@ mod tests {
         assert_eq!(spec.data, Some((0, (1, 1, 3, 3))));
         assert!(spec.legend);
         // 表がグラフの終わりまで延び、控えも取り直す
-        assert!(b.src().cols() >= 13 && b.src().rows() >= 16);
+        assert!(b.src().cols() >= 15 && b.src().rows() >= 16);
         assert_eq!(b.chart_views().views.len(), 1);
         // 元に戻すと消えて、選択も外れる
         b.undo_redo(false, VP);
@@ -954,8 +960,8 @@ mod tests {
         assert_eq!(
             anchors(&b)[0],
             ChartAnchor::TwoCell {
-                from: cell(1, 6),
-                to: cell(16, 14),
+                from: cell(1, 8),
+                to: cell(16, 16),
             }
         );
         assert_eq!(b.chart_index(), Some(0));
@@ -978,8 +984,8 @@ mod tests {
         assert_eq!(
             anchors(&b)[0],
             ChartAnchor::TwoCell {
-                from: cell(1, 5),
-                to: cell(16, 13),
+                from: cell(1, 7),
+                to: cell(16, 15),
             }
         );
         assert!(b.chart_mouse_down(x, y, VP));
@@ -988,8 +994,8 @@ mod tests {
         assert_eq!(
             anchors(&b)[0],
             ChartAnchor::TwoCell {
-                from: cell(1, 5),
-                to: cell(15, 12),
+                from: cell(1, 7),
+                to: cell(15, 14),
             }
         );
     }

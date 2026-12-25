@@ -123,3 +123,49 @@ fn comment_inside_a_run_with_a_tab_splits_around_it() {
         Some((p(0, 1), p(0, 3)))
     );
 }
+
+/// コメントを付けた後に本文を変えても、範囲は文字に付いて動き、保存できて、元に戻せる。
+#[test]
+fn comment_ranges_follow_the_text() {
+    use ppew_wml::edit::Edit;
+    let (pkg, mut e) = open(mini_docx(BODY, &[], "", ""));
+    let id = e.add_comment(p(0, 6), p(0, 11), "A", "d", "w").unwrap();
+    let range = |e: &Editor| e.document().comments[0].range.unwrap();
+    let at = |e: &Editor| anchor_text(e.document(), id).unwrap();
+    let insert = |pos, t: &str| Edit::InsertText {
+        pos,
+        text: t.into(),
+    };
+    e.apply(insert(p(0, 0), ">> ")).unwrap();
+    assert_eq!(at(&e), "world");
+    e.apply(insert(p(0, 9), "new ")).unwrap();
+    e.apply(insert(p(0, 18), "!")).unwrap();
+    assert_eq!(at(&e), "world");
+    e.apply(Edit::SplitParagraph { pos: p(0, 6) }).unwrap();
+    assert_eq!((range(&e).0.block, at(&e).as_str()), (1, "world"));
+    e.apply(Edit::DeleteRange {
+        from: p(1, 9),
+        to: p(2, 6),
+    })
+    .unwrap();
+    assert_eq!(at(&e), "wo");
+    save_edited(&pkg, &e).unwrap();
+    for _ in 0..5 {
+        assert!(e.undo());
+    }
+    assert_eq!(range(&e), (p(0, 6), p(0, 11)));
+    for _ in 0..5 {
+        assert!(e.redo());
+    }
+    assert_eq!(at(&e), "wo");
+    // 全部消しても保存できる（変更履歴の記録中も）
+    e.set_tracking("A", "2026-01-01T00:00:00Z");
+    e.apply(Edit::DeleteRange {
+        from: p(0, 0),
+        to: p(1, 9),
+    })
+    .unwrap();
+    let out = save_edited(&pkg, &e).unwrap();
+    assert_wellformed_docx(&out);
+    assert_eq!(load_docx_bytes(out).unwrap().comments.len(), 1);
+}

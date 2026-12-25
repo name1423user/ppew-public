@@ -106,6 +106,13 @@ fn main() {
         for p in paths {
             open_window(Some(p), present, cx);
         }
+        // 最後のウィンドウを閉じたら終了する（窓なしで残ると開き直しても何も出ない）。
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
         cx.activate(true);
     });
 }

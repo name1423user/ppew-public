@@ -16,7 +16,7 @@ impl MissingFonts {
     pub fn update(&mut self, subs: &BTreeMap<String, String>) -> bool {
         let mut added = false;
         for (name, used) in subs {
-            if self.seen.insert(name.clone()) {
+            if !ppew_core::layout::same_metrics(name, used) && self.seen.insert(name.clone()) {
                 self.shown.insert(name.clone(), used.clone());
                 added = true;
             }
@@ -68,21 +68,30 @@ mod tests {
         );
 
         // 後から配置したスライドで増えた分はまとめて出す。
-        assert!(m.update(&subs(&[("Meiryo", "Noto Sans JP"), ("Calibri", "Carlito")])));
+        assert!(m.update(&subs(&[
+            ("Meiryo", "Noto Sans JP"),
+            ("Aptos", "Noto Sans JP")
+        ])));
         assert_eq!(
             m.text().unwrap(),
-            "無いフォント: Calibri（Carlitoで表示中）、Meiryo（Noto Sans JPで表示中）"
+            "無いフォント: Aptos（Noto Sans JPで表示中）、Meiryo（Noto Sans JPで表示中）"
         );
+
+        // 字幅の同じ代わりは知らせない。
+        assert!(!m.update(&subs(&[("Calibri", "Carlito")])));
 
         // 閉じたら同じフォントでは再び出さない。
         m.dismiss();
-        assert!(!m.update(&subs(&[("Meiryo", "Noto Sans JP"), ("Calibri", "Carlito")])));
+        assert!(!m.update(&subs(&[
+            ("Meiryo", "Noto Sans JP"),
+            ("Aptos", "Noto Sans JP")
+        ])));
         assert_eq!(m.text(), None);
 
         // 閉じた後に新しく見つかった分だけを出す。
         assert!(m.update(&subs(&[
             ("Arial", "Liberation Sans"),
-            ("Calibri", "Carlito")
+            ("Aptos", "Noto Sans JP")
         ])));
         assert_eq!(
             m.text().unwrap(),

@@ -19,7 +19,6 @@ pub const NAME_BOX_W: f32 = 96.0;
 
 pub const MENU_APP: &str = "PPEW Sheets";
 pub const MENU_QUIT: &str = "PPEW Sheets を終了";
-pub const MENU_FILE: &str = "ファイル";
 pub const MENU_CLOSE: &str = "ウィンドウを閉じる";
 pub const MENU_NEW: &str = "新しい表";
 

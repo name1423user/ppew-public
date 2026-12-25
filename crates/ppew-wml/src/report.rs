@@ -10,6 +10,7 @@ pub fn missing_fonts(doc: &Document, fonts: &mut FontSystem) -> Vec<(String, Str
     doc.fonts
         .iter()
         .filter_map(|f| Some((f.clone(), fonts.substitutions().get(f)?.clone())))
+        .filter(|(name, used)| !ppew_core::layout::same_metrics(name, used))
         .collect()
 }
 
