@@ -1525,3 +1525,14 @@ fn an_unsaved_new_document_comes_back_until_it_is_saved_or_discarded() {
     drop(w);
     assert!(crate::drafts::list().is_empty());
 }
+
+#[test]
+fn secondary_enter_breaks_the_page_at_the_caret() {
+    let mut a = App::new("pagebreak", "あいうえ");
+    let p = a.at(0, 2);
+    a.press_at(p);
+    a.keys("secondary-enter");
+    assert_eq!(a.text(), "あい\nうえ");
+    assert_eq!(a.para(1).props.page_break_before, Some(true));
+    assert_eq!(a.read(|v| v.open.as_ref().unwrap().prepared.len()), 2);
+}
