@@ -577,6 +577,16 @@ impl Editor {
         &self.original_sections
     }
 
+    /// 段落をつないで消えた節の区切り（その段落の部品名と位置）。
+    pub(crate) fn removed_breaks(&self) -> Vec<(&str, usize)> {
+        let alive = |s: &Section| self.doc.sections.iter().any(|x| x.source == s.source);
+        self.original_sections
+            .iter()
+            .filter(|s| !s.source.part.is_empty() && !alive(s))
+            .map(|s| (s.source.part.as_str(), s.source.index))
+            .collect()
+    }
+
     pub fn original_mirror_margins(&self) -> bool {
         self.original_mirror_margins
     }
@@ -874,11 +884,18 @@ impl Editor {
                     .filter(|i| !kept.contains(i))
                     .collect();
                 p.images.retain(|i| !gone.contains(i));
-                Step::Body(
+                let body = Step::Body(
                     from.block,
                     to.block - from.block + 1,
                     vec![Block::Paragraph(p)],
-                )
+                );
+                match self.sections_without(from.block, to.block) {
+                    Some(sections) => {
+                        let hf = self.doc.headers_footers.clone();
+                        Step::Many(vec![body, Step::Layout(sections, hf)])
+                    }
+                    None => body,
+                }
             }
             Edit::SetRunFormat {
                 from,
@@ -996,6 +1013,43 @@ impl Editor {
         }
         self.undo.push_back(inv);
         Ok(())
+    }
+
+    /// `from..to` の段落の終わりにある節の区切りを外した節の一覧（外すものが無ければ `None`）。
+    /// Word と同じく、つないだ所は後ろの節の設定になる。後ろの節が持たないヘッダー・フッターは引き継ぐ。
+    fn sections_without(&self, from: usize, to: usize) -> Option<Vec<Section>> {
+        let ends: Vec<(&str, usize)> = self
+            .doc
+            .body
+            .get(from..to)?
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) => Some(p.break_source()),
+                _ => None,
+            })
+            .collect();
+        let mut out = self.doc.sections.clone();
+        let mut i = 0;
+        // 最後の節は本文の終わりで、段落の区切りではない
+        while i + 1 < out.len() {
+            let s = &out[i].source;
+            if s.part.is_empty() || !ends.contains(&(s.part.as_str(), s.index)) {
+                i += 1;
+                continue;
+            }
+            let gone = out.remove(i);
+            let next = &mut out[i];
+            for r in gone.header_footer_refs {
+                if !next
+                    .header_footer_refs
+                    .iter()
+                    .any(|x| (&x.kind, &x.scope) == (&r.kind, &r.scope))
+                {
+                    next.header_footer_refs.push(r);
+                }
+            }
+        }
+        (out.len() != self.doc.sections.len()).then_some(out)
     }
 
     /// 差し替えて逆操作を返す。本文が変われば、コメントの範囲も文字に付いて動かす。

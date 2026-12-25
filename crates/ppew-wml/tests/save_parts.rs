@@ -720,3 +720,41 @@ fn loaded_pictures_can_be_resized_and_moved() {
         [Some((1000, 2000))]
     );
 }
+
+/// 節の区切りのある段落どうしをつなぐと、Word と同じく中の区切りが消えて後ろの節の設定になる。
+#[test]
+fn joining_across_section_breaks_removes_them_and_keeps_headers() {
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/writer_layout.docx"
+    ))
+    .unwrap();
+    let (pkg, mut ed) = open(bytes);
+    let doc = ed.document().clone();
+    let paras: Vec<usize> = (0..doc.body.len())
+        .filter(|&i| matches!(doc.body[i], Block::Paragraph(_)))
+        .collect();
+    ed.apply(Edit::DeleteRange {
+        from: Pos {
+            block: paras[1],
+            offset: 0,
+        },
+        to: Pos {
+            block: paras[7],
+            offset: 0,
+        },
+    })
+    .unwrap();
+    let left = ed.document().sections.len();
+    assert!(left < doc.sections.len());
+    let saved = save(&pkg, &ed);
+    let back = load_docx_bytes(saved).unwrap();
+    assert_eq!(back.sections.len(), left);
+    for (a, b) in back.sections.iter().zip(&ed.document().sections) {
+        assert_eq!(a.header_footer_refs.len(), b.header_footer_refs.len());
+        assert_eq!(a.columns, b.columns);
+    }
+    assert!(ed.undo());
+    assert_eq!(ed.document().sections, doc.sections);
+    assert_eq!(ed.document().body, doc.body);
+}

@@ -574,9 +574,6 @@ const LOSES_CONTENT: SaveError = SaveError::Unsupported(
     "記号・図形・変更履歴・コメント・フィールド・リンクなどのある所の編集の保存は、まだできません",
 );
 
-const TWO_SECTIONS: SaveError =
-    SaveError::Unsupported("節の区切りのある段落どうしをつないだ編集の保存は、まだできません");
-
 /// ランを文字から作り直しても何も消えないか（`run_xml` が書ける子だけを持つ）。
 pub(super) fn rewritable(run: &Raw) -> bool {
     run.kids.iter().all(|k| match k.name.as_str() {
@@ -600,6 +597,8 @@ pub(super) fn rewritable(run: &Raw) -> bool {
 #[derive(Clone, Copy)]
 pub(super) struct Siblings<'a> {
     pub(super) decisions: &'a Decisions,
+    /// 消えた節の区切りの段落。
+    removed: &'a [(&'a str, usize)],
     orig: &'a [Block],
     raw: &'a [Raw],
     now: &'a [Block],
@@ -652,6 +651,7 @@ impl Default for Siblings<'_> {
     fn default() -> Self {
         Siblings {
             decisions: &NO_DECISIONS,
+            removed: &[],
             orig: &[],
             raw: &[],
             now: &[],
@@ -685,41 +685,44 @@ fn with_sect(ppr: Vec<u8>, pfx: &str, sect: &[u8]) -> Vec<u8> {
     }
 }
 
-/// つないでなくなった段落の節の区切り。同じ段落を引くものが複数あれば先頭だけが引き受ける。
+/// つないだ段落の節の区切り。`None` はつないでいない（自分の `pPr` のまま）。
+/// `Some` は後ろの段落の区切りに差し替える（Word と同じく、消した段落記号の区切りは消える）。
 fn joined_sect(
     xml: &[u8],
     p: &Paragraph,
     own: Option<&Paragraph>,
     sib: Siblings,
-) -> Result<Option<Vec<u8>>, SaveError> {
-    let mut sect = None;
-    let mut from: Vec<usize> = p
-        .runs
-        .iter()
-        .filter(|r| !own.is_some_and(|o| is_own(r, o)))
-        .filter_map(|r| moved_from(r).map(|(_, j)| j))
-        .collect();
-    from.dedup();
-    for j in from {
-        let (Some(Block::Paragraph(o)), Some(raw)) = (sib.orig.get(j), sib.raw.get(j)) else {
-            continue;
-        };
-        let scan = sib.scan();
-        let first = scan.first.get(&j).and_then(|&n| sib.now.get(n));
-        if scan
-            .kept
-            .contains(&(o.source.part.as_str(), o.source.index))
-            || !matches!(first, Some(Block::Paragraph(q)) if std::ptr::eq(q, p))
-        {
-            continue;
-        }
-        if let Some(s) = raw.kid("pPr").and_then(|p| p.kid("sectPr"))
-            && sect.replace(xml[s.start..s.end].to_vec()).is_some()
-        {
-            return Err(TWO_SECTIONS);
-        }
+) -> Option<Option<Vec<u8>>> {
+    let (part, j) = p.break_source();
+    let own = own?;
+    if (part, j) == (own.source.part.as_str(), own.source.index) || part != own.source.part {
+        return None;
     }
-    Ok(sect)
+    let (Some(Block::Paragraph(o)), Some(raw)) = (sib.orig.get(j), sib.raw.get(j)) else {
+        return None;
+    };
+    // 割って残っている段落の区切りは、その段落が持つ。
+    if sib
+        .scan()
+        .kept
+        .contains(&(o.source.part.as_str(), o.source.index))
+    {
+        return None;
+    }
+    let sect = raw.kid("pPr").and_then(|p| p.kid("sectPr"));
+    Some(sect.map(|s| xml[s.start..s.end].to_vec()))
+}
+
+/// `pPr` から節の区切りを外す。
+fn without_sect(ppr: Vec<u8>) -> Result<Vec<u8>, SaveError> {
+    if ppr.is_empty() {
+        return Ok(ppr);
+    }
+    let cut = parse_raw(&ppr)?.kid("sectPr").map(|s| s.start..s.end);
+    Ok(match cut {
+        Some(r) => [&ppr[..r.start], &ppr[r.end..]].concat(),
+        None => ppr,
+    })
 }
 
 /// 読み込んだ印を承諾・却下した XML。`done` はこの段落で解いた印（キーと承諾か）。
@@ -1380,7 +1383,10 @@ pub(super) fn paragraph_xml<'a>(
             "フィールドの更新結果の保存はまだできません",
         ));
     }
-    let sect = joined_sect(xml, p, own, sib)?;
+    let sect = match sib.removed.contains(&p.break_source()) {
+        true => Some(None),
+        false => joined_sect(xml, p, own, sib),
+    };
     // 移し印の指す段落にランでない子（ブックマークなど）があれば、作り直して引き継ぐ
     let carries = p.runs.iter().any(|r| {
         r.source.index == usize::MAX
@@ -1468,8 +1474,8 @@ pub(super) fn paragraph_xml<'a>(
         ),
     };
     let ppr = match sect {
-        Some(_) if old_ppr.is_some_and(|k| k.kid("sectPr").is_some()) => return Err(TWO_SECTIONS),
-        Some(s) => with_sect(ppr, pfx, &s),
+        Some(Some(s)) => with_sect(without_sect(ppr)?, pfx, &s),
+        Some(None) => without_sect(ppr)?,
         None => ppr,
     };
     // 記録した段落の書式の変更（読み込んだ `pPrChange` は元の `pPr` にある）
@@ -1579,6 +1585,7 @@ pub(super) fn paragraph_xml<'a>(
 
 /// ブロックの並び（本文・表のセル・ヘッダー・脚注で共通）を書く。`raw_kids` は元の親の子（`Source.index` の引き先）。
 /// 変えていないブロックは元のバイト列。
+#[allow(clippy::too_many_arguments)]
 pub(super) fn blocks_xml<'a>(
     xml: &'a [u8],
     pfx: &'a str,
@@ -1587,12 +1594,14 @@ pub(super) fn blocks_xml<'a>(
     orig: &'a [Block],
     now: &'a [Block],
     decisions: &'a Decisions,
+    removed: &'a [(&'a str, usize)],
 ) -> Result<Vec<u8>, SaveError> {
     let mut out = Vec::new();
     let index = OnceCell::new();
     let scan = OnceCell::new();
     let sib = Siblings {
         decisions,
+        removed,
         orig,
         raw: raw_kids,
         now,
@@ -1658,6 +1667,7 @@ fn block_xml<'a>(
 }
 
 /// 本文の `at` 番目のブロックだけを組み立ててみる（打つたびの確認用）。
+#[allow(clippy::too_many_arguments)]
 pub(super) fn check_block(
     xml: &[u8],
     root: &Raw,
@@ -1666,6 +1676,7 @@ pub(super) fn check_block(
     now: &[Block],
     at: usize,
     decisions: &Decisions,
+    removed: &[(&str, usize)],
 ) -> Result<(), SaveError> {
     let body = root.kid("body").ok_or(SaveError::Broken)?;
     if body.kids.len() != orig.len() {
@@ -1677,6 +1688,7 @@ pub(super) fn check_block(
     let (index, scan) = (OnceCell::new(), OnceCell::new());
     let sib = Siblings {
         decisions,
+        removed,
         orig,
         raw: &body.kids,
         now,
@@ -1687,17 +1699,20 @@ pub(super) fn check_block(
 }
 
 /// `document.xml` の本文を、いまのブロックの並びで書き直す。変えていないブロックは元のバイト列。
+#[allow(clippy::too_many_arguments)]
 pub(super) fn body_xml(
     xml: &[u8],
     main: &str,
     orig: &[Block],
     now: &[Block],
     decisions: &Decisions,
+    removed: &[(&str, usize)],
 ) -> Result<Vec<u8>, SaveError> {
-    body_xml_at(xml, &parse_raw(xml)?, main, orig, now, decisions)
+    body_xml_at(xml, &parse_raw(xml)?, main, orig, now, decisions, removed)
 }
 
 /// `body_xml` の、読み終えた木（`root`）を使い回す形。
+#[allow(clippy::too_many_arguments)]
 pub(super) fn body_xml_at(
     xml: &[u8],
     root: &Raw,
@@ -1705,6 +1720,7 @@ pub(super) fn body_xml_at(
     orig: &[Block],
     now: &[Block],
     decisions: &Decisions,
+    removed: &[(&str, usize)],
 ) -> Result<Vec<u8>, SaveError> {
     let body = root.kid("body").ok_or(SaveError::Broken)?;
     if body.kids.len() != orig.len() || body.kids.is_empty() {
@@ -1719,6 +1735,7 @@ pub(super) fn body_xml_at(
         orig,
         now,
         decisions,
+        removed,
     )?);
     out.extend_from_slice(&xml[body.kids[body.kids.len() - 1].end..]);
     Ok(out)

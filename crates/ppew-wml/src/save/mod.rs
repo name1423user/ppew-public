@@ -61,6 +61,7 @@ impl SaveCheck {
                 &ed.document().body,
                 at,
                 &ed.resolved,
+                &ed.removed_breaks(),
             );
         }
         if !ed.is_modified() {
@@ -73,6 +74,7 @@ impl SaveCheck {
             ed.original_body(),
             &ed.document().body,
             &ed.resolved,
+            &ed.removed_breaks(),
         )
         .map(drop)
     }
@@ -118,6 +120,7 @@ pub fn save_edited_with(
                 ed.original_body(),
                 &blocks,
                 &ed.resolved,
+                &ed.removed_breaks(),
             )?,
             None => body::body_xml(
                 &read(main)?,
@@ -125,6 +128,7 @@ pub fn save_edited_with(
                 ed.original_body(),
                 &blocks,
                 &ed.resolved,
+                &ed.removed_breaks(),
             )?,
         });
         cx.add_images(&blocks)?;

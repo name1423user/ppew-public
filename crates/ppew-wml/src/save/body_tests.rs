@@ -55,6 +55,7 @@ fn save(xml: &str, o: &Paragraph, p: &Paragraph) -> String {
     let raw = parse_raw(xml.as_bytes()).unwrap();
     let dec = Decisions::default();
     let sib = Siblings {
+        removed: &[],
         decisions: &dec,
         orig: &[],
         raw: &[],
@@ -120,7 +121,7 @@ fn joined_marks_go_to_the_paragraph_that_took_the_runs() {
         Block::Paragraph(para(8, vec![moved])),
     ];
     let dec = Decisions::default();
-    let out = text(blocks_xml(xml, "w:", "doc", &body.kids, &orig, &now, &dec).unwrap());
+    let out = text(blocks_xml(xml, "w:", "doc", &body.kids, &orig, &now, &dec, &[]).unwrap());
     let (head, tail) = out.split_once("</w:p>").unwrap();
     assert!(!head.contains("bookmarkStart"), "{out}");
     assert!(tail.contains("w:name=\"k\"/><w:r><w:t"), "{out}");
@@ -223,11 +224,11 @@ fn stale_source_index_is_written_as_new() {
     let orig = [Block::Paragraph(para(0, vec![]))];
     let now = [Block::Paragraph(para(1, vec![run("n", 0)]))];
     let dec = Decisions::default();
-    let out = blocks_xml(xml, "w:", "doc", &body.kids, &orig, &now, &dec).unwrap();
+    let out = blocks_xml(xml, "w:", "doc", &body.kids, &orig, &now, &dec, &[]).unwrap();
     assert!(text(out).contains(">n</w:t>"));
     // XML の子より多い元の本文があっても、XML に無い番号は新しい段落
     let two = [orig[0].clone(), orig[0].clone()];
-    let out = blocks_xml(xml, "w:", "doc", &body.kids[..1], &two, &now, &dec).unwrap();
+    let out = blocks_xml(xml, "w:", "doc", &body.kids[..1], &two, &now, &dec, &[]).unwrap();
     assert!(text(out).contains(">n</w:t>"));
     assert!(
         body_xml(
@@ -235,7 +236,8 @@ fn stale_source_index_is_written_as_new() {
             "doc",
             &[],
             &[],
-            &dec
+            &dec,
+            &[]
         )
         .is_err()
     );

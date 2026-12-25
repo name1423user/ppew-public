@@ -44,6 +44,22 @@ pub struct Document {
     pub external_rels: Vec<ExternalRef>,
 }
 
+impl Paragraph {
+    /// この段落の終わり（節の区切りを持てる所）が、元はどの段落の終わりか。
+    /// つないだ段落は、Word と同じく後ろの段落の終わりが残る（移し印のうち一番後ろ）。
+    pub fn break_source(&self) -> (&str, usize) {
+        self.runs
+            .iter()
+            .filter(|r| r.source.index == usize::MAX && r.text.is_empty())
+            .filter_map(|r| {
+                let (part, i) = r.source.part.rsplit_once('#')?;
+                Some((part, i.parse::<usize>().ok()?))
+            })
+            .max_by_key(|&(_, i)| i)
+            .unwrap_or((&self.source.part, self.source.index))
+    }
+}
+
 impl Document {
     /// 段落の読み込んだ画像（直した大きさと位置を当てた写し）。
     pub fn pictures_of<'a>(&'a self, p: &'a Paragraph) -> impl Iterator<Item = Image> + 'a {
@@ -549,10 +565,10 @@ impl Document {
             .enumerate()
             .filter(|(_, s)| !s.source.part.is_empty())
             .filter_map(|(i, s)| {
-                let at = self
-                    .body
-                    .iter()
-                    .position(|b| matches!(b, Block::Paragraph(p) if p.source == s.source))?;
+                let at = self.body.iter().position(|b| {
+                    matches!(b, Block::Paragraph(p)
+                            if p.break_source() == (s.source.part.as_str(), s.source.index))
+                })?;
                 Some((at, i))
             })
             .collect();
