@@ -666,14 +666,62 @@ fn find_and_replace_bar_does_not_move_the_paper() {
     assert_eq!(app.at(0, 0), paper);
 }
 
-#[test]
-fn start_screen_shows_why_a_new_file_could_not_be_made() {
+/// 起動画面の「新しく作る」は保存先を聞かずに開く。
+fn new_document() -> Win<Viewer> {
     let mut win = window(None);
     win.press("new");
-    let bad = root().join("no-such-dir").join("a.pptx");
-    win.cx.simulate_new_path_selection(move |_| Some(bad));
+    win.cx.run_until_parked();
     win.settle();
-    assert!(win.shown("notice-close"));
+    win
+}
+
+fn draft_of(win: &Win<Viewer>) -> PathBuf {
+    win.read(|v| match &v.phase {
+        Phase::Ready(d) if d.draft.is_some() => d.path.clone(),
+        _ => panic!("保存していない資料が開いていない"),
+    })
+}
+
+#[test]
+fn an_untouched_new_document_closes_without_a_trace() {
+    let mut win = new_document();
+    let draft = draft_of(&win);
+    assert!(draft.exists());
+    assert!(win.cx.simulate_close(), "何も足していなければ聞かない");
+    assert!(!draft.exists());
+}
+
+#[test]
+fn a_new_document_asks_where_to_save_only_when_saving() {
+    let mut win = new_document();
+    let draft = draft_of(&win);
+    win.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Text, cx));
+    win.typ("draft");
+    assert!(!win.cx.simulate_close(), "保存していないので聞く");
+    win.settle();
+    let to = root().join("saved-new.pptx");
+    let chosen = to.clone();
+    win.press("dlg-ok");
+    win.cx.simulate_new_path_selection(move |_| Some(chosen));
+    win.cx.run_until_parked();
+    assert!(to.exists());
+    assert!(!draft.exists(), "保存したら控えは消す");
+    assert!(win.cx.windows().is_empty());
+}
+
+#[test]
+fn an_unsaved_new_document_comes_back_after_a_crash() {
+    let mut win = new_document();
+    let draft = draft_of(&win);
+    win.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Text, cx));
+    win.typ("draft");
+    // 開いている間は、ほかの窓に出さない。
+    let listed = |p: &Path| ppew_slides::autosave::drafts().iter().any(|(d, _)| d == p);
+    assert!(!listed(&draft));
+    win.update(|v, _, _| v.save_blocking().unwrap());
+    drop(win); // 落ちた
+    assert!(listed(&draft));
+    assert_eq!(load(&draft).slides.len(), 1);
 }
 
 fn chart_flags(path: &Path) -> (bool, bool) {
@@ -1078,6 +1126,55 @@ fn chart_values_are_typed_one_after_another() {
     assert_eq!(values[0][0], Some(11.0));
     assert_eq!(values[0][1], Some(22.0));
     assert_eq!(values[1][1], Some(33.0));
+}
+
+/// Ctrl+M は文字の編集中でも次に新しいスライドを足す。
+#[test]
+fn secondary_m_adds_a_slide() {
+    let mut app = App::new("new-slide-key");
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Text, cx));
+    app.typ("a");
+    let before = app.doc(|d| d.slides.len());
+    app.keys("ctrl-m");
+    assert_eq!(app.doc(|d| d.slides.len()), before + 1);
+    assert!(app.doc(|d| d.text.is_none() && d.current == 1));
+}
+
+/// 大きさだけ読める PNG（描画はしない）。
+fn png_header(w: u32, h: u32) -> Vec<u8> {
+    let mut d = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+    d.extend_from_slice(b"IHDR");
+    d.extend_from_slice(&w.to_be_bytes());
+    d.extend_from_slice(&h.to_be_bytes());
+    d.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
+    d
+}
+
+/// 画像はまとめて足せて、少しずつずらして置き、全部を選ぶ。読めないファイルは飛ばす。
+#[test]
+fn images_are_added_together() {
+    let mut app = App::new("images");
+    let dir = app.path.parent().unwrap().to_path_buf();
+    let png = dir.join("a.png");
+    std::fs::write(&png, png_header(40, 20)).unwrap();
+    let bad = dir.join("b.txt");
+    std::fs::write(&bad, b"x").unwrap();
+    let before = app.doc(|d| d.slide().unwrap().shapes.len());
+    app.update(|v, _, cx| v.add_images(vec![png.clone(), bad, png], None, cx));
+    app.cx.run_until_parked();
+    let (n, selected, a, b) = app.doc(|d| {
+        let s = &d.slide().unwrap().shapes;
+        let n = s.len();
+        (
+            n,
+            d.selection.shapes.len(),
+            s[n - 2].transform.rect,
+            s[n - 1].transform.rect,
+        )
+    });
+    assert_eq!(n, before + 2);
+    assert_eq!(selected, 2);
+    assert!(b.x.0 > a.x.0 && b.y.0 > a.y.0);
 }
 
 /// 文字の枠を選んで打ち始めると末尾に入る（空白もページ送りにならない）。

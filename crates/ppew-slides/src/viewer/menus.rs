@@ -4,7 +4,9 @@
 //! `ppew_slides::slide_ops::SlideMenu` と `ppew_slides::insert`。見た目は `screen/`。
 //! 閲覧モードではどちらもしない（編集の入口 `edit` も閲覧モードでは何もしない。AC-032）。
 
-use gpui::{Context, MouseDownEvent, PathPromptOptions, Pixels, Point, Window};
+use std::path::PathBuf;
+
+use gpui::{Context, ExternalPaths, MouseDownEvent, PathPromptOptions, Pixels, Point, Window};
 use ppew_core::edit::{ShapeAddr, TextTarget};
 use ppew_slides::command_palette::InsertCmd;
 use ppew_slides::insert::{self as ins, Insert};
@@ -135,6 +137,7 @@ impl Viewer {
         };
         // 文字の枠と表は、足したらすぐ打てる（表は左上のセルから）。
         let text = what == Insert::Text;
+        let image = matches!(what, Insert::Image(_));
         let table = matches!(what, Insert::Table { .. });
         let pkg = doc.package.clone();
         let taken = |name: &str| pkg.as_ref().is_some_and(|p| p.contains(name));
@@ -147,7 +150,11 @@ impl Viewer {
         };
         let slide = doc.current;
         if let Some(at) = at {
-            ins::place_at(&mut op, at, doc.size());
+            if image {
+                ins::center_at(&mut op, at, doc.size());
+            } else {
+                ins::place_at(&mut op, at, doc.size());
+            }
         }
         self.edit(vec![op], cx);
         let Phase::Ready(doc) = &mut self.phase else {
@@ -293,7 +300,7 @@ impl Viewer {
         }
     }
 
-    /// 「画像」: ファイルを選んで、裏で読んで確かめてから足す（外部からは取らない）。
+    /// 「画像」: ファイルを選んで（何枚でも）足す（外部からは取らない）。
     fn prompt_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.reading() || !matches!(self.phase, Phase::Ready(_)) {
             return;
@@ -301,33 +308,98 @@ impl Viewer {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
+            multiple: true,
             prompt: None,
         });
         cx.spawn_in(window, async move |this, cx| {
-            let path = match rx.await {
-                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+            let paths = match rx.await {
+                Ok(Ok(Some(paths))) => paths,
                 Ok(Err(e)) => {
                     eprintln!("ファイルの選択画面を出せませんでした: {e:#}");
                     let _ = this.update(cx, |v, cx| {
                         v.notify("ファイルの選択画面を出せませんでした", true, cx)
                     });
-                    None
+                    return;
                 }
-                _ => None,
+                _ => return,
             };
-            let Some(path) = path else {
-                return;
-            };
-            let image = cx
+            let _ = this.update(cx, |v, cx| v.add_images(paths, None, cx));
+        })
+        .detach();
+    }
+
+    /// ファイルを画面に落とす: 画像だけを、落とした所に足す。
+    pub(crate) fn drop_files(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let at = self.slide_area(doc).map(|area| {
+            let p = window.mouse_position();
+            st::to_emu(area, doc.size(), p.x.into(), p.y.into())
+        });
+        self.add_images(paths.paths().to_vec(), at, cx);
+    }
+
+    /// 画像を裏で読んで確かめてから、`at`（中心。無ければスライドの中央）に少しずつずらして足し、
+    /// まとめて選ぶ。読めないファイルは理由を出して飛ばす。
+    pub(super) fn add_images(
+        &mut self,
+        paths: Vec<PathBuf>,
+        at: Option<(i64, i64)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.reading() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let images = cx
                 .background_executor()
-                .spawn(async move { ins::read_image(&path) })
+                .spawn(async move { paths.iter().map(|p| ins::read_image(p)).collect::<Vec<_>>() })
                 .await;
-            let _ = this.update(cx, |v, cx| match image {
-                Ok(img) => v.insert(Insert::Image(img), cx),
-                Err(why) => v.notify(why, true, cx),
+            let _ = this.update(cx, |v, cx| {
+                let Phase::Ready(doc) = &v.phase else {
+                    return;
+                };
+                let size = doc.size();
+                let base = at.unwrap_or((size.0 / 2, size.1 / 2));
+                let slide = doc.current;
+                let mut added = Vec::new();
+                let mut failed = None;
+                for image in images {
+                    match image {
+                        Ok(img) => {
+                            let off = added.len() as i64 * IMAGE_STEP;
+                            v.insert_at(Insert::Image(img), Some((base.0 + off, base.1 + off)), cx);
+                            if let Phase::Ready(doc) = &v.phase
+                                && doc.current == slide
+                                && let [i] = doc.selection.shapes[..]
+                                && !added.contains(&i)
+                            {
+                                added.push(i);
+                            }
+                        }
+                        Err(why) => failed = Some(why),
+                    }
+                }
+                if let Phase::Ready(doc) = &mut v.phase
+                    && !added.is_empty()
+                {
+                    doc.selection.shapes = added;
+                }
+                if let Some(why) = failed {
+                    v.notify(why, true, cx);
+                }
+                cx.notify();
             });
         })
         .detach();
     }
 }
+
+/// まとめて足す画像のずらし幅（0.25 インチ）。
+const IMAGE_STEP: i64 = 228_600;

@@ -13,6 +13,7 @@ pub mod canvas;
 pub mod command_palette;
 pub mod crash;
 pub mod dialog;
+pub mod drafts;
 pub mod files;
 pub mod icon;
 pub mod line_input;
