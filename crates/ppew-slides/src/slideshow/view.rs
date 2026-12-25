@@ -154,11 +154,9 @@ impl Slideshow {
                     .map(|(id, rect, list)| Layer {
                         id,
                         rect,
-                        slide: Arc::new(PreparedSlide::new(
-                            list,
-                            &mut v.registry,
-                            cx.text_system(),
-                        )),
+                        slide: Arc::new(
+                            PreparedSlide::new(list, &mut v.registry, cx.text_system()).original(),
+                        ),
                     })
                     .collect();
                 v.layers.insert(i, Some(Arc::new(layers)));

@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use gpui::{
     App, Background, Bounds, ContentMask, FillOptions, FillRule, Font, FontStyle, FontWeight,
-    GlyphId, Hsla, Image, ImageFormat, PathBuilder, PathStyle, Pixels, Rgba, TextSystem,
-    TransformationMatrix, Window, linear_color_stop, linear_gradient, point, px, size,
+    GlyphId, Hsla, Image, ImageFormat, PathBuilder, PathStyle, Pixels, RenderImage, Rgba,
+    TextSystem, TransformationMatrix, Window, linear_color_stop, linear_gradient, point, px, size,
 };
 use ppew_core::display_list::{
     Affine, Blob, DisplayItem, DisplayList, Glyph, ImageId, Paint, Path, PathEl, Point, Size,
@@ -25,6 +25,7 @@ use ppew_core::model::Color;
 
 use super::face::face_info;
 use super::outline::{BOLD_WIDTH, Run, Style, TileCache, outline};
+use super::thumb::{self, Copied, PhotoCopy};
 use super::{Rect, Sink, State, apply, css_angle, fit, mul, scale_of, walk};
 
 /// スライドの周りの余白（論理ピクセル）。
@@ -59,6 +60,9 @@ pub struct PreparedSlide {
     fonts: Vec<ResolvedFont>,
     tiles: Arc<Mutex<TileCache>>,
     meshes: Arc<Mutex<MeshCache>>,
+    shown: Arc<Mutex<Shown>>,
+    /// 写しを使わず、元の画像を描く（発表。前後の先読みが元の画像を復号するため）。
+    original: bool,
 }
 
 #[derive(Clone)]
@@ -69,6 +73,30 @@ struct ResolvedFont {
 
 /// GPUI で描けない形式は `None`。
 type CachedImage = Option<Arc<Image>>;
+
+/// 復号して持っている画像（`release_*` が捨てる）。鍵は `Image` の番号。
+#[derive(Default)]
+struct Shown {
+    /// 元の大きさ（復号したものは GPUI が持つ）。
+    full: HashMap<u64, Arc<Image>>,
+    /// (画像, 段) の、描ける形の写し。
+    copies: HashMap<(u64, u32), (Arc<Image>, Arc<RenderImage>)>,
+}
+
+impl Shown {
+    /// その画像の写しのうち一番大きいもの（作り直す間のつなぎ）。
+    fn any(&self, id: u64) -> Option<Arc<RenderImage>> {
+        self.copies
+            .iter()
+            .filter(|((i, _), _)| *i == id)
+            .max_by_key(|((_, step), _)| *step)
+            .map(|(_, (_, data))| data.clone())
+    }
+
+    fn lock(shown: &Mutex<Self>) -> std::sync::MutexGuard<'_, Self> {
+        shown.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
 type CachedFont = (Blob<u8>, ResolvedFont);
 
 /// 覚えておく形の頂点の合計の上限（1頂点32バイトで約6MB）。超えたら全部捨てて、使う分から作り直す。
@@ -186,6 +214,7 @@ pub struct FontRegistry {
     /// 資料モデルの画像（`Arc<[u8]>` の場所）→ GPUI の画像。編集のたびに同じ画像を写し・ハッシュし直さない。
     /// `Weak` が場所の使い回しを防ぐ。資料から消えた画像（強い参照 0）は次に足すときに捨てる。
     images: HashMap<usize, (Weak<[u8]>, CachedImage)>,
+    shown: Arc<Mutex<Shown>>,
 }
 
 impl FontRegistry {
@@ -226,6 +255,48 @@ impl FontRegistry {
         font
     }
 
+    /// 開いている `keep` に無い画像の、元の大きさの復号と大きい写しを捨てる（次に描くときに作り直す）。
+    // mutants: untested — GPUI の Window と画像の読み込みが要る。手動確認待ち
+    pub fn release_full(&self, keep: &PreparedSlide, window: &mut Window, cx: &mut App) {
+        let kept = |id: u64| keep.images.iter().flatten().any(|k| k.id() == id);
+        let mut shown = Shown::lock(&self.shown);
+        shown.full.retain(|id, image| {
+            if !kept(*id) {
+                if let Some(data) = image.clone().get_render_image(window, cx) {
+                    cx.drop_image(data, Some(window));
+                }
+                image.clone().remove_asset(cx);
+            }
+            kept(*id)
+        });
+        shown.copies.retain(|&(id, step), (image, data)| {
+            let keep = step == thumb::LIST || kept(id);
+            if !keep {
+                cx.drop_image(data.clone(), Some(window));
+                cx.remove_asset::<PhotoCopy>(&(image.clone(), step));
+            }
+            keep
+        });
+    }
+
+    /// 見えている `keep` に無い一覧の写しは、圧縮した方だけ残す。
+    // mutants: untested — GPUI の Window が要る。手動確認待ち
+    pub fn release_thumbs(&self, keep: &[Arc<PreparedSlide>], window: &mut Window, cx: &mut App) {
+        Shown::lock(&self.shown)
+            .copies
+            .retain(|&(id, step), (_, data)| {
+                let kept = step != thumb::LIST
+                    || keep
+                        .iter()
+                        .flat_map(|s| s.images.iter().flatten())
+                        .any(|k| k.id() == id);
+                if !kept {
+                    cx.drop_image(data.clone(), Some(window));
+                }
+                kept
+            });
+    }
+
     /// 描画命令の画像を GPUI の画像にする（`PreparedSlide::new` と計測の bench-input が使う）。
     pub fn images(&mut self, list: &DisplayList) -> Vec<Option<Arc<Image>>> {
         list.images
@@ -249,6 +320,12 @@ impl FontRegistry {
 }
 
 impl PreparedSlide {
+    /// 画像を縮小せずに描く（発表用）。
+    pub fn original(mut self) -> Self {
+        self.original = true;
+        self
+    }
+
     // mutants: untested — GPUI の Window／TextSystem が要る（ウィンドウなしでは描けない）。手動確認待ち
     pub fn new(list: DisplayList, registry: &mut FontRegistry, ts: &TextSystem) -> Self {
         let fonts = list
@@ -263,6 +340,8 @@ impl PreparedSlide {
             fonts,
             tiles: registry.tiles.clone(),
             meshes: registry.meshes.clone(),
+            shown: registry.shown.clone(),
+            original: false,
         }
     }
 }
@@ -485,9 +564,38 @@ impl Sink for GpuiSink<'_> {
         if visible.is_empty() {
             return;
         }
+        let shown = self.slide.shown.clone();
+        let original = self.slide.original;
         self.masked(st, |w, cx| {
-            // 読み込み（デコード）は GPUI が裏で行い、終わったら描き直す。
-            if let Some(data) = img.use_render_image(w, cx) {
+            let id = img.id();
+            let need = (r.x1 - r.x0).max(r.y1 - r.y0) * w.scale_factor();
+            // 読み込み（デコード）は裏で行い、終わったら描き直す。
+            let data = match thumb::step(img.bytes(), need).filter(|_| !original) {
+                Some(step) => {
+                    let live = Shown::lock(&shown)
+                        .copies
+                        .get(&(id, step))
+                        .map(|(_, data)| data.clone());
+                    live.or_else(|| {
+                        let copy = w.use_asset::<PhotoCopy>(&(img.clone(), step), cx);
+                        let data = match copy.flatten()? {
+                            Copied::Packed(packed) => thumb::unpack(&packed)?,
+                            Copied::Ready(data) => data,
+                        };
+                        Shown::lock(&shown)
+                            .copies
+                            .insert((id, step), (img.clone(), data.clone()));
+                        Some(data)
+                    })
+                    .or_else(|| Shown::lock(&shown).any(id))
+                }
+                None => {
+                    Shown::lock(&shown).full.insert(id, img.clone());
+                    let data = img.clone().use_render_image(w, cx);
+                    data.or_else(|| Shown::lock(&shown).any(id))
+                }
+            };
+            if let Some(data) = data {
                 let _ = w.paint_image(
                     bounds(visible),
                     bounds(r),
