@@ -215,6 +215,8 @@ struct PdfApp {
     file_stepping: bool,
     /// 注釈・記入を裏で書いている間。編集は受け付け、他の書き込みは `unsaved` で止める。
     writing: bool,
+    /// 次の自動保存は待たずに行う（注釈を消した直後）。
+    save_now: bool,
     autosave_task: Option<gpui::Task<()>>,
     /// 自動保存を予約した時点の編集の状態。
     seen: (u64, BTreeMap<String, String>, BTreeMap<String, f32>),
@@ -303,6 +305,7 @@ impl PdfApp {
             save_failed: false,
             base: None,
             writing: false,
+            save_now: false,
             autosave_task: None,
             seen: Default::default(),
             shown: 0,
@@ -2085,7 +2088,10 @@ impl PdfApp {
             return;
         }
         let mode = self.edit_mode();
+        let shown = self.annot.live();
         f(&mut self.annot, mode);
+        // 消した注釈はページの画像に残って見えるので、待たずに保存して描き直す。
+        self.save_now |= self.annot.live() < shown;
         // 元に戻す・やり直すで変わった記入を、欄の表示と保存の値に合わせる。
         self.form.sync_from(&self.annot.model.fields);
         self.error = None;
@@ -2312,9 +2318,17 @@ impl PdfApp {
             self.form.values.clone(),
             self.form.sizes.clone(),
         );
+        let mut wait = if std::mem::take(&mut self.save_now) {
+            std::time::Duration::ZERO
+        } else {
+            ppew_ui::files::DELAY
+        };
         self.autosave_task = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
-                cx.background_executor().timer(ppew_ui::files::DELAY).await;
+                if !wait.is_zero() {
+                    cx.background_executor().timer(wait).await;
+                }
+                wait = ppew_ui::files::DELAY;
                 let done = this.update_in(cx, |app, window, cx| app.autosave(window, cx));
                 if !matches!(done, Ok(false)) {
                     break;

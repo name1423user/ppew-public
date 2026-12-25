@@ -1210,3 +1210,26 @@ fn window_shift_arrows_select_part_of_the_search_text() {
     win.typ("Y");
     assert_eq!(win.read(|v| v.search.input.text().to_string()), "Yd");
 }
+
+#[test]
+fn window_deleted_annotation_is_saved_without_the_delay() {
+    let (mut win, dir) = opened("delnow");
+    win.press("toggle-right");
+    win.press(&format!("annot-tool-{}", Tool::Square as usize));
+    let area = win.read(|v| v.canvas_bounds.get()).unwrap();
+    let at =
+        |dx: f32, y: f32| gpui::point(area.center().x + gpui::px(dx), area.origin.y + gpui::px(y));
+    win.drag(at(-15., 17.), at(15., 27.));
+    win.keys("secondary-s");
+    win.settle();
+    win.press("tool-select");
+    win.press("ann-row-0");
+    win.press("ann-del");
+    // 時計を進めない（2秒の待ちが残っていれば書かれない）。
+    win.settle();
+    win.settle();
+    let data = std::fs::read(dir.join("a.pdf")).unwrap();
+    let limits = ppew_pdfcore::load::Limits::default();
+    let saved = ppew_pdfcore::save::load_annotations(&data, &limits).unwrap();
+    assert!(saved.is_empty(), "{}", saved.len());
+}
