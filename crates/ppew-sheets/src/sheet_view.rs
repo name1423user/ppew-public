@@ -360,6 +360,8 @@ pub struct Book {
     pub active: usize,
     pub state: GridState,
     pub sel: Selection,
+    /// Tab で横に入力している列の並び（シート・行・始めの列・今の列）。Enter で始めの列に戻る。
+    pub(crate) tab_run: Option<(usize, usize, usize, usize)>,
     /// 通知バーの文（閉じると None）。
     pub notice: Option<String>,
     /// シートごとの印刷設定（デモなど無い場合は既定）。
@@ -433,6 +435,7 @@ impl Book {
             active: 0,
             state: GridState::new(),
             sel: Selection::default(),
+            tab_run: None,
             notice: None,
             prints: Vec::new(),
             doc: None,
@@ -1195,9 +1198,24 @@ impl Book {
             CellKey::Edit => self.begin_edit(None),
             CellKey::Retype => self.begin_edit(Some("")),
             CellKey::Commit { dr: 0, dc: 1 } if self.menu_accept() => {}
-            CellKey::Commit { dr, dc } => {
+            CellKey::Commit { dr, mut dc } => {
                 if self.commit_edit() {
-                    self.move_by(dr, dc, false, vp);
+                    let (row, col) = self.state.sel;
+                    let run = self
+                        .tab_run
+                        .take()
+                        .filter(|&(s, r, _, c)| (s, r, c) == (self.active, row, col));
+                    let home = run.map_or(col, |r| r.2);
+                    if dr > 0 && dc == 0 {
+                        dc = home as isize - col as isize;
+                        self.move_by(dr, dc, false, vp);
+                    } else {
+                        self.move_by(dr, dc, false, vp);
+                        if dr == 0 {
+                            let (row, col) = self.state.sel;
+                            self.tab_run = Some((self.active, row, home, col));
+                        }
+                    }
                 }
             }
             CellKey::Arrow { dr, dc, extend } => {
@@ -2619,6 +2637,23 @@ mod tests {
         assert_eq!(b.prints.len(), 1);
         let quiet = Book::from_parts(one(), &[], None, Vec::new(), None);
         assert_eq!(quiet.map(|b| b.notice), Some(None));
+    }
+
+    #[test]
+    fn enter_after_tab_goes_back_to_the_first_column() {
+        let mut b = Book::new(vec![("A".into(), Box::new(DemoSource::new(9, 9)) as _)]);
+        let vp = (800.0, 600.0);
+        let key = |b: &mut Book, dr, dc| b.key(CellKey::Commit { dr, dc }, vp);
+        b.state.sel = (1, 1);
+        key(&mut b, 0, 1);
+        key(&mut b, 0, 1);
+        key(&mut b, 1, 0);
+        assert_eq!(b.state.sel, (2, 1));
+        // 別の場所へ移った後の Enter は、そのまま下へ。
+        key(&mut b, 0, 1);
+        b.state.sel = (5, 5);
+        key(&mut b, 1, 0);
+        assert_eq!(b.state.sel, (6, 5));
     }
 
     /// 値の入力・Delete の後に直した写しは、作り直した写しと同じ（AC-032 の速い道）。

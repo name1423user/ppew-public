@@ -1508,6 +1508,9 @@ impl TextInput {
             .clone()
             .filter(|c| !plain_only && c.plain_text() == text);
         let Some(c) = clip else {
+            if !plain_only && self.cell.is_none() && self.paste_table(text) {
+                return;
+            }
             self.insert_at_head(text);
             return;
         };
@@ -1527,6 +1530,29 @@ impl TextInput {
                 offset: if n == 1 { h.offset + last } else { last },
             });
         }
+    }
+
+    /// タブ区切りの表の形の文字なら、今の段落の後ろに表として足して `true`。
+    fn paste_table(&mut self, text: &str) -> bool {
+        let Some(grid) = table_ui::tab_grid(text) else {
+            return false;
+        };
+        let (rows, cols) = (grid.len(), grid[0].len());
+        let mut at = 0;
+        let made = self.edit_body(|e, _, to| {
+            at = table_ui::insert_filled(e, to.block + 1, rows, cols, &grid)?;
+            Ok(())
+        });
+        if made {
+            self.put(Pos {
+                block: at + 1,
+                offset: 0,
+            });
+        } else {
+            // 大きすぎる表などは、文字のまま入れる。
+            self.clear_notice();
+        }
+        made
     }
 
     /// Sheets の数字をキャレット（選択があれば置き換え）に入れてつなぐ（UX-03）。
@@ -1972,6 +1998,24 @@ mod tests {
         assert_eq!(t.align(), Some(Align::Center));
         t.undo();
         assert_eq!(t.align(), Some(Align::Left));
+    }
+
+    #[test]
+    fn pasting_cells_from_a_sheet_makes_a_table() {
+        let mut t = blank();
+        t.paste(Some("品名\t数\nりんご\t3\n"), false);
+        let doc = t.editor().document();
+        assert!(
+            matches!(doc.body.get(1), Some(ppew_wml::model::Block::Table(x)) if x.rows.len() == 2)
+        );
+        let has = |t: &TextInput| format!("{:?}", t.editor().document().body).contains("りんご");
+        assert!(has(&t));
+        // 1回で戻る。
+        t.undo();
+        assert!(!has(&t));
+        // 1行だけ・数が合わないときは文字のまま。
+        t.paste(Some("a\tb"), false);
+        assert_eq!(t.text(), "a\tb");
     }
 
     #[test]

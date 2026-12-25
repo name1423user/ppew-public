@@ -49,12 +49,23 @@ pub fn redefine(ed: &mut Editor, block: usize, what: StyleDef) -> Result<(), Edi
     ed.update_style(style)
 }
 
+/// Word が英語で持つ標準のスタイル名は日本語で出す（ファイルは変えない）。
+fn ja_name(name: &str) -> String {
+    if name == "Normal" {
+        return "標準".to_string();
+    }
+    match name.strip_prefix("heading ") {
+        Some(n) => format!("見出し {n}"),
+        None => name.to_string(),
+    }
+}
+
 /// 道具バーに並べるスタイル（段落スタイルだけ。(ID, 表示名)）。
 pub fn choices(doc: &Document) -> Vec<(String, String)> {
     doc.styles
         .iter()
         .filter(|s| s.is_paragraph)
-        .map(|s| (s.id.clone(), s.name.clone()))
+        .map(|s| (s.id.clone(), ja_name(&s.name)))
         .collect()
 }
 
@@ -170,7 +181,7 @@ mod styles_ui {
         assert_eq!(c.len(), 2);
         assert_eq!(current(&d, &d.body, 0).as_deref(), Some("Normal"));
         assert_eq!(current(&d, &d.body, 9), None);
-        assert_eq!(label(&c, 1), "heading 1");
+        assert_eq!(label(&c, 1), "見出し 1");
     }
 
     #[test]

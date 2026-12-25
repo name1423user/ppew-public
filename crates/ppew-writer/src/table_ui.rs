@@ -181,8 +181,32 @@ pub fn tab(doc: &Document, block: usize, sel: TableSel, back: bool) -> TableSel 
 /// 本文の `at` に空の表を入れる（新しい表のブロック番号を返す）。文書の最後なら、後ろに文字を打てるように
 /// 空の段落も足す。1歩で元に戻る。
 pub fn insert_at(ed: &mut Editor, at: usize, rows: usize, cols: usize) -> Result<usize, EditError> {
+    insert_filled(ed, at, rows, cols, &[])
+}
+
+/// Sheets などから写したタブ区切りの文字を表のマス目に分ける。表と見なすのは、2行以上で
+/// どの行にも同じ数（1つ以上）のタブがあるときだけ。
+pub fn tab_grid(text: &str) -> Option<Vec<Vec<&str>>> {
+    let grid: Vec<Vec<&str>> = text.lines().map(|l| l.split('\t').collect()).collect();
+    let cols = grid.first()?.len();
+    (grid.len() >= 2 && cols >= 2 && grid.iter().all(|r| r.len() == cols)).then_some(grid)
+}
+
+/// `insert_at` で、セルに `cells` の文字を入れて足す（元に戻すのは1回）。
+pub fn insert_filled(
+    ed: &mut Editor,
+    at: usize,
+    rows: usize,
+    cols: usize,
+    cells: &[Vec<&str>],
+) -> Result<usize, EditError> {
     let mut made = Editor::new(Document::default());
     made.insert_table(0, rows, cols)?;
+    for (r, row) in cells.iter().enumerate() {
+        for (c, text) in row.iter().enumerate() {
+            made.set_cell_text(0, r, c, text)?;
+        }
+    }
     let mut with = made.into_document().body;
     // 読み込んだ文書では、最後の段落の後ろに節の設定（`Block::Other`）がある。
     let rest = ed.document().body.get(at..).unwrap_or_default();

@@ -1041,6 +1041,11 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
+        if ks.key == "s" && m.secondary(cx) && m.shift && !m.alt {
+            self.run_command(ppew_slides::command_palette::Command::SaveAs, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         let Phase::Ready(doc) = &mut self.phase else {
             return;
         };

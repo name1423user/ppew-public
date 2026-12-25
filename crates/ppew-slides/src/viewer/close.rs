@@ -2,6 +2,7 @@
 
 use gpui::{App, Context, Deferred, KeyBinding, Menu, MenuItem, Window, div, prelude::*, px};
 use ppew_slides::autosave::{self as au, OnClose};
+use ppew_ui::app_menu;
 use ppew_ui::button::{normal, primary};
 use ppew_ui::dialog::dialog;
 use ppew_ui::theme;
@@ -31,9 +32,12 @@ pub(crate) fn set_app_menus(cx: &mut App) {
     } else {
         cx.bind_keys([KeyBinding::new("ctrl-w", CloseWindow, None)]);
     }
+    let close = MenuItem::action("ウィンドウを閉じる", CloseWindow);
+    let [file, edit] = app_menu::menus(cx, None, close);
     cx.set_menus([
         Menu::new("PPEW Slides").items([MenuItem::action("PPEW Slides を終了", Quit)]),
-        Menu::new("ファイル").items([MenuItem::action("ウィンドウを閉じる", CloseWindow)]),
+        file,
+        edit,
     ]);
 }
 
