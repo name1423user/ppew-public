@@ -13,11 +13,10 @@ use ppew_ui::{button, icon, notice, side};
 
 use super::verify::{cert_rows, status_text};
 use super::{
-    Kind, PLACED_TEXT, Pad, Placing, Register, Registered, default_dir, delete, list,
-    place_and_write,
+    Kind, PLACED_TEXT, Pad, Placing, Register, Registered, click_rect, click_size, default_dir,
+    delete, list, place_and_write,
 };
 use crate::inspector::rows;
-use crate::password_dialog::split_at_cursor;
 use crate::screen::caret;
 use crate::{Field, PdfApp, State, annotate_ui, page_geom, page_view};
 
@@ -111,10 +110,9 @@ impl PdfApp {
             "enter" => self.sig_submit(cx),
             "backspace" => reg.name.backspace(),
             "delete" => reg.name.delete(),
-            "left" => reg.name.move_left(),
-            "right" => reg.name.move_right(),
-            "home" => reg.name.home(),
-            "end" => reg.name.end(),
+            k @ ("left" | "right" | "home" | "end") => {
+                reg.name.move_key(k, event.keystroke.modifiers.shift)
+            }
             _ => return false,
         }
         cx.notify();
@@ -226,11 +224,18 @@ impl PdfApp {
         let Some(pl) = &mut self.sigui.placing else {
             return;
         };
-        let Some((page, rect)) = pl.release() else {
+        let Some((page, mut rect)) = pl.release() else {
             cx.notify();
             return;
         };
         let sig = pl.sig.clone();
+        if rect[0] == rect[2]
+            && let State::Ready(v) = &self.state
+        {
+            let size = click_size(default_dir().as_deref(), &sig);
+            let shown = page_geom(v, page).display_size();
+            rect = click_rect([rect[0], rect[1]], size, shown);
+        }
         self.sig_run(sig, page, rect, cx);
     }
 
@@ -345,11 +350,9 @@ impl PdfApp {
     fn sig_name_box(&self, name: &LineInput, cx: &mut Context<Self>) -> gpui::Div {
         let (entity, handle, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
         let empty = name.text().is_empty();
-        let (before, after) = split_at_cursor(name);
-        let (before, after) = (before.to_string(), after.to_string());
         screen::input_frame(true)
             .w(px(PAD_W))
-            .child(caret(before, after, name.all_selected()))
+            .child(caret(name))
             .when(empty, |d| {
                 d.child(
                     div()

@@ -79,6 +79,12 @@ fn image_stamp(
     .map_err(SaveError::from)?
 }
 
+/// 画像の大きさ（画素）。置けない形式・壊れた物・大きすぎる物は `None`。
+pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let limits = Limits::default();
+    guard(|| Ok(prepare(bytes, false, &limits).ok().map(|p| (p.w, p.h)))).ok()?
+}
+
 fn prepare(bytes: &[u8], transparent: bool, limits: &Limits) -> Result<Prepared, SaveError> {
     if bytes.len() > limits.max_input_bytes {
         return Err(SaveError::Invalid);

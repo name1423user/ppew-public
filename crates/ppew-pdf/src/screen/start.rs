@@ -88,9 +88,8 @@ impl PdfApp {
         };
         let (entity, focus, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
         let busy = dialog.phase() == Phase::Checking;
-        let (before, after) = password_dialog::masked_split(dialog.input());
         let field = input_frame(true)
-            .child(caret(before, after, dialog.input().all_selected()))
+            .child(caret(&dialog.input().masked(password_dialog::MASK_MAX)))
             .child(
                 canvas(
                     move |b, _, _| cell.set(Some(b)),

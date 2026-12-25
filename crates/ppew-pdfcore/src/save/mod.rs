@@ -12,7 +12,7 @@ mod image;
 mod modes;
 pub use existing::{MAX_LOADED_ANNOTATIONS, load_annotations, load_annotations_with_password};
 pub use fill::{save_form_values, save_form_values_sized, save_form_values_with_password};
-pub use image::{append_image_stamp, append_image_stamp_with_password};
+pub use image::{append_image_stamp, append_image_stamp_with_password, image_size};
 pub use modes::{
     SaveMode, SaveRequest, Saved, has_signatures, has_signatures_with_password, save_document,
     save_document_with_password,

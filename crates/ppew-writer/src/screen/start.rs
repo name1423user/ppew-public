@@ -1,6 +1,7 @@
 //! 起動画面・⌘K の窓・題名の帯の文書名のメニュー。
 // mutants: untested — GPUI の要素の組み立て（候補・並べ方は command_palette と ppew_ui::command_palette でテスト済み）
 
+use ppew_ui::line_input::halves;
 use std::path::Path;
 
 use gpui::{Context, Deferred, FontWeight, div, prelude::*, px};
@@ -146,14 +147,14 @@ impl WriterApp {
         let open = self.palette.as_ref()?;
         let ctx = self.ctx();
         let typed = open.input.text();
-        let (before, after) = typed.split_at(open.input.cursor().min(typed.len()));
+        let (before, after) = halves(&open.input, APP.tint);
         let mut input = div()
             .flex()
             .items_center()
             .whitespace_nowrap()
-            .child(before.to_string())
+            .child(before)
             .child(div().flex_none().w(px(1.)).h(px(14.)).bg(theme::TEXT))
-            .child(after.to_string());
+            .child(after);
         if typed.is_empty() {
             input = input.child(text(
                 "機能を検索（例: 太字、行間、3ページ、朱）",

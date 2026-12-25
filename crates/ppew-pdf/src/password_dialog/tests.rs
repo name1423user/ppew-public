@@ -105,17 +105,17 @@ fn password_dialog_ime_mask_keeps_utf16_length() {
 }
 
 #[test]
-fn password_dialog_cursor_split() {
+fn password_dialog_mask_keeps_cursor_and_selection() {
     let mut i = LineInput::new("abc".to_string());
-    assert_eq!(masked_split(&i), ("●●●".into(), String::new()));
+    assert_eq!(i.masked(MASK_MAX).text(), "●●●");
     i.move_left();
-    assert_eq!(split_at_cursor(&i), ("ab", "c"));
-    assert_eq!(masked_split(&i), ("●●".into(), "●".into()));
-    i.home();
-    assert_eq!(masked_split(&i), (String::new(), "●●●".into()));
+    i.move_key("left", true);
+    let m = i.masked(MASK_MAX);
+    assert_eq!((m.cursor(), m.selection()), (3, Some(3..6)));
     let long = LineInput::new("a".repeat(MASK_MAX + 3));
-    assert_eq!(masked_split(&long).0.chars().count(), MASK_MAX);
-    assert!(masked_split(&long).1.is_empty());
+    let m = long.masked(MASK_MAX);
+    assert_eq!(m.text().chars().count(), MASK_MAX);
+    assert_eq!(m.cursor(), m.text().len());
 }
 
 /// 暗号化の宣言だけの偽物（対応していない暗号方式の代わり）。

@@ -12,6 +12,7 @@ use ppew_pdfcore::load::{Limits, OpenError};
 use ppew_pdfcore::save::{
     Annotation, AnnotationKind, Geometry, MAX_INK_POINTS, MAX_INK_STROKES, SaveError,
     append_image_stamp, append_image_stamp_with_password, append_ink, append_ink_with_password,
+    image_size,
 };
 
 use ppew_ui::line_input::LineInput;
@@ -36,7 +37,12 @@ pub const IMAGE_BIG: &str = "画像のファイルが大きすぎます";
 pub const NO_DIR: &str = "署名の保存先を決められませんでした";
 pub const STORE_FAILED: &str = "署名を保存できませんでした";
 pub const PLACED_TEXT: &str = "署名を置きました";
-pub const PLACE_HINT: &str = "署名を置く範囲を、ページ上のドラッグで決めてください（Esc で中止）";
+pub const PLACE_HINT: &str =
+    "置きたい所をクリックしてください。ドラッグすると大きさも決められます（Esc で中止）";
+/// クリックで置くときの幅と、高さの上限（pt）。
+const CLICK_W: f32 = 150.0;
+const CLICK_H_MAX: f32 = 100.0;
+const INK_CLICK_H: f32 = 60.0;
 const BROKEN_PLACE: &str = "署名を置けませんでした。元のファイルは変わっていません";
 const BACKUP_FAILED: &str = "元ファイルの控えを作れなかったので、署名を置きませんでした";
 const READ_FAILED: &str = "ファイルを読めませんでした";
@@ -696,6 +702,29 @@ impl Register {
     }
 }
 
+/// クリックで置くときの大きさ。画像は縦横の比を保つ。
+pub fn click_size(dir: Option<&Path>, r: &Registered) -> [f32; 2] {
+    let image = matches!(r.kind, Kind::Image { .. })
+        .then(|| image_bytes(dir?, r).ok().and_then(|b| image_size(&b)))
+        .flatten();
+    let Some((w, h)) = image else {
+        return [CLICK_W, INK_CLICK_H];
+    };
+    let ratio = h as f32 / w as f32;
+    if CLICK_W * ratio > CLICK_H_MAX {
+        [CLICK_H_MAX / ratio, CLICK_H_MAX]
+    } else {
+        [CLICK_W, CLICK_W * ratio]
+    }
+}
+
+/// クリックした点を中心に `size` の枠を置く。ページ（`page` は見た目の大きさ）からはみ出せば内へ寄せる。
+pub fn click_rect(at: [f32; 2], size: [f32; 2], page: (f32, f32)) -> [f32; 4] {
+    let x = (at[0] - size[0] / 2.0).min(page.0 - size[0]).max(0.0);
+    let y = (at[1] - size[1] / 2.0).min(page.1 - size[1]).max(0.0);
+    [x, y, x + size[0], y + size[1]]
+}
+
 /// 置く場所を決めている最中。
 pub struct Placing {
     pub sig: Registered,
@@ -727,10 +756,15 @@ impl Placing {
         }
     }
 
-    /// 離したとき。小さすぎる範囲は知らせて `None`。範囲は表示の pt。
+    /// 離したとき。ほぼ動いていなければクリックで、幅と高さが 0 の範囲を返す（呼び出し側が
+    /// [`click_rect`] で広げる）。片方だけ細いドラッグは知らせて `None`。範囲は表示の pt。
     pub fn release(&mut self) -> Option<(usize, [f32; 4])> {
         let d = self.drag.take()?;
         let r = d.rect();
+        if r[2] - r[0] < MIN_DRAG && r[3] - r[1] < MIN_DRAG {
+            let [x, y] = d.start;
+            return Some((d.page, [x, y, x, y]));
+        }
         if r[2] - r[0] < MIN_DRAG || r[3] - r[1] < MIN_DRAG {
             self.notice = Some(crate::sign_ui::TOO_SMALL_TEXT);
             return None;

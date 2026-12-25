@@ -5,14 +5,15 @@
 //! 送り幅が測れないときだけ描画モード 3（不可視）で包んで残し、[`super::RESIDUE_NOTICE`] で知らせる。
 //! 元の版は追記保存の先頭のバイト列のまま残る。
 //! 新しい文字は同梱の Noto Sans JP の部分化フォントで、段落の幅で折り返して足す。
-//! 限界（shortcut）: 回転したページ・MediaBox の原点が (0,0) でないページは `Unsupported`。
+//! 位置は表示の座標（回転と切り抜きを反映した左上原点）で扱い、書くときにページの座標へ戻す。
+//! 限界（shortcut）: 画面で横向き・斜め・縦書きに見える文字は直せない。
 //! フォーム XObject の中の文字は隠せない（一致する文字表示が無ければ `Unsupported`）。元のフォントは引き継がない。
 //! 色は指定が無ければ、消した最初の文字の塗りの色を引き継ぐ（shortcut: 段落の中の色分けと、線だけの文字の線の色は持たない）。
 //! 禁則処理は無い。タグ付き PDF の構造ツリーや `/Properties` の名前で指す `ActualText` は消さない。
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hayro::kurbo::{Point, Rect};
+use hayro::kurbo::{Affine, Point, Rect};
 use hayro_interpret::font::GlyphRun;
 use hayro_interpret::hayro_cmap::WritingMode;
 use hayro_interpret::{
@@ -189,7 +190,7 @@ impl<'a> Device<'a> for Positions {
             };
             self.left = left;
             let p = (props.transform * g.transform()) * Point::ORIGIN;
-            let k = (p.y / PROBE_GAP).round() as i64;
+            let k = (-p.y / PROBE_GAP).round() as i64;
             self.xs.entry(k).or_default().push(p.x);
         }
     }
@@ -213,7 +214,8 @@ fn measure(
         let page = pdf.pages().get(page).ok_or(OpenError::Invalid)?;
         let cache = InterpreterCache::new();
         let mut ctx = Context::new(
-            page.initial_transform(true).to_kurbo(),
+            // ページの座標のまま測る（回転していても送りは x の向き）。
+            Affine::IDENTITY,
             Rect::new(0.0, 0.0, f64::from(u16::MAX), f64::from(u16::MAX)),
             &cache,
             page.xref(),
@@ -251,7 +253,7 @@ struct Hidden {
 fn hide(
     content: &[u8],
     block: &TextBlock,
-    height: f64,
+    to_display: Affine,
     measure: impl FnOnce(&[u8], usize) -> Result<Vec<Advance>, SaveError>,
 ) -> Result<Hidden, SaveError> {
     let ops = Content::decode(content)
@@ -259,7 +261,7 @@ fn hide(
         .operations;
     let hit = |m: M, ctm: M| {
         let t = mul(m, ctm);
-        let (x, y) = (t[4], height - t[5]);
+        let Point { x, y } = to_display * Point::new(t[4], t[5]);
         block.lines.iter().any(|l| {
             (y - l.baseline).abs() <= 0.3 * l.font_size + 0.5 && x >= l.x0 - 1.0 && x <= l.x1 + 1.0
         })
@@ -649,32 +651,43 @@ fn align_of(page: &[TextBlock], block: &TextBlock, width: f64) -> (Align, f64, f
     (align, left, right)
 }
 
-/// 開いた文書のページ（回転なし・MediaBox の原点が 0）の番号と大きさと内容。
+/// 開いた文書のページの番号・内容と、表示の大きさ・ページの座標から表示の座標への変換。
+struct PageParts {
+    id: lopdf::ObjectId,
+    width: f64,
+    height: f64,
+    to_display: Affine,
+    content: Vec<u8>,
+}
+
 fn page_parts(
+    data: &[u8],
     doc: &Document,
     page: usize,
     limits: &Limits,
-) -> Result<(lopdf::ObjectId, f64, f64, Vec<u8>), SaveError> {
+) -> Result<PageParts, SaveError> {
     let id = *doc
         .get_pages()
         .get(&(u32::try_from(page + 1).map_err(|_| SaveError::NoPage)?))
         .ok_or(SaveError::NoPage)?;
-    let rotated = inherited(doc, id, b"Rotate")
-        .and_then(|o| o.as_i64().ok())
-        .is_some_and(|r| r % 360 != 0);
-    let mb: Vec<f64> = inherited(doc, id, b"MediaBox")
-        .and_then(|o| o.as_array().ok().map(|a| nums(a)))
-        .unwrap_or_default();
-    let [0.0, 0.0, width, height] = mb[..] else {
-        return Err(SaveError::Unsupported);
-    };
-    if rotated {
-        return Err(SaveError::Unsupported);
-    }
+    let pdf = open_hayro(data.to_vec(), "", limits)?;
+    let (to_display, (width, height)) = guard(|| {
+        let page = pdf.pages().get(page).ok_or(OpenError::Invalid)?;
+        Ok((
+            page.initial_transform(true).to_kurbo(),
+            page.render_dimensions(),
+        ))
+    })?;
     let content = doc
         .get_page_content_with_limit(id, limits.max_page_contents_bytes)
         .map_err(|_| SaveError::Unsupported)?;
-    Ok((id, width, height, content))
+    Ok(PageParts {
+        id,
+        width: f64::from(width),
+        height: f64::from(height),
+        to_display,
+        content,
+    })
 }
 
 /// 1行のブロックの揃えを見るためのページ全体のブロック（2行以上なら読まない）。
@@ -699,8 +712,11 @@ pub fn block_style(
     limits: &Limits,
 ) -> Result<(bool, Align), SaveError> {
     let doc = open_lopdf(data, "", limits)?;
-    let (id, width, height, content) = page_parts(&doc, page, limits)?;
-    let hidden = hide(&content, block, height, |_, n| Ok(vec![None; n]))?;
+    let parts = page_parts(data, &doc, page, limits)?;
+    let (id, width) = (parts.id, parts.width);
+    let hidden = hide(&parts.content, block, parts.to_display, |_, n| {
+        Ok(vec![None; n])
+    })?;
     let bold = hidden
         .font
         .as_deref()
@@ -892,14 +908,20 @@ fn edit_inner(
         return Err(SaveError::Invalid);
     }
     let doc = open_lopdf(data, "", limits)?;
-    let (id, width, height, original) = page_parts(&doc, page, limits)?;
+    let PageParts {
+        id,
+        width,
+        height,
+        to_display,
+        content: original,
+    } = page_parts(data, &doc, page, limits)?;
     let visible: String = new_text.chars().filter(|c| *c != '\n').collect();
     let font = embed_subset(
         FONT,
         "NotoSansJP-Regular",
         if visible.is_empty() { " " } else { &visible },
     )?;
-    let hidden = hide(&original, block, height, |probe, count| {
+    let hidden = hide(&original, block, to_display, |probe, count| {
         measure(data, page, &font, probe, count, limits)
     })?;
     if hidden.count == 0 {
@@ -1036,7 +1058,10 @@ fn edit_inner(
         .encode()
         .map_err(|_| SaveError::Unsupported)?,
     };
-    let mut content = b"q ".to_vec();
+    // 以下は「表示の左上原点を下から数えた座標」で書き、ページの座標へは cm で戻す。
+    let [a, b, c, d, e, f] =
+        (to_display.inverse() * Affine::new([1.0, 0.0, 0.0, -1.0, 0.0, height])).as_coeffs();
+    let mut content = format!("q {a} {b} {c} {d} {e} {f} cm ").into_bytes();
     content.extend(fill);
     content.extend(format!("\nBT /{} {size} Tf\n", font.resource_name()).bytes());
     for (i, line) in lines.iter().enumerate() {
@@ -1105,10 +1130,8 @@ mod tests {
 
     /// 送り幅が測れないときの結果。
     fn run(content: &str) -> (Vec<u8>, usize) {
-        let h = hide(content.as_bytes(), &block(), 800.0, |_, n| {
-            Ok(vec![None; n])
-        })
-        .unwrap();
+        let flip = Affine::new([1.0, 0.0, 0.0, -1.0, 0.0, 800.0]);
+        let h = hide(content.as_bytes(), &block(), flip, |_, n| Ok(vec![None; n])).unwrap();
         (h.content, h.count)
     }
 
@@ -1169,10 +1192,15 @@ mod tests {
     fn hide_probes_only_followed_text() {
         let mut probed = 0;
         let c = b"BT 1 0 0 1 50 700 Tm (a) Tj (b) Tj ET";
-        hide(c, &block(), 800.0, |_, n| {
-            probed = n;
-            Ok(vec![None; n])
-        })
+        hide(
+            c,
+            &block(),
+            Affine::new([1.0, 0.0, 0.0, -1.0, 0.0, 800.0]),
+            |_, n| {
+                probed = n;
+                Ok(vec![None; n])
+            },
+        )
         .unwrap();
         assert_eq!(probed, 1);
     }

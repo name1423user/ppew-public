@@ -326,6 +326,37 @@ fn signature_ui_placing_needs_a_big_enough_drag() {
 }
 
 #[test]
+fn signature_ui_click_places_a_default_size_inside_the_page() {
+    let mut p = Placing::new(Registered {
+        id: "a".into(),
+        name: "n".into(),
+        kind: Kind::Ink(vec![line(2)]),
+    });
+    p.press(0, [100.0, 100.0]);
+    p.moved([103.0, 102.0]);
+    assert_eq!(p.release(), Some((0, [100.0, 100.0, 100.0, 100.0])));
+    let page = (595.0, 842.0);
+    assert_eq!(
+        click_rect([300.0, 400.0], [150.0, 60.0], page),
+        [225.0, 370.0, 375.0, 430.0]
+    );
+    assert_eq!(
+        click_rect([5.0, 5.0], [150.0, 60.0], page),
+        [0.0, 0.0, 150.0, 60.0]
+    );
+    assert_eq!(
+        click_rect([594.0, 841.0], [150.0, 60.0], page),
+        [445.0, 782.0, 595.0, 842.0]
+    );
+    // ページより大きい枠は左上に合わせる。
+    assert_eq!(
+        click_rect([50.0, 50.0], [150.0, 60.0], (100.0, 40.0)),
+        [0.0, 0.0, 150.0, 60.0]
+    );
+    assert_eq!(click_size(None, &p.sig), [150.0, 60.0]);
+}
+
+#[test]
 fn signature_ui_register_submit_reports_why() {
     let d = tmp_dir("submit");
     let mut r = Register::default();

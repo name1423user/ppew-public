@@ -122,3 +122,16 @@ fn text_edit_ui_signature_warning_on_signed_pdf() {
 fn done_text_names_the_font_used() {
     assert!(done_text("Times New Roman").contains("元のフォントではなく Times New Roman で"));
 }
+
+#[test]
+fn text_edit_ui_sideways_text_says_why() {
+    let dir = tmp_dir("text_edit_sideways");
+    let path = dir.join("a.pdf");
+    let pdf = text_pdf("BT /F1 12 Tf 0 1 -1 0 300 300 Tm (Hello) Tj ET");
+    std::fs::write(&path, pdf).unwrap();
+    let (_, b) = load(&path, 0).unwrap();
+    let l = &b[0].lines[0];
+    let at = [l.x0 as f32 + 0.5, l.baseline as f32 - 1.0];
+    assert_eq!(open_block(&path, 0, at).unwrap_err(), SIDEWAYS_TEXT);
+    let _ = std::fs::remove_dir_all(dir);
+}

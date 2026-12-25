@@ -7,6 +7,7 @@ use gpui::{
 };
 use ppew_pdfcore::model::FieldKind;
 use ppew_ui::line_input::LineInput;
+use ppew_ui::line_input::{halves, with_caret};
 use ppew_ui::notice;
 use ppew_ui::theme;
 
@@ -437,8 +438,6 @@ impl PdfApp {
     fn form_edit_view(&self, cx: &mut Context<Self>) -> gpui::Div {
         let (entity, focus, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
         let input = &self.form.edit;
-        let text = input.text();
-        let (before, after) = text.split_at(input.cursor().min(text.len()));
         let multi = self
             .form
             .active
@@ -446,19 +445,14 @@ impl PdfApp {
             .is_some_and(|f| f.multiline);
         // 複数行は横並びにすると行が崩れるので、カーソルの印を文に差し込む。
         let field = if multi {
-            div()
-                .when(input.all_selected(), |d| d.bg(APP.tint))
-                .child(SharedString::from(format!("{before}\u{2502}{after}")))
+            div().child(with_caret(input, APP.tint))
         } else {
+            let (before, after) = halves(input, APP.tint);
             div()
                 .flex()
-                .child(
-                    div()
-                        .when(input.all_selected(), |d| d.bg(APP.tint))
-                        .child(SharedString::from(before.to_string())),
-                )
+                .child(before)
                 .child(div().flex_none().w(px(1.0)).h_full().bg(APP.accent))
-                .child(SharedString::from(after.to_string()))
+                .child(after)
         };
         field.relative().size_full().px_1().child(
             canvas(

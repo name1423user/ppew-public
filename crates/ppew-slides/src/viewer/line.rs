@@ -3,12 +3,12 @@
 //! 入力欄は1つだけ同時に開く（`Viewer::line`）。打った文字と IME は `Viewer` の入力の経路
 //! （`EntityInputHandler`、`text.rs`）から、開いている入力欄へ回す。中身の決まりは `ui::line_input`。
 
+use ppew_ui::line_input::halves;
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Bounds, Context, ElementInputHandler, KeyDownEvent, Pixels, SharedString, Window, canvas, div,
-    prelude::*, px,
+    Bounds, Context, ElementInputHandler, KeyDownEvent, Pixels, Window, canvas, div, prelude::*, px,
 };
 use ppew_core::edit::{Op, ShapeAddr};
 use ppew_slides::command_palette::Palette;
@@ -145,12 +145,8 @@ impl Viewer {
                 self.line_changed(cx);
             }
             "left" | "right" | "home" | "end" => {
-                match event.keystroke.key.as_str() {
-                    "left" => line.input.move_left(),
-                    "right" => line.input.move_right(),
-                    "home" => line.input.home(),
-                    _ => line.input.end(),
-                }
+                let k = &event.keystroke;
+                line.input.move_key(&k.key, k.modifiers.shift);
                 cx.notify();
             }
             "up" | "down" => {
@@ -320,11 +316,11 @@ impl Viewer {
         let focus = self.focus.clone();
         let cell = line.bounds.clone();
         let text = line.input.text();
-        let (before, after) = text.split_at(line.input.cursor().min(text.len()));
-        let shown: SharedString = if text.is_empty() {
-            placeholder.to_string().into()
+        let (before, after) = halves(&line.input, theme::SLIDES.tint);
+        let shown = if text.is_empty() {
+            placeholder.to_string().into_any_element()
         } else {
-            before.to_string().into()
+            before.into_any_element()
         };
         let composing = line.input.is_composing();
         div()
@@ -350,12 +346,12 @@ impl Viewer {
                     .h(px(14.))
                     .bg(theme::SLIDES.accent),
             )
-            .when(!after.is_empty(), |d| {
+            .when(line.input.cursor() < text.len(), |d| {
                 d.child(
                     div()
                         .text_color(theme::TEXT)
                         .when(composing, |d| d.underline())
-                        .child(SharedString::from(after.to_string())),
+                        .child(after),
                 )
             })
             .child(

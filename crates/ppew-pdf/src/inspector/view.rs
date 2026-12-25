@@ -4,6 +4,7 @@ use gpui::{
     Context, Div, ElementInputHandler, FontWeight, SharedString, Stateful, div, prelude::*, px,
     relative,
 };
+use ppew_ui::line_input::with_caret;
 use ppew_ui::shell::{spacer, stepper, text, zoom_button};
 use ppew_ui::{button, icon, side, theme};
 
@@ -150,14 +151,11 @@ impl PdfApp {
         let Some(e) = editing else {
             return div().child(SharedString::from(shown.to_string()));
         };
-        let t = e.input.text();
-        let (before, after) = t.split_at(e.input.cursor().min(t.len()));
         let (entity, focus, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
         div()
             .relative()
             .when(e.input.is_composing(), |d| d.underline())
-            .when(e.input.all_selected(), |d| d.bg(APP.tint))
-            .child(SharedString::from(format!("{before}\u{2502}{after}")))
+            .child(with_caret(&e.input, APP.tint))
             .child(
                 gpui::canvas(
                     move |b, _, _| cell.set(Some(b)),

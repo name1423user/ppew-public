@@ -50,6 +50,7 @@ mod whatif_ui;
 #[cfg(test)]
 mod window_tests;
 
+use ppew_ui::line_input::halves;
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -638,7 +639,7 @@ impl SheetsApp {
             return;
         };
         if b.palette.is_some() {
-            let Some(k) = b.palette_key(key) else {
+            let Some(k) = b.palette_key(key, m.shift) else {
                 return;
             };
             cx.stop_propagation();
@@ -675,7 +676,7 @@ impl SheetsApp {
         }
         // 右パネルの入力欄が開いている: キーはそこへ（文字は入力の経路へ。セルを消さない）。
         if b.field.is_some() {
-            if b.field_key(e.keystroke.key.as_str()) {
+            if b.field_key(e.keystroke.key.as_str(), m.shift) {
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -1544,11 +1545,10 @@ fn input_children(
     input: &ppew_ui::line_input::LineInput,
     cell: Rc<Cell<Option<Bounds<Pixels>>>>,
 ) -> gpui::Stateful<gpui::Div> {
-    let text = input.text();
-    let (before, after) = text.split_at(input.cursor().min(text.len()));
-    el.child(div().child(before.to_string()))
+    let (before, after) = halves(input, theme::SELECT_FILL);
+    el.child(div().child(before))
         .child(caret(theme::CARET, 14.0))
-        .child(div().child(after.to_string()))
+        .child(div().child(after))
         .child(
             canvas(move |bounds, _, _| cell.set(Some(bounds)), |_, _, _, _| {})
                 .absolute()
