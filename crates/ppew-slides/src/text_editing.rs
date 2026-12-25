@@ -475,12 +475,56 @@ pub fn next_cell(table: &Table, at: (usize, usize), back: bool) -> Option<(usize
 }
 
 /// 打った文字が枠からはみ出していれば、下へ伸ばす操作。「図形を文字に合わせる」枠（`spAutoFit`）と
-/// 表の行（PowerPoint と同じく高さは下限）が伸びる。縮めない。合わせない指定の枠とノートは変えない。
+/// 表の行（PowerPoint と同じく高さは下限）が伸びる。「はみ出す場合は縮小」の枠（`normAutofit`）は
+/// 縮小率を計算し直す。合わせない指定の枠とノートは変えない。
 pub fn grow_ops(pres: &Presentation, fonts: &mut FontSystem, target: &TextTarget) -> Vec<Op> {
     if let Some(cell) = target.cell {
         return grow_row(pres, fonts, &target.shape, cell).unwrap_or_default();
     }
-    grow_op(pres, fonts, target).into_iter().collect()
+    grow_op(pres, fonts, target)
+        .or_else(|| shrink_op(pres, fonts, target))
+        .into_iter()
+        .collect()
+}
+
+/// 文字が枠に収まる一番大きい縮小率にする（PowerPoint と同じく 2.5% きざみ、行間は 20% まで詰める）。
+/// 文字が減れば戻る。
+fn shrink_op(pres: &Presentation, fonts: &mut FontSystem, target: &TextTarget) -> Option<Op> {
+    if target.is_notes() {
+        return None;
+    }
+    let shape = shape_at(pres, &target.shape)?;
+    let now = text_body(pres, target)?;
+    if !matches!(now.autofit, AutoFit::Shrink { .. }) {
+        return None;
+    }
+    let size = text_box_size(shape);
+    let room = size.height * 12_700.0;
+    let mut body = now.clone();
+    // 100% から 10% まで
+    for step in 0u8..=36 {
+        // 保存の値（10万分率）と読み直しで同じになる割り方
+        let font_scale = f32::from(1000 - 25 * u16::from(step)) / 1000.0;
+        body.autofit = if step == 0 {
+            AutoFit::Shrink {
+                font_scale: 1.0,
+                line_spacing_reduction: 0.0,
+            }
+        } else {
+            AutoFit::Shrink {
+                font_scale,
+                line_spacing_reduction: if step < 4 { 0.1 } else { 0.2 },
+            }
+        };
+        // 丸めの差（0.5pt まで）は収まっているとみなす
+        if text_need(fonts, &body, size)? <= room + 6_350.0 {
+            break;
+        }
+    }
+    (body.autofit != now.autofit).then(|| Op::ReplaceTextBody {
+        target: target.clone(),
+        new: Box::new(body),
+    })
 }
 
 /// 寸法 `size` の枠に上寄せで置いたときに文字が必要とする高さ（EMU、下の余白まで）。
@@ -1948,5 +1992,43 @@ mod group_tests {
         ppew_ooxml::save_presentation(&pkg, &base, &pres, &path).unwrap();
         assert_eq!(texts(&load().1), ["inX", "X"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn shrink_to_fit_follows_the_text() {
+        let mut pres = deck();
+        let target = TextTarget {
+            shape: ShapeAddr {
+                slide: 0,
+                path: vec![0, 0, 0],
+            },
+            cell: None,
+        };
+        let mut body = text_body(&pres, &target).unwrap().clone();
+        body.autofit = AutoFit::Shrink {
+            font_scale: 1.0,
+            line_spacing_reduction: 0.0,
+        };
+        let mut long = body.clone();
+        long.paragraphs = vec![long.paragraphs[0].clone(); 30];
+        let mut fonts = FontSystem::bundled_only();
+        let mut apply = |pres: &mut Presentation, new: TextBody| {
+            let op = Op::ReplaceTextBody {
+                target: target.clone(),
+                new: Box::new(new),
+            };
+            History::new().apply(pres, op).unwrap();
+            for op in grow_ops(pres, &mut fonts, &target) {
+                History::new().apply(pres, op).unwrap();
+            }
+        };
+        let scale = |pres: &Presentation| match text_body(pres, &target).unwrap().autofit {
+            AutoFit::Shrink { font_scale, .. } => font_scale,
+            _ => 0.0,
+        };
+        apply(&mut pres, long);
+        assert!(scale(&pres) < 1.0, "{}", scale(&pres));
+        apply(&mut pres, body);
+        assert_eq!(scale(&pres), 1.0);
     }
 }

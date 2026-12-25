@@ -6,6 +6,7 @@ use ppew_core::edit::{
     CellRange, Format, History, Op, ShapeAddr, TextPos, TextTarget, bullet_op, delete_range_op,
     format_op, level_op, merge_paragraph_op, split_paragraph_op, text_body,
 };
+use ppew_core::layout::FontSystem;
 use ppew_core::model::{
     Bullet, Color, Dash, EffectStart, Emu, Paragraph, PathCommand, Presentation, Run, Shape,
     ShapeKind, SourceRef, TextBody,
@@ -15,6 +16,7 @@ use ppew_ooxml::{load_presentation, save_presentation_to_vec};
 use ppew_slides::insert::{self, ChartPreset, Insert, ShapePreset};
 use ppew_slides::inspector::{self as ins, Field, TableAction, TransitionChoice};
 use ppew_slides::slide_ops;
+use ppew_slides::text_editing::grow_ops;
 
 struct Rng(u64);
 
@@ -495,6 +497,7 @@ fn run(seed: u64, fixture: &str, steps: usize) -> Result<(), String> {
     let mut base = load_presentation(&pkg).map_err(|e| format!("{e:?}"))?;
     let mut pres = base.clone();
     let mut history = History::new();
+    let mut fonts = FontSystem::bundled_only();
     let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut slide = 0;
     let mut log: Vec<String> = Vec::new();
@@ -528,9 +531,23 @@ fn run(seed: u64, fixture: &str, steps: usize) -> Result<(), String> {
                             .unwrap_or(0),
                     );
                     log.push(name);
+                    let typed = match &op {
+                        Op::InsertText { target, .. } | Op::DeleteText { target, .. } => {
+                            Some(target.clone())
+                        }
+                        _ => None,
+                    };
                     // 断られる操作（番号が合わないなど）は画面でも断るので続ける
                     if let Err(e) = history.apply(&mut pres, op) {
                         log.push(format!("  -> {e:?}"));
+                    } else if let Some(t) = typed {
+                        // 画面と同じく、打った後は枠を伸ばすか縮小率を直す
+                        let ops = grow_ops(&pres, &mut fonts, &t);
+                        if !ops.is_empty() {
+                            history
+                                .apply_merged(&mut pres, ops)
+                                .map_err(|e| format!("{e:?}"))?;
+                        }
                     }
                 }
             }
