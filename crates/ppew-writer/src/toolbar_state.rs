@@ -220,7 +220,9 @@ mod tests {
         let mut themed = Document::default();
         themed.default_face.east_asia = Some("+minorEastAsia".into());
         themed.default_face.latin = Some("+minorHAnsi".into());
-        themed.theme_fonts.insert("minorHAnsi".into(), "Calibri".into());
+        themed
+            .theme_fonts
+            .insert("minorHAnsi".into(), "Calibri".into());
         assert_eq!(unset_font(&themed), "Calibri");
     }
 

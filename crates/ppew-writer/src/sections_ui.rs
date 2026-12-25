@@ -358,7 +358,18 @@ impl Prompt {
             PromptKind::Header(s) => hf_text(doc, s, true),
             PromptKind::Footer(s) => hf_text(doc, s, false),
         };
-        Self::with(kind, text)
+        let mut p = Self::with(kind, text);
+        let fields = |header, s| {
+            hf_blocks(doc, s, header, &HeaderFooterScope::Default)
+                .iter()
+                .any(|b| matches!(b, Block::Paragraph(p) if !p.fields.is_empty() || p.runs.iter().any(|r| r.new_field.is_some())))
+        };
+        if matches!(kind, PromptKind::Header(s) if fields(true, s))
+            || matches!(kind, PromptKind::Footer(s) if fields(false, s))
+        {
+            p.why = Some("直して決定すると、ページ番号は普通の文字になります".into());
+        }
+        p
     }
 
     /// `text` を入れた欄。
@@ -577,6 +588,13 @@ mod sections_ui {
         // 2つ目は末尾に足す。
         assert_eq!(hf_text(d, 0, true), "11");
         assert_eq!(hf_text(d, 0, false), "11");
+        let why = |k| Prompt::open(d, k).why.is_some();
+        assert!(why(PromptKind::Header(0)) && why(PromptKind::Footer(0)));
+        assert!(
+            Prompt::open(ed().document(), PromptKind::Footer(0))
+                .why
+                .is_none()
+        );
         // 文字を変えずに決定してもフィールドは残る。
         Prompt::open(e.document(), PromptKind::Footer(0))
             .commit(&mut e, "A")
