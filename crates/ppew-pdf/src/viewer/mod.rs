@@ -8,7 +8,7 @@ use gpui::Image;
 use ppew_pdfcore::load::{Limits, OpenError};
 
 use crate::page_view::Doc;
-use crate::render_cache::{Key, RenderCache, Requests, Ticket, low_res_scale};
+use crate::render_cache::{Key, MAX_CACHE_BYTES, RenderCache, Requests, Ticket, low_res_scale};
 use crate::view_mode::{self as vm, Layout, ViewMode};
 
 /// 裏で描く1回分の仕事。低解像度（あれば）→本解像度の順に描く。
@@ -18,6 +18,8 @@ pub struct Job {
     pub ticket: Ticket,
     pub full: (Key, f32),
     pub low: Option<(Key, f32)>,
+    /// 先読み。キャッシュに入れるだけで画面の画像には足さない（出すのは `plan`）。
+    pub ahead: bool,
 }
 
 pub struct Viewer {
@@ -91,16 +93,11 @@ impl Viewer {
         }
         let range = vm::visible(&l, self.scroll.1, vh, vh / 2.0);
         let pages: HashSet<usize> = l.boxes[range].iter().map(|b| b.page).collect();
-        self.reqs.retain(|p, _| pages.contains(p));
+        let near = self.neighbors(&pages);
+        let keep = |p: &usize| pages.contains(p) || near.contains(p);
+        self.reqs.retain(|p, _| keep(p));
         self.images.retain(|p, _| pages.contains(p));
-        let visible = pages
-            .iter()
-            .map(|&p| {
-                let (w, h) = self.doc.sizes[p];
-                let rs = vm::render_scale(self.zoom, dpr, (w, h), self.max_pixels);
-                ((w * rs).ceil() as usize + 1) * ((h * rs).ceil() as usize + 1) * 4
-            })
-            .sum();
+        let visible = pages.iter().map(|&p| self.image_bytes(p, dpr)).sum();
         self.cache.fit(visible);
         let mut jobs = Vec::new();
         for b in &l.boxes {
@@ -135,9 +132,67 @@ impl Viewer {
                 ticket,
                 full: (full, rs),
                 low,
+                ahead: false,
             });
         }
         (l, jobs)
+    }
+
+    /// 倍率 `dpr` の画面で出すときの画像のおおよそのバイト数。
+    fn image_bytes(&self, page: usize, dpr: f32) -> usize {
+        let (w, h) = self.doc.sizes[page];
+        let rs = vm::render_scale(self.zoom, dpr, (w, h), self.max_pixels);
+        ((w * rs).ceil() as usize + 1) * ((h * rs).ceil() as usize + 1) * 4
+    }
+
+    /// 出しているページの次と前（先読みするページ。次が先）。
+    fn neighbors(&self, pages: &HashSet<usize>) -> Vec<usize> {
+        let (Some(&first), Some(&last)) = (pages.iter().min(), pages.iter().max()) else {
+            return Vec::new();
+        };
+        let next = Some(last + 1).filter(|p| *p < self.page_count());
+        next.into_iter().chain(first.checked_sub(1)).collect()
+    }
+
+    /// 出しているページが描き終わっていれば、次と前のページを先に描いておく（ページ送りで待たせない）。
+    /// [`Self::plan`] が仕事を返さなかったときに呼ぶ。
+    pub fn prefetch(&mut self, vh: f32, dpr: f32) -> Vec<Job> {
+        let l = self.layout();
+        let range = vm::visible(&l, self.scroll.1, vh, vh / 2.0);
+        let pages: HashSet<usize> = l.boxes[range].iter().map(|b| b.page).collect();
+        let full_key = |v: &Self, p: usize| {
+            let rs = vm::render_scale(v.zoom, dpr, v.doc.sizes[p], v.max_pixels);
+            (Key::new(p, rs), rs)
+        };
+        let mut bytes = 0;
+        for &p in &pages {
+            if self.cache.get(full_key(self, p).0).is_none() {
+                return Vec::new();
+            }
+            bytes += self.image_bytes(p, dpr);
+        }
+        let mut jobs = Vec::new();
+        for p in self.neighbors(&pages) {
+            // 出しているページを追い出さない大きさのときだけ（追い出すと描き直しが止まらない）。
+            bytes += self.image_bytes(p, dpr);
+            if bytes > MAX_CACHE_BYTES {
+                break;
+            }
+            let full = full_key(self, p);
+            if self.cache.get(full.0).is_some() || self.inflight.contains(&full.0) {
+                continue;
+            }
+            let ticket = self.reqs.entry(p).or_default().show(full.0);
+            self.inflight.insert(full.0);
+            jobs.push(Job {
+                page: p,
+                ticket,
+                full,
+                low: None,
+                ahead: true,
+            });
+        }
+        jobs
     }
 
     /// 描けた結果を受け取る。画面を更新するなら true。古い要求の結果は捨てる。
@@ -161,6 +216,10 @@ impl Viewer {
         if full {
             self.cache.drop_lower(key);
             self.inflight.remove(&key);
+        }
+        if job.ahead {
+            // 描いている間に見えるページになっていれば、次の `plan` が画面に出す。
+            return true;
         }
         let newer = self
             .images

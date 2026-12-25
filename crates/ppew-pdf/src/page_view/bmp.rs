@@ -17,8 +17,10 @@ pub fn encode(page: &RenderedPage) -> Vec<u8> {
     out.extend_from_slice(&[0; 4]); // 無圧縮
     out.extend_from_slice(&data.to_le_bytes());
     out.extend_from_slice(&[0; 16]);
-    for px in page.rgba.as_chunks::<4>().0 {
-        out.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+    out.extend_from_slice(&page.rgba);
+    // まとめて写してから R と B を入れ替える（1画素ずつ足すより速い）。
+    for px in out[54..].as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
     }
     out
 }

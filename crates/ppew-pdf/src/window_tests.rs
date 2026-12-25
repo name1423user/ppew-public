@@ -968,3 +968,114 @@ fn window_text_refs_and_preflight() {
     assert!(win.read(|v| v.annot.selected == Some(0)));
     assert_eq!(std::fs::read(&path).unwrap(), pdf);
 }
+
+/// スクロール・拡大縮小の1回ごとの時間と、描画の回数（100ページの自作 PDF）。
+/// 裏の仕事もこのスレッドで走るので、時間は1回の操作にかかる合計の仕事。
+/// `cargo test --release -p ppew-pdf perf_window_scroll -- --ignored --nocapture`
+#[test]
+#[ignore = "計測。release で回す"]
+fn perf_window_scroll_zoom() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = desk("perf-scroll");
+    let path = dir.join("big.pdf");
+    std::fs::write(&path, perf_fixture::big_pdf()).unwrap();
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+    let mut win = Win::open(1280., 800., {
+        let dir = dir.clone();
+        move |_, cx| {
+            let mut app = PdfApp::new(Some(path.clone()), cx);
+            app.use_settings(dir, Some(&path));
+            app
+        }
+    });
+    let renders = Arc::new(AtomicUsize::new(0));
+    win.update(|v, _, cx| {
+        let State::Ready(v) = &mut v.state else {
+            panic!("開けていない");
+        };
+        let mut doc = v.doc.clone();
+        let (inner, n) = (Arc::clone(&doc.render), Arc::clone(&renders));
+        doc.render = Arc::new(move |page, scale| {
+            n.fetch_add(1, Ordering::Relaxed);
+            inner(page, scale)
+        });
+        v.replace_doc(doc);
+        cx.notify();
+    });
+    let report = |name: &str, mut t: Vec<f64>, renders: usize| {
+        let sum: f64 = t.iter().sum();
+        t.sort_by(f64::total_cmp);
+        eprintln!(
+            "PERF {name} n={} median_ms={:.1} p95_ms={:.1} total_ms={sum:.0} renders={renders} rss_mib={}",
+            t.len(),
+            t[t.len() / 2],
+            t[t.len() * 95 / 100],
+            rss_mib()
+        );
+    };
+    let run = |win: &mut Win<PdfApp>, name: &str, n: usize, f: &dyn Fn(&mut PdfApp, usize)| {
+        let before = renders.load(Ordering::Relaxed);
+        let times = (0..n)
+            .map(|i| {
+                let t = Instant::now();
+                win.update(|v, _, cx| {
+                    f(v, i);
+                    cx.notify();
+                });
+                ms(t)
+            })
+            .collect();
+        report(name, times, renders.load(Ordering::Relaxed) - before);
+    };
+    let view = |f: fn(&mut crate::viewer::Viewer, usize)| {
+        move |v: &mut PdfApp, i: usize| {
+            if let State::Ready(v) = &mut v.state {
+                f(v, i)
+            }
+        }
+    };
+    run(
+        &mut win,
+        "scroll_40px",
+        200,
+        &view(|v, _| v.scroll_by(0.0, 40.0)),
+    );
+    run(
+        &mut win,
+        "scroll_back_40px",
+        200,
+        &view(|v, _| v.scroll_by(0.0, -40.0)),
+    );
+    run(
+        &mut win,
+        "zoom_step",
+        20,
+        &view(|v, i| {
+            v.set_zoom(if i % 10 < 5 {
+                v.zoom * 1.25
+            } else {
+                v.zoom / 1.25
+            })
+        }),
+    );
+    // ホイールの拡大は、裏の描画が終わる前に次の倍率が来る。
+    let before = renders.load(Ordering::Relaxed);
+    let t = Instant::now();
+    for _ in 0..30 {
+        win.view.update_in(&mut win.cx, |v, _, cx| {
+            if let State::Ready(v) = &mut v.state {
+                v.set_zoom(crate::view_mode::wheel_zoom(v.zoom, 4.0));
+            }
+            cx.notify();
+        });
+    }
+    win.settle();
+    eprintln!(
+        "PERF zoom_wheel_burst30 total_ms={:.0} renders={}",
+        ms(t),
+        renders.load(Ordering::Relaxed) - before
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -1207,7 +1207,10 @@ impl PdfApp {
         let State::Ready(v) = &mut self.state else {
             return None;
         };
-        let (layout, jobs) = v.plan(vw, vh, dpr);
+        let (layout, mut jobs) = v.plan(vw, vh, dpr);
+        if jobs.is_empty() {
+            jobs = v.prefetch(vh, dpr);
+        }
         let render = Arc::clone(&v.doc.render);
         for job in jobs {
             let render = Arc::clone(&render);
