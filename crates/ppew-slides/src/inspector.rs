@@ -849,6 +849,7 @@ mod tests {
 
     fn table(rows: usize, cols: usize) -> Table {
         Table {
+            style: None,
             band_row: false,
             first_row: false,
             column_widths: vec![Emu(360_000); cols],

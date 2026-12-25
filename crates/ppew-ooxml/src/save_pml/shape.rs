@@ -2106,6 +2106,7 @@ mod tests {
     /// 幅 `widths` の列と `rows` 行の表。行・列・セルは元の同じ番号を指す。
     fn table(widths: &[i64], rows: usize) -> Table {
         Table {
+            style: None,
             band_row: false,
             first_row: false,
             column_widths: widths.iter().map(|&w| Emu(w)).collect(),

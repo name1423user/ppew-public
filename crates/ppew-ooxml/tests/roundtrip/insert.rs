@@ -129,6 +129,7 @@ fn table(rows: usize, cols: usize) -> ShapeKind {
         source: None,
     };
     ShapeKind::Table(Table {
+        style: None,
         band_row: false,
         first_row: false,
         column_widths: vec![Emu(914_400); cols],

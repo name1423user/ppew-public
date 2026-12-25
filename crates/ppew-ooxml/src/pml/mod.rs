@@ -17,7 +17,8 @@ use ppew_core::model::{
     ArrowEnd, ArrowKind, Chart, ChartRef, Color, Comment, CommentAuthor, CommentReply, Emu, Fill,
     Geometry, Image, LayoutInfo, LayoutPlaceholder, Line, LoadWarning, LoadWarningKind, Media,
     MediaKind, Paragraph, PathCommand, Picture, Presentation, Rect, Run, RunProps, Shadow, Shape,
-    ShapeKind, Slide, SourceRef, Table, TableCell, TableRow, TextBody, Transform, VerticalAnchor,
+    ShapeKind, Slide, SourceRef, Table, TableCell, TableRow, TableStyle, TextBody, Transform,
+    VerticalAnchor,
 };
 use ppew_core::package::{Package, resolve_target};
 
@@ -1502,6 +1503,24 @@ impl<'a> Loader<'a> {
     fn table(&self, ctx: &PartCtx<'_>, tbl: &Element) -> Table {
         let cc = self.colors(ctx);
         let img = |id: &str| self.image(ctx.rels, id);
+        let tbl_pr = tbl.child("a:tblPr");
+        let tbl_flag = |n: &str| tbl_pr.and_then(|p| p.attr_bool(n)) == Some(true);
+        let style_id = tbl_pr
+            .and_then(|p| p.child("a:tableStyleId"))
+            .map(|e| e.text.as_str());
+        let style = style_id
+            .and_then(medium_style_2_accent)
+            .and_then(|name| cc.theme.scheme_color(name))
+            .map(|accent| TableStyle {
+                accent,
+                band: tint_linear(accent, 0.4),
+                base: tint_linear(accent, 0.2),
+                first_col: tbl_flag("firstCol"),
+                last_row: tbl_flag("lastRow"),
+            });
+        // 様式のある表と「スタイルなし、グリッドなし」は、指定の無い辺に黒線を引かない
+        let plain_borders =
+            style.is_none() && style_id != Some("{2D5ABB26-0587-4C30-8999-92F81FD0307C}");
         let column_widths = tbl
             .child("a:tblGrid")
             .into_iter()
@@ -1562,9 +1581,8 @@ impl<'a> Loader<'a> {
                             .and_then(|ln| cc.line(ln, None))
                         {
                             Some(line) => line,
-                            // shortcut: 表の様式（tableStyleId）を読まないので、指定の無い辺は細い黒線。
-                            // 様式を反映するときに様式の罫線へ差し替える
-                            None => Some(Line {
+                            // shortcut: 中間スタイル2とグリッドなし以外の様式は読まないので、指定の無い辺は細い黒線。
+                            None => plain_borders.then_some(Line {
                                 dash: Default::default(),
                                 color: Color::BLACK,
                                 width: Emu(9_525),
@@ -1589,10 +1607,10 @@ impl<'a> Loader<'a> {
                     .collect(),
             })
             .collect();
-        let pr = |n: &str| tbl.child("a:tblPr").and_then(|p| p.attr_bool(n)) == Some(true);
         Table {
-            first_row: pr("firstRow"),
-            band_row: pr("bandRow"),
+            first_row: tbl_flag("firstRow"),
+            band_row: tbl_flag("bandRow"),
+            style,
             column_widths,
             column_sources,
             rows,
@@ -2700,6 +2718,45 @@ mod value_tests {
         assert_eq!(saturate(i128::from(i64::MIN) - 1), i64::MIN);
         assert_eq!(saturate(i128::MIN), i64::MIN);
         assert_eq!(saturate(i128::MAX), i64::MAX);
+    }
+}
+
+/// 「中間スタイル 2」系の `tableStyleId` に対応するテーマの色の名前。
+fn medium_style_2_accent(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}" => "a:accent1",
+        "{21E4AEA4-8DFA-4A89-87EB-49C32662AFE8}" => "a:accent2",
+        "{F5AB1C69-6EDB-4FF4-983F-18BD219EF322}" => "a:accent3",
+        "{00A15C55-8517-42AA-B614-E9B94910E393}" => "a:accent4",
+        "{7DF18680-E054-41AD-8BC1-D1AEF772440D}" => "a:accent5",
+        "{93296810-A885-4BE3-A3E7-6D5998E7A5EC}" => "a:accent6",
+        "{073A0DAA-6AF3-43AB-8588-CEC1D06C72B9}" => "a:dk1",
+        _ => return None,
+    })
+}
+
+/// PowerPoint の `a:tint` は線形の RGB で白へ寄せる（`t` が元の色の割合）。
+fn tint_linear(c: Color, t: f32) -> Color {
+    let f = |v: u8| {
+        let s = f32::from(v) / 255.0;
+        let lin = if s <= 0.040_45 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        };
+        let lin = lin * t + 1.0 - t;
+        let out = if lin <= 0.003_130_8 {
+            lin * 12.92
+        } else {
+            1.055 * lin.powf(1.0 / 2.4) - 0.055
+        };
+        (out * 255.0).round() as u8
+    };
+    Color {
+        r: f(c.r),
+        g: f(c.g),
+        b: f(c.b),
+        ..c
     }
 }
 

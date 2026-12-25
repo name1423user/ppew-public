@@ -22,7 +22,7 @@ pub use caret::{TextBoxLayout, TextRect, invert, layout_text_box, transform_poin
 pub use fonts::{BUNDLED_FAMILY, FontSystem, similar_families};
 pub use geometry::text_rect;
 pub use highlight::{HIGHLIGHT_CURRENT, HIGHLIGHT_OTHER, highlight_hits};
-pub use table::{table_cell_at, table_cell_rect};
+pub use table::{table_cell_at, table_cell_rect, table_text};
 
 use crate::display_list::{
     Affine, Blob, DisplayItem, DisplayList, FontData, FontId, ImageId, Paint, Path, PathEl, Point,
@@ -474,7 +474,8 @@ impl Builder {
                 };
                 self.push(DisplayItem::PushTransform(Affine::translate(x0, y0)));
                 let r = geometry::rect(size.width, size.height);
-                if let Some(fill) = &cell.fill {
+                let styled = table::style_fill(table, ri, ci).map(Fill::Solid);
+                if let Some(fill) = cell.fill.as_ref().or(styled.as_ref()) {
                     self.fill(r.clone(), fill, size);
                 }
                 // 罫線（左・上・右・下）を辺ごとに引く
@@ -486,7 +487,13 @@ impl Builder {
                     ((0.0, h), (w, h)),
                 ];
                 for (line, (a, b)) in cell.borders.iter().zip(sides) {
-                    if let Some(line) = line {
+                    // 様式のある表の指定の無い辺は白い線
+                    let white = table.style.map(|_| Line {
+                        dash: Default::default(),
+                        color: Color::rgb(255, 255, 255),
+                        width: Emu(12_700),
+                    });
+                    if let Some(line) = line.as_ref().or(white.as_ref()) {
                         let path = Path(vec![
                             PathEl::MoveTo(Point { x: a.0, y: a.1 }),
                             PathEl::LineTo(Point { x: b.0, y: b.1 }),
@@ -494,7 +501,9 @@ impl Builder {
                         self.line(path, line);
                     }
                 }
-                text::layout_text(self, fonts, &cell.text, size);
+                if let Some(body) = table::table_text(table, ri, ci) {
+                    text::layout_text(self, fonts, &body, size);
+                }
                 self.push(DisplayItem::Pop);
             }
         }

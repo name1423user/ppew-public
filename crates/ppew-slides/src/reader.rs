@@ -236,6 +236,7 @@ mod tests {
             }))
         };
         let table = shape(ShapeKind::Table(Table {
+            style: None,
             band_row: false,
             first_row: false,
             column_widths: vec![Emu(1)],

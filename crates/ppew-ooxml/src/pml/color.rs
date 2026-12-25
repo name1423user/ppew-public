@@ -14,7 +14,7 @@ impl Theme {
         self.root.child("a:themeElements")
     }
 
-    fn scheme_color(&self, name: &str) -> Option<Color> {
+    pub(super) fn scheme_color(&self, name: &str) -> Option<Color> {
         let el = self.elements()?.path(&["a:clrScheme", name])?;
         el.children.iter().find_map(|c| base_color(c, None))
     }

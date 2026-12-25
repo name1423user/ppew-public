@@ -11,6 +11,7 @@ use crate::display_list::{Affine, DisplayItem, Point, Size};
 use crate::edit::{TextPos, TextTarget};
 use crate::model::{Color, Shape, ShapeKind, Slide, TextBody};
 use crate::search::{Hit, Place};
+use std::borrow::Cow;
 
 /// 今の当たりの色（濃い橙・半透明）。白いスライドでも暗いスライドでも文字が透けて読める濃さ。
 pub const HIGHLIGHT_CURRENT: Color = Color {
@@ -54,7 +55,7 @@ pub fn highlight_hits(
         if hits[i].slide == slide_index
             && let Some((affine, body, size)) = text_frame(slide, target)
         {
-            let lay = layout_text_box(fonts, body, size);
+            let lay = layout_text_box(fonts, &body, size);
             out.push(DisplayItem::PushTransform(affine));
             for (k, h) in hits.iter().enumerate().take(end).skip(i) {
                 let Place::Text { paragraph, .. } = h.place else {
@@ -85,7 +86,10 @@ pub fn highlight_hits(
 }
 
 /// 文字の枠の「枠の座標 → スライドの座標」の変換・文字・枠の大きさ。描画（`Builder::shape`）と同じ変換。
-fn text_frame<'a>(slide: &'a Slide, target: &TextTarget) -> Option<(Affine, &'a TextBody, Size)> {
+fn text_frame<'a>(
+    slide: &'a Slide,
+    target: &TextTarget,
+) -> Option<(Affine, Cow<'a, TextBody>, Size)> {
     let (first, rest) = target.shape.path.split_first()?;
     let mut s: &Shape = slide.shapes.get(*first)?;
     let mut acc = Affine::IDENTITY;
@@ -113,16 +117,16 @@ fn text_frame<'a>(slide: &'a Slide, target: &TextTarget) -> Option<(Affine, &'a 
             let (at, inner) = super::text_rect(g, size);
             Some((
                 mul(text, Affine::translate(at.x, at.y)),
-                g.text.as_ref()?,
+                Cow::Borrowed(g.text.as_ref()?),
                 inner,
             ))
         }
         (ShapeKind::Table(table), Some((r, c))) => {
-            let cell = table.rows.get(r)?.cells.get(c)?;
+            let body = super::table_text(table, r, c)?;
             let rect = table_cell_rect(table, r, c)?;
             Some((
                 mul(text, Affine::translate(rect.x, rect.y)),
-                &cell.text,
+                body,
                 Size {
                     width: rect.width,
                     height: rect.height,

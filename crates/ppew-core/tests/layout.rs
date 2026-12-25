@@ -192,6 +192,7 @@ fn sample_slide() -> Slide {
     rotated.rotation = 45 * 60_000;
     rotated.flip_h = true;
     let table = Table {
+        style: None,
         band_row: false,
         first_row: false,
         column_widths: vec![pt(100.0), pt(100.0)],
@@ -1076,4 +1077,68 @@ fn text_of_a_diamond_is_laid_out_in_its_inner_rectangle() {
         (at.x, at.y, size.width, size.height),
         (50.0, 25.0, 100.0, 50.0)
     );
+}
+
+#[test]
+fn styled_table_header_is_filled_and_white_bold() {
+    let cell = |text: &str| TableCell {
+        text: TextBody {
+            paragraphs: vec![Paragraph {
+                line_spacing: 1.0,
+                runs: vec![Run {
+                    text: text.into(),
+                    props: RunProps::default(),
+                }],
+                ..Paragraph::default()
+            }],
+            ..TextBody::default()
+        },
+        grid_span: 1,
+        row_span: 1,
+        ..TableCell::default()
+    };
+    let row = |text| TableRow {
+        height: pt(20.0),
+        cells: vec![cell(text)],
+        source: None,
+    };
+    let accent = Color::rgb(10, 20, 30);
+    let table = Table {
+        column_widths: vec![pt(100.0)],
+        rows: vec![row("見出し"), row("本文")],
+        first_row: true,
+        band_row: true,
+        style: Some(TableStyle {
+            accent,
+            band: Color::rgb(1, 1, 1),
+            base: Color::rgb(2, 2, 2),
+            first_col: false,
+            last_row: false,
+        }),
+        ..Table::default()
+    };
+    let head = ppew_core::layout::table_text(&table, 0, 0).unwrap();
+    assert!(head.paragraphs[0].runs[0].props.bold);
+    assert_eq!(
+        head.paragraphs[0].runs[0].props.color,
+        Color::rgb(255, 255, 255)
+    );
+    let body = ppew_core::layout::table_text(&table, 1, 0).unwrap();
+    assert!(!body.paragraphs[0].runs[0].props.bold);
+    let list = run(&Slide {
+        shapes: vec![shape(tf(0.0, 0.0, 100.0, 40.0), ShapeKind::Table(table))],
+        ..Slide::default()
+    });
+    let fills: Vec<Color> = list
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::Fill {
+                paint: Paint::Solid(c),
+                ..
+            } => Some(*c),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fills, [accent, Color::rgb(1, 1, 1)]);
 }

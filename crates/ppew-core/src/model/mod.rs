@@ -588,6 +588,20 @@ pub struct Table {
     pub first_row: bool,
     /// `a:tblPr/@bandRow`（1行おきに塗る）。
     pub band_row: bool,
+    /// 表の様式（`a:tableStyleId`）の色。描くときだけ使い、セルには書き込まない。
+    pub style: Option<TableStyle>,
+}
+
+/// PowerPoint の「中間スタイル 2」系の表の色。1行目・1列目などの指定が無いセルに使う。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TableStyle {
+    pub accent: Color,
+    /// しま模様の濃い方。
+    pub band: Color,
+    /// 表全体の薄い塗り。
+    pub base: Color,
+    pub first_col: bool,
+    pub last_row: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

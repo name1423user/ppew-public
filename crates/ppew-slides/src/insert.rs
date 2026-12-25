@@ -479,6 +479,7 @@ pub fn insert_op(
                 source: None,
             };
             let table = Table {
+                style: None,
                 first_row: true,
                 band_row: true,
                 column_widths: vec![Emu(col_w); cols],

@@ -11,7 +11,8 @@
 
 use super::{EditError, Op, ShapeAddr};
 use crate::model::{
-    Emu, Fill, Paragraph, Presentation, Shape, ShapeKind, Table, TableCell, TableRow, TextBody,
+    Emu, Fill, Paragraph, Presentation, Shape, ShapeKind, Table, TableCell, TableRow, TableStyle,
+    TextBody,
 };
 
 /// 表のセルの範囲（行・列、両端を含む、順不同）。
@@ -114,6 +115,7 @@ struct Grid {
     cells: Vec<Vec<TableCell>>,
     blocks: Vec<Block>,
     first_row: bool,
+    style: Option<TableStyle>,
     band_row: bool,
 }
 
@@ -131,6 +133,7 @@ impl Grid {
             cells: t.rows.iter().map(|r| r.cells.clone()).collect(),
             blocks,
             first_row: t.first_row,
+            style: t.style,
             band_row: t.band_row,
         })
     }
@@ -150,6 +153,7 @@ impl Grid {
         }
         Table {
             first_row: self.first_row,
+            style: self.style,
             band_row: self.band_row,
             column_widths: self.widths,
             column_sources: self.col_src,
@@ -180,6 +184,7 @@ impl Grid {
             col_src: self.row_src,
             row_src: self.col_src,
             first_row: self.first_row,
+            style: self.style,
             band_row: self.band_row,
             cells: cols,
             blocks: self
@@ -310,6 +315,7 @@ impl Grid {
                 blocks: Vec::new(),
                 first_row: false,
                 band_row: false,
+                style: None,
             },
         );
         let mut t = taken.transpose();
@@ -608,6 +614,7 @@ mod tests {
         a.grid_span = 2;
         a.row_span = 2;
         Table {
+            style: None,
             band_row: false,
             first_row: false,
             column_widths: vec![Emu(100), Emu(200), Emu(300)],
@@ -970,6 +977,7 @@ mod tests {
     /// 幅 100・高さ 10 の格子。
     fn grid(rows: Vec<Vec<TableCell>>) -> Table {
         Table {
+            style: None,
             band_row: false,
             first_row: false,
             column_widths: vec![Emu(100); rows.first().map_or(0, Vec::len)],

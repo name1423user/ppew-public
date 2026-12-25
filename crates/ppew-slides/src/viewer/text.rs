@@ -69,9 +69,7 @@ fn text_geom(doc: &mut Doc) -> Option<Rc<TextGeom>> {
         return Some(g);
     }
     let (to_slide, size) = te::text_frame(&doc.presentation, &target)?;
-    let body = text_body(&doc.presentation, &target)
-        .cloned()
-        .unwrap_or_default();
+    let body = te::display_body(&doc.presentation, &target).unwrap_or_default();
     let layout = {
         let mut fonts = doc.fonts.lock().unwrap_or_else(|e| e.into_inner());
         layout_text_box(&mut fonts, &body, size)

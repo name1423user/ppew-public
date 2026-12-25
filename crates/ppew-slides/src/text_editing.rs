@@ -346,6 +346,16 @@ pub fn text_frame(pres: &Presentation, target: &TextTarget) -> Option<(Affine, S
     }
 }
 
+/// 画面の配置に使う文字（表の様式の見出しは白の太字）。
+pub fn display_body(pres: &Presentation, target: &TextTarget) -> Option<TextBody> {
+    if let (Some((r, c)), Some(ShapeKind::Table(t))) =
+        (target.cell, shape_at(pres, &target.shape).map(|s| &s.kind))
+    {
+        return ppew_core::layout::table_text(t, r, c).map(|b| b.into_owned());
+    }
+    text_body(pres, target).cloned()
+}
+
 /// 図形の文字を配置する大きさ（プリセット形状の文字の枠）。
 pub(crate) fn text_box_size(shape: &Shape) -> Size {
     let size = Size {
