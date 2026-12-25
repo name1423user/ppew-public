@@ -781,3 +781,39 @@ fn text_edit_one_line_paragraph_can_grow_up_to_the_right_margin() {
         Ok(EditResult::Overflow { .. })
     ));
 }
+
+/// `para()` の `/Resources` と `/Font` を間接参照に（`inherit` なら親のページの木に）移した物。
+fn with_indirect_resources(inherit: bool) -> Vec<u8> {
+    use lopdf::Object;
+    let mut doc = lopdf::Document::load_mem(&para()).unwrap();
+    let page = doc.page_iter().next().unwrap();
+    let dict = doc.get_dictionary_mut(page).unwrap();
+    let mut res = dict
+        .remove(b"Resources")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .clone();
+    let parent = dict.get(b"Parent").unwrap().as_reference().unwrap();
+    let font = res.remove(b"Font").unwrap();
+    let font = doc.add_object(font);
+    res.set("Font", font);
+    let res = Object::Reference(doc.add_object(res));
+    let owner = if inherit { parent } else { page };
+    doc.get_dictionary_mut(owner).unwrap().set("Resources", res);
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+#[test]
+fn text_edit_works_with_indirect_and_inherited_resources() {
+    let l = Limits::default();
+    for inherit in [false, true] {
+        let src = with_indirect_resources(inherit);
+        let b = blocks(&src);
+        let out = edit_block(&src, 0, &b[0], "new words", &l).unwrap();
+        assert_eq!(&out[..src.len()], src.as_slice());
+        assert_eq!(texts(&blocks(&out)[0]), vec!["new words"], "{inherit}");
+    }
+}
