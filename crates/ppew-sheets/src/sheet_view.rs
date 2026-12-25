@@ -2730,6 +2730,7 @@ mod tests {
     fn pointer_and_wheel_conversions() {
         let l = Layout {
             zoom: 1.0,
+            covered: 0.0,
             grid_origin: (10.0, 68.0),
             grid_size: (500.0, 400.0),
         };
@@ -3122,6 +3123,7 @@ mod tests {
         assert!(b.commit_edit());
         let l = Layout {
             zoom: 1.0,
+            covered: 0.0,
             grid_origin: (0.0, 0.0),
             grid_size: (100.0, 100.0),
         };
@@ -3153,6 +3155,7 @@ mod tests {
         let mut b = fixture_book("calc_basic.xlsx");
         let l = Layout {
             zoom: 1.0,
+            covered: 0.0,
             grid_origin: (10.0, 68.0),
             grid_size: (500.0, 400.0),
         };
@@ -3236,6 +3239,7 @@ mod tests {
         let mut b = fixture_book("calc_basic.xlsx");
         let l = Layout {
             zoom: 1.0,
+            covered: 0.0,
             grid_origin: (10.0, 68.0),
             grid_size: (500.0, 400.0),
         };
@@ -3670,6 +3674,7 @@ mod tests {
         assert_eq!(
             b.edit_bounds(&Layout {
                 zoom: 1.0,
+                covered: 0.0,
                 grid_origin: (0.0, 0.0),
                 grid_size: VP
             }),

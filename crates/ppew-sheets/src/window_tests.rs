@@ -1038,3 +1038,24 @@ fn preflight_lists_jumps_and_closes() {
     w.press("preflight-close");
     assert_eq!(count(&w), None);
 }
+
+#[gpui::test]
+fn selection_is_not_hidden_behind_the_bottom_bar() {
+    let dir = std::env::temp_dir().join(format!("ppew-covered-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.csv");
+    std::fs::write(&path, "1\r\n".repeat(200)).unwrap();
+    let mut w = open_file(&dir, path);
+    assert!(w.shown("notices"), "CSV の注意の帯が出る");
+    w.keys("secondary-down");
+    let (bottom, height) = w.update(|v, window, _| {
+        let l = v.layout(window);
+        let crate::Phase::Ready(b) = &v.phase else {
+            panic!("開けていない");
+        };
+        let bottom = crate::HDR_H + 200.0 * crate::ROW_H - b.state.scroll.1;
+        assert!(l.covered >= 36.0, "帯の高さを測れていない");
+        (bottom, l.grid_size.1 - l.covered)
+    });
+    assert!(height > 0.0 && bottom <= height + 0.5, "{bottom} {height}");
+}
