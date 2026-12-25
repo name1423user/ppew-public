@@ -139,6 +139,8 @@ struct SheetsApp {
     /// 外での変更の帯・通知の帯（出ているときだけ F6 で回る。外での変更が先。焦点の枠は中のボタンに出る）。
     external_focus: FocusHandle,
     notice_focus: FocusHandle,
+    /// 表の下の端に重ねた帯の高さ（描いた時に測る）。選んだセルが帯に隠れないように送る。
+    covered: Rc<Cell<f32>>,
     /// 表と数式バーのどちらに焦点があるか（道具バー・シートタブは焦点の持ち主で見る）。
     pane: Pane,
     /// 右パネルの開いている入力欄を描いた場所（IME の候補の窓の位置）。
@@ -185,6 +187,7 @@ impl SheetsApp {
             panel_focus: cx.focus_handle(),
             external_focus: cx.focus_handle(),
             notice_focus: cx.focus_handle(),
+            covered: Rc::default(),
             pane: Pane::Grid,
             field_bounds: Rc::default(),
             chart_fonts: Default::default(),
@@ -229,6 +232,7 @@ impl SheetsApp {
         let normal = self.panel.visible(w);
         let mut l = reader_mode::frame(w, h, self.reader(), normal);
         l.zoom = self.zoom;
+        l.covered = self.covered.get();
         l
     }
 
