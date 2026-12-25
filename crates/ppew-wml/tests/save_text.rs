@@ -68,7 +68,7 @@ fn run(t: &str, bold: bool, italic: bool) -> Run {
 
 fn para(runs: Vec<Run>) -> Paragraph {
     Paragraph {
-        runs,
+        runs: runs.into(),
         ..Default::default()
     }
 }

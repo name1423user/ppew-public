@@ -20,7 +20,7 @@ fn run(part: &str, index: usize) -> Run {
 fn para(source: Source, runs: Vec<Run>) -> Paragraph {
     Paragraph {
         source,
-        runs,
+        runs: runs.into(),
         ..Default::default()
     }
 }

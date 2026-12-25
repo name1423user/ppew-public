@@ -118,7 +118,8 @@ mod tests {
             runs: vec![Run {
                 text: "abcd".into(),
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         }));
         let mut ed = Editor::new(doc);

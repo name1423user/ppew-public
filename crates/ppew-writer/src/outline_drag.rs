@@ -66,7 +66,8 @@ mod outline_drag {
             runs: vec![Run {
                 text: text.into(),
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         })
     }

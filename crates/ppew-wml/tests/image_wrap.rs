@@ -7,7 +7,8 @@ fn ed() -> Editor {
         runs: vec![Run {
             text: "あいう".into(),
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     })];
     Editor::new(d)

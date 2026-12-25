@@ -204,7 +204,8 @@ impl Editor {
                 run(format!("{} ", seq.label), None),
                 run("1".into(), Some(field)),
                 run(" ".into(), None),
-            ],
+            ]
+            .into(),
             ..Default::default()
         };
         let mut body = doc.body.clone();

@@ -23,7 +23,8 @@ fn doc(texts: &[&str]) -> Document {
                     runs: vec![Run {
                         text: (*t).into(),
                         ..Default::default()
-                    }],
+                    }]
+                    .into(),
                     ..Default::default()
                 })
             })
@@ -189,7 +190,8 @@ fn run_size_and_color_reach_display_items() {
                 font: Some("MS Mincho".into()),
                 ..Default::default()
             },
-        ],
+        ]
+        .into(),
         ..Default::default()
     })];
     let g: Vec<(f32, Color, f32)> = glyph_items(&d, false)
@@ -503,7 +505,8 @@ fn footnotes_sit_at_the_page_bottom_and_endnotes_follow_the_body() {
             ..Default::default()
         },
         reference(2, true),
-    ];
+    ]
+    .into();
     let t = texts_at(&d);
     let got: Vec<&str> = t.iter().map(|t| t.0.as_str()).collect();
     // 番号、本文、文末脚注の段落、ページ下の脚注の順。
@@ -675,7 +678,8 @@ fn each_section_uses_its_own_paper_and_header() {
             runs: vec![Run {
                 text: text.into(),
                 ..Default::default()
-            }],
+            }]
+            .into(),
             source: from(index),
             ..Default::default()
         })
@@ -736,7 +740,8 @@ fn markdown_links_are_underlined_and_images_get_a_framed_alt_text() {
         run("前", None),
         run("先", Some(false)),
         run("絵", Some(true)),
-    ];
+    ]
+    .into();
     let b = layout_body(&d);
     let dl = page_display(&b, &paginate_body(&b)[0]);
     let colors: Vec<(&str, Color)> = dl
@@ -778,7 +783,8 @@ fn numbers_and_images_show_in_table_cells_and_headers() {
         runs: vec![Run {
             text: text.into(),
             ..Default::default()
-        }],
+        }]
+        .into(),
         numbering: Some(NumRef {
             num_id: 1,
             level: 0,

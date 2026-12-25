@@ -85,7 +85,7 @@ impl Editor {
             ..Default::default()
         });
         runs.extend(tail);
-        p.runs = runs;
+        p.runs = runs.into();
         self.run(Step::Body(pos.block, 1, vec![Block::Paragraph(p)]))
     }
 

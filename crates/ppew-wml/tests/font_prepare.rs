@@ -13,7 +13,8 @@ fn first_page() -> DisplayList {
                 text: "打鍵・書き出し iM".into(),
                 font,
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         })],
         ..Default::default()

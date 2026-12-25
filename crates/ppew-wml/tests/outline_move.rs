@@ -7,7 +7,8 @@ fn para(text: &str, style: Option<&str>) -> Block {
         runs: vec![Run {
             text: text.into(),
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     })
 }

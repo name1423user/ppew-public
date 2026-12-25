@@ -120,7 +120,8 @@ mod revisions_ui {
                 runs: vec![Run {
                     text: "abcdef".into(),
                     ..Default::default()
-                }],
+                }]
+                .into(),
                 revisions: vec![
                     mark(1, RevisionKind::Insert, 1, 3, ""),
                     mark(2, RevisionKind::Delete, 4, 4, "xy"),

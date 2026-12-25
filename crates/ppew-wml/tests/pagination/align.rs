@@ -119,7 +119,7 @@ fn caret_and_decorations_follow_alignment() {
         p.props.align = Some(Align::Center);
         Block::Paragraph(p)
     };
-    d.body = vec![para(vec![run("あ", None), sup]), para(vec![])];
+    d.body = vec![para(vec![run("あ", None), sup].into()), para(vec![].into())];
     let b = layout_body_view(&d, false, RevisionView::AllMarkup);
     let l = paginate_body(&b);
     let m = CaretMap::new(&d, &b, &l, RevisionView::AllMarkup);

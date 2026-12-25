@@ -178,7 +178,7 @@ mod tests {
             }],
             body: vec![Block::Paragraph(Paragraph {
                 style_id: Some("H".into()),
-                runs: vec![run("ab", true, None), run("cd", false, Some(21))],
+                runs: vec![run("ab", true, None), run("cd", false, Some(21))].into(),
                 ..Default::default()
             })],
             ..Default::default()

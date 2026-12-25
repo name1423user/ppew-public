@@ -994,7 +994,7 @@ impl TextInput {
         };
         let clip = Clip {
             paras: vec![Paragraph {
-                runs: vec![run],
+                runs: vec![run].into(),
                 ..Default::default()
             }],
         };
@@ -1646,7 +1646,7 @@ mod tests {
         let mut t = blank();
         let runs = |t: &TextInput| match &t.editor().document().body[0] {
             Block::Paragraph(p) => p.runs.clone(),
-            _ => vec![],
+            _ => vec![].into(),
         };
         t.commit("a");
         t.toggle(true);
@@ -1695,7 +1695,8 @@ mod tests {
                 runs: vec![Run {
                     text: t.into(),
                     ..Default::default()
-                }],
+                }]
+                .into(),
                 ..Default::default()
             })
         };

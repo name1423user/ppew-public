@@ -9,7 +9,8 @@ fn para(t: &str, bold: bool) -> Block {
             text: t.into(),
             bold,
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     })
 }
@@ -120,7 +121,8 @@ fn save_new_with_table_and_image() {
                     ..Default::default()
                 }),
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         }),
     ];

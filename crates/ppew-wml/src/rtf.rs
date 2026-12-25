@@ -211,7 +211,7 @@ impl<'a> Parser<'a> {
         self.flush_text();
         self.blocks += 1;
         let p = Block::Paragraph(Paragraph {
-            runs: std::mem::take(&mut self.runs),
+            runs: std::mem::take(&mut self.runs).into(),
             ..Default::default()
         });
         if self.in_row {

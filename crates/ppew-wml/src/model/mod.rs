@@ -1,5 +1,7 @@
 //! 文書モデル（SPEC 13章）。元の XML への対応づけ（`Source`）を各要素が持ち、
 //! 保存では変えた要素だけを書き直す（D-064・D-068 と同じ考え）。
+use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 
 /// 元の XML の場所: 部品名と、その親要素の中での子要素の位置（0 始まり）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -82,11 +84,65 @@ pub enum Block {
     Other(Source),
 }
 
+/// 段落のラン。写しとは中身を共有し、書き換える段落だけ自分の分を持つ
+/// （開いた時の本文と今の本文で、変えていない段落を2部持たない）。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Runs(Arc<Vec<Run>>);
+
+impl Deref for Runs {
+    type Target = Vec<Run>;
+    fn deref(&self) -> &Vec<Run> {
+        &self.0
+    }
+}
+
+impl DerefMut for Runs {
+    fn deref_mut(&mut self) -> &mut Vec<Run> {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl From<Vec<Run>> for Runs {
+    fn from(v: Vec<Run>) -> Self {
+        Self(Arc::new(v))
+    }
+}
+
+impl FromIterator<Run> for Runs {
+    fn from_iter<I: IntoIterator<Item = Run>>(it: I) -> Self {
+        it.into_iter().collect::<Vec<_>>().into()
+    }
+}
+
+impl IntoIterator for Runs {
+    type Item = Run;
+    type IntoIter = std::vec::IntoIter<Run>;
+    fn into_iter(self) -> Self::IntoIter {
+        Arc::unwrap_or_clone(self.0).into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Runs {
+    type Item = &'a Run;
+    type IntoIter = std::slice::Iter<'a, Run>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Runs {
+    type Item = &'a mut Run;
+    type IntoIter = std::slice::IterMut<'a, Run>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.deref_mut().iter_mut()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Paragraph {
     pub style_id: Option<String>,
     pub numbering: Option<NumRef>,
-    pub runs: Vec<Run>,
+    pub runs: Runs,
     /// 段落自身の書式（`w:pPr`）。スタイルの指定は `resolve_style` 側。
     pub props: ParaProps,
     pub fields: Vec<Field>,

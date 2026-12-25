@@ -17,7 +17,8 @@ fn doc(n: usize) -> Document {
                 runs: vec![Run {
                     text: "x".into(),
                     ..Default::default()
-                }],
+                }]
+                .into(),
                 ..Default::default()
             })
         })

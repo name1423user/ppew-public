@@ -716,9 +716,9 @@ impl Editor {
                 let last = self.para(to.block)?;
                 let first_len = char_len(&p.runs);
                 if to.block == from.block {
-                    p.runs = remove_range(&p.runs, from.offset, to.offset);
+                    p.runs = remove_range(&p.runs, from.offset, to.offset).into();
                 } else {
-                    p.runs = remove_range(&p.runs, from.offset, usize::MAX);
+                    p.runs = remove_range(&p.runs, from.offset, usize::MAX).into();
                     let mut tail = runs_from(&last.runs, to.offset);
                     mark_moved(&mut tail, &last.source);
                     // 移した文字を後で消しても保存がなくなる段落を確かめられるように、空のランを置く
@@ -852,7 +852,8 @@ impl Editor {
                 let p = self.checked(pos)?;
                 let mut left = p.clone();
                 let mut right = p.clone();
-                (left.runs, right.runs) = divide_runs(&p.runs, pos.offset);
+                let (a, b) = divide_runs(&p.runs, pos.offset);
+                (left.runs, right.runs) = (a.into(), b.into());
                 // 新しい id が要るのは印を分けるときだけ（文書全体を舐めるので、印が無ければ数えない）
                 if !p.revisions.is_empty() {
                     let mut next = next_revision_id(&self.doc).max(self.revision_floor);

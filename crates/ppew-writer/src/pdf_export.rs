@@ -101,7 +101,8 @@ mod tests {
                 runs: vec![Run {
                     text: text.into(),
                     ..Default::default()
-                }],
+                }]
+                .into(),
                 ..Default::default()
             })
         };
