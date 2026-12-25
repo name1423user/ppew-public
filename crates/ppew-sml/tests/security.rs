@@ -2016,3 +2016,17 @@ fn s22_open_big_chart_reads_axis_title_in_linear_time() {
     let ratio = l / s.max(1e-9);
     assert!(ratio < 8.0, "開く時間が 2 乗に近い（比 {ratio:.1}）");
 }
+
+/// openpyxl はコメントの関係を絶対パスで書く。IronCalc がそのままでは開けないので直してから渡す。
+#[test]
+fn absolute_comment_target_from_openpyxl_opens() {
+    let rels = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="c" Type="{RT}/comments" Target="/xl/comments/comment1.xml"/></Relationships>"#
+    );
+    let b = build(|p| {
+        p.push(("xl/worksheets/_rels/sheet1.xml.rels".into(), rels.into()));
+        p.push(("xl/comments/comment1.xml".into(), br#"<?xml version="1.0"?><comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors><author>a</author></authors><commentList><comment ref="A1" authorId="0"><text><t>note</t></text></comment></commentList></comments>"#.to_vec()));
+    });
+    let e = err(&b);
+    assert!(e.is_none(), "{e:?}");
+}
