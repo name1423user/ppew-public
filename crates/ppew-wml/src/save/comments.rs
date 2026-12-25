@@ -10,6 +10,7 @@ use super::body::open_tag_bytes;
 use super::parts::{CT_WML, Ctx, DECL, R, W, append_to_root, rels_name};
 use super::raw::{Raw, esc, parse_raw, splice};
 use crate::edit::Editor;
+use crate::edit::Pos;
 use crate::model::{Block, Comment, Paragraph};
 use ppew_core::package::Package;
 use ppew_ooxml::SaveError;
@@ -351,6 +352,10 @@ fn para_marks(
     }
     marks.sort_by_key(|m| m.0);
     let total: usize = para.runs.iter().map(|r| r.text.chars().count()).sum();
+    // `usize::MAX` は段落の末尾。
+    for m in marks.iter_mut().filter(|m| m.0 == usize::MAX) {
+        m.0 = total;
+    }
     if marks.last().is_some_and(|m| m.0 > total) {
         return Err(no("コメントの範囲が段落の外です"));
     }
@@ -484,6 +489,25 @@ fn body_marks(
             return Err(no("範囲の無い新しいコメントは保存できません"));
         };
         let id = c.id;
+        // 印は段落にしか置けない。表などに当たった分は近くの段落へ寄せる。
+        let near = |at: Pos| {
+            let is_p = |i: &usize| body.kids.get(*i).is_some_and(|k| k.name == "p");
+            if is_p(&at.block) {
+                return Ok(at);
+            }
+            let after = (at.block..body.kids.len()).find(is_p);
+            let found = after.map(|block| Pos { block, offset: 0 }).or_else(|| {
+                let block = (0..at.block.min(body.kids.len())).rev().find(is_p)?;
+                let offset = usize::MAX;
+                Some(Pos { block, offset })
+            });
+            found.ok_or(())
+        };
+        // 段落が1つも無ければ、保存を止めずに印だけ省く。
+        let (Ok(from), Ok(to)) = (near(from), near(to)) else {
+            continue;
+        };
+        let to = to.max(from);
         per.entry(from.block).or_default().push((
             from.offset,
             format!("<{pfx}commentRangeStart {pfx}id=\"{id}\"/>"),
