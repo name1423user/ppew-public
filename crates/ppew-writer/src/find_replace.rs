@@ -158,7 +158,9 @@ impl FindBar {
             ("斜体のみ".into(), o.italic.is_some()),
             ("下線のみ".into(), o.underline.is_some()),
             (
-                format!("スタイル: {}", style.as_deref().unwrap_or("指定なし")),
+                style
+                    .as_deref()
+                    .map_or_else(|| "スタイル".into(), |s| format!("スタイル: {s}")),
                 o.style.is_some(),
             ),
         ]

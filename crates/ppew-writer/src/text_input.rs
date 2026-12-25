@@ -1431,6 +1431,14 @@ impl TextInput {
         self.do_edit(run_style_ui::edit(c, from, to));
     }
 
+    /// Ctrl/⌘+Enter。段落を分けて、後ろの段落の前で改ページする。元に戻すのは1回。
+    pub fn break_page(&mut self) {
+        self.editor.begin_group();
+        self.key(Key::Enter, false);
+        self.set_para(Para::PageBreakBefore(true));
+        self.editor.end_group();
+    }
+
     /// 選択（無ければキャレット）にかかる段落すべてに段落の書式を当てる。
     pub fn set_para(&mut self, what: Para) {
         // セルの中の段落の前では改ページできない。

@@ -1566,6 +1566,11 @@ fn secondary_enter_breaks_the_page_at_the_caret() {
     assert_eq!(a.text(), "あい\nうえ");
     assert_eq!(a.para(1).props.page_break_before, Some(true));
     assert_eq!(a.read(|v| v.open.as_ref().unwrap().prepared.len()), 2);
+    a.keys("secondary-z");
+    assert_eq!(a.text(), "あいうえ");
+    a.keys("secondary-shift-z");
+    assert_eq!(a.text(), "あい\nうえ");
+    assert_eq!(a.para(1).props.page_break_before, Some(true));
 }
 
 #[test]

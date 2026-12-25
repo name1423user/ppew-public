@@ -142,6 +142,8 @@ pub(crate) enum Step {
     Styled(usize, usize, Vec<Block>, Vec<Style>),
     /// 本文の差し替えでコメントの範囲も動いた。戻す時は範囲ごと置き換える。
     Anchored(Box<Step>, Vec<Comment>),
+    /// まとめて1回で戻す歩（当てる順）。
+    Many(Vec<Step>),
 }
 
 /// 段落の文字をつないだ並び（段落の間は改行、表は1字）。
@@ -263,6 +265,8 @@ pub struct Editor {
     pub(crate) revision_floor: i32,
     undo: VecDeque<Step>,
     redo: Vec<Step>,
+    /// まとめている最中なら、これまでの歩数。
+    group: Option<usize>,
 }
 
 pub(crate) fn char_len(runs: &[Run]) -> usize {
@@ -492,6 +496,7 @@ impl Editor {
             doc,
             undo: VecDeque::new(),
             redo: Vec::new(),
+            group: None,
         }
     }
 
@@ -546,6 +551,7 @@ impl Editor {
             revision_floor: self.revision_floor,
             undo: VecDeque::new(),
             redo: Vec::new(),
+            group: None,
         }
     }
 
@@ -980,6 +986,9 @@ impl Editor {
     /// 差し替えて、逆操作を履歴に積む。
     pub(crate) fn run(&mut self, step: Step) -> Result<(), EditError> {
         let inv = self.splice(step)?;
+        if let Some(n) = &mut self.group {
+            *n += 1;
+        }
         self.redo.clear();
         if self.undo.len() == UNDO_LIMIT {
             self.undo.pop_front();
@@ -990,6 +999,14 @@ impl Editor {
 
     /// 差し替えて逆操作を返す。本文が変われば、コメントの範囲も文字に付いて動かす。
     fn splice(&mut self, step: Step) -> Result<Step, EditError> {
+        if let Step::Many(steps) = step {
+            let mut inv = steps
+                .into_iter()
+                .map(|s| self.splice(s))
+                .collect::<Result<Vec<_>, _>>()?;
+            inv.reverse();
+            return Ok(Step::Many(inv));
+        }
         if let Step::Anchored(inner, comments) = step {
             let inv = self.splice_raw(*inner)?;
             let old = std::mem::replace(&mut self.doc.comments, comments);
@@ -1054,7 +1071,7 @@ impl Editor {
                     on,
                 )));
             }
-            Step::Anchored(..) => return Err(EditError::OutOfRange),
+            Step::Anchored(..) | Step::Many(_) => return Err(EditError::OutOfRange),
             Step::Layout(sec, hf) => {
                 return Ok(Step::Layout(
                     std::mem::replace(&mut self.doc.sections, sec),
@@ -1084,6 +1101,20 @@ impl Editor {
                 true
             }
             Err(_) => false,
+        }
+    }
+
+    /// ここから `end_group` までの操作を、1回の「元に戻す」にまとめる。
+    pub fn begin_group(&mut self) {
+        self.group = Some(0);
+    }
+
+    pub fn end_group(&mut self) {
+        let n = self.group.take().unwrap_or(0).min(self.undo.len());
+        if n > 1 {
+            let mut steps: Vec<Step> = self.undo.split_off(self.undo.len() - n).into();
+            steps.reverse();
+            self.undo.push_back(Step::Many(steps));
         }
     }
 

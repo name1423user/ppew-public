@@ -111,12 +111,12 @@ impl WriterApp {
                     "fb-find",
                     &bar.find,
                     bar.active && !bar.on_replace,
-                    200.,
+                    150.,
                     "検索",
                 )
                 .on_click(self.focus_field(false, cx)),
             )
-            .child(text(bar.status(), 11., theme::TEXT_MUTED).min_w(px(80.)));
+            .child(text(bar.status(), 11., theme::TEXT_MUTED).min_w(px(56.)));
         for (i, glyph, name, forward) in [
             (0usize, icon::UP, "前へ（⇧Enter）", false),
             (1, icon::DOWN, "次へ（Enter）", true),
@@ -139,7 +139,7 @@ impl WriterApp {
                     "fb-repl",
                     &bar.replace,
                     bar.active && bar.on_replace,
-                    200.,
+                    150.,
                     "置換後の文字",
                 )
                 .on_click(self.focus_field(true, cx)),
