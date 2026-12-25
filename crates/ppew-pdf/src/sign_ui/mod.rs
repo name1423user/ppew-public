@@ -26,7 +26,11 @@ use crate::signature_ui::{Kind, Pad, Registered};
 
 pub const KEYCHAIN_DELETE_FAILED: &str = "キーチェーンの登録を消せませんでした";
 pub const SIGNED_TEXT: &str = "署名しました";
-pub const SAVE_FIRST_TEXT: &str = "未保存の変更があります。先に保存（⌘S）してから署名してください";
+pub const SAVE_FIRST_TEXT: &str = if cfg!(target_os = "macos") {
+    "未保存の変更があります。先に保存（⌘S）してから署名してください"
+} else {
+    "未保存の変更があります。先に保存（Ctrl+S）してから署名してください"
+};
 pub const NO_PATH_TEXT: &str = "パスワード付きの PDF には、まだ署名できません";
 pub const BUSY_TEXT: &str = "保存中は署名できません";
 pub const NO_CERT_TEXT: &str = "証明書（.p12 / .pfx）を選んでください";

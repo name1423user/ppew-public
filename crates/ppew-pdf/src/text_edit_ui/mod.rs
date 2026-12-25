@@ -30,8 +30,11 @@ pub const NO_TEXT_HINT: &str = "そこには編集できる文字がありませ
 pub const UNAPPLIED_HINT: &str = "先に「適用」か「やめる」を押してください";
 pub const UNSUPPORTED_TEXT: &str = "この部分の文字は編集できません。元のファイルは変えていません";
 pub const UNREADABLE_TEXT: &str = "読み取れない文字があるので、この部分は編集できません";
-pub const SAVE_FIRST_TEXT: &str =
-    "未保存の変更があります。先に保存（⌘S）してから文字を編集してください";
+pub const SAVE_FIRST_TEXT: &str = if cfg!(target_os = "macos") {
+    "未保存の変更があります。先に保存（⌘S）してから文字を編集してください"
+} else {
+    "未保存の変更があります。先に保存（Ctrl+S）してから文字を編集してください"
+};
 pub const NO_PATH_TEXT: &str = crate::sign_cert_ui::ENCRYPTED_TEXT;
 pub const BUSY_TEXT: &str = "保存中は文字を編集できません";
 

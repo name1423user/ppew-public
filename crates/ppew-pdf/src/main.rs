@@ -1952,7 +1952,11 @@ impl PdfApp {
             a.delete_selected(m);
         });
         if had && self.annot.selected.is_none() {
-            self.annot.status = Some("注釈を削除しました（⌘Z で戻せます）");
+            self.annot.status = Some(if cfg!(target_os = "macos") {
+                "注釈を削除しました（⌘Z で戻せます）"
+            } else {
+                "注釈を削除しました（Ctrl+Z で戻せます）"
+            });
         }
     }
 
@@ -1987,9 +1991,17 @@ impl PdfApp {
         let (before, after) = text.split_at(p.input.cursor().min(text.len()));
         let shown = format!("{before}\u{2502}{after}");
         let ok_label = if p.edit.is_some() {
-            "決定（⌘Enter）"
+            if cfg!(target_os = "macos") {
+                "決定（⌘Enter）"
+            } else {
+                "決定（Ctrl+Enter）"
+            }
         } else {
-            "追加（⌘Enter）"
+            if cfg!(target_os = "macos") {
+                "追加（⌘Enter）"
+            } else {
+                "追加（Ctrl+Enter）"
+            }
         };
         // 注釈を置く場所のすぐそばに出す（窓からはみ出すときは内側へ寄せる）。
         let at = self.annot_window_point(&p.created.annotation);
