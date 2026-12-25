@@ -527,6 +527,44 @@ fn shrink_op(pres: &Presentation, fonts: &mut FontSystem, target: &TextTarget) -
     })
 }
 
+/// 開いた直後に、文字がはみ出す表の行を伸ばす。行の高さは下限（PowerPoint と同じ）で、ほかのソフトが
+/// 作ったファイルは文字より低いことがある。開いた時の資料モデルごと直すので、表を編集しない限り
+/// ファイルは変わらない。
+pub fn fit_table_rows(pres: &mut Presentation, fonts: &mut FontSystem) {
+    fn tables(shapes: &[Shape], at: &mut Vec<usize>, out: &mut Vec<(Vec<usize>, usize, usize)>) {
+        for (i, s) in shapes.iter().enumerate().filter(|(_, s)| !s.inherited) {
+            at.push(i);
+            match &s.kind {
+                ShapeKind::Group { children, .. } => tables(children, at, out),
+                ShapeKind::Table(t) => {
+                    for (r, row) in t.rows.iter().enumerate() {
+                        for (c, cell) in row.cells.iter().enumerate() {
+                            let typed = cell.text.paragraphs.iter().any(|p| !p.runs.is_empty());
+                            if typed && !cell.merged {
+                                out.push((at.clone(), r, c));
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            at.pop();
+        }
+    }
+    let mut history = History::new();
+    for slide in 0..pres.slides.len() {
+        let mut cells = Vec::new();
+        tables(&pres.slides[slide].shapes, &mut Vec::new(), &mut cells);
+        for (path, r, c) in cells {
+            let addr = ShapeAddr { slide, path };
+            for op in grow_row(pres, fonts, &addr, (r, c)).unwrap_or_default() {
+                // 断られる操作は無い（今ある図形の大きさだけを変える）
+                let _ = history.apply(pres, op);
+            }
+        }
+    }
+}
+
 /// 寸法 `size` の枠に上寄せで置いたときに文字が必要とする高さ（EMU、下の余白まで）。
 fn text_need(fonts: &mut FontSystem, body: &TextBody, size: Size) -> Option<f32> {
     let body = TextBody {
@@ -2030,5 +2068,34 @@ mod group_tests {
         assert!(scale(&pres) < 1.0, "{}", scale(&pres));
         apply(&mut pres, body);
         assert_eq!(scale(&pres), 1.0);
+    }
+
+    #[test]
+    fn short_table_rows_grow_on_open_without_touching_the_file() {
+        let mut pres = crate::slide_ops::blank_deck();
+        let what = crate::insert::Insert::Table { rows: 2, cols: 2 };
+        let (op, i) = crate::insert::insert_op(&pres, 0, what, |_| false).unwrap();
+        History::new().apply(&mut pres, op).unwrap();
+        let ShapeKind::Table(t) = &mut pres.slides[0].shapes[i].kind else {
+            panic!("表でない");
+        };
+        t.rows[0].cells[0].text.paragraphs[0]
+            .runs
+            .push(ppew_core::model::Run {
+                text: "長い文章".repeat(80),
+                props: RunProps::default(),
+            });
+        let before = t.rows[0].height;
+        let frame = pres.slides[0].shapes[i].transform.rect.height;
+        fit_table_rows(&mut pres, &mut FontSystem::bundled_only());
+        let shape = &pres.slides[0].shapes[i];
+        let ShapeKind::Table(t) = &shape.kind else {
+            panic!("表でない");
+        };
+        assert!(t.rows[0].height > before);
+        assert_eq!(
+            shape.transform.rect.height.0 - frame.0,
+            t.rows[0].height.0 - before.0
+        );
     }
 }
