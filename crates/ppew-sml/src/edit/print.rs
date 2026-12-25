@@ -61,6 +61,12 @@ impl Workbook {
                 }
             });
         }
+        if !st.cols {
+            p.title_rows = p.title_rows.and_then(|(a, b)| {
+                let (a, b) = (shift(a, false), shift(b, true));
+                (a <= b).then_some((a as u32, b as u32))
+            });
+        }
         let breaks = if st.cols {
             &mut p.col_breaks
         } else {

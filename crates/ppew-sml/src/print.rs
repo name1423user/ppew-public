@@ -32,6 +32,8 @@ pub struct PrintSetupInfo {
     pub row_breaks: Vec<u32>,
     /// 手動の改ページ（`<colBreaks>`）。値は改ページの後の最初の列（0 始まり）。扱いは `row_breaks` と同じ。
     pub col_breaks: Vec<u32>,
+    /// 各ページの上に繰り返す見出しの行（`_xlnm.Print_Titles`。0 始まり・両端を含む）。
+    pub title_rows: Option<(u32, u32)>,
     /// 開いた後に用紙・向き・拡大縮小を変えた（保存でシートの XML を書き換える）。
     pub page_edited: bool,
     /// 開いた後に印刷範囲を変えた（保存で `_xlnm.Print_Area` を書き換える）。
@@ -56,6 +58,7 @@ impl Default for PrintSetupInfo {
             fit_to_width_pages: None,
             row_breaks: Vec::new(),
             col_breaks: Vec::new(),
+            title_rows: None,
             page_edited: false,
             area_edited: false,
         }
@@ -82,7 +85,14 @@ impl Workbook {
             })
             .collect();
         if let Ok(b) = pkg.read_xml_part("/xl/workbook.xml") {
-            for (i, a) in print_areas(&b) {
+            for (i, a) in print_names(&b, "_xlnm.Print_Titles", parse_title_rows) {
+                if book.get(i).is_some_and(Option::is_some)
+                    && let Some(p) = self.prints.get_mut(book.iter().take(i).flatten().count())
+                {
+                    p.title_rows = Some(a);
+                }
+            }
+            for (i, a) in print_names(&b, "_xlnm.Print_Area", parse_range) {
                 // localSheetId は <sheets> の並び（グラフシートも数える）。ワークシートの番号に直す
                 if book.get(i).is_some_and(Option::is_some)
                     && let Some(p) = self.prints.get_mut(book.iter().take(i).flatten().count())
@@ -198,8 +208,8 @@ fn parse_sheet(xml: &[u8]) -> PrintSetupInfo {
     p
 }
 
-/// workbook.xml の `_xlnm.Print_Area`（localSheetId → 範囲）。
-fn print_areas(xml: &[u8]) -> Vec<(usize, (u32, u32, u32, u32))> {
+/// workbook.xml の `name` の定義（localSheetId → `parse` した値）。
+fn print_names<T>(xml: &[u8], name: &str, parse: fn(&str) -> Option<T>) -> Vec<(usize, T)> {
     let mut out = Vec::new();
     let mut r = Reader::from_reader(xml);
     let mut buf = Vec::new();
@@ -208,7 +218,7 @@ fn print_areas(xml: &[u8]) -> Vec<(usize, (u32, u32, u32, u32))> {
         match ev {
             Event::Start(e) if e.local_name().as_ref() == b"definedName" => {
                 let a = attrs(&e);
-                cur = if get(&a, "name") == Some("_xlnm.Print_Area") {
+                cur = if get(&a, "name") == Some(name) {
                     num(&a, "localSheetId")
                 } else {
                     None
@@ -216,7 +226,7 @@ fn print_areas(xml: &[u8]) -> Vec<(usize, (u32, u32, u32, u32))> {
             }
             Event::Text(t) => {
                 if let (Some(i), Ok(s)) = (cur, t.decode())
-                    && let Some(rng) = parse_range(&s)
+                    && let Some(rng) = parse(&s)
                 {
                     out.push((i, rng));
                 }
@@ -228,6 +238,21 @@ fn print_areas(xml: &[u8]) -> Vec<(usize, (u32, u32, u32, u32))> {
         buf.clear();
     }
     out
+}
+
+/// `Sheet1!$A:$B,Sheet1!$1:$2` の行の指定（0 始まり）。列の指定は読まない。
+fn parse_title_rows(s: &str) -> Option<(u32, u32)> {
+    s.split(',').find_map(|part| {
+        let (a, b) = part.rsplit('!').next()?.split_once(':')?;
+        let row = |v: &str| {
+            v.trim_start_matches('$')
+                .parse::<u32>()
+                .ok()?
+                .checked_sub(1)
+        };
+        let (a, b) = (row(a)?, row(b)?);
+        Some((a.min(b), a.max(b)))
+    })
 }
 
 fn parse_cell(s: &str) -> Option<(u32, u32)> {
@@ -258,13 +283,16 @@ mod tests {
     #[test]
     fn print_area_ends_with_defined_name() {
         let xml = br#"<workbook><definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">Sheet1!$B$2:$D$10</definedName></definedNames><x>C3</x></workbook>"#;
-        assert_eq!(print_areas(xml), vec![(0, (1, 1, 9, 3))]);
+        assert_eq!(
+            print_names(xml, "_xlnm.Print_Area", parse_range),
+            vec![(0, (1, 1, 9, 3))]
+        );
     }
 
     #[test]
     fn print_area_only_from_defined_name() {
         let xml = br#"<workbook><other name="_xlnm.Print_Area" localSheetId="0">A1:B2</other></workbook>"#;
-        assert_eq!(print_areas(xml), vec![]);
+        assert_eq!(print_names(xml, "_xlnm.Print_Area", parse_range), vec![]);
     }
 
     #[test]
@@ -380,5 +408,13 @@ mod tests {
             (bad.fit_to_width_pages, bad.fit_to_height),
             (Some(1), Some(1))
         );
+    }
+
+    #[test]
+    fn print_titles_rows_are_read() {
+        assert_eq!(parse_title_rows("'表 1'!$1:$2"), Some((0, 1)));
+        assert_eq!(parse_title_rows("S!$A:$B,S!$3:$3"), Some((2, 2)));
+        assert_eq!(parse_title_rows("S!$A:$B"), None);
+        assert_eq!(parse_title_rows("S!$0:$1"), None);
     }
 }

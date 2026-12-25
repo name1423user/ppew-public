@@ -876,7 +876,12 @@ impl Workbook {
     pub(crate) fn date_field(&self, sheet: u32, row: i32, col: i32) -> Option<String> {
         let fmt = self.model.get_style_for_cell(sheet, row, col).ok()?.num_fmt;
         let fmt = fmt.to_ascii_lowercase();
-        let negative = matches!(self.value(sheet, row, col), Value::Number(n) if n < 0.0);
+        let value = self.value(sheet, row, col);
+        // 「円」「△」は見た目のまま書き戻す（数だけにすると単位や印が消える）
+        if matches!(value, Value::Number(_)) && fmt.contains(['円', '△', '▲']) {
+            return Some(self.cell_text(sheet, row, col));
+        }
+        let negative = matches!(value, Value::Number(n) if n < 0.0);
         if negative || fmt == "general" || !fmt.contains(['y', 'd', 'h']) {
             return None;
         }

@@ -319,7 +319,7 @@ impl Workbook {
         out
     }
 
-    fn fmt_of(&self, s: &Style) -> CellFmt {
+    pub(crate) fn fmt_of(&self, s: &Style) -> CellFmt {
         let (h, v, wrap) = s.alignment.as_ref().map_or(
             (
                 HorizontalAlignment::General,

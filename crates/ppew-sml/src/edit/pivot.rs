@@ -350,7 +350,39 @@ impl Workbook {
             self.restore_structure(&snap)?;
             return Err(e);
         }
+        self.fit_pivot_columns(*at);
         Ok(snap)
+    }
+
+    /// Excel と同じく、ピボットだけの新しいシートは「行ラベル」などが切れない幅へ列を広げる（320px まで）。
+    fn fit_pivot_columns(&mut self, sheet: u32) {
+        let mut widths: BTreeMap<i32, f64> = BTreeMap::new();
+        for (r, c) in self.non_empty_cells(sheet) {
+            // 11pt（約14.7px）の見積り。全角は1文字分、半角は 0.55 文字分で、左右の余白を足す
+            let text = self.cell_text(sheet, r as i32 + 1, c as i32 + 1);
+            let chars: f64 = text
+                .chars()
+                .map(|ch| if ch.is_ascii() { 0.55 } else { 1.0 })
+                .sum();
+            let need = (chars * 14.7 + 12.0).min(320.0).ceil();
+            let w = widths.entry(c as i32 + 1).or_insert(crate::DEFAULT_COL_PX);
+            *w = w.max(need);
+        }
+        let Ok(ws) = self.model.workbook.worksheet_mut(sheet) else {
+            return;
+        };
+        // 保存で列の幅を書くために、変える前の形を控える
+        let open = super::layout_key(&ws.cols, &ws.rows);
+        self.history.layout_sheets.entry(sheet).or_insert(open);
+        for (col, width) in widths {
+            if width > crate::DEFAULT_COL_PX {
+                super::edit_cols(&mut ws.cols, col, col, true, |c| {
+                    // `width_to_file` は文字数（1文字 7px と余白 5px）
+                    c.width = crate::style::width_to_file((width - 5.0) / 7.0);
+                    c.custom_width = true;
+                });
+            }
+        }
     }
 
     /// shortcut: 行・列の挿入削除で location・元の範囲をずらしていないので、ずれた場所のセルを

@@ -918,16 +918,32 @@ fn unsaved_bar_for_content_that_cannot_be_saved_clears_after_undo() {
         let doc = b.doc.as_mut().unwrap();
         doc.wb.set_save_target(ppew_sml::SaveTarget::Any);
     });
-    // 行の挿入と、同じシートの入力規則はまだ一緒に保存できない。
+    // 行の挿入とグラフの追加はまだ一緒に保存できない。
     with_book(&mut w, |b| {
         b.sel.whole = Some(crate::ui_layout::Whole::Rows);
         assert!(b.run_structure(&crate::structure::StructCmd::InsertRows));
-        let rule = ppew_sml::Validation::new(vec![(1, 1, 1, 1)], ppew_sml::ValidationKind::Custom);
-        let rule = ppew_sml::Validation {
-            value1: "=TRUE".into(),
-            ..rule
+        let at = |row, col| ppew_sml::CellAnchor {
+            row,
+            col,
+            ..Default::default()
         };
-        let add = ppew_sml::Edit::AddValidation { sheet: 0, rule };
+        let add = ppew_sml::Edit::AddChart {
+            sheet: 0,
+            anchor: ppew_sml::ChartAnchor::TwoCell {
+                from: at(8, 2),
+                to: at(20, 8),
+            },
+            spec: ppew_sml::ChartSpec {
+                kind: ppew_core::model::ChartKind::Pie,
+                title: None,
+                legend: true,
+                gridlines: false,
+                x_title: None,
+                y_title: None,
+                colors: Vec::new(),
+                data: Some((0, (1, 1, 2, 2))),
+            },
+        };
         b.doc.as_mut().unwrap().apply(add).unwrap();
     });
     w.keys("secondary-s");
