@@ -305,7 +305,7 @@ impl WriterApp {
             v.message = Some(autosave::MSG_NO_CURRENT.into());
             return;
         }
-        let Ok(bytes) = std::fs::read(&at.0) else {
+        let Ok(bytes) = files::unpack(&at.0).and_then(|()| std::fs::read(&at.0)) else {
             v.message = Some(BROKEN.into());
             return;
         };

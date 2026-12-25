@@ -5398,6 +5398,7 @@ version = "1.6.9"
 dependencies = [
  "gpui",
  "ppew-core",
+ "sha2 0.11.3",
  "skrifa 0.49.0",
  "unicode-segmentation",
 ]

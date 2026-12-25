@@ -15,6 +15,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::backup_store;
+/// 控えを読む前に呼ぶ（古い控えは塊の一覧になっている。D-196）。
+pub use crate::backup_store::unpack;
+
 /// 手が止まってから保存するまで。
 pub const DELAY: Duration = Duration::from_secs(2);
 /// 同じファイルの控えの数。
@@ -187,12 +191,29 @@ fn keep_backup(
     {
         same.remove(i);
     }
-    for (path, _, _) in same.into_iter().skip(KEEP) {
-        if let Err(e) = fs::remove_file(&path) {
+    for (path, _, _) in same.iter().skip(KEEP) {
+        if let Err(e) = fs::remove_file(path) {
             eprintln!("古い控えを消せませんでした: {e}");
         }
     }
+    // 一番新しい控え（`dest`）は写しのまま、古いものは塊に分ける（D-196）。失敗してもそのまま残る。
+    for (path, _, _) in same.iter().take(KEEP).filter(|(p, _, _)| *p != dest) {
+        if let Err(e) = backup_store::pack(path) {
+            eprintln!("古い控えを小さくできませんでした: {e}");
+        }
+    }
+    sweep_chunks(dir, SystemTime::now());
     Ok(dest)
+}
+
+fn sweep_chunks(dir: &Path, now: SystemTime) {
+    let done = list(dir).and_then(|l| {
+        let paths: Vec<_> = l.into_iter().map(|(p, _, _)| p).collect();
+        backup_store::sweep(&paths, dir, now)
+    });
+    if let Err(e) = done {
+        eprintln!("使わなくなった控えの塊を消せませんでした: {e}");
+    }
 }
 
 /// 2つのファイルの中身が同じか（大きいファイルを丸ごと持たないように少しずつ比べる）。
@@ -227,6 +248,7 @@ pub fn prune_expired(dir: &Path, now: SystemTime) -> io::Result<usize> {
             }
         }
     }
+    sweep_chunks(dir, now);
     Ok(n)
 }
 
