@@ -8,6 +8,7 @@ mod caret_ui;
 mod close_ui;
 mod command_palette;
 mod comments_ui;
+mod drafts;
 mod edit_ui;
 mod external_change;
 mod find_replace;
@@ -290,6 +291,8 @@ struct WriterApp {
     loading: bool,
     load_seq: u64,
     recent: Vec<PathBuf>,
+    /// 起動画面に出す、戻せる控え。
+    drafts: Vec<(PathBuf, u128)>,
     error: Option<String>,
     outline_open: bool,
     /// 右の欄（閉じていれば `None`）。
@@ -447,6 +450,7 @@ impl WriterApp {
             need_focus: true,
             focus: cx.focus_handle(),
             recent: recent::load(),
+            drafts: drafts::list(),
             error: None,
             outline_open: panels.outline,
             source: Default::default(),
@@ -493,6 +497,10 @@ impl WriterApp {
             changed = true;
         }
         changed |= o.save.poll();
+        if o.save.draft_due(o.input.rev, Instant::now()) {
+            o.message = o.save.write_draft(o.input.editor(), o.input.rev).err();
+            changed = true;
+        }
         let md_ok = markdown_save::needs_confirm(
             o.save.path(),
             o.input.editor().document(),
@@ -578,8 +586,15 @@ impl WriterApp {
                 if edited {
                     self.pending_open = Some(path);
                 } else {
-                    recent::record(&path);
-                    self.recent = recent::load();
+                    // 控えは名前の無い書類なので、最近使った一覧には足さない。
+                    if !drafts::is_draft(&path) {
+                        recent::record(&path);
+                        self.recent = recent::load();
+                    }
+                    // 前の書類を捨てて開いた（聞いた後だけここに来る）。
+                    if let Some(o) = self.open.as_mut() {
+                        o.save.discard_draft();
+                    }
                     // 前の文書の保存の確認は持ち越さない。
                     self.md_ask = None;
                     self.menu = None;
@@ -1075,9 +1090,20 @@ impl WriterApp {
             return;
         }
         if m.secondary(cx) {
+            // 揃え（Word と同じ ⌘L・⌘E・⌘R・⌘J）は、本文に打てる時だけ。
+            let on_body = !self.reader.on && self.line_input().is_none();
+            if let Some(align) = screen_text::align_combo(key).filter(|_| on_body && !shift) {
+                self.act(cx, |t| t.set_align(align));
+                cx.stop_propagation();
+                return;
+            }
             match key {
                 "r" if shift => self.run_command(Command::ReaderMode, window, cx),
                 "n" => open_window(cx, true, None),
+                // 拡大縮小（PDF と同じキー）。0 は 100%。日本語配列の「+」は ";" のキー。
+                "=" | "+" | ";" => self.zoom_key(Some(true), cx),
+                "-" => self.zoom_key(Some(false), cx),
+                "0" => self.zoom_key(None, cx),
                 "o" => self.run_command(Command::Open, window, cx),
                 "p" if !shift => self.run_command(Command::Print, window, cx),
                 "f" => self.run_command(Command::Find, window, cx),

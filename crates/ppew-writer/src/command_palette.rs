@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use ppew_ui::line_input::LineInput;
 use ppew_ui::quick::{self, Quick};
 
+use ppew_wml::model::Align;
+
 use crate::run_style_ui::{COLORS, FONTS};
 use crate::styles_ui;
 use crate::text_input::{ALIGN_ITEMS, EFFECT_ITEMS, IN_CELL, PARA_ITEMS, Para};
@@ -276,12 +278,16 @@ pub fn entries() -> Vec<Entry> {
             key,
         )
     }));
-    v.extend(
-        ALIGN_ITEMS
-            .iter()
-            .enumerate()
-            .map(|(i, (name, _))| e(C::Align(i), name, "align 段落 配置 寄せ", "")),
-    );
+    v.extend(ALIGN_ITEMS.iter().enumerate().map(|(i, (name, align))| {
+        let key = match align {
+            Align::Left => sc("⌘L", "Ctrl+L"),
+            Align::Center => sc("⌘E", "Ctrl+E"),
+            Align::Right => sc("⌘R", "Ctrl+R"),
+            Align::Justify => sc("⌘J", "Ctrl+J"),
+            _ => "",
+        };
+        e(C::Align(i), name, "align 段落 配置 寄せ", key)
+    }));
     v.extend(
         PARA_ITEMS
             .iter()

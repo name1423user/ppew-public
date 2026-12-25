@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use ppew_wml::model::{Block, Document};
+use ppew_wml::model::{Align, Block, Document};
 
 pub const MSG_PASSWORD: &str = "パスワード付きのファイルにはまだ対応していません。Word でパスワードを外して保存し直してから開いてください";
 pub const MSG_UNSUPPORTED: &str = "この形式のファイルには対応していません。.docx・.docm・.doc・.rtf・.txt・.md のどれかを選んでください";
@@ -131,6 +131,17 @@ pub fn line_combo(key: &str) -> LineCombo {
         "a" => LineCombo::SelectAll,
         "b" | "c" | "i" | "u" | "x" | "z" => LineCombo::Swallow,
         _ => LineCombo::Pass,
+    }
+}
+
+/// Word と同じ揃えのキー（⌘ / Ctrl と一緒に押す）。
+pub fn align_combo(key: &str) -> Option<Align> {
+    match key {
+        "l" => Some(Align::Left),
+        "e" => Some(Align::Center),
+        "r" => Some(Align::Right),
+        "j" => Some(Align::Justify),
+        _ => None,
     }
 }
 
