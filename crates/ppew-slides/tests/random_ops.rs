@@ -6,15 +6,17 @@ use ppew_core::edit::{
     CellRange, Format, History, Op, ShapeAddr, TextPos, TextTarget, bullet_op, delete_range_op,
     format_op, level_op, merge_paragraph_op, split_paragraph_op, text_body,
 };
+use ppew_core::layout::FontSystem;
 use ppew_core::model::{
-    Bullet, Color, Dash, EffectStart, Paragraph, Presentation, Run, Shape, ShapeKind, SourceRef,
-    TextBody,
+    Bullet, Color, Dash, EffectStart, Emu, Paragraph, PathCommand, Presentation, Run, Shape,
+    ShapeKind, SourceRef, TextBody,
 };
 use ppew_core::package::{Limits, Package, open_package, open_package_bytes};
 use ppew_ooxml::{load_presentation, save_presentation_to_vec};
 use ppew_slides::insert::{self, ChartPreset, Insert, ShapePreset};
 use ppew_slides::inspector::{self as ins, Field, TableAction, TransitionChoice};
 use ppew_slides::slide_ops;
+use ppew_slides::text_editing::grow_ops;
 
 struct Rng(u64);
 
@@ -44,6 +46,7 @@ fn normalize(p: &Presentation) -> Presentation {
         p.runs = runs;
     }
     fn shape(s: &mut Shape) {
+        stretch(s);
         s.source = SourceRef::default();
         match &mut s.kind {
             ShapeKind::Geometry(g) => g.text.iter_mut().for_each(text),
@@ -104,6 +107,36 @@ fn normalize(p: &Presentation) -> Presentation {
 }
 
 /// 違いを1か所だけ短く出す。
+/// 自由な形は、描くときに伸ばすのと同じく今の大きさに直して比べる（丸めは 100 EMU まで無視）。
+fn stretch(s: &mut Shape) {
+    let now = s.transform.rect;
+    match &mut s.kind {
+        ShapeKind::Group { children, .. } | ShapeKind::Diagram { children } => {
+            children.iter_mut().for_each(stretch);
+        }
+        ShapeKind::Geometry(g) => {
+            let (w, h) = g.custom_size.take().unwrap_or((now.width, now.height));
+            let fit = |v: &mut Emu, now: Emu, then: Emu| {
+                if then.0 > 0 {
+                    v.0 = (v.0 * now.0 / then.0 + 50) / 100 * 100;
+                }
+            };
+            for c in &mut g.custom_path {
+                let pts = match c {
+                    PathCommand::MoveTo(x, y) | PathCommand::LineTo(x, y) => vec![(x, y)],
+                    PathCommand::CubicTo(a, b, c, d, e, f) => vec![(a, b), (c, d), (e, f)],
+                    PathCommand::Close => Vec::new(),
+                };
+                for (x, y) in pts {
+                    fit(x, now.width, w);
+                    fit(y, now.height, h);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn diff(a: &Presentation, b: &Presentation) -> Option<String> {
     let (a, b) = (normalize(a), normalize(b));
     if a == b {
@@ -464,6 +497,7 @@ fn run(seed: u64, fixture: &str, steps: usize) -> Result<(), String> {
     let mut base = load_presentation(&pkg).map_err(|e| format!("{e:?}"))?;
     let mut pres = base.clone();
     let mut history = History::new();
+    let mut fonts = FontSystem::bundled_only();
     let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut slide = 0;
     let mut log: Vec<String> = Vec::new();
@@ -497,9 +531,23 @@ fn run(seed: u64, fixture: &str, steps: usize) -> Result<(), String> {
                             .unwrap_or(0),
                     );
                     log.push(name);
+                    let typed = match &op {
+                        Op::InsertText { target, .. } | Op::DeleteText { target, .. } => {
+                            Some(target.clone())
+                        }
+                        _ => None,
+                    };
                     // 断られる操作（番号が合わないなど）は画面でも断るので続ける
                     if let Err(e) = history.apply(&mut pres, op) {
                         log.push(format!("  -> {e:?}"));
+                    } else if let Some(t) = typed {
+                        // 画面と同じく、打った後は枠を伸ばすか縮小率を直す
+                        let ops = grow_ops(&pres, &mut fonts, &t);
+                        if !ops.is_empty() {
+                            history
+                                .apply_merged(&mut pres, ops)
+                                .map_err(|e| format!("{e:?}"))?;
+                        }
                     }
                 }
             }
@@ -672,6 +720,8 @@ fn found_seeds_survive_save_and_reopen() {
         (413, "fidelity.pptx"),
         (582, "basic.pptx"),
         (1161, "comments.pptx"),
+        (857, "fidelity.pptx"),
+        (1787, "fidelity.pptx"),
     ] {
         assert_eq!(run(seed, fixture, 120), Ok(()), "seed {seed} {fixture}");
     }
