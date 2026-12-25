@@ -1080,6 +1080,22 @@ impl Viewer {
         let Phase::Ready(doc) = &mut self.phase else {
             return;
         };
+        // ⌘A / Ctrl+A: このスライドの図形をすべて選ぶ（飾りは除く）
+        if ks.key == "a" && m.secondary(cx) && !m.shift && !m.alt {
+            if let Some(slide) = doc.slide() {
+                doc.selection.shapes = slide
+                    .shapes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| !s.inherited)
+                    .map(|(i, _)| i)
+                    .collect();
+                doc.cells = None;
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
         if ks.key == "escape" {
             doc.selection = Selection::default();
             doc.gesture = None;

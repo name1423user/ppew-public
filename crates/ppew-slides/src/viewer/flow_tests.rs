@@ -873,6 +873,13 @@ fn shapes_and_text_can_be_copied_pasted_and_deleted() {
     assert_eq!(typed(&app), "abcabc");
     app.keys(&format!("escape {} {}", cmd("c"), cmd("v")));
     assert_eq!(shapes(&app), before + 2);
+    // 編集していなければ、⌘A はこのスライドの図形をすべて選ぶ
+    app.keys(&format!("escape {}", cmd("a")));
+    let own = app.doc(|d| {
+        let s = d.slide().unwrap();
+        s.shapes.iter().filter(|s| !s.inherited).count()
+    });
+    assert_eq!(app.doc(|d| d.selection.shapes.len()), own);
     app.keys(&cmd("d"));
     assert_eq!(shapes(&app), before + 3);
     let at = |app: &App, i: usize| app.doc(|d| d.slide().unwrap().shapes[i].transform.rect);
