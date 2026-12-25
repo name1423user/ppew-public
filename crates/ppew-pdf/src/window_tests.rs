@@ -1096,3 +1096,47 @@ fn perf_window_scroll_zoom() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// 上限3文字の欄（番号0）と、その上の選択欄（番号1）。選択欄の一覧は下の文字欄に重なる。
+fn limited_form_pdf() -> Vec<u8> {
+    pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [4 0 R 5 0 R] >>".to_string(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (a) /MaxLen 3 /Rect [20 100 200 220] /DA (/Helv 10 Tf 0 g) >>".to_string(),
+        "<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (c) /Opt [(x) (y) (z)] /V (x) /Rect [20 230 200 250] /DA (/Helv 10 Tf 0 g) >>".to_string(),
+    ])
+}
+
+fn limited_form(name: &str) -> Win<PdfApp> {
+    let path = desk(name).join("f.pdf");
+    std::fs::write(&path, limited_form_pdf()).unwrap();
+    Win::open(1280., 800., move |_, cx| PdfApp::new(Some(path), cx))
+}
+
+#[test]
+fn window_form_over_limit_keeps_the_typed_text() {
+    let mut win = limited_form("form-limit");
+    let at = on_page(&win, 100., 160.);
+    double_click(&mut win, at);
+    win.typ("abcd");
+    win.keys("tab");
+    assert!(win.read(|v| v.field == crate::Field::Form && v.form.edit.text() == "abcd"));
+    assert!(win.read(|v| v.annot.status.is_some()));
+    win.keys("backspace enter");
+    assert!(win.read(|v| v.field == crate::Field::None && v.form.value(0) == "abc"));
+    // Esc は打ちかけを捨てる。
+    double_click(&mut win, at);
+    win.typ("zzz");
+    win.keys("escape");
+    assert!(win.read(|v| v.field == crate::Field::None && v.form.value(0) == "abc"));
+}
+
+#[test]
+fn window_form_choice_list_is_above_the_fields_below() {
+    let mut win = limited_form("form-list");
+    let at = on_page(&win, 100., 60.);
+    win.press_at(at);
+    win.press("form-opt-2");
+    assert!(win.read(|v| v.form.value(1) == "z" && v.field != crate::Field::Form));
+}
