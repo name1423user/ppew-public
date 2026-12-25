@@ -346,10 +346,26 @@ impl Viewer {
         else {
             return;
         };
-        let Some(cell) = te::next_cell(table, at, back) else {
+        let cell = te::next_cell(table, at, back);
+        let rows = table.rows.len();
+        if cell.is_none() && back {
             return;
-        };
+        }
         self.exit_text(cx);
+        let cell = match cell {
+            Some(c) => c,
+            // 右下のセルの Tab は行を足して、その左端へ（PowerPoint と同じ）。
+            None => {
+                let Phase::Ready(doc) = &self.phase else {
+                    return;
+                };
+                match ppew_core::edit::insert_row_op(&doc.presentation, &index, rows) {
+                    Ok(ops) => self.edit(ops, cx),
+                    Err(e) => return self.notify(e.to_string(), true, cx),
+                }
+                (rows, 0)
+            }
+        };
         let target = TextTarget {
             shape: index,
             cell: Some(cell),

@@ -921,6 +921,21 @@ fn tab_moves_between_table_cells() {
             .collect::<Vec<_>>()
     });
     assert_eq!(cells, ["a", "B", "c", ""]);
+    // 右下のセルの Tab は行を足して左端へ。
+    app.keys("tab tab tab");
+    app.typ("d");
+    let rows = app.doc(|d| {
+        let ShapeKind::Table(t) = &d.slide().unwrap().shapes.last().unwrap().kind else {
+            panic!("表ではない");
+        };
+        let first = |r: &ppew_core::model::TableRow| {
+            let runs = r.cells[0].text.paragraphs.iter().flat_map(|p| &p.runs);
+            runs.map(|r| r.text.clone()).collect::<String>()
+        };
+        t.rows.iter().map(first).collect::<Vec<_>>()
+    });
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2], "d");
 }
 
 /// スライド一覧で選んだ後の Delete はそのスライドを消す。中央を押した後は消さない。
