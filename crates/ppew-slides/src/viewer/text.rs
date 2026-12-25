@@ -254,12 +254,14 @@ impl Viewer {
         if ops.is_empty() {
             return;
         }
+        let touched = ppew_slides::connector::touched(&doc.presentation.slides, &ops);
         let pres = Arc::make_mut(&mut doc.presentation);
         match doc.history.apply_merged(pres, ops.clone()) {
             Ok(()) => {
                 let effects = doc.effects.merged(&ops);
                 doc.text_cache = None;
                 self.after_edit(effects, false, cx);
+                self.follow_lines(&touched, cx);
             }
             Err(e) => self.notify(e.to_string(), true, cx),
         }

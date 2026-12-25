@@ -2,8 +2,8 @@
 // mutants: untested — GPUI の要素の組み立て（並べ替えとメニューの決まりは slide_ops でテスト済み）
 
 use gpui::{
-    Context, MouseButton, MouseDownEvent, anchored, deferred, div, point, prelude::*, px,
-    uniform_list,
+    ClickEvent, Context, MouseButton, MouseDownEvent, anchored, deferred, div, point, prelude::*,
+    px, uniform_list,
 };
 use ppew_slides::slide_ops::MenuItem;
 use ppew_slides::ui::layout as ly;
@@ -36,7 +36,7 @@ impl Viewer {
                         };
                         range
                             .map(|i| {
-                                let selected = i == doc.current;
+                                let selected = i == doc.current || doc.marked.contains(&i);
                                 let thumb = match doc.prepared(i) {
                                     Some(s) => div().size_full().child(slide_view(s, 2.0)),
                                     None => message("…"),
@@ -49,10 +49,11 @@ impl Viewer {
                                     .gap_1()
                                     .p_1()
                                     .cursor_pointer()
-                                    .on_click(cx.listener(move |v, _, window, cx| {
+                                    .on_click(cx.listener(move |v, e: &ClickEvent, window, cx| {
                                         // ボタンに残った焦点を外し、キーを資料に向ける。
                                         window.focus(&v.focus, cx);
-                                        v.go(i, cx);
+                                        let m = e.modifiers();
+                                        v.click_slide(i, m.secondary(cx), m.shift, cx);
                                         v.list_active = true;
                                     }))
                                     .on_mouse_down(

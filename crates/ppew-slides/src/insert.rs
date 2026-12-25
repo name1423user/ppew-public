@@ -10,9 +10,9 @@ use std::sync::Arc;
 use gpui::ImageFormat;
 use ppew_core::edit::{Op, ShapeAddr};
 use ppew_core::model::{
-    Align, AutoFit, Chart, ChartKind, ChartRef, ChartSeries, Color, Emu, Fill, Geometry, Image,
-    Line, Paragraph, Picture, Presentation, Rect, RunProps, Shape, ShapeKind, Slide, SourceRef,
-    Table, TableCell, TableRow, TextBody, Transform, VerticalAnchor,
+    Align, ArrowEnd, ArrowKind, AutoFit, Chart, ChartKind, ChartRef, ChartSeries, Color, Emu, Fill,
+    Geometry, Image, Line, Paragraph, Picture, Presentation, Rect, RunProps, Shape, ShapeKind,
+    Slide, SourceRef, Table, TableCell, TableRow, TextBody, Transform, VerticalAnchor,
 };
 
 use crate::canvas::paint::image_format;
@@ -37,15 +37,23 @@ pub enum ShapePreset {
     Ellipse,
     Triangle,
     RightArrow,
+    Line,
+    Arrow,
+    Elbow,
+    Curve,
 }
 
 impl ShapePreset {
-    pub const ALL: [ShapePreset; 5] = [
+    pub const ALL: [ShapePreset; 9] = [
         ShapePreset::Rect,
         ShapePreset::RoundRect,
         ShapePreset::Ellipse,
         ShapePreset::Triangle,
         ShapePreset::RightArrow,
+        ShapePreset::Line,
+        ShapePreset::Arrow,
+        ShapePreset::Elbow,
+        ShapePreset::Curve,
     ];
 
     pub fn prst(self) -> &'static str {
@@ -55,6 +63,9 @@ impl ShapePreset {
             ShapePreset::Ellipse => "ellipse",
             ShapePreset::Triangle => "triangle",
             ShapePreset::RightArrow => "rightArrow",
+            ShapePreset::Line | ShapePreset::Arrow => "straightConnector1",
+            ShapePreset::Elbow => "bentConnector3",
+            ShapePreset::Curve => "curvedConnector3",
         }
     }
 
@@ -65,6 +76,10 @@ impl ShapePreset {
             ShapePreset::Ellipse => "楕円",
             ShapePreset::Triangle => "三角形",
             ShapePreset::RightArrow => "右矢印",
+            ShapePreset::Line => "直線",
+            ShapePreset::Arrow => "矢印",
+            ShapePreset::Elbow => "カギ線矢印",
+            ShapePreset::Curve => "曲線矢印",
         }
     }
 }
@@ -389,22 +404,65 @@ pub fn paste_ops(
         shift += PASTE_STEP;
     }
     let mut id = used_id(pres.slides.get(slide)?);
-    let ops = shapes
+    let mut copies: Vec<Shape> = shapes
         .iter()
-        .enumerate()
-        .map(|(i, s)| {
+        .map(|s| {
             let mut s = s.clone();
             s.transform.rect.x.0 += shift;
             s.transform.rect.y.0 += shift;
             renumber(&mut s, &mut id);
             detach(pres, slide, &mut s);
-            Op::InsertShape {
-                at: ShapeAddr::top(slide, there.len() + i),
-                new: Box::new(s),
-            }
+            s
+        })
+        .collect();
+    // つないだ図形も一緒に貼れば写しどうしをつなぎ、線だけ貼れば外す
+    let mut renamed = Vec::new();
+    for (old, new) in shapes.iter().zip(&copies) {
+        rename(old, new, &mut renamed);
+    }
+    for s in &mut copies {
+        reconnect(s, &renamed);
+    }
+    let ops = copies
+        .into_iter()
+        .enumerate()
+        .map(|(i, s)| Op::InsertShape {
+            at: ShapeAddr::top(slide, there.len() + i),
+            new: Box::new(s),
         })
         .collect();
     Some((ops, (there.len()..there.len() + shapes.len()).collect()))
+}
+
+/// 元と写しの図形の ID の組（グループの中も）。
+fn rename(old: &Shape, new: &Shape, out: &mut Vec<(u32, u32)>) {
+    out.push((old.id, new.id));
+    if let (ShapeKind::Group { children: a, .. }, ShapeKind::Group { children: b, .. }) =
+        (&old.kind, &new.kind)
+    {
+        for (old, new) in a.iter().zip(b) {
+            rename(old, new, out);
+        }
+    }
+}
+
+fn reconnect(s: &mut Shape, renamed: &[(u32, u32)]) {
+    match &mut s.kind {
+        ShapeKind::Geometry(g) => {
+            for c in &mut g.connect {
+                *c = c.and_then(|(id, n)| {
+                    let new = renamed.iter().find(|r| r.0 == id)?;
+                    Some((new.1, n))
+                });
+            }
+        }
+        ShapeKind::Group { children, .. } => {
+            for c in children {
+                reconnect(c, renamed);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// レイアウトの違うスライドへ貼る枠は、位置や書式の継ぎ元が変わって開き直すと動くので、
@@ -497,6 +555,29 @@ pub fn insert_op(
                 body(VerticalAnchor::Top, AutoFit::ResizeShape),
             ),
         ),
+        Insert::Shape(
+            p @ (ShapePreset::Line | ShapePreset::Arrow | ShapePreset::Elbow | ShapePreset::Curve),
+        ) => {
+            let line = Line {
+                dash: Default::default(),
+                color: ACCENT_DARK,
+                width: Emu(19_050),
+            };
+            let arrow = ArrowEnd {
+                kind: ArrowKind::Triangle,
+                width: 3,
+                length: 3,
+            };
+            let kind = ShapeKind::Geometry(Geometry {
+                preset: Some(p.prst().into()),
+                line: Some(line),
+                arrows: [None, (p != ShapePreset::Line).then_some(arrow)],
+                ..Geometry::default()
+            });
+            let bends = matches!(p, ShapePreset::Elbow | ShapePreset::Curve);
+            let height = if bends { short / 6 } else { 0 };
+            (p.label(), centered(size, short / 3, height), kind)
+        }
         Insert::Shape(p) => (
             p.label(),
             centered(size, short / 3, short / 3),

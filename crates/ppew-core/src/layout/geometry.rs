@@ -426,13 +426,14 @@ pub(crate) fn shape_path(g: &Geometry, size: Size) -> Path {
         }
         Some("curvedConnector2") => Path(vec![
             PathEl::MoveTo(p(0.0, 0.0)),
-            PathEl::CubicTo(p(w * KAPPA, 0.0), p(w, h * (1.0 - KAPPA)), p(w, h)),
+            PathEl::CubicTo(p(w / 2.0, 0.0), p(w, h / 2.0), p(w, h)),
         ]),
         Some("curvedConnector3" | "curvedConnector4" | "curvedConnector5") => {
             let x = w * a("adj1", 50_000);
             Path(vec![
                 PathEl::MoveTo(p(0.0, 0.0)),
-                PathEl::CubicTo(p(x, 0.0), p(x, h), p(w, h)),
+                PathEl::CubicTo(p(x / 2.0, 0.0), p(x, h / 4.0), p(x, h / 2.0)),
+                PathEl::CubicTo(p(x, h * 0.75), p((x + w) / 2.0, h), p(w, h)),
             ])
         }
         Some("triangle") => {
