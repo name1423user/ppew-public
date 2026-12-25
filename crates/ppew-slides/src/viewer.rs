@@ -281,6 +281,8 @@ pub struct Viewer {
     phase: Phase,
     focus: FocusHandle,
     registry: FontRegistry,
+    /// 写真の元の大きさの復号を捨てた時に開いていた1枚（`PreparedSlide` の場所）。
+    released_for: usize,
     recent: Vec<PathBuf>,
     panels: Panels,
     list_scroll: UniformListScrollHandle,
@@ -412,6 +414,7 @@ impl Viewer {
             phase: Phase::Start { error: None },
             focus,
             registry: FontRegistry::default(),
+            released_for: 0,
             recent: recent::load(),
             panels: ly::load(),
             list_scroll: UniformListScrollHandle::new(),
@@ -651,6 +654,35 @@ impl Viewer {
             self.ensure(i, cx);
         }
     }
+    /// 開いている1枚が変わったら、ほかの写真の元の大きさの復号を捨てる。一覧で見えていない写しは圧縮だけにする。
+    /// 発表の間は次の枚の先読みがあるので捨てない。
+    // mutants: untested — GPUI の Window が要る。手動確認待ち
+    fn release_photos(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let Some(slide) = doc.prepared(doc.current) else {
+            return;
+        };
+        let key = Arc::as_ptr(&slide) as usize;
+        if self.show.is_none() && self.released_for != key {
+            self.released_for = key;
+            self.registry.release_full(&slide, window, cx);
+        }
+        // 一覧で見えている行（前後1行の余裕）と、開いている1枚の写しだけを広げておく。
+        let scroll = self.list_scroll.0.borrow().base_handle.clone();
+        let row = ppew_slides::ui::layout::THUMB_ROW_H;
+        let first = (-f32::from(scroll.offset().y) / row).max(0.0) as usize;
+        let count = (f32::from(scroll.bounds().size.height) / row).ceil() as usize + 1;
+        let mut keep: Vec<_> = (first.saturating_sub(1)..=first + count)
+            .filter_map(|i| doc.prepared(i))
+            .collect();
+        keep.push(slide);
+        if self.show.is_none() {
+            self.registry.release_thumbs(&keep, window, cx);
+        }
+    }
+
     /// `i` 枚目の配置を裏で始める（今の版が済み・作業中なら何もしない）。
     fn ensure(&mut self, i: usize, cx: &mut Context<Self>) {
         let Phase::Ready(doc) = &mut self.phase else {
@@ -1496,6 +1528,8 @@ impl Viewer {
         if s.fullscreen && window.is_fullscreen() {
             window.toggle_fullscreen();
         }
+        // 発表で復号した写真も、次の描き直しで捨てる。
+        self.released_for = 0;
         window.focus(&self.focus, cx);
         cx.notify();
     }
