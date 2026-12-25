@@ -344,7 +344,8 @@ fn patch_ppr(ppr: &mut Option<El>, tp: Option<&Paragraph>, p: &Paragraph) {
         line_spacing: 1.0,
         ..Paragraph::default()
     };
-    let fresh = tp.is_none();
+    // 段落の深さが変わると継承元が変わるので、見えている書式をすべて書く
+    let fresh = tp.is_none_or(|t| t.level != p.level);
     let t = tp.unwrap_or(&def);
     let mut el = ppr.take().unwrap_or_else(|| El::new("a:pPr"));
     if fresh || t.align != p.align {
@@ -515,7 +516,10 @@ impl Writer<'_> {
         let ancestors: Vec<&El> = (0..path.len())
             .filter_map(|i| doc.root.at(path.get(..i)?))
             .collect();
-        let cross = part_key(&s.source.part) != part_key(&ctx.target);
+        // 同じスライドに貼った写しのグラフは部品を分ける（共有すると片方の編集が両方に出る）
+        let twice = matches!(&s.kind, ShapeKind::Chart(c)
+            if !self.charts_used.insert((part_key(&ctx.target), part_key(&c.part))));
+        let cross = twice || part_key(&s.source.part) != part_key(&ctx.target);
         // mc:AlternateContent の Fallback から読んだ図形: 変えていなければ AlternateContent ごと写す
         let k = ancestors.len();
         if s == b
@@ -1241,6 +1245,10 @@ impl Writer<'_> {
             el.kids.push(Kid::El(x));
         }
         let tkids = raw.map(run_kids).unwrap_or_default();
+        // 段落の深さが変わったら、文字の書式も継承に任せず全部書く（元の要素の知らない属性は残す）
+        let moved = tp.is_some_and(|t| t.level != p.level);
+        let pool = if moved { &[][..] } else { pool };
+        let tp = tp.filter(|_| !moved);
         let end_tpl: RunTpl = (
             raw.and_then(|r| r.child("a:endParaRPr")).cloned(),
             tp.map(|t| t.end_props.clone()),
@@ -1248,6 +1256,7 @@ impl Writer<'_> {
         let run_tpl: RunTpl = match (tkids.first(), tp.and_then(|t| t.runs.first())) {
             (Some(k), Some(r)) => (k.child("a:rPr").cloned(), Some(r.props.clone())),
             (None, Some(r)) => (None, Some(r.props.clone())),
+            (Some(k), None) => (k.child("a:rPr").cloned(), None),
             _ => end_tpl.clone(),
         };
         for (k, run) in p.runs.iter().enumerate() {
@@ -1542,9 +1551,10 @@ mod tests {
             changed(|p| p.align = Align::Center).as_deref(),
             Some(r#"<a:pPr algn="ctr"/>"#)
         );
-        assert_eq!(
-            changed(|p| p.level = 2).as_deref(),
-            Some(r#"<a:pPr lvl="2"/>"#)
+        let deeper = changed(|p| p.level = 2).unwrap_or_default();
+        assert!(
+            deeper.starts_with(r#"<a:pPr algn="l" lvl="2" marL="0""#),
+            "{deeper}"
         );
         assert_eq!(
             changed(|p| p.line_spacing = 1.5).as_deref(),

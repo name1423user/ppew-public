@@ -10,9 +10,9 @@ use std::sync::Arc;
 use gpui::ImageFormat;
 use ppew_core::edit::{Op, ShapeAddr};
 use ppew_core::model::{
-    AutoFit, Chart, ChartKind, ChartRef, ChartSeries, Color, Emu, Fill, Geometry, Image, Line,
-    Paragraph, Picture, Presentation, Rect, RunProps, Shape, ShapeKind, SourceRef, Table,
-    TableCell, TableRow, TextBody, Transform, VerticalAnchor,
+    Align, AutoFit, Chart, ChartKind, ChartRef, ChartSeries, Color, Emu, Fill, Geometry, Image,
+    Line, Paragraph, Picture, Presentation, Rect, RunProps, Shape, ShapeKind, Slide, SourceRef,
+    Table, TableCell, TableRow, TextBody, Transform, VerticalAnchor,
 };
 
 use crate::canvas::paint::image_format;
@@ -186,6 +186,13 @@ pub fn check_image(data: Vec<u8>) -> Result<CheckedImage, &'static str> {
     if u64::from(pixels.0) * u64::from(pixels.1) > MAX_IMAGE_PIXELS {
         return Err(MSG_IMAGE_TOO_LARGE);
     }
+    let (data, pixels) = match ppew_core::image::upright_jpeg(&data) {
+        Some(turned) => {
+            let pixels = image_pixels(&turned).ok_or(MSG_IMAGE_BROKEN)?;
+            (turned, pixels)
+        }
+        None => (data, pixels),
+    };
     Ok(CheckedImage {
         data: data.into(),
         ext,
@@ -225,6 +232,16 @@ pub fn image_size(pixels: (u32, u32), slide: (i64, i64)) -> (i64, i64) {
         .min(slide.1 as f64 / 2.0 / h)
         .min(1.0);
     (((w * scale) as i64).max(1), ((h * scale) as i64).max(1))
+}
+
+/// 新しい番号はこれより後にする。1 は図形の並び（`p:spTree`）自身の番号、消した図形を指す
+/// アニメーションの番号を使い回すと、新しい図形にその動きが付く。
+fn used_id(slide: &Slide) -> u32 {
+    slide
+        .animation
+        .iter()
+        .flat_map(|st| st.effects.iter().map(|e| e.shape_id))
+        .fold(max_id(&slide.shapes).max(1), u32::max)
 }
 
 fn max_id(shapes: &[Shape]) -> u32 {
@@ -317,6 +334,17 @@ pub(crate) fn body(anchor: VerticalAnchor, autofit: AutoFit, props: &RunProps) -
     }
 }
 
+/// 図形の中の文字は PowerPoint と同じく、上下左右の中央に白で打つ。
+fn shape_body(props: &RunProps) -> TextBody {
+    let white = RunProps {
+        color: Color::rgb(255, 255, 255),
+        ..props.clone()
+    };
+    let mut t = body(VerticalAnchor::Middle, AutoFit::None, &white);
+    t.paragraphs[0].align = Align::Center;
+    t
+}
+
 /// Office の既定のテーマの色（アクセント 1 とその濃い色）。
 const ACCENT: Color = Color {
     r: 0x44,
@@ -360,7 +388,7 @@ pub fn paste_ops(
         }
         shift += PASTE_STEP;
     }
-    let mut id = max_id(there);
+    let mut id = used_id(pres.slides.get(slide)?);
     let ops = shapes
         .iter()
         .enumerate()
@@ -369,6 +397,7 @@ pub fn paste_ops(
             s.transform.rect.x.0 += shift;
             s.transform.rect.y.0 += shift;
             renumber(&mut s, &mut id);
+            detach(pres, slide, &mut s);
             Op::InsertShape {
                 at: ShapeAddr::top(slide, there.len() + i),
                 new: Box::new(s),
@@ -376,6 +405,25 @@ pub fn paste_ops(
         })
         .collect();
     Some((ops, (there.len()..there.len() + shapes.len()).collect()))
+}
+
+/// レイアウトの違うスライドへ貼る枠は、位置や書式の継ぎ元が変わって開き直すと動くので、
+/// ただの図形にして今の見た目のまま全部を書かせる。
+fn detach(pres: &Presentation, slide: usize, s: &mut Shape) {
+    if s.placeholder.is_none() {
+        return;
+    }
+    let layout = pres.slides.get(slide).and_then(|x| x.layout);
+    let same =
+        pres.slides.iter().any(|x| {
+            x.layout == layout && !x.source.part.is_empty() && x.source.part == s.source.part
+        }) || layout
+            .and_then(|l| pres.layouts.get(l))
+            .is_some_and(|l| l.part == s.source.part);
+    if !same {
+        s.placeholder = None;
+        s.source = SourceRef::default();
+    }
 }
 
 fn renumber(shape: &mut Shape, last: &mut u32) {
@@ -407,7 +455,7 @@ pub fn insert_op(
     let s = pres.slides.get(slide).ok_or(MSG_NO_SLIDE)?;
     let size = (pres.slide_size.0.0, pres.slide_size.1.0);
     let short = size.0.min(size.1);
-    let id = max_id(&s.shapes).saturating_add(1);
+    let id = used_id(s).saturating_add(1);
     let props = default_props(pres, slide);
     let body = |anchor, autofit| body(anchor, autofit, &props);
     let geometry = |preset: &str, fill, line, text| {
@@ -441,7 +489,7 @@ pub fn insert_op(
                     color: ACCENT_DARK,
                     width: Emu(12_700),
                 }),
-                body(VerticalAnchor::Middle, AutoFit::None),
+                shape_body(&props),
             ),
         ),
         Insert::Image(img) => {

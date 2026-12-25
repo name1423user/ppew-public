@@ -321,7 +321,7 @@ pub fn moved(r: Rect, dx: i64, dy: i64) -> Rect {
 }
 
 /// つまみ `h` を (dx, dy) だけ動かした後の四角。反対側の辺（角）は動かない。
-/// `keep_ratio`（Shift）なら角のつまみで縦横比を保つ（大きく変わった方に合わせる）。
+/// `keep_ratio`（Shift。写真は逆で、何も押さないとき）なら角のつまみで縦横比を保つ（大きく変わった方に合わせる）。
 pub fn resize(r: Rect, h: Handle, dx: i64, dy: i64, keep_ratio: bool) -> Rect {
     let (sx, sy) = h.dir();
     let mut w = (r.width.0 + sx * dx).max(MIN_SIZE);

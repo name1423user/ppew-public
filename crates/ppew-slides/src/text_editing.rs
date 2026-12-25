@@ -15,7 +15,7 @@ use ppew_core::edit::{
 };
 use ppew_core::layout::{
     FontSystem, TextBoxLayout, invert, layout_text_box, mul, shape_affine, table_cell_at,
-    table_cell_rect, transform_point,
+    table_cell_rect, table_text, transform_point,
 };
 use ppew_core::model::{
     Align, AutoFit, Bullet, Emu, Paragraph, Presentation, Rect, RunProps, Shape, ShapeKind, Table,
@@ -474,28 +474,78 @@ pub fn next_cell(table: &Table, at: (usize, usize), back: bool) -> Option<(usize
     }
 }
 
-/// 「図形を文字に合わせる」枠（`spAutoFit`）から文字がはみ出していれば、下へ伸ばす操作。
-/// 縮める・合わせない指定の枠、表のセル、ノートは変えない。
-pub fn grow_op(pres: &Presentation, fonts: &mut FontSystem, target: &TextTarget) -> Option<Op> {
-    if target.cell.is_some() || target.is_notes() {
-        return None;
+/// 打った文字が枠からはみ出していれば、下へ伸ばす操作。「図形を文字に合わせる」枠（`spAutoFit`）と
+/// 表の行（PowerPoint と同じく高さは下限）が伸びる。縮めない。合わせない指定の枠とノートは変えない。
+pub fn grow_ops(pres: &Presentation, fonts: &mut FontSystem, target: &TextTarget) -> Vec<Op> {
+    if let Some(cell) = target.cell {
+        return grow_row(pres, fonts, &target.shape, cell).unwrap_or_default();
     }
-    // shortcut: グループの中の枠を伸ばしても、グループの外枠は広げない。外枠の当たりがずれて困ったら直す。
-    let shape = shape_at(pres, &target.shape)?;
-    let body = text_body(pres, target).filter(|b| b.autofit == AutoFit::ResizeShape)?;
-    // 上寄せで配置して、最後の行の下端を見る。
+    grow_op(pres, fonts, target).into_iter().collect()
+}
+
+/// 寸法 `size` の枠に上寄せで置いたときに文字が必要とする高さ（EMU、下の余白まで）。
+fn text_need(fonts: &mut FontSystem, body: &TextBody, size: Size) -> Option<f32> {
     let body = TextBody {
         anchor: VerticalAnchor::Top,
         ..body.clone()
     };
-    let size = text_box_size(shape);
     let layout = layout_text_box(fonts, &body, size);
     let last = layout.paragraph_count().checked_sub(1)?;
     let end = layout.caret(TextPos {
         paragraph: last,
         offset: layout.paragraph_len(last),
     });
-    let text_need = (end.y + end.height) * 12_700.0 + body.insets[3].0 as f32;
+    Some((end.y + end.height) * 12_700.0 + body.insets[3].0 as f32)
+}
+
+/// 文字がセルより高ければ、そのセルの最後の行を高くし、表の枠も同じだけ伸ばす。
+fn grow_row(
+    pres: &Presentation,
+    fonts: &mut FontSystem,
+    addr: &ShapeAddr,
+    (r, c): (usize, usize),
+) -> Option<Vec<Op>> {
+    let shape = shape_at(pres, addr)?;
+    let ShapeKind::Table(table) = &shape.kind else {
+        return None;
+    };
+    let rc = table_cell_rect(table, r, c)?;
+    let body = table_text(table, r, c)?;
+    let size = Size {
+        width: rc.width,
+        height: rc.height,
+    };
+    let delta = (text_need(fonts, &body, size)? - rc.height * 12_700.0) as i64;
+    if delta <= 6_350 {
+        return None;
+    }
+    let span = table.rows.get(r)?.cells.get(c)?.row_span.max(1) as usize;
+    let mut new = table.clone();
+    let last = (r + span).min(new.rows.len()) - 1;
+    new.rows[last].height = Emu(new.rows[last].height.0 + delta);
+    let mut transform = shape.transform;
+    transform.rect.height = Emu(transform.rect.height.0 + delta);
+    Some(vec![
+        Op::ReplaceTable {
+            shape: addr.clone(),
+            new: Box::new(new),
+        },
+        Op::SetTransform {
+            shape: addr.clone(),
+            transform,
+        },
+    ])
+}
+
+fn grow_op(pres: &Presentation, fonts: &mut FontSystem, target: &TextTarget) -> Option<Op> {
+    if target.is_notes() {
+        return None;
+    }
+    // shortcut: グループの中の枠を伸ばしても、グループの外枠は広げない。外枠の当たりがずれて困ったら直す。
+    let shape = shape_at(pres, &target.shape)?;
+    let body = text_body(pres, target).filter(|b| b.autofit == AutoFit::ResizeShape)?;
+    let size = text_box_size(shape);
+    let text_need = text_need(fonts, body, size)?;
     // 文字の枠は図形の高さに比例して小さいので、図形の高さに直す。
     let outer = shape.transform.rect.height.0 as f32;
     let need = (text_need * outer / (size.height * 12_700.0).max(1.0)) as i64;
@@ -1876,7 +1926,7 @@ mod group_tests {
             };
             ed.insert(&mut ctx, "X", 0).unwrap();
             // 伸びる必要があってもなくても、グループの中の道で失敗しない。
-            let _ = grow_op(&pres, &mut fonts, &target);
+            let _ = grow_ops(&pres, &mut fonts, &target);
         }
         // グループの外の点は当たらない。
         assert_eq!(text_target_at(&pres, 0, (0, 0)), None);
