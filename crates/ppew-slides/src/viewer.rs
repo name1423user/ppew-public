@@ -1116,8 +1116,14 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
-        // ⌘M / Ctrl+M: 新しいスライド（PowerPoint と同じ。文字の編集中でも）
-        if ks.key == "m" && m.secondary(cx) && !m.shift && !m.alt && self.mode.allows_edit() {
+        // Ctrl+M: 新しいスライド（PowerPoint と同じ。Mac でも Control。⌘M は窓をしまうキー）
+        if ks.key == "m"
+            && m.control
+            && !m.platform
+            && !m.shift
+            && !m.alt
+            && self.mode.allows_edit()
+        {
             if editing {
                 self.exit_text(cx);
             }

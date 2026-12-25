@@ -1128,19 +1128,14 @@ fn chart_values_are_typed_one_after_another() {
     assert_eq!(values[1][1], Some(33.0));
 }
 
-/// ⌘M / Ctrl+M は文字の編集中でも次に新しいスライドを足す。
+/// Ctrl+M は文字の編集中でも次に新しいスライドを足す。
 #[test]
 fn secondary_m_adds_a_slide() {
     let mut app = App::new("new-slide-key");
     app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Text, cx));
     app.typ("a");
     let before = app.doc(|d| d.slides.len());
-    let cmd = if cfg!(target_os = "macos") {
-        "cmd-m"
-    } else {
-        "ctrl-m"
-    };
-    app.keys(cmd);
+    app.keys("ctrl-m");
     assert_eq!(app.doc(|d| d.slides.len()), before + 1);
     assert!(app.doc(|d| d.text.is_none() && d.current == 1));
 }
