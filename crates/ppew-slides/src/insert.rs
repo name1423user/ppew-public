@@ -10,9 +10,9 @@ use std::sync::Arc;
 use gpui::ImageFormat;
 use ppew_core::edit::{Op, ShapeAddr};
 use ppew_core::model::{
-    Align, AutoFit, Chart, ChartKind, ChartRef, ChartSeries, Color, Emu, Fill, Geometry, Image,
-    Line, Paragraph, Picture, Presentation, Rect, RunProps, Shape, ShapeKind, Slide, SourceRef,
-    Table, TableCell, TableRow, TextBody, Transform, VerticalAnchor,
+    Align, ArrowEnd, ArrowKind, AutoFit, Chart, ChartKind, ChartRef, ChartSeries, Color, Emu, Fill,
+    Geometry, Image, Line, Paragraph, Picture, Presentation, Rect, RunProps, Shape, ShapeKind,
+    Slide, SourceRef, Table, TableCell, TableRow, TextBody, Transform, VerticalAnchor,
 };
 
 use crate::canvas::paint::image_format;
@@ -37,15 +37,19 @@ pub enum ShapePreset {
     Ellipse,
     Triangle,
     RightArrow,
+    Line,
+    Arrow,
 }
 
 impl ShapePreset {
-    pub const ALL: [ShapePreset; 5] = [
+    pub const ALL: [ShapePreset; 7] = [
         ShapePreset::Rect,
         ShapePreset::RoundRect,
         ShapePreset::Ellipse,
         ShapePreset::Triangle,
         ShapePreset::RightArrow,
+        ShapePreset::Line,
+        ShapePreset::Arrow,
     ];
 
     pub fn prst(self) -> &'static str {
@@ -55,6 +59,7 @@ impl ShapePreset {
             ShapePreset::Ellipse => "ellipse",
             ShapePreset::Triangle => "triangle",
             ShapePreset::RightArrow => "rightArrow",
+            ShapePreset::Line | ShapePreset::Arrow => "straightConnector1",
         }
     }
 
@@ -65,6 +70,8 @@ impl ShapePreset {
             ShapePreset::Ellipse => "楕円",
             ShapePreset::Triangle => "三角形",
             ShapePreset::RightArrow => "右矢印",
+            ShapePreset::Line => "直線",
+            ShapePreset::Arrow => "矢印",
         }
     }
 }
@@ -389,19 +396,39 @@ pub fn paste_ops(
         shift += PASTE_STEP;
     }
     let mut id = used_id(pres.slides.get(slide)?);
-    let ops = shapes
+    let mut copies: Vec<Shape> = shapes
         .iter()
-        .enumerate()
-        .map(|(i, s)| {
+        .map(|s| {
             let mut s = s.clone();
             s.transform.rect.x.0 += shift;
             s.transform.rect.y.0 += shift;
             renumber(&mut s, &mut id);
             detach(pres, slide, &mut s);
-            Op::InsertShape {
-                at: ShapeAddr::top(slide, there.len() + i),
-                new: Box::new(s),
+            s
+        })
+        .collect();
+    // つないだ図形も一緒に貼れば写しどうしをつなぎ、線だけ貼れば外す
+    let renamed: Vec<(u32, u32)> = shapes
+        .iter()
+        .zip(&copies)
+        .map(|(old, new)| (old.id, new.id))
+        .collect();
+    for s in &mut copies {
+        if let ShapeKind::Geometry(g) = &mut s.kind {
+            for c in &mut g.connect {
+                *c = c.and_then(|(id, n)| {
+                    let new = renamed.iter().find(|r| r.0 == id)?;
+                    Some((new.1, n))
+                });
             }
+        }
+    }
+    let ops = copies
+        .into_iter()
+        .enumerate()
+        .map(|(i, s)| Op::InsertShape {
+            at: ShapeAddr::top(slide, there.len() + i),
+            new: Box::new(s),
         })
         .collect();
     Some((ops, (there.len()..there.len() + shapes.len()).collect()))
@@ -497,6 +524,25 @@ pub fn insert_op(
                 body(VerticalAnchor::Top, AutoFit::ResizeShape),
             ),
         ),
+        Insert::Shape(p @ (ShapePreset::Line | ShapePreset::Arrow)) => {
+            let line = Line {
+                dash: Default::default(),
+                color: ACCENT_DARK,
+                width: Emu(19_050),
+            };
+            let arrow = ArrowEnd {
+                kind: ArrowKind::Triangle,
+                width: 3,
+                length: 3,
+            };
+            let kind = ShapeKind::Geometry(Geometry {
+                preset: Some(p.prst().into()),
+                line: Some(line),
+                arrows: [None, (p == ShapePreset::Arrow).then_some(arrow)],
+                ..Geometry::default()
+            });
+            (p.label(), centered(size, short / 3, 0), kind)
+        }
         Insert::Shape(p) => (
             p.label(),
             centered(size, short / 3, short / 3),

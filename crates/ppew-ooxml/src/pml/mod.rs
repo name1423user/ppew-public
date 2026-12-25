@@ -1264,6 +1264,12 @@ impl<'a> Loader<'a> {
         let style_ref = |n: &str| style.and_then(|s| s.child(n));
 
         let mut geometry = Geometry::default();
+        let cxn = el.path(&["p:nvCxnSpPr", "p:cNvCxnSpPr"]);
+        geometry.connect = ["a:stCxn", "a:endCxn"].map(|n| {
+            let c = cxn?.child(n)?;
+            let v = |a: &str| u32::try_from(c.attr_i64(a)?).ok();
+            Some((v("id")?, v("idx")?))
+        });
         if let Some(prst) = sp_prs.iter().find_map(|p| p.child("a:prstGeom")) {
             geometry.preset = prst.attr("prst").map(str::to_owned);
             geometry.adjust = prst

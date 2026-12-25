@@ -13,6 +13,7 @@ use ppew_core::model::{
 };
 use ppew_core::package::{Limits, Package, open_package, open_package_bytes};
 use ppew_ooxml::{load_presentation, save_presentation_to_vec};
+use ppew_slides::connector;
 use ppew_slides::insert::{self, ChartPreset, Insert, ShapePreset};
 use ppew_slides::inspector::{self as ins, Field, TableAction, TransitionChoice};
 use ppew_slides::slide_ops;
@@ -273,20 +274,27 @@ fn random_ops(r: &mut Rng, p: &Presentation, pkg: &Package, slide: &mut usize) -
         Some(Color::rgb(255, 0, 0)),
         Some(Color::rgb(0, 128, 64)),
     ][r.next(3)];
+    // 線があれば、ときどき端を図形の接続点へ動かす
+    let shapes = &p.slides[*slide].shapes;
+    if let Some(i) = shapes
+        .iter()
+        .position(|x| !x.inherited && connector::is_connector(x))
+        && r.next(4) == 0
+    {
+        let to: Vec<_> = shapes.iter().flat_map(connector::sites).collect();
+        let to = to[r.next(to.len())].1;
+        let new = connector::moved_end(&p.slides[*slide], &shapes[i], r.next(2), to);
+        return vec![Op::ReplaceShape {
+            shape: ShapeAddr::top(*slide, i),
+            new: Box::new(new),
+        }];
+    }
     match r.next(20) {
         // 図形を足す
         0 | 1 => {
             let what = match r.next(5) {
                 0 => Insert::Text,
-                1 => Insert::Shape(
-                    [
-                        ShapePreset::Rect,
-                        ShapePreset::RoundRect,
-                        ShapePreset::Ellipse,
-                        ShapePreset::Triangle,
-                        ShapePreset::RightArrow,
-                    ][r.next(5)],
-                ),
+                1 => Insert::Shape(ShapePreset::ALL[r.next(ShapePreset::ALL.len())]),
                 2 => match insert::check_image(PNG.to_vec()) {
                     Ok(i) => Insert::Image(i),
                     Err(e) => panic!("{e}"),
@@ -546,10 +554,20 @@ fn run(seed: u64, fixture: &str, steps: usize) -> Result<(), String> {
                         }
                         _ => None,
                     };
+                    let touched = connector::touched(&pres.slides, std::slice::from_ref(&op));
                     // 断られる操作（番号が合わないなど）は画面でも断るので続ける
                     if let Err(e) = history.apply(&mut pres, op) {
                         log.push(format!("  -> {e:?}"));
-                    } else if let Some(t) = typed {
+                        continue;
+                    }
+                    // 画面と同じく、つないだ線を合わせる
+                    let follow = connector::follow_touched(&pres.slides, &touched);
+                    if !follow.is_empty() {
+                        history
+                            .apply_merged(&mut pres, follow)
+                            .map_err(|e| format!("{e:?}"))?;
+                    }
+                    if let Some(t) = typed {
                         // 画面と同じく、打った後は枠を伸ばすか縮小率を直す
                         let ops = grow_ops(&pres, &mut fonts, &t);
                         if !ops.is_empty() {

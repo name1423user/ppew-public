@@ -212,6 +212,21 @@ fn flag(on: bool) -> Option<String> {
     on.then(|| "1".to_owned())
 }
 
+/// コネクタ（`p:cxnSp`）の接続先を書く。ほかの図形には何もしない。
+fn set_connect(el: &mut El, connect: [Option<(u32, u32)>; 2]) {
+    let Some(c) = el
+        .child_mut("p:nvCxnSpPr")
+        .and_then(|nv| nv.child_mut("p:cNvCxnSpPr"))
+    else {
+        return;
+    };
+    const ORDER: &[&str] = &["a:cxnSpLocks", "a:stCxn", "a:endCxn", "a:extLst"];
+    for (name, link) in ["a:stCxn", "a:endCxn"].into_iter().zip(connect) {
+        let link = link.map(|(id, idx)| El::new(name).with("id", id).with("idx", idx));
+        c.put(&[name], link, ORDER);
+    }
+}
+
 fn c_nv_pr(el: &mut El) -> Option<&mut El> {
     el.els_mut()
         .find(|e| e.name.starts_with("p:nv"))
@@ -543,7 +558,11 @@ impl Writer<'_> {
             }
             return Ok(Some(alt));
         }
-        if std::mem::discriminant(&b.kind) != std::mem::discriminant(&s.kind) {
+        // つないだ線は `p:cxnSp` でしか書けない（元が `p:sp` の線なら書き直す）
+        let linked = matches!(&s.kind, ShapeKind::Geometry(g) if g.connect != [None; 2]);
+        if std::mem::discriminant(&b.kind) != std::mem::discriminant(&s.kind)
+            || linked && src.name == "p:sp"
+        {
             return self.fresh_shape(ctx, s).map(Some);
         }
         let mut el = src.clone();
@@ -721,14 +740,21 @@ impl Writer<'_> {
         let c_nv = El::new("p:cNvPr").with("id", s.id).with("name", &s.name);
         let mut el = match &s.kind {
             ShapeKind::Geometry(g) => {
-                let mut el = El::new("p:sp")
+                let line = matches!(g.preset.as_deref(), Some("line" | "straightConnector1"));
+                let [name, nv, c_nv_sp] = if line && g.text.is_none() {
+                    ["p:cxnSp", "p:nvCxnSpPr", "p:cNvCxnSpPr"]
+                } else {
+                    ["p:sp", "p:nvSpPr", "p:cNvSpPr"]
+                };
+                let mut el = El::new(name)
                     .child_el(
-                        El::new("p:nvSpPr")
+                        El::new(nv)
                             .child_el(c_nv)
-                            .child_el(El::new("p:cNvSpPr"))
+                            .child_el(El::new(c_nv_sp))
                             .child_el(nv_pr),
                     )
                     .child_el(El::new("p:spPr"));
+                set_connect(&mut el, g.connect);
                 self.patch_geometry(ctx, &mut el, None, g)?;
                 el
             }
@@ -898,7 +924,9 @@ impl Writer<'_> {
         if let Some(f) = fill {
             sp_pr.put(FILLS, Some(f), SPPR_ORDER);
         }
-        if b.is_none_or(|b| b.line != n.line) && (b.is_some() || n.line.is_some()) {
+        if b.is_none_or(|b| b.line != n.line)
+            && (b.is_some() || n.line.is_some() || n.arrows != [None; 2])
+        {
             let ln = sp_pr.ensure("a:ln", SPPR_ORDER);
             match &n.line {
                 Some(l) => {
@@ -947,6 +975,9 @@ impl Writer<'_> {
                 Some(effect_el(n.shadow.as_ref())),
                 SPPR_ORDER,
             );
+        }
+        if b.is_some_and(|b| b.connect != n.connect) {
+            set_connect(el, n.connect);
         }
         if b.is_none_or(|b| b.text != n.text) {
             match &n.text {

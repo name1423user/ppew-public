@@ -25,6 +25,7 @@ use ppew_slides::canvas::paint::{
 };
 use ppew_slides::command_palette::{Entry, is_palette_key};
 use ppew_slides::comments_panel;
+use ppew_slides::connector;
 use ppew_slides::external::{Stamp, Watcher};
 use ppew_slides::link;
 use ppew_slides::open::{Opened, open_first};
@@ -143,6 +144,15 @@ struct Doc {
 }
 
 impl Doc {
+    /// 線を1本だけ選んでいれば、その番号と図形。
+    fn single_line(&self) -> Option<(usize, &ppew_core::model::Shape)> {
+        let &[i] = self.selection.shapes.as_slice() else {
+            return None;
+        };
+        let s = self.slide()?.shapes.get(i)?;
+        connector::is_connector(s).then_some((i, s))
+    }
+
     /// 一覧で選んでいるスライド（昇順）。複数選んでいなければ今のスライドだけ。
     fn marked_slides(&self) -> Vec<usize> {
         if self.marked.len() > 1 && self.marked.contains(&self.current) {
@@ -302,6 +312,18 @@ fn open_failed(phase: &mut Phase, error: String) -> Option<String> {
 /// スライド一覧のドラッグで運ぶもの（元の番号）。
 #[derive(Clone, Copy)]
 struct DraggedSlide(usize);
+
+/// 線の端を (start→now) だけ動かす操作。
+fn line_end_op(doc: &Doc, end: usize, start: (i64, i64), now: (i64, i64)) -> Option<Op> {
+    let (i, line) = doc.single_line().filter(|_| start != now)?;
+    let at = connector::endpoints(line).get(end).copied()?;
+    let to = (at.0 + now.0 - start.0, at.1 + now.1 - start.1);
+    let new = connector::moved_end(doc.slide()?, line, end, to);
+    (new != *line).then(|| Op::ReplaceShape {
+        shape: ppew_core::edit::ShapeAddr::top(doc.current, i),
+        new: Box::new(new),
+    })
+}
 
 impl Render for DraggedSlide {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -827,12 +849,33 @@ impl Viewer {
             return;
         }
         self.list_active = false;
+        let touched = connector::touched(&doc.presentation.slides, &ops);
         let result = doc
             .history
             .apply_group(Arc::make_mut(&mut doc.presentation), ops.clone());
         match result {
             Ok(()) => {
                 let effects = doc.effects.applied(&ops);
+                self.after_edit(effects, false, cx);
+                self.follow_lines(&touched, cx);
+            }
+            Err(e) => self.notify(e.to_string(), true, cx),
+        }
+    }
+
+    /// 動かした・消した図形につないだ線を合わせる。直前の変更と同じ1回の「元に戻す」に入れる。
+    fn follow_lines(&mut self, touched: &[(usize, u32, bool)], cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &mut self.phase else {
+            return;
+        };
+        let ops = connector::follow_touched(&doc.presentation.slides, touched);
+        if ops.is_empty() {
+            return;
+        }
+        let pres = Arc::make_mut(&mut doc.presentation);
+        match doc.history.apply_merged(pres, ops.clone()) {
+            Ok(()) => {
+                let effects = doc.effects.merged(&ops);
                 self.after_edit(effects, false, cx);
             }
             Err(e) => self.notify(e.to_string(), true, cx),
@@ -1395,6 +1438,12 @@ impl Viewer {
             cx.notify();
             return;
         }
+        if let Gesture::End { end, start, now } = g {
+            let ops = line_end_op(doc, end, start, now);
+            cx.notify();
+            self.edit(ops.into_iter().collect(), cx);
+            return;
+        }
         let ops = g
             .preview(&doc.selection.rects(slide))
             .map(|rects| st::transform_ops(slide, doc.current, &doc.selection, &rects))
@@ -1552,9 +1601,28 @@ impl Viewer {
         } else {
             0
         };
-        let handle =
-            st::bounds(&doc.selection.rects(slide)).and_then(|b| st::handle_at(&b, p.0, p.1, tol));
+        // 線を1本だけ選んでいれば、8つのつまみの代わりに両端を動かす
+        let line = doc.single_line();
+        let end = line.and_then(|(_, s)| {
+            connector::endpoints(s)
+                .iter()
+                .position(|e| (e.0 - p.0).abs() <= tol && (e.1 - p.1).abs() <= tol)
+        });
+        let handle = st::bounds(&doc.selection.rects(slide))
+            .filter(|_| line.is_none())
+            .and_then(|b| st::handle_at(&b, p.0, p.1, tol));
         let hit = st::hit(slide, p.0, p.1);
+        if let Some(end) = end
+            && let Phase::Ready(doc) = &mut self.phase
+        {
+            doc.gesture = Some(Gesture::End {
+                end,
+                start: p,
+                now: p,
+            });
+            cx.notify();
+            return;
+        }
         if handle.is_none() && self.text_mouse_down(p, (x, y), m.shift, event.click_count, cx) {
             return;
         }
@@ -1766,6 +1834,8 @@ struct Overlay {
     marquee: Option<EmuRect>,
     /// 表の選んだセルの範囲。
     cells: Option<EmuRect>,
+    /// 線を1本だけ選んでいるときの両端（枠とつまみの代わりに出す）。
+    line: Option<[(i64, i64); 2]>,
 }
 
 impl Overlay {
@@ -1778,6 +1848,7 @@ impl Overlay {
                 empty: Vec::new(),
                 marquee: None,
                 cells: None,
+                line: None,
             };
         };
         let rects = doc.selection.rects(slide);
@@ -1803,9 +1874,23 @@ impl Overlay {
             ]),
             _ => None,
         };
+        let line = doc.single_line().map(|(_, s)| {
+            let moved = match doc.gesture {
+                Some(Gesture::End { end, start, now }) => match line_end_op(doc, end, start, now) {
+                    Some(Op::ReplaceShape { new, .. }) => Some(connector::endpoints(&new)),
+                    _ => None,
+                },
+                Some(Gesture::Move { start, now }) => Some(
+                    connector::endpoints(s).map(|p| (p.0 + now.0 - start.0, p.1 + now.1 - start.1)),
+                ),
+                _ => None,
+            };
+            moved.unwrap_or_else(|| connector::endpoints(s))
+        });
         Self {
             size,
-            shapes,
+            line,
+            shapes: if line.is_some() { Vec::new() } else { shapes },
             empty: st::empty_placeholders(slide),
             marquee,
             cells: panel::table_range_rect(doc),
@@ -1835,29 +1920,31 @@ impl Overlay {
                 BorderStyle::Solid,
             ));
         }
-        if let Some(b) = st::bounds(&self.shapes) {
-            for h in st::Handle::ALL {
-                let (hx, hy) = h.point(&b);
-                let c = to_bounds(&EmuRect {
-                    x: ppew_core::model::Emu(hx),
-                    y: ppew_core::model::Emu(hy),
-                    width: ppew_core::model::Emu(0),
-                    height: ppew_core::model::Emu(0),
-                });
-                let half = HANDLE_PX / 2.0;
-                let hb = Bounds::new(
-                    point(c.origin.x - px(half), c.origin.y - px(half)),
-                    size(px(HANDLE_PX), px(HANDLE_PX)),
-                );
-                window.paint_quad(gpui::quad(
-                    hb,
-                    px(1.),
-                    gpui::white(),
-                    px(1.),
-                    theme::SLIDES.accent,
-                    BorderStyle::Solid,
-                ));
-            }
+        let knobs: Vec<(i64, i64)> = match (self.line, st::bounds(&self.shapes)) {
+            (Some(ends), _) => ends.to_vec(),
+            (None, Some(b)) => st::Handle::ALL.iter().map(|h| h.point(&b)).collect(),
+            (None, None) => Vec::new(),
+        };
+        for (hx, hy) in knobs {
+            let c = to_bounds(&EmuRect {
+                x: ppew_core::model::Emu(hx),
+                y: ppew_core::model::Emu(hy),
+                width: ppew_core::model::Emu(0),
+                height: ppew_core::model::Emu(0),
+            });
+            let half = HANDLE_PX / 2.0;
+            let hb = Bounds::new(
+                point(c.origin.x - px(half), c.origin.y - px(half)),
+                size(px(HANDLE_PX), px(HANDLE_PX)),
+            );
+            window.paint_quad(gpui::quad(
+                hb,
+                px(1.),
+                gpui::white(),
+                px(1.),
+                theme::SLIDES.accent,
+                BorderStyle::Solid,
+            ));
         }
         if let Some(c) = &self.cells {
             let mut fill = theme::SLIDES.accent;

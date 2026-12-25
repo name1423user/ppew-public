@@ -248,6 +248,9 @@ fn ensure_paragraph_op(pres: &Presentation, target: &TextTarget) -> Result<Optio
                 .filter(|_| target.cell.is_none())
                 .ok_or(EditError::WrongTarget)?;
             let mut shape = shape.clone();
+            if crate::connector::is_connector(&shape) {
+                return Err(EditError::WrongTarget); // 線には文字を打てない
+            }
             let ShapeKind::Geometry(g) = &mut shape.kind else {
                 return Err(EditError::WrongTarget);
             };

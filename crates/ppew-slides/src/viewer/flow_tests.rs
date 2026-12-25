@@ -1541,3 +1541,45 @@ fn several_slides_are_picked_copied_moved_and_deleted_together() {
     app.keys("secondary-z");
     assert_eq!(app.parts(), first);
 }
+
+#[test]
+fn a_line_is_glued_by_dragging_its_end_and_follows_the_shape() {
+    let mut app = App::new("connector");
+    let insert = |app: &mut App, preset: ShapePreset| {
+        app.press("tb-insert");
+        let i = ShapePreset::ALL.iter().position(|p| *p == preset).unwrap();
+        app.press(&format!("in-shape-{i}"));
+        app.keys("escape escape");
+        app.shapes() - 1
+    };
+    let rect = insert(&mut app, ShapePreset::Rect);
+    let line = insert(&mut app, ShapePreset::Arrow);
+    let ends = |app: &App| {
+        app.doc(|d| ppew_slides::connector::endpoints(&d.presentation.slides[0].shapes[line]))
+    };
+    // 線の右端をつかんで、四角の左の接続点へ落とす
+    app.update(|v, _, _| {
+        if let Phase::Ready(d) = &mut v.phase {
+            d.selection.shapes = vec![line];
+        }
+    });
+    let from = ends(&app)[1];
+    let r = app.rect(rect);
+    let site = (r.x.0, r.y.0 + r.height.0 / 2);
+    let a = app.at(from.0, from.1);
+    let b = app.at(site.0, site.1);
+    app.drag(a, b);
+    assert_eq!(ends(&app)[1], site);
+    // 四角を矢印キーで動かすと、端が付いていく。元に戻すと1回で両方戻る
+    app.update(|v, _, _| {
+        if let Phase::Ready(d) = &mut v.phase {
+            d.selection.shapes = vec![rect];
+        }
+    });
+    app.keys("down");
+    let moved = app.rect(rect);
+    assert_eq!(ends(&app)[1], (moved.x.0, moved.y.0 + moved.height.0 / 2));
+    app.keys("secondary-z");
+    assert_eq!(ends(&app)[1], site);
+    assert_eq!(app.rect(rect), r);
+}

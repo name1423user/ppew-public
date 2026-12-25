@@ -475,6 +475,8 @@ pub struct Geometry {
     pub shadow: Option<Shadow>,
     /// 線の始点・終点の矢印（`a:headEnd`・`a:tailEnd`）。
     pub arrows: [Option<ArrowEnd>; 2],
+    /// コネクタの始点・終点をつないだ図形の ID と接続点の番号（`a:stCxn`・`a:endCxn`）。
+    pub connect: [Option<(u32, u32)>; 2],
 }
 
 /// 線の端の矢印。`width`・`length` は線の太さに対する倍率（sm=2・med=3・lg=5）。
