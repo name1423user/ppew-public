@@ -1486,7 +1486,11 @@ impl<'a> Loader<'a> {
             return ShapeKind::Chart(ChartRef {
                 part: part.to_owned(),
                 // 読めないグラフは枠だけ表示する（資料全体は開く）
-                chart: self.chart(part),
+                // PowerPoint は指定の無いグラフの文字を 18pt で出す
+                chart: self.chart(part).map(|c| Chart {
+                    text_pt: Some(chart_text_pt(self.pkg, part).unwrap_or(18.0)),
+                    ..c
+                }),
             });
         }
         match self.diagram(ctx, data) {
@@ -2719,6 +2723,15 @@ mod value_tests {
         assert_eq!(saturate(i128::MIN), i64::MIN);
         assert_eq!(saturate(i128::MAX), i64::MAX);
     }
+}
+
+/// グラフの部品の `c:txPr` の文字の大きさ（ポイント）。
+fn chart_text_pt(pkg: &Package, part: &str) -> Option<f32> {
+    let root = crate::xml::parse(&pkg.read_part(part).ok()?).ok()?;
+    let sz = root
+        .path(&["c:txPr", "a:p", "a:pPr", "a:defRPr"])?
+        .attr_i64("sz")?;
+    Some(sz.clamp(100, 40_000) as f32 / 100.0)
 }
 
 /// 「中間スタイル 2」系の `tableStyleId` に対応するテーマの色の名前。

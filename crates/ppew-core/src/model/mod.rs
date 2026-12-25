@@ -645,6 +645,22 @@ pub struct Chart {
     pub show_legend: bool,
     /// 値の軸の目盛線（`c:majorGridlines`）が無い。`false`（既定）は線を引く。
     pub hide_gridlines: bool,
+    /// データラベル（`c:dLbls`）。無ければ出さない。
+    pub data_labels: Option<DataLabels>,
+    /// 凡例を右に縦に並べる（`c:legendPos val="r"`）。
+    pub legend_right: bool,
+    /// 文字の大きさ（ポイント）。`None` は Excel の既定の 9。
+    pub text_pt: Option<f32>,
+}
+
+/// データラベルに出す値の形。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataLabels {
+    Value,
+    /// 値を百分率で（書式の `0%`・`0.0%`）。中身は小数の桁数。
+    ValuePercent(u8),
+    /// 円の割合（`c:showPercent`）。
+    Share,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

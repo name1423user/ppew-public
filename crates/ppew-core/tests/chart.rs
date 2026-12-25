@@ -66,6 +66,9 @@ fn glyphs(list: &DisplayList) -> usize {
 
 fn sample(kind: ChartKind, legend: bool) -> Chart {
     Chart {
+        data_labels: None,
+        legend_right: false,
+        text_pt: None,
         hide_gridlines: false,
         kind,
         title: Some("売上".into()),

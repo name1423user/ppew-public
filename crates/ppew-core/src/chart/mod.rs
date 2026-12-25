@@ -8,8 +8,8 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use crate::display_list::{Affine, DisplayItem, DisplayList, Paint, Path, PathEl, Point, Size};
 use crate::layout::{Builder, FontSystem, text};
 use crate::model::{
-    Align, AutoFit, Chart, ChartKind, ChartSeries, Color, Emu, Paragraph, Run, RunProps, TextBody,
-    VerticalAnchor,
+    Align, AutoFit, Chart, ChartKind, ChartSeries, Color, DataLabels, Emu, Paragraph, Run,
+    RunProps, TextBody, VerticalAnchor,
 };
 
 /// Office の既定の系列の色（テーマのアクセント1〜6）。
@@ -26,8 +26,9 @@ const AXIS: Color = Color::rgb(0xBF, 0xBF, 0xBF);
 const LABEL: Color = Color::rgb(0x59, 0x59, 0x59);
 
 // shortcut: 文字の大きさ・余白はモデルに無いので Office の既定に近い固定値。txPr を読むようになったら差し替える。
-const TITLE_PT: f32 = 14.0;
+/// 目盛り・凡例の既定の大きさと題名の大きさ（Excel）。
 const LABEL_PT: f32 = 9.0;
+const TITLE_PT: f32 = 14.0;
 const PAD: f32 = 6.0;
 /// 折れ線の太さ（Office の既定 2.25pt）と散布図のマーカーの半径（既定の大きさ 5）。
 const LINE_W: f32 = 2.25;
@@ -57,11 +58,15 @@ pub(crate) fn layout_chart(
         return false;
     }
     let (w, h) = (size.width, size.height);
+    // 小さい枠では文字が図を覆わないように抑える
+    let pt_size = chart.text_pt.unwrap_or(LABEL_PT).min(h / 12.0).max(6.0);
 
     let mut top = PAD;
     if let Some(title) = chart.title.as_deref().filter(|t| !t.is_empty()) {
-        let th = TITLE_PT * 1.6;
-        label(b, fonts, title, (0.0, top, w, th), Align::Center, TITLE_PT);
+        // 大きさの指定があるとき（PowerPoint）は題名を 1.2 倍にする
+        let title_pt = chart.text_pt.map_or(TITLE_PT, |_| pt_size * 1.2);
+        let th = title_pt * 1.6;
+        label(b, fonts, title, (0.0, top, w, th), Align::Center, title_pt);
         top += th;
     }
     // 凡例の項目: 円は分類ごと（点ごとに色を変える＝Excel の varyColors）、ほかは系列ごと。
@@ -89,19 +94,31 @@ pub(crate) fn layout_chart(
             .map(|(si, s)| (s.name.clone(), series_color(s, si)))
             .collect()
     };
-    let legend_h = if chart.show_legend && !entries.is_empty() {
-        LABEL_PT * 2.0
-    } else {
-        0.0
-    };
+    let shown = chart.show_legend && !entries.is_empty();
+    let side = shown && chart.legend_right;
+    let legend_h = if shown && !side { pt_size * 2.0 } else { 0.0 };
     let bottom = h - PAD - legend_h;
-    if legend_h > 0.0 {
-        legend(b, fonts, &entries, w, bottom);
+    let mut w = w;
+    if side {
+        let lw = entries
+            .iter()
+            .map(|(n, _)| text_width(n, pt_size) + pt_size * 0.8 + 8.0)
+            .fold(0.0, f32::max)
+            .min(w * 0.4);
+        w -= lw + PAD;
+        let row = pt_size * 1.6;
+        let first = top + (bottom - top - row * entries.len() as f32).max(0.0) / 2.0;
+        for (i, entry) in entries.iter().enumerate() {
+            let at = (w, first + row * i as f32);
+            legend_item(b, fonts, entry, at, (lw, row), pt_size);
+        }
+    } else if shown {
+        legend(b, fonts, &entries, w, bottom, pt_size);
     }
     match chart.kind {
-        ChartKind::Pie => pie(b, chart, (PAD, top, w - PAD, bottom)),
-        ChartKind::Scatter => scatter(b, fonts, chart, w, top, bottom),
-        _ => category_chart(b, fonts, chart, w, top, bottom),
+        ChartKind::Pie => pie(b, fonts, chart, (PAD, top, w - PAD, bottom), pt_size),
+        ChartKind::Scatter => scatter(b, fonts, chart, w, top, bottom, pt_size),
+        _ => category_chart(b, fonts, chart, w, top, bottom, pt_size),
     }
     true
 }
@@ -122,6 +139,7 @@ fn category_chart(
     w: f32,
     top: f32,
     bottom: f32,
+    pt_size: f32,
 ) {
     let (horizontal, stacked, bars) = match chart.kind {
         ChartKind::BarHorizontal => (true, false, true),
@@ -130,14 +148,14 @@ fn category_chart(
         _ => (false, false, false),
     };
     let area = chart.kind == ChartKind::Area;
-    let label_h = LABEL_PT * 1.8;
+    let label_h = pt_size * 1.8;
     let side_w = if horizontal {
         (w * 0.25).min(90.0)
     } else {
-        LABEL_PT * 4.5
+        pt_size * 4.5
     };
     let (x0, x1) = (PAD + side_w, w - PAD);
-    let (y0, y1) = (top + LABEL_PT / 2.0, bottom - label_h);
+    let (y0, y1) = (top + pt_size / 2.0, bottom - label_h);
     if x1 <= x0 || y1 <= y0 {
         return;
     }
@@ -191,7 +209,7 @@ fn category_chart(
         } else {
             Align::Right
         };
-        label(b, fonts, &s, r, align, LABEL_PT);
+        label(b, fonts, &s, r, align, pt_size);
     }
 
     // 分類の位置: 折れ線は区切りの中央、面は端から端（Excel の既定 crossBetween=midCat）。
@@ -232,6 +250,27 @@ fn category_chart(
                 path: rect_between(a, z),
                 paint: Paint::Solid(series_color(s, si)),
             });
+            if let Some(f) = chart.data_labels {
+                // 集合棒は先端の外、積み上げは区間の中
+                let (bx, by) = ((a.x + z.x) / 2.0, (a.y + z.y) / 2.0);
+                let lh = pt_size * 1.4;
+                let lw = pt_size * 6.0;
+                let (at, align) = match (horizontal, stacked) {
+                    (_, true) => ((bx - lw / 2.0, by - lh / 2.0), Align::Center),
+                    (false, _) if v >= 0.0 => ((bx - lw / 2.0, z.y - lh), Align::Center),
+                    (false, _) => ((bx - lw / 2.0, z.y), Align::Center),
+                    (true, _) if v >= 0.0 => ((z.x + 2.0, by - lh / 2.0), Align::Left),
+                    (true, _) => ((z.x - lw - 2.0, by - lh / 2.0), Align::Right),
+                };
+                label(
+                    b,
+                    fonts,
+                    &fmt_label(v, f),
+                    (at.0, at.1, lw, lh),
+                    align,
+                    pt_size,
+                );
+            }
         }
         let name = chart.categories.get(i).map_or("", String::as_str);
         if !name.is_empty() {
@@ -247,7 +286,7 @@ fn category_chart(
             } else {
                 Align::Center
             };
-            label(b, fonts, name, r, align, LABEL_PT);
+            label(b, fonts, name, r, align, pt_size);
         }
     }
 
@@ -257,6 +296,16 @@ fn category_chart(
         for (si, s) in chart.series.iter().enumerate() {
             let color = series_color(s, si);
             let mut run: Vec<Point> = Vec::new();
+            if let Some(f) = chart.data_labels {
+                for i in 0..n_cat {
+                    if let Some(v) = finite(s.values.get(i).copied().flatten()) {
+                        let q = at(cat_pos(i), val_pos(v));
+                        let (lw, lh) = (pt_size * 6.0, pt_size * 1.4);
+                        let r = (q.x - lw / 2.0, q.y - lh, lw, lh);
+                        label(b, fonts, &fmt_label(v, f), r, Align::Center, pt_size);
+                    }
+                }
+            }
             // i == n_cat は必ず None なので、最後の区間もここで描かれる。
             for i in 0..=n_cat {
                 if let Some(v) = finite(s.values.get(i).copied().flatten()) {
@@ -296,11 +345,19 @@ fn category_chart(
 }
 
 /// 散布図（マーカーだけ。Excel の挿入の既定）。x が無い系列は 1, 2, 3… を x にする。
-fn scatter(b: &mut Builder, fonts: &mut FontSystem, chart: &Chart, w: f32, top: f32, bottom: f32) {
-    let label_h = LABEL_PT * 1.8;
-    let side_w = LABEL_PT * 4.5;
+fn scatter(
+    b: &mut Builder,
+    fonts: &mut FontSystem,
+    chart: &Chart,
+    w: f32,
+    top: f32,
+    bottom: f32,
+    pt_size: f32,
+) {
+    let label_h = pt_size * 1.8;
+    let side_w = pt_size * 4.5;
     let (x0, x1) = (PAD + side_w, w - PAD);
-    let (y0, y1) = (top + LABEL_PT / 2.0, bottom - label_h);
+    let (y0, y1) = (top + pt_size / 2.0, bottom - label_h);
     if x1 <= x0 || y1 <= y0 {
         return;
     }
@@ -340,14 +397,14 @@ fn scatter(b: &mut Builder, fonts: &mut FontSystem, chart: &Chart, w: f32, top: 
             line(b, Point { x: x0, y: p }, Point { x: x1, y: p }, GRID);
         }
         let r = (PAD, p - label_h / 2.0, side_w - 4.0, label_h);
-        label(b, fonts, &fmt_tick(v, ys), r, Align::Right, LABEL_PT);
+        label(b, fonts, &fmt_tick(v, ys), r, Align::Right, pt_size);
     }
     let xt = (((xb - xa) / xs).round() as usize).min(100);
     let tw = (x1 - x0) / xt.max(1) as f32;
     for k in 0..=xt {
         let v = xa + k as f64 * xs;
         let r = (px(v) - tw / 2.0, y1 + 2.0, tw, label_h);
-        label(b, fonts, &fmt_tick(v, xs), r, Align::Center, LABEL_PT);
+        label(b, fonts, &fmt_tick(v, xs), r, Align::Center, pt_size);
     }
     // 軸の線（値 0 の位置で交わる）
     let (ox, oy) = (px(0.0), py(0.0));
@@ -365,7 +422,13 @@ fn scatter(b: &mut Builder, fonts: &mut FontSystem, chart: &Chart, w: f32, top: 
 }
 
 /// 円（最初の系列だけ。0 以下・欠けた値は除く）。12時から時計回り、点ごとに色を変える。
-fn pie(b: &mut Builder, chart: &Chart, (l, t, r, btm): (f32, f32, f32, f32)) {
+fn pie(
+    b: &mut Builder,
+    fonts: &mut FontSystem,
+    chart: &Chart,
+    (l, t, r, btm): (f32, f32, f32, f32),
+    pt_size: f32,
+) {
     let vals: Vec<f64> = chart.series.first().map_or(Vec::new(), |s| {
         s.values
             .iter()
@@ -382,6 +445,7 @@ fn pie(b: &mut Builder, chart: &Chart, (l, t, r, btm): (f32, f32, f32, f32)) {
         y: (t + btm) / 2.0,
     };
     let mut a = -FRAC_PI_2;
+    let mut labels = Vec::new();
     for (i, v) in vals.iter().enumerate().filter(|(_, v)| **v > 0.0) {
         let sweep = (v / total) as f32 * TAU;
         let mut els = vec![PathEl::MoveTo(c)];
@@ -398,7 +462,32 @@ fn pie(b: &mut Builder, chart: &Chart, (l, t, r, btm): (f32, f32, f32, f32)) {
             paint: Paint::Solid(Color::rgb(0xFF, 0xFF, 0xFF)),
             width: 0.75,
         });
+        if let Some(f) = chart.data_labels {
+            let text = match f {
+                DataLabels::Share => fmt_label(v / total, DataLabels::ValuePercent(0)),
+                f => fmt_label(*v, f),
+            };
+            labels.push((a + sweep / 2.0, text));
+        }
         a += sweep;
+    }
+    // 扇形の上に重ねるので、全部塗った後に出す
+    for (mid, text) in labels {
+        let (lw, lh) = (pt_size * 6.0, pt_size * 1.4);
+        let x = c.x + rad * 0.7 * mid.cos() - lw / 2.0;
+        let y = c.y + rad * 0.7 * mid.sin() - lh / 2.0;
+        label(b, fonts, &text, (x, y, lw, lh), Align::Center, pt_size);
+    }
+}
+
+fn fmt_label(v: f64, f: DataLabels) -> String {
+    match f {
+        DataLabels::ValuePercent(d) => format!("{:.*}%", usize::from(d), v * 100.0),
+        // 整数はそのまま、小数は余分な 0 を落とす
+        _ => {
+            let s = format!("{v:.2}");
+            s.trim_end_matches('0').trim_end_matches('.').to_owned()
+        }
     }
 }
 
@@ -522,45 +611,56 @@ fn line(b: &mut Builder, a: Point, z: Point, color: Color) {
 }
 
 /// 凡例（下、中央寄せ）。色の四角と名前を横に並べる。
-fn legend(b: &mut Builder, fonts: &mut FontSystem, entries: &[(String, Color)], w: f32, y: f32) {
-    let sq = LABEL_PT * 0.8;
-    // shortcut: 系列名の幅を文字数から見積もる（全角1字=1em、半角=0.6em）。凡例がずれて見えたら parley で測る。
-    let text_w = |s: &str| {
-        s.chars()
-            .map(|c| if c.is_ascii() { 0.6 } else { 1.0 })
-            .sum::<f32>()
-            * LABEL_PT
-            + 2.0
-    };
+// shortcut: 文字の幅は文字数から見積もる（全角1字=1em、半角=0.6em）。凡例がずれて見えたら parley で測る。
+fn text_width(s: &str, pt_size: f32) -> f32 {
+    s.chars()
+        .map(|c| if c.is_ascii() { 0.6 } else { 1.0 })
+        .sum::<f32>()
+        * pt_size
+        + 2.0
+}
+
+/// 色の四角と名前。`(x, y)` は枠の左上、`(w, h)` は枠の大きさ。
+fn legend_item(
+    b: &mut Builder,
+    fonts: &mut FontSystem,
+    (name, color): &(String, Color),
+    (x, y): (f32, f32),
+    (w, h): (f32, f32),
+    pt_size: f32,
+) {
+    let sq = pt_size * 0.8;
+    let sy = y + (h - sq) / 2.0;
+    b.push(DisplayItem::Fill {
+        path: rect_between(
+            Point { x, y: sy },
+            Point {
+                x: x + sq,
+                y: sy + sq,
+            },
+        ),
+        paint: Paint::Solid(*color),
+    });
+    let r = (x + sq + 4.0, y, w - sq - 4.0, h);
+    label(b, fonts, name, r, Align::Left, pt_size);
+}
+
+fn legend(
+    b: &mut Builder,
+    fonts: &mut FontSystem,
+    entries: &[(String, Color)],
+    w: f32,
+    y: f32,
+    pt_size: f32,
+) {
     let items: Vec<f32> = entries
         .iter()
-        .map(|(name, _)| sq + 4.0 + text_w(name) + 10.0)
+        .map(|(name, _)| pt_size * 0.8 + 4.0 + text_width(name, pt_size) + 10.0)
         .collect();
     let total: f32 = items.iter().sum();
     let mut x = ((w - total) / 2.0).max(PAD);
-    let h = LABEL_PT * 2.0;
-    for ((name, color), iw) in entries.iter().zip(items) {
-        let sy = y + (h - sq) / 2.0;
-        b.push(DisplayItem::Fill {
-            path: rect_between(
-                Point { x, y: sy },
-                Point {
-                    x: x + sq,
-                    y: sy + sq,
-                },
-            ),
-            paint: Paint::Solid(*color),
-        });
-        let tx = x + sq + 4.0;
-        label(
-            b,
-            fonts,
-            name,
-            // mutants: equivalent — 左寄せ・折り返しなしなので枠の幅は文字の位置に効かない
-            (tx, y, iw - sq - 4.0, h),
-            Align::Left,
-            LABEL_PT,
-        );
+    for (entry, iw) in entries.iter().zip(items) {
+        legend_item(b, fonts, entry, (x, y), (iw, pt_size * 2.0), pt_size);
         x += iw;
     }
 }

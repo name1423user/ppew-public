@@ -9,7 +9,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use ppew_core::edit::Change;
-use ppew_core::model::{Chart, ChartKind, ChartSeries, Color, Presentation, Shape, ShapeKind};
+use ppew_core::model::{
+    Chart, ChartKind, ChartSeries, Color, DataLabels, Presentation, Shape, ShapeKind,
+};
 use ppew_core::package::{Limits, OpenError, Package, open_package_shared, part_key};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{NsReader, name::ResolveResult};
@@ -130,6 +132,7 @@ fn read_chart_part_in(
         Some(cat) => categories(cat, slots)?,
         None => Vec::new(),
     };
+    let data_labels = data_labels(group);
     let title = chart.child("c:title").map(|t| {
         let rich = t.path(&["c:tx", "c:rich"]).map(all_text);
         match rich {
@@ -139,19 +142,56 @@ fn read_chart_part_in(
             _ => String::new(),
         }
     });
-    let deleted = chart
+    let auto = chart
         .child("c:autoTitleDeleted")
-        .and_then(|e| e.attr_bool("val"))
-        .unwrap_or(false);
+        .and_then(|e| e.attr_bool("val"));
+    // 題名の要素が無くても、削除していない系列1つの円は系列名が題名になる（PowerPoint と同じ）
+    let title = title.or_else(|| {
+        (auto == Some(false) && group.name == "c:pieChart" && series.len() == 1)
+            .then(|| series[0].name.clone())
+    });
+    let deleted = auto.unwrap_or(false);
     let chart = Chart {
         kind: kind(group),
         title: title.filter(|t| !t.is_empty() && !deleted),
         categories,
         series,
         show_legend: chart.child("c:legend").is_some(),
+        data_labels,
+        // 位置の指定が無ければ右（仕様の既定）
+        legend_right: chart.child("c:legend").is_some_and(|l| {
+            l.child("c:legendPos")
+                .and_then(|e| e.attr("val"))
+                .is_none_or(|v| v == "r")
+        }),
+        text_pt: None,
         hide_gridlines: !has_gridlines(plot),
     };
     Ok((chart, refs, kinds))
+}
+
+/// グラフの種類の要素（またはその最初の系列）の `c:dLbls`。
+// shortcut: 系列ごと・点ごとの違いは見ない（最初の系列の指定を全部に使う）。
+fn data_labels(group: &Element) -> Option<DataLabels> {
+    let d = group
+        .child("c:ser")
+        .and_then(|s| s.child("c:dLbls"))
+        .or_else(|| group.child("c:dLbls"))?;
+    let on = |n: &str| d.child(n).and_then(|e| e.attr_bool("val")) == Some(true);
+    if on("c:showPercent") {
+        return Some(DataLabels::Share);
+    }
+    if !on("c:showVal") {
+        return None;
+    }
+    let format = d.child("c:numFmt").and_then(|f| f.attr("formatCode"));
+    Some(match format.and_then(|f| f.strip_suffix('%')) {
+        Some(f) => {
+            let digits = f.split_once('.').map_or(0, |(_, d)| d.len().min(6));
+            DataLabels::ValuePercent(digits as u8)
+        }
+        None => DataLabels::Value,
+    })
 }
 
 /// 目盛線を持つか。値の軸（散布図は縦の `axPos` の最後の `valAx`＝y の軸。openpyxl は両軸とも `l` と書く。
@@ -1127,6 +1167,9 @@ mod tests {
             color: None,
         };
         let c = Chart {
+            data_labels: None,
+            legend_right: false,
+            text_pt: None,
             hide_gridlines: false,
             kind: ChartKind::Bar,
             title: Some("Title".into()),
