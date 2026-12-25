@@ -2,12 +2,16 @@
 //! 重なりの順の登録（GPUI の BoundsTree）がセルの数だけ掛かる。見え方は前の div のまま:
 //! 地 → 罫線 → データバー → 文字 → 枠線。位置は GPUI の配置と同じく機器の画素に丸める。
 //!
+//! 文字の並びは 100% の大きさで組み、拡大率は字形を置く位置と大きさに掛ける。拡大縮小のたびに全セルを
+//! 組み直すと 1 コマが 30ms 近くになる（GPUI は並びを大きさごとに、前の 1 コマぶんだけ覚える）。
+//!
 //! 固定の区画ごとに層を分ける。層の中では四角が先・文字が後になるので、層を分けないと
 //! 下の区画の文字が固定のセルの地の上に透ける。
 
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Edges, FontStyle, FontWeight, Pixels, Point,
-    SharedString, TextAlign, UnderlineStyle, Window, fill, point, px, quad, size,
+    SharedString, TextAlign, UnderlineStyle, Window, WrappedLine, fill, point, px, quad, size,
+    underline_y_offset,
 };
 
 use crate::render_format::Align;
@@ -123,13 +127,15 @@ fn paint_text(
     }
     let pad = snap(4.0 * z);
     let width = (inner.size.width - pad - pad).max(px(0.0));
+    // 組む幅は右の枠 1px と左右の余白 4px を除いた 100% の幅（拡大中も同じ折り返し・同じ並びを使う）。
+    let wrap = st.wrap.then(|| px((unzoom(p.w, z) - 9.0).max(0.0)));
     let line_height = snap(p.line_h);
     let text = SharedString::from(p.text.clone());
     let run = style.to_run(text.len());
     let Ok(lines) =
         window
             .text_system()
-            .shape_text(text, px(p.size), &[run], st.wrap.then_some(width), None)
+            .shape_text(text, px(unzoom(p.size, z)), &[run], wrap, None)
     else {
         return;
     };
@@ -145,7 +151,108 @@ fn paint_text(
     let mut at = area.origin;
     for line in &lines {
         // 塗れない字形があってもほかのセルは描く（div の文字と同じ扱い）。
-        let _ = line.paint(at, line_height, align, Some(area), window, cx);
+        if z == 1.0 {
+            let _ = line.paint(at, line_height, align, Some(area), window, cx);
+        } else {
+            let style = style.underline.map(|u| UnderlineStyle {
+                color: Some(style.color),
+                ..u
+            });
+            paint_zoomed(line, at, width, line_height, align, z, p.fg, style, window);
+        }
         at.y += line.size(line_height).height;
+    }
+}
+
+/// 画面の値 `v` を 100% の値に戻す。掛けて割った端数で並びを覚える鍵がぶれないよう 1/64 に丸める。
+fn unzoom(v: f32, z: f32) -> f32 {
+    (v / z * 64.0).round() / 64.0
+}
+
+/// 行の左端（`width` の中の寄せ）。
+fn aligned_x(align: TextAlign, width: f32, line_width: f32) -> f32 {
+    match align {
+        TextAlign::Left => 0.0,
+        TextAlign::Center => (width - line_width) / 2.0,
+        TextAlign::Right => width - line_width,
+    }
+}
+
+/// 100% で組んだ並びを `z` 倍して塗る（`gpui::WrappedLine::paint` の位置の決め方に合わせる）。
+// mutants: untested — GPUI の Window に塗るだけ（寄せと大きさの戻しは unzoom・aligned_x でテスト済み）
+#[allow(clippy::too_many_arguments)]
+fn paint_zoomed(
+    line: &WrappedLine,
+    origin: Point<Pixels>,
+    width: Pixels,
+    line_height: Pixels,
+    align: TextAlign,
+    z: f32,
+    fg: u32,
+    underline: Option<UnderlineStyle>,
+    window: &mut Window,
+) {
+    let layout = &line.unwrapped_layout;
+    let (ascent, descent) = (layout.ascent * z, layout.descent * z);
+    let baseline = (line_height - ascent - descent) / 2.0 + ascent;
+    let color = theme::rgb(fg).into();
+    let size = layout.font_size * z;
+    // 折り返した各行の先頭の字の 100% での x。
+    let starts: Vec<Pixels> = line
+        .wrap_boundaries
+        .iter()
+        .map(|b| layout.runs[b.run_ix].glyphs[b.glyph_ix].position.x)
+        .collect();
+    let row_box = |row: usize| {
+        let start = row.checked_sub(1).map_or(px(0.0), |i| starts[i]);
+        let w = (starts.get(row).copied().unwrap_or(layout.width) - start) * z;
+        let x = origin.x + px(aligned_x(align, width.into(), w.into()));
+        (start, point(x, origin.y + line_height * row as f32), w)
+    };
+    let mut row = 0;
+    let (mut start, mut at, _) = row_box(0);
+    for (run_ix, run) in layout.runs.iter().enumerate() {
+        for (glyph_ix, g) in run.glyphs.iter().enumerate() {
+            let boundary = line.wrap_boundaries.get(row);
+            if boundary.is_some_and(|b| b.run_ix == run_ix && b.glyph_ix == glyph_ix) {
+                row += 1;
+                (start, at, _) = row_box(row);
+            }
+            let o = at + point((g.position.x - start) * z, baseline + g.position.y * z);
+            // 塗れない字形があってもほかは描く。
+            let _ = if g.is_emoji {
+                window.paint_emoji(o, run.font_id, g.id, size)
+            } else {
+                window.paint_glyph(o, run.font_id, g.id, size, color)
+            };
+        }
+    }
+    if let Some(u) = underline {
+        let y = underline_y_offset(line_height, ascent, descent);
+        for row in 0..=starts.len() {
+            let (_, at, w) = row_box(row);
+            window.paint_underline(point(at.x, at.y + y), w, &u);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unzoom_gives_the_same_key_at_every_zoom() {
+        for i in 0..=150 {
+            let z = 0.5 + i as f32 * 0.01;
+            assert_eq!(unzoom(12.0 * z, z), 12.0);
+            assert_eq!(unzoom(73.0 * z, z) - 9.0, 64.0);
+        }
+    }
+
+    #[test]
+    fn aligned_x_places_the_row() {
+        assert_eq!(aligned_x(TextAlign::Left, 100.0, 40.0), 0.0);
+        assert_eq!(aligned_x(TextAlign::Center, 100.0, 40.0), 30.0);
+        assert_eq!(aligned_x(TextAlign::Right, 100.0, 40.0), 60.0);
     }
 }
