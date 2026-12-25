@@ -103,8 +103,7 @@ fn mime(b: &[u8]) -> Option<&'static str> {
 
 /// 段落の画像（読み込んだものと、新しく足したもの）。中身が分からないものは出さない。
 fn pictures<'a>(doc: &'a Document, p: &'a Paragraph) -> Vec<Picture<'a>> {
-    let old = p.images.iter().filter_map(|&i| {
-        let im = doc.images.get(i)?;
+    let old = doc.pictures_of(p).filter_map(|im| {
         let bytes: &[u8] = doc.media.get(im.part.as_ref()?)?;
         Some((bytes, im.size))
     });

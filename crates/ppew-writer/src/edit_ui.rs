@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use gpui::{Context, PathPromptOptions, Pixels, Point, Window};
 use ppew_wml::edit::{Editor, Pos, linked_runs};
+use ppew_wml::header_text::HF_BREAK;
 use ppew_wml::image_edit::is_image;
 use ppew_wml::model::Block;
 
@@ -236,9 +237,17 @@ impl WriterApp {
         else {
             return;
         };
+        let mut moved = None;
         self.act(cx, |t| {
-            t.edit_document(|e| image_ui::apply(e, block, run, cmd));
+            t.edit_document(|e| image_ui::apply(e, block, run, cmd).map(|m| moved = m));
+            // 移した画像を選んだままにする。
+            if let Some((to, _)) = moved {
+                t.select(to, to);
+            }
         });
+        if let Some((_, run)) = moved {
+            self.image_run = Some(run);
+        }
     }
 
     // ---- ページ設定・ヘッダーフッター ----
@@ -421,6 +430,11 @@ impl WriterApp {
                         self.set_author(p.input.committed().to_string(), cx);
                     } else if let PromptKind::Value(field) = p.kind {
                         self.commit_value(field, p, cx);
+                    } else if matches!(p.kind, PromptKind::Header(_) | PromptKind::Footer(_))
+                        && p.input.committed().matches(HF_BREAK).count()
+                            != p.initial.matches(HF_BREAK).count()
+                    {
+                        self.refuse_prompt(p, format!("{HF_BREAK} は消したり足したりできません"));
                     } else {
                         let author = self.author_name();
                         let mut refused = None;

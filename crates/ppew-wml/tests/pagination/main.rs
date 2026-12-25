@@ -289,7 +289,24 @@ fn note(line: usize, height: f32) -> Note {
         block: 0,
         line,
         height,
+        sep: 0.0,
     }
+}
+
+#[test]
+fn pagination_footnote_separator_takes_room_once_per_page() {
+    // 区切り線 10pt は、ページの最初の脚注の時だけ: 脚注 2つ(10+10)+線で 30pt、残り 7行。
+    let with_sep = |line| Note {
+        sep: 10.0,
+        ..note(line, 10.0)
+    };
+    let pg = paginate_with_notes(&[p(15)], &[with_sep(1), with_sep(2)], 100.0);
+    assert_eq!(pg[0].notes, [0, 1]);
+    assert_eq!(pg[0].notes_h, 30.0);
+    assert!(matches!(
+        &pg[0].placements[0],
+        ppew_wml::pagination::Placement::Para { lines, .. } if *lines == (0..7)
+    ));
 }
 
 #[test]

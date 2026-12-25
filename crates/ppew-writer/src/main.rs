@@ -1109,13 +1109,9 @@ impl WriterApp {
                 cx.stop_propagation();
                 return;
             }
-            // 改ページ（Word と同じ）。段落を分けて、後ろの段落の前で改ページする。
-            // shortcut: 元に戻すは2回（分ける・改ページ）。
+            // 改ページ（Word と同じ）。
             if key == "enter" && on_body && !shift && !self.ctx().in_cell {
-                self.act(cx, |t| {
-                    t.key(Key::Enter, false);
-                    t.set_para(text_input::Para::PageBreakBefore(true));
-                });
+                self.act(cx, TextInput::break_page);
                 cx.stop_propagation();
                 return;
             }

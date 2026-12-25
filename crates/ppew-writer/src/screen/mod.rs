@@ -246,7 +246,16 @@ impl WriterApp {
                 .px(px(5.))
                 .hover(|s| s.bg(theme::HOVER))
                 .tooltip(shell::tip("いま保存する"))
-                .child(shell::save_state(glyph, status.label(), failed))
+                .child(shell::save_state(
+                    glyph,
+                    // 一度も保存していない書類を「保存済み」とは言わない。
+                    if status == Status::Saved && o.save.path().is_none() {
+                        "まだ保存していません"
+                    } else {
+                        status.label()
+                    },
+                    failed,
+                ))
                 .on_click(cx.listener(|v, _, w, cx| v.save(w, cx)));
             bar = bar.child(group().child(state)).child(spacer());
             let mut right = group();

@@ -610,6 +610,9 @@ impl WriterApp {
                     ),
                 );
             }
+            // 開いた文書の画像は、回り込みは変えられない（動かすだけ）。
+            let new_image = matches!(doc.body.get(b), Some(ppew_wml::model::Block::Paragraph(p))
+                if p.runs.get(r).is_some_and(|x| x.new_image.is_some()));
             let wrap_name = image_ui::WRAPS
                 .iter()
                 .find(|w| Some(&w.1) == wrap.as_ref())
@@ -617,13 +620,16 @@ impl WriterApp {
             bar = bar.child(menu_anchor(
                 field(
                     "im-wrap",
-                    format!("回り込み：{wrap_name}"),
+                    format!("配置：{wrap_name}"),
                     140.,
-                    "文字の回り込み",
+                    "回り込みと移動",
                 )
                 .on_click(self.opener(Menu::Wrap, cx)),
-                self.dropdown(Menu::Wrap, 220., cx, |v, mut m, cx| {
-                    for (i, (name, _)) in image_ui::ITEMS.iter().enumerate().skip(2) {
+                self.dropdown(Menu::Wrap, 220., cx, move |v, mut m, cx| {
+                    for (i, (name, cmd)) in image_ui::ITEMS.iter().enumerate().skip(2) {
+                        if matches!(cmd, image_ui::ImageCmd::Wrap(_)) && !new_image {
+                            continue;
+                        }
                         let on = image_ui::WRAPS
                             .get(i - 2)
                             .is_some_and(|w| Some(&w.1) == wrap.as_ref());

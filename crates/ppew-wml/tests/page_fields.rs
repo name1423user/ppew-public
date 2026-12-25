@@ -142,3 +142,68 @@ fn footnote_moves_to_another_paragraph_and_saves() {
     assert!(e.undo());
     assert_eq!(e.document().body, before);
 }
+
+#[test]
+fn header_text_edits_keep_fields_formatting_and_other_blocks() {
+    let page = |instr: &str| {
+        format!(
+            "<w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> {instr} </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>3</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r>"
+        )
+    };
+    let ftr = format!(
+        "<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">- </w:t></w:r>{}<w:r><w:t xml:space=\"preserve\"> / </w:t></w:r><w:fldSimple w:instr=\" NUMPAGES \"><w:r><w:t>9</w:t></w:r></w:fldSimple></w:p><w:p><w:r><w:t>社内</w:t></w:r></w:p>",
+        page("PAGE")
+    );
+    let part = format!(
+        "<w:ftr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">{ftr}</w:ftr>"
+    );
+    let body = "<w:p><w:pPr><w:sectPr><w:footerReference w:type=\"default\" r:id=\"rId7\"/></w:sectPr></w:pPr></w:p><w:p/>";
+    let bytes = mini_docx(
+        body,
+        &[("word/footer1.xml", &part)],
+        "<Relationship Id=\"rId7\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"footer1.xml\"/>",
+        "<Override PartName=\"/word/footer1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/>",
+    );
+    let pkg = open_package_bytes(bytes, &Limits::default()).unwrap();
+    let e0 = Editor::new(load_package(&pkg).unwrap());
+    let (kind, scope) = (HeaderFooterKind::Footer, HeaderFooterScope::Default);
+    assert_eq!(
+        e0.header_footer_line(0, &kind, &scope),
+        "- {ページ} / {総ページ}{改行}社内"
+    );
+    for (to, instrs_after) in [
+        // 前後と間の文字を直す
+        (
+            "頁 {ページ} of {総ページ}{改行}社外秘",
+            vec!["PAGE", "NUMPAGES"],
+        ),
+        // フィールドの前後ぎりぎりに足す・末尾に番号を足す
+        (
+            "- a{ページ}b / {総ページ}c{改行}社内{ページ}",
+            vec!["PAGE", "NUMPAGES"],
+        ),
+        // 番号を1つ消す
+        ("- {ページ}{改行}社内", vec!["PAGE"]),
+        ("{総ページ}{改行}", vec!["NUMPAGES"]),
+    ] {
+        let mut e = Editor::new(load_package(&pkg).unwrap());
+        e.set_header_footer_text(0, kind.clone(), scope.clone(), to)
+            .unwrap();
+        assert_eq!(e.header_footer_line(0, &kind, &scope), to, "編集直後");
+        let out = save_edited(&pkg, &e).unwrap_or_else(|err| panic!("{to}: {err:?}"));
+        assert_wellformed_docx(&out);
+        let back = Editor::new(load_docx_bytes(out).unwrap());
+        assert_eq!(back.header_footer_line(0, &kind, &scope), to, "読み直し");
+        let first = &back.document().headers_footers[0].blocks[0];
+        let got: Vec<_> = instrs(first)
+            .into_iter()
+            .map(|i| i.split_whitespace().next().unwrap().to_string())
+            .collect();
+        assert_eq!(got, instrs_after, "{to}");
+    }
+    let mut e = Editor::new(load_package(&pkg).unwrap());
+    assert!(
+        e.set_header_footer_text(0, kind, scope, "1行だけ").is_err(),
+        "段落の数は変えられない"
+    );
+}

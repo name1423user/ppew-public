@@ -144,7 +144,13 @@ fn footnote_marks_sit_on_the_text_baseline_and_note_lines_stack() {
     let h = &note.para.heights;
     assert!(h.len() >= 3, "{h:?}");
     let col = &paginate_body(&body)[0].columns[0];
-    let mut y = BOTTOM - col.notes_h;
+    // 脚注の上には区切り線の行がある（左余白から 2 インチ）。
+    let sep = col.notes_h - h.iter().sum::<f32>();
+    assert!((10.0..30.0).contains(&sep), "{sep}");
+    let line_y = BOTTOM - col.notes_h + sep * 0.6;
+    assert!(dl[0].items.iter().any(|i| matches!(i, DisplayItem::Fill { path, .. }
+        if matches!(path.0.first(), Some(PathEl::MoveTo(p)) if (p.x - M).abs() < 0.01 && (p.y - line_y).abs() < 0.01))));
+    let mut y = BOTTOM - col.notes_h + sep;
     // 脚注の 1 行目は番号と本文で 2 塊になりうるので、行ごとのベースラインだけ見る。
     let mut ys: Vec<f32> = t[3..].iter().map(|t| t.2).collect();
     ys.dedup();

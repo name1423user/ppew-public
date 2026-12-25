@@ -1,8 +1,8 @@
-//! 画像の挿入・サイズ変更・折り返し（WR-M3-6a）。新しく入れる画像（`Run::new_image`）が対象。
-//! 開いた文書の画像は `Document::images` に読み取り専用で入っているだけで、位置と結びつけていない。
+//! 画像の挿入・サイズ変更・折り返し・移動（WR-M3-6a）。新しく入れる画像（`Run::new_image`）と、
+//! 読み込んだ画像だけを持つラン（`Run::image`、直しは `Run::picture`）が対象。
 //! shortcut: 行内以外の折り返しは保存できない（`Unsupported`）。位置指定つきの保存は WR-M5 で。
 
-use crate::edit::{Edit, EditError, Editor, Pos, Step, char_len, divide_runs};
+use crate::edit::{Edit, EditError, Editor, Pos, Step, char_len, divide_runs, mark_moved};
 use crate::model::*;
 
 /// 画像のバイト列の上限（保存の上限と同じ桁）。
@@ -105,15 +105,14 @@ impl Editor {
         &mut self,
         block: usize,
         run: usize,
-        f: impl FnOnce(&mut NewImage) -> Result<(), EditError>,
+        f: impl FnOnce(&mut Run) -> Result<(), EditError>,
     ) -> Result<(), EditError> {
         let mut p = self.para(block)?.clone();
-        let img = p
-            .runs
-            .get_mut(run)
-            .and_then(|r| r.new_image.as_mut())
-            .ok_or(EditError::OutOfRange)?;
-        f(img)?;
+        let r = p.runs.get_mut(run).ok_or(EditError::OutOfRange)?;
+        if r.new_image.is_none() && r.image.is_none() {
+            return Err(EditError::OutOfRange);
+        }
+        f(r)?;
         self.run(Step::Body(block, 1, vec![Block::Paragraph(p)]))
     }
 
@@ -126,11 +125,88 @@ impl Editor {
         cy: u64,
     ) -> Result<(), EditError> {
         check_size(cx, cy)?;
-        self.edit_image(block, run, |i| {
-            i.cx = cx;
-            i.cy = cy;
+        self.edit_image(block, run, |r| {
+            match &mut r.new_image {
+                Some(i) => (i.cx, i.cy) = (cx, cy),
+                None => r.picture.get_or_insert_default().size = Some((cx, cy)),
+            }
             Ok(())
         })
+    }
+
+    /// 浮動の画像を `dx`・`dy`（EMU）だけ動かす。位置を「中央揃え」などで決めた画像は `Unsupported`。
+    pub fn nudge_image(
+        &mut self,
+        block: usize,
+        run: usize,
+        dx: i64,
+        dy: i64,
+    ) -> Result<(), EditError> {
+        let p = self.para(block)?;
+        let r = p.runs.get(run).ok_or(EditError::OutOfRange)?;
+        let from = match (&r.new_image, r.image) {
+            (Some(i), _) if i.wrap.is_some() => r.picture.and_then(|e| e.offset).unwrap_or((0, 0)),
+            (None, Some(i)) => {
+                let img = self.document().images.get(i).ok_or(EditError::OutOfRange)?;
+                r.picture
+                    .and_then(|e| e.offset)
+                    .or(img.offset)
+                    .ok_or(EditError::OutOfRange)?
+            }
+            _ => return Err(EditError::OutOfRange),
+        };
+        // Word の位置の上限（32 ビット）に収める。
+        let clamp = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX));
+        let to = (
+            clamp(from.0.saturating_add(dx)),
+            clamp(from.1.saturating_add(dy)),
+        );
+        self.edit_image(block, run, |r| {
+            r.picture.get_or_insert_default().offset = Some(to);
+            Ok(())
+        })
+    }
+
+    /// 画像を本文の `to` の位置へ移す（画像だけを持つラン）。元に戻すのは1回。
+    /// 返すのは移った先でのランの番号。
+    pub fn move_image(&mut self, block: usize, run: usize, to: Pos) -> Result<usize, EditError> {
+        let mut p = self.para(block)?.clone();
+        let r = p.runs.get(run).ok_or(EditError::OutOfRange)?;
+        if (r.new_image.is_none() && r.image.is_none()) || !r.text.is_empty() {
+            return Err(EditError::OutOfRange);
+        }
+        let mut moving = p.runs.remove(run);
+        if let Some(i) = moving.image {
+            p.images.retain(|&x| x != i);
+        }
+        let mut q = if to.block == block {
+            p.clone()
+        } else {
+            self.para(to.block)?.clone()
+        };
+        if to.offset > char_len(&q.runs) {
+            return Err(EditError::OutOfRange);
+        }
+        if to.block != block {
+            mark_moved(std::slice::from_mut(&mut moving), &p.source);
+        }
+        q.images.extend(moving.image);
+        let (mut runs, tail) = divide_runs(&q.runs, to.offset);
+        let landed = runs.len();
+        runs.push(moving);
+        runs.extend(tail);
+        q.runs = runs.into();
+        if to.block == block {
+            return self
+                .run(Step::Body(block, 1, vec![Block::Paragraph(q)]))
+                .map(|()| landed);
+        }
+        self.begin_group();
+        let done = self
+            .run(Step::Body(block, 1, vec![Block::Paragraph(p)]))
+            .and_then(|()| self.run(Step::Body(to.block, 1, vec![Block::Paragraph(q)])));
+        self.end_group();
+        done.map(|()| landed)
     }
 
     /// `block` の `run` 番目の画像（挿入した物・読み込んだ物・Markdown の画像）を消す。
@@ -165,7 +241,8 @@ impl Editor {
         run: usize,
         wrap: Wrap,
     ) -> Result<(), EditError> {
-        self.edit_image(block, run, |i| {
+        self.edit_image(block, run, |r| {
+            let i = r.new_image.as_mut().ok_or(EditError::OutOfRange)?;
             i.wrap = (wrap != Wrap::Inline).then_some(wrap);
             Ok(())
         })
