@@ -470,6 +470,26 @@ pub struct Geometry {
     pub line: Option<Line>,
     pub text: Option<TextBody>,
     pub shadow: Option<Shadow>,
+    /// 線の始点・終点の矢印（`a:headEnd`・`a:tailEnd`）。
+    pub arrows: [Option<ArrowEnd>; 2],
+}
+
+/// 線の端の矢印。`width`・`length` は線の太さに対する倍率（sm=2・med=3・lg=5）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArrowEnd {
+    pub kind: ArrowKind,
+    pub width: u8,
+    pub length: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrowKind {
+    /// `triangle`・`stealth`。
+    Triangle,
+    /// `arrow`（開いた矢じり）。
+    Open,
+    Oval,
+    Diamond,
 }
 
 /// 外側の影（`a:outerShdw`）。ずれは方向と距離から求めた x・y。

@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 pub use caret::{TextBoxLayout, TextRect, invert, layout_text_box, transform_point};
 pub use fonts::{BUNDLED_FAMILY, FontSystem, similar_families};
+pub use geometry::text_rect;
 pub use highlight::{HIGHLIGHT_CURRENT, HIGHLIGHT_OTHER, highlight_hits};
 pub use table::{table_cell_at, table_cell_rect};
 
@@ -236,25 +237,46 @@ impl Builder {
         };
         match &shape.kind {
             ShapeKind::Geometry(g) => {
-                self.push(DisplayItem::PushTransform(shape_affine(t, true)));
                 let path = geometry::shape_path(g, size);
                 let is_line = geometry::is_line(g);
                 let filled = g.fill.is_some() && !is_line;
+                // 影は自分で図形の変換を積むので、図形の変換より先に出す。
                 if let (Some(sh), true) = (&g.shadow, filled || g.line.is_some()) {
                     let w = g.line.as_ref().map_or(0.0, |l| pt(l.width));
                     self.shadow(sh, t, path.clone(), filled, w);
                 }
+                self.push(DisplayItem::PushTransform(shape_affine(t, true)));
                 if let (Some(fill), false) = (&g.fill, is_line) {
                     self.fill(path.clone(), fill, size);
                 }
                 if let Some(line) = &g.line {
+                    let heads = if is_line {
+                        geometry::arrow_heads(g, &path, pt(line.width))
+                    } else {
+                        Vec::new()
+                    };
                     self.line(path, line);
+                    for (head, open) in heads {
+                        if open {
+                            self.stroke(head, line.color, pt(line.width));
+                        } else {
+                            self.push(DisplayItem::Fill {
+                                path: head,
+                                paint: Paint::Solid(line.color),
+                            });
+                        }
+                    }
                 }
                 self.push(DisplayItem::Pop);
                 if let Some(body) = &g.text {
                     // 文字は反転しない。上下反転は180度回転として扱う（PowerPoint と同じ見え方）。
-                    self.push(DisplayItem::PushTransform(shape_affine(t, false)));
-                    text::layout_text(self, fonts, body, size);
+                    let (at, inner) = geometry::text_rect(g, size);
+                    let base = shape_affine(t, false);
+                    self.push(DisplayItem::PushTransform(mul(
+                        base,
+                        Affine::translate(at.x, at.y),
+                    )));
+                    text::layout_text(self, fonts, body, inner);
                     self.push(DisplayItem::Pop);
                 }
             }

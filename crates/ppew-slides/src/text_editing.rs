@@ -332,13 +332,29 @@ pub fn text_frame(pres: &Presentation, target: &TextTarget) -> Option<(Affine, S
             };
             Some((mul(base, Affine::translate(rc.x, rc.y)), size))
         }
-        _ => Some((
-            base,
-            Size {
+        (kind, _) => {
+            let size = Size {
                 width: t.rect.width.to_points(),
                 height: t.rect.height.to_points(),
-            },
-        )),
+            };
+            let ShapeKind::Geometry(g) = kind else {
+                return Some((base, size));
+            };
+            let (at, inner) = ppew_core::layout::text_rect(g, size);
+            Some((mul(base, Affine::translate(at.x, at.y)), inner))
+        }
+    }
+}
+
+/// 図形の文字を配置する大きさ（プリセット形状の文字の枠）。
+pub(crate) fn text_box_size(shape: &Shape) -> Size {
+    let size = Size {
+        width: shape.transform.rect.width.to_points(),
+        height: shape.transform.rect.height.to_points(),
+    };
+    match &shape.kind {
+        ShapeKind::Geometry(g) => ppew_core::layout::text_rect(g, size).1,
+        _ => size,
     }
 }
 
@@ -461,17 +477,17 @@ pub fn grow_op(pres: &Presentation, fonts: &mut FontSystem, target: &TextTarget)
         anchor: VerticalAnchor::Top,
         ..body.clone()
     };
-    let size = Size {
-        width: shape.transform.rect.width.0 as f32 / 12_700.0,
-        height: shape.transform.rect.height.0 as f32 / 12_700.0,
-    };
+    let size = text_box_size(shape);
     let layout = layout_text_box(fonts, &body, size);
     let last = layout.paragraph_count().checked_sub(1)?;
     let end = layout.caret(TextPos {
         paragraph: last,
         offset: layout.paragraph_len(last),
     });
-    let need = ((end.y + end.height) * 12_700.0) as i64 + body.insets[3].0;
+    let text_need = (end.y + end.height) * 12_700.0 + body.insets[3].0 as f32;
+    // 文字の枠は図形の高さに比例して小さいので、図形の高さに直す。
+    let outer = shape.transform.rect.height.0 as f32;
+    let need = (text_need * outer / (size.height * 12_700.0).max(1.0)) as i64;
     // 丸めの差（0.5pt まで）では動かさない。
     (need > shape.transform.rect.height.0 + 6_350).then(|| {
         let mut transform = shape.transform;

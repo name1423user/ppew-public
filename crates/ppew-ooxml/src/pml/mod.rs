@@ -14,10 +14,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use ppew_core::model::{
-    Chart, ChartRef, Color, Comment, CommentAuthor, CommentReply, Emu, Fill, Geometry, Image,
-    LayoutInfo, LayoutPlaceholder, Line, LoadWarning, LoadWarningKind, Media, MediaKind, Paragraph,
-    PathCommand, Picture, Presentation, Rect, Run, RunProps, Shadow, Shape, ShapeKind, Slide,
-    SourceRef, Table, TableCell, TableRow, TextBody, Transform, VerticalAnchor,
+    ArrowEnd, ArrowKind, Chart, ChartRef, Color, Comment, CommentAuthor, CommentReply, Emu, Fill,
+    Geometry, Image, LayoutInfo, LayoutPlaceholder, Line, LoadWarning, LoadWarningKind, Media,
+    MediaKind, Paragraph, PathCommand, Picture, Presentation, Rect, Run, RunProps, Shadow, Shape,
+    ShapeKind, Slide, SourceRef, Table, TableCell, TableRow, TextBody, Transform, VerticalAnchor,
 };
 use ppew_core::package::{Package, resolve_target};
 
@@ -1307,6 +1307,12 @@ impl<'a> Loader<'a> {
             line.dash = dash;
         }
         geometry.shadow = self.shadow(&cc, &sp_prs, style);
+        geometry.arrows = ["a:headEnd", "a:tailEnd"].map(|name| {
+            sp_prs
+                .iter()
+                .find_map(|p| p.child("a:ln")?.child(name))
+                .and_then(arrow_end)
+        });
 
         if let Some(tx) = el.child("p:txBody") {
             let body_prs: Vec<&Element> = chain
@@ -2695,4 +2701,24 @@ mod value_tests {
         assert_eq!(saturate(i128::MIN), i64::MIN);
         assert_eq!(saturate(i128::MAX), i64::MAX);
     }
+}
+
+fn arrow_end(e: &Element) -> Option<ArrowEnd> {
+    let kind = match e.attr("type")? {
+        "triangle" | "stealth" => ArrowKind::Triangle,
+        "arrow" => ArrowKind::Open,
+        "oval" => ArrowKind::Oval,
+        "diamond" => ArrowKind::Diamond,
+        _ => return None,
+    };
+    let size = |name| match e.attr(name) {
+        Some("sm") => 2,
+        Some("lg") => 5,
+        _ => 3,
+    };
+    Some(ArrowEnd {
+        kind,
+        width: size("w"),
+        length: size("len"),
+    })
 }

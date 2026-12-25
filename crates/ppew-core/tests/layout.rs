@@ -5,7 +5,7 @@ mod common;
 use common::{check_snapshot, summarize};
 use std::sync::Arc;
 
-use ppew_core::display_list::{Affine, DisplayItem, DisplayList, Paint, PathEl, Point};
+use ppew_core::display_list::{Affine, DisplayItem, DisplayList, Paint, PathEl, Point, Size};
 use ppew_core::layout::{FontSystem, layout_slide, mul};
 use ppew_core::model::*;
 
@@ -974,4 +974,106 @@ fn dashed_line_becomes_dashed_stroke() {
     )));
     let pdf = ppew_core::pdf::render_pdf(std::slice::from_ref(&list));
     assert!(pdf.is_ok_and(|b| b.starts_with(b"%PDF")));
+}
+
+#[test]
+fn geometry_shadow_is_offset_from_the_shape_not_transformed_twice() {
+    let mut s = shape(
+        tf(100.0, 200.0, 50.0, 40.0),
+        geom("rect", Some(Fill::Solid(Color::BLACK)), None),
+    );
+    if let ShapeKind::Geometry(g) = &mut s.kind {
+        g.shadow = Some(Shadow {
+            color: Color::BLACK,
+            offset_x: pt(3.0),
+            offset_y: pt(4.0),
+            blur: Emu(0),
+        });
+    }
+    let list = run(&Slide {
+        shapes: vec![s],
+        ..Slide::default()
+    });
+    let mut stack = Vec::new();
+    let mut origins = Vec::new();
+    for item in &list.items {
+        match item {
+            DisplayItem::PushTransform(a) => stack.push(*a),
+            DisplayItem::Pop => {
+                stack.pop();
+            }
+            DisplayItem::Fill { .. } if !stack.is_empty() => {
+                let [.., x, y] = stack
+                    .iter()
+                    .fold(Affine([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), |m, a| mul(m, *a))
+                    .0;
+                origins.push((x, y));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(origins, [(103.0, 204.0), (100.0, 200.0)]);
+}
+
+fn fills(list: &DisplayList) -> Vec<Vec<PathEl>> {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::Fill { path, .. } => Some(path.0.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn connector_tail_arrow_is_a_triangle_ending_at_the_line_end() {
+    let g = ShapeKind::Geometry(Geometry {
+        preset: Some("straightConnector1".into()),
+        line: Some(Line {
+            color: Color::BLACK,
+            width: pt(2.0),
+            dash: Dash::Solid,
+        }),
+        arrows: [
+            None,
+            Some(ArrowEnd {
+                kind: ArrowKind::Triangle,
+                width: 3,
+                length: 3,
+            }),
+        ],
+        ..Geometry::default()
+    });
+    let list = run(&Slide {
+        shapes: vec![shape(tf(0.0, 0.0, 100.0, 0.0), g)],
+        ..Slide::default()
+    });
+    let p = |x, y| Point { x, y };
+    assert_eq!(
+        fills(&list),
+        [vec![
+            PathEl::MoveTo(p(94.0, 3.0)),
+            PathEl::LineTo(p(100.0, 0.0)),
+            PathEl::LineTo(p(94.0, -3.0)),
+            PathEl::Close,
+        ]]
+    );
+}
+
+#[test]
+fn text_of_a_diamond_is_laid_out_in_its_inner_rectangle() {
+    let ShapeKind::Geometry(g) = geom("diamond", None, None) else {
+        unreachable!()
+    };
+    let (at, size) = ppew_core::layout::text_rect(
+        &g,
+        Size {
+            width: 200.0,
+            height: 100.0,
+        },
+    );
+    assert_eq!(
+        (at.x, at.y, size.width, size.height),
+        (50.0, 25.0, 100.0, 50.0)
+    );
 }

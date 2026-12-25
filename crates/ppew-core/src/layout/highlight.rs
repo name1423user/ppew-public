@@ -105,14 +105,18 @@ fn text_frame<'a>(slide: &'a Slide, target: &TextTarget) -> Option<(Affine, &'a 
     let t = &s.transform;
     let text = mul(acc, shape_affine(t, false));
     match (&s.kind, target.cell) {
-        (ShapeKind::Geometry(g), None) => Some((
-            text,
-            g.text.as_ref()?,
-            Size {
+        (ShapeKind::Geometry(g), None) => {
+            let size = Size {
                 width: pt(t.rect.width),
                 height: pt(t.rect.height),
-            },
-        )),
+            };
+            let (at, inner) = super::text_rect(g, size);
+            Some((
+                mul(text, Affine::translate(at.x, at.y)),
+                g.text.as_ref()?,
+                inner,
+            ))
+        }
         (ShapeKind::Table(table), Some((r, c))) => {
             let cell = table.rows.get(r)?.cells.get(c)?;
             let rect = table_cell_rect(table, r, c)?;

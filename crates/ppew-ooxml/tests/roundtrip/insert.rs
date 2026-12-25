@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use ppew_core::edit::{History, Op, ShapeAddr};
 use ppew_core::model::{
-    Chart, ChartKind, ChartRef, ChartSeries, Color, Dash, Emu, Fill, Geometry, Image, Line,
-    Paragraph, Picture, Presentation, Rect, Run, RunProps, Shape, ShapeKind, SourceRef, Table,
-    TableCell, TableRow, TextBody, Transform,
+    ArrowEnd, ArrowKind, Chart, ChartKind, ChartRef, ChartSeries, Color, Dash, Emu, Fill, Geometry,
+    Image, Line, Paragraph, Picture, Presentation, Rect, Run, RunProps, Shape, ShapeKind,
+    SourceRef, Table, TableCell, TableRow, TextBody, Transform,
 };
 use ppew_core::package::Package;
 use ppew_ooxml::{save_presentation_new_to_vec, save_presentation_to_vec, set_chart_value};
@@ -253,7 +253,19 @@ fn inserted_shapes() -> Vec<Shape> {
 fn insert_roundtrip() {
     let (pkg, base) = open("basic.pptx");
     let mut pres = base.clone();
-    insert_all(&mut pres, 0, inserted_shapes());
+    let mut shapes = inserted_shapes();
+    if let ShapeKind::Geometry(g) = &mut shapes[1].kind {
+        // 矢印は新しく書く図形に headEnd・tailEnd として出て、読み直せる。
+        let end = |kind, width| {
+            Some(ArrowEnd {
+                kind,
+                width,
+                length: 5,
+            })
+        };
+        g.arrows = [end(ArrowKind::Oval, 2), end(ArrowKind::Open, 3)];
+    }
+    insert_all(&mut pres, 0, shapes);
     let bytes = save_presentation_to_vec(&pkg, &base, &pres).unwrap();
     let (after, reloaded) = save_reload(&pkg, &base, &pres);
     assert_same_model(&pres, &reloaded);
