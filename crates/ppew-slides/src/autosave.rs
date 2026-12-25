@@ -43,6 +43,30 @@ pub fn backup_dir() -> Option<PathBuf> {
     crate::ui::recent::app_dir().map(|d| d.join("backups"))
 }
 
+/// 一度も保存していない新しい資料の控えのフォルダ（控えのフォルダの隣の `drafts`）。
+pub fn drafts_dir() -> Option<PathBuf> {
+    crate::ui::recent::app_dir().map(|d| d.join("drafts"))
+}
+
+pub fn is_draft(path: &std::path::Path) -> bool {
+    path.parent()
+        .is_some_and(|p| Some(p) == drafts_dir().as_deref())
+}
+
+/// 白紙の新しい資料を控えに書き、その場所を返す。
+pub fn new_draft() -> Result<PathBuf, String> {
+    let dir = drafts_dir().ok_or("控えの場所が分かりません")?;
+    let draft = ppew_ui::drafts::Draft::new(&dir, "pptx").map_err(|e| e.to_string())?;
+    ppew_ooxml::save_presentation_new(&crate::slide_ops::blank_deck(), draft.path())
+        .map_err(|e| classify(&e).message)?;
+    Ok(draft.path().to_path_buf())
+}
+
+/// 持ち主のいない控え（＝戻せる）と、書いた時刻。新しい順。
+pub fn drafts() -> Vec<(PathBuf, u128)> {
+    drafts_dir().map_or_else(Vec::new, |d| ppew_ui::drafts::list(&d, "pptx"))
+}
+
 /// `path` の今の中身を控えフォルダへ写す。できなければ偽（理由は標準エラーへ。資料の文字列は出さない）。
 // mutants: untested — 本物の控えフォルダに書くので試さない。写し方は backup_in のテスト（autosave の控えのテスト）で確かめ済み
 pub fn make_backup(path: &std::path::Path) -> bool {

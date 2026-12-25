@@ -666,14 +666,62 @@ fn find_and_replace_bar_does_not_move_the_paper() {
     assert_eq!(app.at(0, 0), paper);
 }
 
-#[test]
-fn start_screen_shows_why_a_new_file_could_not_be_made() {
+/// 起動画面の「新しく作る」は保存先を聞かずに開く。
+fn new_document() -> Win<Viewer> {
     let mut win = window(None);
     win.press("new");
-    let bad = root().join("no-such-dir").join("a.pptx");
-    win.cx.simulate_new_path_selection(move |_| Some(bad));
+    win.cx.run_until_parked();
     win.settle();
-    assert!(win.shown("notice-close"));
+    win
+}
+
+fn draft_of(win: &Win<Viewer>) -> PathBuf {
+    win.read(|v| match &v.phase {
+        Phase::Ready(d) if d.draft.is_some() => d.path.clone(),
+        _ => panic!("保存していない資料が開いていない"),
+    })
+}
+
+#[test]
+fn an_untouched_new_document_closes_without_a_trace() {
+    let mut win = new_document();
+    let draft = draft_of(&win);
+    assert!(draft.exists());
+    assert!(win.cx.simulate_close(), "何も足していなければ聞かない");
+    assert!(!draft.exists());
+}
+
+#[test]
+fn a_new_document_asks_where_to_save_only_when_saving() {
+    let mut win = new_document();
+    let draft = draft_of(&win);
+    win.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Text, cx));
+    win.typ("draft");
+    assert!(!win.cx.simulate_close(), "保存していないので聞く");
+    win.settle();
+    let to = root().join("saved-new.pptx");
+    let chosen = to.clone();
+    win.press("dlg-ok");
+    win.cx.simulate_new_path_selection(move |_| Some(chosen));
+    win.cx.run_until_parked();
+    assert!(to.exists());
+    assert!(!draft.exists(), "保存したら控えは消す");
+    assert!(win.cx.windows().is_empty());
+}
+
+#[test]
+fn an_unsaved_new_document_comes_back_after_a_crash() {
+    let mut win = new_document();
+    let draft = draft_of(&win);
+    win.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Text, cx));
+    win.typ("draft");
+    // 開いている間は、ほかの窓に出さない。
+    let listed = |p: &Path| ppew_slides::autosave::drafts().iter().any(|(d, _)| d == p);
+    assert!(!listed(&draft));
+    win.update(|v, _, _| v.save_blocking().unwrap());
+    drop(win); // 落ちた
+    assert!(listed(&draft));
+    assert_eq!(load(&draft).slides.len(), 1);
 }
 
 fn chart_flags(path: &Path) -> (bool, bool) {

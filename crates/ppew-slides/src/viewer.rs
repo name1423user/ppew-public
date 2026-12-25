@@ -100,6 +100,8 @@ impl Slot {
 
 struct Doc {
     path: PathBuf,
+    /// 一度も保存していない新しい資料の控え（`path` はその場所）。保存先を選ぶと `None`。
+    draft: Option<ppew_ui::drafts::Draft>,
     /// 編集は `history` を通して `Arc::make_mut` で行う（PDF・発表が持っている間は写しができる）。
     presentation: Arc<Presentation>,
     /// 開いた時のパッケージと、読み込み直後の資料モデル（保存で比べる元。D-015）。保存後も差し替えない。
@@ -139,6 +141,34 @@ struct Doc {
 }
 
 impl Doc {
+    /// 名前を見せる・書き出し先を決める時の場所。保存前の新しい資料はホームの「無題.pptx」。
+    fn shown_path(&self) -> PathBuf {
+        if self.draft.is_none() {
+            return self.path.clone();
+        }
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+        home.map_or_else(PathBuf::new, PathBuf::from)
+            .join("無題.pptx")
+    }
+
+    /// 新しい資料に何も足していない（閉じる時に黙って控えを消してよい）。
+    fn blank(&self) -> bool {
+        let blank = ppew_slides::slide_ops::blank_deck();
+        self.presentation.slides.len() == 1
+            && self.presentation.slides[0].shapes.len() == blank.slides[0].shapes.len()
+            && self.presentation.slides[0]
+                .shapes
+                .iter()
+                .all(|s| match &s.kind {
+                    ppew_core::model::ShapeKind::Geometry(g) => g.text.as_ref().is_none_or(|t| {
+                        t.paragraphs
+                            .iter()
+                            .all(|p| p.runs.iter().all(|r| r.text.is_empty()))
+                    }),
+                    _ => false,
+                })
+    }
+
     /// 写真1枚だけを選んでいるか。
     fn picture_only(&self) -> bool {
         let [i] = self.selection.shapes[..] else {
@@ -294,6 +324,8 @@ pub struct Viewer {
     /// 写真の元の大きさの復号を捨てた時に開いていた1枚（`PreparedSlide` の場所）。
     released_for: usize,
     recent: Vec<PathBuf>,
+    /// 保存していないまま残った新しい資料（起動画面に出す）。
+    drafts: Vec<(PathBuf, u128)>,
     panels: Panels,
     list_scroll: UniformListScrollHandle,
     /// 発表中のスライドショー（発表者ツールを含む）。
@@ -426,6 +458,7 @@ impl Viewer {
             registry: FontRegistry::default(),
             released_for: 0,
             recent: recent::load(),
+            drafts: ppew_slides::autosave::drafts(),
             panels: ly::load(),
             list_scroll: UniformListScrollHandle::new(),
             show: None,
@@ -505,6 +538,7 @@ impl Viewer {
                         Err(e) => Err(ppew_slides::open::error_message(&path, &e)),
                     };
                     if opened.is_ok()
+                        && !autosave::is_draft(&path)
                         && let Err(e) = recent::record(&path)
                     {
                         eprintln!("最近開いたファイルを記録できませんでした: {e}");
@@ -572,6 +606,7 @@ impl Viewer {
             Ok(o) => o,
             Err(e) => {
                 self.recent = recent::load();
+                self.drafts = autosave::drafts();
                 if let Some(error) = open_failed(&mut self.phase, e) {
                     self.notify(error, true, cx);
                 }
@@ -579,8 +614,22 @@ impl Viewer {
                 return;
             }
         };
-        if let Some(name) = path.file_name() {
-            window.set_window_title(&name.to_string_lossy());
+        // 控えは、ほかの窓が持っていたら開かない（二重に書かない）。
+        let draft = if autosave::is_draft(&path) {
+            match ppew_ui::drafts::Draft::claim(path.clone()) {
+                Ok(d) => Some(d),
+                Err(e) => {
+                    self.notify(e.to_string(), true, cx);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        match (&draft, path.file_name()) {
+            (Some(_), _) => window.set_window_title("無題"),
+            (None, Some(name)) => window.set_window_title(&name.to_string_lossy()),
+            (None, None) => {}
         }
         window.focus(&self.focus, cx);
         self.line = None;
@@ -612,6 +661,7 @@ impl Viewer {
             links,
             stale: None,
             path,
+            draft,
             base: presentation.clone(),
             presentation,
             package: opened.package.map(Arc::new),
@@ -1263,7 +1313,7 @@ impl Viewer {
         let Phase::Ready(doc) = &self.phase else {
             return;
         };
-        let name = pdf_name(&doc.path);
+        let name = pdf_name(&doc.shown_path());
         match ppew_ui::print::temp_pdf(name.trim_end_matches(".pdf")) {
             Ok(path) => self.write_pdf(path, true, cx),
             Err(e) => self.notify(e, true, cx),
@@ -1316,8 +1366,9 @@ impl Viewer {
         if self.exporting {
             return;
         }
-        let dir = doc.path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let rx = cx.prompt_for_new_path(&dir, Some(&pdf_name(&doc.path)));
+        let shown = doc.shown_path();
+        let dir = shown.parent().map(Path::to_path_buf).unwrap_or_default();
+        let rx = cx.prompt_for_new_path(&dir, Some(&pdf_name(&shown)));
         cx.spawn_in(window, async move |this, cx| {
             let path = match rx.await {
                 Ok(Ok(Some(path))) => pdf_path(path),
@@ -1852,6 +1903,7 @@ mod tests {
     fn open_failure_keeps_ready_document() {
         let doc = super::Doc {
             path: PathBuf::from("/a/編集中.pptx"),
+            draft: None,
             presentation: Arc::new(Presentation::default()),
             package: None,
             links: Vec::new(),

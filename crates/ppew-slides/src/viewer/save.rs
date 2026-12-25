@@ -31,11 +31,15 @@ use crate::theme;
 impl Viewer {
     /// 開いた時点の元ファイルを控えフォルダへ写す（裏で）。できるまで上書きしない。
     pub(super) fn start_backup(&mut self, cx: &mut Context<Self>) {
-        let Phase::Ready(doc) = &self.phase else {
+        let Phase::Ready(doc) = &mut self.phase else {
             return;
         };
         if doc.legacy {
             return; // 元の .ppt は上書きしないので控えは要らない。
+        }
+        if doc.draft.is_some() {
+            doc.autosave.backup_done(true); // 控えそのものなので、控えの控えは要らない。
+            return;
         }
         let path = doc.path.clone();
         cx.spawn(async move |this, cx| {
@@ -227,6 +231,10 @@ impl Viewer {
             self.save_as(window, cx);
             return;
         }
+        if doc.draft.is_some() {
+            self.save_as(window, cx);
+            return;
+        }
         if let Err(why) = doc.autosave.manual_allowed() {
             let why = why.to_string();
             self.notify(why, true, cx);
@@ -254,8 +262,11 @@ impl Viewer {
             return;
         };
         let reopen = doc.legacy || doc.package.is_none();
-        let dir = doc.path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let name = if reopen {
+        let shown = doc.shown_path();
+        let dir = shown.parent().map(Path::to_path_buf).unwrap_or_default();
+        let name = if doc.draft.is_some() {
+            shown.file_name().map(|n| n.to_string_lossy().into_owned())
+        } else if reopen {
             au::pptx_path(doc.path.with_extension(""))
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -342,6 +353,15 @@ impl Viewer {
                     return;
                 };
                 let close = std::mem::take(&mut v.closing);
+                // 書けたら控えはもう要らない（保存先ができた）。
+                if result.is_ok()
+                    && let Some(draft) = doc.draft.take()
+                {
+                    draft.remove();
+                    if let Err(e) = ppew_slides::ui::recent::record(&path) {
+                        eprintln!("最近開いたファイルを記録できませんでした: {e}");
+                    }
+                }
                 match result {
                     Ok(_) if close => {
                         v.discarded = true;
@@ -383,17 +403,19 @@ impl Viewer {
         .detach();
     }
 
-    /// 「新しい資料を作る」: 保存先を選んで白紙1枚の .pptx を書き、開く。
-    // mutants: untested — 保存先の選択画面の配線（中身は screen の blank_deck_saves_and_opens でテスト済み）
+    /// 「新しい資料を作る」: 保存先は聞かず、控えに白紙1枚を書いて開く。保存先は保存する時に聞く。
     pub(super) fn new_deck(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dir = match &self.phase {
-            Phase::Ready(doc) => doc.path.parent().map(Path::to_path_buf),
-            _ => std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-                .map(PathBuf::from),
-        }
-        .unwrap_or_default();
-        let pres = std::sync::Arc::new(ppew_slides::slide_ops::blank_deck());
-        self.write_pptx(dir, "無題.pptx".into(), None, pres, true, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let made = cx
+                .background_executor()
+                .spawn(async move { au::new_draft() })
+                .await;
+            let _ = this.update_in(cx, |v, window, cx| match made {
+                Ok(path) => v.open_from_menu(path, window, cx),
+                Err(why) => v.notify(why, true, cx),
+            });
+        })
+        .detach();
     }
 
     /// 「.pptx の写し」: 開いている資料の場所・自動保存はそのままで、別のファイルに書く。
@@ -402,8 +424,9 @@ impl Viewer {
         let Phase::Ready(doc) = &self.phase else {
             return;
         };
-        let dir = doc.path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let name = copy_name(&au::pptx_path(doc.path.with_extension("")))
+        let shown = doc.shown_path();
+        let dir = shown.parent().map(Path::to_path_buf).unwrap_or_default();
+        let name = copy_name(&au::pptx_path(shown.with_extension("")))
             .unwrap_or_else(|| "無題.pptx".into());
         let from = doc
             .package

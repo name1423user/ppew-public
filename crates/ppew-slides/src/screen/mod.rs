@@ -14,6 +14,7 @@ use gpui::{
     AnyElement, Context, ElementInputHandler, MouseButton, Window, canvas, div, prelude::*, px,
     relative,
 };
+use ppew_slides::autosave as au;
 use ppew_slides::canvas::paint::{MARGIN, PreparedSlide, paint_layer, paint_slide, slide_rect};
 use ppew_slides::command_palette::{self as cp, Command};
 use ppew_slides::comments_panel;
@@ -63,6 +64,7 @@ impl Viewer {
             self.close_line(cx);
             if m == Menu::File {
                 self.recent = ppew_slides::ui::recent::load();
+                self.drafts = au::drafts();
             }
             self.slide_menu = None;
             self.table_pick = (0, 0);
@@ -127,6 +129,15 @@ impl Viewer {
         let open = normal("open", OPEN_LABEL, APP)
             .on_click(cx.listener(|v, _, w, cx| v.prompt_open(w, cx)));
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        // 保存していないまま残った新しい資料を先に出す。
+        let now = ppew_ui::files::millis(std::time::SystemTime::now());
+        let drafts = self.drafts.iter().enumerate().map(|(i, (path, at))| {
+            let p = path.clone();
+            let when = ppew_ui::versions::ago(now, *at);
+            recent_row(("draft", i), "保存していない資料".to_string(), when, APP)
+                .on_click(cx.listener(move |v, _, w, cx| v.open(p.clone(), w, cx)))
+        });
+        let mut rows: Vec<_> = drafts.collect();
         let recent = self
             .recent
             .iter()
@@ -140,7 +151,8 @@ impl Viewer {
                 recent_row(("recent", i), file_name(path), place, APP)
                     .on_click(cx.listener(move |v, _, w, cx| v.open(p.clone(), w, cx)))
             })
-            .collect();
+            .collect::<Vec<_>>();
+        rows.extend(recent);
         div()
             .flex_1()
             .min_h_0()
@@ -155,7 +167,7 @@ impl Viewer {
                 "PPEW Slides",
                 new,
                 open,
-                recent,
+                rows,
             ))
     }
 
