@@ -391,12 +391,12 @@ mod structure_edit_sheets {
             Some(old.clone())
         );
         // 打った文字・IME は名前の欄へ（セルの編集を始めない）。
-        assert!(b.field_key("end"));
+        assert!(b.field_key("end", false));
         b.type_text(None, "_");
         b.mark_text(None, "けい");
         assert!(b.edit.is_none());
         b.type_text(None, "経費");
-        assert!(b.field_key("enter"));
+        assert!(b.field_key("enter", false));
         check(&b);
         assert_eq!(b.sheets[0].0, format!("{old}_経費"));
         assert_eq!(b.renaming_tab(), None);
@@ -414,18 +414,18 @@ mod structure_edit_sheets {
         let other = b.sheets[1].0.clone();
         b.click_tab(0, 2);
         while b.active_input().is_some_and(|i| !i.text().is_empty()) {
-            assert!(b.field_key("backspace"));
+            assert!(b.field_key("backspace", false));
         }
         b.type_text(None, &other);
-        assert!(b.field_key("enter"));
+        assert!(b.field_key("enter", false));
         assert_eq!(b.notice.as_deref(), Some("同じ名前のシートがあります"));
         assert_eq!(b.renaming_tab(), Some(0), "断られたら開いたまま");
-        assert!(b.field_key("escape"));
+        assert!(b.field_key("escape", false));
         assert_eq!(b.renaming_tab(), None);
         assert_ne!(b.sheets[0].0, other);
         // 名前を変えずに確定: 何もしない（元に戻すに積まない）。
         b.click_tab(0, 2);
-        assert!(b.field_key("enter"));
+        assert!(b.field_key("enter", false));
         undo(&mut b, false);
         assert_eq!(b.sheets.len(), n0, "直前の操作（追加）が戻る");
     }

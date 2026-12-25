@@ -413,10 +413,12 @@ fn run_xml(
         // 文字が同じ: 元のランの rPr（無ければ開始タグの直後）だけ差し替える
         let range = old_rpr.map_or(raw.open_end..raw.open_end, |p| p.start..p.end);
         let at = raw.start;
-        return Ok(splice(
-            &xml[raw.start..raw.end],
-            vec![(range.start - at..range.end - at, rpr)],
-        ));
+        let mut cuts = vec![(range.start - at..range.end - at, rpr)];
+        if let Some(edit) = r.picture {
+            picture_cuts(raw, edit, &mut cuts, at);
+            cuts.sort_by_key(|(r, _)| r.start);
+        }
+        return Ok(splice(&xml[raw.start..raw.end], cuts));
     }
     if orig.is_none() && r.text.is_empty() && r.note_ref.is_none() && r.new_image.is_none() {
         return Ok(Vec::new());
@@ -454,7 +456,7 @@ fn run_xml(
         v.extend(format!("<{pfx}{tag} {pfx}id=\"{}\"/>", nr.id).into_bytes());
     }
     if let Some(img) = &r.new_image {
-        v.extend(drawing_xml(pfx, img).into_bytes());
+        v.extend(drawing_xml(pfx, img, r.picture.and_then(|e| e.offset)).into_bytes());
     }
     let mut seg = String::new();
     let flush = |seg: &mut String, v: &mut Vec<u8>| {
@@ -487,9 +489,46 @@ fn run_xml(
     Ok(v)
 }
 
+/// 読み込んだ画像の大きさと位置の直しを、元の `w:drawing` の該当する属性と文字の差し替えにする。
+/// shortcut: 代わりの表示（`mc:Fallback` の VML）は古いまま。
+fn picture_cuts(
+    n: &Raw,
+    edit: PictureEdit,
+    cuts: &mut Vec<(std::ops::Range<usize>, Vec<u8>)>,
+    at: usize,
+) {
+    for k in &n.kids {
+        match (n.name.as_str(), k.name.as_str(), edit.size, edit.offset) {
+            ("inline" | "anchor", "extent", Some(size), _) | ("xfrm", "ext", Some(size), _) => {
+                let mut tag = format!("<{}", k.qname);
+                for (name, value) in &k.attrs {
+                    let value = match name.as_str() {
+                        "cx" => size.0.to_string(),
+                        "cy" => size.1.to_string(),
+                        _ => esc(value),
+                    };
+                    tag.push_str(&format!(" {name}=\"{value}\""));
+                }
+                tag.push_str(if k.is_empty_el() { "/>" } else { ">" });
+                cuts.push((k.start - at..k.open_end - at, tag.into_bytes()));
+            }
+            ("positionH", "posOffset", _, Some(o)) => cuts.push((
+                k.open_end - at..k.close_start - at,
+                o.0.to_string().into_bytes(),
+            )),
+            ("positionV", "posOffset", _, Some(o)) => cuts.push((
+                k.open_end - at..k.close_start - at,
+                o.1.to_string().into_bytes(),
+            )),
+            _ => picture_cuts(k, edit, cuts, at),
+        }
+    }
+}
+
 /// 新しい画像の `w:drawing`。名前空間はこの要素の中で宣言する（どの部品に置いても自己完結）。
 /// 行内でない画像は、画面と同じく段の左端・段落の上端に置く。
-pub(super) fn drawing_xml(pfx: &str, img: &NewImage) -> String {
+pub(super) fn drawing_xml(pfx: &str, img: &NewImage, offset: Option<(i64, i64)>) -> String {
+    let (x, y) = offset.unwrap_or_default();
     let (id, cx, cy, rel) = (img.id, img.cx, img.cy, image_rel_id(img));
     let n = id.saturating_add(1);
     let wrap = match &img.wrap {
@@ -516,7 +555,7 @@ pub(super) fn drawing_xml(pfx: &str, img: &NewImage) -> String {
             let behind = u8::from(img.wrap == Some(Wrap::Behind));
             (
                 format!(
-                    "<wp:anchor {ns} simplePos=\"0\" relativeHeight=\"{n}\" behindDoc=\"{behind}\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"column\"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>0</wp:posOffset></wp:positionV>{extent}{w}"
+                    "<wp:anchor {ns} simplePos=\"0\" relativeHeight=\"{n}\" behindDoc=\"{behind}\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"column\"><wp:posOffset>{x}</wp:posOffset></wp:positionH><wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>{y}</wp:posOffset></wp:positionV>{extent}{w}"
                 ),
                 "anchor",
             )

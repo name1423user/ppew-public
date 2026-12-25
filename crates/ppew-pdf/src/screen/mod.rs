@@ -11,6 +11,7 @@ pub(crate) use chrome::tool_icon;
 use gpui::{
     BoxShadow, Context, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px, rgba,
 };
+use ppew_ui::line_input::{LineInput, halves};
 use ppew_ui::{button, shell, theme};
 
 use crate::ui_layout::SimpleScreen;
@@ -35,18 +36,15 @@ pub(crate) fn float_shadow() -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), px(12.), rgba(0x00000080).into()).blur_radius(px(32.))]
 }
 
-/// 文字とカーソル（`before` と `after` の間に縦線）。`all` は全選択の塗り。
-pub(crate) fn caret(
-    before: impl Into<SharedString>,
-    after: impl Into<SharedString>,
-    all: bool,
-) -> Div {
+/// 文字とカーソル（縦線）。選んだ部分は塗る。
+pub(crate) fn caret(input: &LineInput) -> Div {
+    let (before, after) = halves(input, APP.tint);
     div()
         .flex()
         .items_center()
-        .child(div().when(all, |d| d.bg(APP.tint)).child(before.into()))
+        .child(before)
         .child(div().flex_none().w(px(1.0)).h(px(14.0)).bg(APP.accent))
-        .child(after.into())
+        .child(after)
 }
 
 /// 入力欄の枠。打っている欄はアプリの色。
@@ -142,7 +140,8 @@ impl Render for PdfApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = shell::root()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key_down));
+            .on_key_down(cx.listener(Self::key_down))
+            .on_drop(cx.listener(Self::open_dropped));
         // 起動・読み込み中・失敗の画面でもキーが届くように、最初に根へ焦点を当てる。
         if !self.focused {
             self.focused = true;

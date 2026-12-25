@@ -211,19 +211,6 @@ impl PasswordDialog {
     }
 }
 
-/// 欄の文字を、カーソルの前と後ろに分ける。
-pub fn split_at_cursor(input: &LineInput) -> (&str, &str) {
-    let text = input.text();
-    text.split_at(input.cursor().min(text.len()))
-}
-
-/// 伏せ字をカーソルの前と後ろに分ける（合わせて最大 [`MASK_MAX`]）。
-pub fn masked_split(input: &LineInput) -> (String, String) {
-    let total = input.text().chars().count().min(MASK_MAX);
-    let before = split_at_cursor(input).0.chars().count().min(total);
-    ("●".repeat(before), "●".repeat(total - before))
-}
-
 /// IME などに返す伏せ字。位置がずれないよう UTF-16 の長さを保つ。
 pub fn mask_for_ime(text: &str) -> String {
     "●".repeat(text.encode_utf16().count())

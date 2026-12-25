@@ -1329,7 +1329,7 @@ mod tests {
         // 欄を開いて打って Enter → 欄の状態に入る（まだ当てない）
         b.open_field(Field::FilterNum1);
         b.type_text(None, "25");
-        assert!(b.field_key("enter"));
+        assert!(b.field_key("enter", false));
         assert_eq!(b.filter.as_ref().map(|p| p.num_a.as_str()), Some("25"));
         assert!(b.apply_filter(false));
         let hidden = |b: &Book, i: usize| b.src().row_axis().size(r + i) == 0.0;

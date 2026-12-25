@@ -3,7 +3,7 @@
 //! shortcut: 描画側から当たりを引けないので、画像は「キャレットのある段落の画像」を矢印で選び、
 //! サイズ変更は右パネルのボタン（つまみのドラッグは WR-M5 以降）。
 
-use ppew_wml::edit::{EditError, Editor};
+use ppew_wml::edit::{EditError, Editor, Pos};
 use ppew_wml::model::{Block, Document, Wrap};
 
 /// 96 dpi の1画素の EMU。
@@ -30,10 +30,12 @@ pub enum ImageCmd {
     Smaller,
     /// `WRAPS` の番号。
     Wrap(usize),
+    /// 横と縦の向き（-1・0・1）。
+    Move(i8, i8),
 }
 
 /// 右パネルとコマンド検索に並べる操作（名前・操作）。
-pub const ITEMS: [(&str, ImageCmd); 7] = [
+pub const ITEMS: [(&str, ImageCmd); 11] = [
     ("画像: 拡大", ImageCmd::Bigger),
     ("画像: 縮小", ImageCmd::Smaller),
     ("画像: 行内", ImageCmd::Wrap(0)),
@@ -41,11 +43,23 @@ pub const ITEMS: [(&str, ImageCmd); 7] = [
     ("画像: 上下に回り込む", ImageCmd::Wrap(2)),
     ("画像: 文字の前面", ImageCmd::Wrap(3)),
     ("画像: 文字の背面", ImageCmd::Wrap(4)),
+    ("画像: 左へ動かす", ImageCmd::Move(-1, 0)),
+    ("画像: 右へ動かす", ImageCmd::Move(1, 0)),
+    ("画像: 上へ動かす", ImageCmd::Move(0, -1)),
+    ("画像: 下へ動かす", ImageCmd::Move(0, 1)),
 ];
+/// 浮動の画像を1回で動かす量（5 mm）。
+pub const NUDGE_EMU: i64 = 180_000;
 
-/// 画像の操作を1つ行う。
-pub fn apply(ed: &mut Editor, block: usize, run: usize, cmd: ImageCmd) -> Result<(), EditError> {
+/// 画像の操作を1つ行う。画像が別の所へ移ったら、その (位置, ランの番号)。
+pub fn apply(
+    ed: &mut Editor,
+    block: usize,
+    run: usize,
+    cmd: ImageCmd,
+) -> Result<Option<(Pos, usize)>, EditError> {
     match cmd {
+        ImageCmd::Move(dx, dy) => return shift(ed, block, run, dx, dy),
         ImageCmd::Bigger => resize_step(ed, block, run, true),
         ImageCmd::Smaller => resize_step(ed, block, run, false),
         ImageCmd::Wrap(i) => {
@@ -53,6 +67,56 @@ pub fn apply(ed: &mut Editor, block: usize, run: usize, cmd: ImageCmd) -> Result
             ed.set_image_wrap(block, run, w)
         }
     }
+    .map(|()| None)
+}
+
+/// 浮動の画像は紙の上で少し動かす。行内の画像は左右が1文字、上下が前後の段落。
+fn shift(
+    ed: &mut Editor,
+    block: usize,
+    run: usize,
+    dx: i8,
+    dy: i8,
+) -> Result<Option<(Pos, usize)>, EditError> {
+    let (_, _, wrap) = info(ed.document(), block, run).ok_or(EditError::OutOfRange)?;
+    if wrap != Wrap::Inline {
+        let by = |d: i8| i64::from(d) * NUDGE_EMU;
+        return ed.nudge_image(block, run, by(dx), by(dy)).map(|()| None);
+    }
+    let body = &ed.document().body;
+    let len = |b: usize| match body.get(b) {
+        Some(Block::Paragraph(p)) => Some(p.runs.iter().map(|r| r.text.chars().count()).sum()),
+        _ => None,
+    };
+    let Some(Block::Paragraph(p)) = body.get(block) else {
+        return Err(EditError::OutOfRange);
+    };
+    let at: usize = p
+        .runs
+        .iter()
+        .take(run)
+        .map(|r| r.text.chars().count())
+        .sum();
+    let end: usize = len(block).unwrap_or(0);
+    let to = match (dx, dy) {
+        (-1, _) => at.checked_sub(1).map(|offset| Pos { block, offset }),
+        (1, _) => (at < end).then(|| Pos {
+            block,
+            offset: at + 1,
+        }),
+        (_, -1) => (0..block)
+            .rev()
+            .find_map(|b| len(b).map(|offset| Pos { block: b, offset })),
+        _ => (block + 1..body.len())
+            .find(|&b| len(b).is_some())
+            .map(|b| Pos {
+                block: b,
+                offset: 0,
+            }),
+    }
+    .ok_or(EditError::OutOfRange)?;
+    let moved = ed.move_image(block, run, to)?;
+    Ok(Some((to, moved)))
 }
 
 /// 拡張子から種類を決める（png・jpeg・gif・bmp。それ以外は `None`）。
@@ -153,7 +217,7 @@ pub fn images_in(doc: &Document, block: usize) -> Vec<usize> {
             .runs
             .iter()
             .enumerate()
-            .filter(|(_, r)| r.new_image.is_some())
+            .filter(|(_, r)| r.new_image.is_some() || (r.image.is_some() && r.text.is_empty()))
             .map(|(i, _)| i)
             .collect(),
         _ => vec![],
@@ -165,8 +229,14 @@ pub fn info(doc: &Document, block: usize, run: usize) -> Option<(u64, u64, Wrap)
     let Some(Block::Paragraph(p)) = doc.body.get(block) else {
         return None;
     };
-    let i = p.runs.get(run)?.new_image.as_ref()?;
-    Some((i.cx, i.cy, i.wrap.clone().unwrap_or(Wrap::Inline)))
+    let r = p.runs.get(run)?;
+    if let Some(i) = &r.new_image {
+        return Some((i.cx, i.cy, i.wrap.clone().unwrap_or(Wrap::Inline)));
+    }
+    let nth = p.images.iter().position(|&i| Some(i) == r.image)?;
+    let img = doc.pictures_of(p).nth(nth)?;
+    let (w, h) = img.size?;
+    Some((w, h, img.wrap))
 }
 
 /// 縦横比を保って `pct` % にする（`pct` は 100 が等倍）。

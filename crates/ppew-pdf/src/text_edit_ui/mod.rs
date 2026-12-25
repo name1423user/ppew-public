@@ -29,6 +29,9 @@ pub const PICK_HINT: &str = "文字の編集: 直したい段落を押してく�
 pub const NO_TEXT_HINT: &str = "そこには編集できる文字がありません";
 pub const UNAPPLIED_HINT: &str = "先に「適用」か「やめる」を押してください";
 pub const UNSUPPORTED_TEXT: &str = "この部分の文字は編集できません。元のファイルは変えていません";
+/// 画面で横向き・斜め・縦書きに見える文字（`cells` が空の行）。
+pub const SIDEWAYS_TEXT: &str =
+    "横向き・斜め・縦書きの文字は、まだ直せません。元のファイルは変えていません";
 pub const UNREADABLE_TEXT: &str = "読み取れない文字があるので、この部分は編集できません";
 pub const SAVE_FIRST_TEXT: &str = if cfg!(target_os = "macos") {
     "未保存の変更があります。先に保存（⌘S）してから文字を編集してください"
@@ -60,6 +63,9 @@ pub fn open_block(path: &Path, page: usize, at: [f32; 2]) -> Result<Option<Opene
         return Ok(None);
     };
     let block = blocks.swap_remove(i);
+    if block.lines.first().is_some_and(|l| l.cells.is_empty()) {
+        return Err(SIDEWAYS_TEXT);
+    }
     let found =
         block_style(&data, page, &block, &Limits::default()).map_err(|_| UNSUPPORTED_TEXT)?;
     Ok(Some((data, block, found)))

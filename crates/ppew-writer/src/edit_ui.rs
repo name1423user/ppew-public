@@ -4,8 +4,9 @@
 
 use std::path::PathBuf;
 
-use gpui::{Context, PathPromptOptions, Window};
+use gpui::{Context, PathPromptOptions, Pixels, Point, Window};
 use ppew_wml::edit::{Editor, Pos, linked_runs};
+use ppew_wml::header_text::HF_BREAK;
 use ppew_wml::image_edit::is_image;
 use ppew_wml::model::Block;
 
@@ -167,16 +168,14 @@ impl WriterApp {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
+            multiple: true,
             prompt: None,
         });
         cx.spawn_in(window, async move |this, cx| {
             let got = rx.await;
             let _ = this.update(cx, |v, cx| {
-                if let Some(path) =
-                    crate::picked(got, &mut v.error).and_then(|p| p.into_iter().next())
-                {
-                    v.insert_image_from(path, cx);
+                if let Some(paths) = crate::picked(got, &mut v.error) {
+                    v.insert_images(&paths, cx);
                 }
                 cx.notify();
             });
@@ -184,29 +183,51 @@ impl WriterApp {
         .detach();
     }
 
-    fn insert_image_from(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        // 大きなファイルは読む前に断る。
-        let big =
-            std::fs::metadata(&path).is_ok_and(|m| m.len() > image_ui::IMAGE_MAX_BYTES as u64);
-        let loaded = if big {
-            Err("画像が大きすぎます".to_string())
-        } else {
-            std::fs::read(&path)
-                .map_err(|_| "画像を読めませんでした".to_string())
-                .and_then(|b| image_ui::prepare(&path, &b).map(|(ext, cx, cy)| (ext, b, cx, cy)))
-        };
-        let Some(o) = self.open.as_mut() else { return };
-        match loaded {
-            Ok((ext, bytes, w, h)) => {
-                self.act(cx, |t| {
-                    let at = t.head();
-                    t.edit_body(|e, _, _| e.insert_image(at, ext, bytes, w, h));
-                });
+    /// 窓に落とされたファイル。写真は落とした所に入れ、ほかは開く。
+    pub(crate) fn drop_files(
+        &mut self,
+        paths: &[PathBuf],
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let (images, files): (Vec<PathBuf>, Vec<PathBuf>) = paths
+            .iter()
+            .cloned()
+            .partition(|p| image_ui::ext_of(p).is_some());
+        for p in files {
+            self.open_path(p, cx);
+        }
+        if images.is_empty() {
+            return;
+        }
+        if self.open.is_none() {
+            self.error = Some("写真は文書を開いてから落としてください".into());
+        } else if !self.reader.on && self.versions.is_none() {
+            let hit = self.point_in_pages(at, true);
+            if let (Some((page, x, y)), Some(o)) = (hit, self.open.as_mut()) {
+                o.click_at(page, x, y, false);
             }
-            Err(m) => {
-                o.message = Some(m);
-                cx.notify();
-            }
+            self.insert_images(&images, cx);
+        }
+        cx.notify();
+    }
+
+    /// キャレットの所に、並んだ順で写真を入れる。
+    fn insert_images(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        let mut failed = None;
+        let loaded: Vec<_> = paths
+            .iter()
+            .filter_map(|p| read_image(p).map_err(|m| failed = Some(m)).ok())
+            .collect();
+        if !loaded.is_empty() {
+            self.act(cx, |t| {
+                let at = t.head();
+                t.edit_body(|e, _, _| e.insert_images(at, loaded));
+            });
+        }
+        if let (Some(m), Some(o)) = (failed, self.open.as_mut()) {
+            o.message = Some(m);
+            cx.notify();
         }
     }
 
@@ -216,9 +237,17 @@ impl WriterApp {
         else {
             return;
         };
+        let mut moved = None;
         self.act(cx, |t| {
-            t.edit_document(|e| image_ui::apply(e, block, run, cmd));
+            t.edit_document(|e| image_ui::apply(e, block, run, cmd).map(|m| moved = m));
+            // 移した画像を選んだままにする。
+            if let Some((to, _)) = moved {
+                t.select(to, to);
+            }
         });
+        if let Some((_, run)) = moved {
+            self.image_run = Some(run);
+        }
     }
 
     // ---- ページ設定・ヘッダーフッター ----
@@ -386,7 +415,7 @@ impl WriterApp {
     }
 
     /// 入力欄つきの編集のキー。受け取ったら true。
-    pub(crate) fn prompt_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn prompt_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) -> bool {
         let Some(p) = self.prompt.as_mut() else {
             return false;
         };
@@ -401,6 +430,11 @@ impl WriterApp {
                         self.set_author(p.input.committed().to_string(), cx);
                     } else if let PromptKind::Value(field) = p.kind {
                         self.commit_value(field, p, cx);
+                    } else if matches!(p.kind, PromptKind::Header(_) | PromptKind::Footer(_))
+                        && p.input.committed().matches(HF_BREAK).count()
+                            != p.initial.matches(HF_BREAK).count()
+                    {
+                        self.refuse_prompt(p, format!("{HF_BREAK} は消したり足したりできません"));
                     } else {
                         let author = self.author_name();
                         let mut refused = None;
@@ -416,10 +450,7 @@ impl WriterApp {
             }
             "backspace" => p.input.backspace(),
             "delete" => p.input.delete(),
-            "left" => p.input.move_left(),
-            "right" => p.input.move_right(),
-            "home" => p.input.home(),
-            "end" => p.input.end(),
+            k @ ("left" | "right" | "home" | "end") => p.input.move_key(k, shift),
             _ => return false,
         }
         cx.notify();
@@ -525,10 +556,7 @@ impl WriterApp {
                 match key {
                     "backspace" => i.backspace(),
                     "delete" => i.delete(),
-                    "left" => i.move_left(),
-                    "right" => i.move_right(),
-                    "home" => i.home(),
-                    _ => i.end(),
+                    k => i.move_key(k, shift),
                 }
                 if on_find && matches!(key, "backspace" | "delete") {
                     self.find_changed(cx);
@@ -557,4 +585,15 @@ impl WriterApp {
             t.edit_document(|e| crate::outline_drag::drop_on(e, &heads, from, onto).map(|_| ()));
         });
     }
+}
+
+/// 挿入できる形で写真を読む。(拡張子, 中身, 幅, 高さ)。だめなら人に見せる理由。
+fn read_image(path: &std::path::Path) -> Result<(String, Vec<u8>, u64, u64), String> {
+    // 大きなファイルは読む前に断る。
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > image_ui::IMAGE_MAX_BYTES as u64) {
+        return Err("画像が大きすぎます".to_string());
+    }
+    let bytes = std::fs::read(path).map_err(|_| "画像を読めませんでした".to_string())?;
+    let (ext, cx, cy) = image_ui::prepare(path, &bytes)?;
+    Ok((ext.to_string(), bytes, cx, cy))
 }

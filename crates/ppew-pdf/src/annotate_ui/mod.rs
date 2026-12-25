@@ -1040,6 +1040,12 @@ impl AnnotState {
         ok
     }
 
+    /// 画面に残る注釈の数。
+    pub fn live(&self) -> usize {
+        let all = self.model.annotations.iter();
+        all.filter(|e| e.change != Change::Deleted).count()
+    }
+
     pub fn set_color(&mut self, mode: Mode, color: [f32; 3]) -> bool {
         self.selected
             .is_some_and(|index| self.apply(mode, Op::SetAnnotationColor { index, color }))

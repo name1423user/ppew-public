@@ -5,6 +5,7 @@
 
 use ppew_ui::line_input::LineInput;
 use ppew_wml::edit::{EditError, Editor, Pos};
+use ppew_wml::header_text::header_footer_line;
 use ppew_wml::model::{
     Block, Document, HeaderFooterKind, HeaderFooterScope, PageField, SectionBreak,
 };
@@ -325,16 +326,9 @@ fn hf_blocks<'a>(
         .map_or(&[], |h| &h.blocks)
 }
 
-/// いまのヘッダー（フッター）の文字（無ければ空）。
+/// いまのヘッダー（フッター）の文字（無ければ空）。ページ番号は `{ページ}` のような語になる。
 pub fn hf_text(doc: &Document, section: usize, header: bool) -> String {
-    hf_blocks(doc, section, header, &HeaderFooterScope::Default)
-        .iter()
-        .filter_map(|b| match b {
-            Block::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.as_str()).collect()),
-            _ => None,
-        })
-        .collect::<Vec<String>>()
-        .join(" ")
+    header_footer_line(doc, section, &hf_kind(header), &HeaderFooterScope::Default)
 }
 
 fn one_line(text: &str) -> String {
@@ -359,15 +353,9 @@ impl Prompt {
             PromptKind::Footer(s) => hf_text(doc, s, false),
         };
         let mut p = Self::with(kind, text);
-        let fields = |header, s| {
-            hf_blocks(doc, s, header, &HeaderFooterScope::Default)
-                .iter()
-                .any(|b| matches!(b, Block::Paragraph(p) if !p.fields.is_empty() || p.runs.iter().any(|r| r.new_field.is_some())))
-        };
-        if matches!(kind, PromptKind::Header(s) if fields(true, s))
-            || matches!(kind, PromptKind::Footer(s) if fields(false, s))
+        if matches!(kind, PromptKind::Header(_) | PromptKind::Footer(_)) && p.initial.contains('{')
         {
-            p.why = Some("直して決定すると、ページ番号は普通の文字になります".into());
+            p.why = Some("{ページ} や {総ページ} は番号になります（残せばそのまま）".into());
         }
         p
     }
@@ -428,7 +416,7 @@ impl Prompt {
         let text = one_line(&self.input.committed());
         let scope = HeaderFooterScope::Default;
         match self.kind {
-            // 変えていなければ書き直さない（書き直すとページ番号が普通の文字になる）。
+            // 変えていなければ何もしない。
             PromptKind::Header(s)
                 if text == hf_text(ed.document(), s, true) && !text.is_empty() =>
             {
@@ -586,8 +574,8 @@ mod sections_ui {
         };
         assert_eq!(p.runs.iter().filter(|r| r.new_field.is_some()).count(), 2);
         // 2つ目は末尾に足す。
-        assert_eq!(hf_text(d, 0, true), "11");
-        assert_eq!(hf_text(d, 0, false), "11");
+        assert_eq!(hf_text(d, 0, true), "{ページ}{総ページ}");
+        assert_eq!(hf_text(d, 0, false), "{ページ}{総ページ}");
         let why = |k| Prompt::open(d, k).why.is_some();
         assert!(why(PromptKind::Header(0)) && why(PromptKind::Footer(0)));
         assert!(

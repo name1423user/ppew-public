@@ -120,7 +120,7 @@ pub fn overwrite_refusal(path: &Path) -> Option<&'static str> {
 }
 
 /// パスの文字列でなく実体が同じか（大文字小文字・シンボリックリンク・ハードリンク）。
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

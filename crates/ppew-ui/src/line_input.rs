@@ -1,11 +1,12 @@
 //! 1行の入力欄（コマンド検索・右パネルの数値・閲覧モードの検索）の中身。
 //!
-//! カーソルは1つ（範囲選択は「すべて」だけ）。左右・Home・End で文字の単位（書記素）に動き、
-//! 打った文字はカーソル位置に入る。日本語入力（IME）の変換中の文字は `marked` に持つ。
+//! カーソルは1つ。左右・Home・End で文字の単位（書記素）に動き、Shift を押しながらだと範囲を選ぶ。
+//! 打った文字はカーソル位置（選んでいれば選んだ範囲）に入る。日本語入力（IME）の変換中の文字は `marked` に持つ。
 //! IME とのやり取りは UTF-16 の位置、GPUI の文字の配置（ShapedLine）はバイト位置なので、ここで変換する。
 
 use std::ops::Range;
 
+use gpui::{HighlightStyle, Hsla, StyledText};
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -15,8 +16,8 @@ pub struct LineInput {
     marked: Option<Range<usize>>,
     /// カーソルのバイト位置（いつも文字の境目）。変換中は変換中の文字の後ろ。
     cursor: usize,
-    /// すべて選んでいる（次の入力・消去が全体に掛かる）。
-    all: bool,
+    /// 選んでいる範囲の、カーソルと反対の端（次の入力・消去が選んだ範囲に掛かる）。
+    anchor: Option<usize>,
 }
 
 /// `i`（境目）の次の書記素の境目。末尾なら `s.len()`。
@@ -58,30 +59,55 @@ impl LineInput {
             cursor: text.len(),
             text,
             marked: None,
-            all: false,
+            anchor: None,
         }
     }
 
     /// ⌘A。変換中と空の欄では何もしない。
     pub fn select_all(&mut self) {
         if self.marked.is_none() && !self.text.is_empty() {
-            self.all = true;
+            self.anchor = Some(0);
             self.cursor = self.text.len();
         }
     }
 
-    pub fn all_selected(&self) -> bool {
-        self.all
+    /// 選んでいるバイト範囲。カーソルはいつもその端にある。
+    pub fn selection(&self) -> Option<Range<usize>> {
+        let a = self.anchor?;
+        Some(a.min(self.cursor)..a.max(self.cursor))
     }
 
-    /// すべて選んでいるなら消して、選びを外す。
-    fn take_all(&mut self) -> bool {
-        let all = std::mem::take(&mut self.all);
-        if all {
-            self.text.clear();
-            self.cursor = 0;
+    pub fn all_selected(&self) -> bool {
+        self.selection() == Some(0..self.text.len())
+    }
+
+    /// 選んでいれば消して、選びを外す。
+    fn take_selection(&mut self) -> bool {
+        let Some(r) = self.selection() else {
+            return false;
+        };
+        self.anchor = None;
+        self.cursor = r.start;
+        self.text.replace_range(r, "");
+        true
+    }
+
+    /// 左右・Home・End のキー。`shift` なら選びながら動く。変換中は何もしない。
+    pub fn move_key(&mut self, key: &str, shift: bool) {
+        if self.marked.is_some() {
+            return;
         }
-        all
+        let from = shift.then(|| self.anchor.take().unwrap_or(self.cursor));
+        match key {
+            "left" => self.move_left(),
+            "right" => self.move_right(),
+            "home" => self.home(),
+            "end" => self.end(),
+            _ => {}
+        }
+        if let Some(a) = from {
+            self.anchor = (a != self.cursor).then_some(a);
+        }
     }
 
     /// 確定した文字と変換中の文字をつないだもの（画面に出す文字）。
@@ -138,7 +164,7 @@ impl LineInput {
     /// カーソルをバイト位置へ（クリック）。書記素の境目に寄せる。変換中は何もしない。
     pub fn set_cursor_byte(&mut self, byte: usize) {
         if self.marked.is_none() {
-            self.all = false;
+            self.anchor = None;
             self.cursor = self.snap(byte);
         }
     }
@@ -151,30 +177,32 @@ impl LineInput {
         prev_boundary(&self.text, byte + 1)
     }
 
-    /// 1文字左へ。変換中は何もしない（IME に任せる）。
+    /// 1文字左へ。選んでいれば左の端へ。変換中は何もしない（IME に任せる）。
     pub fn move_left(&mut self) {
         if self.marked.is_none() {
-            // 全選択の「左」は先頭へ。
-            self.cursor = if std::mem::take(&mut self.all) {
-                0
-            } else {
-                prev_boundary(&self.text, self.cursor)
+            self.cursor = match self.selection() {
+                Some(r) => r.start,
+                None => prev_boundary(&self.text, self.cursor),
             };
+            self.anchor = None;
         }
     }
 
-    /// 1文字右へ。変換中は何もしない。
+    /// 1文字右へ。選んでいれば右の端へ。変換中は何もしない。
     pub fn move_right(&mut self) {
         if self.marked.is_none() {
-            self.all = false;
-            self.cursor = next_boundary(&self.text, self.cursor);
+            self.cursor = match self.selection() {
+                Some(r) => r.end,
+                None => next_boundary(&self.text, self.cursor),
+            };
+            self.anchor = None;
         }
     }
 
     /// 先頭へ。変換中は何もしない。
     pub fn home(&mut self) {
         if self.marked.is_none() {
-            self.all = false;
+            self.anchor = None;
             self.cursor = 0;
         }
     }
@@ -182,20 +210,22 @@ impl LineInput {
     /// 末尾へ。変換中は何もしない。
     pub fn end(&mut self) {
         if self.marked.is_none() {
-            self.all = false;
+            self.anchor = None;
             self.cursor = self.text.len();
         }
     }
 
-    /// 置き換える範囲。指定が無ければ全選択、次に変換中の文字、それも無ければカーソル位置。
+    /// 置き換える範囲。指定が無ければ選んだ範囲、次に変換中の文字、それも無ければカーソル位置。
     fn target(&self, range: Option<Range<usize>>) -> Range<usize> {
         match range {
             Some(r) => {
                 let (a, b) = (byte_of(&self.text, r.start), byte_of(&self.text, r.end));
                 a.min(b)..b.max(a)
             }
-            None if self.all => 0..self.text.len(),
-            None => self.marked.clone().unwrap_or(self.cursor..self.cursor),
+            None => self
+                .selection()
+                .or_else(|| self.marked.clone())
+                .unwrap_or(self.cursor..self.cursor),
         }
     }
 
@@ -218,7 +248,7 @@ impl LineInput {
         self.cursor = r.start + text.len();
         self.text.replace_range(r, &text);
         self.marked = None;
-        self.all = false;
+        self.anchor = None;
     }
 
     /// 変換中の文字を置く。空なら変換の取り消し。
@@ -226,7 +256,7 @@ impl LineInput {
         let r = self.target(range);
         let start = r.start;
         self.text.replace_range(r, text);
-        self.all = false;
+        self.anchor = None;
         self.marked = (!text.is_empty()).then(|| start..start + text.len());
         self.cursor = start + text.len();
     }
@@ -238,7 +268,7 @@ impl LineInput {
 
     /// カーソルの前の1文字（書記素）を消す。変換中なら何もしない（IME に任せる）。
     pub fn backspace(&mut self) {
-        if self.marked.is_none() && !self.take_all() {
+        if self.marked.is_none() && !self.take_selection() {
             let a = prev_boundary(&self.text, self.cursor);
             self.text.replace_range(a..self.cursor, "");
             self.cursor = a;
@@ -247,7 +277,7 @@ impl LineInput {
 
     /// カーソルの後ろの1文字（書記素）を消す。変換中なら何もしない。
     pub fn delete(&mut self) {
-        if self.marked.is_none() && !self.take_all() {
+        if self.marked.is_none() && !self.take_selection() {
             let b = next_boundary(&self.text, self.cursor);
             self.text.replace_range(self.cursor..b, "");
         }
@@ -255,6 +285,65 @@ impl LineInput {
 
     pub fn is_composing(&self) -> bool {
         self.marked.is_some()
+    }
+}
+
+impl LineInput {
+    /// 伏せ字の写し（最大 `max` 文字）。カーソルと選んだ範囲は同じ文字の位置。
+    pub fn masked(&self, max: usize) -> Self {
+        let total = self.text.chars().count().min(max);
+        let at = |i: usize| {
+            self.text
+                .get(..i)
+                .map_or(0, |p| p.chars().count())
+                .min(total)
+                * '\u{25CF}'.len_utf8()
+        };
+        Self {
+            text: "\u{25CF}".repeat(total),
+            marked: None,
+            cursor: at(self.cursor),
+            anchor: self.anchor.map(at),
+        }
+    }
+}
+
+/// カーソルの前と後ろの文字。選んだ部分には `tint` の地の色を敷く。
+pub fn halves(input: &LineInput, tint: impl Into<Hsla>) -> (StyledText, StyledText) {
+    let (text, at) = (input.text(), input.cursor());
+    let at = at.min(text.len());
+    let (before, after) = text.split_at(at);
+    let (sel, tint) = (input.selection(), tint.into());
+    let paint = |s: &str, r: Option<Range<usize>>| {
+        StyledText::new(s.to_string()).with_highlights(r.map(|r| (r, background(tint))))
+    };
+    (
+        paint(before, sel.clone().filter(|r| r.end == at)),
+        paint(after, sel.filter(|r| r.start == at).map(|r| 0..r.end - at)),
+    )
+}
+
+/// カーソルを文字（│）として挟んだ文。折り返して出す長い欄に使う。
+pub fn with_caret(input: &LineInput, tint: impl Into<Hsla>) -> StyledText {
+    let at = input.cursor().min(input.text().len());
+    let mut s = input.text().to_string();
+    s.insert(at, '\u{2502}');
+    let tint = tint.into();
+    let shift = '\u{2502}'.len_utf8();
+    let sel = input.selection().map(|r| {
+        if r.start == at {
+            r.start + shift..r.end + shift
+        } else {
+            r
+        }
+    });
+    StyledText::new(s).with_highlights(sel.map(|r| (r, background(tint))))
+}
+
+fn background(tint: Hsla) -> HighlightStyle {
+    HighlightStyle {
+        background_color: Some(tint),
+        ..Default::default()
     }
 }
 
@@ -317,6 +406,37 @@ mod tests {
         m.select_all();
         m.set_marked(None, "か");
         assert_eq!(m.text(), "か");
+    }
+
+    #[test]
+    fn line_input_shift_selects_a_range() {
+        let mut l = LineInput::new("あい😀う");
+        l.move_key("left", true);
+        l.move_key("left", true);
+        assert_eq!(l.selection(), Some(6..13));
+        l.move_key("right", true); // 戻すと縮む
+        assert_eq!(l.selection(), Some(10..13));
+        l.replace(None, "x");
+        assert_eq!((l.text(), l.selection()), ("あい😀x", None));
+        l.move_key("home", true);
+        assert!(l.all_selected());
+        l.move_key("right", false); // 選んだ右の端へ
+        assert_eq!((l.cursor(), l.selection()), (l.text().len(), None));
+        l.move_key("home", false);
+        l.move_key("right", true);
+        l.backspace();
+        assert_eq!((l.text(), l.cursor()), ("い😀x", 0));
+        l.move_key("right", true);
+        l.move_key("end", true);
+        l.delete();
+        assert_eq!(l.text(), "");
+        l.move_key("left", true); // 空の欄
+        assert_eq!(l.selection(), None);
+        // 端まで戻ると選びは無し
+        let mut e = LineInput::new("ab");
+        e.move_key("left", true);
+        e.move_key("right", true);
+        assert_eq!(e.selection(), None);
     }
 
     #[test]

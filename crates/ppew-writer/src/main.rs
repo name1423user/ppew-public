@@ -62,9 +62,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, EntityInputHandler, ExternalPaths, FocusHandle,
+    App, Bounds, ClipboardItem, Context, Entity, EntityInputHandler, ExternalPaths, FocusHandle,
     KeyDownEvent, PathPromptOptions, Pixels, Point, ScrollHandle, UTF16Selection, Window,
-    WindowBounds, WindowOptions, div, prelude::*, px, size,
+    WindowBounds, WindowHandle, WindowOptions, div, prelude::*, px, size,
 };
 use ppew_core::layout::FontSystem;
 use ppew_ui::canvas::paint::{FontRegistry, PreparedSlide, prepare_fonts};
@@ -325,6 +325,8 @@ struct WriterApp {
     need_focus: bool,
     /// 保存していない変更を捨てて開くかを聞いている先。
     pending_open: Option<PathBuf>,
+    /// 読み込み中のファイル（同じ物を二つの窓で開かない）。
+    loading_path: Option<PathBuf>,
     /// 描いたページの画面上の位置（クリックの位置決め）と、ドラッグで選択中か。
     page_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     dragging: bool,
@@ -419,6 +421,7 @@ impl WriterApp {
             loading: false,
             load_seq: 0,
             pending_open: None,
+            loading_path: None,
             page_bounds: Rc::default(),
             dragging: false,
             object_bar_shown: false,
@@ -518,23 +521,30 @@ impl WriterApp {
         }
     }
 
-    /// 開く。保存していない変更があれば先に聞く（捨てるまで開かない）。
+    /// 別の文書を開く。いまの文書は置き換えない（`open_document`）。
     fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if let Some(o) = self.open.as_mut()
-            && let Some(r) = o.save.wait()
-        {
-            o.message = r.err();
-        }
-        let dirty = self
-            .open
-            .as_ref()
-            .is_some_and(|o| external_change::ask_before_leaving(o.save.dirty(o.input.rev)));
-        if dirty {
-            self.pending_open = Some(path);
-            cx.notify();
-        } else {
-            self.load(path, cx);
-        }
+        let here = cx.weak_entity();
+        // ほかの窓を調べるので、この窓の操作が終わってから。
+        cx.defer(move |cx| open_document(cx, path, here.upgrade()));
+    }
+
+    /// `path` をこの窓が開いている（読み込み中も含む）。
+    fn holds(&self, path: &std::path::Path) -> bool {
+        let same = |p: &std::path::Path| p == path || autosave::same_file(p, path);
+        self.loading_path.as_deref().is_some_and(same)
+            || self
+                .open
+                .as_ref()
+                .is_some_and(|o| o.save.path().is_some_and(same))
+    }
+
+    /// 起動画面か、何も書いていない新しい文書（ここには別の文書を読み込んでよい）。
+    fn unused(&self) -> bool {
+        !self.loading
+            && self
+                .open
+                .as_ref()
+                .is_none_or(|o| o.save.path().is_none() && !o.save.dirty(o.input.rev))
     }
 
     /// 裏で読み、終わったら差し替える。
@@ -543,6 +553,7 @@ impl WriterApp {
         self.pending_open = None;
         self.error = None;
         self.loading = true;
+        self.loading_path = Some(path.clone());
         self.load_seq += 1;
         let seq = self.load_seq;
         let rev = self.open.as_ref().map(|o| o.input.rev);
@@ -577,6 +588,7 @@ impl WriterApp {
             return;
         }
         self.loading = false;
+        self.loading_path = None;
         match read {
             Ok(open) => {
                 // 読んでいる間に打った分は捨てない。もう一度聞く。
@@ -1097,13 +1109,9 @@ impl WriterApp {
                 cx.stop_propagation();
                 return;
             }
-            // 改ページ（Word と同じ）。段落を分けて、後ろの段落の前で改ページする。
-            // shortcut: 元に戻すは2回（分ける・改ページ）。
+            // 改ページ（Word と同じ）。
             if key == "enter" && on_body && !shift && !self.ctx().in_cell {
-                self.act(cx, |t| {
-                    t.key(Key::Enter, false);
-                    t.set_para(text_input::Para::PageBreakBefore(true));
-                });
+                self.act(cx, TextInput::break_page);
                 cx.stop_propagation();
                 return;
             }
@@ -1222,7 +1230,7 @@ impl WriterApp {
         let ctx = self.ctx();
         if let Some(p) = self.palette.as_mut() {
             let typed = p.input.text().to_string();
-            match p.key(key, &ctx) {
+            match p.key(key, shift, &ctx) {
                 None => return !plain,
                 Some(PaletteKey::Handled) => {
                     if p.input.text() != typed {
@@ -1238,7 +1246,7 @@ impl WriterApp {
             cx.notify();
             return true;
         }
-        if plain && self.prompt_key(key, cx) {
+        if plain && self.prompt_key(key, shift, cx) {
             return true;
         }
         if plain && self.find_key(key, shift, cx) {
@@ -1267,10 +1275,7 @@ impl WriterApp {
                     }
                     self.research(cx);
                 }
-                "left" => input.move_left(),
-                "right" => input.move_right(),
-                "home" => input.home(),
-                "end" => input.end(),
+                k @ ("left" | "right" | "home" | "end") => input.move_key(k, shift),
                 _ => return false,
             }
             cx.notify();
@@ -1645,13 +1650,9 @@ impl Render for WriterApp {
         }
         let root = div()
             .size_full()
-            // ファイルを落とすと開く。2つ目以降は別のウィンドウで。
-            .on_drop(cx.listener(|v, dropped: &ExternalPaths, _, cx| {
-                let mut paths = dropped.paths().iter().cloned();
-                if let Some(first) = paths.next() {
-                    v.open_path(first, cx);
-                }
-                paths.for_each(|p| open_window(cx, false, Some(p)));
+            // 写真は落とした所に入れ、ほかのファイルは開く。
+            .on_drop(cx.listener(|v, dropped: &ExternalPaths, window, cx| {
+                v.drop_files(dropped.paths(), window.mouse_position(), cx);
             }));
         if let Some(v) = &self.versions {
             let view = self.versions_view(v, window, cx);
@@ -1673,6 +1674,33 @@ impl Render for WriterApp {
     }
 }
 
+/// 文書を開く。開いている窓があれば前に出し、無ければ `here`（か空いている窓）か新しい窓で読む。
+fn open_document(cx: &mut App, path: PathBuf, here: Option<Entity<WriterApp>>) {
+    let windows: Vec<WindowHandle<WriterApp>> = cx
+        .windows()
+        .into_iter()
+        .filter_map(|w| w.downcast())
+        .collect();
+    let found =
+        |f: &dyn Fn(&WriterApp) -> bool| windows.iter().find(|w| w.read(cx).is_ok_and(f)).copied();
+    if let Some(w) = found(&|v| v.holds(&path)) {
+        let _ = w.update(cx, |_, window, _| window.activate_window());
+        return;
+    }
+    if let Some(v) = here {
+        if v.read(cx).unused() {
+            return v.update(cx, |v, cx| v.load(path, cx));
+        }
+    } else if let Some(w) = found(&|v| v.unused()) {
+        let _ = w.update(cx, |v, window, cx| {
+            window.activate_window();
+            v.load(path, cx);
+        });
+        return;
+    }
+    open_window(cx, false, Some(path));
+}
+
 /// 文書を持たない起動画面、または空の新しい文書（⌘N）のウィンドウを開く。
 fn open_window(cx: &mut App, blank: bool, path: Option<PathBuf>) {
     let screen = cx
@@ -1682,7 +1710,10 @@ fn open_window(cx: &mut App, blank: bool, path: Option<PathBuf>) {
     let (w, h) = screen.map_or(DEFAULT_SIZE, |(w, h)| {
         (w.min(DEFAULT_SIZE.0), h.min(DEFAULT_SIZE.1))
     });
-    let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+    let mut bounds = Bounds::centered(None, size(px(w), px(h)), cx);
+    // 前の窓にぴったり重なると置き換わったように見えるので、少しずつずらす。
+    let step = px((cx.windows().len() % 8) as f32 * 24.);
+    bounds.origin += gpui::point(step, step);
     let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -1766,11 +1797,7 @@ fn main() {
             // 呼び出し元がアプリを借りている最中かもしれないので、次の機会に開く。
             Some(cx) => cx
                 .spawn(async move |cx| {
-                    cx.update(|cx| {
-                        paths
-                            .into_iter()
-                            .for_each(|p| open_window(cx, false, Some(p)))
-                    })
+                    cx.update(|cx| paths.into_iter().for_each(|p| open_document(cx, p, None)))
                 })
                 .detach(),
             None => q.pending.extend(paths),
@@ -1800,7 +1827,7 @@ fn main() {
             open_window(cx, false, arg);
         }
         for p in pending {
-            open_window(cx, false, Some(p));
+            open_document(cx, p, None);
         }
         close_ui::set_app_menus(cx);
         // 最後のウィンドウを閉じたら終了する。

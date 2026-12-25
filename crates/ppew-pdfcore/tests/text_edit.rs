@@ -540,16 +540,31 @@ fn text_edit_type3_last_glyph_is_half_an_em() {
 }
 
 #[test]
-fn text_edit_rotation_is_checked_modulo_360() {
-    let b = blocks(&para());
+fn text_edit_rotated_and_cropped_pages_keep_the_place() {
     let l = Limits::default();
-    let content = fx::lines_at(50, 780, 12, 16, &P1);
-    let rotated = |r: i32| fx::page_with(&content, FONT, &format!("/Rotate {r}"));
-    assert!(edit_block(&rotated(360), 0, &b[0], "x", &l).is_ok());
-    assert_eq!(
-        edit_block(&rotated(90), 0, &b[0], "x", &l),
-        Err(SaveError::Unsupported)
-    );
+    let text = fx::lines_at(50, 500, 12, 16, &P1);
+    // 画面で正しい向きに見えるように、ページの回転の分だけ内容を逆に回す。
+    for (cm, page) in [
+        ("1 0 0 1 0 0", "/Rotate 360"),
+        ("0 1 -1 0 600 0", "/Rotate 90"),
+        ("-1 0 0 -1 600 700", "/Rotate 180"),
+        ("0 -1 1 0 0 700", "/Rotate 270"),
+        ("1 0 0 1 0 0", "/CropBox [20 30 500 700]"),
+    ] {
+        let content = format!("q {cm} cm\n{text}\nQ\n");
+        let src = fx::page_with(&content, FONT, page);
+        let b = blocks(&src);
+        assert_eq!(b[0].unit, EditUnit::Paragraph, "{page}");
+        let out = edit_block(&src, 0, &b[0], "xyz", &l).unwrap();
+        let after = blocks(&out);
+        assert_eq!(after.len(), 1, "{page}");
+        assert_eq!(after[0].lines[0].text, "xyz", "{page}");
+        let (old, new) = (&b[0].lines[0], &after[0].lines[0]);
+        assert!(
+            (old.x0 - new.x0).abs() < 0.01 && (old.baseline - new.baseline).abs() < 0.01,
+            "{page}: {old:?} {new:?}"
+        );
+    }
 }
 
 #[test]
