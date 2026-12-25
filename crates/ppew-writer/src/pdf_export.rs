@@ -5,6 +5,7 @@ use std::path::Path;
 
 use ppew_core::pdf::{OutlineEntry, export_pdf_with_outline};
 use ppew_wml::model::Document;
+use ppew_wml::revisions::RevisionView;
 
 use crate::outline::headings;
 use crate::page_view::PageView;
@@ -20,6 +21,11 @@ pub fn default_name(doc_path: Option<&Path>) -> String {
 }
 
 /// 全ページを `path` に書く。同じフォルダの一時ファイルに書き切ってから差し替える。
+/// 写した文書を自分で組んで書き出す（裏のスレッド用。書き出し中の編集は混ざらない）。
+pub fn export_snapshot(doc: &Document, view: RevisionView, path: &Path) -> Result<(), String> {
+    export(doc, &PageView::new(doc, view), path)
+}
+
 pub fn export(doc: &Document, view: &PageView, path: &Path) -> Result<(), String> {
     let lists: Vec<_> = (0..view.page_count())
         .filter_map(|i| view.page(i))

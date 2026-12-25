@@ -62,6 +62,11 @@ impl PageView {
             .map_or_else(Vec::new, |p| page_cells(&self.body, p))
     }
 
+    /// 変更履歴の表示の種類。
+    pub fn revision_view(&self) -> RevisionView {
+        self.view
+    }
+
     pub fn page_count(&self) -> usize {
         self.laid.len()
     }
