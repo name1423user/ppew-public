@@ -338,13 +338,6 @@ fn rule_xml(p: &str, v: &Validation) -> String {
 /// （imeMode などを残す）、読めない規則も元の文字のまま残し、新しい・変えた規則を後ろに足す。
 /// x14（extLst）の規則は触らない。それを変えた・消したときと、行・列の挿入削除と一緒のときは断る。
 pub(crate) fn fix_validations(xml: &str, wb: &Workbook, sheet: u32) -> Result<String, SaveError> {
-    // shortcut: 挿入削除で XML の中の式は動くが規則の値（式）は動かない（D-050）ので、変えていない規則も
-    // 同じと見分けられない。両方あるシートは断る（規則の式も動かすようになったら外す）
-    if wb.structures().iter().any(|st| st.sheet == sheet) {
-        return Err(SaveError::Unsupported(
-            "入力規則の変更と行・列の挿入・削除を一緒にはまだ保存できません。どちらかを元に戻すと保存できます",
-        ));
-    }
     let els = elements(xml.as_bytes()).ok_or_else(broken)?;
     let root = els.first().ok_or_else(broken)?;
     let mut want: Vec<Option<&Validation>> = wb.validations(sheet).iter().map(Some).collect();

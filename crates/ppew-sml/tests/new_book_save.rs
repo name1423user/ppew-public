@@ -305,3 +305,37 @@ fn charts_follow_structure_and_sheet_moves() {
         assert_eq!(values(&wb, 1), was);
     }
 }
+
+/// 新しいシートのピボットは「行ラベル」が切れない幅にする。
+#[test]
+fn a_new_pivot_sheet_is_wide_enough_for_its_labels() {
+    let mut wb = new_workbook().unwrap();
+    for (r, row) in [["品", "数"], ["りんご", "1"]].iter().enumerate() {
+        for (c, text) in row.iter().enumerate() {
+            wb.set_input(0, r as i32 + 1, c as i32 + 1, text).unwrap();
+        }
+    }
+    let Edit::AddPivot { data, .. } = pivot() else {
+        unreachable!()
+    };
+    wb.apply(Edit::AddPivot {
+        source_sheet: 0,
+        source: (1, 1, 2, 2),
+        dest: PivotDest::NewSheet { at: 1, name: None },
+        rows: vec![AxisField::Field(0)],
+        cols: vec![],
+        pages: vec![],
+        data: vec![DataField {
+            field: 1,
+            ..data[0].clone()
+        }],
+    })
+    .unwrap();
+    assert_eq!(wb.cell_text(1, 3, 1), "行ラベル");
+    let width = wb
+        .col_widths(1)
+        .into_iter()
+        .find(|(c, _)| *c == 0)
+        .map(|w| w.1);
+    assert!(width.is_some_and(|w| w >= 70.0), "{width:?}");
+}

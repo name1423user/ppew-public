@@ -69,18 +69,6 @@ fn dxf_id(rule: &CfRule) -> Option<u32> {
     }
 }
 
-/// 規則を変えたシートで行・列の挿入削除もしたときは断る。
-// shortcut: 挿入削除で今の規則の範囲・式は動くが、開いた時の控え（cf_open）は動かないので、変えていない
-// 規則も「変えた」に見える。両方あるシートは断る（1e2 と同じ。控えも動かすようになったら外す）
-fn refuse_structure(wb: &Workbook, sheet: u32) -> Result<(), SaveError> {
-    match wb.structures().iter().any(|st| st.sheet == sheet) {
-        true => Err(SaveError::Unsupported(
-            "条件付き書式の変更と行・列の挿入・削除を一緒にはまだ保存できません。どちらかを元に戻すと保存できます",
-        )),
-        false => Ok(()),
-    }
-}
-
 /// 規則を変えたシートの新しい規則の dxf を styles.xml の `<dxfs>` に足し、モデルの dxf の番号 → 書く番号を返す。
 pub(crate) fn plan_dxfs(
     pkg: &Package,
@@ -91,7 +79,6 @@ pub(crate) fn plan_dxfs(
     let model = &wb.model.workbook;
     let mut ids = BTreeSet::new();
     for &s in sheets {
-        refuse_structure(wb, s)?;
         let Ok(ws) = model.worksheet(s) else { continue };
         let open = wb.cond_open(s);
         let now = &ws.conditional_formatting;
@@ -289,7 +276,6 @@ pub(crate) fn fix_cond(
     sheet: u32,
     dxfs: &BTreeMap<u32, u32>,
 ) -> Result<String, SaveError> {
-    refuse_structure(wb, sheet)?;
     let ws = wb.model.workbook.worksheet(sheet).map_err(|_| broken())?;
     let now = &ws.conditional_formatting;
     let open = wb.cond_open(sheet);

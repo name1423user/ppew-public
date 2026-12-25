@@ -86,6 +86,8 @@ pub struct PrintSetup {
     /// 手動の改ページ。値は新しいページの先頭の行・列（0 始まり）。印刷範囲の外は無視。
     pub row_breaks: Vec<usize>,
     pub col_breaks: Vec<usize>,
+    /// 2ページ目以降の上に繰り返す見出しの行（両端を含む）。
+    pub title_rows: Option<(usize, usize)>,
 }
 
 impl Default for PrintSetup {
@@ -104,6 +106,7 @@ impl Default for PrintSetup {
             range: None,
             row_breaks: Vec::new(),
             col_breaks: Vec::new(),
+            title_rows: None,
         }
     }
 }
@@ -151,6 +154,7 @@ impl PrintSetup {
             }),
             row_breaks: i.row_breaks.iter().map(|&b| b as usize).collect(),
             col_breaks: i.col_breaks.iter().map(|&b| b as usize).collect(),
+            title_rows: i.title_rows.map(|(a, b)| (a as usize, b as usize)),
         }
     }
 
@@ -227,6 +231,18 @@ pub fn page_breaks(
     avail: f32,
     manual: &[usize],
 ) -> Vec<Range<usize>> {
+    titled_breaks(axis, range, avail, manual, None)
+}
+
+/// `page_breaks` に見出しを足したもの。`title` は（見出しの次の行, 見出しの高さ）で、その行より後から
+/// 始まるページは見出しの分だけ狭い。
+fn titled_breaks(
+    axis: &Axis,
+    range: Range<usize>,
+    avail: f32,
+    manual: &[usize],
+    title: Option<(usize, f32)>,
+) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut start = range.start;
     while start < range.end {
@@ -236,6 +252,7 @@ pub fn page_breaks(
             .filter(|&b| b > start && b < range.end)
             .min()
             .unwrap_or(range.end);
+        let avail = avail - title.filter(|t| start >= t.0).map_or(0.0, |t| t.1);
         let mut end = start + 1;
         while end < limit && axis.start(end + 1) - axis.start(start) <= avail {
             end += 1;
@@ -267,6 +284,21 @@ fn print_range(src: &dyn CellSource, setup: &PrintSetup) -> Option<Merge> {
 }
 
 type Page = (Range<usize>, Range<usize>);
+
+/// このページの上に繰り返す見出しの行と、その高さ（px）。見出しより後から始まるページだけ。
+/// 見出しが1ページに入らないほど高いときは繰り返さない。
+fn titles_for(
+    src: &dyn CellSource,
+    setup: &PrintSetup,
+    start: usize,
+    avail: f32,
+) -> Option<(Range<usize>, f32)> {
+    let (a, b) = setup.title_rows?;
+    let rows = a..b.checked_add(1)?.min(src.rows());
+    let axis = src.row_axis();
+    let h = (!rows.is_empty()).then(|| axis.start(rows.end) - axis.start(rows.start))?;
+    (start >= rows.end && h < avail).then_some((rows, h))
+}
 
 /// 断る理由（`error_text` が「PDF に書き出せません。」の後にそのまま付ける）。
 const MSG_TOO_MANY_PAGES: &str =
@@ -307,9 +339,10 @@ fn plan(src: &dyn CellSource, setup: &PrintSetup) -> Result<(f32, Vec<Page>), Pd
     };
     let split = |k: f32| {
         let kp = k * PX_PT;
+        let title = titles_for(src, setup, usize::MAX, ch / kp).map(|(r, h)| (r.end, h));
         (
             page_breaks(cols, m.c0..m.c1 + 1, cw / kp, cb),
-            page_breaks(rows, m.r0..m.r1 + 1, ch / kp, rb),
+            titled_breaks(rows, m.r0..m.r1 + 1, ch / kp, rb, title),
         )
     };
     let count = |p: &(Vec<Range<usize>>, Vec<Range<usize>>)| (p.0.len(), p.1.len());
@@ -444,10 +477,11 @@ fn page_shapes(
     cells: &[(usize, usize)],
     setup: &PrintSetup,
     k: f32,
+    dy: f32,
 ) -> Vec<Shape> {
     let (ca, ra) = (src.col_axis(), src.row_axis());
     let m = setup.margins_pt();
-    let (ox, oy) = (m.left, m.top);
+    let (ox, oy) = (m.left, m.top + dy);
     let kp = k * PX_PT;
     let x_of = |c: usize| ox + (ca.start(c) - ca.start(cols.start)) * kp;
     let y_of = |r: usize| oy + (ra.start(r) - ra.start(rows.start)) * kp;
@@ -588,28 +622,29 @@ fn draw_charts(
     charts: &[ChartView],
     setup: &PrintSetup,
     k: f32,
+    dy: f32,
 ) {
     let (ca, ra) = (src.col_axis(), src.row_axis());
     let m = setup.margins_pt();
     let kp = k * PX_PT;
     let right = m.left + (ca.start(cols.end) - ca.start(cols.start)) * kp;
-    let bottom = m.top + (ra.start(rows.end) - ra.start(rows.start)) * kp;
+    let top = m.top + dy;
+    let bottom = top + (ra.start(rows.end) - ra.start(rows.start)) * kp;
     for chart in charts {
         let Body::List(body) = &chart.body else {
             continue;
         };
         let r = content_rect(&chart.anchor, ca, ra);
         let x = m.left + (r.x - ca.start(cols.start)) * kp;
-        let y = m.top + (r.y - ra.start(rows.start)) * kp;
+        let y = top + (r.y - ra.start(rows.start)) * kp;
         let (w, h) = (r.w * kp, r.h * kp);
-        if x >= right || y >= bottom || x + w <= m.left || y + h <= m.top {
+        if x >= right || y >= bottom || x + w <= m.left || y + h <= top {
             continue;
         }
         let base = list.fonts.len() as u32;
         list.fonts.extend(body.fonts.iter().cloned());
-        list.items.push(DisplayItem::PushClip(rect_path(
-            m.left, m.top, right, bottom,
-        )));
+        list.items
+            .push(DisplayItem::PushClip(rect_path(m.left, top, right, bottom)));
         if !chart.picture {
             list.items.push(DisplayItem::Fill {
                 path: rect_path(x, y, x + w, y + h),
@@ -646,19 +681,31 @@ pub fn export_with_charts(
     let by_page = cells_by_page(src, &pages, MAX_PDF_CELLS)?;
     let (pw, ph) = setup.page_pt();
     let size = (emu(pw), emu(ph));
-    let lists: Vec<DisplayList> = pages
-        .iter()
-        .zip(&by_page)
-        .map(|((r, c), cells)| {
-            let slide = Slide {
-                shapes: page_shapes(src, (r, c), cells, setup, k),
-                ..Slide::default()
-            };
-            let mut list = layout_slide(&slide, size, fonts);
-            draw_charts(&mut list, src, (r, c), charts, setup, k);
-            list
-        })
-        .collect();
+    let (_, ch) = setup.content_pt();
+    let avail = ch / (k * PX_PT);
+    let mut lists = Vec::with_capacity(pages.len());
+    // 見出しのセルも上限に数える
+    let mut left = MAX_PDF_CELLS;
+    for ((r, c), cells) in pages.iter().zip(&by_page) {
+        let mut shapes = Vec::new();
+        let mut dy = 0.0;
+        if let Some((title, h)) = titles_for(src, setup, r.start, avail) {
+            let marked = src
+                .marked(title.clone(), c.clone(), left)
+                .ok_or_else(|| PdfError::Encode(MSG_TOO_MANY_CELLS.into()))?;
+            left -= marked.len().min(left);
+            shapes = page_shapes(src, (&title, c), &marked, setup, k, 0.0);
+            dy = h * k * PX_PT;
+        }
+        shapes.extend(page_shapes(src, (r, c), cells, setup, k, dy));
+        let slide = Slide {
+            shapes,
+            ..Slide::default()
+        };
+        let mut list = layout_slide(&slide, size, fonts);
+        draw_charts(&mut list, src, (r, c), charts, setup, k, dy);
+        lists.push(list);
+    }
     render_pdf(&lists)
 }
 
@@ -1093,7 +1140,7 @@ mod tests {
         };
         // 倍率 0.5 → 1px = 0.375pt。ページの左上は列1・行1。
         let cells = src.marked(0..6, 0..6, usize::MAX).unwrap();
-        let shapes = page_shapes(&src, (&(1..4), &(1..5)), &cells, &setup, 0.5);
+        let shapes = page_shapes(&src, (&(1..4), &(1..5)), &cells, &setup, 0.5, 0.0);
         let got: Vec<_> = shapes.iter().map(|s| (rect_of(s), fill_of(s))).collect();
         let bg = Some(Fill::Solid(color(0x112233)));
         let ink = Some(Fill::Solid(color(0x445566)));
@@ -1133,7 +1180,14 @@ mod tests {
         };
         let src = Fix::new(vec![((0, 0), "7", st(true)), ((1, 0), "7", st(false))]);
         let setup = PrintSetup::default();
-        let shapes = page_shapes(&src, (&(0..2), &(0..1)), &[(0, 0), (1, 0)], &setup, 1.0);
+        let shapes = page_shapes(
+            &src,
+            (&(0..2), &(0..1)),
+            &[(0, 0), (1, 0)],
+            &setup,
+            1.0,
+            0.0,
+        );
         let has_text = |s: &Shape| matches!(&s.kind, ShapeKind::Geometry(g) if g.text.is_some());
         // 値を出すセルは 塗り・バー・文字、出さないセルは 塗り・バー
         assert_eq!(
@@ -1226,7 +1280,7 @@ mod tests {
         let s = PrintSetup::default();
         let (k, pages) = plan(&f, &s).unwrap();
         let cells = f.marked(0..6, 0..6, usize::MAX).unwrap();
-        let shapes = page_shapes(&f, (&pages[0].0, &pages[0].1), &cells, &s, k);
+        let shapes = page_shapes(&f, (&pages[0].0, &pages[0].1), &cells, &s, k, 0.0);
         assert_eq!(shapes.len(), 1);
         let mut fonts = FontSystem::bundled_only();
         let bytes = export_sheet_pdf(&f, &s, &mut fonts).unwrap();
@@ -1667,7 +1721,7 @@ mod tests {
             let src = DemoSource::new(3, 3);
             let (k, pages) = plan(&src, &s).unwrap();
             let cells = src.marked(0..3, 0..3, usize::MAX).unwrap();
-            let shapes = page_shapes(&src, (&pages[0].0, &pages[0].1), &cells, &s, k);
+            let shapes = page_shapes(&src, (&pages[0].0, &pages[0].1), &cells, &s, k, 0.0);
             assert!(!shapes.is_empty());
             for sh in &shapes {
                 let r = sh.transform.rect;
@@ -1753,5 +1807,25 @@ mod tests {
             page_breaks(&a, 0..MAX_PDF_PAGES, 10.0, &[]).len(),
             MAX_PDF_PAGES
         );
+    }
+
+    #[test]
+    fn title_rows_repeat_on_later_pages() {
+        let rows = |titles| {
+            let setup = PrintSetup {
+                title_rows: titles,
+                ..PrintSetup::default()
+            };
+            let (_, pages) = plan(&DemoSource::new(200, 3), &setup).unwrap();
+            pages
+                .iter()
+                .filter(|p| p.1.start == 0)
+                .map(|p| p.0.clone())
+                .collect::<Vec<_>>()
+        };
+        let (plain, titled) = (rows(None), rows(Some((0, 1))));
+        assert_eq!(titled[0], plain[0]);
+        // 2ページ目からは見出し2行の分だけ少ない
+        assert_eq!(titled[1].len() + 2, plain[1].len());
     }
 }

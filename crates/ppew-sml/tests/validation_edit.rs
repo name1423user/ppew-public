@@ -619,10 +619,11 @@ mod validation {
             count: 1,
         })
         .unwrap();
-        match save_xlsx_preserving(&orig, &wb) {
-            Err(SaveError::Unsupported(m)) => assert!(m.contains("挿入"), "{m}"),
-            other => panic!("{other:?}"),
-        }
+        // 変えた規則も、挿入で動いた形のまま保存できる
+        let both = save_xlsx_preserving(&orig, &wb).unwrap();
+        let back = open_xlsx_bytes(&both).unwrap();
+        assert_eq!(back.validations(0), wb.validations(0));
+        assert_eq!(back.validations(0)[0].ranges, [(2, 6, 3, 6)]);
         wb.undo().unwrap();
         assert_eq!(save_xlsx_preserving(&orig, &wb).unwrap(), alone);
     }

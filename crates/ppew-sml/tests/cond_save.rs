@@ -412,7 +412,9 @@ mod cond_save {
             count: 1,
         })
         .unwrap();
-        unsupported(save_xlsx_preserving(&orig, &wb), "挿入");
+        // 変えた規則も、挿入で動いた形のまま保存できる
+        let both = save_xlsx_preserving(&orig, &wb).unwrap();
+        assert_eq!(rules(&open_xlsx_bytes(&both).unwrap(), 0), rules(&wb, 0));
         wb.undo().unwrap();
         assert_eq!(save_xlsx_preserving(&orig, &wb).unwrap(), alone);
         // 規則を変えていないシートの挿入は保存できる（規則は IronCalc と XML の両方で動く）

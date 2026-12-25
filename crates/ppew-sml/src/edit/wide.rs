@@ -745,7 +745,8 @@ impl Workbook {
         Ok(Some((s, self.style_at_index(sheet, s)?)))
     }
 
-    /// 行・列の挿入削除で長方形を動かす（挿入した行・列には書式を付けない。IronCalc のセルと同じ）。
+    /// 行・列の挿入削除で長方形を動かす。挿入で上の行（左の列）に掛かる長方形は、引き継ぐ書式なら
+    /// 挿入した所まで伸ばす（セルの `inherit_format` と同じ）。
     pub(super) fn shift_wide(&mut self, st: &Structure) {
         let Some(list) = self.history.wide.remove(&st.sheet) else {
             return;
@@ -759,11 +760,21 @@ impl Workbook {
                 (w.range.0, w.range.2)
             };
             let skip = if st.insert { 0 } else { st.count };
-            for (lo, hi) in [(a, b.min(st.at - 1)), (a.max(st.at + skip), b)] {
-                if lo > hi {
-                    continue;
-                }
-                let (Some(lo), Some(hi)) = (st.map(lo), st.map(hi)) else {
+            let grow = st.insert
+                && (a..=b).contains(&(st.at - 1))
+                && super::inherited(&self.fmt_of(&w.style));
+            let pieces = if grow {
+                // 切らずに、挿入した数だけ伸ばす
+                [(Some(a), Some(b.max(st.at - 1) + st.count)), (None, None)]
+            } else {
+                let cut = |lo: i32, hi: i32| match lo <= hi {
+                    true => (st.map(lo), st.map(hi)),
+                    false => (None, None),
+                };
+                [cut(a, b.min(st.at - 1)), cut(a.max(st.at + skip), b)]
+            };
+            for piece in pieces {
+                let (Some(lo), Some(hi)) = piece else {
                     continue;
                 };
                 if lo > last {
@@ -1171,5 +1182,50 @@ mod tests {
         assert_eq!(f(2), (true, false));
         assert_eq!(f(3), (true, true), "列 C の書式（斜体）を残す");
         assert_eq!(f(4), (true, false));
+    }
+
+    /// 行・列の挿入で、範囲の書式（長方形）の本と、セルを作る本が同じ書式になる。
+    #[test]
+    fn insert_inherits_the_same_with_and_without_wide() {
+        let run = |min: i64| {
+            let mut wb = crate::new_workbook().unwrap();
+            wb.set_wide_min_cells(min);
+            let fmt = |wb: &mut Workbook, range, num: &str| {
+                let change = FormatChange {
+                    num_fmt: Some(num.into()),
+                    ..Default::default()
+                };
+                wb.apply(Edit::SetFormat {
+                    sheet: 0,
+                    range,
+                    change,
+                })
+                .unwrap();
+            };
+            fmt(&mut wb, (2, 2, 6, 6), "0%");
+            // 範囲の中の1セルだけ引き継がない書式にする
+            fmt(&mut wb, (3, 4, 3, 4), "general");
+            bold(&mut wb, (3, 5, 3, 5));
+            wb.apply(Edit::InsertRows {
+                sheet: 0,
+                at: 4,
+                count: 2,
+            })
+            .unwrap();
+            wb.apply(Edit::InsertColumns {
+                sheet: 0,
+                at: 5,
+                count: 1,
+            })
+            .unwrap();
+            (1..=10u32)
+                .flat_map(|r| (1..=10u32).map(move |c| (r, c)))
+                .map(|(r, c)| {
+                    let s = wb.cell_style(0, r - 1, c - 1);
+                    (r, c, s.num_fmt, s.bold)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(run(1), run(WIDE_MIN_CELLS));
     }
 }

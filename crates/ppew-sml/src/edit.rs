@@ -733,14 +733,26 @@ fn same_input(a: &Option<Cell>, b: &Option<Cell>) -> bool {
     strip(a) == strip(b)
 }
 
+/// 挿入した行・列へ引き継ぐ書式か（罫線か表示形式がある）。
+pub(crate) fn inherited(f: &crate::CellFmt) -> bool {
+    let borders = [&f.left, &f.right, &f.top, &f.bottom];
+    borders.iter().any(|b| b.is_some()) || !f.num_fmt.eq_ignore_ascii_case("general")
+}
+
 /// 打った日付・時刻と同じ種類の形式がセルにあれば、その形式を残す（`¥` は常に付け直す）。
+/// 「円」「△」も、同じ印のある形式なら残す。
 fn keeps_format(old: &str, new: &str) -> bool {
-    !new.contains('¥')
-        && if new.contains('d') {
-            old.contains(['y', 'd'])
-        } else {
-            old.contains('h')
-        }
+    if new.contains('¥') {
+        false
+    } else if new.contains(['円', '△', '▲']) {
+        ['円', '△', '▲']
+            .into_iter()
+            .all(|c| !new.contains(c) || old.contains(c))
+    } else if new.contains('d') {
+        old.contains(['y', 'd'])
+    } else {
+        old.contains('h')
+    }
 }
 
 /// IronCalc が読まない日付・時刻（`12/2`・`12月2日`・`2026年12月2日`・`9:30`）を、Excel と同じく
@@ -787,9 +799,9 @@ fn date_or_time(s: &str, year: i32) -> Option<(f64, &'static str)> {
     Some((f64::from(h * 3600 + m * 60 + x) / 86400.0, fmt))
 }
 
-/// 日本語入力の数値を IronCalc が読める形にする（Excel と同じく全角の数字も数値）。`¥` は
-/// IronCalc が通貨として読まないので外して、表示形式を返す。数値でない入力はそのまま。
-pub(crate) fn japanese_number(text: &str) -> (String, Option<&'static str>) {
+/// 日本語入力の数値を IronCalc が読める形にする（Excel と同じく全角の数字も数値）。`¥`・「円」・
+/// 「△」は IronCalc が読まないので外して、打った形に見える表示形式を返す。数値でない入力はそのまま。
+pub(crate) fn japanese_number(text: &str) -> (String, Option<String>) {
     let ascii: String = text
         .trim()
         .chars()
@@ -810,7 +822,10 @@ pub(crate) fn japanese_number(text: &str) -> (String, Option<&'static str>) {
         .collect();
     let year = chrono::Datelike::year(&chrono::Local::now());
     if let Some((serial, fmt)) = date_or_time(&ascii, year) {
-        return (serial.to_string(), Some(fmt));
+        return (serial.to_string(), Some(fmt.to_string()));
+    }
+    if let Some(found) = marked_number(&ascii) {
+        return found;
     }
     let (sign, rest) = ascii
         .strip_prefix('-')
@@ -833,10 +848,46 @@ pub(crate) fn japanese_number(text: &str) -> (String, Option<&'static str>) {
             } else {
                 "\"¥\"#,##0"
             };
-            (format!("{sign}{}", rest.replace(',', "")), Some(fmt))
+            (
+                format!("{sign}{}", rest.replace(',', "")),
+                Some(fmt.to_string()),
+            )
         }
         _ => (text.to_string(), None),
     }
+}
+
+/// 「1200円」「△500」の形。どちらの印も無い入力や数値でない入力は `None`。
+fn marked_number(s: &str) -> Option<(String, Option<String>)> {
+    let (rest, unit) = s.strip_suffix('円').map_or((s, ""), |r| (r, "\"円\""));
+    let tri = rest.chars().next().filter(|c| matches!(c, '△' | '▲'));
+    if unit.is_empty() && tri.is_none() {
+        return None;
+    }
+    let (minus, rest) = match tri {
+        Some(c) => (true, &rest[c.len_utf8()..]),
+        None => rest.strip_prefix('-').map_or((false, rest), |r| (true, r)),
+    };
+    let digits = rest.replace(',', "");
+    let (int, dec) = digits.split_once('.').unwrap_or((&digits, ""));
+    // 小数の桁は、表示形式の上限（30桁）まで
+    if int.is_empty()
+        || dec.len() > 30
+        || !int.bytes().chain(dec.bytes()).all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let mut base = if rest.contains(',') { "#,##0" } else { "0" }.to_string();
+    if !dec.is_empty() {
+        base = format!("{base}.{}", "0".repeat(dec.len()));
+    }
+    base += unit;
+    let fmt = match tri {
+        Some(c) => format!("{base};\"{c}\"{base}"),
+        None => base,
+    };
+    let sign = if minus { "-" } else { "" };
+    Some((format!("{sign}{digits}"), Some(fmt)))
 }
 
 impl Workbook {
@@ -942,7 +993,7 @@ impl Workbook {
     /// ブック全体の控えで戻す操作（行・列の挿入削除とシートの操作）を当てる。それ以外は `None`。
     fn run_whole(&mut self, edit: &Edit) -> Option<Result<StructSnap, String>> {
         if let Some(st) = edit.structure() {
-            Some(self.run_structure(st))
+            Some(self.run_structure(st).inspect(|_| self.inherit_format(st)))
         } else if edit.sheet_op() {
             Some(self.run_sheet(edit))
         } else if edit.pivot_sheet().is_some() {
@@ -956,6 +1007,45 @@ impl Workbook {
             Some(self.run_clean(*sheet, cells, delete_rows))
         } else {
             None
+        }
+    }
+
+    /// 挿入した行（列）に、Excel と同じく上の行（左の列）の書式を引き継ぐ（罫線か表示形式があるとき）。
+    /// 引き継げないとき（配列数式に掛かる・多すぎる）は、書式なしの挿入のままにする。
+    fn inherit_format(&mut self, st: Structure) {
+        if !st.insert || st.at <= 1 {
+            return;
+        }
+        let (rows, cols) = self.sheet_dims(st.sheet);
+        let (src, end) = (st.at - 1, st.at + st.count - 1);
+        // 列ごと（行ごと）に写す。大きな範囲の書式の長方形は `shift_wide` が伸ばす（同じ条件）
+        for i in 1..=if st.cols { rows } else { cols } {
+            let (r, c) = if st.cols { (i, src) } else { (src, i) };
+            let has_cell = self
+                .cells_in(st.sheet, (r, c, r, c))
+                .is_ok_and(|v| !v.is_empty());
+            if !has_cell {
+                continue;
+            }
+            let to = if st.cols {
+                (i, st.at, i, end)
+            } else {
+                (st.at, i, end, i)
+            };
+            // 範囲の書式がここまで伸びたときは、上のセルの書式で上書きしないと食い違う
+            if !inherited(&self.cell_style(st.sheet, (r - 1) as u32, (c - 1) as u32))
+                && self.wide_at(st.sheet, to.0, to.1).is_none()
+            {
+                continue;
+            }
+            let _ = self.run_paste(
+                st.sheet,
+                (r, c, r, c),
+                st.sheet,
+                to,
+                PasteKind::Formats,
+                false,
+            );
         }
     }
 
@@ -1283,10 +1373,10 @@ impl Workbook {
                 model.set_user_input(pos.0, pos.1, pos.2, text)?;
                 // 日付・時刻は、すでに日付の形式があるセルなら、その形式を残す
                 if let Some(fmt) = fmt
-                    && !keeps_format(&old.to_ascii_lowercase(), fmt)
+                    && !keeps_format(&old.to_ascii_lowercase(), &fmt)
                 {
                     let mut st = model.get_style_for_cell(pos.0, pos.1, pos.2)?;
-                    st.num_fmt = fmt.to_string();
+                    st.num_fmt = fmt;
                     model.set_cell_style(pos.0, pos.1, pos.2, &st)?;
                 }
                 Ok::<(), String>(())
@@ -1719,15 +1809,12 @@ impl Workbook {
         // （ずれただけなら保存は元の XML を同じく動かすので「変更なし」）
         let h = &self.history;
         let sid = ws.sheet_id;
-        let nonempty = |v: Option<&Vec<Validation>>| v.filter(|v| !v.is_empty()).cloned();
         let cf_same = h
             .cf_open
             .get(&sid)
             .map_or(ws.conditional_formatting.is_empty(), |o| {
                 *o == ws.conditional_formatting
             });
-        let dv_same =
-            nonempty(h.validations.get(&st.sheet)) == nonempty(h.validations_open.get(&st.sheet));
         let filter_same = h.filters.get(&st.sheet) == h.filters_open.get(&st.sheet);
         let fmt_same = match h.fmt_sheets.get(&st.sheet) {
             Some(k) => fmt_key(&self.snap(st.sheet)?) == *k,
@@ -1829,14 +1916,36 @@ impl Workbook {
             self.map_rule_formulas(Some(st.sheet), |sh, f| {
                 d.displace(f, (sh, 1, 1), st).ok().flatten()
             });
+            // 操作したシートの開いた時の条件付き書式は IronCalc が動かさないので、ここで同じに動かす
+            if let Some(list) = self.history.cf_open.get_mut(&sid) {
+                for s in list
+                    .iter_mut()
+                    .flat_map(|c| cond::formulas_mut(&mut c.cf_rule))
+                {
+                    let (eq, body) = s.strip_prefix('=').map_or(("", s.as_str()), |b| ("=", b));
+                    if let Ok(Some(n)) = d.displace(body, (st.sheet, 1, 1), st) {
+                        *s = format!("{eq}{n}");
+                    }
+                }
+            }
             self.shift_charts(&st, |f| d.displace(f, (0, 1, 1), st).ok().flatten());
         }
         self.shift_pivots(&st);
-        if let Some(list) = self.history.validations.remove(&st.sheet) {
-            let list = validation::shift_validations(list, &st);
-            if !list.is_empty() {
-                self.history.validations.insert(st.sheet, list);
+        let h = &mut self.history;
+        for m in [&mut h.validations, &mut h.validations_open] {
+            if let Some(list) = m.remove(&st.sheet) {
+                let list = validation::shift_validations(list, &st);
+                if !list.is_empty() {
+                    m.insert(st.sheet, list);
+                }
             }
+        }
+        if let Some(list) = h.cf_open.get_mut(&sid) {
+            list.retain_mut(|cf| {
+                crate::struct_save::shift_sqref(&cf.range, &st)
+                    .map(|r| cf.range = r)
+                    .is_some()
+            });
         }
         // IronCalc は削除で端の消える条件付き書式の範囲を動かさないので、Excel と同じく縮める
         // （全部消えたら外す。保存の struct_save::shift_sqref と同じ形）
@@ -1889,12 +1998,6 @@ impl Workbook {
             self.history.cf_open.insert(sid, now);
         }
         let h = &mut self.history;
-        if dv_same {
-            match nonempty(h.validations.get(&st.sheet)) {
-                Some(v) => h.validations_open.insert(st.sheet, v),
-                None => h.validations_open.remove(&st.sheet),
-            };
-        }
         if filter_same {
             match h.filters.get(&st.sheet).cloned() {
                 Some(f) => h.filters_open.insert(st.sheet, f),
@@ -2612,16 +2715,27 @@ impl Workbook {
             ..
         }) = ws.cell(row, col).as_deref().cloned()
         {
+            let mut cleared = Vec::new();
             for r in row..row + h {
                 for c in col..col + w {
                     let spilled = matches!(ws.cell(r, c).as_deref(),
                         Some(Cell::SpillCell { a, .. }) if *a == (row, col));
                     if spilled {
                         ws.cell_clear_contents(r, c)?;
+                        cleared.push((r, c));
                     }
                 }
             }
+            // 範囲の書式の所にこぼれ先の空セル（書式なし）が残ると、範囲の書式が隠れる
+            for (r, c) in cleared {
+                let covered = self.wide_at(sheet, r, c).is_some();
+                let ws = self.model.workbook.worksheet_mut(sheet)?;
+                if covered && matches!(ws.cell(r, c).as_deref(), Some(Cell::EmptyCell { s: 0 })) {
+                    ws.sheet_data.remove_cell(r, c);
+                }
+            }
         }
+        let ws = self.model.workbook.worksheet_mut(sheet)?;
         match slot.cell {
             Some(c) => {
                 ws.sheet_data.set_cell(row, col, c);
@@ -3950,6 +4064,52 @@ mod tests {
         wb.set_input(0, 1, 2, "9:30").unwrap();
         let out = String::from_utf8(crate::save_csv(&wb, &info)).unwrap();
         assert!(out.starts_with(&format!("{y}/12/2,9:30,")), "{out}");
+    }
+
+    #[test]
+    fn inserted_rows_take_the_format_above_and_save() {
+        let mut wb = crate::new_workbook().unwrap();
+        wb.set_input(0, 1, 1, "¥1,000").unwrap();
+        wb.set_input(0, 2, 1, "¥2,000").unwrap();
+        wb.apply(Edit::InsertRows {
+            sheet: 0,
+            at: 2,
+            count: 2,
+        })
+        .unwrap();
+        for r in [2, 3] {
+            wb.set_input(0, r, 1, "5000").unwrap();
+            assert_eq!(wb.cell_text(0, r, 1), "¥5,000");
+        }
+        assert_eq!(wb.cell_text(0, 4, 1), "¥2,000");
+        let bytes = crate::save_xlsx_new(&wb).unwrap();
+        let back = crate::open_bytes(&bytes).unwrap();
+        assert_eq!(back.cell_text(0, 2, 1), "¥5,000");
+        // 1回の「元に戻す」で挿入ごと戻る
+        for _ in 0..3 {
+            wb.undo().unwrap();
+        }
+        assert_eq!(wb.cell_text(0, 2, 1), "¥2,000");
+        assert_eq!(wb.cell_text(0, 3, 1), "");
+    }
+
+    #[test]
+    fn yen_and_triangle_are_numbers_shown_as_typed() {
+        let mut wb = crate::new_workbook().unwrap();
+        let typed = ["1200円", "１，２００円", "△500", "▲1,500円", "-3.5円"];
+        for (i, text) in typed.iter().enumerate() {
+            wb.set_input(0, i as i32 + 1, 1, text).unwrap();
+        }
+        let shown: Vec<_> = (1..=5).map(|r| wb.cell_text(0, r, 1)).collect();
+        assert_eq!(shown, ["1200円", "1,200円", "△500", "▲1,500円", "-3.5円"]);
+        wb.set_input(0, 6, 1, "=SUM(A1:A5)").unwrap();
+        assert!(matches!(wb.value(0, 6, 1), crate::Value::Number(n) if n == 396.5));
+        for (row, text) in ["円", "△", "約100円", "△-5", "5%円"].iter().enumerate() {
+            wb.set_input(0, row as i32 + 10, 1, text).unwrap();
+            assert_eq!(wb.cell_text(0, row as i32 + 10, 1), *text);
+        }
+        // CSV へは見た目のまま書き戻す
+        assert_eq!(wb.date_field(0, 4, 1).as_deref(), Some("▲1,500円"));
     }
 
     #[test]
