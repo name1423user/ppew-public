@@ -287,6 +287,7 @@ impl Viewer {
             .overflow_scroll()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::center_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::open_canvas_menu))
+            .on_drop(cx.listener(Self::drop_files))
             .when(reading, |d| d.on_scroll(cx.listener(Self::reader_scroll)))
             .on_pinch(cx.listener(|v, e: &gpui::PinchEvent, _, cx| {
                 v.zoom = ppew_slides::reader::pinch_zoom(v.zoom, e.delta);

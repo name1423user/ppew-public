@@ -1097,6 +1097,43 @@ fn secondary_m_adds_a_slide() {
     assert!(app.doc(|d| d.text.is_none() && d.current == 1));
 }
 
+/// 大きさだけ読める PNG（描画はしない）。
+fn png_header(w: u32, h: u32) -> Vec<u8> {
+    let mut d = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+    d.extend_from_slice(b"IHDR");
+    d.extend_from_slice(&w.to_be_bytes());
+    d.extend_from_slice(&h.to_be_bytes());
+    d.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
+    d
+}
+
+/// 画像はまとめて足せて、少しずつずらして置き、全部を選ぶ。読めないファイルは飛ばす。
+#[test]
+fn images_are_added_together() {
+    let mut app = App::new("images");
+    let dir = app.path.parent().unwrap().to_path_buf();
+    let png = dir.join("a.png");
+    std::fs::write(&png, png_header(40, 20)).unwrap();
+    let bad = dir.join("b.txt");
+    std::fs::write(&bad, b"x").unwrap();
+    let before = app.doc(|d| d.slide().unwrap().shapes.len());
+    app.update(|v, _, cx| v.add_images(vec![png.clone(), bad, png], None, cx));
+    app.cx.run_until_parked();
+    let (n, selected, a, b) = app.doc(|d| {
+        let s = &d.slide().unwrap().shapes;
+        let n = s.len();
+        (
+            n,
+            d.selection.shapes.len(),
+            s[n - 2].transform.rect,
+            s[n - 1].transform.rect,
+        )
+    });
+    assert_eq!(n, before + 2);
+    assert_eq!(selected, 2);
+    assert!(b.x.0 > a.x.0 && b.y.0 > a.y.0);
+}
+
 /// 文字の枠を選んで打ち始めると末尾に入る（空白もページ送りにならない）。
 #[test]
 fn typing_on_a_selected_shape_starts_editing() {

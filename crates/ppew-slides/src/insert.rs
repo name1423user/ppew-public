@@ -444,6 +444,15 @@ pub fn place_at(op: &mut Op, at: (i64, i64), slide: (i64, i64)) {
     }
 }
 
+/// 足す図形の中心を点 `at`（EMU）にする（スライドからはみ出させない）。
+pub fn center_at(op: &mut Op, at: (i64, i64), slide: (i64, i64)) {
+    if let Op::InsertShape { new, .. } = op {
+        let r = &mut new.transform.rect;
+        r.x = Emu((at.0 - r.width.0 / 2).min(slide.0 - r.width.0).max(0));
+        r.y = Emu((at.1 - r.height.0 / 2).min(slide.1 - r.height.0).max(0));
+    }
+}
+
 /// 今のスライド `slide` に `what` を足す操作と、足した図形の番号。
 /// `taken` はパッケージにある部品名か（画像の部品名を重ねないため）。
 pub fn insert_op(
