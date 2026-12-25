@@ -725,6 +725,12 @@ fn same_input(a: &Option<Cell>, b: &Option<Cell>) -> bool {
     strip(a) == strip(b)
 }
 
+/// 挿入した行・列へ引き継ぐ書式か（罫線か表示形式がある）。
+pub(crate) fn inherited(f: &crate::CellFmt) -> bool {
+    let borders = [&f.left, &f.right, &f.top, &f.bottom];
+    borders.iter().any(|b| b.is_some()) || !f.num_fmt.eq_ignore_ascii_case("general")
+}
+
 /// 打った日付・時刻と同じ種類の形式がセルにあれば、その形式を残す（`¥` は常に付け直す）。
 fn keeps_format(old: &str, new: &str) -> bool {
     !new.contains('¥')
@@ -934,7 +940,7 @@ impl Workbook {
     /// ブック全体の控えで戻す操作（行・列の挿入削除とシートの操作）を当てる。それ以外は `None`。
     fn run_whole(&mut self, edit: &Edit) -> Option<Result<StructSnap, String>> {
         if let Some(st) = edit.structure() {
-            Some(self.run_structure(st))
+            Some(self.run_structure(st).inspect(|_| self.inherit_format(st)))
         } else if edit.sheet_op() {
             Some(self.run_sheet(edit))
         } else if edit.pivot_sheet().is_some() {
@@ -948,6 +954,45 @@ impl Workbook {
             Some(self.run_clean(*sheet, cells, delete_rows))
         } else {
             None
+        }
+    }
+
+    /// 挿入した行（列）に、Excel と同じく上の行（左の列）の書式を引き継ぐ（罫線か表示形式があるとき）。
+    /// 引き継げないとき（配列数式に掛かる・多すぎる）は、書式なしの挿入のままにする。
+    fn inherit_format(&mut self, st: Structure) {
+        if !st.insert || st.at <= 1 {
+            return;
+        }
+        let (rows, cols) = self.sheet_dims(st.sheet);
+        let (src, end) = (st.at - 1, st.at + st.count - 1);
+        // 列ごと（行ごと）に写す。大きな範囲の書式の長方形は `shift_wide` が伸ばす（同じ条件）
+        for i in 1..=if st.cols { rows } else { cols } {
+            let (r, c) = if st.cols { (i, src) } else { (src, i) };
+            let has_cell = self
+                .cells_in(st.sheet, (r, c, r, c))
+                .is_ok_and(|v| !v.is_empty());
+            if !has_cell {
+                continue;
+            }
+            let to = if st.cols {
+                (i, st.at, i, end)
+            } else {
+                (st.at, i, end, i)
+            };
+            // 範囲の書式がここまで伸びたときは、上のセルの書式で上書きしないと食い違う
+            if !inherited(&self.cell_style(st.sheet, (r - 1) as u32, (c - 1) as u32))
+                && self.wide_at(st.sheet, to.0, to.1).is_none()
+            {
+                continue;
+            }
+            let _ = self.run_paste(
+                st.sheet,
+                (r, c, r, c),
+                st.sheet,
+                to,
+                PasteKind::Formats,
+                false,
+            );
         }
     }
 
@@ -2603,16 +2648,27 @@ impl Workbook {
             ..
         }) = ws.cell(row, col).as_deref().cloned()
         {
+            let mut cleared = Vec::new();
             for r in row..row + h {
                 for c in col..col + w {
                     let spilled = matches!(ws.cell(r, c).as_deref(),
                         Some(Cell::SpillCell { a, .. }) if *a == (row, col));
                     if spilled {
                         ws.cell_clear_contents(r, c)?;
+                        cleared.push((r, c));
                     }
                 }
             }
+            // 範囲の書式の所にこぼれ先の空セル（書式なし）が残ると、範囲の書式が隠れる
+            for (r, c) in cleared {
+                let covered = self.wide_at(sheet, r, c).is_some();
+                let ws = self.model.workbook.worksheet_mut(sheet)?;
+                if covered && matches!(ws.cell(r, c).as_deref(), Some(Cell::EmptyCell { s: 0 })) {
+                    ws.sheet_data.remove_cell(r, c);
+                }
+            }
         }
+        let ws = self.model.workbook.worksheet_mut(sheet)?;
         match slot.cell {
             Some(c) => {
                 ws.sheet_data.set_cell(row, col, c);
@@ -3941,6 +3997,33 @@ mod tests {
         wb.set_input(0, 1, 2, "9:30").unwrap();
         let out = String::from_utf8(crate::save_csv(&wb, &info)).unwrap();
         assert!(out.starts_with(&format!("{y}/12/2,9:30,")), "{out}");
+    }
+
+    #[test]
+    fn inserted_rows_take_the_format_above_and_save() {
+        let mut wb = crate::new_workbook().unwrap();
+        wb.set_input(0, 1, 1, "¥1,000").unwrap();
+        wb.set_input(0, 2, 1, "¥2,000").unwrap();
+        wb.apply(Edit::InsertRows {
+            sheet: 0,
+            at: 2,
+            count: 2,
+        })
+        .unwrap();
+        for r in [2, 3] {
+            wb.set_input(0, r, 1, "5000").unwrap();
+            assert_eq!(wb.cell_text(0, r, 1), "¥5,000");
+        }
+        assert_eq!(wb.cell_text(0, 4, 1), "¥2,000");
+        let bytes = crate::save_xlsx_new(&wb).unwrap();
+        let back = crate::open_bytes(&bytes).unwrap();
+        assert_eq!(back.cell_text(0, 2, 1), "¥5,000");
+        // 1回の「元に戻す」で挿入ごと戻る
+        for _ in 0..3 {
+            wb.undo().unwrap();
+        }
+        assert_eq!(wb.cell_text(0, 2, 1), "¥2,000");
+        assert_eq!(wb.cell_text(0, 3, 1), "");
     }
 
     #[test]
