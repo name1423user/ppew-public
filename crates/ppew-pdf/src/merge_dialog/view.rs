@@ -16,7 +16,6 @@ use super::{
     page_count, run, write_all, write_merged,
 };
 use crate::page_list::{BUSY_TEXT, SAVE_FIRST_TEXT, SIGNED_TITLE};
-use crate::password_dialog::split_at_cursor;
 use crate::screen::caret;
 use crate::{Field, PdfApp, State, ui_layout};
 
@@ -94,10 +93,9 @@ impl PdfApp {
             "enter" => self.merge_run(window, cx),
             "backspace" => d.input.backspace(),
             "delete" => d.input.delete(),
-            "left" => d.input.move_left(),
-            "right" => d.input.move_right(),
-            "home" => d.input.home(),
-            "end" => d.input.end(),
+            k @ ("left" | "right" | "home" | "end") => {
+                d.input.move_key(k, event.keystroke.modifiers.shift)
+            }
             _ => return,
         }
         cx.stop_propagation();
@@ -349,11 +347,11 @@ impl PdfApp {
 
     fn merge_input(&self, placeholder: &'static str, cx: &mut Context<Self>) -> gpui::Div {
         let (entity, handle, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
-        let (before, after) = self.merge.as_ref().map_or_else(Default::default, |d| {
-            let (a, b) = split_at_cursor(&d.input);
-            (a.to_string(), b.to_string())
-        });
-        let empty = before.is_empty() && after.is_empty();
+        let input = self
+            .merge
+            .as_ref()
+            .map_or_else(Default::default, |d| d.input.clone());
+        let empty = input.text().is_empty();
         div()
             .relative()
             .h(px(24.0))
@@ -362,11 +360,7 @@ impl PdfApp {
             .items_center()
             .border_1()
             .border_color(APP.accent)
-            .child(caret(
-                before,
-                after,
-                self.merge.as_ref().is_some_and(|d| d.input.all_selected()),
-            ))
+            .child(caret(&input))
             .when(empty, |d| {
                 d.child(div().text_color(theme::TEXT_MUTED).child(placeholder))
             })

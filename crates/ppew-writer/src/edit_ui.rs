@@ -386,7 +386,7 @@ impl WriterApp {
     }
 
     /// 入力欄つきの編集のキー。受け取ったら true。
-    pub(crate) fn prompt_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn prompt_key(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) -> bool {
         let Some(p) = self.prompt.as_mut() else {
             return false;
         };
@@ -416,10 +416,7 @@ impl WriterApp {
             }
             "backspace" => p.input.backspace(),
             "delete" => p.input.delete(),
-            "left" => p.input.move_left(),
-            "right" => p.input.move_right(),
-            "home" => p.input.home(),
-            "end" => p.input.end(),
+            k @ ("left" | "right" | "home" | "end") => p.input.move_key(k, shift),
             _ => return false,
         }
         cx.notify();
@@ -525,10 +522,7 @@ impl WriterApp {
                 match key {
                     "backspace" => i.backspace(),
                     "delete" => i.delete(),
-                    "left" => i.move_left(),
-                    "right" => i.move_right(),
-                    "home" => i.home(),
-                    _ => i.end(),
+                    k => i.move_key(k, shift),
                 }
                 if on_find && matches!(key, "backspace" | "delete") {
                     self.find_changed(cx);

@@ -1063,7 +1063,7 @@ impl Book {
     }
 
     /// 開いているときのキー。`None` は扱わない（文字は入力の経路へ、変換中は IME へ）。
-    pub fn palette_key(&mut self, key: &str) -> Option<PaletteKey> {
+    pub fn palette_key(&mut self, key: &str, shift: bool) -> Option<PaletteKey> {
         let p = self.palette.as_mut()?;
         if p.input.is_composing() {
             return None;
@@ -1087,10 +1087,7 @@ impl Book {
                 }
                 self.palette_refresh();
             }
-            "left" => p.input.move_left(),
-            "right" => p.input.move_right(),
-            "home" => p.input.home(),
-            "end" => p.input.end(),
+            k @ ("left" | "right" | "home" | "end") => p.input.move_key(k, shift),
             // 焦点を移さない（閉じるまで検索の欄にいる）。
             "tab" | "f6" => {}
             _ => return None,
@@ -1222,7 +1219,7 @@ mod tests {
         b.type_text(None, "C5");
         b.palette_preview((800.0, 600.0));
         assert_eq!(b.state.sel, (4, 2));
-        assert_eq!(b.palette_key("escape"), Some(PaletteKey::Closed));
+        assert_eq!(b.palette_key("escape", false), Some(PaletteKey::Closed));
         b.palette_preview((800.0, 600.0));
         assert_eq!((b.state, b.edits), (state, edits));
         // 閲覧できるだけの本では、大きさ・色の候補を出さない。
@@ -1712,7 +1709,11 @@ mod tests {
     #[test]
     fn command_palette_keys_type_choose_and_close() {
         let mut b = demo();
-        assert_eq!(b.palette_key("escape"), None, "閉じているときは扱わない");
+        assert_eq!(
+            b.palette_key("escape", false),
+            None,
+            "閉じているときは扱わない"
+        );
         b.toggle_palette();
         let all = entries().len();
         assert_eq!(
@@ -1728,39 +1729,39 @@ mod tests {
             Some(Command::ExportPdf)
         );
         // 文字は入力の経路へ・Tab は焦点を移さない
-        assert_eq!(b.palette_key("a"), None);
-        assert_eq!(b.palette_key("tab"), Some(PaletteKey::Handled));
+        assert_eq!(b.palette_key("a", false), None);
+        assert_eq!(b.palette_key("tab", false), Some(PaletteKey::Handled));
         // ↓↑ で選ぶ行が動く
         let sel = |b: &Book| b.palette.as_ref().map(|p| p.palette.selected);
         b.type_text(None, "");
-        assert_eq!(b.palette_key("backspace"), Some(PaletteKey::Handled));
+        assert_eq!(b.palette_key("backspace", false), Some(PaletteKey::Handled));
         assert_eq!(b.active_input().map(|i| i.text()), Some("ぴーでぃーえ"));
         for _ in 0..6 {
-            b.palette_key("backspace");
+            b.palette_key("backspace", false);
         }
         assert_eq!(
             b.palette.as_ref().map(|p| p.palette.results.len()),
             Some(all)
         );
-        assert_eq!(b.palette_key("down"), Some(PaletteKey::Handled));
+        assert_eq!(b.palette_key("down", false), Some(PaletteKey::Handled));
         assert_eq!(sel(&b), Some(1));
-        assert_eq!(b.palette_key("up"), Some(PaletteKey::Handled));
+        assert_eq!(b.palette_key("up", false), Some(PaletteKey::Handled));
         assert_eq!(sel(&b), Some(0));
         // Enter で閉じて実行
         b.type_text(None, "pdf");
         assert_eq!(
-            b.palette_key("enter"),
+            b.palette_key("enter", false),
             Some(PaletteKey::Run(Command::ExportPdf))
         );
         assert!(b.palette.is_none());
         // 該当なしの Enter は閉じるだけ
         b.toggle_palette();
         b.type_text(None, "ぬぬぬ");
-        assert_eq!(b.palette_key("enter"), Some(PaletteKey::Closed));
+        assert_eq!(b.palette_key("enter", false), Some(PaletteKey::Closed));
         assert!(b.palette.is_none());
         // Esc で閉じる、⌘K でも閉じる
         b.toggle_palette();
-        assert_eq!(b.palette_key("escape"), Some(PaletteKey::Closed));
+        assert_eq!(b.palette_key("escape", false), Some(PaletteKey::Closed));
         assert!(b.palette.is_none());
         b.toggle_palette();
         b.toggle_palette();
@@ -1803,13 +1804,13 @@ mod tests {
         assert!(b.field.is_none());
         // 変換中のキーは IME へ
         b.mark_text(None, "ふ");
-        assert_eq!(b.palette_key("enter"), None);
-        assert_eq!(b.palette_key("escape"), None);
+        assert_eq!(b.palette_key("enter", false), None);
+        assert_eq!(b.palette_key("escape", false), None);
         assert!(b.palette.is_some());
         assert!(b.edit.is_none(), "変換中の文字もセルを編集し始めない");
         b.type_text(None, "太字");
         assert_eq!(
-            b.palette_key("enter"),
+            b.palette_key("enter", false),
             Some(PaletteKey::Run(Command::Flag(Flag::Bold)))
         );
         assert!(is_palette_key("k", true, false));

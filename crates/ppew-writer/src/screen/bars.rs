@@ -3,6 +3,7 @@
 
 use gpui::{Context, ElementId, Stateful, Window, div, prelude::*, px};
 use ppew_ui::line_input::LineInput;
+use ppew_ui::line_input::halves;
 use ppew_ui::menu::menu_bar;
 use ppew_ui::shell::{self, spacer, text};
 use ppew_ui::{button, icon, side, theme};
@@ -37,7 +38,7 @@ pub(super) fn line_box(
     hint: &'static str,
 ) -> Stateful<gpui::Div> {
     let text = input.text();
-    let (before, after) = text.split_at(input.cursor().min(text.len()));
+    let (before, after) = halves(input, APP.tint);
     let mut b = div()
         .id(id)
         .flex()
@@ -53,17 +54,11 @@ pub(super) fn line_box(
         .border_color(if active { APP.accent } else { theme::BORDER })
         .bg(theme::BACKGROUND)
         .cursor_text();
-    // すべて選んでいる間は、文字の後ろに地の色を敷く（打つと置き換わる）。
-    let part = |s: &str| {
-        div()
-            .when(input.all_selected(), |d| d.bg(APP.tint))
-            .child(s.to_string())
-    };
-    b = b.child(part(before));
+    b = b.child(before);
     if active {
         b = b.child(div().flex_none().w(px(1.)).h(px(14.)).bg(theme::TEXT));
     }
-    b = b.child(part(after));
+    b = b.child(after);
     if text.is_empty() {
         b = b.child(div().text_color(theme::TEXT_MUTED).child(hint));
     }
@@ -168,7 +163,7 @@ impl WriterApp {
                 .child(line_box("pr-in", &p.input, true, 420., ""))
                 .child(
                     self.bar_button(button::primary("pr-ok", "決定", APP), cx, |v, _, cx| {
-                        v.prompt_key("enter", cx);
+                        v.prompt_key("enter", false, cx);
                     }),
                 )
                 .child(self.bar_button(

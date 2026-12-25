@@ -16,7 +16,7 @@ use super::{
     Focus, Look, SignFlow, Stage, Target, can_start, day_of, keychain_url, sign_and_write,
     sign_time_from_unix, unix_now,
 };
-use crate::password_dialog::{masked_split, split_at_cursor};
+use crate::password_dialog::MASK_MAX;
 use crate::screen::caret;
 use crate::signature_ui::{default_dir, list};
 use crate::{Field, PdfApp, State, annotate_ui, page_geom, page_view};
@@ -176,10 +176,9 @@ impl PdfApp {
                 match key {
                     "backspace" => input.backspace(),
                     "delete" => input.delete(),
-                    "left" => input.move_left(),
-                    "right" => input.move_right(),
-                    "home" => input.home(),
-                    "end" => input.end(),
+                    k @ ("left" | "right" | "home" | "end") => {
+                        input.move_key(k, ks.modifiers.shift)
+                    }
                     _ => return false,
                 }
             }
@@ -362,34 +361,20 @@ impl PdfApp {
     ) -> gpui::Stateful<gpui::Div> {
         let (entity, handle, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
         let empty = text.is_empty();
-        let split = self.sign.as_ref().filter(|_| active).map(|f| match focus {
-            Focus::Name => {
-                let (a, b) = split_at_cursor(&f.name);
-                (a.to_string(), b.to_string())
-            }
-            Focus::Reason => {
-                let (a, b) = split_at_cursor(&f.reason);
-                (a.to_string(), b.to_string())
-            }
-            Focus::Password => masked_split(f.cert.input()),
+        let input = self.sign.as_ref().filter(|_| active).map(|f| match focus {
+            Focus::Name => f.name.clone(),
+            Focus::Reason => f.reason.clone(),
+            // 伏せ字の写しだけを持つ（パスワードは写さない）。
+            Focus::Password => f.cert.input().masked(MASK_MAX),
         });
-        let all = self
-            .sign
-            .as_ref()
-            .filter(|_| active)
-            .is_some_and(|f| match focus {
-                Focus::Name => f.name.all_selected(),
-                Focus::Reason => f.reason.all_selected(),
-                Focus::Password => f.cert.input().all_selected(),
-            });
         screen::input_frame(active)
             .id(id)
             .w_full()
             .when(empty && !active, |d| {
                 d.child(div().text_color(theme::TEXT_MUTED).child(placeholder))
             })
-            .child(match split {
-                Some((before, after)) => caret(before, after, all),
+            .child(match input {
+                Some(input) => caret(&input),
                 None => div().child(SharedString::from(text)),
             })
             .when(active, |d| {

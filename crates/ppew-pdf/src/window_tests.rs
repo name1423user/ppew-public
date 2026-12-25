@@ -1197,3 +1197,16 @@ fn window_dropped_pdfs_open_or_go_into_the_pages_at_that_place() {
     assert_eq!(files, [other, path]);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn window_shift_arrows_select_part_of_the_search_text() {
+    let (mut win, _dir) = opened("shiftsel");
+    win.keys("secondary-f");
+    win.typ("abcd");
+    win.keys("left shift-left shift-left");
+    win.typ("X");
+    assert_eq!(win.read(|v| v.search.input.text().to_string()), "aXd");
+    win.keys("shift-home");
+    win.typ("Y");
+    assert_eq!(win.read(|v| v.search.input.text().to_string()), "Yd");
+}
