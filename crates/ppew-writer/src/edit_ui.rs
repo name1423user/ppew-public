@@ -512,8 +512,11 @@ impl WriterApp {
         if bar.input().is_composing() || (!bar.active && key != "escape") {
             return false;
         }
+        // 置換の欄の Enter は置換して次へ（⇧Enter は前の該当へ戻るだけ）。
+        let replacing = bar.on_replace && bar.show_replace && !self.reader.on;
         match key {
             "escape" => self.find = None,
+            "enter" if replacing && !shift => self.find_replace(false, cx),
             "enter" => self.find_step(!shift, cx),
             "tab" => bar.switch_field(),
             "backspace" | "delete" | "left" | "right" | "home" | "end" => {

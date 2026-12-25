@@ -1075,6 +1075,13 @@ impl WriterApp {
             return;
         }
         if m.secondary(cx) {
+            // 揃え（Word と同じ ⌘L・⌘E・⌘R・⌘J）は、本文に打てる時だけ。
+            let on_body = !self.reader.on && self.line_input().is_none();
+            if let Some(align) = screen_text::align_combo(key).filter(|_| on_body && !shift) {
+                self.act(cx, |t| t.set_align(align));
+                cx.stop_propagation();
+                return;
+            }
             match key {
                 "r" if shift => self.run_command(Command::ReaderMode, window, cx),
                 "n" => open_window(cx, true, None),

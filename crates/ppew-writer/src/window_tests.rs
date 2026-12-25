@@ -185,6 +185,33 @@ fn toolbar_menus_open_and_close_by_escape_outside_and_another_button() {
 }
 
 #[test]
+fn align_keys_work_on_the_body_and_enter_in_replace_replaces() {
+    use ppew_wml::model::Align;
+    let mut a = App::new("align", "abab");
+    for (keys, want) in [
+        ("secondary-e", Align::Center),
+        ("secondary-r", Align::Right),
+        ("secondary-j", Align::Justify),
+        ("secondary-l", Align::Left),
+    ] {
+        a.keys(keys);
+        assert_eq!(a.para(0).props.align, Some(want), "{keys}");
+    }
+    // 検索の欄に打っている間は本文を揃えない。置換の欄の Enter は置換する。
+    a.keys("secondary-h secondary-e");
+    assert_eq!(a.para(0).props.align, Some(Align::Left));
+    a.typ("a");
+    a.keys("tab");
+    a.typ("x");
+    a.keys("enter");
+    assert_eq!(a.text(), "xbab");
+    a.press("fb-repl-go-1");
+    assert_eq!(a.text(), "xbxb");
+    let status = a.read(|v| v.find.as_ref().unwrap().status());
+    assert_eq!(status, "1件置換しました");
+}
+
+#[test]
 fn every_toolbar_button_works_in_one_press_even_over_an_open_menu() {
     for over_menu in [false, true] {
         let mut a = App::new(&format!("bar-{over_menu}"), "あいう\nかきく");
