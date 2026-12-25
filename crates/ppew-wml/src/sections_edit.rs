@@ -128,40 +128,4 @@ impl Editor {
     pub fn set_mirror_margins(&mut self, on: bool) -> Result<(), EditError> {
         self.run(crate::edit::Step::Mirror(on))
     }
-
-    /// 節のヘッダー（フッター）を1段落の文字にする。無ければ新しい部品を作る（関係の id も足す）。
-    pub fn set_header_footer_text(
-        &mut self,
-        section: usize,
-        kind: HeaderFooterKind,
-        scope: HeaderFooterScope,
-        text: &str,
-    ) -> Result<(), EditError> {
-        let mut secs = self.document().sections.clone();
-        let mut hfs = self.document().headers_footers.clone();
-        let part = header_footer_part(&mut secs, &hfs, section, &kind, &scope)?;
-        let blocks = vec![Block::Paragraph(Paragraph {
-            runs: if text.is_empty() {
-                vec![].into()
-            } else {
-                vec![Run {
-                    text: text.to_string(),
-                    ..Default::default()
-                }]
-                .into()
-            },
-            ..Default::default()
-        })];
-        match hfs.iter_mut().find(|h| h.source.part == part) {
-            Some(h) => h.blocks = blocks,
-            None => hfs.push(HeaderFooter {
-                kind,
-                scope,
-                blocks,
-                wrapped: vec![],
-                source: Source { part, index: 0 },
-            }),
-        }
-        self.run(crate::edit::Step::Layout(secs, hfs))
-    }
 }

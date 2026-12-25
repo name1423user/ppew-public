@@ -715,5 +715,8 @@ fn loaded_pictures_can_be_resized_and_moved() {
     let Block::Paragraph(p) = &back.body[0] else {
         panic!("段落");
     };
-    assert_eq!(back.pictures_of(p).map(|i| i.size).collect::<Vec<_>>(), [Some((1000, 2000))]);
+    assert_eq!(
+        back.pictures_of(p).map(|i| i.size).collect::<Vec<_>>(),
+        [Some((1000, 2000))]
+    );
 }

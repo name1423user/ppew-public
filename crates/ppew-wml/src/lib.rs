@@ -11,6 +11,7 @@ pub mod export;
 pub mod fields;
 pub mod find_replace;
 pub mod formats;
+pub mod header_text;
 pub mod image_edit;
 pub mod legacy;
 pub mod linked;
