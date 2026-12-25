@@ -60,8 +60,8 @@ impl StructCmd {
         }
     }
 
-    /// 使えるか。挿入・削除・非表示は列全体（行全体）を選んだときだけ（全体の選択では使えない。
-    /// 百万行の挿入などを起こさないため）。再表示は全体の選択でも使える（見出しを押せない
+    /// 使えるか。挿入・削除は列全体（行全体）の選択か、セルの選択（Excel と同じく、選んだ行・列の数だけ）。
+    /// 非表示は見出しで選んだときだけ。全体の選択ではどれも使えない（百万行の挿入などを起こさないため）。再表示は全体の選択でも使える（見出しを押せない
     /// 非表示の A 列・1 行目を戻す。再表示は行・列を新しく作らないので軽い）。
     /// 幅は行全体・全体の選択以外、高さは列全体・全体の選択以外。
     pub fn enabled(&self, whole: Option<Whole>) -> bool {
@@ -69,8 +69,10 @@ impl StructCmd {
         match self {
             UnhideCols => matches!(whole, Some(Whole::Cols | Whole::All)),
             UnhideRows => matches!(whole, Some(Whole::Rows | Whole::All)),
-            InsertCols | DeleteCols | HideCols => whole == Some(Whole::Cols),
-            InsertRows | DeleteRows | HideRows => whole == Some(Whole::Rows),
+            InsertCols | DeleteCols => matches!(whole, None | Some(Whole::Cols)),
+            InsertRows | DeleteRows => matches!(whole, None | Some(Whole::Rows)),
+            HideCols => whole == Some(Whole::Cols),
+            HideRows => whole == Some(Whole::Rows),
             ColWidth(_) => !matches!(whole, Some(Whole::Rows | Whole::All)),
             RowHeight(_) => !matches!(whole, Some(Whole::Cols | Whole::All)),
         }
@@ -490,12 +492,14 @@ mod structure_edit {
             (Some(Whole::Rows), false, true, false, true),
             (Some(Whole::All), false, false, false, false),
         ] {
-            for c in [InsertCols, DeleteCols, HideCols] {
-                assert_eq!(c.enabled(w), cols, "{w:?} {c:?}");
+            for c in [InsertCols, DeleteCols] {
+                assert_eq!(c.enabled(w), cols || w.is_none(), "{w:?} {c:?}");
             }
-            for c in [InsertRows, DeleteRows, HideRows] {
-                assert_eq!(c.enabled(w), rows, "{w:?} {c:?}");
+            for c in [InsertRows, DeleteRows] {
+                assert_eq!(c.enabled(w), rows || w.is_none(), "{w:?} {c:?}");
             }
+            assert_eq!(HideCols.enabled(w), cols, "{w:?}");
+            assert_eq!(HideRows.enabled(w), rows, "{w:?}");
             let all = w == Some(Whole::All);
             assert_eq!(UnhideCols.enabled(w), cols || all, "{w:?}");
             assert_eq!(UnhideRows.enabled(w), rows || all, "{w:?}");
@@ -687,9 +691,11 @@ mod structure_edit {
         b.click_head(Head::Col(0), false);
         assert!(b.run_structure(&StructCmd::DeleteCols));
         assert_eq!(b.src().value(0, 0), "mark");
-        // 列全体でなければ使えない
-        b.sel.collapse();
+        // 行全体の選択では使えない。セルの選択なら、選んだ列の数だけ入る
+        b.sel.whole = Some(Whole::Rows);
         assert!(!b.run_structure(&StructCmd::InsertCols));
+        b.sel.collapse();
+        assert!(b.run_structure(&StructCmd::InsertCols));
     }
 
     #[test]

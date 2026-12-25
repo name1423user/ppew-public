@@ -289,6 +289,13 @@ impl PdfApp {
             .child(self.pick_row(("fl", 2), "印刷", cx, |a, w, cx| {
                 a.run_command(crate::command_palette::Command::Print, w, cx)
             }))
+            // 控えから戻す道が検索だけだと見つからない。
+            .child(self.pick_row(
+                ("fl", 3),
+                "前の版をのぞく…",
+                cx,
+                |a, w, cx| a.open_versions(w, cx),
+            ))
         });
         div().flex().min_w_0().child(menu_anchor(trigger, list))
     }
@@ -613,19 +620,46 @@ impl PdfApp {
                 theme::OK
             };
             bar = bar.child(
-                div()
+                button("signed-badge")
                     .debug_selector(|| "signed-badge".into())
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap(px(5.))
+                    .px(px(5.))
+                    .rounded(px(5.))
+                    .hover(|s| s.bg(theme::HOVER))
                     .child(icon::icon(icon::SHIELD, 14., color))
-                    .child(text("署名あり", 12., color)),
+                    .child(text("署名あり", 12., color))
+                    // 押すと右の欄に署名の確かめた結果を出す。
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.panels.right = true;
+                        cx.notify();
+                    })),
             );
         }
         // 閲覧モードの切り替えは上の帯にある。
         bar.children((!self.panels.reader).then(|| self.view_modes(cx)))
-            .child(div().flex_1().min_w_0().truncate().child(status))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .child(div().min_w_0().truncate().child(status))
+                    .children(
+                        self.merged
+                            .clone()
+                            .filter(|_| status == crate::merge_dialog::MERGED_TEXT)
+                            .map(|path| {
+                                link("open-merged", "開く")
+                                    .debug_selector(|| "open-merged".into())
+                                    .on_click(move |_, _, cx| {
+                                        crate::open_window(Some(path.clone()), cx);
+                                    })
+                            }),
+                    ),
+            )
             .child(
                 div()
                     .flex()

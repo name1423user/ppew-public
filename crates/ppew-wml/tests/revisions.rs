@@ -447,3 +447,52 @@ fn insert_right_after_another_authors_insert_gets_its_own_mark() {
         .collect();
     assert_eq!(marks, [("A", 0, 2), ("B", 2, 4)]);
 }
+
+/// 続けて Backspace しても、消した文字は元の順で残る（保存して開き直しても同じ）。
+#[test]
+fn tracked_deletions_keep_the_text_order() {
+    use ppew_wml::model::{Block, Document};
+    use ppew_wml::revisions::{RevisionView, view_chars};
+    let at = |offset| ppew_wml::edit::Pos { block: 0, offset };
+    let mut e = ppew_wml::edit::Editor::new(Document::new_blank());
+    e.apply(ppew_wml::edit::Edit::InsertText {
+        pos: at(0),
+        text: "abcdef".into(),
+    })
+    .unwrap();
+    e.set_tracking("A", "2026-01-01T00:00:00Z");
+    let del = |e: &mut ppew_wml::edit::Editor, a, b| {
+        e.apply(ppew_wml::edit::Edit::DeleteRange {
+            from: at(a),
+            to: at(b),
+        })
+        .unwrap()
+    };
+    del(&mut e, 4, 5); // e
+    del(&mut e, 3, 4); // d（Backspace の順）
+    del(&mut e, 1, 2); // b
+    del(&mut e, 0, 3); // a c f（前に消した所をまたぐ）
+    let all = |d: &Document| {
+        let Block::Paragraph(p) = &d.body[0] else {
+            panic!()
+        };
+        let v = view_chars(p, RevisionView::AllMarkup);
+        v.iter().map(|c| c.0).collect::<String>()
+    };
+    assert_eq!(all(e.document()), "abcdef");
+    let out = ppew_wml::save::save_new(e.document()).unwrap();
+    let back = ppew_wml::docx::load_docx_bytes(out).unwrap();
+    assert_eq!(all(&back), "abcdef");
+    // 全部戻しても、開き直してから戻しても、元の文になる。
+    let text = |e: &ppew_wml::edit::Editor| {
+        let Block::Paragraph(p) = &e.document().body[0] else {
+            panic!()
+        };
+        p.runs.iter().map(|r| r.text.as_str()).collect::<String>()
+    };
+    let mut reopened = ppew_wml::edit::Editor::new(back);
+    for e in [&mut e, &mut reopened] {
+        e.reject_all_revisions().unwrap();
+        assert_eq!(text(e), "abcdef");
+    }
+}

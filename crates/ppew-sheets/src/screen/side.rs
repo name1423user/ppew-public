@@ -62,7 +62,11 @@ impl SheetsApp {
         let el = el.on_click(cx.listener(move |v, _, window, cx| v.open_field(f, window, cx)));
         match b.field_text(f, ins) {
             Some(t) if !t.is_empty() => el.child(t),
-            Some(_) => el.text_color(theme::TEXT_MUTED).child("既定"),
+            Some(_) => el.text_color(theme::TEXT_MUTED).child(match f {
+                // 検索と置換の空欄に「既定の値」は無い（置換後が空なら消す置換になる）。
+                format_panel::Field::FindText | format_panel::Field::FindWith => "（空欄）",
+                _ => "既定",
+            }),
             None => el.text_color(theme::TEXT_MUTED).child("混在"),
         }
     }
@@ -243,7 +247,9 @@ impl SheetsApp {
         let cols_row = row("p-col", [dc, hc, uc]);
         let rows_row = row("p-row", [dr, hr, ur]);
         col.child(panel::heading("行と列"))
-            .child(panel::hint("列・行の見出しを押して選ぶと使えます"))
+            .child(panel::hint(
+                "非表示と再表示は、列・行の見出しを押して選ぶと使えます",
+            ))
             .child(cols_row)
             .child(
                 panel::row()
@@ -1127,13 +1133,13 @@ impl SheetsApp {
             .child(
                 panel::row()
                     .child(div().w(px(56.)).child("検索"))
-                    .child(self.field_box(Field::FindText, b, ins, cx)),
+                    .child(self.field_box(Field::FindText, b, ins, cx).flex_1()),
             );
         if f.replace {
             sec = sec.child(
                 panel::row()
                     .child(div().w(px(56.)).child("置換後"))
-                    .child(self.field_box(Field::FindWith, b, ins, cx)),
+                    .child(self.field_box(Field::FindWith, b, ins, cx).flex_1()),
             );
         }
         sec = sec.child(

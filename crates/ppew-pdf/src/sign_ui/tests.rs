@@ -310,6 +310,34 @@ fn sign_ui_wrong_password_and_expired_leave_the_file_untouched() {
 }
 
 #[test]
+fn sign_ui_precheck_rejects_a_wrong_password_before_choosing_the_place() {
+    let dir = tmp_dir("pre");
+    let m = make_p12(3600);
+    let path = dir.join("me.p12");
+    std::fs::write(&path, &m.p12).unwrap();
+    let today = day_of(sign_time_from_unix(0));
+    let mut f = SignFlow::new();
+    f.select_cert(path);
+    f.input_mut().unwrap().replace(None, "wrong");
+    assert!(!f.precheck(today));
+    assert_eq!(f.stage, Stage::Setup);
+    assert_eq!(f.cert.notice(), Some(crate::sign_cert_ui::UNREADABLE_TEXT));
+    assert!(f.cert.input().text().is_empty());
+    f.input_mut().unwrap().replace(None, &m.password);
+    assert!(f.precheck(today));
+    assert!(f.cert.summary().is_some());
+    // 期限切れはここで断る。
+    let later = Day {
+        year: 2999,
+        month: 1,
+        day: 1,
+    };
+    assert!(!f.precheck(later));
+    assert!(f.cert.expired_shown());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn sign_ui_read_capped_exact_and_over() {
     let p = std::env::temp_dir().join(format!("ppew-capped-{}", std::process::id()));
     std::fs::write(&p, b"1234").unwrap();
@@ -422,6 +450,9 @@ fn signed_window(tag: &str) -> (crate::testkit::Win<crate::PdfApp>, PathBuf, Vec
 #[test]
 fn window_signature_panel_shows_the_certificate_and_rechecks() {
     let (mut win, dir, _) = signed_window("panel");
+    win.press("signed-badge");
+    assert!(win.shown("sig-row-0"), "「署名あり」を押すと結果が出る");
+    win.press("toggle-right");
     win.press("toggle-right");
     assert!(win.shown("sig-row-0"));
     win.press("sig-cert-view");

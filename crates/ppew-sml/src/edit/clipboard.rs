@@ -492,6 +492,22 @@ impl Workbook {
             }
         }
         let new_merges = kept;
+        // 書式だけの貼り付けは中身が残る。結合で隠れた中身は開き直すと読めないので断る（結合と同じ）
+        if kind == PasteKind::Formats && merges_change {
+            let hides = self.cells_in(sheet, rect)?.into_iter().any(|(_, r, c)| {
+                self.model.workbook.worksheet(sheet).is_ok_and(|ws| {
+                    !matches!(
+                        ws.cell(r, c).as_deref(),
+                        None | Some(Cell::EmptyCell { .. })
+                    )
+                }) && new_merges
+                    .iter()
+                    .any(|m| m.contains(r, c) && (m.row, m.column) != (r, c))
+            });
+            if hides {
+                return Err("結合で隠れる中身があるので、書式は貼り付けられません".to_string());
+            }
+        }
         // 値だけのときは、結合の中の隠れたセルには書かない
         let covered = |r: i32, c: i32| {
             kind == PasteKind::Values

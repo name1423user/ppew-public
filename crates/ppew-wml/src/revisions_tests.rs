@@ -168,7 +168,7 @@ fn tracked_delete_records_only_text_that_was_not_inserted() {
     };
     let mut p = para("abcdef", vec![mark(Insert, 2, 4)]);
     t_delete(&mut p, 1, 5, &mut rec());
-    assert_eq!(deleted(&p), ["e", "b"]);
+    assert_eq!(deleted(&p), ["b", "e"]);
     let mut p = para("abcd", vec![mark(Format, 0, 4)]);
     t_delete(&mut p, 1, 2, &mut rec());
     assert_eq!(deleted(&p), ["b"]);

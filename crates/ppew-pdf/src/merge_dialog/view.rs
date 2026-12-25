@@ -32,8 +32,10 @@ impl PdfApp {
     }
 
     pub(crate) fn split_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let (State::Ready(_), Some(p)) = (&self.state, &self.path) {
-            self.merge_show(Dialog::split(p.clone()), window, cx);
+        if let (State::Ready(v), Some(p)) = (&self.state, &self.path) {
+            let mut d = Dialog::split(p.clone());
+            d.counts.insert(p.clone(), Some(v.page_count()));
+            self.merge_show(d, window, cx);
         }
     }
 
@@ -325,6 +327,9 @@ impl PdfApp {
         if matches!(self.state, State::NoFile) {
             window.set_window_title(&ui_layout::window_title(Some(&dest)));
             *self = PdfApp::new(Some(dest), cx);
+        } else if merging {
+            // 開いている文書は変えず、状態の帯の「開く」で別の窓に開く。
+            self.merged = Some(dest);
         }
         self.annot.status = Some(text);
         cx.notify();
@@ -499,9 +504,9 @@ impl PdfApp {
                 }
                 card = card.child(ways);
                 card = match by {
-                    SplitBy::Ranges => card
-                        .child(screen::note("ページの範囲"))
-                        .child(self.merge_input("例: 1-3,4-8（範囲ごとに1ファイル）", cx)),
+                    SplitBy::Ranges => card.child(screen::note("ページの範囲")).child(
+                        self.merge_input("例: 1-3,4-（4- は最後まで。範囲ごとに1ファイル）", cx),
+                    ),
                     SplitBy::Every => card
                         .child(screen::note("ページ数"))
                         .child(self.merge_input("1ファイルのページ数", cx)),

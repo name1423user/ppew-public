@@ -219,20 +219,26 @@ impl<'a> Moved<'a> {
         } else {
             self.head
         };
-        let mut rest = f;
+        // 印は段落にしか置けないので、表に当たったら次の段落の頭へ。
+        let (mut rest, mut skip) = (f, false);
         for (i, b) in self.new.iter().enumerate() {
             let l = block_len(b);
-            if rest <= l {
-                return Pos {
-                    block: self.at + i,
-                    offset: rest,
-                };
+            if skip || rest <= l {
+                if matches!(b, Block::Paragraph(_)) {
+                    let offset = if skip { 0 } else { rest };
+                    return Pos {
+                        block: self.at + i,
+                        offset,
+                    };
+                }
+                skip = true;
+                continue;
             }
             rest -= l + 1;
         }
-        // 全部消えた
+        // 差し替えた所に段落が無い
         Pos {
-            block: self.at,
+            block: self.at + self.new.len(),
             offset: 0,
         }
     }

@@ -12,7 +12,10 @@ use gpui::{
 use ppew_ui::theme;
 use zeroize::Zeroizing;
 
-use super::{Focus, Look, SignFlow, Stage, Target, can_start, keychain_url, sign_and_write};
+use super::{
+    Focus, Look, SignFlow, Stage, Target, can_start, day_of, keychain_url, sign_and_write,
+    sign_time_from_unix, unix_now,
+};
 use crate::password_dialog::{masked_split, split_at_cursor};
 use crate::screen::caret;
 use crate::signature_ui::{default_dir, list};
@@ -134,7 +137,9 @@ impl PdfApp {
 
     fn sign_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(f) = &mut self.sign {
-            f.next();
+            if f.precheck(day_of(sign_time_from_unix(unix_now()))) {
+                f.next();
+            }
             window.focus(&self.focus, cx);
         }
         cx.notify();

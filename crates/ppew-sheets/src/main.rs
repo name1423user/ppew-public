@@ -471,8 +471,12 @@ impl SheetsApp {
             cx.notify();
             return;
         }
-        let name = format!("{}.pdf", b.current().0);
-        let rx = cx.prompt_for_new_path(&home_dir(), Some(&name));
+        let file = b.file.as_ref().map(|f| f.path.as_path());
+        let name = pdf_export::suggested_name(file, &b.current().0, b.sheets.len() > 1);
+        let dir = file
+            .and_then(|p| p.parent())
+            .map_or_else(home_dir, PathBuf::from);
+        let rx = cx.prompt_for_new_path(&dir, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
             let mut path = match rx.await {
                 Ok(Ok(Some(p))) => p,
@@ -584,6 +588,11 @@ impl SheetsApp {
         }
         if command_palette::is_palette_key(key, secondary, m.shift) {
             self.toggle_palette(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if command_palette::is_sum_key(key, secondary, m.alt, m.shift, cfg!(target_os = "macos")) {
+            self.run_command(command_palette::Command::AutoSum, window, cx);
             cx.stop_propagation();
             return;
         }
