@@ -91,7 +91,8 @@ fn save_preserving(
     // 式を動かす構文解析の器は保存1回で1つ（SH-M5-5s26 M-3）。元の XML の式を読むので、元のシート名で作る
     // 複製で写した部品のシートに挿入削除があるときも、写した部品を動かすために要る
     let copied = map.copies.iter().any(|c| !c.own_ops(wb).is_empty());
-    let mut orig = if ops.is_empty() && !copied {
+    // 足したシートの挿入削除は `ops` に入らないが、そのシートを指す元のシートの式は変わる
+    let mut orig = if !wb.structure_changed() && !copied {
         None
     } else {
         let o = crate::open_xlsx_bytes(original)

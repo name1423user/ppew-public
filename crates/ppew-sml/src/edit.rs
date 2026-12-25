@@ -1800,15 +1800,12 @@ impl Workbook {
         // （ずれただけなら保存は元の XML を同じく動かすので「変更なし」）
         let h = &self.history;
         let sid = ws.sheet_id;
-        let nonempty = |v: Option<&Vec<Validation>>| v.filter(|v| !v.is_empty()).cloned();
         let cf_same = h
             .cf_open
             .get(&sid)
             .map_or(ws.conditional_formatting.is_empty(), |o| {
                 *o == ws.conditional_formatting
             });
-        let dv_same =
-            nonempty(h.validations.get(&st.sheet)) == nonempty(h.validations_open.get(&st.sheet));
         let filter_same = h.filters.get(&st.sheet) == h.filters_open.get(&st.sheet);
         let fmt_same = match h.fmt_sheets.get(&st.sheet) {
             Some(k) => fmt_key(&self.snap(st.sheet)?) == *k,
@@ -1910,14 +1907,36 @@ impl Workbook {
             self.map_rule_formulas(Some(st.sheet), |sh, f| {
                 d.displace(f, (sh, 1, 1), st).ok().flatten()
             });
+            // 操作したシートの開いた時の条件付き書式は IronCalc が動かさないので、ここで同じに動かす
+            if let Some(list) = self.history.cf_open.get_mut(&sid) {
+                for s in list
+                    .iter_mut()
+                    .flat_map(|c| cond::formulas_mut(&mut c.cf_rule))
+                {
+                    let (eq, body) = s.strip_prefix('=').map_or(("", s.as_str()), |b| ("=", b));
+                    if let Ok(Some(n)) = d.displace(body, (st.sheet, 1, 1), st) {
+                        *s = format!("{eq}{n}");
+                    }
+                }
+            }
             self.shift_charts(&st, |f| d.displace(f, (0, 1, 1), st).ok().flatten());
         }
         self.shift_pivots(&st);
-        if let Some(list) = self.history.validations.remove(&st.sheet) {
-            let list = validation::shift_validations(list, &st);
-            if !list.is_empty() {
-                self.history.validations.insert(st.sheet, list);
+        let h = &mut self.history;
+        for m in [&mut h.validations, &mut h.validations_open] {
+            if let Some(list) = m.remove(&st.sheet) {
+                let list = validation::shift_validations(list, &st);
+                if !list.is_empty() {
+                    m.insert(st.sheet, list);
+                }
             }
+        }
+        if let Some(list) = h.cf_open.get_mut(&sid) {
+            list.retain_mut(|cf| {
+                crate::struct_save::shift_sqref(&cf.range, &st)
+                    .map(|r| cf.range = r)
+                    .is_some()
+            });
         }
         // IronCalc は削除で端の消える条件付き書式の範囲を動かさないので、Excel と同じく縮める
         // （全部消えたら外す。保存の struct_save::shift_sqref と同じ形）
@@ -1970,12 +1989,6 @@ impl Workbook {
             self.history.cf_open.insert(sid, now);
         }
         let h = &mut self.history;
-        if dv_same {
-            match nonempty(h.validations.get(&st.sheet)) {
-                Some(v) => h.validations_open.insert(st.sheet, v),
-                None => h.validations_open.remove(&st.sheet),
-            };
-        }
         if filter_same {
             match h.filters.get(&st.sheet).cloned() {
                 Some(f) => h.filters_open.insert(st.sheet, f),

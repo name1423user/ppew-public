@@ -56,9 +56,9 @@ fn a_new_book_refuses_what_it_cannot_write() {
     assert!(save_xlsx_new(&wb).is_ok());
 }
 
-/// 開いた本: 行の挿入のあとで保存できなくなる操作（条件付き書式・掃除の行の削除）は始めない。
+/// 開いた本: 行の挿入と条件付き書式の変更は、どちらの順でも保存できる。
 #[test]
-fn an_opened_book_refuses_edits_that_would_block_saving() {
+fn an_opened_book_saves_both_a_rule_change_and_an_insert() {
     let mut wb = new_workbook().unwrap();
     for (r, t) in ["a", "a", "b"].into_iter().enumerate() {
         wb.set_input(0, r as i32 + 1, 1, t).unwrap();
@@ -84,13 +84,15 @@ fn an_opened_book_refuses_edits_that_would_block_saving() {
     };
     let mut wb = open();
     wb.apply(insert(1)).unwrap();
-    let e = wb.apply(cf.clone()).unwrap_err();
-    assert!(e.contains("保存できなくなります: 条件付き書式"), "{e}");
-    assert!(wb.cond_formats(0).is_empty());
-    assert!(save_xlsx_preserving(&original, &wb).is_ok());
-    // 挿入を戻せば足せる。そのあとの挿入は、保存できるなら通る。
+    wb.apply(cf.clone()).unwrap();
+    let back = open_xlsx_bytes(&save_xlsx_preserving(&original, &wb).unwrap()).unwrap();
+    assert_eq!(back.cond_formats(0)[0].sqref, "A1:A3");
+    wb.undo().unwrap();
     wb.undo().unwrap();
     wb.apply(cf).unwrap();
+    wb.apply(insert(1)).unwrap();
+    let back = open_xlsx_bytes(&save_xlsx_preserving(&original, &wb).unwrap()).unwrap();
+    assert_eq!(back.cond_formats(0)[0].sqref, "A2:A4");
 
     // 掃除（重複した行の削除）は `apply_clean` から来る。シートの操作のあとでも保存できる。
     let mut wb = open();
