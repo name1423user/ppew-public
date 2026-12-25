@@ -23,6 +23,11 @@ pub struct PageView {
 }
 
 impl PageView {
+    /// ページの点にある本文の画像（段落の番号・ランの番号）。
+    pub fn picture_at(&self, page: usize, x: f32, y: f32) -> Option<(usize, usize)> {
+        self.body.picture_at(self.laid.get(page)?, x, y)
+    }
+
     /// `view` は変更履歴の表示の種類（本文の取り消し線・下線・非表示に効く）。
     pub fn new(doc: &Document, view: RevisionView) -> Self {
         Self::with_fonts(Fonts::default(), doc, view)

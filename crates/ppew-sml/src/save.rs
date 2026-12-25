@@ -212,11 +212,20 @@ fn save_preserving(
             }
         }
     }
-    crate::chart_save::chart_changes(&pkg, wb, &mut changes, &mut removed, &map)?;
     // 番地を動かしてから名前を直す（番地は元の名前で読む）
     if let Some((o, d)) = &mut orig {
         crate::struct_save::patch_parts(&pkg, wb, o, d, &mut changes, &mut removed, &map, &ops)?;
     }
+    // 行・列の挿入削除で drawing の番地を動かした後に当てる（足した写真を二度ずらさない）。
+    // 列幅・行高・非表示の変わったシートは、伸ばさない写真のアンカーを書き直す
+    let relayout: HashSet<u32> = wb
+        .layout_changed_sheets()
+        .into_iter()
+        .chain(filter_sheets.iter().copied())
+        .chain(auto_heights.iter().map(|h| h.0))
+        .chain(wb.structures().iter().map(|st| st.sheet))
+        .collect();
+    crate::chart_save::chart_changes(&pkg, wb, &mut changes, &mut removed, &map, &relayout)?;
     crate::sheet_save::rename_chart_refs(&pkg, &mut changes, &removed, &map)?;
     // 定義を変えた・更新したピボットの部品（SH-M5-1f）。セルの出力は上の patch_cells で書いた
     crate::pivot::pivot_changes(&pkg, wb, &mut changes, &removed, &map)?;

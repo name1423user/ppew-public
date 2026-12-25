@@ -192,6 +192,7 @@ impl SheetsApp {
         let spec = b.selected_spec();
         let pivot = b.pivot_here().is_some();
 
+        let picture = b.picture_selected();
         let mut bar = menu_bar(shell::tool_bar())
             .child(menu_anchor(
                 shell::icon_button("tb-font", icon::TEXT, "書体", false, APP)
@@ -393,6 +394,7 @@ impl SheetsApp {
                         let label = format!("グラフ：{}", k.label());
                         m = m.child(v.command_row(("chart", i), label, Command::AddChart(k), cx));
                     }
+                    m = m.child(v.command_row(("ins", 3), "画像…", Command::InsertPicture, cx));
                     m.child(menu_sep()).child(v.command_row(
                         ("ins", 2),
                         "ピボットテーブル",
@@ -448,15 +450,21 @@ impl SheetsApp {
                     }),
                 ));
             }
-            bar = bar
-                .child(
+            if !picture {
+                bar = bar.child(
                     shell::icon_button("tb-chart-panel", icon::PEN, "グラフの設定", false, APP)
                         .on_click(cx.listener(|v, _, w, cx| v.show_panel(w, cx))),
-                )
-                .child(
-                    shell::icon_button("tb-chart-delete", icon::TRASH, "グラフを削除", false, APP)
-                        .on_click(self.runner(Command::ChartDelete, cx)),
                 );
+            }
+            let delete = if picture {
+                "画像を削除"
+            } else {
+                "グラフを削除"
+            };
+            bar = bar.child(
+                shell::icon_button("tb-chart-delete", icon::TRASH, delete, false, APP)
+                    .on_click(self.runner(Command::ChartDelete, cx)),
+            );
         } else if pivot {
             bar = bar
                 .child(shell::sep())

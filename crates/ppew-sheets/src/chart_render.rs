@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ppew_core::chart::chart_display_list;
-use ppew_core::display_list::{DisplayItem, DisplayList, Paint, Size};
+use ppew_core::display_list::{DisplayItem, DisplayList, ImageId, Paint, Point, Size};
 use ppew_core::layout::{FontSystem, UNSUPPORTED_CHART};
 use ppew_core::model::Color;
 use ppew_sml::{CellAnchor, ChartAnchor, ChartContent, SheetChart};
@@ -80,6 +80,8 @@ pub enum Body {
 pub struct ChartView {
     pub anchor: ChartAnchor,
     pub body: Body,
+    /// 写真（白地を敷かず、大きさは縦横比を保って変える）。
+    pub picture: bool,
 }
 
 /// 表示中のシートのグラフの控え。
@@ -99,12 +101,16 @@ impl ChartCache {
     }
 }
 
+/// 描けない写真の枠の文言。
+pub const BROKEN_PICTURE: &str = "この画像は表示できません";
+
 /// 未対応・壊れたグラフの枠の文言（未対応なら種類名を添える）。
 pub fn frame_text(content: &ChartContent) -> Option<String> {
     match content {
         ChartContent::Chart(_) => None,
         ChartContent::Unsupported(kind) => Some(format!("{UNSUPPORTED_CHART}（{kind}）")),
         ChartContent::Broken => Some(UNSUPPORTED_CHART.to_string()),
+        ChartContent::Picture(p) => p.format.is_none().then(|| BROKEN_PICTURE.to_string()),
     }
 }
 
@@ -273,9 +279,27 @@ pub fn build_view(c: SheetChart, ca: &Axis, ra: &Axis, fonts: &mut FontSystem) -
                 None => Body::Frame(UNSUPPORTED_CHART.to_string()),
             }
         }
+        ChartContent::Picture(p) if p.format.is_some() => {
+            let r = content_rect(&c.anchor, ca, ra);
+            let size = Size {
+                width: r.w * PT_PER_PX,
+                height: r.h * PT_PER_PX,
+            };
+            Body::List(DisplayList {
+                size,
+                items: vec![DisplayItem::Image {
+                    image: ImageId(0),
+                    origin: Point { x: 0.0, y: 0.0 },
+                    size,
+                }],
+                fonts: Vec::new(),
+                images: vec![p.data.clone()],
+            })
+        }
         other => Body::Frame(frame_text(other).unwrap_or_default()),
     };
     ChartView {
+        picture: matches!(c.content, ChartContent::Picture(_)),
         anchor: c.anchor,
         body,
     }
@@ -669,7 +693,7 @@ mod tests {
             .unwrap_or_else(|| panic!("開けるはず"));
         let c = b.chart_views();
         let g0 = c.generation;
-        assert_eq!(c.views.len(), 11);
+        assert_eq!(c.views.len(), 12);
         let frames: Vec<&str> = c
             .views
             .iter()
@@ -678,7 +702,7 @@ mod tests {
                 Body::List(_) => None,
             })
             .collect();
-        assert_eq!(frames.len(), 6, "{frames:?}");
+        assert_eq!(frames.len(), 7, "{frames:?}");
         assert!(frames.contains(&format!("{UNSUPPORTED_CHART}（radarChart）").as_str()));
         // 何も変えなければ取り直さない。
         assert_eq!(b.chart_views().generation, g0);
@@ -695,6 +719,6 @@ mod tests {
         assert!(b.switch(1));
         assert_eq!(b.chart_views().views.len(), 1);
         assert!(b.switch(0));
-        assert_eq!(b.chart_views().views.len(), 11);
+        assert_eq!(b.chart_views().views.len(), 12);
     }
 }

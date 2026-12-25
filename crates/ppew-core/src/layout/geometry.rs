@@ -295,7 +295,14 @@ pub(crate) fn shape_path(g: &Geometry, size: Size) -> Path {
     let ss = w.min(h);
     let a = |name: &str, default: i64| adjust(g, name, default);
     match g.preset.as_deref() {
-        None => custom(&g.custom_path),
+        None => {
+            let ratio =
+                |now: f32, then: crate::model::Emu| if then.0 > 0 { now / pt(then) } else { 1.0 };
+            let (sx, sy) = g
+                .custom_size
+                .map_or((1.0, 1.0), |(cw, ch)| (ratio(w, cw), ratio(h, ch)));
+            custom(&g.custom_path, sx, sy)
+        }
         Some("rect" | "flowChartProcess") => rect(w, h),
         Some("roundRect") => round_rect(w, h, ss * a("adj", 16_667)),
         Some("flowChartAlternateProcess") => round_rect(w, h, ss / 6.0),
@@ -419,13 +426,14 @@ pub(crate) fn shape_path(g: &Geometry, size: Size) -> Path {
         }
         Some("curvedConnector2") => Path(vec![
             PathEl::MoveTo(p(0.0, 0.0)),
-            PathEl::CubicTo(p(w * KAPPA, 0.0), p(w, h * (1.0 - KAPPA)), p(w, h)),
+            PathEl::CubicTo(p(w / 2.0, 0.0), p(w, h / 2.0), p(w, h)),
         ]),
         Some("curvedConnector3" | "curvedConnector4" | "curvedConnector5") => {
             let x = w * a("adj1", 50_000);
             Path(vec![
                 PathEl::MoveTo(p(0.0, 0.0)),
-                PathEl::CubicTo(p(x, 0.0), p(x, h), p(w, h)),
+                PathEl::CubicTo(p(x / 2.0, 0.0), p(x, h / 4.0), p(x, h / 2.0)),
+                PathEl::CubicTo(p(x, h * 0.75), p((x + w) / 2.0, h), p(w, h)),
             ])
         }
         Some("triangle") => {
@@ -452,14 +460,15 @@ pub(crate) fn shape_path(g: &Geometry, size: Size) -> Path {
     }
 }
 
-fn custom(cmds: &[PathCommand]) -> Path {
+fn custom(cmds: &[PathCommand], sx: f32, sy: f32) -> Path {
+    let at = |x, y| p(pt(x) * sx, pt(y) * sy);
     Path(
         cmds.iter()
             .map(|c| match *c {
-                PathCommand::MoveTo(x, y) => PathEl::MoveTo(p(pt(x), pt(y))),
-                PathCommand::LineTo(x, y) => PathEl::LineTo(p(pt(x), pt(y))),
+                PathCommand::MoveTo(x, y) => PathEl::MoveTo(at(x, y)),
+                PathCommand::LineTo(x, y) => PathEl::LineTo(at(x, y)),
                 PathCommand::CubicTo(x1, y1, x2, y2, x, y) => {
-                    PathEl::CubicTo(p(pt(x1), pt(y1)), p(pt(x2), pt(y2)), p(pt(x), pt(y)))
+                    PathEl::CubicTo(at(x1, y1), at(x2, y2), at(x, y))
                 }
                 PathCommand::Close => PathEl::Close,
             })
@@ -509,5 +518,25 @@ pub(crate) fn linear_gradient(stops: &[(u32, Color)], angle: i32, size: Size) ->
             .iter()
             .map(|(pos, col)| (*pos as f32 / 100_000.0, *col))
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Emu, PathCommand};
+
+    #[test]
+    fn custom_path_stretches_with_the_shape() {
+        let g = Geometry {
+            custom_path: vec![PathCommand::LineTo(Emu(12_700), Emu(25_400))],
+            custom_size: Some((Emu(12_700), Emu(25_400))),
+            ..Geometry::default()
+        };
+        let size = Size {
+            width: 3.0,
+            height: 4.0,
+        };
+        assert_eq!(shape_path(&g, size).0, vec![PathEl::LineTo(p(3.0, 4.0))]);
     }
 }

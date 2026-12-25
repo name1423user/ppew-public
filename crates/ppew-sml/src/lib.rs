@@ -38,7 +38,7 @@ mod whatif;
 mod xls;
 pub use chart::{
     CHART_RANGE_MAX_CELLS, CellAnchor, ChartAnchor, ChartContent, ChartSpec, MSG_TOO_MANY_CHARTS,
-    SheetChart,
+    SheetChart, SheetPicture,
 };
 pub use clean::{Candidate, CleanKind};
 pub use csv::{

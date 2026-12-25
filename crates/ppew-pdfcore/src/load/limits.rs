@@ -59,7 +59,7 @@ impl Default for Limits {
             max_objects: 1_000_000,
             max_values: 500_000,
             max_pages: 10_000,
-            max_image_pixels: 24_000_000,
+            max_image_pixels: 40_000_000,
             max_p12_bytes: MIB,
             max_signer_certs: 8,
             max_signatures: 64,

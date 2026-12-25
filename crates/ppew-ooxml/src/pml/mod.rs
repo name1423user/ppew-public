@@ -1264,6 +1264,12 @@ impl<'a> Loader<'a> {
         let style_ref = |n: &str| style.and_then(|s| s.child(n));
 
         let mut geometry = Geometry::default();
+        let cxn = el.path(&["p:nvCxnSpPr", "p:cNvCxnSpPr"]);
+        geometry.connect = ["a:stCxn", "a:endCxn"].map(|n| {
+            let c = cxn?.child(n)?;
+            let v = |a: &str| u32::try_from(c.attr_i64(a)?).ok();
+            Some((v("id")?, v("idx")?))
+        });
         if let Some(prst) = sp_prs.iter().find_map(|p| p.child("a:prstGeom")) {
             geometry.preset = prst.attr("prst").map(str::to_owned);
             geometry.adjust = prst
@@ -1277,6 +1283,13 @@ impl<'a> Loader<'a> {
                 .collect();
         } else if let Some(cust) = sp_prs.iter().find_map(|p| p.child("a:custGeom")) {
             geometry.custom_path = custom_path(cust, transform.rect);
+            let scaled = cust
+                .child("a:pathLst")
+                .into_iter()
+                .flat_map(|l| l.children_named("a:path"))
+                .any(|p| p.attr_i64("w").is_some_and(|w| w > 0));
+            let r = transform.rect;
+            geometry.custom_size = scaled.then_some((r.width, r.height));
         } else {
             geometry.preset = Some("rect".to_owned());
         }

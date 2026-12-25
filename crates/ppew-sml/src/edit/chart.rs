@@ -16,22 +16,24 @@ pub const CHART_TITLE_MAX_CHARS: usize = 255;
 /// 置き場所の位置・大きさ（EMU）の上限（ECMA-376 の ST_PositiveCoordinate の最大）。
 pub const CHART_EMU_MAX: i64 = 27_273_042_316_900;
 
-const NO_CHART: &str = "そのグラフはありません";
+const NO_CHART: &str = "そのグラフ・画像はありません";
 const NO_DATA: &str = "グラフのデータ範囲を選んでください";
 const BAD_RANGE: &str =
     "グラフのデータ範囲は2行・2列以上にしてください（1行目が系列名、1列目が分類）";
 const TOO_BIG: &str = "グラフのデータ範囲が広すぎます";
 const UNSUPPORTED: &str = "このグラフは未対応の種類のため変更できません";
+const PICTURE: &str = "画像には種類やデータ範囲を設定できません";
 const BAD_KIND: &str = "その種類のグラフは作れません";
 const LONG_TITLE: &str = "グラフのタイトルが長すぎます";
-const BAD_ANCHOR: &str = "グラフの位置・大きさが正しくありません";
-const OTHER_ANCHOR: &str = "グラフの置き方（セルに合わせる・合わせない）は変えられません";
+const BAD_ANCHOR: &str = "グラフ・画像の位置と大きさが正しくありません";
+const OTHER_ANCHOR: &str = "グラフ・画像の置き方（セルに合わせる・合わせない）は変えられません";
 
 impl Workbook {
     /// グラフの操作を当てる。失敗したら何も変えない。
     pub(super) fn run_chart(&mut self, edit: &Edit) -> Result<Done, String> {
         let sheet = match *edit {
             Edit::AddChart { sheet, .. }
+            | Edit::AddPicture { sheet, .. }
             | Edit::SetChart { sheet, .. }
             | Edit::MoveChart { sheet, .. }
             | Edit::DeleteChart { sheet, .. } => sheet,
@@ -56,6 +58,24 @@ impl Workbook {
                 };
                 self.set_spec(&mut c, spec)?;
                 list.push(c);
+            }
+            Edit::AddPicture { anchor, data, .. } => {
+                check_anchor(anchor)?;
+                let checked = ppew_core::image::check_image(data.to_vec())?;
+                list.push(StoredChart {
+                    chart: SheetChart {
+                        anchor: *anchor,
+                        part: String::new(),
+                        content: ChartContent::Picture(crate::SheetPicture {
+                            data: checked.data,
+                            format: Some(checked.ext),
+                        }),
+                        gridlines: false,
+                    },
+                    refs: Vec::new(),
+                    spec: None,
+                    origin: None,
+                });
             }
             Edit::SetChart { index, spec, .. } => {
                 let c = list.get_mut(*index).ok_or(NO_CHART)?;
@@ -172,6 +192,9 @@ impl Workbook {
     /// `c` の中身を `spec` にする。データ範囲が変わったときだけ系列を作り直す。
     fn set_spec(&self, c: &mut StoredChart, spec: &ChartSpec) -> Result<(), String> {
         let spec = normalize(spec)?;
+        if c.chart.content.is_picture() {
+            return Err(PICTURE.to_string());
+        }
         let ChartContent::Chart(old) = &c.chart.content else {
             return Err(UNSUPPORTED.to_string());
         };

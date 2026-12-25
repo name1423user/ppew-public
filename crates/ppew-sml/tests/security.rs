@@ -1758,11 +1758,11 @@ fn s13_chart_bytes_exact_value_for_broken_frames() {
     let n = chart_count(&full) as u64;
     assert!(n > 0);
     for s in 0..full.sheet_names().len() as u32 {
-        assert!(
-            full.charts(s)
-                .iter()
-                .all(|c| c.content == ChartContent::Broken)
-        );
+        // 部品の無い写真は、表示できない写真の枠
+        assert!(full.charts(s).iter().all(|c| match &c.content {
+            ChartContent::Picture(p) => p.format.is_none(),
+            c => *c == ChartContent::Broken,
+        }));
     }
     assert!(!warned(256 * n));
     assert!(warned(256 * n - 1));

@@ -201,11 +201,19 @@ fn joining_keeps_the_section_break_of_the_second_paragraph() {
     .unwrap();
     let x = part_text(&save_edited(&pkg, &e).unwrap(), "word/document.xml");
     assert!(x.contains(SECT), "{x}");
-    // 2つの節の区切りは1段落に入らないので断る
+    // 区切りのある段落どうしをつなぐと、Word と同じく後ろの区切りだけが残る
+    let other = "<w:sectPr><w:pgSz w:w=\"300\" w:h=\"400\"/></w:sectPr>";
     let body = format!(
-        "<w:p><w:pPr>{SECT}</w:pPr><w:r><w:t>ab</w:t></w:r></w:p><w:p><w:pPr>{SECT}</w:pPr></w:p>{last}"
+        "<w:p><w:pPr>{other}</w:pPr><w:r><w:t>ab</w:t></w:r></w:p><w:p><w:pPr>{SECT}</w:pPr></w:p>{last}"
     );
-    assert!(edit(&body, join(2, 0)).is_err());
+    let x = edit(&body, join(2, 0)).unwrap();
+    assert!(x.contains(SECT) && !x.contains(other), "{x}");
+    // 区切りを持つ段落を、区切りの無い段落につなぐと区切りは消える
+    let body = format!(
+        "<w:p><w:pPr>{SECT}</w:pPr><w:r><w:t>ab</w:t></w:r></w:p><w:p><w:r><w:t>cd</w:t></w:r></w:p>{last}"
+    );
+    let x = edit(&body, join(2, 0)).unwrap();
+    assert!(!x.contains(SECT), "{x}");
 }
 
 #[test]
