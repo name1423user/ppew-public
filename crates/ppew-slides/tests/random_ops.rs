@@ -7,8 +7,8 @@ use ppew_core::edit::{
     format_op, level_op, merge_paragraph_op, split_paragraph_op, text_body,
 };
 use ppew_core::model::{
-    Bullet, Color, Dash, EffectStart, Paragraph, Presentation, Run, Shape, ShapeKind, SourceRef,
-    TextBody,
+    Bullet, Color, Dash, EffectStart, Emu, Paragraph, PathCommand, Presentation, Run, Shape,
+    ShapeKind, SourceRef, TextBody,
 };
 use ppew_core::package::{Limits, Package, open_package, open_package_bytes};
 use ppew_ooxml::{load_presentation, save_presentation_to_vec};
@@ -44,6 +44,7 @@ fn normalize(p: &Presentation) -> Presentation {
         p.runs = runs;
     }
     fn shape(s: &mut Shape) {
+        stretch(s);
         s.source = SourceRef::default();
         match &mut s.kind {
             ShapeKind::Geometry(g) => g.text.iter_mut().for_each(text),
@@ -104,6 +105,36 @@ fn normalize(p: &Presentation) -> Presentation {
 }
 
 /// 違いを1か所だけ短く出す。
+/// 自由な形は、描くときに伸ばすのと同じく今の大きさに直して比べる（丸めは 100 EMU まで無視）。
+fn stretch(s: &mut Shape) {
+    let now = s.transform.rect;
+    match &mut s.kind {
+        ShapeKind::Group { children, .. } | ShapeKind::Diagram { children } => {
+            children.iter_mut().for_each(stretch);
+        }
+        ShapeKind::Geometry(g) => {
+            let (w, h) = g.custom_size.take().unwrap_or((now.width, now.height));
+            let fit = |v: &mut Emu, now: Emu, then: Emu| {
+                if then.0 > 0 {
+                    v.0 = (v.0 * now.0 / then.0 + 50) / 100 * 100;
+                }
+            };
+            for c in &mut g.custom_path {
+                let pts = match c {
+                    PathCommand::MoveTo(x, y) | PathCommand::LineTo(x, y) => vec![(x, y)],
+                    PathCommand::CubicTo(a, b, c, d, e, f) => vec![(a, b), (c, d), (e, f)],
+                    PathCommand::Close => Vec::new(),
+                };
+                for (x, y) in pts {
+                    fit(x, now.width, w);
+                    fit(y, now.height, h);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn diff(a: &Presentation, b: &Presentation) -> Option<String> {
     let (a, b) = (normalize(a), normalize(b));
     if a == b {
@@ -672,6 +703,8 @@ fn found_seeds_survive_save_and_reopen() {
         (413, "fidelity.pptx"),
         (582, "basic.pptx"),
         (1161, "comments.pptx"),
+        (857, "fidelity.pptx"),
+        (1787, "fidelity.pptx"),
     ] {
         assert_eq!(run(seed, fixture, 120), Ok(()), "seed {seed} {fixture}");
     }

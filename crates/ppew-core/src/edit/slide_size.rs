@@ -104,6 +104,10 @@ impl SlideFit {
     }
 
     fn geometry(&self, g: &mut Geometry) {
+        if let Some((w, h)) = &mut g.custom_size {
+            self.emu(w);
+            self.emu(h);
+        }
         for c in &mut g.custom_path {
             match c {
                 PathCommand::MoveTo(x, y) | PathCommand::LineTo(x, y) => {

@@ -466,6 +466,9 @@ pub struct Geometry {
     /// プリセットの調整値（`a:gd` の名前と値）。
     pub adjust: Vec<(String, i64)>,
     pub custom_path: Vec<PathCommand>,
+    /// `custom_path` を作った時の図形の幅と高さ（元のパスが `w`・`h` を持つときだけ）。大きさを
+    /// 変えたら、この比で伸ばして描く。`None` はそのまま描く。
+    pub custom_size: Option<(Emu, Emu)>,
     pub fill: Option<Fill>,
     pub line: Option<Line>,
     pub text: Option<TextBody>,
