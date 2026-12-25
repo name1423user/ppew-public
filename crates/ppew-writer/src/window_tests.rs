@@ -1218,6 +1218,37 @@ fn menu_keys_close_the_window_after_saving() {
 }
 
 #[test]
+fn edit_menu_acts_like_the_key_and_the_key_still_arrives() {
+    use ppew_ui::app_menu::{MenuRedo, MenuSelectAll, MenuUndo};
+    let mut app = App::new("edit-menu", "あ");
+    let p = app.at(0, 1);
+    app.press_at(p);
+    app.cx.update(|w, cx| {
+        crate::close_ui::set_app_menus(cx);
+        w.activate_window();
+    });
+    app.cx.dispatch_action(MenuSelectAll);
+    app.cx.run_until_parked();
+    app.typ("う");
+    assert_eq!(app.text(), "う");
+    // キーを打っても、メニューからでも、元に戻す・やり直すが効く。
+    let undo = if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    };
+    app.keys(undo);
+    let undone = app.text();
+    assert_ne!(undone, "う");
+    app.cx.dispatch_action(MenuRedo);
+    app.cx.run_until_parked();
+    assert_eq!(app.text(), "う");
+    app.cx.dispatch_action(MenuUndo);
+    app.cx.run_until_parked();
+    assert_eq!(app.text(), undone);
+}
+
+#[test]
 fn arrows_move_by_the_lines_on_screen_and_by_words() {
     let long = "word ".repeat(60);
     let mut a = App::new("nav", &format!("{long}\nnext"));
