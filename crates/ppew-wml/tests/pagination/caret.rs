@@ -14,7 +14,8 @@ fn para(text: &str) -> Block {
             text: text.into(),
             size: Some(20),
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     })
 }

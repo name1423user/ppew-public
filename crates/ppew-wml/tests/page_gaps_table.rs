@@ -19,7 +19,8 @@ fn para(text: &str) -> Paragraph {
         runs: vec![Run {
             text: text.into(),
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     }
 }

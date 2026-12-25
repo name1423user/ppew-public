@@ -209,7 +209,10 @@ impl SheetsApp {
         cx.spawn_in(window, async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { sheet_view::load_with(&path, &opts) })
+                .spawn(async move {
+                    files::unpack(&path).map_err(|_| BROKEN.to_string())?;
+                    sheet_view::load_with(&path, &opts)
+                })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 let Phase::Ready(live) = &mut app.phase else {
@@ -361,7 +364,8 @@ impl SheetsApp {
                     if au::same_file(&current, &to) || to.parent() == app.backups.as_deref() {
                         return Err(SAME_PATH.to_string());
                     }
-                    std::fs::read(&from)
+                    files::unpack(&from)
+                        .and_then(|()| std::fs::read(&from))
                         .map_err(|e| e.to_string())
                         .and_then(|bytes| {
                             au::write(&to, au::Stamp::read(&to), &bytes)

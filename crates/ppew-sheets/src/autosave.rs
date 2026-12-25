@@ -810,16 +810,15 @@ mod tests {
         let bdir = dir.join("backups");
         let t0 = SystemTime::now();
         for i in 0..12 {
+            // 同じ中身の控えは増えないので、毎回変える。
+            fs::write(&f, format!("{i}")).unwrap();
             backup_in(&bdir, &f, t0 + Duration::from_secs(i), "sheets", "xlsx").unwrap();
         }
         let left = ppew_ui::files::list(&bdir).unwrap();
         assert_eq!(left.len(), 10, "最新10個");
         let oldest = ppew_ui::files::millis(t0 + Duration::from_secs(2));
         assert!(left.iter().all(|(_, _, t)| *t >= oldest));
-        assert!(
-            left.iter()
-                .all(|(p, _, _)| fs::read(p).unwrap() == fs::read(&f).unwrap())
-        );
+        assert!(left.iter().any(|(p, _, _)| fs::read(p).unwrap() == b"11"));
         let _ = fs::remove_dir_all(&dir);
     }
 

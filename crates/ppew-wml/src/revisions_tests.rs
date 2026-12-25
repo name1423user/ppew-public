@@ -21,7 +21,7 @@ fn mark(kind: RevisionKind, start: usize, end: usize) -> RevisionMark {
 
 fn para(t: &str, marks: Vec<RevisionMark>) -> Paragraph {
     Paragraph {
-        runs: vec![run(t)],
+        runs: vec![run(t)].into(),
         revisions: marks,
         ..Default::default()
     }
@@ -77,7 +77,8 @@ fn view_runs_split_on_any_format_difference() {
             run("c"),
             with("d", &under),
             with("e", &bold),
-        ],
+        ]
+        .into(),
         ..Default::default()
     };
     let (runs, _) = view_runs(&p, RevisionView::Final);
@@ -110,7 +111,7 @@ fn marks_move_with_plain_edits() {
         [(Delete, 5, 5), (Insert, 7, 10), (Format, 0, 0)]
     );
     let mut p = para("abcdefghij", vec![mark(Insert, 1, 4)]);
-    p.runs = vec![run("abcdefghijklm")];
+    p.runs = vec![run("abcdefghijklm")].into();
     marks_after_insert(&mut p, 2, 3);
     assert_eq!(spans(&p.revisions), [(Insert, 1, 7)]);
     let mut p = para("abc", vec![para_mark()]);
@@ -179,18 +180,18 @@ fn tracked_delete_records_only_text_that_was_not_inserted() {
 #[test]
 fn tracked_format_marks_only_changed_text() {
     let mut p = para("", vec![]);
-    p.runs = vec![run("ab"), run(""), run("cd")];
+    p.runs = vec![run("ab"), run(""), run("cd")].into();
     let bold = |r: &mut Run| r.bold = true;
     t_format(&mut p, 0, 4, &bold, &mut rec());
     assert_eq!(spans(&p.revisions), [(Format, 0, 2), (Format, 2, 4)]);
     // 文字の無いランには付けない
     let mut p = para("", vec![]);
-    p.runs = vec![run(""), run("ab")];
+    p.runs = vec![run(""), run("ab")].into();
     t_format(&mut p, 0, 2, &bold, &mut rec());
     assert_eq!(spans(&p.revisions), [(Format, 0, 2)]);
     // 前の印の外へ出る範囲は新しい印
     let mut p = para("", vec![mark(Format, 0, 3)]);
-    p.runs = vec![run("a"), run("bcd")];
+    p.runs = vec![run("a"), run("bcd")].into();
     t_format(&mut p, 1, 4, &bold, &mut rec());
     assert_eq!(p.revisions.len(), 2);
     assert_eq!(

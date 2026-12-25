@@ -6,6 +6,7 @@
 //! 例外として `files`（自動保存の控え・外での変更の見張り・差し替えの保存）は GPUI に依存しないが、
 //! 画面のあるアプリだけが使うのでここに置く（SH-M5-3）。
 
+mod backup_store;
 pub mod button;
 pub mod canvas;
 pub mod command_palette;

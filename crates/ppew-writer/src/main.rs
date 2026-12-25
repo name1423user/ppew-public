@@ -91,6 +91,8 @@ use ui_layout::SideTab;
 
 const DEFAULT_SIZE: (f32, f32) = (1280., 800.);
 
+const MSG_EXPORTING: &str = "PDF を作っています…";
+
 /// ファイルの選択画面の結果。画面を出せなかったときは理由を `error`（上の帯）に入れる
 /// （黙ると、保存・書き出しを押しても何も起きないように見える）。
 fn picked<T, E: std::fmt::Display, C>(
@@ -485,7 +487,12 @@ impl WriterApp {
         let Some(o) = self.open.as_mut() else {
             return;
         };
-        let mut changed = o.save.poll();
+        let mut changed = false;
+        if let Some(r) = o.save.collect() {
+            o.message = r.err();
+            changed = true;
+        }
+        changed |= o.save.poll();
         let md_ok = markdown_save::needs_confirm(
             o.save.path(),
             o.input.editor().document(),
@@ -495,7 +502,7 @@ impl WriterApp {
         if screen_text::autosave_allowed(self.reader.on, md_ok)
             && o.save.due(o.input.rev, Instant::now())
         {
-            o.message = o.save.save(o.input.editor(), o.input.rev).err();
+            o.message = o.save.autosave(o.input.editor(), o.input.rev).err();
             changed = true;
         }
         if changed {
@@ -505,6 +512,11 @@ impl WriterApp {
 
     /// 開く。保存していない変更があれば先に聞く（捨てるまで開かない）。
     fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if let Some(o) = self.open.as_mut()
+            && let Some(r) = o.save.wait()
+        {
+            o.message = r.err();
+        }
         let dirty = self
             .open
             .as_ref()
@@ -704,7 +716,7 @@ impl WriterApp {
         }
     }
 
-    // mutants: untested — 保存先の選択画面の結果を pdf_export::export に渡すだけ（書き出しは pdf_export でテスト済み）
+    // mutants: untested — 保存先の選択画面の結果を pdf_export::export_snapshot に渡すだけ（書き出しは pdf_export でテスト済み）
     fn export_pdf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(o) = self.open.as_ref() else {
             return;
@@ -721,17 +733,35 @@ impl WriterApp {
                 if path.extension().is_none() {
                     path.set_extension("pdf");
                 }
-                if let Some(o) = v.open.as_mut() {
-                    o.message = match o.save.export_refusal(&path) {
-                        Some(why) => Some(why.into()),
-                        None => {
-                            pdf_export::export(o.input.editor().document(), &o.view, &path).err()
-                        }
-                    };
-                    if o.message.is_none() {
-                        o.input.notice = Some(screen_text::exported(&path));
-                    }
+                let Some(o) = v.open.as_mut() else {
+                    return;
+                };
+                if let Some(why) = o.save.export_refusal(&path) {
+                    o.message = Some(why.into());
+                    return;
                 }
+                o.message = None;
+                o.input.notice = Some(MSG_EXPORTING.into());
+                let doc = o.input.editor().document().clone();
+                let view = o.view.revision_view();
+                cx.spawn(async move |this, cx| {
+                    let to = path.clone();
+                    let done = cx
+                        .background_spawn(
+                            async move { pdf_export::export_snapshot(&doc, view, &to) },
+                        )
+                        .await;
+                    let _ = this.update(cx, |v, cx| {
+                        if let Some(o) = v.open.as_mut() {
+                            match done {
+                                Ok(()) => o.input.notice = Some(screen_text::exported(&path)),
+                                Err(e) => o.message = Some(e),
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
             });
         })
         .detach();
@@ -744,18 +774,17 @@ impl WriterApp {
         };
         cx.notify();
         let name = pdf_export::default_name(o.save.path());
-        let written = print::temp_pdf(name.trim_end_matches(".pdf")).and_then(|path| {
-            pdf_export::export(o.input.editor().document(), &o.view, &path).map(|()| path)
-        });
-        let path = match written {
-            Ok(p) => p,
-            Err(e) => {
-                o.message = Some(e);
-                return;
-            }
-        };
+        o.input.notice = Some(MSG_EXPORTING.into());
+        let doc = o.input.editor().document().clone();
+        let view = o.view.revision_view();
         cx.spawn(async move |this, cx| {
-            let done = cx.background_spawn(async move { print::open(&path) }).await;
+            let done = cx
+                .background_spawn(async move {
+                    let path = print::temp_pdf(name.trim_end_matches(".pdf"))?;
+                    pdf_export::export_snapshot(&doc, view, &path)?;
+                    print::open(&path)
+                })
+                .await;
             let _ = this.update(cx, |v, cx| {
                 if let Some(o) = v.open.as_mut() {
                     match done {

@@ -71,7 +71,8 @@ pub fn load_text_with_blocks(
             runs: vec![Run {
                 text: l.into(),
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         }));
     }

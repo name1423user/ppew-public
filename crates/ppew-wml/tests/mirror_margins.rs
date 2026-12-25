@@ -64,7 +64,8 @@ fn even_pages_swap_the_side_margins() {
     p.runs = vec![ppew_wml::model::Run {
         text: "a\u{c}b".into(),
         ..Default::default()
-    }];
+    }]
+    .into();
     let body = layout_body(&doc);
     let laid = paginate_body(&body);
     let left: Vec<f32> = laid

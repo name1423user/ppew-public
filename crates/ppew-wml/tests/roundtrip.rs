@@ -257,7 +257,8 @@ mod parts {
             runs: vec![Run {
                 text: t.into(),
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         })
     }
@@ -302,7 +303,8 @@ mod parts {
                 .map(|r| r.source.clone())
                 .unwrap_or_default(),
             ..Default::default()
-        }];
+        }]
+        .into();
         ed.apply(Edit::Replace {
             at,
             remove: 1,
@@ -359,7 +361,8 @@ mod parts {
                     ..Default::default()
                 }),
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         });
         ed.apply(Edit::Replace {
@@ -401,7 +404,8 @@ mod parts {
                     ..Default::default()
                 }),
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         });
         ed.apply(Edit::Replace {

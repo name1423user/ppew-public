@@ -335,7 +335,8 @@ mod tests {
                 bold,
                 size,
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         })
     }

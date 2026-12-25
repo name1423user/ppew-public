@@ -14,7 +14,8 @@ fn doc(text: &str) -> Document {
         runs: vec![Run {
             text: text.into(),
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     })];
     d

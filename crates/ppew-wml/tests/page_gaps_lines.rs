@@ -26,7 +26,7 @@ fn run(t: &str) -> Run {
 
 fn para(runs: Vec<Run>) -> Paragraph {
     Paragraph {
-        runs,
+        runs: runs.into(),
         ..Default::default()
     }
 }

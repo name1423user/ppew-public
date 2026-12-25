@@ -159,3 +159,31 @@ fn viewer_prefetches_next_and_previous_page() {
     assert!(v.plan(200.0, 100.0, 1.0).1.is_empty());
     assert!(v.images.contains_key(&2));
 }
+
+/// 通り過ぎたページの旗は降りる。速いホイールの間だけ、本解像度を待つ。
+#[test]
+fn viewer_fast_scroll_cancels_and_waits() {
+    let mut v = viewer(20);
+    let (_, jobs) = v.plan(200.0, 100.0, 1.0);
+    let first = v.live(&jobs[0]);
+    assert!(first.load(std::sync::atomic::Ordering::Relaxed));
+    v.goto_page(10);
+    v.plan(200.0, 100.0, 1.0);
+    assert!(!first.load(std::sync::atomic::Ordering::Relaxed));
+    let t = std::time::Instant::now();
+    v.note_wheel(500.0, t);
+    assert_eq!(v.settle_left(t), None);
+    // ゆっくり（16ms で 10px）は待たない。
+    let t1 = t + Duration::from_millis(16);
+    v.note_wheel(10.0, t1);
+    assert_eq!(v.settle_left(t1), None);
+    // 8ms 間隔: 合図の 1.5 倍（12ms）待つ。
+    let t2 = t1 + Duration::from_millis(8);
+    v.note_wheel(-500.0, t2);
+    assert!(v.settle_left(t2 + Duration::from_millis(11)).is_some());
+    assert_eq!(v.settle_left(t2 + Duration::from_millis(13)), None);
+    // 4ms 間隔なら 10ms。
+    let t3 = t2 + Duration::from_millis(4);
+    v.note_wheel(-500.0, t3);
+    assert_eq!(v.settle_left(t3), Some(SCROLL_SETTLE));
+}

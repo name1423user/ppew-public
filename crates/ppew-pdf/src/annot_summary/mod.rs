@@ -157,7 +157,8 @@ fn para(style: Option<&str>, text: String, bold: bool) -> Block {
             text,
             bold,
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     })
 }

@@ -26,7 +26,7 @@ fn run(t: &str) -> Run {
 
 fn para(runs: Vec<Run>) -> Paragraph {
     Paragraph {
-        runs,
+        runs: runs.into(),
         ..Default::default()
     }
 }
@@ -329,7 +329,7 @@ fn markdown_default_styles_and_structure() {
                     c.iter()
                         .flat_map(|b| match b {
                             Block::Paragraph(p) => p.runs.clone(),
-                            _ => vec![],
+                            _ => vec![].into(),
                         })
                         .map(|r| r.text)
                         .collect()

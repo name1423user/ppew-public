@@ -136,7 +136,8 @@ mod tests {
                     runs: vec![Run {
                         text: (*t).to_string(),
                         ..Default::default()
-                    }],
+                    }]
+                    .into(),
                     ..Default::default()
                 })
             })

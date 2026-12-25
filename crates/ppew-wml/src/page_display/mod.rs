@@ -2201,7 +2201,8 @@ mod tests {
             runs: vec![Run {
                 text: "あいう".into(),
                 ..Default::default()
-            }],
+            }]
+            .into(),
             revisions: vec![
                 mark(RevisionKind::Insert, 1, 3, ""),
                 mark(RevisionKind::Delete, 1, 1, "xy"),
@@ -2267,7 +2268,7 @@ mod tests {
             ..Default::default()
         };
         d.body = vec![DocBlock::Paragraph(Paragraph {
-            runs: vec![run("あ", false, false), run("いう", true, true)],
+            runs: vec![run("あ", false, false), run("いう", true, true)].into(),
             ..Default::default()
         })];
         assert_eq!(strokes(&d, RevisionView::Final), (2, "あいう".into()));

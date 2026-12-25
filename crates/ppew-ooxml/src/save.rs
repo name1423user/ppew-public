@@ -179,6 +179,7 @@ pub(crate) fn out_buf(pkg: &Package) -> Cursor<Vec<u8>> {
 
 /// 書く項目の圧縮の指定。圧縮済みの形式（写真・動画・音）は無圧縮で入れる（縮まないのに時間がかかる。
 /// 46MB の PNG で約1.2秒 → 0.04秒）。中身は変わらない。
+/// ほかは強さ 4（既定の 6 に比べて時間が半分以下、シートの XML で大きさ +1%）。
 pub(crate) fn entry_options(name: &str, len: usize) -> SimpleFileOptions {
     const PACKED: [&str; 10] = [
         "png", "jpg", "jpeg", "gif", "webp", "mp4", "m4v", "mov", "m4a", "mp3",
@@ -192,6 +193,7 @@ pub(crate) fn entry_options(name: &str, len: usize) -> SimpleFileOptions {
         } else {
             CompressionMethod::Deflated
         })
+        .compression_level((!packed).then_some(4))
         .large_file(len as u64 >= u32::MAX as u64)
 }
 

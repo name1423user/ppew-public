@@ -69,7 +69,8 @@ fn note_body(text: &str) -> Vec<Block> {
         runs: vec![Run {
             text: format!(" {text}"),
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     })]
 }
@@ -203,7 +204,8 @@ mod tests {
                 runs: vec![Run {
                     text: "abcdef".into(),
                     ..Default::default()
-                }],
+                }]
+                .into(),
                 ..Default::default()
             })],
             ..Default::default()

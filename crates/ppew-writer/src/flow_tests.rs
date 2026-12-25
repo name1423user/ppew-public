@@ -56,7 +56,8 @@ impl Desk {
                 runs: vec![Run {
                     text: t.into(),
                     ..Default::default()
-                }],
+                }]
+                .into(),
                 ..Default::default()
             })
         });

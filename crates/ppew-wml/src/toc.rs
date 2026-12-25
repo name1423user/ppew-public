@@ -82,7 +82,8 @@ fn toc_paragraphs(doc: &Document, es: &[TocEntry], page_of: &dyn Fn(usize) -> u3
                 runs: vec![Run {
                     text: format!("{}\t{}", e.text, page_of(e.block)),
                     ..Default::default()
-                }],
+                }]
+                .into(),
                 ..Default::default()
             })
         })
@@ -178,7 +179,8 @@ mod tests {
             runs: vec![Run {
                 text: t.into(),
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         })
     }

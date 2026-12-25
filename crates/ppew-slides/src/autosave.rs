@@ -510,6 +510,7 @@ mod tests {
         let key = file_key(&original);
         let t0 = SystemTime::now() - Duration::from_secs(3600);
         for i in 0..KEEP as u64 {
+            fs::write(&original, [i as u8]).unwrap();
             backup_in(
                 &backups,
                 &original,
