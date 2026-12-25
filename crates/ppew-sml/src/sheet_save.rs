@@ -746,6 +746,10 @@ pub(crate) fn rename_formulas(
             .parse::<i32>()
             .unwrap_or(0);
         let col = col_index(r);
+        // 打ち直したセルは後でまるごと書き直すので、古い式は見なくてよい
+        if wb.dirty.contains(&(sheet, row, col)) {
+            continue;
+        }
         // 外部ブックの参照は同じ名前の別のブックのシートかもしれない
         if matches!(
             wb.frozen.get(&(sheet, row, col)),
@@ -1037,6 +1041,8 @@ mod tests {
         // 書き直した式の後から探し続ける（式の末尾が多バイト文字でも）
         let mut wb = crate::tests::blank();
         wb.set_input(0, 1, 1, "=Sheet1!B1+売上").unwrap();
+        // 名前を変えただけのセルは打ち直していない（打ち直したセルは patch_cells が書く）
+        wb.dirty.clear();
         let mut x = r#"<c r="A1"><f>Old!B1+売上</f></c><c r="A2"><f>B1</f></c>"#.to_string();
         assert!(rename_formulas(&mut x, &wb, 0, &["Old".to_string()]).unwrap());
         assert_eq!(

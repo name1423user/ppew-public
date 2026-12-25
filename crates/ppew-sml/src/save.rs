@@ -9,6 +9,7 @@ use ppew_ooxml::{PartChanges, save_with_parts_to_vec};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use std::collections::HashMap;
+use std::collections::HashSet;
 
 /// 保存に失敗した理由。
 #[derive(Debug)]
@@ -195,6 +196,7 @@ fn save_preserving(
                 cells.sort_unstable();
                 cells.dedup();
             }
+            add_shared_followers(&xml, &mut cells);
             patch_cells(&mut xml, wb, &styles, sheet, &cells)?;
             touched |= !cells.is_empty();
             let auto: Vec<(u32, f64)> = auto_heights
@@ -227,6 +229,59 @@ fn save_preserving(
         }
     }
     Ok(out)
+}
+
+/// 共有の式（`t="shared"`）の元のセルを書き直すと、従うセルは `si` だけが残って式を失う。元が `cells`
+/// にある組は、従うセルも足して1つずつ自分の式で書き直す。
+fn add_shared_followers(xml: &str, cells: &mut Vec<(i32, i32)>) {
+    use quick_xml::events::Event;
+    if cells.is_empty() || !xml.contains("shared") {
+        return;
+    }
+    let edited: HashSet<(i32, i32)> = cells.iter().copied().collect();
+    let mut lost = HashSet::new();
+    let mut followers = Vec::new();
+    let mut cell = None;
+    let mut r = quick_xml::Reader::from_str(xml);
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e) | Event::Empty(e)) => {
+                let get = |k: &str| {
+                    let a = e.try_get_attribute(k).ok().flatten()?;
+                    String::from_utf8(a.value.into_owned()).ok()
+                };
+                match e.local_name().as_ref() {
+                    b"c" => {
+                        cell = get("r").map(|a| {
+                            let row = a.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+                            (row.parse().unwrap_or(0), col_index(&a))
+                        });
+                    }
+                    b"f" if get("t").is_some_and(|t| t == "shared") => {
+                        let (Some(si), Some(at)) = (get("si"), cell) else {
+                            continue;
+                        };
+                        if get("ref").is_none() {
+                            followers.push((si, at));
+                        } else if edited.contains(&at) {
+                            lost.insert(si);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    cells.extend(
+        followers
+            .into_iter()
+            .filter(|(si, _)| lost.contains(si))
+            .map(|(_, at)| at),
+    );
+    cells.sort_unstable();
+    cells.dedup();
 }
 
 /// 新しい .xlsx に書けない中身があれば、その理由。
@@ -483,7 +538,11 @@ fn render_cell(
     // セルの無い所は範囲の書式の長方形（セルを作るやり方で作られた空のセルと同じに書く）
     let (k, origin) = match (cell.as_deref(), wb.wide_at(sheet, row, col)) {
         (None, Some(w)) => (w.s, Some(wb.wide_origin(pos))),
-        (c, _) => (c.map_or(0, Cell::get_style), wb.open_cell_style(pos)),
+        // モデルに無いセルは行・列の書式を引き継ぐ（`s` の無いセルを書くと、列の色や折り返しが抜ける）
+        (c, _) => (
+            c.map_or_else(|| ws.get_style(row, col), Cell::get_style),
+            wb.open_cell_style(pos),
+        ),
     };
     let s = match styles.out(k, origin) {
         0 => String::new(),

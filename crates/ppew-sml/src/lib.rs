@@ -315,8 +315,9 @@ pub fn open_xlsx_bytes_with(bytes: &[u8], limits: &SmlLimits) -> Result<Workbook
 /// バイト列を渡して開く（`open_xlsx_bytes_with` と同じ。写しを作らない）。
 pub fn open_xlsx_vec_with(bytes: Vec<u8>, limits: &SmlLimits) -> Result<Workbook, OpenError> {
     let pkg = open_package_bytes(bytes, &Limits::default()).map_err(OpenError::Package)?;
-    let bytes = pkg.raw_bytes();
     guard::check_package(&pkg, limits)?;
+    let fixed = relative_comment_targets(&pkg);
+    let bytes = fixed.as_deref().unwrap_or_else(|| pkg.raw_bytes());
     let r = catch_unwind(AssertUnwindSafe(|| {
         let wb = ironcalc::import::load_from_xlsx_bytes(bytes, "book", "en", "UTC")
             .map_err(|e| OpenError::Xlsx(e.to_string()))?;
@@ -354,6 +355,55 @@ pub fn open_xlsx_vec_with(bytes: Vec<u8>, limits: &SmlLimits) -> Result<Workbook
             .map_err(OpenError::Xlsx)
     }));
     r.unwrap_or(Err(OpenError::Panicked))
+}
+
+/// IronCalc 0.9.1 はコメントの関係の絶対パス（openpyxl が書く `/xl/comments/…`）を開けないので、
+/// IronCalc に渡す写しだけ相対パスにする。直す所が無ければ None。保存は元のバイト列を使う。
+fn relative_comment_targets(pkg: &ppew_core::package::Package) -> Option<Vec<u8>> {
+    use quick_xml::events::Event;
+    let mut changes = ppew_ooxml::PartChanges::new();
+    for name in pkg
+        .part_names()
+        .filter(|n| n.contains("/worksheets/_rels/"))
+    {
+        let Ok(mut xml) = pkg.read_xml_part(name).map(String::from_utf8) else {
+            continue;
+        };
+        let Ok(text) = &mut xml else { continue };
+        let mut targets = Vec::new();
+        let mut r = quick_xml::Reader::from_str(text);
+        loop {
+            match r.read_event() {
+                Ok(Event::Start(e) | Event::Empty(e)) => {
+                    let get = |k: &str| {
+                        let a = e.try_get_attribute(k).ok().flatten()?;
+                        String::from_utf8(a.value.into_owned()).ok()
+                    };
+                    if get("Type").is_some_and(|t| t.ends_with("comments"))
+                        && let Some(t) = get("Target").filter(|t| t.starts_with("/xl/"))
+                    {
+                        targets.push(t);
+                    }
+                }
+                Ok(Event::Eof) | Err(_) => break,
+                _ => {}
+            }
+        }
+        if targets.is_empty() {
+            continue;
+        }
+        for t in targets {
+            let relative = t.replacen("/xl/", "../", 1);
+            for q in ['"', '\''] {
+                *text = text.replace(&format!("{q}{t}{q}"), &format!("{q}{relative}{q}"));
+            }
+        }
+        changes.insert(name.to_string(), std::mem::take(text).into_bytes());
+    }
+    if changes.is_empty() {
+        return None;
+    }
+    ppew_ooxml::save_with_changes_to_vec(pkg, &changes).ok()
 }
 
 /// 計算値が保存されていない数式セル（`<v>` が無い・空。文字列の式の空 `<v>` は空文字という値）。
@@ -823,16 +873,16 @@ impl Workbook {
     }
 
     /// CSV に書く日付・時刻の文字（1枚目）。日付でも時刻でもない形式なら None。
-    pub(crate) fn date_field(&self, row: i32, col: i32) -> Option<String> {
-        let fmt = self.model.get_style_for_cell(0, row, col).ok()?.num_fmt;
+    pub(crate) fn date_field(&self, sheet: u32, row: i32, col: i32) -> Option<String> {
+        let fmt = self.model.get_style_for_cell(sheet, row, col).ok()?.num_fmt;
         let fmt = fmt.to_ascii_lowercase();
-        let negative = matches!(self.value(0, row, col), Value::Number(n) if n < 0.0);
+        let negative = matches!(self.value(sheet, row, col), Value::Number(n) if n < 0.0);
         if negative || fmt == "general" || !fmt.contains(['y', 'd', 'h']) {
             return None;
         }
         Some(
-            self.date_input(0, row, col)
-                .unwrap_or_else(|| self.cell_text(0, row, col)),
+            self.date_input(sheet, row, col)
+                .unwrap_or_else(|| self.cell_text(sheet, row, col)),
         )
     }
 
