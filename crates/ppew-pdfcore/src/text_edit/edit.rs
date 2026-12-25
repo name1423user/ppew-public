@@ -965,17 +965,28 @@ fn edit_inner(
         None => (font, family.to_string(), italic),
     };
     let skew = if italic { 0.21 } else { 0.0 };
+    let margins = if single {
+        Vec::new()
+    } else {
+        margin_blocks(data, page, block, limits)?
+    };
     let (found, left, right) = if single {
         let right = first.x1;
         (Align::Left, first.x0, right)
     } else {
-        align_of(&margin_blocks(data, page, block, limits)?, block, width)
+        align_of(&margins, block, width)
     };
     let align = style.align.unwrap_or(found);
     // 左のままなら字下げを保つ。
     let keep = align == Align::Left && found == Align::Left;
     let right = if keep {
-        block.lines.iter().map(|l| l.x1).fold(f64::MIN, f64::max)
+        let own = block.lines.iter().map(|l| l.x1).fold(f64::MIN, f64::max);
+        if block.lines.len() == 1 {
+            // 1行の段落は右の余白まで伸ばせる（右に別の文字がある行は SingleLine の方に入る）。
+            own.max(right)
+        } else {
+            own
+        }
     } else {
         right
     };

@@ -2,7 +2,6 @@
 //! 空いたままの枠・はみ出した文字・返事をしていないコメント・残ったノートを、スライドの順に返す。
 //! shortcut: はみ出しは縦だけで、グループの中と表は見ない。必要になったら足す。
 
-use ppew_core::display_list::Size;
 use ppew_core::edit::TextPos;
 use ppew_core::layout::{FontSystem, layout_text_box};
 use ppew_core::model::{AutoFit, Presentation, Shape, ShapeKind, TextBody};
@@ -23,8 +22,6 @@ pub struct Finding {
     pub message: String,
 }
 
-const EMU_PER_PT: f32 = 12_700.0;
-
 fn blank(body: &TextBody) -> bool {
     body.paragraphs
         .iter()
@@ -37,10 +34,7 @@ fn overflows(shape: &Shape, body: &TextBody, fonts: &mut FontSystem) -> bool {
     if body.autofit == AutoFit::ResizeShape || blank(body) {
         return false;
     }
-    let size = Size {
-        width: shape.transform.rect.width.0 as f32 / EMU_PER_PT,
-        height: shape.transform.rect.height.0 as f32 / EMU_PER_PT,
-    };
+    let size = crate::text_editing::text_box_size(shape);
     let layout = layout_text_box(fonts, body, size);
     let last = layout.paragraph_count().saturating_sub(1);
     let end = layout.caret(TextPos {

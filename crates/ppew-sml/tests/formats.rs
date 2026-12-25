@@ -158,6 +158,22 @@ mod csv_tests {
         Value::Text(s.into())
     }
 
+    /// 名簿の CSV の前にシートが入っても（ピボットは左に作る）、CSV には開いた中身を書く。
+    #[test]
+    fn csv_saves_its_own_sheet_even_when_another_comes_first() {
+        let (mut wb, info) =
+            open_csv_bytes(b"a,b\r\n1,2\r\n", &CsvOptions::default()).expect("開く");
+        wb.apply(Edit::AddSheet { at: 0, name: None })
+            .expect("前に足す");
+        wb.set_input(0, 1, 1, "別のシート").expect("入力");
+        assert_eq!(
+            save_csv_checked(&wb, &info).expect("保存"),
+            b"a,b\r\n1,2\r\n"
+        );
+        wb.apply(Edit::DeleteSheet { sheet: 1 }).expect("消す");
+        assert!(save_csv_checked(&wb, &info).is_err());
+    }
+
     #[test]
     fn utf8_bom_sjis_detection() {
         let (wb, i) = open("名前,数\nあ,1\n".as_bytes());
@@ -217,6 +233,7 @@ mod csv_tests {
             delimiter: b',',
             replaced: 0,
             truncated: false,
+            sheet_id: 1,
         };
         assert_eq!(
             String::from_utf8(save_csv(&wb, &info)).expect("utf8"),
@@ -274,7 +291,7 @@ mod csv_tests {
         assert_eq!(save_csv(&wb, &info), b"1,2,3\r\n");
         assert_eq!(
             csv_save_warning(&wb).as_deref(),
-            Some("書式や2枚目以降のシートは保存されません")
+            Some("書式や追加したシートは保存されません")
         );
     }
 
@@ -329,7 +346,8 @@ mod csv_tests {
                     encoding: enc,
                     delimiter: b',',
                     replaced: 0,
-                    truncated: false
+                    truncated: false,
+                    sheet_id: 1
                 }
             );
             assert!(wb.warnings().is_empty());
@@ -358,7 +376,8 @@ mod csv_tests {
                 encoding: CsvEncoding::Utf8,
                 delimiter: b',',
                 replaced: 2,
-                truncated: false
+                truncated: false,
+                sheet_id: 1
             }
         );
         assert_eq!(wb.value(0, 3, 1), t("x\u{FFFD}\u{FFFD}y"));

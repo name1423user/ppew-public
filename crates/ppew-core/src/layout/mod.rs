@@ -20,8 +20,9 @@ use std::sync::Arc;
 
 pub use caret::{TextBoxLayout, TextRect, invert, layout_text_box, transform_point};
 pub use fonts::{BUNDLED_FAMILY, FontSystem, same_families, same_metrics, similar_families};
+pub use geometry::text_rect;
 pub use highlight::{HIGHLIGHT_CURRENT, HIGHLIGHT_OTHER, highlight_hits};
-pub use table::{table_cell_at, table_cell_rect};
+pub use table::{table_cell_at, table_cell_rect, table_text};
 
 use crate::display_list::{
     Affine, Blob, DisplayItem, DisplayList, FontData, FontId, ImageId, Paint, Path, PathEl, Point,
@@ -236,25 +237,46 @@ impl Builder {
         };
         match &shape.kind {
             ShapeKind::Geometry(g) => {
-                self.push(DisplayItem::PushTransform(shape_affine(t, true)));
                 let path = geometry::shape_path(g, size);
                 let is_line = geometry::is_line(g);
                 let filled = g.fill.is_some() && !is_line;
+                // 影は自分で図形の変換を積むので、図形の変換より先に出す。
                 if let (Some(sh), true) = (&g.shadow, filled || g.line.is_some()) {
                     let w = g.line.as_ref().map_or(0.0, |l| pt(l.width));
                     self.shadow(sh, t, path.clone(), filled, w);
                 }
+                self.push(DisplayItem::PushTransform(shape_affine(t, true)));
                 if let (Some(fill), false) = (&g.fill, is_line) {
                     self.fill(path.clone(), fill, size);
                 }
                 if let Some(line) = &g.line {
+                    let heads = if is_line {
+                        geometry::arrow_heads(g, &path, pt(line.width))
+                    } else {
+                        Vec::new()
+                    };
                     self.line(path, line);
+                    for (head, open) in heads {
+                        if open {
+                            self.stroke(head, line.color, pt(line.width));
+                        } else {
+                            self.push(DisplayItem::Fill {
+                                path: head,
+                                paint: Paint::Solid(line.color),
+                            });
+                        }
+                    }
                 }
                 self.push(DisplayItem::Pop);
                 if let Some(body) = &g.text {
                     // 文字は反転しない。上下反転は180度回転として扱う（PowerPoint と同じ見え方）。
-                    self.push(DisplayItem::PushTransform(shape_affine(t, false)));
-                    text::layout_text(self, fonts, body, size);
+                    let (at, inner) = geometry::text_rect(g, size);
+                    let base = shape_affine(t, false);
+                    self.push(DisplayItem::PushTransform(mul(
+                        base,
+                        Affine::translate(at.x, at.y),
+                    )));
+                    text::layout_text(self, fonts, body, inner);
                     self.push(DisplayItem::Pop);
                 }
             }
@@ -452,7 +474,8 @@ impl Builder {
                 };
                 self.push(DisplayItem::PushTransform(Affine::translate(x0, y0)));
                 let r = geometry::rect(size.width, size.height);
-                if let Some(fill) = &cell.fill {
+                let styled = table::style_fill(table, ri, ci).map(Fill::Solid);
+                if let Some(fill) = cell.fill.as_ref().or(styled.as_ref()) {
                     self.fill(r.clone(), fill, size);
                 }
                 // 罫線（左・上・右・下）を辺ごとに引く
@@ -464,7 +487,13 @@ impl Builder {
                     ((0.0, h), (w, h)),
                 ];
                 for (line, (a, b)) in cell.borders.iter().zip(sides) {
-                    if let Some(line) = line {
+                    // 様式のある表の指定の無い辺は白い線
+                    let white = table.style.map(|_| Line {
+                        dash: Default::default(),
+                        color: Color::rgb(255, 255, 255),
+                        width: Emu(12_700),
+                    });
+                    if let Some(line) = line.as_ref().or(white.as_ref()) {
                         let path = Path(vec![
                             PathEl::MoveTo(Point { x: a.0, y: a.1 }),
                             PathEl::LineTo(Point { x: b.0, y: b.1 }),
@@ -472,7 +501,9 @@ impl Builder {
                         self.line(path, line);
                     }
                 }
-                text::layout_text(self, fonts, &cell.text, size);
+                if let Some(body) = table::table_text(table, ri, ci) {
+                    text::layout_text(self, fonts, &body, size);
+                }
                 self.push(DisplayItem::Pop);
             }
         }

@@ -470,6 +470,26 @@ pub struct Geometry {
     pub line: Option<Line>,
     pub text: Option<TextBody>,
     pub shadow: Option<Shadow>,
+    /// 線の始点・終点の矢印（`a:headEnd`・`a:tailEnd`）。
+    pub arrows: [Option<ArrowEnd>; 2],
+}
+
+/// 線の端の矢印。`width`・`length` は線の太さに対する倍率（sm=2・med=3・lg=5）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArrowEnd {
+    pub kind: ArrowKind,
+    pub width: u8,
+    pub length: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrowKind {
+    /// `triangle`・`stealth`。
+    Triangle,
+    /// `arrow`（開いた矢じり）。
+    Open,
+    Oval,
+    Diamond,
 }
 
 /// 外側の影（`a:outerShdw`）。ずれは方向と距離から求めた x・y。
@@ -568,6 +588,20 @@ pub struct Table {
     pub first_row: bool,
     /// `a:tblPr/@bandRow`（1行おきに塗る）。
     pub band_row: bool,
+    /// 表の様式（`a:tableStyleId`）の色。描くときだけ使い、セルには書き込まない。
+    pub style: Option<TableStyle>,
+}
+
+/// PowerPoint の「中間スタイル 2」系の表の色。1行目・1列目などの指定が無いセルに使う。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TableStyle {
+    pub accent: Color,
+    /// しま模様の濃い方。
+    pub band: Color,
+    /// 表全体の薄い塗り。
+    pub base: Color,
+    pub first_col: bool,
+    pub last_row: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -611,6 +645,23 @@ pub struct Chart {
     pub show_legend: bool,
     /// 値の軸の目盛線（`c:majorGridlines`）が無い。`false`（既定）は線を引く。
     pub hide_gridlines: bool,
+    /// データラベル（`c:dLbls`）。無ければ出さない。
+    pub data_labels: Option<DataLabels>,
+    /// 凡例を下（か上）に横に並べる（`c:legendPos val="b"`・`t`）。偽は右に縦に並べる（仕様の既定で、
+    /// 保存で書くのもこちら）。
+    pub legend_bottom: bool,
+    /// 文字の大きさ（ポイント）。`None` は Excel の既定の 9。
+    pub text_pt: Option<f32>,
+}
+
+/// データラベルに出す値の形。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataLabels {
+    Value,
+    /// 値を百分率で（書式の `0%`・`0.0%`）。中身は小数の桁数。
+    ValuePercent(u8),
+    /// 円の割合（`c:showPercent`）。
+    Share,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

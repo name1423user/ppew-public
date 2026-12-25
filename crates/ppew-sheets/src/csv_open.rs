@@ -594,7 +594,7 @@ mod tests {
         let notice = b.notice.clone().unwrap_or_default();
         assert_eq!(
             notice
-                .matches("書式や2枚目以降のシートは保存されません")
+                .matches("書式や追加したシートは保存されません")
                 .count(),
             1
         );
@@ -786,7 +786,7 @@ mod tests {
         };
         let (_, warnings, note, _, d) =
             load_with(&p, &pick.options()).unwrap_or_else(|e| unreachable!("{e}"));
-        // CSV には書かないので「書式や2枚目以降のシートは保存されません」は出さない。
+        // CSV には書かないので「書式や追加したシートは保存されません」は出さない。
         assert!(!note.unwrap_or_default().contains("保存されません"));
         assert!(warnings.iter().any(|w| w.contains("置き換えました")));
         let c = d.csv.as_ref().unwrap_or_else(|| unreachable!());
@@ -984,6 +984,7 @@ mod tests {
                         delimiter: b',',
                         replaced: 1,
                         truncated: false,
+                        sheet_id: 1,
                     });
                 }
                 let failed = failed.map(|j| j.run().is_err());

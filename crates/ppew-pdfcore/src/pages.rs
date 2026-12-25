@@ -311,6 +311,8 @@ impl PageDoc {
         }
         self.doc.trailer = trailer;
         self.doc.prune_objects();
+        // lopdf は `/Size` を max_id から書く。消した分を引かないと、他の閲覧ソフトが「壊れている」と扱う。
+        self.doc.max_id = self.doc.objects.keys().map(|k| k.0).max().unwrap_or(0);
         // 開いたときと同じ鍵で暗号化し直す（/O /U /P と /ID は変わらない）。
         if let Some(state) = self.doc.encryption_state.take() {
             self.doc.encrypt(&state).map_err(|_| OpenError::Invalid)?;

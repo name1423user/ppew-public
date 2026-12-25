@@ -865,6 +865,11 @@ pub fn zoom_key(key: &str, secondary: bool) -> Option<Command> {
     }
 }
 
+/// 合計のキー。Excel と同じく Alt+=、Mac は ⌘⇧T も。
+pub fn is_sum_key(key: &str, secondary: bool, alt: bool, shift: bool, mac: bool) -> bool {
+    (alt && !secondary && key == "=") || (mac && secondary && shift && key == "t")
+}
+
 /// 使えるか。使えなければ理由（候補に薄く出し、選ばれたら通知に出す）。
 /// 保存先の無い本には控えが無い。
 pub const NO_FILE: &str = "保存したファイルを開いているときに使えます";

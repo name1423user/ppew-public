@@ -78,8 +78,9 @@ fn table_cell_props_are_read() {
         })
     );
     assert_eq!(cell.borders[2], None);
-    // 指定の無い辺は shortcut の細い黒線
-    assert_eq!(cell.borders[1].as_ref().map(|l| l.width), Some(Emu(9_525)));
+    // 表の様式があるので、指定の無い辺に黒線は足さない
+    assert!(t.style.is_some());
+    assert_eq!(cell.borders[1], None);
 }
 
 #[test]

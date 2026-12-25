@@ -78,6 +78,8 @@ pub struct CsvSaveInfo {
     pub replaced: usize,
     /// 行の上限で途中までしか読めなかった（上書きすると残りが消える）。
     pub truncated: bool,
+    /// CSV を読み込んだシート。後から前にシート（ピボットなど）が入っても、ここを書く。
+    pub sheet_id: u32,
 }
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
@@ -286,6 +288,12 @@ fn open_csv_inner(
         pivots: Vec::new(),
         warnings,
     };
+    let sheet_id = wb
+        .model
+        .workbook
+        .worksheets
+        .first()
+        .map_or(1, |w| w.sheet_id);
     Ok((
         wb,
         CsvSaveInfo {
@@ -293,25 +301,36 @@ fn open_csv_inner(
             delimiter,
             replaced,
             truncated: truncated || truncated_cell,
+            sheet_id,
         },
     ))
 }
 
-/// 保存前の警告（CSV は1枚目の値だけ保存する）。
+/// 保存前の警告（CSV は開いたシートの値だけ保存する）。
 pub fn csv_save_warning(_wb: &Workbook) -> Option<String> {
-    Some("書式や2枚目以降のシートは保存されません".to_string())
+    Some("書式や追加したシートは保存されません".to_string())
 }
 
 /// 元の文字コードに無い文字があるときに上書きを断る理由（数値文字参照に化けるため）。
 pub const MSG_CSV_UNMAPPABLE: &str =
     "元の文字コードに無い文字があるため CSV には上書きしません。別名で保存してください";
 
-/// 1枚目のシートを区切りで書いた文字。数式セルは計算結果。書き出せなければ Err。
+/// CSV のシートを消したときに上書きを断る理由。
+pub const MSG_CSV_SHEET_GONE: &str =
+    "CSV を開いたシートが削除されたため上書きしません。別名で保存してください";
+
+/// CSV を読み込んだシートを区切りで書いた文字。数式セルは計算結果。書き出せなければ Err。
 fn csv_text(wb: &Workbook, info: &CsvSaveInfo) -> Result<String, crate::SaveError> {
     use crate::Value;
     const FAIL: crate::SaveError = crate::SaveError::Broken("CSV を書き出せません");
-    let (rows, _) = wb.sheet_dims(0);
-    let ws = wb.model.workbook.worksheet(0).map_err(|_| FAIL)?;
+    let sheets = &wb.model.workbook.worksheets;
+    let sheet = sheets
+        .iter()
+        .position(|w| w.sheet_id == info.sheet_id)
+        .ok_or(crate::SaveError::Unsupported(MSG_CSV_SHEET_GONE))?;
+    let ws = &sheets[sheet];
+    let sheet = sheet as u32;
+    let (rows, _) = wb.sheet_dims(sheet);
     let mut w = csv::WriterBuilder::new()
         .delimiter(info.delimiter)
         .terminator(csv::Terminator::CRLF)
@@ -319,9 +338,9 @@ fn csv_text(wb: &Workbook, info: &CsvSaveInfo) -> Result<String, crate::SaveErro
         .from_writer(Vec::new());
     // 数値だけは表示の丸めを避けて全桁で書く。日付・時刻は見た目どおり（シリアル値を書かない）。
     // 文字・TRUE / FALSE・エラーは cell_text と同じ
-    let field = |r, c| match wb.value(0, r, c) {
-        Value::Number(n) => wb.date_field(r, c).unwrap_or_else(|| n.to_string()),
-        _ => wb.cell_text(0, r, c),
+    let field = |r, c| match wb.value(sheet, r, c) {
+        Value::Number(n) => wb.date_field(sheet, r, c).unwrap_or_else(|| n.to_string()),
+        _ => wb.cell_text(sheet, r, c),
     };
     for r in 1..=rows {
         // 行ごとに値のある最後の列まで（離れた2セルで 行×全列 を書かない。書式だけのセルは数えない）
@@ -355,7 +374,7 @@ pub fn save_csv_checked(wb: &Workbook, info: &CsvSaveInfo) -> Result<Vec<u8>, cr
     })
 }
 
-/// 1枚目のシートを元の文字コード・区切りで書く。数式セルは計算結果。
+/// CSV のシートを元の文字コード・区切りで書く。数式セルは計算結果。
 /// その文字コードに無い文字は数値文字参照になり、書き出しの失敗は空になる。上書きには
 /// [`save_csv_checked`] を使う（こちらは置き換えまでの互換）。
 pub fn save_csv(wb: &Workbook, info: &CsvSaveInfo) -> Vec<u8> {

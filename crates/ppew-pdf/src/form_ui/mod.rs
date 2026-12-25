@@ -37,7 +37,7 @@ impl Reject {
             Self::ReadOnly => "この欄は読み取り専用です",
             Self::Reader => "閲覧モードでは記入できません",
             Self::Unsupported => BANNER_XFA,
-            Self::TooLong => "入力できる文字数を超えています",
+            Self::TooLong => "入力できる文字数を超えています。削るか、Esc で取り消してください",
             Self::NotInOptions => "選択肢にない値です",
             Self::WrongKind => "この欄ではその操作はできません",
             Self::Saving => "保存しています…",

@@ -223,6 +223,8 @@ struct PdfApp {
     error: Option<&'static str>,
     /// 印刷の失敗（理由つき）。失敗の帯に出す。
     print_error: Option<String>,
+    /// 直前の結合でできた PDF（状態の帯の「開く」の行き先）。
+    merged: Option<PathBuf>,
     /// 開いている「前の版をのぞく」。
     versions: Option<versions_ui::Versions>,
     /// 注釈のまとめ（UX-14）。
@@ -305,6 +307,7 @@ impl PdfApp {
             shown: 0,
             error: None,
             print_error: None,
+            merged: None,
             versions: None,
             summary: Default::default(),
             peek: Default::default(),
@@ -1953,7 +1956,11 @@ impl PdfApp {
             a.delete_selected(m);
         });
         if had && self.annot.selected.is_none() {
-            self.annot.status = Some("注釈を削除しました（⌘Z で戻せます）");
+            self.annot.status = Some(if cfg!(target_os = "macos") {
+                "注釈を削除しました（⌘Z で戻せます）"
+            } else {
+                "注釈を削除しました（Ctrl+Z で戻せます）"
+            });
         }
     }
 
@@ -1988,9 +1995,17 @@ impl PdfApp {
         let (before, after) = text.split_at(p.input.cursor().min(text.len()));
         let shown = format!("{before}\u{2502}{after}");
         let ok_label = if p.edit.is_some() {
-            "決定（⌘Enter）"
+            if cfg!(target_os = "macos") {
+                "決定（⌘Enter）"
+            } else {
+                "決定（Ctrl+Enter）"
+            }
         } else {
-            "追加（⌘Enter）"
+            if cfg!(target_os = "macos") {
+                "追加（⌘Enter）"
+            } else {
+                "追加（Ctrl+Enter）"
+            }
         };
         // 注釈を置く場所のすぐそばに出す（窓からはみ出すときは内側へ寄せる）。
         let at = self.annot_window_point(&p.created.annotation);

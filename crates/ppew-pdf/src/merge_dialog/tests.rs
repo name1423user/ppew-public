@@ -19,9 +19,13 @@ fn typed(mut d: Dialog, by_: SplitBy, text: &str) -> Dialog {
 
 #[test]
 fn merge_dialog_reads_ranges_and_counts() {
-    assert_eq!(parse_ranges("1-3, 5"), Some(vec![0..3, 4..5]));
+    assert_eq!(parse_ranges("1-3, 5", 9), Some(vec![0..3, 4..5]));
+    assert_eq!(parse_ranges("1-3,4-", 9), Some(vec![0..3, 3..9]));
+    // ページ数が分からない・超えた開始は受け付けない。
+    assert_eq!(parse_ranges("4-", 0), None);
+    assert_eq!(parse_ranges("10-", 9), None);
     for bad in ["", "0", "3-1", "1,", "a", "1-2-3"] {
-        assert_eq!(parse_ranges(bad), None, "{bad}");
+        assert_eq!(parse_ranges(bad, 9), None, "{bad}");
     }
     let split = || Dialog::split("a.pdf".into());
     let full = typed(split(), SplitBy::Ranges, "１ー２、４");

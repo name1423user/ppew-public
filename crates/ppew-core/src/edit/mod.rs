@@ -1202,6 +1202,7 @@ mod tests {
                 Shape {
                     id: 4,
                     kind: ShapeKind::Table(Table {
+                        style: None,
                         band_row: false,
                         first_row: false,
                         column_widths: vec![Emu(100)],

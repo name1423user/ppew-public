@@ -5,8 +5,8 @@ use std::collections::HashSet;
 
 use ppew_core::edit::cell_owner;
 use ppew_core::model::{
-    Align, AutoFit, Bullet, Color, Dash, Emu, Fill, Geometry, Line, Paragraph, Picture, RunProps,
-    Shadow, Shape, ShapeKind, Table, TableCell, TextBody, Transform, VerticalAnchor,
+    Align, ArrowKind, AutoFit, Bullet, Color, Dash, Emu, Fill, Geometry, Line, Paragraph, Picture,
+    RunProps, Shadow, Shape, ShapeKind, Table, TableCell, TextBody, Transform, VerticalAnchor,
 };
 use ppew_core::package::part_key;
 
@@ -889,6 +889,28 @@ impl Writer<'_> {
                     }
                 }
                 None => ln.put(FILLS, Some(El::new("a:noFill")), LN_ORDER),
+            }
+            // 矢印は画面で変えられないので、新しく書く図形にだけ出す（既存の XML はそのまま残る）。
+            if b.is_none() {
+                for (name, end) in ["a:headEnd", "a:tailEnd"].into_iter().zip(n.arrows) {
+                    let Some(end) = end else { continue };
+                    let kind = match end.kind {
+                        ArrowKind::Triangle => "triangle",
+                        ArrowKind::Open => "arrow",
+                        ArrowKind::Oval => "oval",
+                        ArrowKind::Diamond => "diamond",
+                    };
+                    let size = |v| match v {
+                        2 => "sm",
+                        5 => "lg",
+                        _ => "med",
+                    };
+                    let el = El::new(name)
+                        .with("type", kind)
+                        .with("w", size(end.width))
+                        .with("len", size(end.length));
+                    ln.put(&[name], Some(el), LN_ORDER);
+                }
             }
         }
         if b.is_none_or(|b| b.shadow != n.shadow) && (b.is_some() || n.shadow.is_some()) {
@@ -2084,6 +2106,7 @@ mod tests {
     /// 幅 `widths` の列と `rows` 行の表。行・列・セルは元の同じ番号を指す。
     fn table(widths: &[i64], rows: usize) -> Table {
         Table {
+            style: None,
             band_row: false,
             first_row: false,
             column_widths: widths.iter().map(|&w| Emu(w)).collect(),

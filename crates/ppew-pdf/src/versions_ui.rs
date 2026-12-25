@@ -35,7 +35,11 @@ pub const EMPTY_DETAIL: &str =
 pub const BROKEN: &str = "この控えは読めません";
 pub const RESTORED: &str = "版に戻しました。戻す前の内容は控えに残っています";
 const ASK: &str = "全部この版に戻しますか";
-const ASK_DETAIL: &str = "いまの内容は控えに残します。⌘Z でも戻せます。";
+const ASK_DETAIL: &str = if cfg!(target_os = "macos") {
+    "いまの内容は控えに残します。⌘Z でも戻せます。"
+} else {
+    "いまの内容は控えに残します。Ctrl+Z でも戻せます。"
+};
 const SIGNED_WARNING: &str =
     "この PDF には署名があります。戻すと、いまの署名は確認できなくなる（消える）ことがあります。";
 const SAME_PATH: &str = "写しには、開いているファイルや控えとは別の場所を選んでください";

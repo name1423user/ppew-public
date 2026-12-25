@@ -344,6 +344,18 @@ fn plan(src: &dyn CellSource, setup: &PrintSetup) -> Result<(f32, Vec<Page>), Pd
     Ok((k, pages))
 }
 
+/// 保存先の欄に先に入れる名前: ファイル名（シートが複数ならシート名を足す）。無題はシート名。
+pub fn suggested_name(file: Option<&std::path::Path>, sheet: &str, many: bool) -> String {
+    match file
+        .and_then(|p| p.file_stem())
+        .map(|s| s.to_string_lossy())
+    {
+        Some(stem) if many => format!("{stem}_{sheet}.pdf"),
+        Some(stem) => format!("{stem}.pdf"),
+        None => format!("{sheet}.pdf"),
+    }
+}
+
 #[cfg(test)]
 fn page_grid(src: &dyn CellSource, setup: &PrintSetup) -> Vec<Page> {
     plan(src, setup).map(|p| p.1).unwrap_or_default()
@@ -770,6 +782,15 @@ impl Drop for PdfJob {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pdf_name_follows_the_file() {
+        use super::suggested_name;
+        let p = Some(std::path::Path::new("/tmp/見積.xlsx"));
+        assert_eq!(suggested_name(p, "Sheet1", false), "見積.pdf");
+        assert_eq!(suggested_name(p, "明細", true), "見積_明細.pdf");
+        assert_eq!(suggested_name(None, "Sheet1", false), "Sheet1.pdf");
+    }
+
     use super::*;
     use crate::grid::DemoSource;
 

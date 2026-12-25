@@ -8,7 +8,8 @@ use super::caret::TextRect;
 use super::{prefix_sums, pt};
 use crate::display_list::Point;
 use crate::edit::cell_owner;
-use crate::model::Table;
+use crate::model::{Color, Table, TextBody};
+use std::borrow::Cow;
 
 /// 点を含むセル（結合されていれば起点の行・列）。表の外なら `None`。
 pub fn table_cell_at(table: &Table, at: Point) -> Option<(usize, usize)> {
@@ -43,6 +44,49 @@ pub fn table_cell_rect(table: &Table, row: usize, col: usize) -> Option<TextRect
         width: x1 - x0,
         height: y1 - y0,
     })
+}
+
+/// 様式の見出しのセルか（`table_text` と塗りで同じ判定を使う）。
+fn accented(table: &Table, row: usize, col: usize) -> bool {
+    table.style.is_some_and(|s| {
+        (table.first_row && row == 0)
+            || (s.last_row && row + 1 == table.rows.len())
+            || (s.first_col && col == 0)
+    })
+}
+
+/// 様式で塗る色。セル自身の塗りがあるときは使わない。
+pub(crate) fn style_fill(table: &Table, row: usize, col: usize) -> Option<Color> {
+    let s = table.style?;
+    if accented(table, row, col) {
+        return Some(s.accent);
+    }
+    let body_row = row.saturating_sub(usize::from(table.first_row));
+    Some(if table.band_row && body_row % 2 == 0 {
+        s.band
+    } else {
+        s.base
+    })
+}
+
+/// 画面に出すセルの文字。様式の見出し（1行目など）は、色の指定の無い（黒の）文字を白の太字にする。
+// shortcut: 文字に黒を明示していても白になる。困ったら読み込みで「指定なし」を持つ。
+pub fn table_text(table: &Table, row: usize, col: usize) -> Option<Cow<'_, TextBody>> {
+    let body = &table.rows.get(row)?.cells.get(col)?.text;
+    if !accented(table, row, col) {
+        return Some(Cow::Borrowed(body));
+    }
+    let mut body = body.clone();
+    for p in &mut body.paragraphs {
+        let end = std::iter::once(&mut p.end_props);
+        for props in p.runs.iter_mut().map(|r| &mut r.props).chain(end) {
+            if props.color == Color::BLACK {
+                props.color = Color::rgb(255, 255, 255);
+                props.bold = true;
+            }
+        }
+    }
+    Some(Cow::Owned(body))
 }
 
 #[cfg(test)]
@@ -83,6 +127,7 @@ mod tests {
         let mut top = cell("結合");
         top.grid_span = 2;
         Table {
+            style: None,
             band_row: false,
             first_row: false,
             column_widths: vec![pt_emu(100), pt_emu(200)],

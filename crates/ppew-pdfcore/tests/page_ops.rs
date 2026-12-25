@@ -405,6 +405,31 @@ mod page_ops {
         f(&mut open(&four())).unwrap_err()
     }
 
+    /// `/Size` は実際の最大の番号+1（大きいままだと他の閲覧ソフトが直そうとする）。
+    #[test]
+    fn pages_rewrite_declares_the_real_object_count() {
+        // どこからも指されない物を最後の番号に足す（書き直しで捨てられる）。
+        let mut src = lopdf::Document::load_mem(&four()).unwrap();
+        src.add_object(lopdf::Object::Integer(1));
+        let mut data = Vec::new();
+        src.save_to(&mut data).unwrap();
+        let p = open(&data);
+        let out = p.into_bytes().unwrap();
+        // 相互参照ストリーム自身（番号が1つ多い）は数えない。
+        let doc = lopdf::Document::load_mem(&out).unwrap();
+        let top = doc
+            .objects
+            .iter()
+            .filter(|(_, o)| !matches!(o.type_name(), Ok(b"XRef")))
+            .map(|(id, _)| id.0)
+            .max()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out);
+        let after = text.rsplit_once("/Size ").unwrap().1;
+        let size: String = after.chars().take_while(char::is_ascii_digit).collect();
+        assert!(size.parse::<u32>().unwrap() <= top + 2, "{size} {top}");
+    }
+
     #[test]
     fn pages_extract_makes_new_document_without_other_pages() {
         let p = open(&four());

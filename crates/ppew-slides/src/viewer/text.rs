@@ -69,9 +69,7 @@ fn text_geom(doc: &mut Doc) -> Option<Rc<TextGeom>> {
         return Some(g);
     }
     let (to_slide, size) = te::text_frame(&doc.presentation, &target)?;
-    let body = text_body(&doc.presentation, &target)
-        .cloned()
-        .unwrap_or_default();
+    let body = te::display_body(&doc.presentation, &target).unwrap_or_default();
     let layout = {
         let mut fonts = doc.fonts.lock().unwrap_or_else(|e| e.into_inner());
         layout_text_box(&mut fonts, &body, size)
@@ -302,6 +300,11 @@ impl Viewer {
             && let Some(at) = ed.target.cell
         {
             self.tab_to_cell(at, m.shift, cx);
+            return true;
+        }
+        if ks.key == "tab" && !m.secondary(cx) && !m.alt {
+            let delta = if m.shift { -1 } else { 1 };
+            self.text_do(move |e, c, _| e.indent(c, delta), cx);
             return true;
         }
         let mac = cx.platform_info().is_mac();

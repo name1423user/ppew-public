@@ -258,6 +258,8 @@ pub(crate) fn marks_after_delete(p: &mut Paragraph, a: usize, b: usize) {
             a
         }
     };
+    // 同じ位置に集まる消した文字は、元の位置の順に並べる（作った順だと逆になる）。
+    p.revisions.sort_by_key(|m| m.start);
     p.revisions.retain_mut(|m| {
         let ranged = m.start < m.end;
         (m.start, m.end) = (map(m.start), map(m.end));
@@ -380,11 +382,26 @@ fn t_delete(p: &mut Paragraph, a: usize, b: usize, rec: &mut Rec) {
     if cur < b {
         pieces.push((cur, b, false));
     }
+    // 前に消した所をまたぐ削除は、そこで分ける（消した文字を元の順に並べるため）。
+    let old: Vec<usize> = p
+        .revisions
+        .iter()
+        .filter(|m| m.kind == RevisionKind::Delete)
+        .map(|m| m.start)
+        .collect();
     for (s, e, own_insert) in pieces.into_iter().rev() {
-        let text = text_of(p, s, e);
-        remove_chars(p, s, e);
-        if !own_insert {
-            p.revisions.push(rec.mark(RevisionKind::Delete, s, s, text));
+        let mut cuts: Vec<usize> = old.iter().copied().filter(|&c| s < c && c < e).collect();
+        cuts.extend([s, e]);
+        cuts.sort_unstable();
+        cuts.dedup();
+        for w in cuts.windows(2).rev() {
+            let text = text_of(p, w[0], w[1]);
+            // 印を足してから消す（`marks_after_delete` が位置の順に並べる）。
+            if !own_insert {
+                p.revisions
+                    .push(rec.mark(RevisionKind::Delete, w[0], w[0], text));
+            }
+            remove_chars(p, w[0], w[1]);
         }
     }
 }
@@ -783,8 +800,15 @@ pub(crate) fn resolve_para(
         match m.kind {
             RevisionKind::Insert => remove_chars(p, m.start, m.end),
             RevisionKind::Delete => {
+                let n = m.text.chars().count();
                 crate::edit::insert_beside_marks(p, m.start, &m.text);
-                marks_after_insert(p, m.start, m.text.chars().count());
+                marks_after_insert(p, m.start, n);
+                // 同じ位置で後に並ぶ消した文字は、戻した文字の後ろになる。
+                for r in p.revisions.iter_mut().skip(i) {
+                    if r.kind == RevisionKind::Delete && r.start == m.start {
+                        (r.start, r.end) = (r.start + n, r.end + n);
+                    }
+                }
             }
             RevisionKind::Format => {
                 if let Some(align) = para_mark_align(&m) {

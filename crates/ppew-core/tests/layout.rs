@@ -5,7 +5,7 @@ mod common;
 use common::{check_snapshot, summarize};
 use std::sync::Arc;
 
-use ppew_core::display_list::{Affine, DisplayItem, DisplayList, Paint, PathEl, Point};
+use ppew_core::display_list::{Affine, DisplayItem, DisplayList, Paint, PathEl, Point, Size};
 use ppew_core::layout::{FontSystem, layout_slide, mul};
 use ppew_core::model::*;
 
@@ -192,6 +192,7 @@ fn sample_slide() -> Slide {
     rotated.rotation = 45 * 60_000;
     rotated.flip_h = true;
     let table = Table {
+        style: None,
         band_row: false,
         first_row: false,
         column_widths: vec![pt(100.0), pt(100.0)],
@@ -974,4 +975,170 @@ fn dashed_line_becomes_dashed_stroke() {
     )));
     let pdf = ppew_core::pdf::render_pdf(std::slice::from_ref(&list));
     assert!(pdf.is_ok_and(|b| b.starts_with(b"%PDF")));
+}
+
+#[test]
+fn geometry_shadow_is_offset_from_the_shape_not_transformed_twice() {
+    let mut s = shape(
+        tf(100.0, 200.0, 50.0, 40.0),
+        geom("rect", Some(Fill::Solid(Color::BLACK)), None),
+    );
+    if let ShapeKind::Geometry(g) = &mut s.kind {
+        g.shadow = Some(Shadow {
+            color: Color::BLACK,
+            offset_x: pt(3.0),
+            offset_y: pt(4.0),
+            blur: Emu(0),
+        });
+    }
+    let list = run(&Slide {
+        shapes: vec![s],
+        ..Slide::default()
+    });
+    let mut stack = Vec::new();
+    let mut origins = Vec::new();
+    for item in &list.items {
+        match item {
+            DisplayItem::PushTransform(a) => stack.push(*a),
+            DisplayItem::Pop => {
+                stack.pop();
+            }
+            DisplayItem::Fill { .. } if !stack.is_empty() => {
+                let [.., x, y] = stack
+                    .iter()
+                    .fold(Affine([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), |m, a| mul(m, *a))
+                    .0;
+                origins.push((x, y));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(origins, [(103.0, 204.0), (100.0, 200.0)]);
+}
+
+fn fills(list: &DisplayList) -> Vec<Vec<PathEl>> {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::Fill { path, .. } => Some(path.0.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn connector_tail_arrow_is_a_triangle_ending_at_the_line_end() {
+    let g = ShapeKind::Geometry(Geometry {
+        preset: Some("straightConnector1".into()),
+        line: Some(Line {
+            color: Color::BLACK,
+            width: pt(2.0),
+            dash: Dash::Solid,
+        }),
+        arrows: [
+            None,
+            Some(ArrowEnd {
+                kind: ArrowKind::Triangle,
+                width: 3,
+                length: 3,
+            }),
+        ],
+        ..Geometry::default()
+    });
+    let list = run(&Slide {
+        shapes: vec![shape(tf(0.0, 0.0, 100.0, 0.0), g)],
+        ..Slide::default()
+    });
+    let p = |x, y| Point { x, y };
+    assert_eq!(
+        fills(&list),
+        [vec![
+            PathEl::MoveTo(p(94.0, 3.0)),
+            PathEl::LineTo(p(100.0, 0.0)),
+            PathEl::LineTo(p(94.0, -3.0)),
+            PathEl::Close,
+        ]]
+    );
+}
+
+#[test]
+fn text_of_a_diamond_is_laid_out_in_its_inner_rectangle() {
+    let ShapeKind::Geometry(g) = geom("diamond", None, None) else {
+        unreachable!()
+    };
+    let (at, size) = ppew_core::layout::text_rect(
+        &g,
+        Size {
+            width: 200.0,
+            height: 100.0,
+        },
+    );
+    assert_eq!(
+        (at.x, at.y, size.width, size.height),
+        (50.0, 25.0, 100.0, 50.0)
+    );
+}
+
+#[test]
+fn styled_table_header_is_filled_and_white_bold() {
+    let cell = |text: &str| TableCell {
+        text: TextBody {
+            paragraphs: vec![Paragraph {
+                line_spacing: 1.0,
+                runs: vec![Run {
+                    text: text.into(),
+                    props: RunProps::default(),
+                }],
+                ..Paragraph::default()
+            }],
+            ..TextBody::default()
+        },
+        grid_span: 1,
+        row_span: 1,
+        ..TableCell::default()
+    };
+    let row = |text| TableRow {
+        height: pt(20.0),
+        cells: vec![cell(text)],
+        source: None,
+    };
+    let accent = Color::rgb(10, 20, 30);
+    let table = Table {
+        column_widths: vec![pt(100.0)],
+        rows: vec![row("見出し"), row("本文")],
+        first_row: true,
+        band_row: true,
+        style: Some(TableStyle {
+            accent,
+            band: Color::rgb(1, 1, 1),
+            base: Color::rgb(2, 2, 2),
+            first_col: false,
+            last_row: false,
+        }),
+        ..Table::default()
+    };
+    let head = ppew_core::layout::table_text(&table, 0, 0).unwrap();
+    assert!(head.paragraphs[0].runs[0].props.bold);
+    assert_eq!(
+        head.paragraphs[0].runs[0].props.color,
+        Color::rgb(255, 255, 255)
+    );
+    let body = ppew_core::layout::table_text(&table, 1, 0).unwrap();
+    assert!(!body.paragraphs[0].runs[0].props.bold);
+    let list = run(&Slide {
+        shapes: vec![shape(tf(0.0, 0.0, 100.0, 40.0), ShapeKind::Table(table))],
+        ..Slide::default()
+    });
+    let fills: Vec<Color> = list
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::Fill {
+                paint: Paint::Solid(c),
+                ..
+            } => Some(*c),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fills, [accent, Color::rgb(1, 1, 1)]);
 }

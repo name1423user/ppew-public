@@ -306,14 +306,7 @@ fn load_fixtures_table_sources_and_defaults() {
         [Emu(91_440), Emu(45_720), Emu(91_440), Emu(45_720)]
     );
     assert_eq!(cell.text.anchor, VerticalAnchor::Top);
-    // shortcut: 表の様式を読まないので、指定の無い辺は細い黒線
-    let thin = Some(ppew_core::model::Line {
-        dash: Default::default(),
-        color: Color::BLACK,
-        width: Emu(9_525),
-    });
-    assert_eq!(
-        cell.borders,
-        [thin.clone(), thin.clone(), thin.clone(), thin]
-    );
+    // 表の様式（中間スタイル2）があるので、指定の無い辺に黒線は足さない
+    assert!(t.style.is_some());
+    assert_eq!(cell.borders, [None, None, None, None]);
 }

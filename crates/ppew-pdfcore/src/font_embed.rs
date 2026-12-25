@@ -4,8 +4,8 @@
 //! ここは文字 → グリフ ID の対応・部分化・追記する物の組み立てだけ。
 //!
 //! 輪郭は TrueType（glyf）と OpenType/CFF（OTTO。CIDFontType0・FontFile3）、コレクション（.ttc）は番号で1書体を選ぶ（D-141）。
-//! 限界（上げるとき）: CFF2・可変の CFF は断る。足せるのは `/Resources` が
-//! ページに直接書かれているページだけ（間接参照・親から引き継ぐ物は `Unsupported`。編集用に読む文書がページの木だけのため）。
+//! 限界（上げるとき）: CFF2・可変の CFF は断る。
+//! `/Resources`（間接参照・親から引き継ぐ物も）はページごとの写しを作って足すので、ほかのページの辞書は変えない。
 //! 内容は元の内容の後ろに足す（元の `q`/`Q` が崩れていると効果が崩れる）。
 
 use std::collections::BTreeMap;
@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use lopdf::{Dictionary, IncrementalDocument, Object, Stream, dictionary};
 use subsetter::GlyphRemapper;
 
-use crate::load::{Limits, guard, open_for_edit};
+use crate::load::{Limits, guard, open_for_edit, open_lopdf};
 use crate::save::SaveError;
 
 /// 部分化したフォント。`ABCDEF+名前` の名前で、使う文字のグリフだけを持つ。
@@ -423,6 +423,20 @@ pub(crate) fn append_replacing(
     guard(|| Ok(append(data, page, font, content, original, limits))).map_err(SaveError::from)?
 }
 
+/// ページの `/Resources` の写し。間接参照をたどり、無ければ親から引き継ぐ。
+fn page_resources(doc: &lopdf::Document, page: lopdf::ObjectId) -> Option<Dictionary> {
+    let mut id = page;
+    // 親子の輪で回り続けないように、深さを限る。
+    for _ in 0..64 {
+        let node = doc.get_dictionary(id).ok()?;
+        if let Ok(r) = node.get(b"Resources") {
+            return doc.dereference(r).ok()?.1.as_dict().ok().cloned();
+        }
+        id = node.get(b"Parent").ok()?.as_reference().ok()?;
+    }
+    None
+}
+
 fn append(
     data: &[u8],
     page: usize,
@@ -442,6 +456,17 @@ fn append(
         return Err(SaveError::NoPage);
     }
     let page_id = doc.page_iter().nth(page).ok_or(SaveError::NoPage)?;
+    // `doc` はページの木だけなので、`/Resources` の行き先は全部を読んだ方で引く。
+    let full = open_lopdf(data, "", limits)?;
+    let mut res = page_resources(&full, page_id).ok_or(SaveError::Unsupported)?;
+    let mut fonts = match res.get(b"Font") {
+        Ok(f) => full
+            .dereference(f)
+            .and_then(|(_, f)| f.as_dict())
+            .map_err(|_| SaveError::Unsupported)?
+            .clone(),
+        Err(_) => Dictionary::new(),
+    };
     let mut inc = IncrementalDocument::create_from(data.to_vec(), doc);
     let new = &mut inc.new_document;
     let type0 = add_objects(new, font);
@@ -471,16 +496,10 @@ fn append(
         }
         Some(_) => return Err(SaveError::Unsupported),
     };
-    let Ok(Object::Dictionary(res)) = page.get_mut(b"Resources") else {
-        return Err(SaveError::Unsupported);
-    };
-    if !res.has(b"Font") {
-        res.set("Font", Dictionary::new());
-    }
-    match res.get_mut(b"Font") {
-        Ok(Object::Dictionary(fonts)) => fonts.set(font.resource_name(), type0),
-        _ => return Err(SaveError::Unsupported),
-    }
+    // 共有している辞書は書き換えず、このページだけの写しに字形を足す。
+    fonts.set(font.resource_name(), type0);
+    res.set("Font", fonts);
+    page.set("Resources", res);
     page.set("Contents", contents);
     let mut out = Vec::with_capacity(data.len() + font.data.len() + 4096);
     inc.save_to(&mut out).map_err(|_| SaveError::Unsupported)?;

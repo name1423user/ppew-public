@@ -915,9 +915,8 @@ pub fn check_package(pkg: &Package, l: &SmlLimits) -> Result<(), OpenError> {
             .unwrap_or(0);
         scan_sheet(&read(pkg, &name, &mut seen)?, l, &mut totals, link_target)?;
         for (_, ty, t) in srels {
-            if ty.ends_with("comments") {
-                extra.push(ic_sheet_target(&t, v0)?);
-            } else if ty.ends_with("table") {
+            // コメントの絶対パスは開く前に相対にする（lib.rs relative_comment_targets）
+            if ty.ends_with("comments") || ty.ends_with("table") {
                 extra.push(match t.strip_prefix('/') {
                     Some(p) => p.to_string(),
                     None => ic_sheet_target(&t, v0)?,
