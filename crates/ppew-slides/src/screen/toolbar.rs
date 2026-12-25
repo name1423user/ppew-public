@@ -63,10 +63,8 @@ fn text_state(doc: &Doc) -> Option<TextState> {
 
 /// レイアウトの名前（無名は番号）。
 pub(super) fn layout_name(doc: &Doc, i: usize) -> String {
-    match doc.presentation.layouts.get(i) {
-        Some(l) if !l.name.is_empty() => l.name.clone(),
-        _ => format!("レイアウト {}", i + 1),
-    }
+    let name = doc.presentation.layouts.get(i).map_or("", |l| &l.name);
+    ppew_slides::slide_ops::layout_label(name, i)
 }
 
 /// 色見本と「なし」。`run` に色の番号を渡す。

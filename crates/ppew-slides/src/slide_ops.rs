@@ -158,6 +158,24 @@ fn title_box(
     }
 }
 
+/// 画面に出すレイアウトの名前。PowerPoint が英語で持つ標準の名前は日本語にする（ファイルは変えない）。
+pub fn layout_label(name: &str, index: usize) -> String {
+    let ja = match name {
+        "" => return format!("レイアウト {}", index + 1),
+        "Title Slide" => "タイトル スライド",
+        "Title and Content" => "タイトルとコンテンツ",
+        "Section Header" => "セクション見出し",
+        "Two Content" => "2つのコンテンツ",
+        "Comparison" => "比較",
+        "Title Only" => "タイトルのみ",
+        "Blank" => "白紙",
+        "Content with Caption" => "タイトル付きのコンテンツ",
+        "Picture with Caption" => "タイトル付きの図",
+        other => other,
+    };
+    ja.to_string()
+}
+
 /// 選べるスライドの大きさ（PowerPoint の同じ名前の大きさ。A4 は紙そのものより一回り小さい）。
 pub const SLIDE_SIZES: [(&str, (Emu, Emu)); 4] = [
     ("16:9", (Emu(12_192_000), Emu(6_858_000))),
