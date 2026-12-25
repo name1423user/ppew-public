@@ -509,6 +509,17 @@ fn footnotes_sit_at_the_page_bottom_and_endnotes_follow_the_body() {
     .into();
     let t = texts_at(&d);
     let got: Vec<&str> = t.iter().map(|t| t.0.as_str()).collect();
+    // 脚注と文末脚注の区切り線は1本ずつ。
+    let rules = |d: &Document| {
+        let body = layout_body(d);
+        page_display(&body, &paginate_body(&body)[0])
+            .items
+            .iter()
+            .filter(|i| matches!(i, DisplayItem::Fill { .. }))
+            .count()
+    };
+    // 残りの1つは紙の地。
+    assert_eq!(rules(&d), 3);
     // 番号、本文、文末脚注の段落、ページ下の脚注の順。
     assert_eq!(got, ["1", "i", "あい", "i", "末", "1", "注"]);
     let body = layout_body(&d);

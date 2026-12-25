@@ -96,6 +96,8 @@ pub struct BodyLayout {
     pub vertical: bool,
     /// 奇数偶数で別（`evenAndOddHeaders`）。
     pub even_odd: bool,
+    /// 文末脚注の区切り線を引くブロック。
+    endnote_rule: Option<usize>,
 }
 
 /// 1つのセクションの用紙とヘッダーフッター。
@@ -602,7 +604,15 @@ fn layout_pass(
         }
         block_sections.resize(blocks.len(), section);
     }
-    // 文末脚注は本文の後ろに段落として続ける。
+    // 文末脚注は本文の後ろに段落として続ける。前に区切り線の空の段落を置く。
+    let mut endnote_rule = None;
+    if !note_cx.endnotes.is_empty() {
+        let gl = layout_para(fonts, doc, &Paragraph::default(), &blank, 400.0);
+        endnote_rule = Some(blocks.len());
+        blocks.push(Block::Para(gl.para.clone()));
+        glyphs.push(Some(gl));
+        marks.push(None);
+    }
     for gl in note_cx.endnotes {
         blocks.push(Block::Para(gl.para.clone()));
         glyphs.push(Some(gl));
@@ -627,6 +637,7 @@ fn layout_pass(
         notes,
         note_glyphs,
         note_marks,
+        endnote_rule,
         vertical,
         even_odd: doc.even_odd_headers,
     }
@@ -1963,6 +1974,12 @@ fn column_items(
             0.0
         };
         let mut line_top = top + y + before;
+        if body.endnote_rule == Some(*block)
+            && let Some(&h) = gl.para.heights.first()
+        {
+            out.push(rule(x0, line_top + h * 0.6, g.width));
+            continue;
+        }
         if lines.start == 0
             && let (Some(Some((lx, label))), Some(first)) =
                 (body.labels.get(*block), gl.lines.first())
@@ -1999,10 +2016,7 @@ fn column_items(
     let mut ny = top + g.column_height() - col.notes_h;
     // 区切り線（Word と同じ、本文の1行ぶんの中に短い横線）。
     if let Some(n) = col.notes.first().and_then(|&n| body.notes.get(n)) {
-        out.push(DisplayItem::Fill {
-            path: rect(x0, ny + n.sep * 0.6, SEPARATOR_PT.min(g.width - x0), 0.5),
-            paint: Paint::Solid(Color::rgb(0, 0, 0)),
-        });
+        out.push(rule(x0, ny + n.sep * 0.6, g.width));
         ny += n.sep;
     }
     for &n in &col.notes {
@@ -2016,8 +2030,13 @@ fn column_items(
     }
 }
 
-/// 脚注の区切り線の長さ（2 インチ）。
-const SEPARATOR_PT: f32 = 144.0;
+/// 脚注・文末脚注の区切り線（長さ 2 インチ）。
+fn rule(x: f32, y: f32, page_width: f32) -> DisplayItem {
+    DisplayItem::Fill {
+        path: rect(x, y, 144.0_f32.min(page_width - x), 0.5),
+        paint: Paint::Solid(Color::rgb(0, 0, 0)),
+    }
+}
 
 const INSERT_COLOR: Color = Color::rgb(0, 90, 200);
 const DELETE_COLOR: Color = Color::rgb(200, 30, 30);

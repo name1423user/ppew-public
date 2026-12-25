@@ -758,3 +758,29 @@ fn joining_across_section_breaks_removes_them_and_keeps_headers() {
     assert_eq!(ed.document().sections, doc.sections);
     assert_eq!(ed.document().body, doc.body);
 }
+
+/// 節の最後の段落の末尾で改行すると、Word と同じく新しい空の段落も同じ節に入る。
+#[test]
+fn enter_at_the_end_of_a_section_stays_in_it() {
+    let sect = "<w:pPr><w:sectPr><w:pgSz w:w=\"100\" w:h=\"200\"/></w:sectPr></w:pPr>";
+    let body = format!(
+        "<w:p>{sect}{}</w:p><w:p>{}</w:p>",
+        run_xml("ab"),
+        run_xml("cd")
+    );
+    let (pkg, mut e) = open(mini_docx(&body, &[], "", ""));
+    e.apply(Edit::SplitParagraph { pos: p(0, 2) }).unwrap();
+    assert_eq!(e.document().block_sections(), [0, 0, 1, 1]);
+    let back = load_docx_bytes(save(&pkg, &e)).unwrap();
+    assert_eq!(back.block_sections(), [0, 0, 1, 1]);
+    // 打ってから、もう一度
+    e.apply(Edit::InsertText {
+        pos: p(1, 0),
+        text: "x".into(),
+    })
+    .unwrap();
+    e.apply(Edit::SplitParagraph { pos: p(1, 1) }).unwrap();
+    assert_eq!(e.document().block_sections(), [0, 0, 0, 1, 1]);
+    let back = load_docx_bytes(save(&pkg, &e)).unwrap();
+    assert_eq!(back.block_sections(), [0, 0, 0, 1, 1]);
+}
