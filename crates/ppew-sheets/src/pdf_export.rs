@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use ppew_core::display_list::{
-    Affine, DisplayItem, DisplayList, FontId, Paint, Path, PathEl, Point,
+    Affine, DisplayItem, DisplayList, FontId, ImageId, Paint, Path, PathEl, Point,
 };
 use ppew_core::layout::{FontSystem, layout_slide};
 use ppew_core::model::{
@@ -255,7 +255,8 @@ fn print_range(src: &dyn CellSource, setup: &PrintSetup) -> Option<Merge> {
     if setup.range.is_none() && (ur == 0 || uc == 0) {
         return None;
     }
-    let m = setup.range.unwrap_or(Merge {
+    // 範囲の指定があるときは使用範囲が空でもよい（写真だけのシート）。
+    let m = setup.range.unwrap_or_else(|| Merge {
         r0: 0,
         c0: 0,
         r1: ur - 1,
@@ -546,7 +547,14 @@ fn with_chart_range(src: &dyn CellSource, setup: &PrintSetup, charts: &[ChartVie
     let mut s = setup.clone();
     if s.range.is_none() && !charts.is_empty() {
         let anchors: Vec<_> = charts.iter().map(|c| c.anchor).collect();
-        let (er, ec) = charts_extent(&anchors, src.col_axis(), src.row_axis());
+        let (ca, ra) = (src.col_axis(), src.row_axis());
+        let (mut er, mut ec) = charts_extent(&anchors, ca, ra);
+        // 表の中に収まる置き方（写真の OneCell など）は延びが 0 なので、終わりのセルを数える。
+        for a in &anchors {
+            let r = content_rect(a, ca, ra);
+            er = er.max(ra.at((r.y + r.h - 0.5).max(0.0)).map_or(0, |i| i + 1));
+            ec = ec.max(ca.at((r.x + r.w - 0.5).max(0.0)).map_or(0, |i| i + 1));
+        }
         let (ur, uc) = src.used();
         let (r, c) = (ur.max(er).min(src.rows()), uc.max(ec).min(src.cols()));
         if r > 0 && c > 0 {
@@ -602,16 +610,22 @@ fn draw_charts(
         list.items.push(DisplayItem::PushClip(rect_path(
             m.left, m.top, right, bottom,
         )));
-        list.items.push(DisplayItem::Fill {
-            path: rect_path(x, y, x + w, y + h),
-            paint: Paint::Solid(Color::rgb(0xFF, 0xFF, 0xFF)),
-        });
+        if !chart.picture {
+            list.items.push(DisplayItem::Fill {
+                path: rect_path(x, y, x + w, y + h),
+                paint: Paint::Solid(Color::rgb(0xFF, 0xFF, 0xFF)),
+            });
+        }
+        let images = list.images.len() as u32;
+        list.images.extend(body.images.iter().cloned());
         list.items
             .push(DisplayItem::PushTransform(Affine([k, 0.0, 0.0, k, x, y])));
         for item in &body.items {
             let mut item = item.clone();
-            if let DisplayItem::Glyphs { font, .. } = &mut item {
-                *font = FontId(font.0 + base);
+            match &mut item {
+                DisplayItem::Glyphs { font, .. } => *font = FontId(font.0 + base),
+                DisplayItem::Image { image, .. } => *image = ImageId(image.0 + images),
+                _ => {}
             }
             list.items.push(item);
         }

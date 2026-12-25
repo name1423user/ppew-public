@@ -1,6 +1,55 @@
 //! 画像をヘッダだけ見て、復号させてよいかを決める（画面・PDF・挿入で共用）。
 
 use std::borrow::Cow;
+use std::sync::Arc;
+
+/// 貼れる画像ファイルの大きさの上限（バイト）。
+pub const MAX_IMAGE_BYTES: u64 = 50 << 20;
+pub const MSG_IMAGE_TOO_LARGE: &str = "画像が大きすぎます（50MB まで）";
+pub const MSG_IMAGE_FORMAT: &str = "この画像の形式には対応していません（PNG・JPEG・GIF のみ）";
+pub const MSG_IMAGE_BROKEN: &str = "画像の大きさを読み取れません（壊れている可能性があります）";
+
+/// 確かめ済みの画像（中身・拡張子・画素の大きさ）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct CheckedImage {
+    pub data: Arc<[u8]>,
+    pub ext: &'static str,
+    pub pixels: (u32, u32),
+}
+
+/// 中身から形式を見て、PNG / JPEG / GIF なら拡張子を返す。
+pub fn image_ext(data: &[u8]) -> Option<&'static str> {
+    match data {
+        [0x89, b'P', b'N', b'G', ..] => Some("png"),
+        [0xFF, 0xD8, 0xFF, ..] => Some("jpeg"),
+        [b'G', b'I', b'F', b'8', ..] => Some("gif"),
+        _ => None,
+    }
+}
+
+/// 貼る画像の中身を確かめる（大きさ・形式・画素数）。向きを EXIF で持つ JPEG は立てて返す。
+pub fn check_image(data: Vec<u8>) -> Result<CheckedImage, &'static str> {
+    if data.len() as u64 > MAX_IMAGE_BYTES {
+        return Err(MSG_IMAGE_TOO_LARGE);
+    }
+    let ext = image_ext(&data).ok_or(MSG_IMAGE_FORMAT)?;
+    let pixels = image_pixels(&data).ok_or(MSG_IMAGE_BROKEN)?;
+    if u64::from(pixels.0) * u64::from(pixels.1) > MAX_IMAGE_PIXELS {
+        return Err(MSG_IMAGE_TOO_LARGE);
+    }
+    let (data, pixels) = match upright_jpeg(&data) {
+        Some(turned) => {
+            let pixels = image_pixels(&turned).ok_or(MSG_IMAGE_BROKEN)?;
+            (turned, pixels)
+        }
+        None => (data, pixels),
+    };
+    Ok(CheckedImage {
+        data: data.into(),
+        ext,
+        pixels,
+    })
+}
 
 /// 復号してよい画素数の上限（アニメーションは全コマの合計）。
 pub const MAX_IMAGE_PIXELS: u64 = 100_000_000;

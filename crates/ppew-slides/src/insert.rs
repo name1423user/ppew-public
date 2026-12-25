@@ -5,9 +5,7 @@
 
 use std::io::Read;
 use std::path::Path;
-use std::sync::Arc;
 
-use gpui::ImageFormat;
 use ppew_core::edit::{Op, ShapeAddr};
 use ppew_core::model::{
     Align, ArrowEnd, ArrowKind, AutoFit, Chart, ChartKind, ChartRef, ChartSeries, Color, Emu, Fill,
@@ -15,18 +13,14 @@ use ppew_core::model::{
     Slide, SourceRef, Table, TableCell, TableRow, TextBody, Transform, VerticalAnchor,
 };
 
-use crate::canvas::paint::image_format;
-
-/// 画像ファイルの大きさの上限（バイト）。
-pub const MAX_IMAGE_BYTES: u64 = 50 << 20;
-pub use ppew_core::image::{MAX_IMAGE_PIXELS, image_pixels};
+pub use ppew_core::image::{
+    CheckedImage, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS, MSG_IMAGE_BROKEN, MSG_IMAGE_FORMAT,
+    MSG_IMAGE_TOO_LARGE, check_image, image_ext, image_pixels,
+};
 /// 表で選べる行・列の数の上限（道具バーの表の選び方の大きさ）。
 pub const TABLE_MAX: usize = 6;
 
 pub const MSG_NO_SLIDE: &str = "スライドがありません。先にスライドを追加してください";
-pub const MSG_IMAGE_TOO_LARGE: &str = "画像が大きすぎます（50MB まで）";
-pub const MSG_IMAGE_FORMAT: &str = "この画像の形式には対応していません（PNG・JPEG・GIF のみ）";
-pub const MSG_IMAGE_BROKEN: &str = "画像の大きさを読み取れません（壊れている可能性があります）";
 pub const MSG_IMAGE_READ: &str = "画像ファイルを読み込めませんでした";
 
 /// 図形の種類（OOXML のプリセット名と、画面の名前）。
@@ -163,14 +157,6 @@ pub fn sample_chart(preset: ChartPreset) -> Chart {
     }
 }
 
-/// 確かめ済みの画像（中身・拡張子・画素の大きさ）。
-#[derive(Clone, Debug, PartialEq)]
-pub struct CheckedImage {
-    pub data: Arc<[u8]>,
-    pub ext: &'static str,
-    pub pixels: (u32, u32),
-}
-
 /// 足す物。
 #[derive(Clone, Debug, PartialEq)]
 pub enum Insert {
@@ -179,40 +165,6 @@ pub enum Insert {
     Image(CheckedImage),
     Table { rows: usize, cols: usize },
     Chart(ChartPreset),
-}
-
-/// 中身から形式を見て、PNG / JPEG / GIF なら拡張子を返す。
-pub fn image_ext(data: &[u8]) -> Option<&'static str> {
-    match image_format(data)? {
-        ImageFormat::Png => Some("png"),
-        ImageFormat::Jpeg => Some("jpeg"),
-        ImageFormat::Gif => Some("gif"),
-        _ => None,
-    }
-}
-
-/// 読んだ中身を確かめる（大きさ・形式・画素数）。
-pub fn check_image(data: Vec<u8>) -> Result<CheckedImage, &'static str> {
-    if data.len() as u64 > MAX_IMAGE_BYTES {
-        return Err(MSG_IMAGE_TOO_LARGE);
-    }
-    let ext = image_ext(&data).ok_or(MSG_IMAGE_FORMAT)?;
-    let pixels = image_pixels(&data).ok_or(MSG_IMAGE_BROKEN)?;
-    if u64::from(pixels.0) * u64::from(pixels.1) > MAX_IMAGE_PIXELS {
-        return Err(MSG_IMAGE_TOO_LARGE);
-    }
-    let (data, pixels) = match ppew_core::image::upright_jpeg(&data) {
-        Some(turned) => {
-            let pixels = image_pixels(&turned).ok_or(MSG_IMAGE_BROKEN)?;
-            (turned, pixels)
-        }
-        None => (data, pixels),
-    };
-    Ok(CheckedImage {
-        data: data.into(),
-        ext,
-        pixels,
-    })
 }
 
 /// ファイルを上限つきで読んで確かめる（裏の仕事で呼ぶ）。
@@ -1104,7 +1056,7 @@ mod tests {
     fn insert_tools_ids_and_parts_inside_groups() -> Result<(), &'static str> {
         let image = |part: &str| Image {
             part: part.into(),
-            data: Arc::from(&b""[..]),
+            data: std::sync::Arc::from(&b""[..]),
         };
         let mut p = pres(1); // id 2
         let mut child = p.slides[0].shapes[0].clone();
