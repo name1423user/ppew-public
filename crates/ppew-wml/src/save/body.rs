@@ -117,6 +117,27 @@ fn attrs(pfx: &str, name: &str, kv: &[(&str, Option<String>)]) -> String {
 }
 
 /// `w:pPr` の中身。`old`・`old_*` は読み込み時、`new_*` はいまの値。変わっていない項目は元のバイト列。
+/// タブ位置（`w:tabs`）。線（leader）はモデルに無いので、読んだまま残すのは元の `pPr` を写すときだけ。
+fn tabs_xml(pfx: &str, tabs: &[TabStop]) -> String {
+    if tabs.is_empty() {
+        return String::new();
+    }
+    let kids: String = tabs
+        .iter()
+        .map(|t| {
+            let v = match t.align {
+                TabAlign::Left => "left",
+                TabAlign::Center => "center",
+                TabAlign::Right => "right",
+                TabAlign::Decimal => "decimal",
+                TabAlign::Clear => "clear",
+            };
+            format!("<{pfx}tab {pfx}val=\"{v}\" {pfx}pos=\"{}\"/>", t.pos)
+        })
+        .collect();
+    format!("<{pfx}tabs>{kids}</{pfx}tabs>")
+}
+
 pub(super) fn ppr_inner(
     xml: &[u8],
     pfx: &str,
@@ -160,6 +181,11 @@ pub(super) fn ppr_inner(
             &["widowControl"],
             old_p.widow_control != new_p.widow_control,
             flag(pfx, "widowControl", new_p.widow_control),
+        ),
+        (
+            &["tabs"],
+            old_p.tabs != new_p.tabs,
+            tabs_xml(pfx, &new_p.tabs),
         ),
         (
             &["jc"],

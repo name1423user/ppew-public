@@ -5,7 +5,7 @@
 use std::fmt::Write;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use crate::model::{Block, Document, ParaProps, Paragraph};
+use crate::model::{Block, Document, Paragraph};
 
 fn paragraph(out: &mut Vec<String>, p: &Paragraph) {
     let mut s = String::new();
@@ -34,12 +34,7 @@ fn paragraph(out: &mut Vec<String>, p: &Paragraph) {
     if s.is_empty() {
         return;
     }
-    // shortcut: タブ位置は比べない。新しく足す段落で落ちる形があるため、直したら戻す
-    let props = ParaProps {
-        tabs: Vec::new(),
-        ..p.props.clone()
-    };
-    let _ = write!(s, "\u{0}{:?}{:?}{props:?}", p.style_id, p.numbering);
+    let _ = write!(s, "\u{0}{:?}{:?}{:?}", p.style_id, p.numbering, p.props);
     out.push(s);
 }
 
@@ -118,7 +113,29 @@ pub fn reads_back(doc: &Document, bytes: &[u8]) -> bool {
 mod tests {
     use super::*;
     use crate::edit::{Edit, Editor, Pos};
+    use crate::model::{Run, TabAlign, TabStop};
     use crate::save::save_new;
+
+    #[test]
+    fn tab_stops_of_a_new_paragraph_are_saved() {
+        let mut doc = Document::new_blank();
+        let tab = TabStop {
+            pos: 1440,
+            align: TabAlign::Right,
+        };
+        if let Block::Paragraph(p) = &mut doc.body[0] {
+            p.props.tabs = vec![tab];
+            p.runs = vec![Run {
+                text: "a\tb".into(),
+                ..Default::default()
+            }]
+            .into();
+        }
+        let bytes = save_new(&doc).expect("save");
+        let back = crate::docx::load_docx_bytes(bytes.clone()).expect("load");
+        assert!(matches!(&back.body[0], Block::Paragraph(p) if p.props.tabs == [tab]));
+        assert!(reads_back(&doc, &bytes));
+    }
 
     #[test]
     fn notices_a_file_that_differs_from_the_screen() {
