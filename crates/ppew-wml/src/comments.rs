@@ -66,13 +66,31 @@ fn new_comment(id: i32, author: &str, date: &str, text: &str) -> Comment {
 }
 
 impl Editor {
+    /// 消した読み込み済みのコメントとも重ねない（保存は元の部品を消して書き足すので）。
     fn next_comment_id(&self) -> i32 {
         self.document()
             .comments
             .iter()
+            .chain(self.original_comments())
             .map(|c| c.id)
             .max()
             .map_or(0, |m| m.saturating_add(1))
+    }
+
+    /// 開いた文書の paraId（以前ここで書いた物を含む）と重ならない新しいコメント。
+    fn fresh_comment(&self, id: i32, author: &str, date: &str, text: &str) -> Comment {
+        let mut c = new_comment(id, author, date, text);
+        let taken = |p: &str| {
+            let all = self.document().comments.iter();
+            all.chain(self.original_comments())
+                .any(|o| o.para_id.eq_ignore_ascii_case(p))
+        };
+        let mut n = 0x1000_0000_i64 + i64::from(id);
+        while taken(&c.para_id) {
+            n += 1;
+            c.para_id = format!("{n:08X}");
+        }
+        c
     }
 
     /// `from`〜`to` にコメントを付ける。新しいコメントの id を返す。
@@ -90,7 +108,7 @@ impl Editor {
         self.spans(from, to)?;
         let id = self.next_comment_id();
         let mut v = self.document().comments.clone();
-        let mut c = new_comment(id, author, date, text);
+        let mut c = self.fresh_comment(id, author, date, text);
         c.range = Some((from, to));
         v.push(c);
         self.run(Step::Comments(v))?;
@@ -118,7 +136,7 @@ impl Editor {
         let range = p.range;
         let id = self.next_comment_id();
         let mut v = self.document().comments.clone();
-        let mut c = new_comment(id, author, date, text);
+        let mut c = self.fresh_comment(id, author, date, text);
         (c.parent, c.range) = (Some(root), range);
         v.push(c);
         self.run(Step::Comments(v))?;

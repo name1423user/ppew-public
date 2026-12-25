@@ -169,3 +169,21 @@ fn comment_ranges_follow_the_text() {
     assert_wellformed_docx(&out);
     assert_eq!(load_docx_bytes(out).unwrap().comments.len(), 1);
 }
+
+/// コメントの段落が無くなって表が同じ位置に来ても、近くの段落に印を置いて保存できる。
+#[test]
+fn comment_that_lands_on_a_table_is_still_saved() {
+    use ppew_wml::edit::Edit;
+    let body = "<w:p><w:r><w:t>first</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p><w:r><w:t>last</w:t></w:r></w:p>";
+    let (pkg, mut e) = open(mini_docx(body, &[], "", ""));
+    e.add_comment(p(0, 0), p(0, 5), "A", "d", "c").unwrap();
+    e.apply(Edit::Replace {
+        at: 0,
+        remove: 1,
+        with: vec![],
+    })
+    .unwrap();
+    let out = save_edited(&pkg, &e).unwrap();
+    assert_wellformed_docx(&out);
+    assert_eq!(load_docx_bytes(out).unwrap().comments.len(), 1);
+}

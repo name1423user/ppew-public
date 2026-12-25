@@ -10,6 +10,7 @@ use super::body::open_tag_bytes;
 use super::parts::{CT_WML, Ctx, DECL, R, W, append_to_root, rels_name};
 use super::raw::{Raw, esc, parse_raw, splice};
 use crate::edit::Editor;
+use crate::edit::Pos;
 use crate::model::{Block, Comment, Paragraph};
 use ppew_core::package::Package;
 use ppew_ooxml::SaveError;
@@ -266,16 +267,40 @@ pub(super) fn save_comments(
     }
 
     // ---- 本文の範囲の印 ----
-    if new.is_empty() && deleted.is_empty() {
+    // 本文を書き直すと、段落を消した時などに元からあるコメントの印が無くなる。無くなった物は付け直す。
+    let lost: Vec<&Comment> = match main_xml.as_deref() {
+        Some(now) => {
+            let before = pkg.read_xml_part(&main).map_err(|_| SaveError::Broken)?;
+            let (before, now) = (parse_raw(&before)?, parse_raw(now)?);
+            kept.iter()
+                .filter(|c| c.parent.is_none() && c.range.is_some())
+                .filter(|c| mark_count(&now, c.id) < mark_count(&before, c.id))
+                .copied()
+                .collect()
+        }
+        None => vec![],
+    };
+    if new.is_empty() && deleted.is_empty() && lost.is_empty() {
         return Ok(());
     }
     let base = match main_xml.take() {
         Some(x) => x,
         None => pkg.read_xml_part(&main).map_err(|_| SaveError::Broken)?,
     };
-    let ids: Vec<i32> = deleted.iter().map(|c| c.id).collect();
-    *main_xml = Some(body_marks(&base, &main_pfx, &new, &ids)?);
+    let ids: Vec<i32> = deleted.iter().chain(&lost).map(|c| c.id).collect();
+    let marked: Vec<&Comment> = new.iter().chain(&lost).copied().collect();
+    *main_xml = Some(body_marks(&base, &main_pfx, &marked, &ids)?);
     Ok(())
+}
+
+/// コメント `id` の印（範囲の始まり・終わり・参照）の数。
+fn mark_count(n: &Raw, id: i32) -> usize {
+    let mark = matches!(
+        n.name.as_str(),
+        "commentRangeStart" | "commentRangeEnd" | "commentReference"
+    );
+    let here = usize::from(mark && id_of(n) == Some(id));
+    here + n.kids.iter().map(|k| mark_count(k, id)).sum::<usize>()
 }
 
 fn id_of(n: &Raw) -> Option<i32> {
@@ -327,6 +352,10 @@ fn para_marks(
     }
     marks.sort_by_key(|m| m.0);
     let total: usize = para.runs.iter().map(|r| r.text.chars().count()).sum();
+    // `usize::MAX` は段落の末尾。
+    for m in marks.iter_mut().filter(|m| m.0 == usize::MAX) {
+        m.0 = total;
+    }
     if marks.last().is_some_and(|m| m.0 > total) {
         return Err(no("コメントの範囲が段落の外です"));
     }
@@ -452,10 +481,33 @@ fn body_marks(
     removals(&root, deleted, &mut reps);
     let mut per: std::collections::BTreeMap<usize, Vec<(usize, String)>> = Default::default();
     for c in new {
-        let (from, to) = c
-            .range
-            .ok_or(no("範囲の無い新しいコメントは保存できません"))?;
+        let Some((from, to)) = c.range else {
+            // 返信は印が無くても親につながる。
+            if c.parent.is_some() {
+                continue;
+            }
+            return Err(no("範囲の無い新しいコメントは保存できません"));
+        };
         let id = c.id;
+        // 印は段落にしか置けない。表などに当たった分は近くの段落へ寄せる。
+        let near = |at: Pos| {
+            let is_p = |i: &usize| body.kids.get(*i).is_some_and(|k| k.name == "p");
+            if is_p(&at.block) {
+                return Ok(at);
+            }
+            let after = (at.block..body.kids.len()).find(is_p);
+            let found = after.map(|block| Pos { block, offset: 0 }).or_else(|| {
+                let block = (0..at.block.min(body.kids.len())).rev().find(is_p)?;
+                let offset = usize::MAX;
+                Some(Pos { block, offset })
+            });
+            found.ok_or(())
+        };
+        // 段落が1つも無ければ、保存を止めずに印だけ省く。
+        let (Ok(from), Ok(to)) = (near(from), near(to)) else {
+            continue;
+        };
+        let to = to.max(from);
         per.entry(from.block).or_default().push((
             from.offset,
             format!("<{pfx}commentRangeStart {pfx}id=\"{id}\"/>"),

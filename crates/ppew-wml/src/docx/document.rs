@@ -499,13 +499,20 @@ fn collect_runs(n: &Node, para: &mut Paragraph, len: &mut usize, cx: &mut Collec
                 let text = para.runs[first..].iter().map(|r| r.text.as_str()).collect();
                 mark(c, RevisionKind::Insert, start, end, text)
             } else {
+                // 消した中のタブ・改行は `delText` にならないので、本文に残さず印の側に入れる。
                 let mut deleted = String::new();
-                c.walk(&mut |d| {
-                    if d.name == "delText" {
-                        deleted.push_str(&d.text)
-                    }
+                c.walk(&mut |d| match d.name.as_str() {
+                    "delText" => deleted.push_str(&d.text),
+                    "tab" => deleted.push('\t'),
+                    "br" if d.attr("type") == Some("page") => deleted.push('\u{c}'),
+                    "br" | "cr" => deleted.push('\n'),
+                    _ => {}
                 });
-                mark(c, RevisionKind::Delete, end, end, deleted)
+                for r in para.runs.iter_mut().skip(first) {
+                    r.text.clear();
+                }
+                *len = start;
+                mark(c, RevisionKind::Delete, start, start, deleted)
             };
             para.revisions.push(m);
         } else {
