@@ -1048,6 +1048,38 @@ fn a_table_row_grows_with_its_text() {
     assert_eq!(after.2 - before.2, after.1 - before.1);
 }
 
+/// グラフの値は Enter で下、Tab で隣へ続けて打てる。
+#[test]
+fn chart_values_are_typed_one_after_another() {
+    let mut app = App::new("chart-step");
+    app.update(|v, _, cx| {
+        v.insert(
+            ppew_slides::insert::Insert::Chart(ppew_slides::insert::ChartPreset::Bar),
+            cx,
+        )
+    });
+    app.update(|v, _, cx| v.edit_chart(cx));
+    app.typ("11");
+    app.keys("enter");
+    app.typ("22");
+    app.keys("tab");
+    app.typ("33");
+    app.keys("enter");
+    let values = app.doc(|d| {
+        let ShapeKind::Chart(c) = &d.slide().unwrap().shapes.last().unwrap().kind else {
+            panic!("グラフではない");
+        };
+        c.chart
+            .iter()
+            .flat_map(|c| &c.series)
+            .map(|s| s.values.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(values[0][0], Some(11.0));
+    assert_eq!(values[0][1], Some(22.0));
+    assert_eq!(values[1][1], Some(33.0));
+}
+
 /// 文字の枠を選んで打ち始めると末尾に入る（空白もページ送りにならない）。
 #[test]
 fn typing_on_a_selected_shape_starts_editing() {

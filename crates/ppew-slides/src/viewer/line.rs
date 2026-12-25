@@ -133,6 +133,9 @@ impl Viewer {
             }
             "escape" => self.close_line(cx),
             "enter" => self.commit_line(event.keystroke.modifiers.shift, window, cx),
+            "tab" if matches!(line.target, LineTarget::Field { .. }) => {
+                self.commit_field_and_step(false, event.keystroke.modifiers.shift, cx)
+            }
             "backspace" => {
                 line.input.backspace();
                 self.line_changed(cx);
@@ -177,13 +180,66 @@ impl Viewer {
             LineTarget::Search => self.reader_next(!shift, cx),
             LineTarget::Find => self.find_key(FindKey::Next(!shift), cx),
             LineTarget::Replace => self.replace_one(cx),
-            LineTarget::Field { .. } => self.commit_field(cx),
+            LineTarget::Field { .. } => self.commit_field_and_step(true, false, cx),
             LineTarget::Comment => self.add_comment(cx),
             LineTarget::Reply { slide, comment } => {
                 let (slide, comment) = (*slide, *comment);
                 self.add_reply(slide, comment, cx)
             }
             LineTarget::CommentAuthor { .. } => self.confirm_comment_author(cx),
+        }
+    }
+
+    /// 欄を当てる。グラフのデータの表では、続けて Enter で下の、Tab / Shift+Tab で隣の値へ移る。
+    fn commit_field_and_step(&mut self, down: bool, back: bool, cx: &mut Context<Self>) {
+        let Some(Line {
+            target:
+                LineTarget::Field {
+                    field,
+                    slide,
+                    shape,
+                },
+            ..
+        }) = &self.line
+        else {
+            return;
+        };
+        let (field, slide, shape) = (*field, *slide, *shape);
+        self.commit_field(cx);
+        if self.line.is_some() || !matches!(field, Field::Chart { .. }) {
+            return;
+        }
+        let Phase::Ready(doc) = &self.phase else {
+            return;
+        };
+        let addr = ShapeAddr::top(slide, shape);
+        let Ok(chart) = inspector::chart_of(&doc.presentation, &addr) else {
+            return;
+        };
+        let rows = inspector::chart_grid(chart).rows;
+        let width = rows.first().map_or(0, |(_, c)| c.len());
+        let cells: Vec<Field> = rows
+            .iter()
+            .flat_map(|(_, c)| c.iter().map(|c| c.field))
+            .collect();
+        let step = if down { width } else { 1 };
+        let next = cells.iter().position(|f| *f == field).and_then(|i| {
+            if back {
+                i.checked_sub(step)
+            } else {
+                i.checked_add(step)
+            }
+        });
+        if let Some(&field) = next.and_then(|i| cells.get(i)) {
+            self.open_line(
+                LineTarget::Field {
+                    field,
+                    slide,
+                    shape,
+                },
+                "",
+                cx,
+            );
         }
     }
 
