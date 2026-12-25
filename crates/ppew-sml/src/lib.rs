@@ -823,16 +823,16 @@ impl Workbook {
     }
 
     /// CSV に書く日付・時刻の文字（1枚目）。日付でも時刻でもない形式なら None。
-    pub(crate) fn date_field(&self, row: i32, col: i32) -> Option<String> {
-        let fmt = self.model.get_style_for_cell(0, row, col).ok()?.num_fmt;
+    pub(crate) fn date_field(&self, sheet: u32, row: i32, col: i32) -> Option<String> {
+        let fmt = self.model.get_style_for_cell(sheet, row, col).ok()?.num_fmt;
         let fmt = fmt.to_ascii_lowercase();
-        let negative = matches!(self.value(0, row, col), Value::Number(n) if n < 0.0);
+        let negative = matches!(self.value(sheet, row, col), Value::Number(n) if n < 0.0);
         if negative || fmt == "general" || !fmt.contains(['y', 'd', 'h']) {
             return None;
         }
         Some(
-            self.date_input(0, row, col)
-                .unwrap_or_else(|| self.cell_text(0, row, col)),
+            self.date_input(sheet, row, col)
+                .unwrap_or_else(|| self.cell_text(sheet, row, col)),
         )
     }
 
