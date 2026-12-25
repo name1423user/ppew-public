@@ -8,6 +8,7 @@ mod caret_ui;
 mod close_ui;
 mod command_palette;
 mod comments_ui;
+mod drafts;
 mod edit_ui;
 mod external_change;
 mod find_replace;
@@ -290,6 +291,8 @@ struct WriterApp {
     loading: bool,
     load_seq: u64,
     recent: Vec<PathBuf>,
+    /// 起動画面に出す、戻せる控え。
+    drafts: Vec<(PathBuf, u128)>,
     error: Option<String>,
     outline_open: bool,
     /// 右の欄（閉じていれば `None`）。
@@ -447,6 +450,7 @@ impl WriterApp {
             need_focus: true,
             focus: cx.focus_handle(),
             recent: recent::load(),
+            drafts: drafts::list(),
             error: None,
             outline_open: panels.outline,
             source: Default::default(),
@@ -493,6 +497,10 @@ impl WriterApp {
             changed = true;
         }
         changed |= o.save.poll();
+        if o.save.draft_due(o.input.rev, Instant::now()) {
+            o.message = o.save.write_draft(o.input.editor(), o.input.rev).err();
+            changed = true;
+        }
         let md_ok = markdown_save::needs_confirm(
             o.save.path(),
             o.input.editor().document(),
@@ -578,8 +586,15 @@ impl WriterApp {
                 if edited {
                     self.pending_open = Some(path);
                 } else {
-                    recent::record(&path);
-                    self.recent = recent::load();
+                    // 控えは名前の無い書類なので、最近使った一覧には足さない。
+                    if !drafts::is_draft(&path) {
+                        recent::record(&path);
+                        self.recent = recent::load();
+                    }
+                    // 前の書類を捨てて開いた（聞いた後だけここに来る）。
+                    if let Some(o) = self.open.as_mut() {
+                        o.save.discard_draft();
+                    }
                     // 前の文書の保存の確認は持ち越さない。
                     self.md_ask = None;
                     self.menu = None;

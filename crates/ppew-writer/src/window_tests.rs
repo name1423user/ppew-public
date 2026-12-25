@@ -1480,3 +1480,48 @@ fn preflight_lists_findings_and_goes_to_the_place() {
     let sel = a.input(|t| t.selection());
     assert_eq!((sel.0.block, sel.0.offset, sel.1.offset), (1, 5, 7));
 }
+
+#[test]
+fn an_unsaved_new_document_comes_back_until_it_is_saved_or_discarded() {
+    let blank = || Win::open(1440., 900., |_, cx| WriterApp::new(cx, true, None));
+    let typed = || {
+        let mut w = blank();
+        w.settle();
+        w.typ("下書き");
+        std::thread::sleep(crate::autosave::DELAY);
+        w.update(|v, _, cx| v.tick(cx));
+        w
+    };
+    let w = typed();
+    // 書いている窓の控えは、ほかの窓には出さない。
+    assert!(crate::drafts::list().is_empty());
+    drop(w); // 落ちた
+    let left = crate::drafts::list();
+    assert_eq!(left.len(), 1);
+
+    let mut w = Win::open(1440., 900., |_, cx| WriterApp::new(cx, false, None));
+    let path = left[0].0.clone();
+    w.update(|v, _, cx| v.open_path(path, cx));
+    w.settle();
+    w.read(|v| {
+        let o = v.open.as_ref().unwrap();
+        assert_eq!(o.input.text(), "下書き");
+        assert!(o.save.path().is_none() && o.save.dirty(o.input.rev));
+        assert!(v.recent.is_empty());
+    });
+    let desk = Desk::new("win-draft-save", "");
+    let target = desk.path.with_file_name("saved.docx");
+    w.update(|v, _, _| {
+        let o = v.open.as_mut().unwrap();
+        o.save
+            .save_as(target, o.input.editor(), o.input.rev)
+            .unwrap();
+    });
+    drop(w);
+    assert!(crate::drafts::list().is_empty());
+
+    let mut w = typed();
+    w.update(|v, _, _| v.open.as_mut().unwrap().save.discard_draft());
+    drop(w);
+    assert!(crate::drafts::list().is_empty());
+}

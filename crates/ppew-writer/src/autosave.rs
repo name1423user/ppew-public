@@ -30,6 +30,8 @@ use ppew_wml::model::Document;
 use ppew_wml::save::{SaveCheck, reads_back, save_edited_with, save_new};
 use ppew_wml::save_text::{SaveTextError, TextFormat, detect_format, save_md, save_txt};
 
+use crate::drafts::{self, Draft};
+
 pub use ppew_ui::files::{
     DELAY, External, POLL, Saved, Stamp, Status, Watcher, backup_in, prune_expired, writable,
 };
@@ -222,6 +224,8 @@ pub struct Autosave {
     pub failed: Option<String>,
     kept: Option<Arc<SaveCheck>>,
     pending: Option<Pending>,
+    /// 保存先の無い書類の控えと、そこに書いた版。
+    draft: Option<(Draft, Option<u64>)>,
     /// 終了前の退避: 読み直しが合わなくても書く。
     pub(crate) keep_unverified: bool,
     #[cfg(test)]
@@ -252,6 +256,7 @@ impl Autosave {
             failed: None,
             kept: None,
             pending: None,
+            draft: None,
             keep_unverified: false,
             #[cfg(test)]
             tamper: None,
@@ -308,6 +313,7 @@ impl Autosave {
                 failed: None,
                 kept: None,
                 pending: None,
+                draft: None,
                 keep_unverified: false,
                 #[cfg(test)]
                 tamper: None,
@@ -348,6 +354,7 @@ impl Autosave {
                 failed: None,
                 kept: None,
                 pending: None,
+                draft: None,
                 keep_unverified: false,
                 #[cfg(test)]
                 tamper: None,
@@ -355,8 +362,26 @@ impl Autosave {
         ))
     }
 
+    /// 控え（保存していない新しい書類）を開き直す。保存先はまだ無いまま。
+    fn open_draft(path: PathBuf) -> Result<(Document, Self), String> {
+        let draft = Draft::claim(path.clone()).map_err(|e| e.to_string())?;
+        let pkg = open_package(&path, &Limits::default()).map_err(|e| e.to_string())?;
+        let doc = load_package(&pkg).map_err(|e| e.to_string())?;
+        let mut save = Self::new_document();
+        save.linked = LinkedNumbers::new(&doc, load_links(&pkg));
+        save.had_links = !load_links(&pkg).is_empty();
+        save.pkg = Some(pkg);
+        // どの版とも違うので「未保存」になる。
+        save.saved_rev = u64::MAX;
+        save.draft = Some((draft, None));
+        Ok((doc, save))
+    }
+
     /// 拡張子で .txt・.md なら元のバイト列を読んで開く。それ以外は先頭バイトで .doc（OLE）・.rtf・.docx を分ける。
     pub fn open(path: PathBuf) -> Result<(Document, Self), String> {
+        if drafts::is_draft(&path) {
+            return Self::open_draft(path);
+        }
         let Some(md) = text_kind(&path) else {
             return Self::open_by_head(path);
         };
@@ -398,6 +423,7 @@ impl Autosave {
                 failed: None,
                 kept: None,
                 pending: None,
+                draft: None,
                 keep_unverified: false,
                 #[cfg(test)]
                 tamper: None,
@@ -494,6 +520,39 @@ impl Autosave {
             && self
                 .last_edit
                 .is_some_and(|t| now.duration_since(t) >= DELAY)
+    }
+
+    /// 控えを書く時か（保存先が無く、手が止まって `DELAY` 経った）。
+    pub fn draft_due(&self, rev: u64, now: Instant) -> bool {
+        self.path.is_none()
+            && self.dirty(rev)
+            && self.draft.as_ref().is_none_or(|(_, r)| *r != Some(rev))
+            && self
+                .last_edit
+                .is_some_and(|t| now.duration_since(t) >= DELAY)
+    }
+
+    /// shortcut: 画面のスレッドで作る。大きい新規書類で引っかかるようなら自動保存と同じ裏のスレッドへ。
+    pub fn write_draft(&mut self, ed: &Editor, rev: u64) -> Result<(), String> {
+        let mut job = self.job(ed);
+        job.verify = false;
+        let bytes = job.build(ed)?;
+        let failed = |e: std::io::Error| format!("控えを作れませんでした（{e}）");
+        if self.draft.is_none() {
+            self.draft = Some((Draft::new().map_err(failed)?, None));
+        }
+        if let Some((draft, at)) = &mut self.draft {
+            draft.write(&bytes).map_err(failed)?;
+            *at = Some(rev);
+        }
+        Ok(())
+    }
+
+    /// 保存した・捨てると決めた時に控えを消す。
+    pub fn discard_draft(&mut self) {
+        if let Some((draft, _)) = self.draft.take() {
+            draft.remove();
+        }
     }
 
     /// 止めている理由（外での変更は `external_change` が出す）。
@@ -656,6 +715,7 @@ impl Autosave {
                 self.held = None;
                 self.saved_rev = rev;
                 self.failed = None;
+                self.discard_draft();
                 Ok(())
             }
             Ok(Saved::External(_)) => {
