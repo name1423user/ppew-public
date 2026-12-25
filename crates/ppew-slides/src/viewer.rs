@@ -1066,6 +1066,15 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
+        // ⌘M / Ctrl+M: 新しいスライド（PowerPoint と同じ。文字の編集中でも）
+        if ks.key == "m" && m.secondary(cx) && !m.shift && !m.alt && self.mode.allows_edit() {
+            if editing {
+                self.exit_text(cx);
+            }
+            self.add_slide(None, cx);
+            cx.stop_propagation();
+            return;
+        }
         // 文字の編集中: 扱わないキー（文字そのもの）は入力の経路（IME）へ流す。ページ移動はしない。
         if editing {
             if self.text_key(event, cx) {
