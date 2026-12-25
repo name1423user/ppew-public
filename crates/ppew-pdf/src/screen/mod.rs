@@ -142,7 +142,8 @@ impl Render for PdfApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = shell::root()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key_down));
+            .on_key_down(cx.listener(Self::key_down))
+            .on_drop(cx.listener(Self::open_dropped));
         // 起動・読み込み中・失敗の画面でもキーが届くように、最初に根へ焦点を当てる。
         if !self.focused {
             self.focused = true;

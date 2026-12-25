@@ -752,11 +752,18 @@ fn relayout(pres: &Presentation, index: usize, layout: usize) -> Result<Slide, E
                     .map(|p| ph(&p.kind, p.idx))
             })
     }
+    fn kind_of(s: &Shape, old: Option<&crate::model::LayoutInfo>) -> Option<String> {
+        old?.placeholders
+            .iter()
+            .find(|p| p.shape.source == s.source)
+            .map(|p| p.kind.clone())
+    }
     let mut free: Vec<Option<&crate::model::LayoutPlaceholder>> =
         info.placeholders.iter().map(Some).collect();
     let mut shapes = info.decor.clone();
     for s in slide.shapes.iter().filter(|s| !s.inherited) {
-        let target = ph_of(s, old).and_then(|(g, idx)| {
+        let ph = ph_of(s, old);
+        let target = ph.and_then(|(g, idx)| {
             let fits = |p: &crate::model::LayoutPlaceholder| placeholder_group(&p.kind) == g;
             let pos = free
                 .iter()
@@ -765,7 +772,18 @@ fn relayout(pres: &Presentation, index: usize, layout: usize) -> Result<Slide, E
             free.get_mut(pos).and_then(Option::take)
         });
         let Some(p) = target else {
-            shapes.push(s.clone());
+            let mut kept = s.clone();
+            // 移し先の無い枠は、位置や書式の継ぎ元が無くなる。今の見た目のまま全部を書くように、
+            // 写し元を外す（外さないと開き直すと別の場所へ動く）
+            if let Some((_, idx)) = ph {
+                kept.placeholder
+                    .get_or_insert_with(|| crate::model::Placeholder {
+                        kind: kind_of(s, old).unwrap_or_default(),
+                        idx,
+                    });
+                kept.source = SourceRef::default();
+            }
+            shapes.push(kept);
             continue;
         };
         let mut n = Shape {
@@ -780,10 +798,27 @@ fn relayout(pres: &Presentation, index: usize, layout: usize) -> Result<Slide, E
         }
         shapes.push(n);
     }
-    shapes.extend(free.into_iter().flatten().map(|p| Shape {
-        inherited: false,
-        ..p.shape.clone()
-    }));
+    // 空で足す枠の id はレイアウトのものなので、スライドの図形と重ならない番号にする
+    // （重なると保存で番号が変わり、アニメーションなどの指し先がずれる）
+    let mut used = std::collections::HashSet::new();
+    // レイアウト由来の飾りは保存しないので、番号を避けなくてよい
+    for s in slide.shapes.iter().filter(|s| !s.inherited) {
+        collect_shape_ids(std::slice::from_ref(s), &mut used);
+    }
+    let mut next = used.iter().copied().max().unwrap_or(1);
+    for p in free.into_iter().flatten() {
+        let mut n = Shape {
+            inherited: false,
+            ..p.shape.clone()
+        };
+        if !used.insert(n.id) {
+            next = next.saturating_add(1);
+            n.id = next;
+            used.insert(next);
+        }
+        next = next.max(n.id);
+        shapes.push(n);
+    }
     let background = if slide.background == old.and_then(|o| o.background.clone()) {
         info.background.clone()
     } else {
@@ -1446,7 +1481,8 @@ mod tests {
         let s = &pres.slides[5];
         assert_eq!(s.background, None);
         let ids: Vec<u32> = s.shapes.iter().map(|x| x.id).collect();
-        assert_eq!(ids, [93, 10, 11, 50, 12, 10]);
+        // 空で足した枠は、重ならない番号にする
+        assert_eq!(ids, [93, 10, 11, 50, 12, 51]);
         // 無いレイアウト・スライドは断る
         assert_eq!(
             h.apply(

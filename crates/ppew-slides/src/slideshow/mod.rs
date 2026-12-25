@@ -184,6 +184,14 @@ impl Show {
         true
     }
 
+    /// 番号 `slide`（0 始まり）のスライドへ飛ぶ。非表示や範囲の外なら、その次の表示するスライドか最後の枚。
+    pub fn jump(&mut self, slide: usize, now: Instant) {
+        let pos = self.order.iter().position(|&i| i >= slide);
+        self.ended = false;
+        self.enter(pos.unwrap_or(self.order.len() - 1), None, now);
+        self.transition = None;
+    }
+
     /// 1手順戻る（動かさない）。
     pub fn back(&mut self) {
         self.transition = None;
@@ -741,6 +749,25 @@ mod tests {
         assert_eq!(show.look(2, t0), Look::Hidden);
         show.back();
         assert_eq!(show.slide(), 0);
+    }
+
+    #[test]
+    fn jump_goes_to_the_slide_or_the_next_shown_one() {
+        let mut p = Presentation {
+            slides: vec![Default::default(); 4],
+            ..Presentation::default()
+        };
+        p.slides[2].hidden = true;
+        let t0 = Instant::now();
+        let mut show = Show::new(Arc::new(p), t0).unwrap();
+        show.jump(1, t0);
+        assert_eq!(show.slide(), 1);
+        show.jump(2, t0);
+        assert_eq!(show.slide(), 3);
+        show.jump(0, t0);
+        assert_eq!(show.slide(), 0);
+        show.jump(usize::MAX, t0);
+        assert_eq!(show.slide(), 3);
     }
 
     #[test]

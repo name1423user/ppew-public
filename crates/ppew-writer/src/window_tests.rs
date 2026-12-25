@@ -1567,3 +1567,56 @@ fn secondary_enter_breaks_the_page_at_the_caret() {
     assert_eq!(a.para(1).props.page_break_before, Some(true));
     assert_eq!(a.read(|v| v.open.as_ref().unwrap().prepared.len()), 2);
 }
+
+#[test]
+fn another_document_opens_in_its_own_window_and_the_same_one_is_not_opened_twice() {
+    let desk = Desk::new("win-windows", "");
+    let other = desk.path.with_file_name("other.txt");
+    std::fs::write(&other, "べつ").unwrap();
+    let third = desk.path.with_file_name("third.txt");
+    std::fs::write(&third, "さんばん").unwrap();
+    let mut w = Win::open(1440., 900., |_, cx| WriterApp::new(cx, false, None));
+    // 起動画面の窓はそのまま使う。
+    w.update(|v, _, cx| v.open_path(other.clone(), cx));
+    w.settle();
+    assert_eq!(w.cx.cx.windows().len(), 1);
+    w.read(|v| assert_eq!(v.open.as_ref().unwrap().input.text(), "べつ"));
+    // 別の文書は新しい窓。いまの文書はそのまま。
+    w.update(|v, _, cx| v.open_path(third.clone(), cx));
+    w.settle();
+    assert_eq!(w.cx.cx.windows().len(), 2);
+    w.read(|v| assert_eq!(v.open.as_ref().unwrap().input.text(), "べつ"));
+    // もう開いている文書は増やさない。
+    w.update(|v, _, cx| v.open_path(third.clone(), cx));
+    w.settle();
+    assert_eq!(w.cx.cx.windows().len(), 2);
+}
+
+#[test]
+fn several_dropped_photos_go_into_the_document_in_order() {
+    let mut a = App::new("drop-photos", "あ");
+    let dir = Desk::new("drop-photos-files", "");
+    let png = |w: u8| {
+        let mut b = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13];
+        b.extend_from_slice(b"IHDR");
+        b.extend_from_slice(&[0, 0, 0, w, 0, 0, 0, 10, 8, 2, 0, 0, 0]);
+        b
+    };
+    let (one, two) = (
+        dir.path.with_file_name("1.png"),
+        dir.path.with_file_name("2.png"),
+    );
+    std::fs::write(&one, png(11)).unwrap();
+    std::fs::write(&two, png(22)).unwrap();
+    let at = a.at(0, 1);
+    a.win
+        .update(|v, _, cx| v.drop_files(&[one.clone(), two.clone()], at, cx));
+    a.win.settle();
+    let widths: Vec<u64> = a
+        .para(0)
+        .runs
+        .iter()
+        .filter_map(|r| r.new_image.as_ref().map(|i| i.cx))
+        .collect();
+    assert_eq!(widths, [11 * 9525, 22 * 9525]);
+}

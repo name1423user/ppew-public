@@ -50,9 +50,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use gpui::{
-    App, Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle, KeyDownEvent,
-    MouseButton, ObjectFit, Pixels, ScrollEvent, SharedString, UTF16Selection, Window,
-    WindowBounds, WindowOptions, canvas, div, img, prelude::*, px, size,
+    App, Bounds, Context, ElementInputHandler, EntityInputHandler, ExternalPaths, FocusHandle,
+    KeyDownEvent, MouseButton, ObjectFit, Pixels, ScrollEvent, SharedString, UTF16Selection,
+    Window, WindowBounds, WindowOptions, canvas, div, img, prelude::*, px, size,
 };
 use link_confirm::{Pending, Plan};
 use navigation::{OutlineState, parse_page_input};
@@ -2583,21 +2583,33 @@ impl PdfApp {
         let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
+            multiple: true,
             prompt: None,
         });
         cx.spawn_in(window, async move |_, cx| {
-            if let Ok(Ok(Some(mut v))) = rx.await
-                && let Some(p) = v.pop()
-            {
-                let _ = cx.update(|window, cx| {
-                    if open_window(Some(p), cx) && replace {
-                        window.remove_window();
-                    }
-                });
+            if let Ok(Ok(Some(v))) = rx.await {
+                let _ = cx.update(|window, cx| open_each(v, replace, window, cx));
             }
         })
         .detach();
+    }
+
+    /// 画面に落とした PDF は別の窓で開く（開いている文書の未保存の変更には触らない）。
+    fn open_dropped(
+        &mut self,
+        dropped: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let files = pdf_files(dropped);
+        if files.is_empty() {
+            self.error = Some(DROP_NOT_PDF_TEXT);
+            cx.notify();
+            return;
+        }
+        let replace = matches!(self.state, State::NoFile | State::Failed(_));
+        // いま描いている窓の中から窓を開くので、次の機会にする。
+        window.defer(cx, move |window, cx| open_each(files, replace, window, cx));
     }
 
     fn open_recent(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -2970,6 +2982,29 @@ fn set_app_menus(cx: &mut App) {
         file,
         edit,
     ]);
+}
+
+const DROP_NOT_PDF_TEXT: &str = "PDF のファイルを落としてください";
+
+/// 落とされた中の PDF（拡張子で見る。中身は開くときに確かめる）。
+fn pdf_files(dropped: &ExternalPaths) -> Vec<PathBuf> {
+    dropped
+        .paths()
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")))
+        .cloned()
+        .collect()
+}
+
+/// 1つずつ別の窓で開く。`replace` なら、開けた後で起動・失敗の画面の窓を閉じる。
+fn open_each(files: Vec<PathBuf>, replace: bool, window: &mut Window, cx: &mut App) {
+    let mut opened = false;
+    for p in files {
+        opened |= open_window(Some(p), cx);
+    }
+    if opened && replace {
+        window.remove_window();
+    }
 }
 
 fn open_window(path: Option<PathBuf>, cx: &mut App) -> bool {

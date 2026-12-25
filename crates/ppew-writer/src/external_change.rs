@@ -28,11 +28,6 @@ pub fn choices(state: External) -> Vec<(Choice, &'static str)> {
     v
 }
 
-/// 閉じる・開くときに問うか（保存していない変更がある）。
-pub fn ask_before_leaving(dirty: bool) -> bool {
-    dirty
-}
-
 impl Autosave {
     /// 1秒ごとに呼ぶ。通知を出し直す必要があれば真。
     pub fn poll(&mut self) -> bool {

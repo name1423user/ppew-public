@@ -25,6 +25,7 @@ mod resize;
 mod shape;
 mod transition;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Seek, Write};
 use std::path::Path;
@@ -33,7 +34,10 @@ use std::sync::Arc;
 
 use ppew_core::edit::{SlideFit, slide_fits};
 use ppew_core::links::{self, Link};
-use ppew_core::model::{Chart, Image, Presentation, Shape, ShapeKind, Slide, SourceRef};
+use ppew_core::model::{
+    AnimationStep, Chart, Effect, EffectStart, Image, Presentation, Shape, ShapeKind, Slide,
+    SourceRef,
+};
 use ppew_core::package::{Package, normalize_part_name, part_key, resolve_target};
 
 pub use new::{save_presentation_new, save_presentation_new_to_vec};
@@ -383,6 +387,8 @@ pub(crate) struct Ctx {
 }
 
 pub(crate) struct Writer<'a> {
+    /// このスライドで使ったグラフの部品（スライドの部品名, グラフの部品名）。
+    charts_used: HashSet<(String, String)>,
     pkg: &'a Package,
     base: &'a Presentation,
     /// 開いてからのスライドの大きさの変更。`base` には掛け済みで、元の木には [`Writer::doc`] が掛ける。
@@ -443,6 +449,7 @@ impl<'a> Writer<'a> {
         }
         let mut w = Writer {
             pkg,
+            charts_used: HashSet::new(),
             base,
             fits: slide_fits(base),
             base_shapes,
@@ -1175,7 +1182,7 @@ impl<'a> Writer<'a> {
         animation::write_timing(
             &mut root,
             tpl.map_or(&[][..], |t| &t.animation[..]),
-            &slide.animation,
+            &live_steps(&slide.animation, &ids),
         )?;
         fix_timing(&mut root, &ids);
         self.write_notes(part, slide.notes.as_ref(), base, tpl)?;
@@ -1419,7 +1426,10 @@ fn raw_text(e: &El) -> Vec<&[u8]> {
     e.kids
         .iter()
         .filter_map(|k| match k {
-            Kid::Raw(r) if !r.iter().all(u8::is_ascii_whitespace) => Some(r.as_slice()),
+            // `a:t` の中の空白は本文なので比べる（字下げの改行だけを無視する）
+            Kid::Raw(r) if e.name == "a:t" || !r.iter().all(u8::is_ascii_whitespace) => {
+                Some(r.as_slice())
+            }
             _ => None,
         })
         .collect()
@@ -1506,6 +1516,23 @@ fn unique_ids(tree: &mut El) {
         }
     }
     walk(tree, &mut used, &mut max);
+}
+
+/// 消した図形を指す動きを除いた手順。手順の先頭の効果が消えても、クリックで始まることは変えない。
+fn live_steps<'s>(steps: &'s [AnimationStep], ids: &HashSet<String>) -> Cow<'s, [AnimationStep]> {
+    let alive = |e: &Effect| ids.contains(&e.shape_id.to_string());
+    if steps.iter().all(|s| s.effects.iter().all(alive)) {
+        return Cow::Borrowed(steps);
+    }
+    let mut out = steps.to_vec();
+    for step in &mut out {
+        step.effects.retain(alive);
+        if let (true, Some(first)) = (step.on_click, step.effects.first_mut()) {
+            first.start = EffectStart::OnClick;
+        }
+    }
+    out.retain(|s| !s.effects.is_empty());
+    Cow::Owned(out)
 }
 
 fn shape_ids(tree: &El) -> HashSet<String> {
