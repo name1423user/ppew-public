@@ -297,6 +297,14 @@ pub enum Edit {
         anchor: crate::ChartAnchor,
         spec: crate::ChartSpec,
     },
+    /// 写真を足す（グラフと同じ並びの最後。移動・大きさは `MoveChart`、削除は `DeleteChart`）。
+    /// `data` は PNG・JPEG・GIF（`ppew_core::image::check_image` で確かめ、断るときは何も変えない）。
+    /// 画面は伸び縮みしない `ChartAnchor::OneCell` で渡す。
+    AddPicture {
+        sheet: u32,
+        anchor: crate::ChartAnchor,
+        data: std::sync::Arc<[u8]>,
+    },
     /// `charts` の `index` のグラフの種類・見た目・データ範囲を `spec` にする（`chart_spec` で読んだものを
     /// 変えて渡す）。描けないグラフ（未対応の種類・壊れたもの）は断る。
     SetChart {
@@ -1233,6 +1241,7 @@ impl Workbook {
                 return self.run_pivot(edit);
             }
             Edit::AddChart { .. }
+            | Edit::AddPicture { .. }
             | Edit::SetChart { .. }
             | Edit::MoveChart { .. }
             | Edit::DeleteChart { .. } => return self.run_chart(edit),

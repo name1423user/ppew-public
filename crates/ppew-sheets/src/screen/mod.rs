@@ -256,7 +256,15 @@ impl SheetsApp {
                     ]);
                     list.extend(NewKind::ALL.map(|k| (kind_row(k), Command::ChartKind(k))));
                 }
-                list.push(("グラフを削除", Command::ChartDelete));
+                if b.picture_selected() {
+                    list.extend([
+                        ("切り取り", Command::Cut),
+                        ("コピー", Command::Copy),
+                        ("画像を削除", Command::ChartDelete),
+                    ]);
+                } else {
+                    list.push(("グラフを削除", Command::ChartDelete));
+                }
                 v.command_rows(menu, &list, cx)
             }
             _ => {

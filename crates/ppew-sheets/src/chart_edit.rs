@@ -113,6 +113,8 @@ pub struct ChartDrag {
     pub start: (f32, f32),
     pub from: Rect,
     pub to: Rect,
+    /// 写真は四隅のドラッグで縦横比を保つ。
+    pub keep_ratio: bool,
 }
 
 /// 選んでいるグラフ（表示中のシートの何番目か）。
@@ -247,6 +249,36 @@ pub fn drag_rect(grip: Grip, from: Rect, d: (f32, f32)) -> Rect {
     }
 }
 
+/// `drag_rect` の四隅を縦横比を保つ形にする（動きの大きい方の倍率を両方に掛ける）。
+pub fn keep_ratio(grip: Grip, from: Rect, to: Rect) -> Rect {
+    let Grip::Corner { right, bottom } = grip else {
+        return to;
+    };
+    if from.w <= 0.0 || from.h <= 0.0 {
+        return to;
+    }
+    let (sx, sy) = (to.w / from.w, to.h / from.h);
+    let mut s = if (sx - 1.0).abs() > (sy - 1.0).abs() {
+        sx
+    } else {
+        sy
+    };
+    // 左・上の角を動かすときは 0 より前へ出さない
+    if !right {
+        s = s.min((from.x + from.w) / from.w);
+    }
+    if !bottom {
+        s = s.min((from.y + from.h) / from.h);
+    }
+    let (w, h) = (from.w * s, from.h * s);
+    Rect {
+        x: if right { from.x } else { from.x + from.w - w },
+        y: if bottom { from.y } else { from.y + from.h - h },
+        w,
+        h,
+    }
+}
+
 /// 四隅のつまみ（左上・右上・左下・右下の順。`r` と同じ座標）。
 pub fn handles(r: Rect) -> [Rect; 4] {
     let at = |x: f32, y: f32| Rect {
@@ -333,11 +365,17 @@ impl Book {
             return true;
         }
         self.list_menu = None;
+        let keep_ratio = self
+            .chart_views()
+            .views
+            .get(index)
+            .is_some_and(|v| v.picture);
         let drag = (!self.reader).then_some(ChartDrag {
             grip,
             start: (x, y),
             from: rect,
             to: rect,
+            keep_ratio,
         });
         self.chart_sel = Some(ChartSel { index, drag });
         true
@@ -348,7 +386,10 @@ impl Book {
         let Some(ChartSel { drag: Some(d), .. }) = &mut self.chart_sel else {
             return false;
         };
-        let to = drag_rect(d.grip, d.from, (x - d.start.0, y - d.start.1));
+        let mut to = drag_rect(d.grip, d.from, (x - d.start.0, y - d.start.1));
+        if d.keep_ratio {
+            to = keep_ratio(d.grip, d.from, to);
+        }
         let moved = to != d.to;
         d.to = to;
         moved
@@ -600,7 +641,7 @@ impl Book {
 
     /// グラフの操作を当てる。断られたら文言を通知に出して false。表の大きさ（グラフで延びる）と
     /// グラフの控えを作り直すため、全シートを古い印にする。
-    fn apply_chart(&mut self, edit: Edit) -> bool {
+    pub(crate) fn apply_chart(&mut self, edit: Edit) -> bool {
         let Some(doc) = &mut self.doc else {
             return false;
         };

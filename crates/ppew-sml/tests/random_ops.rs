@@ -61,6 +61,9 @@ fn edit(r: &mut Rng, wb: &Workbook) -> Edit {
     let sheet = r.n(u64::from(sheets)) as u32;
     let (at, count) = (r.row(), 1 + r.n(2) as i32);
     let c = r.col();
+    if r.n(10) == 0 {
+        return picture_edit(r, wb, sheet);
+    }
     match r.n(34) {
         0..=7 => Edit::SetInput {
             sheet,
@@ -270,6 +273,41 @@ fn edit(r: &mut Rng, wb: &Workbook) -> Edit {
     }
 }
 
+/// 写真の追加・移動・削除。
+fn picture_edit(r: &mut Rng, wb: &Workbook, sheet: u32) -> Edit {
+    let list = wb.chart_anchors(sheet);
+    let index = r.n(list.len().max(1) as u64) as usize;
+    let from = CellAnchor {
+        row: r.row(),
+        col: r.col(),
+        row_off: 0,
+        col_off: 0,
+    };
+    let (cx, cy) = (1 + r.n(2_000_000) as i64, 1 + r.n(2_000_000) as i64);
+    let one = ChartAnchor::OneCell { from, cx, cy };
+    match r.n(4) {
+        0 => Edit::DeleteChart { sheet, index },
+        1 => Edit::MoveChart {
+            sheet,
+            index,
+            anchor: match list.get(index) {
+                Some(ChartAnchor::TwoCell { .. }) => ChartAnchor::TwoCell { from, to: from },
+                _ => one,
+            },
+        },
+        _ => {
+            // ヘッダだけ読む 1x1 の PNG。末尾の長さで中身を区別する
+            let mut data = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01".to_vec();
+            data.resize(data.len() + r.n(3) as usize, 0);
+            Edit::AddPicture {
+                sheet,
+                anchor: one,
+                data: data.into(),
+            }
+        }
+    }
+}
+
 /// 保存の前後で変わってはいけないもの。
 fn snapshot(wb: &Workbook) -> String {
     let mut s = String::new();
@@ -305,6 +343,11 @@ fn snapshot(wb: &Workbook) -> String {
                 .collect::<Vec<_>>()
         );
         let _ = writeln!(s, "dv {:?}", wb.validations(i));
+        for c in wb.charts(i) {
+            if let ChartContent::Picture(p) = c.content {
+                let _ = writeln!(s, "pic {:?} {}", c.anchor, p.data.len());
+            }
+        }
     }
     s
 }

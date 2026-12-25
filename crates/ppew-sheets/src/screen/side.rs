@@ -83,6 +83,10 @@ impl SheetsApp {
         use chart_edit::ChartField;
         use format_panel::Field;
         b.chart_index()?;
+        // 写真には設定する物が無い。
+        if b.picture_selected() {
+            return None;
+        }
         let mut sec = div()
             .flex()
             .flex_col()

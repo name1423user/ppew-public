@@ -6,16 +6,20 @@
 //!   （`c:layout` など plotArea のほかの要素は残す）。
 //! - 足した: chart の部品・drawing のアンカー・関係・内容の種類を足す（drawing が無いシートには drawing も）。
 //! - 消した: アンカーと drawing の関係を外し、chart の部品とその関係を消す（空になった drawing は残す）。
+//! - 写真も同じ。足した画像は xl/media（同じ中身は1つ）に入れ、どの関係からも指されなくなった画像は
+//!   消す。置き方が元と違う写真（伸ばさない写真にした twoCell）はアンカーの要素ごと書き直す。
 
 use crate::Workbook;
 use crate::chart::{ChartAnchor, ChartContent, ChartSpec, SheetChart, StoredChart};
 use crate::save::{SaveError, esc};
 use ppew_core::model::{Chart, ChartKind, Color};
-use ppew_core::package::Package;
+use ppew_core::package::{Package, resolve_target};
 use ppew_ooxml::{PartChanges, SeriesRefs};
 use quick_xml::Reader;
 use quick_xml::events::Event;
+use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 const NS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 /// 作り直した軸の番号（plotArea の中の軸は作り直すときに全部入れ替えるので重ならない）。
@@ -352,9 +356,13 @@ pub(crate) fn chart_changes(
     changes: &mut PartChanges,
     removed: &mut Vec<String>,
     map: &crate::sheet_save::SheetMap,
+    relayout: &HashSet<u32>,
 ) -> Result<(), SaveError> {
     let open = wb.charts_open();
     let empty = Vec::new();
+    // 足した画像（中身 → 部品名）と、外した関係が指していた画像
+    let mut media: Vec<(Arc<[u8]>, String)> = Vec::new();
+    let mut dropped: Vec<String> = Vec::new();
     for s in 0..wb.charts.len() {
         let now = wb.charts.get(s).unwrap_or(&empty);
         // 写した複製は、写した部品の中身と比べる
@@ -368,15 +376,18 @@ pub(crate) fn chart_changes(
         let now = translated.as_ref().unwrap_or(now);
         let live = wb.charts(s as u32);
         // 開いた時の (drawing, 番号) で組む（作成・削除で並びの位置はずれる）
-        let mut moves: Vec<(String, usize, ChartAnchor)> = Vec::new();
+        // (drawing, 番号, 行き先, 動かしたか)
+        let mut moves: Vec<(String, usize, ChartAnchor, bool)> = Vec::new();
         let mut gone: Vec<(String, usize)> = Vec::new();
         for (c, l) in now.iter().zip(&live) {
             let Some(origin) = &c.origin else { continue };
             let Some(o) = was.iter().find(|o| o.origin.as_ref() == Some(origin)) else {
                 continue;
             };
-            if c.chart.anchor != o.chart.anchor {
-                moves.push((origin.0.clone(), origin.1, c.chart.anchor));
+            let moved = c.chart.anchor != o.chart.anchor;
+            let restretch = c.chart.content.is_picture() && relayout.contains(&(s as u32));
+            if moved || restretch {
+                moves.push((origin.0.clone(), origin.1, c.chart.anchor, moved));
             }
             if let (Some(now), Some(was), ChartContent::Chart(chart)) =
                 (&c.spec, &o.spec, &l.content)
@@ -394,6 +405,10 @@ pub(crate) fn chart_changes(
                 continue;
             }
             gone.push(origin.clone());
+            // 画像の部品はほかからも指せるので、最後に関係を見て消す
+            if o.chart.content.is_picture() {
+                continue;
+            }
             // 壊れたグラフは部品名が空。無い部品を消すと入口が断るので、あるものだけ
             for p in [o.chart.part.clone(), rels_name(&o.chart.part)] {
                 if !o.chart.part.is_empty() && pkg.contains(&p) && !removed.contains(&p) {
@@ -408,8 +423,8 @@ pub(crate) fn chart_changes(
         for d in drawings {
             let mut xml = load(pkg, changes, d)?.ok_or(SaveError::Broken("drawing を読めない"))?;
             // 先に動かす（開いた時の番号のまま数えられるように）、次に消す
-            for (_, nth, to) in moves.iter().filter(|m| &m.0 == d) {
-                xml = move_anchor(&xml, *nth, to)?;
+            for (_, nth, to, moved) in moves.iter().filter(|m| &m.0 == d) {
+                xml = move_anchor(&xml, *nth, to, *moved)?;
             }
             let nths: Vec<usize> = gone.iter().filter(|g| &g.0 == d).map(|g| g.1).collect();
             if !nths.is_empty() {
@@ -418,6 +433,7 @@ pub(crate) fn chart_changes(
                 let rp = rels_name(d);
                 if let Some(mut rels) = load(pkg, changes, &rp)? {
                     for id in ids {
+                        dropped.extend(image_target(&rels, d, &id));
                         rels = drop_rel(&rels, &id)?;
                     }
                     changes.insert(rp, rels.into_bytes());
@@ -436,7 +452,70 @@ pub(crate) fn chart_changes(
                 .get(s)
                 .ok_or(SaveError::Broken("グラフのシートが無い"))?;
             let drawing = copy.and_then(|c| c.drawing()).cloned();
-            add_charts(pkg, changes, sheet, drawing, &added)?;
+            add_charts(pkg, changes, sheet, drawing, &added, &mut media)?;
+        }
+    }
+    sweep_media(pkg, changes, removed, dropped)
+}
+
+/// 関係 `id` が指す画像の部品（画像でない関係は `None`）。
+fn image_target(rels: &str, from: &str, id: &str) -> Option<String> {
+    let els = elements(rels.as_bytes())?;
+    let e = els.iter().find(|e| e.attr("Id") == Some(id))?;
+    let ty = e.attr("Type")?;
+    if !(ty.ends_with("/image") || ty.ends_with("/hdphoto"))
+        || e.attr("TargetMode") == Some("External")
+    {
+        return None;
+    }
+    resolve_target(from, e.attr("Target")?).ok()
+}
+
+/// どの関係からも指されなくなった画像を消す。複製で共有している画像は、消したシートの側で
+/// 消すと決まっていても残す。
+fn sweep_media(
+    pkg: &Package,
+    changes: &PartChanges,
+    removed: &mut Vec<String>,
+    dropped: Vec<String>,
+) -> Result<(), SaveError> {
+    let media = |p: &str| p.to_ascii_lowercase().starts_with("/xl/media/");
+    if dropped.is_empty() && !removed.iter().any(|p| media(p)) {
+        return Ok(());
+    }
+    let gone: HashSet<String> = removed.iter().map(|p| p.to_ascii_lowercase()).collect();
+    let rels: BTreeSet<&str> = pkg
+        .part_names()
+        .chain(changes.keys().map(String::as_str))
+        .filter(|p| p.ends_with(".rels") && !gone.contains(&p.to_ascii_lowercase()))
+        .collect();
+    let mut used = HashSet::new();
+    for rp in rels {
+        let Some((dir, file)) = rp.rsplit_once("/_rels/") else {
+            continue;
+        };
+        let from = format!("{dir}/{}", file.trim_end_matches(".rels"));
+        let Some(xml) = load(pkg, changes, rp)? else {
+            continue;
+        };
+        let els = elements(xml.as_bytes()).ok_or(SaveError::Broken("関係の部品を読めない"))?;
+        for e in &els {
+            if e.attr("TargetMode") != Some("External")
+                && let Some(t) = e.attr("Target")
+                && let Ok(t) = resolve_target(&from, t)
+            {
+                used.insert(t.to_ascii_lowercase());
+            }
+        }
+    }
+    removed.retain(|p| !media(p) || !used.contains(&p.to_ascii_lowercase()));
+    for p in dropped {
+        if media(&p)
+            && pkg.contains(&p)
+            && !used.contains(&p.to_ascii_lowercase())
+            && !removed.iter().any(|r| r.eq_ignore_ascii_case(&p))
+        {
+            removed.push(p);
         }
     }
     Ok(())
@@ -543,6 +622,7 @@ fn add_charts(
     sheet: &str,
     copied: Option<String>,
     added: &[(&StoredChart, &SheetChart)],
+    media: &mut Vec<(Arc<[u8]>, String)>,
 ) -> Result<(), SaveError> {
     // 1シートに drawing は1つまで。画像だけの drawing もあるので、シートの関係から探す
     let existing = copied.or_else(|| {
@@ -575,6 +655,30 @@ fn add_charts(
     };
     let mut xml = load(pkg, changes, &drawing)?.ok_or(SaveError::Broken("drawing を読めない"))?;
     for (c, l) in added {
+        if let ChartContent::Picture(pic) = &l.content {
+            let Some(ext) = pic.format else {
+                continue;
+            };
+            let part = match media.iter().find(|m| m.0 == pic.data) {
+                Some(m) => m.1.clone(),
+                None => {
+                    let part = (1u32..)
+                        .map(|n| format!("/xl/media/image{n}.{ext}"))
+                        .find(|p| !pkg.contains(p) && !changes.contains_key(p))
+                        .unwrap_or_default();
+                    changes.insert(part.clone(), pic.data.to_vec());
+                    add_default(pkg, changes, ext)?;
+                    media.push((pic.data.clone(), part.clone()));
+                    part
+                }
+            };
+            let file = part.rsplit('/').next().unwrap_or("");
+            let target = format!("../media/{file}");
+            let id = link(pkg, changes, &drawing, "image", &target)?;
+            let anchor = &c.chart.anchor;
+            xml = add_anchor(&xml, anchor, |p, n| picture_xml(p, n, anchor, &id))?;
+            continue;
+        }
         let (Some(spec), ChartContent::Chart(chart)) = (&c.spec, &l.content) else {
             continue;
         };
@@ -592,7 +696,7 @@ fn add_charts(
             "chart",
             &format!("../charts/{file}"),
         )?;
-        xml = add_anchor(&xml, &c.chart.anchor, &id)?;
+        xml = add_anchor(&xml, &c.chart.anchor, |p, n| frame_xml(p, n, &id))?;
     }
     changes.insert(drawing, xml.into_bytes());
     Ok(())
@@ -642,8 +746,33 @@ fn add_drawing_tag(xml: &str, id: &str) -> Result<String, SaveError> {
     )
 }
 
-/// drawing の終わりにグラフのアンカーを足す。`cNvPr` の id は drawing の中の最大 +1。
-fn add_anchor(xml: &str, anchor: &ChartAnchor, rid: &str) -> Result<String, SaveError> {
+/// 内容の種類の `Default` を足す（その拡張子が無ければ）。
+fn add_default(pkg: &Package, changes: &mut PartChanges, ext: &str) -> Result<(), SaveError> {
+    let ct = load(pkg, changes, CT_PART)?.ok_or(SaveError::Broken("[Content_Types].xml が無い"))?;
+    let els = elements(ct.as_bytes()).ok_or(SaveError::Broken("[Content_Types].xml を読めない"))?;
+    let root = els
+        .first()
+        .ok_or(SaveError::Broken("[Content_Types].xml が空"))?;
+    let has = els.iter().any(|e| {
+        e.name() == "Default"
+            && e.attr("Extension")
+                .is_some_and(|x| x.eq_ignore_ascii_case(ext))
+    });
+    if !has {
+        let p = root.prefix();
+        let el = format!("<{p}Default Extension=\"{ext}\" ContentType=\"image/{ext}\"/>");
+        changes.insert(CT_PART.to_string(), insert_end(&ct, root, &el).into_bytes());
+    }
+    Ok(())
+}
+
+/// drawing の終わりにアンカーを足す。`object` は中身の要素（接頭辞, `cNvPr` の id）。id は
+/// drawing の中の最大 +1。
+fn add_anchor(
+    xml: &str,
+    anchor: &ChartAnchor,
+    object: impl FnOnce(&str, u32) -> String,
+) -> Result<String, SaveError> {
     let els = elements(xml.as_bytes()).ok_or(SaveError::Broken("drawing を読めない"))?;
     let root = els.first().ok_or(SaveError::Broken("drawing が空"))?;
     let id = els
@@ -654,7 +783,15 @@ fn add_anchor(xml: &str, anchor: &ChartAnchor, rid: &str) -> Result<String, Save
         .unwrap_or(1)
         .saturating_add(1);
     let p = root.prefix();
-    let (tag, place) = match anchor {
+    let (tag, place) = place_xml(p, anchor);
+    let object = object(p, id);
+    let el = format!("<{p}{tag}>{place}{object}<{p}clientData/></{p}{tag}>");
+    Ok(insert_end(xml, root, &el))
+}
+
+/// アンカーの要素の名前と、位置の子要素。
+fn place_xml(p: &str, anchor: &ChartAnchor) -> (&'static str, String) {
+    match anchor {
         ChartAnchor::TwoCell { from, to } => (
             "twoCellAnchor",
             format!("{}{}", cell_xml(p, "from", from), cell_xml(p, "to", to)),
@@ -670,12 +807,23 @@ fn add_anchor(xml: &str, anchor: &ChartAnchor, rid: &str) -> Result<String, Save
             "absoluteAnchor",
             format!("<{p}pos x=\"{x}\" y=\"{y}\"/><{p}ext cx=\"{cx}\" cy=\"{cy}\"/>"),
         ),
+    }
+}
+
+fn frame_xml(p: &str, id: u32, rid: &str) -> String {
+    format!(
+        "<{p}graphicFrame macro=\"\"><{p}nvGraphicFramePr><{p}cNvPr id=\"{id}\" name=\"Chart {id}\"/><{p}cNvGraphicFramePr/></{p}nvGraphicFramePr><{p}xfrm><a:off xmlns:a=\"{NS_A}\" x=\"0\" y=\"0\"/><a:ext xmlns:a=\"{NS_A}\" cx=\"0\" cy=\"0\"/></{p}xfrm><a:graphic xmlns:a=\"{NS_A}\"><a:graphicData uri=\"{NS_C}\"><c:chart xmlns:c=\"{NS_C}\" xmlns:r=\"{REL}\" r:id=\"{rid}\"/></a:graphicData></a:graphic></{p}graphicFrame>"
+    )
+}
+
+fn picture_xml(p: &str, id: u32, anchor: &ChartAnchor, rid: &str) -> String {
+    let (cx, cy) = match anchor {
+        ChartAnchor::OneCell { cx, cy, .. } | ChartAnchor::Absolute { cx, cy, .. } => (*cx, *cy),
+        ChartAnchor::TwoCell { .. } => (0, 0),
     };
-    let frame = format!(
-        "<{p}graphicFrame macro=\"\"><{p}nvGraphicFramePr><{p}cNvPr id=\"{id}\" name=\"Chart {id}\"/><{p}cNvGraphicFramePr/></{p}nvGraphicFramePr><{p}xfrm><a:off xmlns:a=\"{NS_A}\" x=\"0\" y=\"0\"/><a:ext xmlns:a=\"{NS_A}\" cx=\"0\" cy=\"0\"/></{p}xfrm><a:graphic xmlns:a=\"{NS_A}\"><a:graphicData uri=\"{NS_C}\"><c:chart xmlns:c=\"{NS_C}\" xmlns:r=\"{REL}\" r:id=\"{rid}\"/></a:graphicData></a:graphic></{p}graphicFrame><{p}clientData/>"
-    );
-    let el = format!("<{p}{tag}>{place}{frame}</{p}{tag}>");
-    Ok(insert_end(xml, root, &el))
+    format!(
+        "<{p}pic xmlns:a=\"{NS_A}\" xmlns:r=\"{REL}\"><{p}nvPicPr><{p}cNvPr id=\"{id}\" name=\"Picture {id}\"/><{p}cNvPicPr><a:picLocks noChangeAspect=\"1\"/></{p}cNvPicPr></{p}nvPicPr><{p}blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></{p}blipFill><{p}spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></{p}spPr></{p}pic>"
+    )
 }
 
 /// 新しいグラフの部品（D-057 の形。CT_Chart の順: title・autoTitleDeleted・plotArea・legend・…）。
@@ -699,7 +847,7 @@ fn new_chart_xml(spec: &ChartSpec, chart: &Chart, refs: &[SeriesRefs]) -> String
 
 // ===== drawing のアンカー =====
 
-/// drawing の中のグラフのアンカー（chart.rs の `anchors` と同じ数え方）。
+/// drawing の中のグラフ・写真のアンカー（chart.rs の `anchors` と同じ数え方）。
 fn chart_anchors(els: &[El]) -> Vec<&El> {
     // 外側にアンカーの無いアンカー（mc:AlternateContent で包んだものも数える。anchors と同じ）。
     // アンカーの中は飛ばし、Fallback の中のアンカーは数えない（1回の走査で済ませる）
@@ -707,7 +855,8 @@ fn chart_anchors(els: &[El]) -> Vec<&El> {
     let (mut out, mut i, mut fallback_end) = (Vec::new(), 0, 0);
     while let Some(e) = els.get(i) {
         if named(e.name()) {
-            if i >= fallback_end && chart_rid(els, e).is_some() {
+            let object = chart_rid(els, e).is_some() || picture_rid(els, e).is_some();
+            if i >= fallback_end && object {
                 out.push(e);
             }
             i = e.end;
@@ -741,8 +890,26 @@ fn chart_rid<'a>(els: &'a [El], a: &El) -> Option<&'a str> {
     None
 }
 
-/// 開いた時の番号 `nths` のグラフのアンカーを外す。包んだアンカーは外側の mc:AlternateContent ごと。
-/// 戻り値は外したグラフの r:id。
+/// アンカー直下の `pic` の r:embed。
+fn picture_rid<'a>(els: &'a [El], a: &El) -> Option<&'a str> {
+    children(els, a)
+        .filter(|e| e.name() == "pic")
+        .flat_map(|pic| children(els, pic).filter(|e| e.name() == "blipFill"))
+        .flat_map(|fill| children(els, fill).filter(|e| e.name() == "blip"))
+        .find_map(|blip| blip.attr("embed"))
+}
+
+/// 関係を指す属性の値。
+fn ref_ids(els: &[El]) -> impl Iterator<Item = &str> {
+    els.iter().flat_map(|e| {
+        ["embed", "link", "id"]
+            .into_iter()
+            .filter_map(|k| e.attr(k))
+    })
+}
+
+/// 開いた時の番号 `nths` のアンカーを外す。包んだアンカーは外側の mc:AlternateContent ごと。
+/// 戻り値は、外した中にしか無い関係の Id（ほかのアンカーが使う関係は残す）。
 fn drop_anchors(xml: &str, nths: &[usize]) -> Result<(String, Vec<String>), SaveError> {
     let els = elements(xml.as_bytes()).ok_or(SaveError::Broken("drawing を読めない"))?;
     let list = chart_anchors(&els);
@@ -756,18 +923,43 @@ fn drop_anchors(xml: &str, nths: &[usize]) -> Result<(String, Vec<String>), Save
             .find(|e| e.name() == "AlternateContent" && e.contains(a))
             .unwrap_or(a);
         edits.push((outer.span.clone(), String::new()));
-        ids.extend(chart_rid(&els, a).map(str::to_string));
+        ids.extend(ref_ids(outer.descendants(&els)).map(str::to_string));
     }
-    Ok((splice(xml, edits), ids))
+    let out = splice(xml, edits);
+    let left = elements(out.as_bytes()).ok_or(SaveError::Broken("drawing を読めない"))?;
+    let used: HashSet<&str> = ref_ids(&left).collect();
+    ids.sort();
+    ids.dedup();
+    ids.retain(|i| !used.contains(i.as_str()));
+    Ok((out, ids))
 }
 
 /// drawing の中の `nth` 番目のグラフのアンカー（chart.rs の `anchors` と同じ数え方）の位置を書き換える。
-fn move_anchor(xml: &str, nth: usize, to: &ChartAnchor) -> Result<String, SaveError> {
+/// 置き方の種類が元の要素と違えば要素ごと書き直し、同じなら動かしたときだけ位置を書き換える。
+fn move_anchor(xml: &str, nth: usize, to: &ChartAnchor, moved: bool) -> Result<String, SaveError> {
     let broken = SaveError::Broken("drawing を読めない");
     let els = elements(xml.as_bytes()).ok_or(broken)?;
     let anchor = *chart_anchors(&els)
         .get(nth)
         .ok_or(SaveError::Broken("グラフのアンカーが無い"))?;
+    let (kind, place) = place_xml(anchor.prefix(), to);
+    if anchor.name() != kind {
+        let (_, mut attrs, _) = crate::layout_save::read_tag(xml, anchor.span.start)?;
+        attrs.retain(|a| a.0 != "editAs");
+        let qname = format!("{}{kind}", anchor.prefix());
+        let mut new = crate::layout_save::tag(&qname, &attrs, false);
+        new.push_str(&place);
+        for e in children(&els, anchor) {
+            if !matches!(e.name(), "from" | "to" | "pos" | "ext") {
+                new.push_str(xml.get(e.span.clone()).unwrap_or(""));
+            }
+        }
+        new.push_str(&format!("</{qname}>"));
+        return Ok(splice(xml, vec![(anchor.span.clone(), new)]));
+    }
+    if !moved {
+        return Ok(xml.to_string());
+    }
     let mut edits = Vec::new();
     let mut put = |name: &str, f: &dyn Fn(&str) -> String| {
         if let Some(e) = child(&els, anchor, name) {
@@ -1428,7 +1620,7 @@ mod tests {
             cx: 30,
             cy: 40,
         };
-        let out = move_anchor(x, 0, &to).unwrap();
+        let out = move_anchor(x, 0, &to, true).unwrap();
         assert_eq!(
             out,
             x.replace(
@@ -1436,7 +1628,7 @@ mod tests {
                 r#"<xdr:pos x="10" y="20"/><xdr:ext cx="30" cy="40"/>"#
             )
         );
-        assert!(move_anchor(x, 1, &to).is_err());
+        assert!(move_anchor(x, 1, &to, true).is_err());
     }
 
     #[test]
@@ -1456,7 +1648,7 @@ mod tests {
             cx: 9,
             cy: 9,
         };
-        let out = move_anchor(&x, 1, &to).unwrap();
+        let out = move_anchor(&x, 1, &to, true).unwrap();
         let moved = plain.replace(
             r#"<xdr:pos x="2" y="2"/><xdr:ext cx="2" cy="2"/>"#,
             r#"<xdr:pos x="9" y="9"/><xdr:ext cx="9" cy="9"/>"#,

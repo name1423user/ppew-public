@@ -48,6 +48,8 @@ pub enum Command {
     AutoSum,
     /// 選んだグラフの種類を変える・削除・凡例の出し入れ。
     ChartKind(NewKind),
+    /// 写真をファイルから入れる（何枚でも）。
+    InsertPicture,
     ChartDelete,
     ChartLegend,
     ChartGridlines,
@@ -364,7 +366,11 @@ pub fn entries() -> Vec<Entry> {
         );
     }
     for (c, name, kw) in [
-        (ChartDelete, "グラフを削除", "ぐらふ さくじょ delete chart"),
+        (
+            ChartDelete,
+            "グラフ・画像を削除",
+            "ぐらふ がぞう 写真 しゃしん さくじょ delete chart picture",
+        ),
         (
             ChartLegend,
             "グラフの凡例の表示を切り替え",
@@ -687,6 +693,12 @@ pub fn entries() -> Vec<Entry> {
             "",
         );
     }
+    add(
+        InsertPicture,
+        "画像を挿入".into(),
+        "がぞう そうにゅう 写真 しゃしん image picture photo",
+        "",
+    );
     // 履歴・ファイル・画面
     add(
         Undo,

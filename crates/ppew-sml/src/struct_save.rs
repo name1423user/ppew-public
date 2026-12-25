@@ -201,10 +201,16 @@ pub(crate) fn guard(wb: &Workbook, map: &SheetMap) -> Result<(), SaveError> {
                 .and_then(|k| wb.charts_open().get(k))
                 .map_or(&[][..], Vec::as_slice),
         };
-        now.len() != was.len()
-            || now.iter().zip(was).any(|(a, b)| {
-                a.origin != b.origin || a.chart.anchor != b.chart.anchor || a.spec != b.spec
-            })
+        // 写真は chart_save が挿入削除の後に当てるので数えない
+        let charts = |c: &&crate::chart::StoredChart| !c.chart.content.is_picture();
+        now.iter().filter(charts).count() != was.iter().filter(charts).count()
+            || now
+                .iter()
+                .filter(charts)
+                .zip(was.iter().filter(charts))
+                .any(|(a, b)| {
+                    a.origin != b.origin || a.chart.anchor != b.chart.anchor || a.spec != b.spec
+                })
     });
     if edited {
         return Err(no(

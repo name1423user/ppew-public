@@ -188,6 +188,7 @@ impl Doc {
                 | Edit::AddSheet { .. }
                 | Edit::DuplicateSheet { .. }
                 | Edit::AddChart { .. }
+                | Edit::AddPicture { .. }
                 | Edit::AddPivot { .. }
                 | Edit::AddCondFormat { .. }
                 | Edit::AddValidation { .. }
@@ -423,6 +424,8 @@ pub struct Book {
     pub charts: crate::chart_render::ChartCache,
     /// 選んでいるグラフ（表示中のシートの番号）とドラッグの途中。
     pub chart_sel: Option<crate::chart_edit::ChartSel>,
+    /// この本でコピーした写真と大きさ（EMU）。貼るときに大きさを引き継ぐ。
+    pub pic_clip: Option<(std::sync::Arc<[u8]>, i64, i64)>,
     /// 前の版をのぞく画面の「いまと違うセル」の印（シート, 行, 列。0 始まり）。
     pub version_marks: Vec<(usize, usize, usize)>,
 }
@@ -467,6 +470,7 @@ impl Book {
             exporting_pdf: false,
             charts: Default::default(),
             chart_sel: None,
+            pic_clip: None,
             version_marks: Vec::new(),
         }
     }
