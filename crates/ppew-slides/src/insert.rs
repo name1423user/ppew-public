@@ -414,12 +414,22 @@ fn detach(pres: &Presentation, slide: usize, s: &mut Shape) {
         return;
     }
     let layout = pres.slides.get(slide).and_then(|x| x.layout);
-    let same =
+    // 同じ枠を持つスライドのレイアウトで継ぎ元を見る。切り取って無くなった枠は、元の部品のスライドで見る
+    // （レイアウトを変えたスライドは部品が同じでも継ぎ元が違うので、枠そのものを先に探す）
+    let holders: Vec<_> = pres
+        .slides
+        .iter()
+        .filter(|x| x.shapes.iter().any(|t| t.source == s.source))
+        .collect();
+    let same = if holders.is_empty() {
         pres.slides.iter().any(|x| {
             x.layout == layout && !x.source.part.is_empty() && x.source.part == s.source.part
-        }) || layout
-            .and_then(|l| pres.layouts.get(l))
-            .is_some_and(|l| l.part == s.source.part);
+        })
+    } else {
+        holders.iter().any(|x| x.layout == layout)
+    } || layout
+        .and_then(|l| pres.layouts.get(l))
+        .is_some_and(|l| l.part == s.source.part);
     if !same {
         s.placeholder = None;
         s.source = SourceRef::default();

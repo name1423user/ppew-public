@@ -953,6 +953,20 @@ impl<'a> Writer<'a> {
     /// 部品 `part` の関係の内部の（種類, 関係先）。キャッシュに無い関係は読んで関係先だけ取り出し、木はすぐ捨てる
     /// （全部の `.rels` を保存の終わりまで持たない）。読めない関係は辿らない（その先の部品はそのまま残る）。
     /// 木が大きすぎるときは `Err`（届く部品を決められないまま消さないため）。
+    /// 開いた時のスライド部品 `part` が使っていたレイアウト（`part_key`）。
+    pub(super) fn base_layout(&self, part: &str) -> Option<String> {
+        let slide = self.base_slides.get(&part_key(part))?;
+        let layout = self.base.layouts.get(slide.layout?)?;
+        Some(part_key(&layout.part))
+    }
+
+    /// スライド部品 `part` が今使うレイアウト（`part_key`）。
+    pub(super) fn layout_of(&mut self, part: &str) -> Result<Option<String>, SaveError> {
+        let rels = self.rel_targets(part)?;
+        let layout = rels.into_iter().find(|(ty, _)| ty == REL_LAYOUT);
+        Ok(layout.map(|(_, t)| part_key(&t)))
+    }
+
     fn rel_targets(&mut self, part: &str) -> Result<Vec<(String, String)>, SaveError> {
         if let Some(r) = self.rels.get(&part_key(part)) {
             return Ok(r.internal_by("Type"));

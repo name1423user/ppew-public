@@ -511,7 +511,9 @@ impl Writer<'_> {
             .and_then(|n| n.child("p:ph"))
             .is_some();
         if has_ph && self.is_layout_part(&s.source.part) {
-            return self.placeholder_shape(ctx, src, b, s).map(Some);
+            let mut el = self.placeholder_shape(ctx, src, b, s)?;
+            self.keep_position(ctx, &mut el, s)?;
+            return Ok(Some(el));
         }
         let ancestors: Vec<&El> = (0..path.len())
             .filter_map(|i| doc.root.at(path.get(..i)?))
@@ -550,6 +552,9 @@ impl Writer<'_> {
         }
         if s != b {
             self.patch_shape(ctx, &mut el, b, s, cross)?;
+        }
+        if has_ph {
+            self.keep_position(ctx, &mut el, s)?;
         }
         Ok(Some(el))
     }
@@ -636,6 +641,25 @@ impl Writer<'_> {
             }
         }
         if b.transform != s.transform {
+            set_xfrm(el, &s.transform);
+        }
+        Ok(())
+    }
+
+    /// 位置を継承するプレースホルダーを、開いた時と違うレイアウトのスライドへ写すと貼り先の位置へ
+    /// 動く。そのときだけ今の位置を書く。
+    fn keep_position(&mut self, ctx: &Ctx, el: &mut El, s: &Shape) -> Result<(), SaveError> {
+        let own = el.child("p:spPr").and_then(|p| p.child("a:xfrm")).is_some();
+        if el.name != "p:sp" || own {
+            return Ok(());
+        }
+        // 写し元は開いた時のレイアウトで見る（保存中にレイアウトの関係を書き換えるため）
+        let from = if self.is_layout_part(&s.source.part) {
+            Some(part_key(&s.source.part))
+        } else {
+            self.base_layout(&s.source.part)
+        };
+        if from.is_some() && from != self.layout_of(&ctx.target)? {
             set_xfrm(el, &s.transform);
         }
         Ok(())
@@ -1184,17 +1208,18 @@ impl Writer<'_> {
             tx.ensure("a:lstStyle", TX_ORDER);
         }
         let orig_ps: Vec<El> = tx.els().filter(|e| e.name == "a:p").cloned().collect();
-        // 同じ書式の元の `a:rPr` を探すための一覧（同じ文字の中だけ。継承の元が同じなので）
-        let mut pool: Vec<(Option<El>, RunProps)> = Vec::new();
+        // 同じ書式の元の `a:rPr` を探すための一覧（同じ文字の同じ深さの段落だけ。深さが違うと継承の元が違う）
+        let mut pool = Vec::new();
         for (j, p) in base.map_or(&[][..], |b| &b.paragraphs).iter().enumerate() {
             match orig_ps.get(j) {
                 Some(raw) => {
                     for (r, kid) in p.runs.iter().zip(run_kids(raw)) {
-                        pool.push((kid.child("a:rPr").cloned(), r.props.clone()));
+                        pool.push((p.level, (kid.child("a:rPr").cloned(), r.props.clone())));
                     }
-                    pool.push((raw.child("a:endParaRPr").cloned(), p.end_props.clone()));
+                    let end = raw.child("a:endParaRPr").cloned();
+                    pool.push((p.level, (end, p.end_props.clone())));
                 }
-                None => pool.push((None, p.end_props.clone())),
+                None => pool.push((p.level, (None, p.end_props.clone()))),
             }
         }
         let mut new_ps = Vec::new();
@@ -1210,7 +1235,12 @@ impl Writer<'_> {
                 let t = j.min(b.paragraphs.len().checked_sub(1)?);
                 Some((orig_ps.get(t), b.paragraphs.get(t)?))
             });
-            new_ps.push(self.paragraph_el(ctx, p, tpl, &pool)?);
+            let same_level: Vec<_> = pool
+                .iter()
+                .filter(|(level, _)| *level == p.level)
+                .map(|(_, entry)| entry.clone())
+                .collect();
+            new_ps.push(self.paragraph_el(ctx, p, tpl, &same_level)?);
         }
         if new_ps.is_empty() {
             new_ps.push(El::new("a:p"));
@@ -1756,6 +1786,37 @@ mod tests {
             text: text.to_owned(),
             props,
         }
+    }
+
+    #[test]
+    fn write_text_does_not_copy_format_across_levels() {
+        // 深さ0の段落は書式なし（継承で同じ）。深さ1の段落へ足した文字は継承先が違うので写さない
+        let (pkg, pres) = load(fixture_bytes());
+        let mut w = Writer::new(&pkg, &pres).unwrap();
+        let mut tx = parse(
+            r#"<p:txBody><a:bodyPr/><a:p/><a:p><a:pPr lvl="1"/><a:endParaRPr sz="1200"/></a:p></p:txBody>"#,
+        );
+        let props = RunProps {
+            size: 1200,
+            ..RunProps::default()
+        };
+        let para = |level| Paragraph {
+            level,
+            end_props: props.clone(),
+            ..Paragraph::default()
+        };
+        let base = TextBody {
+            paragraphs: vec![para(0), para(1)],
+            ..default_body()
+        };
+        let mut now = base.clone();
+        now.paragraphs[1].runs.push(Run {
+            text: "y".to_owned(),
+            props: props.clone(),
+        });
+        w.write_text(&ctx(SLIDE1), &mut tx, Some(&base), &now, false)
+            .unwrap();
+        assert!(xml(&tx).contains(r#"<a:r><a:rPr sz="1200"/><a:t>y</a:t></a:r>"#));
     }
 
     #[test]
