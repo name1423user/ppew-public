@@ -62,10 +62,10 @@ use std::ops::Range;
 
 use format_panel::{FormatCmd, Inspect};
 use gpui::{
-    App, Bounds, ClipboardItem, Context, EntityInputHandler, FocusHandle, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Rgba,
-    ScrollEvent, UTF16Selection, Window, WindowBounds, WindowOptions, canvas, div, point,
-    prelude::*, px, size,
+    App, Bounds, ClipboardItem, Context, EntityInputHandler, ExternalPaths, FocusHandle,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions,
+    Pixels, Rgba, ScrollEvent, UTF16Selection, Window, WindowBounds, WindowOptions, canvas, div,
+    point, prelude::*, px, size,
 };
 use grid::{CellSource, DemoSource, HDR_H, HDR_W, ROW_H};
 use sheet_view::{Book, Pane, PaneKey};
@@ -532,6 +532,18 @@ impl SheetsApp {
         window.focus(&self.focus, cx);
         self.file_opened(cx);
         cx.notify();
+    }
+
+    /// 落としたファイルを開く。起動画面ならこのウィンドウで、ほかは新しいウィンドウで（今の表は置き換えない）。
+    // mutants: untested — GPUI のドロップとウィンドウの配線
+    fn drop_files(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        for path in paths.iter().cloned() {
+            if matches!(self.phase, Phase::Start { .. }) {
+                self.open(path, window, cx);
+            } else {
+                cx.defer(|cx| open_window(Some(path.into_os_string()), cx));
+            }
+        }
     }
 
     // mutants: untested — ファイルの選択画面（prompt_for_paths）の結果を open に渡すだけ。Ok(Err) の腕は eprintln の有無だけ違う
@@ -2519,7 +2531,7 @@ impl Render for SheetsApp {
                 .child(v.title_bar(cx))
                 .child(div().flex_1().min_h_0().child(body))
         };
-        match &self.phase {
+        let root = match &self.phase {
             Phase::Start { error } => {
                 let error = error.clone();
                 let home = self.focus.is_focused(window);
@@ -2551,7 +2563,10 @@ impl Render for SheetsApp {
                 .editor(l, width, pane, cx)
                 .children(self.palette_view(cx))
                 .children(self.close_dialog(cx)),
-        }
+        };
+        root.on_drop(cx.listener(|v, dropped: &ExternalPaths, window, cx| {
+            v.drop_files(dropped.paths(), window, cx)
+        }))
     }
 }
 

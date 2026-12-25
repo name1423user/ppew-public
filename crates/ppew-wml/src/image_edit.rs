@@ -58,32 +58,44 @@ impl Editor {
         cx: u64,
         cy: u64,
     ) -> Result<(), EditError> {
-        let ext = ext.to_ascii_lowercase();
-        if !["png", "jpeg", "jpg", "gif", "bmp"].contains(&ext.as_str()) {
-            return Err(EditError::OutOfRange);
+        self.insert_images(pos, vec![(ext.to_string(), bytes, cx, cy)])
+    }
+
+    /// (拡張子, 中身, 幅, 高さ) の画像を並んだ順に入れる。元に戻すのは1回。
+    pub fn insert_images(
+        &mut self,
+        pos: Pos,
+        images: Vec<(String, Vec<u8>, u64, u64)>,
+    ) -> Result<(), EditError> {
+        let first = next_id(self.document());
+        let mut new = Vec::with_capacity(images.len());
+        for (id, (ext, bytes, cx, cy)) in (first..).zip(images) {
+            let ext = ext.to_ascii_lowercase();
+            if !["png", "jpeg", "jpg", "gif", "bmp"].contains(&ext.as_str()) {
+                return Err(EditError::OutOfRange);
+            }
+            if bytes.is_empty() || bytes.len() > IMAGE_MAX_BYTES {
+                return Err(EditError::TooLarge);
+            }
+            check_size(cx, cy)?;
+            new.push(Run {
+                new_image: Some(NewImage {
+                    id,
+                    ext,
+                    bytes,
+                    cx,
+                    cy,
+                    wrap: None,
+                }),
+                ..Default::default()
+            });
         }
-        if bytes.is_empty() || bytes.len() > IMAGE_MAX_BYTES {
-            return Err(EditError::TooLarge);
-        }
-        check_size(cx, cy)?;
-        let id = next_id(self.document());
         let mut p = self.para(pos.block)?.clone();
-        let len = char_len(&p.runs);
-        if pos.offset > len {
+        if pos.offset > char_len(&p.runs) {
             return Err(EditError::OutOfRange);
         }
         let (mut runs, tail) = divide_runs(&p.runs, pos.offset);
-        runs.push(Run {
-            new_image: Some(NewImage {
-                id,
-                ext,
-                bytes,
-                cx,
-                cy,
-                wrap: None,
-            }),
-            ..Default::default()
-        });
+        runs.extend(new);
         runs.extend(tail);
         p.runs = runs.into();
         self.run(Step::Body(pos.block, 1, vec![Block::Paragraph(p)]))

@@ -348,7 +348,7 @@ impl Viewer {
         }
         section
             .child(div().flex().child(options))
-            .child(note("値を押して打ち、Enter で反映します"))
+            .child(note("値を押して打ちます。Enter で下、Tab で隣へ"))
             .child(div().id("chart-grid").overflow_x_scroll().child(table))
     }
 

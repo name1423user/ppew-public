@@ -46,6 +46,9 @@ pub struct Slideshow {
     focus: FocusHandle,
     /// 動画・音声の再生（観客の画面を描くこのビューだけが持つ。D-033）。
     media: Rc<RefCell<Session>>,
+    /// 打ちかけのスライド番号。
+    typed: Option<usize>,
+    black: bool,
 }
 
 impl EventEmitter<Exit> for Slideshow {}
@@ -86,6 +89,8 @@ impl Slideshow {
             ready,
             decoded_ahead: HashSet::new(),
             focus,
+            typed: None,
+            black: false,
             media: Rc::new(RefCell::new(Session::new(package))),
         };
         s.prepare(cx);
@@ -263,7 +268,27 @@ impl Slideshow {
     /// 発表のキー（Esc で終わる・進む・戻る）。発表者ツールのウィンドウからも呼ぶ。
     pub fn key(&mut self, key: &str, cx: &mut Context<Self>) {
         // mutants: untested — GPUI の Context が要る振り分け（キーの対応は `key_kind` でテスト済み）。手動確認待ち
-        match key_kind(key) {
+        let kind = key_kind(key);
+        let typed = self.typed.take();
+        // 黒い画面は、終了のほかはどのキーでも戻るだけ。
+        if std::mem::take(&mut self.black) && kind != KeyKind::Exit {
+            cx.notify();
+            return;
+        }
+        match kind {
+            KeyKind::Digit(d) => {
+                let n = typed.unwrap_or(0).saturating_mul(10);
+                self.typed = Some(n.saturating_add(usize::from(d)));
+            }
+            KeyKind::Next if key == "enter" && typed.is_some() => {
+                self.jump(typed.unwrap_or(1).saturating_sub(1), cx)
+            }
+            KeyKind::First => self.jump(0, cx),
+            KeyKind::Last => self.jump(usize::MAX, cx),
+            KeyKind::Black => {
+                self.black = true;
+                cx.notify();
+            }
             KeyKind::Exit => cx.emit(Exit),
             KeyKind::Next => self.advance(cx),
             KeyKind::Back => {
@@ -283,6 +308,13 @@ impl Slideshow {
             }
             KeyKind::None => {}
         }
+    }
+
+    fn jump(&mut self, slide: usize, cx: &mut Context<Self>) {
+        // mutants: untested — 飛び先は `Show::jump` でテスト済み。GPUI の Context が要る
+        self.show.jump(slide, Instant::now());
+        self.prepare(cx);
+        cx.notify();
     }
 
     /// 今のスライドに合わせて再生を入れ替え、再生の様子を見る。再生中なら `true`。
@@ -496,6 +528,12 @@ enum KeyKind {
     Restart,
     /// 動画・音声の再生 ⇄ 一時停止（`p` は前へなので `k`）。
     TogglePlay,
+    First,
+    Last,
+    /// 続けて打って Enter でそのスライドへ。
+    Digit(u8),
+    /// 画面を黒くする ⇄ 戻す（PowerPoint の B と `.`）。
+    Black,
     None,
 }
 
@@ -506,7 +544,13 @@ fn key_kind(key: &str) -> KeyKind {
         "left" | "up" | "backspace" | "pageup" | "p" => KeyKind::Back,
         "r" => KeyKind::Restart,
         "k" => KeyKind::TogglePlay,
-        _ => KeyKind::None,
+        "home" => KeyKind::First,
+        "end" => KeyKind::Last,
+        "b" | "." => KeyKind::Black,
+        _ => match key.as_bytes() {
+            [d @ b'0'..=b'9'] => KeyKind::Digit(d - b'0'),
+            _ => KeyKind::None,
+        },
     }
 }
 
@@ -790,6 +834,9 @@ impl Render for Slideshow {
             .size_full()
             .relative()
             .bg(black());
+        if self.black {
+            return root;
+        }
         root.child(self.stage(now))
             .children(self.media_overlay(window, now))
     }
@@ -867,7 +914,11 @@ mod tests {
         assert_eq!(key_kind("escape"), KeyKind::Exit);
         assert_eq!(key_kind("r"), KeyKind::Restart);
         assert_eq!(key_kind("k"), KeyKind::TogglePlay);
-        for k in ["x", "K", "", "tab", "home", "f5"] {
+        assert_eq!(key_kind("home"), KeyKind::First);
+        assert_eq!(key_kind("end"), KeyKind::Last);
+        assert_eq!(key_kind("b"), KeyKind::Black);
+        assert_eq!(key_kind("7"), KeyKind::Digit(7));
+        for k in ["x", "K", "", "tab", "f5", "12"] {
             assert_eq!(key_kind(k), KeyKind::None, "{k}");
         }
     }

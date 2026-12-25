@@ -885,6 +885,13 @@ fn shapes_and_text_can_be_copied_pasted_and_deleted() {
     let pkg = ppew_core::package::open_package(&app.path, &Default::default()).unwrap();
     let saved = ppew_ooxml::load_presentation(&pkg).unwrap();
     assert_eq!(saved.slides[0].shapes.len(), before + 3);
+    // 編集していなければ、⌘A はこのスライドの図形をすべて選ぶ
+    app.keys(&format!("escape {}", cmd("a")));
+    let own = app.doc(|d| {
+        let s = d.slide().unwrap();
+        s.shapes.iter().filter(|s| !s.inherited).count()
+    });
+    assert_eq!(app.doc(|d| d.selection.shapes.len()), own);
 }
 
 /// 表は足したら左上のセルからすぐ打て、Tab / Shift+Tab で隣のセルへ移る。
@@ -914,6 +921,21 @@ fn tab_moves_between_table_cells() {
             .collect::<Vec<_>>()
     });
     assert_eq!(cells, ["a", "B", "c", ""]);
+    // 右下のセルの Tab は行を足して左端へ。
+    app.keys("tab tab tab");
+    app.typ("d");
+    let rows = app.doc(|d| {
+        let ShapeKind::Table(t) = &d.slide().unwrap().shapes.last().unwrap().kind else {
+            panic!("表ではない");
+        };
+        let first = |r: &ppew_core::model::TableRow| {
+            let runs = r.cells[0].text.paragraphs.iter().flat_map(|p| &p.runs);
+            runs.map(|r| r.text.clone()).collect::<String>()
+        };
+        t.rows.iter().map(first).collect::<Vec<_>>()
+    });
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2], "d");
 }
 
 /// スライド一覧で選んだ後の Delete はそのスライドを消す。中央を押した後は消さない。
@@ -1000,6 +1022,62 @@ fn a_text_box_grows_with_its_lines() {
     };
     app.keys(&format!("{cmd} {cmd} {cmd} {cmd} {cmd}"));
     assert_eq!(height(&app), before);
+}
+
+/// 表のセルに枠より長い文字を打つと行が伸び、表の枠も同じだけ伸びる。
+#[test]
+fn a_table_row_grows_with_its_text() {
+    let mut app = App::new("grow-row");
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Table { rows: 2, cols: 2 }, cx));
+    let heights = |app: &App| {
+        app.doc(|d| {
+            let s = d.slide().unwrap().shapes.last().unwrap();
+            let ppew_core::model::ShapeKind::Table(t) = &s.kind else {
+                panic!("表ではない");
+            };
+            let rows: i64 = t.rows.iter().map(|r| r.height.0).sum();
+            (t.rows[0].height.0, rows, s.transform.rect.height.0)
+        })
+    };
+    let before = heights(&app);
+    app.typ("a");
+    assert_eq!(heights(&app), before, "収まる間はそのまま");
+    app.keys("enter enter enter");
+    let after = heights(&app);
+    assert!(after.0 > before.0);
+    assert_eq!(after.2 - before.2, after.1 - before.1);
+}
+
+/// グラフの値は Enter で下、Tab で隣へ続けて打てる。
+#[test]
+fn chart_values_are_typed_one_after_another() {
+    let mut app = App::new("chart-step");
+    app.update(|v, _, cx| {
+        v.insert(
+            ppew_slides::insert::Insert::Chart(ppew_slides::insert::ChartPreset::Bar),
+            cx,
+        )
+    });
+    app.update(|v, _, cx| v.edit_chart(cx));
+    app.typ("11");
+    app.keys("enter");
+    app.typ("22");
+    app.keys("tab");
+    app.typ("33");
+    app.keys("enter");
+    let values = app.doc(|d| {
+        let ShapeKind::Chart(c) = &d.slide().unwrap().shapes.last().unwrap().kind else {
+            panic!("グラフではない");
+        };
+        c.chart
+            .iter()
+            .flat_map(|c| &c.series)
+            .map(|s| s.values.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(values[0][0], Some(11.0));
+    assert_eq!(values[0][1], Some(22.0));
+    assert_eq!(values[1][1], Some(33.0));
 }
 
 /// 文字の枠を選んで打ち始めると末尾に入る（空白もページ送りにならない）。
