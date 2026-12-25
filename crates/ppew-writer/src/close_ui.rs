@@ -44,7 +44,14 @@ fn quit_all(cx: &mut App) {
     for w in cx.windows() {
         if let Some(h) = w.downcast::<WriterApp>()
             && matches!(
-                h.update(cx, |v, window, cx| v.close_if_saved(window, cx)),
+                h.update(cx, |v, window, cx| {
+                    let closed = v.close_if_saved(window, cx);
+                    // 問いが後ろの窓に隠れないように。
+                    if !closed {
+                        window.activate_window();
+                    }
+                    closed
+                }),
                 Ok(false)
             )
         {

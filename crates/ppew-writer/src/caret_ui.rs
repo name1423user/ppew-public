@@ -277,7 +277,11 @@ impl WriterApp {
         self.relayout = true;
     }
 
-    fn point_in_pages(&self, p: Point<Pixels>, nearest: bool) -> Option<(usize, f32, f32)> {
+    pub(crate) fn point_in_pages(
+        &self,
+        p: Point<Pixels>,
+        nearest: bool,
+    ) -> Option<(usize, f32, f32)> {
         let pages: Vec<[f32; 4]> = self
             .page_bounds
             .borrow()
