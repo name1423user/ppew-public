@@ -47,6 +47,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use gpui::{
     App, Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle, KeyDownEvent,
@@ -1214,15 +1215,44 @@ impl PdfApp {
         let render = Arc::clone(&v.doc.render);
         for job in jobs {
             let render = Arc::clone(&render);
+            let live = v.live(&job);
             cx.spawn(async move |this, cx| {
                 for (key, scale) in job.low.into_iter().chain([job.full]) {
+                    // 速いスクロール中は低解像度だけ。本解像度は止まってから。
+                    if key == job.full.0 {
+                        loop {
+                            let now = cx.background_executor().now();
+                            let left = this.update(cx, |app, _| match &app.state {
+                                State::Ready(v) => v.settle_left(now),
+                                _ => None,
+                            });
+                            let Ok(Some(left)) = left else { break };
+                            cx.background_executor().timer(left).await;
+                        }
+                    }
                     let r = Arc::clone(&render);
                     let page = job.page;
+                    let wanted = Arc::clone(&live);
                     let result = cx
                         .background_executor()
-                        .spawn(async move { r(page, scale).map(|p| render_cache::image_of(&p)) })
+                        .spawn(async move {
+                            wanted
+                                .load(Ordering::Relaxed)
+                                .then(|| r(page, scale).map(|p| render_cache::image_of(&p)))
+                        })
                         .await;
                     let r = Arc::clone(&render);
+                    let Some(result) = result else {
+                        let _ = this.update(cx, |app, cx| {
+                            if let State::Ready(v) = &mut app.state
+                                && Arc::ptr_eq(&v.doc.render, &r)
+                            {
+                                v.cancelled(&job);
+                                cx.notify();
+                            }
+                        });
+                        break;
+                    };
                     let _ = this.update(cx, |app, cx| {
                         // 文書が入れ替わったあとの古い結果は捨てる（ページの番号が変わる）。
                         if matches!(&app.state, State::Ready(v) if Arc::ptr_eq(&v.doc.render, &r)) {
@@ -2524,6 +2554,7 @@ impl PdfApp {
         if e.modifiers.secondary(cx) {
             self.with_viewer(cx, |v, _| v.set_zoom(wheel_zoom(v.zoom, dy)));
         } else if let State::Ready(v) = &mut self.state {
+            v.note_wheel(dy, cx.background_executor().now());
             v.scroll_by(-dx, -dy);
             cx.notify();
         }

@@ -159,3 +159,26 @@ fn viewer_prefetches_next_and_previous_page() {
     assert!(v.plan(200.0, 100.0, 1.0).1.is_empty());
     assert!(v.images.contains_key(&2));
 }
+
+/// 通り過ぎたページの旗は降りる。速いホイールの間だけ、本解像度を待つ。
+#[test]
+fn viewer_fast_scroll_cancels_and_waits() {
+    let mut v = viewer(20);
+    let (_, jobs) = v.plan(200.0, 100.0, 1.0);
+    let first = v.live(&jobs[0]);
+    assert!(first.load(std::sync::atomic::Ordering::Relaxed));
+    v.goto_page(10);
+    v.plan(200.0, 100.0, 1.0);
+    assert!(!first.load(std::sync::atomic::Ordering::Relaxed));
+    let t = std::time::Instant::now();
+    v.note_wheel(500.0, t);
+    assert_eq!(v.settle_left(t), None);
+    // ゆっくり（16ms で 10px）は待たない。
+    let t1 = t + Duration::from_millis(16);
+    v.note_wheel(10.0, t1);
+    assert_eq!(v.settle_left(t1), None);
+    let t2 = t1 + Duration::from_millis(16);
+    v.note_wheel(-500.0, t2);
+    assert_eq!(v.settle_left(t2), Some(SCROLL_SETTLE));
+    assert_eq!(v.settle_left(t2 + SCROLL_SETTLE), None);
+}

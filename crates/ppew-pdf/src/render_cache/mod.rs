@@ -3,6 +3,8 @@
 //! 持つのは画面に渡す形（BMP の `Image`）。変換は [`image_of`] を裏のスレッドで呼ぶ。
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use gpui::{Image, ImageFormat};
 use ppew_pdfcore::render::RenderedPage;
@@ -18,8 +20,13 @@ pub fn image_of(p: &RenderedPage) -> Arc<Image> {
 /// 実際の窓で 100ページを順に表示したとき最大 527〜591MB だった。見えているページが上限を超える
 /// 倍率では、見えている分まで広げる（`fit`。追い出すと描き直しが止まらなくなる）。
 pub const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
+// ---- 速いスクロールの調整値（仮の値。るりあが触って決めたら、ここだけ直す） ----
 /// 先に出す低解像度の倍率の割合（本解像度の 1/4）。
 pub const LOW_RES_DIVISOR: f32 = 4.0;
+/// これより速いスクロール（画面の px/秒）の間は、低解像度だけを描く。
+pub const FAST_SCROLL_PX_PER_SEC: f32 = 3000.0;
+/// 速いスクロールが止まってから、本解像度を描き始めるまでの時間。
+pub const SCROLL_SETTLE: Duration = Duration::from_millis(120);
 
 /// キー。倍率は 1/1000 単位に丸めて比べる。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -178,6 +185,14 @@ impl RenderCache {
 pub struct Requests {
     current: Option<Key>,
     generation: u64,
+    /// いまの要求がまだ要るか。裏の描画は、始める前にこれを見て、通り過ぎたページを描かない。
+    live: Arc<AtomicBool>,
+}
+
+impl Drop for Requests {
+    fn drop(&mut self) {
+        self.live.store(false, Ordering::Relaxed);
+    }
 }
 
 /// 要求の札。結果を受け取るとき `Requests::accept` に渡す。
@@ -193,11 +208,18 @@ impl Requests {
         if self.current != Some(key) {
             self.current = Some(key);
             self.generation += 1;
+            self.live.store(false, Ordering::Relaxed);
+            self.live = Arc::new(AtomicBool::new(true));
         }
         Ticket {
             key,
             generation: self.generation,
         }
+    }
+
+    /// いまの要求の旗。表示が変わるか、要求ごと捨てると false になる。
+    pub fn live(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.live)
     }
 
     /// 札がいまの表示のものか（低解像度の札も、同じ表示の間は有効）。

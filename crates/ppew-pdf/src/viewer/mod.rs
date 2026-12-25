@@ -3,12 +3,17 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 
 use gpui::Image;
 use ppew_pdfcore::load::{Limits, OpenError};
 
 use crate::page_view::Doc;
-use crate::render_cache::{Key, MAX_CACHE_BYTES, RenderCache, Requests, Ticket, low_res_scale};
+use crate::render_cache::{
+    FAST_SCROLL_PX_PER_SEC, Key, MAX_CACHE_BYTES, RenderCache, Requests, SCROLL_SETTLE, Ticket,
+    low_res_scale,
+};
 use crate::view_mode::{self as vm, Layout, ViewMode};
 
 /// 裏で描く1回分の仕事。低解像度（あれば）→本解像度の順に描く。
@@ -34,6 +39,9 @@ pub struct Viewer {
     /// 画面に出している画像（ページごと）。
     pub images: HashMap<usize, (Key, Arc<Image>)>,
     max_pixels: u64,
+    /// 直前のホイールの時刻と、本解像度を待つ期限（速いスクロールの間だけ）。
+    last_wheel: Option<Instant>,
+    settle_at: Option<Instant>,
 }
 
 impl Viewer {
@@ -49,6 +57,8 @@ impl Viewer {
             inflight: HashSet::new(),
             images: HashMap::new(),
             max_pixels: Limits::default().max_image_pixels,
+            last_wheel: None,
+            settle_at: None,
         }
     }
 
@@ -193,6 +203,37 @@ impl Viewer {
             });
         }
         jobs
+    }
+
+    /// ホイールの1回ぶんから速さを測る（`dy` は画面の px）。
+    pub fn note_wheel(&mut self, dy: f32, now: Instant) {
+        if let Some(prev) = self.last_wheel.replace(now) {
+            let dt = now.saturating_duration_since(prev).as_secs_f32();
+            // 0.1 秒より空いたら、指を置き直したとみなして速さに数えない。
+            if dt < 0.1 && dy.abs() > FAST_SCROLL_PX_PER_SEC * dt {
+                self.settle_at = Some(now + SCROLL_SETTLE);
+            }
+        }
+    }
+
+    /// 速いスクロール中なら、本解像度を描き始めるまでの残り。
+    pub fn settle_left(&self, now: Instant) -> Option<Duration> {
+        self.settle_at?
+            .checked_duration_since(now)
+            .filter(|d| !d.is_zero())
+    }
+
+    /// 仕事の旗。false になった仕事は描かない。
+    pub fn live(&self, job: &Job) -> Arc<AtomicBool> {
+        self.reqs
+            .get(&job.page)
+            .map(Requests::live)
+            .unwrap_or_default()
+    }
+
+    /// 描かずにやめた仕事の「描いている」印を外す（また見えたら頼み直せるように）。
+    pub fn cancelled(&mut self, job: &Job) {
+        self.inflight.remove(&job.full.0);
     }
 
     /// 描けた結果を受け取る。画面を更新するなら true。古い要求の結果は捨てる。
