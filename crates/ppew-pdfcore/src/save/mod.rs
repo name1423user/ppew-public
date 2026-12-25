@@ -274,7 +274,7 @@ fn annot_dict(
     if !a.modified.is_empty() {
         d.set("M", text(&a.modified));
     }
-    let mut ap = None;
+    let mut ap;
     match a.kind {
         AnnotationKind::Note => {
             d.set("Subtype", "Text");
@@ -282,7 +282,6 @@ fn annot_dict(
             d.set("Open", false);
             ap = Some(note_appearance(&[l, b, r, t], &a.color));
         }
-        AnnotationKind::Square if matches!(spec, Spec::Plain) => d.set("Subtype", "Square"),
         AnnotationKind::Square | AnnotationKind::Circle | AnnotationKind::Line => {
             let Spec::Shape { style, line } = *spec else {
                 return Err(SaveError::Invalid);
@@ -920,7 +919,12 @@ pub fn append_annotation(
         | AnnotationKind::Circle
         | AnnotationKind::Line
         | AnnotationKind::Stamp => return Err(SaveError::Invalid),
-        _ => Spec::Plain,
+        // 外観が無いと何も描かれないので、四角も必ず作る。
+        AnnotationKind::Square => Spec::Shape {
+            style: existing::DEFAULT_STYLE,
+            line: None,
+        },
+        AnnotationKind::Note => Spec::Plain,
     };
     guard(|| Ok(append(data, annotation, &spec, Act::Add, None, limits)))
         .map_err(SaveError::from)?
@@ -1380,7 +1384,6 @@ fn save_model_annotation(
                 .map_or("Draft", |(n, _)| n);
             return stamp(inc, a, name, FONT, FONT_NAME, limits);
         }
-        AnnotationKind::Square if a.style.is_none() && a.geometry == Geometry::None => Spec::Plain,
         _ => spec_for(a, style, &rect).ok_or(SaveError::Unsupported)?,
     };
     guard(|| Ok(add(inc, a, &spec, act, limits))).map_err(SaveError::from)?
