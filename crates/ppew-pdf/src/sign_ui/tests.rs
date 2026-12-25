@@ -450,6 +450,9 @@ fn signed_window(tag: &str) -> (crate::testkit::Win<crate::PdfApp>, PathBuf, Vec
 #[test]
 fn window_signature_panel_shows_the_certificate_and_rechecks() {
     let (mut win, dir, _) = signed_window("panel");
+    win.press("signed-badge");
+    assert!(win.shown("sig-row-0"), "「署名あり」を押すと結果が出る");
+    win.press("toggle-right");
     win.press("toggle-right");
     assert!(win.shown("sig-row-0"));
     win.press("sig-cert-view");

@@ -613,14 +613,22 @@ impl PdfApp {
                 theme::OK
             };
             bar = bar.child(
-                div()
+                button("signed-badge")
                     .debug_selector(|| "signed-badge".into())
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap(px(5.))
+                    .px(px(5.))
+                    .rounded(px(5.))
+                    .hover(|s| s.bg(theme::HOVER))
                     .child(icon::icon(icon::SHIELD, 14., color))
-                    .child(text("署名あり", 12., color)),
+                    .child(text("署名あり", 12., color))
+                    // 押すと右の欄に署名の確かめた結果を出す。
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.panels.right = true;
+                        cx.notify();
+                    })),
             );
         }
         // 閲覧モードの切り替えは上の帯にある。
