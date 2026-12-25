@@ -94,6 +94,23 @@ fn search_limits_are_exact() {
     );
 }
 
+/// ページは並列に調べる。組（最大 32 ページ）をまたいでもページ順で、上限は全ページの合計で数える。
+#[test]
+fn search_many_pages_keeps_order_and_limits() {
+    let h = run(fx::pages(70), "Page", &SearchOptions::default()).unwrap();
+    let pages: Vec<usize> = h.iter().map(|x| x.page).collect();
+    assert_eq!(pages, (0..70).collect::<Vec<_>>());
+    let at = |n| SearchOptions {
+        max_hits: n,
+        ..SearchOptions::default()
+    };
+    assert!(run(fx::pages(70), "Page", &at(70)).is_ok());
+    assert_eq!(
+        run(fx::pages(70), "Page", &at(69)),
+        Err(OpenError::TooLarge(Limit::SearchHits))
+    );
+}
+
 /// PD-M2-9a: pdftotext で数えた語の件数と search の当たりの数が一致する（無ければ飛ばす）。
 #[test]
 fn search_count_matches_pdftotext() {

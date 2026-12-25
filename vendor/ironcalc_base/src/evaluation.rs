@@ -581,7 +581,7 @@ impl<'a> Model<'a> {
     /// Every formula cell, in natural `(sheet, row, column)` order. The other
     /// cells are left out: there is nothing to evaluate in a constant, and a
     /// spill cell holds what its anchor, a formula, writes.
-    fn formula_positions(&self) -> Vec<CellReferenceIndex> {
+    pub(crate) fn formula_positions(&self) -> Vec<CellReferenceIndex> {
         let mut found = Vec::new();
         for (sheet, worksheet) in self.sheets_with_formulas() {
             for (row, column, cell) in worksheet.sheet_data.cells() {

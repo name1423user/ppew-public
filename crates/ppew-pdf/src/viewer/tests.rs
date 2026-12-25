@@ -130,3 +130,32 @@ fn viewer_zoom_keeps_place_and_clamps() {
     let _ = v.plan(200.0, 100.0, 1.0);
     assert!(v.scroll.1 <= v.layout().height);
 }
+
+/// 描き終わったら次と前のページを先に描き、ページ送りでは何も頼まない。
+#[test]
+fn viewer_prefetches_next_and_previous_page() {
+    let mut v = viewer(4);
+    v.set_mode(ViewMode::Single);
+    v.goto_page(1);
+    let run = |v: &mut Viewer, jobs: Vec<Job>| {
+        for j in jobs {
+            let image = (v.doc.render)(j.page, j.full.1).map(|p| image_of(&p));
+            v.apply(&j, j.full.0, image);
+        }
+    };
+    let (_, jobs) = v.plan(200.0, 100.0, 1.0);
+    // 出しているページがまだ描けていないうちは先読みしない。
+    assert!(v.prefetch(100.0, 1.0).is_empty());
+    run(&mut v, jobs);
+    let ahead = v.prefetch(100.0, 1.0);
+    assert_eq!(ahead.iter().map(|j| j.page).collect::<Vec<_>>(), [2, 0]);
+    assert!(v.prefetch(100.0, 1.0).is_empty());
+    // 描いている間に計画し直しても、結果は捨てない。
+    assert!(v.plan(200.0, 100.0, 1.0).1.is_empty());
+    run(&mut v, ahead);
+    // 先読みした分は画面の画像にはまだ足さない。
+    assert!(!v.images.contains_key(&2));
+    v.step_page(true);
+    assert!(v.plan(200.0, 100.0, 1.0).1.is_empty());
+    assert!(v.images.contains_key(&2));
+}

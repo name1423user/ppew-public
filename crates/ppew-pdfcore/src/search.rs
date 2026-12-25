@@ -11,6 +11,9 @@ use crate::text_edit::{TextLine, page_text_blocks_with_invisible};
 
 /// 検索語の最大文字数。
 pub const MAX_QUERY_CHARS: usize = 1000;
+/// 同時に解釈するページ数の上限（解釈の作業メモリがこの数だけ重なる）。
+const MAX_WORKERS: usize = 8;
+const PAGES_PER_WORKER: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchOptions {
@@ -71,36 +74,88 @@ pub fn search(
     if q.len() > MAX_QUERY_CHARS {
         return Err(OpenError::Invalid);
     }
+    let pages: Vec<usize> = (0..pdf.pages().len()).collect();
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(MAX_WORKERS);
     let mut hits = Vec::new();
     let mut total = 0usize;
-    for page in 0..pdf.pages().len() {
-        for block in page_text_blocks_with_invisible(pdf, page, limits)? {
-            for line in &block.lines {
-                let chars: Vec<char> = line.text.chars().collect();
-                total += chars.len();
-                if total > opts.max_total_chars {
-                    return Err(OpenError::TooLarge(Limit::SearchHits));
-                }
-                let folded: Vec<char> = chars
-                    .iter()
-                    .map(|c| fold(*c, opts.case_sensitive))
-                    .collect();
-                let mut i = 0;
-                while i + q.len() <= folded.len() {
-                    if folded[i..i + q.len()] == q[..] {
-                        if hits.len() >= opts.max_hits {
-                            return Err(OpenError::TooLarge(Limit::SearchHits));
-                        }
-                        hits.push(hit(page, line, &chars, i, q.len()));
-                        i += q.len();
-                    } else {
-                        i += 1;
+    // ページの解釈が所要のほぼ全部なので並列にする。組ごとに待ってページ順に足すので、結果と
+    // エラーは順に調べたときと同じで、上限を超えたあとに読み進むのは1組ぶんまで。
+    for batch in pages.chunks(workers * PAGES_PER_WORKER) {
+        let run = |part: &[usize]| -> Vec<_> {
+            part.iter()
+                .map(|&p| search_page(pdf, p, &q, opts, limits))
+                .collect()
+        };
+        let found = std::thread::scope(|s| {
+            let started: Vec<_> = batch
+                .chunks(PAGES_PER_WORKER)
+                .map(|part| {
+                    let handle = std::thread::Builder::new().spawn_scoped(s, move || run(part));
+                    (part, handle)
+                })
+                .collect();
+            let mut found = Vec::with_capacity(batch.len());
+            for (part, handle) in started {
+                match handle {
+                    Ok(h) => {
+                        found.extend(h.join().unwrap_or_else(|_| vec![Err(OpenError::Invalid)]))
                     }
+                    // スレッドを作れなければここで調べる。
+                    Err(_) => found.extend(run(part)),
+                }
+            }
+            found
+        });
+        for page in found {
+            let (chars, mut page_hits) = page?;
+            total += chars;
+            if total > opts.max_total_chars || hits.len() + page_hits.len() > opts.max_hits {
+                return Err(OpenError::TooLarge(Limit::SearchHits));
+            }
+            hits.append(&mut page_hits);
+        }
+    }
+    Ok(hits)
+}
+
+/// 1ページぶんの（調べた文字数, 当たり）。1ページだけで上限を超えたらそこで打ち切る。
+fn search_page(
+    pdf: &Pdf,
+    page: usize,
+    q: &[char],
+    opts: &SearchOptions,
+    limits: &Limits,
+) -> Result<(usize, Vec<SearchHit>), OpenError> {
+    let mut hits = Vec::new();
+    let mut total = 0usize;
+    for block in page_text_blocks_with_invisible(pdf, page, limits)? {
+        for line in &block.lines {
+            let chars: Vec<char> = line.text.chars().collect();
+            total += chars.len();
+            if total > opts.max_total_chars {
+                return Err(OpenError::TooLarge(Limit::SearchHits));
+            }
+            let folded: Vec<char> = chars
+                .iter()
+                .map(|c| fold(*c, opts.case_sensitive))
+                .collect();
+            let mut i = 0;
+            while i + q.len() <= folded.len() {
+                if folded[i..i + q.len()] == q[..] {
+                    if hits.len() >= opts.max_hits {
+                        return Err(OpenError::TooLarge(Limit::SearchHits));
+                    }
+                    hits.push(hit(page, line, &chars, i, q.len()));
+                    i += q.len();
+                } else {
+                    i += 1;
                 }
             }
         }
     }
-    Ok(hits)
+    Ok((total, hits))
 }
 
 pub(crate) fn hit(
