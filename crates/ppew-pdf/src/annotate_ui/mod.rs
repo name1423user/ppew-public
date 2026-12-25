@@ -717,6 +717,12 @@ impl AnnotState {
         let Some(d) = self.draft.take() else {
             return false;
         };
+        // 「文字」は押しただけ（ドラッグしない）でも、その場所から打てる。
+        let [x0, y0, x1, y1] = d.preview_rect();
+        if d.tool == Tool::Text && (x1 - x0 < MIN_SIZE || y1 - y0 < MIN_SIZE) {
+            self.type_at(Tool::Text, geom, d.page, d.start);
+            return true;
+        }
         let lines = match &self.lines {
             Some((p, l)) if *p == d.page => l.as_slice(),
             _ => &[],

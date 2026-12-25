@@ -934,7 +934,7 @@ fn delete_on_the_slide_list_removes_the_slide() {
     assert_eq!(count(&app), before - 1);
 }
 
-/// 新しい資料: 最初の1枚は白紙のまま、足したスライドはタイトルと本文の枠を持ち、保存して開き直せる。
+/// 新しい資料: 最初の1枚は表紙の枠、足したスライドはタイトルと本文の枠を持ち、保存して開き直せる。
 #[test]
 fn a_new_deck_adds_title_and_body_slides() {
     let path = root().join("new-layouts.pptx");
@@ -954,7 +954,14 @@ fn a_new_deck_adds_title_and_body_slides() {
             ph.map(|p| p.kind.as_str()).collect()
         })
         .collect();
-    assert_eq!(kinds, [vec![], vec!["title", "obj"], vec!["title", "obj"]]);
+    assert_eq!(
+        kinds,
+        [
+            vec!["ctrTitle", "subTitle"],
+            vec!["title", "obj"],
+            vec!["title", "obj"]
+        ]
+    );
     let title = &saved.slides[1].shapes[0];
     assert_eq!(title.transform.rect.x.0, 838_200);
     let ShapeKind::Geometry(g) = &title.kind else {
