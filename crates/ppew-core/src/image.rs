@@ -28,6 +28,29 @@ pub fn image_pixels(d: &[u8]) -> Option<(u32, u32)> {
     (size.0 > 0 && size.1 > 0).then_some(size)
 }
 
+/// 横向きで撮って向き（EXIF）で立てている JPEG を、向きのとおりに並べ直して書き直す。
+/// 大きさや PDF は向きを見ないので、そのまま入れると写真がつぶれる。直さなくてよいものは `None`。
+/// 呼ぶ前に画素数の上限を確かめること。
+pub fn upright_jpeg(d: &[u8]) -> Option<Vec<u8>> {
+    use ::image::{DynamicImage, ImageDecoder, ImageEncoder, metadata::Orientation};
+    let mut decoder = ::image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(d)).ok()?;
+    let orientation = decoder.orientation().ok()?;
+    if orientation == Orientation::NoTransforms {
+        return None;
+    }
+    let icc = decoder.icc_profile().ok().flatten();
+    let mut full = DynamicImage::from_decoder(decoder).ok()?;
+    full.apply_orientation(orientation);
+    let mut out = Vec::new();
+    let mut encoder = ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92);
+    if let Some(icc) = icc {
+        // 色の定義を持てなければ、そのまま（色がわずかに変わるだけ）
+        let _ = encoder.set_icc_profile(icc);
+    }
+    full.write_with_encoder(encoder).ok()?;
+    Some(out)
+}
+
 /// 復号器に渡してよい中身。大きさが読めない・上限を超えるものは `None`。
 /// GIF は最初のコマだけにする（画面も PDF も最初のコマしか描かないのに、復号は全コマを持つ）。
 pub fn drawable(d: &[u8]) -> Option<Cow<'_, [u8]>> {
@@ -222,5 +245,26 @@ mod tests {
         assert!(drawable(&w).is_some());
         w.extend(b"ANMF\0\0\0\0");
         assert!(drawable(&w).is_none());
+    }
+
+    #[test]
+    fn jpeg_with_exif_orientation_is_turned_upright() {
+        // 4x2 の JPEG に「時計回りに 90 度」の向きを付ける
+        let mut jpeg = Vec::new();
+        ::image::RgbImage::new(4, 2)
+            .write_to(
+                &mut std::io::Cursor::new(&mut jpeg),
+                ::image::ImageFormat::Jpeg,
+            )
+            .unwrap();
+        assert_eq!(upright_jpeg(&jpeg), None);
+        let exif: &[u8] = &[
+            0xFF, 0xE1, 0x00, 0x22, b'E', b'x', b'i', b'f', 0, 0, b'M', b'M', 0, 42, 0, 0, 0, 8, 0,
+            1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0,
+        ];
+        jpeg.splice(2..2, exif.iter().copied());
+        let turned = upright_jpeg(&jpeg).unwrap();
+        assert_eq!(image_pixels(&turned), Some((2, 4)));
+        assert_eq!(upright_jpeg(&turned), None);
     }
 }

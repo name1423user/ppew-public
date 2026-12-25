@@ -13,7 +13,7 @@ parley.workspace = true
 # PDF 書き出し（SPEC 8章、M2-T02）
 krilla = "0.8.2"
 # krilla が読めない BMP・TIFF を PDF に入れるための復号（D-170）
-image = { version = "0.25.10", default-features = false, features = ["bmp", "tiff"] }
+image = { version = "0.25.10", default-features = false, features = ["bmp", "jpeg", "tiff"] }
 
 [dev-dependencies]
 # 見本の .pptx を開いて PDF に書き出すテスト用（tests/pdf.rs）

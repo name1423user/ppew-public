@@ -186,6 +186,13 @@ pub fn check_image(data: Vec<u8>) -> Result<CheckedImage, &'static str> {
     if u64::from(pixels.0) * u64::from(pixels.1) > MAX_IMAGE_PIXELS {
         return Err(MSG_IMAGE_TOO_LARGE);
     }
+    let (data, pixels) = match ppew_core::image::upright_jpeg(&data) {
+        Some(turned) => {
+            let pixels = image_pixels(&turned).ok_or(MSG_IMAGE_BROKEN)?;
+            (turned, pixels)
+        }
+        None => (data, pixels),
+    };
     Ok(CheckedImage {
         data: data.into(),
         ext,
