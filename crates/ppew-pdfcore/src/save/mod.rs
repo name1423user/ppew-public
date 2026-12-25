@@ -19,7 +19,7 @@ pub use modes::{
 };
 
 use crate::font_embed::{self, EmbeddedFont};
-use crate::load::{Limits, OpenError, guard, open_tree};
+use crate::load::{Limits, OpenError, guard, open_full, open_tree};
 use crate::text_layer::FONT;
 
 /// 足せる注釈の種類（PDF 標準の注釈。見た目は表示側が作る）。
@@ -988,18 +988,19 @@ pub fn append_freetext(
     size: f32,
     limits: &Limits,
 ) -> Result<Vec<u8>, SaveError> {
-    freetext(data, annotation, font, font_name, size, None, limits)
+    one(data, None, limits, |inc| {
+        freetext(inc, annotation, font, font_name, size, limits)
+    })
 }
 
 fn freetext(
-    data: &[u8],
+    inc: &mut IncrementalDocument,
     annotation: &Annotation,
     font: &[u8],
     font_name: &str,
     size: f32,
-    password: Option<&str>,
     limits: &Limits,
-) -> Result<Vec<u8>, SaveError> {
+) -> Result<(), SaveError> {
     if annotation.kind != AnnotationKind::FreeText
         || crate::model::check_len(&annotation.contents).is_err()
     {
@@ -1015,8 +1016,7 @@ fn freetext(
         font: Some(&font),
         size,
     };
-    guard(|| Ok(append(data, annotation, &spec, Act::Add, password, limits)))
-        .map_err(SaveError::from)?
+    add(inc, annotation, &spec, Act::Add, limits)
 }
 
 /// 四角（`Square`）・丸（`Circle`）を足す。`annotation.rect` が外接の枠、`annotation.color` が枠の色。
@@ -1074,18 +1074,19 @@ pub fn append_stamp(
     font_name: &str,
     limits: &Limits,
 ) -> Result<Vec<u8>, SaveError> {
-    stamp(data, annotation, name, font, font_name, None, limits)
+    one(data, None, limits, |inc| {
+        stamp(inc, annotation, name, font, font_name, limits)
+    })
 }
 
 fn stamp(
-    data: &[u8],
+    inc: &mut IncrementalDocument,
     annotation: &Annotation,
     name: &str,
     font: &[u8],
     font_name: &str,
-    password: Option<&str>,
     limits: &Limits,
-) -> Result<Vec<u8>, SaveError> {
+) -> Result<(), SaveError> {
     let Some((name, label)) = STAMP_NAMES.iter().find(|(n, _)| *n == name) else {
         return Err(SaveError::Invalid);
     };
@@ -1100,8 +1101,7 @@ fn stamp(
         name,
         label,
     };
-    guard(|| Ok(append(data, annotation, &spec, Act::Add, password, limits)))
-        .map_err(SaveError::from)?
+    add(inc, annotation, &spec, Act::Add, limits)
 }
 
 /// マーカー・下線・取り消し線を、複数行（各行 `[x1,y1,x2,y2]`、1〜`MAX_MARKUP_LINES`）と透明度（0〜1）つきで足す。
@@ -1141,6 +1141,26 @@ fn append(
     password: Option<&str>,
     limits: &Limits,
 ) -> Result<Vec<u8>, SaveError> {
+    one(data, password, limits, |inc| add(inc, a, spec, act, limits))
+}
+
+/// 開いて、`edit` で足して、1版として書き出す。
+fn one(
+    data: &[u8],
+    password: Option<&str>,
+    limits: &Limits,
+    edit: impl FnOnce(&mut IncrementalDocument) -> Result<(), SaveError>,
+) -> Result<Vec<u8>, SaveError> {
+    let mut inc = open_increment(data, password, limits)?;
+    edit(&mut inc)?;
+    write_increment(inc, data.len())
+}
+
+fn open_increment(
+    data: &[u8],
+    password: Option<&str>,
+    limits: &Limits,
+) -> Result<IncrementalDocument, SaveError> {
     // lopdf は `%PDF-` の前のゴミを除いた位置で xref の場所を数えるので、前にゴミがある物は断る。
     if !data.starts_with(b"%PDF-") {
         return Err(SaveError::Unsupported);
@@ -1150,12 +1170,29 @@ fn append(
     if doc.xref_recovery.is_some() {
         return Err(SaveError::Unsupported);
     }
+    Ok(IncrementalDocument::create_from(data.to_vec(), doc))
+}
+
+fn write_increment(mut inc: IncrementalDocument, len: usize) -> Result<Vec<u8>, SaveError> {
+    let mut out = Vec::with_capacity(len + 4096);
+    guard(|| Ok(inc.save_to(&mut out)))?.map_err(|_| SaveError::Unsupported)?;
+    Ok(out)
+}
+
+/// 開いた文書（`inc`）に注釈を1件足す（外す）。何度呼んでも書き出しは1版。
+fn add(
+    inc: &mut IncrementalDocument,
+    a: &Annotation,
+    spec: &Spec,
+    act: Act,
+    limits: &Limits,
+) -> Result<(), SaveError> {
+    let doc = inc.get_prev_documents();
     if a.page >= limits.max_pages {
         return Err(SaveError::NoPage);
     }
     let page_id = doc.page_iter().nth(a.page).ok_or(SaveError::NoPage)?;
-    let rotate = page_rotation(&doc, page_id);
-    let mut inc = IncrementalDocument::create_from(data.to_vec(), doc);
+    let rotate = page_rotation(doc, page_id);
     let (mut annot, ap) = match act {
         Act::Remove(..) => (Dictionary::new(), None),
         _ => annot_dict(a, spec, page_id, rotate)?,
@@ -1225,9 +1262,7 @@ fn append(
         (Ok(Object::Array(list)), _) => list.push(annot_id.into()),
         _ => return Err(SaveError::Unsupported),
     }
-    let mut out = Vec::with_capacity(data.len() + 4096);
-    inc.save_to(&mut out).map_err(|_| SaveError::Unsupported)?;
-    Ok(out)
+    Ok(())
 }
 
 /// モデルの変更（`Model::changes()`）を追記保存で書き出す。変更が無ければ `data` のまま。
@@ -1265,35 +1300,55 @@ fn changes(
     if !c.fields.is_empty() || !c.signatures.is_empty() {
         return Err(SaveError::Unsupported);
     }
-    let mut out = data.to_vec();
-    // shortcut: 1件ごとに開き直して1版ずつ足す（版が件数ぶん増える）。まとめて1版にするのは件数が多い使い方が出てから。
+    if c.annotations.is_empty() {
+        return Ok(data.to_vec());
+    }
+    // 開くのは追記用と読み取り用の1回ずつで、件数が増えても1版にまとめる。
+    let mut inc = open_increment(data, password, limits)?;
+    let mut full = None;
     for want in [Change::Deleted, Change::Modified, Change::New] {
         for e in c.annotations.iter().filter(|e| e.change == want) {
-            out = match (want, e.id) {
+            match (want, e.id) {
                 (Change::Deleted, Some(id)) => {
-                    let popup = existing::popup_of(&out, id, password, limits);
-                    save_model_annotation(&out, &e.value, Act::Remove(id, popup), password, limits)?
+                    let popup =
+                        existing::popup_of(full_doc(&mut full, data, password, limits)?, id);
+                    save_model_annotation(&mut inc, &e.value, Act::Remove(id, popup), limits)?
                 }
                 (Change::Modified, Some(id)) => {
-                    existing::modify(&out, &e.value, id, password, limits)?
+                    let full = full_doc(&mut full, data, password, limits)?;
+                    existing::modify(&mut inc, full, &e.value, id, limits)?
                 }
-                (Change::New, _) => {
-                    save_model_annotation(&out, &e.value, Act::Add, password, limits)?
-                }
+                (Change::New, _) => save_model_annotation(&mut inc, &e.value, Act::Add, limits)?,
                 _ => return Err(SaveError::Invalid),
             };
         }
     }
-    Ok(out)
+    // 変更の値が元と同じだけなら、何も足さない。
+    if inc.new_document.objects.is_empty() {
+        return Ok(data.to_vec());
+    }
+    write_increment(inc, data.len())
+}
+
+/// 読み取り用の文書全体を、要るときに1回だけ開く。
+fn full_doc<'a>(
+    slot: &'a mut Option<lopdf::Document>,
+    data: &[u8],
+    password: Option<&str>,
+    limits: &Limits,
+) -> Result<&'a lopdf::Document, SaveError> {
+    if slot.is_none() {
+        *slot = Some(open_full(data, password, limits)?);
+    }
+    slot.as_ref().ok_or(SaveError::Unsupported)
 }
 
 fn save_model_annotation(
-    data: &[u8],
+    inc: &mut IncrementalDocument,
     a: &Annotation,
     act: Act,
-    password: Option<&str>,
     limits: &Limits,
-) -> Result<Vec<u8>, SaveError> {
+) -> Result<(), SaveError> {
     let rect = [a.rect];
     let style = a.style.unwrap_or(existing::DEFAULT_STYLE);
     if crate::model::check_len(&a.contents).is_err() {
@@ -1308,7 +1363,7 @@ fn save_model_annotation(
                     size: FREETEXT_SIZE,
                 }
             } else {
-                return freetext(data, a, FONT, FONT_NAME, FREETEXT_SIZE, password, limits);
+                return freetext(inc, a, FONT, FONT_NAME, FREETEXT_SIZE, limits);
             }
         }
         AnnotationKind::Stamp => {
@@ -1323,12 +1378,12 @@ fn save_model_annotation(
                     want == n || want == label
                 })
                 .map_or("Draft", |(n, _)| n);
-            return stamp(data, a, name, FONT, FONT_NAME, password, limits);
+            return stamp(inc, a, name, FONT, FONT_NAME, limits);
         }
         AnnotationKind::Square if a.style.is_none() && a.geometry == Geometry::None => Spec::Plain,
         _ => spec_for(a, style, &rect).ok_or(SaveError::Unsupported)?,
     };
-    guard(|| Ok(append(data, a, &spec, act, password, limits))).map_err(SaveError::from)?
+    guard(|| Ok(add(inc, a, &spec, act, limits))).map_err(SaveError::from)?
 }
 
 /// モデルの値（文字・スタンプ以外）から外観の元を作る。形が種類に合わなければ `None`。

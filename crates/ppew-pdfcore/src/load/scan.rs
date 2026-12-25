@@ -1418,7 +1418,12 @@ pub(super) fn object_values(data: &[u8], limits: &Limits) -> Result<(), OpenErro
         .collect();
     for (i, &at) in starts.iter().enumerate() {
         let stop = starts.get(i + 1).copied().unwrap_or(end);
-        if tokens(data.get(at..stop).unwrap_or_default(), true) > limits.max_values {
+        // 1バイト手前から渡す。"obj" の前が見えないと見出しと分からず、画像の本体まで1バイトずつ数える。
+        if tokens(
+            data.get(at.saturating_sub(1)..stop).unwrap_or_default(),
+            true,
+        ) > limits.max_values
+        {
             return Err(OpenError::TooLarge(Limit::Values));
         }
     }
@@ -1897,6 +1902,18 @@ mod load_security {
         // 先に endstream がある本体は飛ばす（比べる対象）
         let closed = format!("{head}{}{TAIL}", "0 ".repeat(50));
         assert!(tokens(closed.as_bytes(), true) < n);
+    }
+
+    /// ストリームの本体は数えない（画像の大きいファイルで、下見が遅くなり上限にも当たる）。
+    #[test]
+    fn object_values_skips_stream_bodies() {
+        let body = "0 ".repeat(200);
+        let data = format!("1 0 obj\n<< /Length 400 >>\nstream\n{body}\nendstream\nendobj\n");
+        let limits = Limits {
+            max_values: 30,
+            ..Limits::default()
+        };
+        assert_eq!(object_values(data.as_bytes(), &limits), Ok(()));
     }
 
     /// 編集用の下見: 1つの物の値の数が上限ちょうどなら通り、1つ超えたら断る。最後の物は最後の endobj まで
