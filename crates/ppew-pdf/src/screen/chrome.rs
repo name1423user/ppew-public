@@ -289,6 +289,13 @@ impl PdfApp {
             .child(self.pick_row(("fl", 2), "印刷", cx, |a, w, cx| {
                 a.run_command(crate::command_palette::Command::Print, w, cx)
             }))
+            // 控えから戻す道が検索だけだと見つからない。
+            .child(self.pick_row(
+                ("fl", 3),
+                "前の版をのぞく…",
+                cx,
+                |a, w, cx| a.open_versions(w, cx),
+            ))
         });
         div().flex().min_w_0().child(menu_anchor(trigger, list))
     }

@@ -95,7 +95,7 @@ fn window_tool_tabs_and_reader_mode() {
 fn window_file_menu_palette_and_search_by_keys() {
     let (mut win, _dir) = opened("menu");
     win.press("tb-file");
-    assert!(win.shown("fl-0") && win.shown("fr-0") && win.shown("fl-1"));
+    assert!(win.shown("fl-0") && win.shown("fr-0") && win.shown("fl-1") && win.shown("fl-3"));
     win.keys("escape");
     assert!(!win.shown("fl-0"));
     win.press("search-hint");
