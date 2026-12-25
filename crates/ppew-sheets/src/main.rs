@@ -589,6 +589,16 @@ impl SheetsApp {
             cx.stop_propagation();
             return;
         }
+        if key == "o" && secondary && !m.shift {
+            self.run_command(command_palette::Command::Open, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if key == "s" && secondary && m.shift {
+            self.run_command(command_palette::Command::SaveAs, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         // ⌘⇧R は ⌘R（右へコピー）より先。
         if reader_mode::is_toggle_key(key, secondary, m.shift) {
             self.toggle_reader(window, cx);
@@ -2596,13 +2606,14 @@ fn set_app_menus(cx: &mut App) {
                 gpui::KeyBinding::new(ui_layout::new_key(mac), NewBook, None),
             ]),
     );
+    let new = gpui::MenuItem::action(ui_layout::MENU_NEW, NewBook);
+    let close = gpui::MenuItem::action(ui_layout::MENU_CLOSE, CloseWindow);
+    let [file, edit] = ppew_ui::app_menu::menus(cx, Some(new), close);
     cx.set_menus([
         gpui::Menu::new(ui_layout::MENU_APP)
             .items([gpui::MenuItem::action(ui_layout::MENU_QUIT, Quit)]),
-        gpui::Menu::new(ui_layout::MENU_FILE).items([
-            gpui::MenuItem::action(ui_layout::MENU_NEW, NewBook),
-            gpui::MenuItem::action(ui_layout::MENU_CLOSE, CloseWindow),
-        ]),
+        file,
+        edit,
     ]);
 }
 

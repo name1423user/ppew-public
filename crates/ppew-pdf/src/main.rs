@@ -1499,6 +1499,7 @@ impl PdfApp {
             (true, "g") if ks.modifiers.alt => self.open_page_field(window, cx),
             (true, "f") => self.open_search(window, cx),
             (true, "g") => self.search_step(!ks.modifiers.shift, cx),
+            (true, "s") if ks.modifiers.shift => self.save_as(false, window, cx),
             (true, "s") => self.save_annotations(window, cx),
             (true, "c") => self.copy_selection(cx),
             (true, "a") => self.select_page(cx),
@@ -2947,10 +2948,12 @@ fn set_app_menus(cx: &mut App) {
     } else {
         cx.bind_keys([gpui::KeyBinding::new("ctrl-w", CloseWindow, None)]);
     }
+    let close = gpui::MenuItem::action("ウィンドウを閉じる", CloseWindow);
+    let [file, edit] = ppew_ui::app_menu::menus(cx, None, close);
     cx.set_menus([
         gpui::Menu::new("PPEW PDF").items([gpui::MenuItem::action("PPEW PDF を終了", Quit)]),
-        gpui::Menu::new("ファイル")
-            .items([gpui::MenuItem::action("ウィンドウを閉じる", CloseWindow)]),
+        file,
+        edit,
     ]);
 }
 

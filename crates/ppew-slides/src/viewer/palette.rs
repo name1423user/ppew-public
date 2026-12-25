@@ -53,13 +53,7 @@ impl Viewer {
             .layouts
             .iter()
             .enumerate()
-            .map(|(i, l)| {
-                if l.name.is_empty() {
-                    format!("レイアウト {}", i + 1)
-                } else {
-                    l.name.clone()
-                }
-            })
+            .map(|(i, l)| ppew_slides::slide_ops::layout_label(&l.name, i))
             .collect();
         self.commands = cp::entries(&layouts);
         self.open_line(LineTarget::Palette(Palette::default()), "", cx);

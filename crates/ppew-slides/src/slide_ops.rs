@@ -4,10 +4,14 @@
 //! `Effects` は、`History` の1回分ごとに「スライド一覧のどこが変わったか」を同じ順で覚え、
 //! 元に戻す・やり直しのあとで配置済みの絵（サムネイル）を同じように並べ替えるのに使う。
 
+use ppew_core::model::{
+    Align, AutoFit, Geometry, Placeholder, Rect, RunProps, Shape, ShapeKind, SourceRef, Transform,
+    VerticalAnchor,
+};
 use std::collections::VecDeque;
 
 use ppew_core::edit::{EditError, Op, UNDO_LIMIT, new_slide_from_layout_op};
-use ppew_core::model::{Emu, Presentation, Slide, SourceRef};
+use ppew_core::model::{Emu, Presentation, Slide};
 
 /// 新しい資料の「タイトルと本文」のレイアウトの名前（ppew-ooxml の新規保存のひな形と同じ）。
 const TITLE_AND_BODY: &str = "タイトルと本文";
@@ -86,13 +90,90 @@ pub fn move_op(from: usize, to: usize, count: usize) -> Option<Op> {
 }
 
 /// 削除した後に見るスライド（同じ位置、最後を消したら1つ前）。
-/// 「新しい資料を作る」の中身: 16:9 の白紙1枚。
+/// 「新しい資料を作る」の中身: 16:9 の表紙1枚（空のタイトルとサブタイトルの枠）。
 pub fn blank_deck() -> Presentation {
     Presentation {
         slide_size: (Emu(12_192_000), Emu(6_858_000)),
-        slides: vec![Slide::default()],
+        slides: vec![Slide {
+            shapes: vec![
+                title_box(2, "タイトル", "ctrTitle", None, 1_122_363, 2_387_600, 4400),
+                title_box(
+                    3,
+                    "サブタイトル",
+                    "subTitle",
+                    Some(1),
+                    3_602_038,
+                    1_655_762,
+                    2400,
+                ),
+            ],
+            ..Slide::default()
+        }],
         ..Presentation::default()
     }
+}
+
+/// 表紙の空の枠。位置は PowerPoint の 16:9 の表紙と同じ。
+fn title_box(
+    id: u32,
+    name: &str,
+    kind: &str,
+    idx: Option<u32>,
+    y: i64,
+    height: i64,
+    size: u32,
+) -> Shape {
+    let props = RunProps {
+        size,
+        ..RunProps::default()
+    };
+    let mut text = crate::insert::body(VerticalAnchor::Middle, AutoFit::None, &props);
+    for p in &mut text.paragraphs {
+        p.align = Align::Center;
+    }
+    Shape {
+        id,
+        name: format!("{name} {id}"),
+        transform: Transform {
+            rect: Rect {
+                x: Emu(1_524_000),
+                y: Emu(y),
+                width: Emu(9_144_000),
+                height: Emu(height),
+            },
+            ..Transform::default()
+        },
+        kind: ShapeKind::Geometry(Geometry {
+            preset: Some("rect".into()),
+            text: Some(text),
+            ..Geometry::default()
+        }),
+        source: SourceRef::default(),
+        inherited: false,
+        hyperlink: None,
+        placeholder: Some(Placeholder {
+            kind: kind.into(),
+            idx,
+        }),
+    }
+}
+
+/// 画面に出すレイアウトの名前。PowerPoint が英語で持つ標準の名前は日本語にする（ファイルは変えない）。
+pub fn layout_label(name: &str, index: usize) -> String {
+    let ja = match name {
+        "" => return format!("レイアウト {}", index + 1),
+        "Title Slide" => "タイトル スライド",
+        "Title and Content" => "タイトルとコンテンツ",
+        "Section Header" => "セクション見出し",
+        "Two Content" => "2つのコンテンツ",
+        "Comparison" => "比較",
+        "Title Only" => "タイトルのみ",
+        "Blank" => "白紙",
+        "Content with Caption" => "タイトル付きのコンテンツ",
+        "Picture with Caption" => "タイトル付きの図",
+        other => other,
+    };
+    ja.to_string()
 }
 
 /// 選べるスライドの大きさ（PowerPoint の同じ名前の大きさ。A4 は紙そのものより一回り小さい）。

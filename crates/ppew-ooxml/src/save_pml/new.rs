@@ -55,9 +55,12 @@ fn write_new<W: Write + Seek>(pres: &Presentation, out: W) -> Result<(W, usize),
         }
         slide.shapes = prepare(std::mem::take(&mut slide.shapes), &mut images, &mut omitted);
     }
-    // プレースホルダの無い資料（新しい資料）には、タイトル用・本文用のレイアウトも足す。
+    // 中身の入ったプレースホルダの無い資料（新しい資料）には、タイトル用・本文用のレイアウトも足す。
     // ある資料（.ppt の変換）はマスターの書式を継いで見た目が変わらないように、白紙だけ。
-    let layouts = !pres.slides.iter().any(|s| has_placeholder(&s.shapes));
+    let layouts = !pres
+        .slides
+        .iter()
+        .any(|s| has_filled_placeholder(&s.shapes));
     let skeleton = skeleton(pres.slide_size, &images, layouts)?;
     let pkg = open_package_bytes(skeleton, &Limits::default()).map_err(|_| SaveError::Broken)?;
     let base = load_presentation(&pkg).map_err(|_| SaveError::Broken)?;
@@ -66,10 +69,13 @@ fn write_new<W: Write + Seek>(pres: &Presentation, out: W) -> Result<(W, usize),
     Ok((w.finish(out)?, omitted))
 }
 
-fn has_placeholder(shapes: &[Shape]) -> bool {
+fn has_filled_placeholder(shapes: &[Shape]) -> bool {
     shapes.iter().any(|s| {
-        s.placeholder.is_some()
-            || matches!(&s.kind, ShapeKind::Group { children, .. } if has_placeholder(children))
+        let empty = matches!(&s.kind, ShapeKind::Geometry(g) if g.text.as_ref().is_none_or(
+            |t| t.paragraphs.iter().all(|p| p.runs.iter().all(|r| r.text.is_empty()))
+        ));
+        (s.placeholder.is_some() && !empty)
+            || matches!(&s.kind, ShapeKind::Group { children, .. } if has_filled_placeholder(children))
     })
 }
 
