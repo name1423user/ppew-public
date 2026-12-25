@@ -1,7 +1,7 @@
 {
   "_説明": "scripts/privacy_check.py の許可リスト。足すときは理由をコミットメッセージに書く。本名・実在のメールは足さない。",
   "max_bytes": 1048576,
-  "large_files_allow": ["assets/fonts/NotoSansJP-wght.ttf", "assets/fonts/NotoSerifJP-wght.ttf"],
+  "large_files_allow": ["assets/fonts/NotoSansJP-wght.ttf", "assets/fonts/NotoSerifJP-wght.ttf", "assets/fonts/extra.zip"],
   "_fixture_name_allow": "見本と名前だけ同じ自作の見本（中身の一致と作者欄の検査は続ける）",
   "fixture_name_allow": ["tests/fixtures/5000rows.xlsx"],
   "office_dirs": ["tests/fixtures/"],

@@ -13,12 +13,16 @@ use ppew_ooxml::ChartEditError;
 use crate::selection_transform::{MIN_SIZE, Selection};
 
 /// 右パネルのフォントの候補。
-pub const FONTS: [&str; 5] = [
+pub const FONTS: [&str; 9] = [
     "游ゴシック",
     "メイリオ",
     "Noto Sans JP",
     "Arial",
     "Times New Roman",
+    "BIZ UDPGothic",
+    "Zen Maru Gothic",
+    "Carlito",
+    "Caladea",
 ];
 
 /// 右パネルの色の候補（名前・色）。文字・塗り・線・セルで共用する。

@@ -36,7 +36,6 @@ pub(crate) fn layout_text(b: &mut Builder, fonts: &mut FontSystem, body: &TextBo
             let dy = first(&p.layout) - first(layout);
             emit(
                 b,
-                fonts,
                 layout,
                 text,
                 Point {
@@ -47,7 +46,6 @@ pub(crate) fn layout_text(b: &mut Builder, fonts: &mut FontSystem, body: &TextBo
         }
         emit(
             b,
-            fonts,
             &p.layout,
             &p.text,
             Point {
@@ -259,7 +257,7 @@ fn paragraph(
 }
 
 /// 配置済みの段落を `Glyphs`（と下線）にする。`origin` は段落の左上。
-fn emit(b: &mut Builder, fonts: &mut FontSystem, layout: &Layout<Ink>, text: &str, origin: Point) {
+fn emit(b: &mut Builder, layout: &Layout<Ink>, text: &str, origin: Point) {
     for line in layout.lines() {
         let mut clusters: Option<(usize, _)> = None;
         for item in line.items() {
@@ -307,7 +305,7 @@ fn emit(b: &mut Builder, fonts: &mut FontSystem, layout: &Layout<Ink>, text: &st
 
             let style = gr.style();
             let font = run.font();
-            let data = fonts.font_data(font);
+            let data = font.data.clone();
             let font_id = b.font(data, font.index);
             let synthesis = run.synthesis();
             b.push(DisplayItem::Glyphs {

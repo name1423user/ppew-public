@@ -5,12 +5,16 @@ use ppew_wml::edit::{Edit, Pos};
 use ppew_wml::model::Run;
 
 /// フォントの選択肢（表示名 = 書き込む名前）。
-pub const FONTS: [&str; 5] = [
+pub const FONTS: [&str; 9] = [
     "游ゴシック",
     "游明朝",
     "Arial",
     "Times New Roman",
     "Courier New",
+    "BIZ UDPGothic",
+    "Zen Maru Gothic",
+    "Carlito",
+    "Caladea",
 ];
 /// 文字色の選択肢（表示名、`RRGGBB`）。
 pub const COLORS: [(&str, &str); 5] = [

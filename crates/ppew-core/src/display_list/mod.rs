@@ -61,10 +61,13 @@ pub struct FontId(pub u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ImageId(pub u32);
 
+/// フォントの中身の持ち主。複製しても中身（端末のフォントはメモリマップ）は写さない。
+pub use parley::fontique::Blob;
+
 /// フォントのデータ（ファイルの中身と、コレクション内の番号）。
 #[derive(Clone, Debug)]
 pub struct FontData {
-    pub data: Arc<[u8]>,
+    pub data: Blob<u8>,
     pub index: u32,
 }
 
