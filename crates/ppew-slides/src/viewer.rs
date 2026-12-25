@@ -139,6 +139,16 @@ struct Doc {
 }
 
 impl Doc {
+    /// 写真1枚だけを選んでいるか。
+    fn picture_only(&self) -> bool {
+        let [i] = self.selection.shapes[..] else {
+            return false;
+        };
+        self.slide()
+            .and_then(|s| s.shapes.get(i))
+            .is_some_and(|s| matches!(s.kind, ppew_core::model::ShapeKind::Picture(_)))
+    }
+
     fn slide(&self) -> Option<&Slide> {
         self.presentation.slides.get(self.current)
     }
@@ -1188,10 +1198,11 @@ impl Viewer {
             event.position.x.into(),
             event.position.y.into(),
         );
-        if let Phase::Ready(doc) = &mut self.phase
-            && let Some(g) = &mut doc.gesture
-        {
-            g.update(p, event.modifiers.shift);
+        if let Phase::Ready(doc) = &mut self.phase {
+            let shift = event.modifiers.shift != doc.picture_only();
+            if let Some(g) = &mut doc.gesture {
+                g.update(p, shift);
+            }
             cx.notify();
         }
     }
@@ -1386,12 +1397,14 @@ impl Viewer {
             return;
         };
         doc.cells = None;
+        // 写真は PowerPoint と同じく、角のつまみで縦横比を保つ（Shift で自由に）
+        let photo = doc.picture_only();
         doc.gesture = Some(if let Some(handle) = handle {
             Gesture::Resize {
                 handle,
                 start: p,
                 now: p,
-                keep_ratio: m.shift,
+                keep_ratio: m.shift != photo,
             }
         } else {
             doc.selection.click(hit, m.shift);
