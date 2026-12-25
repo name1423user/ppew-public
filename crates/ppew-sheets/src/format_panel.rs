@@ -866,7 +866,7 @@ impl Book {
     }
 
     /// 入力欄が開いているときのキー。扱ったら true（文字そのものは入力の経路へ）。変換中は IME に任せる。
-    pub fn field_key(&mut self, key: &str) -> bool {
+    pub fn field_key(&mut self, key: &str, shift: bool) -> bool {
         let Some(f) = &mut self.field else {
             return false;
         };
@@ -878,10 +878,7 @@ impl Book {
             "escape" => self.field = None,
             "backspace" => f.input.backspace(),
             "delete" => f.input.delete(),
-            "left" => f.input.move_left(),
-            "right" => f.input.move_right(),
-            "home" => f.input.home(),
-            "end" => f.input.end(),
+            k @ ("left" | "right" | "home" | "end") => f.input.move_key(k, shift),
             _ => return false,
         }
         true
@@ -1412,16 +1409,16 @@ mod tests {
             Some("11".into())
         );
         // Backspace でセルを消さない・打った文字でセルの編集を始めない。
-        assert!(b.field_key("backspace"));
-        assert!(b.field_key("backspace"));
+        assert!(b.field_key("backspace", false));
+        assert!(b.field_key("backspace", false));
         b.type_text(None, "2");
         b.mark_text(None, "0");
-        assert!(!b.field_key("enter"), "変換中は IME に任せる");
+        assert!(!b.field_key("enter", false), "変換中は IME に任せる");
         b.type_text(None, "0");
         assert_eq!(b.edit, None);
         assert_eq!(b.src().input(0, 0), "bold");
         assert_eq!(b.active_input().map(LineInput::text), Some("20"));
-        assert!(b.field_key("enter"));
+        assert!(b.field_key("enter", false));
         assert_eq!(b.field, None);
         assert_eq!(b.inspect().map(|i| i.size), Some(Mixed::Same(20.0)));
         assert_eq!(b.src().input(0, 0), "bold");
@@ -1433,30 +1430,30 @@ mod tests {
         b.notice = None;
         select(&mut b, (0, 0), (0, 0));
         b.open_field(Field::FontSize);
-        assert!(b.field_key("end"));
+        assert!(b.field_key("end", false));
         b.type_text(None, "0"); // 110
-        assert!(b.field_key("enter"));
+        assert!(b.field_key("enter", false));
         assert_eq!(b.notice.as_deref(), None, "110 は通る");
         b.open_field(Field::FontSize);
         b.type_text(None, "x");
-        assert!(b.field_key("enter"));
+        assert!(b.field_key("enter", false));
         assert_eq!(
             b.notice.as_deref(),
             Some("文字の大きさは1〜409の整数にしてください")
         );
         assert!(b.field.is_some(), "打った文字を失わない");
         // Esc で当てずに閉じる。
-        assert!(b.field_key("escape"));
+        assert!(b.field_key("escape", false));
         assert_eq!(b.field, None);
         // 空は何もせず閉じる。
         b.open_field(Field::NumFmt);
-        assert!(b.field_key("home"));
+        assert!(b.field_key("home", false));
         for _ in 0..10 {
-            assert!(b.field_key("delete"));
+            assert!(b.field_key("delete", false));
         }
-        assert!(b.field_key("enter"));
+        assert!(b.field_key("enter", false));
         assert_eq!(b.field, None);
-        assert!(!b.field_key("enter"), "欄が無ければ扱わない");
+        assert!(!b.field_key("enter", false), "欄が無ければ扱わない");
     }
 
     #[test]
@@ -1464,7 +1461,7 @@ mod tests {
         let mut b = book("style_basic.xlsx");
         select(&mut b, (1, 0), (1, 0));
         b.open_field(Field::NumFmt);
-        assert!(b.field_key("left") && b.field_key("right"));
+        assert!(b.field_key("left", false) && b.field_key("right", false));
         b.field = Some(PanelField {
             field: Field::NumFmt,
             input: LineInput::new("0.00"),
@@ -1511,7 +1508,7 @@ mod tests {
         );
         b.leave_field(); // 打たずに離れる: 当てない
         b.open_field(Field::FontSize);
-        assert!(b.field_key("enter"));
+        assert!(b.field_key("enter", false));
         assert_eq!(b.field, None);
         assert_eq!(undo_depth(&mut b), 1);
     }

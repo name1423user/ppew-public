@@ -693,7 +693,7 @@ impl OpenPalette {
 
     /// 開いているときのキー。`None` は扱わない（文字は入力の経路へ、変換中は IME へ）。
     /// 使えないコマンドで Enter したら閉じるだけ。
-    pub fn key(&mut self, key: &str, ctx: &Ctx) -> Option<PaletteKey> {
+    pub fn key(&mut self, key: &str, shift: bool, ctx: &Ctx) -> Option<PaletteKey> {
         if self.input.is_composing() {
             return None;
         }
@@ -714,10 +714,7 @@ impl OpenPalette {
                 self.input.delete();
                 self.refresh();
             }
-            "left" => self.input.move_left(),
-            "right" => self.input.move_right(),
-            "home" => self.input.home(),
-            "end" => self.input.end(),
+            k @ ("left" | "right" | "home" | "end") => self.input.move_key(k, shift),
             "tab" => {}
             _ => return None,
         }
@@ -783,14 +780,17 @@ mod tests {
             has_selection: true,
             ..Ctx::default()
         };
-        assert_eq!(p.key("enter", &ctx), Some(PaletteKey::Run(Command::Bold)));
+        assert_eq!(
+            p.key("enter", false, &ctx),
+            Some(PaletteKey::Run(Command::Bold))
+        );
         // 使えなければ実行せず閉じるだけ
         let read = Ctx {
             reader: true,
             ..Ctx::default()
         };
-        assert_eq!(p.key("enter", &read), Some(PaletteKey::Closed));
-        assert_eq!(p.key("a", &ctx), None);
+        assert_eq!(p.key("enter", false, &read), Some(PaletteKey::Closed));
+        assert_eq!(p.key("a", false, &ctx), None);
     }
 
     #[test]
@@ -863,10 +863,10 @@ mod tests {
         let ctx = Ctx::default();
         p.input.replace(None, "太");
         p.refresh();
-        assert_eq!(p.key("backspace", &ctx), Some(PaletteKey::Handled));
+        assert_eq!(p.key("backspace", false, &ctx), Some(PaletteKey::Handled));
         assert_eq!(p.input.text(), "");
-        assert_eq!(p.key("down", &ctx), Some(PaletteKey::Handled));
+        assert_eq!(p.key("down", false, &ctx), Some(PaletteKey::Handled));
         assert_eq!(p.palette.selected, 1);
-        assert_eq!(p.key("escape", &ctx), Some(PaletteKey::Closed));
+        assert_eq!(p.key("escape", false, &ctx), Some(PaletteKey::Closed));
     }
 }

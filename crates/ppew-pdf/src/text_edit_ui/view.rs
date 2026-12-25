@@ -2,6 +2,7 @@
 // mutants: untested — GPUI の Window・Context が要る配線（決まりは親モジュールでテスト済み）。手動確認待ち
 
 use crate::screen::{self, APP};
+use ppew_ui::line_input::with_caret;
 use ppew_ui::{button, notice};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -386,10 +387,6 @@ impl PdfApp {
 
     fn text_controls(&self, section: Div, e: &Edit, cx: &mut Context<Self>) -> Div {
         let (entity, focus, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
-        let text = e.input.text();
-        let (before, after) = text.split_at(e.input.cursor().min(text.len()));
-        // 段落は長いので、カーソルを文字として挟んで折り返して出す。
-        let shown = format!("{before}\u{2502}{after}");
         let field = div()
             .id("text-field")
             .debug_selector(|| "text-field".into())
@@ -406,8 +403,8 @@ impl PdfApp {
             .child(
                 div()
                     .when(e.input.is_composing(), |d| d.underline())
-                    .when(e.input.all_selected(), |d| d.bg(APP.tint))
-                    .child(SharedString::from(shown)),
+                    // 段落は長いので、カーソルを文字として挟んで折り返して出す。
+                    .child(with_caret(&e.input, APP.tint)),
             )
             .child(
                 canvas(

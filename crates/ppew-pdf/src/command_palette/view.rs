@@ -1,11 +1,12 @@
 //! コマンド検索の画面と実行。実行は道具バー・右パネルのボタンと同じ関数を呼ぶ。
 
 use gpui::{
-    ClipboardItem, Context, Div, ElementInputHandler, KeyDownEvent, MouseButton, SharedString,
-    Stateful, Window, canvas, deferred, div, prelude::*, px,
+    ClipboardItem, Context, Div, ElementInputHandler, KeyDownEvent, MouseButton, Stateful, Window,
+    canvas, deferred, div, prelude::*, px,
 };
 use ppew_ui::icon::icon;
 use ppew_ui::line_input::LineInput;
+use ppew_ui::line_input::halves;
 use ppew_ui::quick::{self, Quick};
 use ppew_ui::theme;
 
@@ -284,17 +285,13 @@ impl PdfApp {
         let (entity, focus, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
         let input = &self.palette_input;
         let text = input.text();
-        let (before, after) = text.split_at(input.cursor().min(text.len()));
+        let (before, after) = halves(input, theme::PDF.tint);
         let shown = div()
             .relative()
             .size_full()
             .flex()
             .items_center()
-            .child(
-                div()
-                    .when(input.all_selected(), |d| d.bg(theme::PDF.tint))
-                    .child(SharedString::from(before.to_string())),
-            )
+            .child(before)
             .child(
                 div()
                     .flex_none()
@@ -302,7 +299,7 @@ impl PdfApp {
                     .h(px(14.0))
                     .bg(theme::PDF.accent),
             )
-            .child(SharedString::from(after.to_string()))
+            .child(after)
             .when(text.is_empty(), |d| {
                 d.child(
                     div()

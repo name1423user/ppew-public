@@ -44,6 +44,25 @@ pub struct Document {
     pub external_rels: Vec<ExternalRef>,
 }
 
+impl Document {
+    /// 段落の読み込んだ画像（直した大きさと位置を当てた写し）。
+    pub fn pictures_of<'a>(&'a self, p: &'a Paragraph) -> impl Iterator<Item = Image> + 'a {
+        p.images.iter().filter_map(move |&i| {
+            let mut img = self.images.get(i)?.clone();
+            if let Some(e) = p
+                .runs
+                .iter()
+                .find(|r| r.image == Some(i))
+                .and_then(|r| r.picture)
+            {
+                img.size = e.size.or(img.size);
+                img.offset = e.offset.or(img.offset);
+            }
+            Some(img)
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExternalKind {
     Image,
@@ -394,6 +413,17 @@ pub struct Run {
     /// 読み込んだ `PAGE`・`NUMPAGES`・`DATE` の表示値のラン（画面と PDF で計算し直す。保存には使わない）。
     pub field: Option<FieldMark>,
     pub source: Source,
+    /// 画像の大きさと位置の直し（読み込んだ画像と、挿入した浮動の画像の位置）。
+    pub picture: Option<PictureEdit>,
+}
+
+/// `None` の所は元のまま。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PictureEdit {
+    /// 大きさ（EMU）。
+    pub size: Option<(u64, u64)>,
+    /// 浮動の位置（EMU）。
+    pub offset: Option<(i64, i64)>,
 }
 
 /// `id` はそのラン群のフィールド（`Paragraph::fields` の番号）。同じ `id` の続くランの文字が

@@ -28,7 +28,14 @@ impl Viewer {
         let mut bar = match &self.phase {
             Phase::Ready(doc) => {
                 let menu = self
-                    .file_menu(file_name(&doc.path), cx)
+                    .file_menu(
+                        if doc.draft.is_some() {
+                            "無題".into()
+                        } else {
+                            file_name(&doc.path)
+                        },
+                        cx,
+                    )
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
                 menu_bar(shell::title_bar_with(&icon::SLIDES_MARK, menu))
             }
@@ -48,7 +55,20 @@ impl Viewer {
                 .px(px(5.))
                 .hover(|s| s.bg(theme::HOVER))
                 .tooltip(shell::tip("いま保存する"))
-                .child(shell::save_state(glyph, status.label(), failed))
+                .child(shell::save_state(
+                    if doc.draft.is_some() && !failed {
+                        icon::SAVING
+                    } else {
+                        glyph
+                    },
+                    // 控えに書けていても、保存先はまだ無い。
+                    if doc.draft.is_some() && !failed {
+                        "まだ保存していません"
+                    } else {
+                        status.label()
+                    },
+                    failed,
+                ))
                 .on_click(cx.listener(|v, _, w, cx| v.run_command(Command::Save, w, cx)));
             bar = bar.child(group().child(state)).child(spacer());
             let reading = self.reading();

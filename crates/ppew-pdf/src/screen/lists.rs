@@ -6,6 +6,7 @@ use gpui::{
     prelude::*, px,
 };
 use ppew_ui::line_input::LineInput;
+use ppew_ui::line_input::halves;
 use ppew_ui::menu::menu_bar;
 use ppew_ui::{button, side, theme};
 
@@ -227,22 +228,12 @@ impl PdfApp {
                 .child(SharedString::from(shown));
         }
         let (entity, focus, cell) = (cx.entity(), handle, self.input_bounds.clone());
-        let text = input.text();
-        let (before, after) = text.split_at(input.cursor().min(text.len()));
+        let (before, after) = halves(input, APP.tint);
         let composing = input.is_composing();
         frame
-            .child(
-                div()
-                    .when(composing, |d| d.underline())
-                    .when(input.all_selected(), |d| d.bg(APP.tint))
-                    .child(SharedString::from(before.to_string())),
-            )
+            .child(div().when(composing, |d| d.underline()).child(before))
             .child(div().flex_none().w(px(1.0)).h(px(14.0)).bg(APP.accent))
-            .child(
-                div()
-                    .when(composing, |d| d.underline())
-                    .child(SharedString::from(after.to_string())),
-            )
+            .child(div().when(composing, |d| d.underline()).child(after))
             .child(
                 canvas(
                     move |b, _, _| cell.set(Some(b)),

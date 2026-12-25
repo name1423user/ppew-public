@@ -41,6 +41,7 @@ mod viewer;
 #[cfg(test)]
 mod window_tests;
 
+use ppew_ui::line_input::with_caret;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -51,8 +52,8 @@ use std::sync::atomic::Ordering;
 
 use gpui::{
     App, Bounds, Context, ElementInputHandler, EntityInputHandler, ExternalPaths, FocusHandle,
-    KeyDownEvent, MouseButton, ObjectFit, Pixels, ScrollEvent, SharedString, UTF16Selection,
-    Window, WindowBounds, WindowOptions, canvas, div, img, prelude::*, px, size,
+    KeyDownEvent, MouseButton, ObjectFit, Pixels, ScrollEvent, UTF16Selection, Window,
+    WindowBounds, WindowOptions, canvas, div, img, prelude::*, px, size,
 };
 use link_confirm::{Pending, Plan};
 use navigation::{OutlineState, parse_page_input};
@@ -214,6 +215,8 @@ struct PdfApp {
     file_stepping: bool,
     /// 注釈・記入を裏で書いている間。編集は受け付け、他の書き込みは `unsaved` で止める。
     writing: bool,
+    /// 次の自動保存は待たずに行う（注釈を消した直後）。
+    save_now: bool,
     autosave_task: Option<gpui::Task<()>>,
     /// 自動保存を予約した時点の編集の状態。
     seen: (u64, BTreeMap<String, String>, BTreeMap<String, f32>),
@@ -302,6 +305,7 @@ impl PdfApp {
             save_failed: false,
             base: None,
             writing: false,
+            save_now: false,
             autosave_task: None,
             seen: Default::default(),
             shown: 0,
@@ -1161,10 +1165,7 @@ impl PdfApp {
             }
             "backspace" => input.backspace(),
             "delete" => input.delete(),
-            "left" => input.move_left(),
-            "right" => input.move_right(),
-            "home" => input.home(),
-            "end" => input.end(),
+            k @ ("left" | "right" | "home" | "end") => input.move_key(k, shift),
             _ => return false,
         }
         cx.notify();
@@ -1991,9 +1992,6 @@ impl PdfApp {
     fn annot_text_view(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let p = self.annot.pending.as_ref()?;
         let (entity, focus, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
-        let text = p.input.text();
-        let (before, after) = text.split_at(p.input.cursor().min(text.len()));
-        let shown = format!("{before}\u{2502}{after}");
         let ok_label = if p.edit.is_some() {
             if cfg!(target_os = "macos") {
                 "決定（⌘Enter）"
@@ -2030,8 +2028,7 @@ impl PdfApp {
             .child(
                 div()
                     .when(p.input.is_composing(), |d| d.underline())
-                    .when(p.input.all_selected(), |d| d.bg(screen::APP.tint))
-                    .child(SharedString::from(shown)),
+                    .child(with_caret(&p.input, screen::APP.tint)),
             )
             .child(
                 gpui::canvas(
@@ -2091,7 +2088,10 @@ impl PdfApp {
             return;
         }
         let mode = self.edit_mode();
+        let shown = self.annot.live();
         f(&mut self.annot, mode);
+        // 消した注釈はページの画像に残って見えるので、待たずに保存して描き直す。
+        self.save_now |= self.annot.live() < shown;
         // 元に戻す・やり直すで変わった記入を、欄の表示と保存の値に合わせる。
         self.form.sync_from(&self.annot.model.fields);
         self.error = None;
@@ -2318,9 +2318,17 @@ impl PdfApp {
             self.form.values.clone(),
             self.form.sizes.clone(),
         );
+        let mut wait = if std::mem::take(&mut self.save_now) {
+            std::time::Duration::ZERO
+        } else {
+            ppew_ui::files::DELAY
+        };
         self.autosave_task = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
-                cx.background_executor().timer(ppew_ui::files::DELAY).await;
+                if !wait.is_zero() {
+                    cx.background_executor().timer(wait).await;
+                }
+                wait = ppew_ui::files::DELAY;
                 let done = this.update_in(cx, |app, window, cx| app.autosave(window, cx));
                 if !matches!(done, Ok(false)) {
                     break;

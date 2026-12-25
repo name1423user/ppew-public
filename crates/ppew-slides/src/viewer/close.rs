@@ -98,10 +98,25 @@ impl Viewer {
         self.versions = None;
         self.settle_input(cx);
         let auto_ok = !self.reading();
+        let Phase::Ready(doc) = &mut self.phase else {
+            return true;
+        };
+        if doc.draft.is_some() && doc.blank() {
+            if let Some(draft) = doc.draft.take() {
+                draft.remove();
+            }
+            return true;
+        }
+        // 保存先を決めていない新しい資料は、控えに書いた上で、残すか捨てるかを聞く。
+        let is_draft = doc.draft.is_some();
+        if is_draft && auto_ok && doc.autosave.on_close(true) == OnClose::Save {
+            let _ = self.save_blocking();
+        }
         let Phase::Ready(doc) = &self.phase else {
             return true;
         };
         let why = match doc.autosave.on_close(auto_ok) {
+            _ if is_draft => doc.autosave.stopped().map(String::from),
             OnClose::Close => return true,
             OnClose::Save => match self.save_blocking() {
                 Ok(()) => return true,
@@ -146,9 +161,16 @@ impl Viewer {
             return;
         }
         self.settle_input(cx);
-        let Phase::Ready(doc) = &self.phase else {
+        let Phase::Ready(doc) = &mut self.phase else {
             return;
         };
+        // 何も足していない新しい資料の控えは残さない。
+        if doc.draft.is_some() && doc.blank() {
+            if let Some(draft) = doc.draft.take() {
+                draft.remove();
+            }
+            return;
+        }
         let lost = match doc.autosave.on_close(true) {
             OnClose::Close => false,
             OnClose::Save => self.save_blocking().is_err(),
@@ -186,21 +208,39 @@ impl Viewer {
     pub(crate) fn close_dialog(&self, cx: &mut Context<Self>) -> Option<Deferred> {
         let why = self.close_ask.clone()?;
         let app = theme::SLIDES;
+        let draft = matches!(&self.phase, Phase::Ready(d) if d.draft.is_some());
         let discard =
             normal("dlg-discard", "捨てて閉じる", app).on_click(cx.listener(|v, _, window, _| {
                 v.discarded = true;
+                if let Phase::Ready(doc) = &mut v.phase
+                    && let Some(draft) = doc.draft.take()
+                {
+                    draft.remove();
+                }
                 window.remove_window();
             }));
         let keep = normal("dlg-cancel", "閉じない", app)
             .on_click(cx.listener(|v, _, window, cx| v.keep_open(window, cx)));
-        let save = primary("dlg-ok", "別名で保存", app)
-            .on_click(cx.listener(|v, _, window, cx| v.close_save_as(window, cx)));
+        let save = primary(
+            "dlg-ok",
+            if draft {
+                "保存…"
+            } else {
+                "別名で保存"
+            },
+            app,
+        )
+        .on_click(cx.listener(|v, _, window, cx| v.close_save_as(window, cx)));
         let body = div()
             .flex()
             .flex_col()
             .gap(px(8.))
             .children(why.map(|w| div().child(w)))
-            .child(div().child("このまま閉じると、保存していない変更は失われます。"));
+            .child(div().child(if draft {
+                "この新しい資料はまだ保存していません。捨てると元に戻せません。"
+            } else {
+                "このまま閉じると、保存していない変更は失われます。"
+            }));
         let close = cx.listener(|v: &mut Self, _: &(), window, cx| v.keep_open(window, cx));
         Some(dialog(
             &self.over,

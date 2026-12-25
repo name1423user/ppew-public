@@ -664,3 +664,15 @@ fn inserted_charts_keep_options_after_reopen() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// 無作為の試験で見つかった種（深さの違う段落の書式、別のレイアウトへ写したプレースホルダー）。
+#[test]
+fn found_seeds_survive_save_and_reopen() {
+    for (seed, fixture) in [
+        (413, "fidelity.pptx"),
+        (582, "basic.pptx"),
+        (1161, "comments.pptx"),
+    ] {
+        assert_eq!(run(seed, fixture, 120), Ok(()), "seed {seed} {fixture}");
+    }
+}

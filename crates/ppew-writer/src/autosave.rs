@@ -539,7 +539,7 @@ impl Autosave {
         let bytes = job.build(ed)?;
         let failed = |e: std::io::Error| format!("控えを作れませんでした（{e}）");
         if self.draft.is_none() {
-            self.draft = Some((Draft::new().map_err(failed)?, None));
+            self.draft = Some((drafts::new().map_err(failed)?, None));
         }
         if let Some((draft, at)) = &mut self.draft {
             draft.write(&bytes).map_err(failed)?;

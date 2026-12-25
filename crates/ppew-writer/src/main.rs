@@ -1109,13 +1109,9 @@ impl WriterApp {
                 cx.stop_propagation();
                 return;
             }
-            // 改ページ（Word と同じ）。段落を分けて、後ろの段落の前で改ページする。
-            // shortcut: 元に戻すは2回（分ける・改ページ）。
+            // 改ページ（Word と同じ）。
             if key == "enter" && on_body && !shift && !self.ctx().in_cell {
-                self.act(cx, |t| {
-                    t.key(Key::Enter, false);
-                    t.set_para(text_input::Para::PageBreakBefore(true));
-                });
+                self.act(cx, TextInput::break_page);
                 cx.stop_propagation();
                 return;
             }
@@ -1234,7 +1230,7 @@ impl WriterApp {
         let ctx = self.ctx();
         if let Some(p) = self.palette.as_mut() {
             let typed = p.input.text().to_string();
-            match p.key(key, &ctx) {
+            match p.key(key, shift, &ctx) {
                 None => return !plain,
                 Some(PaletteKey::Handled) => {
                     if p.input.text() != typed {
@@ -1250,7 +1246,7 @@ impl WriterApp {
             cx.notify();
             return true;
         }
-        if plain && self.prompt_key(key, cx) {
+        if plain && self.prompt_key(key, shift, cx) {
             return true;
         }
         if plain && self.find_key(key, shift, cx) {
@@ -1279,10 +1275,7 @@ impl WriterApp {
                     }
                     self.research(cx);
                 }
-                "left" => input.move_left(),
-                "right" => input.move_right(),
-                "home" => input.home(),
-                "end" => input.end(),
+                k @ ("left" | "right" | "home" | "end") => input.move_key(k, shift),
                 _ => return false,
             }
             cx.notify();
