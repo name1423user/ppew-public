@@ -345,6 +345,7 @@ pub(super) fn headers_footers(cx: &mut Ctx, ed: &Editor, pkg: &Package) -> Resul
                 &orig.blocks,
                 &hf.blocks,
                 &Default::default(),
+                &[],
             )?;
             let out = if root.is_empty_el() {
                 append_to_root(&xml, &String::from_utf8_lossy(&new))?
@@ -369,7 +370,16 @@ pub(super) fn headers_footers(cx: &mut Ctx, ed: &Editor, pkg: &Package) -> Resul
             ))?;
         let target = cx.target(part)?;
         // 新しい部品の根は `w:` で宣言するので、本文の接頭辞は使わない
-        let body = blocks_xml(b"", "w:", part, &[], &[], &hf.blocks, &Default::default())?;
+        let body = blocks_xml(
+            b"",
+            "w:",
+            part,
+            &[],
+            &[],
+            &hf.blocks,
+            &Default::default(),
+            &[],
+        )?;
         let xml = format!(
             "{DECL}<w:{tag} xmlns:w=\"{W}\" xmlns:r=\"{R}\">{}</w:{tag}>",
             String::from_utf8_lossy(&body)
@@ -484,6 +494,7 @@ pub(super) fn footnotes(
                     &[],
                     &n.blocks,
                     &Default::default(),
+                    &[],
                 )?)
                 .into_owned();
                 // 注は段落で終わらないと Word が開けない
@@ -538,6 +549,7 @@ pub(super) fn footnotes(
                 &orig.blocks,
                 &n.blocks,
                 &Default::default(),
+                &[],
             )?;
             edits.push(if el.is_empty_el() {
                 let whole = &x[el.start..el.end];
@@ -695,13 +707,21 @@ pub(super) fn sections_xml(
     orig: &[Section],
     now: &[Section],
 ) -> Result<Vec<u8>, SaveError> {
+    // 段落をつないで区切りが消えた節は、本文の XML からも消えている
+    let orig: Vec<&Section> = match orig.len() > now.len() {
+        true => now
+            .iter()
+            .filter_map(|s| orig.iter().find(|o| o.source == s.source))
+            .collect(),
+        false => orig.iter().collect(),
+    };
     if orig.len() != now.len() {
-        return Err(SaveError::Unsupported("節の追加・削除はまだ保存できません"));
+        return Err(SaveError::Unsupported("節の追加はまだ保存できません"));
     }
     let root = parse_raw(xml)?;
     let mut sps = vec![];
     collect_sect(&root, &mut sps);
-    if sps.len() != orig.len() {
+    if sps.len() != now.len() {
         return Err(SaveError::Broken);
     }
     let n = |v: u32| Some(v.to_string());

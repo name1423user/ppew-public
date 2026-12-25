@@ -1277,6 +1277,13 @@ impl<'a> Loader<'a> {
                 .collect();
         } else if let Some(cust) = sp_prs.iter().find_map(|p| p.child("a:custGeom")) {
             geometry.custom_path = custom_path(cust, transform.rect);
+            let scaled = cust
+                .child("a:pathLst")
+                .into_iter()
+                .flat_map(|l| l.children_named("a:path"))
+                .any(|p| p.attr_i64("w").is_some_and(|w| w > 0));
+            let r = transform.rect;
+            geometry.custom_size = scaled.then_some((r.width, r.height));
         } else {
             geometry.preset = Some("rect".to_owned());
         }

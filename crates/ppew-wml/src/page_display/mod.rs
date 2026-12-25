@@ -96,6 +96,8 @@ pub struct BodyLayout {
     pub vertical: bool,
     /// 奇数偶数で別（`evenAndOddHeaders`）。
     pub even_odd: bool,
+    /// 文末脚注の区切り線を引くブロック。
+    endnote_rule: Option<usize>,
 }
 
 /// 1つのセクションの用紙とヘッダーフッター。
@@ -117,6 +119,21 @@ pub struct SectionLayout {
 }
 
 impl BodyLayout {
+    /// ページの点にある本文の画像（`Document::body` の番号・ランの番号）。重なりは上の物。縦書きは掴めない。
+    pub fn picture_at(&self, laid: &LaidPage, x: f32, y: f32) -> Option<(usize, usize)> {
+        if self.vertical {
+            return None;
+        }
+        let mut pics = placed_pictures(self, laid);
+        pics.sort_by_key(|(p, _)| !p.behind);
+        pics.iter()
+            .rev()
+            .filter(|(p, o)| {
+                (o.x..o.x + p.size.width).contains(&x) && (o.y..o.y + p.size.height).contains(&y)
+            })
+            .find_map(|(p, _)| p.source)
+    }
+
     /// このページの用紙・余白・段組み。
     pub fn page_geo(&self, laid: &LaidPage) -> &PageGeometry {
         self.sections.get(laid.section).map_or(&self.geo, |s| {
@@ -137,6 +154,8 @@ struct Picture {
     size: Size,
     /// 本文より後ろに描く（背面・回り込み）。
     behind: bool,
+    /// 画面で掴める本文の画像（`Document::body` の番号・ランの番号）。背面の画像は文字を優先して掴まない。
+    source: Option<(usize, usize)>,
 }
 
 /// 配置済みの表。行の高さは `blocks` の `Block::Table` と同じ。
@@ -544,6 +563,10 @@ fn layout_pass(
                     let flow = figure_block(&fig.wrap, size.height);
                     let (x, y) = figure_at(&fig, flow.is_some(), &fmt, line_len);
                     let block = if flow.is_some() { blocks.len() } else { para };
+                    let source = fig
+                        .run
+                        .filter(|_| !matches!(fig.wrap, Wrap::Behind))
+                        .map(|r| (body_index, r));
                     if let Some(data) = fig.data {
                         pictures.push(Picture {
                             block,
@@ -553,6 +576,7 @@ fn layout_pass(
                             size,
                             // 前面のほかは、文字が読めるよう後ろに描く。
                             behind: !matches!(fig.wrap, Wrap::InFront) && flow.is_none(),
+                            source,
                         });
                     }
                     if let Some(fb) = flow {
@@ -602,7 +626,15 @@ fn layout_pass(
         }
         block_sections.resize(blocks.len(), section);
     }
-    // 文末脚注は本文の後ろに段落として続ける。
+    // 文末脚注は本文の後ろに段落として続ける。前に区切り線の空の段落を置く。
+    let mut endnote_rule = None;
+    if !note_cx.endnotes.is_empty() {
+        let gl = layout_para(fonts, doc, &Paragraph::default(), &blank, 400.0);
+        endnote_rule = Some(blocks.len());
+        blocks.push(Block::Para(gl.para.clone()));
+        glyphs.push(Some(gl));
+        marks.push(None);
+    }
     for gl in note_cx.endnotes {
         blocks.push(Block::Para(gl.para.clone()));
         glyphs.push(Some(gl));
@@ -627,6 +659,7 @@ fn layout_pass(
         notes,
         note_glyphs,
         note_marks,
+        endnote_rule,
         vertical,
         even_odd: doc.even_odd_headers,
     }
@@ -892,6 +925,7 @@ fn note_paras(
 }
 
 struct Figure {
+    run: Option<usize>,
     wrap: Wrap,
     /// 大きさ・位置（EMU）。
     size: (u64, u64),
@@ -957,7 +991,16 @@ fn stacked_figures(
 
 /// 段落の図: 読み込んだ画像と、まだ保存していない挿入した画像。
 fn figures<'a>(doc: &'a Document, p: &'a Paragraph) -> impl Iterator<Item = Figure> + 'a {
-    let loaded = doc.pictures_of(p).map(|img| Figure {
+    // `pictures_of` はランの順（ランの無い画像は最後）。
+    let runs = p
+        .runs
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.image.is_some_and(|i| p.images.contains(&i)) && r.text.is_empty())
+        .map(|(i, _)| Some(i))
+        .chain(std::iter::repeat(None));
+    let loaded = doc.pictures_of(p).zip(runs).map(|(img, run)| Figure {
+        run,
         wrap: img.wrap.clone(),
         size: img.size.unwrap_or_default(),
         offset: img.offset,
@@ -966,8 +1009,10 @@ fn figures<'a>(doc: &'a Document, p: &'a Paragraph) -> impl Iterator<Item = Figu
     let new = p
         .runs
         .iter()
-        .filter_map(|r| Some((r.picture, r.new_image.as_ref()?)))
-        .map(|(edit, img)| Figure {
+        .enumerate()
+        .filter_map(|(i, r)| Some((i, r.picture, r.new_image.as_ref()?)))
+        .map(|(i, edit, img)| Figure {
+            run: Some(i),
             wrap: img.wrap.clone().unwrap_or(Wrap::Inline),
             size: (img.cx, img.cy),
             offset: edit.and_then(|e| e.offset),
@@ -1676,7 +1721,23 @@ fn picture_items(
     if body.vertical {
         return;
     }
+    for (p, origin) in placed_pictures(body, laid) {
+        if p.behind != behind {
+            continue;
+        }
+        out.push(DisplayItem::Image {
+            image: ImageId(images.len() as u32),
+            origin,
+            size: p.size,
+        });
+        images.push(p.data.clone());
+    }
+}
+
+/// このページの画像と左上の位置（pt）。並びは描く順。
+fn placed_pictures<'a>(body: &'a BodyLayout, laid: &LaidPage) -> Vec<(&'a Picture, Point)> {
     let g = body.page_geo(laid);
+    let mut out = vec![];
     for (c, col) in laid.columns.iter().enumerate() {
         let x0 = column_x(g, c);
         for pl in &col.placements {
@@ -1694,22 +1755,16 @@ fn picture_items(
                 }
                 _ => continue,
             };
-            for p in &body.pictures {
-                if p.block != block || p.behind != behind {
-                    continue;
-                }
-                out.push(DisplayItem::Image {
-                    image: ImageId(images.len() as u32),
-                    origin: Point {
-                        x: x0 + p.x,
-                        y: top + p.y,
-                    },
-                    size: p.size,
-                });
-                images.push(p.data.clone());
-            }
+            out.extend(body.pictures.iter().filter(|p| p.block == block).map(|p| {
+                let origin = Point {
+                    x: x0 + p.x,
+                    y: top + p.y,
+                };
+                (p, origin)
+            }));
         }
     }
+    out
 }
 
 /// ページを先頭から順に作る。1ページ目だけ先に使い、残りは後から取り出せる。
@@ -1963,6 +2018,12 @@ fn column_items(
             0.0
         };
         let mut line_top = top + y + before;
+        if body.endnote_rule == Some(*block)
+            && let Some(&h) = gl.para.heights.first()
+        {
+            out.push(rule(x0, line_top + h * 0.6, g.width));
+            continue;
+        }
         if lines.start == 0
             && let (Some(Some((lx, label))), Some(first)) =
                 (body.labels.get(*block), gl.lines.first())
@@ -1999,10 +2060,7 @@ fn column_items(
     let mut ny = top + g.column_height() - col.notes_h;
     // 区切り線（Word と同じ、本文の1行ぶんの中に短い横線）。
     if let Some(n) = col.notes.first().and_then(|&n| body.notes.get(n)) {
-        out.push(DisplayItem::Fill {
-            path: rect(x0, ny + n.sep * 0.6, SEPARATOR_PT.min(g.width - x0), 0.5),
-            paint: Paint::Solid(Color::rgb(0, 0, 0)),
-        });
+        out.push(rule(x0, ny + n.sep * 0.6, g.width));
         ny += n.sep;
     }
     for &n in &col.notes {
@@ -2016,8 +2074,13 @@ fn column_items(
     }
 }
 
-/// 脚注の区切り線の長さ（2 インチ）。
-const SEPARATOR_PT: f32 = 144.0;
+/// 脚注・文末脚注の区切り線（長さ 2 インチ）。
+fn rule(x: f32, y: f32, page_width: f32) -> DisplayItem {
+    DisplayItem::Fill {
+        path: rect(x, y, 144.0_f32.min(page_width - x), 0.5),
+        paint: Paint::Solid(Color::rgb(0, 0, 0)),
+    }
+}
 
 const INSERT_COLOR: Color = Color::rgb(0, 90, 200);
 const DELETE_COLOR: Color = Color::rgb(200, 30, 30);

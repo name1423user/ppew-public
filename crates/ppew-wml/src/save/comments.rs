@@ -52,6 +52,7 @@ fn comment_xml(pfx: &str, c: &Comment) -> Result<String, SaveError> {
         &[],
         &c.blocks,
         &Default::default(),
+        &[],
     )?)
     .into_owned();
     if !matches!(c.blocks.last(), Some(Block::Paragraph(_))) {

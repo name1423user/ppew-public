@@ -64,7 +64,18 @@ fn anchor_at(trigger: impl IntoElement, menu: Option<Div>, up: bool) -> Div {
         })
         .child(trigger)
         .when_some(menu, |d, menu| {
+            // 開いている間はボタンに乗っていない扱いにして、説明の吹き出しがメニューに重ならないようにする。
+            // 押し下げはメニューの外と同じに扱い、閉じる。
             d.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .occlude()
+                    .capture_any_mouse_down(|_, _, _| ON_BUTTON.set(None)),
+            )
+            .child(
                 div()
                     .absolute()
                     .left_0()

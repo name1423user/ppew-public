@@ -753,23 +753,18 @@ fn an_edit_that_cannot_be_saved_is_undone_at_once() {
     std::fs::copy(fixture, &d.path).unwrap();
     d.reopen();
     let body = d.doc().body.clone();
-    let paras: Vec<usize> = (0..body.len())
-        .filter(|&i| matches!(body[i], Block::Paragraph(_)))
-        .collect();
-    // 節の区切りのある段落2つが残りの1段落につながる範囲。
-    let (first, last) = (paras[1], paras[7]);
-    let from = Pos {
-        block: first,
-        offset: 0,
-    };
-    let to = Pos {
-        block: last,
-        offset: 0,
+    let unknown = Edit::Replace {
+        at: 0,
+        remove: 0,
+        with: vec![Block::Other(ppew_wml::model::Source {
+            part: "x".into(),
+            index: 0,
+        })],
     };
     d.act(|t| {
         assert!(
-            !t.edit_selection(|e, _, _| e.apply(Edit::DeleteRange { from, to })),
-            "節の区切り2つをつなぐ削除は断る"
+            !t.edit_selection(|e, _, _| e.apply(unknown)),
+            "元の場所の無い要素は断る"
         );
         t.redo();
     });

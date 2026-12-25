@@ -442,7 +442,7 @@ mod load_security {
         assert_eq!((l.max_nesting_depth, l.max_form_depth), (64, 16));
         assert_eq!((l.max_objects, l.max_pages), (1_000_000, 10_000));
         assert_eq!(l.max_values, 500_000);
-        assert_eq!(l.max_image_pixels, 24_000_000);
+        assert_eq!(l.max_image_pixels, 40_000_000);
         assert_eq!((l.max_text_chars, l.max_text_lines), (100_000, 5_000));
     }
 

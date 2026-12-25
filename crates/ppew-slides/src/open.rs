@@ -159,8 +159,9 @@ pub struct Opened {
 
 /// 開いて1枚目だけ配置する（AC-001: 1枚目を最優先）。
 pub fn open_first(path: &Path) -> Result<Opened, LoadError> {
-    let (presentation, package, legacy) = load_presentation(path)?;
+    let (mut presentation, package, legacy) = load_presentation(path)?;
     let mut fonts = FontSystem::new();
+    crate::text_editing::fit_table_rows(&mut presentation, &mut fonts);
     let first = presentation
         .slides
         .first()
