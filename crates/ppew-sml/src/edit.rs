@@ -732,13 +732,19 @@ pub(crate) fn inherited(f: &crate::CellFmt) -> bool {
 }
 
 /// 打った日付・時刻と同じ種類の形式がセルにあれば、その形式を残す（`¥` は常に付け直す）。
+/// 「円」「△」も、同じ印のある形式なら残す。
 fn keeps_format(old: &str, new: &str) -> bool {
-    !new.contains('¥')
-        && if new.contains('d') {
-            old.contains(['y', 'd'])
-        } else {
-            old.contains('h')
-        }
+    if new.contains('¥') {
+        false
+    } else if new.contains(['円', '△', '▲']) {
+        ['円', '△', '▲']
+            .into_iter()
+            .all(|c| !new.contains(c) || old.contains(c))
+    } else if new.contains('d') {
+        old.contains(['y', 'd'])
+    } else {
+        old.contains('h')
+    }
 }
 
 /// IronCalc が読まない日付・時刻（`12/2`・`12月2日`・`2026年12月2日`・`9:30`）を、Excel と同じく
@@ -785,9 +791,9 @@ fn date_or_time(s: &str, year: i32) -> Option<(f64, &'static str)> {
     Some((f64::from(h * 3600 + m * 60 + x) / 86400.0, fmt))
 }
 
-/// 日本語入力の数値を IronCalc が読める形にする（Excel と同じく全角の数字も数値）。`¥` は
-/// IronCalc が通貨として読まないので外して、表示形式を返す。数値でない入力はそのまま。
-pub(crate) fn japanese_number(text: &str) -> (String, Option<&'static str>) {
+/// 日本語入力の数値を IronCalc が読める形にする（Excel と同じく全角の数字も数値）。`¥`・「円」・
+/// 「△」は IronCalc が読まないので外して、打った形に見える表示形式を返す。数値でない入力はそのまま。
+pub(crate) fn japanese_number(text: &str) -> (String, Option<String>) {
     let ascii: String = text
         .trim()
         .chars()
@@ -808,7 +814,10 @@ pub(crate) fn japanese_number(text: &str) -> (String, Option<&'static str>) {
         .collect();
     let year = chrono::Datelike::year(&chrono::Local::now());
     if let Some((serial, fmt)) = date_or_time(&ascii, year) {
-        return (serial.to_string(), Some(fmt));
+        return (serial.to_string(), Some(fmt.to_string()));
+    }
+    if let Some(found) = marked_number(&ascii) {
+        return found;
     }
     let (sign, rest) = ascii
         .strip_prefix('-')
@@ -831,10 +840,46 @@ pub(crate) fn japanese_number(text: &str) -> (String, Option<&'static str>) {
             } else {
                 "\"¥\"#,##0"
             };
-            (format!("{sign}{}", rest.replace(',', "")), Some(fmt))
+            (
+                format!("{sign}{}", rest.replace(',', "")),
+                Some(fmt.to_string()),
+            )
         }
         _ => (text.to_string(), None),
     }
+}
+
+/// 「1200円」「△500」の形。どちらの印も無い入力や数値でない入力は `None`。
+fn marked_number(s: &str) -> Option<(String, Option<String>)> {
+    let (rest, unit) = s.strip_suffix('円').map_or((s, ""), |r| (r, "\"円\""));
+    let tri = rest.chars().next().filter(|c| matches!(c, '△' | '▲'));
+    if unit.is_empty() && tri.is_none() {
+        return None;
+    }
+    let (minus, rest) = match tri {
+        Some(c) => (true, &rest[c.len_utf8()..]),
+        None => rest.strip_prefix('-').map_or((false, rest), |r| (true, r)),
+    };
+    let digits = rest.replace(',', "");
+    let (int, dec) = digits.split_once('.').unwrap_or((&digits, ""));
+    // 小数の桁は、表示形式の上限（30桁）まで
+    if int.is_empty()
+        || dec.len() > 30
+        || !int.bytes().chain(dec.bytes()).all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let mut base = if rest.contains(',') { "#,##0" } else { "0" }.to_string();
+    if !dec.is_empty() {
+        base = format!("{base}.{}", "0".repeat(dec.len()));
+    }
+    base += unit;
+    let fmt = match tri {
+        Some(c) => format!("{base};\"{c}\"{base}"),
+        None => base,
+    };
+    let sign = if minus { "-" } else { "" };
+    Some((format!("{sign}{digits}"), Some(fmt)))
 }
 
 impl Workbook {
@@ -1319,10 +1364,10 @@ impl Workbook {
                 model.set_user_input(pos.0, pos.1, pos.2, text)?;
                 // 日付・時刻は、すでに日付の形式があるセルなら、その形式を残す
                 if let Some(fmt) = fmt
-                    && !keeps_format(&old.to_ascii_lowercase(), fmt)
+                    && !keeps_format(&old.to_ascii_lowercase(), &fmt)
                 {
                     let mut st = model.get_style_for_cell(pos.0, pos.1, pos.2)?;
-                    st.num_fmt = fmt.to_string();
+                    st.num_fmt = fmt;
                     model.set_cell_style(pos.0, pos.1, pos.2, &st)?;
                 }
                 Ok::<(), String>(())
@@ -4024,6 +4069,25 @@ mod tests {
         }
         assert_eq!(wb.cell_text(0, 2, 1), "¥2,000");
         assert_eq!(wb.cell_text(0, 3, 1), "");
+    }
+
+    #[test]
+    fn yen_and_triangle_are_numbers_shown_as_typed() {
+        let mut wb = crate::new_workbook().unwrap();
+        let typed = ["1200円", "１，２００円", "△500", "▲1,500円", "-3.5円"];
+        for (i, text) in typed.iter().enumerate() {
+            wb.set_input(0, i as i32 + 1, 1, text).unwrap();
+        }
+        let shown: Vec<_> = (1..=5).map(|r| wb.cell_text(0, r, 1)).collect();
+        assert_eq!(shown, ["1200円", "1,200円", "△500", "▲1,500円", "-3.5円"]);
+        wb.set_input(0, 6, 1, "=SUM(A1:A5)").unwrap();
+        assert!(matches!(wb.value(0, 6, 1), crate::Value::Number(n) if n == 396.5));
+        for (row, text) in ["円", "△", "約100円", "△-5", "5%円"].iter().enumerate() {
+            wb.set_input(0, row as i32 + 10, 1, text).unwrap();
+            assert_eq!(wb.cell_text(0, row as i32 + 10, 1), *text);
+        }
+        // CSV へは見た目のまま書き戻す
+        assert_eq!(wb.date_field(0, 4, 1).as_deref(), Some("▲1,500円"));
     }
 
     #[test]
