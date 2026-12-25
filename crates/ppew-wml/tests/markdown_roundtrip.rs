@@ -8,7 +8,8 @@ fn plain(t: &str) -> Block {
         runs: vec![Run {
             text: t.into(),
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     })
 }

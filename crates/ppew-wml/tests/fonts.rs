@@ -99,7 +99,8 @@ fn either_face_or_font_picks_the_font() {
                 runs: vec![Run {
                     text: "iM".into(),
                     ..run
-                }],
+                }]
+                .into(),
                 ..Default::default()
             })],
             ..Default::default()

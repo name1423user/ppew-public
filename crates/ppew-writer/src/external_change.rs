@@ -36,6 +36,10 @@ pub fn ask_before_leaving(dirty: bool) -> bool {
 impl Autosave {
     /// 1秒ごとに呼ぶ。通知を出し直す必要があれば真。
     pub fn poll(&mut self) -> bool {
+        // 自分が裏で書いている途中の変化は、外の変更ではない（取り込むまで見ない）
+        if self.saving() {
+            return false;
+        }
         let Some(p) = self.path().map(std::path::Path::to_path_buf) else {
             return false;
         };
@@ -48,6 +52,7 @@ impl Autosave {
 
     /// 「このまま上書き」: いまの形を受け入れ、次の保存で外の変更を上書きする。
     pub fn accept_overwrite(&mut self) {
+        self.wait();
         let now = self.path().and_then(Stamp::read);
         self.watcher.saved(now);
     }

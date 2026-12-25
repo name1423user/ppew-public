@@ -15,7 +15,8 @@ fn para(text: &str, bold: bool) -> Block {
             bold,
             size: bold.then_some(32),
             ..Default::default()
-        }],
+        }]
+        .into(),
         props: ParaProps {
             after: bold.then_some(240),
             align: bold.then_some(Align::Center),

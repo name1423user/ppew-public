@@ -42,7 +42,8 @@ fn table_rows(t: &Table) -> impl Iterator<Item = Paragraph> + '_ {
         runs: vec![Run {
             text: row.cells.iter().map(cell).collect::<Vec<_>>().join("\t"),
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     })
 }
@@ -119,7 +120,7 @@ impl Editor {
         let (head, mut tail) = divide_runs(&p.runs, pos.offset);
         keep_joined(&mut tail, &p.runs);
         let mut first = p.clone();
-        first.runs = head;
+        first.runs = head.into();
         first.runs.extend(clip.paras[0].runs.iter().cloned());
         // 空の段落へ何段落か貼るときは、1段落目もコピー元のスタイルと一覧にする。
         if n > 1 && char_len(&p.runs) == 0 {
@@ -200,12 +201,13 @@ impl Editor {
                 numbering: p.numbering.clone(),
                 props: p.props.clone(),
                 runs: if line.is_empty() {
-                    vec![]
+                    vec![].into()
                 } else {
                     vec![Run {
                         text: line.to_string(),
                         ..like.clone()
                     }]
+                    .into()
                 },
                 ..Default::default()
             })

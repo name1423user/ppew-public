@@ -16,7 +16,7 @@ fn run(text: &str) -> Run {
 
 fn para(runs: Vec<Run>, props: ParaProps) -> Block {
     Block::Paragraph(Paragraph {
-        runs,
+        runs: runs.into(),
         props,
         ..Default::default()
     })

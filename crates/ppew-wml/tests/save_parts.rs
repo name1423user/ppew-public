@@ -413,7 +413,7 @@ fn field_run_does_not_copy_note_image_or_link() {
         ..Default::default()
     };
     d.body = vec![Block::Paragraph(Paragraph {
-        runs: vec![like],
+        runs: vec![like].into(),
         ..Default::default()
     })];
     let mut e = Editor::new(d);
@@ -507,7 +507,8 @@ fn new_images_in_header_or_note_are_refused() {
                 wrap: None,
             }),
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     })];
     let mut d = e.document().clone();
@@ -595,7 +596,8 @@ fn new_note_mark_follows_paragraph_properties() {
             runs: vec![Run {
                 text: "n".into(),
                 ..Default::default()
-            }],
+            }]
+            .into(),
             props: ParaProps {
                 align,
                 ..Default::default()

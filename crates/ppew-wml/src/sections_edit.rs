@@ -142,12 +142,13 @@ impl Editor {
         let part = header_footer_part(&mut secs, &hfs, section, &kind, &scope)?;
         let blocks = vec![Block::Paragraph(Paragraph {
             runs: if text.is_empty() {
-                vec![]
+                vec![].into()
             } else {
                 vec![Run {
                     text: text.to_string(),
                     ..Default::default()
                 }]
+                .into()
             },
             ..Default::default()
         })];

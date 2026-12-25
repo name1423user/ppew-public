@@ -443,7 +443,8 @@ fn text_para(t: &str, break_before: bool) -> ppew_wml::model::Block {
         runs: vec![Run {
             text: t.into(),
             ..Default::default()
-        }],
+        }]
+        .into(),
         props: ParaProps {
             page_break_before: Some(break_before),
             ..Default::default()
@@ -592,7 +593,8 @@ fn pagination_match_square_wrap_narrows_lines_beside_the_figure() {
             runs: vec![Run {
                 text: "あ".repeat(n),
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         })
     };

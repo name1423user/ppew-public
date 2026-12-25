@@ -809,7 +809,8 @@ mod tests {
                 bold: true,
                 color: Some("FF0000".into()),
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         })
     }
@@ -888,7 +889,7 @@ mod tests {
         };
         let doc = Document {
             body: vec![Block::Paragraph(Paragraph {
-                runs: vec![run.clone(), run],
+                runs: vec![run.clone(), run].into(),
                 ..Default::default()
             })],
             footnotes: vec![Footnote {
@@ -922,7 +923,7 @@ mod tests {
         };
         let doc = Document {
             body: vec![Block::Paragraph(Paragraph {
-                runs: vec![pic.clone(), pic],
+                runs: vec![pic.clone(), pic].into(),
                 ..Default::default()
             })],
             ..Default::default()

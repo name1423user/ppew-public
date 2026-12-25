@@ -122,7 +122,8 @@ mod footnotes_ui {
                 runs: vec![Run {
                     text: "abcdef".into(),
                     ..Default::default()
-                }],
+                }]
+                .into(),
                 ..Default::default()
             })],
             ..Default::default()

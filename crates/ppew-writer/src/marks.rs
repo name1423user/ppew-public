@@ -190,7 +190,8 @@ mod tests {
             runs: vec![Run {
                 text: "abcdef".into(),
                 ..Default::default()
-            }],
+            }]
+            .into(),
             revisions: vec![mark(7, 1), mark(7, 3)],
             ..Default::default()
         })];

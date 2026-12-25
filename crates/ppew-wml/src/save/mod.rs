@@ -13,9 +13,11 @@ mod table;
 pub(crate) use links::{links, links_part};
 pub use new::save_new;
 pub(crate) use parts::NOTE_WITHOUT_REF;
+mod verify;
 use ppew_ooxml::{
     PartChanges, SaveError, save_unchanged_to_vec, save_with_changes_to_vec, save_with_parts_to_vec,
 };
+pub use verify::reads_back;
 
 /// 開いたパッケージを何も変えずに zip のバイト列にする。
 pub fn save_unchanged(pkg: &Package) -> Result<Vec<u8>, SaveError> {
@@ -49,6 +51,18 @@ impl SaveCheck {
 
     /// 本文を保存と同じ書き方で組み立ててみる。書けなければ、保存が断る理由。
     pub fn check(&self, ed: &crate::edit::Editor) -> Result<(), SaveError> {
+        // 段落1つの中の変更は、そのブロックだけ組み立てる。ほかの操作は全体を確かめる（保存でも全体を組む）。
+        if let Some(at) = ed.last_single_change() {
+            return body::check_block(
+                &self.xml,
+                &self.root,
+                &self.main,
+                ed.original_body(),
+                &ed.document().body,
+                at,
+                &ed.resolved,
+            );
+        }
         if !ed.is_modified() {
             return Ok(());
         }
@@ -68,6 +82,15 @@ impl SaveCheck {
 /// 書き直し、他の部品は元のまま（変えていなければ全部元のまま写す）。新しい画像・ヘッダーフッター・脚注の
 /// 部品は `save_with_parts_to_vec`（D-058）で足す。
 pub fn save_edited(pkg: &Package, ed: &crate::edit::Editor) -> Result<Vec<u8>, SaveError> {
+    save_edited_with(pkg, ed, None)
+}
+
+/// [`save_edited`] で、開いた時に読んだ本文（`SaveCheck`）を読み直さずに使う。
+pub fn save_edited_with(
+    pkg: &Package,
+    ed: &crate::edit::Editor,
+    read_before: Option<&SaveCheck>,
+) -> Result<Vec<u8>, SaveError> {
     let doc = ed.document();
     let read = |name: &str| pkg.read_xml_part(name).map_err(|_| SaveError::Broken);
     let mut changes = PartChanges::new();
@@ -86,13 +109,24 @@ pub fn save_edited(pkg: &Package, ed: &crate::edit::Editor) -> Result<Vec<u8>, S
         let page = doc.sections.first().cloned().unwrap_or_default();
         let column = crate::page_display::PageGeometry::from_section(&page).column_width();
         table::fill_widths(&mut blocks, ed.original_body(), main, column);
-        main_xml = Some(body::body_xml(
-            &read(main)?,
-            main,
-            ed.original_body(),
-            &blocks,
-            &ed.resolved,
-        )?);
+        let kept = read_before.filter(|k| k.main == *main);
+        main_xml = Some(match kept {
+            Some(k) => body::body_xml_at(
+                &k.xml,
+                &k.root,
+                main,
+                ed.original_body(),
+                &blocks,
+                &ed.resolved,
+            )?,
+            None => body::body_xml(
+                &read(main)?,
+                main,
+                ed.original_body(),
+                &blocks,
+                &ed.resolved,
+            )?,
+        });
         cx.add_images(&blocks)?;
     }
     if doc.sections != ed.original_sections() {

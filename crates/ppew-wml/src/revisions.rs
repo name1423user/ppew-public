@@ -344,7 +344,7 @@ fn t_insert(p: &mut Paragraph, at: usize, text: &str, rec: &mut Rec) {
 }
 
 fn remove_chars(p: &mut Paragraph, a: usize, b: usize) {
-    p.runs = remove_range(&p.runs, a, b);
+    p.runs = remove_range(&p.runs, a, b).into();
     marks_after_delete(p, a, b);
 }
 
@@ -624,7 +624,7 @@ impl Editor {
         let ins =
             |rec: &mut Rec, a: usize, b: usize| rec.mark(RevisionKind::Insert, a, b, String::new());
         let mut first = p.clone();
-        first.runs = head;
+        first.runs = head.into();
         first.runs.extend(clip.paras[0].runs.iter().cloned());
         let mut with = vec![];
         if clip.paras.len() == 1 {

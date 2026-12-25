@@ -55,7 +55,8 @@ fn new_comment(id: i32, author: &str, date: &str, text: &str) -> Comment {
             runs: vec![Run {
                 text: text.into(),
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         })],
         // 新しいコメント同士で重ならない印
@@ -169,7 +170,8 @@ mod tests {
                 runs: vec![Run {
                     text: t.into(),
                     ..Default::default()
-                }],
+                }]
+                .into(),
                 ..Default::default()
             })
         };

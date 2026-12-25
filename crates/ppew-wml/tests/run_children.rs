@@ -82,7 +82,8 @@ fn control_characters_do_not_reach_the_xml() {
         runs: vec![Run {
             text: "a\u{1}b\u{b}c\u{fffe}d".into(),
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     })];
     let out = save_new(&d).unwrap();
@@ -273,7 +274,8 @@ fn image_at_end() -> Editor {
             runs: vec![Run {
                 text: t.into(),
                 ..Default::default()
-            }],
+            }]
+            .into(),
             ..Default::default()
         })
     };

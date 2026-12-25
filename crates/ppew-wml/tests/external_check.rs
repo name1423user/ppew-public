@@ -28,7 +28,8 @@ fn external_check_new_document_is_wellformed() {
             text: "本文 & <タグ>".into(),
             bold: true,
             ..Default::default()
-        }],
+        }]
+        .into(),
         ..Default::default()
     })];
     let out = save_new(&d).unwrap();

@@ -63,7 +63,7 @@ fn plain_block(b: &Block, doc: &Document, images: &mut Vec<Option<String>>) -> B
                     .map(|&i| doc.images.get(i).and_then(|m| m.part.clone())),
             );
             Block::Paragraph(Paragraph {
-                runs: plain_runs(&p.runs),
+                runs: plain_runs(&p.runs).into(),
                 images: vec![],
                 source: Default::default(),
                 ..p.clone()
@@ -290,7 +290,8 @@ mod tests {
                     runs: vec![Run {
                         text: (*t).to_string(),
                         ..Default::default()
-                    }],
+                    }]
+                    .into(),
                     ..Default::default()
                 })
             })

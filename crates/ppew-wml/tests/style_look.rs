@@ -28,7 +28,8 @@ fn style_bold_and_italic_reach_the_glyphs() {
     p.runs = vec![ppew_wml::model::Run {
         text: "ab".into(),
         ..Default::default()
-    }];
+    }]
+    .into();
     let b = layout_body(&d);
     let styled = page_display(&b, &paginate_body(&b)[0])
         .items

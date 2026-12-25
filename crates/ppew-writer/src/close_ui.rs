@@ -95,6 +95,7 @@ impl WriterApp {
         let Some(o) = self.open.as_mut() else {
             return true;
         };
+        o.save.wait();
         let why = match o.save.on_close(o.input.rev, auto_ok) {
             OnClose::Close => return true,
             OnClose::Save => match o.save.save(o.input.editor(), o.input.rev) {
@@ -132,6 +133,7 @@ impl WriterApp {
         let Some(o) = self.open.as_mut() else {
             return;
         };
+        o.save.wait();
         let lost = match o.save.on_close(o.input.rev, md_ok) {
             OnClose::Close => false,
             OnClose::Save => o.save.save(o.input.editor(), o.input.rev).is_err(),
@@ -160,6 +162,7 @@ fn recover(o: &mut crate::Open) -> Result<(), String> {
     let dir = autosave::backup_dir().ok_or("退避先が分かりません")?;
     let path = ppew_ui::files::recovery_path(&dir, original, ext, SystemTime::now())
         .map_err(|e| e.to_string())?;
+    o.save.keep_unverified = true;
     o.save.save_as(path.clone(), ed, o.input.rev)?;
     crate::recent::record(&path);
     Ok(())
