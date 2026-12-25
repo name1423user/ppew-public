@@ -1535,47 +1535,90 @@ pub(super) fn blocks_xml<'a>(
         scan: Some(&scan),
     };
     for b in now {
-        let src = match b {
-            Block::Paragraph(p) => &p.source,
-            Block::Table(t) => &t.source,
-            Block::Other(s) => s,
-        };
-        let at = (src.part == part)
-            .then_some(src.index)
-            .filter(|i| *i < orig.len() && *i < raw_kids.len());
-        match (at, b) {
-            (Some(i), _) if orig[i] == *b => {
-                out.extend_from_slice(&xml[raw_kids[i].start..raw_kids[i].end])
-            }
-            (Some(i), Block::Paragraph(p)) => {
-                let Block::Paragraph(o) = &orig[i] else {
-                    return Err(SaveError::Broken);
-                };
-                out.extend(paragraph_xml(xml, pfx, p, Some((o, &raw_kids[i])), sib)?)
-            }
-            (Some(i), Block::Table(t)) => {
-                let Block::Table(o) = &orig[i] else {
-                    return Err(SaveError::Broken);
-                };
-                out.extend(table_xml(
-                    xml,
-                    pfx,
-                    part,
-                    t,
-                    Some((o, &raw_kids[i])),
-                    decisions,
-                )?)
-            }
-            (None, Block::Paragraph(p)) => out.extend(paragraph_xml(xml, pfx, p, None, sib)?),
-            (None, Block::Table(t)) => out.extend(table_xml(xml, pfx, part, t, None, decisions)?),
-            _ => {
-                return Err(SaveError::Unsupported(
-                    "元の場所を引けない要素は、まだ保存できません",
-                ));
-            }
-        }
+        block_xml(&mut out, xml, pfx, part, sib, b)?;
     }
     Ok(out)
+}
+
+/// ブロック1つを `out` に書く。
+fn block_xml<'a>(
+    out: &mut Vec<u8>,
+    xml: &'a [u8],
+    pfx: &'a str,
+    part: &str,
+    sib: Siblings<'a>,
+    b: &'a Block,
+) -> Result<(), SaveError> {
+    let (orig, raw_kids, decisions) = (sib.orig, sib.raw, sib.decisions);
+    let src = match b {
+        Block::Paragraph(p) => &p.source,
+        Block::Table(t) => &t.source,
+        Block::Other(s) => s,
+    };
+    let at = (src.part == part)
+        .then_some(src.index)
+        .filter(|i| *i < orig.len() && *i < raw_kids.len());
+    match (at, b) {
+        (Some(i), _) if orig[i] == *b => {
+            out.extend_from_slice(&xml[raw_kids[i].start..raw_kids[i].end])
+        }
+        (Some(i), Block::Paragraph(p)) => {
+            let Block::Paragraph(o) = &orig[i] else {
+                return Err(SaveError::Broken);
+            };
+            out.extend(paragraph_xml(xml, pfx, p, Some((o, &raw_kids[i])), sib)?)
+        }
+        (Some(i), Block::Table(t)) => {
+            let Block::Table(o) = &orig[i] else {
+                return Err(SaveError::Broken);
+            };
+            out.extend(table_xml(
+                xml,
+                pfx,
+                part,
+                t,
+                Some((o, &raw_kids[i])),
+                decisions,
+            )?)
+        }
+        (None, Block::Paragraph(p)) => out.extend(paragraph_xml(xml, pfx, p, None, sib)?),
+        (None, Block::Table(t)) => out.extend(table_xml(xml, pfx, part, t, None, decisions)?),
+        _ => {
+            return Err(SaveError::Unsupported(
+                "元の場所を引けない要素は、まだ保存できません",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 本文の `at` 番目のブロックだけを組み立ててみる（打つたびの確認用）。
+pub(super) fn check_block(
+    xml: &[u8],
+    root: &Raw,
+    main: &str,
+    orig: &[Block],
+    now: &[Block],
+    at: usize,
+    decisions: &Decisions,
+) -> Result<(), SaveError> {
+    let body = root.kid("body").ok_or(SaveError::Broken)?;
+    if body.kids.len() != orig.len() {
+        return Err(SaveError::Broken);
+    }
+    let Some(b) = now.get(at) else {
+        return Err(SaveError::Broken);
+    };
+    let (index, scan) = (OnceCell::new(), OnceCell::new());
+    let sib = Siblings {
+        decisions,
+        orig,
+        raw: &body.kids,
+        now,
+        index: Some(&index),
+        scan: Some(&scan),
+    };
+    block_xml(&mut Vec::new(), xml, body.prefix(), main, sib, b)
 }
 
 /// `document.xml` の本文を、いまのブロックの並びで書き直す。変えていないブロックは元のバイト列。

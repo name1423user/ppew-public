@@ -14,6 +14,7 @@ use ppew_wml::edit::{Edit, EditError, Editor, Pos, RunEffects};
 use ppew_wml::linked::LinkedNumbers;
 use ppew_wml::model::{Align, Block, Document, LineRule, ParaProps, Paragraph, Run, VertAlign};
 use ppew_wml::save::SaveCheck;
+use std::sync::Arc;
 
 use crate::run_style_ui::{self, Choice};
 use crate::table_ui::{self, Dir, TableSel};
@@ -135,7 +136,7 @@ pub struct TextInput {
     vertical: bool,
     /// 画面に出す一言（縦書きで編集を断ったときなど）。
     /// 保存できるかを操作の時に調べる（開いた .docx だけ）。
-    pub check: Option<SaveCheck>,
+    pub check: Option<Arc<SaveCheck>>,
     pub notice: Option<String>,
     /// 変換中の文字（IME）の範囲 `(始め, 終わり)`。同じ段落の中だけ。
     marked: Option<(Pos, Pos)>,

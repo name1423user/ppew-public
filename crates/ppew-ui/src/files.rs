@@ -448,7 +448,8 @@ fn create_temp(target: &Path) -> io::Result<(PathBuf, File)> {
         h.write_u128(millis(SystemTime::now()));
         let tmp = target.with_file_name(format!(".{name}.ppew-{:016x}.tmp", h.finish()));
         let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
+        // 書いた中身を呼び出し側が読み直せるようにする
+        opts.read(true).write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
         match opts.open(&tmp) {

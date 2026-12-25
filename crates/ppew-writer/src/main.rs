@@ -485,7 +485,12 @@ impl WriterApp {
         let Some(o) = self.open.as_mut() else {
             return;
         };
-        let mut changed = o.save.poll();
+        let mut changed = false;
+        if let Some(r) = o.save.collect() {
+            o.message = r.err();
+            changed = true;
+        }
+        changed |= o.save.poll();
         let md_ok = markdown_save::needs_confirm(
             o.save.path(),
             o.input.editor().document(),
@@ -495,7 +500,7 @@ impl WriterApp {
         if screen_text::autosave_allowed(self.reader.on, md_ok)
             && o.save.due(o.input.rev, Instant::now())
         {
-            o.message = o.save.save(o.input.editor(), o.input.rev).err();
+            o.message = o.save.autosave(o.input.editor(), o.input.rev).err();
             changed = true;
         }
         if changed {
@@ -505,6 +510,11 @@ impl WriterApp {
 
     /// 開く。保存していない変更があれば先に聞く（捨てるまで開かない）。
     fn open_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if let Some(o) = self.open.as_mut()
+            && let Some(r) = o.save.wait()
+        {
+            o.message = r.err();
+        }
         let dirty = self
             .open
             .as_ref()

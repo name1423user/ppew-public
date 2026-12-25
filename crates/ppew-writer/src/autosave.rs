@@ -2,16 +2,21 @@
 //! 控え・見張り・差し替えは `ppew_ui::files`（D-059・D-067）を Slides・Sheets と共用する。
 //!
 //! - 手が止まって `DELAY`（2秒）後に、開いた時の .docx と今の編集から `save_edited` で作ったバイト列を書く。
+//!   自動保存の .docx は、文書の写しを裏のスレッドに渡して作って書く。差し替える前に、作った .docx を読み直して
+//!   画面の文章・書式とハッシュで比べ、書いた一時ファイルも読み直して比べる。
 //!   書くのは一時ファイルで、書き切ってから差し替える（強制終了しても本体は壊れない）。
 //! - 開いた時点の元ファイルを控えへ写す（最新10個・30日）。控えを作れなければ上書きしない。
 //! - 外で変わったら選ぶまで保存しない（`external_change`）。.doc・.rtf と、置換して開いた .txt・.md は上書きしない（別名保存でも）。
 //!
-//! shortcut: 保存は画面のスレッドで同期に書く（文書が小さい間）。重くなったら裏のスレッドへ。
+//! shortcut: ⌘S・閉じる時・.txt・.md は画面のスレッドで書く（終わりを待つ操作と、軽い形式）。
 
-use std::io::Write;
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Instant, SystemTime};
 
+use ppew_core::links::Link;
 use ppew_core::package::{Limits, Package, open_package};
 use ppew_wml::docx::load_package;
 use ppew_wml::edit::Editor;
@@ -22,7 +27,7 @@ use ppew_wml::formats::{
 };
 use ppew_wml::linked::{LinkedNumbers, load_links, write_links};
 use ppew_wml::model::Document;
-use ppew_wml::save::{SaveCheck, save_edited, save_new};
+use ppew_wml::save::{SaveCheck, reads_back, save_edited_with, save_new};
 use ppew_wml::save_text::{SaveTextError, TextFormat, detect_format, save_md, save_txt};
 
 pub use ppew_ui::files::{
@@ -38,6 +43,73 @@ pub const MSG_READONLY: &str = "この場所には保存できません。別名
 pub const MSG_MACRO_KEEP: &str =
     "マクロを含むため .docm のまま保存してください（マクロは消しません）";
 pub const MSG_NO_PATH: &str = "保存先がまだありません。別名で保存してください";
+pub const MSG_MISMATCH: &str =
+    "保存した内容が画面と合わないため、書き込みをやめました（元のファイルは残っています）";
+const MSG_THREAD: &str = "保存の処理が途中で止まりました";
+
+/// .docx を作るのに要る物。
+struct DocxJob {
+    pkg: Option<Package>,
+    /// 開いた時に読んだ本文（打つたびの確認と共用）。
+    kept: Option<Arc<SaveCheck>>,
+    links: Vec<Link>,
+    had_links: bool,
+    /// 作った .docx を読み直して比べる（終了前の退避だけは、合わなくても残す）。
+    verify: bool,
+    /// テストで、作ったバイト列をわざと壊す。
+    #[cfg(test)]
+    tamper: Option<fn(&mut Vec<u8>)>,
+}
+
+impl DocxJob {
+    /// 読み直して合わなければ、読み置きを使わずに作り直し、それでも合わなければ断る。
+    fn build(&self, ed: &Editor) -> Result<Vec<u8>, String> {
+        for kept in [self.kept.as_deref(), None] {
+            let bytes = match &self.pkg {
+                Some(pkg) => save_edited_with(pkg, ed, kept),
+                None => save_new(ed.document()),
+            }
+            .map_err(|e| e.to_string())?;
+            // つながった数字の一覧も書く（通さないと一覧が消える）。
+            #[cfg_attr(not(test), allow(unused_mut))]
+            let mut bytes = if self.links.is_empty() && !self.had_links {
+                bytes
+            } else {
+                write_links(bytes, &self.links).map_err(|e| e.to_string())?
+            };
+            #[cfg(test)]
+            if let Some(f) = self.tamper {
+                f(&mut bytes);
+            }
+            if !self.verify || reads_back(ed.document(), &bytes) {
+                return Ok(bytes);
+            }
+        }
+        Err(MSG_MISMATCH.into())
+    }
+}
+
+/// 一時ファイルに書き、読み直して同じバイト列か確かめる。
+fn write_checked(f: &mut std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+    f.write_all(bytes)?;
+    f.rewind()?;
+    let mut back = Vec::with_capacity(bytes.len());
+    f.read_to_end(&mut back)?;
+    if back != bytes {
+        return Err(std::io::Error::other(
+            "書いたファイルを読み直すと中身が違います",
+        ));
+    }
+    Ok(())
+}
+
+type Written = Result<Saved, String>;
+
+/// 裏で走っている自動保存。
+struct Pending {
+    rev: u64,
+    thread: JoinHandle<Written>,
+}
 
 /// 上書きしない形式（.doc・.rtf・.txt・.md）の理由。
 pub fn overwrite_refusal(path: &Path) -> Option<&'static str> {
@@ -148,6 +220,19 @@ pub struct Autosave {
     held: Option<&'static str>,
     /// 直近の保存の失敗（次に成功したら消える）。
     pub failed: Option<String>,
+    kept: Option<Arc<SaveCheck>>,
+    pending: Option<Pending>,
+    /// 終了前の退避: 読み直しが合わなくても書く。
+    pub(crate) keep_unverified: bool,
+    #[cfg(test)]
+    tamper: Option<fn(&mut Vec<u8>)>,
+}
+
+impl Drop for Autosave {
+    /// 書いている途中で捨てない。
+    fn drop(&mut self) {
+        self.wait();
+    }
 }
 
 impl Autosave {
@@ -165,6 +250,11 @@ impl Autosave {
             last_edit: None,
             held: Some(MSG_NO_PATH),
             failed: None,
+            kept: None,
+            pending: None,
+            keep_unverified: false,
+            #[cfg(test)]
+            tamper: None,
         }
     }
 
@@ -216,6 +306,11 @@ impl Autosave {
                 last_edit: None,
                 held,
                 failed: None,
+                kept: None,
+                pending: None,
+                keep_unverified: false,
+                #[cfg(test)]
+                tamper: None,
             },
         ))
     }
@@ -251,6 +346,11 @@ impl Autosave {
                 last_edit: None,
                 held,
                 failed: None,
+                kept: None,
+                pending: None,
+                keep_unverified: false,
+                #[cfg(test)]
+                tamper: None,
             },
         ))
     }
@@ -296,6 +396,11 @@ impl Autosave {
                 last_edit: None,
                 held,
                 failed: None,
+                kept: None,
+                pending: None,
+                keep_unverified: false,
+                #[cfg(test)]
+                tamper: None,
             },
         ))
     }
@@ -383,7 +488,8 @@ impl Autosave {
 
     /// 自動保存の時か（手が止まって `DELAY` 経った）。
     pub fn due(&self, rev: u64, now: Instant) -> bool {
-        self.dirty(rev)
+        self.pending.is_none()
+            && self.dirty(rev)
             && self.can_write()
             && self
                 .last_edit
@@ -409,9 +515,10 @@ impl Autosave {
     }
 
     /// 操作の時に「保存できるか」を調べる道具（開いた .docx を書き直す文書だけ）。
-    pub fn save_check(&self, ed: &Editor) -> Option<SaveCheck> {
+    pub fn save_check(&mut self, ed: &Editor) -> Option<Arc<SaveCheck>> {
         let pkg = self.pkg.as_ref().filter(|_| self.text.is_none())?;
-        SaveCheck::new(pkg, &ed.document().main_part)
+        self.kept = SaveCheck::new(pkg, &ed.document().main_part).map(Arc::new);
+        self.kept.clone()
     }
 
     fn bytes(&mut self, ed: &Editor) -> Result<Vec<u8>, String> {
@@ -428,38 +535,96 @@ impl Autosave {
                 e.to_string()
             });
         }
-        self.docx(ed).map_err(|e| e.to_string())
+        self.docx(ed)
     }
 
-    /// .docx のバイト列。つながった数字の一覧も書く（通さないと一覧が消える）。
-    fn docx(&mut self, ed: &Editor) -> Result<Vec<u8>, ppew_ooxml::SaveError> {
-        let bytes = match &self.pkg {
-            Some(pkg) => save_edited(pkg, ed),
-            None => save_new(ed.document()),
-        }?;
-        let links = self.linked.to_save(ed.document());
-        if links.is_empty() && !self.had_links {
-            return Ok(bytes);
+    fn job(&mut self, ed: &Editor) -> DocxJob {
+        DocxJob {
+            pkg: self.pkg.clone(),
+            kept: self.kept.clone(),
+            links: self.linked.to_save(ed.document()),
+            had_links: self.had_links,
+            verify: !self.keep_unverified,
+            #[cfg(test)]
+            tamper: self.tamper,
         }
-        write_links(bytes, &links)
     }
 
-    /// 本体へ書く（⌘S・自動保存）。書けない・外で変わっていたら `Err` に利用者向けの文。
-    pub fn save(&mut self, ed: &Editor, rev: u64) -> Result<(), String> {
-        let Some(path) = self.path.clone() else {
-            return Err(MSG_NO_PATH.into());
+    /// .docx のバイト列。
+    fn docx(&mut self, ed: &Editor) -> Result<Vec<u8>, String> {
+        self.job(ed).build(ed)
+    }
+
+    pub(crate) fn saving(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    /// 自動保存を始める。.docx は裏のスレッドで作って書き、結果は [`Self::collect`] で受け取る。
+    pub fn autosave(&mut self, ed: &Editor, rev: u64) -> Result<(), String> {
+        let Some(path) = self.path.clone().filter(|_| self.text.is_none()) else {
+            return self.save(ed, rev);
         };
+        if self.pending.is_some() {
+            return Ok(());
+        }
+        self.writable_now()?;
+        let (job, copy) = (self.job(ed), ed.snapshot());
+        let known = self.watcher.known();
+        let thread = std::thread::Builder::new()
+            .name("autosave".into())
+            .spawn(move || {
+                let bytes = job.build(&copy)?;
+                ppew_ui::files::write_unless_changed(&path, known, |f| write_checked(f, &bytes))
+                    .map_err(|e| e.to_string())
+            });
+        match thread {
+            Ok(thread) => {
+                self.pending = Some(Pending { rev, thread });
+                Ok(())
+            }
+            // スレッドを作れなければ、ここで書く
+            Err(_) => self.save(ed, rev),
+        }
+    }
+
+    /// 裏の自動保存が終わっていれば結果を取り込む。
+    pub fn collect(&mut self) -> Option<Result<(), String>> {
+        if !self.pending.as_ref()?.thread.is_finished() {
+            return None;
+        }
+        self.wait()
+    }
+
+    /// 裏の自動保存があれば終わるまで待って取り込む（ほかの書き込み・閉じる前に呼ぶ）。
+    pub fn wait(&mut self) -> Option<Result<(), String>> {
+        let p = self.pending.take()?;
+        let written = p.thread.join().unwrap_or_else(|_| Err(MSG_THREAD.into()));
+        Some(self.finish(written, p.rev))
+    }
+
+    fn writable_now(&self) -> Result<(), String> {
         if let Some(why) = self.held.filter(|w| *w != MSG_NO_PATH) {
             return Err(why.into());
         }
         if let Some(m) = self.watcher.state().message() {
             return Err(m.into());
         }
+        Ok(())
+    }
+
+    /// 本体へ書く（⌘S・自動保存）。書けない・外で変わっていたら `Err` に利用者向けの文。
+    pub fn save(&mut self, ed: &Editor, rev: u64) -> Result<(), String> {
+        self.wait();
+        let Some(path) = self.path.clone() else {
+            return Err(MSG_NO_PATH.into());
+        };
+        self.writable_now()?;
         self.write(&path, ed, rev)
     }
 
     /// 別名で保存（選んだ先へ。先が既にあれば、OS の選択画面で上書きを確かめた後）。以後はその先が本体。
     pub fn save_as(&mut self, path: PathBuf, ed: &Editor, rev: u64) -> Result<(), String> {
+        self.wait();
         if let Some(why) = self.refusal(&path) {
             return Err(why.into());
         }
@@ -483,7 +648,7 @@ impl Autosave {
             }
         };
         let known = Stamp::read(&path);
-        let r = ppew_ui::files::write_unless_changed(&path, known, |f| f.write_all(&bytes));
+        let r = ppew_ui::files::write_unless_changed(&path, known, |f| write_checked(f, &bytes));
         match r {
             Ok(Saved::Done(stamp)) => {
                 self.watcher.saved(stamp);
@@ -544,6 +709,7 @@ impl Autosave {
     /// 「全部この版に戻す」（UX-01）: いまの内容（未保存の編集を含む）の控えを取ってから、本体を `version` の
     /// バイト列にする。控えが取れない・外で変わった・上書きしない形式なら何も変えない。成功したら開き直すこと。
     pub fn replace_with_version(&mut self, ed: &Editor, version: &[u8]) -> Result<(), String> {
+        self.wait();
         let Some(path) = self.path.clone() else {
             return Err(MSG_NO_PATH.into());
         };
@@ -583,10 +749,15 @@ impl Autosave {
             Ok(b) => b,
             Err(e) => return Err(self.fail(e)),
         };
-        let r = ppew_ui::files::write_unless_changed(path, self.watcher.known(), |f| {
-            f.write_all(&bytes)
-        });
-        match r {
+        let written = ppew_ui::files::write_unless_changed(path, self.watcher.known(), |f| {
+            write_checked(f, &bytes)
+        })
+        .map_err(|e| e.to_string());
+        self.finish(written, rev)
+    }
+
+    fn finish(&mut self, written: Written, rev: u64) -> Result<(), String> {
+        match written {
             Ok(Saved::Done(stamp)) => {
                 self.watcher.saved(stamp);
                 self.saved_rev = rev;
@@ -597,7 +768,13 @@ impl Autosave {
                 self.watcher.check(now);
                 Err(self.watcher.state().message().unwrap_or(MSG_FAILED).into())
             }
-            Err(e) => Err(self.fail(e.to_string())),
+            Err(e) => {
+                // 合わない内容は、次に編集するまで作り直さない
+                if e == MSG_MISMATCH {
+                    self.last_edit = None;
+                }
+                Err(self.fail(e))
+            }
         }
     }
 
@@ -966,5 +1143,61 @@ mod autosave_atomic {
             Err(MSG_MACRO_KEEP.to_string())
         );
         assert!(!out.exists());
+    }
+
+    /// 開いた .docx に 1 文字足した状態を作る。
+    fn edited_docx(name: &str) -> (PathBuf, Autosave, Editor) {
+        let d = std::env::temp_dir().join(format!("ppew-bg-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&d).expect("dir");
+        let p = d.join("a.docx");
+        std::fs::write(&p, save_new(&Document::new_blank()).expect("new")).expect("write");
+        let (doc, a) = Autosave::open_docx(p.clone()).expect("open");
+        let mut ed = Editor::new(doc);
+        ed.apply(ppew_wml::edit::Edit::InsertText {
+            pos: ppew_wml::edit::Pos {
+                block: 0,
+                offset: 0,
+            },
+            text: "裏".into(),
+        })
+        .expect("insert");
+        (p, a, ed)
+    }
+
+    #[test]
+    fn autosave_writes_in_the_background() {
+        let (p, mut a, ed) = edited_docx("ok");
+        a.autosave(&ed, 1).expect("start");
+        assert!(a.saving() && !a.poll());
+        assert_eq!(a.wait(), Some(Ok(())));
+        assert!(!a.dirty(1));
+        assert!(!a.poll(), "自分の書き込みは外の変更にしない");
+        assert!(reads_back(ed.document(), &std::fs::read(&p).expect("read")));
+    }
+
+    #[test]
+    fn a_broken_result_leaves_the_original_file() {
+        let (p, mut a, ed) = edited_docx("broken");
+        let before = std::fs::read(&p).expect("read");
+        a.tamper = Some(|b| b.truncate(b.len() / 2));
+        a.autosave(&ed, 1).expect("start");
+        assert!(
+            a.wait()
+                .expect("pending")
+                .expect_err("broken")
+                .contains(MSG_MISMATCH)
+        );
+        assert!(a.save(&ed, 1).is_err());
+        assert_eq!(std::fs::read(&p).expect("read"), before);
+        assert!(a.dirty(1));
+    }
+
+    #[test]
+    fn a_change_from_outside_while_saving_is_not_overwritten() {
+        let (p, mut a, ed) = edited_docx("outside");
+        std::fs::write(&p, b"other app").expect("write");
+        a.autosave(&ed, 1).expect("start");
+        assert!(a.wait().expect("pending").is_err());
+        assert_eq!(std::fs::read(&p).expect("read"), b"other app");
     }
 }

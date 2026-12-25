@@ -418,6 +418,35 @@ impl Editor {
     }
 
     /// 開いた時の本文（保存で元の XML と突き合わせる）。
+    /// 直前の操作が本文のブロック1つをその場で変えただけなら、その番号。
+    pub(crate) fn last_single_change(&self) -> Option<usize> {
+        match self.undo.back()? {
+            Step::Body(at, 1, old) if old.len() == 1 => Some(*at),
+            Step::Cell(cell, _) => Some(cell.block),
+            _ => None,
+        }
+    }
+
+    /// 裏で保存するための写し（元に戻す履歴は写さない）。
+    pub fn snapshot(&self) -> Editor {
+        Editor {
+            doc: self.doc.clone(),
+            original: self.original.clone(),
+            original_styles: self.original_styles.clone(),
+            original_numbering: self.original_numbering.clone(),
+            original_sections: self.original_sections.clone(),
+            original_mirror_margins: self.original_mirror_margins,
+            original_headers_footers: self.original_headers_footers.clone(),
+            original_footnotes: self.original_footnotes.clone(),
+            original_comments: self.original_comments.clone(),
+            tracking: self.tracking.clone(),
+            resolved: self.resolved.clone(),
+            revision_floor: self.revision_floor,
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+        }
+    }
+
     pub fn original_body(&self) -> &[Block] {
         &self.original
     }
