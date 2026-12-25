@@ -13,8 +13,8 @@ use ppew_ui::{button, icon, notice, side};
 
 use super::verify::{cert_rows, status_text};
 use super::{
-    Kind, PLACED_TEXT, Pad, Placing, Register, Registered, default_dir, delete, list,
-    place_and_write,
+    Kind, PLACED_TEXT, Pad, Placing, Register, Registered, click_rect, click_size, default_dir,
+    delete, list, place_and_write,
 };
 use crate::inspector::rows;
 use crate::screen::caret;
@@ -224,11 +224,18 @@ impl PdfApp {
         let Some(pl) = &mut self.sigui.placing else {
             return;
         };
-        let Some((page, rect)) = pl.release() else {
+        let Some((page, mut rect)) = pl.release() else {
             cx.notify();
             return;
         };
         let sig = pl.sig.clone();
+        if rect[0] == rect[2]
+            && let State::Ready(v) = &self.state
+        {
+            let size = click_size(default_dir().as_deref(), &sig);
+            let shown = page_geom(v, page).display_size();
+            rect = click_rect([rect[0], rect[1]], size, shown);
+        }
         self.sig_run(sig, page, rect, cx);
     }
 
