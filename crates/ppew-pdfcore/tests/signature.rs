@@ -955,7 +955,7 @@ fn signature_appearance_text_is_fixed() {
     let content = String::from_utf8(s.decompressed_content().unwrap_or(s.content.clone())).unwrap();
     assert_eq!(
         content,
-        r"0.5 w 0.25 0.25 99.5 23.5 re S BT /F1 6 Tf 4 15 Td (Digitally signed by A\(b\)\\c ?) Tj 0 -8 Td (Date: 2031-07-23 23:45:58 +09:00) Tj ET"
+        r"0.5 w 0.25 0.25 99.5 23.5 re S BT /F1 6 Tf 4 15 Td (Digitally signed by A\(b\)\\c ?) Tj 0 -8 Td (Date: 2031-07-23 23:45:58 JST) Tj ET"
     );
 }
 

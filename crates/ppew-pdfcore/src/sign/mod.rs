@@ -260,7 +260,7 @@ fn appearance_lines(name: &str, t: &SignTime, reason: Option<&str>) -> Vec<Strin
     let mut v = vec![
         format!("Digitally signed by {name}"),
         format!(
-            "Date: {:04}-{:02}-{:02} {:02}:{:02}:{:02} +09:00",
+            "Date: {:04}-{:02}-{:02} {:02}:{:02}:{:02} JST",
             t.year, t.month, t.day, t.hour, t.minute, t.second
         ),
     ];
