@@ -180,6 +180,23 @@ impl CertDialog {
         self.summary = Some(s);
     }
 
+    /// 場所を選ぶ前にパスワードを試した結果。違えば欄を空にして入れ直してもらう。
+    pub fn checked(&mut self, r: Result<CertSummary, SignError>, today: Day) {
+        if self.phase != Phase::Input {
+            return;
+        }
+        match r {
+            Ok(s) => {
+                self.notice = None;
+                self.set_summary(s, today);
+            }
+            Err(e) => {
+                self.wipe();
+                self.notice = Some(error_text(&e));
+            }
+        }
+    }
+
     pub fn expired_shown(&self) -> bool {
         self.notice == Some(EXPIRED_TEXT)
     }

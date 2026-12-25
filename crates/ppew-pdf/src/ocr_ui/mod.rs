@@ -23,8 +23,11 @@ pub const PREPARING_TEXT: &str = "OCR の準備中…（初回は時間がかか
 pub const TIMEOUT_TEXT: &str =
     "文字認識に時間がかかりすぎたので、やめました。ファイルは変えていません";
 pub const SIGNED_DETAIL: &str = "文字の層はページの内容に足すので、署名が無効と表示されることがあります。元のファイルは控えに残します。";
-pub const SAVE_FIRST_TEXT: &str =
-    "未保存の変更があります。先に保存（⌘S）してから文字認識をしてください";
+pub const SAVE_FIRST_TEXT: &str = if cfg!(target_os = "macos") {
+    "未保存の変更があります。先に保存（⌘S）してから文字認識をしてください"
+} else {
+    "未保存の変更があります。先に保存（Ctrl+S）してから文字認識をしてください"
+};
 pub const NO_PATH_TEXT: &str = "パスワード付きの PDF は、文字認識ができません";
 pub const BUSY_TEXT: &str = "保存中は文字認識ができません";
 pub const BROKEN_TEXT: &str = "この PDF は文字認識できません。元のファイルは変えていません";

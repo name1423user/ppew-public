@@ -755,3 +755,65 @@ fn text_edit_embeds_cff_collection_font_when_installed() {
         }
     }
 }
+
+#[test]
+fn text_edit_one_line_paragraph_can_grow_up_to_the_right_margin() {
+    use ppew_pdfcore::text_edit::{EditResult, edit_block_checked};
+    let l = Limits::default();
+    let src = fx::text_page(&fx::lines_at(
+        72,
+        700,
+        12,
+        16,
+        &["The fee is 100 yen per month."],
+    ));
+    let b = blocks(&src);
+    assert_eq!(b[0].unit, EditUnit::Paragraph);
+    let apply = |t: &str| edit_block_checked(&src, 0, &b[0], t, Default::default(), &l);
+    let longer = "The fee is 100,000 yen per month, paid in advance.";
+    let Ok(EditResult::Applied(o)) = apply(longer) else {
+        panic!("伸ばせない");
+    };
+    assert_eq!(texts(&blocks(&o.bytes)[0]), vec![longer]);
+    // 余白を超えるほど長ければ、今までどおり断る。
+    assert!(matches!(
+        apply(&longer.repeat(3)),
+        Ok(EditResult::Overflow { .. })
+    ));
+}
+
+/// `para()` の `/Resources` と `/Font` を間接参照に（`inherit` なら親のページの木に）移した物。
+fn with_indirect_resources(inherit: bool) -> Vec<u8> {
+    use lopdf::Object;
+    let mut doc = lopdf::Document::load_mem(&para()).unwrap();
+    let page = doc.page_iter().next().unwrap();
+    let dict = doc.get_dictionary_mut(page).unwrap();
+    let mut res = dict
+        .remove(b"Resources")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .clone();
+    let parent = dict.get(b"Parent").unwrap().as_reference().unwrap();
+    let font = res.remove(b"Font").unwrap();
+    let font = doc.add_object(font);
+    res.set("Font", font);
+    let res = Object::Reference(doc.add_object(res));
+    let owner = if inherit { parent } else { page };
+    doc.get_dictionary_mut(owner).unwrap().set("Resources", res);
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+#[test]
+fn text_edit_works_with_indirect_and_inherited_resources() {
+    let l = Limits::default();
+    for inherit in [false, true] {
+        let src = with_indirect_resources(inherit);
+        let b = blocks(&src);
+        let out = edit_block(&src, 0, &b[0], "new words", &l).unwrap();
+        assert_eq!(&out[..src.len()], src.as_slice());
+        assert_eq!(texts(&blocks(&out)[0]), vec!["new words"], "{inherit}");
+    }
+}

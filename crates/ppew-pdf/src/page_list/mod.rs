@@ -45,7 +45,11 @@ pub fn confirm_text(op: &Op) -> Option<(&'static str, &'static str)> {
     match op {
         Op::Delete(_) => Some((
             "ページを削除しますか？",
-            "⌘Z で戻せます。変更前のファイルは控えに残します。",
+            if cfg!(target_os = "macos") {
+                "⌘Z で戻せます。変更前のファイルは控えに残します。"
+            } else {
+                "Ctrl+Z で戻せます。変更前のファイルは控えに残します。"
+            },
         )),
         _ => None,
     }
@@ -54,8 +58,11 @@ pub fn confirm_text(op: &Op) -> Option<(&'static str, &'static str)> {
 pub const SIGNED_TITLE: &str = "この操作をすると、付いている署名が無効になります";
 pub const SIGNED_DETAIL: &str =
     "続けると、署名は確認できなくなります。元のファイルは控えに残します。";
-pub const SAVE_FIRST_TEXT: &str =
-    "未保存の変更があります。先に保存（⌘S）してからページを操作してください";
+pub const SAVE_FIRST_TEXT: &str = if cfg!(target_os = "macos") {
+    "未保存の変更があります。先に保存（⌘S）してからページを操作してください"
+} else {
+    "未保存の変更があります。先に保存（Ctrl+S）してからページを操作してください"
+};
 pub const NO_PATH_TEXT: &str = crate::sign_cert_ui::ENCRYPTED_TEXT;
 pub const BUSY_TEXT: &str = "保存中はページを操作できません";
 pub const DONE_TEXT: &str = "ページを変更しました（変更前は控えに残しています）";

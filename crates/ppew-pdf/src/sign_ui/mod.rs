@@ -26,7 +26,11 @@ use crate::signature_ui::{Kind, Pad, Registered};
 
 pub const KEYCHAIN_DELETE_FAILED: &str = "キーチェーンの登録を消せませんでした";
 pub const SIGNED_TEXT: &str = "署名しました";
-pub const SAVE_FIRST_TEXT: &str = "未保存の変更があります。先に保存（⌘S）してから署名してください";
+pub const SAVE_FIRST_TEXT: &str = if cfg!(target_os = "macos") {
+    "未保存の変更があります。先に保存（⌘S）してから署名してください"
+} else {
+    "未保存の変更があります。先に保存（Ctrl+S）してから署名してください"
+};
 pub const NO_PATH_TEXT: &str = "パスワード付きの PDF には、まだ署名できません";
 pub const BUSY_TEXT: &str = "保存中は署名できません";
 pub const NO_CERT_TEXT: &str = "証明書（.p12 / .pfx）を選んでください";
@@ -348,6 +352,42 @@ impl SignFlow {
         self.notice = None;
         self.stage = Stage::Place;
         true
+    }
+
+    /// 場所を選んだ後で失敗しないように、先にパスワードと期限を確かめる。通らなければ `false`。
+    /// 証明書が読めない・パスワードが空のときは `true`（[`SignFlow::next`] か署名のときに断る）。
+    pub fn precheck(&mut self, today: Day) -> bool {
+        let limits = Limits::default();
+        let password = match &self.saved {
+            Some(p) => p.clone(),
+            None => Zeroizing::new(self.cert.input().committed()),
+        };
+        let Some(path) = self.cert.path() else {
+            return true;
+        };
+        if password.is_empty() {
+            return true;
+        }
+        let Ok(p12) = read_limited(path, limits.max_p12_bytes) else {
+            return true;
+        };
+        let r = read_cert_summary(&p12, &password, &limits).map(|s| CertSummary {
+            subject: s.subject,
+            not_after: Day {
+                year: s.not_after.year,
+                month: s.not_after.month,
+                day: s.not_after.day,
+            },
+        });
+        let ok = r.is_ok();
+        if !ok {
+            self.saved = None;
+            self.focus = Focus::Password;
+        }
+        // 前の失敗の文言が残らないように消す。
+        self.notice = None;
+        self.cert.checked(r, today);
+        ok && !self.cert.expired_shown()
     }
 
     pub fn back_to_setup(&mut self) {

@@ -207,7 +207,10 @@ impl Dialog {
                 let text = half_width(self.input.text());
                 let source = source.clone();
                 Ok(match by {
-                    SplitBy::Ranges => Job::Ranges(source, parse_ranges(&text).ok_or(RANGE_TEXT)?),
+                    SplitBy::Ranges => {
+                        let last = self.counts.get(&source).copied().flatten().unwrap_or(0);
+                        Job::Ranges(source, parse_ranges(&text, last).ok_or(RANGE_TEXT)?)
+                    }
                     SplitBy::Every => Job::Every(
                         source,
                         text.trim()
@@ -237,12 +240,16 @@ fn half_width(s: &str) -> String {
 }
 
 /// 「1-3,5」（1始まり・両端を含む）を 0 始まりの半開区間にする。
-pub fn parse_ranges(text: &str) -> Option<Vec<Range<usize>>> {
+pub fn parse_ranges(text: &str, last: usize) -> Option<Vec<Range<usize>>> {
     text.split(',')
         .map(|part| {
             let (a, b) = part.split_once('-').unwrap_or((part, part));
             let a: usize = a.trim().parse().ok()?;
-            let b: usize = b.trim().parse().ok()?;
+            // 「4-」は最後のページまで。
+            let b: usize = match b.trim() {
+                "" => last,
+                b => b.parse().ok()?,
+            };
             (1..=b).contains(&a).then(|| a - 1..b)
         })
         .collect()

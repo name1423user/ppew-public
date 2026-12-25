@@ -3,7 +3,7 @@
 use crate::screen::APP;
 use gpui::{
     AnyElement, Context, ElementInputHandler, FontWeight, MouseButton, SharedString, Window,
-    canvas, div, prelude::*, px,
+    anchored, canvas, deferred, div, prelude::*, px,
 };
 use ppew_pdfcore::model::FieldKind;
 use ppew_ui::line_input::LineInput;
@@ -52,7 +52,8 @@ impl PdfApp {
     }
 
     /// 編集中の文字欄を確定する（欄の外を押した・Tab・Enter・Esc）。
-    /// 受け付けられない値は捨てて、理由を状態行に出して false（呼んだ側は続きの操作をやめる）。
+    /// 受け付けられない値は、打った文字を残したまま編集を続け、理由を状態行に出して false
+    /// （呼んだ側は続きの操作をやめる。Esc なら取り消せる）。
     pub(crate) fn form_commit(&mut self) -> bool {
         if !self.prop_commit() {
             return false;
@@ -60,7 +61,6 @@ impl PdfApp {
         if self.field != Field::Form {
             return true;
         }
-        self.field = Field::None;
         if let Some(i) = self.form.active {
             let t = self.form.edit.committed();
             let mode = self.form_mode();
@@ -69,12 +69,14 @@ impl PdfApp {
                 self.annot.status = Some(r.text());
                 return false;
             }
+            self.field = Field::None;
             // 「保存しました」などが残ると、未保存の案内が隠れる。
             self.form_flush();
             if self.form.value(i) != before {
                 self.annot.status = None;
             }
         }
+        self.field = Field::None;
         true
     }
 
@@ -194,7 +196,10 @@ impl PdfApp {
 
     /// Tab / ⇧Tab で次・前の欄へ。欄の列の端を出るときは false（キーを握りつぶさず、窓の標準の焦点移動に渡す）。
     pub(crate) fn form_tab(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
-        self.form_commit();
+        if !self.form_commit() {
+            cx.notify();
+            return true;
+        }
         let mode = self.form_mode();
         if let Some(i) = self.form.tab(back) {
             let page = self.form.info.fields[i]
@@ -227,6 +232,13 @@ impl PdfApp {
                 let r = self.form.toggle_check(i, mode);
                 self.form_report(r);
             }
+            // まだ何も選んでいないラジオは、Space で先頭を選べるように（その後は矢印）。
+            Some(FieldKind::Radio) if matches!(self.form.value(i), "" | "Off") => {
+                if self.form.step_value(i, true, mode) {
+                    self.form_flush();
+                    self.annot.status = None;
+                }
+            }
             Some(FieldKind::Choice) if self.form.can_edit(i, mode).is_ok() => {
                 self.form.open_choice = (self.form.open_choice != Some(i)).then_some(i);
             }
@@ -242,7 +254,10 @@ impl PdfApp {
         }
         match e.keystroke.key.as_str() {
             "escape" => {
-                self.form_commit();
+                if !self.form_commit() {
+                    self.field = Field::None;
+                    self.annot.status = None;
+                }
                 cx.notify();
             }
             "enter" => {
@@ -380,11 +395,13 @@ impl PdfApp {
         out
     }
 
+    /// 開いた選択欄の一覧。下の欄より手前に描き、長いときは中でスクロールする。
     fn form_options(&self, i: usize, l: f32, t: f32, w: f32, cx: &mut Context<Self>) -> gpui::Div {
         let mut list = div()
-            .absolute()
-            .left(px(l))
-            .top(px(t))
+            .id("form-options")
+            .occlude()
+            .max_h(px(240.0))
+            .overflow_y_scroll()
             .min_w(px(w))
             .bg(gpui::white())
             .border_1()
@@ -396,6 +413,7 @@ impl PdfApp {
             list = list.child(
                 div()
                     .id(("form-opt", i * 1024 + k))
+                    .debug_selector(move || format!("form-opt-{k}"))
                     .px_1()
                     .hover(|d| d.bg(gpui::rgba(0xdde8ffff)))
                     .child(SharedString::from(o.label.clone()))
@@ -408,7 +426,11 @@ impl PdfApp {
                     ),
             );
         }
-        list
+        div()
+            .absolute()
+            .left(px(l))
+            .top(px(t))
+            .child(deferred(anchored().snap_to_window().child(list)).with_priority(1))
     }
 
     /// 編集中の文字欄の中身（カーソルと IME の受け口）。
