@@ -149,9 +149,14 @@ pub fn points(half: u32) -> String {
 // shortcut: スタイルの書体（`w:style` の `rFonts`）は読んでいない。スタイルで書体を変えた文書では既定の名前が出る。
 pub fn unset_font(doc: &ppew_wml::model::Document) -> String {
     let f = &doc.default_face;
-    f.east_asia
-        .clone()
-        .or_else(|| f.latin.clone())
+    // `+` で始まる名前はテーマの指定。テーマに名前が無ければ次を見る。
+    [&f.east_asia, &f.latin]
+        .into_iter()
+        .flatten()
+        .find_map(|n| match n.strip_prefix('+') {
+            Some(key) => doc.theme_fonts.get(key).cloned(),
+            None => Some(n.clone()),
+        })
         .unwrap_or_else(|| ppew_core::layout::BUNDLED_FAMILY.to_string())
 }
 
@@ -212,6 +217,11 @@ mod tests {
     fn unset_font_is_named_after_the_document() {
         assert_eq!(unset_font(&Document::new_blank()), "游明朝");
         assert_eq!(unset_font(&Document::default()), "Noto Sans JP");
+        let mut themed = Document::default();
+        themed.default_face.east_asia = Some("+minorEastAsia".into());
+        themed.default_face.latin = Some("+minorHAnsi".into());
+        themed.theme_fonts.insert("minorHAnsi".into(), "Calibri".into());
+        assert_eq!(unset_font(&themed), "Calibri");
     }
 
     #[test]
