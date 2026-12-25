@@ -625,7 +625,26 @@ impl PdfApp {
         }
         // 閲覧モードの切り替えは上の帯にある。
         bar.children((!self.panels.reader).then(|| self.view_modes(cx)))
-            .child(div().flex_1().min_w_0().truncate().child(status))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .child(div().min_w_0().truncate().child(status))
+                    .children(
+                        self.merged
+                            .clone()
+                            .filter(|_| status == crate::merge_dialog::MERGED_TEXT)
+                            .map(|path| {
+                                link("open-merged", "開く")
+                                    .debug_selector(|| "open-merged".into())
+                                    .on_click(move |_, _, cx| {
+                                        crate::open_window(Some(path.clone()), cx);
+                                    })
+                            }),
+                    ),
+            )
             .child(
                 div()
                     .flex()

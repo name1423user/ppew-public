@@ -161,6 +161,15 @@ fn window_merge_shows_the_page_total_and_saves_to_the_field() {
     win.press("merge-run");
     assert!(win.read(|v| v.merge.is_none()), "保存して閉じる");
     assert!(dir.join("結合.pdf").exists());
+    assert!(win.shown("open-merged"), "できた PDF を開くボタン");
+
+    // 分割の「1-」は最後のページまで（ページ数はいまの文書から）。
+    win.update(|v, w, cx| v.split_open(w, cx));
+    win.typ("1-");
+    assert!(win.read(|v| matches!(
+        v.merge.as_ref().map(|d| d.job()),
+        Some(Ok(crate::merge_dialog::Job::Ranges(_, r))) if r.len() == 1 && r[0] == (0..1)
+    )));
 }
 
 /// 記入欄が2つ（うち1つは記入済み）の1ページの PDF。

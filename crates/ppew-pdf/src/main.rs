@@ -223,6 +223,8 @@ struct PdfApp {
     error: Option<&'static str>,
     /// 印刷の失敗（理由つき）。失敗の帯に出す。
     print_error: Option<String>,
+    /// 直前の結合でできた PDF（状態の帯の「開く」の行き先）。
+    merged: Option<PathBuf>,
     /// 開いている「前の版をのぞく」。
     versions: Option<versions_ui::Versions>,
     /// 注釈のまとめ（UX-14）。
@@ -305,6 +307,7 @@ impl PdfApp {
             shown: 0,
             error: None,
             print_error: None,
+            merged: None,
             versions: None,
             summary: Default::default(),
             peek: Default::default(),
