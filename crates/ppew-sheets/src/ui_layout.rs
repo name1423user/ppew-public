@@ -19,7 +19,6 @@ pub const NAME_BOX_W: f32 = 96.0;
 
 pub const MENU_APP: &str = "PPEW Sheets";
 pub const MENU_QUIT: &str = "PPEW Sheets を終了";
-pub const MENU_FILE: &str = "ファイル";
 pub const MENU_CLOSE: &str = "ウィンドウを閉じる";
 pub const MENU_NEW: &str = "新しい表";
 
@@ -96,12 +95,15 @@ pub struct Layout {
     /// 表の拡大率（1.0 = 100%）。表の中の計算は 100% の座標でして、画面との出入りでだけ掛ける
     /// （出: `GridPlan::scaled` など、入: `sheet_view::to_grid` と `view`）。
     pub zoom: f32,
+    /// 表の下の端に重ねた帯の高さ。
+    pub covered: f32,
 }
 
 impl Layout {
     /// 100% の座標で見た表の領域の大きさ（当たり判定・スクロール・描画の計画に渡す）。
     pub fn view(&self) -> (f32, f32) {
-        (self.grid_size.0 / self.zoom, self.grid_size.1 / self.zoom)
+        let height = (self.grid_size.1 - self.covered).max(0.0);
+        (self.grid_size.0 / self.zoom, height / self.zoom)
     }
 }
 
@@ -130,6 +132,7 @@ pub fn layout(width: f32, height: f32, panel_visible: bool, toolbar: bool) -> La
     Layout {
         grid_origin: (0.0, top),
         zoom: 1.0,
+        covered: 0.0,
         grid_size: ((width - right).max(0.0), (height - top - TABS_H).max(0.0)),
     }
 }

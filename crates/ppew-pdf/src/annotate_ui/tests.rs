@@ -456,6 +456,12 @@ fn annotate_ui_text_and_note_wait_for_body() {
     assert!(st.confirm_text(Mode::Edit));
     assert_eq!(st.model.annotations[0].value.contents, "本文");
     assert!(st.pending.is_none() && st.dirty);
+    // 押しただけでも本文の入力待ちになる。
+    st.tool = Some(Tool::Text);
+    st.draft = drag_draft(&st, [10.0, 10.0], [10.0, 10.0]);
+    assert!(st.commit(&geom()));
+    assert!(st.pending.as_ref().is_some_and(|p| p.fit.is_some()));
+    st.pending = None;
     // 空の付箋は作る。
     st.saved();
     commit(&mut st, Tool::Note);

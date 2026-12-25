@@ -1,6 +1,7 @@
 //! ウィンドウを閉じる・終了の前の配線。何をするかは `Autosave::on_close` でテスト済み。
 
 use gpui::{App, Context, KeyBinding, Menu, MenuItem, Window};
+use ppew_ui::app_menu;
 
 use std::time::SystemTime;
 
@@ -28,9 +29,12 @@ pub(crate) fn set_app_menus(cx: &mut App) {
     } else {
         cx.bind_keys([KeyBinding::new("ctrl-w", CloseWindow, None)]);
     }
+    let close = MenuItem::action("ウィンドウを閉じる", CloseWindow);
+    let [file, edit] = app_menu::menus(cx, Some(app_menu::new_item()), close);
     cx.set_menus([
         Menu::new("PPEW Writer").items([MenuItem::action("PPEW Writer を終了", Quit)]),
-        Menu::new("ファイル").items([MenuItem::action("ウィンドウを閉じる", CloseWindow)]),
+        file,
+        edit,
     ]);
 }
 

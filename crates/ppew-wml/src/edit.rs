@@ -140,6 +140,102 @@ pub(crate) enum Step {
     Note(usize, usize, Vec<Block>, Vec<Footnote>),
     /// 本文の差し替えとスタイルの定義の置き換えをまとめて1歩にする。
     Styled(usize, usize, Vec<Block>, Vec<Style>),
+    /// 本文の差し替えでコメントの範囲も動いた。戻す時は範囲ごと置き換える。
+    Anchored(Box<Step>, Vec<Comment>),
+}
+
+/// 段落の文字をつないだ並び（段落の間は改行、表は1字）。
+fn flat(blocks: &[Block]) -> Vec<char> {
+    let mut out = vec![];
+    for (i, b) in blocks.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        match b {
+            Block::Paragraph(p) => out.extend(p.runs.iter().flat_map(|r| r.text.chars())),
+            _ => out.push('\u{1}'),
+        }
+    }
+    out
+}
+
+fn block_len(b: &Block) -> usize {
+    match b {
+        Block::Paragraph(p) => char_len(&p.runs),
+        _ => 1,
+    }
+}
+
+/// `at` から `old` を `new` に差し替えたときの位置の移り先。変わらなかった頭と尻を手がかりにする。
+struct Moved<'a> {
+    at: usize,
+    removed: usize,
+    old: &'a [Block],
+    new: &'a [Block],
+    old_len: usize,
+    new_len: usize,
+    head: usize,
+    tail: usize,
+}
+
+impl<'a> Moved<'a> {
+    fn new(at: usize, old: &'a [Block], new: &'a [Block]) -> Self {
+        let (a, b) = (flat(old), flat(new));
+        let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+        let max = a.len().min(b.len()) - head;
+        let tail = a.iter().rev().zip(b.iter().rev());
+        let tail = tail.take(max).take_while(|(x, y)| x == y).count();
+        Self {
+            at,
+            removed: old.len(),
+            old,
+            new,
+            old_len: a.len(),
+            new_len: b.len(),
+            head,
+            tail,
+        }
+    }
+
+    /// `end` は範囲の終わり。境目に打った文字は範囲に入れない。
+    fn map(&self, p: Pos, end: bool) -> Pos {
+        if p.block < self.at {
+            return p;
+        }
+        if p.block >= self.at + self.removed {
+            let block = p.block - self.removed + self.new.len();
+            return Pos { block, ..p };
+        }
+        let before = &self.old[..p.block - self.at];
+        let f = before.iter().map(|b| block_len(b) + 1).sum::<usize>() + p.offset;
+        let in_head = f <= self.head;
+        let in_tail = f + self.tail >= self.old_len;
+        let f = if in_head && (end || !in_tail) {
+            f
+        } else if in_tail {
+            f + self.new_len - self.old_len
+        } else if end {
+            self.new_len - self.tail
+        } else {
+            self.head
+        };
+        let mut rest = f;
+        for (i, b) in self.new.iter().enumerate() {
+            let l = block_len(b);
+            if rest <= l {
+                return Pos {
+                    block: self.at + i,
+                    offset: rest,
+                };
+            }
+            rest -= l + 1;
+        }
+        // 全部消えた
+        Pos {
+            block: self.at,
+            offset: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -886,12 +982,47 @@ impl Editor {
         Ok(())
     }
 
+    /// 差し替えて逆操作を返す。本文が変われば、コメントの範囲も文字に付いて動かす。
     fn splice(&mut self, step: Step) -> Result<Step, EditError> {
+        if let Step::Anchored(inner, comments) = step {
+            let inv = self.splice_raw(*inner)?;
+            let old = std::mem::replace(&mut self.doc.comments, comments);
+            return Ok(Step::Anchored(Box::new(inv), old));
+        }
+        let span = match &step {
+            Step::Body(a, r, _) | Step::Note(a, r, ..) | Step::Styled(a, r, ..) => Some((*a, *r)),
+            _ => None,
+        };
+        let before = span
+            .filter(|_| self.doc.comments.iter().any(|c| c.range.is_some()))
+            .and_then(|(a, r)| Some((a, self.doc.body.get(a..a.checked_add(r)?)?.to_vec())));
+        let len = self.doc.body.len();
+        let inv = self.splice_raw(step)?;
+        let Some((at, old)) = before else {
+            return Ok(inv);
+        };
+        let new_len = old.len() + self.doc.body.len() - len;
+        let moved = Moved::new(at, &old, &self.doc.body[at..at + new_len]);
+        let mut comments = self.doc.comments.clone();
+        for c in &mut comments {
+            if let Some((from, to)) = c.range {
+                let from = moved.map(from, false);
+                c.range = Some((from, moved.map(to, true).max(from)));
+            }
+        }
+        if comments == self.doc.comments {
+            return Ok(inv);
+        }
+        let old = std::mem::replace(&mut self.doc.comments, comments);
+        Ok(Step::Anchored(Box::new(inv), old))
+    }
+
+    fn splice_raw(&mut self, step: Step) -> Result<Step, EditError> {
         let (at, remove, with, notes) = match step {
             Step::Body(a, r, w) => (a, r, w, None),
             Step::Note(a, r, w, n) => (a, r, w, Some(n)),
             Step::Styled(at, remove, with, styles) => {
-                return Ok(match self.splice(Step::Body(at, remove, with))? {
+                return Ok(match self.splice_raw(Step::Body(at, remove, with))? {
                     Step::Body(a, r, w) => {
                         let old = std::mem::replace(&mut self.doc.styles, styles);
                         Step::Styled(a, r, w, old)
@@ -917,6 +1048,7 @@ impl Editor {
                     on,
                 )));
             }
+            Step::Anchored(..) => return Err(EditError::OutOfRange),
             Step::Layout(sec, hf) => {
                 return Ok(Step::Layout(
                     std::mem::replace(&mut self.doc.sections, sec),

@@ -113,6 +113,9 @@ impl WriterApp {
                     cx,
                     |v, w, _| {
                         v.discarded = true;
+                        if let Some(o) = v.open.as_mut() {
+                            o.save.discard_draft();
+                        }
                         w.remove_window();
                     },
                 );

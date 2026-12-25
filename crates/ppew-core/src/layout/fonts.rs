@@ -107,6 +107,29 @@ const SIMILAR: &[(&[&str], &[&str])] = &[
     ),
 ];
 
+/// 名前が違うだけの同じ書体（Mac の游書体）。使っても「無いフォント」にしない。
+const SAME: &[(&str, &str)] = &[
+    ("游明朝", "YuMincho"),
+    ("Yu Mincho", "YuMincho"),
+    ("游ゴシック", "YuGothic"),
+    ("Yu Gothic", "YuGothic"),
+];
+
+/// `used` が `name` と字幅の同じ同梱の代わりか（見た目が崩れないので通知しない）。
+pub fn same_metrics(name: &str, used: &str) -> bool {
+    matches!(
+        (name, used),
+        ("Calibri", "Carlito") | ("Cambria", "Caladea")
+    )
+}
+
+/// `name` の代わりにそのまま使える名前。
+pub fn same_families(name: &str) -> impl Iterator<Item = &'static str> {
+    SAME.iter()
+        .filter(move |(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, same)| *same)
+}
+
 /// 端末に無いフォントの代わりに探す名前（似たもの）。
 pub fn similar_families(name: &str) -> impl Iterator<Item = &'static str> {
     SIMILAR
@@ -160,6 +183,8 @@ impl FontSystem {
             BUNDLED_FAMILY.to_string()
         } else if self.has_family(name) {
             name.to_string()
+        } else if let Some(same) = same_families(name).find(|c| self.has_family(c)) {
+            same.to_string()
         } else {
             let candidates = similar_families(name);
             let mut pick = BUNDLED_FAMILY.to_string();

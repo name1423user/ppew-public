@@ -170,6 +170,27 @@ fn as_number(s: &str) -> Option<f64> {
     (n.is_finite() && n.to_string() == s).then_some(n)
 }
 
+/// 年月日（`2026/1/5`・`2026-01-05`）も「文字に戻して同じ」ものは日付の値にする（並べ替えが日付順になる）。
+fn as_date(s: &str) -> Option<(f64, &'static str)> {
+    if !(8..=10).contains(&s.len()) {
+        return None;
+    }
+    let mut p = s.split(['/', '-']);
+    let mut next = || p.next()?.parse::<u32>().ok();
+    let (y, m, d) = (next()?, next()?, next()?);
+    let date = chrono::NaiveDate::from_ymd_opt(i32::try_from(y).ok()?, m, d)?;
+    let serial = (date - chrono::NaiveDate::from_ymd_opt(1899, 12, 30)?).num_days() as f64;
+    // 1900年2月以前は Excel のシリアル値とずれるので文字のまま
+    if y < 1901 {
+        return None;
+    }
+    let locale = ironcalc::base::locale::get_locale("en").ok()?;
+    ["yyyy/m/d", "yyyy/mm/dd", "yyyy-mm-dd", "yyyy-m-d"]
+        .into_iter()
+        .find(|f| crate::round::format_text(serial, f, locale) == s)
+        .map(|f| (serial, f))
+}
+
 pub fn open_csv_bytes(
     bytes: &[u8],
     opts: &CsvOptions,
@@ -239,10 +260,17 @@ fn open_csv_inner(
                 None => f,
             };
             let (r, c) = (i as i32 + 1, j as i32 + 1);
-            match as_number(f) {
-                Some(n) => model.update_cell_with_number(0, r, c, n),
+            match (as_number(f), as_date(f)) {
+                (Some(n), _) => model.update_cell_with_number(0, r, c, n),
+                (None, Some((n, fmt))) => {
+                    model.update_cell_with_number(0, r, c, n).and_then(|()| {
+                        let mut st = model.get_style_for_cell(0, r, c)?;
+                        st.num_fmt = fmt.to_string();
+                        model.set_cell_style(0, r, c, &st)
+                    })
+                }
                 // 文字は quote 付きで入るので "=1+1" も式にならない。
-                None => model.update_cell_with_text(0, r, c, f),
+                (None, None) => model.update_cell_with_text(0, r, c, f),
             }
             .map_err(OpenError::Xlsx)?;
         }
@@ -289,9 +317,10 @@ fn csv_text(wb: &Workbook, info: &CsvSaveInfo) -> Result<String, crate::SaveErro
         .terminator(csv::Terminator::CRLF)
         .flexible(true)
         .from_writer(Vec::new());
-    // 数値だけは表示の丸めを避けて全桁で書く。文字・TRUE / FALSE・エラーは cell_text と同じ
+    // 数値だけは表示の丸めを避けて全桁で書く。日付・時刻は見た目どおり（シリアル値を書かない）。
+    // 文字・TRUE / FALSE・エラーは cell_text と同じ
     let field = |r, c| match wb.value(0, r, c) {
-        Value::Number(n) => n.to_string(),
+        Value::Number(n) => wb.date_field(r, c).unwrap_or_else(|| n.to_string()),
         _ => wb.cell_text(0, r, c),
     };
     for r in 1..=rows {

@@ -618,7 +618,10 @@ fn missing_fonts(
                     },
                     None => name,
                 };
-                if !name.is_empty() && seen.insert(font_key(&name)) {
+                // 名前が違うだけの同じ書体があれば、無いとは言わない。
+                let same = ppew_core::layout::same_families(&name)
+                    .any(|s| installed.iter().any(|f| font_key(f) == font_key(s)));
+                if !name.is_empty() && !same && seen.insert(font_key(&name)) {
                     let pos = |offset| Pos { block, offset };
                     out.push(Finding {
                         kind: Kind::MissingFont,

@@ -134,6 +134,7 @@ impl SheetsApp {
                 (h - TITLE_H - READER_BAR_H - TABS_H - TIMELINE_H).max(0.0),
             ),
             zoom: self.zoom,
+            covered: 0.0,
         }
     }
 
