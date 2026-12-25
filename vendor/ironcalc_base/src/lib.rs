@@ -53,6 +53,7 @@ mod conditional_formatting;
 mod constants;
 mod cut_paste;
 mod evaluation;
+mod incremental;
 mod functions;
 mod implicit_intersection;
 pub mod links;

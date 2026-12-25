@@ -682,6 +682,13 @@ impl Workbook {
         catch_unwind(AssertUnwindSafe(|| self.model.evaluate())).map_err(|_| CalcPanicked)
     }
 
+    /// `changed` のセルだけを変えた後の再計算。結果は `recalculate` と同じで、依存するセルだけを計算する。
+    fn recalculate_changed(&mut self, changed: &[(u32, i32, i32)]) -> Result<(), CalcPanicked> {
+        self.pin_frozen();
+        catch_unwind(AssertUnwindSafe(|| self.model.evaluate_changed(changed)))
+            .map_err(|_| CalcPanicked)
+    }
+
     /// 保存値を見せるセルを計算の側にも固定する。固定しないと、再計算のたびにそれを参照する式がエラーになる。
     fn pin_frozen(&mut self) {
         use ironcalc::base::Pinned;
