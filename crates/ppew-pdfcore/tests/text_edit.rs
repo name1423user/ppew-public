@@ -755,3 +755,29 @@ fn text_edit_embeds_cff_collection_font_when_installed() {
         }
     }
 }
+
+#[test]
+fn text_edit_one_line_paragraph_can_grow_up_to_the_right_margin() {
+    use ppew_pdfcore::text_edit::{EditResult, edit_block_checked};
+    let l = Limits::default();
+    let src = fx::text_page(&fx::lines_at(
+        72,
+        700,
+        12,
+        16,
+        &["The fee is 100 yen per month."],
+    ));
+    let b = blocks(&src);
+    assert_eq!(b[0].unit, EditUnit::Paragraph);
+    let apply = |t: &str| edit_block_checked(&src, 0, &b[0], t, Default::default(), &l);
+    let longer = "The fee is 100,000 yen per month, paid in advance.";
+    let Ok(EditResult::Applied(o)) = apply(longer) else {
+        panic!("伸ばせない");
+    };
+    assert_eq!(texts(&blocks(&o.bytes)[0]), vec![longer]);
+    // 余白を超えるほど長ければ、今までどおり断る。
+    assert!(matches!(
+        apply(&longer.repeat(3)),
+        Ok(EditResult::Overflow { .. })
+    ));
+}
