@@ -135,6 +135,10 @@ pub fn sample_chart(preset: ChartPreset) -> Chart {
         }
     };
     Chart {
+        data_labels: None,
+        legend_bottom: false,
+        // PowerPoint の既定（指定の無いグラフは読み直すと 18pt）
+        text_pt: Some(18.0),
         kind,
         title: Some("グラフ タイトル".into()),
         categories,
@@ -482,6 +486,7 @@ pub fn insert_op(
                 source: None,
             };
             let table = Table {
+                style: None,
                 first_row: true,
                 band_row: true,
                 column_widths: vec![Emu(col_w); cols],

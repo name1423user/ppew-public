@@ -204,6 +204,7 @@ impl Workbook {
         chart.kind = spec.kind.clone();
         chart.title = spec.title.clone();
         chart.show_legend = spec.legend;
+        chart.legend_bottom &= spec.legend;
         self.overlay(&mut chart, &refs);
         c.chart.content = ChartContent::Chart(chart);
         c.chart.gridlines = spec.gridlines;
