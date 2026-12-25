@@ -8,14 +8,15 @@ mod fx;
 
 use lopdf::{Dictionary, Document};
 use ppew_pdfcore::font_embed::embed_subset;
-use ppew_pdfcore::load::{Limits, open_lopdf};
+use ppew_pdfcore::load::{Limits, open_hayro, open_lopdf};
 use ppew_pdfcore::model::{
-    Entry, FieldKind, FormField, Model, Page, SignatureField, SignatureState,
+    Change, Entry, FieldKind, FormField, Model, Page, SignatureField, SignatureState,
 };
+use ppew_pdfcore::render::render_page;
 use ppew_pdfcore::save::{
     Annotation, AnnotationKind, Geometry, LineEnding, STAMP_NAMES, SaveError, ShapeStyle,
     append_annotation, append_freetext, append_ink, append_line, append_shape, append_stamp,
-    save_changes,
+    load_annotations, save_changes,
 };
 
 static FONT: &[u8] = include_bytes!("../../../assets/fonts/NotoSansJP-wght.ttf");
@@ -462,13 +463,13 @@ fn values_save_changes_picks_the_right_spec_per_kind_and_geometry() {
         b"Text"
     );
 
-    // 外観なしの四角（style なし）は外観を作らず、style つきは作る。
+    // style なしの四角も外観を作る（作らないと画面に出ない）。
     let mut m = model();
     m.add_annotation(ann(AnnotationKind::Square, [10.0, 10.0, 50.0, 40.0]))
         .unwrap();
     let a = last_dict(&saved_last(&m));
     assert_eq!(a.get(b"Subtype").unwrap().as_name().unwrap(), b"Square");
-    assert!(a.get(b"AP").is_err() && a.get(b"BS").is_err());
+    assert!(a.get(b"AP").is_ok() && a.get(b"BS").is_ok());
     let mut m = model();
     let mut sq = ann(AnnotationKind::Square, [10.0, 10.0, 50.0, 40.0]);
     sq.style = Some(plain(2.0));
@@ -646,4 +647,78 @@ fn values_save_changes_writes_one_revision_for_many_changes() {
     let saved = saved_last(&m);
     assert_eq!(eofs(&saved), eofs(&fx::annotations()) + 1);
     assert_eq!(annots(&saved), annots(&fx::annotations()) + 3);
+}
+
+#[test]
+fn values_every_kind_the_screen_makes_is_visible_after_save() {
+    // 画面が作る形（style なし）のまま保存して、ページの絵が変わることを種類ごとに確かめる。
+    let pixels = |data: &[u8]| {
+        let l = Limits::default();
+        let pdf = open_hayro(data.to_vec(), "", &l).unwrap();
+        render_page(&pdf, 0, 1.0, &l).unwrap().rgba
+    };
+    let before = pixels(&fx::annotations());
+    let r = [50.0, 100.0, 250.0, 160.0];
+    let cases = [
+        (AnnotationKind::Note, Geometry::None),
+        (AnnotationKind::Highlight, Geometry::Lines(vec![r])),
+        (AnnotationKind::Underline, Geometry::Lines(vec![r])),
+        (AnnotationKind::StrikeOut, Geometry::Lines(vec![r])),
+        (AnnotationKind::Square, Geometry::None),
+        (AnnotationKind::Circle, Geometry::None),
+        (
+            AnnotationKind::Line,
+            Geometry::Line {
+                from: [50.0, 100.0],
+                to: [250.0, 160.0],
+                end: LineEnding::OpenArrow,
+            },
+        ),
+        (
+            AnnotationKind::Ink,
+            Geometry::Strokes(vec![vec![[50.0, 100.0], [250.0, 160.0]]]),
+        ),
+        (AnnotationKind::FreeText, Geometry::None),
+        (AnnotationKind::Stamp, Geometry::None),
+    ];
+    for (kind, geometry) in cases {
+        let mut m = model();
+        let mut a = ann(kind, r);
+        a.geometry = geometry;
+        m.add_annotation(a).unwrap();
+        assert!(pixels(&saved_last(&m)) != before, "{kind:?} が見えない");
+    }
+}
+
+#[test]
+fn values_square_saved_without_appearance_is_repaired_when_moved() {
+    // 前の版が保存した形（/AP が無い四角）を作る。
+    let mut m = model();
+    m.add_annotation(ann(AnnotationKind::Square, [10.0, 10.0, 50.0, 40.0]))
+        .unwrap();
+    let mut doc = open_lopdf(&saved_last(&m), "", &Limits::default()).unwrap();
+    let page = doc.get_pages()[&1];
+    let id = doc
+        .get_object(page)
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"Annots");
+    let id = id.unwrap().as_array().unwrap().last().unwrap();
+    let id = id.as_reference().unwrap();
+    doc.get_object_mut(id)
+        .unwrap()
+        .as_dict_mut()
+        .unwrap()
+        .remove(b"AP");
+    let mut old = Vec::new();
+    doc.save_to(&mut old).unwrap();
+
+    let mut m = model();
+    m.annotations = load_annotations(&old, &Limits::default()).unwrap();
+    let e = m.annotations.last_mut().unwrap();
+    e.value.rect = [20.0, 20.0, 60.0, 50.0];
+    e.change = Change::Modified;
+    let saved = save_changes(&old, &m, &Limits::default()).unwrap();
+    assert!(last_dict(&saved).get(b"AP").is_ok());
 }

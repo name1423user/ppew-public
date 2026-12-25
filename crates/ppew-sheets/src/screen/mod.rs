@@ -500,7 +500,10 @@ impl SheetsApp {
                     }),
                 ))
         });
-        if unsaved.is_some() || external.is_some() || ask.is_some() || note.is_some() {
+        if unsaved.is_none() && external.is_none() && ask.is_none() && note.is_none() {
+            self.covered.set(0.0);
+        } else {
+            let covered = self.covered.clone();
             grid = grid.child(
                 menu_bar(div())
                     .debug_selector(|| "notices".into())
@@ -514,7 +517,15 @@ impl SheetsApp {
                     .children(unsaved)
                     .children(external)
                     .children(ask)
-                    .children(note),
+                    .children(note)
+                    .child(
+                        canvas(
+                            move |bounds, _, _| covered.set(f32::from(bounds.size.height)),
+                            |_, (), _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    ),
             );
         }
         grid = grid.children(self.context_menu(b, cx));

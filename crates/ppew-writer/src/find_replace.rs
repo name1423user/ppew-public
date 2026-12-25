@@ -21,6 +21,8 @@ pub struct FindBar {
     pub opts: FindOptions,
     pub hits: Vec<Match>,
     pub cur: usize,
+    /// 直前の「すべて置換」で置き換えた数（次の検索や移動で消える）。
+    replaced_all: Option<usize>,
 }
 
 impl FindBar {
@@ -34,6 +36,7 @@ impl FindBar {
             opts: FindOptions::default(),
             hits: vec![],
             cur: 0,
+            replaced_all: None,
         }
     }
 
@@ -63,6 +66,7 @@ impl FindBar {
 
     /// 検索語・設定が変わったあとの引き直し。`near` 以降の最初の該当を選ぶ（無ければ先頭）。
     pub fn refresh(&mut self, ed: &Editor, (cell, near): (Option<CellAt>, Pos)) {
+        self.replaced_all = None;
         let q = self.find.committed();
         self.hits = if q.is_empty() {
             vec![]
@@ -83,6 +87,7 @@ impl FindBar {
 
     /// 次（前）の該当へ（端で回る）。
     pub fn step(&mut self, forward: bool) -> Option<Match> {
+        self.replaced_all = None;
         let n = self.hits.len();
         if n == 0 {
             return None;
@@ -197,12 +202,15 @@ impl FindBar {
             offset: 0,
         };
         self.refresh(ed, (None, top));
+        self.replaced_all = Some(n).filter(|&n| n > 0);
         Ok(n)
     }
 
     /// 欄の横に出す一言。
     pub fn status(&self) -> String {
-        if self.find.committed().is_empty() {
+        if let Some(n) = self.replaced_all {
+            format!("{n}件置換しました")
+        } else if self.find.committed().is_empty() {
             String::new()
         } else if self.hits.is_empty() {
             "見つかりません".to_string()

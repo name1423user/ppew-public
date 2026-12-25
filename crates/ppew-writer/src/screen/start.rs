@@ -51,6 +51,15 @@ impl WriterApp {
         let open = button::normal("open", "開く", APP)
             .on_click(cx.listener(|v, _, w, cx| v.prompt_open(w, cx)));
         let home = crate::home_dir();
+        let now = ppew_ui::files::millis(std::time::SystemTime::now());
+        // 保存していないまま残った書類を先に出す。
+        let drafts = self.drafts.iter().enumerate().map(|(i, (p, at))| {
+            let path = p.clone();
+            let when = ppew_ui::versions::ago(now, *at);
+            recent_row(("draft", i), "保存していない書類".to_string(), when, APP)
+                .on_click(cx.listener(move |v, _, _, cx| v.open_path(path.clone(), cx)))
+        });
+        let mut rows: Vec<_> = drafts.collect();
         let recent = self
             .recent
             .iter()
@@ -65,8 +74,9 @@ impl WriterApp {
                 recent_row(("recent", i), file_name(p), place, APP)
                     .on_click(cx.listener(move |v, _, _, cx| v.open_path(path.clone(), cx)))
             })
-            .collect();
-        start_screen(&icon::WRITER_MARK, "PPEW Writer", new, open, recent)
+            .collect::<Vec<_>>();
+        rows.extend(recent);
+        start_screen(&icon::WRITER_MARK, "PPEW Writer", new, open, rows)
     }
 
     /// 題名の帯の文書名。押すと新規・開く・最近使ったファイル・別名で保存。

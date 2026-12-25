@@ -2730,6 +2730,7 @@ mod tests {
     fn pointer_and_wheel_conversions() {
         let l = Layout {
             zoom: 1.0,
+            covered: 0.0,
             grid_origin: (10.0, 68.0),
             grid_size: (500.0, 400.0),
         };
@@ -3122,6 +3123,7 @@ mod tests {
         assert!(b.commit_edit());
         let l = Layout {
             zoom: 1.0,
+            covered: 0.0,
             grid_origin: (0.0, 0.0),
             grid_size: (100.0, 100.0),
         };
@@ -3153,6 +3155,7 @@ mod tests {
         let mut b = fixture_book("calc_basic.xlsx");
         let l = Layout {
             zoom: 1.0,
+            covered: 0.0,
             grid_origin: (10.0, 68.0),
             grid_size: (500.0, 400.0),
         };
@@ -3236,6 +3239,7 @@ mod tests {
         let mut b = fixture_book("calc_basic.xlsx");
         let l = Layout {
             zoom: 1.0,
+            covered: 0.0,
             grid_origin: (10.0, 68.0),
             grid_size: (500.0, 400.0),
         };
@@ -3376,14 +3380,14 @@ mod tests {
     #[test]
     fn cell_input_undo_keeps_selection_inside_shrunk_sheet() {
         let mut b = fixture_book("calc_basic.xlsx");
-        b.state.sel = (149, 30);
+        b.state.sel = (249, 130);
         b.type_text(None, "1");
         press(&mut b, "tab", false);
-        assert_eq!((b.src().rows(), b.src().cols()), (150, 31));
+        assert_eq!((b.src().rows(), b.src().cols()), (250, 131));
         // 戻すと表は既定の大きさへ縮み、変わったセルは表の外になる。選択は表の中に収める。
         press_undo(&mut b, false);
-        assert_eq!((b.src().rows(), b.src().cols()), (100, 26));
-        assert_eq!(b.state.sel, (99, 25));
+        assert_eq!((b.src().rows(), b.src().cols()), (200, 100));
+        assert_eq!(b.state.sel, (199, 99));
     }
 
     #[test]
@@ -3670,6 +3674,7 @@ mod tests {
         assert_eq!(
             b.edit_bounds(&Layout {
                 zoom: 1.0,
+                covered: 0.0,
                 grid_origin: (0.0, 0.0),
                 grid_size: VP
             }),

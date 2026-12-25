@@ -185,6 +185,46 @@ fn toolbar_menus_open_and_close_by_escape_outside_and_another_button() {
 }
 
 #[test]
+fn align_keys_work_on_the_body_and_enter_in_replace_replaces() {
+    use ppew_wml::model::Align;
+    let mut a = App::new("align", "abab");
+    for (keys, want) in [
+        ("secondary-e", Align::Center),
+        ("secondary-r", Align::Right),
+        ("secondary-j", Align::Justify),
+        ("secondary-l", Align::Left),
+    ] {
+        a.keys(keys);
+        assert_eq!(a.para(0).props.align, Some(want), "{keys}");
+    }
+    // 検索の欄に打っている間は本文を揃えない。置換の欄の Enter は置換する。
+    a.keys("secondary-h secondary-e");
+    assert_eq!(a.para(0).props.align, Some(Align::Left));
+    a.typ("a");
+    a.keys("tab");
+    a.typ("x");
+    a.keys("enter");
+    assert_eq!(a.text(), "xbab");
+    a.press("fb-repl-go-1");
+    assert_eq!(a.text(), "xbxb");
+    let status = a.read(|v| v.find.as_ref().unwrap().status());
+    assert_eq!(status, "1件置換しました");
+}
+
+#[test]
+fn zoom_keys_change_the_page_scale() {
+    let mut a = App::new("zoomkeys", "abc");
+    let now = |a: &App| a.read(|v| (v.page_scale * 100.0).round() as u32);
+    a.keys("secondary-0");
+    assert_eq!(now(&a), 100);
+    a.keys("secondary-=");
+    assert_eq!(now(&a), 110);
+    a.keys("secondary--");
+    a.keys("secondary--");
+    assert_eq!(now(&a), 90);
+}
+
+#[test]
 fn every_toolbar_button_works_in_one_press_even_over_an_open_menu() {
     for over_menu in [false, true] {
         let mut a = App::new(&format!("bar-{over_menu}"), "あいう\nかきく");
@@ -1470,4 +1510,60 @@ fn preflight_lists_findings_and_goes_to_the_place() {
     a.settle();
     let sel = a.input(|t| t.selection());
     assert_eq!((sel.0.block, sel.0.offset, sel.1.offset), (1, 5, 7));
+}
+
+#[test]
+fn an_unsaved_new_document_comes_back_until_it_is_saved_or_discarded() {
+    let blank = || Win::open(1440., 900., |_, cx| WriterApp::new(cx, true, None));
+    let typed = || {
+        let mut w = blank();
+        w.settle();
+        w.typ("下書き");
+        std::thread::sleep(crate::autosave::DELAY);
+        w.update(|v, _, cx| v.tick(cx));
+        w
+    };
+    let w = typed();
+    // 書いている窓の控えは、ほかの窓には出さない。
+    assert!(crate::drafts::list().is_empty());
+    drop(w); // 落ちた
+    let left = crate::drafts::list();
+    assert_eq!(left.len(), 1);
+
+    let mut w = Win::open(1440., 900., |_, cx| WriterApp::new(cx, false, None));
+    let path = left[0].0.clone();
+    w.update(|v, _, cx| v.open_path(path, cx));
+    w.settle();
+    w.read(|v| {
+        let o = v.open.as_ref().unwrap();
+        assert_eq!(o.input.text(), "下書き");
+        assert!(o.save.path().is_none() && o.save.dirty(o.input.rev));
+        assert!(v.recent.is_empty());
+    });
+    let desk = Desk::new("win-draft-save", "");
+    let target = desk.path.with_file_name("saved.docx");
+    w.update(|v, _, _| {
+        let o = v.open.as_mut().unwrap();
+        o.save
+            .save_as(target, o.input.editor(), o.input.rev)
+            .unwrap();
+    });
+    drop(w);
+    assert!(crate::drafts::list().is_empty());
+
+    let mut w = typed();
+    w.update(|v, _, _| v.open.as_mut().unwrap().save.discard_draft());
+    drop(w);
+    assert!(crate::drafts::list().is_empty());
+}
+
+#[test]
+fn secondary_enter_breaks_the_page_at_the_caret() {
+    let mut a = App::new("pagebreak", "あいうえ");
+    let p = a.at(0, 2);
+    a.press_at(p);
+    a.keys("secondary-enter");
+    assert_eq!(a.text(), "あい\nうえ");
+    assert_eq!(a.para(1).props.page_break_before, Some(true));
+    assert_eq!(a.read(|v| v.open.as_ref().unwrap().prepared.len()), 2);
 }

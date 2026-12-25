@@ -102,6 +102,17 @@ impl WriterApp {
         cx.notify();
     }
 
+    /// ⌘+ / ⌘- / ⌘0（`None`）。閲覧モードは閲覧の拡大率。
+    pub(crate) fn zoom_key(&mut self, bigger: Option<bool>, cx: &mut Context<Self>) {
+        match (bigger, self.reader.on) {
+            (Some(b), false) => return self.zoom_step(b, cx),
+            (Some(b), true) => self.reader.zoom(b),
+            (None, false) => (self.zoom, self.follow) = (Some(100), true),
+            (None, true) => self.reader.zoom_pct = 100,
+        }
+        cx.notify();
+    }
+
     fn zoom_step(&mut self, bigger: bool, cx: &mut Context<Self>) {
         let now = (self.page_scale * 100.0).round() as u32;
         // 10% きざみの次の段へ。
