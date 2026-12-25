@@ -10,9 +10,9 @@ use std::sync::Arc;
 use gpui::ImageFormat;
 use ppew_core::edit::{Op, ShapeAddr};
 use ppew_core::model::{
-    AutoFit, Chart, ChartKind, ChartRef, ChartSeries, Color, Emu, Fill, Geometry, Image, Line,
-    Paragraph, Picture, Presentation, Rect, RunProps, Shape, ShapeKind, Slide, SourceRef, Table,
-    TableCell, TableRow, TextBody, Transform, VerticalAnchor,
+    Align, AutoFit, Chart, ChartKind, ChartRef, ChartSeries, Color, Emu, Fill, Geometry, Image,
+    Line, Paragraph, Picture, Presentation, Rect, RunProps, Shape, ShapeKind, Slide, SourceRef,
+    Table, TableCell, TableRow, TextBody, Transform, VerticalAnchor,
 };
 
 use crate::canvas::paint::image_format;
@@ -334,6 +334,17 @@ pub(crate) fn body(anchor: VerticalAnchor, autofit: AutoFit, props: &RunProps) -
     }
 }
 
+/// 図形の中の文字は PowerPoint と同じく、上下左右の中央に白で打つ。
+fn shape_body(props: &RunProps) -> TextBody {
+    let white = RunProps {
+        color: Color::rgb(255, 255, 255),
+        ..props.clone()
+    };
+    let mut t = body(VerticalAnchor::Middle, AutoFit::None, &white);
+    t.paragraphs[0].align = Align::Center;
+    t
+}
+
 /// Office の既定のテーマの色（アクセント 1 とその濃い色）。
 const ACCENT: Color = Color {
     r: 0x44,
@@ -478,7 +489,7 @@ pub fn insert_op(
                     color: ACCENT_DARK,
                     width: Emu(12_700),
                 }),
-                body(VerticalAnchor::Middle, AutoFit::None),
+                shape_body(&props),
             ),
         ),
         Insert::Image(img) => {
