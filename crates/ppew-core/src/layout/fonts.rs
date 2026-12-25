@@ -1,7 +1,7 @@
 //! フォントの用意と代わりのフォントの決定（AC-019）。
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use parley::fontique::{Blob, Collection, CollectionOptions, SourceCache};
 use parley::{FontContext, LayoutContext};
@@ -25,9 +25,6 @@ static SYSTEM: LazyLock<Mutex<FontContext>> = LazyLock::new(|| {
     Mutex::new(context(collection, SourceCache::new_shared()))
 });
 
-/// DisplayList に渡すフォントの写し。同じフォントは資料をまたいで1つだけ持つ（番号は Blob の id）。
-static COPIES: LazyLock<Mutex<HashMap<u64, Weak<[u8]>>>> = LazyLock::new(Mutex::default);
-
 fn context(mut collection: Collection, source_cache: SourceCache) -> FontContext {
     collection.register_fonts(Blob::new(Arc::new(BUNDLED_FONT)), None);
     collection.register_fonts(Blob::new(Arc::new(BUNDLED_SERIF)), None);
@@ -35,16 +32,6 @@ fn context(mut collection: Collection, source_cache: SourceCache) -> FontContext
         collection,
         source_cache,
     }
-}
-
-fn shared_copy(blob: &Blob<u8>) -> Arc<[u8]> {
-    let mut copies = COPIES.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(data) = copies.get(&blob.id()).and_then(Weak::upgrade) {
-        return data;
-    }
-    let data: Arc<[u8]> = Arc::from(blob.data());
-    copies.insert(blob.id(), Arc::downgrade(&data));
-    data
 }
 
 /// 端末に無いフォントの「似たもの」の候補。左の名前に対して右を順に探す。
@@ -130,8 +117,6 @@ pub fn similar_families(name: &str) -> impl Iterator<Item = &'static str> {
 pub struct FontSystem {
     pub(crate) font_cx: FontContext,
     pub(crate) layout_cx: LayoutContext<Ink>,
-    /// parley のフォント（Blob の番号）→ DisplayList に渡すデータ。コレクション内の番号が違っても中身は同じ。
-    data: HashMap<u64, Arc<[u8]>>,
     /// 元の名前 → 実際に使う名前（同じ名前は2回調べない）。
     resolved: HashMap<String, String>,
     substitutions: BTreeMap<String, String>,
@@ -157,7 +142,6 @@ impl FontSystem {
         Self {
             font_cx,
             layout_cx: LayoutContext::new(),
-            data: HashMap::new(),
             resolved: HashMap::new(),
             substitutions: BTreeMap::new(),
         }
@@ -198,14 +182,6 @@ impl FontSystem {
     fn has_family(&mut self, name: &str) -> bool {
         self.font_cx.collection.family_id(name).is_some()
     }
-
-    /// parley のフォントを DisplayList 用のデータにする（1つのフォントは1回だけ写す）。
-    pub(crate) fn font_data(&mut self, font: &parley::FontData) -> Arc<[u8]> {
-        self.data
-            .entry(font.data.id())
-            .or_insert_with(|| shared_copy(&font.data))
-            .clone()
-    }
 }
 
 impl Default for FontSystem {
@@ -228,16 +204,16 @@ mod tests {
     }
 
     #[test]
-    fn font_copy_is_shared_between_font_systems() {
+    fn font_blob_is_shared_between_font_systems() {
         let (mut a, mut b) = (FontSystem::new(), FontSystem::new());
         let data = |f: &mut FontSystem| {
             let id = f.font_cx.collection.family_id(BUNDLED_FAMILY)?;
             let family = f.font_cx.collection.family(id)?;
             let font = family.default_font()?;
             let blob = font.load(Some(&mut f.font_cx.source_cache))?;
-            Some(f.font_data(&parley::FontData::new(blob, font.index())))
+            Some(blob.id())
         };
         let (x, y) = (data(&mut a), data(&mut b));
-        assert!(Arc::ptr_eq(&x.unwrap(), &y.unwrap()));
+        assert_eq!(x.unwrap(), y.unwrap());
     }
 }

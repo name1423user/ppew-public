@@ -1,5 +1,6 @@
 //! 段落を行に分ける（WR-M1-4a・4b）。
 
+use ppew_core::display_list::Blob;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -364,9 +365,9 @@ fn look(r: &Run) -> impl PartialEq + '_ {
 }
 
 /// 同梱フォント（全ページで共有する 1 つのデータ）。
-pub fn bundled_font_data() -> Arc<[u8]> {
-    static D: std::sync::OnceLock<Arc<[u8]>> = std::sync::OnceLock::new();
-    D.get_or_init(|| Arc::from(BUNDLED_FONT)).clone()
+pub fn bundled_font_data() -> Blob<u8> {
+    static D: std::sync::OnceLock<Blob<u8>> = std::sync::OnceLock::new();
+    D.get_or_init(|| Blob::new(Arc::new(BUNDLED_FONT))).clone()
 }
 
 fn layout(

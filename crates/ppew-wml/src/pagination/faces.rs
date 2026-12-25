@@ -48,7 +48,7 @@ pub(super) fn sources() -> (Collection, SourceCache) {
 }
 
 /// 同梱以外のフォント（parley の Blob の番号, コレクション内の番号, 中身）。番号は並びの 1 始まり。
-type Registry = Vec<(u64, u32, Arc<[u8]>)>;
+type Registry = Vec<(u64, u32, Blob<u8>)>;
 static FACES: Mutex<Registry> = Mutex::new(Vec::new());
 
 fn faces() -> MutexGuard<'static, Registry> {
@@ -64,7 +64,7 @@ pub(super) fn face_id(font: &parley::FontData) -> u32 {
     let mut all = faces();
     let at = all.iter().position(|f| (f.0, f.1) == key);
     let at = at.unwrap_or_else(|| {
-        all.push((key.0, key.1, Arc::from(font.data.data())));
+        all.push((key.0, key.1, font.data.clone()));
         all.len() - 1
     });
     at as u32 + 1

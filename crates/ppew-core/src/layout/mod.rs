@@ -23,7 +23,8 @@ pub use highlight::{HIGHLIGHT_CURRENT, HIGHLIGHT_OTHER, highlight_hits};
 pub use table::{table_cell_at, table_cell_rect};
 
 use crate::display_list::{
-    Affine, DisplayItem, DisplayList, FontData, FontId, ImageId, Paint, Path, PathEl, Point, Size,
+    Affine, Blob, DisplayItem, DisplayList, FontData, FontId, ImageId, Paint, Path, PathEl, Point,
+    Size,
 };
 use crate::model::{self, Color, Dash, Emu, Fill, Line, Shadow, Shape, ShapeKind, Transform};
 
@@ -77,7 +78,7 @@ pub fn layout_slide(
 
 pub(crate) struct Builder {
     pub(crate) list: DisplayList,
-    font_ids: HashMap<(usize, u32), FontId>,
+    font_ids: HashMap<(u64, u32), FontId>,
     image_ids: HashMap<usize, ImageId>,
 }
 
@@ -97,8 +98,8 @@ impl Builder {
         self.list.items.push(item);
     }
 
-    pub(crate) fn font(&mut self, data: Arc<[u8]>, index: u32) -> FontId {
-        let key = (Arc::as_ptr(&data) as *const u8 as usize, index);
+    pub(crate) fn font(&mut self, data: Blob<u8>, index: u32) -> FontId {
+        let key = (data.id(), index);
         let fonts = &mut self.list.fonts;
         *self.font_ids.entry(key).or_insert_with(|| {
             fonts.push(FontData { data, index });

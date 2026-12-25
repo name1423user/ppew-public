@@ -18,7 +18,7 @@ use gpui::{
     TransformationMatrix, Window, linear_color_stop, linear_gradient, point, px, size,
 };
 use ppew_core::display_list::{
-    Affine, DisplayItem, DisplayList, Glyph, ImageId, Paint, Path, PathEl, Point, Size,
+    Affine, Blob, DisplayItem, DisplayList, Glyph, ImageId, Paint, Path, PathEl, Point, Size,
 };
 use ppew_core::model::Color;
 
@@ -64,14 +64,11 @@ pub struct PreparedSlide {
 struct ResolvedFont {
     /// `paint_glyph` で使う番号。GPUI に登録できなければ `None`。
     gpui: Option<gpui::FontId>,
-    /// フォントの中身から作った番号（輪郭の文字のアトラスの名前に使う）。大きいフォントは
-    /// ハッシュに数十 ms かかるので、輪郭で描くときに初めて作る。
-    content: Arc<OnceLock<u64>>,
 }
 
 /// GPUI で描けない形式は `None`。
 type CachedImage = Option<Arc<Image>>;
-type CachedFont = (Weak<[u8]>, ResolvedFont);
+type CachedFont = (Blob<u8>, ResolvedFont);
 
 /// 覚えておく形の頂点の合計の上限（1頂点32バイトで約6MB）。超えたら全部捨てて、使う分から作り直す。
 const MAX_VERTICES: usize = 200_000;
@@ -157,8 +154,8 @@ impl MeshCache {
 /// `DisplayList` のフォント（データの場所と番号）→ GPUI のフォント。ウィンドウで1つ持つ。
 #[derive(Default)]
 pub struct FontRegistry {
-    /// `Weak` は `images` と同じく、場所の使い回しで別のフォントを引かないため。
-    resolved: HashMap<(usize, u32), CachedFont>,
+    /// 鍵は Blob の番号（使い回さない）。持っている Blob が自分だけになった行は捨てる。
+    resolved: HashMap<(u64, u32), CachedFont>,
     tiles: Arc<Mutex<TileCache>>,
     meshes: Arc<Mutex<MeshCache>>,
     /// 資料モデルの画像（`Arc<[u8]>` の場所）→ GPUI の画像。編集のたびに同じ画像を写し・ハッシュし直さない。
@@ -168,20 +165,23 @@ pub struct FontRegistry {
 
 impl FontRegistry {
     // mutants: untested — GPUI の Window／TextSystem が要る（ウィンドウなしでは描けない）。手動確認待ち
-    fn resolve(&mut self, data: &Arc<[u8]>, index: u32, ts: &TextSystem) -> ResolvedFont {
-        let key = (Arc::as_ptr(data) as *const u8 as usize, index);
+    fn resolve(&mut self, data: &Blob<u8>, index: u32, ts: &TextSystem) -> ResolvedFont {
+        let key = (data.id(), index);
         if let Some((_, font)) = self.resolved.get(&key) {
             return font.clone();
         }
-        self.resolved.retain(|_, (w, _)| w.strong_count() > 0);
-        let gpui = face_info(data, index).and_then(|info| {
+        self.resolved.retain(|_, (w, _)| w.strong_count() > 1);
+        let gpui = face_info(data.data(), index).and_then(|info| {
             let mut families = families(&FAMILIES, || ts.all_font_names())
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             // 端末に同じ名前のフォントがあれば、それは parley が使ったのと同じファイル（同じ端末のフォント）。
             // 無いもの（同梱フォントなど）だけ登録する。登録できなければその文字は描かない。
             if !families.contains(&info.family) {
-                ts.add_fonts(vec![Cow::Owned(data.to_vec())]).ok()?;
+                // GPUI は足したフォントを手放さないので、持ち主を1つ残して借用で渡す（写しを作らない）。
+                // 来るのは端末に無い名前（同梱フォント）だけなので、残る数は増えない。
+                let kept: &'static Blob<u8> = Box::leak(Box::new(data.clone()));
+                ts.add_fonts(vec![Cow::Borrowed(kept.data())]).ok()?;
                 families.insert(info.family.clone());
             }
             Some(ts.resolve_font(&Font {
@@ -195,12 +195,8 @@ impl FontRegistry {
                 ..Font::default()
             }))
         });
-        let font = ResolvedFont {
-            gpui,
-            content: Arc::default(),
-        };
-        self.resolved
-            .insert(key, (Arc::downgrade(data), font.clone()));
+        let font = ResolvedFont { gpui };
+        self.resolved.insert(key, (data.clone(), font.clone()));
         font
     }
 
@@ -530,7 +526,7 @@ impl Sink for GpuiSink<'_> {
         if f32::from(fs) * sf > MAX_TILE_EM {
             self.masked(st, |w, _| {
                 for g in glyphs {
-                    let Some(path) = outline(&data.data, data.index, variations, g.id) else {
+                    let Some(path) = outline(data.data.data(), data.index, variations, g.id) else {
                         native(w, g);
                         continue;
                     };
@@ -553,15 +549,10 @@ impl Sink for GpuiSink<'_> {
             return;
         }
 
-        let content = *resolved.content.get_or_init(|| {
-            let mut h = DefaultHasher::new();
-            data.data.hash(&mut h);
-            h.finish()
-        });
         let run = Run::new(Style {
-            data: &data.data,
+            data: data.data.data(),
             index: data.index,
-            font: content,
+            font: data.data.id(),
             variations,
             bold: *synthetic_bold,
             matrix: em.map(|v| v * sf),
