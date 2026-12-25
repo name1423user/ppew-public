@@ -501,7 +501,10 @@ impl SheetsApp {
                 ))
         });
         if unsaved.is_none() && external.is_none() && ask.is_none() && note.is_none() {
-            self.covered.set(0.0);
+            // 表の大きさはこの描画の前に決まっているので、帯の高さが変わったらもう一度描く。
+            if self.covered.replace(0.0) != 0.0 {
+                cx.defer(|cx| cx.refresh_windows());
+            }
         } else {
             let covered = self.covered.clone();
             grid = grid.child(
@@ -520,7 +523,12 @@ impl SheetsApp {
                     .children(note)
                     .child(
                         canvas(
-                            move |bounds, _, _| covered.set(f32::from(bounds.size.height)),
+                            move |bounds, _, cx| {
+                                let h = f32::from(bounds.size.height);
+                                if covered.replace(h) != h {
+                                    cx.defer(|cx| cx.refresh_windows());
+                                }
+                            },
                             |_, (), _, _| {},
                         )
                         .absolute()
