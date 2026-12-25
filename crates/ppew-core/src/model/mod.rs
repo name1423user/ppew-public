@@ -479,6 +479,18 @@ pub struct Geometry {
     pub connect: [Option<(u32, u32)>; 2],
 }
 
+impl Geometry {
+    /// 線とコネクタの形か（`flowChartConnector` は丸い図形なので含めない）。
+    pub fn is_line(&self) -> bool {
+        self.preset.as_deref().is_some_and(|p| {
+            p == "line"
+                || ["straightConnector", "bentConnector", "curvedConnector"]
+                    .iter()
+                    .any(|k| p.starts_with(k))
+        })
+    }
+}
+
 /// 線の端の矢印。`width`・`length` は線の太さに対する倍率（sm=2・med=3・lg=5）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArrowEnd {

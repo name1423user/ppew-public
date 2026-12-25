@@ -740,7 +740,7 @@ impl Writer<'_> {
         let c_nv = El::new("p:cNvPr").with("id", s.id).with("name", &s.name);
         let mut el = match &s.kind {
             ShapeKind::Geometry(g) => {
-                let line = matches!(g.preset.as_deref(), Some("line" | "straightConnector1"));
+                let line = g.is_line();
                 let [name, nv, c_nv_sp] = if line && g.text.is_none() {
                     ["p:cxnSp", "p:nvCxnSpPr", "p:cNvCxnSpPr"]
                 } else {

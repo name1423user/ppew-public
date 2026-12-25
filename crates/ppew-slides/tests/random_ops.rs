@@ -280,9 +280,10 @@ fn random_ops(r: &mut Rng, p: &Presentation, pkg: &Package, slide: &mut usize) -
         .iter()
         .position(|x| !x.inherited && connector::is_connector(x))
         && r.next(4) == 0
+        && let to = connector::sites(&p.slides[*slide])
+        && !to.is_empty()
     {
-        let to: Vec<_> = shapes.iter().flat_map(connector::sites).collect();
-        let to = to[r.next(to.len())].1;
+        let to = to[r.next(to.len())].at;
         let new = connector::moved_end(&p.slides[*slide], &shapes[i], r.next(2), to);
         return vec![Op::ReplaceShape {
             shape: ShapeAddr::top(*slide, i),
