@@ -119,6 +119,21 @@ pub struct SectionLayout {
 }
 
 impl BodyLayout {
+    /// ページの点にある本文の画像（`Document::body` の番号・ランの番号）。重なりは上の物。縦書きは掴めない。
+    pub fn picture_at(&self, laid: &LaidPage, x: f32, y: f32) -> Option<(usize, usize)> {
+        if self.vertical {
+            return None;
+        }
+        let mut pics = placed_pictures(self, laid);
+        pics.sort_by_key(|(p, _)| !p.behind);
+        pics.iter()
+            .rev()
+            .filter(|(p, o)| {
+                (o.x..o.x + p.size.width).contains(&x) && (o.y..o.y + p.size.height).contains(&y)
+            })
+            .find_map(|(p, _)| p.source)
+    }
+
     /// このページの用紙・余白・段組み。
     pub fn page_geo(&self, laid: &LaidPage) -> &PageGeometry {
         self.sections.get(laid.section).map_or(&self.geo, |s| {
@@ -139,6 +154,8 @@ struct Picture {
     size: Size,
     /// 本文より後ろに描く（背面・回り込み）。
     behind: bool,
+    /// 画面で掴める本文の画像（`Document::body` の番号・ランの番号）。背面の画像は文字を優先して掴まない。
+    source: Option<(usize, usize)>,
 }
 
 /// 配置済みの表。行の高さは `blocks` の `Block::Table` と同じ。
@@ -546,6 +563,10 @@ fn layout_pass(
                     let flow = figure_block(&fig.wrap, size.height);
                     let (x, y) = figure_at(&fig, flow.is_some(), &fmt, line_len);
                     let block = if flow.is_some() { blocks.len() } else { para };
+                    let source = fig
+                        .run
+                        .filter(|_| !matches!(fig.wrap, Wrap::Behind))
+                        .map(|r| (body_index, r));
                     if let Some(data) = fig.data {
                         pictures.push(Picture {
                             block,
@@ -555,6 +576,7 @@ fn layout_pass(
                             size,
                             // 前面のほかは、文字が読めるよう後ろに描く。
                             behind: !matches!(fig.wrap, Wrap::InFront) && flow.is_none(),
+                            source,
                         });
                     }
                     if let Some(fb) = flow {
@@ -903,6 +925,7 @@ fn note_paras(
 }
 
 struct Figure {
+    run: Option<usize>,
     wrap: Wrap,
     /// 大きさ・位置（EMU）。
     size: (u64, u64),
@@ -968,7 +991,16 @@ fn stacked_figures(
 
 /// 段落の図: 読み込んだ画像と、まだ保存していない挿入した画像。
 fn figures<'a>(doc: &'a Document, p: &'a Paragraph) -> impl Iterator<Item = Figure> + 'a {
-    let loaded = doc.pictures_of(p).map(|img| Figure {
+    // `pictures_of` はランの順（ランの無い画像は最後）。
+    let runs = p
+        .runs
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.image.is_some_and(|i| p.images.contains(&i)) && r.text.is_empty())
+        .map(|(i, _)| Some(i))
+        .chain(std::iter::repeat(None));
+    let loaded = doc.pictures_of(p).zip(runs).map(|(img, run)| Figure {
+        run,
         wrap: img.wrap.clone(),
         size: img.size.unwrap_or_default(),
         offset: img.offset,
@@ -977,8 +1009,10 @@ fn figures<'a>(doc: &'a Document, p: &'a Paragraph) -> impl Iterator<Item = Figu
     let new = p
         .runs
         .iter()
-        .filter_map(|r| Some((r.picture, r.new_image.as_ref()?)))
-        .map(|(edit, img)| Figure {
+        .enumerate()
+        .filter_map(|(i, r)| Some((i, r.picture, r.new_image.as_ref()?)))
+        .map(|(i, edit, img)| Figure {
+            run: Some(i),
             wrap: img.wrap.clone().unwrap_or(Wrap::Inline),
             size: (img.cx, img.cy),
             offset: edit.and_then(|e| e.offset),
@@ -1687,7 +1721,23 @@ fn picture_items(
     if body.vertical {
         return;
     }
+    for (p, origin) in placed_pictures(body, laid) {
+        if p.behind != behind {
+            continue;
+        }
+        out.push(DisplayItem::Image {
+            image: ImageId(images.len() as u32),
+            origin,
+            size: p.size,
+        });
+        images.push(p.data.clone());
+    }
+}
+
+/// このページの画像と左上の位置（pt）。並びは描く順。
+fn placed_pictures<'a>(body: &'a BodyLayout, laid: &LaidPage) -> Vec<(&'a Picture, Point)> {
     let g = body.page_geo(laid);
+    let mut out = vec![];
     for (c, col) in laid.columns.iter().enumerate() {
         let x0 = column_x(g, c);
         for pl in &col.placements {
@@ -1705,22 +1755,16 @@ fn picture_items(
                 }
                 _ => continue,
             };
-            for p in &body.pictures {
-                if p.block != block || p.behind != behind {
-                    continue;
-                }
-                out.push(DisplayItem::Image {
-                    image: ImageId(images.len() as u32),
-                    origin: Point {
-                        x: x0 + p.x,
-                        y: top + p.y,
-                    },
-                    size: p.size,
-                });
-                images.push(p.data.clone());
-            }
+            out.extend(body.pictures.iter().filter(|p| p.block == block).map(|p| {
+                let origin = Point {
+                    x: x0 + p.x,
+                    y: top + p.y,
+                };
+                (p, origin)
+            }));
         }
     }
+    out
 }
 
 /// ページを先頭から順に作る。1ページ目だけ先に使い、残りは後から取り出せる。

@@ -45,14 +45,8 @@ impl WriterApp {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::body_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::body_context_menu))
             .on_mouse_move(cx.listener(Self::body_mouse_move))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|v, _, _, _| v.dragging = false),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|v, _, _, _| v.dragging = false),
-            );
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::body_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::body_mouse_up));
         let marks = if self.reader.on { vec![] } else { o.marks() };
         let mut chips = self.mark_chips(cx);
         let scale = PX_PER_PT * self.page_scale;

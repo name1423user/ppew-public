@@ -330,6 +330,8 @@ struct WriterApp {
     /// 描いたページの画面上の位置（クリックの位置決め）と、ドラッグで選択中か。
     page_bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     dragging: bool,
+    /// 掴んでいる画像。離した所へ動かす。
+    image_drag: Option<caret_ui::ImageDrag>,
     /// 前の描画で表・画像の帯が出ていた。
     object_bar_shown: bool,
     /// 次の描画でキャレットまでスクロールする。
@@ -424,6 +426,7 @@ impl WriterApp {
             loading_path: None,
             page_bounds: Rc::default(),
             dragging: false,
+            image_drag: None,
             object_bar_shown: false,
             follow: false,
             reader: ReaderMode::default(),

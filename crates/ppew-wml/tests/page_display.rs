@@ -987,3 +987,27 @@ fn notes_in_table_cells_are_numbered_and_sit_on_the_rows_page() {
     assert_eq!(e.document().footnotes.len(), 2);
     assert_eq!(ppew_wml::notes::display_numbers(e.document()).len(), 2);
 }
+
+#[test]
+fn a_picture_is_found_where_it_is_drawn() {
+    let mut e = ppew_wml::edit::Editor::new(doc(&["あい"]));
+    let at = ppew_wml::edit::Pos {
+        block: 0,
+        offset: 2,
+    };
+    e.insert_image(at, "png", vec![0; 8], 914_400, 914_400)
+        .unwrap();
+    let body = layout_body(e.document());
+    let laid = paginate_body(&body);
+    let (origin, size) = page_display(&body, &laid[0])
+        .items
+        .iter()
+        .find_map(|i| match i {
+            DisplayItem::Image { origin, size, .. } => Some((*origin, *size)),
+            _ => None,
+        })
+        .unwrap();
+    let hit = |x, y| body.picture_at(&laid[0], x, y);
+    assert_eq!(hit(origin.x + 1.0, origin.y + 1.0), Some((0, 1)));
+    assert_eq!(hit(origin.x + size.width + 1.0, origin.y + 1.0), None);
+}
