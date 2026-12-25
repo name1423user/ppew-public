@@ -248,7 +248,7 @@ impl Viewer {
             let mut fonts = doc.fonts.lock().unwrap_or_else(|e| e.into_inner());
             targets
                 .iter()
-                .filter_map(|t| te::grow_op(&doc.presentation, &mut fonts, t))
+                .flat_map(|t| te::grow_ops(&doc.presentation, &mut fonts, t))
                 .collect()
         };
         if ops.is_empty() {

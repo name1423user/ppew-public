@@ -1009,6 +1009,30 @@ fn a_text_box_grows_with_its_lines() {
     assert_eq!(height(&app), before);
 }
 
+/// 表のセルに枠より長い文字を打つと行が伸び、表の枠も同じだけ伸びる。
+#[test]
+fn a_table_row_grows_with_its_text() {
+    let mut app = App::new("grow-row");
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Table { rows: 2, cols: 2 }, cx));
+    let heights = |app: &App| {
+        app.doc(|d| {
+            let s = d.slide().unwrap().shapes.last().unwrap();
+            let ppew_core::model::ShapeKind::Table(t) = &s.kind else {
+                panic!("表ではない");
+            };
+            let rows: i64 = t.rows.iter().map(|r| r.height.0).sum();
+            (t.rows[0].height.0, rows, s.transform.rect.height.0)
+        })
+    };
+    let before = heights(&app);
+    app.typ("a");
+    assert_eq!(heights(&app), before, "収まる間はそのまま");
+    app.keys("enter enter enter");
+    let after = heights(&app);
+    assert!(after.0 > before.0);
+    assert_eq!(after.2 - before.2, after.1 - before.1);
+}
+
 /// 文字の枠を選んで打ち始めると末尾に入る（空白もページ送りにならない）。
 #[test]
 fn typing_on_a_selected_shape_starts_editing() {
