@@ -14,7 +14,7 @@ use super::{
     annot_dict, form, gs_resources, norm, page_rotation, reals, spec_for, text,
 };
 use crate::font_embed;
-use crate::load::{Limits, guard, open_full, open_lopdf, open_tree, save_error};
+use crate::load::{Limits, guard, open_lopdf, save_error};
 use crate::model::{Entry, MAX_NAME_LEN, MAX_VALUE_LEN};
 use crate::outline::decode_text;
 
@@ -308,13 +308,7 @@ fn entries(doc: Document, limits: &Limits) -> Result<Vec<Entry<Annotation>>, Sav
 }
 
 /// 注釈 `id` の付箋の窓（`/Popup`）。読めなければ `None`。
-pub(super) fn popup_of(
-    data: &[u8],
-    id: ObjectId,
-    password: Option<&str>,
-    limits: &Limits,
-) -> Option<ObjectId> {
-    let doc = open_full(data, password, limits).ok()?;
+pub(super) fn popup_of(doc: &Document, id: ObjectId) -> Option<ObjectId> {
     doc.get_dictionary(id)
         .ok()?
         .get(b"Popup")
@@ -418,29 +412,25 @@ fn fade(full: &Document, out: &mut Document, d: &mut Dictionary, opacity: f32) -
     Some(())
 }
 
-/// 既にある注釈 `id` を `new` の値にする追記保存。モデルの値が元と同じなら `data` のまま。
+/// 既にある注釈 `id` を `new` の値にして `inc` に積む。モデルの値が元と同じなら何も積まない。
+/// `full` は `inc` を開いたのと同じバイト列の文書全体。
 pub(super) fn modify(
-    data: &[u8],
-    new: &Annotation,
-    id: ObjectId,
-    password: Option<&str>,
-    limits: &Limits,
-) -> Result<Vec<u8>, SaveError> {
-    let full = open_full(data, password, limits)?;
-    guard(|| Ok(write(data, &full, new, id, password, limits))).map_err(SaveError::from)?
-}
-
-fn write(
-    data: &[u8],
+    inc: &mut IncrementalDocument,
     full: &Document,
     new: &Annotation,
     id: ObjectId,
-    password: Option<&str>,
     limits: &Limits,
-) -> Result<Vec<u8>, SaveError> {
-    if !data.starts_with(b"%PDF-") {
-        return Err(SaveError::Unsupported);
-    }
+) -> Result<(), SaveError> {
+    guard(|| Ok(write(inc, full, new, id, limits))).map_err(SaveError::from)?
+}
+
+fn write(
+    inc: &mut IncrementalDocument,
+    full: &Document,
+    new: &Annotation,
+    id: ObjectId,
+    limits: &Limits,
+) -> Result<(), SaveError> {
     let page_id = full
         .page_iter()
         .take(limits.max_pages)
@@ -480,7 +470,7 @@ fn write(
     let color = new.color != old.color;
     let styled = s != os;
     if !(moved || contents || color || styled) {
-        return Ok(data.to_vec());
+        return Ok(());
     }
 
     if !new.modified.is_empty() {
@@ -515,12 +505,7 @@ fn write(
         }
     }
 
-    let doc = open_tree(data, password, limits)?;
-    if doc.xref_recovery.is_some() {
-        return Err(SaveError::Unsupported);
-    }
-    let rotate = page_rotation(&doc, page_id);
-    let mut inc = IncrementalDocument::create_from(data.to_vec(), doc);
+    let rotate = page_rotation(inc.get_prev_documents(), page_id);
     let ours = d.has(OURS.as_bytes());
     let standard = get(full, &d, b"Name")
         .and_then(|o| o.as_name().ok())
@@ -588,7 +573,5 @@ fn write(
         }
     }
     inc.new_document.objects.insert(id, d.into());
-    let mut out = Vec::with_capacity(data.len() + 4096);
-    inc.save_to(&mut out).map_err(|_| SaveError::Unsupported)?;
-    Ok(out)
+    Ok(())
 }

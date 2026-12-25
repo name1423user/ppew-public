@@ -629,3 +629,21 @@ fn values_text_and_stamp_stay_upright_on_rotated_pages() {
         assert!(last_ap(&saved).1.has(b"Matrix"), "{deg}");
     }
 }
+
+#[test]
+fn values_save_changes_writes_one_revision_for_many_changes() {
+    let eofs = |d: &[u8]| d.windows(5).filter(|w| w == b"%%EOF").count();
+    let annots = |d: &[u8]| {
+        let d = open_lopdf(d, "", &Limits::default()).unwrap();
+        d.get_page_annotations(d.get_pages()[&1]).unwrap().len()
+    };
+    // 同じページに3件（2件目からは、1件目が書き換えた /Annots に足す）。
+    let mut m = model();
+    for y in [100.0, 200.0, 300.0] {
+        m.add_annotation(ann(AnnotationKind::Note, [50.0, y, 70.0, y + 20.0]))
+            .unwrap();
+    }
+    let saved = saved_last(&m);
+    assert_eq!(eofs(&saved), eofs(&fx::annotations()) + 1);
+    assert_eq!(annots(&saved), annots(&fx::annotations()) + 3);
+}
