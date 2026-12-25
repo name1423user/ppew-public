@@ -41,6 +41,8 @@ pub struct Note {
     pub block: usize,
     pub line: usize,
     pub height: f32,
+    /// ページの最初の脚注の上に取る、区切り線の行の高さ。
+    pub sep: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -84,7 +86,7 @@ fn first_height(b: Option<&Block>) -> f32 {
 }
 
 /// `page_h` は本文の高さ（pt）。ページごとの置き場所を返す。
-/// shortcut: `keep_next` の連鎖（2段以上）・脚注の次ページへの続き・脚注の区切り線の高さは未対応。
+/// shortcut: `keep_next` の連鎖（2段以上）・脚注の次ページへの続きは未対応。
 pub fn paginate(blocks: &[Block], page_h: f32) -> Vec<Page> {
     paginate_with_notes(blocks, &[], page_h)
 }
@@ -181,6 +183,28 @@ pub fn paginate_from(
     out
 }
 
+/// 段落 `i` の行 `line` の脚注を置くと本文がさらに狭くなる分。`first` はページにまだ脚注が無い。
+fn notes_cost(s: &St, i: usize, line: usize, first: bool) -> f32 {
+    let mut cost = 0.0;
+    for (k, n) in notes_at(s.notes, i, line).enumerate() {
+        cost += s.notes[n].height;
+        if first && k == 0 {
+            cost += s.notes[n].sep;
+        }
+    }
+    cost
+}
+
+impl St<'_> {
+    fn put_note(&mut self, n: usize) {
+        if self.cur_notes.is_empty() {
+            self.notes_h += self.notes[n].sep;
+        }
+        self.cur_notes.push(n);
+        self.notes_h += self.notes[n].height;
+    }
+}
+
 /// 段落 `i` の行 `line` に付く脚注（`notes` の番号）。
 fn notes_at<'a>(notes: &'a [Note], i: usize, line: usize) -> impl Iterator<Item = usize> + 'a {
     notes
@@ -211,9 +235,7 @@ fn place_para(s: &mut St, i: usize, p: &ParaLines, next: Option<&Block>, page_h:
         let avail = page_h - s.y - before;
         let (mut k, mut used, mut added) = (0, 0.0, 0.0);
         while start + k < seg_end {
-            let extra: f32 = notes_at(s.notes, i, start + k)
-                .map(|n| s.notes[n].height)
-                .sum();
+            let extra = notes_cost(s, i, start + k, s.cur_notes.is_empty() && added == 0.0);
             if used + p.heights[start + k] + added + extra + s.notes_h > avail + 1e-3 {
                 break;
             }
@@ -268,8 +290,7 @@ fn place_para(s: &mut St, i: usize, p: &ParaLines, next: Option<&Block>, page_h:
         s.soft_top = false;
         for line in start..start + k {
             for n in notes_at(s.notes, i, line) {
-                s.cur_notes.push(n);
-                s.notes_h += s.notes[n].height;
+                s.put_note(n);
             }
         }
         s.y += before + h;
@@ -294,7 +315,7 @@ fn place_table(s: &mut St, i: usize, rows: &[RowItem], page_h: f32) {
     let (mut seg_start, mut seg_y, mut repeated) = (0, s.y, 0..0);
     for (r, row) in rows.iter().enumerate() {
         let h = row.height;
-        let extra: f32 = notes_at(s.notes, i, r).map(|n| s.notes[n].height).sum();
+        let extra = notes_cost(s, i, r, s.cur_notes.is_empty());
         if s.y + h + extra + s.notes_h > page_h + 1e-3 && !(s.cur.is_empty() && r == seg_start) {
             if r > seg_start {
                 s.cur.push(Placement::Rows {
@@ -312,8 +333,7 @@ fn place_table(s: &mut St, i: usize, rows: &[RowItem], page_h: f32) {
         }
         s.y += h;
         for n in notes_at(s.notes, i, r) {
-            s.cur_notes.push(n);
-            s.notes_h += s.notes[n].height;
+            s.put_note(n);
         }
     }
     if !rows.is_empty() {

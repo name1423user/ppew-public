@@ -431,6 +431,15 @@ fn layout_pass(
         .into_iter()
         .map(|(r, n)| ((r.id, r.endnote), n))
         .collect();
+    let blank = [Run {
+        text: " ".into(),
+        ..Default::default()
+    }];
+    let sep_h: f32 = layout_para(fonts, doc, &Paragraph::default(), &blank, 400.0)
+        .para
+        .heights
+        .iter()
+        .sum();
     let mut note_cx = NoteCx {
         numbers,
         width: 0.0,
@@ -516,6 +525,7 @@ fn layout_pass(
                             block: blocks.len(),
                             line,
                             height: gl.para.heights.iter().sum(),
+                            sep: sep_h,
                         });
                         note_glyphs.push(gl);
                     }
@@ -569,6 +579,7 @@ fn layout_pass(
                         block: blocks.len(),
                         line: row,
                         height: gl.para.heights.iter().sum(),
+                        sep: sep_h,
                     });
                     note_glyphs.push(gl);
                 }
@@ -1986,6 +1997,14 @@ fn column_items(
     }
     // 脚注はその段の下端にそろえて、参照の順に積む。
     let mut ny = top + g.column_height() - col.notes_h;
+    // 区切り線（Word と同じ、本文の1行ぶんの中に短い横線）。
+    if let Some(n) = col.notes.first().and_then(|&n| body.notes.get(n)) {
+        out.push(DisplayItem::Fill {
+            path: rect(x0, ny + n.sep * 0.6, SEPARATOR_PT.min(g.width - x0), 0.5),
+            paint: Paint::Solid(Color::rgb(0, 0, 0)),
+        });
+        ny += n.sep;
+    }
     for &n in &col.notes {
         let Some(gl) = body.note_glyphs.get(n) else {
             continue;
@@ -1996,6 +2015,9 @@ fn column_items(
         }
     }
 }
+
+/// 脚注の区切り線の長さ（2 インチ）。
+const SEPARATOR_PT: f32 = 144.0;
 
 const INSERT_COLOR: Color = Color::rgb(0, 90, 200);
 const DELETE_COLOR: Color = Color::rgb(200, 30, 30);
