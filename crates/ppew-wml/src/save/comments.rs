@@ -125,7 +125,7 @@ pub(super) fn save_comments(
             .ok_or(no("元に無いコメントです"))?;
         if (Comment {
             resolved: o.resolved,
-            // mutants: equivalent — 読み込んだコメントの範囲を動かす操作が無く、元と同じ値
+            // 読み込んだコメントの印は本文の XML に残るので、編集で動いた範囲は見ない。
             range: o.range,
             ..(*c).clone()
         }) != *o
