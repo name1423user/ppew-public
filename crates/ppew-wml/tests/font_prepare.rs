@@ -42,6 +42,6 @@ fn layout_right_after_start_waits_for_the_system_fonts() {
     #[cfg(target_os = "macos")]
     {
         let bundled = include_bytes!("../../../assets/fonts/NotoSansJP-wght.ttf");
-        assert!(late.fonts.iter().any(|f| *f.data != bundled[..]));
+        assert!(late.fonts.iter().any(|f| f.data.data() != &bundled[..]));
     }
 }
