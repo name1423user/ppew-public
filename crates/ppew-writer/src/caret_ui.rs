@@ -5,15 +5,17 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window, point, px,
-    size,
+    Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    Window, point, px, size,
 };
 use ppew_core::layout::TextRect;
 use ppew_wml::cell_edit::CellAt;
-use ppew_wml::model::{Block, Run};
+use ppew_wml::edit::Pos;
+use ppew_wml::model::{Block, Run, Wrap};
 use ppew_wml::pagination::CaretMap;
 
 use crate::find_replace::Match;
+use crate::image_ui;
 use crate::page_view::PX_PER_PT;
 use crate::screen::Menu;
 use crate::{Open, WriterApp, ui_layout};
@@ -251,6 +253,64 @@ impl Open {
     }
 }
 
+/// 画像を動かし始めたと見なす距離（pt）。
+const DRAG_PT: f32 = 3.0;
+const EMU_PER_PT: f32 = 12_700.0;
+
+/// 掴んでいる画像と、掴んだ紙の点。
+pub(crate) struct ImageDrag {
+    page: usize,
+    x: f32,
+    y: f32,
+    block: usize,
+    run: usize,
+}
+
+impl Open {
+    /// 点にある本文の画像を選ぶ（キャレットをその位置へ）。
+    fn grab_picture(&mut self, page: usize, x: f32, y: f32) -> Option<(usize, usize)> {
+        if self.shown_rev != self.input.rev {
+            return None;
+        }
+        let (block, run) = self.view.picture_at(page, x, y)?;
+        let doc = self.input.editor().document();
+        if !image_ui::images_in(doc, block).contains(&run) {
+            return None;
+        }
+        let Some(Block::Paragraph(p)) = doc.body.get(block) else {
+            return None;
+        };
+        let offset = p
+            .runs
+            .iter()
+            .take(run)
+            .map(|r| r.text.chars().count())
+            .sum();
+        self.input.click_in(None, Pos { block, offset });
+        Some((block, run))
+    }
+
+    /// 掴んだ画像を離した所。行内の画像は離した所の文字の間へ、浮動の画像はドラッグした分だけ動かす。
+    fn drop_target(&self, d: &ImageDrag, page: usize, x: f32, y: f32) -> Option<Drop> {
+        let (_, _, wrap) = image_ui::info(self.input.editor().document(), d.block, d.run)?;
+        if wrap != Wrap::Inline {
+            // shortcut: 浮動の画像は同じページの中だけで動かす。
+            let emu = |v: f32| (v * EMU_PER_PT) as i64;
+            return (page == d.page).then(|| Drop::Nudge(emu(x - d.x), emu(y - d.y)));
+        }
+        // 表の中へは動かさない。
+        if self.cell_under(page, x, y).is_some() {
+            return None;
+        }
+        self.map_in(None)?.hit(page, x, y).map(Drop::Move)
+    }
+}
+
+enum Drop {
+    Nudge(i64, i64),
+    Move(Pos),
+}
+
 impl WriterApp {
     /// 検索の帯の一致に色を付ける分を少し進める（帯が無ければ消す）。
     pub(crate) fn sync_hits(&mut self, window: &mut Window) {
@@ -376,7 +436,22 @@ impl WriterApp {
         if let Some(b) = self.find.as_mut() {
             b.active = false;
         }
-        if let Some(o) = self.open.as_mut() {
+        self.image_drag = None;
+        if let Some(o) = self.open.as_mut()
+            && !e.modifiers.shift
+            && let Some((block, run)) = o.grab_picture(page, x, y)
+        {
+            o.input.clear_notice();
+            self.image_run = Some(run);
+            self.image_drag = Some(ImageDrag {
+                page,
+                x,
+                y,
+                block,
+                run,
+            });
+            self.dragging = false;
+        } else if let Some(o) = self.open.as_mut() {
             o.input.clear_notice();
             self.dragging = o.click_at(page, x, y, e.modifiers.shift);
             // ダブルクリックは単語、トリプルクリックは段落。そのあとのドラッグでは広げない。
@@ -421,6 +496,51 @@ impl WriterApp {
     }
 
     // mutants: untested — 同上
+    pub(crate) fn body_mouse_up(
+        &mut self,
+        e: &MouseUpEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dragging = false;
+        let Some(drag) = self.image_drag.take() else {
+            return;
+        };
+        let Some((page, x, y)) = self.point_in_pages(e.position, true) else {
+            return;
+        };
+        let (dx, dy) = (x - drag.x, y - drag.y);
+        // 手ぶれは押しただけとして扱う。
+        if page == drag.page && dx.abs() < DRAG_PT && dy.abs() < DRAG_PT {
+            return;
+        }
+        let Some(to) = self
+            .open
+            .as_ref()
+            .and_then(|o| o.drop_target(&drag, page, x, y))
+        else {
+            return;
+        };
+        let (block, run) = (drag.block, drag.run);
+        let mut moved = None;
+        self.act(cx, |t| match to {
+            Drop::Nudge(dx, dy) => {
+                t.edit_document(|e| e.nudge_image(block, run, dx, dy));
+            }
+            Drop::Move(to) => {
+                t.edit_document(|e| e.move_image(block, run, to).map(|r| moved = Some(r)));
+                // 移した画像を選んだままにする。
+                if moved.is_some() {
+                    t.select(to, to);
+                }
+            }
+        });
+        if moved.is_some() {
+            self.image_run = moved;
+        }
+    }
+
+    // mutants: untested — 同上
     pub(crate) fn body_mouse_move(
         &mut self,
         e: &MouseMoveEvent,
@@ -450,7 +570,6 @@ mod tests {
     use crate::autosave::Autosave;
     use crate::notices::Notices;
     use crate::text_input::TextInput;
-    use ppew_wml::edit::Pos;
 
     #[test]
     fn page_point_picks_the_page_under_the_pointer() {

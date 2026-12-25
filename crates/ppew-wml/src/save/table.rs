@@ -541,6 +541,7 @@ impl Writer<'_> {
             &old,
             &now,
             self.decisions,
+            &[],
         )?);
         // セルは段落で終わらないと Word が開けない
         let last = now.iter().rfind(|b| !matches!(b, Block::Other(_)));
