@@ -282,7 +282,7 @@ impl SheetsApp {
                     menu_row_off(clear, command_palette::NOT_EDITABLE).into_any_element()
                 });
                 menu = menu.child(menu_sep());
-                // 行・列の見出し（全体の選択）では、挿入・削除・非表示も出す。
+                // 挿入・削除（セルでも使える）と、見出しで選んだときの非表示など。
                 let whole = b.sel.whole;
                 for (i, s) in StructCmd::BUTTONS.into_iter().enumerate() {
                     if s.enabled(whole) {
