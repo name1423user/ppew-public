@@ -7,6 +7,7 @@
 //!   図形は自分の左上を原点にした座標で描く。
 
 pub mod animation;
+pub mod bundled;
 mod caret;
 mod fonts;
 mod geometry;

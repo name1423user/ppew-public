@@ -107,6 +107,7 @@ fn paint_text(
     let mut style = window.text_style();
     style.color = theme::rgb(p.fg).into();
     if let Some(f) = &st.font {
+        ppew_ui::canvas::paint::ensure_font(f, window.text_system());
         style.font_family = SharedString::from(f.clone());
     }
     if st.bold {

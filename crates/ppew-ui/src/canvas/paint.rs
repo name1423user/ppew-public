@@ -20,6 +20,7 @@ use gpui::{
 use ppew_core::display_list::{
     Affine, Blob, DisplayItem, DisplayList, Glyph, ImageId, Paint, Path, PathEl, Point, Size,
 };
+use ppew_core::layout::bundled;
 use ppew_core::model::Color;
 
 use super::face::face_info;
@@ -151,6 +152,30 @@ impl MeshCache {
     }
 }
 
+/// 追加の同梱フォント（D-194）を GPUI に足す。それ以外の名前と、端末にある名前は何もしない。
+// mutants: untested — GPUI の TextSystem が要る。手動確認待ち
+pub fn ensure_font(family: &str, ts: &TextSystem) {
+    static DONE: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+    let Some(name) = bundled::canonical(family) else {
+        return;
+    };
+    let mut done = DONE.lock().unwrap_or_else(PoisonError::into_inner);
+    if done.contains(&name) {
+        return;
+    }
+    done.push(name);
+    if ts.all_font_names().iter().any(|n| n == name) {
+        return;
+    }
+    // GPUI は足したフォントを手放さないので、持ち主を残して借用で渡す。1つの名前につき1回だけ。
+    let fonts = bundled::blobs(name)
+        .into_iter()
+        .map(|b| Cow::Borrowed(Box::leak(Box::new(b)).data()))
+        .collect();
+    // 足せなければ GPUI の代わりのフォントで描く。
+    let _ = ts.add_fonts(fonts);
+}
+
 /// `DisplayList` のフォント（データの場所と番号）→ GPUI のフォント。ウィンドウで1つ持つ。
 #[derive(Default)]
 pub struct FontRegistry {
@@ -172,6 +197,7 @@ impl FontRegistry {
         }
         self.resolved.retain(|_, (w, _)| w.strong_count() > 1);
         let gpui = face_info(data.data(), index).and_then(|info| {
+            ensure_font(&info.family, ts);
             let mut families = families(&FAMILIES, || ts.all_font_names())
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);

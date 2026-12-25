@@ -1,6 +1,7 @@
 //! 段落を行に分ける（WR-M1-4a・4b）。
 
 use ppew_core::display_list::Blob;
+use ppew_core::layout::bundled;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -452,6 +453,12 @@ fn build(
     size_pt: f32,
     spacing: &[(usize, f32)],
 ) -> parley::Layout<()> {
+    // 追加の同梱フォントは、配置を組み始める前に使えるようにする。
+    for r in runs {
+        for n in family_stack(&r.face) {
+            bundled::register(&mut fonts.font_cx.collection, n);
+        }
+    }
     let mut b = fonts
         .layout_cx
         .ranged_builder(&mut fonts.font_cx, text, 1.0, true);

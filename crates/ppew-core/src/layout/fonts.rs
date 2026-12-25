@@ -77,6 +77,8 @@ const SIMILAR: &[(&[&str], &[&str])] = &[
             "Noto Serif JP",
         ],
     ),
+    (&["BIZ UDPゴシック", "BIZ UDゴシック"], &["BIZ UDPGothic"]),
+    (&["Zen丸ゴシック"], &["Zen Maru Gothic"]),
     (
         &["Calibri"],
         &["Carlito", "Helvetica Neue", "Arial", "Liberation Sans"],
@@ -180,7 +182,7 @@ impl FontSystem {
     }
 
     fn has_family(&mut self, name: &str) -> bool {
-        self.font_cx.collection.family_id(name).is_some()
+        super::bundled::register(&mut self.font_cx.collection, name)
     }
 }
 

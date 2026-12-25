@@ -812,3 +812,8 @@ AC-028（全ページ表示で 500MB 以下）から逆に決める（空の画�
 - `[profile.release]` は lto = "thin"・codegen-units = 1・strip = "symbols"。Linux で Slides 90.6→68.7MB、Sheets 92.0→69.8MB、Writer 123.3→97.3MB、PDF 90.9→59.4MB。開く速さは Writer が約2割、Sheets が約6%速く、Slides の bench-open は約3ms（約15%）遅い。release のビルドは約26分。panic は既定（unwind）のまま、落ちた場所の表示（ファイル:行）は残る。
 - 端末フォントの列挙はプロセスで1回だけにする。起動した後に入れたフォントは、再起動するまで使えない。
 - 捨てた案: fat LTO（ビルドがさらに長い。未計測）。フォントを写さず共有の型で渡す（ppew-core の公開 API が変わる）。
+
+## D-194 定番フォントを圧縮して同梱し、フォントは写さずに渡す（2026-12-25、るりあ）
+- 決定: BIZ UDPゴシック（2）・Zen丸ゴシック（2）・Carlito（4）・Caladea（4）を `assets/fonts/extra.zip` で同梱する（すべて OFL）。初めて使う時にキャッシュ（Mac は `~/Library/Caches/ppew/fonts-v1`、4アプリで共有）へ展開し、メモリマップで読む。zip なのは、るりあの案で 20.0MB が 11.7MB になるため（展開はいちばん大きい書体で約 30ms）。依存は増やさない（zip は使用中）。
+- 決定: `DisplayList` のフォントは `Arc<[u8]>` でなく parley の `Blob`（公開 API の変更）。端末のフォントをヒープに写さない。
+- 捨てた案: 全部をそのまま埋め込む（アプリが約 8MB 大きい）。既にある Noto 2書体の圧縮（起動してすぐ使うので今回は対象外）。

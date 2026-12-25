@@ -669,10 +669,8 @@ fn layout_font_substitution_is_reported() {
     let list = layout_slide(&slide, SLIDE, &mut fonts);
     assert!(!glyph_items(&list).is_empty());
     let subs = fonts.substitutions();
-    assert_eq!(
-        subs.get("Calibri").map(String::as_str),
-        Some("Noto Sans JP")
-    );
+    // Calibri は同梱の Carlito（同じ字幅）になる（D-194）。
+    assert_eq!(subs.get("Calibri").map(String::as_str), Some("Carlito"));
     assert_eq!(
         subs.get("游ゴシック").map(String::as_str),
         Some("Noto Sans JP")
