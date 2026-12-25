@@ -1159,7 +1159,7 @@ fn a_linked_number_is_pasted_saved_checked_and_updated() {
     }
 }
 
-/// 後ろのページで打っても、打ったコマでそのページが描ける（AC-029。前のページの準備を待たない）。
+/// 後ろのページで打っても、打ったコマでそのページが描ける（AC-029）。離れたページは準備せず、飛べば作る。
 #[test]
 fn typing_on_a_late_page_draws_that_page_first() {
     let mut a = App::new("late", &vec!["あ"; 300].join("\n"));
@@ -1188,7 +1188,11 @@ fn typing_on_a_late_page_draws_that_page_first() {
     assert!(now[pages - 1] && !now[0], "{now:?}");
     a.settle();
     assert!(a.text().ends_with("あx"));
-    assert!(ready(&a).iter().all(|r| *r));
+    assert!(!ready(&a)[0]);
+    // 先頭へ飛ぶと、そこが描ける。
+    a.update(|v, _, cx| v.jump_to_heading(0, cx));
+    let now = ready(&a);
+    assert!(now[0] && !now[pages - 1], "{now:?}");
 }
 
 #[test]

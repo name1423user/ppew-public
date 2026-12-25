@@ -8,7 +8,6 @@ pub const MSG_PASSWORD: &str = "パスワード付きのファイルにはまだ
 pub const MSG_UNSUPPORTED: &str = "この形式のファイルには対応していません。.docx・.docm・.doc・.rtf・.txt・.md のどれかを選んでください";
 pub const MSG_BROKEN: &str = "このファイルは開けません（壊れているか、安全でない内容を含んでいます）。控えや別の保存先のファイルを開いてください";
 pub const MSG_IO: &str = "ファイルを読み込めません。場所と権限を確かめて、もう一度開いてください";
-pub const COMPUTING: &str = "ページ割り計算中";
 pub const LOADING: &str = "読み込み中…";
 
 const OLE_HEAD: [u8; 4] = [0xD0, 0xCF, 0x11, 0xE0];

@@ -100,7 +100,11 @@ impl Editor {
         f: impl FnOnce(&mut Editor) -> Result<R, EditError>,
     ) -> Result<R, EditError> {
         let mut e = self.cell_editor(at)?;
-        e.revision_floor = next_revision_id(self.document());
+        // 新しい id が要るのは、記録中か分ける印があるときだけ（文書全体を舐めるので、それ以外は数えない）
+        let marked = |b: &Block| matches!(b, Block::Paragraph(p) if !p.revisions.is_empty());
+        if e.tracking.is_some() || e.document().body.iter().any(marked) {
+            e.revision_floor = next_revision_id(self.document());
+        }
         let out = f(&mut e)?;
         let now = e.into_document().body;
         if at.blocks(self.document()) != Some(&now) {

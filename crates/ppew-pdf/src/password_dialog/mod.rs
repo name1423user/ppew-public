@@ -3,7 +3,10 @@
 
 #![allow(dead_code)] // 一部は試験だけが使う
 
-use ppew_pdfcore::load::{Limits, PasswordError, access, open_for_save_with_password, permissions};
+use ppew_pdfcore::load::{
+    Access, Limits, OpenError, PasswordError, Permissions, open_for_save_with_password,
+    permissions_and_access,
+};
 use ppew_ui::line_input::LineInput;
 use zeroize::Zeroizing;
 
@@ -228,17 +231,46 @@ pub fn mask_for_ime(text: &str) -> String {
 
 /// 開けた PDF が暗号化されていて編集できないときの帯の文。暗号化していなければ `None`。
 /// 所有者パスワードは聞かない（暗号化した PDF は所有者でも編集・署名できない）。裏のスレッドから呼ぶ。
+#[cfg(test)]
 pub fn lock_notice(data: &[u8]) -> Option<&'static str> {
-    let limits = Limits::default();
+    restriction(&check(data, None))
+}
+
+type Check = Result<(Permissions, Result<Access, PasswordError>), OpenError>;
+
+/// 権限とパスワードの下見。ファイル全体を読むので、帯とコピーの判定で使い回す。
+fn check(data: &[u8], password: Option<&str>) -> Check {
+    let pw = Zeroizing::new(password.unwrap_or_default().to_owned());
+    permissions_and_access(data, pw, &Limits::default())
+}
+
+fn restriction(check: &Check) -> Option<&'static str> {
+    let (permissions, access) = check.as_ref().ok()?;
     // 制限が先（所有者パスワードが空の PDF は `access` が所有者と返す）。
-    if !permissions(data, &limits).ok()?.can_edit() {
+    if !permissions.can_edit() {
         return Some(RESTRICTED_TEXT);
     }
-    match access(data, Zeroizing::new(String::new()), &limits) {
+    match access {
         Ok(a) if a.owner => None,
         Err(PasswordError::Open(_)) => None,
         _ => Some(ENCRYPTED_TEXT),
     }
+}
+
+fn copy_denied(check: &Check) -> bool {
+    check
+        .as_ref()
+        .is_ok_and(|(p, access)| !p.copy && !access.as_ref().is_ok_and(|a| a.owner))
+}
+
+/// 帯の文とコピー禁止を、まとめて調べる。パスワードなしは下見が1回で済む。裏のスレッドから呼ぶ。
+pub fn lock_and_copy(data: &[u8], password: Option<&str>) -> (Option<&'static str>, bool) {
+    let check = check(data, password);
+    let lock = match password {
+        Some(p) => lock_notice_with(data, p),
+        None => restriction(&check),
+    };
+    (lock, copy_denied(&check))
 }
 
 /// 権限パスワード `password` で開いたあとの帯の文。保存・署名・ページ操作に使えるなら `None`。
@@ -252,11 +284,9 @@ pub fn lock_notice_with(data: &[u8], password: &str) -> Option<&'static str> {
 }
 
 /// 文字のコピーを断る PDF か（`password` で所有者として開いていれば断らない）。裏のスレッドから呼ぶ。
+#[cfg(test)]
 pub fn copy_blocked(data: &[u8], password: Option<&str>) -> bool {
-    let limits = Limits::default();
-    let pw = Zeroizing::new(password.unwrap_or_default().to_owned());
-    permissions(data, &limits).is_ok_and(|p| !p.copy)
-        && !access(data, pw, &limits).is_ok_and(|a| a.owner)
+    copy_denied(&check(data, password))
 }
 
 #[cfg(test)]

@@ -91,6 +91,18 @@ impl Fonts {
         });
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.kept.is_empty()
+    }
+
+    /// 別の道具で作った控えを引き取る。使わなければ次の `drop_unused` で捨てる。
+    pub(crate) fn absorb(&mut self, other: Self) {
+        for (text, mut v) in other.kept {
+            v.iter_mut().for_each(|k| k.used = false);
+            self.kept.entry(text).or_default().append(&mut v);
+        }
+    }
+
     pub fn with_vertical(vertical: bool) -> Self {
         Self {
             vertical,

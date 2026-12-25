@@ -1,7 +1,7 @@
 //! フォントの用意と代わりのフォントの決定（AC-019）。
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
 use parley::fontique::{Blob, Collection, CollectionOptions, SourceCache};
 use parley::{FontContext, LayoutContext};
@@ -16,6 +16,36 @@ pub const BUNDLED_FAMILY: &str = "Noto Sans JP";
 
 /// 游明朝などの明朝が端末に無いときの行き先（AC-032）。
 static BUNDLED_SERIF: &[u8] = include_bytes!("../../../../assets/fonts/NotoSerifJP-wght.ttf");
+
+/// 端末のフォントの列挙は重いので、プロセスで1回だけ行い `FontSystem::new` は写しを取る。
+/// `SourceCache` も共有し、どの `FontSystem` でも同じフォントが同じ番号（Blob の id）になるようにする。
+/// shortcut: 起動した後に入れたフォントは再起動まで見えない。困ったら再読み込みの口を足す。
+static SYSTEM: LazyLock<Mutex<FontContext>> = LazyLock::new(|| {
+    let collection = Collection::new(CollectionOptions::default());
+    Mutex::new(context(collection, SourceCache::new_shared()))
+});
+
+/// DisplayList に渡すフォントの写し。同じフォントは資料をまたいで1つだけ持つ（番号は Blob の id）。
+static COPIES: LazyLock<Mutex<HashMap<u64, Weak<[u8]>>>> = LazyLock::new(Mutex::default);
+
+fn context(mut collection: Collection, source_cache: SourceCache) -> FontContext {
+    collection.register_fonts(Blob::new(Arc::new(BUNDLED_FONT)), None);
+    collection.register_fonts(Blob::new(Arc::new(BUNDLED_SERIF)), None);
+    FontContext {
+        collection,
+        source_cache,
+    }
+}
+
+fn shared_copy(blob: &Blob<u8>) -> Arc<[u8]> {
+    let mut copies = COPIES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(data) = copies.get(&blob.id()).and_then(Weak::upgrade) {
+        return data;
+    }
+    let data: Arc<[u8]> = Arc::from(blob.data());
+    copies.insert(blob.id(), Arc::downgrade(&data));
+    data
+}
 
 /// 端末に無いフォントの「似たもの」の候補。左の名前に対して右を順に探す。
 /// shortcut: よく使う和文・欧文の数種だけ。見本で足りない名前が出たら足す。
@@ -100,8 +130,8 @@ pub fn similar_families(name: &str) -> impl Iterator<Item = &'static str> {
 pub struct FontSystem {
     pub(crate) font_cx: FontContext,
     pub(crate) layout_cx: LayoutContext<Ink>,
-    /// parley のフォント（Blob の番号とコレクション内の番号）→ DisplayList に渡すデータ。
-    data: HashMap<(u64, u32), Arc<[u8]>>,
+    /// parley のフォント（Blob の番号）→ DisplayList に渡すデータ。コレクション内の番号が違っても中身は同じ。
+    data: HashMap<u64, Arc<[u8]>>,
     /// 元の名前 → 実際に使う名前（同じ名前は2回調べない）。
     resolved: HashMap<String, String>,
     substitutions: BTreeMap<String, String>,
@@ -110,25 +140,22 @@ pub struct FontSystem {
 impl FontSystem {
     /// 端末のフォントと同梱フォントを使う（アプリ用）。
     pub fn new() -> Self {
-        Self::with_collection(Collection::new(CollectionOptions::default()))
+        let system = SYSTEM.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::with_context(system.clone())
     }
 
     /// 同梱フォントだけを使う（テスト用。端末のフォントに左右されない）。
     pub fn bundled_only() -> Self {
-        Self::with_collection(Collection::new(CollectionOptions {
+        let collection = Collection::new(CollectionOptions {
             shared: false,
             system_fonts: false,
-        }))
+        });
+        Self::with_context(context(collection, SourceCache::default()))
     }
 
-    fn with_collection(mut collection: Collection) -> Self {
-        collection.register_fonts(Blob::new(Arc::new(BUNDLED_FONT)), None);
-        collection.register_fonts(Blob::new(Arc::new(BUNDLED_SERIF)), None);
+    fn with_context(font_cx: FontContext) -> Self {
         Self {
-            font_cx: FontContext {
-                collection,
-                source_cache: SourceCache::default(),
-            },
+            font_cx,
             layout_cx: LayoutContext::new(),
             data: HashMap::new(),
             resolved: HashMap::new(),
@@ -175,8 +202,8 @@ impl FontSystem {
     /// parley のフォントを DisplayList 用のデータにする（1つのフォントは1回だけ写す）。
     pub(crate) fn font_data(&mut self, font: &parley::FontData) -> Arc<[u8]> {
         self.data
-            .entry((font.data.id(), font.index))
-            .or_insert_with(|| Arc::from(font.data.data()))
+            .entry(font.data.id())
+            .or_insert_with(|| shared_copy(&font.data))
             .clone()
     }
 }
@@ -198,5 +225,19 @@ mod tests {
         assert_eq!(fonts.resolve_family("MS Mincho"), "Noto Serif JP");
         assert_eq!(fonts.resolve_family("游ゴシック"), BUNDLED_FAMILY);
         assert_eq!(fonts.substitutions()["游明朝"], "Noto Serif JP");
+    }
+
+    #[test]
+    fn font_copy_is_shared_between_font_systems() {
+        let (mut a, mut b) = (FontSystem::new(), FontSystem::new());
+        let data = |f: &mut FontSystem| {
+            let id = f.font_cx.collection.family_id(BUNDLED_FAMILY)?;
+            let family = f.font_cx.collection.family(id)?;
+            let font = family.default_font()?;
+            let blob = font.load(Some(&mut f.font_cx.source_cache))?;
+            Some(f.font_data(&parley::FontData::new(blob, font.index())))
+        };
+        let (x, y) = (data(&mut a), data(&mut b));
+        assert!(Arc::ptr_eq(&x.unwrap(), &y.unwrap()));
     }
 }

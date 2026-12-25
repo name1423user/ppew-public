@@ -346,10 +346,33 @@ impl History {
         }
         let inverses = self.run(pres, ops)?;
         if let Some(last) = self.undo.back_mut() {
-            last.extend(inverses);
+            for inv in inverses {
+                if !already_restored(last, &inv) {
+                    last.push(inv);
+                }
+            }
         }
         Ok(())
     }
+}
+
+/// 段落の逆操作 `inv` が要らないか。同じ段落のもっと古い逆操作があれば、元に戻すと（後ろから適用するので）
+/// そちらが上書きする。打鍵ごとに段落の写しを残すと、長く打つほどメモリが2乗で増える。
+/// 間にあってよいのは、段落の番号を変えず、段落の中身も読まない操作だけ。
+fn already_restored(group: &[Op], inv: &Op) -> bool {
+    let Op::ReplaceParagraph {
+        target, paragraph, ..
+    } = inv
+    else {
+        return false;
+    };
+    group
+        .iter()
+        .rev()
+        .take_while(|o| matches!(o, Op::ReplaceParagraph { .. } | Op::SetTransform { .. }))
+        .any(|o| {
+            matches!(o, Op::ReplaceParagraph { target: t, paragraph: p, .. } if t == target && p == paragraph)
+        })
 }
 
 #[cfg(test)]
@@ -836,6 +859,41 @@ mod tests {
         };
         h.apply_merged(&mut p, vec![op]).unwrap();
         assert!(h.can_undo());
+        assert!(h.undo(&mut p).unwrap());
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn text_edit_merged_typing_keeps_one_copy_per_paragraph() {
+        let mut p = pres(vec![para(vec![]), para(vec![])]);
+        let before = p.clone();
+        let mut h = History::new();
+        let ins = |paragraph, offset| Op::InsertText {
+            target: target(),
+            paragraph,
+            offset,
+            text: "a".into(),
+        };
+        let grow = Op::SetTransform {
+            shape: target().shape,
+            transform: Transform::default(),
+        };
+        h.apply(&mut p, ins(0, 0)).unwrap();
+        for op in [grow, ins(0, 1), ins(1, 0), ins(0, 2), ins(1, 1)] {
+            h.apply_merged(&mut p, vec![op]).unwrap();
+        }
+        // 段落0・移動・段落1 の3つだけ。
+        assert_eq!(h.undo.back().map(Vec::len), Some(3));
+        // 段落の番号が変わりうる操作をはさんだら、次の逆操作は残す。
+        let split = split_paragraph_op(&p, &target(), at(0, 1)).unwrap().0;
+        h.apply_merged(&mut p, vec![split]).unwrap();
+        h.apply_merged(&mut p, vec![ins(0, 0)]).unwrap();
+        assert_eq!(h.undo.back().map(Vec::len), Some(5));
+        let after = p.clone();
+        assert!(h.undo(&mut p).unwrap());
+        assert_eq!(p, before);
+        assert!(h.redo(&mut p).unwrap());
+        assert_eq!(p, after);
         assert!(h.undo(&mut p).unwrap());
         assert_eq!(p, before);
     }

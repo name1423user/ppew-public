@@ -78,8 +78,11 @@ pub fn save_edited(pkg: &Package, ed: &crate::edit::Editor) -> Result<Vec<u8>, S
     }
     let mut main_xml = None;
     if ed.is_modified() {
-        let mut blocks = doc.body.clone();
-        parts::shift_image_ids(&mut blocks, parts::last_image_id(pkg));
+        // 本文の写しは、画像の番号か表の幅を埋めるときだけ作る
+        let mut blocks = std::borrow::Cow::Borrowed(doc.body.as_slice());
+        if parts::has_image(&blocks) {
+            parts::shift_image_ids(blocks.to_mut(), parts::last_image_id(pkg));
+        }
         let page = doc.sections.first().cloned().unwrap_or_default();
         let column = crate::page_display::PageGeometry::from_section(&page).column_width();
         table::fill_widths(&mut blocks, ed.original_body(), main, column);

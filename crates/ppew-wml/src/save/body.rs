@@ -11,7 +11,9 @@ use crate::edit::char_len;
 use crate::model::*;
 use crate::revisions::{Decisions, mark_key, para_mark_align, resolve_para, restore_format};
 use ppew_ooxml::SaveError;
+use std::borrow::Cow;
 use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
 
 const PPR_ORDER: &[&str] = &[
     "pStyle",
@@ -537,6 +539,45 @@ pub(super) struct Siblings<'a> {
     raw: &'a [Raw],
     now: &'a [Block],
     index: Option<&'a OnceCell<Index<'a>>>,
+    scan: Option<&'a OnceCell<Scan<'a>>>,
+}
+
+/// いまの並び（`now`）の引き当て表。段落ごとに全体を舐め直さないために1回だけ作る。
+#[derive(Default, Clone)]
+struct Scan<'a> {
+    /// 移ってきたランの元の段落の位置 → そのランを持つ最初の段落（`now` の添字）。
+    first: HashMap<usize, usize>,
+    /// 移ってきたランの `(部品, 元の段落の位置)`。
+    moved: HashSet<(&'a str, usize)>,
+    /// いまある段落の元の `(部品, 位置)`。
+    kept: HashSet<(&'a str, usize)>,
+    /// 段落 → `now` の添字。
+    at: HashMap<*const Paragraph, usize>,
+}
+
+impl<'a> Scan<'a> {
+    fn new(now: &'a [Block]) -> Self {
+        let mut x = Scan::default();
+        for (n, b) in now.iter().enumerate() {
+            let Block::Paragraph(p) = b else { continue };
+            x.at.insert(std::ptr::from_ref(p), n);
+            x.kept.insert((&p.source.part, p.source.index));
+            for (part, j) in p.runs.iter().filter_map(moved_from) {
+                x.first.entry(j).or_insert(n);
+                x.moved.insert((part, j));
+            }
+        }
+        x
+    }
+}
+
+impl<'a> Siblings<'a> {
+    fn scan(&self) -> Cow<'a, Scan<'a>> {
+        match self.scan {
+            Some(c) => Cow::Borrowed(c.get_or_init(|| Scan::new(self.now))),
+            None => Cow::Owned(Scan::new(self.now)),
+        }
+    }
 }
 
 /// 承諾・却下なし（本文以外と新しい表）。
@@ -550,6 +591,7 @@ impl Default for Siblings<'_> {
             raw: &[],
             now: &[],
             index: None,
+            scan: None,
         }
     }
 }
@@ -597,18 +639,13 @@ fn joined_sect(
         let (Some(Block::Paragraph(o)), Some(raw)) = (sib.orig.get(j), sib.raw.get(j)) else {
             continue;
         };
-        let kept = |b: &Block| matches!(b, Block::Paragraph(q) if q.source == o.source);
-        let first = sib.now.iter().find_map(|b| match b {
-            Block::Paragraph(q)
-                if q.runs
-                    .iter()
-                    .any(|r| moved_from(r).is_some_and(|m| m.1 == j)) =>
-            {
-                Some(q)
-            }
-            _ => None,
-        });
-        if sib.now.iter().any(kept) || !first.is_some_and(|q| std::ptr::eq(q, p)) {
+        let scan = sib.scan();
+        let first = scan.first.get(&j).and_then(|&n| sib.now.get(n));
+        if scan
+            .kept
+            .contains(&(o.source.part.as_str(), o.source.index))
+            || !matches!(first, Some(Block::Paragraph(q)) if std::ptr::eq(q, p))
+        {
             continue;
         }
         if let Some(s) = raw.kid("pPr").and_then(|p| p.kid("sectPr"))
@@ -833,7 +870,7 @@ const BAD_MARKS: SaveError =
 /// 元のラン。`xml` は `raw` の指すバイト列（承諾・却下した分は作り直している）。
 struct Found<'a> {
     run: Run,
-    xml: std::borrow::Cow<'a, [u8]>,
+    xml: Cow<'a, [u8]>,
     raw: Raw,
 }
 
@@ -1093,10 +1130,7 @@ fn contents_xml<'a>(
         p.runs.iter().try_for_each(|r| w.run(r, None))?;
         return w.finish(p.runs.last());
     };
-    let n = sib
-        .now
-        .iter()
-        .position(|b| matches!(b, Block::Paragraph(q) if std::ptr::eq(q, p)));
+    let n = sib.scan().at.get(&std::ptr::from_ref(p)).copied();
     let source = |r: &Run| {
         let (j, i) = source_of(p, r)?;
         let (node, chain) = ix.flat.get(&j)?.runs.get(i)?;
@@ -1171,7 +1205,7 @@ fn contents_xml<'a>(
                     let ins = raw_id(RevisionKind::Insert, w.at);
                     w.enter(open_wraps(xml, pfx, &kept(chain), ins, &ix.done));
                     let mut run = o.clone();
-                    let mut bytes = std::borrow::Cow::Borrowed(xml);
+                    let mut bytes = Cow::Borrowed(xml);
                     let mut node = node.clone();
                     let change = node.kid("rPr").and_then(|r| r.kid("rPrChange"));
                     if let Some(ch) = change {
@@ -1313,7 +1347,7 @@ pub(super) fn paragraph_xml<'a>(
     let on = from.and_then(|(o, _)| o.numbering.as_ref());
     let os = from.and_then(|(o, _)| o.style_id.as_deref());
     // 承諾・却下した段落の書式の印を解き、新しい段落には節の区切りと書式の変更の記録を持ち込まない
-    let mut ppr_buf = std::borrow::Cow::Borrowed(xml);
+    let mut ppr_buf = Cow::Borrowed(xml);
     let resolved_raw;
     if let Some(r) = old_ppr {
         let change = r.kid("pPrChange").map(mark_id);
@@ -1351,7 +1385,7 @@ pub(super) fn paragraph_xml<'a>(
         }
     }
     let ppr_xml: &[u8] = &ppr_buf;
-    let rewritten = matches!(ppr_buf, std::borrow::Cow::Owned(_));
+    let rewritten = matches!(ppr_buf, Cow::Owned(_));
     let ppr_changed = (&op, on, os) != (&p.props, p.numbering.as_ref(), p.style_id.as_deref());
     let ppr = match old_ppr {
         Some(r) if !ppr_changed => ppr_xml[r.start..r.end].to_vec(),
@@ -1419,9 +1453,10 @@ pub(super) fn paragraph_xml<'a>(
                 && o.runs.get(r.source.index).is_some_and(|x| x.link.is_some())
         })
         // ランが別の段落へ移っていれば、ランでない子の置き場所を全体で決め直す
-        && !sib.now.iter().any(|b| matches!(b, Block::Paragraph(q)
-            if q.runs.iter().any(|r| moved_from(r)
-                == Some((o.source.part.as_str(), o.source.index)))))
+        && !sib
+            .scan()
+            .moved
+            .contains(&(o.source.part.as_str(), o.source.index))
     {
         let at = raw.start;
         // 書式だけ変えた: pPr の所だけ差し替え、中身は元のまま
@@ -1490,12 +1525,14 @@ pub(super) fn blocks_xml<'a>(
 ) -> Result<Vec<u8>, SaveError> {
     let mut out = Vec::new();
     let index = OnceCell::new();
+    let scan = OnceCell::new();
     let sib = Siblings {
         decisions,
         orig,
         raw: raw_kids,
         now,
         index: Some(&index),
+        scan: Some(&scan),
     };
     for b in now {
         let src = match b {

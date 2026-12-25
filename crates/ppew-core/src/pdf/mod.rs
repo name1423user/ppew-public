@@ -4,6 +4,7 @@
 //!   フォントは使った分だけ部分埋め込みされ、`text` と各グリフの範囲から ToUnicode が付く（検索・コピー用）。
 //! - 1枚の `DisplayList` が1ページ。単位はどちらもポイント、y は下向き。
 
+use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::Write as _;
@@ -161,13 +162,14 @@ pub fn render_pdf_with_outline(
         return Err(PdfError::NoPages);
     }
     let mut doc = Document::new();
+    let mut images = Images::new();
     for (page_no, list) in lists.iter().enumerate() {
         let settings = PageSettings::from_wh(list.size.width, list.size.height)
             .ok_or(PdfError::BadPageSize { page: page_no })?;
         let fonts = load_fonts(list).ok_or(PdfError::BadFont { page: page_no })?;
         let mut page = doc.start_page_with(settings);
         let mut surface = page.surface();
-        let drawn = draw_list(&mut surface, list, &fonts);
+        let drawn = draw_list(&mut surface, list, &fonts, &mut images);
         surface.finish();
         page.finish();
         drawn.map_err(|()| PdfError::BadFont { page: page_no })?;
@@ -199,7 +201,15 @@ fn load_fonts(list: &DisplayList) -> Option<Vec<Font>> {
         .collect()
 }
 
-fn draw_list(s: &mut Surface<'_>, list: &DisplayList, fonts: &[Font]) -> Result<(), ()> {
+/// 読んだ画像（データの番地が鍵。`lists` を借りている間は変わらない）。同じ画像をページごとに読み直さない。
+type Images = HashMap<*const u8, Option<Image>>;
+
+fn draw_list(
+    s: &mut Surface<'_>,
+    list: &DisplayList,
+    fonts: &[Font],
+    images: &mut Images,
+) -> Result<(), ()> {
     // 一覧の Push と Pop が釣り合わなくても krilla 側の積み重ねを壊さないよう、深さを数える。
     let mut depth = 0usize;
     let mut result = Ok(());
@@ -258,7 +268,12 @@ fn draw_list(s: &mut Surface<'_>, list: &DisplayList, fonts: &[Font]) -> Result<
                 origin,
                 size,
             } => {
-                let img = list.images.get(image.0 as usize).and_then(decode_image);
+                let img = list.images.get(image.0 as usize).and_then(|bytes| {
+                    images
+                        .entry(bytes.as_ptr())
+                        .or_insert_with(|| decode_image(bytes))
+                        .clone()
+                });
                 if let (Some(img), Some(sz)) = (img, KSize::from_wh(size.width, size.height)) {
                     s.push_transform(&Transform::from_translate(origin.x, origin.y));
                     s.draw_image(img, sz);

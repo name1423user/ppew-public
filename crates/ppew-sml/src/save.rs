@@ -538,10 +538,16 @@ fn render_cell(
 /// 編集していない数式セルのうち、再計算で値が変わったものの `<v>` と `t` だけ書き換える
 /// （`<f>` など他の要素は元のまま）。変わったものがあれば true。
 fn refresh_formula_values(xml: &mut String, wb: &Workbook, sheet: u32) -> bool {
+    // 式の無いシートはセルをたどらない
+    if !xml.contains("<f") {
+        return false;
+    }
     let Ok(ws) = wb.model.workbook.worksheet(sheet) else {
         return false;
     };
-    let mut changed = false;
+    // 置き換えは新しい文字列に順に積む（その場で差し替えると、値の変わる式の数×シートの長さになる）
+    let mut out = String::new();
+    let mut copied = 0;
     let mut pos = 0;
     while let Some(start) = find_markup(xml, pos, "<c ") {
         let Some(tag_end) = xml[start..].find('>').map(|j| start + j) else {
@@ -555,14 +561,14 @@ fn refresh_formula_values(xml: &mut String, wb: &Workbook, sheet: u32) -> bool {
             break;
         };
         pos = end;
-        let tag = xml[start..=tag_end].to_string();
+        let tag = &xml[start..=tag_end];
         // 値の中の `>` で切れたタグ（`"` が奇数）や `'` の属性は、t を正しく書き換えられないので触らない
         if tag.matches('"').count() % 2 == 1 || tag.contains('\'') {
             continue;
         }
-        let body = xml[tag_end + 1..end].to_string();
+        let body = &xml[tag_end + 1..end];
         // コメント・CDATA は生の `<v>`・`</v>` を含められ、文字列探しでは位置を誤る。古い値のまま残す
-        let Some(r) = attr(&tag, "r").filter(|_| {
+        let Some(r) = attr(tag, "r").filter(|_| {
             body.contains("<f") && !body.contains("<!--") && !body.contains("<![CDATA[")
         }) else {
             continue;
@@ -591,12 +597,12 @@ fn refresh_formula_values(xml: &mut String, wb: &Workbook, sheet: u32) -> bool {
             .and_then(|a| body[a..].find("</v>").map(|b| (a, a + b)));
         let old_v = v_span.map(|(a, b)| &body[a + 3..b]);
         let same_num = |o: &str| ty.is_empty() && o.parse::<f64>().ok() == text.parse::<f64>().ok();
-        if attr(&tag, "t").unwrap_or("") == ty
+        if attr(tag, "t").unwrap_or("") == ty
             && old_v.is_some_and(|o| o == esc(&text) || same_num(o))
         {
             continue;
         }
-        let mut new_tag = tag.clone();
+        let mut new_tag = tag.to_string();
         if let Some(k) = new_tag.find(" t=\"") {
             let Some(e) = new_tag[k + 4..].find('"').map(|j| k + 4 + j) else {
                 continue;
@@ -612,12 +618,18 @@ fn refresh_formula_values(xml: &mut String, wb: &Workbook, sheet: u32) -> bool {
             None => body.replace("<v/>", "").replace("<v />", ""),
         };
         new_body.push_str(&format!("<v>{}</v>", esc(&text)));
-        let rep = format!("{new_tag}{new_body}");
-        pos = start + rep.len();
-        xml.replace_range(start..end, &rep);
-        changed = true;
+        out.push_str(&xml[copied..start]);
+        out.push_str(&new_tag);
+        out.push_str(&new_body);
+        copied = end;
     }
-    changed
+    // 1つでも置き換えれば copied は 0 でない
+    if copied == 0 {
+        return false;
+    }
+    out.push_str(&xml[copied..]);
+    *xml = out;
+    true
 }
 
 /// `<sheetData>` の中の `cells`（(行, 列) の昇順）を、モデルの現在の値で置き換える（無ければ足す）。
@@ -702,20 +714,24 @@ fn patch_cells(
     Ok(())
 }
 
-/// `from` から `pat` を探す。コメント・CDATA・処理命令の中は飛ばす（中の `<sheetData` などを本物と誤らない）。
+/// `from` から `pat`（`<` で始まる）を探す。コメント・CDATA・処理命令の中は飛ばす（中の `<sheetData` などを
+/// 本物と誤らない）。`<` を1回ずつ見る（呼ぶたびに検索器を作ると、セルの数だけ呼ぶ保存が遅い）。
 pub(crate) fn find_markup(xml: &str, from: usize, pat: &str) -> Option<usize> {
     const SKIP: [(&str, &str); 3] = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")];
     let mut pos = from;
     loop {
-        let i = pos + xml.get(pos..)?.find(pat)?;
-        let skip = SKIP
-            .iter()
-            .filter_map(|&(o, c)| xml[pos..i].find(o).map(|k| (pos + k + o.len(), c)))
-            .min_by_key(|s| s.0);
-        let Some((body, close)) = skip else {
+        let i = pos + xml.get(pos..)?.find('<')?;
+        let rest = &xml.as_bytes()[i..];
+        if rest.starts_with(pat.as_bytes()) {
             return Some(i);
+        }
+        pos = match SKIP.iter().find(|s| rest.starts_with(s.0.as_bytes())) {
+            Some(&(open, close)) => {
+                let body = i + open.len();
+                body + xml[body..].find(close)? + close.len()
+            }
+            None => i + 1,
         };
-        pos = body + xml[body..].find(close)? + close.len();
     }
 }
 
@@ -863,6 +879,24 @@ mod tests {
         assert_eq!(
             xml,
             r#"<sheetData><row r="1"><c r="A1"><f>1+2</f><v>3</v></c><c r="B1" t="str"><f>1+2</f><v>old</v></c></row></sheetData>"#
+        );
+    }
+
+    #[test]
+    fn refresh_rewrites_several_and_keeps_between() {
+        let wb = book(&[(1, 1, "=1+2"), (1, 3, "=2+3")]);
+        let mut xml = concat!(
+            r#"<a><c r="A1"><f>1+2</f><v>old</v></c><x/>"#,
+            r#"<c r="C1"><f>2+3</f></c><y/></a>"#
+        )
+        .to_string();
+        assert!(refresh_formula_values(&mut xml, &wb, 0));
+        assert_eq!(
+            xml,
+            concat!(
+                r#"<a><c r="A1"><f>1+2</f><v>3</v></c><x/>"#,
+                r#"<c r="C1"><f>2+3</f><v>5</v></c><y/></a>"#
+            )
         );
     }
 

@@ -776,7 +776,7 @@ impl Workbook {
     ///
     /// 再計算は全数式をやり直す。IronCalc 0.9.1 の公開 API は `Model::evaluate`（全体）だけで、
     /// 変えたセルに依存するセルだけを評価する入口が無い（evaluation.rs:506）。
-    /// コスト: 5000 行の見本で数 ms（`recalc_cost_is_small` が 200 ms 未満を確認）。
+    /// コスト: 数式の数に比例する。5,000 行・数式 3 万で 150〜220 ms（tests/recalc_bench.rs。AC-009 の 100 ms に未達）。
     /// 増えたら fork して依存グラフを足す（D-040 は関数だけ fork しない決め。これは別件）。
     pub fn set_input(
         &mut self,

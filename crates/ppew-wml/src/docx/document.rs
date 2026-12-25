@@ -1,7 +1,7 @@
 //! `document.xml`（と、ヘッダー・脚注など同じ形の部品）の本文を読む。
 
 use super::LoadError;
-use super::xml::{Budget, Node, parse_tree};
+use super::xml::{Budget, Node, parse_tree_taking};
 use crate::model::*;
 use crate::revisions::{effects_code, para_code};
 
@@ -58,12 +58,15 @@ pub(super) fn parse_document_marks(
 ) -> Result<(Document, Vec<Mark>), LoadError> {
     let mut doc = Document::default();
     let mut cx = Collect::default();
-    if let Some(r) = parse_tree(xml, budget)? {
-        if let Some(body) = r.child("body") {
-            doc.body = parse_blocks(&body.children, part, &mut cx);
-        }
+    let (body, fonts) = (&mut doc.body, &mut doc.fonts);
+    let mut take = |n: Node| {
+        body.push(parse_block(body.len(), &n, part, &mut cx));
+        collect_fonts(&n, fonts);
+    };
+    if let Some(r) = parse_tree_taking(xml, budget, Some(&mut take))? {
         collect_fonts(&r, &mut doc.fonts);
     }
+    doc.body.shrink_to_fit();
     doc.sections = cx.sections;
     doc.images = cx.images;
     Ok((doc, cx.marks))
@@ -75,22 +78,25 @@ pub(super) fn parse_blocks(children: &[Node], part: &str, cx: &mut Collect) -> V
     children
         .iter()
         .enumerate()
-        .map(|(i, n)| {
-            let source = Source {
-                part: part.into(),
-                index: i,
-            };
-            match n.name.as_str() {
-                "p" => Block::Paragraph(parse_paragraph(n, source, cx)),
-                "tbl" => Block::Table(parse_table(n, source, cx)),
-                "sectPr" => {
-                    cx.sections.push(parse_section(n, source.clone()));
-                    Block::Other(source)
-                }
-                _ => Block::Other(source),
-            }
-        })
+        .map(|(i, n)| parse_block(i, n, part, cx))
         .collect()
+}
+
+/// 親の中の `i` 番目の子。
+fn parse_block(i: usize, n: &Node, part: &str, cx: &mut Collect) -> Block {
+    let source = Source {
+        part: part.into(),
+        index: i,
+    };
+    match n.name.as_str() {
+        "p" => Block::Paragraph(parse_paragraph(n, source, cx)),
+        "tbl" => Block::Table(parse_table(n, source, cx)),
+        "sectPr" => {
+            cx.sections.push(parse_section(n, source.clone()));
+            Block::Other(source)
+        }
+        _ => Block::Other(source),
+    }
 }
 
 /// 表。`w:gridSpan` は隠れるセルに広げ、`TableRow::cells` の添字を表の格子の列にそろえる。

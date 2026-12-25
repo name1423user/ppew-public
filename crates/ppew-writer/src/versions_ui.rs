@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use gpui::{
@@ -44,6 +45,8 @@ pub(crate) struct Old {
     pub doc: Document,
     view: PageView,
     prepared: Vec<Option<Arc<PreparedSlide>>>,
+    /// 前の描画で画面に見えていたページ。
+    seen: Arc<Vec<AtomicBool>>,
 }
 
 pub(crate) struct Versions {
@@ -178,6 +181,7 @@ impl WriterApp {
                         let view = PageView::new(&doc, VIEW);
                         Ok(Old {
                             prepared: vec![None; view.page_count()],
+                            seen: Arc::new((0..view.page_count()).map(|_| false.into()).collect()),
                             view,
                             doc,
                         })
@@ -212,22 +216,27 @@ impl WriterApp {
         }
     }
 
-    /// 版のページの描画準備を1フレームに1ページずつ。
+    /// 版のページも、見えている所とその前後だけ描画の準備をする（`prepare_pages` と同じ考え）。
     // mutants: untested — GPUI の TextSystem が要る
-    pub(crate) fn prepare_version_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn prepare_version_page(&mut self, cx: &mut Context<Self>) {
         let Some(old) = self.versions.as_mut().and_then(|v| v.shown.as_mut()) else {
             return;
         };
-        let Some(i) = old.prepared.iter().position(Option::is_none) else {
-            return;
-        };
-        if let Some(list) = old.view.page(i) {
-            old.prepared[i] = Some(Arc::new(PreparedSlide::new(
-                list,
-                &mut self.registry,
-                cx.text_system(),
-            )));
-            window.request_animation_frame();
+        let seen: Vec<bool> = old.seen.iter().map(|s| s.load(Ordering::Relaxed)).collect();
+        let unknown = !seen.contains(&true);
+        for (i, slot) in old.prepared.iter_mut().enumerate() {
+            let around = &seen[i.saturating_sub(1)..(i + 2).min(seen.len())];
+            if !(around.contains(&true) || (unknown && i == 0)) {
+                *slot = None;
+            } else if slot.is_none()
+                && let Some(list) = old.view.page(i)
+            {
+                *slot = Some(Arc::new(PreparedSlide::new(
+                    list,
+                    &mut self.registry,
+                    cx.text_system(),
+                )));
+            }
         }
     }
 
@@ -599,6 +608,7 @@ fn version_pages(old: &Old, diff: &[Diff], room: f32) -> gpui::Stateful<gpui::Di
         .bg(theme::BACKGROUND);
     for (i, (slot, mark)) in old.prepared.iter().zip(marks).enumerate() {
         let slot = slot.clone();
+        let seen = old.seen.clone();
         let (w, h) = old.view.page_size_px(i);
         col = col.child(
             div()
@@ -610,8 +620,15 @@ fn version_pages(old: &Old, diff: &[Diff], room: f32) -> gpui::Stateful<gpui::Di
                     canvas(
                         |_, _, _| (),
                         move |b: Bounds<Pixels>, (), window, cx| {
-                            if let Some(p) = &slot {
-                                paint_layer(p, b, 0.0, false, window, cx);
+                            let shown = b.intersects(&window.content_mask().bounds);
+                            if let Some(s) = seen.get(i) {
+                                s.store(shown, Ordering::Relaxed);
+                            }
+                            if shown {
+                                match &slot {
+                                    Some(p) => paint_layer(p, b, 0.0, false, window, cx),
+                                    None => window.request_animation_frame(),
+                                }
                             }
                             for r in &mark {
                                 window.paint_quad(fill(

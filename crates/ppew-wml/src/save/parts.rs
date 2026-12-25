@@ -297,7 +297,7 @@ pub(super) fn shift_image_ids(blocks: &mut [Block], by: u32) {
     }
 }
 
-fn has_image(blocks: &[Block]) -> bool {
+pub(super) fn has_image(blocks: &[Block]) -> bool {
     let mut v = vec![];
     collect_images(blocks, &mut v);
     !v.is_empty()
