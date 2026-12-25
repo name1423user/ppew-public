@@ -423,8 +423,8 @@ mod load_security {
             ))
         };
         boundary(
-            &image(6000, 4000),
-            &image(24_000_001, 1),
+            &image(8000, 5000),
+            &image(40_000_001, 1),
             &Limits::default(),
             Limit::ImagePixels,
         );
@@ -827,8 +827,8 @@ mod load_security {
             ))
         };
         boundary(
-            &image(6000, 4000),
-            &image(24_000_001, 1),
+            &image(8000, 5000),
+            &image(40_000_001, 1),
             &Limits::default(),
             Limit::ImagePixels,
         );
@@ -872,8 +872,8 @@ mod load_security {
                 ))
             };
             boundary(
-                &image(240_000),
-                &image(240_001),
+                &image(400_000),
+                &image(400_001),
                 &Limits::default(),
                 Limit::ImagePixels,
             );
@@ -1482,8 +1482,8 @@ mod load_security {
         let headers: [&dyn Fn(u32, u32) -> Vec<u8>; 5] = [&siz, &ihdr, &jp2c, &to_end, &long];
         for header in headers {
             boundary(
-                &image(header(6000, 4000), "/Filter /JPXDecode"),
-                &image(header(24_000_001, 1), "/Filter /JPXDecode"),
+                &image(header(8000, 5000), "/Filter /JPXDecode"),
+                &image(header(40_000_001, 1), "/Filter /JPXDecode"),
                 &Limits::default(),
                 Limit::ImagePixels,
             );
@@ -1492,8 +1492,8 @@ mod load_security {
         let packed = |w| deflate(&[siz(w, 1), vec![0; 200]].concat());
         let filters = "/Filter [/FlateDecode /JPXDecode]";
         boundary(
-            &image(packed(24_000_000), filters),
-            &image(packed(24_000_001), filters),
+            &image(packed(40_000_000), filters),
+            &image(packed(40_000_001), filters),
             &Limits::default(),
             Limit::ImagePixels,
         );
@@ -1714,8 +1714,8 @@ mod load_security {
         let headers: [&dyn Fn(u32, u32) -> Vec<u8>; 4] = [&page, &striped, &after_unknown, &region];
         for header in headers {
             boundary(
-                &image(&header(6000, 4000), "/Filter /JBIG2Decode"),
-                &image(&header(24_000_001, 1), "/Filter /JBIG2Decode"),
+                &image(&header(8000, 5000), "/Filter /JBIG2Decode"),
+                &image(&header(40_000_001, 1), "/Filter /JBIG2Decode"),
                 &Limits::default(),
                 Limit::ImagePixels,
             );
@@ -1723,8 +1723,8 @@ mod load_security {
         let filters = "/Filter [/FlateDecode /JBIG2Decode]";
         let packed = |w| deflate(&[page(w, 1), vec![0; 200]].concat());
         boundary(
-            &image(&packed(24_000_000), filters),
-            &image(&packed(24_000_001), filters),
+            &image(&packed(40_000_000), filters),
+            &image(&packed(40_000_001), filters),
             &Limits::default(),
             Limit::ImagePixels,
         );

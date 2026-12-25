@@ -534,15 +534,7 @@ mod page_ops {
                 r.set("Kids", k);
             }
         });
-        // 同じページが2回。
-        let twice = broken(|d, root| {
-            if let Ok(r) = d.get_dictionary_mut(root) {
-                let mut k = r.get(b"Kids").unwrap().as_array().unwrap().clone();
-                k.push(k[0].clone());
-                r.set("Kids", k);
-            }
-        });
-        for data in [cyc, nokids, missing, twice] {
+        for data in [cyc, nokids, missing] {
             assert!(PageDoc::open(&data, &Limits::default()).is_err());
         }
         assert!(PageDoc::open(b"not a pdf", &Limits::default()).is_err());
@@ -831,5 +823,38 @@ mod page_ops {
                 .get(b"Page")
                 .map_or(true, |o| o.as_reference().is_err())
         );
+    }
+}
+
+#[test]
+fn page_ops_work_when_the_tree_points_to_one_page_twice() {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>",
+    ];
+    let mut data = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(data.len());
+        data.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+    }
+    let x = data.len();
+    data.extend(b"xref\n0 4\n0000000000 65535 f \n");
+    for o in offs {
+        data.extend(format!("{o:010} 00000 n \n").bytes());
+    }
+    data.extend(format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n").bytes());
+    let limits = ppew_pdfcore::load::Limits::default();
+    let mut d = ppew_pdfcore::pages::PageDoc::open(&data, &limits).unwrap();
+    assert_eq!(d.page_count(), 2);
+    d.rotate(&[0, 1], 90).unwrap();
+    let out = d.into_bytes().unwrap();
+    let doc = lopdf::Document::load_mem(&out).unwrap();
+    let pages: Vec<_> = doc.get_pages().into_values().collect();
+    assert_ne!(pages[0], pages[1]);
+    for p in pages {
+        let rot = doc.get_dictionary(p).unwrap().get(b"Rotate").unwrap();
+        assert_eq!(rot.as_i64().unwrap(), 90);
     }
 }
