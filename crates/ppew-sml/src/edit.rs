@@ -725,6 +725,50 @@ fn same_input(a: &Option<Cell>, b: &Option<Cell>) -> bool {
     strip(a) == strip(b)
 }
 
+/// IronCalc が読まない日付・時刻（`12/2`・`12月2日`・`2026年12月2日`・`9:30`）を、Excel と同じく
+/// シリアル値と表示形式にする。年が無ければ `year`。
+fn date_or_time(s: &str, year: i32) -> Option<(f64, &'static str)> {
+    fn num(s: &str) -> Option<u32> {
+        let ok = (1..=4).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+        ok.then(|| s.parse().ok()).flatten()
+    }
+    let serial = |y: i32, m: &str, d: &str| {
+        let date = chrono::NaiveDate::from_ymd_opt(y, num(m)?, num(d)?)?;
+        let base = chrono::NaiveDate::from_ymd_opt(1899, 12, 30)?;
+        (1900..=9999)
+            .contains(&y)
+            .then(|| (date - base).num_days() as f64)
+    };
+    if let Some((md, d)) = s.strip_suffix('日').and_then(|s| s.split_once('月')) {
+        return match md.split_once('年') {
+            Some((y, m)) => Some((
+                serial(i32::try_from(num(y)?).ok()?, m, d)?,
+                "yyyy\"年\"m\"月\"d\"日\"",
+            )),
+            None => Some((serial(year, md, d)?, "m\"月\"d\"日\"")),
+        };
+    }
+    if let Some((m, d)) = s.split_once('/') {
+        return Some((serial(year, m, d)?, "m\"月\"d\"日\""));
+    }
+    let mut parts = s.split(':');
+    let (h, m, sec) = (parts.next()?, parts.next()?, parts.next());
+    if parts.next().is_some() || m.len() != 2 || sec.is_some_and(|x| x.len() != 2) {
+        return None;
+    }
+    let (h, m, x) = (num(h)?, num(m)?, sec.map_or(Some(0), num)?);
+    if m > 59 || x > 59 {
+        return None;
+    }
+    let fmt = match (h > 23, sec.is_some()) {
+        (false, false) => "h:mm",
+        (false, true) => "h:mm:ss",
+        (true, false) => "[h]:mm",
+        (true, true) => "[h]:mm:ss",
+    };
+    Some((f64::from(h * 3600 + m * 60 + x) / 86400.0, fmt))
+}
+
 /// 日本語入力の数値を IronCalc が読める形にする（Excel と同じく全角の数字も数値）。`¥` は
 /// IronCalc が通貨として読まないので外して、表示形式を返す。数値でない入力はそのまま。
 pub(crate) fn japanese_number(text: &str) -> (String, Option<&'static str>) {
@@ -742,9 +786,14 @@ pub(crate) fn japanese_number(text: &str) -> (String, Option<&'static str>) {
             '＋' => '+',
             '／' => '/',
             '￥' => '¥',
+            '：' => ':',
             _ => c,
         })
         .collect();
+    let year = chrono::Datelike::year(&chrono::Local::now());
+    if let Some((serial, fmt)) = date_or_time(&ascii, year) {
+        return (serial.to_string(), Some(fmt));
+    }
     let (sign, rest) = ascii
         .strip_prefix('-')
         .map_or(("", ascii.as_str()), |r| ("-", r));
@@ -1205,9 +1254,19 @@ impl Workbook {
             };
             let model = &mut self.model;
             let set = catch_unwind(AssertUnwindSafe(|| {
-                let (text, yen) = japanese_number(text);
+                let old = model.get_style_for_cell(pos.0, pos.1, pos.2)?.num_fmt;
+                // 「文字列」の表示形式のセルは、打ったまま残す
+                let (text, fmt) = if old == "@" {
+                    (text.to_string(), None)
+                } else {
+                    japanese_number(text)
+                };
                 model.set_user_input(pos.0, pos.1, pos.2, text)?;
-                if let Some(fmt) = yen {
+                // 日付・時刻は、すでに日付の形式があるセルなら、その形式を残す
+                if let Some(fmt) = fmt
+                    && (fmt.contains('¥')
+                        || !old.to_ascii_lowercase().contains(['y', 'd', 'h', 'm']))
+                {
                     let mut st = model.get_style_for_cell(pos.0, pos.1, pos.2)?;
                     st.num_fmt = fmt.to_string();
                     model.set_cell_style(pos.0, pos.1, pos.2, &st)?;
@@ -3814,6 +3873,45 @@ mod tests {
                 "{f}"
             );
         }
+    }
+
+    #[test]
+    fn dates_and_times_are_values() {
+        let y = chrono::Datelike::year(&chrono::Local::now());
+        let day = |y, m, d| {
+            let base = chrono::NaiveDate::from_ymd_opt(1899, 12, 30).unwrap();
+            (chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap() - base).num_days() as f64
+        };
+        let mut wb = crate::new_workbook().unwrap();
+        for (row, (text, value, shown)) in [
+            ("12/2", day(y, 12, 2), "12月2日".to_string()),
+            ("１２月４日", day(y, 12, 4), "12月4日".to_string()),
+            ("2027年1月5日", day(2027, 1, 5), "2027年1月5日".to_string()),
+            ("9:30", 9.5 / 24.0, "9:30".to_string()),
+            ("２５：００", 25.0 / 24.0, "25:00".to_string()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let r = row as i32 + 1;
+            wb.set_input(0, r, 1, text).unwrap();
+            assert_eq!(wb.value(0, r, 1), Value::Number(value), "{text}");
+            assert_eq!(wb.cell_text(0, r, 1), shown, "{text}");
+        }
+        for (row, text) in ["2/30", "1-2", "9:75", "1/2/x", "月日"]
+            .into_iter()
+            .enumerate()
+        {
+            let r = row as i32 + 20;
+            wb.set_input(0, r, 1, text).unwrap();
+            assert_eq!(wb.value(0, r, 1), Value::Text(text.to_string()), "{text}");
+        }
+        // 数式バーは年も出す（打ち直しても年が変わらない）
+        assert_eq!(wb.cell_input(0, 1, 1), format!("{y}/12/2"));
+        // すでにある日付の形式は変えない
+        wb.set_input(0, 30, 1, "2026/1/1").unwrap();
+        wb.set_input(0, 30, 1, "12/2").unwrap();
+        assert_eq!(wb.cell_text(0, 30, 1), format!("{y}/12/2"));
     }
 
     #[test]

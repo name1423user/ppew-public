@@ -796,9 +796,30 @@ impl Workbook {
         if let Some(f) = self.formula_text(sheet, row, col, false) {
             return f;
         }
+        if let Some(t) = self.date_input(sheet, row, col) {
+            return t;
+        }
         self.model
             .get_localized_cell_content(sheet, row, col)
             .unwrap_or_default()
+    }
+
+    /// 年を出さない日付（`m"月"d"日"` など）は、打ち直しても年が変わらないように年を付けて返す。
+    fn date_input(&self, sheet: u32, row: i32, col: i32) -> Option<String> {
+        use ironcalc::base::cell::CellValue;
+        let fmt = self.model.get_style_for_cell(sheet, row, col).ok()?.num_fmt;
+        let fmt = fmt.to_ascii_lowercase();
+        if !fmt.contains('d') || fmt.contains('y') || fmt.contains('h') {
+            return None;
+        }
+        let Ok(CellValue::Number(v)) = self.model.get_cell_value_by_index(sheet, row, col) else {
+            return None;
+        };
+        if v.fract() != 0.0 {
+            return None;
+        }
+        let locale = ironcalc::base::locale::get_locale(&self.model.get_locale()).ok()?;
+        Some(round::format_text(v, "yyyy/m/d", locale))
     }
 
     /// 取り込めなかった要素の警告（.xlsx では空）。
