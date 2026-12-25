@@ -1,5 +1,9 @@
 //! 操作を無作為に混ぜて、保存して開き直しても中身が変わらないことを確かめる。
-//! 種（seed）で再現できる。回数は `PPEW_FUZZ_N`（既定 200）で増やす。
+//! 途中でも保存して開き直し、そのまま操作を続ける。種（seed）で再現できる。回数は `PPEW_FUZZ_N`
+//! （既定 200）で増やし、`PPEW_FUZZ_SEED` で1つだけ回す。`PPEW_FUZZ_BASE` で元の .xlsx を替えられる。
+//!
+//! 残っている差（中身は消えない）: 無いシートを指す数式（`=Sheet1!A1`）は、ずらした参照や `#REF!`
+//! が保存されず元の文字になることがある（12,000 通りで 4 件）。
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -289,7 +293,9 @@ fn snapshot(wb: &Workbook) -> String {
         let _ = writeln!(s, "merge {merges:?}");
         let _ = writeln!(s, "widths {:?}", wb.col_widths(i));
         let _ = writeln!(s, "fixed {:?}", wb.fixed_rows(i));
-        let _ = writeln!(s, "filter {:?}", wb.auto_filter(i));
+        // フィルターで隠した行と手で隠した行は、ファイルでは区別できない（Excel も同じ）
+        let f = wb.auto_filter(i).map(|f| (f.range, &f.columns));
+        let _ = writeln!(s, "filter {f:?}");
         let _ = writeln!(
             s,
             "cf {:?}",
@@ -346,10 +352,24 @@ fn open(base: &Base) -> Workbook {
 fn run(base: &Base, seed: u64) -> Result<(), String> {
     let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut wb = open(base);
+    let mut current = match base {
+        Base::New => None,
+        Base::File(b) => Some(b.clone()),
+    };
     let mut log = Vec::new();
-    let steps = 1 + r.n(25);
+    let steps = 1 + r.n(40);
     for _ in 0..steps {
-        match r.n(12) {
+        match r.n(16) {
+            // 保存して開き直し、そのまま続ける
+            2 => {
+                log.push("保存して開き直し".to_string());
+                let next: Arc<[u8]> = save(&current, &wb)
+                    .and_then(|b| check(&wb, b))
+                    .map_err(|e| fail(seed, &log, e))?
+                    .into();
+                wb = open(&Base::File(next.clone()));
+                current = Some(next);
+            }
             0 => {
                 log.push("Undo".to_string());
                 let _ = wb.undo();
@@ -366,18 +386,34 @@ fn run(base: &Base, seed: u64) -> Result<(), String> {
             }
         }
     }
-    let fail = |what: String| format!("seed {seed}: {what}\n  操作: {}", log.join("\n        "));
-    let saved = match base {
-        Base::New => save_xlsx_new(&wb),
-        Base::File(b) => save_xlsx_preserving(b, &wb),
-    }
-    .map_err(|e| fail(format!("保存できない {e:?}")))?;
-    let again = open_xlsx_bytes(&saved).map_err(|e| fail(format!("開き直せない {e:?}")))?;
-    let (a, b) = (snapshot(&wb), snapshot(&again));
-    if a != b {
-        return Err(fail(diff(&a, &b)));
-    }
+    save(&current, &wb)
+        .and_then(|b| check(&wb, b))
+        .map_err(|e| fail(seed, &log, e))?;
     Ok(())
+}
+
+fn fail(seed: u64, log: &[String], what: String) -> String {
+    format!("seed {seed}: {what}\n  操作: {}", log.join("\n        "))
+}
+
+fn save(original: &Option<Arc<[u8]>>, wb: &Workbook) -> Result<Vec<u8>, String> {
+    match original {
+        None => save_xlsx_new(wb),
+        Some(b) => save_xlsx_preserving(b, wb),
+    }
+    .map_err(|e| format!("保存できない {e:?}"))
+}
+
+fn check(wb: &Workbook, saved: Vec<u8>) -> Result<Vec<u8>, String> {
+    let again = open_xlsx_bytes(&saved).map_err(|e| format!("開き直せない {e:?}"))?;
+    if let Ok(p) = std::env::var("PPEW_FUZZ_DUMP") {
+        let _ = std::fs::write(p, &saved);
+    }
+    let (a, b) = (snapshot(wb), snapshot(&again));
+    if a != b {
+        return Err(diff(&a, &b));
+    }
+    Ok(saved)
 }
 
 fn fuzz(base: &Base) {
@@ -387,7 +423,10 @@ fn fuzz(base: &Base) {
         .unwrap_or(200);
     // 同じ種類の失敗は1つにまとめて出す
     let mut found = std::collections::BTreeMap::new();
-    for seed in 1..=n {
+    let only = std::env::var("PPEW_FUZZ_SEED")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok());
+    for seed in (1..=n).filter(|s| only.is_none_or(|o| o == *s)) {
         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(base, seed)));
         let msg = match out {
             Ok(Ok(())) => continue,
@@ -450,4 +489,24 @@ fn clearing_a_shared_formula_master_keeps_the_others() {
     let again = open_xlsx_bytes(&save_xlsx_preserving(&bytes, &wb).expect("保存")).expect("開く");
     assert_eq!(again.cell_input(0, 2, 3), "=A2*2");
     assert_eq!(again.cell_input(0, 3, 3), "=A3*2");
+}
+
+/// ほかのシートを指す式のセルを打ち直してから、そのシートの名前を変えても保存できる。
+#[test]
+fn overwritten_cross_sheet_formula_does_not_block_saving() {
+    let bytes: Arc<[u8]> = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/struct_save.xlsx"
+    ))
+    .expect("見本")
+    .into();
+    let mut wb = open(&Base::File(bytes.clone()));
+    wb.set_input(0, 4, 2, "5").expect("打ち直す");
+    wb.apply(Edit::RenameSheet {
+        sheet: 1,
+        name: "改名".into(),
+    })
+    .expect("名前");
+    let again = open_xlsx_bytes(&save_xlsx_preserving(&bytes, &wb).expect("保存")).expect("開く");
+    assert_eq!(again.cell_input(0, 4, 2), "5");
 }

@@ -538,7 +538,11 @@ fn render_cell(
     // セルの無い所は範囲の書式の長方形（セルを作るやり方で作られた空のセルと同じに書く）
     let (k, origin) = match (cell.as_deref(), wb.wide_at(sheet, row, col)) {
         (None, Some(w)) => (w.s, Some(wb.wide_origin(pos))),
-        (c, _) => (c.map_or(0, Cell::get_style), wb.open_cell_style(pos)),
+        // モデルに無いセルは行・列の書式を引き継ぐ（`s` の無いセルを書くと、列の色や折り返しが抜ける）
+        (c, _) => (
+            c.map_or_else(|| ws.get_style(row, col), Cell::get_style),
+            wb.open_cell_style(pos),
+        ),
     };
     let s = match styles.out(k, origin) {
         0 => String::new(),
