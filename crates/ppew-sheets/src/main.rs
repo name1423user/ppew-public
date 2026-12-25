@@ -591,6 +591,11 @@ impl SheetsApp {
             cx.stop_propagation();
             return;
         }
+        if command_palette::is_sum_key(key, secondary, m.alt, m.shift, cfg!(target_os = "macos")) {
+            self.run_command(command_palette::Command::AutoSum, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         // ⌘S は何より先（コマンド検索・入力欄が開いていても保存する。編集中のセルは確定しない）。
         if autosave::is_save_key(key, secondary, m.shift) {
             self.save_key(window, cx);

@@ -1059,3 +1059,19 @@ fn selection_is_not_hidden_behind_the_bottom_bar() {
     });
     assert!(height > 0.0 && bottom <= height + 0.5, "{bottom} {height}");
 }
+
+#[gpui::test]
+fn sum_key_starts_a_sum_of_the_numbers_above() {
+    let mut w = open();
+    type_in_a1(&mut w, "1");
+    w.keys("down 2 enter");
+    w.keys("alt-=");
+    w.keys("enter");
+    let total = w.update(|v, _, _| {
+        let crate::Phase::Ready(b) = &v.phase else {
+            panic!("開けていない");
+        };
+        b.src().value(2, 0)
+    });
+    assert_eq!(total, "3");
+}
