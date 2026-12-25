@@ -177,6 +177,9 @@ pub struct Workbook {
     charts: Vec<Vec<chart::StoredChart>>,
     /// シートごとのピボットテーブル（読み込み時の部品から。.xlsx 以外は空）。
     pivots: Vec<Vec<pivot::PivotTable>>,
+    /// 開いた後に足して、名前を変えた・消したシートの元の名前。保存でその名前を指す式を今の式にする
+    /// （元に戻した後に残っても、今の式に書き直すだけ）。
+    past_names: BTreeSet<String>,
     /// 保存の仕方（保存できなくなる操作を断るため。save_gate.rs）。
     save_target: save_gate::SaveTarget,
 }
@@ -291,6 +294,7 @@ pub fn open_bytes(bytes: &[u8]) -> Result<Workbook, OpenError> {
 pub fn new_workbook() -> Result<Workbook, OpenError> {
     Ok(Workbook {
         save_target: Default::default(),
+        past_names: Default::default(),
         model: Model::new_empty("book", "en", "UTC", "en").map_err(OpenError::Xlsx)?,
         dirty: BTreeSet::new(),
         frozen: BTreeMap::new(),
@@ -324,6 +328,7 @@ pub fn open_xlsx_vec_with(bytes: Vec<u8>, limits: &SmlLimits) -> Result<Workbook
         Model::from_workbook(wb, "en")
             .map(|model| Workbook {
                 save_target: Default::default(),
+                past_names: Default::default(),
                 model,
                 dirty: BTreeSet::new(),
                 frozen: BTreeMap::new(),
@@ -722,8 +727,15 @@ impl Workbook {
                 history: self.history.without_steps(),
                 charts: self.charts.clone(),
                 pivots: self.pivots.clone(),
+                past_names: self.past_names.clone(),
             })
         })?
+    }
+
+    /// 保存で式を書き直すシート名（`stale` と、開いた後に使われなくなった名前）。
+    pub(crate) fn stale_names(&self, stale: &[String]) -> Vec<String> {
+        let gone = self.past_names.iter().cloned();
+        stale.iter().cloned().chain(gone).collect()
     }
 
     /// 全数式を再計算する。

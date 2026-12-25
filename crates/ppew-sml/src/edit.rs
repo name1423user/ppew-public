@@ -2247,6 +2247,14 @@ impl Workbook {
             }
             _ => None,
         };
+        // 開いた時からあるシートの名前は `sheet_save` が `stale` に入れる
+        if let Edit::RenameSheet { sheet, .. } | Edit::DeleteSheet { sheet } = edit
+            && ids
+                .get(*sheet as usize)
+                .is_some_and(|id| !self.history.cf_open.contains_key(id))
+        {
+            self.past_names.extend(old_name.clone());
+        }
         let model = &mut self.model;
         let r = catch_unwind(AssertUnwindSafe(|| match *edit {
             Edit::AddSheet { at, .. } => model.insert_sheet(&name, at, Some(new_id)),

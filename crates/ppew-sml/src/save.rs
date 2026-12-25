@@ -101,12 +101,15 @@ fn save_preserving(
             .map_err(|_| SaveError::Broken("式を読む準備ができない"))?;
         Some((o, d))
     };
+    // 足してから消したシートは `map` に残らないが、その名前を指していた式は変わる
+    let names = wb.stale_names(&map.stale);
     if !wb.dirty.is_empty()
         || !layout.is_empty()
         || !freeze_sheets.is_empty()
         || !dv_sheets.is_empty()
         || !cf_sheets.is_empty()
         || map.changed
+        || !names.is_empty()
         || orig.is_some()
         || !wide_sheets.is_empty()
         || page_edited
@@ -135,6 +138,7 @@ fn save_preserving(
                 && !has_cf
                 && !page_edited
                 && !map.changed
+                && names.is_empty()
                 && orig.is_none()
             {
                 continue;
@@ -155,7 +159,7 @@ fn save_preserving(
                     Some((o, d)) => {
                         crate::struct_save::patch_sheet(&mut xml, wb, o, d, &ops, at, &map.stale)?
                     }
-                    None => crate::sheet_save::rename_formulas(&mut xml, wb, sheet, &map.stale)?,
+                    None => crate::sheet_save::rename_formulas(&mut xml, wb, sheet, &names)?,
                 };
                 if !renames.is_empty() {
                     touched |= crate::sheet_save::map_sheet_rules(&mut xml, |f| {
