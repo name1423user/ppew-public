@@ -946,24 +946,20 @@ fn stacked_figures(
 
 /// 段落の図: 読み込んだ画像と、まだ保存していない挿入した画像。
 fn figures<'a>(doc: &'a Document, p: &'a Paragraph) -> impl Iterator<Item = Figure> + 'a {
-    let loaded = p
-        .images
-        .iter()
-        .filter_map(|&i| doc.images.get(i))
-        .map(|img| Figure {
-            wrap: img.wrap.clone(),
-            size: img.size.unwrap_or_default(),
-            offset: img.offset,
-            data: img.part.as_ref().and_then(|p| doc.media.get(p)).cloned(),
-        });
+    let loaded = doc.pictures_of(p).map(|img| Figure {
+        wrap: img.wrap.clone(),
+        size: img.size.unwrap_or_default(),
+        offset: img.offset,
+        data: img.part.as_ref().and_then(|p| doc.media.get(p)).cloned(),
+    });
     let new = p
         .runs
         .iter()
-        .filter_map(|r| r.new_image.as_ref())
-        .map(|img| Figure {
+        .filter_map(|r| Some((r.picture, r.new_image.as_ref()?)))
+        .map(|(edit, img)| Figure {
             wrap: img.wrap.clone().unwrap_or(Wrap::Inline),
             size: (img.cx, img.cy),
-            offset: None,
+            offset: edit.and_then(|e| e.offset),
             data: Some(Arc::from(img.bytes.as_slice())),
         });
     loaded.chain(new)

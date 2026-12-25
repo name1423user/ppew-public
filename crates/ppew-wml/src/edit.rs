@@ -397,6 +397,7 @@ pub(crate) fn insert_beside_marks(p: &mut Paragraph, at: usize, text: &str) {
             link: None,
             image: None,
             new_field: None,
+            picture: None,
             ..r.clone()
         },
     );

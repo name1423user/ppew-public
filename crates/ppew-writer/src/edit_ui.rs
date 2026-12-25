@@ -236,9 +236,17 @@ impl WriterApp {
         else {
             return;
         };
+        let mut moved = None;
         self.act(cx, |t| {
-            t.edit_document(|e| image_ui::apply(e, block, run, cmd));
+            t.edit_document(|e| image_ui::apply(e, block, run, cmd).map(|m| moved = m));
+            // 移した画像を選んだままにする。
+            if let Some((to, _)) = moved {
+                t.select(to, to);
+            }
         });
+        if let Some((_, run)) = moved {
+            self.image_run = Some(run);
+        }
     }
 
     // ---- ページ設定・ヘッダーフッター ----

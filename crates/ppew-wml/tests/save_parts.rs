@@ -659,3 +659,61 @@ fn empty_header_and_note_elements_are_opened() {
         "{f}"
     );
 }
+
+#[test]
+fn loaded_pictures_can_be_resized_and_moved() {
+    let pic = |tag: &str, pos: &str| {
+        format!(
+            "<w:r><w:drawing><wp:{tag} xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\">{pos}<wp:extent cx=\"1000\" cy=\"2000\"/><a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:blip xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:embed=\"rId9\"/><a:xfrm><a:ext cx=\"1000\" cy=\"2000\"/></a:xfrm></a:graphic></wp:{tag}></w:drawing></w:r>"
+        )
+    };
+    let at = "<wp:positionH relativeFrom=\"column\"><wp:posOffset>10</wp:posOffset></wp:positionH><wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>20</wp:posOffset></wp:positionV>";
+    let body = format!(
+        "<w:p>{}{}</w:p><w:p>{}{}</w:p>",
+        run_xml("a"),
+        pic("inline", ""),
+        pic("anchor", at),
+        run_xml("b")
+    );
+    let (pkg, mut e) = open(mini_docx(&body, &[], "", ""));
+    let run_of = |e: &Editor, b: usize| {
+        let Block::Paragraph(p) = &e.document().body[b] else {
+            panic!("段落");
+        };
+        p.runs.iter().position(|r| r.image.is_some()).unwrap()
+    };
+    e.resize_image(0, run_of(&e, 0), 3000, 4000).unwrap();
+    e.nudge_image(1, run_of(&e, 1), 5, -5).unwrap();
+    // 行内の画像を次の段落の末尾へ。
+    let to = Pos {
+        block: 1,
+        offset: 1,
+    };
+    e.move_image(0, run_of(&e, 0), to).unwrap();
+    let back = load_docx_bytes(save(&pkg, &e)).unwrap();
+    let pics = |b: usize| {
+        let Block::Paragraph(p) = &back.body[b] else {
+            panic!("段落");
+        };
+        back.pictures_of(p)
+            .map(|i| (i.size, i.offset))
+            .collect::<Vec<_>>()
+    };
+    assert!(pics(0).is_empty());
+    assert_eq!(
+        pics(1),
+        [
+            (Some((1000, 2000)), Some((15, 15))),
+            (Some((3000, 4000)), None)
+        ]
+    );
+    // 元に戻すと全部元どおり。
+    for _ in 0..3 {
+        assert!(e.undo());
+    }
+    let back = load_docx_bytes(save(&pkg, &e)).unwrap();
+    let Block::Paragraph(p) = &back.body[0] else {
+        panic!("段落");
+    };
+    assert_eq!(back.pictures_of(p).map(|i| i.size).collect::<Vec<_>>(), [Some((1000, 2000))]);
+}
