@@ -211,7 +211,8 @@ impl Viewer {
             let dt = now.saturating_duration_since(prev).as_secs_f32();
             // 0.1 秒より空いたら、指を置き直したとみなして速さに数えない。
             if dt < 0.1 && dy.abs() > FAST_SCROLL_PX_PER_SEC * dt {
-                self.settle_at = Some(now + SCROLL_SETTLE);
+                // 次の合図が来る前に「止まった」と判定しないように、間隔の 1.5 倍は待つ。
+                self.settle_at = Some(now + SCROLL_SETTLE.max(Duration::from_secs_f32(dt * 1.5)));
             }
         }
     }

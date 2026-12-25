@@ -177,8 +177,13 @@ fn viewer_fast_scroll_cancels_and_waits() {
     let t1 = t + Duration::from_millis(16);
     v.note_wheel(10.0, t1);
     assert_eq!(v.settle_left(t1), None);
-    let t2 = t1 + Duration::from_millis(16);
+    // 8ms 間隔: 合図の 1.5 倍（12ms）待つ。
+    let t2 = t1 + Duration::from_millis(8);
     v.note_wheel(-500.0, t2);
-    assert_eq!(v.settle_left(t2), Some(SCROLL_SETTLE));
-    assert_eq!(v.settle_left(t2 + SCROLL_SETTLE), None);
+    assert!(v.settle_left(t2 + Duration::from_millis(11)).is_some());
+    assert_eq!(v.settle_left(t2 + Duration::from_millis(13)), None);
+    // 4ms 間隔なら 10ms。
+    let t3 = t2 + Duration::from_millis(4);
+    v.note_wheel(-500.0, t3);
+    assert_eq!(v.settle_left(t3), Some(SCROLL_SETTLE));
 }

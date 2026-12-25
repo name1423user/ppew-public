@@ -20,13 +20,13 @@ pub fn image_of(p: &RenderedPage) -> Arc<Image> {
 /// 実際の窓で 100ページを順に表示したとき最大 527〜591MB だった。見えているページが上限を超える
 /// 倍率では、見えている分まで広げる（`fit`。追い出すと描き直しが止まらなくなる）。
 pub const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
-// ---- 速いスクロールの調整値（仮の値。るりあが触って決めたら、ここだけ直す） ----
+// ---- 速いスクロールの調整値（るりあが触って決めた値。2026-12-25） ----
 /// 先に出す低解像度の倍率の割合（本解像度の 1/4）。
 pub const LOW_RES_DIVISOR: f32 = 4.0;
 /// これより速いスクロール（画面の px/秒）の間は、低解像度だけを描く。
-pub const FAST_SCROLL_PX_PER_SEC: f32 = 3000.0;
-/// 速いスクロールが止まってから、本解像度を描き始めるまでの時間。
-pub const SCROLL_SETTLE: Duration = Duration::from_millis(120);
+pub const FAST_SCROLL_PX_PER_SEC: f32 = 5000.0;
+/// 速いスクロールが止まってから、本解像度を描き始めるまでの時間（合図の間隔のほうが長ければ、その 1.5 倍）。
+pub const SCROLL_SETTLE: Duration = Duration::from_millis(10);
 
 /// キー。倍率は 1/1000 単位に丸めて比べる。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
