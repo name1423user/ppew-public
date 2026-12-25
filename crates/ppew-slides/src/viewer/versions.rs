@@ -360,6 +360,7 @@ impl Viewer {
             let res = cx
                 .background_executor()
                 .spawn(async move {
+                    files::unpack(&path).map_err(|e| e.to_string())?;
                     open_first(&path).map_err(|e| ppew_slides::open::error_message(&path, &e))
                 })
                 .await;
@@ -507,7 +508,7 @@ impl Viewer {
             v.message = Some(why.to_string());
             return;
         }
-        let Ok(bytes) = std::fs::read(&old_at.0) else {
+        let Ok(bytes) = files::unpack(&old_at.0).and_then(|()| std::fs::read(&old_at.0)) else {
             v.message = Some(BROKEN.into());
             return;
         };
@@ -855,7 +856,9 @@ fn copy_version(from: &Path, current: &Path, to: PathBuf) -> Result<PathBuf, Str
     if files::same_file(current, &to) || in_backups {
         return Err(SAME_PATH.into());
     }
-    let bytes = std::fs::read(from).map_err(|e| e.to_string())?;
+    let bytes = files::unpack(from)
+        .and_then(|()| std::fs::read(from))
+        .map_err(|e| e.to_string())?;
     match files::write_unless_changed(&to, files::Stamp::read(&to), |f| f.write_all(&bytes)) {
         Ok(files::Saved::Done(_)) => Ok(to),
         _ => Err(autosave::MSG_FAILED.into()),

@@ -610,6 +610,7 @@ impl Autosave {
 
 /// 控えを読むだけで開く（UX-01）。控えの控えは作らず、控えのファイルには書かない。
 pub fn read_version(path: &Path) -> Result<Document, String> {
+    ppew_ui::files::unpack(path).map_err(|e| e.to_string())?;
     if let Some(md) = text_kind(path) {
         check_len(path)?;
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
@@ -645,7 +646,9 @@ pub fn copy_version(from: &Path, current: &Path, to: PathBuf) -> Result<PathBuf,
     if current == to || same_file(current, &to) || in_backups {
         return Err(MSG_SAME_PATH.into());
     }
-    let bytes = std::fs::read(from).map_err(|e| e.to_string())?;
+    let bytes = ppew_ui::files::unpack(from)
+        .and_then(|()| std::fs::read(from))
+        .map_err(|e| e.to_string())?;
     match ppew_ui::files::write_unless_changed(&to, Stamp::read(&to), |f| f.write_all(&bytes)) {
         Ok(Saved::Done(_)) => Ok(to),
         _ => Err(MSG_FAILED.into()),

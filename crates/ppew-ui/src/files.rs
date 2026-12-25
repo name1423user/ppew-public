@@ -1,7 +1,7 @@
 //! ファイルの安全な扱い（自動保存の控え・外での変更の見張り・一時ファイルに書いて差し替え）。
 //! Slides（PLAN M4-T02・M4-T03）から移し、Sheets（PLAN M5-T02）と共用する。GPUI に依存しない。
 //!
-//! - 開いた時点の元ファイルを控えフォルダへ写す。同じファイルの控えは最新 `KEEP` 個、
+//! - 開いた時点の元ファイルを控えフォルダへ写す。同じファイルの控えは最新 `KEEP` 個（直前と中身が同じなら増やさない）、
 //!   `MAX_AGE`（30日）より古い控えは起動時に消す。
 //! - 開いているファイルの更新時刻と大きさを `POLL`（1秒）ごとに見る（新しい依存を足さない）。
 //!
@@ -10,10 +10,14 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::hash::{BuildHasher, Hasher};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::backup_store;
+/// 控えを読む前に呼ぶ（古い控えは塊の一覧になっている。D-197）。
+pub use crate::backup_store::unpack;
 
 /// 手が止まってから保存するまで。
 pub const DELAY: Duration = Duration::from_secs(2);
@@ -180,12 +184,56 @@ fn keep_backup(
         }
     };
     same.sort_by_key(|(_, _, t)| std::cmp::Reverse(*t));
-    for (path, _, _) in same.into_iter().skip(KEEP) {
-        if let Err(e) = fs::remove_file(&path) {
+    // 中身が同じ直前の控えは新しい方に置き換える（開き直すだけで10個が同じ中身で埋まり、場所も10倍使うため）。
+    if let Some(i) = same.iter().position(|(p, _, _)| *p != dest)
+        && same_content(&same[i].0, &dest).unwrap_or(false)
+        && fs::remove_file(&same[i].0).is_ok()
+    {
+        same.remove(i);
+    }
+    for (path, _, _) in same.iter().skip(KEEP) {
+        if let Err(e) = fs::remove_file(path) {
             eprintln!("古い控えを消せませんでした: {e}");
         }
     }
+    // 一番新しい控え（`dest`）は写しのまま、古いものは塊に分ける（D-197）。失敗してもそのまま残る。
+    for (path, _, _) in same.iter().take(KEEP).filter(|(p, _, _)| *p != dest) {
+        if let Err(e) = backup_store::pack(path) {
+            eprintln!("古い控えを小さくできませんでした: {e}");
+        }
+    }
+    sweep_chunks(dir, SystemTime::now());
     Ok(dest)
+}
+
+fn sweep_chunks(dir: &Path, now: SystemTime) {
+    let done = list(dir).and_then(|l| {
+        let paths: Vec<_> = l.into_iter().map(|(p, _, _)| p).collect();
+        backup_store::sweep(&paths, dir, now)
+    });
+    if let Err(e) = done {
+        eprintln!("使わなくなった控えの塊を消せませんでした: {e}");
+    }
+}
+
+/// 2つのファイルの中身が同じか（大きいファイルを丸ごと持たないように少しずつ比べる）。
+fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
+    let (mut a, mut b) = (File::open(a)?, File::open(b)?);
+    let mut left = a.metadata()?.len();
+    if left != b.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut x, mut y) = (vec![0; 64 << 10], vec![0; 64 << 10]);
+    while left > 0 {
+        let n = left.min(x.len() as u64) as usize;
+        a.read_exact(&mut x[..n])?;
+        b.read_exact(&mut y[..n])?;
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+        left -= n as u64;
+    }
+    Ok(true)
 }
 
 /// `MAX_AGE` より古い控えを消す（起動時）。消した数を返す。消せないものは飛ばして続ける。
@@ -200,6 +248,7 @@ pub fn prune_expired(dir: &Path, now: SystemTime) -> io::Result<usize> {
             }
         }
     }
+    sweep_chunks(dir, now);
     Ok(n)
 }
 
@@ -685,6 +734,27 @@ mod tests {
     }
 
     #[test]
+    fn backup_same_content_replaces_the_previous_one() {
+        let dir = tmp("same");
+        let f = dir.join("a.csv");
+        let bdir = dir.join("b");
+        let t0 = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        // 大きさが同じで中身が違うもの（最後の1バイトだけ）は残す。
+        let mut body = vec![7u8; 200_000];
+        for (i, last) in [1u8, 1, 2, 2, 1].into_iter().enumerate() {
+            *body.last_mut().unwrap() = last;
+            fs::write(&f, &body).unwrap();
+            let t = t0 + Duration::from_secs(i as u64);
+            backup_in(&bdir, &f, t, "sheets", "csv").unwrap();
+        }
+        let mut times: Vec<u128> = list(&bdir).unwrap().iter().map(|x| x.2).collect();
+        times.sort();
+        let at = |s| millis(t0 + Duration::from_secs(s));
+        assert_eq!(times, [at(1), at(3), at(4)]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn backup_keeps_exactly_keep_and_drops_one_over() {
         let dir = tmp("keep");
         let f = dir.join("a.csv");
@@ -692,6 +762,7 @@ mod tests {
         let bdir = dir.join("b");
         let t0 = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
         for i in 0..KEEP as u64 {
+            fs::write(&f, [i as u8]).unwrap();
             backup_in(&bdir, &f, t0 + Duration::from_secs(i), "sheets", "xlsx").unwrap();
         }
         assert_eq!(
@@ -699,6 +770,7 @@ mod tests {
             KEEP,
             "ちょうど KEEP 個は消さない"
         );
+        fs::write(&f, b"new").unwrap();
         let made = backup_in(
             &bdir,
             &f,

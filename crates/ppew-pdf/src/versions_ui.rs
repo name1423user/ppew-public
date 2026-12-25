@@ -337,6 +337,7 @@ impl PdfApp {
             let res = cx
                 .background_executor()
                 .spawn(async move {
+                    files::unpack(&path).map_err(|_| BROKEN)?;
                     match page_view::open_document_with(&path, pw) {
                         Ok(page_view::Opened::Doc(old)) => {
                             let diff = doc_diff(&old, &live, &annots);
@@ -770,6 +771,7 @@ fn prepare_restore(
         &Limits::default(),
     )
     .map_err(|_| BROKEN)?;
+    files::unpack(from).map_err(|_| BROKEN)?;
     let data = Arc::new(read_pdf(from).map_err(|_| BROKEN)?);
     let doc = match pw {
         Some(p) => page_view::document_with_password(data, p).ok(),
@@ -788,7 +790,9 @@ fn copy_version(from: &Path, current: &Path, to: PathBuf) -> Result<PathBuf, &'s
     if files::same_file(current, &to) || in_backups {
         return Err(SAME_PATH);
     }
-    let bytes = std::fs::read(from).map_err(|_| BROKEN)?;
+    let bytes = files::unpack(from)
+        .and_then(|()| std::fs::read(from))
+        .map_err(|_| BROKEN)?;
     match files::write_unless_changed(&to, files::Stamp::read(&to), |f| f.write_all(&bytes)) {
         Ok(files::Saved::Done(_)) => Ok(to),
         _ => Err(autosave::ERR_SAVE),
