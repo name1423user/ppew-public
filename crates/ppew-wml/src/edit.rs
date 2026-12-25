@@ -667,6 +667,9 @@ impl Editor {
                 _ => None,
             });
             let has = |p: &Paragraph| {
+                if p.runs.iter().any(|r| r.image == Some(i)) {
+                    return true;
+                }
                 let (Some(o), Some(img)) = (origin, self.doc.images.get(i)) else {
                     return false;
                 };
@@ -857,6 +860,13 @@ impl Editor {
                 if to.block > from.block {
                     // 消した範囲にあったランの画像は引き継がない
                     for &i in &last.images {
+                        // ランで分かる画像は、残ったランにあるかで決める（移した画像は元の番号では引けない）
+                        if last.runs.iter().any(|r| r.image == Some(i)) {
+                            if p.runs.iter().any(|r| r.image == Some(i)) && !p.images.contains(&i) {
+                                p.images.push(i);
+                            }
+                            continue;
+                        }
                         let ran = self.doc.images.get(i).map(|img| img.source.index);
                         let at: usize = last
                             .runs
@@ -989,6 +999,9 @@ impl Editor {
                 refresh_marks(&mut left);
                 refresh_marks(&mut right);
                 keep_joined(&mut right.runs, &p.runs);
+                // つないだ印は後ろへ（段落の終わり＝節の区切りは後ろの段落が持つ）
+                left.runs
+                    .retain(|r| !(r.source.index == usize::MAX && r.text.is_empty()));
                 right.fields.clear();
                 self.divide_source(&mut left, &mut right);
                 Step::Body(

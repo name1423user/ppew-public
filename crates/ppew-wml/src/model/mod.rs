@@ -63,14 +63,17 @@ impl Paragraph {
 impl Document {
     /// 段落の読み込んだ画像（直した大きさと位置を当てた写し）。
     pub fn pictures_of<'a>(&'a self, p: &'a Paragraph) -> impl Iterator<Item = Image> + 'a {
-        p.images.iter().filter_map(move |&i| {
+        // 並びはランの順（つないだり移したりした後も、開き直した時と同じ重なりになる）。
+        let at = |i: usize| p.runs.iter().position(|r| r.image == Some(i));
+        let mut order: Vec<(usize, usize)> = p
+            .images
+            .iter()
+            .map(|&i| (at(i).unwrap_or(usize::MAX), i))
+            .collect();
+        order.sort_by_key(|o| o.0);
+        order.into_iter().filter_map(move |(run, i)| {
             let mut img = self.images.get(i)?.clone();
-            if let Some(e) = p
-                .runs
-                .iter()
-                .find(|r| r.image == Some(i))
-                .and_then(|r| r.picture)
-            {
+            if let Some(e) = p.runs.get(run).and_then(|r| r.picture) {
                 img.size = e.size.or(img.size);
                 img.offset = e.offset.or(img.offset);
             }

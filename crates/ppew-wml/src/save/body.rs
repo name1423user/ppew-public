@@ -687,20 +687,17 @@ fn with_sect(ppr: Vec<u8>, pfx: &str, sect: &[u8]) -> Vec<u8> {
 
 /// つないだ段落の節の区切り。`None` はつないでいない（自分の `pPr` のまま）。
 /// `Some` は後ろの段落の区切りに差し替える（Word と同じく、消した段落記号の区切りは消える）。
-fn joined_sect(
-    xml: &[u8],
-    p: &Paragraph,
-    own: Option<&Paragraph>,
-    sib: Siblings,
-) -> Option<Option<Vec<u8>>> {
+fn joined_sect(xml: &[u8], p: &Paragraph, sib: Siblings) -> Option<Option<Vec<u8>>> {
     let (part, j) = p.break_source();
-    let own = own?;
-    if (part, j) == (own.source.part.as_str(), own.source.index) || part != own.source.part {
+    if (part, j) == (p.source.part.as_str(), p.source.index) {
         return None;
     }
     let (Some(Block::Paragraph(o)), Some(raw)) = (sib.orig.get(j), sib.raw.get(j)) else {
         return None;
     };
+    if o.source.part != part {
+        return None;
+    }
     // 割って残っている段落の区切りは、その段落が持つ。
     if sib
         .scan()
@@ -1385,7 +1382,7 @@ pub(super) fn paragraph_xml<'a>(
     }
     let sect = match sib.removed.contains(&p.break_source()) {
         true => Some(None),
-        false => joined_sect(xml, p, own, sib),
+        false => joined_sect(xml, p, sib),
     };
     // 移し印の指す段落にランでない子（ブックマークなど）があれば、作り直して引き継ぐ
     let carries = p.runs.iter().any(|r| {
@@ -1633,7 +1630,11 @@ fn block_xml<'a>(
         .then_some(src.index)
         .filter(|i| *i < orig.len() && *i < raw_kids.len());
     match (at, b) {
-        (Some(i), _) if orig[i] == *b => {
+        // 節の区切りが消えた段落は、中身が同じでも書き直す
+        (Some(i), _)
+            if orig[i] == *b
+                && !matches!(b, Block::Paragraph(p) if sib.removed.contains(&p.break_source())) =>
+        {
             out.extend_from_slice(&xml[raw_kids[i].start..raw_kids[i].end])
         }
         (Some(i), Block::Paragraph(p)) => {
