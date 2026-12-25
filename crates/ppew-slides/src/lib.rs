@@ -5,6 +5,7 @@ pub mod autosave;
 pub use ppew_ui::canvas;
 pub mod command_palette;
 pub mod comments_panel;
+pub mod connector;
 pub mod external;
 pub mod find_replace;
 pub mod insert;

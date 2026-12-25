@@ -50,7 +50,10 @@ impl Viewer {
         if self.reading() {
             return;
         }
-        self.go(index, cx);
+        // 複数選んだスライドの上なら、選んだままメニューを開く。
+        if !matches!(&self.phase, Phase::Ready(d) if d.marked.contains(&index)) {
+            self.go(index, cx);
+        }
         let Phase::Ready(doc) = &self.phase else {
             return;
         };

@@ -13,6 +13,7 @@ use ppew_core::model::{
 };
 use ppew_core::package::{Limits, Package, open_package, open_package_bytes};
 use ppew_ooxml::{load_presentation, save_presentation_to_vec};
+use ppew_slides::connector;
 use ppew_slides::insert::{self, ChartPreset, Insert, ShapePreset};
 use ppew_slides::inspector::{self as ins, Field, TableAction, TransitionChoice};
 use ppew_slides::slide_ops;
@@ -246,6 +247,16 @@ fn pick_pos(r: &mut Rng, body: &TextBody) -> Option<TextPos> {
 const WORDS: [&str; 7] = ["あ", "資料 ", "A&B<c>", "  ", "1,234", "\"引用\"", "𠮷🎉"];
 
 /// 操作を1つ作る。作れないときは空。
+/// `s` と次のスライド（昇順）。
+fn two_slides(s: usize, count: usize) -> Vec<usize> {
+    let mut v = vec![s];
+    if count > 1 {
+        v.push((s + 1) % count);
+    }
+    v.sort_unstable();
+    v
+}
+
 fn random_ops(r: &mut Rng, p: &Presentation, pkg: &Package, slide: &mut usize) -> Vec<Op> {
     *slide = (*slide).min(p.slides.len().saturating_sub(1));
     if p.slides.is_empty() {
@@ -263,20 +274,28 @@ fn random_ops(r: &mut Rng, p: &Presentation, pkg: &Package, slide: &mut usize) -
         Some(Color::rgb(255, 0, 0)),
         Some(Color::rgb(0, 128, 64)),
     ][r.next(3)];
+    // 線があれば、ときどき端を図形の接続点へ動かす
+    let shapes = &p.slides[*slide].shapes;
+    if let Some(i) = shapes
+        .iter()
+        .position(|x| !x.inherited && connector::is_connector(x))
+        && r.next(4) == 0
+        && let to = connector::sites(&p.slides[*slide])
+        && !to.is_empty()
+    {
+        let to = to[r.next(to.len())].at;
+        let new = connector::moved_end(&p.slides[*slide], &shapes[i], r.next(2), to);
+        return vec![Op::ReplaceShape {
+            shape: ShapeAddr::top(*slide, i),
+            new: Box::new(new),
+        }];
+    }
     match r.next(20) {
         // 図形を足す
         0 | 1 => {
             let what = match r.next(5) {
                 0 => Insert::Text,
-                1 => Insert::Shape(
-                    [
-                        ShapePreset::Rect,
-                        ShapePreset::RoundRect,
-                        ShapePreset::Ellipse,
-                        ShapePreset::Triangle,
-                        ShapePreset::RightArrow,
-                    ][r.next(5)],
-                ),
+                1 => Insert::Shape(ShapePreset::ALL[r.next(ShapePreset::ALL.len())]),
                 2 => match insert::check_image(PNG.to_vec()) {
                     Ok(i) => Insert::Image(i),
                     Err(e) => panic!("{e}"),
@@ -463,17 +482,16 @@ fn random_ops(r: &mut Rng, p: &Presentation, pkg: &Package, slide: &mut usize) -
                 .ok()
                 .map(|x| x.0),
         ),
-        13 => vec![Op::InsertSlide {
-            index: s + 1,
-            slide: Box::new(slide_ops::duplicate(&p.slides[s])),
-        }],
-        14 if p.slides.len() > 1 => vec![Op::DeleteSlide { index: s }],
-        15 => one(slide_ops::move_op(
-            s,
-            r.next(p.slides.len()),
-            p.slides.len(),
-        )),
-        // スライドの設定
+        // 一覧で2枚選んだのと同じ並び（s と、その次）
+        13 => slide_ops::duplicate_ops(&p.slides, &two_slides(s, p.slides.len())).0,
+        14 if p.slides.len() > 2 => slide_ops::delete_ops(&two_slides(s, p.slides.len())),
+        15 => {
+            let set = two_slides(s, p.slides.len());
+            let to = r.next(p.slides.len());
+            slide_ops::move_many_ops(p.slides.len(), &set, s, to)
+                .map(|x| x.0)
+                .unwrap_or_default()
+        }
         16 => one(ins::background_op(p, s, color)),
         17 => one(ins::layout_op(p, s, r.next(p.layouts.len()))),
         18 => one(ins::transition_op(p, s, TransitionChoice::ALL[r.next(4)])),
@@ -537,10 +555,20 @@ fn run(seed: u64, fixture: &str, steps: usize) -> Result<(), String> {
                         }
                         _ => None,
                     };
+                    let touched = connector::touched(&pres.slides, std::slice::from_ref(&op));
                     // 断られる操作（番号が合わないなど）は画面でも断るので続ける
                     if let Err(e) = history.apply(&mut pres, op) {
                         log.push(format!("  -> {e:?}"));
-                    } else if let Some(t) = typed {
+                        continue;
+                    }
+                    // 画面と同じく、つないだ線を合わせる
+                    let follow = connector::follow_touched(&pres.slides, &touched);
+                    if !follow.is_empty() {
+                        history
+                            .apply_merged(&mut pres, follow)
+                            .map_err(|e| format!("{e:?}"))?;
+                    }
+                    if let Some(t) = typed {
                         // 画面と同じく、打った後は枠を伸ばすか縮小率を直す
                         let ops = grow_ops(&pres, &mut fonts, &t);
                         if !ops.is_empty() {

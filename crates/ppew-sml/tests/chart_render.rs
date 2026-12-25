@@ -7,6 +7,7 @@ mod chart_render {
     use ppew_core::model::{Chart, ChartKind, ChartSeries};
     use ppew_core::package::{Limits, open_package_bytes};
     use ppew_ooxml::{PartChanges, save_with_changes_to_vec};
+    use ppew_sml::SheetPicture;
     use ppew_sml::{
         CHART_RANGE_MAX_CELLS, CellAnchor, ChartAnchor, ChartContent, Edit, SheetChart, Value,
         Workbook, open_xlsx_bytes, save_xlsx_preserving,
@@ -133,7 +134,16 @@ mod chart_render {
             chart(two(24, 5, 29, 20), "chartEx1", kind("cx:chart")),
             // 関係の無い r:id
             chart(two(24, 22, 29, 37), "", ChartContent::Broken),
-            // 画像のアンカー（30,5）は含めない。3D は未対応の枠
+            // 画像のアンカー（30,5）。関係の無い r:embed・大きさの無い spPr は表示できない写真のまま
+            chart(
+                two(30, 5, 32, 8),
+                "",
+                ChartContent::Picture(SheetPicture {
+                    data: Vec::new().into(),
+                    format: None,
+                }),
+            ),
+            // 3D は未対応の枠
             chart(two(30, 22, 35, 37), "chart10", kind("bar3DChart")),
         ]
     }
@@ -185,7 +195,7 @@ mod chart_render {
         let q = anchors_of(q_charts(5.0));
         // 一番下・右のアンカー（chart10 の to = 行 38・列 36、chartEx1 の to = 行 21・列 30）も入る
         assert_eq!(data[8], two(24, 5, 29, 20));
-        assert_eq!(data[10], two(30, 22, 35, 37));
+        assert_eq!(data[11], two(30, 22, 35, 37));
         assert_eq!(sheet_anchors(&wb), vec![data.clone(), q.clone()]);
         assert_eq!(wb.chart_anchors(2), vec![]);
         assert_eq!(wb.chart_anchors(99), vec![]);

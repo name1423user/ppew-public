@@ -41,7 +41,7 @@ pub const DISCARD: &str = "保存せずに閉じる";
 pub const CANCEL: &str = "やめる";
 
 /// CSV に残らない変更があるときの帯と、閉じる前の問いの説明。
-pub const MSG_CSV_DROPS: &str = "CSV には値だけを保存します。数式・書式・結合・グラフ・追加したシートなどは残りません。残すには「別名で保存」で .xlsx にしてください";
+pub const MSG_CSV_DROPS: &str = "CSV には値だけを保存します。数式・書式・結合・グラフ・画像・追加したシートなどは残りません。残すには「別名で保存」で .xlsx にしてください";
 
 /// 閉じる（⌘W・閉じるボタン・⌘Q）ときにすること。
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,5 +1,5 @@
-//! シートの中のグラフ（M4-T01）。xl/drawings のアンカーと、xl/charts の部品（ppew-ooxml の
-//! `read_chart_part`）を読む。系列の値は呼ぶたびに `c:f` の今のセルで読み直す（D-051）。
+//! シートの中のグラフ（M4-T01）と写真。xl/drawings のアンカーと、xl/charts の部品（ppew-ooxml の
+//! `read_chart_part`）・xl/media の画像を読む。写真はグラフと同じ並び・同じ操作（移動・削除・元に戻す）。系列の値は呼ぶたびに `c:f` の今のセルで読み直す（D-051）。
 //!
 //! 作成・変更・移動・削除は edit/chart.rs（`Edit::AddChart` など）、保存は chart_save.rs。
 //! 変えていないグラフの drawing・chart の部品は元のバイトのまま残す。
@@ -11,6 +11,7 @@ use ppew_ooxml::{SeriesRefs, read_chart_part};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// 1つの参照で読むセルの数の上限（ちょうどは読む、超えたら保存値に戻す）。
 pub const CHART_RANGE_MAX_CELLS: u64 = 100_000;
@@ -43,13 +44,56 @@ pub enum ChartContent {
     Unsupported(String),
     /// 部品が無い・XML が壊れている（枠を出す。ファイルは開ける）。
     Broken,
+    /// 写真（アンカー直下の `xdr:pic`）。
+    Picture(SheetPicture),
+}
+
+/// 表の上の写真。
+#[derive(Clone, PartialEq)]
+pub struct SheetPicture {
+    /// 画像の中身（向きを EXIF で持つ JPEG は立て直したもの）。部品が無い・読み込みの上限超えは空。
+    /// 画面が復号するときは `ppew_core::image::drawable` を通す（GIF は最初のコマだけ）。
+    pub data: Arc<[u8]>,
+    /// `png`・`jpeg`・`gif`。`None` は表示できない画像（EMF など・壊れたもの・上限超え。ファイルには残る）。
+    pub format: Option<&'static str>,
+}
+
+impl SheetPicture {
+    fn broken() -> Self {
+        SheetPicture {
+            data: Arc::from([]),
+            format: None,
+        }
+    }
+
+    /// 部品を読む。描けない形式はそのままの中身で `format: None`。
+    fn read(pkg: &Package, part: &str) -> Self {
+        let Ok(data) = pkg.read_part_shared(part) else {
+            return Self::broken();
+        };
+        match ppew_core::image::check_image(data.to_vec()) {
+            Ok(c) => SheetPicture {
+                data: c.data,
+                format: Some(c.ext),
+            },
+            Err(_) => SheetPicture { data, format: None },
+        }
+    }
+}
+
+/// 中身の長さだけを出す（画像の中身をログに流さない）。
+impl std::fmt::Debug for SheetPicture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let len = self.data.len();
+        write!(f, "SheetPicture({:?}, {len} bytes)", self.format)
+    }
 }
 
 /// シートの上の1つのグラフ。
 #[derive(Debug, Clone, PartialEq)]
 pub struct SheetChart {
     pub anchor: ChartAnchor,
-    /// グラフの部品名（`/xl/charts/chart1.xml`）。無いときは空。
+    /// グラフの部品名（`/xl/charts/chart1.xml`）・写真の部品名（`/xl/media/image1.png`）。無いときは空。
     pub part: String,
     pub content: ChartContent,
     /// 値の軸の目盛り線があるか（`ppew_core` の `Chart` に欄が無いので、描く側がこれを見る）。
@@ -91,8 +135,14 @@ pub(crate) struct StoredChart {
     pub(crate) origin: Option<(String, usize)>,
 }
 
+impl ChartContent {
+    pub(crate) fn is_picture(&self) -> bool {
+        matches!(self, ChartContent::Picture(_))
+    }
+}
+
 impl Workbook {
-    /// シート `sheet` のグラフ（drawing の中の並び順）。範囲外のシートは空。
+    /// シート `sheet` のグラフ・写真（drawing の中の並び順）。範囲外のシートは空。
     /// 系列名・分類・値は `c:f` の今のセルの値（読めない参照は保存値のまま）。
     /// シートの追加・削除・並べ替えの後も、開いた時にそのグラフを持っていたシートに付いて回る。
     pub fn charts(&self, sheet: u32) -> Vec<SheetChart> {
@@ -217,7 +267,8 @@ impl Workbook {
         let Ok(paths) = crate::save::sheet_paths(pkg) else {
             return;
         };
-        let mut drawings: HashMap<String, Vec<(ChartAnchor, String, bool)>> = HashMap::new();
+        let mut drawings: HashMap<String, Vec<(ChartAnchor, String, Obj)>> = HashMap::new();
+        let mut pictures: HashMap<String, SheetPicture> = HashMap::new();
         let mut parts: HashMap<String, PartRead> = HashMap::new();
         let (mut count, mut bytes, mut over) = (0usize, 0u64, false);
         let mut charts = Vec::with_capacity(paths.len());
@@ -230,15 +281,36 @@ impl Workbook {
                 let list = drawings
                     .entry(drawing.clone())
                     .or_insert_with(|| drawing_charts(pkg, &drawing));
-                for (nth, (anchor, part, chartex)) in list.iter().enumerate() {
+                for (nth, (anchor, part, obj)) in list.iter().enumerate() {
                     if count >= limits.max_charts {
                         over = true;
                         break;
                     }
                     count += 1;
-                    let mut read = if part.is_empty() {
+                    let mut read = if *obj == Obj::Picture {
+                        // 同じ部品は1回だけ読んで中身を共有し、上限も1回だけ数える
+                        let picture = match pictures.get(part) {
+                            Some(p) => p.clone(),
+                            None => {
+                                let size = pkg.part_size(part).unwrap_or(0);
+                                if bytes.saturating_add(size) > limits.max_chart_bytes {
+                                    over = true;
+                                    SheetPicture::broken()
+                                } else {
+                                    let p = SheetPicture::read(pkg, part);
+                                    bytes += p.data.len() as u64;
+                                    pictures.insert(part.clone(), p.clone());
+                                    p
+                                }
+                            }
+                        };
+                        PartRead {
+                            content: ChartContent::Picture(picture),
+                            ..PartRead::broken()
+                        }
+                    } else if part.is_empty() {
                         PartRead::broken()
-                    } else if *chartex {
+                    } else if *obj == Obj::Chartex {
                         // chartex（ウォーターフォール・サンバーストなど）は描かない
                         PartRead {
                             content: ChartContent::Unsupported("cx:chart".into()),
@@ -253,7 +325,13 @@ impl Workbook {
                     let w = read.weight();
                     if bytes.saturating_add(w) > limits.max_chart_bytes {
                         over = true;
-                        read = PartRead::broken();
+                        read = match read.content {
+                            ChartContent::Picture(_) => PartRead {
+                                content: ChartContent::Picture(SheetPicture::broken()),
+                                ..PartRead::broken()
+                            },
+                            _ => PartRead::broken(),
+                        };
                     } else {
                         bytes += w;
                     }
@@ -346,10 +424,18 @@ pub(crate) fn rels(pkg: &Package, part: &str) -> Vec<(String, String, String)> {
 }
 
 /// グラフが多すぎて一部を読まなかったときの警告。
-pub const MSG_TOO_MANY_CHARTS: &str = "グラフが多すぎるため、一部のグラフは表示していません";
+pub const MSG_TOO_MANY_CHARTS: &str = "グラフ・画像が多すぎるため、一部は表示していません";
 
-/// drawing の中のグラフ: (位置, グラフの部品名（無ければ空）, chartex か)。読めなければ空。
-fn drawing_charts(pkg: &Package, drawing: &str) -> Vec<(ChartAnchor, String, bool)> {
+/// アンカーの中身。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Obj {
+    Chart,
+    Chartex,
+    Picture,
+}
+
+/// drawing の中のグラフ・写真: (位置, 部品名（無ければ空）, 中身)。読めなければ空。
+fn drawing_charts(pkg: &Package, drawing: &str) -> Vec<(ChartAnchor, String, Obj)> {
     let Ok(xml) = pkg.read_xml_part(drawing) else {
         return Vec::new();
     };
@@ -423,7 +509,8 @@ impl PartRead {
                         .sum::<usize>()
             }
             ChartContent::Unsupported(k) => k.len(),
-            ChartContent::Broken => 0,
+            // 写真の中身は共有するので、読んだときに1回だけ数える（`read_charts`）
+            ChartContent::Broken | ChartContent::Picture(_) => 0,
         };
         (256 + refs + content + text(&self.titles.0) + text(&self.titles.1)) as u64
     }
@@ -448,8 +535,10 @@ fn chart_content(pkg: &Package, part: &str) -> (ChartContent, Vec<SeriesRefs>) {
     (ChartContent::Chart(chart), refs)
 }
 
-/// drawing の中のアンカーのうちグラフのもの: (位置, グラフの r:id, chartex か)。壊れた所で読むのをやめる。
-fn anchors(xml: &[u8]) -> Vec<(ChartAnchor, String, bool)> {
+/// drawing の中のアンカーのうちグラフか写真（直下の `xdr:pic` の `r:embed`。`r:link` の外部画像は
+/// 読まない）のもの: (位置, r:id, 中身)。壊れた所で読むのをやめる。chart_save の `chart_anchors` と
+/// 同じ数え方にする。
+fn anchors(xml: &[u8]) -> Vec<(ChartAnchor, String, Obj)> {
     #[derive(Default)]
     struct Cur {
         kind: String,
@@ -458,6 +547,12 @@ fn anchors(xml: &[u8]) -> Vec<(ChartAnchor, String, bool)> {
         ext: (i64, i64),
         pos: (i64, i64),
         rid: Option<(String, bool)>,
+        /// 直下の pic の r:embed。
+        embed: Option<String>,
+        /// pic の `spPr` の大きさ。
+        size: (i64, i64),
+        /// 列幅・行高を変えても伸ばさない置き方（`editAs` が oneCell・absolute）。
+        fixed: bool,
     }
     let mut out = Vec::new();
     let mut r = Reader::from_reader(xml);
@@ -477,6 +572,8 @@ fn anchors(xml: &[u8]) -> Vec<(ChartAnchor, String, bool)> {
                 if cur.is_none() && is_anchor {
                     cur = Some(Cur {
                         kind: name.clone(),
+                        fixed: crate::print::get(&a, "editAs")
+                            .is_some_and(|v| v == "oneCell" || v == "absolute"),
                         ..Default::default()
                     });
                 } else if let Some(c) = cur.as_mut() {
@@ -497,6 +594,22 @@ fn anchors(xml: &[u8]) -> Vec<(ChartAnchor, String, bool)> {
                             }
                         }
                         _ => {}
+                    }
+                    // アンカーの直下からの並びが `tail` か
+                    let under = |tail: &[&str]| {
+                        path.len() > tail.len()
+                            && path[path.len() - tail.len() - 1] == c.kind
+                            && path[path.len() - tail.len()..].iter().eq(tail)
+                    };
+                    if name == "blip"
+                        && c.embed.is_none()
+                        && under(&["pic", "blipFill"])
+                        && !path.iter().any(|p| p == "Fallback")
+                    {
+                        c.embed = crate::print::get(&a, "embed").map(str::to_string);
+                    }
+                    if name == "ext" && under(&["pic", "spPr", "xfrm"]) {
+                        c.size = (num("cx").unwrap_or(0), num("cy").unwrap_or(0));
                     }
                 }
                 if matches!(ev, Event::Empty(_)) {
@@ -532,13 +645,25 @@ fn anchors(xml: &[u8]) -> Vec<(ChartAnchor, String, bool)> {
             _ => {}
         }
         buf.clear();
-        // アンカーの終わり: グラフを含むものだけ残す
+        // アンカーの終わり: グラフか写真を含むものだけ残す
         if closed.is_some()
             && closed == cur.as_ref().map(|c| c.kind.clone())
             && let Some(c) = cur.take()
-            && let Some((rid, chartex)) = c.rid
+            && let Some((rid, obj)) = match (&c.rid, &c.embed) {
+                (Some((id, true)), _) => Some((id.clone(), Obj::Chartex)),
+                (Some((id, false)), _) => Some((id.clone(), Obj::Chart)),
+                (None, Some(id)) => Some((id.clone(), Obj::Picture)),
+                (None, None) => None,
+            }
         {
+            // セルに合わせて伸ばさない写真は、大きさを持つ1セルの置き方にする
+            let fixed = obj == Obj::Picture && c.fixed && c.size.0 > 0 && c.size.1 > 0;
             let anchor = match c.kind.as_str() {
+                "twoCellAnchor" if fixed => ChartAnchor::OneCell {
+                    from: c.from,
+                    cx: c.size.0,
+                    cy: c.size.1,
+                },
                 "twoCellAnchor" => ChartAnchor::TwoCell {
                     from: c.from,
                     to: c.to,
@@ -555,7 +680,7 @@ fn anchors(xml: &[u8]) -> Vec<(ChartAnchor, String, bool)> {
                     cy: c.ext.1,
                 },
             };
-            out.push((anchor, rid, chartex));
+            out.push((anchor, rid, obj));
         }
     }
     out
@@ -592,7 +717,7 @@ mod tests {
         };
         assert_eq!(
             got,
-            vec![(ChartAnchor::TwoCell { from, to }, "rId1".into(), false)]
+            vec![(ChartAnchor::TwoCell { from, to }, "rId1".into(), Obj::Chart)]
         );
     }
 
@@ -632,7 +757,10 @@ mod tests {
             cx: 3,
             cy: 4,
         };
-        assert_eq!(anchors(xml.as_bytes()), vec![(want, "rId1".into(), false)]);
+        assert_eq!(
+            anchors(xml.as_bytes()),
+            vec![(want, "rId1".into(), Obj::Chart)]
+        );
     }
 
     #[test]

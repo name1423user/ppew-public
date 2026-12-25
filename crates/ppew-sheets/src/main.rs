@@ -26,6 +26,7 @@ mod grid;
 mod pdf_export;
 #[cfg(test)]
 mod perf;
+mod picture_ui;
 mod pivot_ui;
 mod preflight_ui;
 mod print_ui;
@@ -537,13 +538,71 @@ impl SheetsApp {
     /// 落としたファイルを開く。起動画面ならこのウィンドウで、ほかは新しいウィンドウで（今の表は置き換えない）。
     // mutants: untested — GPUI のドロップとウィンドウの配線
     fn drop_files(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
-        for path in paths.iter().cloned() {
+        let (pictures, files): (Vec<PathBuf>, Vec<PathBuf>) = paths
+            .iter()
+            .cloned()
+            .partition(|p| picture_ui::is_picture_path(p));
+        self.drop_pictures(&pictures, window, cx);
+        for path in files {
             if matches!(self.phase, Phase::Start { .. }) {
                 self.open(path, window, cx);
             } else {
                 cx.defer(|cx| open_window(Some(path.into_os_string()), cx));
             }
         }
+    }
+
+    /// 落とした写真を、落とした所のセルに入れる。
+    // mutants: untested — GPUI のドロップの配線。入れ方は picture_ui でテスト済み
+    fn drop_pictures(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        let l = self.layout(window);
+        let at = window.mouse_position();
+        if let Phase::Ready(b) = &mut self.phase {
+            let (x, y) = sheet_view::to_grid(&l, f32::from(at.x), f32::from(at.y));
+            let fz = b.panes();
+            let src = &*b.sheets[b.active].1;
+            if let Some(hit) = b.state.hit_test(x, y, src, fz)
+                && b.commit_edit()
+            {
+                let src = &*b.sheets[b.active].1;
+                b.state.select(hit.0, hit.1, src, l.view(), fz);
+                b.sel.collapse();
+            }
+        } else {
+            return;
+        }
+        self.insert_pictures(paths, cx);
+    }
+
+    // mutants: untested — cx.notify の配線。読み方・入れ方は picture_ui でテスト済み
+    fn insert_pictures(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        let files = paths.iter().map(|p| picture_ui::read_picture(p)).collect();
+        if let Phase::Ready(b) = &mut self.phase {
+            b.add_pictures(files);
+            cx.notify();
+        }
+    }
+
+    // mutants: untested — ファイルの選択画面（prompt_for_paths）の結果を insert_pictures に渡すだけ
+    fn prompt_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let got = rx.await;
+            let _ = this.update(cx, |v, cx| match got {
+                Ok(Ok(Some(paths))) => v.insert_pictures(&paths, cx),
+                Ok(Err(e)) => v.dialog_failed(&format!("{e:#}"), cx),
+                _ => {}
+            });
+        })
+        .detach();
     }
 
     // mutants: untested — ファイルの選択画面（prompt_for_paths）の結果を open に渡すだけ。Ok(Err) の腕は eprintln の有無だけ違う
@@ -720,8 +779,16 @@ impl SheetsApp {
         ) else {
             return; // 文字は入力の経路（EntityInputHandler）へ
         };
-        if let Some(t) = b.clip_key(k, vp, || cx.read_from_clipboard().and_then(|i| i.text())) {
-            cx.write_to_clipboard(ClipboardItem::new_string(t));
+        match k {
+            sheet_view::CellKey::Copy { cut } if b.picture_selected() => copy_picture(b, cut, cx),
+            sheet_view::CellKey::Paste if paste_picture(b, cx) => {}
+            _ => {
+                if let Some(t) =
+                    b.clip_key(k, vp, || cx.read_from_clipboard().and_then(|i| i.text()))
+                {
+                    cx.write_to_clipboard(ClipboardItem::new_string(t));
+                }
+            }
         }
         cx.stop_propagation();
         cx.notify();
@@ -1071,7 +1138,9 @@ impl SheetsApp {
     // mutants: untested — クリップボードを読む・cx.notify の配線。貼り方・断られた文言は clipboard の clipboard_* でテスト済み
     fn run_paste(&mut self, kind: ppew_sml::PasteKind, cx: &mut Context<Self>) {
         if let Phase::Ready(b) = &mut self.phase {
-            b.paste(cx.read_from_clipboard().and_then(|i| i.text()), kind);
+            if !paste_picture(b, cx) {
+                b.paste(cx.read_from_clipboard().and_then(|i| i.text()), kind);
+            }
             cx.notify();
         }
     }
@@ -1281,8 +1350,11 @@ impl SheetsApp {
                 let i = b.active;
                 self.click_tab(i, 2, window, cx);
             }
+            C::InsertPicture => self.prompt_picture(window, cx),
             C::Copy | C::Cut => {
-                if let Some(t) = b.copy(cmd == C::Cut) {
+                if b.picture_selected() {
+                    copy_picture(b, cmd == C::Cut, cx);
+                } else if let Some(t) = b.copy(cmd == C::Cut) {
                     cx.write_to_clipboard(ClipboardItem::new_string(t));
                 }
                 cx.notify();
@@ -1605,6 +1677,39 @@ fn cell(left: f32, top: f32, w: f32, h: f32, bg: Rgba) -> gpui::Div {
 }
 
 /// 文字のカーソル（編集中のセルと数式バー）。
+/// 選んだ写真をクリップボードへ（`cut` なら消す）。
+// mutants: untested — クリップボードへの書き込み。中身は picture_ui でテスト済み
+fn copy_picture(b: &mut Book, cut: bool, cx: &mut App) {
+    if let Some(data) = b.copy_picture(cut)
+        && let Some(format) = ppew_ui::canvas::paint::image_format(&data)
+    {
+        let image = gpui::Image::from_bytes(format, data.to_vec());
+        cx.write_to_clipboard(ClipboardItem::new_image(&image));
+    }
+}
+
+/// クリップボードが画像だけ（文字が無い）なら写真として貼って true。
+// mutants: untested — クリップボードの読み取り。貼り方は picture_ui でテスト済み
+fn paste_picture(b: &mut Book, cx: &mut App) -> bool {
+    if b.edit.is_some() || b.field.is_some() || b.reader {
+        return false;
+    }
+    let Some(item) = cx.read_from_clipboard() else {
+        return false;
+    };
+    if item.text().is_some_and(|t| !t.is_empty()) {
+        return false;
+    }
+    let image = item.into_entries().find_map(|e| match e {
+        gpui::ClipboardEntry::Image(i) => Some(i.bytes),
+        _ => None,
+    });
+    image.is_some_and(|data| {
+        b.paste_picture(data);
+        true
+    })
+}
+
 /// 未対応・壊れたグラフの枠と文言（白地・灰色の線。Slides の枠と同じ色）。表の外へ出る分は切る。
 // mutants: untested — GPUI の div を組むだけ（位置は chart_render::place でテスト済み）
 fn chart_frame(at: chart_render::Placed, zoom: f32, text: String) -> gpui::Div {
@@ -2352,7 +2457,7 @@ impl SheetsApp {
                 (chart_render::Body::Frame(t), _) => {
                     frames.push(chart_frame(at, l.zoom, t.clone()))
                 }
-                (_, Some(p)) => lists.push((p.clone(), at)),
+                (_, Some(p)) => lists.push((p.clone(), at, !v.picture)),
                 _ => {}
             }
         }
@@ -2369,8 +2474,8 @@ impl SheetsApp {
                         |_, _, _| {},
                         move |bounds, (), window, cx| {
                             let o = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-                            for (p, at) in &lists {
-                                chart_paint::paint(p, *at, o, window, cx);
+                            for (p, at, opaque) in &lists {
+                                chart_paint::paint(p, *at, *opaque, o, window, cx);
                             }
                         },
                     )

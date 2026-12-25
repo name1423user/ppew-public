@@ -27,7 +27,7 @@ fn broken() -> SaveError {
 
 /// `xml[start..]` で始まる開始タグを読み、（タグの終わりの次の位置, 属性, 空要素か）を返す。
 /// 属性値の中の `>` や `'` の属性も quick_xml で正しく読む。
-fn read_tag(xml: &str, start: usize) -> Result<(usize, Attrs, bool), SaveError> {
+pub(crate) fn read_tag(xml: &str, start: usize) -> Result<(usize, Attrs, bool), SaveError> {
     let mut r = Reader::from_str(&xml[start..]);
     let (e, empty) = match r.read_event().map_err(|_| broken())? {
         Event::Start(e) => (e, false),
@@ -62,7 +62,7 @@ fn set(attrs: &mut Attrs, k: &str, v: Option<String>) {
     }
 }
 
-fn tag(name: &str, attrs: &Attrs, empty: bool) -> String {
+pub(crate) fn tag(name: &str, attrs: &Attrs, empty: bool) -> String {
     let mut s = format!("<{name}");
     for (k, v) in attrs {
         s.push_str(&format!(" {k}=\"{v}\""));

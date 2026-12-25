@@ -1505,3 +1505,81 @@ fn preflight_jumps_to_the_finding_without_changing_the_deck() {
     assert!(!app.shown("preflight-close"));
     assert_eq!(app.rect(1), before);
 }
+
+#[test]
+fn several_slides_are_picked_copied_moved_and_deleted_together() {
+    let mut app = App::new("multi-slides");
+    let first = app.parts();
+    // 行を押したのと同じ呼び出し（一覧を選んだ状態にする）
+    let click = |app: &mut App, row: usize, secondary: bool, shift: bool| {
+        app.update(|v, _, cx| {
+            v.click_slide(row, secondary, shift, cx);
+            v.list_active = true;
+        });
+    };
+    // 1枚目から2枚目まで Shift で選んで複製し、まとめて消す
+    click(&mut app, 0, false, false);
+    click(&mut app, 1, false, true);
+    app.keys("secondary-d");
+    assert_eq!(app.parts().len(), first.len() + 2);
+    app.keys("delete");
+    assert_eq!(app.parts(), first);
+    // 1枚目と2枚目を選んで3枚目の場所へ
+    click(&mut app, 0, false, false);
+    click(&mut app, 1, true, false);
+    app.update(|v, _, cx| v.drop_slide(0, 2, cx));
+    assert_eq!(
+        app.parts(),
+        [first[2].clone(), first[0].clone(), first[1].clone()]
+    );
+    app.keys("secondary-z");
+    assert_eq!(app.parts(), first);
+    // ⌘A で全部選んで消し、1回で戻る
+    click(&mut app, 0, false, false);
+    app.keys("secondary-a delete");
+    assert_eq!(app.parts().len(), 0);
+    app.keys("secondary-z");
+    assert_eq!(app.parts(), first);
+}
+
+#[test]
+fn a_line_is_glued_by_dragging_its_end_and_follows_the_shape() {
+    let mut app = App::new("connector");
+    let insert = |app: &mut App, preset: ShapePreset| {
+        app.press("tb-insert");
+        let i = ShapePreset::ALL.iter().position(|p| *p == preset).unwrap();
+        app.press(&format!("in-shape-{i}"));
+        app.keys("escape escape");
+        app.shapes() - 1
+    };
+    let rect = insert(&mut app, ShapePreset::Rect);
+    let line = insert(&mut app, ShapePreset::Arrow);
+    let ends = |app: &App| {
+        app.doc(|d| ppew_slides::connector::endpoints(&d.presentation.slides[0].shapes[line]))
+    };
+    // 線の右端をつかんで、四角の左の接続点へ落とす
+    app.update(|v, _, _| {
+        if let Phase::Ready(d) = &mut v.phase {
+            d.selection.shapes = vec![line];
+        }
+    });
+    let from = ends(&app)[1];
+    let r = app.rect(rect);
+    let site = (r.x.0, r.y.0 + r.height.0 / 2);
+    let a = app.at(from.0, from.1);
+    let b = app.at(site.0, site.1);
+    app.drag(a, b);
+    assert_eq!(ends(&app)[1], site);
+    // 四角を矢印キーで動かすと、端が付いていく。元に戻すと1回で両方戻る
+    app.update(|v, _, _| {
+        if let Phase::Ready(d) = &mut v.phase {
+            d.selection.shapes = vec![rect];
+        }
+    });
+    app.keys("down");
+    let moved = app.rect(rect);
+    assert_eq!(ends(&app)[1], (moved.x.0, moved.y.0 + moved.height.0 / 2));
+    app.keys("secondary-z");
+    assert_eq!(ends(&app)[1], site);
+    assert_eq!(app.rect(rect), r);
+}

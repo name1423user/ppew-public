@@ -30,6 +30,8 @@ pub fn empty_placeholders(slide: &Slide) -> Vec<Rect> {
         .collect()
 }
 
+/// 線を押せる幅（線から 6pt）。
+const LINE_HIT: i64 = 76_200;
 /// 一番小さい図形の大きさ（1pt）。サイズ変更でこれより小さくしない（裏返しはしない）。
 pub const MIN_SIZE: i64 = 12_700;
 /// 矢印キー1回で動かす量（6pt。PowerPoint のグリッドに近い値）と、細かく動かすとき（1pt）。
@@ -261,7 +263,14 @@ pub fn hit(slide: &Slide, x: i64, y: i64) -> Option<usize> {
         .iter()
         .enumerate()
         .rev()
-        .find(|(_, s)| !s.inherited && contains(&s.transform.rect, x, y))
+        .find(|(_, s)| {
+            !s.inherited
+                && if crate::connector::is_connector(s) {
+                    crate::connector::near_line(s, (x, y), LINE_HIT)
+                } else {
+                    contains(&s.transform.rect, x, y)
+                }
+        })
         .map(|(i, _)| i)
 }
 
@@ -519,6 +528,12 @@ pub enum Gesture {
         now: (i64, i64),
         keep_ratio: bool,
     },
+    /// 選んだ線の端（0 が始点、1 が終点）を動かす。
+    End {
+        end: usize,
+        start: (i64, i64),
+        now: (i64, i64),
+    },
     /// 何も無い所から囲んで選ぶ。
     Marquee {
         start: (i64, i64),
@@ -530,7 +545,9 @@ pub enum Gesture {
 impl Gesture {
     pub fn update(&mut self, p: (i64, i64), shift: bool) {
         match self {
-            Gesture::Move { now, .. } | Gesture::Marquee { now, .. } => *now = p,
+            Gesture::Move { now, .. } | Gesture::Marquee { now, .. } | Gesture::End { now, .. } => {
+                *now = p
+            }
             Gesture::Resize {
                 now, keep_ratio, ..
             } => {
@@ -563,7 +580,7 @@ impl Gesture {
                     rects.iter().map(|&r| rescale(r, &from, &to)).collect()
                 })
             }
-            Gesture::Marquee { .. } => None,
+            Gesture::End { .. } | Gesture::Marquee { .. } => None,
         }
     }
 }
