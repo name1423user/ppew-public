@@ -3345,14 +3345,14 @@ mod tests {
     #[test]
     fn cell_input_undo_keeps_selection_inside_shrunk_sheet() {
         let mut b = fixture_book("calc_basic.xlsx");
-        b.state.sel = (149, 30);
+        b.state.sel = (249, 130);
         b.type_text(None, "1");
         press(&mut b, "tab", false);
-        assert_eq!((b.src().rows(), b.src().cols()), (150, 31));
+        assert_eq!((b.src().rows(), b.src().cols()), (250, 131));
         // 戻すと表は既定の大きさへ縮み、変わったセルは表の外になる。選択は表の中に収める。
         press_undo(&mut b, false);
-        assert_eq!((b.src().rows(), b.src().cols()), (100, 26));
-        assert_eq!(b.state.sel, (99, 25));
+        assert_eq!((b.src().rows(), b.src().cols()), (200, 100));
+        assert_eq!(b.state.sel, (199, 99));
     }
 
     #[test]

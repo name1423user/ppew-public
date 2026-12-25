@@ -510,7 +510,9 @@ fn write(
     let standard = get(full, &d, b"Name")
         .and_then(|o| o.as_name().ok())
         .and_then(|n| STAMP_NAMES.iter().find(|(name, _)| name.as_bytes() == n));
-    let mut regenerate = color || styled || (free && (contents || resized));
+    // 前の版は四角を外観なしで保存していた。動かすなど何か変えたら作り直す。
+    let bare = new.kind == AnnotationKind::Square && !d.has(b"AP");
+    let mut regenerate = bare || color || styled || (free && (contents || resized));
     if regenerate && text_like {
         let only_opacity = !color && s.width == os.width && !(free && (contents || resized));
         if !ours && only_opacity {
