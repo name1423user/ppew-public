@@ -202,7 +202,7 @@ fn comment_part_that_is_an_empty_element_is_opened() {
 
 #[test]
 fn comment_para_id_collision_and_duplicate_ids() {
-    // 新しいコメント（id 1）の paraId は 10000001。元にあれば断る
+    // 新しいコメント（id 1）の paraId は 10000001。元にあれば次の番号にする
     let comments = |ids: [u32; 2], pid: &str| {
         let c = |id: u32, pid: &str| {
             format!(
@@ -227,7 +227,8 @@ fn comment_para_id_collision_and_duplicate_ids() {
     };
     let (pkg, mut e) = open(doc(&comments([0, 0], "10000001")));
     e.add_comment(p(0, 0), p(0, 2), "A", "d", "c").unwrap();
-    refused(&pkg, &e, "paraId が重なります");
+    assert_eq!(e.document().comments.last().unwrap().para_id, "10000002");
+    save(&pkg, &e);
     // 元の id が重なっていても、足すだけなら保存できる
     let (pkg, mut e) = open(doc(&comments([0, 0], "0000000A")));
     e.add_comment(p(0, 0), p(0, 2), "A", "d", "c").unwrap();

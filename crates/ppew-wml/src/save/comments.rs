@@ -266,16 +266,40 @@ pub(super) fn save_comments(
     }
 
     // ---- 本文の範囲の印 ----
-    if new.is_empty() && deleted.is_empty() {
+    // 本文を書き直すと、段落を消した時などに元からあるコメントの印が無くなる。無くなった物は付け直す。
+    let lost: Vec<&Comment> = match main_xml.as_deref() {
+        Some(now) => {
+            let before = pkg.read_xml_part(&main).map_err(|_| SaveError::Broken)?;
+            let (before, now) = (parse_raw(&before)?, parse_raw(now)?);
+            kept.iter()
+                .filter(|c| c.parent.is_none() && c.range.is_some())
+                .filter(|c| mark_count(&now, c.id) < mark_count(&before, c.id))
+                .copied()
+                .collect()
+        }
+        None => vec![],
+    };
+    if new.is_empty() && deleted.is_empty() && lost.is_empty() {
         return Ok(());
     }
     let base = match main_xml.take() {
         Some(x) => x,
         None => pkg.read_xml_part(&main).map_err(|_| SaveError::Broken)?,
     };
-    let ids: Vec<i32> = deleted.iter().map(|c| c.id).collect();
-    *main_xml = Some(body_marks(&base, &main_pfx, &new, &ids)?);
+    let ids: Vec<i32> = deleted.iter().chain(&lost).map(|c| c.id).collect();
+    let marked: Vec<&Comment> = new.iter().chain(&lost).copied().collect();
+    *main_xml = Some(body_marks(&base, &main_pfx, &marked, &ids)?);
     Ok(())
+}
+
+/// コメント `id` の印（範囲の始まり・終わり・参照）の数。
+fn mark_count(n: &Raw, id: i32) -> usize {
+    let mark = matches!(
+        n.name.as_str(),
+        "commentRangeStart" | "commentRangeEnd" | "commentReference"
+    );
+    let here = usize::from(mark && id_of(n) == Some(id));
+    here + n.kids.iter().map(|k| mark_count(k, id)).sum::<usize>()
 }
 
 fn id_of(n: &Raw) -> Option<i32> {
@@ -452,9 +476,13 @@ fn body_marks(
     removals(&root, deleted, &mut reps);
     let mut per: std::collections::BTreeMap<usize, Vec<(usize, String)>> = Default::default();
     for c in new {
-        let (from, to) = c
-            .range
-            .ok_or(no("範囲の無い新しいコメントは保存できません"))?;
+        let Some((from, to)) = c.range else {
+            // 返信は印が無くても親につながる。
+            if c.parent.is_some() {
+                continue;
+            }
+            return Err(no("範囲の無い新しいコメントは保存できません"));
+        };
         let id = c.id;
         per.entry(from.block).or_default().push((
             from.offset,
