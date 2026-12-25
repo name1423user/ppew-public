@@ -600,6 +600,12 @@ pub fn chart_options_op(
     gridlines: bool,
 ) -> Option<Op> {
     let c = chart_of(pres, addr).ok()?;
+    // 円グラフには目盛線が無い（書き込めず、開き直すと元に戻る）
+    let gridlines = if c.kind == ChartKind::Pie {
+        !c.hide_gridlines
+    } else {
+        gridlines
+    };
     ((c.show_legend, !c.hide_gridlines) != (legend, gridlines)).then(|| Op::SetChartOptions {
         shape: addr.clone(),
         show_legend: legend,

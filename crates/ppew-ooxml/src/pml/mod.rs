@@ -676,8 +676,13 @@ impl<'a> Loader<'a> {
                 },
             )
         });
+        // 「背景なし」を明示したスライドは、レイアウトの背景に戻さない
+        let no_fill = root
+            .path(&["p:cSld", "p:bg", "p:bgPr", "a:noFill"])
+            .is_some();
         let background = match own_bg {
             Some(bg) => Some(bg),
+            None if no_fill => None,
             None => self.layout_background(&layout),
         };
         Ok(Slide {

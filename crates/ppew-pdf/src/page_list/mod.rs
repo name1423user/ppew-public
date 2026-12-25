@@ -94,10 +94,10 @@ pub enum Op {
         width: f32,
         height: f32,
     },
-    /// `other` の全ページを `at` に入れる。
+    /// 別の PDF（複数なら順に）の全ページを `at` の前に入れる。
     Insert {
         at: usize,
-        other: PathBuf,
+        others: Vec<PathBuf>,
     },
     Extract(Vec<usize>),
 }
@@ -234,11 +234,15 @@ pub fn build_with(data: &[u8], op: &Op, password: Option<&str>) -> Result<Built,
         Op::Blank { at, width, height } => {
             doc.insert_blank(*at, *width, *height).map_err(text)?;
         }
-        Op::Insert { at, other } => {
-            let other = read_pdf(other).map_err(|_| OTHER_TEXT)?;
-            let other = PageDoc::open(&other, &limits).map_err(|_| OTHER_TEXT)?;
-            let all: Vec<usize> = (0..other.page_count()).collect();
-            doc.insert_from(*at, &other, &all).map_err(text)?;
+        Op::Insert { at, others } => {
+            let mut at = *at;
+            for other in others {
+                let other = read_pdf(other).map_err(|_| OTHER_TEXT)?;
+                let other = PageDoc::open(&other, &limits).map_err(|_| OTHER_TEXT)?;
+                let all: Vec<usize> = (0..other.page_count()).collect();
+                doc.insert_from(at, &other, &all).map_err(text)?;
+                at += all.len();
+            }
         }
         Op::Extract(pages) => doc = doc.extract(pages).map_err(text)?,
     }
