@@ -146,6 +146,47 @@ pub fn bullet_op(
     Ok(replace(target, body))
 }
 
+/// 段落 `paragraphs` の階層を `delta` だけ下げる（Tab）・上げる（Shift+Tab）。同じ枠に移り先の階層の
+/// 段落があれば、その字下げと文字の大きさに合わせる。無ければ字下げを1段ぶんずらす。
+pub fn level_op(
+    pres: &Presentation,
+    target: &TextTarget,
+    paragraphs: Range<usize>,
+    delta: i8,
+) -> Result<Op, EditError> {
+    let mut body = body_of(pres, target)?.clone();
+    let others = body.paragraphs.clone();
+    let ps = body
+        .paragraphs
+        .get_mut(paragraphs)
+        .ok_or(EditError::WrongTarget)?;
+    for p in ps {
+        let level = p.level.saturating_add_signed(delta).min(8);
+        if level == p.level {
+            continue;
+        }
+        let shift = i64::from(level) - i64::from(p.level);
+        p.level = level;
+        match others
+            .iter()
+            .find(|o| o.level == level && o.bullet.is_some() == p.bullet.is_some())
+        {
+            Some(o) => {
+                p.margin_left = o.margin_left;
+                p.indent = o.indent;
+                if let Some(size) = o.runs.first().map(|r| r.props.size) {
+                    for r in &mut p.runs {
+                        r.props.size = size;
+                    }
+                    p.end_props.size = size;
+                }
+            }
+            None => p.margin_left = Emu((p.margin_left.0 + shift * BULLET_INDENT.0).max(0)),
+        }
+    }
+    Ok(replace(target, body))
+}
+
 /// 段落を `at` で2つに分ける（Enter）。後ろの段落は段落の書式を引き継ぎ、空になるときは
 /// カーソルの直前の文字の書式で打ち始める。戻り値の位置は分けた後のカーソル（後ろの段落の頭）。
 pub fn split_paragraph_op(

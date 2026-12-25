@@ -302,6 +302,11 @@ impl Viewer {
             self.tab_to_cell(at, m.shift, cx);
             return true;
         }
+        if ks.key == "tab" && !m.secondary(cx) && !m.alt {
+            let delta = if m.shift { -1 } else { 1 };
+            self.text_do(move |e, c, _| e.indent(c, delta), cx);
+            return true;
+        }
         let mac = cx.platform_info().is_mac();
         let Some(cmd) = key_command(&ks.key, m.shift, m.secondary(cx), mac) else {
             return false;

@@ -10,7 +10,8 @@ use std::ops::Range;
 use ppew_core::display_list::{Affine, Point, Size};
 use ppew_core::edit::{
     EditError, Format, History, Op, ShapeAddr, TextPos, TextTarget, TypingGroup, TypingKind,
-    bullet_op, delete_range_op, format_op, merge_paragraph_op, split_paragraph_op, text_body,
+    bullet_op, delete_range_op, format_op, level_op, merge_paragraph_op, split_paragraph_op,
+    text_body,
 };
 use ppew_core::layout::{
     FontSystem, TextBoxLayout, invert, layout_text_box, mul, shape_affine, table_cell_at,
@@ -955,6 +956,23 @@ impl TextEditor {
         Ok(st.out)
     }
 
+    /// Tab / Shift+Tab: 箇条書きの段落（か段落の頭）なら階層を下げる・上げる。当てはまらなければ何もしない。
+    pub fn indent(&mut self, ctx: &mut EditCtx, delta: i8) -> Result<Vec<Effect>, EditError> {
+        let (s, e) = self.selection();
+        let listed = self
+            .body(ctx.pres)
+            .and_then(|b| b.paragraphs.get(s.paragraph))
+            .is_some_and(|p| p.bullet.is_some());
+        if !listed && s.offset != 0 {
+            return Ok(Vec::new());
+        }
+        self.typing.reset();
+        let op = level_op(ctx.pres, &self.target, s.paragraph..e.paragraph + 1, delta)?;
+        let mut st = steps(ctx, false);
+        st.step(op)?;
+        Ok(st.out)
+    }
+
     /// 選択にかかる段落のそろえを変える（1回の元に戻す）。
     pub fn align(&mut self, ctx: &mut EditCtx, align: Align) -> Result<Vec<Effect>, EditError> {
         self.typing.reset();
@@ -1313,6 +1331,23 @@ mod tests {
                 },
             )
         }
+    }
+
+    #[test]
+    fn tab_changes_the_level_of_a_bullet_and_shift_tab_restores_it() {
+        let mut t = T::new(&["親", "子"], at(1, 1));
+        // 箇条書きでなく段落の途中なら何もしない
+        assert!(t.run(|e, c| e.indent(c, 1)).unwrap().is_empty());
+        t.run(|e, c| e.toggle_bullet(c)).unwrap();
+        let level = |t: &T| {
+            let p = &text_body(&t.pres, &target()).unwrap().paragraphs[1];
+            (p.level, p.margin_left.0)
+        };
+        let before = level(&t);
+        t.run(|e, c| e.indent(c, 1)).unwrap();
+        assert_eq!(level(&t), (1, before.1 * 2));
+        t.run(|e, c| e.indent(c, -1)).unwrap();
+        assert_eq!(level(&t), before);
     }
 
     #[test]
