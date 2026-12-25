@@ -1077,5 +1077,22 @@ fn perf_window_scroll_zoom() {
         ms(t),
         renders.load(Ordering::Relaxed) - before
     );
+    // 速いスクロール: 裏の描画が終わる前に、次の画面へ送り続ける。
+    let before = renders.load(Ordering::Relaxed);
+    let t = Instant::now();
+    for _ in 0..40 {
+        win.view.update_in(&mut win.cx, |v, _, cx| {
+            if let State::Ready(v) = &mut v.state {
+                v.scroll_by(0.0, 900.0);
+            }
+            cx.notify();
+        });
+    }
+    win.settle();
+    eprintln!(
+        "PERF scroll_fast40 total_ms={:.0} renders={}",
+        ms(t),
+        renders.load(Ordering::Relaxed) - before
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
