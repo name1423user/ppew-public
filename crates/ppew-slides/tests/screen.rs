@@ -116,4 +116,10 @@ fn blank_deck_saves_and_opens() {
     let _ = std::fs::remove_file(&out);
     assert!(pkg.is_some() && !legacy);
     assert_eq!(again.slides.len(), 1);
+    // 最初の枠（破線で出る）と、後から足すスライドのレイアウトの両方がある。
+    assert_eq!(
+        ppew_slides::selection_transform::empty_placeholders(&again.slides[0]).len(),
+        2
+    );
+    assert!(again.layouts.len() > 1);
 }
