@@ -455,8 +455,14 @@ fn flatten(doc: &mut Document, limits: &Limits) -> Result<(ObjectId, Vec<ObjectI
         if depth > limits.max_nesting_depth {
             return Err(OpenError::TooLarge(Limit::Nesting));
         }
+        let mut id = id;
         if !seen.insert(id) {
-            return Err(OpenError::Invalid);
+            // 同じページを2回指す木は写しを分ける（表示の D-188 と同じ）。節の繰り返しは断る。
+            let d = doc.get_dictionary(id).map_err(|_| OpenError::Invalid)?;
+            if d.has(b"Kids") || pages.len() >= limits.max_pages {
+                return Err(OpenError::Invalid);
+            }
+            id = doc.add_object(d.clone());
         }
         let dict = doc.get_dictionary(id).map_err(|_| OpenError::Invalid)?;
         for k in INHERIT {
