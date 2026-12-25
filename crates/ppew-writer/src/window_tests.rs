@@ -212,6 +212,19 @@ fn align_keys_work_on_the_body_and_enter_in_replace_replaces() {
 }
 
 #[test]
+fn zoom_keys_change_the_page_scale() {
+    let mut a = App::new("zoomkeys", "abc");
+    let now = |a: &App| a.read(|v| (v.page_scale * 100.0).round() as u32);
+    a.keys("secondary-0");
+    assert_eq!(now(&a), 100);
+    a.keys("secondary-=");
+    assert_eq!(now(&a), 110);
+    a.keys("secondary--");
+    a.keys("secondary--");
+    assert_eq!(now(&a), 90);
+}
+
+#[test]
 fn every_toolbar_button_works_in_one_press_even_over_an_open_menu() {
     for over_menu in [false, true] {
         let mut a = App::new(&format!("bar-{over_menu}"), "あいう\nかきく");

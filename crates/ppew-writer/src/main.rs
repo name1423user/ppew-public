@@ -1085,6 +1085,10 @@ impl WriterApp {
             match key {
                 "r" if shift => self.run_command(Command::ReaderMode, window, cx),
                 "n" => open_window(cx, true, None),
+                // 拡大縮小（PDF と同じキー）。0 は 100%。日本語配列の「+」は ";" のキー。
+                "=" | "+" | ";" => self.zoom_key(Some(true), cx),
+                "-" => self.zoom_key(Some(false), cx),
+                "0" => self.zoom_key(None, cx),
                 "o" => self.run_command(Command::Open, window, cx),
                 "p" if !shift => self.run_command(Command::Print, window, cx),
                 "f" => self.run_command(Command::Find, window, cx),
