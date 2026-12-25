@@ -246,6 +246,16 @@ fn pick_pos(r: &mut Rng, body: &TextBody) -> Option<TextPos> {
 const WORDS: [&str; 7] = ["あ", "資料 ", "A&B<c>", "  ", "1,234", "\"引用\"", "𠮷🎉"];
 
 /// 操作を1つ作る。作れないときは空。
+/// `s` と次のスライド（昇順）。
+fn two_slides(s: usize, count: usize) -> Vec<usize> {
+    let mut v = vec![s];
+    if count > 1 {
+        v.push((s + 1) % count);
+    }
+    v.sort_unstable();
+    v
+}
+
 fn random_ops(r: &mut Rng, p: &Presentation, pkg: &Package, slide: &mut usize) -> Vec<Op> {
     *slide = (*slide).min(p.slides.len().saturating_sub(1));
     if p.slides.is_empty() {
@@ -463,17 +473,16 @@ fn random_ops(r: &mut Rng, p: &Presentation, pkg: &Package, slide: &mut usize) -
                 .ok()
                 .map(|x| x.0),
         ),
-        13 => vec![Op::InsertSlide {
-            index: s + 1,
-            slide: Box::new(slide_ops::duplicate(&p.slides[s])),
-        }],
-        14 if p.slides.len() > 1 => vec![Op::DeleteSlide { index: s }],
-        15 => one(slide_ops::move_op(
-            s,
-            r.next(p.slides.len()),
-            p.slides.len(),
-        )),
-        // スライドの設定
+        // 一覧で2枚選んだのと同じ並び（s と、その次）
+        13 => slide_ops::duplicate_ops(&p.slides, &two_slides(s, p.slides.len())).0,
+        14 if p.slides.len() > 2 => slide_ops::delete_ops(&two_slides(s, p.slides.len())),
+        15 => {
+            let set = two_slides(s, p.slides.len());
+            let to = r.next(p.slides.len());
+            slide_ops::move_many_ops(p.slides.len(), &set, s, to)
+                .map(|x| x.0)
+                .unwrap_or_default()
+        }
         16 => one(ins::background_op(p, s, color)),
         17 => one(ins::layout_op(p, s, r.next(p.layouts.len()))),
         18 => one(ins::transition_op(p, s, TransitionChoice::ALL[r.next(4)])),

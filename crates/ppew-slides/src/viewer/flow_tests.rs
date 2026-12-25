@@ -1505,3 +1505,39 @@ fn preflight_jumps_to_the_finding_without_changing_the_deck() {
     assert!(!app.shown("preflight-close"));
     assert_eq!(app.rect(1), before);
 }
+
+#[test]
+fn several_slides_are_picked_copied_moved_and_deleted_together() {
+    let mut app = App::new("multi-slides");
+    let first = app.parts();
+    // 行を押したのと同じ呼び出し（一覧を選んだ状態にする）
+    let click = |app: &mut App, row: usize, secondary: bool, shift: bool| {
+        app.update(|v, _, cx| {
+            v.click_slide(row, secondary, shift, cx);
+            v.list_active = true;
+        });
+    };
+    // 1枚目から2枚目まで Shift で選んで複製し、まとめて消す
+    click(&mut app, 0, false, false);
+    click(&mut app, 1, false, true);
+    app.keys("secondary-d");
+    assert_eq!(app.parts().len(), first.len() + 2);
+    app.keys("delete");
+    assert_eq!(app.parts(), first);
+    // 1枚目と2枚目を選んで3枚目の場所へ
+    click(&mut app, 0, false, false);
+    click(&mut app, 1, true, false);
+    app.update(|v, _, cx| v.drop_slide(0, 2, cx));
+    assert_eq!(
+        app.parts(),
+        [first[2].clone(), first[0].clone(), first[1].clone()]
+    );
+    app.keys("secondary-z");
+    assert_eq!(app.parts(), first);
+    // ⌘A で全部選んで消し、1回で戻る
+    click(&mut app, 0, false, false);
+    app.keys("secondary-a delete");
+    assert_eq!(app.parts().len(), 0);
+    app.keys("secondary-z");
+    assert_eq!(app.parts(), first);
+}

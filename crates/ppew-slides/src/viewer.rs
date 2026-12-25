@@ -126,6 +126,8 @@ struct Doc {
     history: History,
     effects: Effects,
     selection: Selection,
+    /// 一覧で複数選んだスライド（昇順）。空なら今のスライドだけ。
+    marked: Vec<usize>,
     gesture: Option<Gesture>,
     /// 文字の編集中（M3-T03）。ドラッグで文字を選んでいる間は `text_drag`。
     text: Option<ppew_slides::text_editing::TextEditor>,
@@ -141,6 +143,19 @@ struct Doc {
 }
 
 impl Doc {
+    /// 一覧で選んでいるスライド（昇順）。複数選んでいなければ今のスライドだけ。
+    fn marked_slides(&self) -> Vec<usize> {
+        if self.marked.len() > 1 && self.marked.contains(&self.current) {
+            self.marked
+                .iter()
+                .copied()
+                .filter(|&i| i < self.presentation.slides.len())
+                .collect()
+        } else {
+            vec![self.current]
+        }
+    }
+
     /// 名前を見せる・書き出し先を決める時の場所。保存前の新しい資料はホームの「無題.pptx」。
     fn shown_path(&self) -> PathBuf {
         if self.draft.is_none() {
@@ -676,6 +691,7 @@ impl Viewer {
             history: History::new(),
             effects: Effects::default(),
             selection: Selection::default(),
+            marked: Vec::new(),
             gesture: None,
             text: None,
             text_drag: false,
@@ -882,6 +898,7 @@ impl Viewer {
             .any(|e| !matches!(e, Effect::Dirty(_) | Effect::Notes(_)))
         {
             doc.selection = Selection::default();
+            doc.marked.clear();
             doc.text = None;
             doc.cells = None;
         }
@@ -932,6 +949,7 @@ impl Viewer {
         let Phase::Ready(doc) = &mut self.phase else {
             return;
         };
+        doc.marked.clear();
         if next != doc.current && next < doc.slides.len() {
             // 打っていない新しい枠は、移る前に消す。
             self.drop_fresh_box(cx);
@@ -1145,6 +1163,19 @@ impl Viewer {
         let Phase::Ready(doc) = &mut self.phase else {
             return;
         };
+        // 一覧を選んでいて図形を選んでいなければ、⌘A はスライドをすべて選ぶ
+        if ks.key == "a"
+            && m.secondary(cx)
+            && !m.shift
+            && !m.alt
+            && self.list_active
+            && doc.selection.is_empty()
+        {
+            doc.marked = (0..doc.slides.len()).collect();
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         // ⌘A / Ctrl+A: このスライドの図形をすべて選ぶ（飾りは除く）
         if ks.key == "a" && m.secondary(cx) && !m.shift && !m.alt {
             if let Some(slide) = doc.slide() {
@@ -1163,6 +1194,7 @@ impl Viewer {
         }
         if ks.key == "escape" {
             doc.selection = Selection::default();
+            doc.marked.clear();
             doc.gesture = None;
             doc.cells = None;
             cx.notify();
@@ -1215,21 +1247,18 @@ impl Viewer {
         }
     }
 
-    /// 「複製」: 今のスライドを次に写す。
+    /// 「複製」: 選んでいるスライドを、その次に写す。
     fn duplicate_slide(&mut self, cx: &mut Context<Self>) {
         let Phase::Ready(doc) = &self.phase else {
             return;
         };
-        let Some(slide) = doc.slide() else {
-            return;
-        };
-        let index = doc.current + 1;
-        let slide = Box::new(slide_ops::duplicate(slide));
-        self.edit(vec![Op::InsertSlide { index, slide }], cx);
-        self.go(index, cx);
+        let at = doc.marked_slides();
+        let (ops, picked) = slide_ops::duplicate_ops(&doc.presentation.slides, &at);
+        self.edit(ops, cx);
+        self.mark(picked, cx);
     }
 
-    /// 「削除」: 今のスライドを消す（元に戻せる）。
+    /// 「削除」: 選んでいるスライドを消す（元に戻せる）。
     fn delete_slide(&mut self, cx: &mut Context<Self>) {
         let Phase::Ready(doc) = &self.phase else {
             return;
@@ -1237,19 +1266,79 @@ impl Viewer {
         if doc.slides.is_empty() {
             return;
         }
-        let index = doc.current;
-        self.edit(vec![Op::DeleteSlide { index }], cx);
+        let at = doc.marked_slides();
+        self.edit(slide_ops::delete_ops(&at), cx);
+        if let Some(&first) = at.first()
+            && let Phase::Ready(doc) = &self.phase
+        {
+            let next = slide_ops::after_delete(first, doc.slides.len());
+            self.go(next, cx);
+        }
     }
 
-    /// 一覧のドラッグで `from` を `to` の行へ動かし、動かした枚を表示する。
+    /// 一覧のドラッグで `from` を `to` の行へ動かし、動かした枚を表示する。選んだスライドをつかんだら
+    /// まとめて動かす。
     fn drop_slide(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
         let Phase::Ready(doc) = &self.phase else {
             return;
         };
-        if let Some(op) = slide_ops::move_op(from, to, doc.slides.len()) {
+        let at = doc.marked_slides();
+        if at.len() > 1 && at.contains(&from) {
+            if let Some((ops, picked)) = slide_ops::move_many_ops(doc.slides.len(), &at, from, to) {
+                self.edit(ops, cx);
+                self.mark(picked, cx);
+            }
+        } else if let Some(op) = slide_ops::move_op(from, to, doc.slides.len()) {
             self.edit(vec![op], cx);
             self.go(to, cx);
         }
+    }
+
+    /// スライド `picked`（昇順）を選んで、その先頭を表示する。
+    fn mark(&mut self, picked: Vec<usize>, cx: &mut Context<Self>) {
+        let Some(&first) = picked.first() else {
+            return;
+        };
+        self.go(first, cx);
+        if let Phase::Ready(doc) = &mut self.phase {
+            doc.marked = if picked.len() > 1 { picked } else { Vec::new() };
+        }
+        cx.notify();
+    }
+
+    /// 一覧の行を押した。⌘ / Ctrl は1枚ずつ足し外し、Shift は今のスライドからその行まで。
+    fn click_slide(&mut self, i: usize, secondary: bool, shift: bool, cx: &mut Context<Self>) {
+        let Phase::Ready(doc) = &mut self.phase else {
+            return;
+        };
+        if i >= doc.slides.len() {
+            return;
+        }
+        if shift {
+            let now = doc.current;
+            doc.marked = (now.min(i)..=now.max(i)).collect();
+        } else if secondary {
+            let mut set = doc.marked_slides();
+            match set.binary_search(&i) {
+                Ok(at) if set.len() > 1 => {
+                    set.remove(at);
+                }
+                Ok(_) => {}
+                Err(at) => set.insert(at, i),
+            }
+            if set.contains(&doc.current) {
+                doc.marked = set;
+            } else if let Some(&next) = set.first() {
+                self.go(next, cx);
+                if let Phase::Ready(doc) = &mut self.phase {
+                    doc.marked = set;
+                }
+            }
+        } else {
+            doc.marked.clear();
+            self.go(i, cx);
+        }
+        cx.notify();
     }
 
     /// 中央のスライドの白地の位置（論理ピクセルの 左, 上, 右, 下）。
@@ -1927,6 +2016,7 @@ mod tests {
             history: History::new(),
             effects: Effects::default(),
             selection: Selection::default(),
+            marked: Vec::new(),
             gesture: None,
             text: None,
             text_drag: false,

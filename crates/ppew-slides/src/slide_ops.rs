@@ -89,6 +89,56 @@ pub fn move_op(from: usize, to: usize, count: usize) -> Option<Op> {
     (from != to && from < count && to < count).then_some(Op::MoveSlide { from, to })
 }
 
+/// 一覧で複数選んだスライドをまとめて消す（後ろから消せば番号がずれない）。`at` は昇順。
+pub fn delete_ops(at: &[usize]) -> Vec<Op> {
+    at.iter()
+        .rev()
+        .map(|&index| Op::DeleteSlide { index })
+        .collect()
+}
+
+/// まとめて複製する。写しは選んだ最後のスライドの次に、同じ順で並ぶ。返す番号は写しの位置。
+pub fn duplicate_ops(slides: &[Slide], at: &[usize]) -> (Vec<Op>, Vec<usize>) {
+    let after = at.last().map_or(0, |&i| i + 1);
+    let copies = at.iter().filter_map(|&i| slides.get(i));
+    copies
+        .enumerate()
+        .map(|(n, s)| {
+            let index = after + n;
+            let slide = Box::new(duplicate(s));
+            (Op::InsertSlide { index, slide }, index)
+        })
+        .unzip()
+}
+
+/// 選んだスライド（昇順）の1枚 `from` をつかんで `to` の行に落とす。選んだ分はまとまって動き、
+/// 下へ落とせば `to` の後ろ、上なら前に入る。返す番号は動いた後の位置。動かないなら `None`。
+pub fn move_many_ops(
+    count: usize,
+    at: &[usize],
+    from: usize,
+    to: usize,
+) -> Option<(Vec<Op>, Vec<usize>)> {
+    if to >= count || at.contains(&to) || at.iter().any(|&i| i >= count) {
+        return None;
+    }
+    let mut order: Vec<usize> = (0..count).filter(|i| !at.contains(i)).collect();
+    let pos = order.iter().position(|&i| i == to)? + usize::from(to > from);
+    order.splice(pos..pos, at.iter().copied());
+    // 今の並び `now` を前から順に `order` に合わせる
+    let mut now: Vec<usize> = (0..count).collect();
+    let mut ops = Vec::new();
+    for (i, want) in order.iter().enumerate() {
+        let j = now.iter().position(|x| x == want)?;
+        if j != i {
+            let x = now.remove(j);
+            now.insert(i, x);
+            ops.push(Op::MoveSlide { from: j, to: i });
+        }
+    }
+    (!ops.is_empty()).then(|| (ops, (pos..pos + at.len()).collect()))
+}
+
 /// 削除した後に見るスライド（同じ位置、最後を消したら1つ前）。
 /// 「新しい資料を作る」の中身: 16:9 の表紙1枚（空のタイトルとサブタイトルの枠）。
 pub fn blank_deck() -> Presentation {
@@ -753,5 +803,24 @@ mod tests {
         };
         assert_eq!(Effect::of(&back), Effect::Dirty(0));
         Ok(())
+    }
+
+    #[test]
+    fn many_slides_move_together_and_keep_their_order() {
+        // 0..5 の 1 と 3 を選んで、1 をつかんで 4 へ
+        let (ops, picked) = move_many_ops(5, &[1, 3], 1, 4).unwrap();
+        let mut v = vec![0, 1, 2, 3, 4];
+        for op in ops {
+            let Op::MoveSlide { from, to } = op else {
+                panic!("移動でない");
+            };
+            let x = v.remove(from);
+            v.insert(to, x);
+        }
+        assert_eq!(v, [0, 2, 4, 1, 3]);
+        assert_eq!(picked, [3, 4]);
+        // 上へは前に入る。選んだ行の上には落とせない
+        assert_eq!(move_many_ops(5, &[1, 3], 3, 0).unwrap().1, [0, 1]);
+        assert_eq!(move_many_ops(5, &[1, 3], 1, 3), None);
     }
 }
