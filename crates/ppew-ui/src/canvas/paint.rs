@@ -14,16 +14,18 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use gpui::{
     App, Background, Bounds, ContentMask, FillOptions, FillRule, Font, FontStyle, FontWeight,
-    GlyphId, Hsla, Image, ImageFormat, PathBuilder, PathStyle, Pixels, Rgba, TextSystem,
-    TransformationMatrix, Window, linear_color_stop, linear_gradient, point, px, size,
+    GlyphId, Hsla, Image, ImageFormat, PathBuilder, PathStyle, Pixels, RenderImage, Rgba,
+    TextSystem, TransformationMatrix, Window, linear_color_stop, linear_gradient, point, px, size,
 };
 use ppew_core::display_list::{
-    Affine, DisplayItem, DisplayList, Glyph, ImageId, Paint, Path, PathEl, Point, Size,
+    Affine, Blob, DisplayItem, DisplayList, Glyph, ImageId, Paint, Path, PathEl, Point, Size,
 };
+use ppew_core::layout::bundled;
 use ppew_core::model::Color;
 
 use super::face::face_info;
 use super::outline::{BOLD_WIDTH, Run, Style, TileCache, outline};
+use super::thumb::{self, Copied, PhotoCopy};
 use super::{Rect, Sink, State, apply, css_angle, fit, mul, scale_of, walk};
 
 /// スライドの周りの余白（論理ピクセル）。
@@ -58,20 +60,44 @@ pub struct PreparedSlide {
     fonts: Vec<ResolvedFont>,
     tiles: Arc<Mutex<TileCache>>,
     meshes: Arc<Mutex<MeshCache>>,
+    shown: Arc<Mutex<Shown>>,
+    /// 写しを使わず、元の画像を描く（発表。前後の先読みが元の画像を復号するため）。
+    original: bool,
 }
 
 #[derive(Clone)]
 struct ResolvedFont {
     /// `paint_glyph` で使う番号。GPUI に登録できなければ `None`。
     gpui: Option<gpui::FontId>,
-    /// フォントの中身から作った番号（輪郭の文字のアトラスの名前に使う）。大きいフォントは
-    /// ハッシュに数十 ms かかるので、輪郭で描くときに初めて作る。
-    content: Arc<OnceLock<u64>>,
 }
 
 /// GPUI で描けない形式は `None`。
 type CachedImage = Option<Arc<Image>>;
-type CachedFont = (Weak<[u8]>, ResolvedFont);
+
+/// 復号して持っている画像（`release_*` が捨てる）。鍵は `Image` の番号。
+#[derive(Default)]
+struct Shown {
+    /// 元の大きさ（復号したものは GPUI が持つ）。
+    full: HashMap<u64, Arc<Image>>,
+    /// (画像, 段) の、描ける形の写し。
+    copies: HashMap<(u64, u32), (Arc<Image>, Arc<RenderImage>)>,
+}
+
+impl Shown {
+    /// その画像の写しのうち一番大きいもの（作り直す間のつなぎ）。
+    fn any(&self, id: u64) -> Option<Arc<RenderImage>> {
+        self.copies
+            .iter()
+            .filter(|((i, _), _)| *i == id)
+            .max_by_key(|((_, step), _)| *step)
+            .map(|(_, (_, data))| data.clone())
+    }
+
+    fn lock(shown: &Mutex<Self>) -> std::sync::MutexGuard<'_, Self> {
+        shown.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+type CachedFont = (Blob<u8>, ResolvedFont);
 
 /// 覚えておく形の頂点の合計の上限（1頂点32バイトで約6MB）。超えたら全部捨てて、使う分から作り直す。
 const MAX_VERTICES: usize = 200_000;
@@ -154,34 +180,63 @@ impl MeshCache {
     }
 }
 
+/// 追加の同梱フォント（D-194）を GPUI に足す。それ以外の名前と、端末にある名前は何もしない。
+// mutants: untested — GPUI の TextSystem が要る。手動確認待ち
+pub fn ensure_font(family: &str, ts: &TextSystem) {
+    static DONE: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+    let Some(name) = bundled::canonical(family) else {
+        return;
+    };
+    let mut done = DONE.lock().unwrap_or_else(PoisonError::into_inner);
+    if done.contains(&name) {
+        return;
+    }
+    done.push(name);
+    if ts.all_font_names().iter().any(|n| n == name) {
+        return;
+    }
+    // GPUI は足したフォントを手放さないので、持ち主を残して借用で渡す。1つの名前につき1回だけ。
+    let fonts = bundled::blobs(name)
+        .into_iter()
+        .map(|b| Cow::Borrowed(Box::leak(Box::new(b)).data()))
+        .collect();
+    // 足せなければ GPUI の代わりのフォントで描く。
+    let _ = ts.add_fonts(fonts);
+}
+
 /// `DisplayList` のフォント（データの場所と番号）→ GPUI のフォント。ウィンドウで1つ持つ。
 #[derive(Default)]
 pub struct FontRegistry {
-    /// `Weak` は `images` と同じく、場所の使い回しで別のフォントを引かないため。
-    resolved: HashMap<(usize, u32), CachedFont>,
+    /// 鍵は Blob の番号（使い回さない）。持っている Blob が自分だけになった行は捨てる。
+    resolved: HashMap<(u64, u32), CachedFont>,
     tiles: Arc<Mutex<TileCache>>,
     meshes: Arc<Mutex<MeshCache>>,
     /// 資料モデルの画像（`Arc<[u8]>` の場所）→ GPUI の画像。編集のたびに同じ画像を写し・ハッシュし直さない。
     /// `Weak` が場所の使い回しを防ぐ。資料から消えた画像（強い参照 0）は次に足すときに捨てる。
     images: HashMap<usize, (Weak<[u8]>, CachedImage)>,
+    shown: Arc<Mutex<Shown>>,
 }
 
 impl FontRegistry {
     // mutants: untested — GPUI の Window／TextSystem が要る（ウィンドウなしでは描けない）。手動確認待ち
-    fn resolve(&mut self, data: &Arc<[u8]>, index: u32, ts: &TextSystem) -> ResolvedFont {
-        let key = (Arc::as_ptr(data) as *const u8 as usize, index);
+    fn resolve(&mut self, data: &Blob<u8>, index: u32, ts: &TextSystem) -> ResolvedFont {
+        let key = (data.id(), index);
         if let Some((_, font)) = self.resolved.get(&key) {
             return font.clone();
         }
-        self.resolved.retain(|_, (w, _)| w.strong_count() > 0);
-        let gpui = face_info(data, index).and_then(|info| {
+        self.resolved.retain(|_, (w, _)| w.strong_count() > 1);
+        let gpui = face_info(data.data(), index).and_then(|info| {
+            ensure_font(&info.family, ts);
             let mut families = families(&FAMILIES, || ts.all_font_names())
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             // 端末に同じ名前のフォントがあれば、それは parley が使ったのと同じファイル（同じ端末のフォント）。
             // 無いもの（同梱フォントなど）だけ登録する。登録できなければその文字は描かない。
             if !families.contains(&info.family) {
-                ts.add_fonts(vec![Cow::Owned(data.to_vec())]).ok()?;
+                // GPUI は足したフォントを手放さないので、持ち主を1つ残して借用で渡す（写しを作らない）。
+                // 来るのは端末に無い名前（同梱フォント）だけなので、残る数は増えない。
+                let kept: &'static Blob<u8> = Box::leak(Box::new(data.clone()));
+                ts.add_fonts(vec![Cow::Borrowed(kept.data())]).ok()?;
                 families.insert(info.family.clone());
             }
             Some(ts.resolve_font(&Font {
@@ -195,13 +250,51 @@ impl FontRegistry {
                 ..Font::default()
             }))
         });
-        let font = ResolvedFont {
-            gpui,
-            content: Arc::default(),
-        };
-        self.resolved
-            .insert(key, (Arc::downgrade(data), font.clone()));
+        let font = ResolvedFont { gpui };
+        self.resolved.insert(key, (data.clone(), font.clone()));
         font
+    }
+
+    /// 開いている `keep` に無い画像の、元の大きさの復号と大きい写しを捨てる（次に描くときに作り直す）。
+    // mutants: untested — GPUI の Window と画像の読み込みが要る。手動確認待ち
+    pub fn release_full(&self, keep: &PreparedSlide, window: &mut Window, cx: &mut App) {
+        let kept = |id: u64| keep.images.iter().flatten().any(|k| k.id() == id);
+        let mut shown = Shown::lock(&self.shown);
+        shown.full.retain(|id, image| {
+            if !kept(*id) {
+                if let Some(data) = image.clone().get_render_image(window, cx) {
+                    cx.drop_image(data, Some(window));
+                }
+                image.clone().remove_asset(cx);
+            }
+            kept(*id)
+        });
+        shown.copies.retain(|&(id, step), (image, data)| {
+            let keep = step == thumb::LIST || kept(id);
+            if !keep {
+                cx.drop_image(data.clone(), Some(window));
+                cx.remove_asset::<PhotoCopy>(&(image.clone(), step));
+            }
+            keep
+        });
+    }
+
+    /// 見えている `keep` に無い一覧の写しは、圧縮した方だけ残す。
+    // mutants: untested — GPUI の Window が要る。手動確認待ち
+    pub fn release_thumbs(&self, keep: &[Arc<PreparedSlide>], window: &mut Window, cx: &mut App) {
+        Shown::lock(&self.shown)
+            .copies
+            .retain(|&(id, step), (_, data)| {
+                let kept = step != thumb::LIST
+                    || keep
+                        .iter()
+                        .flat_map(|s| s.images.iter().flatten())
+                        .any(|k| k.id() == id);
+                if !kept {
+                    cx.drop_image(data.clone(), Some(window));
+                }
+                kept
+            });
     }
 
     /// 描画命令の画像を GPUI の画像にする（`PreparedSlide::new` と計測の bench-input が使う）。
@@ -227,6 +320,12 @@ impl FontRegistry {
 }
 
 impl PreparedSlide {
+    /// 画像を縮小せずに描く（発表用）。
+    pub fn original(mut self) -> Self {
+        self.original = true;
+        self
+    }
+
     // mutants: untested — GPUI の Window／TextSystem が要る（ウィンドウなしでは描けない）。手動確認待ち
     pub fn new(list: DisplayList, registry: &mut FontRegistry, ts: &TextSystem) -> Self {
         let fonts = list
@@ -241,6 +340,8 @@ impl PreparedSlide {
             fonts,
             tiles: registry.tiles.clone(),
             meshes: registry.meshes.clone(),
+            shown: registry.shown.clone(),
+            original: false,
         }
     }
 }
@@ -463,9 +564,38 @@ impl Sink for GpuiSink<'_> {
         if visible.is_empty() {
             return;
         }
+        let shown = self.slide.shown.clone();
+        let original = self.slide.original;
         self.masked(st, |w, cx| {
-            // 読み込み（デコード）は GPUI が裏で行い、終わったら描き直す。
-            if let Some(data) = img.use_render_image(w, cx) {
+            let id = img.id();
+            let need = (r.x1 - r.x0).max(r.y1 - r.y0) * w.scale_factor();
+            // 読み込み（デコード）は裏で行い、終わったら描き直す。
+            let data = match thumb::step(img.bytes(), need).filter(|_| !original) {
+                Some(step) => {
+                    let live = Shown::lock(&shown)
+                        .copies
+                        .get(&(id, step))
+                        .map(|(_, data)| data.clone());
+                    live.or_else(|| {
+                        let copy = w.use_asset::<PhotoCopy>(&(img.clone(), step), cx);
+                        let data = match copy.flatten()? {
+                            Copied::Packed(packed) => thumb::unpack(&packed)?,
+                            Copied::Ready(data) => data,
+                        };
+                        Shown::lock(&shown)
+                            .copies
+                            .insert((id, step), (img.clone(), data.clone()));
+                        Some(data)
+                    })
+                    .or_else(|| Shown::lock(&shown).any(id))
+                }
+                None => {
+                    Shown::lock(&shown).full.insert(id, img.clone());
+                    let data = img.clone().use_render_image(w, cx);
+                    data.or_else(|| Shown::lock(&shown).any(id))
+                }
+            };
+            if let Some(data) = data {
                 let _ = w.paint_image(
                     bounds(visible),
                     bounds(r),
@@ -530,7 +660,7 @@ impl Sink for GpuiSink<'_> {
         if f32::from(fs) * sf > MAX_TILE_EM {
             self.masked(st, |w, _| {
                 for g in glyphs {
-                    let Some(path) = outline(&data.data, data.index, variations, g.id) else {
+                    let Some(path) = outline(data.data.data(), data.index, variations, g.id) else {
                         native(w, g);
                         continue;
                     };
@@ -553,15 +683,10 @@ impl Sink for GpuiSink<'_> {
             return;
         }
 
-        let content = *resolved.content.get_or_init(|| {
-            let mut h = DefaultHasher::new();
-            data.data.hash(&mut h);
-            h.finish()
-        });
         let run = Run::new(Style {
-            data: &data.data,
+            data: data.data.data(),
             index: data.index,
-            font: content,
+            font: data.data.id(),
             variations,
             bold: *synthetic_bold,
             matrix: em.map(|v| v * sf),

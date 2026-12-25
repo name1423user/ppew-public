@@ -22,7 +22,7 @@ use crate::{Phase, SheetsApp, theme as sheet_theme};
 /// この幅より狭いときと、道具が増えるときは検索の窓を縮める。
 const NARROW: f32 = 1440.0;
 
-const FONTS: [&str; 7] = [
+const FONTS: [&str; 11] = [
     "Yu Gothic",
     "Meiryo",
     "MS PGothic",
@@ -30,6 +30,10 @@ const FONTS: [&str; 7] = [
     "Calibri",
     "Arial",
     "Times New Roman",
+    "BIZ UDPGothic",
+    "Zen Maru Gothic",
+    "Carlito",
+    "Caladea",
 ];
 
 impl SheetsApp {

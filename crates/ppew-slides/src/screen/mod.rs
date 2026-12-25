@@ -334,6 +334,7 @@ impl Render for Viewer {
             self.present_on_open = false;
             self.start_show(0, window, cx);
         }
+        self.release_photos(window, cx);
         self.palette_preview(cx);
         if let Some(s) = &self.show {
             return match &s.presenter {

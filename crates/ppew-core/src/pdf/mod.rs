@@ -188,7 +188,7 @@ fn temp_path(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.ppew-{}.tmp", std::process::id()))
 }
 
-fn data(bytes: &Arc<[u8]>) -> krilla::Data {
+fn data<T: AsRef<[u8]> + Clone + Send + Sync + 'static>(bytes: &T) -> krilla::Data {
     let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(bytes.clone());
     shared.into()
 }

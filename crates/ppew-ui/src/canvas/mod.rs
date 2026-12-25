@@ -7,6 +7,7 @@
 mod face;
 mod outline;
 pub mod paint;
+mod thumb;
 
 use ppew_core::display_list::{
     Affine, DisplayItem, DisplayList, ImageId, Paint, Path, PathEl, Point, Size,

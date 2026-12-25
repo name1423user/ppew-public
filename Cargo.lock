@@ -5397,6 +5397,7 @@ name = "ppew-ui"
 version = "1.6.9"
 dependencies = [
  "gpui",
+ "image",
  "ppew-core",
  "skrifa 0.49.0",
  "unicode-segmentation",
