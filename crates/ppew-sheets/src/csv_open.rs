@@ -196,7 +196,15 @@ pub fn open(
             if bytes.len() as u64 > max {
                 return Err(OPEN_ERROR_TEXT.to_string());
             }
-            let (wb, info) = ppew_sml::open_csv_bytes(&bytes, opts).map_err(|e| match e {
+            let mut opts = *opts;
+            // .tsv は先頭の行にタブが無くてもタブ区切り（中身から判定しない）。
+            if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("tsv"))
+            {
+                opts.delimiter.get_or_insert(b'\t');
+            }
+            let (wb, info) = ppew_sml::open_csv_bytes(&bytes, &opts).map_err(|e| match e {
                 OpenError::NeedEncoding => MSG_NEED_ENCODING.to_string(),
                 _ => OPEN_ERROR_TEXT.to_string(),
             })?;
@@ -402,11 +410,22 @@ impl Drop for SaveJob {
 
 /// 別名保存の先。元の .xlsx が無ければ中身は .xlsx なので、拡張子も必ず .xlsx にする。
 pub fn save_as_path(doc: &Doc, path: PathBuf) -> PathBuf {
-    if doc.original.is_some() {
-        au::xlsx_path(path)
+    // 中身で決める（開いたファイルの名前は当てにしない）。
+    let xlsm = doc
+        .original
+        .as_deref()
+        .is_some_and(ppew_sml::is_macro_enabled);
+    au::xlsx_path(path, if xlsm { "xlsm" } else { "xlsx" })
+}
+
+/// 別名保存の画面に出す初めの名前。開いているのが .csv・.xls なら拡張子は入れ替える。
+pub fn copy_name(doc: &Doc, open: &Path) -> Option<String> {
+    let base = if au::is_book_name(open) {
+        open.to_path_buf()
     } else {
-        path.with_extension("xlsx")
-    }
+        open.with_extension("xlsx")
+    };
+    au::copy_name(&save_as_path(doc, base))
 }
 
 /// 別名保存できた。.xls・.csv から開いた本は、以後その .xlsx を本体として新しく書く。
@@ -572,6 +591,23 @@ mod tests {
     }
 
     #[test]
+    fn tsv_without_a_tab_on_the_first_line_is_still_tab_separated() {
+        let body = b"a,b\r\n1\t2,3\r\n";
+        let b = book(&tmp("first_line.tsv", body));
+        let d = doc(&b);
+        assert_eq!(d.wb.cell_text(0, 1, 1), "a,b");
+        assert_eq!(d.wb.cell_text(0, 2, 2), "2,3");
+        assert_eq!(save_bytes(d).unwrap_or_default(), body);
+        // 区切りを選んで開くときは、選んだ方。
+        let opts = CsvOptions {
+            delimiter: Some(b','),
+            ..CsvOptions::default()
+        };
+        let got = open(Path::new("a.tsv"), body.to_vec(), 100, &opts);
+        assert_eq!(got.ok().map(|r| r.0.cell_text(0, 1, 2)), Some("b".into()));
+    }
+
+    #[test]
     fn csv_open_new_book_saves_and_reopens() {
         let mut b = crate::sheet_view::new_book().unwrap_or_else(|| unreachable!());
         assert_eq!(b.sheets.len(), 1);
@@ -584,7 +620,7 @@ mod tests {
         // 別名保存の先は必ず .xlsx。
         assert_eq!(
             save_as_path(d, PathBuf::from("/x/無題.csv")),
-            PathBuf::from("/x/無題.xlsx")
+            PathBuf::from("/x/無題.csv.xlsx")
         );
         for bytes in [save_as_bytes(d), save_bytes(d)] {
             let bytes = bytes.unwrap_or_default();
@@ -628,10 +664,11 @@ mod tests {
         let d = b.doc.as_mut().unwrap_or_else(|| unreachable!());
         assert_eq!(
             save_as_path(d, p.with_file_name("switch のコピー.csv")),
-            p.with_file_name("switch のコピー.xlsx")
+            p.with_file_name("switch のコピー.csv.xlsx")
         );
         let bytes = save_as_bytes(d).unwrap_or_default();
         assert!(bytes.starts_with(b"PK\x03\x04"));
+        assert_eq!(copy_name(d, &p).as_deref(), Some("switch のコピー.xlsx"));
         saved_as(d);
         assert!(d.csv.is_none() && d.new_xlsx && !is_xls(d));
         // 以後の上書き保存は .xlsx。
@@ -669,12 +706,12 @@ mod tests {
 
     #[test]
     fn csv_open_xls_and_xlsx_paths() {
-        // 元の .xlsx がある本は今までどおり（.xlsm は .xlsm のまま）。
+        // マクロの無い本は .xlsm の名前を選んでも .xlsx にする（中身が合わないと開けない）。
         let p = tmp("plain.csv", b"1\r\n");
         let mut b = book(&p);
         let d = b.doc.as_mut().unwrap_or_else(|| unreachable!());
         d.original = Some(Vec::new().into());
-        assert_eq!(save_as_path(d, "a.xlsm".into()), PathBuf::from("a.xlsm"));
+        assert_eq!(save_as_path(d, "a.xlsm".into()), PathBuf::from("a.xlsx"));
         // .xls（元も CSV も無い）は上書きしない。
         d.original = None;
         assert_eq!(overwrite_refusal(d), None, ".xlsx は上書きする");
@@ -686,6 +723,22 @@ mod tests {
             Err(Fail::Build(SaveError::Unsupported(au::MSG_XLS)))
         ));
         assert_eq!(save_as_path(d, "a.xlsm".into()), PathBuf::from("a.xlsx"));
+    }
+
+    /// マクロ有効の本は .xlsx の名前で保存すると Excel が開けないので .xlsm にする。
+    #[test]
+    fn save_as_keeps_xlsm_for_a_macro_book() {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/macro.xlsm");
+        let b = book(&p);
+        let d = doc(&b);
+        for (chosen, want) in [
+            ("/x/a.xlsx", "/x/a.xlsm"),
+            ("/x/a.xlsm", "/x/a.xlsm"),
+            ("/x/a", "/x/a.xlsm"),
+        ] {
+            assert_eq!(save_as_path(d, chosen.into()), PathBuf::from(want));
+        }
+        assert_eq!(copy_name(d, &p).as_deref(), Some("macro のコピー.xlsm"));
     }
 
     #[test]

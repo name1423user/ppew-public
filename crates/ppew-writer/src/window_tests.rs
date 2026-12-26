@@ -911,6 +911,9 @@ fn renumbering_nothing_and_exporting_leave_a_notice() {
     a.press("ex-3");
     a.cx.simulate_new_path_selection(|_| Some(to.clone()));
     a.settle();
+    // .txt は書式が消えるので、先に聞く。
+    a.press("dlg-ok");
+    a.settle();
     let name = to.file_name().unwrap().to_string_lossy().into_owned();
     let _ = std::fs::remove_file(&to);
     assert_eq!(
@@ -1624,4 +1627,94 @@ fn several_dropped_photos_go_into_the_document_in_order() {
         .filter_map(|r| r.new_image.as_ref().map(|i| i.cx))
         .collect();
     assert_eq!(widths, [11 * 9525, 22 * 9525]);
+}
+
+#[test]
+fn overwriting_an_outside_change_keeps_their_version() {
+    let mut a = App::new("overwrite", "あいう");
+    a.typ("自分");
+    let theirs = ppew_wml::save::save_new(&ppew_wml::model::Document::new_blank()).unwrap();
+    std::fs::write(&a.desk.path, &theirs).unwrap();
+    a.update(|v, _, cx| v.tick(cx));
+    a.update(|v, w, cx| v.choose(crate::external_change::Choice::Overwrite, w, cx));
+    assert_ne!(std::fs::read(&a.desk.path).unwrap(), theirs);
+    let dir = crate::autosave::backup_dir().unwrap();
+    let kept = ppew_ui::files::versions_of(&dir, &a.desk.path).unwrap();
+    assert!(
+        kept.iter().any(|(p, _)| {
+            ppew_ui::files::unpack(p).unwrap();
+            std::fs::read(p).unwrap() == theirs
+        }),
+        "相手の版が控えに残る"
+    );
+}
+
+#[test]
+fn reloading_keeps_my_unsaved_edits_as_a_draft() {
+    let mut a = App::new("reload", "あいう");
+    a.typ("自分");
+    let theirs = ppew_wml::save::save_new(&ppew_wml::model::Document::new_blank()).unwrap();
+    std::fs::write(&a.desk.path, &theirs).unwrap();
+    a.update(|v, _, cx| v.tick(cx));
+    let mine = a.text();
+    a.update(|v, w, cx| v.choose(crate::external_change::Choice::Reload, w, cx));
+    a.settle();
+    assert_ne!(a.text(), mine, "読み直した");
+    let drafts = crate::drafts::list();
+    assert_eq!(drafts.len(), 1);
+    let doc = crate::autosave::read_version(&drafts[0].0).unwrap();
+    let text = crate::text_input::TextInput::new(doc, false).text();
+    assert_eq!(text, mine);
+}
+
+#[test]
+fn save_as_adds_the_extension_and_keeps_what_it_replaces() {
+    let mut a = App::new("saveasext", "あいう");
+    let typed = a
+        .desk
+        .path
+        .with_file_name(format!("ppew-writer-{}-議事録 12.22", std::process::id()));
+    let real = std::path::PathBuf::from(format!("{}.docx", typed.display()));
+    // 選択画面の上書き確認を通っていない、同じ名前の別のファイル。
+    std::fs::write(&real, b"someone else").unwrap();
+    a.update(|v, w, cx| v.save_as(w, cx));
+    a.cx.simulate_new_path_selection(|_| Some(typed.clone()));
+    a.settle();
+    assert!(!typed.exists());
+    assert_eq!(&std::fs::read(&real).unwrap()[..2], b"PK");
+    assert!(a.read(|v| v.open.as_ref().unwrap().save.path() == Some(real.as_path())));
+    let dir = crate::autosave::backup_dir().unwrap();
+    let kept = ppew_ui::files::versions_of(&dir, &real).unwrap();
+    assert!(
+        kept.iter()
+            .any(|(p, _)| std::fs::read(p).unwrap() == b"someone else")
+    );
+    let _ = std::fs::remove_file(&real);
+}
+
+/// 拡張子を足した先に別のファイルがあれば、上書きしない（選択画面の上書き確認を通っていない）。
+#[test]
+fn pdf_export_and_version_copy_do_not_overwrite_a_renamed_target() {
+    let mut a = App::new("renamed", "一");
+    let pdf = a
+        .desk
+        .path
+        .with_file_name(format!("renamed-{}.pdf", std::process::id()));
+    let docx = a.desk.path.with_extension("renamed-copy.docx");
+    std::fs::write(&pdf, b"someone else").unwrap();
+    std::fs::write(&docx, b"someone else").unwrap();
+    let typed = pdf.with_extension("");
+    a.update(|v, w, cx| v.run_command(Command::ExportPdf, w, cx));
+    a.cx.simulate_new_path_selection(move |_| Some(typed));
+    a.settle();
+    assert_eq!(std::fs::read(&pdf).unwrap(), b"someone else");
+    a.update(|v, w, cx| v.run_command(Command::Versions, w, cx));
+    a.settle();
+    let typed = docx.with_extension("");
+    a.press("open-copy");
+    a.cx.simulate_new_path_selection(move |_| Some(typed));
+    a.settle();
+    assert_eq!(std::fs::read(&docx).unwrap(), b"someone else");
+    let _ = std::fs::remove_file(pdf);
+    let _ = std::fs::remove_file(docx);
 }

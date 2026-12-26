@@ -1583,3 +1583,161 @@ fn a_line_is_glued_by_dragging_its_end_and_follows_the_shape() {
     assert_eq!(ends(&app)[1], site);
     assert_eq!(app.rect(rect), r);
 }
+
+/// 新しい資料で枠を動かしただけでも「何も足していない」にしない。
+#[test]
+fn a_moved_frame_in_a_new_document_is_not_thrown_away() {
+    let mut win = new_document();
+    let draft = draft_of(&win);
+    win.update(|v, _, cx| {
+        let Phase::Ready(d) = &mut v.phase else {
+            panic!("資料が開いていない")
+        };
+        d.selection.shapes = vec![0];
+        cx.notify();
+    });
+    win.keys("right");
+    assert!(!win.cx.simulate_close(), "聞かずに控えを消さない");
+    assert!(draft.exists());
+}
+
+/// .ppt を編集中に終了しても、編集は .pptx の退避先に残る。
+#[test]
+fn quitting_with_an_edited_ppt_keeps_a_recovery_copy() {
+    let path = root().join("quit-legacy.ppt");
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/basic.ppt");
+    std::fs::copy(from, &path).unwrap();
+    let mut win = window(Some(path));
+    win.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Text, cx));
+    win.typ("draft");
+    win.cx.cx.update(|cx| cx.shutdown());
+    let dir = ppew_slides::autosave::backup_dir()
+        .unwrap()
+        .with_file_name("recovered");
+    let saved = std::fs::read_dir(dir)
+        .expect("退避先が無い")
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().contains("quit-legacy"))
+        .expect("退避していない");
+    assert_eq!(saved.extension().unwrap(), "pptx");
+    load(&saved);
+}
+
+/// 「別名で保存」で既にある別のファイルを選んだら、控えを取ってから書く。
+#[test]
+fn save_as_over_another_file_backs_it_up_first() {
+    let mut app = App::edited("save-over");
+    let other = copy("save-over-target");
+    let old = std::fs::read(&other).unwrap();
+    app.read_only();
+    assert!(!app.cx.simulate_close());
+    app.settle();
+    app.press("dlg-ok");
+    let to = other.clone();
+    app.cx.simulate_new_path_selection(move |_| Some(to));
+    app.cx.run_until_parked();
+    assert_ne!(std::fs::read(&other).unwrap(), old);
+    let dir = ppew_slides::autosave::backup_dir().unwrap();
+    let kept = ppew_ui::files::versions_of(&dir, &other).unwrap();
+    assert!(
+        kept.iter().any(|(p, _)| std::fs::read(p).unwrap() == old),
+        "上書きされた側の控えが無い"
+    );
+}
+
+/// 「別名で保存」の書き込み中に足した編集があれば、窓を閉じない。
+#[test]
+fn an_edit_made_while_saving_as_keeps_the_window_open() {
+    let mut app = App::edited("save-as-race");
+    app.read_only();
+    assert!(!app.cx.simulate_close());
+    app.settle();
+    let other = app.path.with_file_name("save-as-race-copy.pptx");
+    let count = app.shapes();
+    app.press("dlg-ok");
+    let to = other.clone();
+    app.cx.simulate_new_path_selection(move |_| Some(to));
+    // 書き込みが始まったところで止めて、編集を足す。
+    while !app.doc(|d| d.autosave.saving()) {
+        assert!(app.cx.executor().tick(), "保存が始まらない");
+    }
+    let view = app.view.clone();
+    view.update(&mut app.win.cx, |v, cx| {
+        v.insert(ppew_slides::insert::Insert::Text, cx)
+    });
+    app.settle();
+    assert_eq!(app.win.cx.cx.windows().len(), 1, "閉じない");
+    assert_eq!(app.shapes(), count + 1);
+    // 以後の保存は新しい場所へ。
+    assert_eq!(app.doc(|d| d.path.clone()), other);
+}
+
+/// 開き直しの読み込み中に足した編集は、入れ替えで捨てない。
+#[test]
+fn an_edit_made_while_reopening_is_not_replaced() {
+    let mut app = App::edited("reopen-race");
+    let count = app.shapes();
+    let path = app.path.clone();
+    let view = app.view.clone();
+    app.win.cx.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.open(path, w, cx);
+            v.insert(ppew_slides::insert::Insert::Text, cx);
+        })
+    });
+    app.settle();
+    assert_eq!(app.shapes(), count + 1);
+    assert!(app.doc(|d| d.autosave.dirty()));
+}
+
+/// 別の保存の途中で「別名で保存」になっても、閉じる問いをやり直せる。
+#[test]
+fn closing_save_as_during_another_save_does_not_stick() {
+    let mut app = App::edited("close-busy");
+    app.read_only();
+    assert!(!app.cx.simulate_close());
+    app.settle();
+    let token = app.win.update(|v, _, _| match &mut v.phase {
+        Phase::Ready(d) => d.autosave.begin(),
+        _ => panic!("資料が開いていない"),
+    });
+    let other = app.path.with_file_name("close-busy-copy.pptx");
+    app.press("dlg-ok");
+    let to = other.clone();
+    app.cx.simulate_new_path_selection(move |_| Some(to));
+    app.cx.run_until_parked();
+    assert!(!app.read(|v| v.closing), "閉じる途中のまま残らない");
+    assert!(app.read(|v| v.notice.is_some()));
+    app.win.update(|v, _, _| match &mut v.phase {
+        Phase::Ready(d) => d.autosave.finished(token, Ok(())),
+        _ => panic!("資料が開いていない"),
+    });
+}
+
+/// 拡張子を足した先に別のファイルがあれば、上書きしない（選択画面の上書き確認を通っていない）。
+#[test]
+fn export_pdf_does_not_overwrite_a_renamed_target() {
+    let mut app = App::new("pdf-renamed");
+    let target = root().join("pdf-renamed-out.pdf");
+    std::fs::write(&target, b"someone else").unwrap();
+    let typed = target.with_extension("");
+    app.update(|v, w, cx| v.export_pdf(w, cx));
+    app.cx.simulate_new_path_selection(move |_| Some(typed));
+    app.cx.run_until_parked();
+    assert_eq!(std::fs::read(&target).unwrap(), b"someone else");
+}
+
+#[test]
+fn version_copy_does_not_overwrite_a_renamed_target() {
+    let mut app = App::new("ver-renamed");
+    app.settle();
+    let target = root().join("ver-renamed-out.pptx");
+    std::fs::write(&target, b"someone else").unwrap();
+    let typed = target.with_extension("");
+    app.update(|v, w, cx| v.open_versions(w, cx));
+    app.settle();
+    app.press("open-copy");
+    app.cx.simulate_new_path_selection(move |_| Some(typed));
+    app.cx.run_until_parked();
+    assert_eq!(std::fs::read(&target).unwrap(), b"someone else");
+}

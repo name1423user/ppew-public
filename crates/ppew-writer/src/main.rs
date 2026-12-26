@@ -392,6 +392,8 @@ enum MdTarget {
     Save(Option<PathBuf>),
     /// 写しの書き出し。
     Export(PathBuf),
+    /// 外で変わったファイルの上書き。
+    Overwrite,
 }
 
 /// 見出し一覧のドラッグで運ぶもの（一覧の番号と表示名）。
@@ -505,19 +507,19 @@ impl WriterApp {
             changed = true;
         }
         changed |= o.save.poll();
-        if o.save.draft_due(o.input.rev, Instant::now()) {
-            o.message = o.save.write_draft(o.input.editor(), o.input.rev).err();
-            changed = true;
-        }
         let md_ok = markdown_save::needs_confirm(
             o.save.path(),
             o.input.editor().document(),
             &self.md_confirmed,
         )
         .is_none();
-        if screen_text::autosave_allowed(self.reader.on, md_ok)
-            && o.save.due(o.input.rev, Instant::now())
-        {
+        let auto_ok = screen_text::autosave_allowed(self.reader.on, md_ok);
+        // 本体に書けない間は控えに残す。
+        if o.save.draft_due(o.input.rev, Instant::now(), auto_ok) {
+            o.message = o.save.write_draft(o.input.editor(), o.input.rev).err();
+            changed = true;
+        }
+        if auto_ok && o.save.due(o.input.rev, Instant::now()) {
             o.message = o.save.autosave(o.input.editor(), o.input.rev).err();
             changed = true;
         }
@@ -614,6 +616,7 @@ impl WriterApp {
                     }
                     // 前の文書の保存の確認は持ち越さない。
                     self.md_ask = None;
+                    self.md_confirmed.clear();
                     self.menu = None;
                     self.show_external = false;
                     self.show_notices = false;
@@ -694,13 +697,17 @@ impl WriterApp {
             let got = rx.await;
             let _ = this.update_in(cx, |v, window, cx| {
                 cx.notify();
-                let Some(mut path) = picked(got, &mut v.error) else {
+                let Some(path) = picked(got, &mut v.error) else {
                     return;
                 };
-                if path.extension().is_none() {
-                    path.set_extension("docx");
+                let Some(o) = v.open.as_mut() else {
+                    return;
+                };
+                let macros = o.input.editor().document().has_macros;
+                match autosave::save_as_target(path, macros, autosave::backup_dir().as_deref()) {
+                    Ok(path) => v.save_to(path, cx),
+                    Err(e) => o.message = Some(e),
                 }
-                v.save_to(path, cx);
                 if close && v.open.as_ref().is_some_and(|o| !o.save.dirty(o.input.rev)) {
                     window.remove_window();
                 }
@@ -744,6 +751,7 @@ impl WriterApp {
                 MdTarget::Save(Some(p)) => self.save_to(p, cx),
                 MdTarget::Save(None) => self.save(window, cx),
                 MdTarget::Export(p) => self.export_to(p, cx),
+                MdTarget::Overwrite => self.overwrite(cx),
             }
         }
     }
@@ -762,12 +770,17 @@ impl WriterApp {
                 let Some(mut path) = picked(got, &mut v.error) else {
                     return;
                 };
+                let typed = path.clone();
                 if path.extension().is_none() {
                     path.set_extension("pdf");
                 }
                 let Some(o) = v.open.as_mut() else {
                     return;
                 };
+                if ppew_ui::files::renamed_onto_existing(&typed, &path) {
+                    o.message = Some(ppew_ui::files::msg_renamed_exists(&path));
+                    return;
+                }
                 if let Some(why) = o.save.export_refusal(&path) {
                     o.message = Some(why.into());
                     return;
@@ -943,17 +956,38 @@ impl WriterApp {
                     .as_ref()
                     .and_then(|o| o.save.path().map(PathBuf::from))
                 {
+                    // 未保存の編集は、控えに残せたときだけ読み直す。
+                    if let Some(o) = self.open.as_mut().filter(|o| o.save.dirty(o.input.rev)) {
+                        if let Err(e) = o.save.keep_draft(o.input.editor(), o.input.rev) {
+                            o.message = Some(e);
+                            return cx.notify();
+                        }
+                        self.after_load = Some(external_change::KEPT_DRAFT);
+                    }
                     self.pending_open = None;
                     self.load(p, cx);
                 }
             }
-            Choice::Overwrite => {
-                if let Some(o) = self.open.as_mut() {
-                    o.save.accept_overwrite();
-                    o.message = o.save.save(o.input.editor(), o.input.rev).err();
-                }
-            }
+            Choice::Overwrite => self.overwrite(cx),
             Choice::SaveAs => self.save_as(window, cx),
+        }
+        cx.notify();
+    }
+
+    /// 外で変わったファイルを上書きする（.md・.txt で消える物があれば先に聞く）。
+    fn overwrite(&mut self, cx: &mut Context<Self>) {
+        let Some(o) = self.open.as_mut() else {
+            return;
+        };
+        let doc = o.input.editor().document();
+        if let Some(l) = markdown_save::needs_confirm(o.save.path(), doc, &self.md_confirmed) {
+            self.md_ask = Some((l, MdTarget::Overwrite));
+        } else {
+            o.message = o
+                .save
+                .accept_overwrite(autosave::backup_dir().as_deref())
+                .and_then(|()| o.save.save(o.input.editor(), o.input.rev))
+                .err();
         }
         cx.notify();
     }

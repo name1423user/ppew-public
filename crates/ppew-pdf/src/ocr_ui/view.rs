@@ -108,7 +108,8 @@ impl PdfApp {
                 State::Ready(v) => v.current,
                 _ => 0,
             };
-            let backup = !self.backed_up;
+            // 全体の書き換えは、前に控えを取っていても毎回取る。
+            let backup = true;
             cx.spawn_in(window, async move |this, cx| {
                 let file = path.clone();
                 let loaded = cx

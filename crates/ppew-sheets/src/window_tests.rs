@@ -1339,3 +1339,85 @@ fn draft_of_an_xls_stays_until_saved_as_xlsx() {
     assert_eq!(std::fs::read(path).unwrap(), original);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// 控えを作れないまま別名で保存しても、自動保存は黙って止まらない（書いた先の控えを取り直す）。
+#[test]
+fn autosave_resumes_after_save_as_when_the_backup_had_failed() {
+    let (w, dir, path) = open_with_backups("save-as-backup");
+    drop(w);
+    // 控えのフォルダの場所にファイルを置いて、控えを作れなくする。
+    std::fs::remove_dir_all(dir.join("backups")).unwrap();
+    std::fs::write(dir.join("backups"), b"x").unwrap();
+    let mut w = open_file(&dir, path);
+    std::fs::remove_file(dir.join("backups")).unwrap();
+    let to = dir.join("copy.xlsx");
+    w.update(|v, window, cx| v.run_command(crate::command_palette::Command::SaveAs, window, cx));
+    let chosen = to.clone();
+    w.cx.simulate_new_path_selection(move |_| Some(chosen));
+    w.settle();
+    type_in_a1(&mut w, "43");
+    w.settle();
+    // 自動保存の時刻は実時計なので、予約の条件を見てから ⌘S で書く。
+    let due = book(&w, |b| {
+        let later = std::time::Instant::now() + crate::autosave::DELAY;
+        b.file.as_ref().is_some_and(|f| f.autosave.due(later))
+    });
+    assert!(due, "自動保存が止まっている");
+    w.keys("secondary-s");
+    w.settle();
+    let wb = ppew_sml::open_bytes(&std::fs::read(&to).unwrap()).unwrap();
+    assert_eq!(wb.cell_input(0, 1, 1), "43");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 別名保存は拡張子を後ろに足し、選んだ名前と違う書き先が既にあれば上書きしない。
+#[test]
+fn save_as_never_overwrites_a_file_that_was_not_chosen() {
+    let (mut w, dir, _) = open_with_backups("save-as-name");
+    for name in ["a.xlsx", "報告2026.xlsx", "b.xlsx"] {
+        std::fs::write(dir.join(name), b"keep").unwrap();
+    }
+    for name in ["a.xls", "報告2026.12", "b"] {
+        w.update(|v, window, cx| {
+            v.run_command(crate::command_palette::Command::SaveAs, window, cx)
+        });
+        let to = dir.join(name);
+        w.cx.simulate_new_path_selection(move |_| Some(to));
+        w.settle();
+    }
+    for name in ["a.xlsx", "報告2026.xlsx", "b.xlsx"] {
+        assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"keep", "{name}");
+    }
+    assert!(dir.join("a.xls.xlsx").exists());
+    assert!(dir.join("報告2026.12.xlsx").exists());
+    let notice = book(&w, |b| b.notice.clone().unwrap_or_default());
+    assert!(notice.contains("b.xlsx"), "{notice}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 拡張子を足した先に別のファイルがあれば、上書きしない（選択画面の上書き確認を通っていない）。
+#[test]
+fn pdf_export_and_version_copy_do_not_overwrite_a_renamed_target() {
+    let (mut w, dir, _) = open_with_backups("renamed");
+    let pdf = dir.join("out.pdf");
+    let xlsx = dir.join("copy.xlsx");
+    std::fs::write(&pdf, b"someone else").unwrap();
+    std::fs::write(&xlsx, b"someone else").unwrap();
+    with_book(&mut w, |b| {
+        b.begin_edit(Some("1"));
+        b.commit_edit();
+    });
+    w.update(|v, window, cx| v.run_command(crate::command_palette::Command::ExportPdf, window, cx));
+    let typed = pdf.with_extension("");
+    w.cx.simulate_new_path_selection(move |_| Some(typed));
+    w.settle();
+    assert_eq!(std::fs::read(&pdf).unwrap(), b"someone else");
+    w.update(|v, window, cx| v.open_versions(window, cx));
+    w.settle();
+    w.press("open-copy");
+    let typed = xlsx.with_extension("");
+    w.cx.simulate_new_path_selection(move |_| Some(typed));
+    w.settle();
+    assert_eq!(std::fs::read(&xlsx).unwrap(), b"someone else");
+    std::fs::remove_dir_all(dir).unwrap();
+}

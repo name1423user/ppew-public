@@ -642,11 +642,12 @@ impl SheetsApp {
                     return;
                 }
             };
+            let chosen = path.clone();
             let Ok(Some((job, path, edits))) = this.update(cx, |v, cx| {
                 if v.refuse_save_as(cx) {
                     return None;
                 }
-                let job = v.new_save_job(path);
+                let job = v.new_save_job(path.clone());
                 if let Phase::Ready(b) = &mut v.phase {
                     match &job {
                         Ok(Some(_)) => b.saving_new = true,
@@ -663,12 +664,13 @@ impl SheetsApp {
                 return;
             };
             let target = path.clone();
-            // 保存先は選択画面で上書きを確かめ済み。いまの形のまま差し替える。
+            // 選んだ名前のままなら、選択画面で上書きを確かめ済み。
+            let renamed = chosen != path;
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     let bytes = job.run()?;
-                    au::write(&target, Stamp::read(&target), &bytes)
+                    au::write_chosen(&chosen, &target, &bytes)
                 })
                 .await;
             let _ = this.update_in(cx, |v, window, cx| {
@@ -687,7 +689,11 @@ impl SheetsApp {
                     // 書いている間に別の保存で保存先が決まった（その保存が本体）。
                     Ok(Saved::Done(_)) => v.resume_close(cx),
                     Ok(Saved::External(_)) => {
-                        b.save_error = Some(au::MSG_FAILED.into());
+                        b.save_error = Some(if renamed {
+                            au::msg_exists(&path)
+                        } else {
+                            au::MSG_FAILED.into()
+                        });
                         v.closing = None;
                     }
                     Err(e) => {
@@ -764,7 +770,7 @@ impl SheetsApp {
             return;
         };
         let dir = f.path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let name = au::copy_name(&csv_open::save_as_path(doc, f.path.clone()));
+        let name = csv_open::copy_name(doc, &f.path);
         let orig = f.path.clone();
         let rx = cx.prompt_for_new_path(&dir, name.as_deref());
         cx.spawn_in(window, async move |this, cx| {
@@ -783,6 +789,7 @@ impl SheetsApp {
             };
             // 元のファイルと同じ場所を選んだ: 「このまま上書き」と同じ流れ（外の版を控えに取ってから書く）。
             // 外で変わっていなければふつうの保存。上書きしない本なら保存の側が断る。
+            let picked = path.clone();
             let Ok(Some(chosen)) = this.update(cx, |v, _| match &v.phase {
                 Phase::Ready(b) => b
                     .doc
@@ -847,12 +854,13 @@ impl SheetsApp {
                 return;
             };
             let target = path.clone();
-            // 保存先は選択画面で上書きを確かめ済み。いまの形のまま差し替える。
+            // 選んだ名前のままなら、選択画面で上書きを確かめ済み。
+            let renamed = picked != path;
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     let bytes = job.run()?;
-                    au::write(&target, Stamp::read(&target), &bytes)
+                    au::write_chosen(&picked, &target, &bytes)
                 })
                 .await;
             let _ = this.update_in(cx, |v, window, cx| {
@@ -872,12 +880,17 @@ impl SheetsApp {
                         f.path = path;
                         f.saved(stamp);
                         f.autosave.finished(token, Ok(()));
-                        // 書けた場所なので、書けない場所の止めも解けている。
-                        v.start_watch(cx);
+                        // 書けた先の控えを取り直して見張る（前の控えの失敗・作成中は持ち越さない）。
+                        v.file_opened(cx);
                     }
                     Ok(Saved::External(_)) => {
                         f.autosave.cancelled();
-                        b.notice = Some(notice::text(au::MSG_FAILED, true));
+                        let msg = if renamed {
+                            au::msg_exists(&path)
+                        } else {
+                            au::MSG_FAILED.into()
+                        };
+                        b.notice = Some(notice::text(&msg, true));
                         v.closing = None;
                     }
                     Err(e) => {

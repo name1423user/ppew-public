@@ -282,6 +282,13 @@ fn in_grid(row: i32, col: i32) -> bool {
     (1..=1_048_576).contains(&row) && (1..=16_384).contains(&col)
 }
 
+/// マクロ有効の本（保存は内容の種類を保つので、名前も .xlsm でないと Excel が開けない）。
+pub fn is_macro_enabled(bytes: &[u8]) -> bool {
+    open_package_bytes(bytes.to_vec(), &Limits::default())
+        .and_then(|pkg| pkg.read_part("/[Content_Types].xml"))
+        .is_ok_and(|ct| String::from_utf8_lossy(&ct).contains("macroEnabled.main+xml"))
+}
+
 /// 形式を判定して開く（.xlsx / .xlsm / .xls）。
 pub fn open_bytes(bytes: &[u8]) -> Result<Workbook, OpenError> {
     match detect_format(bytes)? {

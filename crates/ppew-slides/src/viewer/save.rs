@@ -325,6 +325,11 @@ impl Viewer {
                 )),
                 _ => None,
             }) else {
+                // 別の保存の途中など。閉じる途中のままにすると、窓が閉じられなくなる。
+                let _ = this.update(cx, |v, cx| {
+                    v.closing = false;
+                    v.notify(au::MSG_SAVING_SAVE_AS, true, cx);
+                });
                 return;
             };
             let target = path.clone();
@@ -332,6 +337,13 @@ impl Viewer {
                 .background_executor()
                 .spawn(async move {
                     let (pkg, links, base, pres) = job;
+                    // 選んだ先に別のファイルがあれば、控えを取れた時だけ書く。
+                    if target.exists() && !au::make_backup(&target) {
+                        return Err(au::Failure {
+                            message: au::MSG_NO_BACKUP.into(),
+                            stop: false,
+                        });
+                    }
                     match pkg {
                         // 名前だけ .ppt の .pptx: 元のパッケージから書く。
                         Some(pkg) => ppew_ooxml::save_presentation_linked(
@@ -346,12 +358,18 @@ impl Viewer {
                         None => ppew_ooxml::save_presentation_new(&pres, &target),
                     }
                     .map(|omitted| (omitted, Stamp::read(&target)))
+                    .map_err(|e| classify(&e))
                 })
                 .await;
             let _ = this.update_in(cx, |v, window, cx| {
+                // 閉じる・入れ替える前に、書き始めた後の編集が無いか見る。
+                if result.is_ok() && (v.closing || reopen || reload.is_some()) {
+                    v.settle_input(cx);
+                }
                 let Phase::Ready(doc) = &mut v.phase else {
                     return;
                 };
+                let edited = doc.autosave.edits() != token;
                 let close = std::mem::take(&mut v.closing);
                 // 書けたら控えはもう要らない（保存先ができた）。
                 if result.is_ok()
@@ -363,7 +381,12 @@ impl Viewer {
                     }
                 }
                 match result {
-                    Ok(_) if close => {
+                    // .ppt は書き足せないので、未保存のまま残して聞き直す。
+                    Ok(_) if reopen && edited => {
+                        doc.autosave.cancelled();
+                        v.notify(au::MSG_PPT_EDITED, true, cx);
+                    }
+                    Ok(_) if close && !edited => {
                         v.discarded = true;
                         window.remove_window();
                     }
@@ -373,7 +396,7 @@ impl Viewer {
                             v.notify(msg, true, cx);
                         }
                     }
-                    Ok((_, _)) if reload.is_some() => {
+                    Ok((_, _)) if reload.is_some() && !edited => {
                         doc.autosave.finished(token, Ok(()));
                         if let Some(orig) = reload {
                             v.open(orig, window, cx);
@@ -389,9 +412,13 @@ impl Viewer {
                         doc.autosave.finished(token, Ok(()));
                         v.start_watch(cx);
                         v.schedule_autosave(cx);
+                        if edited && close {
+                            v.notify(au::MSG_KEPT_OPEN, true, cx);
+                        } else if edited && reload.is_some() {
+                            v.notify(au::MSG_NOT_REOPENED, true, cx);
+                        }
                     }
-                    Err(e) => {
-                        let f = classify(&e);
+                    Err(f) => {
                         let msg = f.message.clone();
                         doc.autosave.finished(token, Err(f));
                         v.notify(msg, true, cx);

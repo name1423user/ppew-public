@@ -1148,6 +1148,20 @@ fn append(
     one(data, password, limits, |inc| add(inc, a, spec, act, limits))
 }
 
+/// この PDF に追記保存できる形か（壊れた xref などは偽）。開いた時点で編集を断るために使う。
+pub fn can_append(data: &[u8], password: Option<&str>, limits: &Limits) -> bool {
+    open_increment(data, password, limits).is_ok()
+}
+
+/// 文字注釈の本文のうち、同梱フォントで書けない最初の字。保存まで待たずに確定のときに確かめる。
+pub fn missing_glyph(text: &str) -> Option<char> {
+    let shown: String = text.chars().filter(|c| !matches!(c, '\n' | '\r')).collect();
+    match font_embed::embed_subset(FONT, FONT_NAME, &shown) {
+        Err(SaveError::NoGlyph(c)) => Some(c),
+        _ => None,
+    }
+}
+
 /// 開いて、`edit` で足して、1版として書き出す。
 fn one(
     data: &[u8],
