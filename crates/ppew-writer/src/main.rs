@@ -787,17 +787,15 @@ impl WriterApp {
                 cx.spawn(async move |this, cx| {
                     let to = path.clone();
                     let done = cx
-                        .background_spawn(
-                            async move {
-                                autosave::keep_before_overwrite(
-                                    autosave::backup_dir().as_deref(),
-                                    &to,
-                                    "writer",
-                                    "pdf",
-                                )?;
-                                pdf_export::export_snapshot(&doc, view, &to)
-                            },
-                        )
+                        .background_spawn(async move {
+                            autosave::keep_before_overwrite(
+                                autosave::backup_dir().as_deref(),
+                                &to,
+                                "writer",
+                                "pdf",
+                            )?;
+                            pdf_export::export_snapshot(&doc, view, &to)
+                        })
                         .await;
                     let _ = this.update(cx, |v, cx| {
                         if let Some(o) = v.open.as_mut() {

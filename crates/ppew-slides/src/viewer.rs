@@ -2025,8 +2025,8 @@ impl Render for Thumb {
 mod tests {
     use super::{
         Autosave, CommonCtx, CommonKey, Effects, FontSystem, History, MissingFonts, Phase,
-        Presentation, Selection, UndoKey, Watcher, common_key, open_failed, pdf_name,
-        step, undo_key,
+        Presentation, Selection, UndoKey, Watcher, common_key, open_failed, pdf_name, step,
+        undo_key,
     };
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
@@ -2034,13 +2034,19 @@ mod tests {
     #[test]
     fn pdf_save_names() {
         assert_eq!(pdf_name(Path::new("/a/資料 A.pptx")), "資料 A.pdf");
-        assert_eq!(ppew_ui::files::pdf_path(&PathBuf::from("/a/x")), PathBuf::from("/a/x.pdf"));
+        assert_eq!(
+            ppew_ui::files::pdf_path(&PathBuf::from("/a/x")),
+            PathBuf::from("/a/x.pdf")
+        );
         // 資料のファイルを選んでも、PDF で上書きしない。
         for name in ["x.pptx", "x.ppt", "報告2026.12"] {
             let got = ppew_ui::files::pdf_path(&PathBuf::from(format!("/a/{name}")));
             assert_eq!(got, PathBuf::from(format!("/a/{name}.pdf")));
         }
-        assert_eq!(ppew_ui::files::pdf_path(&PathBuf::from("/a/x.PDF")), PathBuf::from("/a/x.PDF"));
+        assert_eq!(
+            ppew_ui::files::pdf_path(&PathBuf::from("/a/x.PDF")),
+            PathBuf::from("/a/x.PDF")
+        );
         assert_eq!(
             ppew_ui::files::pdf_path(&PathBuf::from("/a/x.PDF")),
             PathBuf::from("/a/x.PDF")
