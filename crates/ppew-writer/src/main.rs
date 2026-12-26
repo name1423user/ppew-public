@@ -768,12 +768,17 @@ impl WriterApp {
                 let Some(mut path) = picked(got, &mut v.error) else {
                     return;
                 };
+                let typed = path.clone();
                 if path.extension().is_none() {
                     path.set_extension("pdf");
                 }
                 let Some(o) = v.open.as_mut() else {
                     return;
                 };
+                if ppew_ui::files::renamed_onto_existing(&typed, &path) {
+                    o.message = Some(ppew_ui::files::msg_renamed_exists(&path));
+                    return;
+                }
                 if let Some(why) = o.save.export_refusal(&path) {
                     o.message = Some(why.into());
                     return;

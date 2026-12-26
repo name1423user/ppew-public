@@ -1394,3 +1394,30 @@ fn save_as_never_overwrites_a_file_that_was_not_chosen() {
     assert!(notice.contains("b.xlsx"), "{notice}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// 拡張子を足した先に別のファイルがあれば、上書きしない（選択画面の上書き確認を通っていない）。
+#[test]
+fn pdf_export_and_version_copy_do_not_overwrite_a_renamed_target() {
+    let (mut w, dir, _) = open_with_backups("renamed");
+    let pdf = dir.join("out.pdf");
+    let xlsx = dir.join("copy.xlsx");
+    std::fs::write(&pdf, b"someone else").unwrap();
+    std::fs::write(&xlsx, b"someone else").unwrap();
+    with_book(&mut w, |b| {
+        b.begin_edit(Some("1"));
+        b.commit_edit();
+    });
+    w.update(|v, window, cx| v.run_command(crate::command_palette::Command::ExportPdf, window, cx));
+    let typed = pdf.with_extension("");
+    w.cx.simulate_new_path_selection(move |_| Some(typed));
+    w.settle();
+    assert_eq!(std::fs::read(&pdf).unwrap(), b"someone else");
+    w.update(|v, window, cx| v.open_versions(window, cx));
+    w.settle();
+    w.press("open-copy");
+    let typed = xlsx.with_extension("");
+    w.cx.simulate_new_path_selection(move |_| Some(typed));
+    w.settle();
+    assert_eq!(std::fs::read(&xlsx).unwrap(), b"someone else");
+    std::fs::remove_dir_all(dir).unwrap();
+}

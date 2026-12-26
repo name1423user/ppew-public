@@ -1525,8 +1525,8 @@ impl Viewer {
         let dir = shown.parent().map(Path::to_path_buf).unwrap_or_default();
         let rx = cx.prompt_for_new_path(&dir, Some(&pdf_name(&shown)));
         cx.spawn_in(window, async move |this, cx| {
-            let path = match rx.await {
-                Ok(Ok(Some(path))) => pdf_path(path),
+            let typed = match rx.await {
+                Ok(Ok(Some(path))) => path,
                 Ok(Err(e)) => {
                     eprintln!("保存先の選択画面を出せませんでした: {e:#}");
                     let _ = this.update(cx, |v, cx| {
@@ -1536,7 +1536,14 @@ impl Viewer {
                 }
                 _ => return, // 取り消した
             };
-            let _ = this.update(cx, |v, cx| v.write_pdf(path, false, cx));
+            let path = pdf_path(typed.clone());
+            let _ = this.update(cx, |v, cx| {
+                if ppew_ui::files::renamed_onto_existing(&typed, &path) {
+                    v.notify(ppew_ui::files::msg_renamed_exists(&path), true, cx);
+                } else {
+                    v.write_pdf(path, false, cx);
+                }
+            });
         })
         .detach();
     }

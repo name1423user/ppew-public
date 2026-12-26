@@ -360,8 +360,12 @@ impl SheetsApp {
             };
             let _ = this.update_in(cx, |app, window, cx| {
                 let written = chosen.and_then(|mut to| {
+                    let typed = to.clone();
                     if to.extension().is_none() {
                         to.set_extension(&ext);
+                    }
+                    if ppew_ui::files::renamed_onto_existing(&typed, &to) {
+                        return Err(ppew_ui::files::msg_renamed_exists(&to));
                     }
                     if au::same_file(&current, &to) || to.parent() == app.backups.as_deref() {
                         return Err(SAME_PATH.to_string());

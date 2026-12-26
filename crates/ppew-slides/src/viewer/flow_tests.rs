@@ -1713,3 +1713,31 @@ fn closing_save_as_during_another_save_does_not_stick() {
         _ => panic!("資料が開いていない"),
     });
 }
+
+/// 拡張子を足した先に別のファイルがあれば、上書きしない（選択画面の上書き確認を通っていない）。
+#[test]
+fn export_pdf_does_not_overwrite_a_renamed_target() {
+    let mut app = App::new("pdf-renamed");
+    let target = root().join("pdf-renamed-out.pdf");
+    std::fs::write(&target, b"someone else").unwrap();
+    let typed = target.with_extension("");
+    app.update(|v, w, cx| v.export_pdf(w, cx));
+    app.cx.simulate_new_path_selection(move |_| Some(typed));
+    app.cx.run_until_parked();
+    assert_eq!(std::fs::read(&target).unwrap(), b"someone else");
+}
+
+#[test]
+fn version_copy_does_not_overwrite_a_renamed_target() {
+    let mut app = App::new("ver-renamed");
+    app.settle();
+    let target = root().join("ver-renamed-out.pptx");
+    std::fs::write(&target, b"someone else").unwrap();
+    let typed = target.with_extension("");
+    app.update(|v, w, cx| v.open_versions(w, cx));
+    app.settle();
+    app.press("open-copy");
+    app.cx.simulate_new_path_selection(move |_| Some(typed));
+    app.cx.run_until_parked();
+    assert_eq!(std::fs::read(&target).unwrap(), b"someone else");
+}

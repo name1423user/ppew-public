@@ -1691,3 +1691,30 @@ fn save_as_adds_the_extension_and_keeps_what_it_replaces() {
     );
     let _ = std::fs::remove_file(&real);
 }
+
+/// 拡張子を足した先に別のファイルがあれば、上書きしない（選択画面の上書き確認を通っていない）。
+#[test]
+fn pdf_export_and_version_copy_do_not_overwrite_a_renamed_target() {
+    let mut a = App::new("renamed", "一");
+    let pdf = a
+        .desk
+        .path
+        .with_file_name(format!("renamed-{}.pdf", std::process::id()));
+    let docx = a.desk.path.with_extension("renamed-copy.docx");
+    std::fs::write(&pdf, b"someone else").unwrap();
+    std::fs::write(&docx, b"someone else").unwrap();
+    let typed = pdf.with_extension("");
+    a.update(|v, w, cx| v.run_command(Command::ExportPdf, w, cx));
+    a.cx.simulate_new_path_selection(move |_| Some(typed));
+    a.settle();
+    assert_eq!(std::fs::read(&pdf).unwrap(), b"someone else");
+    a.update(|v, w, cx| v.run_command(Command::Versions, w, cx));
+    a.settle();
+    let typed = docx.with_extension("");
+    a.press("open-copy");
+    a.cx.simulate_new_path_selection(move |_| Some(typed));
+    a.settle();
+    assert_eq!(std::fs::read(&docx).unwrap(), b"someone else");
+    let _ = std::fs::remove_file(pdf);
+    let _ = std::fs::remove_file(docx);
+}
