@@ -1233,3 +1233,72 @@ fn window_deleted_annotation_is_saved_without_the_delay() {
     let saved = ppew_pdfcore::save::load_annotations(&data, &limits).unwrap();
     assert!(saved.is_empty(), "{}", saved.len());
 }
+
+fn live_count(win: &Win<PdfApp>) -> usize {
+    win.read(|v| v.annot.live())
+}
+
+/// 文書の上に四角を1つ置く（未保存の変更）。
+fn add_square(win: &mut Win<PdfApp>) {
+    win.update(|v, _, cx| {
+        let State::Ready(view) = &v.state else {
+            return;
+        };
+        let geom = crate::page_geom(view, 0);
+        v.annot.type_at(Tool::Note, &geom, 0, [5.0, 5.0]);
+        v.annot_text_done(true, cx);
+    });
+}
+
+#[test]
+fn window_signature_placement_refuses_unsaved_edits() {
+    let (mut win, dir) = opened("sig-unsaved");
+    add_square(&mut win);
+    let ink = crate::signature_ui::Registered {
+        id: "x".into(),
+        name: "手書き".into(),
+        kind: crate::signature_ui::Kind::Ink(vec![vec![[0.0, 0.0], [3.0, 3.0]]]),
+    };
+    win.update(|v, _, cx| v.sig_run(ink, 0, [1.0, 1.0, 30.0, 15.0], cx));
+    win.settle();
+    assert_eq!(live_count(&win), 1, "未保存の注釈は残る");
+    assert_eq!(win.read(|v| v.error), Some(crate::sign_ui::SAVE_FIRST_TEXT));
+    assert_eq!(
+        std::fs::read(dir.join("a.pdf")).unwrap(),
+        crate::page_view::tests::tiny_pdf()
+    );
+}
+
+#[test]
+fn window_certificate_signing_refuses_unsaved_edits() {
+    let dir = desk("sign-unsaved");
+    let path = dir.join("a.pdf");
+    std::fs::write(&path, crate::page_view::tests::tiny_pdf()).unwrap();
+    let made = crate::sign_ui::tests::make_p12(3600);
+    let p12 = dir.join("me.p12");
+    std::fs::write(&p12, &made.p12).unwrap();
+    let p = path.clone();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(p), cx));
+    add_square(&mut win);
+    let password = zeroize::Zeroizing::new(made.password.clone());
+    win.update(|v, _, cx| {
+        let mut f = crate::sign_ui::SignFlow::new();
+        f.select_cert(p12.clone());
+        f.set_saved(&p12, password);
+        assert!(f.next(), "{:?}", f.notice());
+        f.press(0, [2.0, 2.0]);
+        f.moved([38.0, 18.0]);
+        let State::Ready(view) = &v.state else {
+            return;
+        };
+        let target = f.release(&crate::page_geom(view, 0), &[]).unwrap();
+        v.sign = Some(f);
+        v.sign_run(target, cx);
+    });
+    win.settle();
+    assert_eq!(live_count(&win), 1, "未保存の注釈は残る");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        crate::page_view::tests::tiny_pdf()
+    );
+}

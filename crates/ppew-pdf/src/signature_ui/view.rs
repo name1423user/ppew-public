@@ -240,8 +240,14 @@ impl PdfApp {
     }
 
     /// 置くのを裏で実行する。終わったら開き直す。
-    fn sig_run(&mut self, sig: Registered, page: usize, rect: [f32; 4], cx: &mut Context<Self>) {
-        if self.external_now(cx) {
+    pub(crate) fn sig_run(
+        &mut self,
+        sig: Registered,
+        page: usize,
+        rect: [f32; 4],
+        cx: &mut Context<Self>,
+    ) {
+        if self.external_now(cx) || !self.saved_before_signing(cx) {
             return;
         }
         let (Some(file), Some(dir), State::Ready(v)) =
