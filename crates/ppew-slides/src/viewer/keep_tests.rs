@@ -877,7 +877,7 @@ fn keep_when_the_name_is_long() {
 /// 開いたまま外で消されると、自分の変更が無ければ聞かずに閉じ、画面の中身はどこにも残らないことがある
 /// （控えは開いた時点の版だけ）。
 #[test]
-#[ignore = "仕様の判断待ち: 外で消された資料を聞かずに閉じる（autosave.rs の on_close は dirty だけを見る）"]
+#[ignore = "本体の穴: 外で消された資料を聞かずに閉じる（聞く形に決定）（autosave.rs の on_close は dirty だけを見る）"]
 fn keep_asks_before_closing_a_deleted_file() {
     let (mut win, path, _) = desk("keep-deleted", "keep-deleted-.pptx");
     std::fs::remove_file(&path).unwrap();
@@ -889,7 +889,6 @@ fn keep_asks_before_closing_a_deleted_file() {
 // ここから下は、コードを読んで挙がっていた穴の再現。
 
 #[test]
-#[ignore = "本体の穴: 版の写しを既存のファイルに書くと控えが無い（viewer/versions.rs の copy_version）"]
 fn keep_version_copy_backs_up_the_overwritten_file() {
     let (mut win, path, _) = desk("keep-copy", "keep-copy-.pptx");
     let theirs = std::fs::read(fixture("basic.pptx")).unwrap();
@@ -905,7 +904,6 @@ fn keep_version_copy_backs_up_the_overwritten_file() {
 }
 
 #[test]
-#[ignore = "本体の穴: PDF の書き出し先に開いている資料を選ぶと PDF で上書きする（viewer.rs の export_pdf）"]
 fn keep_pdf_export_never_replaces_the_deck() {
     let (mut win, path, bytes) = desk("keep-pdf", "keep-pdf-.pptx");
     win.update(|v, w, cx| v.export_pdf(w, cx));
@@ -919,7 +917,6 @@ fn keep_pdf_export_never_replaces_the_deck() {
 }
 
 #[test]
-#[ignore = "本体の穴: 控えに失敗した資料は別名で保存した後も保存されない（autosave.rs の finished が backed_up を戻さない）"]
 fn keep_saving_works_after_save_as_from_a_failed_backup() {
     let file = format!("{}.pptx", "n".repeat(215));
     let (mut win, path, _) = desk("keep-rearm", &file);

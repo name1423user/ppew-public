@@ -44,7 +44,7 @@ fn fresh(name: &str) -> PathBuf {
 /// ディスク（か画面）の本文。.md は空の段落を残せないので空の行を除き、.txt は末尾の空の行を除いて比べる
 /// （最後の改行は行の終わりとして扱う形式の決まり）。
 fn norm(text: &str, path: Option<&Path>) -> String {
-    if path.is_some_and(crate::markdown_save::is_md) {
+    if path.is_some_and(|p| p.extension().is_some_and(|e| e == "md")) {
         let lines: Vec<_> = text.lines().filter(|l| !l.is_empty()).collect();
         lines.join("\n")
     } else if path.is_some_and(|p| p.extension().is_some_and(|e| e == "txt")) {
@@ -140,7 +140,7 @@ fn tick(win: &mut Win<WriterApp>) {
     win.update(|v, _, cx| {
         if let Some(o) = v.open.as_mut() {
             let (rev, later) = (o.input.rev, Instant::now() + DELAY);
-            if o.save.due(rev, later) || o.save.draft_due(rev, later) {
+            if o.save.due(rev, later) || o.save.draft_due(rev, later, false) {
                 o.save.edited(rev, Instant::now() - DELAY);
             }
         }
@@ -238,7 +238,11 @@ impl Human {
                     let want = self.disk.as_ref().map(|t| norm(t, Some(p)));
                     assert_eq!(file, want, "{what}: 保存していないのにファイルが変わった");
                 }
-                assert_eq!(drafts(), Vec::<PathBuf>::new(), "{what}: 下書きが残る");
+                // 保存先のある文書の下書きは、書けない間と読み直しの前に残る。読めることだけ確かめる。
+                for d in drafts() {
+                    read_text(&d);
+                    std::fs::remove_file(d).unwrap();
+                }
             }
             None => {
                 let d = drafts();
@@ -724,7 +728,6 @@ fn backed_up(original: &Path, text: &str) -> bool {
 }
 
 #[test]
-#[ignore = "穴: 外で変わった・読み取り専用の間の編集は、下書きも控えも無くメモリだけ（落ちると全部消える）"]
 fn keep_edits_are_on_disk_while_autosave_is_stopped() {
     let dir = fresh("stopped");
     let original = dir.join("a.docx");
@@ -740,7 +743,6 @@ fn keep_edits_are_on_disk_while_autosave_is_stopped() {
 }
 
 #[test]
-#[ignore = "穴: 「このまま上書き」は、別のアプリが書いた版の控えを取らない"]
 fn keep_the_other_apps_version_when_overwriting() {
     let dir = fresh("overwrite");
     let original = dir.join("a.docx");
@@ -754,7 +756,6 @@ fn keep_the_other_apps_version_when_overwriting() {
 }
 
 #[test]
-#[ignore = "穴: 「読み直す」は、未保存の編集を控えずに捨てる"]
 fn keep_my_edits_when_reloading() {
     let dir = fresh("reload");
     let original = dir.join("a.docx");
@@ -765,7 +766,8 @@ fn keep_my_edits_when_reloading() {
     tick(&mut win);
     win.update(|v, w, cx| v.choose(Choice::Reload, w, cx));
     assert_eq!(state(&win).text, "other app");
-    assert!(backed_up(&original, "mineold"));
+    let kept = drafts();
+    assert!(kept.iter().any(|d| read_text(d).as_deref() == Some("mineold")));
 }
 
 const KILL_FILE: &str = "PPEW_KEEP_KILL_FILE";

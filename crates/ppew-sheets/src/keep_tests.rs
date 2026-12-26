@@ -886,7 +886,6 @@ fn keep_autosave_does_not_spin_after_a_failed_write() {
 
 /// TSV は、1行目が1列だけになっても、開き直してタブで分かれる。
 #[test]
-#[ignore = "本体の穴: ppew-sml csv.rs の sniff_delimiter が拡張子を見ず1行目の文字数で決めるので、タブの無い1行目はカンマ区切りになる"]
 fn keep_tsv_splits_on_tabs_after_reopening() {
     let path = std::env::temp_dir().join(format!("ppew-keep-tsv-{}.tsv", std::process::id()));
     fs::write(&path, "1\r\n\tりんご\r\n").unwrap();
@@ -909,7 +908,6 @@ fn other_book(run: &Run) -> (PathBuf, Vec<u8>) {
 }
 
 #[test]
-#[ignore = "本体の穴: 別名で保存が、選んだ既存のファイルを控えなしで上書きする（save_view.rs の save_as・save_new）"]
 fn keep_the_file_that_save_as_replaces() {
     let mut run = start(960_000, "xlsx");
     let (other, before) = other_book(&run);
@@ -930,7 +928,6 @@ fn keep_the_file_that_save_as_replaces() {
 }
 
 #[test]
-#[ignore = "本体の穴: PDF の書き出し先に開いている元のファイルを選ぶと、中身が PDF になる（main.rs の export_pdf）"]
 fn keep_the_original_when_exporting_pdf_onto_it() {
     let mut run = start(961_000, "xlsx");
     let path = run.path.clone().unwrap();
@@ -946,7 +943,6 @@ fn keep_the_original_when_exporting_pdf_onto_it() {
 }
 
 #[test]
-#[ignore = "本体の穴: CSV の「全部この版に戻す」で、CSV に残らない数式が控えにも元に戻すにも残らない（versions_ui.rs の restore_all）"]
 fn keep_csv_formulas_through_restoring_a_version() {
     let mut run = start(962_000, "csv");
     run.put((2, 2), Some("=1+2"));

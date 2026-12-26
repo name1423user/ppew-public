@@ -516,16 +516,17 @@ impl Session {
             10 => {
                 self.log.push("アプリ終了→開き直す".into());
                 let mem = self.mem();
+                let reading = self.win().read(|v| v.panels.reader);
                 self.quit();
                 assert!(
                     mem == self.clean || kept(&self.path, &mem),
                     "終了で中身が消えた"
                 );
-                if self.external {
+                if self.external || reading {
                     assert_eq!(
                         std::fs::read(&self.path).ok(),
                         self.disk,
-                        "終了で外の版を上書き"
+                        "終了で外の版・閲覧中の元を上書き"
                     );
                 } else {
                     assert_eq!(
@@ -958,7 +959,6 @@ fn keep_when_the_name_is_long() {
 /// 「読み直す」は `PdfApp` を作り直して `settings_dir` を失うので、その後の退避は
 /// 「最近使ったファイル」に載らず、次の起動で見つからない。
 #[test]
-#[ignore = "本体の穴: 読み直すと settings_dir が消える（ppew-pdf/src/main.rs の reload_now）"]
 fn keep_recovery_is_listed_after_reload() {
     let (mut win, path, _) = prepared("reload-list", "keep-reload-list-.pdf");
     win.update(|v, w, cx| v.reload(w, cx));
