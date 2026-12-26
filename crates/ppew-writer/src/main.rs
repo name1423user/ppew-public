@@ -1,5 +1,5 @@
 //! PPEW Writer の入口。起動画面・編集画面の骨組み・ページ表示・見出し一覧（配線だけ。決まりは各モジュール）。
-
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 // 配布版を Windows でダブルクリックしたとき、黒いコンソール窓を出さない。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -54,6 +54,7 @@ mod versions_ui;
 #[cfg(test)]
 mod window_tests;
 
+use ppew_ui::files::Existing;
 use std::cell::RefCell;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -794,7 +795,7 @@ impl WriterApp {
                                 "writer",
                                 "pdf",
                             )?;
-                            pdf_export::export_snapshot(&doc, view, &to)
+                            pdf_export::export_snapshot(&doc, view, &to, Existing::BackedUp)
                         })
                         .await;
                     let _ = this.update(cx, |v, cx| {
@@ -827,7 +828,7 @@ impl WriterApp {
             let done = cx
                 .background_spawn(async move {
                     let path = print::temp_pdf(name.trim_end_matches(".pdf"))?;
-                    pdf_export::export_snapshot(&doc, view, &path)?;
+                    pdf_export::export_snapshot(&doc, view, &path, Existing::Own)?;
                     print::open(&path)
                 })
                 .await;

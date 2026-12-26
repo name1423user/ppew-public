@@ -4,6 +4,7 @@
 //! 時間がかかり debug では意味がないので `#[ignore]`。CI の macos が release で回す:
 //! `cargo test --release -p ppew-pdfcore --test perf -- --ignored --nocapture --test-threads=1`
 //! 閾値は SPEC の値のまま（中央値で判定）。
+#![allow(clippy::disallowed_methods)]
 
 #[path = "perf_fixture/mod.rs"]
 mod perf_fixture;

@@ -1,6 +1,7 @@
 //! マーカー・下線・取り消し線の追記保存（PD-M3-2a）。見本は自作。
 
 #![allow(dead_code)]
+#![allow(clippy::disallowed_methods)]
 
 #[path = "fixtures.rs"]
 mod fx;

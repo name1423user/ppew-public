@@ -1,4 +1,5 @@
 //! 部品の追加・削除ができる保存（`save_with_parts_to_vec`、D-058）。
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 

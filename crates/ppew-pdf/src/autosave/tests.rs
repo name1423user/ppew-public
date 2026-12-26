@@ -120,7 +120,10 @@ fn autosave_atomic_refuses_outside_changes_and_missing_file() {
     std::fs::remove_file(&path).unwrap();
     assert_eq!(run(job(&path, None, &st, false)).err(), Some(CHANGED_TEXT));
     assert!(!path.exists());
-    assert_eq!(replace(&path, None, b"x"), Err(Fail::Changed));
+    assert_eq!(
+        replace(&path, None, Existing::Own, b"x"),
+        Err(Fail::Changed)
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 

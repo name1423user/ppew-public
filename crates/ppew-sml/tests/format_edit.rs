@@ -1,4 +1,5 @@
 //! SH-M3-4a（PLAN sheets M3-T03、AC-011）: 書式の操作と元に戻す・やり直す・保存の扱い。
+#![allow(clippy::disallowed_methods)]
 use ppew_sml::*;
 use std::time::Instant;
 

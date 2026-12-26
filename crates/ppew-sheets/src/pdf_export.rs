@@ -739,33 +739,14 @@ fn cells_by_page(
     Ok(out)
 }
 
-/// 一時ファイルの名前の通し番号（同じプロセスで同時に書き出しても名前がぶつからない）。
-static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// 同じフォルダの一時ファイルに書いてから差し替える（失敗しても元のファイルは残る）。
-pub fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    let name = path
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = path.with_file_name(format!(".{name}.ppew-{}-{seq}.tmp", std::process::id()));
-    // create_new: 先に置かれたファイル（リンク）の上には書かない。
-    let r = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
-        .and_then(|mut f| {
-            // 閉じてから差し替える（Windows は開いたままのファイルを rename できない）。
-            let r = f.write_all(bytes).and_then(|()| f.sync_all());
-            drop(f);
-            let r = r.and_then(|()| std::fs::rename(&tmp, path));
-            if r.is_err() {
-                let _ = std::fs::remove_file(&tmp); // 自分で作った一時ファイルだけ消す
-            }
-            r
-        });
-    r.map_err(|e| format!("PDF を保存できません（理由: {e}）"))
+pub fn write_atomic(
+    path: &std::path::Path,
+    existing: ppew_ui::files::Existing,
+    bytes: &[u8],
+) -> Result<(), String> {
+    ppew_core::fsio::export(path, existing, bytes)
+        .map_err(|e| format!("PDF を保存できません（理由: {e}）"))
 }
 
 /// 書き出し中に「PDF に書き出す」をもう一度押したときの文言。
@@ -1522,11 +1503,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("out.pdf");
         std::fs::write(&p, b"old").unwrap();
-        write_atomic(&p, b"%PDF-new").unwrap();
+        write_atomic(&p, ppew_ui::files::Existing::Own, b"%PDF-new").unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"%PDF-new");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1); // 一時ファイルは残らない
         let missing = dir.join("no/such/dir.pdf");
-        assert!(write_atomic(&missing, b"x").is_err());
+        assert!(write_atomic(&missing, ppew_ui::files::Existing::Own, b"x").is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1759,26 +1740,6 @@ mod tests {
             error_text(&err),
             format!("PDF に書き出せません。{MSG_TOO_MANY_CELLS}")
         );
-    }
-
-    #[test]
-    fn write_atomic_never_touches_planted_temp() {
-        let dir = std::env::temp_dir().join(format!("ppew-sheets-seq-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("a.pdf");
-        // これから使われる一時ファイルの名前に先回りで置いたファイルは、上書きも削除もしない。
-        let n = TMP_SEQ.load(std::sync::atomic::Ordering::Relaxed);
-        let planted: Vec<_> = (n..n + 8)
-            .map(|k| dir.join(format!(".a.pdf.ppew-{}-{k}.tmp", std::process::id())))
-            .collect();
-        for f in &planted {
-            std::fs::write(f, b"planted").unwrap();
-        }
-        let _ = write_atomic(&p, b"%PDF");
-        for f in &planted {
-            assert_eq!(std::fs::read(f).unwrap(), b"planted");
-        }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

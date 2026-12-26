@@ -667,8 +667,13 @@ impl Autosave {
             .name("autosave".into())
             .spawn(move || {
                 let bytes = job.build(&copy)?;
-                ppew_ui::files::write_unless_changed(&path, known, |f| write_checked(f, &bytes))
-                    .map_err(|e| e.to_string())
+                ppew_ui::files::write_unless_changed(
+                    &path,
+                    known,
+                    ppew_ui::files::Existing::Opened,
+                    |f| write_checked(f, &bytes),
+                )
+                .map_err(|e| e.to_string())
             });
         match thread {
             Ok(thread) => {
@@ -745,7 +750,12 @@ impl Autosave {
             self.text = prev;
             return Err(e);
         }
-        let r = ppew_ui::files::write_unless_changed(&path, known, |f| write_checked(f, &bytes));
+        let r = ppew_ui::files::write_unless_changed(
+            &path,
+            known,
+            ppew_ui::files::Existing::BackedUp,
+            |f| write_checked(f, &bytes),
+        );
         match r {
             Ok(Saved::Done(stamp)) => {
                 self.watcher.saved(stamp);
@@ -813,7 +823,12 @@ impl Autosave {
         };
         let known = Stamp::read(target);
         keep_before_overwrite(backup_dir().as_deref(), target, "writer", "docx")?;
-        match ppew_ui::files::write_unless_changed(target, known, |f| f.write_all(&bytes)) {
+        match ppew_ui::files::write_unless_changed(
+            target,
+            known,
+            ppew_ui::files::Existing::BackedUp,
+            |f| f.write_all(&bytes),
+        ) {
             Ok(Saved::Done(_)) => Ok(()),
             Ok(Saved::External(_)) => Err(MSG_NO_OVERWRITE_RACE.into()),
             Err(e) => Err(format!("{MSG_EXPORT}（{e}）")),
@@ -845,7 +860,12 @@ impl Autosave {
             return Err(MSG_NO_CURRENT.into());
         }
         let known = self.watcher.known();
-        match ppew_ui::files::write_unless_changed(&path, known, |f| f.write_all(version)) {
+        match ppew_ui::files::write_unless_changed(
+            &path,
+            known,
+            ppew_ui::files::Existing::Opened,
+            |f| f.write_all(version),
+        ) {
             Ok(Saved::Done(stamp)) => {
                 self.watcher.saved(stamp);
                 Ok(())
@@ -863,9 +883,12 @@ impl Autosave {
             Ok(b) => b,
             Err(e) => return Err(self.fail(e)),
         };
-        let written = ppew_ui::files::write_unless_changed(path, self.watcher.known(), |f| {
-            write_checked(f, &bytes)
-        })
+        let written = ppew_ui::files::write_unless_changed(
+            path,
+            self.watcher.known(),
+            ppew_ui::files::Existing::Opened,
+            |f| write_checked(f, &bytes),
+        )
         .map_err(|e| e.to_string());
         self.finish(written, rev)
     }
@@ -943,7 +966,12 @@ pub fn copy_version(from: &Path, current: &Path, to: PathBuf) -> Result<PathBuf,
         .map_err(|e| e.to_string())?;
     let known = Stamp::read(&to);
     keep_before_overwrite(backup_dir().as_deref(), &to, "writer", "docx")?;
-    match ppew_ui::files::write_unless_changed(&to, known, |f| f.write_all(&bytes)) {
+    match ppew_ui::files::write_unless_changed(
+        &to,
+        known,
+        ppew_ui::files::Existing::BackedUp,
+        |f| f.write_all(&bytes),
+    ) {
         Ok(Saved::Done(_)) => Ok(to),
         _ => Err(MSG_FAILED.into()),
     }
@@ -1073,7 +1101,9 @@ mod autosave_atomic {
         assert_eq!(a.on_close(0, true), OnClose::Close);
         assert_eq!(a.on_close(1, true), OnClose::Ask, "保存先の無い新規文書");
         a.held = None;
-        a.path = Some(PathBuf::from("x.docx"));
+        let p = dir("close").join("x.docx");
+        blank_docx(&p);
+        a.path = Some(p.clone());
         assert_eq!(a.on_close(1, true), OnClose::Save);
         assert_eq!(a.on_close(1, false), OnClose::Ask, "閲覧中・.md の確認前");
         a.held = Some(MSG_NO_BACKUP);

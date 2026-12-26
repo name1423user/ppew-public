@@ -1,6 +1,6 @@
 //! PPEW Sheets の入口。引数なしなら起動画面、パスがあれば開く（`--demo` は試験用の5000行）。
 //! 画面の組み立ては `screen/`（題名の帯・道具バー・数式バー・表・下の帯・右の欄）。
-
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 // 配布版を Windows でダブルクリックしたとき、黒いコンソール窓を出さない。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -478,8 +478,9 @@ impl SheetsApp {
                 .background_executor()
                 .spawn(async move {
                     autosave::keep_before_overwrite(backups.as_deref(), &target, "sheets", "pdf")?;
-                    job.run()
-                        .and_then(|bytes| pdf_export::write_atomic(&target, &bytes))?;
+                    job.run().and_then(|bytes| {
+                        pdf_export::write_atomic(&target, autosave::Existing::BackedUp, &bytes)
+                    })?;
                     if open {
                         print::open(&target)?;
                     }

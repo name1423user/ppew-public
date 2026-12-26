@@ -1,4 +1,5 @@
 //! 壊れた・危ない .pptx を資料モデルにするときに落ちず、外にも出ないこと（AC-024, 025, 027, 028）。
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 

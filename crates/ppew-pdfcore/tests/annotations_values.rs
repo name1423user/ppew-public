@@ -2,6 +2,7 @@
 //! 原点が 0 でない・幅と高さが違う・割り切れない入力で、期待する演算子と数値を文字列で比べる。
 
 #![allow(dead_code)]
+#![allow(clippy::disallowed_methods)]
 
 #[path = "fixtures.rs"]
 mod fx;

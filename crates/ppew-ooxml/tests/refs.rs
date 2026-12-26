@@ -2,6 +2,7 @@
 //! `cargo test -p ppew-ooxml -- macro_preserved external_refs`
 //!
 //! 見本は自作の basic.pptx を元に、テストの中で vbaProject 部品・外部の画像・外部のリンクを足して作る。
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 

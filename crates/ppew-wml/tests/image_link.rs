@@ -1,4 +1,5 @@
 //! 画像の削除とリンクの解除（保存して開き直す・元に戻す）。
+#![allow(clippy::disallowed_methods)]
 mod common;
 use common::*;
 use ppew_core::package::{Limits, Package, open_package_bytes};

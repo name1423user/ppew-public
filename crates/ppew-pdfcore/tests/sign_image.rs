@@ -1,6 +1,7 @@
 //! 画像の署名（PD-M4-2a）。画像はテストが作る。
 
 #![allow(dead_code)]
+#![allow(clippy::disallowed_methods)]
 
 #[path = "fixtures.rs"]
 mod fx;

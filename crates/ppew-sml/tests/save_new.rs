@@ -1,4 +1,5 @@
 //! SH-M5-3b: 元の zip が無いブック（.xls・.csv）を新しい .xlsx に書く（AC-004・005）。
+#![allow(clippy::disallowed_methods)]
 
 use ppew_sml::*;
 

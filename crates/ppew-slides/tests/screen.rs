@@ -1,4 +1,5 @@
 //! 新しい画面が使う中身の確かめ（文字の太さ、段落のそろえの保存）。
+#![allow(clippy::disallowed_methods)]
 
 use std::path::Path;
 
@@ -98,7 +99,7 @@ fn text_align_survives_save() {
             .is_empty()
     );
     let out = std::env::temp_dir().join(format!("ppew-align-{}.pptx", std::process::id()));
-    ppew_ooxml::save_presentation(&pkg, &base, &pres, &out).unwrap();
+    ppew_ooxml::save_presentation(&pkg, &base, &pres, &out, ppew_ui::files::Existing::Own).unwrap();
     let (again, _, _) = ppew_slides::open::load_presentation(&out).unwrap();
     let _ = std::fs::remove_file(&out);
     let body = text_body(&again, &target).unwrap();
@@ -109,8 +110,12 @@ fn text_align_survives_save() {
 #[test]
 fn blank_deck_saves_and_opens() {
     let out = std::env::temp_dir().join(format!("ppew-blank-{}.pptx", std::process::id()));
-    let omitted =
-        ppew_ooxml::save_presentation_new(&ppew_slides::slide_ops::blank_deck(), &out).unwrap();
+    let omitted = ppew_ooxml::save_presentation_new(
+        &ppew_slides::slide_ops::blank_deck(),
+        &out,
+        ppew_ui::files::Existing::Own,
+    )
+    .unwrap();
     assert_eq!(omitted, 0);
     let (again, pkg, legacy) = ppew_slides::open::load_presentation(&out).unwrap();
     let _ = std::fs::remove_file(&out);

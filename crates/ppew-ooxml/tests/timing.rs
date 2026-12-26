@@ -1,5 +1,6 @@
 //! M2-T04: 画面切り替えとアニメーションの順番（AC-015）、動画のポスター画像と保存での保持（AC-016）。
 //! 見本は `scripts/make_fixtures.py` の `animation()` が作る。
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 

@@ -25,9 +25,12 @@ pub(crate) fn replace(path: &Path, text: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    ppew_ui::files::write_unless_changed(path, ppew_ui::files::Stamp::read(path), |f| {
-        f.write_all(text.as_bytes())
-    })?;
+    ppew_ui::files::write_unless_changed(
+        path,
+        ppew_ui::files::Stamp::read(path),
+        ppew_ui::files::Existing::Own,
+        |f| f.write_all(text.as_bytes()),
+    )?;
     Ok(())
 }
 

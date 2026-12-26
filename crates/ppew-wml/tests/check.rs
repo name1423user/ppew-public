@@ -1,4 +1,5 @@
 //! UX-02 出す前の点検（AC-036）。
+#![allow(clippy::disallowed_methods)]
 mod common;
 use common::*;
 use ppew_core::package::{Limits, open_package_bytes};

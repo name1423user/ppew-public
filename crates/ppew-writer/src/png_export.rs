@@ -77,7 +77,9 @@ pub fn export(
         let known = Stamp::read(target);
         keep_before_overwrite(backup_dir().as_deref(), target, "writer", "png")
             .map_err(|e| fail(&e))?;
-        match write_unless_changed(target, known, |f| f.write_all(&png)) {
+        match write_unless_changed(target, known, ppew_ui::files::Existing::BackedUp, |f| {
+            f.write_all(&png)
+        }) {
             Ok(Saved::Done(_)) => {
                 if new {
                     made.push(target.clone());
@@ -90,7 +92,7 @@ pub fn export(
     });
     if let Err(e) = result {
         for p in made {
-            let _ = std::fs::remove_file(p);
+            let _ = ppew_ui::files::remove_file(p);
         }
         return Err(e);
     }

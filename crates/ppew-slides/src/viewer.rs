@@ -1503,8 +1503,13 @@ impl Viewer {
                     )?;
                     {
                         let mut fonts = fonts.lock().unwrap_or_else(|e| e.into_inner());
-                        ppew_core::pdf::export_presentation(&pres, &mut fonts, &path)
-                            .map_err(|e| e.to_string())?;
+                        ppew_core::pdf::export_presentation(
+                            &pres,
+                            &mut fonts,
+                            &path,
+                            ppew_ui::files::Existing::BackedUp,
+                        )
+                        .map_err(|e| e.to_string())?;
                     }
                     if open {
                         ppew_ui::print::open(&path)?;

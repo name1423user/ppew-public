@@ -1,4 +1,5 @@
 //! WR-M4-3a（保存）: コメントの追加・返信・解決・削除を .docx に書く。
+#![allow(clippy::disallowed_methods)]
 mod common;
 use common::*;
 use ppew_core::package::{Limits, open_package_bytes};

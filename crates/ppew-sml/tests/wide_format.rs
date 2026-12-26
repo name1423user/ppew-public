@@ -2,6 +2,7 @@
 //! 「範囲の書式」（長方形）で持つ。同じ操作を、長方形で持つブックと今までどおりセルを作るブック
 //! （`set_wide_min_cells(i64::MAX)`）に当てて、読み出し・保存して開き直した結果が同じかを確かめる。
 //! 速さは `PPEW_WIDE_ROWS=100000 cargo test -p ppew-sml --release --test wide_format -- --ignored --nocapture`。
+#![allow(clippy::disallowed_methods)]
 use std::time::Instant;
 
 use ppew_sml::*;

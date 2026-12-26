@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::io::{Cursor, Seek, Write};
 use std::path::Path;
 
+use ppew_core::fsio::Existing;
 use ppew_core::model::{Fill, Presentation, Shape, ShapeKind, SourceRef};
 use ppew_core::package::{Limits, open_package_bytes};
 use zip::ZipWriter;
@@ -23,10 +24,12 @@ use crate::{SaveError, load_presentation};
 pub fn save_presentation_new(
     pres: &Presentation,
     path: impl AsRef<Path>,
+    existing: Existing,
 ) -> Result<usize, SaveError> {
     let mut omitted = 0;
     write_atomically(
         path.as_ref(),
+        existing,
         |f| {
             omitted = write_new(pres, f)?.1;
             Ok(())

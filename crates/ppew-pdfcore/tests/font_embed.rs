@@ -1,6 +1,7 @@
 //! 部分化フォントの追記（PD-M1-7a）。見本は自作（`fixtures.rs`）。フォントは同梱の Noto Sans JP（D-006）。
 
 #![allow(dead_code)]
+#![allow(clippy::disallowed_methods)]
 
 #[path = "fixtures.rs"]
 mod fx;

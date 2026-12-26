@@ -8,16 +8,18 @@
 //! shortcut: 更新時刻と大きさだけで比べる。時刻の刻みが粗い場所（FAT の2秒）で同じ大きさに
 //! 同じ秒のうちに書き換えられると見逃す。困ったら内容のハッシュを足す。
 
-use std::fs::{self, File, OpenOptions};
-use std::hash::{BuildHasher, Hasher};
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::backup_store;
 /// 控えを読む前に呼ぶ（古い控えは塊の一覧になっている。D-197）。
 pub use crate::backup_store::unpack;
+use ppew_core::fsio::{self, STEM_MAX, cut};
+pub use ppew_core::fsio::{
+    Existing, copy_own, create_new, remove_dir_all, remove_file, write_scratch,
+};
 
 /// 手が止まってから保存するまで。
 pub const DELAY: Duration = Duration::from_secs(2);
@@ -40,15 +42,6 @@ pub fn file_key(original: &Path) -> String {
 /// 1970年からのミリ秒（控えの名前の時刻）。
 pub fn millis(t: SystemTime) -> u128 {
     t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())
-}
-
-/// 作る名前に入れる元の名前の長さ（バイト）。名前は255バイトまでで、時刻や一時ファイルの印が後ろに付く
-/// （保存側の一時ファイルの分も残す）。
-const STEM_MAX: usize = 150;
-
-/// `s` の先頭 `max` バイトまで（文字の途中では切らない）。
-fn cut(s: &str, max: usize) -> &str {
-    &s[..s.floor_char_boundary(max)]
 }
 
 /// 控えの名前 `元の名前.印.時刻(ミリ秒).拡張子`。拡張子は元のまま（`.xls`・`.csv` も）。
@@ -103,8 +96,8 @@ pub fn backup_in(
     app: &str,
     ext: &str,
 ) -> io::Result<PathBuf> {
-    keep_backup(dir, original, now, app, ext, |partial| {
-        fs::copy(original, partial).map(|_| ())
+    keep_backup(dir, original, now, app, ext, |dest| {
+        fsio::copy_own(original, dest)
     })
 }
 
@@ -118,8 +111,8 @@ pub fn backup_bytes_in(
     ext: &str,
     bytes: &[u8],
 ) -> io::Result<PathBuf> {
-    keep_backup(dir, original, now, app, ext, |partial| {
-        fs::write(partial, bytes)
+    keep_backup(dir, original, now, app, ext, |dest| {
+        fsio::write_own(dest, |f| f.write_all(bytes))
     })
 }
 
@@ -180,18 +173,7 @@ fn keep_backup(
     let key = file_key(original);
     let name = backup_name(original, &key, now, app, ext);
     let dest = dir.join(&name);
-    // 2つの窓・プロセスが同じ時刻に控えを作っても、書きかけを取り合わない名前にする。
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let partial = dir.join(format!(
-        ".{name}.{}.{}.partial",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let copied = fill(&partial).and_then(|_| fs::rename(&partial, &dest));
-    if let Err(e) = copied {
-        let _ = fs::remove_file(&partial);
-        return Err(e);
-    }
+    fill(&dest)?;
     let mut same: Vec<_> = match list(dir) {
         Ok(l) => l.into_iter().filter(|(_, k, _)| *k == key).collect(),
         Err(e) => {
@@ -203,12 +185,12 @@ fn keep_backup(
     // 中身が同じ直前の控えは新しい方に置き換える（開き直すだけで10個が同じ中身で埋まり、場所も10倍使うため）。
     if let Some(i) = same.iter().position(|(p, _, _)| *p != dest)
         && same_content(&same[i].0, &dest).unwrap_or(false)
-        && fs::remove_file(&same[i].0).is_ok()
+        && fsio::remove_file(&same[i].0).is_ok()
     {
         same.remove(i);
     }
     for (path, _, _) in same.iter().skip(KEEP) {
-        if let Err(e) = fs::remove_file(path) {
+        if let Err(e) = fsio::remove_file(path) {
             eprintln!("古い控えを消せませんでした: {e}");
         }
     }
@@ -258,7 +240,7 @@ pub fn prune_expired(dir: &Path, now: SystemTime) -> io::Result<usize> {
     let mut n = 0;
     for (path, _, time) in list(dir)? {
         if time < limit {
-            match fs::remove_file(path) {
+            match fsio::remove_file(path) {
                 Ok(()) => n += 1,
                 Err(e) => eprintln!("古い控えを消せませんでした: {e}"),
             }
@@ -278,10 +260,10 @@ pub fn writable(path: &Path) -> bool {
     if path.parent().is_none() {
         return false;
     }
-    match create_temp(path) {
+    match fsio::create_temp(path) {
         Ok((probe, file)) => {
             drop(file); // Windows は開いたままのファイルを消せない。
-            let _ = fs::remove_file(&probe);
+            let _ = fsio::remove_file(&probe);
             true
         }
         Err(_) => false,
@@ -418,127 +400,58 @@ pub enum Saved {
     External(Option<Stamp>),
 }
 
-/// 外での変更を上書きしないように、同じフォルダの一時ファイルに書いてから `path` と差し替える。
+/// 外での変更を上書きしないように、`ppew_core::fsio::replace`（一時ファイルに書いて `path` と差し替える。
+/// リンク・権限の扱いもそちら）で書く。
 ///
 /// - 書く前に一度、書き切った後・差し替える直前にもう一度 `path` の形を見て、`known` と違えば
 ///   差し替えずにやめる（一時ファイルは消す。D-018）。
 /// - 書いた後の形は一時ファイルから取る（rename で更新時刻と大きさは変わらない）。
-/// - 一時ファイルは新しく作る（既存のファイル・リンクを開かない。Unix は 0600）。元の権限を写してから差し替える。
-/// - `path` がシンボリックリンクなら指す先に書く。フォルダ・特殊ファイルは断る。
-/// - 途中で失敗・強制終了しても、`path` は元のまま（差し替えは rename の1回だけ）。
+/// - `existing` は先にあるファイルの控え・確認をどうしたか（`Existing`）。
 ///
-/// shortcut: ppew-ooxml の `write_atomically`（crate 内だけ）と同じ方式の写し。公開されたらそちらを使う。
 /// shortcut: 確かめてから rename するまでの間（マイクロ秒）の変更は防げない。
 pub fn write_unless_changed(
     path: &Path,
     known: Option<Stamp>,
+    existing: Existing,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<Saved> {
+    enum Stop {
+        Io(io::Error),
+        Changed(Option<Stamp>),
+    }
+    impl From<io::Error> for Stop {
+        fn from(e: io::Error) -> Self {
+            Stop::Io(e)
+        }
+    }
     let now = Stamp::read(path);
     if now != known {
         return Ok(Saved::External(now));
     }
-    let (target, perms) = match fs::canonicalize(path) {
-        Ok(target) => {
-            let meta = fs::metadata(&target)?;
-            if !meta.is_file() {
-                return Err(not_a_file());
+    let mut written = None;
+    let done = fsio::replace(
+        path,
+        existing,
+        |file| Ok(write(file)?),
+        |tmp| {
+            let now = Stamp::read(path);
+            if now != known {
+                return Err(Stop::Changed(now));
             }
-            (target, Some(meta.permissions()))
-        }
-        // 指す先の無いシンボリックリンクは、リンクを普通のファイルで置き換えないよう断る。
-        Err(e) if e.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(path).is_err() => {
-            (path.to_path_buf(), None)
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(not_a_file()),
-        Err(e) => return Err(e),
-    };
-    let (tmp, mut file) = create_temp(&target)?;
-    let result = (|| {
-        write(&mut file)?;
-        if let Some(perms) = perms {
-            file.set_permissions(perms)?;
-        }
-        file.sync_all()?;
-        drop(file);
-        let now = Stamp::read(path);
-        if now != known {
-            return Ok(Saved::External(now));
-        }
-        let written = Stamp::read(&tmp);
-        fs::rename(&tmp, &target)?;
-        Ok(Saved::Done(written))
-    })();
-    if matches!(result, Ok(Saved::Done(_))) {
-        sync_parent(&target);
-    } else {
-        let _ = fs::remove_file(&tmp);
+            written = Stamp::read(tmp);
+            Ok(())
+        },
+    );
+    match done {
+        Ok(()) => Ok(Saved::Done(written)),
+        Err(Stop::Changed(now)) => Ok(Saved::External(now)),
+        Err(Stop::Io(e)) => Err(e),
     }
-    result
 }
 
-/// 設定などの小さいファイルを、一意な名前の一時ファイルに書いて差し替える
-/// （同時に書いても混ざらない。後から書いた方が残る）。
+/// 設定などアプリ自身の小さいファイルを差し替える（同時に書いても混ざらない。後から書いた方が残る）。
 pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let (tmp, mut file) = create_temp(path)?;
-    let done = file.write_all(bytes).and_then(|()| file.sync_all());
-    drop(file); // Windows は開いたままのファイルを改名できない。
-    let done = done.and_then(|()| fs::rename(&tmp, path));
-    if done.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    done
-}
-
-fn not_a_file() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "保存先が普通のファイルではありません",
-    )
-}
-
-// mutants: untested — フォルダの fsync。結果を外から確かめられない
-#[cfg(unix)]
-fn sync_parent(target: &Path) {
-    let dir = target
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let _ = File::open(dir).and_then(|d| d.sync_all());
-}
-
-#[cfg(not(unix))]
-fn sync_parent(_target: &Path) {}
-
-/// `target` と同じフォルダに、まだ無い名前の一時ファイルを新しく作る（`.` 始まりで控えにも数えない）。
-fn create_temp(target: &Path) -> io::Result<(PathBuf, File)> {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let name = target
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let mut last = io::Error::from(io::ErrorKind::AlreadyExists);
-    for _ in 0..16 {
-        // 新しい依存を足さずに推測しにくい値を作る（RandomState は起動ごとに乱数の鍵を持つ）。
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u32(std::process::id());
-        h.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
-        h.write_u128(millis(SystemTime::now()));
-        let short = cut(&name, STEM_MAX);
-        let tmp = target.with_file_name(format!(".{short}.ppew-{:016x}.tmp", h.finish()));
-        let mut opts = OpenOptions::new();
-        // 書いた中身を呼び出し側が読み直せるようにする
-        opts.read(true).write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-        match opts.open(&tmp) {
-            Ok(f) => return Ok((tmp, f)),
-            // mutants: untested — 乱数の名前なので衝突（AlreadyExists）をテストで起こせない。「→true」は等価（他の誤りも16回試した後に同じ誤りを返す）
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = e,
-            Err(e) => return Err(e),
-        }
-    }
-    Err(last)
+    fsio::write_own(path, |f| f.write_all(bytes))
 }
 
 pub const MSG_NO_TARGET_BACKUP: &str =
@@ -704,7 +617,10 @@ mod tests {
         let dir = tmp("write");
         let f = dir.join("a.xlsx");
         fs::write(&f, b"old").unwrap();
-        let r = write_unless_changed(&f, Stamp::read(&f), |w| w.write_all(b"new!")).unwrap();
+        let r = write_unless_changed(&f, Stamp::read(&f), crate::files::Existing::Own, |w| {
+            w.write_all(b"new!")
+        })
+        .unwrap();
         assert_eq!(fs::read(&f).unwrap(), b"new!");
         let Saved::Done(stamp) = r else {
             panic!("書けるはず")
@@ -718,7 +634,7 @@ mod tests {
         let dir = tmp("fail");
         let f = dir.join("a.xlsx");
         fs::write(&f, b"original").unwrap();
-        let r = write_unless_changed(&f, Stamp::read(&f), |w| {
+        let r = write_unless_changed(&f, Stamp::read(&f), crate::files::Existing::Own, |w| {
             w.write_all(b"half")?;
             Err(io::Error::other("途中で失敗"))
         });
@@ -734,7 +650,7 @@ mod tests {
         fs::write(&f, b"original").unwrap();
         let known = Stamp::read(&f);
         // 書いている間に外で変わった: 差し替えない。
-        let r = write_unless_changed(&f, known, |w| {
+        let r = write_unless_changed(&f, known, crate::files::Existing::Own, |w| {
             fs::write(&f, b"theirs, longer").unwrap();
             w.write_all(b"mine")
         })
@@ -743,7 +659,10 @@ mod tests {
         assert_eq!(fs::read(&f).unwrap(), b"theirs, longer");
         assert_eq!(entries(&dir), 1);
         // 書く前から違う: 書き始めもしない。
-        let r = write_unless_changed(&f, known, |_| panic!("書かない")).unwrap();
+        let r = write_unless_changed(&f, known, crate::files::Existing::Own, |_| {
+            panic!("書かない")
+        })
+        .unwrap();
         assert!(matches!(r, Saved::External(_)));
     }
 
@@ -751,9 +670,12 @@ mod tests {
     fn write_new_file_and_refuses_directory() {
         let dir = tmp("new");
         let f = dir.join("new.xlsx");
-        let r = write_unless_changed(&f, None, |w| w.write_all(b"x")).unwrap();
+        let r = write_unless_changed(&f, None, crate::files::Existing::Own, |w| w.write_all(b"x"))
+            .unwrap();
         assert!(matches!(r, Saved::Done(Some(_))));
-        let r = write_unless_changed(&dir, Stamp::read(&dir), |w| w.write_all(b"x"));
+        let r = write_unless_changed(&dir, Stamp::read(&dir), crate::files::Existing::Own, |w| {
+            w.write_all(b"x")
+        });
         assert!(r.is_err());
     }
 
@@ -765,7 +687,10 @@ mod tests {
         let f = dir.join("a.xlsx");
         fs::write(&f, b"x").unwrap();
         fs::set_permissions(&f, fs::Permissions::from_mode(0o640)).unwrap();
-        write_unless_changed(&f, Stamp::read(&f), |w| w.write_all(b"yy")).unwrap();
+        write_unless_changed(&f, Stamp::read(&f), crate::files::Existing::Own, |w| {
+            w.write_all(b"yy")
+        })
+        .unwrap();
         let mode = fs::metadata(&f).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o640);
     }
@@ -933,7 +858,10 @@ mod tests {
         let dir = tmp("dangling");
         let link = dir.join("a.xlsx");
         std::os::unix::fs::symlink(dir.join("gone.xlsx"), &link).unwrap();
-        let e = write_unless_changed(&link, None, |w| w.write_all(b"x")).unwrap_err();
+        let e = write_unless_changed(&link, None, crate::files::Existing::Own, |w| {
+            w.write_all(b"x")
+        })
+        .unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
         assert!(
             fs::symlink_metadata(&link)
@@ -949,8 +877,13 @@ mod tests {
         let dir = tmp("notdir");
         let file = dir.join("plain");
         fs::write(&file, b"x").unwrap();
-        let e =
-            write_unless_changed(&file.join("a.xlsx"), None, |w| w.write_all(b"x")).unwrap_err();
+        let e = write_unless_changed(
+            &file.join("a.xlsx"),
+            None,
+            crate::files::Existing::Own,
+            |w| w.write_all(b"x"),
+        )
+        .unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::NotADirectory);
     }
 

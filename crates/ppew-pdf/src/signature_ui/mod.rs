@@ -307,19 +307,7 @@ fn valid_id(id: &str) -> bool {
 
 /// 一時ファイルに書き切ってから名前を付ける（書きかけを残さない）。
 fn write_atomic(dir: &Path, file: &str, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let tmp = dir.join(format!(".{file}.tmp"));
-    let r = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, dir.join(file))
-    })();
-    if r.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    r
+    ppew_ui::files::replace_file(&dir.join(file), bytes)
 }
 
 fn encode(name: &str, kind: &Kind) -> String {
@@ -525,7 +513,7 @@ pub fn register_image(
     write_atomic(dir, &format!("{id}.img"), &bytes).map_err(|_| STORE_FAILED)?;
     // 見出しは最後に書く（画像だけ残っても一覧には出ない）。
     if write_atomic(dir, &format!("{id}.sig"), text.as_bytes()).is_err() {
-        let _ = std::fs::remove_file(dir.join(format!("{id}.img")));
+        let _ = ppew_ui::files::remove_file(dir.join(format!("{id}.img")));
         return Err(STORE_FAILED);
     }
     Ok(Registered { id, name, kind })
@@ -535,8 +523,8 @@ pub fn delete(dir: &Path, id: &str) -> Result<(), &'static str> {
     if !valid_id(id) {
         return Err(MISSING);
     }
-    let sig = std::fs::remove_file(dir.join(format!("{id}.sig")));
-    let _ = std::fs::remove_file(dir.join(format!("{id}.img")));
+    let sig = ppew_ui::files::remove_file(dir.join(format!("{id}.sig")));
+    let _ = ppew_ui::files::remove_file(dir.join(format!("{id}.img")));
     sig.map_err(|_| STORE_FAILED)
 }
 
@@ -652,7 +640,7 @@ pub fn place_and_write(job: PlaceJob) -> Result<(), &'static str> {
     if job.backup {
         make_backup(&job.file).map_err(|_| BACKUP_FAILED)?;
     }
-    replace(&job.file, known, &out)
+    replace(&job.file, known, ppew_ui::files::Existing::Opened, &out)
         .map(|_| ())
         .map_err(|e| match e {
             Fail::Changed => CHANGED_TEXT,

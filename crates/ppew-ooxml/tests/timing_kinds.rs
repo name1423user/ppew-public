@@ -1,4 +1,5 @@
 //! SL-M9-8: 動作の要素から種類・開始・トリガーを読む（D-029・D-030）。見本は自作の3つ。
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 

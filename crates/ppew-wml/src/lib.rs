@@ -1,4 +1,5 @@
 //! PPEW Writer の .docx（WordprocessingML）の読み書き。
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 pub mod bench;
 pub mod caption;
 pub mod cell_edit;

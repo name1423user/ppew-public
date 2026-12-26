@@ -1,6 +1,7 @@
 //! UI-2j: 画面からできる操作を1つずつ・全部まとめて、新しい文書と読み込んだ文書に行い、
 //! 保存 → 開き直しで同じ見た目になることを確かめる。
 //! Word で開けるかは手動確認。ここでは zip の部品の整合と、別の実装（office_oxide）で読めることまで。
+#![allow(clippy::disallowed_methods)]
 mod common;
 use common::*;
 use ppew_core::package::{Limits, Package, open_package_bytes};

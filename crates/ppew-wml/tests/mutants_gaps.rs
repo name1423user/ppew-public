@@ -1,4 +1,5 @@
 //! 編集操作と読み込みの境目の確認（WR-M5-1m: mutants の漏れ直し）。
+#![allow(clippy::disallowed_methods)]
 mod common;
 use common::*;
 use ppew_core::package::{Limits, open_package_bytes};

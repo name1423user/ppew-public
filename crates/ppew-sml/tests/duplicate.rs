@@ -1,4 +1,5 @@
 //! シートの複製（`Edit::DuplicateSheet`）: 写る中身・保存して開き直し・元に戻す。
+#![allow(clippy::disallowed_methods)]
 
 use ppew_core::package::{Limits, open_package_bytes};
 use ppew_sml::*;

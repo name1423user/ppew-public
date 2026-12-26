@@ -49,7 +49,7 @@ fn wide() -> PathBuf {
     }
     let out = std::env::temp_dir().join(format!("ppew-perf-5000x20-{}.xlsx", std::process::id()));
     let bytes = ppew_sml::save_xlsx_new(&wb).unwrap_or_else(|e| panic!("{e:?}"));
-    std::fs::write(&out, bytes).unwrap_or_else(|e| panic!("{e}"));
+    ppew_ui::files::write_scratch(&out, &bytes).unwrap_or_else(|e| panic!("{e}"));
     out
 }
 

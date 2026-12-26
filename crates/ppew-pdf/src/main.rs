@@ -1,5 +1,5 @@
 //! PPEW PDF の入口。引数のファイルを開いて1ページ目を出す（PD-M1-2c）。
-
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 // 配布版を Windows でダブルクリックしたとき、黒いコンソール窓を出さない。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -247,7 +247,7 @@ struct PdfApp {
 /// 退避のファイル（PDF と、足せなかったときの .txt）を消す。
 fn remove_rescue(path: &std::path::Path) {
     for p in [path.to_path_buf(), path.with_extension("txt")] {
-        if let Err(e) = std::fs::remove_file(&p)
+        if let Err(e) = ppew_ui::files::remove_file(&p)
             && e.kind() != std::io::ErrorKind::NotFound
         {
             eprintln!("退避を消せませんでした: {e}");
@@ -495,7 +495,8 @@ impl PdfApp {
                 .background_executor()
                 .spawn(async move {
                     autosave::write_rescue(&job, &dest).inspect_err(|_| {
-                        if let Err(e) = std::fs::write(dest.with_extension("txt"), text) {
+                        let txt = dest.with_extension("txt");
+                        if let Err(e) = ppew_ui::files::replace_file(&txt, text.as_bytes()) {
                             eprintln!("退避できませんでした: {e}");
                         }
                     })
@@ -577,13 +578,16 @@ impl PdfApp {
             Ok(())
         } else {
             match &self.base {
-                Some(b) => std::fs::write(&path, b.as_slice()),
-                None => std::fs::copy(original, &path).map(|_| ()),
+                Some(b) => ppew_ui::files::replace_file(&path, b.as_slice()),
+                None => ppew_ui::files::copy_own(&original, &path),
             }
         };
         if !edited || !typed.is_empty() {
-            std::fs::write(path.with_extension("txt"), self.export_text(typed))
-                .map_err(|e| e.to_string())?;
+            ppew_ui::files::replace_file(
+                &path.with_extension("txt"),
+                self.export_text(typed).as_bytes(),
+            )
+            .map_err(|e| e.to_string())?;
         }
         copied.map_err(|e| e.to_string())?;
         if let Some(settings) = &self.settings_dir {

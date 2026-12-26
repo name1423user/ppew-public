@@ -68,13 +68,14 @@ fn write_copy(doc: &Doc, path: &std::path::Path) -> Result<(), String> {
             &doc.presentation,
             links.as_deref(),
             path,
+            ppew_ui::files::Existing::Own,
             |_| Ok(()),
         ) {
             Ok(()) => return Ok(()),
             Err(e) => eprintln!("元の形では書けないので、新しい .pptx にします: {e}"),
         }
     }
-    ppew_ooxml::save_presentation_new(&doc.presentation, path)
+    ppew_ooxml::save_presentation_new(&doc.presentation, path, ppew_ui::files::Existing::Own)
         .map(drop)
         .map_err(|e| e.to_string())
 }

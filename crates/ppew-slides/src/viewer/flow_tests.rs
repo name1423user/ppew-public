@@ -1077,7 +1077,12 @@ fn delete_on_the_slide_list_removes_the_slide() {
 #[test]
 fn a_new_deck_adds_title_and_body_slides() {
     let path = root().join("new-layouts.pptx");
-    ppew_ooxml::save_presentation_new(&ppew_slides::slide_ops::blank_deck(), &path).unwrap();
+    ppew_ooxml::save_presentation_new(
+        &ppew_slides::slide_ops::blank_deck(),
+        &path,
+        ppew_ui::files::Existing::Own,
+    )
+    .unwrap();
     let mut win = window(Some(path.clone()));
     win.update(|v, _, cx| v.add_slide(None, cx));
     win.update(|v, _, cx| v.add_slide(None, cx));

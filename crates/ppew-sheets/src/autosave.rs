@@ -22,8 +22,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ppew_sml::SaveError;
 pub use ppew_ui::files::{
-    DELAY, POLL, Saved, Stamp, Status, Watcher, backup_in, keep_before_overwrite, prune_expired,
-    same_file, writable,
+    DELAY, Existing, POLL, Saved, Stamp, Status, Watcher, backup_in, keep_before_overwrite,
+    prune_expired, same_file, writable,
 };
 
 /// SPEC 5章「エッジケース」の文言（Slides と同じ）。
@@ -197,7 +197,7 @@ pub fn write_chosen(
         keep_before_overwrite(backups, target, "sheets", "xlsx")
             .map_err(|e| Fail::Io(io::Error::other(e)))?;
     }
-    write(target, known, bytes)
+    write(target, known, Existing::BackedUp, bytes)
 }
 
 /// `write_chosen` が、すでにあるファイルを前にして書かなかったときの文言。
@@ -285,8 +285,14 @@ pub fn xlsx_bytes(doc: &crate::sheet_view::Doc) -> Result<Vec<u8>, Fail> {
 }
 
 /// 作ったバイト列を `path` に書く（外で変わっていれば書かない。一時ファイルに書いて差し替える）。
-pub fn write(path: &Path, known: Option<Stamp>, bytes: &[u8]) -> Result<Saved, Fail> {
-    ppew_ui::files::write_unless_changed(path, known, |f| f.write_all(bytes)).map_err(Fail::Io)
+pub fn write(
+    path: &Path,
+    known: Option<Stamp>,
+    existing: Existing,
+    bytes: &[u8],
+) -> Result<Saved, Fail> {
+    ppew_ui::files::write_unless_changed(path, known, existing, |f| f.write_all(bytes))
+        .map_err(Fail::Io)
 }
 
 /// 開いているファイル（場所・自動保存・外での変更）。
@@ -886,7 +892,7 @@ mod tests {
         type_a1(&mut b, "保存した");
         let doc = b.doc.as_ref().unwrap();
         let bytes = xlsx_bytes(doc).unwrap();
-        let r = write(&f, Stamp::read(&f), &bytes).unwrap();
+        let r = write(&f, Stamp::read(&f), Existing::Opened, &bytes).unwrap();
         assert!(matches!(r, Saved::Done(s) if s == Stamp::read(&f)));
         assert_eq!(a1(&f), "保存した");
         // 開いた時のバイト列は保存後も差し替えない（D-015）。
@@ -997,10 +1003,15 @@ mod tests {
         fs::copy(fixture("calc_basic.xlsx"), &f).unwrap();
         let before = fs::read(&f).unwrap();
         // 書き込みの途中で失敗した（強制終了も同じ: 差し替える前なので本体は元のまま）。
-        let r = ppew_ui::files::write_unless_changed(&f, Stamp::read(&f), |w| {
-            w.write_all(&before[..before.len() / 2])?;
-            Err(io::Error::other("途中で止まった"))
-        });
+        let r = ppew_ui::files::write_unless_changed(
+            &f,
+            Stamp::read(&f),
+            ppew_ui::files::Existing::Own,
+            |w| {
+                w.write_all(&before[..before.len() / 2])?;
+                Err(io::Error::other("途中で止まった"))
+            },
+        );
         assert!(r.is_err());
         assert_eq!(fs::read(&f).unwrap(), before);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
@@ -1086,14 +1097,15 @@ mod tests {
         assert_eq!(o.watcher.state(), External::Changed);
         // 古い形のまま書こうとしても書かない。
         let bytes = xlsx_bytes(b.doc.as_ref().unwrap()).unwrap();
-        let r = write(&f, o.watcher.known(), &bytes).unwrap();
+        let r = write(&f, o.watcher.known(), Existing::Opened, &bytes).unwrap();
         assert!(matches!(r, Saved::External(_)));
         assert_eq!(fs::read(&f).unwrap(), b"theirs");
         // 「このまま上書き」: 今の形を覚え直して再開する。
         o.overwrite(Stamp::read(&f));
         assert!(o.autosave.due(t0 + DELAY));
         let token = o.autosave.begin().unwrap();
-        let Saved::Done(stamp) = write(&f, o.watcher.known(), &bytes).unwrap() else {
+        let Saved::Done(stamp) = write(&f, o.watcher.known(), Existing::Opened, &bytes).unwrap()
+        else {
             panic!("書けるはず")
         };
         o.saved(stamp);
@@ -1452,7 +1464,10 @@ mod keeps_overwritten_files {
         let (ok, known) =
             stamp_then_backup(&p, || std::fs::write(&p, b"changed while copying").is_ok());
         assert!(ok);
-        assert!(matches!(write(&p, known, b"mine"), Ok(Saved::External(_))));
+        assert!(matches!(
+            write(&p, known, Existing::Opened, b"mine"),
+            Ok(Saved::External(_))
+        ));
         std::fs::remove_file(&p).unwrap();
     }
 

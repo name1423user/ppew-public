@@ -1,6 +1,7 @@
 //! PDF 書き出し（WR-M2-9a）。画面と同じページ割り（`PageView`）の描画命令を、ppew-core の `export_pdf` に渡す。
 //! 文字は PDF に文字として入る（検索・コピーできる）。しおりは見出しスタイルの段落から作る（WR-M2-9b）。
 
+use ppew_ui::files::Existing;
 use std::path::Path;
 
 use ppew_core::pdf::{OutlineEntry, export_pdf_with_outline};
@@ -22,11 +23,21 @@ pub fn default_name(doc_path: Option<&Path>) -> String {
 
 /// 全ページを `path` に書く。同じフォルダの一時ファイルに書き切ってから差し替える。
 /// 写した文書を自分で組んで書き出す（裏のスレッド用。書き出し中の編集は混ざらない）。
-pub fn export_snapshot(doc: &Document, view: RevisionView, path: &Path) -> Result<(), String> {
-    export(doc, &PageView::new(doc, view), path)
+pub fn export_snapshot(
+    doc: &Document,
+    view: RevisionView,
+    path: &Path,
+    existing: Existing,
+) -> Result<(), String> {
+    export(doc, &PageView::new(doc, view), path, existing)
 }
 
-pub fn export(doc: &Document, view: &PageView, path: &Path) -> Result<(), String> {
+pub fn export(
+    doc: &Document,
+    view: &PageView,
+    path: &Path,
+    existing: Existing,
+) -> Result<(), String> {
     let lists: Vec<_> = (0..view.page_count())
         .filter_map(|i| view.page(i))
         .collect();
@@ -42,7 +53,8 @@ pub fn export(doc: &Document, view: &PageView, path: &Path) -> Result<(), String
             })
         })
         .collect();
-    export_pdf_with_outline(&lists, &outline, path).map_err(|e| format!("{MSG_FAILED}（{e}）"))
+    export_pdf_with_outline(&lists, &outline, path, existing)
+        .map_err(|e| format!("{MSG_FAILED}（{e}）"))
 }
 
 #[cfg(test)]
@@ -70,7 +82,7 @@ mod tests {
             t.editor().document(),
             ppew_wml::revisions::RevisionView::AllMarkup,
         );
-        export(t.editor().document(), &view, &out).expect("export");
+        export(t.editor().document(), &view, &out, Existing::Own).expect("export");
         let bytes = std::fs::read(&out).expect("read");
         assert!(bytes.starts_with(b"%PDF"));
         // poppler が無ければここまで。
@@ -116,7 +128,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("ppew-writer-pdf-ol-{}", std::process::id()));
         std::fs::create_dir_all(&d).expect("dir");
         let out = d.join("a.pdf");
-        export(&doc, &view, &out).expect("export");
+        export(&doc, &view, &out, Existing::Own).expect("export");
         let bytes = std::fs::read(&out).expect("read");
         assert!(bytes.windows(9).any(|w| w == b"/Outlines"));
     }

@@ -1,4 +1,5 @@
 //! 動画・音声の枠の描画（M10-T03）のスナップショット。
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 use common::{check_snapshot, summarize};

@@ -374,8 +374,9 @@ impl SheetsApp {
                 }
             }
             .then(|| {
-                csv_open::save_bytes(doc)
-                    .and_then(|bytes| au::write(&f.path, f.watcher.known(), &bytes))
+                csv_open::save_bytes(doc).and_then(|bytes| {
+                    au::write(&f.path, f.watcher.known(), au::Existing::Opened, &bytes)
+                })
             })
             .is_some_and(|r| matches!(r, Ok(Saved::Done(_)))),
         };
@@ -575,7 +576,7 @@ impl SheetsApp {
                 .background_executor()
                 .spawn(async move {
                     let bytes = job.run()?;
-                    au::write(&target, known, &bytes)
+                    au::write(&target, known, au::Existing::Opened, &bytes)
                 })
                 .await;
             let _ = this.update(cx, |v, cx| {
@@ -1126,7 +1127,7 @@ fn recover(doc: &crate::sheet_view::Doc, original: Option<&Path>) -> Result<(), 
     let bytes = csv_open::save_as_job(doc)
         .and_then(csv_open::SaveJob::run)
         .map_err(|e| format!("{e:?}"))?;
-    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    ppew_ui::files::replace_file(&path, &bytes).map_err(|e| e.to_string())?;
     crate::recent::record(&path);
     Ok(())
 }

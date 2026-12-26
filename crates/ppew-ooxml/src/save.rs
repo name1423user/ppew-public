@@ -5,13 +5,12 @@
 //! `[Content_Types].xml` と `*.rels` も、変えない限り元のまま。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::{self, File, OpenOptions};
-use std::hash::{BuildHasher, Hasher};
-use std::io::{self, BufWriter, Cursor, Seek, Write};
-use std::path::{Path, PathBuf};
+use std::fs::File;
+use std::io::{BufWriter, Cursor, Seek, Write};
+use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
+use ppew_core::fsio::{self, Existing};
 use ppew_core::package::{Package, normalize_part_name, part_key};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -29,8 +28,12 @@ pub(crate) type SharedParts = BTreeMap<String, Arc<[u8]>>;
 /// 検査済みのパッケージを何も変えずに `path` へ保存する。
 ///
 /// 一時ファイルに書き切ってから差し替える。失敗したら `path` の元の中身は残る。
-pub fn save_unchanged(pkg: &Package, path: impl AsRef<Path>) -> Result<(), SaveError> {
-    save_with_changes(pkg, &PartChanges::new(), path)
+pub fn save_unchanged(
+    pkg: &Package,
+    path: impl AsRef<Path>,
+    existing: Existing,
+) -> Result<(), SaveError> {
+    save_with_changes(pkg, &PartChanges::new(), path, existing)
 }
 
 /// 何も変えずに保存した結果をバイト列で返す（テストと、保存前の検査用）。
@@ -43,9 +46,11 @@ pub fn save_with_changes(
     pkg: &Package,
     changes: &PartChanges,
     path: impl AsRef<Path>,
+    existing: Existing,
 ) -> Result<(), SaveError> {
     write_atomically(
         path.as_ref(),
+        existing,
         |f| write_zip(pkg, changes, &SharedParts::new(), &HashSet::new(), false, f).map(drop),
         |_| Ok(()),
     )
@@ -259,179 +264,33 @@ pub(crate) fn write_zip<W: Write + Seek>(
     Ok(out.finish()?)
 }
 
-/// 同じフォルダの一時ファイルに `write` で書き、ディスクに書き切ってから `path` と差し替える。
+/// `ppew_core::fsio::replace`（一時ファイルに書いて差し替える）に、zip 向けの書き込みのまとめを足したもの。
 ///
-/// - `path` がシンボリックリンクなら指す先に保存する（リンクは残す）。フォルダ・特殊ファイルは断る。
-/// - 一時ファイルは推測しにくい名前で新しく作る（既存のファイル・リンクを開かない。Unix は 0600）。
-/// - 元のファイルの権限を一時ファイルに写してから差し替える。
-/// - `before_replace` は書き切った一時ファイルのパスを受け取り、差し替えの直前に呼ばれる。
-///   `Err` を返すと差し替えずに一時ファイルを消し、その `Err` を返す。
+/// `before_replace` は書き切った一時ファイルのパスを受け取り、差し替えの直前に呼ばれる。
+/// `Err` を返すと差し替えずに一時ファイルを消し、その `Err` を返す。
 pub(crate) fn write_atomically(
     path: &Path,
+    existing: Existing,
     write: impl FnOnce(&mut BufWriter<&mut File>) -> Result<(), SaveError>,
     before_replace: impl FnOnce(&Path) -> Result<(), SaveError>,
 ) -> Result<(), SaveError> {
-    let (target, perms) = match fs::canonicalize(path) {
-        Ok(target) => {
-            let meta = fs::metadata(&target)?;
-            if !meta.is_file() {
-                return Err(not_a_file());
-            }
-            (target, Some(meta.permissions()))
-        }
-        // 指す先の無いシンボリックリンクは、リンクを普通のファイルで置き換えないよう断る。
-        Err(e) if e.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(path).is_err() => {
-            (path.to_path_buf(), None)
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(not_a_file()),
-        Err(e) => return Err(e.into()),
-    };
-    let (tmp, mut file) = create_temp(&target)?;
-    let result = (|| {
-        // zip は小さな書き込みが多いのでためて書く。flush の失敗は差し替えの前に必ず返す
-        let mut buf = BufWriter::with_capacity(1 << 20, &mut file);
-        write(&mut buf)?;
-        buf.flush()?;
-        drop(buf);
-        if let Some(perms) = perms {
-            file.set_permissions(perms)?;
-        }
-        file.sync_all()?;
-        drop(file);
-        before_replace(&tmp)?;
-        fs::rename(&tmp, &target)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-        return result;
-    }
-    sync_parent(&target);
-    Ok(())
-}
-
-fn not_a_file() -> SaveError {
-    io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "保存先が普通のファイルではありません",
+    fsio::replace(
+        path,
+        existing,
+        |file| {
+            // zip は小さな書き込みが多いのでためて書く。flush の失敗は差し替えの前に必ず返す
+            let mut buf = BufWriter::with_capacity(1 << 20, file);
+            write(&mut buf)?;
+            buf.flush()?;
+            Ok(())
+        },
+        before_replace,
     )
-    .into()
-}
-
-/// 差し替え（rename）をディスクに残すため親フォルダを fsync する。
-/// 差し替えは済んでいるので失敗は無視する（fsync できないファイルシステムがある）。
-#[cfg(unix)]
-// mutants: untested — 親フォルダの fsync は電源断のあとにしか効かず、テストで観測できない
-fn sync_parent(target: &Path) {
-    if let Some(dir) = target.parent().filter(|d| !d.as_os_str().is_empty()) {
-        let _ = File::open(dir).and_then(|d| d.sync_all());
-    } else {
-        let _ = File::open(".").and_then(|d| d.sync_all());
-    }
-}
-
-#[cfg(not(unix))]
-fn sync_parent(_target: &Path) {}
-
-/// `target` と同じフォルダに、まだ無い名前の一時ファイルを新しく作る。
-fn create_temp(target: &Path) -> Result<(PathBuf, File), SaveError> {
-    create_temp_with(target, temp_path)
-}
-
-/// `name` が返す名前でファイルを新しく作る。名前が使われていれば16回まで別の名前で試す
-/// （名前を差し替えられるのはテストで重なりを起こすため）。
-fn create_temp_with(
-    target: &Path,
-    mut name: impl FnMut(&Path) -> PathBuf,
-) -> Result<(PathBuf, File), SaveError> {
-    let mut last = None;
-    for _ in 0..16 {
-        let tmp = name(target);
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-        match opts.open(&tmp) {
-            Ok(f) => return Ok((tmp, f)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = Some(e),
-            Err(e) => return Err(e.into()),
-        }
-    }
-    Err(last
-        .unwrap_or_else(|| io::Error::from(io::ErrorKind::AlreadyExists))
-        .into())
-}
-
-fn temp_path(path: &Path) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    // 新しい依存を足さずに推測しにくい値を作る（RandomState は起動ごとに乱数の鍵を持つ）。
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u32(std::process::id());
-    h.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
-    if let Ok(t) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-        h.write_u128(t.as_nanos());
-    }
-    path.with_file_name(format!(".{name}.ppew-{:016x}.tmp", h.finish()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temp_dir(test: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ppew-save-{test}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap(); // allow-compliance
-        dir
-    }
-
-    fn io_kind<T>(r: Result<T, SaveError>) -> Option<io::ErrorKind> {
-        match r {
-            Err(SaveError::Io(e)) => Some(e.kind()),
-            _ => None,
-        }
-    }
-
-    /// 名前が使われているときだけ別の名前で試し、他の失敗はすぐ返す（16回で諦める）。
-    #[test]
-    fn create_temp_retries_only_taken_names() {
-        let dir = temp_dir("create_temp");
-        let taken = dir.join("taken");
-        fs::write(&taken, b"x").unwrap(); // allow-compliance
-        let target = dir.join("a.pptx");
-        let mut calls = 0;
-        let (tmp, _f) = create_temp_with(&target, |_| {
-            calls += 1;
-            if calls == 1 {
-                taken.clone()
-            } else {
-                dir.join("fresh")
-            }
-        })
-        .unwrap(); // allow-compliance
-        assert_eq!((tmp, calls), (dir.join("fresh"), 2));
-        assert_eq!(fs::read(&taken).unwrap(), b"x"); // allow-compliance
-        let mut calls = 0;
-        let r = create_temp_with(&target, |_| {
-            calls += 1;
-            dir.join("missing").join("x")
-        });
-        assert_eq!((io_kind(r), calls), (Some(io::ErrorKind::NotFound), 1));
-        let mut calls = 0;
-        let r = create_temp_with(&target, |_| {
-            calls += 1;
-            taken.clone()
-        });
-        assert_eq!(
-            (io_kind(r), calls),
-            (Some(io::ErrorKind::AlreadyExists), 16)
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
 
     #[test]
     fn entry_options_stores_only_packed_media() {
@@ -448,24 +307,5 @@ mod tests {
         for name in ["ppt/slides/slide1.xml", "ppt/media/image3.emf", "png"] {
             assert_eq!(method(name), CompressionMethod::Deflated, "{name}");
         }
-    }
-
-    /// 指す先の無いリンクは「普通のファイルではない」、他の開けない理由はそのまま返す。
-    #[cfg(unix)]
-    #[test]
-    fn write_atomically_reports_why_it_cannot_open() {
-        let dir = temp_dir("atomic_kinds");
-        let link = dir.join("link.pptx");
-        std::os::unix::fs::symlink(dir.join("missing.pptx"), &link).unwrap(); // allow-compliance
-        let save = |p: &Path| write_atomically(p, |_| Ok(()), |_| Ok(()));
-        assert_eq!(io_kind(save(&link)), Some(io::ErrorKind::InvalidInput));
-        let plain = dir.join("plain");
-        fs::write(&plain, b"x").unwrap(); // allow-compliance
-        let kind = io_kind(save(&plain.join("a.pptx")));
-        assert!(
-            kind.is_some_and(|k| k != io::ErrorKind::InvalidInput && k != io::ErrorKind::NotFound),
-            "{kind:?}"
-        );
-        let _ = fs::remove_dir_all(&dir);
     }
 }

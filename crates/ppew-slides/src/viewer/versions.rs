@@ -527,12 +527,13 @@ impl Viewer {
                 &doc.presentation,
                 links.as_deref(),
                 &tmp,
+                ppew_ui::files::Existing::Own,
                 |_| Ok(()),
             )
             .map_err(|e| eprintln!("控えを作れませんでした: {e}"))
             .ok()
             .and_then(|()| std::fs::read(&tmp).ok());
-            let _ = std::fs::remove_file(&tmp);
+            let _ = files::remove_file(&tmp);
             let now = now?;
             files::backup_bytes_in(&dir, &doc.path, SystemTime::now(), "slides", "pptx", &now)
                 .inspect_err(|e| eprintln!("控えを作れませんでした: {e}"))
@@ -542,8 +543,12 @@ impl Viewer {
             v.message = Some(NO_CURRENT.into());
             return;
         }
-        let written =
-            files::write_unless_changed(&doc.path, doc.watcher.known(), |f| f.write_all(&bytes));
+        let written = files::write_unless_changed(
+            &doc.path,
+            doc.watcher.known(),
+            ppew_ui::files::Existing::Opened,
+            |f| f.write_all(&bytes),
+        );
         match written {
             Ok(files::Saved::Done(_)) => {
                 let path = doc.path.clone();
@@ -884,7 +889,9 @@ fn copy_version(from: &Path, current: &Path, to: PathBuf) -> Result<PathBuf, Str
         .map_err(|e| e.to_string())?;
     let known = files::Stamp::read(&to);
     files::keep_before_overwrite(autosave::backup_dir().as_deref(), &to, "slides", "pptx")?;
-    match files::write_unless_changed(&to, known, |f| f.write_all(&bytes)) {
+    match files::write_unless_changed(&to, known, ppew_ui::files::Existing::BackedUp, |f| {
+        f.write_all(&bytes)
+    }) {
         Ok(files::Saved::Done(_)) => Ok(to),
         _ => Err(autosave::MSG_FAILED.into()),
     }

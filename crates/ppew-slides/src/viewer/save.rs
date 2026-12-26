@@ -149,7 +149,13 @@ impl Viewer {
                     let result = ex::save_unless_changed(known, &path, |check| {
                         let links = links.as_deref();
                         ppew_ooxml::save_presentation_linked(
-                            &pkg, &base, &pres, links, &path, check,
+                            &pkg,
+                            &base,
+                            &pres,
+                            links,
+                            &path,
+                            ppew_ui::files::Existing::Opened,
+                            check,
                         )
                     });
                     if let Ok(Saved::Done(stamp)) = &result {
@@ -214,6 +220,7 @@ impl Viewer {
                     &doc.presentation,
                     links.as_deref(),
                     &doc.path,
+                    ppew_ui::files::Existing::Opened,
                     check,
                 )
             })
@@ -380,10 +387,15 @@ impl Viewer {
                             &pres,
                             links.as_deref(),
                             &target,
+                            ppew_ui::files::Existing::BackedUp,
                             |_| Ok(()),
                         )
                         .map(|()| 0),
-                        None => ppew_ooxml::save_presentation_new(&pres, &target),
+                        None => ppew_ooxml::save_presentation_new(
+                            &pres,
+                            &target,
+                            ppew_ui::files::Existing::BackedUp,
+                        ),
                     }
                     .map(|omitted| (omitted, Stamp::read(&target)))
                     .map_err(|e| classify(&e))
@@ -544,10 +556,15 @@ impl Viewer {
                             &pres,
                             links.as_deref(),
                             &target,
+                            ppew_ui::files::Existing::BackedUp,
                             |_| Ok(()),
                         )
                         .map(|()| 0),
-                        None => ppew_ooxml::save_presentation_new(&pres, &target),
+                        None => ppew_ooxml::save_presentation_new(
+                            &pres,
+                            &target,
+                            ppew_ui::files::Existing::BackedUp,
+                        ),
                     }
                     .map_err(|e| classify(&e).message)
                 })
