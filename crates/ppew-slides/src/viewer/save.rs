@@ -325,6 +325,11 @@ impl Viewer {
                 )),
                 _ => None,
             }) else {
+                // 別の保存の途中など。閉じる途中のままにすると、窓が閉じられなくなる。
+                let _ = this.update(cx, |v, cx| {
+                    v.closing = false;
+                    v.notify(au::MSG_SAVING_SAVE_AS, true, cx);
+                });
                 return;
             };
             let target = path.clone();

@@ -93,6 +93,9 @@ pub fn pptx_path(mut path: PathBuf) -> PathBuf {
     path
 }
 
+pub const MSG_SAVING_SAVE_AS: &str =
+    "保存している途中なので別名で保存できませんでした。もう一度試してください";
+
 /// 保存の失敗の扱い。`stop` なら自動保存を止める（手での保存で再開できる）。
 #[derive(Debug, PartialEq, Eq)]
 pub struct Failure {

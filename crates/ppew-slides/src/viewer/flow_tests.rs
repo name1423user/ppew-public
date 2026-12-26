@@ -1689,3 +1689,27 @@ fn an_edit_made_while_reopening_is_not_replaced() {
     assert_eq!(app.shapes(), count + 1);
     assert!(app.doc(|d| d.autosave.dirty()));
 }
+
+/// 別の保存の途中で「別名で保存」になっても、閉じる問いをやり直せる。
+#[test]
+fn closing_save_as_during_another_save_does_not_stick() {
+    let mut app = App::edited("close-busy");
+    app.read_only();
+    assert!(!app.cx.simulate_close());
+    app.settle();
+    let token = app.win.update(|v, _, _| match &mut v.phase {
+        Phase::Ready(d) => d.autosave.begin(),
+        _ => panic!("資料が開いていない"),
+    });
+    let other = app.path.with_file_name("close-busy-copy.pptx");
+    app.press("dlg-ok");
+    let to = other.clone();
+    app.cx.simulate_new_path_selection(move |_| Some(to));
+    app.cx.run_until_parked();
+    assert!(!app.read(|v| v.closing), "閉じる途中のまま残らない");
+    assert!(app.read(|v| v.notice.is_some()));
+    app.win.update(|v, _, _| match &mut v.phase {
+        Phase::Ready(d) => d.autosave.finished(token, Ok(())),
+        _ => panic!("資料が開いていない"),
+    });
+}
