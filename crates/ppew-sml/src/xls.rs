@@ -117,6 +117,7 @@ fn build(
     warnings.push("保存は .xlsx で別名保存になります".into());
     Ok(Workbook {
         save_target: Default::default(),
+        precision: Default::default(),
         past_names: Default::default(),
         model,
         dirty: BTreeSet::new(),

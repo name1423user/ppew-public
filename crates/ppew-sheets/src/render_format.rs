@@ -75,7 +75,22 @@ pub fn fit_number(n: f64, text: &str, fixed_fmt: bool, size: f32, width: f32) ->
     if fits(text) {
         return None;
     }
-    if !fixed_fmt {
+    // 「正確に見せる」の文字は丸めず、点を外して「…」で切る（途中までの点や丸めは別の値に読める）。
+    let exact = text.contains('\u{307}') || text.ends_with('…');
+    if exact {
+        let plain = text.replace('\u{307}', "");
+        let head = plain.trim_end_matches('…');
+        if let Some(dot) = head.find('.') {
+            let cut = (dot + 2..=head.len())
+                .rev()
+                .map(|end| format!("{}…", &head[..end]))
+                .find(|s| fits(s));
+            if cut.is_some() {
+                return cut;
+            }
+        }
+    }
+    if !fixed_fmt && !exact {
         // 整数の部分が全部入るときだけ小数を丸める（0 に丸まるときは指数へ）。
         let plain = (0..10).rev().filter_map(|d| {
             let s = format!("{n:.d$}");
@@ -104,10 +119,26 @@ pub fn fit_number(n: f64, text: &str, fixed_fmt: bool, size: f32, width: f32) ->
     Some("#".repeat(count as usize))
 }
 
+/// 循環の点（数字の後の U+0307）を外して、(文字, 点の付く数字のバイト位置) にする。
+/// 点はフォントに任せると数字の上に載らないので、画面は自分で描く。
+pub fn split_dots(text: &str) -> (String, Vec<usize>) {
+    let (mut plain, mut dots) = (String::with_capacity(text.len()), Vec::new());
+    for c in text.chars() {
+        if c == '\u{307}' && plain.ends_with(|p: char| p.is_ascii_digit()) {
+            dots.push(plain.len() - 1);
+        } else {
+            plain.push(c);
+        }
+    }
+    (plain, dots)
+}
+
 /// 数値の表示の幅の見積り（px）。数字は本文の見積り（0.55）より広いので、切れないように別に数える。
 pub fn number_width(text: &str, size: f32) -> f32 {
     text.chars()
         .map(|ch| match ch {
+            // 循環の点は前の数字に重なる。
+            '\u{307}' => 0.0,
             ',' | '.' | ':' | ' ' | '/' | '-' => size * 0.4,
             _ if ch.is_ascii() => size * 0.62,
             _ => size,
@@ -387,6 +418,28 @@ mod tests {
 
     fn bd(w: f32, c: u32) -> Option<Border> {
         Some(Border { width: w, color: c })
+    }
+
+    #[test]
+    fn split_dots_marks_only_digits() {
+        assert_eq!(
+            split_dots("0.1\u{307}42857\u{307}"),
+            ("0.142857".into(), vec![2, 7])
+        );
+        assert_eq!(split_dots("e\u{307}"), ("e\u{307}".into(), vec![]));
+    }
+
+    #[test]
+    fn fit_number_cuts_exact_text_without_rounding() {
+        let third = "0.3\u{307}";
+        assert_eq!(fit_number(1.0 / 3.0, third, false, 12.0, 64.0), None);
+        let long = "0.1\u{307}42857\u{307}";
+        let cut = fit_number(1.0 / 7.0, long, false, 12.0, 48.0);
+        assert_eq!(cut.as_deref(), Some("0.14…"));
+        assert_eq!(
+            fit_number(1.0 / 7.0, long, false, 12.0, 20.0).as_deref(),
+            Some("#")
+        );
     }
 
     #[test]

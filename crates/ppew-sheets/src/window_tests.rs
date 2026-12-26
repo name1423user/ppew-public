@@ -1455,3 +1455,95 @@ fn closing_a_book_deleted_outside_asks_first() {
     assert!(w.read(|v| v.close_ask.as_deref() == Some(ppew_ui::files::MSG_MISSING)));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// 画面に出す A 列の `r` 行目の文字（正確な値への置き換えは `plan` でする）。
+fn shown(w: &Win<SheetsApp>, r: usize) -> String {
+    book(w, |b| {
+        let p = b.plan((900.0, 600.0));
+        let c = p.cells.iter().find(|c| c.at == (r, 0));
+        c.map(|c| c.text.clone()).unwrap_or_default()
+    })
+}
+
+/// 精度の設定: ⌘K の機能で切り替え、セルの表示・「！」・直す・元に戻すまで通す。
+#[test]
+fn precision_exact_view_marks_and_fixes_a_rounding_mismatch() {
+    use crate::command_palette::Command;
+    use ppew_sml::Precision;
+
+    let mut w = open();
+    with_book(&mut w, |b| {
+        for (i, v) in ["49", "=1/3", "=INT(1/A1*A1)", "=1/97"]
+            .into_iter()
+            .enumerate()
+        {
+            b.state.sel = (i, 0);
+            b.begin_edit(Some(v));
+            b.commit_edit();
+        }
+        b.state.sel = (2, 0);
+    });
+    let text = shown;
+    let marks = |w: &mut Win<SheetsApp>| w.shown(&format!("exact-mark-{}", 2 * 16384));
+    let plain = text(&w, 1);
+    assert!(!marks(&mut w) && !w.shown("exact-note"));
+
+    w.update(|v, window, cx| v.run_command(Command::Precision(Precision::ExactView), window, cx));
+    assert_eq!(text(&w, 1), "0.3\u{307}");
+    assert!(book(&w, |b| b.notice.as_deref().is_some_and(|n| {
+        n.contains(crate::precision_ui::ABOUT_TEXT)
+    })));
+    assert!(marks(&mut w) && w.shown("exact-note"));
+    // コピーは普通の数字。
+    with_book(&mut w, |b| b.state.sel = (1, 0));
+    let copied = w.update(|v, _, _| match &mut v.phase {
+        Phase::Ready(b) => b.copy(false),
+        _ => None,
+    });
+    assert!(copied.is_some_and(|t| t.trim().starts_with("0.333333")));
+    // 長い循環はセルで「…」。
+    assert!(text(&w, 3).ends_with('…'));
+
+    // 「！」を押すと右の欄が開き、直すと印が消える。
+    w.press(&format!("exact-mark-{}", 2 * 16384));
+    assert_eq!(book(&w, |b| b.state.sel), (2, 0));
+    assert!(w.read(|v| v.panel.is_open()) && w.shown("exact-close"));
+    w.press("exact-fix");
+    assert_eq!(text(&w, 2), "1");
+    assert!(book(&w, |b| b.formula_text().contains("ROUND")));
+    assert!(!marks(&mut w) && !w.shown("exact-fix"));
+    w.keys("secondary-z");
+    assert!(marks(&mut w));
+
+    // 元に戻すは設定にも効き、表示が戻る。
+    w.update(|v, window, cx| v.run_command(Command::Precision(Precision::Excel), window, cx));
+    assert_eq!(text(&w, 1), plain);
+    assert!(!marks(&mut w) && !w.shown("exact-note"));
+    w.keys("secondary-z");
+    assert_eq!(text(&w, 1), "0.3\u{307}");
+    w.keys("secondary-z");
+    w.keys("secondary-z");
+}
+
+/// データのメニューからも切り替えられる。正確な表示のまま入力しても、数式のセルは追いつく。
+#[test]
+fn precision_menu_switches_and_cells_follow_edits() {
+    let mut w = open();
+    with_book(&mut w, |b| {
+        for (i, v) in ["3", "=1/A1"].into_iter().enumerate() {
+            b.state.sel = (i, 0);
+            b.begin_edit(Some(v));
+            b.commit_edit();
+        }
+    });
+    w.press("tb-data");
+    w.press("precision-exact");
+    let text = |w: &Win<SheetsApp>| shown(w, 1);
+    assert_eq!(text(&w), "0.3\u{307}");
+    with_book(&mut w, |b| {
+        b.state.sel = (0, 0);
+        b.begin_edit(Some("6"));
+        b.commit_edit();
+    });
+    assert_eq!(text(&w), "0.16\u{307}");
+}

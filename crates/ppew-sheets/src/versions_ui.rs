@@ -583,7 +583,7 @@ impl SheetsApp {
             }))
             .on_scroll(cx.listener(Self::version_scroll));
         let grid = match &v.shown {
-            Some(old) => grid.child(grid_cells(old, l)),
+            Some(old) => grid.child(grid_cells(old, l, None)),
             None => {
                 let text = match &v.message {
                     Some(m) => m.clone(),

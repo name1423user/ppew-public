@@ -347,6 +347,7 @@ impl SheetsApp {
         let reader = b.reader;
         let formula = b.formula_text();
         let formula_note = b.formula_note();
+        let exact_note = b.exact_info().map(|i| Self::exact_note(&i, cx));
         let formula_runs = b.edit_runs();
         let popup_el = b.popup().map(|p| {
             let at = b.popup_at();
@@ -412,7 +413,8 @@ impl SheetsApp {
                     .px_2()
                     .text_color(theme::TEXT_MUTED)
                     .child(n)
-            }));
+            }))
+            .children(exact_note);
 
         let mut grid = div()
             .track_focus(&self.focus)
@@ -430,7 +432,7 @@ impl SheetsApp {
             .when(pane == Pane::Grid, |d| {
                 d.focus_visible(|s| s.border_1().border_color(theme::FOCUS))
             })
-            .child(grid_cells(b, l))
+            .child(grid_cells(b, l, Some(&mut *cx)))
             .children(chart_el)
             .children(chart_outline(b, l))
             .children(popup_el)

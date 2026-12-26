@@ -127,11 +127,17 @@ fn paint_text(
         });
     }
     let pad = snap(4.0 * z);
-    let width = (inner.size.width - pad - pad).max(px(0.0));
+    let mark = if p.mark {
+        snap(crate::precision_ui::MARK_W * z)
+    } else {
+        px(0.0)
+    };
+    let width = (inner.size.width - pad - pad - mark).max(px(0.0));
     // 組む幅は右の枠 1px と左右の余白 4px を除いた 100% の幅（拡大中も同じ折り返し・同じ並びを使う）。
     let wrap = st.wrap.then(|| px((unzoom(p.w, z) - 9.0).max(0.0)));
     let line_height = snap(p.line_h);
-    let text = SharedString::from(p.text.clone());
+    let (plain, dots) = crate::render_format::split_dots(&p.text);
+    let text = SharedString::from(plain);
     let run = style.to_run(text.len());
     let Ok(lines) =
         window
@@ -162,6 +168,21 @@ fn paint_text(
             paint_zoomed(line, at, width, line_height, align, z, p.fg, style, window);
         }
         at.y += line.size(line_height).height;
+    }
+    // 循環の点は数字の上に自分で描く（点のある数値は `fit_number` で 1 行に収まっている）。
+    if let Some(line) = lines.first() {
+        let layout = &line.unwrapped_layout;
+        let ascent = layout.ascent * z;
+        let baseline = (line_height - ascent - layout.descent * z) / 2.0 + ascent;
+        let size = p.size;
+        let d = px((size * 0.16).max(1.5));
+        let left = area.origin.x + px(aligned_x(align, width.into(), (layout.width * z).into()));
+        for i in dots {
+            let mid = (layout.x_for_index(i) + layout.x_for_index(i + 1)) * (z / 2.0);
+            let top = area.origin.y + baseline - px(size * 0.76) - d * 1.4;
+            let dot = Bounds::new(point(left + mid - d / 2.0, top), gpui::size(d, d));
+            window.paint_quad(fill(dot, theme::rgb(p.fg)).corner_radii(d / 2.0));
+        }
     }
 }
 
