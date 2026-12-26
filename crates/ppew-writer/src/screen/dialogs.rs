@@ -138,7 +138,7 @@ impl WriterApp {
                     |v, w, cx| v.confirm_md(w, cx),
                 );
                 (
-                    "Markdown で保存しますか",
+                    "この形式で保存しますか",
                     vec![cancel(external_change::CANCEL, cx), ok],
                 )
             }

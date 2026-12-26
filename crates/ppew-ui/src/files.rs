@@ -511,6 +511,18 @@ fn create_temp(target: &Path) -> io::Result<(PathBuf, File)> {
     Err(last)
 }
 
+/// 選択画面の後で拡張子を足すなどして名前が変わった先に、もうファイルがある。
+/// その上書きは選択画面で確かめられていないので、呼び手は書かない。
+pub fn renamed_onto_existing(typed: &Path, target: &Path) -> bool {
+    typed != target && target.exists()
+}
+
+/// `renamed_onto_existing` で書かなかったときの文言。
+pub fn msg_renamed_exists(target: &Path) -> String {
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    format!("「{name}」がすでにあるため書いていません。別の名前を選んでください")
+}
+
 /// 別名保存で選んだ先が、開いているファイルそのものか（あれば「このまま上書き」と同じ流れに回す）。
 /// 選んだ先がまだ無い（消えた元の場所を選んだ）なら、控えに取る版が無いので違うとみなす。
 /// 書き方の違うパス（`a/../a.pptx`・大文字小文字・別名のリンク）も同じとみる。

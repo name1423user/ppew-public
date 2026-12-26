@@ -52,6 +52,19 @@ impl PdfApp {
         cx.notify();
     }
 
+    /// 置き場所を選ぶ間に入れた記入・注釈は、署名の後の開き直しで消えるので、先に保存させる。
+    pub(crate) fn saved_before_signing(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.form_commit() {
+            return false;
+        }
+        let r = can_start(self.unsaved(), self.saving, self.path.is_some());
+        if let Err(t) = r {
+            self.error = Some(t);
+            cx.notify();
+        }
+        r.is_ok()
+    }
+
     pub(crate) fn sign_cancel(&mut self, cx: &mut Context<Self>) {
         if self
             .sign
@@ -259,8 +272,8 @@ impl PdfApp {
     }
 
     /// 署名を裏で実行する。終わったら `sign_done`。
-    fn sign_run(&mut self, target: Target, cx: &mut Context<Self>) {
-        if self.external_now(cx) {
+    pub(crate) fn sign_run(&mut self, target: Target, cx: &mut Context<Self>) {
+        if self.external_now(cx) || !self.saved_before_signing(cx) {
             return;
         }
         let (Some(path), Some(f)) = (self.path.clone(), &mut self.sign) else {

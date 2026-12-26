@@ -29,6 +29,8 @@ pub enum Reject {
     Saving,
     /// 消す記入がない。
     NothingToClear,
+    /// 同梱フォントに無い字（受け付けると以後の保存が失敗する）。
+    NoGlyph,
 }
 
 impl Reject {
@@ -42,6 +44,9 @@ impl Reject {
             Self::WrongKind => "この欄ではその操作はできません",
             Self::Saving => "保存しています…",
             Self::NothingToClear => "消す記入はありません",
+            Self::NoGlyph => {
+                "同梱のフォントに無い字（絵文字など）があるため記入できません。打った字なら消してください"
+            }
         }
     }
 }
@@ -142,15 +147,27 @@ pub fn check_text(text: &str, max_len: Option<usize>) -> Result<(), Reject> {
     if text.chars().count() > cap || text.len() > ppew_pdfcore::form::MAX_VALUE_BYTES {
         return Err(Reject::TooLong);
     }
-    Ok(())
+    check_glyphs(text)
+}
+
+fn check_glyphs(text: &str) -> Result<(), Reject> {
+    match ppew_pdfcore::save::missing_glyph(text) {
+        Some(_) => Err(Reject::NoGlyph),
+        None => Ok(()),
+    }
 }
 
 /// 選択欄の値。選択肢の値（export）にあるものだけ通す。空は選びなおし（なし）。
 pub fn check_choice(f: &FieldInfo, pick: &str) -> Result<(), Reject> {
-    if pick.is_empty() || f.options.iter().any(|o| o.export == pick) {
-        Ok(())
+    let chosen = f.options.iter().find(|o| o.export == pick);
+    if !pick.is_empty() && chosen.is_none() {
+        return Err(Reject::NotInOptions);
+    }
+    // 保存で描くのは、コンボは選んだ表示名、一覧は全部の表示名。
+    if f.combo {
+        chosen.map_or(Ok(()), |o| check_glyphs(&o.label))
     } else {
-        Err(Reject::NotInOptions)
+        f.options.iter().try_for_each(|o| check_glyphs(&o.label))
     }
 }
 

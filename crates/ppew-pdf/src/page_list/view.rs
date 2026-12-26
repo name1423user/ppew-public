@@ -607,7 +607,8 @@ impl PdfApp {
         let Some(path) = self.page_ready(cx) else {
             return;
         };
-        let backup = !self.backed_up;
+        // 全体の書き換えは、前に控えを取っていても毎回取る。
+        let backup = true;
         let focus = op.focus();
         let keep = op.selected_after();
         let rewrites = op.rewrites_original();

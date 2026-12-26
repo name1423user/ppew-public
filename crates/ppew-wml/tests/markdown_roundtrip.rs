@@ -181,3 +181,44 @@ fn markdown_lossy_source_is_not_overwritten() {
         );
     }
 }
+
+#[test]
+fn run_formatting_that_md_cannot_write_is_listed() {
+    let base = Run {
+        text: "a".into(),
+        ..Default::default()
+    };
+    for r in [
+        Run {
+            underline: true,
+            ..base.clone()
+        },
+        Run {
+            strike: true,
+            ..base.clone()
+        },
+        Run {
+            vert_align: Some(VertAlign::Superscript),
+            ..base.clone()
+        },
+        Run {
+            font: Some("x".into()),
+            ..base.clone()
+        },
+        Run {
+            size: Some(20),
+            ..base.clone()
+        },
+        Run {
+            color: Some("FF0000".into()),
+            ..base.clone()
+        },
+    ] {
+        let mut d = Document::new_blank();
+        d.body = vec![Block::Paragraph(Paragraph {
+            runs: vec![r.clone()].into(),
+            ..Default::default()
+        })];
+        assert_eq!(markdown_losses(&d), ["文字の書式"], "{r:?}");
+    }
+}

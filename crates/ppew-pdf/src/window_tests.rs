@@ -876,22 +876,29 @@ fn window_encrypted_form_without_permission_cannot_be_filled() {
 
 /// 2ページで、1ページ目に2ページ目へのリンクとマーカー。
 fn linked_pdf() -> Vec<u8> {
-    let mut s = String::from("%PDF-1.7\n");
-    for (n, body) in [
-        "<< /Type /Catalog /Pages 2 0 R >>",
-        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [5 0 R 6 0 R] >>",
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
-        "<< /Type /Annot /Subtype /Link /Rect [50 700 250 750] /Dest [4 0 R /XYZ 0 400 0] >>",
-        "<< /Type /Annot /Subtype /Highlight /Rect [50 500 250 520] /C [1 0.9 0] /Contents (memo) >>",
-    ]
-    .iter()
-    .enumerate()
-    {
-        s += &format!("{} 0 obj\n{body}\nendobj\n", n + 1);
-    }
-    s += "trailer\n<< /Root 1 0 R /Size 7 >>\n";
-    s.into_bytes()
+    pdf_of(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [5 0 R 6 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+            "<< /Type /Annot /Subtype /Link /Rect [50 700 250 750] /Dest [4 0 R /XYZ 0 400 0] >>",
+            "<< /Type /Annot /Subtype /Highlight /Rect [50 500 250 520] /C [1 0.9 0] /Contents (memo) >>",
+        ]
+        .map(String::from),
+    )
+}
+
+/// xref の無い PDF（開けるが追記保存できない）。
+fn no_xref_pdf() -> Vec<u8> {
+    let mut s = linked_pdf();
+    let end = s
+        .windows(5)
+        .rposition(|w| w == b"\nxref")
+        .unwrap_or(s.len());
+    s.truncate(end);
+    s.extend_from_slice(b"\ntrailer\n<< /Root 1 0 R /Size 7 >>\n");
+    s
 }
 
 #[test]
@@ -1232,4 +1239,265 @@ fn window_deleted_annotation_is_saved_without_the_delay() {
     let limits = ppew_pdfcore::load::Limits::default();
     let saved = ppew_pdfcore::save::load_annotations(&data, &limits).unwrap();
     assert!(saved.is_empty(), "{}", saved.len());
+}
+
+fn live_count(win: &Win<PdfApp>) -> usize {
+    win.read(|v| v.annot.live())
+}
+
+/// 文書の上に四角を1つ置く（未保存の変更）。
+fn add_square(win: &mut Win<PdfApp>) {
+    win.update(|v, _, cx| {
+        let State::Ready(view) = &v.state else {
+            return;
+        };
+        let geom = crate::page_geom(view, 0);
+        v.annot.type_at(Tool::Note, &geom, 0, [5.0, 5.0]);
+        v.annot_text_done(true, cx);
+    });
+}
+
+#[test]
+fn window_signature_placement_refuses_unsaved_edits() {
+    let (mut win, dir) = opened("sig-unsaved");
+    add_square(&mut win);
+    let ink = crate::signature_ui::Registered {
+        id: "x".into(),
+        name: "手書き".into(),
+        kind: crate::signature_ui::Kind::Ink(vec![vec![[0.0, 0.0], [3.0, 3.0]]]),
+    };
+    win.update(|v, _, cx| v.sig_run(ink, 0, [1.0, 1.0, 30.0, 15.0], cx));
+    win.settle();
+    assert_eq!(live_count(&win), 1, "未保存の注釈は残る");
+    assert_eq!(win.read(|v| v.error), Some(crate::sign_ui::SAVE_FIRST_TEXT));
+    assert_eq!(
+        std::fs::read(dir.join("a.pdf")).unwrap(),
+        crate::page_view::tests::tiny_pdf()
+    );
+}
+
+#[test]
+fn window_certificate_signing_refuses_unsaved_edits() {
+    let dir = desk("sign-unsaved");
+    let path = dir.join("a.pdf");
+    std::fs::write(&path, crate::page_view::tests::tiny_pdf()).unwrap();
+    let made = crate::sign_ui::tests::make_p12(3600);
+    let p12 = dir.join("me.p12");
+    std::fs::write(&p12, &made.p12).unwrap();
+    let p = path.clone();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(p), cx));
+    add_square(&mut win);
+    let password = zeroize::Zeroizing::new(made.password.clone());
+    win.update(|v, _, cx| {
+        let mut f = crate::sign_ui::SignFlow::new();
+        f.select_cert(p12.clone());
+        f.set_saved(&p12, password);
+        assert!(f.next(), "{:?}", f.notice());
+        f.press(0, [2.0, 2.0]);
+        f.moved([38.0, 18.0]);
+        let State::Ready(view) = &v.state else {
+            return;
+        };
+        let target = f.release(&crate::page_geom(view, 0), &[]).unwrap();
+        v.sign = Some(f);
+        v.sign_run(target, cx);
+    });
+    win.settle();
+    assert_eq!(live_count(&win), 1, "未保存の注釈は残る");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        crate::page_view::tests::tiny_pdf()
+    );
+}
+
+#[test]
+fn window_every_whole_file_rewrite_keeps_a_backup() {
+    let (mut win, dir) = opened("backup-each");
+    let path = dir.join("a.pdf");
+    win.press("tab-page");
+    win.press("page-card-0");
+    win.press("sel-right");
+    win.settle();
+    let kept = |bytes: &[u8]| {
+        ppew_ui::files::versions_of(&crate::autosave::backup_dir().unwrap(), &path)
+            .unwrap()
+            .iter()
+            .any(|(p, _)| std::fs::read(p).unwrap() == bytes)
+    };
+    let first = std::fs::read(&path).unwrap();
+    // 2回目の書き換え（控えは一度取った後）。
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    win.press("sel-right");
+    win.settle();
+    let second = std::fs::read(&path).unwrap();
+    assert_ne!(first, second);
+    assert!(kept(&first), "2回目の前の内容");
+    // ⌘Z の書き戻しも控えを取る。
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    win.keys("secondary-z");
+    win.settle();
+    assert_eq!(std::fs::read(&path).unwrap(), first);
+    assert!(kept(&second), "戻す前の内容");
+}
+
+#[test]
+fn window_text_note_with_a_missing_glyph_is_refused_when_confirmed() {
+    let (mut win, _dir) = opened("noglyph");
+    win.update(|v, _, cx| {
+        let State::Ready(view) = &v.state else {
+            return;
+        };
+        let geom = crate::page_geom(view, 0);
+        v.annot.type_at(Tool::Text, &geom, 0, [5.0, 5.0]);
+        v.field = crate::Field::AnnotText;
+        v.annot
+            .pending
+            .as_mut()
+            .unwrap()
+            .input
+            .replace_multiline(None, "a\u{1F600}");
+        v.annot_text_done(true, cx);
+    });
+    assert_eq!(live_count(&win), 0);
+    assert!(win.read(|v| v.annot.pending.is_some()), "打った文は残る");
+    assert_eq!(
+        win.read(|v| v.error),
+        Some(crate::annotate_ui::MSG_NO_GLYPH)
+    );
+}
+
+#[test]
+fn window_pdf_that_cannot_be_appended_is_locked_on_open() {
+    let path = desk("noxref").join("a.pdf");
+    std::fs::write(&path, no_xref_pdf()).unwrap();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(path), cx));
+    win.settle();
+    assert_eq!(
+        win.read(|v| v.lock),
+        Some(crate::password_dialog::NO_APPEND_TEXT)
+    );
+}
+
+/// 退避先のうち、名前が `stem` で始まるもの。
+fn recovered(stem: &str, ext: &str) -> Vec<PathBuf> {
+    let dir = crate::autosave::backup_dir()
+        .unwrap()
+        .with_file_name("recovered");
+    std::fs::read_dir(dir)
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.extension().is_some_and(|x| x == ext)
+                        && p.file_name()
+                            .is_some_and(|n| n.to_string_lossy().starts_with(stem))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn window_quit_in_reader_mode_never_writes_the_original() {
+    let dir = desk("quit-reader");
+    let stem = format!("reader{}", std::process::id());
+    let path = dir.join(format!("{stem}.pdf"));
+    std::fs::write(&path, crate::page_view::tests::tiny_pdf()).unwrap();
+    let p = path.clone();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(p), cx));
+    add_square(&mut win);
+    win.update(|v, _, cx| {
+        v.panels.reader = true;
+        v.flush_on_quit(cx);
+    });
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        crate::page_view::tests::tiny_pdf()
+    );
+    assert_eq!(recovered(&stem, "pdf").len(), 1, "別のファイルに退避");
+}
+
+#[test]
+fn window_quit_that_cannot_save_exports_the_text() {
+    let dir = desk("quit-text");
+    let stem = format!("noxref{}", std::process::id());
+    let path = dir.join(format!("{stem}.pdf"));
+    std::fs::write(&path, no_xref_pdf()).unwrap();
+    let p = path.clone();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(p), cx));
+    win.settle();
+    // 追記できない PDF に、ロックより前に入った編集がある場合。
+    win.update(|v, _, _| v.lock = None);
+    add_square(&mut win);
+    win.update(|v, _, cx| {
+        let i = v.annot.model.annotations.len() - 1;
+        v.annot.selected = Some(i);
+        assert!(
+            v.annot
+                .edit_prop(v.edit_mode(), crate::annotate_ui::Prop::Memo)
+        );
+        v.annot
+            .edit
+            .as_mut()
+            .unwrap()
+            .input
+            .replace_multiline(None, "keep-me");
+        v.flush_on_quit(cx);
+    });
+    assert_eq!(std::fs::read(&path).unwrap(), no_xref_pdf());
+    let pdf = recovered(&stem, "pdf");
+    assert_eq!(pdf.len(), 1);
+    assert_eq!(std::fs::read(&pdf[0]).unwrap(), no_xref_pdf(), "元の写し");
+    let txt = recovered(&stem, "txt");
+    assert_eq!(txt.len(), 1);
+    assert!(
+        std::fs::read_to_string(&txt[0])
+            .unwrap()
+            .contains("keep-me")
+    );
+}
+
+#[test]
+fn window_quit_keeps_a_half_typed_paragraph() {
+    let dir = desk("quit-para");
+    let stem = format!("para{}", std::process::id());
+    let path = dir.join(format!("{stem}.pdf"));
+    let pdf =
+        crate::text_edit_ui::tests::text_pdf("BT /F1 12 Tf 50 780 Td (the quick brown fox) Tj ET");
+    std::fs::write(&path, &pdf).unwrap();
+    let p = path.clone();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(p), cx));
+    win.press("tab-text");
+    let at = on_page(&win, 60., 58.);
+    win.press_at(at);
+    win.settle();
+    win.typ("typed-now");
+    win.update(|v, _, cx| v.flush_on_quit(cx));
+    assert_eq!(std::fs::read(&path).unwrap(), pdf);
+    let txt = recovered(&stem, "txt");
+    assert_eq!(txt.len(), 1);
+    assert!(
+        std::fs::read_to_string(&txt[0])
+            .unwrap()
+            .contains("typed-now")
+    );
+}
+
+#[test]
+fn window_reload_and_merge_keep_the_recent_list_place() {
+    let (mut win, dir) = opened("reopen");
+    win.update(|v, _, cx| v.reload_now(cx));
+    win.settle();
+    assert_eq!(win.read(|v| v.settings_dir.clone()), Some(dir.clone()));
+    assert_eq!(win.read(|v| v.recent.clone()), [dir.join("a.pdf")]);
+    let merged = dir.join("m.pdf");
+    std::fs::write(&merged, crate::page_view::tests::tiny_pdf()).unwrap();
+    let m = merged.clone();
+    win.update(|v, w, cx| {
+        v.state = State::NoFile;
+        v.merge_done(m, true, w, cx);
+    });
+    win.settle();
+    assert_eq!(win.read(|v| v.settings_dir.clone()), Some(dir.clone()));
+    assert_eq!(win.read(|v| v.recent.first().cloned()), Some(merged));
 }

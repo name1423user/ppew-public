@@ -1,7 +1,16 @@
 //! 外での変更の3択（WR-M5-2b。D-075・WD-15。Sheets の外での変更と同じ形）。
 //! 見張り（`Watcher`）は `ppew_ui::files`。ここは選択肢・文言・選んだ後の状態だけ（ウィンドウなし）。
 
-use crate::autosave::{Autosave, External, Stamp};
+use std::path::Path;
+use std::time::SystemTime;
+
+use ppew_wml::edit::Editor;
+
+use crate::autosave::{self, Autosave, External, Stamp};
+
+pub const MSG_NO_THEIRS: &str = "相手の版の控えを取れないため、上書きしません";
+/// 読み直した後の下の帯の一言。
+pub const KEPT_DRAFT: &str = "読み直す前の編集は控えに残しました（起動画面から戻せます）";
 
 pub const RELOAD: &str = "読み直す";
 pub const OVERWRITE: &str = "このまま上書き";
@@ -45,11 +54,34 @@ impl Autosave {
         self.watcher.state()
     }
 
-    /// 「このまま上書き」: いまの形を受け入れ、次の保存で外の変更を上書きする。
-    pub fn accept_overwrite(&mut self) {
+    /// 「このまま上書き」: 相手の版を `backups` に控えてから、いまの形を受け入れる（次の保存で上書きする）。
+    /// 控えを取れなければ何も変えない。
+    pub fn accept_overwrite(&mut self, backups: Option<&Path>) -> Result<(), String> {
         self.wait();
-        let now = self.path().and_then(Stamp::read);
+        let Some(path) = self.path() else {
+            return Err(autosave::MSG_NO_PATH.into());
+        };
+        // 控えより先に形を覚える（控えている間の書き換えは、保存が断る）。
+        let now = Stamp::read(path);
+        if now.is_some() {
+            let kept = backups.map(|d| {
+                autosave::backup_in(d, path, SystemTime::now(), "writer", "docx")
+                    .inspect_err(|e| eprintln!("控えを作れませんでした: {e}"))
+            });
+            if !matches!(kept, Some(Ok(_))) {
+                return Err(MSG_NO_THEIRS.into());
+            }
+        }
         self.watcher.saved(now);
+        Ok(())
+    }
+
+    /// 「読み直す」の前: いまの編集を控えに書き、手放す（開き直しても消えない）。
+    pub fn keep_draft(&mut self, ed: &Editor, rev: u64) -> Result<(), String> {
+        self.wait();
+        self.write_draft(ed, rev)?;
+        self.draft = None;
+        Ok(())
     }
 }
 
@@ -87,7 +119,11 @@ mod tests {
         assert!(a.poll(), "変更を知らせる");
         assert_eq!(a.external(), External::Changed);
         assert!(a.save(&ed, 1).is_err());
-        a.accept_overwrite();
+        // 控えを取れなければ受け入れない（控えの場所がファイル）。
+        assert!(a.accept_overwrite(Some(&p)).is_err());
+        assert_eq!(a.external(), External::Changed);
+        a.accept_overwrite(Some(&d.join("backups")))
+            .expect("accept");
         assert_eq!(a.external(), External::None);
         a.save(&ed, 1).expect("上書き");
         std::fs::remove_file(&p).expect("rm");

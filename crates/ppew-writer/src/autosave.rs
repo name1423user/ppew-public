@@ -44,6 +44,8 @@ pub const MSG_NO_BACKUP: &str =
 pub const MSG_READONLY: &str = "この場所には保存できません。別名で保存してください";
 pub const MSG_MACRO_KEEP: &str =
     "マクロを含むため .docm のまま保存してください（マクロは消しません）";
+pub const MSG_NO_TARGET_BACKUP: &str =
+    "同じ名前のファイルの控えを取れないため、保存しませんでした。別の名前にしてください";
 pub const MSG_NO_PATH: &str = "保存先がまだありません。別名で保存してください";
 pub const MSG_MISMATCH: &str =
     "保存した内容が画面と合わないため、書き込みをやめました（元のファイルは残っています）";
@@ -117,6 +119,34 @@ struct Pending {
 pub fn overwrite_refusal(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     matches!(ext.as_str(), "doc" | "rtf").then_some(MSG_NO_OVERWRITE)
+}
+
+/// 別名で保存の選択画面で打たれた名前の行き先。書く形式の拡張子でなければ（「議事録 12.22」・拡張子なし）
+/// 後ろに足す。足した名前は選択画面の上書き確認を通っていないので、既にあれば先に控える。
+pub fn save_as_target(
+    typed: PathBuf,
+    has_macros: bool,
+    backups: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let word = typed
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("docx") || e.eq_ignore_ascii_case("docm"));
+    if word || text_kind(&typed).is_some() {
+        return Ok(typed);
+    }
+    let mut name = typed.into_os_string();
+    name.push(if has_macros { ".docm" } else { ".docx" });
+    let target = PathBuf::from(name);
+    if target.exists() {
+        let kept = backups.map(|d| {
+            backup_in(d, &target, SystemTime::now(), "writer", "docx")
+                .inspect_err(|e| eprintln!("控えを作れませんでした: {e}"))
+        });
+        if !matches!(kept, Some(Ok(_))) {
+            return Err(MSG_NO_TARGET_BACKUP.into());
+        }
+    }
+    Ok(target)
 }
 
 /// パスの文字列でなく実体が同じか（大文字小文字・シンボリックリンク・ハードリンク）。
@@ -225,7 +255,7 @@ pub struct Autosave {
     kept: Option<Arc<SaveCheck>>,
     pending: Option<Pending>,
     /// 保存先の無い書類の控えと、そこに書いた版。
-    draft: Option<(Draft, Option<u64>)>,
+    pub(crate) draft: Option<(Draft, Option<u64>)>,
     /// 終了前の退避: 読み直しが合わなくても書く。
     pub(crate) keep_unverified: bool,
     #[cfg(test)]
@@ -522,14 +552,19 @@ impl Autosave {
                 .is_some_and(|t| now.duration_since(t) >= DELAY)
     }
 
-    /// 控えを書く時か（保存先が無く、手が止まって `DELAY` 経った）。
-    pub fn draft_due(&self, rev: u64, now: Instant) -> bool {
-        self.path.is_none()
+    /// 控えを書く時か（本体に書けない間の編集があり、手が止まって `DELAY` 経った）。
+    /// 書けないのは、保存先が無い・上書きしない形式・控えが無い・読み取り専用・外で変更されて選択待ち・
+    /// 保存の失敗・`auto_ok` でない（.md の確認前・閲覧中）。Sheets の `draft_pending` と同じ決まり。
+    pub fn draft_due(&self, rev: u64, now: Instant, auto_ok: bool) -> bool {
+        self.pending.is_none()
             && self.dirty(rev)
+            && (!auto_ok || !self.can_write() || self.failed.is_some())
             && self.draft.as_ref().is_none_or(|(_, r)| *r != Some(rev))
-            && self
-                .last_edit
-                .is_some_and(|t| now.duration_since(t) >= DELAY)
+            // 失敗した後は `last_edit` を消すことがある。
+            && (self.failed.is_some()
+                || self
+                    .last_edit
+                    .is_some_and(|t| now.duration_since(t) >= DELAY))
     }
 
     /// shortcut: 画面のスレッドで作る。大きい新規書類で引っかかるようなら自動保存と同じ裏のスレッドへ。
@@ -729,6 +764,21 @@ impl Autosave {
         }
     }
 
+    /// 聞けない終了の退避: `backups` の隣に書き、書いた場所を返す。
+    pub fn recover(&mut self, backups: &Path, ed: &Editor, rev: u64) -> Result<PathBuf, String> {
+        // 元の拡張子では書けない・欠落する（.txt・.md）ので常に Word の形式。マクロがあれば .docm。
+        let ext = if ed.document().has_macros {
+            "docm"
+        } else {
+            "docx"
+        };
+        let path = ppew_ui::files::recovery_path(backups, self.path(), ext, SystemTime::now())
+            .map_err(|e| e.to_string())?;
+        self.keep_unverified = true;
+        self.save_as(path.clone(), ed, rev)?;
+        Ok(path)
+    }
+
     /// 書き出し: いまの文書の写しを `target` の拡張子の形式で書く。本体（保存先・形式・未保存の印）は変えない。
     pub fn export_copy(&mut self, target: &Path, ed: &Editor) -> Result<(), String> {
         if let Some(why) = self.export_refusal(target) {
@@ -822,6 +872,7 @@ impl Autosave {
                 self.watcher.saved(stamp);
                 self.saved_rev = rev;
                 self.failed = None;
+                self.discard_draft();
                 Ok(())
             }
             Ok(Saved::External(now)) => {
@@ -1262,5 +1313,87 @@ mod autosave_atomic {
         a.autosave(&ed, 1).expect("start");
         assert!(a.wait().expect("pending").is_err());
         assert_eq!(std::fs::read(&p).expect("read"), b"other app");
+    }
+}
+
+#[cfg(test)]
+mod data_loss {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let d =
+            std::env::temp_dir().join(format!("ppew-writer-loss-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("dir");
+        d
+    }
+
+    fn typed(doc: Document, text: &str) -> Editor {
+        let mut ed = Editor::new(doc);
+        ed.apply(ppew_wml::edit::Edit::InsertText {
+            pos: ppew_wml::edit::Pos {
+                block: 0,
+                offset: 0,
+            },
+            text: text.into(),
+        })
+        .expect("insert");
+        ed
+    }
+
+    #[test]
+    fn edits_that_cannot_reach_the_file_get_a_draft() {
+        let d = dir("draft");
+        let p = d.join("a.rtf");
+        std::fs::write(&p, b"{\\rtf1 hi}").expect("write");
+        let (doc, mut a) = Autosave::open(p.clone()).expect("open");
+        let ed = typed(doc, "X");
+        let t = Instant::now();
+        a.edited(1, t);
+        assert!(a.draft_due(1, t + DELAY, true), "上書きしない形式");
+        a.write_draft(&ed, 1).expect("draft");
+        assert_eq!(drafts::list().len(), 0, "書いている間は自分の物");
+        // 本体（別名）に書けたら消える。
+        a.save_as(d.join("b.docx"), &ed, 1).expect("save_as");
+        drop(a);
+        assert!(drafts::list().is_empty());
+
+        // 書ける文書: 確認前・閲覧中だけ控えにする。外で変わった間も。
+        let (doc, mut a) = Autosave::open(d.join("b.docx")).expect("open");
+        let ed = typed(doc, "Y");
+        a.edited(1, t);
+        assert!(!a.draft_due(1, t + DELAY, true));
+        assert!(a.draft_due(1, t + DELAY, false));
+        std::fs::write(d.join("b.docx"), b"other").expect("write");
+        a.poll();
+        assert!(a.draft_due(1, t + DELAY, true));
+        a.write_draft(&ed, 1).expect("draft");
+        a.accept_overwrite(backup_dir().as_deref()).expect("accept");
+        a.save(&ed, 1).expect("save");
+        drop(a);
+        assert!(drafts::list().is_empty(), "本体に書けたら消える");
+    }
+
+    #[test]
+    fn recovery_is_always_a_word_file() {
+        let d = dir("recover");
+        let cases: [(&str, &[u8], &str); 2] = [
+            // Shift_JIS の「あ」。絵文字は書けない。
+            ("a.txt", &[0x82, 0xA0, 13, 10], "\u{1F600}"),
+            ("b.md", b"x\n", "Y"),
+        ];
+        for (name, src, add) in cases {
+            let p = d.join(name);
+            std::fs::write(&p, src).expect("write");
+            let (doc, mut a) = Autosave::open(p.clone()).expect("open");
+            let ed = typed(doc, add);
+            let out = a.recover(&d.join("backups"), &ed, 1).expect(name);
+            assert_eq!(out.extension().and_then(|e| e.to_str()), Some("docx"));
+            assert!(reads_back(
+                ed.document(),
+                &std::fs::read(&out).expect("read")
+            ));
+            assert_eq!(std::fs::read(&p).expect("read"), src, "元は変えない");
+        }
     }
 }

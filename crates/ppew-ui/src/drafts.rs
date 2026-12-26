@@ -4,7 +4,7 @@
 //! 書いている間は隣の .lock を握る。握れる控えだけが持ち主のいない（＝戻せる）控え。
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
@@ -49,8 +49,11 @@ impl Draft {
     /// 一時ファイルに書いて差し替える（途中で落ちても前の控えが残る）。
     pub fn write(&self, bytes: &[u8]) -> io::Result<()> {
         let tmp = self.path.with_extension("tmp");
-        fs::write(&tmp, bytes)?;
-        File::open(&tmp)?.sync_all()?;
+        let mut file = File::create(&tmp)?;
+        file.write_all(bytes)?;
+        // Windows の sync_all は書き込みで開いたハンドルでないと失敗する。
+        file.sync_all()?;
+        drop(file);
         fs::rename(&tmp, &self.path)
     }
 

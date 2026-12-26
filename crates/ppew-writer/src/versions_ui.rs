@@ -349,8 +349,14 @@ impl WriterApp {
                     cx.notify();
                     return;
                 };
-                let to = crate::with_export_ext(to, &ext);
-                match autosave::copy_version(&from, &current, to) {
+                let typed = to;
+                let to = crate::with_export_ext(typed.clone(), &ext);
+                let copied = if ppew_ui::files::renamed_onto_existing(&typed, &to) {
+                    Err(ppew_ui::files::msg_renamed_exists(&to))
+                } else {
+                    autosave::copy_version(&from, &current, to)
+                };
+                match copied {
                     Ok(to) => {
                         app.close_versions(window, cx);
                         cx.defer(move |cx| open_window(cx, false, Some(to)));

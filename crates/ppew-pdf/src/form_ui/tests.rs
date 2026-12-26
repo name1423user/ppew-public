@@ -382,3 +382,23 @@ fn form_ui_clear_takes_more_fields_than_the_history_holds() {
     s.sync_from(&a.model.fields);
     assert_eq!(s.progress().0, ppew_pdfcore::edit::MAX_HISTORY + 1);
 }
+
+#[test]
+fn form_ui_a_glyph_the_font_lacks_is_refused_when_confirmed() {
+    let opt = |e: &str| ChoiceOption {
+        export: e.into(),
+        label: e.into(),
+    };
+    let mut list = field("l", FieldKind::Choice, 0, [0.0; 4]);
+    list.combo = false;
+    list.options = vec![opt("a"), opt("\u{1F600}")];
+    let mut combo = list.clone();
+    combo.combo = true;
+    let mut s = state(vec![field("t", FieldKind::Text, 0, [0.0; 4]), list, combo]);
+    assert!(s.set_text(0, EDIT, "a\u{1F600}").is_err());
+    // 一覧の欄は全部の選択肢を描く。
+    assert!(s.pick_choice(1, "a", EDIT).is_err());
+    assert_eq!(s.pick_choice(2, "a", EDIT), Ok(()));
+    assert!(s.pick_choice(2, "\u{1F600}", EDIT).is_err());
+    assert_eq!(s.set_text(0, EDIT, "あ\nい"), Ok(()));
+}

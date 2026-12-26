@@ -23,6 +23,7 @@ mod notes;
 pub(crate) use notes::minimal_notes_master;
 mod resize;
 mod shape;
+mod text_align;
 mod transition;
 
 use std::borrow::Cow;

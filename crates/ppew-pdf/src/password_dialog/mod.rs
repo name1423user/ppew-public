@@ -223,6 +223,10 @@ pub fn lock_notice(data: &[u8]) -> Option<&'static str> {
     restriction(&check(data, None))
 }
 
+/// 追記保存できない形の PDF（壊れた xref など）の帯の文。
+pub const NO_APPEND_TEXT: &str =
+    "この PDF は壊れた箇所があるため追記保存できません。注釈・記入はできません";
+
 type Check = Result<(Permissions, Result<Access, PasswordError>), OpenError>;
 
 /// 権限とパスワードの下見。ファイル全体を読むので、帯とコピーの判定で使い回す。
