@@ -357,9 +357,14 @@ impl Viewer {
                 })
                 .await;
             let _ = this.update_in(cx, |v, window, cx| {
+                // 閉じる・入れ替える前に、書き始めた後の編集が無いか見る。
+                if result.is_ok() && (v.closing || reopen || reload.is_some()) {
+                    v.settle_input(cx);
+                }
                 let Phase::Ready(doc) = &mut v.phase else {
                     return;
                 };
+                let edited = doc.autosave.edits() != token;
                 let close = std::mem::take(&mut v.closing);
                 // 書けたら控えはもう要らない（保存先ができた）。
                 if result.is_ok()
@@ -371,7 +376,12 @@ impl Viewer {
                     }
                 }
                 match result {
-                    Ok(_) if close => {
+                    // .ppt は書き足せないので、未保存のまま残して聞き直す。
+                    Ok(_) if reopen && edited => {
+                        doc.autosave.cancelled();
+                        v.notify(au::MSG_PPT_EDITED, true, cx);
+                    }
+                    Ok(_) if close && !edited => {
                         v.discarded = true;
                         window.remove_window();
                     }
@@ -381,7 +391,7 @@ impl Viewer {
                             v.notify(msg, true, cx);
                         }
                     }
-                    Ok((_, _)) if reload.is_some() => {
+                    Ok((_, _)) if reload.is_some() && !edited => {
                         doc.autosave.finished(token, Ok(()));
                         if let Some(orig) = reload {
                             v.open(orig, window, cx);
@@ -397,6 +407,11 @@ impl Viewer {
                         doc.autosave.finished(token, Ok(()));
                         v.start_watch(cx);
                         v.schedule_autosave(cx);
+                        if edited && close {
+                            v.notify(au::MSG_KEPT_OPEN, true, cx);
+                        } else if edited && reload.is_some() {
+                            v.notify(au::MSG_NOT_REOPENED, true, cx);
+                        }
                     }
                     Err(f) => {
                         let msg = f.message.clone();

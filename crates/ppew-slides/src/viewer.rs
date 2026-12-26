@@ -553,6 +553,7 @@ impl Viewer {
             self.notice = None;
         }
         cx.notify();
+        let before = self.edits_now(cx);
         let ts = cx.text_system().clone();
         cx.spawn_in(window, async move |this, cx| {
             let (opened, path) = cx
@@ -579,9 +580,25 @@ impl Viewer {
                     (opened, path)
                 })
                 .await;
-            let _ = this.update_in(cx, |v, window, cx| v.opened(path, opened, window, cx));
+            let _ = this.update_in(cx, |v, window, cx| {
+                // 読み込み中の編集は入れ替えで捨てない。
+                if opened.is_ok() && v.edits_now(cx) != before {
+                    v.notify(autosave::MSG_NOT_REOPENED, true, cx);
+                } else {
+                    v.opened(path, opened, window, cx);
+                }
+            });
         })
         .detach();
+    }
+
+    /// 打ちかけを当てた後の、今の資料の編集の回数。
+    fn edits_now(&mut self, cx: &mut Context<Self>) -> Option<u64> {
+        self.settle_input(cx);
+        match &self.phase {
+            Phase::Ready(d) => Some(d.autosave.edits()),
+            _ => None,
+        }
     }
 
     /// 画面から開く（⌘O・文書名のメニュー）。資料を開いている窓はそのままにして、新しい窓で開く

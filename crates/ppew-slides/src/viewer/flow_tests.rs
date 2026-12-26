@@ -1644,3 +1644,48 @@ fn save_as_over_another_file_backs_it_up_first() {
         "上書きされた側の控えが無い"
     );
 }
+
+/// 「別名で保存」の書き込み中に足した編集があれば、窓を閉じない。
+#[test]
+fn an_edit_made_while_saving_as_keeps_the_window_open() {
+    let mut app = App::edited("save-as-race");
+    app.read_only();
+    assert!(!app.cx.simulate_close());
+    app.settle();
+    let other = app.path.with_file_name("save-as-race-copy.pptx");
+    let count = app.shapes();
+    app.press("dlg-ok");
+    let to = other.clone();
+    app.cx.simulate_new_path_selection(move |_| Some(to));
+    // 書き込みが始まったところで止めて、編集を足す。
+    while !app.doc(|d| d.autosave.saving()) {
+        assert!(app.cx.executor().tick(), "保存が始まらない");
+    }
+    let view = app.view.clone();
+    view.update(&mut app.win.cx, |v, cx| {
+        v.insert(ppew_slides::insert::Insert::Text, cx)
+    });
+    app.settle();
+    assert_eq!(app.win.cx.cx.windows().len(), 1, "閉じない");
+    assert_eq!(app.shapes(), count + 1);
+    // 以後の保存は新しい場所へ。
+    assert_eq!(app.doc(|d| d.path.clone()), other);
+}
+
+/// 開き直しの読み込み中に足した編集は、入れ替えで捨てない。
+#[test]
+fn an_edit_made_while_reopening_is_not_replaced() {
+    let mut app = App::edited("reopen-race");
+    let count = app.shapes();
+    let path = app.path.clone();
+    let view = app.view.clone();
+    app.win.cx.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.open(path, w, cx);
+            v.insert(ppew_slides::insert::Insert::Text, cx);
+        })
+    });
+    app.settle();
+    assert_eq!(app.shapes(), count + 1);
+    assert!(app.doc(|d| d.autosave.dirty()));
+}

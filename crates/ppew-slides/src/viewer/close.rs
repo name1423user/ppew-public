@@ -83,7 +83,7 @@ impl Viewer {
     }
 
     /// 打ちかけの文字（変換中を含む）と数値を資料に当てる。
-    fn settle_input(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn settle_input(&mut self, cx: &mut Context<Self>) {
         self.commit_field(cx);
         if self.editing() {
             self.exit_text(cx);

@@ -32,6 +32,12 @@ pub const MSG_FAILED: &str = "保存できませんでした。もう一度試�
 pub const MSG_NO_BACKUP: &str =
     "控えを作れないため、自動保存を止めています（元のファイルは上書きしません）";
 
+/// 裏の仕事の間に編集があったので、閉じる・入れ替えるのをやめた。
+pub const MSG_KEPT_OPEN: &str = "保存中に編集があったため、閉じませんでした";
+pub const MSG_NOT_REOPENED: &str = "読み込み中に編集があったため、開き直しませんでした";
+pub const MSG_PPT_EDITED: &str =
+    "保存中に編集があったため、開き直しませんでした。もう一度別名で保存してください";
+
 /// .ppt から .pptx への書き出しで省いた図形の知らせ（0 なら `None`）。
 pub fn omitted_message(n: usize) -> Option<String> {
     (n > 0).then(|| format!("グラフなど {n} 個は .pptx に書き出せませんでした"))
@@ -188,6 +194,11 @@ impl Autosave {
         } else {
             OnClose::Ask
         }
+    }
+
+    /// 編集の回数（裏の仕事を始めてから編集が増えたかを比べる）。
+    pub fn edits(&self) -> u64 {
+        self.edits
     }
 
     pub fn saving(&self) -> bool {
