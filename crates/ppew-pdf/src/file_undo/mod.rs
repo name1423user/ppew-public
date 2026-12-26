@@ -51,7 +51,8 @@ impl PdfApp {
         }) else {
             return;
         };
-        let backup = !self.backed_up;
+        // 全体の書き換えは、前に控えを取っていても毎回取る。
+        let backup = true;
         let pw = self.password.clone();
         let page = match &self.state {
             State::Ready(v) => v.current,

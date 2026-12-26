@@ -236,7 +236,8 @@ impl PdfApp {
         let (page, block, data) = (e.page, e.block.clone(), Arc::clone(&e.data));
         let (style, font) = (e.style, e.font);
         let text = e.input.committed();
-        let backup = !self.backed_up;
+        // 全体の書き換えは、前に控えを取っていても毎回取る。
+        let backup = true;
         self.saving = true;
         self.error = None;
         self.text.notice = None;

@@ -1302,3 +1302,33 @@ fn window_certificate_signing_refuses_unsaved_edits() {
         crate::page_view::tests::tiny_pdf()
     );
 }
+
+#[test]
+fn window_every_whole_file_rewrite_keeps_a_backup() {
+    let (mut win, dir) = opened("backup-each");
+    let path = dir.join("a.pdf");
+    win.press("tab-page");
+    win.press("page-card-0");
+    win.press("sel-right");
+    win.settle();
+    let kept = |bytes: &[u8]| {
+        ppew_ui::files::versions_of(&crate::autosave::backup_dir().unwrap(), &path)
+            .unwrap()
+            .iter()
+            .any(|(p, _)| std::fs::read(p).unwrap() == bytes)
+    };
+    let first = std::fs::read(&path).unwrap();
+    // 2回目の書き換え（控えは一度取った後）。
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    win.press("sel-right");
+    win.settle();
+    let second = std::fs::read(&path).unwrap();
+    assert_ne!(first, second);
+    assert!(kept(&first), "2回目の前の内容");
+    // ⌘Z の書き戻しも控えを取る。
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    win.keys("secondary-z");
+    win.settle();
+    assert_eq!(std::fs::read(&path).unwrap(), first);
+    assert!(kept(&second), "戻す前の内容");
+}
