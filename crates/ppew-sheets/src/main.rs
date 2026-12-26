@@ -1507,6 +1507,7 @@ impl SheetsApp {
             ),
             C::Undo | C::Redo => self.grid_op(|b, vp| b.undo_redo(cmd == C::Redo, vp), window, cx),
             C::Save => self.save_key(window, cx),
+            C::About => ppew_ui::about::open(&command_palette::ABOUT, cx),
             C::NewBook => self.new_command(window, cx),
             C::SaveAs => self.save_as_command(window, cx),
             C::ExportPdf => self.export_pdf(window, cx),
@@ -2742,9 +2743,10 @@ fn set_app_menus(cx: &mut App) {
     let new = gpui::MenuItem::action(ui_layout::MENU_NEW, NewBook);
     let close = gpui::MenuItem::action(ui_layout::MENU_CLOSE, CloseWindow);
     let [file, edit] = ppew_ui::app_menu::menus(cx, Some(new), close);
+    let about = ppew_ui::about::menu_item(&command_palette::ABOUT, cx);
     cx.set_menus([
         gpui::Menu::new(ui_layout::MENU_APP)
-            .items([gpui::MenuItem::action(ui_layout::MENU_QUIT, Quit)]),
+            .items([about, gpui::MenuItem::action(ui_layout::MENU_QUIT, Quit)]),
         file,
         edit,
     ]);
@@ -2752,7 +2754,7 @@ fn set_app_menus(cx: &mut App) {
 
 // mutants: untested — GPUI のアプリの配線（ウィンドウなしでは試せない）。URL の読み方は ppew_ui::files::path_from_url、控えの片付けは prune_expired でテスト済み
 fn main() {
-    ppew_ui::crash::install_panic_hook();
+    ppew_ui::crash::install_panic_hook(recent::app_dir());
     let queue = Rc::new(std::cell::RefCell::new(OpenQueue::default()));
     let app = gpui_platform::application();
     let q = queue.clone();

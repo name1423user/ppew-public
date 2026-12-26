@@ -24,6 +24,8 @@ pub use ppew_ui::command_palette::{Palette, is_palette_key};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
+    /// 版・主なキー操作・ライセンス表記の場所。
+    About,
     /// 打った文字から作る候補（UX-04）。
     Quick(Quick),
     // 書式（`format_cmd` で FormatCmd に写す）
@@ -176,6 +178,23 @@ impl Command {
         )
     }
 }
+
+pub static ABOUT: ppew_ui::about::About = ppew_ui::about::About {
+    name: "PPEW Sheets",
+    accent: ppew_ui::theme::SHEETS,
+    keys: &[
+        ("機能を検索", "⌘K", "Ctrl+K"),
+        ("新しい表", "⌘N", "Ctrl+N"),
+        ("開く", "⌘O", "Ctrl+O"),
+        ("保存", "⌘S", "Ctrl+S"),
+        ("印刷", "⌘P", "Ctrl+P"),
+        ("元に戻す", "⌘Z", "Ctrl+Z"),
+        ("やり直し", "⇧⌘Z", "Ctrl+Y"),
+        ("検索", "⌘F", "Ctrl+F"),
+        ("置換", "⌘H", "Ctrl+H"),
+        ("閲覧モードの切り替え", "⇧⌘R", "Ctrl+Shift+R"),
+    ],
+};
 
 /// 一覧の1件（検索・並べ方・描画は `ppew_ui::command_palette`）。
 pub type Entry = ppew_ui::command_palette::Entry<Command>;
@@ -737,6 +756,12 @@ pub fn entries() -> Vec<Entry> {
         "いんさつせってい ページ設定 用紙 ようし 向き 縦 横 印刷範囲 拡大縮小 1ページに収める print setup page",
         "",
     );
+    add(
+        About,
+        "このアプリについて".into(),
+        "版 バージョン ライセンス ショートカット キー about version",
+        "",
+    );
     add(Open, "ファイルを開く".into(), "ひらく 開く open", "");
     add(
         NewBook,
@@ -900,6 +925,7 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
         && !matches!(
             cmd,
             Command::ExportPdf
+                | Command::About
                 | Command::Print
                 | Command::Open
                 | Command::Zoom(_)
@@ -1558,6 +1584,7 @@ mod tests {
             let r = available(x.command, &ctx);
             match x.command {
                 Command::ExportPdf
+                | Command::About
                 | Command::Print
                 | Command::Open
                 | Command::NewBook

@@ -18,6 +18,8 @@ pub type Entry = UiEntry<Command>;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
+    /// 版・主なキー操作・ライセンス表記の場所。
+    About,
     /// 打った文字から作る候補（UX-04）。
     Quick(Quick),
     Tool(Tool),
@@ -98,6 +100,21 @@ pub struct Ctx {
     /// 見ているページ（0 始まり）。
     pub current: usize,
 }
+
+pub static ABOUT: ppew_ui::about::About = ppew_ui::about::About {
+    name: "PPEW PDF",
+    accent: ppew_ui::theme::PDF,
+    keys: &[
+        ("機能を検索", "⌘K", "Ctrl+K"),
+        ("開く", "⌘O", "Ctrl+O"),
+        ("保存", "⌘S", "Ctrl+S"),
+        ("印刷", "⌘P", "Ctrl+P"),
+        ("元に戻す", "⌘Z", "Ctrl+Z"),
+        ("やり直す", "⌘⇧Z", "Ctrl+Shift+Z"),
+        ("検索", "⌘F", "Ctrl+F"),
+        ("閲覧モード", "⌘⇧R", "Ctrl+Shift+R"),
+    ],
+};
 
 const fn sc(mac: &'static str, win: &'static str) -> &'static str {
     if cfg!(target_os = "macos") { mac } else { win }
@@ -195,6 +212,12 @@ pub fn entries() -> Vec<Entry> {
         "保存",
         "save 上書き ほぞん",
         sc("⌘S", "Ctrl+S"),
+    );
+    add(
+        Command::About,
+        "このアプリについて",
+        "版 バージョン ライセンス ショートカット キー about version",
+        "",
     );
     add(Command::Print, "印刷", "print いんさつ", sc("⌘P", "Ctrl+P"));
     add(
@@ -448,7 +471,7 @@ pub fn category(cmd: Command) -> &'static str {
         FormNext | FormPrev => "フォーム",
         FirstPage | LastPage | NextPage | PrevPage | GotoPage => "移動",
         ZoomIn | ZoomOut | ZoomReset | FitWidth | FitPage | View(_) | OpenPages | OpenOutline
-        | OpenAttachments | ToggleReader | ToggleLeft | ToggleRight => "表示",
+        | OpenAttachments | ToggleReader | ToggleLeft | ToggleRight | About => "表示",
     }
 }
 
@@ -507,6 +530,9 @@ pub fn quick_entries(
 /// 実行できるか。できないときは候補に薄く出す理由。
 pub fn available(cmd: Command, c: &Ctx) -> Result<(), &'static str> {
     use Command::*;
+    if cmd == About {
+        return Ok(());
+    }
     if !c.ready {
         return Err(NO_DOC);
     }

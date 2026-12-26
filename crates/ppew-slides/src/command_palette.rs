@@ -45,6 +45,8 @@ pub enum InsertCmd {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    /// 版・主なキー操作・ライセンス表記の場所。
+    About,
     /// 打った文字から作る候補（UX-04）。
     Quick(Quick),
     /// 新しい資料を作る（保存先を選ぶ）。
@@ -141,6 +143,22 @@ pub enum Command {
     /// 選んだ図形の最後のアニメーションの開始・種類・遅れ・長さを変える。
     AnimationTweak(Tweak),
 }
+
+pub static ABOUT: ppew_ui::about::About = ppew_ui::about::About {
+    name: "PPEW Slides",
+    accent: ppew_ui::theme::SLIDES,
+    keys: &[
+        ("機能を検索", "⌘K", "Ctrl+K"),
+        ("開く", "⌘O", "Ctrl+O"),
+        ("保存", "⌘S", "Ctrl+S"),
+        ("印刷", "⌘P", "Ctrl+P"),
+        ("元に戻す", "⌘Z", "Ctrl+Z"),
+        ("やり直し", "⇧⌘Z", "Ctrl+Y"),
+        ("検索", "⌘F", "Ctrl+F"),
+        ("発表", "⌘↩", "F5"),
+        ("閲覧モードの切り替え", "⇧⌘R", "Ctrl+Shift+R"),
+    ],
+};
 
 /// 一覧の1件（検索・並べ方・描画は `ppew_ui::command_palette`）。
 pub type Entry = ppew_ui::command_palette::Entry<Command>;
@@ -344,6 +362,12 @@ pub fn entries(layouts: &[String]) -> Vec<Entry> {
         TogglePanel,
         "右パネルを開く・閉じる".into(),
         "設定 パネル インスペクター",
+        "",
+    );
+    add(
+        About,
+        "このアプリについて".into(),
+        "版 バージョン ライセンス ショートカット キー about version",
         "",
     );
     add(Undo, "元に戻す".into(), "取り消し undo", sc("⌘Z", "Ctrl+Z"));
@@ -631,7 +655,9 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
     use Command::*;
     let read_ok = matches!(
         cmd,
-        New | ExportPdf
+        About
+            | New
+            | ExportPdf
             | Print
             | ExportCopy
             | StartShow

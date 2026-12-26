@@ -192,6 +192,7 @@ impl PdfApp {
             return;
         }
         match cmd {
+            Command::About => ppew_ui::about::open(&super::ABOUT, cx),
             Command::Quick(q) => self.run_quick(q, window, cx),
             Command::Tool(t) => self.pick_tool(Some(t), cx),
             Command::TextEdit => self.text_toggle(cx),
