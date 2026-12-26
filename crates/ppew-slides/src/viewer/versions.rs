@@ -532,6 +532,7 @@ impl Viewer {
         match written {
             Ok(files::Saved::Done(_)) => {
                 let path = doc.path.clone();
+                doc.drop_side(); // いまの内容は控えに取った。
                 // 開き直すまで、いまの資料で上書きさせない。
                 self.phase = Phase::Loading;
                 self.autosave_task = None;

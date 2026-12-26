@@ -103,6 +103,8 @@ struct Doc {
     path: PathBuf,
     /// 一度も保存していない新しい資料の控え（`path` はその場所）。保存先を選ぶと `None`。
     draft: Option<ppew_ui::drafts::Draft>,
+    /// 元のファイルに書けない間の編集の下書きと、書いた時の編集の回数。
+    side: Option<(ppew_ui::drafts::Draft, u64)>,
     /// 編集は `history` を通して `Arc::make_mut` で行う（PDF・発表が持っている間は写しができる）。
     presentation: Arc<Presentation>,
     /// 開いた時のパッケージと、読み込み直後の資料モデル（保存で比べる元。D-015）。保存後も差し替えない。
@@ -163,6 +165,13 @@ impl Doc {
                 .collect()
         } else {
             vec![self.current]
+        }
+    }
+
+    /// 下書きを消す（本体に書けた・捨てると決めた時）。
+    fn drop_side(&mut self) {
+        if let Some((side, _)) = self.side.take() {
+            side.remove();
         }
     }
 
@@ -431,6 +440,8 @@ pub struct Viewer {
     written: Arc<Mutex<Option<Stamp>>>,
     /// 予約した自動保存（予約し直すと前のものは捨てる）。
     autosave_task: Option<Task<()>>,
+    /// 予約した下書き（書く編集の回数ごと）。
+    draft_task: Option<(u64, Task<()>)>,
     /// 開いているファイルの見張り（1秒ごと。開き直すと前のものは捨てる）。
     watch_task: Option<Task<()>>,
 }
@@ -526,6 +537,7 @@ impl Viewer {
             preview: None,
             written: Arc::default(),
             autosave_task: None,
+            draft_task: None,
             watch_task: None,
         };
         v.notes = ppew_slides::notes_pane::NotesPane::new(v.panels.notes);
@@ -702,6 +714,7 @@ impl Viewer {
             stale: None,
             path,
             draft,
+            side: None,
             base: presentation.clone(),
             presentation,
             package: opened.package.map(Arc::new),
@@ -2108,6 +2121,7 @@ mod tests {
         let doc = super::Doc {
             path: PathBuf::from("/a/編集中.pptx"),
             draft: None,
+            side: None,
             presentation: Arc::new(Presentation::default()),
             package: None,
             links: Vec::new(),

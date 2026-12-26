@@ -1760,3 +1760,60 @@ fn autosave_resumes_after_save_as_when_the_first_backup_failed() {
     let later = std::time::Instant::now() + ppew_slides::autosave::DELAY;
     assert!(app.doc(|d| d.autosave.due(later)), "自動保存されない");
 }
+
+/// 文字の枠を足して `marker` を打つ。
+fn type_marker(app: &mut App, marker: &str) {
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Text, cx));
+    app.typ(marker);
+}
+
+fn has_text(path: &Path, marker: &str) -> bool {
+    format!("{:?}", load(path).slides).contains(marker)
+}
+
+/// 元のファイルに書けない間の編集は下書きに残り、落ちても次の起動から戻せる。
+#[test]
+fn edits_that_cannot_be_written_are_kept_as_a_draft() {
+    let mut app = App::new("side-draft");
+    app.read_only();
+    type_marker(&mut app, "sidemarker");
+    app.cx.executor().advance_clock(ppew_slides::autosave::DELAY * 2);
+    app.settle();
+    drop(app); // 落ちた
+    let listed = ppew_slides::autosave::drafts();
+    assert!(listed.iter().any(|(p, _)| has_text(p, "sidemarker")));
+}
+
+/// 元の形では保存できない変更があるまま終了しても、編集は退避先に残る。
+#[test]
+fn quitting_with_an_unsavable_change_still_keeps_a_recovery_copy() {
+    use ppew_core::model::{ChartKind, ShapeKind};
+    let mut app = App::new("quit-unsupported");
+    type_marker(&mut app, "quitmarker");
+    app.keys("escape");
+    app.press("tb-insert");
+    app.press("in-chart-0");
+    // 面グラフは元のパッケージへ足せない。
+    app.update(|v, _, _| {
+        let Phase::Ready(d) = &mut v.phase else {
+            panic!("資料が開いていない")
+        };
+        let p = std::sync::Arc::make_mut(&mut d.presentation);
+        for s in p.slides.iter_mut().flat_map(|s| s.shapes.iter_mut()) {
+            if let ShapeKind::Chart(c) = &mut s.kind
+                && let Some(chart) = &mut c.chart
+            {
+                chart.kind = ChartKind::Area;
+            }
+        }
+    });
+    app.win.cx.cx.update(|cx| cx.shutdown());
+    let dir = ppew_slides::autosave::backup_dir()
+        .unwrap()
+        .with_file_name("recovered");
+    let saved = std::fs::read_dir(dir).into_iter().flatten().any(|e| {
+        let p = e.unwrap().path();
+        p.to_string_lossy().contains("quit-unsupported") && has_text(&p, "quitmarker")
+    });
+    assert!(saved, "退避していない");
+}

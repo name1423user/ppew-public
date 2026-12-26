@@ -7,7 +7,7 @@ use ppew_ui::button::{normal, primary};
 use ppew_ui::dialog::dialog;
 use ppew_ui::theme;
 
-use super::{Phase, Viewer};
+use super::{Doc, Phase, Viewer};
 
 const TITLE: &str = "保存していない変更があります";
 
@@ -40,6 +40,39 @@ pub(crate) fn set_app_menus(cx: &mut App) {
         file,
         edit,
     ]);
+}
+
+/// 元のファイルに書けない編集があり、下書きにまだ無い。新しい資料は自分の控えに書くので要らない。
+pub(super) fn needs_draft(doc: &Doc, reading: bool) -> bool {
+    doc.draft.is_none()
+        && doc.autosave.dirty()
+        && (reading || doc.autosave.stopped().is_some() || doc.autosave.status() == au::Status::Failed)
+        && doc
+            .side
+            .as_ref()
+            .is_none_or(|(_, at)| *at != doc.autosave.edits())
+}
+
+/// `doc` の今の中身を `path` に .pptx で書く。元の形では書けない（.ppt・未対応の変更）ときは、
+/// 資料モデルから新しい .pptx にする（元のファイルの部品は一部落ちるが、編集は残る）。
+fn write_copy(doc: &Doc, path: &std::path::Path) -> Result<(), String> {
+    if let Some(pkg) = &doc.package {
+        let links = super::linked::to_write(doc);
+        match ppew_ooxml::save_presentation_linked(
+            pkg,
+            &doc.base,
+            &doc.presentation,
+            links.as_deref(),
+            path,
+            |_| Ok(()),
+        ) {
+            Ok(()) => return Ok(()),
+            Err(e) => eprintln!("元の形では書けないので、新しい .pptx にします: {e}"),
+        }
+    }
+    ppew_ooxml::save_presentation_new(&doc.presentation, path)
+        .map(drop)
+        .map_err(|e| e.to_string())
 }
 
 /// 窓を順に閉じ、全部閉じたら終了する。聞く必要がある窓が出たらそこで止まる。
@@ -178,8 +211,47 @@ impl Viewer {
             OnClose::Ask => true,
         };
         // 元の場所に書けなかった編集は、別のファイルに退避する。
-        if lost && let Err(e) = self.recover() {
-            eprintln!("終了の前に保存できない変更がありました: {e}");
+        if lost {
+            match self.recover() {
+                Ok(()) => {
+                    if let Phase::Ready(doc) = &mut self.phase {
+                        doc.drop_side();
+                    }
+                }
+                Err(e) => eprintln!("終了の前に保存できない変更がありました: {e}"),
+            }
+        }
+    }
+
+    /// 本体に書けない編集を下書き（次の起動の画面から戻せる）に書く。
+    // shortcut: 画面のスレッドで作る。大きい資料で引っかかるなら裏のスレッドへ。
+    pub(super) fn write_draft(&mut self, cx: &mut Context<Self>) {
+        let reading = self.reading();
+        let Phase::Ready(doc) = &mut self.phase else {
+            return;
+        };
+        if !needs_draft(doc, reading) {
+            return;
+        }
+        let result = (|| {
+            if doc.side.is_none() {
+                let dir = au::drafts_dir().ok_or("控えの場所が分かりません")?;
+                let draft =
+                    ppew_ui::drafts::Draft::new(&dir, "pptx").map_err(|e| e.to_string())?;
+                doc.side = Some((draft, u64::MAX));
+            }
+            let Some((draft, _)) = &doc.side else {
+                return Ok(());
+            };
+            write_copy(doc, draft.path())?;
+            let edits = doc.autosave.edits();
+            if let Some((_, at)) = &mut doc.side {
+                *at = edits;
+            }
+            Ok::<(), String>(())
+        })();
+        if let Err(e) = result {
+            self.notify(format!("下書きを作れませんでした（{e}）"), true, cx);
         }
     }
 
@@ -192,22 +264,7 @@ impl Viewer {
         let now = std::time::SystemTime::now();
         let path = ppew_ui::files::recovery_path(&dir, Some(&doc.path), "pptx", now)
             .map_err(|e| e.to_string())?;
-        match &doc.package {
-            Some(pkg) => ppew_ooxml::save_presentation_linked(
-                pkg,
-                &doc.base,
-                &doc.presentation,
-                super::linked::to_write(doc).as_deref(),
-                &path,
-                |_| Ok(()),
-            )
-            .map_err(|e| e.to_string())?,
-            // .ppt は書き戻す部品が無いので、新しい .pptx として書く。
-            None => {
-                ppew_ooxml::save_presentation_new(&doc.presentation, &path)
-                    .map_err(|e| e.to_string())?;
-            }
-        }
+        write_copy(doc, &path)?;
         ppew_slides::ui::recent::record(&path).map_err(|e| e.to_string())
     }
 
@@ -218,10 +275,11 @@ impl Viewer {
         let discard =
             normal("dlg-discard", "捨てて閉じる", app).on_click(cx.listener(|v, _, window, _| {
                 v.discarded = true;
-                if let Phase::Ready(doc) = &mut v.phase
-                    && let Some(draft) = doc.draft.take()
-                {
-                    draft.remove();
+                if let Phase::Ready(doc) = &mut v.phase {
+                    doc.drop_side();
+                    if let Some(draft) = doc.draft.take() {
+                        draft.remove();
+                    }
                 }
                 window.remove_window();
             }));
