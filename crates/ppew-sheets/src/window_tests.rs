@@ -1369,3 +1369,28 @@ fn autosave_resumes_after_save_as_when_the_backup_had_failed() {
     assert_eq!(wb.cell_input(0, 1, 1), "43");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// 別名保存は拡張子を後ろに足し、選んだ名前と違う書き先が既にあれば上書きしない。
+#[test]
+fn save_as_never_overwrites_a_file_that_was_not_chosen() {
+    let (mut w, dir, _) = open_with_backups("save-as-name");
+    for name in ["a.xlsx", "報告2026.xlsx", "b.xlsx"] {
+        std::fs::write(dir.join(name), b"keep").unwrap();
+    }
+    for name in ["a.xls", "報告2026.12", "b"] {
+        w.update(|v, window, cx| {
+            v.run_command(crate::command_palette::Command::SaveAs, window, cx)
+        });
+        let to = dir.join(name);
+        w.cx.simulate_new_path_selection(move |_| Some(to));
+        w.settle();
+    }
+    for name in ["a.xlsx", "報告2026.xlsx", "b.xlsx"] {
+        assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"keep", "{name}");
+    }
+    assert!(dir.join("a.xls.xlsx").exists());
+    assert!(dir.join("報告2026.12.xlsx").exists());
+    let notice = book(&w, |b| b.notice.clone().unwrap_or_default());
+    assert!(notice.contains("b.xlsx"), "{notice}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

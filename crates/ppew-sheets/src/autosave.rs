@@ -157,13 +157,42 @@ pub fn backup_dir() -> Option<PathBuf> {
     crate::recent::app_dir().map(|d| d.join("backups"))
 }
 
-/// 別名保存の先。拡張子が無いか .xls なら .xlsx にする（.xls の中身では書かない）。
-pub fn xlsx_path(mut path: PathBuf) -> PathBuf {
-    let ext = path.extension().and_then(|e| e.to_str());
-    if ext.is_none_or(|e| e.eq_ignore_ascii_case("xls")) {
-        path.set_extension("xlsx");
+/// 名前が .xlsx / .xlsm で終わる。
+pub fn is_book_name(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("xlsx") || e.eq_ignore_ascii_case("xlsm"))
+}
+
+/// 別名保存の先を、中身の拡張子 `want`（xlsx / xlsm）にする。.xlsx と .xlsm は取り替え、
+/// それ以外は名前の後ろに足す（「報告2026.12」「a.xls」を別の名前に化けさせない）。
+pub fn xlsx_path(mut path: PathBuf, want: &str) -> PathBuf {
+    if is_book_name(&path) {
+        if !path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(want))
+        {
+            path.set_extension(want);
+        }
+    } else if let Some(name) = path.file_name() {
+        let mut name = name.to_os_string();
+        name.push(".");
+        name.push(want);
+        path.set_file_name(name);
     }
     path
+}
+
+/// 選択画面で選んだ `chosen` に対して `target` に書く。名前が変わった先は、上書きを確かめて
+/// いないので、あれば書かない（`Saved::External`）。
+pub fn write_chosen(chosen: &Path, target: &Path, bytes: &[u8]) -> Result<Saved, Fail> {
+    let known = (chosen == target).then(|| Stamp::read(target)).flatten();
+    write(target, known, bytes)
+}
+
+/// `write_chosen` が、すでにあるファイルを前にして書かなかったときの文言。
+pub fn msg_exists(target: &Path) -> String {
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    format!("「{name}」がすでにあるため保存していません。別の名前を選んでください")
 }
 
 /// 別名保存の初めの名前（`表 のコピー.xlsx`）。
@@ -712,10 +741,12 @@ mod tests {
         assert_eq!(f.autosave.stopped(), Some(MSG_XLS));
         let f = OpenFile::new("a.xlsx".into(), None, false, None);
         assert_eq!(f.autosave.stopped(), Some(MSG_READONLY));
-        assert_eq!(xlsx_path("a.xls".into()), PathBuf::from("a.xlsx"));
-        assert_eq!(xlsx_path("a.XLS".into()), PathBuf::from("a.xlsx"));
-        assert_eq!(xlsx_path("a".into()), PathBuf::from("a.xlsx"));
-        assert_eq!(xlsx_path("a.xlsm".into()), PathBuf::from("a.xlsm"));
+        let x = |p: &str| xlsx_path(p.into(), "xlsx");
+        assert_eq!(x("a.xls"), PathBuf::from("a.xls.xlsx"));
+        assert_eq!(x("/d/報告2026.12"), PathBuf::from("/d/報告2026.12.xlsx"));
+        assert_eq!(x("a"), PathBuf::from("a.xlsx"));
+        assert_eq!(x("a.XLSX"), PathBuf::from("a.XLSX"));
+        assert_eq!(x("a.xlsm"), PathBuf::from("a.xlsx"));
         assert_eq!(
             copy_name(Path::new("/x/表.xlsm")).as_deref(),
             Some("表 のコピー.xlsm")

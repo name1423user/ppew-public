@@ -402,11 +402,21 @@ impl Drop for SaveJob {
 
 /// 別名保存の先。元の .xlsx が無ければ中身は .xlsx なので、拡張子も必ず .xlsx にする。
 pub fn save_as_path(doc: &Doc, path: PathBuf) -> PathBuf {
-    if doc.original.is_some() {
-        au::xlsx_path(path)
+    let xlsm = doc.original.is_some()
+        && path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("xlsm"));
+    au::xlsx_path(path, if xlsm { "xlsm" } else { "xlsx" })
+}
+
+/// 別名保存の画面に出す初めの名前。開いているのが .csv・.xls なら拡張子は入れ替える。
+pub fn copy_name(doc: &Doc, open: &Path) -> Option<String> {
+    let base = if au::is_book_name(open) {
+        open.to_path_buf()
     } else {
-        path.with_extension("xlsx")
-    }
+        open.with_extension("xlsx")
+    };
+    au::copy_name(&save_as_path(doc, base))
 }
 
 /// 別名保存できた。.xls・.csv から開いた本は、以後その .xlsx を本体として新しく書く。
@@ -584,7 +594,7 @@ mod tests {
         // 別名保存の先は必ず .xlsx。
         assert_eq!(
             save_as_path(d, PathBuf::from("/x/無題.csv")),
-            PathBuf::from("/x/無題.xlsx")
+            PathBuf::from("/x/無題.csv.xlsx")
         );
         for bytes in [save_as_bytes(d), save_bytes(d)] {
             let bytes = bytes.unwrap_or_default();
@@ -628,10 +638,11 @@ mod tests {
         let d = b.doc.as_mut().unwrap_or_else(|| unreachable!());
         assert_eq!(
             save_as_path(d, p.with_file_name("switch のコピー.csv")),
-            p.with_file_name("switch のコピー.xlsx")
+            p.with_file_name("switch のコピー.csv.xlsx")
         );
         let bytes = save_as_bytes(d).unwrap_or_default();
         assert!(bytes.starts_with(b"PK\x03\x04"));
+        assert_eq!(copy_name(d, &p).as_deref(), Some("switch のコピー.xlsx"));
         saved_as(d);
         assert!(d.csv.is_none() && d.new_xlsx && !is_xls(d));
         // 以後の上書き保存は .xlsx。
