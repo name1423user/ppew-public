@@ -362,6 +362,24 @@ fn window_ocr_range_language_run_and_list() {
     assert_eq!(win.read(|v| v.ocr.selected), Some(0));
 }
 
+/// 文字認識の途中で閉じようとしたら、先に聞く（結果を黙って捨てない）。
+#[test]
+fn window_close_during_ocr_asks_first() {
+    let (mut win, _dir) = opened("ocr-close");
+    win.update(|v, w, cx| {
+        v.ocr.job = Some(crate::ocr_ui::Progress::default());
+        v.saving = true;
+        assert!(!v.should_close(w, cx), "聞かずに閉じない");
+    });
+    win.settle();
+    win.cx.simulate_prompt_answer(crate::autosave::CANCEL);
+    win.settle();
+    assert!(
+        win.read(|v| v.ocr_running() && !v.close_ok),
+        "やめると認識は続く"
+    );
+}
+
 #[test]
 fn window_text_panel_makes_a_paragraph_bold_and_centered() {
     let dir = desk("textedit");
@@ -1500,4 +1518,34 @@ fn window_reload_and_merge_keep_the_recent_list_place() {
     win.settle();
     assert_eq!(win.read(|v| v.settings_dir.clone()), Some(dir.clone()));
     assert_eq!(win.read(|v| v.recent.first().cloned()), Some(merged));
+}
+
+/// 本体に書けない間（外で変わった）の編集は退避先に書き、本体に書けたら消す。
+#[test]
+fn window_edits_that_cannot_be_written_are_kept_on_disk() {
+    let dir = desk("rescue");
+    let stem = format!("held{}", std::process::id());
+    let path = dir.join(format!("{stem}.pdf"));
+    let original = crate::page_view::tests::tiny_pdf();
+    std::fs::write(&path, &original).unwrap();
+    let p = path.clone();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(p), cx));
+    let mut changed = original.clone();
+    changed.extend_from_slice(b"\n% changed outside\n");
+    std::fs::write(&path, &changed).unwrap();
+    add_square(&mut win);
+    win.cx.executor().advance_clock(ppew_ui::files::DELAY * 2);
+    win.settle();
+    let kept = recovered(&stem, "pdf");
+    assert_eq!(kept.len(), 1, "落ちても残るように書く");
+    assert_ne!(std::fs::read(&kept[0]).unwrap(), original);
+    assert_eq!(std::fs::read(&path).unwrap(), changed);
+    win.update(|v, w, cx| {
+        v.external_now(cx);
+        v.overwrite(w, cx)
+    });
+    win.cx.executor().advance_clock(ppew_ui::files::DELAY * 2);
+    win.settle();
+    assert_ne!(std::fs::read(&path).unwrap(), changed);
+    assert!(recovered(&stem, "pdf").is_empty(), "書けたら消す");
 }

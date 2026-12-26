@@ -885,6 +885,75 @@ fn a_linked_number_is_pasted_checked_and_updated() {
     assert!(app.doc(|d| d.stale.as_ref().unwrap().is_empty()));
 }
 
+/// 「全部この版に戻す」の直前の控えには、まだ書いていないつながった数字も入る。
+#[test]
+fn the_backup_before_restoring_keeps_linked_numbers() {
+    use ppew_slides::command_palette::Command;
+
+    let mut app = App::new("linked-restore");
+    let copied = ppew_core::links::Copied {
+        path: app.path.with_file_name("t.csv").display().to_string(),
+        sheet: "s".into(),
+        cell: "A1".into(),
+        value: "1234".into(),
+    };
+    let p = app.inside(1, 0.8, 0.8);
+    app.double_click(p);
+    app.update(|v, w, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string_with_metadata(
+            copied.value.clone(),
+            copied.encode(),
+        ));
+        v.run_command(Command::PasteLinked, w, cx);
+    });
+    assert_eq!(app.doc(|d| d.links.len()), 1);
+    app.update(|v, w, cx| v.open_versions(w, cx));
+    app.settle();
+    app.update(|v, w, cx| v.pick_version(0, w, cx));
+    app.settle();
+    app.update(|v, w, cx| v.restore_all(w, cx));
+    app.settle();
+    let dir = ppew_slides::autosave::backup_dir().unwrap();
+    // 戻した後には開き直しの控え（リンク無し）も増えるので、全部の控えから探す。
+    let kept = ppew_ui::files::versions_of(&dir, &app.path).unwrap();
+    assert!(kept.iter().any(|(path, _)| {
+        ppew_ui::files::unpack(path).unwrap();
+        let pkg = ppew_core::package::open_package(path, &Default::default()).unwrap();
+        ppew_ooxml::load_links(&pkg).len() == 1
+    }));
+}
+
+/// 外で消された資料は、編集していなくても聞かずに閉じない。
+#[test]
+fn closing_a_deleted_file_asks_even_without_edits() {
+    let mut app = App::new("close-gone");
+    std::fs::remove_file(&app.path).unwrap();
+    assert!(!app.cx.simulate_close(), "聞かずに閉じない");
+    app.settle();
+    assert_eq!(
+        app.read(|v| v.close_ask.clone()),
+        Some(Some(ppew_ui::files::MSG_MISSING.to_string()))
+    );
+}
+
+/// 外で消された資料は、聞けない終了（Dock の「終了」）なら退避する。
+#[test]
+fn quitting_after_the_file_was_deleted_keeps_a_recovery_copy() {
+    let app = App::new("quit-gone");
+    std::fs::remove_file(&app.path).unwrap();
+    app.win.cx.cx.update(|cx| cx.shutdown());
+    let dir = ppew_slides::autosave::backup_dir()
+        .unwrap()
+        .with_file_name("recovered");
+    assert!(
+        std::fs::read_dir(dir).expect("退避先が無い").any(|e| e
+            .unwrap()
+            .path()
+            .to_string_lossy()
+            .contains("quit-gone"))
+    );
+}
+
 /// 図形は ⌘C・⌘V・⌘D・Delete で写して消せて、保存にも出る。文字は編集中に切り取って貼れる。
 #[test]
 fn shapes_and_text_can_be_copied_pasted_and_deleted() {
@@ -1777,7 +1846,9 @@ fn edits_that_cannot_be_written_are_kept_as_a_draft() {
     let mut app = App::new("side-draft");
     app.read_only();
     type_marker(&mut app, "sidemarker");
-    app.cx.executor().advance_clock(ppew_slides::autosave::DELAY * 2);
+    app.cx
+        .executor()
+        .advance_clock(ppew_slides::autosave::DELAY * 2);
     app.settle();
     drop(app); // 落ちた
     let listed = ppew_slides::autosave::drafts();

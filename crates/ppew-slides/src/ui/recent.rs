@@ -76,9 +76,7 @@ pub fn record_in(dir: &Path, path: &Path) -> io::Result<()> {
     let mut list = load_from(dir);
     push(&mut list, path);
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("{FILE}.tmp"));
-    std::fs::write(&tmp, serialize(&list))?;
-    std::fs::rename(tmp, dir.join(FILE))
+    ppew_ui::files::replace_file(&dir.join(FILE), serialize(&list).as_bytes())
 }
 
 pub fn load() -> Vec<PathBuf> {
@@ -118,6 +116,16 @@ mod tests {
         assert_eq!(parse(&serialize(&list)), list);
         assert_eq!(parse("\n\n/a\n/a\n"), vec![PathBuf::from("/a")]);
         assert!(parse("").is_empty());
+    }
+
+    /// ほかの窓の書きかけ（固定の名前）に邪魔されない。
+    #[test]
+    fn ui_layout_recent_does_not_share_a_fixed_temp_name() {
+        let dir = std::env::temp_dir().join(format!("ppew-recent-tmp-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(format!("{FILE}.tmp"))).unwrap();
+        record_in(&dir, Path::new("/nonexistent/a.pptx")).unwrap();
+        assert_eq!(load_from(&dir).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

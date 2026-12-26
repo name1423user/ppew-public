@@ -382,8 +382,7 @@ impl SheetsApp {
                         .and_then(|()| std::fs::read(&from))
                         .map_err(|e| e.to_string())
                         .and_then(|bytes| {
-                            au::write(&to, known, &bytes)
-                                .map_err(|_| au::MSG_FAILED.to_string())
+                            au::write(&to, known, &bytes).map_err(|_| au::MSG_FAILED.to_string())
                         })
                         .map(|_| to)
                 });

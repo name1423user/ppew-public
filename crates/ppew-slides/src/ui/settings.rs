@@ -116,9 +116,7 @@ pub fn load_from(dir: &Path) -> Settings {
 pub fn save_in(dir: &Path, s: &Settings) -> io::Result<()> {
     let old = std::fs::read_to_string(dir.join(FILE)).unwrap_or_default();
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("{FILE}.tmp"));
-    std::fs::write(&tmp, serialize(&old, s))?;
-    std::fs::rename(tmp, dir.join(FILE))
+    ppew_ui::files::replace_file(&dir.join(FILE), serialize(&old, s).as_bytes())
 }
 
 pub fn load() -> Settings {

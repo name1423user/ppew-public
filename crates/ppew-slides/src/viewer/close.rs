@@ -2,9 +2,11 @@
 
 use gpui::{App, Context, Deferred, KeyBinding, Menu, MenuItem, Window, div, prelude::*, px};
 use ppew_slides::autosave::{self as au, OnClose};
+use ppew_slides::external::Stamp;
 use ppew_ui::app_menu;
 use ppew_ui::button::{normal, primary};
 use ppew_ui::dialog::dialog;
+use ppew_ui::files;
 use ppew_ui::theme;
 
 use super::{Doc, Phase, Viewer};
@@ -46,7 +48,9 @@ pub(crate) fn set_app_menus(cx: &mut App) {
 pub(super) fn needs_draft(doc: &Doc, reading: bool) -> bool {
     doc.draft.is_none()
         && doc.autosave.dirty()
-        && (reading || doc.autosave.stopped().is_some() || doc.autosave.status() == au::Status::Failed)
+        && (reading
+            || doc.autosave.stopped().is_some()
+            || doc.autosave.status() == au::Status::Failed)
         && doc
             .side
             .as_ref()
@@ -143,6 +147,12 @@ impl Viewer {
         }
         // 保存先を決めていない新しい資料は、控えに書いた上で、残すか捨てるかを聞く。
         let is_draft = doc.draft.is_some();
+        // 外で消された資料は、編集していなくてもここにしか無いので聞く。
+        let gone = !is_draft && Stamp::read(&doc.path).is_none();
+        if gone {
+            doc.watcher.check(None);
+            doc.autosave.hold(doc.watcher.state().message());
+        }
         if is_draft && auto_ok && doc.autosave.on_close(true) == OnClose::Save {
             let _ = self.save_blocking();
         }
@@ -150,6 +160,7 @@ impl Viewer {
             return true;
         };
         let why = match doc.autosave.on_close(auto_ok) {
+            _ if gone => Some(files::MSG_MISSING.into()),
             _ if is_draft => doc.autosave.stopped().map(String::from),
             OnClose::Close => return true,
             OnClose::Save => match self.save_blocking() {
@@ -205,7 +216,9 @@ impl Viewer {
             }
             return;
         }
+        let gone = doc.draft.is_none() && Stamp::read(&doc.path).is_none();
         let lost = match doc.autosave.on_close(true) {
+            _ if gone => true,
             OnClose::Close => false,
             OnClose::Save => self.save_blocking().is_err(),
             OnClose::Ask => true,
@@ -236,8 +249,7 @@ impl Viewer {
         let result = (|| {
             if doc.side.is_none() {
                 let dir = au::drafts_dir().ok_or("控えの場所が分かりません")?;
-                let draft =
-                    ppew_ui::drafts::Draft::new(&dir, "pptx").map_err(|e| e.to_string())?;
+                let draft = ppew_ui::drafts::Draft::new(&dir, "pptx").map_err(|e| e.to_string())?;
                 doc.side = Some((draft, u64::MAX));
             }
             let Some((draft, _)) = &doc.side else {
@@ -295,6 +307,7 @@ impl Viewer {
             app,
         )
         .on_click(cx.listener(|v, _, window, cx| v.close_save_as(window, cx)));
+        let gone = why.as_deref() == Some(files::MSG_MISSING);
         let body = div()
             .flex()
             .flex_col()
@@ -302,6 +315,8 @@ impl Viewer {
             .children(why.map(|w| div().child(w)))
             .child(div().child(if draft {
                 "この新しい資料はまだ保存していません。捨てると元に戻せません。"
+            } else if gone {
+                "このまま閉じると、この資料は失われます。"
             } else {
                 "このまま閉じると、保存していない変更は失われます。"
             }));

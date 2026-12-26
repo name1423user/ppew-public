@@ -517,8 +517,23 @@ impl Viewer {
         };
         // shortcut: いまの内容は画面のスレッドで作る（大きな資料で一瞬止まる）。気になれば裏に回す。
         let kept = autosave::backup_dir().and_then(|dir| {
-            let now =
-                ppew_ooxml::save_presentation_to_vec(pkg, &doc.base, &doc.presentation).ok()?;
+            // つながった数字も含むように、保存と同じ書き方で一時ファイルに作る。
+            std::fs::create_dir_all(&dir).ok()?;
+            let tmp = dir.join(format!(".now-{}.pptx", std::process::id()));
+            let links = super::linked::to_write(doc);
+            let now = ppew_ooxml::save_presentation_linked(
+                pkg,
+                &doc.base,
+                &doc.presentation,
+                links.as_deref(),
+                &tmp,
+                |_| Ok(()),
+            )
+            .map_err(|e| eprintln!("控えを作れませんでした: {e}"))
+            .ok()
+            .and_then(|()| std::fs::read(&tmp).ok());
+            let _ = std::fs::remove_file(&tmp);
+            let now = now?;
             files::backup_bytes_in(&dir, &doc.path, SystemTime::now(), "slides", "pptx", &now)
                 .inspect_err(|e| eprintln!("控えを作れませんでした: {e}"))
                 .ok()

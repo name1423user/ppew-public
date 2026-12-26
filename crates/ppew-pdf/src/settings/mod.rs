@@ -14,10 +14,21 @@ pub fn app_dir() -> Option<PathBuf> {
 }
 
 fn write(dir: &Path, file: &str, text: &str) {
-    if let Err(e) = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(dir.join(file), text))
-    {
+    if let Err(e) = replace(&dir.join(file), text) {
         eprintln!("設定を記録できませんでした: {e}");
     }
+}
+
+/// 一時ファイルに書いて差し替える（書いている途中で落ちても前の内容が残る）。
+pub(crate) fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    ppew_ui::files::write_unless_changed(path, ppew_ui::files::Stamp::read(path), |f| {
+        f.write_all(text.as_bytes())
+    })?;
+    Ok(())
 }
 
 /// （左の欄, 右の欄）。記録が無ければ両方閉じる。
@@ -60,6 +71,19 @@ pub fn add_recent(dir: &Path, path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 上書きでなく差し替え（前のファイルを指す別名は前の内容のまま）。
+    #[test]
+    fn settings_are_replaced_not_rewritten_in_place() {
+        let dir = std::env::temp_dir().join(format!("ppew-pdf-atomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        replace(&dir.join("t.txt"), "old").unwrap();
+        std::fs::hard_link(dir.join("t.txt"), dir.join("link")).unwrap();
+        replace(&dir.join("t.txt"), "new").unwrap();
+        assert_eq!(std::fs::read(dir.join("link")).unwrap(), b"old");
+        assert_eq!(std::fs::read(dir.join("t.txt")).unwrap(), b"new");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn settings_panels_and_recent_are_remembered() {

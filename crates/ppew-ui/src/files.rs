@@ -10,7 +10,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::hash::{BuildHasher, Hasher};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -42,6 +42,15 @@ pub fn millis(t: SystemTime) -> u128 {
     t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())
 }
 
+/// 作る名前に入れる元の名前の長さ（バイト）。名前は255バイトまでで、時刻や一時ファイルの印が後ろに付く
+/// （保存側の一時ファイルの分も残す）。
+const STEM_MAX: usize = 150;
+
+/// `s` の先頭 `max` バイトまで（文字の途中では切らない）。
+fn cut(s: &str, max: usize) -> &str {
+    &s[..s.floor_char_boundary(max)]
+}
+
 /// 控えの名前 `元の名前.印.時刻(ミリ秒).拡張子`。拡張子は元のまま（`.xls`・`.csv` も）。
 /// 元に名前・拡張子が無いときだけ、呼び出し側のアプリ名 `app` と拡張子 `ext` を使う。
 pub fn backup_name(original: &Path, key: &str, now: SystemTime, app: &str, ext: &str) -> String {
@@ -51,7 +60,7 @@ pub fn backup_name(original: &Path, key: &str, now: SystemTime, app: &str, ext: 
     let ext = original
         .extension()
         .map_or_else(|| ext.to_string(), |s| s.to_string_lossy().into_owned());
-    format!("{stem}.{key}.{}.{ext}", millis(now))
+    format!("{}.{key}.{}.{ext}", cut(&stem, STEM_MAX), millis(now))
 }
 
 /// 控えの名前から（印, 時刻）を読む。控えでない名前（書きかけの `.` 始まりなど）は `None`。
@@ -133,6 +142,7 @@ pub fn recovery_path(
     let stem = original
         .and_then(Path::file_stem)
         .map_or("無題".into(), |s| s.to_string_lossy());
+    let stem = cut(&stem, STEM_MAX);
     Ok(dir.join(format!("{stem}（回復 {}）.{ext}", millis(now))))
 }
 
@@ -170,7 +180,13 @@ fn keep_backup(
     let key = file_key(original);
     let name = backup_name(original, &key, now, app, ext);
     let dest = dir.join(&name);
-    let partial = dir.join(format!(".{name}.partial"));
+    // 2つの窓・プロセスが同じ時刻に控えを作っても、書きかけを取り合わない名前にする。
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let partial = dir.join(format!(
+        ".{name}.{}.{}.partial",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     let copied = fill(&partial).and_then(|_| fs::rename(&partial, &dest));
     if let Err(e) = copied {
         let _ = fs::remove_file(&partial);
@@ -461,6 +477,19 @@ pub fn write_unless_changed(
     result
 }
 
+/// 設定などの小さいファイルを、一意な名前の一時ファイルに書いて差し替える
+/// （同時に書いても混ざらない。後から書いた方が残る）。
+pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let (tmp, mut file) = create_temp(path)?;
+    let done = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file); // Windows は開いたままのファイルを改名できない。
+    let done = done.and_then(|()| fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
+}
+
 fn not_a_file() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
@@ -495,7 +524,8 @@ fn create_temp(target: &Path) -> io::Result<(PathBuf, File)> {
         h.write_u32(std::process::id());
         h.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
         h.write_u128(millis(SystemTime::now()));
-        let tmp = target.with_file_name(format!(".{name}.ppew-{:016x}.tmp", h.finish()));
+        let short = cut(&name, STEM_MAX);
+        let tmp = target.with_file_name(format!(".{short}.ppew-{:016x}.tmp", h.finish()));
         let mut opts = OpenOptions::new();
         // 書いた中身を呼び出し側が読み直せるようにする
         opts.read(true).write(true).create_new(true);
@@ -610,6 +640,34 @@ pub fn path_from_url(url: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    /// ファイル名の上限（255バイト）に近い名前でも、控え・退避・差し替えの名前が作れる。
+    #[test]
+    fn long_file_names_can_be_backed_up_recovered_and_replaced() {
+        let root = std::env::temp_dir().join(format!("ppew-files-long-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let original = root.join(format!("{}.pptx", "長".repeat(83)));
+        std::fs::write(&original, b"old").unwrap();
+        assert!(super::writable(&original));
+        let dir = root.join("backups");
+        let kept = super::backup_in(
+            &dir,
+            &original,
+            std::time::SystemTime::now(),
+            "slides",
+            "pptx",
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&kept).unwrap(), b"old");
+        assert_eq!(super::versions_of(&dir, &original).unwrap().len(), 1);
+        let out = super::recovery_path(&dir, Some(&original), "pptx", std::time::SystemTime::now())
+            .unwrap();
+        super::replace_file(&out, b"new").unwrap();
+        super::replace_file(&original, b"new").unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn recovery_path_keeps_name_outside_backups() {
         let root = std::env::temp_dir().join(format!("ppew-recovery-{}", std::process::id()));
