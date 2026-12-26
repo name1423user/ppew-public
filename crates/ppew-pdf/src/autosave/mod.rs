@@ -178,6 +178,15 @@ pub fn save_to(job: Job, dest: &Path) -> Result<Done, &'static str> {
     }
 }
 
+/// 本体に書けない間の退避: 編集を足した PDF を `dest`（この窓の退避先）に差し替える。控えは取らない。
+pub fn write_rescue(job: &Job, dest: &Path) -> Result<(), &'static str> {
+    let (_, out) = build(job)?;
+    match files::write_unless_changed(dest, Stamp::read(dest), |f| f.write_all(&out)) {
+        Ok(Saved::Done(_)) => Ok(()),
+        _ => Err(ERR_SAVE),
+    }
+}
+
 /// いまの状態（未保存の注釈・記入を含む）を `dest` に書く。開いているファイルは読むだけ。
 pub fn print_copy(job: &Job, dest: &Path) -> Result<(), &'static str> {
     let (_, out) = build(job)?;

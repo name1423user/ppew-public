@@ -362,6 +362,24 @@ fn window_ocr_range_language_run_and_list() {
     assert_eq!(win.read(|v| v.ocr.selected), Some(0));
 }
 
+/// 文字認識の途中で閉じようとしたら、先に聞く（結果を黙って捨てない）。
+#[test]
+fn window_close_during_ocr_asks_first() {
+    let (mut win, _dir) = opened("ocr-close");
+    win.update(|v, w, cx| {
+        v.ocr.job = Some(crate::ocr_ui::Progress::default());
+        v.saving = true;
+        assert!(!v.should_close(w, cx), "聞かずに閉じない");
+    });
+    win.settle();
+    win.cx.simulate_prompt_answer(crate::autosave::CANCEL);
+    win.settle();
+    assert!(
+        win.read(|v| v.ocr_running() && !v.close_ok),
+        "やめると認識は続く"
+    );
+}
+
 #[test]
 fn window_text_panel_makes_a_paragraph_bold_and_centered() {
     let dir = desk("textedit");

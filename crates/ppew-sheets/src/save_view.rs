@@ -983,8 +983,7 @@ impl SheetsApp {
             let (ok, now) = cx
                 .background_executor()
                 .spawn(async move {
-                    let ok = au::make_backup(dir.as_deref(), &src);
-                    (ok, Stamp::read(&src))
+                    au::stamp_then_backup(&src, || au::make_backup(dir.as_deref(), &src))
                 })
                 .await;
             let _ = this.update(cx, |v, cx| {
