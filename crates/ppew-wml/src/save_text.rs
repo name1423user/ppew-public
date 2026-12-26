@@ -345,6 +345,17 @@ fn lose_in(blocks: &[Block], out: &mut std::collections::BTreeSet<&'static str>)
                 if p.runs.iter().any(|r| r.note_ref.is_some()) {
                     out.insert("脚注の参照");
                 }
+                // 太字・斜体のほかの、ランに直接指定した書式は md に書けない。
+                if p.runs.iter().any(|r| {
+                    r.underline
+                        || r.strike
+                        || r.vert_align.is_some()
+                        || r.font.is_some()
+                        || r.size.is_some()
+                        || r.color.is_some()
+                }) {
+                    out.insert("文字の書式");
+                }
                 if p.runs.iter().any(|r| r.text.contains('\u{c}')) {
                     out.insert("改ページ");
                 }
