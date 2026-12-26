@@ -1583,3 +1583,20 @@ fn a_line_is_glued_by_dragging_its_end_and_follows_the_shape() {
     assert_eq!(ends(&app)[1], site);
     assert_eq!(app.rect(rect), r);
 }
+
+/// 新しい資料で枠を動かしただけでも「何も足していない」にしない。
+#[test]
+fn a_moved_frame_in_a_new_document_is_not_thrown_away() {
+    let mut win = new_document();
+    let draft = draft_of(&win);
+    win.update(|v, _, cx| {
+        let Phase::Ready(d) = &mut v.phase else {
+            panic!("資料が開いていない")
+        };
+        d.selection.shapes = vec![0];
+        cx.notify();
+    });
+    win.keys("right");
+    assert!(!win.cx.simulate_close(), "聞かずに控えを消さない");
+    assert!(draft.exists());
+}

@@ -18,7 +18,7 @@ use gpui::{
 use ppew_core::edit::{CellRange, History, Op};
 use ppew_core::layout::{FontSystem, layout_slide};
 use ppew_core::model::{Presentation, Rect as EmuRect, Slide};
-use ppew_core::package::Package;
+use ppew_core::package::{Package, open_package_bytes};
 use ppew_slides::autosave::{self, Autosave};
 use ppew_slides::canvas::paint::{
     FontRegistry, MARGIN, PreparedSlide, paint_slide, prepare_fonts, slide_rect,
@@ -176,22 +176,16 @@ impl Doc {
             .join("無題.pptx")
     }
 
-    /// 新しい資料に何も足していない（閉じる時に黙って控えを消してよい）。
+    /// 新しい資料が白紙の初期資料のまま（閉じる時に黙って控えを消してよい）。
+    /// 控えは書いて読み戻した姿なので、白紙も同じ道を通して比べる。比べられなければ偽（消さない）。
     fn blank(&self) -> bool {
-        let blank = ppew_slides::slide_ops::blank_deck();
-        self.presentation.slides.len() == 1
-            && self.presentation.slides[0].shapes.len() == blank.slides[0].shapes.len()
-            && self.presentation.slides[0]
-                .shapes
-                .iter()
-                .all(|s| match &s.kind {
-                    ppew_core::model::ShapeKind::Geometry(g) => g.text.as_ref().is_none_or(|t| {
-                        t.paragraphs
-                            .iter()
-                            .all(|p| p.runs.iter().all(|r| r.text.is_empty()))
-                    }),
-                    _ => false,
-                })
+        let fresh = ppew_ooxml::save_presentation_new_to_vec(&slide_ops::blank_deck())
+            .ok()
+            .and_then(|(bytes, _)| open_package_bytes(bytes, &Default::default()).ok())
+            .and_then(|pkg| ppew_ooxml::load_presentation(&pkg).ok());
+        fresh.is_some_and(|f| {
+            f.slide_size == self.presentation.slide_size && f.slides == self.presentation.slides
+        })
     }
 
     /// 写真1枚だけを選んでいるか。
