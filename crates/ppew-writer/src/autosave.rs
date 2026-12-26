@@ -734,6 +734,21 @@ impl Autosave {
         }
     }
 
+    /// 聞けない終了の退避: `backups` の隣に書き、書いた場所を返す。
+    pub fn recover(&mut self, backups: &Path, ed: &Editor, rev: u64) -> Result<PathBuf, String> {
+        // 元の拡張子では書けない・欠落する（.txt・.md）ので常に Word の形式。マクロがあれば .docm。
+        let ext = if ed.document().has_macros {
+            "docm"
+        } else {
+            "docx"
+        };
+        let path = ppew_ui::files::recovery_path(backups, self.path(), ext, SystemTime::now())
+            .map_err(|e| e.to_string())?;
+        self.keep_unverified = true;
+        self.save_as(path.clone(), ed, rev)?;
+        Ok(path)
+    }
+
     /// 書き出し: いまの文書の写しを `target` の拡張子の形式で書く。本体（保存先・形式・未保存の印）は変えない。
     pub fn export_copy(&mut self, target: &Path, ed: &Editor) -> Result<(), String> {
         if let Some(why) = self.export_refusal(target) {
@@ -1327,5 +1342,28 @@ mod data_loss {
         a.save(&ed, 1).expect("save");
         drop(a);
         assert!(drafts::list().is_empty(), "本体に書けたら消える");
+    }
+
+    #[test]
+    fn recovery_is_always_a_word_file() {
+        let d = dir("recover");
+        let cases: [(&str, &[u8], &str); 2] = [
+            // Shift_JIS の「あ」。絵文字は書けない。
+            ("a.txt", &[0x82, 0xA0, 13, 10], "\u{1F600}"),
+            ("b.md", b"x\n", "Y"),
+        ];
+        for (name, src, add) in cases {
+            let p = d.join(name);
+            std::fs::write(&p, src).expect("write");
+            let (doc, mut a) = Autosave::open(p.clone()).expect("open");
+            let ed = typed(doc, add);
+            let out = a.recover(&d.join("backups"), &ed, 1).expect(name);
+            assert_eq!(out.extension().and_then(|e| e.to_str()), Some("docx"));
+            assert!(reads_back(
+                ed.document(),
+                &std::fs::read(&out).expect("read")
+            ));
+            assert_eq!(std::fs::read(&p).expect("read"), src, "元は変えない");
+        }
     }
 }

@@ -3,8 +3,6 @@
 use gpui::{App, Context, KeyBinding, Menu, MenuItem, Window};
 use ppew_ui::app_menu;
 
-use std::time::SystemTime;
-
 use crate::autosave::{self, OnClose};
 use crate::{WriterApp, markdown_save, screen_text};
 
@@ -152,30 +150,14 @@ impl WriterApp {
             OnClose::Ask => true,
         };
         // 保存先の無い新しい文書や書けなかった編集は、別のファイルに退避する。
-        if lost && let Err(e) = recover(o) {
-            eprintln!("終了の前に保存できない変更がありました: {e}");
+        if lost {
+            let done = autosave::backup_dir()
+                .ok_or_else(|| "退避先が分かりません".to_string())
+                .and_then(|d| o.save.recover(&d, o.input.editor(), o.input.rev));
+            match done {
+                Ok(path) => crate::recent::record(&path),
+                Err(e) => eprintln!("終了の前に保存できない変更がありました: {e}"),
+            }
         }
     }
-}
-
-/// 編集を退避先に書き、次の起動で開けるように最近使った一覧に足す。
-fn recover(o: &mut crate::Open) -> Result<(), String> {
-    let ed = o.input.editor();
-    let original = o.save.path();
-    // マクロのある文書は .docm のまま（.docx には残せない）。
-    let ext = match original
-        .and_then(|p| p.extension())
-        .and_then(|e| e.to_str())
-    {
-        _ if ed.document().has_macros => "docm",
-        Some(e @ ("md" | "txt")) => e,
-        _ => "docx",
-    };
-    let dir = autosave::backup_dir().ok_or("退避先が分かりません")?;
-    let path = ppew_ui::files::recovery_path(&dir, original, ext, SystemTime::now())
-        .map_err(|e| e.to_string())?;
-    o.save.keep_unverified = true;
-    o.save.save_as(path.clone(), ed, o.input.rev)?;
-    crate::recent::record(&path);
-    Ok(())
 }
