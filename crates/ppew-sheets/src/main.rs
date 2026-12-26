@@ -16,6 +16,7 @@ mod clipboard;
 mod command_palette;
 mod conditional_format;
 mod csv_open;
+mod drafts;
 mod explain_ui;
 mod external_ui;
 mod find_replace;
@@ -130,6 +131,10 @@ enum Phase {
 struct SheetsApp {
     phase: Phase,
     recent: Vec<PathBuf>,
+    /// 起動画面に出す、保存していないまま残った新しい表の控え。
+    drafts: Vec<(PathBuf, u128)>,
+    /// 控えのフォルダ（テストでは None か一時フォルダ）。
+    drafts_dir: Option<PathBuf>,
     panel: RightPanel,
     /// 表（数式バーの編集もここで受ける）。
     focus: FocusHandle,
@@ -182,6 +187,8 @@ impl SheetsApp {
         let mut v = Self {
             phase: Phase::Start { error: None },
             recent: recent::load(),
+            drafts: drafts::list(drafts::dir().as_deref()),
+            drafts_dir: drafts::dir(),
             panel: RightPanel::new(recent::panel_open()),
             focus,
             toolbar_focus: cx.focus_handle(),
@@ -276,12 +283,29 @@ impl SheetsApp {
         self.autosave_task = None;
         self.watch_task = None;
         cx.notify();
+        // 控えは、ほかの窓が持っていたら開かない（二重に書かない）。
+        let draft = if path.parent().is_some() && path.parent() == self.drafts_dir.as_deref() {
+            match drafts::Draft::claim(path.clone()) {
+                Ok(d) => Some(d),
+                Err(e) => {
+                    self.phase = Phase::Start {
+                        error: Some(e.to_string()),
+                    };
+                    window.focus(&self.focus, cx);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let is_draft = draft.is_some();
         // 読み込みはここで始める。下の spawn_in の中で始めると、最初の描画が終わるまで待たされる。
         let loading = cx.background_executor().spawn(async move {
             // 読む前の形を覚える（読む間に変わっても、外での変更として拾う）。
             let stamp = autosave::Stamp::read(&path);
             let res = sheet_view::load_with(&path, &opts);
-            if res.is_ok() {
+            // 控えは名前の無い表なので、最近使った一覧には足さない。
+            if res.is_ok() && !is_draft {
                 recent::record(&path);
             }
             let can_write = autosave::writable(&path);
@@ -298,15 +322,24 @@ impl SheetsApp {
                             .collect();
                         let refused = csv_open::overwrite_refusal(&doc);
                         let xls = csv_open::is_xls(&doc);
-                        window.set_window_title(&csv_open::title(&path));
+                        window.set_window_title(&if is_draft {
+                            autosave::UNTITLED.into()
+                        } else {
+                            csv_open::title(&path)
+                        });
                         match Book::from_parts(sheets, &warnings, fonts_note, prints, Some(doc)) {
                             Some(mut book) => {
-                                book.file = Some(autosave::OpenFile::new(
-                                    path.clone(),
-                                    refused,
-                                    can_write,
-                                    stamp,
-                                ));
+                                match draft {
+                                    Some(draft) => book.restored(draft),
+                                    None => {
+                                        book.file = Some(autosave::OpenFile::new(
+                                            path.clone(),
+                                            refused,
+                                            can_write,
+                                            stamp,
+                                        ));
+                                    }
+                                }
                                 book.notice =
                                     csv_open::open_notice(book.notice.take(), refused, xls);
                                 Phase::Ready(Box::new(book))
@@ -320,6 +353,7 @@ impl SheetsApp {
                         Some(p) => Phase::Encoding(p),
                         None => {
                             v.recent = recent::load();
+                            v.drafts = drafts::list(v.drafts_dir.as_deref());
                             Phase::Start { error: Some(e) }
                         }
                     },
@@ -383,6 +417,7 @@ impl SheetsApp {
     // mutants: untested — 起動画面へ戻して焦点を置くだけ
     fn cancel_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.recent = recent::load();
+        self.drafts = drafts::list(self.drafts_dir.as_deref());
         self.phase = Phase::Start { error: None };
         window.focus(&self.focus, cx);
         cx.notify();
@@ -2293,6 +2328,20 @@ impl SheetsApp {
         let open = ppew_ui::button::normal("open", "開く", theme::SHEETS)
             .when(home, |d| d.border_color(theme::FOCUS))
             .on_click(cx.listener(|v, _, window, cx| v.prompt_open(window, cx)));
+        // 保存していないまま残った新しい表を先に出す。
+        let now = ppew_ui::files::millis(std::time::SystemTime::now());
+        let drafts = self.drafts.iter().enumerate().map(|(i, (path, at))| {
+            let p = path.clone();
+            let when = ppew_ui::versions::ago(now, *at);
+            ppew_ui::start::recent_row(
+                ("draft", i),
+                "保存していない表".to_string(),
+                when,
+                theme::SHEETS,
+            )
+            .on_click(cx.listener(move |v, _, window, cx| v.open(p.clone(), window, cx)))
+        });
+        let mut rows: Vec<_> = drafts.collect();
         let recent = self
             .recent
             .iter()
@@ -2313,14 +2362,15 @@ impl SheetsApp {
                 ppew_ui::start::recent_row(("recent", i), name, place, theme::SHEETS)
                     .on_click(cx.listener(move |v, _, window, cx| v.open(p.clone(), window, cx)))
             })
-            .collect();
+            .collect::<Vec<_>>();
+        rows.extend(recent);
         body.children(error.map(|e| notice::message(notice::Kind::Error, e.to_string())))
             .child(ppew_ui::start::start_screen(
                 &ppew_ui::icon::SHEETS_MARK,
                 "PPEW Sheets",
                 new,
                 open,
-                recent,
+                rows,
             ))
     }
 
