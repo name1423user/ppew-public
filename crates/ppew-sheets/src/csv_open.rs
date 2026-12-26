@@ -196,7 +196,15 @@ pub fn open(
             if bytes.len() as u64 > max {
                 return Err(OPEN_ERROR_TEXT.to_string());
             }
-            let (wb, info) = ppew_sml::open_csv_bytes(&bytes, opts).map_err(|e| match e {
+            let mut opts = *opts;
+            // .tsv は先頭の行にタブが無くてもタブ区切り（中身から判定しない）。
+            if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("tsv"))
+            {
+                opts.delimiter.get_or_insert(b'\t');
+            }
+            let (wb, info) = ppew_sml::open_csv_bytes(&bytes, &opts).map_err(|e| match e {
                 OpenError::NeedEncoding => MSG_NEED_ENCODING.to_string(),
                 _ => OPEN_ERROR_TEXT.to_string(),
             })?;
@@ -580,6 +588,23 @@ mod tests {
             fail.map_err(|e| au::classify(&e).refuse),
             Err(Some(ppew_sml::MSG_CSV_UNMAPPABLE))
         );
+    }
+
+    #[test]
+    fn tsv_without_a_tab_on_the_first_line_is_still_tab_separated() {
+        let body = b"a,b\r\n1\t2,3\r\n";
+        let b = book(&tmp("first_line.tsv", body));
+        let d = doc(&b);
+        assert_eq!(d.wb.cell_text(0, 1, 1), "a,b");
+        assert_eq!(d.wb.cell_text(0, 2, 2), "2,3");
+        assert_eq!(save_bytes(d).unwrap_or_default(), body);
+        // 区切りを選んで開くときは、選んだ方。
+        let opts = CsvOptions {
+            delimiter: Some(b','),
+            ..CsvOptions::default()
+        };
+        let got = open(Path::new("a.tsv"), body.to_vec(), 100, &opts);
+        assert_eq!(got.ok().map(|r| r.0.cell_text(0, 1, 2)), Some("b".into()));
     }
 
     #[test]
