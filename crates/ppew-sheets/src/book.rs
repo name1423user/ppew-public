@@ -14,6 +14,9 @@ use crate::render_format::{self, Border, Borders, HAlign, Merge, apply_diff};
 // 50% に縮小した 2560×1400 の表でも右と下が切れない数（足りないと表の外が黒く見える）。
 const MIN_ROWS: usize = 200;
 const MIN_COLS: usize = 100;
+/// shortcut: 「正確に見せる」の文字の幅で列を広げるのは、数式セルがこの数までのシート（全部を分数で
+/// 計算するので、超える表は普通の文字の幅のまま。入らなければ「…」）。
+const EXACT_WIDEN_MAX: usize = 2000;
 
 /// 前の行の高さと、文字の変わった行（昇順）。`SheetGrid::finish` を参照。
 type Reuse<'a> = (&'a [(u32, f64)], &'a [usize]);
@@ -45,6 +48,33 @@ pub struct SheetGrid {
     heights: Vec<(u32, f64)>,
     /// 既定の列の幅に収まらない数値のセルと、要る幅（列を広げる元。確定ごとに全部の数値を測り直さない）。
     wide: HashMap<(usize, usize), f32>,
+    /// `wide` を「正確に見せる」の文字で測った（変わったら作り直す）。
+    widened: bool,
+}
+
+/// このシートの列の幅を「正確に見せる」の文字で測るか。
+fn widens_exact(wb: &Workbook, cells: &HashMap<(usize, usize), (String, String)>) -> bool {
+    wb.precision() == ppew_sml::Precision::ExactView
+        && cells
+            .values()
+            .filter(|t| t.1.starts_with('='))
+            .take(EXACT_WIDEN_MAX + 1)
+            .count()
+            <= EXACT_WIDEN_MAX
+}
+
+/// 幅を測るのに使う正確な値の文字（測らないシート・分数で計算し直せないセルは None）。
+fn exact_short(
+    wb: &Workbook,
+    sheet: u32,
+    widened: bool,
+    k: (usize, usize),
+    cells: &HashMap<(usize, usize), (String, String)>,
+) -> Option<String> {
+    (widened && cells.get(&k)?.1.starts_with('='))
+        .then(|| wb.exact_text(sheet, k.0 as i32 + 1, k.1 as i32 + 1))
+        .flatten()
+        .map(|e| e.short)
 }
 
 /// 数値のセルが既定の列の幅に収まらなければ、要る幅（収まる・数値でないは None。`grow_rows` は
@@ -54,24 +84,27 @@ fn wide_width(
     v: &Value,
     cells: &HashMap<(usize, usize), (String, String)>,
     styles: &HashMap<(usize, usize), CellStyle>,
+    exact: Option<&str>,
 ) -> Option<f32> {
     if !matches!(v, Value::Number(_)) {
         return None;
     }
-    let text = &cells.get(&k)?.0;
+    let text = match exact {
+        Some(t) => t,
+        None => &cells.get(&k)?.0,
+    };
+    // 循環の点と「…」のある文字は丸めて収められないので、全体の分を広げる。
+    let whole = text.contains('\u{307}') || text.ends_with('…');
     let st = styles.get(&k);
     let size = st.and_then(|s| s.size).unwrap_or(12.0);
     // 「標準」の小数は丸めて収めるので、整数の部分の分だけ広げる（指数の表示は全部）。
-    let text = match text.split_once('.') {
-        Some((int, frac)) if !st.is_some_and(|s| s.fixed_fmt) => {
-            if frac.contains('E') {
-                text
-            } else {
-                int
+    let text =
+        match text.split_once('.') {
+            Some((int, frac)) if !whole && !st.is_some_and(|s| s.fixed_fmt) => {
+                if frac.contains('E') { text } else { int }
             }
-        }
-        _ => text,
-    };
+            _ => text,
+        };
     let need = render_format::number_width(text, size) + render_format::CELL_PAD;
     (f64::from(need.ceil()) > DEFAULT_COL_PX).then_some(need.min(render_format::MAX_GROWN_PX))
 }
@@ -432,6 +465,7 @@ impl SheetGrid {
             vals: BTreeMap::new(),
             heights: Vec::new(),
             wide: HashMap::new(),
+            widened: false,
         }
     }
 
@@ -466,9 +500,13 @@ impl SheetGrid {
                 (k, wb.value(sheet, r as i32 + 1, c as i32 + 1))
             })
             .collect();
+        let widened = widens_exact(wb, &cells);
         let wide = vals
             .iter()
-            .filter_map(|(&k, v)| Some((k, wide_width(k, v, &cells, &styles)?)))
+            .filter_map(|(&k, v)| {
+                let exact = exact_short(wb, sheet, widened, k, &cells);
+                Some((k, wide_width(k, v, &cells, &styles, exact.as_deref())?))
+            })
             .collect();
         Self::finish(wb, sheet, fonts, merges, cells, styles, vals, wide, None)
     }
@@ -542,11 +580,19 @@ impl SheetGrid {
                 self.styles.remove(&k);
             }
         }
+        // 正確な値は、参照先の値が同じでも式しだいで変わる: 広げるシートは数式のセルを全部測り直す。
+        if widens_exact(wb, &self.cells) != self.widened {
+            return false;
+        }
+        if self.widened {
+            let formulas = self.cells.iter().filter(|(_, t)| t.1.starts_with('='));
+            moved.extend(formulas.map(|(&k, _)| k));
+        }
         for k in moved {
-            let need = self
-                .vals
-                .get(&k)
-                .and_then(|v| wide_width(k, v, &self.cells, &self.styles));
+            let need = self.vals.get(&k).and_then(|v| {
+                let exact = exact_short(wb, sheet, self.widened, k, &self.cells);
+                wide_width(k, v, &self.cells, &self.styles, exact.as_deref())
+            });
             match need {
                 Some(w) => self.wide.insert(k, w),
                 None => self.wide.remove(&k),
@@ -644,6 +690,7 @@ impl SheetGrid {
             .map(|(r, f)| (*r as usize, to_style(f, fonts)))
             .collect();
         let hidden_marked = hidden_marked(&ca, &cells, &merges);
+        let widened = widens_exact(wb, &cells);
         Self {
             rows,
             cols,
@@ -665,6 +712,7 @@ impl SheetGrid {
             vals,
             heights,
             wide,
+            widened,
         }
     }
 }
@@ -1008,6 +1056,39 @@ mod tests {
             .iter()
             .map(|&(_, r, c)| ((r - 1) as usize, (c - 1) as usize))
             .collect()
+    }
+
+    /// 「正確に見せる」の点が見えるように列を広げるのは、数式セルが 2000 までのシートだけ。
+    #[test]
+    fn exact_view_widens_columns_only_up_to_2000_formulas() {
+        let seventh = |n: i32| {
+            let mut wb = ppew_sml::new_workbook().unwrap();
+            wb.apply(ppew_sml::Edit::SetInputs {
+                sheet: 0,
+                cells: (1..=n).map(|r| (r, 1, "=1/7".into())).collect(),
+            })
+            .unwrap();
+            wb
+        };
+        let mut fonts = FontSystem::bundled_only();
+        let width = |wb: &Workbook, fonts: &mut FontSystem| {
+            SheetGrid::from_sheet(wb, 0, fonts).col_axis().size(0)
+        };
+        let mut wb = seventh(2000);
+        assert_eq!(width(&wb, &mut fonts), 64.0);
+        let mut g = SheetGrid::from_sheet(&wb, 0, &mut fonts);
+        wb.set_precision(ppew_sml::Precision::ExactView).unwrap();
+        assert!(width(&wb, &mut fonts) > 64.0);
+        // 設定が変わった写しは直さずに作り直す。
+        assert!(!g.refresh_values(&wb, 0, &mut fonts, &[]));
+        // 2001 個目の数式で広げなくなる（作り直し）。
+        let mut g = SheetGrid::from_sheet(&wb, 0, &mut fonts);
+        let edited = put(&mut wb, 2001, 1, "=1/7");
+        assert!(!g.refresh_values(&wb, 0, &mut fonts, &edited));
+        assert_eq!(width(&wb, &mut fonts), 64.0);
+        let mut wb = seventh(2001);
+        wb.set_precision(ppew_sml::Precision::ExactView).unwrap();
+        assert_eq!(width(&wb, &mut fonts), 64.0);
     }
 
     /// 値の入力の後に直した写しは、作り直した写しと同じ（AC-032 の速い道で正しさを落とさない）。
