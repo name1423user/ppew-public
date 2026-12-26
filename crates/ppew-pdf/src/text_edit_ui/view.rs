@@ -89,6 +89,12 @@ impl PdfApp {
         keep
     }
 
+    /// 適用していない段落の打ちかけ（終了のときに退避する）。
+    pub(crate) fn text_typed(&self) -> Option<String> {
+        let edit = self.text.edit.as_ref().filter(|e| e.changed())?;
+        Some(edit.input.committed())
+    }
+
     pub(crate) fn text_off(&mut self) {
         self.text.on = false;
         self.text.notice = None;

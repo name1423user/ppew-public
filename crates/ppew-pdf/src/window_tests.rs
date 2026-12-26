@@ -1377,3 +1377,108 @@ fn window_pdf_that_cannot_be_appended_is_locked_on_open() {
         Some(crate::password_dialog::NO_APPEND_TEXT)
     );
 }
+
+/// 退避先のうち、名前が `stem` で始まるもの。
+fn recovered(stem: &str, ext: &str) -> Vec<PathBuf> {
+    let dir = crate::autosave::backup_dir()
+        .unwrap()
+        .with_file_name("recovered");
+    std::fs::read_dir(dir)
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.extension().is_some_and(|x| x == ext)
+                        && p.file_name()
+                            .is_some_and(|n| n.to_string_lossy().starts_with(stem))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn window_quit_in_reader_mode_never_writes_the_original() {
+    let dir = desk("quit-reader");
+    let stem = format!("reader{}", std::process::id());
+    let path = dir.join(format!("{stem}.pdf"));
+    std::fs::write(&path, crate::page_view::tests::tiny_pdf()).unwrap();
+    let p = path.clone();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(p), cx));
+    add_square(&mut win);
+    win.update(|v, _, cx| {
+        v.panels.reader = true;
+        v.flush_on_quit(cx);
+    });
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        crate::page_view::tests::tiny_pdf()
+    );
+    assert_eq!(recovered(&stem, "pdf").len(), 1, "別のファイルに退避");
+}
+
+#[test]
+fn window_quit_that_cannot_save_exports_the_text() {
+    let dir = desk("quit-text");
+    let stem = format!("noxref{}", std::process::id());
+    let path = dir.join(format!("{stem}.pdf"));
+    std::fs::write(&path, no_xref_pdf()).unwrap();
+    let p = path.clone();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(p), cx));
+    win.settle();
+    // 追記できない PDF に、ロックより前に入った編集がある場合。
+    win.update(|v, _, _| v.lock = None);
+    add_square(&mut win);
+    win.update(|v, _, cx| {
+        let i = v.annot.model.annotations.len() - 1;
+        v.annot.selected = Some(i);
+        assert!(
+            v.annot
+                .edit_prop(v.edit_mode(), crate::annotate_ui::Prop::Memo)
+        );
+        v.annot
+            .edit
+            .as_mut()
+            .unwrap()
+            .input
+            .replace_multiline(None, "keep-me");
+        v.flush_on_quit(cx);
+    });
+    assert_eq!(std::fs::read(&path).unwrap(), no_xref_pdf());
+    let pdf = recovered(&stem, "pdf");
+    assert_eq!(pdf.len(), 1);
+    assert_eq!(std::fs::read(&pdf[0]).unwrap(), no_xref_pdf(), "元の写し");
+    let txt = recovered(&stem, "txt");
+    assert_eq!(txt.len(), 1);
+    assert!(
+        std::fs::read_to_string(&txt[0])
+            .unwrap()
+            .contains("keep-me")
+    );
+}
+
+#[test]
+fn window_quit_keeps_a_half_typed_paragraph() {
+    let dir = desk("quit-para");
+    let stem = format!("para{}", std::process::id());
+    let path = dir.join(format!("{stem}.pdf"));
+    let pdf =
+        crate::text_edit_ui::tests::text_pdf("BT /F1 12 Tf 50 780 Td (the quick brown fox) Tj ET");
+    std::fs::write(&path, &pdf).unwrap();
+    let p = path.clone();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(p), cx));
+    win.press("tab-text");
+    let at = on_page(&win, 60., 58.);
+    win.press_at(at);
+    win.settle();
+    win.typ("typed-now");
+    win.update(|v, _, cx| v.flush_on_quit(cx));
+    assert_eq!(std::fs::read(&path).unwrap(), pdf);
+    let txt = recovered(&stem, "txt");
+    assert_eq!(txt.len(), 1);
+    assert!(
+        std::fs::read_to_string(&txt[0])
+            .unwrap()
+            .contains("typed-now")
+    );
+}
