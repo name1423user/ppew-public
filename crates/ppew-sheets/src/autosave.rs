@@ -379,6 +379,8 @@ pub struct Autosave {
     last_edit: Option<Instant>,
     /// 最後の保存が失敗した理由（次に保存できるまで残る）。
     failed: Option<String>,
+    /// その失敗した保存の編集の回数。同じ中身のままなら自動では再試行しない（⌘S はできる）。
+    failed_at: u64,
     /// 開いた時点の控えができたか（できるまで上書きしない）。
     backed_up: bool,
     /// 自動保存を止めている理由（書けない場所・控えなし・読めない元ファイル）。
@@ -401,6 +403,7 @@ impl Autosave {
             saving_as: false,
             last_edit: None,
             failed: None,
+            failed_at: 0,
             backed_up: refused.is_some(),
             stopped: None,
             refused,
@@ -463,6 +466,7 @@ impl Autosave {
             || self.stopped().is_some()
             || !self.backed_up
             || self.blocked_now().is_some()
+            || (self.failed.is_some() && self.failed_at == self.edits)
         {
             return None;
         }
@@ -541,6 +545,7 @@ impl Autosave {
             }
             Err(f) => {
                 self.failed = Some(f.message.clone());
+                self.failed_at = token;
                 if f.refuse.is_some() {
                     self.refused = f.refuse;
                 }
@@ -603,6 +608,12 @@ impl Autosave {
             Status::Saved
         }
     }
+}
+
+/// 「このまま上書き」の準備: 先に形を読んでから控える。写している間の外の変更は、書く時に気づける。
+pub fn stamp_then_backup(path: &Path, backup: impl FnOnce() -> bool) -> (bool, Option<Stamp>) {
+    let now = Stamp::read(path);
+    (backup(), now)
 }
 
 /// 開いた時点の控えを作る（裏で呼ぶ）。作れたら真。
@@ -1416,6 +1427,34 @@ mod tests {
 #[cfg(test)]
 mod keeps_overwritten_files {
     use super::*;
+
+    /// 容量不足などで失敗したら、次の編集まで自動では再試行しない（すぐ繰り返して固まらない）。
+    #[test]
+    fn failed_save_waits_for_the_next_edit() {
+        let mut a = Autosave::new(None);
+        a.backup_done(true);
+        let t0 = Instant::now();
+        a.edited(t0);
+        let token = a.begin().unwrap();
+        let full = Fail::Io(io::Error::other("full"));
+        a.finished(token, Err(classify(&full)));
+        assert_eq!(a.wait(t0 + DELAY), None);
+        assert!(a.manual_allowed().is_ok() && a.not_saved().is_some());
+        a.edited(t0 + DELAY);
+        assert_eq!(a.wait(t0 + DELAY), Some(DELAY));
+    }
+
+    /// 控えを写している間に外で書き換わったら、知っている形は写す前のまま（上書きは書かない）。
+    #[test]
+    fn overwrite_backup_does_not_adopt_a_later_version() {
+        let p = std::env::temp_dir().join(format!("ppew-sheets-swap-{}", std::process::id()));
+        std::fs::write(&p, b"seen").unwrap();
+        let (ok, known) =
+            stamp_then_backup(&p, || std::fs::write(&p, b"changed while copying").is_ok());
+        assert!(ok);
+        assert!(matches!(write(&p, known, b"mine"), Ok(Saved::External(_))));
+        std::fs::remove_file(&p).unwrap();
+    }
 
     /// 別名で保存で選んだ既存ファイルは控えに残る。控えを取れなければ書かない。
     #[test]
