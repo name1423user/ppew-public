@@ -1,4 +1,5 @@
 //! ページ操作（PD-M4-3a、AC-014）。複数ページの PDF をテストの中で組み、操作後に lopdf で読み直す。
+#![allow(clippy::disallowed_methods)]
 
 mod page_ops {
     use lopdf::{Document, Object, ObjectId, Stream, dictionary};

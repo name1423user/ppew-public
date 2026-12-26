@@ -1,6 +1,7 @@
 //! OCR の見えない文字の層（PD-M1-8b、AC-018）。見本は自作（`fixtures.rs`）。
 
 #![allow(dead_code)]
+#![allow(clippy::disallowed_methods)]
 
 #[path = "fixtures.rs"]
 mod fx;

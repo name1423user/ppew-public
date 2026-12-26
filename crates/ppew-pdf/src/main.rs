@@ -1,5 +1,5 @@
 //! PPEW PDF の入口。引数のファイルを開いて1ページ目を出す（PD-M1-2c）。
-
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 // 配布版を Windows でダブルクリックしたとき、黒いコンソール窓を出さない。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -12,6 +12,8 @@ mod context_menu;
 mod file_undo;
 mod form_ui;
 mod inspector;
+#[cfg(test)]
+mod keep_tests;
 mod link_confirm;
 mod merge_dialog;
 mod navigation;
@@ -207,6 +209,10 @@ struct PdfApp {
     watch_task: Option<gpui::Task<()>>,
     /// 直前の保存が失敗したまま（閉じるときに聞く）。
     save_failed: bool,
+    /// 本体に書けない間の編集の退避先（本体に書けたら消す）。
+    rescue: Option<PathBuf>,
+    /// 前に退避した後の編集がある。
+    rescue_due: bool,
     /// 注釈・記入を書き足す元の内容（開いた時点。ページ操作などで開き直したら入れ替える）。
     base: Option<Arc<Vec<u8>>>,
     /// ファイル全体を書き換えた操作の元に戻す（AC-023、`file_undo`）。
@@ -238,6 +244,17 @@ struct PdfApp {
     preflight: preflight_ui::Ui,
     /// GPUI に描かせた画像（画像の id → 画像）。使わなくなったら `release_images` が手放す。
     drawn: std::collections::HashMap<u64, Arc<gpui::Image>>,
+}
+
+/// 退避のファイル（PDF と、足せなかったときの .txt）を消す。
+fn remove_rescue(path: &std::path::Path) {
+    for p in [path.to_path_buf(), path.with_extension("txt")] {
+        if let Err(e) = ppew_ui::files::remove_file(&p)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("退避を消せませんでした: {e}");
+        }
+    }
 }
 
 impl PdfApp {
@@ -303,6 +320,8 @@ impl PdfApp {
             watcher: Watcher::new(None),
             watch_task: None,
             save_failed: false,
+            rescue: None,
+            rescue_due: false,
             base: None,
             writing: false,
             save_now: false,
@@ -338,6 +357,13 @@ impl PdfApp {
         self.annot.dirty || self.form.is_dirty()
     }
 
+    /// 開いた PDF が外で消された（編集していなくてもここにしか無い）。
+    fn file_gone(&self) -> bool {
+        self.path
+            .as_deref()
+            .is_some_and(|p| Stamp::read(p).is_none())
+    }
+
     /// 窓を閉じてよいか。未保存なら、書いてから閉じる（書けないときだけ聞く）。false なら後で自分で閉じる。
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // 結合・分割の書き込み中に終了すると、分割の一部だけが残る。
@@ -346,6 +372,10 @@ impl PdfApp {
         }
         if self.close_ok {
             return true;
+        }
+        if self.ocr_running() {
+            self.ask_close_ocr(window, cx);
+            return false;
         }
         // 打ちかけの段落は、聞かずに捨てない。欄の記入と注釈の本文は確定する。
         if self.text_keep(cx) {
@@ -358,11 +388,16 @@ impl PdfApp {
         if self.annot.pending.is_some() {
             return false;
         }
+        let external = if self.file_gone() {
+            External::Missing
+        } else {
+            self.watcher.state()
+        };
         let action = autosave::close_action(
             self.changed(),
             self.writing,
             self.panels.reader,
-            self.watcher.state(),
+            external,
             self.save_failed,
         );
         match action {
@@ -406,6 +441,7 @@ impl PdfApp {
                 match a {
                     0 => app.save_as(true, window, cx),
                     1 => {
+                        app.drop_rescue();
                         app.close_ok = true;
                         window.remove_window();
                     }
@@ -416,6 +452,92 @@ impl PdfApp {
         .detach();
     }
 
+    /// 文字認識の途中で閉じると結果が捨てられるので、先に聞く。
+    fn ask_close_ocr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asking_close {
+            return;
+        }
+        self.asking_close = true;
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            ocr_ui::CLOSE_ASK,
+            Some(ocr_ui::CLOSE_DETAIL),
+            &[
+                gpui::PromptButton::new(ocr_ui::CLOSE_STOP),
+                gpui::PromptButton::cancel(autosave::CANCEL),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let a = answer.await.unwrap_or(1);
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.asking_close = false;
+                if a == 0 {
+                    app.ocr_cancel(cx);
+                    app.close_window(window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 本体に書けない間（外で変わった・書き込みの失敗・閲覧中）の編集を、退避先の1ファイルに書く。
+    /// 落ちても残り、最近使った一覧から開ける。
+    fn keep_rescue(&mut self, cx: &mut Context<Self>) {
+        let Some(job) = self.job() else {
+            return;
+        };
+        let path = match &self.rescue {
+            Some(p) => p.clone(),
+            None => {
+                let now = std::time::SystemTime::now();
+                let Some(Ok(path)) = autosave::backup_dir()
+                    .map(|dir| ppew_ui::files::recovery_path(&dir, Some(&job.path), "pdf", now))
+                else {
+                    return;
+                };
+                path
+            }
+        };
+        self.rescue = Some(path.clone());
+        self.rescue_due = false;
+        // PDF に足せないときは、本文と記入の値だけでも残す。
+        let text = self.export_text(&self.typed_text());
+        cx.spawn(async move |this, cx| {
+            let dest = path.clone();
+            let done = cx
+                .background_executor()
+                .spawn(async move {
+                    autosave::write_rescue(&job, &dest).inspect_err(|_| {
+                        let txt = dest.with_extension("txt");
+                        if let Err(e) = ppew_ui::files::replace_file(&txt, text.as_bytes()) {
+                            eprintln!("退避できませんでした: {e}");
+                        }
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |app, _| {
+                if app.rescue.as_ref() != Some(&path) {
+                    // 書いている間に要らなくなった。
+                    remove_rescue(&path);
+                } else if done.is_ok()
+                    && let Some(settings) = &app.settings_dir
+                {
+                    settings::add_recent(settings, &path);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 本体に書けた・捨てると決めた: 退避は要らない。
+    fn drop_rescue(&mut self) {
+        self.rescue_due = false;
+        if let Some(path) = self.rescue.take() {
+            remove_rescue(&path);
+        }
+    }
+
     /// Dock の「終了」・ログアウトなど、⌘Q を通らない終了（聞けない）: 書ける変更だけ今ここで書く。
     fn flush_on_quit(&mut self, cx: &mut Context<Self>) {
         self.form_commit();
@@ -423,16 +545,20 @@ impl PdfApp {
         self.annot_text_done(true, cx);
         let typed = self.typed_text();
         // `close_ok` は「保存せずに閉じる」を選んだ後（捨てた変更を書かない）。
-        if self.close_ok || (!self.changed() && !self.writing && typed.is_empty()) {
+        let gone = self.file_gone();
+        if self.close_ok || (!gone && !self.changed() && !self.writing && typed.is_empty()) {
             return;
         }
         // shortcut: 裏の書き込みが先に差し替えていたら、外での変更と区別できないので書かない
         // （その後の編集は残らない）。裏の仕事を待つ手段が要るなら直す。
-        let written = (!self.changed() && !self.writing)
+        let written = (!gone && !self.changed() && !self.writing)
             || self
                 .job()
                 .filter(|_| !self.panels.reader && self.watcher.state() == External::None)
                 .is_some_and(|job| autosave::run(job).is_ok());
+        if written {
+            self.drop_rescue();
+        }
         // 元の場所に書けなかった編集と、確定していない打ちかけは、別のファイルに退避する。
         if (!written || !typed.is_empty())
             && let Err(e) = self.recover(&typed)
@@ -467,13 +593,16 @@ impl PdfApp {
             Ok(())
         } else {
             match &self.base {
-                Some(b) => std::fs::write(&path, b.as_slice()),
-                None => std::fs::copy(original, &path).map(|_| ()),
+                Some(b) => ppew_ui::files::replace_file(&path, b.as_slice()),
+                None => ppew_ui::files::copy_own(&original, &path),
             }
         };
         if !edited || !typed.is_empty() {
-            std::fs::write(path.with_extension("txt"), self.export_text(typed))
-                .map_err(|e| e.to_string())?;
+            ppew_ui::files::replace_file(
+                &path.with_extension("txt"),
+                self.export_text(typed).as_bytes(),
+            )
+            .map_err(|e| e.to_string())?;
         }
         copied.map_err(|e| e.to_string())?;
         if let Some(settings) = &self.settings_dir {
@@ -578,7 +707,10 @@ impl PdfApp {
             let a = answer.await.unwrap_or(2);
             let _ = this.update_in(cx, |app, window, cx| match a {
                 0 => app.save_as(false, window, cx),
-                1 => app.reload_now(cx),
+                1 => {
+                    app.drop_rescue();
+                    app.reload_now(cx)
+                }
                 _ => {}
             });
         })
@@ -2334,6 +2466,7 @@ impl PdfApp {
                         app.base = Some(done.base);
                         app.watcher.saved(done.stamp);
                         app.save_failed = false;
+                        app.drop_rescue();
                         // 別名で保存した先は、次に書く前に控えを取る。
                         app.backed_up = dest.is_none();
                         if let Some(dest) = dest {
@@ -2368,6 +2501,7 @@ impl PdfApp {
                         app.annot.status = None;
                         app.error = Some(t);
                         app.external_now(cx);
+                        app.keep_rescue(cx);
                     }
                 }
                 cx.notify();
@@ -2385,6 +2519,7 @@ impl PdfApp {
         {
             return;
         }
+        self.rescue_due = true;
         self.seen = (
             self.annot.edits,
             self.form.values.clone(),
@@ -2428,6 +2563,13 @@ impl PdfApp {
             || self.sig_placing()
             || self.merge.is_some()
             || self.watcher.state() != External::None;
+        if self.rescue_due
+            && !self.saving
+            && !self.writing
+            && (self.panels.reader || self.watcher.state() != External::None)
+        {
+            self.keep_rescue(cx);
+        }
         if busy || !matches!(self.state, State::Ready(_)) {
             return false;
         }

@@ -1,4 +1,5 @@
 //! M4-T03: ピボットのキャッシュと定義の読み込み・往復（`cargo test -p ppew-sml pivot`）。
+#![allow(clippy::disallowed_methods)]
 
 mod pivot {
     use ppew_core::package::{Limits, open_package_bytes};

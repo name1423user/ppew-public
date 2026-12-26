@@ -1,4 +1,5 @@
 //! 1ページの描画（PD-M1-2b、D-117・D-119）。見本はすべてここで作る。
+#![allow(clippy::disallowed_methods)]
 
 use ppew_pdfcore::load::{Limit, Limits, OpenError, open_hayro};
 use ppew_pdfcore::render::{Tile, page_size, render_page, render_tile};

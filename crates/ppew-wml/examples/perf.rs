@@ -1,4 +1,5 @@
 //! 速さの計測。`cargo run --release -p ppew-wml --example perf -- <file.docx>`。開く・打鍵1回の組み直し・保存を測る。
+#![allow(clippy::disallowed_methods)]
 use std::time::Instant;
 
 use ppew_core::package::{Limits, open_package_bytes};

@@ -1,6 +1,7 @@
 //! ファイル全体を書き換える操作の元に戻す（AC-023）。見本は自作。
 
 #![allow(dead_code)]
+#![allow(clippy::disallowed_methods)]
 
 #[path = "fixtures.rs"]
 mod fx;

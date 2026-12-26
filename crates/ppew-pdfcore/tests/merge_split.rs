@@ -1,4 +1,5 @@
 //! 結合と分割（PD-M4-3b、AC-015）。PDF はテストの中で組み、結果を lopdf・hayro・pdftotext で読み直す。
+#![allow(clippy::disallowed_methods)]
 
 #[allow(clippy::single_range_in_vec_init)]
 mod merge_split {

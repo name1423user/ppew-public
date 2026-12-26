@@ -1,5 +1,5 @@
 //! PPEW Writer の入口。起動画面・編集画面の骨組み・ページ表示・見出し一覧（配線だけ。決まりは各モジュール）。
-
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 // 配布版を Windows でダブルクリックしたとき、黒いコンソール窓を出さない。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -16,6 +16,8 @@ mod find_replace;
 mod flow_tests;
 mod footnotes_ui;
 mod image_ui;
+#[cfg(test)]
+mod keep_tests;
 mod linked_ui;
 mod load_guard;
 mod markdown_save;
@@ -54,6 +56,7 @@ mod versions_ui;
 #[cfg(test)]
 mod window_tests;
 
+use ppew_ui::files::Existing;
 use std::cell::RefCell;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -765,13 +768,10 @@ impl WriterApp {
             let got = rx.await;
             let _ = this.update(cx, |v, cx| {
                 cx.notify();
-                let Some(mut path) = picked(got, &mut v.error) else {
+                let Some(typed) = picked(got, &mut v.error) else {
                     return;
                 };
-                let typed = path.clone();
-                if path.extension().is_none() {
-                    path.set_extension("pdf");
-                }
+                let path = ppew_ui::files::pdf_path(&typed);
                 let Some(o) = v.open.as_mut() else {
                     return;
                 };
@@ -790,9 +790,15 @@ impl WriterApp {
                 cx.spawn(async move |this, cx| {
                     let to = path.clone();
                     let done = cx
-                        .background_spawn(
-                            async move { pdf_export::export_snapshot(&doc, view, &to) },
-                        )
+                        .background_spawn(async move {
+                            autosave::keep_before_overwrite(
+                                autosave::backup_dir().as_deref(),
+                                &to,
+                                "writer",
+                                "pdf",
+                            )?;
+                            pdf_export::export_snapshot(&doc, view, &to, Existing::BackedUp)
+                        })
                         .await;
                     let _ = this.update(cx, |v, cx| {
                         if let Some(o) = v.open.as_mut() {
@@ -824,7 +830,7 @@ impl WriterApp {
             let done = cx
                 .background_spawn(async move {
                     let path = print::temp_pdf(name.trim_end_matches(".pdf"))?;
-                    pdf_export::export_snapshot(&doc, view, &path)?;
+                    pdf_export::export_snapshot(&doc, view, &path, Existing::Own)?;
                     print::open(&path)
                 })
                 .await;

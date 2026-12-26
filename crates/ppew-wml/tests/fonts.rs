@@ -1,5 +1,6 @@
 //! WR-M2-16（AC-007・018・025）: 文書のフォント指定を字形に反映する。
 //! 端末のフォントを使う指定はプロセス全体に効くので、ほかのテストと別のファイルにする。
+#![allow(clippy::disallowed_methods)]
 mod common;
 use common::*;
 use ppew_core::display_list::{DisplayItem, DisplayList};
@@ -62,7 +63,12 @@ fn theme_and_run_fonts_reach_the_glyphs() {
     assert_eq!(page.fonts.len(), 2);
     // 端末のフォントが PDF にも埋め込める。
     let out = std::env::temp_dir().join(format!("ppew-fonts-{}.pdf", std::process::id()));
-    ppew_core::pdf::export_pdf(std::slice::from_ref(&page), &out).unwrap();
+    ppew_core::pdf::export_pdf(
+        std::slice::from_ref(&page),
+        &out,
+        ppew_core::fsio::Existing::Own,
+    )
+    .unwrap();
     assert!(std::fs::metadata(&out).unwrap().len() > 1000);
     std::fs::remove_file(&out).unwrap();
 

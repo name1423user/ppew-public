@@ -1,4 +1,5 @@
 //! ページ割りの結果から作る描画命令の数値固定テスト（WR-M1-8a）。
+#![allow(clippy::disallowed_methods)]
 use ppew_core::display_list::{DisplayItem, DisplayList, PathEl};
 use ppew_core::model::Color;
 use ppew_wml::docx::{load_docx, load_docx_bytes};

@@ -1,5 +1,6 @@
 //! SL-M10-3・4: 動画・音声の参照（`a:videoFile`・`a:audioFile`・`p14:media`）の読み込みと保存での保持。
 //! 見本は `scripts/make_fixtures.py` の `media_embedded()`・`media_external()` が作る。
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 

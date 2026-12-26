@@ -1,7 +1,6 @@
 //! 添付ファイルの一覧と保存の決まり（PD-M2-7c、AC-027）。ウィンドウなしでテストできる。
 //! 「開く」は作らない。保存は利用者が選んだ場所へ、安全な名前で。既存のファイルは確認なしに上書きしない。
 
-use std::io::Write;
 use std::path::Path;
 
 use ppew_pdfcore::attachments::{Attachment, safe_file_name};
@@ -115,16 +114,11 @@ pub fn write_file(path: &Path, bytes: &[u8], overwrite: bool) -> std::io::Result
     if overwrite && path.exists() {
         let known = ppew_ui::files::Stamp::read(path);
         crate::autosave::make_backup(path)?;
-        return crate::autosave::replace(path, known, bytes)
+        return crate::autosave::replace(path, known, ppew_ui::files::Existing::BackedUp, bytes)
             .map(|_| ())
             .map_err(|_| std::io::Error::other("差し替えられませんでした"));
     }
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)?;
-    f.write_all(bytes)?;
-    f.sync_all()
+    ppew_ui::files::create_new(path, bytes)
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 //! WR-M5-1x: 書いた .docx を外から読み返す（unzip 相当で全部品を開き、XML の整形式・関係の宛先・内容の種類を検査）。
 //! Word で修復ダイアログが出ないかは手動確認待ち。python-docx での読み込みは CI に無いので入れない（A-4）。
+#![allow(clippy::disallowed_methods)]
 mod common;
 use common::*;
 use ppew_core::package::{Limits, open_package_bytes};

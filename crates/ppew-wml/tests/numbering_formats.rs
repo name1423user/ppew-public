@@ -1,4 +1,5 @@
 //! 番号の形式・`startOverride`・スタイルの番号（WR AC-008）。
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::{mini_docx, part_text};

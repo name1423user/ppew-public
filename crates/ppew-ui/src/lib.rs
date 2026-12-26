@@ -5,6 +5,7 @@
 //! 新しい画面の部品（icon・shell・side・menu・dialog・start、D-156。panel は古い画面用）。
 //! 例外として `files`（自動保存の控え・外での変更の見張り・差し替えの保存）は GPUI に依存しないが、
 //! 画面のあるアプリだけが使うのでここに置く（SH-M5-3）。
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 pub mod about;
 pub mod app_menu;

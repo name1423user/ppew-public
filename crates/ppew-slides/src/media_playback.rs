@@ -288,7 +288,7 @@ impl Session {
         let dir = self.dir()?;
         self.files += 1;
         let path = dir.join(format!("{}.{ext}", self.files));
-        std::fs::write(&path, bytes).ok()?;
+        ppew_ui::files::write_scratch(&path, &bytes).ok()?;
         Some(path)
     }
 
@@ -311,7 +311,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.leave();
         if let Some(d) = &self.dir {
-            let _ = std::fs::remove_dir_all(d);
+            let _ = ppew_ui::files::remove_dir_all(d);
         }
     }
 }
@@ -353,7 +353,7 @@ fn sweep_stale(base: &Path, age: std::time::Duration) {
             .and_then(|t| t.elapsed().ok())
             .is_some_and(|el| el >= age);
         if m.is_dir() && old {
-            let _ = std::fs::remove_dir_all(e.path());
+            let _ = ppew_ui::files::remove_dir_all(e.path());
         }
     }
 }

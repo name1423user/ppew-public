@@ -3,6 +3,8 @@
 //! 開く = ファイル読み込み + 解釈 + 1ページ目の描画（画面に渡す BMP まで）を 5 回測り中央値を出す。
 //! 出すのはページ数・時間・RSS だけ（資料の文字は出さない）。
 
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
+
 #[path = "../page_view/mod.rs"]
 #[allow(dead_code)]
 mod page_view;

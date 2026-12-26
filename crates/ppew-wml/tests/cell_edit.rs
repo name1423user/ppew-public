@@ -1,4 +1,5 @@
 //! 表のセルの中の編集（UI-2i）: 本文と同じ編集・元に戻す・保存の往復・キャレットと点の行き来。
+#![allow(clippy::disallowed_methods)]
 use ppew_core::display_list::DisplayItem;
 use ppew_core::package::{Limits, Package, open_package_bytes};
 use ppew_wml::cell_edit::{CellAt, cell_range};

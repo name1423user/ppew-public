@@ -1,5 +1,6 @@
 //! 文字の枠のカーソル・当たり判定・選択範囲・行移動（ppew_core::layout::TextBoxLayout、M3-T03）。
 //! 同梱フォントだけを使い、座標はスナップショット（`tests/snapshots/text_edit_*.txt`）で固定する。
+#![allow(clippy::disallowed_methods)]
 
 #[allow(dead_code)] // 描画命令の要約は使わない
 mod common;

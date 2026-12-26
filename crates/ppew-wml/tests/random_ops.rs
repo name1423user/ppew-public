@@ -1,5 +1,6 @@
 //! 操作を無作為に混ぜて、保存して開き直しても中身が変わらず、全部戻すと元どおりになることを確かめる。
 //! 種（seed）で再現できる。回数は `PPEW_FUZZ_N`（既定 100）、1つだけなら `PPEW_FUZZ_SEED`。
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 

@@ -4,6 +4,7 @@
 //! 見本ごとに 開く → 保存 → もう一度 package で開き、部品一覧が同じで、全部品のバイト列が同じことを
 //! 確かめる（D-008）。`same_xml` は部品を書き直すテスト（グラフの編集など）で、要素・属性・文字・順序と
 //! 名前空間宣言が保たれているかを見るのに使う。
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 #[path = "roundtrip/edits.rs"]
@@ -113,7 +114,7 @@ fn roundtrip(path: &Path, dir: &Path) {
     let limits = Limits::default();
     let before = open_package(path, &limits).unwrap();
     let out = dir.join(&name);
-    save_unchanged(&before, &out).unwrap();
+    save_unchanged(&before, &out, ppew_core::fsio::Existing::Own).unwrap();
     let after = open_package(&out, &limits).unwrap();
     let rewritten = compare(&name, &before, &after);
     // 自前の保存層（D-008）は変えていない部品を元の圧縮データのまま写すので、全部品がバイト単位で同じ
@@ -154,7 +155,7 @@ fn roundtrip_overwrite_in_place() {
     let file = dir.join("basic.pptx");
     std::fs::copy(common::fixture("basic.pptx"), &file).unwrap();
     let pkg = open_package(&file, &Limits::default()).unwrap();
-    save_unchanged(&pkg, &file).unwrap();
+    save_unchanged(&pkg, &file, ppew_core::fsio::Existing::Own).unwrap();
     let after = open_package(&file, &Limits::default()).unwrap();
     compare("basic.pptx", &pkg, &after);
     let names: Vec<_> = std::fs::read_dir(&dir)
@@ -172,7 +173,7 @@ fn roundtrip_save_failure_keeps_original() {
     let missing = common::temp_dir("roundtrip_fail")
         .join("no-such-dir")
         .join("x.pptx");
-    assert!(save_unchanged(&pkg, &missing).is_err());
+    assert!(save_unchanged(&pkg, &missing, ppew_core::fsio::Existing::Own).is_err());
     assert!(!missing.exists());
 }
 

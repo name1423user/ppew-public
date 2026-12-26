@@ -1,4 +1,5 @@
 //! UX-03（D-167）: つながった数字の部品を .pptx に足して、読み戻し、書き直す。
+#![allow(clippy::disallowed_methods)]
 
 use ppew_core::links::Link;
 use ppew_core::model::Presentation;
@@ -18,7 +19,12 @@ fn links_survive_save_and_reopen() {
     let first = dir.join("a.pptx");
     let second = dir.join("b.pptx");
     let third = dir.join("c.pptx");
-    ppew_ooxml::save_presentation_new(&Presentation::default(), &first).unwrap();
+    ppew_ooxml::save_presentation_new(
+        &Presentation::default(),
+        &first,
+        ppew_core::fsio::Existing::Own,
+    )
+    .unwrap();
     let (pkg, pres) = open(&first);
     assert!(load_links(&pkg).is_empty());
 
@@ -31,7 +37,16 @@ fn links_survive_save_and_reopen() {
     };
     let save = |pkg: &Package, pres: &Presentation, link: &Link, to: &std::path::Path| {
         let links = std::slice::from_ref(link);
-        save_presentation_linked(pkg, pres, pres, Some(links), to, |_| Ok(())).unwrap();
+        save_presentation_linked(
+            pkg,
+            pres,
+            pres,
+            Some(links),
+            to,
+            ppew_core::fsio::Existing::Own,
+            |_| Ok(()),
+        )
+        .unwrap();
     };
     save(&pkg, &pres, &link, &second);
     let (pkg, pres) = open(&second);

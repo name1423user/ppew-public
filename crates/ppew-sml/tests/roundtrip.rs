@@ -1,4 +1,5 @@
 //! POC-002: 往復保存。IronCalc が保持しない部品・要素が、保存後も元のまま残ること。
+#![allow(clippy::disallowed_methods)]
 
 use ppew_core::package::{Limits, open_package_bytes};
 use ppew_sml::{open_xlsx_bytes, save_xlsx_preserving};

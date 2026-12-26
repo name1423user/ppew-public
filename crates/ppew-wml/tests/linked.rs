@@ -1,4 +1,5 @@
 //! UX-03（D-167）: つながった数字を貼る・保存して読み戻す・直す・元に戻す。
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::{mini_docx, part_text, read_parts};

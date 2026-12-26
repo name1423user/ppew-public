@@ -63,8 +63,12 @@ pub fn is_draft(path: &std::path::Path) -> bool {
 pub fn new_draft() -> Result<PathBuf, String> {
     let dir = drafts_dir().ok_or("控えの場所が分かりません")?;
     let draft = ppew_ui::drafts::Draft::new(&dir, "pptx").map_err(|e| e.to_string())?;
-    ppew_ooxml::save_presentation_new(&crate::slide_ops::blank_deck(), draft.path())
-        .map_err(|e| classify(&e).message)?;
+    ppew_ooxml::save_presentation_new(
+        &crate::slide_ops::blank_deck(),
+        draft.path(),
+        ppew_ui::files::Existing::Own,
+    )
+    .map_err(|e| classify(&e).message)?;
     Ok(draft.path().to_path_buf())
 }
 
@@ -214,6 +218,11 @@ impl Autosave {
         if !ok {
             self.stopped = Some(MSG_NO_BACKUP.into());
         }
+    }
+
+    /// 保存先が別のファイルに変わった: 控えはそのファイルで取り直す（呼ぶ側が `start_backup`）。
+    pub fn moved(&mut self) {
+        self.backed_up = false;
     }
 
     /// 開いた場所に書けない。自動保存を止めて別名保存を促す（手での保存は試せる）。
@@ -621,7 +630,14 @@ mod tests {
         if let Some(path) = std::env::var_os(CHILD) {
             loop {
                 for pres in [&edited, &base] {
-                    ppew_ooxml::save_presentation(&pkg, &base, pres, &path).unwrap();
+                    ppew_ooxml::save_presentation(
+                        &pkg,
+                        &base,
+                        pres,
+                        &path,
+                        ppew_ui::files::Existing::Own,
+                    )
+                    .unwrap();
                 }
             }
         }
@@ -670,14 +686,22 @@ mod tests {
         // 書けない先（フォルダが無い）: 本体（別の場所）は変わらず、失敗は再試行の文言になる。
         let path = dir.join("main.pptx");
         fs::write(&path, &original).unwrap();
-        let e = ppew_ooxml::save_presentation(&pkg, &base, &moved(&base), dir.join("no/x.pptx"))
-            .unwrap_err();
+        let e = ppew_ooxml::save_presentation(
+            &pkg,
+            &base,
+            &moved(&base),
+            dir.join("no/x.pptx"),
+            ppew_ui::files::Existing::Own,
+        )
+        .unwrap_err();
         assert_eq!(classify(&e).message, MSG_FAILED);
         assert_eq!(fs::read(&path).unwrap(), original);
         // 保存できた後も、同じ pkg・base で何度でも保存できる（D-015: 差し替えない）。
         let edited = moved(&base);
-        ppew_ooxml::save_presentation(&pkg, &base, &edited, &path).unwrap();
-        ppew_ooxml::save_presentation(&pkg, &base, &edited, &path).unwrap();
+        ppew_ooxml::save_presentation(&pkg, &base, &edited, &path, ppew_ui::files::Existing::Own)
+            .unwrap();
+        ppew_ooxml::save_presentation(&pkg, &base, &edited, &path, ppew_ui::files::Existing::Own)
+            .unwrap();
         let (_, reread) = load(&fs::read(&path).unwrap());
         let x = |p: &Presentation| {
             p.slides

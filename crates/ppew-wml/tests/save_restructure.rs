@@ -1,6 +1,7 @@
 //! UI-2k: リンク・フィールド・変更履歴などのある段落で、段落を割る・つなぐ・中身を消す操作を
 //! すべての位置に当てて、保存 → 開き直しで画面と同じになることを確かめる。
 //! 文字の種類ごとに違う字を使い、保存した XML でその字が元の入れ物の中にあることも見る。
+#![allow(clippy::disallowed_methods)]
 mod common;
 use common::*;
 use ppew_core::package::{Limits, Package, open_package_bytes};

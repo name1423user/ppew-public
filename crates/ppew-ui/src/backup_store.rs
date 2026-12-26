@@ -4,11 +4,11 @@
 //! 塊に分けて `chunks/<塊の SHA-256>` に置き、控えのファイルは塊の一覧に差し替える。読む前に [`unpack`]
 //! で元のバイト列に戻す（前の形の控えはそのままなので何もしない）。
 
+use ppew_core::fsio;
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
@@ -72,38 +72,14 @@ fn is_packed(path: &Path) -> io::Result<bool> {
     Ok(head == MAGIC)
 }
 
-/// `dest` と同じフォルダの一時ファイルに `fill` で書き、ディスクに書き切ってから差し替える。
-fn replace(dest: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let name = dest.file_name().unwrap_or_default().to_string_lossy();
-    let partial = dest.with_file_name(format!(
-        ".{name}.{}.{}.partial",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    let done = File::create(&partial)
-        .and_then(|mut f| {
-            fill(&mut f)?;
-            f.sync_all()
-        })
-        .and_then(|()| fs::rename(&partial, dest));
-    if done.is_err() {
-        let _ = fs::remove_file(&partial);
-    }
-    done
-}
-
 /// 塊を置いて名前（SHA-256）を返す。同じ中身が既にあれば、片付けの対象にならないよう時刻だけ新しくする。
 fn store(chunks: &Path, data: &[u8]) -> io::Result<String> {
     let name = digest(data);
     let path = chunks.join(&name);
     if fs::read(&path).is_ok_and(|old| old == data) {
-        File::options()
-            .write(true)
-            .open(&path)?
-            .set_modified(SystemTime::now())?;
+        fsio::open_own(&path)?.set_modified(SystemTime::now())?;
     } else {
-        replace(&path, |f| f.write_all(data))?;
+        fsio::write_own(&path, |f| f.write_all(data))?;
     }
     Ok(name)
 }
@@ -133,7 +109,7 @@ pub(crate) fn pack(path: &Path) -> io::Result<()> {
         buf.drain(..n);
     }
     let head = format!("{} {len}\n", hex(whole));
-    replace(path, |f| {
+    fsio::write_own(path, |f| {
         f.write_all(MAGIC)?;
         f.write_all(head.as_bytes())?;
         f.write_all(list.as_bytes())
@@ -168,7 +144,7 @@ pub fn unpack(path: &Path) -> io::Result<()> {
     }
     let all = entries(path)?;
     let chunks: PathBuf = path.with_file_name("chunks");
-    replace(path, |f| {
+    fsio::write_own(path, |f| {
         let (mut whole, mut len) = (Sha256::new(), 0u64);
         for (name, n) in &all[1..] {
             let data = fs::read(chunks.join(name))?;
@@ -206,7 +182,7 @@ pub(crate) fn sweep(backups: &[PathBuf], dir: &Path, now: SystemTime) -> io::Res
             .checked_add(GRACE)
             .is_some_and(|t| t < now);
         if old && !e.file_name().to_str().is_some_and(|n| used.contains(n)) {
-            fs::remove_file(e.path())?;
+            fsio::remove_file(e.path())?;
         }
     }
     Ok(())

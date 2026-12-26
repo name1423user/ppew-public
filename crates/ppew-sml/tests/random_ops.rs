@@ -4,6 +4,7 @@
 //!
 //! 残っている差（中身は消えない）: 無いシートを指す数式（`=Sheet1!A1`）は、ずらした参照や `#REF!`
 //! が保存されず元の文字になることがある（12,000 通りで 4 件）。
+#![allow(clippy::disallowed_methods)]
 
 use std::fmt::Write as _;
 use std::sync::Arc;

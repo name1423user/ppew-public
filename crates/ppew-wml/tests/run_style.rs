@@ -1,4 +1,5 @@
 //! WR-engine4: ランのフォント・大きさ・文字色（`Edit::SetRunStyle`）。
+#![allow(clippy::disallowed_methods)]
 mod common;
 use common::*;
 use ppew_core::package::{Limits, open_package_bytes};

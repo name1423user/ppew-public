@@ -1,5 +1,6 @@
 //! M4-T02: .ppt から開いた資料を .pptx として書き出す（D-012）。
 //! 書き出し → 自分の読み込みで読み直し、スライド数・図形・文字・表（.ppt ではセルのグループ）が一致すること。
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 
@@ -118,7 +119,10 @@ fn export_writes_charts_and_file() {
     let dir = std::env::temp_dir().join(format!("ppew-export-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("out.pptx");
-    assert_eq!(save_presentation_new(&src, &path).unwrap(), unreadable);
+    assert_eq!(
+        save_presentation_new(&src, &path, ppew_core::fsio::Existing::Own).unwrap(),
+        unreadable
+    );
     let back = load_presentation(
         &open_package_bytes(std::fs::read(&path).unwrap(), &Limits::default()).unwrap(),
     )

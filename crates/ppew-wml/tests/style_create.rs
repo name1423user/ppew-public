@@ -1,4 +1,5 @@
 //! 新しいスタイルを作る・スタイルに反映: 元に戻す・保存して開き直す。
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 

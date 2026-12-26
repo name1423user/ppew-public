@@ -802,7 +802,9 @@ fn copy_version(from: &Path, current: &Path, to: PathBuf) -> Result<PathBuf, &'s
     if to.exists() {
         autosave::make_backup(&to).map_err(|_| autosave::ERR_BACKUP)?;
     }
-    match files::write_unless_changed(&to, known, |f| f.write_all(&bytes)) {
+    match files::write_unless_changed(&to, known, ppew_ui::files::Existing::BackedUp, |f| {
+        f.write_all(&bytes)
+    }) {
         Ok(files::Saved::Done(_)) => Ok(to),
         _ => Err(autosave::ERR_SAVE),
     }

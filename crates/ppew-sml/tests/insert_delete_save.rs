@@ -1,5 +1,6 @@
 //! SH-M5-1c（D-045）: 行・列の挿入削除の保存。見本 struct_save.xlsx は scripts/make_fixtures.py の struct_save
 //! （Data: 値・式・共有の式・表・結合・条件付き書式・入力規則・リンク・コメント・グラフ。Other: Data を指す式）。
+#![allow(clippy::disallowed_methods)]
 
 use ppew_core::package::{Limits, open_package_bytes};
 use ppew_sml::*;

@@ -1,6 +1,7 @@
 //! 行・列の挿入削除とシートの操作を、どの順で何度混ぜても保存できる（D-179）。
 //! 見本 struct_save.xlsx（Data・Other）に、Data を指す条件付き書式・入力規則・名前の式を Other へ足して使う。
 //! 参照先は、試験の中で別に計算した位置（`Track`）と XML の文字を比べる。
+#![allow(clippy::disallowed_methods)]
 
 use ppew_core::package::{Limits, open_package_bytes};
 use ppew_sml::*;

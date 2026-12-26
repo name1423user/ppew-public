@@ -2,6 +2,7 @@
 //!
 //! 書き出し: `PPEW_WRITE_PDF_FIXTURES=<dir> cargo test -p ppew-pdfcore --test fixtures`
 //! （pdfinfo・pdftotext での確認や pdf-bench-open 用。生成物はコミットしない）。
+#![allow(clippy::disallowed_methods)]
 
 use ppew_pdfcore::load::{Limits, open_hayro, open_lopdf};
 

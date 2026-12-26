@@ -1,4 +1,5 @@
 //! 表の上の写真の追加・移動・削除と保存（`cargo test -p ppew-sml picture_`）。画像はこの中の自作の 1x1 の PNG。
+#![allow(clippy::disallowed_methods)]
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};

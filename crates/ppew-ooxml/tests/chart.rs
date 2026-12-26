@@ -1,5 +1,6 @@
 //! M1-T06: グラフの読み取りと数値の往復（POC-003）。
 //! `cargo test -p ppew-ooxml chart_edit_roundtrip`（PowerPoint での確認は手動）
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 
@@ -92,7 +93,7 @@ fn chart_edit_roundtrip() {
 
     let dir = common::temp_dir("chart_edit");
     let out = dir.join("charts.pptx");
-    save_with_changes(&before, &changes, &out).unwrap();
+    save_with_changes(&before, &changes, &out, ppew_core::fsio::Existing::Own).unwrap();
     let after = open_package(&out, &Limits::default()).unwrap();
 
     // グラフ（資料モデル）が新しい値になっている

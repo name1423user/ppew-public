@@ -3,6 +3,7 @@
 //!
 //! 自作の .ppt（`tests/fixtures/*.ppt`）は、自作の .pptx を LibreOffice で変換したもの:
 //! `soffice --headless --convert-to ppt --outdir tests/fixtures tests/fixtures/{basic,fidelity,50slides,charts}.pptx`
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 

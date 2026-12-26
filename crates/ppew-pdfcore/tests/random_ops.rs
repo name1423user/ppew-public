@@ -3,6 +3,7 @@
 //! 失敗したら種と操作の並びを出す。
 
 #![allow(dead_code)]
+#![allow(clippy::disallowed_methods)]
 
 #[path = "fixtures.rs"]
 mod fx;

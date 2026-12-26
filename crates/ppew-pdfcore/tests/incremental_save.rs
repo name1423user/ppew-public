@@ -3,6 +3,7 @@
 //! メモリ: `PPEW_RSS_PAGES=<ページ数> /usr/bin/time -l <テストの実行ファイル> --ignored --exact incremental_save_rss_of_a_large_document --nocapture`
 
 #![allow(dead_code)]
+#![allow(clippy::disallowed_methods)]
 
 #[path = "fixtures.rs"]
 mod fx;

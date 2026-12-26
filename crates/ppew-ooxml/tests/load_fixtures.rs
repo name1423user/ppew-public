@@ -1,5 +1,6 @@
 //! M1-T02: 見本を資料モデルにする（POC-001）。
 //! `PPEW_FIXTURES=~/ppew-fixtures cargo test -p ppew-ooxml load_fixtures`
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 

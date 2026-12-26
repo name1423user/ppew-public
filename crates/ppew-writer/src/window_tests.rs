@@ -1718,3 +1718,13 @@ fn pdf_export_and_version_copy_do_not_overwrite_a_renamed_target() {
     let _ = std::fs::remove_file(pdf);
     let _ = std::fs::remove_file(docx);
 }
+
+/// 外で消された文書は、編集していなくても聞かずに閉じない。
+#[test]
+fn closing_a_document_deleted_outside_asks_first() {
+    let mut a = App::new("close-deleted", "本文");
+    std::fs::remove_file(&a.desk.path).unwrap();
+    assert!(!a.update(|v, _, cx| v.request_close(cx)));
+    let why = Some(Some(ppew_ui::files::MSG_MISSING.to_string()));
+    assert!(a.read(|v| v.close_ask == why));
+}

@@ -1,6 +1,7 @@
 //! 段落の文字の編集（PD-M1-7b、POC-003）。見本は自作（`fixtures.rs`）。
 
 #![allow(dead_code)]
+#![allow(clippy::disallowed_methods)]
 
 #[path = "fixtures.rs"]
 mod fx;
