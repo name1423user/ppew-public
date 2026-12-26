@@ -706,6 +706,12 @@ impl PdfApp {
                             let p = pw.as_ref().map(|p| p.as_str());
                             let (report, fields) = signature_ui::verify::check_and_fields(&data, p);
                             let (lock, copy_blocked) = password_dialog::lock_and_copy(&data, p);
+                            // 追記できない PDF は、編集させてから保存で失敗させない。
+                            let lock = lock.or_else(|| {
+                                let limits = ppew_pdfcore::load::Limits::default();
+                                (!ppew_pdfcore::save::can_append(&data, p, &limits))
+                                    .then_some(password_dialog::NO_APPEND_TEXT)
+                            });
                             (
                                 report,
                                 lock,
@@ -1977,12 +1983,16 @@ impl PdfApp {
                 let geom = page_geom(v, q.created.annotation.page);
                 self.annot.fit_pending(mode, &geom);
             }
+            self.annot.status = None;
             self.annot.confirm_text(mode);
         } else {
             self.annot.pending = None;
         }
         if self.annot.pending.is_some() {
-            self.error = Some("この本文は追加できません。短くしてください");
+            self.error = Some(match self.annot.status {
+                Some(t) => t,
+                None => "この本文は追加できません。短くしてください",
+            });
         } else if self.field == Field::AnnotText {
             self.field = Field::None;
         }

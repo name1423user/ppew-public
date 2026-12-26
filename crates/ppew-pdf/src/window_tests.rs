@@ -876,22 +876,29 @@ fn window_encrypted_form_without_permission_cannot_be_filled() {
 
 /// 2ページで、1ページ目に2ページ目へのリンクとマーカー。
 fn linked_pdf() -> Vec<u8> {
-    let mut s = String::from("%PDF-1.7\n");
-    for (n, body) in [
-        "<< /Type /Catalog /Pages 2 0 R >>",
-        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [5 0 R 6 0 R] >>",
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
-        "<< /Type /Annot /Subtype /Link /Rect [50 700 250 750] /Dest [4 0 R /XYZ 0 400 0] >>",
-        "<< /Type /Annot /Subtype /Highlight /Rect [50 500 250 520] /C [1 0.9 0] /Contents (memo) >>",
-    ]
-    .iter()
-    .enumerate()
-    {
-        s += &format!("{} 0 obj\n{body}\nendobj\n", n + 1);
-    }
-    s += "trailer\n<< /Root 1 0 R /Size 7 >>\n";
-    s.into_bytes()
+    pdf_of(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [5 0 R 6 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+            "<< /Type /Annot /Subtype /Link /Rect [50 700 250 750] /Dest [4 0 R /XYZ 0 400 0] >>",
+            "<< /Type /Annot /Subtype /Highlight /Rect [50 500 250 520] /C [1 0.9 0] /Contents (memo) >>",
+        ]
+        .map(String::from),
+    )
+}
+
+/// xref の無い PDF（開けるが追記保存できない）。
+fn no_xref_pdf() -> Vec<u8> {
+    let mut s = linked_pdf();
+    let end = s
+        .windows(5)
+        .rposition(|w| w == b"\nxref")
+        .unwrap_or(s.len());
+    s.truncate(end);
+    s.extend_from_slice(b"\ntrailer\n<< /Root 1 0 R /Size 7 >>\n");
+    s
 }
 
 #[test]
@@ -1331,4 +1338,42 @@ fn window_every_whole_file_rewrite_keeps_a_backup() {
     win.settle();
     assert_eq!(std::fs::read(&path).unwrap(), first);
     assert!(kept(&second), "戻す前の内容");
+}
+
+#[test]
+fn window_text_note_with_a_missing_glyph_is_refused_when_confirmed() {
+    let (mut win, _dir) = opened("noglyph");
+    win.update(|v, _, cx| {
+        let State::Ready(view) = &v.state else {
+            return;
+        };
+        let geom = crate::page_geom(view, 0);
+        v.annot.type_at(Tool::Text, &geom, 0, [5.0, 5.0]);
+        v.field = crate::Field::AnnotText;
+        v.annot
+            .pending
+            .as_mut()
+            .unwrap()
+            .input
+            .replace_multiline(None, "a\u{1F600}");
+        v.annot_text_done(true, cx);
+    });
+    assert_eq!(live_count(&win), 0);
+    assert!(win.read(|v| v.annot.pending.is_some()), "打った文は残る");
+    assert_eq!(
+        win.read(|v| v.error),
+        Some(crate::annotate_ui::MSG_NO_GLYPH)
+    );
+}
+
+#[test]
+fn window_pdf_that_cannot_be_appended_is_locked_on_open() {
+    let path = desk("noxref").join("a.pdf");
+    std::fs::write(&path, no_xref_pdf()).unwrap();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(path), cx));
+    win.settle();
+    assert_eq!(
+        win.read(|v| v.lock),
+        Some(crate::password_dialog::NO_APPEND_TEXT)
+    );
 }

@@ -5,7 +5,7 @@
 use ppew_pdfcore::edit::{History, Op};
 use ppew_pdfcore::model::{Change, Entry, Model, Page};
 use ppew_pdfcore::save::{
-    Annotation, AnnotationKind, Geometry, LineEnding, MAX_INK_POINTS, STAMP_NAMES,
+    Annotation, AnnotationKind, Geometry, LineEnding, MAX_INK_POINTS, STAMP_NAMES, missing_glyph,
 };
 use ppew_pdfcore::text_edit::TextLine;
 use ppew_ui::line_input::LineInput;
@@ -677,6 +677,10 @@ fn parse_number(s: &str) -> Option<f32> {
     half.trim().parse::<f32>().ok().filter(|v| v.is_finite())
 }
 
+/// 同梱フォントに無い字があるときの文。
+pub const MSG_NO_GLYPH: &str =
+    "この本文には同梱のフォントに無い字（絵文字など）があります。その字を消してください";
+
 /// 注釈まわりの画面の状態。確定した注釈は `model` に入り、保存（2d の `save_changes`）は後の手順で配線する。
 #[derive(Default)]
 pub struct AnnotState {
@@ -861,6 +865,10 @@ impl AnnotState {
         };
         let mut a = p.created.annotation.clone();
         let text = p.input.committed();
+        if a.kind == AnnotationKind::FreeText && missing_glyph(&text).is_some() {
+            self.status = Some(MSG_NO_GLYPH);
+            return false;
+        }
         if let Some(index) = p.edit {
             let empty = a.kind == AnnotationKind::FreeText && text.trim().is_empty();
             if empty {
@@ -1132,6 +1140,10 @@ impl AnnotState {
                     .is_some_and(|a| a.value.kind == AnnotationKind::FreeText);
                 if free && text.trim().is_empty() {
                     return Err(MSG_EMPTY_TEXT);
+                }
+                if free && missing_glyph(&text).is_some() {
+                    self.edit = Some(e);
+                    return Err(MSG_NO_GLYPH);
                 }
                 Op::SetAnnotationContents {
                     index,
