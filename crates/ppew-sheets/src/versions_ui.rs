@@ -326,6 +326,7 @@ impl SheetsApp {
         old.reader = false;
         old.version_marks.clear();
         old.file = live.file.take();
+        old.draft = live.draft.take();
         old.edits = live.edits + 1;
         old.notice = Some(RESTORED.into());
         *live = old;

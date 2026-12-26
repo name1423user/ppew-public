@@ -1,5 +1,7 @@
-//! 一度も保存していない新しい表の控え（`PPEWSheets/drafts`）。Writer・Slides と同じ決まり（`ppew_ui::drafts`）。
-//! 落ちても次の起動の画面から戻せる。保存するか「保存せずに閉じる」を選んだら消す。自動では消さない。
+//! 本体のファイルに全部は書けていない表の控え（`PPEWSheets/drafts`）。Writer・Slides と同じ仕組み（`ppew_ui::drafts`）。
+//! 一度も保存していない新しい表と、自動保存が書けない本（.xls・上書きしない CSV・書けない場所・外で変更されて選択待ち・
+//! CSV に残らない変更）が対象。控えは .xlsx で、元のファイルには触れない。落ちても次の起動の画面から戻せ、
+//! 戻した表は名前の無い表（別名で保存）。本体に全部書けたか「保存せずに閉じる」を選んだら消す。自動では消さない。
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,13 +20,38 @@ pub fn list(dir: Option<&Path>) -> Vec<(PathBuf, u128)> {
 }
 
 impl Book {
-    /// 控えにまだ無い編集がある新しい表。
+    /// 本体に全部は書けていない編集があり、控えにまだ無い。
     pub fn draft_pending(&self) -> bool {
-        self.unsaved_new()
+        let needed = match &self.file {
+            None => self.unsaved_new(),
+            Some(f) => {
+                self.doc.as_ref().is_some_and(|d| d.csv_drops())
+                    || f.autosave.not_saved().is_some()
+                    // 閲覧モードは自動保存しない。
+                    || (self.reader && f.autosave.dirty())
+            }
+        };
+        needed
+            && !self.discarded
             && self
                 .draft
                 .as_ref()
                 .is_none_or(|(_, at)| *at != Some(self.edits))
+    }
+
+    /// 本体に全部書けていれば控えを消す。
+    pub fn prune_draft(&mut self) {
+        let unsaved = match &self.file {
+            None => self.unsaved_new(),
+            Some(f) => {
+                f.seen_edits != self.edits
+                    || f.autosave.dirty()
+                    || self.doc.as_ref().is_some_and(|d| d.csv_drops())
+            }
+        };
+        if !unsaved {
+            self.discard_draft();
+        }
     }
 
     /// 編集 `edits` の時点の中身を控えに書く。
@@ -42,12 +69,13 @@ impl Book {
     /// 控えから戻した本にする: 題名の無い未保存の表で、次の編集までは控えを書き直さない。
     pub fn restored(&mut self, draft: Draft) {
         self.edits = 1;
-        self.draft_seen = 1;
+        self.draft_seen = Some(1);
         self.draft = Some((draft, Some(1)));
     }
 
-    /// 保存した・捨てると決めた時に控えを消す。
+    /// 控えを消す。
     pub fn discard_draft(&mut self) {
+        self.draft_seen = None;
         if let Some((draft, _)) = self.draft.take() {
             draft.remove();
         }

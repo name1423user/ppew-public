@@ -157,6 +157,8 @@ struct SheetsApp {
     chart_prep: (u64, Vec<Option<Rc<chart_paint::Prepared>>>),
     /// 予約した自動保存（捨てると取り消し）と、開いているファイルの見張り。
     autosave_task: Option<gpui::Task<()>>,
+    /// 予約した控えの書き込み（`drafts`）。
+    draft_task: Option<gpui::Task<()>>,
     watch_task: Option<gpui::Task<()>>,
     /// 閉じる途中（保存を待つ・問いを出している）。重ねて閉じる頼みは待たせる。
     closing: Option<(save_view::Intent, gpui::AnyWindowHandle)>,
@@ -202,6 +204,7 @@ impl SheetsApp {
             chart_fonts: Default::default(),
             chart_prep: Default::default(),
             autosave_task: None,
+            draft_task: None,
             watch_task: None,
             closing: None,
             close_ask: None,
@@ -281,6 +284,7 @@ impl SheetsApp {
         self.phase = Phase::Loading;
         self.versions = None;
         self.autosave_task = None;
+        self.draft_task = None;
         self.watch_task = None;
         cx.notify();
         // 控えは、ほかの窓が持っていたら開かない（二重に書かない）。
