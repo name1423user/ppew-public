@@ -488,9 +488,11 @@ impl Autosave {
     /// 保存が終わった。失敗の理由は次に保存できるまで残り、`not_saved` で画面に出す。
     pub fn finished(&mut self, token: u64, result: Result<(), Failure>) {
         self.saving = None;
-        self.saving_as = false;
+        let saved_as = std::mem::take(&mut self.saving_as);
         match result {
             Ok(()) => {
+                // 別の場所に書いた: 控えはそのファイルで取り直す（呼ぶ側が `file_opened`）。
+                self.backed_up &= !saved_as;
                 self.saved = token;
                 self.failed = None;
                 self.stopped = None;
@@ -1204,6 +1206,7 @@ mod tests {
         a.edited(Instant::now());
         assert!(!a.quit_rewrite());
         a.finished(token, Ok(()));
+        a.backup_done(true); // 別名保存の後は、書いた先の控えを取り直す。
         let token = a.begin().unwrap();
         a.edited(Instant::now());
         assert!(a.quit_rewrite(), "別名保存の印は終わると消える");

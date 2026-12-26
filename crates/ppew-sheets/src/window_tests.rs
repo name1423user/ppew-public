@@ -1339,3 +1339,33 @@ fn draft_of_an_xls_stays_until_saved_as_xlsx() {
     assert_eq!(std::fs::read(path).unwrap(), original);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// 控えを作れないまま別名で保存しても、自動保存は黙って止まらない（書いた先の控えを取り直す）。
+#[test]
+fn autosave_resumes_after_save_as_when_the_backup_had_failed() {
+    let (w, dir, path) = open_with_backups("save-as-backup");
+    drop(w);
+    // 控えのフォルダの場所にファイルを置いて、控えを作れなくする。
+    std::fs::remove_dir_all(dir.join("backups")).unwrap();
+    std::fs::write(dir.join("backups"), b"x").unwrap();
+    let mut w = open_file(&dir, path);
+    std::fs::remove_file(dir.join("backups")).unwrap();
+    let to = dir.join("copy.xlsx");
+    w.update(|v, window, cx| v.run_command(crate::command_palette::Command::SaveAs, window, cx));
+    let chosen = to.clone();
+    w.cx.simulate_new_path_selection(move |_| Some(chosen));
+    w.settle();
+    type_in_a1(&mut w, "43");
+    w.settle();
+    // 自動保存の時刻は実時計なので、予約の条件を見てから ⌘S で書く。
+    let due = book(&w, |b| {
+        let later = std::time::Instant::now() + crate::autosave::DELAY;
+        b.file.as_ref().is_some_and(|f| f.autosave.due(later))
+    });
+    assert!(due, "自動保存が止まっている");
+    w.keys("secondary-s");
+    w.settle();
+    let wb = ppew_sml::open_bytes(&std::fs::read(&to).unwrap()).unwrap();
+    assert_eq!(wb.cell_input(0, 1, 1), "43");
+    std::fs::remove_dir_all(dir).unwrap();
+}

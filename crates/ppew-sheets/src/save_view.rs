@@ -872,8 +872,8 @@ impl SheetsApp {
                         f.path = path;
                         f.saved(stamp);
                         f.autosave.finished(token, Ok(()));
-                        // 書けた場所なので、書けない場所の止めも解けている。
-                        v.start_watch(cx);
+                        // 書けた先の控えを取り直して見張る（前の控えの失敗・作成中は持ち越さない）。
+                        v.file_opened(cx);
                     }
                     Ok(Saved::External(_)) => {
                         f.autosave.cancelled();
