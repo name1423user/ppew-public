@@ -12,6 +12,7 @@ mod csv;
 mod diff;
 mod dup_copy;
 mod edit;
+mod exact;
 mod explain;
 mod external;
 mod fn_case;
@@ -56,6 +57,7 @@ pub use edit::{
     PIVOT_MAX_CELLS, PasteKind, PivotDest, ROW_HEIGHT_MAX, SHEET_NAME_MAX_CHARS, SORT_MAX_KEYS,
     SortKey, TextFilter, UNDO_LIMIT, Validation, ValidationKind, ValidationOp, parse_tsv,
 };
+pub use exact::{ExactText, Mismatch, Precision};
 pub use explain::{Area, ChartUse, ExplainLimits, Explanation, Source};
 pub use external::external_links;
 pub use format::{
@@ -183,6 +185,8 @@ pub struct Workbook {
     past_names: BTreeSet<String>,
     /// 保存の仕方（保存できなくなる操作を断るため。save_gate.rs）。
     save_target: save_gate::SaveTarget,
+    /// 精度の設定と、正確な値の控え（exact.rs）。
+    precision: exact::State,
 }
 
 /// 評価しないセルの理由。
@@ -302,6 +306,7 @@ pub fn open_bytes(bytes: &[u8]) -> Result<Workbook, OpenError> {
 pub fn new_workbook() -> Result<Workbook, OpenError> {
     Ok(Workbook {
         save_target: Default::default(),
+        precision: Default::default(),
         past_names: Default::default(),
         model: Model::new_empty("book", "en", "UTC", "en").map_err(OpenError::Xlsx)?,
         dirty: BTreeSet::new(),
@@ -336,6 +341,7 @@ pub fn open_xlsx_vec_with(bytes: Vec<u8>, limits: &SmlLimits) -> Result<Workbook
         Model::from_workbook(wb, "en")
             .map(|model| Workbook {
                 save_target: Default::default(),
+                precision: Default::default(),
                 past_names: Default::default(),
                 model,
                 dirty: BTreeSet::new(),
@@ -363,6 +369,7 @@ pub fn open_xlsx_vec_with(bytes: Vec<u8>, limits: &SmlLimits) -> Result<Workbook
                 wb.read_sheet_extras(&pkg);
                 wb.keep_open_charts();
                 wb.read_pivots(&pkg, limits);
+                wb.read_precision(&pkg);
                 wb
             })
             .map_err(OpenError::Xlsx)
@@ -736,6 +743,7 @@ impl Workbook {
                 charts: self.charts.clone(),
                 pivots: self.pivots.clone(),
                 past_names: self.past_names.clone(),
+                precision: self.precision.copy(),
             })
         })?
     }
@@ -748,12 +756,14 @@ impl Workbook {
 
     /// 全数式を再計算する。
     pub fn recalculate(&mut self) -> Result<(), CalcPanicked> {
+        self.precision.forget();
         self.pin_frozen();
         catch_unwind(AssertUnwindSafe(|| self.model.evaluate())).map_err(|_| CalcPanicked)
     }
 
     /// `changed` のセルだけを変えた後の再計算。結果は `recalculate` と同じで、依存するセルだけを計算する。
     fn recalculate_changed(&mut self, changed: &[(u32, i32, i32)]) -> Result<(), CalcPanicked> {
+        self.precision.forget();
         self.pin_frozen();
         catch_unwind(AssertUnwindSafe(|| self.model.evaluate_changed(changed)))
             .map_err(|_| CalcPanicked)

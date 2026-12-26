@@ -91,6 +91,8 @@ pub enum Edit {
         col: i32,
         text: String,
     },
+    /// 精度の設定を変える（`Workbook::set_precision`）。
+    SetPrecision { precision: crate::Precision },
     /// データの掃除（`Workbook::apply_clean`）: セルに入力してから行を削除する。1歩で元に戻す。
     /// `delete_rows` は削除する行（入力する前の番号）。
     Clean {
@@ -516,6 +518,8 @@ struct SheetSnap {
     charts: Option<Vec<Vec<crate::chart::StoredChart>>>,
     /// 印刷設定の操作のときだけ、そのシートの設定。
     print: Option<crate::print::PrintSetupInfo>,
+    /// 精度の設定の操作のときだけ、前に選んでいた値。
+    precision: Option<Option<crate::Precision>>,
 }
 
 /// シートの控えの結合。
@@ -918,6 +922,7 @@ impl Workbook {
     /// 変えるセルが無い操作（空の `SetInputs`）は履歴に積まない。
     pub(crate) fn apply_unchecked(&mut self, edit: Edit) -> Result<Applied, String> {
         self.check_broken()?;
+        self.precision.forget();
         // mutants: equivalent — 索引を使うのは結合だけ。`!` を消すと結合のたびに索引を作り直すだけで結果は同じ（速さだけ）
         if !matches!(edit, Edit::Merge { .. }) {
             self.history.merge_idx = None;
@@ -1083,6 +1088,7 @@ impl Workbook {
     /// 再計算で IronCalc が落ちたら、戻す前の状態に戻して `Err`（履歴も変えない）。
     pub fn undo(&mut self) -> Result<Option<Applied>, String> {
         self.check_broken()?;
+        self.precision.forget();
         self.history.merge_idx = None;
         let Some(step) = self.history.undo.pop_back() else {
             return Ok(None);
@@ -1132,7 +1138,10 @@ impl Workbook {
             }
         }
         // セルの中身だけを戻すときは、依存するセルだけでよい
-        let recalc = if step.sheet.is_none() && step.wide.is_none() {
+        // 精度の設定は値を変えないので計算し直さない（RAND などが動かないように）
+        let recalc = if matches!(step.edit, Edit::SetPrecision { .. }) {
+            Ok(())
+        } else if step.sheet.is_none() && step.wide.is_none() {
             self.recalculate_slots(after.iter().chain(&step.before))
         } else {
             self.recalculate()
@@ -1157,6 +1166,7 @@ impl Workbook {
     /// 元に戻した操作をやり直す。やり直すものが無ければ `None`。
     pub fn redo(&mut self) -> Result<Option<Applied>, String> {
         self.check_broken()?;
+        self.precision.forget();
         self.history.merge_idx = None;
         let Some(step) = self.history.redo.pop() else {
             return Ok(None);
@@ -1295,6 +1305,11 @@ impl Workbook {
                 .collect(),
             Edit::SetFreeze { sheet, rows, cols } => return self.run_freeze(*sheet, *rows, *cols),
             Edit::SetPrint { sheet, setup } => return self.run_print(*sheet, setup),
+            Edit::SetPrecision { precision } => {
+                let mut snap = self.snap(0)?;
+                snap.precision = Some(self.swap_precision(Some(*precision)));
+                return Ok((Vec::new(), Some((0, snap))));
+            }
             Edit::SetColumnWidth { .. }
             | Edit::SetRowHeight { .. }
             | Edit::HideColumns { .. }
@@ -1730,6 +1745,7 @@ impl Workbook {
             pivots: None,
             charts: None,
             print: None,
+            precision: None,
         })
     }
 
@@ -1754,8 +1770,10 @@ impl Workbook {
             let slot = self.prints.get_mut(sheet as usize)?;
             Some(std::mem::replace(slot, p))
         });
+        let precision = snap.precision.map(|p| self.swap_precision(p));
         let ws = self.model.workbook.worksheet_mut(sheet)?;
         Ok(SheetSnap {
+            precision,
             print,
             pivots,
             charts,
@@ -2148,6 +2166,7 @@ impl Workbook {
             }
             Edit::MoveSheet { sheet, to } => sheet == to && (*sheet as usize) < ws.len(),
             Edit::SetPrint { sheet, setup } => self.print_setup(*sheet) == *setup,
+            Edit::SetPrecision { precision } => self.precision_noop(*precision),
             _ => false,
         }
     }
@@ -2541,10 +2560,12 @@ impl Workbook {
             || self.charts.iter().any(|c| !c.is_empty())
             || self.pivots.iter().any(|p| !p.is_empty())
             || self.prints.iter().any(|p| *p != Default::default())
+            || self.chosen_precision() == Some(crate::Precision::ExactView)
     }
 
     /// `from`（シートの並びは同じ）の `has_extras` の中身を、開いた後に足したものとして写す。
     pub(crate) fn take_extras(&mut self, from: &Workbook) {
+        self.swap_precision(from.chosen_precision());
         self.history.filters = from.history.filters.clone();
         self.history.validations = from.history.validations.clone();
         self.pivots = from.pivots.clone();
