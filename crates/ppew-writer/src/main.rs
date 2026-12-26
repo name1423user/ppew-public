@@ -695,13 +695,17 @@ impl WriterApp {
             let got = rx.await;
             let _ = this.update_in(cx, |v, window, cx| {
                 cx.notify();
-                let Some(mut path) = picked(got, &mut v.error) else {
+                let Some(path) = picked(got, &mut v.error) else {
                     return;
                 };
-                if path.extension().is_none() {
-                    path.set_extension("docx");
+                let Some(o) = v.open.as_mut() else {
+                    return;
+                };
+                let macros = o.input.editor().document().has_macros;
+                match autosave::save_as_target(path, macros, autosave::backup_dir().as_deref()) {
+                    Ok(path) => v.save_to(path, cx),
+                    Err(e) => o.message = Some(e),
                 }
-                v.save_to(path, cx);
                 if close && v.open.as_ref().is_some_and(|o| !o.save.dirty(o.input.rev)) {
                     window.remove_window();
                 }

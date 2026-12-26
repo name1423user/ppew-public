@@ -1666,3 +1666,28 @@ fn reloading_keeps_my_unsaved_edits_as_a_draft() {
     let text = crate::text_input::TextInput::new(doc, false).text();
     assert_eq!(text, mine);
 }
+
+#[test]
+fn save_as_adds_the_extension_and_keeps_what_it_replaces() {
+    let mut a = App::new("saveasext", "あいう");
+    let typed = a
+        .desk
+        .path
+        .with_file_name(format!("ppew-writer-{}-議事録 12.22", std::process::id()));
+    let real = std::path::PathBuf::from(format!("{}.docx", typed.display()));
+    // 選択画面の上書き確認を通っていない、同じ名前の別のファイル。
+    std::fs::write(&real, b"someone else").unwrap();
+    a.update(|v, w, cx| v.save_as(w, cx));
+    a.cx.simulate_new_path_selection(|_| Some(typed.clone()));
+    a.settle();
+    assert!(!typed.exists());
+    assert_eq!(&std::fs::read(&real).unwrap()[..2], b"PK");
+    assert!(a.read(|v| v.open.as_ref().unwrap().save.path() == Some(real.as_path())));
+    let dir = crate::autosave::backup_dir().unwrap();
+    let kept = ppew_ui::files::versions_of(&dir, &real).unwrap();
+    assert!(
+        kept.iter()
+            .any(|(p, _)| std::fs::read(p).unwrap() == b"someone else")
+    );
+    let _ = std::fs::remove_file(&real);
+}

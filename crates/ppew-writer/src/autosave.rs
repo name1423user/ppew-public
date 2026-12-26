@@ -44,6 +44,8 @@ pub const MSG_NO_BACKUP: &str =
 pub const MSG_READONLY: &str = "この場所には保存できません。別名で保存してください";
 pub const MSG_MACRO_KEEP: &str =
     "マクロを含むため .docm のまま保存してください（マクロは消しません）";
+pub const MSG_NO_TARGET_BACKUP: &str =
+    "同じ名前のファイルの控えを取れないため、保存しませんでした。別の名前にしてください";
 pub const MSG_NO_PATH: &str = "保存先がまだありません。別名で保存してください";
 pub const MSG_MISMATCH: &str =
     "保存した内容が画面と合わないため、書き込みをやめました（元のファイルは残っています）";
@@ -117,6 +119,34 @@ struct Pending {
 pub fn overwrite_refusal(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     matches!(ext.as_str(), "doc" | "rtf").then_some(MSG_NO_OVERWRITE)
+}
+
+/// 別名で保存の選択画面で打たれた名前の行き先。書く形式の拡張子でなければ（「議事録 12.22」・拡張子なし）
+/// 後ろに足す。足した名前は選択画面の上書き確認を通っていないので、既にあれば先に控える。
+pub fn save_as_target(
+    typed: PathBuf,
+    has_macros: bool,
+    backups: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let word = typed
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("docx") || e.eq_ignore_ascii_case("docm"));
+    if word || text_kind(&typed).is_some() {
+        return Ok(typed);
+    }
+    let mut name = typed.into_os_string();
+    name.push(if has_macros { ".docm" } else { ".docx" });
+    let target = PathBuf::from(name);
+    if target.exists() {
+        let kept = backups.map(|d| {
+            backup_in(d, &target, SystemTime::now(), "writer", "docx")
+                .inspect_err(|e| eprintln!("控えを作れませんでした: {e}"))
+        });
+        if !matches!(kept, Some(Ok(_))) {
+            return Err(MSG_NO_TARGET_BACKUP.into());
+        }
+    }
+    Ok(target)
 }
 
 /// パスの文字列でなく実体が同じか（大文字小文字・シンボリックリンク・ハードリンク）。
