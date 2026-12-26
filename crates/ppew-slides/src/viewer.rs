@@ -18,7 +18,7 @@ use gpui::{
 use ppew_core::edit::{CellRange, History, Op};
 use ppew_core::layout::{FontSystem, layout_slide};
 use ppew_core::model::{Presentation, Rect as EmuRect, Slide};
-use ppew_core::package::Package;
+use ppew_core::package::{Package, open_package_bytes};
 use ppew_slides::autosave::{self, Autosave};
 use ppew_slides::canvas::paint::{
     FontRegistry, MARGIN, PreparedSlide, paint_slide, prepare_fonts, slide_rect,
@@ -176,22 +176,16 @@ impl Doc {
             .join("無題.pptx")
     }
 
-    /// 新しい資料に何も足していない（閉じる時に黙って控えを消してよい）。
+    /// 新しい資料が白紙の初期資料のまま（閉じる時に黙って控えを消してよい）。
+    /// 控えは書いて読み戻した姿なので、白紙も同じ道を通して比べる。比べられなければ偽（消さない）。
     fn blank(&self) -> bool {
-        let blank = ppew_slides::slide_ops::blank_deck();
-        self.presentation.slides.len() == 1
-            && self.presentation.slides[0].shapes.len() == blank.slides[0].shapes.len()
-            && self.presentation.slides[0]
-                .shapes
-                .iter()
-                .all(|s| match &s.kind {
-                    ppew_core::model::ShapeKind::Geometry(g) => g.text.as_ref().is_none_or(|t| {
-                        t.paragraphs
-                            .iter()
-                            .all(|p| p.runs.iter().all(|r| r.text.is_empty()))
-                    }),
-                    _ => false,
-                })
+        let fresh = ppew_ooxml::save_presentation_new_to_vec(&slide_ops::blank_deck())
+            .ok()
+            .and_then(|(bytes, _)| open_package_bytes(bytes, &Default::default()).ok())
+            .and_then(|pkg| ppew_ooxml::load_presentation(&pkg).ok());
+        fresh.is_some_and(|f| {
+            f.slide_size == self.presentation.slide_size && f.slides == self.presentation.slides
+        })
     }
 
     /// 写真1枚だけを選んでいるか。
@@ -559,6 +553,7 @@ impl Viewer {
             self.notice = None;
         }
         cx.notify();
+        let before = self.edits_now(cx);
         let ts = cx.text_system().clone();
         cx.spawn_in(window, async move |this, cx| {
             let (opened, path) = cx
@@ -585,9 +580,25 @@ impl Viewer {
                     (opened, path)
                 })
                 .await;
-            let _ = this.update_in(cx, |v, window, cx| v.opened(path, opened, window, cx));
+            let _ = this.update_in(cx, |v, window, cx| {
+                // 読み込み中の編集は入れ替えで捨てない。
+                if opened.is_ok() && v.edits_now(cx) != before {
+                    v.notify(autosave::MSG_NOT_REOPENED, true, cx);
+                } else {
+                    v.opened(path, opened, window, cx);
+                }
+            });
         })
         .detach();
+    }
+
+    /// 打ちかけを当てた後の、今の資料の編集の回数。
+    fn edits_now(&mut self, cx: &mut Context<Self>) -> Option<u64> {
+        self.settle_input(cx);
+        match &self.phase {
+            Phase::Ready(d) => Some(d.autosave.edits()),
+            _ => None,
+        }
     }
 
     /// 画面から開く（⌘O・文書名のメニュー）。資料を開いている窓はそのままにして、新しい窓で開く
@@ -1514,8 +1525,8 @@ impl Viewer {
         let dir = shown.parent().map(Path::to_path_buf).unwrap_or_default();
         let rx = cx.prompt_for_new_path(&dir, Some(&pdf_name(&shown)));
         cx.spawn_in(window, async move |this, cx| {
-            let path = match rx.await {
-                Ok(Ok(Some(path))) => pdf_path(path),
+            let typed = match rx.await {
+                Ok(Ok(Some(path))) => path,
                 Ok(Err(e)) => {
                     eprintln!("保存先の選択画面を出せませんでした: {e:#}");
                     let _ = this.update(cx, |v, cx| {
@@ -1525,7 +1536,14 @@ impl Viewer {
                 }
                 _ => return, // 取り消した
             };
-            let _ = this.update(cx, |v, cx| v.write_pdf(path, false, cx));
+            let path = pdf_path(typed.clone());
+            let _ = this.update(cx, |v, cx| {
+                if ppew_ui::files::renamed_onto_existing(&typed, &path) {
+                    v.notify(ppew_ui::files::msg_renamed_exists(&path), true, cx);
+                } else {
+                    v.write_pdf(path, false, cx);
+                }
+            });
         })
         .detach();
     }

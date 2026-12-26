@@ -32,9 +32,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$REPO/target/release/$CRATE" "$APP/Contents/MacOS/$CRATE"
 sed "s/@VERSION@/$VERSION/g" "$REPO/crates/$CRATE/bundle/macos/Info.plist" > "$APP/Contents/Info.plist"
-if [[ -f "$REPO/assets/icon/AppIcon.icns" ]]; then
-  cp "$REPO/assets/icon/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
-fi
+cp "$REPO/assets/icon/${1:-slides}.icns" "$APP/Contents/Resources/AppIcon.icns"
 plutil -lint "$APP/Contents/Info.plist"
 python3 "$REPO/scripts/third_party.py" "$APP/Contents/Resources/THIRD-PARTY-LICENSES.txt"
 cp "$REPO/LICENSE-MIT" "$REPO/LICENSE-APACHE" "$APP/Contents/Resources/"

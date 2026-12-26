@@ -11,6 +11,7 @@ use ppew_core::model::{
 use ppew_core::package::part_key;
 
 use super::new_chart::{REL_CHART, chart_frame};
+use super::text_align::{Keep, Plan, plan};
 use super::{Ctx, REL_HYPERLINK, REL_IMAGE, Rel, Writer};
 use crate::SaveError;
 use crate::raw::{El, Kid};
@@ -199,6 +200,22 @@ fn renamed(e: &El, name: &str) -> El {
     El {
         name: name.to_owned(),
         ..e.clone()
+    }
+}
+
+/// そのまま写す段落へ、ほかの段落から移った要素を入れる（頭なら `a:pPr` の後、ほかは末尾の書式の前）。
+fn insert_extras(p: &mut El, extras: Vec<(usize, El)>) {
+    let named = |k: &Kid, n: &str| matches!(k, Kid::El(e) if e.name == n);
+    let mut head = usize::from(p.kids.first().is_some_and(|k| named(k, "a:pPr")));
+    for (at, e) in extras {
+        let i = if at == 0 {
+            head += 1;
+            head - 1
+        } else {
+            let end = p.kids.iter().position(|k| named(k, "a:endParaRPr"));
+            end.unwrap_or(p.kids.len())
+        };
+        p.kids.insert(i.min(p.kids.len()), Kid::El(e));
     }
 }
 
@@ -1253,25 +1270,29 @@ impl Writer<'_> {
                 None => pool.push((p.level, (None, p.end_props.clone()))),
             }
         }
+        let base_ps = base.map_or(&[][..], |b| &b.paragraphs);
         let mut new_ps = Vec::new();
-        for (j, p) in now.paragraphs.iter().enumerate() {
-            let bp = base.and_then(|b| b.paragraphs.get(j));
-            if let (Some(bp), Some(raw)) = (bp, orig_ps.get(j))
-                && bp == p
-            {
-                new_ps.push(raw.clone());
-                continue;
-            }
-            let tpl = base.and_then(|b| {
-                let t = j.min(b.paragraphs.len().checked_sub(1)?);
-                Some((orig_ps.get(t), b.paragraphs.get(t)?))
-            });
+        for (p, plan) in now
+            .paragraphs
+            .iter()
+            .zip(plan(base_ps, &orig_ps, &now.paragraphs)?)
+        {
+            let (tpl, keep) = match plan {
+                Plan::Copy(i, keep) => {
+                    let mut raw = orig_ps.get(i).cloned().ok_or(SaveError::Broken)?;
+                    insert_extras(&mut raw, keep.extras);
+                    new_ps.push(raw);
+                    continue;
+                }
+                Plan::Build { tpl, keep } => (tpl, keep),
+            };
+            let tpl = tpl.and_then(|t| Some((orig_ps.get(t), base_ps.get(t)?)));
             let same_level: Vec<_> = pool
                 .iter()
                 .filter(|(level, _)| *level == p.level)
                 .map(|(_, entry)| entry.clone())
                 .collect();
-            new_ps.push(self.paragraph_el(ctx, p, tpl, &same_level)?);
+            new_ps.push(self.paragraph_el(ctx, p, tpl, &same_level, &keep)?);
         }
         if new_ps.is_empty() {
             new_ps.push(El::new("a:p"));
@@ -1294,6 +1315,7 @@ impl Writer<'_> {
         p: &Paragraph,
         tpl: Option<(Option<&El>, &Paragraph)>,
         pool: &[(Option<El>, RunProps)],
+        keep: &Keep,
     ) -> Result<El, SaveError> {
         let (raw, tp) = match tpl {
             Some((r, t)) => (r, Some(t)),
@@ -1320,28 +1342,74 @@ impl Writer<'_> {
             (Some(k), None) => (k.child("a:rPr").cloned(), None),
             _ => end_tpl.clone(),
         };
+        let mut extras = keep.extras.iter().peekable();
+        let mut fields = keep.fields.iter().peekable();
+        // 段落の中の文字数と、フィールドが書き終えた位置
+        let (mut pos, mut done) = (0, 0);
         for (k, run) in p.runs.iter().enumerate() {
-            if let (Some(tp), Some(kid)) = (tp, tkids.get(k))
+            let chars: Vec<char> = run.text.chars().collect();
+            let end = pos + chars.len();
+            while let Some((_, e)) = extras.next_if(|x| x.0 <= pos) {
+                el.kids.push(Kid::El(e.clone()));
+            }
+            let uncut = done <= pos
+                && fields.peek().is_none_or(|f| f.0 >= end)
+                && extras.peek().is_none_or(|x| x.0 >= end);
+            if uncut
+                && let (Some(tp), Some(kid)) = (tp, tkids.get(k))
+                && kid.name != "a:fld"
                 && tp.runs.get(k) == Some(run)
             {
                 el.kids.push(Kid::El((*kid).clone()));
+                pos = end;
                 continue;
             }
             let rpr = self.rpr_el(ctx, "a:rPr", &run.props, pool, &run_tpl)?;
-            for (i, seg) in run.text.split('\n').enumerate() {
-                if i > 0 {
-                    let mut br = El::new("a:br");
-                    br.kids.extend(rpr.clone().map(Kid::El));
-                    el.kids.push(Kid::El(br));
+            let mut at = pos.max(done);
+            while at < end {
+                while let Some((_, e)) = extras.next_if(|x| x.0 <= at) {
+                    el.kids.push(Kid::El(e.clone()));
                 }
-                if !seg.is_empty() {
-                    let mut r = El::new("a:r");
-                    r.kids.extend(rpr.clone().map(Kid::El));
-                    r.kids.push(Kid::El(El::new("a:t").text(seg)));
-                    el.kids.push(Kid::El(r));
+                if let Some((_, len, fld, old)) = fields.next_if(|f| f.0 <= at) {
+                    let mut fld = fld.clone();
+                    if moved || *old != run.props {
+                        let own = fld.child("a:rPr").cloned();
+                        let tpl = (own, (!moved).then(|| old.clone()));
+                        let rpr = self.rpr_el(ctx, "a:rPr", &run.props, pool, &tpl)?;
+                        fld.kids
+                            .retain(|k| !matches!(k, Kid::El(e) if e.name == "a:rPr"));
+                        if let Some(r) = rpr {
+                            fld.kids.insert(0, Kid::El(r));
+                        }
+                    }
+                    el.kids.push(Kid::El(fld));
+                    done = at + len;
+                    at = done;
+                    continue;
                 }
+                let stop = [fields.peek().map(|f| f.0), extras.peek().map(|x| x.0)]
+                    .into_iter()
+                    .flatten()
+                    .fold(end, usize::min);
+                let text: String = chars.iter().take(stop - pos).skip(at - pos).collect();
+                for (i, seg) in text.split('\n').enumerate() {
+                    if i > 0 {
+                        let mut br = El::new("a:br");
+                        br.kids.extend(rpr.clone().map(Kid::El));
+                        el.kids.push(Kid::El(br));
+                    }
+                    if !seg.is_empty() {
+                        let mut r = El::new("a:r");
+                        r.kids.extend(rpr.clone().map(Kid::El));
+                        r.kids.push(Kid::El(El::new("a:t").text(seg)));
+                        el.kids.push(Kid::El(r));
+                    }
+                }
+                at = stop;
             }
+            pos = end;
         }
+        el.kids.extend(extras.map(|(_, e)| Kid::El(e.clone())));
         let end = if tp.is_some_and(|t| t.end_props == p.end_props) && raw.is_some() {
             end_tpl.0.clone()
         } else {
@@ -1850,6 +1918,77 @@ mod tests {
         assert!(xml(&tx).contains(r#"<a:r><a:rPr sz="1200"/><a:t>y</a:t></a:r>"#));
     }
 
+    /// 数式（モデルが読まない）とスライド番号・日付を含む段落を直して保存する。
+    #[test]
+    fn edited_paragraphs_keep_fields_and_unknown_elements() {
+        const MATH: &str = r#"<mc:AlternateContent><mc:Choice Requires="a14"><a14:m/></mc:Choice></mc:AlternateContent>"#;
+        const NUM: &str = r#"<a:fld id="{1}" type="slidenum"><a:t>3</a:t></a:fld>"#;
+        const DATE: &str = r#"<a:fld id="{2}" type="datetime1"><a:rPr lang="ja-JP"/><a:t>2026/12/26</a:t></a:fld>"#;
+        let (pkg, pres) = load(fixture_bytes());
+        let mut w = Writer::new(&pkg, &pres).unwrap();
+        let xml_in = format!(
+            "<p:txBody><a:bodyPr/><a:p><a:r><a:t>p.</a:t></a:r>{NUM}{MATH}\
+             <a:r><a:t> on </a:t></a:r>{DATE}</a:p><a:p>{MATH}</a:p></p:txBody>"
+        );
+        let plain = RunProps::default();
+        let para = |texts: &[&str]| Paragraph {
+            runs: texts.iter().map(|t| run(t, plain.clone())).collect(),
+            ..para()
+        };
+        let base = TextBody {
+            paragraphs: vec![para(&["p.", "3", " on ", "2026/12/26"]), para(&[])],
+            ..default_body()
+        };
+        let mut write = |paragraphs: Vec<Paragraph>| {
+            let mut tx = parse(&xml_in);
+            let now = TextBody {
+                paragraphs,
+                ..base.clone()
+            };
+            w.write_text(&ctx(SLIDE1), &mut tx, Some(&base), &now, false)
+                .map(|()| xml(&tx))
+        };
+        // 全部残ったか。順もそのまま
+        let check = |out: &str| {
+            assert_eq!(out.matches(NUM).count(), 1, "{out}");
+            assert_eq!(out.matches(DATE).count(), 1, "{out}");
+            assert_eq!(out.matches(MATH).count(), 2, "{out}");
+            let at = |s: &str| out.find(s).unwrap();
+            assert!(at(NUM) < at(MATH) && at(MATH) < at(DATE), "{out}");
+        };
+        let [first, second] = [base.paragraphs[0].clone(), base.paragraphs[1].clone()];
+        // 文字を足す（編集はラン1つにまとめることもある）
+        let typed = para(&["p.3 on 2026/12/26!"]);
+        check(&write(vec![typed, second.clone()]).unwrap());
+        // 前に段落を足す
+        let out = write(vec![para(&["new"]), first.clone(), second.clone()]).unwrap();
+        check(&out);
+        assert!(
+            out.contains(&format!("<a:p>{MATH}</a:p></p:txBody>")),
+            "{out}"
+        );
+        // 途中で Enter
+        let out = write(vec![
+            para(&["p.3 "]),
+            para(&["on 2026/12/26"]),
+            second.clone(),
+        ])
+        .unwrap();
+        check(&out);
+        // 数式だけの段落を Backspace で消しても数式は残る
+        check(&write(vec![first.clone()]).unwrap());
+        // フィールドの文字を自分で直したら普通の文字になる
+        let out = write(vec![para(&["p.4 on 2026/12/26"]), second.clone()]).unwrap();
+        assert!(!out.contains(NUM) && out.contains(DATE), "{out}");
+        // フィールドの一部だけ書式を変えると残せないので断る
+        let mut half = para(&["p.3 on 2026", "/12/26"]);
+        half.runs[1].props.bold = true;
+        assert!(matches!(
+            write(vec![half, second]),
+            Err(SaveError::Unsupported(_))
+        ));
+    }
+
     #[test]
     fn paragraph_el_copies_format_of_first_run() {
         let (pkg, pres) = load(fixture_bytes());
@@ -1871,7 +2010,7 @@ mod tests {
             ..para()
         };
         let out = w
-            .paragraph_el(&cx, &p, Some((Some(&raw), &tp)), &[])
+            .paragraph_el(&cx, &p, Some((Some(&raw), &tp)), &[], &Keep::default())
             .unwrap();
         assert_eq!(
             xml(&out),
@@ -1891,7 +2030,7 @@ mod tests {
             ..tp.clone()
         };
         let out = w
-            .paragraph_el(&cx, &p, Some((Some(&raw), &tp)), &[])
+            .paragraph_el(&cx, &p, Some((Some(&raw), &tp)), &[], &Keep::default())
             .unwrap();
         assert_eq!(
             xml(&out),
@@ -1919,7 +2058,7 @@ mod tests {
             ..para()
         };
         let out = w
-            .paragraph_el(&ctx(SLIDE1), &p, Some((None, &tp)), &[])
+            .paragraph_el(&ctx(SLIDE1), &p, Some((None, &tp)), &[], &Keep::default())
             .unwrap();
         assert_eq!(
             xml(&out),

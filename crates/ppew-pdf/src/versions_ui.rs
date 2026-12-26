@@ -797,7 +797,12 @@ fn copy_version(from: &Path, current: &Path, to: PathBuf) -> Result<PathBuf, &'s
     let bytes = files::unpack(from)
         .and_then(|()| std::fs::read(from))
         .map_err(|_| BROKEN)?;
-    match files::write_unless_changed(&to, files::Stamp::read(&to), |f| f.write_all(&bytes)) {
+    // 先にあるファイルは、控えが取れたときだけ差し替える。
+    let known = files::Stamp::read(&to);
+    if to.exists() {
+        autosave::make_backup(&to).map_err(|_| autosave::ERR_BACKUP)?;
+    }
+    match files::write_unless_changed(&to, known, |f| f.write_all(&bytes)) {
         Ok(files::Saved::Done(_)) => Ok(to),
         _ => Err(autosave::ERR_SAVE),
     }
@@ -964,5 +969,22 @@ mod tests {
         // 開けない版は書かない。
         std::fs::write(dir.join("broken"), b"not a pdf").unwrap();
         assert!(prepare_restore(&path, &dir.join("broken"), None).is_err());
+    }
+
+    /// 「写しとして開く」: 先にあるファイルは、控えを取ってから差し替える。
+    #[test]
+    fn versions_copy_backs_up_the_file_it_replaces() {
+        let dir = tmp_dir("versions-copy");
+        let (from, current, to) = (dir.join("v"), dir.join("a.pdf"), dir.join("there.pdf"));
+        std::fs::write(&from, tiny_pdf()).unwrap();
+        std::fs::write(&current, b"current").unwrap();
+        std::fs::write(&to, b"mine").unwrap();
+        copy_version(&from, &current, to.clone()).unwrap();
+        let kept = files::versions_of(&autosave::backup_dir().unwrap(), &to).unwrap();
+        assert!(
+            kept.iter()
+                .any(|(p, _)| std::fs::read(p).unwrap() == b"mine")
+        );
+        assert_eq!(std::fs::read(&to).unwrap(), tiny_pdf());
     }
 }

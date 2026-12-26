@@ -419,35 +419,88 @@ impl PdfApp {
     /// Dock の「終了」・ログアウトなど、⌘Q を通らない終了（聞けない）: 書ける変更だけ今ここで書く。
     fn flush_on_quit(&mut self, cx: &mut Context<Self>) {
         self.form_commit();
+        self.prop_commit();
         self.annot_text_done(true, cx);
+        let typed = self.typed_text();
         // `close_ok` は「保存せずに閉じる」を選んだ後（捨てた変更を書かない）。
-        if self.close_ok || (!self.changed() && !self.writing) {
+        if self.close_ok || (!self.changed() && !self.writing && typed.is_empty()) {
             return;
         }
         // shortcut: 裏の書き込みが先に差し替えていたら、外での変更と区別できないので書かない
         // （その後の編集は残らない）。裏の仕事を待つ手段が要るなら直す。
-        let written = self
-            .job()
-            .filter(|_| self.watcher.state() == External::None)
-            .is_some_and(|job| autosave::run(job).is_ok());
-        // 元の場所に書けなかった編集は、別のファイルに退避する。
-        if !written && let Err(e) = self.recover() {
+        let written = (!self.changed() && !self.writing)
+            || self
+                .job()
+                .filter(|_| !self.panels.reader && self.watcher.state() == External::None)
+                .is_some_and(|job| autosave::run(job).is_ok());
+        // 元の場所に書けなかった編集と、確定していない打ちかけは、別のファイルに退避する。
+        if (!written || !typed.is_empty())
+            && let Err(e) = self.recover(&typed)
+        {
             eprintln!("終了の前に保存できませんでした: {e}");
         }
     }
 
-    /// 編集を足した PDF を退避先に書き、次の起動で開けるように最近使った一覧に足す。
-    fn recover(&self) -> Result<(), String> {
+    /// 確定できずに残っている打ちかけ（注釈の本文・右の欄・フォームの欄・段落）。
+    fn typed_text(&self) -> Vec<String> {
+        let annot = self.annot.pending.as_ref().map(|p| p.input.committed());
+        let prop = self.annot.edit.as_ref().map(|e| e.input.committed());
+        let form = (self.field == Field::Form).then(|| self.form.edit.committed());
+        [annot, prop, form, self.text_typed()]
+            .into_iter()
+            .flatten()
+            .filter(|t| !t.is_empty())
+            .collect()
+    }
+
+    /// 編集を足した PDF（作れなければ元の写しと、本文・記入の値のテキスト）を退避先に書き、
+    /// 次の起動で開けるように最近使った一覧に足す。
+    fn recover(&self, typed: &[String]) -> Result<(), String> {
         let job = self.job().ok_or("開いている PDF がありません")?;
         let dir = autosave::backup_dir().ok_or("退避先が分かりません")?;
         let now = std::time::SystemTime::now();
         let path = ppew_ui::files::recovery_path(&dir, Some(&job.path), "pdf", now)
             .map_err(|e| e.to_string())?;
-        autosave::save_to(job, &path)?;
+        let original = job.path.clone();
+        let edited = autosave::save_to(job, &path).is_ok();
+        let copied = if edited {
+            Ok(())
+        } else {
+            match &self.base {
+                Some(b) => std::fs::write(&path, b.as_slice()),
+                None => std::fs::copy(original, &path).map(|_| ()),
+            }
+        };
+        if !edited || !typed.is_empty() {
+            std::fs::write(path.with_extension("txt"), self.export_text(typed))
+                .map_err(|e| e.to_string())?;
+        }
+        copied.map_err(|e| e.to_string())?;
         if let Some(settings) = &self.settings_dir {
             settings::add_recent(settings, &path);
         }
         Ok(())
+    }
+
+    fn export_text(&self, typed: &[String]) -> String {
+        let mut out = String::from("保存できなかった内容\n");
+        for e in &self.annot.model.annotations {
+            let a = &e.value;
+            if e.change != ppew_pdfcore::model::Change::Unchanged && !a.contents.is_empty() {
+                out.push_str(&format!(
+                    "\n[{} ページの注釈]\n{}\n",
+                    a.page + 1,
+                    a.contents
+                ));
+            }
+        }
+        for (name, value) in &self.form.values {
+            out.push_str(&format!("\n[記入: {name}]\n{value}\n"));
+        }
+        for t in typed {
+            out.push_str(&format!("\n[打ちかけ]\n{t}\n"));
+        }
+        out
     }
 
     /// 開いているファイルを1秒ごとに見る（読むのは裏で）。
@@ -539,9 +592,17 @@ impl PdfApp {
         let Some(path) = self.path.clone() else {
             return;
         };
-        let mut next = Self::new(Some(path), cx);
+        self.reopen(path, cx);
+    }
+
+    /// この窓を `path` を開き直した状態にする。覚えておく場所と最近使った一覧は引き継ぐ。
+    pub(crate) fn reopen(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let mut next = Self::new(Some(path.clone()), cx);
         next.recent_certs = std::mem::take(&mut self.recent_certs);
         next.signatures_gen = self.signatures_gen;
+        if let Some(dir) = self.settings_dir.take() {
+            next.use_settings(dir, Some(&path));
+        }
         *self = next;
         cx.notify();
     }
@@ -706,6 +767,12 @@ impl PdfApp {
                             let p = pw.as_ref().map(|p| p.as_str());
                             let (report, fields) = signature_ui::verify::check_and_fields(&data, p);
                             let (lock, copy_blocked) = password_dialog::lock_and_copy(&data, p);
+                            // 追記できない PDF は、編集させてから保存で失敗させない。
+                            let lock = lock.or_else(|| {
+                                let limits = ppew_pdfcore::load::Limits::default();
+                                (!ppew_pdfcore::save::can_append(&data, p, &limits))
+                                    .then_some(password_dialog::NO_APPEND_TEXT)
+                            });
                             (
                                 report,
                                 lock,
@@ -1977,12 +2044,16 @@ impl PdfApp {
                 let geom = page_geom(v, q.created.annotation.page);
                 self.annot.fit_pending(mode, &geom);
             }
+            self.annot.status = None;
             self.annot.confirm_text(mode);
         } else {
             self.annot.pending = None;
         }
         if self.annot.pending.is_some() {
-            self.error = Some("この本文は追加できません。短くしてください");
+            self.error = Some(match self.annot.status {
+                Some(t) => t,
+                None => "この本文は追加できません。短くしてください",
+            });
         } else if self.field == Field::AnnotText {
             self.field = Field::None;
         }

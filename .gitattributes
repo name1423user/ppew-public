@@ -5,3 +5,7 @@
 # install.cmd と install.ps1 は Windows が読むので、CRLF のまま
 *.cmd -text
 *.ps1 -text
+# アイコンは中身をそのまま
+*.icns binary
+*.ico binary
+*.res binary

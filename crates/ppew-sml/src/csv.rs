@@ -166,6 +166,22 @@ fn sniff_delimiter(text: &str) -> u8 {
         .unwrap_or(b',')
 }
 
+/// `start` から次のレコードまでの空の行の数（csv クレートは黙って飛ばすので、行の位置はここで数える）。
+fn blank_lines(text: &[u8], start: usize) -> usize {
+    let mut rest = text.get(start..).unwrap_or_default();
+    // 前のレコードの CRLF の残り。
+    if start > 0 && text.get(start - 1) == Some(&b'\r') {
+        rest = rest.strip_prefix(b"\n").unwrap_or(rest);
+    }
+    let mut n = 0;
+    while let [b'\r' | b'\n', ..] = rest {
+        let len = if rest.starts_with(b"\r\n") { 2 } else { 1 };
+        rest = &rest[len..];
+        n += 1;
+    }
+    n
+}
+
 /// 数値は「文字に戻しても同じ」ものだけ数値にする（先頭ゼロ・長い数字列・`+5`・`1.50` は文字のまま）。
 fn as_number(s: &str) -> Option<f64> {
     let n: f64 = s.parse().ok()?;
@@ -230,8 +246,12 @@ fn open_csv_inner(
             "読めない文字を{replaced}文字「\u{FFFD}」に置き換えました（最初は{first_line}行目あたり）"
         ));
     }
+    let mut blanks = 0;
     for (i, rec) in rd.records().enumerate() {
         let rec = rec.map_err(|e| OpenError::Xlsx(e.to_string()))?;
+        let start = rec.position().map_or(0, |p| p.byte() as usize);
+        blanks += blank_lines(text.as_bytes(), start);
+        let i = i + blanks;
         if i >= max_rows {
             truncated = true;
             warnings.push(format!(
@@ -332,11 +352,14 @@ fn csv_text(wb: &Workbook, info: &CsvSaveInfo) -> Result<String, crate::SaveErro
     let ws = &sheets[sheet];
     let sheet = sheet as u32;
     let (rows, _) = wb.sheet_dims(sheet);
-    let mut w = csv::WriterBuilder::new()
-        .delimiter(info.delimiter)
-        .terminator(csv::Terminator::CRLF)
-        .flexible(true)
-        .from_writer(Vec::new());
+    let writer = |buf: Vec<u8>| {
+        csv::WriterBuilder::new()
+            .delimiter(info.delimiter)
+            .terminator(csv::Terminator::CRLF)
+            .flexible(true)
+            .from_writer(buf)
+    };
+    let mut w = writer(Vec::new());
     // 数値だけは表示の丸めを避けて全桁で書く。日付・時刻は見た目どおり（シリアル値を書かない）。
     // 文字・TRUE / FALSE・エラーは cell_text と同じ
     let field = |r, c| match wb.value(sheet, r, c) {
@@ -352,7 +375,13 @@ fn csv_text(wb: &Workbook, info: &CsvSaveInfo) -> Result<String, crate::SaveErro
             .rev()
             .find(|&c| !field(r, c).is_empty())
             .unwrap_or(0);
-        // 空の行は csv が `""` と書く（読むとき空の行は飛ばされるので、行の位置が保たれる）
+        // 空の行は空のまま書く（csv は `""` と書くので、直接足す）。
+        if last == 0 {
+            let mut buf = w.into_inner().map_err(|_| FAIL)?;
+            buf.extend_from_slice(b"\r\n");
+            w = writer(buf);
+            continue;
+        }
         w.write_record((1..=last).map(|c| field(r, c)))
             .map_err(|_| FAIL)?;
     }
@@ -515,15 +544,36 @@ mod tests {
             },
         })
         .unwrap();
-        let want = format!("1,,2\r\n3\r\n\"\"\r\n{}x\r\n", ",".repeat(16_383));
+        let want = format!("1,,2\r\n3\r\n\r\n{}x\r\n", ",".repeat(16_383));
         let out = save_csv_checked(&wb, &info).unwrap();
         assert_eq!(String::from_utf8(out.clone()).unwrap(), want);
-        // 開き直しても同じ位置（空の行は `""` で残る）
+        // 開き直しても同じ位置（空の行も残る）
         let (back, _) = open_csv_bytes(&out, &CsvOptions::default()).unwrap();
         assert_eq!(back.value(0, 1, 3), crate::Value::Number(2.0));
         assert_eq!(back.value(0, 2, 1), crate::Value::Number(3.0));
         assert_eq!(back.value(0, 4, 16_384), crate::Value::Text("x".into()));
         assert_eq!(back.sheet_dims(0), (4, 16_384));
+    }
+
+    /// 空の行は開いて保存しても残る（改行の種類と、引用符の中の改行を混ぜる）。
+    #[test]
+    fn csv_blank_lines_keep_their_place() {
+        for nl in ["\r\n", "\n", "\r"] {
+            let text = ["", "a", "", "", "\"x\n\ny\"", "", "b", ""].join(nl);
+            let (wb, info) = open_csv_bytes(text.as_bytes(), &CsvOptions::default()).unwrap();
+            assert_eq!(wb.cell_text(0, 2, 1), "a", "{nl:?}");
+            assert_eq!(wb.cell_text(0, 5, 1), "x\n\ny", "{nl:?}");
+            assert_eq!(wb.cell_text(0, 7, 1), "b", "{nl:?}");
+            assert_eq!(
+                String::from_utf8(save_csv_checked(&wb, &info).unwrap()).unwrap(),
+                "\r\na\r\n\r\n\r\n\"x\n\ny\"\r\n\r\nb\r\n",
+                "{nl:?}"
+            );
+        }
+        // 行の上限は空の行も数える。
+        let (wb, info) = open_csv_bytes_limited(b"1\n\n2\n", &CsvOptions::default(), 2).unwrap();
+        assert!(info.truncated);
+        assert_eq!(wb.sheet_dims(0).0, 1);
     }
 
     #[test]

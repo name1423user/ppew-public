@@ -1,34 +1,29 @@
-//! .md で保存する前の確認（WR-M4-6b、SPEC:127・150）。GPUI なし。
-//! Markdown にできない書式（`ppew_wml::save_text::markdown_losses`）があるとき、「消えます（〇〇）」と聞く。
+//! .md・.txt で保存する前の確認（WR-M4-6b、SPEC:127・150）。GPUI なし。
+//! その形式にできない書式（`ppew_wml::save_text` の `markdown_losses`・`text_losses`）があるとき、「消えます（〇〇）」と聞く。
 //! 同じ一覧を一度「保存する」と答えたら、同じ内容のあいだは聞かない（自動保存も止まらない）。
 
 use std::path::Path;
 
 use ppew_wml::formats::Format;
 use ppew_wml::model::Document;
-use ppew_wml::save_text::markdown_losses;
+use ppew_wml::save_text::{markdown_losses, text_losses};
 
-pub fn is_md(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| Format::from_extension(e) == Some(Format::Md))
-}
-
-/// 保存先が .md で、まだ了承されていない失う書式があれば、その一覧。
+/// 保存先が .md・.txt で、まだ了承されていない失う書式があれば、その一覧。
 pub fn needs_confirm(
     path: Option<&Path>,
     doc: &Document,
     confirmed: &[String],
 ) -> Option<Vec<String>> {
-    if !path.is_some_and(is_md) {
-        return None;
-    }
-    let losses = markdown_losses(doc);
+    let losses = match Format::from_extension(path?.extension()?.to_str()?)? {
+        Format::Md => markdown_losses(doc),
+        Format::Txt => text_losses(doc),
+        _ => return None,
+    };
     (!losses.is_empty() && losses != confirmed).then_some(losses)
 }
 
 pub fn message(losses: &[String]) -> String {
-    format!("Markdown にできない書式は消えます（{}）", losses.join("、"))
+    format!("この形式にできない書式は消えます（{}）", losses.join("、"))
 }
 
 #[cfg(test)]
@@ -57,6 +52,31 @@ mod markdown_save {
     }
 
     #[test]
+    fn txt_is_asked_about_formatting_tables_and_images() {
+        use ppew_wml::model::{Block, Paragraph, Run, Table};
+        let txt = Path::new("a.TXT");
+        assert_eq!(needs_confirm(Some(txt), &Document::new_blank(), &[]), None);
+        let mut d = Document::new_blank();
+        d.body = vec![
+            Block::Paragraph(Paragraph {
+                runs: vec![Run {
+                    text: "a".into(),
+                    bold: true,
+                    ..Default::default()
+                }]
+                .into(),
+                ..Default::default()
+            }),
+            Block::Table(Table::default()),
+        ];
+        d.comments.push(Default::default());
+        let l = needs_confirm(Some(txt), &d, &[]).unwrap_or_default();
+        for want in ["文字の書式", "表", "コメント"] {
+            assert!(l.iter().any(|x| x == want), "{want}: {l:?}");
+        }
+    }
+
+    #[test]
     fn markdown_extension_is_asked_too() {
         let p = Path::new("a.Markdown");
         assert!(needs_confirm(Some(p), &with_comment(), &[]).is_some());
@@ -76,7 +96,7 @@ mod markdown_save {
     fn message_lists_losses() {
         assert_eq!(
             message(&["画像".into(), "コメント".into()]),
-            "Markdown にできない書式は消えます（画像、コメント）"
+            "この形式にできない書式は消えます（画像、コメント）"
         );
     }
 }

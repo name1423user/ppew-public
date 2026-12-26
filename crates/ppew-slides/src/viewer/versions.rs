@@ -567,7 +567,14 @@ impl Viewer {
         let rx = cx.prompt_for_new_path(&dir, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
             let chosen = match rx.await {
-                Ok(Ok(Some(p))) => Ok(autosave::pptx_path(p)),
+                Ok(Ok(Some(p))) => {
+                    let to = autosave::pptx_path(p.clone());
+                    if files::renamed_onto_existing(&p, &to) {
+                        Err(files::msg_renamed_exists(&to))
+                    } else {
+                        Ok(to)
+                    }
+                }
                 Ok(Err(e)) => Err(format!("保存先の選択画面を出せませんでした: {e:#}")),
                 _ => return, // 取り消した
             };

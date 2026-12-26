@@ -527,10 +527,19 @@ impl SheetsApp {
                 }
                 _ => return, // 取り消した
             };
+            let typed = path.clone();
             if path.extension().is_none() {
                 path.set_extension("pdf");
             }
-            let _ = this.update(cx, |v, cx| v.write_pdf(path, false, cx));
+            let _ = this.update(cx, |v, cx| {
+                if !ppew_ui::files::renamed_onto_existing(&typed, &path) {
+                    v.write_pdf(path, false, cx);
+                } else if let Phase::Ready(b) = &mut v.phase {
+                    let msg = ppew_ui::files::msg_renamed_exists(&path);
+                    b.notice = Some(notice::text(&msg, true));
+                    cx.notify();
+                }
+            });
         })
         .detach();
     }
