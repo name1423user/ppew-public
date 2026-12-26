@@ -332,6 +332,13 @@ impl Viewer {
                 .background_executor()
                 .spawn(async move {
                     let (pkg, links, base, pres) = job;
+                    // 選んだ先に別のファイルがあれば、控えを取れた時だけ書く。
+                    if target.exists() && !au::make_backup(&target) {
+                        return Err(au::Failure {
+                            message: au::MSG_NO_BACKUP.into(),
+                            stop: false,
+                        });
+                    }
                     match pkg {
                         // 名前だけ .ppt の .pptx: 元のパッケージから書く。
                         Some(pkg) => ppew_ooxml::save_presentation_linked(
@@ -346,6 +353,7 @@ impl Viewer {
                         None => ppew_ooxml::save_presentation_new(&pres, &target),
                     }
                     .map(|omitted| (omitted, Stamp::read(&target)))
+                    .map_err(|e| classify(&e))
                 })
                 .await;
             let _ = this.update_in(cx, |v, window, cx| {
@@ -390,8 +398,7 @@ impl Viewer {
                         v.start_watch(cx);
                         v.schedule_autosave(cx);
                     }
-                    Err(e) => {
-                        let f = classify(&e);
+                    Err(f) => {
                         let msg = f.message.clone();
                         doc.autosave.finished(token, Err(f));
                         v.notify(msg, true, cx);

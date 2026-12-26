@@ -1622,3 +1622,25 @@ fn quitting_with_an_edited_ppt_keeps_a_recovery_copy() {
     assert_eq!(saved.extension().unwrap(), "pptx");
     load(&saved);
 }
+
+/// 「別名で保存」で既にある別のファイルを選んだら、控えを取ってから書く。
+#[test]
+fn save_as_over_another_file_backs_it_up_first() {
+    let mut app = App::edited("save-over");
+    let other = copy("save-over-target");
+    let old = std::fs::read(&other).unwrap();
+    app.read_only();
+    assert!(!app.cx.simulate_close());
+    app.settle();
+    app.press("dlg-ok");
+    let to = other.clone();
+    app.cx.simulate_new_path_selection(move |_| Some(to));
+    app.cx.run_until_parked();
+    assert_ne!(std::fs::read(&other).unwrap(), old);
+    let dir = ppew_slides::autosave::backup_dir().unwrap();
+    let kept = ppew_ui::files::versions_of(&dir, &other).unwrap();
+    assert!(
+        kept.iter().any(|(p, _)| std::fs::read(p).unwrap() == old),
+        "上書きされた側の控えが無い"
+    );
+}
