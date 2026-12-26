@@ -17,6 +17,9 @@ mod view;
 pub use view::Ui;
 
 pub const PRIVACY_TEXT: &str = "このパソコンの中だけで読み取ります。見た目は変わりません。";
+pub const CLOSE_ASK: &str = "文字認識の途中です";
+pub const CLOSE_DETAIL: &str = "閉じると、読み取った結果は捨てます。ファイルは変わりません。";
+pub const CLOSE_STOP: &str = "やめて閉じる";
 /// 一覧に出す行の上限。
 pub const LIST_MAX: usize = 500;
 pub const PREPARING_TEXT: &str = "OCR の準備中…（初回は時間がかかります）";

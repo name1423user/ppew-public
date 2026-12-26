@@ -2,6 +2,7 @@
 //! パスワードも毎回乱数で作る。
 
 #![allow(dead_code)]
+#![allow(clippy::disallowed_methods)]
 
 #[path = "fixtures.rs"]
 mod fx;

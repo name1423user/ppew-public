@@ -1986,7 +1986,7 @@ mod group_tests {
         let dir = std::env::temp_dir().join(format!("ppew-group-text-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("group.pptx");
-        ppew_ooxml::save_presentation_new(&deck(), &path).unwrap();
+        ppew_ooxml::save_presentation_new(&deck(), &path, ppew_ui::files::Existing::Own).unwrap();
         let load = || {
             let pkg = ppew_core::package::open_package(&path, &Default::default()).unwrap();
             let pres = ppew_ooxml::load_presentation(&pkg).unwrap();
@@ -2030,7 +2030,8 @@ mod group_tests {
         let mut undone = pres.clone();
         while history.undo(&mut undone).unwrap() {}
         assert_eq!(undone, base);
-        ppew_ooxml::save_presentation(&pkg, &base, &pres, &path).unwrap();
+        ppew_ooxml::save_presentation(&pkg, &base, &pres, &path, ppew_ui::files::Existing::Own)
+            .unwrap();
         assert_eq!(texts(&load().1), ["inX", "X"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }

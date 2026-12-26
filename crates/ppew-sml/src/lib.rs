@@ -1,4 +1,5 @@
 //! PPEW Sheets の計算（IronCalc）との橋渡し・往復保存の補強（docs/sheets/PLAN.md）。
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 use ironcalc::base::Model;
 use ironcalc::base::types::{Cell, FormulaValue};

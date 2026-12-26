@@ -9,7 +9,9 @@ use ppew_core::image::MAX_IMAGE_PIXELS;
 use ppew_core::pdf::render_pdf;
 use ppew_pdfcore::load::{Limits, open_hayro};
 use ppew_pdfcore::render::{page_size, render_page};
-use ppew_ui::files::{Saved, Stamp, write_unless_changed};
+use ppew_ui::files::{Saved, Stamp, keep_before_overwrite, write_unless_changed};
+
+use crate::autosave::backup_dir;
 
 pub const MSG_FAILED: &str = "PNG に書き出せませんでした";
 /// 一度に書き出すページ数の上限。
@@ -72,7 +74,12 @@ pub fn export(
         buf.copy_from_slice(&page.rgba);
         let png = pixmap.into_png().map_err(|e| fail(&e))?;
         let new = !target.exists();
-        match write_unless_changed(target, Stamp::read(target), |f| f.write_all(&png)) {
+        let known = Stamp::read(target);
+        keep_before_overwrite(backup_dir().as_deref(), target, "writer", "png")
+            .map_err(|e| fail(&e))?;
+        match write_unless_changed(target, known, ppew_ui::files::Existing::BackedUp, |f| {
+            f.write_all(&png)
+        }) {
             Ok(Saved::Done(_)) => {
                 if new {
                     made.push(target.clone());
@@ -85,7 +92,7 @@ pub fn export(
     });
     if let Err(e) = result {
         for p in made {
-            let _ = std::fs::remove_file(p);
+            let _ = ppew_ui::files::remove_file(p);
         }
         return Err(e);
     }

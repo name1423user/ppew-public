@@ -1,4 +1,5 @@
 //! グラフの描画（ppew_core::chart、M1-T06）のテスト。同梱フォントだけを使う。
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 use common::{check_snapshot, summarize};

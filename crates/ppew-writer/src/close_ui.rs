@@ -97,7 +97,7 @@ impl WriterApp {
 
     /// いま閉じてよいなら真。書ける編集は書いてから閉じ、書けなければ聞く。
     // mutants: untested — on_close の答えを保存と問いに渡すだけ
-    fn request_close(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn request_close(&mut self, cx: &mut Context<Self>) -> bool {
         if self.closing {
             return false;
         }
@@ -106,6 +106,7 @@ impl WriterApp {
             return true;
         };
         o.save.wait();
+        o.save.poll(); // 理由の文に、外で消された・変わったことを出す
         let why = match o.save.on_close(o.input.rev, auto_ok) {
             OnClose::Close => return true,
             OnClose::Save => match o.save.save(o.input.editor(), o.input.rev) {

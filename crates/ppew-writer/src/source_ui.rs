@@ -137,9 +137,7 @@ fn append_records(dir: &Path, new: &[Record]) -> std::io::Result<()> {
     let skip = all.len().saturating_sub(MAX_RECORDS);
     let text: String = all[skip..].iter().map(|r| r.line() + "\n").collect();
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("{FILE}.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(tmp, dir.join(FILE))
+    ppew_ui::files::replace_file(&dir.join(FILE), text.as_bytes())
 }
 
 struct Pane {

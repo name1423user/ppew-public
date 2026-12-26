@@ -1,4 +1,5 @@
 //! WR-M4-2a: 変更履歴の記録・承諾・却下とその保存。
+#![allow(clippy::disallowed_methods)]
 mod common;
 use common::*;
 use ppew_core::package::{Limits, open_package_bytes};

@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 use ppew_pdfcore::load::{Limits, OpenError};
 use ppew_pdfcore::model::Model;
 use ppew_pdfcore::save::{SaveError, save_changes, save_changes_with_password};
-use ppew_ui::files::{self, External, Saved, Stamp};
+use ppew_ui::files::{self, Existing, External, Saved, Stamp};
 
 pub const CHANGED_TEXT: &str =
     "ファイルが外で変更されたので、保存しませんでした。開き直してください";
@@ -60,7 +60,7 @@ pub fn close_action(
 ) -> CloseStep {
     if writing {
         CloseStep::Wait
-    } else if !changed {
+    } else if !changed && external != External::Missing {
         CloseStep::Close
     } else if let Some(why) = external.message() {
         CloseStep::Ask(why)
@@ -117,11 +117,16 @@ pub enum Fail {
 }
 
 /// `known` の形のままのときだけ、`path` を `bytes` に差し替える。書いた後の形を返す。
-pub fn replace(path: &Path, known: Option<Stamp>, bytes: &[u8]) -> Result<Option<Stamp>, Fail> {
+pub fn replace(
+    path: &Path,
+    known: Option<Stamp>,
+    existing: Existing,
+    bytes: &[u8],
+) -> Result<Option<Stamp>, Fail> {
     if known.is_none() {
         return Err(Fail::Changed);
     }
-    match files::write_unless_changed(path, known, |f| f.write_all(bytes)) {
+    match files::write_unless_changed(path, known, existing, |f| f.write_all(bytes)) {
         Ok(Saved::Done(stamp)) => Ok(stamp),
         Ok(Saved::External(_)) => Err(Fail::Changed),
         Err(_) => Err(Fail::Io),
@@ -159,7 +164,7 @@ pub fn run(job: Job) -> Result<Done, &'static str> {
     if job.backup {
         make_backup(&job.path).map_err(|_| ERR_BACKUP)?;
     }
-    let stamp = replace(&job.path, job.known, &out).map_err(|e| match e {
+    let stamp = replace(&job.path, job.known, Existing::Opened, &out).map_err(|e| match e {
         Fail::Changed => CHANGED_TEXT,
         Fail::Io => ERR_SAVE,
     })?;
@@ -172,8 +177,21 @@ pub fn save_to(job: Job, dest: &Path) -> Result<Done, &'static str> {
     if dest.exists() {
         make_backup(dest).map_err(|_| ERR_BACKUP)?;
     }
-    match files::write_unless_changed(dest, Stamp::read(dest), |f| f.write_all(&out)) {
+    match files::write_unless_changed(dest, Stamp::read(dest), Existing::BackedUp, |f| {
+        f.write_all(&out)
+    }) {
         Ok(Saved::Done(stamp)) => Ok(Done { base, stamp }),
+        _ => Err(ERR_SAVE),
+    }
+}
+
+/// 本体に書けない間の退避: 編集を足した PDF を `dest`（この窓の退避先）に差し替える。控えは取らない。
+pub fn write_rescue(job: &Job, dest: &Path) -> Result<(), &'static str> {
+    let (_, out) = build(job)?;
+    match files::write_unless_changed(dest, Stamp::read(dest), Existing::Own, |f| {
+        f.write_all(&out)
+    }) {
+        Ok(Saved::Done(_)) => Ok(()),
         _ => Err(ERR_SAVE),
     }
 }
@@ -181,7 +199,7 @@ pub fn save_to(job: Job, dest: &Path) -> Result<Done, &'static str> {
 /// いまの状態（未保存の注釈・記入を含む）を `dest` に書く。開いているファイルは読むだけ。
 pub fn print_copy(job: &Job, dest: &Path) -> Result<(), &'static str> {
     let (_, out) = build(job)?;
-    std::fs::write(dest, out).map_err(|_| "印刷用の PDF を書けません")
+    files::write_scratch(dest, &out).map_err(|_| "印刷用の PDF を書けません")
 }
 
 /// (書き足す元, 書く内容)。

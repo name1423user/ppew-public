@@ -1,4 +1,5 @@
 //! WR-M3-11b-4a: 下線・取り消し線・上付き/下付き・段落の揃え（AC-007）。
+#![allow(clippy::disallowed_methods)]
 mod common;
 use common::*;
 use ppew_core::package::{Limits, open_package_bytes};

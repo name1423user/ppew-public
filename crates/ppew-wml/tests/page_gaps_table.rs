@@ -1,4 +1,5 @@
 //! 表・段組み・箇条書き・用紙の描画命令とセルの座標を数値で固定する（ミュータント検査の抜け）。
+#![allow(clippy::disallowed_methods)]
 use ppew_core::display_list::{DisplayItem, DisplayList};
 use ppew_wml::docx::load_docx_bytes;
 use ppew_wml::model::{

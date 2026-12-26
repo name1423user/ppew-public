@@ -641,7 +641,7 @@ fn save_presentation_writes_file() {
     pres.slides.swap(0, 1);
     let dir = common::temp_dir("save_presentation");
     let out = dir.join("out.pptx");
-    save_presentation(&pkg, &base, &pres, &out).unwrap();
+    save_presentation(&pkg, &base, &pres, &out, ppew_core::fsio::Existing::Own).unwrap();
     let again = open_package(&out, &Limits::default()).unwrap();
     assert_same_model(&pres, &load_presentation(&again).unwrap());
     let _ = std::fs::remove_dir_all(&dir);

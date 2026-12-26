@@ -517,8 +517,24 @@ impl Viewer {
         };
         // shortcut: いまの内容は画面のスレッドで作る（大きな資料で一瞬止まる）。気になれば裏に回す。
         let kept = autosave::backup_dir().and_then(|dir| {
-            let now =
-                ppew_ooxml::save_presentation_to_vec(pkg, &doc.base, &doc.presentation).ok()?;
+            // つながった数字も含むように、保存と同じ書き方で一時ファイルに作る。
+            std::fs::create_dir_all(&dir).ok()?;
+            let tmp = dir.join(format!(".now-{}.pptx", std::process::id()));
+            let links = super::linked::to_write(doc);
+            let now = ppew_ooxml::save_presentation_linked(
+                pkg,
+                &doc.base,
+                &doc.presentation,
+                links.as_deref(),
+                &tmp,
+                ppew_ui::files::Existing::Own,
+                |_| Ok(()),
+            )
+            .map_err(|e| eprintln!("控えを作れませんでした: {e}"))
+            .ok()
+            .and_then(|()| std::fs::read(&tmp).ok());
+            let _ = files::remove_file(&tmp);
+            let now = now?;
             files::backup_bytes_in(&dir, &doc.path, SystemTime::now(), "slides", "pptx", &now)
                 .inspect_err(|e| eprintln!("控えを作れませんでした: {e}"))
                 .ok()
@@ -527,11 +543,16 @@ impl Viewer {
             v.message = Some(NO_CURRENT.into());
             return;
         }
-        let written =
-            files::write_unless_changed(&doc.path, doc.watcher.known(), |f| f.write_all(&bytes));
+        let written = files::write_unless_changed(
+            &doc.path,
+            doc.watcher.known(),
+            ppew_ui::files::Existing::Opened,
+            |f| f.write_all(&bytes),
+        );
         match written {
             Ok(files::Saved::Done(_)) => {
                 let path = doc.path.clone();
+                doc.drop_side(); // いまの内容は控えに取った。
                 // 開き直すまで、いまの資料で上書きさせない。
                 self.phase = Phase::Loading;
                 self.autosave_task = None;
@@ -866,7 +887,11 @@ fn copy_version(from: &Path, current: &Path, to: PathBuf) -> Result<PathBuf, Str
     let bytes = files::unpack(from)
         .and_then(|()| std::fs::read(from))
         .map_err(|e| e.to_string())?;
-    match files::write_unless_changed(&to, files::Stamp::read(&to), |f| f.write_all(&bytes)) {
+    let known = files::Stamp::read(&to);
+    files::keep_before_overwrite(autosave::backup_dir().as_deref(), &to, "slides", "pptx")?;
+    match files::write_unless_changed(&to, known, ppew_ui::files::Existing::BackedUp, |f| {
+        f.write_all(&bytes)
+    }) {
         Ok(files::Saved::Done(_)) => Ok(to),
         _ => Err(autosave::MSG_FAILED.into()),
     }
@@ -987,6 +1012,16 @@ mod tests {
             Phase::Ready(d) => d.presentation.slides[0].shapes[0].transform.rect,
             _ => panic!("資料が開いていない"),
         })
+    }
+
+    /// 「写しとして開く」で既にあるファイルを選んだら、上書き前の中身が控えに残る。
+    #[test]
+    fn versions_copy_keeps_the_old_target() {
+        let from = fixture("versions-copy-from");
+        let to = root().join("versions-copy-to.pptx");
+        std::fs::write(&to, b"old").unwrap();
+        copy_version(&from, &root().join("current.pptx"), to.clone()).unwrap();
+        assert_eq!(kept(&to).pop().unwrap().1, b"old");
     }
 
     /// 違いが出て、このスライドだけ戻すと1回の元に戻すで行き来でき、控えは変わらない。

@@ -1,4 +1,5 @@
 //! WR-M5-4d-1: 書き直すランの知らない子・段落のブックマークを黙って消さない。XML に書けない文字は除く。
+#![allow(clippy::disallowed_methods)]
 mod common;
 use common::*;
 use ppew_core::package::{Limits, open_package_bytes};

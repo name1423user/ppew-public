@@ -146,8 +146,7 @@ pub fn save_meanings(dir: &Path, m: &Meanings) -> std::io::Result<()> {
         .filter(|&c| m[c] != 0)
         .map(|c| format!("{}={}\n", PALETTE[c].0, MEANINGS[m[c]]))
         .collect();
-    std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join(FILE), text)
+    crate::settings::replace(&dir.join(FILE), &text)
 }
 
 fn para(style: Option<&str>, text: String, bold: bool) -> Block {

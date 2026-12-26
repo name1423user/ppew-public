@@ -1,4 +1,5 @@
 //! UI-2j: 表の列の幅・結合・罫線・塗りを保存し、開き直して同じ見た目になること（AC-009）。
+#![allow(clippy::disallowed_methods)]
 mod common;
 use common::*;
 use ppew_core::display_list::DisplayItem;

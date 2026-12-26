@@ -83,8 +83,8 @@ fn load_from(dir: &Path) -> Panels {
 // mutants: untested — 本物の設定フォルダに書く入口
 pub fn save(p: Panels) {
     if let Some(d) = dir()
-        && let Err(e) =
-            std::fs::create_dir_all(&d).and_then(|()| std::fs::write(d.join(FILE), serialize(p)))
+        && let Err(e) = std::fs::create_dir_all(&d)
+            .and_then(|()| ppew_ui::files::replace_file(&d.join(FILE), serialize(p).as_bytes()))
     {
         eprintln!("欄の開け閉めを記録できませんでした: {e}");
     }

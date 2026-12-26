@@ -229,7 +229,13 @@ impl SheetsApp {
             Phase::Ready(b) => {
                 let edits = b.edits;
                 let action = match b.file.as_mut() {
-                    Some(f) => f.on_close(edits, Instant::now()),
+                    Some(f) => match f.on_close(edits, Instant::now()) {
+                        // 外で消された表は、編集していなくてもここにしか無いので聞く（控えも消さない）。
+                        CloseAction::Close if au::Stamp::read(&f.path).is_none() => {
+                            return CloseAction::Ask(ppew_ui::files::MSG_MISSING.into());
+                        }
+                        action => action,
+                    },
                     // 新しい表は編集があれば聞く（--demo は保存する中身が無いのでそのまま閉じる）。
                     None => au::without_file(b.unsaved_new(), b.saving_new),
                 };
@@ -374,8 +380,9 @@ impl SheetsApp {
                 }
             }
             .then(|| {
-                csv_open::save_bytes(doc)
-                    .and_then(|bytes| au::write(&f.path, f.watcher.known(), &bytes))
+                csv_open::save_bytes(doc).and_then(|bytes| {
+                    au::write(&f.path, f.watcher.known(), au::Existing::Opened, &bytes)
+                })
             })
             .is_some_and(|r| matches!(r, Ok(Saved::Done(_)))),
         };
@@ -575,7 +582,7 @@ impl SheetsApp {
                 .background_executor()
                 .spawn(async move {
                     let bytes = job.run()?;
-                    au::write(&target, known, &bytes)
+                    au::write(&target, known, au::Existing::Opened, &bytes)
                 })
                 .await;
             let _ = this.update(cx, |v, cx| {
@@ -666,11 +673,14 @@ impl SheetsApp {
             let target = path.clone();
             // 選んだ名前のままなら、選択画面で上書きを確かめ済み。
             let renamed = chosen != path;
+            let Ok(backups) = this.update(cx, |v, _| v.backups.clone()) else {
+                return;
+            };
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     let bytes = job.run()?;
-                    au::write_chosen(&chosen, &target, &bytes)
+                    au::write_chosen(backups.as_deref(), &chosen, &target, &bytes)
                 })
                 .await;
             let _ = this.update_in(cx, |v, window, cx| {
@@ -856,11 +866,14 @@ impl SheetsApp {
             let target = path.clone();
             // 選んだ名前のままなら、選択画面で上書きを確かめ済み。
             let renamed = picked != path;
+            let Ok(backups) = this.update(cx, |v, _| v.backups.clone()) else {
+                return;
+            };
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     let bytes = job.run()?;
-                    au::write_chosen(&picked, &target, &bytes)
+                    au::write_chosen(backups.as_deref(), &picked, &target, &bytes)
                 })
                 .await;
             let _ = this.update_in(cx, |v, window, cx| {
@@ -977,8 +990,7 @@ impl SheetsApp {
             let (ok, now) = cx
                 .background_executor()
                 .spawn(async move {
-                    let ok = au::make_backup(dir.as_deref(), &src);
-                    (ok, Stamp::read(&src))
+                    au::stamp_then_backup(&src, || au::make_backup(dir.as_deref(), &src))
                 })
                 .await;
             let _ = this.update(cx, |v, cx| {
@@ -1121,7 +1133,7 @@ fn recover(doc: &crate::sheet_view::Doc, original: Option<&Path>) -> Result<(), 
     let bytes = csv_open::save_as_job(doc)
         .and_then(csv_open::SaveJob::run)
         .map_err(|e| format!("{e:?}"))?;
-    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    ppew_ui::files::replace_file(&path, &bytes).map_err(|e| e.to_string())?;
     crate::recent::record(&path);
     Ok(())
 }

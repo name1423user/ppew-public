@@ -1,5 +1,6 @@
 //! 配置の計算（ppew_core::layout）のテスト。端末のフォントに左右されないよう同梱フォントだけを使う。
 //! スナップショットは `tests/snapshots/` にある。作り直すときは `PPEW_UPDATE_SNAPSHOTS=1` を付けて実行する。
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 use common::{check_snapshot, summarize};

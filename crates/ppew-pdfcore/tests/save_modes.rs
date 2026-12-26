@@ -2,6 +2,7 @@
 //! 実物の見本は `PPEW_FIXTURES`（PDF の置き場）を指定したときだけ読む。ファイル名や中身は出さない。
 
 #![allow(dead_code)]
+#![allow(clippy::disallowed_methods)]
 
 #[path = "fixtures.rs"]
 mod fx;

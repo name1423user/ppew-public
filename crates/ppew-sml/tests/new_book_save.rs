@@ -1,4 +1,5 @@
 //! 新しい表（元のファイルなし）に足したグラフ・ピボット・入力規則・フィルターを新しい .xlsx に保存する（D-180）。
+#![allow(clippy::disallowed_methods)]
 
 use ppew_sml::*;
 use std::sync::Arc;

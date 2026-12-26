@@ -1,6 +1,7 @@
 //! 保存・自動保存の計測。開いて1文字入力し、画面の自動保存と同じ経路で写し先へ5回保存して中央値を出す。
 //! 使い方: `cargo run --release --bin bench-save -- <file.pptx>`（元のファイルは書き換えない）。
 //! 控え（開いた直後の写し）の時間も測る。最大常駐は Linux の VmHWM（他の OS では OS の計測ツールで）。
+#![allow(clippy::disallowed_methods)]
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -99,7 +100,15 @@ fn run(src: &Path, dir: &Path) -> Result<(), String> {
     for _ in 0..RUNS {
         let t = Instant::now();
         ex::save_unless_changed(Stamp::read(&path), &path, |check| {
-            ppew_ooxml::save_presentation_linked(&pkg, &base, &pres, None, &path, check)
+            ppew_ooxml::save_presentation_linked(
+                &pkg,
+                &base,
+                &pres,
+                None,
+                &path,
+                ppew_ui::files::Existing::Own,
+                check,
+            )
         })
         .map_err(|e| e.to_string())?;
         times.push(t.elapsed());

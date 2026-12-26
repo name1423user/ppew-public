@@ -1,4 +1,5 @@
 //! SH-M5-1m-j: ミュータント検査（ppew-ooxml の pml・chart）で missed だった所を値で確かめる。
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 

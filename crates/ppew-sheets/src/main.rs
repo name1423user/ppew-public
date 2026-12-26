@@ -1,6 +1,6 @@
 //! PPEW Sheets の入口。引数なしなら起動画面、パスがあれば開く（`--demo` は試験用の5000行）。
 //! 画面の組み立ては `screen/`（題名の帯・道具バー・数式バー・表・下の帯・右の欄）。
-
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 // 配布版を Windows でダブルクリックしたとき、黒いコンソール窓を出さない。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -24,6 +24,8 @@ mod format_panel;
 mod formula_input;
 mod freeze;
 mod grid;
+#[cfg(test)]
+mod keep_tests;
 mod pdf_export;
 #[cfg(test)]
 mod perf;
@@ -471,13 +473,16 @@ impl SheetsApp {
         let Some(job) = job else {
             return;
         };
+        let backups = self.backups.clone();
         cx.spawn(async move |this, cx| {
             let target = path.clone();
             let r = cx
                 .background_executor()
                 .spawn(async move {
-                    job.run()
-                        .and_then(|bytes| pdf_export::write_atomic(&target, &bytes))?;
+                    autosave::keep_before_overwrite(backups.as_deref(), &target, "sheets", "pdf")?;
+                    job.run().and_then(|bytes| {
+                        pdf_export::write_atomic(&target, autosave::Existing::BackedUp, &bytes)
+                    })?;
                     if open {
                         print::open(&target)?;
                     }
@@ -519,7 +524,7 @@ impl SheetsApp {
             .map_or_else(home_dir, PathBuf::from);
         let rx = cx.prompt_for_new_path(&dir, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
-            let mut path = match rx.await {
+            let typed = match rx.await {
                 Ok(Ok(Some(p))) => p,
                 Ok(Err(e)) => {
                     let _ = this.update(cx, |v, cx| v.dialog_failed(&format!("{e:#}"), cx));
@@ -527,10 +532,7 @@ impl SheetsApp {
                 }
                 _ => return, // 取り消した
             };
-            let typed = path.clone();
-            if path.extension().is_none() {
-                path.set_extension("pdf");
-            }
+            let path = ppew_ui::files::pdf_path(&typed);
             let _ = this.update(cx, |v, cx| {
                 if !ppew_ui::files::renamed_onto_existing(&typed, &path) {
                     v.write_pdf(path, false, cx);

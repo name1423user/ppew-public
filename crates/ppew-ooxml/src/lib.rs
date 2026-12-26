@@ -1,6 +1,7 @@
 //! OOXML の往復保存と .ppt の読み込み。GPUI に依存しない。
 //!
 //! 人からもらったファイルは必ず `ppew_core::package` で検査してから渡す（AC-023〜025）。
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 mod chart;
 mod error;

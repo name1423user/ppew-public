@@ -1,6 +1,7 @@
 //! ファイルにある注釈の読み込みと変更の追記保存（PD-M5-4e5、AC-007）。見本は自作。
 
 #![allow(dead_code)]
+#![allow(clippy::disallowed_methods)]
 
 #[path = "fixtures.rs"]
 mod fx;

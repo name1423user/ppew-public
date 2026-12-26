@@ -2,7 +2,7 @@
 //!
 //! 開き方: コマンドライン引数のパス（`--show` を付けると開いたらすぐ発表を始める。PowerPoint の `/s` に当たる）、または OS の「ファイルを開く」（macOS の Finder のダブルクリック）。
 //! 読み込みと配置は裏のスレッドで行い、1枚目ができたらすぐ描く。残りは後から順に配置する。
-
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 // 配布版を Windows でダブルクリックしたとき、黒いコンソール窓を出さない。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 

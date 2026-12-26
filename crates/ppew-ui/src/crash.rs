@@ -4,6 +4,7 @@
 //! 記録はアプリのデータのフォルダの `crash.log`（日時・版・場所）。hook は `catch_unwind` で拾う panic でも
 //! 呼ばれるので、次の起動の知らせは `crash.new` の印で持ち、正常に終えた回の印は消す。
 
+use ppew_core::fsio;
 use std::fs;
 use std::io::{self, Write};
 use std::panic::Location;
@@ -70,25 +71,25 @@ fn record(dir: &Path, loc: Option<&Location<'_>>, now: SystemTime) -> io::Result
     fs::create_dir_all(dir)?;
     let log = dir.join(LOG);
     if fs::metadata(&log).is_ok_and(|m| m.len() > MAX_LOG) {
-        fs::remove_file(&log)?;
+        fsio::remove_file(&log)?;
     }
     let place = loc.map_or_else(
         || "場所不明".into(),
         |l| format!("{}:{}", l.file(), l.line()),
     );
-    let mut f = fs::File::options().create(true).append(true).open(&log)?;
+    let mut f = fsio::append_own(&log)?;
     writeln!(
         f,
         "{} UTC 版 {} {place}",
         utc(now),
         crate::about::VERSION.trim()
     )?;
-    fs::write(dir.join(MARK), "")
+    fsio::write_scratch(&dir.join(MARK), b"")
 }
 
 /// 印があれば消して、知らせの文を返す。
 fn take(dir: &Path) -> Option<String> {
-    fs::remove_file(dir.join(MARK)).ok()?;
+    fsio::remove_file(dir.join(MARK)).ok()?;
     Some(format!(
         "前回、内部エラーで止まりました。記録: {}",
         dir.join(LOG).display()
@@ -113,7 +114,7 @@ pub(crate) fn clear_on_quit(cx: &mut App) {
         if PANICKED.load(Ordering::SeqCst)
             && let Some(d) = DIR.get()
         {
-            let _ = fs::remove_file(d.join(MARK));
+            let _ = fsio::remove_file(d.join(MARK));
         }
         std::future::ready(())
     })

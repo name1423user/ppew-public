@@ -1,4 +1,5 @@
 //! WR-M1-7m: コメント・ヘッダーフッター・脚注・画像の保存で、書き換える所と残す所を固定する。
+#![allow(clippy::disallowed_methods)]
 mod common;
 use common::*;
 use ppew_core::package::{Limits, Package, open_package_bytes};

@@ -1,5 +1,6 @@
 //! PPEW PDF の文字認識（OS の機能を使う。通信しない）。GPUI に依存しない。
 //! 認識だけをする。ページに文字の層を足すのは ppew-pdfcore。
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 #[cfg(target_os = "macos")]
 mod mac;

@@ -261,10 +261,12 @@ pub fn commit(path: &Path, read: &[u8], new: &[u8], backup: bool) -> Result<(), 
     if backup {
         make_backup(path).map_err(|_| BACKUP_TEXT)?;
     }
-    replace(path, known, new).map(|_| ()).map_err(|e| match e {
-        Fail::Changed => CHANGED_TEXT,
-        Fail::Io => WRITE_TEXT,
-    })
+    replace(path, known, ppew_ui::files::Existing::Opened, new)
+        .map(|_| ())
+        .map_err(|e| match e {
+            Fail::Changed => CHANGED_TEXT,
+            Fail::Io => WRITE_TEXT,
+        })
 }
 
 /// 抽出した PDF を新しいファイルに書く。既にあるファイル（元のファイルを含む）は上書きしない。
@@ -273,8 +275,6 @@ pub fn write_new(dest: &Path, bytes: &[u8]) -> Result<(), &'static str> {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             EXISTS_TEXT
         } else {
-            // 書きかけを残さない（この呼び出しで作ったファイルだけ）。
-            let _ = std::fs::remove_file(dest);
             WRITE_TEXT
         }
     })

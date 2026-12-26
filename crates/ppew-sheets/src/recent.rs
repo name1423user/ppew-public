@@ -30,8 +30,8 @@ pub fn set_panel_open(open: bool) {
         return;
     };
     let text = if open { "open\n" } else { "" };
-    if let Err(e) =
-        std::fs::create_dir_all(&d).and_then(|()| std::fs::write(d.join(PANEL_FILE), text))
+    if let Err(e) = std::fs::create_dir_all(&d)
+        .and_then(|()| ppew_ui::files::replace_file(&d.join(PANEL_FILE), text.as_bytes()))
     {
         eprintln!("右の欄の開閉を記録できませんでした: {e}");
     }
@@ -88,9 +88,7 @@ fn record_in(dir: &Path, path: &Path) -> std::io::Result<()> {
     let mut list = load_from(dir);
     push(&mut list, path);
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("{FILE}.tmp"));
-    std::fs::write(&tmp, serialize(&list))?;
-    std::fs::rename(tmp, dir.join(FILE))
+    ppew_ui::files::replace_file(&dir.join(FILE), serialize(&list).as_bytes())
 }
 
 // mutants: untested — ユーザーの本物の設定フォルダを読む入口だけ（load_from・app_dir_with でテスト済み）

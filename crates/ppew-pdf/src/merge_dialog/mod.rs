@@ -352,7 +352,7 @@ pub fn write_all(dir: &Path, outputs: &[(String, Vec<u8>)]) -> Result<(), &'stat
     for (i, (name, bytes)) in outputs.iter().enumerate() {
         if let Err(e) = write_new(&dir.join(name), bytes) {
             for (done, _) in &outputs[..i] {
-                let _ = std::fs::remove_file(dir.join(done));
+                let _ = ppew_ui::files::remove_file(dir.join(done));
             }
             return Err(e);
         }

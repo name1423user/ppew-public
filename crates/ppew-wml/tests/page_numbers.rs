@@ -1,4 +1,5 @@
 //! WR-M2-15（AC-011・016）: ヘッダー・フッターと本文の PAGE・NUMPAGES・DATE をページごとに計算して描く。
+#![allow(clippy::disallowed_methods)]
 mod common;
 use common::*;
 use ppew_core::display_list::DisplayItem;

@@ -1,5 +1,6 @@
 //! 検索の当たりの強調（ppew_core::layout::highlight_hits、M6-T02）のテスト。同梱フォントだけを使う。
 //! スナップショットは `tests/snapshots/layout_highlight.txt`。作り直すときは `PPEW_UPDATE_SNAPSHOTS=1`。
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 use common::{check_snapshot, summarize};

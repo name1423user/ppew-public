@@ -153,9 +153,7 @@ pub fn save_in(dir: &Path, doc: &str, log: &Log) -> io::Result<()> {
         ));
     }
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("{FILE}.tmp"));
-    std::fs::write(&tmp, out)?;
-    std::fs::rename(tmp, dir.join(FILE))
+    ppew_ui::files::replace_file(&dir.join(FILE), out.as_bytes())
 }
 
 #[cfg(test)]

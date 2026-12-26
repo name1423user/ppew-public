@@ -34,6 +34,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use ppew_core::edit::{SlideFit, slide_fits};
+use ppew_core::fsio::Existing;
 use ppew_core::links::{self, Link};
 use ppew_core::model::{
     AnimationStep, Chart, Effect, EffectStart, Image, Presentation, Shape, ShapeKind, Slide,
@@ -95,8 +96,9 @@ pub fn save_presentation(
     base: &Presentation,
     pres: &Presentation,
     path: impl AsRef<Path>,
+    existing: Existing,
 ) -> Result<(), SaveError> {
-    save_presentation_with(pkg, base, pres, path, |_| Ok(()))
+    save_presentation_with(pkg, base, pres, path, existing, |_| Ok(()))
 }
 
 /// [`save_presentation`] と同じだが、書き切った一時ファイルのパスを受け取る `before_replace` を
@@ -108,9 +110,10 @@ pub fn save_presentation_with(
     base: &Presentation,
     pres: &Presentation,
     path: impl AsRef<Path>,
+    existing: Existing,
     before_replace: impl FnOnce(&Path) -> Result<(), SaveError>,
 ) -> Result<(), SaveError> {
-    save_presentation_linked(pkg, base, pres, None, path, before_replace)
+    save_presentation_linked(pkg, base, pres, None, path, existing, before_replace)
 }
 
 /// [`save_presentation_with`] に、つながった数字の一覧（D-167）の書き込みを足したもの。
@@ -121,6 +124,7 @@ pub fn save_presentation_linked(
     pres: &Presentation,
     links: Option<&[Link]>,
     path: impl AsRef<Path>,
+    existing: Existing,
     before_replace: impl FnOnce(&Path) -> Result<(), SaveError>,
 ) -> Result<(), SaveError> {
     let base = resize::resized_base(base, pres);
@@ -129,7 +133,12 @@ pub fn save_presentation_linked(
     if let Some(links) = links {
         w.write_links(links)?;
     }
-    write_atomically(path.as_ref(), |f| w.finish(f).map(drop), before_replace)
+    write_atomically(
+        path.as_ref(),
+        existing,
+        |f| w.finish(f).map(drop),
+        before_replace,
+    )
 }
 
 /// つながった数字の部品の名前。PowerPoint が名前を変えても中身の名前空間で見つける。

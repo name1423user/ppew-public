@@ -1,5 +1,6 @@
 //! M2-T02: PDF 書き出し（AC-014）。`cargo test -p ppew-core pdf`
 //! 端末のフォントに左右されないよう同梱フォントだけで配置する。
+#![allow(clippy::disallowed_methods)]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -65,7 +66,7 @@ fn export(name: &str, test: &str) -> (Presentation, PathBuf) {
     let pres = load(name);
     let path = out_dir(test).join("out.pdf");
     let mut fonts = FontSystem::bundled_only();
-    export_presentation(&pres, &mut fonts, &path).unwrap();
+    export_presentation(&pres, &mut fonts, &path, ppew_core::fsio::Existing::Own).unwrap();
     (pres, path)
 }
 
@@ -176,17 +177,21 @@ fn pdf_unwritable_path_is_error_and_keeps_original() {
     let dir = out_dir("unwritable");
     let missing = dir.join("無いフォルダ").join("out.pdf");
     assert!(matches!(
-        export_pdf(std::slice::from_ref(&list), &missing),
+        export_pdf(
+            std::slice::from_ref(&list),
+            &missing,
+            ppew_core::fsio::Existing::Own
+        ),
         Err(PdfError::Io(_))
     ));
 
     // 書き出しに失敗したら、元のファイルはそのまま残る。
     let existing = dir.join("old.pdf");
     std::fs::write(&existing, b"old").unwrap();
-    assert!(export_pdf(&[], &existing).is_err());
+    assert!(export_pdf(&[], &existing, ppew_core::fsio::Existing::Own).is_err());
     assert_eq!(std::fs::read(&existing).unwrap(), b"old");
     // 成功すれば差し替わり、一時ファイルは残らない。
-    export_pdf(&[list], &existing).unwrap();
+    export_pdf(&[list], &existing, ppew_core::fsio::Existing::Own).unwrap();
     assert!(std::fs::read(&existing).unwrap().starts_with(b"%PDF"));
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
 }

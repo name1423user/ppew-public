@@ -86,9 +86,7 @@ fn record_in(dir: &Path, path: &Path) -> std::io::Result<()> {
     let mut list = load_from(dir);
     push(&mut list, path);
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("{FILE}.tmp"));
-    std::fs::write(&tmp, serialize(&list))?;
-    std::fs::rename(tmp, dir.join(FILE))
+    ppew_ui::files::replace_file(&dir.join(FILE), serialize(&list).as_bytes())
 }
 
 // mutants: untested — ユーザーの本物の設定フォルダを読む入口だけ（load_from・app_dir_with でテスト済み）

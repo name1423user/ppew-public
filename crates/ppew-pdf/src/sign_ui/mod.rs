@@ -638,12 +638,14 @@ pub fn sign_and_write(job: SignJob) -> Result<(), JobError> {
     if job.backup {
         make_backup(&job.path).map_err(|_| JobError::Io(BACKUP_TEXT))?;
     }
-    replace(&job.path, known, &out).map(|_| ()).map_err(|e| {
-        JobError::Io(match e {
-            Fail::Changed => CHANGED_TEXT,
-            Fail::Io => WRITE_TEXT,
+    replace(&job.path, known, ppew_ui::files::Existing::Opened, &out)
+        .map(|_| ())
+        .map_err(|e| {
+            JobError::Io(match e {
+                Fail::Changed => CHANGED_TEXT,
+                Fail::Io => WRITE_TEXT,
+            })
         })
-    })
 }
 
 /// 大きさを先に確かめてから読む（.p12 は鍵を含むので消える入れ物に入れる）。

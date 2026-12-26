@@ -1,4 +1,5 @@
 //! SH-M4-2a: グラフの作成・変更・移動・削除と保存（`cargo test -p ppew-sml chart_edit_roundtrip`）。
+#![allow(clippy::disallowed_methods)]
 
 mod chart_edit_roundtrip {
     use ppew_core::model::{ChartKind, Color};

@@ -1,4 +1,5 @@
 //! WR-M2-13（AC-011）: ページ番号・総ページ数のフィールドの挿入・元に戻す・保存・読み直し。
+#![allow(clippy::disallowed_methods)]
 mod common;
 use common::*;
 use ppew_core::package::{Limits, open_package_bytes};

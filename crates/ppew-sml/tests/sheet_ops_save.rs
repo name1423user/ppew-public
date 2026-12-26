@@ -1,5 +1,6 @@
 //! SH-M5-1b（AC-024）: シートの追加・削除・名前変更・並べ替えの保存。
 //! 見本 sheet_ops.xlsx は scripts/make_fixtures.py の sheet_ops（Data・Calc・Notes）。
+#![allow(clippy::disallowed_methods)]
 
 use ppew_core::package::{Limits, open_package_bytes};
 use ppew_sml::*;

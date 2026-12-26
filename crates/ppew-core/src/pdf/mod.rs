@@ -6,10 +6,8 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::fs::{self, File};
-use std::io::Write as _;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use krilla::Document;
@@ -25,6 +23,7 @@ use krilla::surface::{Location, Surface};
 use krilla::text::{Font, GlyphId, Tag};
 
 use crate::display_list::{self as dl, DisplayItem, DisplayList};
+use crate::fsio::Existing;
 use crate::layout::{FontSystem, layout_slide};
 use crate::model::{Color, Presentation};
 
@@ -76,19 +75,20 @@ pub fn export_presentation(
     pres: &Presentation,
     fonts: &mut FontSystem,
     path: &Path,
+    existing: Existing,
 ) -> Result<(), PdfError> {
     let lists: Vec<DisplayList> = pres
         .slides
         .iter()
         .map(|s| layout_slide(s, pres.slide_size, fonts))
         .collect();
-    export_pdf(&lists, path)
+    export_pdf(&lists, path, existing)
 }
 
 /// 描画命令の一覧（1枚＝1ページ）を `path` に PDF で保存する。
 /// 同じフォルダの一時ファイルに書き切ってから差し替えるので、失敗しても元のファイルは残る。
-pub fn export_pdf(lists: &[DisplayList], path: &Path) -> Result<(), PdfError> {
-    export_pdf_with_outline(lists, &[], path)
+pub fn export_pdf(lists: &[DisplayList], path: &Path, existing: Existing) -> Result<(), PdfError> {
+    export_pdf_with_outline(lists, &[], path, existing)
 }
 
 /// `export_pdf` にしおり（アウトライン）を付ける。`outline` が空なら `export_pdf` と同じバイト列。
@@ -96,19 +96,10 @@ pub fn export_pdf_with_outline(
     lists: &[DisplayList],
     outline: &[OutlineEntry],
     path: &Path,
+    existing: Existing,
 ) -> Result<(), PdfError> {
     let bytes = render_pdf_with_outline(lists, outline)?;
-    let tmp = temp_path(path);
-    let result = (|| {
-        let mut f = File::create(&tmp)?;
-        f.write_all(&bytes)?;
-        f.sync_all()?;
-        fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    Ok(result?)
+    Ok(crate::fsio::export(path, existing, &bytes)?)
 }
 
 /// 描画命令の一覧を PDF のバイト列にする。
@@ -178,14 +169,6 @@ pub fn render_pdf_with_outline(
         doc.set_outline(o);
     }
     doc.finish().map_err(|e| PdfError::Encode(format!("{e:?}")))
-}
-
-fn temp_path(path: &Path) -> PathBuf {
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    path.with_file_name(format!(".{name}.ppew-{}.tmp", std::process::id()))
 }
 
 fn data<T: AsRef<[u8]> + Clone + Send + Sync + 'static>(bytes: &T) -> krilla::Data {

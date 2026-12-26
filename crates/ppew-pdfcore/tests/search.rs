@@ -1,6 +1,7 @@
 //! 全文検索（PD-M2-4a、AC-004）。見本は自作（`fixtures.rs`）。
 
 #![allow(dead_code)]
+#![allow(clippy::disallowed_methods)]
 
 #[path = "fixtures.rs"]
 mod fx;

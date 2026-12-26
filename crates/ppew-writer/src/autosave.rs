@@ -33,7 +33,8 @@ use ppew_wml::save_text::{SaveTextError, TextFormat, detect_format, save_md, sav
 use crate::drafts::{self, Draft};
 
 pub use ppew_ui::files::{
-    DELAY, External, POLL, Saved, Stamp, Status, Watcher, backup_in, prune_expired, writable,
+    DELAY, External, MSG_NO_TARGET_BACKUP, POLL, Saved, Stamp, Status, Watcher, backup_in,
+    keep_before_overwrite, prune_expired, writable,
 };
 
 pub const MSG_NO_OVERWRITE: &str =
@@ -44,8 +45,6 @@ pub const MSG_NO_BACKUP: &str =
 pub const MSG_READONLY: &str = "この場所には保存できません。別名で保存してください";
 pub const MSG_MACRO_KEEP: &str =
     "マクロを含むため .docm のまま保存してください（マクロは消しません）";
-pub const MSG_NO_TARGET_BACKUP: &str =
-    "同じ名前のファイルの控えを取れないため、保存しませんでした。別の名前にしてください";
 pub const MSG_NO_PATH: &str = "保存先がまだありません。別名で保存してください";
 pub const MSG_MISMATCH: &str =
     "保存した内容が画面と合わないため、書き込みをやめました（元のファイルは残っています）";
@@ -533,7 +532,10 @@ impl Autosave {
 
     /// ウィンドウを閉じる・終了の前に何をするか。`auto_ok` は確認なしに書いてよい画面の状態か。
     pub fn on_close(&self, rev: u64, auto_ok: bool) -> OnClose {
-        if !self.dirty(rev) {
+        // 外で消された文書は、編集していなくてもここにしか無いので聞く（終了の直前なら退避する）。
+        if self.path().is_some_and(|p| Stamp::read(p).is_none()) {
+            OnClose::Ask
+        } else if !self.dirty(rev) {
             OnClose::Close
         } else if auto_ok && self.can_write() {
             OnClose::Save
@@ -668,8 +670,13 @@ impl Autosave {
             .name("autosave".into())
             .spawn(move || {
                 let bytes = job.build(&copy)?;
-                ppew_ui::files::write_unless_changed(&path, known, |f| write_checked(f, &bytes))
-                    .map_err(|e| e.to_string())
+                ppew_ui::files::write_unless_changed(
+                    &path,
+                    known,
+                    ppew_ui::files::Existing::Opened,
+                    |f| write_checked(f, &bytes),
+                )
+                .map_err(|e| e.to_string())
             });
         match thread {
             Ok(thread) => {
@@ -742,7 +749,16 @@ impl Autosave {
             }
         };
         let known = Stamp::read(&path);
-        let r = ppew_ui::files::write_unless_changed(&path, known, |f| write_checked(f, &bytes));
+        if let Err(e) = keep_before_overwrite(backup_dir().as_deref(), &path, "writer", "docx") {
+            self.text = prev;
+            return Err(e);
+        }
+        let r = ppew_ui::files::write_unless_changed(
+            &path,
+            known,
+            ppew_ui::files::Existing::BackedUp,
+            |f| write_checked(f, &bytes),
+        );
         match r {
             Ok(Saved::Done(stamp)) => {
                 self.watcher.saved(stamp);
@@ -809,7 +825,13 @@ impl Autosave {
             None => return Err(MSG_EXPORT_KIND.into()),
         };
         let known = Stamp::read(target);
-        match ppew_ui::files::write_unless_changed(target, known, |f| f.write_all(&bytes)) {
+        keep_before_overwrite(backup_dir().as_deref(), target, "writer", "docx")?;
+        match ppew_ui::files::write_unless_changed(
+            target,
+            known,
+            ppew_ui::files::Existing::BackedUp,
+            |f| f.write_all(&bytes),
+        ) {
             Ok(Saved::Done(_)) => Ok(()),
             Ok(Saved::External(_)) => Err(MSG_NO_OVERWRITE_RACE.into()),
             Err(e) => Err(format!("{MSG_EXPORT}（{e}）")),
@@ -841,7 +863,12 @@ impl Autosave {
             return Err(MSG_NO_CURRENT.into());
         }
         let known = self.watcher.known();
-        match ppew_ui::files::write_unless_changed(&path, known, |f| f.write_all(version)) {
+        match ppew_ui::files::write_unless_changed(
+            &path,
+            known,
+            ppew_ui::files::Existing::Opened,
+            |f| f.write_all(version),
+        ) {
             Ok(Saved::Done(stamp)) => {
                 self.watcher.saved(stamp);
                 Ok(())
@@ -859,9 +886,12 @@ impl Autosave {
             Ok(b) => b,
             Err(e) => return Err(self.fail(e)),
         };
-        let written = ppew_ui::files::write_unless_changed(path, self.watcher.known(), |f| {
-            write_checked(f, &bytes)
-        })
+        let written = ppew_ui::files::write_unless_changed(
+            path,
+            self.watcher.known(),
+            ppew_ui::files::Existing::Opened,
+            |f| write_checked(f, &bytes),
+        )
         .map_err(|e| e.to_string());
         self.finish(written, rev)
     }
@@ -937,7 +967,14 @@ pub fn copy_version(from: &Path, current: &Path, to: PathBuf) -> Result<PathBuf,
     let bytes = ppew_ui::files::unpack(from)
         .and_then(|()| std::fs::read(from))
         .map_err(|e| e.to_string())?;
-    match ppew_ui::files::write_unless_changed(&to, Stamp::read(&to), |f| f.write_all(&bytes)) {
+    let known = Stamp::read(&to);
+    keep_before_overwrite(backup_dir().as_deref(), &to, "writer", "docx")?;
+    match ppew_ui::files::write_unless_changed(
+        &to,
+        known,
+        ppew_ui::files::Existing::BackedUp,
+        |f| f.write_all(&bytes),
+    ) {
         Ok(Saved::Done(_)) => Ok(to),
         _ => Err(MSG_FAILED.into()),
     }
@@ -951,6 +988,50 @@ const MSG_EXPORT_KIND: &str =
 pub const MSG_FAILED: &str = "保存できませんでした。もう一度試すか、別名で保存してください";
 const MSG_NO_OVERWRITE_RACE: &str =
     "保存先が書き換わったため、保存しませんでした。もう一度試してください";
+
+#[cfg(test)]
+mod keeps_overwritten_files {
+    use super::*;
+
+    fn kept(path: &Path) -> Vec<Vec<u8>> {
+        ppew_ui::files::versions_of(&backup_dir().expect("dir"), path)
+            .expect("list")
+            .iter()
+            .map(|(p, _)| {
+                ppew_ui::files::unpack(p).expect("unpack");
+                std::fs::read(p).expect("read")
+            })
+            .collect()
+    }
+
+    /// 別名で保存・書き出し・写しで選んだ既存ファイルは、上書き前の中身が控えに残る。
+    #[test]
+    fn save_as_export_and_copy_keep_the_old_target() {
+        let d = std::env::temp_dir().join(format!("ppew-writer-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("dir");
+        let ed = Editor::new(Document::new_blank());
+        let mut a = Autosave::new_document();
+        let old = |name: &str| {
+            let p = d.join(name);
+            std::fs::write(&p, format!("old {name}")).expect("write");
+            p
+        };
+
+        let p = old("a.docx");
+        a.save_as(p.clone(), &ed, 1).expect("save_as");
+        assert_eq!(kept(&p), [b"old a.docx".to_vec()]);
+
+        let p = old("b.html");
+        a.export_copy(&p, &ed).expect("export");
+        assert_eq!(kept(&p), [b"old b.html".to_vec()]);
+
+        let from = old("from.docx");
+        let p = old("c.docx");
+        copy_version(&from, &d.join("a.docx"), p.clone()).expect("copy");
+        assert_eq!(kept(&p), [b"old c.docx".to_vec()]);
+    }
+}
 
 #[cfg(test)]
 mod autosave_atomic {
@@ -1023,11 +1104,15 @@ mod autosave_atomic {
         assert_eq!(a.on_close(0, true), OnClose::Close);
         assert_eq!(a.on_close(1, true), OnClose::Ask, "保存先の無い新規文書");
         a.held = None;
-        a.path = Some(PathBuf::from("x.docx"));
+        let p = dir("close").join("x.docx");
+        blank_docx(&p);
+        a.path = Some(p.clone());
         assert_eq!(a.on_close(1, true), OnClose::Save);
         assert_eq!(a.on_close(1, false), OnClose::Ask, "閲覧中・.md の確認前");
         a.held = Some(MSG_NO_BACKUP);
         assert_eq!(a.on_close(1, true), OnClose::Ask);
+        std::fs::remove_file(&p).expect("remove");
+        assert_eq!(a.on_close(0, true), OnClose::Ask, "外で消された");
     }
 
     #[test]

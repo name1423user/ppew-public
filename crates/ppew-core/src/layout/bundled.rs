@@ -1,7 +1,9 @@
 //! 追加の同梱フォント（D-194）。zip で埋め込み、初めて使う時だけキャッシュへ展開して、
 //! 以後はファイルをメモリマップで読む（使う分だけメモリに載る）。展開した分は4アプリで共有する。
 
+use crate::fsio;
 use std::fs;
+use std::io::Write as _;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -60,9 +62,7 @@ fn extract(dir: &Path, prefix: &str) -> Option<Vec<PathBuf>> {
             let mut data = Vec::new();
             entry.read_to_end(&mut data).ok()?;
             // 別のアプリが同時に展開しても、読む側は完成したファイルしか見ない。
-            let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
-            fs::write(&tmp, &data).ok()?;
-            fs::rename(&tmp, &path).ok()?;
+            fsio::write_own(&path, |f| f.write_all(&data)).ok()?;
         }
         out.push(path);
     }

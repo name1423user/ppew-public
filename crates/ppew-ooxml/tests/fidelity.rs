@@ -1,5 +1,6 @@
 //! M2-T01: 表示の再現度（影・グラデーション・切り抜き・形・弧・SmartArt・無いフォント）。
 //! 見本は `scripts/make_fixtures.py` の `fidelity()` が作る。
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 

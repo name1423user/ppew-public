@@ -3,6 +3,7 @@
 //!
 //! 書いている間は隣の .lock を握る。握れる控えだけが持ち主のいない（＝戻せる）控え。
 
+use ppew_core::fsio;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -32,11 +33,7 @@ impl Draft {
 
     /// `path` の控えを自分の物にする。ほかの窓が持っていれば `Err`。
     pub fn claim(path: PathBuf) -> io::Result<Self> {
-        let lock = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(path.with_extension("lock"))?;
+        let lock = fsio::open_own(&path.with_extension("lock"))?;
         lock.try_lock()
             .map_err(|_| io::Error::other("この書類はほかの窓で開いています"))?;
         Ok(Self { path, _lock: lock })
@@ -48,18 +45,12 @@ impl Draft {
 
     /// 一時ファイルに書いて差し替える（途中で落ちても前の控えが残る）。
     pub fn write(&self, bytes: &[u8]) -> io::Result<()> {
-        let tmp = self.path.with_extension("tmp");
-        let mut file = File::create(&tmp)?;
-        file.write_all(bytes)?;
-        // Windows の sync_all は書き込みで開いたハンドルでないと失敗する。
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&tmp, &self.path)
+        fsio::write_own(&self.path, |f| f.write_all(bytes))
     }
 
     pub fn remove(self) {
         for p in [&self.path, &self.path.with_extension("lock")] {
-            if let Err(e) = fs::remove_file(p)
+            if let Err(e) = fsio::remove_file(p)
                 && e.kind() != io::ErrorKind::NotFound
             {
                 eprintln!("控えを消せませんでした: {e}");

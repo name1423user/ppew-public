@@ -249,7 +249,14 @@ mod tests {
         let mut w = Watcher::new(Stamp::read(&f));
         for _ in 0..2 {
             let r = save_unless_changed(w.known(), &f, |check| {
-                ppew_ooxml::save_presentation_with(&pkg, &base, &pres, &f, check)
+                ppew_ooxml::save_presentation_with(
+                    &pkg,
+                    &base,
+                    &pres,
+                    &f,
+                    ppew_ui::files::Existing::Own,
+                    check,
+                )
             })
             .unwrap();
             let Saved::Done(after) = r else {
@@ -274,11 +281,18 @@ mod tests {
         let pres = moved(&base);
         let mut w = Watcher::new(Stamp::read(&f));
         let r = save_unless_changed(w.known(), &f, |check| {
-            ppew_ooxml::save_presentation_with(&pkg, &base, &pres, &f, |tmp: &Path| {
-                assert!(tmp.exists(), "書き切った一時ファイルが渡る");
-                fs::write(&f, b"other app wrote meanwhile").unwrap();
-                check(tmp)
-            })
+            ppew_ooxml::save_presentation_with(
+                &pkg,
+                &base,
+                &pres,
+                &f,
+                ppew_ui::files::Existing::Own,
+                |tmp: &Path| {
+                    assert!(tmp.exists(), "書き切った一時ファイルが渡る");
+                    fs::write(&f, b"other app wrote meanwhile").unwrap();
+                    check(tmp)
+                },
+            )
         })
         .unwrap();
         let Saved::External(now) = r else {
@@ -304,7 +318,14 @@ mod tests {
         let (pkg, base) = load(&f);
         let pres = moved(&base);
         let r = save_unless_changed(Stamp::read(&f), &f, |check| {
-            ppew_ooxml::save_presentation_with(&pkg, &base, &pres, &f, check)
+            ppew_ooxml::save_presentation_with(
+                &pkg,
+                &base,
+                &pres,
+                &f,
+                ppew_ui::files::Existing::Own,
+                check,
+            )
         })
         .unwrap();
         let Saved::Done(after) = r else {
@@ -353,7 +374,8 @@ mod tests {
         // 別名で保存: 新しい先へ書き、そこを見張り直して再開する。
         let g = dir.join("a のコピー.pptx");
         let token = a.begin();
-        ppew_ooxml::save_presentation(&pkg, &base, &pres, &g).unwrap();
+        ppew_ooxml::save_presentation(&pkg, &base, &pres, &g, ppew_ui::files::Existing::Own)
+            .unwrap();
         w.saved(Stamp::read(&g));
         a.hold(w.state().message());
         assert_eq!(a.finished(token, Ok(())), None);
@@ -384,7 +406,8 @@ mod tests {
         let theirs = moved(&base);
         let mut w = Watcher::new(Stamp::read(&f));
         let other = dir.join("other.pptx");
-        ppew_ooxml::save_presentation(&pkg, &base, &theirs, &other).unwrap();
+        ppew_ooxml::save_presentation(&pkg, &base, &theirs, &other, ppew_ui::files::Existing::Own)
+            .unwrap();
         fs::rename(&other, &f).unwrap();
         assert!(w.check(Stamp::read(&f)));
         // 読み直す: 開き直したときと同じ道（Package と base を新しく持つ。D-015）。
@@ -399,7 +422,14 @@ mod tests {
         let mut mine = opened.presentation.clone();
         mine.slides[0].shapes.retain(|s| s.inherited);
         let r = save_unless_changed(w.known(), &f, |check| {
-            ppew_ooxml::save_presentation_with(&new_pkg, &theirs, &mine, &f, check)
+            ppew_ooxml::save_presentation_with(
+                &new_pkg,
+                &theirs,
+                &mine,
+                &f,
+                ppew_ui::files::Existing::Own,
+                check,
+            )
         })
         .unwrap();
         assert!(matches!(r, Saved::Done(_)));
@@ -481,7 +511,14 @@ mod tests {
         assert!(a.manual_allowed().is_ok());
         let token = a.begin();
         let r = save_unless_changed(w.known(), &f, |check| {
-            ppew_ooxml::save_presentation_with(&pkg, &base, &mine, &f, check)
+            ppew_ooxml::save_presentation_with(
+                &pkg,
+                &base,
+                &mine,
+                &f,
+                ppew_ui::files::Existing::Own,
+                check,
+            )
         })
         .unwrap();
         let Saved::Done(after) = r else {

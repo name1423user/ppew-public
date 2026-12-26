@@ -1,0 +1,15 @@
+# ファイルを書く・置き換える・消す・改名する処理は crates/ppew-core/src/fsio.rs に集める（D-206）。
+# テストは crate の根の cfg_attr で許可している。
+disallowed-methods = [
+    { path = "std::fs::write", reason = "ppew_core::fsio を使う（D-206）" },
+    { path = "std::fs::rename", reason = "ppew_core::fsio を使う（D-206）" },
+    { path = "std::fs::copy", reason = "ppew_core::fsio を使う（D-206）" },
+    { path = "std::fs::hard_link", reason = "ppew_core::fsio を使う（D-206）" },
+    { path = "std::fs::remove_file", reason = "ppew_core::fsio を使う（D-206）" },
+    { path = "std::fs::remove_dir", reason = "ppew_core::fsio を使う（D-206）" },
+    { path = "std::fs::remove_dir_all", reason = "ppew_core::fsio を使う（D-206）" },
+    { path = "std::fs::File::create", reason = "ppew_core::fsio を使う（D-206）" },
+    { path = "std::fs::File::create_new", reason = "ppew_core::fsio を使う（D-206）" },
+    { path = "std::fs::File::options", reason = "ppew_core::fsio を使う（D-206）" },
+    { path = "std::fs::OpenOptions::new", reason = "ppew_core::fsio を使う（D-206）" },
+]
