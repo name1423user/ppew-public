@@ -1741,3 +1741,22 @@ fn version_copy_does_not_overwrite_a_renamed_target() {
     app.cx.run_until_parked();
     assert_eq!(std::fs::read(&target).unwrap(), b"someone else");
 }
+
+/// 控えに失敗した資料を別名で保存したら、書いた先の控えを取り直して自動保存が動く。
+#[test]
+fn autosave_resumes_after_save_as_when_the_first_backup_failed() {
+    let mut app = App::new("backup-retry");
+    app.update(|v, _, _| match &mut v.phase {
+        Phase::Ready(d) => d.autosave.backup_done(false),
+        _ => panic!("資料が開いていない"),
+    });
+    let other = root().join("backup-retry-copy.pptx");
+    let to = other.clone();
+    app.update(|v, w, cx| v.save_as(w, cx));
+    app.cx.simulate_new_path_selection(move |_| Some(to));
+    app.settle();
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Text, cx));
+    // 手が止まって2秒後に自動保存する状態か（時刻は実時間なので、先の時刻で聞く）。
+    let later = std::time::Instant::now() + ppew_slides::autosave::DELAY;
+    assert!(app.doc(|d| d.autosave.due(later)), "自動保存されない");
+}

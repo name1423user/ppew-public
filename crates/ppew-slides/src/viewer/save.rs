@@ -410,8 +410,10 @@ impl Viewer {
                         doc.watcher.saved(stamp);
                         doc.autosave.hold(None);
                         doc.autosave.finished(token, Ok(()));
+                        doc.autosave.moved();
                         v.start_watch(cx);
-                        v.schedule_autosave(cx);
+                        // 前の控えの失敗・作成中は持ち越さない。終わると自動保存を予約する。
+                        v.start_backup(cx);
                         if edited && close {
                             v.notify(au::MSG_KEPT_OPEN, true, cx);
                         } else if edited && reload.is_some() {
