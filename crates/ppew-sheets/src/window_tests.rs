@@ -1091,3 +1091,128 @@ fn sum_key_starts_a_sum_of_the_numbers_above() {
     });
     assert_eq!(total, "3");
 }
+
+/// 控えのフォルダを一時の場所にした新しい表。(窓, フォルダ)。
+fn open_new_with_drafts(name: &str) -> (Win<SheetsApp>, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("ppew-drafts-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut w = open();
+    let d = dir.clone();
+    w.update(move |v, _, _| v.drafts_dir = Some(d));
+    (w, dir)
+}
+
+/// A1 に打ち、手が止まるまで待つ。
+fn type_and_wait(w: &mut Win<SheetsApp>, text: &str) {
+    type_in_a1(w, text);
+    w.settle();
+    w.cx.executor().advance_clock(crate::autosave::DELAY);
+    w.settle();
+}
+
+fn drafts_in(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    crate::drafts::list(Some(dir))
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect()
+}
+
+/// 書いていた窓（落ちたのと同じく握りを離す）の控えを、起動画面の道で開き直す。
+fn crash_and_reopen(mut w: Win<SheetsApp>, dir: &std::path::Path) -> Win<SheetsApp> {
+    assert!(
+        drafts_in(dir).is_empty(),
+        "書いている窓の控えは戻せない扱い"
+    );
+    with_book(&mut w, |b| {
+        b.draft = None;
+        b.edits = 0;
+    });
+    let found = drafts_in(dir);
+    assert_eq!(found.len(), 1);
+    let (d, p) = (dir.to_path_buf(), found[0].clone());
+    w.update(move |v, window, cx| {
+        v.phase = Phase::Start { error: None };
+        v.drafts_dir = Some(d);
+        v.open(p, window, cx);
+    });
+    w.settle();
+    w
+}
+
+#[test]
+fn draft_is_restored_after_a_crash_and_the_draft_stays_intact() {
+    let (mut w, dir) = open_new_with_drafts("restore");
+    type_and_wait(&mut w, "42");
+    let mut w = crash_and_reopen(w, &dir);
+    assert_eq!(input(&w, 1, 1), "42");
+    assert!(book(&w, |b| b.file.is_none() && b.unsaved_new()));
+    let path = book(&w, |b| {
+        b.draft.as_ref().map(|(d, _)| d.path().to_path_buf())
+    })
+    .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    w.cx.executor().advance_clock(crate::autosave::DELAY);
+    w.settle();
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "開いただけでは書き直さない"
+    );
+    type_and_wait(&mut w, "43");
+    let wb = ppew_sml::open_bytes(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(wb.cell_input(0, 1, 1), "43", "同じ控えに書き続ける");
+    // 戻した表も保存でき、保存したら控えは消える。
+    w.keys("secondary-s");
+    let to = dir.join("restored.xlsx");
+    w.cx.simulate_new_path_selection(|_| Some(to.clone()));
+    w.settle();
+    let wb = ppew_sml::open_bytes(&std::fs::read(&to).unwrap()).unwrap();
+    assert_eq!(wb.cell_input(0, 1, 1), "43");
+    assert!(!path.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn draft_is_removed_when_saved_or_discarded() {
+    let (mut w, dir) = open_new_with_drafts("save");
+    type_and_wait(&mut w, "1");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "控えと .lock");
+    w.keys("secondary-s");
+    let to = dir.join("saved").join("a.xlsx");
+    std::fs::create_dir_all(dir.join("saved")).unwrap();
+    w.cx.simulate_new_path_selection(|_| Some(to.clone()));
+    w.settle();
+    assert!(to.exists());
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        1,
+        "saved だけ残る"
+    );
+
+    let (mut w, dir2) = open_new_with_drafts("discard");
+    type_and_wait(&mut w, "1");
+    w.update(|v, window, cx| v.request_close(crate::save_view::Intent::Window, window, cx));
+    w.settle();
+    // 押すと窓が閉じるので、`press`（後で窓を描き直す）は使わない。
+    let at = w.find("close-discard").unwrap().center();
+    w.cx.simulate_click(at, gpui::Modifiers::default());
+    assert_eq!(std::fs::read_dir(&dir2).unwrap().count(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(dir2).unwrap();
+}
+
+/// 手が止まる前に終了しても、控えに残る。
+#[test]
+fn draft_is_written_when_the_app_quits() {
+    let (mut w, dir) = open_new_with_drafts("quit");
+    type_in_a1(&mut w, "7");
+    w.update(|v, _, _| v.flush_on_quit());
+    let path = book(&w, |b| {
+        b.draft.as_ref().map(|(d, _)| d.path().to_path_buf())
+    })
+    .unwrap();
+    let wb = ppew_sml::open_bytes(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(wb.cell_input(0, 1, 1), "7");
+    std::fs::remove_dir_all(dir).unwrap();
+}
