@@ -1421,3 +1421,24 @@ fn pdf_export_and_version_copy_do_not_overwrite_a_renamed_target() {
     assert_eq!(std::fs::read(&xlsx).unwrap(), b"someone else");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// CSV に残らない変更（追加したシート）があるときは、全部戻すを断る（控えの CSV には値しか残らない）。
+#[test]
+fn versions_restore_all_refuses_when_csv_cannot_keep_changes() {
+    let dir = std::env::temp_dir().join(format!("ppew-csv-restore-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.csv");
+    std::fs::write(&path, "1,2\r\n").unwrap();
+    let mut w = open_file(&dir, path);
+    w.press("sheet-add");
+    w.settle();
+    w.update(|v, window, cx| v.open_versions(window, cx));
+    w.settle();
+    w.press("restore-all");
+    w.press("restore-ok");
+    w.settle();
+    assert_eq!(book(&w, |b| b.sheets.len()), 2);
+    assert!(w.read(|v| v.versions.as_ref().is_some_and(|v| v.message.is_some())));
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -33,6 +33,7 @@ pub const EMPTY_DETAIL: &str =
 pub const BROKEN: &str = "この控えは読めません";
 pub const RESTORED: &str = "版に戻しました。戻す前の内容は控えに残っています";
 const NO_CURRENT: &str = "いまの内容の控えを取れないため、戻せません";
+const CSV_DROPS: &str = "CSV に残らない変更（数式・書式・追加したシートなど）があるため、全部は戻せません。先に「別名で保存」で .xlsx にするか、元に戻してください";
 const SAME_PATH: &str = "写しには、開いているファイルや控えとは別の場所を選んでください";
 
 /// 開いている「前の版」の画面。
@@ -308,6 +309,11 @@ impl SheetsApp {
         };
         if let Err(why) = f.autosave.manual_allowed() {
             v.message = Some(why.to_string());
+            return;
+        }
+        // CSV の控えには値しか残らないので、戻すと消える物があるときは断る（Writer と同じ）。
+        if doc.csv_drops() {
+            v.message = Some(CSV_DROPS.into());
             return;
         }
         // shortcut: いまの内容は画面のスレッドで作る（大きな本で一瞬止まる）。気になれば save_job で裏に回す。
