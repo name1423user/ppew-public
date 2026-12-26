@@ -892,7 +892,12 @@ fn the_backup_before_restoring_keeps_linked_numbers() {
 
     let mut app = App::new("linked-restore");
     let copied = ppew_core::links::Copied {
-        path: app.path.with_file_name("t.csv").display().to_string(),
+        // Mac の一時フォルダは symlink。貼る側は資料を正規の場所にしてから比べる。
+        path: std::fs::canonicalize(app.path.parent().unwrap())
+            .unwrap()
+            .join("t.csv")
+            .display()
+            .to_string(),
         sheet: "s".into(),
         cell: "A1".into(),
         value: "1234".into(),
