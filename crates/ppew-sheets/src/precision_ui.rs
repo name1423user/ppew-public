@@ -172,8 +172,9 @@ impl Book {
         self.commit_edit();
     }
 
-    /// 見えているセルのうち食い違うものに印を付け、印の分だけ数値を収め直す。
-    pub(crate) fn exact_marks(&self, p: &mut GridPlan) {
+    /// 見えているセルだけを正確な値の表示に置き換え、食い違うセルに「！」の印を付けて幅に収め直す。
+    /// 全部のセルを計算すると大きい表で重いので、写し（`SheetGrid`）は普通の文字のまま。
+    pub(crate) fn exact_overlay(&self, p: &mut GridPlan) {
         let Some(wb) = self.doc.as_ref().map(|d| &d.wb) else {
             return;
         };
@@ -182,16 +183,18 @@ impl Book {
         }
         let sheet = self.active as u32;
         let cells = &p.cells;
+        // 数式の木をたどるので大きなスタックで（D-083）。
         let found = ppew_sml::on_calc_stack(|| {
             cells
                 .iter()
                 .enumerate()
                 .filter(|(_, c)| c.caret.is_none())
-                .filter(|(_, c)| {
-                    wb.rounding_mismatch(sheet, c.at.0 as i32 + 1, c.at.1 as i32 + 1)
-                        .is_some()
+                .filter_map(|(i, c)| {
+                    let (row, col) = (c.at.0 as i32 + 1, c.at.1 as i32 + 1);
+                    let mark = wb.rounding_mismatch(sheet, row, col).is_some();
+                    let short = wb.exact_text(sheet, row, col).map(|e| e.short);
+                    (mark || short.is_some()).then_some((i, mark, short))
                 })
-                .map(|(i, _)| i)
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
@@ -200,20 +203,28 @@ impl Book {
             p.freeze_x.unwrap_or(crate::grid::HDR_W),
             p.freeze_y.unwrap_or(crate::grid::HDR_H),
         );
-        for i in found {
+        for (i, mark, short) in found {
             let src = self.src();
             let Some(c) = p.cells.get_mut(i) else {
                 continue;
             };
-            c.mark = true;
+            c.mark = mark;
+            let hidden = c.style.data_bar.is_some_and(|b| !b.show_value);
             if let Some(n) = src.number(c.at.0, c.at.1)
-                && let Some(s) =
-                    render_format::fit_number(n, &c.text, c.style.fixed_fmt, c.size, c.w - MARK_W)
+                && !hidden
             {
-                c.text = s;
+                let text = short.unwrap_or_else(|| src.value(c.at.0, c.at.1));
+                let w = if mark { c.w - MARK_W } else { c.w };
+                let text = render_format::fit_number(n, &text, c.style.fixed_fmt, c.size, w)
+                    .unwrap_or(text);
+                c.text = match c.style.icon {
+                    Some(i) => format!("{} {text}", render_format::icon_glyph(i.icon)),
+                    None => text,
+                };
             }
             // 固定の部分の下に隠れた印は出さない。
-            if let Some(piece) = mark_piece(c)
+            if mark
+                && let Some(piece) = mark_piece(c)
                 && !((c.at.1 >= fz.1 && piece.x < fx) || (c.at.0 >= fz.0 && piece.y < fy))
             {
                 p.exact_marks.push((c.at, piece));

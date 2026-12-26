@@ -854,7 +854,8 @@ impl PdfJob {
                 |wb| {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let mut fonts = FontSystem::new();
-                        let g = crate::book::SheetGrid::from_sheet(wb, sheet, &mut fonts);
+                        let mut g = crate::book::SheetGrid::from_sheet(wb, sheet, &mut fonts);
+                        g.show_exact(wb, sheet);
                         let charts: Vec<ChartView> = wb
                             .charts(sheet)
                             .into_iter()

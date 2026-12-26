@@ -1564,7 +1564,7 @@ impl Book {
         p.fill_box = self.fill_box(view);
         p.fill_handle = self.fill_handle(view);
         p.unsupported = self.unsupported_marks(&p, view);
-        self.exact_marks(&mut p);
+        self.exact_overlay(&mut p);
         p
     }
 

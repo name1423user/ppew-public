@@ -45,18 +45,6 @@ pub struct SheetGrid {
     heights: Vec<(u32, f64)>,
     /// 既定の列の幅に収まらない数値のセルと、要る幅（列を広げる元。確定ごとに全部の数値を測り直さない）。
     wide: HashMap<(usize, usize), f32>,
-    /// 「正確に見せる」で作った写し（設定が変わったら作り直す）。
-    exact: bool,
-}
-
-/// セルに出す文字。「正確に見せる」で分数で計算し直せるセルはその表示（画面と PDF だけ。コピーと CSV は本の値）。
-fn display_text(wb: &Workbook, sheet: u32, row: i32, col: i32) -> String {
-    wb.exact_text(sheet, row, col)
-        .map_or_else(|| wb.cell_text(sheet, row, col), |e| e.short)
-}
-
-fn is_exact(wb: &Workbook) -> bool {
-    wb.precision() == ppew_sml::Precision::ExactView
 }
 
 /// 数値のセルが既定の列の幅に収まらなければ、要る幅（収まる・数値でないは None。`grow_rows` は
@@ -73,15 +61,17 @@ fn wide_width(
     let text = &cells.get(&k)?.0;
     let st = styles.get(&k);
     let size = st.and_then(|s| s.size).unwrap_or(12.0);
-    let exact = text.contains('\u{307}') || text.ends_with('…');
     // 「標準」の小数は丸めて収めるので、整数の部分の分だけ広げる（指数の表示は全部）。
-    let text =
-        match text.split_once('.') {
-            Some((int, frac)) if !exact && !st.is_some_and(|s| s.fixed_fmt) => {
-                if frac.contains('E') { text } else { int }
+    let text = match text.split_once('.') {
+        Some((int, frac)) if !st.is_some_and(|s| s.fixed_fmt) => {
+            if frac.contains('E') {
+                text
+            } else {
+                int
             }
-            _ => text,
-        };
+        }
+        _ => text,
+    };
     let need = render_format::number_width(text, size) + render_format::CELL_PAD;
     (f64::from(need.ceil()) > DEFAULT_COL_PX).then_some(need.min(render_format::MAX_GROWN_PX))
 }
@@ -408,7 +398,7 @@ fn read_cell(
     styles: &mut HashMap<(usize, usize), CellStyle>,
 ) {
     let (r1, c1) = (r as i32 + 1, c as i32 + 1);
-    let text = display_text(wb, sheet, r1, c1);
+    let text = wb.cell_text(sheet, r1, c1);
     let input = wb.cell_input(sheet, r1, c1);
     if text.is_empty() && input.is_empty() {
         cells.remove(&(r, c));
@@ -442,7 +432,6 @@ impl SheetGrid {
             vals: BTreeMap::new(),
             heights: Vec::new(),
             wide: HashMap::new(),
-            exact: false,
         }
     }
 
@@ -495,7 +484,7 @@ impl SheetGrid {
         fonts: &mut FontSystem,
         edited: &[(usize, usize)],
     ) -> bool {
-        if !wb.cond_formats(sheet).is_empty() || self.exact != is_exact(wb) {
+        if !wb.cond_formats(sheet).is_empty() {
             return false;
         }
         let others = self.vals.len() - edited.iter().filter(|k| self.vals.contains_key(k)).count();
@@ -525,10 +514,7 @@ impl SheetGrid {
                 *old = v;
                 touched.push(k.0);
                 moved.push(k);
-                let (text, input) = (
-                    display_text(wb, sheet, r1, c1),
-                    wb.cell_input(sheet, r1, c1),
-                );
+                let (text, input) = (wb.cell_text(sheet, r1, c1), wb.cell_input(sheet, r1, c1));
                 if text.is_empty() && input.is_empty() {
                     self.cells.remove(&k);
                 } else {
@@ -538,20 +524,6 @@ impl SheetGrid {
         }
         if seen != others {
             return false;
-        }
-        // 正確な値は、参照先の値が同じでも式しだいで変わる: 数式のセルは全部読み直す。
-        if self.exact {
-            for (&(r, c), t) in &mut self.cells {
-                if !t.1.starts_with('=') {
-                    continue;
-                }
-                let text = display_text(wb, sheet, r as i32 + 1, c as i32 + 1);
-                if text != t.0 {
-                    t.0 = text;
-                    touched.push(r);
-                    moved.push((r, c));
-                }
-            }
         }
         touched.sort_unstable();
         touched.dedup();
@@ -693,7 +665,20 @@ impl SheetGrid {
             vals,
             heights,
             wide,
-            exact: is_exact(wb),
+        }
+    }
+}
+
+impl SheetGrid {
+    /// PDF・印刷の書き出し用: 画面と同じく、分数で計算し直せるセルの文字を置き換える。
+    /// 全部の数式セルを見る（大きい表は重いので、画面は見えるセルだけを `Book::plan` で置き換える）。
+    pub(crate) fn show_exact(&mut self, wb: &Workbook, sheet: u32) {
+        for (&(r, c), t) in &mut self.cells {
+            if t.1.starts_with('=')
+                && let Some(e) = wb.exact_text(sheet, r as i32 + 1, c as i32 + 1)
+            {
+                t.0 = e.short;
+            }
         }
     }
 }

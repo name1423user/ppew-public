@@ -1456,6 +1456,15 @@ fn closing_a_book_deleted_outside_asks_first() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// 画面に出す A 列の `r` 行目の文字（正確な値への置き換えは `plan` でする）。
+fn shown(w: &Win<SheetsApp>, r: usize) -> String {
+    book(w, |b| {
+        let p = b.plan((900.0, 600.0));
+        let c = p.cells.iter().find(|c| c.at == (r, 0));
+        c.map(|c| c.text.clone()).unwrap_or_default()
+    })
+}
+
 /// 精度の設定: ⌘K の機能で切り替え、セルの表示・「！」・直す・元に戻すまで通す。
 #[test]
 fn precision_exact_view_marks_and_fixes_a_rounding_mismatch() {
@@ -1474,7 +1483,7 @@ fn precision_exact_view_marks_and_fixes_a_rounding_mismatch() {
         }
         b.state.sel = (2, 0);
     });
-    let text = |w: &Win<SheetsApp>, r| book(w, |b| b.src().value(r, 0));
+    let text = shown;
     let marks = |w: &mut Win<SheetsApp>| w.shown(&format!("exact-mark-{}", 2 * 16384));
     let plain = text(&w, 1);
     assert!(!marks(&mut w) && !w.shown("exact-note"));
@@ -1529,7 +1538,7 @@ fn precision_menu_switches_and_cells_follow_edits() {
     });
     w.press("tb-data");
     w.press("precision-exact");
-    let text = |w: &Win<SheetsApp>| book(w, |b| b.src().value(1, 0));
+    let text = |w: &Win<SheetsApp>| shown(w, 1);
     assert_eq!(text(&w), "0.3\u{307}");
     with_book(&mut w, |b| {
         b.state.sel = (0, 0);
