@@ -836,7 +836,7 @@ impl SheetsApp {
                 if let Some(t) =
                     b.clip_key(k, vp, || cx.read_from_clipboard().and_then(|i| i.text()))
                 {
-                    cx.write_to_clipboard(ClipboardItem::new_string(t));
+                    write_cells(b, t, cx);
                 }
             }
         }
@@ -1405,7 +1405,7 @@ impl SheetsApp {
                 if b.picture_selected() {
                     copy_picture(b, cmd == C::Cut, cx);
                 } else if let Some(t) = b.copy(cmd == C::Cut) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(t));
+                    write_cells(b, t, cx);
                 }
                 cx.notify();
             }
@@ -1730,6 +1730,14 @@ fn cell(left: f32, top: f32, w: f32, h: f32, bg: Rgba) -> gpui::Div {
 /// 文字のカーソル（編集中のセルと数式バー）。
 /// 選んだ写真をクリップボードへ（`cut` なら消す）。
 // mutants: untested — クリップボードへの書き込み。中身は picture_ui でテスト済み
+/// セルのコピー: 文字（タブ区切り）に、見た目ごと貼るための表を添える。
+fn write_cells(b: &Book, text: String, cx: &mut App) {
+    cx.write_to_clipboard(match b.copy_table() {
+        Some(t) => ClipboardItem::new_string_with_metadata(text, t.encode()),
+        None => ClipboardItem::new_string(text),
+    });
+}
+
 fn copy_picture(b: &mut Book, cut: bool, cx: &mut App) {
     if let Some(data) = b.copy_picture(cut)
         && let Some(format) = ppew_ui::canvas::paint::image_format(&data)

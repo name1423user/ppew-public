@@ -1455,3 +1455,31 @@ fn closing_a_book_deleted_outside_asks_first() {
     assert!(w.read(|v| v.close_ask.as_deref() == Some(ppew_ui::files::MSG_MISSING)));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// D-208: ⌘C は文字（タブ区切り）に、見た目ごと貼るための表を添える。
+#[test]
+fn copy_attaches_the_table_with_its_look() {
+    let mut w = open();
+    with_book(&mut w, |b| {
+        b.begin_edit(Some("10"));
+        b.commit_edit();
+    });
+    w.update(|v, _, cx| {
+        v.run_format(
+            &crate::format_panel::FormatCmd::Toggle(crate::format_panel::Flag::Bold),
+            cx,
+        )
+    });
+    w.keys("secondary-c");
+    let item = w
+        .update(|_, _, cx| cx.read_from_clipboard())
+        .expect("クリップボード");
+    assert_eq!(item.text().as_deref().map(str::trim), Some("10"));
+    let table = item
+        .metadata()
+        .and_then(|m| ppew_core::clip_table::ClipTable::decode(m))
+        .expect("表");
+    let cell = &table.rows[0][0];
+    assert!(cell.text == "10" && cell.bold);
+    assert_eq!(cell.align, ppew_core::model::Align::Right);
+}

@@ -3,6 +3,7 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 pub mod chart;
+pub mod clip_table;
 pub mod display_list;
 pub mod edit;
 pub mod fsio;

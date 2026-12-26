@@ -7,6 +7,7 @@
 
 use std::time::{Duration, Instant};
 
+use ppew_core::clip_table::ClipTable;
 use ppew_core::links::Copied;
 use ppew_wml::cell_edit::{CellAt, cell_range};
 use ppew_wml::clipboard::Clip;
@@ -1536,6 +1537,30 @@ impl TextInput {
             self.put(Pos {
                 block: h.block + n.saturating_sub(1),
                 offset: if n == 1 { h.offset + last } else { last },
+            });
+        }
+    }
+
+    /// ⌘V: 添え書きに Sheets の表があれば見た目ごと貼る。`plain_only`・表の中・読めない添え書きは文字として。
+    pub fn paste_item(&mut self, text: Option<&str>, meta: Option<&str>, plain_only: bool) {
+        let table = meta
+            .filter(|_| !plain_only && self.cell.is_none())
+            .and_then(ClipTable::decode);
+        let Some(t) = table else {
+            return self.paste(text, plain_only);
+        };
+        self.forget_typing();
+        if !self.allowed() || !self.delete_selection() {
+            return;
+        }
+        let mut at = 0;
+        if self.edit_body(|e, _, to| {
+            at = table_ui::insert_copied(e, to.block + 1, &t)?;
+            Ok(())
+        }) {
+            self.put(Pos {
+                block: at + 1,
+                offset: 0,
             });
         }
     }

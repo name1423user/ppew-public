@@ -2,6 +2,7 @@
 //! 図形はこの資料の中だけで写せる（外のアプリへは中の文字）。外からは文字と画像を貼れる。
 
 use gpui::{ClipboardEntry, ClipboardItem, Context};
+use ppew_core::clip_table::ClipTable;
 use ppew_core::edit::{Op, ShapeAddr};
 use ppew_core::model::{Shape, ShapeKind};
 use ppew_slides::insert::{self as ins, Insert};
@@ -136,6 +137,10 @@ impl Viewer {
         {
             let shapes = shapes.clone();
             self.paste_shapes(&shapes, cx);
+            return;
+        }
+        if !editing && let Some(t) = item.metadata().and_then(|m| ClipTable::decode(m)) {
+            self.insert(Insert::CopiedTable(Box::new(t)), cx);
             return;
         }
         if let Some(text) = item.text().filter(|t| !t.is_empty()) {
