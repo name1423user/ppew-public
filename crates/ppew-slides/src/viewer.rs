@@ -444,14 +444,6 @@ fn pdf_name(path: &Path) -> String {
     format!("{stem}.pdf")
 }
 
-/// 選ばれた保存先。拡張子が無ければ .pdf を足す。
-fn pdf_path(mut path: PathBuf) -> PathBuf {
-    if path.extension().is_none() {
-        path.set_extension("pdf");
-    }
-    path
-}
-
 /// 発表を始めるキー（F5 / ⌘Enter、Ctrl+Enter）。Shift を足すと今のスライドから（値は真）。
 fn show_key(key: &str, secondary: bool, shift: bool, alt: bool) -> Option<bool> {
     let hit = match key {
@@ -1542,7 +1534,7 @@ impl Viewer {
                 }
                 _ => return, // 取り消した
             };
-            let path = pdf_path(typed.clone());
+            let path = ppew_ui::files::pdf_path(&typed);
             let _ = this.update(cx, |v, cx| {
                 if ppew_ui::files::renamed_onto_existing(&typed, &path) {
                     v.notify(ppew_ui::files::msg_renamed_exists(&path), true, cx);
@@ -2020,7 +2012,7 @@ impl Render for Thumb {
 mod tests {
     use super::{
         Autosave, CommonCtx, CommonKey, Effects, FontSystem, History, MissingFonts, Phase,
-        Presentation, Selection, UndoKey, Watcher, common_key, open_failed, pdf_name, pdf_path,
+        Presentation, Selection, UndoKey, Watcher, common_key, open_failed, pdf_name,
         step, undo_key,
     };
     use std::path::{Path, PathBuf};
@@ -2029,9 +2021,15 @@ mod tests {
     #[test]
     fn pdf_save_names() {
         assert_eq!(pdf_name(Path::new("/a/資料 A.pptx")), "資料 A.pdf");
-        assert_eq!(pdf_path(PathBuf::from("/a/x")), PathBuf::from("/a/x.pdf"));
+        assert_eq!(ppew_ui::files::pdf_path(&PathBuf::from("/a/x")), PathBuf::from("/a/x.pdf"));
+        // 資料のファイルを選んでも、PDF で上書きしない。
+        for name in ["x.pptx", "x.ppt", "報告2026.12"] {
+            let got = ppew_ui::files::pdf_path(&PathBuf::from(format!("/a/{name}")));
+            assert_eq!(got, PathBuf::from(format!("/a/{name}.pdf")));
+        }
+        assert_eq!(ppew_ui::files::pdf_path(&PathBuf::from("/a/x.PDF")), PathBuf::from("/a/x.PDF"));
         assert_eq!(
-            pdf_path(PathBuf::from("/a/x.PDF")),
+            ppew_ui::files::pdf_path(&PathBuf::from("/a/x.PDF")),
             PathBuf::from("/a/x.PDF")
         );
     }

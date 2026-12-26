@@ -538,6 +538,20 @@ pub fn keep_before_overwrite(
     }
 }
 
+/// PDF の書き出し先。拡張子が .pdf でなければ後ろに足す（資料のファイルを選んでも PDF で潰さない）。
+/// 足した先に何かあるかは、呼び手が `renamed_onto_existing` で見る。
+pub fn pdf_path(typed: &Path) -> PathBuf {
+    if typed
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+    {
+        return typed.to_path_buf();
+    }
+    let mut name = typed.as_os_str().to_os_string();
+    name.push(".pdf");
+    PathBuf::from(name)
+}
+
 /// 選択画面の後で拡張子を足すなどして名前が変わった先に、もうファイルがある。
 /// その上書きは選択画面で確かめられていないので、呼び手は書かない。
 pub fn renamed_onto_existing(typed: &Path, target: &Path) -> bool {

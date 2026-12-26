@@ -521,7 +521,7 @@ impl SheetsApp {
             .map_or_else(home_dir, PathBuf::from);
         let rx = cx.prompt_for_new_path(&dir, Some(&name));
         cx.spawn_in(window, async move |this, cx| {
-            let mut path = match rx.await {
+            let typed = match rx.await {
                 Ok(Ok(Some(p))) => p,
                 Ok(Err(e)) => {
                     let _ = this.update(cx, |v, cx| v.dialog_failed(&format!("{e:#}"), cx));
@@ -529,10 +529,7 @@ impl SheetsApp {
                 }
                 _ => return, // 取り消した
             };
-            let typed = path.clone();
-            if path.extension().is_none() {
-                path.set_extension("pdf");
-            }
+            let path = ppew_ui::files::pdf_path(&typed);
             let _ = this.update(cx, |v, cx| {
                 if !ppew_ui::files::renamed_onto_existing(&typed, &path) {
                     v.write_pdf(path, false, cx);
