@@ -532,7 +532,10 @@ impl Autosave {
 
     /// ウィンドウを閉じる・終了の前に何をするか。`auto_ok` は確認なしに書いてよい画面の状態か。
     pub fn on_close(&self, rev: u64, auto_ok: bool) -> OnClose {
-        if !self.dirty(rev) {
+        // 外で消された文書は、編集していなくてもここにしか無いので聞く（終了の直前なら退避する）。
+        if self.path().is_some_and(|p| Stamp::read(p).is_none()) {
+            OnClose::Ask
+        } else if !self.dirty(rev) {
             OnClose::Close
         } else if auto_ok && self.can_write() {
             OnClose::Save
@@ -1108,6 +1111,8 @@ mod autosave_atomic {
         assert_eq!(a.on_close(1, false), OnClose::Ask, "閲覧中・.md の確認前");
         a.held = Some(MSG_NO_BACKUP);
         assert_eq!(a.on_close(1, true), OnClose::Ask);
+        std::fs::remove_file(&p).expect("remove");
+        assert_eq!(a.on_close(0, true), OnClose::Ask, "外で消された");
     }
 
     #[test]

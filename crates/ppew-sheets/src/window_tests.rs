@@ -1442,3 +1442,16 @@ fn versions_restore_all_refuses_when_csv_cannot_keep_changes() {
     assert!(w.read(|v| v.versions.as_ref().is_some_and(|v| v.message.is_some())));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// 外で消された表は、編集していなくても聞かずに閉じない。
+#[test]
+fn closing_a_book_deleted_outside_asks_first() {
+    let (mut w, dir, path) = open_with_backups("close-deleted");
+    std::fs::remove_file(&path).unwrap();
+    let closed =
+        w.update(|v, window, cx| v.request_close(crate::save_view::Intent::Window, window, cx));
+    assert!(!closed);
+    w.settle();
+    assert!(w.read(|v| v.close_ask.as_deref() == Some(ppew_ui::files::MSG_MISSING)));
+    std::fs::remove_dir_all(dir).unwrap();
+}

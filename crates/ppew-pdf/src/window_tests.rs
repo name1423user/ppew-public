@@ -1549,3 +1549,15 @@ fn window_edits_that_cannot_be_written_are_kept_on_disk() {
     assert_ne!(std::fs::read(&path).unwrap(), changed);
     assert!(recovered(&stem, "pdf").is_empty(), "書けたら消す");
 }
+
+/// 外で消された PDF は、編集していなくても聞かずに閉じない。
+#[test]
+fn closing_a_pdf_deleted_outside_asks_first() {
+    let (mut win, dir) = opened("close-deleted");
+    std::fs::remove_file(dir.join("a.pdf")).unwrap();
+    win.update(|v, w, cx| assert!(!v.should_close(w, cx), "聞かずに閉じない"));
+    win.settle();
+    win.cx.simulate_prompt_answer(crate::autosave::CANCEL);
+    win.settle();
+    assert!(win.read(|v| !v.close_ok));
+}

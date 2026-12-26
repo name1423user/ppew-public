@@ -355,6 +355,13 @@ impl PdfApp {
         self.annot.dirty || self.form.is_dirty()
     }
 
+    /// 開いた PDF が外で消された（編集していなくてもここにしか無い）。
+    fn file_gone(&self) -> bool {
+        self.path
+            .as_deref()
+            .is_some_and(|p| Stamp::read(p).is_none())
+    }
+
     /// 窓を閉じてよいか。未保存なら、書いてから閉じる（書けないときだけ聞く）。false なら後で自分で閉じる。
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // 結合・分割の書き込み中に終了すると、分割の一部だけが残る。
@@ -379,11 +386,16 @@ impl PdfApp {
         if self.annot.pending.is_some() {
             return false;
         }
+        let external = if self.file_gone() {
+            External::Missing
+        } else {
+            self.watcher.state()
+        };
         let action = autosave::close_action(
             self.changed(),
             self.writing,
             self.panels.reader,
-            self.watcher.state(),
+            external,
             self.save_failed,
         );
         match action {
@@ -531,12 +543,13 @@ impl PdfApp {
         self.annot_text_done(true, cx);
         let typed = self.typed_text();
         // `close_ok` は「保存せずに閉じる」を選んだ後（捨てた変更を書かない）。
-        if self.close_ok || (!self.changed() && !self.writing && typed.is_empty()) {
+        let gone = self.file_gone();
+        if self.close_ok || (!gone && !self.changed() && !self.writing && typed.is_empty()) {
             return;
         }
         // shortcut: 裏の書き込みが先に差し替えていたら、外での変更と区別できないので書かない
         // （その後の編集は残らない）。裏の仕事を待つ手段が要るなら直す。
-        let written = (!self.changed() && !self.writing)
+        let written = (!gone && !self.changed() && !self.writing)
             || self
                 .job()
                 .filter(|_| !self.panels.reader && self.watcher.state() == External::None)

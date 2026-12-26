@@ -60,7 +60,7 @@ pub fn close_action(
 ) -> CloseStep {
     if writing {
         CloseStep::Wait
-    } else if !changed {
+    } else if !changed && external != External::Missing {
         CloseStep::Close
     } else if let Some(why) = external.message() {
         CloseStep::Ask(why)

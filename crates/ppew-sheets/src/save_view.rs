@@ -229,7 +229,13 @@ impl SheetsApp {
             Phase::Ready(b) => {
                 let edits = b.edits;
                 let action = match b.file.as_mut() {
-                    Some(f) => f.on_close(edits, Instant::now()),
+                    Some(f) => match f.on_close(edits, Instant::now()) {
+                        // 外で消された表は、編集していなくてもここにしか無いので聞く（控えも消さない）。
+                        CloseAction::Close if au::Stamp::read(&f.path).is_none() => {
+                            return CloseAction::Ask(ppew_ui::files::MSG_MISSING.into());
+                        }
+                        action => action,
+                    },
                     // 新しい表は編集があれば聞く（--demo は保存する中身が無いのでそのまま閉じる）。
                     None => au::without_file(b.unsaved_new(), b.saving_new),
                 };
