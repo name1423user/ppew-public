@@ -445,7 +445,16 @@ impl Human {
                     } else {
                         self.log.push("外で書き換え".into());
                         let t = format!("ext{}{}", self.files, "e".repeat(self.files));
+                        // 読み取り専用の印は残したまま、外のアプリは書けたことにする（root でないと書けない）。
+                        let kept = std::fs::metadata(&p).ok().map(|m| m.permissions());
+                        if let Some(mut m) = kept.clone() {
+                            m.set_readonly(false);
+                            std::fs::set_permissions(&p, m).unwrap();
+                        }
                         put(&p, &t);
+                        if let Some(m) = kept {
+                            std::fs::set_permissions(&p, m).unwrap();
+                        }
                         self.disk = Some(t);
                     }
                     self.external = true;
