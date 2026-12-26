@@ -402,10 +402,11 @@ impl Drop for SaveJob {
 
 /// 別名保存の先。元の .xlsx が無ければ中身は .xlsx なので、拡張子も必ず .xlsx にする。
 pub fn save_as_path(doc: &Doc, path: PathBuf) -> PathBuf {
-    let xlsm = doc.original.is_some()
-        && path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("xlsm"));
+    // 中身で決める（開いたファイルの名前は当てにしない）。
+    let xlsm = doc
+        .original
+        .as_deref()
+        .is_some_and(ppew_sml::is_macro_enabled);
     au::xlsx_path(path, if xlsm { "xlsm" } else { "xlsx" })
 }
 
@@ -680,12 +681,12 @@ mod tests {
 
     #[test]
     fn csv_open_xls_and_xlsx_paths() {
-        // 元の .xlsx がある本は今までどおり（.xlsm は .xlsm のまま）。
+        // マクロの無い本は .xlsm の名前を選んでも .xlsx にする（中身が合わないと開けない）。
         let p = tmp("plain.csv", b"1\r\n");
         let mut b = book(&p);
         let d = b.doc.as_mut().unwrap_or_else(|| unreachable!());
         d.original = Some(Vec::new().into());
-        assert_eq!(save_as_path(d, "a.xlsm".into()), PathBuf::from("a.xlsm"));
+        assert_eq!(save_as_path(d, "a.xlsm".into()), PathBuf::from("a.xlsx"));
         // .xls（元も CSV も無い）は上書きしない。
         d.original = None;
         assert_eq!(overwrite_refusal(d), None, ".xlsx は上書きする");
@@ -697,6 +698,22 @@ mod tests {
             Err(Fail::Build(SaveError::Unsupported(au::MSG_XLS)))
         ));
         assert_eq!(save_as_path(d, "a.xlsm".into()), PathBuf::from("a.xlsx"));
+    }
+
+    /// マクロ有効の本は .xlsx の名前で保存すると Excel が開けないので .xlsm にする。
+    #[test]
+    fn save_as_keeps_xlsm_for_a_macro_book() {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/macro.xlsm");
+        let b = book(&p);
+        let d = doc(&b);
+        for (chosen, want) in [
+            ("/x/a.xlsx", "/x/a.xlsm"),
+            ("/x/a.xlsm", "/x/a.xlsm"),
+            ("/x/a", "/x/a.xlsm"),
+        ] {
+            assert_eq!(save_as_path(d, chosen.into()), PathBuf::from(want));
+        }
+        assert_eq!(copy_name(d, &p).as_deref(), Some("macro のコピー.xlsm"));
     }
 
     #[test]
