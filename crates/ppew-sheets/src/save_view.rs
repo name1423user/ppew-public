@@ -666,11 +666,14 @@ impl SheetsApp {
             let target = path.clone();
             // 選んだ名前のままなら、選択画面で上書きを確かめ済み。
             let renamed = chosen != path;
+            let Ok(backups) = this.update(cx, |v, _| v.backups.clone()) else {
+                return;
+            };
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     let bytes = job.run()?;
-                    au::write_chosen(&chosen, &target, &bytes)
+                    au::write_chosen(backups.as_deref(), &chosen, &target, &bytes)
                 })
                 .await;
             let _ = this.update_in(cx, |v, window, cx| {
@@ -856,11 +859,14 @@ impl SheetsApp {
             let target = path.clone();
             // 選んだ名前のままなら、選択画面で上書きを確かめ済み。
             let renamed = picked != path;
+            let Ok(backups) = this.update(cx, |v, _| v.backups.clone()) else {
+                return;
+            };
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     let bytes = job.run()?;
-                    au::write_chosen(&picked, &target, &bytes)
+                    au::write_chosen(backups.as_deref(), &picked, &target, &bytes)
                 })
                 .await;
             let _ = this.update_in(cx, |v, window, cx| {

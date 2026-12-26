@@ -511,6 +511,33 @@ fn create_temp(target: &Path) -> io::Result<(PathBuf, File)> {
     Err(last)
 }
 
+pub const MSG_NO_TARGET_BACKUP: &str =
+    "同じ名前のファイルの控えを取れないため、保存しませんでした。別の名前にしてください";
+
+/// 別名で保存・写し・書き出しの先に、もうファイルがあれば控えを取る（控えなしで上書きしない）。
+/// 先が無ければ何もしない。控えを取れなければ `Err` で、呼び手は書かない。
+/// `ext` は先に拡張子が無いときの控えの拡張子。
+pub fn keep_before_overwrite(
+    backups: Option<&Path>,
+    target: &Path,
+    app: &str,
+    ext: &str,
+) -> Result<(), String> {
+    if fs::metadata(target).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+        return Ok(());
+    }
+    let kept = backups.map(|d| backup_in(d, target, SystemTime::now(), app, ext));
+    match kept {
+        Some(Ok(_)) => Ok(()),
+        other => {
+            if let Some(Err(e)) = other {
+                eprintln!("控えを作れませんでした: {e}");
+            }
+            Err(MSG_NO_TARGET_BACKUP.into())
+        }
+    }
+}
+
 /// 選択画面の後で拡張子を足すなどして名前が変わった先に、もうファイルがある。
 /// その上書きは選択画面で確かめられていないので、呼び手は書かない。
 pub fn renamed_onto_existing(typed: &Path, target: &Path) -> bool {
