@@ -503,19 +503,19 @@ impl WriterApp {
             changed = true;
         }
         changed |= o.save.poll();
-        if o.save.draft_due(o.input.rev, Instant::now()) {
-            o.message = o.save.write_draft(o.input.editor(), o.input.rev).err();
-            changed = true;
-        }
         let md_ok = markdown_save::needs_confirm(
             o.save.path(),
             o.input.editor().document(),
             &self.md_confirmed,
         )
         .is_none();
-        if screen_text::autosave_allowed(self.reader.on, md_ok)
-            && o.save.due(o.input.rev, Instant::now())
-        {
+        let auto_ok = screen_text::autosave_allowed(self.reader.on, md_ok);
+        // 本体に書けない間は控えに残す。
+        if o.save.draft_due(o.input.rev, Instant::now(), auto_ok) {
+            o.message = o.save.write_draft(o.input.editor(), o.input.rev).err();
+            changed = true;
+        }
+        if auto_ok && o.save.due(o.input.rev, Instant::now()) {
             o.message = o.save.autosave(o.input.editor(), o.input.rev).err();
             changed = true;
         }

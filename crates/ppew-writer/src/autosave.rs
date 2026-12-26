@@ -522,14 +522,19 @@ impl Autosave {
                 .is_some_and(|t| now.duration_since(t) >= DELAY)
     }
 
-    /// 控えを書く時か（保存先が無く、手が止まって `DELAY` 経った）。
-    pub fn draft_due(&self, rev: u64, now: Instant) -> bool {
-        self.path.is_none()
+    /// 控えを書く時か（本体に書けない間の編集があり、手が止まって `DELAY` 経った）。
+    /// 書けないのは、保存先が無い・上書きしない形式・控えが無い・読み取り専用・外で変更されて選択待ち・
+    /// 保存の失敗・`auto_ok` でない（.md の確認前・閲覧中）。Sheets の `draft_pending` と同じ決まり。
+    pub fn draft_due(&self, rev: u64, now: Instant, auto_ok: bool) -> bool {
+        self.pending.is_none()
             && self.dirty(rev)
+            && (!auto_ok || !self.can_write() || self.failed.is_some())
             && self.draft.as_ref().is_none_or(|(_, r)| *r != Some(rev))
-            && self
-                .last_edit
-                .is_some_and(|t| now.duration_since(t) >= DELAY)
+            // 失敗した後は `last_edit` を消すことがある。
+            && (self.failed.is_some()
+                || self
+                    .last_edit
+                    .is_some_and(|t| now.duration_since(t) >= DELAY))
     }
 
     /// shortcut: 画面のスレッドで作る。大きい新規書類で引っかかるようなら自動保存と同じ裏のスレッドへ。
@@ -822,6 +827,7 @@ impl Autosave {
                 self.watcher.saved(stamp);
                 self.saved_rev = rev;
                 self.failed = None;
+                self.discard_draft();
                 Ok(())
             }
             Ok(Saved::External(now)) => {
@@ -1262,5 +1268,64 @@ mod autosave_atomic {
         a.autosave(&ed, 1).expect("start");
         assert!(a.wait().expect("pending").is_err());
         assert_eq!(std::fs::read(&p).expect("read"), b"other app");
+    }
+}
+
+#[cfg(test)]
+mod data_loss {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let d =
+            std::env::temp_dir().join(format!("ppew-writer-loss-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("dir");
+        d
+    }
+
+    fn typed(doc: Document, text: &str) -> Editor {
+        let mut ed = Editor::new(doc);
+        ed.apply(ppew_wml::edit::Edit::InsertText {
+            pos: ppew_wml::edit::Pos {
+                block: 0,
+                offset: 0,
+            },
+            text: text.into(),
+        })
+        .expect("insert");
+        ed
+    }
+
+    #[test]
+    fn edits_that_cannot_reach_the_file_get_a_draft() {
+        let d = dir("draft");
+        let p = d.join("a.rtf");
+        std::fs::write(&p, b"{\\rtf1 hi}").expect("write");
+        let (doc, mut a) = Autosave::open(p.clone()).expect("open");
+        let ed = typed(doc, "X");
+        let t = Instant::now();
+        a.edited(1, t);
+        assert!(a.draft_due(1, t + DELAY, true), "上書きしない形式");
+        a.write_draft(&ed, 1).expect("draft");
+        assert_eq!(drafts::list().len(), 0, "書いている間は自分の物");
+        // 本体（別名）に書けたら消える。
+        a.save_as(d.join("b.docx"), &ed, 1).expect("save_as");
+        drop(a);
+        assert!(drafts::list().is_empty());
+
+        // 書ける文書: 確認前・閲覧中だけ控えにする。外で変わった間も。
+        let (doc, mut a) = Autosave::open(d.join("b.docx")).expect("open");
+        let ed = typed(doc, "Y");
+        a.edited(1, t);
+        assert!(!a.draft_due(1, t + DELAY, true));
+        assert!(a.draft_due(1, t + DELAY, false));
+        std::fs::write(d.join("b.docx"), b"other").expect("write");
+        a.poll();
+        assert!(a.draft_due(1, t + DELAY, true));
+        a.write_draft(&ed, 1).expect("draft");
+        a.accept_overwrite();
+        a.save(&ed, 1).expect("save");
+        drop(a);
+        assert!(drafts::list().is_empty(), "本体に書けたら消える");
     }
 }
