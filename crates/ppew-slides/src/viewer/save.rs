@@ -92,7 +92,31 @@ impl Viewer {
                 });
             })
         });
+        self.schedule_draft(cx);
         cx.notify();
+    }
+
+    /// 元のファイルに書けない間の編集を、手が止まって2秒後に下書きへ書く。
+    fn schedule_draft(&mut self, cx: &mut Context<Self>) {
+        let reading = self.reading();
+        let due = match &self.phase {
+            Phase::Ready(doc) if super::close::needs_draft(doc, reading) => {
+                Some(doc.autosave.edits())
+            }
+            _ => None,
+        };
+        let Some(edits) = due else {
+            self.draft_task = None;
+            return;
+        };
+        if self.draft_task.as_ref().is_some_and(|(at, _)| *at == edits) {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(au::DELAY).await;
+            let _ = this.update(cx, |v, cx| v.write_draft(cx));
+        });
+        self.draft_task = Some((edits, task));
     }
 
     /// 今の資料を元のファイルへ保存する（裏で。一時ファイルに書いて差し替える）。
@@ -146,6 +170,9 @@ impl Viewer {
                         let was_failing = doc.autosave.status() == au::Status::Failed;
                         doc.watcher.saved(stamp);
                         doc.autosave.finished(token, Ok(()));
+                        if !doc.autosave.dirty() {
+                            doc.drop_side();
+                        }
                         // 失敗が解けたら、残しておいた失敗の知らせを下げる。
                         if was_failing && v.notice.as_ref().is_some_and(|(_, e)| *e) {
                             v.notice = None;
@@ -203,6 +230,7 @@ impl Viewer {
             Ok(Saved::Done(stamp)) => {
                 doc.watcher.saved(stamp);
                 doc.autosave.finished(token, Ok(()));
+                doc.drop_side();
                 Ok(())
             }
             Ok(Saved::External(now)) => {
@@ -371,6 +399,9 @@ impl Viewer {
                 };
                 let edited = doc.autosave.edits() != token;
                 let close = std::mem::take(&mut v.closing);
+                if result.is_ok() && !edited {
+                    doc.drop_side();
+                }
                 // 書けたら控えはもう要らない（保存先ができた）。
                 if result.is_ok()
                     && let Some(draft) = doc.draft.take()
@@ -410,8 +441,10 @@ impl Viewer {
                         doc.watcher.saved(stamp);
                         doc.autosave.hold(None);
                         doc.autosave.finished(token, Ok(()));
+                        doc.autosave.moved();
                         v.start_watch(cx);
-                        v.schedule_autosave(cx);
+                        // 前の控えの失敗・作成中は持ち越さない。終わると自動保存を予約する。
+                        v.start_backup(cx);
                         if edited && close {
                             v.notify(au::MSG_KEPT_OPEN, true, cx);
                         } else if edited && reload.is_some() {
@@ -617,7 +650,12 @@ impl Viewer {
         let path = doc.path.clone();
         match answer {
             ex::ReloadChoice::SaveAs => self.save_as_then(Some(path), window, cx),
-            ex::ReloadChoice::Discard => self.open(path, window, cx),
+            ex::ReloadChoice::Discard => {
+                if let Phase::Ready(doc) = &mut self.phase {
+                    doc.drop_side();
+                }
+                self.open(path, window, cx)
+            }
             ex::ReloadChoice::Cancel => {}
         }
     }

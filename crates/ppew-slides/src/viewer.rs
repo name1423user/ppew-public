@@ -105,6 +105,8 @@ struct Doc {
     path: PathBuf,
     /// 一度も保存していない新しい資料の控え（`path` はその場所）。保存先を選ぶと `None`。
     draft: Option<ppew_ui::drafts::Draft>,
+    /// 元のファイルに書けない間の編集の下書きと、書いた時の編集の回数。
+    side: Option<(ppew_ui::drafts::Draft, u64)>,
     /// 編集は `history` を通して `Arc::make_mut` で行う（PDF・発表が持っている間は写しができる）。
     presentation: Arc<Presentation>,
     /// 開いた時のパッケージと、読み込み直後の資料モデル（保存で比べる元。D-015）。保存後も差し替えない。
@@ -165,6 +167,13 @@ impl Doc {
                 .collect()
         } else {
             vec![self.current]
+        }
+    }
+
+    /// 下書きを消す（本体に書けた・捨てると決めた時）。
+    fn drop_side(&mut self) {
+        if let Some((side, _)) = self.side.take() {
+            side.remove();
         }
     }
 
@@ -433,6 +442,8 @@ pub struct Viewer {
     written: Arc<Mutex<Option<Stamp>>>,
     /// 予約した自動保存（予約し直すと前のものは捨てる）。
     autosave_task: Option<Task<()>>,
+    /// 予約した下書き（書く編集の回数ごと）。
+    draft_task: Option<(u64, Task<()>)>,
     /// 開いているファイルの見張り（1秒ごと。開き直すと前のものは捨てる）。
     watch_task: Option<Task<()>>,
 }
@@ -444,14 +455,6 @@ fn pdf_name(path: &Path) -> String {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "スライド".into());
     format!("{stem}.pdf")
-}
-
-/// 選ばれた保存先。拡張子が無ければ .pdf を足す。
-fn pdf_path(mut path: PathBuf) -> PathBuf {
-    if path.extension().is_none() {
-        path.set_extension("pdf");
-    }
-    path
 }
 
 /// 発表を始めるキー（F5 / ⌘Enter、Ctrl+Enter）。Shift を足すと今のスライドから（値は真）。
@@ -536,6 +539,7 @@ impl Viewer {
             preview: None,
             written: Arc::default(),
             autosave_task: None,
+            draft_task: None,
             watch_task: None,
         };
         v.notes = ppew_slides::notes_pane::NotesPane::new(v.panels.notes);
@@ -712,6 +716,7 @@ impl Viewer {
             stale: None,
             path,
             draft,
+            side: None,
             base: presentation.clone(),
             presentation,
             package: opened.package.map(Arc::new),
@@ -1544,7 +1549,7 @@ impl Viewer {
                 }
                 _ => return, // 取り消した
             };
-            let path = pdf_path(typed.clone());
+            let path = ppew_ui::files::pdf_path(&typed);
             let _ = this.update(cx, |v, cx| {
                 if ppew_ui::files::renamed_onto_existing(&typed, &path) {
                     v.notify(ppew_ui::files::msg_renamed_exists(&path), true, cx);
@@ -2022,7 +2027,7 @@ impl Render for Thumb {
 mod tests {
     use super::{
         Autosave, CommonCtx, CommonKey, Effects, FontSystem, History, MissingFonts, Phase,
-        Presentation, Selection, UndoKey, Watcher, common_key, open_failed, pdf_name, pdf_path,
+        Presentation, Selection, UndoKey, Watcher, common_key, open_failed, pdf_name,
         step, undo_key,
     };
     use std::path::{Path, PathBuf};
@@ -2031,9 +2036,15 @@ mod tests {
     #[test]
     fn pdf_save_names() {
         assert_eq!(pdf_name(Path::new("/a/資料 A.pptx")), "資料 A.pdf");
-        assert_eq!(pdf_path(PathBuf::from("/a/x")), PathBuf::from("/a/x.pdf"));
+        assert_eq!(ppew_ui::files::pdf_path(&PathBuf::from("/a/x")), PathBuf::from("/a/x.pdf"));
+        // 資料のファイルを選んでも、PDF で上書きしない。
+        for name in ["x.pptx", "x.ppt", "報告2026.12"] {
+            let got = ppew_ui::files::pdf_path(&PathBuf::from(format!("/a/{name}")));
+            assert_eq!(got, PathBuf::from(format!("/a/{name}.pdf")));
+        }
+        assert_eq!(ppew_ui::files::pdf_path(&PathBuf::from("/a/x.PDF")), PathBuf::from("/a/x.PDF"));
         assert_eq!(
-            pdf_path(PathBuf::from("/a/x.PDF")),
+            ppew_ui::files::pdf_path(&PathBuf::from("/a/x.PDF")),
             PathBuf::from("/a/x.PDF")
         );
     }
@@ -2112,6 +2123,7 @@ mod tests {
         let doc = super::Doc {
             path: PathBuf::from("/a/編集中.pptx"),
             draft: None,
+            side: None,
             presentation: Arc::new(Presentation::default()),
             package: None,
             links: Vec::new(),

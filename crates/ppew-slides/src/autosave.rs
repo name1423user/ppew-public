@@ -216,6 +216,11 @@ impl Autosave {
         }
     }
 
+    /// 保存先が別のファイルに変わった: 控えはそのファイルで取り直す（呼ぶ側が `start_backup`）。
+    pub fn moved(&mut self) {
+        self.backed_up = false;
+    }
+
     /// 開いた場所に書けない。自動保存を止めて別名保存を促す（手での保存は試せる）。
     pub fn read_only(&mut self) {
         self.stopped = Some(MSG_READONLY.into());

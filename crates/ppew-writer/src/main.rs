@@ -767,13 +767,10 @@ impl WriterApp {
             let got = rx.await;
             let _ = this.update(cx, |v, cx| {
                 cx.notify();
-                let Some(mut path) = picked(got, &mut v.error) else {
+                let Some(typed) = picked(got, &mut v.error) else {
                     return;
                 };
-                let typed = path.clone();
-                if path.extension().is_none() {
-                    path.set_extension("pdf");
-                }
+                let path = ppew_ui::files::pdf_path(&typed);
                 let Some(o) = v.open.as_mut() else {
                     return;
                 };
