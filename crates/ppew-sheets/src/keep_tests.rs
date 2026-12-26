@@ -871,7 +871,6 @@ fn keep_all_short_sequences() {
 
 /// 容量不足などで書けなかった後は、次の編集まで（少なくとも間を置くまで）自動で書き直さない。
 #[test]
-#[ignore = "本体の穴: Autosave::wait が直前の失敗を見ず 0 を返すので、間を置かず再試行し続ける（autosave.rs の wait・finished）"]
 fn keep_autosave_does_not_spin_after_a_failed_write() {
     let now = Instant::now();
     let mut a = autosave::Autosave::new(None);

@@ -454,7 +454,8 @@ impl Human {
             19 => {
                 // 通知バーの選択肢（気づいていなければ出ない）。
                 match self.state().external {
-                    External::Changed if r.n(2) == 0 => {
+                    // 消されたのに窓がまだ気づいていない時の「読み直す」は、読み込みに失敗して何も変わらないので混ぜない。
+                    External::Changed if self.disk.is_some() && r.n(2) == 0 => {
                         self.log.push("読み直す".into());
                         self.win()
                             .update(|v, w, cx| v.choose(Choice::Reload, w, cx));
@@ -618,8 +619,8 @@ fn quit_keeps(win: &mut Win<WriterApp>, original: &Path, before: &[u8]) {
 
 #[test]
 fn keep_save_as_onto_a_folder_or_an_unwritable_name_loses_nothing() {
-    // 2つ目は名前が長すぎて、隣の一時ファイルを作れない（容量不足・権限なしの代わり）。
-    let long = format!("{}.docx", "n".repeat(240));
+    // 2つ目は名前の上限（255バイト）を超えて書けない（容量不足・権限なしの代わり）。
+    let long = format!("{}.docx", "n".repeat(300));
     for target in ["folder.docx", long.as_str()] {
         let dir = fresh("saveas");
         let original = dir.join("a.docx");
@@ -767,7 +768,10 @@ fn keep_my_edits_when_reloading() {
     win.update(|v, w, cx| v.choose(Choice::Reload, w, cx));
     assert_eq!(state(&win).text, "other app");
     let kept = drafts();
-    assert!(kept.iter().any(|d| read_text(d).as_deref() == Some("mineold")));
+    assert!(
+        kept.iter()
+            .any(|d| read_text(d).as_deref() == Some("mineold"))
+    );
 }
 
 const KILL_FILE: &str = "PPEW_KEEP_KILL_FILE";

@@ -912,12 +912,53 @@ fn keep_when_the_file_becomes_a_folder() {
 
 #[test]
 fn keep_when_the_backup_cannot_be_made() {
-    // 名前が長いと、控えの名前だけが上限 255 を超える。
-    let file = format!("{}.pdf", "n".repeat(215));
-    let (mut win, path, bytes) = prepared("nobackup", &file);
-    // この長さでは終了の時の退避も失敗する（下の keep_when_the_name_is_long）。
-    asks_when_blocked(&mut win, &path, &bytes);
+    // 控えのフォルダはプロセスに1つなので、子プロセスで壊す（フォルダの場所にファイルを置く）。
+    const CHILD: &str = "PPEW_KEEP_NO_BACKUP";
+    if std::env::var_os(CHILD).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "keep_tests::keep_when_the_backup_cannot_be_made"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && log.contains("1 passed"), "{log}");
+        return;
+    }
+    let (win, path, bytes) = prepared("nobackup", "keep-nobackup-.pdf");
+    let dir = autosave::backup_dir().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::write(&dir, b"").unwrap();
+    survives_blocked_write(win, &path, &bytes);
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "控えなしで上書きした");
+}
+
+/// 保存の裏の仕事を何個か進めた所で落としても、ファイルは前か後のどちらかの中身で開ける。
+#[test]
+fn keep_a_crash_at_any_stage_of_saving() {
+    let (mut saw_old, mut saw_new) = (false, false);
+    for ticks in 0..12 {
+        let (mut win, path, _) = prepared(&format!("stage{ticks}"), "keep-stage-.pdf");
+        let old = load(&path).unwrap();
+        fill(&mut win, 0, "keep");
+        let new = mem_of(&win);
+        assert_ne!(old, new);
+        // `keys` は最後まで進めてしまうので、キーを配るだけにする。
+        let key = gpui::Keystroke::parse(if cfg!(target_os = "macos") {
+            "cmd-s"
+        } else {
+            "ctrl-s"
+        })
+        .unwrap();
+        win.cx.update(|w, cx| w.dispatch_keystroke(key, cx));
+        for _ in 0..ticks {
+            win.cx.executor().tick();
+        }
+        drop(win);
+        let now = load(&path).unwrap();
+        assert!(now == old || now == new, "{ticks}: 前でも後でもない");
+        (saw_old, saw_new) = (saw_old || now == old, saw_new || now == new);
+    }
+    assert!(saw_old && saw_new, "保存の前後の両方で落とせていない");
 }
 
 #[test]
@@ -945,7 +986,6 @@ fn keep_after_half_written_leftovers() {
 
 /// ppew-slides の同じ名前の試験と同じ穴（退避先の一時ファイルの名前が 255 バイトを超える）。
 #[test]
-#[ignore = "本体の穴: 長い名前では退避先が作れない（ppew-ui/src/files.rs の recovery_path）"]
 fn keep_when_the_name_is_long() {
     let file = format!("{}.pdf", "n".repeat(215));
     let (mut win, path, _) = prepared("long", &file);

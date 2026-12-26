@@ -519,7 +519,11 @@ impl Session {
                 if delete {
                     std::fs::remove_file(&self.path).unwrap();
                 } else {
-                    std::fs::copy(fixture("basic.pptx"), &self.path).unwrap();
+                    // 今と同じ中身を書くと「上書き」で何も変わらないので、もう一方の見本にする。
+                    let basic = std::fs::read(fixture("basic.pptx")).unwrap();
+                    let same = std::fs::read(&self.path).is_ok_and(|now| now == basic);
+                    let other = if same { "animation.pptx" } else { "basic.pptx" };
+                    std::fs::copy(fixture(other), &self.path).unwrap();
                 }
                 self.disk = std::fs::read(&self.path).ok();
                 self.external = true;
@@ -830,12 +834,56 @@ fn keep_when_the_file_becomes_a_folder() {
 
 #[test]
 fn keep_when_the_backup_cannot_be_made() {
-    // 名前が長いと、控え（元の名前＋印＋時刻）の名前だけが上限 255 を超える。
-    let file = format!("{}.pptx", "n".repeat(215));
-    let (mut win, path, bytes) = desk("keep-nobackup", &file);
-    // この長さでは終了の時の退避も失敗する（下の keep_when_the_name_is_long）。
-    asks_when_blocked(&mut win, &path, &bytes);
+    // 控えのフォルダはプロセスに1つなので、子プロセスで壊す（フォルダの場所にファイルを置く）。
+    const CHILD: &str = "PPEW_KEEP_NO_BACKUP";
+    if std::env::var_os(CHILD).is_none() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "viewer::keep_tests::keep_when_the_backup_cannot_be_made",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && log.contains("1 passed"), "{log}");
+        return;
+    }
+    // 控えは開いた直後に作るので、開く前に壊す。
+    std::fs::create_dir_all(root().join("app")).unwrap();
+    std::fs::write(root().join("app/backups"), b"").unwrap();
+    let (win, path, bytes) = desk("keep-nobackup", "keep-nobackup-.pptx");
+    survives_blocked_write(win, &path, &bytes);
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "控えなしで上書きした");
+}
+
+/// 保存の裏の仕事を何個か進めた所で落としても、ファイルは前か後のどちらかの中身で開ける。
+#[test]
+fn keep_a_crash_at_any_stage_of_saving() {
+    let (mut saw_old, mut saw_new) = (false, false);
+    for ticks in 0..12 {
+        let (mut win, path, _) = desk("keep-stage", &format!("keep-stage{ticks}-.pptx"));
+        let old = load(&path).unwrap();
+        type_something(&mut win);
+        let new = mem_of(&win);
+        assert_ne!(old, new);
+        // `keys` は最後まで進めてしまうので、キーを配るだけにする。
+        let key = gpui::Keystroke::parse(if cfg!(target_os = "macos") {
+            "cmd-s"
+        } else {
+            "ctrl-s"
+        })
+        .unwrap();
+        win.cx.update(|w, cx| w.dispatch_keystroke(key, cx));
+        for _ in 0..ticks {
+            win.cx.executor().tick();
+        }
+        drop(win);
+        let now = load(&path).unwrap();
+        assert!(now == old || now == new, "{ticks}: 前でも後でもない");
+        (saw_old, saw_new) = (saw_old || now == old, saw_new || now == new);
+    }
+    assert!(saw_old && saw_new, "保存の前後の両方で落とせていない");
 }
 
 #[test]
@@ -864,7 +912,6 @@ fn keep_after_half_written_leftovers() {
 /// （日本語で 66 字）を超えると、書けない状態で終了した時に退避できず、編集が消える。
 /// 211 バイトを超えると控えも作れないので、ふつうに開いて編集して終了するだけで消える。
 #[test]
-#[ignore = "本体の穴: 長い名前では退避先が作れない（ppew-ui/src/files.rs の recovery_path）"]
 fn keep_when_the_name_is_long() {
     let file = format!("{}.pptx", "n".repeat(215));
     let (mut win, path, _) = desk("keep-long", &file);
@@ -877,7 +924,6 @@ fn keep_when_the_name_is_long() {
 /// 開いたまま外で消されると、自分の変更が無ければ聞かずに閉じ、画面の中身はどこにも残らないことがある
 /// （控えは開いた時点の版だけ）。
 #[test]
-#[ignore = "本体の穴: 外で消された資料を聞かずに閉じる（聞く形に決定）（autosave.rs の on_close は dirty だけを見る）"]
 fn keep_asks_before_closing_a_deleted_file() {
     let (mut win, path, _) = desk("keep-deleted", "keep-deleted-.pptx");
     std::fs::remove_file(&path).unwrap();
