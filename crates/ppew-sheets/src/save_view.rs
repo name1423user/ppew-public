@@ -233,6 +233,8 @@ impl SheetsApp {
                     // 新しい表は編集があれば聞く（--demo は保存する中身が無いのでそのまま閉じる）。
                     None => au::without_file(b.unsaved_new(), b.saving_new),
                 };
+                // 本体に全部書けていれば、閉じる前に控えを消す。
+                b.prune_draft();
                 // CSV は書けていても、残らない変更があるなら黙って離れない。
                 if action == CloseAction::Close && b.doc.as_ref().is_some_and(|d| d.csv_drops()) {
                     CloseAction::Ask(au::MSG_CSV_DROPS.into())
@@ -321,10 +323,11 @@ impl SheetsApp {
             CloseChoice::Discard => {
                 if let Some((intent, handle)) = self.closing.take() {
                     self.autosave_task = None;
+                    self.draft_task = None;
                     if let Phase::Ready(b) = &mut self.phase {
                         b.discard_draft();
-                        // 終了の直前にもう一度退避しない。
-                        b.edits = 0;
+                        // 描き直し・終了の直前にもう一度書かない。
+                        b.discarded = true;
                     }
                     cx.defer(move |cx| finish_close(intent, handle, cx));
                 }
@@ -346,6 +349,9 @@ impl SheetsApp {
         let Phase::Ready(b) = &mut self.phase else {
             return;
         };
+        if b.discarded {
+            return;
+        }
         let Some(doc) = b.doc.as_ref() else {
             return;
         };
@@ -373,23 +379,24 @@ impl SheetsApp {
             })
             .is_some_and(|r| matches!(r, Ok(Saved::Done(_)))),
         };
-        // 新しい表は控えに書く（次の起動の画面に出る）。
-        let fresh = (b.file.is_none() && b.draft_pending()).then(|| csv_open::save_bytes(doc));
+        // 本体に全部は書けなければ、控えに書く（次の起動の画面に出る）。
+        if written && !doc.csv_drops() {
+            b.discard_draft();
+            return;
+        }
+        let current = b.draft.as_ref().is_some_and(|d| d.1 == Some(b.edits));
+        let fresh = (!current).then(|| csv_open::draft_job(doc).and_then(csv_open::SaveJob::run));
         let edits = b.edits;
-        let drafted = b.file.is_none()
-            && self.drafts_dir.as_deref().is_some_and(|dir| match fresh {
-                Some(Ok(bytes)) => b.write_draft(dir, &bytes, edits).is_ok(),
-                Some(Err(_)) => false,
-                None => true,
-            });
+        let drafted = self.drafts_dir.as_deref().is_some_and(|dir| match fresh {
+            Some(Ok(bytes)) => b.write_draft(dir, &bytes, edits).is_ok(),
+            Some(Err(_)) => false,
+            None => true,
+        });
         let Some(doc) = b.doc.as_ref() else {
             return;
         };
-        // 書けなかった編集と、控えに書けない新しい表は、別のファイルに退避する。
-        if !written
-            && !drafted
-            && let Err(e) = recover(doc, b.file.as_ref().map(|f| f.path.as_path()))
-        {
+        // 控えにも書けなければ、別のファイルに退避する。
+        if !drafted && let Err(e) = recover(doc, b.file.as_ref().map(|f| f.path.as_path())) {
             eprintln!("終了の前に保存できませんでした: {e}");
         }
     }
@@ -442,26 +449,23 @@ impl SheetsApp {
         let edited = match &mut self.phase {
             Phase::Ready(b) => {
                 let edits = b.edits;
-                match b.file.as_mut() {
-                    Some(f) => f.sync_edits(edits, Instant::now()),
-                    None => b.unsaved_new() && std::mem::replace(&mut b.draft_seen, edits) != edits,
-                }
+                b.file
+                    .as_mut()
+                    .is_some_and(|f| f.sync_edits(edits, Instant::now()))
             }
             _ => false,
         };
         if edited {
             self.schedule_autosave(cx);
         }
+        self.sync_draft(cx);
     }
 
     /// 次の自動保存を予約する（前の予約は捨てる）。閲覧モード中・止めている間は予約しない（AC-035）。
     // mutants: untested — タイマーと cx.spawn の配線。待つ時間は Autosave::wait（autosave_atomic_waits_two_seconds）でテスト済み
     pub(crate) fn schedule_autosave(&mut self, cx: &mut Context<Self>) {
-        // 新しい表は控えへ（使う人のファイルではないので閲覧モードでも書く）。
-        if matches!(&self.phase, Phase::Ready(b) if b.file.is_none()) {
-            self.schedule_draft(cx);
-            return;
-        }
+        // 本体に書けない間は控えへ（使う人のファイルではないので閲覧モードでも書く）。
+        self.sync_draft(cx);
         let wait = match &self.phase {
             Phase::Ready(b) if !b.reader => b
                 .file
@@ -485,51 +489,60 @@ impl SheetsApp {
         });
     }
 
-    /// 手が止まって `DELAY` 経ったら、新しい表の控えを書く（バイト列は裏で作り、置くのは画面のスレッド。
-    /// 保存・破棄で消した後に裏から書き戻さない）。
+    /// 要らなくなった控えは消し、要るなら手が止まって `DELAY` 経ってから書く（バイト列は裏で作り、置くのは
+    /// 画面のスレッド。消した後に裏から書き戻さない）。描くたびと、保存・見張りの後に呼ぶ。
     // mutants: untested — タイマーと cx.spawn の配線。書く・消す・戻すは window_tests の draft_* でテスト済み
-    fn schedule_draft(&mut self, cx: &mut Context<Self>) {
-        let pending = self.drafts_dir.is_some()
-            && matches!(&self.phase, Phase::Ready(b) if b.draft_pending());
-        self.autosave_task = pending.then(|| {
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(au::DELAY).await;
-                let Ok(Some((job, edits))) = this.update(cx, |v, _| match &v.phase {
-                    Phase::Ready(b) => b
-                        .doc
-                        .as_ref()
-                        .map(|doc| (csv_open::save_as_job(doc), b.edits)),
-                    _ => None,
-                }) else {
+    fn sync_draft(&mut self, cx: &mut Context<Self>) {
+        let Phase::Ready(b) = &mut self.phase else {
+            return;
+        };
+        b.prune_draft();
+        if self.drafts_dir.is_none() || !b.draft_pending() || b.draft_seen == Some(b.edits) {
+            return;
+        }
+        b.draft_seen = Some(b.edits);
+        self.draft_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(au::DELAY).await;
+            let Ok(Some((job, edits))) = this.update(cx, |v, _| {
+                let Phase::Ready(b) = &mut v.phase else {
+                    return None;
+                };
+                if !b.draft_pending() {
+                    // また要るようになったら予約し直す。
+                    b.draft_seen = None;
+                    return None;
+                }
+                b.doc
+                    .as_ref()
+                    .map(|doc| (csv_open::draft_job(doc), b.edits))
+            }) else {
+                return;
+            };
+            let built = match job {
+                Ok(job) => {
+                    cx.background_executor()
+                        .spawn(async move { job.run() })
+                        .await
+                }
+                Err(e) => Err(e),
+            };
+            let _ = this.update(cx, |v, cx| {
+                let (Some(dir), Phase::Ready(b)) = (v.drafts_dir.as_deref(), &mut v.phase) else {
                     return;
                 };
-                let built = match job {
-                    Ok(job) => {
-                        cx.background_executor()
-                            .spawn(async move { job.run() })
-                            .await
-                    }
-                    Err(e) => Err(e),
+                if !b.draft_pending() {
+                    return;
+                }
+                let result = match built {
+                    Ok(bytes) => b.write_draft(dir, &bytes, edits).map_err(|e| e.to_string()),
+                    Err(e) => Err(au::classify(&e).message),
                 };
-                let _ = this.update(cx, |v, cx| {
-                    let (Some(dir), Phase::Ready(b)) = (v.drafts_dir.as_deref(), &mut v.phase)
-                    else {
-                        return;
-                    };
-                    if !b.unsaved_new() {
-                        return;
-                    }
-                    let result = match built {
-                        Ok(bytes) => b.write_draft(dir, &bytes, edits).map_err(|e| e.to_string()),
-                        Err(e) => Err(au::classify(&e).message),
-                    };
-                    if let Err(e) = result {
-                        b.notice = Some(format!("控えを作れませんでした（{e}）"));
-                        cx.notify();
-                    }
-                });
-            })
-        });
+                if let Err(e) = result {
+                    b.notice = Some(format!("控えを作れませんでした（{e}）"));
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     /// 今の表を開いたファイルへ保存する（写しはここで作り、バイト列を作る・書く・差し替えるは裏で）。
@@ -666,7 +679,6 @@ impl SheetsApp {
                 match result {
                     Ok(Saved::Done(stamp)) if b.file.is_none() => {
                         b.file = Some(OpenFile::saved_new(path.clone(), stamp, edits));
-                        b.discard_draft();
                         b.save_error = None;
                         window.set_window_title(&csv_open::title(&path));
                         v.file_opened(cx);

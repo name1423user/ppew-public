@@ -2,7 +2,7 @@
 
 | 日時 | 版 | 合格/総数 | スコア | メモ |
 |---|---|---|---|---|
-| 2026-12-26 JST | 1.6.9 | `cargo fmt`・`clippy`・`cargo test -p ppew-sheets`（クラウドの Linux） | - | **Sheets の一度も保存していない新しい表にも控え（`PPEWSheets/drafts`、Writer・Slides と同じ決まり）。手動確認待ち: Mac で新しい表に打って強制終了し、起動画面の「保存していない表」から戻る。** |
+| 2026-12-26 JST | 1.6.9 | `cargo fmt`・`clippy`・`cargo test -p ppew-sheets`（クラウドの Linux） | - | **Sheets の一度も保存していない新しい表にも控え（`PPEWSheets/drafts`、Writer・Slides と同じ決まり）。手動確認待ち: Mac で新しい表に打って強制終了し、起動画面の「保存していない表」から戻る。.xls・CSV の数式・書けない場所・外で変更された本でも同じく戻り、元のファイルが変わらないこと。** |
 | 2026-12-25 JST | 1.6.9 | `cargo clippy` と `cargo test`（ppew-ui と4アプリ、クラウドの Linux） | - | **「このアプリについて」（版・主なキー・ライセンス表記の場所）と、内部エラーで止まった次の起動の知らせ。手動確認待ち: Mac でメニューと知らせを見る。** |
 | 2026-12-25 JST | 1.6.9 | `cargo clippy` と `cargo test -p ppew-sml -p ppew-sheets`（クラウドの Linux） | - | **Sheets の残り: 挿入した行・列の書式の引き継ぎ、「円」「△」の数値、条件付き書式・入力規則の後の行列の挿入、後から出来たシートを指す式の保存、印刷の見出し行、ピボットの列幅。手動確認待ち: Mac で (1) 見出し行のある本の PDF (2) ピボットを作った時の列幅 (3) 保存した本を Excel で開く。** |
 | 2026-12-25 JST | 1.6.9 | `cargo clippy` と `cargo test -p ppew-sheets`（クラウドの Linux） | - | **Sheets にファイルを落とすと開く。起動画面ならその窓で、表を開いている時は新しい窓で（今の表は置き換えない）。手動確認待ち: Mac で Finder から .xlsx と .csv を落とす（起動画面と表の上、2つ同時）。** |
