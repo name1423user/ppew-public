@@ -1323,6 +1323,7 @@ impl PdfApp {
                 cx.stop_propagation();
                 // ⌘Q はほかの窓も閉じる（未保存の窓はそれぞれが聞く）。
                 if key == "q" {
+                    ppew_ui::about::close(cx);
                     let this = window.window_handle();
                     for other in cx.windows().into_iter().filter(|w| *w != this) {
                         if let Some(other) = other.downcast::<PdfApp>() {
@@ -2961,6 +2962,7 @@ fn set_app_menus(cx: &mut App) {
     // キーの配り中はその窓を借りられないので、配り終わってから閉じる。
     cx.on_action(|_: &Quit, cx: &mut App| {
         cx.defer(|cx| {
+            ppew_ui::about::close(cx);
             for w in cx.windows() {
                 if let Some(h) = w.downcast::<PdfApp>() {
                     let _ = h.update(cx, |app, window, cx| app.close_window(window, cx));
@@ -2985,8 +2987,9 @@ fn set_app_menus(cx: &mut App) {
     }
     let close = gpui::MenuItem::action("ウィンドウを閉じる", CloseWindow);
     let [file, edit] = ppew_ui::app_menu::menus(cx, None, close);
+    let about = ppew_ui::about::menu_item(&command_palette::ABOUT, cx);
     cx.set_menus([
-        gpui::Menu::new("PPEW PDF").items([gpui::MenuItem::action("PPEW PDF を終了", Quit)]),
+        gpui::Menu::new("PPEW PDF").items([about, gpui::MenuItem::action("PPEW PDF を終了", Quit)]),
         file,
         edit,
     ]);
@@ -3067,7 +3070,9 @@ struct OpenQueue {
 }
 
 fn main() {
-    ppew_ui::crash::install_panic_hook();
+    ppew_ui::crash::install_panic_hook(
+        signature_ui::default_dir().and_then(|d| d.parent().map(Into::into)),
+    );
     let queue = std::rc::Rc::new(std::cell::RefCell::new(OpenQueue::default()));
     let app = gpui_platform::application();
     let q = queue.clone();

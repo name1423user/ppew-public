@@ -31,8 +31,9 @@ pub(crate) fn set_app_menus(cx: &mut App) {
     }
     let close = MenuItem::action("ウィンドウを閉じる", CloseWindow);
     let [file, edit] = app_menu::menus(cx, Some(app_menu::new_item()), close);
+    let about = ppew_ui::about::menu_item(&crate::command_palette::ABOUT, cx);
     cx.set_menus([
-        Menu::new("PPEW Writer").items([MenuItem::action("PPEW Writer を終了", Quit)]),
+        Menu::new("PPEW Writer").items([about, MenuItem::action("PPEW Writer を終了", Quit)]),
         file,
         edit,
     ]);

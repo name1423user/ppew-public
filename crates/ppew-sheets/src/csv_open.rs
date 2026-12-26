@@ -331,6 +331,15 @@ pub fn save_as_bytes(doc: &Doc) -> Result<Vec<u8>, Fail> {
 pub struct SaveJob {
     wb: Option<Workbook>,
     kind: Kind,
+    /// 元の形を保って書けなければ、新しい .xlsx で書く（控えだけ）。
+    fallback: bool,
+}
+
+/// 控え（`drafts`）の材料: 別名保存と同じ。元の形を保って書けない中身は、値と数式を残せる新しい .xlsx にする。
+pub fn draft_job(doc: &Doc) -> Result<SaveJob, Fail> {
+    let mut job = job(doc, true)?;
+    job.fallback = true;
+    Ok(job)
 }
 
 /// 上書き保存（自動保存・⌘S）の材料を画面のスレッドで作る。断る理由は `save_bytes` と同じ。
@@ -347,7 +356,11 @@ fn job(doc: &Doc, save_as: bool) -> Result<SaveJob, Fail> {
     let kind = kind(doc, save_as)?;
     // 写しを作るのは最後（ここから先で失敗しない。写しは SaveJob の中から出ない）。
     let wb = doc.wb.save_copy().map_err(|_| no_copy())?;
-    Ok(SaveJob { wb: Some(wb), kind })
+    Ok(SaveJob {
+        wb: Some(wb),
+        kind,
+        fallback: false,
+    })
 }
 
 impl SaveJob {
@@ -355,15 +368,20 @@ impl SaveJob {
     /// panic しても、写しは大きなスタックのスレッドの中で捨てる。
     pub fn run(mut self) -> Result<Vec<u8>, Fail> {
         let wb = self.wb.take();
-        let kind = &self.kind;
+        let (kind, fallback) = (&self.kind, self.fallback);
         // shortcut: スレッドを作れなかったときだけ、写しは呼んだスレッドで捨てる（作れないのでほかに手が無い）。
         ppew_sml::on_calc_stack(move || {
             // 作る途中の panic は計算が壊れた扱い（同じ編集では何度やっても落ちる）。外の Err はスレッドを作れないときだけ。
             let r = wb.as_ref().map_or_else(
                 || Err(broken()),
                 |wb| {
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build(wb, kind)))
-                        .unwrap_or_else(|_| Err(broken()))
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        build(wb, kind).or_else(|e| match kind {
+                            Kind::Xlsx(..) if fallback => build(wb, &Kind::New),
+                            _ => Err(e),
+                        })
+                    }))
+                    .unwrap_or_else(|_| Err(broken()))
                 },
             );
             drop(wb);

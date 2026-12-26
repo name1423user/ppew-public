@@ -17,6 +17,8 @@ pub use ppew_ui::command_palette::{Palette, is_palette_key};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
+    /// 版・主なキー操作・ライセンス表記の場所。
+    About,
     New,
     Open,
     Save,
@@ -169,6 +171,23 @@ pub const LIST_ITEMS: [&str; 5] = [
     "一覧の段を上げる",
 ];
 
+pub static ABOUT: ppew_ui::about::About = ppew_ui::about::About {
+    name: "PPEW Writer",
+    accent: ppew_ui::theme::WRITER,
+    keys: &[
+        ("機能を検索", "⌘K", "Ctrl+K"),
+        ("新しい文書", "⌘N", "Ctrl+N"),
+        ("開く", "⌘O", "Ctrl+O"),
+        ("保存", "⌘S", "Ctrl+S"),
+        ("印刷", "⌘P", "Ctrl+P"),
+        ("元に戻す", "⌘Z", "Ctrl+Z"),
+        ("やり直す", "⌘⇧Z", "Ctrl+Shift+Z"),
+        ("検索", "⌘F", "Ctrl+F"),
+        ("置換", "⌘H", "Ctrl+H"),
+        ("閲覧モード", "⌘⇧R", "Ctrl+Shift+R"),
+    ],
+};
+
 pub type Entry = ppew_ui::command_palette::Entry<Command>;
 
 /// Mac と Windows でショートカットの表示を変える。
@@ -189,6 +208,12 @@ fn e(command: Command, name: &str, keywords: &'static str, shortcut: &'static st
 pub fn entries() -> Vec<Entry> {
     use Command as C;
     let mut v = vec![
+        e(
+            C::About,
+            "このアプリについて",
+            "版 バージョン ライセンス ショートカット キー about version",
+            "",
+        ),
         e(C::New, "新しい文書", "new 新規", sc("⌘N", "Ctrl+N")),
         e(C::Open, "開く", "open ファイル", sc("⌘O", "Ctrl+O")),
         e(C::Save, "保存", "save", sc("⌘S", "Ctrl+S")),

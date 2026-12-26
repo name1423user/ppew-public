@@ -414,6 +414,12 @@ pub struct Book {
     pub edits: u64,
     /// 開いているファイル（場所・自動保存・外での変更）。`--demo` には無い。
     pub file: Option<crate::autosave::OpenFile>,
+    /// 本体に書けていない編集の控えと、控えにある時点の `edits`（`drafts`）。
+    pub draft: Option<(crate::drafts::Draft, Option<u64>)>,
+    /// 控えを書く予約をした時の `edits`。
+    pub draft_seen: Option<u64>,
+    /// 「保存せずに閉じる」などで捨てると決めた（もう控えを書かない）。
+    pub discarded: bool,
     /// 新しい表の初めての保存を裏で書いている（保存先が決まるまでの「保存中」。二重に書かない）。
     pub saving_new: bool,
     /// 新しい表の初めての保存が失敗した理由（保存先が決まるまで帯に出し続ける）。
@@ -465,6 +471,9 @@ impl Book {
             reader: false,
             edits: 0,
             file: None,
+            draft: None,
+            draft_seen: None,
+            discarded: false,
             saving_new: false,
             save_error: None,
             exporting_pdf: false,

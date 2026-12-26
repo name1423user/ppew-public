@@ -16,6 +16,7 @@ mod clipboard;
 mod command_palette;
 mod conditional_format;
 mod csv_open;
+mod drafts;
 mod explain_ui;
 mod external_ui;
 mod find_replace;
@@ -130,6 +131,10 @@ enum Phase {
 struct SheetsApp {
     phase: Phase,
     recent: Vec<PathBuf>,
+    /// 起動画面に出す、保存していないまま残った新しい表の控え。
+    drafts: Vec<(PathBuf, u128)>,
+    /// 控えのフォルダ（テストでは None か一時フォルダ）。
+    drafts_dir: Option<PathBuf>,
     panel: RightPanel,
     /// 表（数式バーの編集もここで受ける）。
     focus: FocusHandle,
@@ -152,6 +157,8 @@ struct SheetsApp {
     chart_prep: (u64, Vec<Option<Rc<chart_paint::Prepared>>>),
     /// 予約した自動保存（捨てると取り消し）と、開いているファイルの見張り。
     autosave_task: Option<gpui::Task<()>>,
+    /// 予約した控えの書き込み（`drafts`）。
+    draft_task: Option<gpui::Task<()>>,
     watch_task: Option<gpui::Task<()>>,
     /// 閉じる途中（保存を待つ・問いを出している）。重ねて閉じる頼みは待たせる。
     closing: Option<(save_view::Intent, gpui::AnyWindowHandle)>,
@@ -182,6 +189,8 @@ impl SheetsApp {
         let mut v = Self {
             phase: Phase::Start { error: None },
             recent: recent::load(),
+            drafts: drafts::list(drafts::dir().as_deref()),
+            drafts_dir: drafts::dir(),
             panel: RightPanel::new(recent::panel_open()),
             focus,
             toolbar_focus: cx.focus_handle(),
@@ -195,6 +204,7 @@ impl SheetsApp {
             chart_fonts: Default::default(),
             chart_prep: Default::default(),
             autosave_task: None,
+            draft_task: None,
             watch_task: None,
             closing: None,
             close_ask: None,
@@ -274,14 +284,32 @@ impl SheetsApp {
         self.phase = Phase::Loading;
         self.versions = None;
         self.autosave_task = None;
+        self.draft_task = None;
         self.watch_task = None;
         cx.notify();
+        // 控えは、ほかの窓が持っていたら開かない（二重に書かない）。
+        let draft = if path.parent().is_some() && path.parent() == self.drafts_dir.as_deref() {
+            match drafts::Draft::claim(path.clone()) {
+                Ok(d) => Some(d),
+                Err(e) => {
+                    self.phase = Phase::Start {
+                        error: Some(e.to_string()),
+                    };
+                    window.focus(&self.focus, cx);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let is_draft = draft.is_some();
         // 読み込みはここで始める。下の spawn_in の中で始めると、最初の描画が終わるまで待たされる。
         let loading = cx.background_executor().spawn(async move {
             // 読む前の形を覚える（読む間に変わっても、外での変更として拾う）。
             let stamp = autosave::Stamp::read(&path);
             let res = sheet_view::load_with(&path, &opts);
-            if res.is_ok() {
+            // 控えは名前の無い表なので、最近使った一覧には足さない。
+            if res.is_ok() && !is_draft {
                 recent::record(&path);
             }
             let can_write = autosave::writable(&path);
@@ -298,15 +326,24 @@ impl SheetsApp {
                             .collect();
                         let refused = csv_open::overwrite_refusal(&doc);
                         let xls = csv_open::is_xls(&doc);
-                        window.set_window_title(&csv_open::title(&path));
+                        window.set_window_title(&if is_draft {
+                            autosave::UNTITLED.into()
+                        } else {
+                            csv_open::title(&path)
+                        });
                         match Book::from_parts(sheets, &warnings, fonts_note, prints, Some(doc)) {
                             Some(mut book) => {
-                                book.file = Some(autosave::OpenFile::new(
-                                    path.clone(),
-                                    refused,
-                                    can_write,
-                                    stamp,
-                                ));
+                                match draft {
+                                    Some(draft) => book.restored(draft),
+                                    None => {
+                                        book.file = Some(autosave::OpenFile::new(
+                                            path.clone(),
+                                            refused,
+                                            can_write,
+                                            stamp,
+                                        ));
+                                    }
+                                }
                                 book.notice =
                                     csv_open::open_notice(book.notice.take(), refused, xls);
                                 Phase::Ready(Box::new(book))
@@ -320,6 +357,7 @@ impl SheetsApp {
                         Some(p) => Phase::Encoding(p),
                         None => {
                             v.recent = recent::load();
+                            v.drafts = drafts::list(v.drafts_dir.as_deref());
                             Phase::Start { error: Some(e) }
                         }
                     },
@@ -383,6 +421,7 @@ impl SheetsApp {
     // mutants: untested — 起動画面へ戻して焦点を置くだけ
     fn cancel_pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.recent = recent::load();
+        self.drafts = drafts::list(self.drafts_dir.as_deref());
         self.phase = Phase::Start { error: None };
         window.focus(&self.focus, cx);
         cx.notify();
@@ -1507,6 +1546,7 @@ impl SheetsApp {
             ),
             C::Undo | C::Redo => self.grid_op(|b, vp| b.undo_redo(cmd == C::Redo, vp), window, cx),
             C::Save => self.save_key(window, cx),
+            C::About => ppew_ui::about::open(&command_palette::ABOUT, cx),
             C::NewBook => self.new_command(window, cx),
             C::SaveAs => self.save_as_command(window, cx),
             C::ExportPdf => self.export_pdf(window, cx),
@@ -2292,6 +2332,20 @@ impl SheetsApp {
         let open = ppew_ui::button::normal("open", "開く", theme::SHEETS)
             .when(home, |d| d.border_color(theme::FOCUS))
             .on_click(cx.listener(|v, _, window, cx| v.prompt_open(window, cx)));
+        // 保存していないまま残った新しい表を先に出す。
+        let now = ppew_ui::files::millis(std::time::SystemTime::now());
+        let drafts = self.drafts.iter().enumerate().map(|(i, (path, at))| {
+            let p = path.clone();
+            let when = ppew_ui::versions::ago(now, *at);
+            ppew_ui::start::recent_row(
+                ("draft", i),
+                "保存していない表".to_string(),
+                when,
+                theme::SHEETS,
+            )
+            .on_click(cx.listener(move |v, _, window, cx| v.open(p.clone(), window, cx)))
+        });
+        let mut rows: Vec<_> = drafts.collect();
         let recent = self
             .recent
             .iter()
@@ -2312,14 +2366,15 @@ impl SheetsApp {
                 ppew_ui::start::recent_row(("recent", i), name, place, theme::SHEETS)
                     .on_click(cx.listener(move |v, _, window, cx| v.open(p.clone(), window, cx)))
             })
-            .collect();
+            .collect::<Vec<_>>();
+        rows.extend(recent);
         body.children(error.map(|e| notice::message(notice::Kind::Error, e.to_string())))
             .child(ppew_ui::start::start_screen(
                 &ppew_ui::icon::SHEETS_MARK,
                 "PPEW Sheets",
                 new,
                 open,
-                recent,
+                rows,
             ))
     }
 
@@ -2742,9 +2797,10 @@ fn set_app_menus(cx: &mut App) {
     let new = gpui::MenuItem::action(ui_layout::MENU_NEW, NewBook);
     let close = gpui::MenuItem::action(ui_layout::MENU_CLOSE, CloseWindow);
     let [file, edit] = ppew_ui::app_menu::menus(cx, Some(new), close);
+    let about = ppew_ui::about::menu_item(&command_palette::ABOUT, cx);
     cx.set_menus([
         gpui::Menu::new(ui_layout::MENU_APP)
-            .items([gpui::MenuItem::action(ui_layout::MENU_QUIT, Quit)]),
+            .items([about, gpui::MenuItem::action(ui_layout::MENU_QUIT, Quit)]),
         file,
         edit,
     ]);
@@ -2752,7 +2808,7 @@ fn set_app_menus(cx: &mut App) {
 
 // mutants: untested — GPUI のアプリの配線（ウィンドウなしでは試せない）。URL の読み方は ppew_ui::files::path_from_url、控えの片付けは prune_expired でテスト済み
 fn main() {
-    ppew_ui::crash::install_panic_hook();
+    ppew_ui::crash::install_panic_hook(recent::app_dir());
     let queue = Rc::new(std::cell::RefCell::new(OpenQueue::default()));
     let app = gpui_platform::application();
     let q = queue.clone();

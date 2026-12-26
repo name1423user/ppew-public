@@ -946,9 +946,22 @@ fn unsaved_bar_for_content_that_cannot_be_saved_clears_after_undo() {
         };
         b.doc.as_mut().unwrap().apply(add).unwrap();
     });
+    let drafts = use_drafts(&mut w, &dir);
     w.keys("secondary-s");
-    w.settle();
+    wait_draft(&mut w);
     assert!(w.shown("unsaved-bar"));
+    assert_eq!(
+        crate::drafts::list(Some(&drafts)).len(),
+        0,
+        "書いている窓の控え"
+    );
+    assert!(
+        book(&w, |b| b
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.0.path().exists())),
+        "元の形で書けない中身も控えには残る"
+    );
     assert!(
         !w.shown("unsaved-retry"),
         "同じ内容では何度やっても失敗する"
@@ -1090,4 +1103,239 @@ fn sum_key_starts_a_sum_of_the_numbers_above() {
         b.src().value(2, 0)
     });
     assert_eq!(total, "3");
+}
+
+/// 控えのフォルダを一時の場所にした新しい表。(窓, フォルダ)。
+fn open_new_with_drafts(name: &str) -> (Win<SheetsApp>, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("ppew-drafts-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut w = open();
+    let d = dir.clone();
+    w.update(move |v, _, _| v.drafts_dir = Some(d));
+    (w, dir)
+}
+
+/// A1 に打ち、手が止まるまで待つ。
+fn type_and_wait(w: &mut Win<SheetsApp>, text: &str) {
+    type_in_a1(w, text);
+    w.settle();
+    w.cx.executor().advance_clock(crate::autosave::DELAY);
+    w.settle();
+}
+
+fn drafts_in(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    crate::drafts::list(Some(dir))
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect()
+}
+
+/// 書いていた窓（落ちたのと同じく握りを離す）の控えを、起動画面の道で開き直す。
+fn crash_and_reopen(mut w: Win<SheetsApp>, dir: &std::path::Path) -> Win<SheetsApp> {
+    assert!(
+        drafts_in(dir).is_empty(),
+        "書いている窓の控えは戻せない扱い"
+    );
+    let d = dir.to_path_buf();
+    w.update(move |v, window, cx| {
+        v.draft_task = None;
+        v.phase = Phase::Start { error: None };
+        let found = drafts_in(&d);
+        assert_eq!(found.len(), 1);
+        let p = found[0].clone();
+        v.drafts_dir = Some(d);
+        v.open(p, window, cx);
+    });
+    w.settle();
+    w
+}
+
+#[test]
+fn draft_is_restored_after_a_crash_and_the_draft_stays_intact() {
+    let (mut w, dir) = open_new_with_drafts("restore");
+    type_and_wait(&mut w, "42");
+    let mut w = crash_and_reopen(w, &dir);
+    assert_eq!(input(&w, 1, 1), "42");
+    assert!(book(&w, |b| b.file.is_none() && b.unsaved_new()));
+    let path = book(&w, |b| {
+        b.draft.as_ref().map(|(d, _)| d.path().to_path_buf())
+    })
+    .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    w.cx.executor().advance_clock(crate::autosave::DELAY);
+    w.settle();
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "開いただけでは書き直さない"
+    );
+    type_and_wait(&mut w, "43");
+    let wb = ppew_sml::open_bytes(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(wb.cell_input(0, 1, 1), "43", "同じ控えに書き続ける");
+    // 戻した表も保存でき、保存したら控えは消える。
+    w.keys("secondary-s");
+    let to = dir.join("restored.xlsx");
+    w.cx.simulate_new_path_selection(|_| Some(to.clone()));
+    w.settle();
+    let wb = ppew_sml::open_bytes(&std::fs::read(&to).unwrap()).unwrap();
+    assert_eq!(wb.cell_input(0, 1, 1), "43");
+    assert!(!path.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn draft_is_removed_when_saved_or_discarded() {
+    let (mut w, dir) = open_new_with_drafts("save");
+    type_and_wait(&mut w, "1");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "控えと .lock");
+    w.keys("secondary-s");
+    let to = dir.join("saved").join("a.xlsx");
+    std::fs::create_dir_all(dir.join("saved")).unwrap();
+    w.cx.simulate_new_path_selection(|_| Some(to.clone()));
+    w.settle();
+    assert!(to.exists());
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        1,
+        "saved だけ残る"
+    );
+
+    let (mut w, dir2) = open_new_with_drafts("discard");
+    type_and_wait(&mut w, "1");
+    w.update(|v, window, cx| v.request_close(crate::save_view::Intent::Window, window, cx));
+    w.settle();
+    // 押すと窓が閉じるので、`press`（後で窓を描き直す）は使わない。
+    let at = w.find("close-discard").unwrap().center();
+    w.cx.simulate_click(at, gpui::Modifiers::default());
+    assert_eq!(std::fs::read_dir(&dir2).unwrap().count(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(dir2).unwrap();
+}
+
+/// 手が止まる前に終了しても、控えに残る。
+#[test]
+fn draft_is_written_when_the_app_quits() {
+    let (mut w, dir) = open_new_with_drafts("quit");
+    type_in_a1(&mut w, "7");
+    w.update(|v, _, _| v.flush_on_quit());
+    let path = book(&w, |b| {
+        b.draft.as_ref().map(|(d, _)| d.path().to_path_buf())
+    })
+    .unwrap();
+    let wb = ppew_sml::open_bytes(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(wb.cell_input(0, 1, 1), "7");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 控えのフォルダを足して、`dir` の下に書く。
+fn use_drafts(w: &mut Win<SheetsApp>, dir: &std::path::Path) -> std::path::PathBuf {
+    let drafts = dir.join("drafts");
+    let d = drafts.clone();
+    w.update(move |v, _, _| v.drafts_dir = Some(d));
+    drafts
+}
+
+fn wait_draft(w: &mut Win<SheetsApp>) {
+    w.settle();
+    w.cx.executor().advance_clock(crate::autosave::DELAY);
+    w.settle();
+}
+
+fn draft_cell(w: &Win<SheetsApp>, row: i32, col: i32) -> String {
+    let path = book(w, |b| b.draft.as_ref().map(|(d, _)| d.path().to_path_buf())).unwrap();
+    let wb = ppew_sml::open_bytes(&std::fs::read(path).unwrap()).unwrap();
+    wb.cell_input(0, row, col)
+}
+
+/// 書けない場所: 控えに残り、本体に書けたら消える。
+#[test]
+fn draft_of_a_book_that_cannot_be_written_is_removed_once_saved() {
+    let (mut w, dir, path) = open_with_backups("draft-io");
+    let drafts = use_drafts(&mut w, &dir);
+    let point_at = |w: &mut Win<SheetsApp>, to: std::path::PathBuf| {
+        with_book(w, |b| {
+            let f = b.file.as_mut().unwrap();
+            f.watcher.saved(crate::autosave::Stamp::read(&to));
+            f.path = to;
+        });
+    };
+    point_at(&mut w, dir.join("gone").join("book.xlsx"));
+    type_in_a1(&mut w, "7");
+    w.keys("secondary-s");
+    wait_draft(&mut w);
+    assert_eq!(draft_cell(&w, 1, 1), "7");
+    point_at(&mut w, path);
+    w.press("unsaved-retry");
+    w.settle();
+    assert_eq!(std::fs::read_dir(drafts).unwrap().count(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 外で変更されて選択待ち: 控えに自分の編集が残り、外の版は書き換えない。戻すと名前の無い表。
+#[test]
+fn draft_keeps_my_edits_while_an_external_change_waits() {
+    let (mut w, dir, path) = open_with_backups("draft-external");
+    let drafts = use_drafts(&mut w, &dir);
+    std::fs::write(&path, b"changed outside").unwrap();
+    w.cx.executor().advance_clock(crate::autosave::POLL);
+    w.settle();
+    type_in_a1(&mut w, "9");
+    wait_draft(&mut w);
+    assert_eq!(draft_cell(&w, 1, 1), "9");
+    assert_eq!(std::fs::read(&path).unwrap(), b"changed outside");
+    let w = crash_and_reopen(w, &drafts);
+    assert_eq!(input(&w, 1, 1), "9");
+    assert!(book(&w, |b| b.file.is_none() && b.unsaved_new()));
+    assert_eq!(std::fs::read(&path).unwrap(), b"changed outside");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// CSV に残らない数式は控えに残る。「保存せずに閉じる」で消える。
+#[test]
+fn draft_keeps_formulas_of_a_csv_until_discarded() {
+    let dir = std::env::temp_dir().join(format!("ppew-draft-csv-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.csv");
+    std::fs::write(&path, "1,2\r\n").unwrap();
+    let mut w = open_file(&dir, path);
+    let drafts = use_drafts(&mut w, &dir);
+    type_in_a1(&mut w, "=2+3");
+    wait_draft(&mut w);
+    w.cx.executor().advance_clock(crate::autosave::DELAY);
+    w.settle();
+    assert_eq!(draft_cell(&w, 1, 1), "=2+3");
+    w.update(|v, window, cx| v.request_close(crate::save_view::Intent::Window, window, cx));
+    w.settle();
+    let at = w.find("close-discard").unwrap().center();
+    w.cx.simulate_click(at, gpui::Modifiers::default());
+    assert_eq!(std::fs::read_dir(drafts).unwrap().count(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// .xls は上書きしない: 控えに残り、元のファイルはそのまま。「別名で保存」で .xlsx にしたら消える。
+#[test]
+fn draft_of_an_xls_stays_until_saved_as_xlsx() {
+    let dir = std::env::temp_dir().join(format!("ppew-draft-xls-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.xls");
+    let original = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/mini.xls"
+    ))
+    .unwrap();
+    std::fs::write(&path, &original).unwrap();
+    let mut w = open_file(&dir, path.clone());
+    let drafts = use_drafts(&mut w, &dir);
+    type_in_a1(&mut w, "5");
+    wait_draft(&mut w);
+    assert_eq!(draft_cell(&w, 1, 1), "5");
+    w.update(|v, window, cx| v.run_command(crate::command_palette::Command::SaveAs, window, cx));
+    let to = dir.join("b.xlsx");
+    w.cx.simulate_new_path_selection(|_| Some(to.clone()));
+    w.settle();
+    assert!(to.exists());
+    assert_eq!(std::fs::read_dir(drafts).unwrap().count(), 0);
+    assert_eq!(std::fs::read(path).unwrap(), original);
+    std::fs::remove_dir_all(dir).unwrap();
 }

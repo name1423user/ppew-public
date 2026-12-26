@@ -45,6 +45,7 @@ pub fn allows_command(cmd: Command) -> bool {
             | Command::CopyLink
             | Command::Explain
             | Command::Versions
+            | Command::About
             | Command::Zoom(_)
             | Command::ZoomReset
             | Command::Find

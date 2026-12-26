@@ -4,6 +4,7 @@ use gpui::{Div, ElementId, FontWeight, SharedString, Stateful, div, prelude::*, 
 
 use crate::button::button;
 use crate::icon::{self, Mark};
+use crate::notice;
 use crate::shell::text;
 use crate::theme::{self, AppColor};
 
@@ -41,6 +42,7 @@ pub fn start_screen(
                 .mx_auto()
                 .py(px(64.))
                 .gap(px(24.))
+                .children(crate::crash::notice().map(|t| notice::message(notice::Kind::Warn, t)))
                 .child(
                     div()
                         .flex()
