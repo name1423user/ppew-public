@@ -188,21 +188,26 @@ impl Viewer {
         let Phase::Ready(doc) = &self.phase else {
             return Ok(());
         };
-        // .ppt は書き戻す部品が無いので退避できない。
-        let pkg = doc.package.as_ref().ok_or(au::MSG_PPT)?;
         let dir = au::backup_dir().ok_or("退避先が分かりません")?;
         let now = std::time::SystemTime::now();
         let path = ppew_ui::files::recovery_path(&dir, Some(&doc.path), "pptx", now)
             .map_err(|e| e.to_string())?;
-        ppew_ooxml::save_presentation_linked(
-            pkg,
-            &doc.base,
-            &doc.presentation,
-            super::linked::to_write(doc).as_deref(),
-            &path,
-            |_| Ok(()),
-        )
-        .map_err(|e| e.to_string())?;
+        match &doc.package {
+            Some(pkg) => ppew_ooxml::save_presentation_linked(
+                pkg,
+                &doc.base,
+                &doc.presentation,
+                super::linked::to_write(doc).as_deref(),
+                &path,
+                |_| Ok(()),
+            )
+            .map_err(|e| e.to_string())?,
+            // .ppt は書き戻す部品が無いので、新しい .pptx として書く。
+            None => {
+                ppew_ooxml::save_presentation_new(&doc.presentation, &path)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
         ppew_slides::ui::recent::record(&path).map_err(|e| e.to_string())
     }
 

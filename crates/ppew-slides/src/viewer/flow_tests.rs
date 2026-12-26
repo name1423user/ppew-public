@@ -1600,3 +1600,25 @@ fn a_moved_frame_in_a_new_document_is_not_thrown_away() {
     assert!(!win.cx.simulate_close(), "聞かずに控えを消さない");
     assert!(draft.exists());
 }
+
+/// .ppt を編集中に終了しても、編集は .pptx の退避先に残る。
+#[test]
+fn quitting_with_an_edited_ppt_keeps_a_recovery_copy() {
+    let path = root().join("quit-legacy.ppt");
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/basic.ppt");
+    std::fs::copy(from, &path).unwrap();
+    let mut win = window(Some(path));
+    win.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Text, cx));
+    win.typ("draft");
+    win.cx.cx.update(|cx| cx.shutdown());
+    let dir = ppew_slides::autosave::backup_dir()
+        .unwrap()
+        .with_file_name("recovered");
+    let saved = std::fs::read_dir(dir)
+        .expect("退避先が無い")
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().contains("quit-legacy"))
+        .expect("退避していない");
+    assert_eq!(saved.extension().unwrap(), "pptx");
+    load(&saved);
+}
