@@ -55,7 +55,7 @@ fn open_window(path: Option<PathBuf>, present: bool, cx: &mut App) {
 }
 
 fn main() {
-    ppew_ui::crash::install_panic_hook();
+    ppew_ui::crash::install_panic_hook(ppew_slides::ui::recent::app_dir());
     let queue = Rc::new(RefCell::new(OpenQueue::default()));
     let app = gpui_platform::application();
     let q = queue.clone();

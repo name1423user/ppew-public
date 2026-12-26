@@ -34,8 +34,9 @@ pub(crate) fn set_app_menus(cx: &mut App) {
     }
     let close = MenuItem::action("ウィンドウを閉じる", CloseWindow);
     let [file, edit] = app_menu::menus(cx, None, close);
+    let about = ppew_ui::about::menu_item(&ppew_slides::command_palette::ABOUT, cx);
     cx.set_menus([
-        Menu::new("PPEW Slides").items([MenuItem::action("PPEW Slides を終了", Quit)]),
+        Menu::new("PPEW Slides").items([about, MenuItem::action("PPEW Slides を終了", Quit)]),
         file,
         edit,
     ]);

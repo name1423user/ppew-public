@@ -55,6 +55,8 @@ pub fn menus(cx: &mut App, new: Option<MenuItem>, close: MenuItem) -> [Menu; 2] 
         MenuRedo => key!("shift-z"), MenuCut => key!("x"), MenuCopy => key!("c"),
         MenuPaste => key!("v"), MenuSelectAll => key!("a")
     );
+    // 正常に終えたら「前回止まった」の知らせを残さない。
+    crate::crash::clear_on_quit(cx);
     let file = new.into_iter().chain([
         MenuItem::action("開く…", MenuOpen),
         MenuItem::separator(),

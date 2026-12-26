@@ -36,6 +36,8 @@ if [[ -f "$REPO/assets/icon/AppIcon.icns" ]]; then
   cp "$REPO/assets/icon/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 fi
 plutil -lint "$APP/Contents/Info.plist"
+python3 "$REPO/scripts/third_party.py" "$APP/Contents/Resources/THIRD-PARTY-LICENSES.txt"
+cp "$REPO/LICENSE-MIT" "$REPO/LICENSE-APACHE" "$APP/Contents/Resources/"
 
 echo "できました: $APP"
 echo "次に（人間が）: codesign --force --deep -s - \"$APP\""

@@ -1438,6 +1438,7 @@ impl WriterApp {
         }
         match c {
             Command::Quick(q) => self.run_quick(q, cx),
+            Command::About => ppew_ui::about::open(&command_palette::ABOUT, cx),
             Command::New => open_window(cx, true, None),
             Command::Open => self.prompt_open(window, cx),
             Command::Save => self.save(window, cx),
@@ -1788,7 +1789,7 @@ struct OpenQueue {
 
 // mutants: untested — GPUI のアプリの配線（ウィンドウなしでは試せない）。URL の選別は open_files、控えの片付けは prune_expired でテスト済み
 fn main() {
-    ppew_ui::crash::install_panic_hook();
+    ppew_ui::crash::install_panic_hook(recent::app_dir_with(recent::env));
     ppew_wml::pagination::use_system_fonts();
     let queue = std::rc::Rc::new(std::cell::RefCell::new(OpenQueue::default()));
     let app = gpui_platform::application();

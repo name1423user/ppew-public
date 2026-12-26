@@ -48,6 +48,7 @@ impl Intent {
 /// そこが閉じ終えたら続きを呼ぶ。最後のウィンドウが閉じると on_window_closed が終了する。
 // mutants: untested — GPUI のウィンドウの一覧と update の配線。閉じてよいかは Autosave::on_close（autosave_close_*）でテスト済み
 pub(crate) fn quit_all(cx: &mut App) {
+    ppew_ui::about::close(cx);
     let windows = cx.windows();
     if windows.is_empty() {
         cx.quit();
