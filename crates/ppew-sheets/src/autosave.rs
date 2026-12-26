@@ -22,7 +22,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ppew_sml::SaveError;
 pub use ppew_ui::files::{
-    DELAY, POLL, Saved, Stamp, Status, Watcher, backup_in, prune_expired, same_file, writable,
+    DELAY, POLL, Saved, Stamp, Status, Watcher, backup_in, keep_before_overwrite, prune_expired,
+    same_file, writable,
 };
 
 /// SPEC 5章「エッジケース」の文言（Slides と同じ）。
@@ -184,8 +185,18 @@ pub fn xlsx_path(mut path: PathBuf, want: &str) -> PathBuf {
 
 /// 選択画面で選んだ `chosen` に対して `target` に書く。名前が変わった先は、上書きを確かめて
 /// いないので、あれば書かない（`Saved::External`）。
-pub fn write_chosen(chosen: &Path, target: &Path, bytes: &[u8]) -> Result<Saved, Fail> {
+/// 上書きする時は、先に `backups` へ控える（控えを取れなければ書かない）。
+pub fn write_chosen(
+    backups: Option<&Path>,
+    chosen: &Path,
+    target: &Path,
+    bytes: &[u8],
+) -> Result<Saved, Fail> {
     let known = (chosen == target).then(|| Stamp::read(target)).flatten();
+    if known.is_some() {
+        keep_before_overwrite(backups, target, "sheets", "xlsx")
+            .map_err(|e| Fail::Io(io::Error::other(e)))?;
+    }
     write(target, known, bytes)
 }
 
@@ -1399,5 +1410,28 @@ mod tests {
         assert_eq!(saving_notice(&CloseAction::Save), Some(MSG_SAVING_FIRST));
         assert_eq!(saving_notice(&CloseAction::Close), None);
         assert_eq!(saving_notice(&CloseAction::Ask("x".into())), None);
+    }
+}
+
+#[cfg(test)]
+mod keeps_overwritten_files {
+    use super::*;
+
+    /// 別名で保存で選んだ既存ファイルは控えに残る。控えを取れなければ書かない。
+    #[test]
+    fn write_chosen_keeps_the_old_file() {
+        let d = std::env::temp_dir().join(format!("ppew-sheets-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (p, backups) = (d.join("a.xlsx"), d.join("backups"));
+        std::fs::write(&p, b"old").unwrap();
+        write_chosen(Some(&backups), &p, &p, b"new").unwrap();
+        let kept = ppew_ui::files::versions_of(&backups, &p).unwrap();
+        assert_eq!(std::fs::read(&kept[0].0).unwrap(), b"old");
+
+        // 控えの場所が作れない。
+        std::fs::write(d.join("blocked"), b"").unwrap();
+        assert!(write_chosen(Some(&d.join("blocked")), &p, &p, b"newer").is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), b"new");
     }
 }

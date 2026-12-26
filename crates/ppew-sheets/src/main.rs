@@ -471,11 +471,13 @@ impl SheetsApp {
         let Some(job) = job else {
             return;
         };
+        let backups = self.backups.clone();
         cx.spawn(async move |this, cx| {
             let target = path.clone();
             let r = cx
                 .background_executor()
                 .spawn(async move {
+                    autosave::keep_before_overwrite(backups.as_deref(), &target, "sheets", "pdf")?;
                     job.run()
                         .and_then(|bytes| pdf_export::write_atomic(&target, &bytes))?;
                     if open {

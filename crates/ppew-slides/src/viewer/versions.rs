@@ -866,7 +866,9 @@ fn copy_version(from: &Path, current: &Path, to: PathBuf) -> Result<PathBuf, Str
     let bytes = files::unpack(from)
         .and_then(|()| std::fs::read(from))
         .map_err(|e| e.to_string())?;
-    match files::write_unless_changed(&to, files::Stamp::read(&to), |f| f.write_all(&bytes)) {
+    let known = files::Stamp::read(&to);
+    files::keep_before_overwrite(autosave::backup_dir().as_deref(), &to, "slides", "pptx")?;
+    match files::write_unless_changed(&to, known, |f| f.write_all(&bytes)) {
         Ok(files::Saved::Done(_)) => Ok(to),
         _ => Err(autosave::MSG_FAILED.into()),
     }
@@ -987,6 +989,16 @@ mod tests {
             Phase::Ready(d) => d.presentation.slides[0].shapes[0].transform.rect,
             _ => panic!("資料が開いていない"),
         })
+    }
+
+    /// 「写しとして開く」で既にあるファイルを選んだら、上書き前の中身が控えに残る。
+    #[test]
+    fn versions_copy_keeps_the_old_target() {
+        let from = fixture("versions-copy-from");
+        let to = root().join("versions-copy-to.pptx");
+        std::fs::write(&to, b"old").unwrap();
+        copy_version(&from, &root().join("current.pptx"), to.clone()).unwrap();
+        assert_eq!(kept(&to).pop().unwrap().1, b"old");
     }
 
     /// 違いが出て、このスライドだけ戻すと1回の元に戻すで行き来でき、控えは変わらない。

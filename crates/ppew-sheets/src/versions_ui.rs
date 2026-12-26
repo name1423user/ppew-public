@@ -370,11 +370,13 @@ impl SheetsApp {
                     if au::same_file(&current, &to) || to.parent() == app.backups.as_deref() {
                         return Err(SAME_PATH.to_string());
                     }
+                    let known = au::Stamp::read(&to);
+                    au::keep_before_overwrite(app.backups.as_deref(), &to, "sheets", "xlsx")?;
                     files::unpack(&from)
                         .and_then(|()| std::fs::read(&from))
                         .map_err(|e| e.to_string())
                         .and_then(|bytes| {
-                            au::write(&to, au::Stamp::read(&to), &bytes)
+                            au::write(&to, known, &bytes)
                                 .map_err(|_| au::MSG_FAILED.to_string())
                         })
                         .map(|_| to)

@@ -1490,6 +1490,12 @@ impl Viewer {
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    ppew_ui::files::keep_before_overwrite(
+                        autosave::backup_dir().as_deref(),
+                        &path,
+                        "slides",
+                        "pdf",
+                    )?;
                     {
                         let mut fonts = fonts.lock().unwrap_or_else(|e| e.into_inner());
                         ppew_core::pdf::export_presentation(&pres, &mut fonts, &path)
