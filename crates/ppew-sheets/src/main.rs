@@ -31,6 +31,7 @@ mod pdf_export;
 mod perf;
 mod picture_ui;
 mod pivot_ui;
+mod precision_ui;
 mod preflight_ui;
 mod print_ui;
 mod reader_mode;
@@ -813,6 +814,12 @@ impl SheetsApp {
             cx.notify();
             return;
         }
+        if key == "escape" && b.edit.is_none() && b.exact_open && b.exact_info().is_some() {
+            b.exact_open = false;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if key == "escape" && b.edit.is_none() && b.explain_visible() {
             b.explain = None;
             cx.stop_propagation();
@@ -1472,6 +1479,8 @@ impl SheetsApp {
             C::CleanData => self.book_op(Book::open_clean, cx),
             C::Preflight => self.book_op(Book::open_preflight, cx),
             C::Explain => self.book_op(Book::open_explain, cx),
+            C::Precision(p) => self.book_op(|b| b.set_precision(p), cx),
+            C::ExactValue => self.book_op(Book::open_exact, cx),
             C::WhatIf => self.book_op(Book::open_whatif, cx),
             C::Versions => self.open_versions(window, cx),
             C::RefreshExternal => self.ask_refresh_external(window, cx),
@@ -2147,7 +2156,7 @@ fn swatch_row(
 
 /// 見えているセルだけを描く（5000 行以上でも軽い）。
 // mutants: untested — Book::plan の計画を GPUI の要素と canvas に写すだけ（座標・範囲・罫線・はみ出し・順・編集中の文字・オートフィルのつまみと枠・未対応の関数の角の印は plan_grid と Book::plan、フィルターの▼は Book::filter_buttons でテスト済み）
-fn grid_cells(b: &Book, l: Layout) -> gpui::Div {
+fn grid_cells(b: &Book, l: Layout, cx: Option<&mut Context<SheetsApp>>) -> gpui::Div {
     let (view, z) = (l.view(), l.zoom);
     let (vw, vh) = l.grid_size;
     let mut plan = b.plan(view).scaled(z);
@@ -2239,6 +2248,13 @@ fn grid_cells(b: &Book, l: Layout) -> gpui::Div {
         .children(edit)
         .children((!after.is_empty()).then(|| cells(after)))
         .children(plan.unsupported.iter().map(edge))
+        // 前の版をのぞく画面（`cx` なし）では押せないので出さない。
+        .children(cx.into_iter().flat_map(|cx| {
+            plan.exact_marks
+                .iter()
+                .map(|(at, p)| SheetsApp::mark_button(*at, p, z, cx))
+                .collect::<Vec<_>>()
+        }))
         .children(plan.ref_boxes.iter().map(|r| {
             div()
                 .absolute()

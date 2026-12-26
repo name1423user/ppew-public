@@ -106,6 +106,10 @@ pub enum Command {
     CleanData,
     /// 出す前の点検（UX-02）。
     Preflight,
+    /// 本全体の計算の見せ方（精度の設定）。
+    Precision(ppew_sml::Precision),
+    /// 選んだセルの正確な値の欄を開く。
+    ExactValue,
     /// 選んだセルの「この数字はどこから」の欄を開く（UX-07）。
     Explain,
     /// 前の版をのぞく（UX-01）。
@@ -173,6 +177,7 @@ impl Command {
                 | Command::CleanData
                 | Command::Preflight
                 | Command::Explain
+                | Command::ExactValue
                 | Command::WhatIf
                 | Command::PrintSettings
         )
@@ -677,6 +682,20 @@ pub fn entries() -> Vec<Entry> {
         Preflight,
         "出す前の点検".into(),
         "点検 てんけん 出す前 送る前 エラー 非表示 コメント 見直し check preflight",
+        "",
+    );
+    for p in [ppew_sml::Precision::Excel, ppew_sml::Precision::ExactView] {
+        add(
+            Precision(p),
+            format!("計算の見せ方: {}", crate::precision_ui::label(p)),
+            "せいかく 正確 精度 せいど 分数 ぶんすう 循環小数 excel precision exact",
+            "",
+        );
+    }
+    add(
+        ExactValue,
+        "正確な値を見る".into(),
+        "せいかく 分数 丸め まるめ 食い違い ！ exact",
         "",
     );
     add(

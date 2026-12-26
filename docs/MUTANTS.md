@@ -205,3 +205,4 @@
 | ファイル | 関数 | 印 | 理由 |
 |---|---|---|---|
 | crates/ppew-sheets/src/cell_paint.rs | `paint`・`paint_cell`・`paint_text` | untested | GPUI の Window に塗るだけ（画面外の描画で前後14場面の画素一致を確認） |
+| crates/ppew-sheets/src/precision_ui.rs ほか | 「正確に見せる」の印・右の欄・点の描画 | untested | GPUI の要素と描画。流れは window_tests、値は ppew-sml の precision テストで確認 |
