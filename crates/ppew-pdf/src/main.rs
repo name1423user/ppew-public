@@ -592,9 +592,17 @@ impl PdfApp {
         let Some(path) = self.path.clone() else {
             return;
         };
-        let mut next = Self::new(Some(path), cx);
+        self.reopen(path, cx);
+    }
+
+    /// この窓を `path` を開き直した状態にする。覚えておく場所と最近使った一覧は引き継ぐ。
+    pub(crate) fn reopen(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let mut next = Self::new(Some(path.clone()), cx);
         next.recent_certs = std::mem::take(&mut self.recent_certs);
         next.signatures_gen = self.signatures_gen;
+        if let Some(dir) = self.settings_dir.take() {
+            next.use_settings(dir, Some(&path));
+        }
         *self = next;
         cx.notify();
     }

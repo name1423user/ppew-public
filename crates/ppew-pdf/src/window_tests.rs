@@ -1482,3 +1482,22 @@ fn window_quit_keeps_a_half_typed_paragraph() {
             .contains("typed-now")
     );
 }
+
+#[test]
+fn window_reload_and_merge_keep_the_recent_list_place() {
+    let (mut win, dir) = opened("reopen");
+    win.update(|v, _, cx| v.reload_now(cx));
+    win.settle();
+    assert_eq!(win.read(|v| v.settings_dir.clone()), Some(dir.clone()));
+    assert_eq!(win.read(|v| v.recent.clone()), [dir.join("a.pdf")]);
+    let merged = dir.join("m.pdf");
+    std::fs::write(&merged, crate::page_view::tests::tiny_pdf()).unwrap();
+    let m = merged.clone();
+    win.update(|v, w, cx| {
+        v.state = State::NoFile;
+        v.merge_done(m, true, w, cx);
+    });
+    win.settle();
+    assert_eq!(win.read(|v| v.settings_dir.clone()), Some(dir.clone()));
+    assert_eq!(win.read(|v| v.recent.first().cloned()), Some(merged));
+}

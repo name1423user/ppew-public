@@ -323,7 +323,7 @@ impl PdfApp {
         }
     }
 
-    fn merge_done(
+    pub(crate) fn merge_done(
         &mut self,
         dest: PathBuf,
         merging: bool,
@@ -336,7 +336,7 @@ impl PdfApp {
         // 起動画面からの結合は、できた PDF をこの窓で開く。
         if matches!(self.state, State::NoFile) {
             window.set_window_title(&ui_layout::window_title(Some(&dest)));
-            *self = PdfApp::new(Some(dest), cx);
+            self.reopen(dest, cx);
         } else if merging {
             // 開いている文書は変えず、状態の帯の「開く」で別の窓に開く。
             self.merged = Some(dest);
