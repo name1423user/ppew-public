@@ -434,6 +434,8 @@ pub struct Book {
     pub pic_clip: Option<(std::sync::Arc<[u8]>, i64, i64)>,
     /// 前の版をのぞく画面の「いまと違うセル」の印（シート, 行, 列。0 始まり）。
     pub version_marks: Vec<(usize, usize, usize)>,
+    /// 右パネルの「正確な値」の欄（選んだセルに出せる値があるときだけ出る）。
+    pub exact_open: bool,
 }
 
 impl Book {
@@ -480,6 +482,7 @@ impl Book {
             charts: Default::default(),
             chart_sel: None,
             pic_clip: None,
+            exact_open: false,
             version_marks: Vec::new(),
         }
     }
@@ -1561,6 +1564,7 @@ impl Book {
         p.fill_box = self.fill_box(view);
         p.fill_handle = self.fill_handle(view);
         p.unsupported = self.unsupported_marks(&p, view);
+        self.exact_marks(&mut p);
         p
     }
 
@@ -1986,6 +1990,9 @@ impl GridPlan {
             }
             c.bar = c.bar.map(|b| b.scaled(z));
         }
+        for m in &mut self.exact_marks {
+            m.1 = m.1.scaled(z);
+        }
         for h in self.col_heads.iter_mut().chain(&mut self.row_heads) {
             (h.left, h.top, h.w, h.h) = (h.left * z, h.top * z, h.w * z, h.h * z);
         }
@@ -2028,6 +2035,8 @@ pub struct CellPlan {
     /// 編集中のセルならカーソルのバイト位置（そこに線を描く）。
     pub caret: Option<usize>,
     pub text: String,
+    /// 右端に「！」の印がある（文字はその左に収める）。
+    pub mark: bool,
 }
 
 /// 列記号・行番号の 1 つ。
@@ -2058,6 +2067,8 @@ pub struct GridPlan {
     pub fill_handle: Option<Piece>,
     /// 未対応の関数のセルの左上の角の印（見えているものだけ）。
     pub unsupported: Vec<Piece>,
+    /// 「正確に見せる」で丸めが食い違うセルの「！」（行・列と場所）。
+    pub exact_marks: Vec<((usize, usize), Piece)>,
     /// 固定した列の右の境目の x・固定した行の下の境目の y（表の左上から。固定が無ければ None）。
     pub freeze_x: Option<f32>,
     pub freeze_y: Option<f32>,
@@ -2117,6 +2128,7 @@ pub fn plan_grid(
         fill_box: None,
         fill_handle: None,
         unsupported: Vec::new(),
+        exact_marks: Vec::new(),
         freeze_x: (fz.1 > 0).then(|| HDR_W + ca.start(fz.1)),
         freeze_y: (fz.0 > 0).then(|| HDR_H + ra.start(fz.0)),
     }
@@ -2252,6 +2264,7 @@ fn plan_block(
                 active: state.sel == (r, c),
                 caret: None,
                 text,
+                mark: false,
                 style: st,
             };
             if span == 1 {
