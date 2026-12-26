@@ -612,6 +612,7 @@ impl WriterApp {
                     }
                     // 前の文書の保存の確認は持ち越さない。
                     self.md_ask = None;
+                    self.md_confirmed.clear();
                     self.menu = None;
                     self.show_external = false;
                     self.show_notices = false;

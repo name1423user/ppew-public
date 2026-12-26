@@ -272,6 +272,53 @@ pub fn save_md(doc: &Document, replaced: bool) -> Result<Vec<u8>, SaveTextError>
     Ok(format!("{}\n", md_lines(doc).join("\n")).into_bytes())
 }
 
+/// .txt にできない物の一覧（文字だけが残る）。.md で消える物に、.md なら書ける書式も足す。
+pub fn text_losses(doc: &Document) -> Vec<String> {
+    let mut out: std::collections::BTreeSet<String> = markdown_losses(doc).into_iter().collect();
+    text_lose_in(doc, &doc.body, &mut out);
+    out.into_iter().collect()
+}
+
+fn text_lose_in(doc: &Document, blocks: &[Block], out: &mut std::collections::BTreeSet<String>) {
+    for b in blocks {
+        match b {
+            Block::Paragraph(p) => {
+                if !matches!(p.style_id.as_deref(), None | Some("Normal")) {
+                    out.insert("段落のスタイル".into());
+                }
+                if doc.numbering_of(p).is_some() {
+                    out.insert("箇条書き・番号".into());
+                }
+                if p.runs.iter().any(|r| {
+                    r.bold
+                        || r.italic
+                        || r.underline
+                        || r.strike
+                        || r.vert_align.is_some()
+                        || r.font.is_some()
+                        || r.size.is_some()
+                        || r.color.is_some()
+                }) {
+                    out.insert("文字の書式".into());
+                }
+                if p.runs
+                    .iter()
+                    .any(|r| r.link.is_some() || r.md_link.is_some())
+                {
+                    out.insert("リンク".into());
+                }
+            }
+            Block::Table(t) => {
+                out.insert("表".into());
+                for c in t.rows.iter().flat_map(|r| &r.cells) {
+                    text_lose_in(doc, c, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn lose_in(blocks: &[Block], out: &mut std::collections::BTreeSet<&'static str>) {
     for b in blocks {
         match b {

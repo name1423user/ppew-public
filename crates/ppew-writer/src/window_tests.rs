@@ -911,6 +911,9 @@ fn renumbering_nothing_and_exporting_leave_a_notice() {
     a.press("ex-3");
     a.cx.simulate_new_path_selection(|_| Some(to.clone()));
     a.settle();
+    // .txt は書式が消えるので、先に聞く。
+    a.press("dlg-ok");
+    a.settle();
     let name = to.file_name().unwrap().to_string_lossy().into_owned();
     let _ = std::fs::remove_file(&to);
     assert_eq!(
