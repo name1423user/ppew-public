@@ -1628,3 +1628,41 @@ fn several_dropped_photos_go_into_the_document_in_order() {
         .collect();
     assert_eq!(widths, [11 * 9525, 22 * 9525]);
 }
+
+#[test]
+fn overwriting_an_outside_change_keeps_their_version() {
+    let mut a = App::new("overwrite", "あいう");
+    a.typ("自分");
+    let theirs = ppew_wml::save::save_new(&ppew_wml::model::Document::new_blank()).unwrap();
+    std::fs::write(&a.desk.path, &theirs).unwrap();
+    a.update(|v, _, cx| v.tick(cx));
+    a.update(|v, w, cx| v.choose(crate::external_change::Choice::Overwrite, w, cx));
+    assert_ne!(std::fs::read(&a.desk.path).unwrap(), theirs);
+    let dir = crate::autosave::backup_dir().unwrap();
+    let kept = ppew_ui::files::versions_of(&dir, &a.desk.path).unwrap();
+    assert!(
+        kept.iter().any(|(p, _)| {
+            ppew_ui::files::unpack(p).unwrap();
+            std::fs::read(p).unwrap() == theirs
+        }),
+        "相手の版が控えに残る"
+    );
+}
+
+#[test]
+fn reloading_keeps_my_unsaved_edits_as_a_draft() {
+    let mut a = App::new("reload", "あいう");
+    a.typ("自分");
+    let theirs = ppew_wml::save::save_new(&ppew_wml::model::Document::new_blank()).unwrap();
+    std::fs::write(&a.desk.path, &theirs).unwrap();
+    a.update(|v, _, cx| v.tick(cx));
+    let mine = a.text();
+    a.update(|v, w, cx| v.choose(crate::external_change::Choice::Reload, w, cx));
+    a.settle();
+    assert_ne!(a.text(), mine, "読み直した");
+    let drafts = crate::drafts::list();
+    assert_eq!(drafts.len(), 1);
+    let doc = crate::autosave::read_version(&drafts[0].0).unwrap();
+    let text = crate::text_input::TextInput::new(doc, false).text();
+    assert_eq!(text, mine);
+}

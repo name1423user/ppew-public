@@ -225,7 +225,7 @@ pub struct Autosave {
     kept: Option<Arc<SaveCheck>>,
     pending: Option<Pending>,
     /// 保存先の無い書類の控えと、そこに書いた版。
-    draft: Option<(Draft, Option<u64>)>,
+    pub(crate) draft: Option<(Draft, Option<u64>)>,
     /// 終了前の退避: 読み直しが合わなくても書く。
     pub(crate) keep_unverified: bool,
     #[cfg(test)]
@@ -1338,7 +1338,7 @@ mod data_loss {
         a.poll();
         assert!(a.draft_due(1, t + DELAY, true));
         a.write_draft(&ed, 1).expect("draft");
-        a.accept_overwrite();
+        a.accept_overwrite(backup_dir().as_deref()).expect("accept");
         a.save(&ed, 1).expect("save");
         drop(a);
         assert!(drafts::list().is_empty(), "本体に書けたら消える");
