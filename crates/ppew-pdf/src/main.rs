@@ -12,6 +12,8 @@ mod context_menu;
 mod file_undo;
 mod form_ui;
 mod inspector;
+#[cfg(test)]
+mod keep_tests;
 mod link_confirm;
 mod merge_dialog;
 mod navigation;

@@ -53,6 +53,8 @@ mod comments;
 mod find;
 #[cfg(test)]
 mod flow_tests;
+#[cfg(test)]
+mod keep_tests;
 mod line;
 mod linked;
 mod menus;

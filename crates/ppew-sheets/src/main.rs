@@ -24,6 +24,8 @@ mod format_panel;
 mod formula_input;
 mod freeze;
 mod grid;
+#[cfg(test)]
+mod keep_tests;
 mod pdf_export;
 #[cfg(test)]
 mod perf;

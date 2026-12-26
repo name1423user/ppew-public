@@ -16,6 +16,8 @@ mod find_replace;
 mod flow_tests;
 mod footnotes_ui;
 mod image_ui;
+#[cfg(test)]
+mod keep_tests;
 mod linked_ui;
 mod load_guard;
 mod markdown_save;
