@@ -6,10 +6,16 @@
 //! - コピーの範囲は点線で示す。Esc・範囲のセルの編集・行列やシートの操作・元に戻すで解く（Excel と同じ。
 //!   解いた後の ⌘V は何もしない）。切り取りは 1 回だけ貼れる。
 
+use ppew_core::clip_table::{ClipCell, ClipTable, fits};
+use ppew_core::model::Align;
 use ppew_sml::{Applied, CellRange, Edit, PasteKind, parse_tsv};
 
+use crate::render_format;
 use crate::sheet_view::{Book, CellKey};
 use crate::ui_layout::Rect;
+
+/// 行か列を数えるのはここまで（これを超えれば `fits` が断る）。
+const MAX_LINE: usize = ppew_core::clip_table::MAX_ROWS + 1;
 
 const FORMATS_OUTSIDE: &str = "書式だけの貼り付けは、PPEW の中でコピーした範囲から使えます（他のアプリの文字には書式がありません）";
 
@@ -83,6 +89,79 @@ impl Book {
             sheet: sheet.ok_or(LINK_NEEDS_SAVED)?,
             cell: format!("{}{row}", crate::grid::col_name(rect.c0)),
             value: value.to_owned(),
+        })
+    }
+
+    /// 選んだ範囲を見た目ごと（Slides・Writer に表として貼る控え）。隠れた行・列は入れない。
+    /// 大きすぎる範囲は `None`（文字だけのコピーになる）。
+    pub fn copy_table(&self) -> Option<ClipTable> {
+        let src = self.src();
+        let rect = self.sel.rect(self.state.sel);
+        // 列全体などは使用範囲で切る
+        let (used_r, used_c) = src.used();
+        let r1 = rect.r1.min(used_r.saturating_sub(1).max(rect.r0));
+        let c1 = rect.c1.min(used_c.saturating_sub(1).max(rect.c0));
+        let (ra, ca) = (src.row_axis(), src.col_axis());
+        let shown = |from: usize, to: usize, size: &dyn Fn(usize) -> f32| -> Vec<usize> {
+            (from..=to)
+                .filter(|&i| size(i) > 0.0)
+                .take(MAX_LINE)
+                .collect()
+        };
+        let rows = shown(rect.r0, r1, &|r| ra.size(r));
+        let cols = shown(rect.c0, c1, &|c| ca.size(c));
+        if !fits(rows.len(), cols.len()) {
+            return None;
+        }
+        // 画面の px → ポイント
+        const PT: f32 = 72.0 / 96.0;
+        let cell = |r: usize, c: usize| {
+            let mut span = (1, 1);
+            let mut text = src.value(r, c);
+            if let Some(m) = src.merge_at(r, c) {
+                // コピーの範囲に入っている分だけを結合にする。左上は範囲の中の最初のマス
+                let inside = |all: &[usize], a: usize, b: usize| {
+                    let mut it = all.iter().filter(move |&&i| i >= a && i <= b);
+                    (it.next().copied(), 1 + it.count() as u32)
+                };
+                let (r0, h) = inside(&rows, m.r0, m.r1);
+                let (c0, w) = inside(&cols, m.c0, m.c1);
+                if (r0, c0) == (Some(r), Some(c)) {
+                    span = (w, h);
+                    text = src.value(m.r0, m.c0);
+                } else {
+                    span = (0, 0);
+                    text = String::new();
+                }
+            }
+            let st = src.style(r, c);
+            let align = match render_format::resolve_align(st.halign, src.number(r, c).is_some()) {
+                render_format::Align::Left => Align::Left,
+                render_format::Align::Center => Align::Center,
+                render_format::Align::Right => Align::Right,
+            };
+            let b = st.borders;
+            ClipCell {
+                text,
+                bold: st.bold,
+                italic: st.italic,
+                underline: st.underline,
+                size: st.size.map_or(11.0, |px| px * PT),
+                color: st.color,
+                fill: st.bg,
+                align,
+                borders: [b.left, b.top, b.right, b.bottom]
+                    .map(|s| s.map(|s| (s.color, s.width * PT))),
+                span,
+            }
+        };
+        Some(ClipTable {
+            widths: cols.iter().map(|&c| ca.size(c) * PT).collect(),
+            heights: rows.iter().map(|&r| ra.size(r) * PT).collect(),
+            rows: rows
+                .iter()
+                .map(|&r| cols.iter().map(|&c| cell(r, c)).collect())
+                .collect(),
         })
     }
 

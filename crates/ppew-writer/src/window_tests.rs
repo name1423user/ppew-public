@@ -1728,3 +1728,69 @@ fn closing_a_document_deleted_outside_asks_first() {
     let why = Some(Some(ppew_ui::files::MSG_MISSING.to_string()));
     assert!(a.read(|v| v.close_ask == why));
 }
+
+/// D-211: Sheets の表を見た目ごと貼る。保存して開き直しても残る。
+#[test]
+fn a_sheets_table_pastes_with_its_look_and_survives_reopening() {
+    use ppew_core::clip_table::{ClipCell, ClipTable};
+    let head = ClipCell {
+        text: "品名".into(),
+        bold: true,
+        fill: Some(0xFFF2CC),
+        span: (2, 1),
+        ..ClipCell::default()
+    };
+    let hidden = ClipCell {
+        span: (0, 0),
+        ..ClipCell::default()
+    };
+    let cell = |t: &str| ClipCell {
+        text: t.into(),
+        ..ClipCell::default()
+    };
+    let table = ClipTable {
+        widths: vec![60.0, 40.0],
+        heights: vec![15.0, 15.0],
+        rows: vec![vec![head, hidden], vec![cell("りんご"), cell("3")]],
+    };
+    let mut a = App::new("sheets-table", "前");
+    let p = a.at(0, 1);
+    a.press_at(p);
+    a.update(|_, _, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string_with_metadata(
+            "品名\t\nりんご\t3\n".into(),
+            table.encode(),
+        ));
+    });
+    a.keys("secondary-v");
+    let pasted = |a: &mut App| {
+        a.input(|t| {
+            let found = t.editor().document().body.iter().find_map(|b| match b {
+                ppew_wml::model::Block::Table(t) => Some(t.clone()),
+                _ => None,
+            });
+            found.expect("表")
+        })
+    };
+    let check = |t: ppew_wml::model::Table| {
+        assert_eq!((t.rows.len(), t.cols()), (2, 2));
+        assert_eq!(t.layout.merges.len(), 1);
+        assert_eq!(t.layout.fills, vec![(0, 0, "FFF2CC".to_string())]);
+        // 読み直したセルは、先頭にセルの設定（`Block::Other`）がある。
+        let p = t.rows[0].cells[0].iter().find_map(|b| match b {
+            ppew_wml::model::Block::Paragraph(p) => Some(p),
+            _ => None,
+        });
+        let p = p.expect("段落");
+        assert!(p.runs[0].bold && p.runs[0].text == "品名");
+    };
+    check(pasted(&mut a));
+    let path = a.desk.path.clone();
+    a.update(|v, _, _| {
+        let o = v.open.as_mut().unwrap();
+        o.save.save(o.input.editor(), o.input.rev).unwrap();
+    });
+    a.update(|v, _, cx| v.load(path, cx));
+    a.settle();
+    check(pasted(&mut a));
+}

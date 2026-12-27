@@ -2,6 +2,7 @@
 
 | 日時 | 版 | 合格/総数 | スコア | メモ |
 |---|---|---|---|---|
+| 2026-12-27 JST | 1.6.9 | `cargo clippy` と `cargo test -p ppew-core -p ppew-sheets -p ppew-slides -p ppew-writer`（クラウドの Linux） | - | **Sheets の表を見た目ごと Slides・Writer に貼る（D-211）。手動確認待ち: Mac で Sheets の ⌘C → Slides・Writer の ⌘V（アプリをまたぐ受け渡し）。** |
 | 2026-12-26 JST | 1.6.9 | `cargo fmt`・`clippy`・`cargo test -p ppew-sml -p ppew-sheets`（クラウドの Linux） | - | **Sheets に「正確に見せる」（循環小数の表示と丸めの「！」、D-207）。手動確認待ち: Mac の画面と PDF で点の位置、保存したファイルが Excel で開くか、Excel で `=INT(1/A1*A1)`（A1=49）が何になるか。** |
 | 2026-12-26 JST | 1.6.9 | `cargo clippy`・`cargo test --workspace`（クラウドの Linux） | - | **データを失う・保存できなくなる不具合の直し: Writer の .md 保存で消える文字の書式を確認する／拡張子を足した先の既存ファイルを書き出し・版の写しで上書きしない／Slides の保存中の「別名で保存」で窓が閉じなくなる／PDF のフォームに同梱フォントに無い字を入れると以後保存できない。手動確認待ち: Mac で保存・閉じる・署名。** |
 | 2026-12-26 JST | 1.6.9 | `cargo test -p ppew-ui -p ppew-sheets -p ppew-writer`（クラウドの Linux） | - | **アプリのアイコンを付けた。Windows で未保存の控えが書けない不具合を直した。手動確認待ち: Mac の Dock・Finder、Windows のスタートメニューとタスクバーでアイコンを見る。** |

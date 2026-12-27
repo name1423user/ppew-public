@@ -1547,3 +1547,31 @@ fn precision_menu_switches_and_cells_follow_edits() {
     });
     assert_eq!(text(&w), "0.16\u{307}");
 }
+
+/// D-211: ⌘C は文字（タブ区切り）に、見た目ごと貼るための表を添える。
+#[test]
+fn copy_attaches_the_table_with_its_look() {
+    let mut w = open();
+    with_book(&mut w, |b| {
+        b.begin_edit(Some("10"));
+        b.commit_edit();
+    });
+    w.update(|v, _, cx| {
+        v.run_format(
+            &crate::format_panel::FormatCmd::Toggle(crate::format_panel::Flag::Bold),
+            cx,
+        )
+    });
+    w.keys("secondary-c");
+    let item = w
+        .update(|_, _, cx| cx.read_from_clipboard())
+        .expect("クリップボード");
+    assert_eq!(item.text().as_deref().map(str::trim), Some("10"));
+    let table = item
+        .metadata()
+        .and_then(|m| ppew_core::clip_table::ClipTable::decode(m))
+        .expect("表");
+    let cell = &table.rows[0][0];
+    assert!(cell.text == "10" && cell.bold);
+    assert_eq!(cell.align, ppew_core::model::Align::Right);
+}

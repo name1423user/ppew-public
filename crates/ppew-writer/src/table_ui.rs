@@ -2,8 +2,13 @@
 //! 操作そのものは `ppew_wml` の `table_edit`（`Editor`）を呼ぶだけ。
 //! セルの中の編集は本文と同じ `TextInput`（行き先がセルになるだけ）。ここはセルの移り方と行・列・見た目の操作。
 
+use ppew_core::clip_table::ClipTable;
+use ppew_core::model::Align as ClipAlign;
 use ppew_wml::edit::{Edit, EditError, Editor};
-use ppew_wml::model::{Block, Border, Document, Paragraph, Table};
+use ppew_wml::model::{
+    Align, Block, Border, CellMerge, Document, ParaProps, Paragraph, Run, Table, TableLayout,
+    TableRow,
+};
 
 use crate::text_input::TextInput;
 
@@ -209,6 +214,98 @@ pub fn insert_filled(
     }
     let mut with = made.into_document().body;
     // 読み込んだ文書では、最後の段落の後ろに節の設定（`Block::Other`）がある。
+    let rest = ed.document().body.get(at..).unwrap_or_default();
+    if rest.iter().all(|b| matches!(b, Block::Other(_))) {
+        with.push(Block::Paragraph(Paragraph::default()));
+    }
+    ed.apply(Edit::Replace {
+        at,
+        remove: 0,
+        with,
+    })?;
+    Ok(at)
+}
+
+/// Sheets でコピーした表を、見た目ごと `at` に足す（元に戻すのは1回）。
+/// 罫線は表全体で1種類なので、どこかに罫線があれば既定の線、どこにも無ければ線なしにする。
+pub fn insert_copied(ed: &mut Editor, at: usize, t: &ClipTable) -> Result<usize, EditError> {
+    // 本文の幅（twip）。これより広い表は縮める。
+    // shortcut: A4・余白 25mm とみなす。横向きや段組みで合わせたくなったら節の幅を読む
+    const BODY: f32 = 9000.0;
+    let total: f32 = t.widths.iter().sum::<f32>() * 20.0;
+    let scale = 20.0 * (BODY / total.max(1.0)).min(1.0);
+    let lined = t
+        .rows
+        .iter()
+        .flatten()
+        .any(|c| c.borders.iter().any(Option::is_some));
+    let mut layout = TableLayout {
+        col_widths: t
+            .widths
+            .iter()
+            .map(|w| Some((w * scale).round() as u32))
+            .collect(),
+        border: (!lined).then(|| Border {
+            width: 0,
+            color: "000000".into(),
+        }),
+        ..TableLayout::default()
+    };
+    let mut rows = Vec::new();
+    for (r, row) in t.rows.iter().enumerate() {
+        let mut cells = Vec::new();
+        for (c, cell) in row.iter().enumerate() {
+            if let Some(fill) = cell.fill {
+                layout.fills.push((r, c, format!("{fill:06X}")));
+            }
+            let (col_span, row_span) = (cell.span.0 as usize, cell.span.1 as usize);
+            if col_span > 1 || row_span > 1 {
+                layout.merges.push(CellMerge {
+                    row: r,
+                    col: c,
+                    row_span,
+                    col_span,
+                });
+            }
+            let lines: Vec<Block> = cell
+                .text
+                .split('\n')
+                .map(|line| {
+                    let run = Run {
+                        text: line.chars().filter(|c| !c.is_control()).collect(),
+                        bold: cell.bold,
+                        italic: cell.italic,
+                        underline: cell.underline,
+                        size: Some((cell.size * 2.0).round() as u32),
+                        color: cell.color.map(|c| format!("{c:06X}")),
+                        ..Run::default()
+                    };
+                    Block::Paragraph(Paragraph {
+                        runs: vec![run].into(),
+                        props: ParaProps {
+                            align: match cell.align {
+                                ClipAlign::Center => Some(Align::Center),
+                                ClipAlign::Right => Some(Align::Right),
+                                _ => None,
+                            },
+                            ..ParaProps::default()
+                        },
+                        ..Paragraph::default()
+                    })
+                })
+                .collect();
+            cells.push(lines);
+        }
+        rows.push(TableRow {
+            cells,
+            ..TableRow::default()
+        });
+    }
+    let mut with = vec![Block::Table(Table {
+        rows,
+        layout,
+        ..Table::default()
+    })];
     let rest = ed.document().body.get(at..).unwrap_or_default();
     if rest.iter().all(|b| matches!(b, Block::Other(_))) {
         with.push(Block::Paragraph(Paragraph::default()));

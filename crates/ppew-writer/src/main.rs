@@ -1181,8 +1181,7 @@ impl WriterApp {
                 "c" => self.copy(false, cx),
                 "x" => self.copy(true, cx),
                 "v" => {
-                    let text = cx.read_from_clipboard().and_then(|i| i.text());
-                    self.act(cx, |t| t.paste(text.as_deref(), shift));
+                    self.paste_clipboard(shift, cx);
                 }
                 _ => return,
             }
@@ -1509,9 +1508,7 @@ impl WriterApp {
             Command::Copy => self.copy(false, cx),
             Command::Cut => self.copy(true, cx),
             Command::Paste | Command::PasteText => {
-                let text = cx.read_from_clipboard().and_then(|i| i.text());
-                let plain = c == Command::PasteText;
-                self.act(cx, |t| t.paste(text.as_deref(), plain));
+                self.paste_clipboard(c == Command::PasteText, cx);
             }
             Command::SelectAll => self.act(cx, |t| t.key(Key::SelectAll, false)),
             Command::ToggleOutline => {
@@ -1609,6 +1606,15 @@ impl WriterApp {
             .as_ref()
             .map(|o| o.sel.clone())
             .unwrap_or_default()
+    }
+
+    fn paste_clipboard(&mut self, plain: bool, cx: &mut Context<Self>) {
+        let item = cx.read_from_clipboard();
+        let text = item.as_ref().and_then(ClipboardItem::text);
+        let meta = item.as_ref().and_then(ClipboardItem::metadata);
+        self.act(cx, |t| {
+            t.paste_item(text.as_deref(), meta.map(String::as_str), plain)
+        });
     }
 
     fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {

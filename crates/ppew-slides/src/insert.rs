@@ -6,10 +6,11 @@
 use std::io::Read;
 use std::path::Path;
 
+use ppew_core::clip_table::ClipTable;
 use ppew_core::edit::{Op, ShapeAddr};
 use ppew_core::model::{
     Align, ArrowEnd, ArrowKind, AutoFit, Chart, ChartKind, ChartRef, ChartSeries, Color, Emu, Fill,
-    Geometry, Image, Line, Paragraph, Picture, Presentation, Rect, RunProps, Shape, ShapeKind,
+    Geometry, Image, Line, Paragraph, Picture, Presentation, Rect, Run, RunProps, Shape, ShapeKind,
     Slide, SourceRef, Table, TableCell, TableRow, TextBody, Transform, VerticalAnchor,
 };
 
@@ -163,8 +164,95 @@ pub enum Insert {
     Text,
     Shape(ShapePreset),
     Image(CheckedImage),
-    Table { rows: usize, cols: usize },
+    Table {
+        rows: usize,
+        cols: usize,
+    },
     Chart(ChartPreset),
+    /// Sheets でコピーした表（見た目ごと）。
+    CopiedTable(Box<ClipTable>),
+}
+
+/// コピーした表をスライドの表にする。戻り値は（表, 幅, 高さ）。Sheets の大きさのままだと発表には
+/// 小さいので、スライドの幅か高さの 9 割まで拡大する（1マスが画面いっぱいにならないよう 4 倍まで）。
+fn copied_table(t: &ClipTable, base: &RunProps, slide: (i64, i64)) -> (Table, i64, i64) {
+    const PT: f64 = 12_700.0;
+    let sum = |v: &[f32]| v.iter().map(|&x| f64::from(x)).sum::<f64>() * PT;
+    let scale = (slide.0 as f64 * 0.9 / sum(&t.widths).max(1.0))
+        .min(slide.1 as f64 * 0.9 / sum(&t.heights).max(1.0))
+        .min(4.0);
+    let emu = |pt: f32| Emu((f64::from(pt) * PT * scale).round() as i64);
+    let rgb = |c: u32| Color::rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
+    let columns: Vec<Emu> = t.widths.iter().map(|&w| emu(w)).collect();
+    let rows: Vec<TableRow> = t
+        .rows
+        .iter()
+        .zip(&t.heights)
+        .map(|(row, &h)| TableRow {
+            height: emu(h),
+            source: None,
+            cells: row
+                .iter()
+                .map(|c| {
+                    let props = RunProps {
+                        size: (f64::from(c.size) * scale * 100.0).round().max(100.0) as u32,
+                        bold: c.bold,
+                        italic: c.italic,
+                        underline: c.underline,
+                        color: c.color.map_or(base.color, rgb),
+                        ..base.clone()
+                    };
+                    let mut text = body(VerticalAnchor::Middle, AutoFit::None, &props);
+                    let paragraph = text.paragraphs.remove(0);
+                    text.paragraphs = c
+                        .text
+                        .split('\n')
+                        .map(|line| Paragraph {
+                            align: c.align,
+                            runs: (!line.is_empty())
+                                .then(|| Run {
+                                    text: line.chars().filter(|c| !c.is_control()).collect(),
+                                    props: props.clone(),
+                                })
+                                .into_iter()
+                                .collect(),
+                            ..paragraph.clone()
+                        })
+                        .collect();
+                    // Sheets の細かい行に文字が収まるように、余白は小さくする
+                    text.insets = [Emu(45_720), Emu(0), Emu(45_720), Emu(0)];
+                    TableCell {
+                        text,
+                        fill: c.fill.map(|f| Fill::Solid(rgb(f))),
+                        borders: c.borders.map(|side| {
+                            side.map(|(color, width)| Line {
+                                dash: Default::default(),
+                                color: rgb(color),
+                                width: emu(width),
+                            })
+                        }),
+                        grid_span: c.span.0.max(1),
+                        row_span: c.span.1.max(1),
+                        merged: c.span == (0, 0),
+                        source: None,
+                    }
+                })
+                .collect(),
+        })
+        .collect();
+    let (width, height) = (
+        columns.iter().map(|w| w.0).sum(),
+        rows.iter().map(|r| r.height.0).sum(),
+    );
+    let table = Table {
+        column_sources: vec![None; columns.len()],
+        column_widths: columns,
+        rows,
+        first_row: false,
+        band_row: false,
+        style: None,
+    };
+    (table, width, height)
 }
 
 /// ファイルを上限つきで読んで確かめる（裏の仕事で呼ぶ）。
@@ -604,6 +692,10 @@ pub fn insert_op(
                 centered(size, col_w * cols as i64, ROW_H * rows as i64),
                 ShapeKind::Table(table),
             )
+        }
+        Insert::CopiedTable(t) => {
+            let (table, width, height) = copied_table(&t, &props, size);
+            ("表", centered(size, width, height), ShapeKind::Table(table))
         }
         Insert::Chart(p) => (
             "グラフ",

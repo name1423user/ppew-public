@@ -1898,3 +1898,58 @@ fn quitting_with_an_unsavable_change_still_keeps_a_recovery_copy() {
     });
     assert!(saved, "退避していない");
 }
+
+/// D-211: Sheets の表を見た目ごと貼る。保存して開き直しても残る。
+#[test]
+fn a_sheets_table_pastes_with_its_look_and_survives_reopening() {
+    use ppew_core::clip_table::{ClipCell, ClipTable};
+    use ppew_core::model::{Fill, ShapeKind};
+
+    let styled = ClipCell {
+        text: "売上".into(),
+        bold: true,
+        fill: Some(0xFFF2CC),
+        borders: [Some((0, 0.75)); 4],
+        span: (2, 1),
+        ..ClipCell::default()
+    };
+    let hidden = ClipCell {
+        span: (0, 0),
+        ..ClipCell::default()
+    };
+    let table = ClipTable {
+        widths: vec![60.0, 40.0],
+        heights: vec![15.0],
+        rows: vec![vec![styled, hidden]],
+    };
+    let mut app = App::new("sheets-table");
+    app.update(|_, _, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string_with_metadata(
+            "売上\t\n".into(),
+            table.encode(),
+        ));
+    });
+    app.keys("secondary-v");
+    app.update(|v, _, _| v.save_blocking().unwrap());
+    let saved = load(&app.path);
+    let found = saved.slides[0]
+        .shapes
+        .iter()
+        .find_map(|s| match &s.kind {
+            ShapeKind::Table(t) => Some(t),
+            _ => None,
+        })
+        .expect("表");
+    let cell = &found.rows[0].cells[0];
+    assert_eq!((found.column_widths.len(), cell.grid_span), (2, 2));
+    // 100pt 幅の表は、上限の 4 倍に大きくする（字も同じ倍率）
+    assert_eq!(
+        found.column_widths.iter().map(|w| w.0).sum::<i64>(),
+        400 * 12_700
+    );
+    assert_eq!(cell.text.paragraphs[0].runs[0].props.size, 4400);
+    assert!(matches!(cell.fill, Some(Fill::Solid(_))));
+    assert!(cell.borders.iter().all(Option::is_some));
+    let run = &cell.text.paragraphs[0].runs[0];
+    assert!(run.text == "売上" && run.props.bold);
+}
