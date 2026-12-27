@@ -95,9 +95,11 @@ impl Render for AboutView {
             .child(format!("版 {}", VERSION.trim()))
             .child(div().pt(px(6.)).child("主なキー操作"))
             .children(keys)
-            .child(div().pt(px(6.)).child(
-                "ライセンス表記: アプリ（.app）の中の Contents/Resources/THIRD-PARTY-LICENSES.txt",
-            ));
+            .child(div().pt(px(6.)).child(if mac {
+                "ライセンス表記: アプリ（.app）の中の Contents/Resources/THIRD-PARTY-LICENSES.txt"
+            } else {
+                "ライセンス表記: アプリと同じフォルダの THIRD-PARTY-LICENSES.txt"
+            }));
         let ok = button::primary("about-close", "閉じる", self.about.accent)
             .on_click(|_, window, _| window.remove_window());
         div().size_full().bg(theme::BACKGROUND).child(dialog(

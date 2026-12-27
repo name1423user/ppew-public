@@ -164,7 +164,7 @@
 ## 6. データ
 
 - 資料: 元の場所に元の形式（.doc / .rtf は .docx で別名保存。.txt / .md はそのまま保存も可）【確定】
-- 控え・設定・ログ: macOS `~/Library/Application Support/PPEWWriter/`、Windows `%APPDATA%\PPEWWriter\`（backups/ に最新10個、30日で削除。同じファイルの最後の1つは消さない。2か所目と確認は D-208。設定に変更履歴の作成者名）【推奨】
+- 控え・設定・ログ: macOS `~/Library/Application Support/PPEWWriter/`、Windows `%APPDATA%\PPEWWriter\`（backups/ に最新10個、30日で削除。同じファイルの最後の1つは消さない。2か所目と確認は D-209。設定に変更履歴の作成者名）【推奨】
 - 往復保存の方針【確定】: 触っていない部品と XML 要素は読み込み時のまま。理解しない要素も消さない。
 - エクスポート: PDF、Markdown、テキスト【確定】
 - 個人情報: 外部へ送らない。ログに本文を書かない【確定】

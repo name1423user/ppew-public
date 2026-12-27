@@ -30,7 +30,7 @@ pub enum Existing {
 static ON_SAVED: std::sync::OnceLock<fn(&Path)> = std::sync::OnceLock::new();
 
 /// [`replace`] が利用者のファイル（`Existing::Own` 以外）を書けた後に、その場所を受け取る口を1回だけ登録する
-/// （控えの2か所目。D-208）。呼ばれるのは保存したスレッドなので、すぐ返すこと。
+/// （控えの2か所目。D-209）。呼ばれるのは保存したスレッドなので、すぐ返すこと。
 pub fn on_saved(f: fn(&Path)) {
     let _ = ON_SAVED.set(f);
 }
