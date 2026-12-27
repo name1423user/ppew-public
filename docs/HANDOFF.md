@@ -18,7 +18,7 @@
   - CI の `macos` が 15分ちょうどで落ちたら、GitHub の Mac の空き待ちの打ち切りのことがある。注記（`gh api repos/<owner>/<repo>/check-runs/<job>/annotations`）が「not acquired by Runner」なら `gh run rerun <run> --failed`。
 - Writer の再採点は c75ccc4 時点: 合格15・一部13・見本待ち1・後の段階4。**#303・#306・#307 は数えていない**（AC-008〜011・017・022・026 の行を次の grader で照合）。
 - 画面に触らず並べてよい候補（ROADMAP の `[ ]`）: M3-13（#303 の残り）・M2-17〜20・WR-M3-11c。
-- mutants は2時間ごとの定期実行（D-129）。pdfcore の未処理の漏れは run 50549490003。台帳の ppew は旧形式（移行はるりあが後で、D-136）。
+- mutants は1日1回の定期実行（D-209）。pdfcore の未処理の漏れは run 50549490003。台帳の ppew は旧形式（移行はるりあが後で、D-136）。
 - 未確認の懸念: quick-xml の名前空間の接頭辞の解決が二次時間になるかもしれない。
 - 使い勝手の14案を全部採ることに決定（D-155、`docs/UX-IDEAS.md`）。画面は UI-6 で先に、中身は Writer の MVP の後。仮決めは `docs/HANDOFF-LISTS.md` と D-142〜D-158。
 
