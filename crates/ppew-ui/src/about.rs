@@ -29,6 +29,7 @@ pub fn menu_item(about: &'static About, cx: &mut App) -> MenuItem {
 
 /// 開いていれば閉じる。終了の処理は、アプリの窓でないこの窓を残さないよう先に呼ぶ。
 pub fn close(cx: &mut App) {
+    crate::mirror::close(cx);
     for w in cx.windows() {
         if let Some(h) = w.downcast::<AboutView>() {
             let _ = h.update(cx, |_, window, _| window.remove_window());

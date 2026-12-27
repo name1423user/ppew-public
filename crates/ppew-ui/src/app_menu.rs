@@ -16,7 +16,8 @@ gpui::actions!(
         MenuCut,
         MenuCopy,
         MenuPaste,
-        MenuSelectAll
+        MenuSelectAll,
+        MenuMirror
     ]
 );
 
@@ -55,6 +56,7 @@ pub fn menus(cx: &mut App, new: Option<MenuItem>, close: MenuItem) -> [Menu; 2] 
         MenuRedo => key!("shift-z"), MenuCut => key!("x"), MenuCopy => key!("c"),
         MenuPaste => key!("v"), MenuSelectAll => key!("a")
     );
+    cx.on_action(|_: &MenuMirror, cx: &mut App| cx.defer(crate::mirror::open));
     // 正常に終えたら「前回止まった」の知らせを残さない。
     crate::crash::clear_on_quit(cx);
     let file = new.into_iter().chain([
@@ -63,6 +65,8 @@ pub fn menus(cx: &mut App, new: Option<MenuItem>, close: MenuItem) -> [Menu; 2] 
         MenuItem::action("保存", MenuSave),
         MenuItem::action("別名で保存…", MenuSaveAs),
         MenuItem::action("印刷…", MenuPrint),
+        MenuItem::separator(),
+        MenuItem::action(crate::mirror::LABEL, MenuMirror),
         MenuItem::separator(),
         close,
     ]);

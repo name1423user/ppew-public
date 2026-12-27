@@ -185,6 +185,7 @@ impl Viewer {
         match cmd {
             Command::Quick(q) => self.run_quick(q, window, cx),
             Command::About => ppew_ui::about::open(&cp::ABOUT, cx),
+            Command::Mirror => ppew_ui::mirror::open(cx),
             Command::New => self.new_deck(window, cx),
             Command::Versions => self.open_versions(window, cx),
             Command::PasteLinked => self.paste_linked(cx),

@@ -19,6 +19,8 @@ pub use ppew_ui::command_palette::{Palette, is_palette_key};
 pub enum Command {
     /// 版・主なキー操作・ライセンス表記の場所。
     About,
+    /// 控えの2か所目を選ぶ（D-210）。
+    Mirror,
     New,
     Open,
     Save,
@@ -212,6 +214,12 @@ pub fn entries() -> Vec<Entry> {
             C::About,
             "このアプリについて",
             "版 バージョン ライセンス ショートカット キー about version",
+            "",
+        ),
+        e(
+            C::Mirror,
+            ppew_ui::mirror::LABEL,
+            "控え バックアップ 外付け iCloud 保存先 backup",
             "",
         ),
         e(C::New, "新しい文書", "new 新規", sc("⌘N", "Ctrl+N")),
