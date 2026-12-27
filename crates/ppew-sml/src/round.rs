@@ -12,11 +12,17 @@ pub(crate) fn format_text(v: f64, fmt: &str, locale: &Locale) -> String {
     // 負のセクションが無い数値の書式は、絶対値で書式化して先頭に `-` を付ける。IronCalc は
     // `値 < -10^-小数桁` で負を判定し、-1 単位ちょうど（-1 を `0` で 1）や 0 に丸まる値で符号を
     // 落とす。Excel は通貨などのリテラルより前に付け（-¥1,235）、0 に丸まる値も -0.00 と出す。
-    if v < 0.0 && single_number_section(fmt) {
-        let t = format_number(round_for_format(-v, fmt), fmt, locale).text;
-        return format!("-{t}");
+    let (sign, x) = if v < 0.0 && single_number_section(fmt) {
+        ("-", -v)
+    } else {
+        ("", v)
+    };
+    let f = format_number(round_for_format(x, fmt), fmt, locale);
+    // 読めない書式は「#VALUE!」にせず、数そのものを見せる（値は無事なので、エラーに見せない）
+    if f.error.is_some() {
+        return format_number(v, "general", locale).text;
     }
-    format_number(round_for_format(v, fmt), fmt, locale).text
+    format!("{sign}{}", f.text)
 }
 
 /// セクションが1つで、それが数値の書式（標準・日付ではない）か。
@@ -216,6 +222,35 @@ mod tests {
         assert_eq!(shown("2.345", "0.00;(0)"), "2.35");
         // 0 に丸まる値は 0 のセクションに移さない（IronCalc と同じ選び方）。
         assert_eq!(shown("0.4", "0;-0;\"zero\""), "0");
+    }
+
+    #[test]
+    fn number_format_unquoted_characters_show_as_is() {
+        for (fmt, want) in [
+            ("¥#,##0", "¥2,707"),
+            ("￥#,##0", "￥2,707"),
+            ("\\¥#,##0", "¥2,707"),
+            ("\"¥\"#,##0", "¥2,707"),
+            ("[$¥-411]#,##0", "¥2,707"),
+            ("£#,##0", "£2,707"),
+            ("$#,##0", "$2,707"),
+            ("€#,##0", "€2,707"),
+            ("#,##0円", "2,707円"),
+            ("0個", "2707個"),
+            ("¥#,##0;[Red]¥-#,##0", "¥2,707"),
+        ] {
+            assert_eq!(shown("2707", fmt), want, "{fmt}");
+        }
+        assert_eq!(shown("-2707", "¥#,##0"), "-¥2,707");
+        assert_eq!(shown("45001", "yyyy年m月d日"), "2023年3月16日");
+    }
+
+    #[test]
+    fn number_format_unreadable_format_shows_the_number_not_an_error() {
+        for fmt in ["0 kg", "m/d(aaa)", "[DBNum1]General", "G/標準", "TEL 0"] {
+            assert_eq!(shown("45001.5", fmt), "45001.5", "{fmt}");
+            assert_eq!(shown("-2", fmt), "-2", "{fmt}");
+        }
     }
 
     #[test]
