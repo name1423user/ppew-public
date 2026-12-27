@@ -47,7 +47,7 @@ pub enum InsertCmd {
 pub enum Command {
     /// 版・主なキー操作・ライセンス表記の場所。
     About,
-    /// 控えの2か所目を選ぶ（D-209）。
+    /// 控えの2か所目を選ぶ（D-210）。
     Mirror,
     /// 打った文字から作る候補（UX-04）。
     Quick(Quick),

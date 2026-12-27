@@ -3167,7 +3167,7 @@ impl EntityInputHandler for PdfApp {
     }
 }
 
-/// 控えの確認（D-209）。パスワードの要る PDF は開けるものとする。
+/// 控えの確認（D-210）。パスワードの要る PDF は開けるものとする。
 fn opens_backup(bytes: &[u8], ext: &str) -> bool {
     use ppew_pdfcore::load::{Limits, OpenError, open_hayro};
     ext != "pdf"
