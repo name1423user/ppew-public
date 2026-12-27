@@ -246,8 +246,29 @@ mod tests {
     }
 
     #[test]
+    fn number_format_japanese_weekday_and_era() {
+        for (value, fmt, want) in [
+            ("45001", "m/d(aaa)", "3/16(木)"),
+            ("45001", "m\"月\"d\"日\"(aaaa)", "3月16日(木曜日)"),
+            ("45001", "[$-411]ggge\"年\"m\"月\"d\"日\"", "令和5年3月16日"),
+            ("45001", "[$-411]ge.m.d", "R5.3.16"),
+            ("45001", "ggee", "令05"),
+            ("43585", "ggge", "平成31"),
+            ("43586", "ggge", "令和1"),
+            ("32516", "ge", "H1"),
+            ("32515", "ge", "S64"),
+            ("2", "ge", "M33"),
+            ("45001", "[$-F800]yyyy/m/d", "2023/3/16"),
+            ("1.5", "General", "1.5"),
+            ("1.5", "G/標準", "1.5"),
+        ] {
+            assert_eq!(shown(value, fmt), want, "{value} {fmt}");
+        }
+    }
+
+    #[test]
     fn number_format_unreadable_format_shows_the_number_not_an_error() {
-        for fmt in ["0 kg", "m/d(aaa)", "[DBNum1]General", "G/標準", "TEL 0"] {
+        for fmt in ["0 kg", "[DBNum1]General", "TEL 0"] {
             assert_eq!(shown("45001.5", fmt), "45001.5", "{fmt}");
             assert_eq!(shown("-2", fmt), "-2", "{fmt}");
         }

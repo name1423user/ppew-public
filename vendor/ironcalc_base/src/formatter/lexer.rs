@@ -8,8 +8,21 @@ pub struct Lexer {
     error_position: usize,
 }
 
+// PPEW: 日本語の曜日と和暦
+#[derive(PartialEq, Debug, Clone, Copy)]
+pub enum Ja {
+    WeekdayShort,  // aaa
+    Weekday,       // aaaa
+    EraLetter,     // g
+    EraShort,      // gg
+    EraName,       // ggg
+    EraYear,       // e
+    EraYearPadded, // ee
+}
+
 #[derive(PartialEq, Debug)]
 pub enum Token {
+    Ja(Ja),
     Color(i32),              // [Red] or [Color 23]
     Condition(Compare, f64), // [<=100] (Comparator, number)
     Currency(char),          // [$€] ($ currency symbol)
@@ -81,6 +94,7 @@ impl Token {
             || self == &Token::MonthLetter
             || self == &Token::YearShort
             || self == &Token::Year
+            || matches!(self, Token::Ja(_))
     }
 }
 
@@ -104,6 +118,23 @@ impl Lexer {
         } else {
             None
         }
+    }
+
+    // PPEW: 続く同じ文字（大文字小文字を問わない）を読み飛ばし、その数を返す
+    fn consume_run(&mut self, ch: char) -> usize {
+        let start = self.position;
+        while self.peek_char().is_some_and(|c| c.eq_ignore_ascii_case(&ch)) {
+            self.position += 1;
+        }
+        self.position - start
+    }
+
+    fn starts_with_general(&self) -> bool {
+        self.chars[self.position..]
+            .iter()
+            .take(6)
+            .copied()
+            .eq("eneral".chars())
     }
 
     fn read_next_char(&mut self) -> Option<char> {
@@ -359,6 +390,14 @@ impl Lexer {
                             //      Like [$$-409] (=1033 for en-US) or
                             //           [$$-40C] (=1036 for fr-FR)
                             self.read_next_char();
+                            // PPEW: [$-411] などは地域の指定だけで、何も出さない
+                            if self.peek_char() == Some('-') {
+                                while let Some(c) = self.read_next_char() {
+                                    if c == ']' {
+                                        return self.next_token();
+                                    }
+                                }
+                            }
                             if let Some(currency) = self.read_next_char() {
                                 // ignore the locale part for now, just check if it ends with ']'
                                 if Some('-') == self.peek_char() {
@@ -529,6 +568,32 @@ impl Lexer {
                     } else {
                         self.set_error("Unexpected character after 's'");
                         Token::ILLEGAL
+                    }
+                }
+                'A' | 'a' if matches!(self.peek_char(), Some('a' | 'A')) => {
+                    match 1 + self.consume_run('a') {
+                        3 => Token::Ja(Ja::WeekdayShort),
+                        n if n > 3 => Token::Ja(Ja::Weekday),
+                        _ => {
+                            self.set_error("Unexpected character after 'a'");
+                            Token::ILLEGAL
+                        }
+                    }
+                }
+                'e' => match self.consume_run('e') {
+                    0 => Token::Ja(Ja::EraYear),
+                    _ => Token::Ja(Ja::EraYearPadded),
+                },
+                // PPEW: 日本語の Excel の「G/標準」は General と同じ
+                'g' | 'G' if self.chars[self.position..].starts_with(&['/', '標', '準']) => {
+                    self.position += 3;
+                    Token::General
+                }
+                'g' | 'G' if !self.starts_with_general() => {
+                    match self.consume_run('g') {
+                        0 => Token::Ja(Ja::EraLetter),
+                        1 => Token::Ja(Ja::EraShort),
+                        _ => Token::Ja(Ja::EraName),
                     }
                 }
                 'A' | 'a' => {
