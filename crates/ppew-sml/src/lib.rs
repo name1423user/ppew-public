@@ -2,6 +2,7 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 use ironcalc::base::Model;
+use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::types::{Cell, FormulaValue};
 use ppew_core::package::{Limits, open_package_bytes};
 mod chart;
@@ -25,6 +26,7 @@ mod pivot;
 mod preflight;
 mod print;
 mod print_save;
+mod repair;
 mod round;
 mod save;
 #[cfg(test)]
@@ -264,6 +266,20 @@ fn classify(formula: &str) -> Option<FrozenKind> {
     out
 }
 
+/// `SUM(Sheet1:Sheet3!A1)` のような、シートをまたぐ参照があるか（IronCalc は対応していない）。
+fn spans_sheets(formula: &str, sheets: &[String]) -> bool {
+    let mut parts: Vec<&str> = formula.split('!').collect();
+    parts.pop();
+    parts.iter().any(|p| {
+        p.trim_end_matches('\'')
+            .rsplit_once(':')
+            .is_some_and(|(first, last)| {
+                let last = last.trim_start_matches('\'');
+                sheets.iter().any(|s| s == last) && sheets.iter().any(|s| first.ends_with(s))
+            })
+    })
+}
+
 /// 開く形式。拡張子ではなく先頭バイトで決める。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -333,6 +349,10 @@ pub fn open_xlsx_bytes_with(bytes: &[u8], limits: &SmlLimits) -> Result<Workbook
 pub fn open_xlsx_vec_with(bytes: Vec<u8>, limits: &SmlLimits) -> Result<Workbook, OpenError> {
     let pkg = open_package_bytes(bytes, &Limits::default()).map_err(OpenError::Package)?;
     guard::check_package(&pkg, limits)?;
+    let pkg = match repair::repair(&pkg) {
+        Some(b) => open_package_bytes(b, &Limits::default()).map_err(OpenError::Package)?,
+        None => pkg,
+    };
     let fixed = relative_comment_targets(&pkg);
     let bytes = fixed.as_deref().unwrap_or_else(|| pkg.raw_bytes());
     let r = catch_unwind(AssertUnwindSafe(|| {
@@ -360,6 +380,7 @@ pub fn open_xlsx_vec_with(bytes: Vec<u8>, limits: &SmlLimits) -> Result<Workbook
                 if !unsaved.is_empty() {
                     wb.model.evaluate();
                 }
+                wb.warn_date1904(&pkg);
                 wb.warn_unread_conditional_formats(&pkg);
                 wb.read_print_setups(&pkg);
                 wb.read_auto_filters(&pkg);
@@ -670,11 +691,22 @@ impl Workbook {
         }
     }
 
+    // shortcut: 1904年起点は読めないので知らせるだけ（古い Mac の Excel のファイル）。要るなら値の変換を作る
+    fn warn_date1904(&mut self, pkg: &ppew_core::package::Package) {
+        let xml = pkg.read_xml_part("/xl/workbook.xml").unwrap_or_default();
+        let xml = String::from_utf8_lossy(&xml);
+        if xml.contains("date1904=\"1\"") || xml.contains("date1904=\"true\"") {
+            self.warnings
+                .push("1904年起点の日付のブックです。日付が4年と1日ずれて表示されます".into());
+        }
+    }
+
     /// 読み込み直後（未評価）に、外部参照・Web 関数・未対応の関数のセルを控える。
     /// 分類は関数名と `[数字]` だけを見て位置で変わらないので、数式の番号ごとに最初のセルで1回だけ
     /// 文字にする（共有数式を何万セルに置いても文字にするのは番号の数だけ）。
     fn freeze_unevaluable(&mut self, unsaved: &HashSet<(u32, i32, i32)>) {
         let mut hit = Vec::new();
+        let names = self.sheet_names();
         for (i, ws) in self.model.workbook.worksheets.iter().enumerate() {
             let sheet = i as u32;
             let mut kinds = HashMap::new();
@@ -683,9 +715,15 @@ impl Workbook {
                     continue;
                 };
                 let k = *kinds.entry(f).or_insert_with(|| {
-                    self.formula_text(sheet, row, col, false)
-                        .as_deref()
-                        .and_then(classify)
+                    let text = self.formula_text(sheet, row, col, false)?;
+                    classify(&text).or_else(|| {
+                        // IronCalc が読めない式と 3D 参照は、計算すると違う値になる
+                        let unread = matches!(
+                            self.cell_node(sheet, row, col),
+                            Some(Node::ParseErrorKind { .. })
+                        );
+                        (unread || spans_sheets(&text, &names)).then_some(FrozenKind::Unsupported)
+                    })
                 });
                 if let Some(k) = k {
                     hit.push((
