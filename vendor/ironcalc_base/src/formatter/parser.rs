@@ -1,4 +1,4 @@
-use super::lexer::{Compare, Lexer, Token};
+use super::lexer::{Ja, Compare, Lexer, Token};
 
 pub struct Digit {
     pub kind: char, // '#' | '?' | '0'
@@ -27,6 +27,7 @@ pub enum TextToken {
     MonthLetter,
     YearShort,
     Year,
+    Ja(Ja),
     Hour,
     HourPadded,
     Minute,
@@ -304,6 +305,10 @@ impl Parser {
                 Token::YearShort => {
                     is_date = true;
                     tokens.push(TextToken::YearShort);
+                }
+                Token::Ja(part) => {
+                    is_date = true;
+                    tokens.push(TextToken::Ja(part));
                 }
                 Token::Year => {
                     is_date = true;
