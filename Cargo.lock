@@ -3448,8 +3448,6 @@ dependencies = [
 [[package]]
 name = "ironcalc"
 version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aabf0987c9f8e941476a7bfd2564496ca9f97bbf25a7165f7d499895b35fff0c"
 dependencies = [
  "bitcode",
  "chrono",

@@ -35,3 +35,24 @@ fn parentheses_survive_save_and_recalculation() {
         assert_eq!(again.cell_text(0, row, 1), want, "{f}");
     }
 }
+
+/// "!" を含むシート名（Excel で使える）の式も、保存して開き直せる。
+#[test]
+fn sheet_name_with_exclamation_mark_reopens() {
+    let mut wb = new_workbook().unwrap();
+    wb.apply(Edit::RenameSheet {
+        sheet: 0,
+        name: "a!b".into(),
+    })
+    .unwrap();
+    wb.apply(Edit::SetInput {
+        sheet: 0,
+        row: 1,
+        col: 1,
+        text: "=1+1".into(),
+    })
+    .unwrap();
+    let mut again = open_bytes(&save_xlsx_new(&wb).unwrap()).unwrap();
+    again.recalculate().unwrap();
+    assert_eq!(again.cell_text(0, 1, 1), "2");
+}

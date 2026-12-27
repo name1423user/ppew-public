@@ -68,3 +68,5 @@ debug = "none"
 # 日本語などで始まる定義された名前を計算できるように1行だけ直した ironcalc_base 0.9.1（D-172）
 [patch.crates-io]
 ironcalc_base = { path = "vendor/ironcalc_base" }
+# "!" を含むシートの式を読めるように直した ironcalc 0.9.1（D-212）
+ironcalc = { path = "vendor/ironcalc" }
