@@ -889,7 +889,7 @@ mod tests {
 
     #[test]
     fn external_change_same_file() {
-        let d = tmp("same");
+        let d = tmp("external-same");
         let a = d.join("a.pptx");
         fs::write(&a, b"x").unwrap();
         assert!(same_file(&a, &a));

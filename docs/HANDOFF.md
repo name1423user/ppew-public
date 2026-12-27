@@ -2,7 +2,7 @@
 
 読む順: このファイル → `docs/ROADMAP.md` → `CLAUDE.md`。増えていく一覧（仮決め・待っていること・未決・既知の問題）は `docs/HANDOFF-LISTS.md`、手動確認待ちは `docs/PROGRESS.md`、古い記録は `docs/archive/`。
 
-最終更新: 2026-12-23 ／ 版 1.6.9（4アプリの操作・検索・電卓・印刷などの追加。Sheets の MVP は未判定） ／ 必須は privacy・docs・macos（D-122。windows は main に入った後と手動で回る、D-181）。Windows の実機は未確認（手順は `docs/WINDOWS.md`）。
+最終更新: 2026-12-23 ／ 版 1.6.10（Windows の試作版を渡す準備。1.6.9 は4アプリの操作・検索・電卓・印刷などの追加。Sheets の MVP は未判定） ／ 必須は privacy・docs・macos（D-122。windows は main に入った後と手動で回る、D-181）。Windows の実機は未確認（手順は `docs/WINDOWS.md`）。
 
 ## いまの位置
 - **PPEW PDF は自動で確かめられる部分が完了（D-138）。** 残りは後の段階（性能、画面の目視、Windows、Acrobat）と一部合格3件（AC-016・017・023）。
@@ -18,7 +18,7 @@
   - CI の `macos` が 15分ちょうどで落ちたら、GitHub の Mac の空き待ちの打ち切りのことがある。注記（`gh api repos/<owner>/<repo>/check-runs/<job>/annotations`）が「not acquired by Runner」なら `gh run rerun <run> --failed`。
 - Writer の再採点は c75ccc4 時点: 合格15・一部13・見本待ち1・後の段階4。**#303・#306・#307 は数えていない**（AC-008〜011・017・022・026 の行を次の grader で照合）。
 - 画面に触らず並べてよい候補（ROADMAP の `[ ]`）: M3-13（#303 の残り）・M2-17〜20・WR-M3-11c。
-- mutants は1日1回の定期実行（D-208）。pdfcore の未処理の漏れは run 50549490003。台帳の ppew は旧形式（移行はるりあが後で、D-136）。
+- mutants は1日1回の定期実行（D-209）。pdfcore の未処理の漏れは run 50549490003。台帳の ppew は旧形式（移行はるりあが後で、D-136）。
 - 未確認の懸念: quick-xml の名前空間の接頭辞の解決が二次時間になるかもしれない。
 - 使い勝手の14案を全部採ることに決定（D-155、`docs/UX-IDEAS.md`）。画面は UI-6 で先に、中身は Writer の MVP の後。仮決めは `docs/HANDOFF-LISTS.md` と D-142〜D-158。
 

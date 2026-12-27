@@ -1,5 +1,5 @@
 # ミュータント検査（cargo mutants）を GitHub で回す（D-104。Mac では回さない＝D-102）。
-# 1日1回の定期実行（D-151・D-208）: 前回成功した定期実行の後に変えた src の .rs（テスト専用を除く）だけを、件数に合わせて分けて回す。変更が無ければ何も回さない。
+# 1日1回の定期実行（D-151・D-209）: 前回成功した定期実行の後に変えた src の .rs（テスト専用を除く）だけを、件数に合わせて分けて回す。変更が無ければ何も回さない。
 # GitHub の定期実行は遅れたり飛んだりするので、時間の幅ではなく前回のコミットを起点にする。
 # PR ごとには回さず、PR の必須チェックにも入れない（必須は privacy・docs・macos）。
 # 手動で起動する: gh workflow run mutants.yml -f package=ppew-sml -f files="crates/ppew-sml/src/save.rs" -f shards=8
