@@ -8,9 +8,18 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use crate::files::millis;
+
+/// 一覧は持ち主がいないかを調べるために一瞬 lock を握る。同じ時の claim がそれを「使用中」と
+/// 取り違えないように、同じプロセスの中では順番にする。
+static PROBE: Mutex<()> = Mutex::new(());
+
+fn probe() -> MutexGuard<'static, ()> {
+    PROBE.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 pub struct Draft {
     path: PathBuf,
@@ -33,6 +42,11 @@ impl Draft {
 
     /// `path` の控えを自分の物にする。ほかの窓が持っていれば `Err`。
     pub fn claim(path: PathBuf) -> io::Result<Self> {
+        let _probe = probe();
+        Self::try_claim(path)
+    }
+
+    fn try_claim(path: PathBuf) -> io::Result<Self> {
         let lock = fsio::open_own(&path.with_extension("lock"))?;
         lock.try_lock()
             .map_err(|_| io::Error::other("この書類はほかの窓で開いています"))?;
@@ -64,11 +78,12 @@ pub fn list(dir: &Path, ext: &str) -> Vec<(PathBuf, u128)> {
     let Ok(entries) = fs::read_dir(dir) else {
         return vec![];
     };
+    let _probe = probe();
     let mut out: Vec<_> = entries
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == ext))
-        .filter(|p| Draft::claim(p.clone()).is_ok())
+        .filter(|p| Draft::try_claim(p.clone()).is_ok())
         .filter_map(|p| {
             let at = millis(fs::metadata(&p).and_then(|m| m.modified()).ok()?);
             Some((p, at))
