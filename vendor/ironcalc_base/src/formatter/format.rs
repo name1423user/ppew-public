@@ -7,6 +7,7 @@ use crate::{
 
 use super::{
     dates::{date_to_serial_number, from_excel_date},
+    lexer::Ja,
     parser::{ParsePart, Parser, TextToken},
 };
 
@@ -57,6 +58,35 @@ fn use_group_separator(use_thousands: bool, digit_index: i32, group_sizes: &str)
         }
     }
     false
+}
+
+// PPEW: 和暦の始まりの日と (g, gg, ggg)。Excel の日付は 1900 年からなので明治より前はない
+const ERAS: [((i32, u32, u32), [&str; 3]); 5] = [
+    ((2019, 5, 1), ["R", "令", "令和"]),
+    ((1989, 1, 8), ["H", "平", "平成"]),
+    ((1926, 12, 25), ["S", "昭", "昭和"]),
+    ((1912, 7, 30), ["T", "大", "大正"]),
+    ((1868, 1, 1), ["M", "明", "明治"]),
+];
+
+fn japanese(part: Ja, date: chrono::NaiveDate) -> String {
+    let weekday = ["日", "月", "火", "水", "木", "金", "土"]
+        [date.weekday().num_days_from_sunday() as usize];
+    let key = (date.year(), date.month(), date.day());
+    let ((since, _, _), names) = ERAS
+        .into_iter()
+        .find(|(start, _)| key >= *start)
+        .unwrap_or(ERAS[4]);
+    let year = date.year() - since + 1;
+    match part {
+        Ja::WeekdayShort => weekday.to_string(),
+        Ja::Weekday => format!("{weekday}曜日"),
+        Ja::EraLetter => names[0].to_string(),
+        Ja::EraShort => names[1].to_string(),
+        Ja::EraName => names[2].to_string(),
+        Ja::EraYear => year.to_string(),
+        Ja::EraYearPadded => format!("{year:02}"),
+    }
 }
 
 pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Formatted {
@@ -356,6 +386,16 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
                         };
                         text = format!("{}{}", text, date.year());
                     }
+                    TextToken::Ja(part) => {
+                        let Some(date) = date else {
+                            return Formatted {
+                                text: "#VALUE!".to_owned(),
+                                color: None,
+                                error: Some(format!("Invalid date value: '{value}'")),
+                            };
+                        };
+                        text.push_str(&japanese(*part, date));
+                    }
                     TextToken::Hour => {
                         let mut hour = hours as i32;
                         if p.use_ampm {
@@ -634,6 +674,7 @@ pub fn format_number(value_original: f64, format: &str, locale: &Locale) -> Form
                     TextToken::MonthLetter => {}
                     TextToken::YearShort => {}
                     TextToken::Year => {}
+                    TextToken::Ja(_) => {}
                     TextToken::Hour => {}
                     TextToken::HourPadded => {}
                     TextToken::Minute => {}
