@@ -203,7 +203,8 @@ fn check(backups: &Path, config: &Path, opens: Opens, now: SystemTime) -> Option
     let mark = backups.join(".checked");
     let fresh = fs::metadata(&mark)
         .and_then(|m| m.modified())
-        .is_ok_and(|t| now.duration_since(t).is_ok_and(|d| d < CHECK_EVERY));
+        // 印の時刻が `now` より少し先のことがある（書いた直後・時計の直し）。前後どちらも1日以内なら見ない。
+        .is_ok_and(|t| now.duration_since(t).unwrap_or_else(|e| e.duration()) < CHECK_EVERY);
     if fresh || !backups.is_dir() {
         return None;
     }
