@@ -16,9 +16,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-#[cfg(test)]
-use ppew_ui::files::millis;
-
 use ppew_ooxml::SaveError;
 
 pub use ppew_ui::files::{
