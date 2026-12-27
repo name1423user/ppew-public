@@ -60,8 +60,15 @@ fn save_preserving(
     auto_heights: &[(u32, u32, f64)],
 ) -> Result<Vec<u8>, SaveError> {
     refuse_broken(wb)?;
-    let pkg =
-        open_package_bytes(original.to_vec(), &Limits::default()).map_err(SaveError::Package)?;
+    let open =
+        |b: &[u8]| open_package_bytes(b.to_vec(), &Limits::default()).map_err(SaveError::Package);
+    let mut pkg = open(original)?;
+    // 開くときに直して読んだファイルは、直した形を元にして書き換える（repair.rs）
+    let repaired = crate::repair::repair(&pkg);
+    if let Some(b) = &repaired {
+        pkg = open(b)?;
+    }
+    let original = repaired.as_deref().unwrap_or(original);
     let mut changes = PartChanges::new();
     let mut removed = Vec::new();
     // シートの操作があれば workbook.xml・関係・足した・消した部品をここで決める（SH-M5-1b）

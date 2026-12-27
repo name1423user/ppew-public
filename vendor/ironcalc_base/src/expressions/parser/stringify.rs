@@ -2,7 +2,7 @@ use super::{super::utils::quote_name, Node, Reference};
 use crate::constants::{LAST_COLUMN, LAST_ROW};
 use crate::expressions::parser::move_formula::to_string_array_node;
 use crate::expressions::parser::static_analysis::remove_redundant_implicit_intersection;
-use crate::expressions::token::{OpSum, OpUnary};
+use crate::expressions::token::OpUnary;
 use crate::functions::Function;
 use crate::language::{get_language, Language};
 use crate::locale::{get_locale, Locale};
@@ -499,6 +499,49 @@ fn format_function(
 // * =RC+R1C1
 // * =A1+B1
 
+/// How tightly an operator binds, as `parser::Parser` reads it: compare, `&`, `+-`, `*/`, `^`,
+/// unary minus, `%`. Everything else is an atom.
+fn precedence(node: &Node) -> u8 {
+    match node {
+        Node::CompareKind { .. } => 1,
+        Node::OpConcatenateKind { .. } => 2,
+        Node::OpSumKind { .. } => 3,
+        Node::OpProductKind { .. } => 4,
+        Node::OpPowerKind { .. } => 5,
+        Node::UnaryKind {
+            kind: OpUnary::Minus,
+            ..
+        } => 6,
+        _ => 7,
+    }
+}
+
+/// PPEW: an operand of an operator, in parentheses if it binds less tightly than `min`
+/// (the parser forgets the parentheses that were written).
+fn wrapped(
+    node: &Node,
+    min: u8,
+    context: Option<&CellReferenceRC>,
+    displace_data: &DisplaceData,
+    export_to_excel: bool,
+    locale: &Locale,
+    language: &Language,
+) -> String {
+    let s = stringify(
+        node,
+        context,
+        displace_data,
+        export_to_excel,
+        locale,
+        language,
+    );
+    if precedence(node) < min {
+        format!("({s})")
+    } else {
+        s
+    }
+}
+
 fn stringify(
     node: &Node,
     context: Option<&CellReferenceRC>,
@@ -686,140 +729,27 @@ fn stringify(
         ),
         OpConcatenateKind { left, right } => format!(
             "{}&{}",
-            stringify(
-                left,
-                context,
-                displace_data,
-                export_to_excel,
-                locale,
-                language
-            ),
-            stringify(
-                right,
-                context,
-                displace_data,
-                export_to_excel,
-                locale,
-                language
-            )
+            wrapped(left, 2, context, displace_data, export_to_excel, locale, language),
+            wrapped(right, 3, context, displace_data, export_to_excel, locale, language)
         ),
         CompareKind { kind, left, right } => format!(
             "{}{}{}",
-            stringify(
-                left,
-                context,
-                displace_data,
-                export_to_excel,
-                locale,
-                language
-            ),
+            wrapped(left, 1, context, displace_data, export_to_excel, locale, language),
             kind,
-            stringify(
-                right,
-                context,
-                displace_data,
-                export_to_excel,
-                locale,
-                language
-            )
+            wrapped(right, 2, context, displace_data, export_to_excel, locale, language)
         ),
-        OpSumKind { kind, left, right } => {
-            // CompareKind has lower precedence than +/-, so wrap it to preserve semantics
-            let left_str = if matches!(**left, CompareKind { .. }) {
-                format!(
-                    "({})",
-                    stringify(
-                        left,
-                        context,
-                        displace_data,
-                        export_to_excel,
-                        locale,
-                        language
-                    )
-                )
-            } else {
-                stringify(
-                    left,
-                    context,
-                    displace_data,
-                    export_to_excel,
-                    locale,
-                    language,
-                )
-            };
-            // if kind is minus then we need parentheses in the right side if they are OpSumKind or CompareKind
-            let right_str = if (matches!(kind, OpSum::Minus) && matches!(**right, OpSumKind { .. }))
-                | matches!(**right, CompareKind { .. })
-            {
-                format!(
-                    "({})",
-                    stringify(
-                        right,
-                        context,
-                        displace_data,
-                        export_to_excel,
-                        locale,
-                        language
-                    )
-                )
-            } else {
-                stringify(
-                    right,
-                    context,
-                    displace_data,
-                    export_to_excel,
-                    locale,
-                    language,
-                )
-            };
-
-            format!("{left_str}{kind}{right_str}")
-        }
-        OpProductKind { kind, left, right } => {
-            let x = match **left {
-                OpSumKind { .. } | CompareKind { .. } => format!(
-                    "({})",
-                    stringify(
-                        left,
-                        context,
-                        displace_data,
-                        export_to_excel,
-                        locale,
-                        language
-                    )
-                ),
-                _ => stringify(
-                    left,
-                    context,
-                    displace_data,
-                    export_to_excel,
-                    locale,
-                    language,
-                ),
-            };
-            let y = match **right {
-                OpSumKind { .. } | CompareKind { .. } | OpProductKind { .. } => format!(
-                    "({})",
-                    stringify(
-                        right,
-                        context,
-                        displace_data,
-                        export_to_excel,
-                        locale,
-                        language
-                    )
-                ),
-                _ => stringify(
-                    right,
-                    context,
-                    displace_data,
-                    export_to_excel,
-                    locale,
-                    language,
-                ),
-            };
-            format!("{x}{kind}{y}")
-        }
+        OpSumKind { kind, left, right } => format!(
+            "{}{}{}",
+            wrapped(left, 3, context, displace_data, export_to_excel, locale, language),
+            kind,
+            wrapped(right, 4, context, displace_data, export_to_excel, locale, language)
+        ),
+        OpProductKind { kind, left, right } => format!(
+            "{}{}{}",
+            wrapped(left, 4, context, displace_data, export_to_excel, locale, language),
+            kind,
+            wrapped(right, 5, context, displace_data, export_to_excel, locale, language)
+        ),
         OpPowerKind { left, right } => {
             let x = match **left {
                 BooleanKind(_)
@@ -1038,19 +968,7 @@ fn stringify(
                     )
                 }
             }
-            OpUnary::Percentage => {
-                format!(
-                    "{}%",
-                    stringify(
-                        right,
-                        context,
-                        displace_data,
-                        export_to_excel,
-                        locale,
-                        language
-                    )
-                )
-            }
+            OpUnary::Percentage => format!("{}%", wrapped(right, 6, context, displace_data, export_to_excel, locale, language)),
         },
         ErrorKind(kind) => format!("{kind}"),
         ParseErrorKind { formula, .. } => formula.to_string(),
