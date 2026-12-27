@@ -1899,7 +1899,7 @@ fn quitting_with_an_unsavable_change_still_keeps_a_recovery_copy() {
     assert!(saved, "退避していない");
 }
 
-/// D-208: Sheets の表を見た目ごと貼る。保存して開き直しても残る。
+/// D-211: Sheets の表を見た目ごと貼る。保存して開き直しても残る。
 #[test]
 fn a_sheets_table_pastes_with_its_look_and_survives_reopening() {
     use ppew_core::clip_table::{ClipCell, ClipTable};

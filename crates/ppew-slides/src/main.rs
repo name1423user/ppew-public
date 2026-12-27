@@ -100,6 +100,12 @@ fn main() {
             paths.append(&mut q.pending);
         }
         viewer::set_app_menus(cx);
+        ppew_ui::mirror::start(
+            ppew_slides::autosave::backup_dir(),
+            ppew_ui::theme::SLIDES,
+            ppew_ui::mirror::opens,
+            cx,
+        );
         if paths.is_empty() {
             open_window(None, false, cx);
         }

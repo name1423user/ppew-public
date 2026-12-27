@@ -29,6 +29,7 @@ pub fn menu_item(about: &'static About, cx: &mut App) -> MenuItem {
 
 /// 開いていれば閉じる。終了の処理は、アプリの窓でないこの窓を残さないよう先に呼ぶ。
 pub fn close(cx: &mut App) {
+    crate::mirror::close(cx);
     for w in cx.windows() {
         if let Some(h) = w.downcast::<AboutView>() {
             let _ = h.update(cx, |_, window, _| window.remove_window());
@@ -94,9 +95,11 @@ impl Render for AboutView {
             .child(format!("版 {}", VERSION.trim()))
             .child(div().pt(px(6.)).child("主なキー操作"))
             .children(keys)
-            .child(div().pt(px(6.)).child(
-                "ライセンス表記: アプリ（.app）の中の Contents/Resources/THIRD-PARTY-LICENSES.txt",
-            ));
+            .child(div().pt(px(6.)).child(if mac {
+                "ライセンス表記: アプリ（.app）の中の Contents/Resources/THIRD-PARTY-LICENSES.txt"
+            } else {
+                "ライセンス表記: アプリと同じフォルダの THIRD-PARTY-LICENSES.txt"
+            }));
         let ok = button::primary("about-close", "閉じる", self.about.accent)
             .on_click(|_, window, _| window.remove_window());
         div().size_full().bg(theme::BACKGROUND).child(dialog(

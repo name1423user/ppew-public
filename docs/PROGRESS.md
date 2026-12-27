@@ -2,7 +2,7 @@
 
 | 日時 | 版 | 合格/総数 | スコア | メモ |
 |---|---|---|---|---|
-| 2026-12-27 JST | 1.6.9 | `cargo clippy` と `cargo test -p ppew-core -p ppew-sheets -p ppew-slides -p ppew-writer`（クラウドの Linux） | - | **Sheets の表を見た目ごと Slides・Writer に貼る（D-208）。手動確認待ち: Mac で Sheets の ⌘C → Slides・Writer の ⌘V（アプリをまたぐ受け渡し）。** |
+| 2026-12-27 JST | 1.6.9 | `cargo clippy` と `cargo test -p ppew-core -p ppew-sheets -p ppew-slides -p ppew-writer`（クラウドの Linux） | - | **Sheets の表を見た目ごと Slides・Writer に貼る（D-211）。手動確認待ち: Mac で Sheets の ⌘C → Slides・Writer の ⌘V（アプリをまたぐ受け渡し）。** |
 | 2026-12-26 JST | 1.6.9 | `cargo fmt`・`clippy`・`cargo test -p ppew-sml -p ppew-sheets`（クラウドの Linux） | - | **Sheets に「正確に見せる」（循環小数の表示と丸めの「！」、D-207）。手動確認待ち: Mac の画面と PDF で点の位置、保存したファイルが Excel で開くか、Excel で `=INT(1/A1*A1)`（A1=49）が何になるか。** |
 | 2026-12-26 JST | 1.6.9 | `cargo clippy`・`cargo test --workspace`（クラウドの Linux） | - | **データを失う・保存できなくなる不具合の直し: Writer の .md 保存で消える文字の書式を確認する／拡張子を足した先の既存ファイルを書き出し・版の写しで上書きしない／Slides の保存中の「別名で保存」で窓が閉じなくなる／PDF のフォームに同梱フォントに無い字を入れると以後保存できない。手動確認待ち: Mac で保存・閉じる・署名。** |
 | 2026-12-26 JST | 1.6.9 | `cargo test -p ppew-ui -p ppew-sheets -p ppew-writer`（クラウドの Linux） | - | **アプリのアイコンを付けた。Windows で未保存の控えが書けない不具合を直した。手動確認待ち: Mac の Dock・Finder、Windows のスタートメニューとタスクバーでアイコンを見る。** |
@@ -274,3 +274,4 @@
 - 通り過ぎたページは描かない。ホイールが速い間は低解像度だけ描き、止まってから本解像度。調整値は `crates/ppew-pdf/src/render_cache/mod.rs` の冒頭（るりあが決めた値: 5000px/秒、10ms（合図の間隔が長ければ 1.5 倍）、低解像度 1/4）。
 - クラウドの Linux（release）で40画面ぶん一気に送ったとき、描画 48→6回、約1.06→0.33秒。
 - 手動確認待ち: Mac のトラックパッドで違和感が無いか（値はるりあが決める）。
+- 2026-12-27 D-210 控えの2か所目と確認。**手動確認待ち: Mac・Windows の実機で (1) ファイル/⌘K の「控えの2か所目を選ぶ…」で iCloud や外付けを選び、保存すると `PPEW控え/` に写しができる (2) 外付けを外して保存すると知らせの窓が出て、打っている窓から焦点が移らない (3) 保存直後に終了しても写しが残る。**

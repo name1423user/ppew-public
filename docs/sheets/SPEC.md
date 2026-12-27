@@ -193,7 +193,7 @@
 ## 6. データ
 
 - 資料: 元の場所に元の形式（.xls は .xlsx で別名保存、CSV は元の文字コードと区切り）【確定】
-- 控え・設定・ログ: macOS `~/Library/Application Support/PPEWSheets/`、Windows `%APPDATA%\PPEWSheets\`（backups/ に最新10個、30日で削除）【推奨】
+- 控え・設定・ログ: macOS `~/Library/Application Support/PPEWSheets/`、Windows `%APPDATA%\PPEWSheets\`（backups/ に最新10個、30日で削除。同じファイルの最後の1つは消さない。2か所目と確認は D-210）【推奨】
 - 往復保存の方針【確定】: 触っていない部品と XML 要素は読み込み時のまま。理解しない要素も消さない。数式の文字列は Excel の形のまま保存する。
 - エクスポート: PDF、CSV【確定】
 - 個人情報: 外部へ送らない。ログにセルの値を書かない【確定】

@@ -164,23 +164,24 @@ jobs:
           # 買った人のパソコンに VC++ の再頒布パッケージが無くても動くように
           RUSTFLAGS: -C target-feature=+crt-static
         run: .\scripts\windows\install.ps1
-      - name: 入れた4アプリが起動してすぐ落ちないこと
-        if: github.event_name == 'workflow_dispatch'
-        shell: powershell
-        run: |
-          foreach ($bin in 'ppew-writer', 'ppew-sheets', 'ppew-slides', 'ppew-pdf') {
-            $p = Start-Process "$env:LOCALAPPDATA\Programs\PPEW\$bin.exe" -PassThru
-            Start-Sleep -Seconds 15
-            if ($p.HasExited) { throw "$bin がすぐ終了しました（終了コード $($p.ExitCode)）" }
-            Stop-Process -Id $p.Id
-            Write-Host "$bin は起動しました"
-          }
       - name: 組み立てなしで入れる zip の中身を作り、そこから入れ直せること
         if: github.event_name == 'workflow_dispatch'
         shell: powershell
         run: |
           .\scripts\windows\package.ps1
+          Remove-Item "$env:LOCALAPPDATA\Programs\PPEW" -Recurse -Force
           .\target\package\install.ps1
+      - name: 入れた4アプリで開く・打つ・保存・開き直し
+        if: github.event_name == 'workflow_dispatch'
+        shell: powershell
+        run: .\scripts\windows\smoke.ps1 -Shots target\smoke
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch' && !cancelled()
+        with:
+          name: PPEW-windows-screens
+          path: target/smoke
+          retention-days: 3
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'workflow_dispatch' && inputs.upload_windows
         with:

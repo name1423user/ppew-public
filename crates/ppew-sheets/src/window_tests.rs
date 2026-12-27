@@ -1548,7 +1548,7 @@ fn precision_menu_switches_and_cells_follow_edits() {
     assert_eq!(text(&w), "0.16\u{307}");
 }
 
-/// D-208: ⌘C は文字（タブ区切り）に、見た目ごと貼るための表を添える。
+/// D-211: ⌘C は文字（タブ区切り）に、見た目ごと貼るための表を添える。
 #[test]
 fn copy_attaches_the_table_with_its_look() {
     let mut w = open();

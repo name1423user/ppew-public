@@ -1567,6 +1567,7 @@ impl SheetsApp {
             C::Undo | C::Redo => self.grid_op(|b, vp| b.undo_redo(cmd == C::Redo, vp), window, cx),
             C::Save => self.save_key(window, cx),
             C::About => ppew_ui::about::open(&command_palette::ABOUT, cx),
+            C::Mirror => ppew_ui::mirror::open(cx),
             C::NewBook => self.new_command(window, cx),
             C::SaveAs => self.save_as_command(window, cx),
             C::ExportPdf => self.export_pdf(window, cx),
@@ -2880,6 +2881,12 @@ fn main() {
     });
     app.run(move |cx: &mut App| {
         set_app_menus(cx);
+        ppew_ui::mirror::start(
+            autosave::backup_dir(),
+            ppew_ui::theme::SHEETS,
+            ppew_ui::mirror::opens,
+            cx,
+        );
         let arg = std::env::args_os().nth(1);
         let pending = {
             let mut q = queue.borrow_mut();

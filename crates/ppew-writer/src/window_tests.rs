@@ -1729,7 +1729,7 @@ fn closing_a_document_deleted_outside_asks_first() {
     assert!(a.read(|v| v.close_ask == why));
 }
 
-/// D-208: Sheets の表を見た目ごと貼る。保存して開き直しても残る。
+/// D-211: Sheets の表を見た目ごと貼る。保存して開き直しても残る。
 #[test]
 fn a_sheets_table_pastes_with_its_look_and_survives_reopening() {
     use ppew_core::clip_table::{ClipCell, ClipTable};

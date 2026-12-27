@@ -142,24 +142,36 @@ pub fn unpack(path: &Path) -> io::Result<()> {
     if !is_packed(path)? {
         return Ok(());
     }
+    fsio::write_own(path, |f| assemble(path, f))
+}
+
+/// 控えの中身（塊の一覧なら組み立てる）。控えは書き換えない。
+pub(crate) fn read(path: &Path) -> io::Result<Vec<u8>> {
+    if !is_packed(path)? {
+        return fs::read(path);
+    }
+    let mut out = Vec::new();
+    assemble(path, &mut out)?;
+    Ok(out)
+}
+
+fn assemble(path: &Path, out: &mut impl Write) -> io::Result<()> {
     let all = entries(path)?;
     let chunks: PathBuf = path.with_file_name("chunks");
-    fsio::write_own(path, |f| {
-        let (mut whole, mut len) = (Sha256::new(), 0u64);
-        for (name, n) in &all[1..] {
-            let data = fs::read(chunks.join(name))?;
-            if data.len() as u64 != *n || digest(&data) != *name {
-                return Err(broken());
-            }
-            whole.update(&data);
-            len += n;
-            f.write_all(&data)?;
-        }
-        if (hex(whole), len) != all[0] {
+    let (mut whole, mut len) = (Sha256::new(), 0u64);
+    for (name, n) in &all[1..] {
+        let data = fs::read(chunks.join(name))?;
+        if data.len() as u64 != *n || digest(&data) != *name {
             return Err(broken());
         }
-        Ok(())
-    })
+        whole.update(&data);
+        len += n;
+        out.write_all(&data)?;
+    }
+    if (hex(whole), len) != all[0] {
+        return Err(broken());
+    }
+    Ok(())
 }
 
 /// どの控えも使っていない塊を消す。一覧が1つでも読めなければ何も消さない。
@@ -265,11 +277,12 @@ mod tests {
         assert!(stored(&bdir) < before, "使わなくなった塊は消える");
         unpack(&v[1].0).unwrap();
         assert_eq!(fs::read(&v[1].0).unwrap(), all[1]);
-        // 全部期限切れなら塊も残らない。
+        // 全部期限切れでも一番新しい控え（写しのまま）は残り、塊は残らない。
         assert_eq!(
             prune_expired(&bdir, t + Duration::from_secs(400 * 86400)).unwrap(),
-            2
+            1
         );
+        assert!(v[2].0.exists());
         assert_eq!(stored(&bdir), 0);
         let _ = fs::remove_dir_all(bdir.parent().unwrap());
     }

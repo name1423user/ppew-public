@@ -16,9 +16,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-#[cfg(test)]
-use ppew_ui::files::millis;
-
 use ppew_ooxml::SaveError;
 
 pub use ppew_ui::files::{
@@ -513,15 +510,12 @@ mod tests {
         let now = t0 + Duration::from_secs(5) + MAX_AGE;
         assert_eq!(
             prune_expired(&bdir, now).unwrap(),
-            4,
-            "A2〜A4 と B（t0〜t0+4）"
+            3,
+            "A2〜A4（t0+2〜t0+4）。B はたった1つなので古くても残る"
         );
         let left = list(&bdir).unwrap();
-        assert_eq!(left.len(), 7);
-        assert!(
-            left.iter()
-                .all(|(_, _, t)| *t >= millis(t0 + Duration::from_secs(5)))
-        );
+        assert_eq!(left.len(), 8);
+        assert!(first_b.exists());
         assert!(bdir.join("memo.txt").exists());
         let _ = fs::remove_dir_all(&dir);
     }

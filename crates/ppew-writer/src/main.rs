@@ -1478,6 +1478,7 @@ impl WriterApp {
         match c {
             Command::Quick(q) => self.run_quick(q, cx),
             Command::About => ppew_ui::about::open(&command_palette::ABOUT, cx),
+            Command::Mirror => ppew_ui::mirror::open(cx),
             Command::New => open_window(cx, true, None),
             Command::Open => self.prompt_open(window, cx),
             Command::Save => self.save(window, cx),
@@ -1880,6 +1881,12 @@ fn main() {
             open_document(cx, p, None);
         }
         close_ui::set_app_menus(cx);
+        ppew_ui::mirror::start(
+            autosave::backup_dir(),
+            ppew_ui::theme::WRITER,
+            ppew_ui::mirror::opens,
+            cx,
+        );
         // 最後のウィンドウを閉じたら終了する。
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

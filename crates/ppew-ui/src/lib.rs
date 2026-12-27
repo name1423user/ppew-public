@@ -21,6 +21,7 @@ pub mod icon;
 pub mod line_input;
 pub mod link;
 pub mod menu;
+pub mod mirror;
 pub mod notice;
 pub mod panel;
 pub mod print;
