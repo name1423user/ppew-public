@@ -27,6 +27,14 @@ pub enum Existing {
     Own,
 }
 
+static ON_SAVED: std::sync::OnceLock<fn(&Path)> = std::sync::OnceLock::new();
+
+/// [`replace`] が利用者のファイル（`Existing::Own` 以外）を書けた後に、その場所を受け取る口を1回だけ登録する
+/// （控えの2か所目。D-208）。呼ばれるのは保存したスレッドなので、すぐ返すこと。
+pub fn on_saved(f: fn(&Path)) {
+    let _ = ON_SAVED.set(f);
+}
+
 /// 作る名前に入れる元の名前の長さ（バイト）。名前は255バイトまでで、時刻や一時ファイルの印が後ろに付く。
 pub const STEM_MAX: usize = 150;
 
@@ -44,7 +52,7 @@ pub fn cut(s: &str, max: usize) -> &str {
 /// - `before_replace` は書き切った一時ファイルを受け取り、差し替えの直前に呼ばれる。`Err` なら差し替えない。
 pub fn replace<E: From<io::Error>>(
     path: &Path,
-    _existing: Existing,
+    existing: Existing,
     write: impl FnOnce(&mut File) -> Result<(), E>,
     before_replace: impl FnOnce(&Path) -> Result<(), E>,
 ) -> Result<(), E> {
@@ -79,6 +87,11 @@ pub fn replace<E: From<io::Error>>(
         let _ = fs::remove_file(&tmp);
     } else {
         sync_parent(&target);
+        if existing != Existing::Own
+            && let Some(f) = ON_SAVED.get()
+        {
+            f(&target);
+        }
     }
     result
 }

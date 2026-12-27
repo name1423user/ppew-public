@@ -3167,6 +3167,16 @@ impl EntityInputHandler for PdfApp {
     }
 }
 
+/// 控えの確認（D-208）。パスワードの要る PDF は開けるものとする。
+fn opens_backup(bytes: &[u8], ext: &str) -> bool {
+    use ppew_pdfcore::load::{Limits, OpenError, open_hayro};
+    ext != "pdf"
+        || matches!(
+            open_hayro(bytes.to_vec(), "", &Limits::default()),
+            Ok(_) | Err(OpenError::Password)
+        )
+}
+
 gpui::actions!(ppew_pdf, [Quit, CloseWindow]);
 
 /// メニューバーの「終了」「ウィンドウを閉じる」。閉じる前の確認は各窓の `close_window` が行う。
@@ -3351,6 +3361,12 @@ fn main() {
         })
         .detach();
         set_app_menus(cx);
+        ppew_ui::mirror::start(
+            autosave::backup_dir(),
+            ppew_ui::theme::PDF,
+            opens_backup,
+            cx,
+        );
         cx.activate(true);
         ocr_ui::arm_warm_up();
     });

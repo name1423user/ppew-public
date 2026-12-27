@@ -96,9 +96,11 @@ pub fn backup_in(
     app: &str,
     ext: &str,
 ) -> io::Result<PathBuf> {
-    keep_backup(dir, original, now, app, ext, |dest| {
+    let dest = keep_backup(dir, original, now, app, ext, |dest| {
         fsio::copy_own(original, dest)
-    })
+    })?;
+    crate::mirror::backup(&dest, original, app, ext);
+    Ok(dest)
 }
 
 /// `backup_in` と同じ決まりで、ファイルの代わりに手元の中身 `bytes` を控えにする
@@ -111,9 +113,11 @@ pub fn backup_bytes_in(
     ext: &str,
     bytes: &[u8],
 ) -> io::Result<PathBuf> {
-    keep_backup(dir, original, now, app, ext, |dest| {
+    let dest = keep_backup(dir, original, now, app, ext, |dest| {
         fsio::write_own(dest, |f| f.write_all(bytes))
-    })
+    })?;
+    crate::mirror::backup(&dest, original, app, ext);
+    Ok(dest)
 }
 
 /// 聞けない終了（Dock の「終了」・ログアウト）で書き先の無い編集の退避先: 控えのフォルダの隣の
@@ -156,7 +160,7 @@ pub fn versions_of(dir: &Path, original: &Path) -> io::Result<Vec<(PathBuf, u128
     Ok(same)
 }
 
-fn keep_backup(
+pub(crate) fn keep_backup(
     dir: &Path,
     original: &Path,
     now: SystemTime,
@@ -235,11 +239,18 @@ fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
 }
 
 /// `MAX_AGE` より古い控えを消す（起動時）。消した数を返す。消せないものは飛ばして続ける。
+/// 同じファイルの一番新しい控えは、古くても消さない（最後の1つを失わない）。
 pub fn prune_expired(dir: &Path, now: SystemTime) -> io::Result<usize> {
     let limit = millis(now).saturating_sub(MAX_AGE.as_millis());
     let mut n = 0;
-    for (path, _, time) in list(dir)? {
-        if time < limit {
+    let all = list(dir)?;
+    let mut newest = std::collections::HashMap::new();
+    for (_, key, time) in &all {
+        let t = newest.entry(key.clone()).or_insert(*time);
+        *t = (*t).max(*time);
+    }
+    for (path, key, time) in all {
+        if time < limit && newest.get(&key) != Some(&time) {
             match fsio::remove_file(path) {
                 Ok(()) => n += 1,
                 Err(e) => eprintln!("古い控えを消せませんでした: {e}"),

@@ -47,6 +47,8 @@ pub enum InsertCmd {
 pub enum Command {
     /// 版・主なキー操作・ライセンス表記の場所。
     About,
+    /// 控えの2か所目を選ぶ（D-208）。
+    Mirror,
     /// 打った文字から作る候補（UX-04）。
     Quick(Quick),
     /// 新しい資料を作る（保存先を選ぶ）。
@@ -365,6 +367,12 @@ pub fn entries(layouts: &[String]) -> Vec<Entry> {
         "",
     );
     add(
+        Mirror,
+        ppew_ui::mirror::LABEL.into(),
+        "控え バックアップ 外付け iCloud 保存先 backup",
+        "",
+    );
+    add(
         About,
         "このアプリについて".into(),
         "版 バージョン ライセンス ショートカット キー about version",
@@ -656,6 +664,7 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
     let read_ok = matches!(
         cmd,
         About
+            | Mirror
             | New
             | ExportPdf
             | Print

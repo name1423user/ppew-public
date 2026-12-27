@@ -20,6 +20,8 @@ pub type Entry = UiEntry<Command>;
 pub enum Command {
     /// 版・主なキー操作・ライセンス表記の場所。
     About,
+    /// 控えの2か所目を選ぶ（D-208）。
+    Mirror,
     /// 打った文字から作る候補（UX-04）。
     Quick(Quick),
     Tool(Tool),
@@ -212,6 +214,12 @@ pub fn entries() -> Vec<Entry> {
         "保存",
         "save 上書き ほぞん",
         sc("⌘S", "Ctrl+S"),
+    );
+    add(
+        Command::Mirror,
+        ppew_ui::mirror::LABEL,
+        "控え バックアップ 外付け iCloud 保存先 backup",
+        "",
     );
     add(
         Command::About,
@@ -471,7 +479,7 @@ pub fn category(cmd: Command) -> &'static str {
         FormNext | FormPrev => "フォーム",
         FirstPage | LastPage | NextPage | PrevPage | GotoPage => "移動",
         ZoomIn | ZoomOut | ZoomReset | FitWidth | FitPage | View(_) | OpenPages | OpenOutline
-        | OpenAttachments | ToggleReader | ToggleLeft | ToggleRight | About => "表示",
+        | OpenAttachments | ToggleReader | ToggleLeft | ToggleRight | About | Mirror => "表示",
     }
 }
 
@@ -530,7 +538,7 @@ pub fn quick_entries(
 /// 実行できるか。できないときは候補に薄く出す理由。
 pub fn available(cmd: Command, c: &Ctx) -> Result<(), &'static str> {
     use Command::*;
-    if cmd == About {
+    if matches!(cmd, About | Mirror) {
         return Ok(());
     }
     if !c.ready {

@@ -47,6 +47,7 @@ pub fn allows_command(cmd: Command) -> bool {
             | Command::ExactValue
             | Command::Versions
             | Command::About
+            | Command::Mirror
             | Command::Zoom(_)
             | Command::ZoomReset
             | Command::Find
