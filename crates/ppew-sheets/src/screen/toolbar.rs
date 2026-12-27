@@ -3,7 +3,7 @@
 // mutants: untested — GPUI の要素の組み立て（使えるかどうかは command_palette、桁と合計の式は format_panel でテスト済み）
 
 use gpui::{ClickEvent, Context, SharedString, div, prelude::*, px};
-use ppew_sml::{HAlign, VAlign};
+use ppew_sml::{HAlign, Precision, VAlign};
 use ppew_ui::button::button;
 use ppew_ui::menu::{menu, menu_anchor, menu_bar, menu_row, menu_row_off, menu_sep};
 use ppew_ui::shell::{self, spacer, text};
@@ -15,6 +15,7 @@ use crate::command_palette::{self as cp, Command, SWATCH_NAMES};
 use crate::format_panel::{
     BORDER_TARGETS, Field, Flag, FormatCmd, LINE_STYLES, Mixed, NumKind, SWATCHES,
 };
+use crate::precision_ui;
 use crate::sheet_view::Book;
 use crate::structure::StructCmd;
 use crate::{Phase, SheetsApp, theme as sheet_theme};
@@ -424,6 +425,25 @@ impl SheetsApp {
                     .enumerate()
                     {
                         m = m.child(v.command_row(("data", i), label, c, cx));
+                    }
+                    let now = b.precision();
+                    m = m.child(menu_sep()).child(
+                        shell::text("計算の見せ方（本全体）", 11., theme::TEXT_MUTED).px(px(10.)),
+                    );
+                    for (id, p) in [
+                        ("precision-excel", Precision::Excel),
+                        ("precision-exact", Precision::ExactView),
+                    ] {
+                        let check = if now == p { "✓" } else { "" };
+                        m = m.child(menu_row(id, precision_ui::label(p), check).on_click(
+                            cx.listener(move |v, _, w, cx| {
+                                v.close_menu(w, cx);
+                                v.run_command(Command::Precision(p), w, cx);
+                            }),
+                        ));
+                    }
+                    for line in precision_ui::ABOUT_TEXT.split_inclusive('。') {
+                        m = m.child(shell::text(line, 11., theme::TEXT_MUTED).px(px(10.)));
                     }
                     m
                 }),

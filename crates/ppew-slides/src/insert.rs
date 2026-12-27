@@ -173,13 +173,14 @@ pub enum Insert {
     CopiedTable(Box<ClipTable>),
 }
 
-/// コピーした表をスライドの表にする。戻り値は（表, 幅, 高さ）。スライドに収まらなければ縮める。
+/// コピーした表をスライドの表にする。戻り値は（表, 幅, 高さ）。Sheets の大きさのままだと発表には
+/// 小さいので、スライドの幅か高さの 9 割まで拡大する（1マスが画面いっぱいにならないよう 4 倍まで）。
 fn copied_table(t: &ClipTable, base: &RunProps, slide: (i64, i64)) -> (Table, i64, i64) {
     const PT: f64 = 12_700.0;
     let sum = |v: &[f32]| v.iter().map(|&x| f64::from(x)).sum::<f64>() * PT;
-    let scale = (slide.0 as f64 * 0.95 / sum(&t.widths).max(1.0))
-        .min(slide.1 as f64 * 0.95 / sum(&t.heights).max(1.0))
-        .min(1.0);
+    let scale = (slide.0 as f64 * 0.9 / sum(&t.widths).max(1.0))
+        .min(slide.1 as f64 * 0.9 / sum(&t.heights).max(1.0))
+        .min(4.0);
     let emu = |pt: f32| Emu((f64::from(pt) * PT * scale).round() as i64);
     let rgb = |c: u32| Color::rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
     let columns: Vec<Emu> = t.widths.iter().map(|&w| emu(w)).collect();

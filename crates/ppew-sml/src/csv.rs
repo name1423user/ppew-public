@@ -299,6 +299,7 @@ fn open_csv_inner(
     }
     let wb = Workbook {
         save_target: Default::default(),
+        precision: Default::default(),
         past_names: Default::default(),
         model,
         dirty: BTreeSet::new(),

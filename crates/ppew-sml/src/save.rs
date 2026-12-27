@@ -234,6 +234,7 @@ fn save_preserving(
     // 定義を変えた・更新したピボットの部品（SH-M5-1f）。セルの出力は上の patch_cells で書いた
     crate::pivot::pivot_changes(&pkg, wb, &mut changes, &removed, &map)?;
     crate::print_save::fix_areas(&pkg, wb, &mut changes)?;
+    wb.save_precision(&pkg, &mut changes)?;
     let out = save_with_parts_to_vec(&pkg, &changes, &removed).map_err(SaveError::Write)?;
     // 部品の関係やシートの並びまで書き換えたときは、読み直せることを確かめてから渡す
     if map.changed || !ops.is_empty() {

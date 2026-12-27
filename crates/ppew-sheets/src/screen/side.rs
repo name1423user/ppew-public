@@ -184,6 +184,9 @@ impl SheetsApp {
         if plan.valid {
             col = col.child(self.valid_section(b, ins, cx));
         }
+        if let Some(i) = b.exact_info().filter(|_| b.exact_open) {
+            return col.child(self.exact_section(&i, b.reader, cx));
+        }
         if self.print_open && b.print_panel_free() {
             return col.child(self.print_section(b, cx));
         }

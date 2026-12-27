@@ -566,6 +566,65 @@ fn page_shapes(
     shapes
 }
 
+/// 循環の点（数字の後の U+0307）は、フォントに任せると数字の上に載らないので、字形を抜いて丸を描く。
+fn own_dots(list: &mut DisplayList) {
+    let mut out = Vec::with_capacity(list.items.len());
+    for mut item in std::mem::take(&mut list.items) {
+        let mut dots = Vec::new();
+        if let DisplayItem::Glyphs {
+            size,
+            color,
+            origin,
+            text,
+            glyphs,
+            ..
+        } = &mut item
+            && text.contains('\u{307}')
+        {
+            // 直前の数字の字形（中央の x・下の線の y・文字の範囲）。
+            let mut digit: Option<(f32, f32, Range<usize>)> = None;
+            glyphs.retain(|g| {
+                let s = text.get(g.text_range.clone()).unwrap_or_default();
+                if let Some((x, y, range)) = &digit
+                    && s.contains('\u{307}')
+                    && (*range == g.text_range || !s.contains(|c: char| c.is_ascii_digit()))
+                {
+                    dots.push((dot_path(*x, *y - *size * 0.86, *size * 0.07), *color));
+                    return false;
+                }
+                if s.starts_with(|c: char| c.is_ascii_digit()) {
+                    let x = origin.x + g.x + g.advance / 2.0;
+                    digit = Some((x, origin.y + g.y, g.text_range.clone()));
+                }
+                true
+            });
+        }
+        out.push(item);
+        out.extend(dots.into_iter().map(|(path, c)| DisplayItem::Fill {
+            path,
+            paint: Paint::Solid(c),
+        }));
+    }
+    list.items = out;
+}
+
+/// 中心と半径の丸（3次ベジェ 4 本）。
+fn dot_path(x: f32, y: f32, r: f32) -> Path {
+    let k = r * 0.552;
+    let p = |dx: f32, dy: f32| Point {
+        x: x + dx,
+        y: y + dy,
+    };
+    Path(vec![
+        PathEl::MoveTo(p(r, 0.0)),
+        PathEl::CubicTo(p(r, k), p(k, r), p(0.0, r)),
+        PathEl::CubicTo(p(-k, r), p(-r, k), p(-r, 0.0)),
+        PathEl::CubicTo(p(-r, -k), p(-k, -r), p(0.0, -r)),
+        PathEl::CubicTo(p(k, -r), p(r, -k), p(r, 0.0)),
+        PathEl::Close,
+    ])
+}
+
 /// グラフ無しの書き出し（テスト用。画面からは `PdfJob` が `export_with_charts` を呼ぶ）。
 #[cfg(test)]
 pub fn export_sheet_pdf(
@@ -703,6 +762,7 @@ pub fn export_with_charts(
             ..Slide::default()
         };
         let mut list = layout_slide(&slide, size, fonts);
+        own_dots(&mut list);
         draw_charts(&mut list, src, (r, c), charts, setup, k, dy);
         lists.push(list);
     }
@@ -794,7 +854,8 @@ impl PdfJob {
                 |wb| {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let mut fonts = FontSystem::new();
-                        let g = crate::book::SheetGrid::from_sheet(wb, sheet, &mut fonts);
+                        let mut g = crate::book::SheetGrid::from_sheet(wb, sheet, &mut fonts);
+                        g.show_exact(wb, sheet);
                         let charts: Vec<ChartView> = wb
                             .charts(sheet)
                             .into_iter()
@@ -835,6 +896,7 @@ mod tests {
 
     use super::*;
     use crate::grid::DemoSource;
+    use ppew_core::display_list::Glyph;
 
     fn ax(n: usize, w: f32) -> Axis {
         Axis::new(n, w, &[])
@@ -1562,6 +1624,48 @@ mod tests {
             let t = String::from_utf8_lossy(&o.stdout);
             assert!(t.contains("CHARTTITLE"), "{t}");
         }
+    }
+
+    #[test]
+    fn own_dots_replaces_the_mark_glyph_with_a_circle_over_the_digit() {
+        let glyph = |x: f32, advance: f32, text_range: Range<usize>| Glyph {
+            id: 1,
+            x,
+            y: 0.0,
+            advance,
+            text_range,
+        };
+        let mut list = DisplayList {
+            items: vec![DisplayItem::Glyphs {
+                font: FontId(0),
+                size: 10.0,
+                color: Color::BLACK,
+                origin: Point { x: 100.0, y: 50.0 },
+                text: "3\u{307}".into(),
+                glyphs: vec![glyph(0.0, 6.0, 0..1), glyph(6.0, 0.0, 1..3)],
+                variations: Vec::new(),
+                synthetic_bold: false,
+                skew: None,
+            }],
+            ..DisplayList::default()
+        };
+        own_dots(&mut list);
+        let [
+            DisplayItem::Glyphs { glyphs, .. },
+            DisplayItem::Fill { path, .. },
+        ] = &list.items[..]
+        else {
+            panic!("{:?}", list.items);
+        };
+        assert_eq!(glyphs.len(), 1);
+        // 数字の中央（103）の、下の線（50）より字の高さ分だけ上。
+        let PathEl::MoveTo(p) = path.0[0] else {
+            panic!();
+        };
+        assert!(
+            (p.x - 103.7).abs() < 0.01 && (p.y - 41.4).abs() < 0.01,
+            "{p:?}"
+        );
     }
 
     #[test]

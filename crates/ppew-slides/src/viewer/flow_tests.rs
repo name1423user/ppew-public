@@ -1942,6 +1942,12 @@ fn a_sheets_table_pastes_with_its_look_and_survives_reopening() {
         .expect("表");
     let cell = &found.rows[0].cells[0];
     assert_eq!((found.column_widths.len(), cell.grid_span), (2, 2));
+    // 100pt 幅の表は、上限の 4 倍に大きくする（字も同じ倍率）
+    assert_eq!(
+        found.column_widths.iter().map(|w| w.0).sum::<i64>(),
+        400 * 12_700
+    );
+    assert_eq!(cell.text.paragraphs[0].runs[0].props.size, 4400);
     assert!(matches!(cell.fill, Some(Fill::Solid(_))));
     assert!(cell.borders.iter().all(Option::is_some));
     let run = &cell.text.paragraphs[0].runs[0];

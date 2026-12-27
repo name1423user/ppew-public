@@ -29,6 +29,8 @@ pub const FILL_MARK: u32 = 0x6b7075;
 pub const FREEZE_LINE: u32 = 0x80868b;
 /// 未対応の関数のセルの角の印（橙。選択の色・つまみと分ける）。
 pub const UNSUPPORTED_MARK: u32 = 0xb35c00;
+/// 正確に見せるの、丸めの食い違いの「！」の地（白い字が読める赤茶）。
+pub const EXACT_MARK: u32 = 0xa33d00;
 /// 前の版をのぞくで、いまと違うセルの枠（白いセルの上で見える橙）。
 pub const VERSION_MARK: u32 = 0xd9480f;
 /// 範囲選択の塗り・選んだ見出し。
@@ -126,7 +128,13 @@ mod tests {
     #[test]
     fn cell_surface_colors_are_visible_on_white() {
         let white = rgb(CELL_BG);
-        for c in [CELL_SELECT, FILL_MARK, FREEZE_LINE, UNSUPPORTED_MARK] {
+        for c in [
+            CELL_SELECT,
+            FILL_MARK,
+            FREEZE_LINE,
+            UNSUPPORTED_MARK,
+            EXACT_MARK,
+        ] {
             assert!(contrast(rgb(c), white) >= 3.0, "{c:06x}");
         }
         assert!(contrast(CELL_NOTE, white) >= 4.5);
