@@ -1043,3 +1043,24 @@ fn format_edit_merge_cell_count_limit() {
     );
     assert!(!wb.can_undo());
 }
+
+/// 引用符なしの「¥」の書式（xlsxwriter などが書く）。表示・コピー・TEXT に「#VALUE!」が出ない。
+#[test]
+fn unquoted_yen_format_shows_and_copies_numbers() {
+    let mut wb = ppew_sml::new_workbook().unwrap();
+    wb.set_input(0, 1, 1, "2707").unwrap();
+    wb.set_input(0, 1, 2, "=A1*110").unwrap();
+    wb.set_input(0, 1, 3, "=TEXT(A1,\"¥#,##0\")").unwrap();
+    wb.apply(fmt(
+        (1, 1, 1, 2),
+        FormatChange {
+            num_fmt: Some("¥#,##0".into()),
+            ..Default::default()
+        },
+    ))
+    .unwrap();
+    assert_eq!(
+        wb.copy_text(0, (1, 1, 1, 3)),
+        "¥2,707\t¥297,770\t¥2,707\r\n"
+    );
+}

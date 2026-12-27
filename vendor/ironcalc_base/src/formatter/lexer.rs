@@ -568,6 +568,9 @@ impl Lexer {
                     }
                     Token::General
                 }
+                // PPEW: Excel は ¥ や「円」「年」などを引用符なしでそのまま出す
+                '&' => Token::Literal(x),
+                _ if !x.is_ascii() => Token::Literal(x),
                 _ => {
                     self.set_error(&format!("Unexpected character: {x}"));
                     Token::ILLEGAL
