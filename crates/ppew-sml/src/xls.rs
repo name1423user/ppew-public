@@ -29,8 +29,13 @@ fn import(bytes: &[u8]) -> Result<Workbook, OpenError> {
     let mut warnings: Vec<String> = doc.warnings().to_vec();
     warnings.extend(doc.notices().iter().cloned());
     let has_images = !doc.images().is_empty();
+    let (formats, date1904) = number_formats(bytes);
+    if date1904 {
+        warnings.push("1904年起点の日付のブックです。日付が4年と1日ずれて表示されます".into());
+    }
     build(
         &doc.sheets,
+        &formats,
         warnings,
         has_images,
         doc.has_macros(),
@@ -38,9 +43,71 @@ fn import(bytes: &[u8]) -> Result<Workbook, OpenError> {
     )
 }
 
+/// ブック全体の記録から、XF（セルの `ixfe`）ごとの表示形式と、1904年起点かを読む。
+/// 読めなければ空（値はそのまま出る）。office_oxide は表示形式の文字を公開していない。
+fn number_formats(bytes: &[u8]) -> (Vec<String>, bool) {
+    let stream = CfbReader::new(Cursor::new(bytes)).ok().and_then(|mut c| {
+        c.open_stream("Workbook")
+            .or_else(|_| c.open_stream("Book"))
+            .ok()
+    });
+    stream.map_or_else(Default::default, |s| parse_formats(&s))
+}
+
+fn parse_formats(mut stream: &[u8]) -> (Vec<String>, bool) {
+    let u16_at = |d: &[u8], i: usize| d.get(i..i + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let (mut custom, mut xfs, mut date1904, mut biff8) = (Vec::new(), Vec::new(), false, true);
+    while let (Some(kind), Some(len)) = (u16_at(stream, 0), u16_at(stream, 2)) {
+        let Some(data) = stream.get(4..4 + usize::from(len)) else {
+            break;
+        };
+        stream = &stream[4 + data.len()..];
+        match kind {
+            0x0809 => biff8 = u16_at(data, 0) == Some(0x0600),
+            // ブック全体の記録はここまで（後はシート）
+            0x000A => break,
+            0x0022 => date1904 = u16_at(data, 0) == Some(1),
+            0x00E0 => xfs.push(u16_at(data, 2).unwrap_or(0)),
+            0x041E => {
+                let code = if biff8 {
+                    data.get(4).and_then(|&flags| {
+                        let n = usize::from(u16_at(data, 2)?);
+                        if flags & 1 == 0 {
+                            Some(data.get(5..5 + n)?.iter().map(|&b| char::from(b)).collect())
+                        } else {
+                            let wide: Vec<u16> = (0..n)
+                                .map(|i| u16_at(data, 5 + 2 * i))
+                                .collect::<Option<_>>()?;
+                            Some(String::from_utf16_lossy(&wide))
+                        }
+                    })
+                } else {
+                    // BIFF5 は日本語版なら Shift_JIS
+                    data.get(2)
+                        .and_then(|&n| data.get(3..3 + usize::from(n)))
+                        .map(|b| encoding_rs::SHIFT_JIS.decode(b).0.into_owned())
+                };
+                if let (Some(id), Some(code)) = (u16_at(data, 0), code) {
+                    custom.push(ironcalc::base::types::NumFmt {
+                        num_fmt_id: i32::from(id),
+                        format_code: code,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    let codes = xfs
+        .iter()
+        .map(|&id| ironcalc::base::number_format::get_num_fmt(i32::from(id), &custom))
+        .collect();
+    (codes, date1904)
+}
+
 /// 読めたシートを IronCalc に入れる（上限はテストで小さくできる）。
 fn build(
     sheets: &[Sheet],
+    formats: &[String],
     mut warnings: Vec<String>,
     has_images: bool,
     has_macros: bool,
@@ -92,6 +159,20 @@ fn build(
                     }
                 };
                 done.map_err(OpenError::Xls)?;
+                let code = matches!(v, CellValue::Number(_))
+                    .then(|| {
+                        let xf = s.xf.get(r as usize - 1)?.get(c as usize - 1)?;
+                        formats.get(usize::from(*xf))
+                    })
+                    .flatten()
+                    .filter(|f| !f.eq_ignore_ascii_case("general"));
+                if let Some(code) = code {
+                    let mut style = model.get_style_for_cell(i, r, c).map_err(OpenError::Xls)?;
+                    style.num_fmt.clone_from(code);
+                    model
+                        .set_cell_style(i, r, c, &style)
+                        .map_err(OpenError::Xls)?;
+                }
             }
         }
     }
@@ -113,7 +194,7 @@ fn build(
         warnings.push("マクロは取り込まず、実行もしません".into());
     }
     warnings.push("数式は計算結果の値だけを取り込みました".into());
-    warnings.push("文字・数値の書式（日付・色・罫線・幅など）は取り込めませんでした".into());
+    warnings.push("文字の書式（色・罫線・幅など）は取り込めませんでした".into());
     warnings.push("保存は .xlsx で別名保存になります".into());
     Ok(Workbook {
         save_target: Default::default(),
@@ -158,7 +239,7 @@ mod tests {
     }
 
     fn run(sheets: &[Sheet], l: &SmlLimits) -> Result<Workbook, OpenError> {
-        build(sheets, Vec::new(), false, false, l)
+        build(sheets, &[], Vec::new(), false, false, l)
     }
 
     #[test]
@@ -229,6 +310,7 @@ mod tests {
         b.comments = vec![note; 5];
         let wb = build(
             &[a, b],
+            &[],
             vec!["壊れ".into()],
             true,
             true,
@@ -253,7 +335,7 @@ mod tests {
                 "画像は取り込めませんでした",
                 "マクロは取り込まず、実行もしません",
                 "数式は計算結果の値だけを取り込みました",
-                "文字・数値の書式（日付・色・罫線・幅など）は取り込めませんでした",
+                "文字の書式（色・罫線・幅など）は取り込めませんでした",
                 "保存は .xlsx で別名保存になります",
             ]
         );
@@ -267,9 +349,48 @@ mod tests {
             wb.warnings(),
             [
                 "数式は計算結果の値だけを取り込みました",
-                "文字・数値の書式（日付・色・罫線・幅など）は取り込めませんでした",
+                "文字の書式（色・罫線・幅など）は取り込めませんでした",
                 "保存は .xlsx で別名保存になります",
             ]
         );
+    }
+
+    fn record(kind: u16, data: &[u8]) -> Vec<u8> {
+        let mut out = kind.to_le_bytes().to_vec();
+        out.extend((data.len() as u16).to_le_bytes());
+        out.extend(data);
+        out
+    }
+
+    #[test]
+    fn number_formats_follow_the_xf_records() {
+        let mut yen = vec![164, 0, 6, 0, 1];
+        yen.extend("¥#,##0".encode_utf16().flat_map(u16::to_le_bytes));
+        let stream = [
+            record(0x0809, &[0, 6]),
+            record(0x041E, &yen),
+            record(0x00E0, &[0, 0, 0, 0]),
+            record(0x00E0, &[0, 0, 164, 0]),
+            record(0x00E0, &[0, 0, 31, 0]),
+            record(0x000A, &[]),
+        ]
+        .concat();
+        let (codes, date1904) = parse_formats(&stream);
+        assert_eq!(codes, ["general", "¥#,##0", "yyyy\"年\"m\"月\"d\"日\""]);
+        assert!(!date1904);
+
+        let mut a = sheet("A", vec![vec![n(45000.0), n(1234.0)]]);
+        a.xf = vec![vec![2, 1]];
+        let wb = build(
+            &[a],
+            &codes,
+            Vec::new(),
+            false,
+            false,
+            &SmlLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(wb.cell_text(0, 1, 1), "2023年3月15日");
+        assert_eq!(wb.cell_text(0, 1, 2), "¥1,234");
     }
 }

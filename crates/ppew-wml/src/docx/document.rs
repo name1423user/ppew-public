@@ -59,8 +59,12 @@ pub(super) fn parse_document_marks(
     let mut doc = Document::default();
     let mut cx = Collect::default();
     let (body, fonts) = (&mut doc.body, &mut doc.fonts);
+    let wrapped = &mut doc.body_wrapped;
     let mut take = |n: Node| {
-        body.push(parse_block(body.len(), &n, part, &mut cx));
+        let i = body.len();
+        let inner = sdt_paragraphs(std::slice::from_ref(&n), part, &mut cx);
+        wrapped.extend(inner.into_iter().map(|(_, p)| (i, p)));
+        body.push(parse_block(i, &n, part, &mut cx));
         collect_fonts(&n, fonts);
     };
     if let Some(r) = parse_tree_taking(xml, budget, Some(&mut take))? {
@@ -599,12 +603,13 @@ pub(super) fn sdt_paragraphs(
     part: &str,
     cx: &mut Collect,
 ) -> Vec<(usize, Paragraph)> {
+    // shortcut: コントロールの中の表は、セルの段落を順に並べて出す。
     fn walk(n: &Node, source: &Source, cx: &mut Collect, out: &mut Vec<(usize, Paragraph)>) {
-        for c in n.child("sdtContent").iter().flat_map(|c| &c.children) {
+        for c in &n.children {
             match c.name.as_str() {
                 "p" => out.push((source.index, parse_paragraph(c, source.clone(), cx))),
-                "sdt" => walk(c, source, cx, out),
-                _ => {}
+                "sdtPr" | "sdtEndPr" | "tblPr" | "tblGrid" | "trPr" | "tcPr" => {}
+                _ => walk(c, source, cx, out),
             }
         }
     }

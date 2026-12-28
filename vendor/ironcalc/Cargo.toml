@@ -1,0 +1,52 @@
+# crates.io の ironcalc 0.9.1 の写し。PPEW.md を読む。
+[package]
+edition = "2021"
+name = "ironcalc"
+version = "0.9.1"
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "The democratization of spreadsheets"
+homepage = "https://www.ironcalc.com"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ironcalc/ironcalc/"
+
+[features]
+mock_time = ["ironcalc_base/mock_time"]
+
+[lib]
+name = "ironcalc"
+path = "src/lib.rs"
+
+[dependencies.bitcode]
+version = "0.6.9"
+
+[dependencies.chrono]
+version = "0.4"
+
+[dependencies.ironcalc_base]
+version = "0.9"
+
+[dependencies.itertools]
+version = "0.15"
+
+[dependencies.quick-xml]
+version = "0.42"
+
+[dependencies.serde]
+version = "1.0"
+features = ["derive"]
+
+[dependencies.serde_json]
+version = "1.0"
+
+[dependencies.thiserror]
+version = "2.0"
+
+[dependencies.zip]
+version = "9.0.5"
+features = ["deflate"]
+default-features = false

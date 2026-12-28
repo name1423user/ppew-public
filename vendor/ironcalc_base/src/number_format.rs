@@ -78,12 +78,33 @@ pub fn get_num_fmt(num_fmt_id: i32, num_fmts: &[NumFmt]) -> String {
             return num_fmt.format_code.clone();
         }
     }
+    // PPEW: ids whose meaning depends on the locale, as Japanese Excel shows them (ECMA-376
+    // §18.8.30, ja-jp). Japanese files use them without a `numFmt` of their own.
+    if let Some(code) = japanese_num_fmt(num_fmt_id) {
+        return code.to_string();
+    }
     // Return one of the default ones
     if num_fmt_id < DEFAULT_NUM_FMTS.len() as i32 {
         return DEFAULT_NUM_FMTS[num_fmt_id as usize].to_string();
     }
     // Return general
     DEFAULT_NUM_FMTS[0].to_string()
+}
+
+fn japanese_num_fmt(id: i32) -> Option<&'static str> {
+    Some(match id {
+        14 => "yyyy/m/d",
+        22 => "yyyy/m/d h:mm",
+        27 | 36 | 50 | 57 => "[$-411]ge.m.d",
+        28 | 29 | 51 | 54 | 58 => "[$-411]ggge\"年\"m\"月\"d\"日\"",
+        30 => "m/d/yy",
+        31 => "yyyy\"年\"m\"月\"d\"日\"",
+        32 => "h\"時\"mm\"分\"",
+        33 => "h\"時\"mm\"分\"ss\"秒\"",
+        34 | 52 | 55 => "yyyy\"年\"m\"月\"",
+        35 | 53 | 56 => "m\"月\"d\"日\"",
+        _ => return None,
+    })
 }
 
 pub fn get_new_num_fmt_index(num_fmts: &[NumFmt]) -> i32 {

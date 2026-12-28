@@ -61,6 +61,7 @@ impl<'a> CaretMap<'a> {
             _ => None,
         });
         let in_layout = body.glyphs.iter().enumerate();
+        let in_layout = in_layout.filter(|(k, _)| !body.frozen.contains(k));
         let paras = in_layout
             .filter_map(|(k, g)| Some((k, g.as_ref()?)))
             .zip(in_doc)

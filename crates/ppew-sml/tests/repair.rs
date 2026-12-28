@@ -133,3 +133,38 @@ fn unreadable_formulas_keep_saved_values() {
     assert_eq!(wb.cell_text(0, 1, 3), "3");
     assert_eq!(wb.cell_text(0, 1, 4), "1");
 }
+
+/// .NET の道具の形（要素に接頭辞が付く）は、保存もできる。
+#[test]
+fn prefixed_sheet_can_be_saved() {
+    let plain = book(None, ROWS);
+    let mut zip = zip::ZipArchive::new(Cursor::new(plain)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i).unwrap();
+        let name = f.name().unwrap().to_string();
+        let mut body = String::new();
+        std::io::Read::read_to_string(&mut f, &mut body).unwrap();
+        if name == "xl/worksheets/sheet1.xml" {
+            body = format!(
+                r#"<x:worksheet xmlns:x="{NS}"><x:sheetData><x:row r="1"><x:c r="A1"><x:v>1</x:v></x:c><x:c r="B1"><x:v>2</x:v></x:c></x:row></x:sheetData></x:worksheet>"#
+            );
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(body.as_bytes()).unwrap();
+    }
+    round_trip(&out.finish().unwrap().into_inner());
+}
+
+/// ふりがな（rPh）はセルの値に入れない（Excel で日本語を打つと付く）。
+#[test]
+fn phonetic_runs_are_not_part_of_the_text() {
+    let ph = r#"<rPh sb="0" eb="2"><t>ジンコウ</t></rPh><phoneticPr fontId="1"/>"#;
+    let rows = format!(
+        r#"<row r="1"><c r="A1" t="inlineStr"><is><t>人口</t>{ph}</is></c><c r="B1" t="inlineStr"><is><r><t>人</t></r><r><t>口</t></r>{ph}</is></c></row>"#
+    );
+    let wb = open_bytes(&book(None, &rows)).unwrap();
+    assert_eq!(wb.cell_text(0, 1, 1), "人口");
+    assert_eq!(wb.cell_text(0, 1, 2), "人口");
+}

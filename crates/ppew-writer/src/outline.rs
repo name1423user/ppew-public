@@ -37,7 +37,10 @@ pub fn headings(doc: &Document) -> Vec<Heading> {
     let mut block = 0;
     for b in &doc.body {
         match b {
-            Block::Other(_) => continue,
+            Block::Other(_) => {
+                block += laid_blocks(doc, b);
+                continue;
+            }
             Block::Paragraph(p) => {
                 let level = heading_level(doc, p);
                 if let Some(level) = level {
@@ -60,12 +63,18 @@ pub fn current(headings: &[Heading], caret_block: usize) -> Option<usize> {
     headings.iter().rposition(|h| h.block <= caret_block)
 }
 
-/// 本文の番号 → ページ割りのブロック番号（`Other` を除いた通し番号。`PageView::page_of_block` に渡す）。
+/// 本文のブロック1つが、ページの割り付けで占めるブロックの数。
+pub(crate) fn laid_blocks(doc: &Document, b: &Block) -> usize {
+    match b {
+        Block::Other(s) => doc.body_wrapped.iter().filter(|w| w.0 == s.index).count(),
+        _ => 1,
+    }
+}
+
+/// 本文の番号 → ページ割りのブロック番号（`PageView::page_of_block` に渡す）。
 pub fn page_block(doc: &Document, body: usize) -> usize {
-    doc.body[..body.min(doc.body.len())]
-        .iter()
-        .filter(|b| !matches!(b, Block::Other(_)))
-        .count()
+    let body = body.min(doc.body.len());
+    doc.body[..body].iter().map(|b| laid_blocks(doc, b)).sum()
 }
 
 #[cfg(test)]
