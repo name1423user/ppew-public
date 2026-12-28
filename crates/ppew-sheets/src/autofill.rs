@@ -80,6 +80,7 @@ impl Book {
     fn fill_allowed(&self) -> bool {
         self.doc.is_some()
             && !self.reader
+            && self.cells_in_reach()
             && self.edit.is_none()
             && self.field.is_none()
             && self.sel.whole.is_none()

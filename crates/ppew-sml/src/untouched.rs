@@ -24,14 +24,17 @@ pub(crate) struct Untouched<'a> {
 
 impl<'a> Untouched<'a> {
     pub(crate) fn new(wb: &'a Workbook, original: &'a [u8], map: &'a SheetMap) -> Self {
-        // 行・列・シートを消すと、消えたマスに依存していた式が今の式からは分からない
-        let deleted = wb.structures().iter().any(|st| !st.insert)
-            || map.renames.iter().any(|(_, now)| now.is_empty());
+        // シートを消すと、消えたマスに依存していた式が今の式からは分からない
+        let deleted = map.renames.iter().any(|(_, now)| now.is_empty());
         Untouched {
             wb,
             original,
             map,
-            affected: (!deleted).then(|| wb.model.affected_by(&wb.changed_inputs())),
+            affected: (!deleted).then(|| {
+                let mut a = wb.model.affected_by(&wb.changed_inputs());
+                a.certain.extend(wb.lost_readers());
+                a
+            }),
             compare_all: map.changed
                 || wb.structure_changed()
                 || !wb.stale_names(&map.stale).is_empty()

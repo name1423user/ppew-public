@@ -1112,6 +1112,9 @@ impl Book {
     /// Delete（編集していない）: 選んだセル（範囲なら全部）を空にする。もともと空のセルは触らない。
     /// 1 回の操作（元に戻すも 1 歩、再計算も 1 回）。弾かれたら何も変えず通知に出す。
     pub fn clear_selection(&mut self) {
+        if !self.cells_in_reach() {
+            return;
+        }
         let rect = self.sel.rect(self.state.sel);
         let sheet = self.active;
         let src = self.src();
@@ -1436,6 +1439,9 @@ impl Book {
     /// 合計: 1つのセルを選んでいれば、そこに式を入れ始める。範囲なら下のセル（横1行なら右のセル）に。
     /// 入れる先に値があるとき・表の外のときは、入れずに知らせる。
     pub fn auto_sum(&mut self, vp: (f32, f32)) {
+        if !self.cells_in_reach() {
+            return;
+        }
         let r = self.sel.rect(self.state.sel);
         let name = |row: usize, col: usize| format!("{}{}", crate::grid::col_name(col), row + 1);
         let (at, formula) = if r.is_single() {

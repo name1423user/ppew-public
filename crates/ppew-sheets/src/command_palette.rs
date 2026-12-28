@@ -915,6 +915,7 @@ impl Ctx {
 }
 
 pub const NOT_EDITABLE: &str = "この表は編集できません";
+pub const OBJECT_SELECTED: &str = "グラフや写真を選んでいる間は使えません（Esc で外せます）";
 pub const NO_CHART: &str = "グラフを選んでから使ってください";
 pub const WHILE_EDITING: &str = "セルの編集中は使えません";
 
@@ -971,6 +972,23 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
     }
     if matches!(cmd, Command::Versions | Command::CopyLink) && !ctx.has_file {
         return Err(NO_FILE);
+    }
+    let writes_cells = cmd.format_cmd().is_some()
+        || matches!(
+            cmd,
+            Command::FontStep(_)
+                | Command::Decimals(_)
+                | Command::AutoSum
+                | Command::FillDown
+                | Command::FillRight
+                | Command::SortAsc
+                | Command::SortDesc
+                | Command::SortRun
+                | Command::Struct(_)
+                | Command::AddPivot
+        );
+    if ctx.chart && writes_cells {
+        return Err(OBJECT_SELECTED);
     }
     if let Some(f) = cmd.format_cmd() {
         let Some(ins) = &ctx.ins else {

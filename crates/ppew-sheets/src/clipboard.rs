@@ -192,7 +192,7 @@ impl Book {
     /// 選んだ範囲をコピー（`cut` なら切り取り）して点線を付け、クリップボードに書く文字を返す。
     /// 編集できない本・編集中は何もしない。
     pub fn copy(&mut self, cut: bool) -> Option<String> {
-        if self.edit.is_some() || self.field.is_some() {
+        if self.edit.is_some() || self.field.is_some() || (cut && !self.cells_in_reach()) {
             return None;
         }
         let doc = self.doc.as_ref()?;
@@ -226,7 +226,7 @@ impl Book {
     /// 断られたら文言を通知に出す。貼ったら true。
     pub fn paste(&mut self, clip: Option<String>, kind: PasteKind) -> bool {
         // グラフ・写真を選んでいる間は、見えていない有効セルへ貼らない
-        if self.chart_sel.is_some() {
+        if !self.cells_in_reach() {
             return false;
         }
         self.leave_field();

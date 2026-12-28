@@ -184,9 +184,9 @@ fn inserted_rows_move_the_saved_values() {
     assert_eq!(now, ["6", "60", "5", "5", "10", "11"]);
 }
 
-/// 消した行に依存していた式は今の式から分からないので、全部を新しい値にする。
+/// 行を消すと、消したマスを読んでいた式だけが新しい値になる。ほかは元の保存値のまま。
 #[test]
-fn deleted_rows_refresh_everything() {
+fn deleted_rows_refresh_only_what_read_them() {
     let out = edit(&sample(), |wb| {
         wb.apply(Edit::DeleteRows {
             sheet: 0,
@@ -195,9 +195,13 @@ fn deleted_rows_refresh_everything() {
         })
         .expect("delete");
     });
+    // 1行目の A1 を読んでいた式（旧 C2 = 今の C1）と、その先
     assert_eq!(value(&out, 1, "C1"), "#REF!");
-    assert_eq!(value(&out, 1, "E5"), "5");
-    assert_eq!(value(&out, 2, "B1"), "4");
+    assert_eq!(value(&out, 2, "A1"), "#REF!");
+    // A2（今の A1）だけを読む式は、計算できなくても元のまま
+    assert_eq!(cached(&out, 1, "E1"), ("str".into(), "old".into()));
+    assert_eq!(value(&out, 1, "E3"), "999");
+    assert_eq!(value(&out, 2, "B1"), "999");
 }
 
 #[test]
