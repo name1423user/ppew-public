@@ -17,7 +17,7 @@ use ppew_pdfcore::load::{
 use ppew_pdfcore::model::Entry;
 use ppew_pdfcore::outline::{OutlineItem, OutlineOptions, outline as read_outline};
 use ppew_pdfcore::render::{PageGeometry, RenderedPage, page_geometry, page_size, render_page};
-use ppew_pdfcore::save::{Annotation, load_annotations, load_annotations_with_password};
+use ppew_pdfcore::save::{Annotation, load_annotations_for_view};
 use ppew_pdfcore::search::{SearchHit, SearchOptions, search as search_pdf};
 use ppew_pdfcore::text_edit::{TextLine, page_text_blocks_with_invisible};
 use zeroize::Zeroizing;
@@ -170,11 +170,8 @@ fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc
     // 注釈（lopdf で全体を読む）と hayro の解釈は互いに要らないので、並べて読む。
     let (annotations, pdf) = std::thread::scope(|s| {
         let read = || {
-            match &password {
-                Some(p) => load_annotations_with_password(&bytes, p, &limits),
-                None => load_annotations(&bytes, &limits),
-            }
-            .unwrap_or_default()
+            let password = password.as_ref().map(|p| p.as_str());
+            load_annotations_for_view(&bytes, password, &limits).unwrap_or_default()
         };
         let handle = std::thread::Builder::new().spawn_scoped(s, read);
         let pdf = match &password {
@@ -188,8 +185,15 @@ fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc
         };
         (annotations, pdf)
     });
-    let pdf = pdf?;
-    let pdf = Arc::new(pdf);
+    let (annotations, copy) = annotations;
+    let pdf = Arc::new(pdf?);
+    // 見た目の無い注釈がある文書は、補った写しを描く（検索・文字の選択は元のまま）。
+    let drawn = copy
+        .and_then(|c| match &password {
+            None => open_hayro(c, "", &limits).ok(),
+            Some(p) => open_hayro_with_password(c, p.clone(), &limits).ok(),
+        })
+        .map_or_else(|| Arc::clone(&pdf), Arc::new);
     let mut sizes = Vec::new();
     let mut geoms = Vec::new();
     for i in 0..pdf.pages().len() {
@@ -200,7 +204,7 @@ fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc
     if sizes.is_empty() {
         return Err(PasswordError::Open(OpenError::Invalid));
     }
-    let (p, lp) = (Arc::clone(&pdf), Arc::clone(&pdf));
+    let (p, lp) = (drawn, Arc::clone(&pdf));
     let text_lines: Arc<TextLinesFn> = Arc::new(move |i| {
         let blocks = page_text_blocks_with_invisible(&lp, i, &Limits::default())?;
         Ok(blocks.into_iter().flat_map(|b| b.lines).collect())
