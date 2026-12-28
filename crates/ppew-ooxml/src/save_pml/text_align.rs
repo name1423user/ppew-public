@@ -125,18 +125,6 @@ fn text_len(p: &Paragraph) -> usize {
     p.runs.iter().map(|r| r.text.chars().count()).sum()
 }
 
-/// 文字の範囲の書式がどれも同じならそれを返す。
-fn same_props(p: &Paragraph, start: usize, len: usize) -> bool {
-    let mut at = 0;
-    let mut first = None;
-    p.runs.iter().all(|r| {
-        let end = at + r.text.chars().count();
-        let hit = at < start + len && end > start;
-        at = end;
-        !hit || *first.get_or_insert(&r.props) == &r.props
-    })
-}
-
 /// 新しい段落 `now` の書き方を、元の段落（`base` と要素 `raws`）から決める。
 pub(super) fn plan(
     base: &[Paragraph],
@@ -274,9 +262,7 @@ fn gap(
         let (Some((e, props)), Some(&(_, q, at))) = (t.field, j.and_then(|j| cur.get(j))) else {
             continue;
         };
-        if !same_props(&now[q], at, t.text.len()) {
-            return Err(LOST);
-        }
+        // 欄は1かたまりなので、途中で書式が分かれていても先頭の書式で欄ごと残す（保存を断らない）。
         if let Some(Plan::Build { keep, .. }) = plans.get_mut(q) {
             keep.fields
                 .push((at, t.text.len(), e.clone(), props.clone()));

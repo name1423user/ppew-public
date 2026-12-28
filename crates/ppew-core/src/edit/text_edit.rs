@@ -204,9 +204,11 @@ pub fn split_paragraph_op(
     let mut second = p.clone();
     if let Some(last) = head.last() {
         second.end_props = last.props.clone();
+        second.end_props.slide_number = None;
     }
     if let Some(first) = p.runs.first().filter(|_| head.is_empty()) {
         p.end_props = first.props.clone();
+        p.end_props.slide_number = None;
     }
     p.runs = head;
     second.runs = tail;

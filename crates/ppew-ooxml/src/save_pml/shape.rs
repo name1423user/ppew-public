@@ -2001,13 +2001,10 @@ mod tests {
         // フィールドの文字を自分で直したら普通の文字になる
         let out = write(vec![para(&["p.4 on 2026/12/26"]), second.clone()]).unwrap();
         assert!(!out.contains(NUM) && out.contains(DATE), "{out}");
-        // フィールドの一部だけ書式を変えると残せないので断る
+        // フィールドの一部だけ書式を変えても、欄ごと残して保存する
         let mut half = para(&["p.3 on 2026", "/12/26"]);
         half.runs[1].props.bold = true;
-        assert!(matches!(
-            write(vec![half, second]),
-            Err(SaveError::Unsupported(_))
-        ));
+        check(&write(vec![half, second]).unwrap());
     }
 
     #[test]

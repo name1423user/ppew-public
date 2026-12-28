@@ -137,9 +137,9 @@ impl Slideshow {
                 .background_executor()
                 .spawn(async move {
                     let mut fonts = fonts.lock().unwrap_or_else(|e| e.into_inner());
-                    let slide = pres.slides.get(i)?;
+                    let slide = pres.shown_slide(i)?;
                     Some(
-                        super::layers(slide)
+                        super::layers(&slide)
                             .into_iter()
                             .map(|(id, s)| {
                                 let rect = s.shapes.first().map(|s| s.transform.rect);

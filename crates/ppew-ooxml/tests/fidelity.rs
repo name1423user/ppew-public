@@ -330,3 +330,59 @@ fn theme_background_picture_is_read_from_the_theme() {
     };
     assert_eq!(&i.data[..], b"THEME");
 }
+
+#[test]
+fn slide_number_field_shows_the_current_position() {
+    let src = std::fs::read(common::fixture("basic.pptx")).unwrap();
+    let edit: Edit = ("ppt/slides/slide1.xml", |s| {
+        let at = s.find("<a:r>").unwrap();
+        let field = "<a:fld id=\"{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}\" type=\"slidenum\"><a:t>9</a:t></a:fld>";
+        format!("{}{field}{}", &s[..at], &s[at..])
+    });
+    let bytes = patch_zip(&src, &[edit]);
+    let pkg = open_package_bytes(bytes, &Limits::default()).unwrap();
+    let pres = load_presentation(&pkg).unwrap();
+    let text = |slide: &ppew_core::model::Slide| {
+        format!("{:?}", slide.shapes).matches("text: \"1\"").count()
+    };
+    assert_eq!(text(&pres.slides[0]), 0);
+    assert_eq!(text(&pres.shown_slide(0).unwrap()), 1);
+    // 保存ではファイルの欄を書き換えない。
+    let saved = save_presentation_to_vec(&pkg, &pres, &pres).unwrap();
+    let again = open_package_bytes(saved, &Limits::default()).unwrap();
+    assert_eq!(load_presentation(&again).unwrap().slides, pres.slides);
+}
+
+#[test]
+fn formatting_half_of_a_field_still_saves_it() {
+    let src = std::fs::read(common::fixture("basic.pptx")).unwrap();
+    let edit: Edit = ("ppt/slides/slide1.xml", |s| {
+        let at = s.find("<a:r>").unwrap();
+        let field = "<a:fld id=\"{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}\" type=\"datetime1\"><a:t>2026/1/2</a:t></a:fld>";
+        format!("{}{field}{}", &s[..at], &s[at..])
+    });
+    let bytes = patch_zip(&src, &[edit]);
+    let pkg = open_package_bytes(bytes, &Limits::default()).unwrap();
+    let base = load_presentation(&pkg).unwrap();
+    let mut pres = base.clone();
+    'outer: for shape in &mut pres.slides[0].shapes {
+        let ppew_core::model::ShapeKind::Geometry(g) = &mut shape.kind else {
+            continue;
+        };
+        for p in g.text.iter_mut().flat_map(|t| &mut t.paragraphs) {
+            if let Some(i) = p.runs.iter().position(|r| r.text == "2026/1/2") {
+                let mut tail = p.runs[i].clone();
+                p.runs[i].text = "2026".into();
+                tail.text = "/1/2".into();
+                tail.props.bold = !tail.props.bold;
+                p.runs.insert(i + 1, tail);
+                break 'outer;
+            }
+        }
+    }
+    assert_ne!(pres, base);
+    let saved = save_presentation_to_vec(&pkg, &base, &pres).unwrap();
+    let again = open_package_bytes(saved, &Limits::default()).unwrap();
+    let shapes = format!("{:?}", load_presentation(&again).unwrap().slides[0].shapes);
+    assert_eq!(shapes.matches("2026/1/2").count(), 1, "{shapes}");
+}

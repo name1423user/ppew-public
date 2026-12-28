@@ -3,6 +3,7 @@
 //!
 //! 状態（`Phase`、ページ移動、右パネルの開閉 `ui::layout::RightPanel`）は描画と分けてあり、ウィンドウなしでテストできる。
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -804,7 +805,7 @@ impl Viewer {
         let Phase::Ready(doc) = &mut self.phase else {
             return;
         };
-        let (Some(slot), Some(slide)) = (doc.slides.get_mut(i), doc.presentation.slides.get(i))
+        let (Some(slot), Some(slide)) = (doc.slides.get_mut(i), doc.presentation.shown_slide(i))
         else {
             return;
         };
@@ -814,7 +815,7 @@ impl Viewer {
         let (id, version) = (slot.id, slot.version);
         slot.pending = Some(version);
         // 番号は裏の作業中に変わりうるので、その時点の1枚を写して渡す（画像は Arc なので軽い）。
-        let slide = slide.clone();
+        let slide = slide.into_owned();
         let (size, fonts) = (doc.presentation.slide_size, doc.fonts.clone());
         cx.spawn(async move |this, cx| {
             let (list, subs) = cx
@@ -964,6 +965,9 @@ impl Viewer {
             doc.cells = None;
         }
         doc.text_cache = None;
+        let reordered = effects
+            .iter()
+            .any(|e| !matches!(e, Effect::Dirty(_) | Effect::Notes(_)));
         for e in effects {
             let next_id = &mut doc.next_id;
             e.apply_to(
@@ -982,6 +986,14 @@ impl Viewer {
             };
         }
         let count = doc.slides.len();
+        // 並びが変わると番号がずれるので、番号の欄のある枚は描き直す。
+        if reordered {
+            for (i, slot) in doc.slides.iter_mut().enumerate() {
+                if matches!(doc.presentation.shown_slide(i), Some(Cow::Owned(_))) {
+                    slot.version += 1;
+                }
+            }
+        }
         let target = if follow { show } else { None };
         let before = doc.current;
         doc.current = slide_ops::after_delete(target.unwrap_or(doc.current), count);

@@ -142,6 +142,9 @@ fn paragraph(
         props.hyperlink = c
             .path(&["a:rPr", "a:hlinkClick"])
             .and_then(|l| layers.rels.hyperlink(l));
+        if c.name == "a:fld" && c.attr("type") == Some("slidenum") {
+            props.slide_number = Some(text.clone());
+        }
         runs.push(Run { text, props });
     }
     let end_props = resolve(p.child("a:endParaRPr"), fonts);
@@ -238,6 +241,7 @@ fn run_props(chain: &[&Element], cc: &ColorCtx<'_>, fonts: &mut Vec<String>) -> 
         underline: attr("u").is_some_and(|u| u != "none"),
         color,
         hyperlink: None,
+        slide_number: None,
     };
     for f in [&props.latin_font, &props.east_asian_font] {
         if !f.is_empty() && !fonts.contains(f) {

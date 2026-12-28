@@ -180,6 +180,7 @@ fn load_presentation_with(
         slide_size,
         prev_sizes: Vec::new(),
         slides,
+        first_slide_number: pres.attr_i64("firstSlideNum").unwrap_or(1),
         fonts_used: loader.fonts.into_inner(),
         layouts,
         notes_default: notes_default.unwrap_or_else(ppew_core::model::default_notes_body),
@@ -976,6 +977,8 @@ impl<'a> Loader<'a> {
                     for para in &mut text.paragraphs {
                         if let Some(run) = para.runs.first() {
                             para.end_props = run.props.clone();
+                            // 欄そのものは写さない（文字は空から）。
+                            para.end_props.slide_number = None;
                         }
                         para.runs.clear();
                     }

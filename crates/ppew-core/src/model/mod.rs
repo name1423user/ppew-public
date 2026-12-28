@@ -4,6 +4,7 @@
 //! - 各要素は `SourceRef` で元の XML を指す。往復保存で「変えた所だけ書き換える」ために使う。
 //! - 長さは EMU の整数（`Emu`）。丸めで位置をずらさない（AC-007）。
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 /// Office の長さの単位。1インチ = 914400 EMU、1ポイント = 12700 EMU。
@@ -71,6 +72,8 @@ pub struct Presentation {
     /// 元の XML に掛けるのに使う（D-164）。
     pub prev_sizes: Vec<(Emu, Emu)>,
     pub slides: Vec<Slide>,
+    /// 1枚目のスライド番号（`p:presentation/@firstSlideNum`。普通は 1）。
+    pub first_slide_number: i64,
     /// 資料が使っているフォント名（無いフォントの通知に使う。AC-019）。
     pub fonts_used: Vec<String>,
     /// 使えるレイアウト（マスターの順、各マスターの中はレイアウトの順）。.ppt では空。
@@ -83,11 +86,64 @@ pub struct Presentation {
     pub warnings: Vec<LoadWarning>,
 }
 
+impl Presentation {
+    /// `index` 枚目を表示・印刷するときの形。スライド番号の欄を、いまの位置の番号にする。
+    pub fn shown_slide(&self, index: usize) -> Option<Cow<'_, Slide>> {
+        let slide = self.slides.get(index)?;
+        if !slide.shapes.iter().any(has_slide_number) {
+            return Some(Cow::Borrowed(slide));
+        }
+        let number = self.first_slide_number.saturating_add(index as i64);
+        let mut slide = slide.clone();
+        for shape in &mut slide.shapes {
+            set_slide_number(shape, &number.to_string());
+        }
+        Some(Cow::Owned(slide))
+    }
+}
+
+fn has_slide_number(shape: &Shape) -> bool {
+    let body = |t: &TextBody| {
+        let mut runs = t.paragraphs.iter().flat_map(|p| &p.runs);
+        runs.any(|r| r.props.slide_number.is_some())
+    };
+    match &shape.kind {
+        ShapeKind::Geometry(g) => g.text.as_ref().is_some_and(body),
+        ShapeKind::Table(t) => t.rows.iter().flat_map(|r| &r.cells).any(|c| body(&c.text)),
+        ShapeKind::Group { children, .. } => children.iter().any(has_slide_number),
+        _ => false,
+    }
+}
+
+fn set_slide_number(shape: &mut Shape, number: &str) {
+    let body = |t: &mut TextBody| {
+        for run in t.paragraphs.iter_mut().flat_map(|p| &mut p.runs) {
+            if run.props.slide_number.as_ref() == Some(&run.text) {
+                run.text = number.to_owned();
+            }
+        }
+    };
+    match &mut shape.kind {
+        ShapeKind::Geometry(g) => g.text.iter_mut().for_each(body),
+        ShapeKind::Table(t) => {
+            let cells = t.rows.iter_mut().flat_map(|r| &mut r.cells);
+            cells.for_each(|c| body(&mut c.text));
+        }
+        ShapeKind::Group { children, .. } => {
+            children
+                .iter_mut()
+                .for_each(|c| set_slide_number(c, number));
+        }
+        _ => {}
+    }
+}
+
 impl Default for Presentation {
     fn default() -> Self {
         Self {
             slide_size: (Emu::default(), Emu::default()),
             prev_sizes: Vec::new(),
+            first_slide_number: 1,
             slides: Vec::new(),
             fonts_used: Vec::new(),
             layouts: Vec::new(),
@@ -797,6 +853,9 @@ pub struct RunProps {
     pub color: Color,
     /// 文字のハイパーリンク（`a:rPr/a:hlinkClick` の外部の関係先の URL そのまま。AC-027）。
     pub hyperlink: Option<String>,
+    /// スライド番号の欄（`a:fld type="slidenum"`）なら、ファイルに入っていた表示の文字。文字がこのままの間は、
+    /// 表示と印刷でいまの番号にする（[`Presentation::shown_slide`]）。保存では書き換えない。
+    pub slide_number: Option<String>,
 }
 
 impl Default for RunProps {
@@ -810,6 +869,7 @@ impl Default for RunProps {
             underline: false,
             color: Color::BLACK,
             hyperlink: None,
+            slide_number: None,
         }
     }
 }
