@@ -81,7 +81,9 @@ fn incremental_matches_full_evaluation() {
                 1 => String::new(),
                 _ => format!("{}", rnd(12)),
             };
+            let before = values(&m);
             put(&mut m, sheet, row, col, &text);
+            let affected = m.affected_by(&[(sheet, row, col)]);
             m.evaluate_changed(&[(sheet, row, col)]);
             let mut full = Model::from_workbook(m.workbook.clone(), "en").unwrap();
             full.evaluate();
@@ -90,6 +92,16 @@ fn incremental_matches_full_evaluation() {
                 values(&full),
                 "seed {seed} step {step}: {sheet}!R{row}C{col} = {text}"
             );
+            // 値の変わったセルは、必ず `affected_by`（保存で古い値を残さない目印）に入る
+            for (i, (b, a)) in before.iter().zip(values(&m)).enumerate() {
+                let i = i as i32;
+                let (row, col) = (i / (COLS + 2), i % (COLS + 2) + 1);
+                let cell = ((row / (ROWS + 2)) as u32, row % (ROWS + 2) + 1, col);
+                assert!(
+                    *b == a || affected.certain.contains(&cell) || affected.unsure.contains(&cell),
+                    "seed {seed} step {step}: {text} で {b} が {a}"
+                );
+            }
         }
     }
 }

@@ -2633,6 +2633,32 @@ impl Workbook {
         }
     }
 
+    /// `dirty` のうち、書式だけでなく中身も開いた時と違うセル。
+    pub(crate) fn changed_inputs(&self) -> Vec<Pos> {
+        let unstyled = |c: &Option<Cell>| {
+            let mut c = c.clone();
+            c.iter_mut().for_each(|c| c.set_style(0));
+            // 書式だけの空のセルは、セルが無いのと同じ
+            c.filter(|c| !matches!(c, Cell::EmptyCell { .. }))
+        };
+        let same = |p: &Pos| {
+            let base = self.history.base.get(p);
+            // 外部参照の取り直しは、式が同じまま値を変える
+            !self.is_frozen(p.0, p.1, p.2)
+                && base.is_some_and(|b| same_input(&unstyled(b), &unstyled(&slot_cell(self, *p))))
+        };
+        self.dirty.iter().filter(|p| !same(p)).copied().collect()
+    }
+
+    /// 開いた時は配列の式（かそのこぼれた先）だったセルを変えたか。
+    pub(crate) fn array_edited(&self) -> bool {
+        let array = |c: &Option<Cell>| {
+            matches!(c, Some(Cell::ArrayFormula { .. } | Cell::SpillCell { .. }))
+        };
+        let mut dirty = self.dirty.iter();
+        dirty.any(|p| self.history.base.get(p).is_some_and(array))
+    }
+
     /// 列・行の、開いた時の書式番号（書式の操作で初めて触る前。`col` が真なら列 `at`、偽なら行 `at`）。
     pub(crate) fn open_line_style(&self, sheet: u32, col: bool, at: i32) -> Option<i32> {
         let (cols, rows, _) = self.history.fmt_sheets.get(&sheet)?;
