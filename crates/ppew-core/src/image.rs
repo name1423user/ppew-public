@@ -103,6 +103,14 @@ pub fn upright_jpeg(d: &[u8]) -> Option<Vec<u8>> {
 /// 復号器に渡してよい中身。大きさが読めない・上限を超えるものは `None`。
 /// GIF は最初のコマだけにする（画面も PDF も最初のコマしか描かないのに、復号は全コマを持つ）。
 pub fn drawable(d: &[u8]) -> Option<Cow<'_, [u8]>> {
+    if crate::metafile::is_metafile(d) {
+        // 返る中身は BMP・PNG・JPEG なので、下の確かめを1回だけ通る。
+        let picture = crate::metafile::picture(d);
+        if crate::metafile::is_metafile(&picture) {
+            return None;
+        }
+        return drawable(&picture).map(|p| Cow::Owned(p.into_owned()));
+    }
     let (mut w, mut h) = image_pixels(d)?;
     let mut frames = 1;
     let mut out = Cow::Borrowed(d);
