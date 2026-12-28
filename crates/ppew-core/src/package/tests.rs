@@ -819,3 +819,15 @@ fn open_package_shared_failure_keeps_bytes() -> TestResult {
     assert_eq!(back, b"not a zip at all");
     Ok(())
 }
+
+#[test]
+fn read_part_drops_the_bom_of_xml_parts_only() -> TestResult {
+    let data = b"\xEF\xBB\xBF<a/>".to_vec();
+    let pkg = open(build_deflated(&[
+        ("w/a.xml", data.clone()),
+        ("w/a.bin", data.clone()),
+    ])?)?;
+    assert_eq!(pkg.read_part("/w/a.xml")?, b"<a/>");
+    assert_eq!(pkg.read_part("/w/a.bin")?, data);
+    Ok(())
+}
