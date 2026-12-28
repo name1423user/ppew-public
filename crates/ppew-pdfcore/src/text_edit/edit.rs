@@ -729,6 +729,20 @@ fn page_parts(
     })
 }
 
+/// ページの文字（注釈と見えない文字を除く）の、字ごとの数。
+fn letters(data: &[u8], page: usize) -> Result<BTreeMap<char, i64>, SaveError> {
+    // 呼び出し側の上限は直した後の行の分まで見込んでいないので、確かめは既定の上限で読む。
+    let limits = &Limits::default();
+    let pdf = open_hayro(data.to_vec(), "", limits)?;
+    let mut out = BTreeMap::new();
+    for b in super::page_text_blocks(&pdf, page, limits)? {
+        for c in b.lines.iter().flat_map(|l| l.text.chars()) {
+            *out.entry(c).or_default() += 1;
+        }
+    }
+    Ok(out)
+}
+
 /// 1行のブロックの揃えを見るためのページ全体のブロック（2行以上なら読まない）。
 fn margin_blocks(
     data: &[u8],
@@ -1119,6 +1133,23 @@ fn edit_inner(
     }
     content.extend(b"ET Q\n");
     let bytes = append_replacing(data, page, &font, &content, Some(&hidden.content), limits)?;
+    // 字が重なる配置では、隣の字まで消えたり古い字が残ったりする。文字の増減が合わなければ直さない。
+    // （消し切れず不可視で残したときは、別に知らせる。）
+    if !hidden.residue {
+        let mut want = letters(data, page)?;
+        for c in block.lines.iter().flat_map(|l| l.text.chars()) {
+            *want.entry(c).or_default() -= 1;
+        }
+        for c in visible.chars() {
+            *want.entry(c).or_default() += 1;
+        }
+        want.retain(|c, n| *n != 0 && !c.is_whitespace());
+        let mut got = letters(&bytes, page)?;
+        got.retain(|c, n| *n != 0 && !c.is_whitespace());
+        if got != want {
+            return Err(SaveError::Unsupported);
+        }
+    }
     let mut substituted: Vec<char> = Vec::new();
     for c in visible.chars() {
         let known = block.lines.iter().any(|l| l.text.contains(c));

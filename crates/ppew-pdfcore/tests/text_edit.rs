@@ -885,3 +885,25 @@ fn text_edit_new_text_is_not_affected_by_unclosed_state() {
         "{x},{y} {x0},{y0}"
     );
 }
+
+#[test]
+fn text_edit_refuses_when_a_neighbor_would_be_lost() {
+    // LaTeX のロゴのように字が重なる所は、片方を直すと隣も消える。黙って失わないよう断る。
+    let src = fx::text_page(
+        "BT /F1 12 Tf 50 780 Td (L) Tj ET BT /F1 8 Tf 54 782.5 Td (A) Tj \
+         /F1 12 Tf 4 -2.5 Td (TEX) Tj ET\n",
+    );
+    let l = Limits::default();
+    for b in blocks(&src) {
+        let text: String = b.lines.iter().map(|l| l.text.clone()).collect();
+        if let Ok(out) = edit_block(&src, 0, &b, &format!("{text}z"), &l) {
+            let after: String = blocks(&out)
+                .iter()
+                .flat_map(|b| b.lines.iter().map(|l| l.text.clone()))
+                .collect();
+            let mut got: Vec<char> = after.replace(' ', "").chars().collect();
+            got.sort_unstable();
+            assert_eq!(got, ['A', 'E', 'L', 'T', 'X', 'z'], "{text}");
+        }
+    }
+}
