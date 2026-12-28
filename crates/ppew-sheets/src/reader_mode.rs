@@ -106,6 +106,11 @@ impl Book {
         true
     }
 
+    /// マスに書いてよいか。グラフ・写真を選んでいる間は有効セルが画面に出ないので、書く操作は全部これで断る。
+    pub fn cells_in_reach(&self) -> bool {
+        self.chart_sel.is_none()
+    }
+
     /// 打った文字・IME を受けるか: コマンド検索・右パネルの欄（閲覧モードでは検索の欄）と、編集モードのセル（グラフを選んでいる間は除く）。
     /// デモの本（計算のモデルが無い）はコマンド検索だけ。
     pub fn accepts_text(&self) -> bool {
@@ -418,6 +423,56 @@ mod tests {
         assert!(!b.paste(Some("x".into()), PasteKind::All));
         b.chart_sel = None;
         assert!(b.paste(Some("x".into()), PasteKind::All));
+    }
+
+    /// グラフ・写真を選んでいる間は、どの入口からも1マスも変わらない（見えない有効セルに書かない）。
+    #[test]
+    fn selected_object_blocks_every_cell_write() {
+        use crate::format_panel::FormatCmd;
+        use crate::structure::StructCmd;
+        type Op = fn(&mut Book);
+        let ops: [(&str, Op); 6] = [
+            ("delete", |b| b.clear_selection()),
+            ("sum", |b| b.auto_sum(VP)),
+            ("fill", |b| {
+                b.fill_copy(true);
+            }),
+            ("sort", |b| {
+                b.sort_quick(true);
+            }),
+            ("row", |b| {
+                b.run_structure(&StructCmd::DeleteRows);
+            }),
+            ("bold", |b| {
+                b.run_format(&FormatCmd::Toggle(crate::format_panel::Flag::Bold));
+            }),
+        ];
+        for (name, op) in ops {
+            // 選んでいなければ当たる操作であること（試験が空振りしないように）と、選んでいれば当たらないこと
+            for chart in [false, true] {
+                let mut b = book();
+                b.state.sel = (1, 0);
+                b.sel.set_end((3, 0));
+                if name == "sum" || name == "sort" {
+                    // 合計と並べ替えは範囲だと始まらない（下に値がある・確認を聞く）ので、1セルで押す
+                    b.sel.collapse();
+                }
+                if name == "row" {
+                    b.sel.whole = Some(crate::ui_layout::Whole::Rows);
+                }
+                b.chart_sel = chart.then_some(crate::chart_edit::ChartSel {
+                    index: 0,
+                    drag: None,
+                });
+                op(&mut b);
+                // 合計は式の入力を始めるだけ（編集欄が開けば書く入口）
+                let wrote = b.edit.is_some() || b.doc.as_ref().is_some_and(|d| d.wb.can_undo());
+                assert_eq!(wrote, !chart, "{name}");
+                if chart {
+                    assert!(b.copy(true).is_none());
+                }
+            }
+        }
     }
 
     #[test]

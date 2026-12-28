@@ -304,6 +304,10 @@ impl Book {
     /// 操作を当てる。断られたら文言をそのまま通知に出して false。当てたら全シートを描き直す
     /// （表示中を作り直し、選択は新しい大きさに収める）。
     pub(crate) fn apply_structure(&mut self, edit: Edit) -> bool {
+        if !self.cells_in_reach() {
+            self.notice = Some(crate::command_palette::OBJECT_SELECTED.into());
+            return false;
+        }
         let Some(doc) = &mut self.doc else {
             return false;
         };

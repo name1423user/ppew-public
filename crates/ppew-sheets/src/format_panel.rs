@@ -735,6 +735,10 @@ impl Book {
     /// 書式の操作を選んだ範囲に当てる。編集中なら先に確定する（確定できなければ当てない）。
     /// 断られたら文言を通知に出して false。当てたら表示中のシートを全部描き直す。
     pub fn run_format(&mut self, cmd: &FormatCmd) -> bool {
+        if !self.cells_in_reach() {
+            self.notice = Some(crate::command_palette::OBJECT_SELECTED.into());
+            return false;
+        }
         let Some(ins) = self.inspect() else {
             return false;
         };
