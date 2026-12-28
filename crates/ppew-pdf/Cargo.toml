@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 ppew-ui.workspace = true
+ppew-core.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 ppew-pdfcore = { path = "../ppew-pdfcore" }

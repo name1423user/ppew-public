@@ -20,6 +20,25 @@ use crate::{
 /// `(sheet, first row, first column, last row, last column)`
 type Rect = (u32, i32, i32, i32, i32);
 
+/// How much of what a formula reads its tree tells. Later is worse.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Reads {
+    All,
+    /// It may read more cells, or state that is not a cell.
+    Partly,
+    /// It may change with nothing edited (time, random numbers), or cannot be told.
+    Unknown,
+}
+
+/// The formula cells an edit can change, see `Model::affected_by`.
+#[derive(Default)]
+pub struct Affected {
+    /// They read an edited cell, or change by themselves.
+    pub certain: HashSet<(u32, i32, i32)>,
+    /// They may read an edited cell; the trees do not say.
+    pub unsure: HashSet<(u32, i32, i32)>,
+}
+
 /// Ranges up to this many rows are indexed by row; taller ones are scanned.
 const SHORT_RANGE_ROWS: i32 = 8;
 
@@ -142,7 +161,7 @@ impl Model<'_> {
     /// Every formula cell and whether it has to run again. `None` when only a
     /// full evaluation will do, or would be no slower.
     fn dirty_formulas(
-        &mut self,
+        &self,
         changed: &[(u32, i32, i32)],
     ) -> Option<(Vec<CellReferenceIndex>, Vec<bool>)> {
         let formulas = self.formula_positions();
@@ -184,11 +203,9 @@ impl Model<'_> {
             let pinned = self.pinned.contains_key(&key);
             let mut always = stale;
             if !pinned {
-                let node = self.parsed_formulas[cell.sheet as usize][formula as usize]
-                    .0
-                    .clone();
+                let node = &self.parsed_formulas[cell.sheet as usize][formula as usize].0;
                 rects.clear();
-                always |= !self.reads(&node, cell, &mut rects);
+                always |= self.reads(node, cell, &mut rects) != Reads::All;
                 for &rect in &rects {
                     readers.add(rect, i);
                 }
@@ -235,9 +252,84 @@ impl Model<'_> {
         Some((formulas, dirty))
     }
 
+    /// Which formulas can have another value once the cells in `changed` were
+    /// edited. Nothing is evaluated.
+    pub fn affected_by(&self, changed: &[(u32, i32, i32)]) -> Affected {
+        let formulas = self.formula_positions();
+        let key = |i: usize| (formulas[i].sheet, formulas[i].row, formulas[i].column);
+        let mut readers = Readers::default();
+        let (mut partly, mut unknown) = (Vec::new(), Vec::new());
+        let mut arrays = false;
+        let mut rects = Vec::new();
+        for (i, &cell) in formulas.iter().enumerate() {
+            let formula = match self.fetch_cell(cell).as_deref() {
+                Some(Cell::CellFormula { f, .. }) => *f,
+                Some(Cell::ArrayFormula { f, r, kind, .. }) => {
+                    // The cells it fills, now or before, have readers of their own.
+                    arrays |= *r != (1, 1) || matches!(kind, ArrayKind::Dynamic);
+                    *f
+                }
+                _ => continue,
+            };
+            if self.pinned.contains_key(&key(i)) {
+                continue;
+            }
+            rects.clear();
+            let node = &self.parsed_formulas[cell.sheet as usize][formula as usize].0;
+            match self.reads(node, cell, &mut rects) {
+                Reads::All => {}
+                Reads::Partly => partly.push(key(i)),
+                Reads::Unknown => unknown.push(key(i)),
+            }
+            for &rect in &rects {
+                readers.add(rect, i);
+            }
+        }
+        if arrays {
+            partly = (0..formulas.len()).map(key).collect();
+        }
+        // What changes by itself may be what the others read.
+        if !unknown.is_empty() {
+            unknown.append(&mut partly);
+        }
+        let mut seen: HashSet<CellKey> = HashSet::new();
+        let mut reach = |seeds: Vec<CellKey>| {
+            let mut found: HashSet<CellKey> = HashSet::new();
+            let mut queue: Vec<CellKey> = seeds.into_iter().filter(|c| seen.insert(*c)).collect();
+            while let Some(cell) = queue.pop() {
+                found.insert(cell);
+                let mut wake = |i: usize| {
+                    if seen.insert(key(i)) {
+                        queue.push(key(i));
+                    }
+                };
+                if let Some(list) = readers.by_row.get(&(cell.0, cell.1)) {
+                    for &(rect, i) in list {
+                        if contains(rect, cell) {
+                            wake(i);
+                        }
+                    }
+                }
+                readers.tall.retain(|&rect, list| {
+                    let hit = contains(rect, cell);
+                    if hit {
+                        list.iter().for_each(|&i| wake(i));
+                    }
+                    !hit
+                });
+            }
+            found
+        };
+        unknown.extend(changed);
+        Affected {
+            certain: reach(unknown),
+            unsure: reach(partly),
+        }
+    }
+
     /// Whether the nodes each name one rectangle, all of the same size.
     fn same_size<'n>(
-        &mut self,
+        &self,
         nodes: impl Iterator<Item = &'n Node>,
         cell: CellReferenceIndex,
     ) -> bool {
@@ -245,7 +337,8 @@ impl Model<'_> {
         let mut rects = Vec::new();
         for node in nodes {
             rects.clear();
-            let (true, &[(_, r1, c1, r2, c2)]) = (self.reads(node, cell, &mut rects), &rects[..])
+            let (Reads::All, &[(_, r1, c1, r2, c2)]) =
+                (self.reads(node, cell, &mut rects), &rects[..])
             else {
                 return false;
             };
@@ -256,57 +349,52 @@ impl Model<'_> {
         true
     }
 
-    /// Collects what `node` can read into `out`. `false` if the tree does not
-    /// say what that is.
-    fn reads(&mut self, node: &Node, cell: CellReferenceIndex, out: &mut Vec<Rect>) -> bool {
+    /// Collects what `node` can read into `out`, and how much of it that is.
+    fn reads(&self, node: &Node, cell: CellReferenceIndex, out: &mut Vec<Rect>) -> Reads {
         use Node::*;
+        let sized = |same: bool| if same { Reads::All } else { Reads::Partly };
         match node {
             ReferenceKind { .. } | RangeKind { .. } => {
                 out.extend(rect_of(node, cell));
-                true
+                Reads::All
             }
             FunctionKind { kind, args } => {
-                match kind {
-                    Function::Indirect
-                    | Function::Offset
-                    | Function::Now
+                let known = match kind {
+                    Function::Now
                     | Function::Today
                     | Function::Rand
                     | Function::Randbetween
-                    | Function::Randarray
+                    | Function::Randarray => Reads::Unknown,
+                    Function::Indirect
+                    | Function::Offset
                     | Function::Cell
                     | Function::Info
                     // Depends on which rows are hidden, which is not a cell.
-                    | Function::Subtotal => return false,
+                    | Function::Subtotal => Reads::Partly,
                     // These walk one range and read the others at the same
                     // offsets, however small those were written.
                     Function::Sumif | Function::Averageif => {
-                        if !self.same_size(args.iter().step_by(2), cell) {
-                            return false;
-                        }
+                        sized(self.same_size(args.iter().step_by(2), cell))
                     }
                     Function::Sumifs
                     | Function::Averageifs
                     | Function::Maxifs
                     | Function::Minifs => {
                         let ranges = args.iter().take(1).chain(args.iter().skip(1).step_by(2));
-                        if !self.same_size(ranges, cell) {
-                            return false;
-                        }
+                        sized(self.same_size(ranges, cell))
                     }
                     Function::Countifs => {
-                        if !self.same_size(args.iter().step_by(2), cell) {
-                            return false;
-                        }
+                        sized(self.same_size(args.iter().step_by(2), cell))
                     }
-                    _ => {}
-                }
-                args.iter().all(|a| self.reads(a, cell, out))
+                    _ => Reads::All,
+                };
+                args.iter()
+                    .fold(known, |k, a| k.max(self.reads(a, cell, out)))
             }
             DefinedNameKind((name, scope, _)) => match self.get_parsed_defined_name(name, *scope) {
                 Ok(Some(ParsedDefinedName::CellReference(r))) => {
                     out.push((r.sheet, r.row, r.column, r.row, r.column));
-                    true
+                    Reads::All
                 }
                 Ok(Some(ParsedDefinedName::RangeReference(r))) => {
                     out.push((
@@ -316,16 +404,18 @@ impl Model<'_> {
                         r.right.row,
                         r.right.column,
                     ));
-                    true
+                    Reads::All
                 }
-                _ => false,
+                Ok(Some(ParsedDefinedName::LambdaDefinition(..))) => Reads::Unknown,
+                // Always #NAME?
+                _ => Reads::All,
             },
             OpConcatenateKind { left, right }
             | OpSumKind { left, right, .. }
             | OpProductKind { left, right, .. }
             | OpPowerKind { left, right }
             | CompareKind { left, right, .. } => {
-                self.reads(left, cell, out) && self.reads(right, cell, out)
+                self.reads(left, cell, out).max(self.reads(right, cell, out))
             }
             UnaryKind { right, .. } => self.reads(right, cell, out),
             ImplicitIntersection { child, .. } => self.reads(child, cell, out),
@@ -338,15 +428,30 @@ impl Model<'_> {
             | NamedVariableKind { .. }
             | WrongReferenceKind { .. }
             | WrongRangeKind { .. }
-            | ParseErrorKind { .. } => true,
+            | ParseErrorKind { .. }
+            // Always #NAME?
+            | TableNameKind(_) => Reads::All,
             // `A1:INDEX(..)` covers cells that neither end names, and the
             // others reach through names this walk does not follow.
-            OpRangeKind { .. }
-            | SpillRangeOperator { .. }
-            | TableNameKind(_)
-            | LambdaDefKind { .. }
-            | LambdaCallKind { .. }
-            | NamedFunctionKind { .. } => false,
+            OpRangeKind { left, right } => (self.reads(left, cell, out))
+                .max(self.reads(right, cell, out))
+                .max(Reads::Partly),
+            SpillRangeOperator { .. } => Reads::Partly,
+            NamedFunctionKind { id, name, args } => {
+                let lambda = |(key, d): (&(Option<u32>, String), &ParsedDefinedName)| {
+                    matches!(d, ParsedDefinedName::LambdaDefinition(..))
+                        && key.1.to_lowercase() == name.to_lowercase()
+                };
+                // A name that is no lambda (a VBA function) is always #NAME?
+                let known = if id.is_some() || self.parsed_defined_names.iter().any(lambda) {
+                    Reads::Unknown
+                } else {
+                    Reads::All
+                };
+                args.iter()
+                    .fold(known, |k, a| k.max(self.reads(a, cell, out)))
+            }
+            LambdaDefKind { .. } | LambdaCallKind { .. } => Reads::Unknown,
         }
     }
 }

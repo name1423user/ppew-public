@@ -110,6 +110,7 @@ fn save_preserving(
     };
     // 足してから消したシートは `map` に残らないが、その名前を指していた式は変わる
     let names = wb.stale_names(&map.stale);
+    let untouched = crate::untouched::Untouched::new(wb, original, &map);
     if !wb.dirty.is_empty()
         || !layout.is_empty()
         || !freeze_sheets.is_empty()
@@ -209,6 +210,7 @@ fn save_preserving(
                 cells.dedup();
             }
             add_shared_followers(&xml, &mut cells);
+            let saved = saved_values(&xml, &cells);
             patch_cells(&mut xml, wb, &styles, sheet, &cells)?;
             touched |= !cells.is_empty();
             let auto: Vec<(u32, f64)> = auto_heights
@@ -218,7 +220,8 @@ fn save_preserving(
                 .collect();
             // 高さを書くのは編集したセルのある行だけなので、ここで touched は変わらない。
             crate::layout_save::patch_layout(&mut xml, wb, &styles, sheet, has_layout, &auto)?;
-            if refresh_formula_values(&mut xml, wb, sheet) || touched {
+            let keep = |r, c| untouched.keep((sheet, r, c));
+            if refresh_formula_values(&mut xml, wb, sheet, &saved, keep) || touched {
                 changes.insert(path.clone(), xml.into_bytes());
             }
         }
@@ -644,32 +647,27 @@ fn render_cell(
     })
 }
 
-/// 編集していない数式セルのうち、再計算で値が変わったものの `<v>` と `t` だけ書き換える
-/// （`<f>` など他の要素は元のまま）。変わったものがあれば true。
-fn refresh_formula_values(xml: &mut String, wb: &Workbook, sheet: u32) -> bool {
-    // 式の無いシートはセルをたどらない
-    if !xml.contains("<f") {
-        return false;
-    }
-    let Ok(ws) = wb.model.workbook.worksheet(sheet) else {
-        return false;
-    };
-    // 置き換えは新しい文字列に順に積む（その場で差し替えると、値の変わる式の数×シートの長さになる）
-    let mut out = String::new();
-    let mut copied = 0;
-    let mut pos = 0;
-    while let Some(start) = find_markup(xml, pos, "<c ") {
-        let Some(tag_end) = xml[start..].find('>').map(|j| start + j) else {
-            break;
-        };
+/// 値を安全に書き換えられる数式セル。
+struct FormulaXml<'a> {
+    /// `<c` の位置と、`</c>` の位置。
+    start: usize,
+    end: usize,
+    tag: &'a str,
+    body: &'a str,
+    row: i32,
+    col: i32,
+}
+
+/// `pos` から後ろの、次の数式セル（`pos` を進める）。
+fn next_formula<'a>(xml: &'a str, pos: &mut usize) -> Option<FormulaXml<'a>> {
+    while let Some(start) = find_markup(xml, *pos, "<c ") {
+        let tag_end = xml[start..].find('>').map(|j| start + j)?;
         if xml[..tag_end].ends_with('/') {
-            pos = tag_end;
+            *pos = tag_end;
             continue;
         }
-        let Some(end) = find_markup(xml, tag_end, "</c>") else {
-            break;
-        };
-        pos = end;
+        let end = find_markup(xml, tag_end, "</c>")?;
+        *pos = end;
         let tag = &xml[start..=tag_end];
         // 値の中の `>` で切れたタグ（`"` が奇数）や `'` の属性は、t を正しく書き換えられないので触らない
         if tag.matches('"').count() % 2 == 1 || tag.contains('\'') {
@@ -686,32 +684,101 @@ fn refresh_formula_values(xml: &mut String, wb: &Workbook, sheet: u32) -> bool {
             .trim_start_matches(|c: char| c.is_ascii_alphabetic())
             .parse::<i32>()
             .unwrap_or(0);
-        let col = col_index(r);
-        // frozen は保存値の無い未対応の関数（Typed）も含む。計算できない式に `#NAME?` を書かない
-        if wb.dirty.contains(&(sheet, row, col)) || wb.frozen.contains_key(&(sheet, row, col)) {
-            continue;
-        }
-        let Some(Cell::CellFormula { v, .. }) = ws.cell(row, col).as_deref().cloned() else {
-            continue;
-        };
-        let (ty, text) = match &v {
-            FormulaValue::Unevaluated => continue,
-            FormulaValue::Number(n) => ("", n.to_string()),
-            FormulaValue::Boolean(b) => ("b", (if *b { "1" } else { "0" }).to_string()),
-            FormulaValue::Text(t) => ("str", t.clone()),
-            FormulaValue::Error { ei, .. } => ("e", ei.to_string()),
-        };
-        let span = v_span(body);
-        // 中身の無い `<v/>` は空文字（値が同じなら書き直さない）
-        let old_v = span
-            .map(|(_, a, b)| &body[a..b])
-            .or_else(|| body.contains("<v/>").then_some(""));
-        let same_num = |o: &str| ty.is_empty() && o.parse::<f64>().ok() == text.parse::<f64>().ok();
-        if attr(tag, "t").unwrap_or("") == ty
-            && old_v.is_some_and(|o| o == esc(&text) || same_num(o))
+        return Some(FormulaXml {
+            start,
+            end,
+            tag,
+            body,
+            row,
+            col: col_index(r),
+        });
+    }
+    None
+}
+
+/// セルの番地 → 保存値の（`t`, `<v>` の要素）。
+type SavedValues = HashMap<(i32, i32), (String, String)>;
+
+/// `cells`（昇順）の数式セルの、書き直す前の保存値。書式だけ直したセルの値を残すために使う。
+fn saved_values(xml: &str, cells: &[(i32, i32)]) -> SavedValues {
+    let mut out = HashMap::new();
+    let mut pos = 0;
+    while !cells.is_empty()
+        && let Some(c) = next_formula(xml, &mut pos)
+    {
+        if cells.binary_search(&(c.row, c.col)).is_ok()
+            && let Some((a, _, b)) = v_span(c.body)
         {
-            continue;
+            let ty = attr(c.tag, "t").unwrap_or("").to_string();
+            out.insert((c.row, c.col), (ty, c.body[a..b + 4].to_string()));
         }
+    }
+    out
+}
+
+/// 数式セルのうち、再計算で値が変わったものの `<v>` と `t` だけ書き換える（`<f>` など他の要素は元のまま）。
+/// `keep` のセルは元の保存値を残す（書き直したセルは `saved` の値に戻す）。変わったものがあれば true。
+fn refresh_formula_values(
+    xml: &mut String,
+    wb: &Workbook,
+    sheet: u32,
+    saved: &SavedValues,
+    keep: impl Fn(i32, i32) -> bool,
+) -> bool {
+    // 式の無いシートはセルをたどらない
+    if !xml.contains("<f") {
+        return false;
+    }
+    let Ok(ws) = wb.model.workbook.worksheet(sheet) else {
+        return false;
+    };
+    // 置き換えは新しい文字列に順に積む（その場で差し替えると、値の変わる式の数×シートの長さになる）
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut pos = 0;
+    while let Some(cell) = next_formula(xml, &mut pos) {
+        let FormulaXml { tag, body, .. } = cell;
+        let (row, col) = (cell.row, cell.col);
+        let span = v_span(body);
+        let old_ty = attr(tag, "t").unwrap_or("");
+        let (ty, value) = if let Some((ty, v)) = saved.get(&(row, col))
+            && keep(row, col)
+        {
+            if ty == old_ty && span.is_some_and(|(a, _, b)| body[a..b + 4] == **v) {
+                continue;
+            }
+            (ty.as_str(), v.clone())
+        } else {
+            // frozen は保存値の無い未対応の関数（Typed）も含む。計算できない式に `#NAME?` を書かない
+            if wb.dirty.contains(&(sheet, row, col)) || wb.frozen.contains_key(&(sheet, row, col)) {
+                continue;
+            }
+            let Some(Cell::CellFormula { v, .. }) = ws.cell(row, col).as_deref().cloned() else {
+                continue;
+            };
+            let (ty, text) = match &v {
+                FormulaValue::Unevaluated => continue,
+                FormulaValue::Number(n) => ("", n.to_string()),
+                FormulaValue::Boolean(b) => ("b", (if *b { "1" } else { "0" }).to_string()),
+                FormulaValue::Text(t) => ("str", t.clone()),
+                FormulaValue::Error { ei, .. } => ("e", ei.to_string()),
+            };
+            // 中身の無い `<v/>` は空文字（値が同じなら書き直さない）
+            let old_v = span
+                .map(|(_, a, b)| &body[a..b])
+                .or_else(|| body.contains("<v/>").then_some(""));
+            let same_num =
+                |o: &str| ty.is_empty() && o.parse::<f64>().ok() == text.parse::<f64>().ok();
+            if old_ty == ty && old_v.is_some_and(|o| o == esc(&text) || same_num(o)) {
+                continue;
+            }
+            // 保存値の無い式には、いつも計算した値を書く
+            let has_value = old_v.is_some_and(|o| !o.is_empty() || old_ty == "str");
+            if has_value && keep(row, col) {
+                continue;
+            }
+            (ty, v_elem(&text))
+        };
         let mut new_tag = tag.to_string();
         if let Some(k) = new_tag.find(" t=\"") {
             let Some(e) = new_tag[k + 4..].find('"').map(|j| k + 4 + j) else {
@@ -727,11 +794,11 @@ fn refresh_formula_values(xml: &mut String, wb: &Workbook, sheet: u32) -> bool {
             // openpyxl の空の `<v/>`。残すと `<v>` が2つになる
             None => body.replace("<v/>", "").replace("<v />", ""),
         };
-        new_body.push_str(&v_elem(&text));
-        out.push_str(&xml[copied..start]);
+        new_body.push_str(&value);
+        out.push_str(&xml[copied..cell.start]);
         out.push_str(&new_tag);
         out.push_str(&new_body);
-        copied = end;
+        copied = cell.end;
     }
     // 1つでも置き換えれば copied は 0 でない
     if copied == 0 {
@@ -902,6 +969,10 @@ mod tests {
         wb
     }
 
+    fn refresh(xml: &mut String, wb: &Workbook) -> bool {
+        refresh_formula_values(xml, wb, 0, &HashMap::new(), |_, _| false)
+    }
+
     #[test]
     fn patch_cell_inserts_and_replaces_in_order() {
         let wb = book(&[
@@ -975,7 +1046,7 @@ mod tests {
             r#"<c r="C1"><f>A1+1</f><v>3.0</v></c></row></sheetData>"#
         );
         let mut xml = orig.to_string();
-        assert!(!refresh_formula_values(&mut xml, &wb, 0));
+        assert!(!refresh(&mut xml, &wb));
         assert_eq!(xml, orig);
     }
 
@@ -985,7 +1056,7 @@ mod tests {
         let mut xml =
             r#"<sheetData><row r="1"><c r="A1" t="str"><f>1+2</f><v>old</v></c><c r="B1" t="str"><f>1+2</f><v>old</v></c></row></sheetData>"#
                 .to_string();
-        assert!(refresh_formula_values(&mut xml, &wb, 0));
+        assert!(refresh(&mut xml, &wb));
         assert_eq!(
             xml,
             r#"<sheetData><row r="1"><c r="A1"><f>1+2</f><v>3</v></c><c r="B1" t="str"><f>1+2</f><v>old</v></c></row></sheetData>"#
@@ -1000,7 +1071,7 @@ mod tests {
             r#"<c r="C1"><f>2+3</f></c><y/></a>"#
         )
         .to_string();
-        assert!(refresh_formula_values(&mut xml, &wb, 0));
+        assert!(refresh(&mut xml, &wb));
         assert_eq!(
             xml,
             concat!(
@@ -1019,7 +1090,7 @@ mod tests {
             r#"<c r="B1"><f><![CDATA[1+2</v>]]></f><v>1</v></c></row></sheetData>"#
         );
         let mut xml = orig.to_string();
-        assert!(!refresh_formula_values(&mut xml, &wb, 0));
+        assert!(!refresh(&mut xml, &wb));
         assert_eq!(xml, orig);
     }
 
@@ -1027,10 +1098,10 @@ mod tests {
     fn refresh_handles_empty_and_odd_type_attribute() {
         let wb = book(&[(1, 1, "=1+2")]);
         let mut xml = r#"<c r="A1" t="" s="1"><f>1+2</f><v>old</v></c>"#.to_string();
-        assert!(refresh_formula_values(&mut xml, &wb, 0));
+        assert!(refresh(&mut xml, &wb));
         assert_eq!(xml, r#"<c r="A1" s="1"><f>1+2</f><v>3</v></c>"#);
         let mut xml = r#"<c r="A1" t=""><f>1+2</f><v>old</v></c>"#.to_string();
-        assert!(refresh_formula_values(&mut xml, &wb, 0));
+        assert!(refresh(&mut xml, &wb));
         assert_eq!(xml, r#"<c r="A1"><f>1+2</f><v>3</v></c>"#);
         // 属性値の中の `>` で開きタグの終わりを見誤る形は触らない（panic しない）
         // `'` の属性も触らない（t を見つけられず古い型が残る）
@@ -1040,7 +1111,7 @@ mod tests {
             r#"<c r="A1" t='str'><f>1+2</f><v>old</v></c>"#,
         ] {
             let mut xml = orig.to_string();
-            assert!(!refresh_formula_values(&mut xml, &wb, 0));
+            assert!(!refresh(&mut xml, &wb));
             assert_eq!(xml, orig);
         }
     }
@@ -1051,7 +1122,7 @@ mod tests {
         let mut xml =
             r#"<!-- <c r="A1" t="str"><f>1+2</f><v>old</v></c> --><c r="A1" t="str"><f>1+2</f><v>old</v></c>"#
                 .to_string();
-        assert!(refresh_formula_values(&mut xml, &wb, 0));
+        assert!(refresh(&mut xml, &wb));
         assert_eq!(
             xml,
             r#"<!-- <c r="A1" t="str"><f>1+2</f><v>old</v></c> --><c r="A1"><f>1+2</f><v>3</v></c>"#

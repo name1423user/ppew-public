@@ -5317,6 +5317,7 @@ dependencies = [
  "gpui_platform",
  "p12-keystore",
  "p256",
+ "ppew-core",
  "ppew-ocr",
  "ppew-pdfcore",
  "ppew-ui",

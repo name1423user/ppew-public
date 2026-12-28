@@ -19,6 +19,7 @@ pub mod search;
 pub mod sign;
 pub mod snapshot;
 pub mod system_fonts;
+pub mod table_source;
 pub mod text_edit;
 pub mod text_layer;
 pub mod text_refs;

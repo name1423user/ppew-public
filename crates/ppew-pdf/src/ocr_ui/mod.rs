@@ -190,6 +190,9 @@ pub fn fatal(e: &Error) -> Option<String> {
     }
 }
 
+/// 拡大して読み直す画像の長い辺の上限（画素）。
+const ZOOM_MAX_SIDE: u32 = 6000;
+
 /// 別のスレッドで認識し、`TIMEOUT` まで待つ。
 // shortcut: OS の認識は途中で止められないので、超えた分のスレッドは最後まで動く。
 fn recognize(image: Vec<u8>, languages: Languages) -> Result<Result<Vec<Line>, Error>, String> {
@@ -229,7 +232,19 @@ pub fn process(
         f64::from(image.width) / f64::from(scale),
         f64::from(image.height) / f64::from(scale),
     );
-    match recognize(page_view::to_bmp(&image), languages)? {
+    let mut found = recognize(page_view::to_bmp(&image), languages)?;
+    // 小さい字は2倍に拡大して読み直す。座標は画像に対する比なので、そのまま使える。
+    // 描けない・読めないときは、1回目の結果を使う。
+    if found
+        .as_ref()
+        .is_ok_and(|lines| ppew_ocr::needs_zoom(lines, image.height))
+        && image.width.max(image.height) <= ZOOM_MAX_SIDE / 2
+        && let Ok(large) = (doc.render)(page, scale * 2.0)
+        && let Ok(Ok(lines)) = recognize(page_view::to_bmp(&large), languages)
+    {
+        found = Ok(lines);
+    }
+    match found {
         Ok(lines) => Ok(add_page(data, page, lines, size)),
         Err(e) => fatal(&e).map_or(Ok(Page::Failed), Err),
     }

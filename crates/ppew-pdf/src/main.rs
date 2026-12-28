@@ -73,6 +73,10 @@ use view_mode::{wheel_zoom, zoom_in, zoom_out};
 use viewer::{Job, Viewer};
 
 const COPY_BLOCKED: &str = "この PDF は文字のコピーが許可されていません";
+const TABLE_COPIED: &str = "表をコピーしました";
+const TABLE_UNSURE: &str =
+    "表をコピーしました。読み違いかもしれないマスがあります。貼った先で確かめてください";
+const NOT_TABLE: &str = "選んだ所を表にできません。2列以上ある所を選んでください";
 const ERR_NO_PATH: &str = "パスワード付きの PDF には、まだ注釈を保存できません";
 
 enum State {
@@ -2121,6 +2125,53 @@ impl PdfApp {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
         }
         cx.notify();
+    }
+
+    /// 選んでいる部分を囲む範囲を表にして写す。Sheets にはタブ区切り、Slides・Writer には表が貼れる。
+    fn copy_table(&mut self, cx: &mut Context<Self>) {
+        let Some((page, rects, _)) = self.selection().filter(|s| !s.1.is_empty()) else {
+            return;
+        };
+        if self.copy_blocked {
+            self.error = Some(COPY_BLOCKED);
+            cx.notify();
+            return;
+        }
+        let State::Ready(v) = &self.state else {
+            return;
+        };
+        let area = rects.iter().skip(1).fold(rects[0], |a, r| {
+            [
+                a[0].min(r[0]),
+                a[1].min(r[1]),
+                a[2].max(r[2]),
+                a[3].max(r[3]),
+            ]
+        });
+        let f = Arc::clone(&v.doc.table);
+        cx.spawn(async move |this, cx| {
+            let r = cx
+                .background_executor()
+                .spawn(async move { f(page, area) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if let Ok(Some(g)) = r {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string_with_metadata(
+                        g.tsv(),
+                        g.table.encode(),
+                    ));
+                    app.annot.status = Some(if g.unsure.is_empty() {
+                        TABLE_COPIED
+                    } else {
+                        TABLE_UNSURE
+                    });
+                } else {
+                    app.error = Some(NOT_TABLE);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// ⌘A: 今のページの文字を全部選ぶ。
