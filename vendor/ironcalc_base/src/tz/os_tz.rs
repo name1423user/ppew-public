@@ -1,4 +1,4 @@
-use crate::constants::EXCEL_DATE_BASE;
+use crate::formatter::dates::date_base;
 
 #[derive(Clone)]
 pub(crate) struct Tz(chrono_tz::Tz);
@@ -23,7 +23,7 @@ pub(crate) fn excel_serial_for_now(tz: &Tz) -> Option<f64> {
     let seconds = crate::model::get_milliseconds_since_epoch() / 1000;
     DateTime::from_timestamp(seconds, 0).map(|dt| {
         let local = dt.with_timezone(&tz.0);
-        let days = local.num_days_from_ce() - EXCEL_DATE_BASE;
+        let days = local.num_days_from_ce() - date_base();
         let fraction = local.num_seconds_from_midnight() as f64 / (60.0 * 60.0 * 24.0);
         days as f64 + fraction
     })

@@ -311,6 +311,11 @@ pub(crate) fn new_refusal(wb: &Workbook) -> Option<&'static str> {
     // shortcut: 余白・手動の改ページと保存値のセルは新しい部品に書けない（新しい表で作れるようにするときに足す）
     let refuse = [
         (
+            // 新しい書き出しは workbookPr を書かないので、日付が4年ずれる。
+            wb.model.workbook.settings.date1904,
+            "1904年起点の日付のブックは、新しい .xlsx に保存できません",
+        ),
+        (
             wb.structure_changed() && wb.pivots.iter().any(|p| !p.is_empty()),
             "ピボットテーブルのあるブックの行・列の挿入・削除は、まだ新しい .xlsx に保存できません",
         ),

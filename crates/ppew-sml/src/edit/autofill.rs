@@ -8,6 +8,7 @@
 use super::clipboard::{ARRAY_COPY, Shift, Write, check_size, intersects, merge_rect};
 use super::{CellRange, Done, Pos, StyleLookup};
 use crate::{Value, Workbook, in_grid};
+use ironcalc::base::formatter::dates;
 use ironcalc::base::formatter::lexer::is_likely_date_number_format;
 use ironcalc::base::types::{ArrayKind, Cell};
 use std::collections::BTreeMap;
@@ -179,7 +180,11 @@ fn month_step(ys: &[f64]) -> Option<((i64, i64, i64), i64)> {
     if ys.len() < 2 || ys.iter().any(|v| v.fract() != 0.0 || *v < 61.0) {
         return None;
     }
-    let ds: Vec<(i64, i64, i64)> = ys.iter().map(|v| serial_to_ymd(*v as i64)).collect();
+    let offset = i64::from(dates::date_offset());
+    let ds: Vec<(i64, i64, i64)> = ys
+        .iter()
+        .map(|v| serial_to_ymd(*v as i64 + offset))
+        .collect();
     // mutants: equivalent — `- 1` を `+ 1`・`/ 1` にしても全部の月が同じだけずれ、使うのは差だけ
     let months: Vec<i64> = ds.iter().map(|(y, m, _)| y * 12 + m - 1).collect();
     let step = months[1] - months[0];
@@ -205,7 +210,8 @@ fn series_value(group: &[Kind], x: i64, alone: bool, dir: f64) -> Value {
                 let total = y * 12 + (m - 1) + step * x;
                 let (ny, nm) = (total.div_euclid(12), total.rem_euclid(12) + 1);
                 let nd = d.min(days_in_month(ny, nm));
-                return Value::Number(ymd_to_serial(ny, nm, nd) as f64);
+                let offset = i64::from(dates::date_offset());
+                return Value::Number((ymd_to_serial(ny, nm, nd) - offset) as f64);
             }
             // 1セルだけを広げるときの数値は写すだけ（日付は1日ずつ）
             let step = if alone && !date { 0.0 } else { dir };
@@ -247,6 +253,7 @@ impl Workbook {
         from: CellRange,
         to: CellRange,
     ) -> Result<Done, String> {
+        let _date = self.model.date_scope();
         let ok = |r: CellRange| in_grid(r.0, r.1) && in_grid(r.2, r.3) && r.0 <= r.2 && r.1 <= r.3;
         if !ok(from) || !ok(to) {
             return Err(BAD_RANGE.to_string());

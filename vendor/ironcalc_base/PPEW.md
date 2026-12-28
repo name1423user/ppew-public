@@ -11,3 +11,5 @@ crates.io の `ironcalc_base` 0.9.1（MIT OR Apache-2.0、LICENSE-*）の写し�
 - `src/formatter/`: 日本語の曜日（aaa・aaaa）と和暦（g・gg・ggg・e・ee）、地域だけの指定 `[$-411]` を読む（`PPEW:` の印）。
 
 ほかに除いたもの: テスト・例・作者欄（公開リポジトリの個人情報の検査に当たる例のメールアドレスを含むため）。版を上げるときは写し直して同じ直しを当てる。上流が直したらこのフォルダと `[patch.crates-io]` を消す。
+
+- 1904年起点の日付（D-214）: `formatter::dates` の `date_scope` / `date_offset`、`WorkbookSettings::date1904`、入口の `let _date = self.date_scope();`。`EXCEL_DATE_BASE` を直接使わず `date_base()` を使う。

@@ -30,17 +30,56 @@ fn import(bytes: &[u8]) -> Result<Workbook, OpenError> {
     warnings.extend(doc.notices().iter().cloned());
     let has_images = !doc.images().is_empty();
     let (formats, date1904) = number_formats(bytes);
-    if date1904 {
-        warnings.push("1904年起点の日付のブックです。日付が4年と1日ずれて表示されます".into());
-    }
-    build(
+    let mut wb = build(
         &doc.sheets,
         &formats,
         warnings,
         has_images,
         doc.has_macros(),
         &SmlLimits::default(),
-    )
+    )?;
+    if date1904 {
+        from_1904(&mut wb, &doc.sheets, &formats)?;
+    }
+    Ok(wb)
+}
+
+/// 1904年起点の日付の数を 1900年起点に直す（保存は新しい .xlsx なので、元の数は残さなくてよい）。
+fn from_1904(wb: &mut Workbook, sheets: &[Sheet], formats: &[String]) -> Result<(), OpenError> {
+    for (i, s) in sheets.iter().enumerate() {
+        for (r, row) in s.rows.iter().enumerate() {
+            for (c, v) in row.iter().enumerate() {
+                let code = s.xf.get(r).and_then(|x| x.get(c));
+                let code = code.and_then(|x| formats.get(usize::from(*x)));
+                if let CellValue::Number(n) = v
+                    && code.is_some_and(|f| has_calendar_date(f))
+                {
+                    wb.model
+                        .update_cell_with_number(i as u32, r as i32 + 1, c as i32 + 1, n + 1462.0)
+                        .map_err(OpenError::Xls)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 表示形式に年か日がある（時刻だけ・ただの数は除く）。引用符・`[..]`・`\x` の中は見ない。
+fn has_calendar_date(code: &str) -> bool {
+    let (mut quoted, mut bracket, mut skip) = (false, false, false);
+    for ch in code.chars() {
+        match ch {
+            _ if skip => skip = false,
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            '\\' | '_' | '*' => skip = true,
+            '[' => bracket = true,
+            ']' => bracket = false,
+            'y' | 'Y' | 'd' | 'D' if !bracket => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// ブック全体の記録から、XF（セルの `ixfe`）ごとの表示形式と、1904年起点かを読む。
@@ -240,6 +279,28 @@ mod tests {
 
     fn run(sheets: &[Sheet], l: &SmlLimits) -> Result<Workbook, OpenError> {
         build(sheets, &[], Vec::new(), false, false, l)
+    }
+
+    #[test]
+    fn dates_from_a_1904_book_are_moved_to_1900() {
+        let formats = ["General", "yyyy/m/d", "h:mm", "[Red]0\"d\""].map(String::from);
+        let mut s = sheet("a", vec![vec![n(43538.0), n(0.5), n(10.0), n(7.0)]]);
+        s.xf = vec![vec![1, 2, 0, 3]];
+        let sheets = [s];
+        let mut wb = build(
+            &sheets,
+            &formats,
+            Vec::new(),
+            false,
+            false,
+            &SmlLimits::default(),
+        )
+        .unwrap();
+        from_1904(&mut wb, &sheets, &formats).unwrap();
+        assert_eq!(wb.cell_text(0, 1, 1), "2023/3/15");
+        assert_eq!(wb.cell_text(0, 1, 2), "12:00");
+        assert_eq!(wb.cell_text(0, 1, 3), "10");
+        assert_eq!(wb.cell_text(0, 1, 4), "7d");
     }
 
     #[test]

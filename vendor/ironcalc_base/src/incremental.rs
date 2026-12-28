@@ -92,6 +92,7 @@ impl Model<'_> {
     /// its value before the cells in `changed` were edited, and that nothing
     /// else was edited.
     pub fn evaluate_changed(&mut self, changed: &[(u32, i32, i32)]) {
+        let _date = self.date_scope();
         let Some((formulas, dirty)) = self.dirty_formulas(changed) else {
             return self.evaluate();
         };

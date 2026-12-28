@@ -106,6 +106,8 @@ pub struct Metadata {
 pub struct WorkbookSettings {
     pub tz: String,
     pub locale: String,
+    /// PPEW: 日付の数の起点が 1904/1/1（`formatter::dates::date_scope`）。
+    pub date1904: bool,
 }
 
 /// An internal representation of an IronCalc Workbook

@@ -27,6 +27,9 @@ fn last_day_of_feb(year: i32) -> u32 {
 // `None` when the serial is outside `0..=MAXIMUM_DATE_SERIAL_NUMBER`, which Excel
 // reports as `#NUM!`.
 fn excel_serial_to_ymd(serial: i64) -> Option<(i32, u32, u32)> {
+    // PPEW: 1900年起点の数にしてから、うるう年の誤りを扱う。
+    let offset = i64::from(date_offset());
+    let serial = if serial < 0 { serial } else { serial + offset };
     if !(0..=MAXIMUM_DATE_SERIAL_NUMBER as i64).contains(&serial) {
         return None;
     }
@@ -46,7 +49,7 @@ fn excel_serial_to_ymd(serial: i64) -> Option<(i32, u32, u32)> {
         base + chrono::Duration::days(serial)
     } else {
         // From 1900-03-01 (serial 61) onwards IronCalc's serials match Excel.
-        from_excel_date(serial).ok()?
+        from_excel_date(serial - offset).ok()?
     };
     Some((date.year(), date.month(), date.day()))
 }
@@ -196,7 +199,7 @@ use crate::formatter::dates::permissive_date_to_serial_number;
 use crate::formatter::dates::DATE_OUT_OF_RANGE_MESSAGE;
 use crate::{
     calc_result::CalcResult,
-    constants::EXCEL_DATE_BASE,
+    formatter::dates::{date_base, date_offset, is_serial_in_range},
     expressions::parser::{ArrayNode, Node},
     expressions::token::Error,
     formatter::dates::from_excel_date,
@@ -686,7 +689,7 @@ pub(crate) fn parse_datevalue_text(value: &str) -> Result<i32, String> {
     match date_to_serial_number(day, month, year) {
         Ok(n) => {
             let n = n.saturating_add(extra_days);
-            if !(MINIMUM_DATE_SERIAL_NUMBER..=MAXIMUM_DATE_SERIAL_NUMBER).contains(&n) {
+            if !is_serial_in_range(n) {
                 Err("Not a valid date".to_string())
             } else {
                 Ok(n)
@@ -819,7 +822,7 @@ impl<'a> Model<'a> {
         match date_to_serial_number(1, month, year) {
             Ok(serial_number) => {
                 let end = serial_number - 1;
-                if !(MINIMUM_DATE_SERIAL_NUMBER..=MAXIMUM_DATE_SERIAL_NUMBER).contains(&end) {
+                if !is_serial_in_range(end) {
                     return CalcResult::Error {
                         error: Error::NUM,
                         origin: cell,
@@ -991,8 +994,8 @@ impl<'a> Model<'a> {
             date - Months::new(months_abs)
         };
 
-        let serial_number = native_date.num_days_from_ce() - EXCEL_DATE_BASE;
-        if !(MINIMUM_DATE_SERIAL_NUMBER..=MAXIMUM_DATE_SERIAL_NUMBER).contains(&serial_number) {
+        let serial_number = native_date.num_days_from_ce() - date_base();
+        if !is_serial_in_range(serial_number) {
             return CalcResult::Error {
                 error: Error::NUM,
                 origin: cell,
@@ -1813,7 +1816,7 @@ impl<'a> Model<'a> {
         };
         while days != 0 {
             if days > 0 {
-                if date.num_days_from_ce() - EXCEL_DATE_BASE >= MAXIMUM_DATE_SERIAL_NUMBER {
+                if date.num_days_from_ce() - date_base() >= MAXIMUM_DATE_SERIAL_NUMBER {
                     return CalcResult::Error {
                         error: Error::NUM,
                         origin: cell,
@@ -1825,7 +1828,7 @@ impl<'a> Model<'a> {
                     days -= 1;
                 }
             } else {
-                if date.num_days_from_ce() - EXCEL_DATE_BASE <= MINIMUM_DATE_SERIAL_NUMBER {
+                if date.num_days_from_ce() - date_base() <= MINIMUM_DATE_SERIAL_NUMBER {
                     return CalcResult::Error {
                         error: Error::NUM,
                         origin: cell,
@@ -1838,7 +1841,7 @@ impl<'a> Model<'a> {
                 }
             }
         }
-        let serial = date.num_days_from_ce() - EXCEL_DATE_BASE;
+        let serial = date.num_days_from_ce() - date_base();
         CalcResult::Number(serial as f64)
     }
 
@@ -1906,7 +1909,7 @@ impl<'a> Model<'a> {
 
         while days != 0 {
             if days > 0 {
-                if date.num_days_from_ce() - EXCEL_DATE_BASE >= MAXIMUM_DATE_SERIAL_NUMBER {
+                if date.num_days_from_ce() - date_base() >= MAXIMUM_DATE_SERIAL_NUMBER {
                     return CalcResult::Error {
                         error: Error::NUM,
                         origin: cell,
@@ -1919,7 +1922,7 @@ impl<'a> Model<'a> {
                     days -= 1;
                 }
             } else {
-                if date.num_days_from_ce() - EXCEL_DATE_BASE <= MINIMUM_DATE_SERIAL_NUMBER {
+                if date.num_days_from_ce() - date_base() <= MINIMUM_DATE_SERIAL_NUMBER {
                     return CalcResult::Error {
                         error: Error::NUM,
                         origin: cell,
@@ -1933,7 +1936,7 @@ impl<'a> Model<'a> {
                 }
             }
         }
-        let serial = date.num_days_from_ce() - EXCEL_DATE_BASE;
+        let serial = date.num_days_from_ce() - date_base();
         CalcResult::Number(serial as f64)
     }
 

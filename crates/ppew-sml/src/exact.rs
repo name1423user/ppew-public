@@ -589,6 +589,7 @@ fn fixed_formula(wb: &Workbook, cache: &mut Cache, pos: Pos, want: f64) -> Optio
     };
     catch_unwind(AssertUnwindSafe(|| {
         let mut m = Model::new_empty("exact", "en", "UTC", "en").ok()?;
+        m.workbook.settings.date1904 = wb.model.workbook.settings.date1904;
         m.rename_sheet_by_index(0, names.first()?).ok()?;
         for name in names.iter().skip(1) {
             m.add_sheet(name).ok()?;

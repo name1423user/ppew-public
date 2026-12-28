@@ -425,6 +425,7 @@ impl Workbook {
             return true;
         }
         let target = format!("{}{row}", col_name(col));
+        let _date = self.model.date_scope();
         let text = super::japanese_number(text).0;
         let style = (!whole && self.input_decides(sheet, row, col, &text, v))
             .then(|| self.model.get_style_for_cell(sheet, row, col).ok())
@@ -436,6 +437,7 @@ impl Workbook {
                 Some(wb) => (Model::from_workbook(wb, "en").ok()?, sheet),
                 None => {
                     let mut m = Model::new_empty("v", &settings.locale, &settings.tz, "en").ok()?;
+                    m.workbook.settings.date1904 = settings.date1904;
                     m.set_cell_style(0, row, col, &style?).ok()?;
                     (m, 0)
                 }
