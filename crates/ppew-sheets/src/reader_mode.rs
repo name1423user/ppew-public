@@ -409,6 +409,18 @@ mod tests {
     }
 
     #[test]
+    fn selected_chart_blocks_cell_paste() {
+        let mut b = book();
+        b.chart_sel = Some(crate::chart_edit::ChartSel {
+            index: 0,
+            drag: None,
+        });
+        assert!(!b.paste(Some("x".into()), PasteKind::All));
+        b.chart_sel = None;
+        assert!(b.paste(Some("x".into()), PasteKind::All));
+    }
+
+    #[test]
     fn reader_mode_waits_for_validation_answer() {
         let mut b = book();
         b.ask = Some(crate::validation::InputAsk {
