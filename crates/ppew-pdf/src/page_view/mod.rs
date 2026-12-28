@@ -6,6 +6,7 @@ mod bmp;
 use std::path::Path;
 use std::sync::Arc;
 
+use ppew_core::table_grid::Grid;
 use ppew_pdfcore::actions::{ActionItem, ActionOptions, actions as read_actions};
 use ppew_pdfcore::attachments::{
     Attachment, AttachmentOptions, attachments as read_attachments, extract as extract_attachment,
@@ -19,6 +20,7 @@ use ppew_pdfcore::outline::{OutlineItem, OutlineOptions, outline as read_outline
 use ppew_pdfcore::render::{PageGeometry, RenderedPage, page_geometry, page_size, render_page};
 use ppew_pdfcore::save::{Annotation, load_annotations_for_view};
 use ppew_pdfcore::search::{SearchHit, SearchOptions, search as search_pdf};
+use ppew_pdfcore::table_source::table_in_area;
 use ppew_pdfcore::text_edit::{TextLine, page_text_blocks_with_invisible};
 use zeroize::Zeroizing;
 
@@ -86,6 +88,8 @@ pub type ExtractFn = dyn Fn(&Attachment) -> Result<Vec<u8>, OpenError> + Send + 
 
 /// 1ページの文字の行（注釈の文字の選択用。OCR の見えない文字も含む）。裏のスレッドから呼ぶ。
 pub type TextLinesFn = dyn Fn(usize) -> Result<Vec<TextLine>, OpenError> + Send + Sync;
+/// ページの範囲（`[x0,y0,x1,y1]`）を表にする。
+pub type TableFn = dyn Fn(usize, [f32; 4]) -> Result<Option<Grid>, OpenError> + Send + Sync;
 
 /// 開いた文書: 各ページの大きさ（pt）と、描く・検索する・しおりを読む関数。
 #[derive(Clone)]
@@ -102,6 +106,7 @@ pub struct Doc {
     pub attachments: Arc<AttachmentsFn>,
     pub extract: Arc<ExtractFn>,
     pub text_lines: Arc<TextLinesFn>,
+    pub table: Arc<TableFn>,
     /// ファイルにある注釈（移動・削除・色などを変えられる物）。暗号化などで読めなければ空。
     pub annotations: Vec<Entry<Annotation>>,
 }
@@ -204,11 +209,13 @@ fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc
     if sizes.is_empty() {
         return Err(PasswordError::Open(OpenError::Invalid));
     }
-    let (p, lp) = (drawn, Arc::clone(&pdf));
+    let (p, lp, tp) = (drawn, Arc::clone(&pdf), Arc::clone(&pdf));
     let text_lines: Arc<TextLinesFn> = Arc::new(move |i| {
         let blocks = page_text_blocks_with_invisible(&lp, i, &Limits::default())?;
         Ok(blocks.into_iter().flat_map(|b| b.lines).collect())
     });
+    let table: Arc<TableFn> =
+        Arc::new(move |i, area| table_in_area(&tp, i, area, &Limits::default()));
     let render: Arc<RenderFn> = Arc::new(move |i, scale| render_page(&p, i, scale, &limits));
     let search: Arc<SearchFn> = Arc::new(move |q, case_sensitive| {
         let opts = SearchOptions {
@@ -258,6 +265,7 @@ fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc
         attachments,
         extract,
         text_lines,
+        table,
     })
 }
 

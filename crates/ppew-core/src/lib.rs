@@ -14,5 +14,6 @@ mod metafile;
 pub mod model;
 pub mod pdf;
 pub mod search;
+pub mod table_grid;
 
 pub mod package;

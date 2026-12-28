@@ -40,6 +40,18 @@ impl Languages {
     }
 }
 
+/// 字が小さい画像か。行の高さの中央値が `SMALL` 画素より低ければ、2倍に拡大して読み直す。
+/// 12/28 の自作見本では、6pt の表が拡大で 43 マス中 14 → 39 になった（ふつうの大きさの字は変わらない）。
+pub fn needs_zoom(lines: &[Line], image_height: u32) -> bool {
+    const SMALL: f64 = 25.0;
+    let mut heights: Vec<f64> = lines
+        .iter()
+        .map(|l| l.height * f64::from(image_height))
+        .collect();
+    heights.sort_by(f64::total_cmp);
+    heights.get(heights.len() / 2).is_some_and(|&h| h < SMALL)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     /// この OS の文字認識はまだ無い。
@@ -82,4 +94,26 @@ pub fn recognize(image: &[u8], languages: Languages) -> Result<Vec<Line>, Error>
 #[cfg(not(any(target_os = "macos", windows)))]
 pub fn recognize(_image: &[u8], _languages: Languages) -> Result<Vec<Line>, Error> {
     Err(Error::Unsupported)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(height: f64) -> Line {
+        Line {
+            text: String::new(),
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height,
+        }
+    }
+
+    #[test]
+    fn needs_zoom_only_for_small_text() {
+        assert!(needs_zoom(&[line(0.019), line(0.02), line(0.5)], 1000));
+        assert!(!needs_zoom(&[line(0.025)], 1000));
+        assert!(!needs_zoom(&[], 1000));
+    }
 }

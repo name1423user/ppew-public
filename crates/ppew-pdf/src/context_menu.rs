@@ -40,6 +40,7 @@ enum Action {
     Add(Tool),
     Paste,
     SelectAll,
+    CopyTable,
     Run(Command),
 }
 
@@ -210,6 +211,7 @@ impl PdfApp {
         let mode = self.edit_mode();
         match action {
             Action::Copy => self.copy_selection(cx),
+            Action::CopyTable => self.copy_table(cx),
             Action::Mark(tool) => {
                 if let Some((page, rects, _)) = self.selection()
                     && self.annot.mark(mode, &geom, tool, page, &rects)
@@ -264,6 +266,7 @@ impl PdfApp {
         match m.spot {
             Spot::Selection => {
                 rows.push(Some(("ctx-copy", "コピー", Action::Copy)));
+                rows.push(Some(("ctx-table", "表としてコピー", Action::CopyTable)));
                 if edit {
                     rows.push(Some(("ctx-marker", "蛍光ペン", Action::Mark(Tool::Marker))));
                     rows.push(Some(("ctx-under", "下線", Action::Mark(Tool::Underline))));

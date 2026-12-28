@@ -31,6 +31,7 @@ fn viewer(n: usize) -> Viewer {
         actions: Arc::new(|| Ok(vec![])),
         attachments: Arc::new(|| Ok(vec![])),
         extract: Arc::new(|_| Ok(vec![])),
+        table: Arc::new(|_, _| Ok(None)),
         text_lines: Arc::new(|_| Ok(vec![])),
         annotations: Vec::new(),
     })
