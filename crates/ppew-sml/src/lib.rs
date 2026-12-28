@@ -280,6 +280,25 @@ fn spans_sheets(formula: &str, sheets: &[String]) -> bool {
     })
 }
 
+/// 条件（2番目の引数）が複数セルの範囲の SUMIF があるか。
+fn has_sumif_range_criteria(node: &Node) -> bool {
+    let mut hit = false;
+    edit::walk_ranges(&mut node.clone(), &mut |x| {
+        if let Node::FunctionKind { kind, args } = x
+            && kind.to_xlsx_string() == "SUMIF"
+            && let Some(mut criteria) = args.get(1)
+        {
+            if let Node::ImplicitIntersection { child, .. } = criteria {
+                criteria = child;
+            }
+            hit |= matches!(criteria, Node::RangeKind { row1, row2, column1, column2, .. }
+                if row1 != row2 || column1 != column2);
+        }
+        false
+    });
+    hit
+}
+
 /// 開く形式。拡張子ではなく先頭バイトで決める。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -714,7 +733,8 @@ impl Workbook {
                 let Some(f) = cell.get_formula() else {
                     continue;
                 };
-                let k = *kinds.entry(f).or_insert_with(|| {
+                let plain_cell = matches!(*cell, Cell::CellFormula { .. });
+                let k = *kinds.entry((f, plain_cell)).or_insert_with(|| {
                     let text = self.formula_text(sheet, row, col, false)?;
                     classify(&text).or_else(|| {
                         // IronCalc が読めない式と 3D 参照は、計算すると違う値になる
@@ -722,7 +742,13 @@ impl Workbook {
                             self.cell_node(sheet, row, col),
                             Some(Node::ParseErrorKind { .. })
                         );
-                        (unread || spans_sheets(&text, &names)).then_some(FrozenKind::Unsupported)
+                        // 配列数式でない SUMIF の条件が複数セル: IronCalc は広げようとして #VALUE!
+                        let spills = plain_cell
+                            && self
+                                .cell_node(sheet, row, col)
+                                .is_some_and(has_sumif_range_criteria);
+                        (unread || spills || spans_sheets(&text, &names))
+                            .then_some(FrozenKind::Unsupported)
                     })
                 });
                 if let Some(k) = k {

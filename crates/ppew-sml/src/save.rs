@@ -541,6 +541,30 @@ pub(crate) fn esc(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// `<v>`。前後の空白がある文字列は Excel と同じく `xml:space="preserve"` を付ける。
+fn v_elem(text: &str) -> String {
+    let space = match text.trim() == text {
+        true => "",
+        false => " xml:space=\"preserve\"",
+    };
+    format!("<v{space}>{}</v>", esc(text))
+}
+
+/// `body` の中の中身のある `<v>`（属性つきも）: (要素の始まり, 中身の始まり, `</v>` の始まり)。
+fn v_span(body: &str) -> Option<(usize, usize, usize)> {
+    let mut from = 0;
+    while let Some(a) = body[from..].find("<v").map(|i| from + i) {
+        let gt = a + body[a..].find('>')?;
+        let name_ends = body[a + 2..].starts_with(|c: char| c == '>' || c.is_ascii_whitespace());
+        if name_ends && !body[..gt].ends_with('/') {
+            let b = gt + body[gt..].find("</v>")?;
+            return Some((a, gt + 1, b));
+        }
+        from = a + 2;
+    }
+    None
+}
+
 /// セルの `<c>`。`s` はモデルの書式番号を `styles` で書く番号に付け直したもの（0 なら書かない）。
 fn render_cell(
     wb: &Workbook,
@@ -570,8 +594,7 @@ fn render_cell(
         0 => String::new(),
         s => format!(" s=\"{s}\""),
     };
-    let value =
-        |f: &str, ty: &str, v: &str| format!("<c r=\"{r}\"{s}{ty}>{f}<v>{}</v></c>", esc(v));
+    let value = |f: &str, ty: &str, v: &str| format!("<c r=\"{r}\"{s}{ty}>{f}{}</c>", v_elem(v));
     Ok(match cell.as_deref() {
         None | Some(Cell::EmptyCell { .. }) => format!("<c r=\"{r}\"{s}/>"),
         Some(Cell::NumberCell { v, .. }) => value("", "", &v.to_string()),
@@ -673,10 +696,11 @@ fn refresh_formula_values(xml: &mut String, wb: &Workbook, sheet: u32) -> bool {
             FormulaValue::Text(t) => ("str", t.clone()),
             FormulaValue::Error { ei, .. } => ("e", ei.to_string()),
         };
-        let v_span = body
-            .find("<v>")
-            .and_then(|a| body[a..].find("</v>").map(|b| (a, a + b)));
-        let old_v = v_span.map(|(a, b)| &body[a + 3..b]);
+        let span = v_span(body);
+        // 中身の無い `<v/>` は空文字（値が同じなら書き直さない）
+        let old_v = span
+            .map(|(_, a, b)| &body[a..b])
+            .or_else(|| body.contains("<v/>").then_some(""));
         let same_num = |o: &str| ty.is_empty() && o.parse::<f64>().ok() == text.parse::<f64>().ok();
         if attr(tag, "t").unwrap_or("") == ty
             && old_v.is_some_and(|o| o == esc(&text) || same_num(o))
@@ -693,12 +717,12 @@ fn refresh_formula_values(xml: &mut String, wb: &Workbook, sheet: u32) -> bool {
         if !ty.is_empty() {
             new_tag.insert_str(new_tag.len() - 1, &format!(" t=\"{ty}\""));
         }
-        let mut new_body = match v_span {
-            Some((a, b)) => format!("{}{}", &body[..a], &body[b + 4..]),
+        let mut new_body = match span {
+            Some((a, _, b)) => format!("{}{}", &body[..a], &body[b + 4..]),
             // openpyxl の空の `<v/>`。残すと `<v>` が2つになる
             None => body.replace("<v/>", "").replace("<v />", ""),
         };
-        new_body.push_str(&format!("<v>{}</v>", esc(&text)));
+        new_body.push_str(&v_elem(&text));
         out.push_str(&xml[copied..start]);
         out.push_str(&new_tag);
         out.push_str(&new_body);

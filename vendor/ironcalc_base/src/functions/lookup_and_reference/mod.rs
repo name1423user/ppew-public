@@ -83,16 +83,33 @@ impl LookupTable {
         }
     }
 
+    /// PPEW: the number of rows and columns a search has to read. A whole column
+    /// (`A:B`) stops at the used area instead of reading 1,048,576 rows.
+    fn search_size(&self, model: &mut Model) -> (i32, i32) {
+        if let LookupTable::Range { left, right } = self {
+            if let Ok((row, column)) = model.clip_to_used_area(
+                left.sheet,
+                left.row,
+                left.column,
+                right.row,
+                right.column,
+            ) {
+                return (row - left.row + 1, column - left.column + 1);
+            }
+        }
+        (self.rows(), self.columns())
+    }
+
     /// Materializes the first row of the table (the search vector for HLOOKUP).
     fn first_row(&self, model: &mut Model, cell: CellReferenceIndex) -> Vec<CalcResult> {
-        (0..self.columns())
+        (0..self.search_size(model).1)
             .map(|column| self.get(model, 0, column, cell))
             .collect()
     }
 
     /// Materializes the first column of the table (the search vector for VLOOKUP).
     fn first_column(&self, model: &mut Model, cell: CellReferenceIndex) -> Vec<CalcResult> {
-        (0..self.rows())
+        (0..self.search_size(model).0)
             .map(|row| self.get(model, row, 0, cell))
             .collect()
     }
@@ -652,11 +669,16 @@ impl<'a> Model<'a> {
                 None => return not_found,
             };
             let result = self.evaluate_node_in_context(&args[2], cell);
+            // PPEW: a whole column is read only up to its used area; past it is empty.
+            let beyond = match result {
+                CalcResult::Range { .. } => CalcResult::EmptyCell,
+                _ => not_found,
+            };
             let result_vector = match self.as_vector(result, cell) {
                 Ok(values) => values,
                 Err(error) => return error,
             };
-            return result_vector.into_iter().nth(l).unwrap_or(not_found);
+            return result_vector.into_iter().nth(l).unwrap_or(beyond);
         }
 
         // Array form (also covers a plain vector, where the first and last
@@ -994,45 +1016,25 @@ impl<'a> Model<'a> {
         };
         let row_start = reference.left.row + rows;
         let column_start = reference.left.column + cols;
-        let width;
-        let height;
-        if l == 4 {
-            height = match self.get_number(&args[3], cell) {
-                Ok(c) => {
-                    if c < 1.0 {
-                        c.ceil() as i32 - 1
-                    } else {
-                        c.floor() as i32 - 1
-                    }
+        // PPEW: a blank height or width (`OFFSET(a,0,0,1,)`) keeps the size of the reference.
+        let mut size = |index: usize, default: i32| match args.get(index) {
+            None | Some(Node::EmptyArgKind) => Ok(default),
+            Some(arg) => self.get_number(arg, cell).map(|c| {
+                if c < 1.0 {
+                    c.ceil() as i32 - 1
+                } else {
+                    c.floor() as i32 - 1
                 }
-                Err(s) => return s,
-            };
-            width = reference.right.column - reference.left.column;
-        } else if l == 5 {
-            height = match self.get_number(&args[3], cell) {
-                Ok(c) => {
-                    if c < 1.0 {
-                        c.ceil() as i32 - 1
-                    } else {
-                        c.floor() as i32 - 1
-                    }
-                }
-                Err(s) => return s,
-            };
-            width = match self.get_number(&args[4], cell) {
-                Ok(c) => {
-                    if c < 1.0 {
-                        c.ceil() as i32 - 1
-                    } else {
-                        c.floor() as i32 - 1
-                    }
-                }
-                Err(s) => return s,
-            };
-        } else {
-            width = reference.right.column - reference.left.column;
-            height = reference.right.row - reference.left.row;
-        }
+            }),
+        };
+        let height = match size(3, reference.right.row - reference.left.row) {
+            Ok(v) => v,
+            Err(s) => return s,
+        };
+        let width = match size(4, reference.right.column - reference.left.column) {
+            Ok(v) => v,
+            Err(s) => return s,
+        };
         // This is what Excel does
         if width == -1 || height == -1 {
             return CalcResult::Error {
