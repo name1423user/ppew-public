@@ -2,18 +2,17 @@
 //! 動かす操作は `ppew_wml` の `Editor::move_section`（1歩で元に戻る）。ここは一覧の見出し → 本文のブロック番号の対応と、落とす先。
 
 use ppew_wml::edit::{EditError, Editor};
-use ppew_wml::model::{Block, Document};
+use ppew_wml::model::Document;
 
 use crate::outline::Heading;
 
 /// 見出し一覧の `Heading::block`（`Other` を除く通し番号）→ 本文の番号。
 pub fn body_index(doc: &Document, page_block: usize) -> Option<usize> {
-    doc.body
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| !matches!(b, Block::Other(_)))
-        .nth(page_block)
-        .map(|(i, _)| i)
+    let mut at = 0;
+    doc.body.iter().position(|b| {
+        at += crate::outline::laid_blocks(doc, b);
+        at > page_block
+    })
 }
 
 /// 見出し `from` を、一覧の見出し `onto` に落としたとき、本文のどこの手前へ動かすか。
@@ -58,7 +57,7 @@ pub fn drop_on(
 mod outline_drag {
     use super::*;
     use crate::outline::headings;
-    use ppew_wml::model::{Paragraph, Run};
+    use ppew_wml::model::{Block, Paragraph, Run};
 
     fn para(style: Option<&str>, text: &str) -> Block {
         Block::Paragraph(Paragraph {
