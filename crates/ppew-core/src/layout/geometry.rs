@@ -193,7 +193,7 @@ pub fn text_rect(g: &Geometry, size: Size) -> (Point, Size) {
             inset(d, d, d, d)
         }
         Some("flowChartTerminator") => inset(w * 0.047, h * 0.146, w * 0.047, h * 0.146),
-        Some("triangle") => {
+        Some("triangle" | "flowChartExtract") => {
             let x = w * a("adj", 50_000).clamp(0.0, 1.0) / 2.0;
             inset(x, h / 2.0, w / 2.0 - x, 0.0)
         }
@@ -436,7 +436,7 @@ pub(crate) fn shape_path(g: &Geometry, size: Size) -> Path {
                 PathEl::CubicTo(p(x, h * 0.75), p((x + w) / 2.0, h), p(w, h)),
             ])
         }
-        Some("triangle") => {
+        Some("triangle" | "flowChartExtract") => {
             let top = w * adjust(g, "adj", 50_000);
             Path(vec![
                 PathEl::MoveTo(p(top, 0.0)),

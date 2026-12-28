@@ -82,6 +82,9 @@ pub(crate) struct Builder {
     pub(crate) list: DisplayList,
     font_ids: HashMap<(u64, u32), FontId>,
     image_ids: HashMap<usize, ImageId>,
+    /// 外側のグループの拡大率（横・縦）。線の太さと影はこれで割り、拡大させない。
+    // shortcut: 縦横比の違うグループの線は平均の太さ。グループの中の文字の大きさはまだ拡大される。
+    scale: (f32, f32),
 }
 
 impl Builder {
@@ -93,6 +96,7 @@ impl Builder {
             },
             font_ids: HashMap::new(),
             image_ids: HashMap::new(),
+            scale: (1.0, 1.0),
         }
     }
 
@@ -142,9 +146,15 @@ impl Builder {
         }
     }
 
+    /// グループの中の座標で、画面上 `v` ポイントになる太さ。
+    fn unscaled(&self, v: f32) -> f32 {
+        let k = (self.scale.0 * self.scale.1).abs().sqrt();
+        if k.is_normal() { v / k } else { v }
+    }
+
     /// 資料の線（線種つき）。
     fn line(&mut self, path: Path, line: &Line) {
-        let width = pt(line.width);
+        let width = self.unscaled(pt(line.width));
         // 長さは線の太さの倍数（OOXML の線種の決め方）。細い線でも間が見えるよう 0.75pt を下限にする
         let unit: &[f32] = match line.dash {
             Dash::Solid => return self.stroke(path, line.color, width),
@@ -157,7 +167,10 @@ impl Builder {
             path,
             paint: Paint::Solid(line.color),
             width,
-            dash: unit.iter().map(|u| u * width.max(0.75)).collect(),
+            dash: unit
+                .iter()
+                .map(|u| u * width.max(self.unscaled(0.75)))
+                .collect(),
         });
     }
 
@@ -172,12 +185,16 @@ impl Builder {
     /// 外側の影。形を影の色で、ずらした位置に描く（`fill` が偽なら線だけ）。
     /// shortcut: 描画命令にぼかしが無いので、ぼかしは半透明の縁取り1本で近似する。描画命令にぼかしが入ったら差し替える。
     fn shadow(&mut self, shadow: &Shadow, t: &Transform, path: Path, fill: bool, line_width: f32) {
+        let by = |v: f32, s: f32| if s.is_normal() { v / s } else { v };
         let at = mul(
-            Affine::translate(pt(shadow.offset_x), pt(shadow.offset_y)),
+            Affine::translate(
+                by(pt(shadow.offset_x), self.scale.0),
+                by(pt(shadow.offset_y), self.scale.1),
+            ),
             shape_affine(t, true),
         );
         self.push(DisplayItem::PushTransform(at));
-        let blur = pt(shadow.blur);
+        let blur = self.unscaled(pt(shadow.blur));
         if blur > 0.0 {
             let soft = Color {
                 a: shadow.color.a / 2,
@@ -242,7 +259,7 @@ impl Builder {
                 let filled = g.fill.is_some() && !is_line;
                 // 影は自分で図形の変換を積むので、図形の変換より先に出す。
                 if let (Some(sh), true) = (&g.shadow, filled || g.line.is_some()) {
-                    let w = g.line.as_ref().map_or(0.0, |l| pt(l.width));
+                    let w = g.line.as_ref().map_or(0.0, |l| self.unscaled(pt(l.width)));
                     self.shadow(sh, t, path.clone(), filled, w);
                 }
                 self.push(DisplayItem::PushTransform(shape_affine(t, true)));
@@ -250,15 +267,16 @@ impl Builder {
                     self.fill(path.clone(), fill, size);
                 }
                 if let Some(line) = &g.line {
+                    let width = self.unscaled(pt(line.width));
                     let heads = if is_line {
-                        geometry::arrow_heads(g, &path, pt(line.width))
+                        geometry::arrow_heads(g, &path, width)
                     } else {
                         Vec::new()
                     };
                     self.line(path, line);
                     for (head, open) in heads {
                         if open {
-                            self.stroke(head, line.color, pt(line.width));
+                            self.stroke(head, line.color, width);
                         } else {
                             self.push(DisplayItem::Fill {
                                 path: head,
@@ -326,9 +344,20 @@ impl Builder {
                 children,
             } => {
                 self.push(DisplayItem::PushTransform(group_affine(t, child_rect)));
+                let outer = self.scale;
+                let k = |now: Emu, was: Emu| {
+                    if now.0 == 0 || was.0 == 0 {
+                        1.0
+                    } else {
+                        now.0 as f32 / was.0 as f32
+                    }
+                };
+                self.scale.0 *= k(t.rect.width, child_rect.width);
+                self.scale.1 *= k(t.rect.height, child_rect.height);
                 for child in children {
                     self.shape(child, fonts);
                 }
+                self.scale = outer;
                 self.push(DisplayItem::Pop);
             }
             ShapeKind::Unsupported {
@@ -486,11 +515,22 @@ impl Builder {
                     ((w, 0.0), (w, h)),
                     ((0.0, h), (w, h)),
                 ];
-                for (line, (a, b)) in cell.borders.iter().zip(sides) {
-                    // 様式のある表の指定の無い辺は白い線
-                    let white = table.style.map(|_| Line {
+                // 表の外周の辺か（左・上・右・下）
+                let outer = [
+                    ci == 0,
+                    ri == 0,
+                    ci + span >= table.column_widths.len(),
+                    ri + rspan >= table.rows.len(),
+                ];
+                for ((line, (a, b)), outer) in cell.borders.iter().zip(sides).zip(outer) {
+                    // 様式のある表の指定の無い辺は白い線。本文が透明な様式は外枠だけテーマの色。
+                    let white = table.style.filter(|s| s.base.a > 0 || outer).map(|s| Line {
                         dash: Default::default(),
-                        color: Color::rgb(255, 255, 255),
+                        color: if s.base.a > 0 {
+                            Color::rgb(255, 255, 255)
+                        } else {
+                            s.accent
+                        },
                         width: Emu(12_700),
                     });
                     if let Some(line) = line.as_ref().or(white.as_ref()) {

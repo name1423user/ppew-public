@@ -1143,3 +1143,58 @@ fn styled_table_header_is_filled_and_white_bold() {
         .collect();
     assert_eq!(fills, [accent, Color::rgb(1, 1, 1)]);
 }
+
+/// グループの拡大は線の太さと影に掛けない（PowerPoint と同じ）。
+#[test]
+fn group_scale_does_not_thicken_lines() {
+    let slide = Slide {
+        shapes: vec![shape(
+            tf(0.0, 0.0, 100.0, 100.0),
+            ShapeKind::Group {
+                child_rect: Rect {
+                    x: Emu(0),
+                    y: Emu(0),
+                    width: pt(10.0),
+                    height: pt(10.0),
+                },
+                children: vec![shape(tf(0.0, 0.0, 10.0, 10.0), geom("rect", None, None))],
+            },
+        )],
+        ..Slide::default()
+    };
+    let width = run(&slide).items.iter().find_map(|i| match i {
+        DisplayItem::Stroke { width, .. } => Some(*width),
+        _ => None,
+    });
+    assert!((width.unwrap() - 0.1).abs() < 1e-4, "{width:?}");
+}
+
+/// 中央・右揃えでは、箇条書きの記号が本文と一緒に動く。
+#[test]
+fn bullet_follows_aligned_text() {
+    let gap = |align| {
+        let mut p = para("項目", 18);
+        p.bullet = Some(Bullet::Char("•".into()));
+        p.margin_left = pt(30.0);
+        p.indent = pt(-30.0);
+        p.align = align;
+        let list = run(&text_box(300.0, 100.0, body(vec![p])));
+        let items = glyph_items(&list);
+        (items[1].1.x + items[1].3[0].x) - items[0].1.x
+    };
+    for align in [Align::Center, Align::Right] {
+        assert!((gap(align) - gap(Align::Left)).abs() < 0.01, "{align:?}");
+    }
+}
+
+#[test]
+fn flowchart_extract_is_a_triangle() {
+    let slide = Slide {
+        shapes: vec![shape(
+            tf(0.0, 0.0, 10.0, 10.0),
+            geom("flowChartExtract", Some(Fill::Solid(Color::BLACK)), None),
+        )],
+        ..Slide::default()
+    };
+    assert_eq!(fill_points(&run(&slide))[0].len(), 3);
+}
