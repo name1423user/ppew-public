@@ -12,9 +12,9 @@ use ppew_ui::{icon, notice, theme};
 use super::{APP, ToolTab};
 use crate::annotate_ui::{self, Tool};
 use crate::page_list::ITEMS;
+use crate::password_dialog;
 use crate::ui_layout::LeftTab;
 use crate::view_mode::{ViewMode, zoom_in, zoom_out};
-use crate::password_dialog;
 use crate::{Field, PdfApp, State, autosave};
 
 const MAC: bool = cfg!(target_os = "macos");
