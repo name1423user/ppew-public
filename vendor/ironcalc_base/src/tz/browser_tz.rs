@@ -1,4 +1,4 @@
-use crate::constants::EXCEL_DATE_BASE;
+use crate::formatter::dates::date_base;
 
 #[derive(Clone)]
 pub(crate) struct Tz(String);
@@ -97,5 +97,5 @@ pub(crate) fn excel_serial_for_now(tz: &Tz) -> Option<f64> {
     let days_from_ce = n + month_starts[(month - 1) as usize] + leap + day;
     let secs = hour * 3600 + minute * 60 + second;
 
-    Some((days_from_ce - EXCEL_DATE_BASE) as f64 + secs as f64 / 86400.0)
+    Some((days_from_ce - date_base()) as f64 + secs as f64 / 86400.0)
 }

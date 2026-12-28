@@ -65,6 +65,15 @@ pub(super) fn parse_document_marks(
         let inner = sdt_paragraphs(std::slice::from_ref(&n), part, &mut cx);
         wrapped.extend(inner.into_iter().map(|(_, p)| (i, p)));
         body.push(parse_block(i, &n, part, &mut cx));
+        let source = Source {
+            part: part.into(),
+            index: i,
+        };
+        wrapped.extend(
+            textbox_paragraphs(&n, &source, &mut cx)
+                .into_iter()
+                .map(|p| (i, p)),
+        );
         collect_fonts(&n, fonts);
     };
     if let Some(r) = parse_tree_taking(xml, budget, Some(&mut take))? {
@@ -612,25 +621,62 @@ pub(super) fn sdt_paragraphs(
     part: &str,
     cx: &mut Collect,
 ) -> Vec<(usize, Paragraph)> {
-    // shortcut: コントロールの中の表は、セルの段落を順に並べて出す。
-    fn walk(n: &Node, source: &Source, cx: &mut Collect, out: &mut Vec<(usize, Paragraph)>) {
-        for c in &n.children {
-            match c.name.as_str() {
-                "p" => out.push((source.index, parse_paragraph(c, source.clone(), cx))),
-                "sdtPr" | "sdtEndPr" | "tblPr" | "tblGrid" | "trPr" | "tcPr" => {}
-                _ => walk(c, source, cx, out),
-            }
-        }
-    }
     let mut out = vec![];
     for (index, n) in children.iter().enumerate().filter(|c| c.1.name == "sdt") {
         let source = Source {
             part: part.into(),
             index,
         };
-        walk(n, &source, cx, &mut out);
+        out.extend(
+            paragraphs_in(n, &source, cx)
+                .into_iter()
+                .map(|p| (index, p)),
+        );
     }
     out
+}
+
+/// `n` の下の段落を順に。
+// shortcut: 中の表は、セルの段落を順に並べて出す。
+fn paragraphs_in(n: &Node, source: &Source, cx: &mut Collect) -> Vec<Paragraph> {
+    let mut out = vec![];
+    for c in &n.children {
+        match c.name.as_str() {
+            "p" => out.push(parse_paragraph(c, source.clone(), cx)),
+            "sdtPr" | "sdtEndPr" | "tblPr" | "tblGrid" | "trPr" | "tcPr" => {}
+            _ => out.extend(paragraphs_in(c, source, cx)),
+        }
+    }
+    out
+}
+
+/// テキストボックス（`w:txbxContent`）の中の、文字のある段落。表示だけに使う。
+/// `mc:AlternateContent` は同じ文章が2回入るので、文章のある最初の枝だけ読む。
+fn textbox_paragraphs(n: &Node, source: &Source, cx: &mut Collect) -> Vec<Paragraph> {
+    match n.name.as_str() {
+        "txbxContent" => {
+            // 本文の状態（フィールド・画像・コメントの印）は変えない。
+            let (fld, image) = (cx.fld.take(), cx.last_image.take());
+            let (images, marks) = (cx.images.len(), cx.marks.len());
+            let mut out = paragraphs_in(n, source, cx);
+            out.retain(|p| p.runs.iter().any(|r| !r.text.is_empty()));
+            cx.images.truncate(images);
+            cx.marks.truncate(marks);
+            (cx.fld, cx.last_image) = (fld, image);
+            out
+        }
+        "AlternateContent" => n
+            .children
+            .iter()
+            .find(|c| c.find("txbxContent").is_some())
+            .map(|c| textbox_paragraphs(c, source, cx))
+            .unwrap_or_default(),
+        _ => n
+            .children
+            .iter()
+            .flat_map(|c| textbox_paragraphs(c, source, cx))
+            .collect(),
+    }
 }
 
 fn mark(n: &Node, kind: RevisionKind, start: usize, end: usize, text: String) -> RevisionMark {
