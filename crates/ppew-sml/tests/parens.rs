@@ -56,3 +56,14 @@ fn sheet_name_with_exclamation_mark_reopens() {
     again.recalculate().unwrap();
     assert_eq!(again.cell_text(0, 1, 1), "2");
 }
+
+/// 秒の端数で「60秒」にならず、分・時・日へ繰り上がる。
+#[test]
+fn seconds_carry_into_minutes_and_days() {
+    use ironcalc::base::{formatter::format::format_number, locale::get_locale};
+    let en = get_locale("en").unwrap();
+    let f = |v, fmt| format_number(v, fmt, en).text;
+    assert_eq!(f(49.99999999999996, "h:mm:ss AM/PM"), "12:00:00 AM");
+    assert_eq!(f(49.99999999999996, "[h]:mm"), "1200:00");
+    assert_eq!(f(45000.99999999, "yyyy/m/d h:mm"), "2023/3/16 0:00");
+}

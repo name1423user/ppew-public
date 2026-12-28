@@ -156,3 +156,15 @@ fn prefixed_sheet_can_be_saved() {
     }
     round_trip(&out.finish().unwrap().into_inner());
 }
+
+/// ふりがな（rPh）はセルの値に入れない（Excel で日本語を打つと付く）。
+#[test]
+fn phonetic_runs_are_not_part_of_the_text() {
+    let ph = r#"<rPh sb="0" eb="2"><t>ジンコウ</t></rPh><phoneticPr fontId="1"/>"#;
+    let rows = format!(
+        r#"<row r="1"><c r="A1" t="inlineStr"><is><t>人口</t>{ph}</is></c><c r="B1" t="inlineStr"><is><r><t>人</t></r><r><t>口</t></r>{ph}</is></c></row>"#
+    );
+    let wb = open_bytes(&book(None, &rows)).unwrap();
+    assert_eq!(wb.cell_text(0, 1, 1), "人口");
+    assert_eq!(wb.cell_text(0, 1, 2), "人口");
+}

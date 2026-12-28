@@ -9,6 +9,7 @@ use std::{
     num::ParseIntError,
 };
 
+use super::shared_strings::string_item_text;
 use super::xml::XmlNode;
 use ironcalc_base::{
     expressions::{
@@ -350,11 +351,10 @@ fn load_comments<R: Read + std::io::Seek>(
     if comment_list.len() == 1 {
         for comment in comment_list[0].children() {
             let text = comment
-                .descendants()
-                .filter(|n| n.has_tag_name("t"))
-                .map(|n| n.text().unwrap().to_string())
-                .collect::<Vec<String>>()
-                .join("");
+                .children()
+                .find(|n| n.has_tag_name("text"))
+                .map(string_item_text)
+                .unwrap_or_default();
             let cell_ref = get_attribute(comment, "ref")?.to_string();
             // TODO: Read author_name from the list of authors
             let author_name = "".to_string();

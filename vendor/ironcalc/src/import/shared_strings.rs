@@ -61,15 +61,19 @@ fn read_shared_strings_from_xml(doc: XmlNode) -> Result<Vec<String>, XlsxError> 
     let mut shared_strings = Vec::new();
     let nodes: Vec<&XmlNode> = doc.descendants().filter(|n| n.has_tag_name("si")).collect();
     for node in nodes {
-        let text = node
-            .descendants()
-            .filter(|n| n.has_tag_name("t"))
-            .map(|n| decode_xlsx_escapes(n.text().unwrap_or("")))
-            .collect::<Vec<String>>()
-            .join("");
-        shared_strings.push(text);
+        shared_strings.push(string_item_text(node));
     }
     Ok(shared_strings)
+}
+
+/// The text of a string item (`si`, `text`): its `t` and the `t` of each run.
+// PPEW: ふりがな（rPh）の `t` は読まない。
+pub(crate) fn string_item_text(node: &XmlNode) -> String {
+    node.children()
+        .filter_map(|n| if n.has_tag_name("r") { n.children().find(|c| c.has_tag_name("t")) } else { Some(n) })
+        .filter(|n| n.has_tag_name("t"))
+        .map(|n| decode_xlsx_escapes(n.text().unwrap_or("")))
+        .collect()
 }
 
 /// Decodes Excel's `_xXXXX_` escape sequences for characters that are invalid in XML 1.0.
