@@ -223,6 +223,10 @@ pub fn lock_notice(data: &[u8]) -> Option<&'static str> {
     restriction(&check(data, None))
 }
 
+pub const REBUILD: &str = "作り直して別名で保存";
+pub const REBUILD_ASK: &str = "作り直して別名で保存しますか？";
+pub const REBUILD_DETAIL: &str = "元のファイルはそのまま残ります。作り直した PDF では電子署名が無効になり、壊れて読めない部分は失われることがあります。";
+pub const REBUILD_FAILED: &str = "この PDF は作り直せませんでした";
 /// 追記保存できない形の PDF（壊れた xref など）の帯の文。
 pub const NO_APPEND_TEXT: &str =
     "この PDF は壊れた箇所があるため追記保存できません。注釈・記入はできません";

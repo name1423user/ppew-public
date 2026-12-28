@@ -250,6 +250,12 @@ fn c_nv_pr(el: &mut El) -> Option<&mut El> {
         .and_then(|nv| nv.child_mut("p:cNvPr"))
 }
 
+/// `p:sp` のプレースホルダの種類と番号。
+fn ph_key(sp: &El) -> Option<(Option<&str>, Option<&str>)> {
+    let ph = sp.child("p:nvSpPr")?.child("p:nvPr")?.child("p:ph")?;
+    Some((ph.attr("type"), ph.attr("idx")))
+}
+
 /// 図形の位置（`a:xfrm` / `p:xfrm`）を書く。
 fn set_xfrm(el: &mut El, t: &Transform) {
     let x = match el.name.as_str() {
@@ -544,6 +550,21 @@ impl Writer<'_> {
             .is_some();
         if has_ph && self.is_layout_part(&s.source.part) {
             let mut el = self.placeholder_shape(ctx, src, b, s)?;
+            // 同じ type と idx の枠が2つ以上あると、位置を省いた図形は開き直すと1つ目の位置に重なる
+            let siblings = path
+                .len()
+                .checked_sub(1)
+                .and_then(|n| doc.root.at(path.get(..n)?));
+            let key = ph_key(src);
+            // （type が違っても idx が同じなら、読み込みは先の枠を継ぐことがある）
+            let twin = |e: &&El| {
+                ph_key(e).is_some_and(|k| {
+                    Some(k) == key || k.1.is_some() && key.is_some_and(|s| s.1 == k.1)
+                })
+            };
+            if siblings.is_some_and(|p| p.els().filter(twin).count() > 1) {
+                set_xfrm(&mut el, &s.transform);
+            }
             self.keep_position(ctx, &mut el, s)?;
             return Ok(Some(el));
         }
@@ -1980,13 +2001,10 @@ mod tests {
         // フィールドの文字を自分で直したら普通の文字になる
         let out = write(vec![para(&["p.4 on 2026/12/26"]), second.clone()]).unwrap();
         assert!(!out.contains(NUM) && out.contains(DATE), "{out}");
-        // フィールドの一部だけ書式を変えると残せないので断る
+        // フィールドの一部だけ書式を変えても、欄ごと残して保存する
         let mut half = para(&["p.3 on 2026", "/12/26"]);
         half.runs[1].props.bold = true;
-        assert!(matches!(
-            write(vec![half, second]),
-            Err(SaveError::Unsupported(_))
-        ));
+        check(&write(vec![half, second]).unwrap());
     }
 
     #[test]

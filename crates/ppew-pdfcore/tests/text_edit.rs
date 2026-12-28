@@ -833,3 +833,77 @@ fn text_edit_works_with_indirect_and_inherited_resources() {
         assert_eq!(texts(&blocks(&out)[0]), vec!["new words"], "{inherit}");
     }
 }
+
+#[test]
+fn text_edit_ignores_annotation_text() {
+    // 記入欄などの注釈の文字はページの内容に無い。直す対象に混ぜない（混ざると二重になる）。
+    use lopdf::{Object, Stream, dictionary};
+    let mut d = lopdf::Document::load_mem(&fx::text_page(
+        "BT /F1 12 Tf 50 780 Td (label) Tj (tail) Tj ET\n",
+    ))
+    .unwrap();
+    let page = *d.get_pages().get(&1).unwrap();
+    let font = d.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica"
+    });
+    let ap = d.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject", "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 100.into(), 20.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { "H" => font } },
+        },
+        b"BT /H 12 Tf 2 5 Td (value) Tj ET".to_vec(),
+    ));
+    let annot = d.add_object(dictionary! {
+        "Type" => "Annot", "Subtype" => "Stamp",
+        "Rect" => vec![120.into(), 775.into(), 220.into(), 795.into()],
+        "AP" => dictionary! { "N" => ap },
+    });
+    d.get_dictionary_mut(page)
+        .unwrap()
+        .set("Annots", vec![Object::Reference(annot)]);
+    let mut src = Vec::new();
+    d.save_to(&mut src).unwrap();
+
+    let b = blocks(&src);
+    assert_eq!(b.len(), 1, "{b:?}");
+    assert_eq!(texts(&b[0]), ["labeltail"]);
+    let out = edit_block(&src, 0, &b[0], "changed", &Limits::default()).unwrap();
+    assert_eq!(texts(&blocks(&out)[0]), ["changed"]);
+}
+
+#[test]
+fn text_edit_new_text_is_not_affected_by_unclosed_state() {
+    // 内容が `cm` を閉じないままでも、足した文字は元の位置に出る。
+    let src = fx::text_page("0.001 0 0 0.001 0 0 cm BT /F1 12000 Tf 50000 780000 Td (old) Tj ET\n");
+    let l = Limits::default();
+    let out = edit_block(&src, 0, &blocks(&src)[0], "new", &l).unwrap();
+    let (x, y) = at(&out, "new");
+    let (x0, y0) = at(&src, "old");
+    assert!(
+        (x - x0).abs() < 1.0 && (y - y0).abs() < 1.0,
+        "{x},{y} {x0},{y0}"
+    );
+}
+
+#[test]
+fn text_edit_refuses_when_a_neighbor_would_be_lost() {
+    // LaTeX のロゴのように字が重なる所は、片方を直すと隣も消える。黙って失わないよう断る。
+    let src = fx::text_page(
+        "BT /F1 12 Tf 50 780 Td (L) Tj ET BT /F1 8 Tf 54 782.5 Td (A) Tj \
+         /F1 12 Tf 4 -2.5 Td (TEX) Tj ET\n",
+    );
+    let l = Limits::default();
+    for b in blocks(&src) {
+        let text: String = b.lines.iter().map(|l| l.text.clone()).collect();
+        if let Ok(out) = edit_block(&src, 0, &b, &format!("{text}z"), &l) {
+            let after: String = blocks(&out)
+                .iter()
+                .flat_map(|b| b.lines.iter().map(|l| l.text.clone()))
+                .collect();
+            let mut got: Vec<char> = after.replace(' ', "").chars().collect();
+            got.sort_unstable();
+            assert_eq!(got, ['A', 'E', 'L', 'T', 'X', 'z'], "{text}");
+        }
+    }
+}

@@ -409,7 +409,7 @@ impl Viewer {
         let Some(old) = v.shown.as_ref().filter(|o| !o.prepared.contains_key(&i)) else {
             return;
         };
-        let Some(slide) = old.presentation.slides.get(i).cloned() else {
+        let Some(slide) = old.presentation.shown_slide(i).map(|s| s.into_owned()) else {
             return;
         };
         let (size, fonts) = (old.presentation.slide_size, old.fonts.clone());

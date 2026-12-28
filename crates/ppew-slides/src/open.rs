@@ -163,9 +163,8 @@ pub fn open_first(path: &Path) -> Result<Opened, LoadError> {
     let mut fonts = FontSystem::new();
     crate::text_editing::fit_table_rows(&mut presentation, &mut fonts);
     let first = presentation
-        .slides
-        .first()
-        .map(|s| layout_slide(s, presentation.slide_size, &mut fonts));
+        .shown_slide(0)
+        .map(|s| layout_slide(&s, presentation.slide_size, &mut fonts));
     Ok(Opened {
         presentation,
         package,

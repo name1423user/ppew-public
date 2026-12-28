@@ -529,16 +529,32 @@ fn labels_and_images_in_cells_are_drawn() {
     same("画像", e.document(), back.document());
 }
 
-/// セルがコンテンツコントロールの中にある行は、別のセルや表の幅を直しても元のバイト列のまま。
+/// コンテンツコントロールに包まれた行とセルも読め、直すと包みの中に書く。
 #[test]
-fn rows_whose_cells_are_in_content_controls_stay_as_they_were() {
-    let tc = "<w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc>";
-    let sdt = format!("<w:tr><w:sdt><w:sdtContent>{tc}{tc}</w:sdtContent></w:sdt></w:tr>");
-    let body = format!("<w:tbl><w:tblPr/><w:tr>{tc}{tc}</w:tr>{sdt}</w:tbl><w:p/>");
+fn rows_and_cells_in_content_controls_are_read_and_kept_wrapped() {
+    let tc = |t: &str| format!("<w:tc><w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>");
+    let wrap = |x: String| format!("<w:sdt><w:sdtContent>{x}</w:sdtContent></w:sdt>");
+    let cells = format!("<w:tr>{}</w:tr>", wrap(tc("b") + &tc("c")));
+    let row = wrap(format!("<w:tr>{}{}</w:tr>", tc("d"), tc("e")));
+    let body = format!(
+        "<w:tbl><w:tblPr/><w:tr>{}{}</w:tr>{cells}{row}</w:tbl><w:p/>",
+        tc("a"),
+        tc("a")
+    );
     let (pkg, mut e) = open(mini_docx(&body, &[], "", ""));
-    e.set_cell_text(0, 0, 0, "z").unwrap();
+    let read = |d: &Document| -> Vec<String> {
+        let rows = &table(d, 0).rows;
+        rows.iter()
+            .flat_map(|r| r.cells.iter().map(|c| text(c)))
+            .collect()
+    };
+    assert_eq!(read(e.document()), ["a", "a", "b", "c", "d", "e"]);
+    e.set_cell_text(0, 1, 0, "z").unwrap();
+    e.set_cell_text(0, 2, 1, "y").unwrap();
     e.set_col_width(0, 0, 1500).unwrap();
     let out = save_edited(&pkg, &e).unwrap();
     let x = part_text(&out, "word/document.xml");
-    assert!(x.contains(&format!("{sdt}</w:tbl>")), "{x}");
+    assert_eq!(x.matches("<w:sdt><w:sdtContent>").count(), 2, "{x}");
+    let (_, back) = open(out);
+    assert_eq!(read(back.document()), ["a", "a", "z", "c", "d", "y"]);
 }

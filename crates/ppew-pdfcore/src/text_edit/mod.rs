@@ -22,7 +22,7 @@ use hayro_interpret::{
 };
 
 use crate::load::{Limit, Limits, OpenError, guard};
-use crate::render::interpreter_settings;
+use crate::render::{interpreter_settings, page_only_settings};
 
 /// 1行単位の編集になるときに見せる文言（SPEC:149）。
 pub const SINGLE_LINE_NOTICE: &str = "この部分は1行ずつの編集になります";
@@ -206,12 +206,17 @@ fn blocks_of(
         let page = pdf.pages().get(index).ok_or(OpenError::Invalid)?;
         let cache = InterpreterCache::new();
         let target = Rect::new(0.0, 0.0, f64::from(u16::MAX), f64::from(u16::MAX));
+        // 編集用（`invisible` でない）は注釈の文字（記入欄の値など）を含めない。ページの内容に無いので直せない。
+        let settings = match invisible {
+            true => interpreter_settings(),
+            false => page_only_settings(),
+        };
         let mut ctx = Context::new(
             page.initial_transform(true).to_kurbo(),
             target,
             &cache,
             page.xref(),
-            interpreter_settings(),
+            settings,
         );
         let mut c = Collector {
             max_chars: limits.max_text_chars,

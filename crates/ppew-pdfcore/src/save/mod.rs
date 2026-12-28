@@ -19,7 +19,7 @@ pub use modes::{
 };
 
 use crate::font_embed::{self, EmbeddedFont};
-use crate::load::{Limits, OpenError, guard, open_full, open_tree};
+use crate::load::{Limits, OpenError, guard, open_full, open_lopdf, open_tree};
 use crate::text_layer::FONT;
 
 /// 足せる注釈の種類（PDF 標準の注釈。見た目は表示側が作る）。
@@ -1172,6 +1172,19 @@ fn one(
     let mut inc = open_increment(data, password, limits)?;
     edit(&mut inc)?;
     write_increment(inc, data.len())
+}
+
+/// 索引（xref）が壊れていて追記保存できない文書を、新しい索引で丸ごと書き直す。別の名前で保存すること。
+/// 元のバイト列は残らないので署名は無効になり、読めなかった部分は落ちる。
+pub fn rebuild(data: &[u8], limits: &Limits) -> Result<Vec<u8>, SaveError> {
+    let mut doc = open_lopdf(data, "", limits)?;
+    // 古い索引の場所を引き継ぐと、開き直したときに迷う。
+    for key in [&b"Prev"[..], b"XRefStm"] {
+        doc.trailer.remove(key);
+    }
+    let mut out = Vec::with_capacity(data.len());
+    guard(|| Ok(doc.save_to(&mut out)))?.map_err(|_| SaveError::Unsupported)?;
+    Ok(out)
 }
 
 fn open_increment(

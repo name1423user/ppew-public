@@ -77,10 +77,9 @@ pub fn export_presentation(
     path: &Path,
     existing: Existing,
 ) -> Result<(), PdfError> {
-    let lists: Vec<DisplayList> = pres
-        .slides
-        .iter()
-        .map(|s| layout_slide(s, pres.slide_size, fonts))
+    let lists: Vec<DisplayList> = (0..pres.slides.len())
+        .filter_map(|i| pres.shown_slide(i))
+        .map(|s| layout_slide(&s, pres.slide_size, fonts))
         .collect();
     export_pdf(&lists, path, existing)
 }

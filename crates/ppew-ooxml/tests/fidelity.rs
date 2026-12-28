@@ -5,6 +5,7 @@
 mod common;
 
 use ppew_core::display_list::DisplayItem;
+use ppew_core::edit::{History, new_slide_from_layout_op};
 use ppew_core::layout::{FontSystem, layout_slide};
 use ppew_core::model::{
     Emu, Fill, Geometry, LoadWarning, LoadWarningKind, PathCommand, Presentation, Shape, ShapeKind,
@@ -273,4 +274,115 @@ fn fidelity_duplicate_slide_entry_survives_reorder() {
     let xml =
         String::from_utf8(saved.read_part("/ppt/presentation.xml").unwrap().to_vec()).unwrap();
     assert_eq!(xml.matches(r#"r:id="rId8""#).count(), 2, "{xml}");
+}
+
+/// レイアウトに同じ種類と番号の枠が2つあっても（LibreOffice の資料にある）、保存して開き直して重ならない。
+#[test]
+fn twin_placeholders_keep_their_positions_after_save() {
+    // 本文の枠を写して、位置だけ変えた2つ目を足す
+    let twin: Edit = ("ppt/slideLayouts/slideLayout2.xml", |s| {
+        let end = s.find("</p:sp>").unwrap() + "</p:sp>".len();
+        let start = end + s[end..].find("<p:sp>").unwrap();
+        let stop = start + s[start..].find("</p:sp>").unwrap() + "</p:sp>".len();
+        let second = s[start..stop].replace(
+            "<p:spPr/>",
+            "<p:spPr><a:xfrm><a:off x=\"100000\" y=\"200000\"/><a:ext cx=\"300000\" cy=\"400000\"/></a:xfrm></p:spPr>",
+        );
+        format!("{}{second}{}", &s[..stop], &s[stop..])
+    });
+    let src = std::fs::read(common::fixture("basic.pptx")).unwrap();
+    let pkg = open_package_bytes(patch_zip(&src, &[twin]), &Limits::default()).unwrap();
+    let base = load_presentation(&pkg).unwrap();
+    let layout = base
+        .layouts
+        .iter()
+        .position(|l| l.placeholders.len() > 2 && l.placeholders[1].idx == l.placeholders[2].idx)
+        .unwrap();
+    let mut pres = base.clone();
+    let op = new_slide_from_layout_op(&pres, layout, 0).unwrap();
+    History::new().apply(&mut pres, op).unwrap();
+    let bytes = save_presentation_to_vec(&pkg, &base, &pres).unwrap();
+    let back = load_presentation(&open_package_bytes(bytes, &Limits::default()).unwrap()).unwrap();
+    let rects = |p: &Presentation| -> Vec<_> {
+        let own = p.slides[0].shapes.iter().filter(|s| !s.inherited);
+        own.map(|s| s.transform.rect).collect()
+    };
+    assert_eq!(rects(&back), rects(&pres));
+}
+
+/// テーマの様式の画像（背景の `bgRef`）は、テーマ部品の関係で引く（使う側の部品の rId ではない）。
+#[test]
+fn theme_background_picture_is_read_from_the_theme() {
+    let src = std::fs::read(common::fixture("basic.pptx")).unwrap();
+    let theme: Edit = ("ppt/theme/theme1.xml", |s| {
+        let at = s.find("<a:bgFillStyleLst>").unwrap() + "<a:bgFillStyleLst>".len();
+        let blip = "<a:blipFill><a:blip xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:embed=\"rId1\"/><a:stretch/></a:blipFill>";
+        format!("{}{blip}{}", &s[..at], &s[at..])
+    });
+    let rels: Edit = ("ppt/theme/_rels/theme1.xml.rels", |_| {
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/themebg.png\"/></Relationships>".to_owned()
+    });
+    let image: Edit = ("ppt/media/themebg.png", |_| "THEME".to_owned());
+    let bytes = patch_zip(&src, &[theme, rels, image]);
+    let pres = load_presentation(&open_package_bytes(bytes, &Limits::default()).unwrap()).unwrap();
+    let Some(Fill::Image(i)) = &pres.slides[0].background else {
+        panic!("背景が画像ではありません: {:?}", pres.slides[0].background);
+    };
+    assert_eq!(&i.data[..], b"THEME");
+}
+
+#[test]
+fn slide_number_field_shows_the_current_position() {
+    let src = std::fs::read(common::fixture("basic.pptx")).unwrap();
+    let edit: Edit = ("ppt/slides/slide1.xml", |s| {
+        let at = s.find("<a:r>").unwrap();
+        let field = "<a:fld id=\"{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}\" type=\"slidenum\"><a:t>9</a:t></a:fld>";
+        format!("{}{field}{}", &s[..at], &s[at..])
+    });
+    let bytes = patch_zip(&src, &[edit]);
+    let pkg = open_package_bytes(bytes, &Limits::default()).unwrap();
+    let pres = load_presentation(&pkg).unwrap();
+    let text = |slide: &ppew_core::model::Slide| {
+        format!("{:?}", slide.shapes).matches("text: \"1\"").count()
+    };
+    assert_eq!(text(&pres.slides[0]), 0);
+    assert_eq!(text(&pres.shown_slide(0).unwrap()), 1);
+    // 保存ではファイルの欄を書き換えない。
+    let saved = save_presentation_to_vec(&pkg, &pres, &pres).unwrap();
+    let again = open_package_bytes(saved, &Limits::default()).unwrap();
+    assert_eq!(load_presentation(&again).unwrap().slides, pres.slides);
+}
+
+#[test]
+fn formatting_half_of_a_field_still_saves_it() {
+    let src = std::fs::read(common::fixture("basic.pptx")).unwrap();
+    let edit: Edit = ("ppt/slides/slide1.xml", |s| {
+        let at = s.find("<a:r>").unwrap();
+        let field = "<a:fld id=\"{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}\" type=\"datetime1\"><a:t>2026/1/2</a:t></a:fld>";
+        format!("{}{field}{}", &s[..at], &s[at..])
+    });
+    let bytes = patch_zip(&src, &[edit]);
+    let pkg = open_package_bytes(bytes, &Limits::default()).unwrap();
+    let base = load_presentation(&pkg).unwrap();
+    let mut pres = base.clone();
+    'outer: for shape in &mut pres.slides[0].shapes {
+        let ppew_core::model::ShapeKind::Geometry(g) = &mut shape.kind else {
+            continue;
+        };
+        for p in g.text.iter_mut().flat_map(|t| &mut t.paragraphs) {
+            if let Some(i) = p.runs.iter().position(|r| r.text == "2026/1/2") {
+                let mut tail = p.runs[i].clone();
+                p.runs[i].text = "2026".into();
+                tail.text = "/1/2".into();
+                tail.props.bold = !tail.props.bold;
+                p.runs.insert(i + 1, tail);
+                break 'outer;
+            }
+        }
+    }
+    assert_ne!(pres, base);
+    let saved = save_presentation_to_vec(&pkg, &base, &pres).unwrap();
+    let again = open_package_bytes(saved, &Limits::default()).unwrap();
+    let shapes = format!("{:?}", load_presentation(&again).unwrap().slides[0].shapes);
+    assert_eq!(shapes.matches("2026/1/2").count(), 1, "{shapes}");
 }

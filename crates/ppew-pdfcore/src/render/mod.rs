@@ -16,7 +16,7 @@ use hayro_interpret::{
 };
 
 mod fallback;
-pub(crate) use fallback::interpreter_settings;
+pub(crate) use fallback::{interpreter_settings, page_only_settings};
 
 use crate::load::{Limit, Limits, OpenError, guard};
 

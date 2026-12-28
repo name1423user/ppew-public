@@ -37,6 +37,8 @@ pub use ppew_ui::files::{
     keep_before_overwrite, prune_expired, writable,
 };
 
+/// .doc・.rtf を開いたときの帯。読み込まない中身があることも伝える。
+pub const MSG_OLD_FORMAT: &str = "この形式は一部の中身（画像・ヘッダーとフッター・コメントなど）や書式を読み込みません。上書きはしないので「別名で保存」で .docx にしてください";
 pub const MSG_NO_OVERWRITE: &str =
     "この形式には上書きしません。「別名で保存」で .docx として保存してください";
 pub const MSG_KEEP_ORIGINAL: &str = "元のファイルは上書きしません。別の名前で保存してください";
@@ -321,7 +323,7 @@ impl Autosave {
         .map_err(|e| e.to_string())?;
         // .doc・.rtf は上書きしない。控えは拡張子のまま取る。
         let held = Some(if backup_text(&path) {
-            MSG_NO_OVERWRITE
+            MSG_OLD_FORMAT
         } else {
             MSG_NO_BACKUP
         });
@@ -601,7 +603,7 @@ impl Autosave {
     pub fn status(&self, rev: u64) -> Status {
         if self.failed.is_some() {
             Status::Failed
-        } else if self.held == Some(MSG_NO_OVERWRITE) {
+        } else if matches!(self.held, Some(MSG_NO_OVERWRITE | MSG_OLD_FORMAT)) {
             Status::NoOverwrite
         } else if self.dirty(rev) {
             Status::Dirty

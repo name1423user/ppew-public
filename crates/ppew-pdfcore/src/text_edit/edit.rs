@@ -28,7 +28,7 @@ use crate::font_embed::{
     EmbeddedFont, append_replacing, embed_subset, embed_subset_at, embed_weight,
 };
 use crate::load::{Limit, Limits, OpenError, guard, open_hayro, open_lopdf};
-use crate::render::interpreter_settings;
+use crate::render::page_only_settings;
 use crate::save::SaveError;
 use crate::system_fonts::{self, Family, family_of};
 
@@ -219,7 +219,8 @@ fn measure(
             Rect::new(0.0, 0.0, f64::from(u16::MAX), f64::from(u16::MAX)),
             &cache,
             page.xref(),
-            interpreter_settings(),
+            // 注釈の文字が混じると送り幅の測定が狂う。
+            page_only_settings(),
         );
         let mut p = Positions {
             left: limits.max_text_chars.saturating_mul(3),
@@ -248,6 +249,46 @@ struct Hidden {
     residue: bool,
 }
 
+/// 内容を最後まで読む。書き直すと消える所がある内容は断る（lopdf は読めない所で黙って打ち切り、
+/// `CCITTFax` などのインライン画像は中身を捨てる）。
+fn decode_whole(content: &[u8]) -> Result<Vec<Operation>, SaveError> {
+    let mut marked = content.to_vec();
+    marked.extend_from_slice(b"\n/PpewEnd MP\n");
+    let mut ops = Content::decode(&marked)
+        .map_err(|_| SaveError::Unsupported)?
+        .operations;
+    let whole = ops.pop().is_some_and(|o| {
+        o.operator == "MP" && o.operands.first().and_then(|n| n.as_name().ok()) == Some(b"PpewEnd")
+    });
+    let lost = ops
+        .iter()
+        .any(|o| o.operator == "BI" && o.operands.is_empty());
+    if !whole || lost {
+        return Err(SaveError::Unsupported);
+    }
+    Ok(ops)
+}
+
+/// 全体を `q` `Q` で包み、閉じ忘れも閉じる。後ろに足す新しい文字が、元の内容の座標や色の影響を受けないように。
+fn isolate(ops: Vec<Operation>) -> Vec<Operation> {
+    let (mut depth, mut text) = (0usize, false);
+    for o in &ops {
+        match o.operator.as_str() {
+            "q" => depth += 1,
+            "Q" => depth = depth.saturating_sub(1),
+            "BT" => text = true,
+            "ET" => text = false,
+            _ => {}
+        }
+    }
+    let op = |name| Operation::new(name, vec![]);
+    let mut out = vec![op("q")];
+    out.extend(ops);
+    out.extend(text.then(|| op("ET")));
+    out.extend((0..=depth).map(|_| op("Q")));
+    out
+}
+
 /// 段落の位置（左上原点・pt）にある文字表示を取り除いた内容を返す。
 /// `measure` は下見の内容と件数を受けて、件ごとの送り幅を返す。
 fn hide(
@@ -256,9 +297,7 @@ fn hide(
     to_display: Affine,
     measure: impl FnOnce(&[u8], usize) -> Result<Vec<Advance>, SaveError>,
 ) -> Result<Hidden, SaveError> {
-    let ops = Content::decode(content)
-        .map_err(|_| SaveError::Unsupported)?
-        .operations;
+    let ops = decode_whole(content)?;
     let hit = |m: M, ctm: M| {
         let t = mul(m, ctm);
         let Point { x, y } = to_display * Point::new(t[4], t[5]);
@@ -408,7 +447,7 @@ fn hide(
         }
     }
     Ok(Hidden {
-        content: encode(result)?,
+        content: encode(isolate(result))?,
         count: hits.len(),
         font: first_face,
         fill: first_fill,
@@ -688,6 +727,20 @@ fn page_parts(
         to_display,
         content,
     })
+}
+
+/// ページの文字（注釈と見えない文字を除く）の、字ごとの数。
+fn letters(data: &[u8], page: usize) -> Result<BTreeMap<char, i64>, SaveError> {
+    // 呼び出し側の上限は直した後の行の分まで見込んでいないので、確かめは既定の上限で読む。
+    let limits = &Limits::default();
+    let pdf = open_hayro(data.to_vec(), "", limits)?;
+    let mut out = BTreeMap::new();
+    for b in super::page_text_blocks(&pdf, page, limits)? {
+        for c in b.lines.iter().flat_map(|l| l.text.chars()) {
+            *out.entry(c).or_default() += 1;
+        }
+    }
+    Ok(out)
 }
 
 /// 1行のブロックの揃えを見るためのページ全体のブロック（2行以上なら読まない）。
@@ -1080,6 +1133,23 @@ fn edit_inner(
     }
     content.extend(b"ET Q\n");
     let bytes = append_replacing(data, page, &font, &content, Some(&hidden.content), limits)?;
+    // 字が重なる配置では、隣の字まで消えたり古い字が残ったりする。文字の増減が合わなければ直さない。
+    // （消し切れず不可視で残したときは、別に知らせる。）
+    if !hidden.residue {
+        let mut want = letters(data, page)?;
+        for c in block.lines.iter().flat_map(|l| l.text.chars()) {
+            *want.entry(c).or_default() -= 1;
+        }
+        for c in visible.chars() {
+            *want.entry(c).or_default() += 1;
+        }
+        want.retain(|c, n| *n != 0 && !c.is_whitespace());
+        let mut got = letters(&bytes, page)?;
+        got.retain(|c, n| *n != 0 && !c.is_whitespace());
+        if got != want {
+            return Err(SaveError::Unsupported);
+        }
+    }
     let mut substituted: Vec<char> = Vec::new();
     for c in visible.chars() {
         let known = block.lines.iter().any(|l| l.text.contains(c));
@@ -1213,6 +1283,32 @@ mod tests {
     }
 
     #[test]
+    fn hide_refuses_content_it_cannot_write_back() {
+        // 読めない所より後ろが黙って消える内容と、中身を読めないインライン画像。
+        for c in [
+            &b"BT (a) Tj ET (unterminated"[..],
+            b"BI /W 1 /H 1 /F /CCF ID x\nEI BT 1 0 0 1 50 700 Tm (a) Tj ET",
+        ] {
+            assert!(decode_whole(c).is_err());
+        }
+        assert!(decode_whole(b"BT (a) Tj ET % note").is_ok());
+    }
+
+    #[test]
+    fn isolate_closes_what_the_content_left_open() {
+        let ops = decode_whole(b"2 0 0 2 0 0 cm q q Q BT (a) Tj").unwrap();
+        let out = Content {
+            operations: isolate(ops),
+        }
+        .encode()
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            normalized("q 2 0 0 2 0 0 cm q q Q BT (a) Tj ET Q Q")
+        );
+    }
+
+    #[test]
     fn hide_keeps_actual_text_of_a_closed_span() {
         let (out, n) = run("/S << /ActualText (k) >> BDC EMC BT 1 0 0 1 50 700 Tm (a) Tj ET");
         assert_eq!(n, 1);
@@ -1228,8 +1324,8 @@ mod tests {
         assert_eq!(
             String::from_utf8(out).unwrap(),
             normalized(
-                "BT 1 0 0 1 50 700 Tm 1 Tr 3 Tr (a) Tj 1 Tr ET \
-                 q 2 Tr Q BT 1 0 0 1 50 700 Tm 0 -100 Td (d) Tj ET"
+                "q BT 1 0 0 1 50 700 Tm 1 Tr 3 Tr (a) Tj 1 Tr ET \
+                 q 2 Tr Q BT 1 0 0 1 50 700 Tm 0 -100 Td (d) Tj ET Q"
             )
         );
     }
@@ -1239,7 +1335,7 @@ mod tests {
         let (out, _) = run("BT 16 TL 50 716 Td 3 1 (a) \" (b) Tj ET");
         assert_eq!(
             String::from_utf8(out).unwrap(),
-            normalized("BT 16 TL 50 716 Td 3 Tw 1 Tc T* 3 Tr (a) Tj 0 Tr ET")
+            normalized("q BT 16 TL 50 716 Td 3 Tw 1 Tc T* 3 Tr (a) Tj 0 Tr ET Q")
         );
     }
 
