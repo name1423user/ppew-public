@@ -551,6 +551,8 @@ pub struct Style {
     pub size: Option<u32>,
     /// `w:rFonts`（表示だけに使う）。
     pub face: Face,
+    /// 文字色（`w:color`、`RRGGBB`。表示だけに使い、保存では元の XML が残る）。
+    pub color: Option<String>,
     /// `w:pPr`（段落スタイルの書式）。
     pub para: ParaProps,
     /// スタイル側の `w:numPr`（`numId`・`ilvl`）。指定の無い方は `basedOn` の親から。
@@ -610,6 +612,7 @@ impl Document {
             out.italic = out.italic.or(base.italic);
             out.size = out.size.or(base.size);
             out.face = out.face.or(&base.face);
+            out.color = out.color.or_else(|| base.color.clone());
             out.para = out.para.or(&base.para);
             out.num_id = out.num_id.or(base.num_id);
             out.num_level = out.num_level.or(base.num_level);

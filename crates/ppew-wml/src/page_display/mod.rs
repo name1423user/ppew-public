@@ -1066,8 +1066,13 @@ fn faced<'a>(doc: &Document, st: Option<&Style>, runs: Cow<'a, [Run]>) -> Cow<'a
     };
     let bold = st.and_then(|s| s.bold) == Some(true);
     let italic = st.and_then(|s| s.italic) == Some(true);
+    let color = st.and_then(|s| s.color.as_ref());
     if runs.iter().all(|r| {
-        of(r) == r.face && (r.bold || !bold) && (r.italic || !italic) && r.md_link.is_none()
+        of(r) == r.face
+            && (r.bold || !bold)
+            && (r.italic || !italic)
+            && (r.color.is_some() || color.is_none())
+            && r.md_link.is_none()
     }) {
         return runs;
     }
@@ -1085,6 +1090,9 @@ fn faced<'a>(doc: &Document, st: Option<&Style>, runs: Cow<'a, [Run]>) -> Cow<'a
             };
             r.color.get_or_insert_with(|| color.into());
             r.underline |= !link.image;
+        }
+        if r.color.is_none() {
+            r.color = color.cloned();
         }
     }
     Cow::Owned(runs)
