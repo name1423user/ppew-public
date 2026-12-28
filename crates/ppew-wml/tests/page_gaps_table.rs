@@ -496,3 +496,30 @@ fn a_tall_first_figure_does_not_hang_over_the_page_end() {
     assert!(images(&pages[0]).is_empty());
     image_at(&pages[1], 30.0, 72.0 + 5.4, 72.0);
 }
+
+#[test]
+fn text_of_a_nested_table_is_drawn_inside_the_outer_cell() {
+    let inner = table(vec![vec![cell("in1"), cell("in2")]]);
+    let mut outer_cell = cell("top");
+    outer_cell.push(Block::Table(inner));
+    outer_cell.extend(cell("end"));
+    let d = doc(vec![Block::Table(table(vec![vec![outer_cell, cell("x")]]))]);
+    let (dl, cells) = draw(&d);
+    let got = texts(&dl);
+    let words: Vec<_> = got.iter().map(|t| t.0.as_str()).collect();
+    assert_eq!(words, ["top", "in1", "in2", "end", "x"]);
+    near(cells[0].rect.height, line_height() * 4.0);
+    // キャレットは外側のセルの段落だけに置く（`end` の行を押すと3つ目のブロック）。
+    let body = layout_body(&d);
+    let laid = paginate_body(&body);
+    let at = CellAt {
+        block: 0,
+        row: 0,
+        cell: 0,
+    };
+    let map = CaretMap::for_cell(&d, &body, &laid, RevisionView::Final, at).unwrap();
+    let pos = map.hit(0, got[3].1, got[3].2 - 1.0).unwrap();
+    assert_eq!(pos.block, 2);
+    let nested = map.hit(0, got[1].1, got[1].2 - 1.0).unwrap();
+    assert_ne!(nested.block, 1);
+}
