@@ -301,7 +301,6 @@ mod page_ops {
             marks_with_bookmarks(&out),
             [
                 ("One".to_string(), Some(0)),
-                ("Three".to_string(), None),
                 ("Four".to_string(), Some(2)),
                 ("Child".to_string(), Some(1)),
             ]
@@ -442,12 +441,7 @@ mod page_ops {
         assert!(!text.contains("(P2)") && !text.contains("(P3)"));
         assert_eq!(
             marks_with_bookmarks(&out),
-            [
-                ("One".to_string(), Some(1)),
-                ("Three".to_string(), None),
-                ("Four".to_string(), Some(0)),
-                ("Child".to_string(), None),
-            ]
+            [("One".to_string(), Some(1)), ("Four".to_string(), Some(0)),]
         );
         // P4→P1 と P1→P4。
         assert_eq!(links(&out), [vec![Some(1)], vec![Some(0), None]]);
@@ -716,19 +710,40 @@ mod page_ops {
     }
 
     #[test]
-    fn pages_delete_removes_the_dead_bookmarks_dest_key() {
+    fn pages_delete_removes_dead_bookmarks_and_relinks_the_tree() {
         let mut p = open(&four());
         p.delete(&[2]).unwrap();
         let d = read(&p.into_bytes().unwrap());
-        let item = |title: &[u8]| {
+        assert!(
             d.objects
                 .values()
                 .filter_map(|o| o.as_dict().ok())
-                .find(|x| x.get(b"Title").and_then(Object::as_str).ok() == Some(title))
-                .unwrap()
-        };
-        assert!(!item(b"Three").has(b"Dest"));
-        assert!(item(b"One").has(b"Dest"));
+                .all(|x| x.get(b"Title").and_then(Object::as_str).ok() != Some(b"Three"))
+        );
+        let root = d.catalog().unwrap().get(b"Outlines").unwrap();
+        let root = d.dereference(root).unwrap().1.as_dict().unwrap();
+        assert_eq!(root.get(b"Count").unwrap().as_i64().unwrap(), 3);
+    }
+
+    #[test]
+    fn pages_delete_and_extract_keep_a_dead_parent_bookmark_on_its_live_child() {
+        // Four→P4 の子 Child→P2。P4 が消えても、生きている子があれば親は子の行き先で残る。
+        let want = [
+            ("One".to_string(), Some(0)),
+            ("Four".to_string(), Some(1)),
+            ("Child".to_string(), Some(1)),
+        ];
+        let p = open(&four());
+        let out = p.extract(&[0, 1]).unwrap().into_bytes().unwrap();
+        assert_eq!(marks_with_bookmarks(&out), want);
+    }
+
+    #[test]
+    fn pages_extract_keeps_only_bookmarks_to_extracted_pages() {
+        let p = open(&four());
+        // P3 だけ: Three は残り、他は消える。
+        let out = p.extract(&[2]).unwrap().into_bytes().unwrap();
+        assert_eq!(marks_with_bookmarks(&out), [("Three".to_string(), Some(0))]);
     }
 
     #[test]

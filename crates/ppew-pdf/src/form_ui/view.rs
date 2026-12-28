@@ -84,7 +84,7 @@ impl PdfApp {
     fn form_start(&mut self, i: usize) {
         // 欄に入ったら注釈の選びは外す（矢印・Delete が注釈に効かないように）。
         self.annot.selected = None;
-        self.form.edit = LineInput::new(self.form.value(i));
+        self.form.edit = LineInput::new(self.form.shown(i));
         self.field = Field::Form;
     }
 
@@ -311,7 +311,10 @@ impl PdfApp {
                 let active = self.form.active == Some(i);
                 let value = self.form.value(i);
                 // 記入した欄・変えた欄は下の見た目を隠す（保存前の古い見た目が重ならないように）。
-                let solid = super::is_filled(value) || self.form.values.contains_key(&f.name);
+                let editing = active && self.field == Field::Form && f.kind == FieldKind::Text;
+                let original = !editing && self.form.keeps_appearance(i, wi, geom.rotation);
+                let solid = !original
+                    && (super::is_filled(value) || self.form.values.contains_key(&f.name));
                 let tint = !self.form.plain;
                 let bg = gpui::rgba(match (tint, editable, solid) {
                     (true, false, _) => 0xbbbbbb55,
@@ -351,10 +354,10 @@ impl PdfApp {
                             cx.stop_propagation();
                         }),
                     );
-                let editing = active && self.field == Field::Form && f.kind == FieldKind::Text;
                 cell = match f.kind {
                     FieldKind::Text if editing => cell.child(self.form_edit_view(cx)),
-                    FieldKind::Text => cell.px_1().child(SharedString::from(value.to_string())),
+                    FieldKind::Text | FieldKind::Choice if original => cell,
+                    FieldKind::Text => cell.px_1().child(SharedString::from(self.form.shown(i))),
                     FieldKind::Check => cell
                         .flex()
                         .items_center()

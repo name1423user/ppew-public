@@ -263,7 +263,43 @@ fn annot_refs(doc: &Document, page: ObjectId) -> &[Object] {
 
 /// `data` にある注釈を、編集できる形（`Model::annotations` に入れる値）で返す。順はページ順・`/Annots` の順。
 pub fn load_annotations(data: &[u8], limits: &Limits) -> Result<Vec<Entry<Annotation>>, SaveError> {
-    entries(open_lopdf(data, "", limits)?, limits)
+    entries(&open_lopdf(data, "", limits)?, limits)
+}
+
+/// 画面に出す注釈と、描くための写し（要るときだけ）。
+pub type ViewAnnotations = (Vec<Entry<Annotation>>, Option<Vec<u8>>);
+
+/// [`load_annotations`] と、画面に描くためだけの写し。見た目（`/AP`）の無い注釈は描けないので、写しに
+/// 追記して補う（無ければ `None`）。写しは保存しない。
+/// shortcut: 文字の注釈とスタンプは補わない（字体の埋め込みが要る）。
+pub fn load_annotations_for_view(
+    data: &[u8],
+    password: Option<&str>,
+    limits: &Limits,
+) -> Result<ViewAnnotations, SaveError> {
+    let doc = match password {
+        Some(p) => open_with_password(data, p, limits)?,
+        None => open_lopdf(data, "", limits)?,
+    };
+    let list = entries(&doc, limits)?;
+    // 追記の側は木しか読まないので、注釈の辞書はここから渡す。
+    let missing: Vec<(ObjectId, &Dictionary, &Annotation)> = list
+        .iter()
+        .filter_map(|e| Some((e.id?, doc.get_dictionary(e.id?).ok()?, &e.value)))
+        .filter(|(_, d, _)| !d.has(b"AP"))
+        .collect();
+    let copy = if missing.is_empty() {
+        None
+    } else {
+        // 追記できない形の文書は、そのまま（注釈が見えないだけ）。
+        super::add_appearances(data, password, limits, &missing).ok()
+    };
+    Ok((list, copy))
+}
+
+fn open_with_password(data: &[u8], password: &str, limits: &Limits) -> Result<Document, SaveError> {
+    let password = zeroize::Zeroizing::new(password.to_owned());
+    Ok(crate::load::open_lopdf_with_password(data, password, limits).map_err(save_error)?)
 }
 
 /// [`load_annotations`] の暗号化した PDF 版。読むだけなので権限は問わない。
@@ -272,19 +308,17 @@ pub fn load_annotations_with_password(
     password: &str,
     limits: &Limits,
 ) -> Result<Vec<Entry<Annotation>>, SaveError> {
-    let password = zeroize::Zeroizing::new(password.to_owned());
-    let doc = crate::load::open_lopdf_with_password(data, password, limits).map_err(save_error)?;
-    entries(doc, limits)
+    entries(&open_with_password(data, password, limits)?, limits)
 }
 
-fn entries(doc: Document, limits: &Limits) -> Result<Vec<Entry<Annotation>>, SaveError> {
+fn entries(doc: &Document, limits: &Limits) -> Result<Vec<Entry<Annotation>>, SaveError> {
     guard(|| {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         // 同じ配列を多くのページが共有しても、調べる量を抑える。
         let mut budget = limits.max_objects;
         for (page, id) in doc.page_iter().take(limits.max_pages).enumerate() {
-            for r in annot_refs(&doc, id) {
+            for r in annot_refs(doc, id) {
                 if out.len() >= MAX_LOADED_ANNOTATIONS || budget == 0 {
                     return Ok(out);
                 }
@@ -293,10 +327,7 @@ fn entries(doc: Document, limits: &Limits) -> Result<Vec<Entry<Annotation>>, Sav
                 if !seen.insert(id) {
                     continue;
                 }
-                let value = doc
-                    .get_dictionary(id)
-                    .ok()
-                    .and_then(|d| read(&doc, d, page));
+                let value = doc.get_dictionary(id).ok().and_then(|d| read(doc, d, page));
                 if let Some(value) = value {
                     out.push(Entry::existing(id, value));
                 }

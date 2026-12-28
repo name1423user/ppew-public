@@ -2677,7 +2677,7 @@ impl PdfApp {
         off_x: f32,
     ) -> Option<gpui::Canvas<()>> {
         let geom = page_geom(v, b.page);
-        let items: Vec<([f32; 4], [f32; 3], bool, bool)> = self
+        let items: Vec<OverlayItem> = self
             .annot
             .model
             .annotations
@@ -2687,21 +2687,32 @@ impl PdfApp {
                 e.value.page == b.page && e.change != ppew_pdfcore::model::Change::Deleted
             })
             // 画像に描かれているもの（元からある注釈も）は、選んだものだけ枠を出す。
-            .filter(|(i, e)| {
-                let pending = e.change != ppew_pdfcore::model::Change::Unchanged;
-                (pending && self.annot.edits != self.shown) || self.annot.selected == Some(*i)
-            })
-            .map(|(i, e)| {
+            .filter_map(|(i, e)| {
+                let pending = e.change != ppew_pdfcore::model::Change::Unchanged
+                    && self.annot.edits != self.shown;
+                if !pending && self.annot.selected != Some(i) {
+                    return None;
+                }
                 let mut r = e.value.rect;
                 if let Some(m) = self.annot.moving.filter(|m| m.index == i) {
                     r = m.target(&geom);
                 }
-                (
-                    geom.rect_to_display(r),
-                    e.value.color,
-                    self.annot.selected == Some(i),
-                    self.annot.selected == Some(i) && annotate_ui::resizable(&e.value),
-                )
+                let style = e.value.style;
+                Some(OverlayItem {
+                    rect: geom.rect_to_display(r),
+                    color: e.value.color,
+                    selected: self.annot.selected == Some(i),
+                    grip: self.annot.selected == Some(i) && annotate_ui::resizable(&e.value),
+                    // 保存前の物だけ形を描く（保存後はページの画像に出ている）。
+                    shape: pending
+                        .then(|| annotate_ui::preview(&e.value, r, &geom))
+                        .flatten(),
+                    width: style.map_or(1.0, |s| s.width),
+                    opacity: match e.value.kind {
+                        ppew_pdfcore::save::AnnotationKind::Highlight => 0.4,
+                        _ => style.map_or(1.0, |s| s.opacity),
+                    },
+                })
             })
             .collect();
         if items.is_empty() {
@@ -2713,30 +2724,61 @@ impl PdfApp {
             canvas(
                 |_, _, _| (),
                 move |bounds, (), window, _| {
-                    for (r, color, sel, grip) in &items {
+                    for item in &items {
+                        let r = item.rect;
                         let pt = |x: f32, y: f32| {
                             gpui::point(
                                 bounds.origin.x + px(l + x * scale),
                                 bounds.origin.y + px(t + y * scale),
                             )
                         };
-                        let c = annotate_ui::to_rgba(*color);
-                        let (border, w) = if *sel {
-                            (screen::APP.accent, 2.0)
-                        } else {
-                            (c, 1.0)
+                        let c = annotate_ui::to_rgba(item.color);
+                        let ink = gpui::Rgba {
+                            a: item.opacity,
+                            ..c
                         };
+                        for prim in item.shape.iter().flatten() {
+                            match prim {
+                                annotate_ui::Prim::Fill(f) => window.paint_quad(gpui::fill(
+                                    Bounds::from_corners(pt(f[0], f[1]), pt(f[2], f[3])),
+                                    ink,
+                                )),
+                                annotate_ui::Prim::Stroke(pts) => {
+                                    let w = (item.width * scale).max(1.5);
+                                    let mut pb = gpui::PathBuilder::stroke(px(w));
+                                    for (i, p) in pts.iter().enumerate() {
+                                        if i == 0 {
+                                            pb.move_to(pt(p[0], p[1]))
+                                        } else {
+                                            pb.line_to(pt(p[0], p[1]))
+                                        }
+                                    }
+                                    if let Ok(path) = pb.build() {
+                                        window.paint_path(path, ink);
+                                    }
+                                }
+                            }
+                        }
                         let b = Bounds::from_corners(pt(r[0], r[1]), pt(r[2], r[3]));
-                        window.paint_quad(gpui::quad(
-                            // 選びの枠は外側に出す（中の文字に重ねない）。
-                            if *sel { b.dilate(px(3.0)) } else { b },
-                            px(0.0),
-                            gpui::Rgba { a: 0.15, ..c },
-                            px(w),
-                            border,
-                            gpui::BorderStyle::Solid,
-                        ));
-                        if *grip {
+                        // 形を描いた物は、選んだときの枠だけ足す（塗らない）。
+                        if item.selected || item.shape.is_none() {
+                            let (border, w) = if item.selected {
+                                (screen::APP.accent, 2.0)
+                            } else {
+                                (c, 1.0)
+                            };
+                            let a = if item.shape.is_some() { 0.0 } else { 0.15 };
+                            window.paint_quad(gpui::quad(
+                                // 選びの枠は外側に出す（中の文字に重ねない）。
+                                if item.selected { b.dilate(px(3.0)) } else { b },
+                                px(0.0),
+                                gpui::Rgba { a, ..c },
+                                px(w),
+                                border,
+                                gpui::BorderStyle::Solid,
+                            ));
+                        }
+                        if item.grip {
                             // 右下の拡大縮小のつまみ。
                             let c = pt(r[2], r[3]);
                             let h = gpui::point(px(5.0), px(5.0));
@@ -3077,6 +3119,17 @@ impl PdfApp {
             }
         }
     }
+}
+
+/// ページの上に重ねる注釈1つ（座標は表示の pt）。
+struct OverlayItem {
+    rect: [f32; 4],
+    color: [f32; 3],
+    selected: bool,
+    grip: bool,
+    shape: Option<Vec<annotate_ui::Prim>>,
+    width: f32,
+    opacity: f32,
 }
 
 fn page_geom(v: &Viewer, page: usize) -> annotate_ui::PageGeom {
