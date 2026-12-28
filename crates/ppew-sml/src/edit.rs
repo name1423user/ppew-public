@@ -581,6 +581,7 @@ struct StructSnap {
     pivots: Vec<Vec<crate::pivot::PivotTable>>,
     pivots_open: Vec<PivotTable>,
     structures: Vec<Structure>,
+    lost_readers: BTreeSet<Pos>,
     sheet_changes: usize,
     filters: BTreeMap<u32, AutoFilter>,
     cf_open: BTreeMap<u32, Vec<ConditionalFormatting>>,
@@ -621,6 +622,8 @@ pub(crate) struct History {
     /// 当てたままの行・列の挿入削除（当てた順。履歴から落ちても消えない）。保存はこの順に元の XML を動かす。
     /// `sheet` は今のシートの番号（シートの操作のたびに `renumber_sheets` が付け直し、消したシートの分は捨てる）。
     structures: Vec<Structure>,
+    /// 消した行・列のマスを読んでいた式（今の番地）。式の形からは分からなくなるので、消す前に覚える。
+    lost_readers: BTreeSet<Pos>,
     /// 当てたままのシートの追加・削除・名前変更・並べ替えの数（同じく）。
     sheet_changes: usize,
     /// 複製で足したシートの sheetId → 元の sheetId（保存で元のシートの設定を引き継ぐ）。
@@ -674,6 +677,7 @@ impl History {
             fmt_sheets,
             layout_sheets,
             structures,
+            lost_readers,
             sheet_changes,
             dup_from,
             extras,
@@ -703,6 +707,7 @@ impl History {
             fmt_sheets: fmt_sheets.clone(),
             layout_sheets: layout_sheets.clone(),
             structures: structures.clone(),
+            lost_readers: lost_readers.clone(),
             sheet_changes: *sheet_changes,
             dup_from: dup_from.clone(),
             extras: extras.clone(),
@@ -1840,6 +1845,18 @@ impl Workbook {
             None => false,
         };
         let snap = self.whole_snap();
+        let lost: Vec<Pos> = if st.insert {
+            Vec::new()
+        } else {
+            self.cell_values(st.sheet)
+                .map(|((r, c), _)| (st.sheet, r as i32 + 1, c as i32 + 1))
+                .filter(|&p| st.map_pos(p).is_none())
+                .collect()
+        };
+        let mut lost_readers = self.history.lost_readers.clone();
+        if !lost.is_empty() {
+            lost_readers.extend(self.model.affected_by(&lost).certain);
+        }
         // 動かす前のシート（定数の置き直しと条件付き書式の縮めに使う。控えは詰めてあるので別に持つ）
         let old_ws = self.model.workbook.worksheet(st.sheet).ok().cloned();
         let sheets = self.model.workbook.worksheets.iter();
@@ -2027,6 +2044,10 @@ impl Workbook {
             self.history.fmt_sheets.insert(st.sheet, k);
         }
         self.history.structures.push(st);
+        self.history.lost_readers = lost_readers
+            .into_iter()
+            .filter_map(|p| st.map_pos(p))
+            .collect();
         Ok(snap)
     }
 
@@ -2046,6 +2067,7 @@ impl Workbook {
             pivots: self.pivots.clone(),
             pivots_open: self.history.pivots_open.clone(),
             structures: self.history.structures.clone(),
+            lost_readers: self.history.lost_readers.clone(),
             cf_open: self.history.cf_open.clone(),
             sheet_changes: self.history.sheet_changes,
             filters: self.history.filters.clone(),
@@ -2087,6 +2109,7 @@ impl Workbook {
         self.pivots = snap.pivots.clone();
         self.history.pivots_open = snap.pivots_open.clone();
         self.history.structures = snap.structures.clone();
+        self.history.lost_readers = snap.lost_readers.clone();
         self.history.cf_open = snap.cf_open.clone();
         self.history.sheet_changes = snap.sheet_changes;
         self.history.filters = snap.filters.clone();
@@ -2428,6 +2451,10 @@ impl Workbook {
             .into_iter()
             .filter_map(|(s, v)| m(s).map(|t| (t, v)))
             .collect();
+        h.lost_readers = std::mem::take(&mut h.lost_readers)
+            .into_iter()
+            .filter_map(pos)
+            .collect();
         h.structures = std::mem::take(&mut h.structures)
             .into_iter()
             .filter_map(|st| m(st.sheet).map(|sheet| Structure { sheet, ..st }))
@@ -2547,6 +2574,11 @@ impl Workbook {
     /// 行・列の挿入削除が当たったままか。
     pub(crate) fn structure_changed(&self) -> bool {
         !self.history.structures.is_empty()
+    }
+
+    /// 消した行・列のマスを読んでいた式。
+    pub(crate) fn lost_readers(&self) -> impl Iterator<Item = Pos> + '_ {
+        self.history.lost_readers.iter().copied()
     }
 
     /// 当てたままの行・列の挿入削除（当てた順）。
