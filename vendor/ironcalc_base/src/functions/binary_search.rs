@@ -145,10 +145,14 @@ impl<'a> Model<'a> {
         right: &CellReferenceIndex,
         is_row_vector: bool,
     ) -> Vec<CalcResult> {
+        // PPEW: a whole column or row stops at the used area.
+        let (last_row, last_column) = self
+            .clip_to_used_area(left.sheet, left.row, left.column, right.row, right.column)
+            .unwrap_or((right.row, right.column));
         let n = if is_row_vector {
-            right.row - left.row
+            last_row - left.row
         } else {
-            right.column - left.column
+            last_column - left.column
         } + 1;
         let mut result = vec![];
         for index in 0..n {
