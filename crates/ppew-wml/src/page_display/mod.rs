@@ -625,18 +625,19 @@ fn layout_pass(
                 glyphs.push(None);
                 marks.push(None);
             }
-            DocBlock::Other(s) => {
-                for (_, p) in doc.body_wrapped.iter().filter(|w| w.0 == s.index) {
-                    let l = layout_para(fonts, doc, p, &p.runs, line_len);
-                    frozen.insert(blocks.len());
-                    labels.resize(glyphs.len(), None);
-                    decorations.resize(glyphs.len(), None);
-                    decorations.push(decoration_bytes(&p.runs));
-                    blocks.push(Block::Para(l.para.clone()));
-                    glyphs.push(Some(l));
-                    marks.push(None);
-                }
-            }
+            DocBlock::Other(_) => {}
+        }
+        // コンテンツコントロールとテキストボックスの中の文章は、表示だけの段落として続ける。
+        for p in doc.wrapped_after(b) {
+            float = None;
+            let l = layout_para(fonts, doc, p, &p.runs, line_len);
+            frozen.insert(blocks.len());
+            labels.resize(glyphs.len(), None);
+            decorations.resize(glyphs.len(), None);
+            decorations.push(decoration_bytes(&p.runs));
+            blocks.push(Block::Para(l.para.clone()));
+            glyphs.push(Some(l));
+            marks.push(None);
         }
         block_sections.resize(blocks.len(), section);
     }

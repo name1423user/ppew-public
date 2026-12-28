@@ -13,8 +13,8 @@ pub struct Source {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Document {
     pub body: Vec<Block>,
-    /// 本文のコンテンツコントロール（`w:sdt`。目次・表紙・入力欄）の中の段落と、その `body` の番号。
-    /// 表示だけに使う（保存は `Block::Other` として元のまま）。
+    /// 本文のコンテンツコントロール（`w:sdt`。目次・表紙・入力欄）とテキストボックスの中の段落と、
+    /// その `body` の番号。表示だけに使う（保存は元のまま）。引くのは `wrapped_after`。
     pub body_wrapped: Vec<(usize, Paragraph)>,
     pub styles: Vec<Style>,
     pub sections: Vec<Section>,
@@ -64,6 +64,19 @@ impl Paragraph {
 }
 
 impl Document {
+    /// ブロック `b` の後ろに出す、表示だけの段落。編集で足したブロック（部品名が空）には無い。
+    pub fn wrapped_after<'a>(&'a self, b: &'a Block) -> impl Iterator<Item = &'a Paragraph> {
+        let source = match b {
+            Block::Paragraph(p) => &p.source,
+            Block::Table(t) => &t.source,
+            Block::Other(s) => s,
+        };
+        self.body_wrapped
+            .iter()
+            .filter(move |w| !source.part.is_empty() && w.1.source == *source)
+            .map(|w| &w.1)
+    }
+
     /// 段落の読み込んだ画像（直した大きさと位置を当てた写し）。
     pub fn pictures_of<'a>(&'a self, p: &'a Paragraph) -> impl Iterator<Item = Image> + 'a {
         // 並びはランの順（つないだり移したりした後も、開き直した時と同じ重なりになる）。

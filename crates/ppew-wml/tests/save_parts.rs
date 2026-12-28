@@ -798,3 +798,34 @@ fn text_in_body_content_controls_is_laid_out() {
         .collect();
     assert_eq!(inside, ["表紙", "欄"]);
 }
+
+/// テキストボックスの文章は段落の後ろに表示だけで出る。2回（新旧の形式）入っていても1回。
+/// 本文は編集でき、保存してもテキストボックスは残る。
+#[test]
+fn text_box_text_is_shown_once_and_kept_on_save() {
+    let bx = "<w:txbxContent><w:p><w:r><w:t>箱</w:t></w:r></w:p><w:p/></w:txbxContent>";
+    let body = format!(
+        "<w:p><w:r><w:t>本文</w:t></w:r><w:r><mc:AlternateContent xmlns:mc=\"urn:mc\"><mc:Choice Requires=\"wps\"><w:drawing>{bx}</w:drawing></mc:Choice><mc:Fallback><w:pict>{bx}</w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p><w:p><w:r><w:pict>{bx}</w:pict></w:r></w:p>"
+    );
+    let bytes = mini_docx(&body, &[], "", "");
+    let doc = ppew_wml::docx::load_docx_bytes(bytes).unwrap();
+    let shown: Vec<String> = doc
+        .body
+        .iter()
+        .flat_map(|b| doc.wrapped_after(b))
+        .map(|p| p.runs.iter().map(|r| r.text.as_str()).collect())
+        .collect();
+    assert_eq!(shown, ["箱", "箱"]);
+
+    let (pkg, mut e) = open(mini_docx(&body, &[], "", ""));
+    e.apply(Edit::SplitParagraph { pos: p(0, 1) }).unwrap();
+    let n: usize = e
+        .document()
+        .body
+        .iter()
+        .map(|b| e.document().wrapped_after(b).count())
+        .sum();
+    assert_eq!(n, 2, "分割しても増えない");
+    let back = load_docx_bytes(save(&pkg, &e)).unwrap();
+    assert_eq!(back.body_wrapped.len(), 2);
+}
