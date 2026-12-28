@@ -1575,3 +1575,73 @@ fn copy_attaches_the_table_with_its_look() {
     assert!(cell.text == "10" && cell.bold);
     assert_eq!(cell.align, ppew_core::model::Align::Right);
 }
+
+/// グラフを選んでいる間の文字入力（IME の変換中も）はセルに入れない。
+#[test]
+fn typing_with_a_chart_selected_does_not_reach_the_cell() {
+    let mut w = open_saved();
+    with_book(&mut w, |b| {
+        for (i, v) in ["a", "b", "1", "2"].into_iter().enumerate() {
+            b.state.sel = (i / 2, i % 2);
+            b.begin_edit(Some(v));
+            b.commit_edit();
+        }
+        b.sel.start_drag((0, 0));
+        b.state.sel = (1, 1);
+        assert!(b.add_chart(crate::chart_edit::NewKind::Bar));
+    });
+    w.keys("x y");
+    assert!(book(&w, |b| b.edit.is_none() && b.chart_index().is_some()));
+    with_book(&mut w, |b| {
+        b.mark_text(None, "あ");
+        b.type_text(None, "亜");
+        assert!(b.edit.is_none() && !b.accepts_text());
+    });
+}
+
+/// B2 から F6 へドラッグ・Shift+クリック・Shift+矢印しても、有効セルは始点のまま（Excel と同じ）。
+#[test]
+fn a_dragged_range_keeps_the_start_as_the_active_cell() {
+    let mut w = open();
+    let top = TITLE_H + TOOLBAR_H + FORMULA_H;
+    let at = |r: f32, c: f32| {
+        point(
+            px(HDR_W + 64.0 * c + 30.0),
+            px(top + HDR_H + ROW_H * r + 3.0),
+        )
+    };
+    let range = |w: &Win<SheetsApp>| {
+        book(w, |b| {
+            (
+                b.state.sel,
+                crate::ui_layout::name_box(&b.sel.rect(b.state.sel)),
+            )
+        })
+    };
+    w.drag(at(1.0, 1.0), at(5.0, 5.0));
+    assert_eq!(range(&w), ((1, 1), "B2:F6".to_string()));
+    w.keys("shift-down");
+    assert_eq!(range(&w), ((1, 1), "B2:F7".to_string()));
+    w.cx.simulate_click(at(2.0, 2.0), gpui::Modifiers::shift());
+    w.settle();
+    assert_eq!(range(&w), ((1, 1), "B2:C3".to_string()));
+    w.keys("x enter");
+    assert_eq!(book(&w, |b| b.src().value(1, 1)), "x");
+}
+
+/// ⌘K の欄・右の欄・セルの編集中に ⌘V で文字を貼れる（改行は落とす。表には貼らない）。
+#[test]
+fn one_line_inputs_accept_paste() {
+    let mut w = open();
+    w.update(|_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("太\n字".into())));
+    let text = |w: &Win<SheetsApp>| book(w, |b| b.active_input().map(|i| i.text().to_string()));
+    w.keys("secondary-k secondary-v");
+    assert_eq!(text(&w).as_deref(), Some("太字"));
+    w.keys("escape secondary-f");
+    w.keys("secondary-v");
+    assert_eq!(text(&w).as_deref(), Some("太字"));
+    w.keys("escape");
+    with_book(&mut w, |b| b.begin_edit(Some("")));
+    w.keys("secondary-v");
+    assert_eq!(text(&w).as_deref(), Some("太字"));
+}

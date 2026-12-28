@@ -763,6 +763,10 @@ impl Book {
         if self.ask.is_some() {
             return;
         }
+        // グラフ・画像を選んでいる間の文字はセルに入れない（Excel と同じ）。
+        if self.chart_sel.is_some() {
+            return;
+        }
         if self.edit.is_none() && text.chars().any(|c| !c.is_control()) {
             self.begin_edit(Some(""));
         }
@@ -784,6 +788,10 @@ impl Book {
         }
         // 入力規則の問いに答えるまでセルの文字は変えない（Y・N は答えのキー）。
         if self.ask.is_some() {
+            return;
+        }
+        // グラフ・画像を選んでいる間の文字はセルに入れない（Excel と同じ）。
+        if self.chart_sel.is_some() {
             return;
         }
         if self.edit.is_none() && text.chars().any(|c| !c.is_control()) {
@@ -1279,7 +1287,7 @@ impl Book {
             }
             CellKey::Jump { dr, dc, extend } => {
                 let src = self.src();
-                let (r, c) = self.state.sel;
+                let (r, c) = self.moving(extend);
                 // shortcut: 非表示の行・列も端の判定に入る。フィルター中に困れば飛ばす。
                 let to = if dr != 0 {
                     let filled = |i| !src.value(i, c).is_empty();
@@ -1294,7 +1302,7 @@ impl Book {
                 let (rows, cols) = self.src().used();
                 let at = match to {
                     Goto::First => (0, 0),
-                    Goto::RowStart => (self.state.sel.0, 0),
+                    Goto::RowStart => (self.moving(extend).0, 0),
                     Goto::Last => (rows.saturating_sub(1), cols.saturating_sub(1)),
                 };
                 self.move_to(at, extend, vp);
@@ -1312,21 +1320,46 @@ impl Book {
         }
     }
 
+    /// 動きの起点: 範囲を広げるなら動く側の端、そうでなければ有効セル。
+    fn moving(&self, extend: bool) -> (usize, usize) {
+        if extend {
+            self.sel.cursor(self.state.sel)
+        } else {
+            self.state.sel
+        }
+    }
+
+    /// Shift+クリック・ドラッグ: 有効セルは動かさず、範囲の端を `at` にして見える所まで送る。
+    pub fn select_to(&mut self, at: (usize, usize), vp: (f32, f32)) {
+        let fz = self.panes();
+        let mut probe = self.state;
+        probe.select(at.0, at.1, self.src(), vp, fz);
+        self.state.scroll = probe.scroll;
+        self.sel.set_end(at);
+    }
+
     fn move_to(&mut self, (r, c): (usize, usize), extend: bool, vp: (f32, f32)) {
-        let (sr, sc) = self.state.sel;
+        let (sr, sc) = self.moving(extend);
         let d = |to: usize, from: usize| to as isize - from as isize;
         self.move_by(d(r, sr), d(c, sc), extend, vp);
     }
 
     fn move_by(&mut self, dr: isize, dc: isize, extend: bool, vp: (f32, f32)) {
-        if extend {
-            self.sel.extend_from(self.state.sel);
-        } else {
+        let from = self.moving(extend);
+        if !extend {
             self.sel.collapse();
         }
         let fz = self.panes();
         let src = &*self.sheets[self.active.min(self.sheets.len() - 1)].1;
-        self.state.move_sel(dr, dc, src, vp, fz);
+        let mut probe = self.state;
+        probe.sel = from;
+        probe.move_sel(dr, dc, src, vp, fz);
+        if extend {
+            self.state.scroll = probe.scroll;
+            self.sel.set_end(probe.sel);
+        } else {
+            self.state = probe;
+        }
     }
 
     /// 表のセルを押した（`clicks` は連続の回数）。編集中に別のセルを押したら先に確定する。
@@ -1352,8 +1385,8 @@ impl Book {
         true
     }
 
-    /// 見出しを押した: 列全体・行全体・全体（左上の角）を選ぶ。Shift なら今の起点から広げる。
-    /// 編集中なら先に確定する（できなければ何もしない）。動く側の端は、列なら見えている先頭の行、
+    /// 見出しを押した: 列全体・行全体・全体（左上の角）を選ぶ。Shift なら有効セルから広げる。
+    /// 編集中なら先に確定する（できなければ何もしない）。有効セルは、列なら見えている先頭の行、
     /// 行なら見えている先頭の列に置く（スクロールは動かさない）。
     pub fn click_head(&mut self, head: Head, shift: bool) {
         let active = self.active;
@@ -1375,28 +1408,28 @@ impl Book {
             Head::Row(r) => ((r, left), Whole::Rows),
         };
         if shift {
-            self.sel.extend_from(self.state.sel);
+            self.sel.set_end(at);
         } else {
             self.sel.start_drag(at);
+            self.state.sel = at;
         }
         self.sel.whole = Some(whole);
-        self.state.sel = at;
     }
 
     /// 見出しを押したままのドラッグ（`x`・`y` は表の左上から）: 列なら x、行なら y で端を動かす
     /// （表の中に入っても）。端が動いたら true。
     pub fn drag_head(&mut self, x: f32, y: f32) -> bool {
         let (src, fz) = (self.src(), self.panes());
-        let (r, c) = self.state.sel;
+        let end = self.sel.cursor(self.state.sel);
+        let (r, c) = end;
         let st = &self.state;
         let at = match self.sel.whole {
             Some(Whole::Cols) => (r, src.col_axis().at(st.content_x(src, fz, x)).unwrap_or(c)),
             Some(Whole::Rows) => (src.row_axis().at(st.content_y(src, fz, y)).unwrap_or(r), c),
             _ => return false,
         };
-        let moved = at != self.state.sel;
-        self.state.sel = at;
-        moved
+        self.sel.set_end(at);
+        at != end
     }
 
     /// 数式バーを押した: そこで編集する（編集中なら文字の中のカーソルの扱いに変える）。
@@ -3889,7 +3922,8 @@ mod tests {
         };
         assert_eq!(press("down", false, true).0, (2, 0));
         assert_eq!(press("down", false, true).0, (6, 0));
-        assert_eq!(press("up", true, true), ((2, 0), 2));
+        // Shift で広げても有効セルは動かない（範囲の端だけが 3 行目へ）。
+        assert_eq!(press("up", true, true), ((6, 0), 2));
         assert_eq!(press("end", false, true).0, (6, 0));
         assert_eq!(press("home", false, true).0, (0, 0));
         assert!(press("pagedown", false, false).0.0 > 10);

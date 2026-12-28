@@ -106,10 +106,11 @@ impl Book {
         true
     }
 
-    /// 打った文字・IME を受けるか: コマンド検索・右パネルの欄（閲覧モードでは検索の欄）と、編集モードのセル。
+    /// 打った文字・IME を受けるか: コマンド検索・右パネルの欄（閲覧モードでは検索の欄）と、編集モードのセル（グラフを選んでいる間は除く）。
     /// デモの本（計算のモデルが無い）はコマンド検索だけ。
     pub fn accepts_text(&self) -> bool {
-        self.palette.is_some() || (self.doc.is_some() && (!self.reader || self.field.is_some()))
+        let cell = !self.reader && self.chart_sel.is_none();
+        self.palette.is_some() || (self.doc.is_some() && (cell || self.field.is_some()))
     }
 }
 

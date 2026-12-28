@@ -21,6 +21,7 @@ const NO_VALUE: &str = "表示する値を1つ以上選んでください";
 const BAD_NUMBER: &str = "数値の条件は数値で入れてください";
 const NO_TEXT: &str = "文字の条件に文字を入れてください";
 const NO_KEY: &str = "並べ替えのキーを1つ以上足してください";
+const SPLITS_ROWS: &str = "隣の列にもデータがあるので、行の対応がずれないよう並べ替えませんでした。表全体を選ぶか、表の中のセルを1つだけ選んでから並べ替えてください";
 
 fn is_blank(v: &Value) -> bool {
     match v {
@@ -530,6 +531,16 @@ impl Book {
             return false;
         }
         let header = header.unwrap_or_else(|| self.guess_header(t));
+        // 範囲を選んだときに左右の列のデータを置いていくと行の対応が崩れる（Excel は広げるか聞く）。
+        // shortcut: 聞かずに断る。「このまま並べ替える」が要るなら確認の画面を足す。
+        let first = t.r0 + usize::from(header);
+        let filled = |c| (first..=t.r1).any(|r| !is_blank(&self.cell_value(r, c)));
+        if !self.sel.rect(self.state.sel).is_single()
+            && (t.c0.checked_sub(1).is_some_and(filled) || filled(t.c1 + 1))
+        {
+            self.notice = Some(SPLITS_ROWS.into());
+            return false;
+        }
         self.apply_structure(sort_edit(self.active, t, keys, header))
     }
 
@@ -999,6 +1010,19 @@ mod tests {
         select(&mut b, (0, far), (0, far));
         assert!(!b.sort_quick(false));
         assert!(b.notice.is_some());
+    }
+
+    #[test]
+    fn sort_filter_refuses_a_selection_that_splits_rows() {
+        let mut b = book();
+        let (r, c) = table(&mut b);
+        // 左隣の名前の列を外して点数の列だけを選ぶ（右隣を外すのも同じ）
+        for col in [c + 1, c] {
+            select(&mut b, (r, col), (r + 4, col));
+            assert!(!b.sort_quick(false));
+            assert_eq!(b.notice.take().as_deref(), Some(SPLITS_ROWS));
+        }
+        assert_eq!(text(&b, r + 1, c + 1), "30", "動かない");
     }
 
     #[test]
