@@ -264,6 +264,7 @@ mod tests {
 
     fn body(tx: &str, body_prs: &[&str], fonts: &mut Vec<String>) -> TextBody {
         let theme = Theme {
+            rels: Default::default(),
             root: Element::default(),
         };
         let cc = ColorCtx {

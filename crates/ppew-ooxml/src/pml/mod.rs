@@ -1036,9 +1036,14 @@ impl<'a> Loader<'a> {
         let root = self.budget.read(self.pkg, part)?;
         let rels = Rels::read_in(self.pkg, part, self.budget)?;
         let theme = rels.by_type(REL_THEME).ok_or(LoadError::Missing("theme"))?;
+        let theme_rels = Rels::read_in(self.pkg, theme, self.budget)?;
         let theme = self.budget.read(self.pkg, theme)?;
-        self.budget.take(rels.cost())?;
-        let theme = Theme { root: theme.keep() };
+        self.budget
+            .take(rels.cost().saturating_add(theme_rels.cost()))?;
+        let theme = Theme {
+            root: theme.keep(),
+            rels: theme_rels,
+        };
         let master = Rc::new(Master {
             part: part.to_owned(),
             root: root.keep(),
@@ -1111,7 +1116,8 @@ impl<'a> Loader<'a> {
         } else {
             cc.theme.format_style("a:fillStyleLst", idx)
         };
-        cc.fill_element(style?, ph, &img).flatten()
+        cc.fill_element(style?, ph, &|id: &str| self.image(&cc.theme.rels, id))
+            .flatten()
     }
 
     /// 部品の `p:cSld/p:spTree` の図形。`decor_only` はプレースホルダを飛ばす（マスター・レイアウト用）。
@@ -1301,6 +1307,7 @@ impl<'a> Loader<'a> {
                 let s = cc
                     .theme
                     .format_style("a:fillStyleLst", r.attr_i64("idx")?)?;
+                let img = |id: &str| self.image(&cc.theme.rels, id);
                 cc.fill_element(s, cc.color_in(r, None), &img)
             })
             .flatten();
@@ -1698,7 +1705,10 @@ pub(crate) fn notes_inherited(
         part: String::new(),
         root: master,
         rels: Rels::default(),
-        theme: Theme { root: theme },
+        theme: Theme {
+            root: theme,
+            rels: Rels::default(),
+        },
     };
     let sp = xml::parse(
         br#"<p:sp xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody></p:sp>"#,

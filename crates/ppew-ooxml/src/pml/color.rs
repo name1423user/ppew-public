@@ -7,6 +7,8 @@ use crate::xml::Element;
 /// テーマ部品（`a:theme`）。
 pub(super) struct Theme {
     pub root: Element,
+    /// テーマ部品の関係。テーマの様式の画像（`a:blip r:embed`）はここで引く。
+    pub rels: super::Rels,
 }
 
 impl Theme {
@@ -371,6 +373,7 @@ mod tests {
 
     fn theme() -> Theme {
         Theme {
+            rels: Default::default(),
             root: x(r#"<a:theme><a:themeElements><a:clrScheme>
                 <a:dk1><a:srgbClr val="010101"/></a:dk1>
                 <a:lt1><a:srgbClr val="020202"/></a:lt1>

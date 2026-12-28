@@ -309,3 +309,24 @@ fn twin_placeholders_keep_their_positions_after_save() {
     };
     assert_eq!(rects(&back), rects(&pres));
 }
+
+/// テーマの様式の画像（背景の `bgRef`）は、テーマ部品の関係で引く（使う側の部品の rId ではない）。
+#[test]
+fn theme_background_picture_is_read_from_the_theme() {
+    let src = std::fs::read(common::fixture("basic.pptx")).unwrap();
+    let theme: Edit = ("ppt/theme/theme1.xml", |s| {
+        let at = s.find("<a:bgFillStyleLst>").unwrap() + "<a:bgFillStyleLst>".len();
+        let blip = "<a:blipFill><a:blip xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:embed=\"rId1\"/><a:stretch/></a:blipFill>";
+        format!("{}{blip}{}", &s[..at], &s[at..])
+    });
+    let rels: Edit = ("ppt/theme/_rels/theme1.xml.rels", |_| {
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"../media/themebg.png\"/></Relationships>".to_owned()
+    });
+    let image: Edit = ("ppt/media/themebg.png", |_| "THEME".to_owned());
+    let bytes = patch_zip(&src, &[theme, rels, image]);
+    let pres = load_presentation(&open_package_bytes(bytes, &Limits::default()).unwrap()).unwrap();
+    let Some(Fill::Image(i)) = &pres.slides[0].background else {
+        panic!("背景が画像ではありません: {:?}", pres.slides[0].background);
+    };
+    assert_eq!(&i.data[..], b"THEME");
+}
