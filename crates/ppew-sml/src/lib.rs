@@ -37,6 +37,7 @@ mod struct_pivot;
 mod struct_save;
 mod style;
 mod style_save;
+mod untouched;
 mod view_save;
 mod whatif;
 mod xls;
@@ -796,6 +797,10 @@ impl Workbook {
             }))
             .map_err(|_| CalcPanicked)?
             .map_err(|_| CalcPanicked)
+            .map(|mut model| {
+                model.pinned = self.model.pinned.clone();
+                model
+            })
             .map(|model| Workbook {
                 save_target: Default::default(),
                 model,
