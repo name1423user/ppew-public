@@ -103,25 +103,34 @@ fn parse_block(i: usize, n: &Node, part: &str, cx: &mut Collect) -> Block {
     }
 }
 
+/// 子の `name`。コンテンツコントロール（`w:sdt`）や `w:customXml` に包まれた物も中まで辿る。
+fn through<'a>(n: &'a Node, name: &str) -> Vec<&'a Node> {
+    let mut out = vec![];
+    for c in &n.children {
+        match c.name.as_str() {
+            x if x == name => out.push(c),
+            "sdt" | "sdtContent" | "customXml" => out.extend(through(c, name)),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// 表。`w:gridSpan` は隠れるセルに広げ、`TableRow::cells` の添字を表の格子の列にそろえる。
 /// shortcut: 63 列を超える表と、広げたセルが部品の合計で上限を超えた後の表は、横の結合を読まない
 /// （1つずつのセルとして見せる）。古い `w:hMerge` も同じ。
 fn parse_table(t: &Node, source: Source, cx: &mut Collect) -> Table {
     cx.in_table += 1;
-    let trs: Vec<(usize, &Node)> = t
-        .children
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| r.name == "tr")
-        .collect();
+    // 行の番号は、包みを解いて数えた順（保存側の `Raw::through` と同じ並び）。
+    let trs: Vec<(usize, &Node)> = through(t, "tr").into_iter().enumerate().collect();
     let val = |p: Option<&Node>, k: &str| p.and_then(|p| num(p.child(k)?, "val"));
-    let tcs = |r: &Node| -> usize { r.children.iter().filter(|c| c.name == "tc").count() };
+    let tcs = |r: &Node| -> usize { through(r, "tc").len() };
     let span = |c: &Node| val(c.child("tcPr"), "gridSpan").unwrap_or(1).max(1) as usize;
     let before = |r: &Node| val(r.child("trPr"), "gridBefore").unwrap_or(0) as usize;
     let mut grid = 0usize;
     let mut widest = 0usize;
     for (_, r) in &trs {
-        let cells = r.children.iter().filter(|c| c.name == "tc");
+        let cells = through(r, "tc").into_iter();
         let n = cells.fold(before(r), |n, c| n.saturating_add(span(c)));
         widest = widest.max(n);
         grid = grid.saturating_add(n.saturating_sub(tcs(r)));
@@ -143,7 +152,7 @@ fn parse_table(t: &Node, source: Source, cx: &mut Collect) -> Table {
         let mut cells: Vec<Vec<Block>> = vec![vec![]; grid_before];
         let mut cell_from = vec![vec![]; grid_before];
         let mut here = std::collections::BTreeMap::new();
-        for c in r.children.iter().filter(|c| c.name == "tc") {
+        for c in through(r, "tc") {
             let (col, pr) = (cells.len(), c.child("tcPr"));
             let col_span = if expand { span(c) } else { 1 };
             let mut head = true;

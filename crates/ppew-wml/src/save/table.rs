@@ -177,7 +177,7 @@ pub(super) fn table_xml(
     let was = match orig.filter(|(_, raw)| !raw.is_empty_el()) {
         None => None,
         Some((o, raw)) => {
-            let trs: Vec<&Raw> = raw.kids.iter().filter(|k| k.name == "tr").collect();
+            let trs: Vec<&Raw> = raw.through("tr");
             if trs.len() != o.rows.len() {
                 return Err(SaveError::Broken);
             }
@@ -186,7 +186,7 @@ pub(super) fn table_xml(
                 let cols: Vec<usize> = (0..r.cells.len())
                     .filter(|&c| !r.from(c).is_empty())
                     .collect();
-                let cells: Vec<&Raw> = tr.kids.iter().filter(|k| k.name == "tc").collect();
+                let cells: Vec<&Raw> = tr.through("tc");
                 if cols.len() != cells.len() {
                     return Err(SaveError::Broken);
                 }
@@ -320,8 +320,8 @@ impl Writer<'_> {
         let old = was.map(|(w, k)| (&w.look.t.rows[k], w.look.grid_after(k)));
         let mut reps: Reps = vec![];
 
-        // セルがすべてコンテンツコントロール（`w:sdt`）の中の行は、モデルでは空に見える。設定も中身も触らない
-        let has_tc = |raw: &Raw| raw.kids.iter().any(|k| k.name == "tc");
+        // セルが読めない形の中にある行は、モデルでは空に見える。設定も中身も触らない
+        let has_tc = |raw: &Raw| !raw.through("tc").is_empty();
         let unseen = raw.is_some_and(|raw| !has_tc(raw));
         let (before, after) = match old {
             Some((o, after)) if unseen => (o.grid_before, after),

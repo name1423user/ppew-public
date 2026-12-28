@@ -27,6 +27,18 @@ impl Raw {
     pub fn kid(&self, name: &str) -> Option<&Raw> {
         self.kids.iter().find(|k| k.name == name)
     }
+    /// 子の `name`。コンテンツコントロール（`w:sdt`）や `w:customXml` に包まれた物も中まで辿る。
+    pub fn through(&self, name: &str) -> Vec<&Raw> {
+        let mut out = vec![];
+        for k in &self.kids {
+            match k.name.as_str() {
+                x if x == name => out.push(k),
+                "sdt" | "sdtContent" | "customXml" => out.extend(k.through(name)),
+                _ => {}
+            }
+        }
+        out
+    }
     pub fn is_empty_el(&self) -> bool {
         self.open_end == self.end
     }
