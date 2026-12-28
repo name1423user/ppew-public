@@ -23,6 +23,8 @@ fn field(name: &str, kind: FieldKind, page: usize, rect: [f32; 4]) -> FieldInfo 
             page: Some(page),
             rect: Some(rect),
             on: None,
+            rotation: 0,
+            has_appearance: false,
         }],
     }
 }
@@ -185,6 +187,8 @@ fn form_ui_radio_picks_by_widget_on_name() {
         page: Some(0),
         rect: Some([0.0; 4]),
         on: Some("b".into()),
+        rotation: 0,
+        has_appearance: false,
     });
     let mut s = state(vec![f]);
     assert_eq!(s.pick_radio_widget(0, 1, EDIT), Ok(()));
@@ -216,6 +220,8 @@ fn form_ui_arrows_step_radio_and_choice() {
             page: Some(0),
             rect: Some([0.0; 4]),
             on: Some(on.into()),
+            rotation: 0,
+            has_appearance: false,
         })
         .to_vec();
     let mut choice = field("c", FieldKind::Choice, 0, [0.0; 4]);
@@ -401,4 +407,36 @@ fn form_ui_a_glyph_the_font_lacks_is_refused_when_confirmed() {
     assert_eq!(s.pick_choice(2, "a", EDIT), Ok(()));
     assert!(s.pick_choice(2, "\u{1F600}", EDIT).is_err());
     assert_eq!(s.set_text(0, EDIT, "あ\nい"), Ok(()));
+}
+
+#[test]
+fn form_ui_multiline_value_shows_every_line_and_is_not_marked_changed() {
+    let mut f = field("m", FieldKind::Text, 0, [0.0; 4]);
+    f.multiline = true;
+    f.value = "one\rtwo\r\nthree".into();
+    let mut s = state(vec![f]);
+    assert_eq!(s.shown(0), "one\ntwo\nthree");
+    // 欄に入って何も打たずに出ても、書き換えた扱いにしない。
+    let t = s.shown(0);
+    assert_eq!(s.set_text(0, EDIT, &t), Ok(()));
+    assert!(s.values.is_empty());
+    assert_eq!(s.set_text(0, EDIT, "one"), Ok(()));
+    assert_eq!(s.shown(0), "one");
+}
+
+#[test]
+fn form_ui_rotated_unchanged_field_keeps_the_page_appearance() {
+    let mut f = field("t", FieldKind::Text, 0, [0.0; 4]);
+    f.value = "v".into();
+    f.widgets[0].rotation = 90;
+    f.widgets[0].has_appearance = true;
+    let mut s = state(vec![f]);
+    assert!(s.keeps_appearance(0, 0, 0));
+    // 回転したページで欄も同じだけ回っていれば、画面では横書き。
+    assert!(!s.keeps_appearance(0, 0, 90));
+    s.info.fields[0].widgets[0].has_appearance = false;
+    assert!(!s.keeps_appearance(0, 0, 0));
+    s.info.fields[0].widgets[0].has_appearance = true;
+    assert_eq!(s.set_text(0, EDIT, "w"), Ok(()));
+    assert!(!s.keeps_appearance(0, 0, 0));
 }

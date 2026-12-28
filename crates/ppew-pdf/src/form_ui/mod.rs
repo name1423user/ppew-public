@@ -238,6 +238,24 @@ impl FormState {
         })
     }
 
+    /// 画面に出す値。改行は `\r`・`\r\n` のこともあるので揃える（揃えないと1行目しか出ない）。
+    pub fn shown(&self, idx: usize) -> String {
+        self.value(idx).replace("\r\n", "\n").replace('\r', "\n")
+    }
+
+    /// 回転して描かれる欄は、触っていなければファイルの見た目をそのまま見せる（GPUI は文字を回せない）。
+    /// shortcut: 書き換えた欄は横書きで重ねる。文字を回せるようになったら直す。
+    pub fn keeps_appearance(&self, idx: usize, widget: usize, page_rotation: i32) -> bool {
+        self.info.fields.get(idx).is_some_and(|f| {
+            matches!(f.kind, FieldKind::Text | FieldKind::Choice)
+                && !self.values.contains_key(&f.name)
+                && !self.saved.contains_key(&f.name)
+                && f.widgets.get(widget).is_some_and(|w| {
+                    w.has_appearance && (w.rotation - page_rotation).rem_euclid(360) != 0
+                })
+        })
+    }
+
     /// 編集の履歴に載せる欄の一覧（`info.fields` と同じ並び。元の値のまま）。
     pub fn model_fields(&self) -> Vec<Entry<FormField>> {
         let id = |i: usize| (u32::try_from(i).unwrap_or(u32::MAX), 0);
@@ -377,7 +395,13 @@ impl FormState {
             return Err(Reject::WrongKind);
         }
         check_text(text, f.max_len)?;
-        self.put(idx, text.to_string());
+        // 改行を揃えただけなら元のままにする。
+        let text = if self.shown(idx) == text {
+            self.value(idx).to_string()
+        } else {
+            text.to_string()
+        };
+        self.put(idx, text);
         Ok(())
     }
 
