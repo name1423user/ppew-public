@@ -5,6 +5,7 @@
 mod common;
 
 use ppew_core::display_list::DisplayItem;
+use ppew_core::edit::{History, new_slide_from_layout_op};
 use ppew_core::layout::{FontSystem, layout_slide};
 use ppew_core::model::{
     Emu, Fill, Geometry, LoadWarning, LoadWarningKind, PathCommand, Presentation, Shape, ShapeKind,
@@ -273,4 +274,38 @@ fn fidelity_duplicate_slide_entry_survives_reorder() {
     let xml =
         String::from_utf8(saved.read_part("/ppt/presentation.xml").unwrap().to_vec()).unwrap();
     assert_eq!(xml.matches(r#"r:id="rId8""#).count(), 2, "{xml}");
+}
+
+/// レイアウトに同じ種類と番号の枠が2つあっても（LibreOffice の資料にある）、保存して開き直して重ならない。
+#[test]
+fn twin_placeholders_keep_their_positions_after_save() {
+    // 本文の枠を写して、位置だけ変えた2つ目を足す
+    let twin: Edit = ("ppt/slideLayouts/slideLayout2.xml", |s| {
+        let end = s.find("</p:sp>").unwrap() + "</p:sp>".len();
+        let start = end + s[end..].find("<p:sp>").unwrap();
+        let stop = start + s[start..].find("</p:sp>").unwrap() + "</p:sp>".len();
+        let second = s[start..stop].replace(
+            "<p:spPr/>",
+            "<p:spPr><a:xfrm><a:off x=\"100000\" y=\"200000\"/><a:ext cx=\"300000\" cy=\"400000\"/></a:xfrm></p:spPr>",
+        );
+        format!("{}{second}{}", &s[..stop], &s[stop..])
+    });
+    let src = std::fs::read(common::fixture("basic.pptx")).unwrap();
+    let pkg = open_package_bytes(patch_zip(&src, &[twin]), &Limits::default()).unwrap();
+    let base = load_presentation(&pkg).unwrap();
+    let layout = base
+        .layouts
+        .iter()
+        .position(|l| l.placeholders.len() > 2 && l.placeholders[1].idx == l.placeholders[2].idx)
+        .unwrap();
+    let mut pres = base.clone();
+    let op = new_slide_from_layout_op(&pres, layout, 0).unwrap();
+    History::new().apply(&mut pres, op).unwrap();
+    let bytes = save_presentation_to_vec(&pkg, &base, &pres).unwrap();
+    let back = load_presentation(&open_package_bytes(bytes, &Limits::default()).unwrap()).unwrap();
+    let rects = |p: &Presentation| -> Vec<_> {
+        let own = p.slides[0].shapes.iter().filter(|s| !s.inherited);
+        own.map(|s| s.transform.rect).collect()
+    };
+    assert_eq!(rects(&back), rects(&pres));
 }
