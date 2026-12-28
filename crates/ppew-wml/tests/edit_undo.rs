@@ -186,3 +186,27 @@ fn edit_undo_save_fails_without_main_part() {
     e.undo();
     assert!(ppew_wml::save::save_edited(&pkg, &e).is_err());
 }
+
+#[test]
+fn edit_undo_deleting_an_empty_paragraph_keeps_the_next_ones_format() {
+    let mut d = Document::new_blank();
+    let mut heading = para(&[("見出し", false)]);
+    if let Block::Paragraph(p) = &mut heading {
+        p.style_id = Some("Heading1".into());
+        p.numbering = Some(NumRef {
+            num_id: 1,
+            level: 0,
+        });
+    }
+    d.body = vec![para(&[]), heading.clone()];
+    let before = d.body.clone();
+    let mut e = Editor::new(d);
+    e.apply(Edit::DeleteRange {
+        from: p(0, 0),
+        to: p(1, 0),
+    })
+    .unwrap();
+    assert_eq!(e.document().body, vec![heading]);
+    assert!(e.undo());
+    assert_eq!(e.document().body, before);
+}
