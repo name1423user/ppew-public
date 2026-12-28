@@ -1452,6 +1452,10 @@ impl WriterApp {
             in_cell: self.open.as_ref().is_some_and(|o| o.input.cell().is_some()),
             in_image: self.image_target().is_some(),
             picture: self.picture_target().is_some(),
+            picked: self
+                .open
+                .as_ref()
+                .is_some_and(|o| o.input.picked_picture().is_some()),
             linked: self.has_link(),
         }
     }

@@ -287,6 +287,7 @@ impl Open {
             .map(|r| r.text.chars().count())
             .sum();
         self.input.click_in(None, Pos { block, offset });
+        self.input.pick_picture(run);
         Some((block, run))
     }
 
@@ -526,12 +527,14 @@ impl WriterApp {
         self.act(cx, |t| match to {
             Drop::Nudge(dx, dy) => {
                 t.edit_document(|e| e.nudge_image(block, run, dx, dy));
+                t.pick_picture(run);
             }
             Drop::Move(to) => {
                 t.edit_document(|e| e.move_image(block, run, to).map(|r| moved = Some(r)));
                 // 移した画像を選んだままにする。
-                if moved.is_some() {
+                if let Some(run) = moved {
                     t.select(to, to);
+                    t.pick_picture(run);
                 }
             }
         });
