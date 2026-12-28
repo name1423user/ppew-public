@@ -697,7 +697,10 @@ fn refresh_formula_values(xml: &mut String, wb: &Workbook, sheet: u32) -> bool {
             FormulaValue::Error { ei, .. } => ("e", ei.to_string()),
         };
         let span = v_span(body);
-        let old_v = span.map(|(_, a, b)| &body[a..b]);
+        // 中身の無い `<v/>` は空文字（値が同じなら書き直さない）
+        let old_v = span
+            .map(|(_, a, b)| &body[a..b])
+            .or_else(|| body.contains("<v/>").then_some(""));
         let same_num = |o: &str| ty.is_empty() && o.parse::<f64>().ok() == text.parse::<f64>().ok();
         if attr(tag, "t").unwrap_or("") == ty
             && old_v.is_some_and(|o| o == esc(&text) || same_num(o))
