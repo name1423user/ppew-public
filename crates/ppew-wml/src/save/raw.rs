@@ -5,7 +5,7 @@ use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
 #[derive(Debug, Default, Clone)]
-pub(super) struct Raw {
+pub(crate) struct Raw {
     /// 接頭辞を除いた名前。
     pub name: String,
     /// 接頭辞つきの名前（閉じタグを書くのに使う）。
@@ -78,7 +78,7 @@ fn node(e: &BytesStart, start: usize) -> Raw {
 }
 
 /// 根の要素を位置つきで読む。
-pub(super) fn parse_raw(xml: &[u8]) -> Result<Raw, SaveError> {
+pub(crate) fn parse_raw(xml: &[u8]) -> Result<Raw, SaveError> {
     let mut r = Reader::from_reader(xml);
     let mut buf = Vec::new();
     let mut stack: Vec<Raw> = Vec::new();
@@ -121,7 +121,7 @@ pub(super) fn parse_raw(xml: &[u8]) -> Result<Raw, SaveError> {
 }
 
 /// 属性・文字の XML 用の逃がし。XML 1.0 で書けない文字（制御文字など）は除く。
-pub(super) fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     s.replace(
         |c: char| matches!(c, '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}'),
         "",
@@ -161,7 +161,7 @@ pub(super) fn build_kids(
 }
 
 /// `(範囲, 置き換え)` を元のバイト列へ適用する（範囲は重ならず、順不同でよい）。
-pub(super) fn splice(xml: &[u8], mut reps: Vec<(std::ops::Range<usize>, Vec<u8>)>) -> Vec<u8> {
+pub(crate) fn splice(xml: &[u8], mut reps: Vec<(std::ops::Range<usize>, Vec<u8>)>) -> Vec<u8> {
     reps.sort_by_key(|(r, _)| (r.start, r.end));
     let mut out = Vec::with_capacity(xml.len());
     let mut at = 0;

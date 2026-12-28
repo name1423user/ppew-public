@@ -799,3 +799,24 @@ fn search_hits_inside_cells_are_coloured() {
     assert_eq!(marks[0].hits.len(), 2);
     assert_ne!(marks[0].hits[0], marks[0].hits[1]);
 }
+
+/// 入力欄の欄は今の文章が入って開き、変えた時だけ書き換える。
+#[test]
+fn a_form_field_prompt_fills_only_when_changed() {
+    let mut doc = Document::new_blank();
+    doc.form_fields = vec![ppew_wml::model::FormField {
+        block: 0,
+        nth: 0,
+        shown: None,
+        label: "名前".into(),
+        text: "1行目\n2行目".into(),
+        fixed: false,
+    }];
+    let mut ed = ppew_wml::edit::Editor::new(doc);
+    let mut p = Prompt::open(ed.document(), PromptKind::Field(0));
+    p.commit(&mut ed, "a").unwrap();
+    assert!(!ed.is_modified(), "そのまま決めても改行は消えない");
+    p.input = Prompt::with(p.kind, "山田".into()).input;
+    p.commit(&mut ed, "a").unwrap();
+    assert_eq!(ed.form_fields()[0].text, "山田");
+}

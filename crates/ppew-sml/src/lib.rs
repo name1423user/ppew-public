@@ -280,6 +280,25 @@ fn spans_sheets(formula: &str, sheets: &[String]) -> bool {
     })
 }
 
+/// 条件（2番目の引数）が複数セルの範囲の SUMIF があるか。
+fn has_sumif_range_criteria(node: &Node) -> bool {
+    let mut hit = false;
+    edit::walk_ranges(&mut node.clone(), &mut |x| {
+        if let Node::FunctionKind { kind, args } = x
+            && kind.to_xlsx_string() == "SUMIF"
+            && let Some(mut criteria) = args.get(1)
+        {
+            if let Node::ImplicitIntersection { child, .. } = criteria {
+                criteria = child;
+            }
+            hit |= matches!(criteria, Node::RangeKind { row1, row2, column1, column2, .. }
+                if row1 != row2 || column1 != column2);
+        }
+        false
+    });
+    hit
+}
+
 /// 開く形式。拡張子ではなく先頭バイトで決める。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -335,6 +354,15 @@ pub fn new_workbook() -> Result<Workbook, OpenError> {
     })
 }
 
+/// `workbook.xml` の `workbookPr date1904`。
+fn is_date1904(pkg: &ppew_core::package::Package) -> bool {
+    let xml = pkg.read_xml_part("/xl/workbook.xml").unwrap_or_default();
+    let xml = String::from_utf8_lossy(&xml);
+    ["date1904=\"1\"", "date1904=\"true\""]
+        .iter()
+        .any(|a| xml.contains(a))
+}
+
 /// .xlsx のバイト列を開く。先に上限つきで検証してから IronCalc に渡す（API-NOTES 2章 案A）。
 pub fn open_xlsx_bytes(bytes: &[u8]) -> Result<Workbook, OpenError> {
     open_xlsx_bytes_with(bytes, &SmlLimits::default())
@@ -358,6 +386,8 @@ pub fn open_xlsx_vec_with(bytes: Vec<u8>, limits: &SmlLimits) -> Result<Workbook
     let r = catch_unwind(AssertUnwindSafe(|| {
         let wb = ironcalc::import::load_from_xlsx_bytes(bytes, "book", "en", "UTC")
             .map_err(|e| OpenError::Xlsx(e.to_string()))?;
+        let mut wb = wb;
+        wb.settings.date1904 = is_date1904(&pkg);
         Model::from_workbook(wb, "en")
             .map(|model| Workbook {
                 save_target: Default::default(),
@@ -380,7 +410,6 @@ pub fn open_xlsx_vec_with(bytes: Vec<u8>, limits: &SmlLimits) -> Result<Workbook
                 if !unsaved.is_empty() {
                     wb.model.evaluate();
                 }
-                wb.warn_date1904(&pkg);
                 wb.warn_unread_conditional_formats(&pkg);
                 wb.read_print_setups(&pkg);
                 wb.read_auto_filters(&pkg);
@@ -691,16 +720,6 @@ impl Workbook {
         }
     }
 
-    // shortcut: 1904年起点は読めないので知らせるだけ（古い Mac の Excel のファイル）。要るなら値の変換を作る
-    fn warn_date1904(&mut self, pkg: &ppew_core::package::Package) {
-        let xml = pkg.read_xml_part("/xl/workbook.xml").unwrap_or_default();
-        let xml = String::from_utf8_lossy(&xml);
-        if xml.contains("date1904=\"1\"") || xml.contains("date1904=\"true\"") {
-            self.warnings
-                .push("1904年起点の日付のブックです。日付が4年と1日ずれて表示されます".into());
-        }
-    }
-
     /// 読み込み直後（未評価）に、外部参照・Web 関数・未対応の関数のセルを控える。
     /// 分類は関数名と `[数字]` だけを見て位置で変わらないので、数式の番号ごとに最初のセルで1回だけ
     /// 文字にする（共有数式を何万セルに置いても文字にするのは番号の数だけ）。
@@ -714,7 +733,8 @@ impl Workbook {
                 let Some(f) = cell.get_formula() else {
                     continue;
                 };
-                let k = *kinds.entry(f).or_insert_with(|| {
+                let plain_cell = matches!(*cell, Cell::CellFormula { .. });
+                let k = *kinds.entry((f, plain_cell)).or_insert_with(|| {
                     let text = self.formula_text(sheet, row, col, false)?;
                     classify(&text).or_else(|| {
                         // IronCalc が読めない式と 3D 参照は、計算すると違う値になる
@@ -722,7 +742,13 @@ impl Workbook {
                             self.cell_node(sheet, row, col),
                             Some(Node::ParseErrorKind { .. })
                         );
-                        (unread || spans_sheets(&text, &names)).then_some(FrozenKind::Unsupported)
+                        // 配列数式でない SUMIF の条件が複数セル: IronCalc は広げようとして #VALUE!
+                        let spills = plain_cell
+                            && self
+                                .cell_node(sheet, row, col)
+                                .is_some_and(has_sumif_range_criteria);
+                        (unread || spills || spans_sheets(&text, &names))
+                            .then_some(FrozenKind::Unsupported)
                     })
                 });
                 if let Some(k) = k {
@@ -903,6 +929,7 @@ impl Workbook {
         };
         let fmt = self.model.get_style_for_cell(sheet, row, col).ok()?.num_fmt;
         let locale = ironcalc::base::locale::get_locale(&self.model.get_locale()).ok()?;
+        let _date = self.model.date_scope();
         Some(round::format_text(v, &fmt, locale))
     }
 
@@ -937,6 +964,7 @@ impl Workbook {
             return None;
         }
         let locale = ironcalc::base::locale::get_locale(&self.model.get_locale()).ok()?;
+        let _date = self.model.date_scope();
         Some(round::format_text(v, "yyyy/m/d", locale))
     }
 

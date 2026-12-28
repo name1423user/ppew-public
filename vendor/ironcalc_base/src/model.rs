@@ -2495,6 +2495,11 @@ impl<'a> Model<'a> {
         Ok(())
     }
 
+    /// PPEW: このブックの日付の起点を、返り値を持つ間だけ使う。
+    pub fn date_scope(&self) -> crate::formatter::dates::DateScope {
+        crate::formatter::dates::date_scope(self.workbook.settings.date1904)
+    }
+
     /// Sets a cell parametrized by (`sheet`, `row`, `column`) with `value`.
     ///
     /// This mimics a user entering a value on a cell.
@@ -2533,6 +2538,7 @@ impl<'a> Model<'a> {
         column: i32,
         value: String,
     ) -> Result<(), String> {
+        let _date = self.date_scope();
         // first we make sure we can write in the cell and clear the spills.
         self.prepare_cell_for_user_input(sheet, row, column)?;
         if value.is_empty() {
@@ -2640,6 +2646,7 @@ impl<'a> Model<'a> {
         height: i32,
         value: &str,
     ) -> Result<(), String> {
+        let _date = self.date_scope();
         if self
             .workbook
             .worksheet(sheet)?
@@ -3054,6 +3061,7 @@ impl<'a> Model<'a> {
         row: i32,
         column: i32,
     ) -> Result<String, String> {
+        let _date = self.date_scope();
         match self.workbook.worksheet(sheet_index)?.cell(row, column) {
             Some(cell) => {
                 let format = self.get_style_for_cell(sheet_index, row, column)?.num_fmt;

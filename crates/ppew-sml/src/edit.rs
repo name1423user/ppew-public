@@ -23,6 +23,7 @@ use ironcalc::base::expressions::parser::{Parser, new_parser_english};
 use ironcalc::base::expressions::token;
 use ironcalc::base::expressions::types::Area;
 use ironcalc::base::expressions::types::CellReferenceRC;
+use ironcalc::base::formatter::dates;
 use ironcalc::base::language::{Language, get_language};
 use ironcalc::base::locale::{Locale, get_locale};
 use ironcalc::base::types::{ArrayKind, Cell, Col, FormulaValue, Link, MergedCell, Row, Style};
@@ -769,9 +770,8 @@ fn date_or_time(s: &str, year: i32) -> Option<(f64, &'static str)> {
     let serial = |y: i32, m: &str, d: &str| {
         let date = chrono::NaiveDate::from_ymd_opt(y, num(m)?, num(d)?)?;
         let base = chrono::NaiveDate::from_ymd_opt(1899, 12, 30)?;
-        (1900..=9999)
-            .contains(&y)
-            .then(|| (date - base).num_days() as f64)
+        let serial = (date - base).num_days() - i64::from(dates::date_offset());
+        ((1900..=9999).contains(&y) && serial >= 0).then_some(serial as f64)
     };
     if let Some((md, d)) = s.strip_suffix('日').and_then(|s| s.split_once('月')) {
         return match md.split_once('年') {
@@ -1378,6 +1378,7 @@ impl Workbook {
             };
             let model = &mut self.model;
             let set = catch_unwind(AssertUnwindSafe(|| {
+                let _date = model.date_scope();
                 let old = model.get_style_for_cell(pos.0, pos.1, pos.2)?.num_fmt;
                 // 「文字列」の表示形式のセルは、打ったまま残す
                 let (text, fmt) = if old == "@" {

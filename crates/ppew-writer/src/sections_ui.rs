@@ -284,6 +284,8 @@ pub enum PromptKind {
     NewStyle,
     /// 数値の欄（決定は画面側で受ける、`value_ui`）。
     Value(crate::value_ui::Field),
+    /// 入力欄（`Document::form_fields` の番号）の文章。
+    Field(usize),
 }
 
 /// 1行の欄で文字を入れて決める編集（ヘッダー・フッター・脚注・コメント）。
@@ -351,6 +353,10 @@ impl Prompt {
                 .map_or_else(String::new, |i| i.text),
             PromptKind::Header(s) => hf_text(doc, s, true),
             PromptKind::Footer(s) => hf_text(doc, s, false),
+            PromptKind::Field(i) => doc
+                .form_fields
+                .get(i)
+                .map_or_else(String::new, |f| f.text.clone()),
         };
         let mut p = Self::with(kind, text);
         if matches!(kind, PromptKind::Header(_) | PromptKind::Footer(_)) && p.initial.contains('{')
@@ -385,6 +391,7 @@ impl Prompt {
             PromptKind::Author => "変更履歴の作成者名",
             PromptKind::NewStyle => "新しいスタイルの名前",
             PromptKind::Value(f) => crate::value_ui::label(f),
+            PromptKind::Field(_) => "入力欄の文章",
         }
     }
 
@@ -416,6 +423,9 @@ impl Prompt {
         let text = one_line(&self.input.committed());
         let scope = HeaderFooterScope::Default;
         match self.kind {
+            // 変えていなければ何もしない（欄の中の改行を1行の欄で消さない）。
+            PromptKind::Field(_) if self.input.committed() == self.initial => Ok(()),
+            PromptKind::Field(index) => ed.apply(ppew_wml::edit::Edit::FillField { index, text }),
             // 変えていなければ何もしない。
             PromptKind::Header(s)
                 if text == hf_text(ed.document(), s, true) && !text.is_empty() =>

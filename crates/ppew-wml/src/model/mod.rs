@@ -10,12 +10,28 @@ pub struct Source {
     pub index: usize,
 }
 
+/// `Document::cell_wrapped` の1段落。表の中身と比べる保存に混ぜないよう、表の外に持つ。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CellText {
+    /// いちばん外側の表。
+    pub table: Source,
+    /// その表の、読み込んだときのセル（行, 列）。
+    pub cell: (usize, usize),
+    /// セルの子の中の位置（`Source::index`）。
+    pub at: usize,
+    pub para: Paragraph,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Document {
     pub body: Vec<Block>,
-    /// 本文のコンテンツコントロール（`w:sdt`。目次・表紙・入力欄）の中の段落と、その `body` の番号。
-    /// 表示だけに使う（保存は `Block::Other` として元のまま）。
+    /// 本文のコンテンツコントロール（`w:sdt`。目次・表紙・入力欄）とテキストボックスの中の段落と、
+    /// その `body` の番号。表示だけに使う（保存は元のまま）。引くのは `wrapped_after`。
     pub body_wrapped: Vec<(usize, Paragraph)>,
+    /// 表のセルの中のコンテンツコントロールの段落。表示だけに使う（保存は元のまま）。
+    pub cell_wrapped: Vec<CellText>,
+    /// 記入できる入力欄（`form_fill.rs`）。
+    pub form_fields: Vec<FormField>,
     pub styles: Vec<Style>,
     pub sections: Vec<Section>,
     pub headers_footers: Vec<HeaderFooter>,
@@ -63,7 +79,33 @@ impl Paragraph {
     }
 }
 
+/// 入力欄の中の、直せる段落1つ。`block`・`nth` は元の XML の中の場所。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormField {
+    pub block: usize,
+    pub nth: usize,
+    pub shown: Option<usize>,
+    /// 欄の名前（`w:alias`、無ければ `w:tag`、どちらも無ければ空）。
+    pub label: String,
+    pub text: String,
+    /// チェックボックス・選択肢・日付。一覧に見せるだけで、まだ書き換えられない。
+    pub fixed: bool,
+}
+
 impl Document {
+    /// ブロック `b` の後ろに出す、表示だけの段落。編集で足したブロック（部品名が空）には無い。
+    pub fn wrapped_after<'a>(&'a self, b: &'a Block) -> impl Iterator<Item = &'a Paragraph> {
+        let source = match b {
+            Block::Paragraph(p) => &p.source,
+            Block::Table(t) => &t.source,
+            Block::Other(s) => s,
+        };
+        self.body_wrapped
+            .iter()
+            .filter(move |w| !source.part.is_empty() && w.1.source == *source)
+            .map(|w| &w.1)
+    }
+
     /// 段落の読み込んだ画像（直した大きさと位置を当てた写し）。
     pub fn pictures_of<'a>(&'a self, p: &'a Paragraph) -> impl Iterator<Item = Image> + 'a {
         // 並びはランの順（つないだり移したりした後も、開き直した時と同じ重なりになる）。
@@ -551,6 +593,8 @@ pub struct Style {
     pub size: Option<u32>,
     /// `w:rFonts`（表示だけに使う）。
     pub face: Face,
+    /// 文字色（`w:color`、`RRGGBB`。表示だけに使い、保存では元の XML が残る）。
+    pub color: Option<String>,
     /// `w:pPr`（段落スタイルの書式）。
     pub para: ParaProps,
     /// スタイル側の `w:numPr`（`numId`・`ilvl`）。指定の無い方は `basedOn` の親から。
@@ -610,6 +654,7 @@ impl Document {
             out.italic = out.italic.or(base.italic);
             out.size = out.size.or(base.size);
             out.face = out.face.or(&base.face);
+            out.color = out.color.or_else(|| base.color.clone());
             out.para = out.para.or(&base.para);
             out.num_id = out.num_id.or(base.num_id);
             out.num_level = out.num_level.or(base.num_level);

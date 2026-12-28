@@ -308,9 +308,10 @@ impl FontRegistry {
                 }
                 self.images.retain(|_, (w, _)| w.strong_count() > 0);
                 // 大きすぎる画像は GPUI に復号させない（描かない）。
-                let image = image_format(d).and_then(|f| {
-                    let bytes = ppew_core::image::drawable(d)?.into_owned();
-                    Some(Arc::new(Image::from_bytes(f, bytes)))
+                // EMF・WMF は `drawable` が描ける画像に替えるので、形式は替えた後の中身で見る。
+                let image = ppew_core::image::drawable(d).and_then(|bytes| {
+                    let f = image_format(&bytes)?;
+                    Some(Arc::new(Image::from_bytes(f, bytes.into_owned())))
                 });
                 self.images.insert(key, (Arc::downgrade(d), image.clone()));
                 image

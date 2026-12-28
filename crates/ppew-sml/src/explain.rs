@@ -603,6 +603,7 @@ impl Ctx<'_> {
         }
 
         let mut s = Model::new_empty("scratch", "en", "UTC", "en").ok()?;
+        s.workbook.settings.date1904 = self.wb.model.workbook.settings.date1904;
         const FLAG: i32 = 150;
         const CRIT: i32 = 200;
         const INPUT: i32 = 300;

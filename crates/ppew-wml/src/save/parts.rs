@@ -63,6 +63,8 @@ fn content_type_of(ext: &str) -> Option<&'static str> {
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "bmp" => "image/bmp",
+        "emf" => "image/x-emf",
+        "wmf" => "image/x-wmf",
         _ => return None,
     })
 }

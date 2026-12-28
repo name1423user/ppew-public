@@ -748,6 +748,19 @@ impl SheetsApp {
         let Phase::Ready(b) = &mut self.phase else {
             return;
         };
+        // 1行の欄・セルの編集中の ⌘V は文字を入れる（表のセルには貼らない）。
+        if key == "v"
+            && secondary
+            && !m.shift
+            && b.active_input().is_some_and(|i| !i.is_composing())
+        {
+            if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                b.type_text(None, &text);
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if b.palette.is_some() {
             let Some(k) = b.palette_key(key, m.shift) else {
                 return;
@@ -1040,14 +1053,14 @@ impl SheetsApp {
                 cx.notify();
                 return;
             }
-            let src = &*b.sheets[b.active].1;
             if e.modifiers.shift {
                 b.sel.whole = None;
-                b.sel.extend_from(b.state.sel);
+                b.select_to(at, l.view());
             } else {
                 b.sel.start_drag(at);
+                let src = &*b.sheets[b.active].1;
+                b.state.select(at.0, at.1, src, l.view(), fz);
             }
-            b.state.select(at.0, at.1, src, l.view(), fz);
             cx.notify();
         } else if let Some(h) = b.state.hit_head(x, y, src, fz) {
             b.click_head(h, e.modifiers.shift);
@@ -1128,8 +1141,8 @@ impl SheetsApp {
         }
         let fz = b.panes();
         let src = &*b.sheets[b.active].1;
-        if let Some((r, c)) = b.state.hit_test(x, y, src, fz) {
-            b.state.select(r, c, src, l.view(), fz);
+        if let Some(at) = b.state.hit_test(x, y, src, fz) {
+            b.select_to(at, l.view());
             cx.notify();
         }
     }

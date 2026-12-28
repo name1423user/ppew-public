@@ -171,10 +171,10 @@ pub enum Whole {
     All,
 }
 
-/// 範囲選択の起点。動く側の端は `GridState::sel`。
+/// 範囲選択。有効セル（始点）は `GridState::sel`、ここは反対の動く側の端（Excel と同じ）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Selection {
-    anchor: Option<(usize, usize)>,
+    end: Option<(usize, usize)>,
     pub dragging: bool,
     /// 見出しで選んだなら列全体・行全体・全体に広げる。
     pub whole: Option<Whole>,
@@ -186,20 +186,30 @@ impl Selection {
         *self = Self::default();
     }
 
-    /// Shift+矢印の前: まだ起点が無ければ今のセルを起点にする。
-    pub fn extend_from(&mut self, active: (usize, usize)) {
-        self.anchor.get_or_insert(active);
+    /// まだ範囲が無ければ、`at` をもう一方の端にする。
+    pub fn extend_from(&mut self, at: (usize, usize)) {
+        self.end.get_or_insert(at);
+    }
+
+    /// 動く側の端を `at` にする（Shift+クリック・ドラッグ・Shift+矢印）。
+    pub fn set_end(&mut self, at: (usize, usize)) {
+        self.end = Some(at);
+    }
+
+    /// 動く側の端（範囲が無ければ有効セル）。
+    pub fn cursor(&self, active: (usize, usize)) -> (usize, usize) {
+        self.end.unwrap_or(active)
     }
 
     pub fn start_drag(&mut self, at: (usize, usize)) {
-        self.anchor = Some(at);
+        self.end = Some(at);
         self.dragging = true;
         self.whole = None;
     }
 
-    /// 起点を表の大きさに収める（行・列の削除などで表が縮んだ）。
+    /// 端を表の大きさに収める（行・列の削除などで表が縮んだ）。
     pub fn clamp(&mut self, rows: usize, cols: usize) {
-        if let Some(a) = &mut self.anchor {
+        if let Some(a) = &mut self.end {
             *a = (
                 a.0.min(rows.saturating_sub(1)),
                 a.1.min(cols.saturating_sub(1)),
@@ -208,7 +218,7 @@ impl Selection {
     }
 
     pub fn rect(&self, active: (usize, usize)) -> Rect {
-        let a = self.anchor.unwrap_or(active);
+        let a = self.cursor(active);
         let mut r = Rect {
             r0: a.0.min(active.0),
             c0: a.1.min(active.1),

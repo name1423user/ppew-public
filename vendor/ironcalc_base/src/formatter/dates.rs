@@ -10,17 +10,59 @@ use crate::constants::MINIMUM_DATE_SERIAL_NUMBER;
 
 pub const DATE_OUT_OF_RANGE_MESSAGE: &str = "Out of range parameters for date";
 
+// PPEW: 1904年起点のブック（workbookPr date1904）。ブックの値は 1904/1/1 が 0 の数のまま持ち、
+// 数⇔暦の変換だけをずらす。`Model::date_scope` の間だけ効く（スレッドごと）。
+const DATE1904_OFFSET: i32 = 1462;
+
+thread_local! {
+    static DATE1904: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 落とすと前の起点に戻る。
+#[must_use]
+pub struct DateScope(bool);
+
+impl Drop for DateScope {
+    fn drop(&mut self) {
+        DATE1904.set(self.0);
+    }
+}
+
+pub fn date_scope(date1904: bool) -> DateScope {
+    DateScope(DATE1904.replace(date1904))
+}
+
+/// ブックの数に足すと 1900年起点の数になる値。
+pub fn date_offset() -> i32 {
+    if DATE1904.get() {
+        DATE1904_OFFSET
+    } else {
+        0
+    }
+}
+
+/// 数 0 の日の `num_days_from_ce`。
+pub(crate) fn date_base() -> i32 {
+    EXCEL_DATE_BASE + date_offset()
+}
+
+/// `n` がブックの扱える日付の数か（1904年起点は 0 = 1904/1/1 から）。
+pub(crate) fn is_serial_in_range(n: i32) -> bool {
+    n >= MINIMUM_DATE_SERIAL_NUMBER - i32::from(DATE1904.get())
+        && n <= MAXIMUM_DATE_SERIAL_NUMBER - date_offset()
+}
+
 #[inline]
 fn convert_to_serial_number(date: NaiveDate) -> i32 {
-    date.num_days_from_ce() - EXCEL_DATE_BASE
+    date.num_days_from_ce() - date_base()
 }
 
 fn is_date_within_range(date: NaiveDate) -> bool {
-    convert_to_serial_number(date) >= MINIMUM_DATE_SERIAL_NUMBER
-        && convert_to_serial_number(date) <= MAXIMUM_DATE_SERIAL_NUMBER
+    is_serial_in_range(convert_to_serial_number(date))
 }
 
 pub fn from_excel_date(days: i64) -> Result<NaiveDate, String> {
+    let days = days.saturating_add(date_offset().into());
     if days < MINIMUM_DATE_SERIAL_NUMBER as i64 {
         return Err(format!(
             "Excel date must be greater than {MINIMUM_DATE_SERIAL_NUMBER}"

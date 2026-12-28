@@ -8,9 +8,12 @@ mod fx;
 
 use lopdf::{Dictionary, Document, Object, dictionary};
 use ppew_pdfcore::edit::{History, Op};
-use ppew_pdfcore::load::{Limits, open_lopdf};
+use ppew_pdfcore::load::{Limits, open_hayro, open_lopdf};
 use ppew_pdfcore::model::{Model, Page};
-use ppew_pdfcore::save::{AnnotationKind, load_annotations, save_changes};
+use ppew_pdfcore::render::render_page;
+use ppew_pdfcore::save::{
+    AnnotationKind, load_annotations, load_annotations_for_view, save_changes,
+};
 
 /// 1ページ目: 0 蛍光ペン（/NM・/T・/Popup・/AP の /D）、1 その窓、2 他のアプリのスタンプ、3 多角形、
 /// 4 直接辞書の付箋、5 ロックした四角、6 手書き。2ページ目: 文字。
@@ -296,4 +299,49 @@ fn text_and_stamp_width_and_opacity_apply_to_new_and_saved_ones() {
     )
     .into_owned();
     assert!(c.starts_with("/GS gs") && c.contains("4.000 w"), "{c}");
+}
+
+#[test]
+fn annotations_without_appearance_are_drawn_on_a_display_copy_only() {
+    let mut doc = Document::load_mem(&fx::text_en()).unwrap();
+    let first = doc.get_pages()[&1];
+    let n = |v: &[i64]| Object::Array(v.iter().map(|&v| v.into()).collect());
+    let hl = doc.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Highlight",
+    "Rect" => n(&[50, 100, 150, 130]), "QuadPoints" => n(&[50, 130, 150, 130, 50, 100, 150, 100]),
+    "C" => n(&[1, 1, 0]) });
+    let note = doc.add_object(dictionary! { "Type" => "Annot", "Subtype" => "Text",
+    "Rect" => n(&[200, 100, 224, 124]), "C" => n(&[1, 0, 0]), "Name" => "Comment" });
+    doc.get_dictionary_mut(first)
+        .unwrap()
+        .set("Annots", vec![Object::from(hl), note.into()]);
+    let mut data = Vec::new();
+    doc.save_to(&mut data).unwrap();
+
+    let limits = Limits::default();
+    let (list, copy) = load_annotations_for_view(&data, None, &limits).unwrap();
+    assert_eq!(list, load_annotations(&data, &limits).unwrap());
+    let copy = copy.unwrap();
+    let ink = |d: &[u8]| {
+        let pdf = open_hayro(d.to_vec(), "", &limits).unwrap();
+        let p = render_page(&pdf, 0, 1.0, &limits).unwrap();
+        // 注釈の2つの枠の中の、白でない画素。
+        let h = p.height as usize;
+        [(50..150, 100..130), (200..224, 100..124)].map(|(xs, ys)| {
+            ys.flat_map(|y| xs.clone().map(move |x| (x, y)))
+                .filter(|&(x, y): &(usize, usize)| {
+                    let at = ((h - 1 - y) * p.width as usize + x) * 4;
+                    p.rgba[at..at + 3] != [255, 255, 255]
+                })
+                .count()
+        })
+    };
+    assert_eq!(ink(&data), [0, 0]);
+    assert!(ink(&copy).iter().all(|&c| c > 100), "{:?}", ink(&copy));
+    // 写しに見た目を足した後は、足すものが無い。
+    assert!(
+        load_annotations_for_view(&copy, None, &limits)
+            .unwrap()
+            .1
+            .is_none()
+    );
 }

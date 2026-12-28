@@ -10,7 +10,10 @@ mod existing;
 mod fill;
 mod image;
 mod modes;
-pub use existing::{MAX_LOADED_ANNOTATIONS, load_annotations, load_annotations_with_password};
+pub use existing::{
+    MAX_LOADED_ANNOTATIONS, ViewAnnotations, load_annotations, load_annotations_for_view,
+    load_annotations_with_password,
+};
 pub use fill::{save_form_values, save_form_values_sized, save_form_values_with_password};
 pub use image::{append_image_stamp, append_image_stamp_with_password, image_size};
 pub use modes::{
@@ -1294,6 +1297,40 @@ fn add(
         _ => return Err(SaveError::Unsupported),
     }
     Ok(())
+}
+
+/// 既にある注釈に、値から作った見た目（`/AP`）を追記する（表示用の写し）。他の鍵は変えない。
+fn add_appearances(
+    data: &[u8],
+    password: Option<&str>,
+    limits: &Limits,
+    missing: &[(lopdf::ObjectId, &Dictionary, &Annotation)],
+) -> Result<Vec<u8>, SaveError> {
+    one(data, password, limits, |inc| {
+        guard(|| {
+            let pages: Vec<_> = inc.get_prev_documents().page_iter().collect();
+            for &(id, dict, a) in missing {
+                let Some(&page) = pages.get(a.page) else {
+                    continue;
+                };
+                let rect = [a.rect];
+                let style = a.style.unwrap_or(existing::DEFAULT_STYLE);
+                let Some(spec) = spec_for(a, style, &rect) else {
+                    continue;
+                };
+                let rotate = page_rotation(inc.get_prev_documents(), page);
+                let Ok((_, Some(ap))) = annot_dict(a, &spec, page, rotate) else {
+                    continue;
+                };
+                let ap = inc.new_document.add_object(ap);
+                let mut d = dict.clone();
+                d.set("AP", dictionary! { "N" => ap });
+                inc.new_document.objects.insert(id, d.into());
+            }
+            Ok(())
+        })
+        .map_err(SaveError::from)
+    })
 }
 
 /// モデルの変更（`Model::changes()`）を追記保存で書き出す。変更が無ければ `data` のまま。

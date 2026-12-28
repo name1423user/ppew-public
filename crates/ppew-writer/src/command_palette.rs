@@ -101,6 +101,8 @@ pub enum Command {
     UpdateToc,
     /// 見出しらしい行を調べて右の欄に並べる（UX-11）。
     TidyHeadings,
+    /// 入力欄の一覧を右の欄に出す。
+    FillFields,
     FigureCaption,
     TableCaption,
     UpdateCaptions,
@@ -405,6 +407,12 @@ pub fn entries() -> Vec<Entry> {
         e(C::InsertToc, "目次を挿入", "toc table of contents 目次", ""),
         e(C::UpdateToc, "目次を更新", "toc update 目次 ページ番号", ""),
         e(
+            C::FillFields,
+            "入力欄を記入",
+            "form field 記入 欄 コンテンツコントロール 申込書",
+            "",
+        ),
+        e(
             C::TidyHeadings,
             "見出しを整える",
             "heading 見出し 太字 題名 目次 スタイル",
@@ -546,6 +554,8 @@ pub struct Ctx {
     pub in_image: bool,
     /// 選んだ所に消せる画像がある（読み込んだ画像・表のセルの中も）。
     pub picture: bool,
+    /// 画像を押して選んでいる（切り取れる）。
+    pub picked: bool,
     /// キャレットか選んだ所にリンクがある。
     pub linked: bool,
 }
@@ -589,6 +599,7 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         | C::InsertToc
         | C::UpdateToc
         | C::TidyHeadings
+        | C::FillFields
         | C::FigureCaption
         | C::TableCaption
         | C::UpdateCaptions
@@ -630,7 +641,8 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         C::DeleteImage if !ctx.picture => Err("画像のある段落を選んでください"),
         C::Unlink if !ctx.linked => Err("リンクの上かリンクを含む範囲を選んでください"),
         C::AddComment if !ctx.has_selection => Err("コメントを付ける文字を選んでください"),
-        C::Copy | C::Cut if !ctx.has_selection => Err("文字を選んでください"),
+        C::Copy if !ctx.has_selection => Err("文字を選んでください"),
+        C::Cut if !ctx.has_selection && !ctx.picked => Err("文字を選んでください"),
         C::ReaderSpread | C::ReaderZoomIn | C::ReaderZoomOut | C::ReaderFind if !ctx.reader => {
             Err("閲覧モードで使えます")
         }

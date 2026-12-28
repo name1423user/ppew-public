@@ -63,6 +63,7 @@ impl WriterApp {
             .children(self.preflight_section(cx))
             .children(self.linked_section(cx))
             .children(self.tidy_section(cx))
+            .children(self.fields_section(cx))
             .children(match tab {
                 SideTab::Para => self.para_sections(cx),
                 SideTab::Page => self.page_sections(cx),
