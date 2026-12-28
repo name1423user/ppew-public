@@ -2,6 +2,7 @@
 
 | 日時 | 版 | 合格/総数 | スコア | メモ |
 |---|---|---|---|---|
+| 2026-12-28 JST | 1.6.10 | `cargo fmt`・`clippy`・`cargo test`（触った9クレート、4129件合格、クラウドの Linux）、Xvfb で一部を目視 | - | **画面操作の検査で出た不具合の直し（4アプリ）。手動確認待ち: Mac で (1) Sheets の並べ替えとグラフを選んだ時の入力 (2) PDF の回転した入力欄と丸・線の仮表示 (3) 保存した表を Excel で開く。** |
 | 2026-12-27 JST | 1.6.9 | `cargo clippy` と `cargo test -p ppew-core -p ppew-sheets -p ppew-slides -p ppew-writer`（クラウドの Linux） | - | **Sheets の表を見た目ごと Slides・Writer に貼る（D-211）。手動確認待ち: Mac で Sheets の ⌘C → Slides・Writer の ⌘V（アプリをまたぐ受け渡し）。** |
 | 2026-12-26 JST | 1.6.9 | `cargo fmt`・`clippy`・`cargo test -p ppew-sml -p ppew-sheets`（クラウドの Linux） | - | **Sheets に「正確に見せる」（循環小数の表示と丸めの「！」、D-207）。手動確認待ち: Mac の画面と PDF で点の位置、保存したファイルが Excel で開くか、Excel で `=INT(1/A1*A1)`（A1=49）が何になるか。** |
 | 2026-12-26 JST | 1.6.9 | `cargo clippy`・`cargo test --workspace`（クラウドの Linux） | - | **データを失う・保存できなくなる不具合の直し: Writer の .md 保存で消える文字の書式を確認する／拡張子を足した先の既存ファイルを書き出し・版の写しで上書きしない／Slides の保存中の「別名で保存」で窓が閉じなくなる／PDF のフォームに同梱フォントに無い字を入れると以後保存できない。手動確認待ち: Mac で保存・閉じる・署名。** |
