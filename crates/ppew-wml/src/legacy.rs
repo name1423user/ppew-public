@@ -46,6 +46,7 @@ pub fn load_doc_with_blocks(
         return Err(LoadError::BadFormat);
     }
     let data = bytes.to_vec();
+    let pictures = bytes.to_vec();
     // office_oxide の open 系は panic を Err にするが、to_ir は捕まえない。まとめて別スレッドで守る
     let ir = std::thread::Builder::new()
         .name("ppew-doc".into())
@@ -68,7 +69,9 @@ pub fn load_doc_with_blocks(
         .map_err(|_| LoadError::BadFormat)?
         .join()
         .map_err(|_| LoadError::BadFormat)??;
-    from_ir(&ir, max_blocks)
+    let mut loaded = from_ir(&ir, max_blocks)?;
+    crate::legacy_pictures::place(&pictures, &mut loaded.doc);
+    Ok(loaded)
 }
 
 fn from_ir(ir: &DocumentIR, max_blocks: usize) -> Result<Loaded, LoadError> {

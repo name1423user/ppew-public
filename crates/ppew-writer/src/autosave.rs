@@ -38,7 +38,7 @@ pub use ppew_ui::files::{
 };
 
 /// .doc・.rtf を開いたときの帯。読み込まない中身があることも伝える。
-pub const MSG_OLD_FORMAT: &str = "この形式は一部の中身（画像・ヘッダーとフッター・コメントなど）や書式を読み込みません。上書きはしないので「別名で保存」で .docx にしてください";
+pub const MSG_OLD_FORMAT: &str = "この形式は一部の中身（ヘッダーとフッター・コメント・浮かせた図など）や書式を読み込みません。上書きはしないので「別名で保存」で .docx にしてください";
 pub const MSG_NO_OVERWRITE: &str =
     "この形式には上書きしません。「別名で保存」で .docx として保存してください";
 pub const MSG_KEEP_ORIGINAL: &str = "元のファイルは上書きしません。別の名前で保存してください";

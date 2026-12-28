@@ -16,6 +16,7 @@ pub mod formats;
 pub mod header_text;
 pub mod image_edit;
 pub mod legacy;
+mod legacy_pictures;
 pub mod linked;
 pub mod model;
 pub mod new_document;
