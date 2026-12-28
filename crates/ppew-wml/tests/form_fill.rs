@@ -7,6 +7,8 @@ use common::mini_docx;
 use ppew_core::package::{Limits, open_package_bytes};
 use ppew_wml::docx::{load_docx_bytes, load_package};
 use ppew_wml::edit::{Edit, Editor};
+use ppew_wml::model::Document;
+use ppew_wml::page_display::{layout_body, page_display, paginate_body};
 use ppew_wml::save::save_edited;
 
 const BODY: &str = concat!(
@@ -14,7 +16,10 @@ const BODY: &str = concat!(
     "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>氏名</w:t></w:r></w:p></w:tc>",
     "<w:tc><w:sdt><w:sdtPr><w:alias w:val=\"名前\"/><w:showingPlcHdr/></w:sdtPr><w:sdtContent>",
     "<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:r><w:rPr><w:rStyle w:val=\"PlaceholderText\"/><w:b/></w:rPr><w:t>ここに入力</w:t></w:r></w:p>",
-    "</w:sdtContent></w:sdt></w:tc></w:tr></w:tbl>",
+    "</w:sdtContent></w:sdt></w:tc></w:tr>",
+    // 行を包む欄は本文でそのまま打てるので出さない。チェックボックスは見せるだけ。
+    "<w:sdt><w:sdtContent><w:tr><w:tc><w:p><w:r><w:t>行</w:t></w:r></w:p></w:tc>",
+    "<w:tc><w:sdt><w:sdtPr><w:alias w:val=\"同意\"/><w14:checkbox/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>☐</w:t></w:r></w:p></w:sdtContent></w:sdt></w:tc></w:tr></w:sdtContent></w:sdt></w:tbl>",
     // 1: ふつうの段落
     "<w:p><w:r><w:t>本文</w:t></w:r></w:p>",
     // 2: 本文の直下の欄
@@ -29,6 +34,11 @@ fn xml_of(bytes: Vec<u8>) -> String {
     String::from_utf8(pkg.read_xml_part("/word/document.xml").unwrap()).unwrap()
 }
 
+fn shown_page(doc: &Document) -> String {
+    let body = layout_body(doc);
+    format!("{:?}", page_display(&body, &paginate_body(&body)[0]))
+}
+
 #[test]
 fn filling_a_field_changes_only_that_field() {
     let original = mini_docx(BODY, &[], "", "");
@@ -39,8 +49,17 @@ fn filling_a_field_changes_only_that_field() {
         .iter()
         .map(|f| (f.label.as_str(), f.text.as_str()))
         .collect();
-    assert_eq!(shown, [("名前", "ここに入力"), ("memo", "備考&メモ")]);
+    assert_eq!(
+        shown,
+        [("名前", "ここに入力"), ("同意", "☐"), ("memo", "備考&メモ")]
+    );
 
+    let checkbox = Edit::FillField {
+        index: 1,
+        text: "☒".into(),
+    };
+    assert!(e.apply(checkbox).is_err());
+    let empty_page = shown_page(e.document());
     e.apply(Edit::FillField {
         index: 0,
         text: "山田 <花子>".into(),
@@ -60,10 +79,13 @@ fn filling_a_field_changes_only_that_field() {
     assert_eq!(out, want);
     let back = load_docx_bytes(save_edited(&pkg, &e).unwrap()).unwrap();
     assert_eq!(back.form_fields[0].text, "山田 <花子>");
+    // 表の中の欄の文章もページに出て、書き換えた内容は開き直した表示と同じ。
+    assert_ne!(shown_page(e.document()), empty_page);
+    assert_eq!(shown_page(e.document()), shown_page(&back));
 
     // 直下の欄は表示も変わる。本文の編集と一緒でも保存できる。元に戻すと元のまま。
     e.apply(Edit::FillField {
-        index: 1,
+        index: 2,
         text: "済".into(),
     })
     .unwrap();
@@ -78,7 +100,7 @@ fn filling_a_field_changes_only_that_field() {
         "済"
     );
     let back = load_docx_bytes(save_edited(&pkg, &e).unwrap()).unwrap();
-    assert_eq!(back.form_fields[1].text, "済");
+    assert_eq!(back.form_fields[2].text, "済");
     assert!(e.undo() && e.undo());
     assert!(!e.is_modified());
 }

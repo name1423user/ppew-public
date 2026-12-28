@@ -1277,11 +1277,27 @@ fn layout_table(
             let width: f32 = w.iter().skip(ci).take(col_span).sum();
             let inner = (width - CELL_PAD_PT * 2.0).max(1.0);
             let mut shown = vec![];
+            let origin = row.from(ci).first().copied();
             for (block, b) in cell.iter().enumerate() {
                 match b {
                     DocBlock::Paragraph(p) => shown.push((block, false, p)),
                     DocBlock::Table(t) => nested_paras(t, block, &mut shown),
                     DocBlock::Other(_) => {}
+                }
+                // このブロックの位置にあった欄の段落（編集できない）。
+                let s = match b {
+                    DocBlock::Paragraph(p) => &p.source,
+                    DocBlock::Table(t) => &t.source,
+                    DocBlock::Other(s) => s,
+                };
+                if let Some(origin) = origin
+                    && s.part == t.source.part
+                {
+                    let here = doc
+                        .cell_wrapped
+                        .iter()
+                        .filter(|w| w.table == t.source && w.cell == origin && w.at == s.index);
+                    shown.extend(here.map(|w| (block, true, &w.para)));
                 }
             }
             let paras = shown

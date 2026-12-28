@@ -14,19 +14,20 @@ use std::ops::Range;
 struct Found<'a> {
     block: usize,
     nth: usize,
-    /// その `body` のブロックの中で何番目の段落か（直下の `sdt` のときだけ。表示の更新に使う）。
+    /// 表示だけの段落（`body_wrapped` か `cell_wrapped`）の中で、このブロックの何番目か。
     shown: Option<usize>,
+    fixed: bool,
     sdt: &'a Raw,
     p: &'a Raw,
 }
 
-const SKIP_KINDS: [&str; 12] = [
+/// 一覧に見せるだけの種類。
+const FIXED_KINDS: [&str; 3] = ["checkbox", "dropDownList", "date"];
+
+const SKIP_KINDS: [&str; 9] = [
     "docPartObj",
     "docPartList",
     "dataBinding",
-    "checkbox",
-    "dropDownList",
-    "date",
     "picture",
     "group",
     "repeatingSection",
@@ -57,31 +58,49 @@ fn plain(p: &Raw) -> bool {
     })
 }
 
+fn has_kind(sdt: &Raw, kinds: &[&str]) -> bool {
+    sdt.kid("sdtPr")
+        .is_some_and(|pr| pr.kids.iter().any(|k| kinds.contains(&k.name.as_str())))
+}
+
+/// 直下が `sdt` のブロックは全部の段落、表はセルの中の `sdt` の段落を数える。
+/// 行やセルを包む `sdt` の段落は本文でそのまま打てるので、出さない。
+#[derive(Clone, Copy, Default)]
+struct Within {
+    in_cell: bool,
+    wrapped: bool,
+}
+
 fn find(root: &Raw) -> Vec<Found<'_>> {
     struct At<'a> {
         block: usize,
         top: bool,
+        table: bool,
         nth: usize,
         all: usize,
         out: Vec<Found<'a>>,
     }
-    fn walk<'a>(n: &'a Raw, sdt: Option<&'a Raw>, closed: bool, at: &mut At<'a>) {
+    fn walk<'a>(n: &'a Raw, sdt: Option<&'a Raw>, closed: bool, w: Within, at: &mut At<'a>) {
         for c in &n.kids {
             match c.name.as_str() {
                 "p" => {
-                    let shown = at.top.then_some(at.all);
+                    if !(at.top || at.table && w.wrapped) {
+                        continue;
+                    }
+                    let shown = Some(at.all);
                     at.all += 1;
                     let Some(sdt) = sdt else { continue };
-                    let kind = sdt.kid("sdtPr").is_some_and(|pr| {
-                        pr.kids
-                            .iter()
-                            .any(|k| SKIP_KINDS.contains(&k.name.as_str()))
-                    });
-                    if !closed && !kind && plain(c) {
+                    let fixed = has_kind(sdt, &FIXED_KINDS);
+                    // 見せるだけの欄は、欄ごとに1行。
+                    if fixed && at.out.last().is_some_and(|f| std::ptr::eq(f.sdt, sdt)) {
+                        continue;
+                    }
+                    if fixed || !closed && !has_kind(sdt, &SKIP_KINDS) && plain(c) {
                         at.out.push(Found {
                             block: at.block,
                             nth: at.nth,
                             shown,
+                            fixed,
                             sdt,
                             p: c,
                         });
@@ -89,14 +108,37 @@ fn find(root: &Raw) -> Vec<Found<'_>> {
                     }
                 }
                 "sdtPr" | "sdtEndPr" | "tblPr" | "tblGrid" | "trPr" | "tcPr" => {}
-                "sdt" => walk(c, Some(c), closed || locked(c), at),
-                _ => walk(c, sdt, closed, at),
+                "tbl" => {
+                    let w = Within {
+                        in_cell: false,
+                        ..w
+                    };
+                    walk(c, sdt, closed, w, at);
+                }
+                "tc" => {
+                    let w = Within { in_cell: true, ..w };
+                    walk(c, sdt, closed, w, at);
+                }
+                name @ ("sdt" | "customXml") => {
+                    let w = Within {
+                        wrapped: w.wrapped || w.in_cell,
+                        ..w
+                    };
+                    let (sdt, closed) = if name == "sdt" {
+                        (Some(c), closed || locked(c))
+                    } else {
+                        (sdt, closed)
+                    };
+                    walk(c, sdt, closed, w, at);
+                }
+                _ => walk(c, sdt, closed, w, at),
             }
         }
     }
     let mut at = At {
         block: 0,
         top: false,
+        table: false,
         nth: 0,
         all: 0,
         out: vec![],
@@ -105,10 +147,12 @@ fn find(root: &Raw) -> Vec<Found<'_>> {
         return at.out;
     };
     for (i, b) in body.kids.iter().enumerate() {
-        (at.block, at.top, at.nth, at.all) = (i, b.name == "sdt", 0, 0);
+        (at.block, at.nth, at.all) = (i, 0, 0);
+        (at.top, at.table) = (b.name == "sdt", b.name == "tbl");
+        let w = Within::default();
         match b.name.as_str() {
-            "sdt" => walk(b, Some(b), locked(b), &mut at),
-            _ => walk(b, None, false, &mut at),
+            "sdt" => walk(b, Some(b), locked(b), w, &mut at),
+            _ => walk(b, None, false, w, &mut at),
         }
     }
     at.out
@@ -160,6 +204,7 @@ pub(crate) fn read(xml: &[u8]) -> Vec<FormField> {
                 shown: f.shown,
                 label: name("alias").or(name("tag")).unwrap_or_default().into(),
                 text: text_of(xml, f.p),
+                fixed: f.fixed,
             }
         })
         .collect()
@@ -234,14 +279,27 @@ pub(crate) fn write(xml: &[u8], before: &[FormField], now: &[FormField]) -> Opti
     Some(splice(xml, reps))
 }
 
-/// 欄の文章を置き換える。表示だけの段落（`body_wrapped`）も合わせる。
+/// 欄の文章を置き換える。表示だけの段落も合わせる。
 pub(crate) fn set_text(doc: &mut Document, i: usize, text: String) -> Result<String, EditError> {
-    let f = doc.form_fields.get_mut(i).ok_or(EditError::NoSuchField)?;
+    let f = doc.form_fields.get_mut(i).filter(|f| !f.fixed);
+    let f = f.ok_or(EditError::NoSuchField)?;
     let old = std::mem::replace(&mut f.text, text.clone());
     let (block, shown) = (f.block, f.shown);
-    if let Some(n) = shown
-        && let Some((_, p)) = doc.body_wrapped.iter_mut().filter(|w| w.0 == block).nth(n)
-    {
+    // 表の欄はセルの段落、ほかは本文の表示だけの段落。
+    let in_table = doc.cell_wrapped.iter().any(|w| w.table.index == block);
+    let para = shown.and_then(|n| {
+        if in_table {
+            let here = doc
+                .cell_wrapped
+                .iter_mut()
+                .filter(|w| w.table.index == block);
+            here.map(|w| &mut w.para).nth(n)
+        } else {
+            let here = doc.body_wrapped.iter_mut().filter(|w| w.0 == block);
+            here.map(|w| &mut w.1).nth(n)
+        }
+    });
+    if let Some(p) = para {
         let mut run = p.runs.iter().next().cloned().unwrap_or_else(Run::default);
         run.text = text;
         p.runs = vec![run].into();

@@ -810,6 +810,7 @@ fn a_form_field_prompt_fills_only_when_changed() {
         shown: None,
         label: "名前".into(),
         text: "1行目\n2行目".into(),
+        fixed: false,
     }];
     let mut ed = ppew_wml::edit::Editor::new(doc);
     let mut p = Prompt::open(ed.document(), PromptKind::Field(0));

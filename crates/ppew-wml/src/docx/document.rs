@@ -36,6 +36,11 @@ pub(super) struct Collect {
     in_table: usize,
     /// 横の結合を広げて足したセルの数。
     grid_cells: usize,
+    /// いまのいちばん外側の表・そのセル・セルの子の位置と、そこで集めた欄の段落。
+    top_table: Source,
+    cell: (usize, usize),
+    at: usize,
+    cell_wrapped: Vec<CellText>,
     /// (コメント id, 始まりか, 本文のブロック位置, 段落内の文字位置)。
     pub marks: Vec<(i32, bool, usize, usize)>,
 }
@@ -82,6 +87,7 @@ pub(super) fn parse_document_marks(
     doc.body.shrink_to_fit();
     doc.sections = cx.sections;
     doc.images = cx.images;
+    doc.cell_wrapped = cx.cell_wrapped;
     Ok((doc, cx.marks))
 }
 
@@ -130,6 +136,9 @@ fn through<'a>(n: &'a Node, name: &str) -> Vec<&'a Node> {
 /// （1つずつのセルとして見せる）。古い `w:hMerge` も同じ。
 fn parse_table(t: &Node, source: Source, cx: &mut Collect) -> Table {
     cx.in_table += 1;
+    if cx.in_table == 1 {
+        cx.top_table = source.clone();
+    }
     // 行の番号は、包みを解いて数えた順（保存側の `Raw::through` と同じ並び）。
     let trs: Vec<(usize, &Node)> = through(t, "tr").into_iter().enumerate().collect();
     let val = |p: Option<&Node>, k: &str| p.and_then(|p| num(p.child(k)?, "val"));
@@ -208,7 +217,20 @@ fn parse_table(t: &Node, source: Source, cx: &mut Collect) -> Table {
             cell_borders |= pr
                 .and_then(|p| p.child("tcBorders"))
                 .is_some_and(|b| !b.children.is_empty());
-            cells.push(parse_blocks(&c.children, &source.part, cx));
+            // 外側のセル。入れ子の表の欄も、外側のセルの欄として出す。
+            if cx.in_table == 1 {
+                cx.cell = (row, col);
+            }
+            let blocks = c.children.iter().enumerate().map(|(i, n)| {
+                if cx.in_table == 1 {
+                    cx.at = i;
+                }
+                if matches!(n.name.as_str(), "sdt" | "customXml") {
+                    cell_text(n, &source, cx);
+                }
+                parse_block(i, n, &source.part, cx)
+            });
+            cells.push(blocks.collect());
             cell_from.push(vec![(row, col)]);
             cells.resize(col + col_span, vec![]);
             cell_from.resize(col + col_span, vec![]);
@@ -613,6 +635,23 @@ fn field_mark(id: usize, instr: &str, cached: &str) -> Option<FieldMark> {
         instr: instr.trim().into(),
         cached: cached.into(),
     })
+}
+
+/// セルの中の `w:sdt` の段落を、表示だけの段落として集める。
+fn cell_text(n: &Node, source: &Source, cx: &mut Collect) {
+    // 本文の状態（フィールドとコメントの印）は変えない。
+    let (fld, image) = (cx.fld.take(), cx.last_image.take());
+    let marks = cx.marks.len();
+    for para in paragraphs_in(n, source, cx) {
+        cx.cell_wrapped.push(CellText {
+            table: cx.top_table.clone(),
+            cell: cx.cell,
+            at: cx.at,
+            para,
+        });
+    }
+    cx.marks.truncate(marks);
+    (cx.fld, cx.last_image) = (fld, image);
 }
 
 /// `w:sdt` の中の段落（入れ子の `sdt` も辿る）と、外側の `sdt` の番号。

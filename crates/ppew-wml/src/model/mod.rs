@@ -10,12 +10,26 @@ pub struct Source {
     pub index: usize,
 }
 
+/// `Document::cell_wrapped` の1段落。表の中身と比べる保存に混ぜないよう、表の外に持つ。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CellText {
+    /// いちばん外側の表。
+    pub table: Source,
+    /// その表の、読み込んだときのセル（行, 列）。
+    pub cell: (usize, usize),
+    /// セルの子の中の位置（`Source::index`）。
+    pub at: usize,
+    pub para: Paragraph,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Document {
     pub body: Vec<Block>,
     /// 本文のコンテンツコントロール（`w:sdt`。目次・表紙・入力欄）とテキストボックスの中の段落と、
     /// その `body` の番号。表示だけに使う（保存は元のまま）。引くのは `wrapped_after`。
     pub body_wrapped: Vec<(usize, Paragraph)>,
+    /// 表のセルの中のコンテンツコントロールの段落。表示だけに使う（保存は元のまま）。
+    pub cell_wrapped: Vec<CellText>,
     /// 記入できる入力欄（`form_fill.rs`）。
     pub form_fields: Vec<FormField>,
     pub styles: Vec<Style>,
@@ -74,6 +88,8 @@ pub struct FormField {
     /// 欄の名前（`w:alias`、無ければ `w:tag`、どちらも無ければ空）。
     pub label: String,
     pub text: String,
+    /// チェックボックス・選択肢・日付。一覧に見せるだけで、まだ書き換えられない。
+    pub fixed: bool,
 }
 
 impl Document {

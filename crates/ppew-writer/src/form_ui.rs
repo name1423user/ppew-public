@@ -38,11 +38,14 @@ impl WriterApp {
                 f.label.clone()
             };
             let text: String = f.text.chars().take(40).collect();
-            section = section.child(panel::hint(format!("{name}: {text}"))).child(
-                button::normal(("field", i), "書き換える", APP).on_click(
+            section = section.child(panel::hint(format!("{name}: {text}")));
+            section = if f.fixed {
+                section.child(panel::hint("まだ書き換えられない欄"))
+            } else {
+                section.child(button::normal(("field", i), "書き換える", APP).on_click(
                     cx.listener(move |v, _, _, cx| v.open_prompt(PromptKind::Field(i), cx)),
-                ),
-            );
+                ))
+            };
         }
         Some(section)
     }
