@@ -95,3 +95,76 @@ fn saved_values_are_kept_without_recalculation() {
     let out = save_xlsx_preserving(&src, &wb).expect("save");
     assert_eq!(sheet_xml(&out), sheet_xml(&src));
 }
+
+#[test]
+fn saved_text_with_edge_spaces_keeps_one_value_element() {
+    let src = book(concat!(
+        r#"<row r="1"><c r="A1"><v>1</v></c>"#,
+        r#"<c r="B1" t="str"><f>" x"&amp;""</f><v xml:space="preserve"> x</v></c>"#,
+        r#"<c r="C1" t="str"><f>A1&amp;" "</f><v xml:space="preserve">1 </v></c></row>"#,
+    ));
+    let mut wb = open_xlsx_bytes(&src).expect("open");
+    wb.set_input(0, 1, 1, "7").expect("input");
+    let out = save_xlsx_preserving(&src, &wb).expect("save");
+    let xml = sheet_xml(&out);
+    // 変わらないセルはそのまま、変わったセルは `<v>` 1つで空白を残す
+    assert!(
+        xml.contains(r#"<f>" x"&amp;""</f><v xml:space="preserve"> x</v></c>"#),
+        "{xml}"
+    );
+    assert!(
+        xml.contains(r#"<f>A1&amp;" "</f><v xml:space="preserve">7 </v></c>"#),
+        "{xml}"
+    );
+    let again = open_xlsx_bytes(&out).expect("reopen");
+    assert_eq!(again.value(0, 1, 3), Value::Text("7 ".into()));
+}
+
+#[test]
+fn offset_with_blank_height_or_width_uses_the_size_of_the_reference() {
+    let src = book(concat!(
+        r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c>"#,
+        r#"<c r="C1"><f>SUM(OFFSET(A1:B2,0,0,1,))</f><v>3</v></c>"#,
+        r#"<c r="D1"><f>SUM(OFFSET(A1:B2,0,0,,1))</f><v>5</v></c>"#,
+        r#"<c r="E1"><f>SUM(OFFSET(A1:B2,0,0,,))</f><v>10</v></c>"#,
+        r#"<c r="F1"><f>SUM(OFFSET(A1:B2,0,0,))</f><v>10</v></c></row>"#,
+        r#"<row r="2"><c r="A2"><v>4</v></c><c r="B2"><v>3</v></c></row>"#,
+    ));
+    let mut wb = open_xlsx_bytes(&src).expect("open");
+    wb.set_input(0, 1, 1, "11").expect("input");
+    let got: Vec<Value> = (3..=6).map(|c| wb.value(0, 1, c)).collect();
+    assert_eq!(got, [n(13.0), n(15.0), n(20.0), n(20.0)]);
+}
+
+#[test]
+fn sumif_with_a_range_of_criteria_keeps_the_saved_value() {
+    let src = book(concat!(
+        r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c>"#,
+        r#"<c r="E1"><f>SUMIF(A1:A3,C10:D10,B1)</f><v>1.5</v></c></row>"#,
+    ));
+    let mut wb = open_xlsx_bytes(&src).expect("open");
+    wb.set_input(0, 1, 6, "7").expect("input");
+    assert_eq!(wb.value(0, 1, 5), n(1.5));
+    assert_eq!(wb.unsupported_function_cells(), vec![(0, 1, 5)]);
+    let xml = sheet_xml(&save_xlsx_preserving(&src, &wb).expect("save"));
+    assert!(
+        xml.contains("<f>SUMIF(A1:A3,C10:D10,B1)</f><v>1.5</v>"),
+        "{xml}"
+    );
+}
+
+#[test]
+fn lookups_over_whole_columns_stop_at_the_used_area() {
+    // 保存値が無いので開くときに計算する。列の全行（1,048,576）を毎回なめると終わらない
+    let mut rows = String::new();
+    for r in 1..=200 {
+        rows += &format!(
+            r#"<row r="{r}"><c r="A{r}"><v>{r}</v></c><c r="B{r}"><v>{}</v></c><c r="C{r}"><f>VLOOKUP({r},A:B,2,FALSE)+MATCH({r},A:A,0)+LOOKUP({r},A:A,B:B)</f></c></row>"#,
+            r * 10
+        );
+    }
+    let start = std::time::Instant::now();
+    let wb = open_xlsx_bytes(&book(&rows)).expect("open");
+    assert_eq!(wb.value(0, 200, 3), n(4200.0));
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+}

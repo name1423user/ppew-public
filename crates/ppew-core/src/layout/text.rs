@@ -243,6 +243,18 @@ fn paragraph(
     let wrap_w = (inner_w - margin).max(0.0);
     layout.break_all_lines(Some(wrap_w));
 
+    // 中央・右揃えでは、記号も1行目の本文と一緒に寄せる。
+    let shift = layout
+        .lines()
+        .next()
+        .and_then(|line| {
+            line.items().find_map(|i| match i {
+                PositionedLayoutItem::GlyphRun(gr) => Some(gr.offset()),
+                _ => None,
+            })
+        })
+        .filter(|_| matches!(p.align, Align::Center | Align::Right))
+        .map_or(0.0, |x| x - first_line);
     // 空の段落も parley が末尾の書式で1行分の高さを取る。
     let height = layout.height();
     Para {
@@ -252,7 +264,7 @@ fn paragraph(
         space_before: pt(p.space_before),
         space_after: pt(p.space_after),
         height,
-        bullet: bullet.map(|(lay, s, _)| (lay, s, margin + indent)),
+        bullet: bullet.map(|(lay, s, _)| (lay, s, margin + indent + shift)),
     }
 }
 

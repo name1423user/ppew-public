@@ -186,6 +186,8 @@ struct CellGlyphs {
 struct CellPara {
     /// セルの中のブロックの位置。
     block: usize,
+    /// 入れ子の表の段落（描くだけで、キャレットは置かない）。
+    nested: bool,
     gl: GlyphLayout,
     /// `BodyLayout::marks`・`decorations` と同じ。
     marks: Option<Vec<SegKind>>,
@@ -1066,8 +1068,13 @@ fn faced<'a>(doc: &Document, st: Option<&Style>, runs: Cow<'a, [Run]>) -> Cow<'a
     };
     let bold = st.and_then(|s| s.bold) == Some(true);
     let italic = st.and_then(|s| s.italic) == Some(true);
+    let color = st.and_then(|s| s.color.as_ref());
     if runs.iter().all(|r| {
-        of(r) == r.face && (r.bold || !bold) && (r.italic || !italic) && r.md_link.is_none()
+        of(r) == r.face
+            && (r.bold || !bold)
+            && (r.italic || !italic)
+            && (r.color.is_some() || color.is_none())
+            && r.md_link.is_none()
     }) {
         return runs;
     }
@@ -1085,6 +1092,9 @@ fn faced<'a>(doc: &Document, st: Option<&Style>, runs: Cow<'a, [Run]>) -> Cow<'a
             };
             r.color.get_or_insert_with(|| color.into());
             r.underline |= !link.image;
+        }
+        if r.color.is_none() {
+            r.color = color.cloned();
         }
     }
     Cow::Owned(runs)
@@ -1200,6 +1210,7 @@ fn cell_para(
     let (figures, figures_height) = stacked_figures(doc, p, &fmt, width);
     let para = CellPara {
         block,
+        nested: false,
         gl,
         marks,
         decorations: decoration_bytes(&runs),
@@ -1211,9 +1222,21 @@ fn cell_para(
     (para, note_paras)
 }
 
+/// 入れ子の表の段落を順に集める。`block` は外側のセルの中の表の位置。
+fn nested_paras<'a>(t: &'a Table, block: usize, out: &mut Vec<(usize, bool, &'a Paragraph)>) {
+    for b in t.rows.iter().flat_map(|r| &r.cells).flatten() {
+        match b {
+            DocBlock::Paragraph(p) => out.push((block, true, p)),
+            DocBlock::Table(t) => nested_paras(t, block, out),
+            DocBlock::Other(_) => {}
+        }
+    }
+}
+
 /// 列の幅は編集で決めた値、無ければ等分。行の高さはセルの中身から決める。
 /// 罫線は指定が無ければ 0.5pt の黒（表スタイルは読み込んでいない）。
-/// shortcut: 入れ子の表は描かない。
+/// shortcut: 入れ子の表は表として組まず、中の段落をセルの順に縦に並べて描く（編集はできない）。
+/// 直すときは `CellPara` に表を持たせて `layout_table` を再帰する。
 fn layout_table(
     fonts: &mut Fonts,
     doc: &Document,
@@ -1252,17 +1275,25 @@ fn layout_table(
             let (row_span, col_span) = merge.map_or((1, 1), |m| (m.row_span, m.col_span));
             let width: f32 = w.iter().skip(ci).take(col_span).sum();
             let inner = (width - CELL_PAD_PT * 2.0).max(1.0);
-            let paras = cell
-                .iter()
-                .enumerate()
-                .filter_map(|(block, b)| {
-                    let DocBlock::Paragraph(p) = b else {
-                        return None;
-                    };
-                    let number = numbers.get(&(ri, ci, block)).cloned();
-                    let (para, found) = cell_para(fonts, doc, block, p, number, inner, view, notes);
+            let mut shown = vec![];
+            for (block, b) in cell.iter().enumerate() {
+                match b {
+                    DocBlock::Paragraph(p) => shown.push((block, false, p)),
+                    DocBlock::Table(t) => nested_paras(t, block, &mut shown),
+                    DocBlock::Other(_) => {}
+                }
+            }
+            let paras = shown
+                .into_iter()
+                .map(|(block, nested, p)| {
+                    let number = (!nested)
+                        .then(|| numbers.get(&(ri, ci, block)).cloned())
+                        .flatten();
+                    let (mut para, found) =
+                        cell_para(fonts, doc, block, p, number, inner, view, notes);
+                    para.nested = nested;
                     row_notes.extend(found.into_iter().map(|gl| (ri, gl)));
-                    Some(para)
+                    para
                 })
                 .collect();
             let fill = fills.get(&(ri, ci)).and_then(|f| parse_color(f));
@@ -1540,7 +1571,8 @@ pub(crate) fn cell_paras(body: &BodyLayout, at: CellAt) -> Option<Vec<(usize, &G
         .flatten()
         .find(|t| t.body_index == at.block)?;
     let c = t.rows.get(at.row)?.1.iter().find(|c| c.index == at.cell)?;
-    Some(c.paras.iter().map(|p| (p.block, &p.gl)).collect())
+    let own = c.paras.iter().filter(|p| !p.nested);
+    Some(own.map(|p| (p.block, &p.gl)).collect())
 }
 
 /// このページに描いた、セル `at` の行。
@@ -1549,7 +1581,17 @@ pub(crate) fn cell_lines(body: &BodyLayout, laid: &LaidPage, at: CellAt) -> Vec<
         .filter(|(t, _)| t.body_index == at.block)
         .flat_map(|(_, parts)| parts)
         .filter(|p| (p.row, p.cell.index) == (at.row, at.cell))
-        .flat_map(|p| part_lines(&p))
+        .flat_map(|p| {
+            // 番号は `cell_paras` の並び（入れ子の表の段落を除く）に合わせる。
+            let paras = &p.cell.paras;
+            part_lines(&p).into_iter().filter_map(move |mut l| {
+                if paras[l.para].nested {
+                    return None;
+                }
+                l.para = paras[..l.para].iter().filter(|q| !q.nested).count();
+                Some(l)
+            })
+        })
         .collect()
 }
 

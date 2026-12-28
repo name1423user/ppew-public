@@ -1314,6 +1314,20 @@ impl<'a> Loader<'a> {
                 cc.fill_element(s, cc.color_in(r, None), &img)
             })
             .flatten();
+        // 図形の `a:gradFill` が向きだけを持つときは、様式の色をその向きで塗る
+        let own_angle = sp_prs
+            .iter()
+            .find_map(|p| p.child("a:gradFill")?.child("a:lin")?.attr_i64("ang"))
+            .and_then(|a| i32::try_from(a).ok());
+        if let (Some(Fill::LinearGradient { angle, .. }), Some(a)) = (&mut geometry.fill, own_angle)
+        {
+            *angle = a;
+        }
+        let style_ln = || {
+            let r = style_ref("a:lnRef")?;
+            let s = cc.theme.format_style("a:lnStyleLst", r.attr_i64("idx")?)?;
+            Some((s, r))
+        };
         geometry.line = sp_prs
             .iter()
             .filter_map(|p| p.child("a:ln"))
@@ -1321,12 +1335,17 @@ impl<'a> Loader<'a> {
                 let ph = style_ref("a:lnRef").and_then(|r| cc.color_in(r, None));
                 cc.line(ln, ph)
             })
-            .or_else(|| {
-                let r = style_ref("a:lnRef")?;
-                let s = cc.theme.format_style("a:lnStyleLst", r.attr_i64("idx")?)?;
-                cc.line(s, cc.color_in(r, None))
-            })
+            .or_else(|| style_ln().and_then(|(s, r)| cc.line(s, cc.color_in(r, None))))
             .flatten();
+        // 太さも色と別に継承する（色だけの `a:ln` は様式の太さ）
+        let width = sp_prs
+            .iter()
+            .filter_map(|p| p.child("a:ln"))
+            .find_map(|ln| ln.attr_i64("w"))
+            .or_else(|| style_ln()?.0.attr_i64("w"));
+        if let (Some(line), Some(w)) = (&mut geometry.line, width) {
+            line.width = Emu(w);
+        }
         // 線種は色と別に継承する（`a:ln` に線種だけがある場合もある）
         let dash = sp_prs
             .iter()
@@ -1540,7 +1559,7 @@ impl<'a> Loader<'a> {
         let style_id = tbl_pr
             .and_then(|p| p.child("a:tableStyleId"))
             .map(|e| e.text.as_str());
-        let style = style_id
+        let medium = style_id
             .and_then(medium_style_2_accent)
             .and_then(|name| cc.theme.scheme_color(name))
             .map(|accent| TableStyle {
@@ -1550,6 +1569,18 @@ impl<'a> Loader<'a> {
                 first_col: tbl_flag("firstCol"),
                 last_row: tbl_flag("lastRow"),
             });
+        // 淡色スタイル2は見出し行だけ塗り、本文は透明（描画側は透明を外枠だけの印にする）
+        let style = medium.or_else(|| {
+            let accent = cc.theme.scheme_color(light_style_2_accent(style_id?)?)?;
+            let clear = Color { a: 0, ..accent };
+            Some(TableStyle {
+                accent,
+                band: clear,
+                base: clear,
+                first_col: false,
+                last_row: false,
+            })
+        });
         // 様式のある表と「スタイルなし、グリッドなし」は、指定の無い辺に黒線を引かない
         let plain_borders =
             style.is_none() && style_id != Some("{2D5ABB26-0587-4C30-8999-92F81FD0307C}");
@@ -2775,6 +2806,19 @@ fn medium_style_2_accent(id: &str) -> Option<&'static str> {
         "{7DF18680-E054-41AD-8BC1-D1AEF772440D}" => "a:accent5",
         "{93296810-A885-4BE3-A3E7-6D5998E7A5EC}" => "a:accent6",
         "{073A0DAA-6AF3-43AB-8588-CEC1D06C72B9}" => "a:dk1",
+        _ => return None,
+    })
+}
+
+/// 「淡色スタイル 2 - アクセント 1〜6」の `tableStyleId` に対応するテーマの色の名前。
+fn light_style_2_accent(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "{69012ECD-51FC-41F1-AA8D-1B2483CD663E}" => "a:accent1",
+        "{72833802-FEF1-4C79-8D5D-14CF1EAF98D9}" => "a:accent2",
+        "{F2DE63D5-997A-4646-A377-4702673A728D}" => "a:accent3",
+        "{17292A2E-F333-43FB-9621-5CBBE7FDCDCB}" => "a:accent4",
+        "{5A111915-BE36-4E01-A7E5-04B1672EAD32}" => "a:accent5",
+        "{912C8C85-51F0-491E-9774-3900AFEF0FD7}" => "a:accent6",
         _ => return None,
     })
 }

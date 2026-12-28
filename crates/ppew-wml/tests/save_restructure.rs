@@ -255,3 +255,23 @@ fn tracked_edits_after_enter() {
         check(&pkg, &e, &format!("記録 {offset}"), false);
     }
 }
+
+#[test]
+fn deleting_an_empty_paragraph_saves_the_next_one_as_it_was() {
+    let next = "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>title</w:t></w:r></w:p>";
+    let bytes = mini_docx(&format!("<w:p/>{next}"), &[], "", "");
+    let pkg = open_package_bytes(bytes, &Limits::default()).unwrap();
+    let mut e = Editor::new(load_package(&pkg).unwrap());
+    let at = |block| Pos { block, offset: 0 };
+    e.apply(Edit::DeleteRange {
+        from: at(0),
+        to: at(1),
+    })
+    .unwrap();
+    let saved = save_edited(&pkg, &e).unwrap();
+    assert!(part_text(&saved, "word/document.xml").contains(&format!("<w:body>{next}<w:sectPr>")));
+    assert_eq!(
+        load_docx_bytes(saved).unwrap().body.len(),
+        e.document().body.len()
+    );
+}

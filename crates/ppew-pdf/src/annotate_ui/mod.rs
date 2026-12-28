@@ -159,6 +159,104 @@ impl PageGeom {
     }
 }
 
+/// 保存前の注釈の仮の形（表示の pt）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Prim {
+    /// 塗る矩形 `[x0,y0,x1,y1]`。
+    Fill([f32; 4]),
+    /// 折れ線。
+    Stroke(Vec<[f32; 2]>),
+}
+
+/// 保存前の注釈を描いた形で出す。`to` は置き場所（用紙の座標。移動中は動かした先）。
+/// 文字とスタンプは `None`（呼ぶ側は枠だけ出す）。
+/// shortcut: 点線と矢じりの塗りは出さない。保存後はページの画像に正しく出る。
+pub fn preview(a: &Annotation, to: [f32; 4], geom: &PageGeom) -> Option<Vec<Prim>> {
+    let from = a.rect;
+    let k = |n: f32, o: f32| if o > 0.0 { n / o } else { 1.0 };
+    let (sx, sy) = (
+        k(to[2] - to[0], from[2] - from[0]),
+        k(to[3] - to[1], from[3] - from[1]),
+    );
+    let at = |p: [f32; 2]| {
+        geom.point_to_display([to[0] + (p[0] - from[0]) * sx, to[1] + (p[1] - from[1]) * sy])
+    };
+    let boxed = |r: [f32; 4]| {
+        let (p, q) = (at([r[0], r[1]]), at([r[2], r[3]]));
+        norm(p, q)
+    };
+    let closed =
+        |[l, t, r, b]: [f32; 4]| Prim::Stroke(vec![[l, t], [r, t], [r, b], [l, b], [l, t]]);
+    let fill = a.style.and_then(|s| s.fill).is_some();
+    let r = boxed(from);
+    let quads = || match &a.geometry {
+        Geometry::Lines(q) => q.clone(),
+        _ => vec![from],
+    };
+    Some(match a.kind {
+        AnnotationKind::Note => vec![Prim::Fill(r), closed(r)],
+        AnnotationKind::Highlight => quads().into_iter().map(|q| Prim::Fill(boxed(q))).collect(),
+        AnnotationKind::Underline | AnnotationKind::StrikeOut => quads()
+            .into_iter()
+            .map(|q| {
+                let [l, t, r, b] = boxed(q);
+                let y = if a.kind == AnnotationKind::Underline {
+                    b
+                } else {
+                    (t + b) / 2.0
+                };
+                Prim::Stroke(vec![[l, y], [r, y]])
+            })
+            .collect(),
+        AnnotationKind::Square => {
+            let mut v = vec![closed(r)];
+            if fill {
+                v.insert(0, Prim::Fill(r));
+            }
+            v
+        }
+        AnnotationKind::Circle => {
+            let (cx, cy) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+            let (rx, ry) = ((r[2] - r[0]) / 2.0, (r[3] - r[1]) / 2.0);
+            let ring = (0..=48)
+                .map(|i| {
+                    let (s, c) = (i as f32 / 48.0 * std::f32::consts::TAU).sin_cos();
+                    [cx + rx * c, cy + ry * s]
+                })
+                .collect();
+            vec![Prim::Stroke(ring)]
+        }
+        AnnotationKind::Ink => match &a.geometry {
+            Geometry::Strokes(s) => s
+                .iter()
+                .map(|s| Prim::Stroke(s.iter().map(|&p| at(p)).collect()))
+                .collect(),
+            _ => return None,
+        },
+        AnnotationKind::Line => match a.geometry {
+            Geometry::Line { from, to, end } => {
+                let (p, q) = (at(from), at(to));
+                let mut v = vec![Prim::Stroke(vec![p, q])];
+                let len = dist(p, q);
+                if end != LineEnding::None && len > 0.0 {
+                    let (ux, uy) = ((p[0] - q[0]) / len, (p[1] - q[1]) / len);
+                    let h = 9.0_f32.min(len);
+                    let wing = |side: f32| {
+                        [
+                            q[0] + h * (0.87 * ux - side * 0.5 * uy),
+                            q[1] + h * (0.87 * uy + side * 0.5 * ux),
+                        ]
+                    };
+                    v.push(Prim::Stroke(vec![wing(1.0), q, wing(-1.0)]));
+                }
+                v
+            }
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
 /// ウィンドウの点を、ページの表示の pt にする。ページの外はページ内に丸める。
 /// `canvas_pos` は表示領域の左上からの px、`off_x`・`scroll_y` は `page_area` と同じ。
 pub fn to_display(

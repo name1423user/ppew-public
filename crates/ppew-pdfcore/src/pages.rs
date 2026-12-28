@@ -5,7 +5,7 @@
 //!
 //! ページの木は開くときに平らにし、継承属性（/Resources /MediaBox /CropBox /Rotate）を各ページへ展開する。
 //! 残ったページを指すしおり・リンク・名前つき移動先はそのまま生き、消えたページを指すものは落とす:
-//! リンクの注釈は取り除き、しおりの項目は移動先（/Dest /A）だけ外して題名と入れ子は残す。
+//! リンクの注釈は取り除き、しおりの項目も外す（生きた子を持つ親は、最初の子の行き先で残す）。
 //!
 //! 限界（shortcut）: ページラベル（/PageLabels）は並びが変わると意味が変わるので捨てる。ページを消すと
 //! 構造木（/StructTreeRoot）も捨てる。フォーム（/AcroForm）の欄・他の PDF のしおり・名前は持ち込まない
@@ -383,16 +383,7 @@ impl PageDoc {
             }
         }
         // しおり。
-        for id in self.outline_ids()? {
-            let gone = self
-                .doc
-                .get_dictionary(id)
-                .is_ok_and(|d| item_dead(&self.doc, d, dead, &names));
-            if gone && let Ok(d) = self.doc.get_dictionary_mut(id) {
-                d.remove(b"Dest");
-                d.remove(b"A");
-            }
-        }
+        self.scrub_outline(dead, &names)?;
         // 残りの参照（名前つき移動先・/P など）。
         for (id, obj) in self.doc.objects.iter_mut() {
             if !dead.contains(id) {
@@ -400,6 +391,130 @@ impl PageDoc {
             }
         }
         Ok(())
+    }
+
+    /// 消えたページを指すしおりの項目を外す。生きた子を持つ親は、最初の子の行き先を引き継いで残す。
+    /// もともと行き先の無い項目は触らない。
+    fn scrub_outline(
+        &mut self,
+        dead: &HashSet<ObjectId>,
+        names: &HashSet<Vec<u8>>,
+    ) -> Result<(), PageError> {
+        let ids = self.outline_ids()?;
+        let gone: HashSet<ObjectId> = ids
+            .iter()
+            .copied()
+            .filter(|&id| {
+                self.doc
+                    .get_dictionary(id)
+                    .is_ok_and(|d| item_dead(&self.doc, d, dead, names))
+            })
+            .collect();
+        if gone.is_empty() {
+            return Ok(());
+        }
+        let mut removed = HashSet::new();
+        // `outline_ids` は親が子より先なので、逆順なら子が先に決まる。
+        for &id in ids.iter().rev() {
+            let Ok(mut item) = self.doc.get_dictionary(id).cloned() else {
+                continue;
+            };
+            let kids = self.relink(id, &mut item, &removed);
+            if gone.contains(&id) {
+                item.remove(b"Dest");
+                item.remove(b"A");
+                if kids.is_empty() {
+                    removed.insert(id);
+                } else if let Some((key, v)) = kids.iter().find_map(|&k| {
+                    let d = self.doc.get_dictionary(k).ok()?;
+                    [&b"Dest"[..], b"A"]
+                        .into_iter()
+                        .find_map(|key| Some((key, d.get(key).ok()?.clone())))
+                }) {
+                    item.set(key.to_vec(), v);
+                }
+            }
+            self.doc.objects.insert(id, item.into());
+        }
+        let Ok(root) = self.doc.catalog().and_then(|c| c.get(b"Outlines").cloned()) else {
+            return Ok(());
+        };
+        let root_id = root.as_reference().ok();
+        let Ok(mut dict) = self
+            .doc
+            .dereference(&root)
+            .and_then(|(_, o)| o.as_dict().cloned())
+        else {
+            return Ok(());
+        };
+        let empty = self
+            .relink(root_id.unwrap_or_default(), &mut dict, &removed)
+            .is_empty();
+        match root_id {
+            Some(id) if !empty => {
+                self.doc.objects.insert(id, dict.into());
+            }
+            _ => {
+                let cat = self.doc.catalog_mut().map_err(|_| OpenError::Invalid)?;
+                if empty {
+                    cat.remove(b"Outlines");
+                } else {
+                    cat.set("Outlines", dict);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `parent` の子の並びから `removed` を抜き、/First /Last /Prev /Next /Count を張り直して、残る子を返す。
+    fn relink(
+        &mut self,
+        parent_id: ObjectId,
+        parent: &mut Dictionary,
+        removed: &HashSet<ObjectId>,
+    ) -> Vec<ObjectId> {
+        let next = |d: &Dictionary, k: &[u8]| d.get(k).ok().and_then(|o| o.as_reference().ok());
+        let mut kids = Vec::new();
+        // 循環と数の上限は `outline_ids` が先に断っている。
+        let mut cur = next(parent, b"First");
+        while let Some(id) = cur {
+            cur = self
+                .doc
+                .get_dictionary(id)
+                .ok()
+                .and_then(|d| next(d, b"Next"));
+            if !removed.contains(&id) && id != parent_id {
+                kids.push(id);
+            }
+        }
+        let (Some(&first), Some(&last)) = (kids.first(), kids.last()) else {
+            for k in [&b"First"[..], b"Last", b"Count"] {
+                parent.remove(k);
+            }
+            return kids;
+        };
+        parent.set("First", first);
+        parent.set("Last", last);
+        let mut visible = 0i64;
+        for (i, &id) in kids.iter().enumerate() {
+            let Ok(d) = self.doc.get_dictionary_mut(id) else {
+                continue;
+            };
+            d.remove(b"Prev");
+            d.remove(b"Next");
+            if i > 0 {
+                d.set("Prev", kids[i - 1]);
+            }
+            if let Some(&n) = kids.get(i + 1) {
+                d.set("Next", n);
+            }
+            let open = d.get(b"Count").and_then(Object::as_i64).unwrap_or(0).max(0);
+            visible = visible.saturating_add(open).saturating_add(1);
+        }
+        // /Count が負の項目は閉じたまま。
+        let closed = parent.get(b"Count").and_then(Object::as_i64).unwrap_or(0) < 0;
+        parent.set("Count", if closed { -visible } else { visible });
+        kids
     }
 
     pub(crate) fn annots(&self, page: ObjectId) -> Option<Vec<Object>> {

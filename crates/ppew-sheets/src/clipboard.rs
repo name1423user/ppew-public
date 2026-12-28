@@ -225,6 +225,10 @@ impl Book {
     /// 貼り付ける。`clip` は OS のクリップボードの文字。編集中なら先に確定する（できなければ何もしない）。
     /// 断られたら文言を通知に出す。貼ったら true。
     pub fn paste(&mut self, clip: Option<String>, kind: PasteKind) -> bool {
+        // グラフ・写真を選んでいる間は、見えていない有効セルへ貼らない
+        if self.chart_sel.is_some() {
+            return false;
+        }
         self.leave_field();
         if self.doc.is_none() || !self.commit_edit() {
             return false;

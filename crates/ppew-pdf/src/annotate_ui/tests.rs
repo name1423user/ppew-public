@@ -496,3 +496,41 @@ fn annot_dates_are_japan_time() {
     assert_eq!(parse_number("40％"), Some(40.0));
     assert_eq!(parse_number("あ"), None);
 }
+
+#[test]
+fn annotate_ui_preview_draws_the_drawn_shape_not_a_filled_box() {
+    let g = geom();
+    let made = |t, a, b| drag(t, a, b).finish(&g, &[]).unwrap().annotation;
+    let shape = |t| {
+        let a = made(t, [10.0, 10.0], [50.0, 30.0]);
+        preview(&a, a.rect, &g).unwrap()
+    };
+    let filled = |v: &[Prim]| v.iter().any(|p| matches!(p, Prim::Fill(_)));
+    for t in [
+        Tool::Square,
+        Tool::Circle,
+        Tool::Line,
+        Tool::Arrow,
+        Tool::Underline,
+        Tool::StrikeOut,
+    ] {
+        assert!(!filled(&shape(t)), "{t:?}");
+    }
+    assert!(filled(&shape(Tool::Marker)));
+    assert_eq!(
+        shape(Tool::Underline),
+        [Prim::Stroke(vec![[10.0, 30.0], [50.0, 30.0]])]
+    );
+    assert_eq!(
+        shape(Tool::Line),
+        [Prim::Stroke(vec![[10.0, 10.0], [50.0, 30.0]])]
+    );
+    assert_eq!(shape(Tool::Arrow).len(), 2);
+    // 移動中は形ごと動く。
+    let a = made(Tool::Line, [10.0, 10.0], [50.0, 30.0]);
+    let [l, b, r, t] = a.rect;
+    assert_eq!(
+        preview(&a, [l + 5.0, b, r + 5.0, t], &g).unwrap(),
+        [Prim::Stroke(vec![[15.0, 10.0], [55.0, 30.0]])]
+    );
+}

@@ -546,6 +546,8 @@ pub struct Ctx {
     pub in_image: bool,
     /// 選んだ所に消せる画像がある（読み込んだ画像・表のセルの中も）。
     pub picture: bool,
+    /// 画像を押して選んでいる（切り取れる）。
+    pub picked: bool,
     /// キャレットか選んだ所にリンクがある。
     pub linked: bool,
 }
@@ -630,7 +632,8 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         C::DeleteImage if !ctx.picture => Err("画像のある段落を選んでください"),
         C::Unlink if !ctx.linked => Err("リンクの上かリンクを含む範囲を選んでください"),
         C::AddComment if !ctx.has_selection => Err("コメントを付ける文字を選んでください"),
-        C::Copy | C::Cut if !ctx.has_selection => Err("文字を選んでください"),
+        C::Copy if !ctx.has_selection => Err("文字を選んでください"),
+        C::Cut if !ctx.has_selection && !ctx.picked => Err("文字を選んでください"),
         C::ReaderSpread | C::ReaderZoomIn | C::ReaderZoomOut | C::ReaderFind if !ctx.reader => {
             Err("閲覧モードで使えます")
         }

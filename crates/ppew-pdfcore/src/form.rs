@@ -64,6 +64,10 @@ pub struct Widget {
     pub rect: Option<[f32; 4]>,
     /// ラジオ・チェックの ON の名前（/AP /N のキーのうち /Off 以外）。
     pub on: Option<String>,
+    /// /MK の /R（反時計回り。0・90・180・270 に直す）。
+    pub rotation: i32,
+    /// 見た目（/AP /N）を持つ。
+    pub has_appearance: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -432,6 +436,18 @@ pub fn form_info(doc: &Document, opts: &FormOptions) -> Result<FormInfo, FormErr
                 page,
                 rect: rect(doc, w),
                 on,
+                rotation: w
+                    .get(b"MK")
+                    .ok()
+                    .and_then(|m| dict(doc, m))
+                    .and_then(|m| doc.dereference(m.get(b"R").ok()?).ok())
+                    .and_then(|(_, r)| r.as_i64().ok())
+                    .map_or(0, |r| r.rem_euclid(360) as i32),
+                has_appearance: w
+                    .get(b"AP")
+                    .ok()
+                    .and_then(|a| dict(doc, a))
+                    .is_some_and(|a| a.has(b"N")),
             });
         }
         info.has_calculation |= f.calculated;

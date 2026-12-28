@@ -22,6 +22,7 @@ use crate::table_ui::{self, Dir, TableSel};
 use crate::{outline, toolbar_state};
 
 pub const VERTICAL_NOTICE: &str = "縦書きの編集にはまだ対応していません";
+const CUT_PICTURE: &str = "画像はクリップボードに入りません（元に戻すで戻せます）";
 pub const CUT_TABLE: &str = "表を含む選択は切り取れません（コピーか削除はできます）";
 /// 本文でだけできる操作を、セルの中で断るときの一言。
 pub const IN_CELL: &str = "表のセルの中では使えません";
@@ -130,6 +131,8 @@ struct Typing {
 
 pub struct TextInput {
     editor: Editor,
+    /// 押して選んだ画像のラン番号と、選んだ時のキャレット・版。どれかが動けば選んでいない。
+    picture: Option<(usize, Pos, u64)>,
     /// 編集しているセル（`None` は本文）。`anchor`・`head` はこの中の位置。
     cell: Option<CellAt>,
     anchor: Pos,
@@ -222,6 +225,7 @@ impl TextInput {
         };
         Self {
             editor: Editor::new(doc),
+            picture: None,
             cell: None,
             anchor: p,
             head: p,
@@ -492,6 +496,29 @@ impl TextInput {
     fn forget_typing(&mut self) {
         self.pending = None;
         self.typing = None;
+        self.picture = None;
+    }
+
+    /// キャレットの段落の画像を選ぶ（次の Delete・Backspace・切り取りはこの画像）。
+    pub fn pick_picture(&mut self, run: usize) {
+        self.picture = Some((run, self.head, self.rev));
+    }
+
+    /// 選んでいる画像（段落の番号・ランの番号）。
+    pub fn picked_picture(&self) -> Option<(usize, usize)> {
+        let (run, at, rev) = self.picture?;
+        let same = self.cell.is_none() && self.anchor == at && self.head == at && self.rev == rev;
+        same.then_some((at.block, run))
+    }
+
+    /// 選んでいる画像があれば消す（右クリックの「画像を削除」と同じ操作）。
+    fn delete_picked(&mut self) -> bool {
+        let Some((block, run)) = self.picked_picture() else {
+            return false;
+        };
+        self.forget_typing();
+        self.edit_selection(|e, _, _| e.delete_image(block, run));
+        true
     }
 
     /// 選択を消してキャレットを始めに置く。選択が無ければ何もしない。
@@ -516,6 +543,9 @@ impl TextInput {
     pub fn key(&mut self, key: Key, shift: bool) {
         self.clear_notice();
         if self.is_composing() {
+            return;
+        }
+        if matches!(key, Key::Backspace | Key::Delete) && self.delete_picked() {
             return;
         }
         self.forget_typing();
@@ -685,6 +715,9 @@ impl TextInput {
     /// Ctrl（Mac は Option）＋ Backspace・Delete。選択があれば選択を消す。
     pub fn delete_word(&mut self, forward: bool) {
         let key = if forward { Key::Delete } else { Key::Backspace };
+        if self.delete_picked() {
+            return;
+        }
         if !self.has_selection() && !self.is_composing() {
             let to = self.word_pos(self.head, forward);
             // 段落の端では、1文字の削除と同じ（段落をつなぐ）。
@@ -1491,6 +1524,10 @@ impl TextInput {
 
     pub fn cut(&mut self) -> Option<String> {
         if !self.allowed() {
+            return None;
+        }
+        if self.delete_picked() {
+            self.notice = Some(CUT_PICTURE.to_string());
             return None;
         }
         let (from, to) = self.selection();

@@ -231,3 +231,18 @@ fn acroform_pdftotext_and_pdftoppm() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn acroform_widget_reports_rotation_and_appearance() {
+    let data = String::from_utf8(sample())
+        .unwrap()
+        .replace("/BG [0.9]", "/R -90 /BG [0.9]")
+        .into_bytes();
+    let info = read_form(&data, &Limits::default()).unwrap();
+    let widget = |n: &str| {
+        let f = info.fields.iter().find(|f| f.name == n).unwrap();
+        (f.widgets[0].rotation, f.widgets[0].has_appearance)
+    };
+    assert_eq!(widget("t"), (270, false));
+    assert_eq!(widget("c"), (0, true));
+}
