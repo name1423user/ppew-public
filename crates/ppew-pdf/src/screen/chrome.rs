@@ -14,6 +14,7 @@ use crate::annotate_ui::{self, Tool};
 use crate::page_list::ITEMS;
 use crate::ui_layout::LeftTab;
 use crate::view_mode::{ViewMode, zoom_in, zoom_out};
+use crate::password_dialog;
 use crate::{Field, PdfApp, State, autosave};
 
 const MAC: bool = cfg!(target_os = "macos");
@@ -517,10 +518,17 @@ impl PdfApp {
         let mut out = Vec::new();
         out.extend(self.error_bar(cx).map(IntoElement::into_any_element));
         out.extend(self.external_bar(cx).map(IntoElement::into_any_element));
-        out.extend(
-            self.lock
-                .map(|t| notice::message(notice::Kind::Info, t).into_any_element()),
-        );
+        out.extend(self.lock.map(|t| {
+            // 壊れた索引が理由のときだけ、作り直す逃げ道を出す。
+            let rebuild =
+                (t == password_dialog::NO_APPEND_TEXT && self.password.is_none()).then(|| {
+                    notice::action("lock-rebuild", password_dialog::REBUILD, APP)
+                        .on_click(cx.listener(|app, _, window, cx| app.rebuild_as(window, cx)))
+                });
+            notice::message(notice::Kind::Info, t)
+                .children(rebuild)
+                .into_any_element()
+        }));
         out.extend(self.form_banner(cx).map(IntoElement::into_any_element));
         out.extend(self.text_bar().map(IntoElement::into_any_element));
         out.extend(self.sign_place_bar(cx).map(IntoElement::into_any_element));

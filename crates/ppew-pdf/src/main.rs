@@ -804,6 +804,62 @@ impl PdfApp {
         .detach();
     }
 
+    /// 追記保存できない PDF を作り直して別の名前で保存し、そちらを開く。元のファイルは変えない
+    /// （`write_new` は既にあるファイルを上書きしない）。
+    fn rebuild_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        if self.saving || self.writing {
+            return;
+        }
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            password_dialog::REBUILD_ASK,
+            Some(password_dialog::REBUILD_DETAIL),
+            &[
+                gpui::PromptButton::ok(password_dialog::REBUILD),
+                gpui::PromptButton::cancel(autosave::CANCEL),
+            ],
+            cx,
+        );
+        let dir = path.parent().map(PathBuf::from).unwrap_or_default();
+        let name = path
+            .file_stem()
+            .map(|s| format!("{} の作り直し.pdf", s.to_string_lossy()));
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            let Ok(rx) = cx.update(|_, cx| cx.prompt_for_new_path(&dir, name.as_deref())) else {
+                return;
+            };
+            let Ok(Ok(Some(dest))) = rx.await else {
+                return;
+            };
+            let dest = autosave::pdf_path(dest);
+            let to = dest.clone();
+            let written = cx
+                .background_executor()
+                .spawn(async move {
+                    let data = page_list::read_pdf(&path)?;
+                    let limits = ppew_pdfcore::load::Limits::default();
+                    let bytes = ppew_pdfcore::save::rebuild(&data, &limits)
+                        .map_err(|_| password_dialog::REBUILD_FAILED)?;
+                    page_list::write_new(&to, &bytes)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match written {
+                Ok(()) => app.reopen(dest, cx),
+                Err(t) => {
+                    app.error = Some(t);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn new(path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let Some(path) = path else {
             return Self::blank(State::NoFile, cx);

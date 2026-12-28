@@ -1396,6 +1396,27 @@ fn window_pdf_that_cannot_be_appended_is_locked_on_open() {
     );
 }
 
+#[test]
+fn window_pdf_that_cannot_be_appended_can_be_rebuilt_under_another_name() {
+    let dir = desk("rebuild");
+    let (path, dest) = (dir.join("a.pdf"), dir.join("b.pdf"));
+    std::fs::write(&path, no_xref_pdf()).unwrap();
+    let opened = path.clone();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(opened), cx));
+    win.settle();
+    win.press("lock-rebuild");
+    assert!(win.cx.has_pending_prompt());
+    win.cx
+        .simulate_prompt_answer(crate::password_dialog::REBUILD);
+    win.settle();
+    let to = dest.clone();
+    win.cx.simulate_new_path_selection(move |_| Some(to));
+    win.settle();
+    assert_eq!(std::fs::read(&path).unwrap(), no_xref_pdf());
+    assert_eq!(win.read(|v| v.lock), None);
+    assert_eq!(win.read(|v| v.path.clone()), Some(dest));
+}
+
 /// 退避先のうち、名前が `stem` で始まるもの。
 fn recovered(stem: &str, ext: &str) -> Vec<PathBuf> {
     let dir = crate::autosave::backup_dir()
