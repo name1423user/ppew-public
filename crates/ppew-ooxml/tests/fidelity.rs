@@ -386,3 +386,48 @@ fn formatting_half_of_a_field_still_saves_it() {
     let shapes = format!("{:?}", load_presentation(&again).unwrap().slides[0].shapes);
     assert_eq!(shapes.matches("2026/1/2").count(), 1, "{shapes}");
 }
+
+/// 色の停止点の無い `a:gradFill` は様式の塗りを使う（向きは図形側）。太さの無い `a:ln` は様式の太さ。
+#[test]
+fn empty_gradient_and_widthless_line_fall_back_to_shape_style() {
+    let pkg = open_patched(&[("ppt/slides/slide1.xml", |s| {
+        s.replacen(
+            r#"<a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>"#,
+            r#"<a:gradFill><a:lin ang="2700000"/></a:gradFill><a:ln><a:solidFill><a:srgbClr val="102030"/></a:solidFill></a:ln>"#,
+            1,
+        )
+    })]);
+    let p = load_presentation(&pkg).unwrap();
+    let g = geom(&p.slides[0].shapes[0]);
+    assert!(matches!(
+        &g.fill,
+        Some(Fill::LinearGradient { stops, angle: 2_700_000 }) if stops.len() > 1
+    ));
+    let line = g.line.as_ref().unwrap();
+    assert_eq!((line.width, line.color.r), (Emu(9_525), 0x10));
+}
+
+/// 淡色スタイル2の表は、見出し行がテーマの色で、本文は塗らない。
+#[test]
+fn light_style_2_table_has_accent_header_and_clear_body() {
+    let pkg = open_patched(&[("ppt/slides/slide1.xml", |s| {
+        let cell = "<a:tc><a:txBody><a:bodyPr/><a:p/></a:txBody><a:tcPr/></a:tc>";
+        let row = format!(r#"<a:tr h="370840">{cell}</a:tr>"#);
+        let table = format!(
+            r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="90" name="t"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="741680"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1" bandRow="1"><a:tableStyleId>{{69012ECD-51FC-41F1-AA8D-1B2483CD663E}}</a:tableStyleId></a:tblPr><a:tblGrid><a:gridCol w="914400"/></a:tblGrid>{row}{row}</a:tbl></a:graphicData></a:graphic></p:graphicFrame></p:spTree>"#
+        );
+        s.replace("</p:spTree>", &table)
+    })]);
+    let p = load_presentation(&pkg).unwrap();
+    let t = p.slides[0]
+        .shapes
+        .iter()
+        .find_map(|s| match &s.kind {
+            ShapeKind::Table(t) => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    let style = t.style.expect("様式");
+    assert_eq!((style.accent.a, style.band.a, style.base.a), (255, 0, 0));
+    assert!(t.rows[1].cells[0].borders.iter().all(Option::is_none));
+}

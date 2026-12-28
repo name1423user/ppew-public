@@ -129,17 +129,15 @@ impl ColorCtx<'_> {
             "a:noFill" => Some(None),
             "a:solidFill" => Some(self.color_in(el, ph).map(Fill::Solid)),
             "a:gradFill" => {
+                // 停止点の一覧が無ければ指定なし扱い（継承・様式の色を使う）
                 let stops: Vec<(u32, Color)> = el
-                    .child("a:gsLst")
-                    .map(|l| {
-                        l.children_named("a:gs")
-                            .filter_map(|gs| {
-                                let pos = u32::try_from(gs.attr_i64("pos")?).ok()?;
-                                Some((pos, self.color_in(gs, ph)?))
-                            })
-                            .collect()
+                    .child("a:gsLst")?
+                    .children_named("a:gs")
+                    .filter_map(|gs| {
+                        let pos = u32::try_from(gs.attr_i64("pos")?).ok()?;
+                        Some((pos, self.color_in(gs, ph)?))
                     })
-                    .unwrap_or_default();
+                    .collect();
                 let angle = el
                     .child("a:lin")
                     .and_then(|l| l.attr_i64("ang"))
