@@ -185,7 +185,9 @@ fn blank_lines(text: &[u8], start: usize) -> usize {
 /// 数値は「文字に戻しても同じ」ものだけ数値にする（先頭ゼロ・長い数字列・`+5`・`1.50` は文字のまま）。
 fn as_number(s: &str) -> Option<f64> {
     let n: f64 = s.parse().ok()?;
-    (n.is_finite() && n.to_string() == s).then_some(n)
+    // 16桁以上の整数（カード番号など）は、表で指数の形にならないように文字のまま。
+    let long = !s.contains('.') && s.bytes().filter(u8::is_ascii_digit).count() > 15;
+    (!long && n.is_finite() && n.to_string() == s).then_some(n)
 }
 
 /// 年月日（`2026/1/5`・`2026-01-05`）も「文字に戻して同じ」ものは日付の値にする（並べ替えが日付順になる）。
@@ -431,6 +433,14 @@ mod tests {
 
     fn open(text: &str, l: &SmlLimits) -> Result<Workbook, OpenError> {
         open_csv_inner(text.as_bytes(), &CsvOptions::default(), MAX_ROWS, l).map(|r| r.0)
+    }
+
+    #[test]
+    fn long_integers_stay_text() {
+        assert_eq!(as_number("123456789012345"), Some(123456789012345.0));
+        assert_eq!(as_number("4111111111111111"), None);
+        assert_eq!(as_number("-4111111111111111"), None);
+        assert_eq!(as_number("007"), None);
     }
 
     #[test]

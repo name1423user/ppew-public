@@ -785,3 +785,16 @@ fn enter_at_the_end_of_a_section_stays_in_it() {
     let back = load_docx_bytes(save(&pkg, &e)).unwrap();
     assert_eq!(back.block_sections(), [0, 0, 0, 1, 1]);
 }
+
+/// コンテンツコントロール（目次・表紙・入力欄）の中の段落もページに出る。キャレットの対象にはならない。
+#[test]
+fn text_in_body_content_controls_is_laid_out() {
+    let body = "<w:sdt><w:sdtContent><w:p><w:r><w:t>表紙</w:t></w:r></w:p><w:tbl><w:tr><w:sdt><w:sdtContent><w:tc><w:p><w:r><w:t>欄</w:t></w:r></w:p></w:tc></w:sdtContent></w:sdt></w:tr></w:tbl></w:sdtContent></w:sdt><w:p><w:r><w:t>本文</w:t></w:r></w:p>";
+    let doc = ppew_wml::docx::load_docx_bytes(mini_docx(body, &[], "", "")).unwrap();
+    let inside: Vec<String> = doc
+        .body_wrapped
+        .iter()
+        .map(|(_, p)| p.runs.iter().map(|r| r.text.as_str()).collect())
+        .collect();
+    assert_eq!(inside, ["表紙", "欄"]);
+}

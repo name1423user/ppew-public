@@ -98,6 +98,8 @@ pub struct BodyLayout {
     pub even_odd: bool,
     /// 文末脚注の区切り線を引くブロック。
     endnote_rule: Option<usize>,
+    /// 表示だけの段落（`Document::body_wrapped`）の、`blocks` の番号。キャレットは入らない。
+    pub(crate) frozen: std::collections::HashSet<usize>,
 }
 
 /// 1つのセクションの用紙とヘッダーフッター。
@@ -445,6 +447,7 @@ fn layout_pass(
     let mut labels = vec![];
     let mut tables = vec![];
     let mut pictures = vec![];
+    let mut frozen = std::collections::HashSet::new();
     let (mut notes, mut note_glyphs, mut note_marks) = (vec![], vec![], vec![]);
     let numbers: HashMap<(i32, bool), usize> = display_numbers(doc)
         .into_iter()
@@ -622,7 +625,18 @@ fn layout_pass(
                 glyphs.push(None);
                 marks.push(None);
             }
-            DocBlock::Other(_) => {}
+            DocBlock::Other(s) => {
+                for (_, p) in doc.body_wrapped.iter().filter(|w| w.0 == s.index) {
+                    let l = layout_para(fonts, doc, p, &p.runs, line_len);
+                    frozen.insert(blocks.len());
+                    labels.resize(glyphs.len(), None);
+                    decorations.resize(glyphs.len(), None);
+                    decorations.push(decoration_bytes(&p.runs));
+                    blocks.push(Block::Para(l.para.clone()));
+                    glyphs.push(Some(l));
+                    marks.push(None);
+                }
+            }
         }
         block_sections.resize(blocks.len(), section);
     }
@@ -660,6 +674,7 @@ fn layout_pass(
         note_glyphs,
         note_marks,
         endnote_rule,
+        frozen,
         vertical,
         even_odd: doc.even_odd_headers,
     }

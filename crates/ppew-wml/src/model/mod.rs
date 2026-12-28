@@ -13,6 +13,9 @@ pub struct Source {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Document {
     pub body: Vec<Block>,
+    /// 本文のコンテンツコントロール（`w:sdt`。目次・表紙・入力欄）の中の段落と、その `body` の番号。
+    /// 表示だけに使う（保存は `Block::Other` として元のまま）。
+    pub body_wrapped: Vec<(usize, Paragraph)>,
     pub styles: Vec<Style>,
     pub sections: Vec<Section>,
     pub headers_footers: Vec<HeaderFooter>,

@@ -228,6 +228,12 @@ impl Package {
         if out.len() as u64 != part.size {
             return Err(OpenError::CorruptPart);
         }
+        // XML の先頭の BOM は外す。残すと、位置で書き換える保存が3バイトずれて XML が壊れる。
+        // 触らない部品は zip のまま写すので、ファイルには残る。
+        let key = part_key(&part.name);
+        if (key.ends_with(".xml") || key.ends_with(".rels")) && out.starts_with(b"\xEF\xBB\xBF") {
+            out.drain(..3);
+        }
         Ok(out)
     }
 
