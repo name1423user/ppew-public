@@ -16,6 +16,8 @@ pub struct Document {
     /// 本文のコンテンツコントロール（`w:sdt`。目次・表紙・入力欄）の中の段落と、その `body` の番号。
     /// 表示だけに使う（保存は `Block::Other` として元のまま）。
     pub body_wrapped: Vec<(usize, Paragraph)>,
+    /// 記入できる入力欄（`form_fill.rs`）。
+    pub form_fields: Vec<FormField>,
     pub styles: Vec<Style>,
     pub sections: Vec<Section>,
     pub headers_footers: Vec<HeaderFooter>,
@@ -61,6 +63,17 @@ impl Paragraph {
             .max_by_key(|&(_, i)| i)
             .unwrap_or((&self.source.part, self.source.index))
     }
+}
+
+/// 入力欄の中の、直せる段落1つ。`block`・`nth` は元の XML の中の場所。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormField {
+    pub block: usize,
+    pub nth: usize,
+    pub shown: Option<usize>,
+    /// 欄の名前（`w:alias`、無ければ `w:tag`、どちらも無ければ空）。
+    pub label: String,
+    pub text: String,
 }
 
 impl Document {

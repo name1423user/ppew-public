@@ -15,6 +15,7 @@ mod find_replace;
 #[cfg(test)]
 mod flow_tests;
 mod footnotes_ui;
+mod form_ui;
 mod image_ui;
 #[cfg(test)]
 mod keep_tests;
@@ -1495,6 +1496,7 @@ impl WriterApp {
             Command::SourcePane => self.toggle_source(window, cx),
             Command::CheckLinks => self.check_links(cx),
             Command::Preflight => self.open_preflight(cx),
+            Command::FillFields => self.open_fields(cx),
             Command::Undo => self.act(cx, TextInput::undo),
             Command::Redo => self.act(cx, TextInput::redo),
             Command::Bold => self.act(cx, |t| t.toggle(true)),

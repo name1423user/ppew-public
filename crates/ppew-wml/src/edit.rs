@@ -6,8 +6,8 @@
 
 use crate::cell_edit::CellAt;
 use crate::model::{
-    Align, Block, Comment, Document, Footnote, HeaderFooter, Numbering, ParaProps, Paragraph,
-    RevisionKind, Run, Section, Source, Style, VertAlign,
+    Align, Block, Comment, Document, Footnote, FormField, HeaderFooter, Numbering, ParaProps,
+    Paragraph, RevisionKind, Run, Section, Source, Style, VertAlign,
 };
 use crate::revisions::{
     marks_after_delete, marks_after_insert, next_revision_id, refresh_marks, split_marks,
@@ -38,6 +38,8 @@ pub enum EditError {
     NoSuchNumbering,
     StyleName,
     NoEvenOdd,
+    NoSuchField,
+    Tracking,
 }
 
 impl std::fmt::Display for EditError {
@@ -52,6 +54,8 @@ impl std::fmt::Display for EditError {
             EditError::NoSuchNumbering => "その番号の定義がありません",
             EditError::StyleName => "スタイルの名前が空か長すぎるか、同じ名前があります",
             EditError::NoEvenOdd => "この文書は奇数ページと偶数ページを分ける設定ではありません",
+            EditError::NoSuchField => "その入力欄がありません",
+            EditError::Tracking => "変更履歴の記録中は、入力欄を記入できません",
         })
     }
 }
@@ -60,6 +64,11 @@ impl std::error::Error for EditError {}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
+    /// 入力欄（`Document::form_fields` の番号）の文章を置き換える。
+    FillField {
+        index: usize,
+        text: String,
+    },
     /// 改行を含めない（段落は `SplitParagraph`）。
     InsertText {
         pos: Pos,
@@ -136,6 +145,8 @@ pub(crate) enum Step {
     Mirror(bool),
     /// コメントの一覧を置き換える。
     Comments(Vec<Comment>),
+    /// 入力欄の番号と文章。
+    Fill(usize, String),
     /// 本文の差し替えと脚注の一覧の置き換えをまとめて1歩にする（脚注の追加・削除）。
     Note(usize, usize, Vec<Block>, Vec<Footnote>),
     /// 本文の差し替えとスタイルの定義の置き換えをまとめて1歩にする。
@@ -257,6 +268,7 @@ pub struct Editor {
     original_headers_footers: Vec<HeaderFooter>,
     original_footnotes: Vec<Footnote>,
     original_comments: Vec<Comment>,
+    original_fields: Vec<FormField>,
     /// 変更履歴の記録中の `(作成者名, 日時)`（WR-M4-2a。`None` は記録しない）。
     pub(crate) tracking: Option<(String, String)>,
     /// 承諾・却下した印（保存が使う）。
@@ -491,6 +503,7 @@ impl Editor {
             original_headers_footers: doc.headers_footers.clone(),
             original_footnotes: doc.footnotes.clone(),
             original_comments: doc.comments.clone(),
+            original_fields: doc.form_fields.clone(),
             tracking: None,
             resolved: Default::default(),
             revision_floor: 0,
@@ -547,6 +560,7 @@ impl Editor {
             original_headers_footers: self.original_headers_footers.clone(),
             original_footnotes: self.original_footnotes.clone(),
             original_comments: self.original_comments.clone(),
+            original_fields: self.original_fields.clone(),
             tracking: self.tracking.clone(),
             resolved: self.resolved.clone(),
             revision_floor: self.revision_floor,
@@ -638,9 +652,13 @@ impl Editor {
         self.doc.numbering = numbering;
     }
 
+    pub(crate) fn original_fields(&self) -> &[FormField] {
+        &self.original_fields
+    }
+
     /// 開いた時から本文が変わっているか。
     pub fn is_modified(&self) -> bool {
-        self.doc.body != self.original
+        self.doc.body != self.original || self.doc.form_fields != self.original_fields
     }
 
     /// 開いた時と違うブロックの位置。ブロックの数が変わっていれば `None`（構造が変わった）。
@@ -821,6 +839,16 @@ impl Editor {
     fn plan(&self, edit: Edit) -> Result<Step, EditError> {
         let one = |b: usize, p: Paragraph| Step::Body(b, 1, vec![Block::Paragraph(p)]);
         Ok(match edit {
+            Edit::FillField { index, text } => {
+                // shortcut: 変更履歴の記録中は断る（記録の付かない書き換えになる）。
+                if self.tracking.is_some() {
+                    return Err(EditError::Tracking);
+                }
+                if index >= self.doc.form_fields.len() {
+                    return Err(EditError::NoSuchField);
+                }
+                Step::Fill(index, text)
+            }
             Edit::InsertText { pos, text } => {
                 let mut p = self.checked(pos)?.clone();
                 insert_beside_marks(&mut p, pos.offset, &text);
@@ -1151,6 +1179,12 @@ impl Editor {
                 .and_then(|r| r.cells.get_mut(at.cell))
                 .ok_or(EditError::OutOfRange)?;
                 return Ok(Step::Cell(at, std::mem::replace(cell, now)));
+            }
+            Step::Fill(i, text) => {
+                return Ok(Step::Fill(
+                    i,
+                    crate::form_fill::set_text(&mut self.doc, i, text)?,
+                ));
             }
             Step::Comments(c) => {
                 return Ok(Step::Comments(std::mem::replace(&mut self.doc.comments, c)));

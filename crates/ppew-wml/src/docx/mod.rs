@@ -214,7 +214,10 @@ fn parse_part<T>(
 pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
     let budget = &mut Budget::new(&XmlLimits::default());
     let main = main_part_name(pkg)?;
-    let (mut doc, marks) = parse_document_marks(&pkg.read_xml_part(&main)?, &main, budget)?;
+    let xml = pkg.read_xml_part(&main)?;
+    let (mut doc, marks) = parse_document_marks(&xml, &main, budget)?;
+    doc.form_fields = crate::form_fill::read(&xml);
+    drop(xml);
     doc.main_part = main.clone();
     let (rels, external) = read_rels(pkg, &main, budget)?;
     let by_type = |suffix: &str| rels.iter().find(|r| r.ty.ends_with(suffix));

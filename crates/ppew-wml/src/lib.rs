@@ -11,6 +11,7 @@ pub mod edit;
 pub mod export;
 pub mod fields;
 pub mod find_replace;
+mod form_fill;
 pub mod formats;
 pub mod header_text;
 pub mod image_edit;

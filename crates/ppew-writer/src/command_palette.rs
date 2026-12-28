@@ -101,6 +101,8 @@ pub enum Command {
     UpdateToc,
     /// 見出しらしい行を調べて右の欄に並べる（UX-11）。
     TidyHeadings,
+    /// 入力欄の一覧を右の欄に出す。
+    FillFields,
     FigureCaption,
     TableCaption,
     UpdateCaptions,
@@ -405,6 +407,12 @@ pub fn entries() -> Vec<Entry> {
         e(C::InsertToc, "目次を挿入", "toc table of contents 目次", ""),
         e(C::UpdateToc, "目次を更新", "toc update 目次 ページ番号", ""),
         e(
+            C::FillFields,
+            "入力欄を記入",
+            "form field 記入 欄 コンテンツコントロール 申込書",
+            "",
+        ),
+        e(
             C::TidyHeadings,
             "見出しを整える",
             "heading 見出し 太字 題名 目次 スタイル",
@@ -591,6 +599,7 @@ pub fn available(c: Command, ctx: &Ctx) -> Result<(), &'static str> {
         | C::InsertToc
         | C::UpdateToc
         | C::TidyHeadings
+        | C::FillFields
         | C::FigureCaption
         | C::TableCaption
         | C::UpdateCaptions

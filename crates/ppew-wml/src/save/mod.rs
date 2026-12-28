@@ -6,7 +6,7 @@ mod defs;
 mod links;
 mod new;
 mod parts;
-mod raw;
+pub(crate) mod raw;
 mod source;
 mod table;
 
@@ -111,7 +111,17 @@ pub fn save_edited_with(
         let page = doc.sections.first().cloned().unwrap_or_default();
         let column = crate::page_display::PageGeometry::from_section(&page).column_width();
         table::fill_widths(&mut blocks, ed.original_body(), main, column);
-        let kept = read_before.filter(|k| k.main == *main);
+        // 入力欄は元の XML に書いてから、本文の差し替えに使う（読み直しの写しは使えない）。
+        let filled = if doc.form_fields != ed.original_fields() {
+            let xml = read(main)?;
+            Some(
+                crate::form_fill::write(&xml, ed.original_fields(), &doc.form_fields)
+                    .ok_or(SaveError::Broken)?,
+            )
+        } else {
+            None
+        };
+        let kept = read_before.filter(|k| k.main == *main && filled.is_none());
         main_xml = Some(match kept {
             Some(k) => body::body_xml_at(
                 &k.xml,
@@ -123,7 +133,10 @@ pub fn save_edited_with(
                 &ed.removed_breaks(),
             )?,
             None => body::body_xml(
-                &read(main)?,
+                &match filled {
+                    Some(x) => x,
+                    None => read(main)?,
+                },
                 main,
                 ed.original_body(),
                 &blocks,
