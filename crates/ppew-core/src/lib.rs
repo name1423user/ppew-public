@@ -10,6 +10,7 @@ pub mod fsio;
 pub mod image;
 pub mod layout;
 pub mod links;
+mod metafile;
 pub mod model;
 pub mod pdf;
 pub mod search;

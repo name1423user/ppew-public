@@ -137,6 +137,7 @@ impl<'a> Model<'a> {
     /// processed last). The result for each cell is stored in
     /// `cf_cache` and consumed by `get_extended_style_for_cell`.
     pub fn evaluate_conditional_formatting(&mut self) {
+        let _date = self.date_scope();
         self.cf_cache.clear();
         let sheet_count = self.workbook.worksheets.len();
         for sheet_idx in 0..sheet_count {
@@ -1132,6 +1133,7 @@ impl<'a> Model<'a> {
         row: i32,
         column: i32,
     ) -> Result<ExtendedStyle, String> {
+        let _date = self.date_scope();
         let base = self.get_style_for_cell(sheet, row, column)?;
         let extended = match self.cf_cache.get(&(sheet, row, column)) {
             Some(c) => c,

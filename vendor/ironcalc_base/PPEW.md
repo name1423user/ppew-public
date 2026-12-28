@@ -13,3 +13,5 @@ crates.io の `ironcalc_base` 0.9.1（MIT OR Apache-2.0、LICENSE-*）の写し�
 - 検索の関数（VLOOKUP・HLOOKUP・LOOKUP・MATCH・XLOOKUP・XMATCH）は、列全体・行全体の参照を使っている範囲まで読む（前は 1,048,576 行を毎回読み、開くのが終わらなかった。`PPEW:` の印）。
 
 ほかに除いたもの: テスト・例・作者欄（公開リポジトリの個人情報の検査に当たる例のメールアドレスを含むため）。版を上げるときは写し直して同じ直しを当てる。上流が直したらこのフォルダと `[patch.crates-io]` を消す。
+
+- 1904年起点の日付（D-214）: `formatter::dates` の `date_scope` / `date_offset`、`WorkbookSettings::date1904`、入口の `let _date = self.date_scope();`。`EXCEL_DATE_BASE` を直接使わず `date_base()` を使う。
