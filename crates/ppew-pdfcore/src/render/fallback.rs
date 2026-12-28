@@ -6,9 +6,9 @@
 
 use std::sync::{Arc, LazyLock};
 
-use hayro_interpret::InterpreterSettings;
 use hayro_interpret::font::{FontData, FontQuery};
 use hayro_interpret::hayro_cmap::CidFamily;
+use hayro_interpret::{InterpreterSettings, RenderContent};
 use subsetter::{GlyphRemapper, Tag, subset_with_variations};
 
 use crate::text_layer::FONT;
@@ -29,6 +29,14 @@ pub(crate) fn interpreter_settings() -> InterpreterSettings {
             }
         }),
         ..base
+    }
+}
+
+/// [`interpreter_settings`] の、注釈を読まない版（ページの内容だけ）。
+pub(crate) fn page_only_settings() -> InterpreterSettings {
+    InterpreterSettings {
+        render_content: RenderContent::PAGE,
+        ..interpreter_settings()
     }
 }
 
