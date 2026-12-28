@@ -836,6 +836,28 @@ impl Editor {
                 }
                 let mut p = self.para(from.block)?.clone();
                 let last = self.para(to.block)?;
+                // 段落を丸ごと消すときは、後の段落をそのまま残す（Word と同じく書式は後の段落のもの）。
+                // 画像などを持つ文字の無い段落は、つなぐ側で中身を残す。
+                let bare = p.images.is_empty()
+                    && p.fields.is_empty()
+                    && p.revisions.is_empty()
+                    && p.runs
+                        .iter()
+                        .all(|r| r.image.is_none() && r.new_image.is_none());
+                if from.offset == 0
+                    && to.offset == 0
+                    && to.block > from.block
+                    && (bare || char_len(&p.runs) > 0)
+                {
+                    let body = Step::Body(from.block, to.block - from.block, Vec::new());
+                    return Ok(match self.sections_without(from.block, to.block) {
+                        Some(sections) => {
+                            let hf = self.doc.headers_footers.clone();
+                            Step::Many(vec![body, Step::Layout(sections, hf)])
+                        }
+                        None => body,
+                    });
+                }
                 let first_len = char_len(&p.runs);
                 if to.block == from.block {
                     p.runs = remove_range(&p.runs, from.offset, to.offset).into();

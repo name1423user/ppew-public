@@ -53,6 +53,9 @@ impl WriterApp {
 
     /// 消せる画像（段落の番号・ランの番号）。選んだ最初の段落から、キャレットに一番近い物。
     pub(crate) fn picture_target(&self) -> Option<(usize, usize)> {
+        if let Some(picked) = self.open.as_ref()?.input.picked_picture() {
+            return Some(picked);
+        }
         let (blocks, from, to) = self.caret_blocks()?;
         (from.block..=to.block).find_map(|b| {
             let Some(Block::Paragraph(p)) = blocks.get(b) else {
@@ -239,10 +242,14 @@ impl WriterApp {
         };
         let mut moved = None;
         self.act(cx, |t| {
+            let picked = t.picked_picture().is_some();
             t.edit_document(|e| image_ui::apply(e, block, run, cmd).map(|m| moved = m));
             // 移した画像を選んだままにする。
             if let Some((to, _)) = moved {
                 t.select(to, to);
+            }
+            if picked {
+                t.pick_picture(moved.map_or(run, |m| m.1));
             }
         });
         if let Some((_, run)) = moved {
@@ -387,9 +394,13 @@ impl WriterApp {
         }
         let mut refused = None;
         self.act(cx, |t| {
+            let picked = t.picked_picture();
             refused = value_ui::apply(t, field, &text)
                 .err()
                 .or_else(|| t.notice.clone());
+            if let Some((_, run)) = picked {
+                t.pick_picture(run);
+            }
         });
         if let Some(why) = refused {
             self.refuse_prompt(p, why);

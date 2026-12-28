@@ -1794,3 +1794,66 @@ fn a_sheets_table_pastes_with_its_look_and_survives_reopening() {
     a.settle();
     check(pasted(&mut a));
 }
+
+#[test]
+fn a_clicked_picture_is_what_delete_backspace_and_cut_remove() {
+    let mut a = App::new("pick-picture", "あいう");
+    a.update(|v, _, cx| {
+        v.act(cx, |t| {
+            let at = Pos {
+                block: 0,
+                offset: 1,
+            };
+            t.edit_body(|e, _, _| e.insert_image(at, "png", vec![0], 720_000, 360_000));
+        });
+    });
+    a.settle();
+    let has = |a: &App| a.para(0).runs.iter().any(is_image);
+    let picture = |a: &App| {
+        a.read(|v| {
+            let o = v.open.as_ref().unwrap();
+            let hit = (0..600).flat_map(|y| (0..600).map(move |x| (x as f32, y as f32)));
+            let (x, y) = hit
+                .into_iter()
+                .find(|&(x, y)| o.view.picture_at(0, x, y).is_some())
+                .unwrap();
+            on_paper(v, 0, x + 2.0, y + 2.0)
+        })
+    };
+    let cut = if cfg!(target_os = "macos") {
+        "cmd-x"
+    } else {
+        "ctrl-x"
+    };
+    for key in ["delete", "backspace", cut] {
+        let p = picture(&a);
+        a.press_at(p);
+        a.keys(key);
+        assert!(!has(&a), "{key}");
+        assert_eq!(a.text(), "あいう", "{key}");
+        a.update(|v, w, cx| v.run_command(Command::Undo, w, cx));
+        a.settle();
+        assert!(has(&a), "{key}");
+    }
+    // 打ち始めたり、ほかの所を押したりすると、画像は選ばれていない。
+    let p = picture(&a);
+    a.press_at(p);
+    a.typ("x");
+    a.keys("backspace");
+    assert!(has(&a));
+    assert_eq!(a.text(), "あいう");
+    let p = picture(&a);
+    a.press_at(p);
+    let p = a.at(0, 3);
+    a.press_at(p);
+    a.keys("backspace");
+    assert!(has(&a));
+    assert_eq!(a.text(), "あい");
+    // 大きさを変えても選んだまま。
+    let p = picture(&a);
+    a.press_at(p);
+    a.update(|v, _, cx| v.run_image(0, cx));
+    a.keys("delete");
+    assert!(!has(&a));
+    assert_eq!(a.text(), "あい");
+}

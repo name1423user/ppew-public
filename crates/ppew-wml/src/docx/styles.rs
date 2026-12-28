@@ -62,6 +62,7 @@ pub(super) fn parse_styles_xml(
                     .and_then(|r| r.child("rFonts"))
                     .map(super::document::face)
                     .unwrap_or_default(),
+                color: rpr.and_then(|r| r.child("color")?.attr("val").map(Into::into)),
                 para: s
                     .child("pPr")
                     .map(super::document::parse_para_props)
