@@ -590,10 +590,7 @@ impl Editor {
                 r.vert_align = vert_align.unwrap_or(r.vert_align);
             })?,
             Edit::SetAlign { from, to, align } => {
-                let spans = self.spans(*from, *to)?;
-                let mut with = vec![];
-                for (b, _, _) in &spans {
-                    let mut p = self.para(*b)?.clone();
+                let with = self.map_selected(*from, *to, &mut |p, _, _| {
                     let marked = p.revisions.iter().any(|m| para_mark_align(m).is_some());
                     if p.props.align != *align && !marked {
                         let mut m = rec.mark(RevisionKind::Format, 0, 0, para_code(p.props.align));
@@ -601,9 +598,8 @@ impl Editor {
                         p.revisions.push(m);
                     }
                     p.props.align = *align;
-                    with.push(Block::Paragraph(p));
-                }
-                Step::Body(from.block, spans.len(), with)
+                })?;
+                Step::Body(from.block, with.len(), with)
             }
             _ => return Ok(None),
         }))
@@ -616,14 +612,8 @@ impl Editor {
         rec: &mut Rec,
         change: &dyn Fn(&mut Run),
     ) -> Result<Step, EditError> {
-        let spans = self.spans(from, to)?;
-        let mut with = vec![];
-        for (b, s, e) in &spans {
-            let mut p = self.para(*b)?.clone();
-            t_format(&mut p, *s, *e, change, rec);
-            with.push(Block::Paragraph(p));
-        }
-        Ok(Step::Body(from.block, spans.len(), with))
+        let with = self.map_selected(from, to, &mut |p, s, e| t_format(p, s, e, change, rec))?;
+        Ok(Step::Body(from.block, with.len(), with))
     }
 
     /// 記録中の貼り付け。貼った文字を挿入の印にする（段落の分かれ目そのものは記録しない）。記録中でなければ `None`。
