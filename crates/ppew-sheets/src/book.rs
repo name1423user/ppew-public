@@ -7,6 +7,7 @@ use ppew_sml::{
     BorderSide, CellFmt, DEFAULT_COL_PX, DEFAULT_ROW_PX, HAlign as FmtAlign, Value, Workbook,
 };
 
+use crate::chart_render::{SHEET_MAX_COLS, SHEET_MAX_ROWS};
 use crate::grid::{Axis, CellSource, CellStyle};
 use crate::render_format::{self, Border, Borders, HAlign, Merge, apply_diff};
 
@@ -14,6 +15,9 @@ use crate::render_format::{self, Border, Borders, HAlign, Merge, apply_diff};
 // 50% に縮小した 2560×1400 の表でも右と下が切れない数（足りないと表の外が黒く見える）。
 const MIN_ROWS: usize = 200;
 const MIN_COLS: usize = 100;
+/// 使っている所の先に出す空きの行・列。最後の行・列の下や右へ動けるようにする。
+const SPARE_ROWS: usize = 100;
+const SPARE_COLS: usize = 26;
 /// shortcut: 「正確に見せる」の文字の幅で列を広げるのは、数式セルがこの数までのシート（全部を分数で
 /// 計算するので、超える表は普通の文字の幅のまま。入らなければ「…」）。
 const EXACT_WIDEN_MAX: usize = 2000;
@@ -46,6 +50,8 @@ pub struct SheetGrid {
     vals: BTreeMap<(usize, usize), Value>,
     /// 行の高さ（手で決めた高さと、文字に合わせて広げた高さ。`ra` の元）。
     heights: Vec<(u32, f64)>,
+    /// 既定と違う列の幅（`grow` で列の並びを作り直す）。
+    widths: Vec<(u32, f64)>,
     /// 既定の列の幅に収まらない数値のセルと、要る幅（列を広げる元。確定ごとに全部の数値を測り直さない）。
     wide: HashMap<(usize, usize), f32>,
     /// `wide` を「正確に見せる」の文字で測った（変わったら作り直す）。
@@ -404,7 +410,7 @@ pub(crate) fn heights_where(wb: &Workbook, keep: Option<&[(u32, u32)]>) -> Vec<(
             .unwrap_or(0);
         let mc = usize::try_from(wb.sheet_dims(sheet).1).unwrap_or(0);
         let ca = Axis::new(
-            mc.max(uc).max(MIN_COLS),
+            (mc.max(uc) + SPARE_COLS).clamp(MIN_COLS, SHEET_MAX_COLS),
             DEFAULT_COL_PX as f32,
             &wb.col_widths(sheet),
         );
@@ -464,6 +470,7 @@ impl SheetGrid {
             ra: Axis::new(MIN_ROWS, DEFAULT_ROW_PX as f32, &[]),
             vals: BTreeMap::new(),
             heights: Vec::new(),
+            widths: Vec::new(),
             wide: HashMap::new(),
             widened: false,
         }
@@ -638,8 +645,8 @@ impl SheetGrid {
             .fold((0, 0), |(ur, uc): (usize, usize), &(r, c)| {
                 (ur.max(r + 1), uc.max(c + 1))
             });
-        let rows = mr.max(ur).max(MIN_ROWS);
-        let cols = mc.max(uc).max(MIN_COLS);
+        let rows = (mr.max(ur) + SPARE_ROWS).clamp(MIN_ROWS, SHEET_MAX_ROWS);
+        let cols = (mc.max(uc) + SPARE_COLS).clamp(MIN_COLS, SHEET_MAX_COLS);
         // 幅を決めていない列は、数値が全部見える幅に広げる（Excel は入力で広げる。ファイルには書かない）。
         // shortcut: 結合セルは見ない。上限 MAX_GROWN_PX を超える数値は指数か `###`。
         let explicit = wb.col_widths(sheet);
@@ -713,6 +720,19 @@ impl SheetGrid {
             heights,
             wide,
             widened,
+            widths,
+        }
+    }
+
+    /// `at`（0 始まり）とその先の空きまで表を延ばす（番地の欄で飛ぶ・選んだ所を残す）。
+    pub(crate) fn grow(&mut self, at: (usize, usize)) {
+        if at.0 >= self.rows {
+            self.rows = (at.0 + 1 + SPARE_ROWS).min(SHEET_MAX_ROWS).max(self.rows);
+            self.ra = Axis::new(self.rows, DEFAULT_ROW_PX as f32, &self.heights);
+        }
+        if at.1 >= self.cols {
+            self.cols = (at.1 + 1 + SPARE_COLS).min(SHEET_MAX_COLS).max(self.cols);
+            self.ca = Axis::new(self.cols, DEFAULT_COL_PX as f32, &self.widths);
         }
     }
 }
@@ -770,6 +790,16 @@ impl CellSource for SheetGrid {
     }
     fn used(&self) -> (usize, usize) {
         self.used
+    }
+    fn filled(&self, rows: (usize, usize), cols: (usize, usize)) -> Vec<(usize, usize)> {
+        let mut v: Vec<_> = self
+            .cells
+            .keys()
+            .filter(|k| (rows.0..=rows.1).contains(&k.0) && (cols.0..=cols.1).contains(&k.1))
+            .copied()
+            .collect();
+        v.sort_unstable();
+        v
     }
     /// セルの書式 > 行の書式 > 列の書式（Excel と同じ順）。
     fn style(&self, row: usize, col: usize) -> CellStyle {

@@ -834,8 +834,8 @@ impl Book {
         let end = r.b.unwrap_or(r.a);
         let a = (r.a.row.min(end.row), r.a.col.min(end.col));
         let z = (r.a.row.max(end.row), r.a.col.max(end.col));
-        // shortcut: 表に出している行と列（使っている所か 200 行 100 列まで）の中だけ。
-        if z.0 >= self.src().rows() || z.1 >= self.src().cols() {
+        // 出している表より先なら延ばす（番地は whole_ref がシートの大きさの中と確かめている）。
+        if (z.0 >= self.src().rows() || z.1 >= self.src().cols()) && !self.grow_to(z) {
             self.notice = Some("その番地は表の外です".into());
             return true;
         }

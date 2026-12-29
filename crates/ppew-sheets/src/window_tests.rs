@@ -56,6 +56,41 @@ fn with_book(w: &mut Win<SheetsApp>, f: impl FnOnce(&mut Book)) {
     });
 }
 
+/// 1枚目にまとめて入れる（行・列は 1 始まり）。
+fn fill(b: &mut Book, cells: Vec<(i32, i32, String)>) {
+    let edit = ppew_sml::Edit::SetInputs { sheet: 0, cells };
+    let a = b.doc.as_mut().unwrap().apply(edit).unwrap();
+    b.changed(&a.warnings);
+}
+
+/// 使っている最後の行・列の先へも動け、番地の欄は表の先へも移れる（166）。
+#[gpui::test]
+fn last_row_and_col_are_not_walls() {
+    let mut w = open();
+    with_book(&mut w, |b| {
+        let cells = (1..=300)
+            .map(|r| (r, 1, r.to_string()))
+            .chain((1..=100).map(|c| (1, c, c.to_string())))
+            .collect();
+        fill(b, cells);
+    });
+    w.keys("secondary-end down down home");
+    w.typ("777");
+    w.keys("enter");
+    assert_eq!(input(&w, 300, 1), "300");
+    assert_eq!(input(&w, 302, 1), "777");
+    w.keys("secondary-end right right");
+    assert!(book(&w, |b| b.state.sel.1) >= 101);
+    w.press("name-box");
+    w.typ("ZZ5000");
+    w.keys("enter");
+    assert_eq!(book(&w, |b| b.state.sel), (4999, 701));
+    w.typ("9");
+    w.keys("enter down");
+    assert_eq!(input(&w, 5000, 702), "9");
+    assert_eq!(book(&w, |b| b.state.sel), (5001, 701));
+}
+
 /// 道具バーの大きさと数式バーの番地は打てる欄で、打った字はセルに入らない。
 #[test]
 fn size_and_address_boxes_take_typing() {
@@ -102,7 +137,7 @@ fn size_and_address_boxes_take_typing() {
             c1: 2
         }
     );
-    for bad in ["zzz", "A0", "A999999", "Sheet1!A1"] {
+    for bad in ["zzz", "A0", "A9999999", "Sheet1!A1"] {
         w.press("name-box");
         w.typ(bad);
         w.keys("enter");
