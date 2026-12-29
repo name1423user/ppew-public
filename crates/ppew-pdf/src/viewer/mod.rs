@@ -32,6 +32,10 @@ pub struct Viewer {
     pub mode: ViewMode,
     pub zoom: f32,
     pub scroll: (f32, f32),
+    /// 横の位置を真ん中に保つ（自分で横に動かすまで。行はどれも中央に揃うので、ページが真ん中に来る）。
+    centered: bool,
+    /// 直前の `plan` の窓の幅。
+    view_w: f32,
     pub current: usize,
     cache: RenderCache,
     reqs: HashMap<usize, Requests>,
@@ -51,6 +55,8 @@ impl Viewer {
             mode: ViewMode::default(),
             zoom: 1.0,
             scroll: (0.0, 0.0),
+            centered: true,
+            view_w: 0.0,
             current: 0,
             cache: RenderCache::default(),
             reqs: HashMap::new(),
@@ -94,6 +100,10 @@ impl Viewer {
     /// 窓の大きさに合わせて、見えるページと描く仕事を決める。
     pub fn plan(&mut self, vw: f32, vh: f32, dpr: f32) -> (Layout, Vec<Job>) {
         let l = self.layout();
+        self.view_w = vw;
+        if self.centered {
+            self.scroll.0 = (l.width - vw) / 2.0;
+        }
         self.clamp(&l, vw, vh);
         if let (false, Some(p)) = (
             self.mode == ViewMode::Single,
@@ -277,14 +287,23 @@ impl Viewer {
 
     pub fn set_zoom(&mut self, z: f32) {
         let z = vm::clamp_zoom(z);
-        self.scroll = (
-            vm::rescale_scroll(self.scroll.0, self.zoom, z),
-            vm::rescale_scroll(self.scroll.1, self.zoom, z),
-        );
+        // 横は、窓の真ん中に見えている所を保つ。
+        let (old, vw) = (self.layout().width, self.view_w);
+        let off = if old > vw {
+            self.scroll.0 + (vw - old) / 2.0
+        } else {
+            0.0
+        };
+        let ratio = vm::rescale_scroll(1.0, self.zoom, z);
+        self.scroll.1 = vm::rescale_scroll(self.scroll.1, self.zoom, z);
         self.zoom = z;
+        self.scroll.0 = (self.layout().width - vw) / 2.0 + off * ratio;
     }
 
     pub fn scroll_by(&mut self, dx: f32, dy: f32) {
+        if dx != 0.0 && self.layout().width > self.view_w {
+            self.centered = false;
+        }
         self.scroll = (self.scroll.0 + dx, self.scroll.1 + dy);
     }
 
@@ -295,6 +314,7 @@ impl Viewer {
 
     pub fn goto_page(&mut self, page: usize) {
         self.current = page.min(self.page_count().saturating_sub(1));
+        self.centered = true;
         self.scroll.0 = 0.0;
         self.scroll.1 = match self.mode {
             ViewMode::Single => 0.0,
@@ -311,6 +331,10 @@ impl Viewer {
     pub fn goto_hit(&mut self, hit: &ppew_pdfcore::search::SearchHit) {
         self.goto_page(hit.page);
         self.scroll.1 += crate::search_ui::hit_scroll_offset(hit, self.zoom);
+        // 窓より広いページは、行の書き出し（左端）を見せる。
+        if self.layout().width > self.view_w {
+            self.centered = false;
+        }
     }
 
     /// 前後のページへ（単ページは1ページ、見開きは1行ぶん）。
@@ -330,10 +354,12 @@ impl Viewer {
     }
 
     pub fn fit_width(&mut self, vw: f32) {
+        self.centered = true;
         self.set_zoom(vm::fit_width(self.mode, vw, &self.doc.sizes, self.current));
     }
 
     pub fn fit_page(&mut self, vw: f32, vh: f32) {
+        self.centered = true;
         self.set_zoom(vm::fit_page(
             self.mode,
             vw,

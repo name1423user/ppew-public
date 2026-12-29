@@ -674,6 +674,58 @@ fn ink_appearance(
     form(rect, c, gs_resources(opacity))
 }
 
+/// ページの見える範囲（MediaBox と CropBox の重なり。親から受け継ぐ）。
+fn page_box(doc: &lopdf::Document, page: lopdf::ObjectId) -> Option<[f32; 4]> {
+    let find = |key: &[u8]| {
+        let mut id = page;
+        for _ in 0..64 {
+            let d = doc.get_dictionary(id).ok()?;
+            if let Ok(v) = d.get(key) {
+                let a = doc.dereference(v).ok()?.1.as_array().ok()?;
+                let n: Vec<f32> = a
+                    .iter()
+                    .filter_map(|n| doc.dereference(n).ok()?.1.as_float().ok())
+                    .collect();
+                let [x0, y0, x1, y1] = n[..] else { return None };
+                return Some([x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]);
+            }
+            id = d.get(b"Parent").ok()?.as_reference().ok()?;
+        }
+        None
+    };
+    let m = find(b"MediaBox")?;
+    let c = find(b"CropBox").unwrap_or(m);
+    Some([
+        m[0].max(c[0]),
+        m[1].max(c[1]),
+        m[2].min(c[2]),
+        m[3].min(c[3]),
+    ])
+}
+
+/// 文字の枠を字に合わせて広げた結果がページからはみ出すときは、ページの中へ寄せる。
+/// ページより大きい枠は、左上（書き出し）を残す。広げていない枠は動かさない。
+fn keep_on_page(annot: &mut Dictionary, before: [f32; 4], page: Option<[f32; 4]>) {
+    let (Some([x0, y0, x1, y1]), Ok(a)) = (page, annot.get(b"Rect").and_then(Object::as_array))
+    else {
+        return;
+    };
+    let v: Vec<f32> = a.iter().filter_map(|n| n.as_float().ok()).collect();
+    let [l, b, r, t] = v[..] else { return };
+    if [l, b, r, t]
+        .iter()
+        .zip(before)
+        .all(|(n, o)| (n - o).abs() < 0.01)
+    {
+        return;
+    }
+    let mut dx = (x1 - r).min(0.0);
+    dx += (x0 - (l + dx)).max(0.0);
+    let mut dy = (y0 - b).max(0.0);
+    dy += (y1 - (t + dy)).min(0.0);
+    annot.set("Rect", reals(&[l + dx, b + dy, r + dx, t + dy]));
+}
+
 /// `text` が切れない大きさまで枠を広げる（縮めない）。見た目の左上は動かさない。
 fn grow_to_text(
     [l, b, r, t]: [f32; 4],
@@ -1232,6 +1284,9 @@ fn add(
         Act::Remove(..) => (Dictionary::new(), None),
         _ => annot_dict(a, spec, page_id, rotate)?,
     };
+    if matches!(spec, Spec::FreeText { .. }) {
+        keep_on_page(&mut annot, a.rect, page_box(doc, page_id));
+    }
     if let Some(mut ap) = ap {
         if let Spec::Image { img, .. } = spec {
             image::add_objects(&mut inc.new_document, img, &mut ap);

@@ -5,6 +5,7 @@
 //!   （ページ参照の配列）に直してから持ち込むので、新しいページに張り直される。
 //! - しおりは `MergeOptions::bookmarks` が真なら、入力ごとの親項目（題名は渡された名前）の下に入れ子で持ち込む。
 //!   偽ならしおりは全部捨てる。
+//! - 添付（/Names /EmbeddedFiles）は全部持ち込み、名前の表の鍵が重なれば `_2`… を付ける。
 //! - フォームの欄は、最上位の欄名が先にあるものと同じなら `_2`・`_3` を付けて持ち込む。`keep_fields` が偽なら
 //!   全入力の欄（と欄のウィジェット）を落とし、`MergeReport::dropped_fields` に最上位の欄の数を入れる。
 //! - 入力のどれかに署名があれば、結果の `invalidates_signatures()` は真。
@@ -13,7 +14,7 @@
 //! 範囲は 0 始まりの半開区間。順序は指定のとおり、重なりは許す（同じページが複数の出力に入る）。
 //! 空の範囲・範囲外は `OutOfRange`、範囲が0個は `NoPages`。
 //!
-//! 限界（shortcut）: 結合で持ち込まないもの — 入力のしおり以外の名前（/Names）・/Dests・/OpenAction・ページラベル・
+//! 限界（shortcut）: 結合で持ち込まないもの — 入力のしおり以外の名前（/Names）・/Dests・/OpenAction・後の入力のページ番号の付け方・
 //! 構造木。欄の /DA・/DR は最初の入力のものを使い、足りなければ後の入力のものを足すだけ（欄ごとの合成はしない）。
 //! リンクの名前の張り直しは、間接参照の注釈と、直接または間接参照の /A だけ。しおりの合計の項目数は
 //! 持ち込むときには数えない（開き直すときの上限は `outline` が見る）。
@@ -26,7 +27,7 @@ use lopdf::{Dictionary, Document, Object, ObjectId, StringFormat};
 use crate::attachments::safe_file_name;
 use crate::load::{Limit, OpenError};
 use crate::outline::{MAX_OUTLINE_ITEMS, decode_text};
-use crate::pages::{PageDoc, PageError, named_dests};
+use crate::pages::{PageDoc, PageError, name_tree, named_dests, shift};
 
 /// 結合できる入力の数の上限。
 pub const MAX_MERGE_INPUTS: usize = 256;
@@ -100,18 +101,13 @@ pub fn merge_with(
     let mut report = MergeReport::default();
     let mut out: Option<PageDoc> = None;
     let mut parts: Vec<Part> = Vec::new();
-    let mut forms: Vec<Vec<ObjectId>> = Vec::new();
-    let mut extras: Vec<Dictionary> = Vec::new();
     for (i, (name, src)) in inputs.iter().enumerate() {
         let mut p = (*src).clone();
         resolve_names(&mut p);
         let top = outline_top(&p.doc);
-        let form = if opts.keep_fields {
-            form_info(&p.doc)
-        } else {
+        if !opts.keep_fields {
             report.dropped_fields += drop_fields(&mut p);
-            None
-        };
+        }
         let title = if name.is_empty() {
             format!("{}", i + 1)
         } else {
@@ -130,17 +126,13 @@ pub fn merge_with(
                 let base = o.next_base();
                 let start = o.page_count();
                 let all: Vec<usize> = (0..p.page_count()).collect();
-                o.insert_from(start, &p, &all)?;
+                report.renamed_fields += o.insert_counting(start, &p, &all)?;
                 let up = |id: ObjectId| (id.0 + base, id.1);
                 parts.push(Part {
                     title,
                     first_page: o.pages[start],
                     top: top.map(|(f, l)| (up(f), up(l))),
                 });
-                if let Some((dict, fields)) = form {
-                    forms.push(fields.into_iter().map(up).collect());
-                    extras.push(dict);
-                }
             }
         }
     }
@@ -148,9 +140,6 @@ pub fn merge_with(
         return Err(PageError::NoPages);
     };
     out.signed = inputs.iter().any(|(_, d)| d.signed);
-    if opts.keep_fields {
-        report.renamed_fields = merge_forms(&mut out, &forms, &extras)?;
-    }
     if opts.bookmarks {
         build_outline(&mut out, &parts)?;
     } else if let Ok(cat) = out.doc.catalog_mut() {
@@ -307,6 +296,65 @@ fn drop_fields(p: &mut PageDoc) -> usize {
     n
 }
 
+/// `other`（番号を `base` ずらして `out` に取り込み済み）の欄と添付を `out` の目録に足す。名前を変えた欄の数を返す。
+pub(crate) fn carry_over(
+    out: &mut PageDoc,
+    other: &Document,
+    base: u32,
+) -> Result<usize, PageError> {
+    let mut renamed = 0;
+    if let Some((dict, fields)) = form_info(other) {
+        let mut dict = Object::Dictionary(dict);
+        shift(&mut dict, base);
+        let fields = fields.into_iter().map(|id| (id.0 + base, id.1)).collect();
+        if let Object::Dictionary(dict) = dict {
+            renamed = merge_forms(out, &[fields], &[dict])?;
+        }
+    }
+    let mut add = embedded_files(other);
+    if add.is_empty() {
+        return Ok(renamed);
+    }
+    add.iter_mut().for_each(|(_, v)| shift(v, base));
+    let mut all = embedded_files(&out.doc);
+    let mut taken: HashSet<Vec<u8>> = all.iter().map(|(k, _)| k.clone()).collect();
+    for (key, v) in add {
+        let mut new = key.clone();
+        let mut n = 2;
+        while !taken.insert(new.clone()) {
+            new = suffixed(&key, n);
+            n += 1;
+        }
+        all.push((new, v));
+    }
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut names = names_dict(&out.doc).cloned().unwrap_or_default();
+    let mut tree = Dictionary::new();
+    tree.set(
+        "Names",
+        all.into_iter()
+            .flat_map(|(k, v)| [Object::String(k, StringFormat::Hexadecimal), v])
+            .collect::<Vec<_>>(),
+    );
+    names.set("EmbeddedFiles", tree);
+    out.doc
+        .catalog_mut()
+        .map_err(|_| OpenError::Invalid)?
+        .set("Names", names);
+    Ok(renamed)
+}
+
+fn names_dict(doc: &Document) -> Option<&Dictionary> {
+    let v = doc.catalog().ok()?.get(b"Names").ok()?;
+    doc.dereference(v).ok()?.1.as_dict().ok()
+}
+
+fn embedded_files(doc: &Document) -> Vec<(Vec<u8>, Object)> {
+    names_dict(doc)
+        .and_then(|n| n.get(b"EmbeddedFiles").ok())
+        .map_or_else(Vec::new, |t| name_tree(doc, t))
+}
+
 /// 後の入力の欄を結果の /AcroForm へ足す。名前が衝突する最上位の欄は `_2`… を付ける。変えた数を返す。
 fn merge_forms(
     out: &mut PageDoc,
@@ -370,20 +418,25 @@ fn merge_forms(
 
 /// `name_2`、`name_3`…のうち、まだ使われていない最初のもの（UTF-16 の名前は UTF-16 で足す）。
 fn unique_field_name(name: &[u8], taken: &HashSet<String>) -> Vec<u8> {
-    let utf16 = name.starts_with(&[0xFE, 0xFF]);
     for n in 2u32..=u32::MAX {
-        let suffix = format!("_{n}");
-        let mut cand = name.to_vec();
-        if utf16 {
-            cand.extend(suffix.encode_utf16().flat_map(u16::to_be_bytes));
-        } else {
-            cand.extend(suffix.bytes());
-        }
+        let cand = suffixed(name, n);
         if !taken.contains(&decode_text(&cand)) {
             return cand;
         }
     }
     name.to_vec()
+}
+
+/// `name_n`（UTF-16 の名前は UTF-16 で足す）。
+fn suffixed(name: &[u8], n: u32) -> Vec<u8> {
+    let suffix = format!("_{n}");
+    let mut out = name.to_vec();
+    if name.starts_with(&[0xFE, 0xFF]) {
+        out.extend(suffix.encode_utf16().flat_map(u16::to_be_bytes));
+    } else {
+        out.extend(suffix.bytes());
+    }
+    out
 }
 
 fn utf16_title(t: &str) -> Object {
@@ -518,7 +571,9 @@ pub fn split_by_bookmarks(
         .enumerate()
         .map(|(i, (page, title))| {
             let end = starts.get(i + 1).map_or(total, |s| s.0);
+            // 「/」は題名の字。そのままだと `safe_file_name` が手前をフォルダ名として落とす。
             let t: String = title.chars().take(MAX_TITLE_CHARS).collect();
+            let t = t.replace(['/', '\\'], "_");
             (*page..end, format!("{:02}_{t}", i + 1))
         })
         .collect();

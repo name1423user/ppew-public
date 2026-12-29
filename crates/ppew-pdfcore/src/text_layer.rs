@@ -5,10 +5,9 @@
 //! 限界（shortcut）: 回転したページ・MediaBox の原点が (0,0) でないページは `Unsupported`（7b と同じ。要るとき行列を足す）。
 //! 縦書き・斜めの行は横書きの枠として置く。グリフの無い文字を含む行があると全体を断る（`NoGlyph`）。
 
-use lopdf::{Document, Object};
-
 use crate::font_embed::{append_font, embed_subset};
-use crate::load::{Limit, Limits, OpenError, open_lopdf};
+use crate::load::{Limit, Limits, OpenError, open_hayro};
+use crate::render::page_geometry;
 use crate::save::SaveError;
 
 pub(crate) static FONT: &[u8] = include_bytes!("../../../assets/fonts/NotoSansJP-wght.ttf");
@@ -21,17 +20,6 @@ pub struct OcrLine {
     pub y0: f64,
     pub x1: f64,
     pub y1: f64,
-}
-
-fn inherited(doc: &Document, mut id: lopdf::ObjectId, key: &[u8]) -> Option<Object> {
-    for _ in 0..16 {
-        let d = doc.get_dictionary(id).ok()?;
-        if let Ok(v) = d.get(key) {
-            return doc.dereference(v).ok().map(|(_, o)| o.clone());
-        }
-        id = d.get(b"Parent").ok()?.as_reference().ok()?;
-    }
-    None
 }
 
 /// `data`（PDF）の `page`（0 始まり）に `lines` の見えない文字の層を足した新しいバイト列を返す。
@@ -62,30 +50,32 @@ pub fn add_text_layer(
     if chars > limits.max_text_chars {
         return Err(OpenError::TooLarge(Limit::TextChars).into());
     }
-    let doc = open_lopdf(data, "", limits)?;
-    let id = *doc
-        .get_pages()
-        .get(&(u32::try_from(page + 1).map_err(|_| SaveError::NoPage)?))
-        .ok_or(SaveError::NoPage)?;
-    let rotated = inherited(&doc, id, b"Rotate")
-        .and_then(|o| o.as_i64().ok())
-        .is_some_and(|r| r % 360 != 0);
-    let mb: Vec<f64> = inherited(&doc, id, b"MediaBox")
-        .and_then(|o| {
-            o.as_array()
-                .ok()
-                .map(|a| a.iter().filter_map(|v| v.as_float_f64().ok()).collect())
-        })
-        .unwrap_or_default();
-    let [0.0, 0.0, _, height] = mb[..] else {
-        return Err(SaveError::Unsupported);
-    };
-    if rotated || !height.is_finite() {
-        return Err(SaveError::Unsupported);
+    // 行の座標は描いた画像の向き（回転と切り抜きの後）なので、同じ形を描画側に聞く。
+    let pdf = open_hayro(data.to_vec(), "", limits)?;
+    if page >= pdf.pages().len() {
+        return Err(SaveError::NoPage);
     }
+    let g = page_geometry(&pdf, page)?;
+    let [ox, oy] = g.origin;
+    let (w, h) = (f64::from(g.width), f64::from(g.height));
+    let (ox, oy) = (f64::from(ox), f64::from(oy));
+    // 表示の向き（左下原点）→ 用紙の座標。
+    let (cm, height) = match g.rotation {
+        90 => ([0, 1, -1, 0].map(f64::from), w),
+        180 => ([-1, 0, 0, -1].map(f64::from), h),
+        270 => ([0, -1, 1, 0].map(f64::from), w),
+        _ => ([1, 0, 0, 1].map(f64::from), h),
+    };
+    let (e, f) = match g.rotation {
+        90 => (ox + w, oy),
+        180 => (ox + w, oy + h),
+        270 => (ox, oy + h),
+        _ => (ox, oy),
+    };
     let all: String = lines.iter().map(|l| l.text.as_str()).collect();
     let font = embed_subset(FONT, "NotoSansJP-Regular", &all)?;
-    let mut content = String::from("q 3 Tr BT\n");
+    let [a, b, c, d] = cm;
+    let mut content = format!("q {a} {b} {c} {d} {e} {f} cm 3 Tr BT\n");
     for l in &lines {
         let size = l.y1 - l.y0;
         let natural: i64 = l

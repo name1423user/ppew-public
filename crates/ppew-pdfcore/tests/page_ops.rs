@@ -710,6 +710,58 @@ mod page_ops {
     }
 
     #[test]
+    fn pages_labels_keep_their_style_after_delete_and_insert() {
+        // 0-1 ページは i, ii、2-3 ページは 1, 2
+        let data = edited(|d| {
+            let nums: Vec<Object> = vec![
+                0.into(),
+                dictionary! { "S" => "r" }.into(),
+                2.into(),
+                dictionary! { "S" => "D" }.into(),
+            ];
+            d.catalog_mut()
+                .unwrap()
+                .set("PageLabels", dictionary! { "Nums" => nums });
+        });
+        let labels = |v: &[u8]| {
+            let d = read(v);
+            let tree = d.catalog().unwrap().get(b"PageLabels").unwrap();
+            let nums = d.dereference(tree).unwrap().1.as_dict().unwrap();
+            nums.get(b"Nums")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .chunks(2)
+                .map(|kv| {
+                    let r = kv[1].as_dict().unwrap();
+                    (
+                        kv[0].as_i64().unwrap(),
+                        String::from_utf8_lossy(r.get(b"S").unwrap().as_name().unwrap())
+                            .into_owned(),
+                        r.get(b"St").and_then(Object::as_i64).unwrap_or(1),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let range = |at, s: &str, st| (at, s.to_string(), st);
+        let mut p = open(&data);
+        p.delete(&[0]).unwrap();
+        p.insert_blank(3, 100.0, 100.0).unwrap();
+        assert_eq!(
+            labels(&p.into_bytes().unwrap()),
+            [range(0, "r", 1), range(1, "D", 1)]
+        );
+        let mut p = open(&data);
+        p.insert_blank(0, 100.0, 100.0).unwrap();
+        p.reorder(&[0, 3, 1, 2, 4]).unwrap();
+        assert_eq!(
+            labels(&p.into_bytes().unwrap()),
+            // 先頭に足したページは次のページの区切りに入る
+            [range(0, "D", 1), range(2, "r", 1), range(4, "D", 3)]
+        );
+    }
+
+    #[test]
     fn pages_delete_removes_dead_bookmarks_and_relinks_the_tree() {
         let mut p = open(&four());
         p.delete(&[2]).unwrap();
