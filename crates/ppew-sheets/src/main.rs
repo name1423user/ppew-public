@@ -184,6 +184,8 @@ struct SheetsApp {
     versions: Option<versions_ui::Versions>,
     /// 右の欄に「印刷の設定」を出している。
     print_open: bool,
+    /// 焦点が消えたら表へ戻す見張り（持っている間だけ効く）。
+    focus_lost: Option<gpui::Subscription>,
 }
 
 impl SheetsApp {
@@ -220,7 +222,17 @@ impl SheetsApp {
             backups: autosave::backup_dir(),
             versions: None,
             print_open: false,
+            focus_lost: None,
         };
+        // 焦点のあったボタンが欄ごと消える（右の欄の「閉じる」を Enter）と、キーが効かなくなる。
+        // 描いている途中の知らせは描き直しにならない（文字の入力が届かない）ので、後で戻す。
+        v.focus_lost = Some(cx.on_focus_lost(window, |_, window, cx| {
+            cx.defer_in(window, |v, window, cx| {
+                v.pane = Pane::Grid;
+                window.focus(&v.focus, cx);
+                cx.notify();
+            });
+        }));
         Self::watch_close(window, cx);
         match arg {
             Some(a) if a == NEW_ARG => v.start_new(window, cx),

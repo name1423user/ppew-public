@@ -170,6 +170,41 @@ fn paste_after_adding_a_sheet() {
     );
 }
 
+/// 右の欄の「閉じる」をキーボードで押しても、次のキーは表へ届く（187）。
+#[gpui::test]
+fn closing_a_panel_with_the_keyboard_returns_to_the_grid() {
+    let mut closed = false;
+    for tabs in 0..20 {
+        let mut w = open();
+        w.keys("secondary-k");
+        w.typ("条件付き書式");
+        w.keys("enter");
+        assert!(book(&w, |b| b.cond.open));
+        w.keys("f6 f6 f6");
+        for _ in 0..tabs {
+            w.keys("tab");
+        }
+        w.keys("enter");
+        // キーで押したボタンは、キーを離したときに効く。
+        w.update(|_, window, cx| {
+            window.defer(cx, |window, cx| {
+                let keystroke = gpui::Keystroke::parse("enter").unwrap();
+                let up = gpui::InputEvent::to_platform_input(gpui::KeyUpEvent { keystroke });
+                window.dispatch_event(up, cx);
+            });
+        });
+        w.settle();
+        if !book(&w, |b| b.cond.open) {
+            closed = true;
+            w.typ("7");
+            w.keys("enter");
+            assert_eq!(input(&w, 1, 1), "7", "Tab {tabs} 回");
+            break;
+        }
+    }
+    assert!(closed, "閉じるボタンに届かない");
+}
+
 /// 道具バーの大きさと数式バーの番地は打てる欄で、打った字はセルに入らない。
 #[test]
 fn size_and_address_boxes_take_typing() {
