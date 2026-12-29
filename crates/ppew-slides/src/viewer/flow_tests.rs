@@ -1034,6 +1034,11 @@ fn slides_can_be_copied_cut_and_pasted() {
     app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Text, cx));
     app.typ("abc");
     app.keys(&format!("escape {} escape", cmd("c")));
+    // 一覧の開け閉めは設定に残り、ほかのテストが閉じていることがある。
+    app.update(|v, _, cx| {
+        v.panels.list = true;
+        cx.notify();
+    });
     app.press("slide-row-0");
     app.keys(&format!("{} {}", cmd("c"), cmd("v")));
     assert_eq!(slides(&app), before + 1);
@@ -1148,6 +1153,28 @@ fn fill_applies_to_every_selected_shape() {
     });
     let red = Some(ppew_slides::inspector::COLORS[3].1);
     assert_eq!(fills, [red, red]);
+}
+
+/// 一覧で複数選ぶと、背景と画面切り替えは全部に付く（206）。
+#[test]
+fn background_and_transition_apply_to_the_marked_slides() {
+    let mut app = App::new("marked-bg");
+    app.update(|v, _, cx| {
+        v.add_slide(None, cx);
+        let Phase::Ready(doc) = &mut v.phase else {
+            panic!("開いていない");
+        };
+        doc.marked = vec![0, 1];
+        v.set_background(Some(3), cx);
+        v.set_transition(ppew_slides::inspector::TransitionChoice::Fade, cx);
+    });
+    let got = app.doc(|d| {
+        d.presentation.slides[..2]
+            .iter()
+            .map(|s| (s.background.is_some(), s.transition.is_some()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(got, [(true, true), (true, true)]);
 }
 
 /// 表は足したら左上のセルからすぐ打て、Tab / Shift+Tab で隣のセルへ移る。

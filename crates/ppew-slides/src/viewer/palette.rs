@@ -3,7 +3,7 @@
 //! 一覧・使えるかどうかは `ppew_slides::command_palette`、検索と一覧の描画は `ppew_ui::command_palette`。実行は道具バー・右パネルのボタンと同じ関数を呼ぶ。
 
 use gpui::{ClipboardItem, Context, Deferred, Window, div, prelude::*};
-use ppew_core::edit::{Format, ShapeAddr};
+use ppew_core::edit::Format;
 use ppew_core::model::Color;
 use ppew_core::search;
 use ppew_slides::command_palette::{self as cp, Command, Ctx, Palette, TextCmd};

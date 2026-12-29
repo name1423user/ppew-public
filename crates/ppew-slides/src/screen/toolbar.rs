@@ -2,7 +2,7 @@
 // mutants: untested — GPUI の要素の組み立て（使えるかどうかは command_palette でテスト済み）
 
 use gpui::{ClickEvent, Context, Window, div, prelude::*, px};
-use ppew_core::edit::{ShapeAddr, TextPos, TextTarget, text_body};
+use ppew_core::edit::{TextPos, text_body};
 use ppew_core::model::{Align, Color, Fill, RunProps, ShapeKind};
 use ppew_slides::command_palette::{self as cp, Command, InsertCmd, TextCmd};
 use ppew_slides::insert::{ChartPreset, ShapePreset, TABLE_MAX};
