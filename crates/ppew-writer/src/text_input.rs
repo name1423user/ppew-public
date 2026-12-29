@@ -11,7 +11,7 @@ use ppew_core::clip_table::ClipTable;
 use ppew_core::links::Copied;
 use ppew_wml::cell_edit::{CellAt, cell_range};
 use ppew_wml::clipboard::Clip;
-use ppew_wml::edit::{Edit, EditError, Editor, Pos, RunEffects};
+use ppew_wml::edit::{Edit, EditError, Editor, Pos, RunEffects, changed_at};
 use ppew_wml::linked::LinkedNumbers;
 use ppew_wml::model::{Align, Block, Document, LineRule, ParaProps, Paragraph, Run, VertAlign};
 use ppew_wml::save::SaveCheck;
@@ -1200,37 +1200,22 @@ impl TextInput {
 
     fn history(&mut self, f: impl FnOnce(&mut Editor) -> bool) {
         self.forget_typing();
-        let before = self.editor.document().body.len();
-        let (cell, head) = (self.cell, self.head);
-        let tail: String = self.head_para_text().chars().skip(head.offset).collect();
-        let rest = self
-            .blocks()
-            .get(head.block + 1..)
-            .unwrap_or_default()
-            .to_vec();
-        if f(&mut self.editor) {
-            self.rev += 1;
-            self.settle(before);
-            // キャレットより後ろが変わっていなければ、後ろの文字に付いて動かす（改行・打った文字が戻った所へ）。
-            if let Some(to) = self.before_tail(&tail, &rest).filter(|&to| to != head)
-                && self.cell == cell
-            {
-                self.put(to);
-            }
+        let old = self.editor.document().body.clone();
+        if !f(&mut self.editor) {
+            return;
         }
-    }
-
-    /// 後ろが、段落の残り `tail` とその後のブロック `rest` になる位置。無ければ `None`。
-    fn before_tail(&self, tail: &str, rest: &[Block]) -> Option<Pos> {
-        let blocks = self.blocks();
-        let block = blocks.len().checked_sub(rest.len() + 1)?;
-        let Some(Block::Paragraph(p)) = blocks.get(block) else {
-            return None;
+        self.rev += 1;
+        self.settle(old.len());
+        // キャレット（と画面）は変わった所へ。本文の外（ヘッダーなど）の変化では動かさない。
+        let Some(c) = changed_at(&old, &self.editor.document().body) else {
+            return;
         };
-        let text: String = p.runs.iter().map(|r| r.text.as_str()).collect();
-        let same = blocks.get(block + 1..) == Some(rest);
-        let offset = text.strip_suffix(tail).filter(|_| same)?.chars().count();
-        Some(Pos { block, offset })
+        let here = self.cell == c.cell && (c.pos.block..c.end).contains(&self.head.block);
+        if c.text || !here {
+            self.cell = c.cell;
+            self.put(c.pos);
+            self.fix_caret();
+        }
     }
 
     /// 元に戻したあとなどに、キャレットが行き先の外に出ないように寄せる。
@@ -1816,6 +1801,21 @@ mod tests {
     }
 
     #[test]
+    fn undo_and_redo_move_the_caret_to_the_change() {
+        let mut t = blank();
+        t.commit("one\ntwo\nthree");
+        let at = |block, offset| Pos { block, offset };
+        t.select(at(0, 3), at(0, 3));
+        t.commit("!");
+        t.select(at(2, 5), at(2, 5));
+        t.undo();
+        assert_eq!(t.head(), at(0, 3));
+        t.select(at(2, 5), at(2, 5));
+        t.redo();
+        assert_eq!(t.head(), at(0, 4));
+    }
+
+    #[test]
     fn replacing_elsewhere_drops_a_selection_whose_text_moved() {
         let mut t = blank();
         t.commit("abcabc");
@@ -1971,7 +1971,7 @@ mod tests {
         assert_eq!(at(&t), (0, 2));
         t.undo();
         assert_eq!(at(&t), (1, 0));
-        // 離れた所の変更を戻しても、キャレットは動かさない。
+        // 離れた所の変更を戻すと、キャレットはその変わった所へ行く。
         t.click(
             Pos {
                 block: 2,
@@ -1988,7 +1988,7 @@ mod tests {
             false,
         );
         t.undo();
-        assert_eq!((t.text().as_str(), at(&t)), ("あい\nうえ\n次", (0, 2)));
+        assert_eq!((t.text().as_str(), at(&t)), ("あい\nうえ\n次", (2, 1)));
     }
 
     #[test]
