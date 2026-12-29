@@ -98,10 +98,9 @@ fn save_preserving(
     let cf_dxfs = crate::cond_save::plan_dxfs(&pkg, wb, &mut changes, &cf_sheets)?;
     // 行・列の挿入削除があれば、元のバイト列を開き直して式を比べる（SH-M5-1c）
     // 式を動かす構文解析の器は保存1回で1つ（SH-M5-5s26 M-3）。元の XML の式を読むので、元のシート名で作る
-    // 複製で写した部品のシートに挿入削除があるときも、写した部品を動かすために要る
-    let copied = map.copies.iter().any(|c| !c.own_ops(wb).is_empty());
-    // 足したシートの挿入削除は `ops` に入らないが、そのシートを指す元のシートの式は変わる
-    let mut orig = if !wb.structure_changed() && !copied {
+    // 足したシート・複製したシートの挿入削除は `ops` に入らないが、そのシートを指す元の式や写した部品は
+    // 変わる。`structure_changed` はそれも含む
+    let mut orig = if !wb.structure_changed() {
         None
     } else {
         let o = crate::open_xlsx_bytes(original)
@@ -130,6 +129,7 @@ fn save_preserving(
             let sheet = sheet as u32;
             let has_layout = layout.contains(&sheet);
             // 複製したシートは元の XML の固定を写しているので、固定が無くても書き直す
+            // mutants: equivalent — `&&` を `||` にすると足しただけのシートも固定を書き直すが、固定の無い空のシートは変わらない
             let dup = is_new
                 && wb
                     .model
@@ -249,6 +249,7 @@ fn save_preserving(
     wb.save_precision(&pkg, &mut changes)?;
     let out = save_with_parts_to_vec(&pkg, &changes, &removed).map_err(SaveError::Write)?;
     // 部品の関係やシートの並びまで書き換えたときは、読み直せることを確かめてから渡す
+    // mutants: untested — 読み直せないのは保存の不具合のときだけで、その入力を作れない
     if map.changed || !ops.is_empty() {
         let back = crate::open_xlsx_bytes(&out).ok();
         if back.is_none_or(|b| b.sheet_names() != wb.sheet_names()) {
@@ -262,6 +263,7 @@ fn save_preserving(
 /// にある組は、従うセルも足して1つずつ自分の式で書き直す。
 fn add_shared_followers(xml: &str, cells: &mut Vec<(i32, i32)>) {
     use quick_xml::events::Event;
+    // mutants: equivalent — 早く戻るだけ。`&&` にしても、直すセルか共有の式が無ければ何も足さない
     if cells.is_empty() || !xml.contains("shared") {
         return;
     }
@@ -1314,6 +1316,75 @@ mod tests {
         assert!(xml.contains(row), "{xml}");
         assert!(xml.contains(">_xlfn.AGGREGATE(9,0,B1)</f>"), "{xml}");
         assert!(!xml.contains("&lt;"), "{xml}");
+    }
+
+    #[test]
+    fn non_shared_formula_with_si_is_not_a_follower() {
+        let xml = concat!(
+            r#"<c r="A1"><f t="shared" ref="A1:A3" si="0">1</f></c>"#,
+            r#"<c r="A2"><f t="shared" si="0"/></c><c r="A3"><f si="0"/></c>"#
+        );
+        let mut cells = vec![(1, 1)];
+        add_shared_followers(xml, &mut cells);
+        assert_eq!(cells, [(1, 1), (2, 1)]);
+    }
+
+    #[test]
+    fn v_span_finds_only_a_v_with_content() {
+        assert_eq!(v_span("<vx>1</vx><v>2</v>"), Some((10, 13, 14)));
+        assert_eq!(v_span("<v /><v>2</v>"), Some((5, 8, 9)));
+    }
+
+    #[test]
+    fn new_refusal_on_margins_or_either_page_break() {
+        let changes: [fn(&mut crate::PrintSetupInfo); 3] = [
+            |p| p.margins_in[0] += 0.5,
+            |p| p.row_breaks.push(3),
+            |p| p.col_breaks.push(3),
+        ];
+        for change in changes {
+            let mut wb = book(&[]);
+            assert_eq!(new_refusal(&wb), None);
+            let mut p = crate::PrintSetupInfo::default();
+            change(&mut p);
+            wb.prints = vec![p];
+            assert!(new_refusal(&wb).is_some_and(|m| m.starts_with("余白・改ページ")));
+        }
+    }
+
+    /// 元の値を残すマスは、型と値が同じなら書き直さず（属性の順も変えない）、型だけ違えば戻す。
+    #[test]
+    fn refresh_restores_kept_values_only_when_they_differ() {
+        let wb = book(&[(1, 1, "=1+2")]);
+        let saved = SavedValues::from([((1, 1), ("str".into(), "<v>x</v>".into()))]);
+        let run = |orig: &str| {
+            let mut xml = orig.to_string();
+            refresh_formula_values(&mut xml, &wb, 0, &saved, |_, _| true);
+            xml
+        };
+        let same = r#"<c r="A1" t="str" s="1"><f>1+2</f><v>x</v></c>"#;
+        assert_eq!(run(same), same);
+        assert_eq!(
+            run(r#"<c r="A1" s="1"><f>1+2</f><v>x</v></c>"#),
+            r#"<c r="A1" s="1" t="str"><f>1+2</f><v>x</v></c>"#
+        );
+    }
+
+    /// 空の `<v></v>` は、文字列型なら保存値の空文字、型が無ければ保存値なし。
+    #[test]
+    fn refresh_empty_value_is_a_value_only_for_strings() {
+        let wb = book(&[(1, 1, "=1+2")]);
+        let run = |orig: &str| {
+            let mut xml = orig.to_string();
+            refresh_formula_values(&mut xml, &wb, 0, &HashMap::new(), |_, _| true);
+            xml
+        };
+        let empty = r#"<c r="A1" t="str"><f>1+2</f><v></v></c>"#;
+        assert_eq!(run(empty), empty);
+        assert_eq!(
+            run(r#"<c r="A1"><f>1+2</f><v></v></c>"#),
+            r#"<c r="A1"><f>1+2</f><v>3</v></c>"#
+        );
     }
 
     #[test]

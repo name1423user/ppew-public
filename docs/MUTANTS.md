@@ -117,6 +117,9 @@
 | crates/ppew-ui/src/canvas/paint.rs | `FontRegistry::resolve`・`PreparedSlide::new`・`color`・`bounds`・`build`・`background`・`paint_slide`・`paint_layer`・`GpuiSink::masked`・`GpuiSink` の `fill`・`stroke`・`image`・`glyphs` | untested | GPUI の Window／TextSystem が要る（SH-M4-1g で ppew-slides から移した。Slides と Sheets が共用）。変換・切り抜きは canvas/mod.rs の `walk` のテスト、画像の判定と控えは `image_format`・`FontRegistry::images` のテストで確かめ済み。手動確認待ち |
 | crates/ppew-sheets/src/chart_paint.rs | `bounds`・`paint` | untested | GPUI の Window に描くだけ（中身は ppew-ui の canvas。SH-M4-1g で写しを消した）。位置・切り抜きは chart_render.rs、px の換算は chart_render.rs の `chart_list_fills_its_frame_at_px_scale` でテスト済み |
 | crates/ppew-sml/src/chart.rs | `range_numbers`（`n.is_finite()`） | equivalent | IronCalc の数値のセルに無限大・NaN は入らない（ファイルの 1e999・inf・NaN は 0、入力の 1e999 は文字、=1E308*10 は #NUM!）。`chart_render_infinite_cells_are_not_numbers` で固定 |
+| crates/ppew-sml/src/save.rs | `save_preserving`（`dup` の `is_new &&` を `\|\|`） | equivalent | 足しただけのシートも固定を書き直すが、固定の無い空のシートは変わらない |
+| crates/ppew-sml/src/save.rs | `save_preserving`（書いた後の読み直しの `map.changed \|\| !ops.is_empty()`） | untested | 読み直せないのは保存の不具合のときだけで、その入力を作れない |
+| crates/ppew-sml/src/save.rs | `add_shared_followers`（早く戻る `\|\|` を `&&`） | equivalent | 直すセルか共有の式が無ければ何も足さない |
 | crates/ppew-sml/src/chart_save.rs | `patch_chart`（`Some(l) if !now.legend`・`None if now.legend` を常に真） | equivalent | was は同じ XML から読んだ控えで was.legend は c:legend の有無そのもの。このブロックは was.legend != now.legend のときだけ通るので「凡例がある ⇔ now.legend が偽」が常に成り立つ |
 | crates/ppew-ui/src/files.rs | `Status::label`（`cfg!(target_os = "macos")` の腕） | equivalent | macOS で回すと「→true」は同じ文言（「→false」は status_failed_label が捕まえる） |
 | crates/ppew-ui/src/files.rs | `create_temp`（AlreadyExists の腕） | untested | 一時ファイルの名前が乱数なので衝突を起こせない。「→true」は等価（他の誤りも16回試した後に同じ誤りを返す） |

@@ -287,3 +287,39 @@ fn refreshed_external_values_are_saved() {
     let now = ["A1", "B1", "C1"].map(|at| value(&out, 1, at));
     assert_eq!(now, ["50", "51", "999"]);
 }
+
+/// シートを足すと `SHEETS()` は変わる。直したセルが無くても、ほかのシートの保存値を見直す。
+#[test]
+fn added_sheets_refresh_what_counts_them() {
+    let src = book([
+        r#"<row r="1"><c r="A1"><f>SHEETS()</f><v>2</v></c></row>"#,
+        "",
+    ]);
+    let out = edit(&src, |wb| {
+        wb.apply(Edit::AddSheet { at: 2, name: None })
+            .expect("sheet");
+    });
+    assert_eq!(value(&out, 1, "A1"), "3");
+}
+
+/// 値の変わったマスを読む式は、計算が同じエラーのままでも新しい値にする。
+#[test]
+fn readers_of_a_changed_cell_are_refreshed_even_when_equally_wrong() {
+    let src = book([
+        concat!(
+            r#"<row r="2"><c r="B2"><f>MYVBA(A5)</f><v>999</v></c></row>"#,
+            r#"<row r="5"><c r="A5"><f>ROW()</f><v>5</v></c></row>"#,
+        ),
+        "",
+    ]);
+    let out = edit(&src, |wb| {
+        wb.apply(Edit::InsertRows {
+            sheet: 0,
+            at: 4,
+            count: 1,
+        })
+        .expect("insert");
+    });
+    assert_eq!(value(&out, 1, "A6"), "6");
+    assert_eq!(value(&out, 1, "B2"), "#NAME?");
+}
