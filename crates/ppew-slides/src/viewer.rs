@@ -1635,7 +1635,9 @@ impl Viewer {
                 y1: area.3,
             };
             let url = link::to_slide(&rect, doc.presentation.slide_size, x, y)
-                .and_then(|(x, y)| link::link_at(slide, x, y));
+                .and_then(|(x, y)| link::link_at(slide, x, y))
+                // 発表の中の移動は発表でだけ効く。
+                .filter(|u| !u.starts_with("ppaction:"));
             if let Some(url) = url {
                 link::confirm_open(url, window, cx);
                 return;

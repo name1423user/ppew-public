@@ -192,6 +192,39 @@ impl Show {
         self.transition = None;
     }
 
+    /// 発表の中の移動のリンク（`ppaction:`）をたどる。「発表を終える」なら `false`。
+    /// 行き先の分からないものは何もしない。
+    pub fn follow(&mut self, link: &str, now: Instant) -> bool {
+        if let Some(part) = link.strip_prefix("ppaction://hlinksldjump?part=") {
+            let found = self.pres.slides.iter().position(|s| s.source.part == part);
+            if let Some(i) = found {
+                // shortcut: リンクで開いた非表示のスライドは、発表を終えるまで順番に入ったまま。
+                // 離れたら外すには、順番の外の「寄り道」の状態が要る。
+                if let Err(at) = self.order.binary_search(&i) {
+                    self.order.insert(at, i);
+                }
+                self.jump(i, now);
+            }
+            return true;
+        }
+        match link.strip_prefix("ppaction://hlinkshowjump?jump=") {
+            Some("endshow") => return false,
+            Some("firstslide") => self.jump(0, now),
+            Some("lastslide") => self.jump(usize::MAX, now),
+            Some("nextslide") => match self.next_slide() {
+                Some(i) => self.jump(i, now),
+                None => self.ended = true,
+            },
+            Some("previousslide") => {
+                if let Some(p) = self.pos.checked_sub(1) {
+                    self.jump(self.order[p], now);
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
     /// 1手順戻る（動かさない）。
     pub fn back(&mut self) {
         self.transition = None;
@@ -454,6 +487,45 @@ mod tests {
         assert_eq!(at(1), Some(2));
         assert_eq!(at(2), Some(2));
         assert_eq!(at(3), Some(2));
+    }
+
+    /// 発表の中の移動のリンクは行き先へ飛び、「終了」は `false`。
+    #[test]
+    fn slideshow_follows_jump_links() {
+        let slide = |n: u32, hidden| Slide {
+            hidden,
+            source: ppew_core::model::SourceRef {
+                part: format!("/s{n}"),
+                ..Default::default()
+            },
+            ..Slide::default()
+        };
+        let pres = Arc::new(Presentation {
+            slides: vec![
+                slide(0, false),
+                slide(1, false),
+                slide(2, true),
+                slide(3, false),
+            ],
+            ..Presentation::default()
+        });
+        let now = Instant::now();
+        let mut show = Show::new(pres, now).unwrap();
+        let jump = |to: &str| format!("ppaction://hlinkshowjump?jump={to}");
+        for (link, want) in [
+            ("ppaction://hlinksldjump?part=/s3".to_owned(), 3),
+            (jump("previousslide"), 1),
+            (jump("firstslide"), 0),
+            (jump("nextslide"), 1),
+            (jump("lastslide"), 3),
+            ("ppaction://hlinksldjump?part=/gone".to_owned(), 3),
+            // 非表示のスライドもリンクなら開く
+            ("ppaction://hlinksldjump?part=/s2".to_owned(), 2),
+        ] {
+            assert!(show.follow(&link, now), "{link}");
+            assert_eq!(show.slide(), want, "{link}");
+        }
+        assert!(!show.follow(&jump("endshow"), now));
     }
 
     fn effect(id: u32, class: EffectClass, kind: EffectKind, delay_ms: u32) -> Effect {

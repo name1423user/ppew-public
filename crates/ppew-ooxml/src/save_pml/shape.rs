@@ -1523,7 +1523,12 @@ impl Writer<'_> {
                 r.put(&[name], e, RPR_ORDER);
             }
         }
-        if differs(&|t| t.hyperlink == want.hyperlink) && (t.is_some() || want.hyperlink.is_some())
+        // 発表の中の移動（`ppaction:`）は書き起こさない。写し元の `a:hlinkClick` のまま残す
+        let internal =
+            |l: &Option<String>| l.as_deref().is_some_and(|u| u.starts_with("ppaction:"));
+        if differs(&|t| t.hyperlink == want.hyperlink)
+            && (t.is_some() || want.hyperlink.is_some())
+            && !internal(&want.hyperlink)
         {
             let e = match &want.hyperlink {
                 Some(url) => {

@@ -394,9 +394,16 @@ impl Rels {
         })
     }
 
-    /// `a:hlinkClick` の外部の URL。スライドへの移動などの内部のリンクは `None`。
+    /// `a:hlinkClick` の行き先。外部は URL。発表の中の移動は `ppaction://hlinkshowjump?jump=…` のままか、
+    /// `ppaction://hlinksldjump?part=<スライドの部品名>`。
     pub(crate) fn hyperlink(&self, link: &Element) -> Option<String> {
-        self.hyperlinks.get(link.attr("r:id")?).cloned()
+        match link.attr("action") {
+            Some(a) if a.starts_with("ppaction://hlinkshowjump?") => Some(a.to_owned()),
+            Some(a @ "ppaction://hlinksldjump") => {
+                Some(format!("{a}?part={}", self.target(link.attr("r:id")?)?))
+            }
+            _ => self.hyperlinks.get(link.attr("r:id")?).cloned(),
+        }
     }
 
     /// 種類が `suffix` で終わる関係先をすべて（関係の順）。
@@ -2354,6 +2361,29 @@ mod budget_tests {
         let pkg = fidelity(&[("ppt/_rels/presentation.xml.rels", &table)]);
         let rels = Rels::read(&pkg, "/ppt/presentation.xml").unwrap(); // allow-compliance
         assert_eq!(rels.target("rId1"), Some("/ppt/slides/slide1.xml"));
+        // 発表の中の移動は、行き先つきの `ppaction:` にして返す
+        let link = |action: &str, id: &str| {
+            let e = Element {
+                name: "a:hlinkClick".to_owned(),
+                attrs: vec![("action".into(), action.into()), ("r:id".into(), id.into())],
+                children: Vec::new(),
+                text: String::new(),
+            };
+            rels.hyperlink(&e)
+        };
+        assert_eq!(
+            link("ppaction://hlinksldjump", "rId1").as_deref(),
+            Some("ppaction://hlinksldjump?part=/ppt/slides/slide1.xml")
+        );
+        assert_eq!(link("ppaction://hlinksldjump", "rId9"), None);
+        assert_eq!(
+            link("ppaction://hlinkshowjump?jump=endshow", "").as_deref(),
+            Some("ppaction://hlinkshowjump?jump=endshow")
+        );
+        assert_eq!(
+            link("ppaction://hlinkfile", "rId2").as_deref(),
+            Some("https://example.com/")
+        );
         let s = std::mem::size_of::<String>();
         let entry = 3 * s + 48;
         let want = (entry + "rId1".len() + "t".len() + "/ppt/slides/slide1.xml".len())
