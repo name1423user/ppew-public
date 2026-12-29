@@ -15,7 +15,7 @@ use ppew_pdfcore::text_edit::{
     Align, EditUnit, FontChoice, SINGLE_LINE_NOTICE, TextBlock, TextStyle, block_text, font_choices,
 };
 use ppew_ui::line_input::LineInput;
-use ppew_ui::shell::{stepper, zoom_button};
+use ppew_ui::shell::{stepper_with, zoom_button};
 use ppew_ui::{icon, side};
 
 use ppew_pdfcore::text_edit::RESIDUE_NOTICE;
@@ -45,6 +45,8 @@ pub struct Edit {
     /// `block` を読み取ったときのファイルの中身。
     data: Arc<Vec<u8>>,
     pub input: LineInput,
+    /// 大きさの数字を打っている間の欄（打った字はこちらに入る）。
+    pub size_input: Option<LineInput>,
     pub style: TextStyle,
     font: FontChoice,
     /// 開いたときの（太字, 揃え）。同じ値に戻した指定は「変えない」にする。
@@ -52,6 +54,47 @@ pub struct Edit {
 }
 
 impl Edit {
+    /// 打った字が入る欄。
+    pub(crate) fn active_input(&mut self) -> &mut LineInput {
+        self.size_input.as_mut().unwrap_or(&mut self.input)
+    }
+
+    /// いまの文字の大きさ（pt）。
+    fn size(&self) -> f64 {
+        self.style
+            .font_size
+            .or(self.block.lines.first().map(|l| l.font_size))
+            .unwrap_or(12.0)
+    }
+
+    /// 打ちかけの大きさを決める。数でない・0 以下なら変えない。
+    fn commit_size(&mut self) {
+        let Some(typed) = self.size_input.take() else {
+            return;
+        };
+        // 全角の数字でも打てるようにする。
+        let typed: String = typed
+            .committed()
+            .trim()
+            .chars()
+            .map(|c| match c {
+                '０'..='９' => char::from(b'0' + (u32::from(c) - u32::from('０')) as u8),
+                '．' => '.',
+                c => c,
+            })
+            .collect();
+        match typed.parse::<f64>() {
+            Ok(v)
+                if v > 0.0
+                    && v.is_finite()
+                    && format!("{v:.1}") != format!("{:.1}", self.size()) =>
+            {
+                self.style.font_size = Some(step_size(v, 0.0));
+            }
+            _ => {}
+        }
+    }
+
     fn changed(&self) -> bool {
         self.input.committed() != block_text(&self.block)
             || self.style != TextStyle::default()
@@ -183,6 +226,7 @@ impl PdfApp {
                         app.text.edit = Some(Edit {
                             page,
                             input: LineInput::new(block_text(&block)),
+                            size_input: None,
                             block,
                             data,
                             style: TextStyle::default(),
@@ -212,9 +256,21 @@ impl PdfApp {
             .text
             .edit
             .as_ref()
-            .is_none_or(|e| e.input.is_composing())
+            .is_none_or(|e| e.size_input.as_ref().unwrap_or(&e.input).is_composing())
         {
             return false;
+        }
+        // 大きさを打っている間の Enter は大きさを決め、Esc は打つ前に戻る（段落は閉じない）。
+        if let Some(e) = &mut self.text.edit
+            && e.size_input.is_some()
+        {
+            match event.keystroke.key.as_str() {
+                "enter" => e.commit_size(),
+                "escape" => e.size_input = None,
+                _ => return false,
+            }
+            cx.notify();
+            return true;
         }
         match event.keystroke.key.as_str() {
             "enter" => self.text_apply(window, cx),
@@ -236,9 +292,10 @@ impl PdfApp {
         let Some(path) = self.text_ready(cx) else {
             return;
         };
-        let Some(e) = &self.text.edit else {
+        let Some(e) = &mut self.text.edit else {
             return;
         };
+        e.commit_size();
         let (page, block, data) = (e.page, e.block.clone(), Arc::clone(&e.data));
         let (style, font) = (e.style, e.font);
         let text = e.input.committed();
@@ -337,6 +394,7 @@ impl PdfApp {
 
     fn text_style(&mut self, window: &mut Window, cx: &mut Context<Self>, f: impl Fn(&mut Edit)) {
         if let Some(e) = &mut self.text.edit {
+            e.commit_size();
             f(e);
             self.text.notice = None;
             self.text.done = None;
@@ -431,11 +489,7 @@ impl PdfApp {
                 .absolute()
                 .size_full(),
             );
-        let size = e
-            .style
-            .font_size
-            .or(e.block.lines.first().map(|l| l.font_size))
-            .unwrap_or(12.0);
+        let size = e.size();
         let size_step = |id: &'static str, glyph, name, delta: f64| {
             zoom_button(id, glyph, name, APP).on_click(cx.listener(move |app, _, window, cx| {
                 app.text_style(window, cx, |e| {
@@ -443,8 +497,29 @@ impl PdfApp {
                 })
             }))
         };
-        let sizes = stepper(
-            format!("{size:.1}"),
+        let number =
+            ppew_ui::a11y::named(div().id("text-size"), gpui::Role::TextInput, "文字の大きさ")
+                .debug_selector(|| "text-size".into())
+                .min_w(px(44.))
+                .flex()
+                .justify_center()
+                .cursor_text()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, _, window, cx| {
+                        app.text_style(window, cx, |e| {
+                            let mut i = LineInput::new(format!("{:.1}", e.size()));
+                            i.select_all();
+                            e.size_input = Some(i);
+                        })
+                    }),
+                );
+        let number = match &e.size_input {
+            Some(i) => number.child(with_caret(i, APP.tint)),
+            None => number.child(format!("{size:.1}")),
+        };
+        let sizes = stepper_with(
+            number,
             size_step("text-smaller", icon::MINUS, "小さく", -1.0),
             size_step("text-larger", icon::PLUS, "大きく", 1.0),
         );

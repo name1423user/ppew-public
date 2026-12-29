@@ -422,6 +422,17 @@ fn window_text_panel_makes_a_paragraph_bold_and_centered() {
     });
     win.press_at(at);
     assert!(win.shown("text-field") && win.shown("text-bold"));
+    // 大きさの数字を押して打つと、本文ではなく大きさが変わる。
+    let body = win.read(|v| v.text.edit.as_ref().unwrap().input.text().to_string());
+    win.press("text-size");
+    win.typ("30");
+    win.keys("enter");
+    win.read(|v| {
+        let e = v.text.edit.as_ref().unwrap();
+        assert_eq!(e.style.font_size, Some(30.0));
+        assert_eq!(e.input.text(), body);
+    });
+    win.update(|app, _, _| app.text.edit.as_mut().unwrap().style.font_size = None);
     win.press("text-bold");
     win.press("text-center");
     win.press("text-apply");
@@ -576,6 +587,12 @@ fn window_drag_selects_text_and_copies_it() {
     assert_eq!(copied(&mut win2).unwrap_or_default(), "Hello copy");
     // 文字の無い文書では何も起きない。
     win.keys("secondary-a secondary-c");
+    // 入力欄の字も切り取り・コピーできる。
+    win2.keys("secondary-f");
+    win2.typ("abc");
+    win2.keys("secondary-a secondary-x");
+    assert_eq!(copied(&mut win2).unwrap_or_default(), "abc");
+    assert!(win2.read(|v| v.search.input.text().is_empty()));
 }
 
 /// 200x100pt の1ページに "Hello copy" と書いた PDF。

@@ -1164,3 +1164,16 @@ fn annotations_freetext_box_grows_to_hold_large_multiline_text() {
         assert!(t.contains("Big line three"), "{t}");
     }
 }
+
+/// 紙の下の端に置いた行の多い文字の注釈は、枠を広げた後もページの中に収める。
+#[test]
+fn annotations_freetext_stays_on_the_page() {
+    let l = Limits::default();
+    let mut a = freetext(&"a\n".repeat(10));
+    a.rect = [72.0, 10.0, 200.0, 30.0];
+    let saved = append_freetext(&fx::text_en(), &a, FONT, "NotoSansJP-Regular", 14.0, &l).unwrap();
+    let d = open_lopdf(&saved, "", &l).unwrap();
+    let r = nums(last_annot(&d).get(b"Rect").unwrap());
+    assert!(r[1].abs() < 0.01, "{r:?}");
+    assert!(r[3] - r[1] > 14.0 * 10.0, "{r:?}");
+}

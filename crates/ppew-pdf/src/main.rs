@@ -1138,7 +1138,7 @@ impl PdfApp {
             Field::Form => Some(&mut self.form.edit),
             Field::Palette => Some(&mut self.palette_input),
             Field::Merge => self.merge.as_mut().map(|d| &mut d.input),
-            Field::Text => self.text.edit.as_mut().map(|e| &mut e.input),
+            Field::Text => self.text.edit.as_mut().map(|e| e.active_input()),
             Field::AnnotText => self.annot.pending.as_mut().map(|p| &mut p.input),
             Field::AnnotProp => self.annot.edit.as_mut().map(|e| &mut e.input),
             Field::Sign => self.sign.as_mut().and_then(sign_ui::SignFlow::input_mut),
@@ -1432,6 +1432,42 @@ impl PdfApp {
         true
     }
 
+    /// パスワードを打つ欄か。
+    fn secret_field(&self) -> bool {
+        match self.field {
+            Field::Password => true,
+            Field::Sign => self
+                .sign
+                .as_ref()
+                .is_some_and(|f| f.focus == sign_ui::Focus::Password),
+            _ => false,
+        }
+    }
+
+    /// ⌘C / ⌘X: 開いている入力欄の選んだ字を写す（切り取る）。中身はログに出さない。
+    fn copy_field(&mut self, cut: bool, cx: &mut Context<Self>) {
+        if self.secret_field() {
+            return;
+        }
+        // コピーを禁じた PDF の中身（欄の値・本文の字）は写さない。
+        let blocked = self.copy_blocked && matches!(self.field, Field::Form | Field::Text);
+        let Some(input) = self.active_input().filter(|i| !i.is_composing()) else {
+            return;
+        };
+        let Some(text) = input.selection().and_then(|r| input.text().get(r)) else {
+            return;
+        };
+        if blocked {
+            self.error = Some(COPY_BLOCKED);
+        } else {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
+            if cut {
+                input.replace_multiline(None, "");
+            }
+        }
+        cx.notify();
+    }
+
     /// ⌘V: 開いている入力欄のカーソル位置へ。中身はログに出さない。
     fn paste(&mut self, cx: &mut Context<Self>) {
         let multi = match self.field {
@@ -1630,6 +1666,10 @@ impl PdfApp {
         {
             cx.stop_propagation();
             return self.annot_text_done(true, cx);
+        }
+        if cmd && (key == "c" || key == "x") && !shift && !alt && self.field_focused(window) {
+            cx.stop_propagation();
+            return self.copy_field(key == "x", cx);
         }
         if cmd && key == "v" && !shift && !alt && self.field_focused(window) {
             cx.stop_propagation();
@@ -3231,14 +3271,7 @@ impl EntityInputHandler for PdfApp {
         _: &mut Context<Self>,
     ) -> Option<String> {
         // パスワード欄の中身は、IME などの問い合わせにも返さない。
-        let secret = match self.field {
-            Field::Password => true,
-            Field::Sign => self
-                .sign
-                .as_ref()
-                .is_some_and(|f| f.focus == sign_ui::Focus::Password),
-            _ => false,
-        };
+        let secret = self.secret_field();
         let (text, r) = self.active_input()?.text_for_utf16(range);
         *adjusted = Some(r);
         Some(if secret {
@@ -3282,7 +3315,11 @@ impl EntityInputHandler for PdfApp {
                 State::Locked { dialog, .. } => dialog.input().marked_utf16(),
                 _ => None,
             },
-            Field::Text => self.text.edit.as_ref().and_then(|e| e.input.marked_utf16()),
+            Field::Text => self
+                .text
+                .edit
+                .as_ref()
+                .and_then(|e| e.size_input.as_ref().unwrap_or(&e.input).marked_utf16()),
             Field::AnnotText => self
                 .annot
                 .pending
