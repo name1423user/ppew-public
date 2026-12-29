@@ -756,12 +756,8 @@ mod page_ops {
         p.reorder(&[0, 3, 1, 2, 4]).unwrap();
         assert_eq!(
             labels(&p.into_bytes().unwrap()),
-            [
-                range(0, "r", 1),
-                range(1, "D", 1),
-                range(2, "r", 2),
-                range(3, "D", 2)
-            ]
+            // 先頭に足したページは次のページの区切りに入る
+            [range(0, "D", 1), range(2, "r", 1), range(4, "D", 3)]
         );
     }
 

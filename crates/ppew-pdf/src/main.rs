@@ -77,6 +77,7 @@ const TABLE_COPIED: &str = "表をコピーしました";
 const TABLE_UNSURE: &str =
     "表をコピーしました。行や列がずれているかもしれません。貼った先で確かめてください";
 const NOT_TABLE: &str = "選んだ所を表にできません。罫線か隙間で2列以上に分かれる所を選んでください";
+const ERR_FIELD_HELD: &str = "入力中の欄は保存していません。直すか、Esc で取り消してください";
 const ERR_NO_PATH: &str = "パスワード付きの PDF には、まだ注釈を保存できません";
 
 enum State {
@@ -2428,9 +2429,14 @@ impl PdfApp {
     /// 保存。元のファイルは、開いた時点の控えを作ってから、一時ファイルを経て差し替える。
     /// `close` なら保存できたあとで窓を閉じる。
     fn save_then(&mut self, window: &mut Window, close: bool, cx: &mut Context<Self>) {
+        // 入力中の欄の値を受け付けられないときも、ほかの欄と注釈は保存し、その欄は保存していないと出す。
+        let mut held = false;
         if !self.form_commit() {
             cx.notify();
-            return;
+            if self.field != Field::Form {
+                return;
+            }
+            held = true;
         }
         let mode = reader_mode::Mode::from_reader(self.panels.reader);
         if self.saving || !mode.allows_save() || !matches!(self.state, State::Ready(_)) {
@@ -2456,7 +2462,14 @@ impl PdfApp {
         if self.external_now(cx) {
             return;
         }
+        if held {
+            self.error = Some(ERR_FIELD_HELD);
+        }
         if !self.changed() {
+            if held {
+                cx.notify();
+                return;
+            }
             self.annot.status = Some("保存する変更はありません");
             if close {
                 self.close_ok = true;
@@ -2467,6 +2480,10 @@ impl PdfApp {
         }
         self.close_after_save = close;
         self.write_changes(None, window, cx);
+        if held {
+            self.error = Some(ERR_FIELD_HELD);
+            cx.notify();
+        }
     }
 
     /// 印刷（⌘P）: 未保存の変更を含む写しを一時フォルダに書き、閲覧ソフトで開く。元のファイルは書かない。

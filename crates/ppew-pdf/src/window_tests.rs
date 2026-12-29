@@ -649,6 +649,43 @@ fn window_second_save_keeps_the_fields_filled_before_the_first() {
     assert_eq!(values, ["first", "second"]);
 }
 
+#[test]
+fn window_save_keeps_other_fields_when_the_typed_one_is_rejected() {
+    let dir = desk("form-held");
+    let path = dir.join("f.pdf");
+    let field = |name: &str, y: u32| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /MaxLen 5 /Rect [10 {y} 190 {}] /P 3 0 R >>",
+            y + 20
+        )
+    };
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Annots [4 0 R 5 0 R] >>".to_owned(),
+        field("a", 60),
+        field("b", 20),
+    ];
+    std::fs::write(&path, pdf_of(&objs)).unwrap();
+    let file = path.clone();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(path), cx));
+    win.update(|app, window, cx| {
+        let mode = app.edit_mode();
+        app.form.set_text(0, mode, "ok").unwrap();
+        app.form_flush();
+        app.form.active = Some(1);
+        app.form.edit = ppew_ui::line_input::LineInput::new(String::from("too long"));
+        app.field = crate::Field::Form;
+        app.save_annotations(window, cx);
+    });
+    win.settle();
+    assert!(win.read(|v| v.error == Some(crate::ERR_FIELD_HELD) && v.field == crate::Field::Form));
+    let data = std::fs::read(file).unwrap();
+    let info = ppew_pdfcore::form::read_form(&data, &Default::default()).unwrap();
+    let values: Vec<&str> = info.fields.iter().map(|f| f.value.as_str()).collect();
+    assert_eq!(values, ["ok", ""]);
+}
+
 /// 表示の pt の点の、窓の中の位置（1ページ目）。
 fn on_page(win: &Win<PdfApp>, x: f32, y: f32) -> gpui::Point<gpui::Pixels> {
     win.read(|v| {
