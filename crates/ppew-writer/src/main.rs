@@ -1627,9 +1627,21 @@ impl WriterApp {
     fn paste_clipboard(&mut self, plain: bool, cx: &mut Context<Self>) {
         let item = cx.read_from_clipboard();
         let text = item.as_ref().and_then(ClipboardItem::text);
-        let meta = item.as_ref().and_then(ClipboardItem::metadata);
+        let meta = item.as_ref().and_then(ClipboardItem::metadata).cloned();
+        // 文字が無ければ画像（画面の写しなど）。
+        if text.as_deref().is_none_or(str::is_empty) {
+            let image = item.into_iter().flat_map(ClipboardItem::into_entries);
+            let image = image.into_iter().find_map(|e| match e {
+                gpui::ClipboardEntry::Image(i) => Some(i.bytes),
+                _ => None,
+            });
+            if let Some(data) = image {
+                self.act(cx, |t| t.paste_image(data));
+            }
+            return;
+        }
         self.act(cx, |t| {
-            t.paste_item(text.as_deref(), meta.map(String::as_str), plain)
+            t.paste_item(text.as_deref(), meta.as_deref(), plain)
         });
     }
 

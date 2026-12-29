@@ -1665,6 +1665,28 @@ impl TextInput {
         }
     }
 
+    /// クリップボードの画像を入れる（選択があれば置き換える）。入れられなければ理由を知らせる。
+    pub fn paste_image(&mut self, data: Vec<u8>) {
+        self.forget_typing();
+        if !self.allowed() || self.refuse_in_cell() {
+            return;
+        }
+        let img = match ppew_core::image::check_image(data) {
+            Ok(img) => img,
+            Err(why) => {
+                self.notice = Some(why.to_string());
+                return;
+            }
+        };
+        if !self.delete_selection() {
+            return;
+        }
+        let (cx, cy) = crate::image_ui::fit_emu(img.pixels.0, img.pixels.1);
+        let at = self.head;
+        let list = vec![(img.ext.to_string(), img.data.to_vec(), cx, cy)];
+        self.edit_body(|e, _, _| e.insert_images(at, list));
+    }
+
     /// タブ区切りの表の形の文字なら、今の段落の後ろに表として足して `true`。
     fn paste_table(&mut self, text: &str) -> bool {
         let Some(grid) = table_ui::tab_grid(text) else {
@@ -1823,6 +1845,31 @@ mod tests {
         t.select(at(3), at(6));
         assert!(t.edit_document(|e| { e.replace_all("abc", "z", &Default::default()).map(drop) }));
         assert!(!t.has_selection());
+    }
+
+    #[test]
+    fn a_clipboard_image_is_inserted_or_explained() {
+        let mut t = blank();
+        t.paste_image(b"not an image".to_vec());
+        assert!(t.notice.is_some());
+        // 縦長（10x20）の PNG のヘッダ。
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend([0, 0, 0, 10, 0, 0, 0, 20, 8, 2, 0, 0, 0]);
+        t.clear_notice();
+        t.paste_image(png);
+        let sizes: Vec<_> = t
+            .editor()
+            .document()
+            .body
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .flat_map(|p| p.runs.iter().filter_map(|r| r.new_image.as_ref()))
+            .map(|i| i.cx < i.cy)
+            .collect();
+        assert_eq!(sizes, [true]);
     }
 
     #[test]
