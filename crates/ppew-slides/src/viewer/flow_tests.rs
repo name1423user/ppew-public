@@ -1017,6 +1017,40 @@ fn shapes_and_text_can_be_copied_pasted_and_deleted() {
     assert_eq!(app.doc(|d| d.selection.shapes.len()), own);
 }
 
+/// 一覧の ⌘C・⌘X はスライドを写し、前にコピーした図形が代わりに貼られない（208）。
+#[test]
+fn slides_can_be_copied_cut_and_pasted() {
+    let mut app = App::new("slide-clipboard");
+    let slides = |app: &App| app.doc(|d| d.presentation.slides.len());
+    let shapes = |app: &App, i: usize| app.doc(|d| d.presentation.slides[i].shapes.len());
+    let (before, first) = (slides(&app), shapes(&app, 0));
+    let cmd = |k: &str| {
+        if cfg!(target_os = "macos") {
+            format!("cmd-{k}")
+        } else {
+            format!("ctrl-{k}")
+        }
+    };
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Text, cx));
+    app.typ("abc");
+    app.keys(&format!("escape {} escape", cmd("c")));
+    app.press("slide-row-0");
+    app.keys(&format!("{} {}", cmd("c"), cmd("v")));
+    assert_eq!(slides(&app), before + 1);
+    assert_eq!(shapes(&app, 0), first + 1, "図形は貼られない");
+    assert_eq!(shapes(&app, 1), first + 1);
+    app.keys(&cmd("x"));
+    assert_eq!(slides(&app), before);
+    app.keys(&cmd("v"));
+    assert_eq!(slides(&app), before + 1);
+    app.update(|v, _, _| v.save_blocking().unwrap());
+    let pkg = ppew_core::package::open_package(&app.path, &Default::default()).unwrap();
+    let saved = ppew_ooxml::load_presentation(&pkg).unwrap();
+    assert_eq!(saved.slides.len(), before + 1);
+    // 切り取った後は次のスライドを見ているので、その後ろに入る
+    assert_eq!(saved.slides[2].shapes.len(), first + 1);
+}
+
 /// 表は足したら左上のセルからすぐ打て、Tab / Shift+Tab で隣のセルへ移る。
 #[test]
 fn tab_moves_between_table_cells() {

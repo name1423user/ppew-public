@@ -145,8 +145,8 @@ struct Doc {
     cells: Option<(usize, CellRange)>,
     /// 今のスライドのノートの紙（M7-T03）。
     notes_view: Option<notes::NotesView>,
-    /// この資料でコピーした図形と、その時のクリップボードの印。
-    clip: Option<(String, Vec<ppew_core::model::Shape>)>,
+    /// この資料でコピーした図形・スライドと、その時のクリップボードの印。
+    clip: Option<(String, clipboard::Clip)>,
 }
 
 impl Doc {
