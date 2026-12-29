@@ -1009,7 +1009,9 @@ pub fn available(cmd: Command, ctx: &Ctx) -> Result<(), &'static str> {
         Command::Field(Field::RowHeight) if !StructCmd::RowHeight(0.0).enabled(ctx.whole) => {
             Err("列全体・全体の選択では使えません")
         }
-        Command::Field(Field::NumFmt | Field::FontName | Field::FontSize) if ctx.ins.is_none() => {
+        Command::Field(Field::NumFmt | Field::FontName | Field::FontSize | Field::BarSize)
+            if ctx.ins.is_none() =>
+        {
             Err(NOT_EDITABLE)
         }
         Command::FontStep(up) => match ctx.ins.as_ref().map(|i| &i.size) {

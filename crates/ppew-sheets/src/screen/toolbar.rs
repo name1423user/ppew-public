@@ -221,8 +221,33 @@ impl SheetsApp {
                     ))
                 }),
             ))
-            .child(shell::stepper(
-                size,
+            .child(shell::stepper_with(
+                match b.field.as_ref().filter(|f| f.field == Field::BarSize) {
+                    Some(open) => crate::input_children(
+                        button("tb-size")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .border_color(sheet_theme::SELECT_BORDER),
+                        &open.input,
+                        self.field_bounds.clone(),
+                    ),
+                    None => dim(
+                        button("tb-size")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(text(size, 12., theme::TEXT))
+                            .tooltip(shell::tip("文字の大きさ（押して打てる）")),
+                        Command::Field(Field::BarSize),
+                    )
+                    .on_click(self.runner(Command::Field(Field::BarSize), cx)),
+                }
+                .min_w(px(44.))
+                .h_full()
+                .text_size(px(12.))
+                .overflow_hidden()
+                .whitespace_nowrap(),
                 dim(
                     shell::zoom_button("tb-smaller", icon::MINUS, "文字を小さく", APP),
                     Command::FontStep(false),

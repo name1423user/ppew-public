@@ -797,6 +797,13 @@ impl SheetsApp {
             cx.notify();
             return;
         }
+        // 番地の欄の Enter は移る先が見えるようにスクロールする（表の大きさが要る）。
+        if b.address_key(key, vp) {
+            self.pane = Pane::Grid;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         // 右パネルの入力欄が開いている: キーはそこへ（文字は入力の経路へ。セルを消さない）。
         if b.field.is_some() {
             if b.field_key(e.keystroke.key.as_str(), m.shift) {
@@ -1227,6 +1234,7 @@ impl SheetsApp {
     // mutants: untested — window.focus と cx.notify の配線。欄の開き方は format_panel の inspector_* でテスト済み
     fn open_field(&mut self, f: format_panel::Field, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        self.pane = Pane::Grid;
         if let Phase::Ready(b) = &mut self.phase {
             b.open_field(f);
             cx.notify();

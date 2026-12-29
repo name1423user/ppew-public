@@ -6,6 +6,37 @@ use gpui::{Context, MouseButton, div, prelude::*, px};
 use crate::*;
 
 impl SheetsApp {
+    /// 数式バーの左の番地。押すと打てる欄になる。
+    // mutants: untested — GPUI の要素の組み立て（移動は Book::address_key でテスト済み）
+    pub(crate) fn name_box(
+        &self,
+        b: &Book,
+        rect: &crate::ui_layout::Rect,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let el = button("name-box")
+            .flex()
+            .items_center()
+            .size_full()
+            .px_2()
+            .overflow_hidden()
+            .whitespace_nowrap();
+        match b
+            .field
+            .as_ref()
+            .filter(|f| f.field == format_panel::Field::Address)
+        {
+            Some(open) => input_children(
+                el.border_color(theme::SELECT_BORDER),
+                &open.input,
+                self.field_bounds.clone(),
+            ),
+            None => el.child(crate::ui_layout::name_box(rect)).on_click(
+                cx.listener(|v, _, w, cx| v.open_field(format_panel::Field::Address, w, cx)),
+            ),
+        }
+    }
+
     /// 右パネルの入力欄（押すと開く。開いていれば打っている文字とカーソル）。
     // mutants: untested — GPUI の要素とクリックの配線（出す値・混在は Inspect::field_text、開き方は Book::open_field でテスト済み）
     pub(crate) fn field_box(
@@ -21,6 +52,8 @@ impl SheetsApp {
             format_panel::Field::NumFmt => "field-numfmt",
             format_panel::Field::FontName => "field-font",
             format_panel::Field::FontSize => "field-size",
+            format_panel::Field::BarSize => "tb-size",
+            format_panel::Field::Address => "name-box",
             format_panel::Field::ColWidth => "field-col-width",
             format_panel::Field::RowHeight => "field-row-height",
             format_panel::Field::SheetName => "field-sheet-name",

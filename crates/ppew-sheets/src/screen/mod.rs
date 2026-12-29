@@ -370,10 +370,10 @@ impl SheetsApp {
             .child(
                 div()
                     .w(px(NAME_BOX_W))
-                    .px_2()
+                    .h_full()
                     .border_r_1()
                     .border_color(theme::BORDER)
-                    .child(ui_layout::name_box(&rect)),
+                    .child(self.name_box(b, &rect, cx)),
             )
             .child(div().px_2().text_color(theme::TEXT_MUTED).child("fx"))
             .child(
