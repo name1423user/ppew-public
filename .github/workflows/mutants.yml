@@ -76,7 +76,7 @@ jobs:
           python3 - <<'PY'
           import json, os, subprocess
           # 1分割の件数。実測の1件あたりの時間（2026-12-26: core 12秒、ooxml 10秒、pdfcore 30秒、sml はテストが5分）から約3時間になる数。上限は6時間
-          PER_SHARD = {"ppew-core": 800, "ppew-ooxml": 800, "ppew-sml": 80, "ppew-pdfcore": 300, "ppew-wml": 300}
+          PER_SHARD = {"ppew-core": 800, "ppew-ooxml": 800, "ppew-sml": 80, "ppew-pdfcore": 150, "ppew-wml": 300}
           def git(*a):
               return subprocess.run(["git", *a], capture_output=True, text=True, check=True).stdout.split()
           inc = []
@@ -144,8 +144,9 @@ jobs:
           mkdir -p target/mut
           args=(--package "$PKG" --shard "$SHARD/$TOTAL" --no-shuffle --output target/mut)
           for f in $FILES; do args+=(-f "$f"); done
-          # 変異で止まらなくなったテストがメモリを食い尽くすと、ランナーごと落ちて結果が残らない。1プロセス 8GiB で失敗させる
-          if [ "$RUNNER_OS" = "Linux" ]; then ulimit -v 8388608; fi
+          # 変異で止まらなくなったテストがメモリを食い尽くすと、ランナーごと落ちて結果が残らない。
+          # テストの実行だけ1プロセス 3GiB で失敗させる（4つ並んでも 16GiB に収まる。ビルドには掛けない）
+          if [ "$RUNNER_OS" = "Linux" ]; then export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="prlimit --as=3221225472"; fi
           set +e
           cargo mutants "${args[@]}"
           code=$?
