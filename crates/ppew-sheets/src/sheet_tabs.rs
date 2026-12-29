@@ -234,9 +234,11 @@ impl Book {
             return;
         }
         let name = self.sheets[i].0.clone();
+        let mut input = LineInput::new(name.clone());
+        input.select_all();
         self.field = Some(PanelField {
             field: Field::SheetName,
-            input: LineInput::new(name.clone()),
+            input,
             orig: name,
         });
     }
@@ -329,6 +331,7 @@ mod structure_edit_sheets {
             b.click_tab(0, 2);
             let f = b.field.as_ref().map(|f| f.input.text().to_string());
             assert_eq!(f.as_deref(), Some(long.as_str()));
+            assert!(b.field.as_ref().is_some_and(|f| f.input.all_selected()));
             // 変えずに確定: 31 字の上限で断られず、何もせずに閉じる。
             b.commit_field();
             assert!(b.field.is_none() && b.notice.is_none(), "{:?}", b.notice);

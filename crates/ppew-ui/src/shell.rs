@@ -199,6 +199,15 @@ pub fn icon_button(
 /// 数を −／＋ で変える欄。`minus`・`plus` は `zoom_button` に `.on_click` を付けた物。
 /// `value` は単位まで含めた表示（例: 「11 pt」）。範囲の丸めは呼ぶ側。
 pub fn stepper(value: impl Into<SharedString>, minus: Stateful<Div>, plus: Stateful<Div>) -> Div {
+    let value = text(value, 12., theme::TEXT)
+        .min_w(px(44.))
+        .flex()
+        .justify_center();
+    stepper_with(value, minus, plus)
+}
+
+/// `stepper` の値の所を、押して打てる欄などの要素にする。
+pub fn stepper_with(value: impl IntoElement, minus: Stateful<Div>, plus: Stateful<Div>) -> Div {
     div()
         .flex()
         .flex_none()
@@ -210,12 +219,7 @@ pub fn stepper(value: impl Into<SharedString>, minus: Stateful<Div>, plus: State
         .border_color(theme::BORDER)
         .bg(theme::BACKGROUND)
         .child(minus)
-        .child(
-            text(value, 12., theme::TEXT)
-                .min_w(px(44.))
-                .flex()
-                .justify_center(),
-        )
+        .child(value)
         .child(plus)
 }
 

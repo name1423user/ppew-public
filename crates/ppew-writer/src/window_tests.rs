@@ -1957,3 +1957,39 @@ fn a_clicked_picture_is_what_delete_backspace_and_cut_remove() {
     assert!(!has(&a));
     assert_eq!(a.text(), "あい");
 }
+
+#[test]
+fn size_box_in_the_toolbar_changes_only_the_size() {
+    let mut a = App::new("size", "あいう");
+    a.keys("secondary-a");
+    a.press("tb-size");
+    a.typ("20");
+    a.keys("enter");
+    let size = |a: &App| a.para(0).runs[0].size;
+    assert_eq!((a.text().as_str(), size(&a)), ("あいう", Some(40)));
+    // おかしい大きさは断り、Esc で欄をやめても変わらない。本文にも入らない。
+    for bad in ["0", "abc", "99999999999"] {
+        a.press("tb-size");
+        a.typ(bad);
+        a.keys("enter");
+        assert!(
+            a.read(|v| v.prompt.as_ref().is_some_and(|p| p.why.is_some())),
+            "{bad}"
+        );
+        a.keys("escape");
+    }
+    assert_eq!((a.text().as_str(), size(&a)), ("あいう", Some(40)));
+}
+
+#[test]
+fn reopening_find_replaces_the_old_word() {
+    let mut a = App::new("refind", "abc");
+    a.keys("secondary-f");
+    a.typ("ab");
+    a.keys("secondary-f");
+    a.typ("c");
+    assert_eq!(
+        a.read(|v| v.find.as_ref().map(|b| b.find.text().to_string())),
+        Some("c".into())
+    );
+}

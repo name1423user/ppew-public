@@ -3,7 +3,7 @@
 
 use gpui::{point, px};
 
-use crate::format_panel::Field;
+use crate::format_panel::{Field, Mixed};
 use crate::grid::{HDR_H, HDR_W, ROW_H};
 use crate::sheet_view::Book;
 use crate::testkit::Win;
@@ -54,6 +54,66 @@ fn with_book(w: &mut Win<SheetsApp>, f: impl FnOnce(&mut Book)) {
         }
         cx.notify();
     });
+}
+
+/// 道具バーの大きさと数式バーの番地は打てる欄で、打った字はセルに入らない。
+#[test]
+fn size_and_address_boxes_take_typing() {
+    let mut w = open();
+    type_in_a1(&mut w, "x");
+    w.keys("up");
+    w.press("tb-size");
+    w.typ("20");
+    w.keys("enter");
+    assert_eq!(book(&w, |b| b.inspect().unwrap().size), Mixed::Same(20.0));
+    assert_eq!(shown(&w, 0), "x");
+    // おかしい大きさは断って欄は開いたまま、Esc で元の値へ戻る。
+    for bad in ["0", "abc", "99999999999"] {
+        w.press("tb-size");
+        w.typ(bad);
+        w.keys("enter");
+        assert!(
+            book(&w, |b| b.field.is_some() && b.notice.is_some()),
+            "{bad}"
+        );
+        w.keys("escape");
+        assert_eq!(book(&w, |b| b.inspect().unwrap().size), Mixed::Same(20.0));
+    }
+    w.press("name-box");
+    w.typ("a5");
+    w.keys("enter");
+    assert_eq!(
+        book(&w, |b| (b.state.sel, b.field.is_none())),
+        ((4, 0), true)
+    );
+    // 閉じた後のキーは表へ。
+    w.keys("right");
+    assert_eq!(book(&w, |b| b.state.sel), (4, 1));
+    w.press("name-box");
+    w.typ("C3:A1");
+    w.keys("enter");
+    let range = |b: &Book| b.sel.rect(b.state.sel);
+    assert_eq!(
+        book(&w, range),
+        crate::ui_layout::Rect {
+            r0: 0,
+            c0: 0,
+            r1: 2,
+            c1: 2
+        }
+    );
+    for bad in ["zzz", "A0", "A999999", "Sheet1!A1"] {
+        w.press("name-box");
+        w.typ(bad);
+        w.keys("enter");
+        assert!(
+            book(&w, |b| b.field.is_some() && b.notice.is_some()),
+            "{bad}"
+        );
+        assert_eq!(book(&w, |b| b.state.sel), (0, 0), "{bad}");
+        w.keys("escape");
+    }
+    assert_eq!(shown(&w, 0), "x");
 }
 
 /// 道具バーの右端（右の欄のボタン）が、グラフの道具を足した状態でも幅 1280 に収まる。

@@ -9,11 +9,13 @@ use ppew_slides::insert::{ChartPreset, ShapePreset, TABLE_MAX};
 use ppew_slides::inspector::{self as ins, COLORS, FONTS, PanelKind, TableAction};
 use ppew_slides::selection_transform::Align as ShapeAlign;
 use ppew_slides::text_editing::{self as te, Toggle};
+use ppew_ui::button::button;
 use ppew_ui::menu::{menu, menu_anchor, menu_bar, menu_row, menu_scroll, menu_sep};
 use ppew_ui::shell::{self, spacer, text};
 use ppew_ui::{icon, side, theme};
 
 use super::{APP, Menu};
+use crate::viewer::line::LineTarget;
 use crate::viewer::panel::{rgba, single, table_range};
 use crate::viewer::{Doc, Viewer};
 
@@ -155,10 +157,34 @@ impl Viewer {
             Some(f) => format!("書体：{f}"),
             None => "書体：—".to_string(),
         };
-        let size = props.map_or_else(
-            || "— pt".to_string(),
-            |p| format!("{} pt", f64::from(p.size) / 100.0),
+        let now_size = props.map_or_else(String::new, |p| (f64::from(p.size) / 100.0).to_string());
+        let size = props.map_or_else(|| "— pt".to_string(), |_| format!("{now_size} pt"));
+        let typing = matches!(
+            &self.line,
+            Some(line) if matches!(line.target, LineTarget::Size { .. })
         );
+        let size_box = button("tb-size")
+            .flex()
+            .items_center()
+            .justify_center()
+            .min_w(px(44.))
+            .h_full()
+            .text_size(px(12.))
+            .whitespace_nowrap();
+        let size_box = if typing {
+            size_box
+                .border_color(APP.accent)
+                .child(self.line_view("", cx))
+        } else {
+            size_box
+                .child(text(size, 12., theme::TEXT))
+                .tooltip(shell::tip("文字の大きさ（押して打てる）"))
+                .on_click(cx.listener(move |v, _, w, cx| {
+                    v.close_menu(w, cx);
+                    w.focus(&v.focus, cx);
+                    v.open_size(now_size.clone(), cx);
+                }))
+        };
         let align_icon = TEXT_ALIGNS
             .iter()
             .find(|a| state.as_ref().is_some_and(|s| s.align == a.0))
@@ -241,13 +267,15 @@ impl Viewer {
                 }),
             ))
             .child(
-                div().when(off, |d| d.opacity(0.4)).child(shell::stepper(
-                    size,
-                    shell::zoom_button("pt-down", icon::MINUS, "文字を 1pt 小さく", APP)
-                        .on_click(self.runner(Command::Text(TextCmd::Grow(false)), cx)),
-                    shell::zoom_button("pt-up", icon::PLUS, "文字を 1pt 大きく", APP)
-                        .on_click(self.runner(Command::Text(TextCmd::Grow(true)), cx)),
-                )),
+                div()
+                    .when(off, |d| d.opacity(0.4))
+                    .child(shell::stepper_with(
+                        size_box,
+                        shell::zoom_button("pt-down", icon::MINUS, "文字を 1pt 小さく", APP)
+                            .on_click(self.runner(Command::Text(TextCmd::Grow(false)), cx)),
+                        shell::zoom_button("pt-up", icon::PLUS, "文字を 1pt 大きく", APP)
+                            .on_click(self.runner(Command::Text(TextCmd::Grow(true)), cx)),
+                    )),
             )
             .child(dim(shell::icon_button(
                 "tb-bold",

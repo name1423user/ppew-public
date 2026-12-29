@@ -1327,6 +1327,11 @@ impl WriterApp {
         false
     }
 
+    fn open_reader_find(&mut self) {
+        self.reader.find_active = true;
+        self.reader.find.select_all();
+    }
+
     /// 閲覧の検索語が変わった: 当たりを引き直して最初の当たりへ移る。
     fn research(&mut self, cx: &mut Context<Self>) {
         let Some(o) = self.open.as_ref() else { return };
@@ -1549,8 +1554,8 @@ impl WriterApp {
             Command::ReaderSpread => self.reader.spread = !self.reader.spread,
             Command::ReaderZoomIn => self.reader.zoom(true),
             Command::ReaderZoomOut => self.reader.zoom(false),
-            Command::ReaderFind => self.reader.find_active = true,
-            Command::Find if self.reader.on => self.reader.find_active = true,
+            Command::ReaderFind => self.open_reader_find(),
+            Command::Find if self.reader.on => self.open_reader_find(),
             Command::Find => self.open_find(false, cx),
             Command::Replace => self.open_find(true, cx),
             Command::FindOpt(i) => {

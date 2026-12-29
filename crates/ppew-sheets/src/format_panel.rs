@@ -8,10 +8,11 @@ use ppew_sml::{
 };
 use ppew_ui::line_input::LineInput;
 
+use crate::formula_input::whole_ref;
 use crate::render_format::Merge;
 use crate::sheet_view::Book;
 use crate::structure;
-use crate::ui_layout::Rect;
+use crate::ui_layout::{Rect, name_box};
 
 /// 右パネルの表示のために書式を読むセルの数の上限（毎回の描画で読むので）。
 // shortcut: 上限を超えた範囲は先頭から上限までのセルで「混在」を決める。広い範囲の選択が増えたら、元に戻すの歩数をキーに控える。
@@ -121,13 +122,14 @@ impl Inspect {
         match field {
             Field::NumFmt => same(&self.num_fmt),
             Field::FontName => same(&self.font_name),
-            Field::FontSize => match self.size {
+            Field::FontSize | Field::BarSize => match self.size {
                 Mixed::Same(s) if s.fract() == 0.0 => Some(format!("{}", s as i32)),
                 Mixed::Same(s) => Some(s.to_string()),
                 Mixed::Mixed => None,
             },
             // 幅・高さ・フィルターの欄はセルの書式でない（Book::size_field_text・filter_text）。
-            Field::ColWidth
+            Field::Address
+            | Field::ColWidth
             | Field::RowHeight
             | Field::SheetName
             | Field::FilterNum1
@@ -202,6 +204,10 @@ pub enum Field {
     NumFmt,
     FontName,
     FontSize,
+    /// 道具の帯の文字の大きさ（`FontSize` と同じ値・当て方で、欄を出す場所だけが違う）。
+    BarSize,
+    /// 数式バーの左の番地。Enter でそこへ移る（`Book::address_key`）。離れたら移らずに閉じる。
+    Address,
     /// 列の幅（文字数）。
     ColWidth,
     /// 行の高さ（pt）。
@@ -638,12 +644,14 @@ pub fn field_cmd(field: Field, text: &str) -> Result<Option<FormatCmd>, String> 
     Ok(Some(match field {
         Field::NumFmt => FormatCmd::NumCode(t.to_string()),
         Field::FontName => FormatCmd::FontName(t.to_string()),
-        Field::FontSize => FormatCmd::FontSize(
-            t.parse()
+        Field::FontSize | Field::BarSize => FormatCmd::FontSize(
+            half_width(t)
+                .parse()
                 .map_err(|_| "文字の大きさは1〜409の整数にしてください".to_string())?,
         ),
         // 幅・高さは structure::field_cmd。
-        Field::ColWidth
+        Field::Address
+        | Field::ColWidth
         | Field::RowHeight
         | Field::SheetName
         | Field::FilterNum1
@@ -655,6 +663,16 @@ pub fn field_cmd(field: Field, text: &str) -> Result<Option<FormatCmd>, String> 
         | Field::Chart(_)
         | Field::WhatIf(_) => return Ok(None),
     }))
+}
+
+/// 日本語入力のままの全角の英数字・記号を半角に。
+fn half_width(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '！'..='～' => char::from_u32(u32::from(c) - 0xFEE0).unwrap_or(c),
+            _ => c,
+        })
+        .collect()
 }
 
 /// 右パネルの本体（AC-027: 選んだ物の設定だけを出す）。
@@ -769,9 +787,11 @@ impl Book {
 
     /// 右パネルの入力欄を開く（今の値を入れて。混在なら空）。セルの編集は先に確定する。
     pub fn open_field(&mut self, field: Field) {
-        let Some(ins) = self.inspect() else {
+        // 番地は移動だけなので、書式を読めないとき（グラフの選択・閲覧）でも開ける。
+        let ins = self.inspect();
+        if ins.is_none() && field != Field::Address {
             return;
-        };
+        }
         if self.field.as_ref().is_some_and(|f| f.field == field) {
             return;
         }
@@ -782,12 +802,53 @@ impl Book {
         if !self.field_enabled(field) {
             return;
         }
-        let orig = self.field_text(field, &ins).unwrap_or_default();
-        self.field = Some(PanelField {
-            field,
-            input: LineInput::new(orig.clone()),
-            orig,
-        });
+        let orig = match ins {
+            _ if field == Field::Address => name_box(&self.sel.rect(self.state.sel)),
+            Some(ins) => self.field_text(field, &ins).unwrap_or_default(),
+            None => return,
+        };
+        // 開いた時は全部を選ぶ（打てばそのまま置き換わる）。
+        let mut input = LineInput::new(orig.clone());
+        input.select_all();
+        self.field = Some(PanelField { field, input, orig });
+    }
+
+    /// 番地の欄の Enter: 打った番地・範囲へ移る。読めない・表の外なら知らせて欄は開いたまま。
+    /// 扱ったら true。変換中は IME に任せる。
+    pub fn address_key(&mut self, key: &str, vp: (f32, f32)) -> bool {
+        let Some(f) = self.field.as_ref().filter(|f| f.field == Field::Address) else {
+            return false;
+        };
+        if key != "enter" || f.input.is_composing() {
+            return false;
+        }
+        let text = half_width(&f.input.committed());
+        if text.trim().is_empty() {
+            self.field = None;
+            return true;
+        }
+        let Some(r) = whole_ref(&text).filter(|r| r.sheet.is_none()) else {
+            self.notice = Some("番地が読めません（例: A5、A1:C3）".into());
+            return true;
+        };
+        let end = r.b.unwrap_or(r.a);
+        let a = (r.a.row.min(end.row), r.a.col.min(end.col));
+        let z = (r.a.row.max(end.row), r.a.col.max(end.col));
+        // shortcut: 表に出している行と列（使っている所か 200 行 100 列まで）の中だけ。
+        if z.0 >= self.src().rows() || z.1 >= self.src().cols() {
+            self.notice = Some("その番地は表の外です".into());
+            return true;
+        }
+        self.field = None;
+        self.chart_sel = None;
+        self.sel.collapse();
+        let fz = self.panes();
+        let src = &*self.sheets[self.active].1;
+        self.state.select(a.0, a.1, src, vp, fz);
+        if a != z {
+            self.sel.set_end(z);
+        }
+        true
     }
 
     /// 入力欄の値を当てる。当てたか空なら閉じ、読めない・断られたら通知を出して開いたまま。
@@ -796,7 +857,8 @@ impl Book {
             return;
         };
         let text = f.input.committed();
-        if text == f.orig {
+        // 番地は Enter（address_key）でだけ移る。ほかで離れたら閉じるだけ。
+        if text == f.orig || f.field == Field::Address {
             self.field = None;
             return;
         }
