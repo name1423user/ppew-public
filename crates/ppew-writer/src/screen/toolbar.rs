@@ -547,7 +547,7 @@ impl WriterApp {
                     menu_button("tc-rows", icon::TABLE, "行と列", false)
                         .on_click(self.opener(Menu::TableRows, cx)),
                     self.dropdown(Menu::TableRows, 240., cx, |v, mut m, cx| {
-                        for (i, (name, _)) in table_ui::ITEMS.iter().enumerate().take(11) {
+                        for (i, (name, _)) in table_ui::ITEMS.iter().enumerate().take(12) {
                             let name = name.trim_start_matches("表: ");
                             m = m.child(v.command_row(
                                 ("tr", i),
@@ -568,7 +568,7 @@ impl WriterApp {
                         let now = doc.and_then(|d| table_ui::fill_at(d, b, sel));
                         let mut row = div().flex().p(px(4.)).gap(px(8.));
                         let mut rest = vec![];
-                        for (i, (name, cmd)) in table_ui::ITEMS.iter().enumerate().skip(11) {
+                        for (i, (name, cmd)) in table_ui::ITEMS.iter().enumerate().skip(12) {
                             let name = name.trim_start_matches("表: ");
                             let fill = match cmd {
                                 TableCmd::Fill(f) => table_ui::FILLS.get(*f).and_then(|f| f.1),

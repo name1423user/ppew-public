@@ -56,6 +56,7 @@ pub enum TableCmd {
     ColLeft,
     ColRight,
     DeleteCol,
+    DeleteTable,
     /// 右のセルと結合。
     MergeRight,
     /// 下のセルと結合。
@@ -70,13 +71,14 @@ pub enum TableCmd {
 }
 
 /// 右パネルとコマンド検索に並べる操作（名前・操作）。
-pub const ITEMS: [(&str, TableCmd); 19] = [
+pub const ITEMS: [(&str, TableCmd); 20] = [
     ("表: 上に行を追加", TableCmd::RowAbove),
     ("表: 下に行を追加", TableCmd::RowBelow),
     ("表: 行を削除", TableCmd::DeleteRow),
     ("表: 左に列を追加", TableCmd::ColLeft),
     ("表: 右に列を追加", TableCmd::ColRight),
     ("表: 列を削除", TableCmd::DeleteCol),
+    ("表: 表を削除", TableCmd::DeleteTable),
     ("表: 右のセルと結合", TableCmd::MergeRight),
     ("表: 下のセルと結合", TableCmd::MergeDown),
     ("表: 結合を解除", TableCmd::Unmerge),
@@ -352,6 +354,18 @@ pub fn apply(
             return Ok(TableSel { row, col: col + 1 });
         }
         TableCmd::DeleteCol => ed.delete_col(block, col)?,
+        TableCmd::DeleteTable => {
+            // 段落が1つも残らないと打てなくなるので、空の段落に置き換える。
+            let body = &ed.document().body;
+            let bare = !body.iter().any(|b| matches!(b, Block::Paragraph(_)));
+            let with = bare.then(|| Block::Paragraph(Default::default()));
+            ed.apply(Edit::Replace {
+                at: block,
+                remove: 1,
+                with: with.into_iter().collect(),
+            })?;
+            return Ok(sel);
+        }
         TableCmd::MergeRight => ed.merge_cells(block, row, col, 1, 2)?,
         TableCmd::MergeDown => ed.merge_cells(block, row, col, 2, 1)?,
         TableCmd::Unmerge => ed.unmerge_cells(block, row, col)?,
@@ -416,6 +430,16 @@ mod table_ui {
         insert_at(&mut e, 1, 1, 1).unwrap();
         assert!(apply(&mut e, 1, TableSel::default(), TableCmd::DeleteRow).is_err());
         assert!(apply(&mut e, 0, TableSel::default(), TableCmd::RowAbove).is_err());
+    }
+
+    #[test]
+    fn a_table_can_be_deleted_and_undone() {
+        let mut e = ed();
+        let before = e.document().body.clone();
+        apply(&mut e, 1, TableSel::default(), TableCmd::DeleteTable).unwrap();
+        assert_eq!(e.document().body.len(), before.len() - 1);
+        assert!(e.undo());
+        assert_eq!(e.document().body, before);
     }
 
     #[test]

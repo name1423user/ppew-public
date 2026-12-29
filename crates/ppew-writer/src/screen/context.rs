@@ -58,12 +58,12 @@ impl WriterApp {
             }
             if self.table_target().is_some() {
                 items.push(None);
-                // 先頭の6つが行と列の追加・削除。
+                // 先頭の7つが行と列の追加・削除と表の削除。
                 items.extend(
                     table_ui::ITEMS
                         .iter()
                         .enumerate()
-                        .take(6)
+                        .take(7)
                         .map(|(i, (name, _))| Some((*name, Command::Table(i)))),
                 );
             }
