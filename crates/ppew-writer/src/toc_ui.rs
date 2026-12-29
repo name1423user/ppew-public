@@ -2,6 +2,7 @@
 //! ページ番号は配置済みのページ割り（`PageView::page_of_block`）から引く表を、呼ぶ側が作って渡す。
 
 use ppew_wml::edit::{EditError, Editor};
+use std::ops::Range;
 
 /// 目次に入れる見出しの深さ（見出し 1〜3）。
 pub const MAX_LEVEL: u32 = 3;
@@ -16,8 +17,8 @@ pub fn insert(ed: &mut Editor, at: usize, pages: &[u32]) -> Result<usize, EditEr
     ed.insert_toc(at, MAX_LEVEL, &page_lookup(pages))
 }
 
-/// 既にある目次を作り直す。無ければ `Ok(false)`。
-pub fn update(ed: &mut Editor, pages: &[u32]) -> Result<bool, EditError> {
+/// 既にある目次を作り直す。返すのは `Editor::update_toc` と同じ。
+pub fn update(ed: &mut Editor, pages: &[u32]) -> Result<Option<(Range<usize>, usize)>, EditError> {
     ed.update_toc(MAX_LEVEL, &page_lookup(pages))
 }
 
@@ -65,12 +66,12 @@ mod toc_ui {
     #[test]
     fn insert_then_update_uses_page_numbers() {
         let mut e = Editor::new(doc());
-        assert_eq!(update(&mut e, &[]), Ok(false));
+        assert_eq!(update(&mut e, &[]), Ok(None));
         assert_eq!(insert(&mut e, 0, &[1, 1, 2, 3]), Ok(2));
         assert_eq!(e.document().body.len(), 4);
         assert!(texts(&e)[0].contains("はじめに"));
         // 見出しは 2 つ後ろへずれたので、ページ表もそれに合わせる。
-        assert_eq!(update(&mut e, &[1, 1, 2, 7]), Ok(true));
+        assert_eq!(update(&mut e, &[1, 1, 2, 7]), Ok(Some((0..2, 2))));
         assert!(texts(&e)[1].ends_with('7'));
         assert!(e.undo());
     }

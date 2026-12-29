@@ -4,6 +4,7 @@
 
 use gpui::Context;
 use ppew_ui::line_input::LineInput;
+use ppew_wml::cell_edit::CellAt;
 use ppew_wml::edit::Editor;
 use ppew_wml::edit::Pos;
 use ppew_wml::model::PageField;
@@ -75,7 +76,39 @@ impl WriterApp {
             Command::UpdateToc => {
                 let pages = self.page_table();
                 self.act(cx, |t| {
-                    t.edit_document(|e| toc_ui::update(e, &pages).map(|_| ()));
+                    let (cell, head, (a, b)) = (t.cell(), t.head(), t.selection());
+                    let mut done = None;
+                    if t.edit_document(|e| toc_ui::update(e, &pages).map(|d| done = d))
+                        && let Some((old, n)) = done
+                    {
+                        // 見出しの数が変わっても、キャレットと選択はいた段落に付いていく。
+                        let moved = |i: usize| {
+                            if i >= old.end {
+                                i - old.len() + n
+                            } else if i >= old.start {
+                                i.min(old.start + n.saturating_sub(1))
+                            } else {
+                                i
+                            }
+                        };
+                        let pos = |p: Pos| Pos {
+                            block: moved(p.block),
+                            ..p
+                        };
+                        let anchor = if head == a { b } else { a };
+                        match cell {
+                            // セルの中の番号は変わらない。表の位置だけ直す。
+                            Some(c) => {
+                                let c = CellAt {
+                                    block: moved(c.block),
+                                    ..c
+                                };
+                                t.click_in(Some(c), anchor);
+                                t.click(head, true);
+                            }
+                            None => t.select(pos(anchor), pos(head)),
+                        }
+                    }
                 });
             }
             Command::TidyHeadings => self.tidy_scan(cx),

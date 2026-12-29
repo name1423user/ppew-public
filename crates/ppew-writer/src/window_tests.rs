@@ -1308,6 +1308,37 @@ fn typing_after_inserting_a_toc_stays_out_of_the_toc() {
 }
 
 #[test]
+fn updating_a_toc_with_a_new_heading_keeps_the_caret_on_its_paragraph() {
+    let mut a = App::new("toc-grow", "見出し\n本文\n次");
+    let heading = |a: &mut App, block| {
+        let p = a.at(block, 1);
+        a.press_at(p);
+        a.update(|v, _, cx| {
+            v.act(cx, |t| {
+                t.edit_selection(|e, a, b| e.apply_style(a, b, Some("Heading1")));
+            });
+        });
+    };
+    heading(&mut a, 0);
+    a.update(|v, w, cx| v.run_command(Command::InsertToc, w, cx));
+    a.settle();
+    heading(&mut a, 3);
+    let p = a.at(2, 1);
+    a.press_at(p);
+    a.update(|v, w, cx| v.run_command(Command::UpdateToc, w, cx));
+    a.settle();
+    assert_eq!(
+        a.head(),
+        Pos {
+            block: 3,
+            offset: 1
+        }
+    );
+    a.typ("x");
+    assert!(a.text().contains("本x文"), "{:?}", a.text());
+}
+
+#[test]
 fn menu_keys_close_the_window_after_saving() {
     let mut app = App::new("menu-keys", "あ");
     let p = app.at(0, 1);
