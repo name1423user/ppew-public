@@ -62,6 +62,7 @@ fn single_cell_formulas_survive_save_and_reopen() {
         ("=SUMPRODUCT(ISNUMBER(C2:C13)*C2:C13)", "78", false),
         ("=SUMPRODUCT(1/COUNTIF(C2:C13,C2:C13))", "12", false),
         ("=SUMPRODUCT((MOD(C2:C13,2)=0)*C2:C13)", "42", false),
+        ("=SUMPRODUCT(--ISBLANK(C2:C15))", "2", false),
         (
             "=SUMPRODUCT(--ISNUMBER(SEARCH(\"a\",B2:B13)),C2:C13)",
             "78",
