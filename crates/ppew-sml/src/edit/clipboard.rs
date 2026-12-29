@@ -544,7 +544,11 @@ impl Workbook {
             let s = cell.get_style();
             let frozen = self.frozen.get(&(from_sheet, sr, sc)).cloned();
             // 値だけの貼り付けではエラーもエラーのまま
-            let value = self.typed_value(from_sheet, sr, sc);
+            // 循環の `#CIRC!` は定数にすると Excel に無い値が残るので、Excel と同じく 0
+            let value = match self.typed_value(from_sheet, sr, sc) {
+                Value::Error(e) if e == "#CIRC!" => Value::Number(0.0),
+                v => v,
+            };
             for ty in 0..tiles.0 as i32 {
                 for tx in 0..tiles.1 as i32 {
                     let (r, c) = (sr + dr + ty * h, sc + dc + tx * w);

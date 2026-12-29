@@ -83,6 +83,7 @@ pub(crate) fn read(
                 Value::Number(n) if input.starts_with('=') => n.to_string(),
                 Value::Text(t) if input.starts_with('=') => format!("'{t}"),
                 Value::Bool(b) if input.starts_with('=') => b.to_string().to_uppercase(),
+                Value::Error(e) if input.starts_with('=') && e == "#CIRC!" => "0".into(),
                 Value::Error(e) if input.starts_with('=') => e,
                 Value::Empty if input.starts_with('=') => String::new(),
                 // 数・日付・式に読めそうな文字（"001"・"1/2" など）は文字のまま入れる。

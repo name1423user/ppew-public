@@ -386,17 +386,18 @@ fn add_extras(wb: &Workbook, base: Vec<u8>) -> Result<Vec<u8>, SaveError> {
     save_xlsx_preserving(&base, &b)
 }
 
-/// `t="e"` の `#CIRC!` のマスを、数の 0 にする。
-fn zero_circ(xml: &str) -> String {
+/// `#CIRC!` のマス（`t="e"`）を、値の無いマスにする。値だけの貼り付けで残った定数は 0。
+fn drop_circ(xml: &str) -> String {
     let mut parts = xml.split("<v>#CIRC!</v>");
     let mut out = parts.next().unwrap_or_default().to_string();
     for rest in parts {
-        if let Some(c) = out.rfind("<c ")
-            && let Some(t) = out[c..].find(" t=\"e\"")
-        {
+        let c = out.rfind("<c ").unwrap_or(0);
+        if let Some(t) = out[c..].find(" t=\"e\"") {
             out.replace_range(c + t..c + t + 6, "");
         }
-        out.push_str("<v>0</v>");
+        if !out[c..].contains("<f") {
+            out.push_str("<v>0</v>");
+        }
         out.push_str(rest);
     }
     out
@@ -415,7 +416,7 @@ fn fix_new_formulas(wb: &Workbook, out: Vec<u8>) -> Result<Vec<u8>, SaveError> {
         .worksheets
         .iter()
         .any(|w| w.shared_formulas.iter().any(|f| f.contains("_x")));
-    // IronCalc の循環の値 `#CIRC!` は Excel に無いので 0 にする
+    // IronCalc の循環の値 `#CIRC!` は Excel に無いので書かない
     let circ = wb.model.workbook.worksheets.iter().any(|w| {
         w.sheet_data.cells().any(|(_, _, c)| {
             matches!(
@@ -496,7 +497,7 @@ fn fix_new_formulas(wb: &Workbook, out: Vec<u8>) -> Result<Vec<u8>, SaveError> {
         }
         new.push_str(&xml[pos..]);
         if circ {
-            new = zero_circ(&new);
+            new = drop_circ(&new);
         }
         if new != xml {
             changes.insert(path, new.into_bytes());
@@ -729,10 +730,10 @@ fn render_cell(
                 FormulaValue::Number(n) => value(&f, "", &n.to_string()),
                 FormulaValue::Boolean(b) => value(&f, " t=\"b\"", if *b { "1" } else { "0" }),
                 FormulaValue::Text(t) => value(&f, " t=\"str\"", t),
-                // `#CIRC!` は Excel に無い値。Excel が循環の式に残すのと同じ 0 を書く
+                // `#CIRC!` は Excel に無い値。値を書かなければ、開く側が計算する
                 FormulaValue::Error {
                     ei: Error::CIRC, ..
-                } => value(&f, "", "0"),
+                } => format!("<c r=\"{r}\"{s}>{f}</c>"),
                 FormulaValue::Error { ei, .. } => value(&f, " t=\"e\"", &ei.to_string()),
             }
         }
@@ -923,15 +924,26 @@ fn refresh_formula_values(
                 FormulaValue::Number(n) => ("", n.to_string()),
                 FormulaValue::Boolean(b) => ("b", (if *b { "1" } else { "0" }).to_string()),
                 FormulaValue::Text(t) => ("str", t.clone()),
+                // 循環の式は値を消す（`#CIRC!` は Excel に無い）
                 FormulaValue::Error {
                     ei: Error::CIRC, ..
-                } => ("", "0".to_string()),
+                } => ("", String::new()),
                 FormulaValue::Error { ei, .. } => ("e", ei.to_string()),
             };
             // 中身の無い `<v/>` は空文字（値が同じなら書き直さない）
             let old_v = span
                 .map(|(_, a, b)| &body[a..b])
                 .or_else(|| body.contains("<v/>").then_some(""));
+            let circ = matches!(
+                v,
+                FormulaValue::Error {
+                    ei: Error::CIRC,
+                    ..
+                }
+            );
+            if circ && old_v.is_none() {
+                continue;
+            }
             let same_num =
                 |o: &str| ty.is_empty() && o.parse::<f64>().ok() == text.parse::<f64>().ok();
             if old_ty == ty
@@ -944,7 +956,7 @@ fn refresh_formula_values(
             if has_value && keep(row, col) {
                 continue;
             }
-            (ty, v_elem(&text))
+            (ty, if circ { String::new() } else { v_elem(&text) })
         };
         let mut new_tag = tag.to_string();
         if let Some(k) = new_tag.find(" t=\"") {

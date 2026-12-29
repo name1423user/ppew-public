@@ -1241,9 +1241,8 @@ mod circ_save_tests {
         ] {
             let xml = parts(&out);
             assert!(!xml.contains("#CIRC!") && !xml.contains("t=\"e\""), "{xml}");
-            // 開き直して循環の式が計算し直されれば、また循環と分かる
-            let mut back = crate::open_bytes(&out).unwrap();
-            back.set_input(0, 2, 2, "=A2+0").unwrap();
+            // 開き直しても循環と分かる
+            let back = crate::open_bytes(&out).unwrap();
             assert_eq!(back.circular_cells().len(), 2);
         }
     }
