@@ -424,12 +424,12 @@ pub(super) fn parse_para_props(ppr: &Node) -> ParaProps {
             };
             Some((border, num(n, "space").unwrap_or(0).min(31)))
         };
-        p.borders = ParaBorders {
+        p.borders = Some(Box::new(ParaBorders {
             top: side(&["top"]),
             bottom: side(&["bottom"]),
             left: side(&["left", "start"]),
             right: side(&["right", "end"]),
-        };
+        }));
     }
     let tabs = ppr.child("tabs").into_iter().flat_map(|t| &t.children);
     p.tabs = tabs
@@ -784,6 +784,11 @@ fn run_props(rpr: &Node, run: &mut Run) {
         .and_then(|u| u.attr("val"))
         .is_some_and(|v| v != "none");
     run.strike = rpr.flag("strike") || rpr.flag("dstrike");
+    run.highlight = rpr
+        .child("highlight")
+        .and_then(|h| h.attr("val"))
+        .and_then(|v| HIGHLIGHTS.iter().find(|h| h.0 == v))
+        .map(|h| h.0);
     run.hidden = rpr.flag("vanish");
     run.vert_align = rpr.child("vertAlign").and_then(|v| match v.attr("val")? {
         "superscript" => Some(VertAlign::Superscript),

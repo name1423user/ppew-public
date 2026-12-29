@@ -32,7 +32,10 @@ fn default_spacing_and_paragraph_border_are_drawn() {
     let back = load_docx_bytes(bytes).unwrap();
     assert_eq!(back.default_para.after, Some(400));
     let body = layout_body(&back);
-    assert_eq!(body.glyphs[0].as_ref().map(|g| g.para.fmt.space_after), Some(20.0));
+    assert_eq!(
+        body.glyphs[0].as_ref().map(|g| g.para.fmt.space_after),
+        Some(20.0)
+    );
     let pages = paginate_body(&body);
     let drawn = page_display(&body, &pages[0]);
     let lines = drawn

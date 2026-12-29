@@ -378,7 +378,8 @@ pub struct ParaProps {
     /// タブ位置（`w:tabs`）。`Clear` は同じ位置の継承した指定を消す印。
     pub tabs: Vec<TabStop>,
     /// 段落の罫線（`w:pBdr`。表示だけに使い、保存では元の XML が残る）。
-    pub borders: ParaBorders,
+    /// 罫線のある段落は少ないので箱に入れる（段落を大きくしない）。
+    pub borders: Option<Box<ParaBorders>>,
 }
 
 /// 段落の上下左右の罫線。`None` は指定なし（スタイルから継承）。
@@ -458,17 +459,19 @@ impl ParaProps {
                 tabs.extend_from_slice(&self.tabs);
                 tabs
             },
-            borders: {
-                let side = |own: &Option<(Border, u32)>, base: &Option<(Border, u32)>| {
-                    own.clone().or_else(|| base.clone())
-                };
-                let (a, b) = (&self.borders, &base.borders);
-                ParaBorders {
-                    top: side(&a.top, &b.top),
-                    bottom: side(&a.bottom, &b.bottom),
-                    left: side(&a.left, &b.left),
-                    right: side(&a.right, &b.right),
+            borders: match (&self.borders, &base.borders) {
+                (Some(a), Some(b)) => {
+                    let side = |own: &Option<(Border, u32)>, base: &Option<(Border, u32)>| {
+                        own.clone().or_else(|| base.clone())
+                    };
+                    Some(Box::new(ParaBorders {
+                        top: side(&a.top, &b.top),
+                        bottom: side(&a.bottom, &b.bottom),
+                        left: side(&a.left, &b.left),
+                        right: side(&a.right, &b.right),
+                    }))
                 }
+                (a, b) => a.clone().or_else(|| b.clone()),
             },
         }
     }
@@ -524,6 +527,26 @@ pub struct NumRef {
     pub level: u32,
 }
 
+/// `w:highlight` の名前と色（`RRGGBB`）。
+pub const HIGHLIGHTS: [(&str, &str); 16] = [
+    ("yellow", "FFFF00"),
+    ("green", "00FF00"),
+    ("cyan", "00FFFF"),
+    ("magenta", "FF00FF"),
+    ("blue", "0000FF"),
+    ("red", "FF0000"),
+    ("darkBlue", "000080"),
+    ("darkCyan", "008080"),
+    ("darkGreen", "008000"),
+    ("darkMagenta", "800080"),
+    ("darkRed", "800000"),
+    ("darkYellow", "808000"),
+    ("darkGray", "808080"),
+    ("lightGray", "C0C0C0"),
+    ("black", "000000"),
+    ("white", "FFFFFF"),
+];
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Run {
     pub text: String,
@@ -544,6 +567,8 @@ pub struct Run {
     pub size: Option<u32>,
     /// ランに直接指定した文字色（`w:color`、`RRGGBB`）。
     pub color: Option<String>,
+    /// 蛍光ペン（`w:highlight w:val`。名前は `HIGHLIGHTS` のもの）。
+    pub highlight: Option<&'static str>,
     /// 脚注・文末脚注の参照（`w:footnoteReference`・`w:endnoteReference`）。`id` は `Footnote::id` と対応。
     pub note_ref: Option<NoteRef>,
     /// 保存で新しく足す行内画像（WR-M5-1c）。読み込んだ画像は入らない（`Document::images`）。

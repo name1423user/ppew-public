@@ -17,9 +17,11 @@ use ppew_core::model::Color;
 
 use crate::cell_edit::CellAt;
 use crate::fields::{substitute, value_at};
+use crate::model::HIGHLIGHTS;
 use crate::model::{
-    Align, Block as DocBlock, Document, Face, Field, FieldMark, HeaderFooter, HeaderFooterKind,
-    HeaderFooterScope, Border, ParaBorders, ParaProps, Paragraph, Run, Section, SectionBreak, Style, Table, VertAlign, Wrap,
+    Align, Block as DocBlock, Border, Document, Face, Field, FieldMark, HeaderFooter,
+    HeaderFooterKind, HeaderFooterScope, ParaBorders, ParaProps, Paragraph, Run, Section,
+    SectionBreak, Style, Table, VertAlign, Wrap,
 };
 use crate::notes::display_numbers;
 use crate::pagination::{
@@ -90,7 +92,7 @@ pub struct BodyLayout {
     /// `glyphs` と同じ並び。下線・取り消し線・画像の代わりの文字のある段落だけ、本文のバイトごとの指定。
     pub decorations: Vec<Option<Vec<Decoration>>>,
     /// `glyphs` と同じ並び（足りない分は `None`）。罫線のある段落だけ。
-    borders: Vec<Option<ParaBorders>>,
+    borders: Vec<Option<Box<ParaBorders>>>,
     pub notes: Vec<Note>,
     /// `notes` と同じ並びの脚注の本文。
     pub note_glyphs: Vec<GlyphLayout>,
@@ -573,7 +575,7 @@ fn layout_pass(
                 decorations.push(decoration_bytes(&runs));
                 let b = para_props(doc, p, st.as_ref(), None).borders;
                 borders.resize(glyphs.len(), None);
-                borders.push((b != ParaBorders::default()).then_some(b));
+                borders.push(b);
                 let para = blocks.len();
                 blocks.push(Block::Para(l.para.clone()));
                 glyphs.push(Some(l));
@@ -1331,7 +1333,10 @@ fn layout_table(
         })
         .collect();
     let merges = t.merge_map();
-    let style = l.style.as_deref().and_then(|id| doc.resolve_style(Some(id)));
+    let style = l
+        .style
+        .as_deref()
+        .and_then(|id| doc.resolve_style(Some(id)));
     let fills: HashMap<_, _> = l.fills.iter().map(|f| ((f.0, f.1), &f.2)).collect();
     let mut rows = vec![];
     // shortcut: 縦に結合したセルの脚注は、結合の先頭の行のページに置く。
@@ -1379,18 +1384,17 @@ fn layout_table(
                     let number = (!nested)
                         .then(|| numbers.get(&(ri, ci, block)).cloned())
                         .flatten();
-                    let (mut para, found) =
-                        cell_para(
-                            fonts,
-                            doc,
-                            block,
-                            p,
-                            number,
-                            inner,
-                            view,
-                            notes,
-                            style.as_ref(),
-                        );
+                    let (mut para, found) = cell_para(
+                        fonts,
+                        doc,
+                        block,
+                        p,
+                        number,
+                        inner,
+                        view,
+                        notes,
+                        style.as_ref(),
+                    );
                     para.nested = nested;
                     row_notes.extend(found.into_iter().map(|gl| (ri, gl)));
                     para
@@ -1622,6 +1626,9 @@ fn table_items(
                 if let Some(m) = mark.lines.first() {
                     push_line(out, m, l.x + x, l.top + lg.baseline - m.baseline);
                 }
+            }
+            if let (Some(deco), Some(r)) = (&p.decorations, p.gl.para.ranges.get(l.line)) {
+                push_highlights(out, lg, r.start, deco, (l.x, l.top, l.height));
             }
             push_line(out, lg, l.x, l.top);
             let Some(r) = p.gl.para.ranges.get(l.line) else {
@@ -2226,7 +2233,13 @@ fn column_items(
             push_line(out, lg, x0 + lx, line_top + first.baseline - lg.baseline);
         }
         if let Some(Some(b)) = body.borders.get(*block) {
-            let height: f32 = gl.para.heights.get(lines.clone()).into_iter().flatten().sum();
+            let height: f32 = gl
+                .para
+                .heights
+                .get(lines.clone())
+                .into_iter()
+                .flatten()
+                .sum();
             let left = x0 + gl.para.fmt.indent_left;
             let right = x0 + g.column_width() - gl.para.fmt.indent_right;
             let ends = (lines.start == 0, lines.end >= gl.lines.len());
@@ -2240,6 +2253,12 @@ fn column_items(
                     if let Some(m) = mark.lines.first() {
                         push_line(out, m, x + nx, line_top + lg.baseline - m.baseline);
                     }
+                }
+                if let (Some(Some(deco)), Some(r)) =
+                    (body.decorations.get(*block), gl.para.ranges.get(j))
+                {
+                    let at = (x, line_top, gl.para.heights[j]);
+                    push_highlights(out, lg, r.start, deco, at);
                 }
                 push_line(out, lg, x, line_top);
                 if let (Some(Some(deco)), Some(r)) =
@@ -2298,6 +2317,8 @@ pub struct Decoration {
     strike: bool,
     /// Markdown の画像の代わりの文字（枠で囲む）。
     image: bool,
+    /// 蛍光ペンの名前。
+    highlight: Option<&'static str>,
 }
 
 fn decoration_bytes(runs: &[Run]) -> Option<Vec<Decoration>> {
@@ -2305,6 +2326,7 @@ fn decoration_bytes(runs: &[Run]) -> Option<Vec<Decoration>> {
         underline: r.underline,
         strike: r.strike,
         image: r.md_link.as_ref().is_some_and(|l| l.image),
+        highlight: r.highlight,
     };
     runs.iter()
         .any(|r| of(r) != Decoration::default())
@@ -2313,6 +2335,40 @@ fn decoration_bytes(runs: &[Run]) -> Option<Vec<Decoration>> {
                 .flat_map(|r| std::iter::repeat_n(of(r), r.text.len()))
                 .collect()
         })
+}
+
+/// 蛍光ペンの下地。字より先に積む（PDF にも出る `Fill`）。
+/// shortcut: 縦書き・脚注・ヘッダーは出さない。
+fn push_highlights(
+    out: &mut Vec<DisplayItem>,
+    line: &LineGlyphs,
+    line_start: usize,
+    deco: &[Decoration],
+    (x, top, height): (f32, f32, f32),
+) {
+    let mut at = line_start;
+    for r in &line.runs {
+        let mut spans: Vec<(&str, f32, f32)> = vec![];
+        for g in &r.glyphs {
+            let Some(name) = deco.get(at + g.text_range.start).and_then(|d| d.highlight) else {
+                continue;
+            };
+            match spans.last_mut() {
+                Some(s) if s.0 == name && (g.x - s.2).abs() < 0.5 => s.2 = g.x + g.advance,
+                _ => spans.push((name, g.x, g.x + g.advance)),
+            }
+        }
+        for (name, x0, x1) in spans {
+            let color = HIGHLIGHTS.iter().find(|h| h.0 == name);
+            if let Some(color) = color.and_then(|h| parse_color(h.1)) {
+                out.push(DisplayItem::Fill {
+                    path: rect(x + x0, top, x1 - x0, height),
+                    paint: Paint::Solid(color),
+                });
+            }
+        }
+        at += r.text.len();
+    }
 }
 
 /// 文字の下線・取り消し線（色は文字色）と、画像の代わりの文字の枠。
