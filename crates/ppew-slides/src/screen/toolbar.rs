@@ -16,6 +16,7 @@ use ppew_ui::{icon, side, theme};
 use super::{APP, Menu};
 use crate::viewer::line::LineTarget;
 use crate::viewer::panel::{rgba, single, table_range};
+use crate::viewer::text::text_targets;
 use crate::viewer::{Doc, Viewer};
 
 /// この幅より狭い窓では検索の窓を縮める。
@@ -43,15 +44,9 @@ fn text_state(doc: &Doc) -> Option<TextState> {
             ed.current_props(&doc.presentation),
         ),
         None => {
-            let (target, body) = doc.selection.shapes.iter().find_map(|&i| {
-                let t = TextTarget {
-                    shape: ShapeAddr::top(doc.current, i),
-                    cell: None,
-                };
-                let body = text_body(&doc.presentation, &t).filter(|b| !b.paragraphs.is_empty())?;
-                Some((t.clone(), body))
-            })?;
-            (target, 0, te::props_at(body, TextPos::default()))
+            let target = text_targets(doc).into_iter().next()?;
+            let props = te::props_at(text_body(&doc.presentation, &target)?, TextPos::default());
+            (target, 0, props)
         }
     };
     let para = text_body(&doc.presentation, &target).and_then(|b| b.paragraphs.get(at));

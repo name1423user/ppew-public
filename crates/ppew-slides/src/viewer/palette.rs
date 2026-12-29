@@ -3,7 +3,7 @@
 //! 一覧・使えるかどうかは `ppew_slides::command_palette`、検索と一覧の描画は `ppew_ui::command_palette`。実行は道具バー・右パネルのボタンと同じ関数を呼ぶ。
 
 use gpui::{ClipboardItem, Context, Deferred, Window, div, prelude::*};
-use ppew_core::edit::{Format, ShapeAddr, TextTarget, text_body};
+use ppew_core::edit::{Format, ShapeAddr};
 use ppew_core::model::Color;
 use ppew_core::search;
 use ppew_slides::command_palette::{self as cp, Command, Ctx, Palette, TextCmd};
@@ -13,18 +13,11 @@ use ppew_ui::icon;
 use ppew_ui::quick::{self, Quick};
 
 use super::line::{Line, LineTarget};
-use super::text::TextAction;
+use super::text::{TextAction, text_targets};
 use super::{Doc, Phase, Viewer};
 
 fn has_text(doc: &Doc) -> bool {
-    doc.text.is_some()
-        || doc.selection.shapes.iter().any(|&i| {
-            let t = TextTarget {
-                shape: ShapeAddr::top(doc.current, i),
-                cell: None,
-            };
-            text_body(&doc.presentation, &t).is_some_and(|b| !b.paragraphs.is_empty())
-        })
+    doc.text.is_some() || !text_targets(doc).is_empty()
 }
 
 impl Viewer {

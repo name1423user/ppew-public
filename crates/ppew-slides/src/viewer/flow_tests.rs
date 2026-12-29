@@ -1079,6 +1079,44 @@ fn pasted_tab_separated_text_becomes_a_table() {
     assert_eq!(cells, ["a", "b", "c", ""]);
 }
 
+/// 表のマスを複数選んでも文字の書式が効く（60）。
+#[test]
+fn text_format_applies_to_the_selected_cells() {
+    let mut app = App::new("cells-bold");
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Table { rows: 2, cols: 2 }, cx));
+    app.typ("a");
+    app.keys("tab");
+    app.typ("b");
+    app.keys("escape");
+    app.update(|v, _, _| {
+        let Phase::Ready(doc) = &mut v.phase else {
+            panic!("開いていない");
+        };
+        let i = doc.selection.shapes[0];
+        let range = ppew_core::edit::CellRange {
+            first: (0, 0),
+            last: (0, 1),
+        };
+        doc.cells = Some((i, range));
+    });
+    app.keys(if cfg!(target_os = "macos") {
+        "cmd-b"
+    } else {
+        "ctrl-b"
+    });
+    let bold = app.doc(|d| {
+        let ShapeKind::Table(t) = &d.slide().unwrap().shapes.last().unwrap().kind else {
+            panic!("表ではない");
+        };
+        t.rows[0]
+            .cells
+            .iter()
+            .map(|c| c.text.paragraphs[0].runs[0].props.bold)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(bold, [true, true]);
+}
+
 /// 表は足したら左上のセルからすぐ打て、Tab / Shift+Tab で隣のセルへ移る。
 #[test]
 fn tab_moves_between_table_cells() {

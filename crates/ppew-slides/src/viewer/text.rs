@@ -18,8 +18,9 @@ use ppew_core::edit::{
     EditError, Format, Op, ShapeAddr, TextPos, TextTarget, UNDO_LIMIT, text_body,
 };
 use ppew_core::layout::{TextBoxLayout, TextRect, invert, layout_text_box, mul, transform_point};
-use ppew_core::model::{Align, ShapeKind};
+use ppew_core::model::{Align, ShapeKind, TextBody};
 use ppew_slides::canvas::paint::{MARGIN, slide_rect};
+use ppew_slides::inspector::bounds;
 use ppew_slides::slide_ops::Effect;
 use ppew_slides::text_editing::{
     self as te, EditCtx, KeyCommand, Move, TextEditor, Toggle, key_command,
@@ -55,6 +56,35 @@ pub(super) enum TextAction {
     Align(Align),
     /// 大きさを1pt上げる（真）・下げる。
     Grow(bool),
+}
+
+/// 図形を選んでいるときに書式が効く文字: 選んだ図形の本文。表でセルを選んでいれば、その各セル。
+pub(super) fn text_targets(doc: &Doc) -> Vec<TextTarget> {
+    let shape = |i: usize| ShapeAddr::top(doc.current, i);
+    let all: Vec<TextTarget> = match &doc.cells {
+        Some((i, r)) if doc.selection.shapes == [*i] => {
+            let (r0, c0, r1, c1) = bounds(*r);
+            (r0..=r1)
+                .flat_map(|r| (c0..=c1).map(move |c| (r, c)))
+                .map(|cell| TextTarget {
+                    shape: shape(*i),
+                    cell: Some(cell),
+                })
+                .collect()
+        }
+        _ => doc
+            .selection
+            .shapes
+            .iter()
+            .map(|&i| TextTarget {
+                shape: shape(i),
+                cell: None,
+            })
+            .collect(),
+    };
+    all.into_iter()
+        .filter(|t| text_body(&doc.presentation, t).is_some_and(|b| !b.paragraphs.is_empty()))
+        .collect()
 }
 
 /// 図形の文字・セルの枠を配置する（キャッシュがあればそれ）。
@@ -541,46 +571,45 @@ impl Viewer {
             return;
         };
         let pres = &doc.presentation;
-        // 選んだ図形のうち文字のあるものへ。図形ごとに別の文字なので、同じ資料から作ってまとめて当ててよい。
-        let ops: Vec<Op> = doc
-            .selection
-            .shapes
+        // 文字のあるものへ。それぞれ別の文字なので、同じ資料から作ってまとめて当ててよい。
+        let targets = text_targets(doc);
+        // 切り替えは先頭に合わせる（付いた物と付いていない物が入れ替わらないように）。
+        let first = targets.first().and_then(|t| text_body(pres, t));
+        let toggled = match (
+            &action,
+            first.and_then(|b| te::props_at(b, TextPos::default())),
+        ) {
+            (TextAction::Toggle(w), Some(p)) => Some(te::toggled(&p, *w)),
+            _ => None,
+        };
+        let bulleted = |b: &TextBody| b.paragraphs.first().is_some_and(|p| p.bullet.is_some());
+        let bullet_on = first.is_some_and(bulleted);
+        let ops: Vec<Op> = targets
             .iter()
-            .map(|&i| TextTarget {
-                shape: ShapeAddr::top(doc.current, i),
-                cell: None,
-            })
-            .filter(|t| text_body(pres, t).is_some_and(|b| !b.paragraphs.is_empty()))
             .filter_map(|t| {
                 if let TextAction::Align(a) = action {
-                    return Some(te::align_ops(pres, &t, 0..usize::MAX, a));
+                    return Some(te::align_ops(pres, t, 0..usize::MAX, a));
                 }
                 match &action {
-                    TextAction::Set(f) => te::format_whole_op(pres, &t, f),
-                    TextAction::Toggle(w) => te::toggle_whole_op(pres, &t, *w),
-                    TextAction::Bullet => te::bullet_whole_op(pres, &t),
+                    TextAction::Set(f) => te::format_whole_op(pres, t, f),
+                    TextAction::Toggle(_) => te::format_whole_op(pres, t, toggled.as_ref()?),
+                    TextAction::Bullet if text_body(pres, t).map(bulleted) != Some(bullet_on) => {
+                        return None;
+                    }
+                    TextAction::Bullet => te::bullet_whole_op(pres, t),
                     TextAction::Align(_) => return None,
                     TextAction::Grow(up) => {
-                        let cur = text_body(pres, &t)
+                        let cur = text_body(pres, t)
                             .and_then(|b| te::props_at(b, TextPos::default()))
                             .unwrap_or_default()
                             .size;
-                        te::format_whole_op(pres, &t, &Format::Size(te::step_size(cur, *up)))
+                        te::format_whole_op(pres, t, &Format::Size(te::step_size(cur, *up)))
                     }
                 }
                 .ok()
                 .map(|op| vec![op])
             })
             .flatten()
-            .collect();
-        let targets: Vec<TextTarget> = doc
-            .selection
-            .shapes
-            .iter()
-            .map(|&i| TextTarget {
-                shape: ShapeAddr::top(doc.current, i),
-                cell: None,
-            })
             .collect();
         let changed = !ops.is_empty();
         self.edit(ops, cx);
