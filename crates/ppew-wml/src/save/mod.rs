@@ -159,7 +159,7 @@ pub fn save_edited_with(
     }
     comments::save_comments(&mut cx, ed, pkg, &mut main_xml)?;
     parts::headers_footers(&mut cx, ed, pkg)?;
-    parts::footnotes(&mut cx, ed, pkg, main_xml.as_deref())?;
+    parts::footnotes(&mut cx, ed, pkg, &mut main_xml)?;
     if let Some(x) = main_xml {
         changes.insert(main.clone(), x);
     }
