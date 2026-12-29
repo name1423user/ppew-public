@@ -1256,7 +1256,6 @@ impl<'a> Writer<'a> {
         let mut used_rids = HashSet::new();
         let mut list = Vec::new();
         let mut final_ids = Vec::new();
-        let mut orig_of_new: HashMap<u32, Option<u32>> = HashMap::new();
         for part in order {
             let key = part_key(part);
             let existing = by_part.get(&key).and_then(|rid| {
@@ -1270,7 +1269,6 @@ impl<'a> Writer<'a> {
                     next_id = next_id.saturating_add(1);
                     let rid = self.add_internal_rel(&main, REL_SLIDE, part)?;
                     let el = El::new("p:sldId").with("id", next_id).with("r:id", &rid);
-                    orig_of_new.insert(next_id, final_ids.last().copied());
                     (rid, el)
                 }
             };
@@ -1312,7 +1310,7 @@ impl<'a> Writer<'a> {
                 e.name != "p:sldId" && e.attr("r:id").is_some_and(|r| removed_rids.contains(r))
             });
         }
-        fix_sections(&mut root, &final_ids, &orig_of_new);
+        fix_sections(&mut root, &final_ids);
         self.out.insert(
             main,
             Doc {
@@ -1629,9 +1627,9 @@ fn fix_timing(root: &mut El, ids: &HashSet<String>) {
 }
 
 /// セクション（`p14:sectionLst`）の中のスライドの番号を、新しい並び `ids` に合わせる。
-/// 各スライドは元のセクションに、新しいスライドは直前のスライドのセクションに入れ、
-/// セクションが並びの中で切れないように後ろのセクションへ寄せる（PowerPoint と同じ）。
-fn fix_sections(root: &mut El, ids: &[u32], new_after: &HashMap<u32, Option<u32>>) {
+/// 動かしていないスライドは元のセクションに残し、動かしたスライドと新しいスライドは直前の
+/// スライドのセクション（行き先）に入れる（PowerPoint と同じ）。
+fn fix_sections(root: &mut El, ids: &[u32]) {
     let mut done = false;
     root.walk_mut(&mut |e| {
         if done || e.local() != "sectionLst" {
@@ -1662,20 +1660,16 @@ fn fix_sections(root: &mut El, ids: &[u32], new_after: &HashMap<u32, Option<u32>
                 }
             }
         }
-        let mut assigned: Vec<(u32, usize)> = Vec::new();
+        let stayed = stayed(ids, &member);
         let mut prev = 0usize;
-        for &id in ids {
-            let mut s = member.get(&id).copied().unwrap_or_else(|| {
-                match new_after.get(&id).copied().flatten() {
-                    // mutants: equivalent — 割り当て済みの区分けはどれも prev 以下なので、どれを見つけても下の `.max(prev)` で prev になる
-                    Some(p) => assigned.iter().find(|(i, _)| *i == p).map_or(prev, |a| a.1),
-                    None => prev,
-                }
-            });
-            s = s.max(prev);
-            prev = s;
-            assigned.push((id, s));
-        }
+        let assigned: Vec<(u32, usize)> = ids
+            .iter()
+            .zip(stayed)
+            .map(|(&id, s)| {
+                prev = s.unwrap_or(prev);
+                (id, prev)
+            })
+            .collect();
         for (si, &ki) in sections.iter().enumerate() {
             if let Some(Kid::El(sec)) = e.kids.get_mut(ki) {
                 let list = sec.els_mut().find(|x| x.local() == "sldIdLst");
@@ -1689,6 +1683,32 @@ fn fix_sections(root: &mut El, ids: &[u32], new_after: &HashMap<u32, Option<u32>
             }
         }
     });
+}
+
+/// 動かしていないとみなすスライドのセクション（それ以外は `None`）。並びに沿ってセクションが
+/// 戻らない最も長い列。同じ長さなら前のセクションを残す列を選ぶ（前へ動かした枚が行き先に入る）。
+fn stayed(ids: &[u32], member: &HashMap<u32, usize>) -> Vec<Option<usize>> {
+    // tails[n]: 長さ n+1 の列の末尾の (セクション, 位置)。
+    let mut tails: Vec<(usize, usize)> = Vec::new();
+    let mut back = vec![None; ids.len()];
+    for (i, id) in ids.iter().enumerate() {
+        let Some(&s) = member.get(id) else {
+            continue;
+        };
+        let n = tails.partition_point(|t| t.0 <= s);
+        back[i] = n.checked_sub(1).map(|n| tails[n].1);
+        match tails.get_mut(n) {
+            Some(t) => *t = (s, i),
+            None => tails.push((s, i)),
+        }
+    }
+    let mut out = vec![None; ids.len()];
+    let mut at = tails.last().map(|t| t.1);
+    while let Some(i) = at {
+        out[i] = member.get(&ids[i]).copied();
+        at = back[i];
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1789,32 +1809,35 @@ mod tests {
 
     #[test]
     fn sections_follow_new_order() {
-        let mut root = parse(
-            r#"<p:presentation xmlns:p="p" xmlns:p14="q"><p:extLst><p:ext><p14:sectionLst>
+        let xml = r#"<p:presentation xmlns:p="p" xmlns:p14="q"><p:extLst><p:ext><p14:sectionLst>
 <p14:section name="A"><p14:sldIdLst><p14:sldId id="256"/><p14:sldId id="257"/></p14:sldIdLst></p14:section>
-<p14:section name="B"><p14:sldIdLst><p14:sldId id="258"/></p14:sldIdLst></p14:section>
-</p14:sectionLst></p:ext></p:extLst></p:presentation>"#,
-        );
+<p14:section name="B"><p14:sldIdLst><p14:sldId id="258"/><p14:sldId id="259"/></p14:sldIdLst></p14:section>
+</p14:sectionLst></p:ext></p:extLst></p:presentation>"#;
+        let lists = |ids: &[u32]| {
+            let mut root = parse(xml);
+            fix_sections(&mut root, ids);
+            let mut lists = Vec::new();
+            root.walk(&mut |e| {
+                if e.local() == "sldIdLst" {
+                    lists.push(attr_list(e, "id"));
+                }
+            });
+            lists
+        };
         // 257 を消し、258 を先頭へ動かし、新しい 300 を 256 の後ろに足す
-        let new = HashMap::from([(300, Some(256))]);
-        fix_sections(&mut root, &[258, 256, 300], &new);
-        let mut lists = Vec::new();
-        root.walk(&mut |e| {
-            if e.local() == "sldIdLst" {
-                lists.push(
-                    e.els()
-                        .filter_map(|x| x.attr("id").map(str::to_owned))
-                        .collect::<Vec<_>>(),
-                );
-            }
-        });
-        // 258 は B のまま先頭に来るので、後ろのスライドも B に寄せる
         assert_eq!(
-            lists,
-            vec![
-                Vec::<String>::new(),
-                vec!["258".into(), "256".into(), "300".into()]
-            ]
+            lists(&[258, 256, 300, 259]),
+            [vec!["258", "256", "300"], vec!["259"]]
+        );
+        // B の 1 枚を A の中へ。ほかの章は崩れない
+        assert_eq!(
+            lists(&[256, 259, 257, 258]),
+            [vec!["256", "259", "257"], vec!["258"]]
+        );
+        // A の 1 枚を末尾（B の中）へ
+        assert_eq!(
+            lists(&[257, 258, 259, 256]),
+            [vec!["257"], vec!["258", "259", "256"]]
         );
     }
 
@@ -2444,7 +2467,7 @@ mod tests {
         let mut root = parse(&format!(
             r#"<p:presentation xmlns:p="p" xmlns:p14="q"><p:extLst><p:ext>{list}</p:ext><p:ext>{list}</p:ext></p:extLst></p:presentation>"#
         ));
-        fix_sections(&mut root, &[257], &HashMap::new());
+        fix_sections(&mut root, &[257]);
         let mut lists = Vec::new();
         root.walk(&mut |e| {
             if e.local() == "sldIdLst" {
