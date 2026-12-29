@@ -1283,6 +1283,31 @@ fn a_heading_in_the_list_takes_the_caret_and_comes_into_view() {
 }
 
 #[test]
+fn typing_after_inserting_a_toc_stays_out_of_the_toc() {
+    let mut a = App::new("toc-caret", "見出し\n本文");
+    let p = a.at(0, 1);
+    a.press_at(p);
+    a.update(|v, _, cx| {
+        v.act(cx, |t| {
+            t.edit_selection(|e, a, b| e.apply_style(a, b, Some("Heading1")));
+        });
+    });
+    a.update(|v, w, cx| v.run_command(Command::InsertToc, w, cx));
+    a.settle();
+    assert_eq!(
+        a.head(),
+        Pos {
+            block: 1,
+            offset: 1
+        }
+    );
+    a.typ("x");
+    a.update(|v, w, cx| v.run_command(Command::UpdateToc, w, cx));
+    a.settle();
+    assert!(a.text().contains("見x出し\n本文"), "{:?}", a.text());
+}
+
+#[test]
 fn menu_keys_close_the_window_after_saving() {
     let mut app = App::new("menu-keys", "あ");
     let p = app.at(0, 1);

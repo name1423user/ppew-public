@@ -5,6 +5,7 @@
 use gpui::Context;
 use ppew_ui::line_input::LineInput;
 use ppew_wml::edit::Editor;
+use ppew_wml::edit::Pos;
 use ppew_wml::model::PageField;
 
 use crate::command_palette::Command;
@@ -59,8 +60,16 @@ impl WriterApp {
             Command::InsertToc => {
                 let pages = self.page_table();
                 self.act(cx, |t| {
-                    let at = t.head().block;
-                    t.edit_body(|e, _, _| toc_ui::insert(e, at, &pages).map(|_| ()));
+                    let head = t.head();
+                    let mut n = 0;
+                    if t.edit_body(|e, _, _| toc_ui::insert(e, head.block, &pages).map(|m| n = m)) {
+                        // キャレットは、いた段落に付いていく（目次の後ろへ）。
+                        let at = Pos {
+                            block: head.block + n,
+                            ..head
+                        };
+                        t.select(at, at);
+                    }
                 });
             }
             Command::UpdateToc => {
