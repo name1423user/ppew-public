@@ -14,7 +14,7 @@ use super::{
     annot_dict, form, gs_resources, norm, page_rotation, reals, spec_for, text,
 };
 use crate::font_embed;
-use crate::load::{Limits, guard, open_lopdf, save_error};
+use crate::load::{Limits, guard, open_fields, save_error};
 use crate::model::{Entry, MAX_NAME_LEN, MAX_VALUE_LEN};
 use crate::outline::decode_text;
 
@@ -23,7 +23,7 @@ pub const MAX_LOADED_ANNOTATIONS: usize = 4096;
 /// このアプリが作った文字・スタンプの印（外観を作り直してよい）。
 pub(super) const OURS: &str = "PPEWMade";
 /// 透明度を重ねた外観の、元の外観を包んだ物の参照。
-const INNER: &str = "PPEWInner";
+pub(crate) const INNER: &str = "PPEWInner";
 /// 隠し・表示しない・読み取り専用・ロックの旗。
 const SKIP_FLAGS: i64 = 2 | 32 | 64 | 128;
 
@@ -263,7 +263,7 @@ fn annot_refs(doc: &Document, page: ObjectId) -> &[Object] {
 
 /// `data` にある注釈を、編集できる形（`Model::annotations` に入れる値）で返す。順はページ順・`/Annots` の順。
 pub fn load_annotations(data: &[u8], limits: &Limits) -> Result<Vec<Entry<Annotation>>, SaveError> {
-    entries(&open_lopdf(data, "", limits)?, limits)
+    entries(&open_fields(data, "", limits)?, limits)
 }
 
 /// 画面に出す注釈と、描くための写し（要るときだけ）。
@@ -279,7 +279,7 @@ pub fn load_annotations_for_view(
 ) -> Result<ViewAnnotations, SaveError> {
     let doc = match password {
         Some(p) => open_with_password(data, p, limits)?,
-        None => open_lopdf(data, "", limits)?,
+        None => open_fields(data, "", limits)?,
     };
     let list = entries(&doc, limits)?;
     // 追記の側は木しか読まないので、注釈の辞書はここから渡す。
@@ -298,8 +298,8 @@ pub fn load_annotations_for_view(
 }
 
 fn open_with_password(data: &[u8], password: &str, limits: &Limits) -> Result<Document, SaveError> {
-    let password = zeroize::Zeroizing::new(password.to_owned());
-    Ok(crate::load::open_lopdf_with_password(data, password, limits).map_err(save_error)?)
+    Ok(open_fields(data, password, limits)
+        .map_err(|e| save_error(crate::load::classify(e, password)))?)
 }
 
 /// [`load_annotations`] の暗号化した PDF 版。読むだけなので権限は問わない。

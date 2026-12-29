@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use lopdf::{Dictionary, Document, Object, ObjectId};
 
-use crate::load::{Limit, Limits, OpenError, PasswordError, open_lopdf, open_lopdf_with_password};
+use crate::load::{Limit, Limits, OpenError, PasswordError, classify, open_fields};
 use crate::model::{FieldKind, FormField};
 use crate::outline::decode_text;
 
@@ -155,7 +155,7 @@ impl FormInfo {
 
 /// フォームを読む。AcroForm が無ければ空。
 pub fn read_form(data: &[u8], limits: &Limits) -> Result<FormInfo, FormError> {
-    let doc = open_lopdf(data, "", limits)?;
+    let doc = open_fields(data, "", limits)?;
     form_info(&doc, &FormOptions::from_limits(limits))
 }
 
@@ -165,7 +165,7 @@ pub fn read_form_with_password(
     password: zeroize::Zeroizing<String>,
     limits: &Limits,
 ) -> Result<FormInfo, PasswordError> {
-    let doc = open_lopdf_with_password(data, password, limits)?;
+    let doc = open_fields(data, &password, limits).map_err(|e| classify(e, &password))?;
     form_info(&doc, &FormOptions::from_limits(limits)).map_err(PasswordError::Open)
 }
 
@@ -655,6 +655,7 @@ fn options(
 #[cfg(test)]
 mod acroform {
     use super::*;
+    use crate::load::open_lopdf;
 
     fn pdf(objs: &[(u32, String)]) -> Vec<u8> {
         let mut s = String::from("%PDF-1.7\n");

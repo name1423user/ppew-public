@@ -5,6 +5,7 @@ use gpui::{
     AnyElement, Context, ElementInputHandler, FontWeight, MouseButton, SharedString, Window,
     anchored, canvas, deferred, div, prelude::*, px,
 };
+use ppew_pdfcore::load::{OpenError, PasswordError};
 use ppew_pdfcore::model::FieldKind;
 use ppew_ui::line_input::LineInput;
 use ppew_ui::line_input::{halves, with_caret};
@@ -29,23 +30,26 @@ impl PdfApp {
             let r = cx
                 .background_executor()
                 .spawn(async move {
-                    let data = std::fs::read(&path).ok()?;
+                    let data = std::fs::read(&path).map_err(|_| false)?;
                     let limits = ppew_pdfcore::load::Limits::default();
+                    let too_large = |e| matches!(e, OpenError::TooLarge(_));
                     match password {
-                        Some(p) => {
-                            ppew_pdfcore::form::read_form_with_password(&data, p, &limits).ok()
-                        }
-                        None => ppew_pdfcore::form::read_form(&data, &limits).ok(),
+                        Some(p) => ppew_pdfcore::form::read_form_with_password(&data, p, &limits)
+                            .map_err(|e| matches!(e, PasswordError::Open(e) if too_large(e))),
+                        None => ppew_pdfcore::form::read_form(&data, &limits).map_err(too_large),
                     }
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                if let Some(info) = r {
+                let annots = matches!(&app.state, State::Ready(v) if v.doc.annots_too_large);
+                let fields = r.as_ref().err() == Some(&true);
+                if let Ok(info) = r {
                     let closed = app.form.banner_closed;
                     app.form = super::FormState::new(info);
                     app.form.banner_closed = closed;
                     app.annot.model.fields = app.form.model_fields();
                 }
+                app.form.too_large = annots || fields;
                 cx.notify();
             });
         })

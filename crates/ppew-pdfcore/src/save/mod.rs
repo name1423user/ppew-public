@@ -7,6 +7,7 @@
 use lopdf::{Dictionary, IncrementalDocument, Object, Stream, dictionary};
 
 mod existing;
+pub(crate) use existing::INNER as FADE_INNER;
 mod fill;
 mod image;
 mod modes;
@@ -22,7 +23,7 @@ pub use modes::{
 };
 
 use crate::font_embed::{self, EmbeddedFont};
-use crate::load::{Limits, OpenError, guard, open_full, open_lopdf, open_tree};
+use crate::load::{Limits, OpenError, guard, open_fields, open_full, open_lopdf, open_tree};
 use crate::text_layer::FONT;
 
 /// 足せる注釈の種類（PDF 標準の注釈。見た目は表示側が作る）。
@@ -1406,7 +1407,10 @@ fn full_doc<'a>(
     limits: &Limits,
 ) -> Result<&'a lopdf::Document, SaveError> {
     if slot.is_none() {
-        *slot = Some(open_full(data, password, limits)?);
+        *slot = Some(match password {
+            None => open_fields(data, "", limits)?,
+            Some(_) => open_full(data, password, limits)?,
+        });
     }
     slot.as_ref().ok_or(SaveError::Unsupported)
 }

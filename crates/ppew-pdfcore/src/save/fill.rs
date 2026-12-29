@@ -12,7 +12,7 @@ use lopdf::{Dictionary, Document, IncrementalDocument, Object, ObjectId, Stream,
 use super::{SaveError, form};
 use crate::font_embed::{self, EmbeddedFont};
 use crate::form::{FormOptions, MAX_NAME_BYTES};
-use crate::load::{Limit, Limits, OpenError, guard, open_full};
+use crate::load::{Limit, Limits, OpenError, guard, open_fields, open_full};
 use crate::model::{FieldKind, MAX_VALUE_LEN};
 use crate::outline::decode_text;
 
@@ -507,7 +507,10 @@ fn fill_sized(
     {
         return Err(SaveError::Invalid);
     }
-    let doc = open_full(data, password, limits)?;
+    let doc = match password {
+        None => open_fields(data, "", limits)?,
+        Some(_) => open_full(data, password, limits)?,
+    };
     // 利用者パスワードが空の暗号化文書も断る（注釈の追記と同じ。権限の制限を通り抜けないように）。
     if password.is_none() && doc.was_encrypted() {
         return Err(OpenError::Password.into());
