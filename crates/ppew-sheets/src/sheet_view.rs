@@ -3665,27 +3665,28 @@ mod tests {
         b.type_text(None, "abc");
         assert!(!b.pick_click((0, 0), false)); // 数式でない
         press(&mut b, "escape", false);
-        b.type_text(None, "=");
+        // 広がる式は確定を断るので SUM で包む。
+        b.type_text(None, "=SUM(");
         assert!(!b.pick_click((5, 0), false)); // 編集中のセル自身
         assert!(b.pick_click((0, 0), false));
-        assert_eq!(typed(&b), "=A1");
+        assert_eq!(typed(&b), "=SUM(A1");
         assert!(b.pick_drag((2, 1)));
         assert!(b.pick_drag((2, 1)));
-        assert_eq!(typed(&b), "=A1:B3");
+        assert_eq!(typed(&b), "=SUM(A1:B3");
         b.end_pick_drag();
         assert!(!b.pick_drag((3, 3))); // ボタンを離した後
         assert!(b.pick_click((1, 1), false)); // 続けて押すと置き換える
-        assert_eq!(typed(&b), "=B2");
+        assert_eq!(typed(&b), "=SUM(B2");
         assert!(b.pick_click((2, 2), true)); // Shift で広げる
-        assert_eq!(typed(&b), "=B2:C3");
-        b.type_text(None, "+");
+        assert_eq!(typed(&b), "=SUM(B2:C3");
+        b.type_text(None, ")+");
         assert!(b.pick_click((0, 1), false));
-        assert_eq!(typed(&b), "=B2:C3+B1");
+        assert_eq!(typed(&b), "=SUM(B2:C3)+B1");
         b.type_text(None, "*2");
         assert!(!b.pick_click((0, 2), false)); // 参照を入れてよい位置でない
         assert_eq!(b.state.sel, (5, 0)); // 表の選択は動かない
         press(&mut b, "enter", false);
-        assert_eq!(b.src().input(5, 0), "=B2:C3+B1*2");
+        assert_eq!(b.src().input(5, 0), "=SUM(B2:C3)+B1*2");
         // 全角の文字の後ろでも置き換えの位置が合う（LineInput の範囲は UTF-16）。
         b.state.sel = (6, 0);
         b.type_text(None, "=\"あ\"&");
@@ -3698,25 +3699,25 @@ mod tests {
     fn formula_input_arrows_pick_refs_in_typed_mode() {
         let mut b = fixture_book("calc_basic.xlsx");
         b.state.sel = (2, 2);
-        b.type_text(None, "=");
+        b.type_text(None, "=SUM(");
         press(&mut b, "right", false);
-        assert_eq!(typed(&b), "=D3");
+        assert_eq!(typed(&b), "=SUM(D3");
         press(&mut b, "right", false);
         press(&mut b, "down", true);
-        assert_eq!(typed(&b), "=E3:E4");
-        b.type_text(None, "+");
+        assert_eq!(typed(&b), "=SUM(E3:E4");
+        b.type_text(None, ")+");
         press(&mut b, "up", false); // 新しい参照は編集中のセルから
-        assert_eq!(typed(&b), "=E3:E4+C2");
+        assert_eq!(typed(&b), "=SUM(E3:E4)+C2");
         press(&mut b, "left", false);
         press(&mut b, "left", false);
         press(&mut b, "left", false); // 左端で止まる
-        assert_eq!(typed(&b), "=E3:E4+A2");
+        assert_eq!(typed(&b), "=SUM(E3:E4)+A2");
         assert_eq!(b.state.sel, (2, 2));
         b.type_text(None, "1"); // 参照を入れてよい位置でない → 矢印は確定して移動
         press(&mut b, "right", false);
         assert!(b.edit.is_none());
         assert_eq!(b.state.sel, (2, 3));
-        assert_eq!(b.src().input(2, 2), "=E3:E4+A21");
+        assert_eq!(b.src().input(2, 2), "=SUM(E3:E4)+A21");
         // F2 の編集では矢印は文字の中。
         b.state.sel = (7, 0);
         b.type_text(None, "=");
