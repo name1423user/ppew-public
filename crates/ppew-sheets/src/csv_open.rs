@@ -224,10 +224,14 @@ pub fn open(
         .map_err(|e| open_error_text(&e).to_string())
 }
 
-/// 開けなかったときの文言。パスワード付きだけは理由を言う（SPEC の文言。ほかは汎用の文言）。
+const MSG_FORMULA_TOO_COMPLEX: &str =
+    "このファイルは開けません（理由: 長すぎるか、入れ子が深すぎる数式があります）";
+
+/// 開けなかったときの文言。パスワードと数式の上限だけは理由を言う（ほかは汎用の文言）。
 pub fn open_error_text(e: &OpenError) -> &'static str {
     match e {
         OpenError::Encrypted => ppew_sml::MSG_ENCRYPTED,
+        OpenError::FormulaTooComplex => MSG_FORMULA_TOO_COMPLEX,
         _ => OPEN_ERROR_TEXT,
     }
 }
@@ -497,7 +501,8 @@ mod tests {
                 let mut b = book(&p);
                 let first = b.src().value(0, 0);
                 b.state.sel = (0, 1);
-                b.type_text(None, &format!("={}A1", "-".repeat(n)));
+                // 偶数個（上限 4,095 は奇数）
+                b.type_text(None, &format!("={}A1", "-".repeat(n - n % 2)));
                 let typed = b.commit_edit();
                 let entered = b.src().value(0, 1);
                 b.undo_redo(false, (800.0, 600.0));
@@ -637,6 +642,10 @@ mod tests {
             ppew_sml::MSG_ENCRYPTED
         );
         assert_eq!(open_error_text(&OpenError::UnknownFormat), OPEN_ERROR_TEXT);
+        assert_eq!(
+            open_error_text(&OpenError::FormulaTooComplex),
+            MSG_FORMULA_TOO_COMPLEX
+        );
         assert_ne!(ppew_sml::MSG_ENCRYPTED, OPEN_ERROR_TEXT);
     }
 

@@ -22,8 +22,9 @@ pub struct SmlLimits {
     pub max_formula_depth: usize,
     /// 1つの数式の演算子（`+ - * / ^ & = < > %`。単項も比較の2文字も1つずつ）の数。IronCalc は
     /// 演算子の並びを左に深い木にし、計算・文字列化・捨てるときに再帰で降りる。1つの段で debug の
-    /// 約 6.5KB のスタックを使う（8MB で約 1,250 段であふれた）。1,024 は `=A1+A2+…` を千項まで書ける
-    /// 長さで、`calc_stack`（64MB）なら debug でも 8 倍の余裕がある。
+    /// 約 6.5KB のスタックを使う（8MB で約 1,250 段であふれた）。4,095 は長さの上限 8,192 文字で
+    /// `=1+1+…` を書ききれる数（Excel で開ける式は開ける）で、`calc_stack`（64MB）なら debug でも
+    /// 2 倍の余裕がある。
     pub max_formula_ops: usize,
     /// workbook.xml の `<sheet>`（グラフシートも数える）の数。IronCalc はシートごとに全シートの
     /// 名前を写す（シート数の2乗）ので、ふつうの表が届かない 1024 で切る。
@@ -75,7 +76,7 @@ impl Default for SmlLimits {
             max_cells: 10_000_000,
             max_formula_len: 8192,
             max_formula_depth: 64,
-            max_formula_ops: 1024,
+            max_formula_ops: 4095,
             max_sheets: 1024,
             max_xml_depth: 256,
             max_merges: 100_000,

@@ -130,7 +130,7 @@ pub const MSG_ENCRYPTED: &str = "パスワード付きのファイルにはま�
 pub struct CalcPanicked;
 
 /// [`on_calc_stack`] のスタックの大きさ。数式の木の深さは `SmlLimits::max_formula_ops` で抑えるが、
-/// 上限ちょうどの数式は debug で約 7MB を使う（Windows の主スレッドは 1MB、macOS は 8MB）。
+/// 上限ちょうどの数式は debug で約 27MB を使う（Windows の主スレッドは 1MB、macOS は 8MB）。
 pub const CALC_STACK_BYTES: usize = 64 << 20;
 
 /// `f` を [`CALC_STACK_BYTES`] のスタックのスレッドで走らせて終わるのを待つ。IronCalc は数式の木を
