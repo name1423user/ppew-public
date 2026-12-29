@@ -245,6 +245,7 @@ fn save_preserving(
     crate::sheet_save::rename_chart_refs(&pkg, &mut changes, &removed, &map)?;
     // 定義を変えた・更新したピボットの部品（SH-M5-1f）。セルの出力は上の patch_cells で書いた
     crate::pivot::pivot_changes(&pkg, wb, &mut changes, &removed, &map)?;
+    crate::table_names::sync(&pkg, wb, &mut changes, &map)?;
     crate::print_save::fix_areas(&pkg, wb, &mut changes)?;
     wb.save_precision(&pkg, &mut changes)?;
     let out = save_with_parts_to_vec(&pkg, &changes, &removed).map_err(SaveError::Write)?;

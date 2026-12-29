@@ -37,6 +37,7 @@ mod struct_pivot;
 mod struct_save;
 mod style;
 mod style_save;
+mod table_names;
 mod text;
 mod untouched;
 mod view_save;

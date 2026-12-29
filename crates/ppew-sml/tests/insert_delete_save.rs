@@ -556,3 +556,20 @@ fn insert_delete_pushes_out_past_last_row_and_column() {
     let back = open_xlsx_bytes(&out).unwrap();
     assert_eq!(layout(&back), layout(&wb));
 }
+
+/// テーブルの見出しを書き換えると、部品の列の名前も書き換わる。
+#[test]
+fn renamed_table_header_renames_the_column() {
+    let o = orig();
+    let mut wb = open_xlsx_bytes(&o).expect("開けない");
+    wb.set_input(0, 1, 6, "key <1>").expect("入力できない");
+    let out = save_xlsx_preserving(&o, &wb).expect("保存できない");
+    let p = parts(&out);
+    has(&p, TABLE, &[r#"name="key &lt;1&gt;""#]);
+    assert!(!text(&p, TABLE).contains(r#"name="k""#));
+    open_xlsx_bytes(&out).expect("開き直せない");
+    // 同じ名前になる書き換えは、列の名前を変えない
+    wb.set_input(0, 1, 6, "v").expect("入力できない");
+    let out = save_xlsx_preserving(&o, &wb).expect("保存できない");
+    has(&parts(&out), TABLE, &[r#"name="k""#]);
+}

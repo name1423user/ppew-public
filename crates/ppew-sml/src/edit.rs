@@ -45,6 +45,7 @@ mod validation;
 mod wide;
 pub use chart::{CHART_EMU_MAX, CHART_MAX_SERIES, CHART_TITLE_MAX_CHARS};
 pub use clipboard::{PASTE_MAX_CELLS, PasteKind, parse_tsv};
+pub(crate) use cond::parse_sqref;
 pub use cond::{CF_RANK_MAX, CfOp, CfRuleInfo, CfRuleSpec, CfStyle};
 pub use find::{FIND_MAX_CELLS, FIND_MAX_CHARS, FindAll, FindOptions, LookIn};
 pub use pivot::PIVOT_MAX_CELLS;
