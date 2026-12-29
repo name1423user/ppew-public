@@ -10,6 +10,7 @@ use ppew_wml::model::{
     Block, Document, HeaderFooterKind, HeaderFooterScope, PageField, SectionBreak,
 };
 use ppew_wml::new_document::A4_TWIP;
+use ppew_wml::sections_edit::shown_part;
 
 use crate::text_input::TextInput;
 
@@ -315,16 +316,10 @@ fn hf_blocks<'a>(
     scope: &HeaderFooterScope,
 ) -> &'a [Block] {
     let kind = hf_kind(header);
-    let part = doc.sections.get(section).and_then(|s| {
-        s.header_footer_refs
-            .iter()
-            .find(|r| r.kind == kind && r.scope == *scope)?
-            .part
-            .as_ref()
-    });
+    let part = shown_part(&doc.sections, section, &kind, scope);
     doc.headers_footers
         .iter()
-        .find(|h| Some(&h.source.part) == part)
+        .find(|h| Some(h.source.part.as_str()) == part)
         .map_or(&[], |h| &h.blocks)
 }
 

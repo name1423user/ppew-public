@@ -3,7 +3,7 @@
 
 use crate::edit::{EditError, Editor};
 use crate::model::*;
-use crate::sections_edit::header_footer_part;
+use crate::sections_edit::{header_footer_part, shown_part};
 
 /// 段落の区切り。数は変えられない。
 pub const HF_BREAK: &str = "{改行}";
@@ -330,15 +330,9 @@ pub fn header_footer_line(
     kind: &HeaderFooterKind,
     scope: &HeaderFooterScope,
 ) -> String {
-    let part = doc.sections.get(section).and_then(|s| {
-        s.header_footer_refs
-            .iter()
-            .find(|r| r.kind == *kind && r.scope == *scope)?
-            .part
-            .as_ref()
-    });
+    let part = shown_part(&doc.sections, section, kind, scope);
     doc.headers_footers
         .iter()
-        .find(|h| Some(&h.source.part) == part)
+        .find(|h| Some(h.source.part.as_str()) == part)
         .map_or_else(String::new, |h| line(&h.blocks))
 }
