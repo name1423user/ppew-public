@@ -267,6 +267,7 @@ pub fn commit(path: &Path, read: &[u8], new: &[u8], backup: bool) -> Result<(), 
         .map_err(|e| match e {
             Fail::Changed => CHANGED_TEXT,
             Fail::Io => WRITE_TEXT,
+            Fail::TooLarge => crate::autosave::ERR_TOO_LARGE,
         })
 }
 
