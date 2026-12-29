@@ -558,7 +558,7 @@ fn layout_pass(
                         notes.push(Note {
                             block: blocks.len(),
                             line,
-                            height: gl.para.heights.iter().sum(),
+                            heights: gl.para.heights.clone(),
                             sep: sep_h,
                         });
                         note_glyphs.push(gl);
@@ -617,7 +617,7 @@ fn layout_pass(
                     notes.push(Note {
                         block: blocks.len(),
                         line: row,
-                        height: gl.para.heights.iter().sum(),
+                        heights: gl.para.heights.clone(),
                         sep: sep_h,
                     });
                     note_glyphs.push(gl);
@@ -2178,13 +2178,15 @@ fn column_items(
         out.push(rule(x0, ny + n.sep * 0.6, g.width));
         ny += n.sep;
     }
-    for &n in &col.notes {
+    for (&n, lines) in col.notes.iter().zip(&col.note_lines) {
         let Some(gl) = body.note_glyphs.get(n) else {
             continue;
         };
-        for (j, lg) in gl.lines.iter().enumerate() {
-            push_line(out, lg, x0, ny);
-            ny += gl.para.heights[j];
+        for j in lines.clone() {
+            if let Some(lg) = gl.lines.get(j) {
+                push_line(out, lg, x0, ny);
+                ny += gl.para.heights[j];
+            }
         }
     }
 }

@@ -288,7 +288,7 @@ fn note(line: usize, height: f32) -> Note {
     Note {
         block: 0,
         line,
-        height,
+        heights: vec![height],
         sep: 0.0,
     }
 }
@@ -658,4 +658,23 @@ fn pagination_match_square_wrap_narrows_lines_beside_the_figure() {
     // 左が狭ければ広い右側へ。
     let (d, _) = lay(Wrap::Square, 20);
     assert_eq!(d[0].1, 229.0, "{d:?}");
+}
+
+#[test]
+fn pagination_footnote_longer_than_a_page_continues_on_the_next_pages() {
+    // 100pt のページに 25 行の脚注（10pt ずつ）: 参照の行の下に入るだけ置き、残りは次のページへ。
+    let long = Note {
+        heights: vec![10.0; 25],
+        ..note(2, 0.0)
+    };
+    let pg = paginate_with_notes(&[p(15)], &[long, note(12, 10.0)], 100.0);
+    let shown: Vec<_> = pg
+        .iter()
+        .flat_map(|pg| pg.notes.iter().zip(&pg.note_lines))
+        .map(|(&n, l)| (n, l.clone()))
+        .collect();
+    assert_eq!(shown, [(0, 0..7), (0, 7..17), (0, 17..25), (1, 0..1)]);
+    assert!(pg.iter().all(|p| p.notes_h <= 100.0));
+    let lines: usize = summary(&pg).iter().flatten().map(|l| l.1).sum();
+    assert_eq!(lines, 15, "{pg:?}");
 }
