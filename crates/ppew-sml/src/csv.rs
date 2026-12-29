@@ -182,12 +182,65 @@ fn blank_lines(text: &[u8], start: usize) -> usize {
     n
 }
 
-/// 数値は「文字に戻しても同じ」ものだけ数値にする（先頭ゼロ・長い数字列・`+5`・`1.50` は文字のまま）。
+/// 数値は「文字に戻しても同じ」ものだけ数値にする（先頭ゼロ・長い数字列・`+5` は文字のまま）。
 fn as_number(s: &str) -> Option<f64> {
     let n: f64 = s.parse().ok()?;
     // 16桁以上の整数（カード番号など）は、表で指数の形にならないように文字のまま。
     let long = !s.contains('.') && s.bytes().filter(u8::is_ascii_digit).count() > 15;
     (!long && n.is_finite() && n.to_string() == s).then_some(n)
+}
+
+/// 書式 `0.00`・`#,##0`・`#,##0.00`（小数の桁は何桁でも）の形で `n` を書く。ほかの書式や、
+/// 書式の桁で丸まってしまう値は全桁で書く。読み込んだ CSV を元の形で書き戻すため。
+fn number_field(n: f64, num_fmt: &str) -> String {
+    let (grouped, rest) = match num_fmt.strip_prefix("#,##") {
+        Some(r) => (true, r),
+        None => (false, num_fmt),
+    };
+    let decimals = match rest.strip_prefix('0') {
+        Some("") if grouped => 0,
+        Some(d) => match d.strip_prefix('.') {
+            Some(z) if !z.is_empty() && z.bytes().all(|b| b == b'0') => z.len(),
+            _ => return n.to_string(),
+        },
+        None => return n.to_string(),
+    };
+    let text = format!("{n:.decimals$}");
+    if text.parse() != Ok(n) {
+        return n.to_string();
+    }
+    if !grouped {
+        return text;
+    }
+    let (sign, body) = text.split_at(usize::from(text.starts_with('-')));
+    let (int, frac) = body.split_at(body.find('.').unwrap_or(body.len()));
+    let mut out = sign.to_string();
+    for (i, c) in int.chars().enumerate() {
+        if i > 0 && (int.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out + frac
+}
+
+/// 末尾の0（`1.50`）や桁区切り（`1,234`）のある数。同じ形で書き戻せるものだけ (値, 書式)。
+/// `;` 区切りの CSV のカンマは小数点のことがあるので、桁区切りとは読まない。
+fn as_styled_number(s: &str, delimiter: u8) -> Option<(f64, String)> {
+    let grouped = s.contains(',');
+    let digits = s.bytes().filter(u8::is_ascii_digit).count();
+    if (grouped && delimiter == b';') || digits > 15 {
+        return None;
+    }
+    let n: f64 = s.replace(',', "").parse().ok()?;
+    let zeros = s.split_once('.').map_or(0, |(_, f)| f.len());
+    let mut fmt = String::from(if grouped { "#,##0" } else { "0" });
+    if zeros > 0 {
+        fmt.push('.');
+        fmt.extend(std::iter::repeat_n('0', zeros));
+    }
+    // 先頭の0（`007`・`00.50`）や区切りの位置が違うものは、ここで形が合わず文字のまま
+    (n.is_finite() && (grouped || zeros > 0) && number_field(n, &fmt) == s).then_some((n, fmt))
 }
 
 /// 年月日（`2026/1/5`・`2026-01-05`）も「文字に戻して同じ」ものは日付の値にする（並べ替えが日付順になる）。
@@ -285,17 +338,19 @@ fn open_csv_inner(
                 None => f,
             };
             let (r, c) = (i as i32 + 1, j as i32 + 1);
-            match (as_number(f), as_date(f)) {
-                (Some(n), _) => model.update_cell_with_number(0, r, c, n),
-                (None, Some((n, fmt))) => {
-                    model.update_cell_with_number(0, r, c, n).and_then(|()| {
-                        let mut st = model.get_style_for_cell(0, r, c)?;
-                        st.num_fmt = fmt.to_string();
-                        model.set_cell_style(0, r, c, &st)
-                    })
-                }
+            let number = as_number(f)
+                .map(|n| (n, None))
+                .or_else(|| as_date(f).map(|(n, fmt)| (n, Some(fmt.to_string()))))
+                .or_else(|| as_styled_number(f, delimiter).map(|(n, fmt)| (n, Some(fmt))));
+            match number {
+                Some((n, fmt)) => model.update_cell_with_number(0, r, c, n).and_then(|()| {
+                    let Some(fmt) = fmt else { return Ok(()) };
+                    let mut st = model.get_style_for_cell(0, r, c)?;
+                    st.num_fmt = fmt;
+                    model.set_cell_style(0, r, c, &st)
+                }),
                 // 文字は quote 付きで入るので "=1+1" も式にならない。
-                (None, None) => model.update_cell_with_text(0, r, c, f),
+                None => model.update_cell_with_text(0, r, c, f),
             }
             .map_err(OpenError::Xlsx)?;
         }
@@ -367,7 +422,11 @@ fn csv_text(wb: &Workbook, info: &CsvSaveInfo) -> Result<String, crate::SaveErro
     // 数値だけは表示の丸めを避けて全桁で書く。日付・時刻は見た目どおり（シリアル値を書かない）。
     // 文字・TRUE / FALSE・エラーは cell_text と同じ
     let field = |r, c| match wb.value(sheet, r, c) {
-        Value::Number(n) => wb.date_field(sheet, r, c).unwrap_or_else(|| n.to_string()),
+        Value::Number(n) => wb.date_field(sheet, r, c).unwrap_or_else(|| {
+            wb.model
+                .get_style_for_cell(sheet, r, c)
+                .map_or_else(|_| n.to_string(), |st| number_field(n, &st.num_fmt))
+        }),
         _ => wb.cell_text(sheet, r, c),
     };
     for r in 1..=rows {
@@ -442,6 +501,31 @@ mod tests {
         assert_eq!(as_number("4111111111111111"), None);
         assert_eq!(as_number("-4111111111111111"), None);
         assert_eq!(as_number("007"), None);
+    }
+
+    #[test]
+    fn zeros_and_thousands_are_numbers_and_saved_as_they_were() {
+        let text =
+            "1.50,007\r\n2.25,00.50\r\n3.00,\"1,234\"\r\n10,\"-1,234,567.50\"\r\n\"1,23\",=1+1\r\n";
+        let (mut wb, info) = open_csv_bytes(text.as_bytes(), &CsvOptions::default()).unwrap();
+        wb.set_input(0, 1, 4, "=SUM(A1:A5)").unwrap();
+        wb.set_input(0, 2, 4, "=SUM(B1:B4)").unwrap();
+        assert_eq!(wb.cell_text(0, 1, 4), "16.75");
+        // 007・00.50 は文字のまま。"1,234" と "-1,234,567.50" は数
+        assert_eq!(wb.cell_text(0, 2, 4), "-1233333.5");
+        assert_eq!(wb.cell_input(0, 1, 2), "'007");
+        assert_eq!(wb.cell_input(0, 5, 2), "'=1+1");
+        assert_eq!(wb.cell_text(0, 5, 1), "1,23");
+        let saved = String::from_utf8(save_csv(&wb, &info)).unwrap();
+        assert!(saved.starts_with("1.50,007,,16.75\r\n"), "{saved}");
+        assert!(saved.contains("10,\"-1,234,567.50\"\r\n"), "{saved}");
+        // 書式の桁に収まらない値は丸めない
+        wb.set_input(0, 1, 1, "1.234").unwrap();
+        assert!(save_csv(&wb, &info).starts_with(b"1.234,"));
+        // `;` 区切りのカンマは桁区切りと読まない
+        let (wb, _) = open_csv_bytes(b"1,234;1.50;x\r\n", &CsvOptions::default()).unwrap();
+        assert_eq!(wb.cell_input(0, 1, 1), "1,234");
+        assert_eq!(wb.cell_text(0, 1, 2), "1.50");
     }
 
     #[test]
