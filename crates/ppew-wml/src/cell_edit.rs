@@ -87,6 +87,7 @@ impl Editor {
             body,
             styles: doc.styles.clone(),
             images: doc.images.clone(),
+            media: doc.media.clone(),
             ..Default::default()
         });
         e.original = origins;
@@ -130,6 +131,10 @@ impl Editor {
 
     pub fn copy_in_cell(&self, at: CellAt, from: Pos, to: Pos) -> Result<Clip, EditError> {
         self.cell_editor(at)?.copy(from, to)
+    }
+
+    pub fn copy_formats_in_cell(&self, at: CellAt, from: Pos, to: Pos) -> Result<Clip, EditError> {
+        self.cell_editor(at)?.copy_formats(from, to)
     }
 
     pub fn cut_in_cell(&mut self, at: CellAt, from: Pos, to: Pos) -> Result<Clip, EditError> {

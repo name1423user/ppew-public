@@ -10,7 +10,7 @@ pub const IMAGE_MAX_BYTES: usize = 50 * 1024 * 1024;
 /// 1辺の上限（EMU。約 100 inch）。
 pub const IMAGE_MAX_EMU: u64 = 914_400 * 100;
 
-fn next_id(doc: &Document) -> u32 {
+pub(crate) fn next_id(doc: &Document) -> u32 {
     fn walk(blocks: &[Block], m: &mut u32) {
         for b in blocks {
             match b {

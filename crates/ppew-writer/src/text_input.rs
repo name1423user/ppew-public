@@ -1296,8 +1296,12 @@ impl TextInput {
     }
 
     fn selected_all(&self, f: impl Fn(&ppew_wml::model::Run) -> bool) -> bool {
-        self.copy_range()
-            .is_ok_and(|c| c.paras.iter().flat_map(|p| &p.runs).all(f))
+        let (from, to) = self.selection();
+        let formats = match self.cell {
+            Some(at) => self.editor.copy_formats_in_cell(at, from, to),
+            None => self.editor.copy_formats(from, to),
+        };
+        formats.is_ok_and(|c| c.paras.iter().flat_map(|p| &p.runs).all(f))
     }
 
     pub fn is_bold(&self) -> bool {
@@ -1537,7 +1541,13 @@ impl TextInput {
             return None;
         }
         let t = self.copy()?;
-        self.delete_selection();
+        // `Editor::cut` は、画像だけの行の画像も消す（`DeleteRange` は後ろに残す）。
+        if self.run(|ed, cell| match cell {
+            Some(at) => ed.cut_in_cell(at, from, to).map(drop),
+            None => ed.cut(from, to).map(drop),
+        }) {
+            self.put(from);
+        }
         Some(t)
     }
 
