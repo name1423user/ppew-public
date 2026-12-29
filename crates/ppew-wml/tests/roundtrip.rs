@@ -529,7 +529,8 @@ mod parts {
                 _ => panic!(),
             })
             .collect();
-        assert_eq!(texts, [(2, "直した脚注".into()), (9, "新しい脚注".into())]);
+        // 新しい参照は元の参照より前なので、id は参照の順に付け直る
+        assert_eq!(texts, [(9, "直した脚注".into()), (2, "新しい脚注".into())]);
 
         // 脚注の部品が無かった文書への追加（区切り線つきで新しく作る）
         let pkg = open("writer_basic.docx");

@@ -363,7 +363,9 @@ fn texts(blocks: &[Block]) -> String {
 fn ids_in_text_order(d: &mut Document) {
     let order = ppew_wml::notes::display_numbers(d);
     let new = |id, endnote| {
-        let hit = order.iter().find(|(r, _)| (r.id, r.endnote) == (id, endnote));
+        let hit = order
+            .iter()
+            .find(|(r, _)| (r.id, r.endnote) == (id, endnote));
         hit.map_or(id, |&(_, n)| n as i32)
     };
     fn walk(blocks: &mut [Block], new: &dyn Fn(i32, bool) -> i32) {

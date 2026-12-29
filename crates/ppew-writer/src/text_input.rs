@@ -24,6 +24,16 @@ use crate::{outline, toolbar_state};
 pub const VERTICAL_NOTICE: &str = "縦書きの編集にはまだ対応していません";
 const CUT_PICTURE: &str = "画像はクリップボードに入りません（元に戻すで戻せます）";
 pub const CUT_TABLE: &str = "表を含む選択は切り取れません（コピーか削除はできます）";
+/// 向き・段組みの区切りは写せないので、黙って落とさず断る・知らせる。
+pub const CUT_SECTION: &str =
+    "向き・段組みの区切りを含む選択は切り取れません（区切りは貼れないため）";
+pub const SECTION_NOT_COPIED: &str = "向き・段組みの区切りは写りません（貼ると文字だけになります）";
+
+thread_local! {
+    /// 書式つきの写し。画面は1本のスレッドなので、どの窓の文書へも貼れる。
+    static CLIP: std::cell::RefCell<Option<Clip>> = const { std::cell::RefCell::new(None) };
+}
+
 /// 本文でだけできる操作を、セルの中で断るときの一言。
 pub const IN_CELL: &str = "表のセルの中では使えません";
 
@@ -151,8 +161,6 @@ pub struct TextInput {
     typing: Option<Typing>,
     /// 最後の変更が打った文字の挿入なら、そのときの `rev`（元に戻して入れ直してよい目印）。
     typed_rev: Option<u64>,
-    /// 最後にコピー・切り取りした書式つきの断片（OS には文字だけ渡すため）。
-    clip: Option<Clip>,
     /// 文書が変わるたびに増える（画面の組み直しをいつするかの目印）。
     pub rev: u64,
     /// 変更履歴を記録中なら作成者名（編集のたびに現在時刻で `set_tracking` を呼び直す、WR-M4-2b）。
@@ -237,7 +245,6 @@ impl TextInput {
             marked_like: None,
             typing: None,
             typed_rev: None,
-            clip: None,
             rev: 0,
             track: None,
         }
@@ -1047,6 +1054,7 @@ impl TextInput {
                 runs: vec![run].into(),
                 ..Default::default()
             }],
+            ..Default::default()
         };
         self.run(|ed, cell| match cell {
             Some(at) => ed.paste_in_cell(at, pos, &clip),
@@ -1556,7 +1564,10 @@ impl TextInput {
         match self.copy_range() {
             Ok(c) => {
                 let t = c.plain_text();
-                self.clip = Some(c);
+                if c.section_break {
+                    self.notice = Some(SECTION_NOT_COPIED.to_string());
+                }
+                CLIP.set(Some(c));
                 Some(t)
             }
             Err(e) => {
@@ -1580,6 +1591,10 @@ impl TextInput {
             self.notice = Some(CUT_TABLE.to_string());
             return None;
         }
+        if self.copy_range().is_ok_and(|c| c.section_break) {
+            self.notice = Some(CUT_SECTION.to_string());
+            return None;
+        }
         let t = self.copy()?;
         // `Editor::cut` は、画像だけの行の画像も消す（`DeleteRange` は後ろに残す）。
         if self.run(|ed, cell| match cell {
@@ -1599,9 +1614,8 @@ impl TextInput {
         if !self.allowed() || !self.delete_selection() {
             return;
         }
-        let clip = self
-            .clip
-            .clone()
+        let clip = CLIP
+            .with_borrow(Clone::clone)
             .filter(|c| !plain_only && c.plain_text() == text);
         let Some(c) = clip else {
             if !plain_only && self.cell.is_none() && self.paste_table(text) {
@@ -1793,10 +1807,22 @@ mod tests {
         t.commit("abcabc");
         let at = |offset| Pos { block: 0, offset };
         t.select(at(3), at(6));
-        assert!(t.edit_document(|e| {
-            e.replace_all("abc", "z", &Default::default()).map(drop)
-        }));
+        assert!(t.edit_document(|e| { e.replace_all("abc", "z", &Default::default()).map(drop) }));
         assert!(!t.has_selection());
+    }
+
+    #[test]
+    fn a_copy_pastes_with_its_format_into_another_document() {
+        let (mut a, mut b) = (blank(), blank());
+        a.toggle(true);
+        a.commit("bold");
+        a.key(Key::Home, true);
+        let text = a.copy().expect("copy");
+        b.paste(Some(&text), false);
+        let Block::Paragraph(p) = &b.blocks()[0] else {
+            panic!()
+        };
+        assert!(p.runs.iter().all(|r| r.bold) && b.text() == "bold");
     }
 
     #[test]
