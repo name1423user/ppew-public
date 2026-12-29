@@ -836,6 +836,30 @@ fn window_double_click_on_a_form_field_types_into_it() {
     assert!(win.read(|v| v.field == crate::Field::Form && v.form.active == Some(1)));
 }
 
+#[test]
+fn window_tab_confirmed_fields_are_autosaved_while_the_next_is_being_typed() {
+    let path = desk("tab-autosave").join("f.pdf");
+    std::fs::write(&path, form_pdf()).unwrap();
+    let p = path.clone();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(p), cx));
+    let at = on_page(&win, 100., 90.);
+    double_click(&mut win, at);
+    win.typ("new");
+    win.keys("tab");
+    assert!(win.read(|v| v.field == crate::Field::Form));
+    win.typ("half");
+    win.cx.executor().advance_clock(ppew_ui::files::DELAY * 2);
+    win.cx.run_until_parked();
+    let f =
+        ppew_pdfcore::form::read_form(&std::fs::read(&path).unwrap(), &Default::default()).unwrap();
+    assert_eq!(
+        (f.fields[0].value.as_str(), f.fields[1].value.as_str()),
+        ("oldnew", "")
+    );
+    // 打ちかけはそのまま続けられる。
+    assert!(win.read(|v| v.field == crate::Field::Form && v.form.edit.text() == "half"));
+}
+
 /// パスワード `user` の暗号化 PDF（欄 `name` 1つ。pdfcore の encrypted_save.rs の作り方で作った R6）を開く。
 fn unlocked(path: &std::path::Path) -> Win<PdfApp> {
     let p = path.to_path_buf();

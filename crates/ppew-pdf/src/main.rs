@@ -2657,7 +2657,8 @@ impl PdfApp {
         }));
     }
 
-    /// 自動保存を試す。打ちかけ・操作の途中・閲覧中は待つ（偽を返すと2秒後にもう一度）。
+    /// 自動保存を試す。欄の打ちかけは `form.values` に入っていないので、欄の編集中でも確定した分は書く。
+    /// それ以外の打ちかけ・操作の途中・閲覧中は待つ（偽を返すと2秒後にもう一度）。
     /// 失敗したら次の編集まで試さない。
     fn autosave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.changed() || self.path.is_none() {
@@ -2671,7 +2672,6 @@ impl PdfApp {
             || self.annot.draft.is_some()
             || self.annot.moving.is_some()
             || self.text.edit.is_some()
-            || self.field == Field::Form
             || self.sign.is_some()
             || self.sig_placing()
             || self.merge.is_some()
