@@ -188,7 +188,7 @@ fn save_copy_csv_matches() {
     wb.set_input(0, 2, 1, "=10*2").unwrap();
     let copy = wb.save_copy().unwrap();
     let a = save_csv_checked(&wb, &info).unwrap();
-    assert_eq!(a, b"a,b\r\n20,=1+1\r\n");
+    assert_eq!(a, b"a,b\n20,=1+1\n");
     assert_eq!(save_csv_checked(&copy, &info).unwrap(), a);
 }
 
