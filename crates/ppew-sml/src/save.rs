@@ -390,7 +390,15 @@ fn fix_new_formulas(wb: &Workbook, out: Vec<u8>) -> Result<Vec<u8>, SaveError> {
     let names: Vec<String> = all()
         .flat_map(|(n, _)| crate::fn_case::fn_names(n))
         .collect();
+    // IronCalc の書き出しは式の中の `_x0041_` の形にも `_x005F_` を足すが、式は読むとき戻らない
+    let escaped = wb
+        .model
+        .workbook
+        .worksheets
+        .iter()
+        .any(|w| w.shared_formulas.iter().any(|f| f.contains("_x")));
     if names.is_empty()
+        && !escaped
         && !all()
             .any(|(n, _)| crate::fn_case::has_legacy_prefixed(n) || needs_array(n, true, false))
     {
@@ -437,7 +445,7 @@ fn fix_new_formulas(wb: &Workbook, out: Vec<u8>) -> Result<Vec<u8>, SaveError> {
                 None => new.push_str(&xml[pos..gt]),
             }
             new.push_str(&esc(&crate::fn_case::restore(
-                &body,
+                &body.replace("_x005F_", "_"),
                 || names.clone(),
                 true,
             )));
@@ -580,7 +588,7 @@ fn v_elem(text: &str) -> String {
         true => "",
         false => " xml:space=\"preserve\"",
     };
-    format!("<v{space}>{}</v>", esc(text))
+    format!("<v{space}>{}</v>", esc(&crate::text::x_string(text)))
 }
 
 /// `body` の中の中身のある `<v>`（属性つきも）: (要素の始まり, 中身の始まり, `</v>` の始まり)。
@@ -636,10 +644,12 @@ fn render_cell(
         Some(Cell::SharedString { si, .. }) => {
             let text = wb.model.workbook.shared_strings.get(*si as usize);
             let text = text.ok_or(SaveError::Broken("文字列の番号が不正"))?;
-            format!(
-                "<c r=\"{r}\"{s} t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
-                esc(text)
-            )
+            let t = |x: &str| format!("<t xml:space=\"preserve\">{}</t>", esc(x));
+            let is = match crate::text::inline_runs(text)[..] {
+                [one] => t(one),
+                ref runs => runs.iter().map(|x| format!("<r>{}</r>", t(x))).collect(),
+            };
+            format!("<c r=\"{r}\"{s} t=\"inlineStr\"><is>{is}</is></c>")
         }
         // 答えが1マスの式。IronCalc は名前などを含む式を動的配列（r は (1, 1)）にする。こぼれた式は
         // r が広いか、こぼれた先の SpillCell が下の `Some(_)` で断られる
@@ -868,7 +878,9 @@ fn refresh_formula_values(
                 .or_else(|| body.contains("<v/>").then_some(""));
             let same_num =
                 |o: &str| ty.is_empty() && o.parse::<f64>().ok() == text.parse::<f64>().ok();
-            if old_ty == ty && old_v.is_some_and(|o| o == esc(&text) || same_num(o)) {
+            if old_ty == ty
+                && old_v.is_some_and(|o| o == esc(&crate::text::x_string(&text)) || same_num(o))
+            {
                 continue;
             }
             // 保存値の無い式には、いつも計算した値を書く
