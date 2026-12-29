@@ -150,6 +150,12 @@ impl Viewer {
         self.text_do(|e, c, now| e.commit(c, None, now), cx);
         self.drop_fresh_box(cx);
         if let Phase::Ready(doc) = &mut self.phase {
+            // 抜けた後の表の操作も、打っていたマスが対象。
+            if let Some(ed) = &doc.text
+                && let ([i], Some(c)) = (ed.target.shape.path.as_slice(), ed.target.cell)
+            {
+                doc.cells = Some((*i, ppew_core::edit::CellRange { first: c, last: c }));
+            }
             doc.text = None;
             doc.text_cache = None;
             doc.text_drag = false;

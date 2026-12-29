@@ -54,6 +54,9 @@ pub(super) fn table_range(doc: &Doc, index: usize) -> Option<CellRange> {
 /// 選んだセルの範囲の枠（スライドの EMU。回転は見ない）。中央に重ねて描く。
 pub(super) fn table_range_rect(doc: &Doc) -> Option<EmuRect> {
     let (index, _) = doc.cells.as_ref()?;
+    if !doc.selection.shapes.contains(index) {
+        return None;
+    }
     let shape = doc.slide()?.shapes.get(*index)?;
     let ShapeKind::Table(t) = &shape.kind else {
         return None;
