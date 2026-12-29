@@ -12,7 +12,7 @@ use lopdf::{Dictionary, Document, IncrementalDocument, Object, ObjectId, Stream,
 use super::{SaveError, form};
 use crate::font_embed::{self, EmbeddedFont};
 use crate::form::{FormOptions, MAX_NAME_BYTES};
-use crate::load::{Limit, Limits, OpenError, guard, open_full};
+use crate::load::{Limit, Limits, OpenError, guard, open_fields, open_full};
 use crate::model::{FieldKind, MAX_VALUE_LEN};
 use crate::outline::decode_text;
 
@@ -87,13 +87,14 @@ fn encode_text(s: &str) -> Object {
     Object::String(v, StringFormat::Literal)
 }
 
-/// 見つけた欄（名前が `want` にあるもの）を集める。
+/// 見つけた欄（名前が `want` にあるもの）を集める。同じ名前の欄は1つの欄なので全部集める
+/// （ISO 32000-1 12.7.3.2）。種類や選択肢が先の物と違うものは書かない（`form::merge_same_names` と揃える）。
 fn find(
     doc: &Document,
     want: &HashMap<&str, &str>,
     opts: &FormOptions,
-) -> Result<HashMap<String, Target>, SaveError> {
-    let mut out = HashMap::new();
+) -> Result<HashMap<String, Vec<Target>>, SaveError> {
+    let mut out: HashMap<String, Vec<Target>> = HashMap::new();
     let Some(acro) = doc
         .catalog()
         .ok()
@@ -191,7 +192,7 @@ fn find(
             continue;
         }
         let Some(name) = name else { continue };
-        if !want.contains_key(name.as_str()) || out.contains_key(&name) {
+        if !want.contains_key(name.as_str()) {
             continue;
         }
         let kind = match (inh.ft.as_deref(), inh.ff) {
@@ -248,20 +249,24 @@ fn find(
             })
             .unwrap_or_default();
         let value = want[name.as_str()].to_string();
-        out.insert(
-            name,
-            Target {
-                id,
-                kind,
-                ff: inh.ff,
-                da,
-                q: inh.q.unwrap_or(0),
-                opts: opts_list,
-                widgets,
-                value,
-                size: None,
-            },
-        );
+        let same = out.entry(name).or_default();
+        if same.first().is_some_and(|t| {
+            (t.kind, t.ff & (1 << 17)) != (kind, inh.ff & (1 << 17))
+                || (kind == FieldKind::Choice && t.opts != opts_list)
+        }) {
+            continue;
+        }
+        same.push(Target {
+            id,
+            kind,
+            ff: inh.ff,
+            da,
+            q: inh.q.unwrap_or(0),
+            opts: opts_list,
+            widgets,
+            value,
+            size: None,
+        });
     }
     Ok(out)
 }
@@ -502,7 +507,10 @@ fn fill_sized(
     {
         return Err(SaveError::Invalid);
     }
-    let doc = open_full(data, password, limits)?;
+    let doc = match password {
+        None => open_fields(data, "", limits)?,
+        Some(_) => open_full(data, password, limits)?,
+    };
     // 利用者パスワードが空の暗号化文書も断る（注釈の追記と同じ。権限の制限を通り抜けないように）。
     if password.is_none() && doc.was_encrypted() {
         return Err(OpenError::Password.into());
@@ -516,9 +524,10 @@ fn fill_sized(
         return Err(SaveError::NoField);
     }
     for (name, size) in sizes {
-        let t = found.get_mut(*name).ok_or(SaveError::NoField)?;
-        t.da = with_size(&t.da, *size);
-        t.size = Some(*size);
+        for t in found.get_mut(*name).ok_or(SaveError::NoField)? {
+            t.da = with_size(&t.da, *size);
+            t.size = Some(*size);
+        }
     }
     // 検査と、書く物（/V・各ウィジェットの /AS・表示する行）を決める。
     type Lines = Vec<(String, bool)>;
@@ -529,7 +538,7 @@ fn fill_sized(
     }
     let mut plans: Vec<(&Target, Plan)> = Vec::new();
     let mut chars = String::new();
-    let mut names: Vec<_> = found.values().collect();
+    let mut names: Vec<_> = found.values().flatten().collect();
     names.sort_by_key(|t| t.id);
     for t in names {
         if t.ff & 1 != 0 {

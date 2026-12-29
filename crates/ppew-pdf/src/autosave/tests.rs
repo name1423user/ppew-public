@@ -34,8 +34,9 @@ fn square() -> AnnotState {
 
 fn backups(path: &Path) -> Vec<Vec<u8>> {
     let key = files::file_key(path);
+    // 控えを一度も作っていなければ、フォルダも無い。
     files::list(&backup_dir().unwrap())
-        .unwrap()
+        .unwrap_or_default()
         .into_iter()
         .filter(|(_, k, _)| *k == key)
         .map(|(p, _, _)| std::fs::read(p).unwrap())
@@ -219,4 +220,33 @@ fn print_copy_has_the_unsaved_annotation_and_leaves_the_file() {
     let printed = std::fs::read(&out).unwrap();
     assert!(printed.len() > original.len() && printed.starts_with(&original[..]));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 書くと開ける大きさ（128MB）を超える内容は、控えも取らずに断る。ちょうどは書く。
+#[test]
+fn a_result_over_the_open_limit_is_refused_before_writing() {
+    let dir = tmp_dir("too_large");
+    let path = dir.join("a.pdf");
+    let dest = dir.join("b.pdf");
+    std::fs::write(&path, b"original").unwrap();
+    let max = Limits::default().max_input_bytes;
+    let st = AnnotState::default();
+    let over = || Some(Arc::new(vec![0; max + 1]));
+    assert_eq!(
+        run(job(&path, over(), &st, true)).err(),
+        Some(ERR_TOO_LARGE)
+    );
+    assert_eq!(
+        save_to(job(&path, over(), &st, false), &dest).err(),
+        Some(ERR_TOO_LARGE)
+    );
+    let known = Stamp::read(&path);
+    assert_eq!(
+        replace(&path, known, Existing::Opened, &vec![0; max + 1]),
+        Err(Fail::TooLarge)
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"original");
+    assert!(!dest.exists() && backups(&path).is_empty());
+    assert!(replace(&path, known, Existing::Opened, &vec![0; max]).is_ok());
+    let _ = std::fs::remove_dir_all(dir);
 }

@@ -23,6 +23,7 @@ pub const CHANGED_TEXT: &str =
     "ファイルが外で変更されたので、保存しませんでした。開き直してください";
 pub const ERR_SAVE: &str = "保存できませんでした。ファイルの場所と書き込み権限を確かめてください。変更はそのまま残っています";
 pub const ERR_BACKUP: &str = "元ファイルの控えを作れなかったので、保存しませんでした。ファイルの場所と書き込み権限を確かめてください。変更はそのまま残っています";
+pub const ERR_TOO_LARGE: &str = "大きすぎるため保存しませんでした。保存すると 128MB を超えて、このアプリで開けなくなります。元のファイルは変えていません";
 const ERR_ANNOT: &str = "この PDF には注釈を保存できません。変更はそのまま残っています";
 
 pub const RELOAD: &str = "読み直す";
@@ -114,6 +115,13 @@ pub enum Fail {
     /// 外で変わった（消えた場合を含む）。
     Changed,
     Io,
+    /// 書くと開ける大きさを超える。
+    TooLarge,
+}
+
+/// 書いたら二度と開けない大きさか（読み込みの入力の上限。ちょうどは開ける）。
+fn too_large(bytes: &[u8]) -> bool {
+    bytes.len() > Limits::default().max_input_bytes
 }
 
 /// `known` の形のままのときだけ、`path` を `bytes` に差し替える。書いた後の形を返す。
@@ -125,6 +133,10 @@ pub fn replace(
 ) -> Result<Option<Stamp>, Fail> {
     if known.is_none() {
         return Err(Fail::Changed);
+    }
+    // 添付の取り出し（`BackedUp`）はこのアプリで開く物ではないので問わない。
+    if existing == Existing::Opened && too_large(bytes) {
+        return Err(Fail::TooLarge);
     }
     match files::write_unless_changed(path, known, existing, |f| f.write_all(bytes)) {
         Ok(Saved::Done(stamp)) => Ok(stamp),
@@ -161,12 +173,16 @@ pub fn run(job: Job) -> Result<Done, &'static str> {
         return Err(CHANGED_TEXT);
     }
     let (base, out) = build(&job)?;
+    if too_large(&out) {
+        return Err(ERR_TOO_LARGE);
+    }
     if job.backup {
         make_backup(&job.path).map_err(|_| ERR_BACKUP)?;
     }
     let stamp = replace(&job.path, job.known, Existing::Opened, &out).map_err(|e| match e {
         Fail::Changed => CHANGED_TEXT,
         Fail::Io => ERR_SAVE,
+        Fail::TooLarge => ERR_TOO_LARGE,
     })?;
     Ok(Done { base, stamp })
 }
@@ -174,6 +190,9 @@ pub fn run(job: Job) -> Result<Done, &'static str> {
 /// 別名で保存する（開いている場所は書かない）。先にファイルがあれば控えを取ってから差し替える。
 pub fn save_to(job: Job, dest: &Path) -> Result<Done, &'static str> {
     let (base, out) = build(&job)?;
+    if too_large(&out) {
+        return Err(ERR_TOO_LARGE);
+    }
     if dest.exists() {
         make_backup(dest).map_err(|_| ERR_BACKUP)?;
     }

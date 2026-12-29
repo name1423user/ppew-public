@@ -818,3 +818,44 @@ fn choice_with_glyphs_the_font_lacks_saves_the_value_and_substitutes_the_look() 
         }
     }
 }
+
+/// 同じ名前の欄が別々の辞書に2つある（同じ用紙を2枚つないだ物）: 1つの欄として読み、両方に書く。
+#[test]
+fn same_named_fields_are_one_field_and_all_are_written() {
+    use ppew_pdfcore::form::read_form;
+    let tx = |v: &str| widget(&format!("/FT /Tx /Rect [0 0 100 20] {v}"));
+    let src = pdf("", "4 0 R 5 0 R", &[tx(""), tx("/V (old)")]);
+    let info = read_form(&src, &Limits::default()).unwrap();
+    assert_eq!((info.fields.len(), info.fields[0].widgets.len()), (1, 2));
+    assert_eq!(info.fields[0].value, "old");
+    let out = save_form_values(&src, &[("f", "typed")], FONT, &Limits::default()).unwrap();
+    let d = open_lopdf(&out, "", &Limits::default()).unwrap();
+    for id in [4, 5] {
+        let w = d.get_dictionary((id, 0)).unwrap();
+        assert_eq!(w.get(b"V").unwrap().as_str().unwrap(), b"typed", "{id}");
+        assert!(ap_stream(&d, id).0.contains("BT "), "{id}");
+    }
+    assert_eq!(
+        read_form(&out, &Limits::default()).unwrap().fields[0].value,
+        "typed"
+    );
+}
+
+/// 同じ名前でも種類が違う（仕様違反）: 後の方は読み取り専用にして、書くのは先の方だけ。
+#[test]
+fn same_named_field_of_another_kind_is_read_only() {
+    use ppew_pdfcore::form::read_form;
+    let src = pdf(
+        "",
+        "4 0 R 5 0 R",
+        &[
+            widget("/FT /Tx /Rect [0 0 100 20]"),
+            widget("/FT /Btn /Rect [0 30 20 50]"),
+        ],
+    );
+    let info = read_form(&src, &Limits::default()).unwrap();
+    assert!(!info.fields[0].read_only && info.fields[1].read_only);
+    let out = save_form_values(&src, &[("f", "typed")], FONT, &Limits::default()).unwrap();
+    let d = open_lopdf(&out, "", &Limits::default()).unwrap();
+    assert!(!d.get_dictionary((5, 0)).unwrap().has(b"V"));
+}

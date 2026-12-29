@@ -12,6 +12,7 @@ use crate::reader_mode::Mode;
 
 pub const NOTE_SUBSTITUTED: &str = "値は保存します。同梱のフォントに無い字は、異体字はもとの字形、絵文字などは「〓」の見た目になります";
 pub const BANNER_JS: &str = "この PDF の計算や検証は動きません";
+pub const BANNER_TOO_LARGE: &str = "この PDF は大きすぎるため、欄と注釈を読めません";
 pub const BANNER_XFA: &str = "この形式のフォームにはまだ記入できません";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +74,8 @@ pub struct FormState {
     /// 開いている選択欄の一覧。
     pub open_choice: Option<usize>,
     pub banner_closed: bool,
+    /// 大きすぎて、欄か注釈を読めなかった。
+    pub too_large: bool,
     /// 文字欄の編集中の文字。
     pub edit: LineInput,
     /// 画面に反映した記入のうち、編集の履歴（`History`）にまだ入れていないもの（欄の番号, 値）。
@@ -180,6 +183,12 @@ impl FormState {
     }
 
     pub fn banner(&self) -> Option<Banner> {
+        if self.too_large {
+            return Some(Banner {
+                text: BANNER_TOO_LARGE,
+                closable: false,
+            });
+        }
         if !self.fillable() {
             return Some(Banner {
                 text: BANNER_XFA,
@@ -361,7 +370,8 @@ impl FormState {
             return;
         }
         for (f, e) in self.info.fields.iter().zip(fields) {
-            if e.value.name != f.name {
+            // 読み取り専用は変わらない。同じ名前の別の形の欄（読み取り専用にしてある）で、記入を消さない。
+            if e.value.name != f.name || f.read_only {
                 continue;
             }
             if e.value.value == f.value {

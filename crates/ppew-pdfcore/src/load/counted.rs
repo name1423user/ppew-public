@@ -23,8 +23,18 @@ struct Count {
     /// オブジェクトストリームの目次にあった番号。
     members: HashSet<u32>,
     over: Option<OpenError>,
+    keep: Keep,
+}
+
+/// 読んだ物のどれを持ち続けるか。値の数の上限は、持ち続ける量にかける。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Keep {
+    #[default]
+    All,
     /// 編集用の読み込み: 値の数は1つの物ごとに数え、ページの木と目次の中身の他は読んだ端から捨てる。
-    keep: bool,
+    Tree,
+    /// 欄と注釈の読み込み: タグ（構造の木）とストリームの中身を読んだ端から捨て、残る物の値の合計を数える。
+    Fields,
 }
 
 thread_local!(static COUNT: RefCell<Count> = RefCell::default());
@@ -123,11 +133,14 @@ fn count(id: ObjectId, object: &mut Object) -> Option<(ObjectId, Object)> {
         if c.over.is_some() {
             return None;
         }
+        if c.keep == Keep::Fields {
+            drop_unused(object);
+        }
         if let Err(e) = c.add(id, object) {
             c.over = Some(e);
             return None;
         }
-        if c.keep {
+        if c.keep == Keep::Tree {
             keep_structure(object);
         }
         let copy = match object {
@@ -147,10 +160,13 @@ impl Count {
         }
         // xref は同じ物の少し手前を何度でも指せるので、読めた値の数も足す。
         // 編集用は、残さない物の累計で大きな文書を断らないよう1つずつ数える（残る量は `keep_structure`）。
-        if self.keep {
+        if self.keep == Keep::Tree {
             self.values = 0;
         }
-        self.values = self.values.saturating_add(values(object));
+        // 捨てた物（`Null`）は、欄と注釈の読み込みでは数えない（件数は `max_objects` が抑える）。
+        if !(self.keep == Keep::Fields && matches!(object, Object::Null)) {
+            self.values = self.values.saturating_add(values(object));
+        }
         if self.values > self.limits.max_values {
             return Err(OpenError::TooLarge(Limit::Values));
         }
@@ -188,6 +204,47 @@ fn keep_structure(object: &mut Object) {
     }
 }
 
+/// 欄と注釈を読み書きするのに要らない物を捨てる: 構造の木（タグ付き PDF の値の大半）と、ストリームの中身。
+/// フォーム XObject は、注釈の透明度を重ねるとき（`save::existing`）に読む鍵だけを残す。
+fn drop_unused(object: &mut Object) {
+    let unused = match object {
+        Object::Stream(s) if s.dict.has_type(b"ObjStm") => false,
+        Object::Stream(s) if s.dict.has(b"BBox") => {
+            let mut dict = lopdf::Dictionary::new();
+            for key in [&b"BBox"[..], b"Matrix", crate::save::FADE_INNER.as_bytes()] {
+                if let Ok(v) = s.dict.get(key) {
+                    dict.set(key, v.clone());
+                }
+            }
+            s.dict = dict;
+            s.content = Vec::new();
+            false
+        }
+        Object::Stream(_) => true,
+        Object::Dictionary(d) => tagging(d),
+        _ => false,
+    };
+    if unused {
+        *object = Object::Null;
+    }
+}
+
+/// 構造の木の節・属性と、番号の木の節。
+fn tagging(d: &lopdf::Dictionary) -> bool {
+    [&b"StructElem"[..], b"StructTreeRoot", b"MCR", b"OBJR"]
+        .iter()
+        .any(|t| d.has_type(t))
+        || d.has(b"Nums")
+        // 属性の持ち主は名前（暗号の辞書の /O は文字列）。
+        || matches!(d.get(b"O"), Ok(Object::Name(_)))
+        // /Type を省いた節。
+        || (d.has(b"S")
+            && d.has(b"P")
+            && ![&b"Type"[..], b"Rect", b"FT", b"T"]
+                .iter()
+                .any(|k| d.has(k)))
+}
+
 fn structural(d: &lopdf::Dictionary) -> bool {
     [&b"Catalog"[..], b"Pages", b"Page"]
         .iter()
@@ -202,7 +259,7 @@ fn attempt(
     password: &str,
     limits: &Limits,
     force_reconstruct: bool,
-    keep: bool,
+    keep: Keep,
 ) -> Result<Document, OpenError> {
     COUNT.set(Count {
         limits: limits.clone(),
@@ -242,11 +299,20 @@ fn has_page_tree(doc: &Document) -> bool {
 
 /// 編集用: ページの木と目次の中身だけを持つ文書（他は `Null`）。暗号化した物は `Encrypt` が残る。
 pub(super) fn load_for_edit(data: &[u8], limits: &Limits) -> Result<Document, OpenError> {
-    attempt(data, "", limits, false, true)
+    attempt(data, "", limits, false, Keep::Tree)
+}
+
+/// 欄と注釈を読むための文書（[`drop_unused`]）。壊れた索引の作り直しはしない。
+pub(super) fn load_fields(
+    data: &[u8],
+    password: &str,
+    limits: &Limits,
+) -> Result<Document, OpenError> {
+    attempt(data, password, limits, false, Keep::Fields)
 }
 
 pub(super) fn load(data: &[u8], password: &str, limits: &Limits) -> Result<Document, OpenError> {
-    let doc = attempt(data, password, limits, false, false)?;
+    let doc = attempt(data, password, limits, false, Keep::All)?;
     // lopdf は filter があると、ページの木が読めないときの作り直しをしない（reader.rs の `read`）。
     // 同じ条件でここで作り直す。`/Encrypt` が残るのはパスワード待ちで、壊れではない。
     if doc.xref_recovery == Some(XrefRecovery::Reconstructed)
@@ -258,14 +324,14 @@ pub(super) fn load(data: &[u8], password: &str, limits: &Limits) -> Result<Docum
     }
     // 2つの文書を同時に持たない（作り直せないときは読み直す）。
     drop(doc);
-    match attempt(data, password, limits, true, false) {
+    match attempt(data, password, limits, true, Keep::All) {
         Ok(rebuilt)
             if rebuilt.xref_recovery == Some(XrefRecovery::Reconstructed)
                 && has_page_tree(&rebuilt) =>
         {
             Ok(rebuilt)
         }
-        _ => attempt(data, password, limits, false, false),
+        _ => attempt(data, password, limits, false, Keep::All),
     }
 }
 
@@ -498,7 +564,7 @@ mod load_security {
             .bytes(),
         );
         let limits = Limits::default();
-        let rebuilt = attempt(&data, "", &limits, true, false).unwrap();
+        let rebuilt = attempt(&data, "", &limits, true, Keep::All).unwrap();
         assert_eq!(rebuilt.xref_recovery, Some(XrefRecovery::Reconstructed));
         assert!(rebuilt.trailer.has(b"Encrypt"));
         assert!(!has_page_tree(&rebuilt));

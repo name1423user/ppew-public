@@ -749,6 +749,52 @@ fn window_double_click_adds_and_edits_text() {
     assert_eq!(saved[0].value.contents, "ab");
 }
 
+/// 読める上限を超える大きさの欄と注釈は、無いことにせず知らせる。
+#[test]
+fn window_too_large_for_fields_and_annotations_says_so() {
+    let path = desk("too-large").join("big.pdf");
+    let big = format!("[{}]", "0 ".repeat(600_000));
+    std::fs::write(
+        &path,
+        pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>".to_string(),
+            big,
+        ]),
+    )
+    .unwrap();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(path), cx));
+    win.settle();
+    assert!(win.read(|v| matches!(v.state, State::Ready(_))));
+    assert_eq!(
+        win.read(|v| v.form.banner().map(|b| b.text)),
+        Some(crate::form_ui::BANNER_TOO_LARGE)
+    );
+}
+
+#[test]
+fn window_confirmed_annotations_are_autosaved_while_text_is_being_typed() {
+    let (mut win, path) = opened_text("typing-autosave");
+    let blank = on_page(&win, 20., 70.);
+    double_click(&mut win, blank);
+    win.typ("done");
+    win.keys("secondary-enter");
+    let other = on_page(&win, 100., 30.);
+    double_click(&mut win, other);
+    win.typ("half");
+    win.cx.executor().advance_clock(ppew_ui::files::DELAY * 2);
+    win.cx.run_until_parked();
+    let data = std::fs::read(&path).unwrap();
+    let saved = ppew_pdfcore::save::load_annotations(&data, &Default::default()).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].value.contents, "done");
+    // 打ちかけはそのまま続けて確定できる。
+    assert!(win.shown("annot-text-field"));
+    win.keys("secondary-enter");
+    assert_eq!(anns(&win).len(), 2);
+}
+
 #[test]
 fn window_right_click_menu_follows_the_spot() {
     use ppew_pdfcore::save::AnnotationKind::{Highlight, Note};

@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use lopdf::{Dictionary, Document, Object, ObjectId};
 
-use crate::load::{Limit, Limits, OpenError, PasswordError, open_lopdf, open_lopdf_with_password};
+use crate::load::{Limit, Limits, OpenError, PasswordError, classify, open_fields};
 use crate::model::{FieldKind, FormField};
 use crate::outline::decode_text;
 
@@ -155,7 +155,7 @@ impl FormInfo {
 
 /// フォームを読む。AcroForm が無ければ空。
 pub fn read_form(data: &[u8], limits: &Limits) -> Result<FormInfo, FormError> {
-    let doc = open_lopdf(data, "", limits)?;
+    let doc = open_fields(data, "", limits)?;
     form_info(&doc, &FormOptions::from_limits(limits))
 }
 
@@ -165,7 +165,7 @@ pub fn read_form_with_password(
     password: zeroize::Zeroizing<String>,
     limits: &Limits,
 ) -> Result<FormInfo, PasswordError> {
-    let doc = open_lopdf_with_password(data, password, limits)?;
+    let doc = open_fields(data, &password, limits).map_err(|e| classify(e, &password))?;
     form_info(&doc, &FormOptions::from_limits(limits)).map_err(PasswordError::Open)
 }
 
@@ -454,7 +454,43 @@ pub fn form_info(doc: &Document, opts: &FormOptions) -> Result<FormInfo, FormErr
         info.has_validation |= f.validated;
         info.fields.push(f);
     }
+    info.fields = merge_same_names(info.fields);
     Ok(info)
+}
+
+/// 同じ完全修飾名の欄は1つの欄で、値も1つ（ISO 32000-1 12.7.3.2。同じ用紙を2枚つないだ物など）。ウィジェットを
+/// まとめる。種類や選択肢が違う物（仕様違反で、同じ値を書けない）は、打った値が消えないように読み取り専用にする。
+/// どれを「同じ形」とするかは、書く側（`save::fill`）と揃える。
+fn merge_same_names(fields: Vec<FieldInfo>) -> Vec<FieldInfo> {
+    let unset = |v: &str| matches!(v, "" | "Off");
+    let mut first: HashMap<String, usize> = HashMap::new();
+    let mut out: Vec<FieldInfo> = Vec::with_capacity(fields.len());
+    for mut f in fields {
+        let Some(t) = first.get(&f.name).and_then(|&i| out.get_mut(i)) else {
+            first.insert(f.name.clone(), out.len());
+            out.push(f);
+            continue;
+        };
+        if (t.kind, t.combo) != (f.kind, f.combo)
+            || (f.kind == FieldKind::Choice && t.options != f.options)
+        {
+            f.read_only = true;
+            out.push(f);
+            continue;
+        }
+        if unset(&t.value) && !unset(&f.value) {
+            t.value = f.value;
+        }
+        t.read_only |= f.read_only;
+        t.required |= f.required;
+        t.calculated |= f.calculated;
+        t.validated |= f.validated;
+        t.formatted |= f.formatted;
+        t.keystroke |= f.keystroke;
+        t.max_len = t.max_len.into_iter().chain(f.max_len).min();
+        t.widgets.append(&mut f.widgets);
+    }
+    out
 }
 
 fn widget_page(
@@ -619,6 +655,7 @@ fn options(
 #[cfg(test)]
 mod acroform {
     use super::*;
+    use crate::load::open_lopdf;
 
     fn pdf(objs: &[(u32, String)]) -> Vec<u8> {
         let mut s = String::from("%PDF-1.7\n");

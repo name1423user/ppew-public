@@ -131,7 +131,9 @@ fn form_values_reference_chain_nodes_are_tracked_by_the_referencing_id() {
         &[(10, "11 0 R"), (11, "<< /T (a) /FT /Tx >>")],
         "10 0 R 11 0 R",
     );
-    assert_eq!((i.fields.len(), i.warnings), (2, 0));
+    // 同じ名前なので1つの欄にまとまる（ウィジェットは2つとも残る）。
+    assert_eq!((i.fields.len(), i.warnings), (1, 0));
+    assert_eq!(i.fields[0].widgets.len(), 2);
 }
 
 #[test]
