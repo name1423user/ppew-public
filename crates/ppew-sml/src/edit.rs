@@ -750,7 +750,7 @@ pub(crate) fn inherited(f: &crate::CellFmt) -> bool {
 }
 
 /// 打った日付・時刻と同じ種類の形式がセルにあれば、その形式を残す（`¥` は常に付け直す）。
-/// 「円」「△」も、同じ印のある形式なら残す。
+/// 「円」「△」も、同じ印のある形式なら残す。日時は、日付と時刻の両方を出す形式なら残す。
 fn keeps_format(old: &str, new: &str) -> bool {
     if new.contains('¥') {
         false
@@ -759,53 +759,138 @@ fn keeps_format(old: &str, new: &str) -> bool {
             .into_iter()
             .all(|c| !new.contains(c) || old.contains(c))
     } else if new.contains('d') {
-        old.contains(['y', 'd'])
+        old.contains(['y', 'd']) && (!new.contains('h') || old.contains('h'))
     } else {
         old.contains('h')
     }
 }
 
-/// IronCalc が読まない日付・時刻（`12/2`・`12月2日`・`2026年12月2日`・`9:30`）を、Excel と同じく
-/// シリアル値と表示形式にする。年が無ければ `year`。
-fn date_or_time(s: &str, year: i32) -> Option<(f64, &'static str)> {
-    fn num(s: &str) -> Option<u32> {
-        let ok = (1..=4).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
-        ok.then(|| s.parse().ok()).flatten()
-    }
+/// 1〜4桁の数字だけ。
+fn digits(s: &str) -> Option<u32> {
+    let ok = (1..=4).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    ok.then(|| s.parse().ok()).flatten()
+}
+
+/// 日付（`12/2`・`2026/12/2`・`12月2日`・`2026年12月2日`・`令和8年12月2日`）のシリアル値と表示形式。
+/// 年が無ければ `year`。
+fn date_part(s: &str, year: i32) -> Option<(f64, &'static str)> {
     let serial = |y: i32, m: &str, d: &str| {
-        let date = chrono::NaiveDate::from_ymd_opt(y, num(m)?, num(d)?)?;
+        let date = chrono::NaiveDate::from_ymd_opt(y, digits(m)?, digits(d)?)?;
         let base = chrono::NaiveDate::from_ymd_opt(1899, 12, 30)?;
         let serial = (date - base).num_days() - i64::from(dates::date_offset());
         ((1900..=9999).contains(&y) && serial >= 0).then_some(serial as f64)
     };
+    // 元号の年は西暦にする（元年は1年）
+    let western = |y: &str| {
+        for (era, before) in [
+            ("令和", 2018),
+            ("平成", 1988),
+            ("昭和", 1925),
+            ("大正", 1911),
+            ("明治", 1867),
+        ] {
+            if let Some(n) = y.strip_prefix(era) {
+                let n = if n == "元" { 1 } else { digits(n)? };
+                return (n > 0).then_some(before + i32::try_from(n).ok()?);
+            }
+        }
+        i32::try_from(digits(y)?).ok()
+    };
     if let Some((md, d)) = s.strip_suffix('日').and_then(|s| s.split_once('月')) {
         return match md.split_once('年') {
-            Some((y, m)) => Some((
-                serial(i32::try_from(num(y)?).ok()?, m, d)?,
-                "yyyy\"年\"m\"月\"d\"日\"",
-            )),
+            Some((y, m)) => Some((serial(western(y)?, m, d)?, "yyyy\"年\"m\"月\"d\"日\"")),
             None => Some((serial(year, md, d)?, "m\"月\"d\"日\"")),
         };
     }
-    if let Some((m, d)) = s.split_once('/') {
-        return Some((serial(year, m, d)?, "m\"月\"d\"日\""));
+    let (first, rest) = s.split_once(['/', '-'])?;
+    if first.len() == 4 {
+        let (m, d) = rest.split_once(['/', '-'])?;
+        let y = i32::try_from(digits(first)?).ok()?;
+        return Some((serial(y, m, d)?, "yyyy/m/d"));
     }
-    let mut parts = s.split(':');
-    let (h, m, sec) = (parts.next()?, parts.next()?, parts.next());
-    if parts.next().is_some() || m.len() != 2 || sec.is_some_and(|x| x.len() != 2) {
-        return None;
+    s.split_once('/')
+        .and_then(|(m, d)| Some((serial(year, m, d)?, "m\"月\"d\"日\"")))
+}
+
+/// 時刻（`9:30`・`1:30 PM`・`午後1:30`・`13時30分`）の1日を1とした値と表示形式。
+fn time_part(s: &str) -> Option<(f64, &'static str)> {
+    let mut s = s.trim();
+    let mut pm = None;
+    for (mark, is_pm) in [("午前", false), ("午後", true)] {
+        if let Some(r) = s.strip_prefix(mark) {
+            (s, pm) = (r.trim_start(), Some(is_pm));
+        }
     }
-    let (h, m, x) = (num(h)?, num(m)?, sec.map_or(Some(0), num)?);
+    let mut ampm = false;
+    if pm.is_none() && s.len() >= 2 && s.is_char_boundary(s.len() - 2) {
+        let (rest, mark) = s.split_at(s.len() - 2);
+        if mark.eq_ignore_ascii_case("am") || mark.eq_ignore_ascii_case("pm") {
+            (s, pm) = (rest.trim_end(), Some(mark.eq_ignore_ascii_case("pm")));
+            ampm = true;
+        }
+    }
+    let kanji = s.contains('時');
+    let (h, m, sec) = if kanji {
+        let (h, rest) = s.split_once('時')?;
+        let (m, rest) = rest.split_once('分')?;
+        let sec = match rest {
+            "" => None,
+            r => Some(r.strip_suffix('秒')?),
+        };
+        (h, m, sec)
+    } else {
+        let mut parts = s.split(':');
+        let (h, m, sec) = (parts.next()?, parts.next()?, parts.next());
+        if parts.next().is_some() || m.len() != 2 || sec.is_some_and(|x| x.len() != 2) {
+            return None;
+        }
+        (h, m, sec)
+    };
+    let has_sec = sec.is_some();
+    let (mut h, m, x) = (digits(h)?, digits(m)?, sec.map_or(Some(0), digits)?);
     if m > 59 || x > 59 {
         return None;
     }
-    let fmt = match (h > 23, sec.is_some()) {
-        (false, false) => "h:mm",
-        (false, true) => "h:mm:ss",
-        (true, false) => "[h]:mm",
-        (true, true) => "[h]:mm:ss",
+    if let Some(pm) = pm {
+        if h > 12 {
+            return None;
+        }
+        h = h % 12 + if pm { 12 } else { 0 };
+    }
+    let fmt = match (kanji, ampm, h > 23, has_sec) {
+        (true, _, false, false) => "h\"時\"mm\"分\"",
+        (true, _, false, true) => "h\"時\"mm\"分\"ss\"秒\"",
+        (false, true, false, false) => "h:mm AM/PM",
+        (false, true, false, true) => "h:mm:ss AM/PM",
+        (false, false, false, false) => "h:mm",
+        (false, false, false, true) => "h:mm:ss",
+        (_, _, true, false) => "[h]:mm",
+        (_, _, true, true) => "[h]:mm:ss",
     };
     Some((f64::from(h * 3600 + m * 60 + x) / 86400.0, fmt))
+}
+
+/// IronCalc が読まない日付・時刻・日時を、Excel と同じくシリアル値と表示形式にする。
+/// 西暦の日付だけ（`2026/12/2`）は IronCalc が読むので `None`。
+fn date_or_time(s: &str, year: i32) -> Option<(f64, &'static str)> {
+    if let Some(t) = time_part(s) {
+        return Some(t);
+    }
+    if let Some(d) = date_part(s, year) {
+        return (d.1 != "yyyy/m/d").then_some(d);
+    }
+    let (date, time) = s.split_once(char::is_whitespace)?;
+    let (date, _) = date_part(date, year)?;
+    let (time, fmt) = time_part(time)?;
+    if time >= 1.0 {
+        return None;
+    }
+    let fmt = if fmt.contains('s') {
+        "yyyy/m/d h:mm:ss"
+    } else {
+        "yyyy/m/d h:mm"
+    };
+    Some((date + time, fmt))
 }
 
 /// 日本語入力の数値を IronCalc が読める形にする（Excel と同じく全角の数字も数値）。`¥`・「円」・
@@ -4135,6 +4220,45 @@ mod tests {
         // 種類が違えば変える
         wb.set_input(0, 30, 1, "9:30").unwrap();
         assert_eq!(wb.cell_text(0, 30, 1), "9:30");
+    }
+
+    #[test]
+    fn date_times_and_eras_are_values() {
+        let base = chrono::NaiveDate::from_ymd_opt(1899, 12, 30).unwrap();
+        let day = (chrono::NaiveDate::from_ymd_opt(2026, 12, 29).unwrap() - base).num_days() as f64;
+        let half_past_one = 13.5 / 24.0;
+        let mut wb = crate::new_workbook().unwrap();
+        for (row, (text, value)) in [
+            ("2026/12/29 13:30", day + half_past_one),
+            ("2026-12-29　１３：３０", day + half_past_one),
+            ("1:30 PM", half_past_one),
+            ("午後1:30", half_past_one),
+            ("13時30分", half_past_one),
+            ("令和8年12月29日", day),
+            ("令和8年12月29日 13時30分", day + half_past_one),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let r = row as i32 + 1;
+            wb.set_input(0, r, 1, text).unwrap();
+            let Value::Number(n) = wb.value(0, r, 1) else {
+                panic!("{text}");
+            };
+            assert!((n - value).abs() < 1e-9, "{text} {n}");
+            // 数式バーの文字を打ち直しても同じ値
+            let again = wb.cell_input(0, r, 1);
+            wb.set_input(0, r, 1, &again).unwrap();
+            assert_eq!(wb.value(0, r, 1), Value::Number(n), "{text} {again}");
+        }
+        for (row, text) in ["13:30 PM", "令和0年1月1日", "13時", "1 PM", "あam"]
+            .into_iter()
+            .enumerate()
+        {
+            let r = row as i32 + 20;
+            wb.set_input(0, r, 1, text).unwrap();
+            assert_eq!(wb.value(0, r, 1), Value::Text(text.to_string()), "{text}");
+        }
     }
 
     #[test]
