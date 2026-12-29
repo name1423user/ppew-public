@@ -86,7 +86,8 @@ impl Workbook {
 
     /// 操作を適用して履歴に積む（やり直しの列は消える）。失敗したら何も変えない。
     /// 当てると保存できなくなる操作は、理由を返して何も変えない（やり直しの列も残る）。
-    pub fn apply(&mut self, edit: Edit) -> Result<Applied, String> {
+    pub fn apply(&mut self, mut edit: Edit) -> Result<Applied, String> {
+        edit.clean_text();
         let preserving = matches!(self.save_target, SaveTarget::Preserving(_));
         let skip = match self.save_target {
             SaveTarget::Any => true,

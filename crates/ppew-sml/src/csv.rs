@@ -266,6 +266,7 @@ fn open_csv_inner(
             return Err(OpenError::TooManyCols);
         }
         for (j, f) in rec.iter().enumerate() {
+            let f = &*crate::text::xml_text(f);
             if f.is_empty() {
                 continue;
             }
