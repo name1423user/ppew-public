@@ -66,7 +66,7 @@ impl WriterApp {
             } else {
                 theme::TEXT
             };
-            let chip = button::button(("mark", i))
+            let chip = button::button(("mark", i), if n > 1 { "まとめた印" } else { name })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -351,7 +351,7 @@ impl WriterApp {
                 revisions_ui::view_label(self.rev_view)
             );
         }
-        let trigger = button::button("st-review")
+        let trigger = button::button("st-review", format!("{label}（変更履歴とコメントの表示）"))
             .flex_none()
             .px(px(5.))
             .rounded(px(5.))

@@ -402,8 +402,8 @@ impl PdfApp {
 
     fn text_controls(&self, section: Div, e: &Edit, cx: &mut Context<Self>) -> Div {
         let (entity, focus, cell) = (cx.entity(), self.focus.clone(), self.input_bounds.clone());
-        let field = div()
-            .id("text-field")
+        let field = ppew_ui::a11y::named(div().id("text-field"), gpui::Role::TextInput, "直す文字")
+            .aria_value(e.input.text().to_string())
             .debug_selector(|| "text-field".into())
             .relative()
             .max_h(px(200.0))

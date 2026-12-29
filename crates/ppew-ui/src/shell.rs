@@ -8,7 +8,7 @@ use gpui::{
     Window, div, point, prelude::*, px,
 };
 
-use crate::button::button;
+use crate::button::{button, button_as};
 use crate::icon::{self, Mark, icon};
 use crate::theme::{self, AppColor};
 
@@ -114,7 +114,8 @@ pub fn mode(
     app: AppColor,
 ) -> Stateful<Div> {
     let color = if on { theme::TEXT } else { theme::TEXT_MUTED };
-    button(id)
+    button(id, label)
+        .aria_toggled(on.into())
         .flex()
         .items_center()
         .h(px(22.))
@@ -151,8 +152,14 @@ pub fn sep() -> Div {
         .bg(theme::BORDER)
 }
 
-fn tool_base(id: impl Into<ElementId>, on: bool, app: AppColor) -> Stateful<Div> {
-    button(id)
+fn tool_base(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    on: bool,
+    app: AppColor,
+) -> Stateful<Div> {
+    button(id, name)
+        .when(on, |s| s.aria_toggled(true.into()))
         .flex()
         .flex_none()
         .items_center()
@@ -175,7 +182,7 @@ pub fn tool(
 ) -> Stateful<Div> {
     let color = if on { app.accent } else { theme::TEXT };
     // 枠の 1px を引いて左右の余白 9。
-    tool_base(id, on, app)
+    tool_base(id, label, on, app)
         .px(px(8.))
         .child(icon(glyph, 16., color))
         .child(text(label, 12., color))
@@ -190,7 +197,7 @@ pub fn icon_button(
     app: AppColor,
 ) -> Stateful<Div> {
     let color = if on { app.accent } else { theme::TEXT };
-    tool_base(id, on, app)
+    tool_base(id, name, on, app)
         .px(px(6.))
         .child(icon(glyph, 16., color))
         .tooltip(tip(name))
@@ -230,7 +237,7 @@ pub fn search_box(id: impl Into<ElementId>, app: AppColor) -> Stateful<Div> {
     } else {
         "Ctrl+K"
     };
-    button(id)
+    button_as(id, gpui::Role::Button, "機能を検索")
         .flex()
         .flex_none()
         .items_center()
@@ -275,7 +282,7 @@ pub fn zoom_button(
     name: &'static str,
     app: AppColor,
 ) -> Stateful<Div> {
-    tool_base(id, false, app)
+    tool_base(id, name, false, app)
         .w(px(24.))
         .h(px(22.))
         .child(icon(glyph, 12., theme::TEXT))

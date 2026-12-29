@@ -549,6 +549,7 @@ impl Root {
             .child(menu_anchor(
                 side::drop(
                     "style",
+                    "段落の種類",
                     format!("スタイル：{}", STYLES[self.style].0),
                     WRITER,
                 )
@@ -566,7 +567,7 @@ impl Root {
                 }),
             ))
             .child(menu_anchor(
-                side::drop("font", FONTS[self.font].0, WRITER)
+                side::drop("font", "書体", FONTS[self.font].0, WRITER)
                     .w(px(124.))
                     .h(px(30.))
                     .ml(px(4.))
@@ -725,20 +726,20 @@ impl Root {
                 side::section("段落")
                     .child(side::row(
                         "行間",
-                        side::number("ln", "", "1.9", "倍", WRITER),
+                        side::number("ln", "行間", "", "1.9", "倍", WRITER),
                     ))
                     .child(side::row(
                         "前後",
                         two(
-                            side::number("bf", "前", "0", "pt", WRITER),
-                            side::number("af", "後", "8", "pt", WRITER),
+                            side::number("bf", "前", "前", "0", "pt", WRITER),
+                            side::number("af", "後", "後", "8", "pt", WRITER),
                         ),
                     ))
                     .child(side::row(
                         "字下げ",
                         two(
-                            side::number("in", "左", "0", "字", WRITER),
-                            side::number("fi", "1行目", "0", "字", WRITER),
+                            side::number("in", "左の字下げ", "左", "0", "字", WRITER),
+                            side::number("fi", "1行目の字下げ", "1行目", "0", "字", WRITER),
                         ),
                     )),
             );
@@ -775,7 +776,7 @@ impl Root {
                     .child(div().flex().flex_wrap().gap(px(6.)).children(
                         PAPERS.into_iter().enumerate().map(|(i, (n, _, _))| {
                             let on = self.paper == i;
-                            button::button(("paper", i))
+                            button::button(("paper", i), n)
                                 .h(px(28.))
                                 .w(px(76.))
                                 .flex()
@@ -793,8 +794,22 @@ impl Root {
                     .child(side::row(
                         "幅 × 高さ",
                         two(
-                            side::number("pw", "", text(w, 12., theme::TEXT), "mm", WRITER),
-                            side::number("ph", "", text(h, 12., theme::TEXT), "mm", WRITER),
+                            side::number(
+                                "pw",
+                                "紙の幅",
+                                "",
+                                text(w, 12., theme::TEXT),
+                                "mm",
+                                WRITER,
+                            ),
+                            side::number(
+                                "ph",
+                                "紙の高さ",
+                                "",
+                                text(h, 12., theme::TEXT),
+                                "mm",
+                                WRITER,
+                            ),
                         ),
                     ))
                     .child(side::row(
@@ -823,15 +838,15 @@ impl Root {
                     .child(side::row(
                         "上下",
                         two(
-                            side::number("mt", "上", "25", "mm", WRITER),
-                            side::number("mb", "下", "25", "mm", WRITER),
+                            side::number("mt", "上の余白", "上", "25", "mm", WRITER),
+                            side::number("mb", "下の余白", "下", "25", "mm", WRITER),
                         ),
                     ))
                     .child(side::row(
                         "左右",
                         two(
-                            side::number("ml", "左", "25", "mm", WRITER),
-                            side::number("mr", "右", "25", "mm", WRITER),
+                            side::number("ml", "左の余白", "左", "25", "mm", WRITER),
+                            side::number("mr", "右の余白", "右", "25", "mm", WRITER),
                         ),
                     )),
             )

@@ -2324,39 +2324,43 @@ impl PdfApp {
         };
         // 注釈を置く場所のすぐそばに出す（窓からはみ出すときは内側へ寄せる）。
         let at = self.annot_window_point(&p.created.annotation);
-        let field = div()
-            .id("annot-text-field")
-            .debug_selector(|| "annot-text-field".into())
-            .relative()
-            // shortcut: 長い文はカーソルを追って動かない（手で送る）。
-            .max_h(px(240.0))
-            .overflow_y_scroll()
-            .p_1()
-            .border_1()
-            .border_color(screen::APP.accent)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|app, _, window, cx| {
-                    app.field = Field::AnnotText;
-                    window.focus(&app.focus, cx);
-                    cx.notify();
-                }),
+        let field = ppew_ui::a11y::named(
+            div().id("annot-text-field"),
+            gpui::Role::TextInput,
+            "注釈の文字",
+        )
+        .aria_value(p.input.text().to_string())
+        .debug_selector(|| "annot-text-field".into())
+        .relative()
+        // shortcut: 長い文はカーソルを追って動かない（手で送る）。
+        .max_h(px(240.0))
+        .overflow_y_scroll()
+        .p_1()
+        .border_1()
+        .border_color(screen::APP.accent)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|app, _, window, cx| {
+                app.field = Field::AnnotText;
+                window.focus(&app.focus, cx);
+                cx.notify();
+            }),
+        )
+        .child(
+            div()
+                .when(p.input.is_composing(), |d| d.underline())
+                .child(with_caret(&p.input, screen::APP.tint)),
+        )
+        .child(
+            gpui::canvas(
+                move |b, _, _| cell.set(Some(b)),
+                move |bounds, (), window, cx| {
+                    window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
+                },
             )
-            .child(
-                div()
-                    .when(p.input.is_composing(), |d| d.underline())
-                    .child(with_caret(&p.input, screen::APP.tint)),
-            )
-            .child(
-                gpui::canvas(
-                    move |b, _, _| cell.set(Some(b)),
-                    move |bounds, (), window, cx| {
-                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
-                    },
-                )
-                .absolute()
-                .size_full(),
-            );
+            .absolute()
+            .size_full(),
+        );
         let card = div()
             .w(px(320.0))
             .p_2()
@@ -3116,15 +3120,18 @@ impl PdfApp {
                         page = if lb.active {
                             // Tab で選べ、Enter で確認ダイアログへ。
                             page.child(
-                                ppew_ui::button::button(("link", i))
-                                    .absolute()
-                                    .left(l)
-                                    .top(t)
-                                    .w(w)
-                                    .h(h)
-                                    .on_click(cx.listener(move |app, _, window, cx| {
-                                        app.click_link(i, window, cx)
-                                    })),
+                                ppew_ui::button::button(
+                                    ("link", i),
+                                    format!("リンク {} を開く", i + 1),
+                                )
+                                .absolute()
+                                .left(l)
+                                .top(t)
+                                .w(w)
+                                .h(h)
+                                .on_click(cx.listener(
+                                    move |app, _, window, cx| app.click_link(i, window, cx),
+                                )),
                             )
                         } else {
                             page.child(div().absolute().left(l).top(t).w(w).h(h))

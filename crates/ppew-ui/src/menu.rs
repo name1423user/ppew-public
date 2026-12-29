@@ -12,10 +12,10 @@ use std::rc::Rc;
 
 use gpui::{
     Anchor, App, BoxShadow, Div, ElementId, FocusHandle, MouseButton, MouseDownEvent, Pixels,
-    Point, SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px, rgba,
+    Point, Role, SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px, rgba,
 };
 
-use crate::button::button;
+use crate::button::button_as;
 use crate::dialog::overlay_keys;
 use crate::shell::{spacer, text};
 use crate::theme;
@@ -153,8 +153,15 @@ pub fn menu_row(
     label: impl Into<SharedString>,
     note: impl Into<SharedString>,
 ) -> Stateful<Div> {
-    button(id)
-        .hover(|s| s.bg(theme::HOVER))
+    let label: SharedString = label.into();
+    let note: SharedString = note.into();
+    let row = button_as(id, Role::MenuItem, label.clone());
+    let row = if note.is_empty() {
+        row
+    } else {
+        row.aria_description(note.clone())
+    };
+    row.hover(|s| s.bg(theme::HOVER))
         .flex()
         .flex_none()
         .items_center()

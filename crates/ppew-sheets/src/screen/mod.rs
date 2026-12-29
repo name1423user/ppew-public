@@ -87,19 +87,22 @@ impl SheetsApp {
                     .on_click(run(Command::Zoom(false))),
             )
             .child(
-                button("zoom-reset")
-                    .rounded(px(5.))
-                    .hover(|s| s.bg(theme::HOVER))
-                    .w(px(46.))
-                    .flex()
-                    .justify_center()
-                    .tooltip(shell::tip("100% に戻す"))
-                    .child(shell::text(
-                        format!("{}%", (self.zoom * 100.0).round()),
-                        12.,
-                        theme::TEXT_MUTED,
-                    ))
-                    .on_click(run(Command::ZoomReset)),
+                button(
+                    "zoom-reset",
+                    format!("100% に戻す（{}%）", (self.zoom * 100.0).round()),
+                )
+                .rounded(px(5.))
+                .hover(|s| s.bg(theme::HOVER))
+                .w(px(46.))
+                .flex()
+                .justify_center()
+                .tooltip(shell::tip("100% に戻す"))
+                .child(shell::text(
+                    format!("{}%", (self.zoom * 100.0).round()),
+                    12.,
+                    theme::TEXT_MUTED,
+                ))
+                .on_click(run(Command::ZoomReset)),
             )
             .child(
                 shell::zoom_button("zoom-in", icon::PLUS, "拡大", APP)
@@ -377,8 +380,8 @@ impl SheetsApp {
             )
             .child(div().px_2().text_color(theme::TEXT_MUTED).child("fx"))
             .child(
-                div()
-                    .id("formula-input")
+                ppew_ui::a11y::named(div().id("formula-input"), gpui::Role::TextInput, "数式バー")
+                    .aria_value(formula.clone())
                     .flex_1()
                     .h_full()
                     .flex()
@@ -569,7 +572,12 @@ impl SheetsApp {
         let renaming = b.renaming_tab();
         let editable = b.can_edit_sheets();
         for (i, name, active, color) in b.tabs() {
-            let tab = button(("sheet", i)).px_3().py_0p5().rounded_md().text_sm();
+            let tab = ppew_ui::button::button_as(("sheet", i), gpui::Role::Tab, name.to_string())
+                .aria_selected(active)
+                .px_3()
+                .py_0p5()
+                .rounded_md()
+                .text_sm();
             // 長い名前（ファイルからは 255 バイトまで）は幅で切って「…」。全文は名前の欄に出す。
             let label = sheet_tabs::tab_label(name, sheet_tabs::TAB_NAME_MAX_W).into_owned();
             if let (Some(_), Some(open)) = (renaming.filter(|&r| r == i), b.field.as_ref()) {
@@ -620,7 +628,12 @@ impl SheetsApp {
         }
         let sheet_button =
             |id: &'static str, label: &'static str, enabled: bool, op: fn(&mut Book) -> bool| {
-                let el = panel::button(id, label);
+                let name = if label == "＋" {
+                    "シートを追加"
+                } else {
+                    label
+                };
+                let el = panel::named_button(id, name, label);
                 if enabled {
                     el.on_click(cx.listener(move |v, _, _, cx| v.sheet_op(op, cx)))
                 } else {

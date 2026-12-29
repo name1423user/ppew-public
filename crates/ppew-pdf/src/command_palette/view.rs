@@ -319,7 +319,11 @@ impl PdfApp {
                 .absolute()
                 .size_full(),
             );
-        let mut list = div().flex().flex_col().p(px(6.));
+        let mut list =
+            ppew_ui::a11y::named(div().id("palette-list"), gpui::Role::ListBox, "機能の候補")
+                .flex()
+                .flex_col()
+                .p(px(6.));
         if p.results.is_empty() {
             list = list.child(
                 div()
@@ -345,8 +349,7 @@ impl PdfApp {
                 ),
             );
         }
-        let panel = div()
-            .id("palette")
+        let panel = ppew_ui::a11y::named(div().id("palette"), gpui::Role::Dialog, "機能を検索")
             .mt(px(96.))
             .w(px(600.))
             .flex()
@@ -375,7 +378,17 @@ impl PdfApp {
                     .border_color(theme::BORDER)
                     .text_size(px(13.))
                     .child(icon(ppew_ui::icon::SEARCH, 16., theme::TEXT_MUTED))
-                    .child(div().flex_1().min_w_0().child(shown)),
+                    .child(
+                        ppew_ui::a11y::named(
+                            div().id("palette-input"),
+                            gpui::Role::TextInput,
+                            "機能を検索",
+                        )
+                        .aria_value(text.to_string())
+                        .flex_1()
+                        .min_w_0()
+                        .child(shown),
+                    ),
             )
             .child(list);
         let backdrop = div()
@@ -420,43 +433,48 @@ fn palette_row(row: usize, e: &Entry, why: Option<&'static str>, selected: bool)
             .child(text)
     };
     let id = format!("palette-row-{row}");
-    div()
-        .id(("palette-row", row))
-        .debug_selector(move || id)
-        .group("palette-row")
-        .h(px(40.))
-        .px(px(10.))
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(12.))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .when(selected, |d| d.bg(theme::PDF.tint))
-        .hover(|s| s.bg(theme::HOVER))
-        .child(div().flex_none().size(px(16.)).when_some(glyph, |d, g| {
-            let color = if selected {
-                theme::PDF.accent
-            } else {
-                theme::TEXT_MUTED
-            };
-            d.child(icon(g, 16., color))
-        }))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(13.))
-                .text_color(if why.is_some() { muted } else { theme::TEXT })
-                .group_hover("palette-row", |s| s.text_color(theme::TEXT))
-                .child(e.name.clone()),
-        )
-        .child(side(category(e.command)))
-        .child(
-            side(why.unwrap_or(e.shortcut))
-                .min_w(px(52.))
-                .flex()
-                .justify_end(),
-        )
+    ppew_ui::a11y::named(
+        div().id(("palette-row", row)),
+        gpui::Role::ListBoxOption,
+        e.name.clone(),
+    )
+    .aria_selected(selected)
+    .aria_description(why.unwrap_or(e.shortcut))
+    .debug_selector(move || id)
+    .group("palette-row")
+    .h(px(40.))
+    .px(px(10.))
+    .flex()
+    .flex_none()
+    .items_center()
+    .gap(px(12.))
+    .rounded(px(6.))
+    .cursor_pointer()
+    .when(selected, |d| d.bg(theme::PDF.tint))
+    .hover(|s| s.bg(theme::HOVER))
+    .child(div().flex_none().size(px(16.)).when_some(glyph, |d, g| {
+        let color = if selected {
+            theme::PDF.accent
+        } else {
+            theme::TEXT_MUTED
+        };
+        d.child(icon(g, 16., color))
+    }))
+    .child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .text_size(px(13.))
+            .text_color(if why.is_some() { muted } else { theme::TEXT })
+            .group_hover("palette-row", |s| s.text_color(theme::TEXT))
+            .child(e.name.clone()),
+    )
+    .child(side(category(e.command)))
+    .child(
+        side(why.unwrap_or(e.shortcut))
+            .min_w(px(52.))
+            .flex()
+            .justify_end(),
+    )
 }

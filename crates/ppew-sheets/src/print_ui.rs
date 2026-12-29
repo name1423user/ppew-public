@@ -169,8 +169,15 @@ impl SheetsApp {
     pub(crate) fn print_section(&self, b: &Book, cx: &mut Context<Self>) -> gpui::Div {
         let s = b.print_info();
         let button = |id: (&'static str, usize), label: &'static str, pressed: bool| {
-            panel::button(id, label).when(pressed, |d| {
-                d.bg(theme::SELECT_FILL).border_color(theme::SELECT_BORDER)
+            let name = match label {
+                "−" => "縮小率を下げる",
+                "＋" => "縮小率を上げる",
+                _ => label,
+            };
+            panel::named_button(id, name, label).when(pressed, |d| {
+                d.aria_toggled(true.into())
+                    .bg(theme::SELECT_FILL)
+                    .border_color(theme::SELECT_BORDER)
             })
         };
         let set = |el: gpui::Stateful<gpui::Div>,

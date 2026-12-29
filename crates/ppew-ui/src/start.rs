@@ -77,7 +77,9 @@ pub fn recent_row(
     place: impl Into<SharedString>,
     app: AppColor,
 ) -> Stateful<Div> {
-    button(id)
+    let (name, place) = (name.into(), place.into());
+    button(id, name.clone())
+        .aria_description(place.clone())
         .flex()
         .flex_col()
         .px(px(10.))
@@ -85,12 +87,12 @@ pub fn recent_row(
         .rounded(px(5.))
         .hover(|s| s.bg(theme::HOVER))
         .focus_visible(move |s| s.border_color(app.accent))
-        .child(div().truncate().text_size(px(13.)).child(name.into()))
+        .child(div().truncate().text_size(px(13.)).child(name))
         .child(
             div()
                 .truncate()
                 .text_size(px(11.))
                 .text_color(theme::TEXT_MUTED)
-                .child(place.into()),
+                .child(place),
         )
 }

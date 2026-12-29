@@ -453,13 +453,17 @@ impl SheetsApp {
                 &format!("{}（非表示のシート）", l.value),
             )
             .into_any_element(),
-            Some(to) => link_row(button(id), &l.name, &l.value)
-                .hover(|s| s.bg(theme::HOVER))
-                .child(line("›", theme::TEXT_MUTED).flex_none())
-                .on_click(
-                    cx.listener(move |v, _, w, cx| v.grid_op(|b, vp| b.explain_go(to, vp), w, cx)),
-                )
-                .into_any_element(),
+            Some(to) => link_row(
+                button(id, format!("{}: {}", l.name, l.value)),
+                &l.name,
+                &l.value,
+            )
+            .hover(|s| s.bg(theme::HOVER))
+            .child(line("›", theme::TEXT_MUTED).flex_none())
+            .on_click(
+                cx.listener(move |v, _, w, cx| v.grid_op(|b, vp| b.explain_go(to, vp), w, cx)),
+            )
+            .into_any_element(),
         }
     }
 
@@ -656,7 +660,7 @@ impl SheetsApp {
                 link_row(div().id(id), &c.name, "非表示のシート").into_any_element()
             } else {
                 // 値の欄は空白（"" だと空のセルの「（空）」が出る）。
-                link_row(button(id), &c.name, " ")
+                link_row(button(id, c.name.clone()), &c.name, " ")
                     .hover(|s| s.bg(theme::HOVER))
                     .on_click(cx.listener(move |v, _, w, cx| {
                         v.grid_op(|b, vp| b.explain_chart(sheet, index, vp), w, cx)

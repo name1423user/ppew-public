@@ -9,7 +9,6 @@ use ppew_slides::insert::{ChartPreset, ShapePreset, TABLE_MAX};
 use ppew_slides::inspector::{self as ins, COLORS, FONTS, PanelKind, TableAction};
 use ppew_slides::selection_transform::Align as ShapeAlign;
 use ppew_slides::text_editing::{self as te, Toggle};
-use ppew_ui::button::button;
 use ppew_ui::menu::{menu, menu_anchor, menu_bar, menu_row, menu_scroll, menu_sep};
 use ppew_ui::shell::{self, spacer, text};
 use ppew_ui::{icon, side, theme};
@@ -163,7 +162,11 @@ impl Viewer {
             &self.line,
             Some(line) if matches!(line.target, LineTarget::Size { .. })
         );
-        let size_box = button("tb-size")
+        let size_box = ppew_ui::button::button_as("tb-size", gpui::Role::TextInput, "文字の大きさ")
+            .aria_value(match &self.line {
+                Some(line) if typing => line.input.text().to_string(),
+                _ => size.clone(),
+            })
             .flex()
             .items_center()
             .justify_center()
@@ -250,7 +253,7 @@ impl Viewer {
             ))
             .child(shell::sep())
             .child(menu_anchor(
-                dim(side::drop("tb-font", font_label, APP))
+                dim(side::drop("tb-font", "書体", font_label, APP))
                     .flex_none()
                     .w(px(150.))
                     .h(px(30.))
@@ -471,24 +474,27 @@ impl Viewer {
             for c in 1..=TABLE_MAX {
                 let on = r <= pr && c <= pc;
                 row = row.child(
-                    div()
-                        .id(("table-size", r * 100 + c))
-                        .debug_selector(move || format!("table-size-{}", r * 100 + c))
-                        .size(px(20.))
-                        .rounded(px(3.))
-                        .border_1()
-                        .border_color(if on { APP.accent } else { theme::EDGE })
-                        .bg(if on { APP.tint } else { theme::BACKGROUND })
-                        .cursor_pointer()
-                        .on_mouse_move(cx.listener(move |v, _, _, cx| {
-                            if v.table_pick != (r, c) {
-                                v.table_pick = (r, c);
-                                cx.notify();
-                            }
-                        }))
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            v.pick(Command::Insert(InsertCmd::Table(r, c)), w, cx)
-                        })),
+                    ppew_ui::a11y::named(
+                        div().id(("table-size", r * 100 + c)),
+                        gpui::Role::Button,
+                        format!("表 {r}行×{c}列"),
+                    )
+                    .debug_selector(move || format!("table-size-{}", r * 100 + c))
+                    .size(px(20.))
+                    .rounded(px(3.))
+                    .border_1()
+                    .border_color(if on { APP.accent } else { theme::EDGE })
+                    .bg(if on { APP.tint } else { theme::BACKGROUND })
+                    .cursor_pointer()
+                    .on_mouse_move(cx.listener(move |v, _, _, cx| {
+                        if v.table_pick != (r, c) {
+                            v.table_pick = (r, c);
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.pick(Command::Insert(InsertCmd::Table(r, c)), w, cx)
+                    })),
                 );
             }
             grid = grid.child(row);

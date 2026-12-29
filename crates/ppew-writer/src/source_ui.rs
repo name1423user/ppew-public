@@ -433,17 +433,20 @@ impl WriterApp {
                 line = line.child(if text.trim().is_empty() {
                     cell().into_any_element()
                 } else {
-                    button::button(gpui::SharedString::from(format!("source-cell-{r}-{c}")))
-                        .flex_none()
-                        .w(px(80.))
-                        .h(px(22.))
-                        .px(px(4.))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .hover(|s| s.bg(theme::HOVER))
-                        .child(text)
-                        .on_click(cx.listener(move |v, _, _, cx| v.insert_from_source(r, c, cx)))
-                        .into_any_element()
+                    button::button(
+                        gpui::SharedString::from(format!("source-cell-{r}-{c}")),
+                        text.clone(),
+                    )
+                    .flex_none()
+                    .w(px(80.))
+                    .h(px(22.))
+                    .px(px(4.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .hover(|s| s.bg(theme::HOVER))
+                    .child(text)
+                    .on_click(cx.listener(move |v, _, _, cx| v.insert_from_source(r, c, cx)))
+                    .into_any_element()
                 });
             }
             grid = grid.child(line);

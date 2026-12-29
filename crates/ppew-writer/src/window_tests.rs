@@ -1993,3 +1993,18 @@ fn reopening_find_replaces_the_old_word() {
         Some("c".into())
     );
 }
+
+/// 主な画面のボタンと欄に、役割と名前がある（188）。
+#[gpui::test]
+fn buttons_and_fields_are_named_for_screen_readers() {
+    use gpui::Role;
+    let mut a = App::new("spoken", "あいう");
+    let s = a.spoken();
+    s.has(Role::Button, "太字（⌘B）");
+    s.has(Role::Button, "元に戻す（⌘Z）");
+    s.has(Role::Button, "機能を検索");
+    s.has(Role::ComboBox, "書体");
+    s.has(Role::TextInput, "文字の大きさ");
+    a.keys("secondary-f");
+    a.spoken().has(Role::TextInput, "検索");
+}

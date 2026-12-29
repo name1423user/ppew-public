@@ -688,7 +688,7 @@ impl Viewer {
             ))
             .child(shell::spacer())
             .child(
-                button("versions-close")
+                button("versions-close", "閉じる（Esc）")
                     .px_2()
                     .rounded(px(5.))
                     .text_size(px(12.))
@@ -764,15 +764,16 @@ impl Viewer {
                 Some(_) => "",
             };
             let on = i == v.slide;
+            let name = format!("スライド {} {mark}", i + 1);
             col = col.child(
-                button(("vslide", i))
+                button(("vslide", i), name.clone())
                     .flex_none()
                     .px_2()
                     .py_1()
                     .rounded_md()
                     .when(on, |d| d.bg(APP.tint))
                     .text_color(theme::muted_on(on))
-                    .child(format!("スライド {} {mark}", i + 1))
+                    .child(name)
                     .on_click(cx.listener(move |app, _, _, cx| app.pick_version_slide(i, cx))),
             );
         }

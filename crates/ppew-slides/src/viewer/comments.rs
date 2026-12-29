@@ -61,7 +61,7 @@ impl Viewer {
             if entry && r.depth == 0 {
                 let index = r.index;
                 item = item.child(
-                    super::button(("comment-delete", n))
+                    super::button(("comment-delete", n), cm::DELETE)
                         .px_2()
                         .rounded_sm()
                         .text_xs()
@@ -81,7 +81,7 @@ impl Viewer {
                     (cm::RESOLVE, "comment-resolve")
                 };
                 let btn = |id: (&'static str, usize), label: &'static str| {
-                    super::button(id)
+                    super::button(id, label)
                         .px_2()
                         .rounded_sm()
                         .text_xs()
@@ -146,7 +146,7 @@ impl Viewer {
                         })),
                 )
                 .child(
-                    super::button("comment-add")
+                    super::button("comment-add", cm::ADD)
                         .px_2()
                         .rounded_sm()
                         .text_xs()
@@ -180,25 +180,28 @@ impl Viewer {
             .into_iter()
             .map(|m| {
                 let index = m.index;
-                div()
-                    .id(("comment-marker", index))
-                    .absolute()
-                    .left(px(m.x - f32::from(bounds.origin.x) - cm::MARKER_PX / 2.0))
-                    .top(px(m.y - f32::from(bounds.origin.y) - cm::MARKER_PX / 2.0))
-                    .size(px(cm::MARKER_PX))
-                    .rounded_full()
-                    .bg(theme::SLIDES.accent)
-                    .border_1()
-                    .border_color(theme::TEXT)
-                    .when(m.resolved, |d| d.opacity(0.5))
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(move |v, _, _, cx| {
-                            cx.stop_propagation();
-                            v.reveal_comment(slide, index, cx);
-                        }),
-                    )
+                ppew_ui::a11y::named(
+                    div().id(("comment-marker", index)),
+                    gpui::Role::Button,
+                    format!("コメント {} を表示", index + 1),
+                )
+                .absolute()
+                .left(px(m.x - f32::from(bounds.origin.x) - cm::MARKER_PX / 2.0))
+                .top(px(m.y - f32::from(bounds.origin.y) - cm::MARKER_PX / 2.0))
+                .size(px(cm::MARKER_PX))
+                .rounded_full()
+                .bg(theme::SLIDES.accent)
+                .border_1()
+                .border_color(theme::TEXT)
+                .when(m.resolved, |d| d.opacity(0.5))
+                .cursor_pointer()
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |v, _, _, cx| {
+                        cx.stop_propagation();
+                        v.reveal_comment(slide, index, cx);
+                    }),
+                )
             })
             .collect()
     }

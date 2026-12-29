@@ -117,21 +117,30 @@ impl Viewer {
             })
         );
         let app = theme::SLIDES;
-        let search_box = super::button("reader-search")
-            .w(px(260.))
-            .h(px(26.))
-            .px_2()
-            .flex()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .border_color(if searching {
-                theme::SLIDES.accent
-            } else {
-                theme::BORDER
-            })
-            .text_sm()
-            .cursor_text();
+        let value = match &self.line {
+            Some(line) if searching => line.input.text().to_string(),
+            _ => self.search.query.clone(),
+        };
+        let search_box = super::button_as(
+            "reader-search",
+            gpui::Role::TextInput,
+            "資料の中の文字を検索",
+        )
+        .aria_value(value)
+        .w(px(260.))
+        .h(px(26.))
+        .px_2()
+        .flex()
+        .items_center()
+        .rounded_md()
+        .border_1()
+        .border_color(if searching {
+            theme::SLIDES.accent
+        } else {
+            theme::BORDER
+        })
+        .text_sm()
+        .cursor_text();
         let search_box = if searching {
             search_box.child(self.line_view("資料の中の文字を検索", cx))
         } else {

@@ -41,27 +41,31 @@ impl Viewer {
                                     Some(s) => div().size_full().child(slide_view(s, 2.0)),
                                     None => message("…"),
                                 };
-                                let row = div()
-                                    .id(("slide", i))
-                                    .debug_selector(move || format!("slide-row-{i}"))
-                                    .h(px(ly::THUMB_ROW_H))
-                                    .flex()
-                                    .gap_1()
-                                    .p_1()
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |v, e: &ClickEvent, window, cx| {
-                                        // ボタンに残った焦点を外し、キーを資料に向ける。
-                                        window.focus(&v.focus, cx);
-                                        let m = e.modifiers();
-                                        v.click_slide(i, m.secondary(cx), m.shift, cx);
-                                        v.list_active = true;
-                                    }))
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(move |v, e: &MouseDownEvent, _, cx| {
-                                            v.open_slide_menu(i, e, cx)
-                                        }),
-                                    );
+                                let row = ppew_ui::a11y::named(
+                                    div().id(("slide", i)),
+                                    gpui::Role::ListBoxOption,
+                                    format!("スライド {}", i + 1),
+                                )
+                                .aria_selected(selected)
+                                .debug_selector(move || format!("slide-row-{i}"))
+                                .h(px(ly::THUMB_ROW_H))
+                                .flex()
+                                .gap_1()
+                                .p_1()
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |v, e: &ClickEvent, window, cx| {
+                                    // ボタンに残った焦点を外し、キーを資料に向ける。
+                                    window.focus(&v.focus, cx);
+                                    let m = e.modifiers();
+                                    v.click_slide(i, m.secondary(cx), m.shift, cx);
+                                    v.list_active = true;
+                                }))
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |v, e: &MouseDownEvent, _, cx| {
+                                        v.open_slide_menu(i, e, cx)
+                                    }),
+                                );
                                 // 閲覧モードでは並べ替えない。
                                 let row = if v.reading() {
                                     row

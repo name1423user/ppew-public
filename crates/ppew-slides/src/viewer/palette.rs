@@ -2,7 +2,7 @@
 //!
 //! 一覧・使えるかどうかは `ppew_slides::command_palette`、検索と一覧の描画は `ppew_ui::command_palette`。実行は道具バー・右パネルのボタンと同じ関数を呼ぶ。
 
-use gpui::{ClipboardItem, Context, Deferred, Window};
+use gpui::{ClipboardItem, Context, Deferred, Window, div, prelude::*};
 use ppew_core::edit::{Format, ShapeAddr, TextTarget, text_body};
 use ppew_core::model::Color;
 use ppew_core::search;
@@ -318,7 +318,16 @@ impl Viewer {
             return None;
         };
         let ctx = self.command_ctx()?;
-        let input = self.line_view("機能を検索（例: 左揃え、6枚目、420-372.9）", cx);
+        let input = ppew_ui::a11y::named(
+            div().id("palette-input"),
+            gpui::Role::TextInput,
+            "機能を検索",
+        )
+        .aria_value(match &self.line {
+            Some(line) => line.input.text().to_string(),
+            None => String::new(),
+        })
+        .child(self.line_view("機能を検索（例: 左揃え、6枚目、420-372.9）", cx));
         Some(ppew_ui::command_palette::window_view(
             p,
             &self.commands,

@@ -48,44 +48,47 @@ impl PdfApp {
             let h = &s.hits[i];
             let (before, word, after) = snippet(&h.line, h.start, h.end);
             hits = hits.child(
-                button::button(("hit-row", i))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(8.))
-                    .h(px(26.))
-                    .rounded(px(5.))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_size(px(12.))
-                    .hover(|s| s.bg(theme::HOVER))
-                    .when(s.current == Some(i), |b| b.bg(APP.tint))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(theme::TEXT_MUTED)
-                            .child(SharedString::from(format!("{}ページ", h.page + 1))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .child(SharedString::from(before))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(APP.accent)
-                                    .child(SharedString::from(word)),
-                            )
-                            .child(div().min_w_0().truncate().child(SharedString::from(after))),
-                    )
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.search.current = Some(i);
-                        app.show_current_hit();
-                        cx.notify();
-                    })),
+                button::button(
+                    ("hit-row", i),
+                    format!("{}ページ: {before}{word}{after}", h.page + 1),
+                )
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .h(px(26.))
+                .rounded(px(5.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_size(px(12.))
+                .hover(|s| s.bg(theme::HOVER))
+                .when(s.current == Some(i), |b| b.bg(APP.tint))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(theme::TEXT_MUTED)
+                        .child(SharedString::from(format!("{}ページ", h.page + 1))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(SharedString::from(before))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(APP.accent)
+                                .child(SharedString::from(word)),
+                        )
+                        .child(div().min_w_0().truncate().child(SharedString::from(after))),
+                )
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    app.search.current = Some(i);
+                    app.show_current_hit();
+                    cx.notify();
+                })),
             );
         }
         Some(

@@ -2176,3 +2176,24 @@ fn size_box_in_the_toolbar_takes_typing() {
     app.typ("z");
     assert_eq!(app.text(), format!("{old}z"));
 }
+
+/// 主な画面のボタンと欄に、役割と名前がある（188）。
+#[gpui::test]
+fn buttons_and_fields_are_named_for_screen_readers() {
+    use gpui::Role;
+    let mut a = App::new("spoken");
+    let s = a.spoken();
+    let undo = if cfg!(target_os = "macos") {
+        "元に戻す（⌘Z）"
+    } else {
+        "元に戻す（Ctrl+Z）"
+    };
+    s.has(Role::Button, undo);
+    s.has(Role::Button, "スライドを足す");
+    s.has(Role::Button, "機能を検索");
+    s.has(Role::ComboBox, "書体");
+    s.has(Role::TextInput, "文字の大きさ");
+    s.has(Role::ListBoxOption, "スライド 1");
+    a.keys("secondary-f");
+    a.spoken().has(Role::TextInput, "検索する文字");
+}

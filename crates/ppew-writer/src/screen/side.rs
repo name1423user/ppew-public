@@ -91,7 +91,10 @@ impl WriterApp {
         shown: String,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        side::drop(("num", i), shown, APP).on_click(cx.listener(move |v, _, w, cx| {
+        let name = crate::command_palette::VALUE_ITEMS
+            .get(i)
+            .map_or("数値", |v| v.trim_end_matches("を数値で指定"));
+        side::drop(("num", i), name, shown, APP).on_click(cx.listener(move |v, _, w, cx| {
             // 入力の帯に文字が届くように焦点を戻す。
             v.close_menu(w, cx);
             v.run_command(Command::Value(i), w, cx);
@@ -264,7 +267,8 @@ impl WriterApp {
         for (i, (name, _)) in sections_ui::PAPERS.into_iter().enumerate() {
             let on = info.paper == Some(i);
             papers = papers.child(
-                button::button(("paper", i))
+                button::button(("paper", i), name)
+                    .aria_toggled(on.into())
                     .flex()
                     .items_center()
                     .justify_center()
@@ -354,7 +358,7 @@ impl WriterApp {
                 .child(side::row(
                     "区切り",
                     menu_anchor(
-                        side::drop("break", break_name, APP)
+                        side::drop("break", "区切り", break_name, APP)
                             .w(px(160.))
                             .on_click(cx.listener(|v, _, w, cx| v.toggle_menu(Menu::Break, w, cx))),
                         break_menu,
