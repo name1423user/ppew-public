@@ -654,3 +654,20 @@ fn find_and_replace_reach_cells_in_document_order() {
     assert_eq!(list(e.document()).len(), 2);
     save(&pkg, &e);
 }
+
+#[test]
+fn a_selection_across_a_table_colors_its_cells() {
+    let (_, e) = sample();
+    let d = e.document();
+    let (b, l) = lay(d);
+    let m = CaretMap::new(d, &b, &l, RevisionView::AllMarkup);
+    let cells: Vec<_> = page_cells(&b, &l[0]).iter().map(|c| c.rect).collect();
+    assert_eq!(cells.len(), 2);
+    let colored = |from: Pos, to: Pos| -> usize {
+        let sel = m.selection_rects(from, to);
+        cells.iter().filter(|&&c| sel.contains(&(0, c))).count()
+    };
+    assert_eq!(colored(pos(0, 0), pos(2, 0)), 2);
+    assert_eq!(colored(pos(2, 0), pos(0, 1)), 2);
+    assert_eq!(colored(pos(0, 0), pos(0, 1)), 0);
+}

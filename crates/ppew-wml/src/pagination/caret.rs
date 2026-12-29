@@ -232,6 +232,7 @@ impl<'a> CaretMap<'a> {
 
     /// `from`〜`to`（順不同）の反転する四角形（ページ番号つき、前から順）。
     /// 段落の終わりをまたぐ所は、改行の分として行の高さの 1/4 を足す。
+    /// 本文では、間にはさんだ表はセル全体を足す（削除・コピーは表を丸ごと扱う）。
     pub fn selection_rects(&self, from: Pos, to: Pos) -> Vec<(usize, TextRect)> {
         let (s, e) = (from.min(to), from.max(to));
         let mut out = vec![];
@@ -265,6 +266,12 @@ impl<'a> CaretMap<'a> {
                 if block < e.block && last_line {
                     out.push((page, rect(&l, self.x_of(&l, len), l.height * 0.25)));
                 }
+            }
+            if let (None, Some(laid), false) = (self.cell, self.laid.get(page), self.body.vertical)
+            {
+                let inside = page_cells(self.body, laid).into_iter();
+                let inside = inside.filter(|c| s.block < c.block && c.block < e.block);
+                out.extend(inside.map(|c| (page, c.rect)));
             }
         }
         out
