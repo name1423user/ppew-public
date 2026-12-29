@@ -193,7 +193,8 @@ impl PdfApp {
                         };
                         let on = p == v.current || app.pages.selected.contains(&p);
                         let thumb = app.thumb(p, ROW_THUMB, window, cx);
-                        let row = button::button(("page-row", p))
+                        let row = button::button(("page-row", p), format!("{}ページ", p + 1))
+                            .aria_selected(on)
                             // uniform_list の行は中身の幅で測られるので、幅を決めて渡す。
                             .w(px(ui_layout::LEFT_W - 17.0))
                             .h(px(ROW_H))
@@ -254,7 +255,8 @@ impl PdfApp {
     fn page_card(&mut self, p: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let on = self.pages.selected.contains(&p);
         let thumb = self.thumb(p, (thumbs::BOX_W, thumbs::BOX_H), window, cx);
-        let card = button::button(("page-card", p))
+        let card = button::button(("page-card", p), format!("{}ページ", p + 1))
+            .aria_selected(on)
             .w(px(CARD_W))
             .flex()
             .flex_col()
@@ -434,7 +436,7 @@ impl PdfApp {
     }
 
     /// 何も変えなかった理由を状態の帯に出す。
-    fn page_note(&mut self, text: &'static str, cx: &mut Context<Self>) {
+    pub(crate) fn page_note(&mut self, text: &'static str, cx: &mut Context<Self>) {
         self.annot.status = Some(text);
         cx.notify();
     }

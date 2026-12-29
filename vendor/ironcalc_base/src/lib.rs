@@ -54,6 +54,7 @@ mod constants;
 mod cut_paste;
 mod evaluation;
 mod incremental;
+mod lift;
 mod functions;
 mod implicit_intersection;
 pub mod links;

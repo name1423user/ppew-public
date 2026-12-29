@@ -34,6 +34,7 @@ fn viewer(n: usize) -> Viewer {
         table: Arc::new(|_, _| Ok(None)),
         text_lines: Arc::new(|_| Ok(vec![])),
         annotations: Vec::new(),
+        annots_too_large: false,
     })
 }
 

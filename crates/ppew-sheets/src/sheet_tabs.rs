@@ -157,6 +157,18 @@ impl Book {
         true
     }
 
+    /// 削除の前に確かめるか: 中身のあるシート（値・式・書式・図・グラフ・コメントなど）。
+    /// 入力中の文字は先に確定して中身に数える。
+    pub(crate) fn delete_sheet_asks(&mut self) -> bool {
+        if !self.can_delete_sheet() || !self.settle_for_sheet_op() {
+            return false;
+        }
+        let sheet = self.active as u32;
+        self.doc
+            .as_ref()
+            .is_some_and(|d| d.wb.sheet_has_content(sheet))
+    }
+
     /// 表示中のシートを削除する（1歩で元に戻せる）。最後の1枚は ppew-sml が断り、文言を通知に出す。
     pub fn delete_sheet(&mut self) -> bool {
         if !self.settle_for_sheet_op() {
@@ -222,9 +234,11 @@ impl Book {
             return;
         }
         let name = self.sheets[i].0.clone();
+        let mut input = LineInput::new(name.clone());
+        input.select_all();
         self.field = Some(PanelField {
             field: Field::SheetName,
-            input: LineInput::new(name.clone()),
+            input,
             orig: name,
         });
     }
@@ -317,6 +331,7 @@ mod structure_edit_sheets {
             b.click_tab(0, 2);
             let f = b.field.as_ref().map(|f| f.input.text().to_string());
             assert_eq!(f.as_deref(), Some(long.as_str()));
+            assert!(b.field.as_ref().is_some_and(|f| f.input.all_selected()));
             // 変えずに確定: 31 字の上限で断られず、何もせずに閉じる。
             b.commit_field();
             assert!(b.field.is_none() && b.notice.is_none(), "{:?}", b.notice);
@@ -580,6 +595,18 @@ mod structure_edit_sheets {
         let mut b = book_with_hidden_middle();
         assert!(b.drop_tab(2, 0));
         assert_eq!(names(&b), [n[2].clone(), n[0].clone(), n[1].clone()]);
+    }
+
+    #[test]
+    fn structure_edit_sheet_delete_asks_only_with_content() {
+        let mut b = book();
+        assert!(!b.delete_sheet_asks(), "1枚だけは消せないので聞かない");
+        assert!(b.add_sheet());
+        assert!(!b.delete_sheet_asks(), "空のシート");
+        b.type_text(None, "=1");
+        assert!(b.delete_sheet_asks(), "入力中の文字も中身");
+        b.show_sheet(0);
+        assert!(b.delete_sheet_asks(), "値のあるシート");
     }
 
     #[test]

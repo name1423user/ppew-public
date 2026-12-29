@@ -219,7 +219,14 @@ impl Slideshow {
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // mutants: untested — GPUI の Window・Context が要る振り分け（座標・リンクは純関数でテスト済み）。手動確認待ち
         if let Some(url) = self.link_at(event, window) {
-            link::confirm_open(&url, window, cx);
+            if !url.starts_with("ppaction:") {
+                link::confirm_open(&url, window, cx);
+            } else if self.show.follow(&url, Instant::now()) {
+                self.prepare(cx);
+                cx.notify();
+            } else {
+                cx.emit(Exit);
+            }
         } else if self
             .slide_point(event, window)
             .is_some_and(|(x, y)| self.media.borrow_mut().click(x, y))

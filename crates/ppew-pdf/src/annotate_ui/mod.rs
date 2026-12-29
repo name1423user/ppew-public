@@ -391,13 +391,10 @@ impl Draft {
         let (mut quads, mut strokes, mut line) = (Vec::new(), Vec::new(), None);
         let rect = match self.tool {
             t if t.is_markup() => {
-                if w < MIN_SIZE {
-                    return None;
-                }
                 let rows = selected_rows(r, lines);
                 if rows.is_empty() {
-                    // 文字の無い場所は矩形で（高さも要る）。
-                    if h < MIN_SIZE {
+                    // 文字の無い場所は矩形で（幅も高さも要る）。
+                    if w < MIN_SIZE || h < MIN_SIZE {
                         return None;
                     }
                     quads.push(geom.rect_to_user(r));
@@ -498,32 +495,44 @@ fn bounds(rs: &[[f32; 4]]) -> [f32; 4] {
     )
 }
 
-/// ドラッグの矩形に触れた行の矩形（表示の pt）。最初と最後の行はドラッグの左右で切る。
+/// ドラッグの矩形に触れた行の矩形（表示の pt）。最初と最後の行は文字の向きの端で切る。
+/// 文字の向きに沿って `MIN_SIZE` より短いドラッグは何も選ばない。
 pub fn selected_rows(drag: [f32; 4], lines: &[TextLine]) -> Vec<[f32; 4]> {
-    let mut hit: Vec<[f32; 4]> = lines
+    let drag = drag.map(f64::from);
+    // (行, 行の座標でのドラッグ, 行の座標の矩形)
+    let mut hit: Vec<(&TextLine, [f64; 4], [f64; 4])> = lines
         .iter()
         .map(|l| {
-            let fs = l.font_size as f32;
-            [
-                l.x0 as f32,
-                l.baseline as f32 - 0.8 * fs,
-                l.x1 as f32,
-                l.baseline as f32 + 0.2 * fs,
-            ]
+            let fs = l.font_size;
+            let r = [l.x0, l.baseline - 0.8 * fs, l.x1, l.baseline + 0.2 * fs];
+            (l, l.rect_to_line(drag), r)
         })
-        .filter(|r| r[0] < drag[2] && r[2] > drag[0] && r[1] < drag[3] && r[3] > drag[1])
+        .filter(|(_, d, r)| {
+            d[2] - d[0] >= f64::from(MIN_SIZE)
+                && r[0] < d[2]
+                && r[2] > d[0]
+                && r[1] < d[3]
+                && r[3] > d[1]
+        })
         .collect();
-    hit.sort_by(|a, b| a[1].total_cmp(&b[1]).then(a[0].total_cmp(&b[0])));
+    hit.sort_by(|a, b| {
+        (a.0.turn.cmp(&b.0.turn))
+            .then(a.2[1].total_cmp(&b.2[1]))
+            .then(a.2[0].total_cmp(&b.2[0]))
+    });
     let n = hit.len();
-    for (i, r) in hit.iter_mut().enumerate() {
-        if i == 0 {
-            r[0] = r[0].max(drag[0]);
-        }
-        if i + 1 == n {
-            r[2] = r[2].min(drag[2]);
-        }
-    }
-    hit
+    hit.into_iter()
+        .enumerate()
+        .map(|(i, (l, d, mut r))| {
+            if i == 0 {
+                r[0] = r[0].max(d[0]);
+            }
+            if i + 1 == n {
+                r[2] = r[2].min(d[2]);
+            }
+            l.display_rect(r).map(|v| v as f32)
+        })
+        .collect()
 }
 
 /// 当たり判定の余白（pt）。細い線・小さな付箋でも押せるように矩形をこれだけ広げる。
@@ -1024,7 +1033,8 @@ impl AnnotState {
         ok
     }
 
-    /// 押したとき（道具が無いとき）。注釈に当たれば選んで動かし始め、当たらなければ選びを外す。
+    /// 押したとき（道具が無いとき）。注釈に当たれば選んで動かし始めて `true`、当たらなければ選びを外す。
+    /// マーカー・下線・取り消し線は動かさない。選ぶだけで `false`（呼んだ側は文字の選択を始める）。
     pub fn select_at(&mut self, mode: Mode, geom: &PageGeom, page: usize, p: [f32; 2]) -> bool {
         if !mode.allows_edit() {
             return false;
@@ -1042,6 +1052,12 @@ impl AnnotState {
         });
         self.selected = grip.or_else(|| hit_test(&self.model.annotations, geom, page, p));
         if let Some(i) = self.selected {
+            if matches!(
+                self.model.annotations[i].value.kind,
+                AnnotationKind::Highlight | AnnotationKind::Underline | AnnotationKind::StrikeOut
+            ) {
+                return false;
+            }
             self.moving = Some(Moving {
                 index: i,
                 page,

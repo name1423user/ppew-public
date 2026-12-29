@@ -154,6 +154,19 @@ pub trait CellSource {
         }
         Some(v)
     }
+    /// `rows`・`cols`（両端を含む）の中で値か入力のあるセル（行, 列の昇順）。列全体・全体の選択の
+    /// 合計・消去で全マスを回さないため。既定は全マスを見る（小さい元だけ）。
+    fn filled(&self, rows: (usize, usize), cols: (usize, usize)) -> Vec<(usize, usize)> {
+        let mut v = Vec::new();
+        for r in rows.0..(rows.1.saturating_add(1)).min(self.rows()) {
+            for c in cols.0..(cols.1.saturating_add(1)).min(self.cols()) {
+                if !self.value(r, c).is_empty() || !self.input(r, c).is_empty() {
+                    v.push((r, c));
+                }
+            }
+        }
+        v
+    }
     /// 写しを作り直さずに直すときの入口（ブックの写しだけが自分を返す）。
     fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         None
@@ -220,8 +233,8 @@ impl GridState {
         if src.rows() == 0 || src.cols() == 0 {
             return;
         }
-        let r = self.sel.0.saturating_add_signed(dr).min(src.rows() - 1);
-        let c = self.sel.1.saturating_add_signed(dc).min(src.cols() - 1);
+        let r = step_shown(src.row_axis(), self.sel.0, dr, src.rows());
+        let c = step_shown(src.col_axis(), self.sel.1, dc, src.cols());
         self.select(r, c, src, viewport, fz);
     }
 
@@ -440,6 +453,18 @@ impl CellSource for DemoSource {
             ..CellStyle::default()
         }
     }
+}
+
+/// `from` から `d` 動いた番号（`n` 未満）。非表示（大きさ 0）なら進む向きの次の見えている番号、無ければ動かない。
+fn step_shown(a: &Axis, from: usize, d: isize, n: usize) -> usize {
+    let to = from.saturating_add_signed(d).min(n - 1);
+    let shown = |&i: &usize| a.size(i) > 0.0;
+    let found = match d {
+        0 => Some(to),
+        1.. => (to..n).find(shown),
+        _ => (0..=to).rev().find(shown),
+    };
+    found.unwrap_or(from)
 }
 
 #[cfg(test)]

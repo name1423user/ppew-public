@@ -644,6 +644,7 @@ pub fn sign_and_write(job: SignJob) -> Result<(), JobError> {
             JobError::Io(match e {
                 Fail::Changed => CHANGED_TEXT,
                 Fail::Io => WRITE_TEXT,
+                Fail::TooLarge => crate::autosave::ERR_TOO_LARGE,
             })
         })
 }

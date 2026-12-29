@@ -1,11 +1,12 @@
 //! コピー・切り取り・貼り付け・複製と、選んだ図形の削除（⌘C / ⌘X / ⌘V / ⌘D、Delete）。
-//! 図形はこの資料の中だけで写せる（外のアプリへは中の文字）。外からは文字と画像を貼れる。
+//! 図形はこの資料の中だけで写せる（外のアプリへは中の文字。表は選んだマスをタブ区切り）。外からは文字と画像を貼れる。
 
 use gpui::{ClipboardEntry, ClipboardItem, Context};
 use ppew_core::clip_table::ClipTable;
-use ppew_core::edit::{Op, ShapeAddr};
-use ppew_core::model::{Shape, ShapeKind};
+use ppew_core::edit::{CellRange, Op, ShapeAddr};
+use ppew_core::model::{Shape, ShapeKind, TextBody};
 use ppew_slides::insert::{self as ins, Insert};
+use ppew_slides::inspector::bounds;
 use ppew_slides::selection_transform::Selection;
 
 use super::{Phase, Viewer};
@@ -116,7 +117,11 @@ impl Viewer {
         if shapes.is_empty() {
             return false;
         }
-        let text = shapes.iter().map(shape_text).collect::<Vec<_>>().join("\n");
+        let range = match doc.cells.as_ref() {
+            Some((i, r)) if r.first != r.last && doc.selection.shapes == [*i] => Some(*r),
+            _ => None,
+        };
+        let text = shapes_text(&shapes, range);
         let tag = format!("ppew-slides-shapes:{}:{now}", doc.path.display());
         cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(text, tag.clone()));
         doc.clip = Some((tag, shapes));
@@ -131,11 +136,15 @@ impl Viewer {
             return;
         };
         let editing = doc.text.is_some();
-        if !editing
-            && let Some((tag, shapes)) = &doc.clip
+        // 文字の編集中でも、文字の無い図形（画像など）は図形のまま貼る。
+        if let Some((tag, shapes)) = &doc.clip
             && item.metadata() == Some(tag)
+            && (!editing || shapes_text(shapes, None).is_empty())
         {
             let shapes = shapes.clone();
+            if editing {
+                self.exit_text(cx);
+            }
             self.paste_shapes(&shapes, cx);
             return;
         }
@@ -188,7 +197,10 @@ impl Viewer {
         };
         let mut picked = doc.selection.shapes.clone();
         // セルの範囲を選んでいる間は、表ごと消さない。
-        if picked.is_empty() || doc.gesture.is_some() || doc.cells.is_some() {
+        if picked.is_empty() || doc.gesture.is_some()
+            // 1マス（押して覚えただけ）なら表ごと消してよい。
+            || doc.cells.as_ref().is_some_and(|(_, r)| r.first != r.last)
+        {
             return false;
         }
         // 後ろから消せば、残りの番号がずれない。
@@ -208,22 +220,36 @@ impl Viewer {
     }
 }
 
-/// 外のアプリへ渡す図形の中の文字（無ければ名前）。
-fn shape_text(shape: &Shape) -> String {
-    let body = match &shape.kind {
-        ShapeKind::Geometry(g) => g.text.as_ref(),
-        _ => None,
-    };
-    let text = body.map_or_else(String::new, |b| {
+/// 外のアプリや文字の中へ渡す、図形の中の文字。表は `range` のマス（無ければ全部）をタブと改行で区切る。
+/// 文字の無い図形は何も足さない（名前は渡さない）。
+fn shapes_text(shapes: &[Shape], range: Option<CellRange>) -> String {
+    let body = |b: &TextBody| {
         b.paragraphs
             .iter()
             .map(ppew_slides::text_editing::paragraph_text)
             .collect::<Vec<_>>()
             .join("\n")
-    });
-    if text.is_empty() {
-        shape.name.clone()
-    } else {
-        text
-    }
+    };
+    let text = |shape: &Shape| match &shape.kind {
+        ShapeKind::Geometry(g) => g.text.as_ref().map_or_else(String::new, body),
+        ShapeKind::Table(t) => {
+            let (r0, c0, r1, c1) = range.map_or((0, 0, usize::MAX, usize::MAX), bounds);
+            let rows = t.rows.iter().take(r1.saturating_add(1)).skip(r0);
+            let lines: Vec<String> = rows
+                .map(|r| {
+                    let cells = r.cells.iter().take(c1.saturating_add(1)).skip(c0);
+                    cells.map(|c| body(&c.text)).collect::<Vec<_>>().join("\t")
+                })
+                .collect();
+            let empty = lines.iter().all(|l| l.chars().all(|c| c == '\t'));
+            if empty {
+                String::new()
+            } else {
+                lines.join("\n")
+            }
+        }
+        _ => String::new(),
+    };
+    let texts: Vec<String> = shapes.iter().map(text).filter(|t| !t.is_empty()).collect();
+    texts.join("\n")
 }

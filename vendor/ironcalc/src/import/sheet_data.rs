@@ -405,19 +405,6 @@ impl SheetDataReader<'_, '_> {
             row.index = Some(r_index);
         }
 
-        // type, the default type being "n" for number
-        // If the cell does not have a value is an empty cell
-        let cell_type = match cell.cell_type.as_deref() {
-            Some(t) => t,
-            None => {
-                if cell.value.is_none() {
-                    "empty"
-                } else {
-                    "n"
-                }
-            }
-        };
-
         // In Excel some formulas are shared and some are not, but in IronCalc all formulas are shared
         // A cell with a "non-shared" formula is like:
         // <c r="E3">
@@ -598,7 +585,24 @@ impl SheetDataReader<'_, '_> {
                 }
             }
         }
+        // type, the default type being "n" for number
+        // If the cell does not have a value is an empty cell
         let anchor_cell = self.array_cell.get(&(r_index, column_index)).cloned();
+        let cell_type = match cell.cell_type.as_deref() {
+            // PPEW: a `t="n"` cell with neither value nor formula is empty, not 0.
+            Some("n") if cell.value.is_none() && formula_index == -1 && anchor_cell.is_none() => {
+                "empty"
+            }
+            Some(t) => t,
+            None => {
+                if cell.value.is_none() {
+                    "empty"
+                } else {
+                    "n"
+                }
+            }
+        };
+
         let cell_read = get_cell_from_excel(
             cell.value.as_deref(),
             cell.value_metadata.as_deref(),

@@ -291,6 +291,10 @@ pub fn write(
     existing: Existing,
     bytes: &[u8],
 ) -> Result<Saved, Fail> {
+    // 読み取り専用の印があっても、一時ファイルとの差し替えは通ってしまうので断る。
+    if std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
+        return Err(Fail::Io(io::ErrorKind::PermissionDenied.into()));
+    }
     ppew_ui::files::write_unless_changed(path, known, existing, |f| f.write_all(bytes))
         .map_err(Fail::Io)
 }

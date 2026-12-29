@@ -2316,6 +2316,19 @@ impl<'a> Model<'a> {
         args: &[Node],
         cell: CellReferenceIndex,
     ) -> CalcResult {
+        // PPEW: see `lift.rs`.
+        if let Some(result) = self.lift_over_arrays(kind, args, cell) {
+            return result;
+        }
+        self.evaluate_one(kind, args, cell)
+    }
+
+    pub(crate) fn evaluate_one(
+        &mut self,
+        kind: &Function,
+        args: &[Node],
+        cell: CellReferenceIndex,
+    ) -> CalcResult {
         match kind {
             Function::And => self.fn_and(args, cell),
             Function::False => self.fn_false(args, cell),

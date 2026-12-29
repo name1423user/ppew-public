@@ -402,10 +402,13 @@ fn form_ui_a_glyph_the_font_lacks_is_refused_when_confirmed() {
     combo.combo = true;
     let mut s = state(vec![field("t", FieldKind::Text, 0, [0.0; 4]), list, combo]);
     assert!(s.set_text(0, EDIT, "a\u{1F600}").is_err());
-    // 一覧の欄は全部の選択肢を描く。
-    assert!(s.pick_choice(1, "a", EDIT).is_err());
+    // 選択欄は値を保存し、見た目の置き換えを知らせる。一覧の欄は全部の選択肢を描く。
+    assert_eq!(s.pick_choice(1, "a", EDIT), Ok(()));
+    assert!(s.choice_note(1).is_some());
     assert_eq!(s.pick_choice(2, "a", EDIT), Ok(()));
-    assert!(s.pick_choice(2, "\u{1F600}", EDIT).is_err());
+    assert!(s.choice_note(2).is_none());
+    assert_eq!(s.pick_choice(2, "\u{1F600}", EDIT), Ok(()));
+    assert!(s.choice_note(2).is_some());
     assert_eq!(s.set_text(0, EDIT, "あ\nい"), Ok(()));
 }
 

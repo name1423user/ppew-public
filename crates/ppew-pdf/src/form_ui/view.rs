@@ -5,6 +5,7 @@ use gpui::{
     AnyElement, Context, ElementInputHandler, FontWeight, MouseButton, SharedString, Window,
     anchored, canvas, deferred, div, prelude::*, px,
 };
+use ppew_pdfcore::load::{OpenError, PasswordError};
 use ppew_pdfcore::model::FieldKind;
 use ppew_ui::line_input::LineInput;
 use ppew_ui::line_input::{halves, with_caret};
@@ -29,23 +30,26 @@ impl PdfApp {
             let r = cx
                 .background_executor()
                 .spawn(async move {
-                    let data = std::fs::read(&path).ok()?;
+                    let data = std::fs::read(&path).map_err(|_| false)?;
                     let limits = ppew_pdfcore::load::Limits::default();
+                    let too_large = |e| matches!(e, OpenError::TooLarge(_));
                     match password {
-                        Some(p) => {
-                            ppew_pdfcore::form::read_form_with_password(&data, p, &limits).ok()
-                        }
-                        None => ppew_pdfcore::form::read_form(&data, &limits).ok(),
+                        Some(p) => ppew_pdfcore::form::read_form_with_password(&data, p, &limits)
+                            .map_err(|e| matches!(e, PasswordError::Open(e) if too_large(e))),
+                        None => ppew_pdfcore::form::read_form(&data, &limits).map_err(too_large),
                     }
                 })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                if let Some(info) = r {
+                let annots = matches!(&app.state, State::Ready(v) if v.doc.annots_too_large);
+                let fields = r.as_ref().err() == Some(&true);
+                if let Ok(info) = r {
                     let closed = app.form.banner_closed;
                     app.form = super::FormState::new(info);
                     app.form.banner_closed = closed;
                     app.annot.model.fields = app.form.model_fields();
                 }
+                app.form.too_large = annots || fields;
                 cx.notify();
             });
         })
@@ -166,6 +170,9 @@ impl PdfApp {
         let mode = self.form_mode();
         let r = self.form.pick_choice(i, export, mode);
         self.form_report(r);
+        if r.is_ok() {
+            self.annot.status = self.form.choice_note(i);
+        }
         self.form.open_choice = None;
         cx.notify();
     }
@@ -190,7 +197,7 @@ impl PdfApp {
             return false;
         }
         self.form_flush();
-        self.annot.status = None;
+        self.annot.status = self.form.choice_note(i);
         cx.notify();
         true
     }
@@ -328,32 +335,50 @@ impl PdfApp {
                     .form
                     .text_size(i)
                     .map_or((bh * 0.7).clamp(8.0, 16.0), |pt| pt * scale);
-                let mut cell = div()
-                    .id(("form", i * 1024 + wi))
-                    .absolute()
-                    .left(px(l))
-                    .top(px(t))
-                    .w(px(bw))
-                    .h(px(bh))
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(if active {
-                        APP.accent
-                    } else if tint {
-                        gpui::rgba(0x00000033)
-                    } else {
-                        gpui::rgba(0x00000000)
-                    })
-                    .bg(bg)
-                    .text_color(gpui::black())
-                    .text_size(px(font))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |app, _, window, cx| {
-                            app.form_click(i, wi, window, cx);
-                            cx.stop_propagation();
-                        }),
-                    );
+                let (role, state) = match f.kind {
+                    FieldKind::Text => (gpui::Role::TextInput, None),
+                    FieldKind::Check => (gpui::Role::CheckBox, Some(!matches!(value, "" | "Off"))),
+                    FieldKind::Radio => (
+                        gpui::Role::RadioButton,
+                        Some(w.on.as_deref() == Some(value)),
+                    ),
+                    FieldKind::Choice => (gpui::Role::ComboBox, None),
+                    FieldKind::Button => (gpui::Role::Button, None),
+                };
+                let spoken = match f.kind {
+                    FieldKind::Text if editing => Some(self.form.edit.text().to_string()),
+                    FieldKind::Text => Some(self.form.shown(i)),
+                    FieldKind::Choice => Some(value.to_string()),
+                    _ => None,
+                };
+                let mut cell =
+                    ppew_ui::a11y::named(div().id(("form", i * 1024 + wi)), role, f.name.clone())
+                        .when_some(spoken, |d, v| d.aria_value(v))
+                        .when_some(state, |d, on| d.aria_toggled(on.into()))
+                        .absolute()
+                        .left(px(l))
+                        .top(px(t))
+                        .w(px(bw))
+                        .h(px(bh))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(if active {
+                            APP.accent
+                        } else if tint {
+                            gpui::rgba(0x00000033)
+                        } else {
+                            gpui::rgba(0x00000000)
+                        })
+                        .bg(bg)
+                        .text_color(gpui::black())
+                        .text_size(px(font))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |app, _, window, cx| {
+                                app.form_click(i, wi, window, cx);
+                                cx.stop_propagation();
+                            }),
+                        );
                 cell = match f.kind {
                     FieldKind::Text if editing => cell.child(self.form_edit_view(cx)),
                     FieldKind::Text | FieldKind::Choice if original => cell,
@@ -415,19 +440,22 @@ impl PdfApp {
         for (k, o) in self.form.info.fields[i].options.iter().enumerate() {
             let export = o.export.clone();
             list = list.child(
-                div()
-                    .id(("form-opt", i * 1024 + k))
-                    .debug_selector(move || format!("form-opt-{k}"))
-                    .px_1()
-                    .hover(|d| d.bg(gpui::rgba(0xdde8ffff)))
-                    .child(SharedString::from(o.label.clone()))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |app, _, _, cx| {
-                            app.form_pick(i, &export, cx);
-                            cx.stop_propagation();
-                        }),
-                    ),
+                ppew_ui::a11y::named(
+                    div().id(("form-opt", i * 1024 + k)),
+                    gpui::Role::ListBoxOption,
+                    o.label.clone(),
+                )
+                .debug_selector(move || format!("form-opt-{k}"))
+                .px_1()
+                .hover(|d| d.bg(gpui::rgba(0xdde8ffff)))
+                .child(SharedString::from(o.label.clone()))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, _, _, cx| {
+                        app.form_pick(i, &export, cx);
+                        cx.stop_propagation();
+                    }),
+                ),
             );
         }
         div()

@@ -212,7 +212,13 @@ impl Viewer {
         placeholder: &'static str,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let b = super::button(id)
+        let value = match &self.line {
+            Some(line) if focused => line.input.text(),
+            _ => text,
+        }
+        .to_string();
+        let b = super::button_as(id, gpui::Role::TextInput, placeholder)
+            .aria_value(value)
             .w(px(220.))
             .h(px(24.))
             .px_2()

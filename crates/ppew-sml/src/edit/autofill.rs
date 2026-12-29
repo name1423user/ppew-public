@@ -14,6 +14,7 @@ use ironcalc::base::types::{ArrayKind, Cell};
 use std::collections::BTreeMap;
 
 const BAD_RANGE: &str = "オートフィルの範囲が正しくありません";
+const TOO_LONG: &str = "番号の桁が多すぎるため、オートフィルできません";
 const MERGED: &str = "結合したセルを含む範囲には、オートフィルできません";
 
 /// Excel の既定のユーザー設定リスト（日本語版・英語版）。英語は小文字で持ち、大文字小文字を区別せず
@@ -67,7 +68,9 @@ enum Kind {
     /// 数値（日付の書式なら `date`）。
     Num(f64, bool),
     /// 文字の中の最後の数字の並び（前, 数, 桁数, 後）。
-    Tagged(String, u64, usize, String),
+    Tagged(String, i128, usize, String),
+    /// 数字の並びが長すぎて正確に足せない（断る）。
+    TooLong,
     /// ユーザー設定リストの何番目のリストの何番目か（大文字小文字の見本の文字も持つ）。
     Named(usize, usize, String),
     /// 写すだけ（数式・その他の文字・真偽値・エラー・空）。
@@ -100,9 +103,10 @@ fn classify_text(t: &str) -> Kind {
     let start = t[..end]
         .rfind(|c: char| !c.is_ascii_digit())
         .map_or(0, |i| i + t[i..].chars().next().map_or(1, char::len_utf8));
-    match t[start..end].parse::<u64>() {
+    // 18桁を超える番号も1つずつ正確に増えるように、整数のまま持つ
+    match t[start..end].parse::<i128>() {
         Ok(n) => Kind::Tagged(t[..start].to_string(), n, end - start, t[end..].to_string()),
-        Err(_) => Kind::Copy,
+        Err(_) => Kind::TooLong,
     }
 }
 
@@ -218,14 +222,18 @@ fn series_value(group: &[Kind], x: i64, alone: bool, dir: f64) -> Value {
             Value::Number(round15(trend(&ys, xf, step)))
         }
         Some(Kind::Tagged(pre, _, width, post)) => {
-            let ys: Vec<f64> = group
+            let ns: Vec<i128> = group
                 .iter()
                 .filter_map(|k| match k {
-                    Kind::Tagged(_, n, ..) => Some(*n as f64),
+                    Kind::Tagged(_, n, ..) => Some(*n),
                     _ => None,
                 })
                 .collect();
-            let n = trend(&ys, xf, dir).round().abs() as u64;
+            // 浮動小数点にするのは先頭との差だけ（番号そのものは丸めない）
+            let base = ns.first().copied().unwrap_or(0);
+            let ys: Vec<f64> = ns.iter().map(|n| (n - base) as f64).collect();
+            let step = trend(&ys, xf, dir).round() as i128;
+            let n = base.saturating_add(step).unsigned_abs();
             Value::Text(format!("{pre}{n:0width$}{post}"))
         }
         Some(Kind::Named(list, _, seed)) => {
@@ -241,7 +249,7 @@ fn series_value(group: &[Kind], x: i64, alone: bool, dir: f64) -> Value {
             let j = (trend(&ys, xf, dir).round() as i64).rem_euclid(len) as usize;
             Value::Text(case_like(names.get(j).copied().unwrap_or(""), seed))
         }
-        Some(Kind::Copy) | None => Value::Empty,
+        Some(Kind::Copy | Kind::TooLong) | None => Value::Empty,
     }
 }
 
@@ -370,7 +378,11 @@ impl Workbook {
                 ) {
                     return Err(ARRAY_COPY.to_string());
                 }
-                kinds.push(self.fill_kind(sheet, r, c, cell.as_ref()));
+                let kind = self.fill_kind(sheet, r, c, cell.as_ref());
+                if kind == Kind::TooLong {
+                    return Err(TOO_LONG.to_string());
+                }
+                kinds.push(kind);
                 cells.push(cell);
             }
             // 連続の切れ目: 各位置の (連続の始め, 長さ)

@@ -36,12 +36,13 @@ use ppew_slides::slide_ops::{self, Effect, Effects, SlideMenu};
 use ppew_slides::slideshow::presenter::Presenter;
 use ppew_slides::slideshow::view::{Exit, Slideshow};
 use ppew_slides::slideshow::{NO_SECOND_SCREEN, Show, audience_display};
+use ppew_slides::text_editing as te;
 use ppew_slides::ui::layout::{self as ly, Panels};
 use ppew_slides::ui::missing_fonts::MissingFonts;
 use ppew_slides::ui::recent;
 
 use crate::theme;
-use ppew_ui::button::button;
+use ppew_ui::button::{button, button_as};
 
 #[path = "screen/mod.rs"]
 mod screen;
@@ -1040,7 +1041,7 @@ impl Viewer {
             if matches!(
                 &self.line,
                 Some(line::Line {
-                    target: line::LineTarget::Field { .. },
+                    target: line::LineTarget::Field { .. } | line::LineTarget::Size { .. },
                     ..
                 })
             ) {
@@ -1634,7 +1635,9 @@ impl Viewer {
                 y1: area.3,
             };
             let url = link::to_slide(&rect, doc.presentation.slide_size, x, y)
-                .and_then(|(x, y)| link::link_at(slide, x, y));
+                .and_then(|(x, y)| link::link_at(slide, x, y))
+                // 発表の中の移動は発表でだけ効く。
+                .filter(|u| !u.starts_with("ppaction:"));
             if let Some(url) = url {
                 link::confirm_open(url, window, cx);
                 return;
@@ -1660,6 +1663,10 @@ impl Viewer {
             .filter(|_| line.is_none())
             .and_then(|b| st::handle_at(&b, p.0, p.1, tol));
         let hit = st::hit(slide, p.0, p.1);
+        // 表を押したら、そのマスを覚える（行・列の削除などの対象）。
+        let cell = te::text_target_at(&doc.presentation, doc.current, p)
+            .filter(|t| t.shape.path.len() == 1)
+            .and_then(|t| Some((t.shape.path[0], t.cell?)));
         if let Some(end) = end
             && let Phase::Ready(doc) = &mut self.phase
         {
@@ -1683,7 +1690,19 @@ impl Viewer {
         let Phase::Ready(doc) = &mut self.phase else {
             return;
         };
-        doc.cells = None;
+        // Shift+クリック: 選んでいる表の覚えたマスから、押したマスまでを範囲にする。
+        if m.shift
+            && handle.is_none()
+            && let (Some((i, last)), Some((j, r))) = (cell, &mut doc.cells)
+            && (*j == i && hit == Some(i) && doc.selection.shapes == [i])
+        {
+            r.last = last;
+            cx.notify();
+            return;
+        }
+        if handle.is_none() {
+            doc.cells = None;
+        }
         // 写真は PowerPoint と同じく、角のつまみで縦横比を保つ（Shift で自由に）
         let photo = doc.picture_only();
         doc.gesture = Some(if let Some(handle) = handle {
@@ -1695,6 +1714,12 @@ impl Viewer {
             }
         } else {
             doc.selection.click(hit, m.shift);
+            if let Some((i, c)) = cell
+                && hit == Some(i)
+                && doc.selection.shapes == [i]
+            {
+                doc.cells = Some((i, CellRange { first: c, last: c }));
+            }
             match hit {
                 Some(i) if doc.selection.contains(i) => Gesture::Move { start: p, now: p },
                 Some(_) => {

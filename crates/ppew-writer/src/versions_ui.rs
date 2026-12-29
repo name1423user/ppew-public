@@ -447,7 +447,7 @@ impl WriterApp {
             ))
             .child(shell::spacer())
             .child(
-                button("versions-close")
+                button("versions-close", "閉じる（Esc）")
                     .px_2()
                     .rounded(px(5.))
                     .text_size(px(12.))

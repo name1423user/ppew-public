@@ -10,7 +10,9 @@ use ppew_ui::line_input::LineInput;
 
 use crate::reader_mode::Mode;
 
+pub const NOTE_SUBSTITUTED: &str = "値は保存します。同梱のフォントに無い字は、異体字はもとの字形、絵文字などは「〓」の見た目になります";
 pub const BANNER_JS: &str = "この PDF の計算や検証は動きません";
+pub const BANNER_TOO_LARGE: &str = "この PDF は大きすぎるため、欄と注釈を読めません";
 pub const BANNER_XFA: &str = "この形式のフォームにはまだ記入できません";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +74,8 @@ pub struct FormState {
     /// 開いている選択欄の一覧。
     pub open_choice: Option<usize>,
     pub banner_closed: bool,
+    /// 大きすぎて、欄か注釈を読めなかった。
+    pub too_large: bool,
     /// 文字欄の編集中の文字。
     pub edit: LineInput,
     /// 画面に反映した記入のうち、編集の履歴（`History`）にまだ入れていないもの（欄の番号, 値）。
@@ -159,16 +163,10 @@ fn check_glyphs(text: &str) -> Result<(), Reject> {
 
 /// 選択欄の値。選択肢の値（export）にあるものだけ通す。空は選びなおし（なし）。
 pub fn check_choice(f: &FieldInfo, pick: &str) -> Result<(), Reject> {
-    let chosen = f.options.iter().find(|o| o.export == pick);
-    if !pick.is_empty() && chosen.is_none() {
+    if !pick.is_empty() && !f.options.iter().any(|o| o.export == pick) {
         return Err(Reject::NotInOptions);
     }
-    // 保存で描くのは、コンボは選んだ表示名、一覧は全部の表示名。
-    if f.combo {
-        chosen.map_or(Ok(()), |o| check_glyphs(&o.label))
-    } else {
-        f.options.iter().try_for_each(|o| check_glyphs(&o.label))
-    }
+    Ok(())
 }
 
 impl FormState {
@@ -185,6 +183,12 @@ impl FormState {
     }
 
     pub fn banner(&self) -> Option<Banner> {
+        if self.too_large {
+            return Some(Banner {
+                text: BANNER_TOO_LARGE,
+                closable: false,
+            });
+        }
         if !self.fillable() {
             return Some(Banner {
                 text: BANNER_XFA,
@@ -366,7 +370,8 @@ impl FormState {
             return;
         }
         for (f, e) in self.info.fields.iter().zip(fields) {
-            if e.value.name != f.name {
+            // 読み取り専用は変わらない。同じ名前の別の形の欄（読み取り専用にしてある）で、記入を消さない。
+            if e.value.name != f.name || f.read_only {
                 continue;
             }
             if e.value.value == f.value {
@@ -464,6 +469,18 @@ impl FormState {
         let v = all[next].to_string();
         self.put(idx, v);
         true
+    }
+
+    /// 選択欄の見た目で置き換わる字があるときの知らせ。保存で描くのは、コンボは選んだ表示名、一覧は全部の表示名。
+    pub fn choice_note(&self, idx: usize) -> Option<&'static str> {
+        let f = self.info.fields.get(idx)?;
+        let value = self.value(idx);
+        (f.kind == FieldKind::Choice
+            && f.options
+                .iter()
+                .filter(|o| !f.combo || o.export == value)
+                .any(|o| check_glyphs(&o.label).is_err()))
+        .then_some(NOTE_SUBSTITUTED)
     }
 
     /// 保存に渡す (名前, 値)。変えたものだけ。

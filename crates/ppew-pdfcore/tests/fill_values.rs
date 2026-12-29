@@ -776,3 +776,86 @@ fn font_size_is_written_to_da_and_read_back() {
     let bad = save_form_values_sized(&src, &[("f", "A")], &[("f", f32::NAN)], FONT, None, &limits);
     assert!(matches!(bad, Err(SaveError::Invalid)));
 }
+
+#[test]
+fn choice_with_glyphs_the_font_lacks_saves_the_value_and_substitutes_the_look() {
+    // 異体字（葛 + U+E0100）と絵文字。欄のもう1つの記入も一緒に保存できる。
+    let ivs = "\u{845B}\u{E0100}";
+    let hex = |s: &str| {
+        let u: String = s.encode_utf16().map(|c| format!("{c:04X}")).collect();
+        format!("<FEFF{u}>")
+    };
+    for flags in [0, 1 << 17] {
+        let choice = widget(&format!(
+            "/FT /Ch /Ff {flags} /Opt [{} {}] /Rect [20 30 120 90]",
+            hex(ivs),
+            hex("\u{1F600}")
+        ));
+        let text = widget("/FT /Tx /Rect [20 130 120 150]").replace("/T (f)", "/T (g)");
+        let src = pdf("", "4 0 R 5 0 R", &[choice, text]);
+        for (val, look) in [(ivs, "\u{845B}"), ("\u{1F600}", "\u{3013}")] {
+            let out = save_form_values(&src, &[("f", val), ("g", "x")], FONT, &Limits::default())
+                .unwrap();
+            let d = open_lopdf(&out, "", &Limits::default()).unwrap();
+            let utf16: Vec<u8> = std::iter::once(0xFEFF)
+                .chain(val.encode_utf16())
+                .flat_map(u16::to_be_bytes)
+                .collect();
+            assert_eq!(v_bytes(&d), utf16);
+            // 一覧は全部の項目を描く。
+            let chars = if flags == 0 {
+                "\u{845B}\u{3013}x"
+            } else {
+                look
+            };
+            let chars = if flags == 0 {
+                chars.to_string()
+            } else {
+                format!("{chars}x")
+            };
+            let f = font(&chars);
+            assert!(ap(&d).contains(&f.show(look).unwrap()), "{val:?}");
+        }
+    }
+}
+
+/// 同じ名前の欄が別々の辞書に2つある（同じ用紙を2枚つないだ物）: 1つの欄として読み、両方に書く。
+#[test]
+fn same_named_fields_are_one_field_and_all_are_written() {
+    use ppew_pdfcore::form::read_form;
+    let tx = |v: &str| widget(&format!("/FT /Tx /Rect [0 0 100 20] {v}"));
+    let src = pdf("", "4 0 R 5 0 R", &[tx(""), tx("/V (old)")]);
+    let info = read_form(&src, &Limits::default()).unwrap();
+    assert_eq!((info.fields.len(), info.fields[0].widgets.len()), (1, 2));
+    assert_eq!(info.fields[0].value, "old");
+    let out = save_form_values(&src, &[("f", "typed")], FONT, &Limits::default()).unwrap();
+    let d = open_lopdf(&out, "", &Limits::default()).unwrap();
+    for id in [4, 5] {
+        let w = d.get_dictionary((id, 0)).unwrap();
+        assert_eq!(w.get(b"V").unwrap().as_str().unwrap(), b"typed", "{id}");
+        assert!(ap_stream(&d, id).0.contains("BT "), "{id}");
+    }
+    assert_eq!(
+        read_form(&out, &Limits::default()).unwrap().fields[0].value,
+        "typed"
+    );
+}
+
+/// 同じ名前でも種類が違う（仕様違反）: 後の方は読み取り専用にして、書くのは先の方だけ。
+#[test]
+fn same_named_field_of_another_kind_is_read_only() {
+    use ppew_pdfcore::form::read_form;
+    let src = pdf(
+        "",
+        "4 0 R 5 0 R",
+        &[
+            widget("/FT /Tx /Rect [0 0 100 20]"),
+            widget("/FT /Btn /Rect [0 30 20 50]"),
+        ],
+    );
+    let info = read_form(&src, &Limits::default()).unwrap();
+    assert!(!info.fields[0].read_only && info.fields[1].read_only);
+    let out = save_form_values(&src, &[("f", "typed")], FONT, &Limits::default()).unwrap();
+    let d = open_lopdf(&out, "", &Limits::default()).unwrap();
+    assert!(!d.get_dictionary((5, 0)).unwrap().has(b"V"));
+}

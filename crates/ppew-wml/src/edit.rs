@@ -7,7 +7,7 @@
 use crate::cell_edit::CellAt;
 use crate::model::{
     Align, Block, Comment, Document, Footnote, FormField, HeaderFooter, Numbering, ParaProps,
-    Paragraph, RevisionKind, Run, Section, Source, Style, VertAlign,
+    Paragraph, RevisionKind, Run, Section, Source, Style, Table, VertAlign,
 };
 use crate::revisions::{
     marks_after_delete, marks_after_insert, next_revision_id, refresh_marks, split_marks,
@@ -172,6 +172,24 @@ fn flat(blocks: &[Block]) -> Vec<char> {
     out
 }
 
+fn map_table(t: &mut Table, f: &mut dyn FnMut(&mut Paragraph, usize, usize)) {
+    for b in t
+        .rows
+        .iter_mut()
+        .flat_map(|r| &mut r.cells)
+        .flat_map(|c| c.iter_mut())
+    {
+        match b {
+            Block::Paragraph(p) => {
+                let len = char_len(&p.runs);
+                f(p, 0, len);
+            }
+            Block::Table(t) => map_table(t, f),
+            Block::Other(_) => {}
+        }
+    }
+}
+
 fn block_len(b: &Block) -> usize {
     match b {
         Block::Paragraph(p) => char_len(&p.runs),
@@ -261,6 +279,8 @@ impl<'a> Moved<'a> {
 pub struct Editor {
     doc: Document,
     pub(crate) original: Vec<Block>,
+    /// 段落の無い文書を開いて空の段落を足したときの、開いた直後の本文（`is_modified` の比べ先）。
+    padded: Option<Vec<Block>>,
     original_styles: Vec<Style>,
     original_numbering: Numbering,
     original_sections: Vec<Section>,
@@ -279,6 +299,13 @@ pub struct Editor {
     redo: Vec<Step>,
     /// まとめている最中なら、これまでの歩数。
     group: Option<usize>,
+}
+
+/// 本文の終わり。最後が節の設定（本文直下の `sectPr`）なら、その前。
+pub(crate) fn end_of_text(doc: &Document) -> usize {
+    let sect = matches!(doc.body.last(), Some(Block::Other(s))
+        if doc.sections.iter().any(|x| x.source == *s));
+    doc.body.len() - usize::from(sect)
 }
 
 pub(crate) fn char_len(runs: &[Run]) -> usize {
@@ -365,7 +392,8 @@ pub(crate) fn insert_text(runs: &mut Vec<Run>, offset: usize, text: &str) {
         // 文字の無いラン（挿入画像・脚注の参照）には打たない（分けると中身が複製される）
         if l > 0 && offset <= acc + l {
             // フィールドの表示値には打たない（前か後ろに入れる）
-            if r.new_field.is_some() {
+            // 隠し文字に打つと見えなくなるので、同じく外に入れる
+            if r.new_field.is_some() || r.hidden {
                 if offset == acc {
                     runs.insert(i, plain_run(text));
                     return;
@@ -396,8 +424,8 @@ pub(crate) fn insert_beside_marks(p: &mut Paragraph, at: usize, text: &str) {
     let like = p.runs[..i]
         .iter()
         .rev()
-        .find(|r| !r.text.is_empty())
-        .or_else(|| p.runs[i..].iter().find(|r| !r.text.is_empty()));
+        .find(|r| !r.text.is_empty() && !r.hidden)
+        .or_else(|| p.runs[i..].iter().find(|r| !r.text.is_empty() && !r.hidden));
     let run = like.map_or_else(
         || plain_run(text),
         |r| Run {
@@ -493,9 +521,18 @@ pub(crate) fn apply_style(
 }
 
 impl Editor {
-    pub fn new(doc: Document) -> Self {
+    pub fn new(mut doc: Document) -> Self {
+        let original = doc.body.clone();
+        // 読み込んだ本文に段落が無いと何も打てないので、節の設定（`sectPr`）の前に1つ足す
+        let pad =
+            !doc.main_part.is_empty() && !doc.body.iter().any(|b| matches!(b, Block::Paragraph(_)));
+        if pad {
+            let at = end_of_text(&doc);
+            doc.body.insert(at, Block::Paragraph(Default::default()));
+        }
         Editor {
-            original: doc.body.clone(),
+            padded: pad.then(|| doc.body.clone()),
+            original,
             original_styles: doc.styles.clone(),
             original_numbering: doc.numbering.clone(),
             original_sections: doc.sections.clone(),
@@ -553,6 +590,7 @@ impl Editor {
         Editor {
             doc: self.doc.clone(),
             original: self.original.clone(),
+            padded: self.padded.clone(),
             original_styles: self.original_styles.clone(),
             original_numbering: self.original_numbering.clone(),
             original_sections: self.original_sections.clone(),
@@ -658,7 +696,8 @@ impl Editor {
 
     /// 開いた時から本文が変わっているか。
     pub fn is_modified(&self) -> bool {
-        self.doc.body != self.original || self.doc.form_fields != self.original_fields
+        self.doc.body != *self.padded.as_ref().unwrap_or(&self.original)
+            || self.doc.form_fields != self.original_fields
     }
 
     /// 開いた時と違うブロックの位置。ブロックの数が変わっていれば `None`（構造が変わった）。
@@ -756,12 +795,61 @@ impl Editor {
             .collect()
     }
 
+    /// 書式の当たる範囲: `from`〜`to` の段落を `f(段落, 始め, 終わり)` に通したブロックの並び。
+    /// 間にはさんだ表は全セル（入れ子の表も）の段落を丸ごと通す（選択の色が付く所）。ほかの要素はそのまま。
+    pub(crate) fn map_selected(
+        &self,
+        from: Pos,
+        to: Pos,
+        f: &mut dyn FnMut(&mut Paragraph, usize, usize),
+    ) -> Result<Vec<Block>, EditError> {
+        self.checked(from)?;
+        self.checked(to)?;
+        if from > to {
+            return Err(EditError::OutOfRange);
+        }
+        let mut out = self.doc.body[from.block..=to.block].to_vec();
+        for (b, block) in (from.block..).zip(&mut out) {
+            match block {
+                Block::Paragraph(p) => {
+                    let s = if b == from.block { from.offset } else { 0 };
+                    let e = if b == to.block {
+                        to.offset
+                    } else {
+                        char_len(&p.runs)
+                    };
+                    f(p, s, e);
+                }
+                Block::Table(t) => map_table(t, f),
+                Block::Other(_) => {}
+            }
+        }
+        Ok(out)
+    }
+
+    /// `map_selected` を1歩の差し替えにする。`from`〜`to` の文字はランを分けて `change` に通す。
+    fn format_runs(
+        &self,
+        from: Pos,
+        to: Pos,
+        change: &dyn Fn(&mut Run),
+    ) -> Result<Step, EditError> {
+        let with = self.map_selected(from, to, &mut |p, s, e| {
+            let i = split_runs(&mut p.runs, s);
+            let j = split_runs(&mut p.runs, e);
+            for r in p.runs.iter_mut().take(j).skip(i) {
+                change(r);
+            }
+        })?;
+        Ok(Step::Body(from.block, with.len(), with))
+    }
+
     /// ボタンの押下表示用。選択の全部の文字に掛かっている分だけ立てる（文字の無い選択は全部なし）。
     /// ランに直接指定した値を見る（スタイルの下線などは含まない）。
     pub fn run_effects(&self, from: Pos, to: Pos) -> Result<RunEffects, EditError> {
         let mut out: Option<RunEffects> = None;
-        for (b, s, e) in self.spans(from, to)? {
-            for r in slice_runs(&self.para(b)?.runs, s, e) {
+        self.map_selected(from, to, &mut |p, s, e| {
+            for r in slice_runs(&p.runs, s, e) {
                 if r.text.is_empty() {
                     continue;
                 }
@@ -776,27 +864,24 @@ impl Editor {
                     o.vert_align = None;
                 }
             }
-        }
+        })?;
         Ok(out.unwrap_or_default())
     }
 
     /// 選択にかかる段落の揃え（スタイルを含めた値。指定が無ければ左）。段落ごとに違えば `None`。
     pub fn align(&self, from: Pos, to: Pos) -> Result<Option<Align>, EditError> {
-        let mut out = None;
-        for (b, _, _) in self.spans(from, to)? {
-            let p = self.para(b)?;
+        let (mut out, mut mixed) = (None, false);
+        self.map_selected(from, to, &mut |p, _, _| {
             let style = self.doc.resolve_style(p.style_id.as_deref());
             let a = p
                 .props
                 .align
                 .or(style.and_then(|s| s.para.align))
                 .unwrap_or_default();
-            if out.is_some_and(|o| o != a) {
-                return Ok(None);
-            }
+            mixed |= out.is_some_and(|o| o != a);
             out = Some(a);
-        }
-        Ok(out)
+        })?;
+        Ok(if mixed { None } else { out })
     }
 
     /// `from`〜`to` に掛かるリンクを解除する（文字は残る。1歩で戻る）。
@@ -962,72 +1047,31 @@ impl Editor {
                 to,
                 bold,
                 italic,
-            } => {
-                let spans = self.spans(from, to)?;
-                let mut with = Vec::new();
-                for (b, s, e) in &spans {
-                    let mut p = self.para(*b)?.clone();
-                    let i = split_runs(&mut p.runs, *s);
-                    let j = split_runs(&mut p.runs, *e);
-                    for r in p.runs.iter_mut().take(j).skip(i) {
-                        r.bold = bold.unwrap_or(r.bold);
-                        r.italic = italic.unwrap_or(r.italic);
-                    }
-                    with.push(Block::Paragraph(p));
-                }
-                Step::Body(from.block, spans.len(), with)
-            }
+            } => self.format_runs(from, to, &|r| {
+                r.bold = bold.unwrap_or(r.bold);
+                r.italic = italic.unwrap_or(r.italic);
+            })?,
             Edit::SetRunStyle {
                 from,
                 to,
                 font,
                 size,
                 color,
-            } => {
-                let spans = self.spans(from, to)?;
-                let mut with = Vec::new();
-                for (b, s, e) in &spans {
-                    let mut p = self.para(*b)?.clone();
-                    let i = split_runs(&mut p.runs, *s);
-                    let j = split_runs(&mut p.runs, *e);
-                    for r in p.runs.iter_mut().take(j).skip(i) {
-                        apply_style(r, &font, size, &color);
-                    }
-                    with.push(Block::Paragraph(p));
-                }
-                Step::Body(from.block, spans.len(), with)
-            }
+            } => self.format_runs(from, to, &|r| apply_style(r, &font, size, &color))?,
             Edit::SetRunEffects {
                 from,
                 to,
                 underline,
                 strike,
                 vert_align,
-            } => {
-                let spans = self.spans(from, to)?;
-                let mut with = Vec::new();
-                for (b, s, e) in &spans {
-                    let mut p = self.para(*b)?.clone();
-                    let i = split_runs(&mut p.runs, *s);
-                    let j = split_runs(&mut p.runs, *e);
-                    for r in p.runs.iter_mut().take(j).skip(i) {
-                        r.underline = underline.unwrap_or(r.underline);
-                        r.strike = strike.unwrap_or(r.strike);
-                        r.vert_align = vert_align.unwrap_or(r.vert_align);
-                    }
-                    with.push(Block::Paragraph(p));
-                }
-                Step::Body(from.block, spans.len(), with)
-            }
+            } => self.format_runs(from, to, &|r| {
+                r.underline = underline.unwrap_or(r.underline);
+                r.strike = strike.unwrap_or(r.strike);
+                r.vert_align = vert_align.unwrap_or(r.vert_align);
+            })?,
             Edit::SetAlign { from, to, align } => {
-                let spans = self.spans(from, to)?;
-                let mut with = Vec::new();
-                for (b, _, _) in &spans {
-                    let mut p = self.para(*b)?.clone();
-                    p.props.align = align;
-                    with.push(Block::Paragraph(p));
-                }
-                Step::Body(from.block, spans.len(), with)
+                let with = self.map_selected(from, to, &mut |p, _, _| p.props.align = align)?;
+                Step::Body(from.block, with.len(), with)
             }
             Edit::SetParaProps { block, props } => {
                 let mut p = self.para(block)?.clone();

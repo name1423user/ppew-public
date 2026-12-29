@@ -645,6 +645,7 @@ pub fn place_and_write(job: PlaceJob) -> Result<(), &'static str> {
         .map_err(|e| match e {
             Fail::Changed => CHANGED_TEXT,
             Fail::Io => BROKEN_PLACE,
+            Fail::TooLarge => crate::autosave::ERR_TOO_LARGE,
         })
 }
 

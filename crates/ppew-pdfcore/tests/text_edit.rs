@@ -9,7 +9,8 @@ mod fx;
 use ppew_pdfcore::load::{Limits, open_hayro};
 use ppew_pdfcore::save::SaveError;
 use ppew_pdfcore::text_edit::{
-    EditUnit, RESIDUE_NOTICE, TextBlock, edit_block, edit_block_reporting, page_text_blocks,
+    EditResult, EditUnit, RESIDUE_NOTICE, TextBlock, TextStyle, edit_block, edit_block_checked,
+    edit_block_reporting, page_text_blocks,
 };
 
 const P1: [&str; 4] = [
@@ -905,5 +906,79 @@ fn text_edit_refuses_when_a_neighbor_would_be_lost() {
             got.sort_unstable();
             assert_eq!(got, ['A', 'E', 'L', 'T', 'X', 'z'], "{text}");
         }
+    }
+}
+
+#[test]
+fn text_edit_right_aligned_number_keeps_its_right_edge() {
+    // Helvetica の数字は 0.556 em。右端を 400 にそろえた金額の列と、その左の品名。
+    let at = |text: &str, y: u32| {
+        let x = 400.0 - 0.556 * 12.0 * text.len() as f64;
+        format!("BT /F1 12 Tf {x} {y} Td ({text}) Tj ET\n")
+    };
+    let src = fx::text_page(&format!(
+        "{}{}{}BT /F1 12 Tf 300 780 Td (item) Tj ET\n",
+        at("960", 780),
+        at("12000", 750),
+        at("85", 720)
+    ));
+    let b = blocks(&src);
+    let cell = b.iter().find(|b| b.lines[0].text == "960").unwrap();
+    let edit = |text: &str| {
+        let l = Limits::default();
+        let style = TextStyle::default();
+        edit_block_checked(&src, 0, cell, text, style, &l).unwrap()
+    };
+    let EditResult::Applied(o) = edit("9,600,000") else {
+        panic!("収まるはず");
+    };
+    let after = blocks(&o.bytes);
+    let new = after
+        .iter()
+        .find(|b| b.lines[0].text == "9,600,000")
+        .unwrap();
+    assert!((new.lines[0].x1 - cell.lines[0].x1).abs() < 2.0, "{new:?}");
+    assert!(new.lines[0].x0 < cell.lines[0].x0);
+    // 左の品名にかかる長さは知らせる。
+    assert!(matches!(
+        edit("9,600,000,000,000"),
+        EditResult::Overflow { .. }
+    ));
+}
+
+#[test]
+fn text_edit_sideways_pages_keep_lines_reading_order_and_place() {
+    use ppew_pdfcore::search::{SearchOptions, search};
+    let l = Limits::default();
+    let text = fx::lines_at(50, 500, 12, 16, &P1);
+    // 中身は用紙に横書きのまま、ページだけ回す（「ページを右に回転」と同じ）。
+    for (turn, page) in [
+        (90, "/Rotate 90"),
+        (180, "/Rotate 180"),
+        (270, "/Rotate 270"),
+    ] {
+        let src = fx::page_with(&text, FONT, page);
+        let b = blocks(&src);
+        assert_eq!(b.len(), 1, "{page}");
+        assert_eq!(b[0].unit, EditUnit::Paragraph, "{page}");
+        assert_eq!(texts(&b[0]), P1, "{page}");
+        let line = &b[0].lines[0];
+        assert_eq!(line.turn, turn, "{page}");
+        // 検索の印は見えている向きに付く。
+        let pdf = open_hayro(src.clone(), "", &l).unwrap();
+        let h = &search(&pdf, "quick", &SearchOptions::default(), &l).unwrap()[0];
+        let (w, ht) = (h.x1 - h.x0, h.y1 - h.y0);
+        assert_eq!(w > ht, turn == 180, "{page}: {h:?}");
+        assert!(h.x0 >= 0.0 && h.y0 >= 0.0, "{page}: {h:?}");
+        let out = edit_block(&src, 0, &b[0], "xyz", &l).unwrap();
+        let after = blocks(&out);
+        assert_eq!(after.len(), 1, "{page}");
+        assert_eq!(texts(&after[0]), ["xyz"], "{page}");
+        let new = &after[0].lines[0];
+        assert_eq!(new.turn, turn, "{page}");
+        assert!(
+            (line.x0 - new.x0).abs() < 0.01 && (line.baseline - new.baseline).abs() < 0.01,
+            "{page}: {line:?} {new:?}"
+        );
     }
 }

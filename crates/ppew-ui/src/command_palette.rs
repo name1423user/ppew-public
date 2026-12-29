@@ -5,7 +5,8 @@
 
 use std::rc::Rc;
 
-use gpui::{Context, Deferred, MouseButton, Window, deferred, div, prelude::*, px};
+use crate::a11y::named;
+use gpui::{Context, Deferred, MouseButton, Role, Window, deferred, div, prelude::*, px};
 
 use crate::icon::{self, icon};
 use crate::menu::float_shadow;
@@ -206,7 +207,10 @@ fn overlay<V: 'static, C: Copy + 'static>(
     cx: &mut Context<V>,
 ) -> gpui::Div {
     let on_pick = Rc::new(on_pick);
-    let mut list = div().flex().flex_col().p(px(6.));
+    let mut list = named(div().id("palette-list"), Role::ListBox, "機能の候補")
+        .flex()
+        .flex_col()
+        .p(px(6.));
     if palette.results.is_empty() {
         list = list.child(
             div()
@@ -246,9 +250,11 @@ fn overlay<V: 'static, C: Copy + 'static>(
                     },
                 ))
             });
+        let name = e.name.clone();
         list = list.child(
-            div()
-                .id(("palette-row", row))
+            named(div().id(("palette-row", row)), Role::ListBoxOption, name)
+                .aria_selected(selected)
+                .aria_description(why.unwrap_or(e.shortcut))
                 .group("palette-row")
                 .h(px(40.))
                 .px(px(10.))
@@ -300,8 +306,7 @@ fn overlay<V: 'static, C: Copy + 'static>(
             }),
         );
     backdrop.flex().justify_center().items_start().child(
-        div()
-            .id("palette")
+        named(div().id("palette"), Role::Dialog, "機能を検索")
             .mt(px(96.))
             .w(px(600.))
             .flex()

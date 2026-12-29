@@ -40,6 +40,11 @@ pub fn omitted_message(n: usize) -> Option<String> {
     (n > 0).then(|| format!("グラフなど {n} 個は .pptx に書き出せませんでした"))
 }
 
+/// 読み取り専用の印があるファイル。一時ファイルとの差し替えは通ってしまうので、書く前に断る。
+pub fn locked(path: &std::path::Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly())
+}
+
 /// 控えのフォルダ。macOS `~/Library/Application Support/PPEWSlides/backups`、
 /// Windows `%APPDATA%\PPEWSlides\backups`。
 pub fn backup_dir() -> Option<PathBuf> {

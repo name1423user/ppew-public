@@ -71,7 +71,8 @@ impl<'a> Model<'a> {
     pub(crate) fn fn_isblank(&mut self, args: &[Node], cell: CellReferenceIndex) -> CalcResult {
         if args.len() == 1 {
             match self.evaluate_node_in_context(&args[0], cell) {
-                CalcResult::EmptyCell => return CalcResult::Boolean(true),
+                // PPEW: `EmptyArg` は `lift.rs` が渡す空のマス。
+                CalcResult::EmptyCell | CalcResult::EmptyArg => return CalcResult::Boolean(true),
                 _ => {
                     return CalcResult::Boolean(false);
                 }

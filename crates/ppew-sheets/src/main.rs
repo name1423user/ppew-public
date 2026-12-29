@@ -15,6 +15,7 @@ mod clean_ui;
 mod clipboard;
 mod command_palette;
 mod conditional_format;
+mod cross_book;
 mod csv_open;
 mod drafts;
 mod explain_ui;
@@ -184,6 +185,8 @@ struct SheetsApp {
     versions: Option<versions_ui::Versions>,
     /// 右の欄に「印刷の設定」を出している。
     print_open: bool,
+    /// 焦点が消えたら表へ戻す見張り（持っている間だけ効く）。
+    focus_lost: Option<gpui::Subscription>,
 }
 
 impl SheetsApp {
@@ -220,7 +223,17 @@ impl SheetsApp {
             backups: autosave::backup_dir(),
             versions: None,
             print_open: false,
+            focus_lost: None,
         };
+        // 焦点のあったボタンが欄ごと消える（右の欄の「閉じる」を Enter）と、キーが効かなくなる。
+        // 描いている途中の知らせは描き直しにならない（文字の入力が届かない）ので、後で戻す。
+        v.focus_lost = Some(cx.on_focus_lost(window, |_, window, cx| {
+            cx.defer_in(window, |v, window, cx| {
+                v.pane = Pane::Grid;
+                window.focus(&v.focus, cx);
+                cx.notify();
+            });
+        }));
         Self::watch_close(window, cx);
         match arg {
             Some(a) if a == NEW_ARG => v.start_new(window, cx),
@@ -797,6 +810,13 @@ impl SheetsApp {
             cx.notify();
             return;
         }
+        // 番地の欄の Enter は移る先が見えるようにスクロールする（表の大きさが要る）。
+        if b.address_key(key, vp) {
+            self.pane = Pane::Grid;
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         // 右パネルの入力欄が開いている: キーはそこへ（文字は入力の経路へ。セルを消さない）。
         if b.field.is_some() {
             if b.field_key(e.keystroke.key.as_str(), m.shift) {
@@ -1227,6 +1247,7 @@ impl SheetsApp {
     // mutants: untested — window.focus と cx.notify の配線。欄の開き方は format_panel の inspector_* でテスト済み
     fn open_field(&mut self, f: format_panel::Field, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        self.pane = Pane::Grid;
         if let Phase::Ready(b) = &mut self.phase {
             b.open_field(f);
             cx.notify();
@@ -1284,6 +1305,47 @@ impl SheetsApp {
             op(b);
             cx.notify();
         }
+    }
+
+    /// 「シートを削除」（下の帯・右クリック・⌘K）。中身のあるシートは確かめてから消す。
+    // mutants: untested — 確認の画面の配線。聞くかどうかと削除は structure_edit_sheet_delete_* でテスト済み
+    pub(crate) fn delete_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Phase::Ready(b) = &mut self.phase else {
+            return;
+        };
+        if !b.delete_sheet_asks() {
+            b.delete_sheet();
+            cx.notify();
+            return;
+        }
+        let sheet = b.active;
+        let name = b.current().0.clone();
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &format!("シート「{name}」を削除しますか？"),
+            Some("このシートの中身もいっしょに削除します（元に戻せます）。"),
+            &[
+                gpui::PromptButton::ok("削除"),
+                gpui::PromptButton::cancel("キャンセル"),
+            ],
+            cx,
+        );
+        cx.spawn(async move |view, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            let _ = view.update(cx, |v, cx| {
+                if let Phase::Ready(b) = &mut v.phase
+                    && b.active == sheet
+                    && b.current().0 == name
+                {
+                    b.delete_sheet();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// ⌘K・道具バーの「機能を検索」: コマンド検索を開閉する。打つ文字が届くよう焦点は表（入力の経路）へ。
@@ -1409,7 +1471,7 @@ impl SheetsApp {
             C::Struct(s) => self.run_structure(&s, cx),
             C::AddSheet => self.sheet_op(Book::add_sheet, cx),
             C::DuplicateSheet => self.sheet_op(Book::duplicate_sheet, cx),
-            C::DeleteSheet => self.sheet_op(Book::delete_sheet, cx),
+            C::DeleteSheet => self.delete_sheet(window, cx),
             C::MoveSheet(right) => self.book_op(
                 |b| {
                     b.move_sheet(right);
@@ -1642,12 +1704,16 @@ impl SheetsApp {
         let ctx = command_palette::Ctx::of(b);
         let empty = open.input.text().is_empty();
         let input = input_children(
-            div()
-                .id("palette-input")
-                .flex()
-                .items_center()
-                .w_full()
-                .h_full(),
+            ppew_ui::a11y::named(
+                div().id("palette-input"),
+                gpui::Role::TextInput,
+                "機能を検索",
+            )
+            .aria_value(open.input.text().to_string())
+            .flex()
+            .items_center()
+            .w_full()
+            .h_full(),
             &open.input,
             self.field_bounds.clone(),
         )
@@ -1950,7 +2016,8 @@ fn list_menu(
             })
             .children(shown.map(|(i, t)| {
                 // キーボードは ↑↓・Enter で選ぶ（Tab で止めると Enter が選んだ行と食い違う）。
-                button(("list-item", i))
+                ppew_ui::button::button_as(("list-item", i), gpui::Role::ListBoxOption, t.clone())
+                    .aria_selected(i == m.sel)
                     .tab_stop(false)
                     .h(px(validation::LIST_ROW_H * z))
                     .px_2()
@@ -2007,7 +2074,9 @@ fn op_button(
     cx: &mut Context<SheetsApp>,
 ) -> gpui::Stateful<gpui::Div> {
     let el = panel::button(id, label).when(pressed, |d| {
-        d.bg(theme::SELECT_FILL).border_color(theme::SELECT_BORDER)
+        d.aria_toggled(true.into())
+            .bg(theme::SELECT_FILL)
+            .border_color(theme::SELECT_BORDER)
     });
     if enabled {
         el.on_click(cx.listener(move |v, _, _, cx| v.book_op(&op, cx)))
@@ -2042,7 +2111,8 @@ fn check_button(
     op: impl Fn(&mut Book) + 'static,
     cx: &mut Context<SheetsApp>,
 ) -> gpui::Stateful<gpui::Div> {
-    button(id)
+    ppew_ui::button::button_as(id, gpui::Role::CheckBox, label.clone())
+        .aria_toggled(on.into())
         .hover(|s| s.bg(theme::HOVER))
         .px_1()
         .rounded_sm()
@@ -2062,7 +2132,7 @@ fn pivot_chip(
     drop: Option<pivot_ui::DropAt>,
     cx: &mut Context<SheetsApp>,
 ) -> gpui::Stateful<gpui::Div> {
-    let mut el = button(id)
+    let mut el = button(id, label.clone())
         .px_2()
         .py_0p5()
         .rounded_sm()
@@ -2104,7 +2174,8 @@ fn pivot_pick(
     op: impl Fn(&mut Book) + 'static,
     cx: &mut Context<SheetsApp>,
 ) -> gpui::Stateful<gpui::Div> {
-    let el = button(id)
+    let el = ppew_ui::button::button_as(id, gpui::Role::RadioButton, label.clone())
+        .aria_toggled(on.into())
         .px_1()
         .rounded_sm()
         .text_xs()
@@ -2136,7 +2207,9 @@ impl Render for pivot_ui::DraggedField {
 /// 色の見本のボタン（押された状態は太い枠）。
 // mutants: untested — GPUI の要素を作るだけ
 fn swatch(id: impl Into<gpui::ElementId>, color: u32, pressed: bool) -> gpui::Stateful<gpui::Div> {
-    button(id)
+    let name = command_palette::color_name(color);
+    button(id, name)
+        .aria_toggled(pressed.into())
         .size(px(18.))
         .rounded_sm()
         .bg(theme::rgb(color))
@@ -2450,20 +2523,25 @@ impl SheetsApp {
             let on = i == p.choice;
             list = list.child(
                 // 一覧は ↑↓ で選ぶので、1つずつは Tab で止まらない。
-                button(("csv-encoding", i))
-                    .tab_stop(false)
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .when(on, |s| s.bg(theme::SELECT_FILL))
-                    .when(!on, |s| s.hover(|s| s.bg(theme::HOVER)))
-                    .child(format!("{} {}", if on { "●" } else { "○" }, enc.label()))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        if let Phase::Encoding(p) = &mut v.phase {
-                            p.choice = i;
-                            cx.notify();
-                        }
-                    })),
+                ppew_ui::button::button_as(
+                    ("csv-encoding", i),
+                    gpui::Role::ListBoxOption,
+                    enc.label(),
+                )
+                .aria_selected(on)
+                .tab_stop(false)
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .when(on, |s| s.bg(theme::SELECT_FILL))
+                .when(!on, |s| s.hover(|s| s.bg(theme::HOVER)))
+                .child(format!("{} {}", if on { "●" } else { "○" }, enc.label()))
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    if let Phase::Encoding(p) = &mut v.phase {
+                        p.choice = i;
+                        cx.notify();
+                    }
+                })),
             );
         }
         let delimiters = csv_open::DELIMITERS.map(|(d, id, label)| {

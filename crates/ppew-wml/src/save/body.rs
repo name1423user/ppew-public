@@ -256,8 +256,8 @@ pub(super) fn rpr_inner(
     rpr_inner_run(xml, pfx, old, (o, none, fx), (n, none, fx))
 }
 
-/// 下線・取り消し線・上付き/下付き。
-type Effects = (bool, bool, Option<VertAlign>);
+/// 下線・取り消し線・上付き/下付き・隠し文字。
+type Effects = (bool, bool, Option<VertAlign>, bool);
 
 /// フォント名と文字色（`RRGGBB`）。
 type FontColor<'a> = (Option<&'a str>, Option<&'a str>);
@@ -315,6 +315,7 @@ pub(super) fn rpr_inner_run(
                 format!("<{pfx}vertAlign {pfx}val=\"{v}\"/>")
             }),
         ),
+        (&["vanish"], oe.3 != ne.3, flag(pfx, "vanish", Some(ne.3))),
         (
             &["color"],
             of.1 != nf.1,
@@ -374,9 +375,9 @@ fn run_rpr(xml: &[u8], pfx: &str, r: &Run, orig: Option<(&Run, &Raw)>) -> Vec<u8
     });
     let (nsz, nfont, ncol) = (r.size, r.font.as_deref(), r.color.as_deref());
     let oe = orig.map_or_else(Effects::default, |(o, _)| {
-        (o.underline, o.strike, o.vert_align)
+        (o.underline, o.strike, o.vert_align, o.hidden)
     });
-    let ne = (r.underline, r.strike, r.vert_align);
+    let ne = (r.underline, r.strike, r.vert_align, r.hidden);
     match old_rpr {
         Some(p) if (ob, oi, osz, ofont, ocol, oe) == (nb, ni, nsz, nfont, ncol, ne) => {
             xml[p.start..p.end].to_vec()
@@ -1724,10 +1725,12 @@ pub(super) fn body_xml_at(
     removed: &[(&str, usize)],
 ) -> Result<Vec<u8>, SaveError> {
     let body = root.kid("body").ok_or(SaveError::Broken)?;
-    if body.kids.len() != orig.len() || body.kids.is_empty() {
+    if body.kids.len() != orig.len() || (body.kids.is_empty() && body.is_empty_el()) {
         return Err(SaveError::Broken);
     }
-    let mut out = xml[..body.kids[0].start].to_vec();
+    let from = body.kids.first().map_or(body.open_end, |k| k.start);
+    let to = body.kids.last().map_or(body.open_end, |k| k.end);
+    let mut out = xml[..from].to_vec();
     out.extend(blocks_xml(
         xml,
         body.prefix(),
@@ -1738,7 +1741,7 @@ pub(super) fn body_xml_at(
         decisions,
         removed,
     )?);
-    out.extend_from_slice(&xml[body.kids[body.kids.len() - 1].end..]);
+    out.extend_from_slice(&xml[to..]);
     Ok(out)
 }
 

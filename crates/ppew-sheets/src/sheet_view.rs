@@ -592,11 +592,34 @@ impl Book {
             // 値・幅・高さが変わったかもしれない: グラフも取り直す。
             self.charts.invalidate();
         }
+        self.keep_reach();
         let src = self.src();
         let (rows, cols) = (src.rows(), src.cols());
         let (r, c) = self.state.sel;
         self.state.sel = (r.min(rows.saturating_sub(1)), c.min(cols.saturating_sub(1)));
         self.sel.clamp(rows, cols);
+    }
+
+    /// 表示中の写しを `at`（0 始まり）まで延ばす。延ばせない元なら false。
+    pub(crate) fn grow_to(&mut self, at: (usize, usize)) -> bool {
+        let Some(g) = self
+            .sheets
+            .get_mut(self.active)
+            .and_then(|s| s.1.as_any_mut())
+            .and_then(|a| a.downcast_mut::<book::SheetGrid>())
+        else {
+            return false;
+        };
+        g.grow(at);
+        true
+    }
+
+    /// 写しを直した後: 使っている所が縮んでも、選んでいる所までは出したままにする。
+    fn keep_reach(&mut self) {
+        let (sel, end) = (self.state.sel, self.sel.cursor(self.state.sel));
+        // 列全体・行全体の端は表の端なので延ばさない。
+        let end = if self.sel.whole.is_some() { sel } else { end };
+        self.grow_to((sel.0.max(end.0), sel.1.max(end.1)));
     }
 
     /// `i`（シートの数に収める）を表示する。別のシートなら見た位置と選択を初めに戻す。
@@ -705,6 +728,7 @@ impl Book {
     fn after_change(&mut self, warnings: &[Warning]) {
         self.edits += 1;
         self.refresh_active();
+        self.keep_reach();
         self.check_filter_panel();
         self.refresh_explain();
         self.refresh_preflight();
@@ -820,6 +844,10 @@ impl Book {
             return true;
         }
         let (sheet, at) = (e.sheet, e.at);
+        if self.in_pivot(sheet, &Rect::cell(at)) {
+            self.notice = Some(crate::pivot_ui::INTO_PIVOT.into());
+            return false;
+        }
         let edit = Edit::SetInput {
             sheet: sheet as u32,
             row: at.0 as i32 + 1,
@@ -1120,9 +1148,14 @@ impl Book {
         let src = self.src();
         let mut cells = Vec::new();
         // 列全体・行全体の選択は表の外まで及ぶが、表の外のセルは空。
-        for r in rect.r0..=rect.r1.min(src.rows().saturating_sub(1)) {
-            for c in rect.c0..=rect.c1.min(src.cols().saturating_sub(1)) {
+        let rows = self.unfiltered_runs(rect.r0, rect.r1.min(src.rows().saturating_sub(1)));
+        for (a, z) in rows {
+            for (r, c) in src.filled((a, z), (rect.c0, rect.c1)) {
                 if !src.input(r, c).is_empty() {
+                    if self.in_pivot(sheet, &Rect::cell((r, c))) {
+                        self.notice = Some(crate::pivot_ui::INTO_PIVOT.into());
+                        return;
+                    }
                     cells.push((r as i32 + 1, c as i32 + 1, String::new()));
                 }
             }
@@ -3006,15 +3039,16 @@ mod tests {
         press(&mut b, "tab", true);
         assert_eq!(b.state.sel, (0, 0));
         assert_eq!(b.src().value(0, 0), "4");
-        // 最後の列で Tab、最後の行で Enter。
+        // 出している表の最後の列で Tab、最後の行で Enter: 表が延びて先へ動く。
         let (rows, cols) = (b.src().rows(), b.src().cols());
         b.state.sel = (rows - 1, cols - 1);
         b.type_text(None, "5");
         press(&mut b, "tab", false);
-        assert_eq!(b.state.sel, (rows - 1, cols - 1));
+        assert_eq!(b.state.sel, (rows - 1, cols));
+        b.state.sel = (rows - 1, cols - 1);
         b.type_text(None, "6");
         press(&mut b, "enter", false);
-        assert_eq!(b.state.sel, (rows - 1, cols - 1));
+        assert_eq!(b.state.sel, (rows, cols - 1));
         assert_eq!(b.src().value(rows - 1, cols - 1), "6");
         // 編集していない Enter・Tab も同じ向きに動く。
         b.state.sel = (2, 2);
@@ -3448,11 +3482,11 @@ mod tests {
         b.state.sel = (249, 130);
         b.type_text(None, "1");
         press(&mut b, "tab", false);
-        assert_eq!((b.src().rows(), b.src().cols()), (250, 131));
-        // 戻すと表は既定の大きさへ縮み、変わったセルは表の外になる。選択は表の中に収める。
+        assert_eq!((b.src().rows(), b.src().cols()), (350, 157));
+        // 戻して使っている所が縮んでも、戻したセルは表の中に残して選ぶ。
         press_undo(&mut b, false);
-        assert_eq!((b.src().rows(), b.src().cols()), (200, 100));
-        assert_eq!(b.state.sel, (199, 99));
+        assert_eq!(b.state.sel, (249, 130));
+        assert!(b.src().rows() > 249 && b.src().cols() > 130);
     }
 
     #[test]
@@ -3656,27 +3690,28 @@ mod tests {
         b.type_text(None, "abc");
         assert!(!b.pick_click((0, 0), false)); // 数式でない
         press(&mut b, "escape", false);
-        b.type_text(None, "=");
+        // 広がる式は確定を断るので SUM で包む。
+        b.type_text(None, "=SUM(");
         assert!(!b.pick_click((5, 0), false)); // 編集中のセル自身
         assert!(b.pick_click((0, 0), false));
-        assert_eq!(typed(&b), "=A1");
+        assert_eq!(typed(&b), "=SUM(A1");
         assert!(b.pick_drag((2, 1)));
         assert!(b.pick_drag((2, 1)));
-        assert_eq!(typed(&b), "=A1:B3");
+        assert_eq!(typed(&b), "=SUM(A1:B3");
         b.end_pick_drag();
         assert!(!b.pick_drag((3, 3))); // ボタンを離した後
         assert!(b.pick_click((1, 1), false)); // 続けて押すと置き換える
-        assert_eq!(typed(&b), "=B2");
+        assert_eq!(typed(&b), "=SUM(B2");
         assert!(b.pick_click((2, 2), true)); // Shift で広げる
-        assert_eq!(typed(&b), "=B2:C3");
-        b.type_text(None, "+");
+        assert_eq!(typed(&b), "=SUM(B2:C3");
+        b.type_text(None, ")+");
         assert!(b.pick_click((0, 1), false));
-        assert_eq!(typed(&b), "=B2:C3+B1");
+        assert_eq!(typed(&b), "=SUM(B2:C3)+B1");
         b.type_text(None, "*2");
         assert!(!b.pick_click((0, 2), false)); // 参照を入れてよい位置でない
         assert_eq!(b.state.sel, (5, 0)); // 表の選択は動かない
         press(&mut b, "enter", false);
-        assert_eq!(b.src().input(5, 0), "=B2:C3+B1*2");
+        assert_eq!(b.src().input(5, 0), "=SUM(B2:C3)+B1*2");
         // 全角の文字の後ろでも置き換えの位置が合う（LineInput の範囲は UTF-16）。
         b.state.sel = (6, 0);
         b.type_text(None, "=\"あ\"&");
@@ -3689,25 +3724,25 @@ mod tests {
     fn formula_input_arrows_pick_refs_in_typed_mode() {
         let mut b = fixture_book("calc_basic.xlsx");
         b.state.sel = (2, 2);
-        b.type_text(None, "=");
+        b.type_text(None, "=SUM(");
         press(&mut b, "right", false);
-        assert_eq!(typed(&b), "=D3");
+        assert_eq!(typed(&b), "=SUM(D3");
         press(&mut b, "right", false);
         press(&mut b, "down", true);
-        assert_eq!(typed(&b), "=E3:E4");
-        b.type_text(None, "+");
+        assert_eq!(typed(&b), "=SUM(E3:E4");
+        b.type_text(None, ")+");
         press(&mut b, "up", false); // 新しい参照は編集中のセルから
-        assert_eq!(typed(&b), "=E3:E4+C2");
+        assert_eq!(typed(&b), "=SUM(E3:E4)+C2");
         press(&mut b, "left", false);
         press(&mut b, "left", false);
         press(&mut b, "left", false); // 左端で止まる
-        assert_eq!(typed(&b), "=E3:E4+A2");
+        assert_eq!(typed(&b), "=SUM(E3:E4)+A2");
         assert_eq!(b.state.sel, (2, 2));
         b.type_text(None, "1"); // 参照を入れてよい位置でない → 矢印は確定して移動
         press(&mut b, "right", false);
         assert!(b.edit.is_none());
         assert_eq!(b.state.sel, (2, 3));
-        assert_eq!(b.src().input(2, 2), "=E3:E4+A21");
+        assert_eq!(b.src().input(2, 2), "=SUM(E3:E4)+A21");
         // F2 の編集では矢印は文字の中。
         b.state.sel = (7, 0);
         b.type_text(None, "=");

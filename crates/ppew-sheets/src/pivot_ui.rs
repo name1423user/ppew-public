@@ -109,16 +109,23 @@ pub enum DropAt {
     List,
 }
 
+pub(crate) const INTO_PIVOT: &str =
+    "ピボットテーブルの中は書き換えられません（元の表を直して「更新」してください）";
+
 /// 表と、その上のフィルターの欄（表と1行空ける。ppew-sml の `footprint` と同じ）に (row, col)
 /// （1 始まり）が入るピボットの番号。
 pub fn hit(pivots: &[PivotTable], row: i32, col: i32) -> Option<usize> {
-    pivots.iter().position(|t| {
-        let (r0, c0, r1, c1) = t.location;
-        let n = t.pages.len() as i32;
-        let inside =
-            |a: i32, b: i32, x: i32, y: i32| (a..=x).contains(&row) && (b..=y).contains(&col);
-        inside(r0, c0, r1, c1) || (n > 0 && inside(r0 - 1 - n, c0, r0 - 2, c0 + 1))
-    })
+    pivots
+        .iter()
+        .position(|t| overlaps(t, (row, col, row, col)))
+}
+
+/// 範囲 (r0, c0, r1, c1)（1 始まり）が表かフィルターの欄に重なるか。
+fn overlaps(t: &PivotTable, (ar0, ac0, ar1, ac1): (i32, i32, i32, i32)) -> bool {
+    let (r0, c0, r1, c1) = t.location;
+    let n = t.pages.len() as i32;
+    let cross = |a: i32, b: i32, x: i32, y: i32| ar0 <= x && a <= ar1 && ac0 <= y && b <= ac1;
+    cross(r0, c0, r1, c1) || (n > 0 && cross(r0 - 1 - n, c0, r0 - 2, c0 + 1))
 }
 
 pub fn field_name(t: &PivotTable, f: u32) -> String {
@@ -376,6 +383,15 @@ impl Book {
         let (r, c) = self.state.sel;
         let n = |v: usize| i32::try_from(v + 1).ok();
         hit(wb.pivots(sheet), n(r)?, n(c)?).map(|i| (sheet, i))
+    }
+
+    /// シート `sheet` の範囲 `r`（0 始まり）がピボットに重なるか（書き換えを断る所で使う）。
+    pub(crate) fn in_pivot(&self, sheet: usize, r: &Rect) -> bool {
+        let range = crate::clipboard::cell_range(r);
+        self.doc.as_ref().is_some_and(|d| {
+            let pivots = d.wb.pivots(sheet as u32);
+            pivots.iter().any(|t| overlaps(t, range))
+        })
     }
 
     /// 選んだセルが当たるピボット。
@@ -1031,5 +1047,43 @@ mod tests {
         );
         b.reader = false;
         assert_eq!(available(Command::AddPivot, &Ctx::of(&b)), Ok(()));
+    }
+
+    #[test]
+    fn pivot_cells_refuse_typing_paste_delete_cut() {
+        use ppew_sml::PasteKind;
+        let mut b = book();
+        let number = value(&b, 4, 2);
+        let refused = |b: &mut Book| b.notice.take().as_deref() == Some(INTO_PIVOT);
+        // 打った文字
+        b.sel.collapse();
+        b.state.sel = (3, 1);
+        b.type_text(None, "999");
+        assert!(!b.commit_edit());
+        assert!(refused(&mut b));
+        b.cancel_edit();
+        // Delete・切り取り・貼り付け・下へコピー
+        b.clear_selection();
+        assert!(refused(&mut b));
+        assert_eq!(b.copy(true), None);
+        assert!(refused(&mut b));
+        assert!(!b.paste(Some("999".into()), PasteKind::All));
+        assert!(refused(&mut b));
+        assert!(!b.fill_copy(true));
+        assert!(refused(&mut b));
+        // すぐ下の外のマスには貼れる
+        b.state.sel = (6, 1);
+        assert!(b.paste(Some("1".into()), PasteKind::All));
+        assert_eq!(value(&b, 4, 2), number);
+        // 外のマスには打てる
+        b.sel.collapse();
+        b.state.sel = (9, 0);
+        b.type_text(None, "5");
+        assert!(b.commit_edit());
+        assert_eq!(value(&b, 10, 1), Value::Number(5.0));
+        // 上からはみ出してかかる貼り付けは断る
+        b.state.sel = (1, 3);
+        assert!(!b.paste(Some("1\r\n2".into()), PasteKind::All));
+        assert!(refused(&mut b));
     }
 }

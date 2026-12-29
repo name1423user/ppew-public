@@ -8,6 +8,7 @@ use ppew_core::edit::{ShapeAddr, TextTarget, text_body};
 use ppew_core::model::{Rect, Run, ShapeKind};
 use ppew_slides::canvas::paint::{MARGIN, slide_rect};
 use ppew_slides::insert::{ChartPreset, ShapePreset};
+use ppew_slides::inspector::TableAction;
 use ppew_slides::slide_ops::MenuItem;
 
 use super::screen::Menu;
@@ -1060,6 +1061,200 @@ fn tab_moves_between_table_cells() {
     assert_eq!(rows[2], "d");
 }
 
+/// 表を1回押したマスが行・列の削除の対象。Shift+クリックで範囲。1マスだけなら Delete は表ごと消す。
+#[test]
+fn a_single_press_picks_the_table_cell() {
+    let mut app = App::new("cell-press");
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Table { rows: 4, cols: 4 }, cx));
+    for (i, s) in ["a", "b", "c", "d"].into_iter().enumerate() {
+        if i > 0 {
+            app.keys("tab tab tab tab");
+        }
+        app.typ(s);
+    }
+    app.keys("escape escape");
+    let table = app.shapes() - 1;
+    let column = |app: &App| {
+        app.doc(|d| {
+            let ShapeKind::Table(t) = &d.slide().unwrap().shapes[table].kind else {
+                panic!("表ではない");
+            };
+            let text = |r: &ppew_core::model::TableRow| {
+                let runs = r.cells[0].text.paragraphs.iter().flat_map(|p| &p.runs);
+                runs.map(|r| r.text.clone()).collect::<String>()
+            };
+            (
+                t.rows.iter().map(text).collect::<String>(),
+                t.column_widths.len(),
+            )
+        })
+    };
+    let second = app.inside(table, 0.1, 0.375);
+    app.press_at(second);
+    assert!(
+        app.doc(|d| super::panel::table_range_rect(d).is_some()),
+        "枠が出る"
+    );
+    app.update(|v, _, cx| v.table_action(TableAction::DeleteRows, cx));
+    assert_eq!(column(&app), ("acd".into(), 4));
+    // 押し直さず続けて削除: 同じ位置の次の行。末尾まで来たら最後の行に収まる。
+    app.update(|v, _, cx| v.table_action(TableAction::DeleteRows, cx));
+    assert_eq!(column(&app), ("ad".into(), 4));
+    app.update(|v, _, cx| v.table_action(TableAction::DeleteRows, cx));
+    assert_eq!(column(&app), ("a".into(), 4));
+    assert!(
+        app.doc(|d| super::panel::table_range_rect(d).is_some()),
+        "枠が残る"
+    );
+    app.keys("secondary-z secondary-z");
+
+    let second = app.inside(table, 0.375, 0.5);
+    app.press_at(second);
+    app.update(|v, _, cx| v.table_action(TableAction::DeleteColumns, cx));
+    assert_eq!(column(&app), ("acd".into(), 3));
+
+    let (first, last) = (app.inside(table, 0.1, 0.1), app.inside(table, 0.1, 0.5));
+    app.press_at(first);
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    app.cx.simulate_mouse_down(last, MouseButton::Left, shift);
+    app.cx.simulate_mouse_up(last, MouseButton::Left, shift);
+    app.settle();
+    app.update(|v, _, cx| v.table_action(TableAction::DeleteRows, cx));
+    assert_eq!(column(&app), ("d".into(), 3));
+
+    let shapes = app.shapes();
+    let only = app.inside(table, 0.1, 0.5);
+    app.press_at(only);
+    app.keys("delete");
+    assert_eq!(app.shapes(), shapes - 1);
+}
+
+/// 左端の列のマスを編集している間に列を続けて消しても、右端の列に飛ばない。行の挿入も同じ。
+#[test]
+fn repeated_table_actions_from_text_editing_stay_on_the_cell() {
+    let mut app = App::new("cell-edit-repeat");
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Table { rows: 3, cols: 4 }, cx));
+    for (i, s) in ["a", "b", "c", "d"].into_iter().enumerate() {
+        if i > 0 {
+            app.keys("tab");
+        }
+        app.typ(s);
+    }
+    app.keys("escape escape");
+    let table = app.shapes() - 1;
+    let rows = |app: &App| {
+        app.doc(|d| {
+            let ShapeKind::Table(t) = &d.slide().unwrap().shapes[table].kind else {
+                panic!("表ではない");
+            };
+            let text = |r: &ppew_core::model::TableRow| {
+                let cells = r.cells.iter().flat_map(|c| &c.text.paragraphs);
+                cells
+                    .flat_map(|p| &p.runs)
+                    .map(|r| r.text.clone())
+                    .collect::<String>()
+            };
+            t.rows.iter().map(text).collect::<Vec<_>>()
+        })
+    };
+    let first = app.inside(table, 0.1, 0.15);
+    app.double_click(first);
+    assert!(app.doc(|d| d.text.is_some()), "文字の編集に入る");
+    for want in ["bcd", "cd"] {
+        app.update(|v, _, cx| v.table_action(TableAction::DeleteColumns, cx));
+        assert_eq!(rows(&app)[0], want);
+    }
+    app.keys("secondary-z secondary-z");
+    let first = app.inside(table, 0.1, 0.15);
+    app.double_click(first);
+    for n in [4, 5] {
+        app.update(|v, _, cx| v.table_action(TableAction::InsertRowBelow, cx));
+        let rows = rows(&app);
+        assert_eq!((rows.len(), rows[0].as_str()), (n, "abcd"));
+        assert_eq!(rows[1], "", "{rows:?}");
+    }
+}
+
+/// 画像や表を写して文字の中に貼っても、名前（Picture 1 など）は本文に入らない。
+#[test]
+fn pasting_shapes_into_text_never_types_their_names() {
+    let mut app = App::new("paste-names");
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Table { rows: 2, cols: 2 }, cx));
+    app.typ("a");
+    app.keys("tab");
+    app.typ("b");
+    app.keys("escape escape");
+    let table = app.shapes() - 1;
+    let (first, last) = (app.inside(table, 0.25, 0.25), app.inside(table, 0.75, 0.25));
+    app.press_at(first);
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    app.cx.simulate_mouse_down(last, MouseButton::Left, shift);
+    app.cx.simulate_mouse_up(last, MouseButton::Left, shift);
+    app.settle();
+    app.keys("secondary-c");
+    let clip = |app: &mut App| app.cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(clip(&mut app).as_deref(), Some("a\tb"));
+
+    // 文字の無い図形は、編集中に貼ると図形のまま増える。
+    app.keys("escape escape escape");
+    let image = app.shapes();
+    app.update(|v, _, cx| {
+        let img = ppew_slides::insert::check_image(PNG.to_vec()).unwrap();
+        v.insert(ppew_slides::insert::Insert::Image(img), cx)
+    });
+    app.update(|v, _, _| {
+        let Phase::Ready(d) = &mut v.phase else {
+            panic!("資料が開いていない");
+        };
+        d.text = None;
+        d.cells = None;
+        d.selection.shapes = vec![image];
+    });
+    app.keys("secondary-c");
+    assert_eq!(clip(&mut app), None);
+    app.keys("escape");
+    let p = app.inside(1, 0.95, 0.95);
+    app.double_click(p);
+    let before = (app.text(), app.shapes());
+    app.keys("secondary-v");
+    assert_eq!(app.shapes(), before.1 + 1);
+    app.keys("secondary-z");
+    let p = app.inside(1, 0.95, 0.95);
+    app.double_click(p);
+    assert_eq!(app.text(), before.0);
+}
+
+/// 読み取り専用のファイルは ⌘S でも上書きしない（開いた後に印が付いても）。
+#[test]
+fn save_key_refuses_a_read_only_file() {
+    let mut app = App::edited("locked");
+    let mut perm = std::fs::metadata(&app.path).unwrap().permissions();
+    perm.set_readonly(true);
+    std::fs::set_permissions(&app.path, perm).unwrap();
+    let before = (
+        std::fs::read(&app.path).unwrap(),
+        std::fs::metadata(&app.path).unwrap().modified().unwrap(),
+    );
+    app.keys("secondary-s");
+    app.settle();
+    let after = (
+        std::fs::read(&app.path).unwrap(),
+        std::fs::metadata(&app.path).unwrap().modified().unwrap(),
+    );
+    assert!(before == after);
+    assert_eq!(
+        app.read(|v| v.notice.as_ref().map(|n| n.0.to_string())),
+        Some(ppew_slides::autosave::MSG_READONLY.to_string())
+    );
+    app.update(|v, _, _| assert!(v.save_blocking().is_err()));
+}
+
 /// スライド一覧で選んだ後の Delete はそのスライドを消す。中央を押した後は消さない。
 #[test]
 fn delete_on_the_slide_list_removes_the_slide() {
@@ -1952,4 +2147,53 @@ fn a_sheets_table_pastes_with_its_look_and_survives_reopening() {
     assert!(cell.borders.iter().all(Option::is_some));
     let run = &cell.text.paragraphs[0].runs[0];
     assert!(run.text == "売上" && run.props.bold);
+}
+
+#[test]
+fn size_box_in_the_toolbar_takes_typing() {
+    let mut app = App::new("size-box");
+    let p = app.inside(1, 0.8, 0.8);
+    app.double_click(p);
+    let old = app.text();
+    app.keys("secondary-a");
+    app.press("tb-size");
+    app.typ("20");
+    app.keys("enter");
+    assert_eq!((app.text(), app.last_run().props.size), (old.clone(), 2000));
+    // おかしい大きさは断り、Esc で欄をやめる。本文にも入らず、次のキーは本文へ戻る。
+    for bad in ["0", "abc", "99999999999"] {
+        app.press("tb-size");
+        app.typ(bad);
+        app.keys("enter");
+        assert!(
+            app.read(|v| v.line.is_some() && v.notice.is_some()),
+            "{bad}"
+        );
+        app.keys("escape");
+    }
+    assert_eq!((app.text(), app.last_run().props.size), (old.clone(), 2000));
+    app.keys("end");
+    app.typ("z");
+    assert_eq!(app.text(), format!("{old}z"));
+}
+
+/// 主な画面のボタンと欄に、役割と名前がある（188）。
+#[gpui::test]
+fn buttons_and_fields_are_named_for_screen_readers() {
+    use gpui::Role;
+    let mut a = App::new("spoken");
+    let s = a.spoken();
+    let undo = if cfg!(target_os = "macos") {
+        "元に戻す（⌘Z）"
+    } else {
+        "元に戻す（Ctrl+Z）"
+    };
+    s.has(Role::Button, undo);
+    s.has(Role::Button, "スライドを足す");
+    s.has(Role::Button, "機能を検索");
+    s.has(Role::ComboBox, "書体");
+    s.has(Role::TextInput, "文字の大きさ");
+    s.has(Role::ListBoxOption, "スライド 1");
+    a.keys("secondary-f");
+    a.spoken().has(Role::TextInput, "検索する文字");
 }

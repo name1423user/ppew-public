@@ -95,7 +95,7 @@ impl std::fmt::Display for PasswordError {
 impl std::error::Error for PasswordError {}
 
 /// 空のパスワードで断られた＝要る、中身のあるパスワードで断られた＝違う。
-fn classify(e: OpenError, password: &str) -> PasswordError {
+pub(crate) fn classify(e: OpenError, password: &str) -> PasswordError {
     match e {
         OpenError::Password if password.is_empty() => PasswordError::Required,
         OpenError::Password => PasswordError::Wrong,
@@ -193,19 +193,39 @@ pub fn open_lopdf(
         // lopdf は解析してから数えさせるので、1回の解析で作れる量を先に抑える。
         count_values(data, limits)?;
         let doc = counted::load(data, password, limits)?;
-        // 復号できないと中身が読み込まれず下見が空になるので、ここで止める。
-        if let Ok(encrypt) = doc.trailer.get(b"Encrypt") {
-            let handler = doc
-                .dereference(encrypt)
-                .and_then(|(_, e)| e.as_dict()?.get(b"Filter")?.as_name());
-            return Err(match handler {
-                Ok(name) if name != b"Standard" => OpenError::Invalid,
-                _ => OpenError::Password,
-            });
-        }
-        scan::document(&doc, limits)?;
-        Ok(doc)
+        checked(doc, limits)
     })
+}
+
+fn checked(doc: lopdf::Document, limits: &Limits) -> Result<lopdf::Document, OpenError> {
+    // 復号できないと中身が読み込まれず下見が空になるので、ここで止める。
+    if let Ok(encrypt) = doc.trailer.get(b"Encrypt") {
+        let handler = doc
+            .dereference(encrypt)
+            .and_then(|(_, e)| e.as_dict()?.get(b"Filter")?.as_name());
+        return Err(match handler {
+            Ok(name) if name != b"Standard" => OpenError::Invalid,
+            _ => OpenError::Password,
+        });
+    }
+    scan::document(&doc, limits)?;
+    Ok(doc)
+}
+
+/// 欄と注釈を読み書きするための文書。[`open_lopdf`] が値の数の上限で断る大きな文書（タグ付き・欄の多い
+/// フォーム）は、タグとストリームの中身を持たない形で読み直す。残る値の数の上限は同じ。
+pub(crate) fn open_fields(
+    data: &[u8],
+    password: &str,
+    limits: &Limits,
+) -> Result<lopdf::Document, OpenError> {
+    match open_lopdf(data, password, limits) {
+        Err(OpenError::TooLarge(Limit::Values)) => guard(|| {
+            scan::object_values(data, limits)?;
+            checked(counted::load_fields(data, password, limits)?, limits)
+        }),
+        other => other,
+    }
 }
 
 /// 編集用: 注釈などを足すために、ページの木だけを持つ lopdf の文書を読む（D-120）。ほかの物は空（`Null`）。

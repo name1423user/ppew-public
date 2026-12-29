@@ -164,10 +164,10 @@ impl WriterApp {
                 outline::current(list, outline::page_block(doc, o.input.body_block()))
             });
         for (i, h) in list.iter().enumerate() {
-            let block = h.block;
+            let (block, body) = (h.block, h.body);
             let on = current == Some(i);
             col = col.child(
-                button::button(("heading", i))
+                button::button(("heading", i), h.text.clone())
                     .flex()
                     .flex_none()
                     .items_center()
@@ -186,7 +186,7 @@ impl WriterApp {
                             .when(h.level <= 1, |d| d.font_weight(FontWeight::BOLD))
                             .child(h.text.clone()),
                     )
-                    .on_click(cx.listener(move |v, _, _, cx| v.jump_to_heading(block, cx)))
+                    .on_click(cx.listener(move |v, _, _, cx| v.go_to_heading(block, body, cx)))
                     // 閲覧モードでは並べ替えない。
                     .when(!self.reader.on, |d| {
                         d.on_drag(DraggedHeading(i, h.text.clone()), |d, _, _, cx| {

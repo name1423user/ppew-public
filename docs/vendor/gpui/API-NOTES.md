@@ -62,3 +62,10 @@ API-NOTES にない API を使う前に `crates/gpui/src/` を grep してシグ
 | 閉じられたことを知る | `cx.on_window_closed(\|cx, id\| ..)` | `gpui/src/app.rs:2867` |
 
 - 結論: 2つのウィンドウに分けて表示先を選べる（D-020 の TBD-006 は A）。2つ目のディスプレイが無いときは B（1ウィンドウ内）。
+
+## 読み上げ（AccessKit。`src/_accessibility.rs`・`window/a11y.rs`・`examples/a11y.rs`）
+- 木に載るのは `id` と `role` の両方がある要素だけ。文字の子（`.child("…")`）は名前にならないので `aria_label` を付ける。PPEW では `ppew_ui::a11y::named`。
+- 同じ画面で「先祖の id の列＋自分の id」が重なると、debug は落ち、release は黙って捨てる。
+- `on_click` があれば読み上げ側の Click は自動で付く。
+- テストの窓（`TestPlatform`）は `a11y_init` を持たず、木を作る口が無い（`Window::debug_a11y_tree_json` も有効化されないと空）。テストは名前の記録（`ppew_ui::a11y::capture`）を読む。
+- Linux で実物を見る: `xvfb-run` ＋ `dbus-run-session` で `at-spi-bus-launcher` を起こし、`org.a11y.Status` の `IsEnabled` を true にしてアプリを起こし、libatspi（python3-gi）で読む。

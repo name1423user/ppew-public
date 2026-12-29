@@ -5,6 +5,7 @@
 use crate::edit::{EditError, Editor};
 use crate::fields::{FieldCtx, eval};
 use crate::model::{Block, Document, ParaProps, Paragraph, Run};
+use std::ops::Range;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TocEntry {
@@ -14,7 +15,8 @@ pub struct TocEntry {
 }
 
 fn text(p: &Paragraph) -> String {
-    p.runs.iter().map(|r| r.text.as_str()).collect()
+    let shown = p.runs.iter().filter(|r| !r.hidden);
+    shown.map(|r| r.text.as_str()).collect()
 }
 
 /// `Heading 1`・`見出し 1`・`heading1` などの末尾の数字（1〜9）。
@@ -115,26 +117,28 @@ impl Editor {
         Ok(n)
     }
 
-    /// 最初の目次（スタイルが `TOC1`〜・`目次 1`〜 の続きの段落）を作り直す。目次が無ければ `Ok(false)`。
+    /// 最初の目次（スタイルが `TOC1`〜・`目次 1`〜 の続きの段落）を作り直す。
+    /// 返すのは、作り直す前の目次のブロックの範囲と、作った段落の数（目次が無ければ `Ok(None)`）。
     /// shortcut: 先頭の 1 か所だけ。Word の目次フィールド（段落に `fldChar`）を作り直すと保存で断る。
     pub fn update_toc(
         &mut self,
         max_level: u32,
         page_of: &dyn Fn(usize) -> u32,
-    ) -> Result<bool, EditError> {
+    ) -> Result<Option<(Range<usize>, usize)>, EditError> {
         let doc = self.document();
         let is_toc = |b: &Block| matches!(b, Block::Paragraph(p) if toc_level(doc, p).is_some());
         let Some(start) = doc.body.iter().position(is_toc) else {
-            return Ok(false);
+            return Ok(None);
         };
         let n = doc.body[start..].iter().take_while(|b| is_toc(b)).count();
         let with = toc_paragraphs(doc, &entries(doc, max_level), page_of);
+        let made = with.len();
         self.apply(crate::edit::Edit::Replace {
             at: start,
             remove: n,
             with,
         })?;
-        Ok(true)
+        Ok(Some((start..start + n, made)))
     }
 
     /// 本文の段落のフィールドの保存値を計算し直す（ページ番号・総ページ数・日付）。更新した数を返す。
@@ -231,13 +235,14 @@ mod tests {
             (Some("TOC2"), Some(440))
         );
         // 見出しが動いてページが変わる → 更新
-        assert!(e.update_toc(2, &|b| b as u32 * 10).unwrap());
+        let done = e.update_toc(2, &|b| b as u32 * 10).unwrap();
+        assert_eq!(done, Some((0..2, 2)));
         let Block::Paragraph(p) = &e.document().body[1] else {
             panic!()
         };
         assert_eq!(p.runs[0].text, "Two\t40");
         assert_eq!(e.document().body.len(), 6);
-        assert!(!editor().update_toc(2, &|_| 1).unwrap());
+        assert_eq!(editor().update_toc(2, &|_| 1), Ok(None));
     }
 
     #[test]

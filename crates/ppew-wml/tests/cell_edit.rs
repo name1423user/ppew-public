@@ -654,3 +654,121 @@ fn find_and_replace_reach_cells_in_document_order() {
     assert_eq!(list(e.document()).len(), 2);
     save(&pkg, &e);
 }
+
+#[test]
+fn a_selection_across_a_table_colors_its_cells() {
+    let (_, e) = sample();
+    let d = e.document();
+    let (b, l) = lay(d);
+    let m = CaretMap::new(d, &b, &l, RevisionView::AllMarkup);
+    let cells: Vec<_> = page_cells(&b, &l[0]).iter().map(|c| c.rect).collect();
+    assert_eq!(cells.len(), 2);
+    let colored = |from: Pos, to: Pos| -> usize {
+        let sel = m.selection_rects(from, to);
+        cells.iter().filter(|&&c| sel.contains(&(0, c))).count()
+    };
+    assert_eq!(colored(pos(0, 0), pos(2, 0)), 2);
+    assert_eq!(colored(pos(2, 0), pos(0, 1)), 2);
+    assert_eq!(colored(pos(0, 0), pos(0, 1)), 0);
+}
+
+/// 本文の段落と表の全セル（入れ子の表も）の、文字のあるランと段落。
+fn every(blocks: &[Block], out: &mut Vec<Paragraph>) {
+    for b in blocks {
+        match b {
+            Block::Paragraph(p) if p.runs.iter().any(|r| !r.text.is_empty()) => out.push(p.clone()),
+            Block::Table(t) => t
+                .rows
+                .iter()
+                .flat_map(|r| &r.cells)
+                .for_each(|c| every(c, out)),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn formats_across_a_table_reach_every_cell() {
+    let nested = "<w:tc><w:tbl><w:tr><w:tc><w:p><w:r><w:t>内</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/></w:tc></w:tr></w:tbl>";
+    let table = TABLE.replace("</w:tr></w:tbl>", nested);
+    let (pkg, mut e) = open(&format!(
+        "<w:p><w:r><w:t>前</w:t></w:r></w:p>{table}<w:p><w:r><w:t>後</w:t></w:r></w:p>"
+    ));
+    let before = e.document().clone();
+    let (from, to) = (pos(0, 0), pos(2, 1));
+    let edits = [
+        Edit::SetRunFormat {
+            from,
+            to,
+            bold: Some(true),
+            italic: Some(true),
+        },
+        Edit::SetRunStyle {
+            from,
+            to,
+            font: Some(Some("Arial".into())),
+            size: Some(Some(40)),
+            color: Some(Some("FF0000".into())),
+        },
+        Edit::SetRunEffects {
+            from,
+            to,
+            underline: Some(true),
+            strike: Some(true),
+            vert_align: Some(Some(VertAlign::Superscript)),
+        },
+        Edit::SetAlign {
+            from,
+            to,
+            align: Some(Align::Right),
+        },
+    ];
+    let done = |d: &Document, i: usize| {
+        let mut ps = vec![];
+        every(&d.body, &mut ps);
+        assert_eq!(ps.len(), 6, "{ps:?}");
+        for p in &ps {
+            for r in p.runs.iter().filter(|r| !r.text.is_empty()) {
+                let ok = match i {
+                    0 => r.bold && r.italic,
+                    1 => {
+                        r.font.as_deref() == Some("Arial")
+                            && r.size == Some(40)
+                            && r.color.as_deref() == Some("FF0000")
+                    }
+                    2 => r.underline && r.strike && r.vert_align == Some(VertAlign::Superscript),
+                    _ => p.props.align == Some(Align::Right),
+                };
+                assert!(ok, "{i}: {r:?}");
+            }
+        }
+    };
+    for tracking in [false, true] {
+        if tracking {
+            e.set_tracking("A", "2026-01-01T00:00:00Z");
+        }
+        for (i, edit) in edits.iter().enumerate() {
+            e.apply(edit.clone()).unwrap();
+            done(e.document(), i);
+            done(&save(&pkg, &e).1, i);
+            match i {
+                2 => assert!(e.run_effects(from, to).unwrap().underline),
+                3 => assert_eq!(e.align(from, to), Ok(Some(Align::Right))),
+                _ => {}
+            }
+            assert!(e.undo());
+            assert_eq!(e.document(), &before, "{tracking} {i}");
+        }
+    }
+}
+
+#[test]
+fn paragraph_styles_and_lists_across_a_table_do_not_fail() {
+    let (pkg, mut e) = sample();
+    e.apply_style(0, 2, None).unwrap();
+    e.start_list(0, 2, false).unwrap();
+    e.shift_list_level(0, 2, 1).unwrap();
+    save(&pkg, &e);
+    e.remove_list(0, 2).unwrap();
+    save(&pkg, &e);
+}

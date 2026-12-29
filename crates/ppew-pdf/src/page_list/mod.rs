@@ -67,6 +67,7 @@ pub const NO_PATH_TEXT: &str = crate::sign_cert_ui::ENCRYPTED_TEXT;
 pub const BUSY_TEXT: &str = "保存中はページを操作できません";
 pub const DONE_TEXT: &str = "ページを変更しました（変更前は控えに残しています）";
 pub const EXTRACTED_TEXT: &str = "抽出した PDF を保存しました";
+pub const NO_SELECTION_TEXT: &str = "先にページを選んでください";
 const BROKEN_TEXT: &str = "この PDF はページを操作できません。元のファイルは変えていません";
 const OTHER_TEXT: &str = "挿入する PDF を読めませんでした。元のファイルは変えていません";
 const ALL_PAGES_TEXT: &str = "すべてのページは削除できません";
@@ -266,6 +267,7 @@ pub fn commit(path: &Path, read: &[u8], new: &[u8], backup: bool) -> Result<(), 
         .map_err(|e| match e {
             Fail::Changed => CHANGED_TEXT,
             Fail::Io => WRITE_TEXT,
+            Fail::TooLarge => crate::autosave::ERR_TOO_LARGE,
         })
 }
 

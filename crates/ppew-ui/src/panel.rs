@@ -20,7 +20,16 @@ pub fn row() -> gpui::Div {
 }
 
 pub fn button(id: impl Into<gpui::ElementId>, label: &'static str) -> gpui::Stateful<gpui::Div> {
-    crate::button::button(id)
+    named_button(id, label, label)
+}
+
+/// 画面の文字（記号など）と読み上げる名前が違うボタン。
+pub fn named_button(
+    id: impl Into<gpui::ElementId>,
+    name: &'static str,
+    label: &'static str,
+) -> gpui::Stateful<gpui::Div> {
+    crate::button::button(id, name)
         .hover(|s| s.bg(theme::HOVER))
         .px_2()
         .py_1()

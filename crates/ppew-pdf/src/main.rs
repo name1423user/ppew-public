@@ -75,8 +75,8 @@ use viewer::{Job, Viewer};
 const COPY_BLOCKED: &str = "この PDF は文字のコピーが許可されていません";
 const TABLE_COPIED: &str = "表をコピーしました";
 const TABLE_UNSURE: &str =
-    "表をコピーしました。読み違いかもしれないマスがあります。貼った先で確かめてください";
-const NOT_TABLE: &str = "選んだ所を表にできません。2列以上ある所を選んでください";
+    "表をコピーしました。行や列がずれているかもしれません。貼った先で確かめてください";
+const NOT_TABLE: &str = "選んだ所を表にできません。罫線か隙間で2列以上に分かれる所を選んでください";
 const ERR_NO_PATH: &str = "パスワード付きの PDF には、まだ注釈を保存できません";
 
 enum State {
@@ -1387,7 +1387,7 @@ impl PdfApp {
                     return true;
                 }
                 "escape" => {
-                    self.annot_text_done(false, cx);
+                    self.annot_text_done(true, cx);
                     return true;
                 }
                 _ => {}
@@ -2234,8 +2234,14 @@ impl PdfApp {
         if self.sign_placing() {
             return self.sign_up(cx);
         }
-        if let Some(s) = &mut self.select {
-            s.dragging = false;
+        let dragged = self
+            .select
+            .as_mut()
+            .is_some_and(|s| std::mem::replace(&mut s.dragging, false));
+        // 引いて文字を選んだら、押した所のマーカーの選びは外す（Delete が注釈に届かないように）。
+        if dragged && self.selection().is_some_and(|s| !s.2.is_empty()) {
+            self.annot.selected = None;
+            cx.notify();
         }
         let State::Ready(v) = &self.state else {
             return;
@@ -2318,39 +2324,43 @@ impl PdfApp {
         };
         // 注釈を置く場所のすぐそばに出す（窓からはみ出すときは内側へ寄せる）。
         let at = self.annot_window_point(&p.created.annotation);
-        let field = div()
-            .id("annot-text-field")
-            .debug_selector(|| "annot-text-field".into())
-            .relative()
-            // shortcut: 長い文はカーソルを追って動かない（手で送る）。
-            .max_h(px(240.0))
-            .overflow_y_scroll()
-            .p_1()
-            .border_1()
-            .border_color(screen::APP.accent)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|app, _, window, cx| {
-                    app.field = Field::AnnotText;
-                    window.focus(&app.focus, cx);
-                    cx.notify();
-                }),
+        let field = ppew_ui::a11y::named(
+            div().id("annot-text-field"),
+            gpui::Role::TextInput,
+            "注釈の文字",
+        )
+        .aria_value(p.input.text().to_string())
+        .debug_selector(|| "annot-text-field".into())
+        .relative()
+        // shortcut: 長い文はカーソルを追って動かない（手で送る）。
+        .max_h(px(240.0))
+        .overflow_y_scroll()
+        .p_1()
+        .border_1()
+        .border_color(screen::APP.accent)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|app, _, window, cx| {
+                app.field = Field::AnnotText;
+                window.focus(&app.focus, cx);
+                cx.notify();
+            }),
+        )
+        .child(
+            div()
+                .when(p.input.is_composing(), |d| d.underline())
+                .child(with_caret(&p.input, screen::APP.tint)),
+        )
+        .child(
+            gpui::canvas(
+                move |b, _, _| cell.set(Some(b)),
+                move |bounds, (), window, cx| {
+                    window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
+                },
             )
-            .child(
-                div()
-                    .when(p.input.is_composing(), |d| d.underline())
-                    .child(with_caret(&p.input, screen::APP.tint)),
-            )
-            .child(
-                gpui::canvas(
-                    move |b, _, _| cell.set(Some(b)),
-                    move |bounds, (), window, cx| {
-                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
-                    },
-                )
-                .absolute()
-                .size_full(),
-            );
+            .absolute()
+            .size_full(),
+        );
         let card = div()
             .w(px(320.0))
             .p_2()
@@ -2371,7 +2381,7 @@ impl PdfApp {
                             .on_click(cx.listener(|app, _, _, cx| app.annot_text_done(true, cx))),
                     )
                     .child(
-                        button::normal("annot-text-cancel", "やめる（Esc）", APP)
+                        button::normal("annot-text-cancel", "やめる", APP)
                             .on_click(cx.listener(|app, _, _, cx| app.annot_text_done(false, cx))),
                     ),
             );
@@ -2651,7 +2661,8 @@ impl PdfApp {
         }));
     }
 
-    /// 自動保存を試す。打ちかけ・操作の途中・閲覧中は待つ（偽を返すと2秒後にもう一度）。
+    /// 自動保存を試す。欄の打ちかけは `form.values` に、注釈の本文の打ちかけは `annot.model` に入っていないので、
+    /// その編集中でも確定した分は書く。それ以外の打ちかけ・操作の途中・閲覧中は待つ（偽を返すと2秒後にもう一度）。
     /// 失敗したら次の編集まで試さない。
     fn autosave(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.changed() || self.path.is_none() {
@@ -2661,11 +2672,9 @@ impl PdfApp {
             || self.writing
             || self.panels.reader
             || self.lock.is_some()
-            || self.annot.pending.is_some()
             || self.annot.draft.is_some()
             || self.annot.moving.is_some()
             || self.text.edit.is_some()
-            || self.field == Field::Form
             || self.sign.is_some()
             || self.sig_placing()
             || self.merge.is_some()
@@ -3111,15 +3120,18 @@ impl PdfApp {
                         page = if lb.active {
                             // Tab で選べ、Enter で確認ダイアログへ。
                             page.child(
-                                ppew_ui::button::button(("link", i))
-                                    .absolute()
-                                    .left(l)
-                                    .top(t)
-                                    .w(w)
-                                    .h(h)
-                                    .on_click(cx.listener(move |app, _, window, cx| {
-                                        app.click_link(i, window, cx)
-                                    })),
+                                ppew_ui::button::button(
+                                    ("link", i),
+                                    format!("リンク {} を開く", i + 1),
+                                )
+                                .absolute()
+                                .left(l)
+                                .top(t)
+                                .w(w)
+                                .h(h)
+                                .on_click(cx.listener(
+                                    move |app, _, window, cx| app.click_link(i, window, cx),
+                                )),
                             )
                         } else {
                             page.child(div().absolute().left(l).top(t).w(w).h(h))

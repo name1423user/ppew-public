@@ -504,6 +504,10 @@ impl Viewer {
         let (Some(old_at), Some(_)) = (v.selected.and_then(|i| v.items.get(i)), &v.shown) else {
             return;
         };
+        if autosave::locked(&doc.path) {
+            v.message = Some(autosave::MSG_READONLY.into());
+            return;
+        }
         if let Err(why) = doc.autosave.manual_allowed() {
             v.message = Some(why.to_string());
             return;
@@ -684,7 +688,7 @@ impl Viewer {
             ))
             .child(shell::spacer())
             .child(
-                button("versions-close")
+                button("versions-close", "閉じる（Esc）")
                     .px_2()
                     .rounded(px(5.))
                     .text_size(px(12.))
@@ -760,15 +764,16 @@ impl Viewer {
                 Some(_) => "",
             };
             let on = i == v.slide;
+            let name = format!("スライド {} {mark}", i + 1);
             col = col.child(
-                button(("vslide", i))
+                button(("vslide", i), name.clone())
                     .flex_none()
                     .px_2()
                     .py_1()
                     .rounded_md()
                     .when(on, |d| d.bg(APP.tint))
                     .text_color(theme::muted_on(on))
-                    .child(format!("スライド {} {mark}", i + 1))
+                    .child(name)
                     .on_click(cx.listener(move |app, _, _, cx| app.pick_version_slide(i, cx))),
             );
         }
@@ -883,6 +888,9 @@ fn copy_version(from: &Path, current: &Path, to: PathBuf) -> Result<PathBuf, Str
     let in_backups = autosave::backup_dir().is_some_and(|d| to.parent() == Some(d.as_path()));
     if files::same_file(current, &to) || in_backups {
         return Err(SAME_PATH.into());
+    }
+    if autosave::locked(&to) {
+        return Err(autosave::MSG_READONLY.into());
     }
     let bytes = files::unpack(from)
         .and_then(|()| std::fs::read(from))

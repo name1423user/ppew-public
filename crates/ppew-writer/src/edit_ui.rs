@@ -17,6 +17,7 @@ use crate::run_style_ui::{self, Choice};
 use crate::sections_ui::{self, Prompt, PromptKind};
 use crate::table_ui::{self, Dir, TableSel};
 use crate::text_input::TextInput;
+use crate::toolbar_state::{Val, points};
 use crate::{WriterApp, outline, styles_ui, value_ui};
 
 impl WriterApp {
@@ -377,9 +378,13 @@ impl WriterApp {
     /// 数値の欄を開く（`value_ui`）。
     pub(crate) fn open_value(&mut self, field: value_ui::Field, cx: &mut Context<Self>) {
         self.open_prompt(PromptKind::Value(field), cx);
-        let para = self.sel_state().para;
+        let state = self.sel_state();
+        let (para, size) = (state.para, state.size);
         if let (Some(o), Some(p)) = (self.open.as_ref(), self.prompt.as_mut()) {
-            let text = value_ui::prefill(o.input.editor().document(), &para, field);
+            let text = match (field, size) {
+                (value_ui::Field::FontSize, Val::One(h)) => points(h),
+                _ => value_ui::prefill(o.input.editor().document(), &para, field),
+            };
             *p = Prompt::with(p.kind, text);
             // 打てばそのまま置き換わるように。
             p.input.select_all();
@@ -478,6 +483,8 @@ impl WriterApp {
         bar.show_replace = replace || bar.show_replace;
         bar.on_replace = false;
         bar.active = true;
+        // 開き直しても、打てば検索語が置き換わる。
+        bar.find.select_all();
         bar.refresh(o.input.editor(), (o.input.cell(), o.input.selection().0));
         self.find = Some(bar);
         cx.notify();

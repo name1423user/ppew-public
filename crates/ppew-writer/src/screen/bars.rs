@@ -39,8 +39,8 @@ pub(super) fn line_box(
 ) -> Stateful<gpui::Div> {
     let text = input.text();
     let (before, after) = halves(input, APP.tint);
-    let mut b = div()
-        .id(id)
+    let mut b = ppew_ui::a11y::named(div().id(id), gpui::Role::TextInput, hint)
+        .aria_value(text.to_string())
         .flex()
         .flex_none()
         .items_center()
@@ -230,6 +230,9 @@ impl WriterApp {
             .child(
                 line_box("reader-find", &r.find, r.find_active, 220., "文書内を検索").on_click(
                     cx.listener(|v, _, w, cx| {
+                        if !v.reader.find_active {
+                            v.reader.find.select_all();
+                        }
                         v.reader.find_active = true;
                         w.focus(&v.focus, cx);
                         cx.notify();

@@ -90,7 +90,7 @@ impl SheetsApp {
             return sec.child(div().text_size(px(12.)).child(NOTHING));
         }
         for (i, f) in found.iter().enumerate() {
-            let row = button(("preflight-item", i))
+            let row = button(("preflight-item", i), f.message.clone())
                 .text_size(px(11.))
                 .child(f.message.clone());
             sec = sec.child(if f.cell.is_some() {

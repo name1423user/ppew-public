@@ -64,7 +64,9 @@ pub fn close_button(
     id: impl Into<gpui::ElementId>,
     label: &'static str,
 ) -> gpui::Stateful<gpui::Div> {
-    crate::button::button(id)
+    // 「✕」は読み上げると意味が伝わらない。
+    let name = if label == "✕" { "閉じる" } else { label };
+    crate::button::button(id, name)
         // 乗った所の文字は TEXT で目立たせる。
         .hover(|s| s.bg(theme::HOVER).text_color(theme::TEXT))
         .px_2()

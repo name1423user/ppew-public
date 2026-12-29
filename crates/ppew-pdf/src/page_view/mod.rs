@@ -18,7 +18,7 @@ use ppew_pdfcore::load::{
 use ppew_pdfcore::model::Entry;
 use ppew_pdfcore::outline::{OutlineItem, OutlineOptions, outline as read_outline};
 use ppew_pdfcore::render::{PageGeometry, RenderedPage, page_geometry, page_size, render_page};
-use ppew_pdfcore::save::{Annotation, load_annotations_for_view};
+use ppew_pdfcore::save::{Annotation, SaveError, load_annotations_for_view};
 use ppew_pdfcore::search::{SearchHit, SearchOptions, search as search_pdf};
 use ppew_pdfcore::table_source::table_in_area;
 use ppew_pdfcore::text_edit::{TextLine, page_text_blocks_with_invisible};
@@ -96,6 +96,8 @@ pub type TableFn = dyn Fn(usize, [f32; 4]) -> Result<Option<Grid>, OpenError> + 
 pub struct Doc {
     /// 開いたファイルの中身（注釈・記入を書き足す元）。
     pub bytes: Arc<Vec<u8>>,
+    /// 大きすぎて、元からある注釈を読めなかった（画面で知らせる）。
+    pub annots_too_large: bool,
     pub sizes: Vec<(f32, f32)>,
     /// 用紙の原点・回転前の大きさ・回転（`sizes` と同じ順）。
     pub geoms: Vec<PageGeometry>,
@@ -112,6 +114,7 @@ pub struct Doc {
 }
 
 /// 開いた結果。パスワードが要るときは、読んだバイト列を返す（再入力のたびに読み直さない）。
+#[allow(clippy::large_enum_variant)] // 開くたびに1つだけ作る。
 pub enum Opened {
     Doc(Doc),
     Locked(Arc<Vec<u8>>),
@@ -176,7 +179,7 @@ fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc
     let (annotations, pdf) = std::thread::scope(|s| {
         let read = || {
             let password = password.as_ref().map(|p| p.as_str());
-            load_annotations_for_view(&bytes, password, &limits).unwrap_or_default()
+            load_annotations_for_view(&bytes, password, &limits)
         };
         let handle = std::thread::Builder::new().spawn_scoped(s, read);
         let pdf = match &password {
@@ -185,12 +188,13 @@ fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc
         };
         // スレッドを作れなければ順に読む（空にすると、元からある注釈が直せなくなる）。
         let annotations = match handle {
-            Ok(h) => h.join().unwrap_or_default(),
+            Ok(h) => h.join().unwrap_or_else(|_| Ok(Default::default())),
             Err(_) => read(),
         };
         (annotations, pdf)
     });
-    let (annotations, copy) = annotations;
+    let annots_too_large = matches!(annotations, Err(SaveError::Open(OpenError::TooLarge(_))));
+    let (annotations, copy) = annotations.unwrap_or_default();
     let pdf = Arc::new(pdf?);
     // 見た目の無い注釈がある文書は、補った写しを描く（検索・文字の選択は元のまま）。
     let drawn = copy
@@ -255,6 +259,7 @@ fn build(bytes: Arc<Vec<u8>>, password: Option<Zeroizing<String>>) -> Result<Doc
     )));
     Ok(Doc {
         annotations,
+        annots_too_large,
         bytes,
         sizes,
         geoms,

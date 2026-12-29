@@ -195,6 +195,11 @@ impl Book {
         let found = doc
             .read(|wb, _| wb.clean_scan(sheet as u32, range))
             .and_then(|r| r);
+        // 絞り込みで隠れた行は直さない・消さない
+        let found = found.map(|mut v| {
+            v.retain(|c| !self.is_filtered(sheet as u32, c.row));
+            v
+        });
         let (items, error) = match found {
             Ok(v) => (
                 v.into_iter()
@@ -300,9 +305,14 @@ impl Book {
 }
 
 // mutants: untested — GPUI の要素を作るだけ
-fn check_box(id: (&'static str, usize), mark: &'static str) -> gpui::Stateful<gpui::Div> {
+fn check_box(
+    id: (&'static str, usize),
+    name: impl Into<gpui::SharedString>,
+    mark: &'static str,
+) -> gpui::Stateful<gpui::Div> {
     let on = !mark.is_empty();
-    button(id)
+    ppew_ui::button::button_as(id, gpui::Role::CheckBox, name)
+        .aria_toggled(on.into())
         .flex()
         .flex_none()
         .items_center()
@@ -473,18 +483,20 @@ impl SheetsApp {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(check_box(("clean-kind", k), mark).on_click(cx.listener(
-                            move |v, _, _, cx| {
-                                v.book_op(
-                                    |b| {
-                                        if let Some(p) = &mut b.clean {
-                                            p.toggle_kind(kind);
-                                        }
-                                    },
-                                    cx,
-                                )
-                            },
-                        )))
+                        .child(
+                            check_box(("clean-kind", k), name, mark).on_click(cx.listener(
+                                move |v, _, _, cx| {
+                                    v.book_op(
+                                        |b| {
+                                            if let Some(p) = &mut b.clean {
+                                                p.toggle_kind(kind);
+                                            }
+                                        },
+                                        cx,
+                                    )
+                                },
+                            )),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -528,18 +540,21 @@ impl SheetsApp {
         } else {
             format!("{}{}", col_name(col), c.row)
         };
-        let toggle = check_box(("clean-on", i), if it.on { "✓" } else { "" }).on_click(
-            cx.listener(move |v, _, _, cx| {
-                v.book_op(
-                    |b| {
-                        if let Some(p) = &mut b.clean {
-                            p.toggle(i);
-                        }
-                    },
-                    cx,
-                )
-            }),
-        );
+        let toggle = check_box(
+            ("clean-on", i),
+            format!("{at} を直す"),
+            if it.on { "✓" } else { "" },
+        )
+        .on_click(cx.listener(move |v, _, _, cx| {
+            v.book_op(
+                |b| {
+                    if let Some(p) = &mut b.clean {
+                        p.toggle(i);
+                    }
+                },
+                cx,
+            )
+        }));
         let toggle = if it.waits() { disabled(toggle) } else { toggle };
         let shown = |s: &str| match c.kind {
             CleanKind::Space => show_spaces(s),
@@ -569,7 +584,7 @@ impl SheetsApp {
                 )
         };
         // 行を押すと、そのセルへ移る。
-        let go = button(("clean-go", i))
+        let go = button(("clean-go", i), format!("{at} へ移る"))
             .flex()
             .flex_1()
             .min_w_0()

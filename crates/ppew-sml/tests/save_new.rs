@@ -52,7 +52,7 @@ fn save_new_csv_text_is_not_evaluated() {
     let row = |r| (1..=4).map(|c| back.value(0, r, c)).collect::<Vec<_>>();
     assert_eq!(
         row(1),
-        [t("=1+1"), t("0012"), t("1.50"), Value::Number(3.0)]
+        [t("=1+1"), t("0012"), Value::Number(1.5), Value::Number(3.0)]
     );
     assert_eq!(
         row(2),

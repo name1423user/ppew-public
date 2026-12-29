@@ -107,6 +107,9 @@ pub fn save_unless_changed(
     if now != known {
         return Ok(Saved::External(now));
     }
+    if crate::autosave::locked(path) {
+        return Err(SaveError::Io(std::io::ErrorKind::PermissionDenied.into()));
+    }
     let external = Cell::new(None);
     let written = Cell::new(None);
     let check = |tmp: &Path| {

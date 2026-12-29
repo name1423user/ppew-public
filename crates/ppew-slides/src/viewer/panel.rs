@@ -54,6 +54,9 @@ pub(super) fn table_range(doc: &Doc, index: usize) -> Option<CellRange> {
 /// 選んだセルの範囲の枠（スライドの EMU。回転は見ない）。中央に重ねて描く。
 pub(super) fn table_range_rect(doc: &Doc) -> Option<EmuRect> {
     let (index, _) = doc.cells.as_ref()?;
+    if !doc.selection.shapes.contains(index) {
+        return None;
+    }
     let shape = doc.slide()?.shapes.get(*index)?;
     let ShapeKind::Table(t) = &shape.kind else {
         return None;
@@ -252,16 +255,19 @@ impl Viewer {
         let addr = ShapeAddr::top(doc.current, index);
         match ins::table_ops(&doc.presentation, &addr, range, action) {
             Ok(ops) => {
-                // 行・列の数が変わると範囲がずれるので、選んだ範囲は外す（文字の編集も抜ける）。
+                // 行・列の数が変わると範囲がずれるので、文字の編集は抜け、左上の1マスだけを覚え直す。
                 if self.editing() {
                     self.exit_text(cx);
                 }
+                self.edit(ops, cx);
                 if let Phase::Ready(doc) = &mut self.phase
                     && !matches!(action, TableAction::Fill(_) | TableAction::Merge)
                 {
-                    doc.cells = None;
+                    // 続けて削除しても右下に飛ばないように、同じ位置（表の大きさに収める）を残す。
+                    let first = range.first;
+                    doc.cells = Some((index, CellRange { first, last: first }));
+                    doc.cells = table_range(doc, index).map(|r| (index, r));
                 }
-                self.edit(ops, cx);
             }
             Err(why) => self.notify(why, true, cx),
         }

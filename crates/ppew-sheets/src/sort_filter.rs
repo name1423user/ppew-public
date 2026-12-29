@@ -565,6 +565,43 @@ impl Book {
             .is_some_and(|d| d.wb.auto_filter(self.active as u32).is_some())
     }
 
+    /// `r0..=r1`（0 始まり）のうち、絞り込みで隠していない行の続きごとの (初め, 終わり)。
+    /// 手で隠した行は含める（Excel も消す操作が効く）。
+    pub(crate) fn unfiltered_runs(&self, r0: usize, r1: usize) -> Vec<(usize, usize)> {
+        let filter = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.wb.auto_filter(self.active as u32));
+        let (mut out, mut from) = (Vec::new(), r0);
+        for &row in filter
+            .into_iter()
+            .flat_map(|f| f.hidden.range(n(r0)..=n(r1)))
+        {
+            let i = (row - 1) as usize;
+            if i > from {
+                out.push((from, i - 1));
+            }
+            from = i + 1;
+        }
+        if from <= r1 {
+            out.push((from, r1));
+        }
+        out
+    }
+
+    /// シート `sheet` の行 `row`（1 始まり）を絞り込みで隠しているか。
+    pub(crate) fn is_filtered(&self, sheet: u32, row: i32) -> bool {
+        self.doc
+            .as_ref()
+            .and_then(|d| d.wb.auto_filter(sheet))
+            .is_some_and(|f| f.hidden.contains(&row))
+    }
+
+    /// `r0..=r1` に絞り込みで隠した行があるか。
+    pub(crate) fn has_filtered(&self, r0: usize, r1: usize) -> bool {
+        self.unfiltered_runs(r0, r1) != [(r0, r1)]
+    }
+
     /// 道具バーの「フィルター」: あれば解除、無ければ選択（1セルなら周りの表）に付ける。
     pub fn toggle_filter(&mut self) -> bool {
         if self.doc.is_none() || !self.commit_edit() {
@@ -1444,5 +1481,110 @@ mod tests {
         assert!(b.filter.is_none());
         // 開いていなければ当てられない
         assert!(!b.apply_filter(false));
+    }
+
+    /// 名前が a の行だけに絞った表（a は r+3 の行）。
+    fn filtered_table(b: &mut Book) -> (usize, usize) {
+        let (r, c) = table(b);
+        select(b, (r, c), (r, c));
+        assert!(b.toggle_filter());
+        assert!(b.open_filter(n(c)));
+        b.with_filter(|p| p.set_kind(FilterMode::Text(TextOp::Equals)));
+        assert!(b.set_filter_text(Field::FilterText, "a".into()));
+        assert!(b.apply_filter(false));
+        (r, c)
+    }
+
+    fn names(b: &Book, r: usize, c: usize) -> Vec<String> {
+        (1..=4).map(|i| b.src().value(r + i, c)).collect()
+    }
+
+    #[test]
+    fn filtered_rows_are_left_alone_by_delete_copy_enter_and_paste() {
+        let mut b = book();
+        let (r, c) = filtered_table(&mut b);
+        // Delete は見えている行だけ
+        select(&mut b, (r + 1, c), (r + 4, c + 1));
+        b.clear_selection();
+        assert!(b.toggle_filter());
+        assert_eq!(names(&b, r, c), ["b", "c", "", "d"]);
+        b.undo_redo(false, VP);
+        b.undo_redo(false, VP);
+        // コピーは見えている行だけ
+        select(&mut b, (r + 1, c), (r + 4, c + 1));
+        assert_eq!(b.copy(false).as_deref(), Some("a\t20\r\n"));
+        assert!(!b.can_paste(ppew_sml::PasteKind::Formats));
+        // 切り取り・隠れた行への貼り付け・下へコピーは断る
+        assert_eq!(b.copy(true), None);
+        select(&mut b, (r + 1, c + 3), (r + 1, c + 3));
+        assert!(!b.paste(Some("z".into()), ppew_sml::PasteKind::All));
+        select(&mut b, (r + 1, c), (r + 4, c));
+        assert!(!b.fill_copy(true));
+        // Enter・上矢印は隠れた行を飛ばす
+        select(&mut b, (r, c), (r, c));
+        b.key(crate::sheet_view::CellKey::Commit { dr: 1, dc: 0 }, VP);
+        assert_eq!(b.state.sel, (r + 3, c));
+        b.key(crate::sheet_view::CellKey::Commit { dr: -1, dc: 0 }, VP);
+        assert_eq!(b.state.sel, (r, c));
+        // 行の削除は見えている行だけ（1歩で戻る）
+        select(&mut b, (r + 1, c), (r + 4, c));
+        assert!(b.run_structure(&crate::structure::StructCmd::DeleteRows));
+        assert!(b.toggle_filter());
+        assert_eq!(names(&b, r, c), ["b", "c", "d", ""]);
+        b.undo_redo(false, VP);
+        b.undo_redo(false, VP);
+        assert_eq!(names(&b, r, c), ["b", "c", "a", "d"]);
+    }
+
+    #[test]
+    fn filtered_rows_are_left_alone_by_replace_and_clean() {
+        let mut b = book();
+        let (r, c) = filtered_table(&mut b);
+        // すべて置換: 見えている a の行の 20 だけ（隠れた行の数字の 0 は残る）
+        b.find.query = "0".into();
+        b.find.with = "5".into();
+        select(&mut b, (r, c), (r, c));
+        assert!(b.replace_all(), "{:?}", b.notice);
+        let points = |b: &Book| {
+            (1..=4)
+                .map(|i| b.src().input(r + i, c + 1))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(points(&b), ["30", "10", "25", "40"]);
+        // 置換: 隠れた行のセルは変えない
+        select(&mut b, (r + 1, c + 1), (r + 1, c + 1));
+        b.replace_one(VP);
+        assert_eq!(points(&b), ["30", "10", "25", "40"]);
+        // 掃除: 隠れた行の余分な空白は候補に出ない
+        assert!(b.toggle_filter());
+        put(&mut b, (r + 2, c), " c ");
+        put(&mut b, (r + 3, c), " a ");
+        select(&mut b, (r, c), (r, c));
+        assert!(b.toggle_filter());
+        assert!(b.open_filter(n(c + 1)));
+        b.with_filter(|p| p.set_kind(FilterMode::Number(NumOp::Ge)));
+        assert!(b.set_filter_text(Field::FilterNum1, "25".into()));
+        assert!(b.apply_filter(false));
+        select(&mut b, (r, c), (r + 4, c + 1));
+        b.open_clean();
+        let rows: Vec<i32> = b
+            .clean
+            .as_ref()
+            .map(|p| p.items.iter().map(|i| i.cand.row).collect())
+            .unwrap_or_default();
+        // 25 以上は b・a(25)・d。c の行だけが隠れる
+        assert!(rows.contains(&n(r + 3)), "{rows:?}");
+        assert!(!rows.contains(&n(r + 2)), "{rows:?}");
+    }
+
+    #[test]
+    fn delete_still_clears_rows_hidden_by_hand() {
+        let mut b = book();
+        let (r, c) = table(&mut b);
+        b.click_head(crate::grid::Head::Row(r + 2), false);
+        assert!(b.run_structure(&crate::structure::StructCmd::HideRows));
+        select(&mut b, (r + 1, c), (r + 4, c));
+        b.clear_selection();
+        assert_eq!(names(&b, r, c), ["", "", "", ""]);
     }
 }

@@ -6,6 +6,7 @@
 
 use crate::edit::{Applied, Edit};
 use crate::{SaveError, Workbook};
+use ironcalc::base::types::{ArrayKind, Cell};
 use std::sync::Arc;
 
 /// この本をどう保存するか。
@@ -69,9 +70,24 @@ impl Workbook {
         }
     }
 
+    /// `cells` のうち、答えが複数のマスに広がる（広がれず `#SPILL!` の）式の番地。
+    /// 書き戻しの保存はそういう式を書けず、残すと以後の編集もすべて保存できなくなる。
+    fn spilled(&self, cells: &[(u32, i32, i32)]) -> Option<String> {
+        cells.iter().find_map(|&(sheet, row, col)| {
+            let ws = self.model.workbook.worksheet(sheet).ok()?;
+            let spills = matches!(
+                ws.cell(row, col).as_deref(),
+                Some(Cell::ArrayFormula { kind: ArrayKind::Dynamic, r, v, .. })
+                    if *r != (1, 1) || crate::save::is_spill_error(v)
+            );
+            spills.then(|| format!("{}{row}", crate::save::col_name(col)))
+        })
+    }
+
     /// 操作を適用して履歴に積む（やり直しの列は消える）。失敗したら何も変えない。
     /// 当てると保存できなくなる操作は、理由を返して何も変えない（やり直しの列も残る）。
-    pub fn apply(&mut self, edit: Edit) -> Result<Applied, String> {
+    pub fn apply(&mut self, mut edit: Edit) -> Result<Applied, String> {
+        edit.clean_text();
         let preserving = matches!(self.save_target, SaveTarget::Preserving(_));
         let skip = match self.save_target {
             SaveTarget::Any => true,
@@ -79,7 +95,7 @@ impl Workbook {
             SaveTarget::New => self.save_refusal(false).is_some(),
             SaveTarget::Preserving(_) => !edit.may_block_save(),
         };
-        if skip {
+        if skip && !preserving {
             return self.apply_unchecked(edit);
         }
         let trial = edit.may_block_save();
@@ -88,6 +104,19 @@ impl Workbook {
         let applied = self.apply_unchecked(edit);
         if applied.is_err() || self.pushed() == pushed {
             self.put_redo(redo);
+            return applied;
+        }
+        if preserving
+            && let Ok(a) = &applied
+            && let Some(at) = self.spilled(&a.cells)
+        {
+            self.undo()?;
+            self.put_redo(redo);
+            return Err(format!(
+                "{at} の式は答えが複数のマスに広がるため、入れられません（1マスに収まる式にしてください）"
+            ));
+        }
+        if skip {
             return applied;
         }
         let Some(why) = self.save_refusal(trial) else {

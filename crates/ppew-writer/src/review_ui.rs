@@ -4,12 +4,14 @@
 
 use gpui::Context;
 use ppew_ui::line_input::LineInput;
+use ppew_wml::cell_edit::CellAt;
 use ppew_wml::edit::Editor;
+use ppew_wml::edit::Pos;
 use ppew_wml::model::PageField;
 
 use crate::command_palette::Command;
 use crate::sections_ui::PromptKind;
-use crate::{WriterApp, outline, revisions_ui, toc_ui};
+use crate::{WriterApp, revisions_ui, toc_ui};
 
 impl WriterApp {
     /// この章のコマンドを実行する（該当しなければ false）。
@@ -43,6 +45,7 @@ impl WriterApp {
                 self.open_prompt(PromptKind::Author, cx);
                 if let Some(p) = self.prompt.as_mut() {
                     p.input = LineInput::new(self.author.clone());
+                    p.input.select_all();
                     p.input.end();
                 }
             }
@@ -57,16 +60,58 @@ impl WriterApp {
                 });
             }
             Command::InsertToc => {
-                let pages = self.page_table();
+                let view = self.rev_view;
                 self.act(cx, |t| {
-                    let at = t.head().block;
-                    t.edit_body(|e, _, _| toc_ui::insert(e, at, &pages).map(|_| ()));
+                    let head = t.head();
+                    let mut n = 0;
+                    if t.edit_body(|e, _, _| {
+                        toc_ui::insert_settled(e, head.block, view).map(|m| n = m)
+                    }) {
+                        // キャレットは、いた段落に付いていく（目次の後ろへ）。
+                        let at = Pos {
+                            block: head.block + n,
+                            ..head
+                        };
+                        t.select(at, at);
+                    }
                 });
             }
             Command::UpdateToc => {
-                let pages = self.page_table();
+                let view = self.rev_view;
                 self.act(cx, |t| {
-                    t.edit_document(|e| toc_ui::update(e, &pages).map(|_| ()));
+                    let (cell, head, (a, b)) = (t.cell(), t.head(), t.selection());
+                    let mut done = None;
+                    if t.edit_document(|e| toc_ui::update_settled(e, view).map(|d| done = d))
+                        && let Some((old, n)) = done
+                    {
+                        // 見出しの数が変わっても、キャレットと選択はいた段落に付いていく。
+                        let moved = |i: usize| {
+                            if i >= old.end {
+                                i - old.len() + n
+                            } else if i >= old.start {
+                                i.min(old.start + n.saturating_sub(1))
+                            } else {
+                                i
+                            }
+                        };
+                        let pos = |p: Pos| Pos {
+                            block: moved(p.block),
+                            ..p
+                        };
+                        let anchor = if head == a { b } else { a };
+                        match cell {
+                            // セルの中の番号は変わらない。表の位置だけ直す。
+                            Some(c) => {
+                                let c = CellAt {
+                                    block: moved(c.block),
+                                    ..c
+                                };
+                                t.click_in(Some(c), anchor);
+                                t.click(head, true);
+                            }
+                            None => t.select(pos(anchor), pos(head)),
+                        }
+                    }
                 });
             }
             Command::TidyHeadings => self.tidy_scan(cx),
@@ -120,20 +165,5 @@ impl WriterApp {
             o.input.set_tracking(Some(author.as_str()));
         }
         cx.notify();
-    }
-
-    /// 本文のブロックの位置 → ページ番号（1 始まり）。
-    fn page_table(&self) -> Vec<u32> {
-        let Some(o) = self.open.as_ref() else {
-            return vec![];
-        };
-        let doc = o.input.editor().document();
-        (0..doc.body.len())
-            .map(|b| {
-                o.view
-                    .page_of_block(outline::page_block(doc, b))
-                    .map_or(1, |p| u32::try_from(p + 1).unwrap_or(u32::MAX))
-            })
-            .collect()
     }
 }

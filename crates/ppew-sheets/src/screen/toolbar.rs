@@ -221,8 +221,43 @@ impl SheetsApp {
                     ))
                 }),
             ))
-            .child(shell::stepper(
-                size,
+            .child(shell::stepper_with(
+                match b.field.as_ref().filter(|f| f.field == Field::BarSize) {
+                    Some(open) => crate::input_children(
+                        ppew_ui::button::button_as(
+                            "tb-size",
+                            gpui::Role::TextInput,
+                            "文字の大きさ",
+                        )
+                        .aria_value(open.input.text().to_string())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .border_color(sheet_theme::SELECT_BORDER),
+                        &open.input,
+                        self.field_bounds.clone(),
+                    ),
+                    None => dim(
+                        ppew_ui::button::button_as(
+                            "tb-size",
+                            gpui::Role::TextInput,
+                            "文字の大きさ",
+                        )
+                        .aria_value(size.clone())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(text(size, 12., theme::TEXT))
+                        .tooltip(shell::tip("文字の大きさ（押して打てる）")),
+                        Command::Field(Field::BarSize),
+                    )
+                    .on_click(self.runner(Command::Field(Field::BarSize), cx)),
+                }
+                .min_w(px(44.))
+                .h_full()
+                .text_size(px(12.))
+                .overflow_hidden()
+                .whitespace_nowrap(),
                 dim(
                     shell::zoom_button("tb-smaller", icon::MINUS, "文字を小さく", APP),
                     Command::FontStep(false),
@@ -272,7 +307,7 @@ impl SheetsApp {
                     let mut styles = div().flex().flex_wrap().gap(px(2.));
                     for (i, (st, label)) in LINE_STYLES.into_iter().enumerate() {
                         styles = styles.child(
-                            button(("line", i))
+                            button(("line", i), label)
                                 .px(px(6.))
                                 .py(px(3.))
                                 .rounded(px(5.))
@@ -349,7 +384,7 @@ impl SheetsApp {
         ] {
             let c = Command::Decimals(up);
             bar = bar.child(
-                dim(button(id), c)
+                dim(button(id, name), c)
                     .flex_none()
                     .px(px(4.))
                     .h(px(30.))

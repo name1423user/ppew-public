@@ -116,6 +116,14 @@ fn window_buttons_say_why_nothing_happened() {
         Some("この PDF には記入できる欄がありません")
     );
     win.press("tab-page");
+    // 何も選んでいないと、今のページは対象にしない。
+    win.press("page-op-0");
+    assert_eq!(
+        win.read(|v| v.annot.status),
+        Some(crate::page_list::NO_SELECTION_TEXT)
+    );
+    assert!(win.read(|v| !v.saving && v.pages.selected.is_empty()));
+    win.press("page-card-0");
     win.press("page-op-2");
     assert_eq!(win.read(|v| v.annot.status), Some("先頭のページです"));
     win.press("page-op-3");
@@ -741,6 +749,52 @@ fn window_double_click_adds_and_edits_text() {
     assert_eq!(saved[0].value.contents, "ab");
 }
 
+/// 読める上限を超える大きさの欄と注釈は、無いことにせず知らせる。
+#[test]
+fn window_too_large_for_fields_and_annotations_says_so() {
+    let path = desk("too-large").join("big.pdf");
+    let big = format!("[{}]", "0 ".repeat(600_000));
+    std::fs::write(
+        &path,
+        pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] >>".to_string(),
+            big,
+        ]),
+    )
+    .unwrap();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(path), cx));
+    win.settle();
+    assert!(win.read(|v| matches!(v.state, State::Ready(_))));
+    assert_eq!(
+        win.read(|v| v.form.banner().map(|b| b.text)),
+        Some(crate::form_ui::BANNER_TOO_LARGE)
+    );
+}
+
+#[test]
+fn window_confirmed_annotations_are_autosaved_while_text_is_being_typed() {
+    let (mut win, path) = opened_text("typing-autosave");
+    let blank = on_page(&win, 20., 70.);
+    double_click(&mut win, blank);
+    win.typ("done");
+    win.keys("secondary-enter");
+    let other = on_page(&win, 100., 30.);
+    double_click(&mut win, other);
+    win.typ("half");
+    win.cx.executor().advance_clock(ppew_ui::files::DELAY * 2);
+    win.cx.run_until_parked();
+    let data = std::fs::read(&path).unwrap();
+    let saved = ppew_pdfcore::save::load_annotations(&data, &Default::default()).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].value.contents, "done");
+    // 打ちかけはそのまま続けて確定できる。
+    assert!(win.shown("annot-text-field"));
+    win.keys("secondary-enter");
+    assert_eq!(anns(&win).len(), 2);
+}
+
 #[test]
 fn window_right_click_menu_follows_the_spot() {
     use ppew_pdfcore::save::AnnotationKind::{Highlight, Note};
@@ -826,6 +880,62 @@ fn window_double_click_on_a_form_field_types_into_it() {
     double_click(&mut win, at);
     assert!(!win.shown("annot-text-field"));
     assert!(win.read(|v| v.field == crate::Field::Form && v.form.active == Some(1)));
+}
+
+#[test]
+fn window_tab_confirmed_fields_are_autosaved_while_the_next_is_being_typed() {
+    let path = desk("tab-autosave").join("f.pdf");
+    std::fs::write(&path, form_pdf()).unwrap();
+    let p = path.clone();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(p), cx));
+    let at = on_page(&win, 100., 90.);
+    double_click(&mut win, at);
+    win.typ("new");
+    win.keys("tab");
+    assert!(win.read(|v| v.field == crate::Field::Form));
+    win.typ("half");
+    win.cx.executor().advance_clock(ppew_ui::files::DELAY * 2);
+    win.cx.run_until_parked();
+    let f =
+        ppew_pdfcore::form::read_form(&std::fs::read(&path).unwrap(), &Default::default()).unwrap();
+    assert_eq!(
+        (f.fields[0].value.as_str(), f.fields[1].value.as_str()),
+        ("oldnew", "")
+    );
+    // 打ちかけはそのまま続けられる。
+    assert!(win.read(|v| v.field == crate::Field::Form && v.form.edit.text() == "half"));
+}
+
+#[test]
+fn window_rotated_page_marks_and_copies_the_visible_text() {
+    let path = desk("rotated").join("f.pdf");
+    let content =
+        "BT /F1 24 Tf 50 250 Td (Title line) Tj ET BT /F1 12 Tf 50 200 Td (second row) Tj ET";
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Rotate 90 /Contents 4 0 R /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+    ]);
+    std::fs::write(&path, pdf).unwrap();
+    let p = path.clone();
+    let mut win = Win::open(1280., 800., move |_, cx| PdfApp::new(Some(p), cx));
+    // 全部を選ぶと読む順で取れる。
+    win.keys("secondary-a");
+    win.cx.run_until_parked();
+    win.keys("secondary-c");
+    let copied = win.update(|_, _, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert_eq!(copied.as_deref(), Some("Title line\nsecond row"));
+    // 右に回った題名は、表示では右寄りを上から下へ読む（x = 250、y = 50 から）。
+    win.update(|app, _, _| app.annot.tool = Some(crate::annotate_ui::Tool::Marker));
+    let (from, to) = (on_page(&win, 256., 40.), on_page(&win, 256., 200.));
+    win.drag(from, to);
+    let rect = win.read(|v| v.annot.model.annotations[0].value.rect);
+    // 用紙の座標では題名の行（横長）。
+    assert!(
+        rect[0] < 52.0 && rect[2] > 130.0 && rect[1] > 240.0 && rect[3] < 275.0,
+        "{rect:?}"
+    );
 }
 
 /// パスワード `user` の暗号化 PDF（欄 `name` 1つ。pdfcore の encrypted_save.rs の作り方で作った R6）を開く。
@@ -1581,4 +1691,52 @@ fn closing_a_pdf_deleted_outside_asks_first() {
     win.cx.simulate_prompt_answer(crate::autosave::CANCEL);
     win.settle();
     assert!(win.read(|v| !v.close_ok));
+}
+
+#[test]
+fn window_drag_on_a_marker_selects_text_and_leaves_the_marker() {
+    use ppew_pdfcore::save::AnnotationKind::Highlight;
+    let (mut win, _path) = opened_text("marker");
+    let (from, to) = (on_page(&win, 5., 30.), on_page(&win, 190., 40.));
+    win.press(&format!("annot-tool-{}", Tool::Marker as usize));
+    win.drag(from, to);
+    assert_eq!(anns(&win), [(Highlight, String::new())]);
+    let rect = |w: &Win<PdfApp>| w.read(|v| v.annot.model.annotations[0].value.rect);
+    let before = rect(&win);
+    win.press("tool-select");
+    // クリックなら今まで通り注釈を選べる。
+    let at = on_page(&win, 30., 37.);
+    win.press_at(at);
+    assert_eq!(win.read(|v| v.annot.selected), Some(0));
+    win.drag(at, to);
+    assert_eq!(rect(&win), before);
+    assert_eq!(win.read(|v| v.annot.selected), None);
+    win.keys("secondary-c");
+    let copied = win.update(|_, _, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert!(copied.is_some_and(|t| t.contains("copy")));
+}
+
+#[test]
+fn window_escape_confirms_an_annotation_text() {
+    use ppew_pdfcore::save::AnnotationKind::FreeText;
+    let (mut win, _path) = opened_text("esc");
+    let at = on_page(&win, 20., 70.);
+    double_click(&mut win, at);
+    win.typ("ab");
+    win.keys("escape");
+    assert!(!win.shown("annot-text-field"));
+    assert_eq!(anns(&win), [(FreeText, "ab".to_string())]);
+}
+
+/// 主な画面のボタンと欄に、役割と名前がある（188）。
+#[test]
+fn window_buttons_and_fields_are_named_for_screen_readers() {
+    use gpui::Role;
+    let (mut win, _dir) = opened("spoken");
+    let s = win.spoken();
+    s.has(Role::Button, "選ぶ");
+    s.has(Role::Button, "機能を検索");
+    s.has(Role::TextInput, "ページ番号");
+    win.keys("secondary-f");
+    win.spoken().has(Role::TextInput, "検索語");
 }

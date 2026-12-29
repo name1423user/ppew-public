@@ -1327,6 +1327,11 @@ impl WriterApp {
         false
     }
 
+    fn open_reader_find(&mut self) {
+        self.reader.find_active = true;
+        self.reader.find.select_all();
+    }
+
     /// 閲覧の検索語が変わった: 当たりを引き直して最初の当たりへ移る。
     fn research(&mut self, cx: &mut Context<Self>) {
         let Some(o) = self.open.as_ref() else { return };
@@ -1549,8 +1554,8 @@ impl WriterApp {
             Command::ReaderSpread => self.reader.spread = !self.reader.spread,
             Command::ReaderZoomIn => self.reader.zoom(true),
             Command::ReaderZoomOut => self.reader.zoom(false),
-            Command::ReaderFind => self.reader.find_active = true,
-            Command::Find if self.reader.on => self.reader.find_active = true,
+            Command::ReaderFind => self.open_reader_find(),
+            Command::Find if self.reader.on => self.open_reader_find(),
             Command::Find => self.open_find(false, cx),
             Command::Replace => self.open_find(true, cx),
             Command::FindOpt(i) => {
@@ -1629,6 +1634,29 @@ impl WriterApp {
         if let Some(text) = out {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
+    }
+
+    /// 見出し一覧を押した: キャレットを見出しの頭へ移し、追って画面に出す。
+    fn go_to_heading(&mut self, block: usize, body: usize, cx: &mut Context<Self>) {
+        // 閲覧モードはキャレットが無いので、紙を送るだけ。
+        if self.reader.on {
+            return self.jump_to_heading(block, cx);
+        }
+        self.act(cx, |t| {
+            t.click_in(
+                None,
+                Pos {
+                    block: body,
+                    offset: 0,
+                },
+            )
+        });
+        self.follow = true;
+        // 位置の分からない縦書きは、ページを送る。
+        if self.open.as_ref().is_some_and(|o| o.head_caret().is_none()) {
+            self.jump_to_heading(block, cx);
+        }
+        cx.notify();
     }
 
     fn jump_to_heading(&mut self, block: usize, cx: &mut Context<Self>) {

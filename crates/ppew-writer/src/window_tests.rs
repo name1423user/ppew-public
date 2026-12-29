@@ -1239,6 +1239,106 @@ fn typing_on_a_late_page_draws_that_page_first() {
 }
 
 #[test]
+fn a_heading_in_the_list_takes_the_caret_and_comes_into_view() {
+    let text: Vec<String> = (0..200).map(|i| format!("段落{i}")).collect();
+    let mut a = App::new("goto-heading", &text.join("\n"));
+    a.update(|v, _, cx| {
+        v.act(cx, |t| {
+            t.click_in(
+                None,
+                Pos {
+                    block: 150,
+                    offset: 2,
+                },
+            );
+            t.edit_selection(|e, a, b| e.apply_style(a, b, Some("Heading1")));
+            t.click_in(
+                None,
+                Pos {
+                    block: 0,
+                    offset: 0,
+                },
+            );
+        });
+    });
+    a.settle();
+    a.scroll_to(0.);
+    a.settle();
+    let h = a.input(|t| crate::outline::headings(t.editor().document()).remove(0));
+    assert_eq!(h.body, 150);
+    a.update(|v, _, cx| v.go_to_heading(h.block, h.body, cx));
+    a.settle();
+    a.settle();
+    assert_eq!(
+        a.head(),
+        Pos {
+            block: 150,
+            offset: 0
+        }
+    );
+    let (at, view) = (a.at(150, 0), a.read(|v| v.scroll.bounds()));
+    assert!(view.contains(&at), "{at:?} {view:?}");
+    a.typ("x");
+    assert_eq!(a.para(150).runs[0].text.chars().next(), Some('x'));
+}
+
+#[test]
+fn typing_after_inserting_a_toc_stays_out_of_the_toc() {
+    let mut a = App::new("toc-caret", "見出し\n本文");
+    let p = a.at(0, 1);
+    a.press_at(p);
+    a.update(|v, _, cx| {
+        v.act(cx, |t| {
+            t.edit_selection(|e, a, b| e.apply_style(a, b, Some("Heading1")));
+        });
+    });
+    a.update(|v, w, cx| v.run_command(Command::InsertToc, w, cx));
+    a.settle();
+    assert_eq!(
+        a.head(),
+        Pos {
+            block: 1,
+            offset: 1
+        }
+    );
+    a.typ("x");
+    a.update(|v, w, cx| v.run_command(Command::UpdateToc, w, cx));
+    a.settle();
+    assert!(a.text().contains("見x出し\n本文"), "{:?}", a.text());
+}
+
+#[test]
+fn updating_a_toc_with_a_new_heading_keeps_the_caret_on_its_paragraph() {
+    let mut a = App::new("toc-grow", "見出し\n本文\n次");
+    let heading = |a: &mut App, block| {
+        let p = a.at(block, 1);
+        a.press_at(p);
+        a.update(|v, _, cx| {
+            v.act(cx, |t| {
+                t.edit_selection(|e, a, b| e.apply_style(a, b, Some("Heading1")));
+            });
+        });
+    };
+    heading(&mut a, 0);
+    a.update(|v, w, cx| v.run_command(Command::InsertToc, w, cx));
+    a.settle();
+    heading(&mut a, 3);
+    let p = a.at(2, 1);
+    a.press_at(p);
+    a.update(|v, w, cx| v.run_command(Command::UpdateToc, w, cx));
+    a.settle();
+    assert_eq!(
+        a.head(),
+        Pos {
+            block: 3,
+            offset: 1
+        }
+    );
+    a.typ("x");
+    assert!(a.text().contains("本x文"), "{:?}", a.text());
+}
+
+#[test]
 fn menu_keys_close_the_window_after_saving() {
     let mut app = App::new("menu-keys", "あ");
     let p = app.at(0, 1);
@@ -1856,4 +1956,55 @@ fn a_clicked_picture_is_what_delete_backspace_and_cut_remove() {
     a.keys("delete");
     assert!(!has(&a));
     assert_eq!(a.text(), "あい");
+}
+
+#[test]
+fn size_box_in_the_toolbar_changes_only_the_size() {
+    let mut a = App::new("size", "あいう");
+    a.keys("secondary-a");
+    a.press("tb-size");
+    a.typ("20");
+    a.keys("enter");
+    let size = |a: &App| a.para(0).runs[0].size;
+    assert_eq!((a.text().as_str(), size(&a)), ("あいう", Some(40)));
+    // おかしい大きさは断り、Esc で欄をやめても変わらない。本文にも入らない。
+    for bad in ["0", "abc", "99999999999"] {
+        a.press("tb-size");
+        a.typ(bad);
+        a.keys("enter");
+        assert!(
+            a.read(|v| v.prompt.as_ref().is_some_and(|p| p.why.is_some())),
+            "{bad}"
+        );
+        a.keys("escape");
+    }
+    assert_eq!((a.text().as_str(), size(&a)), ("あいう", Some(40)));
+}
+
+#[test]
+fn reopening_find_replaces_the_old_word() {
+    let mut a = App::new("refind", "abc");
+    a.keys("secondary-f");
+    a.typ("ab");
+    a.keys("secondary-f");
+    a.typ("c");
+    assert_eq!(
+        a.read(|v| v.find.as_ref().map(|b| b.find.text().to_string())),
+        Some("c".into())
+    );
+}
+
+/// 主な画面のボタンと欄に、役割と名前がある（188）。
+#[gpui::test]
+fn buttons_and_fields_are_named_for_screen_readers() {
+    use gpui::Role;
+    let mut a = App::new("spoken", "あいう");
+    let s = a.spoken();
+    s.has(Role::Button, "太字（⌘B）");
+    s.has(Role::Button, "元に戻す（⌘Z）");
+    s.has(Role::Button, "機能を検索");
+    s.has(Role::ComboBox, "書体");
+    s.has(Role::TextInput, "文字の大きさ");
+    a.keys("secondary-f");
+    a.spoken().has(Role::TextInput, "検索");
 }

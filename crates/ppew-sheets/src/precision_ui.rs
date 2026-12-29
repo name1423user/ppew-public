@@ -252,36 +252,43 @@ impl SheetsApp {
         z: f32,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        button(("exact-mark", row * 16384 + col))
-            .tab_stop(false)
-            .absolute()
-            .left(px(p.x))
-            .top(px(p.y))
-            .w(px(p.w))
-            .h(px(p.h))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_sm()
-            .bg(theme::rgb(p.color))
-            .text_color(theme::rgb(theme::CELL_BG))
-            .text_size(px(10.0 * z))
-            .font_weight(FontWeight::BOLD)
-            .child("！")
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |v, _, window, cx| {
-                    cx.stop_propagation();
-                    window.prevent_default();
-                    let view = v.layout(window).view();
-                    v.print_open = false;
-                    v.panel.reveal(Self::viewport(window).0);
-                    if let Phase::Ready(b) = &mut v.phase {
-                        b.open_exact_at((row, col), view);
-                    }
-                    cx.notify();
-                }),
-            )
+        button(
+            ("exact-mark", row * 16384 + col),
+            format!(
+                "{}{} は正確な答えと違います",
+                crate::grid::col_name(col),
+                row + 1
+            ),
+        )
+        .tab_stop(false)
+        .absolute()
+        .left(px(p.x))
+        .top(px(p.y))
+        .w(px(p.w))
+        .h(px(p.h))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_sm()
+        .bg(theme::rgb(p.color))
+        .text_color(theme::rgb(theme::CELL_BG))
+        .text_size(px(10.0 * z))
+        .font_weight(FontWeight::BOLD)
+        .child("！")
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |v, _, window, cx| {
+                cx.stop_propagation();
+                window.prevent_default();
+                let view = v.layout(window).view();
+                v.print_open = false;
+                v.panel.reveal(Self::viewport(window).0);
+                if let Phase::Ready(b) = &mut v.phase {
+                    b.open_exact_at((row, col), view);
+                }
+                cx.notify();
+            }),
+        )
     }
 
     /// 数式バーの右に出す正確な値（押すと右の欄で全部読める）。
@@ -294,7 +301,7 @@ impl SheetsApp {
             ExactInfo::Mismatch(..) => "！ 正確な答えと違います".to_string(),
             ExactInfo::Full(full) => short_note(full, 48),
         };
-        button("exact-note")
+        button("exact-note", text.clone())
             .flex_none()
             .max_w(px(420.))
             .overflow_hidden()

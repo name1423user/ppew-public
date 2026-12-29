@@ -14,6 +14,7 @@ use ppew_ui::shell::{self, spacer, text};
 use ppew_ui::{icon, side, theme};
 
 use super::{APP, Menu};
+use crate::viewer::line::LineTarget;
 use crate::viewer::panel::{rgba, single, table_range};
 use crate::viewer::{Doc, Viewer};
 
@@ -155,10 +156,38 @@ impl Viewer {
             Some(f) => format!("書体：{f}"),
             None => "書体：—".to_string(),
         };
-        let size = props.map_or_else(
-            || "— pt".to_string(),
-            |p| format!("{} pt", f64::from(p.size) / 100.0),
+        let now_size = props.map_or_else(String::new, |p| (f64::from(p.size) / 100.0).to_string());
+        let size = props.map_or_else(|| "— pt".to_string(), |_| format!("{now_size} pt"));
+        let typing = matches!(
+            &self.line,
+            Some(line) if matches!(line.target, LineTarget::Size { .. })
         );
+        let size_box = ppew_ui::button::button_as("tb-size", gpui::Role::TextInput, "文字の大きさ")
+            .aria_value(match &self.line {
+                Some(line) if typing => line.input.text().to_string(),
+                _ => size.clone(),
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .min_w(px(44.))
+            .h_full()
+            .text_size(px(12.))
+            .whitespace_nowrap();
+        let size_box = if typing {
+            size_box
+                .border_color(APP.accent)
+                .child(self.line_view("", cx))
+        } else {
+            size_box
+                .child(text(size, 12., theme::TEXT))
+                .tooltip(shell::tip("文字の大きさ（押して打てる）"))
+                .on_click(cx.listener(move |v, _, w, cx| {
+                    v.close_menu(w, cx);
+                    w.focus(&v.focus, cx);
+                    v.open_size(now_size.clone(), cx);
+                }))
+        };
         let align_icon = TEXT_ALIGNS
             .iter()
             .find(|a| state.as_ref().is_some_and(|s| s.align == a.0))
@@ -224,7 +253,7 @@ impl Viewer {
             ))
             .child(shell::sep())
             .child(menu_anchor(
-                dim(side::drop("tb-font", font_label, APP))
+                dim(side::drop("tb-font", "書体", font_label, APP))
                     .flex_none()
                     .w(px(150.))
                     .h(px(30.))
@@ -241,13 +270,15 @@ impl Viewer {
                 }),
             ))
             .child(
-                div().when(off, |d| d.opacity(0.4)).child(shell::stepper(
-                    size,
-                    shell::zoom_button("pt-down", icon::MINUS, "文字を 1pt 小さく", APP)
-                        .on_click(self.runner(Command::Text(TextCmd::Grow(false)), cx)),
-                    shell::zoom_button("pt-up", icon::PLUS, "文字を 1pt 大きく", APP)
-                        .on_click(self.runner(Command::Text(TextCmd::Grow(true)), cx)),
-                )),
+                div()
+                    .when(off, |d| d.opacity(0.4))
+                    .child(shell::stepper_with(
+                        size_box,
+                        shell::zoom_button("pt-down", icon::MINUS, "文字を 1pt 小さく", APP)
+                            .on_click(self.runner(Command::Text(TextCmd::Grow(false)), cx)),
+                        shell::zoom_button("pt-up", icon::PLUS, "文字を 1pt 大きく", APP)
+                            .on_click(self.runner(Command::Text(TextCmd::Grow(true)), cx)),
+                    )),
             )
             .child(dim(shell::icon_button(
                 "tb-bold",
@@ -443,24 +474,27 @@ impl Viewer {
             for c in 1..=TABLE_MAX {
                 let on = r <= pr && c <= pc;
                 row = row.child(
-                    div()
-                        .id(("table-size", r * 100 + c))
-                        .debug_selector(move || format!("table-size-{}", r * 100 + c))
-                        .size(px(20.))
-                        .rounded(px(3.))
-                        .border_1()
-                        .border_color(if on { APP.accent } else { theme::EDGE })
-                        .bg(if on { APP.tint } else { theme::BACKGROUND })
-                        .cursor_pointer()
-                        .on_mouse_move(cx.listener(move |v, _, _, cx| {
-                            if v.table_pick != (r, c) {
-                                v.table_pick = (r, c);
-                                cx.notify();
-                            }
-                        }))
-                        .on_click(cx.listener(move |v, _, w, cx| {
-                            v.pick(Command::Insert(InsertCmd::Table(r, c)), w, cx)
-                        })),
+                    ppew_ui::a11y::named(
+                        div().id(("table-size", r * 100 + c)),
+                        gpui::Role::Button,
+                        format!("表 {r}行×{c}列"),
+                    )
+                    .debug_selector(move || format!("table-size-{}", r * 100 + c))
+                    .size(px(20.))
+                    .rounded(px(3.))
+                    .border_1()
+                    .border_color(if on { APP.accent } else { theme::EDGE })
+                    .bg(if on { APP.tint } else { theme::BACKGROUND })
+                    .cursor_pointer()
+                    .on_mouse_move(cx.listener(move |v, _, _, cx| {
+                        if v.table_pick != (r, c) {
+                            v.table_pick = (r, c);
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |v, _, w, cx| {
+                        v.pick(Command::Insert(InsertCmd::Table(r, c)), w, cx)
+                    })),
                 );
             }
             grid = grid.child(row);

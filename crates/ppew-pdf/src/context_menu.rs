@@ -116,6 +116,7 @@ impl PdfApp {
             let on_text = self.annot.lines.as_ref().is_some_and(|(q, lines)| {
                 *q == page
                     && lines.iter().any(|l| {
+                        let [x, y] = l.to_line([x, y]);
                         (l.x0..=l.x1).contains(&x)
                             && (l.baseline - 0.8 * l.font_size..=l.baseline + 0.2 * l.font_size)
                                 .contains(&y)

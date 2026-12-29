@@ -15,6 +15,8 @@ use crate::text_edit::page_text_blocks_with_invisible;
 
 /// 1ページで集める線の上限。超えた分は見ない（表の境目が足りなくなるだけ）。
 const MAX_RULES: usize = 50_000;
+/// 塗った形を線とみなす太さの上限（pt）。
+const MAX_LINE: f64 = 3.0;
 /// 範囲の外でも罫線を拾う幅（pt）。
 const PAD: f32 = 4.0;
 
@@ -42,6 +44,36 @@ impl Lines {
         });
     }
 
+    /// 塗った形は、細い帯だけを中心の線にする。面（影・網かけ）の端は罫線ではない。
+    fn filled(&mut self, path: &BezPath, t: Affine) {
+        let mut area: Option<Rect> = None;
+        let mut flush = |area: &mut Option<Rect>| {
+            let Some(r) = area.take() else {
+                return;
+            };
+            let c = r.center();
+            if r.width().min(r.height()) > MAX_LINE {
+            } else if r.width() >= r.height() {
+                self.segment(Point::new(r.x0, c.y), Point::new(r.x1, c.y));
+            } else {
+                self.segment(Point::new(c.x, r.y0), Point::new(c.x, r.y1));
+            }
+        };
+        for el in path.elements() {
+            let p = match *el {
+                PathEl::MoveTo(p) => {
+                    flush(&mut area);
+                    p
+                }
+                PathEl::LineTo(p) | PathEl::QuadTo(_, p) | PathEl::CurveTo(_, _, p) => p,
+                PathEl::ClosePath => continue,
+            };
+            let p = t * p;
+            area = Some(area.map_or(Rect::from_points(p, p), |r| r.union_pt(p)));
+        }
+        flush(&mut area);
+    }
+
     fn path(&mut self, path: &BezPath, t: Affine) {
         let (mut start, mut last) = (Point::ZERO, Point::ZERO);
         for el in path.elements() {
@@ -63,8 +95,10 @@ impl Lines {
 
 impl<'a> Device<'a> for Lines {
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
-        if !matches!(mode, DrawMode::Invisible) {
-            self.path(path, props.transform);
+        match mode {
+            DrawMode::Invisible => {}
+            DrawMode::Fill(_) => self.filled(path, props.transform),
+            _ => self.path(path, props.transform),
         }
     }
     fn push_clip_path(&mut self, _: &ClipPath) {}
@@ -143,6 +177,8 @@ pub fn table_in_area(
     for l in page_text_blocks_with_invisible(pdf, index, limits)?
         .into_iter()
         .flat_map(|b| b.lines)
+        // shortcut: 横倒しの行は行の座標が違うので表にしない。要るときは表の範囲と罫線も向きを戻す。
+        .filter(|l| l.turn == 0)
     {
         let size = l.font_size as f32;
         let y = l.baseline as f32 - 0.35 * size;
@@ -188,4 +224,35 @@ pub fn table_in_area(
         }
         g
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hayro::kurbo::Shape;
+
+    #[test]
+    fn table_source_takes_only_thin_fills_as_lines() {
+        let mut lines = Lines { rules: Vec::new() };
+        // 影や網かけの面は線にしない。
+        lines.filled(
+            &Rect::new(10.0, 10.0, 200.0, 40.0).to_path(0.1),
+            Affine::IDENTITY,
+        );
+        assert!(lines.rules.is_empty());
+        // 細い帯は中心の1本。
+        lines.filled(
+            &Rect::new(10.0, 50.0, 200.0, 51.0).to_path(0.1),
+            Affine::IDENTITY,
+        );
+        assert_eq!(
+            lines.rules,
+            [Rule {
+                horizontal: true,
+                at: 50.5,
+                from: 10.0,
+                to: 200.0
+            }]
+        );
+    }
 }

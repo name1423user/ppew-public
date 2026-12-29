@@ -84,8 +84,8 @@ pub fn items(anns: &[Entry<Annotation>], geom: impl Fn(usize) -> PageGeom) -> Ve
 pub fn quote(rows: &[[f32; 4]], lines: &[TextLine]) -> String {
     let mut out = String::new();
     for r in rows {
-        let [x0, y0, x1, y1] = r.map(f64::from);
         for l in lines {
+            let [x0, y0, x1, y1] = l.rect_to_line(r.map(f64::from));
             let mid = l.baseline - 0.3 * l.font_size;
             if mid < y0 || mid > y1 {
                 continue;

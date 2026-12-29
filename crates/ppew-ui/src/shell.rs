@@ -8,7 +8,7 @@ use gpui::{
     Window, div, point, prelude::*, px,
 };
 
-use crate::button::button;
+use crate::button::{button, button_as};
 use crate::icon::{self, Mark, icon};
 use crate::theme::{self, AppColor};
 
@@ -114,7 +114,8 @@ pub fn mode(
     app: AppColor,
 ) -> Stateful<Div> {
     let color = if on { theme::TEXT } else { theme::TEXT_MUTED };
-    button(id)
+    button(id, label)
+        .aria_toggled(on.into())
         .flex()
         .items_center()
         .h(px(22.))
@@ -151,8 +152,14 @@ pub fn sep() -> Div {
         .bg(theme::BORDER)
 }
 
-fn tool_base(id: impl Into<ElementId>, on: bool, app: AppColor) -> Stateful<Div> {
-    button(id)
+fn tool_base(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    on: bool,
+    app: AppColor,
+) -> Stateful<Div> {
+    button(id, name)
+        .when(on, |s| s.aria_toggled(true.into()))
         .flex()
         .flex_none()
         .items_center()
@@ -175,7 +182,7 @@ pub fn tool(
 ) -> Stateful<Div> {
     let color = if on { app.accent } else { theme::TEXT };
     // 枠の 1px を引いて左右の余白 9。
-    tool_base(id, on, app)
+    tool_base(id, label, on, app)
         .px(px(8.))
         .child(icon(glyph, 16., color))
         .child(text(label, 12., color))
@@ -190,7 +197,7 @@ pub fn icon_button(
     app: AppColor,
 ) -> Stateful<Div> {
     let color = if on { app.accent } else { theme::TEXT };
-    tool_base(id, on, app)
+    tool_base(id, name, on, app)
         .px(px(6.))
         .child(icon(glyph, 16., color))
         .tooltip(tip(name))
@@ -199,6 +206,15 @@ pub fn icon_button(
 /// 数を −／＋ で変える欄。`minus`・`plus` は `zoom_button` に `.on_click` を付けた物。
 /// `value` は単位まで含めた表示（例: 「11 pt」）。範囲の丸めは呼ぶ側。
 pub fn stepper(value: impl Into<SharedString>, minus: Stateful<Div>, plus: Stateful<Div>) -> Div {
+    let value = text(value, 12., theme::TEXT)
+        .min_w(px(44.))
+        .flex()
+        .justify_center();
+    stepper_with(value, minus, plus)
+}
+
+/// `stepper` の値の所を、押して打てる欄などの要素にする。
+pub fn stepper_with(value: impl IntoElement, minus: Stateful<Div>, plus: Stateful<Div>) -> Div {
     div()
         .flex()
         .flex_none()
@@ -210,12 +226,7 @@ pub fn stepper(value: impl Into<SharedString>, minus: Stateful<Div>, plus: State
         .border_color(theme::BORDER)
         .bg(theme::BACKGROUND)
         .child(minus)
-        .child(
-            text(value, 12., theme::TEXT)
-                .min_w(px(44.))
-                .flex()
-                .justify_center(),
-        )
+        .child(value)
         .child(plus)
 }
 
@@ -226,7 +237,7 @@ pub fn search_box(id: impl Into<ElementId>, app: AppColor) -> Stateful<Div> {
     } else {
         "Ctrl+K"
     };
-    button(id)
+    button_as(id, gpui::Role::Button, "機能を検索")
         .flex()
         .flex_none()
         .items_center()
@@ -271,7 +282,7 @@ pub fn zoom_button(
     name: &'static str,
     app: AppColor,
 ) -> Stateful<Div> {
-    tool_base(id, false, app)
+    tool_base(id, name, false, app)
         .w(px(24.))
         .h(px(22.))
         .child(icon(glyph, 12., theme::TEXT))

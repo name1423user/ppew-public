@@ -9,6 +9,8 @@ pub struct Heading {
     pub text: String,
     /// ページ割りのブロック番号（`Other` を除いた通し番号。`PageView::page_of_block` に渡す）。
     pub block: usize,
+    /// `Document::body` の番号（キャレットを移す先）。
+    pub body: usize,
 }
 
 /// スタイルの名前（`heading 1`・`見出し 1`）か ID（`Heading1`）から見出しの段を読む。
@@ -35,7 +37,7 @@ pub fn heading_level(doc: &Document, p: &Paragraph) -> Option<u8> {
 pub fn headings(doc: &Document) -> Vec<Heading> {
     let mut out = vec![];
     let mut block = 0;
-    for b in &doc.body {
+    for (body, b) in doc.body.iter().enumerate() {
         match b {
             Block::Other(_) => {}
             Block::Paragraph(p) => {
@@ -43,8 +45,14 @@ pub fn headings(doc: &Document) -> Vec<Heading> {
                 if let Some(level) = level {
                     out.push(Heading {
                         level,
-                        text: p.runs.iter().map(|r| r.text.as_str()).collect(),
+                        text: p
+                            .runs
+                            .iter()
+                            .filter(|r| !r.hidden)
+                            .map(|r| r.text.as_str())
+                            .collect(),
                         block,
+                        body,
                     });
                 }
             }

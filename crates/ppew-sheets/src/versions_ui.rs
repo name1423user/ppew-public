@@ -546,7 +546,7 @@ impl SheetsApp {
             ))
             .child(shell::spacer())
             .child(
-                button("versions-close")
+                button("versions-close", "閉じる（Esc）")
                     .px_2()
                     .rounded(px(5.))
                     .text_size(px(12.))
@@ -613,7 +613,8 @@ impl SheetsApp {
                     name.to_string()
                 };
                 tabs = tabs.child(
-                    button(("vsheet", i))
+                    ppew_ui::button::button_as(("vsheet", i), gpui::Role::Tab, label.clone())
+                        .aria_selected(active)
                         .px_3()
                         .rounded_md()
                         .when(active, |d| d.bg(theme::SELECT_FILL))
@@ -755,20 +756,21 @@ impl SheetsApp {
             format!("{n}個")
         }));
         for (i, d) in v.diff.cells.iter().take(LIST_SHOWN).enumerate() {
+            let text = format!(
+                "{}!{}  {} → {}",
+                d.sheet,
+                name_of(d.row, d.col),
+                d.then.text,
+                d.now.text
+            );
             col = col.child(
-                button(("diff", i))
+                button(("diff", i), text.clone())
                     .px_1()
                     .rounded_sm()
                     .text_xs()
                     .truncate()
                     .hover(|s| s.bg(theme::HOVER))
-                    .child(format!(
-                        "{}!{}  {} → {}",
-                        d.sheet,
-                        name_of(d.row, d.col),
-                        d.then.text,
-                        d.now.text
-                    ))
+                    .child(text)
                     .on_click(cx.listener(move |app, _, w, cx| app.jump_to_diff(i, w, cx))),
             );
         }

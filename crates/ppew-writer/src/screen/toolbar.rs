@@ -2,9 +2,10 @@
 // mutants: untested — GPUI の要素の組み立て（決まりは toolbar_state・command_palette でテスト済み）
 
 use gpui::{ClickEvent, Context, Rgba, Window, div, prelude::*, px, rgb};
+use ppew_ui::button::button;
 use ppew_ui::menu::{menu, menu_anchor, menu_bar, menu_row, menu_row_off, menu_scroll, menu_sep};
 use ppew_ui::shell::{self, spacer, text};
-use ppew_ui::{button, icon, side, theme};
+use ppew_ui::{icon, side, theme};
 use ppew_wml::model::Align;
 
 use super::{APP, Menu};
@@ -37,7 +38,7 @@ fn hex(color: &str) -> Rgba {
 
 /// 道具バーの選ぶ欄。
 fn field(id: &'static str, value: String, w: f32, tip: &'static str) -> gpui::Stateful<gpui::Div> {
-    side::drop(id, value, APP)
+    side::drop(id, tip, value, APP)
         .flex_none()
         .w(px(w))
         .h(px(30.))
@@ -353,8 +354,21 @@ impl WriterApp {
                     .on_click(self.opener(Menu::Font, cx)),
                 self.font_menu(cx),
             ))
-            .child(shell::stepper(
-                size,
+            .child(shell::stepper_with(
+                ppew_ui::button::button_as("tb-size", gpui::Role::TextInput, "文字の大きさ")
+                    .aria_value(size.clone())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .min_w(px(44.))
+                    .h_full()
+                    .child(text(size, 12., theme::TEXT))
+                    .tooltip(shell::tip("文字の大きさ（押して打てる）"))
+                    .on_click(cx.listener(|v, _, w, cx| {
+                        v.close_menu(w, cx);
+                        w.focus(&v.focus, cx);
+                        v.open_value(crate::value_ui::Field::FontSize, cx);
+                    })),
                 shell::zoom_button("pt-down", icon::MINUS, "文字を 1pt 小さく", APP)
                     .on_click(self.stepper(false, cx)),
                 shell::zoom_button("pt-up", icon::PLUS, "文字を 1pt 大きく", APP)
@@ -507,7 +521,7 @@ impl WriterApp {
             ];
             for (i, (glyph, name, d)) in arrows.into_iter().enumerate() {
                 bar = bar.child(
-                    button::button(("cell", i))
+                    button(("cell", i), name)
                         .flex()
                         .items_center()
                         .justify_center()

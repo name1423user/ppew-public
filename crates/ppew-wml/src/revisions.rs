@@ -33,7 +33,12 @@ pub struct Segment {
 
 /// 表示に出る文字を1つずつ。`(文字, 種類, 元の文字の番号)`。削除された文字は元の番号を持たない。
 pub fn view_chars(p: &Paragraph, view: RevisionView) -> Vec<(char, SegKind, Option<usize>)> {
-    let chars: Vec<char> = p.runs.iter().flat_map(|r| r.text.chars()).collect();
+    // 隠し文字は見せないが、本文の中の文字番号には数える。
+    let chars: Vec<(char, bool)> = p
+        .runs
+        .iter()
+        .flat_map(|r| r.text.chars().map(|c| (c, r.hidden)))
+        .collect();
     let mut out = vec![];
     let deletes_at = |i: usize| {
         p.revisions
@@ -51,7 +56,12 @@ pub fn view_chars(p: &Paragraph, view: RevisionView) -> Vec<(char, SegKind, Opti
                 m.text.chars().for_each(|c| out.push((c, kind, None)));
             }
         }
-        let Some(&c) = chars.get(i) else { break };
+        let Some(&(c, hidden)) = chars.get(i) else {
+            break;
+        };
+        if hidden {
+            continue;
+        }
         let inserted = p
             .revisions
             .iter()
@@ -590,10 +600,7 @@ impl Editor {
                 r.vert_align = vert_align.unwrap_or(r.vert_align);
             })?,
             Edit::SetAlign { from, to, align } => {
-                let spans = self.spans(*from, *to)?;
-                let mut with = vec![];
-                for (b, _, _) in &spans {
-                    let mut p = self.para(*b)?.clone();
+                let with = self.map_selected(*from, *to, &mut |p, _, _| {
                     let marked = p.revisions.iter().any(|m| para_mark_align(m).is_some());
                     if p.props.align != *align && !marked {
                         let mut m = rec.mark(RevisionKind::Format, 0, 0, para_code(p.props.align));
@@ -601,9 +608,8 @@ impl Editor {
                         p.revisions.push(m);
                     }
                     p.props.align = *align;
-                    with.push(Block::Paragraph(p));
-                }
-                Step::Body(from.block, spans.len(), with)
+                })?;
+                Step::Body(from.block, with.len(), with)
             }
             _ => return Ok(None),
         }))
@@ -616,14 +622,8 @@ impl Editor {
         rec: &mut Rec,
         change: &dyn Fn(&mut Run),
     ) -> Result<Step, EditError> {
-        let spans = self.spans(from, to)?;
-        let mut with = vec![];
-        for (b, s, e) in &spans {
-            let mut p = self.para(*b)?.clone();
-            t_format(&mut p, *s, *e, change, rec);
-            with.push(Block::Paragraph(p));
-        }
-        Ok(Step::Body(from.block, spans.len(), with))
+        let with = self.map_selected(from, to, &mut |p, s, e| t_format(p, s, e, change, rec))?;
+        Ok(Step::Body(from.block, with.len(), with))
     }
 
     /// 記録中の貼り付け。貼った文字を挿入の印にする（段落の分かれ目そのものは記録しない）。記録中でなければ `None`。
