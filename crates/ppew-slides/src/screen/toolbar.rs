@@ -2,7 +2,7 @@
 // mutants: untested — GPUI の要素の組み立て（使えるかどうかは command_palette でテスト済み）
 
 use gpui::{ClickEvent, Context, Window, div, prelude::*, px};
-use ppew_core::edit::{ShapeAddr, TextPos, TextTarget, text_body};
+use ppew_core::edit::{TextPos, text_body};
 use ppew_core::model::{Align, Color, Fill, RunProps, ShapeKind};
 use ppew_slides::command_palette::{self as cp, Command, InsertCmd, TextCmd};
 use ppew_slides::insert::{ChartPreset, ShapePreset, TABLE_MAX};
@@ -16,6 +16,7 @@ use ppew_ui::{icon, side, theme};
 use super::{APP, Menu};
 use crate::viewer::line::LineTarget;
 use crate::viewer::panel::{rgba, single, table_range};
+use crate::viewer::text::text_targets;
 use crate::viewer::{Doc, Viewer};
 
 /// この幅より狭い窓では検索の窓を縮める。
@@ -43,15 +44,9 @@ fn text_state(doc: &Doc) -> Option<TextState> {
             ed.current_props(&doc.presentation),
         ),
         None => {
-            let (target, body) = doc.selection.shapes.iter().find_map(|&i| {
-                let t = TextTarget {
-                    shape: ShapeAddr::top(doc.current, i),
-                    cell: None,
-                };
-                let body = text_body(&doc.presentation, &t).filter(|b| !b.paragraphs.is_empty())?;
-                Some((t.clone(), body))
-            })?;
-            (target, 0, te::props_at(body, TextPos::default()))
+            let target = text_targets(doc).into_iter().next()?;
+            let props = te::props_at(text_body(&doc.presentation, &target)?, TextPos::default());
+            (target, 0, props)
         }
     };
     let para = text_body(&doc.presentation, &target).and_then(|b| b.paragraphs.get(at));
@@ -537,7 +532,16 @@ impl Viewer {
                     .on_click(self.runner(Command::Text(TextCmd::Bullet), cx)),
             );
         }
-        if let Some(ShapeKind::Geometry(g)) = shape.map(|s| &s.kind) {
+        // 塗りと線は、複数選んでいれば最初の図形の今の値を出して、すべてに当てる。
+        let geometry =
+            doc.selection
+                .shapes
+                .iter()
+                .find_map(|&i| match &doc.slide()?.shapes.get(i)?.kind {
+                    ShapeKind::Geometry(g) => Some(g),
+                    _ => None,
+                });
+        if let Some(g) = geometry {
             let fill = ins::solid(g.fill.as_ref());
             let note = match &g.fill {
                 Some(Fill::LinearGradient { .. }) => Some("今はグラデーション"),

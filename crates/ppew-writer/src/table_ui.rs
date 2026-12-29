@@ -56,6 +56,7 @@ pub enum TableCmd {
     ColLeft,
     ColRight,
     DeleteCol,
+    DeleteTable,
     /// 右のセルと結合。
     MergeRight,
     /// 下のセルと結合。
@@ -70,13 +71,14 @@ pub enum TableCmd {
 }
 
 /// 右パネルとコマンド検索に並べる操作（名前・操作）。
-pub const ITEMS: [(&str, TableCmd); 19] = [
+pub const ITEMS: [(&str, TableCmd); 20] = [
     ("表: 上に行を追加", TableCmd::RowAbove),
     ("表: 下に行を追加", TableCmd::RowBelow),
     ("表: 行を削除", TableCmd::DeleteRow),
     ("表: 左に列を追加", TableCmd::ColLeft),
     ("表: 右に列を追加", TableCmd::ColRight),
     ("表: 列を削除", TableCmd::DeleteCol),
+    ("表: 表を削除", TableCmd::DeleteTable),
     ("表: 右のセルと結合", TableCmd::MergeRight),
     ("表: 下のセルと結合", TableCmd::MergeDown),
     ("表: 結合を解除", TableCmd::Unmerge),
@@ -322,13 +324,53 @@ pub fn insert_copied(ed: &mut Editor, at: usize, t: &ClipTable) -> Result<usize,
 pub fn run(t: &mut TextInput, block: usize, sel: TableSel, cmd: TableCmd) {
     let mut next = None;
     let inside = t.cell().is_some();
+    let picked: Vec<_> = t.picked_cells().iter().map(|c| (c.row, c.cell)).collect();
     let ok = t.edit_document(|e| {
-        next = Some(apply(e, block, sel, cmd)?);
+        next = Some(match picked.is_empty() {
+            true => apply(e, block, sel, cmd)?,
+            false => apply_picked(e, block, &picked, cmd)?,
+        });
         Ok(())
     });
     if let Some(to) = next.filter(|&to| ok && inside && to != sel) {
         t.enter_cell(block, to, false);
     }
+}
+
+/// 複数のセル `(行, セル)` への表の操作（まとめて1回で戻る）。塗り・結合・行と列の削除は全部に、
+/// ほかは先頭のセルに行う。
+fn apply_picked(
+    ed: &mut Editor,
+    block: usize,
+    cells: &[(usize, usize)],
+    cmd: TableCmd,
+) -> Result<TableSel, EditError> {
+    let mut rows: Vec<usize> = cells.iter().map(|c| c.0).collect();
+    let mut cols: Vec<usize> = cells.iter().map(|c| c.1).collect();
+    rows.sort_unstable();
+    rows.dedup();
+    cols.sort_unstable();
+    cols.dedup();
+    let (Some(&row), Some(&col)) = (rows.first(), cols.first()) else {
+        return Err(EditError::OutOfRange);
+    };
+    let first = TableSel { row, col };
+    ed.begin_group();
+    let done = match cmd {
+        TableCmd::Fill(_) => cells
+            .iter()
+            .try_for_each(|&(row, col)| apply(ed, block, TableSel { row, col }, cmd).map(drop)),
+        TableCmd::DeleteRow => rows.iter().rev().try_for_each(|&r| ed.delete_row(block, r)),
+        TableCmd::DeleteCol => cols.iter().rev().try_for_each(|&c| ed.delete_col(block, c)),
+        TableCmd::MergeRight | TableCmd::MergeDown => {
+            let last = |v: &[usize], from: usize| v.last().map_or(1, |&l| l - from + 1);
+            ed.merge_cells(block, row, col, last(&rows, row), last(&cols, col))
+        }
+        _ => apply(ed, block, first, cmd).map(drop),
+    };
+    ed.end_group();
+    done?;
+    Ok(clamp(ed.document(), block, first))
 }
 
 /// 表の操作を1つ行い、操作後に選ぶセルを返す。
@@ -352,6 +394,18 @@ pub fn apply(
             return Ok(TableSel { row, col: col + 1 });
         }
         TableCmd::DeleteCol => ed.delete_col(block, col)?,
+        TableCmd::DeleteTable => {
+            // 段落が1つも残らないと打てなくなるので、空の段落に置き換える。
+            let body = &ed.document().body;
+            let bare = !body.iter().any(|b| matches!(b, Block::Paragraph(_)));
+            let with = bare.then(|| Block::Paragraph(Default::default()));
+            ed.apply(Edit::Replace {
+                at: block,
+                remove: 1,
+                with: with.into_iter().collect(),
+            })?;
+            return Ok(sel);
+        }
         TableCmd::MergeRight => ed.merge_cells(block, row, col, 1, 2)?,
         TableCmd::MergeDown => ed.merge_cells(block, row, col, 2, 1)?,
         TableCmd::Unmerge => ed.unmerge_cells(block, row, col)?,
@@ -416,6 +470,16 @@ mod table_ui {
         insert_at(&mut e, 1, 1, 1).unwrap();
         assert!(apply(&mut e, 1, TableSel::default(), TableCmd::DeleteRow).is_err());
         assert!(apply(&mut e, 0, TableSel::default(), TableCmd::RowAbove).is_err());
+    }
+
+    #[test]
+    fn a_table_can_be_deleted_and_undone() {
+        let mut e = ed();
+        let before = e.document().body.clone();
+        apply(&mut e, 1, TableSel::default(), TableCmd::DeleteTable).unwrap();
+        assert_eq!(e.document().body.len(), before.len() - 1);
+        assert!(e.undo());
+        assert_eq!(e.document().body, before);
     }
 
     #[test]

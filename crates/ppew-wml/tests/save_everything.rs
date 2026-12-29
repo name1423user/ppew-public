@@ -359,6 +359,39 @@ fn texts(blocks: &[Block]) -> String {
     paras.collect::<Vec<_>>().join("\n")
 }
 
+/// 保存は脚注の id を参照の順に付け直すので、比べる前に参照の順の番号にそろえる。
+fn ids_in_text_order(d: &mut Document) {
+    let order = ppew_wml::notes::display_numbers(d);
+    let new = |id, endnote| {
+        let hit = order
+            .iter()
+            .find(|(r, _)| (r.id, r.endnote) == (id, endnote));
+        hit.map_or(id, |&(_, n)| n as i32)
+    };
+    fn walk(blocks: &mut [Block], new: &dyn Fn(i32, bool) -> i32) {
+        for b in blocks {
+            match b {
+                Block::Paragraph(p) => {
+                    for r in &mut p.runs {
+                        if let Some(n) = &mut r.note_ref {
+                            n.id = new(n.id, n.endnote);
+                        }
+                    }
+                }
+                Block::Table(t) => {
+                    let cells = t.rows.iter_mut().flat_map(|r| &mut r.cells);
+                    cells.for_each(|c| walk(c, new));
+                }
+                Block::Other(_) => {}
+            }
+        }
+    }
+    walk(&mut d.body, &new);
+    d.footnotes
+        .iter_mut()
+        .for_each(|n| n.id = new(n.id, n.endnote));
+}
+
 fn same(what: &str, a: &Document, b: &Document) {
     // 開いた時からあるコメントの範囲は、段落を足しても編集中は動かない（保存は元の印の所のまま）
     let (a, mut b) = (a.clone(), b.clone());
@@ -367,6 +400,9 @@ fn same(what: &str, a: &Document, b: &Document) {
             y.range = x.range;
         }
     }
+    let mut a = a;
+    ids_in_text_order(&mut a);
+    ids_in_text_order(&mut b);
     let (a, b) = (look(&a), look(&b));
     for (x, y) in a.iter().zip(&b) {
         assert_eq!(x, y, "{what}");

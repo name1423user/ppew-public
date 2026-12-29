@@ -416,13 +416,53 @@ fn note_refs(n: &Raw, tag: &str, out: &mut BTreeSet<i32>) {
     n.kids.iter().for_each(|k| note_refs(k, tag, out));
 }
 
+fn ref_order(n: &Raw, tag: &str, out: &mut Vec<i32>) {
+    if n.name == tag
+        && let Some(id) = n.attr("id").and_then(|v| v.trim().parse().ok())
+        && !out.contains(&id)
+    {
+        out.push(id);
+    }
+    n.kids.iter().for_each(|k| ref_order(k, tag, out));
+}
+
+/// 名前が `tag` の要素の `id` を `map` のとおりに付け替える。
+fn remap_ids(xml: &[u8], tag: &str, map: &BTreeMap<i32, i32>) -> Result<Vec<u8>, SaveError> {
+    fn walk(n: &Raw, tag: &str, map: &BTreeMap<i32, i32>, reps: &mut Vec<Rep>) {
+        let id = || n.attr("id")?.trim().parse::<i32>().ok();
+        if n.name == tag
+            && let Some(new) = id().and_then(|id| map.get(&id))
+        {
+            let pfx = n.prefix();
+            let a: String = n
+                .attrs
+                .iter()
+                .map(|(k, v)| match k.as_str() {
+                    "id" => format!(" {pfx}id=\"{new}\""),
+                    _ => format!(" {pfx}{k}=\"{}\"", esc(v)),
+                })
+                .collect();
+            let (end, close) = match n.is_empty_el() {
+                true => (n.end, "/>"),
+                false => (n.open_end, ">"),
+            };
+            reps.push((n.start..end, format!("<{}{a}{close}", n.qname).into_bytes()));
+        }
+        n.kids.iter().for_each(|k| walk(k, tag, map, reps));
+    }
+    let root = parse_raw(xml)?;
+    let mut reps = vec![];
+    walk(&root, tag, map, &mut reps);
+    Ok(splice(xml, reps))
+}
+
 /// `main_now` は書き直した本文（変えていなければ `None`）。参照の無くなった注は中身ごと消す。
 /// 元から参照の無い注は触らない。
 pub(super) fn footnotes(
     cx: &mut Ctx,
     ed: &Editor,
     pkg: &Package,
-    main_now: Option<&[u8]>,
+    main_now: &mut Option<Vec<u8>>,
 ) -> Result<(), SaveError> {
     let doc = ed.document();
     if doc.footnotes.is_empty() && ed.original_footnotes().is_empty() {
@@ -430,7 +470,6 @@ pub(super) fn footnotes(
     }
     let main_was = pkg.read_xml_part(cx.main).map_err(|_| SaveError::Broken)?;
     let was = parse_raw(&main_was)?;
-    let now = main_now.map(parse_raw).transpose()?;
     for endnote in [false, true] {
         let (ty, file, item, root_tag) = if endnote {
             ("endnotes", "endnotes.xml", "endnote", "endnotes")
@@ -440,7 +479,28 @@ pub(super) fn footnotes(
         let tag = format!("{item}Reference");
         let (mut before, mut here) = (BTreeSet::new(), BTreeSet::new());
         note_refs(&was, &tag, &mut before);
+        let now = main_now.as_deref().map(parse_raw).transpose()?;
         note_refs(now.as_ref().unwrap_or(&was), &tag, &mut here);
+        // LibreOffice は n 番目の参照に n 番目に小さい id の注を出すので、参照の順が変わったら id も順に付け直す。
+        let (mut order, mut order_was) = (vec![], vec![]);
+        ref_order(now.as_ref().unwrap_or(&was), &tag, &mut order);
+        ref_order(&was, &tag, &mut order_was);
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        let map: BTreeMap<i32, i32> = match order == order_was {
+            true => BTreeMap::new(),
+            false => order
+                .iter()
+                .copied()
+                .zip(sorted)
+                .filter(|(a, b)| a != b)
+                .collect(),
+        };
+        if !map.is_empty()
+            && let Some(main) = main_now.as_mut()
+        {
+            *main = remap_ids(main, &tag, &map)?;
+        }
         let gone: BTreeSet<i32> = before.difference(&here).copied().collect();
         let kind_notes: Vec<&Footnote> = doc
             .footnotes
@@ -575,6 +635,9 @@ pub(super) fn footnotes(
                     let at = out.len() - tail;
                     out.splice(at..at, appended.bytes());
                 }
+                if !map.is_empty() {
+                    out = remap_ids(&out, item, &map)?;
+                }
                 cx.parts_replace(&part, out);
             }
             _ if appended.is_empty() => {}
@@ -588,7 +651,11 @@ pub(super) fn footnotes(
                 let xml = format!(
                     "{DECL}<w:{root_tag} xmlns:w=\"{W}\" xmlns:r=\"{R}\">{sep}{appended}</w:{root_tag}>"
                 );
-                cx.add_part(&part, xml.into_bytes())?;
+                let mut xml = xml.into_bytes();
+                if !map.is_empty() {
+                    xml = remap_ids(&xml, item, &map)?;
+                }
+                cx.add_part(&part, xml)?;
                 let main = cx.main.to_string();
                 cx.add_rel(&main, &format!("rIdPpew{}", ty), ty, &target);
                 cx.overrides.push((part, format!("{CT_WML}.{ty}+xml")));

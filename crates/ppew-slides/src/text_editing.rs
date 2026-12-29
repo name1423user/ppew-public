@@ -210,7 +210,7 @@ pub fn align_ops(
         .collect()
 }
 
-fn toggled(cur: &RunProps, which: Toggle) -> Format {
+pub fn toggled(cur: &RunProps, which: Toggle) -> Format {
     match which {
         Toggle::Bold => Format::Bold(!cur.bold),
         Toggle::Italic => Format::Italic(!cur.italic),

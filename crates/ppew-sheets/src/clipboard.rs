@@ -76,6 +76,8 @@ const COPY_TOO_WIDE: &str = "範囲が広すぎてコピーできません。範
 const CUT_FILTERED: &str = "絞り込みで隠れた行を含む範囲は切り取れません";
 pub(crate) const INTO_FILTERED: &str =
     "絞り込みで隠れた行にかかるため、貼り付け・埋め込みはできません";
+const RULES_NOT_CARRIED: &str =
+    "条件付き書式と入力規則は貼り付けていません（別の本や、絞り込み中のコピーでは運べません）";
 const VISIBLE_ONLY_FORMATS: &str = "絞り込み中にコピーした範囲は、書式だけの貼り付けができません";
 
 /// 「つなげる形でコピー」が使えないときの文言。
@@ -439,6 +441,19 @@ impl Book {
             self.notice = Some(crate::pivot_ui::INTO_PIVOT.to_string());
             return false;
         }
+        // 中のコピー（`Edit::Paste`）でなければ、規則は付いて来ない
+        let rules_left = kind != PasteKind::Values
+            && (carried.as_ref().is_some_and(|c| c.rules)
+                || self
+                    .clip
+                    .mark
+                    .as_ref()
+                    .filter(|_| visible_only)
+                    .is_some_and(|m| {
+                        self.doc
+                            .as_ref()
+                            .is_some_and(|d| d.wb.has_rules(m.sheet as u32, cell_range(&m.rect)))
+                    }));
         let Some(doc) = &mut self.doc else {
             return false;
         };
@@ -454,6 +469,10 @@ impl Book {
         }
         if let Some(c) = carried.filter(|_| kind != PasteKind::Values) {
             self.paste_formats(&c, (rect.r0, rect.c0), size);
+        }
+        if rules_left {
+            self.notice
+                .get_or_insert_with(|| RULES_NOT_CARRIED.to_string());
         }
         // 切り取りは別のシートのセルも変わり、結合と書式は cells に入らない: 全シートを描き直す。
         self.changed(&a.warnings);
@@ -758,6 +777,24 @@ mod tests {
         // 何も無ければ何もしない
         b.clip = Clip::default();
         assert!(!b.paste(None, PasteKind::All));
+    }
+
+    #[test]
+    fn clipboard_to_another_book_tells_that_rules_stay() {
+        let mut a = book();
+        put(&mut a, (0, 0), "x");
+        let doc = a.doc.as_mut().unwrap();
+        doc.apply(Edit::AddValidation {
+            sheet: 0,
+            rule: ppew_sml::Validation::new(vec![(1, 1, 1, 1)], ppew_sml::ValidationKind::Any),
+        })
+        .unwrap();
+        select(&mut a, (0, 0), (0, 0));
+        let text = a.copy(false);
+        let mut b = book();
+        select(&mut b, (2, 2), (2, 2));
+        assert!(b.paste(text, PasteKind::All));
+        assert_eq!(b.notice.as_deref(), Some(RULES_NOT_CARRIED));
     }
 
     #[test]

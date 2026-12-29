@@ -165,7 +165,13 @@ impl Open {
                 m.cell = self.cell_rects(page, at);
             }
         }
-        if self.input.has_selection() {
+        let picked = self.input.picked_cells();
+        if !picked.is_empty() {
+            for (page, m) in out.iter_mut().enumerate() {
+                let rects = picked.iter().flat_map(|&at| self.cell_rects(page, at));
+                m.selection.extend(rects);
+            }
+        } else if self.input.has_selection() {
             let (from, to) = self.input.selection();
             for (page, r) in map.selection_rects(from, to) {
                 if let Some(m) = out.get_mut(page) {
@@ -236,6 +242,18 @@ impl Open {
     /// ページの点を押した・ドラッグした。押した所がセルの中ならセルの中に、ほかは本文にキャレットを置く。
     /// `extend` はいまの行き先の中で選択を広げる。置けたら true（ドラッグを始める）。
     pub(crate) fn click_at(&mut self, page: usize, x: f32, y: f32, extend: bool) -> bool {
+        // 同じ表の別のセルまで引いたら、セルをまとめて選ぶ。
+        if extend
+            && let (Some(at), Some(over)) = (self.input.cell(), self.cell_under(page, x, y))
+            && at.block == over.block
+        {
+            let other = (over.row, over.cell) != (at.row, at.cell);
+            self.input
+                .set_cell_end(other.then_some((over.row, over.cell)));
+            if other {
+                return true;
+            }
+        }
         let cell = if extend {
             self.input.cell()
         } else {

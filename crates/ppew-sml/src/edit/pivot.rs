@@ -227,6 +227,8 @@ impl Workbook {
                     Value::Number(n) => CacheValue::Number(n),
                     Value::Text(t) => CacheValue::Text(t),
                     Value::Bool(b) => CacheValue::Bool(b),
+                    // 循環の `#CIRC!` は Excel に無いので、Excel と同じく 0
+                    Value::Error(e) if e == "#CIRC!" => CacheValue::Number(0.0),
                     Value::Error(e) => CacheValue::Error(e),
                 })
                 .collect();

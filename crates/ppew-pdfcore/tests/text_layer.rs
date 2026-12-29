@@ -148,3 +148,27 @@ fn text_layer_invisible_lines_do_not_break_visible_ones() {
     assert_eq!(got, ["top", "over", "under"]);
     assert!(b.iter().all(|b| b.unit == EditUnit::Paragraph));
 }
+
+/// 回転の印があるページでも層を足せて、見えている向きの位置で検索に当たる。
+#[test]
+fn text_layer_works_on_rotated_pages() {
+    use ppew_pdfcore::search::{SearchOptions, search};
+    let l = Limits::default();
+    for r in [90, 180, 270] {
+        let src = fx::page_with(
+            "",
+            "/Type /Font /Subtype /Type1 /BaseFont /Helvetica",
+            &format!("/Rotate {r}"),
+        );
+        let out = add_text_layer(&src, 0, &two(), &l).unwrap();
+        let pdf = open_hayro(out, "", &l).unwrap();
+        let h = search(&pdf, "Hello OCR", &SearchOptions::default(), &l).unwrap();
+        assert_eq!(h.len(), 1, "{r}");
+        let h = &h[0];
+        assert!(
+            (h.x0 - 50.0).abs() < 3.0 && (h.x1 - 200.0).abs() < 3.0,
+            "{r} {h:?}"
+        );
+        assert!(h.y0 > 140.0 && h.y1 < 180.0, "{r} {h:?}");
+    }
+}

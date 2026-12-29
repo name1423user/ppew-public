@@ -5,6 +5,7 @@ use crate::Workbook;
 use crate::style_save::StyleMap;
 use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::add_implicit_intersection;
+use ironcalc::base::expressions::token::Error;
 use ironcalc::base::types::{ArrayKind, Cell, FormulaValue};
 use ppew_core::package::{Limits, Package, open_package_bytes, resolve_target};
 use ppew_ooxml::{PartChanges, save_with_parts_to_vec};
@@ -245,6 +246,7 @@ fn save_preserving(
     crate::sheet_save::rename_chart_refs(&pkg, &mut changes, &removed, &map)?;
     // 定義を変えた・更新したピボットの部品（SH-M5-1f）。セルの出力は上の patch_cells で書いた
     crate::pivot::pivot_changes(&pkg, wb, &mut changes, &removed, &map)?;
+    crate::table_names::sync(&pkg, wb, &mut changes, &map)?;
     crate::print_save::fix_areas(&pkg, wb, &mut changes)?;
     wb.save_precision(&pkg, &mut changes)?;
     let out = save_with_parts_to_vec(&pkg, &changes, &removed).map_err(SaveError::Write)?;
@@ -384,13 +386,63 @@ fn add_extras(wb: &Workbook, base: Vec<u8>) -> Result<Vec<u8>, SaveError> {
     save_xlsx_preserving(&base, &b)
 }
 
+/// `#CIRC!` のマス（`t="e"`）を、値の無いマスにする。値だけの貼り付けで残った定数は 0。
+fn drop_circ(xml: &str) -> String {
+    let mut parts = xml.split("<v>#CIRC!</v>");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for rest in parts {
+        let c = out.rfind("<c ").unwrap_or(0);
+        if let Some(t) = out[c..].find(" t=\"e\"") {
+            out.replace_range(c + t..c + t + 6, "");
+        }
+        if !out[c..].contains("<f") {
+            out.push_str("<v>0</v>");
+        }
+        out.push_str(rest);
+    }
+    out
+}
+
 /// IronCalc の書き出しは知らない関数名を小文字で `<f>` に書き、CEILING に `_xlfn.` を付ける（fn_case.rs）。直す。
 fn fix_new_formulas(wb: &Workbook, out: Vec<u8>) -> Result<Vec<u8>, SaveError> {
     let all = || wb.model.parsed_formulas.iter().flatten();
     let names: Vec<String> = all()
         .flat_map(|(n, _)| crate::fn_case::fn_names(n))
         .collect();
+    // IronCalc の書き出しは式の中の `_x0041_` の形にも `_x005F_` を足すが、式は読むとき戻らない
+    let escaped = wb
+        .model
+        .workbook
+        .worksheets
+        .iter()
+        .any(|w| w.shared_formulas.iter().any(|f| f.contains("_x")));
+    // IronCalc の循環の値 `#CIRC!` は Excel に無いので書かない
+    let circ = wb.model.workbook.worksheets.iter().any(|w| {
+        w.sheet_data.cells().any(|(_, _, c)| {
+            matches!(
+                &*c,
+                Cell::ErrorCell {
+                    ei: Error::CIRC,
+                    ..
+                } | Cell::CellFormula {
+                    v: FormulaValue::Error {
+                        ei: Error::CIRC,
+                        ..
+                    },
+                    ..
+                } | Cell::ArrayFormula {
+                    v: FormulaValue::Error {
+                        ei: Error::CIRC,
+                        ..
+                    },
+                    ..
+                }
+            )
+        })
+    });
     if names.is_empty()
+        && !circ
+        && !escaped
         && !all()
             .any(|(n, _)| crate::fn_case::has_legacy_prefixed(n) || needs_array(n, true, false))
     {
@@ -437,13 +489,16 @@ fn fix_new_formulas(wb: &Workbook, out: Vec<u8>) -> Result<Vec<u8>, SaveError> {
                 None => new.push_str(&xml[pos..gt]),
             }
             new.push_str(&esc(&crate::fn_case::restore(
-                &body,
+                &body.replace("_x005F_", "_"),
                 || names.clone(),
                 true,
             )));
             pos = end;
         }
         new.push_str(&xml[pos..]);
+        if circ {
+            new = drop_circ(&new);
+        }
         if new != xml {
             changes.insert(path, new.into_bytes());
         }
@@ -580,7 +635,7 @@ fn v_elem(text: &str) -> String {
         true => "",
         false => " xml:space=\"preserve\"",
     };
-    format!("<v{space}>{}</v>", esc(text))
+    format!("<v{space}>{}</v>", esc(&crate::text::x_string(text)))
 }
 
 /// `body` の中の中身のある `<v>`（属性つきも）: (要素の始まり, 中身の始まり, `</v>` の始まり)。
@@ -632,14 +687,19 @@ fn render_cell(
         None | Some(Cell::EmptyCell { .. }) => format!("<c r=\"{r}\"{s}/>"),
         Some(Cell::NumberCell { v, .. }) => value("", "", &v.to_string()),
         Some(Cell::BooleanCell { v, .. }) => value("", " t=\"b\"", if *v { "1" } else { "0" }),
+        Some(Cell::ErrorCell {
+            ei: Error::CIRC, ..
+        }) => value("", "", "0"),
         Some(Cell::ErrorCell { ei, .. }) => value("", " t=\"e\"", &ei.to_string()),
         Some(Cell::SharedString { si, .. }) => {
             let text = wb.model.workbook.shared_strings.get(*si as usize);
             let text = text.ok_or(SaveError::Broken("文字列の番号が不正"))?;
-            format!(
-                "<c r=\"{r}\"{s} t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
-                esc(text)
-            )
+            let t = |x: &str| format!("<t xml:space=\"preserve\">{}</t>", esc(x));
+            let is = match crate::text::inline_runs(text)[..] {
+                [one] => t(one),
+                ref runs => runs.iter().map(|x| format!("<r>{}</r>", t(x))).collect(),
+            };
+            format!("<c r=\"{r}\"{s} t=\"inlineStr\"><is>{is}</is></c>")
         }
         // 答えが1マスの式。IronCalc は名前などを含む式を動的配列（r は (1, 1)）にする。こぼれた式は
         // r が広いか、こぼれた先の SpillCell が下の `Some(_)` で断られる
@@ -670,6 +730,10 @@ fn render_cell(
                 FormulaValue::Number(n) => value(&f, "", &n.to_string()),
                 FormulaValue::Boolean(b) => value(&f, " t=\"b\"", if *b { "1" } else { "0" }),
                 FormulaValue::Text(t) => value(&f, " t=\"str\"", t),
+                // `#CIRC!` は Excel に無い値。値を書かなければ、開く側が計算する
+                FormulaValue::Error {
+                    ei: Error::CIRC, ..
+                } => format!("<c r=\"{r}\"{s}>{f}</c>"),
                 FormulaValue::Error { ei, .. } => value(&f, " t=\"e\"", &ei.to_string()),
             }
         }
@@ -860,15 +924,31 @@ fn refresh_formula_values(
                 FormulaValue::Number(n) => ("", n.to_string()),
                 FormulaValue::Boolean(b) => ("b", (if *b { "1" } else { "0" }).to_string()),
                 FormulaValue::Text(t) => ("str", t.clone()),
+                // 循環の式は値を消す（`#CIRC!` は Excel に無い）
+                FormulaValue::Error {
+                    ei: Error::CIRC, ..
+                } => ("", String::new()),
                 FormulaValue::Error { ei, .. } => ("e", ei.to_string()),
             };
             // 中身の無い `<v/>` は空文字（値が同じなら書き直さない）
             let old_v = span
                 .map(|(_, a, b)| &body[a..b])
                 .or_else(|| body.contains("<v/>").then_some(""));
+            let circ = matches!(
+                v,
+                FormulaValue::Error {
+                    ei: Error::CIRC,
+                    ..
+                }
+            );
+            if circ && old_v.is_none() {
+                continue;
+            }
             let same_num =
                 |o: &str| ty.is_empty() && o.parse::<f64>().ok() == text.parse::<f64>().ok();
-            if old_ty == ty && old_v.is_some_and(|o| o == esc(&text) || same_num(o)) {
+            if old_ty == ty
+                && old_v.is_some_and(|o| o == esc(&crate::text::x_string(&text)) || same_num(o))
+            {
                 continue;
             }
             // 保存値の無い式には、いつも計算した値を書く
@@ -876,7 +956,7 @@ fn refresh_formula_values(
             if has_value && keep(row, col) {
                 continue;
             }
-            (ty, v_elem(&text))
+            (ty, if circ { String::new() } else { v_elem(&text) })
         };
         let mut new_tag = tag.to_string();
         if let Some(k) = new_tag.find(" t=\"") {

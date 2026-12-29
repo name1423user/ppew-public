@@ -278,7 +278,7 @@ fn formula_ops_exact_and_one_over() {
     assert!(check_formula("=1+1+1+1", &l).is_ok());
     assert!(check_formula("=1+1+1+1+1", &l).is_err());
     // 既定は 1,024
-    assert_eq!(SmlLimits::default().max_formula_ops, 1024);
+    assert_eq!(SmlLimits::default().max_formula_ops, 4095);
 }
 
 #[test]
@@ -326,10 +326,12 @@ fn formula_ops_at_default_limit_run_on_calc_stack() {
         let mut wb = open_xlsx_bytes(&formula_sheet(&sum)).expect("ちょうどは開ける");
         wb.recalculate().expect("計算");
         let mut got = vec![wb.value(0, 1, 1)];
+        // 入れ子 64 段の式は、長さの上限に入る足し算の数にする
+        let m = 3903.min(n - 64);
         let nest = format!(
             "{}1{}{}",
             "SUM(-".repeat(64),
-            "+1".repeat(n - 64),
+            "+1".repeat(m),
             ")".repeat(64)
         );
         for (i, f) in [
@@ -354,10 +356,10 @@ fn formula_ops_at_default_limit_run_on_calc_stack() {
     })
     .expect("計算のスレッド");
     assert_eq!(r.0[0], Value::Number((n + 1) as f64));
-    assert_eq!(r.0[1], Value::Number(1.0)); // 1,024 個のマイナスは偶数
+    assert_eq!(r.0[1], Value::Number(-1.0)); // 4,095 個のマイナスは奇数
     assert!(matches!(r.0[2], Value::Number(v) if v == 0.01f64.powi(n as i32)));
-    // 内側は -1 に 960 を足して 959、外の 63 回の SUM(- で符号が変わる
-    assert_eq!(r.0[3], Value::Number(-((n - 65) as f64)));
+    // 内側は -1 に 3903 を足して 3902、外の 63 回の SUM(- で符号が変わる
+    assert_eq!(r.0[3], Value::Number(-3902.0));
     assert_eq!(r.0[4], Value::Text("1".repeat(n + 1)));
     assert!(r.1, "1つ超えは入力を断る");
     assert!(matches!(r.2, Some(OpenError::FormulaTooComplex)));

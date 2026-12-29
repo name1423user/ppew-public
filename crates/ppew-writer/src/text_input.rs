@@ -11,7 +11,7 @@ use ppew_core::clip_table::ClipTable;
 use ppew_core::links::Copied;
 use ppew_wml::cell_edit::{CellAt, cell_range};
 use ppew_wml::clipboard::Clip;
-use ppew_wml::edit::{Edit, EditError, Editor, Pos, RunEffects};
+use ppew_wml::edit::{Edit, EditError, Editor, Pos, RunEffects, changed_at};
 use ppew_wml::linked::LinkedNumbers;
 use ppew_wml::model::{Align, Block, Document, LineRule, ParaProps, Paragraph, Run, VertAlign};
 use ppew_wml::save::SaveCheck;
@@ -24,6 +24,16 @@ use crate::{outline, toolbar_state};
 pub const VERTICAL_NOTICE: &str = "縦書きの編集にはまだ対応していません";
 const CUT_PICTURE: &str = "画像はクリップボードに入りません（元に戻すで戻せます）";
 pub const CUT_TABLE: &str = "表を含む選択は切り取れません（コピーか削除はできます）";
+/// 向き・段組みの区切りは写せないので、黙って落とさず断る・知らせる。
+pub const CUT_SECTION: &str =
+    "向き・段組みの区切りを含む選択は切り取れません（区切りは貼れないため）";
+pub const SECTION_NOT_COPIED: &str = "向き・段組みの区切りは写りません（貼ると文字だけになります）";
+
+thread_local! {
+    /// 書式つきの写し。画面は1本のスレッドなので、どの窓の文書へも貼れる。
+    static CLIP: std::cell::RefCell<Option<Clip>> = const { std::cell::RefCell::new(None) };
+}
+
 /// 本文でだけできる操作を、セルの中で断るときの一言。
 pub const IN_CELL: &str = "表のセルの中では使えません";
 
@@ -144,6 +154,8 @@ pub struct TextInput {
     pub notice: Option<String>,
     /// 変換中の文字（IME）の範囲 `(始め, 終わり)`。同じ段落の中だけ。
     marked: Option<(Pos, Pos)>,
+    /// 複数のセルを選んだときの、もう一方の角 `(行, セル)`。一方の角は `cell`。
+    cell_end: Option<(usize, usize)>,
     /// 何も選ばずに選んだ、次に打つ文字の書式。キャレットを動かすと忘れる。
     pending: Option<Run>,
     /// 変換中の文字に付けた書式（`pending` から移す）。
@@ -151,8 +163,6 @@ pub struct TextInput {
     typing: Option<Typing>,
     /// 最後の変更が打った文字の挿入なら、そのときの `rev`（元に戻して入れ直してよい目印）。
     typed_rev: Option<u64>,
-    /// 最後にコピー・切り取りした書式つきの断片（OS には文字だけ渡すため）。
-    clip: Option<Clip>,
     /// 文書が変わるたびに増える（画面の組み直しをいつするかの目印）。
     pub rev: u64,
     /// 変更履歴を記録中なら作成者名（編集のたびに現在時刻で `set_tracking` を呼び直す、WR-M4-2b）。
@@ -235,16 +245,30 @@ impl TextInput {
             marked: None,
             pending: None,
             marked_like: None,
+            cell_end: None,
             typing: None,
             typed_rev: None,
-            clip: None,
             rev: 0,
             track: None,
         }
+        .resume_tracking()
+    }
+
+    /// 文書の「変更を記録」がオンなら、開いた時から記録する。
+    fn resume_tracking(mut self) -> Self {
+        if self.editor.document().track_revisions {
+            self.set_tracking(Some(""));
+        }
+        self
     }
 
     /// 変更履歴の記録を始める（`Some(作成者名)`）・止める（`None`）。
     pub fn set_tracking(&mut self, author: Option<&str>) {
+        let on = author.is_some();
+        if self.editor.document().track_revisions != on {
+            self.editor.set_track_revisions(on);
+            self.rev += 1;
+        }
         self.track = author.map(String::from);
         match author {
             Some(_) => self.stamp(),
@@ -277,7 +301,98 @@ impl TextInput {
     }
 
     pub fn has_selection(&self) -> bool {
-        self.anchor != self.head
+        self.anchor != self.head || self.cell_end.is_some()
+    }
+
+    /// ドラッグが同じ表の別のセルへ行った（`None` は元のセルへ戻った）。
+    pub fn set_cell_end(&mut self, end: Option<(usize, usize)>) {
+        self.forget_typing();
+        self.marked = None;
+        self.cell_end = end.filter(|&e| self.cell.is_some_and(|at| (at.row, at.cell) != e));
+    }
+
+    /// 選んでいる複数のセル（1つだけなら空）。角の2つを含む四角の中の、結合で隠れていないセル。
+    pub fn picked_cells(&self) -> Vec<CellAt> {
+        let (Some(at), Some((row, cell))) = (self.cell, self.cell_end) else {
+            return vec![];
+        };
+        let doc = self.editor.document();
+        let Some(Block::Table(t)) = doc.body.get(at.block) else {
+            return vec![];
+        };
+        let (rows, cells) = (
+            at.row.min(row)..=at.row.max(row),
+            at.cell.min(cell)..=at.cell.max(cell),
+        );
+        rows.flat_map(|row| {
+            cells.clone().map(move |cell| CellAt {
+                block: at.block,
+                row,
+                cell,
+            })
+        })
+        .filter(|c| c.blocks(doc).is_some() && t.merge_head(c.row, c.cell) == (c.row, c.cell))
+        .collect()
+    }
+
+    /// 選んでいるセルの、全部の中身の範囲。
+    fn picked_ranges(&self) -> Vec<(CellAt, Pos, Pos)> {
+        let doc = self.editor.document();
+        self.picked_cells()
+            .into_iter()
+            .filter_map(|at| {
+                let (from, to) = cell_range(at.blocks(doc)?);
+                Some((at, from, to))
+            })
+            .collect()
+    }
+
+    /// 選んでいるセルの1つずつを行き先にして `f` を行う（まとめて1回で戻る）。
+    fn each_picked(&mut self, mut f: impl FnMut(&mut Self)) {
+        let saved = (self.cell, self.anchor, self.head, self.cell_end.take());
+        self.cell_end = saved.3;
+        let ranges = self.picked_ranges();
+        self.cell_end = None;
+        self.editor.begin_group();
+        for (at, from, to) in ranges {
+            (self.cell, self.anchor, self.head) = (Some(at), from, to);
+            f(self);
+        }
+        self.editor.end_group();
+        (self.cell, self.anchor, self.head, self.cell_end) = saved;
+    }
+
+    /// 選んでいるセルの中身を消す。
+    fn clear_picked(&mut self) {
+        self.each_picked(|t| {
+            if t.anchor != t.head {
+                t.delete_selection();
+            }
+        });
+    }
+
+    /// 選んでいるセルの文字（列はタブ、行は改行。他の表計算と同じ形）。
+    fn picked_text(&self) -> String {
+        let doc = self.editor.document();
+        let mut rows: Vec<(usize, Vec<String>)> = vec![];
+        for at in self.picked_cells() {
+            let text = |b: &Block| match b {
+                Block::Paragraph(p) => Some(p.runs.iter().map(|r| r.text.as_str()).collect()),
+                _ => None,
+            };
+            let paras: Vec<String> = at
+                .blocks(doc)
+                .into_iter()
+                .flatten()
+                .filter_map(text)
+                .collect();
+            match rows.last_mut().filter(|r| r.0 == at.row) {
+                Some(r) => r.1.push(paras.join(" ")),
+                None => rows.push((at.row, vec![paras.join(" ")])),
+            }
+        }
+        let lines: Vec<String> = rows.iter().map(|r| r.1.join("\t")).collect();
+        lines.join("\n")
     }
 
     pub fn selection(&self) -> (Pos, Pos) {
@@ -408,6 +523,33 @@ impl TextInput {
     }
 
     fn do_edit(&mut self, e: Edit) -> bool {
+        // 複数のセルを選んでいれば、書式は全部のセルの中身に当てる。
+        let ranges = self.picked_ranges();
+        let format = matches!(
+            e,
+            Edit::SetRunFormat { .. }
+                | Edit::SetRunStyle { .. }
+                | Edit::SetRunEffects { .. }
+                | Edit::SetAlign { .. }
+        );
+        if format && !ranges.is_empty() {
+            return self.run(|ed, _| {
+                ed.begin_group();
+                let done = ranges.into_iter().try_for_each(|(at, a, b)| {
+                    let mut e = e.clone();
+                    if let Edit::SetRunFormat { from, to, .. }
+                    | Edit::SetRunStyle { from, to, .. }
+                    | Edit::SetRunEffects { from, to, .. }
+                    | Edit::SetAlign { from, to, .. } = &mut e
+                    {
+                        (*from, *to) = (a, b);
+                    }
+                    ed.apply_in_cell(at, e)
+                });
+                ed.end_group();
+                done
+            });
+        }
         self.run(|ed, cell| match cell {
             Some(at) => ed.apply_in_cell(at, e),
             None => ed.apply(e),
@@ -418,11 +560,20 @@ impl TextInput {
     /// セルの中では、`f` にセルの中身だけを本文にした `Editor` を渡す。
     pub fn edit_selection(
         &mut self,
-        f: impl FnOnce(&mut Editor, usize, usize) -> Result<(), EditError>,
+        f: impl FnOnce(&mut Editor, usize, usize) -> Result<(), EditError> + Clone,
     ) -> bool {
         let (from, to) = self.selection();
+        let ranges = self.picked_ranges();
         let ok = self.allowed()
             && self.run(|ed, cell| match cell {
+                Some(_) if !ranges.is_empty() => {
+                    ed.begin_group();
+                    let done = ranges.into_iter().try_for_each(|(at, a, b)| {
+                        edit_cell_blocks(ed, at, |e| f.clone()(e, a.block, b.block))
+                    });
+                    ed.end_group();
+                    done
+                }
                 Some(at) => edit_cell_blocks(ed, at, |e| f(e, from.block, to.block)),
                 None => f(ed, from.block, to.block),
             });
@@ -435,11 +586,27 @@ impl TextInput {
     /// 選択を使わない、文書全体への操作（表の行と列・ページ設定・承諾など）。セルの中でも行える。
     pub fn edit_document(&mut self, f: impl FnOnce(&mut Editor) -> Result<(), EditError>) -> bool {
         let before = self.editor.document().body.len();
+        let picked = self.has_selection().then(|| self.selected_texts());
         let ok = self.allowed() && self.run(|ed, _| f(ed));
         if ok {
             self.settle(before);
+            // 選んでいた所の文字が変わったら（置換など）、古い番号の選択は残さない（打つと別の字が消える）。
+            if picked.is_some_and(|p| p != self.selected_texts()) {
+                self.put(self.selection().0);
+            }
         }
         ok
+    }
+
+    /// 選択にかかる段落の文字（段落でないブロックは空）。
+    fn selected_texts(&self) -> Vec<String> {
+        let (from, to) = self.selection();
+        let text = |b: &Block| match b {
+            Block::Paragraph(p) => p.runs.iter().map(|r| r.text.as_str()).collect(),
+            _ => String::new(),
+        };
+        let blocks = self.blocks().get(from.block..=to.block);
+        blocks.unwrap_or_default().iter().map(text).collect()
     }
 
     /// 本文の位置が要る操作（表・画像・脚注・目次を入れるなど）。`f` に選択の本文での範囲を渡す。
@@ -494,6 +661,7 @@ impl TextInput {
 
     /// 次に打つ文字の書式と、続けて打っている文字のまとまりを終える。
     fn forget_typing(&mut self) {
+        self.cell_end = None;
         self.pending = None;
         self.typing = None;
         self.picture = None;
@@ -548,7 +716,18 @@ impl TextInput {
         if matches!(key, Key::Backspace | Key::Delete) && self.delete_picked() {
             return;
         }
+        if matches!(key, Key::Backspace | Key::Delete) && self.cell_end.is_some() {
+            if self.allowed() {
+                self.clear_picked();
+            }
+            return;
+        }
+        // Enter は、選んであった書式を次の段落へ持って行く。
+        let chosen = self.pending.clone();
         self.forget_typing();
+        if key == Key::Enter {
+            self.pending = chosen;
+        }
         match key {
             Key::Backspace | Key::Delete | Key::Enter => {
                 if self.allowed() {
@@ -953,7 +1132,12 @@ impl TextInput {
 
     fn split(&mut self) {
         let h = self.head;
-        let done = if self.ends_heading() {
+        let heading = self.ends_heading();
+        // 書体・大きさ・色・太字は次の段落へ続ける（見出しの次は標準に戻る）。
+        // shortcut: 空の段落の書式は保存されず、キャレットを移すと忘れる。
+        let like = (!heading).then(|| self.next_run());
+        self.pending = None;
+        let done = if heading {
             self.edit_selection(|e, _, b| {
                 e.apply(Edit::Replace {
                     at: b + 1,
@@ -969,6 +1153,9 @@ impl TextInput {
                 block: h.block + 1,
                 offset: 0,
             });
+            if self.len(h.block + 1) == 0 {
+                self.pending = like.filter(|l| *l != Run::default());
+            }
         }
     }
 
@@ -1031,6 +1218,7 @@ impl TextInput {
                 runs: vec![run].into(),
                 ..Default::default()
             }],
+            ..Default::default()
         };
         self.run(|ed, cell| match cell {
             Some(at) => ed.paste_in_cell(at, pos, &clip),
@@ -1069,12 +1257,15 @@ impl TextInput {
         if !self.allowed() {
             return;
         }
+        self.cell_end = None;
         let like = if self.is_composing() {
             self.drop_marked()
-        } else if self.delete_selection() {
-            self.pending.take()
         } else {
-            return;
+            let like = self.selected_like();
+            if !self.delete_selection() {
+                return;
+            }
+            self.pending.take().or_else(|| self.differing(like))
         };
         self.typing = None;
         let text: String = norm(text).replace('\n', "");
@@ -1090,14 +1281,16 @@ impl TextInput {
     /// 打った文字・変換の確定（`text` があればそれに置き換える）。続けて打った文字は1歩で戻り、変換の確定は
     /// それだけで1歩。
     pub fn commit(&mut self, text: &str) {
+        self.cell_end = None;
         let composed = self.is_composing();
         let like = if composed {
             self.drop_marked()
         } else if self.has_selection() {
+            let like = self.selected_like();
             if !self.delete_selection() {
                 return;
             }
-            None
+            self.differing(like)
         } else {
             self.pending.take()
         };
@@ -1159,43 +1352,35 @@ impl TextInput {
 
     fn history(&mut self, f: impl FnOnce(&mut Editor) -> bool) {
         self.forget_typing();
-        let before = self.editor.document().body.len();
-        let (cell, head) = (self.cell, self.head);
-        let tail: String = self.head_para_text().chars().skip(head.offset).collect();
-        let rest = self
-            .blocks()
-            .get(head.block + 1..)
-            .unwrap_or_default()
-            .to_vec();
-        if f(&mut self.editor) {
-            self.rev += 1;
-            self.settle(before);
-            // キャレットより後ろが変わっていなければ、後ろの文字に付いて動かす（改行・打った文字が戻った所へ）。
-            if let Some(to) = self.before_tail(&tail, &rest).filter(|&to| to != head)
-                && self.cell == cell
-            {
-                self.put(to);
-            }
+        let old = self.editor.document().body.clone();
+        if !f(&mut self.editor) {
+            return;
         }
-    }
-
-    /// 後ろが、段落の残り `tail` とその後のブロック `rest` になる位置。無ければ `None`。
-    fn before_tail(&self, tail: &str, rest: &[Block]) -> Option<Pos> {
-        let blocks = self.blocks();
-        let block = blocks.len().checked_sub(rest.len() + 1)?;
-        let Some(Block::Paragraph(p)) = blocks.get(block) else {
-            return None;
+        self.rev += 1;
+        self.settle(old.len());
+        // キャレット（と画面）は変わった所へ。本文の外（ヘッダーなど）の変化では動かさない。
+        let Some(c) = changed_at(&old, &self.editor.document().body) else {
+            return;
         };
-        let text: String = p.runs.iter().map(|r| r.text.as_str()).collect();
-        let same = blocks.get(block + 1..) == Some(rest);
-        let offset = text.strip_suffix(tail).filter(|_| same)?.chars().count();
-        Some(Pos { block, offset })
+        let here = self.cell == c.cell && (c.pos.block..c.end).contains(&self.head.block);
+        if c.text || !here {
+            self.cell = c.cell;
+            self.put(c.pos);
+            self.fix_caret();
+        }
     }
 
     /// 元に戻したあとなどに、キャレットが行き先の外に出ないように寄せる。
     /// セルが無くなっていれば表の外へ出る。
     fn fix_caret(&mut self) {
         self.marked = None;
+        // 表の形が変わって角のセルが無くなれば、複数の選択は解く。
+        if self.cell_end.is_some_and(|(row, cell)| {
+            let at = self.cell.map(|c| CellAt { row, cell, ..c });
+            at.is_none_or(|c| c.blocks(self.editor.document()).is_none())
+        }) {
+            self.cell_end = None;
+        }
         if let Some(at) = self.cell {
             let doc = self.editor.document();
             let sel = TableSel {
@@ -1296,6 +1481,13 @@ impl TextInput {
     }
 
     fn selected_all(&self, f: impl Fn(&ppew_wml::model::Run) -> bool) -> bool {
+        let ranges = self.picked_ranges();
+        if !ranges.is_empty() {
+            return ranges.into_iter().all(|(at, from, to)| {
+                let formats = self.editor.copy_formats_in_cell(at, from, to);
+                formats.is_ok_and(|c| c.paras.iter().flat_map(|p| &p.runs).all(&f))
+            });
+        }
         let (from, to) = self.selection();
         let formats = match self.cell {
             Some(at) => self.editor.copy_formats_in_cell(at, from, to),
@@ -1322,8 +1514,13 @@ impl TextInput {
         if let Some(r) = &self.pending {
             return r.clone();
         }
-        let r = match self.blocks().get(self.head.block) {
-            Some(Block::Paragraph(p)) => toolbar_state::run_at(&p.runs, self.head.offset),
+        self.format_before(self.head)
+    }
+
+    /// `pos` の直前の文字の、文字の書式。
+    fn format_before(&self, pos: Pos) -> Run {
+        let r = match self.blocks().get(pos.block) {
+            Some(Block::Paragraph(p)) => toolbar_state::run_at(&p.runs, pos.offset),
             _ => None,
         };
         r.map_or_else(Run::default, |r| Run {
@@ -1337,6 +1534,22 @@ impl TextInput {
             color: r.color.clone(),
             ..Default::default()
         })
+    }
+
+    /// 選択の最初の文字の書式（上から打つ字に引き継ぐ）。段落の末尾から始まる選択は `None`。
+    fn selected_like(&self) -> Option<Run> {
+        let (from, _) = self.selection();
+        (from.offset < self.len(from.block)).then(|| {
+            self.format_before(Pos {
+                offset: from.offset + 1,
+                ..from
+            })
+        })
+    }
+
+    /// 消した後にそのまま打つと付く書式と違うときだけ返す。
+    fn differing(&self, like: Option<Run>) -> Option<Run> {
+        like.filter(|l| *l != self.format_before(self.head))
     }
 
     /// 何も選んでいないときの書式: 次に打つ文字の分として覚える（変換中は変えない）。
@@ -1391,6 +1604,18 @@ impl TextInput {
 
     /// 選択の全部の文字に掛かっている飾り（読めなければ何も無い扱い）。
     pub fn effects(&self) -> RunEffects {
+        let ranges = self.picked_ranges();
+        let of = |(at, from, to)| {
+            let e = self.editor.run_effects_in_cell(at, from, to);
+            e.unwrap_or_default()
+        };
+        if let Some(all) = ranges.into_iter().map(of).reduce(|a, b| RunEffects {
+            underline: a.underline && b.underline,
+            strike: a.strike && b.strike,
+            vert_align: a.vert_align.filter(|_| a.vert_align == b.vert_align),
+        }) {
+            return all;
+        }
         let (from, to) = self.selection();
         match self.cell {
             Some(at) => self.editor.run_effects_in_cell(at, from, to),
@@ -1483,6 +1708,9 @@ impl TextInput {
         if !self.allowed() || (matches!(what, Para::PageBreakBefore(_)) && self.refuse_in_cell()) {
             return;
         }
+        if self.cell_end.is_some() {
+            return self.each_picked(|t| t.set_para(what));
+        }
         let (from, to) = self.selection();
         for b in from.block..=to.block {
             let Some(Block::Paragraph(Paragraph { props, .. })) = self.blocks().get(b) else {
@@ -1513,10 +1741,17 @@ impl TextInput {
         if !self.has_selection() {
             return None;
         }
+        if self.cell_end.is_some() {
+            CLIP.set(None);
+            return Some(self.picked_text());
+        }
         match self.copy_range() {
             Ok(c) => {
                 let t = c.plain_text();
-                self.clip = Some(c);
+                if c.section_break {
+                    self.notice = Some(SECTION_NOT_COPIED.to_string());
+                }
+                CLIP.set(Some(c));
                 Some(t)
             }
             Err(e) => {
@@ -1530,6 +1765,11 @@ impl TextInput {
         if !self.allowed() {
             return None;
         }
+        if self.cell_end.is_some() {
+            let t = self.copy();
+            self.clear_picked();
+            return t;
+        }
         if self.delete_picked() {
             self.notice = Some(CUT_PICTURE.to_string());
             return None;
@@ -1538,6 +1778,10 @@ impl TextInput {
         // コピーは表を文字にするので、切り取ると貼り戻せない。
         if self.crosses_object(from.block, to.block) {
             self.notice = Some(CUT_TABLE.to_string());
+            return None;
+        }
+        if self.copy_range().is_ok_and(|c| c.section_break) {
+            self.notice = Some(CUT_SECTION.to_string());
             return None;
         }
         let t = self.copy()?;
@@ -1559,9 +1803,8 @@ impl TextInput {
         if !self.allowed() || !self.delete_selection() {
             return;
         }
-        let clip = self
-            .clip
-            .clone()
+        let clip = CLIP
+            .with_borrow(Clone::clone)
             .filter(|c| !plain_only && c.plain_text() == text);
         let Some(c) = clip else {
             if !plain_only && self.cell.is_none() && self.paste_table(text) {
@@ -1610,6 +1853,28 @@ impl TextInput {
                 offset: 0,
             });
         }
+    }
+
+    /// クリップボードの画像を入れる（選択があれば置き換える）。入れられなければ理由を知らせる。
+    pub fn paste_image(&mut self, data: Vec<u8>) {
+        self.forget_typing();
+        if !self.allowed() || self.refuse_in_cell() {
+            return;
+        }
+        let img = match ppew_core::image::check_image(data) {
+            Ok(img) => img,
+            Err(why) => {
+                self.notice = Some(why.to_string());
+                return;
+            }
+        };
+        if !self.delete_selection() {
+            return;
+        }
+        let (cx, cy) = crate::image_ui::fit_emu(img.pixels.0, img.pixels.1);
+        let at = self.head;
+        let list = vec![(img.ext.to_string(), img.data.to_vec(), cx, cy)];
+        self.edit_body(|e, _, _| e.insert_images(at, list));
     }
 
     /// タブ区切りの表の形の文字なら、今の段落の後ろに表として足して `true`。
@@ -1748,6 +2013,106 @@ mod tests {
     }
 
     #[test]
+    fn undo_and_redo_move_the_caret_to_the_change() {
+        let mut t = blank();
+        t.commit("one\ntwo\nthree");
+        let at = |block, offset| Pos { block, offset };
+        t.select(at(0, 3), at(0, 3));
+        t.commit("!");
+        t.select(at(2, 5), at(2, 5));
+        t.undo();
+        assert_eq!(t.head(), at(0, 3));
+        t.select(at(2, 5), at(2, 5));
+        t.redo();
+        assert_eq!(t.head(), at(0, 4));
+    }
+
+    #[test]
+    fn replacing_elsewhere_drops_a_selection_whose_text_moved() {
+        let mut t = blank();
+        t.commit("abcabc");
+        let at = |offset| Pos { block: 0, offset };
+        t.select(at(3), at(6));
+        assert!(t.edit_document(|e| { e.replace_all("abc", "z", &Default::default()).map(drop) }));
+        assert!(!t.has_selection());
+    }
+
+    #[test]
+    fn a_clipboard_image_is_inserted_or_explained() {
+        let mut t = blank();
+        t.paste_image(b"not an image".to_vec());
+        assert!(t.notice.is_some());
+        // 縦長（10x20）の PNG のヘッダ。
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend([0, 0, 0, 10, 0, 0, 0, 20, 8, 2, 0, 0, 0]);
+        t.clear_notice();
+        t.paste_image(png);
+        let sizes: Vec<_> = t
+            .editor()
+            .document()
+            .body
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .flat_map(|p| p.runs.iter().filter_map(|r| r.new_image.as_ref()))
+            .map(|i| i.cx < i.cy)
+            .collect();
+        assert_eq!(sizes, [true]);
+    }
+
+    #[test]
+    fn a_copy_pastes_with_its_format_into_another_document() {
+        let (mut a, mut b) = (blank(), blank());
+        a.toggle(true);
+        a.commit("bold");
+        a.key(Key::Home, true);
+        let text = a.copy().expect("copy");
+        b.paste(Some(&text), false);
+        let Block::Paragraph(p) = &b.blocks()[0] else {
+            panic!()
+        };
+        assert!(p.runs.iter().all(|r| r.bold) && b.text() == "bold");
+    }
+
+    #[test]
+    fn enter_carries_the_format_to_the_next_paragraph() {
+        let mut t = blank();
+        t.toggle(true);
+        t.set_run_style(&Choice::Size(Some(40)));
+        t.commit("a");
+        t.key(Key::Enter, false);
+        t.key(Key::Enter, false);
+        t.commit("b");
+        let Block::Paragraph(p) = &t.blocks()[2] else {
+            panic!()
+        };
+        assert_eq!((p.runs[0].bold, p.runs[0].size), (true, Some(40)));
+    }
+
+    #[test]
+    fn typing_over_a_selection_keeps_its_format() {
+        let mut t = blank();
+        t.commit("a");
+        t.toggle(true);
+        t.commit("bc");
+        let at = |offset| Pos { block: 0, offset };
+        for compose in [false, true] {
+            t.select(at(1), at(3));
+            if compose {
+                t.set_marked("か");
+            }
+            t.commit("de");
+            let Block::Paragraph(p) = &t.blocks()[0] else {
+                panic!()
+            };
+            let bold: String = p.runs.iter().filter(|r| r.bold).map(|r| &*r.text).collect();
+            assert_eq!(bold, "de");
+        }
+    }
+
+    #[test]
     fn format_chosen_without_a_selection_applies_to_the_next_typing() {
         let mut t = blank();
         let runs = |t: &TextInput| match &t.editor().document().body[0] {
@@ -1858,7 +2223,7 @@ mod tests {
         assert_eq!(at(&t), (0, 2));
         t.undo();
         assert_eq!(at(&t), (1, 0));
-        // 離れた所の変更を戻しても、キャレットは動かさない。
+        // 離れた所の変更を戻すと、キャレットはその変わった所へ行く。
         t.click(
             Pos {
                 block: 2,
@@ -1875,7 +2240,7 @@ mod tests {
             false,
         );
         t.undo();
-        assert_eq!((t.text().as_str(), at(&t)), ("あい\nうえ\n次", (0, 2)));
+        assert_eq!((t.text().as_str(), at(&t)), ("あい\nうえ\n次", (2, 1)));
     }
 
     #[test]

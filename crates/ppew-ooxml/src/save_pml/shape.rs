@@ -1504,6 +1504,14 @@ impl Writer<'_> {
             let u = if want.underline { "sng" } else { "none" };
             r.set("u", Some(u.to_owned()));
         }
+        // 指定の無い既定値は書かない（写し元があるときだけ打ち消しを書く）
+        if differs(&|t| t.strike == want.strike) && (t.is_some() || want.strike) {
+            let v = if want.strike { "sngStrike" } else { "noStrike" };
+            r.set("strike", Some(v.to_owned()));
+        }
+        if differs(&|t| t.baseline == want.baseline) && (t.is_some() || want.baseline != 0) {
+            r.set("baseline", Some(want.baseline.to_string()));
+        }
         if differs(&|t| t.color == want.color) {
             r.put(FILLS, Some(solid(want.color)), RPR_ORDER);
         }

@@ -15,6 +15,15 @@ use ppew_ui::theme;
 use super::Reject;
 use crate::{Field, PdfApp, State, page_geom, reader_mode, view_mode};
 
+/// 欄の中の1行の高さ。1行の欄は枠の内側いっぱい（保存の見た目と同じ上下の中央）、複数行は字の 1.2 倍。
+fn line_px(multiline: bool, font: f32, box_h: f32) -> f32 {
+    if multiline {
+        font * 1.2
+    } else {
+        (box_h - 2.0).max(0.0)
+    }
+}
+
 impl PdfApp {
     fn form_mode(&self) -> reader_mode::Mode {
         self.edit_mode()
@@ -372,6 +381,8 @@ impl PdfApp {
                         .bg(bg)
                         .text_color(gpui::black())
                         .text_size(px(font))
+                        // 行の高さを欄に合わせる（既定のままだと低い欄で字が下にずれて切れる）。
+                        .line_height(px(line_px(f.multiline, font, bh)))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |app, _, window, cx| {
@@ -512,5 +523,14 @@ impl PdfApp {
                 )
             }),
         )
+    }
+}
+
+#[cfg(test)]
+mod line_tests {
+    #[test]
+    fn line_height_follows_the_box() {
+        assert_eq!(super::line_px(false, 6.6, 11.0), 9.0);
+        assert_eq!(super::line_px(true, 10.0, 80.0), 12.0);
     }
 }

@@ -17,9 +17,11 @@ use ppew_core::model::Color;
 
 use crate::cell_edit::CellAt;
 use crate::fields::{substitute, value_at};
+use crate::model::HIGHLIGHTS;
 use crate::model::{
-    Align, Block as DocBlock, Document, Face, Field, FieldMark, HeaderFooter, HeaderFooterKind,
-    HeaderFooterScope, Paragraph, Run, Section, SectionBreak, Style, Table, VertAlign, Wrap,
+    Align, Block as DocBlock, Border, Document, Face, Field, FieldMark, HeaderFooter,
+    HeaderFooterKind, HeaderFooterScope, ParaBorders, ParaProps, Paragraph, Run, Section,
+    SectionBreak, Style, Table, VertAlign, Wrap,
 };
 use crate::notes::display_numbers;
 use crate::pagination::{
@@ -89,6 +91,8 @@ pub struct BodyLayout {
     note_marks: Vec<(usize, usize, f32, GlyphLayout)>,
     /// `glyphs` と同じ並び。下線・取り消し線・画像の代わりの文字のある段落だけ、本文のバイトごとの指定。
     pub decorations: Vec<Option<Vec<Decoration>>>,
+    /// `glyphs` と同じ並び（足りない分は `None`）。罫線のある段落だけ。
+    borders: Vec<Option<Box<ParaBorders>>>,
     pub notes: Vec<Note>,
     /// `notes` と同じ並びの脚注の本文。
     pub note_glyphs: Vec<GlyphLayout>,
@@ -455,6 +459,7 @@ fn layout_pass(
     fonts.vertical = vertical;
     let (mut blocks, mut glyphs, mut marks) = (vec![], vec![], vec![]);
     let mut decorations = vec![];
+    let mut borders = vec![];
     let mut labels = vec![];
     let mut tables = vec![];
     let mut pictures = vec![];
@@ -568,6 +573,9 @@ fn layout_pass(
                 labels.push(label);
                 decorations.resize(glyphs.len(), None);
                 decorations.push(decoration_bytes(&runs));
+                let b = para_props(doc, p, st.as_ref(), None).borders;
+                borders.resize(glyphs.len(), None);
+                borders.push(b);
                 let para = blocks.len();
                 blocks.push(Block::Para(l.para.clone()));
                 glyphs.push(Some(l));
@@ -683,6 +691,7 @@ fn layout_pass(
         tables,
         pictures,
         decorations,
+        borders,
         notes,
         note_glyphs,
         note_marks,
@@ -1159,11 +1168,34 @@ fn layout_para(
 
 /// 段落の書式に、文書の既定のタブ間隔を足す。
 fn para_fmt(doc: &Document, p: &Paragraph, st: Option<&Style>) -> ParaFormat {
-    let mut fmt = p.para_format(st);
+    para_fmt_in(doc, p, st, None)
+}
+
+/// 直接の指定 → 段落スタイル → 表スタイル（`table`）→ 文書の既定の順。
+fn para_fmt_in(
+    doc: &Document,
+    p: &Paragraph,
+    st: Option<&Style>,
+    table: Option<&Style>,
+) -> ParaFormat {
+    let mut merged = p.clone();
+    merged.props = para_props(doc, p, st, table);
+    let mut fmt = merged.para_format(None);
     if let Some(t) = doc.default_tab_stop.filter(|&t| t > 0) {
         fmt.default_tab = t as f32 / 20.0;
     }
     fmt
+}
+
+fn para_props(
+    doc: &Document,
+    p: &Paragraph,
+    st: Option<&Style>,
+    table: Option<&Style>,
+) -> ParaProps {
+    let none = ParaProps::default();
+    let of = |s: Option<&Style>| s.map_or(none.clone(), |s| s.para.clone());
+    p.props.or(&of(st).or(&of(table).or(&doc.default_para)))
 }
 
 fn para_size(doc: &Document, st: Option<&Style>) -> f32 {
@@ -1231,10 +1263,11 @@ fn cell_para(
     width: f32,
     view: RevisionView,
     notes: &mut NoteCx,
+    table: Option<&Style>,
 ) -> (CellPara, Vec<GlyphLayout>) {
     let (runs, marks) = shown_runs(p, view);
     let st = doc.resolve_style(p.style_id.as_deref());
-    let mut fmt = para_fmt(doc, p, st.as_ref());
+    let mut fmt = para_fmt_in(doc, p, st.as_ref(), table);
     let size = para_size(doc, st.as_ref());
     let runs = faced(doc, st.as_ref(), runs);
     let label = para_label(fonts, doc, p, st.as_ref(), &runs, size, number, &mut fmt);
@@ -1300,6 +1333,10 @@ fn layout_table(
         })
         .collect();
     let merges = t.merge_map();
+    let style = l
+        .style
+        .as_deref()
+        .and_then(|id| doc.resolve_style(Some(id)));
     let fills: HashMap<_, _> = l.fills.iter().map(|f| ((f.0, f.1), &f.2)).collect();
     let mut rows = vec![];
     // shortcut: 縦に結合したセルの脚注は、結合の先頭の行のページに置く。
@@ -1347,8 +1384,17 @@ fn layout_table(
                     let number = (!nested)
                         .then(|| numbers.get(&(ri, ci, block)).cloned())
                         .flatten();
-                    let (mut para, found) =
-                        cell_para(fonts, doc, block, p, number, inner, view, notes);
+                    let (mut para, found) = cell_para(
+                        fonts,
+                        doc,
+                        block,
+                        p,
+                        number,
+                        inner,
+                        view,
+                        notes,
+                        style.as_ref(),
+                    );
                     para.nested = nested;
                     row_notes.extend(found.into_iter().map(|gl| (ri, gl)));
                     para
@@ -1580,6 +1626,9 @@ fn table_items(
                 if let Some(m) = mark.lines.first() {
                     push_line(out, m, l.x + x, l.top + lg.baseline - m.baseline);
                 }
+            }
+            if let (Some(deco), Some(r)) = (&p.decorations, p.gl.para.ranges.get(l.line)) {
+                push_highlights(out, lg, r.start, deco, (l.x, l.top, l.height));
             }
             push_line(out, lg, l.x, l.top);
             let Some(r) = p.gl.para.ranges.get(l.line) else {
@@ -2098,6 +2147,42 @@ fn push_vertical(
     }
 }
 
+/// 段落の罫線。`ends` は段落の先頭・末尾がこのページにあるか。
+/// shortcut: 同じ罫線の段落が続いても1つの枠にまとめず、罫線の分の高さも取らない。
+fn border_items(
+    b: &ParaBorders,
+    (left, top, right, bottom): (f32, f32, f32, f32),
+    ends: (bool, bool),
+    out: &mut Vec<DisplayItem>,
+) {
+    let mut line = |side: &Option<(Border, u32)>, from: (f32, f32), to: (f32, f32)| {
+        if let Some((b, _)) = side.as_ref().filter(|s| s.0.width > 0) {
+            out.push(DisplayItem::Stroke {
+                path: Path(vec![
+                    PathEl::MoveTo(Point {
+                        x: from.0,
+                        y: from.1,
+                    }),
+                    PathEl::LineTo(Point { x: to.0, y: to.1 }),
+                ]),
+                paint: Paint::Solid(parse_color(&b.color).unwrap_or(Color::BLACK)),
+                width: b.width as f32 / 8.0,
+            });
+        }
+    };
+    let gap = |side: &Option<(Border, u32)>| side.as_ref().map_or(0.0, |s| s.1 as f32);
+    let (l, r) = (left - gap(&b.left), right + gap(&b.right));
+    let (t, u) = (top - gap(&b.top), bottom + gap(&b.bottom));
+    if ends.0 {
+        line(&b.top, (l, t), (r, t));
+    }
+    if ends.1 {
+        line(&b.bottom, (l, u), (r, u));
+    }
+    line(&b.left, (l, t), (l, u));
+    line(&b.right, (r, t), (r, u));
+}
+
 fn column_items(
     body: &BodyLayout,
     g: &PageGeometry,
@@ -2147,6 +2232,19 @@ fn column_items(
             // 本文の1行目とベースラインをそろえる。
             push_line(out, lg, x0 + lx, line_top + first.baseline - lg.baseline);
         }
+        if let Some(Some(b)) = body.borders.get(*block) {
+            let height: f32 = gl
+                .para
+                .heights
+                .get(lines.clone())
+                .into_iter()
+                .flatten()
+                .sum();
+            let left = x0 + gl.para.fmt.indent_left;
+            let right = x0 + g.column_width() - gl.para.fmt.indent_right;
+            let ends = (lines.start == 0, lines.end >= gl.lines.len());
+            border_items(b, (left, line_top, right, line_top + height), ends, out);
+        }
         for j in lines.clone() {
             if let Some(lg) = gl.lines.get(j) {
                 let x = x0 + gl.para.fmt.indent_left;
@@ -2155,6 +2253,12 @@ fn column_items(
                     if let Some(m) = mark.lines.first() {
                         push_line(out, m, x + nx, line_top + lg.baseline - m.baseline);
                     }
+                }
+                if let (Some(Some(deco)), Some(r)) =
+                    (body.decorations.get(*block), gl.para.ranges.get(j))
+                {
+                    let at = (x, line_top, gl.para.heights[j]);
+                    push_highlights(out, lg, r.start, deco, at);
                 }
                 push_line(out, lg, x, line_top);
                 if let (Some(Some(deco)), Some(r)) =
@@ -2213,6 +2317,8 @@ pub struct Decoration {
     strike: bool,
     /// Markdown の画像の代わりの文字（枠で囲む）。
     image: bool,
+    /// 蛍光ペンの名前。
+    highlight: Option<&'static str>,
 }
 
 fn decoration_bytes(runs: &[Run]) -> Option<Vec<Decoration>> {
@@ -2220,6 +2326,7 @@ fn decoration_bytes(runs: &[Run]) -> Option<Vec<Decoration>> {
         underline: r.underline,
         strike: r.strike,
         image: r.md_link.as_ref().is_some_and(|l| l.image),
+        highlight: r.highlight,
     };
     runs.iter()
         .any(|r| of(r) != Decoration::default())
@@ -2228,6 +2335,40 @@ fn decoration_bytes(runs: &[Run]) -> Option<Vec<Decoration>> {
                 .flat_map(|r| std::iter::repeat_n(of(r), r.text.len()))
                 .collect()
         })
+}
+
+/// 蛍光ペンの下地。字より先に積む（PDF にも出る `Fill`）。
+/// shortcut: 縦書き・脚注・ヘッダーは出さない。
+fn push_highlights(
+    out: &mut Vec<DisplayItem>,
+    line: &LineGlyphs,
+    line_start: usize,
+    deco: &[Decoration],
+    (x, top, height): (f32, f32, f32),
+) {
+    let mut at = line_start;
+    for r in &line.runs {
+        let mut spans: Vec<(&str, f32, f32)> = vec![];
+        for g in &r.glyphs {
+            let Some(name) = deco.get(at + g.text_range.start).and_then(|d| d.highlight) else {
+                continue;
+            };
+            match spans.last_mut() {
+                Some(s) if s.0 == name && (g.x - s.2).abs() < 0.5 => s.2 = g.x + g.advance,
+                _ => spans.push((name, g.x, g.x + g.advance)),
+            }
+        }
+        for (name, x0, x1) in spans {
+            let color = HIGHLIGHTS.iter().find(|h| h.0 == name);
+            if let Some(color) = color.and_then(|h| parse_color(h.1)) {
+                out.push(DisplayItem::Fill {
+                    path: rect(x + x0, top, x1 - x0, height),
+                    paint: Paint::Solid(color),
+                });
+            }
+        }
+        at += r.text.len();
+    }
 }
 
 /// 文字の下線・取り消し線（色は文字色）と、画像の代わりの文字の枠。

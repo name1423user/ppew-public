@@ -189,3 +189,36 @@ fn viewer_fast_scroll_cancels_and_waits() {
     v.note_wheel(-500.0, t3);
     assert_eq!(v.settle_left(t3), Some(SCROLL_SETTLE));
 }
+
+/// 大きさの違うページ・見開きの1ページ目は、開いた時も拡大した時も窓の真ん中に出る。
+#[test]
+fn viewer_keeps_pages_centered() {
+    let middle = |v: &Viewer, page: usize, vw: f32| {
+        let l = v.layout();
+        let b = l.boxes.iter().find(|b| b.page == page).unwrap();
+        let off = ((vw - l.width) / 2.0).max(0.0) - v.scroll.0;
+        off + b.x + b.w / 2.0 - vw / 2.0
+    };
+    let mut v = viewer(2);
+    v.doc.sizes[1] = (400.0, 200.0);
+    v.plan(100.0, 100.0, 1.0);
+    assert!(middle(&v, 0, 100.0).abs() < 1.0);
+    let mut v = viewer(3);
+    v.set_mode(ViewMode::Spread);
+    v.plan(100.0, 100.0, 1.0);
+    for _ in 0..5 {
+        v.set_zoom(vm::zoom_in(v.zoom));
+        v.plan(100.0, 100.0, 1.0);
+        assert!(middle(&v, 0, 100.0).abs() < 1.0);
+    }
+    v.fit_width(100.0);
+    v.plan(100.0, 100.0, 1.0);
+    assert!(middle(&v, 0, 100.0).abs() < 1.0);
+    // 自分で横に動かした後は、そこを保つ。
+    v.set_zoom(8.0);
+    v.plan(100.0, 100.0, 1.0);
+    let x = v.scroll.0;
+    v.scroll_by(30.0, 0.0);
+    v.plan(100.0, 100.0, 1.0);
+    assert_eq!(v.scroll.0, x + 30.0);
+}

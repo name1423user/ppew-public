@@ -224,6 +224,20 @@ fn category_chart(
         }
     };
 
+    // 分類名が重なるときは間引く（34）。長い名前が1つあるだけで全部消えないよう、幅は軸の 1/4 まで見る。
+    let need = if horizontal {
+        pt_size * 1.4
+    } else {
+        chart
+            .categories
+            .iter()
+            .map(|n| text_width(n, pt_size))
+            .fold(0.0, f32::max)
+            .min(cat_len / 4.0)
+    };
+    let every = ((need / band).ceil() as usize).max(1);
+    let room = band * every as f32;
+
     // 棒（既定の間隔 150%、重なり 0）と分類名
     let n_ser = chart.series.len();
     let slots = if stacked { 1 } else { n_ser.max(1) };
@@ -273,20 +287,26 @@ fn category_chart(
             }
         }
         let name = chart.categories.get(i).map_or("", String::as_str);
-        if !name.is_empty() {
+        if !name.is_empty() && i % every == 0 {
             let r = if horizontal {
-                (PAD, y1 - (i as f32 + 1.0) * band, side_w - 4.0, band)
-            } else if area {
-                (x0 + cat_pos(i) - band / 2.0, y1 + 2.0, band, label_h)
+                let mid = y1 - (i as f32 + 0.5) * band;
+                (PAD, mid - room / 2.0, side_w - 4.0, room)
             } else {
-                (x0 + i as f32 * band, y1 + 2.0, band, label_h)
+                let x = x0 + cat_pos(i) - room / 2.0;
+                // 間引いて枠を広げたときは、端がグラフの枠から出ないようにする
+                let x = if every > 1 {
+                    x.clamp(0.0, (w - room).max(0.0))
+                } else {
+                    x
+                };
+                (x, y1 + 2.0, room, label_h)
             };
             let align = if horizontal {
                 Align::Right
             } else {
                 Align::Center
             };
-            label(b, fonts, name, r, align, pt_size);
+            label(b, fonts, &shorten(name, r.2, pt_size), r, align, pt_size);
         }
     }
 
@@ -620,6 +640,23 @@ fn text_width(s: &str, pt_size: f32) -> f32 {
         + 2.0
 }
 
+/// `width` に入らない名前は末尾を「…」にする（枠の外へはみ出さない）。
+fn shorten(s: &str, width: f32, pt_size: f32) -> std::borrow::Cow<'_, str> {
+    if text_width(s, pt_size) <= width {
+        return s.into();
+    }
+    let mut out = String::new();
+    for c in s.chars() {
+        out.push(c);
+        if text_width(&out, pt_size) + pt_size > width {
+            out.pop();
+            break;
+        }
+    }
+    out.push('…');
+    out.into()
+}
+
 /// 色の四角と名前。`(x, y)` は枠の左上、`(w, h)` は枠の大きさ。
 fn legend_item(
     b: &mut Builder,
@@ -723,6 +760,40 @@ mod tests {
         assert_eq!(nice_axis(5.0, 9.0), (0.0, 10.0, 2.0)); // 0 を含む
         let (lo, hi, st) = nice_axis(0.0, 0.37);
         assert!((st - 0.1).abs() < 1e-12 && lo == 0.0 && (hi - 0.4).abs() < 1e-9);
+    }
+
+    #[test]
+    fn long_category_names_are_shortened() {
+        assert_eq!(shorten("abc", 100.0, 10.0), "abc");
+        assert_eq!(shorten("あいうえおかきく", 50.0, 10.0), "あいう…");
+    }
+
+    /// 34: 項目が多いと分類名を間引き、置く枠が重ならない。
+    #[test]
+    fn crowded_category_names_are_thinned() {
+        let n = 30;
+        let chart = Chart {
+            kind: ChartKind::Line,
+            categories: (0..n).map(|i| format!("項目その{i}")).collect(),
+            ..Chart::default()
+        };
+        let size = Size {
+            width: 400.0,
+            height: 300.0,
+        };
+        let list = chart_display_list(&chart, size, &mut FontSystem::new()).unwrap();
+        // 分類名の枠の左端（下の帯にある平行移動）
+        let mut xs: Vec<f32> = list
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::PushTransform(a) if a.0[5] > 270.0 => Some(a.0[4]),
+                _ => None,
+            })
+            .collect();
+        xs.sort_by(f32::total_cmp);
+        assert!(xs.len() > 1 && xs.len() < n / 3, "{}", xs.len());
+        assert!(xs.windows(2).all(|w| w[1] - w[0] >= 40.0), "{xs:?}");
     }
 
     #[test]

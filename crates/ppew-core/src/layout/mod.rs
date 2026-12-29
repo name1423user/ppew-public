@@ -21,6 +21,7 @@ use std::sync::Arc;
 pub use caret::{TextBoxLayout, TextRect, invert, layout_text_box, transform_point};
 pub use fonts::{BUNDLED_FAMILY, FontSystem, same_families, same_metrics, similar_families};
 pub use geometry::text_rect;
+pub(crate) use highlight::link_areas;
 pub use highlight::{HIGHLIGHT_CURRENT, HIGHLIGHT_OTHER, highlight_hits};
 pub use table::{table_cell_at, table_cell_rect, table_text};
 
@@ -32,11 +33,18 @@ use crate::model::{self, Color, Dash, Emu, Fill, Line, Shadow, Shape, ShapeKind,
 
 /// parley に渡す文字の色（`Brush` は `Default` が要るので包む）。
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Ink(pub Color);
+pub struct Ink {
+    pub color: Color,
+    /// 上付き・下付きで基線から上げる量（ポイント。負は下げる）。
+    pub raise: f32,
+}
 
 impl Default for Ink {
     fn default() -> Self {
-        Ink(Color::BLACK)
+        Ink {
+            color: Color::BLACK,
+            raise: 0.0,
+        }
     }
 }
 

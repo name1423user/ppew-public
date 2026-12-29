@@ -18,6 +18,8 @@ pub struct LineInput {
     cursor: usize,
     /// 選んでいる範囲の、カーソルと反対の端（次の入力・消去が選んだ範囲に掛かる）。
     anchor: Option<usize>,
+    /// 元に戻す先（直す前の文字とカーソル）。
+    history: Vec<(String, usize)>,
 }
 
 /// `i`（境目）の次の書記素の境目。末尾なら `s.len()`。
@@ -60,7 +62,33 @@ impl LineInput {
             text,
             marked: None,
             anchor: None,
+            history: Vec::new(),
         }
+    }
+
+    /// 直す前の姿を控える（変換中の書き換えは控えない）。
+    fn remember(&mut self) {
+        if self.marked.is_none() {
+            // shortcut: 1行の欄なので 100 回分だけ持つ。
+            if self.history.len() == 100 {
+                self.history.remove(0);
+            }
+            self.history.push((self.text.clone(), self.cursor));
+        }
+    }
+
+    /// ⌘Z。変換中は何もしない。
+    pub fn undo(&mut self) {
+        if self.marked.is_none()
+            && let Some((text, cursor)) = self.history.pop()
+        {
+            (self.text, self.cursor, self.anchor) = (text, cursor, None);
+        }
+    }
+
+    /// 選んでいる文字（選んでいなければ `None`）。
+    pub fn selected_text(&self) -> Option<&str> {
+        self.text.get(self.selection()?)
     }
 
     /// ⌘A。変換中と空の欄では何もしない。
@@ -240,6 +268,7 @@ impl LineInput {
     }
 
     fn insert(&mut self, range: Option<Range<usize>>, text: &str, newline: bool) {
+        self.remember();
         let r = self.target(range);
         let text: String = text
             .chars()
@@ -253,6 +282,7 @@ impl LineInput {
 
     /// 変換中の文字を置く。空なら変換の取り消し。
     pub fn set_marked(&mut self, range: Option<Range<usize>>, text: &str) {
+        self.remember();
         let r = self.target(range);
         let start = r.start;
         self.text.replace_range(r, text);
@@ -268,7 +298,11 @@ impl LineInput {
 
     /// カーソルの前の1文字（書記素）を消す。変換中なら何もしない（IME に任せる）。
     pub fn backspace(&mut self) {
-        if self.marked.is_none() && !self.take_selection() {
+        if self.marked.is_some() {
+            return;
+        }
+        self.remember();
+        if !self.take_selection() {
             let a = prev_boundary(&self.text, self.cursor);
             self.text.replace_range(a..self.cursor, "");
             self.cursor = a;
@@ -277,7 +311,11 @@ impl LineInput {
 
     /// カーソルの後ろの1文字（書記素）を消す。変換中なら何もしない。
     pub fn delete(&mut self) {
-        if self.marked.is_none() && !self.take_selection() {
+        if self.marked.is_some() {
+            return;
+        }
+        self.remember();
+        if !self.take_selection() {
             let b = next_boundary(&self.text, self.cursor);
             self.text.replace_range(self.cursor..b, "");
         }
@@ -304,6 +342,7 @@ impl LineInput {
             marked: None,
             cursor: at(self.cursor),
             anchor: self.anchor.map(at),
+            history: Vec::new(),
         }
     }
 }
@@ -350,6 +389,21 @@ fn background(tint: Hsla) -> HighlightStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_text_and_undo() {
+        let mut l = LineInput::new("abc");
+        assert_eq!(l.selected_text(), None);
+        l.select_all();
+        assert_eq!(l.selected_text(), Some("abc"));
+        l.replace(None, "");
+        l.set_marked(None, "か");
+        l.replace(None, "漢");
+        l.undo();
+        assert_eq!(l.text(), "");
+        l.undo();
+        assert_eq!(l.text(), "abc");
+    }
 
     #[test]
     fn line_input_typing_and_ime() {

@@ -347,8 +347,16 @@ impl Viewer {
                 .collect()),
             Field::Chart { .. } => inspector::chart_value_op(pres, &addr, field, text)
                 .map(|op| op.into_iter().collect()),
-            Field::TransitionDuration => inspector::transition_duration_op(pres, slide, text)
-                .map(|op| op.into_iter().collect()),
+            Field::TransitionDuration => {
+                // 欄の値は今の1枚のもの。一覧で複数選んでいれば、切り替えのある残りにも当てる。
+                let first = inspector::transition_duration_op(pres, slide, text)?;
+                let rest = doc
+                    .marked_slides()
+                    .into_iter()
+                    .filter(|&i| i != slide)
+                    .filter_map(|i| inspector::transition_duration_op(pres, i, text).ok()?);
+                Ok(first.into_iter().chain(rest).collect())
+            }
         }
     }
 
