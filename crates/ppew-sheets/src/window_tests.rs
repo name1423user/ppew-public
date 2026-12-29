@@ -205,6 +205,81 @@ fn closing_a_panel_with_the_keyboard_returns_to_the_grid() {
     assert!(closed, "閉じるボタンに届かない");
 }
 
+/// 別の窓（新しい表）へ貼っても、値は丸めず、式・書式・罫線・文字の数字が残る（174）。
+#[gpui::test]
+fn paste_into_another_window_keeps_values_formulas_and_formats() {
+    use ppew_sml::{BorderChange, BorderTarget, Edit, FormatChange, LineStyle};
+    let mut a = open();
+    let mut board = None;
+    with_book(&mut a, |b| {
+        fill(
+            b,
+            vec![
+                (1, 1, "1.23456789".into()),
+                (1, 2, "=A1*2".into()),
+                (2, 1, "'001".into()),
+                (2, 2, "0.5".into()),
+            ],
+        );
+        let format = |range, change| Edit::SetFormat {
+            sheet: 0,
+            range,
+            change,
+        };
+        for edit in [
+            format(
+                (1, 1, 1, 2),
+                FormatChange {
+                    num_fmt: Some("0.0".into()),
+                    bold: Some(true),
+                    fill: Some(Some(0xffff00)),
+                    ..Default::default()
+                },
+            ),
+            format(
+                (1, 1, 2, 2),
+                FormatChange {
+                    border: Some(BorderChange {
+                        target: BorderTarget::All,
+                        line: Some((LineStyle::Thin, 0)),
+                    }),
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let done = b.doc.as_mut().unwrap().apply(edit).unwrap();
+            b.changed(&done.warnings);
+        }
+        b.sel.start_drag((0, 0));
+        b.sel.set_end((1, 1));
+        board = b.copy(false);
+    });
+    let mut other = open();
+    with_book(&mut other, |b| {
+        b.state.sel = (2, 2);
+        assert!(
+            b.paste(board.clone(), ppew_sml::PasteKind::All),
+            "{:?}",
+            b.notice
+        );
+    });
+    assert_eq!(input(&other, 3, 3), "1.23456789");
+    assert_eq!(input(&other, 3, 4), "=C3*2");
+    book(&other, |b| {
+        let wb = &b.doc.as_ref().unwrap().wb;
+        assert_eq!(wb.cell_text(0, 3, 3), "1.2");
+        assert_eq!(wb.cell_text(0, 4, 3), "001");
+        let f = wb.cell_style(0, 2, 3);
+        assert_eq!(
+            (f.bold, f.fill, f.num_fmt.as_str()),
+            (true, Some(0xffff00), "0.0")
+        );
+        let g = wb.cell_style(0, 3, 3);
+        assert!(g.top.is_some() && g.left.is_some() && !g.bold);
+        assert!(b.notice.is_none(), "{:?}", b.notice);
+    });
+}
+
 /// 道具バーの大きさと数式バーの番地は打てる欄で、打った字はセルに入らない。
 #[test]
 fn size_and_address_boxes_take_typing() {

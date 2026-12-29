@@ -8,8 +8,13 @@
 
 use ppew_core::clip_table::{ClipCell, ClipTable, fits};
 use ppew_core::model::Align;
-use ppew_sml::{Applied, CellRange, Edit, PASTE_MAX_CELLS, PasteKind, parse_tsv};
+use ppew_sml::{
+    Applied, BorderChange, BorderTarget, CellRange, Edit, FormatChange, HAlign, PASTE_MAX_CELLS,
+    PasteKind, VAlign, parse_tsv,
+};
 
+use crate::chart_render::{SHEET_MAX_COLS, SHEET_MAX_ROWS};
+use crate::cross_book::{self, FORMAT_STEPS};
 use crate::render_format;
 use crate::sheet_view::{Book, CellKey};
 use crate::ui_layout::Rect;
@@ -66,6 +71,7 @@ pub(crate) fn cell_range(r: &Rect) -> CellRange {
 }
 
 const CHART_NO_COPY: &str = "グラフはコピーできません";
+const FORMATS_PARTLY: &str = "書式の種類が多いため、一部の書式は貼り付けませんでした";
 const COPY_TOO_WIDE: &str = "範囲が広すぎてコピーできません。範囲を小さく選んでください";
 const CUT_FILTERED: &str = "絞り込みで隠れた行を含む範囲は切り取れません";
 pub(crate) const INTO_FILTERED: &str =
@@ -76,6 +82,27 @@ const VISIBLE_ONLY_FORMATS: &str = "絞り込み中にコピーした範囲は�
 pub const LINK_NEEDS_SAVED: &str = "つなげてコピーするには、先に表を保存してください";
 pub const LINK_NEEDS_VALUE: &str =
     "値の入ったセルを 1 つ選んでください（改行のある文字は使えません）";
+
+/// 書式を素に戻す差分（フォント名はそのまま、大きさは既定の 11pt）。
+fn plain_format() -> FormatChange {
+    FormatChange {
+        num_fmt: Some("general".into()),
+        size: Some(11),
+        bold: Some(false),
+        italic: Some(false),
+        underline: Some(false),
+        text_color: Some(None),
+        fill: Some(None),
+        h_align: Some(HAlign::General),
+        v_align: Some(VAlign::Bottom),
+        wrap: Some(false),
+        border: Some(BorderChange {
+            target: BorderTarget::All,
+            line: None,
+        }),
+        font_name: None,
+    }
+}
 
 impl Book {
     /// UX-03（D-167）: 選んだセル（範囲なら左上）の、表示どおりの文字と場所。
@@ -232,6 +259,12 @@ impl Book {
             self.notice = Some(COPY_TOO_WIDE.to_string());
             return None;
         }
+        let name = doc
+            .wb
+            .sheet_names()
+            .get(self.active)
+            .cloned()
+            .unwrap_or_default();
         let text = if visible_only {
             // 列全体は使用範囲で切ってから、見えている行の続きごとに文字にしてつなぐ。
             let last = (doc.wb.sheet_dims(sheet).0.max(1) as usize - 1).max(rect.r0);
@@ -245,15 +278,38 @@ impl Book {
         } else {
             doc.wb.copy_text(sheet, cell_range(&rect))
         };
+        // 別の窓・別の本へ貼るときのために、入力と書式も控える（範囲の切り方は `copy_text` と同じ）。
+        let cut_to_used = rect.r1 + 1 >= SHEET_MAX_ROWS
+            || rect.c1 + 1 >= SHEET_MAX_COLS
+            || span(rect.r0, rect.r1, i32::MAX) * span(rect.c0, rect.c1, i32::MAX)
+                > PASTE_MAX_CELLS;
+        let end = |a: usize, z: usize, used: i32| {
+            if cut_to_used {
+                a + span(a, z, used) as usize - 1
+            } else {
+                z
+            }
+        };
+        let (r1, c1) = (end(rect.r0, rect.r1, mr), end(rect.c0, rect.c1, mc));
+        let rows: Vec<usize> = if visible_only {
+            self.unfiltered_runs(rect.r0, r1)
+                .into_iter()
+                .flat_map(|(a, z)| a..=z)
+                .collect()
+        } else {
+            (rect.r0..=r1).collect()
+        };
+        let merges = self.src().merges().to_vec();
+        let carried = text.clone();
+        if let Some(Ok(c)) = self.doc.as_mut().map(|d| {
+            d.read(|wb, _| cross_book::read(wb, sheet, &rows, (rect.c0, c1), &merges, carried))
+        }) {
+            cross_book::remember(c);
+        }
         self.clip = Clip {
             mark: Some(CopyMark {
                 sheet: self.active,
-                name: doc
-                    .wb
-                    .sheet_names()
-                    .get(self.active)
-                    .cloned()
-                    .unwrap_or_default(),
+                name,
                 rect,
                 cut,
                 visible_only,
@@ -302,6 +358,8 @@ impl Book {
             self.notice = Some(VISIBLE_ONLY_FORMATS.to_string());
             return false;
         }
+        // 別の窓・別の本でコピーした範囲（文字が同じ）。
+        let mut carried = None;
         let (edit, size) =
             if let Some(m) = self.clip.mark.as_ref().filter(|_| inside && !visible_only) {
                 let from = (m.rect.r1 - m.rect.r0 + 1, m.rect.c1 - m.rect.c0 + 1);
@@ -332,7 +390,8 @@ impl Book {
                 if !visible_only {
                     self.clip.drop_mark();
                 }
-                if kind == PasteKind::Formats {
+                carried = cross_book::matching(|t| same_text(t, &text)).filter(|_| !inside);
+                if kind == PasteKind::Formats && carried.is_none() {
                     self.notice = Some(FORMATS_OUTSIDE.to_string());
                     return false;
                 }
@@ -345,7 +404,18 @@ impl Book {
                     .wb
                     .paste_text_edit(sheet, rect.r0 as i32 + 1, rect.c0 as i32 + 1, &text)
                 {
-                    Ok(e) => (e, (rows.len(), w)),
+                    Ok(mut e) => {
+                        if let (Some(c), Edit::SetInputs { cells, .. }) = (&carried, &mut e) {
+                            if kind == PasteKind::Formats {
+                                cells.clear();
+                            }
+                            for x in cells {
+                                let at = (x.0 as usize - 1 - rect.r0, x.1 as usize - 1 - rect.c0);
+                                x.2 = c.input(at, (rect.r0, rect.c0), kind == PasteKind::Values);
+                            }
+                        }
+                        (e, (rows.len(), w))
+                    }
                     Err(msg) => {
                         self.notice = Some(msg);
                         return false;
@@ -382,6 +452,9 @@ impl Book {
         if self.clip.mark.as_ref().is_some_and(|m| m.cut) {
             self.clip.drop_mark();
         }
+        if let Some(c) = carried.filter(|_| kind != PasteKind::Values) {
+            self.paste_formats(&c, (rect.r0, rect.c0), size);
+        }
         // 切り取りは別のシートのセルも変わり、結合と書式は cells に入らない: 全シートを描き直す。
         self.changed(&a.warnings);
         // 1 セルを選んで貼ったら、貼った範囲を選ぶ（表の中に収める）。
@@ -396,6 +469,45 @@ impl Book {
             self.sel.extend_from(far);
         }
         true
+    }
+
+    /// 別の本の書式と結合を貼る。先に貼る先の書式を消す（元が素のマスは素になる）。
+    fn paste_formats(&mut self, c: &cross_book::Carried, to: (usize, usize), size: (usize, usize)) {
+        let src = self.src();
+        let styled = (to.0..to.0 + size.0)
+            .any(|r| (to.1..to.1 + size.1).any(|col| src.style(r, col) != Default::default()));
+        let sheet = self.active as u32;
+        let whole = cell_range(&Rect {
+            r0: to.0,
+            c0: to.1,
+            r1: to.0 + size.0.max(1) - 1,
+            c1: to.1 + size.1.max(1) - 1,
+        });
+        let reset = styled.then(|| (whole, plain_format()));
+        let mut steps: Vec<Edit> = reset
+            .into_iter()
+            .chain(c.formats(to))
+            .map(|(range, change)| Edit::SetFormat {
+                sheet,
+                range,
+                change,
+            })
+            .collect();
+        let partly = steps.len() > FORMAT_STEPS;
+        steps.truncate(FORMAT_STEPS);
+        steps.extend(c.merges(to).map(|range| Edit::Merge { sheet, range }));
+        for edit in steps {
+            let Some(doc) = &mut self.doc else {
+                return;
+            };
+            match doc.apply(edit) {
+                Ok(a) => self.note_applied(&a),
+                Err(msg) => self.notice = Some(msg),
+            }
+        }
+        if partly {
+            self.notice = Some(FORMATS_PARTLY.to_string());
+        }
     }
 
     /// 操作を当てた後: コピーの範囲のセルが変わった・行列やシートが動いた（範囲がずれる）なら点線を解く。

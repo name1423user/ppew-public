@@ -15,6 +15,7 @@ mod clean_ui;
 mod clipboard;
 mod command_palette;
 mod conditional_format;
+mod cross_book;
 mod csv_open;
 mod drafts;
 mod explain_ui;

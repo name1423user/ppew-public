@@ -30,7 +30,7 @@ impl CellRef {
         }
     }
 
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         let d = |abs: bool| if abs { "$" } else { "" };
         format!(
             "{}{}{}{}",
