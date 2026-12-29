@@ -1216,3 +1216,35 @@ mod x_string_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod circ_save_tests {
+    #[test]
+    fn circular_values_are_not_written_as_an_unknown_error() {
+        let parts = |b: &[u8]| {
+            let pkg = ppew_core::package::open_package_bytes(
+                b.to_vec(),
+                &ppew_core::package::Limits::default(),
+            )
+            .unwrap();
+            String::from_utf8(pkg.read_part("/xl/worksheets/sheet1.xml").unwrap()).unwrap()
+        };
+        let mut wb = crate::new_workbook().unwrap();
+        wb.set_input(0, 1, 1, "x").unwrap();
+        let base = crate::save_xlsx_new(&wb).unwrap();
+        let mut w = crate::open_bytes(&base).unwrap();
+        w.set_input(0, 2, 1, "=B2").unwrap();
+        w.set_input(0, 2, 2, "=A2").unwrap();
+        for out in [
+            crate::save_xlsx_preserving(&base, &w).unwrap(),
+            crate::save_xlsx_new(&w).unwrap(),
+        ] {
+            let xml = parts(&out);
+            assert!(!xml.contains("#CIRC!") && !xml.contains("t=\"e\""), "{xml}");
+            // 開き直して循環の式が計算し直されれば、また循環と分かる
+            let mut back = crate::open_bytes(&out).unwrap();
+            back.set_input(0, 2, 2, "=A2+0").unwrap();
+            assert_eq!(back.circular_cells().len(), 2);
+        }
+    }
+}

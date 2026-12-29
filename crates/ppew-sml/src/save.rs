@@ -5,6 +5,7 @@ use crate::Workbook;
 use crate::style_save::StyleMap;
 use ironcalc::base::expressions::parser::Node;
 use ironcalc::base::expressions::parser::static_analysis::add_implicit_intersection;
+use ironcalc::base::expressions::token::Error;
 use ironcalc::base::types::{ArrayKind, Cell, FormulaValue};
 use ppew_core::package::{Limits, Package, open_package_bytes, resolve_target};
 use ppew_ooxml::{PartChanges, save_with_parts_to_vec};
@@ -385,6 +386,22 @@ fn add_extras(wb: &Workbook, base: Vec<u8>) -> Result<Vec<u8>, SaveError> {
     save_xlsx_preserving(&base, &b)
 }
 
+/// `t="e"` の `#CIRC!` のマスを、数の 0 にする。
+fn zero_circ(xml: &str) -> String {
+    let mut parts = xml.split("<v>#CIRC!</v>");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for rest in parts {
+        if let Some(c) = out.rfind("<c ")
+            && let Some(t) = out[c..].find(" t=\"e\"")
+        {
+            out.replace_range(c + t..c + t + 6, "");
+        }
+        out.push_str("<v>0</v>");
+        out.push_str(rest);
+    }
+    out
+}
+
 /// IronCalc の書き出しは知らない関数名を小文字で `<f>` に書き、CEILING に `_xlfn.` を付ける（fn_case.rs）。直す。
 fn fix_new_formulas(wb: &Workbook, out: Vec<u8>) -> Result<Vec<u8>, SaveError> {
     let all = || wb.model.parsed_formulas.iter().flatten();
@@ -398,7 +415,32 @@ fn fix_new_formulas(wb: &Workbook, out: Vec<u8>) -> Result<Vec<u8>, SaveError> {
         .worksheets
         .iter()
         .any(|w| w.shared_formulas.iter().any(|f| f.contains("_x")));
+    // IronCalc の循環の値 `#CIRC!` は Excel に無いので 0 にする
+    let circ = wb.model.workbook.worksheets.iter().any(|w| {
+        w.sheet_data.cells().any(|(_, _, c)| {
+            matches!(
+                &*c,
+                Cell::ErrorCell {
+                    ei: Error::CIRC,
+                    ..
+                } | Cell::CellFormula {
+                    v: FormulaValue::Error {
+                        ei: Error::CIRC,
+                        ..
+                    },
+                    ..
+                } | Cell::ArrayFormula {
+                    v: FormulaValue::Error {
+                        ei: Error::CIRC,
+                        ..
+                    },
+                    ..
+                }
+            )
+        })
+    });
     if names.is_empty()
+        && !circ
         && !escaped
         && !all()
             .any(|(n, _)| crate::fn_case::has_legacy_prefixed(n) || needs_array(n, true, false))
@@ -453,6 +495,9 @@ fn fix_new_formulas(wb: &Workbook, out: Vec<u8>) -> Result<Vec<u8>, SaveError> {
             pos = end;
         }
         new.push_str(&xml[pos..]);
+        if circ {
+            new = zero_circ(&new);
+        }
         if new != xml {
             changes.insert(path, new.into_bytes());
         }
@@ -641,6 +686,9 @@ fn render_cell(
         None | Some(Cell::EmptyCell { .. }) => format!("<c r=\"{r}\"{s}/>"),
         Some(Cell::NumberCell { v, .. }) => value("", "", &v.to_string()),
         Some(Cell::BooleanCell { v, .. }) => value("", " t=\"b\"", if *v { "1" } else { "0" }),
+        Some(Cell::ErrorCell {
+            ei: Error::CIRC, ..
+        }) => value("", "", "0"),
         Some(Cell::ErrorCell { ei, .. }) => value("", " t=\"e\"", &ei.to_string()),
         Some(Cell::SharedString { si, .. }) => {
             let text = wb.model.workbook.shared_strings.get(*si as usize);
@@ -681,6 +729,10 @@ fn render_cell(
                 FormulaValue::Number(n) => value(&f, "", &n.to_string()),
                 FormulaValue::Boolean(b) => value(&f, " t=\"b\"", if *b { "1" } else { "0" }),
                 FormulaValue::Text(t) => value(&f, " t=\"str\"", t),
+                // `#CIRC!` は Excel に無い値。Excel が循環の式に残すのと同じ 0 を書く
+                FormulaValue::Error {
+                    ei: Error::CIRC, ..
+                } => value(&f, "", "0"),
                 FormulaValue::Error { ei, .. } => value(&f, " t=\"e\"", &ei.to_string()),
             }
         }
@@ -871,6 +923,9 @@ fn refresh_formula_values(
                 FormulaValue::Number(n) => ("", n.to_string()),
                 FormulaValue::Boolean(b) => ("b", (if *b { "1" } else { "0" }).to_string()),
                 FormulaValue::Text(t) => ("str", t.clone()),
+                FormulaValue::Error {
+                    ei: Error::CIRC, ..
+                } => ("", "0".to_string()),
                 FormulaValue::Error { ei, .. } => ("e", ei.to_string()),
             };
             // 中身の無い `<v/>` は空文字（値が同じなら書き直さない）
