@@ -36,6 +36,8 @@ pub(crate) struct Carried {
     text: String,
     cells: Vec<Cell>,
     merges: Vec<(usize, usize, usize, usize)>,
+    /// 条件付き書式か入力規則があったか（別の本へは運ばないので知らせる）。
+    pub(crate) rules: bool,
     /// 元の本の既定の書式（フォント名・大きさ）。
     base: CellFmt,
 }
@@ -109,7 +111,10 @@ pub(crate) fn read(
             Some((a, m.c0 - cols.0, z, m.c1 - cols.0))
         })
         .collect();
+    let at = |r: Option<&usize>, c: usize| (r.map_or(1, |&r| r as i32 + 1), c as i32 + 1);
+    let ((r0, c0), (r1, c1)) = (at(rows.first(), cols.0), at(rows.last(), cols.1));
     Carried {
+        rules: wb.has_rules(sheet, (r0, c0, r1, c1)),
         text,
         cells,
         merges,

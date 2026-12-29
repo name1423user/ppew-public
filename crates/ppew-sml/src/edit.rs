@@ -39,6 +39,7 @@ mod find;
 mod merge;
 mod pivot;
 mod print;
+mod rules;
 mod sort_filter;
 mod validation;
 mod wide;
@@ -1411,7 +1412,7 @@ impl Workbook {
                 to,
                 kind,
                 cut,
-            } => return self.run_paste(*from_sheet, *from, *sheet, *to, *kind, *cut),
+            } => return self.run_paste_with_rules(*from_sheet, *from, *sheet, *to, *kind, *cut),
             Edit::AutoFill { sheet, from, to } => return self.run_autofill(*sheet, *from, *to),
             Edit::Sort {
                 sheet,
