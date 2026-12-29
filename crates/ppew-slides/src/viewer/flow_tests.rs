@@ -1178,6 +1178,58 @@ fn repeated_table_actions_from_text_editing_stay_on_the_cell() {
     }
 }
 
+/// 画像や表を写して文字の中に貼っても、名前（Picture 1 など）は本文に入らない。
+#[test]
+fn pasting_shapes_into_text_never_types_their_names() {
+    let mut app = App::new("paste-names");
+    app.update(|v, _, cx| v.insert(ppew_slides::insert::Insert::Table { rows: 2, cols: 2 }, cx));
+    app.typ("a");
+    app.keys("tab");
+    app.typ("b");
+    app.keys("escape escape");
+    let table = app.shapes() - 1;
+    let (first, last) = (app.inside(table, 0.25, 0.25), app.inside(table, 0.75, 0.25));
+    app.press_at(first);
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    app.cx.simulate_mouse_down(last, MouseButton::Left, shift);
+    app.cx.simulate_mouse_up(last, MouseButton::Left, shift);
+    app.settle();
+    app.keys("secondary-c");
+    let clip = |app: &mut App| app.cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(clip(&mut app).as_deref(), Some("a\tb"));
+
+    // 文字の無い図形は、編集中に貼ると図形のまま増える。
+    app.keys("escape escape escape");
+    let image = app.shapes();
+    app.update(|v, _, cx| {
+        let img = ppew_slides::insert::check_image(PNG.to_vec()).unwrap();
+        v.insert(ppew_slides::insert::Insert::Image(img), cx)
+    });
+    app.update(|v, _, _| {
+        let Phase::Ready(d) = &mut v.phase else {
+            panic!("資料が開いていない");
+        };
+        d.text = None;
+        d.cells = None;
+        d.selection.shapes = vec![image];
+    });
+    app.keys("secondary-c");
+    assert_eq!(clip(&mut app), None);
+    app.keys("escape");
+    let p = app.inside(1, 0.95, 0.95);
+    app.double_click(p);
+    let before = (app.text(), app.shapes());
+    app.keys("secondary-v");
+    assert_eq!(app.shapes(), before.1 + 1);
+    app.keys("secondary-z");
+    let p = app.inside(1, 0.95, 0.95);
+    app.double_click(p);
+    assert_eq!(app.text(), before.0);
+}
+
 /// 読み取り専用のファイルは ⌘S でも上書きしない（開いた後に印が付いても）。
 #[test]
 fn save_key_refuses_a_read_only_file() {
