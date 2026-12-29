@@ -7,11 +7,14 @@
 //! 残ったページを指すしおり・リンク・名前つき移動先はそのまま生き、消えたページを指すものは落とす:
 //! リンクの注釈は取り除き、しおりの項目も外す（生きた子を持つ親は、最初の子の行き先で残す）。
 //!
-//! 限界（shortcut）: ページラベル（/PageLabels）は並びが変わると意味が変わるので捨てる。ページを消すと
-//! 構造木（/StructTreeRoot）も捨てる。フォーム（/AcroForm）の欄・他の PDF のしおり・名前は持ち込まない
-//! （挿入するのはページとその注釈だけ）。暗号化した PDF は [`PageDoc::open_with_password`] だけが開く。
+//! ページ番号の付け方（/PageLabels）は区切りごとに保ち、区切りの中は並びの順に番号を振り直す。足したページは
+//! 前のページの区切りに入る。
+//!
+//! 限界（shortcut）: ページを消すと構造木（/StructTreeRoot）は捨てる。他の PDF のページを全部挿入するときは
+//! 欄（/AcroForm）と添付も持ち込むが、一部だけなら持ち込まない。他の PDF のしおり・移動先の名前・ページ番号の
+//! 付け方は持ち込まない。暗号化した PDF は [`PageDoc::open_with_password`] だけが開く。
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use lopdf::{Dictionary, Document, Object, ObjectId};
 
@@ -75,6 +78,9 @@ pub struct PageDoc {
     pub(crate) limits: Limits,
     /// 開いた PDF のバイト数（結合・分割の上限の見積もり）。
     pub(crate) input_bytes: usize,
+    /// ページ番号の付け方の区切りと、各ページが入る区切り。
+    label_ranges: Vec<Dictionary>,
+    label_of: HashMap<ObjectId, usize>,
 }
 
 impl PageDoc {
@@ -109,7 +115,10 @@ impl PageDoc {
         };
         let signed = !signed.map_err(|_| OpenError::Invalid)?.is_empty();
         let (root, pages) = flatten(&mut doc, limits)?;
+        let (label_ranges, label_of) = page_labels(&doc, &pages);
         Ok(Self {
+            label_ranges,
+            label_of,
             doc,
             root,
             original: pages.clone(),
@@ -220,6 +229,16 @@ impl PageDoc {
         other: &PageDoc,
         pages: &[usize],
     ) -> Result<(), PageError> {
+        self.insert_counting(at, other, pages).map(drop)
+    }
+
+    /// [`PageDoc::insert_from`]。名前が重なって変えた欄の数を返す。
+    pub(crate) fn insert_counting(
+        &mut self,
+        at: usize,
+        other: &PageDoc,
+        pages: &[usize],
+    ) -> Result<usize, PageError> {
         if at > self.pages.len() {
             return Err(PageError::OutOfRange);
         }
@@ -249,7 +268,10 @@ impl PageDoc {
             .collect();
         self.pages.splice(at..at, new);
         self.signed |= other.signed;
-        Ok(())
+        if pages.len() != other.pages.len() {
+            return Ok(0);
+        }
+        crate::merge_split::carry_over(self, &other.doc, base)
     }
 
     /// 暗号化した PDF は結合・分割しない（D-137）。
@@ -295,9 +317,14 @@ impl PageDoc {
         root.set("Type", "Pages");
         root.set("Kids", Object::Array(kids));
         root.set("Count", count);
+        let labels = (self.pages != self.original).then(|| self.relabel());
         if let Ok(cat) = self.doc.catalog_mut() {
-            if self.pages != self.original {
-                cat.remove(b"PageLabels");
+            match labels {
+                Some(Some(tree)) => cat.set("PageLabels", tree),
+                Some(None) => {
+                    cat.remove(b"PageLabels");
+                }
+                None => {}
             }
             if !dead.is_empty() {
                 cat.remove(b"StructTreeRoot");
@@ -320,6 +347,30 @@ impl PageDoc {
         let mut out = Vec::new();
         self.doc.save_to(&mut out).map_err(|_| OpenError::Invalid)?;
         Ok(out)
+    }
+
+    /// いまの並びに合わせた /PageLabels の番号の木。付け方が無ければ None。
+    fn relabel(&self) -> Option<Dictionary> {
+        let first = self.pages.iter().find_map(|p| self.label_of.get(p))?;
+        let mut cur = *first;
+        let mut prev = None;
+        let mut used = vec![0i64; self.label_ranges.len()];
+        let mut nums = Vec::new();
+        for (i, p) in self.pages.iter().enumerate() {
+            cur = self.label_of.get(p).copied().unwrap_or(cur);
+            if prev != Some(cur) {
+                let mut d = self.label_ranges[cur].clone();
+                let start = d.get(b"St").and_then(Object::as_i64).unwrap_or(1);
+                d.set("St", start.saturating_add(used[cur]));
+                nums.push(Object::Integer(i64::try_from(i).ok()?));
+                nums.push(Object::Dictionary(d));
+                prev = Some(cur);
+            }
+            used[cur] += 1;
+        }
+        let mut tree = Dictionary::new();
+        tree.set("Nums", nums);
+        Some(tree)
     }
 
     /// 他の PDF の物を取り込むときの、番号のずらし幅（いまの最大の番号）。
@@ -555,6 +606,63 @@ impl PageDoc {
     }
 }
 
+/// /PageLabels（番号の木）を読み、(区切りの辞書, ページ → 区切り) を返す。読めなければ空。
+fn page_labels(doc: &Document, pages: &[ObjectId]) -> (Vec<Dictionary>, HashMap<ObjectId, usize>) {
+    let get = |d: &Dictionary, k: &[u8]| Some(doc.dereference(d.get(k).ok()?).ok()?.1.clone());
+    let mut starts = BTreeMap::new();
+    let mut stack: Vec<Object> = doc
+        .catalog()
+        .ok()
+        .and_then(|c| c.get(b"PageLabels").ok().cloned())
+        .into_iter()
+        .collect();
+    let mut seen = HashSet::new();
+    let mut nodes = 0;
+    while let Some(node) = stack.pop() {
+        nodes += 1;
+        if node.as_reference().is_ok_and(|id| !seen.insert(id)) || nodes > MAX_NAME_NODES {
+            continue;
+        }
+        let Some(d) = doc
+            .dereference(&node)
+            .ok()
+            .and_then(|(_, o)| o.as_dict().ok())
+        else {
+            continue;
+        };
+        if let Some(Object::Array(nums)) = get(d, b"Nums") {
+            for kv in nums.chunks(2) {
+                let [at, v] = kv else { continue };
+                let at = at.as_i64().ok().and_then(|n| usize::try_from(n).ok());
+                let range = doc.dereference(v).ok().and_then(|(_, o)| o.as_dict().ok());
+                if let (Some(at), Some(r)) = (at, range) {
+                    let mut own = Dictionary::new();
+                    for k in [&b"S"[..], b"P", b"St"] {
+                        if let Some(v) = get(r, k) {
+                            own.set(k.to_vec(), v);
+                        }
+                    }
+                    starts.insert(at, own);
+                }
+            }
+        }
+        if let Some(Object::Array(kids)) = get(d, b"Kids") {
+            stack.extend(kids);
+        }
+    }
+    let mut of = HashMap::new();
+    let mut ranges = Vec::new();
+    for (i, p) in pages.iter().enumerate() {
+        if let Some(r) = starts.remove(&i) {
+            ranges.push(r);
+        }
+        if let Some(last) = ranges.len().checked_sub(1) {
+            of.insert(*p, last);
+        }
+    }
+    (ranges, of)
+}
+
 /// ページの木を平らにし、継承属性を各ページへ展開して (木の根, ページの並び) を返す。
 fn flatten(doc: &mut Document, limits: &Limits) -> Result<(ObjectId, Vec<ObjectId>), OpenError> {
     let root = doc
@@ -690,14 +798,20 @@ pub(crate) fn named_dests(doc: &Document) -> Vec<(Vec<u8>, Object)> {
             out.push((k.clone(), v.clone()));
         }
     }
-    let Some(tree) = cat
+    if let Some(tree) = cat
         .get(b"Names")
         .ok()
         .and_then(|o| dict_of(doc, o))
         .and_then(|n| n.get(b"Dests").ok())
-    else {
-        return out;
-    };
+    {
+        out.extend(name_tree(doc, tree));
+    }
+    out
+}
+
+/// 名前の木の (名前, 値)。
+pub(crate) fn name_tree(doc: &Document, tree: &Object) -> Vec<(Vec<u8>, Object)> {
+    let mut out = Vec::new();
     let mut stack = vec![tree.clone()];
     let mut seen = HashSet::new();
     while let Some(node) = stack.pop() {
@@ -709,7 +823,11 @@ pub(crate) fn named_dests(doc: &Document) -> Vec<(Vec<u8>, Object)> {
         if seen.len() >= MAX_NAME_NODES {
             break;
         }
-        let Some(d) = dict_of(doc, &node) else {
+        let Some(d) = doc
+            .dereference(&node)
+            .ok()
+            .and_then(|(_, o)| o.as_dict().ok())
+        else {
             continue;
         };
         if let Some(Ok((_, o))) = d.get(b"Names").ok().map(|n| doc.dereference(n))

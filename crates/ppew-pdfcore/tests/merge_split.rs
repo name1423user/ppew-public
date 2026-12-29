@@ -4,6 +4,7 @@
 #[allow(clippy::single_range_in_vec_init)]
 mod merge_split {
     use lopdf::{Document, Object, ObjectId, Stream, dictionary};
+    use ppew_pdfcore::attachments::{AttachmentOptions, attachments};
     use ppew_pdfcore::load::{Limit, Limits, OpenError, open_hayro, open_lopdf};
     use ppew_pdfcore::merge_split::{
         MAX_MERGE_INPUTS, MAX_SPLIT_OUTPUTS, MergeOptions, merge, merge_with, split_by_bookmarks,
@@ -563,5 +564,44 @@ mod merge_split {
             split(3 * data.len() - 1),
             Err(PageError::Open(OpenError::TooLarge(Limit::Total)))
         );
+    }
+
+    fn with_attachment(data: &[u8], name: &str) -> Vec<u8> {
+        let mut d = read(data);
+        let file = d.add_object(Stream::new(dictionary! {}, name.as_bytes().to_vec()));
+        let spec = d.add_object(dictionary! { "Type" => "Filespec", "F" => s(name),
+        "EF" => dictionary! { "F" => file } });
+        let tree = dictionary! { "Names" => vec![s(name), spec.into()] };
+        d.catalog_mut()
+            .unwrap()
+            .set("Names", dictionary! { "EmbeddedFiles" => tree });
+        let mut v = Vec::new();
+        d.save_to(&mut v).unwrap();
+        v
+    }
+
+    #[test]
+    fn merge_split_insert_keeps_fields_and_attachments() {
+        let a = with_attachment(&build("A", 1, &[], false, Some("name")), "x.txt");
+        let b = with_attachment(&build("B", 1, &[], false, Some("name")), "x.txt");
+        let mut p = open(&a);
+        p.insert_from(1, &open(&b), &[0]).unwrap();
+        let merged = bytes(merge(&[&open(&a), &open(&b)]).unwrap());
+        for out in [bytes(p), merged] {
+            assert_eq!(top_fields(&out).len(), 2);
+            let list = attachments(&read(&out), &AttachmentOptions::default()).unwrap();
+            assert_eq!(list.len(), 2);
+        }
+        // 欄の無い文書に入れても、入れた側の欄は残る
+        let mut p = open(&build("C", 1, &[], false, None));
+        p.insert_from(1, &open(&b), &[0]).unwrap();
+        assert_eq!(top_fields(&bytes(p)), ["name"]);
+    }
+
+    #[test]
+    fn merge_split_slash_in_bookmark_title_stays_in_the_file_name() {
+        let a = open(&build("A", 2, &[("4/1 a\\b", 0)], false, None));
+        let out = split_by_bookmarks(&a, "doc", 1).unwrap();
+        assert_eq!(out[0].0, "doc_01_4_1 a_b.pdf");
     }
 }
