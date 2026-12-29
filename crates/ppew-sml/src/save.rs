@@ -3,6 +3,8 @@
 
 use crate::Workbook;
 use crate::style_save::StyleMap;
+use ironcalc::base::expressions::parser::Node;
+use ironcalc::base::expressions::parser::static_analysis::add_implicit_intersection;
 use ironcalc::base::types::{ArrayKind, Cell, FormulaValue};
 use ppew_core::package::{Limits, Package, open_package_bytes, resolve_target};
 use ppew_ooxml::{PartChanges, save_with_parts_to_vec};
@@ -386,12 +388,15 @@ fn fix_new_formulas(wb: &Workbook, out: Vec<u8>) -> Result<Vec<u8>, SaveError> {
     let names: Vec<String> = all()
         .flat_map(|(n, _)| crate::fn_case::fn_names(n))
         .collect();
-    if names.is_empty() && !all().any(|(n, _)| crate::fn_case::has_legacy_prefixed(n)) {
+    if names.is_empty()
+        && !all()
+            .any(|(n, _)| crate::fn_case::has_legacy_prefixed(n) || needs_array(n, true, false))
+    {
         return Ok(out);
     }
     let pkg = open_package_bytes(out, &Limits::default()).map_err(SaveError::Package)?;
     let mut changes = PartChanges::new();
-    for path in sheet_paths(&pkg)? {
+    for (sheet, path) in (0u32..).zip(sheet_paths(&pkg)?) {
         let raw = pkg.read_xml_part(&path);
         let xml = raw.map_err(|_| SaveError::Broken("書き出したシートを読めない"))?;
         let xml = String::from_utf8(xml).map_err(|_| SaveError::Broken("シートが UTF-8 でない"))?;
@@ -411,7 +416,24 @@ fn fix_new_formulas(wb: &Workbook, out: Vec<u8>) -> Result<Vec<u8>, SaveError> {
             };
             let body = quick_xml::escape::unescape(&xml[gt..end])
                 .map_err(|_| SaveError::Broken("書き出した式を読めない"))?;
-            new.push_str(&xml[pos..gt]);
+            // 普通の式で書かれた、配列として計算する式は1マスの配列数式にする
+            let cell = (open == "<f>")
+                .then(|| xml[..i].rfind("<c r=\""))
+                .flatten()
+                .and_then(|c| xml[c + 6..i].split('"').next())
+                .filter(|a| {
+                    let row = a.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+                    let (row, col) = (row.parse().unwrap_or(0), col_index(a));
+                    wb.cell_node(sheet, row, col)
+                        .is_some_and(|n| needs_array(n, true, false))
+                });
+            match cell {
+                Some(a) => {
+                    new.push_str(&xml[pos..gt - 1]);
+                    new.push_str(&format!(" t=\"array\" ref=\"{a}\">"));
+                }
+                None => new.push_str(&xml[pos..gt]),
+            }
             new.push_str(&esc(&crate::fn_case::restore(
                 &body,
                 || names.clone(),
@@ -616,23 +638,30 @@ fn render_cell(
                 esc(text)
             )
         }
-        // IronCalc は知らない関数（打ち間違いの `SUMM` も）の入力を動的配列にする（r は常に (1, 1)）。
-        // Excel と同じ普通の式で書く。こぼれた式は、こぼれた先の SpillCell が下の `Some(_)` で断られる
-        Some(Cell::CellFormula { v, .. })
-        | Some(Cell::ArrayFormula {
-            v,
-            kind: ArrayKind::Dynamic,
-            r: (1, 1),
-            ..
-        }) if matches!(cell.as_deref(), Some(Cell::CellFormula { .. }))
-            || wb
-                .cell_node(sheet, row, col)
-                .is_some_and(|n| !crate::fn_case::fn_names(n).is_empty()) =>
+        // 答えが1マスの式。IronCalc は名前などを含む式を動的配列（r は (1, 1)）にする。こぼれた式は
+        // r が広いか、こぼれた先の SpillCell が下の `Some(_)` で断られる
+        Some(c @ (Cell::CellFormula { v, .. } | Cell::ArrayFormula { v, r: (1, 1), .. }))
+            if !is_spill_error(v) =>
         {
             let f = wb
                 .formula_text(sheet, row, col, true)
                 .ok_or(SaveError::Broken("数式を取れない"))?;
-            let f = format!("<f>{}</f>", esc(f.trim_start_matches('=')));
+            let f = f.trim_start_matches('=');
+            let cse = matches!(
+                c,
+                Cell::ArrayFormula {
+                    kind: ArrayKind::Cse,
+                    ..
+                }
+            ) || wb
+                .cell_node(sheet, row, col)
+                .is_some_and(|n| needs_array(n, true, false));
+            // 配列として計算しないと Excel の答えが変わる式は、1マスの配列数式にする
+            let attrs = match cse {
+                true => format!(" t=\"array\" ref=\"{}{row}\"", col_name(col)),
+                false => String::new(),
+            };
+            let f = format!("<f{attrs}>{}</f>", esc(f));
             match v {
                 FormulaValue::Unevaluated => format!("<c r=\"{r}\"{s}>{f}</c>"),
                 FormulaValue::Number(n) => value(&f, "", &n.to_string()),
@@ -645,6 +674,71 @@ fn render_cell(
             return Err(SaveError::Unsupported("配列数式のセルは書き換えられない"));
         }
     })
+}
+
+pub(crate) fn is_spill_error(v: &FormulaValue) -> bool {
+    matches!(v, FormulaValue::Error { ei, .. } if ei.to_string() == "#SPILL!")
+}
+
+/// Excel が普通の式（`<f>`）として読むと暗黙の共通部分（`@`）を取り、配列として計算した今の答えと
+/// 変わりうるか。`single` は1つの値を求める所、`native` は CSE が無くても配列で計算する引数の中
+/// （SUMPRODUCT・LOOKUP・INDEX の配列）。
+// shortcut: OFFSET・INDIRECT が返す範囲は見ない。`SUM(INDIRECT("A1:A3")*2)` のような式が出たら足す
+pub(crate) fn needs_array(node: &Node, single: bool, native: bool) -> bool {
+    let at = single && !native;
+    match node {
+        Node::RangeKind {
+            row1,
+            column1,
+            row2,
+            column2,
+            ..
+        } => at && (row1, column1) != (row2, column2),
+        Node::OpRangeKind { .. } => at,
+        Node::DefinedNameKind(n) => at && n.2.contains(':'),
+        Node::UnaryKind { right, .. } => needs_array(right, true, native),
+        Node::OpConcatenateKind { left, right }
+        | Node::OpSumKind { left, right, .. }
+        | Node::OpProductKind { left, right, .. }
+        | Node::OpPowerKind { left, right, .. }
+        | Node::CompareKind { left, right, .. } => {
+            needs_array(left, true, native) || needs_array(right, true, native)
+        }
+        Node::FunctionKind { kind, args } => {
+            // `Function` の型は IronCalc の外から名指しできないので、名前で見分ける
+            let name = format!("{kind:?}");
+            (0..args.len()).any(|i| {
+                let native = match name.as_str() {
+                    "Sumproduct" | "Lookup" => true,
+                    "Index" => native || i == 0,
+                    // SUMPRODUCT の中でも IF だけは CSE が要る
+                    "If" => false,
+                    _ => native,
+                };
+                // 引数が値を1つ求めるかは、IronCalc の読み込みが範囲に `@` を足すかで調べる
+                let mut probe = node.clone();
+                if let Node::FunctionKind { args, .. } = &mut probe {
+                    args[i] = Node::RangeKind {
+                        sheet_name: None,
+                        sheet_index: 0,
+                        absolute_row1: true,
+                        absolute_column1: true,
+                        row1: 1,
+                        column1: 1,
+                        absolute_row2: true,
+                        absolute_column2: true,
+                        row2: 2,
+                        column2: 1,
+                    };
+                }
+                add_implicit_intersection(&mut probe, false);
+                let scalar = matches!(&probe, Node::FunctionKind { args, .. }
+                    if matches!(args[i], Node::ImplicitIntersection { .. }));
+                needs_array(&args[i], scalar, native)
+            })
+        }
+        _ => false,
+    }
 }
 
 /// 値を安全に書き換えられる数式セル。
@@ -753,7 +847,9 @@ fn refresh_formula_values(
             if wb.dirty.contains(&(sheet, row, col)) || wb.frozen.contains_key(&(sheet, row, col)) {
                 continue;
             }
-            let Some(Cell::CellFormula { v, .. }) = ws.cell(row, col).as_deref().cloned() else {
+            let Some(Cell::CellFormula { v, .. } | Cell::ArrayFormula { v, r: (1, 1), .. }) =
+                ws.cell(row, col).as_deref().cloned()
+            else {
                 continue;
             };
             let (ty, text) = match &v {
