@@ -279,6 +279,8 @@ impl<'a> Moved<'a> {
 pub struct Editor {
     doc: Document,
     pub(crate) original: Vec<Block>,
+    /// 段落の無い文書を開いて空の段落を足したときの、開いた直後の本文（`is_modified` の比べ先）。
+    padded: Option<Vec<Block>>,
     original_styles: Vec<Style>,
     original_numbering: Numbering,
     original_sections: Vec<Section>,
@@ -297,6 +299,13 @@ pub struct Editor {
     redo: Vec<Step>,
     /// まとめている最中なら、これまでの歩数。
     group: Option<usize>,
+}
+
+/// 本文の終わり。最後が節の設定（本文直下の `sectPr`）なら、その前。
+pub(crate) fn end_of_text(doc: &Document) -> usize {
+    let sect = matches!(doc.body.last(), Some(Block::Other(s))
+        if doc.sections.iter().any(|x| x.source == *s));
+    doc.body.len() - usize::from(sect)
 }
 
 pub(crate) fn char_len(runs: &[Run]) -> usize {
@@ -383,7 +392,8 @@ pub(crate) fn insert_text(runs: &mut Vec<Run>, offset: usize, text: &str) {
         // 文字の無いラン（挿入画像・脚注の参照）には打たない（分けると中身が複製される）
         if l > 0 && offset <= acc + l {
             // フィールドの表示値には打たない（前か後ろに入れる）
-            if r.new_field.is_some() {
+            // 隠し文字に打つと見えなくなるので、同じく外に入れる
+            if r.new_field.is_some() || r.hidden {
                 if offset == acc {
                     runs.insert(i, plain_run(text));
                     return;
@@ -414,8 +424,8 @@ pub(crate) fn insert_beside_marks(p: &mut Paragraph, at: usize, text: &str) {
     let like = p.runs[..i]
         .iter()
         .rev()
-        .find(|r| !r.text.is_empty())
-        .or_else(|| p.runs[i..].iter().find(|r| !r.text.is_empty()));
+        .find(|r| !r.text.is_empty() && !r.hidden)
+        .or_else(|| p.runs[i..].iter().find(|r| !r.text.is_empty() && !r.hidden));
     let run = like.map_or_else(
         || plain_run(text),
         |r| Run {
@@ -511,9 +521,18 @@ pub(crate) fn apply_style(
 }
 
 impl Editor {
-    pub fn new(doc: Document) -> Self {
+    pub fn new(mut doc: Document) -> Self {
+        let original = doc.body.clone();
+        // 読み込んだ本文に段落が無いと何も打てないので、節の設定（`sectPr`）の前に1つ足す
+        let pad =
+            !doc.main_part.is_empty() && !doc.body.iter().any(|b| matches!(b, Block::Paragraph(_)));
+        if pad {
+            let at = end_of_text(&doc);
+            doc.body.insert(at, Block::Paragraph(Default::default()));
+        }
         Editor {
-            original: doc.body.clone(),
+            padded: pad.then(|| doc.body.clone()),
+            original,
             original_styles: doc.styles.clone(),
             original_numbering: doc.numbering.clone(),
             original_sections: doc.sections.clone(),
@@ -571,6 +590,7 @@ impl Editor {
         Editor {
             doc: self.doc.clone(),
             original: self.original.clone(),
+            padded: self.padded.clone(),
             original_styles: self.original_styles.clone(),
             original_numbering: self.original_numbering.clone(),
             original_sections: self.original_sections.clone(),
@@ -676,7 +696,8 @@ impl Editor {
 
     /// 開いた時から本文が変わっているか。
     pub fn is_modified(&self) -> bool {
-        self.doc.body != self.original || self.doc.form_fields != self.original_fields
+        self.doc.body != *self.padded.as_ref().unwrap_or(&self.original)
+            || self.doc.form_fields != self.original_fields
     }
 
     /// 開いた時と違うブロックの位置。ブロックの数が変わっていれば `None`（構造が変わった）。

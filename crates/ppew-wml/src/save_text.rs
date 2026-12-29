@@ -130,7 +130,7 @@ pub fn save_txt(
         return Err(SaveTextError::Replaced);
     }
     let mut lines = vec![];
-    plain(&doc.body, &mut lines);
+    plain(&doc.without_hidden().body, &mut lines);
     encode(&join(&lines, fmt), fmt.encoding)
 }
 
@@ -269,7 +269,8 @@ pub fn save_md(doc: &Document, replaced: bool) -> Result<Vec<u8>, SaveTextError>
     if replaced {
         return Err(SaveTextError::Replaced);
     }
-    Ok(format!("{}\n", md_lines(doc).join("\n")).into_bytes())
+    let doc = doc.without_hidden();
+    Ok(format!("{}\n", md_lines(&doc).join("\n")).into_bytes())
 }
 
 /// .txt にできない物の一覧（文字だけが残る）。.md で消える物に、.md なら書ける書式も足す。
@@ -341,6 +342,9 @@ fn lose_in(blocks: &[Block], out: &mut std::collections::BTreeSet<&'static str>)
                 }
                 if !p.revisions.is_empty() {
                     out.insert("変更履歴");
+                }
+                if p.runs.iter().any(|r| r.hidden) {
+                    out.insert("隠し文字");
                 }
                 if p.runs.iter().any(|r| r.note_ref.is_some()) {
                     out.insert("脚注の参照");

@@ -195,6 +195,18 @@ fn load_images(
     }
 }
 
+/// `w:vanish` を持つ（`basedOn` の親を含む）文字スタイルの id。
+fn hidden_styles(doc: &Document) -> HashSet<String> {
+    let chars = doc.styles.iter().filter(|s| !s.is_paragraph);
+    chars
+        .filter(|s| {
+            doc.resolve_style(Some(&s.id))
+                .is_some_and(|r| r.vanish == Some(true))
+        })
+        .map(|s| s.id.clone())
+        .collect()
+}
+
 /// 本文以外の部品の中身を読む。画像の番号は `Document::images` の続きにし、その部品の rels で引く。
 fn parse_part<T>(
     pkg: &Package,
@@ -203,6 +215,7 @@ fn parse_part<T>(
     parse: impl FnOnce(&mut Collect) -> T,
 ) -> T {
     let mut cx = Collect::default();
+    cx.hidden_styles = hidden_styles(doc);
     cx.images = std::mem::take(&mut doc.images);
     let first = cx.images.len();
     let out = parse(&mut cx);
@@ -215,12 +228,23 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
     let budget = &mut Budget::new(&XmlLimits::default());
     let main = main_part_name(pkg)?;
     let xml = pkg.read_xml_part(&main)?;
-    let (mut doc, marks) = parse_document_marks(&xml, &main, budget)?;
+    let (rels, external) = read_rels(pkg, &main, budget)?;
+    let by_type = |suffix: &str| rels.iter().find(|r| r.ty.ends_with(suffix));
+    // 本文のランの隠し文字（`rStyle`）を決めるのに要るので、スタイルを先に読む
+    let mut styled = Document::default();
+    if let Some(r) = by_type("/styles") {
+        let xml = pkg.read_xml_part(&r.part)?;
+        (styled.default_size, styled.default_face, styled.styles) =
+            styles::parse_styles_xml(&xml, &r.part, budget, &mut styled.fonts)?;
+    }
+    let hidden = hidden_styles(&styled);
+    let (mut doc, marks) = parse_document_marks(&xml, &main, budget, hidden)?;
     doc.form_fields = crate::form_fill::read(&xml);
     drop(xml);
     doc.main_part = main.clone();
-    let (rels, external) = read_rels(pkg, &main, budget)?;
-    let by_type = |suffix: &str| rels.iter().find(|r| r.ty.ends_with(suffix));
+    (doc.default_size, doc.default_face, doc.styles) =
+        (styled.default_size, styled.default_face, styled.styles);
+    doc.fonts.extend(styled.fonts);
 
     doc.has_macros = pkg
         .part_names()
@@ -228,11 +252,6 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
         // 部品名を変えてあっても、本文からの関係の種類で分かる
         || by_type("/vbaProject").is_some();
     doc.external_rels = external;
-    if let Some(r) = by_type("/styles") {
-        let xml = pkg.read_xml_part(&r.part)?;
-        (doc.default_size, doc.default_face, doc.styles) =
-            styles::parse_styles_xml(&xml, &r.part, budget, &mut doc.fonts)?;
-    }
     if let Some(r) = by_type("/theme") {
         // テーマが読めなくても文書は開く（代わりのフォントで出る）。
         if let Ok(xml) = pkg.read_xml_part(&r.part)

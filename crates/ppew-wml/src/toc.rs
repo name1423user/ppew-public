@@ -15,7 +15,8 @@ pub struct TocEntry {
 }
 
 fn text(p: &Paragraph) -> String {
-    p.runs.iter().map(|r| r.text.as_str()).collect()
+    let shown = p.runs.iter().filter(|r| !r.hidden);
+    shown.map(|r| r.text.as_str()).collect()
 }
 
 /// `Heading 1`・`見出し 1`・`heading1` などの末尾の数字（1〜9）。

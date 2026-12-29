@@ -11,7 +11,7 @@ use ppew_wml::model::PageField;
 
 use crate::command_palette::Command;
 use crate::sections_ui::PromptKind;
-use crate::{WriterApp, outline, revisions_ui, toc_ui};
+use crate::{WriterApp, revisions_ui, toc_ui};
 
 impl WriterApp {
     /// この章のコマンドを実行する（該当しなければ false）。
@@ -60,11 +60,13 @@ impl WriterApp {
                 });
             }
             Command::InsertToc => {
-                let pages = self.page_table();
+                let view = self.rev_view;
                 self.act(cx, |t| {
                     let head = t.head();
                     let mut n = 0;
-                    if t.edit_body(|e, _, _| toc_ui::insert(e, head.block, &pages).map(|m| n = m)) {
+                    if t.edit_body(|e, _, _| {
+                        toc_ui::insert_settled(e, head.block, view).map(|m| n = m)
+                    }) {
                         // キャレットは、いた段落に付いていく（目次の後ろへ）。
                         let at = Pos {
                             block: head.block + n,
@@ -75,11 +77,11 @@ impl WriterApp {
                 });
             }
             Command::UpdateToc => {
-                let pages = self.page_table();
+                let view = self.rev_view;
                 self.act(cx, |t| {
                     let (cell, head, (a, b)) = (t.cell(), t.head(), t.selection());
                     let mut done = None;
-                    if t.edit_document(|e| toc_ui::update(e, &pages).map(|d| done = d))
+                    if t.edit_document(|e| toc_ui::update_settled(e, view).map(|d| done = d))
                         && let Some((old, n)) = done
                     {
                         // 見出しの数が変わっても、キャレットと選択はいた段落に付いていく。
@@ -163,20 +165,5 @@ impl WriterApp {
             o.input.set_tracking(Some(author.as_str()));
         }
         cx.notify();
-    }
-
-    /// 本文のブロックの位置 → ページ番号（1 始まり）。
-    fn page_table(&self) -> Vec<u32> {
-        let Some(o) = self.open.as_ref() else {
-            return vec![];
-        };
-        let doc = o.input.editor().document();
-        (0..doc.body.len())
-            .map(|b| {
-                o.view
-                    .page_of_block(outline::page_block(doc, b))
-                    .map_or(1, |p| u32::try_from(p + 1).unwrap_or(u32::MAX))
-            })
-            .collect()
     }
 }

@@ -99,6 +99,7 @@ impl PageView {
 
     /// 配置済みのブロック番号（`Document::body` から `Other` を除いた通し番号）がある最初のページ。
     pub fn page_of_block(&self, block: usize) -> Option<usize> {
+        let block = self.body.block_index(block)?;
         self.laid.iter().position(|p| {
             p.columns.iter().any(|c| {
                 c.placements.iter().any(|pl| match pl {
