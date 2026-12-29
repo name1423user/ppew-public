@@ -612,7 +612,7 @@ pub struct TextStyle {
     pub color: Option<[f64; 3]>,
     /// 太字にする・しない。`None` は元の文字（または [`FontChoice`]）のまま。
     pub bold: Option<bool>,
-    /// 揃え。`None` は元の揃えのまま。[`EditUnit::SingleLine`] は `Left` 以外は `Invalid`。
+    /// 揃え。`None` は元の揃えのまま。[`EditUnit::SingleLine`] は元の行の左端・中央・右端のどれを動かさないか。
     pub align: Option<Align>,
 }
 
@@ -623,6 +623,28 @@ pub enum Align {
     Left,
     Center,
     Right,
+}
+
+/// 1行が、近くの行と右端でそろえた列（金額の欄など）にあるか。
+/// 右端は字形の端なので少しのずれを許す。数字は桁が同じだと左端もそろうので、多い方を取る。
+fn right_column(page: &[TextBlock], only: &super::TextLine) -> bool {
+    let size = only.font_size;
+    let near = || {
+        page.iter().flat_map(|b| &b.lines).filter(|l| {
+            let dy = (l.baseline - only.baseline).abs();
+            dy > 0.5 * size && dy <= 10.0 * size
+        })
+    };
+    let lefts = near().filter(|l| (l.x0 - only.x0).abs() <= 0.5).count();
+    let rights = near()
+        .filter(|l| (l.x1 - only.x1).abs() <= 0.2 * size)
+        .count();
+    let number = only.text.chars().any(|c| c.is_ascii_digit())
+        && only
+            .text
+            .chars()
+            .all(|c| c.is_ascii_digit() || " ,.-+%△▲()¥$円".contains(c));
+    rights > 0 && (lefts == 0 || (number && rights >= lefts))
 }
 
 /// 揃えの基準にする左右の端（pt）と、いまの揃え。2行以上は段落の幅。1行は、ページの文字の一番狭い余白
@@ -644,6 +666,9 @@ fn align_of(page: &[TextBlock], block: &TextBlock, width: f64) -> (Align, f64, f
             .fold(72.0, f64::min)
             .max(0.0);
         let (l, r) = (margin, width - margin);
+        if right_column(page, only) {
+            return (Align::Right, l, only.x1);
+        }
         let align = if only.x0 <= l + size {
             Align::Left
         } else if (mid(only) - width / 2.0).abs() <= 0.5 * size {
@@ -774,10 +799,11 @@ pub fn block_style(
         .font
         .as_deref()
         .is_some_and(|n| face_of(&doc, id, n).0);
-    let align = if block.unit == EditUnit::SingleLine {
-        Align::Left
-    } else {
-        align_of(&margin_blocks(data, page, block, limits)?, block, width).0
+    let around = margin_blocks(data, page, block, limits)?;
+    let align = match (block.unit, block.lines.first()) {
+        (EditUnit::SingleLine, Some(l)) if right_column(&around, l) => Align::Right,
+        (EditUnit::SingleLine, _) => Align::Left,
+        _ => align_of(&around, block, width).0,
     };
     Ok((bold, align))
 }
@@ -819,7 +845,8 @@ pub fn edit_block_reporting(
 }
 
 /// 大きさ・色を指定でき、段落の行数（元の `block.lines.len()`）に収まらなければ `Overflow` を返して適用しない。
-/// [`EditUnit::SingleLine`] は折り返さないので常に1行（`Overflow` にならない。`notice` に案内が付く）。
+/// [`EditUnit::SingleLine`] は折り返さない（`notice` に案内が付く）。1行の文字が元より広がって、
+/// 同じ段の別の文字か紙の外にかかるときも `Overflow`。
 pub fn edit_block_checked(
     data: &[u8],
     page: usize,
@@ -957,9 +984,6 @@ fn edit_inner(
     if new_text.chars().count() > limits.max_text_chars {
         return Err(OpenError::TooLarge(Limit::TextChars).into());
     }
-    if single && !matches!(style.align, None | Some(Align::Left)) {
-        return Err(SaveError::Invalid);
-    }
     let doc = open_lopdf(data, "", limits)?;
     let PageParts {
         id,
@@ -1040,14 +1064,14 @@ fn edit_inner(
         None => (font, family.to_string(), italic),
     };
     let skew = if italic { 0.21 } else { 0.0 };
-    let margins = if single {
-        Vec::new()
-    } else {
-        margin_blocks(data, page, block, limits)?
-    };
+    let margins = margin_blocks(data, page, block, limits)?;
     let (found, left, right) = if single {
-        let right = first.x1;
-        (Align::Left, first.x0, right)
+        let found = if right_column(&margins, first) {
+            Align::Right
+        } else {
+            Align::Left
+        };
+        (found, first.x0, first.x1)
     } else {
         align_of(&margins, block, width)
     };
@@ -1095,6 +1119,30 @@ fn edit_inner(
             lines_needed: lines.len(),
             lines_available: block.lines.len(),
         });
+    }
+    // 1行の文字は、広がった分が同じ段の別の文字や紙の外にかからないかを見る。
+    if enforce && block.lines.len() == 1 && lines.len() == 1 {
+        let x0 = x_of(0, &lines[0]);
+        let x1 = x0
+            + lines[0]
+                .chars()
+                .map(|c| font.advance(c).unwrap_or(1000) as f64 * size / 1000.0)
+                .sum::<f64>();
+        // 送り幅と字形の端の差は許して、元より広がったときだけ紙の外を見る。
+        let grew = x1 - x0 > first.x1 - first.x0 + 0.25 * size;
+        let hits = margins.iter().flat_map(|b| &b.lines).any(|l| {
+            let apart = l.x0 >= first.x1 || l.x1 <= first.x0;
+            apart
+                && (l.baseline - first.baseline).abs() < 0.8 * size.max(l.font_size)
+                && x0 < l.x1
+                && x1 > l.x0
+        });
+        if hits || (grew && (x0 < 0.0 || x1 > width)) {
+            return Ok(EditResult::Overflow {
+                lines_needed: 2,
+                lines_available: 1,
+            });
+        }
     }
     if lines.len() > limits.max_text_lines {
         return Err(OpenError::TooLarge(Limit::TextLines).into());

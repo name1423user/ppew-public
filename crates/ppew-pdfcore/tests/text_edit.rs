@@ -9,7 +9,8 @@ mod fx;
 use ppew_pdfcore::load::{Limits, open_hayro};
 use ppew_pdfcore::save::SaveError;
 use ppew_pdfcore::text_edit::{
-    EditUnit, RESIDUE_NOTICE, TextBlock, edit_block, edit_block_reporting, page_text_blocks,
+    EditResult, EditUnit, RESIDUE_NOTICE, TextBlock, TextStyle, edit_block, edit_block_checked,
+    edit_block_reporting, page_text_blocks,
 };
 
 const P1: [&str; 4] = [
@@ -906,4 +907,41 @@ fn text_edit_refuses_when_a_neighbor_would_be_lost() {
             assert_eq!(got, ['A', 'E', 'L', 'T', 'X', 'z'], "{text}");
         }
     }
+}
+
+#[test]
+fn text_edit_right_aligned_number_keeps_its_right_edge() {
+    // Helvetica の数字は 0.556 em。右端を 400 にそろえた金額の列と、その左の品名。
+    let at = |text: &str, y: u32| {
+        let x = 400.0 - 0.556 * 12.0 * text.len() as f64;
+        format!("BT /F1 12 Tf {x} {y} Td ({text}) Tj ET\n")
+    };
+    let src = fx::text_page(&format!(
+        "{}{}{}BT /F1 12 Tf 300 780 Td (item) Tj ET\n",
+        at("960", 780),
+        at("12000", 750),
+        at("85", 720)
+    ));
+    let b = blocks(&src);
+    let cell = b.iter().find(|b| b.lines[0].text == "960").unwrap();
+    let edit = |text: &str| {
+        let l = Limits::default();
+        let style = TextStyle::default();
+        edit_block_checked(&src, 0, cell, text, style, &l).unwrap()
+    };
+    let EditResult::Applied(o) = edit("9,600,000") else {
+        panic!("収まるはず");
+    };
+    let after = blocks(&o.bytes);
+    let new = after
+        .iter()
+        .find(|b| b.lines[0].text == "9,600,000")
+        .unwrap();
+    assert!((new.lines[0].x1 - cell.lines[0].x1).abs() < 2.0, "{new:?}");
+    assert!(new.lines[0].x0 < cell.lines[0].x0);
+    // 左の品名にかかる長さは知らせる。
+    assert!(matches!(
+        edit("9,600,000,000,000"),
+        EditResult::Overflow { .. }
+    ));
 }

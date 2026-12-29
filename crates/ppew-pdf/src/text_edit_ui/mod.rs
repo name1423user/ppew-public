@@ -17,6 +17,7 @@ mod view;
 pub use view::Ui;
 
 pub const OVERFLOW_TEXT: &str = "段落からあふれます";
+pub const COLLIDE_TEXT: &str = "隣の文字か紙の端にかかります。短くするか、文字を小さくしてください";
 pub const DONE_TEXT: &str = "文字を変更しました（変更前は控えに残しています）";
 
 /// 代わりのフォントで入れたことの知らせ（AC-017）。
