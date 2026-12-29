@@ -234,8 +234,12 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
     let mut styled = Document::default();
     if let Some(r) = by_type("/styles") {
         let xml = pkg.read_xml_part(&r.part)?;
-        (styled.default_size, styled.default_face, styled.styles) =
-            styles::parse_styles_xml(&xml, &r.part, budget, &mut styled.fonts)?;
+        (
+            styled.default_size,
+            styled.default_face,
+            styled.styles,
+            styled.default_para,
+        ) = styles::parse_styles_xml(&xml, &r.part, budget, &mut styled.fonts)?;
     }
     let hidden = hidden_styles(&styled);
     let (mut doc, marks) = parse_document_marks(&xml, &main, budget, hidden)?;
@@ -244,6 +248,7 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
     doc.main_part = main.clone();
     (doc.default_size, doc.default_face, doc.styles) =
         (styled.default_size, styled.default_face, styled.styles);
+    doc.default_para = styled.default_para;
     doc.fonts.extend(styled.fonts);
 
     doc.has_macros = pkg

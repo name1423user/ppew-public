@@ -267,6 +267,9 @@ fn parse_table(t: &Node, source: Source, cx: &mut Collect) -> Table {
             .and_then(|p| p.child("tblBorders"))
             .and_then(even_border);
     }
+    layout.style = t
+        .child("tblPr")
+        .and_then(|p| p.child("tblStyle")?.attr("val").map(Into::into));
     let grid = t.child("tblGrid");
     let grid = grid.iter().flat_map(|g| &g.children);
     let grid: Vec<_> = grid.filter(|c| c.name == "gridCol").collect();
@@ -411,6 +414,23 @@ pub(super) fn parse_para_props(ppr: &Node) -> ParaProps {
         "distribute" => Some(Align::Distribute),
         _ => None,
     });
+    if let Some(b) = ppr.child("pBdr") {
+        let side = |names: &[&str]| {
+            let n = names.iter().find_map(|n| b.child(n))?;
+            let none = matches!(n.attr("val"), None | Some("none" | "nil"));
+            let border = Border {
+                width: if none { 0 } else { num(n, "sz").unwrap_or(4) },
+                color: hex_color(n.attr("color")).unwrap_or("000000".into()),
+            };
+            Some((border, num(n, "space").unwrap_or(0).min(31)))
+        };
+        p.borders = ParaBorders {
+            top: side(&["top"]),
+            bottom: side(&["bottom"]),
+            left: side(&["left", "start"]),
+            right: side(&["right", "end"]),
+        };
+    }
     let tabs = ppr.child("tabs").into_iter().flat_map(|t| &t.children);
     p.tabs = tabs
         .filter(|t| t.name == "tab")

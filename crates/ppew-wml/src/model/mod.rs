@@ -45,6 +45,8 @@ pub struct Document {
     pub default_size: Option<u32>,
     /// `docDefaults` のフォント。
     pub default_face: Face,
+    /// `docDefaults` の段落の書式（`pPrDefault`。表示だけに使う）。
+    pub default_para: ParaProps,
     /// テーマのフォント（`minorHAnsi`・`minorEastAsia` などの名前 → フォント名）。
     pub theme_fonts: std::collections::BTreeMap<String, String>,
     /// `settings.xml` の `evenAndOddHeaders`（奇数偶数でヘッダーフッターを分ける）。
@@ -375,6 +377,18 @@ pub struct ParaProps {
     pub align: Option<Align>,
     /// タブ位置（`w:tabs`）。`Clear` は同じ位置の継承した指定を消す印。
     pub tabs: Vec<TabStop>,
+    /// 段落の罫線（`w:pBdr`。表示だけに使い、保存では元の XML が残る）。
+    pub borders: ParaBorders,
+}
+
+/// 段落の上下左右の罫線。`None` は指定なし（スタイルから継承）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ParaBorders {
+    /// （罫線, 文字との間の pt）。
+    pub top: Option<(Border, u32)>,
+    pub bottom: Option<(Border, u32)>,
+    pub left: Option<(Border, u32)>,
+    pub right: Option<(Border, u32)>,
 }
 
 /// タブ位置1つ。`pos` は段の左端からの twip。
@@ -443,6 +457,18 @@ impl ParaProps {
                 tabs.retain(|b| self.tabs.iter().all(|t| t.pos != b.pos));
                 tabs.extend_from_slice(&self.tabs);
                 tabs
+            },
+            borders: {
+                let side = |own: &Option<(Border, u32)>, base: &Option<(Border, u32)>| {
+                    own.clone().or_else(|| base.clone())
+                };
+                let (a, b) = (&self.borders, &base.borders);
+                ParaBorders {
+                    top: side(&a.top, &b.top),
+                    bottom: side(&a.bottom, &b.bottom),
+                    left: side(&a.left, &b.left),
+                    right: side(&a.right, &b.right),
+                }
             },
         }
     }
@@ -921,6 +947,8 @@ pub struct TableLayout {
     /// 表全体の罫線。`None` は指定なし（0.5pt の黒で描く）。読み込みでは、外枠と内側が同じでセルごとの
     /// 指定が無い表だけ入る。
     pub border: Option<Border>,
+    /// 表スタイルの id（段落の間隔などの既定。表示だけに使う）。
+    pub style: Option<String>,
 }
 
 /// 結合したセルの範囲（左上が `row`・`col`）。
