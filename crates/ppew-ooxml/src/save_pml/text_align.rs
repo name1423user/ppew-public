@@ -21,6 +21,8 @@ pub(super) struct Keep {
     pub fields: Vec<(usize, usize, El, RunProps)>,
     /// 幅の無い知らない要素と、その位置。位置の順。
     pub extras: Vec<(usize, El)>,
+    /// 組み立てる段落の文字ごとの、元の（段落, ラン）。足した文字は `None`。
+    pub from: Vec<Option<(usize, usize)>>,
 }
 
 pub(super) enum Plan {
@@ -186,6 +188,7 @@ fn gap(
     struct Old<'a> {
         text: Vec<char>,
         para: usize,
+        run: usize,
         field: Option<(&'a El, &'a RunProps)>,
     }
     let mut toks: Vec<Old> = Vec::new();
@@ -195,7 +198,12 @@ fn gap(
     for i in old {
         let s = &specials[i];
         has_field |= !s.fields.is_empty();
-        let chars: Vec<char> = base[i].runs.iter().flat_map(|r| r.text.chars()).collect();
+        let (chars, runs): (Vec<char>, Vec<usize>) = base[i]
+            .runs
+            .iter()
+            .enumerate()
+            .flat_map(|(k, r)| r.text.chars().map(move |c| (c, k)))
+            .unzip();
         let mut fields = s.fields.iter().peekable();
         let mut rest = s.extras.iter().peekable();
         let mut at = 0;
@@ -210,9 +218,11 @@ fn gap(
                 Some((_, t, e, p)) => (t.clone(), Some((*e, *p))),
                 None => (vec![chars[at]], None),
             };
+            let run = runs[at];
             at += text.len();
             toks.push(Old {
                 text,
+                run,
                 para: i,
                 field,
             });
@@ -220,6 +230,7 @@ fn gap(
         toks.push(Old {
             text: vec![SEP],
             para: i,
+            run: 0,
             field: None,
         });
     }
@@ -255,6 +266,22 @@ fn gap(
                 && let Some(Plan::Build { tpl, .. }) = plans.get_mut(*q)
             {
                 tpl.get_or_insert(t.para);
+            }
+        }
+    }
+    for q in new.clone() {
+        if let Some(Plan::Build { keep, .. }) = plans.get_mut(q) {
+            keep.from = vec![None; text_len(&now[q])];
+        }
+    }
+    for (t, j) in toks.iter().zip(&map) {
+        for (k, ch) in t.text.iter().enumerate() {
+            if *ch != SEP
+                && let Some(&(_, q, at)) = j.and_then(|j| cur.get(j + k))
+                && let Some(Plan::Build { keep, .. }) = plans.get_mut(q)
+                && let Some(slot) = keep.from.get_mut(at)
+            {
+                *slot = Some((t.para, t.run));
             }
         }
     }

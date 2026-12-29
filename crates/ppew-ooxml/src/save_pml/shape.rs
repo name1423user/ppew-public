@@ -1307,13 +1307,26 @@ impl Writer<'_> {
                 }
                 Plan::Build { tpl, keep } => (tpl, keep),
             };
+            let from: Vec<Option<Src>> = keep
+                .from
+                .iter()
+                .map(|f| {
+                    let (i, k) = (*f)?;
+                    let para = base_ps.get(i)?;
+                    Some(Src {
+                        kid: run_kids(orig_ps.get(i)?).get(k).copied()?,
+                        props: &para.runs.get(k)?.props,
+                        level: para.level,
+                    })
+                })
+                .collect();
             let tpl = tpl.and_then(|t| Some((orig_ps.get(t), base_ps.get(t)?)));
             let same_level: Vec<_> = pool
                 .iter()
                 .filter(|(level, _)| *level == p.level)
                 .map(|(_, entry)| entry.clone())
                 .collect();
-            new_ps.push(self.paragraph_el(ctx, p, tpl, &same_level, &keep)?);
+            new_ps.push(self.paragraph_el(ctx, p, tpl, &same_level, &keep, &from)?);
         }
         if new_ps.is_empty() {
             new_ps.push(El::new("a:p"));
@@ -1337,6 +1350,7 @@ impl Writer<'_> {
         tpl: Option<(Option<&El>, &Paragraph)>,
         pool: &[(Option<El>, RunProps)],
         keep: &Keep,
+        from: &[Option<Src>],
     ) -> Result<El, SaveError> {
         let (raw, tp) = match tpl {
             Some((r, t)) => (r, Some(t)),
@@ -1363,6 +1377,8 @@ impl Writer<'_> {
             (Some(k), None) => (k.child("a:rPr").cloned(), None),
             _ => end_tpl.clone(),
         };
+        let sources = sources(p, from, pool);
+        let source = |at: usize| sources.get(at).copied().flatten();
         let mut extras = keep.extras.iter().peekable();
         let mut fields = keep.fields.iter().peekable();
         // 段落の中の文字数と、フィールドが書き終えた位置
@@ -1380,12 +1396,12 @@ impl Writer<'_> {
                 && let (Some(tp), Some(kid)) = (tp, tkids.get(k))
                 && kid.name != "a:fld"
                 && tp.runs.get(k) == Some(run)
+                && (pos..end).all(|i| source(i).is_none_or(|s| std::ptr::eq(s.kid, *kid)))
             {
                 el.kids.push(Kid::El((*kid).clone()));
                 pos = end;
                 continue;
             }
-            let rpr = self.rpr_el(ctx, "a:rPr", &run.props, pool, &run_tpl)?;
             let mut at = pos.max(done);
             while at < end {
                 while let Some((_, e)) = extras.next_if(|x| x.0 <= at) {
@@ -1408,10 +1424,25 @@ impl Writer<'_> {
                     at = done;
                     continue;
                 }
-                let stop = [fields.peek().map(|f| f.0), extras.peek().map(|x| x.0)]
+                // 元のランが違う所で分ける（モデルが知らない書式を残す）
+                let src = source(at);
+                let same = |i: usize| source(i).map(|s| s.kid as *const El);
+                let next = (at + 1..end).find(|&i| same(i) != same(at));
+                let stop = [fields.peek().map(|f| f.0), extras.peek().map(|x| x.0), next]
                     .into_iter()
                     .flatten()
                     .fold(end, usize::min);
+                let rpr = match src {
+                    Some(s) if s.level == p.level && *s.props == run.props => {
+                        s.kid.child("a:rPr").map(|r| renamed(r, "a:rPr"))
+                    }
+                    Some(s) => {
+                        let same_level = (s.level == p.level).then(|| s.props.clone());
+                        let tpl = (s.kid.child("a:rPr").cloned(), same_level);
+                        self.rpr_el(ctx, "a:rPr", &run.props, &[], &tpl)?
+                    }
+                    None => self.rpr_el(ctx, "a:rPr", &run.props, pool, &run_tpl)?,
+                };
                 let text: String = chars.iter().take(stop - pos).skip(at - pos).collect();
                 for (i, seg) in text.split('\n').enumerate() {
                     if i > 0 {
@@ -1511,6 +1542,50 @@ impl Writer<'_> {
         }
         Ok(Some(r))
     }
+}
+
+/// 文字の元になったラン。
+#[derive(Clone, Copy)]
+struct Src<'a> {
+    kid: &'a El,
+    props: &'a RunProps,
+    level: u8,
+}
+
+/// 段落の文字ごとの書式の写し元。足した文字は、同じ書式の前の字、次の字の順で借りる。どちらも違って
+/// 同じ書式の元の要素が `pool` にも無ければ、隣の字を写して違う所だけ書く。
+fn sources<'a>(
+    p: &Paragraph,
+    from: &[Option<Src<'a>>],
+    pool: &[(Option<El>, RunProps)],
+) -> Vec<Option<Src<'a>>> {
+    let wants: Vec<&RunProps> = p
+        .runs
+        .iter()
+        .flat_map(|r| r.text.chars().map(move |_| &r.props))
+        .collect();
+    let mut after = vec![None; wants.len()];
+    let mut next = None;
+    for (i, slot) in after.iter_mut().enumerate().rev() {
+        next = from.get(i).copied().flatten().or(next);
+        *slot = next;
+    }
+    let mut prev: Option<Src<'a>> = None;
+    let mut out = Vec::with_capacity(wants.len());
+    for (i, want) in wants.into_iter().enumerate() {
+        let src = from.get(i).copied().flatten().or_else(|| {
+            let fits = |s: &Src| s.props == want;
+            prev.filter(fits).or(after[i].filter(fits)).or_else(|| {
+                match pool.iter().any(|(_, p)| p == want) {
+                    true => None,
+                    false => prev.or(after[i]),
+                }
+            })
+        });
+        out.push(src);
+        prev = src;
+    }
+    out
 }
 
 /// 元の表の `rs` 行 `cs` 番目のセル（要素と資料モデル）。
@@ -2028,7 +2103,7 @@ mod tests {
             ..para()
         };
         let out = w
-            .paragraph_el(&cx, &p, Some((Some(&raw), &tp)), &[], &Keep::default())
+            .paragraph_el(&cx, &p, Some((Some(&raw), &tp)), &[], &Keep::default(), &[])
             .unwrap();
         assert_eq!(
             xml(&out),
@@ -2048,7 +2123,7 @@ mod tests {
             ..tp.clone()
         };
         let out = w
-            .paragraph_el(&cx, &p, Some((Some(&raw), &tp)), &[], &Keep::default())
+            .paragraph_el(&cx, &p, Some((Some(&raw), &tp)), &[], &Keep::default(), &[])
             .unwrap();
         assert_eq!(
             xml(&out),
@@ -2076,7 +2151,14 @@ mod tests {
             ..para()
         };
         let out = w
-            .paragraph_el(&ctx(SLIDE1), &p, Some((None, &tp)), &[], &Keep::default())
+            .paragraph_el(
+                &ctx(SLIDE1),
+                &p,
+                Some((None, &tp)),
+                &[],
+                &Keep::default(),
+                &[],
+            )
             .unwrap();
         assert_eq!(
             xml(&out),
@@ -2667,5 +2749,92 @@ mod tests {
             .unwrap();
         assert!(out.child("p:style").is_some());
         assert_eq!(out, src);
+    }
+
+    /// 蛍光・上付き・取り消し線・字間・知らない属性と要素は、ランがモデル上で1つにつながっても
+    /// 触っていない字に残る。保存して開き直して XML を見る。
+    #[test]
+    fn unmodeled_run_format_survives_edits() {
+        use ppew_core::edit::{Format, History, Op, ShapeAddr, TextPos, TextTarget, format_op};
+        const HL: &str = r#"<a:highlight><a:srgbClr val="FFFF00"/></a:highlight>"#;
+        let specials = [
+            format!("<a:rPr>{HL}</a:rPr>"),
+            r#"<a:rPr baseline="30000"/>"#.to_owned(),
+            r#"<a:rPr strike="sngStrike"/>"#.to_owned(),
+            r#"<a:rPr spc="300" x="1"/>"#.to_owned(),
+        ];
+        let runs: String = specials
+            .iter()
+            .zip(["H", "U", "S", "K"])
+            .map(|(rpr, c)| format!("<a:r><a:t>a</a:t></a:r><a:r>{rpr}<a:t>{c}</a:t></a:r>"))
+            .collect();
+        let slide = alt_slide().replacen(
+            "</p:spTree>",
+            &format!(
+                r#"<p:sp><p:nvSpPr><p:cNvPr id="9" name="T"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="10" cy="10"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:p>{runs}</a:p></p:txBody></p:sp></p:spTree>"#
+            ),
+            1,
+        );
+        let (pkg, base) = load(with_slide2(&slide));
+        let (si, hi) = base
+            .slides
+            .iter()
+            .enumerate()
+            .find_map(|(si, s)| Some((si, s.shapes.iter().position(|x| x.name == "T")?)))
+            .unwrap();
+        let target = TextTarget {
+            shape: ShapeAddr::top(si, hi),
+            cell: None,
+        };
+        // "aHaUaSaK"
+        let at = |offset| TextPos {
+            paragraph: 0,
+            offset,
+        };
+        let save = |pres: &Presentation| {
+            let out = crate::save_presentation_to_vec(&pkg, &base, pres).unwrap();
+            let (pkg, _) = load(out);
+            let xml = pkg.read_part("/ppt/slides/slide2.xml").unwrap();
+            String::from_utf8(xml).unwrap()
+        };
+        let kept = |xml: &str, chars: [&str; 4]| {
+            for (rpr, c) in specials.iter().zip(chars) {
+                // 後ろに書式（太字・大きさ）が足されてもよい
+                let attrs = rpr.trim_start_matches("<a:rPr").split(['/', '>']).next();
+                let found = xml.split("<a:r>").any(|r| {
+                    r.contains(&format!("<a:t>{c}</a:t>"))
+                        && r.contains(attrs.unwrap().trim())
+                        && (!rpr.contains(HL) || r.contains(HL))
+                });
+                assert!(found, "{c} {rpr}: {xml}");
+            }
+        };
+        let edit = |op: Op| {
+            let mut pres = base.clone();
+            History::new().apply(&mut pres, op).unwrap();
+            save(&pres)
+        };
+        // 特別な字のすぐ後ろに1文字打つ
+        for offset in [2, 4, 6, 8] {
+            let xml = edit(Op::InsertText {
+                target: target.clone(),
+                paragraph: 0,
+                offset,
+                text: "z".to_owned(),
+            });
+            let mut texts = ["H", "U", "S", "K"].map(str::to_owned);
+            texts[offset / 2 - 1].push('z');
+            kept(&xml, texts.each_ref().map(String::as_str));
+        }
+        // 1文字だけ太字
+        let bold = format_op(&base, &target, at(0), at(1), &Format::Bold(true)).unwrap();
+        let xml = edit(bold);
+        kept(&xml, ["H", "U", "S", "K"]);
+        assert_eq!(xml.matches(r#"b="1""#).count(), 1, "{xml}");
+        // 箱ごと大きくする
+        let big = format_op(&base, &target, at(0), at(8), &Format::Size(4000)).unwrap();
+        let xml = edit(big);
+        kept(&xml, ["H", "U", "S", "K"]);
+        assert_eq!(xml.matches(r#"baseline="30000""#).count(), 1, "{xml}");
     }
 }
