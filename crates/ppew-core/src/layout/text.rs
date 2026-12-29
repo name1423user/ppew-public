@@ -163,7 +163,7 @@ fn build(
     default: &RunProps,
     runs: &[(std::ops::Range<usize>, &RunProps)],
     scale: f32,
-    line_height: f32,
+    line_height: LineHeight,
     wrap: bool,
 ) -> Layout<Ink> {
     let defaults = run_styles(fonts, default, scale);
@@ -178,9 +178,7 @@ fn build(
     for s in defaults {
         builder.push_default(s);
     }
-    builder.push_default(StyleProperty::LineHeight(LineHeight::MetricsRelative(
-        line_height,
-    )));
+    builder.push_default(StyleProperty::LineHeight(line_height));
     if !wrap {
         builder.push_default(StyleProperty::TextWrapMode(TextWrapMode::NoWrap));
     }
@@ -213,7 +211,11 @@ fn paragraph(
     } else {
         1.0
     };
-    let line_height = (spacing - spacing_cut).max(0.1);
+    // 固定値の行間があれば倍率より優先する。
+    let line_height = match p.line_spacing_points {
+        Some(h) => LineHeight::Absolute(pt(h) * scale),
+        None => LineHeight::MetricsRelative((spacing - spacing_cut).max(0.1)),
+    };
     let first_props = p.runs.first().map_or(&p.end_props, |r| &r.props);
 
     let margin = pt(p.margin_left);
@@ -231,7 +233,12 @@ fn paragraph(
         None => indent,
     };
 
-    let mut layout = build(fonts, &text, &p.end_props, &runs, scale, line_height, wrap);
+    // 固定値の行間では、土台の書式の大きさが文字と違うと行が指定より高くなる。
+    let base = match p.line_spacing_points {
+        Some(_) => first_props,
+        None => &p.end_props,
+    };
+    let mut layout = build(fonts, &text, base, &runs, scale, line_height, wrap);
     layout.set_text_indent(first_line, IndentOptions::default());
     let align = match p.align {
         Align::Left => Alignment::Left,

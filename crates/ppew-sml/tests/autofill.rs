@@ -508,3 +508,32 @@ fn autofill_fill_down_merges_like_paste() {
     let e = wb.apply(Edit::fill_down(s, (4, 1, 5, 2))).unwrap_err();
     assert!(e.contains("結合"), "{e}");
 }
+
+#[test]
+fn long_numbers_in_text_count_up_exactly() {
+    let (mut wb, s) = book();
+    set(&mut wb, s, 1, 1, "T20261229000000001");
+    set(&mut wb, s, 1, 2, "伝票123456789012345678");
+    wb.apply(fill(s, (1, 1, 1, 2), (1, 1, 4, 2))).unwrap();
+    assert_eq!(
+        col(&wb, s, 1, 2, 4),
+        [
+            "T20261229000000002",
+            "T20261229000000003",
+            "T20261229000000004"
+        ]
+    );
+    assert_eq!(
+        col(&wb, s, 2, 2, 4),
+        [
+            "伝票123456789012345679",
+            "伝票123456789012345680",
+            "伝票123456789012345681"
+        ]
+    );
+    // 40桁は整数に持てないので断る（同じ番号を並べない）
+    set(&mut wb, s, 1, 3, &format!("N{}", "9".repeat(40)));
+    let e = wb.apply(fill(s, (1, 3, 1, 3), (1, 3, 3, 3))).unwrap_err();
+    assert!(e.starts_with("番号の桁が多すぎる"), "{e}");
+    assert_eq!(wb.cell_input(s, 2, 3), "");
+}

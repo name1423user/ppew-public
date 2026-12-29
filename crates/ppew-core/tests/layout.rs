@@ -1198,3 +1198,72 @@ fn flowchart_extract_is_a_triangle() {
     };
     assert_eq!(fill_points(&run(&slide))[0].len(), 3);
 }
+
+#[test]
+fn clipped_layout_clips_text_shapes_and_honors_fixed_line_height() {
+    use ppew_core::display_list::{DisplayItem, PathEl, Point};
+    use ppew_core::layout::{FontSystem, layout_slide_clipped};
+    use ppew_core::model::*;
+
+    let body = TextBody {
+        anchor: VerticalAnchor::Top,
+        wrap: false,
+        paragraphs: vec![Paragraph {
+            line_spacing_points: Some(Emu(Emu::PER_POINT * 20)),
+            runs: vec![Run {
+                text: "a\na".into(),
+                props: RunProps {
+                    size: 1000,
+                    ..RunProps::default()
+                },
+            }],
+            ..Paragraph::default()
+        }],
+        ..TextBody::default()
+    };
+    let at = |v: i64| Emu(Emu::PER_POINT * v);
+    let slide = Slide {
+        shapes: vec![Shape {
+            id: 0,
+            name: String::new(),
+            transform: Transform {
+                rect: Rect {
+                    x: at(10),
+                    y: at(20),
+                    width: at(30),
+                    height: at(40),
+                },
+                ..Transform::default()
+            },
+            kind: ShapeKind::Geometry(Geometry {
+                preset: Some("rect".into()),
+                text: Some(body),
+                ..Geometry::default()
+            }),
+            source: Default::default(),
+            inherited: false,
+            hyperlink: None,
+            placeholder: None,
+        }],
+        ..Slide::default()
+    };
+    let list = layout_slide_clipped(&slide, (at(100), at(100)), &mut FontSystem::new());
+    let DisplayItem::PushClip(path) = &list.items[0] else {
+        panic!("{:?}", list.items)
+    };
+    assert_eq!(path.0[0], PathEl::MoveTo(Point { x: 10.0, y: 20.0 }));
+    assert_eq!(path.0[2], PathEl::LineTo(Point { x: 40.0, y: 60.0 }));
+    assert_eq!(list.items.last(), Some(&DisplayItem::Pop));
+    let baselines: Vec<f32> = list
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            DisplayItem::Glyphs { origin, glyphs, .. } => Some(origin.y + glyphs[0].y),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        (baselines[1] - baselines[0] - 20.0).abs() < 0.01,
+        "{baselines:?}"
+    );
+}

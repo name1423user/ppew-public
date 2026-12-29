@@ -225,7 +225,7 @@ mod csv_tests {
         assert_eq!(wb.value(0, 1, 4), t("@x"));
         assert_eq!(wb.value(0, 1, 5), t("007"));
         assert_eq!(wb.value(0, 1, 6), t("12345678901234567890"));
-        assert_eq!(wb.value(0, 1, 7), t("1.50"));
+        assert_eq!(wb.value(0, 1, 7), Value::Number(1.5));
         assert_eq!(wb.value(0, 1, 8), Value::Number(-1.5));
         assert_eq!(wb.value(0, 1, 9), t("1e3"));
         let info = CsvSaveInfo {

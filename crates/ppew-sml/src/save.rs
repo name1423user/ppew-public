@@ -568,7 +568,8 @@ pub(crate) fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 }
 
 pub(crate) fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
+    crate::text::xml_text(s)
+        .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
