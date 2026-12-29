@@ -36,10 +36,10 @@ impl WriterApp {
             }
             Command::ToggleTracking => {
                 let author = self.author_name();
-                if let Some(o) = self.open.as_mut() {
-                    let on = o.input.is_tracking();
-                    o.input.set_tracking((!on).then_some(author.as_str()));
-                }
+                self.act(cx, |t| {
+                    let on = t.is_tracking();
+                    t.set_tracking((!on).then_some(author.as_str()));
+                });
             }
             Command::SetAuthor => {
                 self.open_prompt(PromptKind::Author, cx);

@@ -248,10 +248,24 @@ impl TextInput {
             rev: 0,
             track: None,
         }
+        .resume_tracking()
+    }
+
+    /// 文書の「変更を記録」がオンなら、開いた時から記録する。
+    fn resume_tracking(mut self) -> Self {
+        if self.editor.document().track_revisions {
+            self.set_tracking(Some(""));
+        }
+        self
     }
 
     /// 変更履歴の記録を始める（`Some(作成者名)`）・止める（`None`）。
     pub fn set_tracking(&mut self, author: Option<&str>) {
+        let on = author.is_some();
+        if self.editor.document().track_revisions != on {
+            self.editor.set_track_revisions(on);
+            self.rev += 1;
+        }
         self.track = author.map(String::from);
         match author {
             Some(_) => self.stamp(),

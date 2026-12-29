@@ -51,6 +51,8 @@ pub struct Document {
     pub even_odd_headers: bool,
     /// `settings.xml` の `mirrorMargins`（見開きで左右の余白を入れ替える。左の余白がとじる側）。
     pub mirror_margins: bool,
+    /// `settings.xml` の `trackRevisions`（変更履歴の記録がオン）。
+    pub track_revisions: bool,
     /// `settings.xml` の `defaultTabStop`（twip）。無ければ 720。
     pub default_tab_stop: Option<u32>,
     /// 本文の部品名（例 `/word/document.xml`）。

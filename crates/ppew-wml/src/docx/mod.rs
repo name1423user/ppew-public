@@ -269,6 +269,7 @@ pub fn load_package(pkg: &Package) -> Result<Document, LoadError> {
             doc.even_odd_headers,
             doc.mirror_margins,
             doc.default_tab_stop,
+            doc.track_revisions,
         ) = styles::parse_settings(&pkg.read_xml_part(&r.part)?, budget)?;
         doc.external_rels.extend(read_rels(pkg, &r.part, budget)?.1);
     }

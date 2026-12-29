@@ -285,6 +285,7 @@ pub struct Editor {
     original_numbering: Numbering,
     original_sections: Vec<Section>,
     original_mirror_margins: bool,
+    original_track_revisions: bool,
     original_headers_footers: Vec<HeaderFooter>,
     original_footnotes: Vec<Footnote>,
     original_comments: Vec<Comment>,
@@ -537,6 +538,7 @@ impl Editor {
             original_numbering: doc.numbering.clone(),
             original_sections: doc.sections.clone(),
             original_mirror_margins: doc.mirror_margins,
+            original_track_revisions: doc.track_revisions,
             original_headers_footers: doc.headers_footers.clone(),
             original_footnotes: doc.footnotes.clone(),
             original_comments: doc.comments.clone(),
@@ -595,6 +597,7 @@ impl Editor {
             original_numbering: self.original_numbering.clone(),
             original_sections: self.original_sections.clone(),
             original_mirror_margins: self.original_mirror_margins,
+            original_track_revisions: self.original_track_revisions,
             original_headers_footers: self.original_headers_footers.clone(),
             original_footnotes: self.original_footnotes.clone(),
             original_comments: self.original_comments.clone(),
@@ -698,6 +701,16 @@ impl Editor {
     pub fn is_modified(&self) -> bool {
         self.doc.body != *self.padded.as_ref().unwrap_or(&self.original)
             || self.doc.form_fields != self.original_fields
+            || self.doc.track_revisions != self.original_track_revisions
+    }
+
+    pub(crate) fn original_track_revisions(&self) -> bool {
+        self.original_track_revisions
+    }
+
+    /// 文書の「変更を記録」の設定（保存で `settings.xml` に反映。元に戻す履歴の対象外）。
+    pub fn set_track_revisions(&mut self, on: bool) {
+        self.doc.track_revisions = on;
     }
 
     /// 開いた時と違うブロックの位置。ブロックの数が変わっていれば `None`（構造が変わった）。

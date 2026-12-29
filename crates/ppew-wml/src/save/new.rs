@@ -43,6 +43,11 @@ fn skeleton(doc: &Document) -> Result<Vec<u8>, SaveError> {
     } else {
         ""
     };
+    let track = if doc.track_revisions {
+        "<w:trackRevisions/>"
+    } else {
+        ""
+    };
     let rel = |id: u32, ty: &str, target: &str| {
         format!("<Relationship Id=\"rId{id}\" Type=\"{R}/{ty}\" Target=\"{target}\"/>")
     };
@@ -86,7 +91,7 @@ fn skeleton(doc: &Document) -> Result<Vec<u8>, SaveError> {
         (
             "word/settings.xml",
             format!(
-                "{DECL}<w:settings xmlns:w=\"{W}\">{mirror}{even_odd}<w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat></w:settings>"
+                "{DECL}<w:settings xmlns:w=\"{W}\">{mirror}{track}{even_odd}<w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat></w:settings>"
             ),
         ),
     ];

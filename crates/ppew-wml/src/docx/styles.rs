@@ -176,13 +176,20 @@ pub(super) fn parse_numbering_xml(xml: &[u8], budget: &mut Budget) -> Result<Num
     Ok(out)
 }
 
-/// `settings.xml` の（`evenAndOddHeaders`, `mirrorMargins`, `defaultTabStop`）。
+/// `settings.xml` の（`evenAndOddHeaders`, `mirrorMargins`, `defaultTabStop`, `trackRevisions`）。
 pub(super) fn parse_settings(
     xml: &[u8],
     budget: &mut Budget,
-) -> Result<(bool, bool, Option<u32>), LoadError> {
-    Ok(parse_tree(xml, budget)?.map_or((false, false, None), |r| {
-        let tab = r.child("defaultTabStop").and_then(|t| u32_attr(t, "val"));
-        (r.flag("evenAndOddHeaders"), r.flag("mirrorMargins"), tab)
-    }))
+) -> Result<(bool, bool, Option<u32>, bool), LoadError> {
+    Ok(
+        parse_tree(xml, budget)?.map_or((false, false, None, false), |r| {
+            let tab = r.child("defaultTabStop").and_then(|t| u32_attr(t, "val"));
+            (
+                r.flag("evenAndOddHeaders"),
+                r.flag("mirrorMargins"),
+                tab,
+                r.flag("trackRevisions"),
+            )
+        }),
+    )
 }

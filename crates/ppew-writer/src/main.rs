@@ -628,6 +628,11 @@ impl WriterApp {
                     self.section = 0;
                     self.preview = None;
                     self.open = Some(open);
+                    // 開いた時から記録中なら、設定の作成者名で記録する。
+                    let author = self.author_name();
+                    if let Some(o) = self.open.as_mut().filter(|o| o.input.is_tracking()) {
+                        o.input.set_tracking(Some(&author));
+                    }
                     self.need_focus = true;
                     // 前の文書の版の画面は持ち越さない。
                     self.versions = None;
