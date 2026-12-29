@@ -232,11 +232,12 @@ impl Viewer {
             return;
         };
         let c = color.and_then(|i| COLORS.get(i)).map(|(_, c)| *c);
-        let Some(index) = single(ins::panel_kind(doc.slide(), &doc.selection)) else {
-            return;
-        };
-        let ops = make(&doc.presentation, doc.current, index, c)
-            .into_iter()
+        // 複数選んでいれば、図形（塗り・線を持てる物）すべてに当てる。
+        let ops = doc
+            .selection
+            .shapes
+            .iter()
+            .filter_map(|&i| make(&doc.presentation, doc.current, i, c))
             .collect();
         self.edit(ops, cx);
     }

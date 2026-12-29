@@ -1117,6 +1117,39 @@ fn text_format_applies_to_the_selected_cells() {
     assert_eq!(bold, [true, true]);
 }
 
+/// 図形を複数選んでも塗りをまとめて変えられる（61）。
+#[test]
+fn fill_applies_to_every_selected_shape() {
+    let mut app = App::new("multi-fill");
+    app.update(|v, _, cx| {
+        for _ in 0..2 {
+            v.insert(
+                ppew_slides::insert::Insert::Shape(ppew_slides::insert::ShapePreset::Ellipse),
+                cx,
+            );
+            v.exit_text(cx);
+        }
+        let Phase::Ready(doc) = &mut v.phase else {
+            panic!("開いていない");
+        };
+        let n = doc.slide().unwrap().shapes.len();
+        doc.selection.shapes = vec![n - 2, n - 1];
+        v.set_fill(Some(3), cx);
+    });
+    let fills = app.doc(|d| {
+        let shapes = &d.slide().unwrap().shapes;
+        shapes[shapes.len() - 2..]
+            .iter()
+            .map(|s| match &s.kind {
+                ShapeKind::Geometry(g) => ppew_slides::inspector::solid(g.fill.as_ref()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    });
+    let red = Some(ppew_slides::inspector::COLORS[3].1);
+    assert_eq!(fills, [red, red]);
+}
+
 /// 表は足したら左上のセルからすぐ打て、Tab / Shift+Tab で隣のセルへ移る。
 #[test]
 fn tab_moves_between_table_cells() {

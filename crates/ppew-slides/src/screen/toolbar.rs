@@ -532,7 +532,16 @@ impl Viewer {
                     .on_click(self.runner(Command::Text(TextCmd::Bullet), cx)),
             );
         }
-        if let Some(ShapeKind::Geometry(g)) = shape.map(|s| &s.kind) {
+        // 塗りと線は、複数選んでいれば最初の図形の今の値を出して、すべてに当てる。
+        let geometry =
+            doc.selection
+                .shapes
+                .iter()
+                .find_map(|&i| match &doc.slide()?.shapes.get(i)?.kind {
+                    ShapeKind::Geometry(g) => Some(g),
+                    _ => None,
+                });
+        if let Some(g) = geometry {
             let fill = ins::solid(g.fill.as_ref());
             let note = match &g.fill {
                 Some(Fill::LinearGradient { .. }) => Some("今はグラデーション"),
