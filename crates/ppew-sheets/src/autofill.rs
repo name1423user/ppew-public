@@ -143,6 +143,11 @@ impl Book {
         if f.from == f.to {
             return false;
         }
+        // 縮める（消す）ときも、隠れた行にはかけない
+        if self.has_filtered(f.from.r0.min(f.to.r0), f.from.r1.max(f.to.r1)) {
+            self.notice = Some(crate::clipboard::INTO_FILTERED.into());
+            return false;
+        }
         let edit = Edit::AutoFill {
             sheet: self.active as u32,
             from: crate::clipboard::cell_range(&f.from),
@@ -162,7 +167,12 @@ impl Book {
         if !self.fill_allowed() {
             return false;
         }
-        let range = crate::clipboard::cell_range(&self.sel.rect(self.state.sel));
+        let rect = self.sel.rect(self.state.sel);
+        if self.has_filtered(rect.r0, rect.r1) {
+            self.notice = Some(crate::clipboard::INTO_FILTERED.into());
+            return false;
+        }
+        let range = crate::clipboard::cell_range(&rect);
         let sheet = self.active as u32;
         let edit = if down {
             Edit::fill_down(sheet, range)

@@ -25,6 +25,8 @@ pub struct CopyMark {
     pub sheet: usize,
     pub rect: Rect,
     pub cut: bool,
+    /// 絞り込みで隠れた行を抜いてコピーした（`Edit::Paste` は隠れた行も写すので、文字で貼る）。
+    pub visible_only: bool,
     /// クリップボードに書いた文字（貼るとき、クリップボードの文字と同じなら中のコピー）。
     pub text: String,
 }
@@ -60,6 +62,11 @@ pub(crate) fn cell_range(r: &Rect) -> CellRange {
         r.c1 as i32 + 1,
     )
 }
+
+const CUT_FILTERED: &str = "絞り込みで隠れた行を含む範囲は切り取れません";
+pub(crate) const INTO_FILTERED: &str =
+    "絞り込みで隠れた行にかかるため、貼り付け・埋め込みはできません";
+const VISIBLE_ONLY_FORMATS: &str = "絞り込み中にコピーした範囲は、書式だけの貼り付けができません";
 
 /// 「つなげる形でコピー」が使えないときの文言。
 pub const LINK_NEEDS_SAVED: &str = "つなげてコピーするには、先に表を保存してください";
@@ -195,14 +202,33 @@ impl Book {
         if self.edit.is_some() || self.field.is_some() || (cut && !self.cells_in_reach()) {
             return None;
         }
-        let doc = self.doc.as_ref()?;
         let rect = self.sel.rect(self.state.sel);
-        let text = doc.wb.copy_text(self.active as u32, cell_range(&rect));
+        let visible_only = self.has_filtered(rect.r0, rect.r1);
+        if cut && visible_only {
+            self.notice = Some(CUT_FILTERED.to_string());
+            return None;
+        }
+        let doc = self.doc.as_ref()?;
+        let sheet = self.active as u32;
+        let text = if visible_only {
+            // 列全体は使用範囲で切ってから、見えている行の続きごとに文字にしてつなぐ。
+            let last = (doc.wb.sheet_dims(sheet).0.max(1) as usize - 1).max(rect.r0);
+            self.unfiltered_runs(rect.r0, rect.r1.min(last))
+                .into_iter()
+                .map(|(r0, r1)| {
+                    doc.wb
+                        .copy_text(sheet, cell_range(&Rect { r0, r1, ..rect }))
+                })
+                .collect()
+        } else {
+            doc.wb.copy_text(sheet, cell_range(&rect))
+        };
         self.clip = Clip {
             mark: Some(CopyMark {
                 sheet: self.active,
                 rect,
                 cut,
+                visible_only,
                 text: text.clone(),
             }),
             spent: None,
@@ -218,7 +244,9 @@ impl Book {
             && match kind {
                 PasteKind::All => true,
                 PasteKind::Values => cut != Some(true),
-                PasteKind::Formats => cut == Some(false),
+                PasteKind::Formats => {
+                    cut == Some(false) && self.clip.mark.as_ref().is_none_or(|m| !m.visible_only)
+                }
             }
     }
 
@@ -241,51 +269,67 @@ impl Book {
             (Some(_), None) => true,
             (None, _) => false,
         };
-        let (edit, size) = if let Some(m) = self.clip.mark.as_ref().filter(|_| inside) {
-            let from = (m.rect.r1 - m.rect.r0 + 1, m.rect.c1 - m.rect.c0 + 1);
-            let edit = Edit::Paste {
-                from_sheet: m.sheet as u32,
-                from: cell_range(&m.rect),
-                sheet,
-                to: cell_range(&rect),
-                kind,
-                cut: m.cut,
-            };
-            (edit, from)
-        } else {
-            let Some(text) = clip else {
-                return false;
-            };
-            if self
-                .clip
-                .spent
-                .as_deref()
-                .is_some_and(|s| same_text(s, &text))
-            {
-                return false;
-            }
-            // クリップボードが他のアプリの文字に変わった: 中のコピーは終わり
-            self.clip.drop_mark();
-            if kind == PasteKind::Formats {
-                self.notice = Some(FORMATS_OUTSIDE.to_string());
-                return false;
-            }
-            let Some(doc) = &self.doc else {
-                return false;
-            };
-            let rows = parse_tsv(&text);
-            let w = rows.iter().map(Vec::len).max().unwrap_or(0);
-            match doc
-                .wb
-                .paste_text_edit(sheet, rect.r0 as i32 + 1, rect.c0 as i32 + 1, &text)
-            {
-                Ok(e) => (e, (rows.len(), w)),
-                Err(msg) => {
-                    self.notice = Some(msg);
+        let visible_only = inside && self.clip.mark.as_ref().is_some_and(|m| m.visible_only);
+        if visible_only && kind == PasteKind::Formats {
+            self.notice = Some(VISIBLE_ONLY_FORMATS.to_string());
+            return false;
+        }
+        let (edit, size) =
+            if let Some(m) = self.clip.mark.as_ref().filter(|_| inside && !visible_only) {
+                let from = (m.rect.r1 - m.rect.r0 + 1, m.rect.c1 - m.rect.c0 + 1);
+                let edit = Edit::Paste {
+                    from_sheet: m.sheet as u32,
+                    from: cell_range(&m.rect),
+                    sheet,
+                    to: cell_range(&rect),
+                    kind,
+                    cut: m.cut,
+                };
+                (edit, from)
+            } else {
+                // 読めないときも、隠れた行を抜いた文字なら手元にある
+                let kept = self.clip.mark.as_ref().filter(|_| visible_only);
+                let Some(text) = clip.or_else(|| kept.map(|m| m.text.clone())) else {
+                    return false;
+                };
+                if self
+                    .clip
+                    .spent
+                    .as_deref()
+                    .is_some_and(|s| same_text(s, &text))
+                {
                     return false;
                 }
-            }
-        };
+                // クリップボードが他のアプリの文字に変わった: 中のコピーは終わり
+                if !visible_only {
+                    self.clip.drop_mark();
+                }
+                if kind == PasteKind::Formats {
+                    self.notice = Some(FORMATS_OUTSIDE.to_string());
+                    return false;
+                }
+                let Some(doc) = &self.doc else {
+                    return false;
+                };
+                let rows = parse_tsv(&text);
+                let w = rows.iter().map(Vec::len).max().unwrap_or(0);
+                match doc
+                    .wb
+                    .paste_text_edit(sheet, rect.r0 as i32 + 1, rect.c0 as i32 + 1, &text)
+                {
+                    Ok(e) => (e, (rows.len(), w)),
+                    Err(msg) => {
+                        self.notice = Some(msg);
+                        return false;
+                    }
+                }
+            };
+        // 貼る先の行数: 1 セルなら元の大きさ、範囲なら広い方
+        let height = size.0.max(rect.r1 - rect.r0 + 1).max(1);
+        if self.has_filtered(rect.r0, rect.r0 + height - 1) {
+            self.notice = Some(INTO_FILTERED.to_string());
+            return false;
+        }
         let Some(doc) = &mut self.doc else {
             return false;
         };
