@@ -1631,6 +1631,29 @@ impl WriterApp {
         }
     }
 
+    /// 見出し一覧を押した: キャレットを見出しの頭へ移し、追って画面に出す。
+    fn go_to_heading(&mut self, block: usize, body: usize, cx: &mut Context<Self>) {
+        // 閲覧モードはキャレットが無いので、紙を送るだけ。
+        if self.reader.on {
+            return self.jump_to_heading(block, cx);
+        }
+        self.act(cx, |t| {
+            t.click_in(
+                None,
+                Pos {
+                    block: body,
+                    offset: 0,
+                },
+            )
+        });
+        self.follow = true;
+        // 位置の分からない縦書きは、ページを送る。
+        if self.open.as_ref().is_some_and(|o| o.head_caret().is_none()) {
+            self.jump_to_heading(block, cx);
+        }
+        cx.notify();
+    }
+
     fn jump_to_heading(&mut self, block: usize, cx: &mut Context<Self>) {
         if let Some(page) = self.open.as_ref().and_then(|o| o.view.page_of_block(block)) {
             self.scroll.scroll_to_item(page / self.columns());

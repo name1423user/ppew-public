@@ -1239,6 +1239,50 @@ fn typing_on_a_late_page_draws_that_page_first() {
 }
 
 #[test]
+fn a_heading_in_the_list_takes_the_caret_and_comes_into_view() {
+    let text: Vec<String> = (0..200).map(|i| format!("段落{i}")).collect();
+    let mut a = App::new("goto-heading", &text.join("\n"));
+    a.update(|v, _, cx| {
+        v.act(cx, |t| {
+            t.click_in(
+                None,
+                Pos {
+                    block: 150,
+                    offset: 2,
+                },
+            );
+            t.edit_selection(|e, a, b| e.apply_style(a, b, Some("Heading1")));
+            t.click_in(
+                None,
+                Pos {
+                    block: 0,
+                    offset: 0,
+                },
+            );
+        });
+    });
+    a.settle();
+    a.scroll_to(0.);
+    a.settle();
+    let h = a.input(|t| crate::outline::headings(t.editor().document()).remove(0));
+    assert_eq!(h.body, 150);
+    a.update(|v, _, cx| v.go_to_heading(h.block, h.body, cx));
+    a.settle();
+    a.settle();
+    assert_eq!(
+        a.head(),
+        Pos {
+            block: 150,
+            offset: 0
+        }
+    );
+    let (at, view) = (a.at(150, 0), a.read(|v| v.scroll.bounds()));
+    assert!(view.contains(&at), "{at:?} {view:?}");
+    a.typ("x");
+    assert_eq!(a.para(150).runs[0].text.chars().next(), Some('x'));
+}
+
+#[test]
 fn menu_keys_close_the_window_after_saving() {
     let mut app = App::new("menu-keys", "あ");
     let p = app.at(0, 1);
