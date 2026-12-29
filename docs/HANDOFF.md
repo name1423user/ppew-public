@@ -2,7 +2,7 @@
 
 読む順: このファイル → `docs/ROADMAP.md` → `CLAUDE.md`。増えていく一覧（仮決め・待っていること・未決・既知の問題）は `docs/HANDOFF-LISTS.md`、手動確認待ちは `docs/PROGRESS.md`、古い記録は `docs/archive/`。
 
-最終更新: 2026-12-28 ／ 版 1.6.11（画面操作の検査の直しと機能追加。Mac の画面は未確認。1.6.10 は Windows の試作版。1.6.9 は4アプリの操作・検索・電卓・印刷などの追加。Sheets の MVP は未判定） ／ 必須は privacy・docs・macos（D-122。windows は main に入った後と手動で回る、D-181）。Windows の実機は未確認（手順は `docs/WINDOWS.md`）。
+最終更新: 2026-12-29 ／ 版 1.6.12（総点検の23件の直し。続きの26件と6件はこれから。Mac の画面は未確認。1.6.10 は Windows の試作版。1.6.9 は4アプリの操作・検索・電卓・印刷などの追加。Sheets の MVP は未判定） ／ 必須は privacy・docs・macos（D-122。windows は main に入った後と手動で回る、D-181）。Windows の実機は未確認（手順は `docs/WINDOWS.md`）。
 
 ## いまの位置
 - **PPEW PDF は自動で確かめられる部分が完了（D-138）。** 残りは後の段階（性能、画面の目視、Windows、Acrobat）と一部合格3件（AC-016・017・023）。
