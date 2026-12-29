@@ -72,7 +72,7 @@ impl PdfApp {
         self.annot.edit.is_none()
     }
 
-    /// 右パネルの入力欄の Enter・Esc。メモの Enter は改行、Esc は確定。数値の Esc は取りやめ。
+    /// 右パネルの入力欄の Enter・Esc。メモの Enter は改行。Esc はどの欄も確定。
     pub(crate) fn prop_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let Some(e) = &mut self.annot.edit else {
             return false;
@@ -82,10 +82,6 @@ impl PdfApp {
         }
         match (key, e.prop) {
             ("enter", Prop::Memo) => e.input.replace_multiline(None, "\n"),
-            ("escape", Prop::Width | Prop::Opacity) => {
-                self.annot.edit = None;
-                self.field = Field::None;
-            }
             ("enter" | "escape", _) => {
                 self.prop_commit();
             }

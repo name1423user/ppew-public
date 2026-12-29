@@ -11,7 +11,7 @@ use ppew_ui::{icon, notice, theme};
 
 use super::{APP, ToolTab};
 use crate::annotate_ui::{self, Tool};
-use crate::page_list::ITEMS;
+use crate::page_list::{ITEMS, NO_SELECTION_TEXT};
 use crate::password_dialog;
 use crate::ui_layout::LeftTab;
 use crate::view_mode::{ViewMode, zoom_in, zoom_out};
@@ -467,12 +467,12 @@ impl PdfApp {
             bar = bar.child(
                 button::normal(("page-op", i), label, APP)
                     .flex_none()
-                    .on_click(cx.listener(move |app, _, w, cx| {
-                        if let State::Ready(v) = &app.state {
-                            let current = app.pages.selected.first().copied().unwrap_or(v.current);
-                            app.page_pick(item, current, w, cx);
-                        }
-                    })),
+                    .on_click(
+                        cx.listener(move |app, _, w, cx| match app.pages.selected.first() {
+                            Some(&first) => app.page_pick(item, first, w, cx),
+                            None => app.page_note(NO_SELECTION_TEXT, cx),
+                        }),
+                    ),
             );
         }
         bar.child(shell::sep())

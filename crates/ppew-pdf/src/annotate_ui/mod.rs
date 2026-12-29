@@ -1024,7 +1024,8 @@ impl AnnotState {
         ok
     }
 
-    /// 押したとき（道具が無いとき）。注釈に当たれば選んで動かし始め、当たらなければ選びを外す。
+    /// 押したとき（道具が無いとき）。注釈に当たれば選んで動かし始めて `true`、当たらなければ選びを外す。
+    /// マーカー・下線・取り消し線は動かさない。選ぶだけで `false`（呼んだ側は文字の選択を始める）。
     pub fn select_at(&mut self, mode: Mode, geom: &PageGeom, page: usize, p: [f32; 2]) -> bool {
         if !mode.allows_edit() {
             return false;
@@ -1042,6 +1043,12 @@ impl AnnotState {
         });
         self.selected = grip.or_else(|| hit_test(&self.model.annotations, geom, page, p));
         if let Some(i) = self.selected {
+            if matches!(
+                self.model.annotations[i].value.kind,
+                AnnotationKind::Highlight | AnnotationKind::Underline | AnnotationKind::StrikeOut
+            ) {
+                return false;
+            }
             self.moving = Some(Moving {
                 index: i,
                 page,

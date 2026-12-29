@@ -116,6 +116,14 @@ fn window_buttons_say_why_nothing_happened() {
         Some("この PDF には記入できる欄がありません")
     );
     win.press("tab-page");
+    // 何も選んでいないと、今のページは対象にしない。
+    win.press("page-op-0");
+    assert_eq!(
+        win.read(|v| v.annot.status),
+        Some(crate::page_list::NO_SELECTION_TEXT)
+    );
+    assert!(win.read(|v| !v.saving && v.pages.selected.is_empty()));
+    win.press("page-card-0");
     win.press("page-op-2");
     assert_eq!(win.read(|v| v.annot.status), Some("先頭のページです"));
     win.press("page-op-3");
@@ -1581,4 +1589,39 @@ fn closing_a_pdf_deleted_outside_asks_first() {
     win.cx.simulate_prompt_answer(crate::autosave::CANCEL);
     win.settle();
     assert!(win.read(|v| !v.close_ok));
+}
+
+#[test]
+fn window_drag_on_a_marker_selects_text_and_leaves_the_marker() {
+    use ppew_pdfcore::save::AnnotationKind::Highlight;
+    let (mut win, _path) = opened_text("marker");
+    let (from, to) = (on_page(&win, 5., 30.), on_page(&win, 190., 40.));
+    win.press(&format!("annot-tool-{}", Tool::Marker as usize));
+    win.drag(from, to);
+    assert_eq!(anns(&win), [(Highlight, String::new())]);
+    let rect = |w: &Win<PdfApp>| w.read(|v| v.annot.model.annotations[0].value.rect);
+    let before = rect(&win);
+    win.press("tool-select");
+    // クリックなら今まで通り注釈を選べる。
+    let at = on_page(&win, 30., 37.);
+    win.press_at(at);
+    assert_eq!(win.read(|v| v.annot.selected), Some(0));
+    win.drag(at, to);
+    assert_eq!(rect(&win), before);
+    assert_eq!(win.read(|v| v.annot.selected), None);
+    win.keys("secondary-c");
+    let copied = win.update(|_, _, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert!(copied.is_some_and(|t| t.contains("copy")));
+}
+
+#[test]
+fn window_escape_confirms_an_annotation_text() {
+    use ppew_pdfcore::save::AnnotationKind::FreeText;
+    let (mut win, _path) = opened_text("esc");
+    let at = on_page(&win, 20., 70.);
+    double_click(&mut win, at);
+    win.typ("ab");
+    win.keys("escape");
+    assert!(!win.shown("annot-text-field"));
+    assert_eq!(anns(&win), [(FreeText, "ab".to_string())]);
 }

@@ -434,7 +434,7 @@ impl PdfApp {
     }
 
     /// 何も変えなかった理由を状態の帯に出す。
-    fn page_note(&mut self, text: &'static str, cx: &mut Context<Self>) {
+    pub(crate) fn page_note(&mut self, text: &'static str, cx: &mut Context<Self>) {
         self.annot.status = Some(text);
         cx.notify();
     }
